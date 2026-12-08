@@ -17,7 +17,6 @@ lane: cross-domain
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
-
 ## Overview
 
 One follow-up PR that applies seven operator-approved retrospective proposals to the ship and
@@ -105,7 +104,9 @@ the Review-Evidence comment against the arm check's parser.
 - `plugins/soleur/scripts/monitor-pr-checks.sh` — waits until no check is pending; terminal
   `CHECKS SETTLED WITH NON-PASS — <every red>`; `--max-polls`, `--interval`; per-PR lock (exit 4).
 - `plugins/soleur/skills/ship/references/ready-run-wait.md` — "Before `gh pr ready`: the repo-wide guards"
-  (no test parses its guard fence; W16t extracts only the tsc fence; L2 pins the ready-count chain).
+  (two extractors read this file by "first matching block": `ci-head-verdict.test.sh` R11 takes the first column-0
+  `bash` block starting `OUT=$(mktemp)`, W16t the first indented fence containing `git diff --quiet origin/main...HEAD`;
+  L2 pins the ready-count chain).
 - `scripts/pre-push-ratchet-lane.sh` — terminal `RATCHET_LANE verdict=PASS|RED|MERGE_CONFLICT|ABORT`
   (exit 0/1/2/2), per-member lines carry `member=`; always gates local HEAD vs origin/main.
 - `plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md` — item 4 "Cap two targeted rounds"
@@ -135,7 +136,7 @@ the Review-Evidence comment against the arm check's parser.
   `${CLAUDE_PLUGIN_ROOT}/` out of non-Read-surface references.
 - `2026-12-03-the-edits-i-made-to-pass-the-lints-changed-what-the-text-said.md` — fit the form where the
   content is written; re-check text pins after any compression.
-- `2026-11-03-draft-prs-fail-the-test-aggregate-by-design-and-ceiling-raises-ship-alone.md` — a ceiling
+- `knowledge-base/project/learnings/workflow-issues/2026-11-03-draft-prs-fail-the-test-aggregate-by-design-and-ceiling-raises-ship-alone.md` — a ceiling
   raise ships alone, so this PR moves prose instead.
 - `test-failures/2026-11-30-a-closed-set-with-an-exclusion-is-open-pin-the-constant.md` — compare a closed
   constant whole; an exclusion needs its own mutant; read text with `LC_ALL=C grep -a`.
@@ -215,13 +216,15 @@ discoverability_test:
 ## Decisions
 
 All rulings are rows of `knowledge-base/project/specs/feat-one-shot-retro-followup-seven-proposals/decision-challenges.md`
-(D1-D15 plus D2a, D2b, D2c-1, D2c-2 and D14a; `technical-ruling-gate.sh` on that file: `[PASS] 17 rows examined`, before D2b was
-added). Summary:
+(D1-D15 plus D2a, D2b, D2c-1, D2c-2, D14a, E1-E4 and F1-F11; `technical-ruling-gate.sh --branch`: `[PASS] … 35 rows
+examined`). Summary:
 
 - **D1:** #13597 is folded in on both fences (fetch-error ticks neither add to nor reset `qidle` or `rs_hold`).
 - **D2/D2b:** the disarm exit uses an `aseen` latch set only from existing reads and a fresh gated `--queue-state`
   confirming read; an unreadable confirming read exits too (no push). D2c: a `dequeued` confirming answer stops on the existing
-  dequeue line (the read consumed the marker), and the raw read keeps today's `qwait_expired == 0` guard. Q6h stays unchanged. **Non-goal (D2a):** the
+  dequeue line (the read consumed the marker), and the raw read keeps today's `qwait_expired == 0` guard. F1-F5: the
+  check is the first `elif` after the qwait branch; a MERGED/CLOSED confirm skips the tick; `ASEEN0=1` seeds the latch
+  when this run armed; both reads failing is reported as an outage. Q6h stays unchanged. **Non-goal (D2a):** the
   `pre-merge-rebase.sh` sync of a disarmed BEHIND PR during the agent's own fix push; it rides a push that restarts CI.
 - **D3:** the Required-set read paragraph moves to `ready-run-wait.md`, freeing about 1.1 kB.
 - **D4/D5/D15:** P4 is a sibling script with 13 ordered reasons, five parity pins, and attestation via
@@ -231,10 +234,15 @@ added). Summary:
 - **D6/D7/D8:** one repo-level registry (`scripts/token-sweep-registry.tsv`), a plugin preflight that reads it, a
   drift suite; ship-battery-owed.test.sh runs when the preflight selects it; the ship ready guard runs every selected
   suite (binding), the review verification seat runs them before deferring a P3 (prose).
-- **D9:** B-p2 reuses `monitor-pr-checks.sh --interval 60 --max-polls 25`; one batched push per settled run.
-- **D10:** B-p1 is a fence at the end of the ready guards; PASS is `^RATCHET_LANE verdict=PASS( |$)` plus rc 0.
-- **D11/D14a:** every Review-Evidence post is self-checked; re-post once only on a format failure.
-- **D12/D13:** `proposal-queue.sh apply` (approved -> applied); Set A proposal 2 is marked applied with `--pr 13578`.
+- **D9/F6:** B-p2 reuses `monitor-pr-checks.sh --interval 60 --max-polls 25` and routes on its terminal line, not its
+  exit code; one batched push per settled run.
+- **D10/E1/E4/F7:** B-p1 is a fence at the end of ship's ready guards; PASS is `^RATCHET_LANE verdict=PASS( |$)` plus
+  rc 0; the lane runs detached and is waited on by a Monitor; merge-pr's and drain-prs's ready sites are residuals
+  tracked in #13718.
+- **D11/D14a/F10:** every Review-Evidence post is self-checked by the comment id the post returned; re-post once only
+  on a format failure.
+- **D12/D13/E3/F11:** `proposal-queue.sh apply` (approved -> applied, runs headless); Set A proposal 2 is marked
+  applied with `--pr 13578`; a non-approved proposal at post-merge is reported, never decided.
 - **D14 (operator, scope):** the CTO flagged P4 + D15 as a candidate split; the operator's brief asks for ONE PR, so
   it stays one PR and P4 lands as its own commit group (Phase 6) so a revert can target it.
 
@@ -244,6 +252,7 @@ added). Summary:
 - Proposal p3(a) slim fix-round entry: belongs to #13439; its evidence comment is already posted there.
 - Set A proposal 2 (fetch-error retry) and proposal 3 part 1 (guard reorder): already on `main`.
 - Raising any skill body byte ceiling.
+- The ratchet-lane fence at merge-pr's and drain-prs's `gh pr ready` sites (E1; tracked in #13718).
 
 ## Implementation Phases
 
@@ -257,7 +266,9 @@ Write each phase's failing test first (`cq-write-failing-tests-before`). Redirec
 2. Move the paragraph starting `**Required-set read (#11544).**` (ship/SKILL.md, Phase 7, after the DIRTY bullets)
    verbatim into a new `## Required-set read in the Phase 7 poll (#11544)` section of `ready-run-wait.md`; rebase its
    relative link from `../../scripts/required-set-report.sh` to `../../../scripts/required-set-report.sh` (the doc is
-   one level deeper). Leave a pointer of 160 bytes or fewer in SKILL.md.
+   one level deeper), and rewrite its link to `ready-run-wait.md` ("A green verdict that never enqueues") as
+   'the section "A green verdict that never enqueues" below' (it would otherwise link to its own file). Leave a pointer
+   of 160 bytes or fewer in SKILL.md.
 3. Grep plugins, apps, scripts and .claude for three distinctive phrases of the moved paragraph; re-pin any hit
    explicitly (CTO found none). Re-measure: expected headroom about 1250 bytes before Phase 1.
 
@@ -279,32 +290,48 @@ Write each phase's failing test first (`cq-write-failing-tests-before`). Redirec
      (seen-queued marker present) -> the existing `[ship.phase7.dequeued]` line, no merge, no push, poll ends.
    - `Q14g-expired-then-behind-syncs-no-extra-queue-read` (D2c-2): queue wait expires, then BEHIND ticks -> the
      `queue_wait_expired` fallback sync; `--queue-state` call count and `MOCK_GQL_SEQ` consumption identical to Q6.
+   - `Q14h-confirm-reads-merged-skips-tick` and `Q14i-confirm-reads-closed-skips-tick` (F2): the confirming read
+     answers `… MERGED …` / `… CLOSED …` -> no sync and no disarmed line this tick; the next tick's state read ends the
+     poll through the normal MERGED/CLOSED path.
+   - `Q14j-aseen0-seeds-latch` (F3): `ASEEN0=1`, armed on ticks 1-4 with no qwait or `$qs` tick, disarmed, then BEHIND
+     -> `[ship.phase7.disarmed]`, no push; the same row without `ASEEN0` syncs (the residual, asserted).
+   - `Q14k-dirty-derived-behind-pushes-as-today` (F4): `aseen=1`, disarmed, a DIRTY-derived BEHIND -> today's push.
+   - `Q14l-both-reads-unreadable-reports-outage` (F5): raw read `ERR` and confirming read empty ->
+     `[ship.phase7.disarmed] raw=ERR queue-state=unreadable`, no push.
    - `Q6i-fetch-error-does-not-reset-queue-idle` (#13597 i): armed BEHIND with a fetch error every 5th tick still
      expires at the same tick as Q6.
    - `Q6j-fetch-error-does-not-reset-rs-dwell` (#13597 ii): a fetch error inside the 10-tick BLOCKED dwell does not
      delay the tick-14 required-set read.
    - Each new row's `MOCK_GQL_SEQ` carries one entry per GraphQL call (the every-5th `$qs` read and the confirming
      read can fall on the same tick).
-   - Append all nine names to `WANTQ` in run order; raise `MIN_VERDICTS` by the new verdict count (never lower).
+   - Append all fourteen names to `WANTQ` in run order; raise `MIN_VERDICTS` by the new verdict count (never lower).
    - Add `[ship.phase7.disarmed]`, `aseen=1` and the confirming-read form to both parity token lists.
    - Confirm Q4 and Q6h stay green unchanged (Q6h's confirming read gets the default `not_queued` -> ` armed `), and
      that no existing multi-element `MOCK_GQL_SEQ` row (eight of them) changes its consumption.
 2. Fence edits (ship `phase-7-poll-block`, then the identical merge-pr §5.2 mirror):
-   - `aseen=0` at loop entry; `aseen=1` inside the `qwait=1` branch and inside the every-5th-tick `$qs` block when
+   - `aseen=${ASEEN0:-0}` at loop entry (F3: ship's and merge-pr's Phase 7 entry export `ASEEN0=1` only when this run
+     armed auto-merge); `aseen=1` inside the `qwait=1` branch and inside the every-5th-tick `$qs` block when
      `$qs` is `queued*` or contains ` armed `.
    - Capture the raw read (D2c-2): each tick `amr=""`, then `(( real_behind == 1 && QUEUE_RULE == 1 &&
      qwait_expired == 0 )) && amr=$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null'
      2>/dev/null || echo ERR)`; the qwait test reads `[[ "$amr" == true ]]` (same guard, same call count as today).
-   - Disarm check, on a tick with `qwait_expired == 0`, `aseen == 1`, non-empty `amr` and `amr != true`: one fresh
-     `bash "$SYNC_SNAP" "$PR" --queue-state 2>/dev/null` read (stdout only, never `2>&1`). `queued*` -> today's path;
-     `not_queued*` containing ` armed ` -> today's path; `dequeued*` -> the existing `[ship.phase7.dequeued]` line and
-     stop, no push (D2c-1: the read consumed the seen-queued marker); anything else, empty or unreadable included ->
-     echo `[ship.phase7.disarmed] … queue-state: ${q:-unreadable}` plus a pointer to queue-mode.md, and `break` with
-     no sync. A DIRTY-derived BEHIND keeps today's push.
+   - Disarm check (F1): the first `elif` after `if [[ "$qwait" -eq 1 ]]`, so it runs before the ci_cycles gate,
+     `behind_syncs++`, the "auto-sync attempt N" line and the sync_ok / behind_no_sync / exhausted branches. Condition:
+     `real_behind == 1`, `QUEUE_RULE == 1`, `qwait_expired == 0`, `aseen == 1`, non-empty `amr`, `amr != true`. One
+     fresh `bash "$SYNC_SNAP" "$PR" --queue-state 2>/dev/null` read (stdout only, never `2>&1`), branched:
+     `queued*` -> today's path; `not_queued*` containing ` armed ` -> today's path; `* MERGED *` or `* CLOSED *` ->
+     `continue` (F2); `dequeued*` -> the existing `[ship.phase7.dequeued]` line and stop, no push (D2c-1: the read
+     consumed the seen-queued marker); empty with `amr == ERR` -> `[ship.phase7.disarmed] raw=ERR
+     queue-state=unreadable` and stop (F5); anything else -> `[ship.phase7.disarmed] … queue-state: ${q:-unreadable}`
+     plus a pointer to queue-mode.md, and `break` with no sync. A DIRTY-derived BEHIND keeps today's push (F4).
    - #13597: `(( qwait == 1 )) || [[ "$s" == fetch-error* ]] || qidle=0`; `rs_hold` reset becomes
      `elif [[ "$s" != fetch-error* ]]; then rs_hold=0`.
-3. Prose: in queue-mode.md add a "Disarmed after armed" paragraph (what the tag means, the residual, what to do next:
-   the red-check fix steps). In ship/SKILL.md qualify "Every unreadable answer falls toward today's sync" with the
+3. Prose: in queue-mode.md add a "Disarmed after armed" paragraph: what the tag means; the residual (queued at poll
+   start and disarmed before tick 5 without `ASEEN0`); what to do next (E2): "If this session disarmed (a pre-fix
+   disarm, a startup_failure recovery step, a dequeue recovery), continue the steps it disarmed for and re-arm only
+   through the arm check. Otherwise (operator or unknown), report the tag in chat and do not re-arm, sync or re-invoke
+   the poll."; and for `raw=ERR queue-state=unreadable` (F5): nothing is known to be disarmed, re-invoke the poll once
+   and start no red-check steps; a second identical exit is reported to the operator. In ship/SKILL.md qualify "Every unreadable answer falls toward today's sync" with the
    disarm exception (about 40 bytes); prefix fix step 4's disarm sentence with "stop the Phase 7 Monitor (TaskStop),
    then" and extend the `SR_DISARM` pin to the new wording. merge-pr gets a one-line pointer next to its mirror note.
 
@@ -313,10 +340,19 @@ Write each phase's failing test first (`cq-write-failing-tests-before`). Redirec
 1. Add a `## One fix push per settled run` section to `ci-run-diagnosis.md`: stop the Phase 7 Monitor -> disarm until
    `autoMergeRequest` reads `false` -> arm a Monitor on `bash <plugin-root>/scripts/monitor-pr-checks.sh <PR>
    --interval 60 --max-polls 25` (the file already resolves `${CLAUDE_PLUGIN_ROOT}`; keep its root-delivery notice)
-   -> prepare the fix locally (commit allowed, no push) -> exit 1: fix every listed red in ONE push; exit 2 (timeout):
-   fix the known reds and name the pending ones; exit 4 (duplicate monitor): run `gh pr checks` once and continue.
-   One batched push counts as one `fix_attempt_count`. The Phase 7 poll still exits at the first failing required
-   check; this wait belongs to step 4a after that exit.
+   -> prepare the fix locally (commit allowed, no push) -> route on the monitor's TERMINAL LINE, not its exit code (F6;
+   exit 1 and exit 0 each cover several unrelated states):
+   - `CHECKS SETTLED WITH NON-PASS — …` -> fix every listed red in ONE push.
+   - any other exit-1 line (READY RUN STALLED, CONFLICTING, AWAITING APPROVAL, CLOSED WITHOUT MERGE, left the merge
+     queue, BEHIND/DIRTY/DRAFT/BLOCKED) -> follow that line's own recovery; push nothing.
+   - `CHECKS SETTLED, ALL GREEN, AUTO-MERGE NOT ARMED` (exit 0) -> no push; re-arm through the arm check.
+   - exit 2 (`TIMEOUT`) -> fix the known reds and name the pending ones.
+   - exit 3 (usage) -> fix the invocation.
+   - exit 4 (`DUPLICATE MONITOR`) -> `TaskStop` only a Monitor this session started; if the lock is held elsewhere,
+     wait (bounded) for its terminal line, then re-arm the wait. Never kill another session's watch.
+   After the push: the review fix round -> the arm check -> re-arm -> restart Phase 7; a later red is the next
+   `fix_attempt_count`. One batched push counts as one `fix_attempt_count`. The Phase 7 poll still exits at the first
+   failing required check; this wait belongs to step 4a after that exit.
 2. Add a pointer of 150 bytes or fewer in ship/SKILL.md fix step 4. Add no `git push` line anywhere
    (`ship-prepush-secret-scan.test.sh` counts four push sites).
 
@@ -329,27 +365,43 @@ Write each phase's failing test first (`cq-write-failing-tests-before`). Redirec
      `plugins/soleur/test/ship-battery-owed.test.sh`, `TOKEN_SWEEP selected=2`; the knowledge-base hunk alone selects
      nothing (scope); a docs commit with no registered token -> `TOKEN_SWEEP selected=0`; registry absent ->
      `TOKEN_SWEEP registry=absent` + `selected=0`, rc 0; a registered suite path missing -> `status=missing`, rc 1;
-     an unreadable diff (bad ref) -> rc 2 with no `selected=` line; the real 2c2e7e2d03 replay runs when
-     `git cat-file -e 2c2e7e2d03` succeeds and prints a counted SKIP otherwise.
+     an unreadable diff (bad ref) -> rc 2 with no `selected=` line; neither `--base` nor `--commit` -> rc 2; a hunk
+     that REMOVES `gate-or-skip` from a T19h-scope file selects ship-battery-owed (`dir=both`); a hunk removing
+     `${CLAUDE_PLUGIN_ROOT}/` selects nothing (`dir=add`); a `+++ b/<path>` header whose path contains a token selects
+     nothing; a binary hunk adds 0 lines; a `SKILL.md` hunk adding `${CLAUDE_PLUGIN_ROOT}/` selects nothing
+     (`scope_exclude_ere`); a `--base` row on a branch behind a moved main proves the diff is
+     merge-base(ref, HEAD)..HEAD (main's own new commits select nothing); the real 2c2e7e2d03 replay (`--commit`) runs
+     when `git cat-file -e 2c2e7e2d03` succeeds and prints a counted SKIP otherwise.
    - `drift`: every registry row's suite exists, `grep -F -- "$anchor" "$suite"` hits, `printf %s "$anchor" | grep -E
      -- "$ere"` matches, and the ERE compiles; a header-only or empty registry fails (floor); plus sandbox mutants
      (Guard 3).
-2. Create `scripts/token-sweep-registry.tsv` (`id ere scope_ere suite anchor runner`): seed
-   `w4-plugin-root` (`\$\{CLAUDE_PLUGIN_ROOT\}/`, scope `^plugins/soleur/skills/.*\.md$` excluding `SKILL.md`,
-   suite `apps/web-platform/test/plugin-root-anchoring.test.ts`) and `t19h-gate-or-skip`
-   (`gate-or-skip|--token-only`, scope `^(plugins/soleur/skills|plugins/soleur/scripts|\.github/workflows)/`, suite
-   `plugins/soleur/test/ship-battery-owed.test.sh`), then each other closed-set sweep from Research Insights
+2. Create `scripts/token-sweep-registry.tsv` (`id dir ere scope_ere scope_exclude_ere suite anchor runner`; `dir` is
+   `add` or `both`, `both` rows also scan removed lines (F8); `scope_exclude_ere` may be `-` for none): seed
+   `w4-plugin-root` (`add`, `\$\{CLAUDE_PLUGIN_ROOT\}/`, scope `^plugins/soleur/skills/.*\.md$`, exclude
+   `(^|/)SKILL\.md$`, suite `apps/web-platform/test/plugin-root-anchoring.test.ts`, runner
+   `cd apps/web-platform && ./node_modules/.bin/vitest run test/plugin-root-anchoring.test.ts`) and
+   `t19h-gate-or-skip` (`both`, `gate-or-skip|--token-only`, scope
+   `^(plugins/soleur/skills|plugins/soleur/scripts|\.github/workflows)/`, exclude `-`, suite
+   `plugins/soleur/test/ship-battery-owed.test.sh`, runner `bash plugins/soleur/test/ship-battery-owed.test.sh`), then each other closed-set sweep from Research Insights
    (`ARM_CHECK refused` -> arm-check-sites.test.sh; `--name-only|--name-status` -> changed-path-readers.test.sh) that
    passes the drift checks; a candidate that cannot pass is dropped and named in the PR body.
-3. Create `plugins/soleur/scripts/token-sweep-preflight.sh [--base <ref>] [--commit <sha>]`: reads
-   `git diff --unified=0 --no-color --no-ext-diff --no-renames --ignore-submodules=none` (stdout only), keeps `+`
-   lines per path, applies each row's `scope_ere` then `ere`, prints one `TOKEN_SWEEP suite=… run=… token=<id>
+3. Create `plugins/soleur/scripts/token-sweep-preflight.sh (--base <ref> | --commit <sha>)`: `--base B` diffs
+   `$(git merge-base B HEAD)..HEAD`, `--commit S` diffs `S^ S`, neither -> usage, rc 2 (F8). It reads
+   `git -c core.quotePath=false diff --unified=0 --no-color --no-ext-diff --no-renames --ignore-submodules=none`
+   (stdout only; a failed diff is rc 2, never an empty selection), skips `+++ ` / `--- ` header lines, keeps `+` lines
+   per path (and `-` lines for `both` rows), applies each row's `scope_ere`, then `scope_exclude_ere`, then `ere`, prints one `TOKEN_SWEEP suite=… run=… token=<id>
    hits=<n>` line per selected suite and `TOKEN_SWEEP selected=<n>` last; registry path from
    `git rev-parse --show-toplevel`; `--help` names `TOKEN_SWEEP`.
-4. Wire it: `ready-run-wait.md` guard list gains a "closed-set token sweeps" step (run the preflight against
-   `origin/main`, then every printed `run=` command; any red blocks ready) — this is where ship-battery-owed.test.sh
-   runs when a diff adds its token (P3 part 3, D6). `risk-tier-and-fix-rounds.md` item 5 (verification-seat brief)
-   gains: run the preflight over the fix range; before deferring a P3 that names a selected token, run that suite and
+4. Wire it: `ready-run-wait.md` guard list gains a "closed-set token sweeps" step: `git fetch origin main`, run the
+   preflight with `--base origin/main`, then every printed `run=` command. A preflight rc other than 0, a missing
+   `TOKEN_SWEEP selected=` line, any `status=missing` line, or a red suite blocks ready; only `selected=0` with rc 0
+   means nothing to run. The new fence must not start with `OUT=$(mktemp)` and must not contain
+   `git diff --quiet origin/main...HEAD` (R11 and W16t take the first matching block in this file).
+   No file in T19h's scope (`plugins/soleur/skills`, `plugins/soleur/scripts`, `.github/workflows`) gains
+   `gate-or-skip` or `--token-only` in this PR: ready-run-wait.md names the suite only by path, and the preflight
+   script and its `--help` read the token from the registry (under `scripts/`, outside that scope). This step is
+   where ship-battery-owed.test.sh runs when a diff adds or removes its token (P3 part 3, D6).
+   `risk-tier-and-fix-rounds.md` item 5 (verification-seat brief) gains: run the preflight over the fix range; before deferring a P3 that names a selected token, run that suite and
    report `token-sweep: <suite> <pass|fail>`. That prose uses `<plugin-root>` and relative links only: no
    `${CLAUDE_PLUGIN_ROOT}/`, no `gate-or-skip` (D5, D8).
 
@@ -357,42 +409,69 @@ Write each phase's failing test first (`cq-write-failing-tests-before`). Redirec
 
 Add to `ready-run-wait.md`'s guard section a "When the operator asks about relying on CI mid-guard" block: reply
 visibly before stopping anything; name each guard not yet run with its measured local cost (the anchoring pair about
-20 s; each selected sweep from `scripts/suite-durations.tsv`); cite #13441 and #13657 (anchoring suite red in CI after
+20 s; each selected sweep from `scripts/suite-durations.tsv` when that file is present); cite #13441 and #13657 (anchoring suite red in CI after
 its local run was skipped); offer exactly two options, "finish the cheap guards (recommended)" and "stop all"; a
 "stop all" answer is recorded as the `ci-is-the-gate:` token per `affected-gate-contract.md`, never only in thinking.
 
-### Phase 5 — B-p1 ratchet lane PASS before ready (D10)
+### Phase 5 — B-p1 ratchet lane PASS before ship's ready (D10, E1, E4, F7)
 
-1. Test first: `plugins/soleur/test/ready-ratchet-lane-fence.test.sh` extracts the fence verbatim between
-   `<!-- ready-ratchet-lane:start -->` / `:end` markers in ready-run-wait.md (a missing or empty extraction is a
-   FAIL, never a skip), runs it in a scratch repo whose `core.hooksPath` holds only `pre-commit`, with stub lanes:
-   PASS with trailing fields (`PASS members=0 red=0 … merge=skipped:no-diff`), bare `PASS`, RED, ABORT,
-   MERGE_CONFLICT, no verdict line, member `RATCHET_LANE member=… PASS` lines followed by a terminal RED, PASS line
-   with rc 1, HEAD != headRefOid (lane stub never called: call log empty), and lane absent (`RATCHET_LANE absent —
-   skipped`, pass). Git via `git_fixture_env`.
-2. Fence at the end of the guard section: (1) `git rev-parse HEAD` == `gh pr view <PR> --json headRefOid -q
-   .headRefOid` else "push first" and stop; (2) lane absent -> skipped line, pass; (3) run
-   `bash scripts/pre-push-ratchet-lane.sh` capturing rc and stdout to a file; (4) last `^RATCHET_LANE verdict=` line
-   must match `^RATCHET_LANE verdict=PASS( |$)` and rc must be 0; otherwise print the refusal with that line (or
-   "no verdict line") and do not run `gh pr ready`.
-3. Rewrite ship/SKILL.md Phase 4 bullet "**Push time runs a ratchet lane (#9400):**" to say the lane must print
-   `verdict=PASS` before ready on every path, linking ready-run-wait.md. Add no second `gh pr ready` command in
-   SKILL.md (the ready-count chain is pinned).
+The lane's default budget is 1800 s (`LANE_BUDGET="${PREPUSH_LANE_BUDGET:-1800}"`), above the 600 s cap on one
+foreground Bash call, so the fence is two marker-delimited blocks: a launcher run once, and a verdict block run after
+the lane exits.
+
+1. Test first: `plugins/soleur/test/ready-ratchet-lane-fence.test.sh` extracts both blocks verbatim between
+   `<!-- ready-ratchet-lane-launch:start -->` / `:end` and `<!-- ready-ratchet-lane-verdict:start -->` / `:end` in
+   ready-run-wait.md (a missing or empty extraction is a FAIL, never a skip), substitutes `PR_NUMBER` as R11 does, and
+   runs them in a scratch repo whose `core.hooksPath` holds only `pre-commit` (git via `git_fixture_env`), with a mock
+   `gh` and stub lanes. Rows:
+   - PASS with trailing fields (`PASS members=0 red=0 … merge=skipped:no-diff`) -> pass; bare `PASS` -> pass;
+   - RED, MERGE_CONFLICT, no verdict line -> refuse; member `RATCHET_LANE member=… PASS` lines then a terminal RED ->
+     refuse; PASS with rc 1 -> refuse;
+   - ABORT then PASS -> pass after one rerun; ABORT twice -> refuse, printing the `reason=` value;
+   - `PASS … merge=skipped:fetch-failed` then PASS -> pass; fetch-failed twice -> pass with a `stale-base` note;
+   - a killed run (rc file missing) -> refuse as "no verdict line";
+   - HEAD != headRefOid twice -> refuse "push first", lane stub never called (call log empty); mismatch then match
+     after the retry -> lane runs; unreadable headRefOid -> refuse `headRefOid unreadable`;
+   - run from a subdirectory with the lane present -> the lane IS called (path resolved from the top level);
+   - lane absent -> `RATCHET_LANE absent — skipped`, pass.
+2. Launch block: `PR="${PR:?}"` (set from `PR_NUMBER`); read `headRefOid` with `gh pr view "$PR" --json headRefOid
+   -q .headRefOid 2>/dev/null`; empty -> refuse `headRefOid unreadable`; differs from `git rev-parse HEAD` -> wait
+   10 s, re-read once, still different -> refuse "push first" and do not launch; lane path
+   `"$(git rev-parse --show-toplevel)/scripts/pre-push-ratchet-lane.sh"`, absent -> print `RATCHET_LANE absent —
+   skipped` and pass; else launch it detached (`setsid nohup … > "$OUT" 2>&1; echo $? > "$RCF"`) with `OUT`/`RCF`
+   under `$(git rev-parse --git-dir)/ratchet-ready/`, never `/tmp`. The block must not start with `OUT=$(mktemp)` and
+   must not contain `git diff --quiet origin/main...HEAD` (R11/W16t extractors).
+3. Wait with a Monitor (never a foreground Bash call) until `$RCF` exists, bounded at `PREPUSH_LANE_BUDGET + 120` s.
+4. Verdict block: no rc file -> refuse "no verdict line (killed or reaped)"; take the LAST `^RATCHET_LANE verdict=`
+   line; it must match `^RATCHET_LANE verdict=PASS( |$)` and rc must be 0, else refuse with that line (or "no verdict
+   line") and do not run `gh pr ready`; `ABORT` -> rerun once (the attempt count lives in the same git-dir folder), a
+   second ABORT refuses with its `reason=`; a PASS with `merge=skipped:fetch-failed` -> rerun once, a second one passes
+   with `stale-base` noted in the ready status line (the lane prints this form: `MERGE_STATE="skipped:fetch-failed"`
+   feeds its PASS line).
+5. Rewrite ship/SKILL.md Phase 4 bullet "**Push time runs a ratchet lane (#9400):**" to say the lane must print
+   `verdict=PASS` before ship's ready on every path, linking ready-run-wait.md. Add no second `gh pr ready` command in
+   SKILL.md (the ready-count chain is pinned). merge-pr's and drain-prs's `gh pr ready` sites are residuals (E1),
+   tracked in #13718.
 
 ### Phase 6 — P4 CI-red reduced round (A1-A7, D4, D5, D15) — own commit group
 
 1. Tests first: `plugins/soleur/skills/review/test/ci-red-reduced-eligible.test.sh` builds scratch repos
    (`git_fixture_env`) with a full-round `review-fix-round:` commit carrying `Reviewed-Fix-Round: full` and
    `Reviewed-Fix-Range: a..b`, then one candidate commit per row: one eligible row, one RED row per reason (13), a
-   usage row (rc 2), a git-error row; synthesized twins of 77ac470c4e and 5f073f2417 (subject ending `(CI red)`, one
+   usage row (rc 2), a git-error row, two `panel-invalid` rows (non-ancestor PANEL; no `Reviewed-Coverage: full` in
+   range), a sync-merge row (main's commits inside PANEL..V do not trigger `uncovered-commit`); synthesized twins of 77ac470c4e and 5f073f2417 (subject ending `(CI red)`, one
    `.md` with added words -> `added-words`), of f914b39541 (`(P2)` subject, `.tsv` + test -> `closes-finding`) and
    c45b5c187f (`(P3)` -> `closes-finding`); real-SHA replays run when the objects exist and print a counted SKIP
    otherwise; the real verdicts go in the PR body.
-2. Create `plugins/soleur/skills/review/scripts/ci-red-reduced-eligible.sh --panel <PANEL_SHA> --head <F>` with the
-   D4 reason order (first failure wins), `REASONS` and prohibition-word arrays as single constants, the byte-pinned
+2. Create `plugins/soleur/skills/review/scripts/ci-red-reduced-eligible.sh --panel <PANEL_SHA> --head <F>`, with
+   `V := F^1` (the caller never passes V). Order: usage (rc 2), then `panel-invalid` (F9: PANEL is not an ancestor of F,
+   or no commit in `merge-base(origin/main, F)..F` carries the main panel's `Reviewed-Coverage: full` trailer), then the
+   D4 reasons (first failure wins); `uncovered-commit` walks `git rev-list --first-parent --no-merges PANEL..V` so a
+   sync merge's main commits never count (F9). It holds `REASONS` and the prohibition-word array as single constants, the byte-pinned
    4th copy of `SENSITIVE_PATH_RE`, the changed-path read `git -c core.quotePath=false diff --name-status -z
    --no-renames --ignore-submodules=none V F`, and the word read `--word-diff=porcelain
-   --word-diff-regex='[^[:space:]]+' --no-renames`.
+   --word-diff-regex='[^[:space:]]+' --no-renames`, counting added words only from `^\+` lines that are not
+   `^\+\+\+ ` headers (measured on 77ac470c4e: 4 `+` lines, one of them the `+++ b/…` header).
 3. `emit-review-trailer.sh --mode reduced`: accepted only with `--fix-round` (rc 2 otherwise), emits
    `Reviewed-Fix-Round: reduced`, never `Reviewed-Coverage:`, and is excluded from derive-mode so N/N seats cannot
    rewrite it to `full`. Rows in `emit-review-trailer.test.sh`.
@@ -400,7 +479,9 @@ its local run was skipped); offer exactly two options, "finish the cheap guards 
    path-map seats, the `CI-Red-Fix:` trailer form, the `ineligible:<reason>` vocabulary, A5's full-panel return on
    any P1/P2, attestation `--mode reduced`), linking the script relatively.
 5. `review-evidence-comment.md`: one-line description of the optional `fix-round=reduced` field, outside
-   `## Arm check`.
+   `## Arm check`. A reduced round posts `coverage=full` (the branch panel's coverage, unchanged) plus
+   `fix-round=reduced`, with `unresolved-P1-P2` from the reduced round; the round itself is attested
+   `Reviewed-Fix-Round: reduced`, never `full` (A6, D15).
 6. `review-tier-parity.test.ts`: the five D5 pins.
 7. ADR-267: an `## Addendum 2026-12-08: CI-red reduced round` section recording the exception, its A1-A7 bounds and
    the two rejected alternatives (see Architecture Decision below).
@@ -409,10 +490,13 @@ its local run was skipped); offer exactly two options, "finish the cheap guards 
 
 1. Test first: a new section of `arm-check-sites.test.sh` extracts the format-only parse fence from
    `review-evidence-comment.md` (between markers; missing extraction = FAIL) and runs it on: a valid full comment
-   (pass), a degraded honest comment (format pass), a two-`coverage=` comment (fail), a short-sha head (fail), a head
-   that differs from the reviewed head (fail).
+   (pass), a degraded honest comment (format pass), a `fix-round=reduced` comment (format pass), a two-`coverage=`
+   comment (fail), a short-sha head (fail), a head that differs from the reviewed head (fail), an empty first read
+   then a good re-read (pass), and a mock where the latest comment is not the posted id (report, no re-post).
 2. In `## The comment`: after posting, run the Arm check's first statement by reference; on refusal run the
-   format-only parse; re-post from the template once only when it fails; a passing parse means an honest refusal
+   format-only parse on the comment read BY THE ID in the URL `gh pr comment` returned (`gh api
+   repos/{owner}/{repo}/issues/comments/<id>`; re-read once on empty) (F10); if the latest comment is not the posted
+   one, report it and do not re-post; re-post from the template once only when it fails; a passing parse means an honest refusal
    (report the refusal line, no re-post); a second format failure stops with a report. Do not copy the refusal echo
    literal (A2b) and add no `${CLAUDE_PLUGIN_ROOT}` (W4).
 
@@ -420,16 +504,21 @@ its local run was skipped); offer exactly two options, "finish the cheap guards 
 
 1. Rows in `proposal-queue.test.sh`: apply an approved proposal (status `applied`, audit event `applied` with pr and
    rationale), refuse from `pending-operator`, refuse from `rejected`, refuse an already-applied one, refuse a missing
-   `--pr`, and `list --status applied` lists it.
-2. Implement the verb; update `--help`.
+   `--pr`, `list --status applied` lists it, `HEADLESS_MODE=true` apply on an approved proposal succeeds and on a
+   `pending-operator` one is refused with the status reason (E3).
+2. Implement the verb; update `--help`; reword `decide`'s "terminal status" wording now that `approved` can move
+   to `applied`.
 
 ### Phase 9 — registration and gates
 
-Register the four new suites in `scripts/lib/test-affected-paths.sh`, `scripts/suite-durations.tsv` and
+Register the three new suites (`token-sweep-registry.test.sh`, `ci-red-reduced-eligible.test.sh`,
+`ready-ratchet-lane-fence.test.sh`) in `scripts/lib/test-affected-paths.sh`, `scripts/suite-durations.tsv` and
 `scripts/suite-shard-legs.tsv`; run `bash scripts/lint-orphan-test-suites.sh`, `bash scripts/guard-vacuity-floor.test.sh`,
 `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"`, the changed-path-readers
-census (add an exemption row only if it reds), plugin-root-anchoring, ship-battery-owed (now selected by this PR's
-own diff) and `technical-ruling-gate.sh --branch`.
+census (add an exemption row only if it reds), `bash plugins/soleur/test/ci-head-verdict.test.sh` (R11, W16t, L2 must
+still pick their own blocks), the plugin-root-anchoring vitest, `token-sweep-preflight.sh --base origin/main` on this
+PR itself (dogfood: expect plugin-root-anchoring selected and ship-battery-owed NOT selected; run whatever it selects)
+and `technical-ruling-gate.sh --branch`.
 
 ### Post-merge (agent-run, no operator step)
 
@@ -437,8 +526,10 @@ After `gh pr view 13707 --json state` reads `MERGED`, run `proposal-queue.sh app
 `phase7-poll-exit-on-disarm`, `ready-guards-cheap-first-and-rely-on-ci-reply`, `ci-red-minimal-fix-reduced-panel`,
 `closed-set-token-sweep-preflight` (`--queue-dir` the main checkout's `.soleur/retrospective-proposals`, `--pr 13707`),
 `phase7-poll-transient-fetch-retry` (`--pr 13578`, D13), and `pr13586-p1`, `pr13586-p2`, `pr13586-p3` (queue dir
-`.git/soleur-session-state/retrospective-proposals`; p3 rationale names part (b) applied and part (a) in #13439).
-Find each with `list --status approved` on both dirs first.
+`$(git rev-parse --git-common-dir)/soleur-session-state/retrospective-proposals`, which resolves to the main repo's
+`.git` from a worktree; p3 rationale names part (b) applied and part (a) in #13439). Find each with
+`list --status approved` on both dirs first; run this before worktree cleanup. A proposal not in `approved` is reported
+in the session summary and never decided by the agent (F11).
 
 ## Files to Edit
 
@@ -486,7 +577,7 @@ Checked all 100 open `code-review` issues against the planned paths. Two hits:
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** the CTO agent ruled D1-D15 (plus D2a, D2b, D14a). Pipeline-internal tooling for the ship, merge-pr
+**Assessment:** the CTO agent ruled D1-D15 (plus D2a-D2c, D14a, E1-E4, F1-F11). Pipeline-internal tooling for the ship, merge-pr
 and review skills plus one repo-level registry; no product, legal, marketing, finance, sales, support or operations
 surface; no UI file in the Files lists (the Product/UX gate does not fire); no infrastructure, persistent store,
 regulated data or new autonomous task. One ADR amendment (ADR-267) records the narrow reduced-round exception.
@@ -529,9 +620,9 @@ real BEHIND tick whose raw read is not `true` unless a fresh gated `--queue-stat
 every other answer, unreadable included, stops the poll with `[ship.phase7.disarmed]`. A non-queue base and a
 never-armed poll keep today's sync.
 
-**Assembly.** The single sync call site inside `phase-7-poll-block` (ship) and its §5.2 mirror (merge-pr): the exit
-sits on the BEHIND branch immediately before the `sync-pr-behind.sh --step --fence` call, so every sync attempt
-flows through it; the fixture runs every Q row on both extracted fences (`q_both`) and the parity token lists hold
+**Assembly.** The BEHIND branch inside `phase-7-poll-block` (ship) and its §5.2 mirror (merge-pr): the check is the
+first `elif` after the qwait branch, ahead of the ci_cycles gate, the sync counter and every sync / no-sync arm, so
+every path that could sync on a real BEHIND tick passes it first; the fixture runs every Q row on both extracted fences (`q_both`) and the parity token lists hold
 `[ship.phase7.disarmed]` and `aseen=1` on both.
 
 **Mutation matrix.** Each row must go RED:
@@ -546,6 +637,9 @@ flows through it; the fixture runs every Q row on both extracted fences (`q_both
 | 6 | Fixture's own fence extraction returns empty (harness row) | extract_block fingerprint FAIL, not a green run |
 | 7 | Send a `dequeued … armed` confirming answer down today's path | Q14f (push recorded) |
 | 8 | Drop the `qwait_expired == 0` guard from the raw-read capture | Q14g (extra `--queue-state` call), Q6 family |
+| 9 | Move the check after `behind_syncs++` | Q14 (an "auto-sync attempt" line appears) |
+| 10 | `break` instead of `continue` on a MERGED/CLOSED confirm | Q14h, Q14i (wrong terminal report) |
+| 11 | Ignore `ASEEN0` | Q14j |
 
 ### Guard 2 — fetch-error neutrality of the idle and dwell counts (#13597)
 
@@ -582,14 +676,21 @@ same rows.
 | 4 | Empty the registry to its header | drift floor |
 | 5 | Drop `scope_ere` filtering in the preflight | preflight knowledge-base-only row selects a suite |
 | 6 | Make the preflight swallow a failed `git diff` | unreadable-diff row (expects rc 2) |
+| 7 | Scan only `+` lines for a `both` row | removed-`gate-or-skip` row |
+| 8 | Drop `scope_exclude_ere` | SKILL.md row selects the W4 suite |
+| 9 | Diff `ref..HEAD` instead of the merge-base | moved-main `--base` row |
+| 10 | Match `+++ b/<path>` headers | header-token row |
 
 ### Guard 4 — ratchet lane PASS before `gh pr ready`
 
-**Property.** The ready step never proceeds unless HEAD equals `headRefOid` and the lane's last `^RATCHET_LANE
-verdict=` line matches `^RATCHET_LANE verdict=PASS( |$)` with rc 0, or the lane script is absent.
+**Property.** Ship's ready step never proceeds unless HEAD equals `headRefOid` and the lane's last `^RATCHET_LANE
+verdict=` line matches `^RATCHET_LANE verdict=PASS( |$)` with rc 0 (after at most one rerun for ABORT or a
+fetch-failed PASS), or the lane script is absent. merge-pr's and drain-prs's ready sites are outside this property
+(E1, #13718).
 
-**Assembly.** One marker-delimited fence in ready-run-wait.md, the only path the ready site links before `gh pr
-ready`; the suite executes the extracted fence itself (not a copy), so the doc and the test cannot diverge.
+**Assembly.** Two marker-delimited blocks (launch, verdict) in ready-run-wait.md, the only path ship's ready site links
+before `gh pr ready`; the suite executes the extracted blocks themselves (not copies), so the doc and the test cannot
+diverge.
 
 **Mutation matrix.** Each row must go RED:
 
@@ -601,6 +702,9 @@ ready`; the suite executes the extracted fence itself (not a copy), so the doc a
 | 4 | Run the lane before the HEAD check | HEAD-mismatch row (stub call log not empty) |
 | 5 | Treat a missing verdict line as pass | no-verdict row |
 | 6 | Delete the markers (harness row) | extraction FAIL, not skip |
+| 7 | Resolve the lane path relative to the cwd | subdirectory row (lane not called) |
+| 8 | Treat a missing rc file as pass | killed-run row |
+| 9 | Accept ABORT on the second attempt | ABORT-twice row |
 
 ### Guard 5 — CI-red reduced-round eligibility
 
@@ -621,6 +725,9 @@ pins that constant to item 4's vocabulary, the prohibition array to the A3 list,
 | 4 | Drift the `SENSITIVE_PATH_RE` copy by one byte | parity pin |
 | 5 | Skip uncovered-commit | uncovered-commit row |
 | 6 | Map a git failure to eligible | git-error row |
+| 7 | Walk PANEL..V without `--first-parent` | sync-merge row (false `uncovered-commit`) |
+| 8 | Skip `panel-invalid` | non-ancestor PANEL row |
+| 9 | Count the `+++ b/…` header as an added word | eligible control row turns ineligible |
 
 ### Guard 6 — Review-Evidence format self-check
 
@@ -638,6 +745,7 @@ site; arm-check-sites.test.sh executes the extracted fence.
 | 2 | Accept a short sha | short-sha row |
 | 3 | Skip the head-equals-reviewed-head check | wrong-head row |
 | 4 | Fail the parse on a degraded comment | degraded-honest row |
+| 5 | Parse the latest comment instead of the posted id | latest-not-posted row (re-posts) |
 
 ### Guard 7 — `--mode reduced` is fix-round only
 
@@ -667,6 +775,7 @@ site; arm-check-sites.test.sh executes the extracted fence.
 | 1 | Allow apply from `pending-operator` | refusal row |
 | 2 | Skip the audit event | audit row |
 | 3 | Accept a missing `--pr` | usage row |
+| 4 | Inherit `decide`'s headless refusal | HEADLESS_MODE=true approved row |
 
 ## Scope Check
 
@@ -682,7 +791,7 @@ site; arm-check-sites.test.sh executes the extracted fence.
 | 6 | "p1. Ship: right before `gh pr ready`, after HEAD equals headRefOid, run scripts/pre-push-ratchet-lane.sh on every path; require RATCHET_LANE verdict=PASS" | Phase 5 | mapped |
 | 7 | "p2. Ship Phase 7 step 4a: on a red required check, wait via Monitor (max 25 min) until no required check is pending, then make one batched fix push" | Phase 2 | mapped |
 | 8 | "p3(b) only: review fix rounds run the Arm check block on the posted Review-Evidence comment immediately after posting and re-post from the template on refusal." | Phase 7 (scope and re-post condition per D11/D14a) | mapped |
-| 9 | "(p3(a), slim fix-round load, belongs to open issue #13439: add evidence there only, no code.)" | Premise Validation (evidence comment already on #13439); AC13 | mapped |
+| 9 | "(p3(a), slim fix-round load, belongs to open issue #13439: add evidence there only, no code.)" | Premise Validation (evidence comment already on #13439; precondition P1 below) | mapped |
 | 10 | "move content to references/ as the existing pattern does rather than raising the ceiling" | Phase 0 (D3) | mapped |
 | 11 | "Open issue #13597 covers adjacent Phase 7 poll gaps; fold it in only if the CTO rules it fits this PR." | Phase 1 (D1) | mapped |
 | 12 | "After merge, mark each implemented proposal applied through proposal-queue.sh." | Phase 8 + Post-merge | mapped |
@@ -707,73 +816,113 @@ site; arm-check-sites.test.sh executes the extracted fence.
 | `proposal-queue.sh apply` + tests | ask 12 | asked (verb ruled D12: no applied status exists today) |
 | Marking Set A proposal 2 applied | — | inferred — justification: CTO D13; it shipped in #13578 and leaving it `approved` makes the queue misreport |
 | Suite registration rows | — | inferred — justification: the orphan-suite lint and the CI selector fail a suite that is not registered |
+| Disarm-check placement, MERGED/CLOSED skip, `ASEEN0`, DIRTY pin, outage line, rows Q14h-Q14l | ask 1 | asked (mechanism hardening ruled F1-F5) |
+| Terminal-line routing and exit-4 handling of the batched wait | ask 7 | asked (F6) |
+| Detached lane launch, rerun rules, headRefOid retry, top-level lane path | ask 6 ("on every path") | asked (E4, F7) |
+| Tracking issue #13718 (merge-pr and drain-prs ready sites) | — | inferred — justification: E1 narrowed the property to ship, and wg-when-deferring-a-capability requires an issue for the deferred sites |
+| Registry `dir` and `scope_exclude_ere` columns, merge-base diff | ask 5 | asked (F8) |
+| `panel-invalid`, first-parent walk | ask 4 | asked (F9) |
+| Self-check reads the posted comment by id | ask 8 | asked (F10) |
+| `apply` runs headless; git-common-dir queue path | ask 12 | asked (E3, F11) |
 
 ### Split Assessment
 
 - Subsystems touched: 5 — `plugins/soleur/scripts`, `plugins/soleur/skills` (ship, merge-pr, review,
   session-retrospective-compound), `plugins/soleur/test`, `scripts/`, `knowledge-base/engineering`
-- Planned files: 26 (20 edits counting the three registration files, 6 creates) | Estimated changed lines: ~1400
-- Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines — all three exceeded
+- Planned files: 24 (18 edits, of which three are registration files; 6 creates) | Estimated changed lines: ~1600
+- Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines — subsystem and line thresholds
+  exceeded (24 files is under the file threshold)
 - Recommendation: single PR — the operator asked for "ONE follow-up PR"; the CTO's split flag (D14) is recorded, and
   Phase 6 (P4) lands as its own commit group so a revert can target it.
 
 ## Acceptance Criteria
 
-- [ ] AC1 `bash plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh` passes on both fences, including Q14, Q14b,
-  Q14c, Q14d, Q14e, Q14f, Q14g, Q6i, Q6j, with Q4 and Q6h unchanged and green; `MIN_VERDICTS` is higher than 3257;
-  WANTQ lists the nine new rows. Q14's stub call log contains no `merge` and no `push`.
-- [ ] AC2 `grep -c 'ship.phase7.disarmed' plugins/soleur/skills/ship/SKILL.md plugins/soleur/skills/merge-pr/SKILL.md`
-  prints >= 1 for each; queue-mode.md describes the tag and the queued-at-start residual.
-- [ ] AC3 ship/SKILL.md fix step 4 contains "stop the Phase 7 Monitor" before the disarm instruction, and the extended
-  `SR_DISARM` pin passes.
-- [ ] AC4 `ci-run-diagnosis.md` has `## One fix push per settled run` naming `monitor-pr-checks.sh`, `--max-polls 25`,
-  exit 1/2/4 handling and "one batched push"; `ship-prepush-secret-scan.test.sh` still counts four push sites.
-- [ ] AC5 `bash plugins/soleur/test/token-sweep-registry.test.sh` passes; its 2c2e7e2d03 twin row prints exactly the two
-  suites and `TOKEN_SWEEP selected=2`; its no-token docs row prints `TOKEN_SWEEP selected=0`; the Guard 3 sandbox
-  mutants all go red (table in the PR body).
-- [ ] AC6 `bash plugins/soleur/scripts/token-sweep-preflight.sh --help` output contains `TOKEN_SWEEP` (captured, not
-  `grep -q`).
-- [ ] AC7 ready-run-wait.md's guard section contains the closed-set sweep step, the rely-on-CI reply block with both
-  option labels verbatim, and the marker-delimited ratchet-lane fence; risk-tier-and-fix-rounds.md item 5 names the
-  preflight and `token-sweep: <suite> <pass|fail>`, and the file has 0 `${CLAUDE_PLUGIN_ROOT}/` and 0 `gate-or-skip`.
-- [ ] AC8 `bash plugins/soleur/test/ready-ratchet-lane-fence.test.sh` passes all ten rows including trailing-field
-  PASS, HEAD-mismatch (lane never called) and lane-absent.
-- [ ] AC9 `bash plugins/soleur/skills/review/test/ci-red-reduced-eligible.test.sh` passes: one eligible row, one RED
-  row per reason, the four replay twins with the D4 verdicts (77ac470c4e/5f073f2417 -> `added-words`,
-  f914b39541/c45b5c187f -> `closes-finding`); the real-SHA verdicts are in the PR body.
-- [ ] AC10 `review-tier-parity.test.ts` passes with the five D5 pins; `emit-review-trailer.test.sh` passes with the
-  `--mode reduced` rows.
-- [ ] AC11 `git diff origin/main...HEAD -- plugins/soleur/skills/review/references/review-evidence-comment.md` removes no
-  line of the `## Arm check` section; the file still has 0 `${CLAUDE_PLUGIN_ROOT}`; `arm-check-sites.test.sh` passes
-  including the self-check section.
-- [ ] AC12 `proposal-queue.test.sh` passes with the apply rows.
-- [ ] AC13 `gh issue view 13439 --json comments --jq '[.comments[].body | select(test("pr13586-p3"))] | length'`
-  prints >= 1 (evidence for p3(a) present; no code for it in this diff).
-- [ ] AC14 `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` passes and
-  ship/SKILL.md leaves >= 50 bytes of headroom on the readied head; `skill-body-budget.json` is unchanged.
-- [ ] AC15 `bash scripts/lint-orphan-test-suites.sh`, `bash scripts/guard-vacuity-floor.test.sh`,
-  `bash plugins/soleur/test/changed-path-readers.test.sh` and the plugin-root-anchoring vitest pass.
+Run every command from the worktree root with a Bash timeout, output to a `/var/tmp` file, then read the file. A
+`grep -c` result is read as the printed count, never as an exit code.
+
+### Preconditions (true before this PR; checked, not produced, by it)
+
+- P1 `gh issue view 13439 --json comments --jq '[.comments[].body | select(test("pr13586-p3"))] | length'` prints
+  >= 1 (p3(a) evidence already posted; this diff carries no code for it).
+- P2 `gh issue view 13718 --json state --jq .state` prints `OPEN` (the E1 tracking issue).
+
+### Pre-merge
+
+- [ ] AC1 `bash plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh` exits 0 and its output names every row below on
+  BOTH fences: Q14, Q14b, Q14c, Q14d, Q14e, Q14f, Q14g, Q14h, Q14i, Q14j, Q14k, Q14l, Q6i, Q6j. Q4 and Q6h are
+  unchanged: `git diff origin/main...HEAD -- plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh | grep -cE '^[-+].*"Q(4|6h)-'`
+  prints 0. `grep -n '^MIN_VERDICTS=' plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh` shows a value above 3257.
+- [ ] AC2 `grep -c 'ship.phase7.disarmed' plugins/soleur/skills/ship/SKILL.md` prints >= 1 and the same count on
+  `plugins/soleur/skills/merge-pr/SKILL.md` prints >= 1; `grep -c 'ASEEN0' plugins/soleur/skills/ship/references/queue-mode.md`
+  prints >= 1 and that file contains the E2 sentence "report the tag in chat and do not re-arm, sync or re-invoke the poll".
+- [ ] AC3 `grep -c 'stop the Phase 7 Monitor' plugins/soleur/skills/ship/SKILL.md` prints >= 1, and the fixture's
+  extended `SR_DISARM` pin passes (part of AC1).
+- [ ] AC4 `grep -c '^## One fix push per settled run' plugins/soleur/skills/ship/references/ci-run-diagnosis.md`
+  prints 1; that section contains `CHECKS SETTLED WITH NON-PASS`, `ALL GREEN, AUTO-MERGE NOT ARMED`, `--max-polls 25`
+  and `TaskStop`; `bash plugins/soleur/test/ship-prepush-secret-scan.test.sh` exits 0 (it counts four push sites).
+- [ ] AC5 `bash plugins/soleur/test/token-sweep-registry.test.sh` exits 0; its 2c2e7e2d03 twin row asserts exactly two
+  `TOKEN_SWEEP suite=` lines (plugin-root-anchoring and ship-battery-owed) and `TOKEN_SWEEP selected=2`; its no-token
+  docs row asserts `TOKEN_SWEEP selected=0`; the Guard 3 sandbox mutation table (10 rows, every row red, control
+  green) is pasted in the PR body.
+- [ ] AC6 `bash plugins/soleur/scripts/token-sweep-preflight.sh --help > /var/tmp/tsp-help.txt; grep -c TOKEN_SWEEP
+  /var/tmp/tsp-help.txt` prints >= 1; `bash plugins/soleur/scripts/token-sweep-preflight.sh; echo rc=$?` prints
+  `rc=2` (neither `--base` nor `--commit`).
+- [ ] AC7 In `plugins/soleur/skills/ship/references/ready-run-wait.md`: `grep -c 'finish the cheap guards (recommended)'`
+  prints >= 1, `grep -c 'stop all'` prints >= 1, `grep -c 'ready-ratchet-lane-launch:start'` prints 1,
+  `grep -c 'ready-ratchet-lane-verdict:start'` prints 1, `grep -c 'token-sweep-preflight.sh'` prints >= 1; in
+  `plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md`: `grep -c 'token-sweep:'` prints >= 1,
+  `grep -c 'CLAUDE_PLUGIN_ROOT'` prints 0 and `grep -c 'gate-or-skip'` prints 0.
+- [ ] AC8 `bash plugins/soleur/test/ready-ratchet-lane-fence.test.sh` exits 0 with every Phase 5 row named in its
+  output (17 rows), including the subdirectory, killed-run, ABORT-twice, fetch-failed-twice and HEAD-mismatch rows.
+- [ ] AC9 `bash plugins/soleur/skills/review/test/ci-red-reduced-eligible.test.sh` exits 0: one eligible row; one RED
+  row per reason (13 D4 reasons plus `panel-invalid` x2); the sync-merge row; the four replay twins with
+  77ac470c4e/5f073f2417 -> `added-words` and f914b39541/c45b5c187f -> `closes-finding`. The real-SHA verdicts (or
+  their counted SKIP) are in the PR body.
+- [ ] AC10 `bun test plugins/soleur/test/review-tier-parity.test.ts` (from the repo root) passes with the five D5 pins; `bash plugins/soleur/skills/review/test/emit-review-trailer.test.sh` exits 0 with
+  the `--mode reduced` rows.
+- [ ] AC11 `git diff -U0 origin/main...HEAD -- plugins/soleur/skills/review/references/review-evidence-comment.md |
+  grep -E '^-' | grep -vE '^--- (a/|/dev/null)'` prints nothing (additions only);
+  `grep -c 'CLAUDE_PLUGIN_ROOT' plugins/soleur/skills/review/references/review-evidence-comment.md` prints 0;
+  `bash plugins/soleur/test/arm-check-sites.test.sh` exits 0 including the self-check section.
+- [ ] AC12 `bash plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh` exits 0 including
+  the apply and headless rows.
+- [ ] AC13 `python3 scripts/lint-skill-body-budget.py --base "$(git merge-base origin/main HEAD)"` exits 0;
+  `wc -c < plugins/soleur/skills/ship/SKILL.md` prints <= 273905 on the readied head;
+  `git diff --quiet origin/main...HEAD -- plugins/soleur/test/skill-body-budget.json` exits 0.
+- [ ] AC14 `bash scripts/lint-orphan-test-suites.sh`, `bash scripts/guard-vacuity-floor.test.sh`,
+  `bash plugins/soleur/test/changed-path-readers.test.sh`, `bash plugins/soleur/test/ci-head-verdict.test.sh` and
+  `cd apps/web-platform && ./node_modules/.bin/vitest run test/plugin-root-anchoring.test.ts` each exit 0.
+- [ ] AC15 `bash plugins/soleur/test/ship-battery-owed.test.sh` exits 0 (T19h: no new caller in its scope);
+  `git grep -lE 'gate-or-skip|--token-only' origin/main -- plugins/soleur/skills plugins/soleur/scripts .github/workflows | sed 's/^[^:]*://' | sort`
+  and the same command with `HEAD` in place of `origin/main` print identical lists (the `sed` strips the
+  `<tree>:` prefix git grep adds).
 - [ ] AC16 `bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch` exits 0.
-- [ ] AC17 The PR body contains `Closes #13597`.
+- [ ] AC17 `gh pr view 13707 --json body --jq .body | grep -c 'Closes #13597'` prints >= 1 before ready.
 
 ### Post-merge (agent)
 
-- [ ] AC18 Every proposal listed in the Post-merge phase reads `status: applied` via `proposal-queue.sh list
-  --status applied` in its queue dir.
+- [ ] AC18 For each proposal in the Post-merge phase, `proposal-queue.sh list --status applied --queue-dir <dir>`
+  lists its id; any proposal not in `approved` beforehand is named in the session summary instead.
 
 ## Test Scenarios
 
-- Phase 7 poll: armed->disarmed BEHIND exits (confirm says disarmed / unreadable); never-armed and no-queue paths sync;
-  queued-at-start residual syncs; raw-read flap (Q6h) still syncs; fetch errors leave `qidle` and `rs_hold` untouched.
-- Preflight: 2c2e7e2d03 twin selects two suites; knowledge-base-only tokens select nothing; no-token docs commit
-  selects nothing; absent registry, missing suite, bad ref.
+- Phase 7 poll: armed->disarmed BEHIND exits (confirm says disarmed / unreadable / both reads failing); a dequeued
+  confirm stops on the dequeue line; a MERGED/CLOSED confirm skips the tick; `ASEEN0` seeds the latch; never-armed,
+  no-queue, post-expiry and DIRTY-derived paths sync as today; queued-at-start residual syncs; raw-read flap (Q6h)
+  still syncs; fetch errors leave `qidle` and `rs_hold` untouched; no existing multi-element GQL row shifts.
+- Batched CI fix: routing by terminal line is prose (ci-run-diagnosis.md), checked by AC4's anchors.
+- Preflight: 2c2e7e2d03 twin selects two suites; knowledge-base-only, header-only, SKILL.md-only and binary hunks
+  select nothing; a removed `gate-or-skip` selects T19h; moved-main base; absent registry, missing suite, bad ref,
+  no base.
 - Registry drift: each row's suite/anchor/ERE; empty registry; sandbox mutants.
-- Ratchet-lane fence: PASS forms, every non-PASS verdict, no verdict, member lines, rc mismatch, HEAD mismatch, lane
-  absent, under a pre-commit-only hooksPath.
-- Eligibility: one row per reason, eligible control, replays, usage and git-error.
+- Ratchet-lane fence: PASS forms, every non-PASS verdict, no verdict, member lines, rc mismatch, ABORT rerun,
+  fetch-failed rerun, killed run, HEAD mismatch and retry, unreadable headRefOid, subdirectory, lane absent, under a
+  pre-commit-only hooksPath.
+- Eligibility: one row per reason, `panel-invalid`, sync merge, eligible control, replays, usage and git-error.
 - Trailer: `--mode reduced` with and without `--fix-round`, N/N seats.
-- Evidence self-check: valid, degraded honest, malformed forms, wrong head.
-- Queue: apply transitions and refusals.
+- Evidence self-check: valid, degraded honest, reduced, malformed forms, wrong head, empty first read, latest not the
+  posted comment.
+- Queue: apply transitions, refusals, headless.
 
 ## Dependencies & Risks
 
@@ -783,8 +932,12 @@ site; arm-check-sites.test.sh executes the extracted fence.
 - The fixture is large and slow; run it with a Bash timeout and bounded output to a `/var/tmp` file.
 - Real replay SHAs may be absent in a shallow CI checkout: each replay has a synthesized twin that always runs.
 - The preflight's own registry seeds must survive their drift checks; a dropped seed is named in the PR body.
-- This PR's diff adds `gate-or-skip` / `${CLAUDE_PLUGIN_ROOT}/` text in some references: run the preflight on this PR
-  itself before ready (dogfood) and expect it to select both suites.
+- Dogfood: this PR adds `${CLAUDE_PLUGIN_ROOT}/` text to Read-surface references, so the preflight on this PR is
+  expected to select plugin-root-anchoring only; it must NOT select ship-battery-owed, because no file in T19h's scope
+  gains `gate-or-skip` or `--token-only` (AC15).
+- The ratchet lane can run up to 1800 s: it runs detached and is waited on by a Monitor, never a foreground call.
+- Two existing doc extractors (R11, W16t) take the first matching block in ready-run-wait.md: the new blocks avoid
+  their start patterns, and `ci-head-verdict.test.sh` runs in Phase 9.
 - #13673 and #13597's neighbours: whichever PR touching the fence lands second re-runs the poll fixture after rebase.
 
 ## Sharp Edges
@@ -798,6 +951,14 @@ site; arm-check-sites.test.sh executes the extracted fence.
   exact line, and take the LAST `verdict=` line (member lines start `RATCHET_LANE member=`).
 - `risk-tier-and-fix-rounds.md` is not a Read-surface doc: one `${CLAUDE_PLUGIN_ROOT}/` token there reds W4a/W4b, and a
   `gate-or-skip` mention adds a caller to T19h's closed `WANT_CALLERS19` (the two CI reds of 2c2e7e2d03).
+- The moved Required-set paragraph links to `ready-run-wait.md` itself; rewrite that link to "the section … below" or
+  it becomes a self-link.
+- `ready-run-wait.md` is read by first-match extractors (R11: first column-0 `bash` block starting `OUT=$(mktemp)`;
+  W16t: first indented fence containing `git diff --quiet origin/main...HEAD`): a new block placed above theirs must
+  not match either pattern.
+- `pre-push-ratchet-lane.sh` has an 1800 s default budget; a foreground Bash call dies at 600 s and leaves no verdict
+  line. Launch detached; wait with a Monitor.
+- `monitor-pr-checks.sh` exit 1 and exit 0 each cover several unrelated states; route on the terminal line.
 - `review-evidence-comment.md` holds the only copy of the Arm check and is the only file A2b allows to echo the
   refusal literal: reference the first statement, never copy it.
 - In the poll, read `gh` and `--queue-state` stdout only (`2>/dev/null`), never `2>&1`: a stderr hint once switched off
