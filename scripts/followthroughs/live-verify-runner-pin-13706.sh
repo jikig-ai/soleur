@@ -56,8 +56,10 @@ LIMIT=100
 RETRY_SLEEP="${LVPIN_RETRY_SLEEP:-3}"
 [[ "$RETRY_SLEEP" =~ ^[0-9]+$ ]] || RETRY_SLEEP=3
 # The sweeper kills a probe at 300 s; stop walking runs well before that so the verdict is always ours.
+# BUDGET stops starting new runs; HARD_STOP caps every gh call, so one slow run cannot carry past 300 s.
 BUDGET="${LVPIN_BUDGET_SECS:-240}"
 [[ "$BUDGET" =~ ^[0-9]+$ ]] || BUDGET=240
+HARD_STOP=$((BUDGET + 45))
 
 pinned=0
 ran=0
@@ -73,10 +75,13 @@ case "$TMPD" in /*/*) : ;; *) transient 'mktemp returned a non-absolute path'; n
 trap 'rc=$?; rm -rf -- "$TMPD"; [ "$rc" -ne 1 ] || exit 2' EXIT
 
 ghx() { # ghx <out name> <gh args...>: bounded, retried once. gh's stderr is kept only for why().
-  local out="$TMPD/$1" attempt rc=0
+  local out="$TMPD/$1" attempt rc=0 left
   shift
   for attempt in 1 2; do
-    timeout 60 gh "$@" >"$out" 2>"$out.err" && return 0
+    left=$((HARD_STOP - SECONDS))
+    if (( left < 5 )); then rc=budget; break; fi
+    (( left > 60 )) && left=60
+    timeout "$left" gh "$@" >"$out" 2>"$out.err" && return 0
     rc=$?
     if [[ "$attempt" == 1 ]]; then sleep "$RETRY_SLEEP"; fi
   done
@@ -86,7 +91,7 @@ ghx() { # ghx <out name> <gh args...>: bounded, retried once. gh's stderr is kep
 why() { # why <out name>: "(rc=<n>[ HTTP <nnn>])". Only that token of gh's stderr is ever printed.
   local http
   http="$(grep -aoE 'HTTP [0-9]{3}' "$TMPD/$1.err" 2>/dev/null | head -n 1)"
-  printf '(rc=%s%s)' "$(head -n 1 "$TMPD/$1.rc" 2>/dev/null | tr -cd '0-9')" "${http:+ $http}"
+  printf '(rc=%s%s)' "$(head -n 1 "$TMPD/$1.rc" 2>/dev/null | tr -cd 'a-z0-9')" "${http:+ $http}"
 }
 
 if ! ghx runs run list --repo "$REPO" --workflow "$WF_FILE" --event workflow_run --limit "$LIMIT" \

@@ -639,7 +639,7 @@ if [ "$rc" -eq 1 ] && grep -q '^SOLEUR_REVIEW_SCAN_GATE refuse ' <<<"$first" \
 else
   no "T13 a semgrep run that outlives its bound refuses with rc=124 (rc=$rc line=$first err=$(cat "$arm/gate.err"))"
 fi
-if grep -qE '^-k 10s 7s .*/semgrep ' "$arm/timeout.args"; then ok "T13 semgrep is wrapped in timeout -k 10s <bound>"; else no "T13 semgrep is wrapped in timeout -k 10s <bound> ($(cat "$arm/timeout.args" 2>/dev/null))"; fi
+if grep -qE '^-k 10s --foreground 7s .*/semgrep ' "$arm/timeout.args"; then ok "T13 semgrep is wrapped in timeout -k 10s --foreground <bound>"; else no "T13 semgrep is wrapped in timeout -k 10s --foreground <bound> ($(cat "$arm/timeout.args" 2>/dev/null))"; fi
 
 # --- io_uring retry still empty refuses, and the retry happened ---
 arm="$(new_arm)"

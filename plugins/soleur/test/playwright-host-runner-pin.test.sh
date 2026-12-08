@@ -35,8 +35,9 @@
 # c4-likec4-version-pin and playwright-mcp-version-pin cover that line.
 # ACCEPTED LIMITS, which no static scan resolves: an install assembled at run
 # time (`eval`, `${{ inputs.* }}` in the command), a remote `uses:` action or
-# reusable workflow, a `docker://` step, and a browser download from a package's
-# own npm install script.
+# reusable workflow, a `docker://` step, a browser download from a package's own
+# npm install script, and a version installed on one line (`npm i playwright@x`)
+# and run without one on the next.
 #
 # BUMP CHECKLIST (printed when the lockfile or the e2e tag READ cleanly and
 # differ): the lockfile, the ci.yml `e2e` container tag AND digest, the
@@ -83,7 +84,7 @@ ALLOW = {"ubuntu-22.04", "ubuntu-24.04"}
 PINNED = "1.58.2"
 INSTALL = re.compile(
     r"(?:@playwright/test|\bplaywright(?:-core|-chromium)?)(?:@(\S+))?\s+install"
-    r"|\bplaywright(?:-core)?/cli\.js\s+install"
+    r"|(?:@playwright/test|\bplaywright(?:-core)?)/cli\.js\s+install"
 )
 COMMENT = re.compile(r"^[ \t]*(?:#|//)")
 PW_IMAGE = re.compile(r"mcr\.microsoft\.com/playwright:")
@@ -499,6 +500,8 @@ row M17 RED 'BAD HOSTJOB.*pwpin-m17\.yml' .github/workflows/pwpin-m17.yml \
   write_file .github/workflows/pwpin-m17.yml "$(host_wf ubuntu-latest '          npx playwright-core install chromium')"
 row M18 RED 'BAD HOSTJOB.*pwpin-m18\.yml' .github/workflows/pwpin-m18.yml \
   write_file .github/workflows/pwpin-m18.yml "$(host_wf ubuntu-latest '          node node_modules/playwright/cli.js install chromium')"
+row M18b RED 'BAD HOSTJOB.*pwpin-m18b\.yml' .github/workflows/pwpin-m18b.yml \
+  write_file .github/workflows/pwpin-m18b.yml "$(host_wf ubuntu-latest '          node node_modules/@playwright/test/cli.js install chromium')"
 row M19 RED 'BAD CENSUS.*apps/web-platform/scripts/pwpin-m19\.sh' apps/web-platform/scripts/pwpin-m19.sh \
   write_file apps/web-platform/scripts/pwpin-m19.sh "$(printf '#!/usr/bin/env bash\nnpx playwright install --with-deps chromium')"
 row M20 RED 'BAD CONTAINERJOB.*pwpin-m20\.yml.*ubuntu:26\.04' .github/workflows/pwpin-m20.yml \
@@ -538,7 +541,7 @@ check "H1: RED through the host-job floor" grep -qE '^FLOOR: found 0 host-instal
 echo ""
 SELFTEST_PASSES=1
 REAL=$((passes - SELFTEST_PASSES))
-MIN_CASES=122
+MIN_CASES=126
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'anti-vacuity floor tripped: only %s case(s) ran, expected at least %s\n' "$cases" "$MIN_CASES"
   exit 1

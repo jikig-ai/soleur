@@ -61,7 +61,7 @@ next_step() {
     accounting) echo "next: the gate did not account for every shell input; report this as a gate defect" ;;
     mktemp) echo "next: no temp dir could be created; check TMPDIR and free space, then rerun the gate" ;;
     semgrep-missing) echo "next: semgrep is not available; run ensure-semgrep.sh to read its error, then rerun the gate" ;;
-    semgrep-status) echo "next: read the review-scan-gate semgrep stderr lines; to rerun by hand, first ulimit -S -s unlimited (#10082), then pass the configs auto, p/javascript, p/typescript, p/owasp-top-ten and RULES" ;;
+    semgrep-status) echo "next: read the review-scan-gate semgrep stderr lines; to rerun, first ulimit -S -s unlimited (#10082), then pass configs auto, p/javascript, p/typescript, p/owasp-top-ten, semgrep-custom-rules.yaml" ;;
     semgrep-rules) echo "next: semgrep reported no rules; check network access to the rule registry and that no ignore file drops every input, then rerun the gate" ;;
     semgrep-output) echo "next: the semgrep output could not be read; check python3 and the semgrep version, then rerun the gate" ;;
     semgrep-coverage) echo "next: semgrep did not scan every source input; check ignore files and file sizes, then rerun the gate" ;;
@@ -431,11 +431,12 @@ if [ "${#sources[@]}" -gt 0 ]; then
   # A wall-clock bound: with the stack unlimited, a runaway parse grows instead of crashing fast. timeout
   # exits 124 at the bound (137 after its KILL), which refuses as semgrep-status like any rc above 1.
   sem_bound="${SOLEUR_SEMGREP_BOUND_SECS:-900}"
-  case "$sem_bound" in '' | *[!0-9]*) sem_bound=900 ;; esac
+  case "$sem_bound" in '' | *[!0-9]* | 0 | 0*) sem_bound=900 ;; esac
   sem_cmd=("$(type -P semgrep)")
   sem_timeout="$(type -P timeout || type -P gtimeout || true)"
   if [ -n "$sem_timeout" ]; then
-    sem_cmd=("$sem_timeout" -k 10s "${sem_bound}s" "${sem_cmd[@]}")
+    # --foreground keeps semgrep in the gate's process group, so a Ctrl-C or a group kill reaches it.
+    sem_cmd=("$sem_timeout" -k 10s --foreground "${sem_bound}s" "${sem_cmd[@]}")
   fi
   attempt=0
   sem_rc=0
