@@ -827,8 +827,9 @@ on their `_PREV` keys.
    before the destructive replace; do not treat the GHCR coherence preflight as proof zot can serve the image.
 
    History (2026-11-28): the first replacement (run 46198436203) ran on an incident-scoped recovery image that a
-   temporary exact-digest exception in `server.tf` admitted (PR #13132). #13134 removed that exception, so the
-   preflight now refuses that image like any other stale one.
+   temporary exact-digest exception in `server.tf` admitted (PR #13132). The convergence replacement onto v0.415.1
+   (run 46203954064, step 5) retired it, and #13134 removed the exception, so the preflight now refuses that image
+   like any other stale one.
 
    Expected: the replace gate sees exactly its four allow-listed addresses, web-2 boots, and
    `soleur-wait-ready service cloudflared` passes (a failure emits a fresh-boot Sentry event and a Better Stack boot

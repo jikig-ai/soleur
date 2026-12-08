@@ -470,26 +470,30 @@ the test diff is the anchor for that.
 
 ### Pre-merge (PR)
 
-- [ ] AC1: `bash tests/scripts/test-host-image-coherence-preflight.sh` prints `=== 9 passed, 0 failed ===`, and the
+- [x] AC1: `bash tests/scripts/test-host-image-coherence-preflight.sh` prints `=== 9 passed, 0 failed ===`, and the
   RED run from Phase 1 against the unedited tree is recorded in the PR body (T7, T8, T9 failing).
-- [ ] AC2: `git grep -n -I -E 'v0415|v0\.415\.0|bc3e411c3c3a|8b7b79ba5513|zot_bridge_recovery|host_scripts_boot_hash' -- ':!**/archive/**' ':(exclude,glob)**/*remove-v0415*' ':(exclude,glob)**/*remove-v0415*/**' ':!knowledge-base/project/learnings/workflow-patterns/2026-11-29-an-outage-is-not-a-hold-re-read-the-deploy-pin-before-arming-a-merge.md'`
+- [x] AC2: `git grep -n -I -E 'v0415|v0\.415\.0|bc3e411c3c3a|8b7b79ba5513|zot_bridge_recovery|host_scripts_boot_hash' -- ':!**/archive/**' ':(exclude,glob)**/*remove-v0415*' ':(exclude,glob)**/*remove-v0415*/**' ':!knowledge-base/project/learnings/workflow-patterns/2026-11-29-an-outage-is-not-a-hold-re-read-the-deploy-pin-before-arming-a-merge.md'`
   returns nothing. The two glob excludes match this feature's own plan and spec dir by slug, before and after
   archival; `knowledge-base/INDEX.md` is gitignored, so `git grep` never reads it.
-- [ ] AC4: the two `terraform plan`/`apply` lines in the host jobs still carry `-var="image_name=${PINNED}"`
+  *Amended at work time (2026-12-08):* the command also excludes
+  `':!tests/scripts/test-host-image-coherence-preflight.sh'`. T7 must name `host_scripts_boot_hash` and
+  `zot_bridge_recovery` to assert their absence; with that exclude the grep returns nothing.
+- [x] AC4: the two `terraform plan`/`apply` lines in the host jobs still carry `-var="image_name=${PINNED}"`
   (T9 covers the console lines).
-- [ ] AC5: Phase 3.1 value check recorded: main's `local.host_scripts_boot_hash` (default image) equals the branch's
+- [x] AC5: Phase 3.1 value check recorded: main's `local.host_scripts_boot_hash` (default image) equals the branch's
   `local.host_scripts_content_hash`, and the branch value with the v0.415.0 digest as `image_name` is the same.
-- [ ] AC6: Phase 3.2 direct check recorded: no diff basename is in `host_script_files`.
+- [x] AC6: Phase 3.2 direct check recorded: no diff basename is in `host_script_files`.
 - [ ] AC7: the `infra-validation.yml` plan comment shows no change for `hcloud_server.web["web-1"]`,
   `hcloud_server.web["web-2"]`, `terraform_data.deploy_pipeline_fix` and `terraform_data.deploy_pipeline_fix_web2`.
 - [ ] AC8: the PR body cites the four convergence readings (§Convergence gate) and opens with the "What a merge
   does to production" line.
 - [ ] AC9: the PR body contains `Closes #13134`.
-- [ ] AC10: `shellcheck` clean on the two edited shell files, `actionlint` clean on the workflow,
+- [x] AC10 (actionlint: no new findings; the 14 shellcheck info/warning findings are identical on origin/main, and CI runs
+  actionlint only as the #7002 termination guard): `shellcheck` clean on the two edited shell files, `actionlint` clean on the workflow,
   `terraform fmt -check` clean on `server.tf`, `bash scripts/lint-orphan-test-suites.sh` passes, and
   `python3 scripts/lint-infra-no-human-steps.py --changed --base origin/main` passes (the CI invocation at
   `ci.yml:584`, not a hand-listed path set).
-- [ ] AC10b (positive replacement, not only absence): the runbook's step-4 dispatch block contains
+- [x] AC10b (positive replacement, not only absence): the runbook's step-4 dispatch block contains
   `-f image_tag=<vX.Y.Z>`, its history note cites runs 46198436203 and 46203954064 and #13134, and the workflow
   `image_tag` description equals the pre-shim text from `852b086502^`.
 
