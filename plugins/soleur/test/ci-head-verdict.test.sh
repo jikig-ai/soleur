@@ -556,7 +556,8 @@ row_W14() { local d; d=$(mkrow W14); setready "$d" "$(iso_at -3600)" "$(iso_at -
   setready "$d"; vrun "$d" ready-count "$PR"; ok W14.zero eq "$OUT" 0
   touch "$d/ready.fail"; vrun "$d" ready-count "$PR"; ok W14.error-rc rc_is 3; ok W14.error-no-stdout eq "$OUT" ""; }
 # W17 (#13707, TD5): `ready-count --lane` is ship's ready gate. It refuses (exit 4, READY_GATE line on stderr, no number on stdout)
-# unless this checkout's ratchet-ready/verdict reads `ok head=<HEAD>` AND the PR head is HEAD; without --lane nothing changes
+# unless this checkout's ratchet-ready/verdict AND ratchet-ready/token-sweep both read `ok head=<HEAD>` AND the PR head is HEAD
+# (N5: the token sweep gates ready mechanically, not by prose); without --lane nothing changes
 # (drain-prs and merge-pr ready a PR without the lane, ruling E1). The SUT runs inside a hermetic fixture repo so HEAD and the
 # git dir are the fixture's, never this checkout's.
 lane_repo() { ( source "$SCRIPT_DIR/lib/git-fixture-env.sh" && git_fixture_env "$1/repo" || exit 9
@@ -568,15 +569,59 @@ row_W17() { local d hh gd; d=$(mkrow W17); hh=$(lane_repo "$d"); ok W17.fixture-
   jqf "$d" pr.json ".head.sha = \"$hh\""; gd="$d/repo/.git"
   lrun "$d" --lane; ok W17.no-verdict-rc rc_is 4; ok W17.no-verdict-no-number eq "$OUT" ""
   ok W17.no-verdict-says eq "$(grep -c '^READY_GATE refuse: no READY_LANE ok for HEAD' <<<"$ERR")" 1
-  mkdir -p "$gd/ratchet-ready"; echo "ok head=$H" > "$gd/ratchet-ready/verdict"
+  mkdir -p "$gd/ratchet-ready"; echo "ok head=$hh" > "$gd/ratchet-ready/token-sweep"; echo "ok head=$H" > "$gd/ratchet-ready/verdict"
   lrun "$d" --lane; ok W17.other-head-rc rc_is 4; ok W17.other-head-no-number eq "$OUT" ""
-  echo "ok head=$hh" > "$gd/ratchet-ready/verdict"
+  echo "ok head=$hh" > "$gd/ratchet-ready/verdict"; rm -f "$gd/ratchet-ready/token-sweep"
+  lrun "$d" --lane; ok W17.sweep-missing-rc rc_is 4; ok W17.sweep-missing-no-number eq "$OUT" ""
+  ok W17.sweep-missing-says eq "$(grep -c "^READY_GATE refuse: no TOKEN_SWEEP ok for HEAD $hh (token-sweep=none)" <<<"$ERR")" 1
+  echo "ok head=$H" > "$gd/ratchet-ready/token-sweep"
+  lrun "$d" --lane; ok W17.sweep-other-head-rc rc_is 4; ok W17.sweep-other-head-no-number eq "$OUT" ""
+  ok W17.sweep-other-head-says eq "$(grep -c "^READY_GATE refuse: no TOKEN_SWEEP ok for HEAD $hh (token-sweep=ok head=$H)" <<<"$ERR")" 1
+  echo "ok head=$hh" > "$gd/ratchet-ready/token-sweep"
   lrun "$d" --lane; ok W17.match-rc rc_is 0; ok W17.match-count eq "$OUT" 1
   jqf "$d" pr.json ".head.sha = \"$H\""
   lrun "$d" --lane; ok W17.pr-head-moved-rc rc_is 4; ok W17.pr-head-moved-no-number eq "$OUT" ""
   ok W17.pr-head-moved-says eq "$(grep -c '^READY_GATE refuse: HEAD [0-9a-f]* is not the PR head' <<<"$ERR")" 1
-  rm -f "$gd/ratchet-ready/verdict"; lrun "$d"; ok W17.no-lane-unchanged-rc rc_is 0; ok W17.no-lane-count eq "$OUT" 1
+  rm -f "$gd/ratchet-ready/verdict" "$gd/ratchet-ready/token-sweep"; lrun "$d"; ok W17.no-lane-unchanged-rc rc_is 0; ok W17.no-lane-count eq "$OUT" 1
   vrun "$d" verdict "$PR" --lane; ok W17.lane-is-ready-count-only rc_is 2; }
+# W18 (#13707 N7): producer -> consumer. ready-run-wait.md's step-3 verdict block and its closed-set token-sweep block are
+# extracted VERBATIM between their markers and run in a hermetic fixture repo (the verdict block on a launched head with rc 0
+# and a PASS line; the token-sweep block against a stub preflight that selects nothing), then `ready-count --lane` reads what
+# they wrote and counts. A path renamed at either end reds this row: the script end through M142/M143, the doc end through the
+# in-row known negatives (a doc copy with one producer's write path renamed must leave --lane refusing).
+rrw_block() { # <doc> <marker>: the fence body between <!-- <marker>:start --> and :end, fence lines dropped
+  awk -v s="<!-- $2:start -->" -v e="<!-- $2:end -->" 'index($0, s) { on = 1; next } index($0, e) { on = 0; next }
+    on && /^[[:space:]]*```/ { next } on { print }' "$1"; }
+lane_produce() { # <dir> <doc>: runs both producers in <dir>/repo under the gh stub; prints their output
+  local d="$1" vb tb; vb=$(rrw_block "$2" ready-ratchet-lane-verdict); tb=$(rrw_block "$2" ready-token-sweep)
+  [[ -n "$vb" && -n "$tb" ]] || { echo "EXTRACT-EMPTY"; return 1; }
+  ( source "$SCRIPT_DIR/lib/git-fixture-env.sh" && git_fixture_env "$d/repo" || exit 99; cd "$d/repo" || exit 99
+    sd="$(git rev-parse --absolute-git-dir)/ratchet-ready"; rm -rf "$sd" && mkdir -p "$sd" || exit 99
+    echo "launched head=$(git rev-parse HEAD)" > "$sd/state"; echo 0 > "$sd/rc"
+    echo 'RATCHET_LANE verdict=PASS members=1 red=0 seconds=1 merge=ok' > "$sd/out"
+    local -a e=(env PATH="$BIN:$PATH" FX="$d" STUB_LOG="$d/log" STUB_PR="$PR" STUB_H="$H" CLAUDE_PLUGIN_ROOT="$d/plugin"); : > "$d/log"
+    "${e[@]}" bash -c "$vb" 2>&1; "${e[@]}" bash -c "$tb" 2>&1 ); }
+row_W18() { local d hh out m doc="$SCRIPT_DIR/../skills/ship/references/ready-run-wait.md"
+  d=$(mkrow W18); hh=$(lane_repo "$d"); ok W18.fixture-built test "${#hh}" = 40; jqf "$d" pr.json ".head.sha = \"$hh\""
+  mkdir -p "$d/plugin/scripts"; printf '#!/usr/bin/env bash\necho "TOKEN_SWEEP selected=0"\n' > "$d/plugin/scripts/token-sweep-preflight.sh"
+  out=$(lane_produce "$d" "$doc")
+  ok W18.verdict-block-prints-ok eq "$(grep -cx 'READY_LANE ok' <<<"$out")" 1
+  ok W18.token-block-prints-ok eq "$(grep -cx 'TOKEN_SWEEP ok' <<<"$out")" 1
+  ok W18.producers-made-no-gh-call nomiss "$d"
+  lrun "$d" --lane; ok W18.consumer-counts-rc rc_is 0; ok W18.consumer-counts eq "$OUT" 1
+  for m in verdict token-sweep; do
+    python3 - "$doc" "$SANDBOX/W18-$m.md" "$m" <<'PY2'
+import sys
+src, dst, name = sys.argv[1:4]
+t = open(src).read(); a = 'echo "ok head=$H" > "$D/' + name + '"'
+assert t.count(a) == 1, a
+open(dst, "w").write(t.replace(a, a[:-1] + '-renamed"'))
+PY2
+    ok "W18.known-negative-$m-renamed-landed" eq "$(grep -cF "\$D/$m-renamed" "$SANDBOX/W18-$m.md")" 1
+    out=$(lane_produce "$d" "$SANDBOX/W18-$m.md")
+    ok "W18.known-negative-$m-renamed-producers-still-ok" eq "$(grep -cx -e 'READY_LANE ok' -e 'TOKEN_SWEEP ok' <<<"$out")" 2
+    lrun "$d" --lane; ok "W18.known-negative-$m-renamed-is-refused" rc_is 4
+  done; }
 # W16 (#13543): the ready event is visible, no post-T run exists and the PR conflicts (mergeable_state dirty). GitHub builds no
 # merge ref for a conflicting PR, so no run can ever appear: the wait ends on the FIRST poll with reason=conflicting (exit 1),
 # the same reason `verdict` gives (V23), instead of spending the whole budget and reporting no-run.
@@ -1496,7 +1541,8 @@ run_row row_W11 "W11 erroring polls: api-error exit 3, never a measured negative
 run_row row_W12 "W12 newest event is T; no skew allowance"
 run_row row_W13 "W13 uncountable timeline fails closed (api-error)"
 run_row row_W14 "W14 ready-count counts ReadyForReviewEvents"
-run_row row_W17 "W17 ready-count --lane refuses without a ratchet-lane verdict for HEAD (exit 4)"
+run_row row_W17 "W17 ready-count --lane refuses without a ratchet-lane verdict and a token-sweep pass for HEAD (exit 4)"
+run_row row_W18 "W18 the documented verdict and token-sweep blocks write what ready-count --lane reads (producer -> consumer)"
 run_row row_W15 "W15 a missing tool still prints the wait marker (exit 3)"
 run_row row_W16 "W16 a conflicting PR with no run ends the wait on poll 1: conflicting"
 run_row row_W16b "W16b a clean-merging PR with no run stays no-run after the budget"
@@ -1736,20 +1782,25 @@ ADMIN_MERGE_READY_BIN="$REAL_AMR" mutant M130 'admin-merge-ready.sh}"' 'admin-me
 mutant M132 'if [[ -z "$h" || "$v" != "ok head=$h" ]]; then' 'if false; then' row_W17
 mutant M133 '[[ "$PR_SHA" == "$h" ]] || { echo' 'true || { echo' row_W17
 mutant M134 'if (( LANE == 1 )); then' 'if (( LANE == 7 )); then' row_W17
+# N5: the token-sweep predicate removed, then made head-agnostic. N7: the consumer's paths renamed (the doc end is W18's own known negatives).
+mutant M140 'if [[ "$t" != "ok head=$h" ]]; then' 'if false; then' row_W17
+mutant M141 'if [[ "$t" != "ok head=$h" ]]; then' 'if [[ "$t" != ok\ head=* ]]; then' row_W17
+mutant M142 'ratchet-ready/verdict" ]] && v="$(cat "$gd/ratchet-ready/verdict"' 'ratchet-ready/verdictX" ]] && v="$(cat "$gd/ratchet-ready/verdictX"' row_W18
+mutant M143 'ratchet-ready/token-sweep" ]] && t="$(cat "$gd/ratchet-ready/token-sweep"' 'ratchet-ready/token-sweepX" ]] && t="$(cat "$gd/ratchet-ready/token-sweepX"' row_W18
 mutant_selftest
 hermetic_selftest
 
 # ── the floor: every row counted, every verdict accounted for ──────────────────────────────
 # Reported through printf + exit, never through pass()/fail() (they are what it backstops).
 # MIN_ASSERTIONS and MIN_MUTANTS are LOWER BOUNDS (the measured counts at the last edit); raise them in the same edit as a new row.
-MIN_ASSERTIONS=1340
+MIN_ASSERTIONS=1362
 if [[ "$ASSERTED" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$ASSERTED" "$MIN_ASSERTIONS" >&2; exit 1
 fi
 if [[ $((passes + fails)) -ne "$VERDICTS_EXPECTED" ]]; then
   printf '[FATAL] accounting: %s verdicts recorded for %s rows and mutants\n' "$((passes + fails))" "$VERDICTS_EXPECTED" >&2; exit 1
 fi
-MIN_MUTANTS=169
+MIN_MUTANTS=173
 if [[ "$MUT_RUN" -lt "$MIN_MUTANTS" ]]; then
   printf '[FATAL] mutation floor: only %s mutants ran, floor is %s\n' "$MUT_RUN" "$MIN_MUTANTS" >&2; exit 1
 fi

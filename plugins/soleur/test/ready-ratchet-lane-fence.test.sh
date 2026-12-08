@@ -8,8 +8,9 @@
 # `^RATCHET_LANE verdict=` line matches `^RATCHET_LANE verdict=PASS( |$)`; or the launcher recorded `skipped-absent`.
 # No automatic rerun (R5). merge-pr's and drain-prs's ready sites are outside this property (E1, #13718).
 #
-# The gate (step 4) opens ship's `gh pr ready` block: it refuses unless the verdict block wrote `ok head=<HEAD>` and
-# HEAD is the PR's headRefOid. The launcher records the lane's pid and refuses a second lane while it lives.
+# The gate (step 4) opens ship's `gh pr ready` block: it refuses unless the verdict block wrote `ok head=<HEAD>` to
+# ratchet-ready/verdict, the token-sweep fence wrote `ok head=<HEAD>` to ratchet-ready/token-sweep, and HEAD is the PR's
+# headRefOid. The launcher records the lane's pid and refuses a second lane while it lives.
 # The closed-set TOKEN_SWEEP fence of the same doc is the other ready guard run here (T rows).
 #
 # ASSEMBLY. The five marker-delimited blocks of skills/ship/references/ready-run-wait.md (launch, the Monitor wait,
@@ -19,7 +20,7 @@
 # stub lane and a fast `sleep`. The mock `gh` is argv-exact: every call the fences make is modelled with its exact
 # argv, anything else exits 64 and lands in a refusal log that every row asserts empty.
 #
-#   bash ready-ratchet-lane-fence.test.sh       driver: 5 extraction rows + 35 behaviour rows + the mutation matrix
+#   bash ready-ratchet-lane-fence.test.sh       driver: 5 extraction rows + 39 behaviour rows + the mutation matrix
 #   RLF_DOC=<doc> RLF_ONLY=<row> bash ...       one run over a (mutant) doc, used by the mutation rows
 export TMPDIR="${TMPDIR:-/var/tmp}"
 set -uo pipefail
@@ -102,7 +103,7 @@ mk_bin "$BIN" 1 && mk_bin "$BIN_NOSETSID" 0 || { echo "FATAL: sandbox bin build 
 
 # mk_row <name> [nolane]: a scratch repo (hooksPath holding only pre-commit), its gh dir and lane files.
 mk_row() {
-  R="$WORK/row-$1"; REPO="$R/repo"; LAUNCH_OUT=""; WAIT_RC=""; VERDICT=""; OUT=""; RC=""
+  R="$WORK/row-$1"; REPO="$R/repo"; LAUNCH_OUT=""; WAIT_RC=""; WAIT_OUT=""; VERDICT=""; OUT=""; RC=""
   assert_fixture_dir "$R"
   mkdir -p "$REPO" "$R/hooks" "$R/gh" || return 1
   printf '#!/bin/sh\nexit 0\n' > "$R/hooks/pre-commit"; chmod +x "$R/hooks/pre-commit"
@@ -129,12 +130,13 @@ STUB
   STATE_DIR="$(git -C "$REPO" rev-parse --absolute-git-dir)/ratchet-ready"
 }
 lane_says() { printf '%s\n' "$1" > "$R/lane.out"; echo "$2" > "$R/lane.rc"; }
-# run_block <block> [cwd] [bin] [timeout-s]: runs an extracted block in the row's sandbox; sets OUT and RC.
+# run_block <block> [cwd] [bin] [timeout-s]: runs an extracted block in the row's sandbox; sets OUT and RC. RB_ROOT, when
+# set (even empty), replaces the plugin root the block sees.
 run_block() {
   local blk="$1" cwd="${2:-$REPO}" bin="${3:-$BIN}" to="${4:-20}"
   OUT="$(cd "$cwd" && "$REAL_TIMEOUT" "$to" env PATH="$bin" GH_DIR="$R/gh" LANE_CALLS="$R/calls" LANE_OUT_FILE="$R/lane.out" \
     LANE_RC_FILE="$R/lane.rc" REAL_SLEEP="$REAL_SLEEP" LANE_DELAY="${LANE_DELAY:-}" LANE_KILL="${LANE_KILL:-}" \
-    CLAUDE_PLUGIN_ROOT="$R/plugin" bash "$BLK/$blk.sh" 2>&1)"; RC=$?
+    CLAUDE_PLUGIN_ROOT="${RB_ROOT-$R/plugin}" bash "$BLK/$blk.sh" 2>&1)"; RC=$?
 }
 # pf_says <rc> <output>: the stub token-sweep preflight under $R/plugin prints <output> and exits <rc>.
 pf_says() {
@@ -149,10 +151,12 @@ spawn_dead() { bash -c ':' & DEAD=$!; wait "$DEAD"; }
 full() {
   local cwd="${1:-$REPO}" bin="${2:-$BIN}" wt="${3:-20}"
   run_block launch "$cwd" "$bin"; LAUNCH_OUT="$OUT"
-  run_block wait "$cwd" "$bin" "$wt"; WAIT_RC=$RC
+  run_block wait "$cwd" "$bin" "$wt"; WAIT_RC=$RC; WAIT_OUT="$OUT"
   run_block verdict "$cwd" "$bin"; VERDICT="$OUT"
 }
 calls() { grep -c '^called$' "$R/calls"; }
+# sweep_ok: the token-sweep fence passes on this head (nothing owed), so it writes ratchet-ready/token-sweep.
+sweep_ok() { pf_says 0 'TOKEN_SWEEP selected=0' && run_block token && [[ "$RC" == 0 ]]; }
 ok_line() { grep -q '^READY_LANE ok' <<<"$VERDICT"; }
 want() { [[ -z "$ONLY" || "$ONLY" == "$1" ]]; }
 row() {  # <label> <condition-rc>: also red when the argv-exact gh mock refused any call in this row
@@ -195,9 +199,11 @@ if (( EXTRACT_OK )); then
       && ! grep -q 'red-on-main-quarantine' <<<"$VERDICT"
     row "R11 RED with main green on that suite -> refuse naming the branch fix" $?; fi
   if want R12; then mk_row r12; LANE_KILL=1
-    full "$REPO" "$BIN" 3; LANE_KILL=""
-    ! ok_line && grep -q '^READY_LANE refuse: no verdict line (killed or reaped)' <<<"$VERDICT" && [[ ! -e "$STATE_DIR/rc" ]]
-    row "R12 killed run (launched, no rc file once the lane is gone) -> refuse 'no verdict line'" $?; fi
+    full "$REPO" "$BIN" 10; LANE_KILL=""; P12="$(cat "$STATE_DIR/pid" 2>/dev/null)"
+    # The wait must END because the lane's own pid (written by the launcher) died, not on its timeout (rc 124).
+    [[ "$WAIT_RC" == 0 && "$WAIT_OUT" == "RATCHET_READY settled" && "$P12" =~ ^[0-9]+$ ]] && ! kill -0 "$P12" 2>/dev/null \
+      && ! ok_line && grep -q '^READY_LANE refuse: no verdict line (killed or reaped)' <<<"$VERDICT" && [[ ! -e "$STATE_DIR/rc" ]]
+    row "R12 killed run (launched, the launcher's pid file names the dead lane, no rc file) -> the wait settles, refuse 'no verdict line'" $?; fi
   if want R13; then mk_row r13; assert_fixture_dir "$STATE_DIR"
     # (a) The launcher clears an earlier run's files: a stale rc 0 + PASS must not answer for this run.
     mkdir -p "$STATE_DIR"; echo 0 > "$STATE_DIR/rc"; echo 'RATCHET_LANE verdict=PASS members=1 red=0 seconds=1 merge=ok' > "$STATE_DIR/out"
@@ -267,7 +273,7 @@ if (( EXTRACT_OK )); then
     else run_block launch-bad; [[ "$RC" == 2 ]] && grep -q '^RATCHET_READY refused: PR= must be' <<<"$OUT" && [[ ! -s "$R/calls" && ! -s "$R/gh/calls" ]]; fi
     row "R25 a PR value that is not digits -> the launcher refuses before any gh call" $?; fi
   # Gate rows: step 4 opens ship's ready block.
-  if want G1; then mk_row g1; full; run_block gate
+  if want G1; then mk_row g1; full; sweep_ok; run_block gate
     ok_line && [[ "$RC" == 0 && "$(cat "$STATE_DIR/verdict")" == "ok head=$HEADSHA" ]] && grep -qx "READY_GATE ok head=$HEADSHA" <<<"$OUT"
     row "G1 READY_LANE ok writes ok head=<HEAD>; the gate passes" $?; fi
   if want G2; then mk_row g2; lane_says 'RATCHET_LANE verdict=RED members=1 red=1 seconds=1 merge=ok' 1
@@ -278,7 +284,7 @@ if (( EXTRACT_OK )); then
     git -C "$REPO" commit -q --allow-empty -m later && git -C "$REPO" rev-parse HEAD > "$R/gh/head"; run_block gate
     [[ "$RC" == 1 ]] && grep -q "^READY_GATE refuse: no READY_LANE ok for this HEAD (verdict=ok head=$HEADSHA)" <<<"$OUT"
     row "G3 a verdict for an earlier head (stale) -> the gate refuses" $?; fi
-  if want G4; then mk_row g4; full; echo 1111111111111111111111111111111111111111 > "$R/gh/head"; run_block gate
+  if want G4; then mk_row g4; full; sweep_ok; echo 1111111111111111111111111111111111111111 > "$R/gh/head"; run_block gate
     [[ "$RC" == 1 ]] && grep -q "^READY_GATE refuse: HEAD is not the PR's headRefOid" <<<"$OUT"
     row "G4 a verdict for HEAD while the PR points at another head -> the gate refuses" $?; fi
   if want G5; then mk_row g5; mkdir -p "$STATE_DIR"; spawn_live
@@ -286,6 +292,9 @@ if (( EXTRACT_OK )); then
     run_block launch; LAUNCH_OUT="$OUT"; run_block verdict; VERDICT="$OUT"; run_block gate; kill "$LIVE" 2>/dev/null; wait "$LIVE" 2>/dev/null
     grep -q '^READY_LANE refuse: lane-running' <<<"$VERDICT" && [[ "$RC" == 1 && ! -e "$STATE_DIR/verdict" ]]
     row "G5 a refusal clears an earlier ok verdict; the gate refuses" $?; fi
+  if want G6; then mk_row g6; full; run_block gate
+    ok_line && [[ "$RC" == 1 && ! -e "$STATE_DIR/token-sweep" ]] && grep -qx 'READY_GATE refuse: no TOKEN_SWEEP ok for this HEAD (token-sweep=none); run the token-sweep block' <<<"$OUT"
+    row "G6 a lane ok with no token-sweep pass for this head -> the gate refuses naming the token sweep" $?; fi
   # Token-sweep rows: the TOKEN_SWEEP fence against a stub preflight.
   if want T1; then mk_row t1; pf_says 0 $'TOKEN_SWEEP suite=s.test.sh token=t1 hits=2 run=touch tok-ran\nTOKEN_SWEEP selected=1'
     run_block token; [[ "$RC" == 0 && -e "$REPO/tok-ran" ]] && grep -qx 'TOKEN_SWEEP ok' <<<"$OUT"
@@ -303,6 +312,23 @@ if (( EXTRACT_OK )); then
   if want T5; then mk_row t5; pf_says 0 'TOKEN_SWEEP selected=0'
     run_block token; [[ "$RC" == 0 ]] && grep -qx 'TOKEN_SWEEP ok' <<<"$OUT"
     row "T5 selected=0 -> TOKEN_SWEEP ok (nothing owed)" $?; fi
+  if want T6; then mk_row t6; mkdir -p "$STATE_DIR"; echo "ok head=$HEADSHA" > "$STATE_DIR/token-sweep"
+    pf_says 0 $'TOKEN_SWEEP suite=s.test.sh token=t1 hits=1 run=exit 3\nTOKEN_SWEEP selected=1'
+    run_block token; [[ "$RC" == 1 && ! -e "$STATE_DIR/token-sweep" ]]; a=$?
+    pf_says 0 'TOKEN_SWEEP selected=0'; run_block token
+    [[ "$RC" == 0 && "$(cat "$STATE_DIR/token-sweep" 2>/dev/null)" == "ok head=$HEADSHA" ]] && grep -qx 'TOKEN_SWEEP ok' <<<"$OUT"; b=$?
+    [[ "$a$b" == 00 ]]; row "T6 the fence clears an earlier token-sweep file and writes ok head=<HEAD> only with TOKEN_SWEEP ok" $?; fi
+  if want T7; then mk_row t7; printf 'suite\ttoken\n' > "$REPO/scripts/token-sweep-registry.tsv"
+    git -C "$REPO" remote add origin "$R/no-such-remote.git"; pf_says 0 'TOKEN_SWEEP selected=0'
+    run_block token
+    [[ "$RC" == 1 && ! -e "$STATE_DIR/token-sweep" ]] && ! grep -q '^TOKEN_SWEEP selected=\|^TOKEN_SWEEP ok' <<<"$OUT" \
+      && grep -qx 'TOKEN_SWEEP blocked: fetching origin/main failed; a stale base can select too few sweeps. Fix the fetch (network, credentials), then run this block again' <<<"$OUT"
+    row "T7 registry present and the origin/main fetch fails -> blocked with a remedy, the preflight never runs, no token-sweep file" $?; fi
+  if want T8; then mk_row t8; mkdir -p "$STATE_DIR"; echo "ok head=$HEADSHA" > "$STATE_DIR/token-sweep"; pf_says 0 'TOKEN_SWEEP selected=0'
+    RB_ROOT="" run_block token
+    [[ "$RC" == 2 && ! -e "$STATE_DIR/token-sweep" ]] && ! grep -q '^TOKEN_SWEEP ok' <<<"$OUT" \
+      && grep -qx 'TOKEN_SWEEP blocked: plugin root unset — set it as the top of this file says (export CLAUDE_PLUGIN_ROOT=<root>), then run this block again' <<<"$OUT"
+    row "T8 plugin root unset -> blocked naming the root (rc 2), an earlier token-sweep file is cleared" $?; fi
 fi
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -369,14 +395,20 @@ PY
   mrow 32 T3 "token sweep skips the preflight-missing check" 's.replace("[ -f \"$PF\" ] || {", "true || {")'
   mrow 33 T4 "token sweep ignores a red suite" 's.replace("echo \"TOKEN_SWEEP red: $run\"; red=1; }", "echo \"TOKEN_SWEEP red: $run\"; }")'
   mrow 34 extraction "delete the token-sweep markers" 's.replace("<!-- ready-token-sweep:", "<!-- deleted-")'
+  mrow 35 R12 "the launcher writes no pid" 's.replace("bash -c '"'"'echo $$ > \"$4\"; bash \"$1\"", "bash -c '"'"'bash \"$1\"")'
+  mrow 36 G6 "gate ignores the token-sweep file" 's.replace("elif [ \"$S\" != \"ok head=$H\" ]; then", "elif false; then")'
+  mrow 37 T6 "token sweep keeps an earlier token-sweep file" 's.replace("mkdir -p \"$D\" && rm -f \"$D/token-sweep\" || exit 2", "mkdir -p \"$D\" || exit 2")'
+  mrow 38 T6 "TOKEN_SWEEP ok writes no token-sweep file" 's.replace("echo \"ok head=$H\" > \"$D/token-sweep\" || exit 2; ", "")'
+  mrow 39 T7 "token sweep ignores a failed origin/main fetch" 's.replace("git fetch --no-tags --quiet origin main || {", "git fetch --no-tags --quiet origin main || true || {")'
+  mrow 40 T8 "token sweep skips the plugin-root check" 's.replace("[ -n \"${CLAUDE_PLUGIN_ROOT}\" ] || {", "true || {")'
 fi
 
 # Anti-vacuity floor, reported without the helpers it backstops. SELFTEST_PASSES is the instrument self-test's pass.
-# 5 extraction rows + 35 behaviour rows (R01-R25, G1-G5, T1-T5) + 34 mutation rows = 74. A mutant run (RLF_ONLY)
+# 5 extraction rows + 39 behaviour rows (R01-R25, G1-G6, T1-T8) + 40 mutation rows = 84. A mutant run (RLF_ONLY)
 # executes one row and ends here by design: mutation rows score on the named [FAIL] label, never on this exit code.
 SELFTEST_PASSES=1
 TOTAL=$((PASSES + FAILS - SELFTEST_PASSES))
-FLOOR=74
+FLOOR=84
 if (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d) — the suite is not exercising what it claims\n' "$TOTAL" "$FLOOR"
   exit 1
