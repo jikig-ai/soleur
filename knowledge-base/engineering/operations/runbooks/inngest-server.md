@@ -2900,6 +2900,37 @@ third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once 
 The carrier comment in `inngest-bootstrap.sh` (it said the server "polls the co-located web-platform") was refreshed by
 #12742, which changes that file for a real reason (the schema-10 emitter), so no comment-only image release was minted.
 
+## Pre-destroy interlocks and the rehearsal (#10544, #13204, #13360, #13535, #13663)
+
+Why these exist: ADR-100 addendum 2026-12-08. This section is the operator recipe.
+
+**Before any replace, rehearse.** The rehearsal is read-only (it stops before any apply) and is the only place the
+exact real-dispatch command is printed. It still needs the operator's go for this exact command:
+
+```bash
+gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f plan_only=true -f reason="rehearsal: read the live id and the interlock verdicts"
+```
+
+Its step summary carries the inherited-flag finding (from the #8252 step), each interlock verdict, the live host id
+and the real-dispatch command with `expected_inngest_server_id` filled in. A real replace is a second, separately
+approved dispatch of that printed command.
+
+**Reading a refusal.** `gh run view <run-id> --log | grep '::error::\['` gives one line per refusal; when the host was
+born or replaced but never emitted, the run log carries the `scripts/betterstack-query.sh` read for its first probe row.
+
+| Tag | Meaning | Remedy |
+|---|---|---|
+| `image-version-mismatch` | the pinned bootstrap image bakes a CLI version or sha different from `inngest.tf` | baked OLDER: wait for the auto-authored pin PR (`inngest-cli.provenance.md` step 7), then re-dispatch; baked NEWER: the pin was reverted ahead of the image, restore the previous known-good pin |
+| `scope-out-of-ledger` | the pinned CLI version or arch is not the build ledger row 6 names as verified | the hop-1 re-take and its evidence comment, then the ledger sentence; editing the sentence alone is not the remedy |
+| `scope-ledger-unreadable` | the ledger row is missing, duplicated, or carries zero or two verified sentences | repair the ledger row |
+| `foreign-secret-name` | `soleur-inngest/prd` holds a name the boot isolation check rejects (names only, never values) | remove the name from the config, or admit it in the `CHKEOF` check in `cloud-init-inngest.yml` |
+| `names-floor` | fewer than six admitted names | restore the missing admitted secrets |
+| `id-pin-missing` / `id-pin-mismatch` | the pin is absent, malformed, or disagrees with state or the live read | rehearse again, read the live id, approve the new printed command; no destroy happened |
+| `instrument-fault` | a read failed (Doppler, crane, the ledger, the plan); never a pass, never downgraded | re-run; if it persists, the stage name and exit code in the line say which read |
+
+**The zot half of #13204 is not gated** (#13758). If the new host cannot pull the pinned digest from zot, backfill it:
+`gh workflow run build-inngest-bootstrap-image.yml --ref main -f ref=vinngest-v<X.Y.Z of the IREF pin> -f mirror_only=true` (digest-preserving; never the default rebuild, which moves the pinned digest).
+
 ## Stale app rows: `op=archive-stale-apps` (#12742)
 
 **Why the rows exist and persist.** The dedicated host keeps one app row per URL it has ever synced, in its Supabase
