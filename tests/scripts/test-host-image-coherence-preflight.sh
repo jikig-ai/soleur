@@ -144,18 +144,23 @@ t_missing_pinned_aborts() {
 #    argument is exactly `host_scripts_content_hash = local.host_scripts_content_hash`; the local
 #    is exactly the three-line tree hash; the file list it hashes is string literals only; no
 #    image-keyed exception identifiers remain.
-#  - cloud-init.yml: `STAGE=verify`, the boot-identical recompute and the compare are three
-#    adjacent lines; SEED, GOT and the rendered hash are each assigned once; HOST_SCRIPTS_HASH is touched
-#    by its assignment and the compare only; no template logic inside the host-script extraction
-#    block (no `%{`, no `${...}` other than a bare variable), every template token in the whole
-#    file is one of a closed set of one-line forms (bare `${name}`, `%{ if name ~}`, `%{ else ~}`,
-#    `%{ endif ~}`, and the `$${` / `%%{` escapes), the block sits at directive depth 0, and no
-#    `/* */` comment in server.tf.
+#  - cloud-init.yml (cloud_init_failures, read the way templatefile(), YAML and sh read it): lines
+#    split on a newline only, with no other line separator, odd whitespace or control character;
+#    every template token in the file is a form of a closed subset (bare `${name}`, `%{ if name ~}`
+#    / `%{ else ~}` / `%{ endif ~}` alone on a line, the `$${` / `%%{` escapes); the extraction
+#    block holds no directive, uses only BLOCK_VARS, and sits at directive depth 0; `STAGE=verify`,
+#    the boot-identical recompute and the compare are three adjacent lines between BEGIN and END;
+#    the file rendered with every `if` true and with every `if` false parses as YAML with exactly
+#    one top-level runcmd item running those three lines; `SEED=` and `GOT=` each appear on one
+#    code line; HOST_SCRIPTS_HASH is touched by its assignment and the compare only. A self-test
+#    runs render() on a probe and the whole check on known-bad edits of the real file.
+#  - server.tf: no `/* */` block comment in code (outside strings and trailing comments).
 # Contract limits (not guarded here): another .tf file that renders cloud-init.yml or defines the
-# hash local, the values server.tf passes for the block's other template variables, and shell
-# control flow (`if false; then` ... `fi`, an early `exit 0`) around the verify lines, inside the
-# block or wrapped around it from outside. The block's own shell has loops and ifs, so this is
-# not a closed list a line pin can state.
+# hash local; the values server.tf passes for the block's other template variables; if-valuations
+# other than all-true and all-false; shell that rebinds SEED or GOT other than by `NAME=` (`read`,
+# `for`, `printf -v`); and shell control flow (`if false; then` ... `fi`, an early `exit 0`)
+# around the verify lines, inside the block or wrapped around it from outside. The block's own
+# shell has loops and ifs, so this is not a closed list a line pin can state.
 # Tracked in #13737.
 t_boot_hash_is_tree_hash() {
   local detail rc=0
@@ -163,6 +168,8 @@ t_boot_hash_is_tree_hash() {
 import re
 import sys
 from pathlib import Path
+
+import yaml
 
 root = Path(sys.argv[1])
 failures = []
@@ -179,7 +186,17 @@ if failures != ["self-test"]:
 failures.clear()
 
 def code_lines(path):
-    return [l.strip() for l in (root / path).read_text().splitlines()]
+    # Split on "\n" only, the one line break /bin/sh, YAML's block scalar and this test agree on.
+    # Python's splitlines() also breaks on \r, \x0b, \x0c, \x1c-\x1e, \x85, \u2028 and \u2029; a
+    # separator like that inside a `#` comment line would show this test the verify lines while sh
+    # reads them as one comment. So refuse every whitespace character other than space, tab and
+    # newline, and every other control character, anywhere in the file (comments included).
+    # newline="": read_text() would turn \r\n into \n and hide a CR that sh reads.
+    text = (root / path).open(encoding="utf-8", newline="").read()
+    odd = sorted({f"U+{ord(c):04X}" for c in text
+                  if (c.isspace() and c not in " \t\n") or (ord(c) < 0x20 and c not in "\t\n") or ord(c) == 0x7F})
+    check(f"{path}: no line separator, odd whitespace or control character (found {odd})", not odd)
+    return [l.strip() for l in text.split("\n")]
 
 def is_comment(line):
     return line.startswith("#") or line.startswith("//")
@@ -188,8 +205,13 @@ def exact(lines, want):
     return [i for i, l in enumerate(lines) if l == want]
 
 server = code_lines("apps/web-platform/infra/server.tf")
+def hcl_code(line):
+    # The line with its string literals blanked and any trailing `#` / `//` comment cut, so a
+    # `/*` inside "/etc/default/*" or after a trailing comment is not read as a block comment.
+    line = re.sub(r'"(?:[^"\\]|\\.)*"', '""', line)
+    return re.split(r"#|//", line, maxsplit=1)[0]
 check("server.tf has no /* */ block comments (a commented-out definition would satisfy the pins)",
-      not any("/*" in l for l in server if not is_comment(l)))
+      not any("/*" in hcl_code(l) for l in server if not is_comment(l)))
 code = [l for l in server if not is_comment(l)]
 check("templatefile arg is exactly `host_scripts_content_hash = local.host_scripts_content_hash`",
       len([l for l in code if re.fullmatch(r"host_scripts_content_hash\s*=\s*local\.host_scripts_content_hash", l)]) == 1)
@@ -216,87 +238,205 @@ check("host_script_files is a literal list of file names", items_ok)
 for ident in ("host_scripts_boot_hash", "zot_bridge_recovery"):
     check(f"identifier {ident} absent from server.tf", not any(ident in l for l in server))
 
-ci = code_lines("apps/web-platform/infra/cloud-init.yml")
-assign = exact(ci, "HOST_SCRIPTS_HASH='${host_scripts_content_hash}'")
-got = exact(ci, "GOT=$(cd \"$SEED\" && find . -type f -exec sha256sum {} + | awk '{print $1}' | LC_ALL=C sort | tr -d '\\n' | sha256sum | awk '{print $1}')")
-cmp = exact(ci, '[ "$GOT" = "$HOST_SCRIPTS_HASH" ] || exit 1')
-for label, hits in (("rendered-hash assignment", assign), ("recompute", got), ("compare", cmp)):
-    check(f"cloud-init: {label} line present exactly once (found {len(hits)})", len(hits) == 1)
-check("cloud-init: rendered hash, then recompute, then compare",
-      len(assign) == len(got) == len(cmp) == 1 and assign[0] < got[0] < cmp[0])
-check("cloud-init: `STAGE=verify`, recompute and compare are three adjacent lines",
-      len(got) == 1 and got[0] >= 1 and ci[got[0] - 1] == "STAGE=verify"
-      and got[0] + 1 < len(ci) and ci[got[0] + 1] == '[ "$GOT" = "$HOST_SCRIPTS_HASH" ] || exit 1')
-ci_code = [l for l in ci if not is_comment(l)]
-b = exact(ci, "# BEGIN host-script extraction (#5921) \u2014 verify + launch the baked bootstrap installer.")
-e = exact(ci, "# END host-script extraction (#5921)")
-# Every line, comments included: templatefile() renders template code on a `#` line too.
-block = ci[b[0]:e[0]] if len(b) == len(e) == 1 and b[0] < e[0] else None
-check("cloud-init: exactly one host-script extraction block", block is not None)
-# The boot check must render: its lines sit inside the block, which holds no directive and sits at
-# depth 0 (checked below). Present-once anywhere is not enough: moved under a false `%{ if }` or an
-# `%{ else ~}` branch outside the markers, they would drop from user_data with the markers intact.
-check("cloud-init: rendered hash, recompute and compare sit between BEGIN and END",
-      block is not None and len(assign) == len(got) == len(cmp) == 1
-      and b[0] < assign[0] < got[0] < cmp[0] < e[0])
-# Template logic inside the block is the exception's shape: refuse every %{ directive, and every
-# ${...} interpolation that is not one of the block's reviewed template variables (a ternary, a
-# call or a new variable computed in server.tf can rewrite the boot check).
+CMP = '[ "$GOT" = "$HOST_SCRIPTS_HASH" ] || exit 1'
+GOT_LINE = "GOT=$(cd \"$SEED\" && find . -type f -exec sha256sum {} + | awk '{print $1}' | LC_ALL=C sort | tr -d '\\n' | sha256sum | awk '{print $1}')"
+BEGIN_PREFIX = "# BEGIN host-script extraction (#5921)"
+END_LINE = "# END host-script extraction (#5921)"
+# The block's reviewed template variables. A new `${name}` inside the block must be added here.
 BLOCK_VARS = {"host_name", "host_scripts_content_hash", "image_name", "private_ip", "registry_endpoint",
               "sentry_dsn", "webhook_deploy_secret", "zot_pull_token", "zot_pull_user"}
-logic = [l for l in (block or []) if "%{" in l
-         or any(x not in BLOCK_VARS for x in re.findall(r"(?<!\$)\$\{([^}]*)\}", l))]
-check(f"cloud-init: template logic inside the extraction block: {logic}", not logic)
-# A template token OUTSIDE the block can still drop it: `%{ if false ~}` before BEGIN and
-# `%{ endif ~}` after END, or the same split over two lines, with a comment before the keyword, or a
-# `${"" /*` ... `*/}` comment or a heredoc spanning the block. So tokenize every line of the file
-# (templatefile() reads comments too) left to right the way Terraform's lexer does: `$${` and
-# `%%{` are literal escapes, and every other `${` / `%{` must be one of the closed one-line forms
-# below. Anything else is refused, which also makes the nesting count below exact.
-INTERP = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
-DIRECTIVE = re.compile(r"%\{ (if [a-z_]+|else|endif) ~\}")
-depth, depth_at_b, bad = 0, None, []
-for i, l in enumerate(ci):
-    if len(b) == 1 and i == b[0]:
-        depth_at_b = depth
-    j = 0
-    while j < len(l):
-        if l.startswith("$${", j) or l.startswith("%%{", j):
+# The closed template subset this test models exactly. cloud-init.yml uses nothing else today. A
+# new form needs a rule in DEPTH and in render() below, or a template can open before BEGIN and
+# close after END with this test green (a `%{ for }` added to DIRECTIVE alone does exactly that).
+NAME = r"[A-Za-z_][A-Za-z0-9_]*"
+INTERP = re.compile(r"\$\{(" + NAME + r")\}")
+DIRECTIVE = re.compile(r"%\{ (if " + NAME + r"|else|endif) ~\}")
+DEPTH = {"if": 1, "else": 0, "endif": -1}
+PLACEHOLDER = "T7PLACEHOLDER"
+
+
+def odd_chars(text):
+    # Python's splitlines() breaks on \r, \x0b, \x0c, \x1c-\x1e, \x85,   and  ; /bin/sh,
+    # YAML's block scalar and Terraform break on "\n" only. A separator inside a `#` comment line
+    # would show this test the verify lines while sh reads them as one comment.
+    return sorted({f"U+{ord(c):04X}" for c in text
+                   if (c.isspace() and c not in " \t\n") or (ord(c) < 0x20 and c not in "\t\n")
+                   or ord(c) == 0x7F})
+
+
+def subst(line):
+    # Terraform's lexer, left to right, over the closed subset: `$${` and `%%{` are escapes.
+    out, j = [], 0
+    while j < len(line):
+        if line.startswith("$${", j) or line.startswith("%%{", j):
+            out.append(line[j + 1:j + 3])
             j += 3
-        elif l.startswith("${", j):
-            m = INTERP.match(l, j)
-            if not m:
-                bad.append(f"{i + 1}: {l[j:j + 40]}")
-            j = m.end() if m else j + 2
-        elif l.startswith("%{", j):
-            m = DIRECTIVE.match(l, j)
-            if not m:
-                bad.append(f"{i + 1}: {l[j:j + 40]}")
-                j += 2
-                continue
+            continue
+        m = INTERP.match(line, j) if line.startswith("${", j) else None
+        if m:
+            out.append(PLACEHOLDER)
+            j = m.end()
+            continue
+        out.append(line[j])
+        j += 1
+    return "".join(out)
+
+
+def render(raw, value):
+    # A directive is alone on its line and ends in `~}`, which strips that line's newline, so the
+    # line renders as nothing (measured with `terraform console`). Every `if` takes `value`.
+    out, stack = [], []
+    for line in raw:
+        m = DIRECTIVE.fullmatch(line)
+        if m:
             kw = m.group(1).split()[0]
             if kw == "if":
-                depth += 1
-            elif kw == "endif":
-                depth -= 1
-            if depth < 0 or (kw == "else" and depth == 0):
-                bad.append(f"{i + 1}: unbalanced {kw}")
-            j = m.end()
-        else:
-            j += 1
-check(f"cloud-init: every template token is a closed one-line form and directives balance: {bad}",
-      not bad and depth == 0)
-check(f"cloud-init: extraction block is not inside a template directive (depth at BEGIN {depth_at_b})",
-      depth_at_b == 0)
-def where(rx):
-    return [f"{i + 1}: {l}" for i, l in enumerate(ci) if not is_comment(l) and re.search(rx, l)]
-seed_at, got_at = where(r"\bSEED="), where(r"\bGOT=")
-check(f"cloud-init: SEED assigned on exactly 1 code line (found {seed_at})", len(seed_at) == 1)
-check(f"cloud-init: GOT assigned on exactly 1 code line (found {got_at})", len(got_at) == 1)
-check("cloud-init: HOST_SCRIPTS_HASH on exactly 2 code lines (assignment + compare)",
-      len([l for l in ci_code if "HOST_SCRIPTS_HASH" in l]) == 2)
-check("cloud-init: host_scripts_content_hash on exactly 1 code line",
-      len([l for l in ci_code if "host_scripts_content_hash" in l]) == 1)
+                stack.append(value)
+            elif kw == "else" and stack:
+                stack[-1] = not stack[-1]
+            elif kw == "endif" and stack:
+                stack.pop()
+            continue
+        if all(stack):
+            out.append(subst(line))
+    return "\n".join(out)
+
+
+def cloud_init_failures(text):
+    fails = []
+
+    def need(name, condition):
+        if not condition:
+            fails.append(name)
+
+    odd = odd_chars(text)
+    need(f"cloud-init: no line separator, odd whitespace or control character (found {odd})", not odd)
+    raw = text.split("\n")
+    ci = [l.strip() for l in raw]
+    assign = exact(ci, "HOST_SCRIPTS_HASH='${host_scripts_content_hash}'")
+    got = exact(ci, GOT_LINE)
+    cmp = exact(ci, CMP)
+    for label, hits in (("rendered-hash assignment", assign), ("recompute", got), ("compare", cmp)):
+        need(f"cloud-init: {label} line present exactly once (found {len(hits)})", len(hits) == 1)
+    need("cloud-init: `STAGE=verify`, recompute and compare are three adjacent lines",
+         len(got) == 1 and got[0] >= 1 and ci[got[0] - 1] == "STAGE=verify"
+         and got[0] + 1 < len(ci) and ci[got[0] + 1] == CMP)
+    # The marker's stable prefix, as the sibling suites match it; the count still refuses a duplicate.
+    b = [i for i, l in enumerate(ci) if l.startswith(BEGIN_PREFIX)]
+    e = exact(ci, END_LINE)
+    # Every line, comments included: templatefile() renders template code on a `#` line too.
+    block = ci[b[0]:e[0]] if len(b) == len(e) == 1 and b[0] < e[0] else None
+    need("cloud-init: exactly one host-script extraction block", block is not None)
+    need("cloud-init: rendered hash, recompute and compare sit between BEGIN and END",
+         block is not None and len(assign) == len(got) == len(cmp) == 1
+         and b[0] < assign[0] < got[0] < cmp[0] < e[0])
+    # Inside the block: no directive, and `${...}` only for BLOCK_VARS.
+    logic = [l for l in (block or []) if "%{" in l
+             or any(x not in BLOCK_VARS for x in re.findall(r"(?<!\$)\$\{([^}]*)\}", l))]
+    need(f"cloud-init: template code inside the extraction block outside BLOCK_VARS (add a reviewed "
+         f"variable to BLOCK_VARS; no directive belongs here): {logic}", not logic)
+    # Every line of the file, left to right, the way Terraform's lexer reads it: `$${` and `%%{`
+    # are escapes, every other `${` / `%{` must be a form of the closed subset above, and a
+    # directive is alone on its line at column 0.
+    depth, depth_at_b, bad, unbalanced = 0, None, [], []
+    for i, l in enumerate(raw):
+        if len(b) == 1 and i == b[0]:
+            depth_at_b = depth
+        j = 0
+        while j < len(l):
+            if l.startswith("$${", j) or l.startswith("%%{", j):
+                j += 3
+            elif l.startswith("${", j):
+                m = INTERP.match(l, j)
+                if not m:
+                    bad.append(f"{i + 1}: {l[j:j + 40]}")
+                j = m.end() if m else j + 2
+            elif l.startswith("%{", j):
+                m = DIRECTIVE.match(l, j)
+                if not m or j != 0 or m.end() != len(l):
+                    bad.append(f"{i + 1}: {l[j:j + 40]}")
+                    j = m.end() if m else j + 2
+                    continue
+                kw = m.group(1).split()[0]
+                if kw not in DEPTH:
+                    bad.append(f"{i + 1}: no depth rule for {kw}")
+                    break
+                if kw == "else" and depth == 0:
+                    unbalanced.append(f"{i + 1}: else")
+                depth += DEPTH[kw]
+                if depth < 0:
+                    unbalanced.append(f"{i + 1}: endif")
+                    depth = 0
+                j = m.end()
+            else:
+                j += 1
+    need(f"cloud-init: template token outside the closed subset (allowed: bare ${{name}}, "
+         f"`%{{ if name ~}}` / `%{{ else ~}}` / `%{{ endif ~}}` alone on a line, `$${{` / `%%{{` "
+         f"escapes; see DIRECTIVE/DEPTH/render in T7): {bad}", not bad)
+    if not bad:
+        need(f"cloud-init: directives balance: {unbalanced} (open at EOF: {depth})",
+             not unbalanced and depth == 0)
+    need(f"cloud-init: extraction block is not inside a template directive (depth at BEGIN {depth_at_b})",
+         len(b) != 1 or depth_at_b == 0)
+    # Read the result the way cloud-init does: render (every `if` true, then every `if` false),
+    # parse as YAML, and require the boot check as adjacent lines of one top-level `runcmd` item.
+    # A YAML key inserted before BEGIN moves the item out of runcmd with every line pin intact.
+    if not bad:
+        want = ["STAGE=verify", GOT_LINE, CMP]
+        for value in (True, False):
+            try:
+                doc = yaml.safe_load(render(raw, value))
+            except yaml.YAMLError as err:
+                need(f"cloud-init: renders to YAML (ifs {value}): {str(err)[:120]}", False)
+                continue
+            run = doc.get("runcmd") if isinstance(doc, dict) else None
+            items = [[x.strip() for x in it.split("\n")] for it in (run or []) if isinstance(it, str)]
+            hits = [it for it in items if any(it[k:k + 3] == want for k in range(len(it)))]
+            need(f"cloud-init: exactly one runcmd item runs STAGE=verify, recompute, compare "
+                 f"(ifs {value}; found {len(hits)})", len(hits) == 1)
+    def where(rx):
+        return [f"{i + 1}: {l}" for i, l in enumerate(ci) if not is_comment(l) and re.search(rx, l)]
+    seed_at, got_at = where(r"\bSEED="), where(r"\bGOT=")
+    need(f"cloud-init: `SEED=` on exactly 1 code line (found {seed_at})", len(seed_at) == 1)
+    need(f"cloud-init: `GOT=` on exactly 1 code line (found {got_at})", len(got_at) == 1)
+    ci_code = [l for l in ci if not is_comment(l)]
+    need("cloud-init: HOST_SCRIPTS_HASH on exactly 2 code lines (assignment + compare)",
+         len([l for l in ci_code if "HOST_SCRIPTS_HASH" in l]) == 2)
+    need("cloud-init: host_scripts_content_hash on exactly 1 code line",
+         len([l for l in ci_code if "host_scripts_content_hash" in l]) == 1)
+    return fails
+
+
+ci_text = (root / "apps/web-platform/infra/cloud-init.yml").open(encoding="utf-8", newline="").read()
+failures.extend(cloud_init_failures(ci_text))
+# Instrument self-test for the cloud-init checks: each known-bad edit of the real file must fail,
+# or a broken tokenizer, depth count or render would leave T7 green on the real file.
+def around_block(text, before, after):
+    lines = text.split("\n")
+    b = [i for i, l in enumerate(lines) if l.strip().startswith(BEGIN_PREFIX)]
+    e = [i for i, l in enumerate(lines) if l.strip() == END_LINE]
+    if len(b) != 1 or len(e) != 1:
+        return None
+    return "\n".join(lines[:b[0]] + before + lines[b[0]:e[0] + 1] + after + lines[e[0] + 1:])
+MUTANTS = {
+    "if-false wrap": (["%{ if never ~}"], ["%{ endif ~}"]),
+    "else wrap": (["%{ if always ~}", "%{ else ~}"], ["%{ endif ~}"]),
+    "split directive": (["%{", "if never ~}"], ["%{", "endif ~}"]),
+    "interpolation comment": (['${"" /*'], ["*/}"]),
+    "yaml key before BEGIN": (["x_disabled:"], []),
+    "line separator in a comment": (["# x "], []),
+}
+RENDER_PROBE = ["a:", "%{ if x ~}", "  b: $${c} ${d} %%{", "%{ else ~}", "  e: 1", "%{ endif ~}"]
+if (render(RENDER_PROBE, True) != "a:\n  b: ${c} " + PLACEHOLDER + " %{"
+        or render(RENDER_PROBE, False) != "a:\n  e: 1"):
+    print("instrument self-test: render() does not take the if/else branches or the escapes as Terraform does")
+    sys.exit(2)
+if not failures:
+    for label, (before, after) in MUTANTS.items():
+        mutant = around_block(ci_text, before, after)
+        if mutant is None or not cloud_init_failures(mutant):
+            print(f"instrument self-test: the cloud-init checks passed the known-bad edit '{label}'")
+            sys.exit(2)
 
 if failures:
     print("; ".join(failures))

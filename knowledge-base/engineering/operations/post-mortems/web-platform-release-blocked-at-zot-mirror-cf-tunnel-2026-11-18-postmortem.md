@@ -22,7 +22,7 @@ art_33_deadline: "n/a — no personal data involved"
 
 # Incident Overview
 
-From 2026-11-18 the Web Platform Release workflow failed at its zot mirror step on every push to `main` (37 of 37 push releases), so no merge reached production for ten days. Production kept serving release `43234154a2` (v0.415.0) and stayed healthy; it was stale, not down. Tracked as #12937.
+From 2026-11-18 the Web Platform Release workflow failed on every push to `main` until `7d736b7e59`: 38 push releases, 37 of them at the zot mirror step from 18:15Z (the 16:33Z push failed an earlier step), so no merge reached production for ten days. Production kept serving release `43234154a2` (v0.415.0) and stayed healthy; it was stale, not down. Tracked as #12937.
 
 ## Status
 
@@ -49,7 +49,7 @@ Order of events (load-bearing: the redaction sentinel scans this table; the Acto
 | agent | 2026-11-28T16:34:50Z | PR #12958 merges: the tunnel and Access gate are re-homed to the zone-owning account (ADR-331). The releases for 19bd251d05, 92f06248b8 and 71cbf50efa still fail at the mirror. |
 | agent | 2026-11-28T22:05:26Z | PR #13132 merges (admits the v0.415.0 image for the web-2 replace). Its body's "Do not close #12937 until" sentence closes #12937 by keyword at 22:05:28Z; release 46194870075 for 852b086502 still fails. |
 | agent | 2026-11-28T23:47:45Z | Release run 46202756114 (`7d736b7e59`) succeeds: first green release since the start. |
-| agent | 2026-11-29T00:21:03Z | Deploy arm 46202944974 attempt 2 deploys `7d736b7e59` (v0.415.1); production is current again. Incident end. |
+| agent | 2026-11-29T00:21:03Z | Deploy arm 46202944974 attempt 2: its deploy job completes, deploying `7d736b7e59` (v0.415.1); production is current again. Incident end. |
 | agent | 2026-11-29T19:07Z | Read-only re-check on #12937: tunnel connector census ok, mirror and bridge steps green in release 46289708912, web-2 replaced (run 46203954064). |
 | agent | 2026-12-08 | PR #13708 removes the temporary v0.415.0 shim from #13132 (#13134). |
 
@@ -72,7 +72,7 @@ Triage-time competing hypotheses; the post-resolution final root cause lives in 
 
 | Hypothesis | Supporting evidence | Disconfirming evidence | Status |
 |---|---|---|---|
-| The tunnel's origin side failed after the account move | cloudflared `websocket: bad handshake` against `https://registry.soleur.ai`; the bridge diagnosis said `gate-indeterminate`, the shape of a tunnel outage | Releases kept failing for four pushes after #12958 merged (19bd251d05, 92f06248b8, 71cbf50efa, 852b086502) | Accepted as the trigger; the exact moment the bridge recovered was not measured |
+| The tunnel's origin side failed after the account move | cloudflared `websocket: bad handshake` against `https://registry.soleur.ai`; the bridge diagnosis said `gate-indeterminate`, the shape of a tunnel outage | Releases kept failing for four pushes from #12958's own merge commit onward (19bd251d05, 92f06248b8, 71cbf50efa, 852b086502) | Accepted as the trigger; the exact moment the bridge recovered was not measured |
 | A rotated or wrong registry credential | none | The bridge diagnosis graded no credential and said not to rotate | Rejected |
 | A merged diff broke the release | none | #12935 and later merges touched docs and scripts only | Rejected |
 
@@ -82,7 +82,7 @@ PR #12958 moved the tunnel and Access gate into the zone-owning account. The mir
 
 ## Recovery verification
 
-Release run 46202756114 succeeded at 2026-11-28T23:47:45Z; deploy arm 46202944974 succeeded at 2026-11-29T00:22:27Z; `/health` then reported `7d736b7e59`, v0.415.1. On 2026-11-29 release 46289708912 passed `Bridge to zot registry (CF Tunnel)` and the mirror step, and deploy arm 46289929457 reported `DEPLOY=success MATCH=exact`.
+Release run 46202756114 succeeded at 2026-11-28T23:47:45Z; deploy arm 46202944974 succeeded at 2026-11-29T00:22:27Z; `/health` then reported `7d736b7e59`, v0.415.1. On 2026-11-29 release 46289708912 passed `Bridge to zot registry (CF Tunnel)` and the mirror step, and deploy arm 46289929457 concluded success.
 
 ---
 

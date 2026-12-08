@@ -48,9 +48,15 @@ Read the structure the consumer reads, and close the lists:
   boot check. A closed token set covers all of them. Measured with `terraform console` rendering each mutant.
   The verify lines must also sit between BEGIN and END: "present once in the file" let them move under a false
   `%{ if }` or into an `%{ else ~}` branch outside the markers, which rendered BEGIN with no boot check.
+  cloud-init.yml has three readers in a row (templatefile, YAML, sh), and the escalated panel found a gap at
+  each layer T7 did not model: a `x_disabled:` key before BEGIN moved the item out of `runcmd`, and a U+2028
+  inside a comment line, which `splitlines()` breaks on and sh does not, hid the verify lines. T7 now renders
+  the closed subset in Python (checked against `terraform console`), parses the result with `yaml.safe_load`,
+  splits on newlines only and refuses other separators, and self-tests that path against known-bad edits.
 - Each header names what it does not guard (another `.tf` render site, a third web-host job, deliberate
   obfuscation such as a split literal or a PATH shim, the values passed for the block's other template variables,
-  shell control flow around the verify lines, inside the block or outside it), tracked in #13737.
+  shell control flow around the verify lines, inside the block or outside it, shell that rebinds SEED or GOT
+  other than by `NAME=`, and if-valuations other than all-true and all-false), tracked in #13737.
 
 A 59-mutant battery (every survivor any seat reported) went RED with the control 9/9; origin/main's shim tree is
 RED on T7-T9.
