@@ -2209,9 +2209,8 @@ jobs:
     # gating (#5463). The intent was "only on the automatic path, not an operator
     # dispatch", and that is what this says now.
     if: always() && needs.deploy.result == 'success' && github.event_name == 'workflow_run'
-    # PINNED, not ubuntu-latest (#13706): when ubuntu-latest moved to ubuntu-26.04,
-    # Playwright 1.58.2 (the lockfile pin) had no chromium build for it, the install
-    # failed and every triggering release went red as CANT-RUN having verified nothing.
+    # PINNED, not ubuntu-latest (#13706; the record is ADR-064 Amendment 2026-12-08):
+    # Playwright 1.58.2 (the lockfile pin) has no chromium build for ubuntu-26.04.
     # Undo only when BOTH hold (#13753): the lockfile Playwright supports
     # ubuntu26.04-x64, moved in lockstep with the ci.yml e2e container tag and digest,
     # AND GitHub has announced the ubuntu-24.04 image's retirement.
