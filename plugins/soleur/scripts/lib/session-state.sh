@@ -777,7 +777,7 @@ record_hold() {
   fi
   body=$(printf '%s\nbranch=%s\nrecorded_at=%s' "$text" "$branch" "$(date -u +%Y-%m-%dT%H:%M:%SZ)")
   # mktemp in the same directory, so the rename is atomic and a reader sees the old file or the new one.
-  tmp=$(mktemp "$file.XXXXXX" 2>/dev/null) || tmp=""
+  tmp=$(mktemp "$file.XXXXXX" 2>/dev/null) || tmp=""  # lint-trap-ownership: ok — a sourced library must not own the caller's EXIT trap; removed on every failure path, renamed on success; a kill leaves one <name>.hold.XXXXXX file that no *.hold glob reads
   if [[ -z "$tmp" ]] || ! printf '%s\n' "$body" > "$tmp" 2>/dev/null || ! mv -f "$tmp" "$file" 2>/dev/null; then
     [[ -z "$tmp" ]] || rm -f "$tmp" 2>/dev/null
   fi

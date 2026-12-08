@@ -1242,7 +1242,7 @@ fi
 
 # T30b: CLOSED (never merged) clears only when the head branch is gone from origin (ls-remote rc 2),
 # since a closed PR whose branch remains can be reopened. Branch present (rc 0) -> refused with
-# next=owner-removes-by-hand; an ls-remote failure (rc 128) -> refused, no next (a retry can help).
+# next=delete-remote-branch-then-retry; an ls-remote failure (rc 128) -> refused, no next (a retry can help).
 hcli record_hold feat/c "Operator-authorizes: gh pr merge 5" >/dev/null 2>&1
 echo CLOSED > "$HSTUB/state"
 echo 0 > "$HSTUB/remote"; : > "$HSTUB/git.log"
