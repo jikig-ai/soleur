@@ -139,10 +139,13 @@ t_missing_pinned_aborts() {
   fi
 }
 
-# T7: every image boots against the tree hash. The templatefile() argument that becomes
-# the host's boot-check value is local.host_scripts_content_hash itself, and that local
-# is the plain tree hash closing the locals block — no image-keyed exception (#13134).
-# Comments are stripped as whole `#` lines only: a `#.*$` strip would cut `${#x}`.
+# T7: every image boots against the tree hash. Line-exact, not substring: a trailing comment,
+# a commented-out line or an extra branch cannot satisfy it (review of #13708).
+#  - server.tf: the templatefile() argument is exactly `host_scripts_content_hash =
+#    local.host_scripts_content_hash`; the local is exactly the three-line tree hash; the file
+#    list it hashes is string literals only; no image-keyed exception identifiers remain.
+#  - cloud-init.yml: the rendered hash, the boot-identical recompute and the compare are each
+#    present exactly once, in that order, and HOST_SCRIPTS_HASH is touched by those two lines only.
 t_boot_hash_is_tree_hash() {
   local detail rc=0
   detail=$(python3 - "$REPO_ROOT" 2>&1 <<'PY'
@@ -157,29 +160,59 @@ def check(name, condition):
     if not condition:
         failures.append(name)
 
-def strip_comment_lines(text):
-    return re.sub(r"(?m)^[ \t]*#.*$", "", text)
+# Instrument self-test: check() must record a failure, or every verdict below is vacuous.
+check("self-test", False)
+if failures != ["self-test"]:
+    print("instrument self-test: check() did not record a failure")
+    sys.exit(2)
+failures.clear()
 
-def squash(text):
-    return re.sub(r"\s+", " ", text)
+def code_lines(path):
+    return [l.strip() for l in (root / path).read_text().splitlines()]
 
-server = squash(strip_comment_lines((root / "apps/web-platform/infra/server.tf").read_text()))
-check("user_data hash arg is local.host_scripts_content_hash, bounded by tunnel_token",
-      "host_scripts_content_hash = local.host_scripts_content_hash tunnel_token =" in server)
-definition = (
-    'host_scripts_content_hash = sha256(join("", sort([ '
-    'for f in local.host_script_files : filesha256("${path.module}/${f}") '
-    ']))) }'
-)
-check("tree-hash local is the exact definition and closes the locals block", definition in server)
+def is_comment(line):
+    return line.startswith("#") or line.startswith("//")
+
+def exact(lines, want):
+    return [i for i, l in enumerate(lines) if l == want]
+
+server = code_lines("apps/web-platform/infra/server.tf")
+code = [l for l in server if not is_comment(l)]
+check("templatefile arg is exactly `host_scripts_content_hash = local.host_scripts_content_hash`",
+      len([l for l in code if re.fullmatch(r"host_scripts_content_hash\s*=\s*local\.host_scripts_content_hash", l)]) == 1)
+check("host_scripts_content_hash appears on exactly 2 code lines (definition + templatefile arg)",
+      len([l for l in code if "host_scripts_content_hash" in l]) == 2)
+d = exact(server, 'host_scripts_content_hash = sha256(join("", sort([')
+check("tree-hash definition is the exact three-line form",
+      len(d) == 1 and server[d[0] + 1:d[0] + 3] == [
+          'for f in local.host_script_files : filesha256("${path.module}/${f}")', '])))'])
+lst = exact(server, "host_script_files = [")
+items_ok = len(lst) == 1
+if items_ok:
+    i = lst[0] + 1
+    while i < len(server) and server[i] != "]":
+        l = server[i]
+        if l and not is_comment(l) and not re.fullmatch(r'"[A-Za-z0-9@._/-]+",?(\s+#.*)?', l):
+            items_ok = False
+        i += 1
+    items_ok = items_ok and i < len(server)
+check("host_script_files is a literal list of file names", items_ok)
 for ident in ("host_scripts_boot_hash", "zot_bridge_recovery"):
-    check(f"identifier {ident} absent", ident not in server)
+    check(f"identifier {ident} absent from server.tf", not any(ident in l for l in server))
 
-cloud_init = squash((root / "apps/web-platform/infra/cloud-init.yml").read_text())
-check("cloud-init receives the rendered hash", "HOST_SCRIPTS_HASH='${host_scripts_content_hash}'" in cloud_init)
-got_pipeline = "GOT=$(cd \"$SEED\" && find . -type f -exec sha256sum {} + | awk '{print $1}' | LC_ALL=C sort | tr -d '\\n' | sha256sum | awk '{print $1}')"
-check("cloud-init boot-identical recompute", got_pipeline in cloud_init)
-check("cloud-init compares before installer", '[ "$GOT" = "$HOST_SCRIPTS_HASH" ] || exit 1' in cloud_init)
+ci = code_lines("apps/web-platform/infra/cloud-init.yml")
+assign = exact(ci, "HOST_SCRIPTS_HASH='${host_scripts_content_hash}'")
+got = exact(ci, "GOT=$(cd \"$SEED\" && find . -type f -exec sha256sum {} + | awk '{print $1}' | LC_ALL=C sort | tr -d '\\n' | sha256sum | awk '{print $1}')")
+cmp = exact(ci, '[ "$GOT" = "$HOST_SCRIPTS_HASH" ] || exit 1')
+check("cloud-init: rendered hash, recompute and compare each exactly once",
+      len(assign) == len(got) == len(cmp) == 1)
+check("cloud-init: rendered hash, then recompute, then compare",
+      len(assign) == len(got) == len(cmp) == 1 and assign[0] < got[0] < cmp[0])
+ci_code = [l for l in ci if not is_comment(l)]
+check("cloud-init: HOST_SCRIPTS_HASH on exactly 2 code lines (assignment + compare)",
+      len([l for l in ci_code if "HOST_SCRIPTS_HASH" in l]) == 2)
+check("cloud-init: host_scripts_content_hash on exactly 1 code line",
+      len([l for l in ci_code if "host_scripts_content_hash" in l]) == 1)
 
 if failures:
     print("; ".join(failures))
@@ -188,9 +221,9 @@ print("ok")
 PY
 ) || rc=$?
   if [[ "$rc" -eq 0 ]]; then
-    _report "T7 boot hash is the image-independent tree hash (server.tf + cloud-init)" ok
+    _report "T7 boot hash is the image-independent tree hash (server.tf + cloud-init, line-exact)" ok
   else
-    _report "T7 boot hash is the image-independent tree hash (server.tf + cloud-init)" fail "$detail"
+    _report "T7 boot hash is the image-independent tree hash (server.tf + cloud-init, line-exact)" fail "$detail"
   fi
 }
 
@@ -211,92 +244,82 @@ t_preflight_asks_for_tree_hash() {
   fi
 }
 
-# T9: every tracked `terraform console` site that evaluates a host_scripts local asks for
-# local.host_scripts_content_hash and passes no image_name; the two dispatch jobs each
-# evaluate it exactly once (one executable `<<<` site, one non-echo console line).
-t_console_sites_evaluate_tree_hash() {
+# T9: each dispatch job (web_host_create, web_host_replace) wires the preflight: one console
+# read, line-exact, of local.host_scripts_content_hash; that WANT and nothing else handed to the
+# script; the step not skippable; and image_name passed once, on the plan only. The preflight
+# script's own console call is T8's, by execution.
+t_dispatch_jobs_wire_preflight() {
   local detail rc=0
   detail=$(python3 - "$REPO_ROOT" 2>&1 <<'PY'
 import re
-import subprocess
 import sys
 from pathlib import Path
 
 root = Path(sys.argv[1])
-self_path = "tests/scripts/test-host-image-coherence-preflight.sh"
-failures = []
-
-def join_continued(lines):
-    out, buf = [], ""
-    for line in lines:
-        if line.endswith("\\"):
-            buf += line[:-1] + " "
-            continue
-        out.append(buf + line)
-        buf = ""
-    if buf:
-        out.append(buf)
-    return out
-
-def site_ok(line):
-    locals_named = set(re.findall(r"host_scripts_[A-Za-z0-9_]+", line))
-    return locals_named == {"host_scripts_content_hash"} and "image_name" not in line
-
-files = subprocess.run(
-    ["git", "-C", str(root), "ls-files",
-     ":(glob).github/**/*.yml", ":(glob).github/**/*.sh",
-     ":(glob)apps/**/*.sh", ":(glob)scripts/**/*.sh"],
-    check=True, capture_output=True, text=True).stdout.split()
-if len(files) < 50:
-    failures.append(f"sweep enumerated only {len(files)} files")
-swept = 0
-for rel in files:
-    if rel == self_path:
-        continue
-    swept += 1
-    for line in join_continued((root / rel).read_text(errors="replace").splitlines()):
-        if "terraform console" in line and "local.host_scripts_" in line and not site_ok(line):
-            failures.append(f"{rel}: {line.strip()[:160]}")
-
 wf = (root / ".github/workflows/apply-web-platform-infra.yml").read_text().splitlines()
+failures = []
 job_key = re.compile(r"^  [A-Za-z0-9_-]+:")
+
 def job_block(name):
     start = next((i for i, l in enumerate(wf) if l == f"  {name}:"), None)
     if start is None:
         return []
     end = next((i for i in range(start + 1, len(wf)) if job_key.match(wf[i])), len(wf))
-    return join_continued(wf[start:end])
+    return wf[start:end]
 
-heredoc = re.compile(r"<<<\s*(['\"])local\.([A-Za-z0-9_]+)\1")
+console_line = "terraform console -input=false <<<'local.host_scripts_content_hash' | tr -d '\"')"
+handoff = 'HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" \\'
+call = 'bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"'
 for job in ("web_host_create", "web_host_replace"):
     block = job_block(job)
     if not block:
         failures.append(f"{job}: job block not found")
         continue
-    execs = [l for l in block if "terraform console" in l and "<<<" in l]
-    if len(execs) != 1:
-        failures.append(f"{job}: {len(execs)} executable console sites (want 1)")
-    for l in execs:
-        m = heredoc.search(l)
-        if not m or m.group(2) != "host_scripts_content_hash":
-            failures.append(f"{job}: console evaluates {m.group(2) if m else '<unparsed>'}")
-    live = [l for l in block if "terraform console" in l
-            and not re.match(r"^\s*#", l) and not re.match(r"^\s*echo\b", l)]
-    if len(live) != 1:
-        failures.append(f"{job}: {len(live)} non-echo terraform console lines (want 1)")
+    code = [l.strip() for l in block if not l.strip().startswith("#")]
+    live = [l for l in code if not l.startswith("echo")]
+    for label, want in (("console read", console_line), ("WANT hand-off", handoff), ("preflight call", call)):
+        n = code.count(want)
+        if n != 1:
+            failures.append(f"{job}: {n} exact {label} lines (want 1)")
+    n = len([l for l in live if re.search(r"\bconsole\b", l)])
+    if n != 1:
+        failures.append(f"{job}: {n} console invocations (want 1)")
+    n = len([l for l in live if "host-image-coherence-preflight.sh" in l])
+    if n != 1:
+        failures.append(f"{job}: {n} preflight references (want 1)")
+    n = sum(l.count("image_name=") for l in live)
+    if n != 1:
+        failures.append(f"{job}: {n} image_name= occurrences (want 1, the plan's -var)")
+    idx = next((i for i, l in enumerate(block) if l.strip() == console_line), None)
+    if idx is not None:
+        s = max(i for i in range(idx + 1) if block[i].startswith("      - name:"))
+        e = next((i for i in range(idx + 1, len(block)) if block[i].startswith("      - name:")), len(block))
+        step = [l.strip() for l in block[s:e]]
+        for key in ("continue-on-error:", "if:"):
+            if any(l.startswith(key) for l in step):
+                failures.append(f"{job}: preflight step carries {key}")
 
 if failures:
-    print(f"swept={swept}; " + "; ".join(failures))
+    print("; ".join(failures))
     sys.exit(1)
-print(f"ok swept={swept}")
+print("ok")
 PY
 ) || rc=$?
   if [[ "$rc" -eq 0 ]]; then
-    _report "T9 every console site evaluates local.host_scripts_content_hash with no image_name ($detail)" ok
+    _report "T9 both dispatch jobs wire the preflight to local.host_scripts_content_hash" ok
   else
-    _report "T9 every console site evaluates local.host_scripts_content_hash with no image_name" fail "$detail"
+    _report "T9 both dispatch jobs wire the preflight to local.host_scripts_content_hash" fail "$detail"
   fi
 }
+
+# Instrument self-test (ADR-193): _report must move both counters, or "0 failed" means nothing.
+_report "instrument self-test (ok arm)" ok >/dev/null
+_report "instrument self-test (fail arm)" fail >/dev/null 2>&1
+if [[ "$pass" -ne 1 || "$fail" -ne 1 ]]; then
+  printf 'instrument self-test: _report did not count (pass=%s fail=%s)\n' "$pass" "$fail" >&2
+  exit 1
+fi
+pass=0; fail=0
 
 t_coherent_passes
 t_mismatch_aborts
@@ -306,11 +329,11 @@ t_bad_want_aborts
 t_missing_pinned_aborts
 t_boot_hash_is_tree_hash
 t_preflight_asks_for_tree_hash
-t_console_sites_evaluate_tree_hash
+t_dispatch_jobs_wire_preflight
 
 echo "=== $pass passed, $fail failed ==="
 # Case-count floor: reported through printf + exit, never through _report, so a
-# deleted case call (or a gutted _report) cannot pass as "0 failed".
+# deleted case call cannot pass as "0 failed" (a gutted _report is the self-test's).
 expected=9
 if [[ $((pass + fail)) -ne "$expected" ]]; then
   printf 'case-count floor: ran %s of %s\n' "$((pass + fail))" "$expected" >&2

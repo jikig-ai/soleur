@@ -24,7 +24,7 @@ Draft PR: #13708 · Lane: cross-domain (no spec.md; default) · Threshold: none
   :4867/:5284 hints, both preflight steps (comments, console, empty-WANT error); keep plan/apply `-var image_name`
 - [x] 2.5 Runbook `cloudflare-account-migration.md`: step-4 dispatch `-f image_tag=<vX.Y.Z>`, dated history note,
   step-5 bullets marked done (ruling F2)
-- [ ] 2.6 Suite 9/9; shellcheck, actionlint, terraform fmt/validate, lint-orphan-test-suites,
+- [ ] 2.6 (affected gate rc 6, budget-deferred; CI authoritative) Suite 9/9; shellcheck, actionlint, terraform fmt/validate, lint-orphan-test-suites,
   lint-infra-no-human-steps `--changed --base origin/main`, test-all `--affected`
 - [x] 2.7 Run mutation rows 1, 2, 2b, 2c, 2d, 3-7 and harness rows H1-H6 by hand; record results
 

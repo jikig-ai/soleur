@@ -818,8 +818,10 @@ on their `_PREV` keys.
    ```
 
    `-f image_tag=<vX.Y.Z>` names a released version built from the commit being applied; the job resolves it to a
-   digest and runs the coherence preflight before any destroy. Immediately before dispatch, prove zot pullability of
-   that resolved digest from web-2's own private-network vantage (web-2 is the host about to be destroyed, so the
+   digest and runs the coherence preflight before any destroy. Take that digest from the rehearsal's `Resolve
+   known-good image digest` step, which prints `resolved <repo>:<vX.Y.Z> -> <repo>@sha256:<hex>`; the real run must
+   print the same line, or stop. Immediately before dispatch, prove zot pullability of that resolved digest from
+   web-2's own private-network vantage (web-2 is the host about to be destroyed, so the
    pull cannot harm a serving peer): SSH to it from an ADMIN_IPS egress using the committed host-key pin, read
    `/etc/default/soleur-zot-read` without printing it, log in to `10.0.1.30:5000` with
    `ZOT_PULL_USER`/`ZOT_PULL_TOKEN`, and `docker pull 10.0.1.30:5000/jikig-ai/soleur-web-platform@<resolved digest>`.
@@ -828,8 +830,10 @@ on their `_PREV` keys.
 
    History (2026-11-28): the first replacement (run 46198436203) ran on an incident-scoped recovery image that a
    temporary exact-digest exception in `server.tf` admitted (PR #13132). The convergence replacement onto v0.415.1
-   (run 46203954064, step 5) retired it, and #13134 removed the exception, so the preflight now refuses that image
-   like any other stale one.
+   (run 46203954064, step 5) retired it, and #13134 removed the exception on 2026-12-08, so the preflight now
+   refuses that image like any other stale one. If zot again cannot serve a current image, the way out is a new
+   reviewed exact-digest exception of the same shape (#13132), removed again once web-2 converges; never a relaxed
+   preflight.
 
    Expected: the replace gate sees exactly its four allow-listed addresses, web-2 boots, and
    `soleur-wait-ready service cloudflared` passes (a failure emits a fresh-boot Sentry event and a Better Stack boot

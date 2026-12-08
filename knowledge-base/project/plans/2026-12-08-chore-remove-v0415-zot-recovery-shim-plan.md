@@ -555,3 +555,24 @@ surface, no cost, no legal record touched; the owner-only #13688 stays out of sc
   the value check and floor declined on CTO rulings F3/F6 (dispositions in `decision-challenges.md`). The named-panel
   devex lens was covered by the Phase 2.5 CTO spawn on the same content.
 - Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
+
+## Review amendment — 2026-12-08 (#13708 review panel)
+
+Supersedes the T7 and T9 descriptions above (Phase 1, Guard 1, the H-row matrix and "H1-H4" in the summary, which
+meant H1-H6). The panel showed both cases were satisfiable while the defect was live: T7's substring checks passed a
+trailing-comment carrier, a commented-out boot compare and `HOST_SCRIPTS_HASH="$GOT"`; T9's sweep passed a second
+WANT read, `continue-on-error`, a deleted preflight call and a duplicate `-var image_name`.
+
+- **T7 is line-exact** over raw `server.tf` and `cloud-init.yml` lines: the templatefile argument, the three-line
+  definition, a literal-only `host_script_files` list, and the cloud-init assign/recompute/compare lines each exactly
+  once and in order, with `HOST_SCRIPTS_HASH` on two code lines only. Its `check()` has a positive control.
+- **T9 is per-job wiring** (`t_dispatch_jobs_wire_preflight`): in each dispatch job, exactly one console invocation
+  and it is the line-exact `host_scripts_content_hash` read, the WANT hand-off and the preflight call once each, the
+  step carries no `if:` or `continue-on-error:`, and `image_name=` occurs once. The repo-wide sweep is dropped
+  (simplicity ruling): only three console sites exist, T8 executes the script's, and T9 pins the two jobs. Mutation
+  row 6 (a console site in another workflow) is therefore out of this suite's reach; a call to the removed local
+  still fails closed at run time.
+- **Instrument self-test** for `_report` (ADR-193) before the cases.
+- Re-run battery, 2026-12-08: 15 mutants (the panel's survivors plus helper mutants h1, h2) all RED, control 9/9;
+  origin/main's shim tree RED on T7, T8 and T9; `CI=1 SOLEUR_SUBAGENT=1` 9/9.
+- Task 2.6: the affected gate returned rc 6 (budget-deferred, no suite failed); CI is the authoritative run.
