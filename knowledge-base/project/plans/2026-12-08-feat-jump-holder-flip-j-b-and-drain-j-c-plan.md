@@ -641,8 +641,11 @@ Written into J-b2's plan at Phase 6; not evaluated on this branch.
 - `Operator-authorizes:` the merge of J-b2 and, after it, the UF-d dispatch, in one typed go naming both:
   `gh pr merge <J-b2 PR> --squash` and `gh workflow run jump-dial-probe.yml --ref main -f arm=holder`. Between them:
   the "during" read, J-c rebuilt and green, `--act post-flip`.
-- `Operator-authorizes:` the merge of J-c (`gh pr merge <J-c PR> --squash`) when a stop trigger fires. At J-b2's go,
-  ask once whether this go is given in advance, conditional on the stop rule.
+- `Operator-authorizes:` the merge of J-c (`gh pr merge <J-c PR> --squash`) when a stop trigger fires. **Given in
+  advance by the owner on 2026-12-08** ("I approve J-c's merge", in answer to "approve J-c's merge in advance, in case
+  the stop rule fires"). Scope: only when a trigger of `### The stop and reverse rule` fires, J-c is green, and its
+  diff against main sets `web-1`. The agent then merges without a new go and reports the trigger and the run. Any other
+  reason to merge J-c still needs a typed go.
 - `Operator-authorizes:` any `manual-rerun` dispatch or cancellation of J-b2's apply run under the classified outcomes.
 
 **Class R reads at J-b2's merge (`--act jb2-merge`):** the ADR-327 conditions fresh; B-pre-1; B-pre-4c; B-pre-4a (no

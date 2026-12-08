@@ -9,10 +9,11 @@ recorded here.
   webhook releases do not use `ssh.`; the worst founder-visible effect is delayed fixes, bounded by the stop rule.
   Applied in `## User-Brand Impact`. Reverse by asking for a status-page note at J-b2's merge.
 
-## Operator question — asked at J-b2's go, not now
+## Operator decision — answered 2026-12-08
 
-- **Pre-authorize J-c's merge, conditional on the stop rule?** (CTO devex finding 4). Without it, a red "during" read
-  waits for a typed go while CI SSH is down. This is an authorization choice, so it stays with the owner.
+- **Pre-authorize J-c's merge, conditional on the stop rule?** (CTO devex finding 4). **Yes**: the owner wrote "I
+  approve J-c's merge". Recorded in the plan's carried holds. Scoped to a fired stop trigger with J-c green and
+  setting `web-1`; any other J-c merge still needs a typed go.
 
 ## Considered and overruled by CTO ruling (not open)
 
