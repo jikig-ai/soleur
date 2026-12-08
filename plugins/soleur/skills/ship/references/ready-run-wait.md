@@ -41,7 +41,7 @@ When the local battery was deferred, refused (rc 4 or 6), or stopped before it f
   F="$(git rev-parse --absolute-git-dir)/token-sweep.out"; PF="${CLAUDE_PLUGIN_ROOT}/scripts/token-sweep-preflight.sh"
   D="$(git rev-parse --absolute-git-dir)/ratchet-ready"; H="$(git rev-parse HEAD)"; mkdir -p "$D" && rm -f "$D/token-sweep" || exit 2
   GS="$(git status --porcelain --untracked-files=all)" || { echo "TOKEN_SWEEP blocked: git status failed; fix the checkout, then run this block again"; exit 2; }
-  [ -z "$GS" ] || { printf '%s\n' "$GS" | head -n 50; echo "TOKEN_SWEEP blocked: uncommitted or untracked changes — the sweep runs on the working tree but attests HEAD; commit or remove them, then run this block again"; exit 1; }
+  [ -z "$GS" ] || { printf '%s\n' "$GS" | head -n 50; echo "($(printf '%s\n' "$GS" | wc -l) paths in all)"; echo "TOKEN_SWEEP blocked: uncommitted or untracked changes — the sweep runs on the working tree but attests HEAD; commit or remove them, then run this block again"; exit 1; }
   [ -n "${CLAUDE_PLUGIN_ROOT}" ] || { echo "TOKEN_SWEEP blocked: plugin root unset — set it as the top of this file says (export CLAUDE_PLUGIN_ROOT=<root>), then run this block again"; exit 2; }
   [ -f "$PF" ] || { echo "TOKEN_SWEEP blocked: preflight-missing — update the Soleur plugin"; exit 1; }
   if [ -f scripts/token-sweep-registry.tsv ]; then git fetch --no-tags --quiet origin main || { echo "TOKEN_SWEEP blocked: fetching origin/main failed; a stale base can select too few sweeps. Fix the fetch (network, credentials), then run this block again"; exit 1; }; fi
