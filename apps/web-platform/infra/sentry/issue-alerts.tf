@@ -3403,3 +3403,70 @@ resource "sentry_alert" "origin_tls_event" {
     ignore_changes = [environment]
   }
 }
+
+# ── keyward (#13620, ADR-341) ───────────────────────────────────────────────
+# keyward releases the git-data LUKS passphrase; it sends its own events (plain envelope fetch, tags component=keyward,
+# event, reason, label) and cron-keyward-deploy-watch adds deploy_mismatch / watch_blind / deploy_seen (tags component,
+# event, cause).
+# Both rules use the EMPTY trigger group so every event re-pages (#13559; the dsar_workspace_source_unavailable shape):
+# each release is one more use of the passphrase and each refusal or drift is a fresh fact, and keyward groups them
+# per (event, reason, label), so a lifecycle trigger would page once and go quiet. Resolve, never archive.
+# Distinct `frequency_minutes` 6 and 7 (free; taken: 5,10-48,60-63,120,240,360,720,1440-1442) avoid Sentry POST-time
+# exact-duplicate dedup and keep the throttle short. Contract: test/sentry-keyward-alerts-op-contract.test.ts.
+resource "sentry_alert" "keyward_release" {
+  organization      = var.sentry_org
+  name              = "keyward-release"
+  enabled           = true
+  frequency_minutes = 6
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "component", match = "eq", value = "keyward" } },
+        { tagged_event = { key = "event", match = "in", value = "release,enroll,admin" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# Refusals, clone evidence, an unreachable control object, and the deploy watcher's drift, blind reads, and every
+# deployment created since 65 minutes before its scheduled tick (deploy_seen: attended or not; consecutive runs'
+# windows overlap however late either starts, so a deploy-read-redeploy inside one hour still pages). The operator's first move on any of these is `keyward-admin lock --lock-key` (apps/keyward/README.md),
+# except a deploy_seen the operator just made.
+resource "sentry_alert" "keyward_refusal_or_watch" {
+  organization      = var.sentry_org
+  name              = "keyward-refusal-or-watch"
+  enabled           = true
+  frequency_minutes = 7
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "component", match = "eq", value = "keyward" } },
+        { tagged_event = { key = "event", match = "in", value = "refusal,clone_evidence,control_unreachable,deploy_mismatch,watch_blind,deploy_seen" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
