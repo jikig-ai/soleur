@@ -35,7 +35,7 @@
 # its rows in scripts/suite-durations.tsv and scripts/suite-shard-legs.tsv. If live-verify leaves
 # ubuntu-24.04 first (#13753), delete it in that PR instead.
 #
-# Run: GH_TOKEN=... bash scripts/followthroughs/live-verify-runner-pin-13706.sh
+# Run: env -u PS4 -u SHELLOPTS -u BASH_ENV GH_TOKEN=... bash scripts/followthroughs/live-verify-runner-pin-13706.sh
 
 set -uo pipefail
 
