@@ -988,7 +988,8 @@ Run every command from the worktree root with a Bash timeout, output to a `/var/
 - [ ] AC2 `grep -c 'ship.phase7.disarmed'` and `grep -c 'ASEEN0="<armed-by-this-run>"'` each print >= 1 on both
   `plugins/soleur/skills/ship/SKILL.md` and `plugins/soleur/skills/merge-pr/SKILL.md`;
   `plugins/soleur/skills/ship/references/queue-mode.md` contains the E2 sentence "report the tag in chat and do not
-  re-arm, sync or re-invoke the poll" and the string `queue-state=unreadable`.
+  re-arm, sync or re-invoke the poll" and the string `queue-state=<answer|unreadable>` (amended at ship: the
+  review fixes widened the literal `queue-state=unreadable` to name both values).
 - [ ] AC3 `grep -c 'stop the Phase 7 Monitor' plugins/soleur/skills/ship/SKILL.md` prints >= 1, and the fixture's
   extended `SR_DISARM` pin passes (part of AC1).
 - [ ] AC4 `grep -c '^## One fix push per settled run' plugins/soleur/skills/ship/references/ci-run-diagnosis.md`
@@ -996,14 +997,17 @@ Run every command from the worktree root with a Bash timeout, output to a `/var/
   `bash plugins/soleur/test/ship-prepush-secret-scan.test.sh` exits 0 (it pins four non-exempt push sites).
 - [ ] AC5 `bash plugins/soleur/test/token-sweep-registry.test.sh` exits 0; its 2c2e7e2d03 twin row asserts exactly two
   `TOKEN_SWEEP suite=` lines (plugin-root-anchoring and ship-battery-owed) and `TOKEN_SWEEP selected=2`; its no-token
-  docs row asserts `TOKEN_SWEEP selected=0`; `grep -cv '^id' scripts/token-sweep-registry.tsv` prints 4 (or fewer, with
-  each dropped seed named in the PR body); the Guard 3 sandbox mutation table (12 rows, every row red, control green)
+  docs row asserts `TOKEN_SWEEP selected=0`; `grep -cv '^id' scripts/token-sweep-registry.tsv` prints 5 (amended at ship: the P2 fix 7d202a0c12
+  added the `a6-exempt-tombstone` row, so the sweep covers what `arm-check-sites.test.sh` scans; any dropped seed is
+  named in the PR body); the Guard 3 sandbox mutation table (12 rows, every row red, control green)
   is in the PR body.
 - [ ] AC6 `bash plugins/soleur/scripts/token-sweep-preflight.sh --help > /var/tmp/tsp-help.txt; grep -c TOKEN_SWEEP
   /var/tmp/tsp-help.txt` prints >= 1; `bash plugins/soleur/scripts/token-sweep-preflight.sh; echo rc=$?` prints
   `rc=2` (neither `--base` nor `--commit`).
 - [ ] AC7 `plugins/soleur/skills/ship/references/rely-on-ci-reply.md` exists, contains
-  `finish the cheap guards (recommended)`, `stop all` and `ci-is-the-gate:`, and holds 0 `CLAUDE_PLUGIN_ROOT`; in
+  `Run the quick checks now and mark it ready when they pass (recommended)`, `Stop now and leave the pull request as
+  a draft` and `ci-is-the-gate:` (amended at ship: CTO ruling RV7 replaced the planned options, neither of which may
+  skip the quick checks), and holds 0 `CLAUDE_PLUGIN_ROOT`; in
   `plugins/soleur/skills/ship/references/ready-run-wait.md`: `grep -c 'rely-on-ci-reply.md'` prints >= 1,
   `grep -c 'ready-ratchet-lane-launch:start'` prints 1, `grep -c 'ready-ratchet-lane-verdict:start'` prints 1,
   `grep -c 'token-sweep-preflight.sh'` prints >= 1, `grep -c 'red-on-main-quarantine.md'` prints >= 1; in
