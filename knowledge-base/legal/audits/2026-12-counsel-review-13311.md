@@ -13,6 +13,7 @@ non_blocking:
   - "N2 — Corrupt-index Art. 17 fail-safe under flag-OFF pruning: if an already-existing index.sqlite faults with SQLITE_CORRUPT or SQLITE_NOTADB during unconditional sync-time pruneDeletedKbSemanticDocs, the catch branch invokes openStore({ verifyIntegrity: true }) to unlink and recreate an empty schema so deleted rows in uncorrupted pages cannot persist on disk. Reads zero Markdown content and upserts zero rows, strengthening Art. 17 erasure while preserving the flag-OFF guarantee."
   - "N3 — Pre-existing canonical/mirror drift baseline: lint-legal-mirror-drift-baseline.sh passes with zero new drift introduced by PR #13450 (all Stage 3 added lines are byte-identical across canonical and Eleventy mirrors), while emitting its pre-existing advisory warning for 67 historical drift lines tracked at #7465."
 re_evaluation_triggers: "1. Enabling kb-semantic-search for any first arms-length customer account (outside Soleur-as-tenant-zero / Jikigai operator workspaces) (external counsel) OR 2. Any external conveyance or distribution of the soleur-web-platform container image or binary bundle, including making GHCR visibility public or shipping a self-hosted/on-prem image (triggers LGPL-3.0 §§4(a)-(e) and recommended-tools.md#oss-license-classification) (external counsel) OR 3. Expiry of the ADR-140 plaintext-exception on 2027-03-03 or relocation of WORKTREE_ROOT onto LUKS under #13365 (whichever comes first) OR 4. Multi-host serving activation for customer traffic before #13364 (D28 single-host working-copy erasure gap) is remediated OR 5. Introducing any runtime outbound network egress into the semantic indexing/embedding engine, adding a non-Hugging-Face model host, or adopting a non-permissive model license OR 6. Widening the index.sqlite schema to store search queries, user_id, or behavioral history, emitting raw queries/paths/content to Sentry or Better Stack, or expanding mcp__soleur_platform__kb_semantic_search beyond 16 KiB sanitized metadata (e.g., returning body text) OR 7. EEA-out enterprise deployment or regulated-industry scope (healthcare/HIPAA, financial services, public sector, or systematic Art. 9 processing) (external counsel)"
+addendum_2026_12_08: "Stage 3 general rollout under recorded founder risk-acceptance (PR #13716); trigger #1 remains OPEN/deferred (not cleared by external counsel); triggers #3 & #4 discharged by PRs #13704 & #13664"
 ---
 
 # Counsel review audit — #13311 (Stage 3 KB semantic hosted rollout)
@@ -76,3 +77,40 @@ v1 internal counsel-review attestation under the ship Phase 5.5 gate (`brand_sur
 ## External counsel re-review triggers
 
 Any of the 7 triggers listed in `re_evaluation_triggers` above re-opens this review; enabling `kb-semantic-search` for any first arms-length customer account, any external conveyance of the `soleur-web-platform` container image, or EEA-out / regulated-industry scope escalates to external legal counsel (CLO ruling L5 / L5a).
+
+---
+
+## Addendum — 2026-12-08 (PR #13716; ADR-337 Stage 3 general rollout under recorded founder risk-acceptance)
+
+*Strictly append-only addendum. Zero lines in the signed frontmatter or signed body above were modified or deleted (one additive pointer key `addendum_2026_12_08` was appended to frontmatter). Disclosure, register, and ADR status updates in PR `#13716` fire on the merge of PR `#13716` (void if unmerged); the founder risk-acceptance instruction and live feature-flag flip below are recorded historical facts executed on `2026-12-08` UTC. Draft material for counsel review, not legal advice.*
+
+### 1. Founder risk-acceptance provenance (`technical-ruling-delegation.md` §9)
+
+```text
+Posted by Antigravity agent at 2026-12-08T06:54Z on the owner's instruction given in session at 2026-12-08T06:07Z–06:09Z UTC.
+Owner's words, verbatim: «I don't have an external counsel at this stage of the company» / «Proceed now with recorded founder risk-acceptance (flip general rollout after your terminal confirmation, keep external counsel deferred)». Agent-drafted text: yes (the acceptance framing; owner's words quoted verbatim). Not typed by the owner into this thread.
+```
+
+### 2. Re-evaluation trigger accounting
+
+- **Trigger #1 (enabling `kb-semantic-search` for any first arms-length customer account — external counsel):** **NOT DISCHARGED / NOT CLEARED BY EXTERNAL COUNSEL.** Remains **OPEN / DEFERRED under recorded founder risk-acceptance** until external legal counsel is retained, or earlier upon first enterprise/B2B DPA execution, EEA-out enterprise deployment, or regulated-industry scope (Trigger #7). Tracked as an OPEN row in `knowledge-base/legal/compliance-posture.md` (`## Active Compliance Items`).
+- **Trigger #3 (`#13365`, relocation of `WORKTREE_ROOT` onto LUKS):** **ALREADY DISCHARGED** by PR `#13704` (`599422a01e`, docs PR-C) following live deployment of PR-3a (`#13677`, `52b4e70355`) and PR-3b (`#13701`, `8971711fe3`, `Web Platform Release` run `47941271063`) on both `soleur-web-platform` and `soleur-web-2`. Recorded in `knowledge-base/legal/audits/2026-12-counsel-review-13173.md` (`Addendum — 2026-12-08`).
+- **Trigger #4 (`#13364`, D28 single-host working-copy erasure gap):** **ALREADY DISCHARGED** by PR `#13664` (`63cd9808a4`, docs PR-A) following live deployment of PR `#13387` (`8301f2a57f`, migrations 195–197). Companion P1 DSAR export blockers `#13366` and `#13390` were likewise discharged by PR `#13678` (`a5679eb1e8`, docs PR-B).
+- **Triggers #2 (external container conveyance / LGPL-3.0 §§4(a)-(e)), #5 (runtime outbound egress / non-HF host / non-permissive model), #6 (`index.sqlite` schema widening / raw telemetry / Concierge >16 KiB or body text), and #7 (EEA-out enterprise / regulated-industry scope):** **ARMED / UNTRIGGERED.**
+- **Sibling `#13173` D31 external-counsel trigger (Q1–Q4 tracked on `#13350`):** **OPEN / UNTOUCHED** by this addendum.
+
+### 3. Verified live feature-flag flip and operational telemetry read-back (`2026-12-08` UTC)
+
+Following `--dry-run` previews for `role=dev` and `role=prd`, the founder interactively executed `flip.sh kb-semantic-search dev on` and `flip.sh kb-semantic-search prd on` in Warp (`2026-12-08T06:50Z`). Direct read-back at `2026-12-08T06:51:11Z` verified:
+
+- **Flagsmith management API (`project 39082`, `feature_id=314510`):**
+  - `dev` (`90722`, `live_from=2026-12-08T06:50:48.362043Z`): `{"default": false, "kb-semantic-search-orgs": true, "role-dev": true, "role-prd": true}`.
+  - `prd` (`90721`, `live_from=2026-12-08T06:50:51.402772Z`): `{"default": false, "kb-semantic-search-orgs": true, "role-dev": true, "role-prd": true}`.
+- **Flagsmith edge evaluation (`edge.api.flagsmith.com`, transient synthetic non-pilot identity):** `kb-semantic-search` evaluated `enabled=true` across all four `(dev|prd) × (role=dev|role=prd)` combinations (Flagsmith client cache propagates within `CACHE_TTL_MS` = 30s).
+- **Doppler fallback mirror:** `FLAG_KB_SEMANTIC_SEARCH=1` verified in both `soleur/dev` and `soleur/prd` (reaches running containers on the `Web Platform Release` redeploy triggered by PR `#13716`).
+- **Telemetry health:** Sentry (`jikigai-eu`, `is:unresolved kb-semantic-search`, 24h window) = `0` unresolved issues; Better Stack (`--since 1h --grep kb-semantic`) = `0` error/warning lines.
+
+### 4. Lockstep legal disclosures & Merge-Date Condition (1)
+
+- Canonical and Eleventy mirror copies of `privacy-policy.md` (`**Last Updated:**`, `**Amended:** December 3, 2026` `Superseded` blockquote, `§4.7`, `§7`), `gdpr-policy.md` (`**Last Updated:**`, `**Amended:** December 3, 2026` `Superseded` blockquote, `§3.7`, `§8.4`), and `data-protection-disclosure.md` (`**Last Updated:**`, `**Amended:** December 3, 2026` `Superseded` blockquote, `§2.3(ak)`, `§10.3(b)`) updated byte-identically; `LEGAL_DOC_SHAS` re-pinned for all three canonicals; `knowledge-base/legal/article-30-register.md` PA-2 amended append-only; `knowledge-base/legal/compliance-posture.md` updated with prepended comment + OPEN Active Compliance Items row; `ADR-337` status updated to active under founder risk-acceptance. `docs/legal/terms-and-conditions.md`, its mirror, `TC_VERSION` (`2.6.1`), and `TC_DOCUMENT_SHA` remain untouched.
+- **Merge-Date Condition (1):** Drafted for merge on `2026-12-08` UTC. If merge slips past `2026-12-08` UTC, re-date only newly added publication/amendment dates (`**Last Updated:**`, mirror hero lines, inline `amended ... ref #13311` tags, register/posture/addendum headers, and `addendum_2026_12_08`), re-pin `LEGAL_DOC_SHAS`, and re-run all legal CI gates while keeping the actual UTC flip date (`2026-12-08`) and all historical dates (`December 3, 2026`, `December 4, 2026`, `December 7, 2026`) fixed.
