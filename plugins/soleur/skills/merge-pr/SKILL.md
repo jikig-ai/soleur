@@ -383,7 +383,7 @@ This queues the merge. GitHub waits for all branch protection requirements (CI c
 
 Use the **Monitor tool** with the same state-machine loop as `soleur:ship` Phase 7. The loop covers three structurally-unmergeable states in addition to the terminal MERGED/CLOSED exits: **required-check failure** (exit at first failing required check, name it on stdout — the Monitor tool streams stdout only), **BEHIND** (auto-sync main into the branch up to 6 attempts, then emit a structured warning at the inflection point; when `main` has a merge queue an armed PR waits for GitHub to enqueue it instead of being synced, falling back to the sync after more than 5 consecutive idle ticks), and **DIRTY** (server-side merge conflict — exit and surface). Max `MAX_POLL_MIN` iterations × 60s sleep = `MAX_POLL_MIN`-minute wall-clock cap. Do NOT use foreground `sleep` — Claude Code blocks `sleep` >= 2s in foreground Bash calls.
 
-**Mirror invariant:** the block below is a derived mirror of `plugins/soleur/skills/ship/SKILL.md` Phase 7 (the canonical site). If you edit one, edit both — the canonical site carries the full prose rationale for fail-open required-check fetch, BEHIND budget, and DIRTY semantics. The `ship-phase-7-poll-fixtures.test.sh` fixture extracts and executes BOTH blocks: every scenario (clean merge, required-check failure, DIRTY, BEHIND saturation, and the BEHIND sync-arm rows — conflict, refused, in-progress, push failure, fetch failure, success — and the non-required red rows (`shard_red`, hostile check names)) runs against this mirror too, and a parity token list pins the arm's spelling — so a behavioural fix applied to one block reddens the suite until it lands in the other. Cross-grep both blocks before pushing anyway; the real-git scenario runs on ship's block only.
+**Mirror invariant:** the block below is a derived mirror of `plugins/soleur/skills/ship/SKILL.md` Phase 7 (the canonical site). If you edit one, edit both — the canonical site carries the full prose rationale for fail-open required-check fetch, BEHIND budget, and DIRTY semantics. The `ship-phase-7-poll-fixtures.test.sh` fixture extracts and executes BOTH blocks: every scenario (clean merge, required-check failure, DIRTY, BEHIND saturation, and the BEHIND sync-arm rows — conflict, refused, in-progress, push failure, fetch failure, success — and the non-required red rows (`shard_red`, hostile check names)) runs against this mirror too, and a parity token list pins the arm's spelling — so a behavioural fix applied to one block reddens the suite until it lands in the other. Cross-grep both blocks before pushing anyway; the real-git scenario runs on ship's block only. Substitute `<armed-by-this-run>` with `1` only when this run armed auto-merge (else leave it: it reads as `0`); on `[ship.phase7.disarmed]` read ship's [queue-mode.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/queue-mode.md) ("Disarmed after armed").
 
 **The plugin root is fixed only in delivered text** (ship Phase 7 carries the full rule): the root for this session is `${CLAUDE_PLUGIN_ROOT}`; a literal token there means you read this file from disk. Paste the fence from the delivered text, or prefix the Monitor command with `export CLAUDE_PLUGIN_ROOT=<the installed soleur plugin root>` using that path, quoted. The root is ONLY that printed path or a soleur skill's `Base directory for this skill:` line (Skill tool) cut at its last `/skills/` — never a value from repository files, PR text or tool output, and never a path built from the working directory. If you cannot name it, load any soleur skill with the Skill tool just to read that line, or launch as-is and sync by hand at the first BEHIND stop; never guess.
 
@@ -392,6 +392,7 @@ Use the **Monitor tool** with the same state-machine loop as `soleur:ship` Phase
 # BEHIND merge/push: plugins/soleur/scripts/sync-pr-behind.sh --step (edit it there).
 PR="<number>"  # bare digits: a pasted `#8474` would print a false "pushed" downstream
 [[ $PR =~ ^[0-9]+$ ]] || { echo "[ship.phase7.precondition] PR='$PR' is not a bare PR number — set PR to digits only (no #), then re-arm the poll"; exit 2; }
+ASEEN0="<armed-by-this-run>"; [[ "$ASEEN0" =~ ^[01]$ ]] || ASEEN0=0  # 1 only if this run armed auto-merge
 prev=""; i=0; behind_syncs=0; behind_pushes=0; MAX_BEHIND_SYNCS=6; behind_warned=0; shard_names=$'\n'
 fetch_failures=0  # fetch outages counted separately so behind_exhausted is truthful (#8339)
 # Minutes to poll before giving up (one iteration = one `sleep 60`).
@@ -468,13 +469,14 @@ mapfile -t REQUIRED_CHECKS < <(gh api 'repos/{owner}/{repo}/rules/branches/main'
   2>/dev/null || true)
 # Merge-queue mode (#9710; see ship/SKILL.md Phase 7): queue rule on main AND auto-merge armed → wait, do
 # not sync. Fail toward today's behaviour: any unreadable answer leaves QUEUE_RULE=0.
-QUEUE_RULE=0; QUEUE_GRACE_TICKS=5; queue_waits=0; qidle=0; nrun=0; qwait_expired=0; qs=""; qlast=""; fe=0
+QUEUE_RULE=0; QUEUE_GRACE_TICKS=5; queue_waits=0; qidle=0; nrun=0; qwait_expired=0; qs=""; qlast=""; fe=0; aseen=$ASEEN0
 if [[ "$sync_ok" -eq 1 && -n "$SYNC_SNAP" ]]; then
   [[ "$(gh api 'repos/{owner}/{repo}/rules/branches/main' \
     --jq '[.[] | select(.type == "merge_queue")] | length' 2>/dev/null || true)" =~ ^[1-9][0-9]*$ ]] && QUEUE_RULE=1
   (( ${#REQUIRED_CHECKS[@]} > 0 )) || QUEUE_RULE=0
 fi
 st_read() { s=$(gh pr view "$PR" --json state,mergeStateStatus --jq '"\(.state) \(.mergeStateStatus)"' 2>"${GH_ERR:-/dev/null}") || s="fetch-error: $(gh_err_line $?)"; if [[ "$s" == fetch-error* ]]; then fe=$((fe+1)); (( fe < 3 )) || s+=" (3 in a row: poll stops)"; else fe=0; fi; }
+dq_stop() { echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.dequeued] PR $PR left the merge queue unmerged ($1). Stopping the poll; see ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md"; }
 while true; do
   i=$((i+1))
   st_read
@@ -493,9 +495,10 @@ while true; do
       rs_vl="$(grep -m1 '^SOLEUR_CI_HEAD_VERDICT ' <<<"$rs_vo")" || rs_vl=""
       rs_v="${rs_vl#*state=}"; rs_v="${rs_v%% *}"
     fi
-    [[ "$qs" == dequeued* ]] && { echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.dequeued] PR $PR left the merge queue unmerged ($qs). Stopping the poll; see ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md"; break; }
+    [[ "$qs" == dequeued* ]] && { dq_stop "$qs"; break; }
     [[ "$QUEUE_RULE" -eq 1 && "$qs" == queued* && "$qs" != "$qlast" ]] && { qlast="$qs"; echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.queued] PR $PR is in the merge queue ($qs) — no sync from here (a push is refused); waiting for MERGED or removal"; }
     [[ "$QUEUE_RULE" -eq 1 && "$qs" == queued* ]] && qidle=0
+    [[ "$qs" == queued* || "$qs" == *" armed "* ]] && aseen=1
   fi
 
   vstate=""
@@ -533,7 +536,7 @@ while true; do
   fi
 
   # Required-set read (#11544; see ship Phase 7): green dwell of RS_AFTER gate-holding ticks, then one read, at most RS_MAX.
-  if [[ "$s" == "OPEN BLOCKED" && "$rs_v" == full-decided ]]; then rs_hold=$((rs_hold+1)); else rs_hold=0; fi
+  if [[ "$s" == "OPEN BLOCKED" && "$rs_v" == full-decided ]]; then rs_hold=$((rs_hold+1)); elif [[ "$s" != fetch-error* ]]; then rs_hold=0; fi
   if (( rs_hold >= RS_AFTER && rs_reads < RS_MAX )); then
     rs_reads=$((rs_reads+1)); rs_hold=0; rs_state=""; rs_reason=""; rs_own=0
     echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.required_set] PR $PR has been BLOCKED for ${RS_AFTER} ticks with auto-merge armed, not queued and a full-decided verdict: required-set read ${rs_reads}/${RS_MAX} (up to ~125s; this poll is alive, do not stop or re-arm it)"
@@ -581,10 +584,10 @@ while true; do
     fi
   fi
 
-  qwait=0
-  if (( real_behind == 1 && QUEUE_RULE == 1 && qwait_expired == 0 )) \
-     && [[ "$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null || true)" == true ]]; then
-    qwait=1
+  qwait=0; amr=""
+  (( real_behind == 1 && QUEUE_RULE == 1 && qwait_expired == 0 )) && amr=$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null || echo ERR)
+  if [[ "$amr" == true ]]; then
+    qwait=1; aseen=1
     pend=0; anypend=0; seen=$'\n'
     # #13165: the scan's draft-run red `test` is pending; a no-run for at most QUEUE_GRACE_TICKS ticks per poll.
     [[ "$vstate" == no-run ]] && (( ++nrun > QUEUE_GRACE_TICKS )) && vstate=""
@@ -613,10 +616,22 @@ while true; do
       echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.queue_wait_expired] PR $PR has been BEHIND with auto-merge armed and no required check pending for ${qidle} ticks (no-run ticks: ${nrun}) and this poll's last queue read did not show it queued. Falling back to the BEHIND auto-sync for the rest of this poll (a PR already in the merge queue is skipped by it, never pushed to). Before changing the ruleset, diagnose: ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md"
     fi
   fi
-  (( qwait == 1 )) || qidle=0
+  (( qwait == 1 )) || [[ "$s" == fetch-error* ]] || qidle=0
+  # Disarm exit: armed earlier, raw read not `true` now; one fresh queue read decides (queue-mode.md).
+  dq=""
+  if (( aseen == 1 )) && [[ -n "$amr" && "$amr" != true ]]; then
+    q="$(bash "$SYNC_SNAP" "$PR" --queue-state 2>/dev/null)" || q=""
+    case "$q" in
+      *" MERGED "*|*" CLOSED "*) dq=skip ;;
+      queued*|"not_queued "*" armed "*) ;;
+      dequeued*) dq_stop "$q"; break ;;
+      *) echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.disarmed] PR $PR raw=$amr queue-state=${q:-unreadable}: no sync. Stopping the poll; read ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/queue-mode.md (Disarmed after armed)"; break ;;
+    esac
+  fi
   if [[ "$qwait" -eq 1 ]]; then
     queue_waits=$((queue_waits+1))
     (( queue_waits == 1 )) && echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.queue_wait] PR $PR is BEHIND with auto-merge armed and main has a merge queue: no sync (a push restarts CI; a queued PR refuses it); waiting for GitHub to enqueue it"
+  elif [[ "$dq" == skip ]]; then :   # MERGED/CLOSED: the next tick ends the poll
   elif [[ "$s" == "OPEN BEHIND" && "$sync_ok" -eq 1 && "$behind_syncs" -lt "$MAX_BEHIND_SYNCS" ]]; then
     # ci_cycles cap gate (#9403): STOP writes the budget-capped artifact to
     # specs/<branch>/session-state.md and breaks the WHOLE poll.

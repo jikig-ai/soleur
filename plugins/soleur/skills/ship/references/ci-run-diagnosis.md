@@ -39,3 +39,17 @@ Both work **while the run is still in progress**, which `gh run view --log-faile
 
   Never use the `secret-scan-allow-rename` label or a `Rename-Allowed-By:` trailer for this case. Ship's BEHIND sync (`sync-pr-behind.sh`) and the pre-merge hook both sync by merge, so the red can come back after a later sync; rebase again each time. **Why:** #13621 (tracked #8348): its hits were copies, which git reports only with the two `--find-*` flags.
 - **After that rebase, pin `--force-with-lease` to the REMOTE head, not the local pre-rebase SHA.** A local commit that was never pushed makes the pre-rebase SHA a value the remote never held, and the push is refused as `stale info`. Fetch, refuse if the remote moved, then lease on it: `git fetch origin <branch> && r=$(git rev-parse origin/<branch>)`; `git merge-base --is-ancestor "$r" <pre-rebase-sha>` must succeed (else someone else pushed: stop, as `prepush-secret-scan.sh` does); then `git push --force-with-lease=refs/heads/<branch>:"$r" origin <branch>`. **Why:** #13620/PR #13622 ([learning](../../../../../knowledge-base/project/learnings/2026-12-07-keyward-review-every-fix-round-found-the-class-one-layer-out.md)).
+
+## One fix push per settled run
+
+The Phase 7 poll exits at the FIRST failing required check, while the rest of that CI run is still going. A fix pushed now restarts the whole run, and the next red found later costs another push and another full cycle. Fix step 4a therefore waits for the run to settle and fixes every red in one push:
+
+1. Stop the Phase 7 Monitor (TaskStop), so no poll tick syncs or pushes while you work.
+2. Disarm: run `gh pr merge <PR> --disable-auto` until `gh pr view <PR> --json autoMergeRequest --jq '.autoMergeRequest != null'` prints `false`.
+3. Arm a Monitor on `bash "${CLAUDE_PLUGIN_ROOT}/scripts/monitor-pr-checks.sh" <PR> --interval 60 --max-polls 25` (the plugin root rule at the top of this file applies).
+4. While it waits, prepare the fix locally. A local commit is allowed; do not push.
+5. Read the monitor's TERMINAL LINE, not its exit code (exit 1 and exit 0 each cover several unrelated states):
+   - `CHECKS SETTLED WITH NON-PASS — …`: fix every red it lists, then push them all in ONE push.
+   - any other terminal line: no push. Report the line and follow the recovery it names.
+
+After the push: the review fix round, then the arm check, then re-arm, then restart the Phase 7 poll. One batched push is one `fix_attempt_count`; a red on the next run is the next `fix_attempt_count`. The wait belongs to step 4a, after the poll's exit; the poll itself still exits at the first failing required check.

@@ -4,7 +4,11 @@
 
 Read this when a draft PR is readied (ship Phase 6.5 CI Status Check, merge-pr 5.1, drain-prs), or when the ship Phase 7 poll loop, `monitor-pr-checks.sh` or `triage-prs.sh` reports a ready run that is `stalled`, `no-run` or `awaiting-approval`, or a red `test` persists on a PR readied more than 120 minutes ago with no STALLED message, or when the verdict is `full-decided`, auto-merge is armed and the PR still never enters the merge queue (the last section; `monitor-pr-checks.sh` prints that read itself on a `CHECKS GREEN BUT BLOCKED` ending, and the ship Phase 7 poll and merge-pr 5.2's mirror of it print it through `required-set-report.sh` on a `[ship.phase7.required_set]` line). The resolver is `plugins/soleur/scripts/ci-head-verdict.sh`; `--help` prints its contract.
 
+Tests run fences of this file verbatim, and `ci-head-verdict.test.sh` takes the FIRST match for two of them: R11 the first column-0 `bash` fence that starts with `OUT=$(mktemp)`, W16t the first indented `bash` fence that contains `git diff --quiet origin/main...HEAD`; a new fence must do neither.
+
 ## Before `gh pr ready`: the repo-wide guards
+
+When the operator asks about relying on CI while these guards run, reply as [rely-on-ci-reply.md](./rely-on-ci-reply.md) says before stopping anything.
 
 When the local battery was deferred, refused (rc 4 or 6), or stopped before it finished (including at the operator's direction) and CI is draft-light, no full battery has run before ready. Some guards walk every tracked file rather than the diff, so a PR that adds a new file family (a new test tree, probe directory or script language) trips them first on the ready run, each costing a CI cycle. Before readying:
 
@@ -29,6 +33,20 @@ When the local battery was deferred, refused (rc 4 or 6), or stopped before it f
 
   CI's typecheck job still runs on the ready run, and a diff with no type-check input cannot change its verdict; a failed diff read (rc above 1) runs tsc. On a loaded host give tsc its own Bash call with `timeout: 600000`; a timeout there (rc 124, or the Bash tool's own) is unmeasured, never a pass or a failure. **Why:** PR #13543 — tsc was chained ahead of the vitest pair with `&&` on a diff of `.md` and `.sh` files; it timed out after 15 minutes and its rc 124 hid the pair's result.
 
+- **Closed-set token sweeps.** Some suites sweep every file in a scope for one literal token, so a diff that adds or removes that token can turn them red while affected selection (which follows paths, not text) never runs them. `scripts/token-sweep-registry.tsv` lists them; the preflight picks the ones this diff owes and the block runs each from the repo root (one Bash call, `timeout: 600000`). This is where `plugins/soleur/test/ship-battery-owed.test.sh` runs when the diff touches its token.
+
+  ```bash
+  TOP="$(git rev-parse --show-toplevel)" && cd "$TOP" || exit 2
+  F="$(git rev-parse --absolute-git-dir)/token-sweep.out"
+  if [ -f scripts/token-sweep-registry.tsv ]; then git fetch --no-tags --quiet origin main || { echo "TOKEN_SWEEP blocked: fetching origin/main failed"; exit 1; }; fi
+  bash "${CLAUDE_PLUGIN_ROOT}/scripts/token-sweep-preflight.sh" --base origin/main > "$F"; rc=$?; cat "$F"
+  if [ "$rc" -ne 0 ] || ! grep -q '^TOKEN_SWEEP selected=' "$F" || grep -q ' status=missing$' "$F"; then echo "TOKEN_SWEEP blocked: preflight rc=$rc"; exit 1; fi
+  red=0; while IFS= read -r run; do echo "TOKEN_SWEEP running: $run"; ( cd "$TOP" && bash -c "$run" ) < /dev/null || { echo "TOKEN_SWEEP red: $run"; red=1; }; done < <(sed -n 's/^TOKEN_SWEEP suite=[^ ]* token=[^ ]* hits=[0-9]* run=//p' "$F")
+  if [ "$red" -eq 0 ]; then echo "TOKEN_SWEEP ok"; else echo "TOKEN_SWEEP blocked: a selected suite is red"; exit 1; fi
+  ```
+
+  Only `TOKEN_SWEEP ok` lets ready proceed (`selected=0` with rc 0 means nothing was owed). A preflight rc other than 0, no `selected=` line, a `status=missing` line or a red suite blocks ready; a fetch failure blocks only when the registry exists. Fix a red sweep on the branch like any other red guard. **Why:** #13657 — the plugin-root anchoring suite went red in CI after its local run was skipped.
+
 - When the diff adds, registers or edits a `*.test.sh` (or a script one names), also run `bash "$(git rev-parse --show-toplevel)/scripts/test-affected-kb-consumers.test.sh"` in the background or with a Bash timeout of 600000: it takes about 200 s on a CI runner and longer on a loaded host. Its rows 2 and b1 charge a literal `knowledge-base/` path on any non-comment line of the suite file to that suite, a quoted prose pin included. **Why:** PR #13441 — a prose pin in a new suite failed rows 2/b1 in CI.
 - After a guard goes red in CI, re-run that guard locally (`bunx` for a JS guard, `bash` for a shell one) before pushing each fix commit.
 - Run the guards above on the head you ready, after the last commit (review fixes and the compound/learning commit included), even when the battery ran and passed on an earlier head. A pass taken earlier says nothing about a row added since; `grep-q-pipe-guard.test.sh` sweeps every extension in its `SWEEP_EXTS`, not only test files. **Why:** PR #12645 — a review-fix commit the night before ready added a `producer | grep -q` row, and the ready run's CI was the first thing to fail on it (learning `knowledge-base/project/learnings/2026-11-11-a-census-keyed-on-the-client-name-missed-every-call-split-across-lines.md`, error 15).
@@ -37,6 +55,83 @@ When the local battery was deferred, refused (rc 4 or 6), or stopped before it f
 - Read CodeQL's open alerts even though it is not a required check: `gh api --paginate 'repos/{owner}/{repo}/code-scanning/alerts?ref=refs/pull/PR_NUMBER/merge&state=open&per_page=100' --jq '.[] | "\(.number) \(.rule.id) \(.most_recent_instance.location.path)"'` (no output: none open).
 
 **Why:** #12518 — eight repo-wide guards fired on a new spike tree, the orphan-suite lint had been red on two draft runs unread, and four red heads followed ready. See `knowledge-base/project/learnings/2026-11-11-a-deferred-battery-and-a-draft-light-ci-left-the-repo-wide-guards-for-the-ready-run.md`.
+
+### Last guard: the ratchet lane must print PASS (ship's ready)
+
+Ship runs `gh pr ready` only after the repo's `scripts/pre-push-ratchet-lane.sh` prints `RATCHET_LANE verdict=PASS` for the exact pushed head, on every path (battery run, refused or skipped). Run it after the guards above and the last commit. It covers ship's ready only: merge-pr's and drain-prs's ready sites are not wired yet (#13718). The lane runs up to `PREPUSH_LANE_BUDGET` seconds (default 1800), longer than one foreground Bash call may last, so this is one path in three steps: a launcher that detaches the lane with an rc file, a Monitor wait, and a verdict block. Its files live under `$(git rev-parse --absolute-git-dir)/ratchet-ready`, never `/tmp`. Push first: the launcher refuses when `HEAD` is not the PR's `headRefOid`, and never runs the lane then.
+
+1. Launch, one Bash call:
+
+<!-- ready-ratchet-lane-launch:start -->
+```bash
+PR="PR_NUMBER"; D="$(git rev-parse --absolute-git-dir)/ratchet-ready"; mkdir -p "$D" && rm -f "$D/state" "$D/out" "$D/rc" "$D/rc.tmp" || exit 2
+H="$(git rev-parse HEAD)"; R="$(gh pr view "$PR" --json headRefOid -q .headRefOid 2>/dev/null)"
+LANE="$(git rev-parse --show-toplevel)/scripts/pre-push-ratchet-lane.sh"
+if [ -z "$R" ]; then echo "refused:headRefOid-unreadable" > "$D/state"
+elif [ "$R" != "$H" ]; then echo "refused:push-first" > "$D/state"
+elif [ ! -f "$LANE" ]; then echo "skipped-absent" > "$D/state"
+else
+  echo "launched head=$H" > "$D/state"
+  DET=(nohup); command -v setsid >/dev/null 2>&1 && DET=(setsid nohup)
+  ( "${DET[@]}" bash -c 'bash "$1" > "$2" 2>&1; echo $? > "$3.tmp" && mv "$3.tmp" "$3"' _ "$LANE" "$D/out" "$D/rc" < /dev/null > /dev/null 2>&1 & )
+fi
+echo "RATCHET_READY state=$(cat "$D/state")"
+```
+<!-- ready-ratchet-lane-launch:end -->
+
+2. Wait with the Monitor tool (never a foreground Bash call, never a `run_in_background` poll), timeout `PREPUSH_LANE_BUDGET` + 120 s (1920000 ms by default). It ends when the rc file lands, and at once on a refusal or `skipped-absent`; a Monitor timeout is not a verdict, go to step 3, which refuses:
+
+<!-- ready-ratchet-lane-wait:start -->
+```bash
+D="$(git rev-parse --absolute-git-dir)/ratchet-ready"; until [ -s "$D/rc" ] || ! grep -q '^launched' "$D/state" 2>/dev/null; do sleep 15; done; echo "RATCHET_READY settled"
+```
+<!-- ready-ratchet-lane-wait:end -->
+
+3. Verdict, one Bash call:
+
+<!-- ready-ratchet-lane-verdict:start -->
+```bash
+D="$(git rev-parse --absolute-git-dir)/ratchet-ready"; H="$(git rev-parse HEAD)"; S="$(cat "$D/state" 2>/dev/null)"
+case "$S" in
+  skipped-absent) echo "RATCHET_LANE absent — skipped"; echo "READY_LANE ok" ;;
+  refused:push-first) echo "READY_LANE refuse: HEAD is not the PR's headRefOid; push first, then re-run this guard" ;;
+  refused:*) echo "READY_LANE refuse: ${S#refused:}" ;;
+  "launched head=$H")
+    if [ ! -f "$D/rc" ]; then echo "READY_LANE refuse: no verdict line (killed or reaped)"
+    else
+      RC="$(cat "$D/rc")"; V="$(grep '^RATCHET_LANE verdict=' "$D/out" | tail -n 1)"
+      case "$V" in
+        "") echo "READY_LANE refuse: no verdict line (rc=$RC)" ;;
+        "RATCHET_LANE verdict=PASS"|"RATCHET_LANE verdict=PASS "*)
+          if [ "$RC" != 0 ]; then echo "READY_LANE refuse: $V (rc=$RC)"
+          else case "$V" in *" merge=skipped:fetch-failed"*) echo "READY_LANE ok stale-base" ;; *) echo "READY_LANE ok" ;; esac; fi ;;
+        "RATCHET_LANE verdict=ABORT"*) echo "READY_LANE refuse: lane ABORT reason=$(printf '%s\n' "$V" | sed -n 's/.* reason=\([^ ]*\).*/\1/p')" ;;
+        "RATCHET_LANE verdict=RED"*)
+          echo "READY_LANE refuse: $V"
+          MAIN="$(gh run list --branch main --workflow ci.yml --limit 1 --json databaseId,conclusion -q '.[0] | "\(.databaseId) \(.conclusion)"' 2>/dev/null)"; LOG=""
+          case "$MAIN" in *" failure") LOG="$(gh run view "${MAIN%% *}" --log-failed 2>/dev/null)" ;; esac
+          for M in $(sed -n 's/^RATCHET_LANE member=\([^ ]*\) tier=[^ ]* verdict=RED.*/\1/p' "$D/out"); do
+            case "$LOG" in
+              *"$M"*) echo "READY_LANE red-on-main member=$M: follow red-on-main-quarantine.md; ready waits for the quarantine or the fix on main" ;;
+              *) echo "READY_LANE branch-red member=$M: fix it on the branch" ;;
+            esac
+          done ;;
+        *) echo "READY_LANE refuse: $V" ;;
+      esac
+    fi ;;
+  launched*) echo "READY_LANE refuse: head moved, re-run this guard" ;;
+  *) echo "READY_LANE refuse: no launch state; run the launch block first" ;;
+esac
+```
+<!-- ready-ratchet-lane-verdict:end -->
+
+Run the `gh pr ready` block below only after a `READY_LANE ok` line; on `READY_LANE ok stale-base` (the lane could not fetch main and checked a stale base) say `stale-base` in the ready status line. Every other answer leaves the PR a draft:
+
+- `push first, then re-run this guard` or `head moved, re-run this guard`: push, then run all three steps again.
+- `lane ABORT reason=<r>` or `no verdict line`: nothing re-runs on its own. Act on the reason (or the lane's output in `$D/out`), then run the three steps again; you re-running the guard is the retry.
+- RED: each `red-on-main member=<m>` line means main's latest ci.yml run failed with that suite in its failed log; follow [red-on-main-quarantine.md](./red-on-main-quarantine.md), and ready waits for the quarantine or the fix on main. Each `branch-red member=<m>` line is this branch's defect: fix it, push, and re-run the guards.
+
+The lane gates ship's ready, never merge: the required `test` context stays the merge gate (ADR-242, amendment 2026-12-08). **Why:** a host whose `core.hooksPath` holds only `pre-commit` never runs lefthook's pre-push lane, so the PASS was never taken before ready.
 
 ## Why
 
@@ -69,6 +164,12 @@ Never arm on the wait's own non-zero outcome: report "readied but unarmed" with 
 `ci-head-verdict.sh verdict` answers one of six states: `n/a` (never readied, a draft now, or a repo without the mechanism), `full-decided`, `pending-full`, `no-run`, `stalled`, `awaiting-approval`. `pending-full` and `no-run` are PENDING, not a failure; `stalled` (no deciding run 120 minutes after the later of the ready event and the head's first appearance in CI; the clock is defined in the `ci-head-verdict.sh` header and `--help`) and `awaiting-approval` end the watch with no fix loop. On `full-decided` and `n/a` the red row is a real failure. Exit 3 prints `state=error`, which is none of the six: readers keep today's reading, so an outage never turns a real red `test` into a wait. `no-run` with reason `conflicting` is a PR with a merge conflict: GitHub builds no merge ref for it, so no run can appear; resolve the conflict, never undo/ready. `stalled` can also describe a slow healthy run: open the Actions tab before undoing, because `gh pr ready --undo` then ready cancels an in-flight ready run and starts the battery again. A red `test` that persists on a PR readied more than 120 minutes ago, with no STALLED message: run `ci-head-verdict.sh verdict PR_NUMBER` yourself, because the consumers drop the reason; `state=error reason=no-check-suites` means recover as for `stalled`.
 
 When diagnosing a failed `test` on a ready PR, take the run id from the verdict marker's `run=` (the deciding run), not from `gh run list --commit`: a ready head carries the draft run too, and its only red text is the by-design line.
+
+## Required-set read in the Phase 7 poll (#11544)
+
+Moved here from `ship/SKILL.md` Phase 7 to keep that file under its body ceiling.
+
+After 10 consecutive ticks (first read at tick 14) on which the PR is `OPEN BLOCKED`, armed, not queued and `full-decided` (sampled every 5th tick, so auto-sync disabled means no read; a miss restarts the count), the loop reads the required set through [required-set-report.sh](../../../scripts/required-set-report.sh), at most 3 times, each up to 125 s (a slow tick, not a stuck one: do not stop or re-arm the Monitor). `absent` or `failed` ends the poll with `[ship.phase7.required_set]`; `complete`, `pending`, `error` and a missing marker keep polling, and the third read adds a `read budget spent` line: state the marker and `--queue-state` in your next status message. On `complete` (the set is green, not the PR mergeable) run `gh pr view <PR> --json mergeStateStatus,mergeable,isDraft` once from a separate Bash call. `error` with `reason=untrusted-ci` is a human handoff: tell the operator in chat. RECOVERY lines are hints this poll never runs; read the section "A green verdict that never enqueues" below before acting, and after its base-branch-workflow check you MAY run a `rerun` hint yourself. After the recovery, re-invoke this poll.
 
 ## A green verdict that never enqueues: the required-context set (`required`)
 
