@@ -20,6 +20,12 @@
 # § "Cutover procedure". The live cutover is operator-triggered; this workflow is
 # the no-SSH mechanism, NOT an auto-run.
 name: Cutover Inngest (durable-backend Phase 2)
+# #13534 (CTO ruling R4): display-only. The inngest health watchdog lists WAITING runs of this
+# workflow and offers one for approval only when its title is exactly `cutover-inngest resume` —
+# a waiting rollback sits behind the same inngest-cutover gate and must never be offered. Not a
+# shell context, so no injection path; cutover-inngest-workflow.test.sh L2 pins this exact line.
+# A push run (registration only; its job is gated on workflow_dispatch) reads `cutover-inngest `.
+run-name: cutover-inngest ${{ inputs.op }}
 
 on:
   workflow_dispatch:

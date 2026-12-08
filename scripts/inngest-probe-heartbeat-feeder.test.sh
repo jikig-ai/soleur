@@ -685,6 +685,12 @@ reset_case; C_ROWS="$(dedf 60 inactive 000 | fx ns)"; C_EXPECT_URL="${HB_URL}/fa
 expect "(a) fresh not-serving row beats /fail, never the normal arm" 0 fail_beat "serving=not-serving"
 reset_case; C_ROWS="$(dedf 60 activating 000 unknown | fx nsu)"; C_EXPECT_URL="${HB_URL}/fail"; C_FAILBEATS=1; C_APIS=1
 expect "(a) the #10853 shape (activating, cutover_flag=unknown) also beats /fail" 0 fail_beat "serving=not-serving"
+# #13534 (Guard 1 row 6): the inherited-done shape (activating + cutover_flag=done). The watchdog
+# names it awaiting-resume only with flip-guard evidence (a 5th argument); the feeder's 4-argument
+# call must keep grading it not-serving, so a host refusing every start still opens the /fail
+# incident (CTO ruling F2). A feeder that started passing `seen` reddens here.
+reset_case; C_ROWS="$(dedf 60 activating 000 done | fx nsdone)"; C_EXPECT_URL="${HB_URL}/fail"; C_FAILBEATS=1; C_APIS=1
+expect "(a) #13534 the inherited-done shape (activating, cutover_flag=done) beats /fail as not-serving" 0 fail_beat "serving=not-serving"
 # (b) healthy then rolled-back -> two normal beats, zero /fail (two runs, newest row each).
 reset_case; C_ROWS="$(dedf 60 active 200 | fx healb)"; C_BEATS=1; C_APIS=1
 expect "(b1) healthy row beats the normal arm" 0 beat "serving=healthy"
@@ -931,8 +937,9 @@ if (( passes + fails != cases )); then
   exit 1
 fi
 # A HARD-CODED floor: a runtime-derived one falls when a case is deleted.
-MIN_PASSES=176
-MIN_BEAT_ASSERTS=96
+# 176/96 -> 177/97 (#13534): the inherited-done shape (activating, cutover_flag=done) row.
+MIN_PASSES=177
+MIN_BEAT_ASSERTS=97
 if (( passes < MIN_PASSES )); then
   printf 'FATAL: only %s passes, below the floor of %s -- the suite was truncated, so a 0-failure tally proves nothing.\n' "$passes" "$MIN_PASSES" >&2
   exit 1
