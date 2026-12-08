@@ -137,7 +137,7 @@ esac
 ```
 <!-- ready-ratchet-lane-verdict:end -->
 
-4. Gate. Ship's `gh pr ready` block opens with this line, in the same Bash call, so the ready runs only when step 3 wrote `ok head=<HEAD>` for the head the PR points at:
+4. Gate. Ship's `gh pr ready` block enforces this through `ci-head-verdict.sh ready-count PR_NUMBER --lane`, which exits 4 with a `READY_GATE refuse` line unless step 3 wrote `ok head=<HEAD>` for the head the PR points at, so `gh pr ready` never runs. The same check, standalone (run it to see why ready was refused):
 
 <!-- ready-ratchet-lane-gate:start -->
 ```bash

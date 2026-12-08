@@ -2176,10 +2176,10 @@ retired both the driver and AC17.)
 
 After confirming mergeability — and, for a draft, a passing `wait-ready-run` below — queue auto-merge and let GitHub handle waiting for CI.
 
-If the PR is a draft, first run [the repo-wide guards](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md#before-gh-pr-ready-the-repo-wide-guards) on this head as separate Bash calls, then mark it ready with a user token (`GITHUB_TOKEN` cannot ready a PR) and wait for the ready run before arming. One Bash call, `timeout: 420000`:
+If the PR is a draft, first run [the repo-wide guards](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md#before-gh-pr-ready-the-repo-wide-guards) on this head as separate Bash calls, then mark it ready with a user token (`GITHUB_TOKEN` cannot) and wait for the ready run before arming. One Bash call, `timeout: 420000`:
 
 ```bash
-K=$(bash "${CLAUDE_PLUGIN_ROOT}/scripts/ci-head-verdict.sh" ready-count PR_NUMBER) && gh pr ready PR_NUMBER \
+K=$(bash "${CLAUDE_PLUGIN_ROOT}/scripts/ci-head-verdict.sh" ready-count PR_NUMBER --lane) && gh pr ready PR_NUMBER \
   && bash "${CLAUDE_PLUGIN_ROOT}/scripts/ci-head-verdict.sh" wait-ready-run PR_NUMBER --before-count "$K"
 ```
 

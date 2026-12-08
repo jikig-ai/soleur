@@ -555,6 +555,28 @@ row_W14() { local d; d=$(mkrow W14); setready "$d" "$(iso_at -3600)" "$(iso_at -
   vrun "$d" ready-count "$PR"; ok W14.rc rc_is 0; ok W14.count eq "$OUT" 3; ok W14.nomiss nomiss "$d"
   setready "$d"; vrun "$d" ready-count "$PR"; ok W14.zero eq "$OUT" 0
   touch "$d/ready.fail"; vrun "$d" ready-count "$PR"; ok W14.error-rc rc_is 3; ok W14.error-no-stdout eq "$OUT" ""; }
+# W17 (#13707, TD5): `ready-count --lane` is ship's ready gate. It refuses (exit 4, READY_GATE line on stderr, no number on stdout)
+# unless this checkout's ratchet-ready/verdict reads `ok head=<HEAD>` AND the PR head is HEAD; without --lane nothing changes
+# (drain-prs and merge-pr ready a PR without the lane, ruling E1). The SUT runs inside a hermetic fixture repo so HEAD and the
+# git dir are the fixture's, never this checkout's.
+lane_repo() { ( source "$SCRIPT_DIR/lib/git-fixture-env.sh" && git_fixture_env "$1/repo" || exit 9
+  mkdir -p "$1/repo" && cd "$1/repo" && git init -q -b main && git commit -q --allow-empty -m base && git rev-parse HEAD ) || return 1; }
+lrun() { local d="$1"; shift
+  RC=$( source "$SCRIPT_DIR/lib/git-fixture-env.sh" && git_fixture_env "$d/repo" || exit 99; cd "$d/repo" || exit 99
+        vrun "$d" ready-count "$PR" "$@"; echo "$RC" ); OUT=$(cat "$d/out"); ERR=$(cat "$d/err"); }
+row_W17() { local d hh gd; d=$(mkrow W17); hh=$(lane_repo "$d"); ok W17.fixture-built test "${#hh}" = 40
+  jqf "$d" pr.json ".head.sha = \"$hh\""; gd="$d/repo/.git"
+  lrun "$d" --lane; ok W17.no-verdict-rc rc_is 4; ok W17.no-verdict-no-number eq "$OUT" ""
+  ok W17.no-verdict-says eq "$(grep -c '^READY_GATE refuse: no READY_LANE ok for HEAD' <<<"$ERR")" 1
+  mkdir -p "$gd/ratchet-ready"; echo "ok head=$H" > "$gd/ratchet-ready/verdict"
+  lrun "$d" --lane; ok W17.other-head-rc rc_is 4; ok W17.other-head-no-number eq "$OUT" ""
+  echo "ok head=$hh" > "$gd/ratchet-ready/verdict"
+  lrun "$d" --lane; ok W17.match-rc rc_is 0; ok W17.match-count eq "$OUT" 1
+  jqf "$d" pr.json ".head.sha = \"$H\""
+  lrun "$d" --lane; ok W17.pr-head-moved-rc rc_is 4; ok W17.pr-head-moved-no-number eq "$OUT" ""
+  ok W17.pr-head-moved-says eq "$(grep -c '^READY_GATE refuse: HEAD [0-9a-f]* is not the PR head' <<<"$ERR")" 1
+  rm -f "$gd/ratchet-ready/verdict"; lrun "$d"; ok W17.no-lane-unchanged-rc rc_is 0; ok W17.no-lane-count eq "$OUT" 1
+  vrun "$d" verdict "$PR" --lane; ok W17.lane-is-ready-count-only rc_is 2; }
 # W16 (#13543): the ready event is visible, no post-T run exists and the PR conflicts (mergeable_state dirty). GitHub builds no
 # merge ref for a conflicting PR, so no run can ever appear: the wait ends on the FIRST poll with reason=conflicting (exit 1),
 # the same reason `verdict` gives (V23), instead of spending the whole budget and reporting no-run.
@@ -1313,7 +1335,7 @@ row_L1() { local f bad="" hits skills
 chain_ok() { python3 - "$1" <<'PY2'
 import re, sys
 t = open(sys.argv[1]).read()
-rc = r'K=\$\(bash "[^"\n]*ci-head-verdict\.sh" ready-count (?:PR_NUMBER|<number>|<N>)\)'
+rc = r'K=\$\(bash "[^"\n]*ci-head-verdict\.sh" ready-count (?:PR_NUMBER|<number>|<N>)(?: --lane)?\)'
 rd = r'gh pr ready (?:PR_NUMBER|<number>|<N>)'
 wt = r'bash "[^"\n]*ci-head-verdict\.sh" wait-ready-run (?:PR_NUMBER|<number>|<N>) --before-count "\$K"'
 pat = rc + r'\s*&&\s*' + rd + r'\s*(?:\\\n\s*)?&&\s*' + wt
@@ -1329,9 +1351,9 @@ row_L2() { local f c ship="$REPO_ROOT/plugins/soleur/skills/ship/SKILL.md" cp="$
   python3 - "$ship" "$cp/k-after.md" <<'PY2'
 import sys
 t = open(sys.argv[1]).read()
-a = 'K=$(bash "${CLAUDE_PLUGIN_ROOT}/scripts/ci-head-verdict.sh" ready-count PR_NUMBER) && gh pr ready PR_NUMBER'
+a = 'K=$(bash "${CLAUDE_PLUGIN_ROOT}/scripts/ci-head-verdict.sh" ready-count PR_NUMBER --lane) && gh pr ready PR_NUMBER'
 assert t.count(a) == 1
-open(sys.argv[2], 'w').write(t.replace(a, 'gh pr ready PR_NUMBER && K=$(bash "${CLAUDE_PLUGIN_ROOT}/scripts/ci-head-verdict.sh" ready-count PR_NUMBER)'))
+open(sys.argv[2], 'w').write(t.replace(a, 'gh pr ready PR_NUMBER && K=$(bash "${CLAUDE_PLUGIN_ROOT}/scripts/ci-head-verdict.sh" ready-count PR_NUMBER --lane)'))
 PY2
   ok L2.known-negative-K-after-ready-is-rejected test "$(chain_ok "$cp/k-after.md" && echo accepted || echo rejected)" = rejected
   # known negative 2: the wait is deleted from the chain
@@ -1344,7 +1366,19 @@ open(sys.argv[2], 'w').write(n)
 PY2
   ok L2.known-negative-wait-deleted-is-rejected test "$(chain_ok "$cp/no-wait.md" && echo accepted || echo rejected)" = rejected
   # the old grep is satisfied by a second mention of the verb elsewhere: prove the new row is not
-  ok L2.the-old-substring-check-would-have-passed grep -q 'wait-ready-run' "$cp/no-wait.md"; }
+  ok L2.the-old-substring-check-would-have-passed grep -q 'wait-ready-run' "$cp/no-wait.md"
+  # the WIRE (#13707 TD5): ship's ready call is the one gated on the ratchet-lane verdict, so its ready-count carries --lane,
+  # inside the ordered chain (a mention elsewhere in the file does not count). Known negative: the flag stripped from the call.
+  ok L2.ship-ready-count-carries-lane lane_chain_ok "$ship"
+  sed 's/ready-count PR_NUMBER --lane)/ready-count PR_NUMBER)/' "$ship" > "$cp/no-lane.md"
+  ok L2.known-negative-lane-stripped-landed test "$(grep -c 'ready-count PR_NUMBER --lane)' "$cp/no-lane.md")" = 0
+  ok L2.known-negative-lane-stripped-is-rejected test "$(lane_chain_ok "$cp/no-lane.md" && echo accepted || echo rejected)" = rejected; }
+lane_chain_ok() { python3 - "$1" <<'PY2'
+import re, sys
+t = open(sys.argv[1]).read()
+sys.exit(0 if re.search(r'```bash\nK=\$\(bash "[^"\n]*ci-head-verdict\.sh" ready-count PR_NUMBER --lane\) && gh pr ready PR_NUMBER', t) else 1)
+PY2
+}
 
 # ── mutation rows ───────────────────────────────────────────────────────────────────────────
 MUT_PASS=0; MUT_RUN=0; VERDICTS_EXPECTED=0
@@ -1462,6 +1496,7 @@ run_row row_W11 "W11 erroring polls: api-error exit 3, never a measured negative
 run_row row_W12 "W12 newest event is T; no skew allowance"
 run_row row_W13 "W13 uncountable timeline fails closed (api-error)"
 run_row row_W14 "W14 ready-count counts ReadyForReviewEvents"
+run_row row_W17 "W17 ready-count --lane refuses without a ratchet-lane verdict for HEAD (exit 4)"
 run_row row_W15 "W15 a missing tool still prints the wait marker (exit 3)"
 run_row row_W16 "W16 a conflicting PR with no run ends the wait on poll 1: conflicting"
 run_row row_W16b "W16b a clean-merging PR with no run stays no-run after the budget"
@@ -1697,20 +1732,24 @@ mutant M128 '[[ "$AM_REASON" == all-green ]]' '[[ "$AM_REASON" == all-green* ]]'
 mutant M129 '[[ "$AM_REASON" == all-green ]]' '[[ "$AM_REASON" == *all-green* ]]' row_R16
 # T-B: the same broken production default (M109) with the REAL child exported in the OUTER environment: vrun's unset must keep it from masking the break.
 ADMIN_MERGE_READY_BIN="$REAL_AMR" mutant M130 'admin-merge-ready.sh}"' 'admin-merge-readyX.sh}"' row_RE6
+# #13707 TD5: the --lane gate, each predicate removed on its own.
+mutant M132 'if [[ -z "$h" || "$v" != "ok head=$h" ]]; then' 'if false; then' row_W17
+mutant M133 '[[ "$PR_SHA" == "$h" ]] || { echo' 'true || { echo' row_W17
+mutant M134 'if (( LANE == 1 )); then' 'if (( LANE == 7 )); then' row_W17
 mutant_selftest
 hermetic_selftest
 
 # ── the floor: every row counted, every verdict accounted for ──────────────────────────────
 # Reported through printf + exit, never through pass()/fail() (they are what it backstops).
 # MIN_ASSERTIONS and MIN_MUTANTS are LOWER BOUNDS (the measured counts at the last edit); raise them in the same edit as a new row.
-MIN_ASSERTIONS=1320
+MIN_ASSERTIONS=1340
 if [[ "$ASSERTED" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$ASSERTED" "$MIN_ASSERTIONS" >&2; exit 1
 fi
 if [[ $((passes + fails)) -ne "$VERDICTS_EXPECTED" ]]; then
   printf '[FATAL] accounting: %s verdicts recorded for %s rows and mutants\n' "$((passes + fails))" "$VERDICTS_EXPECTED" >&2; exit 1
 fi
-MIN_MUTANTS=166
+MIN_MUTANTS=169
 if [[ "$MUT_RUN" -lt "$MIN_MUTANTS" ]]; then
   printf '[FATAL] mutation floor: only %s mutants ran, floor is %s\n' "$MUT_RUN" "$MIN_MUTANTS" >&2; exit 1
 fi
