@@ -58,7 +58,7 @@ runs:
         # A token-less download must fail on AUTH (the CLI's named error), not on a config
         # directory or HOME error.
         rc=0
-        err="$(env -u DOPPLER_TOKEN "$d/doppler" secrets download --no-file 2>&1 >/dev/null)" || rc=$?
+        err="$(env -u DOPPLER_TOKEN "$d/doppler" secrets download --no-file --no-fallback 2>&1 >/dev/null)" || rc=$?
         if [[ "$rc" -eq 0 || "$err" != *"you must provide a token"* ]]; then
           echo "::error title=shell-launch-smoke::a token-less download under the moved HOME did not fail on auth (rc=${rc}): ${err}"
           exit 1

@@ -1707,6 +1707,16 @@ LOADER_RC=1; e_live
 LOADER_RC=0; e_live
 [[ -z "$P_DEAD" ]] && pass "HX.live-ctl: e_live accepts rc 0 + the notice + one mask line per fixture (control)" \
   || fail_id HX.live "HARNESS-BLIND: HX.live-ctl: e_live rejected a live run ($P_DEAD)"
+# (#13627 fix round) the third reject clause: rc 0 and the notice, but a fixture masked 0 or 2 times.
+printf '::notice title=infra-privileged::source=tier_b hx\n' > "$_hx/stdout"
+e_live
+[[ -n "$P_DEAD" ]] && pass "HX.live-mask0: e_live reports a run that masked no fixture as not live" \
+  || fail_id HX.live "HARNESS-BLIND: HX.live-mask0: e_live accepted a run with zero ::add-mask:: lines"
+for _v in "${E_FIX[@]}"; do printf '::add-mask::%s\n' "$_v" >> "$_hx/stdout"; done
+printf '::add-mask::%s\n' "${E_FIX[0]}" >> "$_hx/stdout"
+e_live
+[[ -n "$P_DEAD" ]] && pass "HX.live-mask2: e_live reports a fixture masked twice as not live" \
+  || fail_id HX.live "HARNESS-BLIND: HX.live-mask2: e_live accepted a fixture masked twice"
 LOADER_RC="$_save_rc"
 # HX.dispatch: pred_call refuses an undefined predicate, and never lets a stale verdict through.
 pred_call p_hx_no_such_predicate && fail_id HX.dispatch "HARNESS-BLIND: HX.dispatch: an undefined predicate returned 0" \
@@ -2664,9 +2674,10 @@ fi
 # mutants G2.2h/i/j (3), HX.live x3 and HX.dispatch x2 (5), G1.8 and S4.paths/.plant-comment/.control-exit (4).
 # Measured: 335 ran.
 # 335 -> 337 (2026-12-08, #13627 fix round): HX.r2-dispatch (r2_mutant/r2_row refuse an undefined predicate)
-# and S4.runner-labels (the smoke matrix covers every loader runner label); L1 and mutants L1.lc-all/.language (3).
+# and S4.runner-labels (the smoke matrix covers every loader runner label); L1 and mutants L1.lc-all/.language (3);
+# HX.live-mask0/-mask2 (2, e_live's mask-count reject clause).
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=340
+MIN_ASSERTIONS=342
 REAL=$((PASSES - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s real assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$MIN_ASSERTIONS" >&2

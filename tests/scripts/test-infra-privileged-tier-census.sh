@@ -5851,11 +5851,15 @@ fi
 MUTDIR="$(fixcopy g7k-h2)"; assert_fixture_dir "$MUTDIR"
 if mutate g7k-h2-create-before-destroy-first "$MUTDIR/tree/$G7K_R2" 1 "${G7K_R2_ENV}s/^(    )prevent_destroy = true\$/\\1create_before_destroy = true\\n\\1prevent_destroy = true/"; then
   printf 'resource "github_repository_environment" "deploy_channel" {\n  repository  = "soleur"\n  environment = "deploy-channel"\n}\n' >> "$MUTDIR/tree/$G7K_DC"
-  if grep -q '^resource "github_repository_environment" "deploy_channel"' "$MUTDIR/tree/$G7K_DC"; then
+  # (#13627 fix round) the compliant twins of mutants 9 and 10: a protected environment whose project is a
+  # plain literal, and a protected doppler_config. A checker refusing every literal or every config reds here.
+  printf 'resource "doppler_environment" "r2_literal" {\n  project = "soleur-r2-account-tokens"\n  slug    = "stg"\n  name    = "stg"\n\n  lifecycle {\n    prevent_destroy = true\n  }\n}\n\nresource "doppler_config" "r2_prd_branch" {\n  project     = doppler_project.r2_account_tokens.name\n  environment = doppler_environment.r2_account_tokens_prd.slug\n  name        = "prd_branch"\n\n  lifecycle {\n    prevent_destroy = true\n  }\n}\n' >> "$MUTDIR/tree/$G7K_R2"
+  if grep -q '^resource "github_repository_environment" "deploy_channel"' "$MUTDIR/tree/$G7K_DC" \
+     && grep -q '^resource "doppler_config" "r2_prd_branch"' "$MUTDIR/tree/$G7K_R2"; then
     MUTANTS_RUN=$((MUTANTS_RUN + 1)); pass "M-g7k-h2-github-environment-beside: an unprotected github_repository_environment added to the deploy-channel carrier"
     fixcensus "$MUTDIR" "$T/mut/g7k-h2.tsv" ""
     if awk -F'\t' 'index($2, "G7k:") == 1 && $1 == "ok" { k = 1 } END { exit k ? 0 : 1 }' "$T/mut/g7k-h2.tsv"; then
-      pass "M-g7k-h2-must-pass: G7k stays GREEN on prevent_destroy after create_before_destroy and on an unprotected non-Doppler resource"
+      pass "M-g7k-h2-must-pass: G7k stays GREEN on prevent_destroy after create_before_destroy, an unprotected non-Doppler resource, a literal-project environment and a protected doppler_config"
     else
       fail "M-g7k-h2-must-pass: G7k reds a compliant input" "$(grep -F 'G7k:' "$T/mut/g7k-h2.tsv" | cut -c1-240)"
     fi

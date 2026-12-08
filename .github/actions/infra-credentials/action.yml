@@ -199,8 +199,9 @@ runs:
       run: |
         set -euo pipefail
         # (#13627 review) Two inputs the shell string does not strip, cleared before any read.
-        # TMOUT bounds every `read`, so a tiny planted value ends the ::add-mask:: loops below on
-        # their first line while every value is still exported, and the step exits 0 (row H4).
+        # TMOUT bounds every `read`, so a tiny planted value ends the mask and export loops below
+        # before they finish; today the run then fails closed (privileged_empty), but which loop
+        # loses the race is timing, not design (row H4).
         # LC_ALL=C: the name case-folding below (`tr`, `${k^^}`) follows the inherited locale.
         unset TMOUT LANGUAGE
         export LC_ALL=C
