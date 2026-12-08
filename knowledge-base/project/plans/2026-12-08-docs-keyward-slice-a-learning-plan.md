@@ -83,7 +83,7 @@ look first:
    its own line at the `if`'s indentation. `build_mutant()` walks back over adjacent simple
    assignments only, and forward to a standalone `fi`. A one-line `if …; then …; fi` is not
    sliced.
-3. **The release self-gate failed during an upstream Inngest serving outage.** Web Platform
+3. **The release self-gate failure correlated with a missed `inngest_prd` heartbeat.** Web Platform
    Release run 48001098569 attempt 1 failed with `reason=inngest_link_selfgate_failed`,
    `inngest_link_selfgate_phase: "request"`, inside the window of Better Stack incident
    `soleur-inngest-server-prd` "Missed heartbeat" (#13711, opened 06:30:35Z, auto-closed 06:46:43Z).
@@ -101,7 +101,7 @@ commented on, or edited by this work.
 | "the slicer only walks adjacent assignments" | Confirmed, with two more conditions the brief does not state: an assignment line is carried only when it matches `^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=[^;]*$` (no `;`) and holds no `$(` command substitution (`$((` arithmetic is allowed). A comment line between the bound and the `if` stops the walk. | Learning states every condition (six disqualifiers, see Sharp Edges), citing `build_mutant()` in `scripts/guard-vacuity-floor.test.sh`. |
 | "needs `fi` on its own line" | Confirmed: the end search is `awk … -v ind="^${indent}fi[[:space:]]*$"`, the first line at or after the `if` that is a bare `fi` at the **same indentation** as the `if`. | Learning adds the same-indentation condition. |
 | "a one-line `if …; then …; fi` is not recognised" | Confirmed by the in-file history note (search ``which build_mutant cannot slice (it needs a standalone `fi`)``): such a floor scored CONSTRUCTION until split across lines. | Learning states only the measured CONSTRUCTION outcome (plan-review: no unobserved behaviour in a learning). Two more disqualifiers follow from the same regex: a blank line, and a prefixed assignment (`local X=…`). |
-| Lesson 3 is "transient upstream heartbeat, not a code defect" | Evidence: same SHA failed then passed; an independent signal (60 s heartbeat, 30 s grace) declared a serving miss 4 s before the gate failure and cleared 11 min before the passing re-run; slice A touched no `ci-deploy.sh`, stunnel or Inngest-host file. Not established: what caused the outage. | Wording per the CTO ruling in `decision-challenges.md` (Item A). |
+| Lesson 3 as the brief framed it (an exoneration; superseded at review by D1 and D2) | Evidence: same SHA failed then passed; the heartbeat from a timer on our own Inngest host (60 s period, 30 s grace) went missing 4 s before the gate failure and recovered 11 min before the passing re-run; slice A touched no `ci-deploy.sh`, stunnel or Inngest-host file. Not established: what made the beat stop. | Wording per the CTO ruling in `decision-challenges.md` (Item A). |
 
 ## Research Insights
 
