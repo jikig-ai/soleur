@@ -21,4 +21,4 @@ above are kept as ruled; these supersede them where they differ.
 | D3. Item A's "deploy job began at about 06:29:18Z" | Superseded: job start 06:28:59Z, first host contact (Deploy via webhook) 06:29:21Z; the inferred last ping (about 06:29:06Z) falls between them. |
 | D4. Item B's "the 2026-07-03 prevention is advisory, so the class recurred" | Superseded: same class, different path. Migration 198 reached dev through #13692's own CI run under `ALLOW_UNMERGED_DEV_APPLY=1`; the incident meets ADR-061's "reconsider" trigger. Reopening ADR-061 is tracked separately, not in this learning. |
 
-Correction to D3, fix-round review: the job's first call to any host was the "Pre-rerun lock probe" step at 06:29:18Z (the web host's `deploy-status` hook), not "Deploy via webhook" at 06:29:21Z. The inferred last ping (about 06:29:06Z) precedes both, so D3's conclusion stands.
+Correction to D3, fix-round review: the job's first call to one of our hosts was the "Pre-rerun lock probe" step at 06:29:18Z (the web host's `deploy-status` hook), not "Deploy via webhook" at 06:29:21Z. The inferred last ping (about 06:29:06Z) precedes both, so D3's conclusion stands.

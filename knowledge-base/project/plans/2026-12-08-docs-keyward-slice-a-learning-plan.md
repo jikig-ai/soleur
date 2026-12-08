@@ -43,7 +43,7 @@ guard or new task). 4.8 passed (no PAT-shaped tokens). Both cited rule IDs are a
 3. **The lesson 3 timing inference is backed by vendor docs.** Better Stack's API docs say a
    heartbeat "opens an incident when your cron job or service doesn't request its URL within the
    specified period plus grace seconds". With 60 + 30, the last ping was no later than about
-   06:29:06Z: after the deploy job started (06:28:59Z) but before its first call to any host (Pre-rerun
+   06:29:06Z: after the deploy job started (06:28:59Z) but before its first call to one of our hosts (Pre-rerun
    lock probe, 06:29:18Z, to the web host). (Corrected at review: 06:29:18Z was a step start, not the job start.)
 
 ### New Considerations Discovered

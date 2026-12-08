@@ -185,7 +185,7 @@ Timeline (UTC, 2026-12-08):
 |---|---|
 | 06:28:59 | deploy job starts |
 | no later than about 06:29:06 | last `soleur-inngest-server-prd` heartbeat ping (inferred below) |
-| 06:29:18 | "Pre-rerun lock probe" step, the job's first call to a host (the web host's `deploy-status` hook) |
+| 06:29:18 | "Pre-rerun lock probe" step, the job's first call to one of our hosts (the web host's `deploy-status` hook) |
 | 06:30:35 | Better Stack incident 1064631366 "Missed heartbeat" opens, mirrored as #13711 |
 | 06:30:39 | self-gate fails with `phase=request` |
 | 06:46 | incident resolves (per #13711's resolve comment) |
@@ -197,7 +197,7 @@ The heartbeat is `resource "betteruptime_heartbeat" "inngest_prd"` in
 a heartbeat "opens an incident when your cron job or service doesn't request its URL within the
 specified period plus grace seconds". Inferred, not measured: the last ping arrived by about
 06:29:06Z. That is about 7 s after the deploy job started (06:28:59Z) but about 12 s before its
-first call to any host (Pre-rerun lock probe, 06:29:18Z, to the web host). The deploy reaches the
+first call to one of our hosts (Pre-rerun lock probe, 06:29:18Z, to the web host). The deploy reaches the
 Inngest host only later, through `ci-deploy.sh`'s self-gate. So the beat stopped before the deploy
 touched either host.
 
