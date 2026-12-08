@@ -514,9 +514,39 @@ PARKED_SENTENCE=$(printf '%s\n' "$CLOSING" | grep -iE "$STOP_MARK_RE" | tail -n 
 # ("awaiting review seats, then your merge") still matches PARKED_RE. Bracket
 # classes, not sed's GNU-only `I` flag, because this hook runs on macOS too.
 PARKED_SEATLESS=$(sed -E 's/[Rr][Ee][Vv][Ii][Ee][Ww][[:space:]]+([Ss][Ee][Aa][Tt]|[Aa][Gg][Ee][Nn][Tt])[Ss]?//g' <<<"$PARKED_SENTENCE")
+# THE CI-WAIT EXEMPTION (#13614 item 9; CTO rulings F8' and F8''), on the PARKED_RE arm ONLY -- never PARKED_GO_RE or
+# PARKED_AUTH_RE. "Paused: waiting for CI to finish on <sha> before running your approved merge." is the agent's own wait on
+# an in-flight run, with the merge its OWN next act; PARKED_RE read `waiting for ... your ... merge` as a hand-off. Exempt
+# only when, in the label's own sentence, EVERY waited-on object (the text right after each `awaiting` / `waiting on|for`) is
+# CI / checks / the required checks / a or the (CI) run / a workflow / the merge queue, and no operator object follows:
+#   (a) on|for|and + your / the operator / the owner      ("then for your merge", "and your go to merge")
+#   (b) and|then|, + your / you                           ("then your merge")
+#   (c) before|until|once|so + your / you / the operator / the owner   ("before your merge" -- the operator acts; "before
+#       running your approved merge" names the agent's act and is NOT cancelled)
+# There is deliberately NO `your (approved|recorded) (go|merge)` exemption: "awaiting your merge" still blocks. Lower-cased
+# with tr and matched with awk / grep -E bracket classes, never GNU-only flags, because this hook runs on macOS too.
+PARKED_CI_WAIT=0
+_pw_lc=$(printf '%s\n' "$PARKED_SENTENCE" | tr '[:upper:]' '[:lower:]')
+_pw_rest=$(printf '%s\n' "$_pw_lc" | awk '{
+  s = $0; ok = 0; n = 0; rest = ""
+  while (match(s, /(awaiting|waiting[[:space:]]+(on|for))/)) {
+    s = substr(s, RSTART + RLENGTH); n++
+    if (n == 1) rest = s
+    if (s ~ /^[[:space:]]+((the|a)[[:space:]]+)?(ci|(required[[:space:]]+)?checks|(ci[[:space:]]+)?run|workflow|merge[[:space:]]+queue)([^[:alnum:]_]|$)/) ok = 1
+    else { ok = 0; break }
+  }
+  if (ok) print rest
+  exit
+}')
+if [ -n "$_pw_rest" ] &&
+   ! grep -qE '(^|[^[:alnum:]_])(on|for|and)[[:space:]]+(your|the[[:space:]]+operator|the[[:space:]]+owner)([^[:alnum:]_]|$)' <<<"$_pw_rest" &&
+   ! grep -qE '((^|[^[:alnum:]_])(and|then)|,)[[:space:]]+(your|you)([^[:alnum:]_]|$)' <<<"$_pw_rest" &&
+   ! grep -qE '(^|[^[:alnum:]_])(before|until|once|so)[[:space:]]+(your|you|the[[:space:]]+operator|the[[:space:]]+owner)([^[:alnum:]_]|$)' <<<"$_pw_rest"; then
+  PARKED_CI_WAIT=1
+fi
 if [ -n "$PARKED_SENTENCE" ] &&
    ! grep -q '?' < <(printf '%s' "$PROSE" | sed 's/[[:space:]]*$//' | tail -c 2) &&
-   { grep -qiE "$PARKED_RE" <<<"$PARKED_SEATLESS" || grep -qiE "$PARKED_GO_RE" <<<"$PARKED_SENTENCE"; } &&
+   { { [ "$PARKED_CI_WAIT" -eq 0 ] && grep -qiE "$PARKED_RE" <<<"$PARKED_SEATLESS"; } || grep -qiE "$PARKED_GO_RE" <<<"$PARKED_SENTENCE"; } &&
    ! grep -qiE "$PARKED_AUTH_RE" <<<"$PARKED_SENTENCE"; then
   PARKED_REASON="Your Paused/Blocked line hands finished pipeline work back to the operator. That is not a
 legitimate gate -- it defers to someone who should not be asked.

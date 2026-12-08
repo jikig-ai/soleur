@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# required-absent-startup-failure.sh <pr-number> <required context>... — is a required context absent on the PR head because its
-# workflow failed at startup? (#13415 retro, proposals 1 and 8.)
+# required-absent-startup-failure.sh [--event merge_group] <pr-number> <required context>... — is a required context absent on the
+# PR head because its workflow failed at startup? (#13415 retro, proposals 1 and 8.)
 #
 # The Phase 7 poll (ship) and its merge-pr mirror call this ONCE, at queue-wait expiry, just before they would fall back to the
 # BEHIND auto-sync. A failed-at-startup run cannot itself be re-run, and a blind sync fires new runs that fail the same way while
@@ -16,18 +16,25 @@
 #   4. actions/runs?head_sha=<sha> (paginated)                            → event, status, conclusion, id, path per run
 # The required set is NOT re-read: the fence passes its own REQUIRED_CHECKS (read once at loop entry) as trailing args.
 #
+# --event merge_group (#13614 item 3) asks the same question of the PR's MERGE QUEUE ENTRY instead of its head. Read 1 becomes
+#   1'. gh api graphql  pullRequest(number).mergeQueueEntry { state headCommit { oid } }   → the entry head sha
+# (a PR with no entry is state=none reason=not-queued; a failed or unparseable read is state=error reason=entry, NEVER none: a
+# failed read taken as "not queued" is the #13693 class), reads 2-4 run on the entry head, and (b) counts only `merge_group` runs.
+# Nothing else changes: the same cleaning, sanitizers and one-line output. The mode flag, when given, leads the argv.
+#
 # state=hit only when ALL THREE hold:
 #   (a) a required context has no check run and no commit status on the head (names compared exactly, as JSON strings, so a
 #       name carrying a newline cannot split into two "present" names);
 #   (b) for at least one workflow path, the LATEST pull_request / pull_request_target run of that path at the head (highest run
 #       id) ended startup_failure (other events do not count; a later run of the same path supersedes an earlier failure);
+#       in --event merge_group mode, the latest merge_group run of that path at the entry head instead;
 #   (c) no run at that head, of any event, is still running (any status other than `completed`).
 # Contexts and workflows are LISTED, not paired: a startup_failure run creates no check runs, so a pairing cannot be proven.
 #
 # Output: exactly ONE line, exit 0 on every path (the marker is the answer, never the exit code):
 #   SOLEUR_REQUIRED_ABSENT_STARTUP_FAILURE state=<hit|none|error> pr=<N|-> sha=<sha|unknown> reason=<word> ctx=<a, b|-> wf=<p, q|->
-# reason= is one of: hit → startup-failure; none → all-present | run-in-flight | no-startup-failure; error → usage |
-# no-required-set | no-jq | pr-view | check-runs | status | runs | parse. ctx= and wf= are plain text (not JSON), each item joined
+# reason= is one of: hit → startup-failure; none → all-present | run-in-flight | no-startup-failure | not-queued; error → usage |
+# no-required-set | no-jq | pr-view | entry | check-runs | status | runs | parse. ctx= and wf= are plain text (not JSON), each item joined
 # with ", "; `-` when empty. Every non-hit (none, error) means "carry on as today" — the fence falls toward the sync, never a stop.
 #
 # ctx= and wf= are UNTRUSTED PR data: printed, never executed, never passed to eval or a command substitution. ctx comes from the
@@ -38,7 +45,7 @@ set -uo pipefail
 
 M=SOLEUR_REQUIRED_ABSENT_STARTUP_FAILURE
 if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
-  printf 'usage: required-absent-startup-failure.sh <pr-number> <required context>... — read-only; prints one line: %s state=<hit|none|error> pr=<N|-> sha=<sha|unknown> reason=<word> ctx=<contexts|-> wf=<workflow paths|-> and exits 0\n' "$M"
+  printf 'usage: required-absent-startup-failure.sh [--event merge_group] <pr-number> <required context>... — read-only; prints one line: %s state=<hit|none|error> pr=<N|-> sha=<sha|unknown> reason=<word> ctx=<contexts|-> wf=<workflow paths|-> and exits 0\n' "$M"
   exit 0
 fi
 
@@ -66,6 +73,14 @@ say() {   # say <state> <pr> <sha> <reason> <ctx> <wf> — the one line
   exit 0
 }
 
+# The one mode switch: `--event merge_group` (leading) selects the entry-head read and the merge_group run filter. Any other value,
+# or a bare flag, is a usage error with no read.
+EVENT=pull_request
+if [[ "${1:-}" == --event ]]; then
+  [[ "${2:-}" == merge_group ]] || say error - unknown usage - -
+  EVENT=merge_group; shift 2
+fi
+
 PR="${1:-}"
 # Explicit digit class: in a UTF-8 locale [0-9] matches non-ASCII digits. At most 15 digits.
 [[ "$PR" =~ ^[0123456789]{1,15}$ ]] || say error - unknown usage - -
@@ -73,9 +88,20 @@ shift
 (( $# > 0 )) || say error "$PR" unknown no-required-set - -
 command -v jq >/dev/null 2>&1 || say error "$PR" unknown no-jq - -
 
-rc=0; sha="$(gh pr view "$PR" --json headRefOid --jq '.headRefOid' 2>/dev/null)" || rc=$?
-(( rc == 0 )) || say error "$PR" unknown pr-view - -
-[[ "$sha" =~ ^[0123456789abcdef]{7,64}$ ]] || say error "$PR" unknown pr-view - -
+if [[ "$EVENT" == merge_group ]]; then
+  # The entry head, never headRefOid: the queue builds and tests its own merge commit. `-` = unreadable, `not-queued` = no entry.
+  # shellcheck disable=SC2016  # `$owner` / `$name` / `$number` are GraphQL variables, not shell
+  q='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { pullRequest(number: $number) { mergeQueueEntry { state headCommit { oid } } } } }'
+  jqe='.data.repository.pullRequest | if type != "object" or (has("mergeQueueEntry") | not) then "-" elif .mergeQueueEntry == null then "not-queued" else (.mergeQueueEntry.headCommit.oid // "-") end'
+  rc=0; sha="$(gh api graphql -F owner='{owner}' -F name='{repo}' -F number="$PR" -f query="$q" --jq "$jqe" 2>/dev/null)" || rc=$?
+  (( rc == 0 )) || say error "$PR" unknown entry - -
+  [[ "$sha" == not-queued ]] && say none "$PR" unknown not-queued - -
+  [[ "$sha" =~ ^[0123456789abcdef]{7,64}$ ]] || say error "$PR" unknown entry - -
+else
+  rc=0; sha="$(gh pr view "$PR" --json headRefOid --jq '.headRefOid' 2>/dev/null)" || rc=$?
+  (( rc == 0 )) || say error "$PR" unknown pr-view - -
+  [[ "$sha" =~ ^[0123456789abcdef]{7,64}$ ]] || say error "$PR" unknown pr-view - -
+fi
 
 rc=0; names="$(gh api --paginate "repos/{owner}/{repo}/commits/$sha/check-runs?per_page=100" --jq '.check_runs[].name | @json' 2>/dev/null)" || rc=$?
 (( rc == 0 )) || say error "$PR" "$sha" check-runs - -
@@ -92,14 +118,15 @@ rc=0; absent="$(printf '%s\n%s\n' "$names" "$ctxs" \
 (( rc == 0 )) || say error "$PR" "$sha" parse - -
 [[ -n "$absent" ]] || say none "$PR" "$sha" all-present - -
 
-# (b) pull_request / pull_request_target startup failures of each path's latest run, (c) anything still running. A null field
+# (b) pull_request / pull_request_target (merge_group in --event merge_group mode) startup failures of each path's latest run, (c) anything still running. A null field
 # reads `-` / 0 (jq's `//` replaces null only; the API sends no empty strings), so the tab IFS never collapses a field; @tsv
 # escapes a newline, so a path is one line.
 inflight=0; wf=""; p_path=(); p_id=(); p_co=()
 while IFS=$'\t' read -r ev st co id path; do
   [[ -z "$ev$st$co$id$path" ]] && continue
   [[ "$st" != completed ]] && inflight=1
-  [[ "$ev" == pull_request || "$ev" == pull_request_target ]] || continue
+  if [[ "$EVENT" == merge_group ]]; then [[ "$ev" == merge_group ]] || continue
+  else [[ "$ev" == pull_request || "$ev" == pull_request_target ]] || continue; fi
   [[ "$id" =~ ^(0|[123456789][0123456789]{0,17})$ ]] || id=0   # decimal, no leading zero (octal), fits int64
   p_path+=("$path"); p_id+=("$id"); p_co+=("$co")
 done <<<"$runs"

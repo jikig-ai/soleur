@@ -323,7 +323,7 @@ discoverability_test:
 | 1 | Exemption tests the whole closing instead of the parked sentence | a two-sentence row (CI wait, then "Paused: awaiting your merge.") RED |
 | 2 | Exemption also applied to PARKED_GO_RE | a "waiting for CI, then your go to mark it ready" row RED |
 | 3 | Exemption ignores a second waited-on object after the CI object ("waiting for CI, then for your merge") | that row RED |
-| 4 | Drop cancel-arm (b) (`and your`) | the "waiting for CI and your go" row RED |
+| 4 | Drop cancel-arm (b) (`and your`) | the "waiting for CI, then your merge." row RED (retargeted per F8'', decision-challenges.md) |
 | 5 | Drop cancel-arm (c) (`before your`) | the "waiting for CI before your merge" row RED |
 | 6 | Arm (c) also matches `before running your` | the quoted #13614 ALLOW row RED (over-blocking) |
 

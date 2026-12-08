@@ -56,6 +56,13 @@ serve() {
 }
 sha="$(cat "$FX/sha")"
 case "${1:-} ${2:-}" in
+  "api graphql")
+    # The --event merge_group entry read: the exact argv shape the probe sends, the query naming the entry head, and the row's PR.
+    [[ "$#" -eq 12 && "$3" == -F && "$4" == "owner={owner}" && "$5" == -F && "$6" == "name={repo}" && "$7" == -F && "$8" == number=* \
+       && "$9" == -f && "${10}" == query=* && "${11}" == --jq ]] || refuse "$@"
+    [[ "${10}" == *mergeQueueEntry*headCommit*oid* ]] || refuse "$@"
+    [[ "$8" == "number=$(cat "$FX/pr")" ]] || unexpected "$@"
+    serve entry "${12}" 0 ;;
   "pr view")
     [[ "$#" -eq 7 && "$4" == --json && "$5" == headRefOid && "$6" == --jq ]] || refuse "$@"
     [[ "$3" == "$(cat "$FX/pr")" ]] || unexpected "$@"
@@ -77,6 +84,7 @@ GHSTUB
 chmod +x "$BIN/gh"
 
 SHA=0123456789abcdef0123456789abcdef01234567
+ESHA=fedcba9876543210fedcba9876543210fedcba98
 M=SOLEUR_REQUIRED_ABSENT_STARTUP_FAILURE
 CLA=.github/workflows/cla.yml
 CLAE=.github/workflows/cla-evidence.yml
@@ -87,8 +95,19 @@ fx_new() {
   FX="$(mktemp -d "$SUITE_TMP/row.XXXXXX")" || { echo "FATAL: mktemp failed" >&2; exit 2; }
   printf '4387\n' > "$FX/pr"; printf '%s\n' "$SHA" > "$FX/sha"
   jq -n --arg s "$SHA" '{headRefOid: $s}' > "$FX/pr.1.json"
+  fx_entry "$SHA"
   fx_checks 1; fx_status 1; fx_runs 1
 }
+# fx_entry <oid|null> — the GraphQL mergeQueueEntry page (null: the PR is not in the queue).
+fx_entry() {
+  if [[ "$1" == null ]]; then jq -n '{data: {repository: {pullRequest: {mergeQueueEntry: null}}}}' > "$FX/entry.1.json"
+  else jq -n --arg o "$1" '{data: {repository: {pullRequest: {mergeQueueEntry: {state: "AWAITING_CHECKS", headCommit: {oid: $o}}}}}}' > "$FX/entry.1.json"; fi
+}
+# fx_mg — a merge_group-mode row: the queue entry's head ($ESHA) differs from the PR head ($SHA), and every commit read is served
+# at the entry head only (a probe that reads headRefOid in this mode asks for $SHA's check-runs and hits an unexpected call).
+fx_mg() { fx_new; printf '%s\n' "$ESHA" > "$FX/sha"; fx_entry "$ESHA"; }
+# run_mg <label> <want-line> <want-calls> <required context>... — run_probe with `--event merge_group <pr>` leading the argv.
+run_mg() { local l="$1" w="$2" c="$3"; shift 3; RAW_ARGV=1 run_probe "$l" "$w" "$c" --event merge_group "$(cat "$FX/pr")" "$@"; }
 # fx_checks <page> <name>... — a check-runs page; fx_status <page> <context>... — a combined-status page.
 fx_checks() { local p="$1"; shift; jq -n '{total_count: ($ARGS.positional | length), check_runs: [$ARGS.positional[] | {name: ., status: "completed", conclusion: "success"}]}' --args "$@" > "$FX/check-runs.$p.json"; }
 fx_status() { local p="$1"; shift; jq -n '{state: "success", statuses: [$ARGS.positional[] | {context: ., state: "success"}]}' --args "$@" > "$FX/status.$p.json"; }
@@ -304,6 +323,59 @@ fx_new; fx_checks 1 test
 run_probe "U20-no-runs-at-all-is-none" \
   "$M state=none pr=4387 sha=$SHA reason=no-startup-failure ctx=cla-check wf=-" 4 cla-check test
 
+# U21 — default mode: a merge_group startup_failure does not count (only pull_request / pull_request_target do), and no entry read.
+fx_new; fx_checks 1 test
+fx_runs 1 "merge_group|completed|startup_failure|$CLA" "pull_request|completed|success|$CI"
+run_probe "U21-default-mode-ignores-a-merge-group-startup-failure" \
+  "$M state=none pr=4387 sha=$SHA reason=no-startup-failure ctx=cla-check wf=-" 4 cla-check test
+
+# ── --event merge_group mode (#13614 item 3): the queue entry's head, merge_group runs only ─────────────────────────────────────
+# MG1 — a merge_group startup_failure at the ENTRY head with a required context absent: hit, bound to the entry head (not headRefOid).
+fx_mg; fx_checks 1 test
+fx_runs 1 "merge_group|completed|startup_failure|$CLA" "merge_group|completed|success|$CI"
+run_mg "MG1-entry-head-merge-group-startup-failure-hits" \
+  "$M state=hit pr=4387 sha=$ESHA reason=startup-failure ctx=cla-check wf=$CLA" 4 cla-check test
+# MG2 — the same failure on a pull_request (and pull_request_target) run, in merge_group mode: none.
+fx_mg; fx_checks 1 test
+fx_runs 1 "pull_request|completed|startup_failure|$CLA" "pull_request_target|completed|startup_failure|$CLAE"
+run_mg "MG2-a-pull-request-startup-failure-does-not-count-in-merge-group-mode" \
+  "$M state=none pr=4387 sha=$ESHA reason=no-startup-failure ctx=cla-check wf=-" 4 cla-check test
+# MG3 — a later merge_group run of the same path supersedes the startup_failure: none.
+fx_mg; fx_checks 1 test
+fx_runs 1 "merge_group|completed|success|$CLA|202" "merge_group|completed|startup_failure|$CLA|201"
+run_mg "MG3-a-later-merge-group-run-supersedes" \
+  "$M state=none pr=4387 sha=$ESHA reason=no-startup-failure ctx=cla-check wf=-" 4 cla-check test
+# MG4 — a run still in flight at the entry head: none reason=run-in-flight.
+fx_mg; fx_checks 1 test
+fx_runs 1 "merge_group|completed|startup_failure|$CLA" "merge_group|in_progress||$CI"
+run_mg "MG4-a-run-in-flight-is-none" \
+  "$M state=none pr=4387 sha=$ESHA reason=run-in-flight ctx=cla-check wf=-" 4 cla-check test
+# MG5 — two paths: the first path's latest merge_group run is green, the second's ended startup_failure: hit naming the second.
+fx_mg; fx_checks 1 test
+fx_runs 1 "merge_group|completed|success|$CI|302" "merge_group|completed|startup_failure|$CI|301" \
+  "merge_group|completed|startup_failure|$CLA|303"
+run_mg "MG5-second-path-startup-failure-hits" \
+  "$M state=hit pr=4387 sha=$ESHA reason=startup-failure ctx=cla-check wf=$CLA" 4 cla-check test
+# MG6 — the PR is not in the queue: none reason=not-queued, nothing else read.
+fx_mg; fx_entry null
+run_mg "MG6-not-queued-is-none" "$M state=none pr=4387 sha=unknown reason=not-queued ctx=- wf=-" 1 cla-check test
+# MG7 — a failed entry read is an error, never not-queued (a failed read read as "not queued" is the #13693 class). The failing read
+# prints a not-queued page first, then exits non-zero.
+fx_mg; fx_entry null; : > "$FX/fail.entry"
+run_mg "MG7-a-failed-entry-read-is-error" "$M state=error pr=4387 sha=unknown reason=entry ctx=- wf=-" 1 cla-check test
+# MG8 — unparseable entry answers are errors too: no pullRequest object, no mergeQueueEntry key, a non-hex head oid.
+fx_mg; jq -n '{data: {repository: {pullRequest: null}}}' > "$FX/entry.1.json"
+run_mg "MG8a-a-null-pull-request-is-error" "$M state=error pr=4387 sha=unknown reason=entry ctx=- wf=-" 1 cla-check test
+fx_mg; jq -n '{data: {repository: {pullRequest: {}}}}' > "$FX/entry.1.json"
+run_mg "MG8b-a-missing-entry-field-is-error" "$M state=error pr=4387 sha=unknown reason=entry ctx=- wf=-" 1 cla-check test
+fx_mg; fx_entry "hint: not a sha"
+run_mg "MG8c-a-non-hex-entry-head-is-error" "$M state=error pr=4387 sha=unknown reason=entry ctx=- wf=-" 1 cla-check test
+# MG9 — an --event value other than merge_group (or none at all) is a usage error with no read.
+fx_mg
+RAW_ARGV=1 run_probe "MG9a-an-unknown-event-is-a-usage-error" "$M state=error pr=- sha=unknown reason=usage ctx=- wf=-" 0 --event push 4387 cla-check
+fx_mg
+RAW_ARGV=1 run_probe "MG9b-a-bare-event-flag-is-a-usage-error" "$M state=error pr=- sha=unknown reason=usage ctx=- wf=-" 0 --event
+
 # U16 — ctx is capped at 200 bytes, cut on a character boundary (multi-byte names).
 fx_u1
 args=(); for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do args+=("ctx-éééé-$n"); done
@@ -341,7 +413,7 @@ echo
 echo "required-absent-startup-failure: $PASS pass, $FAIL fail"
 # Anti-vacuity floor: every row is a fixed assertion list, so the verdict count is deterministic. Reported directly, never
 # through pass/fail (the machinery it backstops). Ratchet the literal up when rows are added; never down.
-MIN_VERDICTS=209
+MIN_VERDICTS=287
 if (( PASS + FAIL < MIN_VERDICTS )); then
   printf '  FATAL: anti-vacuity: only %s verdicts; the floor is %s (fix the dispatch, do not lower it).\n' "$((PASS + FAIL))" "$MIN_VERDICTS" >&2
   exit 1

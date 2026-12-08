@@ -416,6 +416,43 @@ expect ALLOW "outward-facing send (invoice to a customer) stays an operator gate
 expect ALLOW "in-flight CI that will end in marking ready is an external event, not a go" \
   "Paused: waiting on CI run 123; once it is green I mark the PR ready."
 
+# ── the CI-wait exemption on the PARKED_RE arm (#13614 item 9; CTO F8' and F8'') ──
+# A parked sentence whose FIRST waited-on object is CI / checks / a run / a workflow / the merge queue is the agent's own wait,
+# even when it names the merge the agent will run after it. The exemption is cancelled by a later operator object in the same
+# sentence: (a) on|for|and + your/the operator/the owner, (b) and|then|, + your/you, (c) before|until|once|so + your/you/the
+# operator/the owner, or a second waited-on object that is not CI-shaped. It never touches PARKED_GO_RE or PARKED_AUTH_RE, and
+# there is NO "your approved go/merge" exemption: "awaiting your merge" still blocks.
+# MUTATION MAP (Guard 3): whole-closing scope reds the two-sentence row; exempting PARKED_GO_RE reds the "which needs your go"
+# row; ignoring a second waited-on object reds the "then for your merge" and "then awaiting merge" rows; dropping arm (a) reds
+# "then for your merge"; dropping arm (b) reds "then your merge"; dropping arm (c) reds "before your merge"; arm (c) also
+# matching "before running your" reds the quoted #13614 row.
+expect ALLOW "CI wait: the quoted #13614 sentence (the agent runs the approved merge after CI)" \
+  "Paused: waiting for CI to finish on 7b8b235150 before running your approved merge."
+expect ALLOW "CI wait: awaiting the required checks, then the agent runs the merge" \
+  "Paused: awaiting the required checks on 7b8b235150 before I run your approved merge."
+expect ALLOW "CI wait: the merge queue building the entry" \
+  "Paused: waiting on the merge queue to build the entry."
+expect ALLOW "CI wait: a bare 'your go' stays outside PARKED_RE's merge/review/ship object set" \
+  "Paused: waiting for CI and your go."
+expect BLOCK "no 'your merge' exemption: awaiting your merge still blocks" \
+  "Paused: awaiting your merge."
+expect BLOCK "CI wait cancelled by arm (a) alone: then for your merge" \
+  "Paused: waiting for CI, then for your merge."
+expect BLOCK "CI wait cancelled by arms (a)+(b): and your go to merge" \
+  "Paused: waiting for CI and your go to merge."
+expect BLOCK "CI wait cancelled by arm (b) alone: then your merge" \
+  "Paused: waiting for CI, then your merge."
+expect BLOCK "CI wait cancelled by arm (c) alone: before your merge" \
+  "Paused: waiting for CI before your merge."
+expect BLOCK "CI wait cancelled by a second waited-on object: then awaiting merge" \
+  "Paused: waiting for CI, then awaiting merge."
+expect BLOCK "CI wait is scoped to the label's sentence: a CI sentence, then awaiting your merge" \
+  "Waiting for CI to finish on 7b8b235150. Paused: awaiting your merge."
+expect BLOCK "CI wait never exempts PARKED_GO_RE: then your go to mark it ready" \
+  "Paused: waiting for CI, then your go to mark it ready."
+expect BLOCK "CI wait never exempts PARKED_GO_RE: no cancel arm, a go to mark ready" \
+  "Paused: waiting for CI, which needs your go to mark it ready."
+
 # ── each escape alternative pinned ALONE ───────────────────────────────────────
 # The single escape row tripped `irreversible`, `wipe` AND `per-command` at once,
 # so each rescued the other two: deleting any ONE of the eleven alternatives left
@@ -886,10 +923,10 @@ SUT_RUNS=$(wc -l < "$SOLEUR_HOOK_TRACE" 2>/dev/null | tr -d ' ')
 SUT_RUNS=${SUT_RUNS:-0}
 INVOCATIONS=$(wc -l < "$INVOCATION_LOG" 2>/dev/null | tr -d ' ')
 INVOCATIONS=${INVOCATIONS:-0}
-MIN_INVOCATIONS=157
+MIN_INVOCATIONS=170
 # THE SUT-WRITTEN FLOOR, checked FIRST. This is the one a neutered harness cannot
 # satisfy, because only the hook appends to it.
-MIN_SUT_RUNS=157
+MIN_SUT_RUNS=170
 if [ "$SUT_RUNS" -lt "$MIN_SUT_RUNS" ]; then
   printf '[FATAL] coverage: the hook itself ran %s time(s), floor is %s -- the harness is certifying rows it never spawned the SUT for\n' \
     "$SUT_RUNS" "$MIN_SUT_RUNS" >&2
@@ -914,7 +951,7 @@ if [ "$INVOCATIONS" -lt "$MIN_INVOCATIONS" ]; then
     "$INVOCATIONS" "$MIN_INVOCATIONS" >&2
   exit 1
 fi
-MIN_EXPECT_ROWS=162
+MIN_EXPECT_ROWS=175
 if [ "$EXPECT_ROWS" -lt "$MIN_EXPECT_ROWS" ]; then
   printf '[FATAL] coverage: %s expect rows, floor is %s -- rows were removed\n' \
     "$EXPECT_ROWS" "$MIN_EXPECT_ROWS" >&2
@@ -923,7 +960,7 @@ fi
 echo ""
 echo "=== $PASS passed, $FAIL failed ($INVOCATIONS SUT invocations, $EXPECT_ROWS expect rows) ==="
 [ "${#FAILURES[@]}" -gt 0 ] && printf 'FAILED: %s\n' "${FAILURES[@]}" >&2
-MIN_ASSERTIONS=182
+MIN_ASSERTIONS=195
 if [ "$((PASS + FAIL))" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] assertion floor: ran %s, expected >= %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
   exit 1

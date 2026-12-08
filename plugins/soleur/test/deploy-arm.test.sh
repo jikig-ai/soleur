@@ -451,6 +451,68 @@ if [[ "$(grep -c '^deploy-arm: waiting' "$LAST_ERR" || true)" == 1 ]]; then pass
 else fail "S31 progress lines: $(grep -c '^deploy-arm: waiting' "$LAST_ERR" || true)"; fi
 
 
+# K — exact + clean-skipped is final in the FAST path (#13659 item 12, Guard 4): attempt 1, created at/after the CI run's start.
+no_window() { # no_window <label> <want calls> — the fast path decided: exactly N calls, no created= window listing
+  local c; cases=$((cases + 1)); c="$(grep -c '' "$STUB_FX/calls")"
+  if [[ "$c" == "$2" ]] && ! grep -q 'created=' "$STUB_FX/calls"; then pass "$1"
+  else fail "$1: $c calls (want $2, no window): $(tr '\n' '|' < "$STUB_FX/calls")"; fi
+}
+window_made() { # window_made <label> — the slow path ran: a created= window listing was made
+  cases=$((cases + 1))
+  if grep -q 'created=' "$STUB_FX/calls"; then pass "$1"
+  else fail "$1: no window call: $(tr '\n' '|' < "$STUB_FX/calls")"; fi
+}
+# K1: the S1 shape with the exact arm clean-skipped (docs-only). Today's slow path reaches the same line via Rule 3, so the
+# call count is what separates the fast path.
+new_fx
+arm "$(FG)" 1041 $((NOW - 2300)) "$M" skipped
+cp "$(FG)" "$(WIN)"
+find_in_clone "$M"
+expect "K1 fast path exact+skipped is final" "ARM=1041 DEPLOYED_SHA=$M MATCH=exact DEPLOY=skipped CI=success" 0
+no_window "K1 fast path exact+skipped makes 4 calls, no window call" 4
+# K2 (CTO F7): a descendant also deployed (window only). The merge had nothing to deploy; a later commit's deploy says nothing
+# about it, so the exact+skipped line is final, not Rule 2's descendant.
+new_fx
+arm "$(FG)" 1042 $((NOW - 2300)) "$M" skipped
+cp "$(FG)" "$(WIN)"
+arm "$(WIN)" 1043 $((NOW - 1300)) "$D"
+find_in_clone "$M"
+expect "K2 exact+skipped stays final when a descendant also deployed" "ARM=1042 DEPLOYED_SHA=$M MATCH=exact DEPLOY=skipped CI=success" 0
+no_window "K2 descendant-also-deployed decided without the window" 4
+# K3: the exact+skipped arm was created BEFORE the CI run's start: no fast exit; the slow path's Rule 2 picks the descendant.
+new_fx
+arm "$(FG)" 1044 $((NOW - 3100)) "$M" skipped
+cp "$(FG)" "$(WIN)"
+arm "$(WIN)" 1045 $((NOW - 1300)) "$D"
+find_in_clone "$M"
+expect "K3 exact+skipped created before CI start falls through to Rule 2" "ARM=1045 DEPLOYED_SHA=$D MATCH=descendant DEPLOY=success CI=success" 0
+window_made "K3 created-before-CI exact+skipped reaches the window"
+# K4: newest-first, the first candidate is not final (the previous merge's arm, rejected); the exact+skipped second one is.
+new_fx
+arm "$(FG)" 1046 $((NOW - 2300)) "$M" skipped
+arm "$(FG)" 1047 $((NOW - 2200)) "$A"
+cp "$(FG)" "$(WIN)"
+find_in_clone "$M"
+expect "K4 exact+skipped second in newest-first order is final" "ARM=1046 DEPLOYED_SHA=$M MATCH=exact DEPLOY=skipped CI=success" 0
+no_window "K4 second-candidate exact+skipped decided without the window" 6
+# K5: CI attempt 2 with an exact+skipped arm of the re-run: no fast path (the window call is made); the verdict is today's slow
+# path, pinned from a pre-change run (Rule 3).
+new_fx
+ci completed success $((NOW - 3000)) $((NOW - 1500)) $((NOW - 1450)) 2
+arm "$(FG)" 1048 $((NOW - 1400)) "$M" skipped
+cp "$(FG)" "$(WIN)"
+find_in_clone "$M"
+expect "K5 attempt-2 exact+skipped is decided by the slow path" "ARM=1048 DEPLOYED_SHA=$M MATCH=exact DEPLOY=skipped CI=success" 0
+window_made "K5 attempt-2 exact+skipped reaches the window"
+# K6 (must-PASS non-canonical): CI red, the exact arm clean-skipped: final in the fast path, CI=failure carried.
+new_fx
+ci completed failure $((NOW - 3000)) $((NOW - 3000)) $((NOW - 2400)) 1
+arm "$(FG)" 1049 $((NOW - 2300)) "$M" skipped
+cp "$(FG)" "$(WIN)"
+find_in_clone "$M"
+expect "K6 CI-red exact+skipped is final with CI=failure" "ARM=1049 DEPLOYED_SHA=$M MATCH=exact DEPLOY=skipped CI=failure" 0
+no_window "K6 CI-red exact+skipped decided without the window" 4
+
 echo "== find: review additions"
 LOGL() { printf '2026-09-21T08:44:53Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --depth=1 origin %s\n' "$1"; }
 
@@ -715,7 +777,7 @@ if [[ $((passes + fails)) -ne "$cases" ]]; then
 fi
 # MIN_CASES stays adjacent to the floor `if`: build_mutant's backward slice only accepts
 # contiguous bare assignments, so a separated binding makes the mutant unconstructible (#10099).
-MIN_CASES=79
+MIN_CASES=91
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] only %d assertions ran (floor %d)\n' "$cases" "$MIN_CASES"; exit 1
 fi
