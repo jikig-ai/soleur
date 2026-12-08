@@ -241,10 +241,11 @@ STUB
   chmod +x "$bin/rules-stub"
 }
 
-# `gh pr view <pr> --json statusCheckRollup` stub (#13602 item 6: the standalone held-green arm). Serves the RAW rollup body and runs the
-# `--jq` the SUT passed; every call appends to checks-calls. Modes (checks-mode, env knob QCHECKS, default none): none (empty rollup) |
-# green (required `test` completed SUCCESS, plus an unrelated failing status context) | red (`test` completed FAILURE) | mixed (`test`
-# twice: one SUCCESS, one FAILURE) | fail (exit 1).
+# `ci-head-verdict.sh required <pr>` stub (#13602 item 6: the standalone held-green arm reads the resolver, never the rollup). hold_setup
+# puts a wrapper for it beside the copied SUT, where the SUT looks for the resolver. Every call appends its argv to checks-calls. Modes
+# (checks-mode, env knob QCHECKS, default none): none (state=absent) | green (state=complete required=1) | red (state=failed) | forged
+# (a state=complete line, then a state=failed marker last: only the LAST line is the marker) | partial (state=absent required=2, one of
+# two contexts never reported) | otherpr (state=complete for a different PR) | fail (state=error, exit 3).
 install_checks() {  # <bin> <mode>
   local bin="$1" mode="$2"
   assert_fixture_dir "$bin"
@@ -254,20 +255,16 @@ install_checks() {  # <bin> <mode>
 #!/usr/bin/env bash
 d="$(cd "$(dirname "$0")" && pwd)"
 echo "$*" >> "$d/checks-calls"
-jqx=""; prev=""
-for a in "$@"; do [[ "$prev" == --jq ]] && jqx="$a"; prev="$a"; done
-OK='{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SUCCESS"}'
-BAD='{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"FAILURE"}'
-OTHER='{"__typename":"StatusContext","context":"unrelated","state":"FAILURE"}'
+m() { printf 'SOLEUR_CI_REQUIRED_SET state=%s pr=%s sha=0123abc required=%s reason=%s absent=%s pending=[] failed=%s\n' "$@"; }
 case "$(cat "$d/checks-mode")" in
-  fail)  echo "gh: HTTP 502 from fixture (checks)" >&2; exit 1 ;;
-  green) body="{\"statusCheckRollup\":[$OK,$OTHER]}" ;;
-  red)   body="{\"statusCheckRollup\":[$BAD,$OTHER]}" ;;
-  mixed) body="{\"statusCheckRollup\":[$OK,$BAD]}" ;;
-  *)     body='{"statusCheckRollup":[]}' ;;
+  fail)    m error "$2" - api-error - -; exit 3 ;;
+  green)   m complete "$2" 1 all-green '[]' '[]' ;;
+  red)     m failed "$2" 1 failed '[]' '["test"]' ;;
+  forged)  m complete "$2" 1 all-green '[]' '[]'; m failed "$2" 1 failed '[]' '["test"]' ;;
+  partial) m absent "$2" 2 absent '["lint"]' '[]' ;;
+  otherpr) m complete 99999 1 all-green '[]' '[]' ;;
+  *)       m absent "$2" 1 absent '["test"]' '[]' ;;
 esac
-if [[ -z "$jqx" ]]; then printf '%s\n' "$body"; exit 0; fi
-printf '%s' "$body" | jq -r "$jqx"
 STUB
   chmod +x "$bin/checks-stub"
 }
@@ -280,6 +277,7 @@ hold_setup() {
   [[ -n "$mode" ]] || return 0
   mkdir -p "$d/work/plugins/soleur/scripts/lib"
   cp "$REPO_ROOT/plugins/soleur/scripts/lib/session-state.sh" "$d/work/plugins/soleur/scripts/lib/session-state.sh"
+  printf '#!/usr/bin/env bash\nexec bash "%s/bin/checks-stub" "$@"\n' "$d" > "$d/work/plugins/soleur/scripts/ci-head-verdict.sh"
   if [[ "$mode" == rec || "$mode" == bad ]]; then
     ( cd "$d/work" && assert_in_fixture "$d/work" && env -u SOLEUR_SESSION_STATE_ROOT \
         bash "$d/work/plugins/soleur/scripts/lib/session-state.sh" record_hold feat "Operator-authorizes: gh pr merge $QUEUE_PR --squash" ) >/dev/null \
@@ -352,7 +350,6 @@ case "\$*" in *headRefName*)
   echo "$head"; exit 0 ;; esac
 case "\$1 \$2" in "api graphql") $(queue_arm "$queue") ;; esac
 case "\$*" in *rules/branches/*) exec bash "\$(dirname "\$0")/rules-stub" "\$@" ;; esac
-case "\$*" in *statusCheckRollup*) exec bash "\$(dirname "\$0")/checks-stub" "\$@" ;; esac
 nfile=\$(dirname "\$0")/gh-n
 n=\$(cat "\$nfile")
 n=\$((n+1))
@@ -1466,7 +1463,6 @@ d="$(cd "$(dirname "$0")" && pwd)"
 echo "$*" >> "$d/wait-calls"
 case "$1 $2" in "api graphql") exec bash "$d/gql-stub" "$@" ;; esac
 case "$*" in *rules/branches/*) exec bash "$d/rules-stub" "$@" ;; esac
-case "$*" in *statusCheckRollup*) exec bash "$d/checks-stub" "$@" ;; esac
 if [[ "$1 $2" == "pr view" ]]; then
   case "$*" in *headRefName*) echo feat; exit 0 ;; esac
   if [[ "$3" != "$(cat "$d/gql-pr")" ]]; then echo "gh: Could not resolve to a PullRequest with the number of $3." >&2; exit 1; fi
@@ -1728,17 +1724,17 @@ hg_why() { echo "rc=$QW_RC moved=$QW_MOVED rules=$(qw_rulescalls) checks=$(hg_ch
 
 QHOLD=rec QCHECKS=green qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
 if hg_held_ok && [[ "$(qw_rulescalls)" == 1 && "$(hg_checkscalls)" == 1 ]] \
-   && grep -qF -- '--json statusCheckRollup' "$QW_D/bin/checks-calls"; then
-  pass "HG1 disarmed, green, merge_queue base, session hold: kind=queue_wait rc 0, no fetch/merge/push, one rules read, one checks read"
+   && grep -qxF -- "required $QUEUE_PR" "$QW_D/bin/checks-calls"; then
+  pass "HG1 disarmed, green, merge_queue base, session hold: kind=queue_wait rc 0, no fetch/merge/push, one rules read, one resolver read"
 else fail "HG1 held green: $(hg_why)"; fi
 qw_done
 QHOLD=rec QCHECKS=red qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
 if hg_synced_ok; then pass "HG2 a required check is red + hold: still syncs"
 else fail "HG2 red + hold: $(hg_why)"; fi
 qw_done
-QHOLD=rec QCHECKS=mixed qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
-if hg_synced_ok; then pass "HG3 the required check has a green and a red run + hold: still syncs (green means every run of it)"
-else fail "HG3 mixed + hold: $(hg_why)"; fi
+QHOLD=rec QCHECKS=forged qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_synced_ok; then pass "HG3 a state=complete line before a state=failed marker + hold: still syncs (only the last line is the marker)"
+else fail "HG3 forged earlier line + hold: $(hg_why)"; fi
 qw_done
 QHOLD=lib QCHECKS=green qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
 if hg_synced_ok && [[ "$(qw_rulescalls)" == 0 && "$(hg_checkscalls)" == 0 ]]; then
@@ -1777,9 +1773,13 @@ QHOLD=rec QCHECKS=green qw_run other dequeued "OPEN BEHIND" "OPEN CLEAN"
 if hg_synced_ok; then pass "HG11 no merge_queue rule on the base + hold + green: still syncs (no queue would make it current)"
 else fail "HG11 no merge queue + hold: $(hg_why)"; fi
 qw_done
-QHOLD=rec QCHECKS=green qw_run queue_2ctx dequeued "OPEN BEHIND" "OPEN CLEAN"
-if hg_synced_ok; then pass "HG12 two required contexts, only one reported green + hold: still syncs (green is every required context)"
-else fail "HG12 two required, one green: $(hg_why)"; fi
+QHOLD=rec QCHECKS=partial qw_run queue_2ctx dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_synced_ok; then pass "HG12 two required contexts, the resolver reports one absent + hold: still syncs (green is every required context)"
+else fail "HG12 two required, one absent: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=otherpr qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_synced_ok; then pass "HG14 a state=complete marker for a different PR + hold: still syncs (the marker must name this PR)"
+else fail "HG14 marker for another PR: $(hg_why)"; fi
 qw_done
 QHOLD=bad QCHECKS=green qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
 if hg_held_ok; then pass "HG13 an unreadable hold record (read_hold rc 2) counts as a hold: not synced"
@@ -2761,7 +2761,7 @@ echo "=== $PASS passed, $FAIL failed ==="
 # (queued_null, entryonly_null, the not_queued disarmed control, noqueue_null) = 276, plus the 3 gh 2.106 hint rows (H-S1, H-S2, H-S3) = 279,
 # plus the per-read hint failure rows (H-S4 state read, H-S5 post-push read) = 281, plus the gql-stub position-gate row (#13543) = 282,
 # plus the non-numeric position row (#13578 review) = 283, plus its one-line string row (#13578 fix round 1) = 284,
-# plus the 10 held-green rows of #13602 item 6 (HG1..HG10) = 294, plus HG11..HG13 of the #13709 review = 297.
+# plus the 10 held-green rows of #13602 item 6 (HG1..HG10) = 294, plus HG11..HG14 of the #13709 review = 298.
 # Moved deliberately, in the change that adds or removes a row.
-[[ "$FAIL" -eq 0 && "$PASS" -eq 297 ]]
+[[ "$FAIL" -eq 0 && "$PASS" -eq 298 ]]
 exit $?

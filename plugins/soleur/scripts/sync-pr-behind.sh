@@ -648,31 +648,29 @@ queue_wait_gate() {  # <state_line>
 # record is the only trigger (an unreadable record counts as one); every other unreadable input (no library, no record, a failed rules or checks read, an empty required set)
 # proceeds to the sync as before. Not in queue_wait_eval: --step, --step --fence and --queue-wait are unchanged.
 held_green_gate() {  # <state_line>
-  local am lib out rc=0 errf n_req n_green to=()
+  local am lib resolver out rc=0 last st pr_m n_req to=()
   read -r _ _ am _ <<<"$QS_OUT"
   [[ "$1" == OPEN\ * && "$1" == *BEHIND* && "$1" != *DIRTY* && "$am" == disarmed ]] || return 0
   lib="$(dirname "${BASH_SOURCE[0]}")/lib/session-state.sh"
-  [[ -r "$lib" ]] || return 0
+  resolver="$(dirname "${BASH_SOURCE[0]}")/ci-head-verdict.sh"
+  [[ -r "$lib" && -r "$resolver" ]] || return 0
   # rc 2 (a record exists but cannot be read) is a hold too: the pre-merge hook refuses on it, so syncing would be the odd one out.
   local hrc=0; bash "$lib" read_hold "$BRANCH" >/dev/null 2>&1 || hrc=$?
   [[ "$hrc" == 0 || "$hrc" == 2 ]] || return 0
   qb_bounds
   qw_rules_eval "$LOOP_BASEREF"
   [[ "$QW_VERDICT" == wait && -n "$QW_REQ" ]] || return 0
-  n_req="$(grep -c . <<<"$QW_REQ" || true)"
-  if command -v timeout >/dev/null 2>&1; then to=(timeout -k 2 "${QB_TIMEOUT}")
-  elif command -v gtimeout >/dev/null 2>&1; then to=(gtimeout -k 2 "${QB_TIMEOUT}"); fi
-  errf="$(mktemp)" || return 0  # lint-trap-ownership: ok — removed by rm -f right after the one read; a kill leaves one tiny file
-  # One line per rollup entry: `<1|0> <context>`, 1 when that run is green (a completed check run that succeeded, was neutral or
-  # skipped; a status context in SUCCESS).
-  out="$(${to[@]+"${to[@]}"} gh pr view "$PR" --json statusCheckRollup --jq '.statusCheckRollup[]? | "\(if ((.__typename // "") == "StatusContext" and .state == "SUCCESS") or (.status == "COMPLETED" and (.conclusion == "SUCCESS" or .conclusion == "NEUTRAL" or .conclusion == "SKIPPED")) then 1 else 0 end) \(.name // .context // "")"' 2>"$errf")" || rc=$?
-  rm -f "$errf"
+  if command -v timeout >/dev/null 2>&1; then to=(timeout -k 5 120)
+  elif command -v gtimeout >/dev/null 2>&1; then to=(gtimeout -k 5 120); fi
+  # "Every required check is green" is the resolver's verdict, not a second reading of the rollup (ci-head-verdict.test.sh L1: every
+  # reader of a PR's CI state reaches the resolver). `required` exits 0 for every decided state, so the MARKER is read, never the exit
+  # code: its last stdout line, cut at the first free-text field (absent=/pending=/failed= carry context names) and anchored at line
+  # start. Anything but state=complete for this PR with at least one required context syncs as before.
+  out="$(${to[@]+"${to[@]}"} bash "$resolver" required "$PR" 2>/dev/null)" || rc=$?
   [[ "$rc" -eq 0 ]] || return 0
-  # A required context is green when the rollup has it and every entry for it is green.
-  n_green="$(awk 'NR == FNR { if ($0 != "") req[$0] = 1; next }
-                  { k = $0; sub(/^[01] /, "", k); if (!(k in req)) next; seen[k] = 1; if ($1 != "1") bad[k] = 1 }
-                  END { n = 0; for (k in seen) if (!(k in bad)) n++; print n }' <(printf '%s\n' "$QW_REQ") <(printf '%s\n' "$out"))" || return 0
-  [[ "$n_req" =~ ^[0-9]+$ && "$n_green" =~ ^[0-9]+$ && "$n_req" -gt 0 && "$n_green" -eq "$n_req" ]] || return 0
+  last="$(printf '%s\n' "$out" | tail -n 1)"
+  read -r st pr_m n_req <<<"$(printf '%s\n' "$last" | sed -n 's/^SOLEUR_CI_REQUIRED_SET state=\([a-z]*\) pr=\([0-9]*\) sha=[^ ]* required=\([0-9]*\) reason=.*/\1 \2 \3/p')"
+  [[ "$st" == complete && "$pr_m" == "$PR" && "$n_req" =~ ^[0-9]+$ && "$n_req" -gt 0 ]] || return 0
   tag queue_wait 0 "PR #$PR is BEHIND, auto-merge is not armed, every required check ($n_req) is green, and a session hold on its branch keeps the merge for the owner's typed go: not syncing — a resync push restarts every required check, and the merge queue makes the PR current once the owner's merge enqueues it. Ask the owner for a typed go naming the exact merge command. Red required check? Push the fix itself, not a resync."
   exit 0
 }
