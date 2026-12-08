@@ -43,26 +43,38 @@ gh pr comment <number> --body "Review-Evidence: head=<full sha reviewed>; soleur
 
 Then check the posted comment's format. `gh pr comment` prints the new comment's URL: replace `POSTED_URL` with it
 and run this block from the same checkout, before any new commit. It reads that comment by its id, never the latest
-comment (another poster may have commented since), reads it once more when the first read comes back empty, and checks
-the first line only: `head=` is the full 40-hex reviewed head (`git rev-parse HEAD`), and `coverage=` and
-`unresolved-P1-P2=` each appear exactly once. It does not run the arm check below: the trailer commit is not pushed
-yet, so the arm check would refuse an honest comment here; the arm check still runs at every arm site. A degraded
-`coverage` or a nonzero `unresolved-P1-P2` passes this block, because an honest comment is well-formed.
+comment (another poster may have commented since), reads it once more when the first read comes back empty or fails,
+requires the comment to sit on this checkout's PR (`gh pr view`, the same way the block takes the head from the
+checkout), and checks the first line only: `head=` is the full 40-hex reviewed head (`git rev-parse HEAD`), and
+`coverage=` and `unresolved-P1-P2=` each appear exactly once. It does not run the arm check below: the trailer commit
+is not pushed yet, so the arm check would refuse an honest comment here; the arm check still runs at every arm site.
+A degraded `coverage` or a nonzero `unresolved-P1-P2` passes this block, because an honest comment is well-formed.
 
 <!-- review-evidence-format-parse:start -->
 ```bash
-CID=$(printf '%s\n' 'POSTED_URL' | sed -n 's/.*#issuecomment-\([0-9][0-9]*\)$/\1/p'); RH=$(git rev-parse HEAD)
-B=$(gh api "repos/{owner}/{repo}/issues/comments/${CID:-0}" --jq .body); [ -n "$B" ] || B=$(gh api "repos/{owner}/{repo}/issues/comments/${CID:-0}" --jq .body)
+CID=$(printf '%s\n' 'POSTED_URL' | sed -n 's/.*#issuecomment-\([0-9][0-9]*\)$/\1/p'); RH=$(git rev-parse HEAD); PR=$(gh pr view --json number --jq .number) || PR=
+[ -n "$CID" ] && [ -n "$PR" ] || { echo "EVIDENCE_FORMAT unread: comment-id=${CID:-none}; pr=${PR:-none}; substitute POSTED_URL or retry, then run this block again; do not post again"; exit 2; }
+Q='.issue_url + "\n" + .body'; R=$(gh api "repos/{owner}/{repo}/issues/comments/$CID" --jq "$Q") || R=; [ -n "$R" ] || R=$(gh api "repos/{owner}/{repo}/issues/comments/$CID" --jq "$Q") || R=
+IU=$(printf '%s\n' "$R" | head -n 1); B=$(printf '%s\n' "$R" | tail -n +2); [ -n "$B" ] || { echo "EVIDENCE_FORMAT unread: comment ${CID} read empty or failed twice; run this block again; do not post again"; exit 2; }
+case "$IU" in */issues/"$PR") ;; *) echo "EVIDENCE_FORMAT bad: comment-not-on-pr; comment=${CID}; issue_url=${IU:-none}; pr=${PR}"; exit 1 ;; esac
 L=$(printf '%s\n' "$B" | head -n 1 | tr -d '\r'); EH=$(printf '%s\n' "$L" | sed -n 's/^Review-Evidence: head=\([0-9a-f]\{40\}\); .*/\1/p')
 [ -n "$EH" ] && [ "$EH" = "$RH" ] && [ "$(printf '%s\n' "$L" | grep -o 'coverage=' | wc -l)" -eq 1 ] && [ "$(printf '%s\n' "$L" | grep -o 'unresolved-P1-P2=' | wc -l)" -eq 1 ] && echo "EVIDENCE_FORMAT ok: comment ${CID}" \
-  || { echo "EVIDENCE_FORMAT bad: comment=${CID:-none}; reviewed=${RH:-none}; first-line=${L:-empty}"; exit 1; }
+  || { echo "EVIDENCE_FORMAT bad: comment=${CID}; reviewed=${RH:-none}; first-line=${L:-empty}"; exit 1; }
 ```
 <!-- review-evidence-format-parse:end -->
 
-On `EVIDENCE_FORMAT bad`, post the comment again from the template, once, and run the block on the new URL. A second
-`EVIDENCE_FORMAT bad` stops: report both URLs and the printed first lines, and post no third comment. **Why:** CTO
-rulings D11, F10 and R1, 2026-12-08: the arm check reads the remote head, which does not hold the unpushed trailer
-commit yet, so only the format is checked at post time.
+On `EVIDENCE_FORMAT unread` (exit 2) the block could not read the comment or the PR: no comment id in the URL (an
+unsubstituted `POSTED_URL`), a failed `gh pr view`, or two empty or failed reads. The comment may well exist, so
+substitute the URL or retry the block; never post again on `unread`, or the PR carries a duplicate. On
+`EVIDENCE_FORMAT bad` (exit 1), post the comment again from the template, once, and run the block on the new URL;
+`bad: comment-not-on-pr` means the comment landed on another PR (or the URL names one), so post it with this PR's
+number. A second `EVIDENCE_FORMAT bad` stops: report both URLs and the printed first lines, and post no third
+comment. **Why:** CTO rulings D11, F10 and R1, 2026-12-08: the arm check reads the remote head, which does not hold
+the unpushed trailer commit yet, so only the format is checked at post time.
+
+archive-kb's `## Evidence route after the archive commit` posts its line without this block and is exempt by
+construction: its `head=` and `carried-from=` are `sed` captures that admit only 40 hex characters, and every other
+first-line field (`archive-commit route`, `coverage=full`, `unresolved-P1-P2=0`) is fixed text, each field once.
 
 This is a self-attestation by the reviewing agent, not tamper-proof: anyone with comment access can post the same
 text and it survives later pushes. A `coverage` other than `full`, a nonzero `unresolved-P1-P2`, or a fix commit
