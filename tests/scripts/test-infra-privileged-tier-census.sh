@@ -2251,7 +2251,8 @@ g7_bad_k, g7_k_members = [], 0
 # be resolved to a project, so it could join a G7 project unseen: refused repo-wide (all are plain today).
 for rel, kind, typ, nm, b in g7_blocks:
     if kind == "resource" and typ in ("doppler_environment", "doppler_config"):
-        pm = re.search(r"^\s*project\s*=\s*(.+?)\s*(?:(?:#|//).*)?$", b, re.M)
+        # The SCRUBBED body: a heredoc line `project = "x"` above the real one cannot answer for it.
+        pm = re.search(r"^\s*project\s*=\s*(.+?)\s*(?:(?:#|//).*)?$", g7_code.get((rel, typ, nm), b), re.M)
         if not pm or not G7_PLAIN_PROJECT.match(pm.group(1)):
             g7_bad_k.append("%s %s.%s project is not a literal or a Doppler resource reference" % (rel, typ, nm))
 for p in G7_PROJECTS:
@@ -2265,6 +2266,11 @@ for p in G7_PROJECTS:
     for rel, typ, nm, b in p_mem:
         g7_k_members += 1
         cb = g7_code.get((rel, typ, nm), b)
+        # A brace the scrub cannot see (a quote nested in `${...}`) would carry this body into the next
+        # top-level block and borrow its lifecycle. A body holding a column-0 top-level keyword has done that.
+        if re.search(r"^(?:resource|data|module|locals|variable|output|provider|terraform|import|moved|removed)\b", cb, re.M):
+            g7_bad_k.append("%s %s.%s (%s) body runs into the next top-level block" % (rel, typ, nm, p))
+            continue
         if not any(G7_PREVENT.search(lb) for _m, lb in block_bodies(cb, G7_LIFECYCLE_OPEN)):
             g7_bad_k.append("%s %s.%s (%s) has no lifecycle { prevent_destroy = true }" % (rel, typ, nm, p))
 check("G7k: every narrow D11 project (%s) resolves at least one doppler_project and one doppler_environment, "
@@ -5823,6 +5829,12 @@ if grep -q '^resource "doppler_config" "r2_account_tokens_prd_branch"' "$MUTDIR/
 else
   fail "M-g7k-config-unprotected: the config did not land"
 fi
+# 11 -- a `{` the scrub cannot blank (a quote nested in an interpolation) and the project's prevent_destroy removed.
+MUTDIR="$(fixcopy g7k-11)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-r2-project-brace-in-interpolation "$MUTDIR/tree/$G7K_R2" 3 '/^resource "doppler_project" "r2_account_tokens"/,/^}/{s/^(  description = ")/\1${"{"} /;/^    prevent_destroy = true$/d}'; then
+  fixcensus "$MUTDIR" "$T/mut/g7k-11.tsv" ""
+  mutant_red g7k-r2-project-brace-in-interpolation g7k_red_because "$T/mut/g7k-11.tsv" "doppler_project.r2_account_tokens (soleur-r2-account-tokens) body runs into the next top-level block"
+fi
 # Harness MUST-RED: the fixture carrier of the new project missing, so G7c reads the project as undeclared.
 MUTDIR="$(fixcopy g7k-h1)"; assert_fixture_dir "$MUTDIR"
 rm -f "$MUTDIR/tree/$G7K_R2"
@@ -6175,7 +6187,7 @@ fi
 # 165 -> 171 (#12742 round 2, G2a fails closed on the prefix): g2-2c..g2-2g (timeout -k / --preserve-status / 1m30s,
 #   env -u, a quoted `$(timeout -k ...)`) and the g2-2h quoted-prose control; 1 landing each. Measured: 171 ran.
 # 181 + 7 -> 188 (main merge into #12876): main's #9294 rows and this PR's g2-2b..g2-2h rows are disjoint. Measured: 188 ran.
-MUTANT_FLOOR=231  # 227 + 4 (#13627 review: G7k mutants 7-10, brace-in-string, heredoc, local project, unprotected config). 217 + 10 (#13623-A: G7k mutants 1-5 (1 landing each), mutant 6 (2 landings), the carrier-missing must-RED (1), the must-PASS (2 landings)). 212 + 5 (#13199 P3 review: g8a-yaml-yes-value, g8b dotdot/remote-pin/renamed-copy/nested-composite). 205 + 7 (#13199 P3: g6q-opt-in-expression, g8a x4, g8b x2). Previously: union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
+MUTANT_FLOOR=232  # 231 + 1 (#13627 fix round: G7k mutant 11, a brace inside an interpolation). 227 + 4 (#13627 review: G7k mutants 7-10, brace-in-string, heredoc, local project, unprotected config). 217 + 10 (#13623-A: G7k mutants 1-5 (1 landing each), mutant 6 (2 landings), the carrier-missing must-RED (1), the must-PASS (2 landings)). 212 + 5 (#13199 P3 review: g8a-yaml-yes-value, g8b dotdot/remote-pin/renamed-copy/nested-composite). 205 + 7 (#13199 P3: g6q-opt-in-expression, g8a x4, g8b x2). Previously: union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -6267,8 +6279,9 @@ _ran=$((passes + fails))
 # 509 -> 525 (#13199 P3): rows G8a and G8b (2) and 7 mutants (landing + verdict each, 14). Measured: 525 ran.
 # 525 -> 535 (#13199 P3 review): 5 mutants (landing + verdict each, 10). Measured: 535 ran.
 # 535 -> 555 (#13623-A): live G7k (1), G7k mutants 1-6 and the two harness rows (10 landings + 7 verdicts + the mutant-4 placement check + the must-PASS verdict). Measured: 555 ran.
-# 555 -> 563 (#13627 review): G7k mutants 7-10 (landing + verdict each, 8).
-FLOOR=563
+# 555 -> 563 (#13627 review): G7k mutants 7-10 (landing + verdict each, 8). Measured: 563 ran.
+# 563 -> 565 (#13627 fix round): G7k mutant 11 (landing + verdict).
+FLOOR=565
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1

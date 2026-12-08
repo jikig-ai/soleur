@@ -890,8 +890,9 @@ channel is how fixes reach them.
 **If the new shell fails to start on the runner,** every loader job stops at the credential step, not
 only the push-apply and the release: 58 jobs in 27 workflows. That includes the 15-minute Inngest
 health watchdog and its auto-restart (an Inngest outage stops users' background agent jobs), and
-the manual restart workflow. Mitigation: the smoke job proves the string on the same runner image
-before merge; after merge, the first watchdog run must show the loader's `::notice` line, and a red
+the manual restart workflow. Mitigation: the smoke job proves the string before merge on every
+runner label the loader jobs use (`ubuntu-24.04` and `ubuntu-latest`, which was already
+`ubuntu-26.04` on 2026-12-08; row S.4 derives that set from the workflows); after merge, the first watchdog run must show the loader's `::notice` line, and a red
 one means revert (`--merge` keeps commits 2a/2b separable). Hold PRs that add a database migration
 until the first post-merge release is green: `migrate` runs before `deploy`, so a failed deploy
 would leave the schema ahead of the running code.
@@ -930,7 +931,7 @@ failure_modes:
     detection: layer 6 (workflow-run log) — the runner's own error naming the shell on the loader step, read with `gh run view <id> --log-failed`; the absent ::notice line is corroboration, not the detector
     alert_route: job failure on apply-web-platform-infra and web-platform-release; rollback is reverting 2b and 2a together, then dispatching both workflows with a watch
   - mode: a GITHUB_ENV-planted startup variable or exported function reaches the loader again (regression)
-    detection: layer 6 (workflow-run log of the PR's test job) — rows E1-E9 + S.1 red the PR, prefixed LOADER-LEAK:; the mutant battery proves each row can see its vector
+    detection: layer 6 (workflow-run log of the PR's test job) — rows E1-E7, E9 + S.1 red the PR, prefixed LOADER-LEAK:; the mutant battery proves each row can see its vector
     alert_route: PR check failure (infra-credentials suite in scripts/test-all.sh)
   - mode: the Doppler CLI's stderr on a failed Tier-B download carries token-shaped text into the log
     detection: layer 6 (workflow-run log of the PR's test job) — row F1 (stderr fixture absent from output; the redirect file holds it)
@@ -1306,6 +1307,17 @@ Otherwise G7c reads the project as undeclared.
   names, minus the Doppler-injected `DOPPLER_*` metadata names, are the empty set.
 - **AC12b.** The `registry-host-replace-dispatch.yml` run woken by `variables.tf` concludes
   `deliver=false`.
+- **AC13 (review, 2026-12-08).** The first `scheduled-inngest-health.yml` run after the merge (it runs
+  every 15 minutes, on `ubuntu-latest`) succeeds and its log carries the loader's notice:
+  `gh run list -w scheduled-inngest-health.yml -L 1 --json databaseId,conclusion,createdAt`, then
+  `gh run view <id> --log | grep -cE '##\[notice\].*title=infra-privileged'` >= 1. Red means revert
+  commits 2a/2b (they revert independently under `--merge`).
+- **AC14 (review, 2026-12-08).** No PR that adds a database migration merges between this merge and
+  the first green post-merge `web-platform-release.yml` run: `migrate` runs before `deploy`, so a
+  deploy that fails at the loader would leave the schema ahead of the running code.
+- **AC15 (review, 2026-12-08).** Before merge, #13199's blocked-by list includes #13696 (it replaces
+  #13627, which this PR closes): `gh api repos/jikig-ai/soleur/issues/13199/dependencies/blocked_by --jq '[.[].number]'`.
+  Done 2026-12-08: `[13623,13627,13626,13696]`.
 
 ## Test Scenarios
 

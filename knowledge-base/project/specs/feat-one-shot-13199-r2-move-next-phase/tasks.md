@@ -46,3 +46,5 @@ lane: cross-domain
 - [ ] 3.3 Smoke job green on the PR head SHA: positive control passed and `gh run view <id> --log | grep -c SHELL_LAUNCH_SMOKE_OK` = 1 (AC2b)
 - [ ] 3.4 Pre-merge (ship): #13622 rebase + floor re-measure; registry-dispatch watermark precheck; baselines; project-count halt with positive control in the merge step (O0 pending means stop); if O0 deleted `example-project`, drop it from the archived P5 bootstrap `# P5-PROJECT-FLOOR` line and re-run `test-cf-old-login-token-remint-bootstrap.sh`
 - [ ] 3.5 Post-merge: AC10 (2 named creates only), AC11, AC11b (withheld on a non-opted-in leg), AC12, AC12b (`deliver=false`)
+- [ ] 3.6 Post-merge: AC13 (first Inngest watchdog run green with the loader notice; red = revert 2a/2b) and AC14 (no migration PR merges before the first green post-merge release)
+- [x] 3.7 Pre-merge: AC15 (#13696 is in #13199's blocked-by list; done 2026-12-08)
