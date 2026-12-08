@@ -160,7 +160,7 @@
               "type": "string"
             },
             "evidence": {
-              "description": "Mechanically-resolvable citation. For luks it is implied by device_binding. For provider-managed: attestation name + URL. For app-layer-envelope: file:anchor.",
+              "description": "Mechanically-resolvable citation. For luks it is implied by device_binding. For provider-managed: attestation name + URL. For app-layer-envelope: apps/<app>/<server-code-file>:<anchor>[ && <anchor2>...] (non-test server code; every anchor verified verbatim in comment-stripped code).",
               "type": "string"
             },
             "attestation_url": { "type": "string" },
@@ -204,7 +204,10 @@
       "additionalProperties": false,
       "properties": {
         "connection": { "type": "string" },
-        "enforced_at": { "type": "string", "description": "file:anchor of the CONNECTING code." },
+        "enforced_at": {
+          "type": "string",
+          "description": "Prose citing >= 1 explicit repo-relative production code/config path under .github/|apps/|scripts/|infra/|plugins/ (space/comma/semicolon-separated; no brace globs, symlinks, markdown docs, or ledger self-certification; Guard 3 resolves every cited path)."
+        },
         "in_transit": {
           "type": "object",
           "required": ["tls", "cert_verification", "does_not_defend"],
@@ -237,7 +240,7 @@
       }
     },
     "exception": {
-      "description": "Present ONLY when mechanism is plaintext-exception OR cert_verification is off. R3: expires_on is Layer-A-enforced (<=90 days): check_exception_block FAILs an expires_on in the past and one more than EXCEPTION_MAX_DAYS (90) after the sweep date (#8620), and either FAILs the required check. accepted_by was DELETED per R3 (agent-authored control with one value in a one-person shop).",
+      "description": "Present ONLY when mechanism is plaintext-exception, cert_verification is off, OR (for pqc_exception) pqc_kex is classical-exception (never on vendor-blocked rows). R3: expires_on is Layer-A-enforced (<=90 days): check_exception_block FAILs an expires_on in the past and one more than EXCEPTION_MAX_DAYS (90) after the sweep date (#8620), and either FAILs the required check. accepted_by was DELETED per R3 (agent-authored control with one value in a one-person shop).",
       "type": "object",
       "required": ["justification", "tracking_issue", "reevaluate_when", "expires_on"],
       "additionalProperties": false,
@@ -261,7 +264,11 @@
         "class": { "enum": ["class-b-kex-escrow", "class-c-signature-pki"] },
         "algorithm": { "type": "string", "minLength": 1 },
         "pqc_status": { "enum": ["hybrid-pqc", "pqc-only", "classical-only", "vendor-blocked", "disabled"] },
-        "enforced_at": { "type": "string", "minLength": 1 },
+        "enforced_at": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Explicit repo-relative production code/config path(s) under .github/|apps/|scripts/|infra/|plugins/ (no brace globs or symlinks; >= 1 non-test path required by Guard 3)."
+        },
         "does_not_defend": { "type": "string", "minLength": 8 },
         "disclosed_as": { "type": "string", "minLength": 1 },
         "tracking_issue": { "type": "string", "pattern": "^#[0-9]+$" },
@@ -276,13 +283,22 @@
       "properties": {
         "provider": { "type": "string", "minLength": 1 },
         "tier": { "enum": ["tier-1", "tier-2"] },
-        "compliance_posture_key": { "type": "string", "minLength": 1 },
+        "compliance_posture_key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Exact Vendor cell in knowledge-base/legal/compliance-posture.md '## Vendor DPA Status' (unique per provider and name-matched), or the literal 'not-in-dpa-table' only when genuinely absent from that table."
+        },
         "dpa_status": { "enum": ["signed", "auto", "auto-verification-pending", "pending", "not-executed", "not-in-dpa-table"] },
         "retrieved_on": {
+          "description": "ISO YYYY-MM-DD date provider DPA/PQC posture was verified. Layer A rejects future dates (> today), emits a 14-day advance ::warning:: at age 166-180d, and FAILs at > 180 days.",
           "type": "string",
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
         },
-        "expenses_provider": { "type": "string", "minLength": 1 },
+        "expenses_provider": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional Provider cell in knowledge-base/operations/expenses.md '## Recurring' when different from `provider` (defaults to `provider` on tier-1 rows), or the literal 'not-in-expenses' only for genuinely zero-cost providers absent from expenses.md."
+        },
         "tracking_issue": { "type": "string", "pattern": "^#[0-9]+$" },
         "notes": { "type": "string", "minLength": 1 }
       }

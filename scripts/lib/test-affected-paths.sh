@@ -5326,7 +5326,12 @@ AFFECTED_PLUGINS_SOLEUR_TEST_TOKEN_DRIFT_WORKFLOW_CAUSES_TEST_SH_PATHS=(
 # (check_disclosed_as_resolves). Since #13365 (R-PR3C-LEDGER-LUKS), non-IaC
 # bind_mounted_onto LUKS rows also verify enforcement anchors in
 # apps/web-platform/server/readiness.ts (ci-deploy.sh and cloud-init.yml are
-# already covered by glob:apps/*/infra/**). Fixture trees are writes.
+# already covered by glob:apps/*/infra/**). Since #13767 (ADR-343), Layer A also
+# scans all legal docs under docs/legal/** and plugins/soleur/docs/pages/legal/**
+# (Guards 1a/1b), cross-checks providers[] against compliance-posture.md and
+# expenses.md (Guard 2), and resolves connections[].enforced_at,
+# asymmetric_primitives[].enforced_at, and app-layer-envelope evidence
+# (byok.ts; Guard 3). Fixture trees are writes.
 AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "scripts/lint-encryption-posture.py"
   "scripts/lint-encryption-posture.test.sh"

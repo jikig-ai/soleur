@@ -584,7 +584,7 @@
    "kind": "secret-store",
    "at_rest": {
     "mechanism": "app-layer-envelope:aes-256-gcm-hkdf-sha256",
-    "evidence": "apps/web-platform/server/byok.ts:createCipheriv(ALGORITHM, key, iv, { authTagLength: 16 })",
+    "evidence": "apps/web-platform/server/byok.ts:const ALGORITHM = \"aes-256-gcm\" && hkdfSync(\"sha256\", && createCipheriv(ALGORITHM, key, iv, { authTagLength: 16 })",
     "defends_against": "a Supabase database dump or SQL read without the Doppler-held 256-bit BYOK_ENCRYPTION_KEY; AES-256-GCM + HKDF-SHA256 provides ~128-bit post-quantum symmetric security under Grover",
     "does_not_defend": "a compromised web-platform container holding BYOK_ENCRYPTION_KEY in process memory, V8 string internment after buffer-to-string conversion for SDK calls, or single-master-key rotation without KMS envelope versioning (tracked #2612)",
     "disclosed_as": "docs/legal/privacy-policy.md:User API keys are encrypted using AES-256-GCM before storage",
@@ -953,7 +953,7 @@
     "pqc_kex": "n/a-plaintext-exception",
     "pqc_evidence": "Final origin-connector to webhook.service:9000 hop is plain HTTP on 10.0.1.0/24; TLS termination tracked #13782",
     "exception": {
-     "justification": "Pre-existing origin-relative Cloudflare Tunnel ingress (ADR-114 I2, #6425 / #6441) terminates on webhook.service:9000 over the 5-host Jikigai-only Hetzner private segment with public port 9000 firewalled deny-all and HMAC-SHA256 X-Signature-256 authentication on every hook; Wave 0 ledgers this gap honestly rather than leaving it unrecorded.",
+     "justification": "Pre-existing origin-relative Cloudflare Tunnel ingress (ADR-114 I2, #6425 / #6441) terminates on webhook.service:9000 over the 6-host Jikigai-only Hetzner private segment (web-1, web-2, git-data, registry, inngest, bastion) with public port 9000 firewalled deny-all and HMAC-SHA256 X-Signature-256 authentication on every hook; Wave 0 ledgers this gap honestly rather than leaving it unrecorded.",
      "tracking_issue": "#13782",
      "reevaluate_when": "a dedicated TLS terminator fronts webhook.service:9000 (#13782), a non-Jikigai host joins 10.0.1.0/24, or expires_on is reached",
      "expires_on": "2027-03-06"
@@ -982,7 +982,7 @@
    "does_not_defend": "a real-time CRQC forging Ed25519 signatures once quantum cryptanalysis matures; short-lived online authentication tokens are non-HNDL under ADR-343 Class C",
    "disclosed_as": "not-publicly-claimed",
    "tracking_issue": "#13779",
-   "notes": "Non-HNDL online signature; crypto-agility tracked under ADR-343 Class C."
+   "notes": "Non-HNDL online signature; crypto-agility tracked under ADR-343 Class C. ADR-341 notes keygen couples admin keys + age identity, so ML-DSA migration requires admin-keys-only rotation tracked in #13762."
   },
   {
    "primitive": "github_app.rs256_jwt",
@@ -1026,7 +1026,7 @@
    "does_not_defend": "a future CRQC breaking RFC 8291 ECDH P-256 push payload encryption or RFC 8292 VAPID ECDSA P-256 signing; W3C Push API / browser push services do not yet support hybrid PQ curves",
    "disclosed_as": "not-publicly-claimed",
    "tracking_issue": "#13768",
-   "notes": "Vendor-blocked by browser push standards (W3C Push API / RFC 8291/8292); push payloads remain content-minimized."
+   "notes": "Vendor-blocked by browser push standards (W3C Push API / RFC 8291/8292). RFC 8292 VAPID ECDSA P-256 is Class C while RFC 8291 ECDH P-256 payload encryption is Class B (browser-standard constrained); push payloads remain content-minimized to avoid sensitive HNDL payload exposure."
   },
   {
    "primitive": "cloudflare.dnssec_soleur_ai",
@@ -1037,7 +1037,7 @@
    "does_not_defend": "DNS spoofing while cf_zone_dnssec_enabled remains false (#12982) or post-quantum DNSSEC signature forgery once re-enabled",
    "disclosed_as": "not-publicly-claimed",
    "tracking_issue": "#12982",
-   "notes": "Accurately recorded as disabled (count = 0 in apps/web-platform/infra/variables.tf); re-enable tracked #12982."
+   "notes": "Accurately recorded as disabled (count = 0 in apps/web-platform/infra/dns.tf via cf_zone_dnssec_enabled = false in apps/web-platform/infra/variables.tf); re-enable tracked #12982. Note: separate non-production zone infra/rundevoo-run/zone.tf has DNSSEC enabled unconditionally."
   }
  ],
  "providers": [
