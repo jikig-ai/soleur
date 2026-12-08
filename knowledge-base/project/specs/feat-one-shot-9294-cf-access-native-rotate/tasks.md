@@ -18,6 +18,7 @@ Ref #9294 (do not close). Draft PR #13756. Merge order: PR-0, then #13751, then 
 - 1.4 Add rows: rotate reader refuses when both `CF_API_TOKEN_ACCESS_ROTATE` and `_NEXT` exist; the hazard banner prints in dry run and apply; `--rotate-secret` without `--expires-at` exits 2; fix the mislabelled "--expires-after" row text
 - 1.4b Add boundary rows (+30 min, +31 d, exact +1 h / +30 d), name-mismatch rows (GET and rotate response), per-case recovery-text rows, round-trip date row, exact `names=CF_ACCESS_CLIENT_SECRET` assertion; set `MIN_CASES` to the exact case count; relabel `badexp` as a repeated-flag row
 - 1.4c Guard 1 has six mutation rows (digit change, decoy comment in the script, no constant in the script, two declaration lines, wrong-first-then-near-miss, zero ids parsed)
+- 1.4d Deepen-plan suite design: pinned `date` wrapper and boundary rows at 3599/3600/2592000/2592001 s; exact two-holder stub allowlist and `writes.log` assertions; recording `jq` shim; signal rows (INT/TERM/HUP, negative control, trap-deletion mutant); per-row Guard 1 messages and landing proofs; instrument controls; runbook-recipe extraction row; first-mint delta rows; run under the CI bash, `env -i` and SIGPIPE-ignored
 - 1.5 Run the suite RED against the unmodified script and record the evidence for the PR body
 
 ## Phase 2: Script
@@ -25,6 +26,7 @@ Ref #9294 (do not close). Draft PR #13756. Merge order: PR-0, then #13751, then 
 - 2.1 Hand-apply the rotate hunks to `apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh` (header, constants, `parse_args`, `validate_expiry`, `read_rotate_token`, `read_pair`, `read_current_pair`, `check_rotate_target`, `rotate_service_token`, `write_all`, `main`)
 - 2.2 Reword the expiry comment (1h to 30d is script policy mirroring the dashboard, not a Cloudflare API limit)
 - 2.2b Hardening: `trap '' INT TERM HUP` after a successful POST; post-POST refusals say a rotation may have occurred; per-case recovery text in `write_all`; round-trip expiry check and `missing-gnu-date` refusal; client id reaches jq via `$ENV`
+- 2.2c Deepen-plan hardening: arm `trap '' INT TERM HUP QUIT` BEFORE the POST; `timeout -s KILL 60` on Doppler calls; apply-mode write probe on both holders before the POST (writes 2 to 4); cause-keyed recovery text; post-POST secret validated only as non-empty single-line; here-strings to `printf | jq`
 - 2.3 Add the one-line one-previous-secret hazard banner (dry run and apply)
 - 2.4 Keep first-mint behaviour unchanged except the `token-exists` message; run the existing mint suite (35 rows) and the new suite green; shellcheck shows no new finding beyond the two SC2100 that pre-exist
 
@@ -37,6 +39,7 @@ Ref #9294 (do not close). Draft PR #13756. Merge order: PR-0, then #13751, then 
 
 - 4.1 Hand-apply the three runbook hunks onto main's version (keep the `#names-only-absence-check-13587` and `#leak-response-follow-through-exit-5` anchors)
 - 4.2 Add the one-previous-secret hazard, both partial-write recoveries, the leaked-token fallback (link to the id-swap section, written once), the expiry-policy wording, and "merging does not rotate"
+- 4.2b Add the safe-staging paragraph for `CF_API_TOKEN_ACCESS_ROTATE` (2 h expiry, IP restriction, no-argv staging, verifiable revoke) and the pinned no-print copy recipe (`pipefail`, empty guard, discarded setter output, digest compare)
 - 4.3 Run markdownlint on the runbook
 
 ## Phase 5: Registrations

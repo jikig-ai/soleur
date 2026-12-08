@@ -14,6 +14,25 @@ lane: cross-domain
 
 # feat(infra): native Cloudflare /rotate mode for the deploy Access service token
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-08
+**Sections enhanced:** Script design, Runbook, Phase 1 tests, Guard Contract, Acceptance Criteria, Test Scenarios, Dependencies and Risks.
+**Agents used (all sonnet):** security-sentinel, learnings-researcher, test-design-reviewer, plus the CTO agent for rulings Q3 and Q4. Gates run mechanically and passed: user-brand impact, observability, encryption posture, guard contract (`lint-guard-contract.py`), scope check, PAT-shaped variable sweep (no hits), cited rule ids (all active or migrated), cited PRs and issues (all resolved live).
+
+### Key improvements
+
+1. The signal-ignore trap now arms before the POST (not after) and covers QUIT; Doppler calls are bounded by `timeout -s KILL`, and the runbook says to stop a running apply only with `kill -9` (security finding 1).
+2. Recovery text is keyed on `cause=` (`write-refused`, `readback-failed`, `digest-mismatch`), because "the new secret exists nowhere" was false for two of the three (security finding 2); post-POST secret validation no longer discards a freshly rotated secret on a header-alphabet check (finding 3).
+3. An apply-mode write probe on both holders runs before the one-shot POST (CTO Q3), so a missing Doppler write grant surfaces before the secret exists only in memory.
+4. The runbook now specifies how to stage the account-wide Service Tokens Edit token safely, a pinned no-print copy recipe that the suite runs, and a verifiable revoke.
+5. The suite design gains a pinned clock for boundary rows, an exact two-holder stub allowlist, a recording `jq` shim, signal rows with a negative control, per-row messages and landing proofs for Guard 1, and instrument controls; the byte-for-byte first-mint claim is replaced by pinned deltas.
+
+### New considerations
+
+- No ruling here needed the operator; Q3 and Q4 are recorded in `decision-challenges.md` (Q3 flips to option B if a same-value Doppler write turns out to fire a sync or webhook, which was not verifiable read-only).
+- Learnings worth carrying into work: run the suite under the CI interpreter, drain stdin in refusing stubs, give a guard's self-test both answers for every input, and run the repo-global ratchets by name after each registration edit (see References).
+
 Spec lacks valid lane: - defaulted to cross-domain (TR2 fail-closed).
 
 Ref #9294 (do NOT close it; the PR body uses `Ref #9294`, never `Closes`). Draft PR: #13756.
@@ -167,16 +186,31 @@ id, a secret or the API token.
 
 Hardening added by plan review (Kieran findings 1, 5, 8; mechanical, no ruling needed):
 
-- After the POST succeeds the script runs `trap '' INT TERM HUP`, so Ctrl-C or SIGTERM between the POST and the two writes
-  cannot discard the only copy of the new secret (the `EXIT` cleanup trap stays).
+- Apply mode only (CTO Q3): after every read and check and before the signal-ignore trap, a write probe does an idempotent
+  same-value write of `CF_ACCESS_CLIENT_SECRET` with the digest readback on the privileged holder, then the deploy-channel
+  holder (same helper and `timeout -s KILL 60` as `write_all`, nothing printed); a failed or mismatching probe aborts with a
+  named `reason=` and nothing is POSTed. The dry run does not probe, so apply-mode writes are four (two probe lines before the
+  POST, two real writes after) and `written=` still lists only the post-POST writes. No `_PREV` name is staged (CTO Q4).
+- Right before the POST (after every read and check has passed) the script runs `trap '' INT TERM HUP QUIT` and keeps it
+  through `write_all`, so a signal during the POST or between the POST and the two writes cannot discard the only copy of
+  the new secret (the `EXIT` cleanup trap stays). Because an ignored signal is inherited by `doppler`, each Doppler call in
+  `write_all` runs under `timeout -s KILL 60`, and the runbook says to stop a running `--apply` only with `kill -9` from another terminal.
 - The `rotate-failed` and `rotate-response-invalid` refusals no longer say "nothing was written"; they say a rotation
   MAY have occurred (a timeout or 5xx can follow a server-side rotate) and point at the runbook's partial-write section.
-- `write_all` prints recovery text per case: `written=` non-empty -> "converge the failed holder from the written one";
-  `written=` empty (first write failed, or a digest mismatch on holder 1) -> "the new secret exists nowhere; the
-  original secret is still accepted until the previous-secret expiry; follow the runbook". Tests assert each text.
+- `write_all` prints recovery text keyed on `cause=` (deepen-plan security finding 2), not on `written=` alone:
+  `write-refused` (the set itself failed, holder 1 untouched) -> "the new secret is probably lost; the original is still
+  accepted until the previous-secret expiry; follow the runbook banner path"; `readback-failed` -> "holder 1 probably holds
+  the new secret; compare the holders by digest, canary holder 1's pair, then converge holder 2 from holder 1";
+  `digest-mismatch` -> "holder 1 holds a wrong value; restore it from holder 2, then re-run"; any cause with `written=`
+  non-empty -> "converge the failed holder from the written one". Tests assert each text separately, and that a re-run
+  after `readback-failed` refuses as `current-pair-skewed`.
+- After the POST the new secret is validated only as non-empty, single-line and free of control characters (all the Doppler
+  stdin sink needs), not against the request-header alphabet: the script writes first, then warns if the value is not
+  header-safe. Every post-POST refusal says "rotation occurred; the new secret was not stored".
+- The four `<<< "$HTTP_BODY"` here-strings become `printf '%s' "$HTTP_BODY" | jq ...` (a here-string uses a temp file on bash < 5.1).
 - `validate_expiry` adds a round-trip check (`date -u -d "$X" +%Y-%m-%dT%H:%M:%SZ` equals `$X`) and the tool check
   refuses with a clear `missing-gnu-date` reason when `date -d` is unavailable.
-- The holders' client id reaches `jq` through the environment (`$ENV`), not `--arg`, so it never sits in a process argv.
+- The holders' client id reaches `jq` through a per-command environment prefix (`CID="$CURRENT_ID" jq ... '$ENV.CID'`, no `export`), not `--arg`, so it never sits in a process argv; the suite proves it with a recording `jq` PATH shim and a mutant that restores `--arg cid`.
 
 The banner (CTO F3, new relative to the WIP) is one line printed in both dry-run and apply, in the same
 `<script> <word>=...` register as the existing verdict lines, naming the hazard: Cloudflare keeps one previous
@@ -189,8 +223,17 @@ token, canary while the overlap is open, probe the old pair denied after expiry)
 fallback for a NEW token id; and add what the WIP lacks, per CTO F3/F4 and the risk list:
 
 1. **One-previous-secret hazard** paragraph.
+1b. **Staging the rotation token safely** (deepen-plan security finding 5): the loader exports every name of
+   `soleur-infra-privileged/prd` to every Tier-B job, and `CF_API_TOKEN_ACCESS_ROTATE` (Service Tokens Edit) can rotate or
+   delete any Access service token in the account. The runbook therefore requires: a Cloudflare `expires_on` of about 2 hours
+   and a client-IP restriction at mint; staging with `read -rs` piped to `doppler secrets set NAME --silent --no-interactive`
+   with output discarded (never argv, never a `!` prefix); no Tier-B workflow dispatched while it is staged; and a verifiable
+   revoke (the Cloudflare token deleted, and a names-only listing of the holder showing neither `CF_API_TOKEN_ACCESS_ROTATE`
+   nor its `_NEXT`).
 2. **Partial-write recovery:** `written=` non-empty -> copy the holder-1 value to holder 2 through a no-print pipe
-   and re-verify (an owner-named command); `written=` empty and `cause` not `digest-mismatch` -> re-run only when no deploy is in flight and accept
+   and re-verify (an owner-named command; the recipe is pinned in the runbook with `set -o pipefail`, an empty-value guard, the
+   setter's output discarded, and a digest compare of both holders that prints only `equal` or `differ`, because a failed
+   get piped into a set would blank the deploy-channel secret, and an un-silenced set prints values); `written=` empty and `cause` not `digest-mismatch` -> re-run only when no deploy is in flight and accept
    the seconds-long window until the next successful write, because the re-run revokes the original secret at once;
    `written=` empty with `cause=digest-mismatch` (holder 1 now holds a wrong value, so a re-run refuses as
    `current-pair-skewed`) -> first restore holder 1 from holder 2 through the same no-print pipe, then re-run;
@@ -239,6 +282,14 @@ outside the helpers; an instrument self-test) with these changes against the WIP
 - add the rows the WIP lacks (Kieran finding 2; measured: mutating `delta > 2592000` and `delta < 3600` and removing the name check each left the suite green): an expiry of +30 minutes, +31 days, and exactly +1 hour and +30 days (boundary accepted); a renamed token on the GET and a renamed token in the rotate response;
 - add rows for the new hardening: per-case recovery text (`written=` empty vs non-empty vs `digest-mismatch`), the `rotate-failed` wording ("may have occurred"), the round-trip date check;
 - replace `! has 'CF_ACCESS_CLIENT_ID,'` with an exact assertion of the `names=CF_ACCESS_CLIENT_SECRET` line;
+- deepen-plan test-design additions (a PATH `date` wrapper pins `date -u +%s` to a `FAKE_NOW`, never asserting on the live clock): boundary rows at 3599 s (refused), 3600 s (accepted), 2592000 s (accepted), 2592001 s (refused); an in-window `T24:00:00Z` row asserting `reason=expiry-invalid`; a mode where `date -d` fails asserting `missing-gnu-date`; `run()` parametrised by expiry;
+- the stub allowlists the exact `(project, config)` pair per verb (list, get, set on the two Tier-B holders only; anything else exit 64 plus a `refused.log` line); assert `argv.log` never contains `prd_terraform` in a rotate run, the sorted `writes.log` equals the two expected holders twice on apply (probe plus real) and is empty on a failed-probe abort and is a subset of them in every partial case, and the dry run prints exactly two `would-write` lines;
+- every Guard 1 row asserts its own message (`on 0 line(s)`, `on 2 line(s)`, `constant missing`), each mutation helper proves its edit landed, the decoy comment sits BEFORE the constant in one row and AFTER it in another, one row changes the last hex digit (kills a prefix or glob test), and a real-file pass row plus harness row (b) are the positive controls; harness row (a) is replaced by testing the case-count floor as a function with a synthetic counter (no nested 12 s suite run, no recursion);
+- parse and branch rows the WIP lacks: `--expires-at=<v>` form, `--expires-at` with no value, repeated `--apply` and repeated `--rotate-secret`; HTTP 200 with `success:false` on the GET and on the POST; an `id` mismatch in the POST response; a secret outside the header alphabet (must still be written); a staged rotation token that is unreadable or malformed; the first holder's pair unreadable; a pair containing a newline; a digest mismatch on the SECOND holder; `date` missing from the tool list; mint-mode `ambient-token-present` and a mint-mode dry run free of `/rotate`; delete the unreachable `MINTED_ID != CURRENT_ID` branch;
+- signal rows: the doppler stub signals the script PID (not `kill 0`) on its first secret write, looped over INT, TERM and HUP, under `set -m`; a second row blocks the stub curl during the POST; a negative row signals at the first GET and expects rc 130 or 143 with no POST; a mutant that deletes the trap line must go red;
+- instrument controls: a planted-value control for the leak scan, an unmodeled-call control for the refused-log check, every run directory must hold a non-empty `out`, stubs drain stdin before refusing, and the suite is also run under the CI interpreter and with `env -i` and SIGPIPE ignored;
+- the PR body lists which rows were already green at the RED run and why each is acceptable (`badexp`/`badarg`, `xtrace`, the end-of-suite scans), and the `--rotate-secret` usage row asserts the NEW usage text so it reds;
+- replace, do not append beside, the WIP's `part-first` and `part-second` assertions of "Both old and new secrets remain accepted";
 - set `MIN_CASES` to the exact case count (the sibling mint suite does the same), so deleting any row, including the parity rows, fails the suite.
 Run it RED against the unmodified script (the rotate mode does not exist yet), then implement.
 
@@ -264,7 +315,7 @@ anchor and the `#names-only-absence-check-13587` anchor intact (other files link
 ### Phase 5 — Registrations
 
 - `.claude/hooks/grep-q-pipe-guard.test.sh`: add `'apps/web-platform/infra/cf-access-deploy-token-rotate.test.sh | doppler | drains | 1 | secrets set'`
-  beside the mint suite's row; bump `PJ_TRIPLES` 436 -> 437 and extend its trailing note; verify with the recompute snippet
+  beside the mint suite's row; bump `PJ_TRIPLES` 436 -> 437 (recompute on the committed tree once the `date` and `jq` shims exist; they may add triples) and extend its trailing note; verify with the recompute snippet
   in that file's header on a COMMITTED tree. (Measured on the scratch tree: exactly one new triple, `doppler`; the `gh` stub adds none.)
 - `apps/web-platform/infra/suite-durations.tsv`: `apps/web-platform/infra/cf-access-deploy-token-rotate.test.sh<TAB>4000<TAB>floor`;
   `apps/web-platform/infra/suite-shard-legs.tsv`: one row with the leg `python3 scripts/regenerate-shard-manifest.py --group infra --incremental`
@@ -500,6 +551,8 @@ residual is accepted (a wrong id then fails closed at the GET before the POST).
 - [ ] `git diff origin/main...HEAD` (merge-base form) for `apps/web-platform/infra/tunnel.tf` shows only comment-line changes; `terraform fmt -check` clean; `tests/scripts/test-deploy-access-token-forget.sh` passes (215/215 on scratch; evidence only).
 - [ ] The runbook states: `/rotate` routine path, two-PR swap as the new-token-id fallback, the one-previous-secret hazard and both partial recoveries, the leaked-token fallback, "merging does not rotate", and keeps anchors `#names-only-absence-check-13587` and `#leak-response-follow-through-exit-5`.
 - [ ] No trio name (`CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`, `WEBHOOK_DEPLOY_SECRET` and their `_NEXT`/`TF_VAR_` forms) is written to `soleur/prd_terraform` or a repository-level Actions secret by any new code (the script's write targets are exactly the two Tier-B holders; the suite asserts the stub refused no other target).
+- [ ] Every verdict, `reason=` and `cause=` slug the runbook cites appears at an emitting call site in the script, checked by a grep with a negative control (a runbook copy citing a slug the script lacks must fail); the runbook recovery recipe is extracted and run against the stubs in the suite (exit 0, equal holders, no value in output; dropping `pipefail`, the empty guard or the redirects must go red).
+- [ ] The first-mint behaviour deltas are pinned or declared intentional (the plan no longer claims byte-for-byte): `action=first-mint` on the dry-run lines, "minted or rotated" in refusals, `date` in the tool list, and `ambient-token-present` now applying to first-mint, each with a row.
 - [ ] The no-op claim holds before merge: with `tests/scripts/lib/deploy-policy-gate.sh` sourced, `deploy_policy_committed_ids` prints identical output for this branch's `tunnel.tf` and `origin/main`'s, and `git diff -U0 origin/main...HEAD -- apps/web-platform/infra/tunnel.tf` shows no added or removed line that is not a comment (the post-merge run only confirms it).
 - [ ] A tracking issue exists for the `2027-01-31` expiry exit (de-shape `read_pair` through `doppler-read.sh` as `read_rotate_token` already does, or obtain a durable-class ruling), milestoned, before PR-0 merges (`wg-when-deferring-a-capability-create-a`).
 - [ ] The PR body says `Ref #9294` (not `Closes`), names PR-0, and carries the Operator Hold.
@@ -517,10 +570,10 @@ residual is accepted (a wrong id then fails closed at the GET before the POST).
 
 ## Test Scenarios
 
-Pyramid labels: all `integration` (PATH-stub harness over the real script), except the parity rows (`unit`).
+Pyramid: the whole `cf-access-deploy-token-rotate.test.sh` is one `unit`-layer file (PATH stubs, no network, no server boot); the per-scenario `(integration)` labels below describe the depth of each scenario, not a second layer.
 
 - Given a dry run with valid holders and token, when `--rotate-secret --expires-at <+2h>` runs without `--apply`, then no POST and no write happen and `verdict=dry-run action=rotate-secret` prints with `token_id=` and `expires_at=`. (integration)
-- Given `--apply`, when Cloudflare returns a new distinct secret and the same client id, then both holders hold the new secret byte-exact, the client id is not rewritten, exactly two writes happen, each digest-verified. (integration)
+- Given `--apply`, when Cloudflare returns a new distinct secret and the same client id, then both holders hold the new secret byte-exact, the client id is not rewritten, exactly four writes happen (two same-value probe writes before the POST, two real writes after), each digest-verified, and a failed probe aborts before the POST. (integration)
 - Given the rotation token staged as `_NEXT`, when it is the only one present, then it is used; given both, then `rotate-token-ambiguous`; given neither, `rotate-token-missing`. (integration)
 - Given skewed, unreadable or missing current pairs in either holder, then refuse before any POST (`current-pair-skewed` / `current-pair-unreadable`). (integration)
 - Given the live token is missing, disabled, renamed, a different id, or has a different client id, then `token-target-mismatch`, nothing rotated. (integration)
@@ -531,7 +584,7 @@ Pyramid labels: all `integration` (PATH-stub harness over the real script), exce
 - Given an ambient `CF_API_TOKEN`, then `ambient-token-present`; given xtrace, then exit 78 before any call. (integration)
 - Given any run, then no credential value is in the output or any recorded argv, and no stub recorded a refused (unmodeled) call. (integration)
 - Given the script's id and a `tunnel.tf` list, then membership holds; each Guard 1 mutation reds its row. (unit)
-- Regression: the first-mint mode is byte-for-byte unchanged except the `token-exists` message (the existing mint suite, 35 rows).
+- Regression: the first-mint mode keeps its behaviour; its intentional deltas (`action=first-mint` label, wording, `date` tool, ambient-token refusal) are pinned by rows in the new suite, and the existing mint suite (35 rows) still passes.
 - Deterministic verification commands: the observability probe above; and `bash apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh --rotate-secret` exits 2 with the usage line containing `--rotate-secret --expires-at <RFC3339Z>` (stderr).
 
 ## Domain Review
@@ -586,5 +639,6 @@ Revert recipe (to be executed once in a scratch detached worktree before this PR
 - `apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh`, `apps/web-platform/infra/cf-access-deploy-token-mint.test.sh`, `apps/web-platform/infra/tunnel.tf`
 - `tests/scripts/lib/deploy-policy-gate.sh`, `tests/scripts/lib/destroy-guard-filter-web-platform.jq`, `tests/scripts/test-deploy-access-token-forget.sh`
 - `tests/scripts/test-trio-baseline-census.sh`, `tests/scripts/trio-baseline.tsv`, ADR-241 (`...terraform-credentials-are-tiered-main-only-environment-secrets.md`), ADR-329, ADR-331
+- Deepen-plan learnings (new): `learnings/test-failures/2026-11-30-my-suites-were-green-on-a-bash-ci-does-not-run.md`, `learnings/test-failures/2026-12-01-my-failable-stubs-exited-without-reading-and-ci-ignores-sigpipe.md`, `learnings/2026-12-01-my-guards-checked-the-rule-text-and-every-self-test-case-shared-the-failing-input.md`, `learnings/2026-10-23-fix-round-agents-reported-green-on-their-own-files-and-broke-three-repo-global-gates.md`, `learnings/2026-11-30-my-closed-guards-pinned-counts-and-one-sample-per-axis.md`, `learnings/2026-10-29-a-runbook-failure-table-written-from-the-plan-contradicted-the-script-it-documents.md`.
 - Related PRs: #13382 (rotation preparation), #13640 (names-only absence check), #13671 and #13751 (merge-order neighbours), #13756 (this draft), #13288 and #13114 (re-date and `@allow` precedents), #12931/#12958 (first mint, re-home)
 - Cloudflare docs: `https://developers.cloudflare.com/api/resources/zero_trust/subresources/access/subresources/service_tokens/methods/rotate/`; `https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/` (grace periods changelog 2026-08-25)
