@@ -554,9 +554,11 @@ def tf_roots():
                 roots.add(os.path.relpath(dp, REPO))
     return sorted(roots)
 
-def block_bodies(text, opener):
+def block_bodies(text, opener, src=None):
     """Brace-counted bodies of every block whose opening line matches `opener` (a compiled regex
-    anchored at line start, optional indentation allowed for the removed/moved openers). Returns (match, body)."""
+    anchored at line start, optional indentation allowed for the removed/moved openers). Returns (match, body).
+    `src`, when given, is a same-length original of `text`: braces are counted on `text` (a scrubbed copy) and
+    the body is sliced from `src`, so a brace inside a string or heredoc cannot move a block's end."""
     res = []
     for m in opener.finditer(text):
         i = text.index("{", m.end() - 1) if "{" not in m.group(0) else m.start() + m.group(0).index("{")
@@ -569,7 +571,7 @@ def block_bodies(text, opener):
                 if depth == 0:
                     break
             k += 1
-        res.append((m, text[i + 1:k]))
+        res.append((m, (text if src is None else src)[i + 1:k]))
     return res
 
 RES_OPEN = re.compile(r'^resource\s+"([A-Za-z0-9_]+)"\s+"([A-Za-z0-9_]+)"\s*\{', re.M)
@@ -2014,10 +2016,19 @@ G7_EXTRA = re.compile(r"^doppler_(?:rotated_secret_[a-z_]+|service_account(?:_id
 G7_PLAIN_PROJECT = re.compile(r'^(?:"[A-Za-z0-9_-]+"|doppler_(?:project|config|environment)\.[A-Za-z0-9_]+\.(?:name|project))$')
 g7_bad_c = []
 g7_blocks = []
+# (#13627 review) G7k reads lifecycle blocks from a SCRUBBED body: comments and heredoc bodies blanked
+# (hcl_code_only) and every brace inside a quoted string blanked, so `description = "see {issue"` cannot
+# carry a block's end into the next resource and heredoc text cannot pass for a lifecycle block. Same
+# length as the original, so block boundaries come from the scrubbed text and G7c still reads the original.
+def g7_scrub(text):
+    return re.sub(r'"(?:[^"\\\n]|\\.)*"', lambda m: m.group(0).replace("{", " ").replace("}", " "), hcl_code_only(text))
+g7_code = {}
 for rel, t in g6_tf:
     t = re.sub(r"/\*.*?\*/", "", t, flags=re.S)  # block comments are not HCL; g6_code strips whole-line # and // only
-    for m, b in block_bodies(t, RES_OPEN) + block_bodies(t, DATA_OPEN):
+    sc = g7_scrub(t)
+    for m, b in block_bodies(sc, RES_OPEN, src=t) + block_bodies(sc, DATA_OPEN, src=t):
         g7_blocks.append((rel, "data" if m.group(0).startswith("data") else "resource", m.group(1), m.group(2), b))
+        g7_code[(rel, m.group(1), m.group(2))] = sc[m.end():m.end() + len(b)]
 g7_declared = {p for p in G7_PROJECTS
                if any(kind == "resource" and typ == "doppler_project"
                       and re.search(r'^\s*name\s*=\s*"%s"\s*(?:(?:#|//).*)?$' % re.escape(p), b, re.M)
@@ -2230,24 +2241,35 @@ check("G7e: no workflow, action, reachable script, .tf, .tmpl or cloud-init file
 # resolve at least one doppler_project and at least one doppler_environment, and every such member must carry
 # `prevent_destroy = true` inside its own `lifecycle` block (a whole-line comment is not HCL: g6_code drops it).
 # Per-project PRESENCE, not a total count and not an exact set: a second, protected environment stays GREEN, and
-# deleting one project's environment cannot hide behind another project's extra one. Only doppler_project and
-# doppler_environment are quantified over; a github_repository_environment in the same file is out of scope.
+# deleting one project's environment cannot hide behind another project's extra one. doppler_project,
+# doppler_environment and (#13627 review) doppler_config are quantified over, read from scrubbed bodies (g7_scrub);
+# an environment or config whose `project` is not plain is refused; a github_repository_environment is out of scope.
 G7_LIFECYCLE_OPEN = re.compile(r'^[ \t]*lifecycle\s*\{', re.M)
 G7_PREVENT = re.compile(r'^\s*prevent_destroy\s*=\s*true\s*(?:(?:#|//).*)?$', re.M)
 g7_bad_k, g7_k_members = [], 0
+# (#13627 review) An environment or config whose `project` is a variable, a local or a module output cannot
+# be resolved to a project, so it could join a G7 project unseen: refused repo-wide (all are plain today).
+for rel, kind, typ, nm, b in g7_blocks:
+    if kind == "resource" and typ in ("doppler_environment", "doppler_config"):
+        pm = re.search(r"^\s*project\s*=\s*(.+?)\s*(?:(?:#|//).*)?$", b, re.M)
+        if not pm or not G7_PLAIN_PROJECT.match(pm.group(1)):
+            g7_bad_k.append("%s %s.%s project is not a literal or a Doppler resource reference" % (rel, typ, nm))
 for p in G7_PROJECTS:
     p_res = g7_resolve((p,))
     p_mem = [(rel, typ, nm, b) for rel, kind, typ, nm, b in g7_blocks
-             if kind == "resource" and typ in ("doppler_project", "doppler_environment") and "%s.%s" % (typ, nm) in p_res]
+             if kind == "resource" and typ in ("doppler_project", "doppler_environment", "doppler_config")
+             and "%s.%s" % (typ, nm) in p_res]
     for need in ("doppler_project", "doppler_environment"):
         if not any(typ == need for _rel, typ, _nm, _b in p_mem):
             g7_bad_k.append("%s resolves no %s" % (p, need))
     for rel, typ, nm, b in p_mem:
         g7_k_members += 1
-        if not any(G7_PREVENT.search(lb) for _m, lb in block_bodies(b, G7_LIFECYCLE_OPEN)):
+        cb = g7_code.get((rel, typ, nm), b)
+        if not any(G7_PREVENT.search(lb) for _m, lb in block_bodies(cb, G7_LIFECYCLE_OPEN)):
             g7_bad_k.append("%s %s.%s (%s) has no lifecycle { prevent_destroy = true }" % (rel, typ, nm, p))
 check("G7k: every narrow D11 project (%s) resolves at least one doppler_project and one doppler_environment, "
-      "and each resolved member carries lifecycle { prevent_destroy = true } [%d members]" % (G7_NAMES, g7_k_members),
+      "each resolved project/environment/config carries lifecycle { prevent_destroy = true }, and no environment "
+      "or config names its project through a variable or local [%d members]" % (G7_NAMES, g7_k_members),
       not g7_bad_k, g7_bad_k[:5])
 
 # G7f (#9321, ADR-241 D11) -- every call of the App-token composite is exactly ONE of two source shapes, and the
@@ -5767,6 +5789,40 @@ if mutate g7k-r2-env-deleted "$MUTDIR/tree/$G7K_R2" 8 "${G7K_R2_ENV}d"; then
     fail "M-g7k-dc-second-env-added: the second environment did not land (envs in deploy-channel / member total = $_g7k6)"
   fi
 fi
+# (#13627 review) 7-10: what the row could not see before its bodies were scrubbed and its member set widened.
+# 7 -- a `{` inside the project's description, with the project's prevent_destroy removed. Unscrubbed, the stray
+# brace carried the project's body into the environment block and borrowed ITS lifecycle.
+MUTDIR="$(fixcopy g7k-7)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-r2-project-brace-in-string "$MUTDIR/tree/$G7K_R2" 3 '/^resource "doppler_project" "r2_account_tokens"/,/^}/{s/^(  description = ")/\1see {issue /;/^    prevent_destroy = true$/d}'; then
+  fixcensus "$MUTDIR" "$T/mut/g7k-7.tsv" ""
+  mutant_red g7k-r2-project-brace-in-string g7k_red_because "$T/mut/g7k-7.tsv" "doppler_project.r2_account_tokens (soleur-r2-account-tokens) has no lifecycle"
+fi
+# 8 -- the environment's real prevent_destroy removed and the same text carried by a heredoc attribute.
+MUTDIR="$(fixcopy g7k-8)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-r2-env-prevent-destroy-in-heredoc "$MUTDIR/tree/$G7K_R2" 5 "${G7K_R2_ENV}{s/^  name    = \"Production\"\$/  name    = <<EOT\\n  lifecycle {\\n    prevent_destroy = true\\n  }\\nEOT/;/^    prevent_destroy = true\$/d}"; then
+  fixcensus "$MUTDIR" "$T/mut/g7k-8.tsv" ""
+  mutant_red g7k-r2-env-prevent-destroy-in-heredoc g7k_red_because "$T/mut/g7k-8.tsv" "doppler_environment.r2_account_tokens_prd (soleur-r2-account-tokens) has no lifecycle"
+fi
+# 9 -- a second environment whose project is a local: it cannot be resolved to a project, so it is refused.
+MUTDIR="$(fixcopy g7k-9)"; assert_fixture_dir "$MUTDIR"
+printf 'locals {\n  r2 = "soleur-r2-account-tokens"\n}\n\nresource "doppler_environment" "r2_account_tokens_stg" {\n  project = local.r2\n  slug    = "stg"\n  name    = "Staging"\n}\n' >> "$MUTDIR/tree/$G7K_R2"
+if grep -q '^  project = local.r2$' "$MUTDIR/tree/$G7K_R2"; then
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); pass "M-g7k-env-project-via-local: an environment naming its project through a local added"
+  fixcensus "$MUTDIR" "$T/mut/g7k-9.tsv" ""
+  mutant_red g7k-env-project-via-local g7k_red_because "$T/mut/g7k-9.tsv" "doppler_environment.r2_account_tokens_stg project is not a literal"
+else
+  fail "M-g7k-env-project-via-local: the environment did not land"
+fi
+# 10 -- an unprotected doppler_config on the new project (a branch config holds owner-entered values too).
+MUTDIR="$(fixcopy g7k-10)"; assert_fixture_dir "$MUTDIR"
+printf 'resource "doppler_config" "r2_account_tokens_prd_branch" {\n  project     = doppler_project.r2_account_tokens.name\n  environment = doppler_environment.r2_account_tokens_prd.slug\n  name        = "prd_branch"\n}\n' >> "$MUTDIR/tree/$G7K_R2"
+if grep -q '^resource "doppler_config" "r2_account_tokens_prd_branch"' "$MUTDIR/tree/$G7K_R2"; then
+  MUTANTS_RUN=$((MUTANTS_RUN + 1)); pass "M-g7k-config-unprotected: an unprotected doppler_config on the r2 project added"
+  fixcensus "$MUTDIR" "$T/mut/g7k-10.tsv" ""
+  mutant_red g7k-config-unprotected g7k_red_because "$T/mut/g7k-10.tsv" "doppler_config.r2_account_tokens_prd_branch (soleur-r2-account-tokens) has no lifecycle"
+else
+  fail "M-g7k-config-unprotected: the config did not land"
+fi
 # Harness MUST-RED: the fixture carrier of the new project missing, so G7c reads the project as undeclared.
 MUTDIR="$(fixcopy g7k-h1)"; assert_fixture_dir "$MUTDIR"
 rm -f "$MUTDIR/tree/$G7K_R2"
@@ -5779,7 +5835,7 @@ else
 fi
 # Harness MUST-PASS: prevent_destroy after a create_before_destroy line in the same lifecycle block, and a
 # github_repository_environment (no prevent_destroy, as in the real deploy-channel-environment.tf) beside the
-# narrow carrier. G7k quantifies over doppler_project/doppler_environment only, so it stays GREEN.
+# narrow carrier. G7k quantifies over doppler_project/doppler_environment/doppler_config only, so it stays GREEN.
 MUTDIR="$(fixcopy g7k-h2)"; assert_fixture_dir "$MUTDIR"
 if mutate g7k-h2-create-before-destroy-first "$MUTDIR/tree/$G7K_R2" 1 "${G7K_R2_ENV}s/^(    )prevent_destroy = true\$/\\1create_before_destroy = true\\n\\1prevent_destroy = true/"; then
   printf 'resource "github_repository_environment" "deploy_channel" {\n  repository  = "soleur"\n  environment = "deploy-channel"\n}\n' >> "$MUTDIR/tree/$G7K_DC"
@@ -6119,7 +6175,7 @@ fi
 # 165 -> 171 (#12742 round 2, G2a fails closed on the prefix): g2-2c..g2-2g (timeout -k / --preserve-status / 1m30s,
 #   env -u, a quoted `$(timeout -k ...)`) and the g2-2h quoted-prose control; 1 landing each. Measured: 171 ran.
 # 181 + 7 -> 188 (main merge into #12876): main's #9294 rows and this PR's g2-2b..g2-2h rows are disjoint. Measured: 188 ran.
-MUTANT_FLOOR=227  # 217 + 10 (#13623-A: G7k mutants 1-5 (1 landing each), mutant 6 (2 landings), the carrier-missing must-RED (1), the must-PASS (2 landings)). 212 + 5 (#13199 P3 review: g8a-yaml-yes-value, g8b dotdot/remote-pin/renamed-copy/nested-composite). 205 + 7 (#13199 P3: g6q-opt-in-expression, g8a x4, g8b x2). Previously: union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
+MUTANT_FLOOR=231  # 227 + 4 (#13627 review: G7k mutants 7-10, brace-in-string, heredoc, local project, unprotected config). 217 + 10 (#13623-A: G7k mutants 1-5 (1 landing each), mutant 6 (2 landings), the carrier-missing must-RED (1), the must-PASS (2 landings)). 212 + 5 (#13199 P3 review: g8a-yaml-yes-value, g8b dotdot/remote-pin/renamed-copy/nested-composite). 205 + 7 (#13199 P3: g6q-opt-in-expression, g8a x4, g8b x2). Previously: union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -6211,7 +6267,8 @@ _ran=$((passes + fails))
 # 509 -> 525 (#13199 P3): rows G8a and G8b (2) and 7 mutants (landing + verdict each, 14). Measured: 525 ran.
 # 525 -> 535 (#13199 P3 review): 5 mutants (landing + verdict each, 10). Measured: 535 ran.
 # 535 -> 555 (#13623-A): live G7k (1), G7k mutants 1-6 and the two harness rows (10 landings + 7 verdicts + the mutant-4 placement check + the must-PASS verdict). Measured: 555 ran.
-FLOOR=555
+# 555 -> 563 (#13627 review): G7k mutants 7-10 (landing + verdict each, 8).
+FLOOR=563
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1
