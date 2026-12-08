@@ -155,7 +155,7 @@ t_missing_pinned_aborts() {
 #    code line; HOST_SCRIPTS_HASH is touched by its assignment and the compare only. A self-test
 #    runs render() on a probe and the whole check on known-bad edits of the real file.
 #    Line 1 is exactly `#cloud-config`, so cloud-init does not run Jinja (a fourth reader) first.
-#  - server.tf: no `/*` on a code line, strings included.
+#  - server.tf: no `/*` on a code line, strings included, or on a `#` line holding `${` / `%{`.
 # Contract limits (not guarded here): another .tf file that renders cloud-init.yml or defines the
 # hash local; the values server.tf passes for the block's other template variables; if-valuations
 # other than all-true and all-false; shell that rebinds SEED or GOT other than by `NAME=` (`read`,
@@ -208,9 +208,14 @@ def exact(lines, want):
 server = code_lines("apps/web-platform/infra/server.tf")
 # Any `/*` on a code line, strings included: a string-aware cut is beaten by `${"#"}` inside a
 # string hiding a real `/*` after it (verification of #13708). A `/*` in a string reds here; that
-# false red is the accepted cost.
-check("server.tf has no /* on a code line (a commented-out definition would satisfy the pins)",
-      not any("/*" in l for l in server if not is_comment(l)))
+# false red is the accepted cost. A `#` / `//` line is exempt only when it holds no `${` / `%{`:
+# inside a heredoc such a line is template text, and `# ${"" /*` opens a real block comment. Inside
+# an open interpolation a `#` / `//` line is a line comment, so its `/*` is inert.
+slash_star = [i + 1 for i, l in enumerate(server)
+              if "/*" in l and (not is_comment(l) or "${" in l or "%{" in l)]
+check(f"server.tf: no `/*` on a code line or on a `#` line holding `${{` / `%{{`, strings included "
+      f"(a commented-out definition would satisfy the pins; in a string, write the glob without "
+      f"the two characters adjacent): lines {slash_star}", not slash_star)
 code = [l for l in server if not is_comment(l)]
 check("templatefile arg is exactly `host_scripts_content_hash = local.host_scripts_content_hash`",
       len([l for l in code if re.fullmatch(r"host_scripts_content_hash\s*=\s*local\.host_scripts_content_hash", l)]) == 1)
