@@ -18,7 +18,8 @@ ANALYST_MD="$PLUGIN_DIR/agents/engineering/research/session-retrospective-analys
 SKILL_MD="$SKILL_DIR/SKILL.md"
 
 TMP="$(mktemp -d -t retroqueue.XXXXXXXX)" || { echo "mktemp failed" >&2; exit 2; }
-trap 'rm -rf "$TMP"' EXIT
+AP11_HOLDER=""
+trap '[[ -n "$AP11_HOLDER" ]] && kill "$AP11_HOLDER" 2>/dev/null; rm -rf "$TMP"' EXIT
 
 passes=0; fails=0
 pass() { passes=$((passes + 1)); printf '  ok   %s\n' "$1"; }
@@ -626,13 +627,13 @@ import fcntl, os, sys, time
 fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT, 0o600)
 fcntl.flock(fd, fcntl.LOCK_EX)
 open(sys.argv[2], "w").close()
-time.sleep(60)
+time.sleep(20)
 ' "$AQ/.audit.lock" "$TMP/ap11.ready" &
-  holder=$!
+  holder=$!; AP11_HOLDER=$holder   # bounded (20 s) and reaped by the EXIT trap if the row dies early
   for _ in $(seq 1 100); do [[ -e "$TMP/ap11.ready" ]] && break; sleep 0.1; done
   timeout -k 2 5 bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-race --pr 4250 --rationale "Blocked" 2>"$TMP/ap11a.err"; rc_held=$?
   held_status="$(grep '^status:' "$AQ/ap-race.md")"
-  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; AP11_HOLDER=""
   bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-race --pr 4251 --rationale "Racer one" 2>"$TMP/ap11b.err" & r1=$!
   bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-race --pr 4252 --rationale "Racer two" 2>"$TMP/ap11c.err" & r2=$!
   wait "$r1"; rc_r1=$?

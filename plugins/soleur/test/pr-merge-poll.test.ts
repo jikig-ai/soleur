@@ -196,6 +196,31 @@ describe("pr-merge-poll BEHIND contract", () => {
     expect(item).toMatch(/a dequeue or any poll exit except `\[ship\.phase7\.disarmed\]`;/);
   });
 
+  test("every 'any poll exit' clause in lib/ and skills/ carves out [ship.phase7.disarmed] (sweep, not a site list)", () => {
+    // c106363381 fixed seven of these by hand; a new copy of the old wording would reopen the sync-after-disarm window.
+    const roots = ["lib", "skills"].map((d) => resolve(PLUGIN_ROOT, d));
+    const files: string[] = [];
+    const walk = (d: string) => {
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        const p = join(d, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (/\.(md|ts)$/.test(e.name)) files.push(p);
+      }
+    };
+    roots.forEach(walk);
+    const sites: string[] = [];
+    const bad: string[] = [];
+    for (const f of files) {
+      const t = readFileSync(f, "utf-8");
+      for (const m of t.matchAll(/any poll exit(.{0,40})/g)) {
+        sites.push(f);
+        if (!/^ (?:except|but) \\?`(?:\[ship\.phase7\.)?disarmed/.test(m[1])) bad.push(`${f}: any poll exit${m[1]}`);
+      }
+    }
+    expect(sites.length).toBeGreaterThanOrEqual(11);
+    expect(bad).toEqual([]);
+  });
+
   // 2026-10-09 (PR 9839): an agent hand-wrote a poll loop and ran sync-pr-behind.sh on an armed PR in a merge-queue repo.
   // The exception was conditioned on a marker only the Phase 7 fence prints, and the text invited the ad-hoc call. The
   // script now refuses (kind=queue_wait); these assertions pin the TEXT so it does not drift back.
