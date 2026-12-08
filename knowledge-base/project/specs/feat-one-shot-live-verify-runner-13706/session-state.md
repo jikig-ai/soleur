@@ -35,3 +35,4 @@
 - constraint: keep Your agent never receives your token out of copy.
 - constraint: CTO rules technical forks, CLO legal ones.
 - constraint: Before adding prose to a lifecycle SKILL.md, check its headroom with lint-skill-body-budget.py --base merge-base.
+- ci-is-the-gate: operator typed 2026-12-08, rely on CI instead of the local affected battery
