@@ -212,9 +212,9 @@ describe("pr-merge-poll BEHIND contract", () => {
     const bad: string[] = [];
     for (const f of files) {
       const t = readFileSync(f, "utf-8");
-      for (const m of t.matchAll(/any poll exit(.{0,40})/g)) {
+      for (const m of t.matchAll(/any poll exit(.{0,40})/gi)) {
         sites.push(f);
-        if (!/^ (?:except|but) \\?`(?:\[ship\.phase7\.)?disarmed/.test(m[1])) bad.push(`${f}: any poll exit${m[1]}`);
+        if (!/^ (?:except|but) \\?`(?:\[ship\.phase7\.disarmed\]|disarmed)\\?`/.test(m[1])) bad.push(`${f}: any poll exit${m[1]}`);
       }
     }
     expect(sites.length).toBeGreaterThanOrEqual(11);
