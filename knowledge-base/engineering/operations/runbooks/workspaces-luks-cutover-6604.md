@@ -212,7 +212,7 @@ forever — which the escrow proof + off-host header backup exist to prevent.
    presence of the verdict line, not by the absence of an error:
 
    ```
-   [luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8 capacity=use=41%,mount=rw
+   [luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8 capacity=use=41%,mount=rw worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true
    ```
 
    > **This gate was NON-FUNCTIONAL until #6807.** It asserted 200 on the API-prefixed health path,
@@ -258,6 +258,7 @@ forever — which the escrow proof + off-host header backup exist to prevent.
    | `rc=3` `readyz_not_ready` + `capacity` `use=100%` or `mount=ro` | `readiness` | **CAPACITY fault**, not data loss | Free space / remount rw. **Never** run a data-recovery procedure for this |
    | `rc=3` `readyz_not_ready` on a healthy `rw` mount, space free, `writable=false` | `readiness` | Permission/IO fault (EACCES/EIO/inode exhaustion) — `df -P` block-use looks healthy but the write probe failed | **Not data loss.** Check ownership/perms of the workspaces root and `df -Pi` inodes before any recovery |
    | `rc=3` `readyz_not_ready`, healthy `rw` mount, space free, `writable=true`, `populated=false` | `readiness` | The mount is writable but empty | Data-recovery incident on sole-copy data — halt and escalate |
+   | `rc=3` `readyz_not_ready`, healthy `rw` mount, space free, `writable=true`, `populated=true`, and any of `worktrees_on_luks`, `worktrees_writable`, `transcripts_on_luks`, or `transcripts_writable` = `false` (prefixed `readyz_*` in `luks-monitor` `FAIL` logs and Sentry tags, #13702) | `readiness` | `/workspaces` is healthy, but the container's LUKS worktree (`/var/lib/soleur/worktrees`) or Claude transcript (`/home/soleur/.claude`, including `/home/soleur/.claude/projects`) bind mount is off-LUKS or not writable (`*_on_luks=false` is worktree/transcript encryption-at-rest drift) | **Not `/workspaces` data loss.** Treat any `*_on_luks=false` as encryption-at-rest drift to remediate promptly. Inspect the Sentry `workspaces-luks-drift` event tags and Better Stack `luks-monitor` `FAIL (readyz_not_ready):` / `worktrees_luks_probe` / `worktrees_luks_canary_failed` / `WORKTREES_LUKS_CANARY` telemetry to identify which sibling bind mount drifted or lost write permissions, then remediate via the immutable deploy / bind-mount pipeline (`web-platform-release.yml`) rather than `/workspaces` data recovery |
    | `rc=3` `readyz_gate_regression` | `unavailable` | 307/401/403/404/405 — loopback gate or route regression | **Probe-integrity/routing bug. NOT data loss**, despite the endpoint being about the mount |
    | `rc=3` `readyz_unparseable` | `unavailable` | Proxy error page / truncated body | Transport or proxy fault. Not data loss |
    | `rc=3` `readyz_unreachable` | `unavailable` | `/internal/readyz` gave no response for the whole budget | Container still coming up, or the port moved. Since the probe runs as `docker exec soleur-web-platform curl …` (#6812 — bridge-gateway peer 403 fix), this ALSO covers the transport failing: container not running, wrong `WL_READYZ_CONTAINER`, or `curl` absent from the image (each → code 000, fail-closed). Not (yet) a data finding — re-dispatch |

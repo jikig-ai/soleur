@@ -69,6 +69,16 @@ case_ ci-token-workers-edit 1 "FLAG token ci1" "[$DEPLOY,$(tok ci1 active 'Worke
 case_ token-minter 1 "Account API Tokens Write" "[$DEPLOY,$(tok mint9 active 'Account API Tokens Write')]" "[$OWNER]" "m-owner"
 case_ pages-edit 1 "Pages Write" "[$DEPLOY,$(tok pg1 active 'Pages Write')]" "[$OWNER]" "m-owner"
 case_ dns-edit 1 "DNS Write" "[$DEPLOY,$(tok dns1 active 'DNS Write')]" "[$OWNER]" "m-owner"
+# Workers permission groups named "<Thing> Admin|Editor" rather than "Write"
+# (measured in the live permission_groups listing): each edits Worker scripts.
+for g in 'Workers Editor' 'Workers Admin' 'Individual Workers Admin' 'Individual Workers Editor' \
+  'Workers Namespace Admin' 'Workers Namespace Editor' 'Workers CI Write'; do
+  case_ "token-${g// /-}" 1 "FLAG token x1 (tok-x1): $g" "[$DEPLOY,$(tok x1 active "$g")]" "[$OWNER]" "m-owner"
+done
+for r in 'Developer Platform Admin' 'Developer Platform Editor' 'Workers Editor'; do
+  case_ "member-role-${r// /-}" 1 "FLAG member m-3" "[$DEPLOY]" "[$OWNER,$(mem m-3 three@example.test "$r")]" "m-owner"
+done
+case_ workers-read-groups-not-flagged 0 "flags=0" "[$DEPLOY,$(tok r1 active 'Workers Scripts Read' 'Workers Routes Read' 'Workers CI Read')]" "[$OWNER,$(mem m-4 four@example.test 'Developer Platform Content Read-Only')]" "m-owner"
 case_ disabled-token-ignored 0 "flags=0" "[$DEPLOY,$(tok old1 disabled 'Workers Scripts Write')]" "[$OWNER]" "m-owner"
 ALLOW="deploy1 minter1" case_ allowed-minter 0 "allowed holder" "[$DEPLOY,$(tok minter1 active 'Account API Tokens Write')]" "[$OWNER]" "m-owner"
 case_ uncustodied-admin 1 "FLAG member m-owner" "[$DEPLOY]" "[$OWNER]" ""
@@ -114,6 +124,7 @@ case_ deny-effect-token-not-flagged 0 "flags=0" "[$DEPLOY,$DENY_TOK]" "[$OWNER]"
 # --- account user groups ---------------------------------------------------------------
 UGROUPS="[$(ugroup ug1 allow 'Administrator')]" case_ user-group-admin-flagged 1 "FLAG group ug1" "[$DEPLOY]" "[$OWNER]" "m-owner"
 UGROUPS="[$(ugroup ug2 allow 'Workers Scripts Write')]" case_ user-group-workers-flagged 1 "FLAG group ug2" "[$DEPLOY]" "[$OWNER]" "m-owner"
+UGROUPS="[$(ugroup ug7 allow 'Workers Namespace Editor')]" case_ user-group-workers-namespace-flagged 1 "FLAG group ug7 (group-ug7): Workers Namespace Editor" "[$DEPLOY]" "[$OWNER]" "m-owner"
 UGROUPS="[$(ugroup ug3 deny 'Administrator'),$(ugroup ug4 allow 'Analytics')]" case_ user-group-harmless 0 "flags=0" "[$DEPLOY]" "[$OWNER]" "m-owner"
 UGROUPS='[{"id":"ug5","name":"g","policies":[{"access":"allow","permission_groups":[{"id":"pg"}]}]}]' \
   case_ user-group-nameless-permission-group-blind 2 "without a name" "[$DEPLOY]" "[$OWNER]" "m-owner"
@@ -165,7 +176,9 @@ f="$FAKE_CURL_DIR/${BASH_REMATCH[1]//\//_}.${BASH_REMATCH[2]}.json"
 cat "$f"
 EOF
 chmod +x "$FX/bin/curl"
-page() { jq -nc --argjson r "$1" --argjson p "$2" --argjson n "$3" '{success:true, errors:[], result:$r, result_info:{page:$p, total_pages:$n}}'; }
+# page <result> <page> <total_pages> [total_count]: the count is left out when not given.
+page() { jq -nc --argjson r "$1" --argjson p "$2" --argjson n "$3" --argjson c "${4:-null}" \
+  '{success:true, errors:[], result:$r, result_info:({page:$p, total_pages:$n} + (if $c == null then {} else {total_count:$c} end))}'; }
 page "[$DEPLOY,$WATCH]" 1 2 >"$FX/tokens.1.json"
 page "[$(tok late1 active 'Workers Scripts Write')]" 2 2 >"$FX/tokens.2.json"
 page "[$OWNER]" 1 1 >"$FX/members.1.json"
@@ -211,7 +224,60 @@ live_bad "a full page without total_pages" "$(jq -nc --argjson r "$FULL" '{succe
 printf '%s\n' "$(jq -nc --argjson r "[$DEPLOY]" '{success:true, result:$r}')" >"$FX/tokens.1.json"
 rc=0; out="$(live)" || rc=$?
 if [[ "$rc" -eq 0 && "$out" == *"flags=0"* ]]; then ok "live path: a short page without total_pages is one page"; else bad "live path short page: rc=$rc out=$out"; fi
+# An empty collection comes back as total_pages 0 and total_count 0 (measured
+# on the live iam/user_groups listing of an account with no user groups): one
+# empty page, not an unreadable count. total_pages 0 beside a non-empty result
+# still exits 2 (the loop above).
+page "[]" 1 0 0 >"$FX/iam_user_groups.1.json"
+rc=0; out="$(live)" || rc=$?
+if [[ "$rc" -eq 0 && "$out" == *"flags=0"* && "$(grep -c 'user_groups?per_page=50&page=' "$FX/log")" -eq 1 ]]; then
+  ok "live path: an empty listing with total_pages 0 and total_count 0 is one empty page"
+else bad "live path empty listing: rc=$rc out=$out"; fi
+# The 0 is read as empty only beside a total_count of exactly 0: an absent or
+# non-zero count (a filtered answer) and a negative page count stay unreadable.
+groups_bad() {  # groups_bad <name> <page-1 body>
+  printf '%s\n' "$2" >"$FX/iam_user_groups.1.json"
+  local rc=0 out
+  out="$(live)" || rc=$?
+  if [[ "$rc" -eq 2 && "$out" == *"user_groups: unreadable result_info.total_pages"* ]]; then ok "live path: $1 exits 2"; else bad "live path $1: rc=$rc out=$out"; fi
+}
+groups_bad "an empty listing with total_pages 0 and no total_count" "$(page "[]" 1 0)"
+groups_bad "an empty listing with total_pages 0 and total_count 7" "$(page "[]" 1 0 7)"
+groups_bad "an empty listing with total_pages -1" "$(page "[]" 1 -1 0)"
+groups_bad "total_pages 0 and total_count 0 beside a holder" "$(page "[$(ugroup ug9 allow Analytics)]" 1 0 0)"
+page "[]" 1 1 >"$FX/iam_user_groups.1.json"
 mv "$FX/tokens.1.held" "$FX/tokens.1.json"
+# Page 2 and later must repeat page 1's count. An empty page 2 saying 0 is not
+# the empty-collection case, and a page 2 that shrinks the count would end the
+# walk before page 3, where a holder may have moved.
+cp "$FX/tokens.2.json" "$FX/tokens.2.held"
+page "[]" 2 0 0 >"$FX/tokens.2.json"
+rc=0; out="$(live)" || rc=$?
+if [[ "$rc" -eq 2 && "$out" == *"GET tokens: unreadable result_info.total_pages"* ]]; then ok "live path: page 2 saying total_pages 0 exits 2"; else bad "live path page 2 total_pages 0: rc=$rc out=$out"; fi
+page "[$DEPLOY,$WATCH]" 1 3 >"$FX/tokens.1.json"
+page "[$(tok late1 active 'Workers Scripts Write')]" 2 2 >"$FX/tokens.2.json"
+rc=0; out="$(live)" || rc=$?
+if [[ "$rc" -eq 2 && "$out" == *"total_pages changed from 3 to 2 on page 2"* && "$(grep -c 'tokens?per_page=50&page=3$' "$FX/log")" -eq 0 ]]; then
+  ok "live path: a page 2 that shrinks the page count exits 2"
+else bad "live path shrinking count: rc=$rc out=$out"; fi
+# total_count pins the walk too. An insert or delete that keeps the page count
+# moves the count; a short page or a holder repeated across a boundary leaves
+# the rows read short of, or duplicated against, the stated count.
+tc_bad() {  # tc_bad <name> <page-1> <page-2> <want>
+  printf '%s\n' "$2" >"$FX/tokens.1.json"; printf '%s\n' "$3" >"$FX/tokens.2.json"
+  local rc=0 out
+  out="$(live)" || rc=$?
+  if [[ "$rc" -eq 2 && "$out" == *"$4"* ]]; then ok "live path: $1 exits 2"; else bad "live path $1: rc=$rc out=$out"; fi
+}
+LATE="$(tok late1 active 'Workers Scripts Write')"
+tc_bad "total_count changing between pages" "$(page "[$DEPLOY,$WATCH]" 1 2 3)" "$(page "[$LATE]" 2 2 4)" "total_count changed from 3 to 4 on page 2"
+tc_bad "fewer rows than total_count" "$(page "[$DEPLOY,$WATCH]" 1 2 4)" "$(page "[$LATE]" 2 2 4)" '"rows":3,"distinct_ids":3} against total_count 4'
+tc_bad "a holder repeated across pages" "$(page "[$DEPLOY,$WATCH]" 1 2 3)" "$(page "[$WATCH]" 2 2 3)" '"rows":3,"distinct_ids":2} against total_count 3'
+page "[$DEPLOY,$WATCH]" 1 2 3 >"$FX/tokens.1.json"; page "[$LATE]" 2 2 3 >"$FX/tokens.2.json"
+rc=0; out="$(live)" || rc=$?
+if [[ "$rc" -eq 1 && "$out" == *"FLAG token late1"* ]]; then ok "live path: a walk matching total_count reads every page"; else bad "live path matching total_count: rc=$rc out=$out"; fi
+page "[$DEPLOY,$WATCH]" 1 2 >"$FX/tokens.1.json"
+mv "$FX/tokens.2.held" "$FX/tokens.2.json"
 
 # --- xtrace refusal (#7797): a traced run with a live token exits 78 and never
 # reaches curl, so the bearer cannot land in the trace.

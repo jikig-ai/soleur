@@ -263,7 +263,12 @@ async function withSignalCleanup<T>(cleanup: () => void, onSignalMsg: string, fn
 }
 
 // --- commands -------------------------------------------------------------------
-const AGE_RECIPIENT_RE = /^age1[0-9a-z]{58}$/;
+// The recovery identity is post-quantum (hybrid ML-KEM-768 + X25519): R's ciphertext
+// can be captured today and decrypted later, so it must outlast a quantum computer.
+// The recipient is "age1pq1" + 1952 bech32 characters. age 1.3+ takes -pq (1.4 makes it
+// the default); an older age rejects the flag and keygen fails closed.
+export const AGE_RECIPIENT_RE = /^age1pq1[02-9ac-hj-np-z]{1952}$/;
+const KEYGEN_AGE_ARGS = ["-pq"];
 
 // A keygen killed by SIGKILL (or a crash) leaves its .keygen-* temp dir, which
 // holds private keys: every keygen removes them first.
@@ -293,11 +298,11 @@ async function keygen() {
     writeFileSync(join(tmp, "admin-full.key"), `${full.privB64}\n`, { mode: 0o600, flag: "wx" });
     writeFileSync(join(tmp, "admin-lock.key"), `${lock.privB64}\n`, { mode: 0o600, flag: "wx" });
     const ageTmp = join(tmp, "age-identity.txt");
-    if (run("age-keygen", ["-o", ageTmp], { capture: true }).status !== 0 || !existsSync(ageTmp)) throw new AdminError("age-keygen failed");
+    if (run("age-keygen", [...KEYGEN_AGE_ARGS, "-o", ageTmp], { capture: true }).status !== 0 || !existsSync(ageTmp)) throw new AdminError("age-keygen failed (an age older than 1.3 rejects -pq: check `age --version`; otherwise see age-keygen's message above)");
     chmodSync(ageTmp, 0o600);
     const y = run("age-keygen", ["-y", ageTmp], { capture: true });
     const recipient = y.stdout.trim();
-    if (y.status !== 0 || !AGE_RECIPIENT_RE.test(recipient)) throw new AdminError("age-keygen -y failed: no age recipient");
+    if (y.status !== 0 || !AGE_RECIPIENT_RE.test(recipient)) throw new AdminError("age-keygen -y failed: no post-quantum age recipient");
     // link() refuses an existing target, so a concurrent keygen cannot be overwritten.
     const done: string[] = [];
     try {
@@ -436,7 +441,7 @@ async function ackRecovery(f: Record<string, string | true>) {
         const ct = join(dir, "r.age");
         writeFileSync(ct, ageR, { mode: 0o600 });
         const r = spawnSync("age", ["--decrypt", "-i", "/dev/stdin", ct], { input: identity, stdio: ["pipe", "pipe", "inherit"] });
-        if (r.status !== 0 || !r.stdout?.length) throw new AdminError("age could not decrypt age_r with that identity");
+        if (r.status !== 0 || !r.stdout?.length) throw new AdminError("age could not decrypt age_r: the wrong identity, or an age older than 1.3, which cannot read the post-quantum identity (check `age --version`)");
         return new Uint8Array(r.stdout);
       },
       prompt: (q) => ttyLine(q),

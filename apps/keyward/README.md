@@ -29,7 +29,7 @@ Everything lives in `$KEYWARD_HOME` (default `~/.config/keyward`, mode 0700). Th
 |---|---|---|
 | `admin-full.key` | `keygen` | password manager |
 | `admin-lock.key` | `keygen` | password manager. It can only `lock`, so it can sit on a second device. |
-| `age-identity.txt` | `keygen` | **offline**, kept apart from the admin keys. Delete the local copy after backing it up. `ack-recovery` reads it from stdin. |
+| `age-identity.txt` | `keygen` (post-quantum ML-KEM-768 + X25519; needs age 1.3+) | **offline**, kept apart from the admin keys. Delete the local copy after backing it up. `ack-recovery` reads it from stdin. |
 | `deploy-token` | the operator, in the dashboard | none: a lost token is re-minted |
 | `custodians` | the operator | none |
 
@@ -46,7 +46,7 @@ Everything lives in `$KEYWARD_HOME` (default `~/.config/keyward`, mode 0700). Th
 
 One operator applies at a time: the R2 backend has no lock file.
 
-1. The public admin keys must be on `main`. `ADMIN_KEYS` in `worker/src/config.js` ships `null`, which fails every admin call closed. After the first `keygen`, a small PR commits the two public keys `keygen` printed. The watcher hashes `main`, so deploy only after that PR merges.
+1. The public admin keys must be on `main`. `ADMIN_KEYS` in `worker/src/config.js` shipped `null` until act 1 (#13670), which fails every admin call closed. After a `keygen` that replaces the keys, a small PR commits the two public keys `keygen` printed. The watcher hashes `main`, so deploy only after that PR merges.
 2. From a checkout of `main` with no local changes under `apps/keyward`:
 
    ```bash
@@ -76,7 +76,7 @@ bun $A status                                   # labels, counters, last release
 bun $A window --label prd --minutes 20 --pin-ipv4 <git-data IPv4>   # attended: type the label
 bun $A lock --lock-key --reason "suspected clone"  # stops every release
 bun $A arm                                      # full key only; attended: type arm
-pass show keyward/age-identity | bun $A ack-recovery --label prd
+pass show keyward/age-identity | bun $A ack-recovery --label prd   # needs age 1.3+ (post-quantum identity)
 ```
 
 Only `lock --lock-key` is agent-safe: it runs without a terminal and needs only the lock-only key, which can do nothing but lock. `status` also runs without a terminal but signs with the full key (CTO D3), so it is operator-only. `window`, `arm`, `ack-recovery` and `deploy` ask for typed input; that only guards against accidents, because the real custody controls are the `admin-full.key`, `deploy-token` and age-identity files, which must stay out of any agent's reach. Exit codes: 0 done, 1 error, 3 keyward refused (one JSON line `{"error":"refused","status":N,"reason":"..."}` on stderr), 64 bad command line. Only the labels `prd` and `rehearsal` exist; every label but `rehearsal` needs `--pin-ipv4`.
