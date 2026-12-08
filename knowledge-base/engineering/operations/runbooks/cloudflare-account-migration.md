@@ -819,7 +819,7 @@ on their `_PREV` keys.
 
    `-f image_tag=<vX.Y.Z>` names a released version built from the commit being applied; the job resolves it to a
    digest and runs the coherence preflight before any destroy. Take that digest from the rehearsal's `Resolve
-   known-good image digest` step, which prints `resolved <repo>:<vX.Y.Z> -> <repo>@sha256:<hex>`; the real run must
+   known-good image digest off-host (freeze $PINNED)` step, which prints `resolved <repo>:<vX.Y.Z> -> <repo>@sha256:<hex>`; the real run must
    print the same line, or be cancelled before its apply step (the environment is approved once at job start and
    nothing pauses before the apply). Immediately before dispatch, prove zot pullability of that resolved digest from
    web-2's own private-network vantage (web-2 is the host about to be destroyed, so the
@@ -832,8 +832,8 @@ on their `_PREV` keys.
    History (2026-11-28): the first replacement (run 46198436203) ran on an incident-scoped recovery image that a
    temporary exact-digest exception in `server.tf` admitted (PR #13132). The convergence replacement onto v0.415.1
    (run 46203954064, step 5) retired it, and #13134 (PR #13708) removes the exception, so the preflight refuses that
-   image like any other stale one. This runbook authorises no new exception: one needs its own reviewed PR and
-   operator decision, and must change the T7 pin in `tests/scripts/test-host-image-coherence-preflight.sh`.
+   image like any other stale one. This runbook authorizes no new exception: one needs its own reviewed PR and
+   operator decision.
 
    Expected: the replace gate sees exactly its four allow-listed addresses, web-2 boots, and
    `soleur-wait-ready service cloudflared` passes (a failure emits a fresh-boot Sentry event and a Better Stack boot

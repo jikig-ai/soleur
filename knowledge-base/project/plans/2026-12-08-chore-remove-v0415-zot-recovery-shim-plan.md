@@ -605,3 +605,31 @@ write to `GITHUB_ENV` and a step-`env:` `PINNED`, and reads quoted step keys; T7
 on a code line. Battery after this round: 34 mutants (the lead's 26 plus the verification seat's 8) RED, control
 9/9. The contract limits in both test headers are unchanged and tracked in #13737.
 
+
+## Review amendment 4 — 2026-12-08 (#13708 escalated panel)
+
+The third fix round escalated to a six-seat panel over the cumulative fix diff. It found the text-line T9 still
+satisfiable by YAML spellings the line regexes did not read (`'if':`, `if :`, `'continue-on-error':`, `shell:`),
+by PINNED rewrites in other spellings (`printf '%s=%s'`, `PINNED<<EOF`, `declare`), by `HOST_SCRIPTS_SEED_DIR` (the
+preflight script's test seam, which it honours in production) in a step `env:`, and by an apply that drops the
+saved `tfplan`; and T7 satisfiable by a `%{ if }` template directive around the verify block and a `/* */` block
+comment around the definition.
+
+- **T9 reads the parsed workflow** (`python3 -I` + `yaml.safe_load`, as sibling wiring suites do): the preflight
+  step's key set and env are exact and its run block is pinned; the steps from pin to apply are a closed list with no
+  `continue-on-error`, `shell:` or non-plan_only `if:`; every run line naming PINNED is on an allowlist; the only
+  `GITHUB_ENV` write after the pin is the boot-trail stamp; no step or job env sets PINNED, `HOST_SCRIPTS_*` or
+  `TF_VAR_image_name`; `HOST_SCRIPTS_SEED_DIR` appears nowhere in the workflow; the apply runs the saved `tfplan`.
+- **T7** refuses a `/* */` block comment in `server.tf` and a `%{` directive inside the host-script extraction block,
+  and its count failures print the lines they found.
+
+Corrections to earlier amendments: amendment 2's list of superseded sections names Key Improvements item 2 (not a
+line number), H4 and H5 also go RED now, and its contract limits omitted T7's "control flow wrapped around the
+block"; amendment 3's "reads quoted step keys" held for double quotes only and is superseded by the parsed read.
+The contract limits now stated in the headers: another `.tf` file that renders `cloud-init.yml` or defines the hash
+local; shell control flow wrapped around the whole extraction block; a third job that creates web hosts. Tracked in
+#13737.
+
+Battery: 48 mutants (the lead's battery plus every survivor the verification and escalated seats reported, each
+re-targeted at a dispatch job where its first spelling landed elsewhere) RED, control 9/9; origin/main's shim tree
+RED on T7, T8 and T9; `CI=1 SOLEUR_SUBAGENT=1` 9/9.

@@ -2394,7 +2394,7 @@ resource "terraform_data" "deploy_pipeline_fix" {
   # Accepted trade-off (the over-coupling the old comment feared): an operator-local
   # full apply that replaces deploy_pipeline_fix now also recreates the idempotent,
   # assertion-gated bridge — including a sub-second bounce of the `webhook` listener
-  # (its remote-exec element "systemctl restart webhook",) — even when only an UNRELATED
+  # (the remote-exec list element "systemctl restart webhook", above) — even when only an UNRELATED
   # hashed trigger changed (e.g. a ci-deploy.sh edit, one of this resource's ~18 hashed
   # triggers). This is acceptable: a handler edit ALREADY re-fires both via the dual-fire
   # triggers_replace (see "DUAL-FIRE IS INTENTIONAL" above), and the bridge's remote-exec

@@ -146,12 +146,14 @@ t_missing_pinned_aborts() {
 #    image-keyed exception identifiers remain.
 #  - cloud-init.yml: `STAGE=verify`, the boot-identical recompute and the compare are three
 #    adjacent lines; SEED, GOT and the rendered hash are each assigned once; HOST_SCRIPTS_HASH is touched
-#    by its assignment and the compare only.
-# Contract limits (not guarded here): a second .tf file rendering cloud-init.yml, and shell
-# control flow wrapped around the adjacent block from outside it. Tracked in #13737.
+#    by its assignment and the compare only; no `%{` template directive inside the host-script
+#    extraction block, and no `/* */` block comment in server.tf.
+# Contract limits (not guarded here): another .tf file that renders cloud-init.yml or defines the
+# hash local, and shell control flow wrapped around the whole extraction block from outside it.
+# Tracked in #13737.
 t_boot_hash_is_tree_hash() {
   local detail rc=0
-  detail=$(python3 - "$REPO_ROOT" 2>&1 <<'PY'
+  detail=$(python3 -I - "$REPO_ROOT" 2>&1 <<'PY'
 import re
 import sys
 from pathlib import Path
@@ -180,6 +182,8 @@ def exact(lines, want):
     return [i for i, l in enumerate(lines) if l == want]
 
 server = code_lines("apps/web-platform/infra/server.tf")
+check("server.tf has no /* */ block comments (a commented-out definition would satisfy the pins)",
+      not any("/*" in l for l in server if not is_comment(l)))
 code = [l for l in server if not is_comment(l)]
 check("templatefile arg is exactly `host_scripts_content_hash = local.host_scripts_content_hash`",
       len([l for l in code if re.fullmatch(r"host_scripts_content_hash\s*=\s*local\.host_scripts_content_hash", l)]) == 1)
@@ -218,10 +222,16 @@ check("cloud-init: `STAGE=verify`, recompute and compare are three adjacent line
       len(got) == 1 and got[0] >= 1 and ci[got[0] - 1] == "STAGE=verify"
       and got[0] + 1 < len(ci) and ci[got[0] + 1] == '[ "$GOT" = "$HOST_SCRIPTS_HASH" ] || exit 1')
 ci_code = [l for l in ci if not is_comment(l)]
-check("cloud-init: SEED assigned on exactly 1 code line",
-      len([l for l in ci_code if re.search(r"\bSEED=", l)]) == 1)
-check("cloud-init: GOT assigned on exactly 1 code line",
-      len([l for l in ci_code if re.search(r"\bGOT=", l)]) == 1)
+b = exact(ci, "# BEGIN host-script extraction (#5921) \u2014 verify + launch the baked bootstrap installer.")
+e = exact(ci, "# END host-script extraction (#5921)")
+check("cloud-init: one host-script extraction block with no %{ template directive inside it",
+      len(b) == len(e) == 1 and b[0] < e[0] and not any(l.startswith("%{") for l in ci[b[0]:e[0]]))
+def where(rx):
+    return [f"{i + 1}: {l}" for i, l in enumerate(ci) if not is_comment(l) and re.search(rx, l)]
+check(f"cloud-init: SEED assigned on exactly 1 code line (found {where(r'\\bSEED=')})",
+      len(where(r"\bSEED=")) == 1)
+check(f"cloud-init: GOT assigned on exactly 1 code line (found {where(r'\\bGOT=')})",
+      len(where(r"\bGOT=")) == 1)
 check("cloud-init: HOST_SCRIPTS_HASH on exactly 2 code lines (assignment + compare)",
       len([l for l in ci_code if "HOST_SCRIPTS_HASH" in l]) == 2)
 check("cloud-init: host_scripts_content_hash on exactly 1 code line",
@@ -258,110 +268,139 @@ t_preflight_asks_for_tree_hash() {
 }
 
 # T9: each dispatch job (web_host_create, web_host_replace) boots the digest the preflight
-# verified, and the preflight cannot be skipped:
-#  - the preflight step: its whole run block pinned line for line (the console read of
-#    local.host_scripts_content_hash, the empty-WANT refusal, the hand-off and the call), and no
-#    `if:` or `continue-on-error:` on the step;
-#  - PINNED assigned once and written to GITHUB_ENV once, both in the pin step, never set through
-#    a step env:; the plan's image_name is exactly `${PINNED}`, once;
-#  - steps in the order pin, preflight, plan, apply; the apply's `if:` is absent or plan_only only.
+# verified, and the preflight cannot be skipped. Read from the PARSED workflow (python3 -I +
+# yaml.safe_load, as GitHub reads it), so a key's quoting or spacing cannot hide it:
+#  - the preflight step's keys are exactly {name, working-directory, env, run}, its env exactly
+#    {DOPPLER_TOKEN}, and its run block, line for line, the pinned PREFLIGHT_RUN;
+#  - the steps from the pin step to the apply step are a closed list (pin, preflight, plan,
+#    boot-trail stamp, apply), none with continue-on-error and none with an `if:` other than
+#    plan_only; the apply runs the saved `tfplan`;
+#  - every run line naming PINNED is on an allowlist (set once in the pin step, handed to the
+#    preflight, passed to the plan as -var image_name); the only GITHUB_ENV write after the pin
+#    is the boot-trail stamp; HOST_SCRIPTS_SEED_DIR (the script's test seam) appears nowhere.
 # The preflight script's own console call is T8's, by execution.
-# Contract limits (not guarded here): a third job that creates web hosts, and an image_name
-# injected through step `env:` (TF_VAR_image_name). Tracked in #13737.
+# Contract limits (not guarded here): a third job that creates web hosts (the census suite owns
+# job discovery), and edits outside these two jobs. Tracked in #13737.
 t_dispatch_jobs_wire_preflight() {
   local detail rc=0
-  detail=$(python3 - "$REPO_ROOT" 2>&1 <<'PY'
+  detail=$(python3 -I - "$REPO_ROOT" 2>&1 <<'PY'
 import re
 import sys
 from pathlib import Path
 
-root = Path(sys.argv[1])
-wf = (root / ".github/workflows/apply-web-platform-infra.yml").read_text().splitlines()
-failures = []
-job_key = re.compile(r"^  [A-Za-z0-9_-]+:")
+import yaml
 
-def job_block(name):
-    start = next((i for i, l in enumerate(wf) if l == f"  {name}:"), None)
-    if start is None:
-        return []
-    end = next((i for i in range(start + 1, len(wf)) if job_key.match(wf[i])), len(wf))
-    return wf[start:end]
+root = Path(sys.argv[1])
+path = root / ".github/workflows/apply-web-platform-infra.yml"
+raw = path.read_text()
+wf = yaml.safe_load(raw)
+failures = []
+
+def check(name, condition):
+    if not condition:
+        failures.append(name)
+
+# Instrument self-test: check() must record a failure, or every verdict below is vacuous.
+check("self-test", False)
+if failures != ["self-test"]:
+    print("instrument self-test: check() did not record a failure")
+    sys.exit(2)
+failures.clear()
 
 PREFLIGHT_RUN = [
     "set -euo pipefail",
     "WANT=$(doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \\",
     "terraform console -input=false <<<'local.host_scripts_content_hash' | tr -d '\"')",
     'if [[ -z "$WANT" ]]; then',
-    'echo "::error::terraform console returned an empty local.host_scripts_content_hash \u2014 the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."',
+    'echo "::error::terraform console returned an empty local.host_scripts_content_hash — the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."',
     "exit 1",
     "fi",
     'HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" \\',
     'bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"',
 ]
-console_line = "terraform console -input=false <<<'local.host_scripts_content_hash' | tr -d '\"')"
-handoff = 'HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" \\'
-call = 'bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"'
+PIN_LINES = [
+    'PINNED="${IMAGE_REPO}@${DIGEST}"',
+    'echo "resolved ${IMAGE_REPO}:${TAG} -> ${PINNED}"',
+    "printf 'PINNED=%s\\n' \"$PINNED\" >> \"$GITHUB_ENV\"",
+    'echo "pinned=${PINNED}" >> "$GITHUB_OUTPUT"',
+]
+PLAN_VAR = '-var="image_name=${PINNED}" 2>&1 | tf_redact_random_ids'
+APPLY_LINE = "terraform apply -no-color -input=false tfplan 2>&1 | tf_redact_random_ids; then"
+STAMP_LINE = "printf 'BOOT_TRAIL_SINCE=%s\\n' \"$(date -u +%s)\" >> \"$GITHUB_ENV\""
+PLAN_ONLY = ("inputs.plan_only != true", "${{ inputs.plan_only != true }}")
+
+check("HOST_SCRIPTS_SEED_DIR (the preflight's test seam) appears nowhere in the workflow",
+      "HOST_SCRIPTS_SEED_DIR" not in raw)
+
+def lines(step):
+    return [l.strip() for l in str(step.get("run") or "").splitlines()
+            if l.strip() and not l.strip().startswith("#")]
+
+jobs = wf.get("jobs") or {}
+for level, env in [("workflow", wf.get("env"))] + [(j, (jobs.get(j) or {}).get("env"))
+                                                  for j in ("web_host_create", "web_host_replace")]:
+    bad = [k for k in (env or {}) if re.fullmatch(r"PINNED|HOST_SCRIPTS_.*|TF_VAR_image_name", str(k))]
+    check(f"{level} env sets {bad}", not bad)
+
 for job in ("web_host_create", "web_host_replace"):
-    block = job_block(job)
-    if not block:
-        failures.append(f"{job}: job block not found")
+    steps = (jobs.get(job) or {}).get("steps") or []
+    if not steps:
+        failures.append(f"{job}: job or steps not found")
         continue
-    code = [l.strip() for l in block if not l.strip().startswith("#")]
-    live = [l for l in code if not l.startswith("echo")]
-    for label, want in (("console read", console_line), ("WANT hand-off", handoff), ("preflight call", call)):
-        n = code.count(want)
-        if n != 1:
-            failures.append(f"{job}: {n} exact {label} lines (want 1)")
-    n = len([l for l in live if re.search(r"\bconsole\b", l)])
-    if n != 1:
-        failures.append(f"{job}: {n} console invocations (want 1)")
-    n = len([l for l in live if "host-image-coherence-preflight.sh" in l])
-    if n != 1:
-        failures.append(f"{job}: {n} preflight references (want 1)")
-    n = sum(l.count("image_name=") for l in live)
-    if n != 1:
-        failures.append(f"{job}: {n} image_name= occurrences (want 1, the plan's -var)")
-    # Steps: any `      - ` line starts one; a key may follow the dash (`- if: …`).
-    starts = [i for i, l in enumerate(block) if l.startswith("      - ")]
-    steps = [block[s:e] for s, e in zip(starts, starts[1:] + [len(block)])]
-    def keys(step):
-        return [re.sub(r'^"([A-Za-z-]+)":', r"\1:", re.sub(r"^- ", "", l.strip())) for l in step
-                if re.match(r'^      (- |  )"?[A-Za-z-]+"?:', l)]
-    def find(pred):
+    def idx(pred):
         return [n for n, st in enumerate(steps) if pred(st)]
-    pin = find(lambda st: any(l.strip().startswith("PINNED=") for l in st))
-    pre = find(lambda st: any(l.strip() == console_line for l in st))
-    plan = find(lambda st: any(l.strip().startswith('-var="image_name=') for l in st))
-    apply_ = find(lambda st: any(k.startswith("name: Terraform apply") for k in keys(st)))
+    pin = idx(lambda st: PIN_LINES[0] in lines(st))
+    pre = idx(lambda st: "host-image-coherence-preflight.sh" in str(st.get("run") or ""))
+    plan = idx(lambda st: st.get("id") == "plan")
+    apply_ = idx(lambda st: "terraform apply" in str(st.get("run") or ""))
     if [len(pin), len(pre), len(plan), len(apply_)] != [1, 1, 1, 1]:
-        failures.append(f"{job}: steps pin/preflight/plan/apply found {len(pin)}/{len(pre)}/{len(plan)}/{len(apply_)} (want 1 each)")
+        failures.append(f"{job}: pin/preflight/plan/apply steps found {len(pin)}/{len(pre)}/{len(plan)}/{len(apply_)} (want 1 each)")
         continue
-    if not pin[0] < pre[0] < plan[0] < apply_[0]:
-        failures.append(f"{job}: step order is not pin, preflight, plan, apply")
-    n = sum(1 for st in steps for l in st if re.match(r"\s*(export\s+)?PINNED=", l))
-    if n != 1:
-        failures.append(f"{job}: PINNED assigned on {n} lines (want 1, in the pin step)")
-    if [l.strip() for l in steps[plan[0]] if "image_name=" in l] != ['-var="image_name=${PINNED}" 2>&1 | tf_redact_random_ids']:
-        failures.append(f"{job}: plan's image_name is not exactly ${{PINNED}}")
-    pk = keys(steps[pre[0]])
-    if any(k.startswith(("if:", "continue-on-error:")) for k in pk):
-        failures.append(f"{job}: preflight step carries if: or continue-on-error:")
-    # The whole run block is pinned line for line: any inserted exit, trap, guard or
-    # re-sourced WANT is a diff, whatever its spelling (the class, not its shapes).
-    body = [l.strip() for l in steps[pre[0]]]
-    run_at = next((i for i, l in enumerate(body) if l.startswith("run:")), None)
-    run = [l for l in body[run_at + 1:] if l and not l.startswith("#")] if run_at is not None else []
-    if run_at is None or body[run_at] != "run: |" or run != PREFLIGHT_RUN:
-        diff = next((f"line {i + 1}: {a!r} (want {b!r})" for i, (a, b) in
-                     enumerate(zip(run + [None] * 9, PREFLIGHT_RUN + [None] * 9)) if a != b), "header")
-        failures.append(f"{job}: preflight run block differs from the pinned block at {diff}")
-    if sum(1 for st in steps for l in st if "PINNED=" in l and "GITHUB_ENV" in l) != 1:
-        failures.append(f"{job}: PINNED written to GITHUB_ENV other than by the pin step")
-    if any(re.match(r"\s*PINNED:", l) for st in steps for l in st):
-        failures.append(f"{job}: PINNED set through a step env:")
-    ak = [k for k in keys(steps[apply_[0]]) if k.startswith("if:")]
-    if ak not in ([], ["if: inputs.plan_only != true"]):
-        failures.append(f"{job}: apply step if: is {ak} (want none or plan_only only)")
+    p, q, r, a = pin[0], pre[0], plan[0], apply_[0]
+    names = [str(st.get("name", "")) for st in steps[p:a + 1]]
+    kinds = ["pin", "preflight", "plan", "stamp", "apply"]
+    want = [steps[p].get("name"), steps[q].get("name"), steps[r].get("name"),
+            "Stamp boot-trail run anchor (" + ("create" if job == "web_host_create" else "replace") + ")",
+            steps[a].get("name")]
+    check(f"{job}: steps from pin to apply are {names} (want {kinds} in that order)",
+          (p, q, r, a) == (p, p + 1, p + 2, p + 4) and names == want)
+
+    pre_step = steps[q]
+    check(f"{job}: preflight step keys are {sorted(map(str, pre_step))} (want env, name, run, working-directory)",
+          sorted(map(str, pre_step)) == ["env", "name", "run", "working-directory"])
+    check(f"{job}: preflight step env keys are {sorted(map(str, pre_step.get('env') or {}))} (want DOPPLER_TOKEN)",
+          list(map(str, pre_step.get("env") or {})) == ["DOPPLER_TOKEN"])
+    got = lines(pre_step)
+    if got != PREFLIGHT_RUN:
+        n = next((i for i in range(max(len(got), len(PREFLIGHT_RUN)))
+                  if (got[i:i + 1] or [None]) != (PREFLIGHT_RUN[i:i + 1] or [None])), 0)
+        failures.append(f"{job}: preflight run line {n + 1} is {(got[n:n + 1] or ['<missing>'])[0]!r}, "
+                        f"want {(PREFLIGHT_RUN[n:n + 1] or ['<nothing>'])[0]!r} (update PREFLIGHT_RUN if intended)")
+
+    bad_env = [(st.get("name"), k) for st in steps for k in (st.get("env") or {})
+               if re.fullmatch(r"PINNED|HOST_SCRIPTS_.*|TF_VAR_image_name", str(k))]
+    check(f"{job}: step env sets {bad_env}", not bad_env)
+    for st in steps[p:a + 1]:
+        if "continue-on-error" in st:
+            failures.append(f"{job}: step {st.get('name')!r} carries continue-on-error")
+        if "if" in st and str(st["if"]).strip() not in PLAN_ONLY:
+            failures.append(f"{job}: step {st.get('name')!r} carries if: {st['if']!r} (only plan_only is allowed)")
+        if "shell" in st:
+            failures.append(f"{job}: step {st.get('name')!r} overrides shell:")
+
+    seen = [(n, l) for n, st in enumerate(steps) for l in lines(st) if re.search(r"\bPINNED\b", l)]
+    allowed = ([(p, l) for l in PIN_LINES] + [(q, PREFLIGHT_RUN[7])] + [(r, PLAN_VAR)])
+    extra = [l for n, l in seen if (n, l) not in allowed]
+    check(f"{job}: run lines naming PINNED off the allowlist: {extra}", not extra)
+    check(f"{job}: PINNED allowlist lines missing: {[l for n, l in allowed if (n, l) not in seen]}",
+          all(x in seen for x in allowed))
+    check(f"{job}: plan passes image_name once, as ${{PINNED}}",
+          str(steps[r].get("run") or "").count("image_name") == 1)
+    env_writes = [l for st in steps[p + 1:a + 1] for l in lines(st) if "GITHUB_ENV" in l]
+    check(f"{job}: GITHUB_ENV writes after the pin step: {env_writes} (want the boot-trail stamp only)",
+          env_writes == [STAMP_LINE])
+    applies = [l for l in lines(steps[a]) if l.startswith("terraform apply")]
+    check(f"{job}: apply runs {applies} (want the saved tfplan: {APPLY_LINE!r})", applies == [APPLY_LINE])
 
 if failures:
     print("; ".join(failures))
@@ -370,9 +409,9 @@ print("ok")
 PY
 ) || rc=$?
   if [[ "$rc" -eq 0 ]]; then
-    _report "T9 both dispatch jobs wire the preflight to local.host_scripts_content_hash" ok
+    _report "T9 both dispatch jobs boot the digest the preflight verified (parsed workflow)" ok
   else
-    _report "T9 both dispatch jobs wire the preflight to local.host_scripts_content_hash" fail "$detail"
+    _report "T9 both dispatch jobs boot the digest the preflight verified (parsed workflow)" fail "$detail"
   fi
 }
 
