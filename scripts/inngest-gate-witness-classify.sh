@@ -9,6 +9,8 @@
 #
 # USAGE:
 #   inngest-gate-witness-classify.sh <token> [cutover_flag]   → prints satisfy | refusal | suppressed
+#   inngest-gate-witness-classify.sh --file-refusal <action> <streak>
+#                                                             → prints true | false (#13660)
 #   inngest-gate-witness-classify.sh --selftest               → prints "inngest-gate-witness-classify selftest: ok"
 #
 # <token> is the stdout verdict of `inngest_execute_registry_gate`
@@ -21,8 +23,9 @@
 #   armed-class flag ({armed,flipping,flushed,done} via the lib's own
 #     `_erg_flag_class` partition) OR token `flag_armed` → `suppressed`
 #     (a cutover is in flight or done — the refusal is expected; the streak
-#     is HELD, not incremented and not reset. `done` suppresses permanently:
-#     self-retirement; a rollback re-arms the witness automatically).
+#     is HELD for armed/flipping/flushed; RESET to 0 at `done` (#13660, CTO
+#     ruling 2026-12-07). `done` suppresses permanently: self-retirement; a
+#     rollback re-arms the witness automatically, counting from zero).
 #   `dark`                                             → `satisfy`  (streak := 0)
 #   any refusal token, `host_serving` included         → `refusal`  (streak += 1)
 #   ANY UNKNOWN TOKEN                                  → `refusal`  (fail-closed:
@@ -39,6 +42,24 @@ REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 _IGW_LIB="${INNGEST_HOST_DARK_GATE_LIB:-$REPO_ROOT/tests/scripts/lib/inngest-host-dark-gate.sh}"
 # shellcheck source=tests/scripts/lib/inngest-host-dark-gate.sh
 source "$_IGW_LIB" 2>/dev/null || true
+
+# #13660 (CTO rulings F6/R3): the refusal-FILING threshold. The witness step used to test
+# `steps.witness.outputs.streak >= 8` inside the workflow `if:`, where it could not be unit-tested
+# (the repo's gha-expr.py evaluator has no relational operators) and where it shared one `||` chain
+# with the streak-STORAGE failures, so a storage failure filed under the refusal title. The decision
+# boundary now lives here, where an off-by-one or string-vs-number bug reddens a table row.
+IGW_REFUSAL_FILE_STREAK=8
+
+# $1 = witness action, $2 = new streak. Prints exactly `true` or `false`, never a token: the filer
+# tests `== 'true'`. A non-decimal streak is `false` (nothing measured, nothing to file).
+inngest_gate_witness_file_refusal() {
+  local action="${1:-}" streak="${2:-}"
+  if [[ "$action" == "refusal" && "$streak" =~ ^[0-9]{1,9}$ ]] && (( 10#$streak >= IGW_REFUSAL_FILE_STREAK )); then
+    echo "true"
+  else
+    echo "false"
+  fi
+}
 
 # $1 = gate verdict token, $2 = newest cutover flag (may be empty/unknown)
 inngest_gate_witness_classify() {
@@ -79,6 +100,9 @@ case "${1:-}" in
     [[ "$(inngest_gate_witness_classify stale_row armed)" == "suppressed" ]] || ok=0
     [[ "$(inngest_gate_witness_classify flag_armed rolled-back)" == "suppressed" ]] || ok=0
     [[ "$(inngest_gate_witness_classify not_a_token aborted)" == "refusal" ]] || ok=0
+    # --file-refusal is covered through the DISPATCHER by the classifier suite (fr_case and the
+    # 45-input sweep), never by calling the function here: a direct call bypasses the `case` below and
+    # cannot catch the misdispatch into the `*)` token arm that the dispatcher order guards against.
     if [[ "$ok" -eq 1 ]]; then
       echo "inngest-gate-witness-classify selftest: ok"
       exit 0
@@ -86,8 +110,18 @@ case "${1:-}" in
     echo "inngest-gate-witness-classify selftest: FAILED" >&2
     exit 1
     ;;
+  # Dispatched BEFORE the `*)` token arm: there, `--file-refusal` would be classified as an
+  # unknown token and print `refusal`, and the `== 'true'` filer would never fire.
+  --file-refusal)
+    # Exactly two operands: a dropped streak would otherwise read as `false` (nothing to file), silently.
+    if [[ $# -ne 3 ]]; then
+      echo "usage: $0 --file-refusal <action> <streak>" >&2
+      exit 2
+    fi
+    inngest_gate_witness_file_refusal "$2" "$3"
+    ;;
   "")
-    echo "usage: $0 <token> [cutover_flag] | --selftest" >&2
+    echo "usage: $0 <token> [cutover_flag] | --file-refusal <action> <streak> | --selftest" >&2
     exit 2
     ;;
   *)

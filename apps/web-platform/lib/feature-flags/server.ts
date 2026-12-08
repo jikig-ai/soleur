@@ -143,8 +143,9 @@ const RUNTIME_FLAGS = {
   "credential-broker": "FLAG_CREDENTIAL_BROKER",
   // #13311 / ADR-337 Stage 3 — hosted in-process hybrid knowledge-base semantic search
   // (node:sqlite FTS5 + quantized Xenova/all-MiniLM-L6-v2 ONNX RRF) for /api/kb/search and
-  // hosted Command Center Concierge (kb_semantic_search MCP tool). Default OFF for all roles;
-  // fail-closed FLAG_KB_SEMANTIC_SEARCH=0 mirror. Evaluated with active-workspace organizationId.
+  // hosted Command Center Concierge (kb_semantic_search MCP tool). Enabled by default for
+  // role-dev and role-prd since 2026-12-08 with FLAG_KB_SEMANTIC_SEARCH=1 fallback mirror;
+  // flag remains available as an operational kill switch. Evaluated with active-workspace organizationId.
   "kb-semantic-search": "FLAG_KB_SEMANTIC_SEARCH",
 } as const;
 
