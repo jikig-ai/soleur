@@ -279,11 +279,15 @@ ud_ok, ud_bad = len(ud) == 1, []
 if ud_ok:
     k = ud[0] + 1
     while k < len(server) and (not server[k] or is_comment(server[k])
-                               or re.match(r"[a-z_][a-z0-9_]*\s*=", server[k])):
+                               # A bare identifier, then `=` that is not `==`: `true == x ? a : b = v`
+                               # is an expression key that can override a pinned arg.
+                               or re.match(r"[a-z_][a-z0-9_]*\s*=(?!=)", server[k])):
         l = server[k]
         if l and not is_comment(l) and not arg_line_ok(l):
             ud_bad.append(k + 1)
         k += 1
+    if k < len(server) and server[k] != "}))":
+        ud_bad.append(k + 1)
     ud_ok = k < len(server) and server[k] == "}))" and not ud_bad
 check(f"user_data's templatefile() args are one-line attributes in the checked subset, closed by "
       f"exactly `}}))` (refused lines {ud_bad})", ud_ok)
