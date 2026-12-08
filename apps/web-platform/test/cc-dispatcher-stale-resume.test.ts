@@ -786,4 +786,95 @@ describe("dispatchSoleurGo — onStaleResume recovery (#9538)", () => {
     expect(stubRunner.dispatch).toHaveBeenCalledTimes(2);
     expect(framesOfType(sendToClient, "context_reset")).toHaveLength(0);
   });
+
+  it("#9544: !isToolOrphan with empty DB emits stale-resume-history-rebuild-empty, context_reset('prefill-guard'), CONTEXT_RESET_NOTICE_GENERIC, and CAS-guarded clearCcSessionId", async () => {
+    mockMessagesSelect.mockResolvedValueOnce({ data: [], error: null });
+    const sendToClient = vi.fn().mockReturnValue(true);
+    const args = baseDispatchArgs(sendToClient, { sessionId: "sess-dead-empty" });
+    let calls = 0;
+    const stubRunner = makeStubRunner(async (dispatchArgs) => {
+      calls++;
+      if (calls === 1) {
+        dispatchArgs.events.onStaleResume?.({
+          deadSessionId: "sess-dead-empty",
+          lastBlockKind: "text",
+        });
+      }
+      return { queryReused: false };
+    });
+    __setCcRunnerForTests(stubRunner);
+
+    await dispatchSoleurGo(args);
+    await flushMicrotasks(25);
+
+    expect(mockUpdateConversationFor).toHaveBeenCalledWith(
+      "u-stale",
+      "conv-stale",
+      { session_id: null },
+      expect.objectContaining({
+        op: "clear-stale-session-id",
+        onlyIfSessionId: "sess-dead-empty",
+      }),
+    );
+    expect(mockWarnSilentFallback).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        feature: "cc-dispatcher",
+        op: "stale-resume-history-rebuild-empty",
+      }),
+    );
+    const retry = stubRunner.dispatch.mock.calls[1]![0] as {
+      replayContext?: string;
+      contextResetNotice?: string;
+    };
+    expect(retry.replayContext).toBeUndefined();
+    expect(retry.contextResetNotice).toBe(CONTEXT_RESET_NOTICE_GENERIC);
+    expect(framesOfType(sendToClient, "context_reset")).toEqual([
+      ["u-stale", { type: "context_reset", reason: "prefill-guard", conversationId: "conv-stale" }],
+    ]);
+  });
+
+  it("#9544: !isToolOrphan with DB error emits stale-resume-history-rebuild-failed via mirrorWithDebounce (rawErr: null), context_reset('prefill-guard'), and CONTEXT_RESET_NOTICE_GENERIC", async () => {
+    mockMessagesSelect.mockResolvedValueOnce({
+      data: null,
+      error: { code: "57014", message: "statement timeout" },
+    });
+    const sendToClient = vi.fn().mockReturnValue(true);
+    const args = baseDispatchArgs(sendToClient, { sessionId: "sess-dead-err" });
+    let calls = 0;
+    const stubRunner = makeStubRunner(async (dispatchArgs) => {
+      calls++;
+      if (calls === 1) {
+        dispatchArgs.events.onStaleResume?.({
+          deadSessionId: "sess-dead-err",
+          lastBlockKind: "text",
+        });
+      }
+      return { queryReused: false };
+    });
+    __setCcRunnerForTests(stubRunner);
+
+    await dispatchSoleurGo(args);
+    await flushMicrotasks(25);
+
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        feature: "cc-dispatcher",
+        op: "stale-resume-history-rebuild-failed",
+        tags: { pg_code: "57014" },
+      }),
+      "u-stale",
+      "cc-dispatcher:stale-resume-history-rebuild-failed",
+    );
+    const retry = stubRunner.dispatch.mock.calls[1]![0] as {
+      replayContext?: string;
+      contextResetNotice?: string;
+    };
+    expect(retry.replayContext).toBeUndefined();
+    expect(retry.contextResetNotice).toBe(CONTEXT_RESET_NOTICE_GENERIC);
+    expect(framesOfType(sendToClient, "context_reset")).toEqual([
+      ["u-stale", { type: "context_reset", reason: "prefill-guard", conversationId: "conv-stale" }],
+    ]);
+  });
 });

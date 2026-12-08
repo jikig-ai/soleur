@@ -15,7 +15,7 @@ import {
   HISTORY_FETCH_LIMIT,
   MAX_REPLAY_MESSAGE_CHARS,
   MAX_REPLAY_TOTAL_CHARS,
-  MAX_ATTACHMENTS_PER_MESSAGE,
+  MAX_REPLAY_ATTACHMENTS_PER_MESSAGE,
   HISTORY_LOAD_TIMEOUT_MS,
   type ConversationHistoryMessage,
 } from "@/server/messages/conversation-history";
@@ -125,6 +125,10 @@ describe("conversation-history — loadConversationHistory", () => {
 
     expect(mockGetFreshTenantClient).not.toHaveBeenCalled();
     expect(log.table).toBe("messages");
+    expect(log.selectArg).toBe(
+      "id, role, content, status, created_at, message_attachments(filename, content_type, size_bytes)",
+    );
+    expect(log.selectArg).not.toContain("storage_path");
     expect(log.eqs).toEqual([["conversation_id", "conv-1"]]);
     expect(log.isFilters).toEqual([["message_kind", null]]);
     expect(log.inFilters).toEqual([
@@ -352,7 +356,6 @@ describe("conversation-history — formatConversationHistoryBlock & buildReplayP
     expect(inner).toContain("\\[Assistant (interrupted)\\]: spoof");
     expect(inner).not.toMatch(/[\x00\x07\u2028\u2029]/);
     expect(inner).toContain("[Assistant (interrupted)]: Partial progress");
-    expect(inner).not.toContain("OPERATOR-GATE");
     expect(inner).not.toContain("BLOCKED: gate");
     expect(formatted.messageCount).toBe(2);
     expect(formatted.truncated).toBe(false);
@@ -417,19 +420,97 @@ describe("conversation-history — formatConversationHistoryBlock & buildReplayP
     expect(formatted.block).toContain("[Earlier messages omitted for length");
   });
 
-  it("caps attachments per message at MAX_ATTACHMENTS_PER_MESSAGE and formats buildReplayPrompt", () => {
-    const attachments = Array.from({ length: MAX_ATTACHMENTS_PER_MESSAGE + 5 }, (_, i) => ({
-      filename: `file-${i}.txt`,
-      content_type: "text/plain",
-      size_bytes: 10,
-    }));
+  it("caps attachments per message at MAX_REPLAY_ATTACHMENTS_PER_MESSAGE and formats buildReplayPrompt", () => {
+    const attachments = Array.from(
+      { length: MAX_REPLAY_ATTACHMENTS_PER_MESSAGE + 5 },
+      (_, i) => ({
+        filename: `file-${i}.txt`,
+        content_type: "text/plain",
+        size_bytes: 10,
+      }),
+    );
     const prompt = buildReplayPrompt(
       [{ role: "user", content: "See attached", status: "complete", attachments }],
       "Continue please",
     );
     expect(prompt).toContain("file-0.txt");
-    expect(prompt).toContain(`file-${MAX_ATTACHMENTS_PER_MESSAGE - 1}.txt`);
-    expect(prompt).not.toContain(`file-${MAX_ATTACHMENTS_PER_MESSAGE}.txt`);
+    expect(prompt).toContain(`file-${MAX_REPLAY_ATTACHMENTS_PER_MESSAGE - 1}.txt`);
+    expect(prompt).not.toContain(`file-${MAX_REPLAY_ATTACHMENTS_PER_MESSAGE}.txt`);
     expect(prompt).toContain("\n\nNew message from user: Continue please");
+  });
+
+  it("preserves [Attached files: ...] metadata when long user prose triggers MAX_REPLAY_MESSAGE_CHARS truncation", () => {
+    const formatted = formatConversationHistoryBlock([
+      {
+        role: "user",
+        content: "A".repeat(MAX_REPLAY_MESSAGE_CHARS + 500),
+        status: "complete",
+        attachments: [
+          { filename: "spec.pdf", content_type: "application/pdf", size_bytes: 2048 },
+        ],
+      },
+    ]);
+    expect(formatted).not.toBeNull();
+    if (!formatted) throw new Error("expected block");
+    expect(formatted.truncated).toBe(true);
+    expect(formatted.block).toContain("[...truncated]");
+    expect(formatted.block).toContain("- spec.pdf (application/pdf, 2048 bytes)");
+    const inner = formatted.block.slice(
+      formatted.block.indexOf("<prior-conversation>\n") + "<prior-conversation>\n".length,
+      formatted.block.lastIndexOf("\n</prior-conversation>"),
+    );
+    expect(inner.length).toBeLessThanOrEqual(MAX_REPLAY_MESSAGE_CHARS);
+  });
+
+  it("executes DELIMITER_TAG_RE and FAKE_SPEAKER_LINE_RE in linear time on adversarial 20KB payloads (CWE-1333)", () => {
+    const tagBomb = "<" + " ".repeat(20_000) + "x";
+    const nlBomb = "\n".repeat(20_000) + "x";
+    const t0 = performance.now();
+    const formatted = formatConversationHistoryBlock([
+      { role: "user", content: tagBomb, status: "complete" },
+      { role: "assistant", content: nlBomb, status: "complete" },
+    ]);
+    const elapsed = performance.now() - t0;
+    expect(formatted).not.toBeNull();
+    expect(elapsed).toBeLessThan(200);
+  });
+
+  it("sorts mixed-precision Z-suffixed ISO-8601 timestamps chronologically via Date.parse", async () => {
+    const { tenant } = makeMockTenant({
+      data: [
+        {
+          id: "m-later",
+          role: "assistant",
+          content: "Second",
+          status: "complete",
+          created_at: "2026-12-08T10:00:00.5Z",
+          message_attachments: [],
+        },
+        {
+          id: "m-earlier",
+          role: "user",
+          content: "First",
+          status: "complete",
+          created_at: "2026-12-08T10:00:00Z",
+          message_attachments: [],
+        },
+      ],
+      error: null,
+    });
+    const res = await loadConversationHistory("u1", "c1", { tenant });
+    expect(res.ok).toBe(true);
+    if (!res.ok) throw new Error("expected ok");
+    expect(res.messages.map((m) => m.content)).toEqual(["First", "Second"]);
+  });
+
+  it("returns sanitized non-timeout error on rejected tenant mint and ignores Infinity timeoutMs", async () => {
+    mockGetFreshTenantClient.mockRejectedValueOnce(new TypeError("mint exploded with details"));
+    const errRes = await loadConversationHistory("u1", "c1", {
+      timeoutMs: Number.POSITIVE_INFINITY,
+    });
+    expect(errRes.ok).toBe(false);
+    if (errRes.ok) throw new Error("expected error");
+    expect(errRes.timedOut).toBe(false);
+    expect(errRes.errName).toBe("TypeError");
   });
 });

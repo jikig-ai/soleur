@@ -198,8 +198,6 @@ import {
   makeRecordingEvents,
   flushMicrotasks,
 } from "./helpers/soleur-go-fixtures";
-import { readFileSync } from "node:fs";
-import path from "node:path";
 
 function installMessagesMock(
   rows: Array<{
@@ -438,35 +436,17 @@ describe("Cross-host session resume (Host A → Host B, #13389 / #9544)", () => 
     const turn5Content = (pushedOnHostB[1].message as { content: string }).content;
     expect(turn5Content).not.toContain("<prior-conversation>");
     expect(turn5Content).toContain("Great, check metrics next");
+    runnerOnHostB.closeAllForShutdown();
   });
 
-  it("Guard 1 op-contract: all 11 static op message literals across cc-dispatcher (9) and agent-runner (2) are pairwise distinct", () => {
-    const ccOps = Object.values(REBUILD_TELEMETRY_OPS);
-    expect(ccOps).toHaveLength(9);
-
-    const agentRunnerSrc = readFileSync(
-      path.resolve(__dirname, "../server/agent-runner.ts"),
-      "utf8",
-    );
-    const legacyColdMsg =
-      "Legacy agent-runner cold start — failed to load database messages; continuing without prior history";
-    const legacyStaleMsg =
-      "Legacy agent-runner stale resume — failed to load database messages; continuing without prior history";
-    expect(agentRunnerSrc).toContain(legacyColdMsg);
-    expect(agentRunnerSrc).toContain(legacyStaleMsg);
-    expect(agentRunnerSrc).toContain('op: "cold-start-history-rebuild-failed"');
-    expect(agentRunnerSrc).toContain('op: "stale-resume-history-rebuild-failed"');
-
-    const allMessages = [
-      ...ccOps.map((o) => o.message),
-      legacyColdMsg,
-      legacyStaleMsg,
-    ];
-    expect(allMessages).toHaveLength(11);
+  it("Guard 1 op-contract: all 11 static op message literals in REBUILD_TELEMETRY_OPS (9 cc + 2 legacy agent-runner) are pairwise distinct", () => {
+    const allOps = Object.values(REBUILD_TELEMETRY_OPS);
+    expect(allOps).toHaveLength(11);
+    const allMessages = allOps.map((o) => o.message);
     expect(new Set(allMessages).size).toBe(11);
   });
 
-  it("Guard 2 (_toolOrphanResetPending): after onStaleResume tool_use_orphan, a superseding cold start with sessionId=null skips DB replay and injects CONTEXT_RESET_NOTICE_TOOL_USE_ORPHAN until sdkQuery succeeds", async () => {
+  it("Guard 2 (_toolOrphanResetPending): after onStaleResume tool_use_orphan, superseding cold start AND stale-sessionId Tab 2 skip DB replay and keep latch across sdkQuery throws until onResult completes", async () => {
     const { dispatchSoleurGo, __setCcRunnerForTests } = await import(
       "@/server/cc-dispatcher"
     );
@@ -527,11 +507,20 @@ describe("Cross-host session resume (Host A → Host B, #13389 / #9544)", () => 
       };
     });
 
-    // Simulate Turn 4 dying mid-tool_use and retry failing transiently before sdkQuery runs
+    // Simulate Turn 4 dying mid-tool_use and retry failing transiently before sdkQuery runs;
+    // capture the events callbacks for Turn 6's completion check.
     let calls = 0;
+    let capturedOnSessionId: ((id: string) => void) | undefined;
     __setCcRunnerForTests({
-      dispatch: vi.fn(async (dArgs: { events: { onStaleResume?: (i: { deadSessionId: string; lastBlockKind: "tool_use" }) => void } }) => {
+      dispatch: vi.fn(async (dArgs: {
+        events: {
+          onStaleResume?: (i: { deadSessionId: string; lastBlockKind: "tool_use" }) => void;
+          onResult?: (r: unknown) => void;
+          onSessionIdCaptured?: (id: string) => void;
+        };
+      }) => {
         calls++;
+        capturedOnSessionId = dArgs.events.onSessionIdCaptured;
         if (calls === 1) {
           dArgs.events.onStaleResume?.({
             deadSessionId: "sess-orphan",
@@ -539,12 +528,15 @@ describe("Cross-host session resume (Host A → Host B, #13389 / #9544)", () => 
           });
           return { queryReused: false };
         }
-        throw new Error("transient retry failure");
+        if (calls === 2) {
+          throw new Error("transient retry failure");
+        }
+        return { queryReused: false };
       }),
       hasActiveQuery: () => false,
       reapIdle: () => 0,
       closeConversation: () => {},
-      closeAll: () => {},
+      closeAllForShutdown: () => 0,
       activeQueriesSize: () => 0,
       notifyAwaitingUser: () => {},
       applyCostCapRaise: () => false,
@@ -562,14 +554,59 @@ describe("Cross-host session resume (Host A → Host B, #13389 / #9544)", () => 
     });
     await flushMicrotasks(25);
 
-    // Now Turn 5 arrives cold (sessionId = null, no args.contextResetNotice):
-    // _toolOrphanResetPending MUST block cold-start DB replay and inject TOOL_USE_ORPHAN notice.
+    // Turn 5a: sdkQuery throws during factory — latch MUST stay armed
+    mockQuery.mockImplementationOnce(() => {
+      throw new Error("sdk startup boom");
+    });
+    await expect(
+      realSdkQueryFactory({
+        prompt: (async function* () {})(),
+        systemPrompt: "BASE-PROMPT",
+        resumeSessionId: undefined,
+        sessionId: null,
+        pluginPath: "/tmp/plugin",
+        cwd: "/tmp/ws-cross-host",
+        persona: "command_center",
+        userId: "user-latch",
+        conversationId: "conv-orphan-latch",
+        setReplayContext: vi.fn(),
+      }),
+    ).rejects.toThrow("sdk startup boom");
+
+    // Turn 5b (Tab 2 still holding stale resumeSessionId="sess-orphan"):
+    // latch MUST block DB replay, drop resumeSessionId, and inject TOOL_USE_ORPHAN notice.
     mockQuery.mockReturnValue({
       async *[Symbol.asyncIterator]() {},
       close: vi.fn(),
     } as unknown as Query);
     const setReplayContext = vi.fn();
+    const onResumeDropped = vi.fn();
 
+    await realSdkQueryFactory({
+      prompt: (async function* () {})(),
+      systemPrompt: "BASE-PROMPT",
+      resumeSessionId: "sess-orphan",
+      sessionId: "sess-orphan",
+      pluginPath: "/tmp/plugin",
+      cwd: "/tmp/ws-cross-host",
+      persona: "command_center",
+      userId: "user-latch",
+      conversationId: "conv-orphan-latch",
+      setReplayContext,
+      onResumeDropped,
+    });
+
+    expect(mockMessagesSelect).not.toHaveBeenCalled();
+    expect(setReplayContext).not.toHaveBeenCalled();
+    expect(onResumeDropped).toHaveBeenCalledOnce();
+    const opts = mockQuery.mock.calls[mockQuery.mock.calls.length - 1][0].options as {
+      systemPrompt: string;
+      resume?: string;
+    };
+    expect(opts.resume).toBeUndefined();
+    expect(opts.systemPrompt).toContain(CONTEXT_RESET_NOTICE_TOOL_USE_ORPHAN);
+
+    // Even after lazy sdkQuery() returned (before any model turn completes), latch stays armed
     await realSdkQueryFactory({
       prompt: (async function* () {})(),
       systemPrompt: "BASE-PROMPT",
@@ -582,13 +619,22 @@ describe("Cross-host session resume (Host A → Host B, #13389 / #9544)", () => 
       conversationId: "conv-orphan-latch",
       setReplayContext,
     });
-
     expect(mockMessagesSelect).not.toHaveBeenCalled();
-    expect(setReplayContext).not.toHaveBeenCalled();
-    const opts = mockQuery.mock.calls[0][0].options as { systemPrompt: string };
-    expect(opts.systemPrompt).toContain(CONTEXT_RESET_NOTICE_TOOL_USE_ORPHAN);
 
-    // After sdkQuery succeeded above, the latch is cleared — a subsequent cold start CAN replay DB history
+    // Once a post-orphan turn establishes a fresh session / completes (onSessionIdCaptured),
+    // the latch clears — a subsequent cold start CAN replay DB history normally.
+    await dispatchSoleurGo({
+      persona: "command_center",
+      userId: "user-latch",
+      conversationId: "conv-orphan-latch",
+      userMessage: "fresh turn",
+      currentRouting: { kind: "soleur_go_pending" },
+      sessionId: undefined,
+      sendToClient: mockSendToClient,
+      persistActiveWorkflow: vi.fn().mockResolvedValue(undefined),
+    });
+    capturedOnSessionId?.("sess-fresh-post-orphan");
+
     mockQuery.mockClear();
     await realSdkQueryFactory({
       prompt: (async function* () {})(),

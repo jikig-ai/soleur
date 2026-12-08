@@ -19,6 +19,7 @@ const {
   mockPatchWorkspacePermissions,
   mockReportSilentFallback,
   mockWarnSilentFallback,
+  mockMirrorWithDebounce,
   mockSendToClient,
   mockBuildAgentEnv,
   mockBuildAgentSandboxConfig,
@@ -32,6 +33,7 @@ const {
   mockPatchWorkspacePermissions: vi.fn(),
   mockReportSilentFallback: vi.fn(),
   mockWarnSilentFallback: vi.fn(),
+  mockMirrorWithDebounce: vi.fn(),
   mockSendToClient: vi.fn(),
   mockBuildAgentEnv: vi.fn(),
   mockBuildAgentSandboxConfig: vi.fn(),
@@ -172,9 +174,7 @@ vi.mock("@/server/observability", () => ({
   // #12704 obs F7: the stored held-count read warns through the debounced warning mirror.
   mirrorWarnWithDebounce: vi.fn(),
   // #3369: mirrorWithDebounce extracted to observability.
-  // These dispatcher tests do not exercise the debounce TTL, so
-  // the stub forwards every call straight through to the spy.
-  mirrorWithDebounce: mockReportSilentFallback,
+  mirrorWithDebounce: mockMirrorWithDebounce,
   __resetMirrorDebounceForTests: vi.fn(),
   MIRROR_DEBOUNCE_MS: 5 * 60 * 1000,
 }));
@@ -260,7 +260,14 @@ vi.mock("@/server/logger", () => ({
 
 vi.mock("@/server/notifications", () => ({ notifyOfflineUser: vi.fn() }));
 
-import { realSdkQueryFactory } from "@/server/cc-dispatcher";
+import {
+  realSdkQueryFactory,
+  __resetDispatcherForTests,
+} from "@/server/cc-dispatcher";
+import {
+  CONTEXT_RESET_NOTICE_GENERIC,
+  CONTEXT_RESET_NOTICE_TOOL_USE_ORPHAN,
+} from "@/server/agent-prefill-guard";
 
 function makeFakeQuery() {
   return {
@@ -301,6 +308,18 @@ function setupSupabaseMockReturning(workspacePath: string = WORKSPACE_PATH) {
         }),
       };
     }
+    if (table === "messages") {
+      const c: Record<string, unknown> = {
+        select: () => c,
+        eq: () => c,
+        neq: () => c,
+        is: () => c,
+        in: () => c,
+        order: () => c,
+        limit: () => Promise.resolve({ data: [], error: null }),
+      };
+      return c;
+    }
     return {
       select: () => ({
         eq: () => ({ single: () => ({ data: null, error: null }) }),
@@ -333,6 +352,7 @@ function makeArgs(
 describe("realSdkQueryFactory — prefill-guard integration (#3250)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    __resetDispatcherForTests();
     mockGetUserApiKey.mockResolvedValue("sk-test");
     mockGetUserServiceTokens.mockResolvedValue({});
     mockBuildAgentEnv.mockReturnValue({ ANTHROPIC_API_KEY: "sk-test" });
@@ -426,6 +446,7 @@ describe("realSdkQueryFactory — prefill-guard integration (#3250)", () => {
 describe("realSdkQueryFactory — context_reset signal (#3269)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    __resetDispatcherForTests();
     mockGetUserApiKey.mockResolvedValue("sk-test");
     mockGetUserServiceTokens.mockResolvedValue({});
     mockBuildAgentEnv.mockReturnValue({ ANTHROPIC_API_KEY: "sk-test" });
@@ -641,6 +662,10 @@ describe("realSdkQueryFactory — context_reset signal (#3269)", () => {
     expect(onResumeDropped).toHaveBeenCalledOnce();
     expect(setReplayContext).toHaveBeenCalledOnce();
     expect(setReplayContext.mock.calls[0][0]).toContain("Previous turn on host A");
+    const opts = mockQuery.mock.calls[0][0].options as { systemPrompt: string; resume?: string };
+    expect(opts.resume).toBeUndefined();
+    expect(opts.systemPrompt).not.toContain("previous conversation context could not be restored");
+    expect(opts.systemPrompt).toContain("<prior-conversation>...</prior-conversation>");
     const contextResetCalls = mockSendToClient.mock.calls.filter(
       (call) => call[1]?.type === "context_reset",
     );
@@ -654,8 +679,7 @@ describe("realSdkQueryFactory — context_reset signal (#3269)", () => {
     );
   });
 
-  it("falls back to CONTEXT_RESET_NOTICE_GENERIC + context_reset on emptyHistory when DB has 0 rows or errors", async () => {
-    // 1. Empty DB
+  it("falls back to CONTEXT_RESET_NOTICE_GENERIC + context_reset on emptyHistory when DB has 0 rows", async () => {
     mockSupabaseFrom.mockImplementation((table: string) => {
       if (table === "messages") {
         const c: Record<string, unknown> = {
@@ -684,31 +708,27 @@ describe("realSdkQueryFactory — context_reset signal (#3269)", () => {
     });
 
     await realSdkQueryFactory(
-      makeArgs({ resumeSessionId: "sess-empty", systemPrompt: "BASE" }),
+      makeArgs({
+        resumeSessionId: "sess-empty",
+        systemPrompt: "BASE",
+        setReplayContext: vi.fn(),
+      }),
     );
     expect(mockWarnSilentFallback).toHaveBeenCalledWith(
       null,
       expect.objectContaining({ op: "prefill-guard-history-rebuild-empty" }),
     );
+    const opts = mockQuery.mock.calls[0][0].options as { systemPrompt: string; resume?: string };
+    expect(opts.resume).toBeUndefined();
+    expect(opts.systemPrompt).toContain(CONTEXT_RESET_NOTICE_GENERIC);
     expect(
       mockSendToClient.mock.calls.filter((c) => c[1]?.type === "context_reset"),
-    ).toHaveLength(1);
+    ).toEqual([
+      ["user-1", { type: "context_reset", reason: "prefill-guard", conversationId: "conv-1" }],
+    ]);
+  });
 
-    // 2. DB error
-    vi.clearAllMocks();
-    mockGetUserApiKey.mockResolvedValue("sk-test");
-    mockGetUserServiceTokens.mockResolvedValue({});
-    mockBuildAgentEnv.mockReturnValue({ ANTHROPIC_API_KEY: "sk-test" });
-    mockBuildAgentSandboxConfig.mockReturnValue({
-      enabled: true,
-      failIfUnavailable: true,
-      autoAllowBashIfSandboxed: false,
-      allowUnsandboxedCommands: false,
-      enableWeakerNestedSandbox: true,
-      network: { allowedDomains: [], allowManagedDomainsOnly: true },
-      filesystem: { allowWrite: [WORKSPACE_PATH], denyRead: ["/workspaces", "/proc"] },
-    });
-    mockQuery.mockReturnValue(makeFakeQuery());
+  it("falls back to CONTEXT_RESET_NOTICE_GENERIC + context_reset + mirrorWithDebounce on emptyHistory when DB errors", async () => {
     mockSupabaseFrom.mockImplementation((table: string) => {
       if (table === "messages") {
         const c: Record<string, unknown> = {
@@ -737,9 +757,13 @@ describe("realSdkQueryFactory — context_reset signal (#3269)", () => {
     });
 
     await realSdkQueryFactory(
-      makeArgs({ resumeSessionId: "sess-err", systemPrompt: "BASE" }),
+      makeArgs({
+        resumeSessionId: "sess-err",
+        systemPrompt: "BASE",
+        setReplayContext: vi.fn(),
+      }),
     );
-    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+    expect(mockMirrorWithDebounce).toHaveBeenCalledWith(
       null,
       expect.objectContaining({
         feature: "cc-concierge",
@@ -749,9 +773,143 @@ describe("realSdkQueryFactory — context_reset signal (#3269)", () => {
       "user-1",
       "cc-concierge:prefill-guard-history-rebuild-failed",
     );
+    const opts = mockQuery.mock.calls[0][0].options as { systemPrompt: string; resume?: string };
+    expect(opts.resume).toBeUndefined();
+    expect(opts.systemPrompt).toContain(CONTEXT_RESET_NOTICE_GENERIC);
     expect(
       mockSendToClient.mock.calls.filter((c) => c[1]?.type === "context_reset"),
-    ).toHaveLength(1);
+    ).toEqual([
+      ["user-1", { type: "context_reset", reason: "prefill-guard", conversationId: "conv-1" }],
+    ]);
+  });
+
+  it("cold-start with session_id = null and 0 DB rows is a clean no-op (no replay, no warning, no context_reset)", async () => {
+    const setReplayContext = vi.fn();
+    await realSdkQueryFactory(
+      makeArgs({ resumeSessionId: undefined, setReplayContext }),
+    );
+    expect(setReplayContext).not.toHaveBeenCalled();
+    expect(mockWarnSilentFallback).not.toHaveBeenCalled();
+    expect(mockMirrorWithDebounce).not.toHaveBeenCalled();
+    expect(
+      mockSendToClient.mock.calls.filter((c) => c[1]?.type === "context_reset"),
+    ).toHaveLength(0);
+  });
+
+  it("cold-start with session_id = null and DB error mirrors cold-start-history-rebuild-failed non-blockingly without context_reset", async () => {
+    mockSupabaseFrom.mockImplementation((table: string) => {
+      if (table === "messages") {
+        const c: Record<string, unknown> = {
+          select: () => c,
+          eq: () => c,
+          neq: () => c,
+          is: () => c,
+          in: () => c,
+          order: () => c,
+          limit: () => Promise.resolve({ data: null, error: { code: "57014", message: "timeout" } }),
+        };
+        return c;
+      }
+      return {
+        select: () => ({
+          eq: () => ({
+            single: async () => ({ data: { workspace_path: WORKSPACE_PATH }, error: null }),
+            maybeSingle: async () => ({ data: { workspace_path: WORKSPACE_PATH }, error: null }),
+          }),
+        }),
+      };
+    });
+    const setReplayContext = vi.fn();
+    await realSdkQueryFactory(
+      makeArgs({ resumeSessionId: undefined, setReplayContext }),
+    );
+    expect(setReplayContext).not.toHaveBeenCalled();
+    expect(mockMirrorWithDebounce).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        feature: "cc-concierge",
+        op: "cold-start-history-rebuild-failed",
+        tags: { pg_code: "57014" },
+      }),
+      "user-1",
+      "cc-concierge:cold-start-history-rebuild-failed",
+    );
+    expect(
+      mockSendToClient.mock.calls.filter((c) => c[1]?.type === "context_reset"),
+    ).toHaveLength(0);
+  });
+
+  it("Security P0-1: applyPrefillGuard tool_use_orphan arms _toolOrphanResetPending so a subsequent cold start (or stale resumeSessionId tab) skips DB replay", async () => {
+    const mockMessagesLimit = vi.fn().mockResolvedValue({
+      data: [
+        {
+          id: "m-old",
+          role: "user",
+          content: "Yes, deploy it",
+          status: "complete",
+          created_at: "2026-12-08T09:00:00Z",
+          message_attachments: [],
+        },
+      ],
+      error: null,
+    });
+    mockSupabaseFrom.mockImplementation((table: string) => {
+      if (table === "messages") {
+        const c: Record<string, unknown> = {
+          select: () => c,
+          eq: () => c,
+          neq: () => c,
+          is: () => c,
+          in: () => c,
+          order: () => c,
+          limit: () => mockMessagesLimit(),
+        };
+        return c;
+      }
+      return {
+        select: () => ({
+          eq: () => ({
+            single: async () => ({ data: { workspace_path: WORKSPACE_PATH }, error: null }),
+            maybeSingle: async () => ({ data: { workspace_path: WORKSPACE_PATH }, error: null }),
+          }),
+        }),
+      };
+    });
+
+    // Turn 4: applyPrefillGuard detects local tool_use_orphan, then sdkQuery throws before turn runs
+    mockApplyPrefillGuard.mockResolvedValueOnce({
+      safeResumeSessionId: undefined,
+      contextResetNotice: CONTEXT_RESET_NOTICE_TOOL_USE_ORPHAN,
+      reason: "tool_use_orphan",
+    });
+    mockQuery.mockImplementationOnce(() => {
+      throw new Error("transient sdk startup error");
+    });
+    await expect(
+      realSdkQueryFactory(makeArgs({ resumeSessionId: "sess-orphan", conversationId: "conv-pg-orphan" })),
+    ).rejects.toThrow("transient sdk startup error");
+
+    // Turn 5 (Tab 2 still holding stale resumeSessionId): latch MUST force drop, skip DB replay, emit tool_use_orphan
+    mockQuery.mockReturnValue(makeFakeQuery());
+    const setReplayContext = vi.fn();
+    const onResumeDropped = vi.fn();
+    await realSdkQueryFactory(
+      makeArgs({
+        resumeSessionId: "sess-orphan",
+        conversationId: "conv-pg-orphan",
+        setReplayContext,
+        onResumeDropped,
+      }),
+    );
+    expect(mockMessagesLimit).not.toHaveBeenCalled();
+    expect(setReplayContext).not.toHaveBeenCalled();
+    expect(onResumeDropped).toHaveBeenCalledOnce();
+    const opts = mockQuery.mock.calls[mockQuery.mock.calls.length - 1][0].options as {
+      systemPrompt: string;
+      resume?: string;
+    };
+    expect(opts.resume).toBeUndefined();
+    expect(opts.systemPrompt).toContain(CONTEXT_RESET_NOTICE_TOOL_USE_ORPHAN);
   });
 
   it("rebuilds context on session_id = null cold starts when prior DB rows exist, and suppresses WS context_reset on persona='support'", async () => {

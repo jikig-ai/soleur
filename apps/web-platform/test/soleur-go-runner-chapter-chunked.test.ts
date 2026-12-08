@@ -76,6 +76,7 @@ vi.mock("@/server/pdf-text-extract", async (importOriginal) => {
 
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: reportSilentFallbackSpy,
+  warnSilentFallback: vi.fn(),
 }));
 
 import {
@@ -560,5 +561,83 @@ describe("soleur-go-runner chapter-chunked dispatch (Phase 3.B)", () => {
     const turn3Blocks = pushed[1]?.content as Array<{ type: string; text: string }>;
     expect(turn3Blocks).toHaveLength(1);
     expect(turn3Blocks[0]?.text).not.toContain("<prior-conversation>");
+  });
+
+  it("Case 11 — startingQueries barrier stays held across async selectChapter (Turn 2 cannot steal replay) and releases BEFORE consumeStream starts (no self-supersede)", async () => {
+    let resolveTurn1Select!: (v: unknown) => void;
+    selectChapterSpy
+      .mockImplementationOnce(
+        () =>
+          new Promise((res) => {
+            resolveTurn1Select = res;
+          }),
+      )
+      .mockResolvedValueOnce({
+        kind: "selected",
+        chapterIndex: 2,
+        routingCostUsd: 0.001,
+      });
+    readFileSpy.mockResolvedValue(Buffer.from("buf"));
+    extractPdfTextSpy.mockResolvedValue({
+      text: "auth slice",
+      truncated: false,
+      pageCount: 55,
+    });
+
+    const pushed: Array<{ content: unknown }> = [];
+    let rejectNext!: (err: Error) => void;
+    const staleStream = {
+      [Symbol.asyncIterator]() {
+        return {
+          next: () =>
+            new Promise<IteratorResult<never>>((_res, rej) => {
+              rejectNext = rej;
+            }),
+        };
+      },
+      close: vi.fn(),
+    } as unknown as ReturnType<typeof createMockQuery>["query"];
+    const factory: QueryFactory = (args) => {
+      args.setReplayContext?.("<prior-conversation>\n[User]: prior\n</prior-conversation>");
+      void (async () => {
+        for await (const m of args.prompt) {
+          pushed.push(m.message as { content: unknown });
+        }
+      })();
+      return staleStream;
+    };
+    const runner = createSoleurGoRunner({ queryFactory: factory, now: () => 0 });
+    const events = makeEvents();
+
+    let sawActiveInStaleResume: boolean | null = null;
+    events.onStaleResume = () => {
+      sawActiveInStaleResume = runner.hasActiveQuery("c-chapter-race");
+    };
+
+    const p1 = runner.dispatch({
+      ...baseDispatchArgs("c-chapter-race", "First question", events),
+      sessionId: "dead-ch",
+    });
+    await flushMicrotasks(5);
+    // Turn 2 arrives while Turn 1 is still inside selectChapter — must wait on startingQueries
+    const p2 = runner.dispatch(baseDispatchArgs("c-chapter-race", "Second question", events));
+    await flushMicrotasks(5);
+    expect(selectChapterSpy).toHaveBeenCalledTimes(1);
+
+    resolveTurn1Select({ kind: "selected", chapterIndex: 2, routingCostUsd: 0.001 });
+    await Promise.all([p1, p2]);
+    await flushMicrotasks(12);
+
+    expect(pushed).toHaveLength(2);
+    const firstBlocks = pushed[0]?.content as Array<{ text: string }>;
+    const secondBlocks = pushed[1]?.content as Array<{ text: string }>;
+    expect(firstBlocks[0]?.text).toContain("<prior-conversation>");
+    expect(secondBlocks.some((b) => b.text.includes("<prior-conversation>"))).toBe(false);
+
+    // Emit stale-resume error on stream — startingQueries was already released before consumeStream started
+    rejectNext(new Error("No conversation found with session ID: dead-ch"));
+    await flushMicrotasks(12);
+    expect(sawActiveInStaleResume).toBe(false);
+    runner.closeAllForShutdown();
   });
 });

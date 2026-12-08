@@ -284,12 +284,14 @@ describe("soleur-go-runner — pendingReplayContext, onResumeDropped, startingQu
     vi.restoreAllMocks();
   });
 
-  it("prepends pendingReplayContext once post-wrapUserInput (preserving 8192-char live budget) and clears for warm Turn 2", async () => {
+  it("prepends >8KB pendingReplayContext once post-wrapUserInput (preserving 8192-char live budget) and clears for warm Turn 2", async () => {
     const pushed: unknown[] = [];
     const mock = createMockQuery();
+    const bigReplay =
+      "<prior-conversation>\n[User]: " + "R".repeat(10_000) + "\n</prior-conversation>";
     const runner = createSoleurGoRunner({
       queryFactory: (factoryArgs) => {
-        factoryArgs.setReplayContext?.("<prior-conversation>\n[User]: old\n</prior-conversation>");
+        factoryArgs.setReplayContext?.(bigReplay);
         void (async () => {
           for await (const msg of factoryArgs.prompt) {
             pushed.push(msg);
@@ -316,10 +318,13 @@ describe("soleur-go-runner — pendingReplayContext, onResumeDropped, startingQu
     expect(pushed).toHaveLength(2);
     const first = (pushed[0] as { message: { content: string } }).message.content;
     const second = (pushed[1] as { message: { content: string } }).message.content;
-    expect(first.startsWith("<prior-conversation>\n[User]: old\n</prior-conversation>\n\n")).toBe(true);
-    expect(first).toContain(longLive);
+    expect(first.startsWith(`${bigReplay}\n\n`)).toBe(true);
+    expect(first.length).toBeGreaterThan(16_000);
+    expect(first).toContain(`<user-input>\n${longLive}\n</user-input>`);
     expect(second).not.toContain("<prior-conversation>");
     expect(second).toContain("second turn");
+    mock.finish();
+    runner.closeAllForShutdown();
   });
 
   it("wires setReplayContext only when DispatchArgs.replayContext is absent, and forwards currentMessageId", async () => {
@@ -433,5 +438,43 @@ describe("soleur-go-runner — pendingReplayContext, onResumeDropped, startingQu
       activeInCatch = failRunner.hasActiveQuery("conv-stale");
     }
     expect(activeInCatch).toBe(false);
+    mock.finish();
+    runner.closeAllForShutdown();
+  });
+
+  it("cancels in-flight startingQueries on closeConversation/closeAllForShutdown and exposes hasWarmQuery=false while starting", async () => {
+    let resolveFactory!: (q: ReturnType<typeof createMockQuery>["query"]) => void;
+    const mock = createMockQuery();
+    const closeSpy = vi.spyOn(mock.query, "close");
+    const pushed: unknown[] = [];
+
+    const runner = createSoleurGoRunner({
+      queryFactory: (factoryArgs) => {
+        void (async () => {
+          for await (const msg of factoryArgs.prompt) pushed.push(msg);
+        })();
+        return new Promise((res) => {
+          resolveFactory = res;
+        });
+      },
+      now: () => Date.now(),
+      wallClockTriggerMs: 30_000,
+    });
+
+    const p = runner.dispatch(dispatchArgs(makeEvents()));
+    await flushMicrotasks(5);
+    expect(runner.hasActiveQuery("conv-stale")).toBe(true);
+    expect(runner.hasWarmQuery?.("conv-stale")).toBe(false);
+
+    // Stop / disconnect arrives mid-startup while queryFactory is awaiting DB/workspace
+    runner.closeConversation("conv-stale", "disconnected");
+    resolveFactory(mock.query);
+    await p;
+    await flushMicrotasks(10);
+
+    expect(closeSpy).toHaveBeenCalledOnce();
+    expect(runner.hasActiveQuery("conv-stale")).toBe(false);
+    expect(runner.activeQueriesSize()).toBe(0);
+    expect(pushed).toHaveLength(0);
   });
 });

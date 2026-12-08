@@ -108,7 +108,9 @@ import { FULL_TEXT_CAP_BYTES } from "./kb-document-resolver";
 import { applyPrefillGuard } from "./agent-prefill-guard";
 import {
   loadConversationHistory,
-  buildReplayPrompt,
+  formatConversationHistoryBlock,
+  REBUILD_TELEMETRY_OPS,
+  type LoadConversationHistoryResult,
 } from "./messages/conversation-history";
 import { updateConversationFor } from "./conversation-writer";
 import { releaseSlot, SLOT_STALENESS_THRESHOLD_SECONDS } from "./concurrency";
@@ -942,6 +944,9 @@ async function startAgentSessionInner(
   skipSessionEnded?: boolean,
   /** #11303 — no human is present to answer a review card (the auto-sync seam): gated platform tools are denied at once. */
   nonInteractive?: boolean,
+  /** #13389 — optional sanitized `<prior-conversation>` block kept separate from
+   *  `userMessage` so `selectChapter` routes on the clean live question. */
+  replayPrefix?: string,
 ): Promise<void> {
   // #8211 quiet-window — refuse a NEW agent session while the kill-switch is on.
   // MUST be the first statement, ABOVE the repo-readiness read and the
@@ -2169,6 +2174,11 @@ are the requirements to implement.`;
         void _exhaustive;
       }
     }
+    if (replayPrefix) {
+      prompt = leaderChapterFor
+        ? `${replayPrefix}\n\n${prompt}`
+        : `${replayPrefix}\n\nNew message from user: ${prompt}`;
+    }
     void leaderChapterFor;
 
     // Build the SDK Options through `buildAgentQueryOptions` so the
@@ -3386,6 +3396,28 @@ async function sendUserMessageInner(
     return;
   }
 
+  const reportLegacyHistoryRebuildFailure = (
+    spec:
+      | typeof REBUILD_TELEMETRY_OPS.legacyStaleResumeFailed
+      | typeof REBUILD_TELEMETRY_OPS.legacyColdStartFailed,
+    res: Extract<LoadConversationHistoryResult, { ok: false }>,
+  ) => {
+    reportSilentFallback(null, {
+      feature: spec.feature,
+      op: spec.op,
+      message: spec.message,
+      tags: res.pgCode ? { pg_code: res.pgCode } : undefined,
+      extra: {
+        userId,
+        conversationId,
+        elapsedMs: res.elapsedMs,
+        errName: res.errName,
+        pgCode: res.pgCode,
+        timedOut: res.timedOut,
+      },
+    });
+  };
+
   // Legacy single-leader flow (conversation has explicit domain_leader)
   if (resumeSessionId) {
     await markTurnStarted();
@@ -3399,53 +3431,52 @@ async function sendUserMessageInner(
       conversationContext, // Pass context so system prompt includes document (#2430)
     ).catch(async (err) => {
       log.warn({ err }, "SDK resume failed, falling back to message replay");
-      // Clear stale session_id
+      // Clear stale session_id (CAS-guarded on the failed session_id)
       const { ok: clearOk } = await updateConversationFor(
         userId,
         conversationId,
         { session_id: null },
-        { feature: "agent-runner", op: "clear-stale-session-id" },
+        {
+          feature: "agent-runner",
+          op: "clear-stale-session-id",
+          onlyIfSessionId: resumeSessionId,
+        },
       );
       if (!clearOk) {
         log.error({ conversationId }, "Failed to clear session_id");
       }
 
-      // Load history and build replay prompt (#13389 / #9544 shared helper)
+      // Load history and format replay block (#13389 / #9544 shared helper).
+      // Pass `replayPrefix` separately from `augmentedContent` so chapter
+      // routing (`selectChapter`, 256-char cap) receives the live question.
       const historyResult = await loadConversationHistory(
         userId,
         conversationId,
         { excludeMessageId: messageId },
       );
       if (!historyResult.ok) {
-        reportSilentFallback(null, {
-          feature: "agent-runner",
-          op: "stale-resume-history-rebuild-failed",
-          message:
-            "Legacy agent-runner stale resume — failed to load database messages; continuing without prior history",
-          tags: historyResult.pgCode ? { pg_code: historyResult.pgCode } : undefined,
-          extra: {
-            userId,
-            conversationId,
-            elapsedMs: historyResult.elapsedMs,
-            errName: historyResult.errName,
-            pgCode: historyResult.pgCode,
-            timedOut: historyResult.timedOut,
-          },
-        });
+        reportLegacyHistoryRebuildFailure(
+          REBUILD_TELEMETRY_OPS.legacyStaleResumeFailed,
+          historyResult,
+        );
       }
-      const replayPrompt = historyResult.ok
-        ? buildReplayPrompt(historyResult.messages, augmentedContent, {
+      const replayPrefix = historyResult.ok
+        ? formatConversationHistoryBlock(historyResult.messages, {
             hadMoreThanLimit: historyResult.hadMoreThanLimit,
-          })
-        : augmentedContent;
+          })?.block
+        : undefined;
 
       startAgentSession(
         userId,
         conversationId,
         (conv.domain_leader as DomainLeaderId) ?? undefined,
         undefined,
-        replayPrompt,
+        augmentedContent,
         conversationContext, // Pass context so system prompt includes document (#2430)
+        undefined,
+        undefined,
+        undefined,
+        replayPrefix,
       ).catch(handleSessionError);
     });
   } else {
@@ -3459,37 +3490,29 @@ async function sendUserMessageInner(
       { excludeMessageId: messageId, tenant: sendTenant },
     );
     if (!historyResult.ok) {
-      reportSilentFallback(null, {
-        feature: "agent-runner",
-        op: "cold-start-history-rebuild-failed",
-        message:
-          "Legacy agent-runner cold start — failed to load database messages; continuing without prior history",
-        tags: historyResult.pgCode ? { pg_code: historyResult.pgCode } : undefined,
-        extra: {
-          userId,
-          conversationId,
-          elapsedMs: historyResult.elapsedMs,
-          errName: historyResult.errName,
-          pgCode: historyResult.pgCode,
-          timedOut: historyResult.timedOut,
-        },
-      });
+      reportLegacyHistoryRebuildFailure(
+        REBUILD_TELEMETRY_OPS.legacyColdStartFailed,
+        historyResult,
+      );
     }
     await markTurnStarted();
-    const prompt =
-      historyResult.ok && historyResult.messages.length > 0
-        ? buildReplayPrompt(historyResult.messages, augmentedContent, {
-            hadMoreThanLimit: historyResult.hadMoreThanLimit,
-          })
-        : augmentedContent;
+    const replayPrefix = historyResult.ok
+      ? formatConversationHistoryBlock(historyResult.messages, {
+          hadMoreThanLimit: historyResult.hadMoreThanLimit,
+        })?.block
+      : undefined;
 
     startAgentSession(
       userId,
       conversationId,
       (conv.domain_leader as DomainLeaderId) ?? undefined,
       undefined,
-      prompt,
+      augmentedContent,
       conversationContext, // Pass context so system prompt includes document (#2430)
+      undefined,
+      undefined,
+      undefined,
+      replayPrefix,
     ).catch(handleSessionError);
   }
 }

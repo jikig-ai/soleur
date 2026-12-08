@@ -1357,6 +1357,12 @@ export interface SoleurGoRunnerDeps {
 export interface SoleurGoRunner {
   dispatch(args: DispatchArgs): Promise<DispatchResult>;
   hasActiveQuery(conversationId: string): boolean;
+  /**
+   * Warm-only query check (`activeQueries.has(id)` only — excludes in-flight
+   * `startingQueries` cold starts). Optional so existing test stubs that only
+   * mock `hasActiveQuery` stay compatible.
+   */
+  hasWarmQuery?(conversationId: string): boolean;
   activeQueriesSize(): number;
   reapIdle(): number;
   closeConversation(conversationId: string, reason?: CloseQueryReason): void;
@@ -2051,7 +2057,10 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
   // `queryFactory` construction AND the cold turn's initial push/park so
   // concurrent sends on the same conversation serialize cleanly and cannot
   // spawn dual SDK subprocesses or steal `pendingReplayContext`.
-  const startingQueries = new Map<string, Promise<void>>();
+  const startingQueries = new Map<
+    string,
+    { promise: Promise<void>; cancelled: boolean }
+  >();
   const now = deps.now ?? (() => Date.now());
   const idleReapMs = deps.idleReapMs ?? DEFAULT_IDLE_REAP_MS;
   const wallClockTriggerMs = deps.wallClockTriggerMs ?? DEFAULT_WALL_CLOCK_TRIGGER_MS;
@@ -3213,21 +3222,10 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     state: ActiveQuery,
     userMessage: string,
   ): void {
-    const wrapped = wrapUserInput(userMessage, state.persona, state.crmLead);
-    const replayPrefix = state.pendingReplayContext;
-    state.pendingReplayContext = null;
-    const content = replayPrefix ? `${replayPrefix}\n\n${wrapped}` : wrapped;
-    const sdkUserMessage: SDKUserMessage = {
-      type: "user",
-      message: {
-        role: "user",
-        content,
-        // biome-ignore lint/suspicious/noExplicitAny: SDK MessageParam accepts string|array
-      } as any,
-      parent_tool_use_id: null,
-      session_id: state.sessionId ?? "",
-    };
-    state.inputQueue.push(sdkUserMessage);
+    pushStructuredUserMessage(
+      state,
+      wrapUserInput(userMessage, state.persona, state.crmLead),
+    );
   }
 
   async function dispatch(args: DispatchArgs): Promise<DispatchResult> {
@@ -3236,7 +3234,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     // #13389 / CTO T7 — serialize behind any in-flight cold start for this
     // conversation before inspecting `activeQueries`.
     while (startingQueries.has(conversationId)) {
-      await startingQueries.get(conversationId)?.catch(() => {});
+      await startingQueries.get(conversationId)?.promise.catch(() => {});
     }
 
     let state = activeQueries.get(conversationId);
@@ -3260,9 +3258,10 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       const barrierPromise = new Promise<void>((res) => {
         resolveBarrier = res;
       });
-      startingQueries.set(conversationId, barrierPromise);
+      const startEntry = { promise: barrierPromise, cancelled: false };
+      startingQueries.set(conversationId, startEntry);
       releaseStartBarrier = () => {
-        if (startingQueries.get(conversationId) === barrierPromise) {
+        if (startingQueries.get(conversationId) === startEntry) {
           startingQueries.delete(conversationId);
         }
         resolveBarrier();
@@ -3360,9 +3359,6 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
           },
         });
       } catch (err) {
-        // Release the single-flight barrier BEFORE rethrowing so the caller's
-        // catch sees `!hasActiveQuery(conversationId)` (preserving status revert).
-        releaseStartBarrier?.();
         // #5394 — a RepoNotReadyError (repo cloning/error) is an expected,
         // benign dispatch block, NOT an incident. Skip the Sentry mirror at
         // THIS site too (the dispatch catch in cc-dispatcher logs an info
@@ -3387,6 +3383,22 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
           });
         }
         throw err;
+      }
+
+      // If Stop / WS disconnect / SIGTERM cancelled this conversation while
+      // `queryFactory` was awaiting DB/workspace startup, tear down the newly
+      // constructed SDK query immediately without registering or pushing a turn.
+      if (startEntry.cancelled) {
+        try {
+          query.close();
+        } catch {
+          // Best-effort close on cancelled cold start
+        }
+        inputQueue.close();
+        return {
+          queryReused: false,
+          resumeSessionId: undefined,
+        };
       }
 
       // #3436 Phase 3.B — chapter-chunked PDF context. Captured at
@@ -3481,10 +3493,6 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         cwdVerifyLoop: null,
       };
       activeQueries.set(conversationId, state);
-
-      // Background consumer. `void` so dispatch() doesn't block on it;
-      // the promise is awaited implicitly on reap/close.
-      void consumeStream(state, persistActiveWorkflow);
     } else {
       // Re-arm events for the new dispatch so the caller's listeners
       // target the current user's WS session. Reset per-turn diagnostic
@@ -3606,6 +3614,12 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
         chapterRouted: state.chapterChunkedContext !== null,
       };
       emitCostCapPrompt(state);
+      // Release barrier BEFORE starting `consumeStream` so a fast stale-resume
+      // error never observes this dispatch's own `startingQueries` entry.
+      releaseStartBarrier?.();
+      if (!queryReused && !state.closed) {
+        void consumeStream(state, persistActiveWorkflow);
+      }
       return {
         queryReused,
         resumeSessionId: state.sessionId ?? undefined,
@@ -3627,6 +3641,14 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
       }
     } else {
       pushUserMessage(state, userMessage);
+    }
+
+    // Release barrier BEFORE starting `consumeStream` so a fast stale-resume
+    // error (e.g. right after `dispatchChapterRouted`) never self-supersedes
+    // via `hasActiveQuery(conversationId)`.
+    releaseStartBarrier?.();
+    if (!queryReused && !state.closed) {
+      void consumeStream(state, persistActiveWorkflow);
     }
 
     return {
@@ -3913,6 +3935,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
           .filter((s) => s.length > 0)
           .join("\n");
 
+        if (state.closed) return;
         pushStructuredUserMessage(state, [
           {
             type: "text",
@@ -4027,6 +4050,10 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     return activeQueries.has(conversationId) || startingQueries.has(conversationId);
   }
 
+  function hasWarmQuery(conversationId: string): boolean {
+    return activeQueries.has(conversationId);
+  }
+
   function activeQueriesSize(): number {
     return activeQueries.size;
   }
@@ -4064,6 +4091,10 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
     conversationId: string,
     reason?: CloseQueryReason,
   ): void {
+    const pendingStart = startingQueries.get(conversationId);
+    if (pendingStart) {
+      pendingStart.cancelled = true;
+    }
     const state = activeQueries.get(conversationId);
     if (!state) return;
     state.closed = true;
@@ -4072,6 +4103,9 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
 
   function closeAllForShutdown(): number {
     let closed = 0;
+    for (const pendingStart of startingQueries.values()) {
+      pendingStart.cancelled = true;
+    }
     for (const state of Array.from(activeQueries.values())) {
       // #5371 — `closeQuery` has no body-level `state.closed` guard (the
       // three other callers set it before calling). Skip entries already
@@ -4298,6 +4332,7 @@ export function createSoleurGoRunner(deps: SoleurGoRunnerDeps): SoleurGoRunner {
   return {
     dispatch,
     hasActiveQuery,
+    hasWarmQuery,
     activeQueriesSize,
     reapIdle,
     closeConversation,

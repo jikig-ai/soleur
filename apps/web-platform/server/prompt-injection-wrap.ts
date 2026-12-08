@@ -88,8 +88,10 @@ export function wrapUserInput(
   persona: "command_center" | "support" = "command_center",
   crmLead = false,
 ): string {
-  const stripped = userMessage.replace(CONTROL_CHAR_RE, "");
-  const capped = stripped.slice(0, MAX_USER_INPUT_CHARS);
+  const stripped = userMessage
+    .replace(CONTROL_CHAR_RE, "")
+    .replace(UNICODE_SEPARATORS_RE, "");
+  const capped = safeSliceUtf16(stripped, MAX_USER_INPUT_CHARS);
   const postamble = crmLead
     ? CRM_LEAD_POSTAMBLE
     : persona === "support"
