@@ -68,7 +68,7 @@ fetch_all() {
   # --disable does not cover these: a CA override could accept a forged
   # api.cloudflare.com certificate and a key log would record the session keys.
   unset CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR SSLKEYLOGFILE
-  local page=1 pages=1 acc='[]' body per_page=50
+  local page=1 pages=1 got acc='[]' body per_page=50
   while (( page <= pages )); do
     body="$(curl --disable --noproxy '*' --proto '=https' -sS --fail-with-body --max-time 30 \
       -H @<(printf 'Authorization: Bearer %s\n' "$CF_AUDIT_TOKEN") \
@@ -78,26 +78,36 @@ fetch_all() {
     acc="$(printf '%s\n%s\n' "$acc" "$body" | jq -ecs '.[0] + .[1].result')" || die "GET ${what}: could not merge page ${page}"
     # No total_pages is one page only when that page is not full; a full page
     # without it may hide more holders. Cloudflare answers an empty collection
-    # with total_pages 0: that is one empty page, but only on page 1 with an
-    # empty result; a 0 beside any holder stays unreadable.
-    pages="$(jq -er --argjson pp "$per_page" --argjson pg "$page" '(.result | length) as $n
+    # with total_pages 0 and total_count 0 (measured 2026-12-08): that is one
+    # empty page, but only on page 1, with an empty result and a total_count of
+    # exactly 0; a 0 beside any holder, or beside a non-zero or absent count,
+    # stays unreadable.
+    got="$(jq -er --argjson pp "$per_page" --argjson pg "$page" '(.result | length) as $n
+      | .result_info.total_count as $tc
       | (.result_info.total_pages // (if $n < $pp then 1 else "missing" end))
-      | (if . == 0 and $n == 0 and $pg == 1 then 1 else . end)
+      | (if . == 0 and $n == 0 and $pg == 1 and $tc == 0 then 1 else . end)
       | select(type == "number" and . >= 1 and . <= 1000 and . == floor)' <<<"$body")" \
       || die "GET ${what}: unreadable result_info.total_pages"
+    # The count is page 1's: a later page that disagrees means the listing moved
+    # under the walk, and a holder may have crossed a page boundary unseen.
+    if (( page == 1 )); then pages="$got"
+    elif (( got != pages )); then die "GET ${what}: total_pages changed from ${pages} to ${got} on page ${page}"
+    fi
     page=$((page + 1))
   done
   printf '%s\n' "$acc"
 }
 
-# Permission-group names that confer custody. Cloudflare names them
-# "<Thing> Write" (dashboard: Edit).
+# Custody names come in two shapes, and every name (token group, member role,
+# policy group) is tested against both lists. This one holds the
+# "<Thing> Write" groups (dashboard: Edit). A name on neither list reads as
+# harmless: see #13783 for failing closed on unknown names instead.
 DANGER='^(Workers Scripts|Account API Tokens|API Tokens|User API Tokens|Pages|Workers Routes|DNS|Zone|Workers Custom Domains|Account Settings|Workers Builds Configuration|Workers Tail|Workers CI) (Write|Edit)$'
-# Role names that confer custody: legacy roles, and the same names used as
-# permission groups in a member's or a user group's policies. The newer Workers
-# groups end in Admin or Editor, not Write: Workers Editor, Individual Workers
-# Admin/Editor, Workers Namespace Admin/Editor (live permission_groups listing,
-# 2026-12-08), and the Developer Platform roles that carry them.
+# Exact names: roles, and the permission groups that do not end in Write. The
+# newer Workers groups end in Admin or Editor: Workers Editor, Individual
+# Workers Admin/Editor, Workers Namespace Admin/Editor (live permission_groups
+# listing, 2026-12-08). Developer Platform Admin/Editor are roles the account's
+# members held on 2026-12-08; their deploy rights are assumed, not measured.
 DANGER_ROLE='^(Super Administrator - All Privileges|Administrator|Workers Admin|Workers Editor|Individual Workers Admin|Individual Workers Editor|Workers Namespace Admin|Workers Namespace Editor|Workers Platform Admin|Cloudflare Workers Admin|Developer Platform Admin|Developer Platform Editor|Cloudflare Pages|Pages Admin|DNS|Zone Admin|Domain Administrator|Domain DNS)$'
 
 tokens="$(fetch_all tokens tokens)"
