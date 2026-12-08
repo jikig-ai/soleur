@@ -39,7 +39,10 @@
 #   sensitive-path     a changed path matches SENSITIVE_PATH_RE (A2)
 #   legal-path         a changed path is under docs/legal/ or knowledge-base/legal/ (A2)
 #   test-path          a changed path is a test or fixture path (A2)
-#   added-words        the word diff V..F adds any word: rewording is not eligible (A1)
+#   added-words        the word diff V..F adds any word: rewording is not eligible (A1);
+#                      a fix that moves or re-indents text is not a pure word deletion
+#                      either (a hunk with no removed token, a line join or split, an
+#                      inserted line, a deleted blank-only line, a changed indent)
 #   prohibition-word   a removed word is a prohibition word; `n't` reads as ` not` (A3)
 #   code-text          a changed old-side line sits inside a fenced block (``` or ~~~,
 #                      fence lines included) in V's copy, or a removed token is not a
@@ -189,31 +192,26 @@ for _path in "${PATHS[@]}"; do if [[ "$_path" =~ $TEST_PATH_RE ]]; then ineligib
 # `^\+\+\+ ` prefix test: a content line whose added token run starts `++ ` would
 # render `+++ …` and be dropped by a prefix test — an undercount in the unsafe
 # direction. Measured on 77ac470c4e: 4 `+` lines, one of them the `+++ b/…` header.
-# NO-HUNK FAIL-CLOSED lives in ONE place, the per-path `-U0` check below (2026-12-08):
-# a files-level count here (`diff --git` blocks that reached a hunk == changed paths)
-# was removed as redundant. Both reads run on the same V..F with the same DIFF_FLAGS
-# and --no-renames, so no input was found that empties one and not the other (probed:
-# a mode-only change, whitespace-only edits, a dropped final newline). Every word-scan
-# verdict is ineligible, so an emptied word diff falls through to the per-path check
-# and fails there. Keep the two reads' flags identical: a flag added to this read alone
-# reopens the gap the count used to close.
+# No-hunk fail-closed: the per-path `_hunks` check below; both reads share DIFF_FLAGS.
+# A hunk with no `-` token changed only whitespace (an un-indent, a line join, a deleted
+# blank line): that moves text, it deletes no word, so it counts as added-words (WS).
 # LC_ALL=C: byte semantics, so the curly-quote byte sequences below match literally.
 git -c core.quotePath=false diff "${DIFF_FLAGS[@]}" --word-diff=porcelain --word-diff-regex='[^[:space:]]+' \
   --no-renames "$V" "$F" >"$TMPD/words" || git_error "word diff ${V} ${F}"
 WORDS="$(LC_ALL=C awk -v pw="$PROHIBITION_WORDS" '
   BEGIN {
     n = split(pw, w, " "); for (i = 1; i <= n; i++) P[w[i]] = 1
-    hdr = 0; added = 0; hit = 0; code = 0
+    hdr = 0; added = 0; hit = 0; code = 0; inh = 0; minus = 0; ws = 0
     q = "\047"; ldq = "\342\200\234"; rdq = "\342\200\235"; lsq = "\342\200\230"; rsq = "\342\200\231"
     # A plain word: optional opening quote/paren, a letter, letters/apostrophes/hyphens,
     # optional closing punctuation (ruling RV1). Curly quotes are folded to ASCII first.
     word_re = "^[(\"" q "]*[A-Za-z][A-Za-z" q "-]*[)\"" q ".,;:!?]*$"
   }
-  /^diff --git / { hdr = 1; next }
-  hdr && /^@@/  { hdr = 0; next }
+  /^diff --git / { if (inh && !minus) ws = 1; inh = 0; hdr = 1; next }
+  /^@@/ && (hdr || inh) { if (inh && !minus) ws = 1; hdr = 0; inh = 1; minus = 0; next }
   hdr           { next }
   /^\+/ { s = substr($0, 2); added += split(s, a, " "); next }
-  /^-/  { s = substr($0, 2); m = split(s, t, " ")
+  /^-/  { minus = 1; s = substr($0, 2); m = split(s, t, " ")
           for (i = 1; i <= m; i++) {
             tok = t[i]; gsub(ldq "|" rdq, "\"", tok); gsub(lsq "|" rsq, q, tok)
             if (tok !~ word_re) code = 1
@@ -222,13 +220,10 @@ WORDS="$(LC_ALL=C awk -v pw="$PROHIBITION_WORDS" '
           s = tolower(s); gsub("n(" q "|" rsq ")t", " not", s)
           gsub(/[^a-z]+/, " ", s); m = split(s, t, " ")
           for (i = 1; i <= m; i++) if (t[i] in P) hit = 1; next }
-  END { print added " " hit " " code }' "$TMPD/words")" || git_error "word diff scan"
-read -r ADDED HIT CODE <<<"$WORDS"
-[[ "${ADDED:-x}" =~ ^[0-9]+$ && "${HIT:-x}" =~ ^[01]$ && "${CODE:-x}" =~ ^[01]$ ]] \
+  END { if (inh && !minus) ws = 1; print added " " hit " " code " " ws }' "$TMPD/words")" || git_error "word diff scan"
+read -r ADDED HIT CODE WS <<<"$WORDS"
+[[ "${ADDED:-x}" =~ ^[0-9]+$ && "${HIT:-x}" =~ ^[01]$ && "${CODE:-x}" =~ ^[01]$ && "${WS:-x}" =~ ^[01]$ ]] \
   || git_error "word diff scan output '${WORDS}'"
-[[ "$ADDED" -eq 0 ]] || ineligible added-words
-[[ "$HIT" -eq 0 ]] || ineligible prohibition-word
-[[ "$CODE" -eq 0 ]] || ineligible code-text
 
 # ── code-text: a changed old-side line inside a fenced block in V's copy (RV1) ────
 # Old-side lines come from the `@@ -a,b` headers of a -U0 diff (b omitted = 1; b = 0
@@ -236,11 +231,24 @@ read -r ADDED HIT CODE <<<"$WORDS"
 # ^[[:space:]]*(```|~~~) opens or closes a fence and itself counts as inside.
 # `_hunks -gt 0` is the script's only no-hunk fail-closed (see the word-diff comment):
 # a changed path whose diff parsed no hunk means something emptied the reads.
+# The same read feeds added-words (EQ1): a word deletion keeps each line (new count =
+# old count, same leading whitespace) or drops whole lines (new count 0, not only blank
+# ones); any other hunk joins, splits, inserts or re-indents text.
+U0_WS=0; U0_FENCE=0
 for _path in "${PATHS[@]}"; do
   git cat-file -p "${V}:${_path}" >"$TMPD/vblob" || git_error "read ${_path} at ${V}"
   git -c core.quotePath=false diff "${DIFF_FLAGS[@]}" -U0 --no-renames "$V" "$F" -- ":(literal)${_path}" \
     >"$TMPD/u0" || git_error "diff -U0 ${V} ${F} -- ${_path}"
   _fence="$(LC_ALL=C awk -v vblob="$TMPD/vblob" '
+    function count(r,   c) { c = 1; if (index(r, ",")) c = substr(r, index(r, ",") + 1); return c + 0 }
+    function lead(x) { match(x, /^[[:space:]]*/); return substr(x, 1, RLENGTH) }
+    function fin(   i, blank) {
+      if (!inh) return
+      inh = 0
+      if (nb == 0) { blank = 1; for (i = 1; i <= nr; i++) if (rm[i] ~ /[^[:space:]]/) blank = 0; if (blank) ws = 1 }
+      else if (nb != ob) ws = 1
+      else for (i = 1; i <= nr; i++) if (lead(rm[i]) != lead(ad[i])) ws = 1
+    }
     BEGIN {
       open = 0; nl = 0
       while ((getline line < vblob) > 0) {
@@ -248,22 +256,34 @@ for _path in "${PATHS[@]}"; do
         if (f) open = !open
         inside[nl] = (f || open)
       }
-      close(vblob); hunks = 0; hit = 0
+      close(vblob); hunks = 0; hit = 0; ws = 0; inh = 0
     }
+    /^diff --git / { fin(); next }
     /^@@ -[0-9]+(,[0-9]+)? / {
-      hunks++; o = $2; sub(/^-/, "", o)
-      a = o; b = 1
-      if (index(o, ",")) { a = substr(o, 1, index(o, ",") - 1); b = substr(o, index(o, ",") + 1) }
-      a += 0; b += 0
+      fin(); hunks++; inh = 1; nr = 0; na = 0
+      o = $2; sub(/^-/, "", o); n = $3; sub(/^\+/, "", n)
+      ob = count(o); nb = count(n)
+      a = o; if (index(o, ",")) a = substr(o, 1, index(o, ",") - 1)
+      a += 0; b = ob
       if (b == 0) { if (inside[a]) hit = 1 }
       else for (i = a; i < a + b; i++) if (inside[i]) hit = 1
+      next
     }
-    END { print hunks " " hit }' "$TMPD/u0")" || git_error "fence scan ${_path}"
-  read -r _hunks _fhit <<<"$_fence"
-  [[ "${_hunks:-x}" =~ ^[0-9]+$ && "${_fhit:-x}" =~ ^[01]$ ]] || git_error "fence scan output '${_fence}'"
+    inh && /^-/  { rm[++nr] = substr($0, 2); next }
+    inh && /^\+/ { ad[++na] = substr($0, 2); next }
+    END { fin(); print hunks " " hit " " ws }' "$TMPD/u0")" || git_error "fence scan ${_path}"
+  read -r _hunks _fhit _ws <<<"$_fence"
+  [[ "${_hunks:-x}" =~ ^[0-9]+$ && "${_fhit:-x}" =~ ^[01]$ && "${_ws:-x}" =~ ^[01]$ ]] \
+    || git_error "fence scan output '${_fence}'"
   [[ "$_hunks" -gt 0 ]] || git_error "diff -U0 parsed no hunk for ${_path}"
-  [[ "$_fhit" -eq 0 ]] || ineligible code-text
+  [[ "$_ws" -eq 0 ]] || U0_WS=1
+  [[ "$_fhit" -eq 0 ]] || U0_FENCE=1
 done
+
+# The token verdicts, in REASONS order, after both reads.
+[[ "$ADDED" -eq 0 && "$WS" -eq 0 && "$U0_WS" -eq 0 ]] || ineligible added-words
+[[ "$HIT" -eq 0 ]] || ineligible prohibition-word
+[[ "$CODE" -eq 0 && "$U0_FENCE" -eq 0 ]] || ineligible code-text
 
 # ── the CI-Red-Fix trailer (parsed once; checked after test-file-changed) ─────────
 TRAILER_OK=1

@@ -21,9 +21,11 @@
 # someone re-applies the matrix. Procedure: copy the script, apply one mutation, point a
 # copy of this suite's SUT= at it, run it, and expect rc 1 with at least the named rows
 # red. Each item is the mutation that should redden at least the named rows.
-# LAST APPLICATION: 2026-12-08. All 22 mutants reddened their named rows (19 for items
-# 1-14, where items 11-14 hold two or three mutants each, plus the three of item 15);
-# the control run was green at 75 assertions, 0 failed.
+# LAST APPLICATION: 2026-12-08. Items 1-15: all 22 mutants reddened their named rows (19
+# for items 1-14, where items 11-14 hold two or three mutants each, plus the three of
+# item 15); the control run was green at 75 assertions, 0 failed. Item 16 (EQ1, applied
+# when its rows landed): all 7 mutants reddened their named rows; the control run was
+# green at 83 assertions, 0 failed.
 #   1 skip added-words              -> 77ac470c4e/5f073f2417 twins, added-words row
 #   2 skip the (P[1-3]) subject     -> f914b39541/c45b5c187f twins, closes-finding row
 #   3 drop a prohibition word       -> prohibition-word rows (+ review-tier-parity pin 4)
@@ -46,6 +48,13 @@
 #  15 let `degraded` cover -> 'degraded 2/3 agents' row; let `reduced` cover -> 'reduced
 #     2/2 agents' row; let `degraded` cover AND count as the escalation -> both of those
 #     plus the 'degraded 8/9 agents' escalation row (values as the trailer writer derives)
+#  16 whitespace moves (EQ1), seven mutants: drop the word-diff no-`-`-token hunk check ->
+#     trailing hard-break row; drop the -U0 indent check -> un-indent-beside-a-deletion
+#     row; drop the -U0 count check -> join-beside-a-deletion row; drop the -U0 blank-only
+#     check -> blank-line-beside-a-deletion row; drop the -U0 verdict -> those three rows;
+#     drop both the word-diff and -U0 verdicts -> all seven whitespace rows; compare whole
+#     lines instead of leading whitespace -> indented-word-deletion eligible row (and the
+#     other eligible rows)
 set -uo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
@@ -113,7 +122,7 @@ gx() { assert_fixture_dir "$R"; git -C "$R" "$@"; }
 
 TEST_FILE="plugins/x/test/guide.test.sh"
 RSQ=$'\342\200\231'   # U+2019, the curly apostrophe, as bytes (locale-independent)
-GUIDE_V1=$'# Guide\n\nThe guide explains alpha beta gamma delta epsilon.\nA rule: you must never skip the zeta step.\nReaders `cannot` see the eta note.\nSecond line with GUIDE_TOKEN here.\nWriters don\'t touch theta and can'"$RSQ"$'t touch iota.\nThe check refused kappa.\nRun `lint-fast` then lambda ! mu || nu.\n\n```bash\necho omicron pi\n```\n'
+GUIDE_V1=$'# Guide\n\nThe guide explains alpha beta gamma delta epsilon.\nA rule: you must never skip the zeta step.\nReaders `cannot` see the eta note.\nSecond line with GUIDE_TOKEN here.\nWriters don\'t touch theta and can'"$RSQ"$'t touch iota.\nThe check refused kappa.\n- A list item rho.\n  - a nested item sigma tau.\nRun `lint-fast` then lambda ! mu || nu.\n\n```bash\necho omicron pi\n```\n'
 
 wfile() {  # $1 = repo-relative path, $2 = content
   assert_fixture_dir "$R"
@@ -361,6 +370,56 @@ standard_prefix added
 wfile docs/guide.md "${GUIDE_V1/gamma/omega}"
 candidate "review: reword the cited line (CI red)"
 expect "a one-word rewording" added-words
+
+# EQ1: a fix that moves or re-indents text deletes no word, so it is not eligible either.
+# Isolated whitespace changes: the word diff shows a hunk with no `-` token (and the -U0
+# read refuses the join, the un-indent and the blank-only deletion as well).
+standard_prefix ws_unindent
+wfile docs/guide.md "${GUIDE_V1/$'\n'"  - a nested"/$'\n'"- a nested"}"
+candidate "review: un-indent the nested item (CI red)"
+expect "an un-indented line (no word removed)" added-words
+
+standard_prefix ws_join
+wfile docs/guide.md "${GUIDE_V1/"rho."$'\n'"  - a"/"rho. - a"}"
+candidate "review: join two lines (CI red)"
+expect "two lines joined into one (no word removed)" added-words
+
+standard_prefix ws_blank
+wfile docs/guide.md "${GUIDE_V1/"# Guide"$'\n\n'/"# Guide"$'\n'}"
+candidate "review: drop a blank line (CI red)"
+expect "a deleted blank line (no word removed)" added-words
+
+# Only the word-diff check sees this one: trailing spaces (a markdown hard break) keep the
+# line count and the indent.
+standard_prefix ws_trailing
+wfile docs/guide.md "${GUIDE_V1/"zeta step."/"zeta step.  "}"
+candidate "review: add a hard break (CI red)"
+expect "trailing hard-break spaces added (word-diff hunk with no '-' token)" added-words
+
+# Only the -U0 read sees these: a word deletion in the same word-diff hunk hides the
+# whitespace change from the no-`-`-token check.
+standard_prefix ws_unindent_del
+wfile docs/guide.md "${GUIDE_V1/"  - a nested item sigma tau."/"- a nested item tau."}"
+candidate "review: un-indent and drop a word (CI red)"
+expect "an un-indent beside a word deletion (-U0 indent check)" added-words
+
+standard_prefix ws_join_del
+# Both lines are unindented, so only the count check (2 old lines, 1 new) can see it.
+wfile docs/guide.md "${GUIDE_V1/"the zeta step."$'\n'"Readers"/"the step. Readers"}"
+candidate "review: join and drop a word (CI red)"
+expect "a line join beside a word deletion (-U0 count check)" added-words
+
+standard_prefix ws_blank_del
+_g="${GUIDE_V1/"# Guide"$'\n\n'/"# Guide"$'\n'}"
+wfile docs/guide.md "${_g/"the zeta step"/"the step"}"
+candidate "review: drop a blank line and a word (CI red)"
+expect "a blank-line deletion beside a word deletion (-U0 blank-only check)" added-words
+
+# Green control: a word deleted from an indented line keeps its indent and stays eligible.
+standard_prefix ws_indented_ok
+wfile docs/guide.md "${GUIDE_V1/"  - a nested item sigma tau."/"  - a nested item tau."}"
+candidate "review: drop a word from the nested item (CI red)"
+expect "a word deletion on an indented line (indent kept)" eligible
 
 # ── hermetic diffs (E1): user diff config must not empty the word diff ────────────
 # Each row runs the SUT on a one-word rewording (it ADDS a word) under a config that,
@@ -712,7 +771,7 @@ fi
 # The floor counts only rows that always run: the 4 real-SHA replays are conditional.
 SELFTEST_CASES=2
 REAL=$((CASES - SELFTEST_CASES))
-CIRED_MIN_ASSERTIONS=71
+CIRED_MIN_ASSERTIONS=79
 if (( REAL < CIRED_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d real assertion(s) ran, expected >= %d.\n' \
     "$REAL" "$CIRED_MIN_ASSERTIONS" >&2
