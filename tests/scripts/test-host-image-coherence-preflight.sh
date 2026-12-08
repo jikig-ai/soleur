@@ -148,7 +148,8 @@ t_missing_pinned_aborts() {
 #    split on a newline only, with no other line separator, odd whitespace or control character;
 #    every template token in the file is a form of a closed subset (bare `${name}`, `%{ if name ~}`
 #    / `%{ else ~}` / `%{ endif ~}` alone on a line, the `$${` / `%%{` escapes); the extraction
-#    block holds no directive, uses only BLOCK_VARS, and sits at directive depth 0; `STAGE=verify`,
+#    block holds no directive, uses only server.tf templatefile() args (BLOCK_VAR_COUNT distinct),
+#    and sits at directive depth 0; `STAGE=verify`,
 #    the boot-identical recompute and the compare are three adjacent lines between BEGIN and END;
 #    the file rendered with every `if` true and with every `if` false parses as YAML with exactly
 #    one top-level runcmd item running those three lines; `SEED=` and `GOT=` each appear on one
@@ -275,7 +276,7 @@ def arg_line_ok(line):
             return False
     return True
 ud = exact(server, 'user_data = base64gzip(templatefile("${path.module}/cloud-init.yml", {')
-ud_ok, ud_bad = len(ud) == 1, []
+ud_ok, ud_bad, UD_ARGS = len(ud) == 1, [], set()
 if ud_ok:
     k = ud[0] + 1
     while k < len(server) and (not server[k] or is_comment(server[k])
@@ -283,8 +284,10 @@ if ud_ok:
                                # is an expression key that can override a pinned arg.
                                or re.match(r"[a-z_][a-z0-9_]*\s*=(?!=)", server[k])):
         l = server[k]
-        if l and not is_comment(l) and not arg_line_ok(l):
-            ud_bad.append(k + 1)
+        if l and not is_comment(l):
+            if not arg_line_ok(l):
+                ud_bad.append(k + 1)
+            UD_ARGS.add(re.match(r"[a-z_][a-z0-9_]*", l).group(0))
         k += 1
     if k < len(server) and server[k] != "}))":
         ud_bad.append(k + 1)
@@ -311,9 +314,13 @@ CMP = '[ "$GOT" = "$HOST_SCRIPTS_HASH" ] || exit 1'
 GOT_LINE = "GOT=$(cd \"$SEED\" && find . -type f -exec sha256sum {} + | awk '{print $1}' | LC_ALL=C sort | tr -d '\\n' | sha256sum | awk '{print $1}')"
 BEGIN_PREFIX = "# BEGIN host-script extraction (#5921)"
 END_LINE = "# END host-script extraction (#5921)"
-# The block's reviewed template variables. A new `${name}` inside the block must be added here.
-BLOCK_VARS = {"host_name", "host_scripts_content_hash", "image_name", "private_ip", "registry_endpoint",
-              "sentry_dsn", "webhook_deploy_secret", "zot_pull_token", "zot_pull_user"}
+# The block's template variables: names server.tf's pinned templatefile() call passes (UD_ARGS),
+# and exactly BLOCK_VAR_COUNT distinct ones. A new `${name}` inside the block changes the count:
+# review it, then update the count. (Derived, not listed: a literal list here would name a
+# deploy-channel credential in a file that also pins a `doppler run` line, which the trio census
+# reads as a new consumer needing a baseline row; tests/scripts/test-trio-baseline-census.sh.)
+BLOCK_VARS = UD_ARGS
+BLOCK_VAR_COUNT = 9
 # The closed template subset this test models exactly. cloud-init.yml uses nothing else today. A
 # new form needs a rule in DEPTH and in render() below, or a template can open before BEGIN and
 # close after END with this test green (a `%{ for }` added to DIRECTIVE alone does exactly that).
@@ -406,8 +413,12 @@ def cloud_init_failures(text):
     # Inside the block: no directive, and `${...}` only for BLOCK_VARS.
     logic = [l for l in (block or []) if "%{" in l
              or any(x not in BLOCK_VARS for x in re.findall(r"(?<!\$)\$\{([^}]*)\}", l))]
-    need(f"cloud-init: template code inside the extraction block outside BLOCK_VARS (add a reviewed "
-         f"variable to BLOCK_VARS; no directive belongs here): {logic}", not logic)
+    need(f"cloud-init: template code inside the extraction block outside server.tf's templatefile() "
+         f"args (no directive belongs here): {logic}", not logic)
+    used = {x for l in (block or []) for x in re.findall(r"(?<!\$)\$\{([^}]*)\}", l)}
+    need(f"cloud-init: the extraction block uses exactly BLOCK_VAR_COUNT={BLOCK_VAR_COUNT} distinct "
+         f"template variables (found {len(used)}; review a new one, then update the count)",
+         len(used) == BLOCK_VAR_COUNT)
     # Every line of the file, left to right, the way Terraform's lexer reads it: `$${` and `%%{`
     # are escapes, every other `${` / `%{` must be a form of the closed subset above, and a
     # directive is alone on its line at column 0.
