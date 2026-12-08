@@ -203,7 +203,7 @@ args="$*"
 echo "doppler $args" >> "${STUB_CALLS:?}"
 
 case "$args" in
-  "secrets download --no-file --format json -p soleur-infra-privileged -c prd")
+  "secrets download --no-file --no-fallback --format json -p soleur-infra-privileged -c prd")
     # (#13627 F1) A failing download writes STUB_DOWNLOAD_STDERR to stderr first, the way a
     # Doppler auth error can quote the token prefix; the loader must keep it out of the log.
     if [[ "${STUB_DOWNLOAD_RC:-0}" != "0" ]]; then
@@ -1340,9 +1340,40 @@ _h_refused() { # <verdict> — the loader refused with <verdict>, exit 1, before
 H_CFGDIR="DOPPLER_CONFIG""_DIR"
 # The D11b S1 names, joined like dc_clienv_* above, so no steering name sits literally beside
 # run_loader's env -i list.
-H_S1_NAMES=("HTTPS""_PROXY" "https""_proxy" "HTTP""_PROXY" "http""_proxy" "ALL""_PROXY" "all""_proxy" "SSL_CERT""_FILE" "SSL_CERT""_DIR")
+# DOPPLER_PASSPHRASE (#13627 review) keys the CLI's on-disk fallback copy, so it is refused too.
+H_S1_NAMES=("HTTPS""_PROXY" "https""_proxy" "HTTP""_PROXY" "http""_proxy" "ALL""_PROXY" "all""_proxy" "SSL_CERT""_FILE" "SSL_CERT""_DIR" "DOPPLER""_PASSPHRASE")
 p_h2() { e_run "$H_CFGDIR=$WORK/e13627/planted-config"; _h_refused doppler_cli_env_refused; }
-p_h2b() { e_run "$1=http://127.0.0.1:9"; _h_refused doppler_cli_env_refused; }
+p_h2b() { # the refusal also NAMES the variable (set=<names>), never its value
+  e_run "$1=http://127.0.0.1:9"; _h_refused doppler_cli_env_refused || return 1
+  said "set=$1" || P_WHY="the verdict line does not name $1 (set=<names>)"
+  ! leaked "http://127.0.0.1:9" || P_WHY="the refused variable's VALUE reached the log"
+  _e_verdict
+}
+# (#13627 review) H4: TMOUT bounds every `read`; a tiny planted value must not end the mask
+# loops on their first line. Without `unset TMOUT` the run either masks nothing while exporting
+# everything (rc 0) or fails closed -- both leave it not live, which here IS the defect.
+p_h4() {
+  e_run "TMOUT=0.001"; P_WHY=""
+  [[ -z "$P_DEAD" ]] || { P_WHY="a planted TMOUT=0.001 changed the run ($P_DEAD)"; P_DEAD=""; }
+  _e_verdict
+}
+# H5: the private HOME is removed on exit, so the CLI's config and any fallback copy of the
+# download do not outlive the step.
+p_h5() {
+  e_run; P_WHY=""
+  if [[ -z "$P_DEAD" ]] && compgen -G "$LOADER_DIR/infra-credentials-home.*" >/dev/null; then
+    P_WHY="the private HOME outlived the step"
+  fi
+  _e_verdict
+}
+# H6: the Tier-B download passes --no-fallback (the stub answers only that argv, so this row
+# reads the call log rather than liveness: a dropped flag is a stub miss).
+p_h6() {
+  e_run; P_DEAD="" P_WHY=""
+  grep -qxF "doppler secrets download --no-file --no-fallback --format json -p soleur-infra-privileged -c prd" "$LOADER_DIR/calls" \
+    || P_WHY="the Tier-B download ran without --no-fallback"
+  _e_verdict
+}
 p_h3() {
   local ro="$WORK/e13627/ro"
   assert_fixture_dir "$WORK"
@@ -1451,6 +1482,17 @@ ld = [s.get("shell") for s in yaml.safe_load(open(sys.argv[1]))["runs"]["steps"]
 sm = [s.get("shell") for s in yaml.safe_load(open(sys.argv[2]))["runs"]["steps"] if isinstance(s, dict) and "run" in s]
 if len(sm) != 1 or not ld or any(v != sm[0] for v in ld):
     print("smoke run: steps=%d shell=%r; loader shell values=%r (must be byte-identical)" % (len(sm), sm[0] if sm else None, ld))
+    sys.exit(0)
+# (#13627 review) the smoke installs the SAME CLI the loader runs, so a pin bump cannot leave it
+# proving the HOME move against a binary the loader no longer uses.
+PIN = ("DOPPLER_CLI_VERSION", "DOPPLER_CLI_SHA256")
+def pins(path, pred):
+    st = [s for s in yaml.safe_load(open(path))["runs"]["steps"] if isinstance(s, dict) and pred(str(s.get("run", "")))]
+    return [tuple((s.get("env") or {}).get(k) for k in PIN) for s in st]
+lp = pins(sys.argv[1], lambda r: "tar xzf" in r)
+spn = pins(sys.argv[2], lambda r: True)
+if len(lp) != 1 or None in lp[0] or spn != lp:
+    print("CLI pin: loader install step %r, smoke step %r (must be equal and present)" % (lp, spn))
 else:
     print("OK")
 PY
@@ -1483,12 +1525,22 @@ for name, job in jobs.items():
     if len(sm) != 1:
         bad.append("job %s: %d steps use ./.github/actions/shell-launch-smoke (want exactly 1)" % (name, len(sm)))
         continue
-    pl = [i for i, st in enumerate(steps) if "BASH_ENV=" in str(st.get("run", "")) and "GITHUB_ENV" in str(st.get("run", ""))]
+    def code(st):  # the run body without comment lines, so a comment cannot satisfy an anchor
+        return "\n".join(l for l in str(st.get("run", "")).splitlines() if not l.lstrip().startswith("#"))
+    pl = [i for i, st in enumerate(steps)
+          if re.search(r"^\s*printf 'BASH_ENV=", code(st), re.M) and re.search(r'>>\s*"\$GITHUB_ENV"', code(st))]
     if not pl or min(pl) > sm[0]:
         bad.append("job %s: no plant step (BASH_ENV into GITHUB_ENV) before the fixture (plant=%r, fixture=%d)" % (name, pl, sm[0]))
     ctl = [st for st in steps[sm[0] + 1:] if st.get("shell") == "bash" and str(st.get("if", "")).strip() == "${{ !cancelled() }}"]
     if not ctl:
         bad.append("job %s: no step after the fixture with shell: bash and if: ${{ !cancelled() }} (the positive control)" % name)
+    elif [l.strip() for l in code(ctl[-1]).splitlines() if l.strip()][-1:] != ['exit "$bad"']:
+        bad.append("job %s: the positive control does not end with exit \"$bad\" (it could not go red)" % name)
+# (#13627 review) the smoke must run on every loader edit, or a shell change merges unsmoked.
+want = {".github/actions/infra-credentials/**", ".github/actions/shell-launch-smoke/**"}
+paths = set(((on or {}).get("pull_request") or {}).get("paths") or []) if isinstance(on, dict) else set()
+if not want <= paths:
+    bad.append("on.pull_request.paths lacks %r (the smoke must run on every loader edit)" % sorted(want - paths))
 print("; ".join(bad) if bad else "OK")
 PY
 }
@@ -1528,9 +1580,18 @@ else
 fi
 [[ "$_s" == OK ]] && pass "S.4: shell-launch-smoke.yml is PR-only, secretless, plant -> one fixture -> plain-bash control" || fail_id S.4 "S.4: $_s"
 
+# pred_call (#13627 review): every predicate dispatched BY NAME goes through here. It resets the
+# verdict globals first (a predicate that sets neither must not inherit the last row's verdict)
+# and refuses a name that is not a defined function (a renamed predicate is a HARNESS-BLIND
+# failure, never "command not found" followed by the previous row's [ok]). Rows HX.dispatch*.
+pred_call() { # <predicate> [args...]
+  P_DEAD="" P_WHY=""
+  declare -F "$1" >/dev/null || { P_DEAD="HARNESS-BLIND: predicate $1 is not a defined function"; return 1; }
+  "$@"
+}
 e_row() { # <id> <predicate> <title> — two assertions: the run was live, and the vector stayed out
   local id="$1" pred="$2" title="$3"
-  "$pred" || true
+  pred_call "$pred" || true
   if [[ -n "$P_DEAD" ]]; then fail_id "$id" "$id: $title -- NOT LIVE ($P_DEAD); a clean result would be vacuous"
   else pass "$id: $title -- live (rc 0, the source=tier_b notice, one exact mask line per fixture)"; fi
   if [[ -n "$P_WHY" ]]; then fail_id "$id" "LOADER-LEAK: $id: $title -- $P_WHY"
@@ -1544,28 +1605,31 @@ e_row E5 p_e5 "an exported BASH_FUNC_jq%% function"
 e_row E6 p_e6 "SHELLOPTS=xtrace with a command substitution in PS4"
 e_row H1 p_h1 "a jq library planted in the inherited HOME"
 # E7 and E9 run synthesized probe bodies, so their liveness is the probe's own output.
-p_e7 || true
+pred_call p_e7 || true
 if [[ -n "$P_DEAD" ]]; then fail_id E7 "E7: BASHOPTS=xpg_echo -- NOT LIVE ($P_DEAD)"
 elif [[ -n "$P_WHY" ]]; then fail_id E7 "LOADER-LEAK: E7: $P_WHY"
 else pass "E7: a planted BASHOPTS=xpg_echo leaves xpg_echo off (shopt -u xpg_echo)"; fi
-p_e9 || true
+pred_call p_e9 || true
 if [[ -n "$P_DEAD" ]]; then fail_id E9 "E9: child environment -- NOT LIVE ($P_DEAD)"
 elif [[ -n "$P_WHY" ]]; then fail_id E9 "LOADER-LEAK: E9: $P_WHY"
 else pass "E9: none of the six startup names reaches a child's environment (the control does)"; fi
-for _id in H2 H3 H3b F1; do
-  "p_${_id,,}" || true
+for _id in H2 H3 H3b H4 H5 H6 F1; do
+  pred_call "p_${_id,,}" || true
   if [[ -n "$P_DEAD$P_WHY" ]]; then fail_id "$_id" "LOADER-LEAK: $_id: ${P_DEAD:-$P_WHY}"
   else
     case "$_id" in
       H2)  pass "H2: DOPPLER_CONFIG_DIR in the step env is refused (doppler_cli_env_refused, exit 1, no Doppler call)" ;;
       H3)  pass "H3: an unusable RUNNER_TEMP is the named loader_home_unavailable refusal, before any Doppler call" ;;
       H3b) pass "H3b: an unset RUNNER_TEMP fails the step, naming RUNNER_TEMP, before any Doppler call" ;;
+      H4)  pass "H4: a planted TMOUT does not cut the mask loops short (unset TMOUT)" ;;
+      H5)  pass "H5: the private HOME is removed when the step exits" ;;
+      H6)  pass "H6: the Tier-B download passes --no-fallback (no encrypted copy on disk)" ;;
       F1)  pass "F1: the failing Tier-B download's stderr is in RUNNER_TEMP/infra-privileged-download.err, not the log" ;;
     esac
   fi
 done
 for _n in "${H_S1_NAMES[@]}"; do
-  if p_h2b "$_n"; then pass "H2b: $_n in the step env is refused (doppler_cli_env_refused, exit 1, no Doppler call)"
+  if pred_call p_h2b "$_n"; then pass "H2b: $_n in the step env is refused and named (doppler_cli_env_refused set=$_n, exit 1, no Doppler call)"
   else fail_id H2b "LOADER-LEAK: H2b: $_n -- $P_WHY"; fi
 done
 _s="$(p_i1 "$ACTION_YML")"
@@ -1594,6 +1658,30 @@ leaked_outside_mask HX-NEEDLE && fail_id HX.mask "HARNESS-BLIND: HX.mask: the ex
 rm -f "$_hx/fd3"
 leaked HX-ABSENT && pass "HX.fd3: a missing stream fails CLOSED (reported as a leak)" \
   || fail_id HX.fd3 "HARNESS-BLIND: HX.fd3: a missing stream reads as clean"
+# (#13627 review) HX.live: e_live's REJECT direction. A run with rc 0 but no source=tier_b notice,
+# and one with the notice but a non-zero rc, must both read as not live.
+_save_rc="$LOADER_RC"; LOADER_RC=0
+: > "$_hx/stdout"
+e_live
+[[ -n "$P_DEAD" ]] && pass "HX.live: e_live reports a run with no source=tier_b notice as not live" \
+  || fail_id HX.live "HARNESS-BLIND: HX.live: e_live accepted a run that printed no notice"
+printf '::notice title=infra-privileged::source=tier_b hx\n' > "$_hx/stdout"
+for _v in "${E_FIX[@]}"; do printf '::add-mask::%s\n' "$_v" >> "$_hx/stdout"; done
+LOADER_RC=1; e_live
+[[ -n "$P_DEAD" ]] && pass "HX.live-rc: e_live reports a non-zero rc as not live" \
+  || fail_id HX.live "HARNESS-BLIND: HX.live-rc: e_live accepted rc=1"
+LOADER_RC=0; e_live
+[[ -z "$P_DEAD" ]] && pass "HX.live-ctl: e_live accepts rc 0 + the notice + one mask line per fixture (control)" \
+  || fail_id HX.live "HARNESS-BLIND: HX.live-ctl: e_live rejected a live run ($P_DEAD)"
+LOADER_RC="$_save_rc"
+# HX.dispatch: pred_call refuses an undefined predicate, and never lets a stale verdict through.
+pred_call p_hx_no_such_predicate && fail_id HX.dispatch "HARNESS-BLIND: HX.dispatch: an undefined predicate returned 0" \
+  || { [[ "$P_DEAD" == HARNESS-BLIND* ]] && pass "HX.dispatch: an undefined predicate is a HARNESS-BLIND verdict" \
+         || fail_id HX.dispatch "HARNESS-BLIND: HX.dispatch: an undefined predicate left P_DEAD=[$P_DEAD]"; }
+_hx_noop() { return 0; }
+P_DEAD="stale" P_WHY="stale"; pred_call _hx_noop
+[[ -z "$P_DEAD$P_WHY" ]] && pass "HX.dispatch-reset: pred_call clears the previous row's verdict" \
+  || fail_id HX.dispatch "HARNESS-BLIND: HX.dispatch-reset: a stale verdict survived pred_call"
 LOADER_DIR="$_save_dir"
 LOADER_SHELL_OVERRIDE='HX-SHELL -x {0}' shell_argv /hx/script
 [[ "${SHELL_ARGV[*]}" == "HX-SHELL -x /hx/script" ]] && pass "HX.override: shell_argv honours LOADER_SHELL_OVERRIDE and substitutes {0}" \
@@ -1608,7 +1696,7 @@ M3_SHELL="$(printf '%s\n' "$RULED_SHELL" | sed -E 's/^env( -u [A-Za-z_0-9]+)+ //
 battery_row() { # <id> <mutant shell> <predicate> <label>
   local id="$1" sh="$2" pred="$3" label="$4"
   if [[ "$sh" == "$RULED_SHELL" ]]; then fail_id "$id" "HARNESS-BLIND: $id: mutant anchor not found ($label)"; return 0; fi
-  if LOADER_SHELL_OVERRIDE="$sh" "$pred"; then
+  if LOADER_SHELL_OVERRIDE="$sh" pred_call "$pred"; then
     fail_id "$id" "HARNESS-BLIND: $id: $label stayed clean -- the row cannot see its vector"
   elif [[ -n "$P_DEAD" ]]; then
     fail_id "$id" "HARNESS-BLIND: $id: $label run was not live ($P_DEAD)"
@@ -1635,7 +1723,7 @@ for _nm in BASH_ENV SHELLOPTS BASH_XTRACEFD ENV BASHOPTS PS4; do
   if [[ "$_m5" == "$RULED_SHELL" ]]; then fail_id "M5.$_nm" "HARNESS-BLIND: M5.$_nm: mutant anchor not found"; continue; fi
   _got=""
   for _r in E1 E3 E4 E5 E6 E7 E9; do
-    if ! LOADER_SHELL_OVERRIDE="$_m5" "p_${_r,,}"; then
+    if ! LOADER_SHELL_OVERRIDE="$_m5" pred_call "p_${_r,,}"; then
       if [[ -n "$P_DEAD" ]]; then _got+="$_r(not-live) "; else _got+="$_r "; fi
     fi
   done
@@ -1664,7 +1752,7 @@ body_mutant() { # <id> <old> <new> <predicate> [arg] — the predicate must see 
   if ! mut_file "$ACTION_YML" "$old" "$new" "$M_YML" 2>/dev/null; then fail_id "$id" "HARNESS-BLIND: $id: mutant anchor not found"; return 0; fi
   if ! extract_loader "$M_YML" "$M_SH" 2>/dev/null; then fail_id "$id" "HARNESS-BLIND: $id: the mutant could not be extracted"; return 0; fi
   if cmp -s "$M_SH" "$WORK/loader.sh"; then fail_id "$id" "HARNESS-BLIND: $id: the mutation did not reach the loader body"; return 0; fi
-  if LOADER_SH="$M_SH" "$pred" "$@"; then fail_id "$id" "HARNESS-BLIND: $id: $pred stayed GREEN on the mutant"
+  if LOADER_SH="$M_SH" pred_call "$pred" "$@"; then fail_id "$id" "HARNESS-BLIND: $id: $pred stayed GREEN on the mutant"
   elif [[ -n "$P_DEAD" ]]; then fail_id "$id" "HARNESS-BLIND: $id: the mutant run was not live ($P_DEAD)"
   else pass "$id: caught by $pred ($P_WHY)"; fi
 }
@@ -1673,6 +1761,7 @@ static_mutant() { # <id> <src> <old> <new> <count> <checker> [extra checker arg]
   assert_fixture_dir "$WORK"
   if ! mut_file "$src" "$old" "$new" "$M_YML" "$k" 2>/dev/null; then fail_id "$id" "HARNESS-BLIND: $id: mutant anchor not found"; return 0; fi
   if cmp -s "$src" "$M_YML"; then fail_id "$id" "HARNESS-BLIND: $id: the mutation did not land"; return 0; fi
+  if [[ "$chk" != p_s3_smoke ]] && ! declare -F "$chk" >/dev/null; then fail_id "$id" "HARNESS-BLIND: $id: checker $chk is not a defined function"; return 0; fi
   if [[ "$chk" == p_s3_smoke ]]; then out="$(p_s3 "$ACTION_YML" "$M_YML")"; else out="$("$chk" "$M_YML" "$@")"; fi
   if [[ "$out" == OK ]]; then fail_id "$id" "HARNESS-BLIND: $id: $chk stayed OK on the mutant"
   else pass "$id: caught by $chk"; fi
@@ -1698,6 +1787,10 @@ done
 # 2g. A bare assignment: under -e a failed mktemp exits before any verdict can print.
 body_mutant G2.2g 'infra-credentials-home.XXXXXX")" \' 'infra-credentials-home.XXXXXX")"
         : \' p_h3
+# (#13627 review) 2h-2j: the TMOUT clear, the HOME removal and --no-fallback.
+body_mutant G2.2h 'unset TMOUT LANGUAGE' 'unset LANGUAGE' p_h4
+body_mutant G2.2i "&& rm -rf -- \"\$HOME\"' EXIT" "&& :' EXIT" p_h5
+body_mutant G2.2j ' --no-fallback --format json -p soleur-infra-privileged' ' --format json -p soleur-infra-privileged' p_h6
 # 2f. TAR_OPTIONS (static, install body): the unset deleted, or moved after tar xzf.
 static_mutant G2.2f.deleted "$ACTION_YML" $'        unset TAR_OPTIONS\n' '' 1 p_i1
 static_mutant G2.2f.moved "$ACTION_YML" $'        unset TAR_OPTIONS\n        tar xzf "$d/doppler.tar.gz" -C "$d" doppler\n' \
@@ -1748,6 +1841,12 @@ else
 fi
 static_mutant S4.shell "$SMOKE_WF" $'        if: ${{ !cancelled() }}\n        shell: bash\n' $'        if: ${{ !cancelled() }}\n' 1 p_s4
 static_mutant S4.if "$SMOKE_WF" $'        if: ${{ !cancelled() }}\n' '' 1 p_s4
+# (#13627 review) the CLI pin parity, the paths filter, a plant only a comment carries, and a
+# positive control that cannot go red.
+static_mutant G1.8 "$SMOKE_YML" 'DOPPLER_CLI_VERSION: "3.75.3"' 'DOPPLER_CLI_VERSION: "3.75.2"' 1 p_s3_smoke
+static_mutant S4.paths "$SMOKE_WF" $'      - ".github/actions/infra-credentials/**"\n' '' 1 p_s4
+static_mutant S4.plant-comment "$SMOKE_WF" $'            printf \'BASH_ENV=%s\\n\' "$canary"\n' $'            # printf \'BASH_ENV=%s\\n\' "$canary"\n' 1 p_s4
+static_mutant S4.control-exit "$SMOKE_WF" 'exit "$bad"' 'exit 0' 1 p_s4
 _emit_line="        emit() { printf '%s=%s\\n' \"\$1\" \"\$2\" >> \"\$GITHUB_OUTPUT\"; }"
 static_mutant G1.8-xargs "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        printf \'%s\\0\' a | xargs -0 printf \'%s\\n\'' 1 p_s2
 static_mutant G1.8-bash "$ACTION_YML" "$_emit_line" "$_emit_line"$'\n        "$BASH" -c true' 1 p_s2
@@ -2513,8 +2612,11 @@ fi
 # 308 -> 318 (2026-12-07, #13627 CTO ruling: the smoke job moved to shell-launch-smoke.yml): S.4 (1) and its
 # clause mutants S4.on, .permissions, .environment, .secrets, .persist, .fixture-twice, .order, .shell, .if (9).
 # Measured: 318 ran.
+# 318 -> 335 (2026-12-08, #13627 review): DOPPLER_PASSPHRASE joins H2b and G2.2e (2), H4/H5/H6 (3) and their
+# mutants G2.2h/i/j (3), HX.live x3 and HX.dispatch x2 (5), G1.8 and S4.paths/.plant-comment/.control-exit (4).
+# Measured: 335 ran.
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=318
+MIN_ASSERTIONS=335
 REAL=$((PASSES - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s real assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$MIN_ASSERTIONS" >&2

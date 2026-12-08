@@ -156,12 +156,15 @@ runs:
     # CHILD process too. The bodies start no child shell (suite row S.2). Long options must
     # precede `-p`, `{0}` stays last, and the string holds no quote: the suite splits it on
     # whitespace exactly as the runner does. infra-credentials.test.sh S.1 pins this string,
-    # S.3 pins the smoke fixture to it, and rows E1-E9 run the bodies under it.
+    # S.3 pins the smoke fixture to it, and rows E1-E7 and E9 run the bodies under it.
     #
-    # This closes one route. Still open, and tracked in #13696 (which gates the #13199
-    # cutover): LD_PRELOAD, PATH and GITHUB_PATH, BASH_FUNC_* inherited by children, the
-    # env-only input files (OPENSSL_CONF, GCONV_PATH, LD_*), and a planted ~/.doppler config
-    # that steers LATER steps of the same job (the load step moves HOME for itself only).
+    # This closes one route: the two steps of THIS action, which is where DOPPLER_TOKEN_INFRA_PRIVILEGED
+    # is held. Still open, and listed in #13696 (which gates the #13199 cutover) as the one place
+    # that list is kept: everything this step EXPORTS to $GITHUB_ENV is held by every later step of
+    # the job under the runner's default shell, which honours a planted BASH_ENV, SHELLOPTS or
+    # BASH_FUNC_*; the same token held outside this action (mint-infra-app-token); LD_PRELOAD,
+    # PATH and GITHUB_PATH; BASH_FUNC_* inherited by children; env-only input files; and a planted
+    # ~/.doppler config that steers later steps (the load step moves HOME for itself only).
     - name: Install Doppler CLI (pinned)
       shell: env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile --norc -p -eo pipefail {0}
       env:
@@ -195,6 +198,12 @@ runs:
         R2_ACCOUNT_TOKENS_OPT_IN: ${{ inputs.r2-account-tokens }}
       run: |
         set -euo pipefail
+        # (#13627 review) Two inputs the shell string does not strip, cleared before any read.
+        # TMOUT bounds every `read`, so a tiny planted value ends the ::add-mask:: loops below on
+        # their first line while every value is still exported, and the step exits 0 (row H4).
+        # LC_ALL=C: the name case-folding below (`tr`, `${k^^}`) follows the inherited locale.
+        unset TMOUT LANGUAGE
+        export LC_ALL=C
 
         # `soleur-terraform-state-privileged` is declared in
         # apps/web-platform/infra/infra-privileged-environment.tf (legacy account; the same
@@ -214,13 +223,22 @@ runs:
         # CLI at a config file that can carry an api-host, and a proxy plus a planted CA steers
         # the Go CLI's TLS the way the API host does. Refused, never unset: a job that sets one
         # has a wiring to fix, and nothing under .github sets any of them today.
+        # DOPPLER_PASSPHRASE (#13627 review): the CLI encrypts its on-disk fallback copy of a
+        # download with it, so a planted value is a key every later step of the job knows.
         if [[ -n "${DOPPLER_API_HOST:-}" || -n "${DOPPLER_VERIFY_TLS:-}" \
-              || -n "${DOPPLER_CONFIG_DIR:-}" \
+              || -n "${DOPPLER_CONFIG_DIR:-}" || -n "${DOPPLER_PASSPHRASE:-}" \
               || -n "${HTTPS_PROXY:-}" || -n "${https_proxy:-}" \
               || -n "${HTTP_PROXY:-}" || -n "${http_proxy:-}" \
               || -n "${ALL_PROXY:-}" || -n "${all_proxy:-}" \
               || -n "${SSL_CERT_FILE:-}" || -n "${SSL_CERT_DIR:-}" ]]; then
-          echo "::error title=infra-privileged::verdict=doppler_cli_env_refused — a Doppler CLI steering variable (DOPPLER_API_HOST, DOPPLER_VERIFY_TLS, DOPPLER_CONFIG_DIR, an HTTP(S)/ALL proxy or an SSL_CERT_* override) set by the job would steer every authenticated call. Refused."
+          # Names only, never a value, so the log says which wiring to fix.
+          set_names=""
+          for n in DOPPLER_API_HOST DOPPLER_VERIFY_TLS DOPPLER_CONFIG_DIR DOPPLER_PASSPHRASE \
+                   HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy \
+                   SSL_CERT_FILE SSL_CERT_DIR; do
+            [[ -z "${!n:-}" ]] || set_names+="${set_names:+,}$n"
+          done
+          echo "::error title=infra-privileged::verdict=doppler_cli_env_refused set=${set_names} — a Doppler CLI steering variable (DOPPLER_API_HOST, DOPPLER_VERIFY_TLS, DOPPLER_CONFIG_DIR, DOPPLER_PASSPHRASE, an HTTP(S)/ALL proxy or an SSL_CERT_* override) set by the job would steer every authenticated call. Refused."
           exit 1
         fi
 
@@ -233,6 +251,11 @@ runs:
         HOME="$(mktemp -d "${RUNNER_TEMP:?}/infra-credentials-home.XXXXXX")" \
           || { echo "::error title=infra-privileged::verdict=loader_home_unavailable — could not create a fresh HOME under RUNNER_TEMP, so the Doppler CLI and jq would read the inherited one. Refused."; exit 1; }
         export HOME
+        # Removed on every exit: nothing after this step reads it, and it is where the CLI
+        # writes its config and any fallback copy (row H5). Only a directory this step made is
+        # removed, so an edit that drops the HOME move above cannot turn this into removing the
+        # runner's own HOME (mutant G2.2c).
+        trap '[[ "$HOME" == "${RUNNER_TEMP:?}"/infra-credentials-home.* ]] && rm -rf -- "$HOME"' EXIT
 
         # ---- #9294 / ADR-241: the project allowlist ----------------------------
         #
@@ -543,12 +566,14 @@ runs:
         # ---- Arm 2: Tier B ---------------------------------------------------
         #
         # Download the WHOLE project. One call, no name list to drift (see header).
-        # `--no-file --format json` writes to stdout; the value never touches disk.
+        # `--no-file --format json` writes the payload to stdout. `--no-fallback`: without it the
+        # CLI also writes an encrypted copy of the whole config under $HOME/.doppler/fallback
+        # (#13627 review), which would hold the very values the opt-ins withhold.
         rc=0
         # stderr goes to a file, never the log (#13627, D8): a Doppler auth error can quote the
         # token prefix. Never read or echoed; the narrow arm's deploy-channel-download.err twin.
         payload="$(DOPPLER_TOKEN="$DP_INFRA" doppler secrets download \
-          --no-file --format json -p soleur-infra-privileged -c prd \
+          --no-file --no-fallback --format json -p soleur-infra-privileged -c prd \
           2>"${RUNNER_TEMP:-/tmp}/infra-privileged-download.err")" || rc=$?
         if [[ "$rc" -ne 0 || -z "$payload" ]]; then
           # ADR-168: a service token errors LOUDLY on a project/config mismatch, so an
