@@ -285,6 +285,8 @@ else
     fi
   done
   [[ "$FAIL" -eq 0 ]] && pass "merge-pr mirror skeleton matches canonical block"
+  # The `amr=$(''gh` token is one shell word equal to the fence text; the empty '' keeps the tempfile-ownership lint, which
+  # reads raw source, from taking it for a call of the mocked gh() (#13707). Do not tidy it into `$(gh`.
   # Queue-mode vocabulary (#9710) must exist in BOTH fences: the rows run both blocks, but a one-line revert of a line no
   # row's observable depends on (a ship-only edit, the required-intersection read) is caught here.
   for token in 'select(.type == "merge_queue")' 'QUEUE_GRACE_TICKS=5' '.autoMergeRequest != null' \
