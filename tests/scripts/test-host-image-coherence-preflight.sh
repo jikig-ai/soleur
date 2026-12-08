@@ -145,7 +145,7 @@ t_missing_pinned_aborts() {
 #    is exactly the three-line tree hash; the file list it hashes is string literals only; no
 #    image-keyed exception identifiers remain.
 #  - cloud-init.yml: `STAGE=verify`, the boot-identical recompute and the compare are three
-#    adjacent lines; GOT and the rendered hash are each assigned once; HOST_SCRIPTS_HASH is touched
+#    adjacent lines; SEED, GOT and the rendered hash are each assigned once; HOST_SCRIPTS_HASH is touched
 #    by its assignment and the compare only.
 # Contract limits (not guarded here): a second .tf file rendering cloud-init.yml, and shell
 # control flow wrapped around the adjacent block from outside it. Tracked in #13737.
@@ -210,16 +210,18 @@ ci = code_lines("apps/web-platform/infra/cloud-init.yml")
 assign = exact(ci, "HOST_SCRIPTS_HASH='${host_scripts_content_hash}'")
 got = exact(ci, "GOT=$(cd \"$SEED\" && find . -type f -exec sha256sum {} + | awk '{print $1}' | LC_ALL=C sort | tr -d '\\n' | sha256sum | awk '{print $1}')")
 cmp = exact(ci, '[ "$GOT" = "$HOST_SCRIPTS_HASH" ] || exit 1')
-check("cloud-init: rendered hash, recompute and compare each exactly once",
-      len(assign) == len(got) == len(cmp) == 1)
+for label, hits in (("rendered-hash assignment", assign), ("recompute", got), ("compare", cmp)):
+    check(f"cloud-init: {label} line present exactly once (found {len(hits)})", len(hits) == 1)
 check("cloud-init: rendered hash, then recompute, then compare",
       len(assign) == len(got) == len(cmp) == 1 and assign[0] < got[0] < cmp[0])
 check("cloud-init: `STAGE=verify`, recompute and compare are three adjacent lines",
       len(got) == 1 and got[0] >= 1 and ci[got[0] - 1] == "STAGE=verify"
       and got[0] + 1 < len(ci) and ci[got[0] + 1] == '[ "$GOT" = "$HOST_SCRIPTS_HASH" ] || exit 1')
 ci_code = [l for l in ci if not is_comment(l)]
+check("cloud-init: SEED assigned on exactly 1 code line",
+      len([l for l in ci_code if re.search(r"\bSEED=", l)]) == 1)
 check("cloud-init: GOT assigned on exactly 1 code line",
-      len([l for l in ci_code if re.match(r"(export\s+|local\s+|readonly\s+)?GOT=", l)]) == 1)
+      len([l for l in ci_code if re.search(r"\bGOT=", l)]) == 1)
 check("cloud-init: HOST_SCRIPTS_HASH on exactly 2 code lines (assignment + compare)",
       len([l for l in ci_code if "HOST_SCRIPTS_HASH" in l]) == 2)
 check("cloud-init: host_scripts_content_hash on exactly 1 code line",
@@ -257,10 +259,11 @@ t_preflight_asks_for_tree_hash() {
 
 # T9: each dispatch job (web_host_create, web_host_replace) boots the digest the preflight
 # verified, and the preflight cannot be skipped:
-#  - the preflight step: one line-exact console read of local.host_scripts_content_hash, WANT
-#    assigned once, the WANT hand-off and the call once each, `set -euo pipefail` first and the
-#    call last, no `set +e`, and no `if:` or `continue-on-error:` on the step;
-#  - PINNED assigned once, in the pin step; the plan's image_name is exactly `${PINNED}`, once;
+#  - the preflight step: its whole run block pinned line for line (the console read of
+#    local.host_scripts_content_hash, the empty-WANT refusal, the hand-off and the call), and no
+#    `if:` or `continue-on-error:` on the step;
+#  - PINNED assigned once and written to GITHUB_ENV once, both in the pin step, never set through
+#    a step env:; the plan's image_name is exactly `${PINNED}`, once;
 #  - steps in the order pin, preflight, plan, apply; the apply's `if:` is absent or plan_only only.
 # The preflight script's own console call is T8's, by execution.
 # Contract limits (not guarded here): a third job that creates web hosts, and an image_name
@@ -284,6 +287,17 @@ def job_block(name):
     end = next((i for i in range(start + 1, len(wf)) if job_key.match(wf[i])), len(wf))
     return wf[start:end]
 
+PREFLIGHT_RUN = [
+    "set -euo pipefail",
+    "WANT=$(doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \\",
+    "terraform console -input=false <<<'local.host_scripts_content_hash' | tr -d '\"')",
+    'if [[ -z "$WANT" ]]; then',
+    'echo "::error::terraform console returned an empty local.host_scripts_content_hash \u2014 the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."',
+    "exit 1",
+    "fi",
+    'HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" \\',
+    'bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"',
+]
 console_line = "terraform console -input=false <<<'local.host_scripts_content_hash' | tr -d '\"')"
 handoff = 'HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" \\'
 call = 'bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"'
@@ -311,8 +325,8 @@ for job in ("web_host_create", "web_host_replace"):
     starts = [i for i, l in enumerate(block) if l.startswith("      - ")]
     steps = [block[s:e] for s, e in zip(starts, starts[1:] + [len(block)])]
     def keys(step):
-        return [re.sub(r"^- ", "", l.strip()) for l in step
-                if re.match(r"^      (- |  )[A-Za-z-]+:", l)]
+        return [re.sub(r'^"([A-Za-z-]+)":', r"\1:", re.sub(r"^- ", "", l.strip())) for l in step
+                if re.match(r'^      (- |  )"?[A-Za-z-]+"?:', l)]
     def find(pred):
         return [n for n, st in enumerate(steps) if pred(st)]
     pin = find(lambda st: any(l.strip().startswith("PINNED=") for l in st))
@@ -332,15 +346,19 @@ for job in ("web_host_create", "web_host_replace"):
     pk = keys(steps[pre[0]])
     if any(k.startswith(("if:", "continue-on-error:")) for k in pk):
         failures.append(f"{job}: preflight step carries if: or continue-on-error:")
+    # The whole run block is pinned line for line: any inserted exit, trap, guard or
+    # re-sourced WANT is a diff, whatever its spelling (the class, not its shapes).
     body = [l.strip() for l in steps[pre[0]]]
-    run_at = next((i for i, l in enumerate(body) if l == "run: |"), None)
+    run_at = next((i for i, l in enumerate(body) if l.startswith("run:")), None)
     run = [l for l in body[run_at + 1:] if l and not l.startswith("#")] if run_at is not None else []
-    if not run or run[0] != "set -euo pipefail" or run[-1] != call:
-        failures.append(f"{job}: preflight run block does not start with set -euo pipefail and end with the call")
-    if any(re.search(r"\bset\s+\+e\b|\|\|\s*true\b", l) for l in run):
-        failures.append(f"{job}: preflight run block disarms errexit")
-    if sum(1 for l in run if re.match(r"(export\s+)?WANT=", l)) != 1:
-        failures.append(f"{job}: WANT assigned more than once in the preflight step")
+    if run_at is None or body[run_at] != "run: |" or run != PREFLIGHT_RUN:
+        diff = next((f"line {i + 1}: {a!r} (want {b!r})" for i, (a, b) in
+                     enumerate(zip(run + [None] * 9, PREFLIGHT_RUN + [None] * 9)) if a != b), "header")
+        failures.append(f"{job}: preflight run block differs from the pinned block at {diff}")
+    if sum(1 for st in steps for l in st if "PINNED=" in l and "GITHUB_ENV" in l) != 1:
+        failures.append(f"{job}: PINNED written to GITHUB_ENV other than by the pin step")
+    if any(re.match(r"\s*PINNED:", l) for st in steps for l in st):
+        failures.append(f"{job}: PINNED set through a step env:")
     ak = [k for k in keys(steps[apply_[0]]) if k.startswith("if:")]
     if ak not in ([], ["if: inputs.plan_only != true"]):
         failures.append(f"{job}: apply step if: is {ak} (want none or plan_only only)")

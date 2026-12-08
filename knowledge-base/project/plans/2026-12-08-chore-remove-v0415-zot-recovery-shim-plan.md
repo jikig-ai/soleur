@@ -595,3 +595,13 @@ a third web-host job, an image injected through step `env:`), tracked in #13737.
 Battery after round 2: 26 mutants (the panel's and both fix rounds' survivors, plus the `_report`/`check()` helper
 mutants) RED, control 9/9.
 
+## Review amendment 3 — 2026-12-08 (#13708 verification pass)
+
+Correction to amendment 2's battery line: its 26 mutants were the lead's battery, not every survivor the fix-round
+seats reported. The verification seat re-drove those survivors and found the run-block checks (first line, last line,
+a list of banned spellings) still passed an image-keyed `exit 0`, a `trap 'exit 0' EXIT`, a guard that skips the call
+and a re-sourced WANT. T9 now pins the preflight step's whole run block line for line, refuses a second `PINNED`
+write to `GITHUB_ENV` and a step-`env:` `PINNED`, and reads quoted step keys; T7 counts `SEED=` and `GOT=` anywhere
+on a code line. Battery after this round: 34 mutants (the lead's 26 plus the verification seat's 8) RED, control
+9/9. The contract limits in both test headers are unchanged and tracked in #13737.
+
