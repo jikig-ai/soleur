@@ -89,9 +89,16 @@ fi
 #    trailing quote defeats every `$`-anchored allowlist regex, so the target
 #    reads as un-allowlisted and the pair is skipped entirely.
 #
-#  --diff-merges=first-parent — `git log --name-status` prints NO diff for a
-#    merge commit by default, so a rename introduced during conflict resolution
-#    (or by `commit --amend` on a merge) is invisible to the scan.
+#  --diff-merges=remerge — `git log --name-status` prints NO diff for a merge
+#    commit by default, so a rename introduced during conflict resolution (or
+#    by `commit --amend` on a merge) is invisible to the scan. remerge (not
+#    first-parent) diffs each merge against git's own re-merge of its two
+#    parents, so it lists only what the merge ITSELF introduced. first-parent
+#    listed everything a sync merge of `main` brought in, blaming the PR for
+#    main's renames and copies (#8348). It applies to EVERY merge commit, not
+#    only sync merges, so an evil merge still fires. It needs git >= 2.36 and
+#    both parents (and their merge base) present: the preflight below exits 2
+#    when it cannot confirm that, or on an octopus merge (not re-merged).
 #
 #  --find-renames=5% --find-copies=5% — at git's default ~50% similarity a
 #    rename PLUS a content edit in the same commit is reported as D+A rather
@@ -105,10 +112,65 @@ fi
 # unchanged: it is what makes a multi-commit chain (outside -> allowlisted ->
 # allowlisted) fire on its first hop.
 #
+# Preflight for --diff-merges=remerge (#8348) — any doubt exits 2, never a pass.
+#  1. git >= 2.36: an older git rejects or ignores the mode, and an unscanned merge reads as "no renames".
+#  2. Every commit in range has ALL its parent objects present. Parents come from the raw commit object
+#     (`git cat-file commit`), not `rev-list --parents`: in a shallow clone the boundary commit is GRAFTED, so git
+#     log treats a merge there as a root, prints no merge diff, and a rename made in its resolution passes unseen.
+#  3. No octopus merge (more than two parents): remerge does not re-merge it.
+#  4. `git merge-base p1 p2` succeeds for every two-parent merge: the re-merge needs it.
+# Every commit is checked; the loop never stops early.
+git_ver="$(git version 2>/dev/null)" || git_ver=""
+git_ver_ok=0
+if [[ "${git_ver}" =~ ^git\ version\ ([0-9]+)\.([0-9]+) ]] \
+   && (( BASH_REMATCH[1] > 2 || (BASH_REMATCH[1] == 2 && BASH_REMATCH[2] >= 36) )); then
+  git_ver_ok=1
+fi
+if [[ "${git_ver_ok}" -ne 1 ]]; then
+  echo "::error::rename-guard: --diff-merges=remerge needs git >= 2.36; found '${git_ver}'. Cannot scan merge commits." >&2
+  exit 2
+fi
+if ! range_commits="$(git rev-list "${BASE_SHA}..${HEAD_SHA}")"; then
+  echo "::error::rename-guard: git rev-list ${BASE_SHA}..${HEAD_SHA} failed; cannot tell whether the PR renames anything." >&2
+  exit 2
+fi
+while IFS= read -r commit; do
+  [[ -z "${commit}" ]] && continue
+  if ! commit_obj="$(git cat-file commit "${commit}")"; then
+    echo "::error::rename-guard: cannot read commit ${commit}; cannot tell what it changed." >&2
+    exit 2
+  fi
+  # Header = everything before the first blank line. `^parent ` is anchored at column 0, so a continuation line of a
+  # multi-line header (gpgsig, mergetag: they start with a space) cannot pose as a parent.
+  parents=()
+  while IFS= read -r hdr_line; do
+    [[ "${hdr_line}" == "parent "* ]] || continue
+    if [[ ! "${hdr_line}" =~ ^parent\ ([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+      echo "::error::rename-guard: commit ${commit} has a malformed parent line; cannot tell what it changed." >&2
+      exit 2
+    fi
+    parents+=("${BASH_REMATCH[1]}")
+  done <<<"${commit_obj%%$'\n\n'*}"
+  if [[ ${#parents[@]} -gt 2 ]]; then
+    echo "::error::rename-guard: ${commit} is an octopus merge (${#parents[@]} parents); remerge-diff cannot scan it. Merge one branch at a time." >&2
+    exit 2
+  fi
+  for parent in "${parents[@]}"; do
+    if ! git cat-file -e "${parent}^{commit}" 2>/dev/null; then
+      echo "::error::rename-guard: parent ${parent} of ${commit} is missing (shallow or partial clone?); cannot tell what that commit introduced. Fetch full history (fetch-depth: 0)." >&2
+      exit 2
+    fi
+  done
+  if [[ ${#parents[@]} -eq 2 ]] && ! git merge-base "${parents[0]}" "${parents[1]}" >/dev/null 2>&1; then
+    echo "::error::rename-guard: no merge base for the parents of merge ${commit}; remerge-diff cannot re-merge it." >&2
+    exit 2
+  fi
+done <<<"${range_commits}"
+
 # The `git log` output goes to a FILE and its status is CHECKED (no `|| true`): a git failure (bad BASE_SHA, shallow
 # clone) used to read as "no renames in PR; nothing to guard" at exit 0, disarming the whole gate. awk then runs on
 # the file under LC_ALL=C (byte semantics: a name holding an invalid UTF-8 byte must not change what awk sees).
-if ! git -c core.quotePath=false log --diff-merges=first-parent \
+if ! git -c core.quotePath=false log --diff-merges=remerge \
   --diff-filter=RC \
   --find-renames=5% --find-copies=5% `# MUT:renamethresh` \
   --name-status --pretty=format: "${BASE_SHA}..${HEAD_SHA}" > "${TMP_LOG}"; then
@@ -199,7 +261,9 @@ while IFS=$'\t' read -r status source target; do
     continue                                                          # MUT:scopesubset
   fi                                                                  # MUT:scopesubset
 
-  matched_re="$(printf '%s' "${dst_res}" | head -1)"
+  # First line by parameter expansion, not `printf | head -1`: head exits after one line, and under pipefail a
+  # printf that loses the race takes SIGPIPE, so the guard exited 141 on roughly 1% of violations.
+  matched_re="${dst_res%%$'\n'*}"
   violations+="${source} -> ${target} (matches /${matched_re}/)"$'\n'
 done <<<"${renames}"
 

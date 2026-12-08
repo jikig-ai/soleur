@@ -358,6 +358,218 @@ guard_rc "$RE" "$(git -C "$RE" rev-list --max-parents=0 HEAD)" "$(git -C "$RE" r
 d7_expect "TS-13e a copy into an allowlisted path is a violation" 1
 
 # ---------------------------------------------------------------------------
+# Sync-merge rows (#8348). A PR branch that syncs `main` by MERGE carries a merge commit whose FIRST-parent diff is
+# everything main changed since the fork. Scanned with --diff-merges=first-parent, main's own renames and copies read
+# as the PR's, so the guard blamed the PR for main's history. The guard now scans every merge with
+# --diff-merges=remerge (the merge's tree against git's own re-merge of its parents): only what the merge itself
+# introduced is listed, so an evil merge still fires (TS-9, TS-17), and the guard exits 2 when it cannot compute
+# that diff exactly (TS-19a..d). BASE_SHA is main's tip, the merge's second parent, as GitHub sends `base.sha`.
+# ---------------------------------------------------------------------------
+# sync_rc <sut> <repo> <base> <head> [VAR=value ...] — sets G_RC / G_OUT; the extra pairs go to the guard's env.
+sync_rc() {
+  local sut="$1" d="$2" base="$3" head="$4"
+  shift 4
+  assert_fixture_dir "$d"
+  set +e
+  G_OUT="$(cd "$d" && env "$@" BASE_SHA="$base" HEAD_SHA="$head" PR_LABELS='[]' bash "$sut" 2>&1)"
+  G_RC=$?
+  set -e
+}
+ROWS_SYNC=0
+# sync_expect <label> <want-rc> [must-contain] [must-not-contain] — judges the last sync_rc. The substrings pin the
+# REASON, so an exit 2 from some unrelated failure cannot pass a fail-closed row.
+sync_expect() {
+  local label="$1" want="$2" has="${3:-}" hasnt="${4:-}" why=""
+  ROWS_SYNC=$((ROWS_SYNC + 1))
+  [[ "$G_RC" == "$want" ]] || why="expected rc=$want got rc=$G_RC"
+  if [[ -z "$why" && -n "$has" ]] && ! grep -qF -- "$has" <<<"$G_OUT"; then why="output lacks '$has'"; fi
+  if [[ -z "$why" && -n "$hasnt" ]] && grep -qF -- "$hasnt" <<<"$G_OUT"; then why="output names '$hasnt'"; fi
+  if [[ -z "$why" ]]; then pass "$label"; else fail "$label" "$why; output: $(printf '%s' "$G_OUT" | head -4 | tr '\n' ' ')"; fi
+}
+# fork_pr <repo> — branch `pr` off main's current tip and commit one unrelated file on it; leaves `pr` checked out.
+fork_pr() {
+  local d="$1"
+  git -C "$d" checkout -q -b pr || return 1
+  seed_file "$d" "docs/pr-own-$(basename "$d").md" "a PR change" || return 1
+}
+# sync_main <repo> — on `pr`, merge `main` (a clean sync merge).
+sync_main() {
+  local d="$1"
+  git -C "$d" checkout -q pr || return 1
+  git -C "$d" merge -q --no-ff --no-edit main >/dev/null 2>&1 || return 1
+}
+
+# TS-14: main renames an OUTSIDE file into an allowlisted path in its OWN commit (a violation had the PR made it); the
+# PR syncs main by merge. That rename is main's history, reachable from BASE_SHA, so the PR must not answer for it.
+R14="$(mk_repo syncrename)" || exit 2
+seed_file "$R14" "apps/web-platform/server/creds-14.ts" "const s = 'synthetic';"
+fork_pr "$R14"
+git -C "$R14" checkout -q main
+commit_rename "$R14" "apps/web-platform/server/creds-14.ts" "knowledge-base/project/plans/main-moved-14.md"
+sync_main "$R14"
+sync_rc "$SUT" "$R14" "$(git -C "$R14" rev-parse main)" "$(git -C "$R14" rev-parse pr)"
+sync_expect "TS-14 a sync merge bringing main's own rename into an allowlisted path exits 0" 0
+
+# TS-15: the real #8348 replay (secret-scan run 47772648758). Its head commit is on no remote ref (the PR branch is
+# deleted and actions/checkout fetches branches and tags only), so the objects are absent from every CI checkout:
+# the row prints SKIP there and is NOT counted toward EXPECTED_MIN. TS-16 carries the regression protection.
+REPLAY_BASE="c6cdcd7e5429124fbbde7b93489d6ad8c603bec2"
+REPLAY_HEAD="b6e1f412a3c88347380336c1a378acb7ec182113"
+if git -C "$REPO_ROOT" cat-file -e "${REPLAY_BASE}^{commit}" 2>/dev/null \
+   && git -C "$REPO_ROOT" cat-file -e "${REPLAY_HEAD}^{commit}" 2>/dev/null; then
+  sync_rc "$SUT" "$REPO_ROOT" "$REPLAY_BASE" "$REPLAY_HEAD"
+  ROWS_SYNC=$((ROWS_SYNC - 1)) # uncounted: sync_expect adds it back, so MIN_SYNC_ROWS never depends on it
+  sync_expect "TS-15 the b6e1f412a3 replay (#8348) exits 0" 0
+else
+  echo "SKIP: TS-15 the b6e1f412a3 replay objects are absent here (expected in CI); not counted"
+fi
+
+# TS-16 (synthetic replay shape): main edits a file the PR also edited AND adds an allowlisted file >= 5% similar to
+# it, so the sync merge's first-parent diff shows a C pair (source modified, destination added) into the allowlist.
+R16="$(mk_repo synccopy)" || exit 2
+seed_file "$R16" "apps/web-platform/server/shared-16.ts" "$(for i in $(seq 1 40); do echo "const v$i = 'synthetic$i';"; done)"
+git -C "$R16" checkout -q -b pr
+sed -i '1s/.*/const v1 = "pr edit";/' "$R16/apps/web-platform/server/shared-16.ts"
+git -C "$R16" commit -q -am "pr edits the shared file"
+git -C "$R16" checkout -q main
+sed -i '40s/.*/const v40 = "main edit";/' "$R16/apps/web-platform/server/shared-16.ts"
+mkdir -p "$R16/knowledge-base/project/plans"
+head -30 "$R16/apps/web-platform/server/shared-16.ts" > "$R16/knowledge-base/project/plans/main-copy-16.md"
+git -C "$R16" add -A >/dev/null 2>&1
+git -C "$R16" commit -q -m "main edits the shared file and adds a similar allowlisted file"
+sync_main "$R16"
+if ! grep -q '^C' < <(git -C "$R16" log --diff-merges=first-parent --diff-filter=RC --find-renames=5% --find-copies=5% \
+     --name-status --pretty=format: -1 pr); then
+  fail "TS-16 fixture sanity" "the sync merge's first-parent diff shows no C pair, so the row would not reproduce #8348"
+fi
+sync_rc "$SUT" "$R16" "$(git -C "$R16" rev-parse main)" "$(git -C "$R16" rev-parse pr)"
+sync_expect "TS-16 a sync merge whose first-parent diff shows main's copy into the allowlist exits 0" 0
+
+# TS-17: an evil merge that ALSO brings main's rename. The merge's own resolution renames a secret into the allowlist:
+# that rename is reported, and main's rename (base history) is not.
+R17="$(mk_repo evilsync)" || exit 2
+seed_file "$R17" "apps/web-platform/server/creds-17m.ts" "const m = 'synthetic';"
+seed_file "$R17" "apps/web-platform/server/creds-17p.ts" "const p = 'synthetic';"
+fork_pr "$R17"
+git -C "$R17" checkout -q main
+commit_rename "$R17" "apps/web-platform/server/creds-17m.ts" "knowledge-base/project/plans/main-moved-17.md"
+sync_main "$R17"
+mkdir -p "$R17/knowledge-base/project/plans"
+git -C "$R17" mv apps/web-platform/server/creds-17p.ts knowledge-base/project/plans/evil-17.md
+git -C "$R17" commit -q --amend --no-edit
+sync_rc "$SUT" "$R17" "$(git -C "$R17" rev-parse main)" "$(git -C "$R17" rev-parse pr)"
+sync_expect "TS-17 an evil sync merge's own rename is a violation, and main's rename is not blamed" 1 \
+  "knowledge-base/project/plans/evil-17.md" "main-moved-17.md"
+
+# TS-18 (must-PASS non-canonical input): the sync merge CONFLICTS and is resolved by taking main's side verbatim; main
+# also carries a would-be-violation rename. The resolution introduces nothing of its own.
+R18="$(mk_repo syncconflict)" || exit 2
+seed_file "$R18" "docs/conflict-18.md" "base line"
+seed_file "$R18" "apps/web-platform/server/creds-18.ts" "const c = 'synthetic';"
+git -C "$R18" checkout -q -b pr
+printf 'pr line\n' > "$R18/docs/conflict-18.md"
+git -C "$R18" commit -q -am "pr side"
+git -C "$R18" checkout -q main
+printf 'main line\n' > "$R18/docs/conflict-18.md"
+git -C "$R18" commit -q -am "main side"
+commit_rename "$R18" "apps/web-platform/server/creds-18.ts" "knowledge-base/project/plans/main-moved-18.md"
+git -C "$R18" checkout -q pr
+git -C "$R18" config rerere.enabled false # an operator's global rerere must not pre-resolve the conflict
+if git -C "$R18" merge -q --no-ff --no-edit main >/dev/null 2>&1; then
+  fail "TS-18 fixture sanity" "the sync merge did not conflict"
+fi
+git -C "$R18" checkout -q --theirs docs/conflict-18.md
+git -C "$R18" add docs/conflict-18.md
+git -C "$R18" commit -q --no-edit >/dev/null 2>&1
+sync_rc "$SUT" "$R18" "$(git -C "$R18" rev-parse main)" "$(git -C "$R18" rev-parse pr)"
+sync_expect "TS-18 a conflicted sync merge resolved to main's side verbatim exits 0" 0
+
+# TS-19a: remerge-diff needs git >= 2.36. A git that cannot do it must not be trusted to have scanned the merges.
+FAKEGIT_DIR="$WORK/fakegit"
+assert_fixture_dir "$FAKEGIT_DIR"
+mkdir -p "$FAKEGIT_DIR"
+REAL_GIT="$(command -v git)"
+cat > "$FAKEGIT_DIR/git" <<EOF
+#!/usr/bin/env bash
+case "\${1:-}" in version|--version) echo "git version 2.35.8"; exit 0 ;; esac
+exec "$REAL_GIT" "\$@"
+EOF
+chmod +x "$FAKEGIT_DIR/git"
+sync_rc "$SUT" "$R5" "$(git -C "$R5" rev-list --max-parents=0 HEAD)" "$(git -C "$R5" rev-parse HEAD)" \
+  PATH="$FAKEGIT_DIR:$PATH"
+sync_expect "TS-19a git 2.35 (no remerge-diff) exits 2" 2 "git >= 2.36"
+
+# TS-19b: an octopus merge in range. remerge-diff does not cover more than two parents.
+R19B="$(mk_repo octopus)" || exit 2
+git -C "$R19B" checkout -q -b side-a
+seed_file "$R19B" "docs/a.md" "a"
+git -C "$R19B" checkout -q main
+git -C "$R19B" checkout -q -b side-b
+seed_file "$R19B" "docs/b.md" "b"
+git -C "$R19B" checkout -q main
+seed_file "$R19B" "docs/m.md" "m"
+git -C "$R19B" merge -q --no-ff --no-edit side-a side-b >/dev/null 2>&1
+sync_rc "$SUT" "$R19B" "$(git -C "$R19B" rev-list --max-parents=0 HEAD)" "$(git -C "$R19B" rev-parse HEAD)"
+sync_expect "TS-19b an octopus merge in range exits 2" 2 "octopus"
+
+# shallow_clone <src> <dst> <depth> [extra-ref] — a SHALLOW clone of `pr`, plus <extra-ref> at depth 1. In a shallow
+# repo the boundary commit is grafted: git log treats it as a root, so a merge there shows NO merge diff at all.
+shallow_clone() {
+  local src="$1" dst="$2" depth="$3" extra="${4:-}"
+  assert_fixture_dir "$dst"
+  (
+    git_fixture_env "$dst" || exit 1
+    git clone -q --depth="$depth" --branch pr "file://$src" "$dst" >/dev/null 2>&1 || exit 1
+    if [[ -n "$extra" ]]; then git -C "$dst" fetch -q --depth=1 origin "$extra" >/dev/null 2>&1 || exit 1; fi
+  )
+}
+
+# TS-19c: the sync merge sits at the shallow boundary, so its PR-side parent object is missing. The merge carries an
+# evil rename, which a grafted (parentless) merge hides: the guard must refuse, not pass.
+R19C="$(mk_repo shallowsrc)" || exit 2
+seed_file "$R19C" "apps/web-platform/server/creds-19c.ts" "const g = 'synthetic';"
+fork_pr "$R19C"
+git -C "$R19C" checkout -q main
+seed_file "$R19C" "docs/main-19c.md" "main"
+sync_main "$R19C"
+mkdir -p "$R19C/knowledge-base/project/plans"
+git -C "$R19C" mv apps/web-platform/server/creds-19c.ts knowledge-base/project/plans/evil-19c.md
+git -C "$R19C" commit -q --amend --no-edit
+seed_file "$R19C" "docs/after-19c.md" "after"
+S19C="$WORK/shallow19c"
+shallow_clone "$R19C" "$S19C" 2 main || { echo "harness: shallow clone failed" >&2; exit 2; }
+if git -C "$S19C" cat-file -e "$(git -C "$R19C" rev-parse pr~1^1)^{commit}" 2>/dev/null; then
+  fail "TS-19c fixture sanity" "the merge's PR-side parent is present in the shallow clone"
+fi
+sync_rc "$SUT" "$S19C" "$(git -C "$S19C" rev-parse FETCH_HEAD)" "$(git -C "$S19C" rev-parse HEAD)"
+sync_expect "TS-19c a merge whose parent object is missing (shallow) exits 2" 2 "missing"
+
+# TS-19d: two merges in range, and only the OLDER one (the second the guard reaches, newest first) has a missing
+# parent. The newer merge is whole (both parents and their merge base present), so a check that stops at the first
+# merge passes the range. Shape: Xb = sync merge (boundary, PR-side parent absent) -> P1 -> {P2, Q} -> Xa = merge(P2, Q).
+R19D="$(mk_repo shallowtwo)" || exit 2
+fork_pr "$R19D"
+git -C "$R19D" checkout -q main
+seed_file "$R19D" "docs/main-19d.md" "m1"
+sync_main "$R19D"
+seed_file "$R19D" "docs/pr-19d-1.md" "p1"
+git -C "$R19D" checkout -q -b q
+seed_file "$R19D" "docs/q-19d.md" "q"
+git -C "$R19D" checkout -q pr
+seed_file "$R19D" "docs/pr-19d-2.md" "p2"
+git -C "$R19D" merge -q --no-ff --no-edit q >/dev/null 2>&1
+S19D="$WORK/shallow19d"
+shallow_clone "$R19D" "$S19D" 4 main || { echo "harness: shallow clone failed" >&2; exit 2; }
+if git -C "$S19D" cat-file -e "$(git -C "$R19D" rev-parse pr~2~1^1)^{commit}" 2>/dev/null; then
+  fail "TS-19d fixture sanity" "the older merge's PR-side parent is present in the shallow clone"
+fi
+if ! git -C "$S19D" merge-base "$(git -C "$R19D" rev-parse pr^1)" "$(git -C "$R19D" rev-parse pr^2)" >/dev/null 2>&1; then
+  fail "TS-19d fixture sanity" "the newer merge is not whole in the shallow clone, so the row does not isolate the second merge"
+fi
+sync_rc "$SUT" "$S19D" "$(git -C "$S19D" rev-parse FETCH_HEAD)" "$(git -C "$S19D" rev-parse HEAD)"
+sync_expect "TS-19d two merges, only the second has a missing parent: exits 2" 2 "missing"
+
+# ---------------------------------------------------------------------------
 # MB — mutation battery. Each mutant is proven landed with `diff -q` against a
 # PRISTINE BACKUP, never against HEAD.
 # ---------------------------------------------------------------------------
@@ -456,7 +668,7 @@ p = pathlib.Path(sys.argv[1]); s = p.read_text()
 needle = '  subset=1'
 assert needle in s, "MB-5 anchor drifted"
 i = s.index(needle)
-j = s.index('  matched_re="$(printf', i)
+j = s.index('  matched_re=', i)
 s = s[:i] + '  if [[ -n "${src_res}" ]]; then\n    continue\n  fi\n\n' + s[j:]
 p.write_text(s)
 PYEOF
@@ -467,9 +679,39 @@ else
 fi
 
 # ---------------------------------------------------------------------------
-# Anti-vacuity floor on this harness's own dispatch.
+# MB-8 / MB-9 (#8348, Guard 1 mutation rows 1-2): the merge-diff mode is load-bearing in BOTH directions.
+# first-parent re-blames the PR for main's history (TS-14, TS-16 turn red); off hides an evil merge (TS-9, TS-17).
 # ---------------------------------------------------------------------------
-EXPECTED_MIN=16
+# mb_sync <label> <want-rc> <mutant> <repo> <base> <head>
+mb_sync() {
+  sync_rc "$3" "$4" "$5" "$6"
+  if [[ "$G_RC" == "$2" ]]; then pass "$1"; else fail "$1" "expected rc=$2 got rc=$G_RC; output: $(printf '%s' "$G_OUT" | head -4 | tr '\n' ' ')"; fi
+}
+for mode in first-parent off; do
+  MUTM="$WORK/mutant-diffmerges-$mode.sh"
+  sed "s/--diff-merges=remerge \\\\\$/--diff-merges=$mode \\\\/" "$PRISTINE" > "$MUTM" || { echo "harness: sed failed" >&2; exit 2; }
+  if diff -q "$PRISTINE" "$MUTM" >/dev/null 2>&1; then
+    fail "MB-diffmerges-$mode mutation" "the --diff-merges=remerge substitution did not land"
+    continue
+  fi
+  if [[ "$mode" == first-parent ]]; then
+    mb_sync "MB-8a first-parent re-blames the PR for main's rename (TS-14 turns red)" 1 "$MUTM" \
+      "$R14" "$(git -C "$R14" rev-parse main)" "$(git -C "$R14" rev-parse pr)"
+    mb_sync "MB-8b first-parent re-blames the PR for main's copy (TS-16 turns red)" 1 "$MUTM" \
+      "$R16" "$(git -C "$R16" rev-parse main)" "$(git -C "$R16" rev-parse pr)"
+  else
+    mb_sync "MB-9a off hides the rename inside a merge (TS-9 turns red)" 0 "$MUTM" \
+      "$R9" "$(git -C "$R9" rev-list --max-parents=0 HEAD)" "$(git -C "$R9" rev-parse HEAD)"
+    mb_sync "MB-9b off hides an evil sync merge's own rename (TS-17 turns red)" 0 "$MUTM" \
+      "$R17" "$(git -C "$R17" rev-parse main)" "$(git -C "$R17" rev-parse pr)"
+  fi
+done
+
+# ---------------------------------------------------------------------------
+# Anti-vacuity floor on this harness's own dispatch. 28 = 16 + 12 (#8348: TS-14, TS-16, TS-17, TS-18,
+# TS-19a-d, MB-8a/b, MB-9a/b). TS-15 is not counted: its objects are absent from every CI checkout.
+# ---------------------------------------------------------------------------
+EXPECTED_MIN=28
 if [[ "$TOTAL" -lt "$EXPECTED_MIN" ]]; then
   echo "FAIL: harness dispatched only $TOTAL assertions (expected >= $EXPECTED_MIN) — vacuous run" >&2
   exit 1
@@ -478,6 +720,13 @@ fi
 MIN_D7_ROWS=9
 if [ "$ROWS_D7" -lt "$MIN_D7_ROWS" ]; then
   echo "FAIL: only $ROWS_D7 D7-remainder rows ran (expected >= $MIN_D7_ROWS) — vacuous run" >&2
+  exit 1
+fi
+
+# TS-15 is excluded: its objects are absent from every CI checkout (it prints SKIP there).
+MIN_SYNC_ROWS=8
+if [ "$ROWS_SYNC" -lt "$MIN_SYNC_ROWS" ]; then
+  echo "FAIL: only $ROWS_SYNC sync-merge rows ran (expected >= $MIN_SYNC_ROWS) — vacuous run" >&2
   exit 1
 fi
 
