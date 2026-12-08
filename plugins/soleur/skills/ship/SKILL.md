@@ -758,6 +758,11 @@ plus **a one-line justification per filed issue**, or run with
 recorded as telemetry — an override is a decision on the record, not a silent
 bypass.
 
+**A FILED issue this PR did not file** (another session's issue whose body cites the PR) counts all the
+same: the gate reads citations, not authorship. If the PR resolves it, write `Closes #N` with one clause
+saying how; if not, use the override with a justification naming the foreign filing. Never edit the other
+issue's body to drop the citation. **Why:** PR-3a of #11637 (#13695).
+
 Describe the *actual* reason. This was previously documented as an
 architectural-pivot-only hatch, which meant every other legitimate use had to be
 mis-described to fit — and a hatch that must be mis-described to be used gets
