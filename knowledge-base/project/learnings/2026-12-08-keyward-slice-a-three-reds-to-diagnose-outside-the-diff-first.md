@@ -259,8 +259,8 @@ with `No such file or directory`.
   `#N` state with `gh` before writing it into an artifact.
 
 **The plan-time rulings inherited the brief's framing.** The brief's exoneration of the code
-(a transient upstream heartbeat) carried into rulings A and B as a claim that the PR's code was
-cleared, plus "upstream serving outage", a step start read as the job start (06:29:18), and the wrong gap
+(it called the heartbeat miss a passing upstream blip) carried into rulings A and B as a claim that
+the PR's code was cleared, plus a framing of the miss as an upstream serving failure, a step start read as the job start (06:29:18), and the wrong gap
 for lesson 1. Four review seats refuted each with one command.
 
 - **Recovery:** The CTO agent re-ruled D1–D4 (decision-challenges.md Addendum); the learning, plan
@@ -285,7 +285,8 @@ different host. The title still exonerated the diff after the body had been hedg
   absolute path.
 
 **The compound commit broke AC8 by quoting the banned phrases.** The Session Errors above first
-quoted the rejected framing word for word, so AC8's negative grep returned 3. Ship's advisor consult
+quoted the rejected framing word for word three times; AC8's line-based negative grep returned 2,
+because the third quote wrapped across a line where the grep could not see it. Ship's advisor consult
 caught it; three sentences in Lesson 3 also dropped a hedge.
 
 - **Recovery:** The quotes were paraphrased and the hedges restored; AC1–AC8 were re-run.

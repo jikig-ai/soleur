@@ -1,5 +1,5 @@
 ---
-title: "docs: capture the keyward slice A learning (shared-dev migration red, vacuity-floor slicer shape, Inngest self-gate transient)"
+title: "docs: capture the keyward slice A learning (shared-dev migration red, vacuity-floor slicer shape, Inngest self-gate red correlated with a missed heartbeat)"
 type: docs
 date: 2026-12-08
 slug: docs-keyward-slice-a-learning
@@ -101,7 +101,7 @@ commented on, or edited by this work.
 | "the slicer only walks adjacent assignments" | Confirmed, with two more conditions the brief does not state: an assignment line is carried only when it matches `^[[:space:]]*[A-Za-z_][A-Za-z0-9_]*=[^;]*$` (no `;`) and holds no `$(` command substitution (`$((` arithmetic is allowed). A comment line between the bound and the `if` stops the walk. | Learning states every condition (six disqualifiers, see Sharp Edges), citing `build_mutant()` in `scripts/guard-vacuity-floor.test.sh`. |
 | "needs `fi` on its own line" | Confirmed: the end search is `awk … -v ind="^${indent}fi[[:space:]]*$"`, the first line at or after the `if` that is a bare `fi` at the **same indentation** as the `if`. | Learning adds the same-indentation condition. |
 | "a one-line `if …; then …; fi` is not recognised" | Confirmed by the in-file history note (search ``which build_mutant cannot slice (it needs a standalone `fi`)``): such a floor scored CONSTRUCTION until split across lines. | Learning states only the measured CONSTRUCTION outcome (plan-review: no unobserved behaviour in a learning). Two more disqualifiers follow from the same regex: a blank line, and a prefixed assignment (`local X=…`). |
-| Lesson 3 as the brief framed it (an exoneration; superseded at review by D1 and D2) | Evidence: same SHA failed then passed; the heartbeat from a timer on our own Inngest host (60 s period, 30 s grace) went missing 4 s before the gate failure and recovered 11 min before the passing re-run; slice A touched no `ci-deploy.sh`, stunnel or Inngest-host file. Not established: what made the beat stop. | Wording per the CTO ruling in `decision-challenges.md` (Item A). |
+| Lesson 3 as the brief framed it (an exoneration; superseded at review by D1 and D2) | Evidence: same SHA failed then passed; the heartbeat from a timer on our own Inngest host (60 s period, 30 s grace) last pinged no later than about 06:29:06, about 93 s before the gate failure; Better Stack declared it missed 4 s before the failure, and it recovered 11 min before the passing re-run; slice A touched no `ci-deploy.sh`, stunnel or Inngest-host file. Not established: what made the beat stop. | Wording per the CTO ruling in `decision-challenges.md` (Item A as amended at review by D1 and D2). |
 
 ## Research Insights
 
@@ -277,8 +277,8 @@ Run `soleur:compound` with the three lessons and the evidence above. The file mu
   our own host's timer; the same-SHA re-run passed, so the failure did not reproduce on the same
   code; what made the beat stop is not established. Add the rule:
   re-run the newest refused release once, same SHA, after the Better Stack incident on the
-  `soleur-inngest-server-prd` heartbeat closes (the mirror issue lags; amended at review); a second failure
-  points to a real cause; never apply this to an `inngest_link` flag flip. Link the runbook
+  `soleur-inngest-server-prd` heartbeat closes (the mirror issue lags; amended at review); if the re-run fails too, waiting
+  did not clear it, so follow the runbook; never apply this to an `inngest_link` flag flip. Link the runbook
   sections.
 - **Lesson 1 wording (decision-challenges Item B):** the per-ref classifier "detected it as a
   warning on main's run but does not block by design". The fix was the owning PR merging, not a
