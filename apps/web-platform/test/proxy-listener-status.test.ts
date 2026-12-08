@@ -304,6 +304,8 @@ describe("/internal/readyz: the proxy block is NON-GATING", () => {
   beforeEach(() => {
     root = mkdtempSync(join(tmpdir(), "relay-probe-ws-"));
     vi.stubEnv("WORKSPACES_ROOT", root);
+    vi.stubEnv("HOME", join(root, "isolated-home"));
+    vi.stubEnv("WORKTREE_ROOT", join(root, "isolated-worktrees"));
   });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
@@ -316,7 +318,9 @@ describe("/internal/readyz: the proxy block is NON-GATING", () => {
     const r = buildReadinessResponse();
     expect(r.ready).toBe(true);
     expect(r.proxy).toEqual({ state: "disabled", addr: "none", port: 0 });
-    expect(r.checks).toEqual({ workspaces_writable: true, workspaces_populated: true });
+    expect(r.checks).toEqual(
+      expect.objectContaining({ workspaces_writable: true, workspaces_populated: true }),
+    );
   });
 
   it("ready stays false on an unpopulated host even if the relay is listening, and true on a populated host whose relay errored", async () => {

@@ -42,7 +42,7 @@
 # which can over-deny (`timeout 10 grep gh f`), and a `{}` anywhere behind a wrapper that xargs/find runs
 # is denied. `.` and `source` are judged only in command position. The bounds (envelope 256 KB, command
 # 64 KB, 2,000 commands, 20,000 words, 6 s) are checked between commands and in the loops that grow with
-# the input: ordinary and accidental input decides in about 6 seconds, under the 10 s hook timeout;
+# the input: ordinary and accidental input decides in about 6 seconds, well under the 30 s hook timeout;
 # crafted input on a heavily loaded host can still reach it (ADR-339). The wrapper list is a superset of
 # destructive-command-guard.sh's decide_walk arm; review-seat-guard-hook.test.sh fails when they drift.
 #

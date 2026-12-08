@@ -3,7 +3,7 @@
 #
 # This suite is the ONLY owner of the fill-leg contract. The leg lives in
 # .github/workflows/scheduled-zot-restart-loop.yml as four steps appended AFTER the
-# `Sentry check-in (final)` step: a probe (runs scripts/followthroughs/zot-fill-rate-7341.sh in
+# `Sentry check-in (final)` step: a probe (runs scripts/followthroughs/zot-fill-rate-probe.sh in
 # place), a FAIL filing step, a probe-defect filing step and a PASS close step. Every pass
 # condition lives inside workflow YAML, which no unit test reaches by itself, so this suite parses
 # the workflow with python3 + yaml (never grep over YAML), finds the steps by what they DO (the
@@ -52,7 +52,16 @@ BASE_PATH="/usr/local/bin:/usr/bin:/bin"
 
 # One trap, one scratch root: every file this suite creates lives under $S.
 S="$(mktemp -d -t zot-fill-wiring.XXXXXXXX)" || { echo "FATAL: mktemp failed" >&2; exit 2; }
-trap 'rm -rf "$S"' EXIT INT TERM HUP
+# EXIT only: bash runs it when a signal ends the suite (rc 128+n), so the suite stops instead of a
+# cleanup-only INT/TERM trap letting it run on against a deleted $S (a page of false "mutation did
+# not apply" FAILs under timeout). It first TERMs the background mutation children and their own
+# children: they start with SIGINT ignored and would otherwise outlive the parent.
+reap_and_clean() {
+  local j
+  for j in $(jobs -p); do pkill -TERM -P "$j" 2>/dev/null; kill -TERM "$j" 2>/dev/null; done
+  rm -rf "$S"
+}
+trap reap_and_clean EXIT
 
 # Canonical copy of the fixture-dir guard from plugins/soleur/test/test-helpers.sh (byte-identical
 # per fixture-dir-operand-assert.test.sh). Sourcing the helper file is not an option here: it sets
@@ -93,7 +102,7 @@ mkdir -p "$HELPERS" "$SHIM"
 cat > "$HELPERS/wf.py" <<'PY'
 import json, os, re, sys, yaml
 
-PROBE_CALL = re.compile(r"\$\(bash scripts/followthroughs/zot-fill-rate-7341\.sh")
+PROBE_CALL = re.compile(r"\$\(bash scripts/followthroughs/zot-fill-rate-probe\.sh")
 ALARM_CALL = re.compile(r"\$\(bash scripts/zot-restart-loop-alarm\.sh")
 WRITE_VERB = re.compile(r"gh issue (create|comment|close)\b")
 TITLE = re.compile(r'^\s*ISSUE_TITLE="([^"]*)"\s*$', re.M)
@@ -462,7 +471,7 @@ probe_case() {
   : > "$w/summary.txt"
   if [[ "$frc" != "absent" ]]; then
     printf '%b' "$body" > "$w/body.txt"
-    printf '#!/usr/bin/env bash\ncat "%s"\nexit %s\n' "$w/body.txt" "$frc" > "$w/scripts/followthroughs/zot-fill-rate-7341.sh"
+    printf '#!/usr/bin/env bash\ncat "%s"\nexit %s\n' "$w/body.txt" "$frc" > "$w/scripts/followthroughs/zot-fill-rate-probe.sh"
   fi
   run_step "$LIVE/probe.sh" "$w" "$w/log.txt" \
     "GITHUB_OUTPUT=$w/gho.txt" "GITHUB_STEP_SUMMARY=$w/summary.txt" \
@@ -475,24 +484,24 @@ probe_case() {
   eq "$label" "$want" "${v}|${d}|${STEP_RC}"
 }
 
-H_PASS='zot-fill-rate[#7341]: PASS pcent=16 slope=-1.25pp/day proj14d=-1 first=18 last=16 median12=16 max12=16 span=29h samples=349 boot=46f08985 window=72h'
-H_FAIL='zot-fill-rate[#7341]: FAIL pcent=40 slope=+8.00pp/day projects_85_in_5.6d_first=20_last=40_median12=40_max12=41_span=60h samples=700 boot=46f08985 window=72h'
-H_SPAN='zot-fill-rate[#7341]: TRANSIENT span=3.0h_of_history_under_24h_pcent=16 samples=40 boot=46f08985 window=72h'
-H_RECL='zot-fill-rate[#7341]: TRANSIENT reclaim_at_sample_30_left_5_samples_under_12 samples=40 boot=46f08985 window=72h'
-H_STALE='zot-fill-rate[#7341]: TRANSIENT newest_sample_95min_old_over_30min_pcent=16 samples=349 boot=46f08985 window=72h'
-H_FEW_LOW='zot-fill-rate[#7341]: TRANSIENT too_few_samples n=3 rows_env=3 rows_scoped=3 boot=46f08985 window=72h'
+H_PASS='zot-fill-rate: PASS pcent=16 slope=-1.25pp/day proj14d=-1 first=18 last=16 median12=16 max12=16 span=29h samples=349 boot=46f08985 window=72h'
+H_FAIL='zot-fill-rate: FAIL pcent=40 slope=+8.00pp/day projects_85_in_5.6d_first=20_last=40_median12=40_max12=41_span=60h samples=700 boot=46f08985 window=72h'
+H_SPAN='zot-fill-rate: TRANSIENT span=3.0h_of_history_under_24h_pcent=16 samples=40 boot=46f08985 window=72h'
+H_RECL='zot-fill-rate: TRANSIENT reclaim_at_sample_30_left_5_samples_under_12 samples=40 boot=46f08985 window=72h'
+H_STALE='zot-fill-rate: TRANSIENT newest_sample_95min_old_over_30min_pcent=16 samples=349 boot=46f08985 window=72h'
+H_FEW_LOW='zot-fill-rate: TRANSIENT too_few_samples n=3 rows_env=3 rows_scoped=3 boot=46f08985 window=72h'
 # H_FEW_HIGH and H_FEW_12 are headers the script CANNOT emit: it prints too_few_samples only when
-# rows_scoped == n and n < 12 (scripts/followthroughs/zot-fill-rate-7341.sh, the emit site), so a
+# rows_scoped == n and n < 12 (scripts/followthroughs/zot-fill-rate-probe.sh, the emit site), so a
 # rows_scoped of 12 or more never appears. They are tripwires against a future script change, kept
 # so the 12 boundary of the benign test stays pinned if that invariant ever breaks.
-H_FEW_HIGH='zot-fill-rate[#7341]: TRANSIENT too_few_samples n=3 rows_env=40 rows_scoped=40 boot=46f08985 window=72h'
-H_FEW_12='zot-fill-rate[#7341]: TRANSIENT too_few_samples n=3 rows_env=12 rows_scoped=12 boot=46f08985 window=72h'
-H_FEW_11='zot-fill-rate[#7341]: TRANSIENT too_few_samples n=3 rows_env=11 rows_scoped=11 boot=46f08985 window=72h'
-H_FEW_08='zot-fill-rate[#7341]: TRANSIENT too_few_samples n=3 rows_env=8 rows_scoped=08 boot=46f08985 window=72h'
-H_FEW_NONE='zot-fill-rate[#7341]: TRANSIENT too_few_samples n=3 rows_env=3 boot=46f08985 window=72h'
-H_QRC='zot-fill-rate[#7341]: TRANSIENT query_rc=3'
-H_NOEMIT='zot-fill-rate[#7341]: TRANSIENT no_emission_rows rows_returned=0 window=72h'
-H_NOBOOT='zot-fill-rate[#7341]: TRANSIENT no_real_boot_id rows_env=40 window=72h'
+H_FEW_HIGH='zot-fill-rate: TRANSIENT too_few_samples n=3 rows_env=40 rows_scoped=40 boot=46f08985 window=72h'
+H_FEW_12='zot-fill-rate: TRANSIENT too_few_samples n=3 rows_env=12 rows_scoped=12 boot=46f08985 window=72h'
+H_FEW_11='zot-fill-rate: TRANSIENT too_few_samples n=3 rows_env=11 rows_scoped=11 boot=46f08985 window=72h'
+H_FEW_08='zot-fill-rate: TRANSIENT too_few_samples n=3 rows_env=8 rows_scoped=08 boot=46f08985 window=72h'
+H_FEW_NONE='zot-fill-rate: TRANSIENT too_few_samples n=3 rows_env=3 boot=46f08985 window=72h'
+H_QRC='zot-fill-rate: TRANSIENT query_rc=3'
+H_NOEMIT='zot-fill-rate: TRANSIENT no_emission_rows rows_returned=0 window=72h'
+H_NOBOOT='zot-fill-rate: TRANSIENT no_real_boot_id rows_env=40 window=72h'
 
 echo "zot-fill-rate-standing-wiring.test.sh (root: ${ROOT})"
 
@@ -577,15 +586,38 @@ probe_case "T3 alarm exit 2 suppresses the TRANSIENT defect (Sentry already page
 probe_case "T3 alarm exit 3 (PRODUCER_SILENT) suppresses the TRANSIENT defect" 2 "${H_QRC}\n" 3 "TRANSIENT|false|0"
 probe_case "T3 alarm exit 4 (INGEST_DARK) suppresses the TRANSIENT defect" 2 "${H_QRC}\n" 4 "TRANSIENT|false|0"
 probe_case "T3 alarm exit 1 (FIRE) does not suppress a non-benign TRANSIENT defect" 2 "${H_QRC}\n" 1 "TRANSIENT|true|0"
+
+# The REAL probe through the LIVE classifier (#10462). Every row above feeds a stub that prints a
+# header literal this file chose, so a header token renamed on one side only (probe vs workflow)
+# leaves them all green. Here the probe and its parse library are this checkout's bytes (REPO_ROOT, not
+# ROOT: a mutation root carries only the workflow); only the
+# Better Stack query is stubbed (exit 3), which drives the probe's first headed exit. A header the
+# workflow regex does not recognise reads UNEVALUATED, not TRANSIENT.
+CASE_N=$((CASE_N + 1))
+RW="$S/p$CASE_N"
+assert_fixture_dir "$RW"
+mkdir -p "$RW/scripts/followthroughs" "$RW/scripts/lib"
+cp "$REPO_ROOT/scripts/followthroughs/zot-fill-rate-probe.sh" "$RW/scripts/followthroughs/zot-fill-rate-probe.sh"
+cp "$REPO_ROOT/scripts/lib/zot-telemetry-parse.sh" "$RW/scripts/lib/zot-telemetry-parse.sh"
+printf '#!/usr/bin/env bash\nexit 3\n' > "$RW/stub-query"
+chmod +x "$RW/stub-query"
+: > "$RW/gho.txt"
+: > "$RW/summary.txt"
+run_step "$LIVE/probe.sh" "$RW" "$RW/log.txt" \
+  "GITHUB_OUTPUT=$RW/gho.txt" "GITHUB_STEP_SUMMARY=$RW/summary.txt" \
+  "BETTERSTACK_QUERY_HOST=Qhost.Example.test" "BETTERSTACK_QUERY_USERNAME=u" \
+  "BETTERSTACK_QUERY_PASSWORD=p" "ALARM_EXIT=0" "ZOT_FILL_QUERY=$RW/stub-query"
+RV="$(gho_last "$RW/gho.txt" fill_verdict)|$(gho_last "$RW/gho.txt" fill_defect)|${STEP_RC}" || RV=""
+ck; eq "T3 the real probe's query_rc header is classified TRANSIENT by the live workflow regex" "TRANSIENT|true|0" "$RV"
 probe_case "T3 alarm exit 3 does NOT suppress UNEVALUATED" 3 "${H_PASS}\n" 3 "UNEVALUATED|true|1"
 probe_case "T3 alarm exit 4 does NOT suppress UNEVALUATED" 3 "${H_PASS}\n" 4 "UNEVALUATED|true|1"
 probe_case "T3 TRANSIENT too_few_samples with rows_scoped of exactly 11 is benign" 2 "${H_FEW_11}\n" 0 "TRANSIENT|false|0"
 probe_case "T3 TRANSIENT too_few_samples with rows_scoped of exactly 12 is a defect" 2 "${H_FEW_12}\n" 0 "TRANSIENT|true|0"
 probe_case "T3 TRANSIENT too_few_samples with a zero-padded rows_scoped=08 is benign (decimal, not octal)" 2 "${H_FEW_08}\n" 0 "TRANSIENT|false|0"
 probe_case "T3 TRANSIENT too_few_samples with no rows_scoped is a defect" 2 "${H_FEW_NONE}\n" 0 "TRANSIENT|true|0"
-probe_case "T3 a PASSED header is not a header (UNEVALUATED)" 0 "zot-fill-rate[#7341]: PASSED pcent=16\n" 0 "UNEVALUATED|true|1"
+probe_case "T3 a PASSED header is not a header (UNEVALUATED)" 0 "zot-fill-rate: PASSED pcent=16\n" 0 "UNEVALUATED|true|1"
 probe_case "T3 an indented header is not a header (UNEVALUATED)" 0 " ${H_PASS}\n" 0 "UNEVALUATED|true|1"
-probe_case "T3 a header carrying U+2028, a control byte, NEL and a BOM is still a PASS" 0 'zot-fill-rate[#7341]: PASS x\xe2\x80\xa8y\x01z\xc2\x85w\xef\xbb\xbfv\n' 0 "PASS|false|0"
+probe_case "T3 a header carrying U+2028, a control byte, NEL and a BOM is still a PASS" 0 'zot-fill-rate: PASS x\xe2\x80\xa8y\x01z\xc2\x85w\xef\xbb\xbfv\n' 0 "PASS|false|0"
 FL="$(gho_last "$S/p${CASE_N}/gho.txt" fill_line)" || FL=""
 ck; eq "T3 fill_line carries none of the U+2028, control, NEL or BOM bytes" "PASS xyzwv" "$FL"
 probe_case "T3 alarm exit 2 does NOT suppress UNEVALUATED" 3 "${H_PASS}\n" 2 "UNEVALUATED|true|1"
@@ -611,7 +643,7 @@ ck; eq "T3 the lowercased query host is masked" "1" "$n_mask"
 # Published line hygiene: prefix removed, # @ backtick deleted, capped at 400.
 BIGTAIL="$(head -c 10000 /dev/zero | tr '\0' 'A')" || BIGTAIL=""
 BIGB="$(head -c 10000 /dev/zero | tr '\0' 'B')" || BIGB=""
-probe_case "T3 a hostile header is classified PASS" 0 "zot-fill-rate[#7341]: PASS pcent=16 \`tick\` @octocat #1 [x](http://e.test) \$(id) ${BIGTAIL}\n" 0 "PASS|false|0"
+probe_case "T3 a hostile header is classified PASS" 0 "zot-fill-rate: PASS pcent=16 \`tick\` @octocat #1 [x](http://e.test) \$(id) ${BIGTAIL}\n" 0 "PASS|false|0"
 FL="$(gho_last "$S/p${CASE_N}/gho.txt" fill_line)" || FL=""
 ck; eq "T3 fill_line drops the script-name prefix and the hash, at-sign and backtick characters" "PASS pcent=16 tick octocat 1 [x](http://e.test) \$(id) AAAA" "${FL:0:58}"
 ck; if (( ${#FL} <= 400 )); then pass "T3 fill_line is capped at 400 characters"; else fail "T3 fill_line is capped at 400 characters (got ${#FL})"; fi
@@ -624,7 +656,7 @@ assert_fixture_dir "$TW"
 mkdir -p "$TW/scripts/followthroughs"
 : > "$TW/gho.txt"
 : > "$TW/summary.txt"
-printf '#!/usr/bin/env bash\nsleep 3\n' > "$TW/scripts/followthroughs/zot-fill-rate-7341.sh"
+printf '#!/usr/bin/env bash\nsleep 3\n' > "$TW/scripts/followthroughs/zot-fill-rate-probe.sh"
 ZOT_FILL_WIRING_RUN_WRAP="timeout -k 2 1"
 run_step "$LIVE/probe.sh" "$TW" "$TW/log.txt" \
   "GITHUB_OUTPUT=$TW/gho.txt" "GITHUB_STEP_SUMMARY=$TW/summary.txt" \
@@ -690,7 +722,7 @@ ck; eq "T4 FAIL: both lookups (tracker, stale defect) list open issues by label 
 ck; eq "T4 FAIL: both lookups request exactly --json number,title" "number,title;number,title" "$(lookup_json)"
 BODY="$(sed -n '/^BODY<<</,/^>>>BODY/p' "$GH_LOG")" || BODY=""
 ck; eq "T4 the body holds the verdict line" "1" "$(printf '%s\n' "$BODY" | grep -c -F -- "$FILL_LINE_OK")"
-ck; eq "T4 the body holds the reproduce command" "1" "$(printf '%s\n' "$BODY" | grep -c -F -- 'doppler run -p soleur -c prd_terraform -- bash scripts/followthroughs/zot-fill-rate-7341.sh')"
+ck; eq "T4 the body holds the reproduce command" "1" "$(printf '%s\n' "$BODY" | grep -c -F -- 'doppler run -p soleur -c prd_terraform -- bash scripts/followthroughs/zot-fill-rate-probe.sh')"
 ck; eq "T4 the body holds the run link" "1" "$(printf '%s\n' "$BODY" | grep -c -F -- 'https://github.com/o/r/actions/runs/1')"
 ck; eq "T4 the body names #7521 and not a closing keyword for it" "0" "$(printf '%s\n' "$BODY" | grep -ci -E '(close[sd]?|fix(es|ed)?|resolve[sd]?) #7521')"
 
@@ -743,7 +775,7 @@ ck; eq "T4 defect, no tracker: label then one create under the defect title with
   "$(count_in_log '^label create ci/zot-fill-rate')|$(count_fixed "--title $DEFECT_TITLE")|$(grep '^issue create' "$GH_LOG" | grep -o -- '--label \(ci/zot-fill-rate\|action-required\|observability\|domain/engineering\)' | wc -l | tr -d ' ')"
 BODY="$(sed -n '/^BODY<<</,/^>>>BODY/p' "$GH_LOG")" || BODY=""
 ck; eq "T4 the defect body holds the cause line, the reproduce command and the run link" "1|1|1" \
-  "$(printf '%s\n' "$BODY" | grep -c -F 'UNEVALUATED rc=0')|$(printf '%s\n' "$BODY" | grep -c -F 'bash scripts/followthroughs/zot-fill-rate-7341.sh')|$(printf '%s\n' "$BODY" | grep -c -F 'actions/runs/1')"
+  "$(printf '%s\n' "$BODY" | grep -c -F 'UNEVALUATED rc=0')|$(printf '%s\n' "$BODY" | grep -c -F 'bash scripts/followthroughs/zot-fill-rate-probe.sh')|$(printf '%s\n' "$BODY" | grep -c -F 'actions/runs/1')"
 ck; eq "T4 defect, no tracker: its one lookup lists open issues by label with --limit 100 and no --search" "1|0|0|0|0" "$(lookup_flags)"
 ck; eq "T4 defect: its one lookup requests exactly --json number,title" "number,title" "$(lookup_json)"
 filing_case defold "$LIVE/defect.sh" "[{\"number\":90,\"title\":\"${FAIL_TITLE}\"},{\"number\":91,\"title\":\"${DEFECT_TITLE}\"}]" "FILL_LINE=UNEVALUATED rc=0 headers=0"
@@ -913,7 +945,7 @@ raw_line="$hdr_line"'
   mut_row 17-pre-write-benign "T3 a probe that outlives its step timeout" run-replace probe 'echo "fill_defect=true"' 'echo "fill_defect=false"'
   mut_row 18-headerless-fill-line-empty "T3 the UNEVALUATED fill_line names the exit code" run-replace probe 'raw_line="UNEVALUATED rc=${rc} headers=${hdr_count}"' 'raw_line=""'
   mut_row 18-header-accepts-suffix "T3 a PASSED header is not a header" run-replace probe '\( .*\)\{0,1\}' '.*'
-  mut_row 18-header-accepts-indent "T3 an indented header is not a header" run-replace probe "sed -n 's/^zot-fill-rate\\[#7341\\]: \\(PASS" "sed -n 's/^ *zot-fill-rate\\[#7341\\]: \\(PASS"
+  mut_row 18-header-accepts-indent "T3 an indented header is not a header" run-replace probe "sed -n 's/^zot-fill-rate: \\(PASS" "sed -n 's/^ *zot-fill-rate: \\(PASS"
   mut_row 18-keep-u2028 "T3 fill_line carries none of the U+2028" run-replace probe 's/\xe2\x80\xa8//g; ' ''
   mut_row 18-keep-control-bytes "T3 fill_line carries none of the U+2028" run-replace probe "tr -d '\\000-\\037\\177'" "tr -d '\\000'"
   mut_row 18-keep-hash-at-tick "T3 fill_line drops the script-name prefix and the hash" run-replace probe "| tr -d '#@\`')" '| cat)'
@@ -1048,7 +1080,7 @@ if [[ -n "$CHILD" ]]; then
 fi
 
 # Floor: derived from a green run, with no headroom for silently dropped rows. Raise in lockstep.
-MIN_CASES=252
+MIN_CASES=253
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] vacuity floor: %d cases executed, expected at least %d\n' "$cases" "$MIN_CASES" >&2
   exit 1

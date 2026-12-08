@@ -113,7 +113,7 @@ interface UseWebSocketReturn {
   sendReviewGateResponse: (gateId: string, selection: string) => boolean;
   /** #4672 — the Owner's decision on a durable approval request. Returns false when the socket is not open (nothing was
    *  sent): the card then shows a static error and never an optimistic state. The reply arrives as `approval_status`. */
-  sendApprovalDecide: (approvalId: string, decision: "approve" | "deny") => boolean;
+  sendApprovalDecide: (approvalId: string, decision: "approve" | "deny", shownActionSha256?: string) => boolean;
   /** feat-bash-autonomous-default-on: client→server ack for the first-run
    *  autonomous-mode disclosure soft-gate. Selection is "Got it" /
    *  "Keep autonomous on" / "Ask me each time". Releases the held command. */
@@ -2261,11 +2261,19 @@ export function useWebSocket(conversationId: string): UseWebSocketReturn {
   );
 
   const sendApprovalDecide = useCallback(
-    (approvalId: string, decision: "approve" | "deny"): boolean => {
+    (approvalId: string, decision: "approve" | "deny", shownActionSha256?: string): boolean => {
       const ws = wsRef.current;
       if (!ws || ws.readyState !== WebSocket.OPEN) return false;
-      // No optimistic dispatch: the card settles only from the server's approval_status reply (fail closed).
-      ws.send(JSON.stringify({ type: "approval_decide", approvalId, decision } satisfies WSMessage));
+      // No optimistic dispatch: the card settles only from the server's approval_status reply (fail closed). The shown hash
+      // is a key only when the vend card sent one (#11637 PR-3a): a tool-call decide frame is unchanged.
+      ws.send(
+        JSON.stringify({
+          type: "approval_decide",
+          approvalId,
+          decision,
+          ...(shownActionSha256 !== undefined ? { shownActionSha256 } : {}),
+        } satisfies WSMessage),
+      );
       return true;
     },
     [],

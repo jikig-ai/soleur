@@ -8,11 +8,14 @@
 -- name or narrow the set); it is the named approval_request_tool_name_check; it is validated (not left NOT VALID);
 -- its definition mentions all nine names. That last row is a superset check on purpose: this file runs on every release, so
 -- pinning exactly nine would block the release that adds a tenth name. Exactly nine is the up file's own text.
+-- Migration 198's approval_request_vend_shown_hash_check also names tool_name (it scopes the shown-hash rule to vend rows;
+-- it does not restrict the name set), so the count row excludes it by name.
 
 SELECT 'approval_request_exactly_one_tool_name_check' AS check_name,
        CASE WHEN (SELECT count(*) FROM pg_constraint
                    WHERE conrelid = 'public.approval_request'::regclass
                      AND contype = 'c'
+                     AND conname <> 'approval_request_vend_shown_hash_check'
                      AND pg_get_constraintdef(oid) ~ '\ytool_name\y') = 1
             THEN 0 ELSE 1 END::int AS bad
 UNION ALL
