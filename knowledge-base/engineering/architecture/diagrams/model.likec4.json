@@ -1641,17 +1641,6 @@
 "id": "1apgbd4u4mbk",
 "title": "Loads canonical skills, command wrappers, agent instructions, MCP connections, and compatible hooks"
 },
-"1axp5evk7qezf": {
-"technology": "curl -> Better Stack Logs (HTTPS)",
-"source": {
-"model": "platform.infra.bastion"
-},
-"target": {
-"model": "betterstack"
-},
-"id": "1axp5evk7qezf",
-"title": "kernel marker: SOLEUR_HOST_KERNEL every 6 h to the bastion-only Logs source soleur-bastion-logs-prd (HTTPS POST, token baked 0600). source minted 2026-12-03 (2868384); TARGET state until the next owner-gated replace (#13157)"
-},
 "1axywp01wt5rs": {
 "technology": "HTTPS",
 "source": {
@@ -2130,6 +2119,17 @@
 },
 "id": "1xrpzrr8q19ef",
 "title": "Injects secrets"
+},
+"1znxrryemygiq": {
+"technology": "curl -> Better Stack Logs (HTTPS)",
+"source": {
+"model": "platform.infra.bastion"
+},
+"target": {
+"model": "betterstack"
+},
+"id": "1znxrryemygiq",
+"title": "kernel marker: SOLEUR_HOST_KERNEL every 6 h, and (#12867 J-log) the jump login log: every soleur-jump login, failed login and new jump connection as SOLEUR_BASTION_JUMP within about a minute, to the bastion-only Logs source soleur-bastion-logs-prd (HTTPS POST, token baked 0600). source minted 2026-12-03 (2868384); TARGET state until the next owner-gated replace (#13157)"
 },
 "20mxc9i97mhst": {
 "technology": "File I/O",
@@ -8241,8 +8241,8 @@
 },
 "parent": null,
 "relations": [
-"1axp5evk7qezf",
 "1eiqdhwmybug3",
+"1znxrryemygiq",
 "21me4id9zxkr",
 "297phgcjd6fne",
 "2prv3rd7qvp6e",
@@ -27096,7 +27096,7 @@
 },
 "parent": null,
 "relations": [
-"1axp5evk7qezf",
+"1znxrryemygiq",
 "21me4id9zxkr"
 ],
 "color": "gray",

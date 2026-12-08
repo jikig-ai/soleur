@@ -140,6 +140,7 @@ write_files:
   # nftables.service loads it before network-pre.target on every boot. Closed by default;
   # bastion-egress.sh loads it again with the allow set in one swap.
   # Every output accept is qualified by destination or by the sending user (bastion-lint.py egress).
+  # (#12867 J-log) The log-only row feeds bastion-jump-log.sh's event=open.
   # The metadata drop sits right after its root-only accept, above every other non-loopback accept.
   - path: /etc/soleur/bastion-nftables.conf
     content: |
@@ -160,6 +161,7 @@ write_files:
       add rule inet soleur_bastion output ip daddr { 185.12.64.1, 185.12.64.2 } tcp dport 53 accept comment "soleur-egress: systemd-resolved"
       add rule inet soleur_bastion output meta skuid systemd-timesync udp dport 123 accept comment "soleur-egress: systemd-timesyncd"
       add rule inet soleur_bastion input ip saddr ${ssh_source_ip} ip daddr ${private_ip} tcp dport 22 accept comment "soleur-egress: ssh.service"
+      add rule inet soleur_bastion output meta skuid soleur-jump ip daddr { ${bastion_jump_set} } tcp dport 22 ct state new limit rate 30/minute burst 10 packets log prefix "soleur-jump-open " level info
       add rule inet soleur_bastion output meta skuid soleur-jump ip daddr { ${bastion_jump_set} } tcp dport 22 accept comment "soleur-egress: ssh.service"
     owner: root:root
     permissions: '0644'
@@ -388,6 +390,60 @@ write_files:
       WantedBy=timers.target
     owner: root:root
     permissions: '0644'
+  # (#12867 J-log) The jump login log: the marker's env file, post and hardening, plus a state dir.
+  - path: /usr/local/sbin/bastion-jump-log.sh
+    content: |
+      ${indent(6, bastion_jump_log_sh)}
+    owner: root:root
+    permissions: '0755'
+  - path: /etc/systemd/system/bastion-jump-log.service
+    content: |
+      [Unit]
+      Description=soleur-bastion jump login log (#12867)
+      After=bastion-egress.service network-online.target systemd-journald.service
+      Wants=network-online.target
+      [Service]
+      Type=oneshot
+      User=root
+      ExecStart=/usr/local/sbin/bastion-jump-log.sh
+      SyslogIdentifier=bastion-jump-log
+      StateDirectory=bastion-jump-log
+      StateDirectoryMode=0700
+      TimeoutStartSec=55
+      Nice=10
+      IOSchedulingClass=idle
+      MemoryMax=128M
+      OOMPolicy=continue
+      NoNewPrivileges=yes
+      ProtectSystem=strict
+      ProtectHome=yes
+      PrivateTmp=yes
+      PrivateDevices=yes
+      ProtectKernelTunables=yes
+      ProtectKernelModules=yes
+      ProtectControlGroups=yes
+      RestrictNamespaces=yes
+      RestrictSUIDSGID=yes
+      LockPersonality=yes
+      CapabilityBoundingSet=
+      SystemCallFilter=@system-service
+      RestrictAddressFamilies=AF_INET AF_UNIX AF_NETLINK
+      IPAddressDeny=169.254.169.254/32
+      InaccessiblePaths=-/etc/ssh -/var/lib/cloud -/run/cloud-init
+    owner: root:root
+    permissions: '0644'
+  - path: /etc/systemd/system/bastion-jump-log.timer
+    content: |
+      [Unit]
+      Description=soleur-bastion jump login log
+      [Timer]
+      OnBootSec=1min
+      OnUnitActiveSec=1min
+      AccuracySec=10s
+      [Install]
+      WantedBy=timers.target
+    owner: root:root
+    permissions: '0644'
 
 runcmd:
   # One shell for the whole runcmd (cloud-init joins the items), so _emit, on_err and the trap
@@ -528,6 +584,18 @@ runcmd:
       _km_s=$(timeout 10 journalctl -b _SYSTEMD_UNIT=bastion-egress.service --no-pager -o cat 2>/dev/null | grep -E '^\[bastion-egress\] SKIP: ' | tail -1 | tr -d '\n' | head -c 60) || _km_s=unread
       printf ' last=%s skip=%s' "$_km_l" "$_km_s" >> $D || :
       _emit "soleur-cloud-init boot stage" kernel_marker_first_post warning
+      rm -f $D
+    }
+    # (#12867 J-log) Armed before sshd listens; its first run is a warning, as the marker's.
+    STAGE=jump_log_timer
+    systemctl enable --now bastion-jump-log.timer || {
+      timeout 10 systemctl show -p LoadState -p Result bastion-jump-log.timer 2>&1 | tr '\n' ' ' > $D || :; exit 1; }
+    timeout 70 systemctl start bastion-jump-log.service || {
+      timeout 10 systemctl show -p Result -p ExecMainStatus bastion-jump-log.service 2>&1 | tr '\n' ' ' > $D || :
+      timeout 10 journalctl --sync 2>/dev/null || :
+      _jl_l=$(timeout 10 journalctl -b _SYSTEMD_UNIT=bastion-jump-log.service --no-pager -o cat 2>/dev/null | grep -E '^bastion-jump-log: ' | tail -1 | tr -d '\n' | head -c 80) || _jl_l=unread
+      printf ' last=%s' "$_jl_l" >> $D || :
+      _emit "soleur-cloud-init boot stage" jump_log_first_post warning
       rm -f $D
     }
     # (#12867 PR B) Arm, then bring sshd up through its gate, then require a listener (positive check). The
