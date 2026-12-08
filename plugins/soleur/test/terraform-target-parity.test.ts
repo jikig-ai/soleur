@@ -6228,7 +6228,7 @@ describe("inngest dispatch surfaces after the backstop retirement (#8285 PR B)",
     const run = String(j.steps[si].run);
     // The WHOLE line: nothing may follow the call (a trailing `|| true` would let a refused tag reach the webhook).
     expect(run.trim(), "the scope step is exactly env -u ... bash <preflight> scope --image-tag \"$TAG\"").toMatch(
-      new RegExp(`^env( -u [A-Z_]+)+ bash ${PREFLIGHT_SH.replace(/[.]/g, "\\.")} scope --image-tag "\\$TAG"$`),
+      new RegExp(`^env( -u [A-Z_]+)+ bash ${PREFLIGHT_SH.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")} scope --image-tag "\\$TAG"$`),
     );
     // The unset names are derived, never spelled here: each must be a credential the webhook step itself reads.
     const unset = [...run.matchAll(/-u ([A-Z_]+)/g)].map((m) => m[1]);
