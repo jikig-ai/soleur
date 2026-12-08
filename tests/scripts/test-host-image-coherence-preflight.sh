@@ -315,8 +315,9 @@ GOT_LINE = "GOT=$(cd \"$SEED\" && find . -type f -exec sha256sum {} + | awk '{pr
 BEGIN_PREFIX = "# BEGIN host-script extraction (#5921)"
 END_LINE = "# END host-script extraction (#5921)"
 # The block's template variables: names server.tf's pinned templatefile() call passes (UD_ARGS),
-# and exactly BLOCK_VAR_COUNT distinct ones. A new `${name}` inside the block changes the count:
-# review it, then update the count. (Derived, not listed: a literal list here would name a
+# and exactly BLOCK_VAR_COUNT distinct ones. Adding a `${name}` to the block changes the count
+# (review it, then update the count); replacing one with another arg does not, and only changes
+# a value, which is the "variable values" limit above. (Derived, not listed: a literal list would name a
 # deploy-channel credential in a file that also pins a `doppler run` line, which the trio census
 # reads as a new consumer needing a baseline row; tests/scripts/test-trio-baseline-census.sh.)
 BLOCK_VARS = UD_ARGS
