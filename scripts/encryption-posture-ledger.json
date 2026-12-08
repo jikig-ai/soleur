@@ -101,7 +101,7 @@
    "kind": "log-sink",
    "at_rest": {
     "mechanism": "provider-managed:betterstack-encrypted-at-rest",
-    "evidence": "Better Stack Logs encrypts stored log data at rest (Better Stack security documentation); sources 2457081 (shared), 2734275 (git-data, soleur-git-data-prd) and soleur-bastion-logs-prd (bastion kernel marker, #13157; id in scripts/lib/betterstack-sources.sh BS_BASTION_SOURCE_ID)",
+    "evidence": "Better Stack Logs encrypts stored log data at rest (Better Stack security documentation); sources 2457081 (shared), 2734275 (git-data, soleur-git-data-prd) and soleur-bastion-logs-prd (bastion kernel marker, #13157, and jump login log, #12867; id in scripts/lib/betterstack-sources.sh BS_BASTION_SOURCE_ID)",
     "attestation_url": "https://betterstack.com/security",
     "retrieved_on": "2026-07-24",
     "defends_against": "physical-media compromise of the log store",
@@ -726,8 +726,8 @@
    }
   },
   {
-   "connection": "bastion -> Better Stack Logs ingest (kernel marker)",
-   "enforced_at": "apps/web-platform/infra/bastion-kernel-marker.sh (curl --proto =https --tlsv1.2, Authorization on stdin config) over the soleur_egress_logs set in bastion-egress.sh (root only, tcp/443)",
+   "connection": "bastion -> Better Stack Logs ingest (kernel marker, jump login log)",
+   "enforced_at": "apps/web-platform/infra/bastion-kernel-marker.sh and bastion-jump-log.sh (the same curl statement: --proto =https --tlsv1.2, Authorization on stdin config) over the soleur_egress_logs set in bastion-egress.sh (root only, tcp/443)",
    "in_transit": {
     "tls": "https / TLS 1.2+",
     "cert_verification": "on",
