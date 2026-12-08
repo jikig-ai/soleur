@@ -44,7 +44,27 @@ SEED="$(make_seed)"
 MATCH_HASH="$(seed_hash "$SEED")"
 # A different-but-well-formed 64-hex hash (drift/mismatch).
 MISMATCH_HASH="$(printf 'deadbeef%.0s' {1..8})"
-trap 'rm -rf "$SEED"' EXIT
+# T8 fixtures: an empty INFRA_DIR and a strict stub `terraform`. The stub is a child
+# process, so the hash and log paths are baked into its body here; it logs argv, stdin
+# and $PWD, and exits 64 unless asked exactly `console -input=false` for
+# local.host_scripts_content_hash.
+STUB_DIR="$(mktemp -d)"
+EMPTY_INFRA="$(mktemp -d)"
+trap 'rm -rf "$SEED" "$STUB_DIR" "$EMPTY_INFRA"' EXIT
+{
+  printf '#!/usr/bin/env bash\n'
+  printf 'HASH=%q\nLOG_DIR=%q\n' "$MATCH_HASH" "$STUB_DIR"
+  cat <<'STUB'
+printf '%s\n' "$*" > "$LOG_DIR/argv.log"
+in="$(cat)"
+printf '%s\n' "$in" > "$LOG_DIR/stdin.log"
+printf '%s' "$PWD" > "$LOG_DIR/pwd.log"
+[[ "$#" -eq 2 && "$1" == "console" && "$2" == "-input=false" ]] || exit 64
+[[ "$in" == "local.host_scripts_content_hash" ]] || exit 64
+printf '"%s"\n' "$HASH"
+STUB
+} > "$STUB_DIR/terraform"
+chmod +x "$STUB_DIR/terraform"
 
 # T1: coherent digest (WANT == recomputed GOT) → exit 0.
 t_coherent_passes() {
@@ -119,10 +139,11 @@ t_missing_pinned_aborts() {
   fi
 }
 
-# T7 (#12937 recovery): the temporary v0.415.0 compatibility shim is wired end-to-end.
-# The digest/hash pair is the measured production image already present in zot; the
-# workflow must evaluate the same image-dependent boot hash that Terraform applies.
-t_recovery_shim_wired() {
+# T7: every image boots against the tree hash. The templatefile() argument that becomes
+# the host's boot-check value is local.host_scripts_content_hash itself, and that local
+# is the plain tree hash closing the locals block — no image-keyed exception (#13134).
+# Comments are stripped as whole `#` lines only: a `#.*$` strip would cut `${#x}`.
+t_boot_hash_is_tree_hash() {
   local detail rc=0
   detail=$(python3 - "$REPO_ROOT" 2>&1 <<'PY'
 import re
@@ -136,46 +157,23 @@ def check(name, condition):
     if not condition:
         failures.append(name)
 
-def strip_comments(text):
-    return re.sub(r"(?m)#.*$", "", text)
+def strip_comment_lines(text):
+    return re.sub(r"(?m)^[ \t]*#.*$", "", text)
 
 def squash(text):
     return re.sub(r"\s+", " ", text)
 
-image = "ghcr.io/jikig-ai/soleur-web-platform@sha256:bc3e411c3c3a857a2db107f6e588ac5fd5ee5108aaced73fe24f948f642ccb4b"
-hashv = "8b7b79ba551310b835469e73d1d24945f360ceff35d8d749498a5245dda521a8"
-
-server = squash(strip_comments((root / "apps/web-platform/infra/server.tf").read_text()))
-check("server recovery image assignment", f'zot_bridge_recovery_v0415_image = "{image}"' in server)
-check("server recovery hash assignment", f'zot_bridge_recovery_v0415_hostscripts_hash = "{hashv}"' in server)
-conditional = (
-    "host_scripts_boot_hash = ( "
-    "var.image_name == local.zot_bridge_recovery_v0415_image "
-    "? local.zot_bridge_recovery_v0415_hostscripts_hash "
-    ": local.host_scripts_content_hash )"
+server = squash(strip_comment_lines((root / "apps/web-platform/infra/server.tf").read_text()))
+check("user_data hash arg is local.host_scripts_content_hash, bounded by tunnel_token",
+      "host_scripts_content_hash = local.host_scripts_content_hash tunnel_token =" in server)
+definition = (
+    'host_scripts_content_hash = sha256(join("", sort([ '
+    'for f in local.host_script_files : filesha256("${path.module}/${f}") '
+    ']))) }'
 )
-check("server exact conditional arms", conditional in server)
-check("server user_data boot hash", "host_scripts_content_hash = local.host_scripts_boot_hash" in server)
-
-preflight = squash(strip_comments((root / "apps/web-platform/infra/scripts/host-image-coherence-preflight.sh").read_text()))
-console = "terraform console -input=false -var \"image_name=${PINNED}\" <<<'local.host_scripts_boot_hash'"
-check("standalone preflight image-dependent WANT", console in preflight)
-
-workflow_text = (root / ".github/workflows/apply-web-platform-infra.yml").read_text()
-lines = workflow_text.splitlines()
-def job_block(name):
-    start = next((i for i, line in enumerate(lines) if line == f"  {name}:"), None)
-    if start is None:
-        return ""
-    end = next((i for i in range(start + 1, len(lines)) if re.match(r"^  [A-Za-z0-9_]+:", lines[i])), len(lines))
-    return "\n".join(lines[start:end])
-
-for job in ("web_host_create", "web_host_replace"):
-    block = squash(job_block(job))
-    check(f"{job} block exists", bool(block))
-    check(f"{job} boot-hash console exactly once", block.count(console) == 1)
-    check(f"{job} WANT is injected", 'HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED"' in block)
-    check(f"{job} preflight is invoked", "host-image-coherence-preflight.sh" in block)
+check("tree-hash local is the exact definition and closes the locals block", definition in server)
+for ident in ("host_scripts_boot_hash", "zot_bridge_recovery"):
+    check(f"identifier {ident} absent", ident not in server)
 
 cloud_init = squash((root / "apps/web-platform/infra/cloud-init.yml").read_text())
 check("cloud-init receives the rendered hash", "HOST_SCRIPTS_HASH='${host_scripts_content_hash}'" in cloud_init)
@@ -190,9 +188,113 @@ print("ok")
 PY
 ) || rc=$?
   if [[ "$rc" -eq 0 ]]; then
-    _report "T7 v0.415.0 recovery shim is pinned semantically through Terraform, both preflights, and cloud-init" ok
+    _report "T7 boot hash is the image-independent tree hash (server.tf + cloud-init)" ok
   else
-    _report "T7 v0.415.0 recovery shim is pinned semantically through Terraform, both preflights, and cloud-init" fail "$detail"
+    _report "T7 boot hash is the image-independent tree hash (server.tf + cloud-init)" fail "$detail"
+  fi
+}
+
+# T8: the standalone preflight, with no injected WANT, asks Terraform for the tree hash
+# from INFRA_DIR and passes no image_name. The stub terraform (built above) exits 64 on
+# any other argv or stdin, so a re-added `-var image_name=...` or a different local is RED.
+t_preflight_asks_for_tree_hash() {
+  local rc=0 out got_pwd
+  out=$(env -u HOST_SCRIPTS_WANT_HASH -u TF_VAR_image_name PATH="$STUB_DIR:$PATH" \
+    PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$SEED" INFRA_DIR="$EMPTY_INFRA" \
+    bash "$PREFLIGHT" 2>&1) || rc=$?
+  got_pwd="$(cat "$STUB_DIR/pwd.log" 2>/dev/null || true)"
+  if [[ "$rc" -eq 0 && -s "$STUB_DIR/argv.log" && -s "$STUB_DIR/stdin.log" && "$got_pwd" == "$EMPTY_INFRA" ]]; then
+    _report "T8 preflight evaluates local.host_scripts_content_hash in INFRA_DIR with no image_name" ok
+  else
+    _report "T8 preflight evaluates local.host_scripts_content_hash in INFRA_DIR with no image_name" fail \
+      "rc=$rc argv='$(cat "$STUB_DIR/argv.log" 2>/dev/null)' stdin='$(cat "$STUB_DIR/stdin.log" 2>/dev/null)' pwd='$got_pwd' out='$out'"
+  fi
+}
+
+# T9: every tracked `terraform console` site that evaluates a host_scripts local asks for
+# local.host_scripts_content_hash and passes no image_name; the two dispatch jobs each
+# evaluate it exactly once (one executable `<<<` site, one non-echo console line).
+t_console_sites_evaluate_tree_hash() {
+  local detail rc=0
+  detail=$(python3 - "$REPO_ROOT" 2>&1 <<'PY'
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+root = Path(sys.argv[1])
+self_path = "tests/scripts/test-host-image-coherence-preflight.sh"
+failures = []
+
+def join_continued(lines):
+    out, buf = [], ""
+    for line in lines:
+        if line.endswith("\\"):
+            buf += line[:-1] + " "
+            continue
+        out.append(buf + line)
+        buf = ""
+    if buf:
+        out.append(buf)
+    return out
+
+def site_ok(line):
+    locals_named = set(re.findall(r"host_scripts_[A-Za-z0-9_]+", line))
+    return locals_named == {"host_scripts_content_hash"} and "image_name" not in line
+
+files = subprocess.run(
+    ["git", "-C", str(root), "ls-files",
+     ":(glob).github/**/*.yml", ":(glob).github/**/*.sh",
+     ":(glob)apps/**/*.sh", ":(glob)scripts/**/*.sh"],
+    check=True, capture_output=True, text=True).stdout.split()
+if len(files) < 50:
+    failures.append(f"sweep enumerated only {len(files)} files")
+swept = 0
+for rel in files:
+    if rel == self_path:
+        continue
+    swept += 1
+    for line in join_continued((root / rel).read_text(errors="replace").splitlines()):
+        if "terraform console" in line and "local.host_scripts_" in line and not site_ok(line):
+            failures.append(f"{rel}: {line.strip()[:160]}")
+
+wf = (root / ".github/workflows/apply-web-platform-infra.yml").read_text().splitlines()
+job_key = re.compile(r"^  [A-Za-z0-9_-]+:")
+def job_block(name):
+    start = next((i for i, l in enumerate(wf) if l == f"  {name}:"), None)
+    if start is None:
+        return []
+    end = next((i for i in range(start + 1, len(wf)) if job_key.match(wf[i])), len(wf))
+    return join_continued(wf[start:end])
+
+heredoc = re.compile(r"<<<\s*(['\"])local\.([A-Za-z0-9_]+)\1")
+for job in ("web_host_create", "web_host_replace"):
+    block = job_block(job)
+    if not block:
+        failures.append(f"{job}: job block not found")
+        continue
+    execs = [l for l in block if "terraform console" in l and "<<<" in l]
+    if len(execs) != 1:
+        failures.append(f"{job}: {len(execs)} executable console sites (want 1)")
+    for l in execs:
+        m = heredoc.search(l)
+        if not m or m.group(2) != "host_scripts_content_hash":
+            failures.append(f"{job}: console evaluates {m.group(2) if m else '<unparsed>'}")
+    live = [l for l in block if "terraform console" in l
+            and not re.match(r"^\s*#", l) and not re.match(r"^\s*echo\b", l)]
+    if len(live) != 1:
+        failures.append(f"{job}: {len(live)} non-echo terraform console lines (want 1)")
+
+if failures:
+    print(f"swept={swept}; " + "; ".join(failures))
+    sys.exit(1)
+print(f"ok swept={swept}")
+PY
+) || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    _report "T9 every console site evaluates local.host_scripts_content_hash with no image_name ($detail)" ok
+  else
+    _report "T9 every console site evaluates local.host_scripts_content_hash with no image_name" fail "$detail"
   fi
 }
 
@@ -202,7 +304,16 @@ t_bare_tag_aborts
 t_bad_digest_hex_aborts
 t_bad_want_aborts
 t_missing_pinned_aborts
-t_recovery_shim_wired
+t_boot_hash_is_tree_hash
+t_preflight_asks_for_tree_hash
+t_console_sites_evaluate_tree_hash
 
 echo "=== $pass passed, $fail failed ==="
+# Case-count floor: reported through printf + exit, never through _report, so a
+# deleted case call (or a gutted _report) cannot pass as "0 failed".
+expected=9
+if [[ $((pass + fail)) -ne "$expected" ]]; then
+  printf 'case-count floor: ran %s of %s\n' "$((pass + fail))" "$expected" >&2
+  exit 1
+fi
 [[ "$fail" -eq 0 ]]
