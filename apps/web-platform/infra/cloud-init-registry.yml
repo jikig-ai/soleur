@@ -52,9 +52,10 @@ write_files:
   # most-recently-pushed `sha256-*` tags (the cosign .sig/.att triangulation tags — deploy-time
   # `cosign verify` fetches the signature by tag from the SAME registry it pulls the image, so a
   # KEPT image's sig must never be pruned; see ADR-087). Non-matching tags are pruned;
-  # deleteUntagged + gc then reclaim their layers after `delay`. deleteReferrers=false: cosign
-  # here uses TAG-based sigs (kept above), not Subject-field OCI referrers, so leave Subject
-  # referrers untouched. dryRun=false: prune for real. Schema: project-zot examples/README.md.
+  # deleteUntagged + gc then reclaim their layers after `delay`. deleteReferrers=false: a cosign v3
+  # signature is both a `sha256-<hex>` tag (kept above) and a Subject-field OCI referrer, and the
+  # mirror pipelines copy and verify it by both, so leave Subject referrers untouched (corrected
+  # 2026-12-06, #11637 PR-3a0). dryRun=false: prune for real. Schema: project-zot examples/README.md.
   #
   # CAPACITY-VS-RETENTION (#6247, 2026-07-09): counts LOWERED v*/commit-sha 10->5 and the
   # previously-UNBOUNDED `sha256-*` keep BOUNDED at mostRecentlyPushedCount 50. The 2026-07-08 fix

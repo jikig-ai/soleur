@@ -541,6 +541,7 @@ DOUBLE_COVERED_ACK=(
   "apps/web-platform/infra/inngest-luks-sole-copy.test.sh|infra runner glob (deploy-script-tests) AND an explicit test-all.sh run_suite in the required test-scripts leg; the second is what makes a red Guard 1 block merge and the G2f pin in terraform-target-parity.test.ts guards it, #9927"
   "scripts/ci-parked-hold.test.sh|explicit test-all.sh run_suite AND the parked-hold-selftest member step of the secret-guards umbrella in secret-scan.yml -- the workflow step is what puts the guard's own selftest into the REQUIRED check set (a red selftest blocks merge) while the run_suite keeps it in the local gate; de-registering either is not a no-op, #12396"
   "scripts/actions-event-policy.test.sh|explicit run_suite AND the actions-event-policy-selftest member step of guards-ruleset in ci.yml -- the step puts the static guard's own selftest into the REQUIRED check set while the run_suite keeps it in the local gate, #13445"
+  "apps/keyward/infra/main.test.sh|infra-validation.yml's per-app main.test.sh hook (full mode: terraform fmt/validate + Guard 3) AND an explicit test-all.sh run_suite as --guard3-only in the scripts shard -- the run_suite is what runs Guard 3's JS half on a worker-only PR in the required test-scripts leg (no terraform there); the two run different modes, so de-registering either is not a no-op, #13620"
 )
 : > "$WORK/dupes"
 cat "$WORK"/s1 "$WORK"/s2 "$WORK"/s3 "$WORK"/s4 "$WORK"/s5 "$WORK"/s6 2>/dev/null \

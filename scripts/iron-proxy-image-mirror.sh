@@ -376,8 +376,10 @@ assert_unsigned_refused() {
 # The one cosign write: keyless-sign the GHCR index by digest with the mirror-ghcr job's OIDC token, and
 # only when no identity pair verifies yet (CTO F45), so a re-run after a successful sign adds no
 # transparency-log entry. A sign whose log entry was written but whose registry push failed is signed
-# again by the re-run (one more entry). cosign's own output is kept in the log, where the log entry is
-# expected to be named (unmeasured for v3.1.1 until the first mirror-ghcr run).
+# again by the re-run (one more entry). cosign's own output is kept in the log, but it does not name the
+# log entry: measured on mirror run 47706845678 (cosign v3.1.1), sign printed only "Generating ephemeral
+# keys...", "Signing artifact..." and "Pushing signature to: <repo>". The entry is found from the
+# signature bundle at the registry, not from this log.
 sign() {
   local verdict rc=0 err last
   verdict="$(probe_signature "$GHCR_REPO")"

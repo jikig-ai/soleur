@@ -77,7 +77,7 @@ follow-up (Residuals).
    failed, or the input is over 256 KB of envelope, 64 KB of command, 2,000 commands, 20,000 words or
    6 seconds; every loop that walks the input checks the deadline, and find/xargs/run-isolated
    nesting stops at 8 levels, so ordinary and accidental input decides in about 6 seconds. The
-   10-second hook timeout allows the call; crafted input on a heavily loaded host can still reach it,
+   hook timeout (10 seconds when this was written, 30 since #13614; see the residuals) allows the call; crafted input on a heavily loaded host can still reach it,
    which is the adversarial non-goal above).
    A seat writes git in its mutation sandbox only through `bash scripts/soleur-sandbox.sh git
    <sandbox path> -- <subcommand> …`. The guard does not read past the `--`, so the verb carries the
@@ -187,6 +187,8 @@ every client or launcher, and it does not claim to. Not closed, recorded here:
   does not touch repo-local config, so a repo script a seat runs by its literal path can fetch or push
   with that token; the guard denies `git push` only as the seat's own command. Follow-up:
   `persist-credentials: false` in the `soleur:schedule` templates (#13442).
+- **The harness timeout.** The guard is registered with a 30 s timeout in `hooks.json` and
+  `antigravity-hooks.json` (10 s before #13614): a harness kill is not a decision; 30 s keeps the 6 s deadline well inside it.
 - **Scripts that write production on no arguments** beyond the five gated here (at least eight
   ungated, about fourteen that depend on repo state). Follow-up: `--apply` on each plus a lint that
   fails CI on a new ungated writer (AP-025), #13433.

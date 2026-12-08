@@ -526,6 +526,8 @@ AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS=(
   # The workflow glob also matches zot-image-mirror.yml, a harmless widening.
   "glob:scripts/*-image-mirror.sh"
   "glob:.github/workflows/*-image-mirror.yml"
+  "apps/keyward/worker/src/"  # sentry-keyward-alerts-op-contract.test.ts › reads the worker's emit sites
+  "apps/keyward/infra/"  # cron-keyward-deploy-watch.test.ts › reads worker.tf and variables.tf
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
@@ -642,6 +644,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_DEPLOY_ARM_TEST_SH_PATHS=(
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_HOOK_TEST_SH_PATHS=(
   ".claude/hooks/README.md"  # plugins/soleur/test/destructive-command-guard-hook.test.sh:1029
+  "knowledge-base/engineering/architecture/decisions/ADR-277-plugin-destructive-command-guard.md"  # real read: the bound-deadline tail row (destructive-command-guard-hook.test.sh)
   "plugins/soleur/test/destructive-command-guard-hook.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
@@ -658,6 +661,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_REVIEW_SEAT_GUARD_HOOK_TEST_SH_PATHS=(
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_DESTRUCTIVE_COMMAND_GUARD_MUTATION_TEST_SH_PATHS=(
   ".claude/hooks/README.md"  # plugins/soleur/scripts/admin-merge-ready.test.sh:344
+  "knowledge-base/engineering/architecture/decisions/ADR-277-plugin-destructive-command-guard.md"  # ratchet coverage, one hop: the mutation suite names the hook suite, whose bound-deadline tail row reads the ADR (its own runs use a scratch copy and never select that row)
   "plugins/soleur/test/destructive-command-guard-mutation.test.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
@@ -3518,11 +3522,18 @@ AFFECTED_PLUGINS_SOLEUR_TEST_LINT_REJECTED_REGISTER_TEST_SH_PATHS=(
 )
 
 # plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh — pins the
-# archive-kb.sh partial-run warning (#8416); the SUT path is composed at runtime
-# ("$ROOT/../scripts/archive-kb.sh"), which derivation cannot expand.
+# archive-kb.sh partial-run warning (#8416) and the archive-commit-check.sh rows
+# (retro #13543 item 3); both SUT paths and the git-fixture-env.sh source are
+# composed at runtime ("$ROOT/../scripts/<name>.sh"), which derivation cannot expand.
+# The R rows also extract the evidence route from archive-kb SKILL.md and the arm
+# check's selector from review-evidence-comment.md, both read through composed paths.
 AFFECTED_PLUGINS_SOLEUR_SKILLS_ARCHIVE_KB_TEST_ARCHIVE_KB_PARTIAL_RUN_TEST_SH_PATHS=(
+  "plugins/soleur/skills/archive-kb/SKILL.md"
+  "plugins/soleur/skills/archive-kb/scripts/archive-commit-check.sh"
   "plugins/soleur/skills/archive-kb/scripts/archive-kb.sh"
   "plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh"
+  "plugins/soleur/skills/review/references/review-evidence-comment.md"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 
@@ -4544,7 +4555,7 @@ AFFECTED_SCRIPTS_BETTERSTACK_EMITTER_READ_PATHS=(
   "scripts/followthroughs/ship-merge-mergebase-verdict-8151.sh"
   "scripts/followthroughs/web2-standby-soak-6459.sh"
   "scripts/followthroughs/workspaces-luks-soak-6604.sh"  # ./scripts/sweep-followthroughs.test.sh:489:# (see workspaces-luks-soak-6604.sh
-  "scripts/followthroughs/zot-fill-rate-7341.sh"
+  "scripts/followthroughs/zot-fill-rate-probe.sh"
   "scripts/followthroughs/zot-last-err-redact-7500.sh"
   "scripts/followthroughs/zot-log-channel-7440.sh"  # plugins/soleur/test/preflight-discoverability-test.test.ts:2371
   "scripts/followthroughs/zot-login-gate-names-failure-6497.sh"
@@ -5310,13 +5321,17 @@ AFFECTED_PLUGINS_SOLEUR_TEST_TOKEN_DRIFT_WORKFLOW_CAUSES_TEST_SH_PATHS=(
 # resolved against the real tree too, on every row since #8620 — currently
 # docs/legal/privacy-policy.md and docs/legal/data-protection-disclosure.md, plus
 # their published mirrors under plugins/soleur/docs/pages/legal/
-# (check_disclosed_as_resolves). Fixture trees are writes.
+# (check_disclosed_as_resolves). Since #13365 (R-PR3C-LEDGER-LUKS), non-IaC
+# bind_mounted_onto LUKS rows also verify enforcement anchors in
+# apps/web-platform/server/readiness.ts (ci-deploy.sh and cloud-init.yml are
+# already covered by glob:apps/*/infra/**). Fixture trees are writes.
 AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "scripts/lint-encryption-posture.py"
   "scripts/lint-encryption-posture.test.sh"
   "scripts/encryption-posture-ledger.json"
   "scripts/encryption-posture-ledger.schema.json"
   "apps/web-platform/infra/"
+  "apps/web-platform/server/readiness.ts"
   "apps/cla-evidence/infra/"
   "infra/"
   "glob:apps/**.tf"
@@ -5625,5 +5640,15 @@ AFFECTED_PLUGINS_SOLEUR_TEST_SHELLCHECK_POLITE_TEST_SH_PATHS=(
   "apps/web-platform/infra/inngest-nic-wait.test.sh"
   "apps/web-platform/infra/key-rotate-workflow.test.sh"
   "plugins/soleur/test/pr-overlap-preflight.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/keyward/infra/main.test.sh --guard3-only (#13620, ADR-341) — its `find .` runs inside
+# `cd "$1"` on a sandbox copy, so the scan is scoped to the keyward root it copies: every file
+# under infra/ (except .terraform) and every file under worker/src/, uploaded or not (Guard 3
+# rejects what the root would not upload, so a non-.js file there must select this suite).
+AFFECTED_APPS_KEYWARD_INFRA_MAIN_GUARD3_PATHS=(
+  "apps/keyward/infra/"
+  "apps/keyward/worker/src/"
   "scripts/lib/test-affected-paths.sh"
 )

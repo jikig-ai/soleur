@@ -2373,11 +2373,15 @@ resource "sentry_alert" "workspace_sync_health" {
   }
 }
 
-# #6604 — the /workspaces LUKS at-rest drift PAGE. Vector is Better-Stack-only and never reaches
-# Sentry, so the drift page depends ENTIRELY on workspaces-luks-emit.sh's direct-curl envelope
-# matching this filter (DP-8/DP-10): the emit sets BOTH feature=workspaces-luks AND
-# op=workspaces-luks-drift, and logic_type="all" requires both. luks-monitor.sh (daily) and the
-# cutover canary emit through that envelope on any failed at-rest assert.
+# #6604 / #13365 — the /workspaces, WORKTREE_ROOT, and .claude LUKS at-rest drift PAGE.
+# Vector is Better-Stack-only and never reaches Sentry, so the drift page depends on all three
+# emit paths matching this filter (DP-8/DP-10): every emitter sets BOTH feature=workspaces-luks
+# AND op=workspaces-luks-drift, and logic_type="all" requires both:
+#   1. workspaces-luks-emit.sh / luks-monitor.sh (daily + cutover canary direct-curl envelope);
+#   2. ci-deploy.sh worktrees_luks_emit (#13365 PR-3a host-side deploy findmnt/prep/canary gates);
+#   3. apps/web-platform/server/readiness.ts (#13365 PR-3b in-container prod readiness drift mirror,
+#      rate-limited to 15 min via reportSilentFallback).
+# Cross-artifact contract pinned by test/sentry-workspaces-luks-drift-alert-op-contract.test.ts.
 resource "sentry_alert" "workspaces_luks_drift" {
   organization      = var.sentry_org
   name              = "workspaces-luks-drift"
@@ -3388,6 +3392,73 @@ resource "sentry_alert" "origin_tls_event" {
       logic_type = "all"
       conditions = [
         { tagged_event = { key = "feature", match = "eq", value = "origin_tls" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# ── keyward (#13620, ADR-341) ───────────────────────────────────────────────
+# keyward releases the git-data LUKS passphrase; it sends its own events (plain envelope fetch, tags component=keyward,
+# event, reason, label) and cron-keyward-deploy-watch adds deploy_mismatch / watch_blind / deploy_seen (tags component,
+# event, cause).
+# Both rules use the EMPTY trigger group so every event re-pages (#13559; the dsar_workspace_source_unavailable shape):
+# each release is one more use of the passphrase and each refusal or drift is a fresh fact, and keyward groups them
+# per (event, reason, label), so a lifecycle trigger would page once and go quiet. Resolve, never archive.
+# Distinct `frequency_minutes` 6 and 7 (free; taken: 5,10-48,60-63,120,240,360,720,1440-1442) avoid Sentry POST-time
+# exact-duplicate dedup and keep the throttle short. Contract: test/sentry-keyward-alerts-op-contract.test.ts.
+resource "sentry_alert" "keyward_release" {
+  organization      = var.sentry_org
+  name              = "keyward-release"
+  enabled           = true
+  frequency_minutes = 6
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "component", match = "eq", value = "keyward" } },
+        { tagged_event = { key = "event", match = "in", value = "release,enroll,admin" } },
+      ]
+      actions = [
+        { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },
+      ]
+    },
+  ]
+
+  lifecycle {
+    ignore_changes = [environment]
+  }
+}
+
+# Refusals, clone evidence, an unreachable control object, and the deploy watcher's drift, blind reads, and every
+# deployment created since 65 minutes before its scheduled tick (deploy_seen: attended or not; consecutive runs'
+# windows overlap however late either starts, so a deploy-read-redeploy inside one hour still pages). The operator's first move on any of these is `keyward-admin lock --lock-key` (apps/keyward/README.md),
+# except a deploy_seen the operator just made.
+resource "sentry_alert" "keyward_refusal_or_watch" {
+  organization      = var.sentry_org
+  name              = "keyward-refusal-or-watch"
+  enabled           = true
+  frequency_minutes = 7
+  monitor_ids       = [data.sentry_project_issue_stream_monitor.web_platform.id]
+
+  trigger_conditions = []
+
+  action_filters = [
+    {
+      logic_type = "all"
+      conditions = [
+        { tagged_event = { key = "component", match = "eq", value = "keyward" } },
+        { tagged_event = { key = "event", match = "in", value = "refusal,clone_evidence,control_unreachable,deploy_mismatch,watch_blind,deploy_seen" } },
       ]
       actions = [
         { email = { target_type = "issue_owners", fallthrough_type = "ActiveMembers" } },

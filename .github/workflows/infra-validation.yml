@@ -34,6 +34,10 @@ on:
       # (#8097) Suites under apps/web-platform/test/infra/ run inside deploy-script-tests-fixed
       # (the SEND_FAILED alert guard + battery); editing a suite must run the suite.
       - "apps/web-platform/test/infra/**"
+      # (#13620) Guard 3's JS half in apps/keyward/infra/main.test.sh scans the keyward Worker source; the dirs
+      # step maps these paths to the apps/keyward/infra root, so a worker- or CLI-only change validates it.
+      - "apps/keyward/worker/**"
+      - "apps/keyward/bin/**"
       # The gate itself. What this actually buys, stated precisely: `detect-changes` maps only
       # the two content globs to directories, so a workflow-ONLY push yields DIRS=[] and both
       # `validate` and `registry-userdata-budget` skip. What still runs is `deploy-script-tests`
@@ -234,6 +238,15 @@ on:
       # decode-before-match. Same reason as the entry above: without this path a PR editing only
       # that workflow would not run the guard whose whole job is protecting it.
       - ".github/workflows/scheduled-inngest-health.yml"
+      # (#13534, #13660) The same two suites (inngest-dedicated-host-classify.test.sh and
+      # inngest-gate-witness-classify.test.sh) EXECUTE the dedicated arm's flip-guard evidence read
+      # through the shared emitter-row lib, unit-test both extracted classifiers, and EVALUATE the
+      # watchdog's step `if:`s with the repo's Actions-expression interpreter. A PR editing only one
+      # of these must run the suites that depend on it.
+      - "plugins/soleur/test/lib/gha-expr.py"
+      - "scripts/lib/bs-emitter-row.sh"
+      - "scripts/inngest-dedicated-host-classify.sh"
+      - "scripts/inngest-gate-witness-classify.sh"
       # (#6808) workspaces-luks-verify-workflow.test.sh asserts the classification contract OF
       # workspaces-luks-verify.yml -- that all four outcome classes are producible, that the alarm
       # step's `if:` is reachable on a failing run (a bare `failure()` would make it unreachable on
@@ -347,6 +360,10 @@ on:
       # canary-probe-set.md; a docs-only heading rename must run the guard. The probe's literal sandbox config and
       # its verdict table are pinned by test/sdk-bash-probe-parity.test.ts (vitest, run by the web-platform test job).
       - "knowledge-base/engineering/operations/runbooks/canary-probe-set.md"
+      # (#13620) Guard 3's JS half in apps/keyward/infra/main.test.sh scans the keyward Worker source; the dirs
+      # step maps these paths to the apps/keyward/infra root, so a worker- or CLI-only PR validates it.
+      - "apps/keyward/worker/**"
+      - "apps/keyward/bin/**"
   workflow_dispatch:
 
 permissions:
@@ -485,6 +502,12 @@ jobs:
                 | sort -u \
                 | jq -R -s -c 'split("\n") | map(select(. != ""))')
             fi
+          fi
+          # (#13620) apps/keyward/infra/main.test.sh (Guard 3) also scans apps/keyward/worker/src, so a change under
+          # the keyward Worker or its operator CLI validates that root even when no .tf file moved. CHANGED is unset
+          # only in arms that already validate every root. A here-string, not a pipe, feeds grep -q (no SIGPIPE).
+          if grep -qE '^apps/keyward/(worker|bin)/' <<<"${CHANGED:-}"; then
+            DIRS=$(printf '%s' "$DIRS" | jq -c '. + ["apps/keyward/infra"] | unique')
           fi
           printf 'directories=%s\n' "$DIRS" >> "$GITHUB_OUTPUT"
 

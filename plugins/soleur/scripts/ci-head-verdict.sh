@@ -67,9 +67,10 @@
 # until the PR's ReadyForReviewEvent count exceeds K AND a live read says it is not a draft (read-after-write lag
 # guard: the previous event is never taken as T), takes the newest event's server time as T, then polls for a
 # pull_request run at H created at or after T. Last stdout line:
-#   SOLEUR_CI_WAIT_READY_RUN result=<ok|fail> pr=<N> sha=<H|unknown> run=<id|none> reason=<run-created|not-applicable|no-ready-event|no-run|awaiting-approval|api-error>
+#   SOLEUR_CI_WAIT_READY_RUN result=<ok|fail> pr=<N> sha=<H|unknown> run=<id|none> reason=<run-created|not-applicable|no-ready-event|no-run|conflicting|awaiting-approval|api-error>
 # Exit 0 on ok, 1 on fail (FAIL CLOSED: the caller must NOT run `gh pr merge --auto`), 2 usage, 3 when the LAST poll
 # could not read (api-error: the ready state is unknown, so re-run `verdict`; do NOT `gh pr ready --undo`).
+# A conflicting PR (mergeable_state dirty) ends the wait at once with reason=conflicting: GitHub builds no run for it.
 #
 # `ready-count` prints the number of ReadyForReviewEvents on the PR (the filtered nodes, NOT the timeline totalCount,
 # which counts every event type) and exits 3 without a number when it cannot be counted.
@@ -154,8 +155,9 @@ verdict: last stdout line
   stalled = pending-full or no-run for more than 120 minutes since the later of the ready event and the head's first
   appearance in CI (the kept run's created_at, else the earliest check suite; a conflicting PR stays no-run); the full rule is in this script's header
 wait-ready-run: last stdout line
-  SOLEUR_CI_WAIT_READY_RUN result=<ok|fail> pr=<N> sha=<H|unknown> run=<id|none> reason=<run-created|not-applicable|no-ready-event|no-run|awaiting-approval|api-error>
+  SOLEUR_CI_WAIT_READY_RUN result=<ok|fail> pr=<N> sha=<H|unknown> run=<id|none> reason=<run-created|not-applicable|no-ready-event|no-run|conflicting|awaiting-approval|api-error>
 exit 0 ok | 1 wait failed (do NOT arm auto-merge) | 2 usage | 3 gh/jq/API error (ready state unknown: re-run verdict)
+  conflicting (exit 1, at once): the PR conflicts with main and GitHub builds no run for it; resolve it, never --undo
 arm order: K=$(ready-count PR) && gh pr ready PR && wait-ready-run PR --before-count "$K"; arm only on exit 0
 required: read-only required-context set check (runs admin-merge-ready.sh without --wait); last stdout line
   SOLEUR_CI_REQUIRED_SET state=<complete|absent|pending|failed|error> pr=<N> sha=<H|-> required=<n|-> reason=<token> absent=<json|-> pending=<json|-> failed=<json|->
@@ -440,7 +442,9 @@ wait_once() {
   t_epoch=$(epoch_of "$READY_T") || { echo "ci-head-verdict: unparseable ready-event time '$READY_T'" >&2; WAIT_API_ERR=1; return 1; }
   WAIT_REASON="no-run"
   read_newest_run "$PR_SHA" "$t_epoch" || { echo "ci-head-verdict: $ERRMSG" >&2; WAIT_API_ERR=1; return 1; }
-  [[ -n "$RUN_ID" ]] || return 1
+  # A conflicting PR (mergeable_state dirty) gets no pull_request run: GitHub builds no merge ref, so waiting never clears
+  # it (verdict's reason=conflicting). Terminal at once, like awaiting-approval.
+  if [[ -z "$RUN_ID" ]]; then [[ "$PR_MSTATE" == dirty ]] && { WAIT_REASON="conflicting"; return 2; }; return 1; fi
   WAIT_RUN="$RUN_ID"
   read -r st rs <<<"$(classify_run "$RUN_STATUS" "$RUN_CONCLUSION")"
   case "$st" in

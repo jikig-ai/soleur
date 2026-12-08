@@ -82,13 +82,22 @@ gh workflow run cutover-inngest.yml -f op=resume
 > recovery that is already in flight.
 >
 > **Until that approval, nothing deploys.** Every web-platform release is refused at the
-> `inngest_link` self-gate (`inngest_link_selfgate_failed`; phase `request` on 2026-12-04), and the dedicated-host
-> watchdog reports this state as `not-serving` "UNEXPLAINED" (#13534). So approve the waiting
-> `op=resume` promptly after a replace. Once the host serves, re-run the newest refused release's
+> `inngest_link` self-gate (`inngest_link_selfgate_failed`; phase `request` on 2026-12-04). The
+> dedicated-host watchdog names this state `awaiting-resume` (#13534), in the
+> `[ci/inngest-dedicated-host] Dedicated inngest host is not serving` issue. Its detail names the
+> recovery: `Approve <url>` when a run titled exactly `cutover-inngest resume` is already
+> waiting (the workflow's `run-name` carries the op, so a waiting `rollback` is never offered),
+> otherwise the `op=resume` dispatch command. So the owner approves the waiting `op=resume` promptly
+> after a replace (the `inngest-cutover` environment approval is the owner's; an agent never gives it). Once the host serves, re-run the newest refused release's
 > deploy (`gh run rerun <run-id> --failed`); older refused releases are superseded. Recorded because
 > on 2026-12-04 a replace dispatched at 04:29:47Z (host up 04:31Z) had its `op=resume` approved at
 > 08:09Z, and six releases (web-v0.419.10 to web-v0.420.0) were refused in between (#12742 comment
 > 7407921261).
+>
+> **A Better Stack heartbeat incident is also open in this state, and that is expected.**
+> `scripts/inngest-probe-heartbeat-feeder.sh` deliberately keeps grading `activating` + `done` as
+> `not-serving` (ruling F2, #13534), so it sends `/fail` while the host awaits resume. It needs no
+> separate action: it resolves on its own once the host serves after `op=resume`.
 
 `op=resume` exists for exactly this state. Its G1 requires the flag to be `done` (only that
 evidences a completed flip), G3 requires the host to be audible, G4 (#9177) requires the current
@@ -1150,6 +1159,47 @@ The `*/15` dedicated-host arm on `scheduled-inngest-health.yml` now surfaces the
 (`[ci/inngest-dedicated-host]`, verdict `stopped-by-brake`, no restart dispatched). It reports the
 HOST, not the dispatch failure; the dispatch failure is tracked separately.
 
+The arm's verdicts (`scripts/inngest-dedicated-host-classify.sh`), none of which dispatches a restart.
+To grade one row by hand, run the classifier directly:
+`bash scripts/inngest-dedicated-host-classify.sh <rows> <server_active> <http_code> <cutover_flag> [seen|none|unread]`
+(the optional 5th argument is the guard evidence; with fewer than four arguments it prints usage and exits 2).
+The workflow derives that evidence only on an `activating` + `done` row, from one read:
+`bash scripts/betterstack-query.sh --since 30m --grep inngest-server-flip-guard --limit 500`, keeping
+the rows that `bs_emitter_marker_row("inngest-server-flip-guard"; "BLOCK:")` or `…; "ALLOW:")`
+selects (`scripts/lib/bs-emitter-row.sh`) whose `host` is `soleur-inngest` and `host_name` is
+`soleur-inngest-prd`. `seen` means the newest such row is the `BLOCK:` carrying `no done-owner marker`;
+`none` means the read worked and it is not (or there is no such row); `unread` means the lib, the read
+or the selector failed.
+
+- `healthy`: `server_active=active` and `http_code=200`. Closes the dedicated-host issues.
+- `stopped-by-brake`: not serving, and `cutover_flag` is `rollback` or `rolled-back`. No issue is
+  filed — but it closes an open "Dedicated inngest host is not serving" issue, because the brake now
+  explains the stop and that issue's recovery advice no longer applies. An issue that reports
+  `probe-unavailable` closes too, with a comment saying the probe reads again: a brake verdict needs
+  readable probe rows.
+  If the host leaves the brake for a not-healthy verdict within 24 hours, the filer reopens the
+  closed issue instead of filing a new one. The reopen covers any "completed" close of the workflow's
+  own issue within 24 hours (the brake, `healthy`, or a manual close as completed). A "not planned"
+  close is never reopened: the next not-healthy run files a new issue, on purpose — a new outage gets
+  a new thread.
+- `awaiting-resume` (#13534): `server_active=activating`, `cutover_flag=done`, **and** the newest
+  `inngest-server-flip-guard` row for this host within 30 minutes (host and `host_name` both
+  matched, emitter-anchored) is the done-owner `BLOCK`. That is the inherited-`done` state
+  ([§ Inherited `done`](#inherited-done-after-a-host-replace-7228)). It files the same p1 issue as
+  `not-serving`, with the recovery in its detail. The evidence must be the **newest** guard row: a
+  newer `ALLOW` means a resume was already approved, and `op=resume` writes `flushed`, so it is
+  never recommended without that proof.
+- `not-serving`: not serving, and neither the flag nor the guard evidence explains it. The detail
+  still says UNEXPLAINED; on an `activating` + `done` row it adds
+  `(inherited-done check: owner_evidence=none|unread)` — `none` means the guard read worked and
+  either its newest row was not the done-owner `BLOCK` or there was **no guard row at all** within
+  the 30-minute window (the guard is not running, or its rows are not shipped to Better Stack);
+  `unread` means the read or its selector failed (a `::warning::#13534` in the run log names why).
+- `probe-unavailable`: no probe row in the window, or the read failed. Never read as healthy.
+
+The "Dedicated-host probe consumer is broken" issue (the arm itself crashed) closes on the next run
+whose dedicated-host step succeeds, whatever its verdict.
+
 ## Heartbeat-miss triage
 
 BetterStack emails `ops@jikigai.com` when the heartbeat is silent past the 30-second grace period. Triage:
@@ -1451,7 +1501,12 @@ the run prints `::error::`, files or comments `[ci/inngest-no-live-scheduler]` (
 `action-required`), and the Sentry check-in is `error`; the issue closes on the first tick without
 the alarm. Nothing is scheduling crons or reminders for any user while it is open. Remedy: finish the
 window (2.4 merged and redeployed, `op=arm` confirmed `done`; `op=arm` is retired since #9927 item 8, so on a host that is not already `done` this needs the reviewed re-introduction in [§ Retired cutover verbs](#retired-cutover-verbs-and-the-re-cutover--second-flushall-path-9927-item-8)) if the dedicated host is coming up;
-otherwise dispatch `op=rollback` to bring the web scheduler back.
+otherwise dispatch `op=rollback` to bring the web scheduler back. When the dedicated verdict is
+`awaiting-resume`, the remedy is `op=resume` instead (approve the waiting run, or dispatch it; the
+`[ci/inngest-dedicated-host]` issue names which, and the environment approval is owner-only), and the
+alarm and the issue body say so rather than offering `op=rollback`. When it is `stopped-by-brake`, the brake
+files no not-serving issue and closes any open one, so the remedy names #7674 and the cutover window instead.
+An open issue's body is refreshed on every alarming run, so its remedy stays current.
 
 **One false `[ci/inngest-down]` per window is expected.** The stop can take up to
 `TimeoutStopSec=180`. A tick that lands inside it reads the unit mid-stop, before the shape
