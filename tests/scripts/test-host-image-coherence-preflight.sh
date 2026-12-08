@@ -153,7 +153,9 @@ t_missing_pinned_aborts() {
 #    `/* */` comment in server.tf.
 # Contract limits (not guarded here): another .tf file that renders cloud-init.yml or defines the
 # hash local, the values server.tf passes for the block's other template variables, and shell
-# control flow wrapped around the whole extraction block from outside it.
+# control flow (`if false; then` ... `fi`, an early `exit 0`) around the verify lines, inside the
+# block or wrapped around it from outside. The block's own shell has loops and ifs, so this is
+# not a closed list a line pin can state.
 # Tracked in #13737.
 t_boot_hash_is_tree_hash() {
   local detail rc=0
@@ -231,6 +233,12 @@ e = exact(ci, "# END host-script extraction (#5921)")
 # Every line, comments included: templatefile() renders template code on a `#` line too.
 block = ci[b[0]:e[0]] if len(b) == len(e) == 1 and b[0] < e[0] else None
 check("cloud-init: exactly one host-script extraction block", block is not None)
+# The boot check must render: its lines sit inside the block, which holds no directive and sits at
+# depth 0 (checked below). Present-once anywhere is not enough: moved under a false `%{ if }` or an
+# `%{ else ~}` branch outside the markers, they would drop from user_data with the markers intact.
+check("cloud-init: rendered hash, recompute and compare sit between BEGIN and END",
+      block is not None and len(assign) == len(got) == len(cmp) == 1
+      and b[0] < assign[0] < got[0] < cmp[0] < e[0])
 # Template logic inside the block is the exception's shape: refuse every %{ directive, and every
 # ${...} interpolation that is not one of the block's reviewed template variables (a ternary, a
 # call or a new variable computed in server.tf can rewrite the boot check).

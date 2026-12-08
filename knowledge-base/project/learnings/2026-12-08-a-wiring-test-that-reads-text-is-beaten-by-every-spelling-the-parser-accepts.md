@@ -46,9 +46,11 @@ Read the structure the consumer reads, and close the lists:
   A first fix counted `%{ if|for }` keywords and missed a directive split over two lines, a comment before the
   keyword, and a `${"" /*` ... `*/}` comment or heredoc spanning the block; each one rendered a user_data with no
   boot check. A closed token set covers all of them. Measured with `terraform console` rendering each mutant.
+  The verify lines must also sit between BEGIN and END: "present once in the file" let them move under a false
+  `%{ if }` or into an `%{ else ~}` branch outside the markers, which rendered BEGIN with no boot check.
 - Each header names what it does not guard (another `.tf` render site, a third web-host job, deliberate
   obfuscation such as a split literal or a PATH shim, the values passed for the block's other template variables,
-  shell control flow wrapped around the block), tracked in #13737.
+  shell control flow around the verify lines, inside the block or outside it), tracked in #13737.
 
 A 59-mutant battery (every survivor any seat reported) went RED with the control 9/9; origin/main's shim tree is
 RED on T7-T9.
