@@ -568,7 +568,7 @@
    "kind": "secret-store",
    "at_rest": {
     "mechanism": "provider-managed:Cloudflare-Durable-Objects-LUKS-AES-256",
-    "evidence": "KeywardDO SQLite storage in the EU jurisdiction (apps/keyward/worker/src/control-do.js doStub, migration new_sqlite_classes in apps/keyward/infra/worker.tf). Cloudflare: \"All Durable Object data, including metadata, is encrypted at rest\" with LUKS / AES-256. Holds each label's KEK (32 random bytes), the enrolled host public key and counter, a 64-entry release log, and the host's recovery secret R only as age (X25519) ciphertext to the operator's offline recipient, deleted on ack-recovery (apps/keyward/worker/src/label-do.js). The KEK is never a Terraform input, output or state attribute (apps/keyward/infra/main.test.sh Guard 3).",
+    "evidence": "KeywardDO SQLite storage in the EU jurisdiction (apps/keyward/worker/src/control-do.js doStub, migration new_sqlite_classes in apps/keyward/infra/worker.tf). Cloudflare: \"All Durable Object data, including metadata, is encrypted at rest\" with LUKS / AES-256. Holds each label's KEK (32 random bytes), the enrolled host public key and counter, a 64-entry release log, and the host's recovery secret R only as age (hybrid ML-KEM-768+X25519 age1pq1, PR #13760) ciphertext to the operator's offline recipient, deleted on ack-recovery (apps/keyward/worker/src/label-do.js). The KEK is never a Terraform input, output or state attribute (apps/keyward/infra/main.test.sh Guard 3).",
     "attestation_url": "https://developers.cloudflare.com/durable-objects/reference/data-security/",
     "retrieved_on": "2026-12-06",
     "defends_against": "a seized or retired Cloudflare disk holding Durable Object storage; a reader of DO storage alone learns R only with the operator's offline age identity",
@@ -965,13 +965,13 @@
   {
    "primitive": "keyward.age_recovery_escrow",
    "class": "class-b-kex-escrow",
-   "algorithm": "age X25519 (classical recipient; hybrid ML-KEM-768+X25519 age1pq1 tracked in PR #13760 / #13762 / #13772)",
-   "pqc_status": "classical-only",
+   "algorithm": "age v1.3+ hybrid ML-KEM-768+X25519 (age1pq1 recipient; merged in PR #13760, ADR-341)",
+   "pqc_status": "hybrid-pqc",
    "enforced_at": "apps/keyward/bin/keyward-admin.ts (AGE_RECIPIENT_RE); apps/keyward/worker/src/label-do.js (age_r); apps/keyward/worker/src/config.js (LIMITS.maxAgeRBytes)",
-   "does_not_defend": "harvest-now-decrypt-later (HNDL) capture of X25519 age_r ciphertext by a future CRQC; current validator caps recipient regex to age1[0-9a-z]{58} and maxAgeRBytes to 1024 until age1pq1 hybrid migration lands (#13762 / #13772)",
+   "does_not_defend": "slice B release-client PQ TLS negotiation (passphrase rides TLS alone until #13762 / #13772), compromised operator offline age identity, or a future break of both ML-KEM-768 and X25519",
    "disclosed_as": "not-publicly-claimed",
-   "tracking_issue": "#13772",
-   "notes": "PR #13760 is OPEN (unmerged); Wave 1.5 (#13772) upgrades recovery escrow to age v1.3+ hybrid age1pq1 (ML-KEM-768+X25519) with classical fallback preserved during transition."
+   "tracking_issue": "#13762",
+   "notes": "PR #13760 merged age1pq1 hybrid ML-KEM-768+X25519 recovery recipient enforcement (AGE_RECIPIENT_RE = /^age1pq1[02-9ac-hj-np-z]{1952}$/, LIMITS.maxAgeRBytes = 4096, maxBodyBytes = 8192); slice B PQ TLS and ML-DSA/keygen coupling tracked in #13762 and Wave 1.5 #13772."
   },
   {
    "primitive": "keyward.ed25519_envelopes",
