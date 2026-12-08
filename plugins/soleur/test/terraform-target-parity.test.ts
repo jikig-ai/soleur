@@ -12019,12 +12019,12 @@ describe("bastion: one resource list, pinned to the birth job and the exclusions
 // arriving through `${{ vars.* }}` or TF_CLI_ARGS, one in any other workflow (in MAIN_ROOT_TF_WORKFLOWS or not), one pulled in by another target's
 // closure, or a second bake outside bastion.tf. The host_creates HALT is the runtime backstop for the host.
 const BASTION_HB = "betteruptime_heartbeat.bastion";
-// (#13414) bastion.tf's templatefile map keys, exactly (bastion.test.sh tpl_inputs renders the same 17; the last five are
-// #12867 PR B's: the proof script and the jump inputs).
+// (#13414) bastion.tf's templatefile map keys, exactly (bastion.test.sh tpl_inputs renders the same 18; the proof script
+// and the jump inputs are #12867 PR B's, bastion_jump_log_sh is J-log's).
 const BASTION_TPL_KEYS = [
   "host_name", "sentry_dsn", "sentry_ingest_host", "private_ip", "host_ssh_ed25519_private_key", "host_ssh_ed25519_public_key",
   "bastion_egress_sh", "bastion_heartbeat_env_b64", "bastion_heartbeat_sh", "bastion_kernel_marker_sh", "bastion_kernel_marker_env_b64",
-  "bastion_betterstack_ingest_host", "bastion_hostkey_proof_sh", "bastion_permitopen", "bastion_jump_set", "ssh_source_ip",
+  "bastion_betterstack_ingest_host", "bastion_jump_log_sh", "bastion_hostkey_proof_sh", "bastion_permitopen", "bastion_jump_set", "ssh_source_ip",
   "jump_authorized_key",
 ];
 /** Exact values of the monitor block; an attribute missing or written twice is RED too. */
@@ -12140,6 +12140,13 @@ function bastionHeartbeatViolations(t: BastionHbTree): string[] {
     const keys = (map.match(new RegExp(`\\bbastion_${s}_sh\\b`, "g")) ?? []).length;
     const script = [...map.matchAll(new RegExp(`^\\s*bastion_${s}_sh\\s*=\\s*file\\("\\$\\{path\\.module\\}/bastion-${s}\\.sh"\\)\\s*$`, "gm"))].length;
     if (keys !== 1 || script !== 1) v.push(`user_data ships bastion-${s}.sh ${script} times over ${keys} keys, want 1 over 1`);
+  }
+
+  // (#12867 J-log) The jump login log emitter, raw, exactly once.
+  {
+    const keys = (map.match(/\bbastion_jump_log_sh\b/g) ?? []).length;
+    const script = [...map.matchAll(/^\s*bastion_jump_log_sh\s*=\s*file\("\$\{path\.module\}\/bastion-jump-log\.sh"\)\s*$/gm)].length;
+    if (keys !== 1 || script !== 1) v.push(`user_data ships bastion-jump-log.sh ${script} times over ${keys} keys, want 1 over 1`);
   }
 
   // (#13157) The kernel marker: its script, its 0600 env file (the dedicated token and the ingest URL local), and the
