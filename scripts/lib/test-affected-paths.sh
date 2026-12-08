@@ -4276,6 +4276,31 @@ AFFECTED_SCRIPTS_DEPLOY_CHANNEL_FIRST_RUN_LOG_13587_PATHS=(
   "tests/scripts/trio-baseline.tsv"
 )
 
+# scripts/live-verify-runner-pin-13706 (#13706, Guard 2) — the probe suite pins the probe's argv, its harness-step
+# name and its runner label; the release workflow is where those literals come from.
+AFFECTED_SCRIPTS_LIVE_VERIFY_RUNNER_PIN_13706_PATHS=(
+  ".github/workflows/web-platform-release.yml"
+  "scripts/followthroughs/live-verify-runner-pin-13706.sh"
+  "scripts/followthroughs/live-verify-runner-pin-13706.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# plugins/soleur/test/playwright-host-runner-pin.test.sh (#13706, Guard 1) — derived edges could not reach its subject
+# (every workflow job's runs-on and run text, the Playwright lockfile pin, package.json scripts, and the
+# .github/actions + scripts census); declared from the repo paths its analyser reads.
+AFFECTED_PLUGINS_SOLEUR_TEST_PLAYWRIGHT_HOST_RUNNER_PIN_TEST_SH_PATHS=(
+  ".github/actions/"
+  ".github/workflows/"
+  "apps/web-platform/package-lock.json"
+  "apps/web-platform/package.json"
+  "package.json"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "plugins/soleur/test/playwright-host-runner-pin.test.sh"
+  "plugins/soleur/test/test-helpers.sh"
+  "scripts/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # plugins/soleur/test/fanout-suite-scope — drives a sandbox recorder over test-all.sh's
 # registration corpus; subject is the runner itself.
 AFFECTED_PLUGINS_SOLEUR_TEST_FANOUT_SUITE_SCOPE_TEST_SH_PATHS=(

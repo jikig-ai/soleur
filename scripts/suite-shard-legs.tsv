@@ -311,6 +311,7 @@ plugins/soleur/test/operator-stage-approval-hook.test.sh	7
 plugins/soleur/test/pencil-adapter-auth-hard-fail.test.sh	7
 plugins/soleur/test/pencil-post-save-gate.test.sh	4
 plugins/soleur/test/pencil-setup-skill-cli-form.test.sh	6
+plugins/soleur/test/playwright-host-runner-pin.test.sh	2
 plugins/soleur/test/plugin-version.test.sh	10
 plugins/soleur/test/postmerge-inngest-family.test.sh	2
 plugins/soleur/test/pr-fanout-ledger.test.sh	2
@@ -617,6 +618,7 @@ scripts/lint-workflow-local-action-checkout-live	7
 scripts/lint-workflow-run-body-syntax	7
 scripts/lint-workflow-step-env-refs	7
 scripts/lint-workflow-step-env-refs-live	6
+scripts/live-verify-runner-pin-13706	2
 scripts/machinery-drain-actor-gate-13122	9
 scripts/marketplace-drift-check	12
 scripts/marketplace-manifest-validate	6
