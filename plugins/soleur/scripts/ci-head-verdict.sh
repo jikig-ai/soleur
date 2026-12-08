@@ -74,11 +74,13 @@
 #
 # `ready-count` prints the number of ReadyForReviewEvents on the PR (the filtered nodes, NOT the timeline totalCount,
 # which counts every event type) and exits 3 without a number when it cannot be counted. With `--lane` (ship's ready
-# step, #13707) it first requires two files under `$(git rev-parse --absolute-git-dir)/ratchet-ready/`, each reading exactly
-# `ok head=<HEAD>`: `verdict` (written only by ready-run-wait.md step 3 on READY_LANE ok) and `token-sweep` (written only by
-# ready-run-wait.md's closed-set token-sweep block on TOKEN_SWEEP ok); and the PR's head to equal HEAD. Otherwise it
-# prints `READY_GATE refuse: <cause>` on stderr (the caller captures stdout as K) and exits 4 with no number.
+# step, #13707) it first requires two receipts under `$(git rev-parse --absolute-git-dir)/ratchet-ready/`, each reading exactly
+# `ok head=<HEAD>`: `token-sweep` (written only by ready-run-wait.md's closed-set token-sweep block on TOKEN_SWEEP ok) and
+# `verdict` (written only by ready-run-wait.md step 3 on READY_LANE ok); and the PR's head to equal HEAD. Otherwise it
+# prints one `READY_GATE refuse: <cause>` line on stderr (the caller captures stdout as K) and exits 4 with no number: every
+# missing receipt in one line, in that order (`missing TOKEN_SWEEP,READY_LANE for HEAD <h>`), or the moved PR head.
 # Without `--lane` the behaviour is unchanged: drain-prs and merge-pr ready a PR without running the lane (ruling E1, #13718).
+# `--lane` is this script's only local, non-CI read (this checkout's HEAD and git dir); drain-prs and merge-pr do not use it (#13718).
 #
 # EXIT CODES: 0 decided/ok | 1 wait failed | 2 usage | 3 gh/jq/API error (verdict prints state=error reason=<cause>) | 4 ready-count --lane refused.
 # PORTABILITY: bash, gh and jq only (jq does the time arithmetic; no GNU `date -d`), so it runs on a stock macOS host.
@@ -163,7 +165,7 @@ wait-ready-run: last stdout line
   SOLEUR_CI_WAIT_READY_RUN result=<ok|fail> pr=<N> sha=<H|unknown> run=<id|none> reason=<run-created|not-applicable|no-ready-event|no-run|conflicting|awaiting-approval|api-error>
 exit 0 ok | 1 wait failed (do NOT arm auto-merge) | 2 usage | 3 gh/jq/API error (ready state unknown: re-run verdict)
   conflicting (exit 1, at once): the PR conflicts with main and GitHub builds no run for it; resolve it, never --undo
-ready-count --lane: exit 4 + stderr READY_GATE refuse unless the ratchet-lane verdict and the token sweep are ok for HEAD and the PR head is HEAD
+ready-count --lane: exit 4 + one stderr READY_GATE refuse line (every missing receipt: TOKEN_SWEEP, then READY_LANE) unless both are ok for HEAD and the PR head is HEAD
 arm order: K=$(ready-count PR) && gh pr ready PR && wait-ready-run PR --before-count "$K"; arm only on exit 0
 required: read-only required-context set check (runs admin-merge-ready.sh without --wait); last stdout line
   SOLEUR_CI_REQUIRED_SET state=<complete|absent|pending|failed|error> pr=<N> sha=<H|-> required=<n|-> reason=<token> absent=<json|-> pending=<json|-> failed=<json|->
@@ -427,21 +429,25 @@ cmd_verdict() {
 # ── ready-count ───────────────────────────────────────────────────────────────────────────────
 cmd_ready_count() {
   if (( LANE == 1 )); then
-    local h gd v t
+    local h gd v t m="" r
     h="$(git rev-parse --verify --quiet HEAD 2>/dev/null)" || h=""
     gd="$(git rev-parse --absolute-git-dir 2>/dev/null)" || gd=""
     v=""; [[ -n "$gd" && -f "$gd/ratchet-ready/verdict" ]] && v="$(cat "$gd/ratchet-ready/verdict" 2>/dev/null)"
     t=""; [[ -n "$gd" && -f "$gd/ratchet-ready/token-sweep" ]] && t="$(cat "$gd/ratchet-ready/token-sweep" 2>/dev/null)"
-    if [[ -z "$h" || "$v" != "ok head=$h" ]]; then
-      echo "READY_GATE refuse: no READY_LANE ok for HEAD ${h:-unreadable} (verdict=${v:-none}); run the ratchet-lane steps in ready-run-wait.md" >&2
-      exit 4
-    fi
-    if [[ "$t" != "ok head=$h" ]]; then
-      echo "READY_GATE refuse: no TOKEN_SWEEP ok for HEAD $h (token-sweep=${t:-none}); run the closed-set token-sweep block in ready-run-wait.md" >&2
+    # The token sweep first, then the lane (the doc's order); every missing receipt is named in the one refusal line.
+    [[ -n "$h" && "$t" == "ok head=$h" ]] || m="TOKEN_SWEEP"
+    [[ -n "$h" && "$v" == "ok head=$h" ]] || m="${m:+$m,}READY_LANE"
+    if [[ -n "$m" ]]; then
+      case "$m" in
+        TOKEN_SWEEP,READY_LANE) r="run the token-sweep block, then the ratchet-lane steps" ;;
+        TOKEN_SWEEP) r="run the token-sweep block" ;;
+        *) r="run the ratchet-lane steps" ;;
+      esac
+      echo "READY_GATE refuse: missing $m for HEAD ${h:-unreadable}; $r in ready-run-wait.md" >&2
       exit 4
     fi
     read_pr || fail_api "$ERRMSG"
-    [[ "$PR_SHA" == "$h" ]] || { echo "READY_GATE refuse: HEAD $h is not the PR head $PR_SHA; push, then run the ratchet-lane steps" >&2; exit 4; }
+    [[ "$PR_SHA" == "$h" ]] || { echo "READY_GATE refuse: the PR head $PR_SHA is not HEAD $h (it moved on the remote); fetch and reconcile, then run the token-sweep block and the ratchet-lane steps" >&2; exit 4; }
   fi
   read_ready || fail_api "$ERRMSG"
   [[ "$READY_TRUNC" != true ]] || fail_api "more ReadyForReviewEvents than one timeline page holds; cannot count" too-many-events

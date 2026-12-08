@@ -1182,3 +1182,7 @@ verdict was never taken before ready. This amendment adds one consumer and chang
 Alternatives considered: a PreToolUse hook on `gh pr ready` (rejected: a hook cannot wait 1800 s, and the executed doc
 fence is testable — `plugins/soleur/test/ready-ratchet-lane-fence.test.sh`); a foreground lane run first (rejected, R10:
 the default budget exceeds one Bash call, and two paths need two fixtures).
+
+## Amendment — 2026-12-08 (#13707, the gate's one owner)
+
+The ready gate is `ci-head-verdict.sh ready-count --lane`, reading `ratchet-ready/{verdict,token-sweep}` under the checkout's git dir, and it lives there because ship's `K=$(…) && gh pr ready …` chain fails closed on its exit 4, so no copy of the predicate in a doc fence is needed or kept.
