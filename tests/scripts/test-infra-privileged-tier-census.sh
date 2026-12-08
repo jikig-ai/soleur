@@ -2255,7 +2255,10 @@ for rel, kind, typ, nm, b in g7_blocks:
         pm = re.search(r"^\s*project\s*=\s*(.+?)\s*(?:(?:#|//).*)?$", g7_code.get((rel, typ, nm), b), re.M)
         if not pm or not G7_PLAIN_PROJECT.match(pm.group(1)):
             g7_bad_k.append("%s %s.%s project is not a literal or a Doppler resource reference" % (rel, typ, nm))
-for p in G7_PROJECTS:
+# (#13719) G7k also covers soleur-github-app: built like the G7 projects and holding the only copy of the live
+# runtime App key, but its shape differs from the narrow-D11 rows (G7c/G7d/G7e), so it joins G7k alone.
+G7K_PROJECTS = G7_PROJECTS + ("soleur-github-app",)
+for p in G7K_PROJECTS:
     p_res = g7_resolve((p,))
     p_mem = [(rel, typ, nm, b) for rel, kind, typ, nm, b in g7_blocks
              if kind == "resource" and typ in ("doppler_project", "doppler_environment", "doppler_config")
@@ -2275,7 +2278,7 @@ for p in G7_PROJECTS:
             g7_bad_k.append("%s %s.%s (%s) has no lifecycle { prevent_destroy = true }" % (rel, typ, nm, p))
 check("G7k: every narrow D11 project (%s) resolves at least one doppler_project and one doppler_environment, "
       "each resolved project/environment/config carries lifecycle { prevent_destroy = true }, and no environment "
-      "or config names its project through a variable or local [%d members]" % (G7_NAMES, g7_k_members),
+      "or config names its project through a variable or local [%d members]" % (", ".join(G7K_PROJECTS), g7_k_members),
       not g7_bad_k, g7_bad_k[:5])
 
 # G7f (#9321, ADR-241 D11) -- every call of the App-token composite is exactly ONE of two source shapes, and the
@@ -3548,16 +3551,25 @@ cat > "$FIX/tree/apps/web-platform/infra/github-app-runtime-project.tf" <<'EOF'
 resource "doppler_project" "github_app_runtime" {
   name        = "soleur-github-app"
   description = "fixture"
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 resource "doppler_environment" "github_app_runtime_prd" {
   project = doppler_project.github_app_runtime.name
   slug    = "prd"
   name    = "Production"
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 resource "doppler_config" "github_app_runtime_prd_retired" {
   project     = doppler_project.github_app_runtime.name
   environment = doppler_environment.github_app_runtime_prd.slug
   name        = "prd_retired"
+  lifecycle {
+    prevent_destroy = true
+  }
 }
 EOF
 
@@ -5835,6 +5847,12 @@ if mutate g7k-r2-project-brace-in-interpolation "$MUTDIR/tree/$G7K_R2" 3 '/^reso
   fixcensus "$MUTDIR" "$T/mut/g7k-11.tsv" ""
   mutant_red g7k-r2-project-brace-in-interpolation g7k_red_because "$T/mut/g7k-11.tsv" "doppler_project.r2_account_tokens (soleur-r2-account-tokens) body runs into the next top-level block"
 fi
+# 12 (#13719) -- the runtime App project's retired-key config loses prevent_destroy.
+MUTDIR="$(fixcopy g7k-12)"; assert_fixture_dir "$MUTDIR"
+if mutate g7k-runtime-config-unprotected "$MUTDIR/tree/apps/web-platform/infra/github-app-runtime-project.tf" 1 '/^resource "doppler_config" "github_app_runtime_prd_retired"/,/^}/{/^    prevent_destroy = true$/d}'; then
+  fixcensus "$MUTDIR" "$T/mut/g7k-12.tsv" ""
+  mutant_red g7k-runtime-config-unprotected g7k_red_because "$T/mut/g7k-12.tsv" "doppler_config.github_app_runtime_prd_retired (soleur-github-app) has no lifecycle { prevent_destroy = true }"
+fi
 # Harness MUST-RED: the fixture carrier of the new project missing, so G7c reads the project as undeclared.
 MUTDIR="$(fixcopy g7k-h1)"; assert_fixture_dir "$MUTDIR"
 rm -f "$MUTDIR/tree/$G7K_R2"
@@ -6191,7 +6209,7 @@ fi
 # 165 -> 171 (#12742 round 2, G2a fails closed on the prefix): g2-2c..g2-2g (timeout -k / --preserve-status / 1m30s,
 #   env -u, a quoted `$(timeout -k ...)`) and the g2-2h quoted-prose control; 1 landing each. Measured: 171 ran.
 # 181 + 7 -> 188 (main merge into #12876): main's #9294 rows and this PR's g2-2b..g2-2h rows are disjoint. Measured: 188 ran.
-MUTANT_FLOOR=232  # 231 + 1 (#13627 fix round: G7k mutant 11, a brace inside an interpolation). 227 + 4 (#13627 review: G7k mutants 7-10, brace-in-string, heredoc, local project, unprotected config). 217 + 10 (#13623-A: G7k mutants 1-5 (1 landing each), mutant 6 (2 landings), the carrier-missing must-RED (1), the must-PASS (2 landings)). 212 + 5 (#13199 P3 review: g8a-yaml-yes-value, g8b dotdot/remote-pin/renamed-copy/nested-composite). 205 + 7 (#13199 P3: g6q-opt-in-expression, g8a x4, g8b x2). Previously: union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
+MUTANT_FLOOR=233  # 232 + 1 (#13719: G7k mutant 12, the runtime App config unprotected). 231 + 1 (#13627 fix round: G7k mutant 11, a brace inside an interpolation). 227 + 4 (#13627 review: G7k mutants 7-10, brace-in-string, heredoc, local project, unprotected config). 217 + 10 (#13623-A: G7k mutants 1-5 (1 landing each), mutant 6 (2 landings), the carrier-missing must-RED (1), the must-PASS (2 landings)). 212 + 5 (#13199 P3 review: g8a-yaml-yes-value, g8b dotdot/remote-pin/renamed-copy/nested-composite). 205 + 7 (#13199 P3: g6q-opt-in-expression, g8a x4, g8b x2). Previously: union: 204 + 1 (#13471 g6s-repository-third-entry mutant)
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s — a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -6285,7 +6303,8 @@ _ran=$((passes + fails))
 # 535 -> 555 (#13623-A): live G7k (1), G7k mutants 1-6 and the two harness rows (10 landings + 7 verdicts + the mutant-4 placement check + the must-PASS verdict). Measured: 555 ran.
 # 555 -> 563 (#13627 review): G7k mutants 7-10 (landing + verdict each, 8). Measured: 563 ran.
 # 563 -> 565 (#13627 fix round): G7k mutant 11 (landing + verdict).
-FLOOR=565
+# 565 -> 567 (#13719): G7k mutant 12 (landing + verdict).
+FLOOR=567
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s — cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1
