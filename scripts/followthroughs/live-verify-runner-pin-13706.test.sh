@@ -131,7 +131,7 @@ runs_json() { # runs_json <dir> <id:status>...
 job() { # job <job id> <name> <label> <install conclusion> <harness conclusion> -> one job object
   jq -cn --argjson id "$1" --arg name "$2" --arg label "$3" --arg ic "$4" --arg hc "$5" \
     --arg is "$ISTEP" --arg hs "$HSTEP" '
-    {id: $id, name: $name, labels: [$label], steps: [
+    {id: $id, name: $name, labels: [$label], conclusion: "success", steps: [
       {name: "Set up job", number: 1, conclusion: "success"},
       {name: $is, number: 7, conclusion: $ic},
       {name: $hs, number: 9, conclusion: $hc},
@@ -302,6 +302,22 @@ step_log "$d" 9141 'RESULT: PASS'
 probe_row G14 "$d" 2 '^NO-PASS: pinned=0 runs=0$' -
 check "G14: the in-progress run's jobs were never read" bash -c '! grep -q "runs/1401/" "$1"' _ "$d/gh.calls"
 
+echo "=== G15: a pinned job skipped as a whole (no steps), as when its deploy failed ==="
+d="$(new_fx G15)"
+assert_fixture_dir "$d"
+runs_json "$d" 1501:completed
+jobs_json "$d" 1501 "$(jq -cn '{id: 9151, name: "live-verify", labels: ["ubuntu-24.04"], conclusion: "skipped", steps: []}')"
+probe_row G15 "$d" 2 '^NO-PASS: pinned=1 runs=1$' -
+check "G15: no step-log fetch for the skipped job" bash -c '! grep -q "actions/jobs/9151/" "$1"' _ "$d/gh.calls"
+
+echo "=== G16: a pinned job that ran but has no step by the harness name (renamed) ==="
+d="$(new_fx G16)"
+assert_fixture_dir "$d"
+runs_json "$d" 1601:completed
+jobs_json "$d" 1601 "$(jq -cn '{id: 9161, name: "live-verify", labels: ["ubuntu-24.04"], conclusion: "success",
+  steps: [{name: "Run the harness", number: 9, conclusion: "success"}]}')"
+probe_row G16 "$d" 2 '^NO-PASS: pinned=1 runs=1$' "^TRANSIENT: job 9161 has no step named 'Run live-verify harness"
+
 echo "=== H7: must-PASS, trailing text after RESULT: PASS ==="
 d="$(new_fx H7)"
 assert_fixture_dir "$d"
@@ -343,7 +359,7 @@ check "the probe's pinned label is the workflow's" grep -qx "LABEL='ubuntu-24.04
 echo ""
 SELFTEST_PASSES=1
 REAL=$((passes - SELFTEST_PASSES))
-MIN_ASSERTIONS=104
+MIN_ASSERTIONS=115
 if [[ "$cases" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'anti-vacuity floor tripped: only %s case(s) ran, expected at least %s\n' "$cases" "$MIN_ASSERTIONS"
   exit 1

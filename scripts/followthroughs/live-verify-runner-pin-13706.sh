@@ -94,13 +94,17 @@ while IFS= read -r run_id; do
     transient "jobs listing for run $run_id is unreadable or truncated"
     continue
   fi
-  # One line per pinned live-verify job: <job id> TAB <harness step number> TAB <its conclusion>.
+  # One line per pinned live-verify job: <job id> TAB <harness step number> TAB <its conclusion>. A job
+  # skipped as a whole (its deploy did not succeed) has no steps at all: its harness conclusion reads
+  # `skipped`, the same as a release that touched no live-verify path. An absent field prints `-`, never
+  # empty: a tab is IFS whitespace, so `read` would merge an empty field into its neighbour.
   jq -r --arg job "$JOB" --arg label "$LABEL" --arg step "$STEP" '
     .jobs[]
     | select(.name == $job and .labels == [$label])
     | . as $j
     | ([($j.steps // [])[] | select(.name == $step)] | first) as $s
-    | [($j.id | tostring), (($s.number // "") | tostring), ($s.conclusion // "")]
+    | [($j.id | tostring), (($s.number // "-") | tostring),
+       (if $j.conclusion == "skipped" then "skipped" else ($s.conclusion // "-") end)]
     | @tsv' "$TMPD/jobs" >"$TMPD/pinned" 2>/dev/null || {
     transient "could not select the pinned job for run $run_id"
     continue
@@ -109,7 +113,7 @@ while IFS= read -r run_id; do
     [[ "$job_id" =~ ^[0-9]+$ ]] || continue
     pinned=$((pinned + 1))
     if [[ "$conclusion" == skipped ]]; then
-      continue # a release that touched no live-verify path: nothing was verified
+      continue # no live-verify path touched, or the job never ran: nothing was verified
     fi
     if ! [[ "$step_no" =~ ^[0-9]+$ ]]; then
       transient "job $job_id has no step named '$STEP'"
