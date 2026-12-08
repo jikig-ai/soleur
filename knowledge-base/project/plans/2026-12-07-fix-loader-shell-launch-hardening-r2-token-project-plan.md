@@ -283,7 +283,7 @@ All decisions are recorded as rows in `knowledge-base/project/specs/feat-one-sho
   - The issue body also names:
     - the non-exec env influences measured above: POSIXLY_CORRECT, GLOBIGNORE, CDPATH;
     - the env-only input resources: `OPENSSL_CONF`, `GCONV_PATH`, `LD_*`;
-    - a planted `~/.doppler/.doppler.yaml` that steers **later** `doppler run` steps in the same
+    - a planted Doppler CLI config file under `~/.doppler/` that steers **later** `doppler run` steps in the same
       job. D11 moves `HOME` for the loader step only;
     - from the deepen-pass security review (CTO ruled D3, not PR-A): deny-by-default for every
       `DOPPLER_*` name not on an allow-list (S1's wider half); `curl -q` as the first argument and
@@ -346,7 +346,7 @@ All decisions are recorded as rows in `knowledge-base/project/specs/feat-one-sho
 
   Measured:
   - `~/.jq` redefines jq's `keys`, and `jq -L /dev/null` does not stop it;
-  - a `~/.doppler/.doppler.yaml` `api-host` steers the privileged token past today's env-only
+  - a Doppler CLI config file under `~/.doppler/` `api-host` steers the privileged token past today's env-only
     refusal;
   - `-u HOME` breaks the Doppler CLI.
 
@@ -576,7 +576,7 @@ was delivered. F1 asserts its own failing verdict instead; H2 and H3 assert thei
   1. checkout;
   2. a step that writes `BASH_ENV=<canary script path>`, `SHELLOPTS=xtrace` and an exported
      function `BASH_FUNC_smoke_fn%%=() { echo SMOKE-FN; }` to `$GITHUB_ENV`, and plants, under the
-     real `$HOME`, `~/.doppler/.doppler.yaml` with `api-host: https://127.0.0.1:9` and `~/.jq` with
+     real `$HOME`, Doppler CLI config file under `~/.doppler/` with `api-host: https://127.0.0.1:9` and `~/.jq` with
      `def keys: "PLANTED";` (S6). The runner accepts the `%` key unchanged: its env-file parser
      splits on the first `=` with no key validation, and only `NODE_OPTIONS` is blocked
      (actions/runner `FileCommandManager.cs`, deepen research);
