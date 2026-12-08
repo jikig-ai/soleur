@@ -15,6 +15,23 @@ requires_cpo_signoff: false
 
 # fix(inngest): pre-destroy interlocks for the Inngest host dispatch paths
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-08
+**Agents (all model sonnet):** security-sentinel, observability-coverage-reviewer, test-design-reviewer, git-history-analyzer; plus the halts of deepen-plan 4.6 to 4.12 run mechanically (all pass; `lint-guard-contract.py` green, no PAT-shaped names, every cited issue verified live).
+
+### Key improvements
+
+1. The refusal path is hardened against its own inputs: captured tool stderr and registry-supplied strings never reach `::error::` unvalidated, per-command token scoping, a private `DOCKER_CONFIG`, an `env -i` run of the extracted `CHKEOF` body (see Deepen-Pass Corrections).
+2. The id-pin and the recovery arm no longer contradict each other (modelled exactly on `bastion_replace_identity`).
+3. The rehearsal downgrade is scoped to `all` under a dedicated variable, so the birth job and the deploy workflow can never downgrade.
+4. The test design gains the missing high-consequence rows (apply-step `if` removed, wrong-selector stubs) and loses two brittle hardcodes.
+
+### New considerations discovered
+
+- The plan's `discoverability_test.command` trips the Phase 4.7 suite-shaped proxy (`tests/` path); the argue-down is recorded under Observability.
+- A destroy-gate stub that keys on the last operand lets a wrong-config mutant (`-c dev`) stay green.
+
 ## Overview
 
 One hardening PR for the Inngest host dispatch paths in `.github/workflows/apply-web-platform-infra.yml` (job `inngest_host_replace`, the destroy-and-recreate of the sole scheduler host, and job `inngest_host`, the additive birth) and `.github/workflows/deploy-inngest-image.yml`. It closes five open issues. Every refusal runs before any destroy and emits `::error::`; every new line of logic lives in a script under `tests/scripts/lib/`, because the apply workflow is 481,299 bytes against a 488,000-byte per-file ceiling (ADR-231; the #8385 counter trips at 485,000) and the PR must come out net-negative in bytes.
@@ -26,7 +43,7 @@ One hardening PR for the Inngest host dispatch paths in `.github/workflows/apply
 | #13204 version half | the version baked in the pinned bootstrap image (read with `crane config`) must equal `inngest_cli_version` in the applied ref | `tests/scripts/lib/inngest-replace-preflight.sh image` |
 | #13204 zot half | descoped by CTO ruling, carried by #13758 | none in this PR |
 | #13535 ledger scope | the pinned CLI build and arch must equal the `verified for Inngest vX.Y.Z linux <arch> only` sentence of ledger row 6; fail closed | `inngest-replace-preflight.sh scope`, called by the replace job, the birth job and `deploy-inngest-image.yml` |
-| #13663 admitted names | extract and execute the boot isolation check's own `awk` line against the live `soleur-inngest/prd` names; refuse on a foreign name or the floor | `inngest-replace-preflight.sh names` |
+| #13663 admitted names | extract and execute the boot isolation check's own `CHKEOF` heredoc body (it contains the `awk` line, the `jq` and `grep -v '^DOPPLER_'` stages and the floor) against the live `soleur-inngest/prd` names; refuse on a foreign name or the floor | `inngest-replace-preflight.sh names` |
 | #13663 birth liveness | the replace job's first-probe liveness gate (and iid resolution) moves to one script both jobs call | `tests/scripts/lib/inngest-first-probe-gate.sh` |
 
 ## Research Reconciliation — Spec vs. Codebase
@@ -225,7 +242,7 @@ discoverability_test:
 - `apps/web-platform/infra/inngest-host-replace-preflight.test.sh` — its `scan_viol` requires exactly one non-comment `secrets.DOPPLER_TOKEN_INNGEST_FLIP_READ` reference across `.github` (`VIOL:flip-read-ref-count`); the bundle step's `names` env adds a second, so the suite is edited to expect two and to pin that the second sits in the bundle step's env only.
 - `tests/scripts/test-infra-privileged-tier-census.sh` — add `inngest_host_replace` to `PLAN_ONLY_JOBS` (G5a/G5b/G5c then cover the new rehearsal, and G5c's `interlock|preflight` name rule binds the bundle step: it must carry no `if:`); the census also reads scripts reached through `bash <path>`, so both new scripts are scanned (they use the flip-read token and `doppler run`).
 - `.github/workflows/apply-web-platform-infra.yml` `Dispatch summary` step of the replace job (`if: always()`) — add `PLAN_ONLY` to its env and one "rehearsal, nothing applied" line, so a rehearsal never reports a bare `Status: success`. B10's reopen-after-failure loop `JSON.stringify`s the step and rejects `/secrets\.|terraform|doppler|infra-credentials/i`, so that wording stays out of the step's text and env.
-- `apps/web-platform/test/seo-config-rules.test.ts` — drift row: the script's two regex literals and the arch derivation are byte-identical to `hop1ScopeViolations`'s.
+- `apps/web-platform/test/seo-config-rules.test.ts` — drift row: the script's two regex literals and the arch derivation are semantically equivalent to `hop1ScopeViolations`'s, pinned by one shared fixture sentence (a shell `[0-9]` class is not byte-identical to the JS `\d`; the version-shape regex and the `cax*` derivation sit at the call site around lines 928-936, not inside the function).
 - `scripts/encryption-posture-ledger.json` — row 6 `does_not_defend`: replace the sentence "Nothing refuses a dispatch that boots a build outside this scope (#13535) ..." with the refusal's name and path; keep the `verified for Inngest v1.53.0 linux amd64 only` sentence untouched.
 - `apps/web-platform/infra/inngest-bootstrap-mirror-only.test.sh` — add the new script path to the hard-coded six-file `CRANE_SHA256` parity loop (about lines 614-630). The script carries a line-start assignment `CRANE_SHA256="<the pinned digest>"` (the anchor is `^\s*CRANE_SHA256(:|=)`), and guards the install with `command -v crane` so the unit-test stubs work. This is a seventh copy of the pin (the apply workflow already installs crane in two jobs that hold `packages: read`); the parity loop is what keeps the copies equal.
 - `knowledge-base/engineering/operations/runbooks/inngest-server.md` — new section "The pre-destroy interlocks and the rehearsal" (refusal tags and their remedies, the rehearsal recipe, the `mirror_only` backfill command).
@@ -303,11 +320,11 @@ Run `python3 scripts/regenerate-shard-manifest.py --incremental --write`. Measur
 | bundle step, replace job | +720 | name, 3 env lines, one `run:` line |
 | `scope` step, birth job | +330 | name, one `run:` line |
 | plan step: two env lines, identity call, rehearsal call | +380 | |
-| three `if: inputs.plan_only != true` | +110 | |
+| two `if: inputs.plan_only != true` (apply step, liveness script call; the iid step is merged into the script) | +75 | |
 | job `permissions` block on the replace job | +60 | |
 | `Dispatch summary` env and one line | +140 | |
 | `scope --plan` call line in the birth plan step | +110 | the replace call is inside the +380 row |
-| Total | about -1,390 (-4,494 + 3,100) | acceptance is the measured delta at most 0 |
+| Total | about -1,430 (-4,494 + 3,065) | acceptance is the measured delta at most 0 |
 
 If the measured delta is positive, stop and report: the #8385 counter is 485,000 and the per-file ceiling 488,000.
 
@@ -413,10 +430,42 @@ If the measured delta is positive, stop and report: the #8385 counter is 485,000
 
 **Anchor.** None stored.
 
+## Deepen-Pass Corrections (normative; they override any earlier line they contradict)
+
+Security (security-sentinel):
+
+- D1. Run the extracted `CHKEOF` body as `env -i PATH="$STUB:/usr/bin:/bin" HOME="$PRIV" bash -s` from a fresh `mktemp -d` working directory, after a shape pin: the body is exactly `set -euo pipefail` plus one `doppler ... | jq ... | grep -v ... | awk -v re=... '...'` pipeline; any other command word, `system(`, `getline`, redirect or `$(` is `[instrument-fault]`. A one-line comment above `CHKEOF` in `cloud-init-inngest.yml` says CI executes the body.
+- D2. Token scope: pass each token per command (`DOPPLER_TOKEN="$DOPPLER_TOKEN_INNGEST_FLIP_READ" timeout 30 doppler ...`), `unset` both after the real calls, run `crane` under `env -u DOPPLER_TOKEN_INNGEST_FLIP_READ`, and give `crane auth login` a private `DOCKER_CONFIG="$(mktemp -d)"` removed on a trap, so the GITHUB_TOKEN never lands in `~/.docker/config.json` for the later apply.
+- D3. Reduce the Doppler response at once to names (`jq -c 'keys|map({(.):null})|add'`) and discard the raw response; accept the body's stdout only if it matches `^(\.foreign=[A-Z0-9_]{1,64})*\.n_total=[0-9]+\.n_inngest=[0-9]+$`; never print captured stderr.
+- D4. Every dynamic string printed in `::error::` or `::warning::` goes through one `emit()` helper (strips CR/LF and `::`). The baked version must match `^v[0-9]+\.[0-9]+\.[0-9]+$` and the sha `^[0-9a-f]{64}$`, else it prints `<non-conforming>` and counts as a mismatch. `[instrument-fault]` prints the stage name, exit code and the byte length of stderr, never the bytes. A mutation row feeds a hostile `Env` entry and stubs that write `ghp_...` and `token=...` to stderr.
+- D5. The downgrade is honoured only inside `all`, read from a dedicated `INNGEST_PREFLIGHT_REHEARSAL` set only in the replace bundle step's `env:`, compared exactly to `true`, and requires `GITHUB_EVENT_NAME=workflow_dispatch`. A single-subcommand `scope` call (birth job, `deploy-inngest-image.yml`, `scope --plan`) never downgrades. `[instrument-fault]` is never downgraded. Rows: `PLAN_ONLY=true scope` exits 1; `True`, `"true "` and `1` still refuse.
+- D6. Id-pin: copy `bastion_replace_identity` exactly. The pin matches `^[1-9][0-9]{0,11}$` (a leading zero is refused); the literal `none` is accepted only when `before` is null AND the live read finds zero servers, and is refused when `before` is non-null (this is the recovery arm, and it replaces the contradictory "digits first" wording above). The live read checks the exact server name and `labels.role`, never `?name=` alone. Re-read the live id immediately before the apply, in the Redis-volume-assert step, and refuse on change.
+- D7. `crane`: always install the pinned, sha256-verified binary into a private `mktemp -d` and call it by absolute path (`curl --fail --proto '=https'`); the `command -v crane` shortcut is replaced by an explicit `CRANE_BIN` seam honoured only when `GITHUB_ACTIONS` is unset. `deploy-inngest-image.yml` resolves `crane digest` once and reads the config by digest; the by-tag race is accepted and stated (the webhook carries only the tag).
+- D8. Confirm no other replace-job step depends on a broader default `GITHUB_TOKEN` scope than the new job `permissions` (the census and B10 show it); verify before landing.
+
+Observability (observability-coverage-reviewer):
+
+- D9. The `discoverability_test.command` (`bash tests/scripts/lib/inngest-replace-preflight.sh scope`) is not a suite: it reads three local files (`inngest.tf`, `variables.tf`, the ledger JSON), needs no network, `gh` or Doppler, and finishes in under a second; the `tests/scripts/lib/` path is the repo's gate-script home. The Phase 4.7 suite-shaped proxy is argued down here. `scope` derives the repo root from `BASH_SOURCE`, never `GITHUB_WORKSPACE`, and a suite row runs `env -i PATH=/usr/bin:/bin bash <script> scope` expecting `scope=ok`.
+- D10. A missing, null or `after_unknown` `server_type` in `scope --plan` is `[instrument-fault]`, never a fallback to the `variables.tf` arch (mutation row: a plan without `after.server_type`).
+- D11. Failure mode 5 (first-probe timeout): `alert_route` reads "red dispatch run carrying `::error::liveness gate: no SOLEUR_INNGEST_SERVER_PROBE row...` plus the `betterstack-query` command in the run log"; the existing step already emits that annotation. The bundle writes its verdicts to a `$RUNNER_TEMP` file that `inngest_replace_rehearsal_report` reads; the Dispatch summary says "N interlock(s) WOULD REFUSE a real dispatch" when any fired. The runbook section's first bullet is `gh run view --log` for the `::error::[tag]`, the second `betterstack-query.sh`; no SSH-class command. Whether `inngest_host` can run unattended on a push-apply (so a red birth run pages nobody) is an operator-class question recorded in `decision-challenges.md`.
+
+Test design (test-design-reviewer):
+
+- D12. Every stub (outer `doppler`, `crane config`, `crane auth login`, `curl`) accepts exactly its modelled argv and exits 64 otherwise, writes a refusal log the suite asserts empty, and has one mutation row per selector (`-c dev`, `-p` dropped, `crane manifest`, name query dropped).
+- D13. Add wiring rows: the apply-step `if: inputs.plan_only != true` removed (a rehearsal would destroy the host), the bundle step moved after the plan step, the identity call moved after the apply step. Guard 2 rows are rewritten against the heredoc-pair contract (zero pairs, two pairs, a wrong dedent, a stub accepting `-c dev`), plus a must-pass row with exactly six admitted names (`i<6` against `i<=6`) and a must-refuse row with five. The real-tree row derives its expected version and arch from `inngest.tf` and `variables.tf` and compares to the ledger sentence's own capture, instead of hardcoding `v1.53.0 amd64`.
+- D14. Guard 4 gets three one-value-differs rows (pin, `before.id`, live), a bare-create row with one live server (must refuse), and Guard 3 gets rows for a substring Env name (`X_INNGEST_CLI_VERSION=`), two `IREF` lines, a non-sha256 digest shape and `1.53.0` without the `v`, plus one row per OLDER and NEWER message branch. The two scenario rows labelled "integration" are unit tests and are relabelled.
+- D15. AC verification invocations are the gates' own: `actionlint` and `shellcheck` with their default discovery, the full `terraform-target-parity.test.ts`, and the repo lints with `--changed --base origin/main`; "no operator checklist" becomes a grep for checkbox lines in the PR body. New suites get a `suite-durations.tsv` weight row if they fan out subprocesses.
+
+History (git-history-analyzer):
+
+- D16. Citations: #12722 (2026-11-13) is the provenance of the first-probe liveness gate and the foreign-secret naming in the isolation FATAL; #13153 (2026-12-02) bumped the CLI pin v1.45.1 to v1.53.0; #13531 (2026-12-04) narrows the job-scheduler TLS carve-out in the legal docs; the ledger row 6 scope sentence came from #13544 with its wiring guard in #13479. The id-pin precedent `bastion_replace_identity` came from #13111.
+- D17. Files to Edit adds `apps/web-platform/infra/suite-shard-legs.tsv` and `scripts/suite-durations.tsv` (both written by `scripts/regenerate-shard-manifest.py`); expect trivial rebase conflicts with #13671 on the manifests and `terraform-target-parity.test.ts`.
+- D18. The ledger edit replaces only the "Nothing refuses a dispatch that boots a build outside this scope (#13535)" clause and keeps the recorded 2026-12-04T05:51:57Z to 08:29:57Z incident window. The job-rationale §plan_only edit also corrects the stale list ("web_host_replace and git_data_host_replace"): `bastion_host_replace` honours it too.
+
 ## Refusal Messages: the repair and the transition state
 
 - A refusal's most natural repair must not reopen it. `id-pin-mismatch` prints the pin, the plan id and the live id as data but never a ready-to-paste dispatch command (only the rehearsal summary prints one, so a repaired dispatch needs a fresh read and a fresh typed go for that exact command). `scope-out-of-ledger` says the remedy is the hop-1 re-take and the evidence comment, not editing the sentence; the suite proves the preflight still passes when the sentence is edited to match (the anchor limit named in Guard 1), so the message and the PR review, not the script, carry that line. A `plan_only` dispatch is the natural repair attempt for a refusal: it stops before any apply, so it cannot bypass a destroy refusal, and the downgrade requires `PLAN_ONLY` to equal the string `true` exactly.
-- The confirm step is unconditional and pinned exactly by B10, so every `plan_only` dispatch of `inngest-host-replace` must still carry `confirm=REPLACE-INNGEST-HOST` (a rehearsal types the token but cannot destroy: the three apply-side steps carry `if: inputs.plan_only != true`). The runbook recipe and the `plan_only` and `confirm` input descriptions say so, and the recipe puts `confirm=REPLACE-INNGEST-HOST` immediately after `apply_target=` (the B10 recipe sweep requires that order). Today `plan_only` is silently ignored for this target, so the description edit and the three `if:` guards land in the same commit; a half-applied state would let a dispatch labelled a rehearsal apply for real.
+- The confirm step is unconditional and pinned exactly by B10, so every `plan_only` dispatch of `inngest-host-replace` must still carry `confirm=REPLACE-INNGEST-HOST` (a rehearsal types the token but cannot destroy: the two apply-side steps, the apply step and the liveness script call, carry `if: inputs.plan_only != true`). The runbook recipe and the `plan_only` and `confirm` input descriptions say so, and the recipe puts `confirm=REPLACE-INNGEST-HOST` immediately after `apply_target=` (the B10 recipe sweep requires that order). Today `plan_only` is silently ignored for this target, so the description edit and the three `if:` guards land in the same commit; a half-applied state would let a dispatch labelled a rehearsal apply for real.
 - Transition state: the refusals are written against the state production is in on merge. Measured now: the pin `IREF` is `v1.1.76`, whose tag tree carries `inngest_cli_version = "v1.53.0"` (`git show vinngest-v1.1.76:apps/web-platform/infra/inngest.tf`), the ledger row names v1.53.0 linux amd64, and `variables.tf` derives amd64, so all three comparisons hold on main today and the first post-merge replace is not refused. This is a tag-tree read, not the image config; the runtime `crane config` read is the authority. The `image-version-mismatch` message branches: when the baked version is OLDER than `inngest.tf` it says "wait for the auto-authored pin PR (`inngest-cli.provenance.md` step 7), then re-dispatch"; when NEWER it says the pin was reverted ahead of the image and names the previous-known-good pin section. It never prescribes deleting a tag.
 
 ## Test Scenarios
@@ -440,9 +489,9 @@ Post-merge verification (needs the operator's typed go for the exact command; no
 <!-- founder-stated check: see plan-founder-check.md -->
 
 - [ ] AC1: `bash tests/scripts/lib/inngest-replace-preflight.sh scope` prints `scope=ok` on the real tree and exits 0; each of `image` and `names` has a suite row for refuse, must-pass and instrument-fault.
-- [ ] AC2: every refusal is an `::error::[<tag>]` line and runs before the first `terraform` step in `inngest_host_replace`; the parsed-YAML wiring row asserts the index order and that no destroy-capable step precedes it.
+- [ ] AC2: every refusal is an `::error::[<tag>]` line and runs before any destroy-capable step: the bundle step precedes the plan step, and the identity check and `scope --plan` run in the plan step, before the apply step. The parsed-YAML wiring rows derive destroy-capable steps (any step whose `run` or reached script holds `terraform apply` or `-replace`) rather than listing names, and assert the apply step is the only one.
 - [ ] AC3: `inngest_replace_identity` refuses on mismatch, missing pin, two live servers and non-numeric ids, and passes the bare-create recovery arm; `tests/scripts/test-inngest-host-replace-gate.sh` carries the rows.
-- [ ] AC4: `plan_only=true` with `apply_target=inngest-host-replace` stops before apply and writes the live host id and the exact real-dispatch command to the step summary; the apply, iid and liveness steps carry `if: inputs.plan_only != true`; the `plan_only` input description and the job-rationale §plan_only name the new target.
+- [ ] AC4: `plan_only=true` with `apply_target=inngest-host-replace` stops before apply and writes the live host id and the exact real-dispatch command to the step summary; the apply step and the liveness script call carry `if: inputs.plan_only != true` (the iid step no longer exists); the `plan_only` input description and the job-rationale §plan_only name the new target.
 - [ ] AC5: the inline `Resolve the new host's server id` and the inline liveness body are gone; both jobs call `inngest-first-probe-gate.sh`; the replace step keeps the name `Post-replace liveness gate — first probe row on the new iid (#12708)`; `inngest_host` has the birth step and `timeout-minutes: 40`.
 - [ ] AC6: `deploy-inngest-image.yml` runs the `scope` step before `Trigger deploy via webhook` with `packages: read`; a wiring suite pins it.
 - [ ] AC7: ledger row 6 no longer says nothing refuses a dispatch; `seo-config-rules.test.ts` (including the new drift row), `lint-encryption-posture.py` and `web-hosts-generic.test.sh` are green.
@@ -450,7 +499,7 @@ Post-merge verification (needs the operator's typed go for the exact command; no
 - [ ] AC9: no step added by this PR reads `inputs.confirm`; B10, B9 and B6 rows of `terraform-target-parity.test.ts` and the two by-name suites (`inngest-host-replace-preflight.test.sh`, `inngest-host-replace-liveness-gate.test.sh`) are green; `git grep` finds no remaining reference to a deleted step name.
 - [ ] AC10: every new suite is registered by presence and `suite-shard-legs.tsv` is regenerated incrementally; `bash plugins/soleur/test/c4-count-parity.test.sh` is green; the ADR-100 addendum exists.
 - [ ] AC10b: `actionlint` is clean on both edited workflows, and each new or changed `run:` body passes `bash -c` syntax extraction (never `bash -n` on the YAML); the gate scripts pass `shellcheck`.
-- [ ] AC11: the PR body says `Closes #10544, #13360, #13535, #13663` and, for #13204, names #13758 as the carrier of the zot half (operator scope row in `decision-challenges.md`), carries the byte delta, and contains no operator checklist.
+- [ ] AC11: the PR body says `Closes #10544, #13360, #13535, #13663, #13204` and, for #13204, names #13758 as the carrier of the zot half (operator scope row in `decision-challenges.md`), carries the byte delta, and contains no operator checklist.
 
 ## Domain Review
 
@@ -459,7 +508,7 @@ Post-merge verification (needs the operator's typed go for the exact command; no
 ### Engineering (CTO)
 
 **Status:** reviewed
-**Assessment:** seven forks and four missed forks ruled by the CTO agent on 2026-12-08 (see `decision-challenges.md`): rehearsal via `plan_only`, id-pin plus live read, `crane config`, zot half deferred, execute the cloud-init `awk` line, one bundle script, relocate the liveness body, no #8385 split. Net byte delta must be non-positive.
+**Assessment:** seven forks and four missed forks ruled by the CTO agent on 2026-12-08 (see `decision-challenges.md`): rehearsal via `plan_only`, id-pin plus live read, `crane config`, zot half deferred, execute the cloud-init `CHKEOF` heredoc body, one bundle script, relocate the liveness body, no #8385 split. Net byte delta must be non-positive.
 
 ### Operations (COO)
 

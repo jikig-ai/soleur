@@ -6,9 +6,12 @@ Closes #10544, #13360, #13535, #13663 and #13204 (version half; the zot half is 
 
 ## Phase 0 - RED first
 
+The plan's Deepen-Pass Corrections (D1 to D18) override earlier wording; read them before any task below.
+
 - [ ] 0.1 Add refusal, must-pass and instrument-fault rows for `image`, `scope`, `names` in `apps/web-platform/infra/inngest-replace-preflight.test.sh` (stubbed `doppler`, `crane`, `curl`); see RED because the script is absent
 - [ ] 0.2 Add `inngest_replace_identity` rows to `tests/scripts/test-inngest-host-replace-gate.sh` (match, mismatch, no pin, bare-create recovery arm, non-numeric id, two live servers)
 - [ ] 0.3 Add wiring rows to `plugins/soleur/test/terraform-target-parity.test.ts` (bundle step position, key set, no `if`, env names, permissions; both jobs and `deploy-inngest-image`)
+- [ ] 0.5 Stubs accept exactly their modelled argv (exit 64 otherwise) and log refusals; add wiring rows for the apply-step `if` removed and the bundle or identity moved after plan or apply (D12, D13)
 - [ ] 0.4 Add the drift row to `apps/web-platform/test/seo-config-rules.test.ts`
 
 ## Phase 1 - pre-destroy bundle
@@ -16,12 +19,13 @@ Closes #10544, #13360, #13535, #13663 and #13204 (version half; the zot half is 
 - [ ] 1.1 Create `tests/scripts/lib/inngest-replace-preflight.sh` with `scope`, `image`, `names`, `all`; every refusal is `::error::[tag]` before any destroy; CR/LF strip and `[A-Za-z0-9_]` clamp on printed names
 - [ ] 1.2 `names`: extract the whole `CHKEOF` heredoc body from `cloud-init-inngest.yml` (indentation-tolerant, exactly one pair) and run it against a stub `doppler`
 - [ ] 1.3 `image`: install crane with the pinned `CRANE_SHA256` literal (guarded by `command -v crane`), read the baked `INNGEST_CLI_VERSION` and compare to `inngest.tf`; print the `mirror_only=true` backfill command for the zot half
-- [ ] 1.4 `scope --plan tfplan.json`: re-derive the arch from the plan's `after.server_type`
+- [ ] 1.4 `scope --plan tfplan.json`: re-derive the arch from the plan's `after.server_type`; a missing value is `[instrument-fault]` (D10)
+- [ ] 1.5 Security hardening: `env -i` run of the shape-pinned `CHKEOF` body, per-command token scope, private `DOCKER_CONFIG`, `emit()` helper, downgrade only inside `all` via `INNGEST_PREFLIGHT_REHEARSAL` (D1 to D5, D7)
 
 ## Phase 2 - id-pin and rehearsal
 
 - [ ] 2.1 Add input `expected_inngest_server_id`; extend `plan_only` and `apply_target` descriptions
-- [ ] 2.2 Add `inngest_replace_identity` (digits-only pin check first) and `inngest_replace_rehearsal_report` to `tests/scripts/lib/inngest-host-replace-gate.sh`
+- [ ] 2.2 Add `inngest_replace_identity` modelled exactly on `bastion_replace_identity` (`^[1-9][0-9]{0,11}$`, `none` only when before is null and live is empty, name plus `labels.role`; D6) and `inngest_replace_rehearsal_report` to `tests/scripts/lib/inngest-host-replace-gate.sh`
 - [ ] 2.3 Guard the apply, iid and liveness steps with `if: inputs.plan_only != true`; add `PLAN_ONLY` to the plan step and `Dispatch summary` env
 - [ ] 2.4 Add `inngest_host_replace` to `PLAN_ONLY_JOBS` in `tests/scripts/test-infra-privileged-tier-census.sh`; edit `inngest-host-replace-preflight.test.sh` for the second flip-read reference
 
@@ -43,6 +47,6 @@ Closes #10544, #13360, #13535, #13663 and #13204 (version half; the zot half is 
 
 ## Phase 6 - registration and byte budget
 
-- [ ] 6.1 `python3 scripts/regenerate-shard-manifest.py --incremental --write`
+- [ ] 6.1 `python3 scripts/regenerate-shard-manifest.py --incremental --write` (writes `scripts/suite-shard-legs.tsv`, `apps/web-platform/infra/suite-shard-legs.tsv`, `scripts/suite-durations.tsv`)
 - [ ] 6.2 `wc -c` the apply workflow before and after; delta must be at most 0 (ceiling 488,000, counter 485,000)
 - [ ] 6.3 Run `actionlint`, `shellcheck`, `plugins/soleur/test/c4-count-parity.test.sh`, the tier census; PR body carries the byte delta and no operator checklist
