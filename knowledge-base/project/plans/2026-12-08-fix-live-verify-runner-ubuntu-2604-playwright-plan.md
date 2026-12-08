@@ -24,6 +24,26 @@ its follow-through probe once a triggering deploy records `RESULT: PASS` (its ow
 condition), and #10082 asks for a full required scan with nonzero scanned membership, which a
 `soleur:review` run on this PR produces (AC-11) but which the operator confirms on the issue.
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-08 (after plan review; CTO rulings Q1-Q11 in `knowledge-base/project/specs/feat-one-shot-live-verify-runner-13706/decision-challenges.md`)
+**Sections enhanced:** 9 (Technical Considerations, Files to Edit, Implementation Phases 3-5, Observability, Guard Contract 1 and 2, Test Scenarios, Acceptance Criteria, Sharp Edges, Research Insights)
+**Agents used:** plan-review panel (DHH, Kieran, code-simplicity, CTO devex lens), CTO rulings Q7-Q11, scoped advisor consult, verify-the-negative/self-audit sweep, learnings-researcher, test-design-reviewer; live `gh api` measurements.
+
+### Key Improvements
+
+1. The follow-through probe exits only 0 or 2 (CTO Q9): an exit 1 from a sliding-window one-time-event probe would falsely reopen the closed tracker (#8296 rule), and a pinned install failure is already alerted by the red release run and Sentry.
+2. The probe selects runs by the live-verify job's runner label and reads only the harness step's log through a timestamp-anchored `RESULT:` regex, so echoed step source (measured in the failing run's log) can never count as a PASS.
+3. Guard 1 uses a closed runner allowlist tied to a lockfile-version tripwire and an `e2e` container-tag lockstep check, assembled from repo-root workflows only, with `git archive` fixtures that prove each mutation was scanned.
+4. The #10082 stack raise is scoped to one subshell with redirects on the `exec`, prints a diagnostic only when something is wrong, and its arms are host-limit aware (finite hard limits, macOS).
+
+### New Considerations Discovered
+
+- `gh api .../actions/jobs/<id>/steps/<n>/logs` returns 404 for a skipped step (measured: step 10 of job 147226249751) and the step's log for a step that ran (step 11), so "skip jobs whose harness step was skipped" is required, not an optimization.
+- 50 deploy-arm runs span only ~2.5 days; the probe scans 100 (~6 days).
+- `deploy-docs.yml` also runs a v1.60.0 Playwright image, so the container lockstep check is scoped to the `ci.yml` `e2e` job by name.
+- A shell comment inside a `run: |` block reaches the scan text (YAML comments do not), so the run text is comment-filtered before matching.
+
 ## Overview
 
 The post-deploy `live-verify` job in `.github/workflows/web-platform-release.yml` floats on the
@@ -65,6 +85,23 @@ paths all exist on this branch: the `live-verify:` job (`.github/workflows/web-p
 job header comment "BLOCKING live-verify gate (#5463"), `apps/web-platform/scripts/live-verify/trigger-paths.txt`,
 `plugins/soleur/skills/review/scripts/review-scan-gate.sh`. One stale premise: the brief's
 "32768 KB is enough" (see Reconciliation). A second: the issue's "noble" container tag (it is jammy).
+
+**Live measurements (deepen pass, 2026-12-08).**
+
+```text
+$ gh api repos/jikig-ai/soleur/actions/jobs/147226249751 --jq '{labels, steps:[.steps[]|{number,name,conclusion}]}'
+labels ["ubuntu-latest"]; step 8 "Install Playwright chromium (+ OS deps)" failure;
+step 10 "Run live-verify harness (verdict enforced by the Enforce step)" skipped; step 11 "Emit result to Sentry + compute block signal" success
+$ gh api --allow-escape-sequences repos/jikig-ai/soleur/actions/jobs/147226249751/steps/10/logs
+{"message":"Not Found", ... "status":"404"}
+$ gh api --allow-escape-sequences repos/jikig-ai/soleur/actions/jobs/147226249751/steps/11/logs | grep RESULT | head -2
+2026-12-08T05:10:21.3033138Z ESC[36;1m  RESULT="CANT-RUN:setup-failed"; LEVEL="error"ESC[0m
+2026-12-08T05:10:21.3033491Z ESC[36;1m  MSG="RESULT: ${RESULT} (job setup failed before the trigger gate)"ESC[0m
+$ gh run list --workflow web-platform-release.yml --event workflow_run --limit 50 --json createdAt -q '[.[0].createdAt, .[-1].createdAt, length]'
+["2026-12-08T15:02:04Z","2026-12-06T01:42:37Z",50]
+```
+
+The echoed source lines carry `ESC[36;1m` plus indentation between the timestamp and the text, so `^[0-9TZ:.-]+ RESULT:` cannot match them; a real harness line (`<ts> RESULT: PASS`) does.
 
 **Property List (Phase 0.6b).**
 
@@ -143,8 +180,8 @@ any Playwright version.
 - **`ulimit -S -s unlimited` semantics.** Soft only; succeeds when the hard limit is unlimited (this host). When the hard limit is finite the first form fails, the fallback raises soft to the hard value, and a failure of both is ignored: semgrep then runs at the inherited limit and the existing `refuse semgrep-status` stays the fail-closed outcome. The subshell boundary guarantees the gate's own shell and every non-semgrep child keep the starting limit. The cause of "any finite value segfaults" is unverified; the plan does not depend on it.
 - **Test environment.** The suite's arms run under `env -i`; the stub must record `ulimit -S -s` from inside the stub process (it inherits the subshell's limit). Each limit case is driven by setting limits in a subshell before invoking the SUT (`( ulimit -S -s 16384; ... bash "$SUT" ... )`, `( ulimit -H -s 16384; ... )`), never in the test runner's own shell.
 - **Probe selection, not a floor (CTO Q8).** The probe selects deploy-arm runs by evidence of the pin itself: event `workflow_run`, job named `live-verify`, job `labels == ["ubuntu-24.04"]` from `gh api repos/<repo>/actions/runs/<id>/jobs` (measured: the failing run's job reads `["ubuntu-latest"]`). No timestamp floor, so squash-merge timing and pre-pin runs cannot affect the verdict, and the probe needs no input beyond `GH_TOKEN` under the sweeper's `env -i`.
-- **Sweeper exit-code actions (sharp edge #11393; CTO Q9).** Exit 0 closes #13706. Exit 2 (no pinned PASS yet, or a `TRANSIENT:` gh failure) leaves it open and retries next sweep. The probe never exits 1: it proves a one-time event through a sliding `--limit 50` window, and per `followthrough-convention.md`'s #8296 rule an exit 1 from such a probe would falsely reopen the closed tracker once the window slides; a pinned install failure is already alerted by the red release run and Sentry `gate=live-verify` level=error.
-- **Probe cost.** The sweeper gives each probe 300 s (`FT_PROBE_TIMEOUT`). The probe walks runs newest first, stops at the first pinned PASS, lists jobs with `jobs?per_page=100` (checking `total_count` against the array length, `TRANSIENT:` on truncation), skips jobs whose harness step concluded `skipped`, and fetches only the harness step's log (`/actions/jobs/<id>/steps/<n>/logs --allow-escape-sequences`), never the whole job log with its apt output — the mechanics of `scripts/followthroughs/deploy-channel-first-run-log-13587.sh`.
+- **Sweeper exit-code actions (sharp edge #11393; CTO Q9).** Exit 0 closes #13706. Exit 2 (no pinned PASS yet, or a `TRANSIENT:` gh failure) leaves it open and retries next sweep. The probe never exits 1: it proves a one-time event through a sliding `--limit 100` window, and per `followthrough-convention.md`'s #8296 rule an exit 1 from such a probe would falsely reopen the closed tracker once the window slides; a pinned install failure is already alerted by the red release run and Sentry `gate=live-verify` level=error.
+- **Probe cost.** The sweeper gives each probe 300 s (`FT_PROBE_TIMEOUT`). The probe walks runs newest first, stops at the first pinned PASS, lists jobs with `jobs?per_page=100` (checking `total_count` against the array length, `TRANSIENT:` on truncation), skips jobs whose harness step concluded `skipped`, and fetches only the harness step's log (`/actions/jobs/<id>/steps/<n>/logs --allow-escape-sequences`), never the whole job log with its apt output — the mechanics of `scripts/followthroughs/deploy-channel-first-run-log-13587.sh`. Window, measured 2026-12-08: 50 deploy-arm runs span ~2.5 days (`2026-12-06T01:42:37Z`..`2026-12-08T15:02:04Z`), 100 span ~6 days (back to `2026-12-02T21:49:58Z`); `--limit 100` keeps a PASS visible across several daily sweeps even if one sweep fails. Cost: one jobs call per run (~100), plus one step-log call only for triggering runs, well inside 300 s.
 - **Rollback.** Each concern is its own commit: (a) pin + comments + ADR + guard, (b) follow-through probe + test + registration, (c) #10082 script + test + learning note. Reverting (a) restores the floating label (and the guard reddens, by design).
 
 ## Files to Edit
@@ -167,7 +204,7 @@ any Playwright version.
   ```
 
   After the subshell, when `sem_rc` is neither 0 nor 1 and the applied soft limit was `unlimited`, print `review-scan-gate: semgrep rc=<n> stack soft=<applied>` to the gate's stderr (CTO Q11: a clean run leaves stderr empty). `$lim` is a scratch file created and removed with the gate's other temp files. Match the existing attempt-2 argument shape exactly as it stands in the loop (the sketch shows the shape, not new arguments). Nothing else in the script changes; the receipt is untouched.
-- `plugins/soleur/skills/review/test/review-scan-gate.test.sh` — the semgrep stub appends `ulimit -S -s` to `$arm/semgrep.limit` AFTER its `--version` early exit (`ensure-semgrep.sh` calls `semgrep --version` from the gate's own shell, which would otherwise record the starting limit); add the arms T7, T8, T10, T11 listed under Test Scenarios, each asserting an exact line count in `semgrep.limit`.
+- `plugins/soleur/skills/review/test/review-scan-gate.test.sh` — the semgrep stub appends `ulimit -S -s` to `$arm/semgrep.limit` AFTER its `--version` early exit (`ensure-semgrep.sh` calls `semgrep --version` from the gate's own shell, which would otherwise record the starting limit); add the arms T7, T8, T8b, T10, T11 listed under Test Scenarios, each asserting an exact line count in `semgrep.limit`.
 - `knowledge-base/project/learnings/2026-12-08-three-of-pr3a-ship-blockers-already-had-answers-on-file.md` — under the §3 table add a dated "Correction 2026-12-08 (#10082 fix PR)" paragraph: the 32768/65536/262144 row does not reproduce; every finite soft limit tested from 8192 to 4194304 KB segfaults, only `unlimited` passes; bare `ulimit -s` also sets the hard limit; the gate now raises soft to unlimited. Keep the original rows and the sentence about a bounded value, marked as superseded rather than deleted.
 - `plugins/soleur/test/preflight-discoverability-test.test.ts` — `BASELINE_DECLARED_PROBES` 111 -> 112 with the PLACEMENT/TRUTH/NO SUBSTITUTE comment its failure text asks for (this plan's `discoverability_test` declares `credentials_required`; measured on this branch with the plan on disk: "Expected: 111, Received: 112"). PLACEMENT: a correctly-indented child of the `discoverability_test:` sub-block, value on one line. TRUTH: the probe reads the live-verify job's log through the authenticated Actions job-log endpoint with `GH_TOKEN`. NO SUBSTITUTE: the `RESULT:` line exists only inside that log. Do this FIRST in the work phase: committing this plan already moved the ratchet, and the bun lefthook (`*.{ts,tsx,js,jsx}` glob) does not run on a markdown-only commit, so the red surfaces only in CI. Re-measure at the base the PR finally merges with (a sibling may take 112 first).
 - `scripts/test-all.sh` — one explicit `run_suite "scripts/live-verify-runner-pin-13706" bash scripts/followthroughs/live-verify-runner-pin-13706.test.sh` line, with a one-line comment, next to the other follow-through registrations.
@@ -192,7 +229,7 @@ No other planned path appears in an open code-review issue.
 
 1. Write `plugins/soleur/test/playwright-host-runner-pin.test.sh` per Guard 1 (below), including its mutation and harness rows. Run it against the current tree: it must FAIL on live-verify's `ubuntu-latest` (this is the failing test for the fix, `cq-write-failing-tests-before`).
 2. Write `scripts/followthroughs/live-verify-runner-pin-13706.test.sh` per Guard 2's matrix against a not-yet-existing probe: RED.
-3. In `review-scan-gate.test.sh`, add the stack-limit arms T7, T8, T10, T11: RED against the current script (on this host the stub records 16384 in T7, not the hard limit).
+3. In `review-scan-gate.test.sh`, add the stack-limit arms T7, T8, T8b, T10, T11: T7, T8, T8b and T11 are RED against the current script (on this host the stub records 16384 in T7, not the hard limit); T10 is a regression guard and is green before and after.
 
 ### Phase 2 — Pin and prose (GREEN for Guard 1)
 
@@ -204,13 +241,13 @@ No other planned path appears in an open code-review issue.
 
 ### Phase 3 — Follow-through probe (GREEN for Guard 2)
 
-1. Write `scripts/followthroughs/live-verify-runner-pin-13706.sh` (CTO Q8, Q9), modelled on `scripts/followthroughs/deploy-channel-first-run-log-13587.sh`: `REPO='jikig-ai/soleur'` hard-coded (the sweeper runs probes under `env -i`); `gh run list --repo "$REPO" --workflow web-platform-release.yml --event workflow_run --limit 50 --json databaseId,status,createdAt`, newest first; for each completed run, `gh api "repos/$REPO/actions/runs/<id>/jobs?per_page=100"` (validate shape, `total_count` <= array length else `TRANSIENT:`), keep the job named exactly `live-verify` whose `labels` equal `["ubuntu-24.04"]`; skip it when its step "Run live-verify harness (verdict enforced by the Enforce step)" concluded `skipped` (non-triggering release); otherwise fetch that step's log (`gh api --allow-escape-sequences "repos/$REPO/actions/jobs/<job-id>/steps/<n>/logs"`, `<n>` = that step's `number` from the jobs payload) and, on a line matching `^[0-9TZ:.-]+ RESULT: PASS`, print the matched line and `exit 0`. After the walk: `NO-PASS: pinned=<n> runs=<m>` on stdout and `exit 2`. Any gh/jq failure: a `TRANSIENT:` stderr line, then continue the walk (a later PASS still wins, G12) and end at `exit 2`. No `exit 1` path. No `: "${VAR:?}"`. The header comment states the sweeper's action per exit code and why there is no exit 1 (#8296 sliding-window rule).
+1. Write `scripts/followthroughs/live-verify-runner-pin-13706.sh` (CTO Q8, Q9), modelled on `scripts/followthroughs/deploy-channel-first-run-log-13587.sh`: `REPO='jikig-ai/soleur'` hard-coded (the sweeper runs probes under `env -i`); `gh run list --repo "$REPO" --workflow web-platform-release.yml --event workflow_run --limit 100 --json databaseId,status,createdAt`, newest first; for each completed run, `gh api "repos/$REPO/actions/runs/<id>/jobs?per_page=100"` (validate shape, `total_count` <= array length else `TRANSIENT:`), keep the job named exactly `live-verify` whose `labels` equal `["ubuntu-24.04"]`; skip it when its step "Run live-verify harness (verdict enforced by the Enforce step)" concluded `skipped` (non-triggering release); otherwise fetch that step's log (`gh api --allow-escape-sequences "repos/$REPO/actions/jobs/<job-id>/steps/<n>/logs"`, `<n>` = that step's `number` from the jobs payload) and, on a line matching `^[0-9TZ:.-]+ RESULT: PASS`, print the matched line and `exit 0`. After the walk: `NO-PASS: pinned=<n> runs=<m>` on stdout and `exit 2`. Any gh/jq failure: a `TRANSIENT:` stderr line, then continue the walk (a later PASS still wins, G12) and end at `exit 2`. No `exit 1` path. No `: "${VAR:?}"`. The header comment states the sweeper's action per exit code and why there is no exit 1 (#8296 sliding-window rule).
 2. Register its test in `scripts/test-all.sh`; Guard 2 suite GREEN; `bash scripts/lint-followthrough-varq-ban.sh` clean.
 
 ### Phase 4 — #10082 (separate commit)
 
-1. Wrap both semgrep attempts as described in Files to Edit; T7, T8, T10, T11 GREEN; the whole `review-scan-gate.test.sh` GREEN (existing byte-equality receipt rows unchanged).
-2. Real-host check on this machine (soft 16384, hard unlimited): `bash plugins/soleur/skills/review/scripts/review-scan-gate.sh <two changed files of this PR>` prints `SOLEUR_REVIEW_SCAN_GATE ok` with `rules=` > 0 and empty stderr (no diagnostic on a clean run, CTO Q11); record the receipt line in the PR body.
+1. Wrap both semgrep attempts as described in Files to Edit; T7, T8, T8b, T10, T11 GREEN; the whole `review-scan-gate.test.sh` GREEN (existing byte-equality receipt rows unchanged).
+2. Real-semgrep check exactly as AC-9 states it (soft limit set inside the command, a `.ts` file included on purpose); expect `SOLEUR_REVIEW_SCAN_GATE ok` with `rules=` > 0 and empty stderr; record the receipt line in the PR body. Run vitest-backed checks for `cookie-injection.test.ts` without any `ulimit -v` cap (learning 2026-10-08-a-pair-run-needs-a-real-base-checkout-and-the-mandated-ulimit-aborts-vitest-on-both-sides.md).
 3. Add the dated correction to the 2026-12-08 learning.
 
 ### Phase 5 — Ship-time enrollment (inside `soleur:ship`, before marking ready)
@@ -255,7 +292,7 @@ logs:
   retention: GitHub Actions default log retention; Sentry project retention
 discoverability_test:
   command: bash scripts/followthroughs/live-verify-runner-pin-13706.sh
-  expected_output: "RESULT: PASS"
+  expected_output: "RESULT: PASS or NO-PASS:"
   credentials_required: "GH_TOKEN (actions:read) — the PASS signal is the RESULT line inside the live-verify job log, and the job-log endpoint requires authentication even on this public repository; no unauthenticated endpoint exposes it"
 ```
 
@@ -265,7 +302,7 @@ discoverability_test:
 
 **Property.** No workflow job that installs Playwright browsers on the runner host (a job with no `container:`) runs on a runner whose OS the lockfile's Playwright cannot install chromium on: its `runs-on` must be a member of the closed allowlist `{ubuntu-22.04, ubuntu-24.04}`, and that allowlist is valid only for the `@playwright/test` version it was written for (1.58.2) (CTO Q2 as amended by Q7).
 
-**Assembly.** The chokepoint is the set of workflow definitions GitHub executes: every tracked `*.yml`/`*.yaml` directly under the repo-root `.github/workflows/`, enumerated with `git ls-files` under the suite's `ROOT` argument (default: the repo root), parsed with PyYAML. GitHub runs no other directory; the one nested file (`apps/web-platform/.github/workflows/constraint-gates.yml`, a scaffold) is out of scope (CTO Q10a). Reusable workflows are themselves files in that set, so a `uses: ./.github/workflows/x.yml` job is covered through the called file's own jobs. For each job, `run:` text is normalized by joining backslash-continued lines, then a job is host-installing when it has no `container:` key and any step's `run` matches `playwright(@[^[:space:]]+)?[[:space:]]+install` (covers `npx playwright install`, `bunx playwright install`, `npx -y playwright@1.58.2 install`, `playwright install-deps`). Accepted `runs-on`: a string in the allowlist, or a one-element list holding one; anything else fails (`ubuntu-latest`, `ubuntu-26.04`, a `${{ }}` expression, a mapping, a multi-label list). Second input: `apps/web-platform/package-lock.json` (plain JSON) — the suite fails if `packages["node_modules/@playwright/test"].version` is not `1.58.2`, and fails if the image tag of the `ci.yml` `e2e` job's `container.image` (`mcr.microsoft.com/playwright:v<X>-...`) is not `v<lockfile version>` (that job only: `critical-css-gate` deliberately runs a v1.60.0 image, CTO Q10d). Both failure messages print the bump checklist: lockfile, the `e2e` container tag AND digest, the live-verify pin and its comment, the allowlist, the probe's pinned label, the ADR-064 amendment. Third input: every tracked `package.json` — the suite fails if any `scripts` entry matches the install regex (none today), with a message telling the author to extend the guard, because `npm run`/`bun run` indirection is not resolved. Boundary (asserted by a census row): composite actions under `.github/actions/**` and `scripts/**` called from `run:` steps — the suite fails if `git grep -nE 'playwright(@[^ ]+)?[[:space:]]+install'` finds a hit there on a line that is not a comment (`^[[:space:]]*#` lines are filtered; today the only hit is the comment in `scripts/watch-live-verify-pass.sh`). The production `apps/web-platform/Dockerfile` is out of scope (an image, not a runner).
+**Assembly.** The chokepoint is the set of workflow definitions GitHub executes: every tracked `*.yml`/`*.yaml` directly under the repo-root `.github/workflows/`, enumerated with `git ls-files` under the suite's `ROOT` argument (default: the repo root), parsed with PyYAML. GitHub runs no other directory; the one nested file (`apps/web-platform/.github/workflows/constraint-gates.yml`, a scaffold) is out of scope (CTO Q10a). Reusable workflows are themselves files in that set, so a `uses: ./.github/workflows/x.yml` job is covered through the called file's own jobs. For each job, `run:` text is normalized by dropping shell comment lines (`^[[:space:]]*#`) and then joining backslash-continued lines, then a job is host-installing when it has no `container:` key and any step's `run` matches `playwright(@[^[:space:]]+)?[[:space:]]+install` (covers `npx playwright install`, `bunx playwright install`, `npx -y playwright@1.58.2 install`, `playwright install-deps`). Accepted `runs-on`: a string in the allowlist, or a one-element list holding one; anything else fails (`ubuntu-latest`, `ubuntu-26.04`, a `${{ }}` expression, a mapping, a multi-label list). Second input: `apps/web-platform/package-lock.json` (plain JSON) — the suite fails if `packages["node_modules/@playwright/test"].version` is not `1.58.2`, and fails if the image tag of the `ci.yml` `e2e` job's `container.image` (`mcr.microsoft.com/playwright:v<X>-...`) is not `v<lockfile version>` (that job only: `ci.yml` `critical-css-gate` (line ~2873) and `deploy-docs.yml` (line ~90) deliberately run v1.60.0-jammy images, CTO Q10d). Both failure messages print the bump checklist: lockfile, the `e2e` container tag AND digest, the live-verify pin and its comment, the allowlist, the probe's pinned label, the ADR-064 amendment. Third input: every tracked `package.json` — the suite fails if any `scripts` entry matches the install regex (none today), with a message telling the author to extend the guard, because `npm run`/`bun run` indirection is not resolved. Boundary (asserted by a census row): composite actions under `.github/actions/**` and `scripts/**` called from `run:` steps — the suite fails if `git grep -nE 'playwright(@[^ ]+)?[[:space:]]+install'` finds a hit there on a line that is not a comment (`^[[:space:]]*#` lines are filtered; today the only hit is the comment in `scripts/watch-live-verify-pass.sh`). The production `apps/web-platform/Dockerfile` is out of scope (an image, not a runner).
 
 **Mutation matrix.**
 
@@ -280,8 +317,11 @@ discoverability_test:
 | M8 | Add `run: npx playwright install chromium` to a composite action under `.github/actions/` | RED (census row) |
 | M9 | Add `"pw:install": "playwright install chromium"` to the `scripts` of `apps/web-platform/package.json` | RED (indirection census) |
 | M10 | Change the lockfile's resolved `@playwright/test` version to `1.60.0` | RED (allowlist tripwire) |
-| M12 | Change the `e2e` job's container tag to `v1.60.0-jammy` with the lockfile at 1.58.2 | RED (container lockstep) |
 | M11 | Delete live-verify's install step so the scan finds zero host-installing jobs | RED (dispatch floor: ">= 1 host-installing job found") |
+| M12 | Change the `e2e` job's container tag to `v1.60.0-jammy` with the lockfile at 1.58.2 | RED (container lockstep) |
+| M13 | live-verify `runs-on: [ubuntu-24.04, self-hosted]` (multi-label list) | RED |
+| M14 | live-verify `runs-on: [ubuntu-latest]` (one-element list, floating) | RED |
+| M15 | live-verify `runs-on: {group: x}` (mapping) | RED |
 
 **Harness rows.**
 
@@ -290,7 +330,7 @@ discoverability_test:
 | H1 | Comment out the per-job check loop | RED via the `MIN_ASSERTIONS` floor (never `-eq`) |
 | H2 | Must-PASS non-canonical: a job with `container: mcr.microsoft.com/playwright:...` on `ubuntu-latest` running `npx playwright install` | PASS |
 | H3 | Must-PASS non-canonical: `runs-on: [ubuntu-22.04]` (one-element list, other allowlist member) on a host-installing job | PASS |
-| H4 | Must-PASS: a YAML comment containing `playwright install` in a host job on `ubuntu-latest` (comments are not `run` text) | PASS |
+| H4 | Must-PASS: a shell comment line `# npx playwright install chromium` inside a `run: |` block of a host job on `ubuntu-latest` (YAML comments never reach the scan; this is the case that does, and the comment filter must drop it) | PASS |
 | H5 | Must-PASS: `npm install --no-save playwright@1.60.0` in a host job (installs the npm package, not browsers; the regex requires `playwright` before `install`) | PASS |
 | H6 | Must-PASS: a `# npx playwright install chromium` comment line in a file under `scripts/` (the census comment filter) | PASS |
 
@@ -310,7 +350,7 @@ Fixture harness (CTO Q10c): for each row, build a fresh fixture with `git archiv
 |---|---|---|
 | G1 | One pinned live-verify job, harness step `success`, log line `2026-12-09T10:00:00.0000000Z RESULT: PASS` | 0, stdout carries the matched line |
 | G2 | One live-verify job labelled `["ubuntu-latest"]` with a real `RESULT: PASS`, nothing pinned | 2, `NO-PASS: pinned=0 runs=1` (label selection) |
-| G3 | Newest pinned job harness step `skipped` (non-triggering), an older pinned job with `RESULT: PASS` | 0 (second member; the skipped job's log is never fetched) |
+| G3 | Newest pinned job harness step `skipped` (non-triggering), an older pinned job with `RESULT: PASS` | 0 (second member); the stub's call log shows no step-log fetch for the skipped job |
 | G4 | Newest pinned job with install `failure` and `RESULT: CANT-RUN:no-result-line:outcome=skipped`, an older pinned job with `RESULT: PASS` | 0 (any PASS in the window wins) |
 | G5 | Only a pinned job with install `failure` | 2, `NO-PASS: pinned=1 runs=1`, no `TRANSIENT:` (no exit-1 path) |
 | G6 | Pinned job, log `RESULT: FAIL` | 2 |
@@ -320,6 +360,10 @@ Fixture harness (CTO Q10c): for each row, build a fresh fixture with `git archiv
 | G10 | Step-log fetch fails for the only pinned job | 2, `TRANSIENT:` |
 | G11 | Jobs payload with `total_count` 120 and 100 jobs | 2, `TRANSIENT:` (truncation is never read as absence) |
 | G12 | Newest pinned job's log fetch fails, an older pinned job has `RESULT: PASS` | 0 (a PASS wins over another job's fetch failure) |
+| G13 | Jobs reply is `{"message":"Not Found"}` for one run and the run list is not JSON in a second case | 2, `TRANSIENT:` (unreadable replies never exit 1 or 0) |
+| G14 | An `in_progress` run whose pinned job already logs `RESULT: PASS` | 2 (only completed runs count) |
+
+**Stub contract.** The `gh` stub accepts exactly the argument vectors the probe is specified to send (`run list` with `--repo`, `--workflow web-platform-release.yml`, `--event workflow_run`, `--limit 100`, `--json`; `api` jobs path with `per_page=100`; `api --allow-escape-sequences` step-log path) and answers anything else with exit 64 plus a line in `$arm/gh.refused`; every row asserts `gh.refused` is empty, so dropping a flag reddens the suite (the sibling `deploy-channel-first-run-log-13587.test.sh` stub keys on `$1 $2` only and would not).
 
 **Harness rows.** H7: a must-PASS non-canonical log where the real PASS line is followed by trailing text (`RESULT: PASS (rail row rendered in 2.1s)`) -> 0. H8: replace the stub's jobs handler with one that drops `labels` -> the suite must go RED on G2 (proves G2 tests the label filter, not a stub that never returns the unpinned job). H9: dispatch floor (`MIN_ASSERTIONS`, never `-eq`).
 
@@ -370,13 +414,13 @@ Fixture harness (CTO Q10c): for each row, build a fresh fixture with `git archiv
 
 - [ ] AC-1: `.github/workflows/web-platform-release.yml` job `live-verify` has `runs-on: ubuntu-24.04`, and the only lines changed in that file are the `runs-on` line and comment lines inside the `live-verify:` job (`git diff origin/main...HEAD -- .github/workflows/web-platform-release.yml` shows no change to any `if:`, `env:`, `run:` or `uses:` line).
 - [ ] AC-2: The pin's comment names the undo trigger (lockfile Playwright supports `ubuntu26.04-x64` in lockstep with the `e2e` container AND ubuntu-24.04 retirement announced) and the tracking issue's number; that issue exists and is OPEN.
-- [ ] AC-3: `bash plugins/soleur/test/playwright-host-runner-pin.test.sh` passes on the branch and fails when pointed at `origin/main`'s workflow tree (M1 is main's live state), and every row of Guard 1's mutation (M1-M6, M8-M12) and harness (H1-H6) tables is a case in the suite; `bash scripts/lint-orphan-test-suites.sh` reports no orphan, and if the affected-tests census reports the suite UNCLASSIFIED (sharp edge #7243: a workflow-YAML suite under `plugins/soleur/test/` needs an `AFFECTED_*_PATHS` declaration), the declaration it names is added and the substitute gate (CI's full battery) is stated in the PR body.
+- [ ] AC-3: `bash plugins/soleur/test/playwright-host-runner-pin.test.sh` passes on the branch and fails when pointed at `origin/main`'s workflow tree (M1 is main's live state), and every row of Guard 1's mutation (M1-M6, M8-M15) and harness (H1-H6) tables is a case in the suite; `bash scripts/lint-orphan-test-suites.sh` reports no orphan, and if the affected-tests census reports the suite UNCLASSIFIED (sharp edge #7243: a workflow-YAML suite under `plugins/soleur/test/` needs an `AFFECTED_*_PATHS` declaration), the declaration it names is added and the substitute gate (CI's full battery) is stated in the PR body.
 - [ ] AC-4: `git grep -n 'ubuntu-latest' -- apps/web-platform/scripts/live-verify apps/web-platform/test/live-verify` returns nothing, and the live-verify job's comments in the workflow no longer describe the runner as `ubuntu-latest`.
 - [ ] AC-5: ADR-064 carries `## Amendment 2026-12-08 — live-verify runner pinned to ubuntu-24.04 (#13706)`, the "Runner browser + cookie shape (#5485)" clause names the pinned runner, and the 2026-06-17 quote is byte-identical to `origin/main`.
-- [ ] AC-6: `bash scripts/followthroughs/live-verify-runner-pin-13706.test.sh` passes with every Guard 2 row (G1-G12, H7-H9) as a case; `grep -nE '\bexit 1\b' scripts/followthroughs/live-verify-runner-pin-13706.sh` returns nothing; `bash scripts/lint-followthrough-varq-ban.sh` exits 0; `bash scripts/lint-orphan-test-suites.sh` reports no orphan.
-- [ ] AC-7: `bash plugins/soleur/skills/review/test/review-scan-gate.test.sh` passes, including T7, T8, T10, T11, and its pre-existing receipt-equality rows are unchanged (`git diff` of that file adds lines only inside the stub and the new arms).
+- [ ] AC-6: `bash scripts/followthroughs/live-verify-runner-pin-13706.test.sh` passes with every Guard 2 row (G1-G14, H7-H9) as a case and an empty stub refusal log; `grep -nE '\bexit 1\b' scripts/followthroughs/live-verify-runner-pin-13706.sh` returns nothing; `bash scripts/lint-followthrough-varq-ban.sh` exits 0; `bash scripts/lint-orphan-test-suites.sh` reports no orphan.
+- [ ] AC-7: `bash plugins/soleur/skills/review/test/review-scan-gate.test.sh` passes, including T7, T8, T8b, T10, T11, and its pre-existing receipt-equality rows are unchanged (`git diff` of that file adds lines only inside the stub and the new arms).
 - [ ] AC-8: In `review-scan-gate.sh`, the only new `ulimit` calls use `-S` or `-H` (no bare `ulimit -s`; checked by `grep -nE 'ulimit[[:space:]]+-s' plugins/soleur/skills/review/scripts/review-scan-gate.sh` returning nothing) and they sit inside the subshell that runs semgrep.
-- [ ] AC-9: Real-semgrep run with the starting soft limit set by the command itself, not inherited from the session (precondition printed first: `ulimit -H -s` is `unlimited`): `( ulimit -S -s 16384; bash plugins/soleur/skills/review/scripts/review-scan-gate.sh <files> )` prints a receipt starting `SOLEUR_REVIEW_SCAN_GATE ok` with `rules=` > 0 and empty stderr; the receipt line is pasted in the PR body.
+- [ ] AC-9: Real-semgrep run with the starting soft limit set by the command itself, not inherited from the session (precondition printed first: `ulimit -H -s` is `unlimited`): `( ulimit -S -s 16384; bash plugins/soleur/skills/review/scripts/review-scan-gate.sh apps/web-platform/scripts/live-verify/run.ts plugins/soleur/skills/review/scripts/review-scan-gate.sh )` — the `.ts` file is deliberate: semgrep segfaulting on any `.ts` file on this host is the #10082 symptom (learning 2026-10-13-a-classifier-that-reads-absent-as-skip-fails-open-on-name-drift.md), so a `.ts`-free check would prove nothing prints a receipt starting `SOLEUR_REVIEW_SCAN_GATE ok` with `rules=` > 0 and empty stderr; the receipt line is pasted in the PR body.
 - [ ] AC-10: The 2026-12-08 learning keeps its original §3 rows and gains a dated correction paragraph stating that finite limits 8192-4194304 KB segfault and only `unlimited` passes.
 - [ ] AC-11: This PR's own `soleur:review` runs the scan gate without the `refuse semgrep-status` result (receipt `ok`, nonzero `scanned=` or `rules=`).
 - [ ] AC-12a: `plugins/soleur/test/preflight-discoverability-test.test.ts` `BASELINE_DECLARED_PROBES` equals the count `bun test plugins/soleur/test/preflight-discoverability-test.test.ts -t 'G1 the number of plans'` receives at the merge base the PR is tested on (112 at `f3d4cb71ee`), with the PLACEMENT/TRUTH/NO SUBSTITUTE comment.
@@ -414,12 +458,15 @@ No C4 impact. Checked `knowledge-base/engineering/architecture/diagrams/model.c4
 
 ## Test Scenarios
 
-Guard 1 (M1-M6, M8-M12, H1-H6) and Guard 2 (G1-G12, H7-H9) are listed in the Guard Contract. Stack-limit arms in `review-scan-gate.test.sh`:
+Guard 1 (M1-M6, M8-M15, H1-H6) and Guard 2 (G1-G14, H7-H9) are listed in the Guard Contract. Stack-limit arms in `review-scan-gate.test.sh`:
 
-- T7: start soft 16384 (set in a subshell before the SUT) with the host's hard limit untouched -> `semgrep.limit` has exactly 1 line equal to `$(ulimit -H -s)` (unlimited on this host, 65532 on macOS); the gate's stderr is empty; receipt unchanged from the corresponding existing arm.
-- T8: start with hard limit 16384 (`ulimit -H -s 16384` in a subshell before the SUT) -> `semgrep.limit` has exactly 1 line `16384`; stderr carries exactly one `review-scan-gate: semgrep stack soft=16384 hard=16384` line; the gate exits with its normal receipt (no error from the failed raise).
-- T10: the gate's own shell keeps its starting soft limit: `$arm/bin/python3` is replaced by a wrapper (not a symlink) that appends `ulimit -S -s` to `$arm/python.limit` and then execs the real python3; start soft 16384 with hard unlimited; every line in `python.limit` (written by the gate's post-scan python steps) is `16384`, proving the raise is scoped to the semgrep subshell.
-- T11: semgrep attempt 2 (the `EIO_BACKEND=posix` retry, driven by the existing io_uring stub mode) -> `semgrep.limit` has exactly 2 lines, both equal to `$(ulimit -H -s)`, so both attempts are covered; neither the gate's stderr nor `$err` contains `review-scan-gate: semgrep`.
+Host preamble for every stack arm: read `H=$(ulimit -H -s)` once. Arms below assume `H` is `unlimited` (this host, GitHub's ubuntu runners); when `H` is finite the arm expects the finite-limit variant stated in it, and when `H` < 16384 the arm prints a counted `SKIP: <arm> hard stack limit <H> < 16384` instead of failing during setup.
+
+- T7: `( ulimit -S -s 16384; <SUT> )` -> `semgrep.limit` has exactly 1 line equal to `$H`; stderr is empty when `$H` is `unlimited`, else exactly one `review-scan-gate: semgrep stack soft=$H hard=$H` line; receipt unchanged from the corresponding existing arm.
+- T8: `( ulimit -S -s 8192; ulimit -H -s 16384 || exit 99; <SUT> )` (soft below hard, so the fallback branch is the one that moves it) -> `semgrep.limit` has exactly 1 line `16384`; stderr carries exactly one `review-scan-gate: semgrep stack soft=16384 hard=16384` line; the gate exits with its normal receipt.
+- T8b: T8's limits plus the existing io_uring stub mode -> `semgrep.limit` 2 lines `16384`, `semgrep.args` 2 scan lines, the same receipt as T11, two diagnostic lines on the gate's stderr, and no `review-scan-gate:` text in the `$err` file the retry grep reads.
+- T10 (regression guard, green before and after the fix — not part of Phase 1's RED set): run in the `short` stub mode, the one mode that reaches the gate's post-scan python step without the stub itself calling python; `$arm/bin/python3` is a wrapper (not a symlink) that appends `ulimit -S -s` to `$arm/python.limit` then execs the real python3; start `( ulimit -S -s 16384; <SUT> )`; assert `python.limit` has >= 1 line and every line is `16384`, proving the raise is scoped to the semgrep subshell.
+- T11: semgrep attempt 2 (the `EIO_BACKEND=posix` retry, driven by the existing io_uring stub mode) -> `semgrep.limit` has exactly 2 lines, both equal to `$H`, so both attempts are covered; with `$H` unlimited, neither the gate's stderr nor `$err` contains `review-scan-gate: semgrep`.
 - (T9, "soft already unlimited", is cut: T7 covers that branch, CTO Q11.)
 - T12 (existing arm, re-asserted): a stub semgrep exiting with rc 2 still yields `refuse semgrep-status` — the raise does not mask a real failure.
 
@@ -436,3 +483,7 @@ Guard 1 (M1-M6, M8-M12, H1-H6) and Guard 2 (G1-G12, H7-H9) are listed in the Gua
 - `ulimit -s N` without `-S` sets the hard limit too; a test that lowers limits must do so in a subshell, never in the suite's own shell, or later arms inherit a lowered hard limit they cannot raise.
 - The follow-through directive must be added to #13706 only after the probe exists in the main checkout (copy it there untracked), or the directive gate reports the script missing.
 - Do not spell the registry proxy image's product name in any commit message, PR body or file (several `ubuntu-24.04`-pinned workflow filenames contain it; cite them by role, not by name).
+- Stage new suites and the probe (`git add`) before running any whole-corpus ratchet or orphan lint: they enumerate with `git ls-files`, so an untracked file is "not scanned", not "clean" (learning 2026-10-26-a-ratchet-that-reads-git-ls-files-ran-green-before-my-files-were-tracked.md).
+- The probe's lifetime is the pin's lifetime. Its header names the undo trigger; the Playwright-bump PR that moves live-verify off `ubuntu-24.04` must delete the probe in the same PR, after checking no `follow-through` tracker closed within `CLOSED_LOOKBACK_DAYS` still names it (followthrough-convention.md, "Deleting a probe script leaves live GitHub state behind").
+- After enrollment, confirm the sweeper reaches the probe: `DRY_RUN=1 bash scripts/sweep-followthroughs.sh` (from a checkout where the probe exists) logs `directive found (script=scripts/followthroughs/live-verify-runner-pin-13706.sh ...)` for #13706 and, before `earliest`, `not yet reached -- skipping`.
+- No existing suite anchors on the live-verify job's `runs-on` or its comment text (`git grep` over `plugins/soleur/test` and `scripts` for `host-isolated`, `ubuntu-latest lacks`, `ubuntu-latest installs`; `workflow-run-deploy-invariants.test.sh` reads live-verify's `if:` only), so the comment refresh moves no other suite's anchor.
