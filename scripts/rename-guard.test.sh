@@ -556,6 +556,63 @@ sync_rc "$SUT" "$R23" "$(git -C "$R23" rev-parse main)" "$(git -C "$R23" rev-par
 sync_expect "TS-23 an evil sync merge's rename removed by a later commit is still a violation" 1 \
   "knowledge-base/project/plans/evil-23.md"
 
+# TS-24 (#13709 fix round 1, CTO ruling H3): the 5% floor can pair two UNRELATED files that share only a license
+# header. That false positive is a violation like any other, and the override label or trailer clears it.
+R24="$(mk_repo falsepair)" || exit 2
+hdr24="// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 Example Project Authors. All rights reserved.
+// Licensed under the Apache License, Version 2.0 (see LICENSE).
+"
+seed_file "$R24" "apps/web-platform/server/util-24.ts" \
+  "$hdr24$(for i in $(seq 1 20); do printf '\nexport const handler%s = () => compute(%s);' "$i" "$i"; done)"
+git -C "$R24" rm -q apps/web-platform/server/util-24.ts
+mkdir -p "$R24/knowledge-base/project/plans"
+printf '%s%s\n' "$hdr24" "$(for i in $(seq 1 20); do printf '\nMeeting note %s: discussed the roadmap item number %s.' "$i" "$i"; done)" \
+  > "$R24/knowledge-base/project/plans/notes-24.md"
+git -C "$R24" add -A >/dev/null 2>&1
+git -C "$R24" commit -q -m "replace a util with unrelated notes"
+if git -C "$R24" diff --name-status -M HEAD~1 HEAD | grep -q '^R'; then
+  fail "TS-24 fixture sanity" "the two files pair at git's default threshold, so they are not a 5%-only false positive"
+fi
+sync_rc "$SUT" "$R24" "$(git -C "$R24" rev-list --max-parents=0 HEAD)" "$(git -C "$R24" rev-parse HEAD)"
+sync_expect "TS-24a two unrelated files paired at the 5% floor are a violation" 1 \
+  "apps/web-platform/server/util-24.ts -> knowledge-base/project/plans/notes-24.md"
+assert_guard "TS-24b the override label clears the false-positive pair" 0 "$R24" "$SUT" '["secret-scan-allow-rename"]'
+git -C "$R24" commit -q --allow-empty -m "acknowledge the false pair" -m "Rename-Allowed-By: tester"
+assert_guard "TS-24c the Rename-Allowed-By trailer clears the false-positive pair" 0 "$R24" "$SUT"
+
+# TS-25: each rename-detection call runs under a time bound, and a timeout (or git saying it skipped detection) exits 2,
+# never 0. R5 has no renames, so an unbounded or unchecked call would read as a clean pass. A `timeout` shim stands in
+# for a slow scan (exit 124 on the named git subcommand); a `git` shim prints git's own skipped-detection warning.
+SHIM25="$WORK/shim25"
+assert_fixture_dir "$SHIM25"
+mkdir -p "$SHIM25"
+REAL_TIMEOUT="$(command -v timeout)"
+cat > "$SHIM25/timeout" <<SHIM
+#!/usr/bin/env bash
+for a in "\$@"; do case "\$a" in log|diff) [[ "\$a" == "\${RG_TIMEOUT_ON:-}" ]] && exit 124; break ;; esac; done
+exec "$REAL_TIMEOUT" "\$@"
+SHIM
+cat > "$SHIM25/git" <<SHIM
+#!/usr/bin/env bash
+if [[ -n "\${RG_WARN:-}" && " \$* " == *" log "* && " \$* " == *" --diff-filter=RC "* ]]; then
+  echo "warning: exhaustive rename detection was skipped due to too many files." >&2
+fi
+exec "$(command -v git)" "\$@"
+SHIM
+chmod +x "$SHIM25/timeout" "$SHIM25/git"
+R5_BASE="$(git -C "$R5" rev-list --max-parents=0 HEAD)"
+R5_HEAD="$(git -C "$R5" rev-parse HEAD)"
+sync_rc "$SUT" "$R5" "$R5_BASE" "$R5_HEAD" PATH="$SHIM25:$PATH" RG_TIMEOUT_ON=log
+sync_expect "TS-25a the per-commit rename scan timing out exits 2" 2 \
+  "::error::rename-guard: git log $R5_BASE..$R5_HEAD timed out after 600s" "no renames in PR"
+sync_rc "$SUT" "$R5" "$R5_BASE" "$R5_HEAD" PATH="$SHIM25:$PATH" RG_TIMEOUT_ON=diff
+sync_expect "TS-25b the net-diff rename scan timing out exits 2" 2 \
+  "::error::rename-guard: git diff $R5_BASE...$R5_HEAD timed out after 600s" "no renames in PR"
+sync_rc "$SUT" "$R5" "$R5_BASE" "$R5_HEAD" PATH="$SHIM25:$PATH" RG_WARN=1
+sync_expect "TS-25c git's 'rename detection was skipped' warning exits 2" 2 \
+  "git skipped part of rename detection" "no renames in PR"
+
 # TS-19a: remerge-diff needs git >= 2.36. A git that cannot do it must not be trusted to have scanned the merges.
 FAKEGIT_DIR="$WORK/fakegit"
 assert_fixture_dir "$FAKEGIT_DIR"
@@ -614,7 +671,9 @@ if git -C "$S19C" cat-file -e "$(git -C "$R19C" rev-parse pr~1^1)^{commit}" 2>/d
   fail "TS-19c fixture sanity" "the merge's PR-side parent is present in the shallow clone"
 fi
 sync_rc "$SUT" "$S19C" "$(git -C "$S19C" rev-parse FETCH_HEAD)" "$(git -C "$S19C" rev-parse HEAD)"
-sync_expect "TS-19c a merge whose parent object is missing (shallow) exits 2" 2 "missing"
+# The message names the missing parent's SHA (batch-check prints `<sha> missing`, so the SHA is the first field).
+sync_expect "TS-19c a merge whose parent object is missing (shallow) exits 2, naming the parent" 2 \
+  "parent $(git -C "$R19C" rev-parse pr~1^1) is missing"
 
 # TS-19d: two merges in range, and only the OLDER one (the second the guard reaches, newest first) has a missing
 # parent. The newer merge is whole (both parents and their merge base present), so a check that stops at the first
@@ -783,9 +842,10 @@ done
 
 # ---------------------------------------------------------------------------
 # Anti-vacuity floor on this harness's own dispatch. 28 = 16 + 12 (#8348: TS-14, TS-16, TS-17, TS-18,
-# TS-19a-d, MB-8a/b, MB-9a/b), + 4 of the #13709 review (TS-20..TS-23) = 32. TS-15 is not counted: its objects are absent from every CI checkout.
+# TS-19a-d, MB-8a/b, MB-9a/b), + 4 of the #13709 review (TS-20..TS-23) = 32, + 6 of the #13709 fix round (TS-24a-c,
+# TS-25a-c) = 38. TS-15 is not counted: its objects are absent from every CI checkout.
 # ---------------------------------------------------------------------------
-EXPECTED_MIN=32
+EXPECTED_MIN=38
 if [[ "$TOTAL" -lt "$EXPECTED_MIN" ]]; then
   echo "FAIL: harness dispatched only $TOTAL assertions (expected >= $EXPECTED_MIN) — vacuous run" >&2
   exit 1
@@ -798,7 +858,7 @@ if [ "$ROWS_D7" -lt "$MIN_D7_ROWS" ]; then
 fi
 
 # TS-15 is excluded: its objects are absent from every CI checkout (it prints SKIP there).
-MIN_SYNC_ROWS=12
+MIN_SYNC_ROWS=16
 if [ "$ROWS_SYNC" -lt "$MIN_SYNC_ROWS" ]; then
   echo "FAIL: only $ROWS_SYNC sync-merge rows ran (expected >= $MIN_SYNC_ROWS) — vacuous run" >&2
   exit 1

@@ -382,7 +382,8 @@ queue_wait_eval() {  # <state_line: "<STATE> <MERGESTATE>"> <armed|disarmed|-> <
 # standalone loop's held_green_gate (#13602 item 6), so the read and its failure grading exist once. Reads the QB_* bounds its caller set
 # (both call qb_bounds first). Sets QW_VERDICT (wait | proceed | foreign | badbase | unreadable), QW_DETAIL and QW_BASE exactly as
 # queue_wait_eval documents, plus QW_REQ: the base's required status-check contexts from the SAME response (one per line, unique; empty
-# when the base requires none or the read failed). Always returns 0.
+# when the base requires none or the read failed). held_green_gate reads QW_REQ only as a cheap "the base requires at least one check"
+# pre-check before the resolver call; whether those checks are green is the resolver's verdict, not this list. Always returns 0.
 qw_rules_eval() {  # <base>
   local base="${1:-}" out="" rc=0 n=0 detail="" errf owner='{owner}' repo='{repo}' bp="" to=()
   QW_VERDICT=proceed QW_DETAIL="" QW_BASE="" QW_REQ=""
@@ -642,15 +643,24 @@ queue_wait_gate() {  # <state_line>
 # Go-held green gate for the standalone loop ONLY (#13602 item 6, CTO F1): the second arm, reached after queue_wait_gate returned
 # (so never for an armed PR, whose refusal text is unchanged). A PR that is OPEN and BEHIND (never DIRTY; UNKNOWN already left the loop as
 # not_behind), DISARMED, whose head branch carries a session-hold record (session-state.sh read_hold: the owner merges it only on a typed
-# go), whose base has a merge_queue rule, and whose every required context is green on the head (green count == required count > 0, the
-# contexts from the same rules response) is not synced: `kind=queue_wait` rc=0, nothing fetched, merged or pushed. Its merge is the
-# owner's to type, a resync push restarts every required check, and the queue makes the PR current once the merge enqueues it. The
+# go), not a draft, whose base has a merge_queue rule, and whose every required context is green on the head (ci-head-verdict.sh required
+# reads state=complete for this PR with required > 0) is not synced: `kind=queue_wait` rc=0, nothing fetched, merged or pushed. Its merge
+# is the owner's to type, a resync push restarts every required check, and the queue makes the PR current once the merge enqueues it. The
 # record is the only trigger (an unreadable record counts as one); every other unreadable input (no library, no record, a failed rules or checks read, an empty required set)
-# proceeds to the sync as before. Not in queue_wait_eval: --step, --step --fence and --queue-wait are unchanged.
+# proceeds to the sync as before. A draft is synced as before: it cannot merge, so nothing is waiting on a go. Not in queue_wait_eval:
+# --step, --step --fence and --queue-wait are unchanged.
+# KNOWN GAP (CTO ruling P5', recorded, not fixed): the resolver reads a PR that edits .github/workflows or .github/actions as
+# untrusted-ci, never state=complete, so a held, all-green PR touching a workflow file is synced and its required checks restart.
+# Accepting untrusted-ci as green here was ruled out.
+# HG_RESOLVER_TIMEOUT: the resolver's wall-clock bound in seconds. The standalone loop runs inside one Bash tool call (120 s default
+# timeout), so the resolver must finish well inside it; 90 s leaves room for the state, queue and rules reads of the same tick.
+HG_RESOLVER_TIMEOUT=90
 held_green_gate() {  # <state_line>
-  local am lib resolver out rc=0 last st pr_m n_req to=()
+  local am lib resolver out rc=0 last st pr_m n_req rec next to=()
   read -r _ _ am _ <<<"$QS_OUT"
   [[ "$1" == OPEN\ * && "$1" == *BEHIND* && "$1" != *DIRTY* && "$am" == disarmed ]] || return 0
+  # The loop's state read appends ` draft` for a draft PR (see the loop's state read).
+  [[ "$1" != *\ draft ]] || return 0
   lib="$(dirname "${BASH_SOURCE[0]}")/lib/session-state.sh"
   resolver="$(dirname "${BASH_SOURCE[0]}")/ci-head-verdict.sh"
   [[ -r "$lib" && -r "$resolver" ]] || return 0
@@ -660,8 +670,8 @@ held_green_gate() {  # <state_line>
   qb_bounds
   qw_rules_eval "$LOOP_BASEREF"
   [[ "$QW_VERDICT" == wait && -n "$QW_REQ" ]] || return 0
-  if command -v timeout >/dev/null 2>&1; then to=(timeout -k 5 120)
-  elif command -v gtimeout >/dev/null 2>&1; then to=(gtimeout -k 5 120); fi
+  if command -v timeout >/dev/null 2>&1; then to=(timeout -k 5 "$HG_RESOLVER_TIMEOUT")
+  elif command -v gtimeout >/dev/null 2>&1; then to=(gtimeout -k 5 "$HG_RESOLVER_TIMEOUT"); fi
   # "Every required check is green" is the resolver's verdict, not a second reading of the rollup (ci-head-verdict.test.sh L1: every
   # reader of a PR's CI state reaches the resolver). `required` exits 0 for every decided state, so the MARKER is read, never the exit
   # code: its last stdout line, cut at the first free-text field (absent=/pending=/failed= carry context names) and anchored at line
@@ -671,7 +681,14 @@ held_green_gate() {  # <state_line>
   last="$(printf '%s\n' "$out" | tail -n 1)"
   read -r st pr_m n_req <<<"$(printf '%s\n' "$last" | sed -n 's/^SOLEUR_CI_REQUIRED_SET state=\([a-z]*\) pr=\([0-9]*\) sha=[^ ]* required=\([0-9]*\) reason=.*/\1 \2 \3/p')"
   [[ "$st" == complete && "$pr_m" == "$PR" && "$n_req" =~ ^[0-9]+$ && "$n_req" -gt 0 ]] || return 0
-  tag queue_wait 0 "PR #$PR is BEHIND, auto-merge is not armed, every required check ($n_req) is green, and a session hold on its branch keeps the merge for the owner's typed go: not syncing — a resync push restarts every required check, and the merge queue makes the PR current once the owner's merge enqueues it. Ask the owner for a typed go naming the exact merge command. Red required check? Push the fix itself, not a resync."
+  if [[ "$hrc" == 2 ]]; then
+    # An unreadable record: the pre-merge hook refuses every merge on it, so a go cannot help (CTO ruling W5).
+    rec="$(bash "$lib" hold_path "$BRANCH" 2>/dev/null | head -n 1)" || rec=""; rec="$(printf '%s' "$rec" | qb_clean)"
+    next="The hold record cannot be read, so a go cannot lift this; the owner repairs or removes ${rec:-the hold record} by hand."
+  else
+    next="Ask the owner for a typed go naming the exact merge command."
+  fi
+  tag queue_wait 0 "PR #$PR is BEHIND, auto-merge is not armed, every required check ($n_req) is green, and a session hold on its branch keeps the merge for the owner's typed go: not syncing — a resync push restarts every required check, and the merge queue makes the PR current once the owner's merge enqueues it. $next Red required check? Push the fix itself, not a resync."
   exit 0
 }
 
@@ -790,7 +807,8 @@ fi
 attempt=0
 while [[ "$attempt" -lt "$MAX_ATTEMPTS" ]]; do
   attempt=$((attempt + 1))
-  loop_read --json state,mergeStateStatus --jq '"\(.state) \(.mergeStateStatus)"'
+  # isDraft rides on the same read: a draft appends a third token, ` draft`, which only held_green_gate reads.
+  loop_read --json state,mergeStateStatus,isDraft --jq '"\(.state) \(.mergeStateStatus)\(if .isDraft == true then " draft" else "" end)"'
   rc="$LR_RC"; state_line="$LR_OUT"; state_err="$LR_ERR"
   if [[ "$rc" -ne 0 ]]; then tag gh "$rc" "gh pr view failed: $(printf '%s' "$state_err" | qb_clean)"; exit 4; fi
 

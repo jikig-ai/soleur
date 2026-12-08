@@ -270,6 +270,14 @@ printf '%s' "$(hook_out "Done. Paused: awaiting your merge.")" \
   | jq -e '.reason | test("background agents or review seats you launched")' >/dev/null 2>&1 \
   && pass "parked-work reason lists own background agents as a legitimate stop" \
   || fail "parked-work reason omits own background agents / review seats"
+# Both reasons name the session-hold stop, in the exact words PARKED_AUTH_RE exempts (CTO ruling W6).
+printf '%s' "$body" | jq -e '.reason | test("Paused: session hold, waiting for your go on")' >/dev/null 2>&1 \
+  && pass "reason names the session-hold stop as a legitimate stop" \
+  || fail "reason omits the session-hold stop"
+printf '%s' "$(hook_out "Done. Paused: awaiting your merge.")" \
+  | jq -e '.reason | test("Paused: session hold, waiting for your go on")' >/dev/null 2>&1 \
+  && pass "parked-work reason names the session-hold stop" \
+  || fail "parked-work reason omits the session-hold stop"
 # NO PREFIX unless a populated label sits before the final sentence. $body above is
 # one sentence, so it cannot exercise the label guard: each row below is a BLOCK with
 # two or more sentences whose earlier sentence is NOT a populated, anchored label.
@@ -466,8 +474,19 @@ expect BLOCK "#13709 leak (owner): I will ask the owner to merge" \
   "Paused: waiting for CI; I will ask the owner to merge after green."
 expect BLOCK "#13709 leak (human): it needs a human to merge" \
   "Paused: waiting for CI, it needs a human to merge."
-expect ALLOW "session hold: an owner-gated merge on a green PR is operator-reserved (PARKED_AUTH_RE)" \
-  "Paused: PR is green; session hold, awaiting your go to merge."
+# Q2: plural and possessive party nouns cancel the exemption too.
+expect BLOCK "#13709 leak (owners): then the owners merge" \
+  "Paused: waiting for CI, then the owners merge."
+expect BLOCK "#13709 leak (operators): then the operators merge" \
+  "Paused: waiting for CI, then the operators merge it."
+expect BLOCK "#13709 leak (humans): humans merge after that" \
+  "Paused: waiting for CI, humans merge after that."
+# W6: the session-hold stop is exempt only as the gate's exact sentence. Reverting to a bare `session hold`
+# in PARKED_AUTH_RE reds the "no session hold here" row; dropping the phrase reds the exact-sentence row.
+expect ALLOW "session hold: the gate's exact Paused sentence is an allowed stop (PARKED_AUTH_RE)" \
+  "Paused: session hold, waiting for your go on \`gh pr merge 4242 --squash\`."
+expect BLOCK "session hold: a bare mention buys no exemption" \
+  "Paused: no session hold here, awaiting your merge."
 
 # ── each escape alternative pinned ALONE ───────────────────────────────────────
 # The single escape row tripped `irreversible`, `wipe` AND `per-command` at once,
@@ -967,7 +986,7 @@ if [ "$INVOCATIONS" -lt "$MIN_INVOCATIONS" ]; then
     "$INVOCATIONS" "$MIN_INVOCATIONS" >&2
   exit 1
 fi
-MIN_EXPECT_ROWS=175
+MIN_EXPECT_ROWS=186
 if [ "$EXPECT_ROWS" -lt "$MIN_EXPECT_ROWS" ]; then
   printf '[FATAL] coverage: %s expect rows, floor is %s -- rows were removed\n' \
     "$EXPECT_ROWS" "$MIN_EXPECT_ROWS" >&2
@@ -976,7 +995,7 @@ fi
 echo ""
 echo "=== $PASS passed, $FAIL failed ($INVOCATIONS SUT invocations, $EXPECT_ROWS expect rows) ==="
 [ "${#FAILURES[@]}" -gt 0 ] && printf 'FAILED: %s\n' "${FAILURES[@]}" >&2
-MIN_ASSERTIONS=195
+MIN_ASSERTIONS=208
 if [ "$((PASS + FAIL))" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] assertion floor: ran %s, expected >= %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
   exit 1

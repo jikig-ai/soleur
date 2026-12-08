@@ -378,6 +378,12 @@ RAW_ARGV=1 run_probe "MG9b-a-bare-event-flag-is-a-usage-error" "$M state=error p
 # MG9c (#13709 review) — --event after the first position is a usage error with no read, never a context named "--event".
 fx_mg
 RAW_ARGV=1 run_probe "MG9c-a-late-event-flag-is-a-usage-error" "$M state=error pr=- sha=unknown reason=usage event=- ctx=- wf=-" 0 4387 cla-check --event merge_group
+# MG9d (#13709 fix round 1) — every argument is scanned: a repeated leading --event, and an --event=<x> spelling anywhere, are
+# usage errors with event=- and no read (before the fix the repeat read as event=merge_group with the second flag as the PR).
+fx_mg
+RAW_ARGV=1 run_probe "MG9d-a-repeated-leading-event-flag-is-a-usage-error" "$M state=error pr=- sha=unknown reason=usage event=- ctx=- wf=-" 0 --event merge_group --event merge_group 4387 cla-check
+fx_mg
+RAW_ARGV=1 run_probe "MG9e-an-event-equals-spelling-is-a-usage-error" "$M state=error pr=- sha=unknown reason=usage event=- ctx=- wf=-" 0 4387 cla-check --event=merge_group
 
 # U16 — ctx is capped at 200 bytes, cut on a character boundary (multi-byte names).
 fx_u1
@@ -416,7 +422,7 @@ echo
 echo "required-absent-startup-failure: $PASS pass, $FAIL fail"
 # Anti-vacuity floor: every row is a fixed assertion list, so the verdict count is deterministic. Reported directly, never
 # through pass/fail (the machinery it backstops). Ratchet the literal up when rows are added; never down.
-MIN_VERDICTS=300
+MIN_VERDICTS=312
 if (( PASS + FAIL < MIN_VERDICTS )); then
   printf '  FATAL: anti-vacuity: only %s verdicts; the floor is %s (fix the dispatch, do not lower it).\n' "$((PASS + FAIL))" "$MIN_VERDICTS" >&2
   exit 1

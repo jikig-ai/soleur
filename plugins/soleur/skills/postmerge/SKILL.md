@@ -565,7 +565,7 @@ Feature-tweet draft: <path + "flip publish_date + status: scheduled to publish" 
 ```
 
 Last, release the Phase 1 lease on the same key and clear the branch's session-hold record (the hold ends with the merge).
-Both fail open: an unreleased lease expires on its own window, and `clear_hold` refuses unless the PR reads MERGED or CLOSED for a PR opened after the record.
+Both fail open: an unreleased lease expires on its own window, and `clear_hold` refuses unless the PR merged after the record, or closed after it with its head branch deleted from the remote.
 
 ```bash
 BRANCH="<branch>"; LEASE_KEY="${BRANCH//\//-}"

@@ -489,7 +489,11 @@ PARKED_RE='(awaiting|waiting[[:space:]]+(on|for)|pending|needs?|requires?)[^.]{0
 # a promise anywhere else in it"). Measured on the first revision: "I revoked the
 # old token as part of cleanup. Paused: PR #8244 is green and awaiting
 # your merge." ALLOWED, because `revoke` appeared in an unrelated sentence.
-PARKED_AUTH_RE='(spawn(ing)?[[:space:]]+[a-z -]{0,30}agents?|invoice|customer|irreversible|destroy|destructive|wipe|revoke|cutover|host[[:space:]]+replace|replace[[:space:]]+the[[:space:]]+(production[[:space:]]+)?host|per-command|session[[:space:]]+hold|prod(uction)?[[:space:]]+(write|mutation|apply))'
+#
+# THE SESSION-HOLD STOP (ADR-342, CTO ruling W6) is the one exact sentence the gate tells the agent to end on:
+# "Paused: session hold, waiting for your go on <command>". Only that phrase is exempt. A bare "session hold"
+# was polarity-blind like the rest of this list: "no session hold here, awaiting your merge" bought an exit.
+PARKED_AUTH_RE='(spawn(ing)?[[:space:]]+[a-z -]{0,30}agents?|invoice|customer|irreversible|destroy|destructive|wipe|revoke|cutover|host[[:space:]]+replace|replace[[:space:]]+the[[:space:]]+(production[[:space:]]+)?host|per-command|paused: session hold, waiting for your go on|prod(uction)?[[:space:]]+(write|mutation|apply))'
 
 # ALL THREE TERMS ARE TESTED ON THE MARKER'S OWN SENTENCE, not on the window.
 #
@@ -519,7 +523,7 @@ PARKED_SEATLESS=$(sed -E 's/[Rr][Ee][Vv][Ii][Ee][Ww][[:space:]]+([Ss][Ee][Aa][Tt
 # an in-flight run, with the merge its OWN next act; PARKED_RE read `waiting for ... your ... merge` as a hand-off. Exempt
 # only when, in the label's own sentence, EVERY waited-on object (the text right after each `awaiting` / `waiting on|for`) is
 # CI / checks / the required checks / a or the (CI) run / a workflow / the merge queue, AND the sentence names no other
-# party at all: any you / your / yours / operator / owner / human cancels the exemption, wherever it sits in the sentence.
+# party at all: any you / your / yours / operator(s) / owner(s)('s) / human(s) cancels the exemption, wherever it sits in the sentence.
 # Enumerating hand-off phrasings ("then your merge", "over to you to merge", "pending your merge", "ask the operator to
 # merge", ...) was measured to leak (#13709 review: seven wordings passed three cancel arms), so the cancel is the bare
 # party noun. The ONE carve-out is the agent's own act on a go it already holds: `running|arming|issuing|executing your
@@ -541,7 +545,7 @@ _pw_rest=$(printf '%s\n' "$_pw_lc" | awk '{
 }')
 _pw_party=$(printf '%s\n' "$_pw_lc" | sed -E 's/(run(ning|s)?|arm(ing|s)?|issu(e|es|ing)|execut(e|es|ing))[[:space:]]+your[[:space:]]+(approved|recorded|authori[sz]ed)[[:space:]]+[[:alnum:]_-]+//g')
 if [ -n "$_pw_rest" ] &&
-   ! grep -qE '(^|[^[:alnum:]_])(you|your|yours|operator|owner|human)([^[:alnum:]_]|$)' <<<"$_pw_party"; then
+   ! grep -qE "(^|[^[:alnum:]_])(you|your|yours|operators?|owners?('s)?|humans?)([^[:alnum:]_]|\$)" <<<"$_pw_party"; then
   PARKED_CI_WAIT=1
 fi
 if [ -n "$PARKED_SENTENCE" ] &&
@@ -570,6 +574,8 @@ This arm is about DELIVERY only. It does not block -- and you should still stop
 for -- any of these:
   - an in-flight CI run, workflow or agent
   - authorization for an irreversible production action (hr-menu-option-ack-not-prod-write-auth)
+  - a session hold the owner recorded: end on the exact words
+    'Paused: session hold, waiting for your go on' followed by the held command.
   - COST or SCOPE, or spawning agents (hr-technical-fork-is-not-an-operator-question,
     wg-zero-agents-until-user-confirms)
   - an outward-facing effect that leaves the repo -- an invoice, a post, an email
@@ -684,7 +690,8 @@ the label and says why (no markup, no sentence break inside it):
 A stop is legitimate ONLY when (a) an event you cannot advance this turn is pending (a CI run,
 a queued lock, a vendor reply, background agents or review seats you launched that have not
 reported) or (b) the next step is an operator-reserved act (money, scope,
-legal, brand, production-mutating authorization). Waiting for the operator's go or approval on
+legal, brand, production-mutating authorization), or (c) a session hold the owner recorded, stated
+as exactly 'Paused: session hold, waiting for your go on' and the held command. Waiting for the operator's go or approval on
 your own pipeline steps (mark a PR ready, edit its body, file a follow-up, run review, compound
 or ship, merge a green PR) is not a legitimate stop: do the step.
 

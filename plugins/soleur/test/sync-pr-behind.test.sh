@@ -1782,9 +1782,25 @@ if hg_synced_ok; then pass "HG14 a state=complete marker for a different PR + ho
 else fail "HG14 marker for another PR: $(hg_why)"; fi
 qw_done
 QHOLD=bad QCHECKS=green qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
-if hg_held_ok; then pass "HG13 an unreadable hold record (read_hold rc 2) counts as a hold: not synced"
+# rc 2 (CTO ruling W5): the text says a go cannot lift it and names the record to repair or remove, never "ask for a go".
+hg13_rec="$QW_D/work/.git/soleur-session-state/holds/feat.hold"
+if hg_held_ok && grep -qF "a go cannot lift this; the owner repairs or removes $hg13_rec by hand." "$QW_D/out" \
+   && ! grep -q 'Ask the owner for a typed go' "$QW_D/out"; then
+  pass "HG13 an unreadable hold record (read_hold rc 2) counts as a hold: not synced, and the text says a go cannot lift it"
 else fail "HG13 unreadable record: $(hg_why)"; fi
 qw_done
+# HG15 (#13709 fix round 1): a draft cannot merge, so a held, green, BEHIND draft is synced as before. The stub answers the state
+# line verbatim; HG15b pins that the loop's real state read produces the ` draft` token from isDraft.
+QHOLD=rec QCHECKS=green qw_run queue dequeued "OPEN BEHIND draft" "OPEN CLEAN"
+if hg_synced_ok && [[ "$(hg_checkscalls)" == 0 ]]; then pass "HG15 a held, green, BEHIND draft: still syncs, and the resolver is not read"
+else fail "HG15 held draft: $(hg_why)"; fi
+qw_done
+hg15_jq="$(sed -n "s/^ *loop_read --json state,mergeStateStatus,isDraft --jq '\\(.*\\)'\$/\\1/p" "$SUT" | head -n 1)"
+hg15_d="$(jq -nr '{state:"OPEN",mergeStateStatus:"BEHIND",isDraft:true}' 2>/dev/null | jq -r "$hg15_jq" 2>/dev/null)"
+hg15_r="$(jq -nr '{state:"OPEN",mergeStateStatus:"BEHIND",isDraft:false}' 2>/dev/null | jq -r "$hg15_jq" 2>/dev/null)"
+if [[ -n "$hg15_jq" && "$hg15_d" == "OPEN BEHIND draft" && "$hg15_r" == "OPEN BEHIND" ]]; then
+  pass "HG15b the loop's state read appends ' draft' for a draft and nothing otherwise"
+else fail "HG15b loop state read: jq='$hg15_jq' draft='$hg15_d' ready='$hg15_r'"; fi
 
 # MUTATION ROWS (in-suite, permanent): each mutant of the SUT must turn its scenario red; the control is the real SUT. Each
 # mutation is asserted to differ from the SUT and to land inside queue_wait_gate, so a no-op replace cannot read as a catch.
@@ -2761,7 +2777,8 @@ echo "=== $PASS passed, $FAIL failed ==="
 # (queued_null, entryonly_null, the not_queued disarmed control, noqueue_null) = 276, plus the 3 gh 2.106 hint rows (H-S1, H-S2, H-S3) = 279,
 # plus the per-read hint failure rows (H-S4 state read, H-S5 post-push read) = 281, plus the gql-stub position-gate row (#13543) = 282,
 # plus the non-numeric position row (#13578 review) = 283, plus its one-line string row (#13578 fix round 1) = 284,
-# plus the 10 held-green rows of #13602 item 6 (HG1..HG10) = 294, plus HG11..HG14 of the #13709 review = 298.
+# plus the 10 held-green rows of #13602 item 6 (HG1..HG10) = 294, plus HG11..HG14 of the #13709 review = 298,
+# plus HG15 and HG15b (held drafts) of the #13709 fix round = 300.
 # Moved deliberately, in the change that adds or removes a row.
-[[ "$FAIL" -eq 0 && "$PASS" -eq 298 ]]
+[[ "$FAIL" -eq 0 && "$PASS" -eq 300 ]]
 exit $?

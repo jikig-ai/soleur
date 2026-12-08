@@ -1087,9 +1087,12 @@ echo "T24-T32: session-hold record"
 set +e
 HROOT=$(make_root); ROOTS+=("$HROOT")
 HSTUB="$HROOT/stub"; mkdir -p "$HSTUB"
-# gh stub: `gh pr view <branch> --json state,createdAt` answers {"state","createdAt"} from $HSTUB/state
-# (default OPEN; `fail` exits 1) and $HSTUB/created (default 2099, i.e. after every record).
-# Every call is logged so "gh not called" is checkable.
+# gh stub: `gh pr view <branch> --json state,mergedAt,closedAt` answers from $HSTUB/state (default
+# OPEN; `fail` exits 1) and $HSTUB/at (the merge or close time; default 2099, after every record).
+# MERGED carries mergedAt and closedAt; CLOSED carries closedAt and mergedAt null.
+# git stub: `git ls-remote` exits with the rc in $HSTUB/remote (default 2, the branch is gone
+# from origin); every other git call runs the real git. Every call is logged so "not called" is checkable.
+HREALGIT=$(command -v git)
 cat > "$HSTUB/gh" <<'STUB'
 #!/usr/bin/env bash
 d="$(cd "$(dirname "$0")" && pwd)"
@@ -1097,10 +1100,24 @@ printf '%s\n' "$*" >> "$d/gh.log"
 st="$(cat "$d/state" 2>/dev/null || echo OPEN)"
 [[ "$st" == fail ]] && { echo "HTTP 502" >&2; exit 1; }
 [[ "$1 $2" == "pr view" ]] || { echo "STUB-MISS $*" >&2; exit 64; }
-cr="$(cat "$d/created" 2>/dev/null || echo 2099-01-01T00:00:00Z)"
-printf '{"state":"%s","createdAt":"%s"}\n' "$st" "$cr"
+at="\"$(cat "$d/at" 2>/dev/null || echo 2099-01-01T00:00:00Z)\""
+case "$st" in
+  MERGED) m="$at"; c="$at" ;;
+  CLOSED) m=null; c="$at" ;;
+  *) m=null; c=null ;;
+esac
+printf '{"state":"%s","mergedAt":%s,"closedAt":%s}\n' "$st" "$m" "$c"
 STUB
-chmod +x "$HSTUB/gh"
+cat > "$HSTUB/git" <<STUB
+#!/usr/bin/env bash
+d="\$(cd "\$(dirname "\$0")" && pwd)"
+if [[ "\$1" == ls-remote ]]; then
+  printf '%s\\n' "\$*" >> "\$d/git.log"
+  exit "\$(cat "\$d/remote" 2>/dev/null || echo 2)"
+fi
+exec "$HREALGIT" "\$@"
+STUB
+chmod +x "$HSTUB/gh" "$HSTUB/git"
 hcli() { SOLEUR_SESSION_STATE_ROOT="$HROOT" PATH="$HSTUB:$PATH" bash "$HELPER" "$@"; }
 
 # T24: record_hold writes holds/<branch with / -> ->.hold, one Operator-authorizes line + branch=.
@@ -1171,18 +1188,45 @@ else
   fail "T29: open rc=$rc ($out); failed-read rc=$rc2 ($out2)"
 fi
 
-# T29b: a MERGED (or CLOSED) PR created BEFORE the record is a reused branch name's earlier PR: refused, record stays.
-echo MERGED > "$HSTUB/state"; echo 2000-01-01T00:00:00Z > "$HSTUB/created"
+# t_at <record file> <seconds>: the record's recorded_at shifted by <seconds>, as UTC ISO-8601.
+t_at() { jq -rn --arg r "$(grep -m1 '^recorded_at=' "$1" | cut -d= -f2-)" --argjson d "$2" '($r | fromdateiso8601) + $d | todateiso8601'; }
+
+# T29b: a PR merged or closed 60 s BEFORE the record is a reused branch name's earlier PR:
+# refused with no clock tolerance, the record stays, and the marker says a go cannot lift it.
+echo MERGED > "$HSTUB/state"; t_at "$HROOT/holds/feat-x.hold" -60 > "$HSTUB/at"
 out=$(hcli clear_hold feat/x 2>&1); rc=$?
 echo CLOSED > "$HSTUB/state"
 out2=$(hcli clear_hold feat/x 2>&1); rc2=$?
-rm -f "$HSTUB/created"
+rm -f "$HSTUB/at"
 if [[ "$rc" == 4 && "$rc2" == 4 && -f "$HROOT/holds/feat-x.hold" \
-      && "$out" == *"state=MERGED-before-hold file=$HROOT/holds/feat-x.hold"* \
-      && "$out2" == *"state=CLOSED-before-hold"* ]]; then
-  pass "T29b: clear_hold refuses a MERGED/CLOSED PR created before the record, naming the file"
+      && "$out" == *"state=MERGED-before-hold file=$HROOT/holds/feat-x.hold next=owner-removes-by-hand"* \
+      && "$out2" == *"state=CLOSED-before-hold file=$HROOT/holds/feat-x.hold next=owner-removes-by-hand"* ]]; then
+  pass "T29b: clear_hold refuses a PR merged/closed 60 s before the record, naming the file and next=owner-removes-by-hand"
 else
   fail "T29b: merged-before rc=$rc ($out); closed-before rc=$rc2 ($out2)"
+fi
+
+# T29c: a legacy record (no recorded_at line, written before the field existed) clears on MERGED.
+printf 'Operator-authorizes: gh pr merge 6\nbranch=feat/l\n' > "$HROOT/holds/feat-l.hold"
+echo MERGED > "$HSTUB/state"; echo 2000-01-01T00:00:00Z > "$HSTUB/at"
+out=$(hcli clear_hold feat/l 2>&1); rc=$?
+rm -f "$HSTUB/at"
+if [[ "$rc" == 0 && ! -e "$HROOT/holds/feat-l.hold" ]]; then
+  pass "T29c: a legacy record with no recorded_at clears on MERGED (the time check is skipped)"
+else
+  fail "T29c: rc=$rc ($out)"
+fi
+
+# T29d: a hold recorded mid-run, after the PR was created, clears once the PR merges after it:
+# the merge time decides, not the creation time.
+hcli record_hold feat/m "Operator-authorizes: gh pr merge 8" >/dev/null 2>&1
+echo MERGED > "$HSTUB/state"; t_at "$HROOT/holds/feat-m.hold" 1 > "$HSTUB/at"
+out=$(hcli clear_hold feat/m 2>&1); rc=$?
+rm -f "$HSTUB/at"
+if [[ "$rc" == 0 && ! -e "$HROOT/holds/feat-m.hold" ]]; then
+  pass "T29d: a hold recorded after PR creation clears when the PR merges after the record"
+else
+  fail "T29d: rc=$rc ($out)"
 fi
 
 # T30: clear_hold removes the record on MERGED; a branch with no record clears without calling gh.
@@ -1196,20 +1240,33 @@ else
   fail "T30: merged rc=$rc ($out) exists=$([[ -e "$HROOT/holds/feat-x.hold" ]] && echo yes || echo no); none rc=$rc2 ($out2) gh.log=$(cat "$HSTUB/gh.log")"
 fi
 
-# T30b: CLOSED (unmerged) clears too, so a PR the owner closed leaves no orphan.
+# T30b: CLOSED (never merged) clears only when the head branch is gone from origin (ls-remote rc 2),
+# since a closed PR whose branch remains can be reopened. Branch present (rc 0) -> refused with
+# next=owner-removes-by-hand; an ls-remote failure (rc 128) -> refused, no next (a retry can help).
 hcli record_hold feat/c "Operator-authorizes: gh pr merge 5" >/dev/null 2>&1
 echo CLOSED > "$HSTUB/state"
+echo 0 > "$HSTUB/remote"; : > "$HSTUB/git.log"
 out=$(hcli clear_hold feat/c 2>&1); rc=$?
-if [[ "$rc" == 0 && ! -e "$HROOT/holds/feat-c.hold" ]]; then
-  pass "T30b: clear_hold on CLOSED (created after the record) removes it"
+echo 128 > "$HSTUB/remote"
+out2=$(hcli clear_hold feat/c 2>&1); rc2=$?
+t30b_kept=$([[ -e "$HROOT/holds/feat-c.hold" ]] && echo yes || echo no)
+echo 2 > "$HSTUB/remote"
+out3=$(hcli clear_hold feat/c 2>&1); rc3=$?
+rm -f "$HSTUB/remote"
+if [[ "$rc" == 4 && "$out" == *"state=CLOSED-branch-on-remote file=$HROOT/holds/feat-c.hold next=owner-removes-by-hand"* \
+      && "$rc2" == 4 && "$out2" == *"state=CLOSED-remote-unknown file=$HROOT/holds/feat-c.hold" \
+      && "$t30b_kept" == yes && "$rc3" == 0 && ! -e "$HROOT/holds/feat-c.hold" \
+      && "$(head -n1 "$HSTUB/git.log")" == "ls-remote --exit-code --heads origin refs/heads/feat/c" ]]; then
+  pass "T30b: CLOSED clears only when the head branch is gone from origin; present or unknown -> refused"
 else
-  fail "T30b: rc=$rc ($out)"
+  fail "T30b: present rc=$rc ($out); unknown rc=$rc2 ($out2) kept=$t30b_kept; gone rc=$rc3 ($out3) git.log=$(cat "$HSTUB/git.log")"
 fi
 # T30c: a failed rewrite over an older record for the same branch reports failure (read-back is the whole record).
+# The failure is made with a PATH shim whose mktemp fails (a read-only directory would not stop root).
+HMKT=$(mktemp -d); ROOTS+=("$HMKT")
+printf '#!/bin/sh\nexit 1\n' > "$HMKT/mktemp"; chmod +x "$HMKT/mktemp"
 hcli record_hold feat/r "Operator-authorizes: old text" >/dev/null 2>&1
-chmod a-w "$HROOT/holds"
-out=$(hcli record_hold feat/r "Operator-authorizes: NEW text" 2>&1); rc=$?
-chmod u+w "$HROOT/holds"
+out=$(SOLEUR_SESSION_STATE_ROOT="$HROOT" PATH="$HMKT:$HSTUB:$PATH" bash "$HELPER" record_hold feat/r "Operator-authorizes: NEW text" 2>&1); rc=$?
 if [[ "$rc" == 1 && "$out" == *"SOLEUR_SESSION_HOLD_WRITE_FAILED branch=feat/r"* ]]; then
   pass "T30c: a failed rewrite over a stale record returns 1, not 0"
 else
@@ -1278,7 +1335,7 @@ echo "FAIL: $FAIL"
 # A FLOOR, never `-eq`: equality turns every added assertion into a spurious
 # failure, which is how a floor gets deleted rather than maintained. Raise it
 # when you add assertions; the number below is the count on a green run.
-MIN_ASSERTIONS=58
+MIN_ASSERTIONS=60
 if [[ "$PASS" -lt "$MIN_ASSERTIONS" ]]; then
   echo "FAIL: only $PASS assertions ran, expected >= $MIN_ASSERTIONS — the suite did not execute what it claims to cover."
   exit 1

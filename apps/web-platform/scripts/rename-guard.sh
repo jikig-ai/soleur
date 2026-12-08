@@ -59,7 +59,8 @@ fi
 # guard silently exits 0 — disabling the whole gate.
 TMP_PATHS="$(mktemp)"
 TMP_LOG="$(mktemp)"
-trap 'rm -f "${TMP_PATHS}" "${TMP_LOG}"' EXIT
+TMP_ERR="$(mktemp)"
+trap 'rm -f "${TMP_PATHS}" "${TMP_LOG}" "${TMP_ERR}"' EXIT
 if ! node "${PARSER}" "${GITLEAKS_TOML}" | jq -r '.[]' > "${TMP_PATHS}"; then
   echo "rename-guard: parser failed for ${GITLEAKS_TOML}" >&2
   exit 2
@@ -182,7 +183,12 @@ while IFS= read -r commit; do
   exit 2
 done <<<"${range_commits}"
 if [[ -n "${parents_all}" ]]; then
-  missing="$(git cat-file --batch-check='%(objecttype) %(objectname)' <<<"${parents_all%$'\n'}" | awk '$1 != "commit" { print $2 }')"
+  # batch-check prints `<sha> missing` for an absent object (no type field), so that line names the SHA in $1.
+  if ! missing="$(git cat-file --batch-check='%(objecttype) %(objectname)' <<<"${parents_all%$'\n'}" \
+                  | awk '$2 == "missing" { print $1; next } $1 != "commit" { print $2 }')"; then
+    echo "::error::rename-guard: git cat-file --batch-check failed; cannot tell whether every parent commit is present." >&2
+    exit 2
+  fi
   if [[ -n "${missing}" ]]; then
     echo "::error::rename-guard: parent ${missing%%$'\n'*} is missing (shallow or partial clone?); cannot tell what the commit on it introduced. Fetch full history (fetch-depth: 0)." >&2
     exit 2
@@ -197,27 +203,56 @@ while read -r kind commit val; do
   fi
 done <<<"${hdrs}"
 
+# Both rename-detection calls run under a wall-clock bound. diff.renameLimit=0 means no limit (git-diff(1), `-l<num>`:
+# "a value of 0 is treated as unlimited"), so git compares every unpaired source with every unpaired destination, and a
+# pathological PR could otherwise hang the job. RENAME_SCAN_TIMEOUT is that bound in seconds, per call. A timeout, or git
+# saying it skipped part of the detection, exits 2: a partial scan is never a pass.
+readonly RENAME_SCAN_TIMEOUT=600
+if command -v timeout >/dev/null 2>&1; then scan_to=(timeout -k 10 "${RENAME_SCAN_TIMEOUT}")
+elif command -v gtimeout >/dev/null 2>&1; then scan_to=(gtimeout -k 10 "${RENAME_SCAN_TIMEOUT}")
+else
+  echo "::error::rename-guard: no timeout or gtimeout command; refusing to run rename detection without a time bound." >&2
+  exit 2
+fi
+# scan_check <rc> <what> — exit 2 on a timeout, a git failure, or git's own "detection was skipped" warning in TMP_ERR.
+# git's stderr is replayed to the job log either way.
+scan_check() {
+  local rc="$1" what="$2"
+  cat "${TMP_ERR}" >&2
+  case "${rc}" in
+    0) ;;
+    124|137)
+      echo "::error::rename-guard: ${what} timed out after ${RENAME_SCAN_TIMEOUT}s; cannot tell whether the PR renames anything." >&2
+      exit 2 ;;
+    *)
+      echo "::error::rename-guard: ${what} failed (rc ${rc}); cannot tell whether the PR renames anything." >&2
+      exit 2 ;;
+  esac
+  if grep -qiE 'rename detection was skipped|only found copies from modified paths' "${TMP_ERR}"; then
+    echo "::error::rename-guard: ${what}: git skipped part of rename detection; cannot tell whether the PR renames anything." >&2
+    exit 2
+  fi
+}
+
 # The `git log` output goes to a FILE and its status is CHECKED (no `|| true`): a git failure (bad BASE_SHA, shallow
 # clone) used to read as "no renames in PR; nothing to guard" at exit 0, disarming the whole gate. awk then runs on
 # the file under LC_ALL=C (byte semantics: a name holding an invalid UTF-8 byte must not change what awk sees).
-if ! git -c core.quotePath=false -c diff.renameLimit=0 log --diff-merges=remerge \
+scan_rc=0
+"${scan_to[@]}" git -c core.quotePath=false -c diff.renameLimit=0 log --diff-merges=remerge \
   --diff-filter=RC \
   --find-renames=5% --find-copies=5% `# MUT:renamethresh` \
-  --name-status --pretty=format: "${BASE_SHA}..${HEAD_SHA}" > "${TMP_LOG}"; then
-  echo "::error::rename-guard: git log ${BASE_SHA}..${HEAD_SHA} failed; cannot tell whether the PR renames anything." >&2
-  exit 2
-fi
+  --name-status --pretty=format: "${BASE_SHA}..${HEAD_SHA}" > "${TMP_LOG}" 2> "${TMP_ERR}" || scan_rc=$?
+scan_check "${scan_rc}" "git log ${BASE_SHA}..${HEAD_SHA}"
 # The PR's NET change too (#13709 review): a rename split across commits (delete X in one, add X's bytes under an
 # allowlisted path in the next) is a delete and an add per commit, so the per-commit scan never pairs them, while the
 # squash that lands it is one rename. Three dots: the diff starts at the merge base, so main's own changes stay out.
-# Not --find-copies-harder: a copy of an untouched file is the known residual (every tree file would become a copy
-# source, unbounded under renameLimit=0).
-if ! git -c core.quotePath=false -c diff.renameLimit=0 diff --diff-filter=RC \
+# Not --find-copies-harder: a copy of an untouched file is the known residual (every file in the tree would become a
+# copy source, and renameLimit=0 sets no limit on that comparison).
+scan_rc=0
+"${scan_to[@]}" git -c core.quotePath=false -c diff.renameLimit=0 diff --diff-filter=RC \
   --find-renames=5% --find-copies=5% \
-  --name-status "${BASE_SHA}...${HEAD_SHA}" >> "${TMP_LOG}"; then
-  echo "::error::rename-guard: git diff ${BASE_SHA}...${HEAD_SHA} failed; cannot tell whether the PR renames anything." >&2
-  exit 2
-fi
+  --name-status "${BASE_SHA}...${HEAD_SHA}" >> "${TMP_LOG}" 2> "${TMP_ERR}" || scan_rc=$?
+scan_check "${scan_rc}" "git diff ${BASE_SHA}...${HEAD_SHA}"
 renames=$(LC_ALL=C awk -F'\t' 'NF>=3 && $1 ~ /^[RC]/ && !seen[$0]++ { print }' "${TMP_LOG}")
 if [[ -z "${renames}" ]]; then
   echo "rename-guard: no renames in PR; nothing to guard."
@@ -335,6 +370,6 @@ if [[ -n "${trailers_clean}" ]]; then  # MUT:trailer
   exit 0  # MUT:trailer
 fi  # MUT:trailer
 
-echo "::error::Rename(s) into gitleaks-allowlisted paths. An INTENDED rename takes the '${OVERRIDE_LABEL}' label or a '${TRAILER_KEY}: <name>' commit trailer. One you did not intend (a PR commit, or a merge's conflict resolution) is fixed, not overridden. Find the commit of each pair: git log --diff-merges=remerge --diff-filter=RC --find-renames=5% --find-copies=5% --name-status --format='commit %H %s' ${BASE_SHA}..${HEAD_SHA}" >&2
+echo "::error::Rename(s) into gitleaks-allowlisted paths. An INTENDED rename takes the '${OVERRIDE_LABEL}' label or a '${TRAILER_KEY}: <name>' commit trailer. One you did not intend (a PR commit, or a merge's conflict resolution) is fixed, not overridden. At a 5% similarity floor two unrelated files can pair; that false positive also takes the label or trailer. Find the commit of each pair: git -c core.quotePath=false -c diff.renameLimit=0 log --diff-merges=remerge --diff-filter=RC --find-renames=5% --find-copies=5% --name-status --format='commit %H %s' ${BASE_SHA}..${HEAD_SHA}. A pair that command does not list is a delete and an add in different commits (the net-diff scan); find both commits with: git -c core.quotePath=false -c diff.renameLimit=0 log --format=%h ${BASE_SHA}..${HEAD_SHA} -- <source> <destination>" >&2
 printf '%s' "${violations}" >&2
 exit 1

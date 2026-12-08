@@ -76,15 +76,17 @@ say() {   # say <state> <pr> <sha> <reason> <ctx> <wf> — the one line
 }
 
 # The one mode switch: `--event merge_group` (leading) selects the entry-head read and the merge_group run filter. Any other value,
-# or a bare flag, is a usage error with no read; so is `--event` anywhere after the first position, which would otherwise be read
-# as a required context named "--event" and answer a pull_request question the caller did not ask.
+# or a bare flag, is a usage error with no read. EVERY argument is scanned for `--event*` first: a second `--event` (a repeated
+# leading one included), an `--event=<x>` spelling, or one after the first position is a usage error with event=-, never a PR
+# number or a required context named "--event" that answers a question the caller did not ask.
 EVENT=pull_request
+_n_ev=0
+for _a in "$@"; do [[ "$_a" != --event* ]] || _n_ev=$((_n_ev + 1)); done
+if (( _n_ev > 1 )) || { (( _n_ev == 1 )) && [[ "${1:-}" != --event ]]; }; then EVENT=-; say error - unknown usage - -; fi
 if [[ "${1:-}" == --event ]]; then
   [[ "${2:-}" == merge_group ]] || { EVENT=-; say error - unknown usage - -; }
   EVENT=merge_group; shift 2
 fi
-
-for _a in "${@:2}"; do [[ "$_a" != --event ]] || { EVENT=-; say error - unknown usage - -; }; done
 PR="${1:-}"
 # Explicit digit class: in a UTF-8 locale [0-9] matches non-ASCII digits. At most 15 digits.
 [[ "$PR" =~ ^[0123456789]{1,15}$ ]] || say error - unknown usage - -
