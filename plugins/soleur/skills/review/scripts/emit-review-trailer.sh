@@ -91,8 +91,9 @@
 #                          [--risk-tier 'none|single-user incident|aggregate pattern']
 #
 # `--mode reduced` (ADR-267 addendum 2026-12-08) attests the CI-red REDUCED round
-# (one fresh verification seat plus the path-map seats, gated by
-# ci-red-reduced-eligible.sh). It is accepted ONLY with --fix-round, so it lands
+# (one fresh verification seat plus the path-map seats). The lead passes it only
+# after ci-red-reduced-eligible.sh prints `eligible`; this script does NOT re-check
+# that verdict (an agent-enforced rule). It is accepted ONLY with --fix-round, so it lands
 # on `Reviewed-Fix-Round:` and never on `Reviewed-Coverage:`, and it is exempt
 # from the count derivation: N/N seats must not rewrite it to `full`.
 #

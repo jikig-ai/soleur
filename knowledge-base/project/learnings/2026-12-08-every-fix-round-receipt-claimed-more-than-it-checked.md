@@ -28,10 +28,10 @@ The recurring shape was not "a bug in the fix". It was **a receipt or instructio
 
 ## Solution
 
-- **Bind each receipt to the property it names.** The token sweep refuses a dirty tree before it runs. It writes its receipt only if HEAD did not move and no tracked file changed during the run (ignored files are out of scope, and a new untracked file after the run is not refused). It fails closed, with its own message, when `git status` itself fails before or after the run.
+- **Bind each receipt to the property it names, and name what it does not see.** The token sweep refuses a dirty tree, attests HEAD only if HEAD did not move and no tracked file is left changed, and states its residuals (rule and residuals: the token-sweep block in `plugins/soleur/skills/ship/references/ready-run-wait.md`).
 - **One gate owner.** `ci-head-verdict.sh ready-count --lane` is the only implementation of the ready gate. The doc's standalone block now calls it instead of repeating the predicate.
-- **Route attestation by the check's verdict, not by the round's position:** `eligible` attests `reduced`, anything else attests `escalated`.
-- **Let the producer's own clock bound a wait,** not a watch count. Re-arm while the verdict reads `pending-full` or a `no-run` still waiting for its run (`no-run-after-ready`, `run-unknown-status`); a `no-run` naming a finished run goes to the stalled-run reading. For `n/a` or `full-decided` with checks still pending, cap the re-arms.
+- **Route attestation by the check's verdict, not by the round's position:** `eligible` attests `reduced`, anything else attests `escalated`. This is agent-enforced: `emit-review-trailer.sh` does not re-check the verdict, and its header now says so.
+- **Let the producer's own clock bound a wait,** not a watch count, and let the producer own which states are pending (rule: step 4 `TIMEOUT` in `plugins/soleur/skills/ship/references/ci-run-diagnosis.md`). A fix-round draft that re-split the verdict's `no-run` reasons in the doc was reverted for re-deciding what the script owns.
 - **Every refusal names an action the agent can take.** A `DUPLICATE MONITOR` after a silent end follows the script's own kill-and-arm line.
 
 ## Key Insight
@@ -57,7 +57,7 @@ A second, mechanical insight: when the local test install is broken, the suite t
 13. **Fix commits reintroduced their class across three layers.** Recovery: escalation panel plus a final verification seat. **Prevention:** the item-4 bullet in `plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md` (grade every new receipt line, mode label and remedy line against what its mechanism observed), and the same question added to the step-5 verifier (this PR).
 14. **A `bun test -t 'a\|b'` filter matched no test, so one mutation run was vacuous.** Recovery: a control run with a single-word filter. **Prevention:** the "filtered mutation run needs an unmutated control" bullet in `risk-tier-and-fix-rounds.md` §Briefing fix agents and seats (this PR).
 15. **The escalated attestation's `Reviewed-Fix-Range` covered 8340dffd86, a commit no seat had read.** Recovery: three fresh seats read it (no P1/P2) before the next attestation. **Prevention:** existing item-4 rule (a range may not name a commit no seat has read); the lead broke it, not the rule.
-16. **Two CI reds from fixture text: a pinned `$(gh …` token read as a call site by `lint-trap-tempfile-ownership.py`, and a fixture subject naming `markdownlint` read as a second invoker by `markdown-lint.test.sh` M7a.** Recovery: split the token; reworded the subject. **Prevention:** existing work-skill rule (a file-selected suite set cannot see a repo-global lint); run both lints when a test adds command text as data.
+16. **Two CI reds from fixture text: a pinned `$(gh …` token read as a call site by `lint-trap-tempfile-ownership.py`, and a fixture subject naming `markdownlint` read as a second invoker by `markdown-lint.test.sh` M7a.** Recovery: split the token; reworded the subject. **Prevention:** the work-skill ratchet list (`plugins/soleur/skills/work/references/work-subagent-fanout.md`) named the tempfile lint already and now names `scripts/markdown-lint.test.sh` too (this PR).
 
 ## Tags
 

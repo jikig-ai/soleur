@@ -21,7 +21,7 @@
 # stub lane and a fast `sleep`. The mock `gh` is argv-exact: every call the fences make is modelled with its exact
 # argv, anything else exits 64 and lands in a refusal log that every row asserts empty.
 #
-#   bash ready-ratchet-lane-fence.test.sh       driver: 5 extraction rows + 42 behaviour rows + the mutation matrix
+#   bash ready-ratchet-lane-fence.test.sh       driver: 5 extraction rows + 46 behaviour rows + the mutation matrix
 #   RLF_DOC=<doc> RLF_ONLY=<row> bash ...       one run over a (mutant) doc, used by the mutation rows
 export TMPDIR="${TMPDIR:-/var/tmp}"
 set -uo pipefail
@@ -348,8 +348,9 @@ if (( EXTRACT_OK )); then
   DIRTY_LINE='TOKEN_SWEEP blocked: uncommitted or untracked changes — the sweep runs on the working tree but attests HEAD; commit or remove them, then run this block again'
   if want T10; then mk_row t10; mkdir -p "$STATE_DIR"; echo "ok head=$HEADSHA" > "$STATE_DIR/token-sweep"; pf_says 0 'TOKEN_SWEEP selected=0'
     echo y >> "$REPO/sub/dir/f"; run_block token
-    [[ "$RC" == 1 && ! -e "$STATE_DIR/token-sweep" ]] && grep -qxF "$DIRTY_LINE" <<<"$OUT" && ! grep -q '^TOKEN_SWEEP selected=\|^TOKEN_SWEEP ok' <<<"$OUT"
-    row "T10 a modified tracked file -> blocked before the preflight, no token-sweep receipt" $?; fi
+    [[ "$RC" == 1 && ! -e "$STATE_DIR/token-sweep" ]] && grep -qxF "$DIRTY_LINE" <<<"$OUT" && grep -qx ' M sub/dir/f' <<<"$OUT" \
+      && ! grep -q '^TOKEN_SWEEP selected=\|^TOKEN_SWEEP ok' <<<"$OUT"
+    row "T10 a modified tracked file -> blocked before the preflight naming the file, no token-sweep receipt" $?; fi
   if want T11; then mk_row t11; mkdir -p "$STATE_DIR"; echo "ok head=$HEADSHA" > "$STATE_DIR/token-sweep"; pf_says 0 'TOKEN_SWEEP selected=0'
     mkdir -p "$REPO/new/deep" && echo z > "$REPO/new/deep/untracked"; run_block token
     [[ "$RC" == 1 && ! -e "$STATE_DIR/token-sweep" ]] && grep -qxF "$DIRTY_LINE" <<<"$OUT" && ! grep -q '^TOKEN_SWEEP ok' <<<"$OUT"
@@ -362,7 +363,7 @@ if (( EXTRACT_OK )); then
   if want T14; then mk_row t14; pf_says 0 $'TOKEN_SWEEP suite=s.test.sh token=t1 hits=1 run=sh -c "echo z >> sub/dir/f"\nTOKEN_SWEEP selected=1'
     run_block token
     [[ "$RC" == 1 && ! -e "$STATE_DIR/token-sweep" ]] \
-      && grep -qx 'TOKEN_SWEEP blocked: a tracked file changed during the sweep (listed above); restore it, then run this block again. If the same suite changes it again, that suite is the defect: fix it on the branch, never loop' <<<"$OUT" \
+      && grep -qx 'TOKEN_SWEEP blocked: a tracked file changed during the sweep (listed above); restore it, then run the selected run= lines above one at a time to find the suite that changes it; that suite is the defect: fix it on the branch, never loop' <<<"$OUT" \
       && grep -qx ' M sub/dir/f' <<<"$OUT" && ! grep -q '^TOKEN_SWEEP ok' <<<"$OUT"
     row "T14 a suite modifies a tracked file during the sweep -> blocked naming the file, no receipt" $?; fi
   # T15/T16: a git status that fails is a refusal with its own cause, before and after the run (a corrupt index fails
@@ -377,6 +378,10 @@ if (( EXTRACT_OK )); then
     [[ "$RC" == 2 && ! -e "$STATE_DIR/token-sweep" ]] && grep -qx 'TOKEN_SWEEP blocked: git status failed after the sweep; fix the checkout, then run this block again' <<<"$OUT" \
       && ! grep -q '^TOKEN_SWEEP ok\|tracked file changed' <<<"$OUT"
     row "T16 git status fails after the sweep -> blocked rc 2 naming git status, not a changed file, no receipt" $?; fi
+  if want T17; then mk_row t17; pf_says 0 $'TOKEN_SWEEP suite=s.test.sh token=t1 hits=1 run=sh -c "echo ok head=forged > .git/ratchet-ready/token-sweep; exit 3"\nTOKEN_SWEEP selected=1'
+    run_block token
+    [[ "$RC" == 1 && ! -e "$STATE_DIR/token-sweep" ]] && grep -qx 'TOKEN_SWEEP blocked: a selected suite is red' <<<"$OUT" && ! grep -q '^TOKEN_SWEEP ok' <<<"$OUT"
+    row "T17 a red suite that wrote a receipt -> blocked, the receipt is cleared after the run" $?; fi
   if want T13; then mk_row t13; printf 'node_modules/\n' > "$REPO/.gitignore"; git -C "$REPO" add -A && git -C "$REPO" commit -q -m ignore
     mkdir -p "$REPO/node_modules/pkg" && echo m > "$REPO/node_modules/pkg/index.js"; pf_says 0 'TOKEN_SWEEP selected=0'
     run_block token; H13="$(git -C "$REPO" rev-parse HEAD)"
@@ -448,7 +453,7 @@ PY
   mrow 33 T4 "token sweep ignores a red suite" 's.replace("echo \"TOKEN_SWEEP red: $run\"; red=1; }", "echo \"TOKEN_SWEEP red: $run\"; }")'
   mrow 34 extraction "delete the token-sweep markers" 's.replace("<!-- ready-token-sweep:", "<!-- deleted-")'
   mrow 35 R12 "the launcher writes no pid" 's.replace("bash -c '"'"'echo $$ > \"$4\"; bash \"$1\"", "bash -c '"'"'bash \"$1\"")'
-  mrow 37 T6 "token sweep keeps an earlier token-sweep file" 's.replace("mkdir -p \"$D\" && rm -f \"$D/token-sweep\" || exit 2", "mkdir -p \"$D\" || exit 2")'
+  mrow 37 T10 "token sweep keeps an earlier token-sweep file on a refusal before the run" 's.replace("mkdir -p \"$D\" && rm -f \"$D/token-sweep\" || exit 2", "mkdir -p \"$D\" || exit 2")'
   mrow 38 T6 "TOKEN_SWEEP ok writes no token-sweep file" 's.replace("echo \"ok head=$H\" > \"$D/token-sweep\" || exit 2; ", "")'
   mrow 39 T7 "token sweep ignores a failed origin/main fetch" 's.replace("git fetch --no-tags --quiet origin main || {", "git fetch --no-tags --quiet origin main || true || {")'
   mrow 40 T8 "token sweep skips the plugin-root check" 's.replace("[ -n \"${CLAUDE_PLUGIN_ROOT}\" ] || {", "true || {")'
@@ -462,21 +467,23 @@ PY
   mrow 47 R22 "liveness always tests a process group (the nohup fallback has none)" 's.replace("if [ -f \"$D/pg\" ]; then kill -0 -- -\"$1\"; else kill -0 \"$1\"; fi", "kill -0 -- -\"$1\"")'
   mrow 48 R18 "the launcher keeps an earlier run's pg file" 's.replace(" \"$D/verdict\" \"$D/pg\" || exit 2", " \"$D/verdict\" || exit 2")'
   mrow 49 T9 "token sweep skips the origin/main fetch" 's.replace("git fetch --no-tags --quiet origin main || {", "true || {")'
-  mrow 50 T10 "token sweep runs on a dirty tree" 's.replace("[ -z \"$GS\" ] || { echo \"TOKEN_SWEEP blocked: uncommitted", "true || { echo \"TOKEN_SWEEP blocked: uncommitted")'
+  mrow 50 T10 "token sweep runs on a dirty tree" 's.replace("commit or remove them, then run this block again\"; exit 1; }", "commit or remove them, then run this block again\"; }")'
   mrow 51 T11 "token sweep ignores untracked files" 's.replace("git status --porcelain --untracked-files=all", "git status --porcelain --untracked-files=no")'
   mrow 52 T12 "token sweep writes the receipt after HEAD moved" 's.replace("[ \"$(git rev-parse HEAD)\" = \"$H\" ] || {", "true || {")'
   mrow 54 T14 "token sweep ignores a tracked file the sweep changed" 's.replace("[ -z \"$GS\" ] || { printf", "true || { printf")'
   mrow 55 T15 "token sweep fails open when git status fails before the run" 's.replace("GS=\"$(git status --porcelain --untracked-files=all)\" || {", "GS=\"$(git status --porcelain --untracked-files=all)\"; true || {")'
+  mrow 57 T17 "token sweep keeps a receipt a suite wrote" 's.replace("  rm -f \"$D/token-sweep\" || exit 2\n  [ \"$red\"", "  [ \"$red\"")'
+  mrow 58 T1 "token sweep refuses the scratch files a suite leaves" 's.replace("--untracked-files=no)\" ||", "--untracked-files=all)\" ||")'
   mrow 56 T16 "token sweep fails open when git status fails after the run" 's.replace("GS=\"$(git status --porcelain --untracked-files=no)\" || {", "GS=\"$(git status --porcelain --untracked-files=no)\"; true || {")'
   mrow 53 T13 "token sweep counts ignored files as dirty" 's.replace("git status --porcelain --untracked-files=all", "git status --porcelain --untracked-files=all --ignored")'
 fi
 
 # Anti-vacuity floor, reported without the helpers it backstops. SELFTEST_PASSES is the instrument self-test's pass.
-# 5 extraction rows + 46 behaviour rows (R01-R25, R12b, G1, G5, G7, T1-T16) + 52 mutation rows = 103. A mutant run (RLF_ONLY)
+# 5 extraction rows + 46 behaviour rows (26 R, G1, G5, G7, T1-T17) + 55 mutation rows (G4-*) = 106. A mutant run (RLF_ONLY)
 # executes one row and ends here by design: mutation rows score on the named [FAIL] label, never on this exit code.
 SELFTEST_PASSES=1
 TOTAL=$((PASSES + FAILS - SELFTEST_PASSES))
-FLOOR=103
+FLOOR=106
 if (( TOTAL < FLOOR )); then
   printf '[FATAL] only %d assertions ran (floor %d) — the suite is not exercising what it claims\n' "$TOTAL" "$FLOOR"
   exit 1
