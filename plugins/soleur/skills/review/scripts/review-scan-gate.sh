@@ -61,7 +61,7 @@ next_step() {
     accounting) echo "next: the gate did not account for every shell input; report this as a gate defect" ;;
     mktemp) echo "next: no temp dir could be created; check TMPDIR and free space, then rerun the gate" ;;
     semgrep-missing) echo "next: semgrep is not available; run ensure-semgrep.sh to read its error, then rerun the gate" ;;
-    semgrep-status) echo "next: semgrep failed; run it with the same configs on the same paths to read its error, then rerun the gate" ;;
+    semgrep-status) echo "next: read the review-scan-gate semgrep stderr lines; to rerun by hand, first ulimit -S -s unlimited (#10082), then pass the configs auto, p/javascript, p/typescript, p/owasp-top-ten and RULES" ;;
     semgrep-rules) echo "next: semgrep reported no rules; check network access to the rule registry and that no ignore file drops every input, then rerun the gate" ;;
     semgrep-output) echo "next: the semgrep output could not be read; check python3 and the semgrep version, then rerun the gate" ;;
     semgrep-coverage) echo "next: semgrep did not scan every source input; check ignore files and file sizes, then rerun the gate" ;;
@@ -428,6 +428,15 @@ if [ "${#sources[@]}" -gt 0 ]; then
   out="$TMP/sem.json"
   err="$TMP/sem.err"
   lim="$TMP/sem.stack"
+  # A wall-clock bound: with the stack unlimited, a runaway parse grows instead of crashing fast. timeout
+  # exits 124 at the bound (137 after its KILL), which refuses as semgrep-status like any rc above 1.
+  sem_bound="${SOLEUR_SEMGREP_BOUND_SECS:-900}"
+  case "$sem_bound" in '' | *[!0-9]*) sem_bound=900 ;; esac
+  sem_cmd=("$(type -P semgrep)")
+  sem_timeout="$(type -P timeout || type -P gtimeout || true)"
+  if [ -n "$sem_timeout" ]; then
+    sem_cmd=("$sem_timeout" -k 10s "${sem_bound}s" "${sem_cmd[@]}")
+  fi
   attempt=0
   sem_rc=0
   while [ "$attempt" -lt 2 ]; do
@@ -444,9 +453,9 @@ if [ "${#sources[@]}" -gt 0 ]; then
         printf 'review-scan-gate: semgrep stack soft=%s hard=%s\n' "$(ulimit -S -s)" "$(ulimit -H -s)" >&2
       fi
       if [ "$attempt" -eq 2 ]; then
-        EIO_BACKEND=posix exec "$(type -P semgrep)" -j 1 "${sem_args[@]}" "${scan_args[@]}" >"$out" 2>"$err"
+        EIO_BACKEND=posix exec "${sem_cmd[@]}" -j 1 "${sem_args[@]}" "${scan_args[@]}" >"$out" 2>"$err"
       fi
-      exec "$(type -P semgrep)" "${sem_args[@]}" "${scan_args[@]}" >"$out" 2>"$err"
+      exec "${sem_cmd[@]}" "${sem_args[@]}" "${scan_args[@]}" >"$out" 2>"$err"
     )
     sem_rc=$?
     if [ "$attempt" -eq 1 ] && grep -q 'io_uring_queue_init: Cannot allocate memory' "$err"; then
@@ -454,11 +463,24 @@ if [ "${#sources[@]}" -gt 0 ]; then
     fi
     break
   done
-  # A failure the raise did not prevent: say so, once, for the attempt whose result stands.
-  if [ "$sem_rc" -ne 0 ] && [ "$sem_rc" -ne 1 ] && [ "$(cat "$lim" 2>/dev/null)" = unlimited ]; then
-    printf 'review-scan-gate: semgrep rc=%s stack soft=unlimited\n' "$sem_rc" >&2
-  fi
+  # On a semgrep failure, name its exit code and the stack limit it ran under (a crash under a finite
+  # limit is #10082; rc=2 under `unlimited` is semgrep reporting an error), then up to three of the errors
+  # it wrote, type plus rule or path only. The trap deletes $out and $err, so this is the one place an
+  # agent can read why without re-running semgrep.
   if [ "$sem_rc" -ne 0 ] && [ "$sem_rc" -ne 1 ]; then
+    sem_soft="$(head -n 1 "$lim" 2>/dev/null)"
+    printf 'review-scan-gate: semgrep rc=%s stack soft=%s\n' "$sem_rc" "${sem_soft//[!a-z0-9]/}" >&2
+    "$(type -P python3)" -I - "$out" <<'PY' >&2 2>/dev/null || true
+import json, re, sys
+try:
+    errors = json.load(open(sys.argv[1])).get("errors") or []
+except Exception:
+    sys.exit(0)
+clean = lambda v: re.sub(r"[^A-Za-z0-9_./:@-]", "?", str(v))[:120]
+for e in errors[:3]:
+    if isinstance(e, dict):
+        print("review-scan-gate: semgrep error: %s %s" % (clean(e.get("type", "?")), clean(e.get("rule_id") or e.get("path") or "-")))
+PY
     refuse semgrep-status
   fi
   rules="$(summary_rules "$err" "${sources[@]}")"

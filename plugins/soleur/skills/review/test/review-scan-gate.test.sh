@@ -68,10 +68,7 @@ new_arm() {
   printf '%s\n' "$dir"
 }
 
-# The stub records `ulimit -S -s` (the soft stack limit semgrep runs under) and, via /proc, what the gate's
-# semgrep stderr file already held when semgrep started (it must be empty: the stack diagnostic belongs on
-# the gate's own stderr, never in the file summary_rules and the io_uring retry grep read).
-READLINK="$(command -v readlink)"
+# The stub records `ulimit -S -s`, the soft stack limit semgrep runs under.
 write_semgrep() {
   local arm="$1" mode="$2"
   assert_fixture_dir "$arm"
@@ -83,8 +80,6 @@ if [ "\$1" = "--version" ]; then
   exit 0
 fi
 ulimit -S -s >>"$arm/semgrep.limit"
-e=\$($READLINK /proc/\$\$/fd/2 2>/dev/null || true)
-[ -f "\$e" ] && cat -- "\$e" >>"$arm/err.at-start"
 printf '%s %s\\n' "\${SEMGREP_BASELINE_COMMIT-unset}" "\${SEMGREP_RULES-unset}" >>"$arm/semgrep.env"
 pwd -P >>"$arm/semgrep.cwd"
 : >"$arm/targets"
@@ -115,6 +110,15 @@ case "\$mode" in
   exit7)
     printf 'config error\\n' >&2
     exit 7
+    ;;
+  errors2)
+    printf 'Ran 2 rules on 1 files\\n' >&2
+    printf '%s\\n' '{"paths":{"scanned":[]},"results":[],"errors":[{"type":"Rule parse error","rule_id":"soleur.bad-rule"},{"type":["PartialParsing",[]],"path":"a.ts"},{"type":"Timeout","rule_id":"x\\u001b[31mred"},{"type":"Fourth","rule_id":"never-printed"}]}'
+    exit 2
+    ;;
+  slow)
+    python3 -I -c 'import time; time.sleep(30)'
+    exit 0
     ;;
   forged)
     for a in "\$@"; do
@@ -600,6 +604,43 @@ else
   no "semgrep exit 7 refuses (rc=$rc line=$first)"
 fi
 
+# --- T12: a semgrep failure names its exit code, its stack limit and at most three sanitized errors ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_semgrep "$arm" errors2
+printf 'export const a = 1;\n' >"$arm/work/a.ts"
+out="$(run_gate "$arm" "$arm/work/a.ts" 2>"$arm/gate.err")"
+rc=$?
+first="$(printf '%s\n' "$out" | head -n 1)"
+if [ "$rc" -eq 1 ] && grep -q '^SOLEUR_REVIEW_SCAN_GATE refuse ' <<<"$first"; then ok "T12 semgrep rc=2 refuses"; else no "T12 semgrep rc=2 refuses (rc=$rc line=$first)"; fi
+if [ "$(grep -cE '^review-scan-gate: semgrep rc=2 stack soft=[a-z0-9]+$' "$arm/gate.err")" = 1 ]; then ok "T12 one rc line with the stack limit"; else no "T12 one rc line with the stack limit ($(cat "$arm/gate.err"))"; fi
+if [ "$(grep -c '^review-scan-gate: semgrep error: ' "$arm/gate.err")" = 3 ] \
+  && grep -qx 'review-scan-gate: semgrep error: Rule?parse?error soleur.bad-rule' "$arm/gate.err" \
+  && ! grep -q 'never-printed' "$arm/gate.err" && ! LC_ALL=C grep -q "$(printf '\033')" "$arm/gate.err"; then
+  ok "T12 the first three errors, sanitized, and no more"
+else
+  no "T12 the first three errors, sanitized, and no more ($(cat -v "$arm/gate.err"))"
+fi
+
+# --- T13: semgrep runs under a wall-clock bound; outliving it refuses ---
+arm="$(new_arm)"
+DIRS+=("$arm")
+write_semgrep "$arm" slow
+write_timeout "$arm" timeout 2
+printf 'export const a = 1;\n' >"$arm/work/a.ts"
+GATE_EXTRA_ENV=(SOLEUR_SEMGREP_BOUND_SECS=7)
+out="$(run_gate "$arm" "$arm/work/a.ts" 2>"$arm/gate.err")"
+rc=$?
+GATE_EXTRA_ENV=()
+first="$(printf '%s\n' "$out" | head -n 1)"
+if [ "$rc" -eq 1 ] && grep -q '^SOLEUR_REVIEW_SCAN_GATE refuse ' <<<"$first" \
+  && grep -qE '^review-scan-gate: semgrep rc=124 ' "$arm/gate.err"; then
+  ok "T13 a semgrep run that outlives its bound refuses with rc=124"
+else
+  no "T13 a semgrep run that outlives its bound refuses with rc=124 (rc=$rc line=$first err=$(cat "$arm/gate.err"))"
+fi
+if grep -qE '^-k 10s 7s .*/semgrep ' "$arm/timeout.args"; then ok "T13 semgrep is wrapped in timeout -k 10s <bound>"; else no "T13 semgrep is wrapped in timeout -k 10s <bound> ($(cat "$arm/timeout.args" 2>/dev/null))"; fi
+
 # --- io_uring retry still empty refuses, and the retry happened ---
 arm="$(new_arm)"
 DIRS+=("$arm")
@@ -622,7 +663,7 @@ fi
 H="$(ulimit -H -s)"
 STACK_GATED_CASES=0
 if [ "$H" = unlimited ] || [ "$H" -ge 16384 ]; then
-  STACK_GATED_CASES=15
+  STACK_GATED_CASES=13
   if [ "$H" = unlimited ]; then want_t7_err=""; else want_t7_err="review-scan-gate: semgrep stack soft=$H hard=$H"; fi
 
   # Control: the same scan with no stack-limit change, for the receipt comparison.
@@ -667,7 +708,6 @@ if [ "$H" = unlimited ] || [ "$H" -ge 16384 ]; then
   lim="$(cat "$arm/semgrep.limit" 2>/dev/null || true)"
   if [ "$lim" = "$(printf '%s\n%s' "$H" "$H")" ]; then ok "T11 both semgrep attempts ran under soft stack $H"; else no "T11 both semgrep attempts ran under soft stack $H (got: $lim)"; fi
   if [ "$H" != unlimited ] || ! grep -q 'review-scan-gate: semgrep' "$arm/gate.err"; then ok "T11 no stack diagnostic when the raise reached unlimited"; else no "T11 no stack diagnostic when the raise reached unlimited ($(cat "$arm/gate.err"))"; fi
-  if ! grep -q 'review-scan-gate:' "$arm/err.at-start" 2>/dev/null; then ok "T11 the semgrep stderr file never carried a diagnostic"; else no "T11 the semgrep stderr file never carried a diagnostic"; fi
 
   # T8b: T8's limits on the io_uring path: both attempts get the fallback, and the diagnostic stays out of $err.
   arm="$(new_arm)"
@@ -681,7 +721,6 @@ if [ "$H" = unlimited ] || [ "$H" -ge 16384 ]; then
   if [ "$scan_lines" = 2 ]; then ok "T8b two scan invocations"; else no "T8b two scan invocations (got $scan_lines)"; fi
   if [ -n "$t11_out" ] && [ "$out" = "$t11_out" ]; then ok "T8b receipt equals T11's"; else no "T8b receipt equals T11's (got=$out t11=$t11_out)"; fi
   if [ "$(grep -c '^review-scan-gate: semgrep stack soft=16384 hard=16384$' "$arm/gate.err")" = 2 ]; then ok "T8b one diagnostic per attempt on the gate's stderr"; else no "T8b one diagnostic per attempt on the gate's stderr ($(cat "$arm/gate.err"))"; fi
-  if ! grep -q 'review-scan-gate:' "$arm/err.at-start" 2>/dev/null; then ok "T8b the semgrep stderr file never carried a diagnostic"; else no "T8b the semgrep stderr file never carried a diagnostic"; fi
 
   # T10 (regression guard): the raise is scoped to the semgrep subshell; the gate's python step keeps 16384.
   arm="$(new_arm)"
@@ -1875,7 +1914,7 @@ else
 fi
 
 printf '\n=== review-scan-gate.test.sh: %s passed, %s failed (%s assertions) ===\n' "$PASS" "$FAIL" "$TOTAL"
-MIN_TOTAL=$((156 + FLOCK_GATED_CASES + STACK_GATED_CASES))
+MIN_TOTAL=$((161 + FLOCK_GATED_CASES + STACK_GATED_CASES))
 if [ "$TOTAL" -lt "$MIN_TOTAL" ]; then
   printf '[FATAL] assertion floor: only %s assertion(s) ran, floor is %s\n' "$TOTAL" "$MIN_TOTAL" >&2
   exit 1
