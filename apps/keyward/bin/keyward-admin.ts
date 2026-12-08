@@ -268,7 +268,7 @@ async function withSignalCleanup<T>(cleanup: () => void, onSignalMsg: string, fn
 // The recipient is "age1pq1" + 1952 bech32 characters. age 1.3+ takes -pq (1.4 makes it
 // the default); an older age rejects the flag and keygen fails closed.
 export const AGE_RECIPIENT_RE = /^age1pq1[02-9ac-hj-np-z]{1952}$/;
-export const KEYGEN_AGE_ARGS = ["-pq"];
+const KEYGEN_AGE_ARGS = ["-pq"];
 
 // A keygen killed by SIGKILL (or a crash) leaves its .keygen-* temp dir, which
 // holds private keys: every keygen removes them first.

@@ -409,7 +409,7 @@ describe("keyward-admin deploy checks", () => {
     expect(block.replace(/\s+/g, " ").trim()).toBe(`new_tag = "${FIRST_MIGRATIONS.new_tag}" new_sqlite_classes = ${JSON.stringify(FIRST_MIGRATIONS.new_sqlite_classes)}`);
   });
 
-  test("keygen makes a post-quantum age identity and accepts only its recipient", () => {
+  test("keygen accepts only a post-quantum age recipient", () => {
     // The regex is the fail-closed guard: whatever age-keygen produced, keygen links no
     // key files unless the recipient is post-quantum.
     // Synthetic recipients: hybrid ML-KEM-768 + X25519 is "age1pq1" + 1952 bech32 chars.
