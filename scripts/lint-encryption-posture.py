@@ -538,16 +538,25 @@ def _unwrap_yaml_command_line(line: str) -> tuple[str | None, list[str] | None, 
         s = s[1:].strip()
         stripped_dash = True
     s_clean = _strip_shell_comment_quote_aware(s).strip()
-    if stripped_dash and s.startswith("[") and s_clean.endswith("]"):
+    if s.startswith("[") and s_clean.endswith("]"):
         # Distinguish YAML flow array `[a, b]` from shell `[ -b "$DEV" ] && ... && [ -e "$DEV" ]`
-        # by confirming no unquoted `]` closes before the final character.
+        # by confirming no unquoted `]` closes before the final character (honoring `\"` and `''`).
         in_sq = in_dq = False
         early_close = False
-        for k_idx, ch in enumerate(s_clean[:-1]):
+        k_idx = 0
+        end_idx = len(s_clean) - 1
+        while k_idx < end_idx:
+            ch = s_clean[k_idx]
             if in_sq:
+                if ch == "'" and k_idx + 1 < end_idx and s_clean[k_idx + 1] == "'":
+                    k_idx += 2
+                    continue
                 if ch == "'":
                     in_sq = False
             elif in_dq:
+                if ch == "\\" and k_idx + 1 < end_idx:
+                    k_idx += 2
+                    continue
                 if ch == '"':
                     in_dq = False
             elif ch == "'":
@@ -557,6 +566,7 @@ def _unwrap_yaml_command_line(line: str) -> tuple[str | None, list[str] | None, 
             elif ch == "]" and k_idx > 0:
                 early_close = True
                 break
+            k_idx += 1
         if not early_close:
             arr = _unwrap_yaml_inline_array(s_clean)
             if arr is None:
@@ -740,37 +750,32 @@ def _is_luksformat_argv(cmd: list[str]) -> bool:
 
 
 def _extract_shell_c_payload(cmd: list[str]) -> str | None:
-    """If `cmd` is `sh|bash|dash ... -c <payload>`, return `<payload>` (handling
-    arg-taking shell options like `-o pipefail` / `-euo pipefail` before `-c`)."""
+    """If `cmd` is `sh|bash|dash ... -c ... <payload>`, return the first
+    non-option positional operand `<payload>` (matching POSIX sh/bash where `-c`
+    is a boolean flag that may appear before `-o`/`-O`/`--` options)."""
     if not cmd or posixpath.basename(cmd[0]) not in {"sh", "bash", "dash"}:
         return None
+    seen_c = False
     j = 1
     while j < len(cmd):
         t = cmd[j]
         if t == "--":
-            return None
-        if t in ("-o", "+o"):
+            j += 1
+            break
+        if t in ("-o", "+o", "-O", "+O"):
             j += 2
             continue
-        if t == "-c":
-            return cmd[j + 1] if j + 1 < len(cmd) else None
         if t.startswith(("-", "+")) and not t.startswith("--") and len(t) > 1:
             flags = t[1:]
             if t.startswith("-") and "c" in flags:
-                # If `o` precedes `c` (e.g. `-oc pipefail`), skip `pipefail`
-                extra = 1 if ("o" in flags and flags.index("o") < flags.index("c")) else 0
-                target_idx = j + 1 + extra
-                return cmd[target_idx] if target_idx < len(cmd) else None
-            if "o" in flags:
-                j += 2
-                continue
-            j += 1
+                seen_c = True
+            j += 2 if ("o" in flags or "O" in flags) else 1
             continue
         if t.startswith("--"):
             j += 1
             continue
-        return None
-    return None
+        break
+    return cmd[j] if (seen_c and j < len(cmd)) else None
 
 
 def _extract_luksformat_invocations(
@@ -782,7 +787,7 @@ def _extract_luksformat_invocations(
     strips `#` comments outside quotes, splits simple commands on shell
     separators, strips env/keyword/wrapper prefixes (and recurses into
     `sh`/`bash -c`), and returns `(invocations, parse_errors)`."""
-    if "cryptsetup" not in raw_text:
+    if "cryptsetup" not in raw_text and "\\\n" not in raw_text and "\\\r\n" not in raw_text:
         return [], []
     lines = _join_shell_continuations(raw_text)
     if is_yaml:
@@ -2620,9 +2625,18 @@ def resolve_disclosed_as(
             line_text = text[line_start:line_end].rstrip("\r")
             if out_lines is not None:
                 out_lines.append(line_text)
-                # Also inspect a soft/hyphen-wrapped continuation line inside
+                # Also inspect soft/hyphen-wrapped continuation lines inside
                 # the same markdown paragraph (without crossing blank lines or
-                # sibling bullet items starting with `- ` / `* ` / `#`).
+                # sibling bullet items starting with `- ` / `* ` / `+ ` / `#` / `|`).
+                if line_start > 0 and not line_text.lstrip().startswith(
+                    ("- ", "* ", "+ ", "#", "|")
+                ):
+                    prev_end = line_start - 1
+                    prev_start = text.rfind("\n", 0, prev_end) + 1
+                    prev_text = text[prev_start:prev_end].rstrip("\r")
+                    prev_l = prev_text.lstrip()
+                    if prev_l and not prev_l.startswith(("#", "|")):
+                        out_lines.append(_join_wrapped_lines([prev_text, line_text]))
                 if line_end < len(text):
                     nxt_start = line_end + 1
                     nxt_nl = text.find("\n", nxt_start)

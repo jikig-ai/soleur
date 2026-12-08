@@ -3046,6 +3046,13 @@ jw("g1-wrap-cited.json", mk_base_ledger(conns=[mk_conn(
     pqc_kex="classical-exception", pqc_exc=mk_exc(),
 )]))
 
+mk_base_files("g1-wrap-prev-cited")
+w("g1-wrap-prev-cited/docs/legal/privacy-policy.md", "# Privacy\nOur DB uses post-\nquantum AES-256 encryption for storage.\n")
+jw("g1-wrap-prev-cited.json", mk_base_ledger(conns=[mk_conn(
+    disclosed="docs/legal/privacy-policy.md:AES-256 encryption",
+    pqc_kex="classical-exception", pqc_exc=mk_exc(),
+)]))
+
 mk_base_files("g1-wrap-soft")
 w("g1-wrap-soft/docs/legal/privacy-policy.md", "# Privacy\nOur transport is quantum\nsafe everywhere.\n")
 jw("g1-wrap-soft.json", mk_base_ledger(conns=[mk_conn()]))
@@ -3376,12 +3383,23 @@ mk_luks_repo("g4-shell-yaml-hardened", "prov.sh",
     'timeout 30 >/dev/null cryptsetup luksFormat --cipher des "$DEV"\n'
     'sudo -uroot cryptsetup luksFormat --cipher des "$DEV"\n'
     'bash -euo pipefail -c "cryptsetup luksFormat --cipher des /dev/sdb"\n'
-    'cryptsetup luks\\\nFormat --cipher des "$DEV"' + LUKS_OPEN_TAIL,
+    'bash -co pipefail "cryptsetup luksFormat --cipher des /dev/sdb"\n'
+    'bash -c -o pipefail -- "cryptsetup luksFormat --cipher des /dev/sdb"\n'
+    'bash -O extglob -c "cryptsetup luksFormat --cipher des /dev/sdb"\n'
+    'crypt\\\nsetup luks\\\nFormat --cipher des "$DEV"' + LUKS_OPEN_TAIL,
     extra_files=[
         ("cloud.yml",
          'runcmd:\n'
          '  - cryptsetup luksFormat --cipher des "$DEV"\n'
-         '  - [ -b "$DEV" ] && cryptsetup luksFormat --cipher des "$DEV" && [ -e "$DEV" ]\n'),
+         '  - [ -b "$DEV" ] && cryptsetup luksFormat --cipher des "$DEV" && [ -e "$DEV" ]\n'
+         '  - [sh, -c, "echo \\"[ok]\\" && cryptsetup luksFormat --cipher des /dev/sdb"]\n'
+         '  -\n'
+         '    [\n'
+         '      cryptsetup,\n'
+         '      luksFormat,\n'
+         '      --cipher, des,\n'
+         '      /dev/sdb\n'
+         '    ]\n'),
     ],
 )
 mk_luks_repo("g4-test-excluded-ok", "prov.sh",
@@ -3470,7 +3488,8 @@ run_inproc("PQC-G1-5g3 prefilter catches Unicode case-fold dotless-i & long-s ->
 run_inproc("PQC-G1-5h detects age1pq1 Bech32 & SecP256r1MLKEM768 -> FAIL", "g1-norm-algos", "g1-norm-algos.json", 1, "asserts PQC", 1)
 run_inproc("PQC-G1-5i detects harvest-now-decrypt-later & Kyber768 & RFC 10024 -> FAIL", "g1-norm-hndl", "g1-norm-hndl.json", 1, "asserts PQC", 1)
 run_inproc("PQC-G1-5j detects hyphen-wrapped multi-line post-\\nquantum -> FAIL", "g1-wrap", "g1-wrap.json", 1, "asserts PQC", 1)
-run_inproc("PQC-G1-5j2 detects hyphen-wrap across cited unverified line -> FAIL", "g1-wrap-cited", "g1-wrap-cited.json", 1, "asserts PQC", 1)
+run_inproc("PQC-G1-5j2 detects hyphen-wrap across cited unverified line (next) -> FAIL", "g1-wrap-cited", "g1-wrap-cited.json", 1, "asserts PQC", 1)
+run_inproc("PQC-G1-5j3 detects hyphen-wrap across cited unverified line (prev) -> FAIL", "g1-wrap-prev-cited", "g1-wrap-prev-cited.json", 1, "asserts PQC", 1)
 run_inproc("PQC-G1-5k detects soft-wrapped multi-line quantum\\nsafe -> FAIL", "g1-wrap-soft", "g1-wrap-soft.json", 1, "asserts PQC", 1)
 run_inproc("PQC-G1-6a adjacent-line unlinked PQC claim next to cited line -> FAIL", "g1-adj-fail", "g1-adj-fail.json", 1, "unlinked legal doc docs/legal/privacy-policy.md:2 asserts PQC", 1)
 run_inproc("PQC-G1-6b Grover quantum-resistant on cited line 1 does not bleed into cited classical line 2 -> PASS", "g1-adj-pass", "g1-adj-pass.json", 0, "encryption-posture:", 0)
@@ -3535,7 +3554,7 @@ run_inproc("PQC-G3-9 non-canonical must-PASS (SDK_URL prose + URL + trailing pun
 run_inproc("PQC-G4-1 weak LUKS --key-size 256 -> FAIL", "g4-weak-ks", "g4-luks.json", 1, "passes weak key-size '256'", 1)
 run_inproc("PQC-G4-2 weak LUKS flag-before-subcommand --cipher aes-cbc-essiv:sha256 -> FAIL", "g4-flag-before", "g4-luks.json", 1, "passes weak cipher 'aes-cbc-essiv:sha256'", 1)
 run_inproc("PQC-G4-3 short clusters, dangling flag, quoted #, conflicting --key-size, YAML list/array -> FAIL 7", "g4-tricky-weak", "g4-luks.json", 1, "passes weak", 7)
-run_inproc("PQC-G4-3b unquoted YAML, shell [], comment \\, if !, brace, 2>>, timeout 30 >/dev/null, sudo -uroot, doppler, bash -euo pipefail -c, luks\\nFormat -> FAIL 12", "g4-shell-yaml-hardened", "g4-luks.json", 1, "passes weak", 12)
+run_inproc("PQC-G4-3b unquoted YAML, shell [], escaped-quote flow array, dashless flow array, comment \\, if !, brace, 2>>, timeout 30 >/dev/null, sudo -uroot, doppler, bash -c/-co/-O/--, crypt\\nsetup -> FAIL 17", "g4-shell-yaml-hardened", "g4-luks.json", 1, "passes weak", 17)
 run_inproc("PQC-G4-4a multiline compliant luksFormat + echo prose + sibling *.test.sh negative fixture -> PASS", "g4-test-excluded-ok", "g4-luks.json", 0, "encryption-posture:", 0)
 run_inproc("PQC-G4-4b LUKS apparatus containing only *.test.sh -> FAIL closed", "g4-test-only", "g4-luks.json", 1, "contains only test files", 1)
 
@@ -3683,7 +3702,7 @@ run_mutation "MB-P7/flag-before" "MB-P7" "$PQC_FIXTURE/g4-flag-before" "$PQC_FIX
 # ---------------------------------------------------------------------------
 # Minimum-cardinality guard (an empty/short run must not GREEN).
 # ---------------------------------------------------------------------------
-MIN_CASES=355  # measured TOTAL (248 before #13767 + 107 for PQC Wave 0 Guards 1-4, parity & MB-P1..MB-P7); raise with every added case (slack is attack budget)
+MIN_CASES=356  # measured TOTAL (248 before #13767 + 108 for PQC Wave 0 Guards 1-4, parity & MB-P1..MB-P7); raise with every added case (slack is attack budget)
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 if [[ "$TOTAL" -lt "$MIN_CASES" ]]; then
