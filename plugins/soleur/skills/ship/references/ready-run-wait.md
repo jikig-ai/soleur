@@ -35,17 +35,23 @@ When the local battery was deferred, refused (rc 4 or 6), or stopped before it f
 
 - **Closed-set token sweeps.** Some suites sweep every file in a scope for one literal token, so a diff that adds or removes that token can turn them red while affected selection (which follows paths, not text) never runs them. `scripts/token-sweep-registry.tsv` lists them; the preflight picks the ones this diff owes and the block runs each from the repo root (one Bash call, `timeout: 600000`). This is where `plugins/soleur/test/ship-battery-owed.test.sh` runs when the diff touches its token.
 
+  <!-- ready-token-sweep:start -->
   ```bash
   TOP="$(git rev-parse --show-toplevel)" && cd "$TOP" || exit 2
-  F="$(git rev-parse --absolute-git-dir)/token-sweep.out"
+  F="$(git rev-parse --absolute-git-dir)/token-sweep.out"; PF="${CLAUDE_PLUGIN_ROOT}/scripts/token-sweep-preflight.sh"
+  [ -f "$PF" ] || { echo "TOKEN_SWEEP blocked: preflight-missing — update the Soleur plugin"; exit 1; }
   if [ -f scripts/token-sweep-registry.tsv ]; then git fetch --no-tags --quiet origin main || { echo "TOKEN_SWEEP blocked: fetching origin/main failed"; exit 1; }; fi
-  bash "${CLAUDE_PLUGIN_ROOT}/scripts/token-sweep-preflight.sh" --base origin/main > "$F"; rc=$?; cat "$F"
+  bash "$PF" --base origin/main > "$F"; rc=$?; cat "$F"
   if [ "$rc" -ne 0 ] || ! grep -q '^TOKEN_SWEEP selected=' "$F" || grep -q ' status=missing$' "$F"; then echo "TOKEN_SWEEP blocked: preflight rc=$rc"; exit 1; fi
-  red=0; while IFS= read -r run; do echo "TOKEN_SWEEP running: $run"; ( cd "$TOP" && bash -c "$run" ) < /dev/null || { echo "TOKEN_SWEEP red: $run"; red=1; }; done < <(sed -n 's/^TOKEN_SWEEP suite=[^ ]* token=[^ ]* hits=[0-9]* run=//p' "$F")
+  n="$(sed -n 's/^TOKEN_SWEEP selected=\([0-9][0-9]*\)$/\1/p' "$F" | tail -n 1)"
+  sed -n 's/^TOKEN_SWEEP suite=[^ ]* token=[^ ]* hits=[0-9][0-9]* run=\(..*\)$/\1/p' "$F" > "$F.runs"; k="$(grep -c '' "$F.runs")"
+  if [ -z "$n" ] || [ "$k" != "$n" ]; then echo "TOKEN_SWEEP blocked: parsed $k of selected=${n:-unreadable}"; exit 1; fi
+  red=0; while IFS= read -r run; do echo "TOKEN_SWEEP running: $run"; ( cd "$TOP" && bash -c "$run" ) < /dev/null || { echo "TOKEN_SWEEP red: $run"; red=1; }; done < "$F.runs"
   if [ "$red" -eq 0 ]; then echo "TOKEN_SWEEP ok"; else echo "TOKEN_SWEEP blocked: a selected suite is red"; exit 1; fi
   ```
+  <!-- ready-token-sweep:end -->
 
-  Only `TOKEN_SWEEP ok` lets ready proceed (`selected=0` with rc 0 means nothing was owed). A preflight rc other than 0, no `selected=` line, a `status=missing` line or a red suite blocks ready; a fetch failure blocks only when the registry exists. Fix a red sweep on the branch like any other red guard. **Why:** #13657 — the plugin-root anchoring suite went red in CI after its local run was skipped.
+  Only `TOKEN_SWEEP ok` lets ready proceed (`selected=0` with rc 0 means nothing was owed). A preflight rc other than 0, no `selected=` line, a `status=missing` line, run lines that do not number exactly `selected=` (`parsed <k> of selected=<n>`: nothing ran; report the preflight output) or a red suite blocks ready; a fetch failure blocks only when the registry exists. `preflight-missing` means the installed plugin predates the preflight: update the plugin, then run the block again. Fix a red sweep on the branch like any other red guard. **Why:** #13657 — the plugin-root anchoring suite went red in CI after its local run was skipped.
 
 - When the diff adds, registers or edits a `*.test.sh` (or a script one names), also run `bash "$(git rev-parse --show-toplevel)/scripts/test-affected-kb-consumers.test.sh"` in the background or with a Bash timeout of 600000: it takes about 200 s on a CI runner and longer on a loaded host. Its rows 2 and b1 charge a literal `knowledge-base/` path on any non-comment line of the suite file to that suite, a quoted prose pin included. **Why:** PR #13441 — a prose pin in a new suite failed rows 2/b1 in CI.
 - After a guard goes red in CI, re-run that guard locally (`bunx` for a JS guard, `bash` for a shell one) before pushing each fix commit.
@@ -58,63 +64,69 @@ When the local battery was deferred, refused (rc 4 or 6), or stopped before it f
 
 ### Last guard: the ratchet lane must print PASS (ship's ready)
 
-Ship runs `gh pr ready` only after the repo's `scripts/pre-push-ratchet-lane.sh` prints `RATCHET_LANE verdict=PASS` for the exact pushed head, on every path (battery run, refused or skipped). Run it after the guards above and the last commit. It covers ship's ready only: merge-pr's and drain-prs's ready sites are not wired yet (#13718). The lane runs up to `PREPUSH_LANE_BUDGET` seconds (default 1800), longer than one foreground Bash call may last, so this is one path in three steps: a launcher that detaches the lane with an rc file, a Monitor wait, and a verdict block. Its files live under `$(git rev-parse --absolute-git-dir)/ratchet-ready`, never `/tmp`. Push first: the launcher refuses when `HEAD` is not the PR's `headRefOid`, and never runs the lane then.
+Ship runs `gh pr ready` only after the repo's `scripts/pre-push-ratchet-lane.sh` prints `RATCHET_LANE verdict=PASS` for the exact pushed head, on every path (battery run, refused or skipped). Run it after the guards above and the last commit. It covers ship's ready only: merge-pr's and drain-prs's ready sites are not wired yet (#13718). The lane runs up to `PREPUSH_LANE_BUDGET` seconds (default 1800), longer than one foreground Bash call may last, so this is one path in four steps: a launcher that detaches the lane with a pid file and an rc file, a Monitor wait, a verdict block, and a gate at the head of ship's ready block. Its files live under `$(git rev-parse --absolute-git-dir)/ratchet-ready`, never `/tmp`. Push first: the launcher refuses when `HEAD` is not the PR's `headRefOid`, and never runs the lane then.
 
 1. Launch, one Bash call:
 
 <!-- ready-ratchet-lane-launch:start -->
 ```bash
-PR="PR_NUMBER"; D="$(git rev-parse --absolute-git-dir)/ratchet-ready"; mkdir -p "$D" && rm -f "$D/state" "$D/out" "$D/rc" "$D/rc.tmp" || exit 2
-H="$(git rev-parse HEAD)"; R="$(gh pr view "$PR" --json headRefOid -q .headRefOid 2>/dev/null)"
-LANE="$(git rev-parse --show-toplevel)/scripts/pre-push-ratchet-lane.sh"
-if [ -z "$R" ]; then echo "refused:headRefOid-unreadable" > "$D/state"
-elif [ "$R" != "$H" ]; then echo "refused:push-first" > "$D/state"
-elif [ ! -f "$LANE" ]; then echo "skipped-absent" > "$D/state"
+PR="PR_NUMBER"; [[ $PR =~ ^[0-9]+$ ]] || { echo "RATCHET_READY refused: PR= must be the PR's number, digits only; nothing launched"; exit 2; }
+D="$(git rev-parse --absolute-git-dir)/ratchet-ready"; mkdir -p "$D" || exit 2; P="$(cat "$D/pid" 2>/dev/null)"
+if [ -n "$P" ] && kill -0 "$P" 2>/dev/null; then echo "refused:lane-running pid=$P" > "$D/state"
 else
-  echo "launched head=$H" > "$D/state"
-  DET=(nohup); command -v setsid >/dev/null 2>&1 && DET=(setsid nohup)
-  ( "${DET[@]}" bash -c 'bash "$1" > "$2" 2>&1; echo $? > "$3.tmp" && mv "$3.tmp" "$3"' _ "$LANE" "$D/out" "$D/rc" < /dev/null > /dev/null 2>&1 & )
+  rm -f "$D/state" "$D/out" "$D/rc" "$D/rc.tmp" "$D/pid" "$D/verdict" || exit 2
+  H="$(git rev-parse HEAD)"; R="$(gh pr view "$PR" --json headRefOid -q .headRefOid 2>/dev/null)"
+  LANE="$(git rev-parse --show-toplevel)/scripts/pre-push-ratchet-lane.sh"
+  if [ -z "$R" ]; then echo "refused:headRefOid-unreadable" > "$D/state"
+  elif [ "$R" != "$H" ]; then echo "refused:push-first" > "$D/state"
+  elif [ ! -f "$LANE" ]; then echo "skipped-absent" > "$D/state"
+  else
+    echo "launched head=$H" > "$D/state"
+    DET=(nohup); command -v setsid >/dev/null 2>&1 && DET=(setsid nohup)
+    ( "${DET[@]}" bash -c 'echo $$ > "$4"; bash "$1" > "$2" 2>&1; echo $? > "$3.tmp" && mv "$3.tmp" "$3"' _ "$LANE" "$D/out" "$D/rc" "$D/pid" < /dev/null > /dev/null 2>&1 & )
+  fi
 fi
 echo "RATCHET_READY state=$(cat "$D/state")"
 ```
 <!-- ready-ratchet-lane-launch:end -->
 
-2. Wait with the Monitor tool (never a foreground Bash call, never a `run_in_background` poll), timeout `PREPUSH_LANE_BUDGET` + 120 s (1920000 ms by default). It ends when the rc file lands, and at once on a refusal or `skipped-absent`; a Monitor timeout is not a verdict, go to step 3, which refuses:
+2. Wait with the Monitor tool (never a foreground Bash call, never a `run_in_background` poll), `timeout_ms: 1800000` (the Monitor's maximum). It ends when the rc file lands, when the lane's process is gone, and at once on a refusal or `skipped-absent`. If the Monitor expires first, re-arm it once with the same command; if the second watch also expires, go to step 3, which refuses `lane still running pid=<N>`. Grok Build: run the same command as a background Shell and AwaitShell on `pattern` `RATCHET_READY settled` with the same bound; it exits by itself, and an abandoned wait is stopped by ending that Shell (it only reads files; the lane runs on).
 
 <!-- ready-ratchet-lane-wait:start -->
 ```bash
-D="$(git rev-parse --absolute-git-dir)/ratchet-ready"; until [ -s "$D/rc" ] || ! grep -q '^launched' "$D/state" 2>/dev/null; do sleep 15; done; echo "RATCHET_READY settled"
+D="$(git rev-parse --absolute-git-dir)/ratchet-ready"; until [ -s "$D/rc" ] || ! grep -q '^launched' "$D/state" 2>/dev/null || { [ -s "$D/pid" ] && ! kill -0 "$(cat "$D/pid")" 2>/dev/null; }; do sleep 15; done; echo "RATCHET_READY settled"
 ```
 <!-- ready-ratchet-lane-wait:end -->
 
-3. Verdict, one Bash call:
+3. Verdict, one Bash call. Only a `READY_LANE ok` line writes `ok head=<HEAD>` to `$D/verdict`; every other answer leaves no verdict file:
 
 <!-- ready-ratchet-lane-verdict:start -->
 ```bash
-D="$(git rev-parse --absolute-git-dir)/ratchet-ready"; H="$(git rev-parse HEAD)"; S="$(cat "$D/state" 2>/dev/null)"
+D="$(git rev-parse --absolute-git-dir)/ratchet-ready"; H="$(git rev-parse HEAD)"; S="$(cat "$D/state" 2>/dev/null)"; rm -f "$D/verdict" || exit 2
+lane_ok() { echo "READY_LANE ok$1"; echo "ok head=$H" > "$D/verdict"; }
 case "$S" in
-  skipped-absent) echo "RATCHET_LANE absent — skipped"; echo "READY_LANE ok" ;;
+  skipped-absent) echo "RATCHET_LANE absent — skipped"; lane_ok ;;
   refused:push-first) echo "READY_LANE refuse: HEAD is not the PR's headRefOid; push first, then re-run this guard" ;;
   refused:*) echo "READY_LANE refuse: ${S#refused:}" ;;
   "launched head=$H")
-    if [ ! -f "$D/rc" ]; then echo "READY_LANE refuse: no verdict line (killed or reaped)"
+    if [ ! -f "$D/rc" ]; then P="$(cat "$D/pid" 2>/dev/null)"
+      if [ -n "$P" ] && kill -0 "$P" 2>/dev/null; then echo "READY_LANE refuse: lane still running pid=$P"
+      else echo "READY_LANE refuse: no verdict line (killed or reaped)"; fi
     else
-      RC="$(cat "$D/rc")"; V="$(grep '^RATCHET_LANE verdict=' "$D/out" | tail -n 1)"
+      RC="$(cat "$D/rc")"; V="$(grep '^RATCHET_LANE verdict=' "$D/out" | tail -n 1)"; V="${V%% hint=*}"
       case "$V" in
         "") echo "READY_LANE refuse: no verdict line (rc=$RC)" ;;
         "RATCHET_LANE verdict=PASS"|"RATCHET_LANE verdict=PASS "*)
           if [ "$RC" != 0 ]; then echo "READY_LANE refuse: $V (rc=$RC)"
-          else case "$V" in *" merge=skipped:fetch-failed"*) echo "READY_LANE ok stale-base" ;; *) echo "READY_LANE ok" ;; esac; fi ;;
+          else case "$V" in *" merge=skipped:fetch-failed"*) lane_ok " stale-base" ;; *) lane_ok ;; esac; fi ;;
         "RATCHET_LANE verdict=ABORT"*) echo "READY_LANE refuse: lane ABORT reason=$(printf '%s\n' "$V" | sed -n 's/.* reason=\([^ ]*\).*/\1/p')" ;;
         "RATCHET_LANE verdict=RED"*)
           echo "READY_LANE refuse: $V"
-          MAIN="$(gh run list --branch main --workflow ci.yml --limit 1 --json databaseId,conclusion -q '.[0] | "\(.databaseId) \(.conclusion)"' 2>/dev/null)"; LOG=""
+          MAIN="$(gh run list --branch main --workflow ci.yml --status completed --limit 1 --json databaseId,conclusion -q '.[0] | "\(.databaseId) \(.conclusion)"' 2>/dev/null)"; LOG=""
           case "$MAIN" in *" failure") LOG="$(gh run view "${MAIN%% *}" --log-failed 2>/dev/null)" ;; esac
-          for M in $(sed -n 's/^RATCHET_LANE member=\([^ ]*\) tier=[^ ]* verdict=RED.*/\1/p' "$D/out"); do
-            case "$LOG" in
-              *"$M"*) echo "READY_LANE red-on-main member=$M: follow red-on-main-quarantine.md; ready waits for the quarantine or the fix on main" ;;
-              *) echo "READY_LANE branch-red member=$M: fix it on the branch" ;;
-            esac
+          for M in $(sed -nE 's/^RATCHET_LANE member=([^ ]*) tier=[^ ]* verdict=(RED|TIMEOUT)( .*)?$/\1/p' "$D/out"); do
+            if grep -qwF -- "$M" <<<"$LOG"; then echo "READY_LANE red-on-main member=$M: follow red-on-main-quarantine.md; ready waits for the quarantine or the fix on main"
+            else echo "READY_LANE branch-red member=$M: fix it on the branch"; fi
           done ;;
         *) echo "READY_LANE refuse: $V" ;;
       esac
@@ -125,11 +137,24 @@ esac
 ```
 <!-- ready-ratchet-lane-verdict:end -->
 
-Run the `gh pr ready` block below only after a `READY_LANE ok` line; on `READY_LANE ok stale-base` (the lane could not fetch main and checked a stale base) say `stale-base` in the ready status line. Every other answer leaves the PR a draft:
+4. Gate. Ship's `gh pr ready` block opens with this line, in the same Bash call, so the ready runs only when step 3 wrote `ok head=<HEAD>` for the head the PR points at:
 
-- `push first, then re-run this guard` or `head moved, re-run this guard`: push, then run all three steps again.
-- `lane ABORT reason=<r>` or `no verdict line`: nothing re-runs on its own. Act on the reason (or the lane's output in `$D/out`), then run the three steps again; you re-running the guard is the retry.
-- RED: each `red-on-main member=<m>` line means main's latest ci.yml run failed with that suite in its failed log; follow [red-on-main-quarantine.md](./red-on-main-quarantine.md), and ready waits for the quarantine or the fix on main. Each `branch-red member=<m>` line is this branch's defect: fix it, push, and re-run the guards.
+<!-- ready-ratchet-lane-gate:start -->
+```bash
+D="$(git rev-parse --absolute-git-dir)/ratchet-ready"; H="$(git rev-parse HEAD)"; V="$(cat "$D/verdict" 2>/dev/null)"; R="$(gh pr view PR_NUMBER --json headRefOid -q .headRefOid 2>/dev/null)"; if [ "$V" != "ok head=$H" ]; then echo "READY_GATE refuse: no READY_LANE ok for this HEAD (verdict=${V:-none}); run the ratchet-lane steps"; exit 1; elif [ "$R" != "$H" ]; then echo "READY_GATE refuse: HEAD is not the PR's headRefOid; push, then run the ratchet-lane steps"; exit 1; fi; echo "READY_GATE ok head=$H"
+```
+<!-- ready-ratchet-lane-gate:end -->
+
+On `READY_LANE ok stale-base` (the lane could not fetch main and checked a stale base) say `stale-base` in the ready status line. Every other answer leaves the PR a draft:
+
+- `push first, then re-run this guard` or `head moved, re-run this guard`: push, then run all the steps again.
+- `headRefOid-unreadable`: `gh` could not read the PR's head. Check `gh auth status` and the PR number, then run all the steps again.
+- `lane-running pid=<N>` (launcher) or `lane still running pid=<N>` (verdict): an earlier lane run is still alive, and nothing kills it. Wait for it with a Monitor until-loop over `kill -0 <N>` (`timeout_ms: 1800000`), then run all the steps again. If `ps -o args= -p <N>` shows that pid is not a lane run, delete `$D/pid` first. A second expiry of the step 2 wait ends here too: report the line and leave the PR a draft.
+- `lane ABORT reason=<r>` or `no verdict line`: nothing re-runs on its own. Act on the reason (or the lane's output in `$D/out`), then run the steps again; you re-running the guard is the retry.
+- `RATCHET_LANE verdict=RED members=0 … dispatch=nothing-ran`: the lane measured nothing, so it cannot pass. List its members (`bash scripts/pre-push-ratchet-lane.sh --print-members`); if this diff selects none, report the line and leave the PR a draft.
+- RED with members: each `red-on-main member=<m>` line means main's latest completed ci.yml run failed with that suite in its failed log; follow [red-on-main-quarantine.md](./red-on-main-quarantine.md), and ready waits for the quarantine or the fix on main. Each `branch-red member=<m>` line (a member that went RED or TIMEOUT) is this branch's defect: fix it, push, and re-run the guards. Never bypass the lane.
+- `READY_GATE refuse`: step 3 did not print `READY_LANE ok` for this head, or the PR points at another head. Run the steps above again.
+- Anything else: run all the steps once more; if the same refusal comes back, report it and leave the PR a draft.
 
 The lane gates ship's ready, never merge: the required `test` context stays the merge gate (ADR-242, amendment 2026-12-08). **Why:** a host whose `core.hooksPath` holds only `pre-commit` never runs lefthook's pre-push lane, so the PASS was never taken before ready.
 

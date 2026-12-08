@@ -1158,6 +1158,9 @@ verdict was never taken before ready. This amendment adds one consumer and chang
   `scripts/pre-push-ratchet-lane.sh` detached for the exact pushed head (HEAD must equal the PR's `headRefOid`), waits on
   its rc file with a Monitor, and readies only on a last `^RATCHET_LANE verdict=PASS( |$)` line with rc 0, or when the
   repo has no lane. ABORT, a missing verdict line, a killed run and a moved head refuse; nothing reruns on its own.
+  Only that ok writes `ok head=<HEAD>` to the guard's verdict file, and ship's ready block opens with a gate that
+  refuses unless the file names the current HEAD and that HEAD is the PR's `headRefOid`. The launcher records the
+  lane's pid and refuses to start a second lane while it is alive; nothing kills a lane.
   merge-pr's and drain-prs's ready sites are not wired (#13718).
 - **The required `test` context stays the only merge gate.** Nothing here is a required check, and the lane still never
   replaces CI's full battery.
@@ -1165,6 +1168,16 @@ verdict was never taken before ready. This amendment adds one consumer and chang
   each red member the verdict block reads main's latest ci.yml run (`gh run list --branch main` plus that run's failed
   log): a member red on main routes to `plugins/soleur/skills/ship/references/red-on-main-quarantine.md`, and ready
   waits for the quarantine or the fix on main; any other red member is fixed on the branch.
+- **Closed-set token sweeps: a second selection mechanism, keyed on text.** Affected selection follows paths, so a
+  suite that sweeps every file in a scope for one literal token can go red on a diff that adds or removes that token
+  while selection never picks it. `scripts/token-sweep-registry.tsv` names each such token once with its scope, suite
+  and runner; `plugins/soleur/scripts/token-sweep-preflight.sh` reads the diff's added and removed lines and selects
+  the suites owed; ship's ready guard runs each and readies only on `TOKEN_SWEEP ok`, refusing when the run lines it
+  parsed do not number exactly `selected=`. Why not `ALWAYS_ON_SUITES`: always-on suites ride the local battery, and
+  the battery is exactly what gets deferred (rely-on-CI, a refusal, an operator stop), while the sweeps are owed at
+  ready either way; always-on would also charge every diff for a token few diffs touch. Why not a lane member: the lane
+  runs in a deps-free scratch tree gated to the `scripts` group, where the vitest anchoring suite
+  (`plugin-root-anchoring.test.ts`, the registry's first row) SKIPs, so the lane could never carry that row.
 
 Alternatives considered: a PreToolUse hook on `gh pr ready` (rejected: a hook cannot wait 1800 s, and the executed doc
 fence is testable — `plugins/soleur/test/ready-ratchet-lane-fence.test.sh`); a foreground lane run first (rejected, R10:
