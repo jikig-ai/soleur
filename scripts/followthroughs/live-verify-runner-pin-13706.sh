@@ -38,7 +38,6 @@
 # Run: GH_TOKEN=... bash scripts/followthroughs/live-verify-runner-pin-13706.sh
 
 set -uo pipefail
-trap '[ $? -ne 1 ] || exit 2' EXIT
 
 case "$-" in
   *x*)
@@ -46,6 +45,7 @@ case "$-" in
     exit 2
     ;;
 esac
+trap '[ $? -ne 1 ] || exit 2' EXIT
 
 REPO='jikig-ai/soleur'
 WF_FILE='web-platform-release.yml'
