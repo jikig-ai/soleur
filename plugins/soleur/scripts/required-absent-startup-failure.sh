@@ -32,10 +32,12 @@
 # Contexts and workflows are LISTED, not paired: a startup_failure run creates no check runs, so a pairing cannot be proven.
 #
 # Output: exactly ONE line, exit 0 on every path (the marker is the answer, never the exit code):
-#   SOLEUR_REQUIRED_ABSENT_STARTUP_FAILURE state=<hit|none|error> pr=<N|-> sha=<sha|unknown> reason=<word> ctx=<a, b|-> wf=<p, q|->
+#   SOLEUR_REQUIRED_ABSENT_STARTUP_FAILURE state=<hit|none|error> pr=<N|-> sha=<sha|unknown> reason=<word> event=<pull_request|merge_group|-> ctx=<a, b|-> wf=<p, q|->
 # reason= is one of: hit → startup-failure; none → all-present | run-in-flight | no-startup-failure | not-queued; error → usage |
 # no-required-set | no-jq | pr-view | entry | check-runs | status | runs | parse. ctx= and wf= are plain text (not JSON), each item joined
-# with ", "; `-` when empty. Every non-hit (none, error) means "carry on as today" — the fence falls toward the sync, never a stop.
+# with ", "; `-` when empty. event= names the mode the answer is about (#13709 review: a merge_group none and a pull_request none
+# read alike without it); `-` only for a malformed --event. It sits before the two free-text fields, so a crafted ctx or wf cannot
+# supply it. Every non-hit (none, error) means "carry on as today" — the fence falls toward the sync, never a stop.
 #
 # ctx= and wf= are UNTRUSTED PR data: printed, never executed, never passed to eval or a command substitution. ctx comes from the
 # ruleset (the fence's args) and goes through soleur_ctx_sanitize. wf is AUTHOR-CONTROLLED (a pull_request run's workflow file comes
@@ -45,7 +47,7 @@ set -uo pipefail
 
 M=SOLEUR_REQUIRED_ABSENT_STARTUP_FAILURE
 if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
-  printf 'usage: required-absent-startup-failure.sh [--event merge_group] <pr-number> <required context>... — read-only; prints one line: %s state=<hit|none|error> pr=<N|-> sha=<sha|unknown> reason=<word> ctx=<contexts|-> wf=<workflow paths|-> and exits 0\n' "$M"
+  printf 'usage: required-absent-startup-failure.sh [--event merge_group] <pr-number> <required context>... — read-only; prints one line: %s state=<hit|none|error> pr=<N|-> sha=<sha|unknown> reason=<word> event=<pull_request|merge_group|-> ctx=<contexts|-> wf=<workflow paths|-> and exits 0\n' "$M"
   exit 0
 fi
 
@@ -69,18 +71,20 @@ cap200() {
 say() {   # say <state> <pr> <sha> <reason> <ctx> <wf> — the one line
   local c w
   c="$(printf '%s' "$5" | soleur_ctx_sanitize | cap200)"; w="$(printf '%s' "$6" | soleur_ctx_sanitize | cap200)"
-  printf '%s state=%s pr=%s sha=%s reason=%s ctx=%s wf=%s\n' "$M" "$1" "$2" "$3" "$4" "${c:--}" "${w:--}"
+  printf '%s state=%s pr=%s sha=%s reason=%s event=%s ctx=%s wf=%s\n' "$M" "$1" "$2" "$3" "$4" "$EVENT" "${c:--}" "${w:--}"
   exit 0
 }
 
 # The one mode switch: `--event merge_group` (leading) selects the entry-head read and the merge_group run filter. Any other value,
-# or a bare flag, is a usage error with no read.
+# or a bare flag, is a usage error with no read; so is `--event` anywhere after the first position, which would otherwise be read
+# as a required context named "--event" and answer a pull_request question the caller did not ask.
 EVENT=pull_request
 if [[ "${1:-}" == --event ]]; then
-  [[ "${2:-}" == merge_group ]] || say error - unknown usage - -
+  [[ "${2:-}" == merge_group ]] || { EVENT=-; say error - unknown usage - -; }
   EVENT=merge_group; shift 2
 fi
 
+for _a in "${@:2}"; do [[ "$_a" != --event ]] || { EVENT=-; say error - unknown usage - -; }; done
 PR="${1:-}"
 # Explicit digit class: in a UTF-8 locale [0-9] matches non-ASCII digits. At most 15 digits.
 [[ "$PR" =~ ^[0123456789]{1,15}$ ]] || say error - unknown usage - -

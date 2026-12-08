@@ -1105,8 +1105,10 @@ hcli() { SOLEUR_SESSION_STATE_ROOT="$HROOT" PATH="$HSTUB:$PATH" bash "$HELPER" "
 
 # T24: record_hold writes holds/<branch with / -> ->.hold, one Operator-authorizes line + branch=.
 out=$(hcli record_hold feat/x "Operator-authorizes: gh pr merge 4242 --squash" 2>&1); rc=$?
+nl=$'\n'
+t24_re="^Operator-authorizes: gh pr merge 4242 --squash${nl}branch=feat/x${nl}recorded_at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z\$"
 if [[ "$rc" == 0 && -f "$HROOT/holds/feat-x.hold" ]] \
-   && [[ "$(cat "$HROOT/holds/feat-x.hold")" =~ ^Operator-authorizes:\ gh\ pr\ merge\ 4242\ --squash$'\n'branch=feat/x$'\n'recorded_at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+   && [[ "$(cat "$HROOT/holds/feat-x.hold")" =~ $t24_re ]]; then
   pass "T24: record_hold wrote holds/feat-x.hold with the line, branch=feat/x and recorded_at="
 else
   fail "T24: rc=$rc out=$out file=$(cat "$HROOT/holds/feat-x.hold" 2>&1)"

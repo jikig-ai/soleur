@@ -163,7 +163,7 @@ _TMP_OWNED+=("$AF_STUB_FILE")
 cat > "$AF_STUB_FILE" <<'AFSTUB'
 #!/usr/bin/env bash
 printf "%s\n" "$*" >> "$MOCK_STATE/af-calls"
-printf "SOLEUR_REQUIRED_ABSENT_STARTUP_FAILURE state=%s pr=%s sha=abc123 reason=stub ctx=cla-check wf=.github/workflows/cla.yml\n" "${MOCK_AF_STATE:-none}" "${MOCK_AF_PR:-$1}"
+printf "SOLEUR_REQUIRED_ABSENT_STARTUP_FAILURE state=%s pr=%s sha=abc123 reason=stub event=pull_request ctx=cla-check wf=.github/workflows/cla.yml\n" "${MOCK_AF_STATE:-none}" "${MOCK_AF_PR:-$1}"
 AFSTUB
 cp "$AF_STUB_FILE" "$PLUGIN_COPY/scripts/required-absent-startup-failure.sh"
 chmod +x "$PLUGIN_COPY/scripts/required-absent-startup-failure.sh"

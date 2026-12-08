@@ -512,6 +512,23 @@ cp "$(FG)" "$(WIN)"
 find_in_clone "$M"
 expect "K6 CI-red exact+skipped is final with CI=failure" "ARM=1049 DEPLOYED_SHA=$M MATCH=exact DEPLOY=skipped CI=failure" 0
 no_window "K6 CI-red exact+skipped decided without the window" 4
+# K7 (#13709 review): only a DESCENDANT's arm, clean-skipped, after the CI start. The skipped exit is the exact arm's only: a
+# descendant that had nothing to deploy says nothing about the merge, so the fast path does not end here.
+new_fx
+arm "$(FG)" 1050 $((NOW - 1300)) "$D" skipped
+cp "$(FG)" "$(WIN)"
+find_in_clone "$M"
+expect "K7 descendant+skipped is not final for the merge" "ARM=none REASON=no_candidate" 3
+window_made "K7 descendant+skipped reaches the window"
+# K8 (#13709 review): the exact arm's deploy was CANCELLED and a later descendant delivered. Cancelled is neither delivering nor
+# skipped, so the fast path does not stop on it; the slow path's Rule 2 picks the descendant.
+new_fx
+arm "$(FG)" 1051 $((NOW - 2300)) "$M" cancelled
+cp "$(FG)" "$(WIN)"
+arm "$(WIN)" 1052 $((NOW - 1300)) "$D"
+find_in_clone "$M"
+expect "K8 exact cancelled + later descendant delivered picks the descendant" "ARM=1052 DEPLOYED_SHA=$D MATCH=descendant DEPLOY=success CI=success" 0
+window_made "K8 exact cancelled reaches the window"
 
 echo "== find: review additions"
 LOGL() { printf '2026-09-21T08:44:53Z [command]/usr/bin/git -c protocol.version=2 fetch --no-tags --depth=1 origin %s\n' "$1"; }
@@ -777,7 +794,7 @@ if [[ $((passes + fails)) -ne "$cases" ]]; then
 fi
 # MIN_CASES stays adjacent to the floor `if`: build_mutant's backward slice only accepts
 # contiguous bare assignments, so a separated binding makes the mutant unconstructible (#10099).
-MIN_CASES=91
+MIN_CASES=95
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] only %d assertions ran (floor %d)\n' "$cases" "$MIN_CASES"; exit 1
 fi
