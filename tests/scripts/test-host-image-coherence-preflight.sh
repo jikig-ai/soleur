@@ -147,8 +147,10 @@ t_missing_pinned_aborts() {
 #  - cloud-init.yml: `STAGE=verify`, the boot-identical recompute and the compare are three
 #    adjacent lines; SEED, GOT and the rendered hash are each assigned once; HOST_SCRIPTS_HASH is touched
 #    by its assignment and the compare only; no template logic inside the host-script extraction
-#    block (no `%{`, no `${...}` other than a bare variable), the block is not nested inside a
-#    template directive opened before it, and no `/* */` comment in server.tf.
+#    block (no `%{`, no `${...}` other than a bare variable), every template token in the whole
+#    file is one of a closed set of one-line forms (bare `${name}`, `%{ if name ~}`, `%{ else ~}`,
+#    `%{ endif ~}`, and the `$${` / `%%{` escapes), the block sits at directive depth 0, and no
+#    `/* */` comment in server.tf.
 # Contract limits (not guarded here): another .tf file that renders cloud-init.yml or defines the
 # hash local, the values server.tf passes for the block's other template variables, and shell
 # control flow wrapped around the whole extraction block from outside it.
@@ -237,24 +239,44 @@ BLOCK_VARS = {"host_name", "host_scripts_content_hash", "image_name", "private_i
 logic = [l for l in (block or []) if "%{" in l
          or any(x not in BLOCK_VARS for x in re.findall(r"(?<!\$)\$\{([^}]*)\}", l))]
 check(f"cloud-init: template logic inside the extraction block: {logic}", not logic)
-# A directive OUTSIDE the block can still drop it: `%{ if false }` before BEGIN and `%{ endif }`
-# after END render a user_data with no boot check. Track directive nesting over every line of the
-# file (templatefile() reads comments too; `%%{` is the literal escape) and require depth 0 at BEGIN.
-DIRECTIVE = re.compile(r"(?<!%)%\{~?\s*([A-Za-z_]+)")
+# A template token OUTSIDE the block can still drop it: `%{ if false ~}` before BEGIN and
+# `%{ endif ~}` after END, or the same split over two lines, with a comment before the keyword, or a
+# `${"" /*` ... `*/}` comment or a heredoc spanning the block. So tokenize every line of the file
+# (templatefile() reads comments too) left to right the way Terraform's lexer does: `$${` and
+# `%%{` are literal escapes, and every other `${` / `%{` must be one of the closed one-line forms
+# below. Anything else is refused, which also makes the nesting count below exact.
+INTERP = re.compile(r"\$\{[A-Za-z_][A-Za-z0-9_]*\}")
+DIRECTIVE = re.compile(r"%\{ (if [a-z_]+|else|endif) ~\}")
 depth, depth_at_b, bad = 0, None, []
 for i, l in enumerate(ci):
     if len(b) == 1 and i == b[0]:
         depth_at_b = depth
-    for kw in DIRECTIVE.findall(l):
-        if kw in ("if", "for"):
-            depth += 1
-        elif kw in ("endif", "endfor"):
-            depth -= 1
-        elif kw != "else":
-            bad.append(f"{i + 1}: {kw}")
-        if depth < 0:
-            bad.append(f"{i + 1}: unbalanced")
-check(f"cloud-init: template directives are if/for/else/endif/endfor and balanced: {bad}",
+    j = 0
+    while j < len(l):
+        if l.startswith("$${", j) or l.startswith("%%{", j):
+            j += 3
+        elif l.startswith("${", j):
+            m = INTERP.match(l, j)
+            if not m:
+                bad.append(f"{i + 1}: {l[j:j + 40]}")
+            j = m.end() if m else j + 2
+        elif l.startswith("%{", j):
+            m = DIRECTIVE.match(l, j)
+            if not m:
+                bad.append(f"{i + 1}: {l[j:j + 40]}")
+                j += 2
+                continue
+            kw = m.group(1).split()[0]
+            if kw == "if":
+                depth += 1
+            elif kw == "endif":
+                depth -= 1
+            if depth < 0 or (kw == "else" and depth == 0):
+                bad.append(f"{i + 1}: unbalanced {kw}")
+            j = m.end()
+        else:
+            j += 1
+check(f"cloud-init: every template token is a closed one-line form and directives balance: {bad}",
       not bad and depth == 0)
 check(f"cloud-init: extraction block is not inside a template directive (depth at BEGIN {depth_at_b})",
       depth_at_b == 0)

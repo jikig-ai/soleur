@@ -33,15 +33,19 @@ Python 3.12.
 
 Read the structure the consumer reads, and close the lists:
 
-- T9 parses the workflow with `python3 -I` + `yaml.safe_load`, as its sibling suites under `tests/scripts/` already did. Per job: a closed
+- T9 parses the workflow with `python3 -I` + `yaml.safe_load`; sibling workflow suites under `tests/scripts/` already
+  used `yaml.safe_load`, a few of them with `-I`. Per job: a closed
   step list from pin to apply; an exact key set, env and run block for the preflight; an allowlist for every run
   line naming PINNED; one `GITHUB_ENV` write after the pin; a denylist of env keys at workflow, job and step level;
   and every `terraform plan|apply` line in the job, joined over backslash continuations, equal to the two reviewed
   lines.
 - T7 treats **every** line of the cloud-init extraction block as template code, comments included: no `%{`, and
-  `${...}` only for the nine variable names the block uses today. It also tracks `%{ if|for }` nesting over the
-  whole file and requires depth 0 at BEGIN, since a directive opened before the block and closed after it drops
-  the block from the rendered user_data (found by the review round on the archive commit).
+  `${...}` only for the nine variable names the block uses today. It also tokenizes every line of the whole file
+  the way Terraform's lexer does: `$${` and `%%{` are escapes, and every other `${` / `%{` must be a bare `${name}`
+  or one of `%{ if name ~}`, `%{ else ~}`, `%{ endif ~}`, closed on its line; the block must sit at directive depth 0.
+  A first fix counted `%{ if|for }` keywords and missed a directive split over two lines, a comment before the
+  keyword, and a `${"" /*` ... `*/}` comment or heredoc spanning the block; each one rendered a user_data with no
+  boot check. A closed token set covers all of them. Measured with `terraform console` rendering each mutant.
 - Each header names what it does not guard (another `.tf` render site, a third web-host job, deliberate
   obfuscation such as a split literal or a PATH shim, the values passed for the block's other template variables,
   shell control flow wrapped around the block), tracked in #13737.
