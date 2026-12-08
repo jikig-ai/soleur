@@ -44,12 +44,16 @@ Both work **while the run is still in progress**, which `gh run view --log-faile
 
 The Phase 7 poll exits at the FIRST failing required check, while the rest of that CI run is still going. A fix pushed now restarts the whole run, and the next red found later costs another push and another full cycle. Fix step 4a therefore waits for the run to settle and fixes every red in one push:
 
-1. Stop the Phase 7 Monitor (TaskStop), so no poll tick syncs or pushes while you work.
-2. Disarm: run `gh pr merge <PR> --disable-auto` until `gh pr view <PR> --json autoMergeRequest --jq '.autoMergeRequest != null'` prints `false`.
-3. Arm a Monitor on `bash "${CLAUDE_PLUGIN_ROOT}/scripts/monitor-pr-checks.sh" <PR> --interval 60 --max-polls 25` (the plugin root rule at the top of this file applies).
-4. While it waits, prepare the fix locally. A local commit is allowed; do not push.
-5. Read the monitor's TERMINAL LINE, not its exit code (exit 1 and exit 0 each cover several unrelated states):
-   - `CHECKS SETTLED WITH NON-PASS — …`: fix every red it lists, then push them all in ONE push.
+In every command below, replace `<PR>` with the pull request number's digits (the watch script refuses anything else).
+
+1. Stop the Phase 7 poll, then disarm auto-merge, as [ship Phase 7 fix step 4](../SKILL.md#phase-7-poll-for-merge-and-cleanup) says, so no poll tick syncs or pushes while you work.
+2. Arm a Monitor with `timeout_ms: 1800000` (the default 5 minutes kills a 25-minute wait) on `bash "${CLAUDE_PLUGIN_ROOT}/scripts/monitor-pr-checks.sh" <PR> --interval 60 --max-polls 25` (the plugin root rule at the top of this file applies). **Grok Build:** run the same command in a background Shell and use **AwaitShell** with `pattern` `^(CHECKS|TIMEOUT|MERGED|CLOSED|READY RUN|CONFLICTING|LEFT|DUPLICATE)`; when AwaitShell returns and that Shell is still running, re-await it. There is no TaskStop there: stop the watch with `kill` on the pid `pgrep -f 'monitor-pr-checks.sh <PR> '` prints.
+3. While it waits, prepare the fix locally. A local commit is allowed; do not push.
+4. When the fix only deletes words from `.md` files and fixes exactly one red check, commit it with the `CI-Red-Fix:` trailer (`check=`, `test=`, `row=`, `token=`, `local-pass=`) that [risk-tier-and-fix-rounds.md item 4](../../review/references/risk-tier-and-fix-rounds.md#fix-commit-targeted-round) defines; a batched push fixing two or more reds carries no trailer and gets the full panel.
+5. Read the monitor's TERMINAL LINE, not its exit code (exit 1 and exit 0 each cover several unrelated states), and read on until the watch exits: lines printed after it belong to it.
+   - `CHECKS SETTLED WITH NON-PASS — …`: that line is cut at 160 characters, so re-read the full list with `gh pr checks <PR> --json name,bucket --jq '.[] | select(.bucket=="fail" or .bucket=="cancel") | .name'`. Skip each check the watch annotated `SOLEUR_RED_ON_MAIN verdict=red-on-main check="<name>"` ([red-on-main-quarantine.md](./red-on-main-quarantine.md)); fix every other one, then push them all in ONE push.
+   - `TIMEOUT — …`: re-arm the watch once (step 2). On a second `TIMEOUT`, do not push: keep the fix local and auto-merge disarmed, tell the operator in plain words which checks are still running (the `pending` names from `gh pr checks <PR> --json name,bucket`), and follow [the stalled-run reading in ready-run-wait.md](./ready-run-wait.md#reading-a-ready-prs-red-test-phase-7-poll-monitor-triage-admin-merge).
    - any other terminal line: no push. Report the line and follow the recovery it names.
+   - no terminal line (the watch ended silently): it died. Confirm `pgrep -f 'monitor-pr-checks.sh <PR> '` prints nothing, then re-arm once; a second silent end counts as a second `TIMEOUT`.
 
 After the push: the review fix round, then the arm check, then re-arm, then restart the Phase 7 poll. One batched push is one `fix_attempt_count`; a red on the next run is the next `fix_attempt_count`. The wait belongs to step 4a, after the poll's exit; the poll itself still exits at the first failing required check.
