@@ -256,3 +256,29 @@ with `No such file or directory`.
   written.
 - **Prevention:** Already covered: treat a brief's state claims as preconditions and check each
   `#N` state with `gh` before writing it into an artifact.
+
+**The plan-time rulings inherited the brief's framing.** The brief's "transient upstream heartbeat,
+not a code defect" carried into rulings A and B as an exoneration ("so the PR's code is not the
+cause"), "upstream serving outage", a step start read as the job start (06:29:18), and the wrong gap
+for lesson 1. Four review seats refuted each with one command.
+
+- **Recovery:** The CTO agent re-ruled D1–D4 (decision-challenges.md Addendum); the learning, plan
+  and tasks were amended.
+- **Prevention:** Already covered: for each causal sentence a brief hands you, name and run the
+  command that would falsify it before it reaches a ruling.
+
+**The first fix commit added a new false claim, and the title kept the old one.** It named "Deploy via
+webhook" (06:29:21) as the first host contact, although the lock probe (06:29:18) came first and hit a
+different host. The title still said the diff was not the cause after the body had been hedged.
+
+- **Recovery:** The fix-round seats caught both; the learning was retitled and renamed.
+- **Prevention:** Already covered: grade a fix commit as its own change, and sweep a correction by
+  the claim's subject (here, every exoneration, title included), not by its old wording.
+
+**`gh issue create` was refused three times by the filing hook.** No milestone, no filing exit, and a
+`--body-file` given as `$S/…`, which the hook cannot expand.
+
+- **Recovery:** Re-filed with `--milestone "Post-MVP / Later"`, `--label meta/machinery` and a literal
+  absolute body path (#13732, #13733).
+- **Prevention:** Already hook-enforced; write the body file in its own step and pass its literal
+  absolute path.
