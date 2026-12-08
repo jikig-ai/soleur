@@ -103,7 +103,7 @@ docker detour depends on when the detour started, which was not recorded. Until 
 > too, so a later raise in the same shell fails with "Operation not permitted". Use `ulimit -S -s`.
 > `review-scan-gate.sh` now raises the soft limit to `unlimited` (falling back to the hard limit)
 > inside the subshell that runs semgrep. The plan's Research Reconciliation holds the measurement;
-> `knowledge-base/project/specs/feat-one-shot-live-verify-runner-13706/ac9-evidence.md` holds the
+> `knowledge-base/project/specs/archive/20261208-215445-feat-one-shot-live-verify-runner-13706/ac9-evidence.md` holds the
 > gate run and the negative control.
 
 ## 4. live-verify cannot run on the ubuntu-26.04 runner (#13706)
