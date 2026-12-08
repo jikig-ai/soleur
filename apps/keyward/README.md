@@ -29,7 +29,7 @@ Everything lives in `$KEYWARD_HOME` (default `~/.config/keyward`, mode 0700). Th
 |---|---|---|
 | `admin-full.key` | `keygen` | password manager |
 | `admin-lock.key` | `keygen` | password manager. It can only `lock`, so it can sit on a second device. |
-| `age-identity.txt` | `keygen` | **offline**, kept apart from the admin keys. Delete the local copy after backing it up. `ack-recovery` reads it from stdin. |
+| `age-identity.txt` | `keygen` (post-quantum ML-KEM-768 + X25519; needs age 1.3+) | **offline**, kept apart from the admin keys. Delete the local copy after backing it up. `ack-recovery` reads it from stdin. |
 | `deploy-token` | the operator, in the dashboard | none: a lost token is re-minted |
 | `custodians` | the operator | none |
 

@@ -5,10 +5,12 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  AGE_RECIPIENT_RE,
   AdminError,
   AdminRefusal,
   FIRST_MIGRATIONS,
   HELP,
+  KEYGEN_AGE_ARGS,
   WATCH_TRIGGER_EVENT,
   UsageError,
   ackRecoveryCore,
@@ -406,6 +408,16 @@ describe("keyward-admin deploy checks", () => {
     const tf = readFileSync(join(import.meta.dir, "../../infra/worker.tf"), "utf8");
     const block = tf.match(/migrations = \{([^}]*)\}/)?.[1] ?? "";
     expect(block.replace(/\s+/g, " ").trim()).toBe(`new_tag = "${FIRST_MIGRATIONS.new_tag}" new_sqlite_classes = ${JSON.stringify(FIRST_MIGRATIONS.new_sqlite_classes)}`);
+  });
+
+  test("keygen makes a post-quantum age identity and accepts only its recipient", () => {
+    // age 1.3+ takes -pq; an older age rejects the flag, so keygen fails closed.
+    expect(KEYGEN_AGE_ARGS).toEqual(["-pq"]);
+    // Synthetic recipients: hybrid ML-KEM-768 + X25519 is "age1pq1" + 1952 bech32 chars.
+    expect(AGE_RECIPIENT_RE.test(`age1pq1${"q".repeat(1952)}`)).toBe(true);
+    expect(AGE_RECIPIENT_RE.test(`age1pq1${"q".repeat(1951)}`)).toBe(false);
+    expect(AGE_RECIPIENT_RE.test(`age1${"q".repeat(58)}`)).toBe(false); // classic X25519
+    expect(AGE_RECIPIENT_RE.test(`age1pq1${"b".repeat(1952)}`)).toBe(false); // b is not bech32
   });
 
   test("keygen's sweep removes only stale .keygen-* temp dirs", () => {
