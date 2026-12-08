@@ -46,6 +46,10 @@ source "${_JHG_REPO}/scripts/lib/tunnel-config-read.sh"
 
 JUMP_GATE_BASTION_SSH_SERVICE="ssh://10.0.1.70:22"
 JUMP_GATE_CI_KEY_ADDR="tls_private_key.ci_ssh"
+# A plan that DELETES the bastion server (a replace: user_data, image and location are ForceNew) cuts the jump just as a
+# key rotation does, wherever it is applied, so C2 covers it too (review 2026-12-08, #21: the DR-1 sweep marks only a
+# literal -replace). A create alone (birth, recovery of a server already gone) deletes nothing and needs no read.
+JUMP_GATE_BASTION_ADDR="hcloud_server.bastion"
 
 # _jhg_say <verdict> <cause>: the verdict on stdout, its measured cause on stderr.
 _jhg_say() { printf 'jump_holder_verdict: %s cause=%s\n' "$1" "$2" >&2; echo "$1"; }
@@ -113,7 +117,7 @@ _jhg_remedy() {
 }
 
 ci_key_rotation_gate() {
-  local plan="${1:-}" root="${2:-$_JHG_REPO}" g=ci_key_rotation_gate touched v
+  local plan="${1:-}" root="${2:-$_JHG_REPO}" g=ci_key_rotation_gate touched bdel v what
   local tail="This apply has not run."
   # A real zero-change plan has NO resource_changes key (`terraform show -json` omits the empty list; measured on
   # Terraform 1.17.2 with a -target that resolves to nothing), so absence reads as []. What is refused is a file that is
@@ -126,19 +130,27 @@ ci_key_rotation_gate() {
   touched="$(jq --arg k "$JUMP_GATE_CI_KEY_ADDR" '[(.resource_changes // [])[]
       | select(.address == $k or (.address | startswith($k + "[")))
       | select(.change.actions | any(. == "delete" or . == "create"))] | length' < "$plan" 2>/dev/null)" || touched=""
-  if [[ ! "$touched" =~ ^[0-9]+$ ]]; then
-    echo "::error::${g}: ABORT — unevaluated: the plan's ${JUMP_GATE_CI_KEY_ADDR} actions did not evaluate. ${tail}"
+  bdel="$(jq --arg k "$JUMP_GATE_BASTION_ADDR" '[(.resource_changes // [])[]
+      | select(.address == $k or (.address | startswith($k + "[")))
+      | select(.change.actions | any(. == "delete"))] | length' < "$plan" 2>/dev/null)" || bdel=""
+  if [[ ! "$touched" =~ ^[0-9]+$ || ! "$bdel" =~ ^[0-9]+$ ]]; then
+    echo "::error::${g}: ABORT — unevaluated: the plan's ${JUMP_GATE_CI_KEY_ADDR} or ${JUMP_GATE_BASTION_ADDR} actions did not evaluate. ${tail}"
     return 1
   fi
-  if [[ "$touched" -eq 0 ]]; then
-    echo "${g}: PASS — the plan neither deletes nor creates ${JUMP_GATE_CI_KEY_ADDR} (no live read)."
+  if [[ "$touched" -eq 0 && "$bdel" -eq 0 ]]; then
+    echo "${g}: PASS — the plan neither deletes nor creates ${JUMP_GATE_CI_KEY_ADDR} and deletes no ${JUMP_GATE_BASTION_ADDR} (no live read)."
     return 0
   fi
   v="$(jump_holder_verdict "$root")"   # its cause line (stderr) lands in the log above the ABORT
   if [[ "$v" == clear ]]; then
-    echo "${g}: PASS — the plan rotates ${JUMP_GATE_CI_KEY_ADDR} (${touched} instance change(s)) and the jump holder is clear: committed a web host, live ssh. not the bastion."
+    echo "${g}: PASS — the plan changes ${JUMP_GATE_CI_KEY_ADDR} (${touched}) or deletes ${JUMP_GATE_BASTION_ADDR} (${bdel}) and the jump holder is clear: committed a web host, every live ssh. rule its address."
     return 0
   fi
-  echo "::error::${g}: ABORT — ${v:-<empty verdict>}: the plan deletes or creates ${JUMP_GATE_CI_KEY_ADDR} while $(_jhg_why "$v"). The bastion bakes this key as soleur-jump's and is never re-rendered, so rotating it while it may hold the jump cuts every CI jump. $(_jhg_remedy "$v") ${tail}"
+  if [[ "$bdel" -gt 0 ]]; then
+    what="the plan deletes ${JUMP_GATE_BASTION_ADDR} (a replace) while $(_jhg_why "$v"); destroying the host that may hold the jump cuts every CI jump."
+  else
+    what="the plan deletes or creates ${JUMP_GATE_CI_KEY_ADDR} while $(_jhg_why "$v"). The bastion bakes this key as soleur-jump's and is never re-rendered, so rotating it while it may hold the jump cuts every CI jump."
+  fi
+  echo "::error::${g}: ABORT — ${v:-<empty verdict>}: ${what} $(_jhg_remedy "$v") ${tail}"
   return 1
 }

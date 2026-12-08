@@ -162,6 +162,8 @@ pin() {
 }
 
 # Every jump and target block carries these (Guard 1's per-host rows).
+# Keepalive 30 s x 6 = 180 s of silence before ssh drops a hop (review 2026-12-08, K): the pre-J-a Terraform
+# forward used 30 x 6, and a 60 s budget would cut a luks cutover or remote-exec through a 60-180 s stall.
 common() { # <user> <alias> <alg> <identity>
   printf '  User %s\n' "$1"
   printf '  IdentityFile %s\n' "$4"
@@ -170,7 +172,7 @@ common() { # <user> <alias> <alg> <identity>
   printf '  %s\n' 'UpdateHostKeys no' 'KnownHostsCommand none'
   printf '  HostKeyAlias %s\n  HostKeyAlgorithms %s\n' "$2" "$3"
   printf '  ForwardAgent no\n  PermitLocalCommand no\n  ControlMaster no\n  ControlPath none\n  CheckHostIP no\n'
-  printf '  ServerAliveInterval 15\n  ServerAliveCountMax 4\n  ConnectTimeout 15\n'
+  printf '  ServerAliveInterval 30\n  ServerAliveCountMax 6\n  ConnectTimeout 15\n'
 }
 
 emit_config() {

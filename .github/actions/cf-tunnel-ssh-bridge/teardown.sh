@@ -147,7 +147,7 @@ if [[ -n "$kf" ]]; then
   if safe_path "$kf"; then scrub "$kf"; else echo "keyfile_path_invalid (not shredded)"; fi
 fi
 if [[ "$cfg_ok" == 1 ]]; then
-  for f in "$cfg" "$cfg.known_hosts" "$cfg.dial.log" "$cfg.forward.log" "$cfg.forward.rc" "$cfg.forward.pid"; do
+  for f in "$cfg" "$cfg.known_hosts" "$cfg.dial.log" "$cfg.login.log" "$cfg.forward.log" "$cfg.forward.rc" "$cfg.forward.pid"; do
     scrub "$f"
   done
 fi

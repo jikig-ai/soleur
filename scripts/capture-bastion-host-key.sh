@@ -120,7 +120,10 @@ mkdir -p "$(dirname "$OUT")"
 OUT_TMP="$(mktemp "$(dirname "$OUT")/.pin.XXXXXX")"   # no predictable $$-suffixed write target
 assert_fixture_dir "$WORK"
 assert_fixture_dir "$OUT_TMP"
-cp "$WORK/pin" "$OUT_TMP" && mv -f "$OUT_TMP" "$OUT"
+# Two statements, not an && list: under set -e a failing non-final member of an && list does not stop the script
+# (review 2026-12-08, P3-b), which would then print "wrote" for a pin it never wrote.
+cp "$WORK/pin" "$OUT_TMP"
+mv -f "$OUT_TMP" "$OUT"
 
 # ── 5. next commands ─────────────────────────────────────────────────────────────────────────────────────────────
 echo "wrote $OUT"

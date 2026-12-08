@@ -182,7 +182,10 @@ CENSUS_MIN_FILES="${NO_TOFU_CENSUS_MIN_FILES:-900}"
 
 # The dial arm's allow-list (path|expected-count|reason). A zero-hit entry is RED; so is a count that grew.
 DIAL_ALLOWLIST="$(cat <<'ALLOW'
-.github/actions/cf-tunnel-ssh-bridge/action.yml|3|header and comments describing the generated ProxyJump/ProxyCommand route; the bridge dials only through the generated config
+.github/actions/cf-tunnel-ssh-bridge/action.yml|5|header and comments describing the generated ProxyJump/ProxyCommand route, and the one cloudflared listener for ssh.; the bridge dials only through the generated config
+apps/web-platform/infra/tunnel.tf|1|comment naming the bridge's cloudflared listener for the ssh. route
+apps/web-platform/infra/git-data-cutover.sh|1|its -W banner read goes through the bridge's generated config (WEB_HOST_SSH = ssh -F <config>)
+apps/web-platform/infra/scripts/jump-dial-probe.sh|1|its -W banner read goes through the generated config (ssh -F "$CFG" ... jump)
 apps/web-platform/infra/git-data-container-probe.sh|1|runs ON a web host (inside the app container) and dials git-data directly over the private NIC with its own pinned known_hosts; never a CI dial
 apps/web-platform/infra/server.tf|1|comment: Terraform's Go SSH client ignores ssh_config and its proxy directives
 scripts/encryption-posture-ledger.json|1|the git-data ledger row names the generated ProxyJump route (J-a)
@@ -209,7 +212,12 @@ for _x in "${OVERRIDE_EXEMPT[@]}"; do OVR_PATHSPEC+=(":(exclude)${_x%%|*}"); don
 P_W="-""W[[:space:]]*10\\.0\\.1\\.[0-9]{1,3}:22"
 P_HKA="host""keyalias[= ]+(web-1|web-2|bastion|git-data)"
 P_PROXY="proxy""(jump|command)"
-P_ROOTLO="root""@127\\.0\\.0\\.1"
+P_ROOTLO="root""@(127\\.0\\.0\\.1|localhost)"
+# Review 2026-12-08 (#20): the same raw dial spelled another way, and a second listener for the ssh. route.
+P_LROOT="(^|[[:space:]])-""l[[:space:]]+root([[:space:]]|\$)"
+P_LPORT="(^|[[:space:]])-""p[[:space:]]*22[0-9]{2}([^0-9]|\$)"
+P_CFSSH="--host""name[[:space:]]+[\"']?ssh\\."
+P_WVAR="-""W[[:space:]]*\"?\\\$\\{?[A-Za-z_]+\\}?:22"
 P_NAT="--to""-ports[[:space:]]+22[0-9]{2}"
 P_OVR="-""o[[:space:]]*[\"']?(strict""hostkeychecking[= ](no|accept-new|off)|user""knownhostsfile=|global""knownhostsfile=|host""keyalgorithms=|known""hostscommand=)"
 P_J="(^|[[:space:]\"'])-""J[[:space:]]"   # case-SENSITIVE: `-j REDIRECT` is iptables, not a jump
@@ -226,7 +234,7 @@ declare -A DHITS=()
 while IFS= read -r -d '' path && IFS= read -r _m; do
   DHITS["$path"]=$(( ${DHITS[$path]:-0} + 1 ))
 done < <(git -C "$ROOT" grep --untracked -I -i -E --no-color -o -z \
-  -e "$P_W" -e "$P_HKA" -e "$P_PROXY" -e "$P_ROOTLO" -e "$P_NAT" "${DIAL_PATHSPEC[@]}" || true)
+  -e "$P_W" -e "$P_HKA" -e "$P_PROXY" -e "$P_ROOTLO" -e "$P_NAT" -e "$P_LROOT" -e "$P_LPORT" -e "$P_CFSSH" -e "$P_WVAR" "${DIAL_PATHSPEC[@]}" || true)
 
 declare -A DALLOWED=()
 while IFS='|' read -r a_path a_count a_reason; do
@@ -245,8 +253,8 @@ while IFS='|' read -r a_path a_count a_reason; do
 done <<< "$DIAL_ALLOWLIST"
 for path in "${!DHITS[@]}"; do
   [[ -n "${DALLOWED[$path]:-}" ]] && continue
-  _red "$path: ${DHITS[$path]} raw SSH dial hit(s) outside the generator (guard 2: -W to a private host, a fleet HostKey-Alias, a proxy directive, a login to 127.0.0.1, or a --to-ports 22NN NAT). Every CI hop is dialled through .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh's generated config."
-  git -C "$ROOT" grep --untracked -I -i -n -E --no-color -e "$P_W" -e "$P_HKA" -e "$P_PROXY" -e "$P_ROOTLO" -e "$P_NAT" -- "$path" 2>/dev/null | sed 's/^/    /' >&2 || true
+  _red "$path: ${DHITS[$path]} raw SSH dial hit(s) outside the generator (guard 2: -W to a private host, a fleet HostKey-Alias, a proxy directive, a login to 127.0.0.1/localhost or -l root, a -p 22NN, a --to-ports 22NN NAT, a second --hostname ssh. listener, or a -W to a variable host). Every CI hop is dialled through .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh's generated config."
+  git -C "$ROOT" grep --untracked -I -i -n -E --no-color -e "$P_W" -e "$P_HKA" -e "$P_PROXY" -e "$P_ROOTLO" -e "$P_NAT" -e "$P_LROOT" -e "$P_LPORT" -e "$P_CFSSH" -e "$P_WVAR" -- "$path" 2>/dev/null | sed 's/^/    /' >&2 || true
 done
 
 ovr="$( { git -C "$ROOT" grep --untracked -I -i -n -E --no-color -e "$P_OVR" "${OVR_PATHSPEC[@]}" || true

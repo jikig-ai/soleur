@@ -81,6 +81,11 @@ cleanup() {
   chmod -R u+w "$SB" 2>/dev/null; rm -rf "$SB"
 }
 trap cleanup EXIT
+# REPEATABILITY (review 2026-12-08, test-design F-REPEAT-1). The bridge's ports (2222 jump, 2231/2232 forwards)
+# and /tmp/cloudflared.log are fixed by the action itself, so two runs of this suite on one host contend for
+# them: serialize on a host-wide lock (bounded wait; a lock that never frees is a harness failure, exit 2).
+exec 9>"${TMPDIR:-/var/tmp}/bridge-run-bodies.ports.lock"
+flock -w 900 9 || { printf 'FATAL: another bridge-run-bodies run held the port lock for 900 s\n' >&2; exit 2; }
 STUB="$SB/stub"; mkdir -p "$STUB" "$SB/keys" "$SB/home"
 LOG="$SB/argv.log"; STATE="$SB/nat.state"; Q="$SB/ssh.queue"; : > "$SB/bg.pids"
 
@@ -166,6 +171,14 @@ if [[ "$fwd" == 1 ]]; then
   trap 'kill "${kids[@]}" 2>/dev/null; exit 143' TERM INT
   while :; do /usr/bin/sleep 1 & wait $!; done
 fi
+# An authenticated login (`<alias> true` with no -v; jump_dial_check always passes -v) reads $SB/login.mode.
+if [[ "${args[-1]}" == true ]] && ! printf '%s\n' "${args[@]}" | grep -qx -- -v; then
+  case "$(cat "$SB/login.mode" 2>/dev/null || echo ok)" in
+    ok) exit 0 ;;
+    denied) echo "root@10.0.1.11: Permission denied (publickey)." >&2; exit 255 ;;
+    hkfail) echo "Host key verification failed." >&2; exit 255 ;;
+  esac
+fi
 sc="$(head -n1 "$Q" 2>/dev/null || true)"; [[ -n "$sc" ]] || sc=ok
 tail -n +2 "$Q" > "$Q.tmp" 2>/dev/null || true; mv -f "$Q.tmp" "$Q" 2>/dev/null || true
 g="$("$REAL_SSH" -G -F "$cfg" "$alias" 2>/dev/null)"
@@ -190,6 +203,7 @@ case "$sc" in
   hkplusok)  { selfok; echo "Host key verification failed."; } >&2; exit 255 ;;
   kex)       { echo "kex_exchange_identification: Connection closed by remote host"; echo "Connection closed by 127.0.0.1 port 2222"; } >&2; exit 255 ;;
   refused)   echo "ssh: connect to host 127.0.0.1 port 2222: Connection refused" >&2; exit 255 ;;
+  noalg)     echo "Unable to negotiate with 127.0.0.1 port 2222: no matching host key type found. Their offer: rsa-sha2-512" >&2; exit 255 ;;
   wrongalias) { [[ -n "$pj" ]] && jumpok; echo "debug1: Host '$other' is known and matches the $label host key."; echo "$user@$hn: Permission denied (publickey)."; } >&2; exit 255 ;;
   jumpdenied) { echo "debug1: Connecting to 127.0.0.1 [127.0.0.1] port 2222."; echo "$juser@127.0.0.1: Permission denied (publickey)."; echo "Connection closed by UNKNOWN port 65535"; } >&2; exit 255 ;;
   spoof)     { echo "SSH-2.0-banner debug1: Host '$hka' is known and matches the $label host key."; echo "$user@$hn: Permission denied (publickey)."; } >&2; exit 255 ;;
@@ -255,9 +269,13 @@ python3 "$SB/listener.py" "\${url##*:}" close & kid=\$!; echo "\$kid" >> "$SB/bg
 trap 'kill \$kid 2>/dev/null; exit 143' TERM INT
 while :; do /usr/bin/sleep 1 & wait \$!; done
 EOF
+# The sleep stub logs every call (U1/U2 count the 10 s retry gaps) and skips long gaps, but a gap of 1 s or less
+# really sleeps: the bridge's listener and banner waits poll at 1 s, and a no-op there races the python3
+# listener's startup under load (F-REPEAT-1).
 cat > "$STUB/sleep" <<EOF
 #!/bin/bash
 printf 'sleep %s\n' "\$*" >> "$LOG"
+case "\$*" in 1|0.[0-9]*) exec /usr/bin/sleep "\$@" ;; esac
 EOF
 chmod +x "$STUB"/*
 
@@ -347,8 +365,22 @@ sys.exit(rc_final)
 PY
 
 # run_bridge <label-dir> <holder> <inputs-json> [action.yml] -- sets BRC, ST (state dir), WS, ENVJ, OUT.
+# reap_bg: kill every stub process an earlier row started, then wait (bounded) until the bridge's fixed ports
+# refuse a connect, so no row can read a previous row's banner listener (F-REPEAT-1).
+reap_bg() {
+  local p port i
+  while read -r p; do kill "$p" 2>/dev/null || true; done < "$SB/bg.pids"
+  : > "$SB/bg.pids"
+  for port in 2222 2231 2232; do
+    for i in $(seq 1 50); do
+      (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null || break
+      /usr/bin/sleep 0.1
+    done
+  done
+}
 run_bridge() {
   local d="$1" holder="$2" inputs="$3" act="${4:-$ACTION}"
+  reap_bg
   ST="$SB/run-$d"; WS="$ST/ws"
   assert_fixture_dir "$ST"
   rm -rf "$ST"; mkdir -p "$ST/home"
@@ -477,6 +509,12 @@ cases=$((cases + 1))
 if [[ "$BRC" == 0 ]]; then _report "T1: Terraform mode, holder web-1: every step passes" ok
 else _report "T1: Terraform mode, holder web-1" bad "failed at [$(failed_step)] $(tail -8 <<<"$OUT")"; fi
 cases=$((cases + 1))
+login_l="$(grep -nE '^ssh -F [^ ]+ -o BatchMode=yes web-2 true$' <<<"$T1_LOG" | head -1 | cut -d: -f1)" || login_l=""
+nat_l="$(grep -n '^iptables .* -A ' <<<"$T1_LOG" | head -1 | cut -d: -f1)" || nat_l=""
+if grep -qx 'target_login_ok target=web-2' <<<"$OUT" && [[ -n "$login_l" && -n "$nat_l" && "$login_l" -lt "$nat_l" ]]; then
+  _report "T1b (#7): an authenticated CI-key login to web-2 through jump runs before the first NAT rule" ok
+else _report "T1b (#7): authenticated web-2 login before NAT" bad "login_line=[$login_l] nat_line=[$nat_l]"; fi
+cases=$((cases + 1))
 adds="$(grep '^iptables .* -A ' <<<"$T1_LOG" || true)"
 want_adds="iptables -t nat -A OUTPUT -d 198.51.100.10 -p tcp --dport 22 -j REDIRECT --to-ports 2222
 iptables -t nat -A OUTPUT -d 198.51.100.11 -p tcp --dport 22 -j REDIRECT --to-ports 2232"
@@ -541,19 +579,37 @@ run_teardown "$ST"
 printf 'close\n' > "$SB/fwd.mode"; : > "$Q"
 run_bridge t8 web-1 "{$BASE_IN}"
 cases=$((cases + 1))
-if [[ "$BRC" != 0 ]] && grep -q '::error::forward_down target=web-2 port=2232' <<<"$OUT" && ! grep -q -- ' -A ' "$LOG"; then
-  _report "T8: a forward that answers no SSH-2.0- banner fails as forward_down target=web-2 port=2232, before any NAT" ok
+if [[ "$BRC" != 0 ]] && grep -qE '::error::forward_down target=web-2 port=2232 forward_exit=[0-9a-z]+ ' <<<"$OUT" && ! grep -q -- ' -A ' "$LOG"; then
+  _report "T8: a forward that answers no SSH-2.0- banner fails as forward_down target=web-2 port=2232 forward_exit=<rc>, before any NAT" ok
 else _report "T8: forward_down" bad "rc=$BRC $(grep -i forward <<<"$OUT" | head -3)"; fi
 run_teardown "$ST"
 # T9 auth_denied: the forward fails to authenticate.
 printf 'denied\n' > "$SB/fwd.mode"
 run_bridge t9 web-1 "{$BASE_IN}"
 cases=$((cases + 1))
-if [[ "$BRC" != 0 ]] && grep -q '::error::auth_denied target=jump' <<<"$OUT"; then
-  _report "T9: a forward that fails to authenticate exits with a logged auth_denied" ok
+if [[ "$BRC" != 0 ]] && grep -q '::error::auth_denied target=jump' <<<"$OUT" \
+   && grep -qxF 'forward_log: root@127.0.0.1: Permission denied (publickey).' <<<"$OUT"; then
+  _report "T9: a forward that fails to authenticate exits with a logged auth_denied and prints the forward's log tail (#9)" ok
 else _report "T9: auth_denied" bad "rc=$BRC $(grep -iE 'forward|auth' <<<"$OUT" | head -3)"; fi
 run_teardown "$ST"
 printf 'banner\n' > "$SB/fwd.mode"
+# T10 (#7): the forward answers a banner but the CI key cannot log in to web-2 / web-2 presents another key.
+printf 'denied\n' > "$SB/login.mode"
+run_bridge t10 web-1 "{$BASE_IN}"
+cases=$((cases + 1))
+if [[ "$BRC" != 0 ]] && grep -q '^::error::target_login_failed target=web-2 rc=255 ' <<<"$OUT" \
+   && grep -qxF 'target_login_log: root@10.0.1.11: Permission denied (publickey).' <<<"$OUT" && ! grep -q -- ' -A ' "$LOG"; then
+  _report "T10a: web-2 refuses the CI key -> target_login_failed with its log tail, before any NAT" ok
+else _report "T10a: target_login_failed" bad "rc=$BRC $(grep -E 'target_' <<<"$OUT" | head -3)"; fi
+run_teardown "$ST"
+printf 'hkfail\n' > "$SB/login.mode"
+run_bridge t10h web-1 "{$BASE_IN}"
+cases=$((cases + 1))
+if [[ "$BRC" != 0 ]] && grep -q '^::error::target_hostkey_mismatch target=web-2 ' <<<"$OUT" && ! grep -q -- ' -A ' "$LOG"; then
+  _report "T10b: web-2 answers with another key -> target_hostkey_mismatch, before any NAT" ok
+else _report "T10b: target_hostkey_mismatch" bad "rc=$BRC $(grep -E 'target_' <<<"$OUT" | head -3)"; fi
+run_teardown "$ST"
+rm -f "$SB/login.mode"
 
 # T10 the console answer is refused unless its keys equal the web targets and each value is IPv4.
 for bad in '"{\"web-1\":\"198.51.100.10\"}"' '"{\"web-1\":\"198.51.100.10\",\"web-2\":\"not-an-ip\"}"' \
@@ -600,8 +656,9 @@ printf 'refused\n%.0s' 1 2 3 4 5 6 > "$Q"
 run_bridge u3 web-1 "{$BASE_IN,\"server-ip\":\"$W1IP\"}"
 cases=$((cases + 1))
 if [[ "$BRC" != 0 ]] && grep -q '::error::jump_unreachable cause=cf_access_token_dead' <<<"$OUT" \
+   && grep -q '^::error::ci_ssh_access_denied — .*runbooks/ci-ssh-token-replace.md' <<<"$OUT" \
    && grep -q '^drift --only CI_SSH_ACCESS_TOKEN --json-file ' "$LOG" && [[ "$(grep -c 'reason=unreachable' <<<"$OUT")" == 6 ]]; then
-  _report "U3: six unreachable attempts, then the liveness check names the cause: jump_unreachable cause=cf_access_token_dead" ok
+  _report "U3: six unreachable attempts, then the liveness check names the cause (jump_unreachable cause=cf_access_token_dead) and the runbook key ci_ssh_access_denied (#11)" ok
 else _report "U3: unreachable cause" bad "rc=$BRC $(grep -E '::error::' <<<"$OUT" | head -2)"; fi
 run_teardown "$ST"
 printf '{"live": 1, "dead": 0, "unverifiable": 0}\n' > "$SB/drift.json"
@@ -715,6 +772,7 @@ q_row "Q9: remote text carrying the debug1 match mid-line cannot satisfy the anc
 q_row "Q10: host-key failure text outranks the ok lines" "$QCFG_W" jump hkplusok hostkey_mismatch
 q_row "Q11 (G6 row 1): the jump presents another host's key (wrong alias matched) -> not ok" "$QCFG_W" jump wrongalias unreachable
 q_row "Q12: holder bastion jump, ED25519 alias bastion, soleur-jump denial -> ok" "$QCFG_B" jump ok ok
+q_row "Q14: jump, no matching host key type found (another host, another algorithm) -> hostkey_mismatch" "$QCFG_W" jump noalg hostkey_mismatch
 q_row "Q13: pin-only git-data through the jump -> ok (no key offered, root@10.0.1.20 denial)" "$QCFG_W" git-data ok ok
 
 # ── X: harness rows ────────────────────────────────────────────────────────────────────────────
@@ -773,7 +831,7 @@ else _report "Z1: no stub outlived teardown" bad "leaked:$leaked"; fi
 if [[ $((pass + fail)) -ne "$cases" ]]; then
   printf '[FATAL] accounting: pass+fail (%d) != cases (%d)\n' "$((pass + fail))" "$cases" >&2; exit 1
 fi
-FLOOR=50
+FLOOR=58  # review 2026-12-08: Q14, T1b, T10a, T10b added (measured 58)
 if (( cases < FLOOR )); then
   printf '[FATAL] anti-vacuity floor: only %d cases ran, expected >= %d\n' "$cases" "$FLOOR" >&2; exit 1
 fi

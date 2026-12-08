@@ -1122,8 +1122,8 @@ The addendum describes J-a's state (holder web-1, gates armed) as true at merge,
   Gate: no-inflight-run workspaces-luks-verify.yml
   Gate: no-inflight-run apply-deploy-pipeline-fix.yml
 - Hold: Operator-authorizes: the merge of J-a (one typed go naming `gh pr merge 13684 --squash`)
-- Hold: after the merge, no other PR merges to main until the push-apply's SSH stage is green on the generator: `gh run watch <id> --exit-status`, then the log holds `jump_up attempt=` with `reason=ok holder=web-1` and no `forward_down`; red means the rehearsed revert PR, whose own push-apply runs the old bridge
-- Hold: no bash-mode bridge caller (`git-data-cutover.yml`, `workspaces-luks-cutover.yml`, `workspaces-luks-verify.yml`) is dispatched until the probe prints `verdict=PASS`
+- Hold: after the merge, no other PR merges to main until the push-apply's SSH stage is green on the generator: auto-merge is disarmed (`gh pr merge <n> --disable-auto`) on every open PR touching either apply workflow's `paths` before the merge, then `gh run watch <id> --exit-status`, then the log holds `jump_up attempt=` with `reason=ok holder=web-1`, `forward_up target=web-2 port=2232` and `target_login_ok target=web-2` (positive lines: the step body is echoed, so an absent `forward_down` proves nothing); red means the rehearsed revert PR, whose own push-apply runs the old bridge
+- Hold: no bash-mode bridge caller (`git-data-cutover.yml`, `workspaces-luks-cutover.yml`, `workspaces-luks-verify.yml`) is dispatched until the probe prints `verdict=PASS`; the probe is dispatched on the merge day, before the next 04:41 UTC `workspaces-luks-verify.yml` cron (which no hold stops); a second `verdict=FAIL`, or a red cron run that day with the probe failing, is a revert trigger (runbook "Reverting J-a")
 - Hold: Operator-authorizes: the dispatch of `jump-dial-probe.yml` (`gh workflow run jump-dial-probe.yml --ref main`, then `gh run watch <id> --exit-status` and `gh run view <id> --log | grep -m1 'SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict='`), its own typed go
 
 ## Class R Checks
@@ -1247,3 +1247,23 @@ The addendum describes J-a's state (holder web-1, gates armed) as true at merge,
 - The pin-shape test is RED on the draft by design. Do not "fix" it with a synthesized key line.
 - #12880 (git-data nftables SSH source allowlist) must admit the jump holder's private address; J-b's flip moves it to `10.0.1.70`.
 - Edit instructions are anchored on step `name:` values. The line numbers in `### Relevant files` move once the PR edits earlier lines.
+
+## Review amendments (2026-12-08)
+
+The soleur:review round changed this plan in place of the sections above where they conflict. Rulings: the spec's
+`cto-review-rulings-2026-12-08.md` (Ruled by CTO agent, 2026-12-08). Record: ADR-327, "Amendment — 2026-12-08".
+Findings and dispositions: the spec's `review-ledger.md`.
+
+- **D2 supersedes F1's variable and R12.** The holder is `local.jump_holder = "web-1"` in `tunnel.tf`. No
+  `variable "jump_holder"`, no R12 precondition or locals, no override tftests; `required_version` stays `>= 1.7`.
+  `jump-holder.sh` lexes the tunnel.tf line, and its suite needs no terraform binary.
+- **D1 supersedes the R10 host-key refusal.** The replace gate's per-address table admits the bastion host key only as
+  exactly no-op; the TOCTOU re-check runs DR-1 only.
+- **D4 amends F3.** The generator's holders are the web targets (a forward port) plus `bastion`.
+- **The verdict** adds `live-unexpected` and a stderr cause line; C2 passes a zero-change plan and prints `::error::`
+  ABORTs with a remedy and `This apply has not run.`
+- **The bridge** logs in with the CI key to each forwarded target before NAT (`target_login_ok`, `target_login_failed`,
+  `target_hostkey_mismatch`), prints the forward's log tail on `forward_down`/`auth_denied`, emits
+  `ci_ssh_access_denied` from the up-check when the token is dead, bounds a dial at 30 s, keeps alive 30 s x 6, and
+  classifies `no matching host key type found` as `hostkey_mismatch`.
+- **The post-merge acceptance** reads positive lines (`forward_up`, `target_login_ok`), not an absent `forward_down`.

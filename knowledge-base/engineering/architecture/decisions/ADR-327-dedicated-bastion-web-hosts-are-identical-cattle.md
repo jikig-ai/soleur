@@ -570,3 +570,25 @@ Ruled by CTO agent, 2026-12-07, in its decision-challenges file). Acts are in `b
   `github -> bastion` C4 edge and a new ledger row move to J-b (R2), because that arm adds a CI SSH destination.
 - **Sequencing.** J-log and J-a both edit this ADR, `bastion.tf`, `model.c4`, the ledger and
   `terraform-target-parity.test.ts`. Whichever merges second rebases and re-runs those checks.
+
+### Amendment — 2026-12-08 (#12867 J-a review)
+
+The bullets above stand as ruled on 2026-12-07. The review's CTO rulings (2026-12-08, D1-D4, in the J-a spec's
+`cto-review-rulings-2026-12-08.md`) change four of them:
+
+- **Role map (D2, supersedes "Role map (F1, R12)").** The holder is `local.jump_holder = "web-1"` in `tunnel.tf`, not a
+  variable, so there is no `TF_VAR_` channel to close: the R12 precondition, its locals and the override tftests are
+  gone, and `required_version` stays `>= 1.7`. A value that is not a role-map key fails the plan at the map index.
+  `scripts/lib/jump-holder.sh` lexes that one line.
+- **The generator (D4, amends "The generator").** The holder set is every web row of the target table (a forward port)
+  plus one `bastion` row, so a flip to web-2 needs no table edit; git-data and any unlisted name refuse as
+  `holder_unknown`. In Terraform mode the bridge also logs in with the CI key to each forwarded web host before any NAT
+  (restoring #9534's end-to-end probe), and every hop keeps alive 30 s x 6.
+- **The pin (D1, amends "The pin").** The replace route admits `tls_private_key.bastion_host_ssh` only as exactly
+  no-op, in the replace gate's per-address table. The separate host-key refusal and its TOCTOU re-call are gone; DR-1
+  is still re-checked at TOCTOU.
+- **DR-1 and C2 (amends "DR-1 and C2").** The verdict compares the live `ssh.` service with the committed holder's
+  address: any other service is `live-unexpected`, never `clear`, and every verdict but `clear` names its cause on
+  stderr. C2 is called at every apply site (D3, upheld), reads a zero-change plan (no `resource_changes`) as a pass, and
+  its ABORT is a `::error::` line with the verdict's remedy. C2 also refuses a plan that deletes `hcloud_server.bastion`
+  unless `clear`, since `user_data` is ForceNew and the DR-1 sweep sees only a literal `-replace`; a create alone passes.

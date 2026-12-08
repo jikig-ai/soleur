@@ -90,12 +90,16 @@ MARK = re.compile(r"""-replace=['"]?(hcloud_server\.bastion|tls_private_key\.bas
 HEREDOC = re.compile(r"""(?<!<)<<-?(?!<)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1""")
 CMDPOS = r"""(?:^|[;&|(!{]|\$\(|\bthen\b|\bdo\b|\belse\b|\bif\b|\btime\b|\s--)\s*!?\s*"""
 # terraform itself, or scripts/lib/doppler-read.sh's tf/tfapply modes (they cd to apps/web-platform/infra first).
-TF = re.compile(CMDPOS + r"""(?P<kw>terraform(?P<chdir>(?:\s+-chdir=(?:"[^"]*"|'[^']*'|[^\s;|&)]+))?)"""
+# An env-assignment prefix (`TF_LOG=x terraform ...`) and a `timeout [-k N] [-s SIG] N` wrapper are read through, and
+# `tofu` is terraform (review 2026-12-08, #16). Any other spelling of an apply is APPLYISH below: a violation, not a skip.
+WRAP = r"""(?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s;|&)]*)\s+)*(?:timeout(?:\s+-[ks]\s*[^\s;|&)]+|\s+--[^\s;|&)]+)*\s+[0-9.]+[smhd]?\s+)?"""
+TF = re.compile(CMDPOS + WRAP + r"""(?P<kw>(?:terraform|tofu)(?P<chdir>(?:\s+-chdir=(?:"[^"]*"|'[^']*'|[^\s;|&)]+))?)"""
                 r"""|(?:bash\s+)?["']?[^\s"']*doppler-read\.sh["']?\s+(?:tf|tfapply))\s+(?P<sub>apply|plan|show)\b""")
 CALL = r"""(?:^|[;&|{(]|\bthen\b|\bdo\b|\belse\b)\s*(if\s+!\s*|!\s*)?(?P<kw>%s)\s+("[^"]*"|'[^']*'|[^\s;|&)]+)(\s*\|\|)?"""
+APPLYISH = re.compile(r"""(?<![\w./$-])(?P<kw>terraform|tofu|\$\{?[A-Za-z_]*TF[A-Za-z0-9_]*\}?)(?=\s)[^;|&\n]*?\s(?P<a>apply)\b""")
 GATE = re.compile(CALL % "ci_key_rotation_gate")
 DR1 = re.compile(CALL % "bastion_replace_jump_refusal")
-CD = re.compile(r"""(?:^|[;&]|\bthen\b)\s*(?P<kw>cd)\s+("[^"]*"|'[^']*'|[^\s;|&)]+)""")
+CD = re.compile(r"""(?:^|[;&(]|\bthen\b|\bdo\b)\s*(?P<kw>cd|pushd)\s+("[^"]*"|'[^']*'|[^\s;|&)]+)""")
 VALOPT = {"-var", "-var-file", "-target", "-replace", "-state", "-state-out", "-backup", "-parallelism", "-lock-timeout", "-out"}
 
 def unq(s):
@@ -214,23 +218,29 @@ def positional(ws):
         pos.append(w)
     return pos
 
-def events_of(run, wd, env):
+def events_of(run, wd, env, coe=False):
     ev = []
     for line in logical_lines(subst(run, env)):
         found = []
         code = code_mask(line)
         for m in CD.finditer(line):
             if code[m.start("kw")]: found.append((m.start(), "cd", unq(m.group(2))))
+        tf_applies = set()
         for m in TF.finditer(line):
             if not code[m.start("kw")]: continue
-            if m.group("kw").startswith("terraform"):
+            if m.group("sub") == "apply": tf_applies.add(m.start("sub"))
+            # The directory is resolved in event order below, so a `cd` earlier on the same line counts (#17).
+            if m.group("kw").startswith(("terraform", "tofu")):
                 chdir = (m.group("chdir") or "").strip()
-                eff = norm(chdir.split("=", 1)[1], wd) if chdir else wd
+                eff = ("chdir", chdir.split("=", 1)[1]) if chdir else ("wd", None)
             else:
-                eff = ROOT_DIR
+                eff = ("root", None)
             seg, out = segment(line[m.end():])
             ws = words(seg)
             found.append((m.start(), m.group("sub"), (eff, ws, out)))
+        for m in APPLYISH.finditer(line):
+            if code[m.start("kw")] and m.start("a") not in tf_applies:
+                found.append((m.start(), "unread", m.group(0)[:80]))
         for kind, rx in (("gate", GATE), ("dr1", DR1)):
             for m in rx.finditer(line):
                 if code[m.start("kw")]:
@@ -240,8 +250,11 @@ def events_of(run, wd, env):
                 wd = norm(data, wd)
                 continue
             if kind in ("apply", "plan", "show"):
-                eff, ws, out = data
+                (how, arg), ws, out = data
+                eff = norm(arg, wd) if how == "chdir" else wd if how == "wd" else ROOT_DIR
                 if kind == "apply":
+                    if "${{" in eff or eff.startswith("$"):
+                        ev.append({"k": "unresolved", "wd": eff}); continue
                     plan = None if ws is None else (positional(ws)[0] if positional(ws) else None)
                     ev.append({"k": "apply", "wd": eff, "plan": norm(plan, eff) if plan else None, "parsed": ws is not None})
                 elif kind == "plan" and ws:
@@ -253,9 +266,12 @@ def events_of(run, wd, env):
                 elif kind == "show" and ws and "-json" in ws and out:
                     pos = positional(ws)
                     if pos: ev.append({"k": "show", "wd": eff, "plan": norm(pos[0], eff), "json": norm(out, wd)})
+            elif kind == "unread":
+                ev.append({"k": "unread", "text": data})
             else:
                 arg, blocking = data
-                ev.append({"k": kind, "wd": wd, "arg": norm(arg, wd) if kind == "gate" else arg, "blocking": blocking})
+                # A gate in a continue-on-error step cannot stop the job (review 2026-12-08, #19).
+                ev.append({"k": kind, "wd": wd, "arg": norm(arg, wd) if kind == "gate" else arg, "blocking": blocking and not coe})
     return ev
 
 def load(path):
@@ -290,12 +306,21 @@ for path in files:
             senv = dict(jenv); senv.update({k: str(v) for k, v in (st.get("env") or {}).items()})
             wd = st.get("working-directory") or jdef or "."
             wd = norm(subst(str(wd), senv), ".")
-            for e in events_of(st["run"], wd, senv):
+            coe = str(st.get("continue-on-error", "false")).strip().lower() not in ("false", "")
+            cond = str(st.get("if", ""))
+            for e in events_of(st["run"], wd, senv, coe):
                 e["step"] = st.get("name") or st.get("id") or "<unnamed>"
+                e["runs_after_failure"] = bool(re.search(r"\b(always|failure)\(\)|!\s*cancelled\(\)", cond))
                 ev.append(e)
         for i, e in enumerate(ev):
+            where = "%s job=%s step=%r" % (base, jname, e.get("step"))
+            if e["k"] == "unread":
+                viol.append("C2 %s: an apply the sweep cannot read (%s); spell it terraform [-chdir=<dir>] apply <plan>" % (where, e["text"]))
+                continue
+            if e["k"] == "unresolved":
+                viol.append("C2 %s: an apply whose working directory does not resolve (%s); give it a literal or env working-directory" % (where, e["wd"]))
+                continue
             if e["k"] != "apply": continue
-            where = "%s job=%s step=%r" % (base, jname, e["step"])
             if is_marked:
                 dr1_sites += 1
                 if not any(x["k"] == "dr1" and x["blocking"] for x in ev[:i]):
@@ -325,6 +350,8 @@ for path in files:
                 other = any(ev[g]["k"] == "gate" for g in range(start + 1, i))
             if mode == "list":
                 print("SITE %s job=%s step=%r plan=%s %s" % (base, jname, e["step"], e["plan"], "gated" if ok else "UNGATED"))
+            if mode == "c2" and ok and e["runs_after_failure"]:
+                viol.append("C2 %s: applies %s in a step whose if: runs after a failure (always()/failure()/!cancelled()), so a refusing gate does not stop it" % (where, e["plan"]))
             if mode == "c2" and not ok:
                 why = ("its ci_key_rotation_gate call is not blocking (use `|| exit 1` or `if !`)" if unblocked
                        else "a ci_key_rotation_gate runs on a different plan JSON than the one this apply applies" if other
@@ -452,6 +479,9 @@ P_DEPOSED="$(mkplan deposed "[$(rc_entry tls_private_key.ci_ssh ci_ssh '["no-op"
 P_PREFIX="$(mkplan prefix "[$(rc_entry tls_private_key.ci_ssh_other ci_ssh_other '["delete","create"]')]")"
 P_READ="$(mkplan read "[$(rc_entry tls_private_key.ci_ssh ci_ssh '["read"]')]")"
 P_EMPTY="$(mkplan empty '[]')"
+P_BREPL="$(mkplan brepl "[$(rc_entry hcloud_server.bastion bastion '["delete","create"]')]")"
+P_BBIRTH="$(mkplan bbirth "[$(rc_entry hcloud_server.bastion bastion '["create"]')]")"
+P_BUPD="$(mkplan bupd "[$(rc_entry hcloud_server.bastion bastion '["update"]')]")"
 printf '{"format_version":"1.2"}\n' > "$WORK/plan-norc.json"; P_NORC="$WORK/plan-norc.json"
 printf '{}\n' > "$WORK/plan-obj.json"; P_OBJ="$WORK/plan-obj.json"
 printf '{"format_version":"1.2","resource_changes":{"a":1}}\n' > "$WORK/plan-rcobj.json"; P_RCOBJ="$WORK/plan-rcobj.json"
@@ -600,8 +630,11 @@ grow "C-nokey: a plan without the key at all passes with no read" ci_key_rotatio
 grow "C-empty: an empty resource_changes passes with no read" ci_key_rotation_gate PASS "" 0 "$P_EMPTY" "$REPO_B"
 grow "C-prefix: tls_private_key.ci_ssh_other replaced is not the key (no read)" ci_key_rotation_gate PASS "" 0 "$P_PREFIX" "$REPO_B"
 grow "C-read: a data read action on the key is not a delete or create (no read)" ci_key_rotation_gate PASS "" 0 "$P_READ" "$REPO_B"
+grow "C-bbirth (#21): a bastion create alone (birth, recovery) deletes nothing and passes with no read" ci_key_rotation_gate PASS "" 0 "$P_BBIRTH" "$REPO_B"
+grow "C-bupd (#21): an in-place bastion update deletes nothing and passes with no read" ci_key_rotation_gate PASS "" 0 "$P_BUPD" "$REPO_B"
 with "$CFG_W1" 0
 grow "G5-1: the key replaced while the committed holder is bastion refuses" ci_key_rotation_gate RED "bastion-committed" 0 "$P_REPL" "$REPO_B"
+grow "C-brepl (#21): a plan replacing hcloud_server.bastion while the committed holder is bastion refuses, naming the server" ci_key_rotation_gate RED "deletes hcloud_server.bastion" 0 "$P_BREPL" "$REPO_B"
 with "$CFG_W1" 7
 grow "G5-2: the key replaced and the read fails refuses" ci_key_rotation_gate RED "live-unreadable" 1 "$P_REPL" "$REPO_W1"
 with "$CFG_B" 0
@@ -611,6 +644,7 @@ grow "C-cbd: create-before-destroy on the key refuses" ci_key_rotation_gate RED 
 grow "C-del: a bare delete of the key refuses" ci_key_rotation_gate RED "bastion-live" 1 "$P_DEL" "$REPO_W1"
 with "$CFG_W1" 0
 grow "C-pass (must-PASS): the key replaced while the verdict is clear passes after one read" ci_key_rotation_gate PASS "" 1 "$P_REPL" "$REPO_W1"
+grow "C-bpass (#21, must-PASS): the bastion replaced while the verdict is clear passes after one read" ci_key_rotation_gate PASS "" 1 "$P_BREPL" "$REPO_W1"
 grow "C-unread: an unreadable plan refuses with no read" ci_key_rotation_gate RED "plan" 0 "$P_GARBAGE" "$REPO_W1"
 grow "C-missing: a missing plan refuses with no read" ci_key_rotation_gate RED "plan" 0 "$P_MISSING" "$REPO_W1"
 grow "C-norc: a real zero-change plan (terraform show -json omits resource_changes) passes with no read" ci_key_rotation_gate PASS "" 0 "$P_NORC" "$REPO_W1"
@@ -715,10 +749,14 @@ lmrow() {
 }
 lmrow "LM1 the bastion address changed to 10.0.1.71" 'ssh://10.0.1.70:22' 'ssh://10.0.1.71:22' \
   vrow "G4-1 under LM1" "$REPO_W1" "$CFG_B" 0 bastion-live 1
-lmrow "LM2 the untouched-key short-circuit dropped (the gate always reads)" '[[ "$touched" -eq 0 ]]' '[[ "$touched" -lt 0 ]]' \
+lmrow "LM2 the untouched-key short-circuit dropped (the gate always reads)" '[[ "$touched" -eq 0 && "$bdel" -eq 0 ]]' '[[ "$touched" -lt 0 && "$bdel" -eq 0 ]]' \
   grow "G5-4 under LM2" ci_key_rotation_gate PASS "" 0 "$P_NOOP" "$REPO_W1"
-lmrow "LM3 the instance match narrowed to the bare address" '(.address | startswith($k + "["))' 'false' \
+lmrow "LM3 the instance match narrowed to the bare address" '(.address | startswith($k + "[")))
+      | select(.change.actions | any(. == "delete" or . == "create"))' 'false)
+      | select(.change.actions | any(. == "delete" or . == "create"))' \
   grow "G5-3 under LM3" ci_key_rotation_gate RED "bastion-live" 1 "$P_INST" "$REPO_W1"
+lmrow "LM10 (#21) the bastion-delete count dropped (a replace of the bastion is never read)" '| select(.change.actions | any(. == "delete"))] | length' '| select(false)] | length' \
+  grow "C-brepl under LM10" ci_key_rotation_gate RED "deletes hcloud_server.bastion" 0 "$P_BREPL" "$REPO_B"
 lmrow "LM4 the committed-bastion short-circuit dropped" '[[ "$committed" == bastion ]]' '[[ "$committed" == nobody ]]' \
   vrow "G4-3 under LM4" "$REPO_B" "$CFG_W1" 0 bastion-committed 0
 lmrow "LM5 every ssh. service compared, not only the first: first-only" 'for s in $svcs; do' 'for s in ${svcs%%,*}; do' \
@@ -809,6 +847,15 @@ swrow "C2-cd: an apply after cd into this root is a site" c2 "$(fx 'n = s.count(
 swrow "C2-other-root: an apply of a sub-root (apps/web-platform/infra/sentry) is not this root's site" c2 "$(fx 'n = s.count("INFRA_DIR: apps/web-platform/infra\n"); s = s.replace("INFRA_DIR: apps/web-platform/infra\n", "INFRA_DIR: apps/web-platform/infra/sentry\n")')" 0 "SITES=0 " "VIOLATION "
 swrow "C2-heredoc: a terraform apply line inside a heredoc body is text, not a site" c2 "$(fx 'n = s.count("          echo \"::error::terraform apply (synthetic)"); s = s.replace("          echo \"::error::terraform apply (synthetic)", "          cat <<EOF\n          terraform apply -auto-approve\n          EOF\n          echo \"::error::terraform apply (synthetic)")')" 0 "SITES=1 " "VIOLATION "
 swrow "C2-other-job: a gate in ANOTHER job does not cover the apply" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "  other:\n    runs-on: ubuntu-24.04\n    steps:\n      - name: Apply\n")')" 1 "job=other"
+swrow "C2-env: an apply behind a VAR= prefix is a site (#16)" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: TF_LOG=info terraform -chdir=apps/web-platform/infra apply tfplanE\n      - name: Apply\n")')" 1 "apps/web-platform/infra/tfplanE"
+swrow "C2-timeout: an apply under timeout -k N S is a site (#16)" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: timeout -k 5 600 terraform -chdir=apps/web-platform/infra apply tfplanT\n      - name: Apply\n")')" 1 "apps/web-platform/infra/tfplanT"
+swrow "C2-tofu: a tofu apply is a site (#16)" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: tofu -chdir=apps/web-platform/infra apply tfplanO\n      - name: Apply\n")')" 1 "apps/web-platform/infra/tfplanO"
+swrow "C2-tfvar: an apply through an unresolved \$TFBIN cannot be read and reds (#16)" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: $TFBIN apply tfplanV\n      - name: Apply\n")')" 1 "cannot read"
+swrow "C2-subshell: an apply after cd inside ( ) is a site (#17)" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: ( cd apps/web-platform/infra && terraform apply tfplanS )\n      - name: Apply\n")')" 1 "apps/web-platform/infra/tfplanS"
+swrow "C2-pushd: an apply after pushd is a site (#17)" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: pushd apps/web-platform/infra; terraform apply tfplanP\n      - name: Apply\n")')" 1 "apps/web-platform/infra/tfplanP"
+swrow "C2-inputs-wd: an apply whose working-directory is an unresolved expression reds (#17)" c2 "$(fx 'n = s.count("      - name: Apply\n        working-directory: ${{ env.INFRA_DIR }}\n"); s = s.replace("      - name: Apply\n        working-directory: ${{ env.INFRA_DIR }}\n", "      - name: Apply\n        working-directory: ${{ inputs.dir }}\n")')" 1 "does not resolve"
+swrow "C2-coe: a gate step with continue-on-error is not blocking (#19)" c2 "$(fx 'n = s.count("      - name: Gate\n"); s = s.replace("      - name: Gate\n", "      - name: Gate\n        continue-on-error: true\n")')" 1 "not blocking"
+swrow "C2-always: an apply step with if: always() runs past a refusing gate (#19)" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply\n        if: always()\n")')" 1 "runs after a failure"
 
 echo "Sweep (1) DR-1: the synthetic matrix"
 DR_FIX_OK='n = s.count("          source \"${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh\"\n"); s = s.replace("          source \"${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh\"\n", "          source \"${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh\"\n          bastion_replace_jump_refusal \"$EXPECTED_ID\" || exit 1\n")'
@@ -871,7 +918,7 @@ h1_replay() { # <0|1 neuter>: every RED row re-run -> "passes fails"
     done
     printf '%s %s' "$passes" "$fails" )
 }
-MIN_RED=19  # the literal number of grow RED rows above (never derived; review 2026-12-08: 23 -> 19, six R10 rows gone with the function, C-norc now PASS, C-notplan/C-rcobj/C-remedy added)
+MIN_RED=20  # the literal number of grow RED rows above (never derived; review 2026-12-08: 23 -> 19, six R10 rows gone with the function, C-norc now PASS, C-notplan/C-rcobj/C-remedy added; then +1 C-brepl for #21)
 h1="$(h1_replay 1)"
 cases=$((cases + 1))
 if [[ "${#RED_ROWS[@]}" -eq "$MIN_RED" && "$h1" == "0 ${#RED_ROWS[@]}" ]]; then
@@ -904,7 +951,7 @@ if [[ "$(h1_replay 0)" == "0 ${#RED_ROWS[@]}" ]]; then
 fi
 
 echo
-MIN_CASES=104  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104)
+MIN_CASES=118  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104, then +9 sweep rows C2-env..C2-always for #16/#17/#19; then +5 for #21: C-bbirth, C-bupd, C-brepl, C-bpass, LM10)
 if [[ "$cases" -ne "$MIN_CASES" ]]; then
   printf '%s: FAIL (%d assertions ran; want exactly %d)\n' "$NAME" "$cases" "$MIN_CASES" >&2
   exit 1

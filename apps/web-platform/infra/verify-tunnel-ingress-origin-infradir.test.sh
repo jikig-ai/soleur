@@ -344,7 +344,10 @@ conns 1
 # ─── #12867 J-a (J-8): the ssh. row expects the JUMP HOLDER's address, read by its own console expression ────────
 # Holder web-1 is the default stub (the jump read answers web-1's address, 10.0.1.12 here); holder bastion answers the
 # bastion's 10.0.1.70 (bastion.tf local.bastion_private_ip, cross-checked by row J0). Only the ssh. row moves.
-p_jump_stop() { [[ "$G3RC" -ne 0 ]] && grep -qF "could not resolve local.jump_holder_private_ip" "$G3/out" && ! grep -q . "$G3/curl.log"; }
+p_jump_stop() {
+  if [[ "$G3RC" -ne 0 ]] && grep -qF "could not resolve local.jump_holder_private_ip" "$G3/out" && ! grep -q . "$G3/curl.log"; then return 0; fi
+  return 1
+}
 g3row "J0: the bastion address these rows use is bastion.tf's literal, and tunnel.tf declares the local the stub answers" \
   'grep -qxE "[[:space:]]*bastion_private_ip[[:space:]]*=[[:space:]]*\"10\.0\.1\.70\"" "$INFRA_ABS/bastion.tf" && grep -qE "^[[:space:]]+jump_holder_private_ip[[:space:]]*=" "$INFRA_ABS/tunnel.tf"'
 cfg "tcp://10.0.1.30:5000"; g3run

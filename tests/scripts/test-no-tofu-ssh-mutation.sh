@@ -41,7 +41,8 @@
 #   G2-4  `jump = true` added back to a tftest fixture                         RED (role-field census)
 #   G2-5  the dispatch: 0 files scanned                                        RED (row 2's run)
 #   G2-P* one NEW file per dial pattern (-W, alias, proxy, 127.0.0.1 login,    RED once per pattern
-#         --to-ports 22NN) and per override pattern (-o pin, -J)
+#         --to-ports 22NN; #20: localhost, -l root / -p 22NN, a second --hostname ssh., -W $VAR)
+#         and per override pattern (-o pin, -J)
 #   G2-ok a proxy directive added INSIDE the generator, and `-j REDIRECT`      PASS
 #
 #   Guard 7 (J-a, T9: every bridge job tears the bridge down with teardown.sh)
@@ -308,6 +309,10 @@ _g2p 6 "a ${TP} 22NN NAT"            "sudo iptables -t nat -A OUTPUT -d 1.2.3.4 
 _g2p 7 "-o ${GKHF}= (override)"      "ssh -o ${GKHF}=/dev/null -F cfg web-2 true"
 _g2p 8 "-o ${SHKC}=no (override)"    "ssh -F cfg -o ${SHKC}=no web-2 true"
 _g2p 9 "-J (override)"               "ssh -""J jump web-2 true"
+_g2p 10 "a login to localhost (#20)"  "ssh root""@localhost -p 2222 true"
+_g2p 11 "-l root and -p 22NN (#20)"   "ssh -""l root -""p 2223 198.51.100.7 true"
+_g2p 12 "a second ssh. listener (#20)" "cloudflared access tcp --host""name ssh.example.test --url 127.0.0.1:2223"
+_g2p 13 "-W to a variable host (#20)" "ssh -""W \"\${HOST}:22\" web"
 printf '# %s jump: a comment inside the generator\n' "$PJ" >> "$BRIDGE"
 _plant scripts/zz-g2-iptables.sh "sudo iptables -t nat -D OUTPUT -d 1.2.3.4 -p tcp --dport 22 -j REDIRECT"
 _row_pass "G2-ok a proxy directive inside the generator, and iptables -j alone"

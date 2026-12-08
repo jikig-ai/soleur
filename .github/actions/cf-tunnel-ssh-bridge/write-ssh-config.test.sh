@@ -175,6 +175,8 @@ check_host() {
   want checkhostip no
   want batchmode yes
   want identitiesonly yes
+  want serveraliveinterval 30   # K (review 2026-12-08): 30 s x 6, the pre-J-a forward budget
+  want serveralivecountmax 6
   if has controlpath; then v="$(val controlpath)"; [[ "$v" == none ]] || VERR+=" controlpath=[$v]want[none|absent]"; fi
   ids="$(awk '$1 == "identityfile" { $1 = ""; sub(/^ /, ""); print }' <<<"$g")"
   nid="$(grep -c '' <<<"$ids" || true)"; [[ -n "$ids" ]] || nid=0

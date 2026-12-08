@@ -21,7 +21,9 @@
 #
 # Classification, for <alias>'s own resolved HostKeyAlias, User and HostName (read with `ssh -G`):
 #   hostkey_mismatch  any host-key failure text (`Host key verification failed`, `REMOTE HOST
-#                     IDENTIFICATION HAS CHANGED`, `No <ALG> host key is known for`). Outranks ok.
+#                     IDENTIFICATION HAS CHANGED`, `No <ALG> host key is known for`, and `no matching host
+#                     key type found`: the host offers no key of the pinned algorithm, so it is not the
+#                     pinned host -- review 2026-12-08, AP-021). Outranks ok.
 #   ok                exit 255 AND the whole line `debug1: Host '<alias>' is known and matches the <ALG>
 #                     host key.` AND a line starting `<user>@<hostname>: Permission denied (`. Remote text
 #                     cannot satisfy an anchored debug1 line for the wrong alias.
@@ -67,13 +69,15 @@ jump_dial_check() {
   # Created 0600 and emptied before ssh writes the raw -v output into it.
   ( umask 077; touch -- "$raw" && truncate -s 0 -- "$raw" ) || { JUMP_DIAL_STDERR="dial_log_unwritable"; return 1; }
   chmod 0600 "$raw" 2>/dev/null || true
-  timeout 90 ssh -F "$cfg" -v -o PreferredAuthentications=none "$alias" true </dev/null >/dev/null 2>"$raw" || rc=$?
+  # 30 s per dial (review 2026-12-08, performance): ConnectTimeout 15 bounds each hop's TCP connect, and a
+  # healthy no-auth dial ends at the denial line in seconds, so 6 up-check attempts stay near 4 minutes.
+  timeout 30 ssh -F "$cfg" -v -o PreferredAuthentications=none "$alias" true </dev/null >/dev/null 2>"$raw" || rc=$?
   # CR bytes would let a remote line hide a suffix from an anchored match.
   local text; text="$(tr -d '\r' <"$raw")"
   JUMP_DIAL_STDERR="$(awk 'NF { l = $0 } END { print l }' <<<"$text" | _jump_dial_sanitize)"
   nondebug="$(grep -v '^debug[0-9]*:' <<<"$text" || true)"
 
-  if grep -qE 'Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|No [A-Z0-9]+ host key is known for' <<<"$text"; then
+  if grep -qE 'Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|No [A-Z0-9]+ host key is known for|no matching host key type found' <<<"$text"; then
     JUMP_DIAL_VERDICT=hostkey_mismatch; return 1
   fi
   if [[ "$rc" -eq 255 ]] \

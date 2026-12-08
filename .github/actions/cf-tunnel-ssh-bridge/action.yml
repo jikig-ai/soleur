@@ -420,6 +420,11 @@ runs:
         else
           echo "::error::jump_unreachable cause=cf_access_token_${cause} — the jump never answered, ${n} attempts (detector rc=${crc})."
         fi
+        # A dead token stops the bridge HERE, before the liveness gate, so the gate's own annotation never
+        # prints; emit it from here under the same name, because the runbooks key on it (review 2026-12-08, #11).
+        if [[ "$cause" == dead ]]; then
+          echo "::error::ci_ssh_access_denied — Cloudflare Access REJECTED the CI_SSH_ACCESS_TOKEN pair (${dead} dead), found by the jump up-check. Remedy: gh workflow run apply-web-platform-infra.yml -f apply_target=ci-ssh-token-replace -f confirm=REPLACE-CI-SSH-TOKEN -f reason=\"ci_ssh dead, see this run\" — then re-run this workflow. Runbook: knowledge-base/engineering/operations/runbooks/ci-ssh-token-replace.md"
+        fi
         exit 1
 
     - name: Open the forwards and NAT (Terraform mode) or export the ssh invocations (bash mode)
@@ -503,14 +508,34 @@ runs:
               sleep 1
             done
             if [[ "$line" != SSH-2.0-* ]]; then
+              # The forward's own last stderr lines, reduced to a safe character set after a fixed prefix (remote
+              # text cannot start a `::` workflow command); teardown.sh shreds the log (review 2026-12-08, #9).
+              tail -n 5 "$CFG.forward.log" 2>/dev/null | LC_ALL=C tr -cd "A-Za-z0-9 .:@'()=/_+\n-" | sed 's/^/forward_log: /' || true
               if [[ -f "$CFG.forward.rc" ]] && grep -q 'Permission denied (' "$CFG.forward.log"; then
                 echo "::error::auth_denied target=jump — the forward's login to the jump holder (${HOLDER}) was refused (forward_exit=$(tr -cd '0-9' < "$CFG.forward.rc"))."
               else
-                echo "::error::forward_down target=${t} port=${port} — no SSH-2.0- banner through the forward."
+                echo "::error::forward_down target=${t} port=${port} forward_exit=$(tr -cd '0-9' 2>/dev/null < "$CFG.forward.rc" || echo running) — no SSH-2.0- banner through the forward (its log tail is above)."
               fi
               exit 1
             fi
             echo "forward_up target=${t} port=${port}"
+          done
+          # Authenticated login per forwarded target, BEFORE any NAT and so before terraform plan (review 2026-12-08,
+          # #7; restores #9151/#9534's end-to-end probe): a banner proves a listener, not that the CI key logs in
+          # with the target's pinned host key. The route is the generated config's ProxyJump through `jump`.
+          for f in "${fwds[@]}"; do
+            t="${f%%:*}" lrc=0
+            timeout 30 ssh -F "$CFG" -o BatchMode=yes "$t" true </dev/null >/dev/null 2>"$CFG.login.log" || lrc=$?
+            if (( lrc != 0 )); then
+              tail -n 3 "$CFG.login.log" 2>/dev/null | LC_ALL=C tr -cd "A-Za-z0-9 .:@'()=/_+\n-" | sed 's/^/target_login_log: /' || true
+              if grep -qE 'Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED|No [A-Z0-9]+ host key is known for|no matching host key type found' "$CFG.login.log"; then
+                echo "::error::target_hostkey_mismatch target=${t} — ${t} answered through jump with a key that is not its committed pin. Never re-enable TOFU: re-capture or breach triage (ADR-237, ADR-327). This apply has not run."
+              else
+                echo "::error::target_login_failed target=${t} rc=${lrc} — the CI key could not log in to ${t} through jump (its log tail is above). This apply has not run."
+              fi
+              exit 1
+            fi
+            echo "target_login_ok target=${t}"
           done
         fi
 

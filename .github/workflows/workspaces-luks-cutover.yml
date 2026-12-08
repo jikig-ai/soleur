@@ -487,7 +487,7 @@ jobs:
           # BLOCKER 3 — content-carrier: ship the script + siblings to a temp dir on the PERSISTENT
           # STATE_DIR (NOT tmpfs /tmp — a tmpfs .env makes the boot-token shred a no-op against the raw
           # device, the F7 anti-pattern the header backup already fixes) and run it AS A FILE. No sudo:
-          # WEB_HOST_SSH lands `-l root`, and sudo's env_reset would scrub HOME + the sourced .env.
+          # WEB_HOST_SSH logs in as root (the generated ssh_config's web-1 User), and sudo's env_reset would scrub HOME + the sourced .env.
           # shellcheck disable=SC2086
           REMOTE_DIR="$(${WEB_HOST_SSH} "$WEB_HOST" 'mkdir -p /var/lib/workspaces-luks && chmod 700 /var/lib/workspaces-luks && mktemp -d /var/lib/workspaces-luks/wl-cutover.XXXXXX')"
           # REMOTE_DIR is HOST output bound for $GITHUB_ENV, which every later step inherits: a second
