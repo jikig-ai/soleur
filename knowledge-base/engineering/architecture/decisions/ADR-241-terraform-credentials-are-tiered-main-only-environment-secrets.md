@@ -1473,9 +1473,11 @@ No status change. `apps/web-platform/infra/r2-account-tokens-project.tf` declare
 home of `CF_API_TOKEN_R2_SOLEUR` and `CF_API_TOKEN_R2`, the two tokens the 2026-12-06 (#13199 P3) entry withholds by
 default.
 
-- **Nothing reads it yet.** The project is created empty by the merge-triggered push apply (both addresses are in the
-  `apply` job's `-target=` list). The owner copies the two values in (O3); the infra-credentials loader is unchanged
-  here and still reads them from `soleur-infra-privileged/prd`. The read path that repoints the loader lands in PR-B.
+- **Nothing reads it yet.** The merge-triggered push apply creates the project empty, once that apply succeeds (both
+  addresses are in the `apply` job's `-target=` list; on the free Doppler plan the create needs a free project slot,
+  and until it succeeds every later push apply re-plans it and stops at `Terraform apply`). The owner copies the two
+  values in (R2-O3, runbook `infra-credential-tiers-8209.md`); the loader's READ path is unchanged here and still reads
+  them from `soleur-infra-privileged/prd`. The read path that repoints the loader lands in PR-B.
 - **No secret, token or data source in Terraform.** As for the other two narrow projects, the values are
   operator-supplied and never in tfstate, and the read token is operator-minted.
 - **Guard 7 covers it.** The project joins `G7_PROJECTS` in `tests/scripts/test-infra-privileged-tier-census.sh`, so
@@ -1483,4 +1485,7 @@ default.
   `doppler_project` and one `doppler_environment`, each with `lifecycle { prevent_destroy = true }`. A pinned row in
   `plugins/soleur/test/terraform-target-parity.test.ts` requires both addresses inside the push-triggered `apply` job.
 - **What this does not change.** Until PR-B merges and the tokens are removed from `soleur-infra-privileged/prd`, the
-  isolation this project is for does not exist; the residuals named in the 2026-12-06 entry stay open.
+  isolation this project is for does not exist; the residuals named in the 2026-12-06 entry stay open, except #13627,
+  which the same PR closes for the loader's own two steps (hardened launch shell). Its residuals, and the routes that
+  hardening does not reach (values the loader exports, held by later default-shell steps; the same Tier-B token held
+  by `mint-infra-app-token`), are listed in #13696, which now gates the #13199 cutover in #13627's place.

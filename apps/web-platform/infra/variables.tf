@@ -431,18 +431,19 @@ variable "cf_api_token_r2" {
 #   `r2-account-tokens: true` on the Tier-B loader (.github/actions/infra-credentials):
 #   apply-web-platform-infra.yml::apply, apply-deploy-pipeline-fix.yml::apply, and the
 #   apps/web-platform/infra leg of scheduled-terraform-drift.yml::drift-check. Every other loader
-#   job gets an inert stand-in, and the PR plan gets a placeholder.
-# OWNER / EXPIRY: user-owned; expires 2027-03-02 and is monitored nowhere yet (the drift scanner
-#   reads project soleur unless DOPPLER_PROJECT overrides it, and no workflow points it at
-#   soleur-infra-privileged) ->
-#   Tier-B drift coverage and the expiry warning are tracked in #13505. After the token expires,
+#   job gets an inert stand-in, and the PR plan gets a placeholder. Census row G8a pins that set.
+# OWNER / EXPIRY: user-owned; expires 2027-03-02. The expiry is watched by
+#   scripts/followthroughs/r2-soleur-token-expiry-13505.sh (scheduled-followthrough-sweeper.yml);
+#   the drift scanner does not cover it (it reads project soleur unless DOPPLER_PROJECT overrides
+#   it, and no workflow points it at soleur-infra-privileged), tracked in #13505. After the token expires,
 #   every default push-apply plan refreshes these three buckets and fails. That blocks auto-apply
 #   of every infra merge, the manual-rerun recovery and the scheduled drift plan (host replace and
 #   birth dispatches exclude these addresses from -target and keep working).
 # REACH: the default withhold landed on 2026-12-07 (1aa5fa8276, #13199 P3), so the loader no longer
 #   hands this token to every job. The remaining readers are any holder of
-#   DOPPLER_TOKEN_INFRA_PRIVILEGED, which reads the whole project (#13623), and any holder of
-#   DOPPLER_TOKEN_TF (#13626).
+#   DOPPLER_TOKEN_INFRA_PRIVILEGED, which reads the whole project (#13623), any holder of
+#   DOPPLER_TOKEN_TF (#13626), and the operator-only lever `scripts/lib/doppler-read.sh tfapply`,
+#   which injects the whole project into an operator's terraform run (no CI job calls it).
 # ONE VALUE, TWO NAMES: Doppler soleur-infra-privileged/prd CF_API_TOKEN_R2_SOLEUR ->
 #   TF_VAR_cf_api_token_r2_soleur.
 # NO DEFAULT (hr-tf-variable-no-operator-mint-default): Terraform resolves every root variable

@@ -11,12 +11,13 @@
 # the Tier-A backend keys (ADR-241 D3/D4), so a `doppler_secret`, a `doppler_service_token` or a
 # `data "doppler_secret(s)"` on this project would put the R2 tokens, or a token that reads them,
 # straight back where this project removes them from. The values are operator-supplied and never
-# in tfstate: owner act O3 copies them in, and a follow-up change (PR-B) repoints the loader at
+# in tfstate: owner step R2-O3 copies them in (runbook infra-credential-tiers-8209.md, "R2 account-
+# token project owner steps"), and a follow-up change (PR-B) repoints the loader at
 # this project. Census Guard 7 (tests/scripts/test-infra-privileged-tier-census.sh) enforces all
 # of this. Same carrier shape as infra-app-project.tf.
 #
 # Every resource here is in the push apply's `-target=` list (apply-web-platform-infra.yml).
-# Nothing reads the project until O3 has populated it and PR-B has merged.
+# Nothing reads the project until R2-O3 has populated it and PR-B has merged.
 
 resource "doppler_project" "r2_account_tokens" {
   name = "soleur-r2-account-tokens"
@@ -24,7 +25,7 @@ resource "doppler_project" "r2_account_tokens" {
   description = "#13623 ADR-241 D11: the two account-scoped Cloudflare R2 tokens the infra-credentials loader hands to opted-in jobs, isolated from the rest of Tier B. Operator-supplied; never in tfstate."
 
   lifecycle {
-    # Will hold live copies of the R2 account tokens once O3 populates it.
+    # Will hold live copies of the R2 account tokens once R2-O3 populates it.
     prevent_destroy = true
   }
 }

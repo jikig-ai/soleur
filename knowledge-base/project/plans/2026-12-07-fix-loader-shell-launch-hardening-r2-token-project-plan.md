@@ -735,11 +735,14 @@ For each address it checks:
   production registry host. In that case, halt.
 - **Baselines.** Record the last main push-apply's `Plan:` line and its loader `::notice` line, for
   AC10.
-- **Project-count halt, with a positive control.** The identity is the merging session's own Doppler
+- **Project-count halt, with a positive control.** (Owner steps are named R2-O0..R2-O4 in the runbook
+  `infra-credential-tiers-8209.md`, because O0-O12 there already name the Tier-B rollout.) The identity is the merging session's own Doppler
   CLI login: a names-only, read-only listing, as the brief allows. A project-scoped service token in
   the environment would make the count read 1, so require all of the following:
   - the listing contains `soleur`, `soleur-cla-evidence` and `soleur-infra-privileged`;
   - it lacks whatever O0 freed (for example `example-project`);
+  - it lacks `soleur-r2-account-tokens` (a hand-made project of that name would make the create fail;
+    the runbook's import recovery applies);
   - it holds 9 or fewer projects.
 
   Run this check in the same step as `gh pr merge`, so it cannot go stale.
@@ -877,6 +880,25 @@ channel is how fixes reach them.
 - The D3 routes stay open until that issue closes: `LD_PRELOAD`, a planted binary on `PATH`, and
   non-exec env. The #13199 cutover is gated on them, so this PR claims no more than one route
   closed. A hardening that looks done but is broken would carry false assurance into the cutover.
+- What the closed route protects is `DOPPLER_TOKEN_INFRA_PRIVILEGED` while the loader step holds it.
+  It does NOT protect the two R2 tokens once the loader has exported them: the opted-in jobs'
+  later Terraform steps run under the default shell, which honours a planted `BASH_ENV`,
+  `SHELLOPTS` or `BASH_FUNC_*`, with the tokens in their environment (measured at review,
+  2026-12-08). That route, and `mint-infra-app-token` holding the same Tier-B token under plain
+  bash, are listed in #13696, which takes #13627's place as a cutover gate.
+
+**If the new shell fails to start on the runner,** every loader job stops at the credential step, not
+only the push-apply and the release: 58 jobs in 27 workflows. That includes the 15-minute Inngest
+health watchdog and its auto-restart (an Inngest outage stops users' background agent jobs), and
+the manual restart workflow. Mitigation: the smoke job proves the string on the same runner image
+before merge; after merge, the first watchdog run must show the loader's `::notice` line, and a red
+one means revert (`--merge` keeps commits 2a/2b separable). Hold PRs that add a database migration
+until the first post-merge release is green: `migrate` runs before `deploy`, so a failed deploy
+would leave the schema ahead of the running code.
+
+**What a successful merge does to users:** commit 1 changes only comments under
+`apps/web-platform/infra/`, but that path cuts a web-platform release, so users see one routine
+canary-then-swap deploy of an unchanged runtime.
 
 **Brand-survival threshold:** `single-user incident`
 
@@ -932,7 +954,7 @@ logs:
   where: GitHub Actions run logs (gh run view <id> --log)
   retention: 90 days (repository default)
 discoverability_test:
-  # Check 10 allowlists curl/bash/grep/rg/jq/python3/node/bun/printf/git. This probe proves the shipped steps carry the hardened shell; the post-merge runtime read is `gh run view <id> --log | grep -o 'r2_account_tokens=[a-z]*'` on the push-apply run.
+  # Check 10 allowlists curl/bash/grep/rg/jq/python3/node/bun/printf/git. This probe proves the shipped steps carry the hardened shell; the post-merge runtime read is `gh run view <id> --log | grep -E '##\[(notice|warning|error)\].*r2_account_tokens=' | grep -o 'r2_account_tokens=[a-z]*'` on the push-apply run (anchored: a bare grep matches the echoed script).
   command: grep -cF -- "shell: env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile --norc -p -eo pipefail {0}" .github/actions/infra-credentials/action.yml
   expected_output: "2"
 ```
@@ -1201,7 +1223,10 @@ Otherwise G7c reads the project as undeclared.
      then dispatch both workflows with a watch.
    - Residual risk: no web deploy ships until the revert.
 2. **The project cap.** Without O0, the apply fails and every later push-apply re-plans the same
-   create. Mitigation: the pre-merge halt (D9).
+   create. Each of those runs stops at `Terraform apply`, so the steps after it are skipped (tunnel
+   verify, SSH bridge, SSH-provisioned apply): host-provisioning changes merged meanwhile are not
+   delivered. Mitigation: the pre-merge halt (D9). Recovery: free a slot and re-run the push apply, or
+   revert commit 3 (runbook, R2 owner steps).
 3. **#13622** edits the same workflow and `test-all.sh`. Rebase right before merge, and on conflict
    keep #13622's keyward lines.
 4. **Residual vectors** (LD_PRELOAD, PATH, non-exec env) stay open until the D3 issue closes. The
@@ -1223,7 +1248,8 @@ Otherwise G7c reads the project as undeclared.
 - **AC2.** Commit 2a's suite run is RED on exactly `EXPECTED_RED_2A`: S.1, S.3, `extract_install`, E1,
   E3-E7, E9, H1, H2, H2b, H3, I1 and F1 (the suite's `diff` against that list is empty). Commit 2b turns them
   all GREEN. S.2, E2, the floor row and the shell mutants are GREEN on both commits.
-- **AC2b (P7).** The `infra-validation.yml` smoke job is green on PR-A's head SHA, its positive-control
+- **AC2b (P7).** The `shell-launch-smoke.yml` smoke job (moved there from `infra-validation.yml` by the
+  CTO ruling "smoke job placement") is green on PR-A's head SHA, its positive-control
   step passed, and `gh run view <id> --log | grep -c SHELL_LAUNCH_SMOKE_OK` returns exactly 1 (the
   source line holds `SHELL_LAUNCH_%s_OK`, so only the printed line can match). This is merge-hold evidence, not a required check (D10).
 - **AC3.** Both `run:` steps carry the D1 string: `grep -c` returns 2.
@@ -1271,8 +1297,10 @@ Otherwise G7c reads the project as undeclared.
   `scheduled-terraform-drift.yml` (owner's go, watched). Its `drift-check` leg for a Tier-B root
   other than `apps/web-platform/infra` logs `r2_account_tokens=withheld`. The work phase names the
   exact matrix leg after reading the matrix. The read is
-  `gh run view <id> --log | grep -o 'r2_account_tokens=[a-z]*'`. A notice line that is merely
-  present proves only that the shell started.
+  `gh run view <id> --log | grep -E '##\[(notice|warning|error)\].*r2_account_tokens=' | grep -o 'r2_account_tokens=[a-z]*'`, anchored on the runner's
+  annotation prefix: a bare `grep -o` also matches the step's own echoed script, which holds the
+  literal `r2_account_tokens=withheld` (review, 2026-12-08). A notice line that is merely present
+  proves only that the shell started.
 - **AC12.** Using the merging session's Doppler CLI login (no service token exists before O1), a
   names-only listing shows `soleur-r2-account-tokens` with environment `prd`. Its secret
   names, minus the Doppler-injected `DOPPLER_*` metadata names, are the empty set.
