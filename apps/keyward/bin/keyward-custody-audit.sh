@@ -77,8 +77,12 @@ fetch_all() {
     jq -e '.success == true and (.result | type == "array")' >/dev/null <<<"$body" || die "GET ${what}: unexpected response"
     acc="$(printf '%s\n%s\n' "$acc" "$body" | jq -ecs '.[0] + .[1].result')" || die "GET ${what}: could not merge page ${page}"
     # No total_pages is one page only when that page is not full; a full page
-    # without it may hide more holders.
-    pages="$(jq -er --argjson pp "$per_page" '.result_info.total_pages // (if (.result | length) < $pp then 1 else "missing" end)
+    # without it may hide more holders. Cloudflare answers an empty collection
+    # with total_pages 0: that is one empty page, but only on page 1 with an
+    # empty result; a 0 beside any holder stays unreadable.
+    pages="$(jq -er --argjson pp "$per_page" --argjson pg "$page" '(.result | length) as $n
+      | (.result_info.total_pages // (if $n < $pp then 1 else "missing" end))
+      | (if . == 0 and $n == 0 and $pg == 1 then 1 else . end)
       | select(type == "number" and . >= 1 and . <= 1000 and . == floor)' <<<"$body")" \
       || die "GET ${what}: unreadable result_info.total_pages"
     page=$((page + 1))
@@ -88,10 +92,13 @@ fetch_all() {
 
 # Permission-group names that confer custody. Cloudflare names them
 # "<Thing> Write" (dashboard: Edit).
-DANGER='^(Workers Scripts|Account API Tokens|API Tokens|User API Tokens|Pages|Workers Routes|DNS|Zone|Workers Custom Domains|Account Settings|Workers Builds Configuration|Workers Tail) (Write|Edit)$'
+DANGER='^(Workers Scripts|Account API Tokens|API Tokens|User API Tokens|Pages|Workers Routes|DNS|Zone|Workers Custom Domains|Account Settings|Workers Builds Configuration|Workers Tail|Workers CI) (Write|Edit)$'
 # Role names that confer custody: legacy roles, and the same names used as
-# permission groups in a member's or a user group's policies.
-DANGER_ROLE='^(Super Administrator - All Privileges|Administrator|Workers Admin|Workers Platform Admin|Cloudflare Workers Admin|Cloudflare Pages|Pages Admin|DNS|Zone Admin|Domain Administrator|Domain DNS)$'
+# permission groups in a member's or a user group's policies. The newer Workers
+# groups end in Admin or Editor, not Write: Workers Editor, Individual Workers
+# Admin/Editor, Workers Namespace Admin/Editor (live permission_groups listing,
+# 2026-12-08), and the Developer Platform roles that carry them.
+DANGER_ROLE='^(Super Administrator - All Privileges|Administrator|Workers Admin|Workers Editor|Individual Workers Admin|Individual Workers Editor|Workers Namespace Admin|Workers Namespace Editor|Workers Platform Admin|Cloudflare Workers Admin|Developer Platform Admin|Developer Platform Editor|Cloudflare Pages|Pages Admin|DNS|Zone Admin|Domain Administrator|Domain DNS)$'
 
 tokens="$(fetch_all tokens tokens)"
 members="$(fetch_all members members)"

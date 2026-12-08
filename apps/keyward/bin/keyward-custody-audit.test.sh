@@ -69,6 +69,16 @@ case_ ci-token-workers-edit 1 "FLAG token ci1" "[$DEPLOY,$(tok ci1 active 'Worke
 case_ token-minter 1 "Account API Tokens Write" "[$DEPLOY,$(tok mint9 active 'Account API Tokens Write')]" "[$OWNER]" "m-owner"
 case_ pages-edit 1 "Pages Write" "[$DEPLOY,$(tok pg1 active 'Pages Write')]" "[$OWNER]" "m-owner"
 case_ dns-edit 1 "DNS Write" "[$DEPLOY,$(tok dns1 active 'DNS Write')]" "[$OWNER]" "m-owner"
+# Workers permission groups named "<Thing> Admin|Editor" rather than "Write"
+# (measured in the live permission_groups listing): each edits Worker scripts.
+for g in 'Workers Editor' 'Workers Admin' 'Individual Workers Admin' 'Individual Workers Editor' \
+  'Workers Namespace Admin' 'Workers Namespace Editor' 'Workers CI Write'; do
+  case_ "token-${g// /-}" 1 "FLAG token x1 (tok-x1): $g" "[$DEPLOY,$(tok x1 active "$g")]" "[$OWNER]" "m-owner"
+done
+for r in 'Developer Platform Admin' 'Developer Platform Editor' 'Workers Editor'; do
+  case_ "member-role-${r// /-}" 1 "FLAG member m-3" "[$DEPLOY]" "[$OWNER,$(mem m-3 three@example.test "$r")]" "m-owner"
+done
+case_ workers-read-groups-not-flagged 0 "flags=0" "[$DEPLOY,$(tok r1 active 'Workers Scripts Read' 'Workers Routes Read')]" "[$OWNER,$(mem m-4 four@example.test 'Developer Platform Content Read-Only')]" "m-owner"
 case_ disabled-token-ignored 0 "flags=0" "[$DEPLOY,$(tok old1 disabled 'Workers Scripts Write')]" "[$OWNER]" "m-owner"
 ALLOW="deploy1 minter1" case_ allowed-minter 0 "allowed holder" "[$DEPLOY,$(tok minter1 active 'Account API Tokens Write')]" "[$OWNER]" "m-owner"
 case_ uncustodied-admin 1 "FLAG member m-owner" "[$DEPLOY]" "[$OWNER]" ""
@@ -211,6 +221,16 @@ live_bad "a full page without total_pages" "$(jq -nc --argjson r "$FULL" '{succe
 printf '%s\n' "$(jq -nc --argjson r "[$DEPLOY]" '{success:true, result:$r}')" >"$FX/tokens.1.json"
 rc=0; out="$(live)" || rc=$?
 if [[ "$rc" -eq 0 && "$out" == *"flags=0"* ]]; then ok "live path: a short page without total_pages is one page"; else bad "live path short page: rc=$rc out=$out"; fi
+# An empty collection comes back as total_pages 0 (measured on the live
+# iam/user_groups listing of an account with no user groups): one empty page,
+# not an unreadable count. total_pages 0 beside a non-empty result still exits 2
+# (the loop above).
+page "[]" 1 0 >"$FX/iam_user_groups.1.json"
+rc=0; out="$(live)" || rc=$?
+if [[ "$rc" -eq 0 && "$out" == *"flags=0"* && "$(grep -c 'user_groups?per_page=50&page=' "$FX/log")" -eq 1 ]]; then
+  ok "live path: an empty listing with total_pages 0 is one empty page"
+else bad "live path empty listing: rc=$rc out=$out"; fi
+page "[]" 1 1 >"$FX/iam_user_groups.1.json"
 mv "$FX/tokens.1.held" "$FX/tokens.1.json"
 
 # --- xtrace refusal (#7797): a traced run with a live token exits 78 and never
