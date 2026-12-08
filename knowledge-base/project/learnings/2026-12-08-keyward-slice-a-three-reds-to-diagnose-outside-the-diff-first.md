@@ -188,6 +188,7 @@ Timeline (UTC, 2026-12-08):
 | 06:29:18 | "Pre-rerun lock probe" step, the job's first call to one of our hosts (the web host's `deploy-status` hook) |
 | 06:30:35 | Better Stack incident 1064631366 "Missed heartbeat" opens, mirrored as #13711 |
 | 06:30:39 | self-gate fails with `phase=request` |
+| 06:32:06 | #13711 filed by the incident mirror |
 | 06:46 | incident resolves (per #13711's resolve comment) |
 | 06:46:43 | #13711 auto-closes |
 | 06:57:35 | attempt 2 of the same run, same SHA, starts and passes |
@@ -198,14 +199,14 @@ a heartbeat "opens an incident when your cron job or service doesn't request its
 specified period plus grace seconds". Inferred, not measured: the last ping arrived by about
 06:29:06Z. That is about 7 s after the deploy job started (06:28:59Z) but about 12 s before its
 first call to one of our hosts (Pre-rerun lock probe, 06:29:18Z, to the web host). The deploy reaches the
-Inngest host only later, through `ci-deploy.sh`'s self-gate. So the beat stopped before the deploy
-touched either host.
+Inngest host only later, through `ci-deploy.sh`'s self-gate. So, on that inference, the beat stopped
+before the deploy touched either host.
 
 ### Key Insight
 
 The failure is correlated with a missed `inngest_prd` heartbeat. That heartbeat comes from a
 systemd timer on our own Inngest host (the `inngest.tf` comment: it "asserts A TIMER FIRED"), so a
-missed beat shows the host, its timer or its outbound path failed, not that serving failed. The
+missed beat points to the host, its timer, its outbound path or Better Stack's side, not to serving. The
 release's migrate step applied nothing (`0 applied, 202 skipped`). The same-SHA re-run passed after
 the incident closed, so the failure did not reproduce on the same code. Slice A touched no
 `ci-deploy.sh`, `inngest.tf` or stunnel file; its Inngest changes were app-side (functions under
@@ -219,8 +220,8 @@ runbook says. Then check for a Better Stack incident on the `soleur-inngest-serv
 open around the failure time. The `[ci/betterstack-incident]` mirror issue lags: #13711 was filed at
 06:32:06, about 90 s after the failure, so no issue yet does not mean no incident. If an incident is
 open, wait for it to close, then re-run the newest refused release once
-(`gh run rerun <run-id> --failed`); older refused releases are superseded. A second failure points
-to a real cause. If there is no incident, follow the runbook. Never apply this to an `inngest_link`
+(`gh run rerun <run-id> --failed`); older refused releases are superseded. If the re-run fails too,
+waiting did not clear it: follow the runbook. If there is no incident, follow the runbook. Never apply this to an `inngest_link`
 flag-flip deploy. The decode lives in the runbook and is not
 copied here: [inngest-server.md](../../engineering/operations/runbooks/inngest-server.md),
 §"Reading `selfgate_failed`" (the `phase=request` row: "TLS completed and verified, no HTTP response
@@ -257,9 +258,9 @@ with `No such file or directory`.
 - **Prevention:** Already covered: treat a brief's state claims as preconditions and check each
   `#N` state with `gh` before writing it into an artifact.
 
-**The plan-time rulings inherited the brief's framing.** The brief's "transient upstream heartbeat,
-not a code defect" carried into rulings A and B as an exoneration ("so the PR's code is not the
-cause"), "upstream serving outage", a step start read as the job start (06:29:18), and the wrong gap
+**The plan-time rulings inherited the brief's framing.** The brief's exoneration of the code
+(a transient upstream heartbeat) carried into rulings A and B as a claim that the PR's code was
+cleared, plus "upstream serving outage", a step start read as the job start (06:29:18), and the wrong gap
 for lesson 1. Four review seats refuted each with one command.
 
 - **Recovery:** The CTO agent re-ruled D1–D4 (decision-challenges.md Addendum); the learning, plan
@@ -269,7 +270,7 @@ for lesson 1. Four review seats refuted each with one command.
 
 **The first fix commit added a new false claim, and the title kept the old one.** It named "Deploy via
 webhook" (06:29:21) as the first host contact, although the lock probe (06:29:18) came first and hit a
-different host. The title still said the diff was not the cause after the body had been hedged.
+different host. The title still exonerated the diff after the body had been hedged.
 
 - **Recovery:** The fix-round seats caught both; the learning was retitled and renamed.
 - **Prevention:** Already covered: grade a fix commit as its own change, and sweep a correction by
@@ -282,3 +283,11 @@ different host. The title still said the diff was not the cause after the body h
   absolute body path (#13732, #13733).
 - **Prevention:** Already hook-enforced; write the body file in its own step and pass its literal
   absolute path.
+
+**The compound commit broke AC8 by quoting the banned phrases.** The Session Errors above first
+quoted the rejected framing word for word, so AC8's negative grep returned 3. Ship's advisor consult
+caught it; three sentences in Lesson 3 also dropped a hedge.
+
+- **Recovery:** The quotes were paraphrased and the hedges restored; AC1–AC8 were re-run.
+- **Prevention:** Re-run every acceptance-criterion grep after each commit that touches the
+  deliverable, including the compound commit, which edits the file after review.
