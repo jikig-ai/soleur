@@ -32,7 +32,7 @@
 # modelled argv; anything else exits 64 into $BJL_FX/curl.refused. Every real-emitter run must leave both refused
 # logs empty. Seams are honoured only under BJL_TEST=1; a row proves them inert. Every address, key fingerprint,
 # cursor, boot id, token and URL here is synthesized; the message SHAPES are the ones captured from OpenSSH 9.6p1
-# (knowledge-base/project/specs/feat-feat-12867-jump-pr/jlog-evidence.md).
+# (knowledge-base/project/specs/archive/20261208-083217-feat-feat-12867-jump-pr/jlog-evidence.md).
 #
 # ANTI-VACUITY. `cases` moves at every assertion call site; mutation rows edit a COPY of the emitter and must report
 # "did not land" when the edit is a no-op; the floor and passes+fails==cases are reported by printf + exit.
@@ -367,7 +367,7 @@ ent 3 ssh "User x\"y from $SRC not allowed because not listed in AllowUsers"
 ent 4 ssh "Invalid user nobody"
 run_bjl
 eq "injection: exit 0 and the source read from the right" "$RC/$(events | tr '\n' '|')" "0/start cursor=fresh|failed reason=invalid_user src=$SRC|denied src=$SRC|failed reason=not_allowed src=$SRC|failed reason=invalid_user src=unparsed|"
-no "injection: no posted line carries a quote or a user name" "$(all_msgs | grep -qE '"|nobody|evil|a.b|x.y'; echo $?)"
+no "injection: no posted line carries a quote or a user name" "$(all_msgs | grep -E '"|nobody|evil|a.b|x.y' >/dev/null; echo $?)"
 
 echo "=== the grammar, alone (BJL_CHECK_LINE) ==="
 gram() { # <label> <line> <want-rc>
@@ -411,7 +411,7 @@ eq "refused: exit 65" "$RC" "65"
 eq "refused: posted as refused, never as text, and the walk continues" "$(events | cut -d' ' -f1-2 | tr '\n' '|')" "start cursor=fresh|accept src=$SRC|refused unit=ssh|refused unit=ssh|refused unit=kernel|accept src=$SRC|"
 eq "refused: the cursor passes the refused lines" "$(stored_cursor)" "$(cur 5)"
 ok "refused: says so on stderr" "$([[ "$ERR" == *"refused a line it could not admit"* ]]; echo $?)"
-no "refused: no quote in any posted line" "$(all_msgs | grep -qF '"'; echo $?)"
+no "refused: no quote in any posted line" "$(all_msgs | grep -F '"' >/dev/null; echo $?)"
 
 echo "=== binary field: refused, the cursor passes it, the run ends ==="
 reset_fx; ent 1 ssh "$(acc)"
@@ -597,7 +597,7 @@ row_second_refused() {
   python3 -c 'import sys; t = open(sys.argv[1]).read(); a = "(SHA256:[A-Za-z0-9+/]{43})$ ]]"; assert t.count(a) == 1; open(sys.argv[2], "w").write(t.replace(a, "(SHA256:.*)$ ]]"))' "$1" "$WORK/drift.sh" || return 1
   reset_fx; ent 1 ssh "$(acc)"; ent 2 ssh "Accepted publickey for soleur-jump from $SRC port 4 ssh2: ED25519 SHA256:x\"y"; ent 3 ssh "$(acc 40003)"
   BJL_SUT="$WORK/drift.sh" run_bjl
-  [[ "$RC" -eq 65 && "$(events | sed -n 3p)" == "refused unit=ssh" && "$(stored_cursor)" == "$(cur 3)" ]] && ! all_msgs | grep -qF '"'
+  [[ "$RC" -eq 65 && "$(events | sed -n 3p)" == "refused unit=ssh" && "$(stored_cursor)" == "$(cur 3)" ]] && ! all_msgs | grep -F '"' >/dev/null
 }
 row_accept_maps() { reset_fx; ent 1 ssh "$(acc)" 9; BJL_SUT="$1" run_bjl; [[ "$RC" -eq 0 && "$(events | sed -n 2p)" == "accept src=$SRC key_fp=$FP pid=9" ]]; }
 row_per_line_cursor() { reset_fx; for i in 1 2 3 4 5; do ent "$i" ssh "$(acc "4000$i")"; done; printf '202\n202\n202\n503\n' > "$FX/codes"; BJL_SUT="$1" run_bjl; [[ "$RC" -eq 75 && "$(stored_cursor)" == "$(cur 2)" ]]; }

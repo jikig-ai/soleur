@@ -186,7 +186,10 @@ ok "with --until the fetch is bounded a day past it" "$([[ "$(cat "$WORK/argv")"
 
 echo
 MIN_CASES=62
-if [[ "$cases" -lt "$MIN_CASES" ]]; then printf 'bastion-jump-log-read: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1; fi
+if [[ "$cases" -lt "$MIN_CASES" ]]; then
+  printf 'bastion-jump-log-read: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
+  exit 1
+fi
 if [[ $((passes + fails)) -ne "$cases" ]]; then printf 'bastion-jump-log-read: FAIL (accounting)\n' >&2; exit 1; fi
 if [[ "$fails" -gt 0 ]]; then printf 'bastion-jump-log-read: FAIL (%d of %d failed)\n' "$fails" "$cases" >&2; exit 1; fi
 printf '%d assertions passed\nbastion-jump-log-read: PASS\n' "$cases"

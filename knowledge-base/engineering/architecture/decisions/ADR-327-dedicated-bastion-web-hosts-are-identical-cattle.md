@@ -532,8 +532,8 @@ comments 7338248949, 7360545736 and 7360579857; F1-F4 in its decision-challenges
 ## Addendum — 2026-12-07 (#12867 J-log, the jump login log)
 
 **Status: adopting until the replace that boots it.** Plan:
-`knowledge-base/project/plans/2026-12-07-feat-bastion-jump-holder-dialer-pr-plan.md` (J-log); measured shapes in
-`knowledge-base/project/specs/feat-feat-12867-jump-pr/jlog-evidence.md`.
+`knowledge-base/project/plans/archive/20261208-083217-2026-12-07-feat-bastion-jump-holder-dialer-pr-plan.md` (J-log); measured shapes in
+`knowledge-base/project/specs/archive/20261208-083217-feat-feat-12867-jump-pr/jlog-evidence.md`.
 
 - **Supersedes two statements, which stay as written above.** The 2026-12-02 addendum's "has one writer, the emitter,
   so the source is the identity": `soleur-bastion-logs-prd` now has two writers on the same host, the kernel marker and
