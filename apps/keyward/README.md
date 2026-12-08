@@ -76,7 +76,7 @@ bun $A status                                   # labels, counters, last release
 bun $A window --label prd --minutes 20 --pin-ipv4 <git-data IPv4>   # attended: type the label
 bun $A lock --lock-key --reason "suspected clone"  # stops every release
 bun $A arm                                      # full key only; attended: type arm
-pass show keyward/age-identity | bun $A ack-recovery --label prd
+pass show keyward/age-identity | bun $A ack-recovery --label prd   # needs age 1.3+ (post-quantum identity)
 ```
 
 Only `lock --lock-key` is agent-safe: it runs without a terminal and needs only the lock-only key, which can do nothing but lock. `status` also runs without a terminal but signs with the full key (CTO D3), so it is operator-only. `window`, `arm`, `ack-recovery` and `deploy` ask for typed input; that only guards against accidents, because the real custody controls are the `admin-full.key`, `deploy-token` and age-identity files, which must stay out of any agent's reach. Exit codes: 0 done, 1 error, 3 keyward refused (one JSON line `{"error":"refused","status":N,"reason":"..."}` on stderr), 64 bad command line. Only the labels `prd` and `rehearsal` exist; every label but `rehearsal` needs `--pin-ipv4`.

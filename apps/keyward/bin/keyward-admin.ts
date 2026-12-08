@@ -298,7 +298,7 @@ async function keygen() {
     writeFileSync(join(tmp, "admin-full.key"), `${full.privB64}\n`, { mode: 0o600, flag: "wx" });
     writeFileSync(join(tmp, "admin-lock.key"), `${lock.privB64}\n`, { mode: 0o600, flag: "wx" });
     const ageTmp = join(tmp, "age-identity.txt");
-    if (run("age-keygen", [...KEYGEN_AGE_ARGS, "-o", ageTmp], { capture: true }).status !== 0 || !existsSync(ageTmp)) throw new AdminError("age-keygen failed (a post-quantum identity needs age 1.3 or newer)");
+    if (run("age-keygen", [...KEYGEN_AGE_ARGS, "-o", ageTmp], { capture: true }).status !== 0 || !existsSync(ageTmp)) throw new AdminError("age-keygen failed (an age older than 1.3 rejects -pq: check `age --version`; otherwise see age-keygen's message above)");
     chmodSync(ageTmp, 0o600);
     const y = run("age-keygen", ["-y", ageTmp], { capture: true });
     const recipient = y.stdout.trim();
@@ -441,7 +441,7 @@ async function ackRecovery(f: Record<string, string | true>) {
         const ct = join(dir, "r.age");
         writeFileSync(ct, ageR, { mode: 0o600 });
         const r = spawnSync("age", ["--decrypt", "-i", "/dev/stdin", ct], { input: identity, stdio: ["pipe", "pipe", "inherit"] });
-        if (r.status !== 0 || !r.stdout?.length) throw new AdminError("age could not decrypt age_r with that identity (the recovery identity is post-quantum: decrypting needs age 1.3 or newer)");
+        if (r.status !== 0 || !r.stdout?.length) throw new AdminError("age could not decrypt age_r: the wrong identity, or an age older than 1.3, which cannot read the post-quantum identity (check `age --version`)");
         return new Uint8Array(r.stdout);
       },
       prompt: (q) => ttyLine(q),
