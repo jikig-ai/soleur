@@ -62,6 +62,7 @@ One security-sentinel verifier seat (the other nine fix-round seats were not spa
 | V7 | P3 | no authenticated login to a web holder itself | fixed: `jump` logs in first when the holder is a web host. T10c |
 | V8 | P3 | bastion-host-replace.yml C2 abort text stale | fixed |
 | V9 | P3 | login log created without umask 077 | fixed |
+| V10 | P2 | CI at 370f5f1998 (first run since the PR stopped conflicting): `inngest-link-flip-workflow.test.sh` A34-A43 red. The gate had required `format_version` since 5dee89f074, and the repo's synthesized plan fixtures omit it | fixed: the gate's input contract is ruled. A present `resource_changes` must be a list; an absent one needs `format_version`; `{}`, null, false and objects are refused. C-bare (must-PASS), C-barenull. inngest-link-flip 192/0. Also md038 in bastion-host.md |
 
 Real workflows after the round: FILES=113 SITES=24 VIOLATIONS=0 (c2 and dr1). Suites: jump-holder-gate 137/0, bridge-run-bodies 59/0.
 

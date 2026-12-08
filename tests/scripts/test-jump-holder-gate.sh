@@ -540,6 +540,8 @@ P_BNET="$(mkplan bnet "[$(rc_entry hcloud_server_network.bastion bastion '["dele
 P_BFWA="$(mkplan bfwa "[$(rc_entry hcloud_firewall_attachment.bastion bastion '["delete"]')]")"
 printf '{"format_version":"1.2","resource_changes":null}\n' > "$WORK/plan-rcnull.json"; P_RCNULL="$WORK/plan-rcnull.json"
 printf '{"format_version":"1.2","resource_changes":false}\n' > "$WORK/plan-rcfalse.json"; P_RCFALSE="$WORK/plan-rcfalse.json"
+printf '{"resource_changes":[]}\n' > "$WORK/plan-bare.json"; P_BARE="$WORK/plan-bare.json"
+printf '{"resource_changes":null}\n' > "$WORK/plan-barenull.json"; P_BARENULL="$WORK/plan-barenull.json"
 printf '{"format_version":"1.2"}\n' > "$WORK/plan-norc.json"; P_NORC="$WORK/plan-norc.json"
 printf '{}\n' > "$WORK/plan-obj.json"; P_OBJ="$WORK/plan-obj.json"
 printf '{"format_version":"1.2","resource_changes":{"a":1}}\n' > "$WORK/plan-rcobj.json"; P_RCOBJ="$WORK/plan-rcobj.json"
@@ -712,6 +714,8 @@ grow "C-notplan: a JSON object with no format_version is not a plan and refuses"
 grow "C-rcobj: a resource_changes that is not a list refuses" ci_key_rotation_gate RED "unreadable-plan" 0 "$P_RCOBJ" "$REPO_W1"
 grow "C-rcnull (fix round): a present null resource_changes is not an absent one and refuses" ci_key_rotation_gate RED "unreadable-plan" 0 "$P_RCNULL" "$REPO_W1"
 grow "C-rcfalse (fix round): a present false resource_changes refuses" ci_key_rotation_gate RED "unreadable-plan" 0 "$P_RCFALSE" "$REPO_W1"
+grow "C-bare (fix round, must-PASS): a list-carrying plan without format_version (the repo's synthesized fixtures) passes" ci_key_rotation_gate PASS "" 0 "$P_BARE" "$REPO_W1"
+grow "C-barenull (fix round): a null resource_changes without format_version refuses" ci_key_rotation_gate RED "unreadable-plan" 0 "$P_BARENULL" "$REPO_W1"
 grow "C-tail: a refusal ends This apply has not run." ci_key_rotation_gate RED "This apply has not run." 0 "$P_REPL" "$REPO_B"
 with "$CFG_W1" 7
 grow "C-remedy: a live-unreadable refusal names the failing read, not the drain" ci_key_rotation_gate RED "do not drain on this verdict alone" 1 "$P_REPL" "$REPO_W1"
@@ -821,7 +825,7 @@ lmrow "LM10 (#21) the bastion-delete count dropped (a replace of the bastion is 
   grow "C-brepl under LM10" ci_key_rotation_gate RED "deletes hcloud_server.bastion" 0 "$P_BREPL" "$REPO_B"
 lmrow "LM11 (fix round) the bastion match narrowed to the server" "JUMP_GATE_BASTION_RE='^hcloud_[a-z0-9_]+[.]bastion([[]|\$)'" "JUMP_GATE_BASTION_RE='^hcloud_server[.]bastion([[]|\$)'" \
   grow "C-bnet under LM11" ci_key_rotation_gate RED "deletes hcloud_server_network.bastion" 0 "$P_BNET" "$REPO_B"
-lmrow "LM12 (fix round) a present null resource_changes read as absent again" 'then .resource_changes else [] end' 'then (.resource_changes // []) else [] end' \
+lmrow "LM12 (fix round) a present null resource_changes read as absent again" 'then (.resource_changes | type == "array")' 'then ((.resource_changes // []) | type == "array")' \
   grow "C-rcnull under LM12" ci_key_rotation_gate RED "unreadable-plan" 0 "$P_RCNULL" "$REPO_W1"
 lmrow "LM4 the committed-bastion short-circuit dropped" '[[ "$committed" == bastion ]]' '[[ "$committed" == nobody ]]' \
   vrow "G4-3 under LM4" "$REPO_B" "$CFG_W1" 0 bastion-committed 0
@@ -833,7 +837,7 @@ lmrow "LM7 create dropped from the touched actions" 'any(. == "delete" or . == "
   grow "G5-3 under LM7" ci_key_rotation_gate RED "bastion-live" 1 "$P_INST" "$REPO_W1"
 lmrow "LM8 the holder-address comparison dropped (any non-bastion service read as clear)" '[[ "$s" == "$want" ]] || bad=1' 'true' \
   vrow "V-other under LM8" "$REPO_W1" "$CFG_OTHER" 0 live-unexpected 1
-lmrow "LM9 an absent resource_changes refused again" '((if has("resource_changes") then .resource_changes else [] end) | type == "array")' '(.resource_changes | type == "array")' \
+lmrow "LM9 an absent resource_changes refused again" 'else has("format_version") end)' 'else false end)' \
   grow "C-norc under LM9" ci_key_rotation_gate PASS "" 0 "$P_NORC" "$REPO_W1"
 
 # ── The sweeps (python3 -I) over every .github/workflows/*.yml ───────────────────────────────────────────────────
@@ -997,7 +1001,7 @@ h1_replay() { # <0|1 neuter>: every RED row re-run -> "passes fails"
     done
     printf '%s %s' "$passes" "$fails" )
 }
-MIN_RED=24  # the literal number of grow RED rows above (never derived; review 2026-12-08: 23 -> 19, six R10 rows gone with the function, C-norc now PASS, C-notplan/C-rcobj/C-remedy added; then +1 C-brepl for #21)
+MIN_RED=25  # the literal number of grow RED rows above (never derived; review 2026-12-08: 23 -> 19, six R10 rows gone with the function, C-norc now PASS, C-notplan/C-rcobj/C-remedy added; then +1 C-brepl for #21)
 h1="$(h1_replay 1)"
 cases=$((cases + 1))
 if [[ "${#RED_ROWS[@]}" -eq "$MIN_RED" && "$h1" == "0 ${#RED_ROWS[@]}" ]]; then
@@ -1030,7 +1034,7 @@ if [[ "$(h1_replay 0)" == "0 ${#RED_ROWS[@]}" ]]; then
 fi
 
 echo
-MIN_CASES=137  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104, then +9 sweep rows C2-env..C2-always for #16/#17/#19; then +5 for #21: C-bbirth, C-bupd, C-brepl, C-bpass, LM10; fix round 2026-12-08: +19 (C-bnet, C-bfwa, C-rcnull, C-rcfalse, LM11, LM12, and 13 C2 contract rows))
+MIN_CASES=139  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104, then +9 sweep rows C2-env..C2-always for #16/#17/#19; then +5 for #21: C-bbirth, C-bupd, C-brepl, C-bpass, LM10; fix round 2026-12-08: +19 (C-bnet, C-bfwa, C-rcnull, C-rcfalse, LM11, LM12, and 13 C2 contract rows))
 if [[ "$cases" -ne "$MIN_CASES" ]]; then
   printf '%s: FAIL (%d assertions ran; want exactly %d)\n' "$NAME" "$cases" "$MIN_CASES" >&2
   exit 1

@@ -127,7 +127,9 @@ ci_key_rotation_gate() {
   # Terraform 1.17.2 with a -target that resolves to nothing), so absence reads as []. What is refused is a file that is
   # not a plan document at all: missing, unparseable, not an object, no format_version, or a resource_changes that is
   # present but not a list. `has`, not `// []`: `//` also turns a present null or false into [] (fix round 2026-12-08).
-  if [[ -z "$plan" || ! -f "$plan" ]] || ! jq -e 'type == "object" and has("format_version") and ((if has("resource_changes") then .resource_changes else [] end) | type == "array")' < "$plan" >/dev/null 2>&1; then
+  # A present list is a plan whatever else the document carries (the repo's synthesized plan fixtures omit
+  # format_version); an absent list is a zero-change plan only on a document terraform marked as one.
+  if [[ -z "$plan" || ! -f "$plan" ]] || ! jq -e 'type == "object" and (if has("resource_changes") then (.resource_changes | type == "array") else has("format_version") end)' < "$plan" >/dev/null 2>&1; then
     echo "::error::${g}: ABORT — unreadable-plan: the plan JSON is missing, unparseable, not a terraform show -json document, or its resource_changes is not a list; an unreadable plan is not a plan without the key. ${tail}"
     return 1
   fi

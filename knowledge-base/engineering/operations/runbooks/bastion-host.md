@@ -471,8 +471,8 @@ Neither refusal has a bypass.
     the verdict again.
   - `live-unreadable`: a read failed; the cause line names which. Fix that credential or read, then rehearse again. Do
     not drain on this verdict alone.
-  - `committed-unreadable`: `tunnel.tf` does not hold exactly one top-level `  jump_holder = "<web-N|bastion>"` line in
-    a `locals` block, or the holder names no bridge web target (git-data, a retired host). Fix it in a PR.
+  - `committed-unreadable`: `tunnel.tf` does not hold exactly one `jump_holder = "<web-N|bastion>"` line, indented two spaces
+    at the top level of a `locals` block, or the holder names no bridge web target (git-data, a retired host). Fix it in a PR.
 
 ### CI-key rotation (C2)
 

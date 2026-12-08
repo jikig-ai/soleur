@@ -90,6 +90,8 @@ violation, and test the exemptions as must-PASS rows against the real tree.
 25. **Only 1 of 10 fix-round seats could run** (subagent budget). Recovery: attested `coverage=degraded` for both the panel and the fix round. **Prevention:** never attest full coverage; the full fix round is owed before ready.
 26. **A grep over action.yml printed 42 KB** (hr-never-run-commands-with-unbounded-output). Recovery: the output was persisted to a file. **Prevention:** cap every grep over a large file with `| head` or `-c`.
 
+27. **A gate tightening broke a suite in another subsystem, and CI could not show it for two commits.** `has("format_version")` refused the repo's synthesized plan fixtures (`{"resource_changes":[...]}`), which turned `inngest-link-flip-workflow.test.sh` red. The PR was CONFLICTING when the change landed, so no pull_request check ran. Recovery: ruled the gate's input contract to match terraform's real shapes, and kept the `{}`/null refusals. **Prevention:** before tightening a shared gate's input contract, grep every suite that feeds it a stub (`git grep -l '"resource_changes"'`) and run the ones that reach it.
+
 ## Triage
 
 | Item | Recurring? | Disposition |
