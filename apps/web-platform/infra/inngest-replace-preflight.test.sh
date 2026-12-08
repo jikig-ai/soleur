@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Pre-destroy interlocks of the Inngest host dispatch paths: tests/scripts/lib/inngest-replace-preflight.sh
-# (plan: knowledge-base/project/plans/2026-12-08-fix-inngest-host-dispatch-pre-destroy-interlocks-plan.md, Guards 1-3,
+# (plan: knowledge-base/project/plans/archive/20261209-001122-2026-12-08-fix-inngest-host-dispatch-pre-destroy-interlocks-plan.md, Guards 1-3,
 # Deepen-Pass Corrections D1-D5, D7, D9, D10, D12-D14).
 #
 # Guard 1 - `scope`: pinned version + arch must equal ledger row 6's single `verified for Inngest vX.Y.Z linux <arch> only`

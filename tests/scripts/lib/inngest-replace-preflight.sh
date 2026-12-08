@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Pre-destroy interlocks for the Inngest host dispatch paths (plan:
-# knowledge-base/project/plans/2026-12-08-fix-inngest-host-dispatch-pre-destroy-interlocks-plan.md, Phase 1,
+# knowledge-base/project/plans/archive/20261209-001122-2026-12-08-fix-inngest-host-dispatch-pre-destroy-interlocks-plan.md, Phase 1,
 # Guard Contract 1-3, Deepen-Pass Corrections D1-D5, D7, D9, D10).
 #
 # EXECUTED, never sourced: `bash tests/scripts/lib/inngest-replace-preflight.sh <subcommand>`. Every check runs BEFORE any
