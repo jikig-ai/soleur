@@ -434,6 +434,7 @@ expect_env "diff.external via GIT_CONFIG_COUNT/KEY/VALUE" added-words \
 expect_env "color.diff=always" added-words \
   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=color.diff GIT_CONFIG_VALUE_0=always
 ATTR="$(gx rev-parse --git-path info/attributes)"; [[ "$ATTR" == /* ]] || ATTR="$R/$ATTR"
+assert_fixture_dir "$ATTR"
 mkdir -p "$(dirname "$ATTR")"
 printf '*.md diff=flat\n' >"$ATTR"
 expect_env "a textconv driver that prints nothing" added-words \

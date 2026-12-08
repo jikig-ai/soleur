@@ -599,10 +599,10 @@ rrw_block() { # <doc> <marker>: the fence body between <!-- <marker>:start --> a
   awk -v s="<!-- $2:start -->" -v e="<!-- $2:end -->" 'index($0, s) { on = 1; next } index($0, e) { on = 0; next }
     on && /^[[:space:]]*```/ { next } on { print }' "$1"; }
 lane_produce() { # <dir> <doc>: runs both producers in <dir>/repo under the gh stub; prints their output
-  local d="$1" vb tb; vb=$(rrw_block "$2" ready-ratchet-lane-verdict); tb=$(rrw_block "$2" ready-token-sweep)
+  local d="$1" vb tb; assert_fixture_dir "$d"; vb=$(rrw_block "$2" ready-ratchet-lane-verdict); tb=$(rrw_block "$2" ready-token-sweep)
   [[ -n "$vb" && -n "$tb" ]] || { echo "EXTRACT-EMPTY"; return 1; }
   ( source "$SCRIPT_DIR/lib/git-fixture-env.sh" && git_fixture_env "$d/repo" || exit 99; cd "$d/repo" || exit 99
-    sd="$(git rev-parse --absolute-git-dir)/ratchet-ready"; rm -rf "$sd" && mkdir -p "$sd" || exit 99
+    sd="$(git rev-parse --absolute-git-dir)/ratchet-ready"; assert_fixture_dir "$sd"; rm -rf "$sd" && mkdir -p "$sd" || exit 99
     echo "launched head=$(git rev-parse HEAD)" > "$sd/state"; echo 0 > "$sd/rc"
     echo 'RATCHET_LANE verdict=PASS members=1 red=0 seconds=1 merge=ok' > "$sd/out"
     local -a e=(env PATH="$BIN:$PATH" FX="$d" STUB_LOG="$d/log" STUB_PR="$PR" STUB_H="$H" CLAUDE_PLUGIN_ROOT="$d/plugin"); : > "$d/log"
