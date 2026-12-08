@@ -629,7 +629,7 @@ PY2
     lrun "$d" --lane; ok "W18.known-negative-$m-renamed-is-refused" rc_is 4
   done; }
 # W18b (ES1/A4): the token sweep runs on the working tree but its receipt attests HEAD, so a dirty tree leaves no receipt
-# and `ready-count --lane` refuses naming TOKEN_SWEEP. In-row known negative: the doc with its dirty-tree refusal removed
+# and `ready-count --lane` refuses naming TOKEN_SWEEP. In-row known negative: the doc with its dirty-tree refusal's exit removed
 # writes the receipt and --lane counts, so the row's red is the refusal's doing.
 row_W18b() { local d hh out doc="$SCRIPT_DIR/../skills/ship/references/ready-run-wait.md" nd="$SANDBOX/W18b-nodirty.md"
   d=$(mkrow W18b); hh=$(lane_repo "$d"); ok W18b.fixture-built test "${#hh}" = 40; jqf "$d" pr.json ".head.sha = \"$hh\""
@@ -643,11 +643,11 @@ row_W18b() { local d hh out doc="$SCRIPT_DIR/../skills/ship/references/ready-run
   ok W18b.consumer-names-the-sweep eq "$(grep -cxF "READY_GATE refuse: missing TOKEN_SWEEP for HEAD $hh; run the token-sweep block in ready-run-wait.md" <<<"$ERR")" 1
   python3 - "$doc" "$nd" <<'PY2'
 import sys
-t = open(sys.argv[1]).read(); a = '[ -z "$(git status --porcelain --untracked-files=all)" ] || {'
+t = open(sys.argv[1]).read(); a = 'commit or remove them, then run this block again"; exit 1; }'
 assert t.count(a) == 1, a
-open(sys.argv[2], "w").write(t.replace(a, 'true || {'))
+open(sys.argv[2], "w").write(t.replace(a, 'commit or remove them, then run this block again"; }'))
 PY2
-  ok W18b.known-negative-landed eq "$(grep -cF 'true || { echo "TOKEN_SWEEP blocked: uncommitted' "$nd")" 1
+  ok W18b.known-negative-landed eq "$(grep -cF 'commit or remove them, then run this block again"; }' "$nd")" 1
   out=$(lane_produce "$d" "$nd"); ok W18b.known-negative-sweeps eq "$(grep -cx 'TOKEN_SWEEP ok' <<<"$out")" 1
   lrun "$d" --lane; ok W18b.known-negative-counts rc_is 0; }
 # W16 (#13543): the ready event is visible, no post-T run exists and the PR conflicts (mergeable_state dirty). GitHub builds no
