@@ -15,25 +15,27 @@ lane: cross-domain
 
 - [ ] 1.1 Loader stub: isolated-project download arm keyed on `STUB_EXPECT_R2_TOKEN`, `STUB_R2_PAYLOAD`, `STUB_R2_RC`, token-shaped stderr fixture; `DP_R2` + `DOPPLER_TOKEN_TF_OPT_IN` threaded through the run helper; broad and isolated fixtures carry distinct values
 - [ ] 1.2 Rows r2i.1-r2i.10 (delivered from isolated; token_missing; read_failed; absent; unexpected_keys; token_unrequested x3 arms; aliased + r2_broad_copy_differs warning; withheld + r2_broad_copies; META filter; multi-line mask)
+- [ ] 1.2b Rows r2i.11 (top-level string payload) and r2i.12 (nested-object value): refused `read_failed shape=`, no fixture byte in output
 - [ ] 1.3 Adapt r2.2, r2.3, r2.10 fixtures to the isolated source (ids and claims unchanged)
 - [ ] 1.4 Rows dtf.0-dtf.8 (stand-in literal parity with infra-validation.yml; withheld; delivered; absent opted/non-opted; input_invalid; legacy_arm + prd_terraform plant; deploy_channel_arm; aliased; lower-case key)
 - [ ] 1.5 Mutants m1-m8 (r2_read on $payload; no isolated mask; broad fallback; no token_unrequested; DTF not skipped; DTF exported unconditionally; isolated read reordered after generic export; no DTF alias)
 - [ ] 1.6 Census: ENV_SECRETS += DOPPLER_TOKEN_R2_ACCOUNT_TOKENS; G8_OPTIN_KEYS += doppler-token-tf, doppler-token-r2-account-tokens
-- [ ] 1.7 Census G8c (exact DTF_OPTIN_EXPECTED map: 35 x "true" + drift web-leg expression; tierb-* fixture branch)
+- [ ] 1.7 Census G8c (exact DTF_OPTIN_EXPECTED map: 34 x "true" + drift web-leg expression = 35 keys; tierb-* fixture branch)
 - [ ] 1.8 Census G8d (derived reverse census: roots discovered from `doppler_token = var.doppler_token_tf`; dir resolution via working-directory/-chdir/cd + env; run bodies + invoked scripts + one level of scripts/lib sources; unclassified bucket reds; matrix legs; population floor)
 - [ ] 1.9 Census G8e (exactly 3 refs, SEC_REF spelling tolerance, loader input only, drift web-leg expression exact, job set == G8a keys)
 - [ ] 1.10 Census mutants incl. G8f unseen-instance (synthetic web-root `terraform apply` job without opt-in), sourced-helper reader, unresolvable dir, second-member, over-opt-in, zero-population
+- [ ] 1.10a G8b population += doppler-token-tf opt-ins (a second loader step in an opted-in job reds); `CHECK_GIT=false` fixture branches for G8c/G8d/G8e/G8g; G8e allow-list includes action.yml and cites G1e; G8d unclassified-bucket mutant written first
 - [ ] 1.10b G8d also scans invoked/sourced scripts for terraform subcommands (doppler-read.sh tf|tfapply = main root); `terraform console` = needs until measured; G8g stand-in-refusal row + mutant
 - [ ] 1.11 Confirm every new row/mutant fails for the expected reason before code
 
 ## Phase 2: R2 read path (`feat(infra-credentials): …`, #13623-B)
 
 - [ ] 2.1 Input `doppler-token-r2-account-tokens` -> `DP_R2`; description names secret, environment, runbook section
-- [ ] 2.2 Pre-split `r2_account_tokens_token_unrequested` (non-empty DP_R2 without opt-in, any arm) before any Doppler call or env write
-- [ ] 2.3 Tier-B: after broad download/filter/mask, before alias + generic export: token_missing; explicit `-p soleur-r2-account-tokens -c prd --no-fallback` download, stderr to `$RUNNER_TEMP/r2-account-tokens-download.err`; read_failed rc=; META filter; per-line mask; unexpected_keys (sanitised names); `r2_read` reads `$r2_payload`
+- [ ] 2.2 Pre-split `r2_account_tokens_token_unrequested` (non-empty DP_R2 without opt-in, any arm; and on narrow/legacy arms whatever the opt-in) before any Doppler call or env write; copy DP_R2 to a local and `unset DP_R2`
+- [ ] 2.3 Tier-B: after broad download/filter/mask, before alias + generic export: token_missing; explicit `-p soleur-r2-account-tokens -c prd --no-fallback` download, stderr to `$RUNNER_TEMP/r2-account-tokens-download.err` (deleted by an EXIT trap); read_failed rc=; shape check (`read_failed shape=`, jq 2>/dev/null before mask); presence check for both names (absent) HERE, before alias + generic export; META filter; per-line mask; unexpected_keys (sanitised names); `r2_read` reads `$r2_payload`
 - [ ] 2.4 Alias check: isolated values added on opt-in; `r2_broad_copy_differs` warning
 - [ ] 2.5 Generic-loop R2 skip kept (comment: permanent)
-- [ ] 2.6 Delivery: absent project=soleur-r2-account-tokens; non-opted always `withheld`; `r2_broad_copies=<present|partial|absent>` on Tier-B notice
+- [ ] 2.6 Delivery: export_pair only (presence checked in 2.3); non-opted always `withheld`; `r2_broad_copies=<present|partial|absent>` on Tier-B notice
 - [ ] 2.7 Rewrite r2-account-tokens input description and "WITHHELD by default" header comment
 
 ## Phase 3: DOPPLER_TOKEN_TF withhold (`feat(infra-credentials): …`, #13626)
@@ -42,9 +44,9 @@ lane: cross-domain
 - [ ] 3.2 Pre-split `export_pair DOPPLER_TOKEN_TF <stand-in>`; comment why non-empty
 - [ ] 3.3 Narrow arm: opt-in -> `doppler_token_tf_deploy_channel_arm`; notice `doppler_token_tf=withheld`
 - [ ] 3.4 Legacy arm: opt-in -> `doppler_token_tf_legacy_arm`
-- [ ] 3.5 Tier-B: generic skip by `${k^^}`; `doppler_token_tf_aliased`; delivered / `doppler_token_tf_absent` / withheld / absent; notice field
+- [ ] 3.5 Tier-B: generic skip by `${k^^}`; `doppler_token_tf_aliased`; `doppler_token_tf_absent` checked BEFORE the generic loop; delivered / withheld / absent; notice field
 - [ ] 3.6 Record `exported=` drops by 1 (runbook)
-- [ ] 3.7 Add `doppler-token-tf: true` to the 35 jobs (13 workflow files); drift job gets `${{ matrix.directory == 'apps/web-platform/infra' }}`; re-measure apply-web-platform-infra.yml vs 490,000 bytes
+- [ ] 3.7 Add `doppler-token-tf: true` to the 34 jobs (13 workflow files); drift job gets `${{ matrix.directory == 'apps/web-platform/infra' }}`; re-measure apply-web-platform-infra.yml vs 490,000 bytes
 - [ ] 3.8 Mandatory named stand-in refusal in all five env-first readers (web-probes verifier FETCH_RC=92, inngest-key-rotate.sh, key-rotate.sh, mint-origin-ca-cert.sh, web-host-escrow-preflight.sh), one test row each
 - [ ] 3.9 Update exact-`with:` suites (web-host-escrow-diagnose S5/m4a, bastion-host-replace, cf-lb-overlay-gate) and any other suite the full battery reds on
 
@@ -62,7 +64,7 @@ lane: cross-domain
 ## Phase 6: Records (`docs(infra): …`)
 
 - [ ] 6.1 Runbook infra-credential-tiers-8209.md: tiers section; §R2 (input, states, refusals, symptom map, adding a job, residuals); new §DOPPLER_TOKEN_TF withheld by default; R2-O1+O2 pre-merge with exact names (no `<SECRET>`/`<ENV>` left); R2-O3 sha256 check; R2-O4 preconditions
-- [ ] 6.2 ADR-241: reach-sentence pointer + new 2026-12-08 amendment with the exact reach statement
+- [ ] 6.2 ADR-241: reach-sentence pointer (content anchor), D9 / 2026-10-23 / #9294 PR-2 forward pointers, new 2026-12-08 amendment with the exact reach (two-hop route via DOPPLER_TOKEN_TF after R2-O4; holders outside the loader; post-R2-O4 alias residual)
 - [ ] 6.3 model.c4: rewrite Tier-B edge; add R2 read edge; run c4-code-syntax, c4-render, c4-count-parity
 - [ ] 6.4 encryption-posture-ledger.json stores 15-17 (and 6 wording); run its lint
 
@@ -79,9 +81,9 @@ lane: cross-domain
 - [ ] P.2 PR body: Closes #13626, Ref #13623 (never Closes), Ref #13199, sequencing, #13790
 - [ ] P.3 Owner: R2-O1+O2 (mint `gha-r2-account-tokens`, prove read, store `DOPPLER_TOKEN_R2_ACCOUNT_TOKENS` in `infra-privileged`)
 - [ ] P.4 Owner: R2-O3 (copy both names)
-- [ ] P.4b Orphan-token recovery documented in the runbook R2-O1+O2 row
+- [ ] P.4b Runbook R2-O1+O2 row: hardened pipe (`dp.st.` guard, throwaway HOME, stderr discarded) + orphan-token recovery; R2-O4 preconditions gain the names-only R2-value alias sweep
 - [ ] P.4c PR body: hand-check table for the 13 not-needs jobs; stays draft until P.5 passes
-- [ ] P.5 Names/sha256 (via `doppler-read.sh hash`, prints equal/differ only) checks in the same step as the merge command; terminal halt on any failure
+- [ ] P.5 Names/sha256 (via `doppler-read.sh hash`, mismatch exits 1) + DTF alias sweep prints `dtf-aliases: none` checks in the same step as the merge command; terminal halt on any failure
 - [ ] P.6 Stop at ready-for-merge; name `gh pr merge 13788 --squash` (owner's typed go; never auto-merge)
 
 ## Post-merge

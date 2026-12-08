@@ -13,6 +13,43 @@ brand_survival_threshold: single-user incident
 requires_cpo_signoff: true
 ---
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-08
+**Gates:** User-Brand Impact, Observability, PAT, Encryption Posture, Guard Contract
+(`lint-guard-contract.py` rc=0) and Scope Check all passed. Downtime, network, UI and task-design
+gates were not triggered.
+**Review agents:** security-sentinel, architecture-strategist, a verify-the-negative grep pass.
+Plan review before deepen: user-impact-reviewer and the CPO (sign-off with conditions, applied).
+
+### Key Improvements
+
+1. **The job count is corrected** to 35 opted-in jobs (34 plus the drift web leg). AC-P3 now
+   expects 35.
+2. **The reach statement is corrected.** The broad token keeps a two-hop route to the R2 tokens
+   through `DOPPLER_TOKEN_TF` after R2-O4, until #13790. The broad-token holders outside the
+   loader are named.
+3. **Every refusal now fires before the generic export**, and the isolated payload is
+   shape-checked before any jq call that could echo it.
+4. **The owner-act commands are hardened.**
+   - The R2-O1+O2 pipe has a `dp.st.` guard, a throwaway `HOME` and discarded stderr.
+   - A sha256 mismatch exits non-zero.
+   - A pre-merge sweep checks that no other key aliases `DOPPLER_TOKEN_TF`.
+   - The orphan-token recovery is written out.
+5. **Census additions.**
+   - G8b covers the DTF population.
+   - G8d scans terraform calls inside scripts and pins the LUKS, host-replace and key-rotation
+     jobs by name.
+   - New row G8g: every script that reads the token refuses the stand-in.
+   - Every new row has a fixture branch.
+
+### New Considerations Discovered
+
+- After R2-O4, a non-opted job's alias check has no isolated value to compare against. A one-off
+  names-only sweep is now an R2-O4 precondition, and the residual is stated in ADR-241.
+- `heartbeat-live-reconcile` runs no terraform at all; `terraform console` callers are all already
+  opted in.
+
 ## Overview
 
 This is PR-B of the #13199 cutover preconditions, on draft PR #13788. PR-A (#13690, merged
@@ -33,8 +70,8 @@ loader (`.github/actions/infra-credentials/action.yml`) and pins both in the Tie
 2. **#13626: withhold `DOPPLER_TOKEN_TF` by opt-in.** A new loader input `doppler-token-tf: true`
    hands the real workplace personal token to the jobs that configure the Terraform `doppler`
    provider or read the token. Every other loader job gets an inert stand-in.
-   - 48 broad-arm loader jobs receive the token today. After PR-B, 35 receive it, plus the drift
-     job's web leg.
+   - 48 broad-arm loader jobs receive the token today. After PR-B, 35 receive it: 34 jobs with `true`,
+     plus the drift job on its web leg only.
    - Replacing the personal token with a non-personal identity is not possible without a paid
      plan, and would not narrow its reach anyway (evidence below). That option is deferred to
      #13790.
@@ -113,7 +150,7 @@ The loader is called by 25 workflow files: 59 loader steps in 58 jobs.
   `cf_api_token_r2` ledger's NO DEFAULT note). So any plan, apply or destroy on those roots needs a
   value.
 
-**NEEDS the real token (35 jobs, plus the drift web leg).**
+**NEEDS the real token (35 jobs: 34 below plus the drift job's web leg; deepen-plan corrected an earlier "35+1" double count).**
 
 - **Main root:**
   - `apply-deploy-pipeline-fix::apply`.
@@ -150,9 +187,26 @@ The loader is called by 25 workflow files: 59 loader steps in 58 jobs.
   `entrypoint_audit` (no terraform).
 - `cutover-inngest::cutover` (its broad step runs no terraform and reads no token).
 - `git-data-cutover`: `cutover`, `wipe`.
-- `scheduled-terraform-drift::heartbeat-live-reconcile`. It runs only `terraform output`. Measured
-  2026-12-08 on Terraform 1.17.2: `terraform output -raw` on a root with a required variable that
-  has no value printed the output with rc=0.
+- `scheduled-terraform-drift::heartbeat-live-reconcile`. It runs no terraform at all: no
+  `setup-terraform` step, only `bun plugins/soleur/scripts/reconcile-live-heartbeats.ts` plus `gh`
+  calls. This was corrected by the deepen-plan grep pass; the earlier "terraform output only"
+  rationale was wrong, though the verdict stands.
+  - Separately, `terraform output` does not count under D4. Measured 2026-12-08 on Terraform
+    1.17.2: `terraform output -raw` on a root with a required variable that has no value printed
+    the output with rc=0.
+- **Deepen-plan grep pass (2026-12-08):**
+  - Claims 1-5 and 7-11 hold. The five doppler roots are
+    `apps/{keyward/infra,web-platform/infra,web-platform/infra/git-data-root-key,web-platform/infra/inngest-provision-rehearsal,web-platform/infra/rung2-rehearsal}/main.tf`.
+  - The five env-first token readers are exactly the Phase 3 step 8 list.
+  - Every loader job that runs `terraform console` on the main root (`apply-deploy-pipeline-fix::apply`,
+    `apply-web-platform-infra::apply`, `web_host_create`, `web_host_replace`) is already in the
+    needs list.
+  - `registry_pull_path_gate` sources `tests/scripts/lib/stock-preflight-gate.sh`, which runs
+    `terraform show -json` only on a failure path, behind `command -v terraform`, in a job with no
+    `setup-terraform` step. `show` reads state without configuring providers, so G8d treats `show`
+    as not-needs.
+  - `apps/keyward/bin/keyward-admin.ts` sets `TF_VAR_doppler_token_tf` from its own Doppler read.
+    It is an operator CLI, not a CI job, so it is out of the G8d population.
 
 The classification rests on greps of run bodies and directly invoked scripts. Sourced
 `scripts/lib/*-gate.sh` helpers were not traced end to end. Census row G8d (below) derives the set
@@ -280,7 +334,7 @@ from the tree, so an untraced reader shows up as unclassified rather than silent
 | Runbook R2-O1+O2: mint "After the merge's push apply is green" | The new loader refuses an opted-in job whose token input is empty, and the merge itself fires the push-apply (`apply-web-platform-infra.yml` is edited). | R2-O1+O2 becomes a pre-merge step, with a read-proof before the store (CTO, Item 7). |
 | The brief's merge command form (prior PR-A used `--merge`) | The `main` merge queue enforces `merge_method: SQUASH`. | `gh pr merge 13788 --squash`. |
 | "held only by the three R2 jobs" | `infra-privileged` is bound by 35 jobs, and GitHub hands a job only the secrets its text names. | The "only" holds by reference and is pinned by census row G8e, not by environment binding. Stated as such in ADR-241. |
-| #13626 issue: "48 broad-project loader jobs" | 48 confirmed; 35 plus the drift web leg need the token. | The withhold narrows 48 to 35+1. The residual is stated exactly. |
+| #13626 issue: "48 broad-project loader jobs" | 48 confirmed; 35 need the token (34 plus the drift job's web leg). | The withhold narrows 48 to 35. The residual is stated exactly. |
 | Prior plan: "PR-B fixes `<SECRET>` and `<ENV>`" | Neither name existed in the repo. | `DOPPLER_TOKEN_R2_ACCOUNT_TOKENS` / `infra-privileged`, token `gha-r2-account-tokens` (CTO). |
 
 ## Decisions
@@ -312,8 +366,11 @@ All rulings are rows in `knowledge-base/project/specs/feat-one-shot-13626-13623b
   - G8c: the exact `doppler-token-tf` map.
   - G8d: the derived reverse census.
   - G8e: the R2 secret holders.
-  - G8f: an unseen-instance mutant.
-  - G8b is extended to the new keys, and the floors are measured.
+  - G8f: an unseen-instance mutant under G8d (a mutant, not a row).
+  - G8g: every repo script that reads `DOPPLER_TOKEN_TF` also carries the stand-in refusal
+    (added at plan review, user-impact F3).
+  - G8b is extended to the new keys AND its population: a job opted in to `doppler-token-tf`
+    has exactly one loader step (architecture review finding 3). The floors are measured.
 - **D6 (CTO, Item 6): everything that names the old copies as authoritative moves in this PR.**
   That covers `tfapply`, the #13505 follow-through, the `variables.tf` ledger, C4 and the posture
   ledger.
@@ -387,7 +444,9 @@ each fails for the expected reason (cq-write-failing-tests-before).
    r2.3, r2.10) to the isolated source. Keep each row's id and claim. The broad-alias row r2.10
    keeps its non-opted half unchanged.
 4. **New DOPPLER_TOKEN_TF rows (`dtf.*`).** A shared fixture carries `DOPPLER_TOKEN_TF="dp.pt.TF-FIXTURE"`.
-   - **dtf.0:** the written stand-in equals `dp.pt.tierAplaceholderNotARealToken0000000000`,
+   - **dtf.0:** the written stand-in equals `dp.pt.tierAplaceholderNotARealToken0000000000`
+     (it contains the word `placeholder`, so a secret scanner or a reader can tell it is not real;
+     security review finding 8),
      matches `^dp\.pt\.[A-Za-z0-9._-]+$` (the `web-host-escrow-preflight.sh` shape), and equals the
      `infra-validation.yml` PR-plan placeholder. That makes it one literal in two places, so the
      row is a parity pin.
@@ -416,8 +475,8 @@ each fails for the expected reason (cq-write-failing-tests-before).
    - (m4) drop `r2_account_tokens_token_unrequested`;
    - (m5) remove `DOPPLER_TOKEN_TF` from the generic-loop skip;
    - (m6) export the real `DOPPLER_TOKEN_TF` unconditionally;
-   - (m7) move the isolated read after the generic export (a reorder row: r2i.5 must see
-     `$GITHUB_ENV` written before the refusal);
+   - (m7) move the isolated read after the generic export (a reorder row: r2i.5 must see a non-stand-in line
+     in `$GITHUB_ENV` written before the refusal);
    - (m8) drop the dtf alias extension.
 6. Raise `MIN_ASSERTIONS` to the measured count, with no slack.
 
@@ -427,7 +486,19 @@ each fails for the expected reason (cq-write-failing-tests-before).
    it to declare a literal Tier-B environment.
 2. `G8_OPTIN_KEYS` gains `doppler-token-tf` and `doppler-token-r2-account-tokens`, so G8b covers
    them and refuses a non-loader step that passes either input.
-3. **G8c.** `DTF_OPTIN_EXPECTED` maps each of the 35 jobs to `"true"`, plus
+   - G8b's population also gains `loader_optins("doppler-token-tf")`, and the G8c map joins the
+     expected set.
+   - Every loader run now writes the DTF stand-in before the split, so a second loader step in an
+     opted-in job would overwrite the real token. G8b must red on it, with a mutant (architecture
+     review finding 3).
+   - Every new row (G8c, G8d, G8e, G8g) carries a `CHECK_GIT=false` fixture branch, so H0 stays
+     green (architecture review finding 5):
+     - G8d's fixture: a fixture `.tf` containing `doppler_token = var.doppler_token_tf` and a
+       fixture script.
+     - G8e's fixture: a `tierb-*` workflow trio.
+     - G8g's fixture: a fixture script with and without the refusal.
+   - Write G8d's unclassified-bucket mutant first (architecture review finding 7).
+3. **G8c.** `DTF_OPTIN_EXPECTED` maps each of the 34 jobs to `"true"` (35 keys in all), plus
    `workflows/scheduled-terraform-drift.yml::drift-check` to
    `${{ matrix.directory == 'apps/web-platform/infra' }}` (the R2_DRIFT_EXPR literal).
    - It compares by exact string to `loader_optins("doppler-token-tf")`.
@@ -472,7 +543,10 @@ each fails for the expected reason (cq-write-failing-tests-before).
      `${{ matrix.directory == 'apps/web-platform/infra' && secrets.DOPPLER_TOKEN_R2_ACCOUNT_TOKENS || '' }}`;
    - comes from a job set equal to the G8a key set;
    - and no file outside `.github/workflows/` names the secret except the census, the loader
-     suite and the docs allow-list.
+     suite, `.github/actions/infra-credentials/action.yml` (its input description) and the docs
+     allow-list (security review finding 6);
+   - dynamic access (`toJSON(secrets)`) is covered by the existing G1e row, and G8e's comment
+     cites G1e as that limb (security review finding 5).
 6. **Mutants**, each RED on its row:
    - G8c: an opt-in dropped; an extra opt-in on a not-needs job; the drift expression widened to
      `true`; a `yes` value.
@@ -506,10 +580,13 @@ In `.github/actions/infra-credentials/action.yml`:
 2. **Pre-split checks**, placed after the existing opt-in input checks and before any Doppler call
    or `$GITHUB_ENV` write: a non-empty `DP_R2` with `R2_ACCOUNT_TOKENS_OPT_IN != true` gives
    `r2_account_tokens_token_unrequested` and exit 1.
-3. **Narrow and legacy arms.** A non-empty `DP_R2` gives the same verdict. It is already covered
-   by step 2 when not opted in. An opted-in legacy job keeps `r2_account_tokens_legacy_arm`, and an
-   opted-in narrow job is still never delivered. Add the narrow-arm refusal only if step 2 does not
-   already reach it.
+3. **Narrow and legacy arms.** A non-empty `DP_R2` is refused with
+   `r2_account_tokens_token_unrequested` **whatever the opt-in**, before the arm's first Doppler
+   call. r2i.6 covers both opted-in and non-opted variants on both arms (security review finding
+   5). An opted-in legacy job with an empty `DP_R2` keeps `r2_account_tokens_legacy_arm`, and an
+   opted-in narrow job is still never delivered.
+   - After the input checks, copy `DP_R2` into a local variable and `unset DP_R2`, so later
+     children (the broad download, jq, openssl) do not inherit it (security review finding 7).
 4. **Tier-B arm**, after the broad download, META filter and per-line mask, and before the alias
    check and the generic export loop (CTO (i)). When opted in:
    - Refuse an empty `DP_R2` with `r2_account_tokens_token_missing`, emitting `source=tier_b` and
@@ -517,7 +594,17 @@ In `.github/actions/infra-credentials/action.yml`:
    - Download with
      `r2_payload="$(DOPPLER_TOKEN="$DP_R2" doppler secrets download --no-file --no-fallback --format json -p soleur-r2-account-tokens -c prd 2>"${RUNNER_TEMP:-/tmp}/r2-account-tokens-download.err")" || rc=$?`.
      On a non-zero rc or an empty payload, refuse with `r2_account_tokens_read_failed rc=`. The
-     stderr is never read or echoed.
+     stderr is never read or echoed. An `EXIT` trap deletes the `.err` file at the end of the step,
+     so later steps, third-party actions and `if: always()` steps cannot read a token prefix from
+     it. r2i.3 reads the file before the trap runs (security review finding 7).
+   - **Shape check first** (security review finding 2): before any other jq call, run
+     `jq -e 'type=="object" and all(.[]; type=="string")' >/dev/null 2>&1 <<<"$r2_payload"`.
+     - On failure, refuse with `r2_account_tokens_read_failed shape=`.
+     - jq echoes bad input into its error message: a top-level string payload would print
+       unmasked. A nested-object value would skip the string-only mask loop.
+     - Every jq call that runs before the mask gets `2>/dev/null`.
+     - New rows r2i.11 (top-level string fixture) and r2i.12 (nested-object fixture) must red
+       with no fixture byte in the output.
    - Apply `$META_FILTER`, then mask every line of every string value
      (`while IFS= read -r line … ::add-mask::`) before any other use.
    - Unexpected keys are the keys not in `R2_NAMES`. If any exist, refuse with
@@ -531,8 +618,13 @@ In `.github/actions/infra-credentials/action.yml`:
    emits `::warning title=infra-privileged::verdict=r2_broad_copy_differs names=<names>`.
 6. **Generic loop.** Keep the R2 skip, and update its comment to say it is permanent.
 7. **Delivery block.**
-   - When opted in, require both names in `$r2_payload` (`r2_account_tokens_absent project=soleur-r2-account-tokens missing=…`),
-     then `export_pair` them.
+   - When opted in, the presence check for both names (`r2_account_tokens_absent project=soleur-r2-account-tokens missing=…`)
+     runs **inside the step 4 isolated-read block, before the alias check and the generic
+     export**. Otherwise a refusal would land after every broad key is already in `$GITHUB_ENV`,
+     contradicting P2 (architecture review finding 4). The delivery block only `export_pair`s them.
+   - Mutant m7 / Guard 1 #6 asserts "no non-stand-in line written before the refusal". The R2,
+     DTF and App-token stand-ins are always written pre-split, so a bare "`$GITHUB_ENV` written"
+     check would be vacuous.
    - A non-opted job sets `r2_state=withheld` unconditionally.
    - Compute `r2_broad_copies` from the broad payload: `present` when both are there, `partial`
      when one is, `absent` when neither is.
@@ -562,14 +654,15 @@ In `.github/actions/infra-credentials/action.yml`:
    - The generic loop skips `${k^^} == DTF_NAME`.
    - The alias check also refuses any other key equal to a non-empty `DOPPLER_TOKEN_TF` value
      (`doppler_token_tf_aliased aliased=<names>`).
+   - **Before the generic loop** (architecture review finding 4): opted in and absent gives
+     `doppler_token_tf_absent`, exit 1.
    - After the floor:
      - opted in and present: `export_pair` the real value, `delivered`;
-     - opted in and absent: `doppler_token_tf_absent`, exit 1;
      - not opted in: `withheld`, or `absent` when the key is missing.
    - Add `doppler_token_tf=<state>` to the Tier-B notice.
 6. **The anti-vacuity floor counts the exported names.** `DOPPLER_TOKEN_TF` no longer counts, so
    the Tier-B notice's `exported=` drops by 1. Record that in the runbook.
-7. **Workflows: add `doppler-token-tf: true` to the loader step of each of the 35 jobs.**
+7. **Workflows: add `doppler-token-tf: true` to the loader step of each of the 34 jobs.**
    - The drift job gets the expression `${{ matrix.directory == 'apps/web-platform/infra' }}`.
    - Files:
      - `apply-web-platform-infra.yml` (15 jobs)
@@ -648,7 +741,7 @@ In `.github/actions/infra-credentials/action.yml`:
        reach sentence.
    - **New subsection "DOPPLER_TOKEN_TF: withheld by default (#13626)":**
      - the input;
-     - the 35+1 opted-in jobs, by workflow;
+     - the 35 opted-in jobs (the drift job on its web leg only), by workflow;
      - the needs criterion;
      - the stand-in;
      - the states and refusals;
@@ -661,21 +754,37 @@ In `.github/actions/infra-credentials/action.yml`:
      - **R2-O3** gains a per-name sha256 equality check.
      - **R2-O4** preconditions: drop the three readers that PR-B repointed, and keep "PR-B's three
        opted-in jobs are green".
+       - Add a one-off names-only sweep: no broad key other than the two R2 names holds an R2
+         value. It uses the same in-process `python3` comparison as the pre-merge DTF alias sweep,
+         fed both downloads, printing names only. After R2-O4, a non-opted job's alias check has no
+         isolated value to compare against (security review finding 3; ADR residual).
    - **§Consumer inventory:** no row changes. Note that `DOPPLER_TOKEN_R2_ACCOUNT_TOKENS` is the
-     sixth environment secret.
+     seventh `ENV_SECRETS` member (architecture review finding 6).
 2. **ADR-241.**
-   - The D1/D2 reach sentence (~line 53) gains "(delivered only to opted-in jobs since #13626)".
+   - The D1/D2 reach sentence (content anchor: "`DOPPLER_TOKEN_TF` — a workplace **personal** token") gains "(delivered only to opted-in jobs since #13626)".
    - The 2026-12-06 "Reach, stated exactly" bullet gets a dated forward pointer.
+   - So do the D9 statements that the loader exports `DOPPLER_TOKEN_TF`: the 2026-10-23
+     post-loader containment convention entries and the #9294 PR-2 accepted residual
+     (architecture review finding 6).
+   - **The residual after R2-O4** is stated too: a non-opted job never reads the isolated values,
+     so its alias check cannot catch a broad key holding an R2 token value once the broad copies
+     are gone. R2-O4's precondition sweep (Deepen-Plan Revisions S3) is the one-off control.
+     Afterwards, the residual is accepted and named (security review finding 3).
    - **New amendment entry "2026-12-08 (#13623-B, #13626): the R2 tokens are read from their own
      project; DOPPLER_TOKEN_TF is withheld by default".** It states the reach exactly:
      - **The R2 tokens** are readable after PR-B by:
        - the three R2 jobs, through `DOPPLER_TOKEN_R2_ACCOUNT_TOKENS`;
-       - any holder of `DOPPLER_TOKEN_TF`, which reads every project: the 35 opted-in jobs plus
-         the drift web leg, and the operator lever;
-       - until R2-O4, any holder of `DOPPLER_TOKEN_INFRA_PRIVILEGED` (every broad loader job, by
-         reference, while the loader step runs);
+       - any holder of `DOPPLER_TOKEN_TF`, which reads every project: the 35 opted-in jobs (the
+         drift job on its web leg only), and the operator lever;
+       - any holder of `DOPPLER_TOKEN_INFRA_PRIVILEGED`, at the Doppler level. Until R2-O4 it
+         reads the broad copies directly. **After R2-O4 it still has a two-hop route:** it reads
+         `DOPPLER_TOKEN_TF` from `soleur-infra-privileged/prd`, and that token reads the R2 project.
+         This route closes only with #13790. The holders are every broad loader job plus the
+         holders outside the loader: the `git-data-cutover.yml::cutover` preflight steps,
+         `apply-github-infra.yml::apply`'s `mint-infra-app-token` step, and the bastion jobs'
+         "Require the Tier-B credential source" step (architecture review finding 2);
        - workplace members.
-     - **`DOPPLER_TOKEN_TF` itself** reaches 35+1 jobs' environments. It is still readable by any
+     - **`DOPPLER_TOKEN_TF` itself** reaches 35 jobs' `$GITHUB_ENV`, and every broad-token holder at the Doppler level. It is still readable by any
        `DOPPLER_TOKEN_INFRA_PRIVILEGED` holder, because it sits in that project. Narrowing that is
        deferred to #13790.
      - **"Held only by the three jobs" is least privilege by reference** under the main-only
@@ -710,10 +819,18 @@ In `.github/actions/infra-credentials/action.yml`:
      stored):
 
      ```bash
-     T="$(doppler configs tokens create gha-r2-account-tokens -p soleur-r2-account-tokens -c prd --access read --plain)" \
-       && DOPPLER_TOKEN="$T" doppler secrets --only-names -p soleur-r2-account-tokens -c prd >/dev/null \
-       && printf '%s' "$T" | gh secret set DOPPLER_TOKEN_R2_ACCOUNT_TOKENS --env infra-privileged --repo jikig-ai/soleur; unset T
+     T="$(doppler configs tokens create gha-r2-account-tokens -p soleur-r2-account-tokens -c prd --access read --plain 2>/dev/null)" \
+       && [[ "$T" == dp.st.* ]] \
+       && HOME="$(mktemp -d)" DOPPLER_TOKEN="$T" doppler secrets --only-names -p soleur-r2-account-tokens -c prd >/dev/null 2>&1 \
+       && printf '%s' "$T" | gh secret set DOPPLER_TOKEN_R2_ACCOUNT_TOKENS --env infra-privileged --repo jikig-ai/soleur \
+       && echo "R2-O1+O2 stored"; unset T
      ```
+
+     Each guard closes a hole found by the security review (finding 1):
+     - The `dp.st.` guard stops an empty `T`. Otherwise `DOPPLER_TOKEN=""` reads as unset and the
+       CLI falls back to the owner's logged-in personal token, so the read proof passes vacuously.
+     - The throwaway `HOME` removes that fallback login.
+     - `2>/dev/null` keeps any token prefix in a Doppler auth error out of the transcript.
 
      **Recovery from a half-failed pipe.** The token is created first, so a failed read check or
      `gh secret set` leaves a live read token with no holder. Recover in three steps:
@@ -742,13 +859,63 @@ In `.github/actions/infra-credentials/action.yml`:
      for n in CF_API_TOKEN_R2 CF_API_TOKEN_R2_SOLEUR; do
        a="$(bash scripts/lib/doppler-read.sh hash soleur-infra-privileged prd "$n")" \
          && b="$(bash scripts/lib/doppler-read.sh hash soleur-r2-account-tokens prd "$n")" \
-         && [ "$a" = "$b" ] && echo "$n equal" || echo "$n differ"
+         && [ "$a" = "$b" ] && echo "$n equal" || { echo "$n differ"; exit 1; }
      done
      ```
+
+     A mismatch exits non-zero, so the halt does not depend on someone reading the output
+     (security review finding 8).
+   - **No other broad key aliases `DOPPLER_TOKEN_TF`** (security review finding 4). Otherwise the
+     new `doppler_token_tf_aliased` refusal stops all 48 broad jobs, starting with the merge's
+     push-apply. Compare in-process and print names only:
+
+     ```bash
+     doppler secrets download --no-file --format json -p soleur-infra-privileged -c prd 2>/dev/null \
+       | python3 -c 'import json,sys; d=json.load(sys.stdin); t=d.get("DOPPLER_TOKEN_TF",""); m=sorted(k for k,v in d.items() if k!="DOPPLER_TOKEN_TF" and t and v==t); print("dtf-aliases:", " ".join(m) or "none"); sys.exit(1 if (m or not t) else 0)'
+     ```
+
+     It must print `dtf-aliases: none`.
    - **Terminal halt** if any check fails. The session stops and neither merges nor retries without
      a fresh typed go.
 4. **Merge.** `gh pr merge 13788 --squash` enqueues on the merge queue, which is the merge itself.
    It needs the owner's typed go naming that command. Never arm auto-merge.
+
+## Deepen-Plan Revisions (2026-12-08)
+
+The deepen pass ran the halt gates 4.6, 4.7, 4.8, 4.10, 4.11 and 4.12; all passed, and 4.5, 4.55,
+4.9 and 4.13 were not triggered. It also ran security-sentinel, architecture-strategist and a
+grep pass that checks the plan's negative claims. Every MECHANICAL finding is applied inline
+above, each tagged with its source. Summary:
+
+- **Count (architecture 1).** "35+1" double-counted the drift job. The correct count is 35 opted-in
+  jobs: 34 with `true`, plus the drift web-leg expression. AC-P3 now expects 35, and the G8c map
+  has 35 keys. #13790's body is corrected to match.
+- **Reach (architecture 2, security 3).** `DOPPLER_TOKEN_INFRA_PRIVILEGED` keeps a two-hop route to
+  the R2 tokens through `DOPPLER_TOKEN_TF` after R2-O4, until #13790. The holders outside the
+  loader are named. The post-R2-O4 alias residual is stated, with a one-off sweep.
+- **Ordering (architecture 4).** The `r2_account_tokens_absent` and `doppler_token_tf_absent`
+  checks move before the generic export.
+- **Census (architecture 3, 5, 6; security 5, 6).**
+  - G8b gains the DTF population, which catches a double loader step.
+  - Every new row has a `CHECK_GIT=false` fixture.
+  - G8g is listed in D5.
+  - The G8e allow-list adds `action.yml`, and G1e is cited as the limb for dynamic access.
+- **Loader hardening (security 2, 5, 7).**
+  - A payload shape check runs before any jq call that could echo input (rows r2i.11 and r2i.12).
+  - The token is refused on the narrow and legacy arms whatever the opt-in.
+  - `DP_R2` is unset after the input checks.
+  - The `.err` file is deleted on exit.
+- **Owner-act safety (security 1, 4, 8; user-impact F4, F5).**
+  - The R2-O1+O2 pipe guards `dp.st.`, uses a throwaway `HOME` and discards stderr.
+  - The sha256 mismatch exits non-zero.
+  - A DTF alias sweep runs pre-merge.
+  - The orphan-token recovery is written out.
+- **Facts (grep pass).** `heartbeat-live-reconcile` runs no terraform. The rationale is corrected;
+  the verdict is unchanged.
+- **TASTE, persisted to `decision-challenges.md`.**
+  - `DTF_MUST_NEED` stays, with its reason in the census comment: it guards a same-diff removal
+    of a job's opt-in, its G8c entry and its derivation together. The CPO asked for it (finding 2).
+  - `DP_R2` unset and the `.err` cleanup are applied, because they are cheap.
 
 ## Files to Edit
 
@@ -985,7 +1152,7 @@ generic-loop skip. A second writer that bypasses `export_pair` is the defect cla
 | 3 | delete the generic-loop R2 skip | r2.1, r2i.8 (broad value exported) |
 | 4 | add a second R2 name to `R2_NAMES` after a compliant first, with the delivery loop stopping at the first | r2i.4 (missing names list) |
 | 5 | dispatch: `r2_row` given an undefined predicate | HARNESS-BLIND fail |
-| 6 | move the isolated read after the generic export loop (REORDER) | r2i.5 sees `$GITHUB_ENV` written before the refusal |
+| 6 | move the isolated read after the generic export loop (REORDER) | r2i.5 sees a non-stand-in `$GITHUB_ENV` line written before the refusal |
 
 **Harness rows.**
 
@@ -1189,7 +1356,7 @@ secret, independently of G8e.
 - **AC-P2.** `bash tests/scripts/test-infra-privileged-tier-census.sh` passes with rows G8c, G8d, G8g
   and G8e present, and every Phase 1 census mutant red, G8f included. `CENSUS_ROWS=60`;
   `MUTANT_FLOOR` and `FLOOR` equal the measured counts.
-- **AC-P3.** `grep -c 'doppler-token-tf:' .github/workflows/*.yml` sums to 36 (35 `true` plus the
+- **AC-P3.** `grep -c 'doppler-token-tf:' .github/workflows/*.yml` sums to 35 (34 `true` plus the
   drift expression). G8d reports derived-needs == opt-in map.
 - **AC-P4.** `git grep -n 'DOPPLER_TOKEN_R2_ACCOUNT_TOKENS' -- .github/workflows` returns exactly
   three lines, in the three R2 jobs' loader steps.
@@ -1212,7 +1379,7 @@ secret, independently of G8e.
 - **AC-P10.** The session stops at ready-for-merge and names `gh pr merge 13788 --squash`. The
   merge needs the owner's typed go naming that command. No auto-merge is armed.
 - **AC-P11.** Before the merge command runs, the Pre-merge step 3 checks all print their expected
-  names or `equal`, in the same shell step as the merge command. No value is printed.
+  names, `equal` for both R2 names, and `dtf-aliases: none`, in the same shell step as the merge command. No value is printed.
 
 ### Post-merge
 
@@ -1232,7 +1399,7 @@ secret, independently of G8e.
 - **AC-M4.** #13626 is closed by the merge. #13623 stays open, with a comment naming R2-O4 as the
   remaining step.
 - **AC-M5 (CPO finding 1, before #13626 closes, so set in ship).** #13626's title says it "gates
-  #13199 cutover", but `DOPPLER_TOKEN_TF` still reaches 35+1 jobs and reads
+  #13199 cutover", but `DOPPLER_TOKEN_TF` still reaches 35 jobs and reads
   `soleur-r2-account-tokens`. The PR body and a #13199 comment name #13790 and #13696 as the open
   reach residuals. The residual becomes a cutover gate or an accepted risk only by the owner's
   decision: a scope or priority class, recorded in `decision-challenges.md`, never decided by the
