@@ -53,6 +53,9 @@ Read the structure the consumer reads, and close the lists:
   inside a comment line, which `splitlines()` breaks on and sh does not, hid the verify lines. T7 now renders
   the closed subset in Python (checked against `terraform console`), parses the result with `yaml.safe_load`,
   splits on newlines only and refuses other separators, and self-tests that path against known-bad edits.
+  The verification seat then found a fourth reader: cloud-init runs Jinja first when line 1 is `## template: jinja`,
+  so T7 pins line 1 to `#cloud-config`. A string-aware `/*` check added as a cleanup was beaten by `${"#"}` in a
+  string and was reverted to the plain substring check.
 - Each header names what it does not guard (another `.tf` render site, a third web-host job, deliberate
   obfuscation such as a split literal or a PATH shim, the values passed for the block's other template variables,
   shell control flow around the verify lines, inside the block or outside it, shell that rebinds SEED or GOT

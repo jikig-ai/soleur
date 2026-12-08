@@ -154,7 +154,8 @@ t_missing_pinned_aborts() {
 #    one top-level runcmd item running those three lines; `SEED=` and `GOT=` each appear on one
 #    code line; HOST_SCRIPTS_HASH is touched by its assignment and the compare only. A self-test
 #    runs render() on a probe and the whole check on known-bad edits of the real file.
-#  - server.tf: no `/* */` block comment in code (outside strings and trailing comments).
+#    Line 1 is exactly `#cloud-config`, so cloud-init does not run Jinja (a fourth reader) first.
+#  - server.tf: no `/*` on a code line, strings included.
 # Contract limits (not guarded here): another .tf file that renders cloud-init.yml or defines the
 # hash local; the values server.tf passes for the block's other template variables; if-valuations
 # other than all-true and all-false; shell that rebinds SEED or GOT other than by `NAME=` (`read`,
@@ -205,13 +206,11 @@ def exact(lines, want):
     return [i for i, l in enumerate(lines) if l == want]
 
 server = code_lines("apps/web-platform/infra/server.tf")
-def hcl_code(line):
-    # The line with its string literals blanked and any trailing `#` / `//` comment cut, so a
-    # `/*` inside "/etc/default/*" or after a trailing comment is not read as a block comment.
-    line = re.sub(r'"(?:[^"\\]|\\.)*"', '""', line)
-    return re.split(r"#|//", line, maxsplit=1)[0]
-check("server.tf has no /* */ block comments (a commented-out definition would satisfy the pins)",
-      not any("/*" in hcl_code(l) for l in server if not is_comment(l)))
+# Any `/*` on a code line, strings included: a string-aware cut is beaten by `${"#"}` inside a
+# string hiding a real `/*` after it (verification of #13708). A `/*` in a string reds here; that
+# false red is the accepted cost.
+check("server.tf has no /* on a code line (a commented-out definition would satisfy the pins)",
+      not any("/*" in l for l in server if not is_comment(l)))
 code = [l for l in server if not is_comment(l)]
 check("templatefile arg is exactly `host_scripts_content_hash = local.host_scripts_content_hash`",
       len([l for l in code if re.fullmatch(r"host_scripts_content_hash\s*=\s*local\.host_scripts_content_hash", l)]) == 1)
@@ -310,6 +309,10 @@ def cloud_init_failures(text):
             fails.append(name)
 
     odd = odd_chars(text)
+    # cloud-init picks its renderer from line 1: `## template: jinja` runs Jinja before YAML, a
+    # fourth reader that could drop the verify lines (`{% if false %}` in a shell comment).
+    need("cloud-init: line 1 is exactly `#cloud-config` (no Jinja or other template header)",
+         text.split("\n", 1)[0] == "#cloud-config")
     need(f"cloud-init: no line separator, odd whitespace or control character (found {odd})", not odd)
     raw = text.split("\n")
     ci = [l.strip() for l in raw]
@@ -437,6 +440,9 @@ if not failures:
         if mutant is None or not cloud_init_failures(mutant):
             print(f"instrument self-test: the cloud-init checks passed the known-bad edit '{label}'")
             sys.exit(2)
+    if not cloud_init_failures("## template: jinja\n" + ci_text):
+        print("instrument self-test: the cloud-init checks passed a Jinja template header")
+        sys.exit(2)
 
 if failures:
     print("; ".join(failures))
