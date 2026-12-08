@@ -197,15 +197,21 @@ STUB
 cat > "$FW/scripts/inngest-host-state.sh" <<'STUB'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_ARGV_LOG"
+# STUB_STATE_SEQ (e.g. "4,4,0") answers call N with its Nth rc; the last one repeats.
+if [ -n "${STUB_STATE_SEQ:-}" ]; then
+  n=$(wc -l < "$STUB_ARGV_LOG"); IFS=, read -r -a seq <<< "$STUB_STATE_SEQ"
+  i=$(( n - 1 )); [ "$i" -lt "${#seq[@]}" ] || i=$(( ${#seq[@]} - 1 )); exit "${seq[$i]}"
+fi
 exit "${STUB_STATE_RC:-0}"
 STUB
-printf '#!/bin/sh\nexec /bin/sleep 0.3\n' > "$FW/bin/sleep"  # the poll's 60s wait, shortened
+# The poll's 60s wait, shortened; its argv is logged so a changed wait is seen.
+printf '#!/bin/sh\nprintf "%%s\\n" "$*" >> "$STUB_SLEEP_LOG"\nexec /bin/sleep 0.3\n' > "$FW/bin/sleep"
 chmod +x "$FW/bin/doppler" "$FW/scripts/inngest-host-state.sh" "$FW/bin/sleep"
 GOOD_JSON='{"values":{"root_module":{"resources":[{"address":"hcloud_server.inngest","values":{"id":4242}}]}}}'
 run_gate() { # <mode> <state-json> <state-rc> [bash flags...]
   local mode="$1" json="$2" rc="$3"; shift 3
-  : > "$FW/argv.log"
-  env -i PATH="$FW/bin:/usr/bin:/bin" HOME="$FW" DOPPLER_TOKEN=dp.st.synthetic-not-a-secret GITHUB_WORKSPACE="$FW" \
+  : > "$FW/argv.log"; : > "$FW/sleep.log"
+  env -i PATH="$FW/bin:/usr/bin:/bin" STUB_SLEEP_LOG="$FW/sleep.log" ${SEQ:+STUB_STATE_SEQ=$SEQ} HOME="$FW" DOPPLER_TOKEN=dp.st.synthetic-not-a-secret GITHUB_WORKSPACE="$FW" \
     ${DEADLINE_S:+INNGEST_PROBE_DEADLINE_S=$DEADLINE_S} ${GHA:+GITHUB_ACTIONS=$GHA} \
     STUB_STATE_JSON="$json" STUB_STATE_RC="$rc" STUB_ARGV_LOG="$FW/argv.log" \
     bash "$@" "$GATE" "$mode" > "$FW/out.log" 2>&1
@@ -220,6 +226,15 @@ run_gate replace "$GOOD_JSON" 0; grep -qF -- '--since 30m --instance-id 4242' "$
   && pass "smoke: replace reads a 30m window (the new host emits at boot)" || fail "smoke: replace window: $(cat "$FW/argv.log")"
 run_gate birth "$GOOD_JSON" 0; grep -qF -- '--since 90m --instance-id 4242' "$FW/argv.log" \
   && pass "smoke: birth reads a 90m window (an hourly timer on an existing host)" || fail "smoke: birth window: $(cat "$FW/argv.log")"
+# The poll itself: two empty reads, then a row. The gate keeps polling, waits exactly 60s between reads, and passes.
+SEQ=4,4,0 DEADLINE_S=30 run_gate replace "$GOOD_JSON" 0; grc=$?
+if [ "$grc" -eq 0 ] && [ "$(wc -l < "$FW/argv.log")" -eq 3 ] && [ "$(sort -u "$FW/sleep.log")" = 60 ] && [ "$(wc -l < "$FW/sleep.log")" -eq 2 ]; then
+  pass "smoke: rc=4, rc=4, rc=0 => three reads, two 60s waits, PASSED"
+else fail "smoke: poll sequence: rc=$grc reads=$(wc -l < "$FW/argv.log") sleeps=$(tr '\n' ' ' < "$FW/sleep.log")"; fi
+DEADLINE_S=1 run_gate replace "$GOOD_JSON" 7; grc=$?
+if [ "$grc" -eq 1 ] && grep -qF 'unexpected read rc=7' "$FW/out.log" && ! grep -qF 'liveness gate PASSED' "$FW/out.log"; then
+  pass "smoke: an unexpected read rc (7) never passes the gate"
+else fail "smoke: unexpected rc: rc=$grc out=$(head -c 300 "$FW/out.log")"; fi
 # The failing arms (a dark host, an instrument that never reads) under a 1s window.
 DEADLINE_S=1 run_gate birth "$GOOD_JSON" 4; grc=$?
 if [ "$grc" -eq 1 ] && grep -qF '::error::liveness gate: no SOLEUR_INNGEST_SERVER_PROBE row for iid=4242' "$FW/out.log" && grep -qF 'BOOT_STAGE read: doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 90m --grep SOLEUR_INNGEST_BOOT_STAGE (a row with instance_id=unknown' "$FW/out.log"; then
@@ -251,7 +266,7 @@ if [ "$grc" -eq 1 ] && grep -qF 'refusing to run under shell tracing' "$FW/out.l
 else fail "smoke: xtrace refusal rc=$grc"; fi
 
 printf '\nliveness-gate guard: %d pass / %d fail\n' "$passes" "$fails"
-MIN_PASSES=53
+MIN_PASSES=55
 if [ "$passes" -lt "$MIN_PASSES" ]; then
   printf 'FAIL: only %d assertions ran (floor %d) — a pin loop silently dropped rows\n' "$passes" "$MIN_PASSES" >&2
   exit 1

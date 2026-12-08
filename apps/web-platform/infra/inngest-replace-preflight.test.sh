@@ -289,11 +289,11 @@ ledger_mut "$SANDBOX/fx/l-twosent.json" '.connections |= map(if (.connection | s
   row_refused "G1 m4b: two sentences -> [scope-ledger-unreadable]" scope-ledger-unreadable
 }
 # A negated sentence verifies nothing (the substring match alone would read "NOT verified for ..." as scope=ok).
-for neg in "NOT " "never " "un" "hasn't been "; do
+for neg in "NOT " "never " "un" "hasn't been " "yet to be " "not-"; do
   ledger_mut "$SANDBOX/fx/l-neg.json" ".connections |= map(if (.connection | startswith(\$p)) then .in_transit.does_not_defend |= sub(\"verified for Inngest\"; \"${neg}verified for Inngest\") else . end)" && {
     runpf "$SCRIPT" "INNGEST_PF_LEDGER=$SANDBOX/fx/l-neg.json" -- scope
     row_refused "G1 negated: '${neg}verified for Inngest ...' -> [scope-ledger-unreadable]" scope-ledger-unreadable
-    a_has "G1 negated ('${neg}'): the refusal names the negation" "is negated"
+    a_has "G1 negated ('${neg}'): the refusal names the required stem" "a negated or hedged form verifies nothing"
   }
 done
 ledger_mut "$SANDBOX/fx/l-zero.json" '.connections |= map(if (.connection | startswith($p)) then .connection = ("x " + .connection) else . end)' && {
@@ -722,6 +722,7 @@ if [ "$(grep -c '^scope=' "$SANDBOX/rt/inngest-preflight-verdicts.txt")" = 1 ] &
 printf '\n== mutants of the script (each scenario must stop behaving as the real script does)\n'
 sc_dup() { runpf "$1" "INNGEST_PF_LEDGER=$SANDBOX/fx/l-dup.json" -- scope; is_refused scope-ledger-unreadable; }
 sc_neg() { runpf "$1" "INNGEST_PF_LEDGER=$SANDBOX/fx/l-neg.json" -- scope; is_refused scope-ledger-unreadable; }
+sc_nosent() { runpf "$1" "INNGEST_PF_LEDGER=$SANDBOX/fx/l-nosent.json" -- scope; is_refused scope-ledger-unreadable; }
 sc_twosent() { runpf "$1" "INNGEST_PF_LEDGER=$SANDBOX/fx/l-twosent.json" -- scope; is_refused scope-ledger-unreadable; }
 sc_arch() { runpf "$1" "INNGEST_PF_VARS=$SANDBOX/fx/vars-cax.tf" -- scope; is_refused scope-out-of-ledger; }
 sc_version() { runpf "$1" "INNGEST_PF_TF=$SANDBOX/fx/tf-bump.tf" -- scope; is_refused scope-out-of-ledger; }
@@ -743,15 +744,15 @@ sc_downgrade_fault() { runpf "$1" "${REH[@]}" "STUB_DOP_MODE=rc1" -- all; [ "$RC
 sc_foreign() { runpf "$1" "STUB_NAMES_FILE=$SANDBOX/fx/n-x.json" -- names; is_refused foreign-secret-name; }
 
 # the real script satisfies every scenario (so a "killed" below is the mutant's doing, not a broken scenario)
-for sc in sc_dup sc_neg sc_twosent sc_arch sc_version sc_shape sc_pairs sc_twoenv sc_substr sc_sha sc_hostile sc_hostile_one sc_seam sc_older sc_planmiss sc_downgrade_scope sc_downgrade_fault sc_foreign; do
+for sc in sc_dup sc_neg sc_nosent sc_twosent sc_arch sc_version sc_shape sc_pairs sc_twoenv sc_substr sc_sha sc_hostile sc_hostile_one sc_seam sc_older sc_planmiss sc_downgrade_scope sc_downgrade_fault sc_foreign; do
   if "$sc" "$SCRIPT"; then pass "mutant control: the real script satisfies $sc"; else fail "mutant control: $sc" "rc=$RC out: $(printf '%s' "$OUT" | head -c 300)"; fi
 done
 if sc_all "$SCRIPT"; then pass "mutant control: the real script satisfies sc_all"; else fail "mutant control: sc_all" "$(printf '%s' "$OUT" | head -c 300)"; fi
 if sc_xtrace "$SCRIPT"; then pass "mutant control: the real script satisfies sc_xtrace"; else fail "mutant control: sc_xtrace" "$RC"; fi
 
 mkmut g1a 1 's/if \[ "\$ledger_hits" != 1 \]; then/if false; then/' && killed "G1 harness (a): dropping the exactly-one-row check is caught by the duplicate-row fixture" sc_dup "$MPATH"
-mkmut g1neg 1 's/if \[\[ "\${row,,}" =~ \$RE_NEGATED \]\]; then/if false; then/' && killed "G1: dropping the negated-sentence check is caught" sc_neg "$MPATH"
-mkmut g1b 1 's/if \[ "\$n_sent" != 1 \]; then/if [ "$n_sent" -lt 1 ]; then/' && killed "G1: dropping the exactly-one-sentence check is caught" sc_twosent "$MPATH"
+mkmut g1neg 1 's/if \[\[ "\$row" != \*"\${SCOPE_STEM}\${sentences}"\* \]\]; then/if false; then/' && killed "G1: dropping the positive Hop-1 stem anchor is caught" sc_neg "$MPATH"
+mkmut g1b 1 's/if \[ "\$n_sent" != 1 \]; then/if [ "$n_sent" -gt 1 ]; then/' && killed "G1: dropping the zero-sentence arm of the exactly-one check is caught" sc_nosent "$MPATH"
 mkmut g1c 1 's/ || \[ "\$larch" != "\$arch" \]//' && killed "G1 m5: comparing the version only (not the arch) is caught" sc_arch "$MPATH"
 mkmut g1d 1 's/\[ "\$lver" != "\$tfver" \] || //' && killed "G1 m1: comparing the arch only (not the version) is caught" sc_version "$MPATH"
 mkmut g1e 1 '/^    run_check scope ""$/d' && killed "G1 m2: scope removed from all is caught" sc_all "$MPATH"
@@ -778,7 +779,7 @@ a_empty "the control stub refusal log stayed empty for the whole run (every stub
 TOTAL=$((passes + fails))
 printf '\n== %d passed, %d failed (%d assertions, %d mutants)\n' "$passes" "$fails" "$TOTAL" "$MUTANTS_RUN"
 # Anti-vacuity floors, reported with printf + exit so a neutered pass()/fail() cannot hide them.
-MIN_ASSERTIONS=256
+MIN_ASSERTIONS=261
 if [ "$passes" -lt "$MIN_ASSERTIONS" ]; then
   printf 'FAIL: assertion floor: only %d assertions passed, floor %d\n' "$passes" "$MIN_ASSERTIONS" >&2
   exit 1

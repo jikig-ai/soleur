@@ -682,12 +682,13 @@ _rc=0; _o="$(inngest_replace_fetch_servers "$TMP/fetched2.json" 2>&1)" || _rc=$?
 if [[ "$_rc" -eq 1 && "$_o" == "::error::[id-pin-unreadable] "* && "$_o" == *"UNREADABLE"* && ! -e "$TMP/fetched2.json" ]]; then pass; else fail "G4-17b: a failing transport must refuse and remove the file (rc=${_rc}): $_o"; fi
 # shellcheck disable=SC2329 # invoked indirectly
 _inngest_servers_fetch() { echo called > "$TMP/transport-called"; printf '{"servers":[]}'; }
-_rc=0; HCLOUD_TOKEN="" inngest_replace_fetch_servers "$TMP/fetched3.json" >/dev/null 2>&1 || _rc=$?
-if [[ "$_rc" -eq 1 && ! -e "$TMP/transport-called" && ! -e "$TMP/fetched3.json" ]]; then pass; else fail "G4-17c: an empty HCLOUD_TOKEN must refuse with ZERO transport calls (rc=${_rc})"; fi
+printf '{"servers":[{"id":999}]}' > "$TMP/fetched3.json"  # a stale body must not survive a refused read
+_rc=0; _o="$(HCLOUD_TOKEN="" inngest_replace_fetch_servers "$TMP/fetched3.json" 2>&1)" || _rc=$?
+if [[ "$_rc" -eq 1 && ! -e "$TMP/transport-called" && ! -e "$TMP/fetched3.json" && "$_o" == *"[id-pin-unreadable]"* ]]; then pass; else fail "G4-17c: an empty HCLOUD_TOKEN must refuse with ZERO transport calls (rc=${_rc})"; fi
 _rc=0; HCLOUD_TOKEN=$'abc\nheader = "X: y"' inngest_replace_fetch_servers "$TMP/fetched4.json" >/dev/null 2>&1 || _rc=$?
 if [[ "$_rc" -eq 1 && ! -e "$TMP/transport-called" ]]; then pass; else fail "G4-17d: a token that could inject a curl config line must refuse with ZERO transport calls (rc=${_rc})"; fi
-_rc=0; inngest_replace_fetch_servers "" >/dev/null 2>&1 || _rc=$?
-if [[ "$_rc" -eq 1 ]]; then pass; else fail "G4-17e: no output path must refuse (rc=${_rc})"; fi
+_rc=0; _o="$(inngest_replace_fetch_servers "" 2>&1)" || _rc=$?
+if [[ "$_rc" -eq 1 && "$_o" == *"[id-pin-unreadable]"* ]]; then pass; else fail "G4-17e: no output path must refuse (rc=${_rc})"; fi
 eval "$_IRI_REAL_FETCH"
 
 # The real transport against a curl shim on PATH (the stock-preflight suite's seam): the argv is exactly
@@ -731,6 +732,14 @@ _out="$(GITHUB_STEP_SUMMARY="$TMP/summary.md" RUNNER_TEMP="$TMP/rt" inngest_repl
 if [[ "$(cat "$TMP/summary.md")" != *"WOULD REFUSE"* && "$(cat "$TMP/summary.md")" == *'`scope=ok`'* ]]; then pass; else fail "G4-19g: all-ok verdicts must be listed and must not claim any interlock would refuse"; fi
 if [[ "$(cat "$TMP/summary.md")" == *"$_cmd"* && "$_out" == *"real dispatch command: $_cmd"* && "$_out" == *"command=printed"* ]]; then pass; else fail "G4-19n: all-ok verdicts print the exact command to the summary AND the log: $_out"; fi
 if [[ "$_out" == *"-f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id="* ]]; then pass; else fail "G4-19j: confirm must sit immediately after apply_target (the B10 recipe sweep order): $_out"; fi
+# Each withhold leg alone: one would-refuse with no fault, and one fault with no would-refuse.
+printf 'scope=ok\nimage=would-refuse:image-version-mismatch\nnames=ok\n' > "$TMP/rt/inngest-preflight-verdicts.txt"
+_o="$(env -u GITHUB_STEP_SUMMARY RUNNER_TEMP="$TMP/rt" bash -c "source '$GATE'; inngest_replace_rehearsal_report '$TMP/rh-plan.json' '$LIVE_ONE'" 2>&1)"
+if [[ "$_o" != *"gh workflow run"* && "$_o" == *"would_refuse=1 instrument_faults=0 command=withheld"* ]]; then pass; else fail "G4-19t: one would-refuse alone withholds: $_o"; fi
+printf 'scope=ok\nimage=ok\nnames=instrument-fault\n' > "$TMP/rt/inngest-preflight-verdicts.txt"
+_o="$(env -u GITHUB_STEP_SUMMARY RUNNER_TEMP="$TMP/rt" bash -c "source '$GATE'; inngest_replace_rehearsal_report '$TMP/rh-plan.json' '$LIVE_ONE'" 2>&1)"
+if [[ "$_o" != *"gh workflow run"* && "$_o" == *"would_refuse=0 instrument_faults=1 command=withheld"* ]]; then pass; else fail "G4-19u: one instrument-fault alone withholds: $_o"; fi
+printf 'scope=ok\nimage=ok\nnames=ok\n' > "$TMP/rt/inngest-preflight-verdicts.txt"
 # The command the report prints is judged by the same id-pin check the real dispatch runs: a plan whose before.id
 # is not the live id, or a live row with a foreign name, withholds it even when every verdict is ok.
 _o="$(env -u GITHUB_STEP_SUMMARY RUNNER_TEMP="$TMP/rt" bash -c "source '$GATE'; inngest_replace_rehearsal_report '$TMP/rh-plan.json' '$LIVE_124'" 2>&1)"
@@ -808,11 +817,11 @@ else pass; fi
 # equality, so a legitimately-added assertion does not redden the suite, but with no slack so a
 # deleted assertion does.
 _ran=$((passes + fails))
-if [[ "$_ran" -lt 167 ]]; then
+if [[ "$_ran" -lt 169 ]]; then
   fails=$((fails + 1))
-  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 167. Arms were deleted, skipped, or the suite exited early.\n' "$_ran"
+  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 169. Arms were deleted, skipped, or the suite exited early.\n' "$_ran"
 else
-  printf '  ok   anti-vacuity floor: %s assertions ran (floor 167)\n' "$_ran"
+  printf '  ok   anti-vacuity floor: %s assertions ran (floor 169)\n' "$_ran"
 fi
 
 echo ""

@@ -750,15 +750,14 @@ function sdkPollRowViolations(input: { rowCert: string | null; rowHasException: 
  * Hop 1 is measured for one CLI build and arch. When the pinned build moves (inngest.tf), the row must say so in
  * does_not_defend with a tracker until hop 1 is re-taken; an arch the row was never measured on is always a violation.
  */
-// A negated scope sentence verifies nothing. Mirrors RE_NEGATED in tests/scripts/lib/inngest-replace-preflight.sh; the
-// drift rows below run both readers on every fixture.
-const HOP1_NEGATED =
-  /(^|[^A-Za-z])(not|never|no longer|cannot|can['’]t|un-?|non-?|[A-Za-z]+n['’]t)[\s(]*((been|be|yet|fully|have|currently|ever|independently|actually|formally)\s+)*verified for Inngest/i;
+// The scope sentence is anchored positively ("Hop 1 is verified for Inngest ..."): a negated or hedged form has no such
+// stem. Mirrors SCOPE_STEM in tests/scripts/lib/inngest-replace-preflight.sh; the drift rows below run both readers.
+const HOP1_STEM = "Hop 1 is ";
 function hop1ScopeViolations(input: { doesNotDefend: string; pinnedVersion: string; pinnedArch: string }): string[] {
   const all = [...input.doesNotDefend.matchAll(/verified for Inngest (v\d+\.\d+\.\d+) linux (amd64|arm64) only/g)];
   if (all.length === 0) return ['sdk_url poll row does_not_defend lost its "verified for Inngest vX.Y.Z linux <arch> only" hop-1 scope sentence'];
   if (all.length > 1) return [`sdk_url poll row does_not_defend carries ${all.length} hop-1 scope sentences; exactly one names the verified build`];
-  if (HOP1_NEGATED.test(input.doesNotDefend)) return ["sdk_url poll row's hop-1 scope sentence is negated; a negated sentence verifies nothing"];
+  if (!input.doesNotDefend.includes(HOP1_STEM + all[0][0])) return [`sdk_url poll row's hop-1 scope sentence must read "${HOP1_STEM}${all[0][0]}"; a negated or hedged form verifies nothing`];
   const m = all[0];
   const v: string[] = [];
   if (m[2] !== input.pinnedArch) v.push(`hop 1 measured on linux ${m[2]} but inngest_server_type derives ${input.pinnedArch} -> re-take hop 1 on ${input.pinnedArch} and update the row`);
@@ -1026,11 +1025,11 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
     }
   };
   test.each([
-    ["same build, amd64", "verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", true],
-    ["same build, arm64", "verified for Inngest v10.20.30 linux arm64 only.", "v10.20.30", "cax21", true],
-    ["arch never measured", "verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cax11", false],
-    ["arm64 row on an amd64 type", "verified for Inngest v1.45.1 linux arm64 only.", "v1.45.1", "ccx13", false],
-    ["pin moved, not named", "verified for Inngest v1.45.1 linux amd64 only.", "v1.54.0", "cpx31", false],
+    ["same build, amd64", "Hop 1 is verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", true],
+    ["same build, arm64", "Hop 1 is verified for Inngest v10.20.30 linux arm64 only.", "v10.20.30", "cax21", true],
+    ["arch never measured", "Hop 1 is verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cax11", false],
+    ["arm64 row on an amd64 type", "Hop 1 is verified for Inngest v1.45.1 linux arm64 only.", "v1.45.1", "ccx13", false],
+    ["pin moved, not named", "Hop 1 is verified for Inngest v1.45.1 linux amd64 only.", "v1.54.0", "cpx31", false],
     ["sentence lost", "Hop 1 is verified.", "v1.45.1", "cpx31", false],
     ["sentence negated", "Hop 1 is NOT verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
     ["sentence negated (un-)", "Hop 1 is unverified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
@@ -1040,8 +1039,11 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
     ["sentence negated (curly isn’t)", "Hop 1 isn’t verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
     ["sentence negated (non-)", "Hop 1 is non-verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
     ["sentence negated (could not have been)", "Hop 1 could not have been verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence hedged (yet to be)", "Hop 1 is yet to be verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (hyphen)", "Hop 1 is not-verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (could not be)", "Hop 1 could not be verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
     ["sentence negated across a line break", "Hop 1 is NOT\nverified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
-    ["two sentences", "verified for Inngest v1.45.1 linux amd64 only. Also verified for Inngest v1.53.0 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["two sentences", "Hop 1 is verified for Inngest v1.45.1 linux amd64 only. Also verified for Inngest v1.53.0 linux amd64 only.", "v1.45.1", "cpx31", false],
   ] as const)("hop-1 scope drift: the dispatch refusal and hop1ScopeViolations agree on %s", (_label, sentence, pin, stype, ok) => {
     const ts = hop1ScopeViolations({ doesNotDefend: sentence, pinnedVersion: pin, pinnedArch: stype.startsWith("cax") ? "arm64" : "amd64" });
     const sh = runScope(sentence, pin, stype);
@@ -1050,7 +1052,7 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
     if (!ok) expect(sh.out).toMatch(/::error::\[scope-(out-of-ledger|ledger-unreadable)\]/);
   });
   test("hop-1 scope drift: a pin moved under a named tracker passes the lint and is still refused at dispatch", () => {
-    const sentence = "verified for Inngest v1.45.1 linux amd64 only; v1.53.0 is tracked in #12742.";
+    const sentence = "Hop 1 is verified for Inngest v1.45.1 linux amd64 only; v1.53.0 is tracked in #12742.";
     expect(hop1ScopeViolations({ doesNotDefend: sentence, pinnedVersion: "v1.53.0", pinnedArch: "amd64" })).toEqual([]);
     const sh = runScope(sentence, "v1.53.0", "cpx31");
     expect(sh.rc).toBe(1);

@@ -55,11 +55,11 @@ IMAGE_REPO="ghcr.io/jikig-ai/soleur-inngest-bootstrap"
 RE_VER='^v[0-9]+\.[0-9]+\.[0-9]+$'
 RE_SHA='^[0-9a-f]{64}$'
 RE_STYPE='^(cax|cpx|cx|ccx)[0-9]+$'
-# A negated scope sentence ("not verified for Inngest ...", "unverified for Inngest ...") is not a verification. Mirrored
-# in hop1ScopeViolations (apps/web-platform/test/seo-config-rules.test.ts); the drift rows there run both.
-# Matched with bash =~ against the LOWER-CASED row (no grep pipe, so pipefail cannot turn a SIGPIPE into a miss, and
-# [[:space:]] spans a newline). A heuristic: the drift rows in seo-config-rules.test.ts run both readers on each form.
-RE_NEGATED="(^|[^[:alpha:]])(not|never|no longer|cannot|can('|’)t|un-?|non-?|[[:alpha:]]+n('|’)t)[[:space:](]*((been|be|yet|fully|have|currently|ever|independently|actually|formally)[[:space:]]+)*verified for inngest"
+# The scope sentence is anchored POSITIVELY: the row must read exactly "Hop 1 is verified for Inngest vX.Y.Z linux <arch>
+# only". A negated or hedged form ("is not verified", "cannot be verified", "is yet to be verified") has no such stem, so
+# it refuses without a list of negation words to keep complete. Mirrored in hop1ScopeViolations
+# (apps/web-platform/test/seo-config-rules.test.ts); the drift rows there run both readers on every form.
+SCOPE_STEM="Hop 1 is "
 # Every crane/curl/tar child starts from an EMPTY environment plus these: the job carries every Tier-B key (#8209).
 # STUB_* names pass through so the suite's stubs can read their fixtures; no workflow sets one.
 child_env() {
@@ -245,8 +245,8 @@ check_scope() { # [--plan file]
     refuse scope-ledger-unreadable "the ledger row must carry exactly one \"verified for Inngest vX.Y.Z linux <arch> only\" sentence (found $n_sent) in $LEDGER_REL."
     return
   fi
-  if [[ "${row,,}" =~ $RE_NEGATED ]]; then
-    refuse scope-ledger-unreadable "the ledger row's scope sentence is negated (\"not verified for Inngest ...\" or similar) in $LEDGER_REL: a negated sentence verifies nothing."
+  if [[ "$row" != *"${SCOPE_STEM}${sentences}"* ]]; then
+    refuse scope-ledger-unreadable "the ledger row's scope sentence must read exactly \"${SCOPE_STEM}${sentences}\" in $LEDGER_REL; a negated or hedged form verifies nothing."
     return
   fi
   lver="$(printf '%s' "$sentences" | sed -n 's/^verified for Inngest \(v[0-9.]*\) linux .*$/\1/p')"
