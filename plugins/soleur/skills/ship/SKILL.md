@@ -27,7 +27,7 @@ description: "This skill should be used when preparing a feature for production 
 3. Step 3.8: invoke `soleur:postmerge <PR-number>` (Grok) or `soleur:postmerge` (Claude) **before** Step 4 cleanup.
 4. **FORBIDDEN:** Ending the session at merge, at a red release run you did not investigate, or with "want me to watch CI?"
 5. **Harness polling:** `plugins/soleur/lib/harness.ts` → `pollInstructions()` — Claude uses **Monitor tool**; Grok uses **AwaitShell** (`pattern` for `MERGED`, `BEHIND detected`, `auto-sync.*pushed`, `\[ship\.phase7\.`, `\[pr-behind-sync\] kind=`, `postmerge verification complete`) or blocking Shell with `block_until_ms`.
-6. **BEHIND stop-and-sync:** **Queue mode first:** when `main` has a merge queue and the PR is armed (the Phase 7 loop prints `[ship.phase7.queue_wait]`), BEHIND is expected until GitHub enqueues it — keep polling and never sync, update-branch or merge it by hand until `[ship.phase7.queue_wait_expired]`, a push line, MERGED, a dequeue or any poll exit; `sync-pr-behind.sh` itself refuses it (`kind=queue_wait`). **Otherwise** when `mergeStateStatus` is `BEHIND`, **stop** CI-only polling and resync before continuing: use the Phase 7 loop, never write your own. Canonical spec: `plugins/soleur/lib/pr-merge-poll.ts`.
+6. **BEHIND stop-and-sync:** **Queue mode first:** when `main` has a merge queue and the PR is armed (the Phase 7 loop prints `[ship.phase7.queue_wait]`), BEHIND is expected until GitHub enqueues it — keep polling and never sync, update-branch or merge it by hand until `[ship.phase7.queue_wait_expired]`, a push line, MERGED, a dequeue or any poll exit except `[ship.phase7.disarmed]`; `sync-pr-behind.sh` itself refuses it (`kind=queue_wait`). **Otherwise** when `mergeStateStatus` is `BEHIND`, **stop** CI-only polling and resync before continuing: use the Phase 7 loop, never write your own. Canonical spec: `plugins/soleur/lib/pr-merge-poll.ts`.
 
 See `workflow-fidelity.ts` (`SHIP_MERGE_DEPLOY_SENTINEL`, `POST_MERGE_VERIFICATION_SKILLS`) and `wg-after-a-pr-merges-to-main-verify-all`.
 <!-- ship-merge-deploy-protocol:end -->
@@ -2244,7 +2244,7 @@ Use the **Monitor tool** with this shell loop (state-change + heartbeat, max `MA
 # (sync_step, run via --step) — fix it THERE; this fence only dispatches on its exit.
 PR="<number>"  # bare digits: a pasted `#8474` would print a false "pushed" downstream
 [[ $PR =~ ^[0-9]+$ ]] || { echo "[ship.phase7.precondition] PR='$PR' is not a bare PR number — set PR to digits only (no #), then re-arm the poll"; exit 2; }
-ASEEN0="<armed-by-this-run>"; [[ "$ASEEN0" =~ ^[01]$ ]] || ASEEN0=0  # 1 only if this run armed auto-merge
+ASEEN0="<armed-by-this-run>"; [[ "$ASEEN0" =~ ^[01]$ ]] || ASEEN0=0  # 1 or 0: queue-mode.md ASEEN0
 prev=""; i=0; behind_syncs=0; behind_pushes=0; MAX_BEHIND_SYNCS=6; behind_warned=0; shard_names=$'\n'
 fetch_failures=0  # fetch outages counted separately so behind_exhausted is truthful (#8339)
 # Poll minutes (1 per `sleep 60`): PR CI + merge_group + queue. Backstop; see merge-pr.
@@ -2498,12 +2498,12 @@ while true; do
     fi
   fi
   (( qwait == 1 )) || [[ "$s" == fetch-error* ]] || qidle=0   # CONSECUTIVE: any other non-wait tick restarts the idle count (#13597)
-  # Disarm exit: armed earlier, raw read not `true` now; one fresh queue read decides (queue-mode.md).
+  # Disarm exit (queue-mode.md): armed, then raw `false`: one queue read decides; ERR: no-op tick.
   dq=""
   if (( aseen == 1 )) && [[ -n "$amr" && "$amr" != true ]]; then
-    q="$(bash "$SYNC_SNAP" "$PR" --queue-state 2>/dev/null)" || q=""
+    q=ERR; [[ "$amr" == ERR ]] || q="$(bash "$SYNC_SNAP" "$PR" --queue-state 2>/dev/null)" || q=""
     case "$q" in
-      *" MERGED "*|*" CLOSED "*) dq=skip ;;
+      ERR|*" MERGED "*|*" CLOSED "*) dq=skip ;;
       queued*|"not_queued "*" armed "*) ;;
       dequeued*) dq_stop "$q"; break ;;
       *) echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.disarmed] PR $PR raw=$amr queue-state=${q:-unreadable}: no sync. Stopping the poll; read ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/queue-mode.md (Disarmed after armed)"; break ;;
@@ -2512,7 +2512,7 @@ while true; do
   if [[ "$qwait" -eq 1 ]]; then
     queue_waits=$((queue_waits+1))
     (( queue_waits == 1 )) && echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.queue_wait] PR $PR is BEHIND with auto-merge armed and main has a merge queue: no sync (a push restarts CI; a queued PR refuses it); waiting for GitHub to enqueue it"
-  elif [[ "$dq" == skip ]]; then :   # MERGED/CLOSED: the next tick ends the poll
+  elif [[ "$dq" == skip ]]; then :   # MERGED/CLOSED (next tick ends it) or ERR
   elif [[ "$s" == "OPEN BEHIND" && "$sync_ok" -eq 1 && "$behind_syncs" -lt "$MAX_BEHIND_SYNCS" ]]; then
     # Auto-sync on BEHIND: GitHub auto-merge will not fire while the head
     # ref is behind base. sync-pr-behind.sh --step merges origin/main and pushes
@@ -2639,7 +2639,7 @@ The agent maintains a `fix_attempt_count` counter (agent-level state, not a bash
 
 4. **If `fix_attempt_count == 0`:** Increment `fix_attempt_count`. Attempt autonomous fix:
 
-   Before 4a edits any file, stop the Phase 7 Monitor (TaskStop), then disarm: `gh pr view <number> --json autoMergeRequest --jq '.autoMergeRequest != null'` must print `false`; until it does, run `gh pr merge <number> --disable-auto` (a red does not cancel auto-merge). 4a fixes every red in one push once the run settles: [ci-run-diagnosis.md](./references/ci-run-diagnosis.md).
+   Before 4a edits any file, stop the Phase 7 Monitor (TaskStop; Grok: kill its Shell), then disarm: `gh pr view <number> --json autoMergeRequest --jq '.autoMergeRequest != null'` must print `false`; until it does, run `gh pr merge <number> --disable-auto` (a red does not cancel auto-merge). 4a fixes every red in one push once the run settles: [ci-run-diagnosis.md](./references/ci-run-diagnosis.md).
 
    a. If the failure is in tests or lint: invoke `skill: soleur:test-fix-loop` to diagnose, fix, and commit. After test-fix-loop completes, push and re-queue auto-merge:
 

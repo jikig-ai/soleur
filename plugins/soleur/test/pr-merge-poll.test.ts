@@ -181,6 +181,21 @@ describe("pr-merge-poll BEHIND contract", () => {
     expect(behindSyncInstructions("codex")).toMatch(/Exception \(first\): when `main` has a merge queue and the PR is armed \(the Phase 7 poll prints `\[ship\.phase7\.queue_wait\]`\)[^\n]*never merge origin\/main into it/);
   });
 
+  test("a [ship.phase7.disarmed] exit is a stop with no sync on every harness that prescribes the sync (RV6ii)", () => {
+    // The wait lifts on "any poll exit"; the disarm exit is the one exit after which a sync is wrong (nobody holds the arm).
+    // Anchored on the clause that ends the wait, in the same bullet as the queue exception, not on the bare tag.
+    const EXCEPT = /a dequeue or any poll exit except `\[ship\.phase7\.disarmed\]` \(a stop: never sync after it\)/;
+    for (const h of ["grok", "claude", "codex", "devin", "opencode", "unknown"] as const) {
+      const md = behindSyncInstructions(h);
+      const bullet = md.split("\n").find((l) => l.includes("[ship.phase7.queue_wait_expired]")) ?? "";
+      expect(bullet).toMatch(EXCEPT);
+      expect(md).not.toMatch(/a dequeue or any poll exit[.;]/);
+    }
+    const ship = readFileSync(resolve(PLUGIN_ROOT, "skills/ship/SKILL.md"), "utf-8");
+    const item = ship.split("\n").find((l) => l.startsWith("6. **BEHIND stop-and-sync:**")) ?? "";
+    expect(item).toMatch(/a dequeue or any poll exit except `\[ship\.phase7\.disarmed\]`;/);
+  });
+
   // 2026-10-09 (PR 9839): an agent hand-wrote a poll loop and ran sync-pr-behind.sh on an armed PR in a merge-queue repo.
   // The exception was conditioned on a marker only the Phase 7 fence prints, and the text invited the ad-hoc call. The
   // script now refuses (kind=queue_wait); these assertions pin the TEXT so it does not drift back.
