@@ -119,7 +119,8 @@ fi
 #     log treats a merge there as a root, prints no merge diff, and a rename made in its resolution passes unseen.
 #  3. No octopus merge (more than two parents): remerge does not re-merge it.
 #  4. `git merge-base p1 p2` succeeds for every two-parent merge: the re-merge needs it.
-# Every commit is checked; the loop never stops early.
+# Every commit is checked; the loop never stops early. One `git cat-file --batch` reads every commit header and one
+# `--batch-check` checks every parent, so the cost does not grow by two processes per commit (#13709 review: 9 s on 307 commits).
 git_ver="$(git version 2>/dev/null)" || git_ver=""
 git_ver_ok=0
 if [[ "${git_ver}" =~ ^git\ version\ ([0-9]+)\.([0-9]+) ]] \
@@ -134,50 +135,90 @@ if ! range_commits="$(git rev-list "${BASE_SHA}..${HEAD_SHA}")"; then
   echo "::error::rename-guard: git rev-list ${BASE_SHA}..${HEAD_SHA} failed; cannot tell whether the PR renames anything." >&2
   exit 2
 fi
+# The batch output is walked by BYTE count (LC_ALL=C length), never by spotting the next object's header line, so a
+# commit message that contains a header-shaped line cannot start a forged object. Within one object, only the header
+# (everything before the first blank line) is read, and `^parent ` is anchored at column 0, so a continuation line of a
+# multi-line header (gpgsig, mergetag: they start with a space) cannot pose as a parent.
+# Output: `P <commit> <parent>` per parent line, `C <commit> <n-parents>` per commit, `X <commit>` for an unreadable one.
+if [[ -n "${range_commits}" ]]; then
+  if ! hdrs="$(git cat-file --batch <<<"${range_commits}" | LC_ALL=C awk '
+      rem <= 0 {
+        if (NF == 3 && $2 == "commit" && $3 ~ /^[0-9]+$/) { cur = $1; rem = $3 + 1; hdr = 1; n = 0 }
+        else { print "X " $1; bad = 1 }
+        next }
+      { rem -= length($0) + 1
+        if (hdr) {
+          if ($0 == "") { hdr = 0; print "C " cur " " n }
+          else if ($0 ~ /^parent /) { print "P " cur " " substr($0, 8); n++ } }
+        if (rem <= 0 && hdr) { hdr = 0; print "C " cur " " n } }
+      END { if (rem > 0) { print "X truncated"; bad = 1 } exit bad }')"; then
+    echo "::error::rename-guard: cannot read every commit in ${BASE_SHA}..${HEAD_SHA}; cannot tell what they changed." >&2
+    exit 2
+  fi
+else
+  hdrs=""
+fi
+parents_all=""
+declare -A seen_commit=()
+while read -r kind commit val; do
+  case "${kind}" in
+    P)
+      if [[ ! "${val}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
+        echo "::error::rename-guard: commit ${commit} has a malformed parent line; cannot tell what it changed." >&2
+        exit 2
+      fi
+      parents_all+="${val}"$'\n' ;;
+    C)
+      seen_commit["${commit}"]=1
+      if [[ "${val}" -gt 2 ]]; then
+        echo "::error::rename-guard: ${commit} is an octopus merge (${val} parents); remerge-diff cannot scan it. Merge one branch at a time." >&2
+        exit 2
+      fi ;;
+  esac
+done <<<"${hdrs}"
 while IFS= read -r commit; do
-  [[ -z "${commit}" ]] && continue
-  if ! commit_obj="$(git cat-file commit "${commit}")"; then
-    echo "::error::rename-guard: cannot read commit ${commit}; cannot tell what it changed." >&2
+  [[ -z "${commit}" || -n "${seen_commit[${commit}]:-}" ]] && continue
+  echo "::error::rename-guard: cannot read commit ${commit}; cannot tell what it changed." >&2
+  exit 2
+done <<<"${range_commits}"
+if [[ -n "${parents_all}" ]]; then
+  missing="$(git cat-file --batch-check='%(objecttype) %(objectname)' <<<"${parents_all%$'\n'}" | awk '$1 != "commit" { print $2 }')"
+  if [[ -n "${missing}" ]]; then
+    echo "::error::rename-guard: parent ${missing%%$'\n'*} is missing (shallow or partial clone?); cannot tell what the commit on it introduced. Fetch full history (fetch-depth: 0)." >&2
     exit 2
   fi
-  # Header = everything before the first blank line. `^parent ` is anchored at column 0, so a continuation line of a
-  # multi-line header (gpgsig, mergetag: they start with a space) cannot pose as a parent.
-  parents=()
-  while IFS= read -r hdr_line; do
-    [[ "${hdr_line}" == "parent "* ]] || continue
-    if [[ ! "${hdr_line}" =~ ^parent\ ([0-9a-f]{40}|[0-9a-f]{64})$ ]]; then
-      echo "::error::rename-guard: commit ${commit} has a malformed parent line; cannot tell what it changed." >&2
-      exit 2
-    fi
-    parents+=("${BASH_REMATCH[1]}")
-  done <<<"${commit_obj%%$'\n\n'*}"
-  if [[ ${#parents[@]} -gt 2 ]]; then
-    echo "::error::rename-guard: ${commit} is an octopus merge (${#parents[@]} parents); remerge-diff cannot scan it. Merge one branch at a time." >&2
-    exit 2
-  fi
-  for parent in "${parents[@]}"; do
-    if ! git cat-file -e "${parent}^{commit}" 2>/dev/null; then
-      echo "::error::rename-guard: parent ${parent} of ${commit} is missing (shallow or partial clone?); cannot tell what that commit introduced. Fetch full history (fetch-depth: 0)." >&2
-      exit 2
-    fi
-  done
-  if [[ ${#parents[@]} -eq 2 ]] && ! git merge-base "${parents[0]}" "${parents[1]}" >/dev/null 2>&1; then
+fi
+while read -r kind commit val; do
+  [[ "${kind}" == C && "${val}" -eq 2 ]] || continue
+  mapfile -t mp < <(awk -v c="${commit}" '$1 == "P" && $2 == c { print $3 }' <<<"${hdrs}")
+  if ! git merge-base "${mp[0]}" "${mp[1]}" >/dev/null 2>&1; then
     echo "::error::rename-guard: no merge base for the parents of merge ${commit}; remerge-diff cannot re-merge it." >&2
     exit 2
   fi
-done <<<"${range_commits}"
+done <<<"${hdrs}"
 
 # The `git log` output goes to a FILE and its status is CHECKED (no `|| true`): a git failure (bad BASE_SHA, shallow
 # clone) used to read as "no renames in PR; nothing to guard" at exit 0, disarming the whole gate. awk then runs on
 # the file under LC_ALL=C (byte semantics: a name holding an invalid UTF-8 byte must not change what awk sees).
-if ! git -c core.quotePath=false log --diff-merges=remerge \
+if ! git -c core.quotePath=false -c diff.renameLimit=0 log --diff-merges=remerge \
   --diff-filter=RC \
   --find-renames=5% --find-copies=5% `# MUT:renamethresh` \
   --name-status --pretty=format: "${BASE_SHA}..${HEAD_SHA}" > "${TMP_LOG}"; then
   echo "::error::rename-guard: git log ${BASE_SHA}..${HEAD_SHA} failed; cannot tell whether the PR renames anything." >&2
   exit 2
 fi
-renames=$(LC_ALL=C awk -F'\t' 'NF>=3 && $1 ~ /^[RC]/ { print }' "${TMP_LOG}")
+# The PR's NET change too (#13709 review): a rename split across commits (delete X in one, add X's bytes under an
+# allowlisted path in the next) is a delete and an add per commit, so the per-commit scan never pairs them, while the
+# squash that lands it is one rename. Three dots: the diff starts at the merge base, so main's own changes stay out.
+# Not --find-copies-harder: a copy of an untouched file is the known residual (every tree file would become a copy
+# source, unbounded under renameLimit=0).
+if ! git -c core.quotePath=false -c diff.renameLimit=0 diff --diff-filter=RC \
+  --find-renames=5% --find-copies=5% \
+  --name-status "${BASE_SHA}...${HEAD_SHA}" >> "${TMP_LOG}"; then
+  echo "::error::rename-guard: git diff ${BASE_SHA}...${HEAD_SHA} failed; cannot tell whether the PR renames anything." >&2
+  exit 2
+fi
+renames=$(LC_ALL=C awk -F'\t' 'NF>=3 && $1 ~ /^[RC]/ && !seen[$0]++ { print }' "${TMP_LOG}")
 if [[ -z "${renames}" ]]; then
   echo "rename-guard: no renames in PR; nothing to guard."
   exit 0
@@ -294,6 +335,6 @@ if [[ -n "${trailers_clean}" ]]; then  # MUT:trailer
   exit 0  # MUT:trailer
 fi  # MUT:trailer
 
-echo "::error::Rename(s) into gitleaks-allowlisted paths require either the '${OVERRIDE_LABEL}' label OR a '${TRAILER_KEY}: <name>' commit trailer." >&2
+echo "::error::Rename(s) into gitleaks-allowlisted paths. An INTENDED rename takes the '${OVERRIDE_LABEL}' label or a '${TRAILER_KEY}: <name>' commit trailer. One you did not intend (a PR commit, or a merge's conflict resolution) is fixed, not overridden. Find the commit of each pair: git log --diff-merges=remerge --diff-filter=RC --find-renames=5% --find-copies=5% --name-status --format='commit %H %s' ${BASE_SHA}..${HEAD_SHA}" >&2
 printf '%s' "${violations}" >&2
 exit 1

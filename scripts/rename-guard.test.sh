@@ -421,7 +421,7 @@ if git -C "$REPO_ROOT" cat-file -e "${REPLAY_BASE}^{commit}" 2>/dev/null \
   ROWS_SYNC=$((ROWS_SYNC - 1)) # uncounted: sync_expect adds it back, so MIN_SYNC_ROWS never depends on it
   sync_expect "TS-15 the b6e1f412a3 replay (#8348) exits 0" 0
 else
-  echo "SKIP: TS-15 the b6e1f412a3 replay objects are absent here (expected in CI); not counted"
+  echo "SKIP: TS-15 the b6e1f412a3 replay objects are absent here (absent in every CI checkout); not counted"
 fi
 
 # TS-16 (synthetic replay shape): main edits a file the PR also edited AND adds an allowlisted file >= 5% similar to
@@ -483,6 +483,78 @@ git -C "$R18" add docs/conflict-18.md
 git -C "$R18" commit -q --no-edit >/dev/null 2>&1
 sync_rc "$SUT" "$R18" "$(git -C "$R18" rev-parse main)" "$(git -C "$R18" rev-parse pr)"
 sync_expect "TS-18 a conflicted sync merge resolved to main's side verbatim exits 0" 0
+
+# TS-20 (#13709 review): the case the old first-parent comment was written for (a88b146b29 / #7438). A sync merge
+# CONFLICTS on a secret-bearing file and the resolution `git mv`s it into the allowlist: reported under remerge.
+R20="$(mk_repo conflictmv)" || exit 2
+seed_file "$R20" "apps/web-platform/server/creds-20.ts" "$(printf 'const a = 1;\nconst c = "synthetic";\n')"
+git -C "$R20" checkout -q -b pr
+printf 'const a = 2;\nconst c = "synthetic";\n' > "$R20/apps/web-platform/server/creds-20.ts"
+git -C "$R20" commit -q -am "pr side"
+git -C "$R20" checkout -q main
+printf 'const a = 3;\nconst c = "synthetic";\n' > "$R20/apps/web-platform/server/creds-20.ts"
+git -C "$R20" commit -q -am "main side"
+git -C "$R20" checkout -q pr
+git -C "$R20" config rerere.enabled false
+if git -C "$R20" merge -q --no-ff --no-edit main >/dev/null 2>&1; then
+  fail "TS-20 fixture sanity" "the sync merge did not conflict"
+fi
+git -C "$R20" checkout -q --theirs apps/web-platform/server/creds-20.ts
+git -C "$R20" add apps/web-platform/server/creds-20.ts
+mkdir -p "$R20/knowledge-base/project/plans"
+git -C "$R20" mv apps/web-platform/server/creds-20.ts knowledge-base/project/plans/evil-20.md
+git -C "$R20" commit -q --no-edit >/dev/null 2>&1
+sync_rc "$SUT" "$R20" "$(git -C "$R20" rev-parse main)" "$(git -C "$R20" rev-parse pr)"
+sync_expect "TS-20 a conflicted sync merge whose resolution renames into the allowlist is a violation" 1 \
+  "knowledge-base/project/plans/evil-20.md"
+
+# TS-21 (#13709 review): a rename split across two commits (delete, then add the same bytes under an allowlisted path)
+# is a D and an A per commit; the net-diff scan pairs it, as the squash that lands it would.
+R21="$(mk_repo splitmv)" || exit 2
+seed_file "$R21" "apps/web-platform/server/creds-21.ts" "$(for i in $(seq 1 20); do echo "const v$i = 'synthetic$i';"; done)"
+git -C "$R21" checkout -q -b pr
+cp "$R21/apps/web-platform/server/creds-21.ts" "$WORK/creds-21.keep"
+git -C "$R21" rm -q apps/web-platform/server/creds-21.ts
+git -C "$R21" commit -q -m "pr deletes the file"
+mkdir -p "$R21/knowledge-base/project/plans"
+cp "$WORK/creds-21.keep" "$R21/knowledge-base/project/plans/evil-21.md"
+git -C "$R21" add -A >/dev/null 2>&1
+git -C "$R21" commit -q -m "pr adds its bytes under an allowlisted path"
+sync_rc "$SUT" "$R21" "$(git -C "$R21" rev-parse main)" "$(git -C "$R21" rev-parse pr)"
+sync_expect "TS-21 a rename split across two commits is a violation (net-diff scan)" 1 \
+  "knowledge-base/project/plans/evil-21.md"
+
+# TS-22: a merge of an unrelated history has no merge base, so remerge cannot re-merge it: exit 2, never a pass.
+R22="$(mk_repo unrelated)" || exit 2
+seed_file "$R22" "docs/a-22.md" "a"
+git -C "$R22" checkout -q -b pr
+git -C "$R22" checkout -q --orphan other
+git -C "$R22" rm -rq --cached . >/dev/null 2>&1
+printf 'b\n' > "$R22/b-22.md"
+git -C "$R22" add b-22.md
+git -C "$R22" commit -q -m "unrelated root"
+git -C "$R22" checkout -q -f pr
+git -C "$R22" merge -q --no-edit --allow-unrelated-histories other >/dev/null 2>&1 \
+  || fail "TS-22 fixture sanity" "the unrelated merge failed"
+sync_rc "$SUT" "$R22" "$(git -C "$R22" rev-parse main)" "$(git -C "$R22" rev-parse pr)"
+sync_expect "TS-22 a merge with no merge base exits 2" 2 "no merge base"
+
+# TS-23: an evil sync merge's rename that a LATER commit removes. The net diff no longer shows it, but the secret sat in
+# an allowlisted path in history; only the per-merge remerge scan sees it (MB-9b pins that).
+R23="$(mk_repo transient)" || exit 2
+seed_file "$R23" "apps/web-platform/server/creds-23.ts" "const p = 'synthetic';"
+fork_pr "$R23"
+git -C "$R23" checkout -q main
+seed_file "$R23" "docs/main-23.md" "main moves on"
+sync_main "$R23"
+mkdir -p "$R23/knowledge-base/project/plans"
+git -C "$R23" mv apps/web-platform/server/creds-23.ts knowledge-base/project/plans/evil-23.md
+git -C "$R23" commit -q --amend --no-edit
+git -C "$R23" rm -q knowledge-base/project/plans/evil-23.md
+git -C "$R23" commit -q -m "pr removes the moved file"
+sync_rc "$SUT" "$R23" "$(git -C "$R23" rev-parse main)" "$(git -C "$R23" rev-parse pr)"
+sync_expect "TS-23 an evil sync merge's rename removed by a later commit is still a violation" 1 \
+  "knowledge-base/project/plans/evil-23.md"
 
 # TS-19a: remerge-diff needs git >= 2.36. A git that cannot do it must not be trusted to have scanned the merges.
 FAKEGIT_DIR="$WORK/fakegit"
@@ -702,16 +774,18 @@ for mode in first-parent off; do
   else
     mb_sync "MB-9a off hides the rename inside a merge (TS-9 turns red)" 0 "$MUTM" \
       "$R9" "$(git -C "$R9" rev-list --max-parents=0 HEAD)" "$(git -C "$R9" rev-parse HEAD)"
-    mb_sync "MB-9b off hides an evil sync merge's own rename (TS-17 turns red)" 0 "$MUTM" \
-      "$R17" "$(git -C "$R17" rev-parse main)" "$(git -C "$R17" rev-parse pr)"
+    # TS-23, not TS-17: since the #13709 net-diff scan, a merge rename that survives to the head is caught twice, so
+    # only a rename a later commit removes still depends on the merge-diff mode.
+    mb_sync "MB-9b off hides an evil sync merge's transient rename (TS-23 turns red)" 0 "$MUTM" \
+      "$R23" "$(git -C "$R23" rev-parse main)" "$(git -C "$R23" rev-parse pr)"
   fi
 done
 
 # ---------------------------------------------------------------------------
 # Anti-vacuity floor on this harness's own dispatch. 28 = 16 + 12 (#8348: TS-14, TS-16, TS-17, TS-18,
-# TS-19a-d, MB-8a/b, MB-9a/b). TS-15 is not counted: its objects are absent from every CI checkout.
+# TS-19a-d, MB-8a/b, MB-9a/b), + 4 of the #13709 review (TS-20..TS-23) = 32. TS-15 is not counted: its objects are absent from every CI checkout.
 # ---------------------------------------------------------------------------
-EXPECTED_MIN=28
+EXPECTED_MIN=32
 if [[ "$TOTAL" -lt "$EXPECTED_MIN" ]]; then
   echo "FAIL: harness dispatched only $TOTAL assertions (expected >= $EXPECTED_MIN) — vacuous run" >&2
   exit 1
@@ -724,7 +798,7 @@ if [ "$ROWS_D7" -lt "$MIN_D7_ROWS" ]; then
 fi
 
 # TS-15 is excluded: its objects are absent from every CI checkout (it prints SKIP there).
-MIN_SYNC_ROWS=8
+MIN_SYNC_ROWS=12
 if [ "$ROWS_SYNC" -lt "$MIN_SYNC_ROWS" ]; then
   echo "FAIL: only $ROWS_SYNC sync-merge rows ran (expected >= $MIN_SYNC_ROWS) — vacuous run" >&2
   exit 1
