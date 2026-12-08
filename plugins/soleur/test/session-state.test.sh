@@ -1253,7 +1253,7 @@ t30b_kept=$([[ -e "$HROOT/holds/feat-c.hold" ]] && echo yes || echo no)
 echo 2 > "$HSTUB/remote"
 out3=$(hcli clear_hold feat/c 2>&1); rc3=$?
 rm -f "$HSTUB/remote"
-if [[ "$rc" == 4 && "$out" == *"state=CLOSED-branch-on-remote file=$HROOT/holds/feat-c.hold next=owner-removes-by-hand"* \
+if [[ "$rc" == 4 && "$out" == *"state=CLOSED-branch-on-remote file=$HROOT/holds/feat-c.hold next=delete-remote-branch-then-retry"* \
       && "$rc2" == 4 && "$out2" == *"state=CLOSED-remote-unknown file=$HROOT/holds/feat-c.hold" \
       && "$t30b_kept" == yes && "$rc3" == 0 && ! -e "$HROOT/holds/feat-c.hold" \
       && "$(head -n1 "$HSTUB/git.log")" == "ls-remote --exit-code --heads origin refs/heads/feat/c" ]]; then

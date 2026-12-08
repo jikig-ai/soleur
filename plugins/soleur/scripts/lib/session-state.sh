@@ -731,7 +731,7 @@ _lease_release_safe() {
 #   hold_path <branch>           prints the record's path, whether or not it exists.
 #   clear_hold <branch>          0 removed, or no record for <branch> (gh not called);
 #                                4 refused (prints SOLEUR_SESSION_HOLD_CLEAR_REFUSED
-#                                branch=<b> state=<s> file=<path>[ next=owner-removes-by-hand]).
+#                                branch=<b> state=<s> file=<path>[ next=owner-removes-by-hand|delete-remote-branch-then-retry]).
 #                                It clears when `gh pr view <branch>` reads MERGED with
 #                                mergedAt at or after the record's recorded_at, or CLOSED
 #                                (never merged) with closedAt at or after recorded_at AND the
@@ -740,7 +740,7 @@ _lease_release_safe() {
 #                                No clock tolerance: a reused branch name's earlier PR must
 #                                not lift a newer hold. A record with no recorded_at predates
 #                                the field: the time check is skipped. next=owner-removes-by-hand
-#                                marks a refusal that no go or retry can lift.
+#                                marks a refusal that no go or retry can lift; next=delete-remote-branch-then-retry marks a closed PR whose branch still exists.
 # ---------------------------------------------------------------------------
 _hold_file() {  # <branch> -> path; 1 when the branch cannot be a key
   local branch="$1" key
@@ -832,7 +832,7 @@ clear_hold() {
     else
       ${to[@]+"${to[@]}"} git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>&1 || lsrc=$?
       if [[ "$lsrc" == 2 ]]; then ok=1
-      elif [[ "$lsrc" == 0 ]]; then state="CLOSED-branch-on-remote"; next="owner-removes-by-hand"
+      elif [[ "$lsrc" == 0 ]]; then state="CLOSED-branch-on-remote"; next="delete-remote-branch-then-retry"
       else state="CLOSED-remote-unknown"; fi
     fi
   fi
