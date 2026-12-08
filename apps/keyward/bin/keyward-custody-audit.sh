@@ -68,7 +68,7 @@ fetch_all() {
   # --disable does not cover these: a CA override could accept a forged
   # api.cloudflare.com certificate and a key log would record the session keys.
   unset CURL_CA_BUNDLE SSL_CERT_FILE SSL_CERT_DIR SSLKEYLOGFILE
-  local page=1 pages=1 got acc='[]' body per_page=50
+  local page=1 pages=1 got tc count acc='[]' body per_page=50
   while (( page <= pages )); do
     body="$(curl --disable --noproxy '*' --proto '=https' -sS --fail-with-body --max-time 30 \
       -H @<(printf 'Authorization: Bearer %s\n' "$CF_AUDIT_TOKEN") \
@@ -87,14 +87,24 @@ fetch_all() {
       | (.result_info.total_pages // (if $n < $pp then 1 else "missing" end))
       | (if . == 0 and $n == 0 and $pg == 1 and $tc == 0 then 1 else . end)
       | select(type == "number" and . >= 1 and . <= 1000 and . == floor)' <<<"$body")" \
-      || die "GET ${what}: unreadable result_info.total_pages"
-    # The count is page 1's: a later page that disagrees means the listing moved
-    # under the walk, and a holder may have crossed a page boundary unseen.
-    if (( page == 1 )); then pages="$got"
-    elif (( got != pages )); then die "GET ${what}: total_pages changed from ${pages} to ${got} on page ${page}"
+      || die "GET ${what}: unreadable result_info.total_pages on page ${page} (seen: $(jq -c '{total_pages: .result_info.total_pages, total_count: .result_info.total_count, results: (.result | length)}' <<<"$body" 2>/dev/null || echo '?'))"
+    # Both counts are page 1's: a later page that disagrees means the listing
+    # moved under the walk, and a holder may have crossed a page boundary unseen.
+    # An insert or delete that keeps the page count still moves total_count.
+    tc="$(jq -r '.result_info.total_count // "none" | tostring' <<<"$body")"
+    if (( page == 1 )); then pages="$got"; count="$tc"
+    elif (( got != pages )); then die "GET ${what}: total_pages changed from ${pages} to ${got} on page ${page}: the listing moved during the walk; re-run the audit"
+    elif [[ "$tc" != "$count" ]]; then die "GET ${what}: total_count changed from ${count} to ${tc} on page ${page}: the listing moved during the walk; re-run the audit"
     fi
     page=$((page + 1))
   done
+  # When the API states a count, the walk must have read exactly that many
+  # distinct holders: fewer means a page came back short, a repeated id means a
+  # holder shifted across a boundary (and another may have shifted out of view).
+  if [[ "$count" != none ]]; then
+    jq -e --argjson c "$count" 'length == $c and ([.[].id] | unique | length) == length' >/dev/null <<<"$acc" \
+      || die "GET ${what}: read $(jq -c '{rows: length, distinct_ids: ([.[].id] | unique | length)}' <<<"$acc") against total_count ${count}: the listing moved or a page came back short; re-run the audit"
+  fi
   printf '%s\n' "$acc"
 }
 

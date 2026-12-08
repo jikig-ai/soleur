@@ -27,9 +27,14 @@ The first attended keyward deploy (act 1, epic #13620) runs `apps/keyward/bin/ke
 ## Solution
 
 - Map `total_pages: 0` to one page only when **all** of these hold: the page has zero results, it is page 1, and `result_info.total_count` is present and equal to 0. An absent or non-zero count stays unreadable (exit 2), and so does a 0 beside any holder.
-- **Pin the page count from page 1.** A later page reporting a different `total_pages` exits 2. Otherwise a page that shrinks the count ends the walk before a page where a holder may have moved.
+- **Pin both counts from page 1.** A later page reporting a different `total_pages` or `total_count` exits 2. When a count is stated, the walk must read exactly that many distinct ids. Otherwise a listing that moves during the walk can hide a holder: a shrinking page count ends the walk early, and an insert or delete that keeps the page count shifts a holder across a page already read.
 - Add the newer group and role names to the lists. Failing closed on *unknown* names (classify every name as custody, safe, or unknown, and exit 2 on unknown) is tracked in #13783. It has to land before the first real key is enrolled.
-- Six new test rows pin each condition. Each mutant was re-run against the current tree: dropping `$pg == 1`, widening `== 0` to `<= 0`, removing the page-count pin, and dropping `$tc == 0`. All four are killed.
+- New test rows pin each condition. Each mutant was re-run against the current tree, and all seven are killed:
+  - dropping `$n == 0`, `$pg == 1` or `$tc == 0`;
+  - widening `== 0` to `<= 0`;
+  - removing the page-count pin, the total_count pin, or the distinct-id check.
+
+  Dropping `$n == 0` or `$pg == 1` still exits 2 through a later check. Those two mutants are caught by the error message, not the exit code, so the rows assert the message.
 
 ## Key Insight
 

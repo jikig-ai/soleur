@@ -244,6 +244,7 @@ groups_bad() {  # groups_bad <name> <page-1 body>
 groups_bad "an empty listing with total_pages 0 and no total_count" "$(page "[]" 1 0)"
 groups_bad "an empty listing with total_pages 0 and total_count 7" "$(page "[]" 1 0 7)"
 groups_bad "an empty listing with total_pages -1" "$(page "[]" 1 -1 0)"
+groups_bad "total_pages 0 and total_count 0 beside a holder" "$(page "[$(ugroup ug9 allow Analytics)]" 1 0 0)"
 page "[]" 1 1 >"$FX/iam_user_groups.1.json"
 mv "$FX/tokens.1.held" "$FX/tokens.1.json"
 # Page 2 and later must repeat page 1's count. An empty page 2 saying 0 is not
@@ -259,6 +260,22 @@ rc=0; out="$(live)" || rc=$?
 if [[ "$rc" -eq 2 && "$out" == *"total_pages changed from 3 to 2 on page 2"* && "$(grep -c 'tokens?per_page=50&page=3$' "$FX/log")" -eq 0 ]]; then
   ok "live path: a page 2 that shrinks the page count exits 2"
 else bad "live path shrinking count: rc=$rc out=$out"; fi
+# total_count pins the walk too. An insert or delete that keeps the page count
+# moves the count; a short page or a holder repeated across a boundary leaves
+# the rows read short of, or duplicated against, the stated count.
+tc_bad() {  # tc_bad <name> <page-1> <page-2> <want>
+  printf '%s\n' "$2" >"$FX/tokens.1.json"; printf '%s\n' "$3" >"$FX/tokens.2.json"
+  local rc=0 out
+  out="$(live)" || rc=$?
+  if [[ "$rc" -eq 2 && "$out" == *"$4"* ]]; then ok "live path: $1 exits 2"; else bad "live path $1: rc=$rc out=$out"; fi
+}
+LATE="$(tok late1 active 'Workers Scripts Write')"
+tc_bad "total_count changing between pages" "$(page "[$DEPLOY,$WATCH]" 1 2 3)" "$(page "[$LATE]" 2 2 4)" "total_count changed from 3 to 4 on page 2"
+tc_bad "fewer rows than total_count" "$(page "[$DEPLOY,$WATCH]" 1 2 4)" "$(page "[$LATE]" 2 2 4)" '"rows":3,"distinct_ids":3} against total_count 4'
+tc_bad "a holder repeated across pages" "$(page "[$DEPLOY,$WATCH]" 1 2 3)" "$(page "[$WATCH]" 2 2 3)" '"rows":3,"distinct_ids":2} against total_count 3'
+page "[$DEPLOY,$WATCH]" 1 2 3 >"$FX/tokens.1.json"; page "[$LATE]" 2 2 3 >"$FX/tokens.2.json"
+rc=0; out="$(live)" || rc=$?
+if [[ "$rc" -eq 1 && "$out" == *"FLAG token late1"* ]]; then ok "live path: a walk matching total_count reads every page"; else bad "live path matching total_count: rc=$rc out=$out"; fi
 page "[$DEPLOY,$WATCH]" 1 2 >"$FX/tokens.1.json"
 mv "$FX/tokens.2.held" "$FX/tokens.2.json"
 
