@@ -3,10 +3,10 @@
 # branches calls emit_incident with the expected rule_id + event_type=deny.
 #
 # KNOWN LIMITATION (pinned by T-Q13): the merge-queue skip applies only to `gh pr merge` spellings the PR-number
-# parser resolves (number first, flags after, #N, same-repo -R/--repo/GH_REPO, chained cd). A flag BEFORE the
-# number (`gh pr merge --squash 4242`) and a PR URL operand are not resolved (state L), so a queued PR merged in
-# that spelling is still synced and pushed; the parser also feeds the review gate's deny text, so widening it is
-# a gate change, not a queue change.
+# parser resolves (one bare number among the flags in any order, same-repo -R/--repo/GH_REPO, chained cd). A
+# `#4242` operand (a shell comment: gh gets no selector) and a PR URL operand are not resolved (state L), so a
+# queued PR merged in that spelling is still synced and pushed; the parser also feeds the review gate's deny
+# text, so widening it is a gate change, not a queue change.
 #
 # Isolation: each test builds its own work-tree (git repo) plus a separate
 # "incidents root" directory under mktemp. INCIDENTS_REPO_ROOT redirects
@@ -937,6 +937,8 @@ case "${1:-} ${2:-}" in
     if [[ "$mode" == "fail" ]]; then echo "HTTP 502" >&2; exit 1; fi
     # slow: a GitHub API that answers, but only after 2 s (the session-hold gate's budget rows).
     if [[ "$mode" == "slow" ]]; then sleep 2; fi
+    # hang: a GitHub API that never answers (T-SH49). A child, not exec: the bound must stop the child too.
+    if [[ "$mode" == "hang" ]]; then sleep 30; fi
     if [[ "$n" =~ ^[0-9]+$ && -f "$d/pr-$n.json" ]]; then cat "$d/pr-$n.json"; exit 0; fi
     echo "GraphQL: Could not resolve to a PullRequest with the number of $n. (repository.pullRequest)" >&2
     exit 1 ;;
@@ -1508,7 +1510,8 @@ t_pr16_multi_number_skips_signal3() {
 
 # --- T-PR17: another PR's evidence can never be borrowed ------------------------
 # PR 4242 is reviewed; every command merges something else. From the root (empty
-# legacy range) each must deny without resolving any PR head.
+# legacy range) each must deny without resolving PR 4242's head (row 1's real target is 4243, after the flag;
+# the `# gh pr merge 4242` is a shell comment, so only 4243 may be looked up, and the stub has no 4243).
 t_pr17_donor_pr_refused() {
   local tmp; tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"; trap - RETURN' RETURN
@@ -1529,7 +1532,8 @@ t_pr17_donor_pr_refused() {
     _prf_run "$tmp" "$tmp/root" "$cmd"
     assert_deny "T-PR17.$i [$cmd] → denied" "$tmp/incidents" "$PRF_OUT" "$PRF_RC" \
       "rf-never-skip-qa-review-before-merging"
-    local ok=1; _gh_logged_any "$tmp" "pr view" && ok=0
+    local ok=1
+    if [[ "$i" == 1 ]]; then _gh_logged_any "$tmp" "pr view 4242" && ok=0; else _gh_logged_any "$tmp" "pr view" && ok=0; fi
     _verdict "T-PR17.$i no PR head was resolved" "$ok" "$(cat "$tmp/stub/gh.log" 2>/dev/null)"
   done
 }
@@ -1833,9 +1837,9 @@ t_q7_other_shapes() {
 }
 
 # T-Q8: the queued skip applies to EVERY `gh pr merge` argument form the parser resolves to one PR
-# number (PR_HEAD_NUMBER): flags after the number in any order, `#N`, -R/--repo/GH_REPO same-repo
+# number (PR_HEAD_NUMBER): flags before or after the number in any order, -R/--repo/GH_REPO same-repo
 # pointers in any position and spelling, and a chained `cd <dir> &&`. A form the parser cannot resolve
-# (flag before the number, a URL operand) is state L and never reaches the queue read; it is not listed.
+# (`#N`, which is a shell comment, a URL operand) is state L and never reaches the queue read; it is not listed.
 t_q8_every_parsed_form() {
   local tmp; tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"; trap - RETURN' RETURN
@@ -1975,11 +1979,12 @@ t_q12_relative_hook_invocation() {
     "rc=$PRF_RC context=$(_prf_context) stderr=$(tr '\n' '|' < "$tmp/hook.err" | cut -c1-200)"
 }
 
-# T-Q13 (KNOWN LIMITATION, pinned): `gh pr merge --squash 4242` (a flag BEFORE the number) and a URL operand
-# are not resolved by the parser (state L: MERGE_TARGET_WHY is also the review gate's deny text, so widening it
-# is not a queue-only change), so they never reach the queue read and a queued PR in that spelling is still
-# synced and pushed. Every repo skill spells the number first. This row pins today's behavior so a parser change
-# that starts resolving these forms is a visible, deliberate edit (then move them into T-Q8's list).
+# T-Q13 (KNOWN LIMITATION, pinned): `gh pr merge #4242 --squash` (`#4242` starts a shell comment, so gh is
+# handed no selector and merges the cwd branch's PR) and a URL operand are not resolved by the parser (state L:
+# MERGE_TARGET_WHY is also the review gate's deny text, so widening it is not a queue-only change), so they never
+# reach the queue read and a queued PR in that spelling is still synced and pushed. Every repo skill spells the
+# bare number. This row pins today's behavior so a parser change that starts resolving these forms is a
+# visible, deliberate edit (then move them into T-Q8's list). The flag-before-number form moved there (Q1).
 t_q13_known_limitation_unparsed_spellings() {
   local tmp; tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"; trap - RETURN' RETURN
@@ -1987,7 +1992,7 @@ t_q13_known_limitation_unparsed_spellings() {
   _prf_github_origin "$tmp" "https://github.com/acme/widgets"
   _prf_queue "$tmp" 4242 queued
   local wt="$tmp/wt-feat-x" cmd ok
-  for cmd in "gh pr merge --squash 4242" "gh pr merge https://github.com/acme/widgets/pull/4242 --squash"; do
+  for cmd in "gh pr merge #4242 --squash" "gh pr merge https://github.com/acme/widgets/pull/4242 --squash"; do
     : > "$tmp/stub/gql-number"
     _prf_run_e "$tmp" "$wt" "$cmd"
     ok=1
@@ -2142,7 +2147,7 @@ _tq8_forms() {  # <wt> <head> → TQ8_FORMS
              "gh pr merge 4242 --auto --squash --delete-branch" \
              "gh pr merge 4242 --admin --squash --match-head-commit $head" \
              "gh pr merge 4242 --squash --admin" \
-             "gh pr merge #4242 --squash" \
+             "gh pr merge --squash 4242" \
              "gh pr merge -R acme/widgets 4242 --squash" \
              "gh pr merge 4242 -R acme/widgets --squash" \
              "gh pr merge --repo acme/widgets 4242 --squash" \
@@ -3380,6 +3385,12 @@ t_sh30_go_grammar_accepts() {
     _sh_passes "T-SH30 '$m' is a go for the command (W3, N8) -> allowed"
   done
 }
+# _sh_poll_fence <SKILL.md> — the bash fence that holds the phase-7-poll-block start anchor (empty when none).
+_sh_poll_fence() {
+  awk -v f='```' '$0 == f "bash" { buf = ""; inb = 1; next }
+    inb && $0 == f { if (hit) { printf "%s", buf; exit } inb = 0; next }
+    inb { buf = buf $0 "\n"; if (index($0, "phase-7-poll-block:start")) hit = 1 }' "$1"
+}
 t_sh31_mentions_pass() {
   local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
   _sh_fixture "$tmp"
@@ -3393,6 +3404,19 @@ t_sh31_mentions_pass() {
     SH_TOOL=Monitor _sh_run "$tmp" "$cwd" "$poll"
     local ok=1; [[ "$PRF_RC" -eq 0 && -z "$PRF_OUT" ]] || ok=0
     _verdict "T-SH31 the Phase 7 poll body (Monitor) from ${cwd##*/} while feat-x is held -> allowed (W1)" "$ok" "out=${PRF_OUT:0:200}"
+  done
+  # The REAL poll fences, extracted from both skills by their start anchor; an extraction that finds nothing, or
+  # a body that no longer prints the merge recommendation, fails the row instead of passing it vacuously.
+  local skill body
+  for skill in ship merge-pr; do
+    body=$(_sh_poll_fence "$SCRIPT_DIR/../../plugins/soleur/skills/$skill/SKILL.md")
+    ok=1; grep -qF 'gh pr merge <PR> --squash --admin --match-head-commit <sha>' <<<"$body" || ok=0
+    _verdict "T-SH31 the $skill Phase 7 poll fence is extracted and echoes gh pr merge" "$ok" "lines=$(grep -c . <<<"$body")"
+    for cwd in "$tmp/wt-feat-x" "$tmp/wt-feat-o"; do
+      SH_TOOL=Monitor _sh_run "$tmp" "$cwd" "$body"
+      ok=1; [[ -n "$body" && "$PRF_RC" -eq 0 && -z "$PRF_OUT" ]] || ok=0
+      _verdict "T-SH31 the $skill Phase 7 poll fence (Monitor) from ${cwd##*/} while feat-x is held -> allowed" "$ok" "out=${PRF_OUT:0:200}"
+    done
   done
   local c
   for c in 'grep -rn "gh pr merge" plugins/soleur/skills' 'git commit --allow-empty -q -m "docs: when PR ready runs"' \
@@ -3571,6 +3595,97 @@ t_sh46_lookups_stop_and_dedupe() {
   _verdict "T-SH46 a repeated selector is looked up once, and none after the verdict (P3')" "$ok" "4241=$v41 4243=$v43 log=$(tr '\n' ';' < "$tmp/stub/gh.log")"
 }
 
+# --- T-SH47..T-SH50: fix-round 2 of the #13709 review ----------------------------------------------------
+t_sh47_executor_per_segment() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_other "$tmp"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  # An executor in one segment does not make another segment's quoted text a run (R6: a mention passes).
+  local c
+  # shellcheck disable=SC2016  # literal commands under test
+  for c in 'git log --oneline -3 | xargs echo; git commit -m "docs: the pr merge step"' \
+           'eval "$(ssh-agent -s)" >/dev/null; git commit -m "docs: pr ready flow"'; do
+    rm -f "$tmp/incidents/.claude/.rule-incidents.jsonl"
+    _sh_run "$tmp" "$tmp/wt-feat-o" "$c"
+    _sh_passes "T-SH47 an executor in another segment, from an unheld checkout: '$c' -> allowed"
+  done
+  for c in 'grep -rn "gh pr ready" plugins; ls | xargs echo' "echo 'gh pr merge 4242' | grep merge"; do
+    rm -f "$tmp/incidents/.claude/.rule-incidents.jsonl"
+    _sh_run "$tmp" "$tmp/wt-feat-x" "$c"
+    _sh_passes "T-SH47 a mention beside or piped into a non-shell, in the held session: '$c' -> allowed"
+  done
+  # A segment piped into a shell that reads stdin as code runs its quoted text; an executor segment still runs its own.
+  _sh_each "T-SH47 a pipe into a shell, or an executor segment" "$tmp" "$tmp/wt-feat-o" "" \
+    'echo x; bash -c "gh pr merge 4242"' "echo 'gh pr merge 4242' | bash" "echo 'gh pr merge 4242' | sh" \
+    "echo 'gh pr merge 4242' | zsh" "echo 'gh pr merge 4242' |& bash -s"
+  _sh_each "T-SH47 printf into bash (its format is relexed as code)" "$tmp" "$tmp/wt-feat-o" "cannot be resolved" \
+    "printf 'gh pr merge 4242\\n' | bash"
+}
+# _sh_path_without <dir> <name>... — <dir> holds a link to every executable on PATH (the first one wins, as a
+# lookup would; a non-executable file of the same name is skipped, as a lookup skips it), minus <name>s.
+_sh_path_without() {
+  local dst="$1" d f; shift
+  mkdir -p "$dst"
+  local -a dirs batch; IFS=: read -r -a dirs <<<"$PATH"
+  for d in "${dirs[@]}"; do
+    [[ -d "$d" ]] || continue
+    batch=()
+    for f in "$d"/*; do
+      [[ -f "$f" && -x "$f" && ! -e "$dst/${f##*/}" && ! -L "$dst/${f##*/}" ]] || continue
+      batch+=("$f")
+    done
+    [[ "${#batch[@]}" -eq 0 ]] || ln -s "${batch[@]}" "$dst"/ 2>/dev/null || true
+  done
+  for f in "$@"; do rm -f "$dst/$f"; done
+}
+t_sh48_no_perl() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_other "$tmp"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  _sh_path_without "$tmp/nop" perl
+  local ok=1; PATH="$tmp/nop" command -v perl >/dev/null 2>&1 && ok=0
+  PATH="$tmp/nop" command -v jq >/dev/null 2>&1 || ok=0
+  _verdict "T-SH48 precondition: the PATH has jq but no perl" "$ok" "perl=$(PATH="$tmp/nop" command -v perl)"
+  local cause="perl is not installed, so the gate cannot tell a run from a mention"
+  PATH="$tmp/nop" _sh_each "T-SH48 no perl, a merge/ready match while a hold exists" "$tmp" "$tmp/wt-feat-o" "$cause" \
+    'gh pr merge 4241 --squash' 'git commit -m "docs: the pr merge step"'
+  rm -f "$tmp/incidents/.claude/.rule-incidents.jsonl"
+  PATH="$tmp/nop" _sh_run "$tmp" "$tmp/wt-feat-o" 'git merge --ff-only origin/main'
+  _sh_passes "T-SH48 no perl, a prefilter hit that is not a merge/ready shape -> allowed"
+}
+t_sh49_watchdog_without_timeout() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_other "$tmp"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  _sh_path_without "$tmp/nto" timeout gtimeout
+  local ok=1; PATH="$tmp/nto" command -v timeout >/dev/null 2>&1 && ok=0
+  PATH="$tmp/nto" command -v gtimeout >/dev/null 2>&1 && ok=0
+  _verdict "T-SH49 precondition: the PATH has neither timeout nor gtimeout" "$ok" "timeout=$(PATH="$tmp/nto" command -v timeout)"
+  printf 'hang\n' > "$tmp/stub/mode"
+  local t0 t1
+  t0=$(date +%s)
+  PATH="$tmp/nto" SOLEUR_HOLD_GATE_DEADLINE_S=2 _sh_run "$tmp" "$tmp/wt-feat-o" "gh pr merge 4243 --squash"
+  t1=$(date +%s)
+  _sh_held "T-SH49 no timeout/gtimeout, a hanging gh -> refused at the budget" "$tmp" "budget ran out before every PR head resolved"
+  ok=1; [[ $((t1 - t0)) -le 7 ]] || ok=0
+  _verdict "T-SH49 the bash watchdog stops the hanging lookup at the budget" "$ok" "took $((t1 - t0)) s"
+}
+t_sh50_selector_after_flag() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp" feat-x -
+  # The review/sync path reads the selector with the gate's tokenizer (Q1): the flag's position does not matter.
+  _sh_run "$tmp" "$tmp/root" "gh pr merge 4242 --squash"
+  local first="$PRF_RC|$PRF_OUT" ok=1
+  [[ "$PRF_RC" -eq 0 && "$(_prf_decision)" != "deny" && "$(_prf_context)" == *"is not PR #4242's checkout"* ]] || ok=0
+  _verdict "T-SH50 'gh pr merge 4242 --squash' from the root resolves PR 4242 (state P)" "$ok" "out=${PRF_OUT:0:300}"
+  _sh_run "$tmp" "$tmp/root" "gh pr merge --squash 4242"
+  ok=1; [[ "$PRF_RC|$PRF_OUT" == "$first" ]] || ok=0
+  _verdict "T-SH50 'gh pr merge --squash 4242' reaches the same review/sync verdict" "$ok" "out=${PRF_OUT:0:300}"
+}
+
 # --- Instrument self-test: _verdict must move PASS on 1 and FAIL on 0 -----------
 # Reported with printf + exit, never through the helpers under test (ADR-193).
 _verdict_selftest() {
@@ -3735,7 +3850,11 @@ for _case in \
   t_sh43_rest_merge_unheld \
   t_sh44_help_with_selector \
   t_sh45_long_command \
-  t_sh46_lookups_stop_and_dedupe; do
+  t_sh46_lookups_stop_and_dedupe \
+  t_sh47_executor_per_segment \
+  t_sh48_no_perl \
+  t_sh49_watchdog_without_timeout \
+  t_sh50_selector_after_flag; do
   "$_case"
   CASES=$((CASES + 1))
   _CASES_RUN+=("$_case")
@@ -3755,7 +3874,7 @@ echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL CASES=$CASES"
 # Anti-vacuity floor (ADR-193): the bound is a literal directly above its `if`,
 # and the report is printf + exit, not a helper the floor exists to backstop.
-EXPECTED_CASES=129
+EXPECTED_CASES=133
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: anti-vacuity: %d case(s) executed, floor is %d. The suite ran but did not assert what it claims to.\n' \
     "$CASES" "$EXPECTED_CASES" >&2
