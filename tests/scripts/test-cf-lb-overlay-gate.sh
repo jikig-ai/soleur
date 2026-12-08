@@ -1071,8 +1071,13 @@ doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var 
                 v(f"{name} step '{n}' working-directory is {st.get('working-directory')!r}")
             if n == WRITE[0] and st.get("env") != {"DOPPLER_TOKEN": "${{ secrets.DOPPLER_TOKEN }}"}:
                 v(f"{name} step '{n}' env is {st.get('env')!r}")
+        # #13626: the four GA arms plan the doppler-provider web root and opt in to doppler-token-tf; the three
+        # staging arms (lb-staging root: hcloud + cloudflare only) must not.
+        loader_with = {"doppler-token-infra-privileged": "${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}", "doppler-token-legacy": "${{ secrets.DOPPLER_TOKEN }}"}
+        if not name.startswith("staging_"):
+            loader_with = dict(loader_with, **{"doppler-token-tf": True})
         if "with" in st and st["with"] not in ({"terraform_version": "${{ env.TERRAFORM_VERSION }}", "terraform_wrapper": False},
-            {"doppler-token-infra-privileged": "${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}", "doppler-token-legacy": "${{ secrets.DOPPLER_TOKEN }}"}):
+            loader_with):
             v(f"{name} step '{step_id(st)}' with is {st['with']!r}")
 if sorted(seen) != sorted(arms) or len(arms) != 7:
     v(f"arm jobs {sorted(seen)} do not cover the 7 dispatch options {sorted(arms)} exactly once")

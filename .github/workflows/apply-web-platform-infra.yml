@@ -291,6 +291,8 @@ jobs:
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
           # #13199 P3: this apply refreshes the R2 buckets (runbook 8209, "R2 account tokens").
           r2-account-tokens: true
+          doppler-token-tf: true
+          doppler-token-r2-account-tokens: ${{ secrets.DOPPLER_TOKEN_R2_ACCOUNT_TOKENS }}
 
       - name: Generate ephemeral SSH public key for var.ssh_key_path
         # HCL evaluates file() at plan-time regardless of -target= filtering.
@@ -1695,6 +1697,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       - name: Public sdk_url strict-SSL preflight (#12742)
         env:
@@ -1886,6 +1889,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       - name: Public sdk_url strict-SSL preflight (#12742)
         env:
@@ -2217,6 +2221,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       - name: Generate ephemeral SSH public key for var.ssh_key_path
         # HCL evaluates file() at plan-time regardless of -target= filtering; a throwaway key
@@ -2462,6 +2467,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       - name: Generate ephemeral SSH public key for var.ssh_key_path
         # HCL evaluates file() at plan-time regardless of -target= filtering; a throwaway key
@@ -3126,6 +3132,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       - name: Validate typed confirm + id-pin
         env:
@@ -3762,6 +3769,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       # (#10175) ROTATE PRECONDITION — the store must never have been offered a write. After the first real
       # flip the LUKS volume may hold the ONLY copy of replicated repositories, and the emptiness step below
@@ -4286,6 +4294,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       - name: Generate ephemeral SSH public key for var.ssh_key_path
         # HCL evaluates file() at plan-time regardless of -target= filtering; a throwaway key
@@ -4463,6 +4472,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       - name: Validate confirm token + expected volume id (typo-guards, NOT the authorization)
         env:
@@ -4668,6 +4678,7 @@ jobs:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
           github-app-runtime-token: true
+          doppler-token-tf: true
 
       # FIRST mutating-adjacent step: validate the dispatch inputs before anything reads a
       # secret or contacts a provider. web_host_key is routed through env: and never
@@ -5113,6 +5124,7 @@ jobs:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
           github-app-runtime-token: true
+          doppler-token-tf: true
 
       # FIRST mutating-adjacent step: validate the dispatch inputs before anything reads a
       # secret or contacts a provider. web_host_key is routed through env: and never
@@ -5570,6 +5582,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       # FIRST step that could matter: validate the dispatch before anything reads a secret
       # or contacts a provider. The token is a TYPO guard, not the authorization — the
@@ -6064,6 +6077,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       - name: Typo-guard
         env:
@@ -6368,6 +6382,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       - name: Validate the value and record the audit trail
         env:
@@ -6616,6 +6631,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       - name: Typo-guard
         env:

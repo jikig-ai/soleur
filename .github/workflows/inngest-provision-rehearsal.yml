@@ -105,6 +105,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       # The typo-guard. Checkout, setup-terraform, and the credential LOAD have already run —
       # this is not the authorization (the environment reviewer is); it exists so a mistyped
@@ -612,6 +613,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       - name: Extract R2 backend credentials
         timeout-minutes: 2

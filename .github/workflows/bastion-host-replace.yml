@@ -102,6 +102,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       # The API reads, the TOCTOU re-read and the power-offs use the loader-exported $HCLOUD_TOKEN. The
       # legacy arm exports only HCLOUD_TOKEN_READONLY (with which a power-off returns 403). Refuse first.
