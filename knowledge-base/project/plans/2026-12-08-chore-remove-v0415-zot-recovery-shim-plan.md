@@ -648,3 +648,13 @@ include "edits outside these two jobs".
 
 Battery (a scratch harness, not committed; recorded here so the counts can be re-derived from the listed classes):
 54 mutants RED, control 9/9.
+
+## Review amendment 6 — 2026-12-08 (#13708 second verification)
+
+The second verification pass confirmed amendment 5's survivors RED and found that amendment 5's T7 check skipped
+`#` lines, which `templatefile()` still renders (a `# %{ if }` wrap or a `# ${...}` ternary passed), and that "a bare
+variable" admitted a new variable whose value server.tf computes. T7 now checks every line of the extraction block
+and admits only the nine template variables the block uses today; T9 refuses `BASH_ENV` in workflow and job env too,
+and matches `terraform plan|apply` over backslash-joined lines. The values server.tf passes for those nine variables,
+and deliberate obfuscation (a split string literal, a PATH shim), are stated contract limits. Battery: 59 mutants RED,
+control 9/9. This round was verified by the battery, not by a further seat.

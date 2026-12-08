@@ -149,7 +149,8 @@ t_missing_pinned_aborts() {
 #    by its assignment and the compare only; no template logic inside the host-script extraction
 #    block (no `%{`, no `${...}` other than a bare variable), and no `/* */` comment in server.tf.
 # Contract limits (not guarded here): another .tf file that renders cloud-init.yml or defines the
-# hash local, and shell control flow wrapped around the whole extraction block from outside it.
+# hash local, the values server.tf passes for the block's other template variables, and shell
+# control flow wrapped around the whole extraction block from outside it.
 # Tracked in #13737.
 t_boot_hash_is_tree_hash() {
   local detail rc=0
@@ -224,12 +225,16 @@ check("cloud-init: `STAGE=verify`, recompute and compare are three adjacent line
 ci_code = [l for l in ci if not is_comment(l)]
 b = exact(ci, "# BEGIN host-script extraction (#5921) \u2014 verify + launch the baked bootstrap installer.")
 e = exact(ci, "# END host-script extraction (#5921)")
-block = [l for l in ci[b[0]:e[0]] if not is_comment(l)] if len(b) == len(e) == 1 and b[0] < e[0] else None
+# Every line, comments included: templatefile() renders template code on a `#` line too.
+block = ci[b[0]:e[0]] if len(b) == len(e) == 1 and b[0] < e[0] else None
 check("cloud-init: exactly one host-script extraction block", block is not None)
 # Template logic inside the block is the exception's shape: refuse every %{ directive, and every
-# ${...} interpolation that is not a bare variable (a ternary or call can rewrite the boot check).
+# ${...} interpolation that is not one of the block's reviewed template variables (a ternary, a
+# call or a new variable computed in server.tf can rewrite the boot check).
+BLOCK_VARS = {"host_name", "host_scripts_content_hash", "image_name", "private_ip", "registry_endpoint",
+              "sentry_dsn", "webhook_deploy_secret", "zot_pull_token", "zot_pull_user"}
 logic = [l for l in (block or []) if "%{" in l
-         or any(not re.fullmatch(r"[a-z_]+", x) for x in re.findall(r"(?<!\$)\$\{([^}]*)\}", l))]
+         or any(x not in BLOCK_VARS for x in re.findall(r"(?<!\$)\$\{([^}]*)\}", l))]
 check(f"cloud-init: template logic inside the extraction block: {logic}", not logic)
 def where(rx):
     return [f"{i + 1}: {l}" for i, l in enumerate(ci) if not is_comment(l) and re.search(rx, l)]
@@ -282,10 +287,11 @@ t_preflight_asks_for_tree_hash() {
 #  - every run line naming PINNED is on an allowlist (set once in the pin step, handed to the
 #    preflight, passed to the plan as -var image_name); the only GITHUB_ENV write after the pin
 #    is the boot-trail stamp; HOST_SCRIPTS_SEED_DIR (the script's test seam) appears nowhere and no
-#    step sets BASH_ENV; the job's only terraform plan/apply lines are the plan's and the apply's.
+#    workflow, job or step sets BASH_ENV; the job's only terraform plan/apply lines are the plan's and the apply's.
 # The preflight script's own console call is T8's, by execution.
 # Contract limits (not guarded here): a third job that creates web hosts (the census suite owns
-# job discovery), and edits outside these two jobs. Tracked in #13737.
+# job discovery), edits outside these two jobs, and deliberate obfuscation (a split string
+# literal, a PATH shim). Tracked in #13737.
 t_dispatch_jobs_wire_preflight() {
   local detail rc=0
   detail=$(python3 -I - "$REPO_ROOT" 2>&1 <<'PY'
@@ -342,10 +348,20 @@ def lines(step):
     return [l.strip() for l in str(step.get("run") or "").splitlines()
             if l.strip() and not l.strip().startswith("#")]
 
+def joined(step):
+    out, buf = [], ""
+    for l in lines(step):
+        if l.endswith("\\"):
+            buf += l[:-1] + " "
+            continue
+        out.append(buf + l)
+        buf = ""
+    return out + ([buf] if buf else [])
+
 jobs = wf.get("jobs") or {}
 for level, env in [("workflow", wf.get("env"))] + [(j, (jobs.get(j) or {}).get("env"))
                                                   for j in ("web_host_create", "web_host_replace")]:
-    bad = [k for k in (env or {}) if re.fullmatch(r"PINNED|HOST_SCRIPTS_.*|TF_VAR_image_name", str(k))]
+    bad = [k for k in (env or {}) if re.fullmatch(r"PINNED|HOST_SCRIPTS_.*|TF_VAR_image_name|BASH_ENV", str(k))]
     check(f"{level} env sets {bad}", not bad)
 
 for job in ("web_host_create", "web_host_replace"):
@@ -384,7 +400,7 @@ for job in ("web_host_create", "web_host_replace"):
                         f"want {(PREFLIGHT_RUN[n:n + 1] or ['<nothing>'])[0]!r} (update PREFLIGHT_RUN if intended)")
 
     bad_env = [(st.get("name"), k) for st in steps for k in (st.get("env") or {})
-               if re.fullmatch(r"PINNED|HOST_SCRIPTS_.*|TF_VAR_image_name", str(k))]
+               if re.fullmatch(r"PINNED|HOST_SCRIPTS_.*|TF_VAR_image_name|BASH_ENV", str(k))]
     check(f"{job}: step env sets {bad_env}", not bad_env)
     for st in steps[p:a + 1]:
         if "continue-on-error" in st:
@@ -405,11 +421,12 @@ for job in ("web_host_create", "web_host_replace"):
     env_writes = [l for st in steps[p + 1:a + 1] for l in lines(st) if "GITHUB_ENV" in l]
     check(f"{job}: GITHUB_ENV writes after the pin step: {env_writes} (want the boot-trail stamp only)",
           env_writes == [STAMP_LINE])
-    tf = [(n, l) for n, st in enumerate(steps) for l in lines(st)
-          if re.search(r"\bterraform\b", l) and re.search(r"\b(plan|apply)\b", l) and not l.startswith("echo")]
-    want_tf = [(r, PLAN_LINE), (a, APPLY_LINE)]
-    check(f"{job}: terraform plan/apply invocations are {[l for _, l in tf]} (want the plan step's "
-          f"{PLAN_LINE!r} and the apply step's saved-tfplan {APPLY_LINE!r})", tf == want_tf)
+    tf = [(n, l[re.search(r"\bterraform\b", l).start():]) for n, st in enumerate(steps) for l in joined(st)
+          if re.search(r"\bterraform\b.*\b(plan|apply)\b", l) and not l.startswith("echo")]
+    tf_ok = (len(tf) == 2 and tf[0][0] == r and tf[0][1].startswith(PLAN_LINE[:-1])
+             and tf[1] == (a, APPLY_LINE))
+    check(f"{job}: terraform plan/apply invocations are {[l[:90] for _, l in tf]} (want the plan step's "
+          f"{PLAN_LINE[:-2]!r} and the apply step's saved-tfplan {APPLY_LINE!r})", tf_ok)
     benv = [l for st in steps for l in lines(st) if "BASH_ENV" in l] + \
            [k for st in steps for k in (st.get("env") or {}) if "BASH_ENV" in str(k)]
     check(f"{job}: BASH_ENV set or written: {benv}", not benv)
