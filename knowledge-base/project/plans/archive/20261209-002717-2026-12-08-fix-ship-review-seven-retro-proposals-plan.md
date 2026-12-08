@@ -988,8 +988,9 @@ Run every command from the worktree root with a Bash timeout, output to a `/var/
 - [ ] AC2 `grep -c 'ship.phase7.disarmed'` and `grep -c 'ASEEN0="<armed-by-this-run>"'` each print >= 1 on both
   `plugins/soleur/skills/ship/SKILL.md` and `plugins/soleur/skills/merge-pr/SKILL.md`;
   `plugins/soleur/skills/ship/references/queue-mode.md` contains the E2 sentence "report the tag in chat and do not
-  re-arm, sync or re-invoke the poll" and the string `queue-state=<answer|unreadable>` (amended at ship: the
-  review fixes widened the literal `queue-state=unreadable` to name both values).
+  re-arm, sync or re-invoke the poll" and the string `queue-state=<answer|unreadable>` (amended at ship: the P2
+  fix 715a881f8f removed the `raw=ERR queue-state=unreadable` outage branch the old literal pinned; a failed read after
+  the latch is now a no-op tick, and the doc names both values the read can report).
 - [ ] AC3 `grep -c 'stop the Phase 7 Monitor' plugins/soleur/skills/ship/SKILL.md` prints >= 1, and the fixture's
   extended `SR_DISARM` pin passes (part of AC1).
 - [ ] AC4 `grep -c '^## One fix push per settled run' plugins/soleur/skills/ship/references/ci-run-diagnosis.md`
