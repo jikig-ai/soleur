@@ -2394,14 +2394,15 @@ resource "terraform_data" "deploy_pipeline_fix" {
   # Accepted trade-off (the over-coupling the old comment feared): an operator-local
   # full apply that replaces deploy_pipeline_fix now also recreates the idempotent,
   # assertion-gated bridge — including a sub-second bounce of the `webhook` listener
-  # restart (the `systemctl restart webhook` remote-exec step) — even when only an UNRELATED hashed trigger changed
-  # (e.g. a ci-deploy.sh edit, one of this resource's ~18 hashed triggers). This is
-  # acceptable: a handler edit ALREADY re-fires both via the dual-fire triggers_replace,
-  # and the bridge's remote-exec is idempotent.
+  # (its remote-exec element "systemctl restart webhook",) — even when only an UNRELATED
+  # hashed trigger changed (e.g. a ci-deploy.sh edit, one of this resource's ~18 hashed
+  # triggers). This is acceptable: a handler edit ALREADY re-fires both via the dual-fire
+  # triggers_replace (see "DUAL-FIRE IS INTENTIONAL" above), and the bridge's remote-exec
+  # is idempotent.
   #
   # Secondary benefit: the edge also serializes the bridge's synchronous
-  # webhook-listener restart (`systemctl restart webhook`, an existing Terraform-managed remote-exec)
-  # BEFORE this push's `provisioner "local-exec"` below. This NARROWS the connection-
+  # webhook-listener restart ("systemctl restart webhook", an existing Terraform-managed
+  # remote-exec) BEFORE this push's `provisioner "local-exec"` below. This NARROWS the connection-
   # reset window but does NOT close it — the ordering is a happens-before on Terraform's
   # graph, not a wait-for-ready on the listener. nonce-1 (#6313, 2026-07-10;
   # push-infra-config.sh:25-31) is the counterexample: the bridge's `systemctl restart

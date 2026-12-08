@@ -11,6 +11,7 @@ Draft PR: #13708 · Lane: cross-domain (no spec.md; default) · Threshold: none
   argv/stdin, logs `$PWD`; run under `env -u HOST_SCRIPTS_WANT_HASH -u TF_VAR_image_name`), T9 (`:(glob)` sweep over
   .github/apps/scripts after joining continued lines; per job exactly one `<<<` console line and exactly one non-echo
   console line; job-key regex `^  [A-Za-z0-9_-]+:`) and the case-count floor (9)
+  Superseded by the plan's "Review amendment" sections (T7 line-exact, T9 per-job wiring, no sweep).
 - [x] 1.2 Run the suite on the unedited tree; record T7/T8/T9 RED with each failure's detail (T8 on stub exit 64, T9 on
   content), T1-T6 green
 
@@ -24,7 +25,8 @@ Draft PR: #13708 · Lane: cross-domain (no spec.md; default) · Threshold: none
   :4867/:5284 hints, both preflight steps (comments, console, empty-WANT error); keep plan/apply `-var image_name`
 - [x] 2.5 Runbook `cloudflare-account-migration.md`: step-4 dispatch `-f image_tag=<vX.Y.Z>`, dated history note,
   step-5 bullets marked done (ruling F2)
-- [ ] 2.6 (affected gate rc 6, budget-deferred; CI authoritative) Suite 9/9; shellcheck, actionlint, terraform fmt/validate, lint-orphan-test-suites,
+- [ ] 2.6 (affected gate rc 6, budget-deferred; CI authoritative) Suite 9/9; shellcheck, actionlint,
+  terraform fmt/validate, lint-orphan-test-suites,
   lint-infra-no-human-steps `--changed --base origin/main`, test-all `--affected`
 - [x] 2.7 Run mutation rows 1, 2, 2b, 2c, 2d, 3-7 and harness rows H1-H6 by hand; record results
 

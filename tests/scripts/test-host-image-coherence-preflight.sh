@@ -139,13 +139,16 @@ t_missing_pinned_aborts() {
   fi
 }
 
-# T7: every image boots against the tree hash. Line-exact, not substring: a trailing comment,
-# a commented-out line or an extra branch cannot satisfy it (review of #13708).
-#  - server.tf: the templatefile() argument is exactly `host_scripts_content_hash =
-#    local.host_scripts_content_hash`; the local is exactly the three-line tree hash; the file
-#    list it hashes is string literals only; no image-keyed exception identifiers remain.
-#  - cloud-init.yml: the rendered hash, the boot-identical recompute and the compare are each
-#    present exactly once, in that order, and HOST_SCRIPTS_HASH is touched by those two lines only.
+# T7: every image boots against the tree hash. Line-exact, not substring (review of #13708).
+#  - server.tf: user_data renders cloud-init.yml through one fixed templatefile() call whose
+#    argument is exactly `host_scripts_content_hash = local.host_scripts_content_hash`; the local
+#    is exactly the three-line tree hash; the file list it hashes is string literals only; no
+#    image-keyed exception identifiers remain.
+#  - cloud-init.yml: `STAGE=verify`, the boot-identical recompute and the compare are three
+#    adjacent lines; GOT and the rendered hash are each assigned once; HOST_SCRIPTS_HASH is touched
+#    by its assignment and the compare only.
+# Contract limits (not guarded here): a second .tf file rendering cloud-init.yml, and shell
+# control flow wrapped around the adjacent block from outside it. Tracked in #13737.
 t_boot_hash_is_tree_hash() {
   local detail rc=0
   detail=$(python3 - "$REPO_ROOT" 2>&1 <<'PY'
@@ -186,6 +189,9 @@ d = exact(server, 'host_scripts_content_hash = sha256(join("", sort([')
 check("tree-hash definition is the exact three-line form",
       len(d) == 1 and server[d[0] + 1:d[0] + 3] == [
           'for f in local.host_script_files : filesha256("${path.module}/${f}")', '])))'])
+check("user_data renders cloud-init.yml through the one fixed templatefile() call",
+      len(exact(server, 'user_data = base64gzip(templatefile("${path.module}/cloud-init.yml", {')) == 1
+      and len([l for l in code if "templatefile(" in l and "cloud-init.yml" in l]) == 1)
 lst = exact(server, "host_script_files = [")
 items_ok = len(lst) == 1
 if items_ok:
@@ -208,7 +214,12 @@ check("cloud-init: rendered hash, recompute and compare each exactly once",
       len(assign) == len(got) == len(cmp) == 1)
 check("cloud-init: rendered hash, then recompute, then compare",
       len(assign) == len(got) == len(cmp) == 1 and assign[0] < got[0] < cmp[0])
+check("cloud-init: `STAGE=verify`, recompute and compare are three adjacent lines",
+      len(got) == 1 and got[0] >= 1 and ci[got[0] - 1] == "STAGE=verify"
+      and got[0] + 1 < len(ci) and ci[got[0] + 1] == '[ "$GOT" = "$HOST_SCRIPTS_HASH" ] || exit 1')
 ci_code = [l for l in ci if not is_comment(l)]
+check("cloud-init: GOT assigned on exactly 1 code line",
+      len([l for l in ci_code if re.match(r"(export\s+|local\s+|readonly\s+)?GOT=", l)]) == 1)
 check("cloud-init: HOST_SCRIPTS_HASH on exactly 2 code lines (assignment + compare)",
       len([l for l in ci_code if "HOST_SCRIPTS_HASH" in l]) == 2)
 check("cloud-init: host_scripts_content_hash on exactly 1 code line",
@@ -244,10 +255,16 @@ t_preflight_asks_for_tree_hash() {
   fi
 }
 
-# T9: each dispatch job (web_host_create, web_host_replace) wires the preflight: one console
-# read, line-exact, of local.host_scripts_content_hash; that WANT and nothing else handed to the
-# script; the step not skippable; and image_name passed once, on the plan only. The preflight
-# script's own console call is T8's, by execution.
+# T9: each dispatch job (web_host_create, web_host_replace) boots the digest the preflight
+# verified, and the preflight cannot be skipped:
+#  - the preflight step: one line-exact console read of local.host_scripts_content_hash, WANT
+#    assigned once, the WANT hand-off and the call once each, `set -euo pipefail` first and the
+#    call last, no `set +e`, and no `if:` or `continue-on-error:` on the step;
+#  - PINNED assigned once, in the pin step; the plan's image_name is exactly `${PINNED}`, once;
+#  - steps in the order pin, preflight, plan, apply; the apply's `if:` is absent or plan_only only.
+# The preflight script's own console call is T8's, by execution.
+# Contract limits (not guarded here): a third job that creates web hosts, and an image_name
+# injected through step `env:` (TF_VAR_image_name). Tracked in #13737.
 t_dispatch_jobs_wire_preflight() {
   local detail rc=0
   detail=$(python3 - "$REPO_ROOT" 2>&1 <<'PY'
@@ -290,14 +307,43 @@ for job in ("web_host_create", "web_host_replace"):
     n = sum(l.count("image_name=") for l in live)
     if n != 1:
         failures.append(f"{job}: {n} image_name= occurrences (want 1, the plan's -var)")
-    idx = next((i for i, l in enumerate(block) if l.strip() == console_line), None)
-    if idx is not None:
-        s = max(i for i in range(idx + 1) if block[i].startswith("      - name:"))
-        e = next((i for i in range(idx + 1, len(block)) if block[i].startswith("      - name:")), len(block))
-        step = [l.strip() for l in block[s:e]]
-        for key in ("continue-on-error:", "if:"):
-            if any(l.startswith(key) for l in step):
-                failures.append(f"{job}: preflight step carries {key}")
+    # Steps: any `      - ` line starts one; a key may follow the dash (`- if: …`).
+    starts = [i for i, l in enumerate(block) if l.startswith("      - ")]
+    steps = [block[s:e] for s, e in zip(starts, starts[1:] + [len(block)])]
+    def keys(step):
+        return [re.sub(r"^- ", "", l.strip()) for l in step
+                if re.match(r"^      (- |  )[A-Za-z-]+:", l)]
+    def find(pred):
+        return [n for n, st in enumerate(steps) if pred(st)]
+    pin = find(lambda st: any(l.strip().startswith("PINNED=") for l in st))
+    pre = find(lambda st: any(l.strip() == console_line for l in st))
+    plan = find(lambda st: any(l.strip().startswith('-var="image_name=') for l in st))
+    apply_ = find(lambda st: any(k.startswith("name: Terraform apply") for k in keys(st)))
+    if [len(pin), len(pre), len(plan), len(apply_)] != [1, 1, 1, 1]:
+        failures.append(f"{job}: steps pin/preflight/plan/apply found {len(pin)}/{len(pre)}/{len(plan)}/{len(apply_)} (want 1 each)")
+        continue
+    if not pin[0] < pre[0] < plan[0] < apply_[0]:
+        failures.append(f"{job}: step order is not pin, preflight, plan, apply")
+    n = sum(1 for st in steps for l in st if re.match(r"\s*(export\s+)?PINNED=", l))
+    if n != 1:
+        failures.append(f"{job}: PINNED assigned on {n} lines (want 1, in the pin step)")
+    if [l.strip() for l in steps[plan[0]] if "image_name=" in l] != ['-var="image_name=${PINNED}" 2>&1 | tf_redact_random_ids']:
+        failures.append(f"{job}: plan's image_name is not exactly ${{PINNED}}")
+    pk = keys(steps[pre[0]])
+    if any(k.startswith(("if:", "continue-on-error:")) for k in pk):
+        failures.append(f"{job}: preflight step carries if: or continue-on-error:")
+    body = [l.strip() for l in steps[pre[0]]]
+    run_at = next((i for i, l in enumerate(body) if l == "run: |"), None)
+    run = [l for l in body[run_at + 1:] if l and not l.startswith("#")] if run_at is not None else []
+    if not run or run[0] != "set -euo pipefail" or run[-1] != call:
+        failures.append(f"{job}: preflight run block does not start with set -euo pipefail and end with the call")
+    if any(re.search(r"\bset\s+\+e\b|\|\|\s*true\b", l) for l in run):
+        failures.append(f"{job}: preflight run block disarms errexit")
+    if sum(1 for l in run if re.match(r"(export\s+)?WANT=", l)) != 1:
+        failures.append(f"{job}: WANT assigned more than once in the preflight step")
+    ak = [k for k in keys(steps[apply_[0]]) if k.startswith("if:")]
+    if ak not in ([], ["if: inputs.plan_only != true"]):
+        failures.append(f"{job}: apply step if: is {ak} (want none or plan_only only)")
 
 if failures:
     print("; ".join(failures))
@@ -317,7 +363,7 @@ _report "instrument self-test (ok arm)" ok >/dev/null
 _report "instrument self-test (fail arm)" fail >/dev/null 2>&1
 if [[ "$pass" -ne 1 || "$fail" -ne 1 ]]; then
   printf 'instrument self-test: _report did not count (pass=%s fail=%s)\n' "$pass" "$fail" >&2
-  exit 1
+  exit 2
 fi
 pass=0; fail=0
 

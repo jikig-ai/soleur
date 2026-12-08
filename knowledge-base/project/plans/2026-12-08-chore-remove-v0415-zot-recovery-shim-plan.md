@@ -576,3 +576,22 @@ WANT read, `continue-on-error`, a deleted preflight call and a duplicate `-var i
 - Re-run battery, 2026-12-08: 15 mutants (the panel's survivors plus helper mutants h1, h2) all RED, control 9/9;
   origin/main's shim tree RED on T7, T8 and T9; `CI=1 SOLEUR_SUBAGENT=1` 9/9.
 - Task 2.6: the affected gate returned rc 6 (budget-deferred, no suite failed); CI is the authoritative run.
+
+## Review amendment 2 — 2026-12-08 (#13708 fix rounds)
+
+Extends the first amendment's scope to every plan line that still describes the sweep: Key Improvements item 2
+(line 30), mutation rows 3 and 5 (row 3 is now T8 only; row 5's case is `t_dispatch_jobs_wire_preflight`), the
+Test Scenarios line "T9 sweep of every console site", and the H-row matrix (H1 targeted the removed matcher; H3 now
+goes RED). Task 1.1 points here. CTO ruling F3(iii) is superseded in `decision-challenges.md`.
+
+Fix round 1's seats found the first rewrite still satisfiable: a `- if:` first step key, `set +e`, a reassigned
+WANT or PINNED, the preflight moved after the apply, a `:latest` plan image, an `if:` on the apply, and cloud-init
+control flow around the compare. Round 2 makes T9 pin the gating as well as the wiring (step order pin, preflight,
+plan, apply; PINNED assigned once; the plan's image exactly `${PINNED}`; the preflight run block `set -euo pipefail`
+first and the call last; the apply's `if:` absent or plan_only only) and T7 pin the render site and the three
+adjacent cloud-init lines. Both test headers now state their contract limits (a second `.tf` render of cloud-init,
+a third web-host job, an image injected through step `env:`), tracked in #13737. The instrument self-test exits 2.
+
+Battery after round 2: 26 mutants (the panel's and both fix rounds' survivors, plus the `_report`/`check()` helper
+mutants) RED, control 9/9.
+
