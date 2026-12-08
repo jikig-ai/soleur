@@ -1087,8 +1087,9 @@ echo "T24-T32: session-hold record"
 set +e
 HROOT=$(make_root); ROOTS+=("$HROOT")
 HSTUB="$HROOT/stub"; mkdir -p "$HSTUB"
-# gh stub: `gh pr view <branch> --json state --jq .state` answers from $HSTUB/state
-# (default OPEN; `fail` exits 1). Every call is logged so "gh not called" is checkable.
+# gh stub: `gh pr view <branch> --json state,createdAt` answers {"state","createdAt"} from $HSTUB/state
+# (default OPEN; `fail` exits 1) and $HSTUB/created (default 2099, i.e. after every record).
+# Every call is logged so "gh not called" is checkable.
 cat > "$HSTUB/gh" <<'STUB'
 #!/usr/bin/env bash
 d="$(cd "$(dirname "$0")" && pwd)"
@@ -1096,7 +1097,8 @@ printf '%s\n' "$*" >> "$d/gh.log"
 st="$(cat "$d/state" 2>/dev/null || echo OPEN)"
 [[ "$st" == fail ]] && { echo "HTTP 502" >&2; exit 1; }
 [[ "$1 $2" == "pr view" ]] || { echo "STUB-MISS $*" >&2; exit 64; }
-printf '%s\n' "$st"
+cr="$(cat "$d/created" 2>/dev/null || echo 2099-01-01T00:00:00Z)"
+printf '{"state":"%s","createdAt":"%s"}\n' "$st" "$cr"
 STUB
 chmod +x "$HSTUB/gh"
 hcli() { SOLEUR_SESSION_STATE_ROOT="$HROOT" PATH="$HSTUB:$PATH" bash "$HELPER" "$@"; }
@@ -1104,8 +1106,8 @@ hcli() { SOLEUR_SESSION_STATE_ROOT="$HROOT" PATH="$HSTUB:$PATH" bash "$HELPER" "
 # T24: record_hold writes holds/<branch with / -> ->.hold, one Operator-authorizes line + branch=.
 out=$(hcli record_hold feat/x "Operator-authorizes: gh pr merge 4242 --squash" 2>&1); rc=$?
 if [[ "$rc" == 0 && -f "$HROOT/holds/feat-x.hold" ]] \
-   && [[ "$(cat "$HROOT/holds/feat-x.hold")" == $'Operator-authorizes: gh pr merge 4242 --squash\nbranch=feat/x' ]]; then
-  pass "T24: record_hold wrote holds/feat-x.hold with the line and branch=feat/x"
+   && [[ "$(cat "$HROOT/holds/feat-x.hold")" =~ ^Operator-authorizes:\ gh\ pr\ merge\ 4242\ --squash$'\n'branch=feat/x$'\n'recorded_at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]]; then
+  pass "T24: record_hold wrote holds/feat-x.hold with the line, branch=feat/x and recorded_at="
 else
   fail "T24: rc=$rc out=$out file=$(cat "$HROOT/holds/feat-x.hold" 2>&1)"
 fi
@@ -1167,6 +1169,20 @@ else
   fail "T29: open rc=$rc ($out); failed-read rc=$rc2 ($out2)"
 fi
 
+# T29b: a MERGED (or CLOSED) PR created BEFORE the record is a reused branch name's earlier PR: refused, record stays.
+echo MERGED > "$HSTUB/state"; echo 2000-01-01T00:00:00Z > "$HSTUB/created"
+out=$(hcli clear_hold feat/x 2>&1); rc=$?
+echo CLOSED > "$HSTUB/state"
+out2=$(hcli clear_hold feat/x 2>&1); rc2=$?
+rm -f "$HSTUB/created"
+if [[ "$rc" == 4 && "$rc2" == 4 && -f "$HROOT/holds/feat-x.hold" \
+      && "$out" == *"state=MERGED-before-hold file=$HROOT/holds/feat-x.hold"* \
+      && "$out2" == *"state=CLOSED-before-hold"* ]]; then
+  pass "T29b: clear_hold refuses a MERGED/CLOSED PR created before the record, naming the file"
+else
+  fail "T29b: merged-before rc=$rc ($out); closed-before rc=$rc2 ($out2)"
+fi
+
 # T30: clear_hold removes the record on MERGED; a branch with no record clears without calling gh.
 echo MERGED > "$HSTUB/state"
 out=$(hcli clear_hold feat/x 2>&1); rc=$?
@@ -1176,6 +1192,38 @@ if [[ "$rc" == 0 && ! -e "$HROOT/holds/feat-x.hold" && "$rc2" == 0 && ! -s "$HST
   pass "T30: clear_hold on MERGED removes the record; no record -> rc 0 with no gh call"
 else
   fail "T30: merged rc=$rc ($out) exists=$([[ -e "$HROOT/holds/feat-x.hold" ]] && echo yes || echo no); none rc=$rc2 ($out2) gh.log=$(cat "$HSTUB/gh.log")"
+fi
+
+# T30b: CLOSED (unmerged) clears too, so a PR the owner closed leaves no orphan.
+hcli record_hold feat/c "Operator-authorizes: gh pr merge 5" >/dev/null 2>&1
+echo CLOSED > "$HSTUB/state"
+out=$(hcli clear_hold feat/c 2>&1); rc=$?
+if [[ "$rc" == 0 && ! -e "$HROOT/holds/feat-c.hold" ]]; then
+  pass "T30b: clear_hold on CLOSED (created after the record) removes it"
+else
+  fail "T30b: rc=$rc ($out)"
+fi
+# T30c: a failed rewrite over an older record for the same branch reports failure (read-back is the whole record).
+hcli record_hold feat/r "Operator-authorizes: old text" >/dev/null 2>&1
+chmod a-w "$HROOT/holds"
+out=$(hcli record_hold feat/r "Operator-authorizes: NEW text" 2>&1); rc=$?
+chmod u+w "$HROOT/holds"
+if [[ "$rc" == 1 && "$out" == *"SOLEUR_SESSION_HOLD_WRITE_FAILED branch=feat/r"* ]]; then
+  pass "T30c: a failed rewrite over a stale record returns 1, not 0"
+else
+  fail "T30c: rc=$rc ($out)"
+fi
+# T30d: hold_path names the record path; outside a repository record_hold refuses (rc 2) rather than
+# writing to the orphan root no hook reads.
+out=$(hcli hold_path feat/x 2>&1); rc=$?
+HNOREPO=$(mktemp -d); ROOTS+=("$HNOREPO")
+out2=$(cd "$HNOREPO" && env -u SOLEUR_SESSION_STATE_ROOT -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_COMMON_DIR \
+         GIT_CEILING_DIRECTORIES="$(dirname "$HNOREPO")" bash "$HELPER" record_hold feat/o "Operator-authorizes: x" 2>&1); rc2=$?
+if [[ "$rc" == 0 && "$out" == "$HROOT/holds/feat-x.hold" && "$rc2" == 2 && "$out2" == *"not in a git repository"* \
+      && ! -e /tmp/soleur-session-state-orphan/holds/feat-o.hold ]]; then
+  pass "T30d: hold_path prints the path; record_hold outside a repository refuses with rc 2"
+else
+  fail "T30d: hold_path rc=$rc ($out); no-repo rc=$rc2 ($out2)"
 fi
 
 # T31: production path: with no SOLEUR_SESSION_STATE_ROOT the record lands in
@@ -1228,7 +1276,7 @@ echo "FAIL: $FAIL"
 # A FLOOR, never `-eq`: equality turns every added assertion into a spurious
 # failure, which is how a floor gets deleted rather than maintained. Raise it
 # when you add assertions; the number below is the count on a green run.
-MIN_ASSERTIONS=49
+MIN_ASSERTIONS=58
 if [[ "$PASS" -lt "$MIN_ASSERTIONS" ]]; then
   echo "FAIL: only $PASS assertions ran, expected >= $MIN_ASSERTIONS — the suite did not execute what it claims to cover."
   exit 1

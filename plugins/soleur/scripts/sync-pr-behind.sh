@@ -645,7 +645,7 @@ queue_wait_gate() {  # <state_line>
 # go), whose base has a merge_queue rule, and whose every required context is green on the head (green count == required count > 0, the
 # contexts from the same rules response) is not synced: `kind=queue_wait` rc=0, nothing fetched, merged or pushed. Its merge is the
 # owner's to type, a resync push restarts every required check, and the queue makes the PR current once the merge enqueues it. The
-# record is the only trigger; every unreadable input (no library, no record, a failed rules or checks read, an empty required set)
+# record is the only trigger (an unreadable record counts as one); every other unreadable input (no library, no record, a failed rules or checks read, an empty required set)
 # proceeds to the sync as before. Not in queue_wait_eval: --step, --step --fence and --queue-wait are unchanged.
 held_green_gate() {  # <state_line>
   local am lib out rc=0 errf n_req n_green to=()
@@ -653,7 +653,9 @@ held_green_gate() {  # <state_line>
   [[ "$1" == OPEN\ * && "$1" == *BEHIND* && "$1" != *DIRTY* && "$am" == disarmed ]] || return 0
   lib="$(dirname "${BASH_SOURCE[0]}")/lib/session-state.sh"
   [[ -r "$lib" ]] || return 0
-  bash "$lib" read_hold "$BRANCH" >/dev/null 2>&1 || return 0
+  # rc 2 (a record exists but cannot be read) is a hold too: the pre-merge hook refuses on it, so syncing would be the odd one out.
+  local hrc=0; bash "$lib" read_hold "$BRANCH" >/dev/null 2>&1 || hrc=$?
+  [[ "$hrc" == 0 || "$hrc" == 2 ]] || return 0
   qb_bounds
   qw_rules_eval "$LOOP_BASEREF"
   [[ "$QW_VERDICT" == wait && -n "$QW_REQ" ]] || return 0

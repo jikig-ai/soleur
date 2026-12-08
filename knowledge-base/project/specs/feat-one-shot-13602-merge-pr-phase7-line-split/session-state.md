@@ -5,7 +5,7 @@
 - Status: complete (second planning subagent; the first stalled at 600s and left a skeleton)
 - Plan artifact: complete (selector=branch)
 - run_health_dir: .soleur/runs/feat-one-shot-13602-merge-pr-phase7-line-split-20261208T055419Z
-- cto_spawns=0 (pipeline-level; the planning subagent's own CTO consults are recorded in decision-challenges.md)
+- cto_spawns=1 (pipeline-level; the planning subagent's own CTO consults are recorded in decision-challenges.md)
 
 ### Errors
 - First planning subagent stalled (no progress 600s) while running suites; re-run with a no-suites-in-planning brief.

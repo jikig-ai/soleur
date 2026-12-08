@@ -1,5 +1,5 @@
 ---
-title: A session-hold record gates gh pr merge in the pre-merge hook
+title: A session-hold record gates gh pr merge and ready in the pre-merge hook
 status: accepted
 date: 2026-12-08
 issue: 13614
@@ -8,7 +8,7 @@ supersedes: none
 related_adrs: [ADR-249, ADR-289]
 ---
 
-# ADR-342: A session-hold record gates `gh pr merge` in the pre-merge hook
+# ADR-342: A session-hold record gates `gh pr merge` and `ready` in the pre-merge hook
 
 Plan: `knowledge-base/project/plans/2026-12-08-chore-merge-pr-phase7-paragraph-line-split-plan.md`.
 Spec: `knowledge-base/project/specs/feat-one-shot-13602-merge-pr-phase7-line-split/`.
@@ -26,18 +26,33 @@ A plan-less ship has no plan for `hold-gate-eval.sh` to read, so its evaluator e
 ## Decision
 
 A branch-keyed record is the one durable carrier of a session merge hold.
+The gate stops an ordinary mistaken merge or ready; the hold record and the transcript are agent-writable files, so a deliberate bypass is out of scope.
+Its claim is that, and no more.
+The gate's shape was ruled by the CTO agent on the #13709 review (rulings R1 to R5 in the spec's `decision-challenges.md`), after the review panel measured some 25 merge spellings that passed an anchored detector.
 
 - **Store.** `session-state.sh record_hold <branch> <text>` writes one file per branch under `$(git rev-parse --git-common-dir)/soleur-session-state/holds/`, beside the existing lease files and outside the worktree.
-  It holds the `Operator-authorizes:` line and the exact branch name.
-  `read_hold` matches the stored branch exactly, and `record_hold` refuses a key that another branch already owns.
-- **Writer.** `soleur:one-shot` records the brief's hold right after it creates the worktree, keyed on the branch it just checked out.
-- **Gate.** While a record exists for the PR's `headRefName`, `.claude/hooks/pre-merge-rebase.sh` denies `gh pr merge` (including `--auto` and the REST merge `PUT`).
-  It allows the command only when the owner's latest genuine human message starts with `go` and names that exact command, compared after normalizing whitespace.
-  A genuine human message is a transcript user record with `origin.kind == "human"`, not a sidechain, not meta and not a compaction summary.
-  A delegation, a task notification or a summary never satisfies it.
+  It holds the `Operator-authorizes:` line, the exact branch name and `recorded_at`.
+  The write is a same-directory temp file renamed into place and read back whole, so a stale record or a concurrent writer reads as a failure.
+  `read_hold` matches the stored branch exactly, `record_hold` refuses a key another branch owns, and outside a repository it refuses rather than writing where no hook reads.
+- **Writer.** `soleur:one-shot` records the brief's hold right after it creates the worktree, keyed on the branch it just checked out, passing the line through a quoted heredoc.
+- **Scope.** The gate is `.claude/hooks/pre-merge-rebase.sh`, a hook of this repository, registered for the Bash and Monitor tools.
+  On a plugin user's repository the record is advisory until the hook is ported to `plugins/soleur/hooks/hooks.json` (follow-up issue).
+- **Detection, fail-closed.** On every command, the gate blanks heredoc bodies, removes quotes, backslashes, backticks and `$(`, then matches anywhere: `pr merge`, `pr ready`, a `pulls/<x>/merge` REST path, or the GraphQL `mergePullRequest`, `enablePullRequestAutoMerge`, `enqueuePullRequest` and `markPullRequestReadyForReview` mutations.
+  A command that only mentions one is refused too; that cheap refusal is accepted.
+  The one exemption is a command that only disarms auto-merge, and a `--help` invocation merges nothing.
+- **Which holds apply.** The hook's current branch, and every PR head that resolves through `gh pr view` (a literal number, `#N`, URL or branch).
+  A head that cannot be resolved (a `$N`, a GraphQL mutation, a target-less merge after `cd`/`switch`/`checkout`, a `gh` failure) fires the gate whenever any hold exists in the repository.
+  A resolvable merge of an unheld PR is not gated by another branch's hold.
+- **The go.** The owner's latest message decides: a `user` record with `origin.kind == "human"`, or a `queued_command` attachment with `commandMode == "prompt"` and a human origin (a message typed mid-turn), never a sidechain, meta, compaction summary, notification or subagent hand-back.
+  So a stop typed after a go wins.
+  It must start with `go` followed by whitespace, `:` or the end, and contain the command exactly as run (trimmed at both ends) as a backtick span, a fenced block, a line, or the text after `go`.
+  There is no normalization: a different flag, an added redirection or a bare invocation of a go'd `cd … && cmd` is refused.
+- **Refusal.** The reason the agent sees names the cause, the held branch, the record path, the exact command to show the owner, the go grammar, and how a stale hold is cleared.
+- **After the go.** A held merge that passes skips the hook's origin/main sync, so the head the owner approved is the head that merges and a go'd `--match-head-commit` stays valid.
 - **Planless read.** When `hold-gate-eval.sh` exits 2 because no plan can be read, the agent reads this record and names it as the standing hold (`ship/references/operator-holds.md` section 2).
-- **Clear.** `clear_hold` removes the record only after `gh pr view` reports the PR MERGED; postmerge Phase 7 and `worktree-manager.sh cleanup-merged` call it.
-- **Sync.** `sync-pr-behind.sh` does not sync a BEHIND, disarmed, all-required-green PR on a merge-queue base while its hold is recorded, since a merge go is the only thing it is waiting for.
+- **Clear.** `clear_hold` removes the record only when `gh pr view <branch>` reads MERGED or CLOSED for a PR created at or after `recorded_at` (five minutes of clock tolerance), so a reused branch name's earlier PR cannot lift a new hold.
+  Postmerge Phase 7 and `worktree-manager.sh cleanup-merged` call it.
+- **Sync.** In its standalone loop only, `sync-pr-behind.sh` does not sync a BEHIND, disarmed, all-required-green PR on a merge-queue base while its hold is recorded; `--step`, `--step --fence` and `--queue-wait` are unchanged.
 
 ## Considered options
 
@@ -49,9 +64,11 @@ A branch-keyed record is the one durable carrier of a session merge hold.
 ## Consequences
 
 - A merge hold now survives compaction and a plan-less ship.
-- `hr-menu-option-ack-not-prod-write-auth` names the gate instead of saying it is not hook-gated.
+- `hr-menu-option-ack-not-prod-write-auth` names the gate as a pre-merge mistake guard instead of saying the rule is not hook-gated.
 - **Residual, stated plainly.** This is a seatbelt against the agent's own drift, not hijack resistance.
-  An agent can delete the record file or the hook, or merge through a path the hook does not parse.
+  An agent can delete the record file or the hook, append to its transcript, or run a merge through a tool this hook does not see.
+  A renamed branch leaves its record behind; the cost is a refusal the owner clears with a go or by removing the file.
+  A session whose working directory is not in the repository skips the gate.
   Hijack resistance stays with credential custody (ADR-249 option F).
 
 ## C4

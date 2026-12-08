@@ -187,6 +187,9 @@ A record is a standing `Operator-authorizes:` hold on merging; name its `Operato
 Holds are never read from the conversation or from a compaction summary.
 The arm step stops and shows the exact command, `gh pr merge <N> --squash --auto --match-head-commit <sha>`.
 It waits for the operator's typed go naming that command.
+In this repository the pre-merge hook enforces it (ADR-342): the owner's latest message must start with `go` and contain the command exactly as it will run, as a backtick span or on its own line; run that command and nothing around it (no `cd … &&` the go did not name, no added flag or redirection).
+A stop typed after the go wins. A refusal names the record path (`session-state.sh hold_path <branch>`) and the cause.
+Read `read_hold <branch>` before the arm step on every path, not only after an exit 2, so the first sign of a hold is never the refusal.
 A "continue without asking" after a compaction never discharges this hold.
 With no record and no plan, the exit-2 row above still applies: the hold STANDS.
 

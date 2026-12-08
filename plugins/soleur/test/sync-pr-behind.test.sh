@@ -183,7 +183,7 @@ queue_arm() { printf '%s' 'exec bash "$(dirname "$0")/gql-stub" "$@"'; }
 # `parameters` object, beside unrelated rule types) and runs the `--jq` the SUT passed, so a selector mutation
 # (`.[0].type`) changes the answer. Modes (rules-mode, re-read every call): none ([]) | queue | queue2 (two merge_queue
 # entries) | queue_first / queue_last (merge_queue at the first / last position: a positional selector reads one of them
-# wrong) | queue_norsc (a merge_queue rule and no required_status_checks rule: an empty required set) | other (the live shape minus merge_queue) | fail (exit 1) | numfail (prints a valid 0 but exits 1: a rule read
+# wrong) | queue_norsc (a merge_queue rule and no required_status_checks rule: an empty required set) | queue_2ctx (a merge_queue rule and TWO required contexts, test and lint) | other (the live shape minus merge_queue) | fail (exit 1) | numfail (prints a valid 0 but exits 1: a rule read
 # that FAILED must not be graded on its stdout) | ctl (exit 1 with an ESC sequence and a forged tag line on stderr) | hang (sleeps past the read timeout) | empty (rc 0, no output) | garbage (rc 0, not JSON) |
 # flip ([] on the first call, queue after: the counter is the line count of rules-calls). Every call appends its argv to
 # rules-calls. install_gh defaults the mode to none, so every pre-existing row keeps its meaning.
@@ -222,6 +222,7 @@ case "$mode" in
   flip)    if [[ "$cnt" -le 1 ]]; then mode=none; else mode=queue; fi ;;
 esac
 RSC='{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"}]}}'
+RSC2='{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"},{"context":"lint"}]}}'
 MQ='{"type":"merge_queue","parameters":{"check_response_timeout_minutes":60,"grouping_strategy":"ALLGREEN","max_entries_to_build":5,"max_entries_to_merge":5,"merge_method":"SQUASH","min_entries_to_merge":1,"min_entries_to_merge_wait_minutes":5}}'
 REST='{"type":"deletion"},{"type":"non_fast_forward"}'
 case "$mode" in
@@ -231,6 +232,7 @@ case "$mode" in
   queue_last)  body="[$RSC,$RSC,$REST,$MQ]" ;;
   queue_norsc) body="[$MQ,$REST]" ;;
   other)  body="[$RSC,$RSC,$REST]" ;;
+  queue_2ctx) body="[$RSC2,$MQ,$REST]" ;;
   none)   body='[]' ;;
 esac
 if [[ -z "$jqx" ]]; then printf '%s\n' "$body"; exit 0; fi
@@ -269,18 +271,24 @@ printf '%s' "$body" | jq -r "$jqx"
 STUB
   chmod +x "$bin/checks-stub"
 }
-# hold_setup <dir> <QHOLD: rec | lib | ""> — the session-hold side of a fixture: `lib` copies session-state.sh beside the copied SUT
-# (where the SUT looks for it), `rec` also records a hold for the fixture branch through the real CLI, from inside the worktree.
+# hold_setup <dir> <QHOLD: rec | bad | lib | ""> — the session-hold side of a fixture: `lib` copies session-state.sh beside the copied SUT
+# (where the SUT looks for it), `rec` also records a hold for the fixture branch through the real CLI, from inside the worktree, and
+# `bad` records one and then strips its Operator-authorizes line, so read_hold answers 2 (a record that exists but cannot be read).
 hold_setup() {
   local d="$1" mode="${2:-}"
   assert_fixture_dir "$d"
   [[ -n "$mode" ]] || return 0
   mkdir -p "$d/work/plugins/soleur/scripts/lib"
   cp "$REPO_ROOT/plugins/soleur/scripts/lib/session-state.sh" "$d/work/plugins/soleur/scripts/lib/session-state.sh"
-  if [[ "$mode" == rec ]]; then
+  if [[ "$mode" == rec || "$mode" == bad ]]; then
     ( cd "$d/work" && assert_in_fixture "$d/work" && env -u SOLEUR_SESSION_STATE_ROOT \
         bash "$d/work/plugins/soleur/scripts/lib/session-state.sh" record_hold feat "Operator-authorizes: gh pr merge $QUEUE_PR --squash" ) >/dev/null \
       || { echo "FATAL: hold_setup could not record the hold" >&2; exit 97; }
+  fi
+  if [[ "$mode" == bad ]]; then
+    local hf; hf=$(cd "$d/work" && env -u SOLEUR_SESSION_STATE_ROOT bash "$d/work/plugins/soleur/scripts/lib/session-state.sh" hold_path feat)
+    grep -v '^Operator-authorizes:' "$hf" > "$hf.x" && mv -f "$hf.x" "$hf" \
+      || { echo "FATAL: hold_setup could not damage the hold" >&2; exit 97; }
   fi
 }
 
@@ -1764,6 +1772,19 @@ if [[ "$QW_RC" -eq 0 && "$(cat "$QW_D/out")" == proceed && "$(hg_checkscalls)" =
   pass "HG10 --queue-wait, disarmed green PR with a hold: prints proceed as before"
 else fail "HG10 --queue-wait with a hold: $(hg_why)"; fi
 qw_done
+# #13709 review: each of these survived a mutation of the predicate it now pins.
+QHOLD=rec QCHECKS=green qw_run other dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_synced_ok; then pass "HG11 no merge_queue rule on the base + hold + green: still syncs (no queue would make it current)"
+else fail "HG11 no merge queue + hold: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=green qw_run queue_2ctx dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_synced_ok; then pass "HG12 two required contexts, only one reported green + hold: still syncs (green is every required context)"
+else fail "HG12 two required, one green: $(hg_why)"; fi
+qw_done
+QHOLD=bad QCHECKS=green qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_held_ok; then pass "HG13 an unreadable hold record (read_hold rc 2) counts as a hold: not synced"
+else fail "HG13 unreadable record: $(hg_why)"; fi
+qw_done
 
 # MUTATION ROWS (in-suite, permanent): each mutant of the SUT must turn its scenario red; the control is the real SUT. Each
 # mutation is asserted to differ from the SUT and to land inside queue_wait_gate, so a no-op replace cannot read as a catch.
@@ -2740,7 +2761,7 @@ echo "=== $PASS passed, $FAIL failed ==="
 # (queued_null, entryonly_null, the not_queued disarmed control, noqueue_null) = 276, plus the 3 gh 2.106 hint rows (H-S1, H-S2, H-S3) = 279,
 # plus the per-read hint failure rows (H-S4 state read, H-S5 post-push read) = 281, plus the gql-stub position-gate row (#13543) = 282,
 # plus the non-numeric position row (#13578 review) = 283, plus its one-line string row (#13578 fix round 1) = 284,
-# plus the 10 held-green rows of #13602 item 6 (HG1..HG10) = 294.
+# plus the 10 held-green rows of #13602 item 6 (HG1..HG10) = 294, plus HG11..HG13 of the #13709 review = 297.
 # Moved deliberately, in the change that adds or removes a row.
-[[ "$FAIL" -eq 0 && "$PASS" -eq 294 ]]
+[[ "$FAIL" -eq 0 && "$PASS" -eq 297 ]]
 exit $?

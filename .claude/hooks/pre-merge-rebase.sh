@@ -127,6 +127,154 @@ CMD="$HOOK_CMD"
 # regex, one tested copy consumed by every phrase-detecting gate.
 SCAN=$(strip_command_bodies "$CMD")
 
+# --- Session-hold gate (#13602 items 10/11; ADR-342; CTO rulings R1-R4 of the #13709 review) ----------
+# SCOPE: this stops an ORDINARY MISTAKEN merge or ready of a held PR. The hold record and the transcript
+# are agent-writable files, so a deliberate bypass is out of scope; the gate claims nothing more.
+# A hold record (`record_hold`, plugins/soleur/scripts/lib/session-state.sh) says the owner merges a
+# branch only on their own typed go. The gate runs on EVERY Bash/Monitor command, ahead of the help and
+# disarm pass-throughs and the merge anchor below, because it must see the spellings that anchor misses.
+#  1. Detect, fail-closed: heredoc bodies blanked, then quotes, backslashes and `$(`/backticks removed, so
+#     `bash -c "gh pr merge 5"`, `\gh pr m\erge 5` and `x=$(gh pr merge 5)` read as the words they run;
+#     then an UNANCHORED match on `pr merge|ready`, a `pulls/<x>/merge` REST path, or a GraphQL
+#     merge/arm/enqueue/ready mutation. A command that only MENTIONS one (an echo) is refused too: a
+#     cheap refusal, accepted (CTO R1 dissent). The one exemption is a disarm-only command.
+#  2. Which holds apply: the hook's current branch, plus every PR head that resolves (a literal number,
+#     `#N`, URL or branch name; `gh pr view`). A head that cannot be resolved (a `$N`, GraphQL, a target-less
+#     merge after a `cd`/`switch`/`checkout`, a gh failure) fires the gate whenever ANY hold exists.
+#  3. Allowed only when the owner's LATEST message (a human `user` record or a human queued_command prompt
+#     typed mid-turn, never a sidechain, notification or subagent hand-back) starts with `go` and contains
+#     this exact command (trimmed) as a backtick span, a fenced block, a line, or the text after `go`.
+#     A later "stop" therefore wins over an earlier go. A pass sets _SH_PASSED, which skips the sync below
+#     so a go'd `--match-head-commit <sha>` stays valid (R4).
+_SH_PASSED=0
+_SH_DETECT_RE='(^|[^[:alnum:]_-])pr[[:space:]]+(merge|ready)([^[:alnum:]_-]|$)|pulls/[^/[:space:]]+/merge([^[:alnum:]_-]|$)|mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|markPullRequestReadyForReview'
+_sh_deny() {  # <cause> <held-branches> <record>
+  local r
+  r="session hold: $1. Held branch(es): ${2:-none resolved}; record: ${3:-none}"
+  r+=" (inspect: bash plugins/soleur/scripts/lib/session-state.sh read_hold <branch>)."
+  r+=" Show the owner this exact command and wait for their message that starts with \`go\` and contains it verbatim"
+  r+=" (in backticks, or on its own line): ${_SH_CMDT:0:400}"
+  r+=" A hold whose PR is merged or closed is lifted by: bash plugins/soleur/scripts/lib/session-state.sh clear_hold <branch>."
+  emit_incident "hr-menu-option-ack-not-prod-write-auth" deny "Destructive shared-prod writes" "$CMD"
+  jq -n --arg r "$r" '{hookSpecificOutput: {hookEventName: "PreToolUse",
+    permissionDecision: "deny", permissionDecisionReason: $r}}'
+  exit 0
+}
+_sh_gate() {
+  local text dir cur sel repo line to=() heads=() held=() unres=0 h rc rec="" tp msg
+  # In-process prefilter: no merge/ready token at all, nothing else runs (every Bash call pays only this).
+  # Backslashes go first, so `m\erge` is seen.
+  text="${CMD//\\/}"
+  [[ "$text" =~ [Mm][Ee][Rr][Gg][Ee]|[Rr][Ee][Aa][Dd][Yy] ]] || return 0
+  text=$(strip_heredocs "$CMD" | tr -d "\"'\\\\\`" | sed 's/\$(/ /g')
+  grep -qiE "$_SH_DETECT_RE" <<<"$text" || return 0
+  merge_disarm_only "$CMD" && return 0
+  declare -F read_hold >/dev/null 2>&1 && declare -F hold_path >/dev/null 2>&1 || return 0
+  [[ -n "$HOOK_CWD" && -d "$HOOK_CWD" ]] || return 0
+  git -C "$HOOK_CWD" rev-parse --git-dir >/dev/null 2>&1 || return 0
+  dir=$(cd "$HOOK_CWD" && hold_path probe 2>/dev/null) || return 0
+  dir="${dir%/*}"
+  compgen -G "$dir/*.hold" >/dev/null 2>&1 || return 0
+  _SH_CMDT="${CMD#"${CMD%%[![:space:]]*}"}"; _SH_CMDT="${_SH_CMDT%"${_SH_CMDT##*[![:space:]]}"}"
+  if command -v timeout >/dev/null 2>&1; then to=(timeout -k 2 10)
+  elif command -v gtimeout >/dev/null 2>&1; then to=(gtimeout -k 2 10); fi
+  cur=$(git -C "$HOOK_CWD" branch --show-current 2>/dev/null || true)
+  [[ -z "$cur" ]] || heads+=("$cur")
+  grep -qE 'mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|markPullRequestReadyForReview' <<<"$text" && unres=1
+  # `pr merge|ready <args>`: the selector is the first operand that is not a flag or a flag's value.
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    # `--help` / `-h` merges nothing; a REST or GraphQL merge elsewhere in the command is still seen below.
+    [[ " $line " =~ [[:space:]](--help|-h)[[:space:]] ]] && continue
+    IFS=$'\t' read -r sel repo < <(_sh_target "$line") || true
+    if [[ -z "$sel" ]]; then
+      grep -qE '(^|[^[:alnum:]_-])(cd|pushd|switch|checkout|worktree)([^[:alnum:]_-]|$)' <<<"$text" && unres=1
+      [[ -n "$cur" ]] || unres=1
+      continue
+    fi
+    [[ "$sel" =~ /pull/([0-9]+) ]] && sel="${BASH_REMATCH[1]}"
+    sel="${sel#\#}"
+    _sh_resolve "$sel" "$repo" || unres=1
+  done < <(grep -oiE '(^|[^[:alnum:]_-])pr[[:space:]]+(merge|ready)([[:space:]][^;&|)]*)?' <<<"$text" \
+             | sed -E 's/^.*[Pp][Rr][[:space:]]+([Mm][Ee][Rr][Gg][Ee]|[Rr][Ee][Aa][Dd][Yy])//' || true)
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    if [[ "$line" =~ (repos/([^/[:space:]]+/[^/[:space:]]+)/)?pulls/([0-9]+)/merge ]]; then
+      _sh_resolve "${BASH_REMATCH[3]}" "${BASH_REMATCH[2]}" || unres=1
+    else
+      unres=1
+    fi
+  done < <(grep -oE '(repos/[^/[:space:]]+/[^/[:space:]]+/)?pulls/[^/[:space:]]+/merge' <<<"$text" || true)
+  for h in ${heads[@]+"${heads[@]}"}; do
+    rc=0; (cd "$HOOK_CWD" && read_hold "$h" >/dev/null 2>&1) || rc=$?
+    case "$rc" in
+      0) held+=("$h"); rec=$(cd "$HOOK_CWD" && hold_path "$h" 2>/dev/null) ;;
+      1) : ;;
+      *) _sh_deny "the hold record for $h cannot be read" "$h" "$(cd "$HOOK_CWD" && hold_path "$h" 2>/dev/null)" ;;
+    esac
+  done
+  [[ "${#held[@]}" -gt 0 || "$unres" == 1 ]] || return 0
+  local why="this command merges or readies a held PR"
+  [[ "${#held[@]}" -gt 0 ]] || why="a hold exists in this repository and this command's PR head cannot be resolved"
+  tp=$(jq -r '.transcript_path // "" | strings' <<<"$__HI_RAW" 2>/dev/null || true)
+  [[ -n "$tp" && -f "$tp" && -r "$tp" ]] || _sh_deny "$why, and no readable transcript_path to find the owner's go" "${held[*]}" "$rec"
+  # The latest owner message. 4 MiB of tail holds many turns; the latest owner record is near the end.
+  # shellcheck disable=SC2016  # jq program, not shell expansion
+  msg=$(tail -c 4194304 "$tp" 2>/dev/null | jq -R -r '
+      def txt: if type == "string" then . elif type == "array"
+               then (map(objects | select(.type == "text") | .text | strings) | join("\n")) else "" end;
+      fromjson? | objects | select(.isSidechain != true)
+      | if .type == "user" and (.origin | type) == "object" and .origin.kind == "human"
+           and .isMeta != true and .isCompactSummary != true
+        then ((.message | objects | .content) // "") | txt
+        elif .type == "attachment" and (.attachment | type) == "object"
+           and .attachment.type == "queued_command" and .attachment.commandMode == "prompt"
+           and (.attachment.origin | type) == "object" and .attachment.origin.kind == "human"
+        then (.attachment.prompt // "") | txt
+        else empty end
+      | tojson' 2>/dev/null | tail -n 1 | jq -r '. // ""' 2>/dev/null) \
+    || _sh_deny "$why, and the transcript could not be parsed" "${held[*]}" "$rec"
+  # shellcheck disable=SC2016  # jq program
+  if jq -n -e --arg m "$msg" --arg c "$_SH_CMDT" '
+       ($m | test("^\\s*go(\\s|:|$)"; "i")) and
+       ([ ($m | [scan("```[^\\n]*\\n([\\s\\S]*?)```")] | map(.[0])),
+          ($m | [scan("`([^`\\n]+)`")] | map(.[0])),
+          ($m | split("\n")),
+          [($m | sub("^\\s*[Gg][Oo]:?\\s*"; ""))] ]
+        | flatten | map(gsub("^\\s+|\\s+$"; "")) | any(.[]; . == $c))' >/dev/null 2>&1; then
+    _SH_PASSED=1
+    return 0
+  fi
+  _sh_deny "$why, and the owner's latest message is not a go containing this exact command" "${held[*]}" "$rec"
+}
+# _sh_resolve <selector> <repo> — append the PR's head branch to `heads`; 1 when it cannot be resolved.
+_sh_resolve() {
+  local sel="$1" r=() json head
+  [[ -n "$sel" && "$sel" != *'$'* && "$sel" != -* ]] || return 1
+  [[ -z "${2:-}" ]] || r=(-R "$2")
+  json=$(cd "$HOOK_CWD" && ${to[@]+"${to[@]}"} gh pr view "$sel" ${r[@]+"${r[@]}"} --json headRefName,headRefOid,isCrossRepository,state 2>/dev/null) || return 1
+  head=$(jq -r '.headRefName // "" | strings' <<<"$json" 2>/dev/null || true)
+  [[ -n "$head" ]] || return 1
+  heads+=("$head")
+}
+# _sh_target <args> — the PR selector and any -R operand of one `pr merge|ready` argument line, TAB-separated.
+_sh_target() {
+  awk '{ sub(/[[:space:]]#.*$/, ""); n = split($0, t, /[[:space:]]+/); sk = 0; rp = 0; tg = ""; rv = ""
+         for (i = 1; i <= n; i++) { x = t[i]; if (x == "") continue
+           if (sk) { if (rp) rv = x; sk = 0; rp = 0; continue }
+           if (x == "-R" || x == "--repo" || x ~ /^-[A-Za-z]*R$/) { sk = 1; rp = 1; continue }
+           if (x ~ /^--repo=/) { rv = substr(x, 8); continue }
+           if (x ~ /^(--subject|--body|--body-file|--match-head-commit|--author-email)$/) { sk = 1; continue }
+           if (x ~ /^-[A-Za-z]*[tbFA]$/) { sk = 1; continue }
+           if (x ~ /^[0-9]*(<|<<<|>|>>|>[|]|&>|&>>|<>)$/) { sk = 1; continue }
+           if (x ~ /^[0-9]*[<>]/ || x ~ /^-/) continue
+           if (tg == "") tg = x }
+         printf "%s\t%s\n", tg, rv }' <<<"$1"
+}
+_sh_gate
+# Registered for Monitor too (R1), for the gate ONLY: a Monitor command never runs the sync or review gates below.
+[[ "${HOOK_TOOL_NAME:-}" != "Monitor" ]] || exit 0
+
 # Early exit: only intercept gh pr merge commands.
 # Word boundary (\s|$) prevents false positives on hypothetical merge-* subcommands.
 # Chain operator pattern from guardrails.sh catches chained commands.
@@ -136,18 +284,8 @@ SCAN=$(strip_command_bodies "$CMD")
 # loaded once via lib/incidents.sh — keep the interpolation, do NOT restate atoms
 # per-site; the census test derives every anchored site and fails on hand-rolled
 # copies.
-# One line per `gh api ... -X PUT ... pulls/<N>/merge` invocation (the REST spelling of a merge), from `gh`
-# to the next `;`/`&`/`|`. Only the session-hold gate below reads it: a bare one skips every other gate, as today.
-_api_merges() {
-  grep -oE '(^|&&|\|\||;|[[:space:]]--[[:space:]])[[:space:]]*('"${SOLEUR_BOUNDARY_PFX:-}"'[[:space:]]+)*gh[[:space:]]+api[[:space:]][^;&|]*' <<<"$1" \
-    | sed -E 's/^.*(gh[[:space:]]+api[[:space:]])/\1/' \
-    | grep -E 'pulls/[0-9]+/merge([^A-Za-z0-9_]|$)' \
-    | grep -iE '(-X|--method)[[:space:]=]*PUT([^A-Za-z]|$)' || true
-}
-_SH_API_ONLY=0
 if ! grep -qE '(^|&&|\|\||;|\s--\s)\s*('"${SOLEUR_BOUNDARY_PFX:-}"'[[:space:]]+)*gh\s+pr\s+merge(\s|$)' <<<"$SCAN"; then
-  [[ -n "$(_api_merges "$CMD")" ]] || exit 0
-  _SH_API_ONLY=1
+  exit 0
 fi
 # One line per REAL `gh pr merge` invocation (the detector's own anchor), carrying its argument text.
 # `|| true`: a no-match grep exits 1 under pipefail and would abort the hook (fail-open).
@@ -206,130 +344,6 @@ if ! git -C "$WORK_DIR" rev-parse --git-dir >/dev/null 2>&1; then
   exit 0
 fi
 
-# --- Session-hold gate (#13602 plan items 10/11) ------------------------------
-# A session-hold record (`record_hold` in session-state.sh: one `Operator-authorizes:` line under
-# $(git rev-parse --git-common-dir)/soleur-session-state/holds/, keyed by branch) says the owner
-# merges this PR only on their own typed go. While a record exists for a merged PR's HEAD branch
-# (`headRefName` for a numbered PR, never the session's branch, #8778), every `gh pr merge` and
-# `gh api -X PUT .../pulls/<N>/merge` invocation for it is refused unless the owner's latest genuine
-# message starts with `go` and names that exact command (normalized equality, never containment).
-# Genuine = the LATEST transcript record with origin.kind == "human" and isSidechain != true (CTO
-# F3; the shape unkept-promise-hook.sh reads as an operator prompt, minus its legacy null-origin and
-# queued_command arms). A subagent's own transcript has no such record, so a delegation never
-# satisfies it. Fail closed while any record exists: an unresolvable head, an unreadable record or
-# transcript, or no qualifying message all deny. Runs BEFORE the main/master skip (a repo-root
-# session would never reach it otherwise) and before the review gate and the sync. No record
-# anywhere: one glob, nothing else runs.
-SH_REFUSAL="session hold: ask the owner for a typed go naming this exact command."
-# _sh_norm — normalize one invocation line: drop a trailing `#` comment and shell redirections
-# (`2>&1`, `>/dev/null`, a `2>` cut at its `&` by the extractor), collapse whitespace, trim.
-_sh_norm() {
-  sed -E 's/[[:space:]]#.*$//; s/(^|[[:space:]])[0-9]*(>>?|<)(&[0-9-]*)?([[:space:]]*[^[:space:]<>&]+)?/ /g; s/[[:space:]]+/ /g; s/^ //; s/ $//'
-}
-# _sh_invocations <text> — one normalized line per merge invocation in <text>.
-_sh_invocations() {
-  local _l
-  while IFS= read -r _l; do printf 'gh pr merge%s\n' "$_l"; done < <(_merge_args "$1") | _sh_norm
-  _api_merges "$1" | _sh_norm
-}
-# _sh_target <args> — the PR selector and any -R operand of one `gh pr merge` argument line, TAB-separated.
-_sh_target() {
-  awk '{ sub(/[[:space:]]#.*$/, ""); n = split($0, t, /[[:space:]]+/); sk = 0; rp = 0; tg = ""; rv = ""
-         for (i = 1; i <= n; i++) { x = t[i]; if (x == "") continue
-           if (sk) { if (rp) rv = x; sk = 0; rp = 0; continue }
-           if (x == "-R" || x == "--repo" || x ~ /^-[A-Za-z]*R$/) { sk = 1; rp = 1; continue }
-           if (x ~ /^--repo=/) { rv = substr(x, 8); continue }
-           if (x ~ /^(--subject|--body|--body-file|--match-head-commit|--author-email)$/) { sk = 1; continue }
-           if (x ~ /^-[A-Za-z]*[tbFA]$/) { sk = 1; continue }
-           if (x ~ /^[0-9]*(<|<<<|>|>>|>[|]|&>|&>>|<>)$/) { sk = 1; continue }
-           if (x ~ /^[0-9]*[<>]/ || x ~ /^-/) continue
-           if (tg == "") tg = x }
-         printf "%s\t%s\n", tg, rv }' <<<"$1"
-}
-_sh_deny() {  # <cause>
-  headless_or_stderr warn "session hold: refused ($1). Record: ${_SH_REC:-$_SH_DIR}. The owner types a go naming the exact command, or removes a stale record by hand."
-  emit_incident "hr-menu-option-ack-not-prod-write-auth" deny \
-    "Destructive shared-prod writes" "$CMD"
-  jq -n --arg r "$SH_REFUSAL" '{
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "deny",
-      permissionDecisionReason: $r
-    }
-  }'
-  exit 0
-}
-_SH_DIR=""; _SH_REC=""
-if declare -F read_hold >/dev/null 2>&1 && declare -F _session_state_root >/dev/null 2>&1; then
-  _SH_DIR="$(cd "$WORK_DIR" && _session_state_root 2>/dev/null)/holds" || _SH_DIR=""
-fi
-if [[ -n "$_SH_DIR" ]] && compgen -G "$_SH_DIR/*.hold" >/dev/null 2>&1; then
-  _sh_to=()
-  if command -v timeout >/dev/null 2>&1; then _sh_to=(timeout -k 2 10)
-  elif command -v gtimeout >/dev/null 2>&1; then _sh_to=(gtimeout -k 2 10); fi
-  # Every invocation, raw text; a quote-stripped view that finds more invocations than the raw one is unparseable.
-  _sh_inv=$(_sh_invocations "$CMD")
-  [[ "$(grep -c . <<<"$(_merge_args "$SCAN")" || true)" -le "$(grep -c . <<<"$(_merge_args "$CMD")" || true)" ]] \
-    || _sh_deny "the merge command parses differently once quoted text is removed"
-  # The cwd a target-less `gh pr merge` acts in: the last chained `cd`/`pushd`, else the session cwd.
-  _sh_cwd="$WORK_DIR"
-  _sh_cd=$(grep -oE '(^|&&|\|\||;)[[:space:]]*(cd|pushd)[[:space:]]+[^;&|[:space:]]+' <<<"$SCAN" | awk 'END { print $NF }' || true)
-  if [[ -n "$_sh_cd" ]]; then [[ "$_sh_cd" == /* ]] && _sh_cwd="$_sh_cd" || _sh_cwd="$WORK_DIR/$_sh_cd"; fi
-  _sh_held=()
-  while IFS= read -r _sh_line; do
-    [[ -n "$_sh_line" ]] || continue
-    _sh_sel=""; _sh_repo=""; _sh_head=""
-    if [[ "$_sh_line" == "gh pr merge"* ]]; then
-      IFS=$'\t' read -r _sh_sel _sh_repo < <(_sh_target "${_sh_line#gh pr merge}") || true
-      [[ "$_sh_sel" =~ /pull/([0-9]+) ]] && _sh_sel="${BASH_REMATCH[1]}"
-      _sh_sel="${_sh_sel#\#}"
-    else
-      [[ "$_sh_line" =~ pulls/([0-9]+)/merge ]] && _sh_sel="${BASH_REMATCH[1]}"
-      [[ -n "$_sh_sel" ]] || _sh_deny "no PR number in $_sh_line"
-    fi
-    if [[ -z "$_sh_sel" ]]; then
-      _sh_head=$(git -C "$_sh_cwd" branch --show-current 2>/dev/null || true)
-    else
-      _sh_r=(); [[ -z "$_sh_repo" ]] || _sh_r=(-R "$_sh_repo")
-      _sh_json=$(cd "$WORK_DIR" && ${_sh_to[@]+"${_sh_to[@]}"} gh pr view "$_sh_sel" ${_sh_r[@]+"${_sh_r[@]}"} \
-                   --json headRefName,headRefOid,isCrossRepository,state 2>/dev/null) || _sh_json=""
-      _sh_head=$(jq -r '.headRefName // "" | strings' <<<"$_sh_json" 2>/dev/null || true)
-    fi
-    [[ -n "$_sh_head" ]] || _sh_deny "the head branch of '$_sh_line' could not be resolved while a hold exists"
-    _sh_rc=0; (cd "$WORK_DIR" && read_hold "$_sh_head" >/dev/null 2>&1) || _sh_rc=$?
-    case "$_sh_rc" in
-      0) _sh_held+=("$_sh_line"); _SH_REC="$_SH_DIR/${_sh_head//\//-}.hold" ;;
-      1) : ;;
-      *) _sh_deny "the hold record for $_sh_head cannot be read" ;;
-    esac
-  done <<<"$_sh_inv"
-  if [[ "${#_sh_held[@]}" -gt 0 ]]; then
-    _sh_tp=$(jq -r '.transcript_path // "" | strings' <<<"$__HI_RAW" 2>/dev/null || true)
-    [[ -n "$_sh_tp" && -f "$_sh_tp" && -r "$_sh_tp" ]] || _sh_deny "no readable transcript_path"
-    # Latest genuine human message: string content, or the text blocks of a list (joined by newline).
-    # shellcheck disable=SC2016  # jq program, not shell expansion
-    _sh_msg=$(tail -c 4194304 "$_sh_tp" 2>/dev/null | jq -R -r 'fromjson? | objects
-        | select(.type == "user" and (.origin | type) == "object" and .origin.kind == "human"
-                 and .isSidechain != true and .isMeta != true and .isCompactSummary != true)
-        | ((.message | objects | .content) // "")
-        | (if type == "string" then . elif type == "array"
-           then (map(objects | select(.type == "text") | .text | strings) | join("\n")) else "" end)
-        | tojson' 2>/dev/null | tail -n 1 | jq -r '. // ""' 2>/dev/null) \
-      || _sh_deny "the transcript could not be parsed"
-    # The MESSAGE starts with go (leading whitespace aside), not merely some line of it.
-    _sh_first="${_sh_msg#"${_sh_msg%%[![:space:]]*}"}"
-    [[ "$_sh_first" =~ ^[Gg][Oo]([^[:alnum:]_]|$) ]] || _sh_deny "the latest owner message is not a go"
-    # The go's named commands: each span from `gh pr merge` / `gh api` to the next backtick or end of line.
-    _sh_go=$(while IFS= read -r _sh_span; do _sh_invocations "$_sh_span"; done \
-               < <(perl -ne 'while (/(gh\s+(?:pr\s+merge|api)(?:\s[^`\n]*)?)/g) { print "$1\n" }' <<<"$_sh_msg" 2>/dev/null || true))
-    for _sh_line in "${_sh_held[@]}"; do
-      grep -qxF -- "$_sh_line" <<<"$_sh_go" || _sh_deny "the latest owner go does not name: $_sh_line"
-    done
-  fi
-fi
-if [[ "$_SH_API_ONLY" == "1" ]]; then
-  exit 0
-fi
 
 # Resolve current branch for main/master skip and detached HEAD handling
 CURRENT_BRANCH=$(git -C "$WORK_DIR" rev-parse --abbrev-ref HEAD 2>/dev/null)
@@ -848,6 +862,14 @@ fi
 if [[ "$MERGE_BASE" == "$REMOTE_MAIN" ]]; then
   # Already up-to-date, no sync needed
   headless_or_stderr info "Branch already up-to-date with origin/main."
+  exit 0
+fi
+
+# Held-and-go'd skip (#13709 review R4). The owner's go named a command for the head as it is now; a sync
+# would push a new head, restart the required checks and fail a go'd `--match-head-commit <sha>`.
+if [[ "$_SH_PASSED" == "1" ]]; then
+  jq -n '{hookSpecificOutput: {hookEventName: "PreToolUse",
+    additionalContext: "Pre-merge hook: this held merge carries the owner'"'"'s go; skipped the origin/main sync so the head they approved stays the head that merges. If GitHub rejects it as not up to date, show the owner a new command rather than syncing."}}'
   exit 0
 fi
 
