@@ -1101,7 +1101,7 @@ jobs:
                           | .message')" || OWNER_JQ_RC=$?
                 OWNER_LAST="$(printf '%s\n' "$OWNER_MSGS" | tail -1)"
                 if [[ "$OWNER_JQ_RC" -ne 0 ]]; then
-                  echo "::warning::#13534 dedicated-host arm: the flip-guard selector (jq) exited ${OWNER_JQ_RC} — inherited-done evidence not read; grading not-serving"
+                  echo "::warning::#13534 dedicated-host arm: selector_failed jq_rc=${OWNER_JQ_RC} (the flip-guard selector) — inherited-done evidence not read; grading not-serving"
                 elif [[ "$OWNER_LAST" == "BLOCK: "* && "$OWNER_LAST" == *"no done-owner marker"* ]]; then
                   OWNER="seen"
                 else

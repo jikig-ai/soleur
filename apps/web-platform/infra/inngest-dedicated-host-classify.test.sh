@@ -697,7 +697,7 @@ run_arm "$(fx "$R_ACT_DONE")" lib "$F6_SHIM"
 assert "#13534 F6 the guard selector prints the done-owner BLOCK then exits 5: not-serving, step rc 0 (got '${ARM_VERDICT:-<none>}', rc $ARM_RC)" \
   "[[ '$ARM_VERDICT' == not-serving && '$ARM_RC' -eq 0 ]] && grep -qF 'no done-owner marker' '$F6_TEE'"
 assert "#13534 F6 …owner_evidence=unread and the selector warning names exit 5" \
-  "grep -qF 'owner_evidence=unread' <<<\"\$ARM_DETAIL\" && grep -qF '::warning::#13534 dedicated-host arm: the flip-guard selector (jq) exited 5' '$ARM_LOG'"
+  "grep -qF 'owner_evidence=unread' <<<\"\$ARM_DETAIL\" && grep -qF '::warning::#13534 dedicated-host arm: selector_failed jq_rc=5 (the flip-guard selector)' '$ARM_LOG'"
 # T-D8: the emitter lib is absent -> unread + selector_unavailable warning, NOT a crash.
 ARM_GUARD_FX="$(fx "$G_BLOCK")"; ARM_BER=nolib
 arm_case "#13534 bs-emitter-row lib absent is not-serving" "$(fx "$R_ACT_DONE")" "not-serving"
