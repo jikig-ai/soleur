@@ -51,7 +51,7 @@ Both guards passed their own suites, and an 11-seat review still found 36 findin
   - wraps semgrep in `timeout -k 10s --foreground`;
   - prints the exit code, the stack limit and up to three sanitized `errors[]` entries;
   - its `next:` line now says to raise the stack before a manual rerun.
-  - Files semgrep times out on or cannot parse still count as scanned; that is #13781.
+  - does not yet count files semgrep times out on or cannot parse as unscannable (#13781).
 
 ## Key Insight
 
@@ -61,7 +61,7 @@ A guard that copies selectors from another artifact must read them from that art
 
 1. **`pkill -f` was blocked by the self-match hook.** Recovery: used `proc.sh kill_mine`. **Prevention:** already hook-enforced; use `kill_mine` from the start.
 2. **Looked for `battery-owed.sh` under `plugins/soleur/scripts/`.** It lives in `plugins/soleur/skills/ship/scripts/`. **Prevention:** one-off; locate it with `git ls-files | grep`.
-3. **Ran the scan gate through the plugin-root path, which in this session was the main checkout's copy (elsewhere it is the installed plugin).** The PR edited that same gate, so the receipt came from the old gate (empty stderr). Recovery: reran the worktree copy. **Prevention:** a pointer in the **Scan gate** paragraph of review/SKILL.md and a section in `review/references/risk-tier-and-fix-rounds.md`: in a repo that tracks the gate, every round runs both the plugin-root and the checked-out copy, with the path list as arguments (the checked-out copy alone would let a PR certify its own scan, and a trigger listing the gate's loaded files would drift).
+3. **Ran the scan gate through the plugin-root path, which in this session was the main checkout's copy (elsewhere it is the installed plugin).** The PR edited that same gate, so the receipt came from the old gate (empty stderr). Recovery: reran the worktree copy. **Prevention:** a pointer in the **Scan gate** paragraph of review/SKILL.md and a section in `review/references/risk-tier-and-fix-rounds.md`: in a repo that tracks the gate, every round runs both the plugin-root and the checked-out copy, with the path list as arguments (the checked-out copy alone would let a PR certify its own scan, and a trigger listing the gate's loaded files would drift); when both resolve to one file, the trusted copy comes from `origin/main`.
 4. **`gh issue create` was blocked for missing `--milestone`.** The heredoc that wrote its body file was in the same blocked command, so that file was never written. Recovery: wrote the file with the Write tool, then refiled. **Prevention:** hook-enforced; always pass `--milestone`, and write body files in a separate step.
 5. **Guard 1's `( git_fixture_env && … )` form exceeded the fixture-env-adoption ceiling (24 > 23).** Caught by the pattern seat, not by local tests. **Prevention:** covered by the existing work-skill rule that a file-selected suite set cannot see a repo-global ratchet, and by the pre-ready ratchet lane. Use the sibling form, with the call on its own line.
 6. **Wrote "1.62+ adds ubuntu26.04" into the ADR, the plan and #13753 without checking the published package.** 1.61.0 is correct. **Prevention:** covered by the review rule to falsify every causal or universal claim the diff adds. Run `npm pack <pkg>@<ver>` and grep for the platform before writing a version floor.
