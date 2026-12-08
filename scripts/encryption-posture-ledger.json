@@ -1,6 +1,6 @@
 {
  "schema_version": 1,
- "live_coverage_floor": 3,
+ "live_coverage_floor": 4,
  "store_classes": {
   "hcloud_volume": {
    "kind": "guest-luks-volume",
@@ -80,14 +80,20 @@
   "supabase_project",
   "terraform_data",
   "tls_private_key",
-  "tls_self_signed_cert"
+  "tls_self_signed_cert",
+  "cloudflare_account_token",
+  "cloudflare_workers_custom_domain",
+  "cloudflare_workers_script",
+  "cloudflare_workers_script_subdomain"
  ],
  "non_iac_stores": [
   "supabase.prd",
   "supabase.inngest",
   "doppler.secrets",
   "betterstack.logs",
-  "r2.terraform_state_backend"
+  "r2.terraform_state_backend",
+  "keyward.durable_objects",
+  "web_host.container_writable_layer"
  ],
  "stores": [
   {
@@ -95,7 +101,7 @@
    "kind": "log-sink",
    "at_rest": {
     "mechanism": "provider-managed:betterstack-encrypted-at-rest",
-    "evidence": "Better Stack Logs encrypts stored log data at rest (Better Stack security documentation); sources 2457081 (shared), 2734275 (git-data, soleur-git-data-prd) and soleur-bastion-logs-prd (bastion kernel marker, #13157; id in scripts/lib/betterstack-sources.sh BS_BASTION_SOURCE_ID)",
+    "evidence": "Better Stack Logs encrypts stored log data at rest (Better Stack security documentation); sources 2457081 (shared), 2734275 (git-data, soleur-git-data-prd) and soleur-bastion-logs-prd (bastion kernel marker, #13157, and jump login log, #12867; id in scripts/lib/betterstack-sources.sh BS_BASTION_SOURCE_ID)",
     "attestation_url": "https://betterstack.com/security",
     "retrieved_on": "2026-07-24",
     "defends_against": "physical-media compromise of the log store",
@@ -289,10 +295,10 @@
    },
    "at_rest": {
     "mechanism": "luks",
-    "evidence": "apps/web-platform/infra/server.tf — resource hcloud_volume.workspaces and hcloud_volume_attachment.workspaces share one for_each (content anchor: `for_each = local.plaintext_workspaces_hosts`, every web host except web-1: web-2 only). The volume declares no `format`, so it is born raw and the baked apps/web-platform/infra/workspaces-luks-provision.sh formats it at first boot (`cryptsetup luksFormat`, then `luksOpen`, mapper `workspaces`); the passphrase is the web-class key pair (random_password.workspaces_luks_web written to doppler_secret.workspaces_luks_web_key, read by the instance through doppler_service_token.workspaces_luks_fresh_boot_web). Observed 2026-10-10 and re-read 2026-10-11: volume 107059048 (soleur-web-platform-data-web-2, born raw 2026-10-06T18:21Z by the gated rebirth, apply run 37508997529) is attached to web-2; the running instance's readiness row reads `luks=1 luks_arm=opened escrow=ok` (boot dd08ac9d, 2026-10-07T20:07Z); the daily luks-monitor probe rows read `device_type=crypto_LUKS mount_source=/dev/mapper/workspaces` on three distinct days, and the #6931 grader returned PASS (sweeper run 38083925201). `available` here means: the probe is host-side luks-monitor rows read from Better Stack and judged daily by the `web2_marker` job of workspaces-luks-verify.yml (the web-1 SSH probe does not cover web-2). It establishes that the volume sits on a LUKS container the instance opened; it does not establish that the volume reopens after a reboot, and web-2 is not routed workspace data (serving weight 0; its volume contents are not probed). The static chain describes the declared configuration of new hosts (user_data is under ignore_changes); the running web-2 is covered by the probe rows alone. The hcloud_volume.registry row makes the same distinction: the two share the word and not the strength.",
-    "defends_against": "a seized, RMA'd or snapshot-imaged Hetzner block volume of web-2; web-2 is not routed workspace data, so this describes the volume, not protected data",
-    "does_not_defend": "any claim that workspace data on web-2 is encrypted at rest (it is not routed any); a leaked credential; any read on the host while the mapper is open; reopen after a reboot (not graded); recovery from loss of the passphrase is not verified (two copies, Doppler and unversioned Terraform state; header restore never exercised, #9948); the escrow has no re-escrow step (#9949); the volume has no Hetzner delete protection; a future web host key is covered by static evidence only until its own probe exists",
-    "disclosed_as": "not-publicly-claimed",
+    "evidence": "apps/web-platform/infra/server.tf — resource hcloud_volume.workspaces and hcloud_volume_attachment.workspaces share one for_each (content anchor: `for_each = local.plaintext_workspaces_hosts`, every web host except web-1: web-2 only). The volume declares no `format`, so it is born raw and the baked apps/web-platform/infra/workspaces-luks-provision.sh formats it at first boot (`cryptsetup luksFormat`, then `luksOpen`, mapper `workspaces`); the passphrase is the web-class key pair (random_password.workspaces_luks_web written to doppler_secret.workspaces_luks_web_key, read by the instance through doppler_service_token.workspaces_luks_fresh_boot_web). Observed 2026-10-10 and re-read 2026-10-11: volume 107059048 (soleur-web-platform-data-web-2, born raw 2026-10-06T18:21Z by the gated rebirth, apply run 37508997529) is attached to web-2; the running instance's readiness row reads `luks=1 luks_arm=opened escrow=ok` (boot dd08ac9d, 2026-10-07T20:07Z); the daily luks-monitor probe rows read `device_type=crypto_LUKS mount_source=/dev/mapper/workspaces` on three distinct days, and the #6931 grader returned PASS (sweeper run 38083925201). `available` here means: the probe is host-side luks-monitor rows read from Better Stack and judged daily by the `web2_marker` job of workspaces-luks-verify.yml (the web-1 SSH probe does not cover web-2). It establishes that the volume sits on a LUKS container the instance opened; it does not establish that the volume reopens after a reboot, and web-2 is not routed workspace data (serving weight 0; its volume contents are not probed). The static chain describes the declared configuration of new hosts (user_data is under ignore_changes); the running web-2 is covered by the probe rows alone. The hcloud_volume.registry row makes the same distinction: the two share the word and not the strength. #13365 (PR #13677 + PR #13701, deployed 2026-12-07, release run 47941271063): this volume also backs web_host.container_writable_layer on soleur-web-2 via per-container-generation bind-mounts (/mnt/data/worktrees/<gen>/worktrees -> /var/lib/soleur/worktrees and <gen>/claude -> /home/soleur/.claude), verified live on soleur-web-2 (WORKTREES_LUKS_CHECK: ok, WORKTREES_LUKS_CANARY: ok http=503, WORKTREES_REAP, worktrees_luks_probe enforced=1 with all 4 LUKS booleans true).",
+    "defends_against": "a seized, RMA'd or snapshot-imaged Hetzner block volume of web-2: workspace working copies (WORKTREE_ROOT), CLI session transcripts ($HOME/.claude), DSAR export temp workspace copies (<raw WORKTREE_ROOT>/.dsar-export-*), and /workspaces data (if routed on failover or weight>0) are unreadable without the Doppler-held web-class LUKS passphrase",
+    "does_not_defend": "weight-0 failover traffic may still reach web-2 (#12983, ADR-068 addendum 2026-11-29); a compromise of the serving host (#8624: passphrase reachable through a credential held on the host); a leaked credential; any read on the host while the mapper is open; reopen after a reboot (not graded); recovery from loss of the passphrase is not verified (two copies, Doppler and unversioned Terraform state; header restore never exercised, #9948); the escrow has no re-escrow step (#9949); the volume has no Hetzner delete protection; a future web host key is covered by static evidence only until its own probe exists. Deleting/reaping generations or workspaces on ext4 does not overwrite freed blocks on the encrypted volume. Historical D38 residual: pre-2026-12-07 unencrypted writes to soleur-web-2's root disk (server 178132793, created 2026-11-28) clear on its next server replace. Container /tmp is mounted --tmpfs /tmp (RAM-backed; host swap posture unmeasured).",
+    "disclosed_as": "docs/legal/privacy-policy.md:Encrypted workspace storage",
     "live_verification": "available"
    }
   },
@@ -306,9 +312,9 @@
    },
    "at_rest": {
     "mechanism": "luks",
-    "evidence": "apps/web-platform/infra/workspaces-cutover.sh:2030,2041 (cryptsetup luksFormat/luksOpen, MAPPER_NAME=${WORKSPACES_MAPPER_NAME:-workspaces}); key: random_password.workspaces_luks + doppler_secret.workspaces_luks_key (workspaces-luks.tf); mount gate: soleur-host-bootstrap.sh:759-760",
-    "defends_against": "a seized/RMA'd or snapshot-imaged Hetzner block volume: contents are unreadable without the Doppler-held LUKS passphrase",
-    "does_not_defend": "a leaked service-role credential, an RLS bypass, an SSRF reaching the store, or any read on the live host where the mapper is already unlocked",
+    "evidence": "apps/web-platform/infra/workspaces-cutover.sh:2030,2041 (cryptsetup luksFormat/luksOpen, MAPPER_NAME=${WORKSPACES_MAPPER_NAME:-workspaces}); key: random_password.workspaces_luks + doppler_secret.workspaces_luks_key (workspaces-luks.tf); mount gate: soleur-host-bootstrap.sh:759-760; #13365 (PR #13677 + PR #13701, deployed 2026-12-07, release run 47941271063): this volume also backs web_host.container_writable_layer on soleur-web-platform via per-container-generation bind-mounts (/mnt/data/worktrees/<gen>/worktrees -> /var/lib/soleur/worktrees and <gen>/claude -> /home/soleur/.claude), verified live on soleur-web-platform (WORKTREES_LUKS_CHECK: ok, WORKTREES_LUKS_CANARY: ok http=200, WORKTREES_REAP, worktrees_luks_probe enforced=1 with all 4 LUKS booleans true)",
+    "defends_against": "a seized/RMA'd or snapshot-imaged Hetzner block volume: workspace working copies (WORKTREE_ROOT), CLI session transcripts ($HOME/.claude), DSAR export temp workspace copies (<raw WORKTREE_ROOT>/.dsar-export-*), and legacy /workspaces data are unreadable without the Doppler-held LUKS passphrase",
+    "does_not_defend": "a leaked service-role credential, an RLS bypass, an SSRF reaching the store, any read on the live host where the mapper is already unlocked, or a compromise of the serving host (#8624: passphrase is reachable through a credential held on the server). Deleting/reaping generations or workspaces on ext4 does not overwrite freed blocks on the encrypted volume. Historical D38 residual: pre-2026-12-07 unencrypted copies written to soleur-web-platform's root disk (server 123931471, created 2026-03-17; working copies 2026-11-05..2026-12-07, transcripts 2026-03-18..2026-12-07, export temp copies 2026-12-04..2026-12-07) may persist in unoverwritten root-disk blocks until reused or that server is next replaced. Container /tmp (used by buildArchiveToDisk ZIP staging, pdf-linearize, and inflight-checkpoint temp index) is mounted --tmpfs /tmp (RAM-backed; host swap posture unmeasured).",
     "disclosed_as": "docs/legal/privacy-policy.md:Encrypted workspace storage",
     "live_verification": "available"
    }
@@ -469,19 +475,70 @@
   {
    "store": "web_host.container_writable_layer",
    "kind": "guest-luks-volume",
+   "bind_mounted_onto": {
+    "mapper": "workspaces",
+    "stores": [
+     "hcloud_volume.workspaces_luks",
+     "hcloud_volume.workspaces"
+    ],
+    "mount_points": [
+     {
+      "file": "apps/web-platform/infra/ci-deploy.sh",
+      "container_paths": [
+       "/var/lib/soleur/worktrees",
+       "/home/soleur/.claude"
+      ],
+      "min_occurrences": 2
+     },
+     {
+      "file": "apps/web-platform/infra/cloud-init.yml",
+      "container_paths": [
+       "/var/lib/soleur/worktrees",
+       "/home/soleur/.claude"
+      ],
+      "min_occurrences": 1
+     }
+    ],
+    "enforced_by": [
+     {
+      "file": "apps/web-platform/infra/ci-deploy.sh",
+      "anchors": [
+       "verify_worktrees_luks_mount",
+       "WORKTREES_LUKS_EXPECTED_SOURCE"
+      ]
+     },
+     {
+      "file": "apps/web-platform/server/readiness.ts",
+      "anchors": [
+       "worktrees_on_luks",
+       "worktrees_writable",
+       "transcripts_on_luks",
+       "transcripts_writable"
+      ]
+     }
+    ]
+   },
    "at_rest": {
-    "mechanism": "plaintext-exception",
-    "evidence": "Each web host's application container (soleur-web-platform) keeps three kinds of tenant content in its writable layer, on the host's root disk, which is not LUKS-encrypted: (1) the working copy of each workspace at WORKTREE_ROOT=/var/lib/soleur/worktrees/<id> (apps/web-platform/Dockerfile, the comment above useradd: 'nothing is mounted there'; getWorkspaceWorktreeRoot in apps/web-platform/server/workspace-resolver.ts), since the 2026-11-05 git-data cutover; (2) the CLI session transcripts under $HOME/.claude/projects (sessionTranscriptDirs in apps/web-platform/server/agent-runner-sandbox-config.ts), since the web platform MVP (5b8e24206c, 2026-03-18): no revision of the production docker run binds $HOME; (3) from PR #13387, the DSAR export temp dirs <WORKTREE_ROOT>/.dsar-export-<workspace_id>-<uuid> (mode 0700, removed in a finally, by a 2 h stale-dir reaper and on account deletion). The production docker run in apps/web-platform/infra/ci-deploy.sh binds /mnt/data/workspaces (the LUKS volume, hcloud_volume.workspaces_luks) but nothing onto WORKTREE_ROOT or $HOME. Every production swap runs docker rm, which deletes the layer without overwriting its blocks.",
-    "defends_against": "nothing at rest; the content is deleted at each redeploy (container removal), and per workspace on account deletion on every web host from PR #13387 (the per-host erasure reconciler, #13364)",
-    "does_not_defend": "a seized or RMA'd root disk, a root-disk snapshot, or any root on the host reads the current working copies, session transcripts and export temp dirs, and may recover deleted content from unoverwritten blocks until they are reused or the server is replaced",
-    "disclosed_as": "docs/legal/data-protection-disclosure.md:writes a temporary copy of your workspace files to that same system disk",
-    "live_verification": "unavailable:no in-container placement probe exists until #13365 lands (the findmnt LUKS check and the WORKTREE_ROOT write probe on the encrypted volume)",
-    "exception": {
-     "justification": "the web-host writable layer holds the working copy, the session transcripts and, from PR #13387, the transient DSAR export temp copy; all three share one disk and one cure (#13365 PR-3: bind a per-generation directory on the LUKS volume onto the unchanged in-container WORKTREE_ROOT, with the transcripts moved alongside). Ruled acceptable until then by the CLO agent on 2026-12-02 (L7) for the subject's own Art. 15 copy, given the finally, the 2 h reaper and the reap on deletion. Disclosed as plaintext in DPD 4.2 and 6.4, Privacy Policy 5.7 and 11 and GDPR Policy 2.2 (the qualifications of December 2, 2026, refs #13173, #13365, #13366); the disclosed_as anchor is the export-copy sentence of DPD 4.2 because it sits in the same cell as the working-copy and transcript sentences.",
-     "tracking_issue": "#13365",
-     "reevaluate_when": "PR-3 (#13365) deploy shows the findmnt LUKS check and the write probe passing on soleur-web-1 and soleur-web-2 in Better Stack; then convert this row to luks (it is not deleted) and apply the CLO L3 revert in docs PR-C",
-     "expires_on": "2027-03-01"
-    }
+    "mechanism": "luks",
+    "evidence": "#13365 (PR-3a #13677 merged 2026-12-07T15:41:55Z 52b4e703555e9a7dcb7b302e79c91c9f1c0f6e61, apply-deploy-pipeline-fix.yml run 47857249596, workspaces-luks-verify run 47864713602; PR-3b #13701 merged 2026-12-07T23:05:46Z 8971711fe31f4ea5063b603b475485683f3e43f1, Web Platform Release run 47941271063 green on deploy + live-verify + verify-peer-deploy, apply-web-platform-infra run 47940896148, apply-sentry-infra run 47940895945). Both apps/web-platform/infra/ci-deploy.sh (verify_worktrees_luks_mount, WORKTREES_LUKS_EXPECTED_SOURCE=/dev/mapper/workspaces) and apps/web-platform/infra/cloud-init.yml bind-mount disjoint per-container-generation sibling dirs (/mnt/data/worktrees/<gen>/worktrees -> /var/lib/soleur/worktrees and <gen>/claude -> /home/soleur/.claude, with claude/projects pre-created 1001:1001 0700) on /dev/mapper/workspaces, backed by hcloud_volume.workspaces_luks (web-1) and hcloud_volume.workspaces (web-2). Unconditional NODE_ENV=production enforcement in apps/web-platform/server/readiness.ts (/internal/readyz checks worktrees_on_luks, worktrees_writable, transcripts_on_luks, transcripts_writable; fails closed HTTP 503 + per-reason 15-min rate-limited Sentry workspaces-luks-drift). OBSERVED LIVE 2026-12-07 in Better Stack on BOTH hosts: (1) soleur-web-platform (web-1, container beb22e978aff, 23:19:02Z-23:19:21Z): all 8 WORKTREES_LUKS_CHECK: ok (source=/dev/mapper/workspaces), WORKTREES_LUKS_CANARY: ok http=200 worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true gen=canary-20261207T231902Z-2244488 (23:19:12.042639Z), WORKTREES_REAP mode=except target=prod-20261207T231902Z-2244488 reaped_count=2 freed_bytes=838877184 (23:19:19.116251Z), app_container worktrees_luks_probe enforced=1 host=web-1 worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true workspaces_writable=true workspaces_populated=true (23:19:21.222321Z); (2) soleur-web-2 (web-2, container 17ff763fd062, 23:20:38Z-23:20:52Z): all 8 WORKTREES_LUKS_CHECK: ok (source=/dev/mapper/workspaces), WORKTREES_LUKS_CANARY: ok http=503 worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true gen=canary-20261207T232038Z-1062294 (23:20:46.041082Z), WORKTREES_REAP mode=except target=prod-20261207T232038Z-1062294 reaped_count=2 freed_bytes=49152 (23:20:50.826073Z), app_container worktrees_luks_probe enforced=1 host=web-2 worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true workspaces_writable=true workspaces_populated=false (23:20:52.461457Z); Sentry (jikigai-eu / web-platform): 0 new feature:workspaces-luks op:workspaces-luks-drift events post-deploy. HONESTY NOTE (matching hcloud_volume.registry and hcloud_volume.workspaces): `available` here is backed by continuous in-container /internal/readyz enforcement + per-reason rate-limited Sentry workspaces-luks-drift + boot-time worktrees_luks_probe Better Stack rows + deploy-time host findmnt gates + transitive daily LUKS volume probes on hcloud_volume.workspaces_luks and hcloud_volume.workspaces (workspaces-luks-verify.yml), rather than a separate dedicated daily GHA reconciliation job for the bind-mount layer alone. Converted from plaintext-exception to mechanism:luks via CTO R-PR3C-LEDGER-LUKS (bind_mounted_onto + non_iac_stores floor).",
+    "defends_against": "a seized, RMA'd, or snapshot-imaged web-host root disk or data volume: workspace working copies (WORKTREE_ROOT=/var/lib/soleur/worktrees, incl. dark-launched .soleur/cache/kb-semantic/index.sqlite), CLI session transcripts ($HOME/.claude/projects), and transient DSAR export temp dirs (<raw WORKTREE_ROOT>/.dsar-export-*, CLO L7) now reside on per-generation directories bind-mounted from the LUKS-encrypted /mnt/data volume (/dev/mapper/workspaces) on both soleur-web-platform (hcloud_volume.workspaces_luks) and soleur-web-2 (hcloud_volume.workspaces), unreadable without the Doppler-held LUKS passphrase",
+    "does_not_defend": "a leaked credential, an app-layer read on the unlocked live host, or a compromise of the serving host (#8624: the LUKS passphrase is reachable through a credential held on the server that uses it). Deleting or reaping generations, workspaces, or transcripts on ext4 does not overwrite freed blocks on the encrypted volume. Historical D38 residual: pre-2026-12-07 unencrypted copies written to soleur-web-platform's root disk (server 123931471, created 2026-03-17; working copies 2026-11-05..2026-12-07, transcripts 2026-03-18..2026-12-07, export temp copies 2026-12-04..2026-12-07) and soleur-web-2's root disk (server 178132793, created 2026-11-28) may persist in unoverwritten root-disk blocks until reused or each host's next server replace. Container /tmp (used by buildArchiveToDisk ZIP staging, pdf-linearize.ts, and inflight-checkpoint.ts temp indexes) is mounted --tmpfs /tmp:rw,nosuid,nodev,size=256m (RAM-backed; host swap posture unmeasured). On web-2 while workspaces_populated=false, readiness.ts stays silent on workspaces-luks-drift ONLY when all 4 LUKS checks are true (while still returning HTTP 503 on /internal/readyz and emitting boot-time worktrees_luks_probe + boot-readiness); if any of the 4 LUKS checks fail on web-2, readiness.ts DOES emit per-reason 15-min rate-limited Sentry workspaces-luks-drift alerts.",
+    "disclosed_as": "docs/legal/data-protection-disclosure.md:kept on that server's **LUKS-encrypted volume**",
+    "live_verification": "available"
+   }
+  },
+  {
+   "store": "keyward.durable_objects",
+   "kind": "secret-store",
+   "at_rest": {
+    "mechanism": "provider-managed:Cloudflare-Durable-Objects-LUKS-AES-256",
+    "evidence": "KeywardDO SQLite storage in the EU jurisdiction (apps/keyward/worker/src/control-do.js doStub, migration new_sqlite_classes in apps/keyward/infra/worker.tf). Cloudflare: \"All Durable Object data, including metadata, is encrypted at rest\" with LUKS / AES-256. Holds each label's KEK (32 random bytes), the enrolled host public key and counter, a 64-entry release log, and the host's recovery secret R only as age (X25519) ciphertext to the operator's offline recipient, deleted on ack-recovery (apps/keyward/worker/src/label-do.js). The KEK is never a Terraform input, output or state attribute (apps/keyward/infra/main.test.sh Guard 3).",
+    "attestation_url": "https://developers.cloudflare.com/durable-objects/reference/data-security/",
+    "retrieved_on": "2026-12-06",
+    "defends_against": "a seized or retired Cloudflare disk holding Durable Object storage; a reader of DO storage alone learns R only with the operator's offline age identity",
+    "does_not_defend": "anyone who can deploy code to the keyward script (deploy custody is KEK custody: ADR-341, apps/keyward/bin/keyward-custody-audit.sh, cron-keyward-deploy-watch); Cloudflare itself, which runs the code and holds the disk keys; a stolen full admin key, which cannot read the KEK but can open an expect_kek window pinned to an IPv4 it controls, enroll its own host key and then receive the passphrase (the window, the enrollment and the release each page)",
+    "disclosed_as": "not-publicly-claimed",
+    "live_verification": "unavailable:Cloudflare exposes no at-rest attestation API for Durable Object storage, and the Trust Hub names no certification scoped to Durable Objects"
    }
   }
  ],
@@ -669,12 +726,52 @@
    }
   },
   {
-   "connection": "bastion -> Better Stack Logs ingest (kernel marker)",
-   "enforced_at": "apps/web-platform/infra/bastion-kernel-marker.sh (curl --proto =https --tlsv1.2, Authorization on stdin config) over the soleur_egress_logs set in bastion-egress.sh (root only, tcp/443)",
+   "connection": "bastion -> Better Stack Logs ingest (kernel marker, jump login log)",
+   "enforced_at": "apps/web-platform/infra/bastion-kernel-marker.sh and bastion-jump-log.sh (the same curl statement: --proto =https --tlsv1.2, Authorization on stdin config) over the soleur_egress_logs set in bastion-egress.sh (root only, tcp/443)",
    "in_transit": {
     "tls": "https / TLS 1.2+",
     "cert_verification": "on",
     "does_not_defend": "a leaked token: its holder can write bastion rows to the bastion-only source; certificate validation trusts the system CA bundle with no pin, so a CA in that bundle can impersonate the vendor; root on the bastion can exfiltrate to any tenant's source on Better Stack's multi-tenant AS10922 ingest addresses",
+    "disclosed_as": "not-publicly-claimed"
+   }
+  },
+  {
+   "connection": "operator machine -> keyward.soleur.ai",
+   "enforced_at": "apps/keyward/bin/keyward-admin.ts assertHttps(): every request goes to an https:// origin, non-https KEYWARD_URL refused before any key is read",
+   "in_transit": {
+    "tls": "https / TLS 1.2+",
+    "cert_verification": "on",
+    "does_not_defend": "a compromised operator machine; Cloudflare terminates TLS and sees admin envelopes (signed, not secret) and, for ack-recovery, nothing secret (R is decrypted locally)",
+    "disclosed_as": "not-publicly-claimed"
+   }
+  },
+  {
+   "connection": "keyward Worker -> Sentry ingest",
+   "enforced_at": "apps/keyward/worker/src/telemetry.js parseDsn() accepts only an https:// DSN; buildEvent() is an allowlist",
+   "in_transit": {
+    "tls": "https / TLS 1.2+",
+    "cert_verification": "on",
+    "does_not_defend": "Sentry itself; certificate validation is the Workers runtime's default CA trust with no pin. Payloads carry no passphrase, KEK, R or age ciphertext (worker/test/telemetry.test.js)",
+    "disclosed_as": "not-publicly-claimed"
+   }
+  },
+  {
+   "connection": "Inngest cron-keyward-deploy-watch -> api.cloudflare.com",
+   "enforced_at": "apps/web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts CF_API = https://api.cloudflare.com/client/v4",
+   "in_transit": {
+    "tls": "https / TLS 1.2+",
+    "cert_verification": "on",
+    "does_not_defend": "a leaked KEYWARD_WATCH_CF_TOKEN: Workers Scripts Read and Pages Read on the account and Workers Routes Read on the soleur.ai zone, so its holder can read script code, Pages project configuration and route patterns, none of which holds a secret; no certificate pin",
+    "disclosed_as": "not-publicly-claimed"
+   }
+  },
+  {
+   "connection": "Inngest cron-keyward-deploy-watch -> api.github.com",
+   "enforced_at": "apps/web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts via @octokit/core (https://api.github.com) with a contents:read installation token",
+   "in_transit": {
+    "tls": "https / TLS 1.2+",
+    "cert_verification": "on",
+    "does_not_defend": "a compromise of main itself: the expected hash follows main, so review and the ruleset are the control; no certificate pin",
     "disclosed_as": "not-publicly-claimed"
    }
   }

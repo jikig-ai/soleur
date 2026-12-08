@@ -82,6 +82,8 @@ locals {
     bastion_kernel_marker_sh        = file("${path.module}/bastion-kernel-marker.sh")
     bastion_kernel_marker_env_b64   = base64encode("LOGS_TOKEN=${var.bastion_betterstack_logs_token}\nLOGS_INGEST_URL=${local.bastion_betterstack_ingest_url}\n")
     bastion_betterstack_ingest_host = local.bastion_betterstack_ingest_host
+    # (#12867 J-log) The jump login log emitter, raw; it reads the kernel marker's env file.
+    bastion_jump_log_sh = file("${path.module}/bastion-jump-log.sh")
     # (#12867 PR B) sshd behind the gate: the proof script raw (as the three scripts above), the jump
     # account's PermitOpen list and nft destination set, the one source address, and the CI public key the
     # jump account accepts (restrict,port-forwarding, from= that source).
@@ -176,9 +178,10 @@ resource "hcloud_server" "bastion" {
         "/usr/local/sbin/bastion-egress.sh"        = "bastion-egress.sh"
         "/usr/local/sbin/bastion-heartbeat.sh"     = "bastion-heartbeat.sh"
         "/usr/local/sbin/bastion-kernel-marker.sh" = "bastion-kernel-marker.sh"
+        "/usr/local/sbin/bastion-jump-log.sh"      = "bastion-jump-log.sh"
         "/usr/local/sbin/bastion-hostkey-proof.sh" = "bastion-hostkey-proof.sh"
       } : try(one([for w in yamldecode(local.bastion_user_data_plain).write_files : toset(keys(w)) == toset(["path", "content", "owner", "permissions"]) && w.content == file("${path.module}/${f}") if w.path == p]) == true, false)]))
-      error_message = "bastion user_data must install /usr/local/sbin/bastion-egress.sh, bastion-heartbeat.sh, bastion-kernel-marker.sh and bastion-hostkey-proof.sh each as exactly one raw write_files entry (path, content, owner, permissions; no encoding or source) byte-identical to its repo file."
+      error_message = "bastion user_data must install /usr/local/sbin/bastion-egress.sh, bastion-heartbeat.sh, bastion-kernel-marker.sh, bastion-jump-log.sh and bastion-hostkey-proof.sh each as exactly one raw write_files entry (path, content, owner, permissions; no encoding or source) byte-identical to its repo file."
     }
     ignore_changes = [ssh_keys]
   }

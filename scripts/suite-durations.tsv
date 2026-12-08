@@ -76,6 +76,8 @@ apps/cla-evidence/scripts/sentinel-pr.test.sh	21	measured
 apps/cla-evidence/scripts/timestamp.test.sh	53	measured
 apps/cla-evidence/scripts/upload-bypass.test.sh	1091	measured
 apps/cla-evidence/scripts/upload-evidence.test.sh	1582	measured
+apps/keyward/bin/keyward-custody-audit.test.sh	1532	floor
+apps/keyward/infra/main-guard3	1532	floor
 apps/web-platform/infra/inngest-luks-sole-copy	29613	measured
 apps/web-platform/scripts/anthropic-key-distinctness.test.sh	374	measured
 apps/web-platform/scripts/assert-byok-rules-exist.test.sh	244	measured
@@ -400,6 +402,7 @@ scripts/assert-dependabot-drain-live	97	measured
 scripts/assert-dependabot-drain-unit	1564	measured
 scripts/audit-dev-scheduled-shapes	418	measured
 scripts/audit-suite-reads	61727	measured
+scripts/bastion-jump-log-read	1532	floor
 scripts/battery-ref-guard	114	measured
 scripts/battery-tag-authorship	27366	measured
 scripts/bearer-curl-s4-first-runs-9905	26181	measured
@@ -546,6 +549,7 @@ scripts/lib/trusted-verdict.test.sh	56762	measured
 scripts/lib/tweet-eligibility.test.sh	807	measured
 scripts/lib/validate-tweet-draft.test.sh	222	measured
 scripts/lib/web2-relay-rows.test.sh	1609	measured
+scripts/lib/zot-telemetry-parse.test.sh	1532	floor
 scripts/lint-agents-compound-sync-live	72	measured
 scripts/lint-agents-compound-sync-unit	1437	measured
 scripts/lint-agents-enforcement-tags-live	38	measured
@@ -698,7 +702,7 @@ scripts/web-host-escrow-preflight	815	measured
 scripts/web2-luks-live-6931	22966	measured
 scripts/web2-plugin-seed-8743	223	measured
 scripts/workspaces-plaintext-hold-9348	2046	measured
-scripts/zot-fill-rate-7341	3686	measured
+scripts/zot-fill-rate-probe	3686	measured
 scripts/zot-fill-rate-standing-wiring	105367	measured
 scripts/zot-last-err-redact-7500	1234	measured
 scripts/zot-mirror-diagnosis	323	measured

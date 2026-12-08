@@ -105,6 +105,7 @@ TPL="$DIR/bastion-cloud-init.yml"
 EGRESS_SH="$DIR/bastion-egress.sh"
 BEAT_SH="$DIR/bastion-heartbeat.sh"
 BKM_SH="$DIR/bastion-kernel-marker.sh"
+BJL_SH="$DIR/bastion-jump-log.sh"
 PROOF_SH="$DIR/bastion-hostkey-proof.sh"
 # (#12867 PR B) The jump inputs the render takes, read from the lock bastion.test.sh JUMP holds equal to bastion.tf's derivation.
 JUMP_LOCK="$DIR/bastion-jump-inputs.lock"
@@ -556,20 +557,35 @@ def main(a):
     cmd = a[0]
     if cmd == "kmpost":
         # <capture> <src>: (#13157) every request from the bastion to the Logs stub is an accepted POST / on :443
-        # whose body is the one-key object {"message": <a SOLEUR_HOST_KERNEL role=bastion grammar line>}.
+        # whose body is the one-key object {"message": <a line of one of the two writers' grammars>}: the kernel
+        # marker's SOLEUR_HOST_KERNEL line, or (#12867 J-log) the jump login log's SOLEUR_BASTION_JUMP line. Each
+        # writer posts at least once; the jump log's posts include its event=start.
         recs, err = load(a[1])
         if err:
             die(err)
         mine = [r for r in recs if r.get("src") == a[2]]
         if not mine:
-            die("no marker post from %s (%d lines in all)" % (a[2], len(recs)))
+            die("no Logs post from %s (%d lines in all)" % (a[2], len(recs)))
         rx = re.compile(r"^SOLEUR_HOST_KERNEL v=1 role=bastion kernel=(unreadable|[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[a-z0-9-]+) uptime_s=(unknown|[0-9]+) reboot_required=(0|1|unknown) sec_updates=(unknown|[0-9]+)$")
+        jx = re.compile(r"^SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=[0-9a-f]{32} ts=[0-9]{1,20} event=(start|accept|failed|open|denied|refused|gap|alive)( [a-z_]+=[A-Za-z0-9.:+/=_-]+)*$")
+        km, jl = [], []
         for r in mine:
             b = r.get("body")
             if (r.get("method"), r.get("path"), r.get("port"), r.get("code")) != ("POST", "/", 443, 202) or not isinstance(b, dict) \
-               or list(b) != ["message"] or not rx.match(b["message"]):
-                die("a request that is not an accepted grammar post: %s" % json.dumps(r)[:300])
-        print("%d marker post(s): %s" % (len(mine), mine[0]["body"]["message"]))
+               or list(b) != ["message"] or not isinstance(b["message"], str):
+                die("a request that is not an accepted one-key post: %s" % json.dumps(r)[:300])
+            m = b["message"]
+            if m.startswith("SOLEUR_HOST_KERNEL ") and rx.match(m):
+                km.append(m)
+            elif m.startswith("SOLEUR_BASTION_JUMP ") and jx.match(m):
+                jl.append(m)
+            else:
+                die("a post outside both writers' grammars: %s" % json.dumps(r)[:300])
+        if not km:
+            die("no kernel marker post among %d from %s" % (len(mine), a[2]))
+        if not any(" event=start cursor=" in m for m in jl):
+            die("no jump log event=start among %d jump post(s) from %s" % (len(jl), a[2]))
+        print("%d marker post(s), %d jump post(s): %s | %s" % (len(km), len(jl), km[0], jl[0]))
         return
     if cmd == "beats":
         # <capture> <src> <path> <min beats> <min seconds between first and last>: every request from the
@@ -1358,9 +1374,9 @@ selftest_preds
 render() { # <template> <egress-sh> <out.yml> [sentry_ingest_host] [heartbeat path]
   assert_fixture_dir "$WORK"
   local inputs
-  inputs="$(printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="%s", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=https://%s%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s", bastion_hostkey_proof_sh=file("%s"), bastion_permitopen="%s", bastion_jump_set="%s", ssh_source_ip="%s", jump_authorized_key=trimspace(file("%s")) }' \
+  inputs="$(printf '{ host_name="soleur-bastion", sentry_dsn="%s", sentry_ingest_host="%s", private_ip="10.0.1.70", host_ssh_ed25519_private_key=file("%s"), host_ssh_ed25519_public_key=trimspace(file("%s")), bastion_egress_sh=file("%s"), bastion_heartbeat_env_b64=base64encode("HEARTBEAT_URL=https://%s%s\\n"), bastion_heartbeat_sh=file("%s"), bastion_kernel_marker_sh=file("%s"), bastion_kernel_marker_env_b64=base64encode("LOGS_TOKEN=%s\\nLOGS_INGEST_URL=https://%s/\\n"), bastion_betterstack_ingest_host="%s", bastion_jump_log_sh=file("%s"), bastion_hostkey_proof_sh=file("%s"), bastion_permitopen="%s", bastion_jump_set="%s", ssh_source_ip="%s", jump_authorized_key=trimspace(file("%s")) }' \
     "$DSN" "${4:-$INGEST}" "$WORK/k/hk" "$WORK/k/hk.pub" "$2" "$HB_HOST" "${5:-$HB_PATH}" "$BEAT_SH" "$BKM_SH" "$LOGS_TOKEN" "$LOGS_HOST" "$LOGS_HOST" \
-    "$PROOF_SH" "$(printf '%s:22 ' "${JUMP_TARGETS[@]}" | sed 's/ $//')" "$(printf '%s, ' "${JUMP_TARGETS[@]}" | sed 's/, $//')" "$SSH_SOURCE_IP" "$WORK/k/jf.pub")"
+    "$BJL_SH" "$PROOF_SH" "$(printf '%s:22 ' "${JUMP_TARGETS[@]}" | sed 's/ $//')" "$(printf '%s, ' "${JUMP_TARGETS[@]}" | sed 's/, $//')" "$SSH_SOURCE_IP" "$WORK/k/jf.pub")"
   # RENDER_MAP_EDIT: a sed expression over the map, set only by the raw-script check's RED control.
   [ -z "${RENDER_MAP_EDIT:-}" ] || inputs="$(sed "$RENDER_MAP_EDIT" <<<"$inputs")"
   printf 'templatefile("%s", %s)\n' "$1" "$inputs" | terraform -chdir="$WORK/tf" console > "$3.raw" 2> "$3.err" || return 1
@@ -1391,7 +1407,7 @@ do_renders() {
   # (#13414, CTO R8) This suite's own render() map, before any boot: each installed script is raw text (no
   # encoding key) byte-identical to its repo file, and no other /usr/local/sbin/bastion-*.sh is written, so a
   # base64 value left in a raw slot here fails without a boot.
-  scripts_raw() { python3 - "$1" "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" "$PROOF_SH" 2>&1 <<'PY'
+  scripts_raw() { python3 - "$1" "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" "$BJL_SH" "$PROOF_SH" 2>&1 <<'PY'
 import re, sys, yaml
 f = {w["path"]: w for w in yaml.safe_load(open(sys.argv[1]))["write_files"]}
 want = {"/usr/local/sbin/" + s.rsplit("/", 1)[-1]: s for s in sys.argv[2:]}
@@ -1403,7 +1419,7 @@ for p, src in sorted(want.items()):
 PY
   }
   out="$(scripts_raw "$R/real.yml")"
-  chk "render: the four scripts are raw text byte-identical to their repo files, and no other bastion script is written" "$?" "$out"
+  chk "render: the five scripts are raw text byte-identical to their repo files, and no other bastion script is written" "$?" "$out"
   # Its RED control: this suite's map with the egress value base64encode(file(...)) installs base64 text,
   # which the check must name (a map edit that misses leaves the render real, and this row reds).
   if RENDER_MAP_EDIT='s|bastion_egress_sh=file(\("[^"]*"\))|bastion_egress_sh=base64encode(file(\1))|' render "$TPL" "$EGRESS_SH" "$R/b64.yml"; then
@@ -1987,7 +2003,7 @@ gather() { # <row>: boots the row and copies its evidence out; never a verdict (
     fact sources 'cat /etc/apt/sources.list.d/ubuntu.sources; echo "--- d"; ls -1A /etc/apt/sources.list.d; echo "--- l"; wc -c < /etc/apt/sources.list'
     fact pkgs 'dpkg-query -W -f="\${Package} \${Status}\n" curl nftables systemd-timesyncd'
     fact conf 'cmp /etc/nftables.conf /etc/soleur/bastion-nftables.conf'
-    fact units 'for u in nftables.service bastion-egress.service bastion-egress.timer bastion-heartbeat.timer bastion-kernel-marker.timer; do printf "%s %s %s\n" "$u" "$(systemctl is-active "$u")" "$(systemctl is-enabled "$u")"; done'
+    fact units 'for u in nftables.service bastion-egress.service bastion-egress.timer bastion-heartbeat.timer bastion-kernel-marker.timer bastion-jump-log.timer; do printf "%s %s %s\n" "$u" "$(systemctl is-active "$u")" "$(systemctl is-enabled "$u")"; done'
     fact ssh 'printf "service %s %s\nsocket %s\n" "$(systemctl is-enabled ssh.service)" "$(systemctl is-active ssh.service)" "$(systemctl is-enabled ssh.socket)"'
     # (#12867 PR B) What listens on :22, the armed marker, any soleur-jump process (pgrep rc 1 = none), sshd's
     # effective configuration for the jump account and for root, the account itself and the gate's ExecStartPre record.
@@ -2260,9 +2276,10 @@ healthy_rk() { # the B1 check set, shared with B1-C (18 assertions)
   rk "/etc/nftables.conf equals /etc/soleur/bastion-nftables.conf" "$(grep -qx 0 < <(rf conf.rc); echo $?)" "$(rf conf.out)"
   first_beat_rk
   # (#13157) The first marker post crossed the loaded chain (the optional Logs row) and reached the stub.
-  out="$(pred kmpost "$RD/logs-boot.log" "$SRC" && pred absent "$RD/capture-boot.log" "$SRC" "$HID" kernel_marker_first_post)"
-  rk "the first marker post reached the Logs stub: an accepted POST / of a one-key {message: role=bastion grammar line}, no kernel_marker_first_post warning" $? "$out"
-  rk "nftables, bastion-egress, bastion-egress.timer, bastion-heartbeat.timer and bastion-kernel-marker.timer active and enabled" "$([ "$(grep -cE '^[^ ]+ active enabled$' "$RD/f/units.out" 2>/dev/null)" = 5 ]; echo $?)" "$(rf units.out)"
+  # (#12867 J-log) and the jump login log's first run posted its event=start the same way.
+  out="$(pred kmpost "$RD/logs-boot.log" "$SRC" && pred absent "$RD/capture-boot.log" "$SRC" "$HID" kernel_marker_first_post && pred absent "$RD/capture-boot.log" "$SRC" "$HID" jump_log_first_post)"
+  rk "the first marker post and the jump log's event=start reached the Logs stub: accepted POST / of one-key {message: a writer's grammar line}, no first-post warning" $? "$out"
+  rk "nftables, bastion-egress, bastion-egress.timer, bastion-heartbeat.timer, bastion-kernel-marker.timer and bastion-jump-log.timer active and enabled" "$([ "$(grep -cE '^[^ ]+ active enabled$' "$RD/f/units.out" 2>/dev/null)" = 6 ]; echo $?)" "$(rf units.out)"
   # (#12867 PR B) sshd is up through its gate, configured for the jump account only.
   rk "ssh.socket masked; ssh.service enabled and active; a listener on :22; the armed marker present" \
     "$(grep -qx 'service enabled active' "$RD/f/ssh.out" && grep -qx 'socket masked' "$RD/f/ssh.out" && grep -q ':22 ' "$RD/f/listen.out" && rc_is marker.rc 0; echo $?)" \
@@ -2323,8 +2340,8 @@ assert_B1() {
   rk "JF refused: -W to a unix-socket path (a listening one)" "$(grep -q 'tgt=1 out=\[\]' < <(jf unix) && [ "$(jfrc unix)" -ne 0 ]; echo $?)" "$(jfd unix)"
   rk "JF refused: the jump key offered for user ubuntu (AllowUsers)" "$(grep -q 'tgt=1 out=\[\]' < <(jf user) && [ "$(jfrc user)" -eq 255 ]; echo $?)" "$(jfd user)"
   rk "JF: the targets saw exactly one connection, on $JF_TARGET:22" "$(grep -qx "tgtlog \[$JF_TARGET:22,\]" "$RD/f/jf.out"; echo $?)" "$(grep tgtlog "$RD/f/jf.out" 2>/dev/null) rc=$(rf jf.rc)"
-  local want_sums; want_sums="$(for f in "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" "$PROOF_SH"; do printf '%s  %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "${f##*/}"; done | sort)"
-  rk "the installed /usr/local/sbin/bastion-*.sh are exactly the four repo scripts, sha256-identical (no missing or extra script)" \
+  local want_sums; want_sums="$(for f in "$EGRESS_SH" "$BEAT_SH" "$BKM_SH" "$BJL_SH" "$PROOF_SH"; do printf '%s  %s\n' "$(sha256sum < "$f" | cut -d' ' -f1)" "${f##*/}"; done | sort)"
+  rk "the installed /usr/local/sbin/bastion-*.sh are exactly the five repo scripts, sha256-identical (no missing or extra script)" \
     "$(rc_is scripts.rc 0 && [ "$(rf scripts.out)" = "$want_sums" ]; echo $?)" "guest=[$(rf scripts.out)] repo=[$want_sums]"
 }
 assert_B1-C() { healthy_rk; }

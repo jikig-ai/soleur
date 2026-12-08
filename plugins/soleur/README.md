@@ -614,6 +614,10 @@ It is a seatbelt, not a boundary: an agent that can edit your settings can switc
 
 The guard also asks, rather than allows, when it cannot read a command it was given: an oversized or unparsable command, a path, command name or option longer than 4096 bytes, `env -S`, or wrappers nested more than eight deep (the last two only on a command the guard parses in full, which any command that spells `rm`, `destroy` or `push`, or uses a quote or `$`, is). You may meet such an ask on a command that is not destructive.
 
+On a busy machine it can also refuse a command because it ran out of time checking it (rule id `bound-deadline`), even when nothing in the part it read was destructive: the command was not run and the rest of it was not checked, and the agent is told to send it again once, then split it, then stop and report the task as blocked.
+
+For a refusal like this, prefer running the command yourself in your own terminal over turning the guard off.
+
 `SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1` turns it off. Set it in your own shell before you start the session; the
 harness reads it at startup, so a running session needs a restart. Any other value, including `0` and empty, leaves
 the guard on.

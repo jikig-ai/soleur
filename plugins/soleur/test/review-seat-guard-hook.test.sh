@@ -519,6 +519,13 @@ while IFS= read -r ln; do
   esac
 done < "$SB/runtime.txt"
 
+echo "=== registration timeout (ADR-339 residuals) ==="
+# A harness kill is not a decision: each registration gives the guard 30 s, which keeps its own 6 s deadline well inside it.
+for hj in hooks.json antigravity-hooks.json; do
+  t="$(jq -r '[.hooks.PreToolUse[] | .hooks[] | select(.command | contains("review-seat-guard.sh")) | .timeout] | if length == 1 then (.[0] | tostring) else "entries=\(length)" end' "${PLUGIN_ROOT}/hooks/${hj}" 2>/dev/null)"
+  [[ "$t" == 30 ]] && pass "${hj}: the review-seat-guard entry's timeout is exactly 30 s" || fail "${hj}: the review-seat-guard entry's timeout is '${t}', not 30"
+done
+
 echo "=== wrapper parity with destructive-command-guard.sh ==="
 # The names in decide_walk's wrapper arm (`-p` is wrap_skip's option marker, not a name).
 dcg_wrappers() { awk '/^decide_walk\(\) \{/{f=1} f && /^[[:space:]]*sudo\|doas\|/{sub(/^[[:space:]]*/,""); sub(/\).*/,""); print; exit}' "$DCG_SRC" | tr '|' '\n' | grep -vx -- '-p'; }

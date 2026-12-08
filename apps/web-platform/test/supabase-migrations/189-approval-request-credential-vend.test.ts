@@ -18,7 +18,11 @@ const up = read(MIG, "189_approval_request_credential_vend.sql");
 const down = read(MIG, "189_approval_request_credential_vend.down.sql");
 const verify = read(path.join(__dirname, "../../supabase/verify"), "189_approval_request_credential_vend.sql");
 
-/** Comments removed; whitespace collapsed to one space OUTSIDE literals only (literals byte-for-byte). */
+/**
+ * Comments removed; whitespace collapsed to one space OUTSIDE literals only (literals byte-for-byte).
+ * Trade-off: because comments are stripped before matching, a statement that survives only inside a comment cannot satisfy
+ * the frozen text; the cost is that comment content itself is never checked (a stale or misleading comment passes).
+ */
 const flat = (sql: string): string =>
   lexSql(sql)
     .map((t) => (t.kind === "lit" ? t.text : t.text.replace(/\s+/g, " ")))
@@ -99,7 +103,7 @@ const DOWN = [
 
 const VERIFY = [
   String.raw`SELECT 'approval_request_exactly_one_tool_name_check' AS check_name, CASE WHEN (SELECT count(*) FROM pg_constraint`,
-  String.raw`WHERE conrelid = 'public.approval_request'::regclass AND contype = 'c' AND pg_get_constraintdef(oid) ~ '\ytool_name\y') = 1 THEN 0 ELSE 1 END::int AS bad`,
+  String.raw`WHERE conrelid = 'public.approval_request'::regclass AND contype = 'c' AND conname <> 'approval_request_vend_shown_hash_check' AND pg_get_constraintdef(oid) ~ '\ytool_name\y') = 1 THEN 0 ELSE 1 END::int AS bad`,
   String.raw`UNION ALL`,
   String.raw`SELECT 'approval_request_tool_name_check_named', CASE WHEN EXISTS (SELECT 1 FROM pg_constraint`,
   String.raw`WHERE conrelid = 'public.approval_request'::regclass AND contype = 'c' AND conname = 'approval_request_tool_name_check' AND pg_get_constraintdef(oid) ~ '\ytool_name\y') THEN 0 ELSE 1 END::int`,
