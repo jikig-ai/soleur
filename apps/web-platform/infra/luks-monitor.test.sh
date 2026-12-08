@@ -1002,6 +1002,7 @@ assert_fixture_dir "$WT_UNIT_DIR"
 mkdir -p "$WT_UNIT_DIR/bin"
 cat > "$WT_UNIT_DIR/bin/docker" <<'STUB'
 #!/usr/bin/env bash
+[ "${1:-}" = exec ] && [ "${3:-}" = curl ] || exit 99
 if [ -n "${WL_TEST_SEQ_FILE:-}" ]; then
   idx=0
   [ -f "${WL_TEST_SEQ_FILE}.idx" ] && idx="$(cat "${WL_TEST_SEQ_FILE}.idx")"
@@ -1042,11 +1043,12 @@ else
   no "#13702 wl_probe_readyz compact scraping wrong: got '$_wl13702_compact'"
 fi
 
-# (13702-b) Direct wl_probe_readyz scraping on whitespace-spaced JSON
+# (13702-b) Direct wl_probe_readyz scraping on whitespace-spaced JSON with complementary polarity
+#           (kills the remaining worktrees_writable=false and transcripts_on_luks=false case-arm mutants)
 _wl13702_spaced="$(
   PATH="$WT_UNIT_DIR/bin:$PATH" \
   WL_TEST_CODE=503 \
-  WL_TEST_BODY='{ "ready": false, "checks": { "workspaces_writable": true, "workspaces_populated": true, "worktrees_on_luks": false, "worktrees_writable": true, "transcripts_on_luks": true, "transcripts_writable": false } }' \
+  WL_TEST_BODY='{ "ready": false, "checks": { "workspaces_writable": true, "workspaces_populated": true, "worktrees_on_luks": true, "worktrees_writable": false, "transcripts_on_luks": false, "transcripts_writable": true } }' \
   WORKSPACES_CANARY_ATTEMPTS=1 WORKSPACES_CANARY_INTERVAL_S=0 \
   EMIT="$EMIT" bash -c '
     . "$EMIT"
@@ -1057,8 +1059,8 @@ _wl13702_spaced="$(
       "${WL_READYZ_TRANSCRIPTS_ON_LUKS:-unset}" "${WL_READYZ_TRANSCRIPTS_WRITABLE:-unset}"
   '
 )"
-if [ "$_wl13702_spaced" = "rc=1 reason=readyz_not_ready wr=true pop=true wt_luks=false wt_wr=true tr_luks=true tr_wr=false" ]; then
-  ok "#13702 wl_probe_readyz scrapes all 4 worktree/transcript LUKS booleans from whitespace-spaced JSON"
+if [ "$_wl13702_spaced" = "rc=1 reason=readyz_not_ready wr=true pop=true wt_luks=true wt_wr=false tr_luks=false tr_wr=true" ]; then
+  ok "#13702 wl_probe_readyz scrapes complementary 4-boolean polarity from whitespace-spaced JSON"
 else
   no "#13702 wl_probe_readyz whitespace-spaced scraping wrong: got '$_wl13702_spaced'"
 fi
@@ -1154,28 +1156,47 @@ else
   no "#13702 mon_run green SOLEUR_WORKSPACES_READYZ wrong (rc=$MON_RC): ${MON_OUT:0:300}"
 fi
 
-# (13702-g) Static pin: workspaces_luks_emit() envelope template carries all 4 new readyz_* tags
+# (13702-g) Static pin (syntax-anchored): workspaces_luks_emit() body=printf template carries all 4 new readyz_* tags
 _missing_13702_tags=""
 for _t in readyz_worktrees_on_luks readyz_worktrees_writable readyz_transcripts_on_luks readyz_transcripts_writable; do
-  have "\"$_t\":\"%s\"" "$EMIT" || _missing_13702_tags="$_missing_13702_tags $_t"
+  have '^[[:space:]]*body=\$\(printf.*'"\"$_t\":\"%s\"" "$EMIT" || _missing_13702_tags="$_missing_13702_tags $_t"
 done
 if [ -z "$_missing_13702_tags" ]; then
-  ok "#13702 workspaces-luks-emit.sh Sentry envelope carries all 4 worktree/transcript readyz_* tags"
+  ok "#13702 workspaces-luks-emit.sh Sentry envelope printf template carries all 4 worktree/transcript readyz_* tags"
 else
-  no "#13702 workspaces-luks-emit.sh Sentry envelope missing tag(s):$_missing_13702_tags"
+  no "#13702 workspaces-luks-emit.sh Sentry envelope printf template missing tag(s):$_missing_13702_tags"
 fi
 
-# (13702-h) Static pin: workspaces-cutover.sh app_canary die line carries all 4 worktree/transcript fields (CTO Ruling T2)
-if have 'populated=\$\{WL_READYZ_POPULATED\} worktrees_on_luks=\$\{WL_READYZ_WORKTREES_ON_LUKS:-unknown\} worktrees_writable=\$\{WL_READYZ_WORKTREES_WRITABLE:-unknown\} transcripts_on_luks=\$\{WL_READYZ_TRANSCRIPTS_ON_LUKS:-unknown\} transcripts_writable=\$\{WL_READYZ_TRANSCRIPTS_WRITABLE:-unknown\}' "$CUT"; then
-  ok "#13702 workspaces-cutover.sh app_canary die line surfaces all 4 WL_READYZ_* worktree/transcript fields"
+# (13702-h) Static pin (syntax-anchored on live die statement): workspaces-cutover.sh app_canary die line carries all 4 fields (CTO Ruling T2)
+if have '^[[:space:]]*die ".*populated=\$\{WL_READYZ_POPULATED\} worktrees_on_luks=\$\{WL_READYZ_WORKTREES_ON_LUKS:-unknown\} worktrees_writable=\$\{WL_READYZ_WORKTREES_WRITABLE:-unknown\} transcripts_on_luks=\$\{WL_READYZ_TRANSCRIPTS_ON_LUKS:-unknown\} transcripts_writable=\$\{WL_READYZ_TRANSCRIPTS_WRITABLE:-unknown\}' "$CUT"; then
+  ok "#13702 workspaces-cutover.sh app_canary live die statement surfaces all 4 WL_READYZ_* worktree/transcript fields"
 else
-  no "#13702 workspaces-cutover.sh app_canary die line missing 4 WL_READYZ_* worktree/transcript fields"
+  no "#13702 workspaces-cutover.sh app_canary live die statement missing 4 WL_READYZ_* worktree/transcript fields"
+fi
+
+# (13702-i) Behavioral pin: workspaces_luks_emit() defaults all 4 new readyz_* Sentry tags to "unknown" when WL_READYZ_* vars are unset
+mon_prepare "$PROBE"
+_sbody_13702_unk="$MON_DIR/sentry-body-13702-unk.json"
+env -u WL_READYZ_WORKTREES_ON_LUKS -u WL_READYZ_WORKTREES_WRITABLE -u WL_READYZ_TRANSCRIPTS_ON_LUKS -u WL_READYZ_TRANSCRIPTS_WRITABLE \
+  PATH="$MON_DIR/bin:$PATH" CALLS="$CALLS" MARKER_LOG="$MARKER_LOG" \
+  MON_SENTRY_DSN="$EM_FAKE_DSN" MON_SENTRY_BODY_FILE="$_sbody_13702_unk" \
+  WL_REASON=mapper_absent EMIT="$EMIT" \
+  bash -c '. "$EMIT"; workspaces_luks_emit' >/dev/null 2>&1 || true
+if [ -s "$_sbody_13702_unk" ] && jq -e '
+  .tags.readyz_worktrees_on_luks == "unknown"
+  and .tags.readyz_worktrees_writable == "unknown"
+  and .tags.readyz_transcripts_on_luks == "unknown"
+  and .tags.readyz_transcripts_writable == "unknown"
+' "$_sbody_13702_unk" >/dev/null 2>&1; then
+  ok "#13702 workspaces_luks_emit defaults all 4 readyz_* worktree/transcript Sentry tags to unknown when unset"
+else
+  no "#13702 workspaces_luks_emit unset default tags wrong: $(cat "$_sbody_13702_unk" 2>/dev/null || echo '<absent>')"
 fi
 
 # Anti-vacuity: an EXACT assertion count (deleting a block of cases, e.g. (t5)/(t6), must not leave the suite
 # green; adding one means moving the number). A host with a readable /etc/default/luks-monitor reports the
 # three emit-skip cases as one skip line, hence the adjustment.
-EXPECTED_PASSES=167
+EXPECTED_PASSES=168
 [ -r /etc/default/luks-monitor ] && EXPECTED_PASSES=$((EXPECTED_PASSES - 2))
 if [ "$passes" -ne "$EXPECTED_PASSES" ]; then no "count: ${passes} assertions passed, expected exactly ${EXPECTED_PASSES} — a block of cases was deleted or added without moving the number"; fi
 
@@ -1186,7 +1207,7 @@ echo "=== luks-monitor.test.sh: ${passes} passed, ${fails} failed ==="
 # counting. It reports through printf + exit 1, never through no() (ADR-193), and its bound is the
 # literal on the line directly above the `if`, so guard-vacuity-floor can mutation-test it. Raise it
 # when adding rows.
-LUKS_MONITOR_MIN_PASS=165
+LUKS_MONITOR_MIN_PASS=166
 if [ "$passes" -lt "$LUKS_MONITOR_MIN_PASS" ]; then
   printf '[FATAL] luks-monitor.test.sh: only %s assertions passed (floor %s) — a case was dropped, stopped dispatching, or its verdict was discarded\n' "$passes" "$LUKS_MONITOR_MIN_PASS" >&2
   exit 1

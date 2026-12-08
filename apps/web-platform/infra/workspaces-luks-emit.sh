@@ -181,7 +181,10 @@ wl_probe_readyz() {
     resp="$(docker exec "$WL_READYZ_CONTAINER" curl -sS -w "\\n%{http_code}" --max-time 5 "$url" 2>/dev/null || printf '\n000')"
     code="${resp##*"$nl"}"
     body="${resp%"$nl"*}"
-    body_c="${body//[[:space:]]/}"
+    # Cap body to 4 KiB before stripping whitespace: a valid /internal/readyz payload is ~300 B,
+    # whereas unbounded bash ${var//[[:space:]]/} is O(N^2) under UTF-8 on a misrouted HTML error page.
+    body_c="${body:0:4096}"
+    body_c="${body_c//[[:space:]]/}"
     [ -n "$code" ] || code=000
     WL_PROBE_LAST_CODE="$code"; WL_PROBE_ATTEMPTS="$i"
     # Sub-signals are read whenever present, so a not-ready emission can say WHICH check failed.

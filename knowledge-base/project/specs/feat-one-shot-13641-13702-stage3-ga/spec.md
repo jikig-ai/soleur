@@ -31,7 +31,7 @@ requires_cpo_signoff: true
 ## Functional Requirements
 
 ### FR1: Self-Diagnosing AT4 Zero-Egress Probe (`#13641`)
-- `plugins/soleur/test/kb-semantic.test.ts` extracts `canResolveTransformers(req)` (trying `KB_SEMANTIC_DIR` then bare `@huggingface/transformers`) and fails fast via `assertAt4TransformersAvailable` before spawning `probeScript` when `isCiEnv && !hasResolvableTransformers`, naming `plugins/soleur/lib/kb-semantic` and `npm ci --ignore-scripts`.
+- `plugins/soleur/test/kb-semantic.test.ts` extracts `canResolveTransformers(libDir, deps?)` (checking `LIB_DIR/node_modules/@huggingface/transformers/package.json`, then resolving `./package.json` and bare `@huggingface/transformers`) and fails fast via `assertAt4TransformersAvailable` before spawning `probeScript` when `isCiEnv && !hasResolvableTransformers`, naming `plugins/soleur/lib/kb-semantic` and `npm ci --ignore-scripts`.
 - All three AT4 subprocess assertions (`run`, `strictRun`, `probeRun`) format failure output via `formatAt4SubprocessFailure` with `status`, `signal`, `error`, `probeRun`-scoped exit-code meaning (`3`/`4`/`5`), `hasResolvableTransformers`, and `2000`-char tail-biased `stderr`/`stdout` (rendering `<empty>` when empty). `strictRun` checks `strictRun.status === 0 || strictRun.status === null` so signal kills fail loudly.
 - Dedicated unit tests cover `canResolveTransformers`, `assertAt4TransformersAvailable`, and `formatAt4SubprocessFailure`.
 

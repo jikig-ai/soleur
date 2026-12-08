@@ -790,7 +790,7 @@ case "$*" in
   # resolve to a real endpoint.
   *WORKSPACES_LUKS_HEARTBEAT_URL*) printf '%s' "${MON_HB_URL-https://uptime.betterstack.test/api/v1/heartbeat/stub-token}" ;;
   *WORKSPACES_LUKS_KEY*)           printf '%s' "${MON_KEY-k}" ;;
-  *SENTRY_DSN*)                    [ -n "${MON_SENTRY_DSN:-}" ] && printf '%s' "$MON_SENTRY_DSN" ;;
+  *SENTRY_DSN*)                    if [ -n "${MON_SENTRY_DSN:-}" ]; then printf '%s' "$MON_SENTRY_DSN"; fi ;;
 esac
 STUB
   # Emulates `-o <file> -w %{http_code}`: body to the file, status to stdout — the shape
@@ -820,14 +820,16 @@ for a in "$@"; do
   prev="$a"
 done
 case "$*" in
-  # #6808 — the heartbeat push. Matched BEFORE the catch-all so a case can drive a failing push
-  # (MON_HB_PUSH_RC=7) and reach the heartbeat_push_failed arm; the catch-all's unconditional
-  # `exit 0` below makes every push succeed and leaves that arm unreachable.
-  *betterstack.test*|*heartbeat*) exit "${MON_HB_PUSH_RC:-0}" ;;
+  # Match Sentry store POST before *heartbeat* so a Sentry payload whose -d body mentions
+  # "heartbeat" (e.g. reason=heartbeat_push_failed) still captures into MON_SENTRY_BODY_FILE.
   */api/*/store/*)
     if [ -n "${MON_SENTRY_BODY_FILE:-}" ] && [ -n "$data_arg" ]; then
       printf '%s' "$data_arg" > "$MON_SENTRY_BODY_FILE"
     fi ;;
+  # #6808 — the heartbeat push. Matched BEFORE the catch-all so a case can drive a failing push
+  # (MON_HB_PUSH_RC=7) and reach the heartbeat_push_failed arm; the catch-all's unconditional
+  # `exit 0` below makes every push succeed and leaves that arm unreachable.
+  *betterstack.test*|*heartbeat*) exit "${MON_HB_PUSH_RC:-0}" ;;
   *readyz*)
     body="${MON_READYZ_BODY-{\"ready\":true,\"checks\":{\"workspaces_writable\":true,\"workspaces_populated\":true\}\}}"
     if [ -n "$outfile" ]; then

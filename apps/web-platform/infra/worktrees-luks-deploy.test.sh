@@ -264,6 +264,24 @@ assert_ok "6i-2. strict boolean jq rejects string \"worktrees_on_luks\":\"true\"
   bash -c '[[ "$1" -ne 0 && "$2" == "canary_worktrees_luks_failed" && "$3" == *"worktrees_on_luks=false"* ]]' \
   _ "$WT_RC" "$WT_REASON" "$WT_LOG"
 
+wt_deploy "canary-readyz-wt-wr-string-true" \
+  MOCK_WORKTREES_READYZ_OUT=$'{"ready":true,"checks":{"workspaces_writable":true,"workspaces_populated":true,"worktrees_on_luks":true,"worktrees_writable":"true","transcripts_on_luks":true,"transcripts_writable":true}}\n200'
+assert_ok "6i-3. strict boolean jq rejects string \"worktrees_writable\":\"true\" fail-closed" \
+  bash -c '[[ "$1" -ne 0 && "$2" == "canary_worktrees_luks_failed" && "$3" == *"worktrees_writable=false"* ]]' \
+  _ "$WT_RC" "$WT_REASON" "$WT_LOG"
+
+wt_deploy "canary-readyz-tr-luks-string-true" \
+  MOCK_WORKTREES_READYZ_OUT=$'{"ready":true,"checks":{"workspaces_writable":true,"workspaces_populated":true,"worktrees_on_luks":true,"worktrees_writable":true,"transcripts_on_luks":"true","transcripts_writable":true}}\n200'
+assert_ok "6i-4. strict boolean jq rejects string \"transcripts_on_luks\":\"true\" fail-closed" \
+  bash -c '[[ "$1" -ne 0 && "$2" == "canary_worktrees_luks_failed" && "$3" == *"transcripts_on_luks=false"* ]]' \
+  _ "$WT_RC" "$WT_REASON" "$WT_LOG"
+
+wt_deploy "canary-readyz-tr-wr-string-true" \
+  MOCK_WORKTREES_READYZ_OUT=$'{"ready":true,"checks":{"workspaces_writable":true,"workspaces_populated":true,"worktrees_on_luks":true,"worktrees_writable":true,"transcripts_on_luks":true,"transcripts_writable":"true"}}\n200'
+assert_ok "6i-5. strict boolean jq rejects string \"transcripts_writable\":\"true\" fail-closed" \
+  bash -c '[[ "$1" -ne 0 && "$2" == "canary_worktrees_luks_failed" && "$3" == *"transcripts_writable=false"* ]]' \
+  _ "$WT_RC" "$WT_REASON" "$WT_LOG"
+
 # ---------------------------------------------------------------------------
 # 7. Post-swap idempotent reap: deletes first-boot + old prod-* + canary-*,
 #    preserves active prod-* AND non-generation dirs, logs reaped_count & freed_bytes,
@@ -436,7 +454,7 @@ if (( PASS + FAIL != TOTAL )); then
   printf '[FATAL] accounting identity violated: PASS(%d) + FAIL(%d) != TOTAL(%d)\n' "$PASS" "$FAIL" "$TOTAL" >&2
   exit 1
 fi
-MIN_PASS=29
+MIN_PASS=32
 if (( PASS < MIN_PASS )); then
   printf '[FATAL] anti-vacuity assertion floor violated: PASS(%d) < MIN_PASS(%d)\n' "$PASS" "$MIN_PASS" >&2
   exit 1
