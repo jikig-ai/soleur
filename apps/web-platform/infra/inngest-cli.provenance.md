@@ -58,7 +58,8 @@ Recovery procedure (the running host changes only through `inngest-host-replace`
    previous == current reds the gate, deliberately. In the SAME commit, rotate the hop-1 sentence of
    `scripts/encryption-posture-ledger.json` row "dedicated inngest host -> web-platform app sdk_url poll" back to
    `verified for Inngest v1.45.1 linux amd64 only`, citing its measurement (#12742 comment 7317031018, read by the CLO
-   agent in comment 7317174349). Without it every replace and birth refuses with `scope-out-of-ledger` (#13535). This
+   agent in comment 7317174349), and swap the parenthetical after it so it names v1.53.0 as the build that was
+   verified and when it served. Without it every replace and birth refuses with `scope-out-of-ledger` (#13535). This
    holds only for a build already measured: a pin with no hop-1 record needs the re-take first.
 2. Merge. It is host-inert (`OPERATOR_APPLIED_EXCLUSIONS`), and it mints a tag and a pin PR.
 3. **Wait for the pin PR to merge and for zot to serve its digest.** Before that, `user_data`

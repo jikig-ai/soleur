@@ -2157,7 +2157,7 @@ jobs:
             echo "## inngest-host-replace (ADR-100, #6197)"
             echo ""
             echo "**Dispatch reason:** ${REASON:-n/a}"
-            if [[ "$PLAN_ONLY" == true ]]; then echo "**Rehearsal (plan_only): nothing applied.** The interlock verdicts, live id and exact dispatch command are in the summary above."; fi
+            if [[ "$PLAN_ONLY" == true ]]; then echo "**Rehearsal (plan_only): nothing applied.** The verdicts and live id are above; the dispatch command is printed only when every interlock passed (else the reason)."; fi
             echo "**Status:** ${JOB_STATUS}"
             echo "**Run:** ${RUN_URL}"
           } >> "$GITHUB_STEP_SUMMARY"

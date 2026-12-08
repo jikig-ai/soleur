@@ -752,7 +752,8 @@ function sdkPollRowViolations(input: { rowCert: string | null; rowHasException: 
  */
 // A negated scope sentence verifies nothing. Mirrors RE_NEGATED in tests/scripts/lib/inngest-replace-preflight.sh; the
 // drift rows below run both readers on every fixture.
-const HOP1_NEGATED = /(^|[^A-Za-z])(not|never|no longer|un|[A-Za-z]+n't)\s*((been|yet|fully)\s+)*verified for Inngest/i;
+const HOP1_NEGATED =
+  /(^|[^A-Za-z])(not|never|no longer|cannot|can['’]t|un-?|non-?|[A-Za-z]+n['’]t)[\s(]*((been|be|yet|fully|have|currently|ever|independently|actually|formally)\s+)*verified for Inngest/i;
 function hop1ScopeViolations(input: { doesNotDefend: string; pinnedVersion: string; pinnedArch: string }): string[] {
   const all = [...input.doesNotDefend.matchAll(/verified for Inngest (v\d+\.\d+\.\d+) linux (amd64|arm64) only/g)];
   if (all.length === 0) return ['sdk_url poll row does_not_defend lost its "verified for Inngest vX.Y.Z linux <arch> only" hop-1 scope sentence'];
@@ -1034,6 +1035,12 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
     ["sentence negated", "Hop 1 is NOT verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
     ["sentence negated (un-)", "Hop 1 is unverified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
     ["sentence negated (not yet)", "Hop 1 is not yet verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (not currently)", "Hop 1 is not currently verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (cannot be)", "Hop 1 cannot be verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (curly isn’t)", "Hop 1 isn’t verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (non-)", "Hop 1 is non-verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (could not have been)", "Hop 1 could not have been verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated across a line break", "Hop 1 is NOT\nverified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
     ["two sentences", "verified for Inngest v1.45.1 linux amd64 only. Also verified for Inngest v1.53.0 linux amd64 only.", "v1.45.1", "cpx31", false],
   ] as const)("hop-1 scope drift: the dispatch refusal and hop1ScopeViolations agree on %s", (_label, sentence, pin, stype, ok) => {
     const ts = hop1ScopeViolations({ doesNotDefend: sentence, pinnedVersion: pin, pinnedArch: stype.startsWith("cax") ? "arm64" : "amd64" });

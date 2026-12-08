@@ -731,8 +731,19 @@ _out="$(GITHUB_STEP_SUMMARY="$TMP/summary.md" RUNNER_TEMP="$TMP/rt" inngest_repl
 if [[ "$(cat "$TMP/summary.md")" != *"WOULD REFUSE"* && "$(cat "$TMP/summary.md")" == *'`scope=ok`'* ]]; then pass; else fail "G4-19g: all-ok verdicts must be listed and must not claim any interlock would refuse"; fi
 if [[ "$(cat "$TMP/summary.md")" == *"$_cmd"* && "$_out" == *"real dispatch command: $_cmd"* && "$_out" == *"command=printed"* ]]; then pass; else fail "G4-19n: all-ok verdicts print the exact command to the summary AND the log: $_out"; fi
 if [[ "$_out" == *"-f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id="* ]]; then pass; else fail "G4-19j: confirm must sit immediately after apply_target (the B10 recipe sweep order): $_out"; fi
+# The command the report prints is judged by the same id-pin check the real dispatch runs: a plan whose before.id
+# is not the live id, or a live row with a foreign name, withholds it even when every verdict is ok.
+_o="$(env -u GITHUB_STEP_SUMMARY RUNNER_TEMP="$TMP/rt" bash -c "source '$GATE'; inngest_replace_rehearsal_report '$TMP/rh-plan.json' '$LIVE_124'" 2>&1)"
+if [[ "$_o" != *"gh workflow run"* && "$_o" == *"command=withheld"* && "$_o" == *"id-pin check would refuse"* ]]; then pass; else fail "G4-19p: plan before.id 123 vs live 124 => the command is withheld: $_o"; fi
+mk_live "$TMP/live-foreign.json" 123 not-inngest
+_o="$(env -u GITHUB_STEP_SUMMARY RUNNER_TEMP="$TMP/rt" bash -c "source '$GATE'; inngest_replace_rehearsal_report '$TMP/rh-plan.json' '$TMP/live-foreign.json'" 2>&1)"
+if [[ "$_o" != *"gh workflow run"* && "$_o" == *"command=withheld"* ]]; then pass; else fail "G4-19q: a live row whose name is not soleur-inngest => the command is withheld: $_o"; fi
+printf 'scope=ok\nimage=ok\nnot a verdict line\n' > "$TMP/rt/inngest-preflight-verdicts.txt"
+_o="$(env -u GITHUB_STEP_SUMMARY RUNNER_TEMP="$TMP/rt" bash -c "source '$GATE'; inngest_replace_rehearsal_report '$TMP/rh-plan.json' '$LIVE_ONE'" 2>&1)"
+if [[ "$_o" != *"gh workflow run"* && "$_o" == *"missing or malformed"* ]]; then pass; else fail "G4-19r: a malformed verdict line => the command is withheld: $_o"; fi
 rm -f "$TMP/rt/inngest-preflight-verdicts.txt"; : > "$TMP/summary.md"
-GITHUB_STEP_SUMMARY="$TMP/summary.md" RUNNER_TEMP="$TMP/rt" inngest_replace_rehearsal_report "$TMP/rh-plan.json" "$LIVE_ONE" >/dev/null 2>&1
+_o="$(GITHUB_STEP_SUMMARY="$TMP/summary.md" RUNNER_TEMP="$TMP/rt" inngest_replace_rehearsal_report "$TMP/rh-plan.json" "$LIVE_ONE" 2>&1)"
+if [[ "$_o" != *"gh workflow run"* && "$_o" == *"missing or malformed"* ]]; then pass; else fail "G4-19s: no verdicts file => the command is withheld: $_o"; fi
 if [[ "$(cat "$TMP/summary.md")" == *"verdicts unavailable"* && "$(cat "$TMP/summary.md")" != *"WOULD REFUSE"* ]]; then pass; else fail "G4-19h: a missing verdicts file says the verdicts are unavailable"; fi
 _o="$(env -u GITHUB_STEP_SUMMARY RUNNER_TEMP="$TMP/rt" bash -c "source '$GATE'; inngest_replace_rehearsal_report '$TMP/rh-plan-create.json' '$LIVE_NONE'" 2>&1)"
 if [[ "$_o" != *"gh workflow run"* && "$_o" != *"expected_inngest_server_id="* && "$_o" == *"apply_target=inngest-host."* && "$_o" == *'before.id: `none`'* ]]; then pass; else fail "G4-19i: no live host => no replace command; the report names the birth path: $_o"; fi
@@ -797,11 +808,11 @@ else pass; fi
 # equality, so a legitimately-added assertion does not redden the suite, but with no slack so a
 # deleted assertion does.
 _ran=$((passes + fails))
-if [[ "$_ran" -lt 163 ]]; then
+if [[ "$_ran" -lt 167 ]]; then
   fails=$((fails + 1))
-  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 163. Arms were deleted, skipped, or the suite exited early.\n' "$_ran"
+  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 167. Arms were deleted, skipped, or the suite exited early.\n' "$_ran"
 else
-  printf '  ok   anti-vacuity floor: %s assertions ran (floor 163)\n' "$_ran"
+  printf '  ok   anti-vacuity floor: %s assertions ran (floor 167)\n' "$_ran"
 fi
 
 echo ""

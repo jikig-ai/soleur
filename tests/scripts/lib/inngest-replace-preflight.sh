@@ -26,7 +26,7 @@
 # INNGEST_PF_TF, INNGEST_PF_VARS, INNGEST_PF_LEDGER, INNGEST_PF_CLOUDINIT.
 #
 # Verdict file: when RUNNER_TEMP is set, $RUNNER_TEMP/inngest-preflight-verdicts.txt carries one line per check run,
-# `<check>=<ok|refused|would-refuse|instrument-fault>[:<tag>]`; a re-run of a check replaces its line; `all` starts it fresh.
+# `<check>=<ok|refused|would-refuse|instrument-fault>[:<tag>]`; a re-run of a check keeps one line, the WORSE verdict (ok < would-refuse < refused < instrument-fault); `all` starts it fresh.
 #
 # Exit: 0 every check ok (or only downgraded refusals); 1 a refusal or an instrument-fault; 64 usage; 78 xtrace refused.
 case "$-" in
@@ -57,12 +57,15 @@ RE_SHA='^[0-9a-f]{64}$'
 RE_STYPE='^(cax|cpx|cx|ccx)[0-9]+$'
 # A negated scope sentence ("not verified for Inngest ...", "unverified for Inngest ...") is not a verification. Mirrored
 # in hop1ScopeViolations (apps/web-platform/test/seo-config-rules.test.ts); the drift rows there run both.
-RE_NEGATED="(^|[^[:alpha:]])(not|never|no longer|un|[[:alpha:]]+n't)[[:space:]]*((been|yet|fully)[[:space:]]+)*verified for Inngest"
+# Matched with bash =~ against the LOWER-CASED row (no grep pipe, so pipefail cannot turn a SIGPIPE into a miss, and
+# [[:space:]] spans a newline). A heuristic: the drift rows in seo-config-rules.test.ts run both readers on each form.
+RE_NEGATED="(^|[^[:alpha:]])(not|never|no longer|cannot|can('|’)t|un-?|non-?|[[:alpha:]]+n('|’)t)[[:space:](]*((been|be|yet|fully|have|currently|ever|independently|actually|formally)[[:space:]]+)*verified for inngest"
 # Every crane/curl/tar child starts from an EMPTY environment plus these: the job carries every Tier-B key (#8209).
 # STUB_* names pass through so the suite's stubs can read their fixtures; no workflow sets one.
 child_env() {
   local -a keep=()
   local v
+  # STUB_* carries the suite's PATH-stub controls (the Actions-mode rows need them too); no runner sets one.
   while IFS= read -r v; do case "$v" in STUB_*) keep+=("$v=${!v}") ;; esac; done < <(compgen -e)
   env -i PATH="$PATH" HOME="${PRIV:-/nonexistent}" LC_ALL=C ${keep[@]+"${keep[@]}"} "$@"
 }
@@ -111,12 +114,19 @@ fault() { # $1 = stage, $2 = fixed message, $3 = rc (optional), $4 = stderr file
   emit error "[instrument-fault] stage=$1 $2$extra"
 }
 
+_verdict_rank() { case "$1" in ok*) echo 0 ;; would-refuse*) echo 1 ;; refused*) echo 2 ;; *) echo 3 ;; esac; }
+
 record_verdict() { # $1 = check, $2 = state, $3 = tag
-  local f v tmp
+  local f v tmp old
   [ -n "${RUNNER_TEMP-}" ] && [ -d "$RUNNER_TEMP" ] || return 0
   f="$RUNNER_TEMP/inngest-preflight-verdicts.txt"
   v="$2"
   case "$2" in refused|would-refuse) v="$2:$3" ;; fault) v="instrument-fault" ;; esac
+  # Worst wins within one job: the plan step's `scope --plan` re-records scope, and an ok there must never erase the
+  # `all` step's would-refuse (the rehearsal report would then print a command a real dispatch refuses).
+  old="$( { [ -f "$f" ] && grep -m1 "^$1=" "$f"; } 2>/dev/null || true)"
+  old="${old#*=}"
+  if [ -n "$old" ] && [ "$(_verdict_rank "$old")" -gt "$(_verdict_rank "$v")" ]; then return 0; fi
   tmp="$f.tmp.$$"
   { [ -f "$f" ] && grep -v "^$1=" "$f"; printf '%s=%s\n' "$1" "$v"; } > "$tmp" 2>/dev/null
   mv -f "$tmp" "$f" 2>/dev/null || true
@@ -235,7 +245,7 @@ check_scope() { # [--plan file]
     refuse scope-ledger-unreadable "the ledger row must carry exactly one \"verified for Inngest vX.Y.Z linux <arch> only\" sentence (found $n_sent) in $LEDGER_REL."
     return
   fi
-  if printf '%s' "$row" | grep -qiE "$RE_NEGATED"; then
+  if [[ "${row,,}" =~ $RE_NEGATED ]]; then
     refuse scope-ledger-unreadable "the ledger row's scope sentence is negated (\"not verified for Inngest ...\" or similar) in $LEDGER_REL: a negated sentence verifies nothing."
     return
   fi
@@ -333,8 +343,12 @@ image_judge() {
     else
       refuse image-version-mismatch "the pinned bootstrap image ($label) bakes INNGEST_CLI_VERSION=$shown_v, NEWER than inngest_cli_version=$tfver in the applied ref: inngest.tf was reverted ahead of the image. No destroy has happened. Finish the rollback: the reverted pin's IREF must land too (inngest-cli.provenance.md, Previous known-good pin; its ledger sentence step keeps scope passing). Do not delete any tag."
     fi
+  elif [ "$okv" = 1 ] && [ "$IMAGE_MODE" = tag ]; then
+    refuse image-version-mismatch "the dispatched tag $label bakes INNGEST_CLI_VERSION=$shown_v (equal to inngest.tf) but INNGEST_CLI_SHA256=$shown_s differs from inngest_cli_sha256=$tfsha on this ref. Nothing was deployed. Dispatch a tag built from this ref's inngest.tf."
   elif [ "$okv" = 1 ]; then
     refuse image-version-mismatch "the pinned bootstrap image ($label) bakes INNGEST_CLI_VERSION=$shown_v (equal to inngest.tf) but INNGEST_CLI_SHA256=$shown_s differs from inngest_cli_sha256=$tfsha. No destroy has happened. Wait for the auto-authored pin PR (inngest-cli.provenance.md step 7), then re-dispatch."
+  elif [ "$IMAGE_MODE" = tag ]; then
+    refuse image-version-mismatch "the dispatched tag $label bakes INNGEST_CLI_VERSION=$shown_v and INNGEST_CLI_SHA256=$shown_s, which do not carry the expected shapes; inngest.tf pins $tfver. Nothing was deployed."
   else
     refuse image-version-mismatch "the pinned bootstrap image ($label) bakes INNGEST_CLI_VERSION=$shown_v and INNGEST_CLI_SHA256=$shown_s, which do not carry the expected shapes; inngest.tf pins $tfver. No destroy has happened."
   fi
@@ -437,7 +451,7 @@ check_names() {
     || { fault names-extract "cloud-init-inngest.yml must carry exactly one <<'CHKEOF' ... CHKEOF pair with a consistent indent"; return; }
   chk_shape_ok "$body" || { fault names-shape "the CHKEOF body is not the pinned set -euo pipefail plus one doppler|jq|grep|awk pipeline"; return; }
 
-  raw="$(env -u GH_TOKEN -u DOPPLER_TOKEN_INNGEST_FLIP_READ DOPPLER_TOKEN="$tok" timeout 30 doppler secrets --only-names --json -p soleur-inngest -c prd 2>"$errf")" || rc=$?
+  raw="$(child_env DOPPLER_TOKEN="$tok" timeout 30 doppler secrets --only-names --json -p soleur-inngest -c prd 2>"$errf")" || rc=$?
   unset DOPPLER_TOKEN_INNGEST_FLIP_READ tok
   [ "$rc" -eq 0 ] || { fault names-read "the doppler names read failed" "$rc" "$errf"; return; }
   reduced="$(printf '%s' "$raw" | jq -c 'if type == "object" then (keys | map({(.): null}) | add // {}) else error("not an object") end' 2>/dev/null)" \

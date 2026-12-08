@@ -458,7 +458,7 @@ inngest_replace_recheck() {
 # refuse or could not run (the real dispatch would stop there).
 inngest_replace_rehearsal_report() {
   local plan="${1:-}" doc="${2:-}" dest="${GITHUB_STEP_SUMMARY:-}" vf="${RUNNER_TEMP:-}/inngest-preflight-verdicts.txt"
-  local live before n line would=0 faults=0 bad=0 verdicts="" cmd="" why=""
+  local live before n line would=0 faults=0 bad=0 verdicts="" cmd="" why="" have_vf=false idout="" idrc=0
   live="<unreadable>"
   if [[ -n "$doc" && -f "$doc" ]] && jq -e '.servers | arrays' < "$doc" >/dev/null 2>&1; then
     n=$(jq '.servers | length' < "$doc" 2>/dev/null) || n=""
@@ -473,6 +473,7 @@ inngest_replace_rehearsal_report() {
   fi
   before=$(inngest_replace_before_id "$plan")
   if [[ -n "${RUNNER_TEMP:-}" && -f "$vf" ]]; then
+    have_vf=true
     while IFS= read -r line || [[ -n "$line" ]]; do
       [[ -n "$line" ]] || continue
       if [[ "$line" =~ ^[a-z0-9_-]+=(ok|refused|would-refuse|instrument-fault)(:[A-Za-z0-9_-]+)?$ ]]; then
@@ -496,6 +497,12 @@ inngest_replace_rehearsal_report() {
     fi
   elif [[ "$would" -gt 0 || "$faults" -gt 0 ]]; then
     why="${would} interlock(s) would refuse and ${faults} could not run, so a real dispatch would stop before the destroy. Fix them, then re-run the rehearsal."
+  elif [[ "$have_vf" != true || "$bad" -gt 0 ]]; then
+    why="the interlock verdicts are missing or malformed, so this rehearsal cannot say a real dispatch would pass. Re-run the rehearsal."
+  elif idout=$(inngest_replace_identity "$live" "$doc" "$before" 2>&1); idrc=$?; [[ "$idrc" -ne 0 ]]; then
+    # The id-pin the printed command would carry, judged here exactly as the real dispatch judges it (id, name,
+    # label, plan before.id): a command the real dispatch would refuse is never printed.
+    why="the id-pin check would refuse (${idout//$'\n'/ }). Re-run the rehearsal."
   else
     cmd="gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f expected_inngest_server_id=${live} -f reason=\"<why>\""
   fi

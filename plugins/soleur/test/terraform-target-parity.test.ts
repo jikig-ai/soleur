@@ -6121,9 +6121,27 @@ describe("inngest dispatch surfaces after the backstop retirement (#8285 PR B)",
   const NO_GATE_KEYS = ["if", "continue-on-error", "shell", "working-directory", "uses", "with"];
   const PREFLIGHT_SH = "tests/scripts/lib/inngest-replace-preflight.sh";
   const idx = (steps: WfStep[], name: string) => steps.findIndex((s) => s.name === name);
+  // Shell comments are stripped first (a commented copy of a pinned line must never satisfy the pin), and the needle
+  // must occur exactly ONCE in the live text, so a second, weaker copy cannot carry the order assertion either.
+  const shellCode = (text: string) =>
+    text
+      .split("\n")
+      .map((line) => {
+        let q = "";
+        for (let i = 0; i < line.length; i++) {
+          const c = line[i];
+          if (q) { if (c === q) q = ""; else if (c === "\\" && q === '"') i++; continue; }
+          if (c === "'" || c === '"') q = c;
+          else if (c === "#" && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i);
+        }
+        return line;
+      })
+      .join("\n");
   const at = (hay: string, needle: string, what: string) => {
-    const i = hay.indexOf(needle);
+    const code = shellCode(hay);
+    const i = code.indexOf(needle);
     expect(i, `${what}: ${needle}`).toBeGreaterThan(-1);
+    expect(code.indexOf(needle, i + 1), `${what}: exactly one live copy of ${needle}`).toBe(-1);
     return i;
   };
 
@@ -6168,12 +6186,12 @@ describe("inngest dispatch surfaces after the backstop retirement (#8285 PR B)",
     ].map((n) => at(run, n, "plan step"));
     expect([...order].sort((a, b) => a - b), "plan step order").toEqual(order);
     // A rehearsal may carry a recorded REFUSAL to its report, never an instrument fault or any other exit.
-    expect(run, "no blanket plan_only tolerance of the scope --plan exit").not.toMatch(/\|\|\s*\[\[\s*"\$PLAN_ONLY"\s*==\s*true\s*\]\]\s*\|\|\s*exit 1/);
+    expect(shellCode(run), "no blanket plan_only tolerance of the scope --plan exit").not.toMatch(/\|\|\s*\[\[\s*"\$PLAN_ONLY"\s*==\s*true\s*\]\]\s*\|\|\s*exit 1/);
     const apply = steps[ai];
     expect(apply.if, "the apply never runs in a rehearsal").toBe("inputs.plan_only != true");
     const arun = String(apply.run);
     expect(at(arun, "inngest_replace_fetch_servers servers-now.json || exit 1", "apply step")).toBeLessThan(at(arun, "inngest_replace_recheck servers.json servers-now.json || exit 1", "apply step"));
-    expect(at(arun, "inngest_replace_recheck servers.json servers-now.json || exit 1", "apply step")).toBeLessThan(at(arun, "terraform apply", "apply step"));
+    expect(at(arun, "inngest_replace_recheck servers.json servers-now.json || exit 1", "apply step")).toBeLessThan(at(arun, "terraform apply -no-color -input=false tfplan", "apply step"));
     const live = steps.find((s) => String(s.name).startsWith("Post-replace liveness gate"));
     expect(live?.if, "the liveness gate never runs in a rehearsal").toBe("inputs.plan_only != true");
     expect(JSON.stringify(steps.slice(0, idx(steps, "Validate typed confirm (inngest-host-replace)"))), "nothing before the confirm step reads it").not.toContain("inputs.confirm");

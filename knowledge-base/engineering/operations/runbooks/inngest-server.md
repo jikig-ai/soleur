@@ -2915,14 +2915,16 @@ Its log carries one `::notice::[inngest-rehearsal] live_id=<id> before_id=<id> w
 command=<printed|withheld>` line and, when every interlock passed, the real-dispatch command with
 `expected_inngest_server_id` filled in; the step summary repeats both with each verdict. The command is withheld while any
 interlock would refuse or could not run, and when the Hetzner project holds no `soleur-inngest` (a lost host is reborn by
-`apply_target=inngest-host`, never replaced). The inherited-flag step writes the summary only for `done`; every other
-value is a `::warning::` annotation. A real replace is a second, separately approved dispatch of that printed command.
+`apply_target=inngest-host`, never replaced). The inherited-flag step writes the summary and a `::warning::` for `done`; `armed`, `flipping`, an unset flag and any
+value outside the allowlist are `::warning::` annotations; `flushed` logs a plain line (it self-heals). A real replace is a second, separately approved dispatch of that printed command.
 Read the line without the summary:
 `gh run view <run-id> --log | grep -F '[inngest-rehearsal]'`.
 
 **Reading a refusal.** The runner renders `::error::` as `##[error]` in a log, and a step's own script text also lands
 there, so grep the rendered form of the failed steps: `gh run view <run-id> --log-failed | grep -F '##[error]['`. A
-rehearsal's downgraded refusals read `##[warning]would refuse: [`. The annotations themselves:
+rehearsal's job is green, so `--log-failed` shows nothing for it: read its full log instead,
+`gh run view <run-id> --log | grep -F -e '##[warning]would refuse: [' -e '##[error]['` (its downgraded refusals, and a
+plan-derived scope refusal the rehearsal carried to its report). The annotations themselves:
 `gh api repos/jikig-ai/soleur/check-runs/<job-id>/annotations --jq '.[].message'`, with the job id from
 `gh run view <run-id> --json jobs`. When the host was born or replaced but never emitted, the log carries a
 `BOOT_STAGE read:` line with the `scripts/betterstack-query.sh` command for its first failing stage.
@@ -2936,7 +2938,7 @@ rehearsal's downgraded refusals read `##[warning]would refuse: [`. The annotatio
 | `names-floor` | fewer than six admitted names | restore the missing admitted secrets |
 | `id-pin-missing` / `id-pin-mismatch` | the pin is absent, malformed, `none`, or disagrees with state, the live read, or the apply-time re-read (id, name or `app` label) | rehearse again, read the live id from its `[inngest-rehearsal]` line, approve the new printed command; no destroy happened. A `id-pin-mismatch` line's `api_ids=` carries the live ids |
 | `id-pin-unreadable` | the Hetzner server read failed or is not a server list (an instrument fault, never zero servers) | re-run; if it persists, check the Hetzner API status and `HCLOUD_TOKEN` in `prd_terraform` |
-| `instrument-fault` | a read failed (Doppler, crane, the ledger, the plan); never a pass, never downgraded, and a rehearsal stops on it too | re-run; if it persists, the `stage=` in the line says which read (`scope-read`, `scope-plan`, `image-read`, `image-config`, `image-digest`, `crane-install`, `crane-login`, `names-token`, `names-read`, `names-extract`, `names-shape`, `names-exec`, `names-output`). `crane-install` and `crane-login` need github.com and GHCR: during their outage there is no fallback, and no destroy happens |
+| `instrument-fault` | a read failed (Doppler, crane, the ledger, the plan); never a pass, never downgraded, and a rehearsal stops on it too | re-run; if it persists, the `stage=` in the line says which read (`scope-read`, `scope-plan`, `image-read`, `image-config`, `image-digest`, `priv`, `crane-install`, `crane-login`, `names-token`, `names-read`, `names-extract`, `names-shape`, `names-exec`, `names-output`). `crane-install` and `crane-login` need github.com and GHCR: during their outage there is no fallback, and no destroy happens |
 | `xtrace` / `usage` | the preflight was run under shell tracing (a credential is in scope) or with bad arguments | a workflow edit introduced it; revert it |
 
 **What the birth path runs.** `apply_target=inngest-host` runs `scope` (before terraform and on the plan) and the

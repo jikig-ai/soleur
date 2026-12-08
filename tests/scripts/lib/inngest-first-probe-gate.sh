@@ -99,12 +99,12 @@ if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "\`inngest-host-state.sh\` output before re-dispatching:"
     echo ""
     echo '```'
-    echo "doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 30m --grep SOLEUR_INNGEST_BOOT_STAGE"
+    echo "doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since $SINCE --grep SOLEUR_INNGEST_BOOT_STAGE"
     echo '```'
   } >> "$GITHUB_STEP_SUMMARY"
 fi
 # The read command goes to the log too: a step summary has no REST read.
-echo "BOOT_STAGE read: doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 30m --grep SOLEUR_INNGEST_BOOT_STAGE"
+echo "BOOT_STAGE read: doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since $SINCE --grep SOLEUR_INNGEST_BOOT_STAGE (a row with instance_id=unknown cannot satisfy the pin: check the unfiltered inngest-host-state.sh output before re-dispatching)"
 if [ "$verdict_reads" -eq 0 ]; then
   echo "::error::liveness gate: no verdict read completed within 20min of apply (last rc=$last_rc, instrument fault — the host's emission state is UNMEASURED, not confirmed dark). Run the BOOT_STAGE read printed above directly before re-dispatching."
 else

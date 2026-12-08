@@ -531,6 +531,14 @@ row_refused "scope --image-tag: a newer baked image refuses" image-version-misma
 a_has "scope --image-tag NEWER: says inngest.tf on this ref does not yet carry it" "Merge the inngest.tf bump"
 a_lacks "scope --image-tag NEWER: never the replace-path reverted-pin message" "reverted ahead"
 a_has "scope --image-tag: scope itself still reads ok in the same run" "scope=ok"
+runpf "$SCRIPT" "STUB_CONFIG_FILE=$SANDBOX/fx/c-sha.json" -- scope --image-tag "$REAL_TAG"
+row_refused "scope --image-tag: a same-version, different-sha image refuses" image-version-mismatch
+a_has "scope --image-tag SHA: the message is about a deploy" "Nothing was deployed"
+a_lacks "scope --image-tag SHA: never the replace-path wait-for-pin-PR message" "Wait for the auto-authored"
+mkcfg "$SANDBOX/fx/c-badshape.json" "INNGEST_CLI_VERSION=latest" "INNGEST_CLI_SHA256=nothex"
+runpf "$SCRIPT" "STUB_CONFIG_FILE=$SANDBOX/fx/c-badshape.json" -- scope --image-tag "$REAL_TAG"
+row_refused "scope --image-tag SHAPE: non-conforming pins refuse" image-version-mismatch
+a_has "scope --image-tag SHAPE: the message says nothing was deployed" "Nothing was deployed"
 runpf "$SCRIPT" "STUB_DIGEST_RC=1" -- scope --image-tag "$REAL_TAG"
 row_fault "scope --image-tag: crane digest failing -> instrument-fault" image-digest
 runpf "$SCRIPT" "STUB_DIGEST=sha256:short" -- scope --image-tag "$REAL_TAG"
@@ -653,9 +661,9 @@ mkmut leakenv 1 's/^  env -i PATH="\$PATH" HOME=/  env PATH="$PATH" HOME=/' && {
   runpf "$MPATH" "GITHUB_ACTIONS=true" "STUB_REFUSE_LOG=$SANDBOX/ref.leakenv" "STUB_CURL_PAYLOAD=$SANDBOX/fx/payload-bad.tgz" -- image
   a_nonempty "S2/A3: child_env no longer starting from an empty environment is caught (a Tier-B key in curl's environment is logged)" "$SANDBOX/ref.leakenv"
 }
-mkmut leakdop 1 's/env -u GH_TOKEN -u DOPPLER_TOKEN_INNGEST_FLIP_READ DOPPLER_TOKEN=/DOPPLER_TOKEN=/' && {
+mkmut leakdop 1 's/raw="$(child_env DOPPLER_TOKEN=/raw="$(env DOPPLER_TOKEN=/' && {
   runpf "$MPATH" "STUB_REFUSE_LOG=$SANDBOX/ref.leakdop" -- names
-  a_nonempty "D2: removing the env -u strip from the doppler read is caught" "$SANDBOX/ref.leakdop"
+  a_nonempty "D2: running the doppler read outside the empty environment is caught" "$SANDBOX/ref.leakdop"
 }
 
 # Every file seam is ignored under GITHUB_ACTIONS, not only INNGEST_PF_TF: each fixture below would refuse or fault.
@@ -679,6 +687,10 @@ a_has "all prints the scope refusal" "::error::[scope-out-of-ledger]"
 a_has "all still runs image after a scope refusal" "::error::[image-version-mismatch]"
 a_has "all still runs names after a scope refusal" "::error::[foreign-secret-name]"
 if [ "$(cat "$SANDBOX/rt/inngest-preflight-verdicts.txt")" = "$(printf 'scope=refused:scope-out-of-ledger\nimage=refused:image-version-mismatch\nnames=refused:foreign-secret-name')" ]; then pass "verdict file: refusals carry their tag"; else fail "verdict file (refused)" "$(cat "$SANDBOX/rt/inngest-preflight-verdicts.txt")"; fi
+# Worst wins: a later `scope --plan` ok never erases an earlier would-refuse in the same job's verdict file.
+printf 'scope=would-refuse:scope-out-of-ledger\nimage=ok\nnames=ok\n' > "$SANDBOX/rt/inngest-preflight-verdicts.txt"
+runpf "$SCRIPT" "RUNNER_TEMP=$SANDBOX/rt" -- scope --plan "$SANDBOX/fx/p-cpx.json"
+if grep -qx 'scope=would-refuse:scope-out-of-ledger' "$SANDBOX/rt/inngest-preflight-verdicts.txt"; then pass "verdict file: a later ok never erases an earlier would-refuse"; else fail "verdict file (worst wins)" "$(cat "$SANDBOX/rt/inngest-preflight-verdicts.txt")"; fi
 REH=(INNGEST_PREFLIGHT_REHEARSAL=true GITHUB_EVENT_NAME=workflow_dispatch "RUNNER_TEMP=$SANDBOX/rt" "INNGEST_PF_TF=$SANDBOX/fx/tf-bump.tf" "STUB_NAMES_FILE=$SANDBOX/fx/n-x.json" "STUB_CONFIG_FILE=$SANDBOX/fx/c-old.json")
 runpf "$SCRIPT" "${REH[@]}" -- all
 a_rc "D5: rehearsal on a workflow_dispatch downgrades every refusal and exits 0" 0
@@ -704,7 +716,7 @@ runpf "$SCRIPT" "RUNNER_TEMP=$SANDBOX/rt" "STUB_DOP_MODE=rc1" -- names
 if [ "$(grep -c '^names=' "$SANDBOX/rt/inngest-preflight-verdicts.txt")" = 1 ] && grep -q '^names=instrument-fault$' "$SANDBOX/rt/inngest-preflight-verdicts.txt"; then pass "verdict file: a re-run replaces its line, a fault reads instrument-fault"; else fail "verdict file (fault)" "$(cat "$SANDBOX/rt/inngest-preflight-verdicts.txt")"; fi
 runpf "$SCRIPT" "RUNNER_TEMP=$SANDBOX/rt" "INNGEST_PF_TF=$SANDBOX/fx/tf-bump.tf" -- scope
 runpf "$SCRIPT" "RUNNER_TEMP=$SANDBOX/rt" -- scope
-if [ "$(grep -c '^scope=' "$SANDBOX/rt/inngest-preflight-verdicts.txt")" = 1 ] && grep -q '^scope=ok$' "$SANDBOX/rt/inngest-preflight-verdicts.txt"; then pass "verdict file: scope run twice (the plan-step re-run) leaves one current line"; else fail "verdict file (rerun)" "$(cat "$SANDBOX/rt/inngest-preflight-verdicts.txt")"; fi
+if [ "$(grep -c '^scope=' "$SANDBOX/rt/inngest-preflight-verdicts.txt")" = 1 ] && grep -q '^scope=refused:scope-out-of-ledger$' "$SANDBOX/rt/inngest-preflight-verdicts.txt"; then pass "verdict file: scope run twice (the plan-step re-run) leaves one line, and the worse verdict stands"; else fail "verdict file (rerun)" "$(cat "$SANDBOX/rt/inngest-preflight-verdicts.txt")"; fi
 
 # ================================================================ harness: mutants of the script copy
 printf '\n== mutants of the script (each scenario must stop behaving as the real script does)\n'
@@ -738,7 +750,7 @@ if sc_all "$SCRIPT"; then pass "mutant control: the real script satisfies sc_all
 if sc_xtrace "$SCRIPT"; then pass "mutant control: the real script satisfies sc_xtrace"; else fail "mutant control: sc_xtrace" "$RC"; fi
 
 mkmut g1a 1 's/if \[ "\$ledger_hits" != 1 \]; then/if false; then/' && killed "G1 harness (a): dropping the exactly-one-row check is caught by the duplicate-row fixture" sc_dup "$MPATH"
-mkmut g1neg 1 's/if printf .%s. "\$row" | grep -qiE "\$RE_NEGATED"; then/if false; then/' && killed "G1: dropping the negated-sentence check is caught" sc_neg "$MPATH"
+mkmut g1neg 1 's/if \[\[ "\${row,,}" =~ \$RE_NEGATED \]\]; then/if false; then/' && killed "G1: dropping the negated-sentence check is caught" sc_neg "$MPATH"
 mkmut g1b 1 's/if \[ "\$n_sent" != 1 \]; then/if [ "$n_sent" -lt 1 ]; then/' && killed "G1: dropping the exactly-one-sentence check is caught" sc_twosent "$MPATH"
 mkmut g1c 1 's/ || \[ "\$larch" != "\$arch" \]//' && killed "G1 m5: comparing the version only (not the arch) is caught" sc_arch "$MPATH"
 mkmut g1d 1 's/\[ "\$lver" != "\$tfver" \] || //' && killed "G1 m1: comparing the arch only (not the version) is caught" sc_version "$MPATH"
@@ -766,7 +778,7 @@ a_empty "the control stub refusal log stayed empty for the whole run (every stub
 TOTAL=$((passes + fails))
 printf '\n== %d passed, %d failed (%d assertions, %d mutants)\n' "$passes" "$fails" "$TOTAL" "$MUTANTS_RUN"
 # Anti-vacuity floors, reported with printf + exit so a neutered pass()/fail() cannot hide them.
-MIN_ASSERTIONS=250
+MIN_ASSERTIONS=256
 if [ "$passes" -lt "$MIN_ASSERTIONS" ]; then
   printf 'FAIL: assertion floor: only %d assertions passed, floor %d\n' "$passes" "$MIN_ASSERTIONS" >&2
   exit 1

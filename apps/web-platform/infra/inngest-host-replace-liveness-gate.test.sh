@@ -104,7 +104,7 @@ body_report() {
   chk "verdict_reads separates an all-instrument-fault window from a dark host" grep -qF 'verdict_reads' "$f"
   chk "the instrument-fault message says UNMEASURED" grep -qF 'UNMEASURED' "$f"
   chk "the ::error::liveness gate annotation is kept" grep -qF '::error::liveness gate: no SOLEUR_INNGEST_SERVER_PROBE row for iid=' "$f"
-  chk "the BOOT_STAGE betterstack-query guidance is kept" grep -qF 'scripts/betterstack-query.sh --since 30m --grep SOLEUR_INNGEST_BOOT_STAGE' "$f"
+  chk "the BOOT_STAGE betterstack-query guidance is kept" grep -qF 'scripts/betterstack-query.sh --since $SINCE --grep SOLEUR_INNGEST_BOOT_STAGE' "$f"
   chk "set +e comes after the iid resolve (resolve stays errexit-guarded)" \
     bash -c 'a=$(grep -nF "terraform show -json" "$1" | head -1 | cut -d: -f1); b=$(grep -nxF "set +e" "$1" | head -1 | cut -d: -f1); [ -n "$a" ] && [ -n "$b" ] && [ "$a" -lt "$b" ]' _ "$f"
   chk "the iid is read inside INFRA_DIR under doppler" grep -qE '\( *cd "\$INFRA_DIR" *&& *doppler run .*--name-transformer tf-var' "$f"
@@ -222,8 +222,8 @@ run_gate birth "$GOOD_JSON" 0; grep -qF -- '--since 90m --instance-id 4242' "$FW
   && pass "smoke: birth reads a 90m window (an hourly timer on an existing host)" || fail "smoke: birth window: $(cat "$FW/argv.log")"
 # The failing arms (a dark host, an instrument that never reads) under a 1s window.
 DEADLINE_S=1 run_gate birth "$GOOD_JSON" 4; grc=$?
-if [ "$grc" -eq 1 ] && grep -qF '::error::liveness gate: no SOLEUR_INNGEST_SERVER_PROBE row for iid=4242' "$FW/out.log" && grep -qF 'BOOT_STAGE read: doppler run' "$FW/out.log"; then
-  pass "smoke: a host that never emits (rc=4) fails the gate (exit 1) and logs the BOOT_STAGE read"
+if [ "$grc" -eq 1 ] && grep -qF '::error::liveness gate: no SOLEUR_INNGEST_SERVER_PROBE row for iid=4242' "$FW/out.log" && grep -qF 'BOOT_STAGE read: doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 90m --grep SOLEUR_INNGEST_BOOT_STAGE (a row with instance_id=unknown' "$FW/out.log"; then
+  pass "smoke: a host that never emits (rc=4) fails the gate (exit 1) and logs the BOOT_STAGE read with the birth window"
 else fail "smoke: dark host: rc=$grc out=$(head -c 400 "$FW/out.log")"; fi
 DEADLINE_S=1 run_gate replace "$GOOD_JSON" 6; grc=$?
 if [ "$grc" -eq 1 ] && grep -qF 'UNMEASURED' "$FW/out.log" && ! grep -qF 'liveness gate PASSED' "$FW/out.log"; then
