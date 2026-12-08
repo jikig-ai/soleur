@@ -54,6 +54,7 @@
 .github/workflows/scheduled-zot-restart-loop.yml
 .github/workflows/secret-scan.yml
 .github/workflows/shard-balance-watch.yml
+.github/workflows/shell-launch-smoke.yml
 .github/workflows/validate-vector-config.yml
 .github/workflows/vendor-pin-verify.yml
 .github/workflows/wallclock-p90-watch.yml
