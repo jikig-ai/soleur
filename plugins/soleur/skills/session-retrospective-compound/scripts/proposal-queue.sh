@@ -183,7 +183,9 @@ import sys
 ) = sys.argv[1:19]
 
 json_out = (json_out_s == "1")
-ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+# Use with fullmatch only: re.match with a `$` anchor accepts a trailing newline.
+ID_RE = re.compile(r"[A-Za-z0-9._-]+")
+PR_RE = re.compile(r"[1-9][0-9]{0,9}")
 CTRL_RE = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]")
 VALID_CATEGORIES = {
     "workflow",
@@ -205,7 +207,7 @@ def utc_now() -> str:
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 def validate_id(pid: str):
-    if not pid or not ID_RE.match(pid) or ".." in pid or pid in (".", ".."):
+    if not pid or not ID_RE.fullmatch(pid) or ".." in pid or pid in (".", ".."):
         sys.stderr.write(f"proposal-queue: invalid --id '{pid}'\n")
         sys.exit(2)
 
@@ -296,12 +298,15 @@ def check_gated_target(tfile: str):
         sys.exit(2)
     return False, "none"
 
-def append_audit(qdir: str, record: dict):
+_queue_lock_fd = None
+
+def hold_queue_lock(qdir: str):
+    # Takes the queue's .audit.lock and holds it until the process exits (idempotent). A status transition takes it
+    # before reading the proposal, so its status check, proposal write and audit append are one critical section.
+    global _queue_lock_fd
+    if _queue_lock_fd is not None:
+        return
     ensure_queue_dir(qdir)
-    audit_path = os.path.join(qdir, "audit.jsonl")
-    if os.path.islink(audit_path):
-        sys.stderr.write("proposal-queue: symlink audit.jsonl refused\n")
-        sys.exit(2)
     lock_path = os.path.join(qdir, ".audit.lock")
     if os.path.islink(lock_path):
         sys.stderr.write("proposal-queue: symlink .audit.lock refused\n")
@@ -310,17 +315,25 @@ def append_audit(qdir: str, record: dict):
     if hasattr(os, "O_NOFOLLOW"):
         lock_flags |= os.O_NOFOLLOW
     lock_fd = os.open(lock_path, lock_flags, 0o600)
-    with os.fdopen(lock_fd, "w") as lfh:
-        fcntl.flock(lfh.fileno(), fcntl.LOCK_EX)
-        app_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
-        if hasattr(os, "O_NOFOLLOW"):
-            app_flags |= os.O_NOFOLLOW
-        afd = os.open(audit_path, app_flags, 0o644)
-        line = (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
-        try:
-            os.write(afd, line)
-        finally:
-            os.close(afd)
+    fcntl.flock(lock_fd, fcntl.LOCK_EX)
+    _queue_lock_fd = lock_fd
+
+def append_audit(qdir: str, record: dict):
+    ensure_queue_dir(qdir)
+    audit_path = os.path.join(qdir, "audit.jsonl")
+    if os.path.islink(audit_path):
+        sys.stderr.write("proposal-queue: symlink audit.jsonl refused\n")
+        sys.exit(2)
+    hold_queue_lock(qdir)
+    app_flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+    if hasattr(os, "O_NOFOLLOW"):
+        app_flags |= os.O_NOFOLLOW
+    afd = os.open(audit_path, app_flags, 0o644)
+    line = (json.dumps(record, sort_keys=True) + "\n").encode("utf-8")
+    try:
+        os.write(afd, line)
+    finally:
+        os.close(afd)
 
 def parse_proposal(path: str):
     with open(path, "r", encoding="utf-8") as fh:
@@ -384,7 +397,7 @@ if subcmd == "enqueue":
         sys.stderr.write(f"proposal-queue: invalid --reviewed-coverage '{cov}'\n")
         sys.exit(2)
     rid = run_id or "none"
-    if rid != "none" and not ID_RE.match(rid):
+    if rid != "none" and not ID_RE.fullmatch(rid):
         sys.stderr.write(f"proposal-queue: invalid --run-id '{rid}'\n")
         sys.exit(2)
     if not title or not body_file:
@@ -496,6 +509,7 @@ elif subcmd == "decide":
     if not os.path.isfile(prop_path) or os.path.islink(prop_path):
         sys.stderr.write(f"proposal-queue: proposal '{prop_id}' not found\n")
         sys.exit(2)
+    hold_queue_lock(queue_dir)
     meta, body = parse_proposal(prop_path)
     old_status = meta.get("status", "pending-operator")
     if old_status != "pending-operator":
@@ -563,7 +577,7 @@ elif subcmd == "apply":
     # The one transition apply makes: approved -> applied. No headless refusal here: apply records a merged PR
     # against an approval the operator already gave and grants none (CTO ruling E3).
     validate_id(prop_id)
-    if not re.match(r"^[1-9][0-9]{0,9}$", pr_number):
+    if not PR_RE.fullmatch(pr_number):
         sys.stderr.write("proposal-queue: apply requires --pr <N>, the merged PR number\n")
         sys.exit(2)
     if not rationale:
@@ -573,6 +587,7 @@ elif subcmd == "apply":
     if not os.path.isfile(prop_path) or os.path.islink(prop_path):
         sys.stderr.write(f"proposal-queue: proposal '{prop_id}' not found\n")
         sys.exit(2)
+    hold_queue_lock(queue_dir)  # a second concurrent apply waits here, then reads `applied` and is refused
     meta, body = parse_proposal(prop_path)
     old_status = meta.get("status", "pending-operator")
     if old_status != "approved":
