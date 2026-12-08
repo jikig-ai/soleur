@@ -705,9 +705,10 @@ run_mutation() {
     fail "$mb baseline must FAIL before mutation" "baseline exit=$base_rc (expected 1) for $ledger"
     return
   fi
-  local mb_safe="${mb//\//_}"
-  local mutated="$TMPDIR_TEST/mutated_${mb_safe}.py"
-  sed "/# MUTATION-TARGET: ${marker} start/,/# MUTATION-TARGET: ${marker} end/d" "$SUT" > "$mutated"
+  local mutated="$TMPDIR_TEST/mutated_marker_${marker}.py"
+  if [[ ! -f "$mutated" ]]; then
+    sed "/# MUTATION-TARGET: ${marker} start/,/# MUTATION-TARGET: ${marker} end/d" "$SUT" > "$mutated"
+  fi
   score_mutant "$mb" "$marker" "deleting the branch" "$mutated" "$repo" "$ledger"
 }
 
@@ -715,9 +716,11 @@ run_mutation() {
 # run_mutation_sed. The mutant must compile and must exit 0 on a fixture the baseline FAILs.
 score_mutant() {
   local mb="$1" marker="$2" how="$3" mutated="$4" repo="$5" ledger="$6"
-  if ! python3 -c "import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)" "$mutated" "${mutated}c" >/dev/null 2>&1; then
-    fail "$mb mutated script must still compile" "syntax error after ${how} ($marker)"
-    return
+  if [[ ! -f "${mutated}c" ]]; then
+    if ! python3 -c "import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)" "$mutated" "${mutated}c" >/dev/null 2>&1; then
+      fail "$mb mutated script must still compile" "syntax error after ${how} ($marker)"
+      return
+    fi
   fi
   local mut_rc=0
   python3 "${mutated}c" --repo-sweep --repo-root "$repo" --ledger "$ledger" --today "$TODAY" >/dev/null 2>&1 || mut_rc=$?
@@ -1593,7 +1596,19 @@ import datetime, json, sys
 led = json.load(open(sys.argv[1]))
 dates = [r["at_rest"]["exception"]["expires_on"] for r in led["stores"] if "exception" in r.get("at_rest", {})]
 dates += [c["in_transit"]["exception"]["expires_on"] for c in led["connections"] if "exception" in c.get("in_transit", {})]
-print(datetime.date.fromisoformat(max(dates)) - datetime.timedelta(days=90) if dates else sys.argv[2])
+dates += [c["in_transit"]["pqc_exception"]["expires_on"] for c in led["connections"] if "pqc_exception" in c.get("in_transit", {})]
+candidates = []
+if dates:
+    candidates.append(datetime.date.fromisoformat(max(dates)) - datetime.timedelta(days=90))
+for r in led["stores"]:
+    ro = r.get("at_rest", {}).get("retrieved_on")
+    if ro:
+        candidates.append(datetime.date.fromisoformat(ro))
+for p in led.get("providers", []):
+    ro = p.get("retrieved_on")
+    if ro:
+        candidates.append(datetime.date.fromisoformat(ro))
+print(max(candidates).isoformat() if candidates else sys.argv[2])
 PY
 )"
 run_case_reports "WC-30 the real ledger with the web-2 row flipped to luks passes on the REAL tree (--today $WC30_TODAY)" 0 \
@@ -2069,6 +2084,7 @@ def legal(repo, mirror=None):
         w(repo / "plugins/soleur/docs/pages/legal/privacy-policy.md", mirror)
 # repos
 legal(root / "pm")                                   # canonical only, no mirror tree
+w(root / "pm/apps/demo/conn.ts", "export const demoConn = true;\n")
 legal(root / "mirror-bad", mirror="# Privacy Policy\n\nNo matching sentence here.\n")
 legal(root / "mirror-ok", mirror=PP)
 w(root / "mirror-ok/docs/other/privacy-policy.md", PP)  # same name, outside docs/legal/
@@ -2102,7 +2118,7 @@ def conn(name, cert, disclosed, expires=None):
     if expires:
         it["exception"] = {"justification": "fixture exception row for a cert-off link", "tracking_issue": "#2",
                            "reevaluate_when": "never -- fixture row", "expires_on": expires}
-    return {"connection": name, "enforced_at": "fixture", "in_transit": it}
+    return {"connection": name, "enforced_at": "apps/demo/conn.ts", "in_transit": it}
 def ledger(name, stores=(), conns=()):
     stores = list(stores)
     w(root / f"{name}.json", json.dumps({"schema_version": 1, "store_classes": {}, "non_store_types": [],
@@ -2222,8 +2238,9 @@ run_case_counted "G1-27 a cert-on connection with NO disclosed_as key claims not
 run_case_counted "G1-28 plaintext row whose anchor is missing from the mirror -> one FAIL, no traceback" 1 "fixture.exc_claim disclosed_as docs/legal/privacy-policy.md:Anchor Alpha does not resolve in the published mirror" 1 --repo-sweep --repo-root "$G_ROOT/mirror-bad" --ledger "$G_ROOT/g1-19.json" --today "$TODAY"
 run_case_counted "G1-29 an exception block on a luks row (needs none) -> FAIL" 1 "hcloud_volume.git_data_luks carries an exception block but needs none (mechanism luks)" 1 --repo-sweep --repo-root "$G_ROOT/luks" --ledger "$G_ROOT/g1-29.json" --today "$TODAY"
 run_case_counted "G1-30 a docs/legal file that does not exist -> FAIL names the path" 1 "docs/legal/no-such-file.md does not exist" 1 --repo-sweep --repo-root "$G_ROOT/pm" --ledger "$G_ROOT/g1-30.json" --today "$TODAY"
-run_case_counted "G1-31 a citation through a symlinked directory under docs/legal/ -> FAIL" 1 "fixture.pm_symdir disclosed_as docs/legal/sub/privacy-policy.md:Anchor Alpha must cite" 1 --repo-sweep --repo-root "$G_ROOT/symdir" --ledger "$G_ROOT/g1-31.json" --today "$TODAY"
-run_case_counted "G1-32 a citation of a symlinked file under docs/legal/ -> FAIL" 1 "fixture.pm_symleaf disclosed_as docs/legal/leaf.md:Anchor Alpha must cite" 1 --repo-sweep --repo-root "$G_ROOT/symdir" --ledger "$G_ROOT/g1-32.json" --today "$TODAY"
+# symdir holds two symlinks (sub + leaf.md), so Guard 1's fail-closed corpus symlink walk adds 2 FAILs alongside the 1 disclosed_as FAIL (total 3).
+run_case_counted "G1-31 a citation through a symlinked directory under docs/legal/ -> FAIL" 1 "fixture.pm_symdir disclosed_as docs/legal/sub/privacy-policy.md:Anchor Alpha must cite" 3 --repo-sweep --repo-root "$G_ROOT/symdir" --ledger "$G_ROOT/g1-31.json" --today "$TODAY"
+run_case_counted "G1-32 a citation of a symlinked file under docs/legal/ -> FAIL" 1 "fixture.pm_symleaf disclosed_as docs/legal/leaf.md:Anchor Alpha must cite" 3 --repo-sweep --repo-root "$G_ROOT/symdir" --ledger "$G_ROOT/g1-32.json" --today "$TODAY"
 run_case_counted "G1-20 plaintext row: only a SECOND occurrence of the anchor asserts encryption -> FAIL" 1 "fixture.exc_claim disclosed_as docs/legal/privacy-policy.md:Anchor Alpha asserts encryption" 1 --repo-sweep --repo-root "$G_ROOT/multi" --ledger "$G_ROOT/g1-19.json" --today "$TODAY"
 
 # Guard 2 matrix
@@ -2823,10 +2840,588 @@ run_mutation "MB-B3" "MB-B3" "$BM_V8" "$BM_ROOT/bm1.json"
 run_mutation "MB-B4" "MB-B4" "$BM_V9" "$BM_ROOT/bm1.json"
 run_mutation "MB-B5" "MB-B5" "$BM_V10" "$BM_ROOT/bm1.json"
 
+# ===========================================================================
+# PQC Wave 0 (#13767 / ADR-343): Guards 1-4 (PQC-* + MB-P1..MB-P7)
+# Batched synthetic fixture generator — zero literal production paths.
+# ===========================================================================
+PQC_FIXTURE="$TMPDIR_TEST/pqc"
+assert_fixture_dir "$PQC_FIXTURE"
+python3 - "$PQC_FIXTURE" "$TODAY" "$D45" "$D91" <<'PY'
+import datetime, json, os, sys
+from pathlib import Path
+
+pqc_fixture = Path(sys.argv[1])
+today_s, d45, d91 = sys.argv[2], sys.argv[3], sys.argv[4]
+today_d = datetime.date.fromisoformat(today_s)
+d165 = (today_d - datetime.timedelta(days=165)).isoformat()
+d166 = (today_d - datetime.timedelta(days=166)).isoformat()
+d180 = (today_d - datetime.timedelta(days=180)).isoformat()
+d181 = (today_d - datetime.timedelta(days=181)).isoformat()
+
+def w(rel, content):
+    p = pqc_fixture / rel
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_text(content, encoding="utf-8")
+
+def jw(rel, obj):
+    w(rel, json.dumps(obj, indent=1))
+
+def mk_base_files(sub):
+    w(f"{sub}/apps/demo/conn.ts", "export const demoConn = true;\n")
+    w(f"{sub}/apps/demo/a.ts", "export const a = 1;\n")
+    w(f"{sub}/apps/demo/b.ts", "export const b = 2;\n")
+    w(f"{sub}/apps/demo/envelope.ts", 'const ALG = "aes-256-gcm";\nexport const c = createCipheriv(ALG, k, iv, { authTagLength: 16 });\n')
+    w(f"{sub}/apps/demo/envelope-commented.ts", '// createCipheriv(ALG, k, iv, { authTagLength: 16 })\nexport const noop = 1;\n')
+    w(f"{sub}/apps/demo/envelope.test.ts", 'export const t = createCipheriv(ALG, k, iv, { authTagLength: 16 });\n')
+    w(f"{sub}/apps/demo/prim.ts", "export const verifySig = true;\n")
+    w(f"{sub}/scripts/fake-ledger.json", '{"anchor": "createCipheriv(ALG, k, iv, { authTagLength: 16 })"}\n')
+
+def mk_base_ledger(stores=(), conns=(), prims=None, provs=None, store_classes=None):
+    stores = list(stores)
+    sc = store_classes if store_classes is not None else {}
+    non_iac = [s["store"] for s in stores if not (s["store"].split(".", 1)[0] in sc)]
+    obj = {
+        "schema_version": 1,
+        "store_classes": sc,
+        "non_store_types": ["hcloud_volume_attachment", "random_password", "doppler_secret"] if sc else [],
+        "non_iac_stores": non_iac,
+        "stores": stores,
+        "connections": list(conns),
+    }
+    if prims is not None:
+        obj["asymmetric_primitives"] = list(prims)
+    if provs is not None:
+        obj["providers"] = list(provs)
+    return obj
+
+def mk_env_store(name="demo.env", mech="app-layer-envelope:aes-256-gcm", ev="apps/demo/envelope.ts:createCipheriv(ALG, k, iv, { authTagLength: 16 })",
+                 disclosed="not-publicly-claimed", pqc_status="symmetric-256-grover-safe", bits=256):
+    ar = {
+        "mechanism": mech,
+        "evidence": ev,
+        "defends_against": "a database dump without the separate master key",
+        "does_not_defend": "a compromised runtime container holding the key in memory",
+        "disclosed_as": disclosed,
+        "live_verification": "unavailable:synthetic fixture store",
+    }
+    if pqc_status is not None:
+        ar["pqc_status"] = pqc_status
+    if bits is not None:
+        ar["symmetric_key_bits"] = bits
+    return {"store": name, "kind": "secret-store", "at_rest": ar}
+
+def mk_conn(name="demo link", enforced="apps/demo/conn.ts", cert="on", disclosed="not-publicly-claimed",
+            min_tls="1.2", pqc_kex="vendor-blocked", pqc_ev="Vendor-managed TLS KEX tracked in fixture",
+            exc=None, pqc_exc=None):
+    it = {
+        "tls": "TLS 1.2+" if cert == "on" else "none",
+        "cert_verification": cert,
+        "does_not_defend": "a compromised endpoint holding session keys",
+        "disclosed_as": disclosed,
+    }
+    if min_tls is not None:
+        it["min_tls_version"] = min_tls
+    if pqc_kex is not None:
+        it["pqc_kex"] = pqc_kex
+    if pqc_ev is not None:
+        it["pqc_evidence"] = pqc_ev
+    if exc is not None:
+        it["exception"] = exc
+    if pqc_exc is not None:
+        it["pqc_exception"] = pqc_exc
+    return {"connection": name, "enforced_at": enforced, "in_transit": it}
+
+def mk_exc(expires=d45, issue="#9001"):
+    return {
+        "justification": "Synthetic fixture exception justification text",
+        "tracking_issue": issue,
+        "reevaluate_when": "Synthetic fixture condition is met",
+        "expires_on": expires,
+    }
+
+def mk_prim(name="demo.sig", pqc_status="classical-only", enforced="apps/demo/prim.ts", disclosed="not-publicly-claimed"):
+    return {
+        "primitive": name,
+        "class": "class-c-signature-pki",
+        "algorithm": "Ed25519",
+        "pqc_status": pqc_status,
+        "enforced_at": enforced,
+        "does_not_defend": "a real-time CRQC forging classical signatures",
+        "disclosed_as": disclosed,
+    }
+
+# --- Guard 1 fixtures ---
+mk_base_files("g1-canon")
+w("g1-canon/docs/legal/privacy-policy.md", "# Privacy\n- Transport anchor line: traffic uses X25519MLKEM768.\n")
+w("g1-canon/plugins/soleur/docs/pages/legal/privacy-policy.md", "# Privacy\n- Transport anchor line: traffic uses TLS.\n")
+jw("g1-canon.json", mk_base_ledger(conns=[mk_conn(
+    disclosed="docs/legal/privacy-policy.md:Transport anchor line",
+    pqc_kex="classical-exception", pqc_exc=mk_exc(),
+)]))
+
+mk_base_files("g1-mirror")
+w("g1-mirror/docs/legal/privacy-policy.md", "# Privacy\n- Transport anchor line: traffic uses TLS.\n")
+w("g1-mirror/plugins/soleur/docs/pages/legal/privacy-policy.md", "# Privacy\n- Transport anchor line: traffic is quantum resistant.\n")
+jw("g1-mirror.json", mk_base_ledger(conns=[mk_conn(
+    disclosed="docs/legal/privacy-policy.md:Transport anchor line",
+    pqc_kex="classical-exception", pqc_exc=mk_exc(),
+)]))
+
+mk_base_files("g1-unlinked")
+w("g1-unlinked/docs/legal/privacy-policy.md", "# Privacy\n- Transport anchor line: traffic uses TLS.\n")
+w("g1-unlinked/docs/legal/sub/extra.md", "# Extra\nOur platform is post-quantum ready.\n")
+jw("g1-unlinked.json", mk_base_ledger(conns=[mk_conn()]))
+
+mk_base_files("g1-sym")
+w("g1-sym/docs/legal/privacy-policy.md", "# Privacy\n- Clean line.\n")
+os.symlink("privacy-policy.md", pqc_fixture / "g1-sym/docs/legal/linked.md")
+jw("g1-sym.json", mk_base_ledger(conns=[mk_conn()]))
+
+# Normalization evasion fixtures
+for tag, body in (
+    ("norm-under", "Uses _PQC_ everywhere."),
+    ("norm-bold", "Uses **post**-quantum crypto."),
+    ("norm-dash", "Uses post\u2013quantum crypto."),
+    ("norm-html", "Uses &#80;QC and <span>post</span>-quantum."),
+):
+    mk_base_files(f"g1-{tag}")
+    w(f"g1-{tag}/docs/legal/privacy-policy.md", f"# Privacy\n- Transport anchor line: {body}\n")
+    jw(f"g1-{tag}.json", mk_base_ledger(conns=[mk_conn(
+        disclosed="docs/legal/privacy-policy.md:Transport anchor line",
+        pqc_kex="classical-exception", pqc_exc=mk_exc(),
+    )]))
+
+# Adjacent-line bleed fixtures (line 1 cited by grover-safe store, line 2 is 66 chars away)
+mk_base_files("g1-adj-fail")
+w("g1-adj-fail/docs/legal/privacy-policy.md",
+  "- **At rest:** User keys are encrypted with AES-256-GCM before storage.\n"
+  "- **Other:** Session traffic uses post-quantum encryption.\n")
+jw("g1-adj-fail.json", mk_base_ledger(stores=[mk_env_store(
+    disclosed="docs/legal/privacy-policy.md:User keys are encrypted with AES-256-GCM before storage"
+)]))
+
+mk_base_files("g1-adj-pass")
+w("g1-adj-pass/docs/legal/privacy-policy.md",
+  "- **At rest:** User keys use AES-256-GCM (quantum-resistant symmetric cipher).\n"
+  "- **In transit:** Browser traffic uses TLS 1.3.\n")
+jw("g1-adj-pass.json", mk_base_ledger(
+    stores=[mk_env_store(disclosed="docs/legal/privacy-policy.md:User keys use AES-256-GCM")],
+    conns=[mk_conn(
+        disclosed="docs/legal/privacy-policy.md:Browser traffic uses TLS 1.3",
+        pqc_kex="classical-exception", pqc_exc=mk_exc(),
+    )],
+))
+
+# Grover-safe store citing ML-KEM / quantum-safe -> FAIL
+mk_base_files("g1-grover-mlkem")
+w("g1-grover-mlkem/docs/legal/privacy-policy.md", "- **At rest:** User keys use AES-256-GCM and ML-KEM.\n")
+jw("g1-grover-mlkem.json", mk_base_ledger(stores=[mk_env_store(
+    disclosed="docs/legal/privacy-policy.md:User keys use AES-256-GCM"
+)]))
+
+mk_base_files("g1-grover-qsafe")
+w("g1-grover-qsafe/docs/legal/privacy-policy.md", "- **At rest:** User keys use quantum-safe AES-256-GCM.\n")
+jw("g1-grover-qsafe.json", mk_base_ledger(stores=[mk_env_store(
+    disclosed="docs/legal/privacy-policy.md:User keys use quantum-safe AES-256-GCM"
+)]))
+
+# Store consistency contradictions
+mk_base_files("g1-consist")
+jw("g1-pt-contra.json", mk_base_ledger(stores=[{
+    "store": "demo.pt", "kind": "secret-store", "at_rest": {
+        "mechanism": "plaintext-exception",
+        "defends_against": "nothing at rest in fixture",
+        "does_not_defend": "disk compromise in fixture",
+        "disclosed_as": "not-publicly-claimed",
+        "live_verification": "unavailable:fixture",
+        "pqc_status": "symmetric-256-grover-safe",
+        "symmetric_key_bits": 256,
+        "exception": mk_exc(),
+    }
+}]))
+jw("g1-bits-128.json", mk_base_ledger(stores=[mk_env_store(bits=128)]))
+jw("g1-bits-missing.json", mk_base_ledger(stores=[mk_env_store(bits=None)]))
+
+# MB-P2 polarity & inverse n/a consistency fixtures
+mk_base_files("g1-p2")
+jw("g1-p2-missing-exc.json", mk_base_ledger(conns=[mk_conn(pqc_kex="classical-exception", pqc_exc=None)]))
+jw("g1-p2-vendor-exc.json", mk_base_ledger(conns=[mk_conn(pqc_kex="vendor-blocked", pqc_exc=mk_exc())]))
+jw("g1-p2-na-on.json", mk_base_ledger(conns=[mk_conn(cert="on", pqc_kex="n/a-plaintext-exception", min_tls="1.2")]))
+jw("g1-p2-tls-mismatch.json", mk_base_ledger(conns=[
+    mk_conn(name="c1", min_tls="1.2", pqc_kex="hybrid-mlkem"),
+    mk_conn(name="c2", min_tls="1.3", pqc_kex="hybrid-sntrup"),
+    mk_conn(name="c3", cert="on", min_tls="none", pqc_kex="vendor-blocked"),
+]))
+
+# Non-canonical must-PASS Guard 1
+mk_base_files("g1-pass")
+w("g1-pass/docs/legal/privacy-policy.md",
+  "- **At rest:** User keys use AES-256-GCM (Grover quantum-resistant symmetric cipher).\n"
+  "- **In transit:** Edge links negotiate X25519MLKEM768 quantum-resistant key exchange.\n"
+  "- **Escrow:** Recovery keys use age1pq1 hybrid ML-KEM-768+X25519.\n")
+w("g1-pass/plugins/soleur/docs/pages/legal/privacy-policy.md",
+  "- **At rest:** User keys use AES-256-GCM (Grover quantum-resistant symmetric cipher).\n"
+  "- **In transit:** Edge links negotiate X25519MLKEM768 quantum-resistant key exchange.\n"
+  "- **Escrow:** Recovery keys use age1pq1 hybrid ML-KEM-768+X25519.\n")
+jw("g1-pass.json", mk_base_ledger(
+    stores=[mk_env_store(disclosed="docs/legal/privacy-policy.md:User keys use AES-256-GCM")],
+    conns=[mk_conn(min_tls="1.3", pqc_kex="hybrid-mlkem", disclosed="docs/legal/privacy-policy.md:Edge links negotiate X25519MLKEM768")],
+    prims=[mk_prim(pqc_status="hybrid-pqc", disclosed="docs/legal/privacy-policy.md:Recovery keys use age1pq1")],
+))
+
+# --- Guard 2 fixtures ---
+CP_GOOD = """---
+last_updated: 2026-12-08
+---
+<!-- | Spoofed Vendor | SIGNED | 2026-01-01 | EU | EU | comment spoof | -->
+# Compliance Posture
+
+## Vendor DPA Status
+
+Source: fixture-memo.md
+
+| Vendor | DPA Status | Notes |
+|---|---|---|
+| Hetzner Online GmbH | SIGNED | Hosting |
+| Doppler Inc | AUTO (MSA + DPA addendum — verification pending) | Secrets |
+| [GitHub Inc](https://example.invalid/gh) | **PENDING** | Mentions Sentry in notes only |
+| Better Stack s.r.o. | NOT EXECUTED — no Art. 28(3) [2026-09-03: previously read "PENDING"] | Logs |
+| Proton AG | NOT EXECUTED — quoted "Name \\| Proton AG \\| Legal" — not PENDING | Email |
+| Plausible Analytics (Plausible Insights OÜ) | PENDING | Analytics |
+
+## Active Compliance Items
+| Item | Status |
+|---|---|
+| Demo | OPEN |
+"""
+
+EXP_GOOD = """---
+last_updated: 2026-12-08
+---
+# Expenses
+
+## Recurring
+
+| Service | Provider | Category | Amount | Status | Notes |
+|---|---|---|---|---|---|
+| Server | Hetzner | hosting | 10.00 | active | ok |
+| Team | GitHub | dev-tools | 4.00 | active | ok |
+| Code Quality | GitHub | dev-tools | 50.00 | `retired` | trailing retired row |
+| Secrets | Doppler | secrets | 0.00 | free-tier | ok |
+| Logs | Better Stack | obs | 20.00 | active | ok |
+| Mail | Proton | email | 14.00 | active | ok |
+| Errors | Sentry | obs | 50.00 | active | ok |
+| DeadSvc | RetiredVendor | saas | 5.00 | `retired` | retired only |
+
+## One-Time
+| Service | Provider | Category | Amount | Status | Notes |
+|---|---|---|---|---|---|
+| Reg | OneTimeOnly | domain | 10.00 | active | must not bleed into Recurring |
+"""
+
+def mk_g2_repo(sub, cp=CP_GOOD, exp=EXP_GOOD):
+    mk_base_files(sub)
+    if cp is not None:
+        w(f"{sub}/knowledge-base/legal/compliance-posture.md", cp)
+    if exp is not None:
+        w(f"{sub}/knowledge-base/operations/expenses.md", exp)
+
+def mk_prov(name="Hetzner", tier="tier-1", cp_key="Hetzner Online GmbH", dpa="signed", ro=today_s, exp_p=None):
+    row = {
+        "provider": name, "tier": tier, "compliance_posture_key": cp_key,
+        "dpa_status": dpa, "retrieved_on": ro,
+    }
+    if exp_p is not None:
+        row["expenses_provider"] = exp_p
+    return row
+
+mk_g2_repo("g2-ok")
+jw("g2-pass.json", mk_base_ledger(provs=[
+    mk_prov("Hetzner", "tier-1", "Hetzner Online GmbH", "signed"),
+    mk_prov("Doppler", "tier-1", "Doppler Inc", "auto-verification-pending"),
+    mk_prov("GitHub", "tier-1", "GitHub Inc", "pending"),
+    mk_prov("Better Stack", "tier-1", "Better Stack s.r.o.", "not-executed"),
+    mk_prov("Proton AG", "tier-1", "Proton AG", "not-executed", exp_p="Proton"),
+    mk_prov("Sentry", "tier-1", "not-in-dpa-table", "not-in-dpa-table"),
+    mk_prov("Plausible", "tier-2", "Plausible Analytics (Plausible Insights OÜ)", "pending"),
+]))
+jw("g2-dpa-launder.json", mk_base_ledger(provs=[
+    mk_prov("Better Stack", "tier-1", "Better Stack s.r.o.", "pending"),
+]))
+jw("g2-proton-launder.json", mk_base_ledger(provs=[
+    mk_prov("Proton AG", "tier-1", "Proton AG", "signed", exp_p="Proton"),
+]))
+jw("g2-dodge-hetzner.json", mk_base_ledger(provs=[
+    mk_prov("Hetzner Cloud", "tier-1", "not-in-dpa-table", "not-in-dpa-table", exp_p="Hetzner"),
+]))
+jw("g2-dodge-collapsed.json", mk_base_ledger(provs=[
+    mk_prov("BetterStack", "tier-1", "not-in-dpa-table", "not-in-dpa-table", exp_p="Better Stack"),
+    mk_prov("ProtonMail", "tier-1", "not-in-dpa-table", "not-in-dpa-table", exp_p="Proton"),
+    mk_prov("MailProxy", "tier-1", "not-in-dpa-table", "not-in-dpa-table", exp_p="Proton"),
+]))
+jw("g2-retired-only.json", mk_base_ledger(provs=[
+    mk_prov("RetiredVendor", "tier-1", "not-in-dpa-table", "not-in-dpa-table"),
+]))
+jw("g2-onetime-bleed.json", mk_base_ledger(provs=[
+    mk_prov("OneTimeOnly", "tier-1", "not-in-dpa-table", "not-in-dpa-table"),
+]))
+jw("g2-future.json", mk_base_ledger(provs=[mk_prov(ro="2099-01-01")]))
+jw("g2-age-165.json", mk_base_ledger(provs=[mk_prov(ro=d165)]))
+jw("g2-age-166.json", mk_base_ledger(provs=[mk_prov(ro=d166)]))
+jw("g2-age-180.json", mk_base_ledger(provs=[mk_prov(ro=d180)]))
+jw("g2-age-181.json", mk_base_ledger(provs=[mk_prov(ro=d181)]))
+
+mk_g2_repo("g2-missing-cp", cp=None)
+mk_g2_repo("g2-sym-exp", exp=None)
+w("g2-sym-exp/outside-exp.md", EXP_GOOD)
+(pqc_fixture / "g2-sym-exp/knowledge-base/operations").mkdir(parents=True, exist_ok=True)
+os.symlink("../../outside-exp.md", pqc_fixture / "g2-sym-exp/knowledge-base/operations/expenses.md")
+mk_g2_repo("g2-dup-vendor", cp=CP_GOOD.replace("| Proton AG |", "| Hetzner Online GmbH | SIGNED | dup |\n| Proton AG |"))
+
+# --- Guard 3 fixtures ---
+mk_base_files("g3-ok")
+os.symlink("conn.ts", pqc_fixture / "g3-ok/apps/demo/conn-link.ts")
+jw("g3-zero-path.json", mk_base_ledger(conns=[mk_conn(enforced="docs/legal/privacy-policy.md prose only")]))
+jw("g3-missing-second.json", mk_base_ledger(conns=[mk_conn(enforced="apps/demo/a.ts, apps/demo/ghost.ts")]))
+jw("g3-quoted-broken.json", mk_base_ledger(conns=[mk_conn(enforced='"apps/demo/ghost.ts"')]))
+jw("g3-brace.json", mk_base_ledger(conns=[mk_conn(enforced="apps/demo/{a,b}.ts")]))
+jw("g3-escape.json", mk_base_ledger(conns=[
+    mk_conn(name="c-dotdot", enforced="apps/demo/../etc/hosts"),
+    mk_conn(name="c-sym", enforced="apps/demo/conn-link.ts"),
+]))
+jw("g3-prim-missing.json", mk_base_ledger(prims=[mk_prim(enforced="apps/demo/missing-prim.ts")]))
+jw("g3-env-comment.json", mk_base_ledger(stores=[mk_env_store(
+    ev="apps/demo/envelope-commented.ts:createCipheriv(ALG, k, iv, { authTagLength: 16 })"
+)]))
+jw("g3-env-selfcert.json", mk_base_ledger(stores=[mk_env_store(
+    ev="scripts/fake-ledger.json:createCipheriv(ALG, k, iv, { authTagLength: 16 })"
+)]))
+jw("g3-env-bad.json", mk_base_ledger(stores=[
+    mk_env_store(name="e1", mech="app-layer-envelope:   "),
+    mk_env_store(name="e2", ev="apps/demo/envelope.ts"),
+    mk_env_store(name="e3", ev="apps/demo/envelope.ts:short"),
+    mk_env_store(name="e4", ev="apps/demo/envelope.test.ts:createCipheriv(ALG, k, iv, { authTagLength: 16 })"),
+]))
+jw("g3-pass.json", mk_base_ledger(
+    stores=[mk_env_store()],
+    conns=[mk_conn(enforced="apps/demo/a.ts: (SDK_URL=${sdk_url}); https://example.invalid/apps/nope.ts; apps/demo/b.ts")],
+    prims=[mk_prim()],
+))
+
+# --- Guard 4 fixtures (LUKS weak cipher/key-size) ---
+LUKS_TF = """
+resource "hcloud_volume" "demo_vol" { name = "demo" }
+resource "hcloud_volume_attachment" "demo_att" { volume_id = hcloud_volume.demo_vol.id }
+resource "random_password" "demo_pw" { length = 32 }
+resource "doppler_secret" "demo_sec" { value = random_password.demo_pw.result }
+"""
+LUKS_LEDGER = mk_base_ledger(
+    stores=[{
+        "store": "hcloud_volume.demo_vol",
+        "kind": "guest-luks-volume",
+        "device_binding": {
+            "volume": "hcloud_volume.demo_vol",
+            "attachment": "hcloud_volume_attachment.demo_att",
+            "mapper": "demo-map",
+        },
+        "at_rest": {
+            "mechanism": "luks",
+            "defends_against": "a seized block volume without the passphrase",
+            "does_not_defend": "root on the running unlocked host",
+            "disclosed_as": "not-publicly-claimed",
+            "live_verification": "unavailable:fixture",
+            "pqc_status": "unverified",
+        },
+    }],
+    store_classes={"hcloud_volume": {"kind": "guest-luks-volume", "mechanisms": ["luks", "plaintext-exception"]}},
+)
+jw("g4-luks.json", LUKS_LEDGER)
+
+def mk_luks_repo(sub, prov_rel, prov_body, extra_files=()):
+    w(f"{sub}/apps/demo/infra/luks.tf", LUKS_TF)
+    w(f"{sub}/apps/demo/infra/{prov_rel}", prov_body)
+    for rel, body in extra_files:
+        w(f"{sub}/apps/demo/infra/{rel}", body)
+
+LUKS_OPEN_TAIL = '\ncryptsetup luksOpen --key-file - "$DEV" demo-map\necho "/dev/mapper/demo-map /mnt/demo ext4 defaults 0 2" >> /etc/fstab\n'
+mk_luks_repo("g4-weak-ks", "prov.sh", 'cryptsetup luksFormat --cipher aes-xts-plain64 --key-size 256 "$DEV"' + LUKS_OPEN_TAIL)
+mk_luks_repo("g4-flag-before", "prov.sh", 'cryptsetup --cipher aes-cbc-essiv:sha256 luksFormat "$DEV"' + LUKS_OPEN_TAIL)
+mk_luks_repo("g4-tricky-weak", "prov.sh",
+    'cryptsetup luksFormat -caes-cbc -qs256 "$DEV"\n'
+    'sudo /sbin/cryptsetup luksFormat --cipher\n'
+    'echo "foo # bar" && cryptsetup luksFormat --key-size 256 "$DEV"\n'
+    'cryptsetup luksFormat --key-size 512 --key-size 256 "$DEV"' + LUKS_OPEN_TAIL,
+    extra_files=[
+        ("cloud.yml", 'runcmd:\n  - "cryptsetup luksFormat --cipher des $DEV"\n  - [cryptsetup, luksFormat, --key-size, "256", "$DEV"]\n'),
+    ],
+)
+mk_luks_repo("g4-test-excluded-ok", "prov.sh",
+    'cryptsetup luksFormat \\\n  --batch-mode --type luks2 --cipher=aes-xts-plain64 --key-size=512 --key-file - "$DEV" 2>>"$LOG" || fatal "luks"\n'
+    'echo "do not run cryptsetup luksFormat --cipher des"' + LUKS_OPEN_TAIL,
+    extra_files=[("neg.test.sh", 'cryptsetup luksFormat --cipher des --key-size 128 "$DEV"\n')],
+)
+mk_luks_repo("g4-test-only", "only.test.sh", 'cryptsetup luksFormat --cipher aes-xts-plain64 --key-size 512 "$DEV"' + LUKS_OPEN_TAIL)
+
+# --- Schema error sweep ---
+jw("pqc-schema-errs.json", {
+    "schema_version": 1,
+    "store_classes": {},
+    "non_store_types": [],
+    "non_iac_stores": ["s1"],
+    "stores": [{
+        "store": "s1", "kind": "secret-store", "at_rest": {
+            "mechanism": "app-layer-envelope:aes-256-gcm",
+            "defends_against": "disk theft in fixture",
+            "does_not_defend": "compromised container memory",
+            "disclosed_as": "not-publicly-claimed",
+            "live_verification": "unavailable:fixture",
+            "symmetric_key_bits": True,
+            "pqc_status": "bogus-status",
+            "unknown_at_rest_key": 1,
+        }
+    }],
+    "connections": [{
+        "connection": "c1", "enforced_at": "apps/demo/conn.ts", "in_transit": {
+            "tls": "TLS 1.3", "cert_verification": "on",
+            "does_not_defend": "compromised endpoint",
+            "min_tls_version": "0.9",
+            "pqc_kex": "bogus-kex",
+            "unknown_it_key": 1,
+        }
+    }],
+    "asymmetric_primitives": [mk_prim(name="dup.p"), mk_prim(name="dup.p")],
+    "providers": [mk_prov(name="DupP"), mk_prov(name="DupP")],
+})
+PY
+
+# Guard 1 assertions
+run_case_counted "PQC-G1-1 canonical PQC overclaim on classical-exception -> FAIL" 1 "asserts PQC" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g1-canon" --ledger "$PQC_FIXTURE/g1-canon.json" --today "$TODAY"
+run_case_counted "PQC-G1-2 mirror-only PQC overclaim -> FAIL" 1 "asserts PQC" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g1-mirror" --ledger "$PQC_FIXTURE/g1-mirror.json" --today "$TODAY"
+run_case_counted "PQC-G1-3 unlinked recursive legal doc PQC overclaim -> FAIL" 1 "unlinked legal doc docs/legal/sub/extra.md asserts PQC" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g1-unlinked" --ledger "$PQC_FIXTURE/g1-unlinked.json" --today "$TODAY"
+run_case_counted "PQC-G1-4 symlink inside docs/legal/ -> FAIL closed" 1 "legal corpus file docs/legal/linked.md is a symlink" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g1-sym" --ledger "$PQC_FIXTURE/g1-sym.json" --today "$TODAY"
+run_case_counted "PQC-G1-5a normalization defeats _PQC_ boundary -> FAIL" 1 "asserts PQC" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g1-norm-under" --ledger "$PQC_FIXTURE/g1-norm-under.json" --today "$TODAY"
+run_case_counted "PQC-G1-5b normalization defeats **post**-quantum -> FAIL" 1 "asserts PQC" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g1-norm-bold" --ledger "$PQC_FIXTURE/g1-norm-bold.json" --today "$TODAY"
+run_case_counted "PQC-G1-5c normalization defeats Unicode en-dash -> FAIL" 1 "asserts PQC" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g1-norm-dash" --ledger "$PQC_FIXTURE/g1-norm-dash.json" --today "$TODAY"
+run_case_counted "PQC-G1-5d normalization defeats HTML entity & inline span -> FAIL" 1 "asserts PQC" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g1-norm-html" --ledger "$PQC_FIXTURE/g1-norm-html.json" --today "$TODAY"
+run_case_counted "PQC-G1-6a adjacent-line unlinked PQC claim next to cited line -> FAIL" 1 "unlinked legal doc docs/legal/privacy-policy.md asserts PQC" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g1-adj-fail" --ledger "$PQC_FIXTURE/g1-adj-fail.json" --today "$TODAY"
+run_case_counted "PQC-G1-6b Grover quantum-resistant on cited line 1 does not bleed into cited classical line 2 -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$PQC_FIXTURE/g1-adj-pass" --ledger "$PQC_FIXTURE/g1-adj-pass.json" --today "$TODAY"
+run_case_counted "PQC-G1-7a symmetric-256-grover-safe citing ML-KEM -> FAIL" 1 "asserts PQC" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g1-grover-mlkem" --ledger "$PQC_FIXTURE/g1-grover-mlkem.json" --today "$TODAY"
+run_case_counted "PQC-G1-7b symmetric-256-grover-safe citing quantum-safe -> FAIL" 1 "asserts PQC" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g1-grover-qsafe" --ledger "$PQC_FIXTURE/g1-grover-qsafe.json" --today "$TODAY"
+run_case_reports "PQC-G1-8 plaintext-exception + symmetric-256-grover-safe contradiction -> FAIL" 1 "plaintext-exception" --repo-sweep --repo-root "$PQC_FIXTURE/g1-consist" --ledger "$PQC_FIXTURE/g1-pt-contra.json" --today "$TODAY"
+run_case_counted "PQC-G1-9a symmetric-256-grover-safe with symmetric_key_bits 128 -> FAIL" 1 "requires symmetric_key_bits >= 256" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g1-consist" --ledger "$PQC_FIXTURE/g1-bits-128.json" --today "$TODAY"
+run_case_counted "PQC-G1-9b symmetric-256-grover-safe missing symmetric_key_bits -> FAIL" 1 "requires symmetric_key_bits >= 256" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g1-consist" --ledger "$PQC_FIXTURE/g1-bits-missing.json" --today "$TODAY"
+run_case_counted "PQC-G1-10 owned classical-exception missing pqc_exception -> FAIL" 1 "requires a pqc_exception block" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g1-p2" --ledger "$PQC_FIXTURE/g1-p2-missing-exc.json" --today "$TODAY"
+run_case_counted "PQC-G1-11 vendor-blocked carrying pqc_exception -> FAIL" 1 "carries a pqc_exception block while pqc_kex is 'vendor-blocked'" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g1-p2" --ledger "$PQC_FIXTURE/g1-p2-vendor-exc.json" --today "$TODAY"
+run_case_counted "PQC-G1-12 cert_verification on + n/a-plaintext-exception -> FAIL" 1 "sets pqc_kex 'n/a-plaintext-exception' while cert_verification is 'on'" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g1-p2" --ledger "$PQC_FIXTURE/g1-p2-na-on.json" --today "$TODAY"
+run_case_counted "PQC-G1-13 min_tls_version consistency checks (mlkem/sntrup/none) -> FAIL 3" 1 "hybrid-mlkem requires min_tls_version '1.3'" 3 --repo-sweep --repo-root "$PQC_FIXTURE/g1-p2" --ledger "$PQC_FIXTURE/g1-p2-tls-mismatch.json" --today "$TODAY"
+run_case_counted "PQC-G1-14 non-canonical must-PASS (hybrid-mlkem + grover-safe + hybrid-pqc) -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$PQC_FIXTURE/g1-pass" --ledger "$PQC_FIXTURE/g1-pass.json" --today "$TODAY"
+
+# Real-tree positive control: all 18 legal markdown files under canonical + mirror roots exist and scan cleanly
+PQC_LEGAL_N="$(python3 - "$REPO_TRUE_ROOT" <<'PY'
+import os, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+count = 0
+for rel in ("docs/legal", "plugins/soleur/docs/pages/legal"):
+    base = root / rel
+    for _dp, _dn, fns in os.walk(base, followlinks=False):
+        count += sum(1 for f in fns if f.endswith(".md"))
+print(count)
+PY
+)"
+if [[ "$PQC_LEGAL_N" == "18" ]]; then pass "PQC-G1-15 real-tree positive control: legal corpus walk covers all 18 canonical+mirror legal files"; else fail "PQC-G1-15 real-tree positive control: legal corpus walk covers all 18 canonical+mirror legal files" "actual=$PQC_LEGAL_N"; fi
+
+# Guard 2 assertions
+run_case_counted "PQC-G2-1a Better Stack DPA laundering (previously read PENDING) -> FAIL" 1 "claims dpa_status 'pending' but compliance-posture.md ('Better Stack s.r.o.') records 'not-executed'" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g2-ok" --ledger "$PQC_FIXTURE/g2-dpa-launder.json" --today "$TODAY"
+run_case_counted "PQC-G2-1b Proton AG escaped-pipe DPA laundering -> FAIL" 1 "claims dpa_status 'signed' but compliance-posture.md ('Proton AG') records 'not-executed'" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g2-ok" --ledger "$PQC_FIXTURE/g2-proton-launder.json" --today "$TODAY"
+run_case_counted "PQC-G2-2 duplicate Vendor row in compliance-posture.md -> FAIL" 1 "duplicate Vendor row" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g2-dup-vendor" --ledger "$PQC_FIXTURE/g2-pass.json" --today "$TODAY"
+run_case_counted "PQC-G2-3 Tier-1 retired-only provider in expenses.md -> FAIL" 1 "has only retired/deferred rows in expenses.md" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g2-ok" --ledger "$PQC_FIXTURE/g2-retired-only.json" --today "$TODAY"
+run_case_counted "PQC-G2-4 One-Time section does not bleed into Recurring -> FAIL" 1 "is missing from expenses.md '## Recurring'" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g2-ok" --ledger "$PQC_FIXTURE/g2-onetime-bleed.json" --today "$TODAY"
+run_case_counted "PQC-G2-5a missing compliance-posture.md while providers[] non-empty -> FAIL closed" 1 "cannot read compliance-posture.md" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g2-missing-cp" --ledger "$PQC_FIXTURE/g2-pass.json" --today "$TODAY"
+run_case_counted "PQC-G2-5b symlinked expenses.md while providers[] non-empty -> FAIL closed" 1 "cannot read expenses.md" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g2-sym-exp" --ledger "$PQC_FIXTURE/g2-pass.json" --today "$TODAY"
+run_case_counted "PQC-G2-6a not-in-dpa-table dodge via Hetzner Cloud -> FAIL" 1 "matches Vendor 'Hetzner Online GmbH'" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g2-ok" --ledger "$PQC_FIXTURE/g2-dodge-hetzner.json" --today "$TODAY"
+run_case_counted "PQC-G2-6b not-in-dpa-table dodge via BetterStack/ProtonMail/expenses_provider -> FAIL 3" 1 "matches Vendor" 3 --repo-sweep --repo-root "$PQC_FIXTURE/g2-ok" --ledger "$PQC_FIXTURE/g2-dodge-collapsed.json" --today "$TODAY"
+run_case_counted "PQC-G2-7 future retrieved_on 2099-01-01 -> FAIL" 1 "is in the future" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g2-ok" --ledger "$PQC_FIXTURE/g2-future.json" --today "$TODAY"
+run_case_counted "PQC-G2-8 non-canonical must-PASS (GitHub multi-row, Sentry in Notes, Proton escaped pipe, Doppler auto-verification-pending) -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$PQC_FIXTURE/g2-ok" --ledger "$PQC_FIXTURE/g2-pass.json" --today "$TODAY"
+
+# Guard 2 14-day warning boundary checks (165 silent, 166 warn+PASS, 180 warn+PASS, 181 FAIL without warn)
+PQC_W165="$(python3 "$SUT_EXEC" --repo-sweep --repo-root "$PQC_FIXTURE/g2-ok" --ledger "$PQC_FIXTURE/g2-age-165.json" --today "$TODAY" 2>&1)" && PQC_RC165=0 || PQC_RC165=$?
+if [[ "$PQC_RC165" == "0" && "$PQC_W165" != *"::warning::"* ]]; then pass "PQC-G2-9a provider retrieved_on 165d -> silent PASS"; else fail "PQC-G2-9a provider retrieved_on 165d -> silent PASS" "rc=$PQC_RC165 out=$PQC_W165"; fi
+PQC_W166="$(python3 "$SUT_EXEC" --repo-sweep --repo-root "$PQC_FIXTURE/g2-ok" --ledger "$PQC_FIXTURE/g2-age-166.json" --today "$TODAY" 2>&1)" && PQC_RC166=0 || PQC_RC166=$?
+if [[ "$PQC_RC166" == "0" && "$PQC_W166" == *"::warning::"* ]]; then pass "PQC-G2-9b provider retrieved_on 166d -> ::warning:: + PASS"; else fail "PQC-G2-9b provider retrieved_on 166d -> ::warning:: + PASS" "rc=$PQC_RC166 out=$PQC_W166"; fi
+PQC_W180="$(python3 "$SUT_EXEC" --repo-sweep --repo-root "$PQC_FIXTURE/g2-ok" --ledger "$PQC_FIXTURE/g2-age-180.json" --today "$TODAY" 2>&1)" && PQC_RC180=0 || PQC_RC180=$?
+if [[ "$PQC_RC180" == "0" && "$PQC_W180" == *"::warning::"* ]]; then pass "PQC-G2-9c provider retrieved_on 180d -> ::warning:: + PASS"; else fail "PQC-G2-9c provider retrieved_on 180d -> ::warning:: + PASS" "rc=$PQC_RC180 out=$PQC_W180"; fi
+PQC_W181="$(python3 "$SUT_EXEC" --repo-sweep --repo-root "$PQC_FIXTURE/g2-ok" --ledger "$PQC_FIXTURE/g2-age-181.json" --today "$TODAY" 2>&1)" && PQC_RC181=0 || PQC_RC181=$?
+if [[ "$PQC_RC181" == "1" && "$PQC_W181" != *"::warning::"* && "$PQC_W181" == *"181 days old (>180"* ]]; then pass "PQC-G2-9d provider retrieved_on 181d -> FAIL without ::warning::"; else fail "PQC-G2-9d provider retrieved_on 181d -> FAIL without ::warning::" "rc=$PQC_RC181 out=$PQC_W181"; fi
+
+# Guard 3 assertions
+run_case_counted "PQC-G3-1 enforced_at with 0 code paths (docs/ doc-as-code) -> FAIL" 1 "cites 0 repo-relative code paths" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g3-ok" --ledger "$PQC_FIXTURE/g3-zero-path.json" --today "$TODAY"
+run_case_counted "PQC-G3-2a enforced_at missing second file -> FAIL" 1 "apps/demo/ghost.ts' does not resolve" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g3-ok" --ledger "$PQC_FIXTURE/g3-missing-second.json" --today "$TODAY"
+run_case_counted "PQC-G3-2b enforced_at quoted broken path -> FAIL" 1 "apps/demo/ghost.ts' does not resolve" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g3-ok" --ledger "$PQC_FIXTURE/g3-quoted-broken.json" --today "$TODAY"
+run_case_counted "PQC-G3-3 enforced_at brace glob {a,b} rejected -> FAIL" 1 "no brace globs" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g3-ok" --ledger "$PQC_FIXTURE/g3-brace.json" --today "$TODAY"
+run_case_counted "PQC-G3-4 enforced_at .. traversal & symlink escape -> FAIL 2" 1 "enforced_at path" 2 --repo-sweep --repo-root "$PQC_FIXTURE/g3-ok" --ledger "$PQC_FIXTURE/g3-escape.json" --today "$TODAY"
+run_case_counted "PQC-G3-5 asymmetric_primitives enforced_at missing file -> FAIL" 1 "apps/demo/missing-prim.ts' does not resolve" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g3-ok" --ledger "$PQC_FIXTURE/g3-prim-missing.json" --today "$TODAY"
+run_case_counted "PQC-G3-6 app-layer-envelope commented anchor -> FAIL" 1 "not found in comment-stripped apps/demo/envelope-commented.ts" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g3-ok" --ledger "$PQC_FIXTURE/g3-env-comment.json" --today "$TODAY"
+run_case_counted "PQC-G3-7 app-layer-envelope ledger self-certification blocked -> FAIL" 1 "confined non-test code file under apps/" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g3-ok" --ledger "$PQC_FIXTURE/g3-env-selfcert.json" --today "$TODAY"
+run_case_counted "PQC-G3-8 app-layer-envelope bare scheme / no colon / short anchor / test file -> FAIL 4" 1 "app-layer-envelope" 4 --repo-sweep --repo-root "$PQC_FIXTURE/g3-ok" --ledger "$PQC_FIXTURE/g3-env-bad.json" --today "$TODAY"
+run_case_counted "PQC-G3-9 non-canonical must-PASS (SDK_URL prose + URL + trailing punct + colon anchor) -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$PQC_FIXTURE/g3-ok" --ledger "$PQC_FIXTURE/g3-pass.json" --today "$TODAY"
+
+# Guard 4 assertions
+run_case_counted "PQC-G4-1 weak LUKS --key-size 256 -> FAIL" 1 "passes weak key-size '256'" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g4-weak-ks" --ledger "$PQC_FIXTURE/g4-luks.json" --today "$TODAY"
+run_case_counted "PQC-G4-2 weak LUKS flag-before-subcommand --cipher aes-cbc-essiv:sha256 -> FAIL" 1 "passes weak cipher 'aes-cbc-essiv:sha256'" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g4-flag-before" --ledger "$PQC_FIXTURE/g4-luks.json" --today "$TODAY"
+run_case_counted "PQC-G4-3 short clusters, dangling flag, quoted #, conflicting --key-size, YAML list/array -> FAIL 7" 1 "passes weak" 7 --repo-sweep --repo-root "$PQC_FIXTURE/g4-tricky-weak" --ledger "$PQC_FIXTURE/g4-luks.json" --today "$TODAY"
+run_case_counted "PQC-G4-4a multiline compliant luksFormat + echo prose + sibling *.test.sh negative fixture -> PASS" 0 "encryption-posture:" 0 --repo-sweep --repo-root "$PQC_FIXTURE/g4-test-excluded-ok" --ledger "$PQC_FIXTURE/g4-luks.json" --today "$TODAY"
+run_case_counted "PQC-G4-4b LUKS apparatus containing only *.test.sh -> FAIL closed" 1 "contains only test files" 1 --repo-sweep --repo-root "$PQC_FIXTURE/g4-test-only" --ledger "$PQC_FIXTURE/g4-luks.json" --today "$TODAY"
+
+# Real-tree positive control: all 5 production luksFormat sites parsed cleanly with 0 parse errors
+PQC_LUKS_RES="$(python3 - "$SUT" "$REPO_TRUE_ROOT" <<'PY'
+import importlib.util, sys
+from pathlib import Path
+spec = importlib.util.spec_from_file_location("lep", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+root = Path(sys.argv[2])
+files = [f for f in mod.find_infra_files(root) if not mod._is_test_file(f)]
+hit_files = 0
+errs = 0
+for f in files:
+    raw = mod.read_text(f)
+    invs, pe = mod._extract_luksformat_invocations(raw, is_yaml=f.suffix.lower() in (".yml", ".yaml"))
+    errs += len(pe)
+    if invs:
+        hit_files += 1
+print(f"{hit_files}:{errs}")
+PY
+)"
+if [[ "$PQC_LUKS_RES" == "5:0" ]]; then pass "PQC-G4-5 real-tree positive control: all 5 production luksFormat sites parsed with 0 errors"; else fail "PQC-G4-5 real-tree positive control: all 5 production luksFormat sites parsed with 0 errors" "actual=$PQC_LUKS_RES"; fi
+
+# Schema error multi-row sweep
+run_case_reports "PQC-SCHEMA duplicate primitive/provider, bool bits, invalid enums, extra keys -> FAIL schema" 1 "ledger schema" --repo-sweep --repo-root "$PQC_FIXTURE/g3-ok" --ledger "$PQC_FIXTURE/pqc-schema-errs.json" --today "$TODAY"
+
+# Bidirectional mutation battery for Guards 1-4 (MB-P1..MB-P7)
+run_mutation "MB-P1/canon" "MB-P1" "$PQC_FIXTURE/g1-canon" "$PQC_FIXTURE/g1-canon.json"
+run_mutation "MB-P1/mirror" "MB-P1" "$PQC_FIXTURE/g1-mirror" "$PQC_FIXTURE/g1-mirror.json"
+run_mutation "MB-P1/grover-asym" "MB-P1" "$PQC_FIXTURE/g1-grover-mlkem" "$PQC_FIXTURE/g1-grover-mlkem.json"
+run_mutation "MB-P1b/unlinked" "MB-P1b" "$PQC_FIXTURE/g1-unlinked" "$PQC_FIXTURE/g1-unlinked.json"
+run_mutation "MB-P2/missing-exc" "MB-P2" "$PQC_FIXTURE/g1-p2" "$PQC_FIXTURE/g1-p2-missing-exc.json"
+run_mutation "MB-P2/vendor-exc" "MB-P2" "$PQC_FIXTURE/g1-p2" "$PQC_FIXTURE/g1-p2-vendor-exc.json"
+run_mutation "MB-P2/na-on" "MB-P2" "$PQC_FIXTURE/g1-p2" "$PQC_FIXTURE/g1-p2-na-on.json"
+run_mutation "MB-P3/dpa-launder" "MB-P3" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/g2-dpa-launder.json"
+run_mutation "MB-P3/dodge" "MB-P3" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/g2-dodge-hetzner.json"
+run_mutation "MB-P4/retired-only" "MB-P4" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/g2-retired-only.json"
+run_mutation "MB-P4b/stale" "MB-P4b" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/g2-age-181.json"
+run_mutation "MB-P4b/future" "MB-P4b" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/g2-future.json"
+run_mutation "MB-P5/zero-path" "MB-P5" "$PQC_FIXTURE/g3-ok" "$PQC_FIXTURE/g3-zero-path.json"
+run_mutation "MB-P5/prim" "MB-P5" "$PQC_FIXTURE/g3-ok" "$PQC_FIXTURE/g3-prim-missing.json"
+run_mutation "MB-P6/commented" "MB-P6" "$PQC_FIXTURE/g3-ok" "$PQC_FIXTURE/g3-env-comment.json"
+run_mutation "MB-P6/self-cert" "MB-P6" "$PQC_FIXTURE/g3-ok" "$PQC_FIXTURE/g3-env-selfcert.json"
+run_mutation "MB-P7/weak-ks" "MB-P7" "$PQC_FIXTURE/g4-weak-ks" "$PQC_FIXTURE/g4-luks.json"
+run_mutation "MB-P7/flag-before" "MB-P7" "$PQC_FIXTURE/g4-flag-before" "$PQC_FIXTURE/g4-luks.json"
+
 # ---------------------------------------------------------------------------
 # Minimum-cardinality guard (an empty/short run must not GREEN).
 # ---------------------------------------------------------------------------
-MIN_CASES=248  # measured TOTAL (196 before #13365 + 52 for R-PR3C-LEDGER-LUKS bind_mounted_onto cases & MB-B1..MB-B5); raise with every added case (slack is attack budget)
+MIN_CASES=319  # measured TOTAL (248 before #13767 + 71 for PQC Wave 0 Guards 1-4 & MB-P1..MB-P7); raise with every added case (slack is attack budget)
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 if [[ "$TOTAL" -lt "$MIN_CASES" ]]; then
