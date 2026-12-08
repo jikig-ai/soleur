@@ -48,6 +48,7 @@
       "type": "object",
       "required": ["store", "kind", "at_rest"],
       "additionalProperties": false,
+      "not": { "required": ["device_binding", "bind_mounted_onto"] },
       "properties": {
         "store": {
           "type": "string",
@@ -60,7 +61,7 @@
           "items": { "type": "string", "minLength": 8 }
         },
         "device_binding": {
-          "description": "R1: REQUIRED for guest-luks-volume. Names the volume resource address AND its hcloud_volume_attachment, so the LUKS apparatus is reached from the attachment, NEVER from a name-similarity match against a sibling volume. Prevents a mechanism:luks row on the plaintext hcloud_volume.workspaces false-PASSing on hcloud_volume.workspaces_luks's apparatus.",
+          "description": "R1: REQUIRED for IaC (store_classes) mechanism:luks rows (mutually exclusive with bind_mounted_onto, which is for non-IaC bind-mounted luks rows). Names the volume resource address AND its hcloud_volume_attachment, so the LUKS apparatus is reached from the attachment, NEVER from a name-similarity match against a sibling volume. Prevents a mechanism:luks row on the plaintext hcloud_volume.workspaces false-PASSing on hcloud_volume.workspaces_luks's apparatus.",
           "type": "object",
           "required": ["volume", "attachment", "mapper"],
           "additionalProperties": false,
@@ -83,6 +84,58 @@
                 "token": { "type": "string", "minLength": 1, "description": "The doppler_service_token the host reads the key with; its config must equal the secret's." },
                 "secret": { "type": "string", "minLength": 1, "description": "The doppler_secret holding the passphrase; its value must be <password>.result." },
                 "password": { "type": "string", "minLength": 1, "pattern": "^random_password\\.", "description": "The random_password this row claims; no password may be claimed by two luks rows." }
+              }
+            }
+          }
+        },
+        "bind_mounted_onto": {
+          "description": "R-PR3C-LEDGER-LUKS (#13365): mutually exclusive with device_binding; for non-IaC mechanism:luks rows whose container paths are bind-mounted onto one or more IaC device_binding LUKS host volumes. Rejected on any IaC store_classes resource type or Terraform-inventoried address.",
+          "type": "object",
+          "required": ["mapper", "stores", "mount_points", "enforced_by"],
+          "additionalProperties": false,
+          "properties": {
+            "mapper": { "type": "string", "minLength": 1 },
+            "stores": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "mount_points": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["file", "container_paths", "min_occurrences"],
+                "additionalProperties": false,
+                "properties": {
+                  "file": { "type": "string", "minLength": 1 },
+                  "container_paths": {
+                    "type": "array",
+                    "items": { "type": "string", "pattern": "^/.+" },
+                    "minItems": 1,
+                    "uniqueItems": true
+                  },
+                  "min_occurrences": { "type": "integer", "minimum": 1 }
+                }
+              }
+            },
+            "enforced_by": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["file", "anchors"],
+                "additionalProperties": false,
+                "properties": {
+                  "file": { "type": "string", "minLength": 1 },
+                  "anchors": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 8 },
+                    "minItems": 1,
+                    "uniqueItems": true
+                  }
+                }
               }
             }
           }
