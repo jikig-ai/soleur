@@ -28,7 +28,7 @@ FT_SCRIPT="$REPO_ROOT/scripts/followthroughs/web-platform-node24-pqc-13769.sh"
 # shellcheck source=lib/apt-bounded.sh
 source "$APT_LIB"
 
-WORK="$(mktemp -d "${TMPDIR:-/var/tmp}/ci-deploy-pqc-probes.XXXXXXXX")"
+WORK="$(mktemp -d)"
 assert_fixture_dir "$WORK"
 BG_PIDS=()
 cleanup() {
@@ -214,7 +214,9 @@ fi
 
 # Helper to run extracted resolve_relay_peers + pqc_peer_kex_probe + pqc_runtime_probe with stubs
 run_probe_harness() { # <workdir> <fn_to_call> [extra env vars...]
-  local d="$1" fn="$2"; shift 2
+  local d="$1" fn="$2" rel; shift 2
+  [[ "$d" == "$WORK/"* ]] || { echo "FATAL: workdir outside WORK: '$d'" >&2; return 2; }
+  rel="${d#"$WORK/"}"
   {
     printf 'set -uo pipefail\n'
     printf 'LOG_TAG=ci-deploy\n'
@@ -223,16 +225,19 @@ run_probe_harness() { # <workdir> <fn_to_call> [extra env vars...]
     extract_fn "$DEPLOY_SCRIPT" pqc_runtime_probe
     printf 'readonly PQC_PEER_KEX_JS="stub"\n'
     printf '%s\n' "$fn"
-  } > "$d/run.sh"
-  env PATH="$d/bin:/usr/bin:/bin" "$@" bash "$d/run.sh"
+  } > "$WORK/$rel/run.sh"
+  env PATH="$WORK/$rel/bin:/usr/bin:/bin" "$@" bash "$WORK/$rel/run.sh"
 }
 
 write_logger_stub() { # <dir>
-  cat > "$1/bin/logger" <<'EOF'
+  local d="$1" rel
+  [[ "$d" == "$WORK/"* ]] || { echo "FATAL: workdir outside WORK: '$d'" >&2; return 2; }
+  rel="${d#"$WORK/"}"
+  cat > "$WORK/$rel/bin/logger" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_LOG"
 EOF
-  chmod 755 "$1/bin/logger"
+  chmod 755 "$WORK/$rel/bin/logger"
 }
 
 # ---------------------------------------------------------------------------

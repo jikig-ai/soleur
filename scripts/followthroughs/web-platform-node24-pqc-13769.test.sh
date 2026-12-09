@@ -12,7 +12,7 @@ source "$APT_LIB"
 # shellcheck source=../lib/betterstack-sources.sh
 source "$ROOT/scripts/lib/betterstack-sources.sh"
 
-WORK="$(mktemp -d "${TMPDIR:-/var/tmp}/ft-node24-pqc-13769.XXXXXXXX")"
+WORK="$(mktemp -d)"
 assert_fixture_dir "$WORK"
 cleanup() {
   assert_fixture_dir "$WORK"
@@ -148,7 +148,9 @@ run_probe() {
 }
 
 write_green_2host_fixture() {
-  local out_file="$1" ident="${2:-ci-deploy}"
+  local out_file="$1" ident="${2:-ci-deploy}" rel
+  [[ "$out_file" == "$WORK/"* ]] || { echo "FATAL: fixture path outside WORK: '$out_file'" >&2; return 2; }
+  rel="${out_file#"$WORK/"}"
   {
     make_row "2026-12-09 13:00:00" "1796821200000000" "soleur-inngest-prd" "$ident" "pqc_runtime_probe node=v24.23.0 openssl=3.5.9 ssh_ver=OpenSSH_10.0p2 ssh_mlkem=yes origin_kex_cap=X25519MLKEM768"
     make_row "2026-12-09 13:00:35" "1796821235000000" "soleur-inngest-prd" "$ident" "pqc_peer_kex_probe peer=10.0.1.92 port=8443 tls=TLSv1.3 kex=X25519MLKEM768 result=ok"
@@ -156,7 +158,7 @@ write_green_2host_fixture() {
     make_row "2026-12-09 13:00:20" "1796821220000000" "soleur-web-2" "$ident" "pqc_runtime_probe node=v24.23.0 openssl=3.5.9 ssh_ver=OpenSSH_10.0p2 ssh_mlkem=yes origin_kex_cap=X25519MLKEM768"
     make_row "2026-12-09 13:00:25" "1796821225000000" "soleur-web-2" "$ident" "pqc_peer_kex_probe peer=10.0.1.91 port=8443 tls=TLSv1.3 kex=X25519MLKEM768 result=ok"
     make_row "2026-12-09 13:00:26" "1796821226000000" "soleur-web-2" "$ident" "pqc_peer_kex_probe peer=10.0.1.91 port=8445 tls=TLSv1.3 kex=X25519MLKEM768 result=ok"
-  } > "$out_file"
+  } > "$WORK/$rel"
 }
 
 echo "=== web-platform-node24-pqc-13769.test.sh ==="

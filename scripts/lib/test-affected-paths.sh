@@ -5276,6 +5276,7 @@ AFFECTED_SCRIPTS_FOLLOWTHROUGHS_WEB_PLATFORM_NODE24_PQC_13769_PATHS=(
   "scripts/followthroughs/web-platform-node24-pqc-13769.test.sh"
   "scripts/betterstack-query.sh"
   "scripts/lib/betterstack-sources.sh"
+  "knowledge-base/engineering/operations/runbooks/betterstack-log-query.md"
   "apps/web-platform/infra/ci-deploy.sh"
   "apps/web-platform/infra/lib/apt-bounded.sh"
   "apps/web-platform/infra/variables.tf"

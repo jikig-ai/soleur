@@ -810,7 +810,7 @@ pqc_peer_kex_probe() {
 pqc_runtime_probe() {
   local out line1 line2 line3 raw_node raw_openssl raw_ssh_ver raw_ssh_mlkem
   local v_node="unknown" v_openssl="unknown" v_ssh_ver="unknown" v_ssh_mlkem="unknown" v_origin_kex="unknown"
-  out=$(timeout 8 docker exec -e PQC_RUNTIME_PROBE=1 soleur-web-platform sh -c 'node -p "process.version + \" \" + process.versions.openssl"; ssh -V 2>&1 | head -n 1; if ssh -Q kex 2>/dev/null | grep -qx "mlkem768x25519-sha256"; then echo yes; else echo no; fi' 2>/dev/null) || out=""
+  out=$(timeout 8 docker exec -e PQC_RUNTIME_PROBE=1 soleur-web-platform sh -c 'node -p "process.version + \" \" + process.versions.openssl"; ssh -V 2>&1 | head -n 1; if ssh -Q kex 2>/dev/null | grep -x "mlkem768x25519-sha256" >/dev/null; then echo yes; else echo no; fi' 2>/dev/null) || out=""
   line1=$(printf '%s\n' "$out" | sed -n '1p')
   line2=$(printf '%s\n' "$out" | sed -n '2p')
   line3=$(printf '%s\n' "$out" | sed -n '3p')
@@ -821,7 +821,7 @@ pqc_runtime_probe() {
   [[ -n "${raw_ssh_ver:-}" ]] && v_ssh_ver="$raw_ssh_ver"
   raw_ssh_mlkem=$(printf '%s' "$line3" | tr -d '[:space:]')
   case "$raw_ssh_mlkem" in
-    yes|no) v_ssh_mlkem="$raw_ssh_mlkem" ;;
+    no|yes) v_ssh_mlkem="$raw_ssh_mlkem" ;;
   esac
 
   local poll_max="${PQC_METRICS_POLL_MAX:-5}"

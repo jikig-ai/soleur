@@ -228,7 +228,7 @@ describe("Guard 2: Dockerfile runner build-time Node/OpenSSL/OpenSSH PQC floor (
   it("rejects reorder mutation placing the floor RUN before apt-get install openssh-client", () => {
     const reordered = [
       "FROM cli-tools AS runner",
-      `RUN ${extracted.body ?? "ssh -Q kex | grep -qx 'mlkem768x25519-sha256'"}`,
+      `RUN ${extracted.body ?? "ssh -Q kex | grep -x 'mlkem768x25519-sha256' >/dev/null"}`,
       "RUN apt-get update && apt-get install -y --no-install-recommends openssh-client",
     ].join("\n");
     expect(extractPqcFloorRun(reordered).afterOpensshInstall).toBe(false);
