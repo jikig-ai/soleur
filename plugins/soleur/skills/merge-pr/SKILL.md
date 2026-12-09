@@ -526,7 +526,8 @@ while true; do
         done
         # Non-required red: untrusted name, cleaned, printed once; keep polling.
         n="${n//[^A-Za-z0-9 ._\/(),-]/}"; n="${n:0:100}"
-        [[ "$shard_names" == *$'\n'"$n"$'\n'* ]] || { shard_names+="$n"$'\n'; echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.shard_red] check='${n}' — non-required red, untrusted name: diagnose only, poll continues"; }
+        [[ "$shard_names" == *$'\n'"$n"$'\n'* ]] || { shard_names+="$n"$'\n'; ts="$(date +%H:%M:%S)"
+          echo "$ts [${i}/${MAX_POLL_MIN}] [ship.phase7.shard_red] check='${n}' — non-required red, untrusted name: poll continues. If this red is PR-introduced and you will push a fix: before ANY edit, stop this Monitor and run 'gh pr merge ${PR} --disable-auto' as its own command (ship 4a). A non-required red does not block a merge-queue merge."; }
       done
       if [[ -n "$required_failed" ]]; then
         echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.required_failed] check='${required_failed}' — exiting poll"
