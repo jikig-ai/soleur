@@ -29,3 +29,4 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan, cto, clo, dhh/kieran/simpli
 ## Merge Freeze
 
 - 2026-12-09 21:30 UTC: session soleur-e2 (PR #13684, J-a) froze the main merge queue. Do not queue or merge PR #13848 until soleur-e2 sends freeze lifted.
+cto_spawns=2 (plan-phase CTO spawns are inside the planning subagent; work-phase: 1)

@@ -345,7 +345,7 @@ F81-F92 revised F74's placement of AC-B16 and `approval-vend-unshown`, F77's com
    | 19 | Body of exactly the cap | the row's normal outcome (an allowlisted REST write: pending `no-approval`), not `body-too-large` |
    | 20 | gzip git-push body decoding past the cap | deny `body-too-large`, 0 RPCs |
    | 21 | Invalid binding | deny `binding-invalid`, 0 list |
-   | 22 | A push carrying an agent-supplied `fast_forward=yes` push option, and the same push without it | both pending with a row; `actionHash` equal in both and equal to a pinned hex (F86) |
+   | 22 | A push carrying an agent-supplied `fast_forward=yes` push option (sub-rows `fast_forward=no`, `FAST-FORWARD=yes`, bare `fast_forward`), and the same push without it | [Updated 2026-12-09, F100] the option variants: deny `invalid-action`, 0 rows, 0 RPCs; the plain push: pending with a row and `actionHash` equal to a pinned hex |
    | 23 | An inject read carrying `Idempotency-Key` | `stripped` is `["idempotency-key"]` |
    | 24 | Upload-pack `GET info/refs?service=git-upload-pack` and its POST, identity and gzip, allowlisted | inject `read`, 0 rows |
    | 25-31 | One sub-row per dep failure: `readFlag` throws, `readWebAccess` throws, `listLive` times out, `consume` times out, `createVend` throws, `actionHashKey` throws, `decide()` itself rejects (adapter harness only) | deny with that dep's existing reason/subreason, pinned per sub-row from `vend-audit-keys.ts` (e.g. `flag-off`/`read-failed`, `approval-unavailable`/`key-unavailable`; REJECT internal for `decide()`); no credential, upstream not called; no latch, shown by a second request in the same world getting row 1's observation with `rpc.flag: 1` |
