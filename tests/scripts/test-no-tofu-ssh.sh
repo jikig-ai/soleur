@@ -200,6 +200,7 @@ DIAL_EXEMPT=(
 # The override arm's only exemption: a whole file that never dials through the bridge.
 OVERRIDE_EXEMPT=(
   "apps/web-platform/infra/git-data-container-probe.sh|runs ON a web host and dials git-data over the private NIC with a per-run known_hosts and its own -o pins; the bridge's generated config never reaches it"
+  ".claude/hooks/lib/sh-tok.pl|a shell tokenizer for the hook guards; its option table lists -J as a value-taking flag, and it runs no ssh at all"
 )
 
 DIAL_PATHSPEC=(-- . ':(exclude)knowledge-base/**' ':(exclude)*.md' ':(exclude)*.test.sh' ':(exclude)test-*.sh'
