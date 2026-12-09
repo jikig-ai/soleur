@@ -148,17 +148,14 @@ describe("Settings sub-nav lifts into the single nav rail slot (ADR-047)", () =>
       path.join(__dirname, "..", "components/settings/settings-shell.tsx"),
       "utf8",
     );
-    const scanner = ts.createScanner(
+    const sf = ts.createSourceFile(
+      "settings-shell.tsx",
+      src,
       ts.ScriptTarget.Latest,
       true,
-      ts.LanguageVariant.JSX,
-      src,
+      ts.ScriptKind.TSX,
     );
-    const tokens: string[] = [];
-    while (scanner.scan() !== ts.SyntaxKind.EndOfFileToken) {
-      tokens.push(scanner.getTokenText());
-    }
-    const codeOnly = tokens.join(" ");
+    const codeOnly = ts.createPrinter({ removeComments: true }).printFile(sf);
     expect(codeOnly).toContain("SettingsShell");
     expect(codeOnly).not.toContain("/dashboard/settings/team");
   });
