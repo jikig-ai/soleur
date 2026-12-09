@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { CREATE_EDITS, DECIDE_EDITS, GUARD_EDITS, VEND_EDITS } from "./198-body-edits";
-import { applyEdits, flat, seg, topLevelTxControl } from "./body-edit-helpers";
+import { flat, topLevelTxControl } from "../helpers/sql-lex";
+import { applyEdits, seg } from "./body-edit-helpers";
 
 // Shape test for 198_approval_request_vend_surfaces.sql, its down and its verify sentinel (#11637 PR-3a; plan Guards 1-2,
 // AC-A1, AC-A4, AC-A17, AC-L2). Offline: the behaviour is proven on a live database by

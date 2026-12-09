@@ -9,26 +9,38 @@
 -- apps/web-platform/docs/migration-rollback.md, section "Approval-request migrations (180, 189, 198, 199)".
 --
 -- Reverse 180: drop the approval RPCs, delete the approval-sourced inbox rows (derived notifications; they would
--- violate the restored CHECK), drop the table and its guard trigger function, and restore the narrower
--- inbox_item.source CHECK.
+-- violate the restored CHECK), restore the narrower inbox_item.source CHECK, and drop the table and its guard trigger
+-- function.
 --
 -- Locks. Applied by hand as TWO transactions. Tx1 takes brief ACCESS EXCLUSIVE locks: DROP TABLE also locks
--- public.users and public.workspaces (through the FK triggers), so the inbox DELETE runs BEFORE it, and tx1 commits
--- right after the NOT VALID add. Tx2's VALIDATE scans inbox_item under SHARE UPDATE EXCLUSIVE, which blocks neither
--- reads nor writes; run it off-peak anyway, for the I/O. If tx2 fails (a straggler approval_required row), re-run the
--- whole file: every statement is re-runnable, and the NOT VALID CHECK already applies to new rows.
+-- public.users and public.workspaces (through the FK triggers), so it is the LAST lock tx1 takes: the inbox DELETE and
+-- the NOT VALID re-add of the CHECK run before it, the guard-function drop and the COMMIT follow at once, and the
+-- users/workspaces locks are held only until that COMMIT. Tx2's VALIDATE scans inbox_item under SHARE UPDATE
+-- EXCLUSIVE, which blocks neither reads nor writes; run it off-peak anyway, for the I/O. If tx2 fails (a straggler
+-- approval_required row), re-run the whole file: every statement is re-runnable, and the NOT VALID CHECK already
+-- applies to new rows.
 -- APPLY WITH: psql -v ON_ERROR_STOP=1 -f 180_approval_request.down.sql
 
 BEGIN;
 
 SET LOCAL lock_timeout = '5s';
 
--- The newer downs run first (199, 198, 189, then this one): 198's create_vend_approval_request would otherwise survive
--- the table it writes to.
+-- Refuse before the first DROP. The newer downs run first (199, 198, 189, then this one): 198's
+-- create_vend_approval_request (any signature) would otherwise survive the table it writes to, and 198's three-argument
+-- decide_approval is not one of the signatures dropped below. A source outside the three this CHECK lineage knows means
+-- something else writes the inbox: the narrower CHECK could never validate, so tx2 would fail on every re-run.
 DO $$
 BEGIN
-  IF to_regprocedure('public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb)') IS NOT NULL THEN
-    RAISE EXCEPTION '180 down refused: public.create_vend_approval_request exists; run the 198 and 189 downs first';
+  IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = 'public' AND p.proname = 'create_vend_approval_request') THEN
+    RAISE EXCEPTION '180 down refused: public.create_vend_approval_request exists (a later migration is still applied); run the 198 and 189 downs first';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+              WHERE n.nspname = 'public' AND p.proname = 'decide_approval' AND p.pronargs <> 2) THEN
+    RAISE EXCEPTION '180 down refused: a public.decide_approval without 180''s two arguments exists (a later migration is still applied); run the 198 and 189 downs first';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.inbox_item WHERE source NOT IN ('task_completed', 'system', 'approval_required')) THEN
+    RAISE EXCEPTION '180 down refused: public.inbox_item has a row with an unexpected source (not task_completed, system or approval_required); the restored CHECK could never validate';
   END IF;
 END $$;
 
@@ -46,14 +58,15 @@ DROP FUNCTION IF EXISTS public.approval_request_inbox_settle(uuid, text);
 DELETE FROM public.inbox_item
  WHERE source = 'approval_required';
 
-DROP TABLE IF EXISTS public.approval_request;
-DROP FUNCTION IF EXISTS public.approval_request_guard();
-
 ALTER TABLE public.inbox_item DROP CONSTRAINT IF EXISTS inbox_item_source_check;
 ALTER TABLE public.inbox_item
   ADD CONSTRAINT inbox_item_source_check
   CHECK (source IN ('task_completed', 'system'))
   NOT VALID;
+
+-- Last: DROP TABLE locks public.users and public.workspaces through the FK triggers; the COMMIT releases them at once.
+DROP TABLE IF EXISTS public.approval_request;
+DROP FUNCTION IF EXISTS public.approval_request_guard();
 
 COMMIT;
 

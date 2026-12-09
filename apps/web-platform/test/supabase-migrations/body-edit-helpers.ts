@@ -1,31 +1,11 @@
 // Shared by the offline migration-shape tests that hold a replaced function body equal to its base body plus a reviewed
-// edit list (198, 199) and by the 180 down's transaction-shape test. One copy, so a fix to the lexer handling or the edit
-// counting reaches every test at once.
+// edit list (198, 199). One copy, so a fix to the edit counting reaches every test at once. The SQL flattening and the
+// top-level transaction-control scan (flat, topLevelTxControl) live with the lexer in ../helpers/sql-lex.ts.
 
 import { expect } from "vitest";
-import { lexSql } from "../helpers/sql-lex";
 
 /** One reviewed edit: [base text, new text, exact occurrence count in the base]. */
 export type BodyEdit = readonly [from: string, to: string, count: number];
-
-/** Comments removed; whitespace collapsed to one space OUTSIDE literals only. */
-export const flat = (sql: string): string =>
-  lexSql(sql)
-    .map((t) => (t.kind === "lit" ? t.text : t.text.replace(/\s+/g, " ")))
-    .join("")
-    .trim();
-
-/** Top-level transaction-control statements (BEGIN, START TRANSACTION, COMMIT, END, ROLLBACK, ABORT, PREPARE
- *  TRANSACTION), with any options (AND CHAIN, TO SAVEPOINT, ISOLATION LEVEL). Quoted literals and
- *  dollar-quoted bodies are blanked first: lexSql keeps `$$`/`$fn$` bodies as code, and their PL/pgSQL `END;` is a
- *  block keyword, not a COMMIT. */
-export const topLevelTxControl = (sql: string): string[] =>
-  lexSql(sql)
-    .map((t) => (t.kind === "lit" ? "''" : t.text.replace(/\s+/g, " ")))
-    .join("")
-    .replace(/\$([A-Za-z_]\w*)?\$[\s\S]*?\$\1\$/g, "''")
-    .match(/(?<=^|;)\s*(?:BEGIN|START TRANSACTION|COMMIT|END|ROLLBACK|ABORT|PREPARE TRANSACTION)\b[^;]*;/gi)
-    ?.map((s) => s.trim()) ?? [];
 
 /** The raw text from `start` through the first `end` after it ("" when absent). */
 export function seg(src: string, start: string, end: string): string {

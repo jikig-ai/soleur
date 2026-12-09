@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { stripSqlComments } from "../helpers/sql-lex";
+import { collapseSql, flat, topLevelTxControl } from "../helpers/sql-lex";
 import { ANONYMISE_EDITS } from "./199-body-edits";
-import { applyEdits, flat, seg, topLevelTxControl } from "./body-edit-helpers";
+import { applyEdits, seg } from "./body-edit-helpers";
 
 // Shape test for 199_approval_request_anonymise_count.sql, its down and its verify sentinel (#11534, task 8.1 of
 // #11637; plan Guard 2, AC2, AC3, AC6). Offline: the behaviour is proven on a live database by
@@ -29,6 +29,9 @@ const ROLLBACK_HEADING = "Approval-request migrations (180, 189, 198, 199)";
 /** verify/199's one ordered LIKE: the overlap from the scrub, subtracted only in the memberless branch, then the plain return. */
 const ORDERED_LIKE =
   "'%count(*) FILTER (WHERE workspace_id = p_user_id)%INTO affected, v_overlap%IF NOT EXISTS%RETURN affected - v_overlap + deleted;%END IF;%RETURN affected;%'";
+/** A definition of anonymise_approval_request in any spelling (OR REPLACE or not, schema-qualified, quoted or not). Run
+ *  over collapsed, comment-stripped SQL, so a commented-out definition does not count and a reformat does not hide one. */
+const DEFINES_ANONYMISE = /CREATE\s+(?:OR\s+REPLACE\s+)?FUNCTION\s+(?:"?public"?\.)?"?anonymise_approval_request"?\s*\(/i;
 /** A LIKE pattern (no escapes) as an anchored regex over the whole text: `%` any run, `_` any one character. */
 function likeRe(pat: string): RegExp {
   const esc = (c: string): string => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -57,7 +60,7 @@ describe("199: anonymise_approval_request is 180's body plus exactly the reviewe
   it("180 is the only earlier migration that defines anonymise_approval_request, so its body is the base 199 replaces", () => {
     const definers = readdirSync(MIG)
       .filter((f) => /^\d+_.*\.sql$/.test(f) && !f.endsWith(".down.sql") && Number.parseInt(f, 10) < 199)
-      .filter((f) => stripSqlComments(readFileSync(path.join(MIG, f), "utf8")).includes("CREATE OR REPLACE FUNCTION public.anonymise_approval_request("))
+      .filter((f) => DEFINES_ANONYMISE.test(collapseSql(readFileSync(path.join(MIG, f), "utf8"))))
       .sort();
     expect(definers).toEqual(["180_approval_request.sql"]);
   });
@@ -164,11 +167,16 @@ describe("verify/199", () => {
     expect(v).toContain("'anonymise_approval_request_exists'");
     expect(v).toContain("to_regprocedure('public.anonymise_approval_request(uuid)') IS NOT NULL");
     expect(v).toContain("'anonymise_approval_request_counts_distinct_rows'");
-    expect(v).toContain(`(SELECT prosrc LIKE ${ORDERED_LIKE} AND prosrc NOT LIKE '%affected + deleted%' FROM pg_proc`);
+    // Through the closing THEN 0 ELSE 1: an `OR true` or another function's prosrc cannot satisfy the row.
+    expect(v).toContain(
+      `CASE WHEN (SELECT prosrc LIKE ${ORDERED_LIKE} AND prosrc NOT LIKE '%affected + deleted%' FROM pg_proc ` +
+        "WHERE oid = to_regprocedure('public.anonymise_approval_request(uuid)')) THEN 0 ELSE 1 END::int",
+    );
     expect(v.split("prosrc LIKE").length - 1).toBe(1);
     // The pattern matches 199's body as written (prosrc is the text between the dollar quotes) and not 180's.
     const body = (sql: string): string => seg(sql, ANON[0], "$$;").split("AS $$")[1] ?? "";
     expect(body(up)).not.toBe("");
+    expect(body(m180)).not.toBe("");
     expect(body(up)).toMatch(likeRe(ORDERED_LIKE.slice(1, -1)));
     expect(body(m180)).not.toMatch(likeRe(ORDERED_LIKE.slice(1, -1)));
     expect(v).not.toMatch(/'public\.anonymise_approval_request\(uuid\)'::regprocedure/);
