@@ -495,7 +495,7 @@ scripts resolve sibling skills by relative path). Never use the PR worktree: it 
 reaps it. [plan-agent-steps.sh](./scripts/plan-agent-steps.sh) `--run` finds the plan the merge added (else the one whose
 frontmatter `branch:` is `<branch>`), classifies every step, and only then execs each allowed one as an argv array (no shell,
 nothing expanded) with `HEADLESS_MODE=true` and stdin from /dev/null. It prints `no plan found`, `many: <paths>` or
-`plan=<path>` then `none`, `none (prose steps: run by hand)`, or per step `step=<n> run <cmd>`, its output prefixed `  | `,
+`plan=<path>` then `none`, `none (prose steps: run by hand)`, or per step `step=<n> run <cmd>`, its output prefixed `  | `, <!-- markdownlint-disable-line MD038 -->
 and `step=<n> rc=<rc>`, or `step=<n> skipped=<why> <cmd>`; then `ran=<k> failed=<f> skipped=<s>`. It exits non-zero, having
 run nothing, on a classifier error. The classifier is the merge tree's own copy, so it and the steps come from one tree.
 Run this once:
