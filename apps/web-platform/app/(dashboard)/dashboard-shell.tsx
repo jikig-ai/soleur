@@ -20,6 +20,7 @@ import { RailSlotProvider, RailCollapsedProvider, RAIL_EXPAND_EVENT } from "@/co
 import { RailResizeHandle } from "@/components/dashboard/rail-resize-handle";
 import { useRailWidth, railMaxPx, RAIL_MIN_PX } from "@/hooks/use-rail-width";
 import { segmentToDrillLevel } from "@/hooks/segment-to-drill-level";
+import { isRouteActive } from "@/lib/route-active";
 import { useNavResume } from "@/hooks/use-nav-resume";
 import { MembershipRevokedScreen } from "@/components/dashboard/membership-revoked-screen";
 import { NoApiKeyBanner } from "@/components/dashboard/no-api-key-banner";
@@ -145,7 +146,7 @@ export function DashboardShell({
   // "kb" | "settings" | "chat"), so its active state is a direct pathname
   // check — `drill === "releases"` would be a TS error.
   const RELEASES_HREF = "/dashboard/releases";
-  const releasesActive = pathname.startsWith(RELEASES_HREF);
+  const releasesActive = isRouteActive(pathname, RELEASES_HREF);
   // The widen affordance applies to ANY expanded rail (every drill state),
   // subordinate to collapse. `kbExpanded` and `mainExpanded` are a structural
   // PARTITION of "expanded" (drill === "kb" XOR drill !== "kb"), so at most one
@@ -465,10 +466,9 @@ export function DashboardShell({
                 // section-root href so deep docs keep the gold treatment.
                 const href =
                   item.href === "/dashboard/kb" ? kbEntryHref : item.href;
-                const active =
-                  item.href === "/dashboard"
-                    ? pathname === "/dashboard" || drill === "chat"
-                    : pathname.startsWith(item.href);
+                const active = isRouteActive(pathname, item.href, {
+                  exact: item.href === "/dashboard",
+                });
                 const Icon = NAV_ICONS[item.href] ?? GridIcon;
 
                 return (
