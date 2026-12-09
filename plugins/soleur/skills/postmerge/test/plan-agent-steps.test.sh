@@ -42,7 +42,11 @@ SUT="$SCRIPT_DIR/../scripts/plan-agent-steps.sh"
 # PAT-2: the EXIT trap is set BEFORE sourcing test-helpers.sh, which composes its sandbox cleanup with it
 # (a trap set after the source would replace that cleanup and leak the sandbox, the #8644 class).
 WORK=""
-_pas_cleanup() { if [ -n "${WORK:-}" ]; then rm -rf "$WORK"; fi; return 0; }
+_pas_cleanup() {
+  [ -n "${WORK:-}" ] || return 0
+  assert_fixture_dir "$WORK"
+  rm -rf "$WORK"
+}
 trap _pas_cleanup EXIT
 # shellcheck source=../../../test/test-helpers.sh
 source "$SCRIPT_DIR/../../../test/test-helpers.sh"
@@ -537,6 +541,7 @@ RR="$WORK/run-repo"
 new_repo "$RR"
 QD="$WORK/queue"
 assert_fixture_dir "$QD"
+assert_fixture_dir "$WORK"
 mkdir -p "$QD" && printf '{"id":"r1","status":"pending"}\n' > "$QD/queue.jsonl" && cp "$QD/queue.jsonl" "$WORK/queue.before" || exit 2
 {
   printf -- '---\nbranch: feat-ps16\n---\n### Post-merge (agent-run)\n\n```bash\n'
@@ -575,6 +580,7 @@ scripts/safe-tool.sh" "$RC|$OUT" \
 #    HEADLESS_MODE=true, stdin from /dev/null, a failing step reported not fatal ──
 AR="$WORK/argv-repo"
 new_repo "$AR"
+assert_fixture_dir "$AR"
 : > "$AR/axb" && : > "$AR/cd" || exit 2
 {
   printf -- '---\nbranch: feat-ps18\n---\n### Post-merge (agent-run)\n\n```bash\n'
@@ -586,6 +592,7 @@ new_repo "$AR"
 } | write_file "$AR" "$PLANS/2026-12-09-ps18-plan.md" 644
 commit_all "$AR" "feat: ps18 plan"
 SHA="$(head_sha "$AR")" || exit 2
+assert_fixture_dir "$WORK"
 printf 'stdin must not reach a step\n' > "$WORK/stdin.txt" || exit 2
 unset HEADLESS_MODE
 run_sut "$AR" --merge-sha "$SHA" --pr "$PR" --run < "$WORK/stdin.txt"
