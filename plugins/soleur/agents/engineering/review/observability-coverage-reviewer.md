@@ -134,6 +134,8 @@ Two further shapes are **P1** on a block this PR authors or amends (#8412; a non
 
 Treat `credentials_required` as a **verification waiver**, and review it as one. It is the cheapest path to a non-FAIL for any probe, for any reason, and in `soleur:one-shot` the same agent authors the declaration and runs the gate. Accept it only where the property genuinely has no unauthenticated substitute; where an unauthenticated probe would verify the same property, a declaration that swaps live verification for prose is a **P1 finding**. Canonical gate: `plugins/soleur/skills/preflight/SKILL.md` §Check 10 Step 10.4 (ADR-175).
 
+**A log line a plan or runbook names as a read path must reach the sink, not just be emitted.** Inside an Inngest function the ctx `logger` is a `ConsoleLogger` muted on replay, and Vector's `app_container_warn_filter` ships pino only at level ≥ 40, so `logger.info(...)` named as the Better Stack signal never arrives: emit it through a module-level pino logger at WARN (the `cert-reissue-marker.ts` shape) and pin the carrier in a test. An INFO/ctx-logger line cited as an operator's read path = **P1 finding**. **Why:** recurred four times (2026-08-06, 2026-10-30, 2026-10-31, #13809).
+
 ### Step 7: Report
 
 Output severity-scored findings (P0 / P1 / P2) per file. Each finding cites the rule ID and proposes the concrete fix. Format follows the standard reviewer-agent contract (Markdown table with file:line, rule, finding, suggestion).
