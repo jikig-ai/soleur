@@ -11,13 +11,15 @@
 # lb-staging/ root shares no state with prod, so reaching a prod address is a
 # structural impossibility; teardown is a whole-root destroy that cannot name one.
 #
-# THE SEVEN ARMS (exactly one runs per dispatch — each job's `if:` gates on inputs.arm):
+# THE SEVEN ARMS (exactly one runs per dispatch — each job's `if:` gates on inputs.arm).
+# The three staging arms are REFUSED by lb_enabled_gate since #12983: the purchase is 2 endpoints and the
+# GA pool uses both. They stay listed so a dispatch fails with that reason instead of an unknown option.
 #   staging-record    create the throwaway lb-staging.soleur.ai proxied A record
 #   staging-overlay   create monitor+pool+LB on lb-staging + continuity probe + verdict
 #   staging-teardown  whole-root destroy of the four staging addresses
-#   ga-overlay        create the GA LB trio on app.soleur.ai (parent root, reviewer env)
-#   ga-monitor-fix    update the GA monitor to http/:80 — the https create shape
-#                     probes a port nothing listens on and reports every origin down
+#   ga-overlay        create the GA LB trio on app.soleur.ai (parent root, reviewer env), web-2 drained; also
+#                     the re-dispatch that finishes a partial apply (cf_lb_gate_ga)
+#   ga-monitor-fix    update the GA monitor to http/:80: the rollback of the https probe, after a revert PR
 #   ga-monitor-https  move the GA monitor to https/:443, Host app.soleur.ai, certificate validated (ADR-321 R7, #10479):
 #                     baseline both-origins-healthy gate before the plan, both-origins-healthy gate after the apply.
 #                     ga-monitor-fix stays the rollback lever (the code must be http/:80 again first)
@@ -26,11 +28,11 @@
 #                     weight 1 (the 0→1 flip, or a no-op re-proof against live {1,1}) and
 #                     runs the §(c) gate chain fail-closed BEFORE plan
 #
-# LB GATE (#12931). Every arm `needs: lb_enabled_gate`, which refuses with ::error:: —
-# before any credential, terraform or Cloudflare call — while cf_load_balancing_enabled
-# defaults to false in apps/web-platform/infra/variables.tf (cf_lb_gate_lb_enabled in
-# tests/scripts/lib/cf-lb-overlay-gate.sh). Since the Soleur-account move the GA addresses
-# are count = 0 and Load Balancing is deferred on that account.
+# LB GATE (#12931, #12983). Every arm `needs: lb_enabled_gate`, which refuses with ::error:: —
+# before any credential, terraform or Cloudflare call — when cf_load_balancing_enabled
+# defaults to anything but true in apps/web-platform/infra/variables.tf (a revert guard since
+# Load Balancing was bought, cf_lb_gate_lb_enabled), or when the arm is one the purchase does
+# not cover (cf_lb_gate_arm_allowed). Both live in tests/scripts/lib/cf-lb-overlay-gate.sh.
 #
 # Authorization model: per-command operator go-ahead at dispatch (the epic's fresh
 # named authorization), plus per-arm confirm literals (typo-guards, NOT the
@@ -38,6 +40,10 @@
 # rides the reviewed web-platform-infra-apply environment).
 
 name: CF LB overlay (staging convert + GA)
+# The audit path is in the title of every ga-pool-update serve run: the pre-dispatch audit gate reads run titles
+# to refuse a path named by any earlier run (any conclusion) or by a re-run attempt, and refuses when this run's
+# own title lacks it (#13351). So a serve run spends its path whatever the outcome; a -r<n> copy re-dispatches.
+run-name: "${{ inputs.arm == 'ga-pool-update' && inputs.mode == 'serve' && format('CF LB overlay ga-pool-update serve {0}', inputs.predispatch_audit) || format('CF LB overlay {0}', inputs.arm) }}"
 
 on:
   workflow_dispatch:
@@ -59,12 +65,16 @@ on:
         required: true
         type: string
       mode:
-        description: "ga-pool-update only: drain = web-2 set to weight 0 (explicit); serve = grade and apply web-2 weight 1 behind the §(c) gate chain and the per-instance soak grader (a refused serve changes no weight and never drains)"
+        description: "ga-pool-update only: drain = web-2 set to weight 0 (explicit); serve = grade and apply web-2 weight 1 behind the pre-dispatch audit gate, the §(c) gate chain and the per-instance soak grader (a refused serve changes no weight and never drains). serve needs predispatch_audit: runbook cf-lb-a-record-gaplessness-verify.md, Legal condition for every web-2 weight>0 dispatch (#13173)"
         required: false
         type: choice
         options:
           - drain
           - serve
+      predispatch_audit:
+        description: "Required for mode=serve: knowledge-base/legal/audits/<YYYY-MM-DD>-clo-predispatch-<issue>[-r<n>].md, on main, dated today (UTC), never named by an earlier serve run of any conclusion (a refused or failed serve spends it too; re-dispatch with a -r<n> copy). Runbook cf-lb-a-record-gaplessness-verify.md, Legal condition for every web-2 weight>0 dispatch (#13173)"
+        required: false
+        type: string
       reason:
         description: "Audit trail for a production write — required."
         required: true
@@ -91,8 +101,8 @@ env:
   PROBE_LOG: /tmp/lb-staging-continuity.log
 
 jobs:
-  # LB GATE (#12931): runs first on every dispatch and refuses while Load Balancing is gated
-  # off. No secrets, no environment, no terraform: the refusal costs nothing and needs no
+  # LB GATE (#12931, #12983): runs first on every dispatch; refuses while Load Balancing is gated
+  # off and refuses the staging arms. No secrets, no environment, no terraform: the refusal costs nothing and needs no
   # approval, and a refused dispatch never reaches an arm's environment gate.
   lb_enabled_gate:
     if: github.event_name == 'workflow_dispatch'
@@ -106,6 +116,14 @@ jobs:
           # shellcheck source=tests/scripts/lib/cf-lb-overlay-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/cf-lb-overlay-gate.sh"
           cf_lb_gate_lb_enabled "${INFRA_DIR}/variables.tf"
+      - name: Refuse arms the purchase does not cover
+        env:
+          ARM: ${{ inputs.arm }}
+        run: |
+          set -euo pipefail
+          # shellcheck source=tests/scripts/lib/cf-lb-overlay-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/cf-lb-overlay-gate.sh"
+          cf_lb_gate_arm_allowed "$ARM"
 
   # Staging arms after #10479 get HTTP 526 on lb-staging.soleur.ai: see "EDGE TLS FOR THIS HOST" in apps/web-platform/infra/lb-staging/main.tf.
   staging_record:
@@ -470,7 +488,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.arm == 'ga-overlay'
     needs: lb_enabled_gate
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    # Worst case ~31 min: setup + init/plan/write ~8, continuity 90 x (5 s curl + 1 s) = 9, pool health 20 x (25 s read +
+    # 15 s) = 14. The cap must not cut either check off after the load balancer exists.
+    timeout-minutes: 45
     # REVIEWER-GATED — same environment the rung2 dispatch and vector-redeliver ride:
     # creating the live LB on app.soleur.ai is the GA act, not a rehearsal.
     # CAVEAT (vector_redeliver precedent, apply-web-platform-infra.yml): an approval
@@ -527,8 +547,8 @@ jobs:
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
           set +e
           ssh-keygen -t ed25519 -f /tmp/ci_ssh_key -N "" -q  # hcloud_ssh_key default file() never consumed by these targets
-          # The web-2 weight variable defaults to 1 (live). A fresh GA3 create must stay the drained
-          # two-member shape cf_lb_gate_ga pins, so it passes an EXPLICIT 0 (lb-weight-gate.test.sh C.4-F8).
+          # A fresh GA3 create must stay the drained two-member shape cf_lb_gate_ga pins, so it passes an
+          # EXPLICIT 0: the variable defaults to 0 today and to 1 after a serve (lb-weight-gate.test.sh C.4-F8).
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform plan -no-color -input=false -out=tfplan \
               -var="ssh_key_path=/tmp/ci_ssh_key.pub" \
@@ -563,6 +583,7 @@ jobs:
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
       - name: Post-apply continuity check on app.soleur.ai
+        id: continuity
         run: |
           set -euo pipefail
           bad=0
@@ -581,6 +602,66 @@ jobs:
             exit 1
           fi
           echo "app.soleur.ai served 200 throughout the overlay apply — gapless observed."
+      - name: Post-create pool-health assertion (BOTH origins healthy)
+        # Also after a red continuity check: that is when the pool's health matters most. The job stays red either way.
+        if: success() || (failure() && steps.continuity.outcome == 'failure')
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          DOPPLER_PROJECT: soleur
+          DOPPLER_CONFIG: prd_terraform
+        run: |
+          set -euo pipefail
+          # A cold pool is normal: the monitor needs one 60s interval + consecutive_up to report, so poll every 15s, 20
+          # times. The load balancer exists by now, so a failed read is retried, never fatal, and every red text says what
+          # to do instead of a re-dispatch. The bearer rides curl's stdin --config channel, never argv (Rule E); the CF_*
+          # expansions resolve inside the doppler-run child, ${POOL_ID} expands here. env -u: a secret of a bash startup
+          # name must not run before the script.
+          POOL_ID=""; HEALTH_JSON=""; ORIGINS=0; HEALTH=""
+          for i in $(seq 1 20); do
+            if [[ ! "$POOL_ID" =~ ^[0-9a-f]+$ ]]; then
+              POOL_ID=$(timeout 25 doppler run --preserve-env -p soleur -c prd_terraform -- env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 bash -c "
+                curl --disable --noproxy '*' -s --max-time 10 \
+                  \"https://api.cloudflare.com/client/v4/accounts/\${CF_ACCOUNT_ID}/load_balancers/pools\" \
+                  --config - < <(printf 'header = \"Authorization: Bearer %s\"\n' \"\${CF_API_TOKEN}\") \
+                  | jq -r '.result[] | select(.name==\"web-1\") | .id'" || true)
+            fi
+            # Re-interpolated into the health URL below, so the id shape is pinned first.
+            if [[ "$POOL_ID" =~ ^[0-9a-f]+$ ]]; then
+              HEALTH_JSON=$(timeout 25 doppler run --preserve-env -p soleur -c prd_terraform -- env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 bash -c "
+                curl --disable --noproxy '*' -s --max-time 10 \
+                  \"https://api.cloudflare.com/client/v4/accounts/\${CF_ACCOUNT_ID}/load_balancers/pools/${POOL_ID}/health\" \
+                  --config - < <(printf 'header = \"Authorization: Bearer %s\"\n' \"\${CF_API_TOKEN}\")" || true)
+              ORIGINS=$(printf '%s' "$HEALTH_JSON" | jq -r '[.result.pop_health[].origins[] | keys[]] | unique | length' 2>/dev/null || printf '0')
+              HEALTH=$(printf '%s' "$HEALTH_JSON" | jq -r '[.result.pop_health[].origins[][] | .healthy] | unique | join(",")' 2>/dev/null || true)
+              [[ "$ORIGINS" =~ ^[0-9]+$ ]] || ORIGINS=0
+              if [[ "$ORIGINS" -ge 2 && "$HEALTH" == "true" ]]; then
+                echo "pool-health green on poll ${i} (${ORIGINS} distinct origin(s))"
+                break
+              fi
+            fi
+            sleep 15
+          done
+          {
+            echo "### GA overlay post-create pool health"
+            echo "- Pool: ${POOL_ID:-unread}"
+            echo "- Distinct origins seen: ${ORIGINS}"
+            echo "- Origin health verdicts: ${HEALTH:-none}"
+          } >> "$GITHUB_STEP_SUMMARY"
+          NEXT="The load balancer IS live. Do NOT re-dispatch ga-overlay: the owner disables the load balancer (runbook cf-lb-a-record-gaplessness-verify.md), or ga-pool-update mode=drain creates the health policy"
+          if [[ ! "$POOL_ID" =~ ^[0-9a-f]+$ ]]; then
+            echo "::error::the id of the one pool named web-1 could not be read in 20 polls, so its health is ungraded. ${NEXT} while the read is investigated."
+            exit 1
+          fi
+          # An EMPTY or one-origin pop_health is not a verdict - grade it as an instrument failure, never as healthy.
+          if [[ "$ORIGINS" -lt 2 ]]; then
+            echo "::error::pop_health carried ${ORIGINS} distinct origin(s) in the last poll, fewer than the 2 required (web-1 and web-2), so the health is ungraded. ${NEXT} while the read is investigated."
+            exit 1
+          fi
+          if [[ "$HEALTH" != "true" ]]; then
+            echo "::error::pool-health reports unhealthy origin(s) (${HEALTH}) after 20 polls. ${NEXT} if only the drained web-2 is down."
+            exit 1
+          fi
+          echo "Pool reports BOTH origins healthy after the create."
 
   ga_monitor_fix:
     if: github.event_name == 'workflow_dispatch' && inputs.arm == 'ga-monitor-fix'
@@ -588,8 +669,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     # REVIEWER-GATED like ga-overlay: an update on the LIVE monitor is a prod write.
-    # Deployable immediately — it needs no flip authorization (the monitor's
-    # https/:443 probe is dead-on-arrival: every origin reports permanently down).
+    # The rollback of the https/:443 probe (ADR-321 R7): it runs only after a revert PR made the code http/:80 again.
     environment: web-platform-infra-apply
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -735,8 +815,9 @@ jobs:
     # fails closed at both ends: BEFORE the plan, both pool origins must read healthy under the current probe (so a
     # red result afterwards is attributable to the switch, and a pool already down is not made to look like a
     # TLS failure); AFTER the apply, BOTH origins must read healthy under the https probe within ~5 min or the job
-    # fails red. Rollback: a revert PR, then the `ga-monitor-fix` arm (http/:80). Traffic is never at risk: both
-    # origins serve (web-2 is weight 1) and the B1 fallback serves web-1 even if every origin reads down.
+    # fails red. Rollback: a revert PR, then the `ga-monitor-fix` arm (http/:80). web-1 serves
+    # throughout (web-2 is drained); with every origin read down the B1 fallback is the same pool, and what
+    # Cloudflare does there with a weight-0 origin is not documented.
     environment: web-platform-infra-apply
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
@@ -899,7 +980,7 @@ jobs:
             exit 1
           fi
           if [[ "$HEALTH" != "true" ]]; then
-            echo "::error::pool-health reports unhealthy origin(s) (${HEALTH}) across the ~5min poll under https/:443 - the listener or Cloudflare's certificate trust did not hold. The monitor IS already https/:443 (traffic is unaffected: web-2 is weight 0, B1 fallback serves web-1). Roll back: revert PR, then the ga-monitor-fix arm (http/:80). Do NOT set allow_insecure=true as a reflex: ADR-321 R7 needs the trust shown."
+            echo "::error::pool-health reports unhealthy origin(s) (${HEALTH}) across the ~5min poll under https/:443 - the listener or Cloudflare's certificate trust did not hold. The monitor IS already https/:443 (with every origin read down the pool falls back to itself, and what Cloudflare does with a weight-0 web-2 there is undocumented: ADR-068 addendum 2026-11-29). Roll back: revert PR, then the ga-monitor-fix arm (http/:80). Do NOT set allow_insecure=true as a reflex: ADR-321 R7 needs the trust shown."
             exit 1
           fi
           echo "Pool reports BOTH origins healthy under the https/:443 probe with certificate validation on."
@@ -913,7 +994,7 @@ jobs:
     # The cap must not cut the continuity check off after the weight is applied.
     timeout-minutes: 35
     # REVIEWER-GATED like ga-overlay. mode=drain lands the drained shape (web-2 at
-    # weight 0, health-monitored; an explicit -var, the variable's default is 1).
+    # weight 0, health-monitored; an explicit -var, so it holds whatever the default says).
     # mode=serve grades web-2 at weight 1 (the 0→1 flip, or a no-op re-proof against live)
     # and runs the §(c) gate chain (lb-weight-gate-with-marker.sh) fail-closed
     # BEFORE plan, so an unauthorized flip never reaches a grader. Right after it, the
@@ -926,8 +1007,25 @@ jobs:
     # A replace keeps the pool weight it found and is not gated here (#12939). Both self-report their soak evidence
     # (SOLEUR_SOAK_EVIDENCE / SOLEUR_INSTANCE_SOAK) to the log and the step summary.
     environment: web-platform-infra-apply
+    # The pre-dispatch audit gate reads issue states (#13364, #13365, #13389) and this workflow's run history with
+    # the job token; nothing in this job writes through it.
+    permissions:
+      contents: read
+      issues: read
+      actions: read
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+      # #13351 (R5, Guard 4): the FIRST serve-only step, before any credential is loaded and before any plan. It
+      # refuses unless the predispatch_audit file meets the runbook's "Legal condition for every web-2 weight>0
+      # dispatch (#13173)" in form, and #13389 is closed. The script is the single implementation.
+      - name: Pre-dispatch audit gate (serve only — fail-closed BEFORE credentials and plan)
+        if: inputs.mode == 'serve'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREDISPATCH_AUDIT: ${{ inputs.predispatch_audit }}
+        run: |
+          set -euo pipefail
+          bash "${GITHUB_WORKSPACE}/scripts/cf-lb-predispatch-audit-check.sh"
       - uses: hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85 # v4.0.0
         with:
           terraform_version: ${{ env.TERRAFORM_VERSION }}
@@ -955,8 +1053,8 @@ jobs:
           [[ -n "${REASON_RAW//[[:space:]]/}" ]] || { echo "::error::reason is required."; exit 1; }
           echo "- Reason: ${REASON_RAW} (arm=ga-pool-update, mode=${MODE_RAW}, run ${GITHUB_RUN_ID})" >> "$GITHUB_STEP_SUMMARY"
           echo "POOL_UPDATE_MODE=${MODE_RAW}" >> "$GITHUB_ENV"
-          # web-2's LB weight for THIS dispatch: 1 only for mode=serve, else 0 (an explicit pass;
-          # the variable's default is 1). One number feeds both the gate (SOLEUR_WEB2_SERVING_WEIGHT) and the plan
+          # web-2's LB weight for THIS dispatch: 1 only for mode=serve, else 0 (an explicit pass,
+          # never the variable's default). One number feeds both the gate (SOLEUR_WEB2_SERVING_WEIGHT) and the plan
           # (-var), so the gate always evaluates exactly the weight that is planned. Serve still
           # cannot plan before the gate-chain step below passes (it is an earlier, fail-closed step).
           if [[ "$MODE_RAW" == "serve" ]]; then WEB2_LB_WEIGHT=1; else WEB2_LB_WEIGHT=0; fi
@@ -1079,9 +1177,9 @@ jobs:
           # flip that adds an unhealthy web-2 routes ~half of app.soleur.ai traffic to a
           # dead origin under origin_steering random. Require web-2 healthy:true in the
           # CF pool-health read BEFORE any plan exists (same read the monitor-fix arm does).
-          # MEMBERSHIP FLOOR: the pooled set is {web-1, web-2} — a read carrying ONE
-          # record (or zero) is missing web-2's own record, and an absent record must
-          # never grade as healthy:true. Require n>=2 AND every record healthy.
+          # MEMBERSHIP FLOOR: the pooled set is {web-1, web-2}. Count DISTINCT origins, not
+          # PoP-by-origin records: web-1 seen from two PoPs is two records and no web-2, and an
+          # absent origin must never grade as healthy:true. Require n>=2 AND every record healthy.
           # env -u BASH_ENV ... -u PS4: a prd_terraform secret of a bash startup name must not run before the script (R4).
           W2_HEALTH=$(doppler run --preserve-env -p soleur -c prd_terraform -- env -u BASH_ENV -u ENV -u SHELLOPTS -u BASHOPTS -u PS4 bash -c '
             POOL_ID=$(curl --disable --noproxy "*" -s --max-time 10 \
@@ -1092,7 +1190,7 @@ jobs:
             curl --disable --noproxy "*" -s --max-time 10 \
               "https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/load_balancers/pools/${POOL_ID}/health" \
               --config - < <(printf "header = \"Authorization: Bearer %s\"\n" "${CF_API_TOKEN}") \
-              | jq -r "[.result.pop_health[].origins[][] | .healthy] | \"n=\" + (length | tostring) + \" h=\" + (if length == 0 then \"empty\" else (unique | join(\",\")) end)"') || {
+              | jq -r "([.result.pop_health[].origins[] | keys[]] | unique | length) as \$n | [.result.pop_health[].origins[][] | .healthy] | \"n=\" + (\$n | tostring) + \" h=\" + (if length == 0 then \"empty\" else (unique | join(\",\")) end)"') || {
             echo "::error::pool-health read failed — refusing to flip with health truth unprovable."
             exit 1
           }
@@ -1103,14 +1201,14 @@ jobs:
             exit 1
           fi
           if [[ "$W2_N" -lt 2 ]]; then
-            echo "::error::pool-health carried ${W2_N} origin record(s) — the pooled set is {web-1, web-2}; web-2's own record is absent, and an absent record is not a healthy:true. NOTHING planned, NOTHING applied."
+            echo "::error::pool-health carried ${W2_N} distinct origin(s) — the pooled set is {web-1, web-2}; an origin's own record is absent, and an absent record is not a healthy:true. NOTHING planned, NOTHING applied."
             exit 1
           fi
           if [[ "$W2_H" != "true" ]]; then
             echo "::error::an origin reports healthy:${W2_H} — web-2 must be healthy:true before the serve flip routes traffic to it. NOTHING planned, NOTHING applied."
             exit 1
           fi
-          echo "- web-2 origin health: true across ${W2_N} pooled origin records (serve precondition met)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- web-2 origin health: true across ${W2_N} distinct pooled origins (serve precondition met)" >> "$GITHUB_STEP_SUMMARY"
       - name: Extract backend credentials
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}

@@ -3,8 +3,9 @@ import { createClient } from "@/lib/supabase/server";
 import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
 import type { VerifiedUser } from "@/server/request-auth";
 import { withUserRateLimit } from "@/server/with-user-rate-limit";
-import { APPROVAL_DECISIONS, decideApproval, type ApprovalDecision } from "@/server/approval/decide";
+import { APPROVAL_DECISIONS, ApprovalVendUnshownError, decideApproval, type ApprovalDecision } from "@/server/approval/decide";
 import { ApprovalServiceError, type ApprovalRpcClient } from "@/server/approval/service";
+import { APPROVAL_SHA256_HEX_RE } from "@/lib/approval-wire";
 import { logApprovalMarker, reportApprovalOp } from "@/server/approval/ops";
 
 /**
@@ -15,8 +16,11 @@ import { logApprovalMarker, reportApprovalOp } from "@/server/approval/ops";
  * `decide_approval`; there is no user field in the body and the service client is never used here (it has no
  * `auth.uid()`, the RPC would refuse it, and an Owner check made with it would be meaningless).
  *
- * Responses: 200 { outcome, approval } · 400 malformed id or decision · 401 (wrapper) · 403 CSRF · 404 not found OR not
- * an Owner (the RPC raises one error for both, so the response is not an existence oracle) · 429 (wrapper) · 500.
+ * Responses: 200 { outcome, approval } · 400 malformed id, decision or shown hash · 401 (wrapper) · 403 CSRF · 404 not
+ * found OR not an Owner (the RPC raises one error for both, so the response is not an existence oracle) · 409
+ * { outcome: "stale" } a credential vend approve without the hash of the current request (AP409, mig 198; nothing
+ * recorded) · 429 (wrapper) · 500. The body's optional `shownActionSha256` is the vend row's `action_sha256` the page
+ * rendered (echoed, never recomputed); a tool-call decision sends none.
  * `approval` carries ids, status and timestamps only: never the action text.
  *
  * Thin HTTP-only export (cq-nextjs-route-files-http-only-exports). Unlike the WebSocket path this route cannot wake the
@@ -33,15 +37,23 @@ async function decideHandler(req: Request, user: VerifiedUser): Promise<Response
   const id = new URL(req.url).pathname.split("/").filter(Boolean).at(-2) ?? "";
   if (!UUID_PATTERN.test(id)) return NextResponse.json({ error: "Invalid id" }, { status: 400 });
 
-  const body = (await req.json().catch(() => null)) as { decision?: unknown } | null;
+  const body = (await req.json().catch(() => null)) as { decision?: unknown; shownActionSha256?: unknown } | null;
   const decision = body?.decision;
   if (typeof decision !== "string" || !(APPROVAL_DECISIONS as readonly string[]).includes(decision)) {
     return NextResponse.json({ error: "Invalid decision" }, { status: 400 });
   }
+  const shown = body?.shownActionSha256;
+  if (shown !== undefined && (typeof shown !== "string" || !APPROVAL_SHA256_HEX_RE.test(shown))) {
+    return NextResponse.json({ error: "Invalid shown hash" }, { status: 400 });
+  }
 
   try {
     const supabase = await createClient();
-    const result = await decideApproval(supabase as unknown as ApprovalRpcClient, { id, decision: decision as ApprovalDecision });
+    const result = await decideApproval(supabase as unknown as ApprovalRpcClient, {
+      id,
+      decision: decision as ApprovalDecision,
+      shownActionSha256: shown,
+    });
     const row = result.approval;
     logApprovalMarker("SOLEUR_APPROVAL_DECIDED", {
       approval_id: row.id,
@@ -64,6 +76,11 @@ async function decideHandler(req: Request, user: VerifiedUser): Promise<Response
       },
     });
   } catch (err) {
+    // AP409: the page did not show the current credential vend request; nothing was recorded. The page reloads.
+    if (err instanceof ApprovalVendUnshownError) {
+      reportApprovalOp("vendUnshown", err, { approvalId: id, userId: user.id });
+      return NextResponse.json({ outcome: "stale" }, { status: 409 });
+    }
     // 42501: a missing row and a non-owner collapse to the same response.
     if (err instanceof ApprovalServiceError && err.code === "42501") {
       return NextResponse.json({ error: "Not found" }, { status: 404 });

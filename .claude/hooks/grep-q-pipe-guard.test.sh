@@ -68,9 +68,8 @@
 #               its pipefail fences only, so a fence without pipefail (18 lines in 6 files), prose (12 lines, among them the inline probe templates at
 #               plugins/soleur/skills/ship/SKILL.md "HTTP probe" and "DNS probe"), a fence inside a blockquote or a <pre> block, a fence opened on a list-item line
 #               (`- ```bash`) and a split pipe inside a fence are not read; markdown under knowledge-base (runbooks); the 14 hits in 6 scripts under
-#               knowledge-base archive/ directories, which the sweep does not read whether or not anything still runs them. Archived scripts
-#               known to have a caller: knowledge-base/project/specs/archive/20261120-013510-feat-one-shot-12931-cf-account-migration/bootstrap.sh,
-#               the #12931 staged bootstrap, run by the operator and by its own suite; and
+#               knowledge-base archive/ directories, which the sweep does not read whether or not anything still runs them. Archived script
+#               known to have a caller:
 #               knowledge-base/project/specs/archive/20261013-062704-feat-5863-tenant-fs-isolation/tenant-isolation-probe.sh, named as the
 #               founder-check caller in apps/web-platform/scripts/tenant-isolation-inner-probe.sh. That list is not a census: a reader added to
 #               any archived script is not seen here, so review it by hand;
@@ -2046,18 +2045,31 @@ eqv_sh="$(_eqv "$EQV_SH")"
 # the port drifting, and only a person who runs it will see one.
 PJ_DRAIN_WINDOW=4
 PJ_ALL="$(git ls-files)"
-PJ_TRIPLES=408   # recomputed (+1 at the #12932 merge of #12971: infra/rundevoo-run/bootstrap.sh also matches the #12931 bootstrap suite's doppler pair by basename, already exempt as text-only) (was 407; +11 at #12971: infra/rundevoo-run/bootstrap.sh became a producer of seven already-listed doppler pairs and four already-listed jq pairs — the operator-lint suites enumerate it as census text, never execute it under a stub; every fed pair's exempt row already covers it) (was 396; +1 at #12932: the bootstrap suite gained a gh stand-in for its run-in-flight rows, paired by name with operator-script.sh's gh secret set pipe it never calls, one text-only exempt row) (was 395; +4 at #12932: the #12931 cf-account-migration suites define curl and doppler stand-ins and name three producer files only as text (gated-workflow list entries, a workflow_ref argument, a basename-only bootstrap.sh match), four text-only exempt rows) (was 391; +2 at #12910: ci-deploy.test.sh gained a third docker stub definition (the sticky-check stub, drains --password-stdin) and ci-deploy.sh's jq program names the builtin last, which the derivation pairs with inngest-link-resolver.test.sh's last() stub, one not-a-command row) (was 389; +1 at #12866: bastion.test.sh stubs nft for its egress-script rows and that stub drains stdin (cat), one drains row) (was 388; +1 at #12876: inngest-bootstrap.sh became a producer of the bearer-sweep suite's jq pair, already exempt as a pass-through shim on every path) (was 387; +41 at #12809: the changed-path readers suite stubs grep and tr for deliberate-fault rows against its path-list helper, 41 new (test, verb, producer) triples whose producers it names only as census text, two deliberate-fault exempt rows; +1 at #12008: kernel-currency.test.sh names apply-web-platform-infra.yml as source text, one text-only exempt row) (was 345; +1 at #12494: the changed-path readers suite stubs git for its step-exec rows and names the overlap preflight script only as a PINNED_Z text pin, one text-only exempt row; +18 at #12561: the parity suite's Test 11 stubs base64, grep, sha256sum and tr and names 18 producer files, four new pairs, all exempt) (was 326; -2 at #9729: the retired preactivation suite's two sed-pipe triples leave with the deleted file) (was 328; (-1 at #12480: the retired ci-draft-light-soak-9728 suite's tr shim triple leaves with the deleted file, undoing its half of the +2 at #12332; the ci-push-dedupe-soak-9512 half stays) (+1 at #12007: host-state.test.sh names the feeder as source text, one text-only exempt row; +2 at #12332: ci.yml gained a pipe into the CR/NUL translator, one new producer file for each of the two soak suites; the 9728 pair gets an exempt row mirroring the 9512 one)
+# +8 at #12931: the deploy-token mint, ingress-verify, tunnel-zone-drift and bearer-sweep producer triples are classified by the five rows below (four draining stubs and one text-only bearer-sweep exemption).
+PJ_TRIPLES=439   # +1 at #13751: the inngest liveness-gate suite stubs doppler and names the web-platform apply workflow (which pipes the link TLS value into doppler) only as text, one text-only exempt row (was 438). Merge of #13627 (+2 on its branch: .github/actions/shell-launch-smoke/action.yml pipes the Doppler CLI checksum line into sha256sum -c -, so it joins two already-listed sha256sum pairs as a producer; the zot-mirror-retry suite's stub drains, and the canonical-parity suite never runs it under its stub, text-only per its row) onto main at 436. +1 at #13671: bastion-jump-log.sh pipes journalctl into head -c, a new producer for bastion.test.sh's head shim, one pass-through exempt row (was 435). Merge of #13665 (+3 on its branch: 431 -> 434) onto main at 432 (main gained +1 at #10463: the fill-rate probe suite stubs zot_samples_json in its stub libs and the probe pipes the envelope into it, one deliberate-fault exempt row). +1 at #7674 review Q4: the dedicated-host classify suite pins the RESUME_AUTHORITY sentence, which names plugins/soleur/scripts/delegation-verify.sh (text only), so that script joins the suite's gh pair as a producer (was 433). +2 at #13534: the dedicated-host classify suite now greps scripts/inngest-probe-heartbeat-feeder.sh (text only) for the feeder's 4-argument call, so the feeder joins its curl and jq pairs as a producer (was 431). +1 at #13587: the deploy-channel absence-check suite shims jq as a logging pass-through over one producer (the check script), one pass-through exempt row (was 430). Merge of #13382 (-2 on its branch: the de-shaped deploy-token mint no longer uses gh secret set, so its two gh join rows leave) onto main at 432. Main: merge of #13157 (+6 on its branch, measured 425 -> 431) onto main at 426. Main: recomputed (+1 at #13445: the Actions event policy suite shims jq for its mid-run fault row and names ci.yml only as text, awk-reading the guards-ruleset block to pin the lint's CI wiring, one text-only exempt row) (was 425; +4 at #13391: the sync-ci-ssh-access-token suite's loop-built doppler stub drains first, one arm-drain row; the review-seat-guard suite stubs ssh and the hook names ssh only as a case-pattern alternative, one not-a-command row; the rule-audit suite writes AGENTS.md and constitution.md fixtures that rule-audit.sh names only as table text, two not-a-command rows) (was 421; -18 at #13300: the #12931 Phase 5 cleanup deleted the migration job, predicate and bootstrap suites and their six exempt rows, and three rows of the trimmed runbook and cf-token-scope suites went stale: nine rows) (was 439; +2 at #12983: the GA pool soak suite shims jq over one producer, one pass-through row, and the cf-lb-overlay gate suite holds the reviewed step-body literal, one text-only row) (was 437; +2 at #13308: the #9172 probe suite's loop-built failable shims cover the sed and sort verbs, paired with the probe and with archive-kb.sh (named only in a verdict string), two pass-through exempt rows) (was 435; +1 at #13220: the soak gate suite's OV-26 row stubs awk as a refusal, one deliberate-fault exempt row) (was 434; +1 at #12942: the bastion replace wiring suite also stubs doppler and names the web-platform apply workflow only as the callees' one caller, one text-only exempt row) (was 433; +1 at #12879: the bastion replace wiring suite stubs openssl as a refusal and names one producer only by its action.yml basename, one text-only exempt row; +3 at #13137: the Phase 5 token bootstrap suite also shims jq, three producers, one pass-through row) (was 429) (+8 at #12931: the deploy-token mint, ingress-verify, tunnel-zone-drift and bearer-sweep producer triples are classified by the five rows below; +3 at #13084: the #12931 Phase 5 token bootstrap suite stubs doppler and gh and names three producers only by basename or as its sourced library, two text-only exempt rows) (was 418; +2 at #13076: cf-token-scope.test.sh's M5h reads the archived #12931 bootstrap.sh as text to replay the swap-0b wrapper's filter, and that basename also matches two non-test bootstrap.sh producers of its doppler pair, one text-only exempt row) (was 416; +4 at #13019: the #12931 runbook suite gained curl and doppler stand-ins for its restore-block rows and names four producers only as text, two text-only exempt rows) (was 412; +4 at #13019: the #12931 job suite gained a grep shim for one count-failure row and names four workflows only as gated-workflow text, one deliberate-fault exempt row) (was 408; +1 at the #12932 merge of #12971: infra/rundevoo-run/bootstrap.sh also matches the #12931 bootstrap suite's doppler pair by basename, already exempt as text-only) (was 407; +11 at #12971: infra/rundevoo-run/bootstrap.sh became a producer of seven already-listed doppler pairs and four already-listed jq pairs — the operator-lint suites enumerate it as census text, never execute it under a stub; every fed pair's exempt row already covers it) (was 396; +1 at #12932: the bootstrap suite gained a gh stand-in for its run-in-flight rows, paired by name with operator-script.sh's gh secret set pipe it never calls, one text-only exempt row) (was 395; +4 at #12932: the #12931 cf-account-migration suites define curl and doppler stand-ins and name three producer files only as text (gated-workflow list entries, a workflow_ref argument, a basename-only bootstrap.sh match), four text-only exempt rows) (was 391; +2 at #12910: ci-deploy.test.sh gained a third docker stub definition (the sticky-check stub, drains --password-stdin) and ci-deploy.sh's jq program names the builtin last, which the derivation pairs with inngest-link-resolver.test.sh's last() stub, one not-a-command row) (was 389; +1 at #12866: bastion.test.sh stubs nft for its egress-script rows and that stub drains stdin (cat), one drains row) (was 388; +1 at #12876: inngest-bootstrap.sh became a producer of the bearer-sweep suite's jq pair, already exempt as a pass-through shim on every path) (was 387; +41 at #12809: the changed-path readers suite stubs grep and tr for deliberate-fault rows against its path-list helper, 41 new (test, verb, producer) triples whose producers it names only as census text, two deliberate-fault exempt rows; +1 at #12008: kernel-currency.test.sh names apply-web-platform-infra.yml as source text, one text-only exempt row) (was 345; +1 at #12494: the changed-path readers suite stubs git for its step-exec rows and names the overlap preflight script only as a PINNED_Z text pin, one text-only exempt row; +18 at #12561: the parity suite's Test 11 stubs base64, grep, sha256sum and tr and names 18 producer files, four new pairs, all exempt) (was 326; -2 at #9729: the retired preactivation suite's two sed-pipe triples leave with the deleted file) (was 328; (-1 at #12480: the retired ci-draft-light-soak-9728 suite's tr shim triple leaves with the deleted file, undoing its half of the +2 at #12332; the ci-push-dedupe-soak-9512 half stays) (+1 at #12007: host-state.test.sh names the feeder as source text, one text-only exempt row; +2 at #12332: ci.yml gained a pipe into the CR/NUL translator, one new producer file for each of the two soak suites; the 9728 pair gets an exempt row mirroring the 9512 one)
 PJ_VOCAB=' not-a-command text-only unverified helper-built-stub variable-named-verb pass-through deliberate-fault arm-drain fenced '
 PJ_FENCED_RE='^fenced[[:space:]]+#[0-9]+[[:space:]]+[^[:space:]]'   # the one word that carries a tracker link (pj_judge)
 PRODUCER_JOIN=(
-  'apps/web-platform/infra/cf-account-migrate-job.test.sh | curl | exempt | text-only the derived producer (the scheduled drift workflow) is named only as a gated-workflow list entry the suite greps for; the job script pipes nothing into curl'
-  'apps/web-platform/infra/cf-account-migrate-job.test.sh | doppler | exempt | text-only the derived producer (the web-platform apply workflow) is named only as a gh in-flight fixture filename and a gated-workflow list entry; the job script pipes nothing into doppler'
-  'apps/web-platform/infra/cf-account-migration-complete.test.sh | doppler | exempt | text-only the derived producer (the web-platform apply workflow) is a workflow_ref argument to the scope rows, never run; the completion script pipes nothing into doppler'
+  'apps/web-platform/infra/scripts/sync-ci-ssh-access-token.test.sh | doppler | exempt | arm-drain all-arms-keyed: the loop-built terraform/doppler stub (`for t in terraform doppler`) runs `[ -t 0 ] || timeout 5 cat >/dev/null` as its first statement, before any exit; the --apply row asserts both piped `doppler secrets set` writes'
+  'plugins/soleur/test/review-seat-guard-hook.test.sh | ssh | exempt | not-a-command review-seat-guard.sh names the verb only as one alternative of the case pattern of its client deny list (the @list:client- arm), never as a pipe consumer; the suite reaches its stand-in only through git over the ssh transport in the AC6 runtime row'
+  'scripts/rule-audit.test.sh | AGENTS.md | exempt | not-a-command a fixture file name the suite writes; the only sites that pipe into the name are rows of the markdown report table rule-audit.sh prints'
+  'scripts/rule-audit.test.sh | constitution.md | exempt | not-a-command a fixture file name the suite writes; the only sites that pipe into the name are rows of the markdown report table rule-audit.sh prints'
+  'scripts/followthroughs/zot-fill-rate-probe.test.sh | zot_samples_json | exempt | deliberate-fault some-arms: one stub lib defines it as `return 1` (the shared-parse failure row, which asserts a headerless exit 2 naming the rc) and never reads; every other stub lib definition drains with `cat >/dev/null` as its first statement'
+  'scripts/followthroughs/ga-lb-pool-soak-6027.test.sh | jq | exempt | pass-through shim execs the real jq on every path except the JQ_BREAK fault arm, which drains its stdin with cat before it exits 5'
+  'scripts/actions-event-policy.test.sh | jq | exempt | text-only the derived producer (ci.yml) is read only as text: the suite awk-extracts the guards-ruleset job block to pin the lint wiring and never runs a ci.yml step under its jq shim'
+  'tests/scripts/test-cf-lb-overlay-gate.sh | tf_redact_random_ids | exempt | text-only the name sits in the reviewed literal of a workflow step body that the suite compares byte for byte with cf-lb-overlay.yml; the suite never runs that body'
+  'apps/web-platform/infra/cf-access-deploy-token-mint.test.sh | doppler | drains | 1 | secrets set'
+  'apps/web-platform/infra/verify-tunnel-ingress-origin-infradir.test.sh | curl | drains | 1 | *'
+  'plugins/soleur/test/terraform-drift-tunnel-zone-authority.test.sh | curl | drains | 1 | --config -'
   'plugins/soleur/test/changed-path-readers.test.sh | git | exempt | text-only the suite stubs git only for the workflow step-exec rows and names the overlap preflight script only as a PINNED_Z text pin (its -z reader line); the preflight script is never run under the stub, so no piped call reaches it'
   'plugins/soleur/test/changed-path-readers.test.sh | grep | exempt | deliberate-fault never reads: the shim-grep1 grep exits 1 as its first statement and is put on PATH only for one --match run of the path-list helper over a >64 KiB list (the row asserts the failed writer is unknown, rc 2, never none-match 42); every named producer file is read as text by the census, never executed under the shim'
   'plugins/soleur/test/changed-path-readers.test.sh | tr | exempt | deliberate-fault some-arms: shim-tr-all exits 1, shim-tr-conv fails every call but `tr -dc`, shim-tr-count fails only `tr -dc`; each is put on PATH only for runs of the path-list helper (the rows assert a failed read of the list is rc 2, never 42); every named producer file is read as text by the census, never executed under a shim'
+  'tests/scripts/test-bastion-host-replace-workflow.sh | doppler | exempt | text-only the derived producer (the web-platform apply workflow) is named only where S9-callers-closed counts its uses: lines as text and where the suite mutant links it into place; it is never run, and the suite runs only run blocks of the two callees'
+  'apps/web-platform/infra/inngest-host-replace-liveness-gate.test.sh | doppler | exempt | text-only the derived producer (the web-platform apply workflow, whose two INNGEST_LINK_TLS write pipes are the match) is read only as text by the wiring report and mutated into a copy the suite never runs; the suite executes only tests/scripts/lib/inngest-first-probe-gate.sh under its doppler stub, and that gate pipes nothing into doppler'
+  'tests/scripts/test-bastion-host-replace-workflow.sh | openssl | exempt | text-only the derived producer (the mint-infra-app-token action) matches only by the action.yml basename; the suite parses the actions the route uses as YAML and runs only run blocks of the two bastion callees, none of which calls openssl; its openssl stub is a refusal that logs and exits 64'
   'plugins/soleur/skills/cve-exposure/test/host-state.test.sh | curl | exempt | text-only the suite stubs curl for the helper upstream download and names deadman-heartbeat-feeder.sh only to grep-pin its predicates and messages as source text; the feeder is never run, so no piped call reaches the stub'
   'plugins/soleur/skills/launch-check/test/identity.test.sh | lc_credential_paths | exempt | pass-through the suite sources the real lc_credential_paths from safe-walk.sh and runs it unstubbed; the git ls-files pipe in checks.sh feeds the real function, which reads its whole stdin'
+  '.claude/hooks/ship-soak-followthrough-gate.test.sh | awk | exempt | deliberate-fault never: the OV-26 stub is `exit 1` as its first statement (an awk that cannot run; the gate must then scan the whole body), so no piped text is expected to be read'
   'plugins/soleur/skills/launch-check/test/issues-common.sh | awk | exempt | pass-through the awk shim (defined in the shared setup, used by both issues suites) execs the real awk for every call except the one whose argv holds AWK_DIE, which exits 2 before reading stdin (a deliberate death of the validator); every other piped call reaches the real awk unstubbed'
   'plugins/soleur/skills/launch-check/test/wording.test.sh | not | exempt | not-a-command not is the suite local negation helper (not() { ! "$@"; }), a wrapper around a command and never a consumer of piped text; render.sh only contains the word in prose'
   '.claude/hooks/browser-snapshot-credential-guard.test.sh | jq | exempt | deliberate-fault never: def 156 `exit 127` first statement (jq absent shim; the row asserts the degraded deny) (reach T1; t1:rc1/0s red:rc0/1s; hits 1)'
@@ -2088,6 +2100,7 @@ PRODUCER_JOIN=(
   'apps/web-platform/infra/cloud-init-web-zot-seed.test.sh | docker | exempt | arm-drain all-arms-keyed: def 361 `login)` arm `pw=$(cat)` at opener+8; def 903 has no login arm (pull/cp only) and no hit reached it (reach T1; t1:rc0/49s; hits 77 (stdin-flag))'
   'apps/web-platform/infra/cloud-init-web-zot-seed.test.sh | timeout | exempt | pass-through wrapper logs then execs the wrapped command, which reads'
   'apps/web-platform/infra/bastion.test.sh | nft | drains | 1 | *'
+  'apps/web-platform/infra/bastion.test.sh | head | exempt | pass-through the hbrace head shim writes its stamp and then execs the real /usr/bin/head on every call; the bastion-jump-log.sh journalctl pipe into head -c is never run under it (that script is driven by bastion-jump-log.test.sh, which stubs journalctl, not head)'
   'apps/web-platform/infra/cron-egress-enforce-probe.test.sh | nft | exempt | text-only resolve.sh is named only in the mint-parity assert text and a comment (whole-token basename owner match); the probe runs nft list against the stub, resolve.sh:492 echo|nft -f - is not run'
   'apps/web-platform/infra/cron-egress-firewall.test.sh | docker | exempt | text-only derived sites are apply-web-platform-infra.yml docker login lines, grep-pinned; resolve.sh:305 docker exec -i not reached (container absent in RB run)'
   'apps/web-platform/infra/cron-egress-firewall.test.sh | nft | exempt | helper-built-stub the RB resolver run pipes echo|nft -f - into rbmk-built stub (compliant, first stmt drains);'
@@ -2096,7 +2109,6 @@ PRODUCER_JOIN=(
   'apps/web-platform/infra/cron-egress-self-heal.test.sh | jq | exempt | text-only reach probe: suite ran green and no piped call reached the stub (1 non-test producers) (reach T1; t1:rc1/14s red:rc0/33s red3:rc0/23s; hits 0)'
   'apps/web-platform/infra/cron-egress-self-heal.test.sh | nft | exempt | text-only suite extracts enforcement_probe/enforcement_extra and the self-heal block only; resolve.sh:492 not extracted'
   'apps/web-platform/infra/cutover-inngest-workflow.test.sh | curl | exempt | text-only the hits are process substitutions; the one executed pipe (cutover-inngest.sh:557) is invisible to the join and its stub drains'
-  'apps/web-platform/infra/cutover-inngest-workflow.test.sh | doppler | exempt | text-only reach probe: suite ran green and no piped call reached the stub (1 non-test producers) (reach T2; t2:rc1/80s red2:rc0/36s; hits 0 (stdin-flag))'
   'apps/web-platform/infra/doppler-download-error-channel.test.sh | doppler | exempt | text-only reach probe: suite ran green and no piped call reached the stub (1 non-test producers) (reach T1; t1:rc0/4s; hits 0 (stdin-flag))'
   'apps/web-platform/infra/kernel-currency.test.sh | docker | exempt | text-only the suite reads apply-web-platform-infra.yml only to parse the web-host jobs timeout-minutes as text; the workflow is never run, and the docker stub serves only the extracted runcmd items, none of which pipe into docker'
   'apps/web-platform/infra/fresh-boot-ready.test.sh | curl | exempt | text-only the derived site is only text-pinned; the executed pipe (soleur-host-bootstrap.sh:1062) runs without pipefail'
@@ -2114,7 +2126,8 @@ PRODUCER_JOIN=(
   'apps/web-platform/infra/infra-config-apply.test.sh | sha256sum | exempt | text-only sha256sum is the pipe producer with a file operand at infra-config-apply.sh:489,512; no stdin is piped into it'
   'apps/web-platform/infra/inngest-boot-emitter.test.sh | curl | drains | 2 | *'
   'apps/web-platform/infra/inngest-boot-emitter.test.sh | jq | drains | 1 | *'
-  'apps/web-platform/infra/inngest-dedicated-host-classify.test.sh | curl | exempt | text-only the suite runs only the probe and nolive steps of the inngest health workflow; the piped site is its pool probe step (printf Authorization to curl --header @-), which the suite never runs; the 13 stdin hits of the reach probe are the bearer-curl library process substitution, not a pipe (S7c re-read, evidence Phase 3)'
+  'apps/web-platform/infra/inngest-dedicated-host-classify.test.sh | curl | exempt | text-only the suite runs only the probe and nolive steps of the inngest health workflow; the piped site is its pool probe step (printf Authorization to curl --header @-), which the suite never runs; the 13 stdin hits of the reach probe are the bearer-curl library process substitution, not a pipe (S7c re-read, evidence Phase 3); scripts/inngest-probe-heartbeat-feeder.sh joined as a producer at #13534 because the suite greps it for the 4-argument classify call, as text only, and never runs it'
+  'apps/web-platform/infra/inngest-dedicated-host-classify.test.sh | gh | exempt | text-only the suite pins the RESUME_AUTHORITY sentence, which names delegation-verify.sh as prose; the suite never runs that script, and its gh stub serves only the workflow steps it executes'
   'apps/web-platform/infra/inngest-dedicated-host-classify.test.sh | jq | drains | 1 | -R'
   'apps/web-platform/infra/inngest-host.test.sh | openssl | drains | 1 | s_client'
   'apps/web-platform/infra/inngest-inventory.test.sh | logger | exempt | text-only reach probe: suite ran green and no piped call reached the stub (1 non-test producers) (reach T2; t2:rc0/27s; hits 0)'
@@ -2220,8 +2233,9 @@ PRODUCER_JOIN=(
   'scripts/check-deploy-script-parity.test.sh | python3 | exempt | deliberate-fault some-arms: def 234 `[[ $1 == -I ]] && exit 1` (fails ONLY the HMAC call), else execs the real python3 (reach T2; t2:rc0/3s; hits 2)'
   'scripts/check-web-host-escrow-config.test.sh | doppler | exempt | unverified reach probe: suite did not finish green here (cap or host), no matching piped call seen (1 non-test producers) (reach T1; t1:rc124/301s; hits 0 (stdin-flag))'
   'scripts/ci-demand-census.test.sh | jq | exempt | text-only no piped jq in scripts/ci-demand-census.sh (every jq reads a file operand); the ci.yml sites in sites.txt are fixture names, not exercised'
+  'scripts/followthroughs/archive-kb-staged-rename-9136.test.sh | sed | exempt | pass-through delegates: a loop-built failable shim execs the real sed on every call except the fault arm, which drains piped stdin and /dev/fd operands before exit 2 (every probe run has SIGPIPE ignored; case T9c fails sed)'
+  'scripts/followthroughs/archive-kb-staged-rename-9136.test.sh | sort | exempt | pass-through delegates: the same loop-built shim execs the real sort except in its draining fault arm; archive-kb.sh is named only inside a verdict string and is never executed by the suite; pass-through rather than text-only because the sort pipes of the probe itself (probe lines 77 and 82, inside command substitutions the derivation does not read) do run through the shim'
   'scripts/followthroughs/ci-push-dedupe-soak-9512.test.sh | tr | exempt | deliberate-fault never: `printf #!/usr/bin/env bash\nexit 5\n` at 334 (failing tr, "a failing CR strip is never read as no marker")'
-  'scripts/followthroughs/inngest-soak-6178.test.sh | python3 | exempt | deliberate-fault python3 stubs exit 1 or print a non-digest to drive the refused-signature rows, and the producer is printf with an empty write (no EPIPE possible) of the followthrough script (reach: not probed, found by the final configuration, read by hand)'
   'scripts/followthroughs/web2-luks-live-6931.test.sh | ready | exempt | not-a-command a word in a usage comment of betterstack-query:110; the suite stubs a ready function and no non-test pipe feeds it (reach T2; t2:rc0/169s; hits 324)'
   'scripts/followthroughs/workspaces-plaintext-hold-9348.test.sh | jq | drains | 1 | *'
   'scripts/followthroughs/zot-soak-6122.test.sh | curl | exempt | text-only no pipe into curl: the soak feeds --config - via a process substitution `< <(printf ...)` (zot-soak-6122.sh:274-276) whose writer status is never observed'
@@ -2232,7 +2246,7 @@ PRODUCER_JOIN=(
   'scripts/marketplace-drift-check.test.sh | jq | exempt | text-only the checked step (scheduled-marketplace-drift.yml check) reads jq stdin by here-string `<<<` only, never a pipe into jq'
   'scripts/rotate-supabase-db-credential.test.sh | doppler | drains | 1 | secrets set'
   'scripts/ship-incident-pir-gate-mutation.test.sh | awk | exempt | deliberate-fault never: def 394 `exit 2` first statement (broken strip stage, M10/N10 rows) (reach T1; t1:rc0/9s; hits 4)'
-  'scripts/sweep-followthroughs.test.sh | gh | drains | 5 | --body-file -'
+  'scripts/sweep-followthroughs.test.sh | gh | drains | 6 | --body-file -'
   'scripts/test-content-publisher.sh | _liquid_redact_secrets | exempt | not-a-command a shell function of content-publisher that the suite sources; not a stub and not an external command (reach T2; t2:rc0/28s; hits 0)'
   'scripts/test-jaccard-duplicates.sh | AGENTS.md | exempt | not-a-command a file name inside a markdown table printed by rule-audit, prose (reach T2; t2:rc0/1s; hits 0)'
   'scripts/test-jaccard-duplicates.sh | constitution.md | exempt | not-a-command a file name inside a markdown table printed by rule-audit, prose (reach T2; t2:rc0/1s; hits 0)'
@@ -2240,15 +2254,19 @@ PRODUCER_JOIN=(
   'scripts/watch-registration-narrowing-9564.test.sh | gh | exempt | arm-drain the issue comment arm reads stdin in both branches before exit; keyed on the subcommand'
   'scripts/watch-shard-balance-11564.test.sh | gh | drains | 1 | --body-file -'
   'tests/hooks/test_incidents.sh | jq | exempt | text-only reach probe: suite ran green and no piped call reached the stub (1 non-test producers) (reach T1; t1:rc0/1s; hits 0)'
-  'tests/scripts/test-argv-bearer-sweep.sh | curl | exempt | arm-drain some-arms: 6 shims; 1523/3279 drain `cat > $D/$n.stdin` on `--config -` after the arg parse; 126/2484/3713 exit 99 on an unmodelled flag before any read; 3793 execs the real curl (reach T1; t1:rc124/301s; hits 455 (stdin-flag))'
+  'tests/scripts/test-argv-bearer-sweep.sh | curl | exempt | arm-drain some-arms: 7 shims in the driver and its fragments; three drain on `--config -` after the arg parse, three `exit 99` on an unmodelled flag before any read, one execs the real curl (reach T1; t1:rc124/301s; hits 455 (stdin-flag))'
   'tests/scripts/test-argv-bearer-sweep.sh | docker | drains | 1 | *'
   'tests/scripts/test-argv-bearer-sweep.sh | doppler | exempt | unverified reach probe: suite did not finish green here (cap or host), no matching piped call seen (3 non-test producers) (reach T1; t1:rc124/301s; hits 0 (stdin-flag))'
   'tests/scripts/test-argv-bearer-sweep.sh | fatal | exempt | not-a-command a word in a case-pattern alternation (cloud-init-registry:1759), prose (reach T1; t1:rc124/301s; hits 0)'
   'tests/scripts/test-argv-bearer-sweep.sh | htpasswd | exempt | text-only every htpasswd word is registry-template site text or mutation text; the executable arm stubs docker, never htpasswd, so no piped call reaches an htpasswd stub'
   'tests/scripts/test-argv-bearer-sweep.sh | jq | exempt | pass-through shim records argv then execs the real jq on every path'
   'tests/scripts/test-argv-bearer-sweep.sh | python3 | exempt | deliberate-fault never: the PYSEL and PYGARB fault stubs fail only `-I` / print a non-digest (fault stubs for the parity E1b rows) (reach T1; t1:rc124/301s; hits 13)'
-  'tests/scripts/test-cf-account-migration-bootstrap.sh | gh | exempt | text-only the derived producer (the gh secret set pipe in plugins/soleur/scripts/lib/operator-script.sh) is never called by the #12931 bootstrap, which runs only gh run list; the stand-in answers only that argv and exits 64 on any other'
-  'tests/scripts/test-cf-account-migration-bootstrap.sh | doppler | exempt | text-only the derived producers (the cla-evidence and rundevoo-run host bootstraps) match by basename only; the suite runs the #12931 spec bootstrap, whose two piped secrets set calls reach the set arm of that stand-in, which drains stdin with cat'
+  'tests/scripts/test-cf-old-login-token-remint-bootstrap.sh | gh | exempt | text-only the derived producer (the gh secret set pipe in plugins/soleur/scripts/lib/operator-script.sh) is never called: the Phase 5 token bootstrap runs no gh command, and the stand-in records any call and exits 64'
+  'tests/scripts/test-cf-old-login-token-remint-bootstrap.sh | jq | exempt | pass-through the shim answers only the no-input audit-window call (argv holds todate) and execs the real jq for every other call, so a piped call is read by the real jq'
+  'tests/scripts/test-bastion-logs-bootstrap.sh | gh | exempt | text-only the derived producer (the gh secret set pipe in plugins/soleur/scripts/lib/operator-script.sh) is never called: the #13157 bastion Logs bootstrap runs no gh command since its connection stages were removed, and the stand-in records any call and exits 64'
+  'tests/scripts/test-bastion-logs-bootstrap.sh | jq | exempt | pass-through shim logs its argv to jq-argv.log, then execs the real jq on every path (no fault arm), which reads its whole stdin'
+  'tests/scripts/test-bastion-logs-bootstrap.sh | doppler | exempt | text-only the derived producers (the cla-evidence and rundevoo-run host bootstraps) match by basename only; the suite runs the archived #13157 bastion Logs bootstrap, whose one piped doppler call (secrets set on stdin) reaches the stand-in arm that reads stdin with cat'
+  'tests/scripts/test-cf-old-login-token-remint-bootstrap.sh | doppler | exempt | text-only the derived producers (the cla-evidence and rundevoo-run host bootstraps) match by basename only; the suite runs the archived #12931 Phase 5 bootstrap, whose one piped secrets set call site always passes --silent and so reaches the set arm of that stand-in that drains stdin with cat'
   'tests/scripts/test-destroy-guard-counter-web-platform.sh | doppler | exempt | text-only reach probe: suite ran green and no piped call reached the stub (1 non-test producers) (reach T1; t1:rc0/41s; hits 0 (stdin-flag))'
   'tests/scripts/test-git-data-birth-readiness-gate.sh | curl | exempt | unverified reach probe: suite did not finish green here (cap or host), no matching piped call seen (2 non-test producers) (reach T1; t1:rc124/300s; hits 0 (stdin-flag))'
   'tests/scripts/test-git-data-birth-readiness-gate.sh | grep | exempt | pass-through shim execs the real grep; its exit-2 fault arm is reached only through a here-string since #9210, so no pipe reaches it'
@@ -2262,6 +2280,7 @@ PRODUCER_JOIN=(
   'tests/scripts/test-supabase-advisor-scan.sh | curl | drains | 1 | --header @-'
   'tests/scripts/test-workspaces-luks-cutover-gate.sh | cryptsetup | exempt | text-only reach probe: suite ran green and no piped call reached the stub (1 non-test producers) (reach T1; t1:rc0/5s; hits 0)'
   'tests/scripts/test-zot-log-channel-probe.sh | awk | drains | 2 | *'
+  'scripts/check-deploy-channel-absent-prd-terraform.test.sh | jq | exempt | pass-through the jq wrapper appends one JQ_TOKEN_SET line to STUB_ENV_LOG then execs the real jq with the same argv and stdin, so the check script listing pipe into jq reaches the real jq, which reads the whole stream'
 )
 # A row may spell its test-file column with one `~` before the extension (`name~.sh`): the battery-tag-authorship suite follows every path literal of a closure
 # member, so a row that names a glob-collected suite in full pulls that suite (and its tag-authoring git commands) into the battery closure. The `~` hides the literal from
@@ -2302,6 +2321,10 @@ BEGIN {
   nw = split("timeout env command nice stdbuf exec builtin", wl, " "); for (i = 1; i <= nw; i++) WRAP[wl[i]] = 1
   JOINCAP = 50   # a logical line joins at most this many further lines...
   JOINBYTES = 8192   # ...and stops growing once it is this long: the first JOINBYTES bytes and what is joined after them (the text joined since the last squeeze, up to JOINBYTES, then only the newest line) are read, the text between is not (squeeze)
+  # #13099: a suite split over sourced fragments. A fragment is not an owner of its own: its tokens, stubs, sourced names and pipefail token are the tokens of the driver that sources it
+  ARGV_FRAGRE = "^tests/scripts/argv-bearer-sweep/[^/]*\\.sh$"; ARGV_FRAGOWN = "tests/scripts/test-argv-bearer-sweep.sh"
+  # Same layout for the ci-deploy battery, except the fragments live beside the driver outside a test-shaped directory.
+  CIDEP_FRAGRE = "^apps/web-platform/infra/ci-deploy-test-[0-9][^/]*\\.sh$"; CIDEP_FRAGOWN = "apps/web-platform/infra/ci-deploy.test.sh"
   UNWRAPCAP = 200   # the characters after a bar that unwrap reads: a wrapper chain longer than this names no verb
 }
 function base(p) { sub(/^.*\//, "", p); return p }
@@ -2386,7 +2409,7 @@ function loopwords(k,   i, nw2, wa, w) {   # every bare lowercase word of the li
   nw2 = split(lw[k], wa, /[ \t]+/)
   for (i = 1; i <= nw2; i++) {
     w = wa[i]; sub(STRIPL, "", w); sub(STRIPR, "", w)
-    if (w ~ /^[a-z][a-z0-9_.-]*$/) hs[file, w] = 1
+    if (w ~ /^[a-z][a-z0-9_.-]*$/) hs[own, w] = 1
   }
 }
 function loopchk(line,   k) {
@@ -2444,7 +2467,7 @@ function libpf(b,   i) {
 }
 function fin(   i, k) {
   if (file == "") return
-  fpf[file] = pf
+  if (pf || !(own in fpf)) fpf[own] = pf   # a fragment can give its driver the token, never take it away
   if (isnt) for (i = 1; i <= nc; i++) if (cobs[i]) {
     k = file SUBSEP cw[i]
     if (!(k in sit)) { sit[k] = 1; nsw[file]++; sw[file, nsw[file]] = cw[i] }
@@ -2463,12 +2486,16 @@ function stubbed(t, w,   r, b, c) {
 NR == FNR { b = base($0); bc[b]++; bp[b] = $0; next }
 FNR == 1 {
   flush(); fin(); file = FILENAME
-  isnt = (file ~ NTEXT && file !~ TESTISH)
+  isfrag = (file ~ ARGV_FRAGRE || file ~ CIDEP_FRAGRE)
+  own = file
+  if (file ~ ARGV_FRAGRE) own = ARGV_FRAGOWN
+  else if (file ~ CIDEP_FRAGRE) own = CIDEP_FRAGOWN
+  isnt = (file ~ NTEXT && file !~ TESTISH && !isfrag)
   iss = (file ~ /\.sh$/)
-  ist = (iss && file ~ TESTSHAPE && file !~ /^knowledge-base\// && file !~ /\/fixtures\//)
+  ist = (iss && (file ~ TESTSHAPE || isfrag) && file !~ /^knowledge-base\// && file !~ /\/fixtures\//)
   isy = (file ~ /\.(yml|yaml)$/)
   pf = 0; nc = 0; nlp = 0; lact = 0
-  if (ist) tl[++nt] = file
+  if (ist && own == file) tl[++nt] = file
 }
 {
   # a line with none of these can change nothing in the site scan, so only these (and the continuation of a joined line) reach it
@@ -2480,13 +2507,13 @@ FNR == 1 {
   if (index(l, "::")) sub(/::(error|warning|notice)::.*$/, "", l)   # physical lines: the pipefail token of a test file (the sourcer of a library may be one), and the stubs below
   if (!isnt && index(l, "pipefail")) pf = 1
   if (iss && index(l, "()")) {
-    if (l ~ FNRE) { m = l; sub(/^[ \t]*(function[ \t]+)?/, "", m); sub(/[ \t]*\(\).*$/, "", m); addfp(file, m) }
+    if (l ~ FNRE) { m = l; sub(/^[ \t]*(function[ \t]+)?/, "", m); sub(/[ \t]*\(\).*$/, "", m); addfp(own, m) }
   }
   if (iss && index(l, ">") && (index(l, "cat") || index(l, "printf"))) {
     s = l
     while (match(s, PATHRE)) {
       m = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
-      sub(/["; \t]+$/, "", m); sub(/^.*\//, "", m); addfp(file, m)   # the name, without the quote, the semicolon or the blank that ended the match (R7: a stub file written to a jq path and followed by a semicolon was recorded as jq with the quote and the semicolon kept)
+      sub(/["; \t]+$/, "", m); sub(/^.*\//, "", m); addfp(own, m)   # the name, without the quote, the semicolon or the blank that ended the match (R7: a stub file written to a jq path and followed by a semicolon was recorded as jq with the quote and the semicolon kept)
     }
   }
   if (ist && c == "f" && match(l, FORRE)) {   # R5b: remember the loop; its next lines are read by loopchk
@@ -2506,14 +2533,14 @@ FNR == 1 {
       s = l
       while (match(s, TOKRE)) {
         m = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
-        sub(/[^A-Za-z0-9_.-]$/, "", m); tok[file, m] = 1
+        sub(/[^A-Za-z0-9_.-]$/, "", m); tok[own, m] = 1
       }
     }
     if (index(l, "stub")) {
       s = l
       while (match(s, HELPRE)) {
         m = substr(s, RSTART, RLENGTH); s = substr(s, RSTART + RLENGTH)
-        sub(/^(make_stub|write_stub|stub_cmd|mkstub|stub)[ \t]+"?/, "", m); hs[file, m] = 1
+        sub(/^(make_stub|write_stub|stub_cmd|mkstub|stub)[ \t]+"?/, "", m); hs[own, m] = 1
       }
       if (match(l, HELPCALL)) {   # R5a: the verb is not always the first argument (mkstub DIR VERB)
         m = substr(l, RSTART, RLENGTH)
@@ -2522,15 +2549,15 @@ FNR == 1 {
         for (k = 1; k <= na; k++) {
           w = ag[k]
           if (w ~ /^"[a-z][a-z0-9_.-]*"$/) w = substr(w, 2, length(w) - 2)
-          if (w ~ /^[a-z][a-z0-9_.-]*$/) hs[file, w] = 1
+          if (w ~ /^[a-z][a-z0-9_.-]*$/) hs[own, w] = 1
         }
       }
     }
   }
   if ((c == "." || c == "s") && l ~ /^[ \t]*(\.|source)[ \t]/ && match(l, SRCRE)) {
     m = substr(l, RSTART, RLENGTH); sub(/^[ \t]*(\.|source)[ \t]+"?/, "", m); sub(/"$/, "", m); m = base(m)
-    nsb[m]++; sb[m, nsb[m]] = file
-    if (ist) { nref[file]++; ref[file, nref[file]] = m }
+    nsb[m]++; sb[m, nsb[m]] = own
+    if (ist) { nref[own]++; ref[own, nref[own]] = m }
   }
 }
 END {
@@ -3065,6 +3092,30 @@ pj_expect ctl-n n:ctlverb $'\nfxa.test.sh\tctlverb\tfxprod.sh\n'; pj_ex_b="$pj_d
 pj_dfail="$pj_ex_save"; pj_dy=$pj_ex_dy; pj_dn=$pj_ex_dn; pj_ey=$pj_ex_ey; pj_en=$pj_ex_en
 [[ "$pj_ex_a" == '[ctl-y must derive ctlverb]' && "$pj_ex_b" == '[ctl-n must NOT derive ctlverb]' ]] \
   || { printf '%s\n' "FAIL: derivation-fixtures control: an expectation that must fail recorded [${pj_ex_a:-nothing}] for a must-derive on output without the pair and [${pj_ex_b:-nothing}] for a must-NOT-derive on output with it — every case would pass vacuously on that side"; exit 1; }
+# #13099, the fragment alias, over a tree of its own (the cases above are flat): the driver names no producer and stubs nothing, fragment 01 names and sources it, fragment 02 stubs the verb and carries the only pipefail
+# token; the pair must derive once, under the driver, and no fragment may be an owner. The same two files one directory over must derive nothing (the alias is that directory, not any sourced file).
+mkdir -p "$probe/pjfrag/tests/scripts/argv-bearer-sweep" "$probe/pjfrag/tests/scripts/other-sweep"
+printf 'printf x | curl -K -\n' > "$probe/pjfrag/fxprod.sh"
+printf 'source tests/scripts/argv-bearer-sweep/01-a.sh\nsource tests/scripts/argv-bearer-sweep/02-b.sh\n' > "$probe/pjfrag/tests/scripts/test-argv-bearer-sweep.sh"
+for _d in argv-bearer-sweep other-sweep; do
+  printf '. fxprod.sh\n' > "$probe/pjfrag/tests/scripts/$_d/01-a.sh"; printf 'set -o pipefail\ncurl() { :; }\n' > "$probe/pjfrag/tests/scripts/$_d/02-b.sh"
+done
+pj_frag() { ( cd "$probe/pjfrag" && printf '%s\n' "$@" > ../pjfrag.lst && pj_derive ../pjfrag.lst "$@" ); }
+pj_frag_on="$(pj_frag fxprod.sh tests/scripts/test-argv-bearer-sweep.sh tests/scripts/argv-bearer-sweep/01-a.sh tests/scripts/argv-bearer-sweep/02-b.sh)"
+pj_frag_off="$(pj_frag fxprod.sh tests/scripts/test-argv-bearer-sweep.sh tests/scripts/other-sweep/01-a.sh tests/scripts/other-sweep/02-b.sh)"
+[[ "$pj_frag_on" == $'tests/scripts/test-argv-bearer-sweep.sh\tcurl\tfxprod.sh' && -z "$pj_frag_off" ]] \
+  || sweep_probe_fail+=("derivation-fragment-alias: the split suite derived [${pj_frag_on:-nothing}] (want the one driver-owned curl triple) and a directory outside the alias derived [${pj_frag_off:-nothing}] (want nothing)")
+# ci-deploy's fragments are the second layout: beside the driver in apps/web-platform/infra, where the basename alone is not test-shaped.
+mkdir -p "$probe/pjfrag/apps/web-platform/infra" "$probe/pjfrag/apps/web-platform/infra-other"
+printf 'source apps/web-platform/infra/ci-deploy-test-01-a.sh\nsource apps/web-platform/infra/ci-deploy-test-02-b.sh\n' > "$probe/pjfrag/apps/web-platform/infra/ci-deploy.test.sh"
+for _d in infra infra-other; do
+  printf '. fxprod.sh\n' > "$probe/pjfrag/apps/web-platform/$_d/ci-deploy-test-01-a.sh"
+  printf 'set -o pipefail\ncurl() { :; }\n' > "$probe/pjfrag/apps/web-platform/$_d/ci-deploy-test-02-b.sh"
+done
+pj_cidep_on="$(pj_frag fxprod.sh apps/web-platform/infra/ci-deploy.test.sh apps/web-platform/infra/ci-deploy-test-01-a.sh apps/web-platform/infra/ci-deploy-test-02-b.sh)"
+pj_cidep_off="$(pj_frag fxprod.sh apps/web-platform/infra/ci-deploy.test.sh apps/web-platform/infra-other/ci-deploy-test-01-a.sh apps/web-platform/infra-other/ci-deploy-test-02-b.sh)"
+[[ "$pj_cidep_on" == $'apps/web-platform/infra/ci-deploy.test.sh\tcurl\tfxprod.sh' && -z "$pj_cidep_off" ]] \
+  || sweep_probe_fail+=("derivation-cideploy-fragment-alias: the split suite derived [${pj_cidep_on:-nothing}] (want the one driver-owned curl triple) and a directory outside the alias derived [${pj_cidep_off:-nothing}] (want nothing)")
 [[ -z "$pj_dfail" ]] \
   || sweep_probe_fail+=("derivation-fixtures: ${#PJ_CASES[@]} cases through pj_derive; failed: $pj_dfail")
 # GUARD 3, the row checks and the triple pin driven with fixtures that must make each verdict print (a verdict neutered to a no-op, or a loop
@@ -3452,7 +3503,7 @@ ps_priv=no; [[ "$ps_lin" == *PATTERN* ]] && ps_priv=yes
 # of checks (the pin's own line included); comment lines are excluded, so rewording a comment can neither hide a deletion nor trip the pin,
 # and the append is counted only where an `||` or `&&` operator immediately precedes it, so a bare tail with no operator cannot stand in for
 # a deleted check (a decoy that fabricates a whole `|| sweep_probe_fail+=(` line is an edit of the probe itself, which review reads).
-SWEEP_PROBE_CHECKS=81
+SWEEP_PROBE_CHECKS=83
 probe_checks=$(grep -cE '(\|\||&&)[[:space:]]+sweep_probe_fail\+=\(' <<<"$_code" || true)
 [[ "$probe_checks" == "$SWEEP_PROBE_CHECKS" ]] \
   || sweep_probe_fail+=("probe-count: this probe carries ${probe_checks:-<err>} checks, pinned at $SWEEP_PROBE_CHECKS — a deleted check cannot fail, so restore it or, if you ADDED one, raise SWEEP_PROBE_CHECKS")

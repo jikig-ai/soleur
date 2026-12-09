@@ -139,6 +139,8 @@ export function cleanupAskpassScript(scriptPath: string): void {
 export interface GitExecOptions {
   cwd?: string;
   timeout?: number;
+  /** Aborts the child (passed straight to `execFile`). */
+  signal?: AbortSignal;
   /**
    * Opt-in hardened form (#11636, ADR-309 9b, the cc push only): run from a server-created isolated bare GIT_DIR (the branded
    * `IsolatedPushDir` from `createIsolatedPushDir`), never against the workspace `.git`. The child gets the shared git

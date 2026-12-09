@@ -90,6 +90,23 @@ Grep: pattern="component:.*background_job" path=knowledge-base/project/learnings
 Grep: pattern="email" path=knowledge-base/project/learnings/ output_mode=files_with_matches -i=true
 ```
 
+### Step 3a: Optional Additive Semantic Recall (Vocabulary-Divergent Hits)
+
+Alongside Grep (never replacing Step 0 `INDEX.md`/`spec.md`/`tasks.md`, Step 3 Grep, or Step 3b required-reading patterns), run one bounded passive semantic recall call when Bash is available to catch vocabulary-divergent learnings:
+
+```bash
+bash "${CLAUDE_PLUGIN_ROOT}/skills/kb-search/scripts/kb-semantic-recall.sh" \
+  --workspace "$PWD" \
+  --scope learnings \
+  --limit 5 \
+  -- "<concise 2-6 word concept query>"
+```
+
+- Always quote the query after `--` and keep it to concise topic keywords (no secrets or raw credentials).
+- If Bash is unavailable or denied (non-Bash sandbox), skip silently and rely on Step 0 + Step 3 Grep + Step 3b.
+- If the command exits `0` with empty output (hosted `ENOENT` or unconfigured workstation), continue silently without mentioning semantic recall or setup steps.
+- Never append `|| true`: if bash exits `127` with `/skills/kb-search/scripts/kb-semantic-recall.sh: No such file or directory` (`${CLAUDE_PLUGIN_ROOT}` unsubstituted by the harness), skip Step 3a silently without guessing a CWD-relative path; any other non-zero exit from `kb-semantic-recall.sh` indicates a security or integrity fault and must surface. Merge any returned `<path>\t<title>` hits into the Step 4 frontmatter-read candidates.
+
 ### Step 3b: Always Check Required-Reading Patterns
 
 **Regardless of Grep results**, check the pattern pages:

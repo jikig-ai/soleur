@@ -16,6 +16,7 @@ trap 'rm -rf "$SUITE_TMP"' EXIT
 # Inline per-call `INCIDENTS_REPO_ROOT=… bash "$HOOK"` is what leaked here:
 # it was set on some invocations and missed on others, which greps identically
 # to full isolation. See the helper header.
+# shellcheck disable=SC1091
 . "$(cd -P "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)/lib/test-incident-sandbox.sh"
 
 # Refuse before writing, rather than let an empty operand retarget a git write at whatever
@@ -91,6 +92,42 @@ make_synced_branch() {
   echo "$work $origin $incidents"
 }
 
+
+write_orchestrated_authority() {
+  local work="$1" branch="$2" hints_json="$3"
+  local state="$work/.git/soleur-session-state/feature-orchestrator/run-test"
+  local graph_hash envelope_hash
+  envelope_hash="abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789"
+  mkdir -p "$state" "$work/.soleur"
+  cat > "$state/candidate-graph.json" <<JSON
+{"schema_version":1,"origin":{"design_path":"test/design.md","design_sha256":"175d5be0fedfc5eda4816b64eafc4607265eef1daae98755e5f4364f55a8ce2f","parent_issue":null},"nodes":[{"id":"x","title":"x","scope":"x","exclusions":[],"depends_on":[],"file_hints":$hints_json,"acceptance":["x"],"shared_resources":[]}]}
+JSON
+  node "$REPO_ROOT/plugins/soleur/skills/feature-orchestrator/scripts/feature-orchestrator.mjs" canonicalize --graph "$state/candidate-graph.json" --out "$state/approved-graph.json" >/dev/null
+  graph_hash=$(sha256sum "$state/approved-graph.json" | awk '{print $1}')
+  cat > "$state/journal.json" <<JSON
+{"schema_version":1,"run_id":"run-test","graph_hash":"$graph_hash","graph_path":"$state/approved-graph.json","nodes":{"x":{"id":"x","state":"active","branch":"$branch","dispatch_id":"fixture-dispatch","dispatch_envelope_sha256":"$envelope_hash"}},"ledger":{"active_slots_reserved":1,"approved_dispatch_count":1},"reconciliation_events":[],"terminal_receipts":[]}
+JSON
+  cat > "$work/.soleur/orchestrated-child.json" <<JSON
+{"schema_version":1,"orchestrator_run_id":"run-test","orchestrator_node_id":"x","orchestrator_dispatch_id":"fixture-dispatch","orchestrator_envelope_sha256":"$envelope_hash","orchestrator_graph_hash":"$graph_hash","orchestrator_branch":"$branch","orchestrator_file_hints":$hints_json,"orchestrator_exclusions":[]}
+JSON
+}
+
+write_mock_gh_pr_view() {
+  local tmp="$1" branch="$2" base="${3:-main}"
+  local head
+  head=$(git -C "$tmp/work" rev-parse HEAD)
+  mkdir -p "$tmp/bin"
+  cat > "$tmp/bin/gh" <<SH
+#!/usr/bin/env bash
+if [[ "\$1" == "pr" && "\$2" == "view" ]]; then
+  printf '%s\n' '{"headRefName":"$branch","headRefOid":"$head","baseRefName":"$base"}'
+  exit 0
+fi
+exit 1
+SH
+  chmod +x "$tmp/bin/gh"
+}
+
 make_payload() {
   local cwd="$1" cmd="$2"
   jq -nc --arg c "$cwd" --arg x "$cmd" '{tool_input: {command: $x}, cwd: $c}'
@@ -150,6 +187,35 @@ run_hook() {
 }
 
 # --- T1: unpushed commits → DENY -----------------------------------------
+# --- T18: deterministic orchestrated branch without metadata → DENY -------
+t18_orchestrated_missing_metadata_deny() {
+  local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-missing-metadata")
+  assert_fixture_dir "$work"
+  write_mock_gh_pr_view "$tmp" "feat-orc-missing-metadata"
+  local payload out exit_code=0
+  payload=$(make_payload "$work" "gh pr merge 135 --squash --auto")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T18 orchestrated branch missing metadata" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T19: orchestrated PR with non-main base → DENY ------------------------
+t19_orchestrated_wrong_base_deny() {
+  local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-wrong-base")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orc-wrong-base" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orc-wrong-base" "release"
+  local payload out exit_code=0
+  payload=$(make_payload "$work" "gh pr merge 136 --squash --auto")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T19 orchestrated non-main base" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
 t1_unpushed_commits_deny() {
   local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
   read -r work origin incidents < <(make_synced_branch "$tmp" "feat-unpushed")
@@ -519,23 +585,901 @@ t15_commit_body_fp_pass() {
   rm -rf "$tmp"
 }
 
-t1_unpushed_commits_deny
-t2_clean_state_pass
-t3_on_main_pass
-t4_detached_head_pass
-t5_no_upstream_pass
-t6_non_merge_command_pass
-t7_chained_command_deny
-t7b_rtk_prefixed_merge_deny
-t8_substring_false_positive_pass
-t9_fetch_failure_deny
-t10_settings_json_valid
-t11_hook_ordering
-t12_emit_incident_prefix_length
-t13_incidents_redirect
-t14_stdout_json_clean
-t15_commit_body_fp_pass
+# --- T16/T17: `gh pr merge --disable-auto` is not a merge (#13441 retrospective, proposal w1) ---------
+# Disarming auto-merge BEFORE pushing a CI fix is the order review-evidence-comment.md requires, so a disarm
+# must pass with unpushed commits. Only an invocation whose sole flag is `--disable-auto` (plus -R/--repo
+# <value>) is a disarm; a merge flag beside it, a value-taking flag swallowing it, or a second real merge keeps
+# the gate live.
+_t16_unpushed_fixture() {
+  local tmp="$1" branch="$2"
+  read -r work origin incidents < <(make_synced_branch "$tmp" "$branch")
+  assert_fixture_dir "$work"
+  echo "fix" > "$work/fix.txt"
+  git -C "$work" add fix.txt
+  git -C "$work" commit -q -m "the actual fix"
+  echo "$work $incidents"
+}
+
+t16_disarm_with_unpushed_pass() {
+  local cmd
+  for cmd in "gh pr merge 123 --disable-auto" \
+             "gh pr merge --disable-auto" \
+             "gh pr merge 123 --disable-auto -R jikig-ai/soleur" \
+             "gh pr merge 123 --disable-auto; gh pr merge 124 --disable-auto"; do
+    local tmp work incidents out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work incidents < <(_t16_unpushed_fixture "$tmp" "feat-disarm")
+    out=$(printf '%s' "$(make_payload "$work" "$cmd")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    assert_pass "T16 disarm with unpushed commits [$cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+t17_disarm_lookalikes_deny() {
+  local cmd
+  # shellcheck disable=SC2016  # command rows are literal inputs, never expanded here
+  for cmd in "gh pr merge 123 --subject --disable-auto" \
+             "gh pr merge 123 --disable-auto --squash" \
+             "gh pr merge 123 --disable-auto && gh pr merge 123 --squash" \
+             "gh pr merge 123 --squash # --disable-auto" \
+             "gh pr merge 123 --disable-auto & gh pr merge 123 --squash" \
+             "gh pr merge 123 --disable-auto; (gh pr merge 123 --squash)" \
+             "gh pr merge 123 --disable-auto; bash -c 'gh pr merge 123 --squash'" \
+             "gh pr merge 123 '--squash' '--subject' --disable-auto" \
+             'gh pr merge 123 --disable-auto "$(gh pr merge 124 --squash)"' \
+             "gh pr merge 123 --disable-auto -R a&gh pr merge 123 --squash" \
+             "git status && gh pr merge 123 --disable-auto"; do
+    local tmp work incidents out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work incidents < <(_t16_unpushed_fixture "$tmp" "feat-disarm-lookalike")
+    out=$(printf '%s' "$(make_payload "$work" "$cmd")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    assert_deny "T17 disarm lookalike still gated [$cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- T20: orchestrated-child out-of-scope diff → DENY --------------------
+t20_orchestrated_scope_deny() {
+  local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-deny")
+  assert_fixture_dir "$work"
+  mkdir -p "$work/.soleur"
+  cat > "$work/.soleur/orchestrated-child.json" <<'JSON'
+{"schema_version":1,"orchestrator_run_id":"run-test","orchestrator_node_id":"x","orchestrator_graph_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","orchestrator_branch":"feat-orchestrated-deny","orchestrator_file_hints":["x/"],"orchestrator_exclusions":[]}
+JSON
+  write_orchestrated_authority "$work" "feat-orchestrated-deny" '["x/"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-deny"
+  local payload out exit_code=0
+  payload=$(make_payload "$work" "gh pr merge 133 --squash --auto")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T20 orchestrated out-of-scope diff" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T21: orchestrated-child in-scope diff → PASS + artifact --------------
+t21_orchestrated_scope_pass() {
+  local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-pass")
+  assert_fixture_dir "$work"
+  mkdir -p "$work/.soleur"
+  cat > "$work/.soleur/orchestrated-child.json" <<'JSON'
+{"schema_version":1,"orchestrator_run_id":"run-test","orchestrator_node_id":"x","orchestrator_graph_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","orchestrator_branch":"feat-orchestrated-pass","orchestrator_file_hints":["feat.txt"],"orchestrator_exclusions":[]}
+JSON
+  write_orchestrated_authority "$work" "feat-orchestrated-pass" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-pass"
+  local payload out exit_code=0
+  payload=$(make_payload "$work" "gh pr merge 134 --squash --auto")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_pass "T21 orchestrated in-scope diff" "$incidents" "$out" "$exit_code"
+  if [[ -f "$work/.soleur/orchestrated-scope-verification.json" ]] && grep -q '"ok":true' "$work/.soleur/orchestrated-scope-verification.json"; then
+    echo "PASS: T21 scope verification artifact"
+    PASS=$((PASS + 1))
+  else
+    echo "FAIL: T21 scope verification artifact missing/not ok"
+    FAIL=$((FAIL + 1))
+  fi
+  TOTAL=$((TOTAL + 1))
+  rm -rf "$tmp"
+}
+
+# --- T22: orchestrated-child chained merge target → DENY -------------------
+# A valid child merge named last must not validate an unrelated merge earlier in
+# the same shell command. Conservative denial is required whenever one command
+# carries more than one merge target.
+t22_orchestrated_chained_target_deny() {
+  local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-chain")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-chain" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-chain"
+  local payload out exit_code=0
+  payload=$(make_payload "$work" "gh pr merge 999 --squash --auto; gh pr merge 134 --squash --auto")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T22 orchestrated chained merge target" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T23: non-numeric chained merge target → DENY --------------------------
+# Counting only numeric targets is insufficient: a non-numeric first merge is
+# still a merge invocation and must make the whole command unbindable.
+t23_orchestrated_nonnumeric_chain_deny() {
+  local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-nonnumeric")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-nonnumeric" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-nonnumeric"
+  local payload out exit_code=0
+  payload=$(make_payload "$work" "gh pr merge victim-branch --squash --auto; gh pr merge 134 --squash --auto")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T23 orchestrated non-numeric chained target" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T24: numeric-looking non-number merge target → DENY -------------------
+# `134x` must not validate as PR 134: the numeric target needs a shell-token
+# boundary, not merely a digit prefix.
+t24_orchestrated_numeric_prefix_deny() {
+  local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-numeric-prefix")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-numeric-prefix" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-numeric-prefix"
+  local payload out exit_code=0
+  payload=$(make_payload "$work" "gh pr merge 134x --squash --auto")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T24 orchestrated numeric-prefix target" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T25: chained globally-qualified gh merge target → DENY ----------------
+# Counting literal `gh pr merge` text cannot prove what a chained command will
+# execute: global gh flags can move `pr merge` later in the invocation. An
+# orchestrated merge must be a single unchained command.
+t25_orchestrated_global_flag_chain_deny() {
+  local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-global-chain")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-global-chain" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-global-chain"
+  local payload out exit_code=0
+  payload=$(make_payload "$work" "gh pr merge 134 --squash --auto; gh --repo jikig-ai/soleur pr merge 999 --squash --auto")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T25 orchestrated global-flag chained target" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T26: process-substitution merge target → DENY --------------------------
+# Process substitution is command execution too. A globally-qualified inner gh
+# invocation must not ride alongside the validated child merge.
+t26_orchestrated_process_substitution_deny() {
+  local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-procsub")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-procsub" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-procsub"
+  local payload out exit_code=0
+  payload=$(make_payload "$work" "gh pr merge 134 --squash --auto <(gh --repo jikig-ai/soleur pr merge 999 --squash --auto)")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T26 orchestrated process-substitution target" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T27: globally-qualified single gh merge target → DENY ------------------
+# Global -R/--repo spellings are valid gh syntax. They must not bypass the
+# trigger; because they are not the canonical exactly-bindable shape, an
+# orchestrated child fails closed rather than silently skipping the gate.
+t27_orchestrated_global_single_target_deny() {
+  local repo_flag
+  for repo_flag in "--repo jikig-ai/soleur" "--repo=jikig-ai/soleur" "-R jikig-ai/soleur" "-Rjikig-ai/soleur"; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-global-single")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orchestrated-global-single" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orchestrated-global-single"
+    payload=$(make_payload "$work" "gh $repo_flag pr merge 134 --squash --auto")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T27 orchestrated global single target [$repo_flag]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- T28: piped orchestrated merge target → DENY ----------------------------
+# A pipeline executes every command in it. The trigger must not miss a merge
+# merely because it is not the first command in the pipeline.
+t28_orchestrated_pipe_target_deny() {
+  local tmp work origin incidents payload out exit_code=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-pipe")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-pipe" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-pipe"
+  payload=$(make_payload "$work" 'true | gh pr merge 134 --squash --auto')
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T28 orchestrated piped target" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T29: quoted substitution in orchestrated merge argv → DENY -------------
+# Command substitution still executes inside double quotes. The strict shape
+# must inspect the raw command, not only the quote-stripped scan.
+t29_orchestrated_quoted_substitution_deny() {
+  local tmp work origin incidents payload out exit_code=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-quoted-substitution")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-quoted-substitution" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-quoted-substitution"
+  # shellcheck disable=SC2016  # the substitution row is literal input, never expanded here
+  payload=$(make_payload "$work" 'gh pr merge 134 --squash --auto --body "$(gh pr merge 999 --squash --auto)"')
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T29 orchestrated quoted-substitution target" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T30: substitution-only orchestrated merge target → DENY ----------------
+# A merge executed only inside command substitution is still a merge. The raw
+# trigger backup must catch substitution forms even when the quote-stripped
+# scan has no boundary-anchored merge command.
+t30_orchestrated_substitution_only_deny() {
+  local merge_cmd
+  # shellcheck disable=SC2016  # substitution rows are literal inputs, never expanded here
+  for merge_cmd in \
+    'echo $(gh pr merge 134 --squash --auto)' \
+    'echo `gh pr merge 134 --squash --auto`' \
+    'echo "$(gh pr merge 134 --squash --auto)"'; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-substitution-only")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orchestrated-substitution-only" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orchestrated-substitution-only"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T30 orchestrated substitution-only target [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- T31: process-substitution-only orchestrated merge target → DENY --------
+# Process substitution is execution even when no boundary-anchored merge command
+# appears in the stripped scan.
+t31_orchestrated_process_substitution_only_deny() {
+  local merge_cmd
+  for merge_cmd in \
+    'cat <(gh pr merge 134 --squash --auto)' \
+    'cat >(gh pr merge 134 --squash --auto)'; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-process-only")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orchestrated-process-only" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orchestrated-process-only"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T31 orchestrated process-substitution-only target [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- T32: repo-retargeted orchestrated merge target → DENY -------------------
+t32_orchestrated_repo_retarget_deny() {
+  local merge_cmd
+  for merge_cmd in \
+    'gh pr merge 134 --squash --auto -R other/repo' \
+    'gh pr merge 134 --squash --auto --repo=other/repo' \
+    'gh pr merge 134 --squash --auto -sR other/repo' \
+    'gh pr merge 134 --squash --auto -dRother/repo' \
+    'GH_REPO=other/repo gh pr merge 134 --squash --auto'; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-repo-retarget")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orchestrated-repo-retarget" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orchestrated-repo-retarget"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T32 orchestrated repo-retarget [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- T33: shell-expanded orchestrated merge argv → DENY ----------------------
+t33_orchestrated_shell_expansion_deny() {
+  local merge_cmd
+  # shellcheck disable=SC2016  # expansion rows are literal inputs, never expanded here
+  for merge_cmd in \
+    'gh pr merge 13"4" --squash --auto' \
+    "gh pr merge 13'4' --squash --auto" \
+    'gh pr merge 134 --squash --auto $REPO_FLAGS' \
+    'gh pr merge 134 --squash --auto *'; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-shell-expansion")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orchestrated-shell-expansion" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orchestrated-shell-expansion"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T33 orchestrated shell-expansion [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- T34: heredoc merge mention in orchestrated child → PASS ----------------
+t34_orchestrated_heredoc_mention_pass() {
+  local tmp work origin incidents payload out exit_code=0 cmd
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-heredoc-mention")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-heredoc-mention" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-heredoc-mention"
+  # shellcheck disable=SC2016  # heredoc row is literal input, never expanded here
+  cmd=$(printf '%s
+' 'git commit -m "$(cat <<'"'"'EOF'"'"'' 'note: gh pr merge 134 --squash --auto' 'EOF' ')"')
+  payload=$(make_payload "$work" "$cmd")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_pass "T34 orchestrated heredoc merge mention" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T35: control/wrapper merge shapes still enter the gate → DENY ----------
+# Use a wrong-base binding so a trigger miss is visible as a false pass.
+t35_orchestrated_control_wrapper_trigger_deny() {
+  local merge_cmd
+  for merge_cmd in \
+    '(gh pr merge 136 --squash --auto)' \
+    '{ gh pr merge 136 --squash --auto; }' \
+    'if true; then gh pr merge 136 --squash --auto; fi' \
+    'timeout 60 gh pr merge 136 --squash --auto' \
+    'nohup gh pr merge 136 --squash --auto' \
+    'time gh pr merge 136 --squash --auto'; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-control-wrapper")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orc-control-wrapper" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orc-control-wrapper" "release"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T35 orchestrated control/wrapper trigger [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- T36: shell-payload merge shapes still enter the gate → DENY -------------
+t36_orchestrated_shell_payload_trigger_deny() {
+  local merge_cmd
+  # shellcheck disable=SC2016  # payload rows are literal inputs, never expanded here
+  for merge_cmd in \
+    "bash -c 'gh pr merge 136 --squash --auto'" \
+    'sh -c "gh pr merge 136 --squash --auto"' \
+    "eval 'gh pr merge 136 --squash --auto'"; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-shell-payload")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orc-shell-payload" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orc-shell-payload" "release"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T36 orchestrated shell-payload trigger [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- T37: backticked merge documentation → PASS ------------------------------
+t37_orchestrated_backticked_mention_pass() {
+  local tmp work origin incidents payload out exit_code=0 cmd
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-backticked-mention")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-backticked-mention" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-backticked-mention"
+  # shellcheck disable=SC2016  # backtick documentation is literal input, never expanded here
+  cmd=$(printf '%s
+' 'git commit -m "$(cat <<'"'"'EOF'"'"'' 'use `gh pr merge 136 --squash` after review' 'EOF' ')"')
+  payload=$(make_payload "$work" "$cmd")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_pass "T37 orchestrated heredoc backtick mention" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orchestrated-single-quote-mention")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orchestrated-single-quote-mention" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orchestrated-single-quote-mention"
+  cmd="git commit -m 'docs: use \`gh pr merge 136 --squash\` after review'"
+  payload=$(make_payload "$work" "$cmd")
+  exit_code=0
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_pass "T37 orchestrated single-quote backtick mention" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+
+# --- T38: hidden executable merge shapes still enter the gate → DENY ----------
+# Use a wrong-base binding so a trigger miss is visible as a false pass.
+t38_orchestrated_hidden_executable_trigger_deny() {
+  local merge_cmd
+  # shellcheck disable=SC2016  # payload rows are literal inputs, never expanded here
+  for merge_cmd in \
+    '/usr/bin/gh pr merge 140 --squash --auto' \
+    '"gh" pr merge 140 --squash --auto' \
+    '\gh pr merge 140 --squash --auto' \
+    'bash -lc "gh pr merge 140 --squash --auto"' \
+    'zsh -c "gh pr merge 140 --squash --auto"' \
+    'bash -c "cd /tmp && gh pr merge 140 --squash --auto"' \
+    'GH_REPO="other/repo" gh pr merge 140 --squash --auto'; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-hidden-executable")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orc-hidden-executable" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orc-hidden-executable" "release"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T38 orchestrated hidden executable trigger [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- T39: launcher/environment repo-context prefixes → DENY -------------------
+t39_orchestrated_prefix_retarget_deny() {
+  local merge_cmd
+  for merge_cmd in \
+    'env -C /tmp gh pr merge 141 --squash --auto' \
+    'GIT_DIR=/tmp/other/.git gh pr merge 141 --squash --auto' \
+    'sudo -D /tmp gh pr merge 141 --squash --auto'; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-prefix-retarget")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orc-prefix-retarget" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orc-prefix-retarget"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T39 orchestrated prefix retarget [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- T40: substitution inside an unquoted heredoc → DENY ----------------------
+t40_orchestrated_unquoted_heredoc_substitution_deny() {
+  local tmp work origin incidents payload out exit_code=0 cmd
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-unquoted-heredoc")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orc-unquoted-heredoc" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orc-unquoted-heredoc" "release"
+  # shellcheck disable=SC2016  # the fixture is data for the hook; bash must not execute it here
+  cmd=$'cat <<EOF\n$(gh pr merge 142 --squash --auto)\nEOF'
+  payload=$(make_payload "$work" "$cmd")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T40 orchestrated unquoted-heredoc substitution" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+
+# --- T41: env -S shell payload still enters the gate → DENY -------------------
+t41_orchestrated_env_s_payload_deny() {
+  local tmp work origin incidents payload out exit_code=0 merge_cmd
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-env-s-payload")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orc-env-s-payload" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orc-env-s-payload" "release"
+  # shellcheck disable=SC2016  # payload row is literal input, never expanded here
+  merge_cmd="env -S 'bash -c \"gh pr merge 143 --squash --auto\"'"
+  payload=$(make_payload "$work" "$merge_cmd")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T41 orchestrated env -S shell payload" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+
+# --- T42: expansion-hidden executable merge shapes → DENY ---------------------
+t42_orchestrated_expansion_trigger_deny() {
+  local merge_cmd
+  # shellcheck disable=SC2016  # payload rows are literal inputs, never expanded here
+  for merge_cmd in \
+    'g=gh; $g pr merge 144 --squash --auto' \
+    'x=merge; gh pr $x 144 --squash --auto' \
+    'gh pr $(printf merge) 144 --squash --auto' \
+    'M="gh pr merge"; exec $M 144 --squash --auto' \
+    'M="gh pr merge"; timeout 5 $M 144 --squash --auto' \
+    'M="gh pr merge"; sh -c "$M 144 --squash --auto"' \
+    'exec {gh,} pr merge 144 --squash --auto'; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-expansion-trigger")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orc-expansion-trigger" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orc-expansion-trigger" "release"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T42 orchestrated expansion trigger [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- T43: interpreter, alias, and stdin-shell merge payloads → DENY -----------
+t43_orchestrated_interpreter_stdin_trigger_deny() {
+  local merge_cmd
+  for merge_cmd in \
+    "printf 'gh pr merge 145 --squash --auto' | sh" \
+    "printf 'gh pr merge 145 --squash --auto' | /bin/sh" \
+    "printf 'gh pr merge 145 --squash --auto' | env /bin/sh" \
+    "printf 'gh pr merge 145 --squash --auto' | timeout 5 sh" \
+    "printf 'gh pr merge 145 --squash --auto' | nice -n1 bash" \
+    "printf 'gh pr merge 145 --squash --auto' | stdbuf -oL sh" \
+    "printf 'gh pr merge 145 --squash --auto' | setsid sh" \
+    "printf 'gh pr merge 145 --squash --auto' | flock /tmp/soleur-gate-lock sh" \
+    "source <(printf 'gh pr merge 145 --squash --auto')" \
+    ". <(printf 'gh pr merge 145 --squash --auto')" \
+    "printf 'gh pr merge 145 --squash --auto' | source /dev/stdin" \
+    "printf 'gh pr merge 145 --squash --auto' | . /dev/stdin" \
+    "echo g''h p''r mer''ge 145 --squash --auto | bash" \
+    "bash<<<\"gh pr merge 145 --squash --auto\"" \
+    'echo "g\h pr merge 145 --squash --auto" | bash' \
+    "X=\"gh pr merge\"; \$X/echo 145 --squash --auto" \
+    "X=\"gh pr merge\"; \$X/echo 145 --squash --auto" \
+    "printf 'gh pr merge 145 --squash --auto' | sh;" \
+    "(printf 'gh pr merge 145 --squash --auto' | bash)" \
+    "printf 'gh pr merge 145 --squash --auto' |bash&" \
+    "git -c alias.m='!gh pr merge 145 --squash --auto' m" \
+    "perl -e 'system(\"gh pr merge 145 --squash --auto\")'" \
+    "awk 'BEGIN{system(\"gh pr merge 145 --squash --auto\")}'"; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-interpreter-payload")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orc-interpreter-payload" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orc-interpreter-payload" "release"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T43 orchestrated interpreter/stdin payload [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+
+  local tmp work origin incidents payload out exit_code=0 cmd
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-stdin-heredoc")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orc-stdin-heredoc" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orc-stdin-heredoc" "release"
+  local shell_prefix shell_idx=0 incident_case
+  for shell_prefix in "bash <<'EOF'" "/bin/bash --posix <<'EOF'" "/bin/bash -o pipefail <<'EOF'" "bash --norc <<'EOF'" "bash -s -- <<'EOF'" "bash<<'EOF'" "bash -s<<'EOF'" "bash 0<<'EOF'" "exec sh<<'EOF'"; do
+    shell_idx=$((shell_idx + 1))
+    incident_case="$incidents/case-$shell_idx"
+    cmd=$(printf '%s\n' "$shell_prefix" 'gh pr merge 145 --squash --auto' 'EOF')
+    payload=$(make_payload "$work" "$cmd")
+    exit_code=0
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incident_case" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T43 orchestrated stdin heredoc shell payload [$shell_prefix]" "$incident_case" "$out" "$exit_code"
+  done
+
+  incident_case="$incidents/case-quoted-split"
+  cmd=$(printf '%s
+' "bash <<'EOF'" 'gh pr mer""ge 145 --squash --auto' 'EOF')
+  payload=$(make_payload "$work" "$cmd")
+  exit_code=0
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incident_case" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T43 orchestrated stdin heredoc shell payload [quote-split body]" "$incident_case" "$out" "$exit_code"
+
+  incident_case="$incidents/case-norc-quoted-split"
+  cmd=$(printf '%s
+' "bash --norc <<EOF" 'g""h pr merge 145 --squash --auto' 'EOF')
+  payload=$(make_payload "$work" "$cmd")
+  exit_code=0
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incident_case" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T43 orchestrated stdin heredoc shell payload [--norc quote-split body]" "$incident_case" "$out" "$exit_code"
+
+  incident_case="$incidents/case-backslash-split"
+  cmd=$(printf '%s
+' "bash <<EOF" 'g\h pr merge 145 --squash --auto' 'EOF')
+  payload=$(make_payload "$work" "$cmd")
+  exit_code=0
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incident_case" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T43 orchestrated stdin heredoc shell payload [backslash-split body]" "$incident_case" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T44: merge documentation in application arguments → PASS -----------------
+t44_orchestrated_application_documentation_pass() {
+  local doc_cmd
+  for doc_cmd in \
+    'gh pr create --body "use gh pr merge 146 after review"' \
+    'gh issue comment 5 --body "use gh pr merge 146 after review"' \
+    'git log --grep "gh pr merge 146 documentation"' \
+    'bd create "document gh pr merge 146 usage"' \
+    'node script.mjs "document gh pr merge 146 usage"' \
+    "git commit -m 'alias.m=!gh pr merge 146 usage documentation'"; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-application-docs")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orc-application-docs" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orc-application-docs"
+    payload=$(make_payload "$work" "$doc_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_pass "T44 orchestrated application documentation [$doc_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+
+# --- T45: orchestrated detached HEAD does not fail open → DENY ----------------
+t45_orchestrated_detached_head_deny() {
+  local tmp work origin incidents payload out exit_code=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-detached-state")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orc-detached-state" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orc-detached-state"
+  git -C "$work" checkout -q --detach HEAD
+  payload=$(make_payload "$work" "gh pr merge 147 --squash --auto")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T45 orchestrated detached HEAD" "$incidents" "$out" "$exit_code"
+  mkdir -p "$work/subdir"
+  payload=$(make_payload "$work/subdir" "gh pr merge 147 --squash --auto")
+  exit_code=0
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents/subdir-cwd" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T45 orchestrated detached HEAD subdirectory cwd" "$incidents/subdir-cwd" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- T46: orchestrated missing upstream does not fail open → DENY -------------
+t46_orchestrated_missing_upstream_deny() {
+  local tmp work origin incidents payload out exit_code=0
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-no-upstream")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orc-no-upstream" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orc-no-upstream"
+  git -C "$work" push -q origin ":feat-orc-no-upstream"
+  git -C "$work" update-ref -d refs/remotes/origin/feat-orc-no-upstream
+  payload=$(make_payload "$work" "gh pr merge 148 --squash --auto")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T46 orchestrated missing upstream" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+
+# --- T47: lexer-visible flag/expansion indirection → DENY ---------------------
+t47_orchestrated_lexer_indirection_deny() {
+  local merge_cmd
+  # shellcheck disable=SC2016  # payload rows are literal inputs, never expanded here
+  for merge_cmd in \
+    'gh $F pr merge 149 --squash --auto' \
+    'env $G pr merge 149 --squash --auto' \
+    'V=/x/echo "g"h pr merge 149 --squash --auto' \
+    'bash -c '\''gh -R other/repo pr merge 149 --squash --auto'\''' \
+    "env '-Sgh pr merge 149 --squash --auto'" \
+    "env '--split-string=gh pr merge 149 --squash --auto'" \
+    "env '--split=gh pr merge 149 --squash --auto'" \
+    "env -iS'gh pr merge 149 --squash --auto'" \
+    'gh pr -R other/repo merge 149 --squash --auto' \
+    'gh pr --repo=other/repo merge 149 --squash --auto' \
+    'gh pr -Rother/repo merge 149 --squash --auto' \
+    'a="pr merge 149"; gh $a --squash --auto' \
+    'gh $A $B 149 --squash --auto' \
+    "perl -E 'system(\"gh pr merge 149 --squash --auto\")'" \
+    "python3.12 -c 'import os;os.system(\"gh pr merge 149 --squash --auto\")'" \
+    "python3 -Ic 'import os;os.system(\"gh pr merge 149 --squash --auto\")'" \
+    "python3 -c'import os;os.system(\"gh pr merge 149 --squash --auto\")'" \
+    "node -p 'require(\"child_process\").execSync(\"gh pr merge 149 --squash --auto\")'" \
+    "gawk 'BEGIN{system(\"gh pr merge 149 --squash --auto\")}'" \
+    "sed 's/x/gh pr merge 149 --squash --auto/e'" \
+    "perl -e 'qx/gh pr merge 149 --squash --auto/'" \
+    "ruby -e '%x[gh pr merge 149 --squash --auto]'" \
+    "trap 'gh pr merge 149 --squash --auto' EXIT" \
+    "git rebase -x 'gh pr merge 149 --squash --auto' HEAD" \
+    "git submodule foreach 'gh pr merge 149 --squash --auto'" \
+    "php8.2 -r 'system(\"gh pr merge 149 --squash --auto\");'" \
+    "nodejs -e 'require(\"child_process\").execSync(\"gh pr merge 149 --squash --auto\")'" \
+    "git -c core.sshCommand='gh pr merge 149 --squash --auto #' fetch origin" \
+    "git -c credential.helper='!gh pr merge 149 --squash --auto' fetch origin" \
+    "printf %s \"g''h pr merge 149 --squash --auto\" | bash -s -- -c" \
+    "printf %s \"g''h pr merge 149 --squash --auto\" | . /dev/stdin" \
+    "rg --pre \"gh pr merge 149 --squash --auto\" pattern" \
+    "exec /bin/ba?h -c \"g''h pr merge 149 --squash --auto\"" \
+    "trap \"g''h pr merge 149 --squash --auto\" EXIT" \
+    "git rebase -x \"g''h pr merge 149 --squash --auto\"" \
+    "command source <(printf %s \"g''h pr merge 149 --squash --auto\")" \
+    "builtin source <(printf %s \"g''h pr merge 149 --squash --auto\")" \
+    "command -- source <(printf %s \"g''h pr merge 149 --squash --auto\")" \
+    "builtin -- source <(printf %s \"g''h pr merge 149 --squash --auto\")" \
+    "builtin trap 'g''h pr merge 149 --squash --auto' EXIT" \
+    "taskset 1 git rebase -x \"gh pr merge 149 --squash --auto\"" \
+    "taskset 1 rg --pre \"gh pr merge 149 --squash --auto\" pattern" \
+    "git -c core.sshCommand='gh pr merge 149 --squash --auto #' fetch origin commit" \
+    "exec {g''h,zz} pr merge 149 --squash --auto" \
+    "M=\"g''h pr merge 149 --squash --auto\"; bash -c \"\$M\"" \
+    "git -c core.editor='gh pr merge 149 --squash --auto #' commit" \
+    "env -S 'gh\_pr\_merge\_149'" \
+    'g[h] p[r] m[e]rge 149 --squash --auto' \
+    'env g[h] pr m[e]rge 149 --squash --auto' \
+    "python3 -c 'import os;os.system(\"gh --repo \\\"o/r\\\" pr merge 149\")'" \
+    "php -r 'system(\"gh pr merge 149 --squash --auto\");'" \
+    '/usr/bin/g[h] pr merge 149 --squash --auto' \
+    '/usr/*/g? pr merge 149 --squash --auto' \
+    'gh pr merg[e] 149 --squash --auto' \
+    'gh p? merge 149 --squash --auto' \
+    'gh pr m{er,}ge 149 --squash --auto' \
+    'gh {pr,merge} 149 --squash --auto' \
+    'gh {pr,} merge 149 --squash --auto' \
+    '{gh,} pr merge 149 --squash --auto' \
+    'gh pr {merge,} 149 --squash --auto' \
+    '{gh,pr,merge} 149 --squash --auto' \
+    'M="gh pr merge 149"; $M --squash --auto' \
+    '${M:-gh pr merge 149} --squash --auto' \
+    'M="gh pr merge 149"; sh -c "$M --squash --auto"' \
+    'c=merge; b=pr; a=gh; $a $b $c 149 --squash --auto' \
+    'b=pr; a=gh; $a $b merge 149 --squash --auto' \
+    'env gh pr $X 149 --squash --auto' \
+    'FOO=1 gh pr $X 149 --squash --auto' \
+    'gh -R other/repo pr $X 149 --squash --auto' \
+    "python3 -c 'import os;os.system(\"gh -R other/repo pr merge 149 --squash --auto\")'" \
+    "perl -e 'system(\"true;gh pr merge 149 --squash --auto\")'" \
+    'gh${IFS}pr${IFS}merge 149 --squash --auto' \
+    "sudo env -S \"g''h pr merge 149 --squash --auto\"" \
+    "nohup env --split-string=\"g''h pr merge 149 --squash --auto\"" \
+    'gh p{r..r} merge 149 --squash --auto' \
+    'g{h..h} pr merge 149 --squash --auto' \
+    'gh p{r..r} m{e..e}rge 149 --squash --auto' \
+    'g{h..h} p{r..r} m{e..e}rge 149 --squash --auto' \
+    'gh p[r] m[e]rge 149 --squash --auto' \
+    'gh p? m? 149 --squash --auto' \
+    '\/usr/bin/g[h] pr merge 149 --squash --auto' \
+    '"/usr/bin/"g[h] pr merge 149 --squash --auto' \
+    "taskset 1 python3 -c 'import os;os.system(\"gh pr merge 149 --squash --auto\")'" \
+    "git -c ALIAS.m='!gh pr merge 149 --squash --auto' m" \
+    "git -c 'alias.m=!gh pr merge 149 --squash --auto #' m commit" \
+    'env -S '\''bash -c "gh -R other/repo pr merge 149 --squash --auto"'\'''; do
+    local tmp work origin incidents payload out exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-lexer-indirection")
+    assert_fixture_dir "$work"
+    write_orchestrated_authority "$work" "feat-orc-lexer-indirection" '["feat.txt"]'
+    write_mock_gh_pr_view "$tmp" "feat-orc-lexer-indirection" "release"
+    payload=$(make_payload "$work" "$merge_cmd")
+    out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    exit_code=${exit_code:-0}
+    assert_deny "T47 orchestrated lexer indirection [$merge_cmd]" "$incidents" "$out" "$exit_code"
+    rm -rf "$tmp"
+  done
+}
+
+# --- T48: definite lexer-bound failure cannot hide quoted merge words → DENY --
+t48_orchestrated_lexer_bound_deny() {
+  local tmp work origin incidents payload out exit_code=0 deep i
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_synced_branch "$tmp" "feat-orc-lexer-bound")
+  assert_fixture_dir "$work"
+  write_orchestrated_authority "$work" "feat-orc-lexer-bound" '["feat.txt"]'
+  write_mock_gh_pr_view "$tmp" "feat-orc-lexer-bound" "release"
+  deep="g''h pr m''erge 149 --squash --auto"
+  for (( i = 0; i < 17; i++ )); do
+    deep="echo \$($deep)"
+  done
+  payload=$(make_payload "$work" "$deep")
+  out=$(printf '%s' "$payload" | PATH="$tmp/bin:$PATH" INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+  exit_code=${exit_code:-0}
+  assert_deny "T48 orchestrated lexer bound fail-closed" "$incidents" "$out" "$exit_code"
+  rm -rf "$tmp"
+}
+
+# --- Instrument self-test: assert_pass / assert_deny must be able to FAIL ------------------------
+# Reported with printf + exit, never through the helpers under test (ADR-193).
+_assert_selftest() {
+  local p0="$PASS" f0="$FAIL" t0="$TOTAL" d; d=$(mktemp -d)
+  assert_pass "self-test" "$d" '{"hookSpecificOutput":{"permissionDecision":"deny"}}' 0 >/dev/null
+  assert_deny "self-test" "$d" "" 0 >/dev/null
+  assert_pass "self-test" "$d" "" 0 >/dev/null
+  rm -rf "$d"
+  if [[ "$FAIL" != "$((f0 + 2))" || "$PASS" != "$((p0 + 1))" || "$TOTAL" != "$((t0 + 3))" ]]; then
+    printf 'FATAL: anti-vacuity: assert_pass/assert_deny did not move their counters (PASS %s->%s FAIL %s->%s)\n' \
+      "$p0" "$PASS" "$f0" "$FAIL" >&2
+    exit 2
+  fi
+  PASS="$p0"; FAIL="$f0"; TOTAL="$t0"
+}
+_assert_selftest
+
+# Counted at the CALL SITE (ADR-193), so deleting a case or its call trips the floor below.
+CASES=0
+for _case in t1_unpushed_commits_deny \
+             t2_clean_state_pass \
+             t3_on_main_pass \
+             t4_detached_head_pass \
+             t5_no_upstream_pass \
+             t6_non_merge_command_pass \
+             t7_chained_command_deny \
+             t7b_rtk_prefixed_merge_deny \
+             t8_substring_false_positive_pass \
+             t9_fetch_failure_deny \
+             t10_settings_json_valid \
+             t11_hook_ordering \
+             t12_emit_incident_prefix_length \
+             t13_incidents_redirect \
+             t14_stdout_json_clean \
+             t15_commit_body_fp_pass \
+             t16_disarm_with_unpushed_pass \
+             t17_disarm_lookalikes_deny \
+             t18_orchestrated_missing_metadata_deny \
+             t19_orchestrated_wrong_base_deny \
+             t20_orchestrated_scope_deny \
+             t21_orchestrated_scope_pass \
+             t22_orchestrated_chained_target_deny \
+             t23_orchestrated_nonnumeric_chain_deny \
+             t24_orchestrated_numeric_prefix_deny \
+             t25_orchestrated_global_flag_chain_deny \
+             t26_orchestrated_process_substitution_deny \
+             t27_orchestrated_global_single_target_deny \
+             t28_orchestrated_pipe_target_deny \
+             t29_orchestrated_quoted_substitution_deny \
+             t30_orchestrated_substitution_only_deny \
+             t31_orchestrated_process_substitution_only_deny \
+             t32_orchestrated_repo_retarget_deny \
+             t33_orchestrated_shell_expansion_deny \
+             t34_orchestrated_heredoc_mention_pass \
+             t35_orchestrated_control_wrapper_trigger_deny \
+             t36_orchestrated_shell_payload_trigger_deny \
+             t37_orchestrated_backticked_mention_pass \
+             t38_orchestrated_hidden_executable_trigger_deny \
+             t39_orchestrated_prefix_retarget_deny \
+             t40_orchestrated_unquoted_heredoc_substitution_deny \
+             t41_orchestrated_env_s_payload_deny \
+             t42_orchestrated_expansion_trigger_deny \
+             t43_orchestrated_interpreter_stdin_trigger_deny \
+             t44_orchestrated_application_documentation_pass \
+             t45_orchestrated_detached_head_deny \
+             t46_orchestrated_missing_upstream_deny \
+             t47_orchestrated_lexer_indirection_deny \
+             t48_orchestrated_lexer_bound_deny; do
+  "$_case"
+  CASES=$((CASES + 1))
+done
+EXPECTED_CASES=49
+if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
+  printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
+  exit 1
+fi
 
 echo
-echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
+echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL CASES=$CASES"
 [[ "$FAIL" -eq 0 ]] || exit 1

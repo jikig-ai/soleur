@@ -4,15 +4,23 @@
 # WHAT IT IS. A deliberately narrow pre-push net: fetch origin/main, materialize
 # the merged branch+main tree in a scratch git worktree (the operator's branch is
 # never mutated), and run only the cheap ratchet/lint members a diff can trip —
-# the highwater family, plugin-root anchor-debt, the fixture-scan suites, and the
-# merge-base byte/body lints — plus a condition-triggered kb-consumers member
-# (fires only when a registered suite in the diff GAINS a knowledge-base/ read
-# or a declared input moved) and a branch-touched suite tier run in the
-# deps-free, disk-backed-TMPDIR scratch (the vitest-absent + non-tmpfs CI
-# shape), gated to the runner's `scripts` TEST_GROUP so deps-requiring suites
+# the highwater family, plugin-root anchor-debt, the fixture-scan suites, the
+# merge-base byte/body lints, the corpus-weight budget and the context-sanitize
+# drift sentinel (repo-wide ratchets the ci-is-the-gate token never waives; both
+# first went red at ready on #13467 and #13216) — plus a condition-triggered
+# kb-consumers member (fires only when a registered suite in the diff GAINS a
+# knowledge-base/ read or a declared input moved) and a branch-touched suite
+# tier run in the deps-free, disk-backed-TMPDIR scratch (the vitest-absent +
+# non-tmpfs CI shape), gated to the runner's `scripts` TEST_GROUP so deps-requiring suites
 # SKIP rather than false-RED. ~1–2 min for the common case. The
 # required `test` context remains the merge gate (ADR-183) — this lane is the
 # cheap local net, not a claimed equivalent.
+#
+# KB-CONSUMERS TRIGGER COVERS DECLARED INPUTS ONLY. The runner's `--affected`
+# selection also follows the suite's traced source closure (every file under
+# scripts/lib/, the libs test-all.sh sources), its runner-changed substring
+# fallback, and its no-merge-base fallback; the lane matches none of those, and
+# skips `knowledge-base/` by name. CI runs the member on every run regardless.
 #
 # RECEIPT. One `RATCHET_LANE member=<name> tier=<t> verdict=<v> seconds=<n>` line
 # per member, a `RATCHET_LANE merge=<state>` line, and a terminal
@@ -95,6 +103,8 @@ LANE_MEMBERS=(
   "fixture-cd-containment|fast|bash plugins/soleur/test/fixture-cd-containment.test.sh"
   "skill-body-budget|fast|python3 scripts/lint-skill-body-budget.py --base __BASE__"
   "rule-bodies|fast|python3 scripts/lint-rule-bodies.py --check --base __BASE__"
+  "test-all-corpus-weight-budget|fast|bash scripts/test-all-corpus-weight-budget.test.sh"
+  "context-sanitize|fast|bash .claude/hooks/lib/context-sanitize.test.sh"
   "test-affected-kb-consumers|conditional|bash scripts/test-affected-kb-consumers.test.sh"
 )
 # __LANE_MEMBERS_END__
@@ -266,6 +276,15 @@ if [[ ! -f "$SCRIPT_DIR/lib/scratch-root.sh" ]]; then
 fi
 # shellcheck source=/dev/null
 source "$SCRIPT_DIR/lib/scratch-root.sh"
+# The runner's `glob:` classifier, so the trigger reads KB_CONSUMERS_INPUTS with
+# the grammar the runner declared them in. Absent or unsourceable, kb_input_hit
+# fails WIDE (a glob entry matches) and the receipt says so. `|| true` as the
+# runner does: a source failure here would exit before the EXIT trap is armed,
+# with no verdict line.
+if [[ -f "$SCRIPT_DIR/lib/affected-glob.sh" ]]; then
+  # shellcheck source=/dev/null
+  source "$SCRIPT_DIR/lib/affected-glob.sh" || true
+fi
 LANE_BASE=""
 if ! LANE_BASE="$(soleur_scratch_root)"; then
   abort "skipped:no-scratch-root" "no-scratch-root"
@@ -359,7 +378,8 @@ if [[ -n "$BASE" ]]; then
   # NUL-delimited, rename-free, submodule-honest (the converted-reader form):
   # a renamed-away path stays visible by its OLD name, a non-ASCII/tab name
   # reaches the suite loop as raw bytes, and a hidden gitlink is listed. The
-  # pipeline status (set -o pipefail) reaches the abort arm.
+  # pipeline status (set -o pipefail) reaches the abort arm. A path containing a
+  # newline splits into two lines here, so the trigger can miss it; CI covers it.
   git -C "$REPO_ROOT" diff -z --no-renames --ignore-submodules=none --name-only "$BASE" HEAD \
     | tr '\0' '\n' > "$BRANCH_ALL" || abort - "branch-diff-failed"
   git -C "$REPO_ROOT" diff -z --no-renames --ignore-submodules=none --name-only "$BASE" origin/main \
@@ -382,6 +402,53 @@ is_suite_file() {
   esac
 }
 
+# kb_input_hit <entry> <path-list-file> — rc 0 when a listed path matches the
+# entry as the runner reads a DECLARED entry: `_affected_add_declared_edge`
+# mints the edge, `_diff_edge_hit` matches it (scripts/test-all.sh; grammar in
+# the scripts/lib/test-affected-paths.sh header). A trailing `/` is a directory
+# prefix; a `glob:` is classified by `_affected_glob_split` (`*` crosses `/`; a
+# root-anchored pattern matches only dir-less paths), a metachar-free one being
+# re-read as a plain path, as the mint does; anything else is an exact path. A
+# malformed or unclassifiable glob matches (widen-only). Not mirrored, so the
+# lane is NARROWER there: a slash-less entry naming a directory (the mint makes
+# it a prefix) and a dir glob whose head is absent (the mint falls back to
+# `^head/`). The suite's differential rows pin parity on the live inputs.
+kb_input_hit() {
+  local e="$1" list="$2" g line
+  case "$e" in
+    glob:*)
+      g="${e#glob:}"
+      declare -F _affected_glob_split >/dev/null || return 0
+      _affected_glob_split "$g"
+      case "$_AGS_CLASS" in
+        literal) kb_input_hit "$g" "$list" ;;
+        dir)
+          while IFS= read -r line; do
+            # shellcheck disable=SC2053 # $g is the pattern, unquoted on purpose
+            [[ -n "$line" && "$line" == "$_AGS_HEAD"* && "$line" == $g ]] && return 0
+          done < "$list"
+          return 1
+          ;;
+        root)
+          while IFS= read -r line; do
+            # shellcheck disable=SC2053 # $g is the pattern, unquoted on purpose
+            [[ -n "$line" && "$line" != */* && "$line" == $g ]] && return 0
+          done < "$list"
+          return 1
+          ;;
+        malformed|*) return 0 ;;
+      esac
+      ;;
+    */)
+      while IFS= read -r line; do
+        [[ "$line" == "$e"* ]] && return 0
+      done < "$list"
+      return 1
+      ;;
+    *) grep -qxF -- "$e" "$list" ;;
+  esac
+}
+
 # conditional_reason — prints WHY the conditional member fires; empty + rc 1
 # means no trigger (member is skipped with a receipt reason). Defined ahead of
 # the marked blocks because the suite's reorder arm splices those two regions —
@@ -391,7 +458,11 @@ conditional_reason() {
   local f bf
   assert_fixture_dir "$PARENT"
   for f in "${KB_CONSUMERS_INPUTS[@]}"; do
-    if grep -qxF "$f" "$BRANCH_ALL" || grep -qxF "$f" "$MAIN_CHANGES"; then
+    # `knowledge-base/` moved in 102 of 109 main commits (UTC days
+    # 2026-11-26..12-02, origin/main 9c4d5188f6): matching it would run the 4-11 min member on nearly
+    # every push. CI still selects on it (CTO ruling, #13336 follow-up).
+    [[ "$f" == "knowledge-base/" ]] && continue
+    if kb_input_hit "$f" "$BRANCH_ALL" || kb_input_hit "$f" "$MAIN_CHANGES"; then
       printf 'input-moved:%s' "$f"; return 0
     fi
   done
@@ -406,7 +477,8 @@ conditional_reason() {
   # greps (rc 141), so an early match on a large diff reads as no-match —
   # the F2 trigger would silently miss on exactly the diffs it exists to catch.
   while IFS= read -r bf; do
-    is_suite_file "$bf" || continue
+    # a sourced fragment of a split suite (#13099) is suite text too
+    [[ "$bf" == tests/scripts/argv-bearer-sweep/*.sh ]] || is_suite_file "$bf" || continue
     [[ -f "$SCRATCH/$bf" ]] || continue
     if ! git -C "$REPO_ROOT" diff -U0 "$BASE" HEAD -- "$bf" > "$PARENT/bdiff.txt"; then
       printf 'kb-diff-error:%s' "$bf"; return 0
@@ -492,6 +564,8 @@ for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
       # into a benign no-trigger skip. Distinguish the codes.
       _crc=0
       _reason="$(conditional_reason)" || _crc=$?
+      declare -F _affected_glob_split >/dev/null \
+        || say "kb-trigger=degraded reason=no-glob-classifier"
       if (( _crc == 2 )); then
         abort - "trigger-guard"
       elif (( _crc != 0 )); then
@@ -597,6 +671,7 @@ fi
 [[ "$MEMBERSHIP_OK" == 1 ]] || say "membership-probe=degraded reason=enumerate-failed skips=disabled"
 
 _br_count=0
+# A sourced fragment of a split suite (#13099) is an edit of its driver: the loop reads the driver, once.
 while IFS= read -r bf; do
   if ! is_suite_file "$bf"; then
     # Suite-shaped but rejected by is_suite_file. The runner (scripts/
@@ -662,7 +737,7 @@ while IFS= read -r bf; do
   fi
   members_run=$((members_run + 1))
   [[ "$mv" == "PASS" ]] || members_red=$((members_red + 1))
-done < "$BRANCH_ALL"
+done < <(sed 's#^tests/scripts/argv-bearer-sweep/.*\.sh$#tests/scripts/test-argv-bearer-sweep.sh#' "$BRANCH_ALL" | awk '!seen[$0]++')
 # __DISPATCH_BLOCK_END__
 
 # Dispatch vacuity: a lane that measured nothing cannot pass — an empty table

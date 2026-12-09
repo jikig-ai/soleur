@@ -80,6 +80,24 @@ gh workflow run cutover-inngest.yml -f op=resume
 > Recorded because the previous wording — "one dispatch, no data loss" — is what an engineer
 > reads mid-outage, and an unexplained `Waiting` invites a second remediation on top of a
 > recovery that is already in flight.
+>
+> **Until that approval, nothing deploys.** Every web-platform release is refused at the
+> `inngest_link` self-gate (`inngest_link_selfgate_failed`; phase `request` on 2026-12-04). The
+> dedicated-host watchdog names this state `awaiting-resume` (#13534), in the
+> `[ci/inngest-dedicated-host] Dedicated inngest host is not serving` issue. Its detail names the
+> recovery: `Approve <url>` when a run titled exactly `cutover-inngest resume` is already
+> waiting (the workflow's `run-name` carries the op, so a waiting `rollback` is never offered),
+> otherwise the `op=resume` dispatch command. So the owner approves the waiting `op=resume` promptly
+> after a replace (the `inngest-cutover` environment approval is the owner's; an agent never gives it). Once the host serves, re-run the newest refused release's
+> deploy (`gh run rerun <run-id> --failed`); older refused releases are superseded. Recorded because
+> on 2026-12-04 a replace dispatched at 04:29:47Z (host up 04:31Z) had its `op=resume` approved at
+> 08:09Z, and six releases (web-v0.419.10 to web-v0.420.0) were refused in between (#12742 comment
+> 7407921261).
+>
+> **A Better Stack heartbeat incident is also open in this state, and that is expected.**
+> `scripts/inngest-probe-heartbeat-feeder.sh` deliberately keeps grading `activating` + `done` as
+> `not-serving` (ruling F2, #13534), so it sends `/fail` while the host awaits resume. It needs no
+> separate action: it resolves on its own once the host serves after `op=resume`.
 
 `op=resume` exists for exactly this state. Its G1 requires the flag to be `done` (only that
 evidences a completed flip), G3 requires the host to be audible, G4 (#9177) requires the current
@@ -1141,6 +1159,47 @@ The `*/15` dedicated-host arm on `scheduled-inngest-health.yml` now surfaces the
 (`[ci/inngest-dedicated-host]`, verdict `stopped-by-brake`, no restart dispatched). It reports the
 HOST, not the dispatch failure; the dispatch failure is tracked separately.
 
+The arm's verdicts (`scripts/inngest-dedicated-host-classify.sh`), none of which dispatches a restart.
+To grade one row by hand, run the classifier directly:
+`bash scripts/inngest-dedicated-host-classify.sh <rows> <server_active> <http_code> <cutover_flag> [seen|none|unread]`
+(the optional 5th argument is the guard evidence; with fewer than four arguments it prints usage and exits 2).
+The workflow derives that evidence only on an `activating` + `done` row, from one read:
+`bash scripts/betterstack-query.sh --since 30m --grep inngest-server-flip-guard --limit 500`, keeping
+the rows that `bs_emitter_marker_row("inngest-server-flip-guard"; "BLOCK:")` or `…; "ALLOW:")`
+selects (`scripts/lib/bs-emitter-row.sh`) whose `host` is `soleur-inngest` and `host_name` is
+`soleur-inngest-prd`. `seen` means the newest such row is the `BLOCK:` carrying `no done-owner marker`;
+`none` means the read worked and it is not (or there is no such row); `unread` means the lib, the read
+or the selector failed.
+
+- `healthy`: `server_active=active` and `http_code=200`. Closes the dedicated-host issues.
+- `stopped-by-brake`: not serving, and `cutover_flag` is `rollback` or `rolled-back`. No issue is
+  filed — but it closes an open "Dedicated inngest host is not serving" issue, because the brake now
+  explains the stop and that issue's recovery advice no longer applies. An issue that reports
+  `probe-unavailable` closes too, with a comment saying the probe reads again: a brake verdict needs
+  readable probe rows.
+  If the host leaves the brake for a not-healthy verdict within 24 hours, the filer reopens the
+  closed issue instead of filing a new one. The reopen covers any "completed" close of the workflow's
+  own issue within 24 hours (the brake, `healthy`, or a manual close as completed). A "not planned"
+  close is never reopened: the next not-healthy run files a new issue, on purpose — a new outage gets
+  a new thread.
+- `awaiting-resume` (#13534): `server_active=activating`, `cutover_flag=done`, **and** the newest
+  `inngest-server-flip-guard` row for this host within 30 minutes (host and `host_name` both
+  matched, emitter-anchored) is the done-owner `BLOCK`. That is the inherited-`done` state
+  ([§ Inherited `done`](#inherited-done-after-a-host-replace-7228)). It files the same p1 issue as
+  `not-serving`, with the recovery in its detail. The evidence must be the **newest** guard row: a
+  newer `ALLOW` means a resume was already approved, and `op=resume` writes `flushed`, so it is
+  never recommended without that proof.
+- `not-serving`: not serving, and neither the flag nor the guard evidence explains it. The detail
+  still says UNEXPLAINED; on an `activating` + `done` row it adds
+  `(inherited-done check: owner_evidence=none|unread)` — `none` means the guard read worked and
+  either its newest row was not the done-owner `BLOCK` or there was **no guard row at all** within
+  the 30-minute window (the guard is not running, or its rows are not shipped to Better Stack);
+  `unread` means the read or its selector failed (a `::warning::#13534` in the run log names why).
+- `probe-unavailable`: no probe row in the window, or the read failed. Never read as healthy.
+
+The "Dedicated-host probe consumer is broken" issue (the arm itself crashed) closes on the next run
+whose dedicated-host step succeeds, whatever its verdict.
+
 ## Heartbeat-miss triage
 
 BetterStack emails `ops@jikigai.com` when the heartbeat is silent past the 30-second grace period. Triage:
@@ -1442,7 +1501,12 @@ the run prints `::error::`, files or comments `[ci/inngest-no-live-scheduler]` (
 `action-required`), and the Sentry check-in is `error`; the issue closes on the first tick without
 the alarm. Nothing is scheduling crons or reminders for any user while it is open. Remedy: finish the
 window (2.4 merged and redeployed, `op=arm` confirmed `done`; `op=arm` is retired since #9927 item 8, so on a host that is not already `done` this needs the reviewed re-introduction in [§ Retired cutover verbs](#retired-cutover-verbs-and-the-re-cutover--second-flushall-path-9927-item-8)) if the dedicated host is coming up;
-otherwise dispatch `op=rollback` to bring the web scheduler back.
+otherwise dispatch `op=rollback` to bring the web scheduler back. When the dedicated verdict is
+`awaiting-resume`, the remedy is `op=resume` instead (approve the waiting run, or dispatch it; the
+`[ci/inngest-dedicated-host]` issue names which, and the environment approval is owner-only), and the
+alarm and the issue body say so rather than offering `op=rollback`. When it is `stopped-by-brake`, the brake
+files no not-serving issue and closes any open one, so the remedy names #7674 and the cutover window instead.
+An open issue's body is refreshed on every alarming run, so its remedy stays current.
 
 **One false `[ci/inngest-down]` per window is expected.** The stop can take up to
 `TimeoutStopSec=180`. A tick that lands inside it reads the unit mid-stop, before the shape
@@ -1829,7 +1893,7 @@ Built and merged but NOT delivered to any host until the owner-gated A1-class `a
 - **Until the replace, an `apply_target=inngest-host` dispatch aborts by design while the server still exists or a token is still pending replacement** (`server_touched`, `doppler_touched` and the destroy-guard see the server replace and the boot token `["delete","create"]`). Do not dispatch it against a live host. The exception is a host that is already absent: the state-to-dispatch matrix below says which absent-host states pass `inngest-host` (rows "Token(s) partly created", "Both tokens in state" and, after the owner-run token apply, "Pending replace, host lost out of band"). The scheduled drift workflow (`scheduled-terraform-drift.yml`) runs an unscoped `terraform plan -detailed-exitcode` and treats exit code 2 as drift (it opens or updates a "Drift Detected" issue carrying the plan output), so expect that issue to name the pending `hcloud_server.inngest` replace and the token changes until the replace runs. That is expected, not an incident: `user_data` has no `ignore_changes`, so any merged edit of the template does the same (read from the workflow, not from a live run).
 - **Expected replace plan shape.** `-/+ doppler_service_token.inngest` (ForceNew `access`), `+ doppler_service_token.inngest_flip`, `-/+ hcloud_server.inngest`, `-/+ hcloud_server_network.inngest`, `-/+ hcloud_volume_attachment.inngest_redis_luks`; the volume is untouched. The replace gate also judges the two token addresses by action (R10, counter `doppler_token_touched`): only `no-op`, `create`, `delete`+`create` and `create`+`delete` are admitted, so an `update`, a bare `delete` or a `forget` on either token aborts the replace before any apply. After a partial failure the plan shape differs; use the state-to-dispatch matrix below, not a blind re-dispatch.
 - **Replace-window impact.** The sole scheduler is dark from the destroy until `op=resume` completes: the replaced host inherits `INNGEST_CUTOVER_FLIP=done` and refuses to start the scheduler until then (A1b), so after a replace there is no running scheduler to keep its state. Plan for 15 to 60 minutes plus approval latency (see "Replace duration" below). Scheduled agent runs and reminders due in the window do not fire on time; choose a low-traffic window. What happens to the jobs that come due is the existing AOF-preserved behaviour recorded under "Replace duration" (each missed tick fired exactly once on resume after the 2026-09-17 gap); it is not re-measured for this change.
-- **Silence alert (#11820), ARMED (inverted 2026-11-17 under #12726 to a missing count that pages on `higher_than 0`; re-armed under #9927 step D2-1a (merged 2026-11-13T00:00:25Z, applied 2026-11-13T00:01:47Z), on #12221 decision 2, after it sat paused pending #11869).** `logtail_exploration_alert.inngest_cutover_flip_silent` (`soleur-inngest-cutover-flip-silent-prd`) emails when no JSON `inngest-cutover-flip` row arrives from the production Inngest host for 15 minutes (its value is then 1; it is 0 while object rows arrive). It WILL email during an owner-authorized `apply_target=inngest-host-replace`, because the host is dark from the destroy until the first `noop-*` row after the new host boots; that is expected and it clears on its own once the row arrives. Outside a replace it means the flip unit is not running to completion: read the unit's own rows for the cause (a revoked or rotated-alone flip token fails before the script starts). An open incident while object rows arrive is a false positive, the failure the old `lower_than` shape showed twice (incident 1045365287 under #11869, incident 1051496324 under #12726): the response is the heartbeat poller (#12190), never a revert, and resolving the incident is a Better Stack write that needs the owner's go. A throwaway canary, `soleur-inngest-cutover-flip-silent-canary-prd`, is expected to stay open until its removal PR retires it: do not resolve it or close its mirror issue. That PR opens (tracker #12878) at the first of the first tracker read at or after apply +4 h showing the canary incident exists, the +25 min read showing the canary absent while its alert has been live and unpaused for more than 20 minutes, or apply +24 h, whatever the read shows; no production incident since the apply floor, 1051496324 resolved, this alert unpaused at `higher_than 0` and object rows present gate closing #12726 and #12878, not the removal, and a canary incident that recovered is a finding for #12190 that blocks closing #12726. If it never fires, keep this alert armed and build the poller (#12190) next; the LUKS key-probe deadman is the interim control. Replace-window suppression is not built; it stays open on #11820 (a heartbeat beaten by a scheduled workflow). The alert does not see a failure that reaches the script's `emit_state`, because those still write JSON rows.
+- **Silence alert (#11820), ARMED (inverted 2026-11-17 under #12726 to a missing count that pages on `higher_than 0`; re-armed under #9927 step D2-1a (merged 2026-11-13T00:00:25Z, applied 2026-11-13T00:01:47Z), on #12221 decision 2, after it sat paused pending #11869).** `logtail_exploration_alert.inngest_cutover_flip_silent` (`soleur-inngest-cutover-flip-silent-prd`) emails when no JSON `inngest-cutover-flip` row arrives from the production Inngest host for 15 minutes (its value is then 1; it is 0 while object rows arrive). It WILL email during an owner-authorized `apply_target=inngest-host-replace`, because the host is dark from the destroy until the first `noop-*` row after the new host boots; that is expected and it clears on its own once the row arrives. Outside a replace it means the flip unit is not running to completion: read the unit's own rows for the cause (a revoked or rotated-alone flip token fails before the script starts). An open incident while object rows arrive is a false positive, the failure the old `lower_than` shape showed twice (incident 1045365287 under #11869, incident 1051496324 under #12726): the response is the heartbeat poller (#12190), never a revert, and resolving the incident is a Better Stack write that needs the owner's go. A throwaway canary, `soleur-inngest-cutover-flip-silent-canary-prd` (`inngest_cutover_flip_silent_canary`, #12726, tracker #12878), was the positive control: it ran this query against a host no machine has. PR 12865 added it and run 44427650696 (push of PR 12704) first applied it: the infra apply step of that run succeeded 2026-11-19T00:17:32Z-00:17:37Z, and the run went red later, at the deploy-status probe. The vendor alert `created_at` is 2026-11-19T00:17:34Z; incident 1054716397 `started_at` 2026-11-19T00:14:59Z precedes it (cause unmeasured, consistent with window back-dating). The incident was still open, `resolved_at` null, at the one read on 2026-11-30. That the evaluator delivered a non-zero value for this predicate shape is an inference; the discriminating control is the production alert, inverted in the same apply, which had opened no incident at the one read on 2026-11-30. One incident does not show continued evaluation. **Retirement record (PR 13218):** PR 13218 removed the pair from the config and merged on 2026-12-02 with its `[ack-destroy]` line, after the owner's typed go. Its push apply (run 46827849223) destroyed exactly the two addresses (`0 added, 0 changed, 2 destroyed`); the vendor reads on #12878 found them absent (exploration 892368 = 200, 905828 = 404, the walked `/api/v2/alerts` listing holding 2988725419 and not 2988798454), and incident 1054716397 resolved at 2026-12-02T06:52:03Z without a hand resolve. The cleanup PR then removed the two bare target lines from `apply-web-platform-infra.yml` and both census `INTENDED_DESTROYS` entries. The full gate, reads and recovery are in `knowledge-base/project/plans/archive/20261201-190327-2026-11-30-chore-retire-inngest-flip-silent-canary-plan.md`. No live positive control remains for an evaluator error under this shape. The LUKS key-probe deadman is the interim control from the destroying apply (run 46827849223) on, with limits. It covers a flip unit that fails before its first emit and a silent key probe, and pages up to about 29 h after the last qualifying row (about 5 to 29 h after the fault: an `ok` row is written at most every 86400 s, the feeder beats while a row is inside its 93600 s window, and the heartbeat then waits its period of 3600 s plus a grace of 7200 s). It does not see a Vector-only outage (its feeder also counts the phone-home leg, which bypasses Vector), and arm 2 (the boot-time flip-file write abort) is unverified. PR 13240 (merged 2026-12-01) makes the twice-daily reconcile report a re-pause of it. The fallback, the heartbeat poller (#12190), is not built, and scoped to egress today. Replace-window suppression is not built; it stays open on #11820 (a heartbeat beaten by a scheduled workflow). The alert does not see a failure that reaches the script's `emit_state`, because those still write JSON rows.
 - **Abort and rollback rule.** If the replaced host has not armed (no `provision-unit-armed` row for the new instance id) within the A1 abort thresholds above, stop and wait for a fresh owner go; then take the route the matrix names for the state you read. The old host's state (the Redis AOF volume, the `done` latch) is the thing at risk, not the tokens. No `inngest-doppler-write-REFUSED` row and no `provision-unit-armed` row for the iid is consistent with the flip-file write itself having failed (the charset guards emit the REFUSED row; the flip write emits nothing and aborts runcmd), but it is not proof: other stops precede the armed row too (`inngest-doppler-config-REFUSED`, `zot-read-write-REFUSED`, a LUKS-stage fatal exit, a runcmd that never ran, or Vector not yet shipping). Check `runcmd-entered` and the other `*-REFUSED` or `*-FAILED` stages for the iid first, because the flip-rotation route does not fix a non-flip fault and costs a second replace of the sole scheduler. The pre-resume abort (step 4 below) is the second stop.
 - **First replace, in order (the owner's steps; an agent reads, the owner decides).** The first use of the flip token is the unit's own `ExecStart=/usr/bin/doppler run ...` on every timer tick from boot, a READ of the flag with `DOPPLER_TOKEN` overridden by the drop-in; on success the script emits a JSON `noop-done` row. The first WRITE with the flip token happens only after `op=resume`: resume writes `flushed` with the CI-side token, the next tick takes the `flushed)` arm (`start_server`, `verify_or_abort`, `flag_set "done"`), and that flag write is the first one made with the flip token.
   1. Before the go, read the two `access` lines in `apps/web-platform/infra/inngest-host.tf` at the dispatch SHA: `doppler_service_token.inngest_flip` must be `read/write` and `doppler_service_token.inngest` must be `read`. If a "Drift Detected" issue is open, its plan output shows the same two token changes (`+ doppler_service_token.inngest_flip`, `-/+ doppler_service_token.inngest`). The `inngest-host-replace` dispatch plans and applies in one job with no pause between them, so there is no pre-apply plan for the owner to read. The replace gate pins `.change.after.access` on any plan entry that creates a token (`read/write` for `inngest_flip`, `read` for `inngest`; a wrong or missing value aborts with `reason=doppler_token_access` before any apply, #11831), and the destroy-guard does not read `.after` for these token addresses. The pin judges what the plan MINTS, not state: a token an earlier ungated apply already minted wrong shows as `no-op` and is outside it. Step 3 proves only a read, so it cannot tell a read-only token from a read/write one; this read of the two literals stays as a cheap cross-check of what the gate pins.
@@ -1916,7 +1980,7 @@ Measured from the repository's own records on 2026-10-18 (no estimate is used wh
   missed ticks by hand.
 - **Event sends during the window.** `sendInngestWithRetry` makes three attempts with 0.5 s then 1 s backoff, then throws
   (`apps/web-platform/server/inngest/send-with-retry.ts`). What each caller does with the throw (code read 2026-10-18):
-  GitHub-push and Resend-inbound webhooks release their dedup row and return 500 so the sender redelivers; `schedule-reminder` returns
+  GitHub-push and Resend-inbound webhooks release their dedup row and return 500 so a redelivery is processed (GitHub does not redeliver by itself, so an agent lists the failed deliveries and the operator authorizes the redelivery: recipe in `origin-tls-strict-flip.md`); `schedule-reminder` returns
   the retryable 503 only for connection refusal today (this PR extends it to timeouts and TLS causes), and otherwise 502, so the
   caller must re-arm; the dashboard send path returns the retryable 503 `enqueue_unavailable` (`Retry-After: 5`) after a bounded retry, keeps the draft and the approval row, and a founder re-click replays the same event id (`agent-spawn-<actionSendId>`) for up to 23 hours (#10543, fixed in PR #11208); an approval older than 23 hours is archived and abandoned, and the sweeper that would re-dispatch it is tracked as #11211; the Stripe `invoice.payment_failed` route releases the dedup row and returns 500 so Stripe redelivers (`apps/web-platform/app/api/webhooks/stripe/route.ts`, `op: inngest-send-payment-failed`; #10542, closed 2026-10-20), so a failed send in the window is retried by Stripe within its retry window (not measured). The quiesce op below covers reminder arming only, so it does not stop a dashboard send; #10543 fixed was a hard precondition of any replace go, as the terminator-journal change (PR #10975) records, and a send that fails during the replace window now surfaces a 503 the founder can re-click rather than a silently archived draft.
 - **Window controls:** a low-traffic dispatch; the `cutover-inngest.yml` quiesce op; and a replay check afterwards (rows in
@@ -2178,7 +2242,7 @@ window.
 
 | Issue | What it tracks |
 |---|---|
-| #10538 | the `sdk_url` poll (leg 2). Ruled 2026-11-13 (CTO and CLO): remedy (c), the poll URL becomes the public serve URL `https://app.soleur.ai/api/inngest` (a web-side listener and poll removal were rejected); declared in `inngest-host.tf`, live at the owner's `inngest-host-replace`. The 2026-12-10 extension is dead (CLO): the owner acceptance runs to 2026-11-20. See [Public sdk_url poll (#10538 remedy (c))](#public-sdk_url-poll-10538-remedy-c). *Superseded 2026-11-17 (CLO ruling, #12742):* the 2026-11-02 conditional extension stays dead; the owner renewed the acceptance in session before expiry, to 2026-12-10 (ledger date on the merge of PR #12884; `knowledge-base/legal/audits/2026-11-17-a7-leg2-owner-renewal-inngest-sdk-url-poll.md`). See the note under precondition 4 of [Public sdk_url poll (#10538 remedy (c))](#public-sdk_url-poll-10538-remedy-c). |
+| #10538 | the `sdk_url` poll (leg 2). Ruled 2026-11-13 (CTO and CLO): remedy (c), the poll URL becomes the public serve URL `https://app.soleur.ai/api/inngest` (a web-side listener and poll removal were rejected); declared in `inngest-host.tf`, live at the owner's `inngest-host-replace`. The 2026-12-10 extension is dead (CLO): the owner acceptance runs to 2026-11-20. See [Public sdk_url poll (#10538 remedy (c))](#public-sdk_url-poll-10538-remedy-c). *Superseded 2026-11-17 (CLO ruling, #12742):* the 2026-11-02 conditional extension stays dead; the owner renewed the acceptance in session before expiry, to 2026-12-10 (ledger date on the merge of PR #12884; `knowledge-base/legal/audits/2026-11-17-a7-leg2-owner-renewal-inngest-sdk-url-poll.md`). See the note under precondition 4 of [Public sdk_url poll (#10538 remedy (c))](#public-sdk_url-poll-10538-remedy-c). *Superseded 2026-12-03 (#12742, PR #13479):* the acceptance ends by cure on that PR's merge, not on 2026-12-10; see the marker under the replace gate in [Public sdk_url poll (#10538 remedy (c))](#public-sdk_url-poll-10538-remedy-c). |
 | #10539 | bind `:8288` to loopback and drop the legacy accept at the next unrelated replace (also restricts the Connect ports) |
 | #10540 | the signing-key and event-key rotation apply route: `inngest-key-rotate.yml`, [ADR-307](../architecture/decisions/ADR-307-inngest-key-rotation-route.md) (closed by the PR that adds it; A5 runs under the owner's per-command go) |
 | #10541 | keep `INNGEST_TLS_KEY` out of the `inngest-server` process environment (`--only-secrets` or a split config) |
@@ -2243,7 +2307,10 @@ flight, no `invoice.payment_failed` is pending and no Art. 15 request is mid-res
 
 Plain words, in the ask that precedes the dispatch: the exact command line (mode, keys, confirm); that the scheduler is down for the host
 reboot (minutes), and that one cron tick inside the boot gap may be skipped and not replayed (unverified whether Inngest backfills it); that
-**the production dedicated host has never been rebooted with its LUKS volume and live scheduler** (unverified); that for up to the redeploy
+**of the two logged reboots of the production dedicated host on this route, one served within minutes (2026-11-06) and one ended
+`host_not_serving` after 15 minutes (2026-11-02, `SERVING=unknown`; the recovery time is not known: a plan run passed its serving check
+11 minutes later on a row whose boot was not traced and which may predate the reboot)** (the LUKS reopen is inferred from serving,
+not read); that for up to the redeploy
 (at most the 4800-second pipeline ceiling) the scheduler holds the new key while old web containers hold the old one, so an approved
 Concierge action or a Stripe `invoice.payment_failed` event can be rejected with 401 (lost or retried late) and a release deploying in
 that window fails its canary; that rotation is key hygiene and does not add TLS, close A6 or discharge the 2026-11-12 re-review; that
@@ -2381,7 +2448,7 @@ Inngest CLI version is pinned in `apps/web-platform/infra/inngest.tf` `locals` b
    see `apps/web-platform/infra/inngest-cli.provenance.md` § Bump procedure, step 7. Only
    an in-place redeploy of an already-running server enters that block: it waits a
    `DRAIN_SLEEP_SEC` settle delay, replaces the binary and restarts the unit.
-   Nothing pauses, drains or resumes (no such CLI verb exists, #9219); in-flight
+   Nothing pauses, drains or resumes (no `inngest pause`/`resume` verb exists, #9219); in-flight
    step dispatches are interrupted at the restart. The success-path `upgrade …`
    log lines stay on the host, so confirm an upgrade through the release verify
    step, not by searching Better Stack.
@@ -2663,7 +2730,7 @@ registry query failed), or the field missing. Leg B is the same field row on the
 belongs to the probe heartbeat `betteruptime_heartbeat.inngest_server_probe` ([Arming the probe heartbeat (#9703)](#arming-the-probe-heartbeat-9703)).
 The first probe after a replace is under the uptime floor and stays quiet. `uptime_s=unknown` reads 0 and stays quiet.
 A **stale non-zero** registry does not page: the registry persists in Postgres across a replace, so a broken poll most
-likely still shows the old count. Since probe_schema=10 the same probe row shows it as `sdk_sync=error`, and
+likely still shows the old count. Since probe_schema=10 the same probe row shows it as `sdk_sync=error` after a boot (a healthy row is not re-polled later, #12787), and
 `sdk_app_url` names which poll fails (values: [Post-replace checks](#public-sdk_url-poll-10538-remedy-c)). Paging on it is
 deferred (#12742 ruling 3), so it is read during triage, not alerted.
 
@@ -2698,6 +2765,8 @@ amended), `--poll-interval` stays 60. The poll then takes the same path as the s
 edge, then `strict` to the origin (ADR-321). The value is declared in `apps/web-platform/infra/inngest-host.tf` and pinned by
 Guard 4 of `exec-placement-forward.test.ts`; `hcloud_server.inngest` is not a push-apply target, so the **live host keeps
 polling `http://10.0.1.10:3000/api/inngest` until the owner's `inngest-host-replace`**. That replace is the gate (no flag).
+
+> **Superseded 2026-12-03 (#12742, PR #13479), as to "until the owner's `inngest-host-replace`" and "That replace is the gate":** the replace ran on 2026-12-02 and was not enough on its own. The errored private app rows kept a plaintext PUT going until the reviewer-gated `cutover-inngest.yml` `op=archive-stale-apps` archived them (2026-12-03T14:03Z, run 47121247807, #12742 comment 7380826902). The leg is now the ledger row 'dedicated inngest host -> web-platform app sdk_url poll', `cert_verification: on`, and the A7 acceptance ends on the merge of PR #13479 (closure addendum in `knowledge-base/legal/audits/2026-11-17-a7-leg2-owner-renewal-inngest-sdk-url-poll.md`).
 
 **Preconditions, in order** (the CLO's conditions; each is a recorded measurement, not an assumption):
 
@@ -2767,7 +2836,7 @@ measured 2026-11-19 with doppler CLI on `prd_terraform`: both arrive set, exit 0
 | `ruleset-id`, `no-match`, `all-disabled`, `last-not-strict`, `trailing-weak` | Cloudflare's live posture fails the predicate (or the read hit the wrong zone or token). | Do not re-dispatch. Read `config-entrypoint` with the pair above, fix the posture through terraform (`apps/web-platform/infra/seo-config-rules.tf`), then dispatch again. |
 | `strict-not-host-wide` | The last strict app rule's expression is not exactly the host-literal shape, so it may not cover every request. | Do not re-dispatch. Compare the rule in `apps/web-platform/infra/seo-config-rules.tf` with the pair's output. If the `.tf` holds exactly `(http.host eq "app.soleur.ai")` (or the `in {...}` form) and the projection still shows `host_literal_only` false, Cloudflare normalised the stored text: open a fix PR to the judge (`hostlit` in `plugins/soleur/scripts/cloudflare-readonly.sh`). Otherwise fix the rule through terraform, then dispatch again. |
 | `wrapper-unverified` (`upstream-error`) | Cloudflare or the network failed the read. | Re-dispatch once. If it repeats, stop and record it. |
-| `wrapper-unverified` (any other reason) | The wrapper refused the read. | Follow the "What to do next" table in the header of `plugins/soleur/scripts/cloudflare-readonly.sh`. |
+| `wrapper-unverified` (any other reason) | The wrapper refused the read. | Follow the "What to do next" table in the header of `plugins/soleur/scripts/cloudflare-readonly.sh`; for `account-owned-unsupported`, that header's own paragraph (stop, CTO ruling). |
 | `wrapper-rc` | The read exited non-zero without a verdict line. | Exit 64: the wrapper's own refusal (`guard_source` / `load_credential` in `plugins/soleur/scripts/cloudflare-readonly.sh`): the Doppler project or config it sees is not `soleur` / `prd_terraform`, a token shape it cannot carry, or a `CF_ZONE_ID` that is not a 32-character hex id. Exit 1: a doppler CLI error, so read doppler's message in the job log. "the following secrets you are trying to include do not exist in your config" means a secret the `--only-secrets` list names (`CF_ZONE_ID`, `CF_API_TOKEN_RULESETS`) is absent from the config and never reached the wrapper (measured 2026-11-19): restore it in `prd_terraform`. Any other exit-1 message is auth or a wrong token: run the pair above locally to see it. A secret that exists but is empty does reach the wrapper and arrives as `wrapper-unverified` (`no-credential`), not here. Exit 124: the 90 s timeout; re-dispatch once. Any other code is a doppler CLI error: run the pair above locally to see it. |
 | `empty-read` | The read printed nothing: the doppler or wrapper call failed before printing. | Run the pair's read line alone and read its exit code (`read exit <n>`), then use the `wrapper-rc` row. |
 | `no-token` | `DOPPLER_TOKEN` is empty in the job. | `secrets.DOPPLER_TOKEN` is absent from the job: the owner restores it. Locally, use the pair above (its judge needs no token). |
@@ -2777,7 +2846,7 @@ measured 2026-11-19 with doppler CLI on `prd_terraform`: both arrive set, exit 0
 
 **Residuals.** The predicate's residuals are in the script header. One belongs to the dispatch, not the script: the
 preflight is a one-time read at dispatch, so a later dashboard flip is caught only by
-`.github/workflows/scheduled-terraform-drift.yml`, and the server keeps polling every 60 s for the life of the host.
+`.github/workflows/scheduled-terraform-drift.yml`, and the server keeps re-pinging errored rows every 60 s for the life of the host.
 
 <!-- lint-infra-ignore start: describes the pre-existing OPERATOR_APPLIED_EXCLUSIONS break-glass (a local untargeted apply the HALT messages print); owner-reserved recovery, not a prescribed agent step -->
 **The ungated path.** A local, untargeted `terraform apply` (the OPERATOR_APPLIED_EXCLUSIONS break-glass) plans a replace of
@@ -2786,7 +2855,7 @@ any refusal; if the plan replaces the Inngest host and you did not mean to, `-ta
 <!-- lint-infra-ignore end -->
 
 **Every public-sdk_url boot carries three risks**: a stale non-zero registry the registry-empty alert cannot see, the #7228
-first-sync double-fire, and a stale private-URL app row that keeps the plaintext poll alive. They apply to an emergency
+first-sync double-fire, and a stale private-URL app row that keeps the plaintext poll alive while it errors. They apply to an emergency
 replace or birth too, not only the owner's planned window: after any such boot, read the first post-boot run of each cron
 function for a duplicate (two runs inside one schedule slot) before declaring recovery. Since probe_schema=10 the first and
 third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once a schema-10 host serves.
@@ -2799,18 +2868,20 @@ third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once 
   `sdk_app_url`). `registry_fns` is a positive integer
   once `uptime_s` passes 900 (the alert above pages otherwise).
 - If the registry is empty, re-register with the explicit `PUT https://app.soleur.ai/api/inngest` (step 4 above).
-- The stored app `url` rows: Inngest v1.45.1 `pollSDKs` pings EVERY stored `app.Url`, not only the `--sdk-url` seed, so a
-  surviving private-URL row would keep the plaintext poll alive after the replace. Leg 2 (and item 4) passes only when the
+- The stored app `url` rows: Inngest `pollSDKs` walks EVERY stored `app.Url`, not only the `--sdk-url` seed. It re-pings a row
+  only while that row carries an error, plus the boot pings per `--sdk-url` (1 PUT on v1.45.1, 2 on v1.53.0; #12787), so a surviving
+  private-URL row would send a plaintext poll after the replace whenever it errors. Leg 2 (and item 4) passes only when the
   row shows `sdk_sync=ok` and `sdk_app_url` is exactly one entry, `https://app.soleur.ai/api/inngest!ok`. Any other entry
-  means the private row survives. This is read, not paged (deferred, #12742). Truncation residual: `logger` cuts the row's
+  means the private row survives. This is read, not paged; the fix is
+  [Stale app rows: `op=archive-stale-apps` (#12742)](#stale-app-rows-oparchive-stale-apps-12742). Truncation residual: `logger` cuts the row's
   tail past 1024 B, and a row whose `redis_key_patterns` is near its 400 B cap can exceed that; a cut at an entry boundary
   can mimic the single-entry pass. Before trusting a single-entry pass, read `redis_key_patterns` in the same row and confirm
   it is well under 400 B.
 
   | Field | Value | Meaning |
   |---|---|---|
-  | `sdk_sync` | `ok` | Every registered app's last poll succeeded. |
-  | `sdk_sync` | `error` | At least one app's last poll failed; `sdk_app_url` says which. |
+  | `sdk_sync` | `ok` | No registered app row carries an error. A healthy row is not re-polled, so an outage after registration stays `ok` (#12787). |
+  | `sdk_sync` | `error` | At least one app row carries an error: its last poll failed, or it holds the boot `unreachable` placeholder; `sdk_app_url` says which. |
   | `sdk_sync` | `no_apps` | The server lists no apps at all (measured). |
   | both | `__UNREADABLE__` | The question applied and could not be answered (not serving, no jq, a non-200 or partial GQL answer, drift). Never a pass. |
   | both | `n/a` | The web host's row; the question does not apply there. |
@@ -2821,13 +2892,234 @@ third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once 
   `SELECT count()` of those rows falls to 0 after the replace.
 - Watch the #7228 double-fire probe after the replace: the sync checksum includes the URL, so the first sync is not
   deduplicated.
-- Mixed-build residual (ADR-100 Decision 1 amendment): web-2 serves at LB weight 1 (#12414), so each 60 s sync may land
-  on either host; during a rolling deploy with mixed builds, consecutive syncs can alternate between two function/cron sets.
+- Mixed-build residual (ADR-100 Decision 1 amendment): while web-2 serves (it is drained since #12983; a sync can still reach it
+  on the paths ADR-068 addendum 2026-11-29 names), each sync may land on either host; during a rolling deploy with mixed builds, consecutive syncs can alternate between two function/cron sets.
   Bounded by the deploy window (same last-writer shape as the app's boot `PUT`); read `registry_fns` again after the deploy
   finishes, not during it.
 
 The carrier comment in `inngest-bootstrap.sh` (it said the server "polls the co-located web-platform") was refreshed by
 #12742, which changes that file for a real reason (the schema-10 emitter), so no comment-only image release was minted.
+
+## Pre-destroy interlocks and the rehearsal (#10544, #13204, #13360, #13535, #13663)
+
+Why these exist: ADR-100 addendum 2026-12-08. This section is the operator recipe.
+
+**Before any replace, rehearse.** The rehearsal is read-only (it stops before any apply) and is the only place the
+exact real-dispatch command is printed. It still needs the operator's go for this exact command:
+
+```bash
+gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f plan_only=true -f reason="rehearsal: read the live id and the interlock verdicts"
+```
+
+Its log carries one `::notice::[inngest-rehearsal] live_id=<id> before_id=<id> would_refuse=<n> instrument_faults=<n>
+command=<printed|withheld>` line and, when every interlock passed, the real-dispatch command with
+`expected_inngest_server_id` filled in; the step summary repeats both with each verdict. The command is withheld while any
+interlock would refuse or could not run, and when the Hetzner project holds no `soleur-inngest` (a lost host is reborn by
+`apply_target=inngest-host`, never replaced). The inherited-flag step writes the summary and a `::warning::` for `done`; `armed`, `flipping`, an unset flag and any
+value outside the allowlist are `::warning::` annotations; `flushed` logs a plain line (it self-heals). A real replace is a second, separately approved dispatch of that printed command.
+Read the line without the summary:
+`gh run view <run-id> --log | grep -F '[inngest-rehearsal]'`.
+
+**Reading a refusal.** The runner renders `::error::` as `##[error]` in a log, and a step's own script text also lands
+there, so grep the rendered form of the failed steps: `gh run view <run-id> --log-failed | grep -F '##[error]['`. A
+rehearsal's job is green, so `--log-failed` shows nothing for it: read its full log instead,
+`gh run view <run-id> --log | grep -F -e '##[warning]would refuse: [' -e '##[error]['` (its downgraded refusals, and a
+plan-derived scope refusal the rehearsal carried to its report). The annotations themselves:
+`gh api repos/jikig-ai/soleur/check-runs/<job-id>/annotations --jq '.[].message'`, with the job id from
+`gh run view <run-id> --json jobs`. When the host was born or replaced but never emitted, the log carries a
+`BOOT_STAGE read:` line with the `scripts/betterstack-query.sh` command for its first failing stage.
+
+| Tag | Meaning | Remedy |
+|---|---|---|
+| `image-version-mismatch` | the pinned bootstrap image (replace) or the dispatched tag (`deploy-inngest-image`) bakes a CLI version or sha different from `inngest.tf` | replace, baked OLDER: wait for the auto-authored pin PR (`inngest-cli.provenance.md` step 7), then re-dispatch; replace, baked NEWER: `inngest.tf` was reverted ahead of the image, finish the rollback (its IREF and ledger sentence too). `deploy-inngest-image`: the tag and `inngest.tf` on `main` must name the same build, so a patch or a rollback lands on `main` first |
+| `scope-out-of-ledger` | the pinned CLI version or arch is not the build ledger row 6 names as verified | a NEW build: the hop-1 re-take and its evidence comment on #12742, then the ledger sentence; editing the sentence alone is not the remedy. A ROLLBACK to a build already measured (v1.45.1 linux amd64, #12742 comment 7317031018): rotate the sentence back in the same revert commit, citing that comment (`inngest-cli.provenance.md`, Previous known-good pin) |
+| `scope-ledger-unreadable` | the ledger row is missing, duplicated, or carries zero or two scope sentences, or one that does not read exactly `Hop 1 is verified for Inngest vX.Y.Z linux <arch> only` (a negated or hedged form) | repair the ledger row |
+| `foreign-secret-name` | `soleur-inngest/prd` holds a name the boot isolation check rejects (names only, never values) | remove the name from the config, or admit it in the `CHKEOF` check in `cloud-init-inngest.yml` |
+| `names-floor` | fewer than six admitted names | restore the missing admitted secrets |
+| `id-pin-missing` / `id-pin-mismatch` | the pin is absent, malformed, `none`, or disagrees with state, the live read, or the apply-time re-read (id, name or `app` label) | rehearse again, read the live id from its `[inngest-rehearsal]` line, approve the new printed command; no destroy happened. A `id-pin-mismatch` line's `api_ids=` carries the live ids |
+| `id-pin-unreadable` | the Hetzner server read failed or is not a server list (an instrument fault, never zero servers) | re-run; if it persists, check the Hetzner API status and `HCLOUD_TOKEN` in `prd_terraform` |
+| `instrument-fault` | a read failed (Doppler, crane, the ledger, the plan); never a pass, never downgraded, and a rehearsal stops on it too | re-run; if it persists, the `stage=` in the line says which read (`scope-read`, `scope-plan`, `image-read`, `image-config`, `image-digest`, `priv`, `crane-install`, `crane-login`, `names-token`, `names-read`, `names-extract`, `names-shape`, `names-exec`, `names-output`). `crane-install` and `crane-login` need github.com and GHCR: during their outage there is no fallback, and no destroy happens |
+| `xtrace` / `usage` | the preflight was run under shell tracing (a credential is in scope) or with bad arguments | a workflow edit introduced it; revert it |
+
+**What the birth path runs.** `apply_target=inngest-host` runs `scope` (before terraform and on the plan) and the
+first-probe liveness gate, not `image` or `names`: it has no destroy to protect, its credential scope stays the birth
+job's, and a foreign name or a stale IREF shows as a failed liveness gate whose BOOT_STAGE read names the stage. A CLI
+patch reaches the live host only once its hop-1 re-take and ledger sentence land, by design (#13535).
+
+**Break-glass.** The owner-reserved local untargeted `terraform apply` (the `apply` job's host-create HALT text names it)
+runs none of these interlocks: no scope, image, names, id-pin or liveness gate. It is the last resort when an interlock
+itself is broken, never the route around a refusal it reports correctly.
+
+**The zot half of #13204 is not gated** (#13758). If the new host cannot pull the pinned digest from zot, backfill it:
+`gh workflow run build-inngest-bootstrap-image.yml --ref main -f ref=vinngest-v<X.Y.Z of the IREF pin> -f mirror_only=true` (digest-preserving; never the default rebuild, which moves the pinned digest).
+
+## Stale app rows: `op=archive-stale-apps` (#12742)
+
+**Why the rows exist and persist.** The dedicated host keeps one app row per URL it has ever synced, in its Supabase
+Postgres backend, not in Redis, so a host replace never removes them and they never clear by themselves. Two placeholders
+from the private-URL era were measured beside the public row on 2026-12-02 (before this op ran):
+`http://10.0.1.10:3000/api/inngest` and `http://localhost:3000/api/inngest`, both named `""`, owning no functions, both
+`error`. Under `inngest start` (Poll=false) v1.45.1 and v1.53.0 ping every row whose `error` is non-empty on every 60 s
+tick, so while such a row is stored the host sends a signed plaintext `PUT` to its URL every minute; the dry-run shows
+whether they are still there. This op archives exactly those two rows with `deleteApp(id)` (a soft delete). It is
+forward-only: there is no restore op (CTO ruling, 2026-12-02). Decision: ADR-100 addendum
+2026-12-02. Rulings and guard design: `knowledge-base/project/plans/archive/20261202-231638-2026-12-02-feat-inngest-archive-stale-apps-op-plan.md`
+("Technical Rulings"). The hook is `apps/web-platform/infra/inngest-archive-stale-apps.sh`; its header holds the contract.
+
+**Never `deleteAppByName`.** It deletes the first row whose name matches, and every placeholder is named `""`, so it can hit
+the wrong row. No code calls it (`inngest-archive-stale-apps.test.sh` pins its absence); do not add a call, not even for a
+one-off.
+
+**What the merge itself does on web-1 and web-2 (no dispatch needed).** The PR that added this op restarts services on
+both web hosts when it merges. The infra-config push (`apply-deploy-pipeline-fix.yml`) delivers the hook and its
+`hooks.json` entry, and `webhook.service` restarts: the handler restarts itself after a `hooks.json` change, and
+`infra_config_handler_bootstrap` re-runs because `infra-config-apply.sh` and `infra-config-install.sh` changed. The push
+apply of `apply-web-platform-infra.yml` re-fires `terraform_data.journald_persistent` and `journald_persistent_web2` for
+`vector.toml`, which restarts `systemd-journald` and `vector.service`. Guards: the `hooks.json` parse gate in
+`infra-config-apply.sh` (`HOOKS_PARSE_OK=0`) keeps the previous hook table and skips the self-restart when the render
+does not parse, and the `vector validate` step in `server.tf` restores `vector.toml.prev` when the new config fails.
+Known race (77a219ef32, the nonce-1 note in `apps/web-platform/infra/push-infra-config.sh`): the webhook restart and the
+push can land in the same apply, and the push then gets a 202 from a restarting webhook with no files written. The run
+first retries once by itself (#7104): its verify step prints `::warning::STALE FRAME ... Deferring the verdict to a single
+bounded re-push` and re-pushes in the same run, so a still-running run with that warning needs nothing yet. Only a red
+conclusion (for example `files_total` below the expected count, or `RE-PUSH DID NOT DELIVER`) needs the nonce PR. Do NOT
+re-run it or dispatch it by hand: it pushes only when its plan replaces `terraform_data.deploy_pipeline_fix`, so a plain
+re-run or a `workflow_dispatch` with no repo change plans no replacement and pushes nothing. Bump the `redeploy-nonce`
+line in `push-infra-config.sh` (the `#   redeploy-nonce: <tag>` comment at the end of its REDEPLOY NONCE block) through a
+PR; `deploy_pipeline_fix` hashes that file, so the merge re-fires only the push, with no webhook restart. "The nonce PR"
+below means this.
+
+**Reading a run (every step below).** Find the run, then print its notices and errors:
+
+```bash
+gh run list --workflow cutover-inngest.yml -L 3
+gh run view <id> --log | grep -E '(::|##\[)(notice|error|warning)(::|\])'
+```
+
+`gh run view <id> --json url` is the link to hand the owner for the write's approval. The marker carries no run id: the
+marker row of a run is the one whose time falls inside that run's `createdAt`/`updatedAt` (`gh run view <id> --json
+createdAt,updatedAt`); the shared concurrency group means no two archive runs overlap.
+
+**1. Dry-run (ungated, reads only).** It runs in `deploy-channel` and writes nothing:
+
+```bash
+gh workflow run cutover-inngest.yml --ref main -f op=archive-stale-apps-dry-run
+```
+
+Expected output, word for word (the hook's JSON body; the run's `::notice::` carries the same fields). `<uuid-*>` are the
+row ids, `<N>` the function count:
+
+```text
+{"mode":"dry-run","outcome":"would_archive","selected":[{"id":"<uuid-a>","url":"http://10.0.1.10:3000/api/inngest"},{"id":"<uuid-b>","url":"http://localhost:3000/api/inngest"}],"public":{"id":"<uuid-p>","function_count":<N>},"functions_total":<N>}
+```
+
+It matches only when: `outcome` is `would_archive`; `selected` holds exactly those two URLs (either order) and nothing else;
+`function_count` equals `functions_total`; and both equal `registry_fns` in the newest dedicated `SOLEUR_INNGEST_SERVER_PROBE`
+row. **Approve the write only if it matches.** `outcome=nothing_to_archive` with an empty `selected` means the rows are
+already archived: there is nothing to dispatch. A `REFUSED` line is read in the reason table below.
+
+Before approving the write, also confirm that this dry-run's own marker reached Better Stack:
+`doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 1h --grep SOLEUR_INNGEST_ARCHIVE_STALE_APPS`
+must show a `SOLEUR_INNGEST_ARCHIVE_STALE_APPS mode=dry-run` row from this run. That proves the vector.toml allowlist for
+the `inngest-archive-stale-apps` tag is live on web-1, so the write's own marker will arrive too. If the row is absent, do
+not approve: the vector.toml change has not reached the hosts yet. It reaches them through the push apply of
+`apply-web-platform-infra.yml` (`terraform_data.journald_persistent` and `journald_persistent_web2` hash vector.toml;
+`deploy_pipeline_fix` does not). Wait for that apply to finish
+(`gh run list --workflow apply-web-platform-infra.yml -L 3 --json databaseId,status,conclusion,headSha`, success on the
+merge SHA), then run the dry-run again.
+
+**2. Write (reviewer-gated).** The owner's typed go comes first; then:
+
+```bash
+gh workflow run cutover-inngest.yml --ref main -f op=archive-stale-apps
+```
+
+The run waits in the `inngest-cutover` environment for the reviewer approval; that approval is the production-write
+authorization (`hr-menu-option-ack-not-prod-write-auth`). Approve it only right after a matching dry-run. Success prints the
+archived ids and URLs (the hook's JSON, printed once) and the verification read below.
+
+Dispatch the write only when the approver is ready to approve it at once. While it waits for approval the run holds the
+`deploy-inngest-restart` concurrency group, which blocks `deploy-inngest-image`, `restart-inngest-server` (including the
+watchdog's automatic restart of a wedged scheduler) and `inngest-key-rotate`; a second arrival in the group cancels the
+earlier pending one. If it will not be approved within minutes, reject it in the environment review, or cancel it
+(`gh run cancel <id>`).
+
+**HTTP 000 on the write op means the state is unknown.** The orchestrator's 60 s request timed out, and the hook may still
+be running or may have written. Do not re-dispatch `op=archive-stale-apps` straight away:
+
+1. Wait at least the hook's worst-case runtime plus a margin, about 2 minutes (the hook's worst case is 40 s; the
+   arithmetic is at the `_sig_curl` call in `_archive_call`).
+2. Run the dry-run. Any stale row it still lists was not archived; a fresh apply (the same reviewer gate) archives it.
+   `nothing_to_archive` means the timed-out run finished the job.
+3. What could have been archived: the pre-write dry-run's `selected` ids are the upper bound (`deleteApp` only touches
+   those ids). The hook's marker is the second source,
+   `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h --grep SOLEUR_INNGEST_ARCHIVE_STALE_APPS`
+   (field `archived=`).
+4. Confirm no function moved: the next hourly probe row's `registry_fns` must equal the pre-write dry-run's
+   `functions_total` (the verification read in step 3 below).
+
+**3. Verification (read-only).**
+
+- After the next hourly probe:
+  `doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h --grep SOLEUR_INNGEST_SERVER_PROBE`.
+  On the newest `host_role=dedicated` row, pass is `sdk_sync=ok` and `sdk_app_url=https://app.soleur.ai/api/inngest!ok`
+  only (one entry, no `+<n>` suffix), with `registry_fns` unchanged from the dry-run's `functions_total`. Apply the
+  truncation check under [Post-replace checks](#public-sdk_url-poll-10538-remedy-c) before trusting a single-entry pass.
+- After the next web-1 container start (the next web deploy): zero rows in its first 5 minutes from
+
+  ```bash
+  doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 15m --grep 'Rejected origin:' --limit 500 \
+    | jq -R -r 'fromjson? | .raw? | fromjson? | tostring | select(contains("Rejected origin:") and contains("10.0.1.10:3000"))'
+  ```
+
+  read 5 to 10 minutes after the start so the window covers it. A row counts only when its decoded text carries BOTH
+  `Rejected origin:` and the IP: `webhook.service` runs `-verbose` and journals each hook's command output, and this op's
+  own dry-run, apply and `archived=` lines carry `http://10.0.1.10:3000/api/inngest`, so a match on the IP alone reads
+  red whenever an archive run falls inside the window. Match the IP without a scheme: the logged origin's scheme depends
+  on `x-forwarded-proto`, so `http://` is not guaranteed. `apps/web-platform/lib/auth/resolve-origin.ts` logs
+  `[resolve-origin] Rejected origin:` once per process ("repeats suppressed until restart"), so a long-running process proves
+  nothing either way. A surviving row pings within 60 s, so a fresh process would log it within its first minutes.
+  Positive control, before the write: the same query and filter over the PREVIOUS container start
+  (`--since <start> --until <start + 10m>`, ISO-8601 UTC) must return at least one row (a `Rejected origin:` row naming
+  the IP, never a webhook output row). Take the start
+  from that deploy's `CRON_DRAIN: waited` row on web-1, logged just before the prod stop (the swap anchor the Link TLS
+  section uses). If the control returns zero rows, this leg proves nothing; rely on the probe leg above.
+
+**4. No restore op.** The archived rows are inert. Recovery is dry-run then apply; a lost public row is fixed by the SDK
+re-sync. The predicates and the postcheck prove an archived row owned no function and the public row did not move, so there
+is nothing to roll back; re-creating a placeholder would only bring the per-minute ping back. If the public row is ever
+missing (`public_missing`, `sdk_sync=no_apps`, or `registry_fns` falls to 0), the fix is the SDK re-sync: the next web
+deploy, or the explicit `PUT` in step 4 of [Registry-empty alert (#10538)](#registry-empty-alert-10538), under the same go.
+
+**Reason table.** Every non-success prints one line
+`inngest-archive-stale-apps: <REFUSED|PARTIAL|POSTCHECK_FAILED|FAILED> mode=<m> reason=<reason> [postcheck=<token>] [rc=<n> line=<n>] [archived=<id>@<url>,...]`;
+the run's `::error::` repeats the status, the reason and those fields, and points here. This table is the only place the
+next actions are written. Refusals happen before any write. "The dry-run" is
+`gh workflow run cutover-inngest.yml --ref main -f op=archive-stale-apps-dry-run`; "the marker read" is
+`doppler run -p soleur -c prd_terraform -- bash scripts/betterstack-query.sh --since 2h --grep SOLEUR_INNGEST_ARCHIVE_STALE_APPS`.
+
+| reason | meaning | next action |
+|---|---|---|
+| `bad_mode` | the request was refused before any read. The dispatcher cannot choose `mode` (`_archive_call` derives it from the op) or `hook` (a literal), so from a real dispatch it means the hook script or its `hooks.json` entry on the host has drifted from the repo | re-deliver through the nonce PR (bump the `redeploy-nonce` line in `apps/web-platform/infra/push-infra-config.sh`; see the merge paragraph above). A manual `apply-deploy-pipeline-fix.yml` dispatch with no repo change plans no replacement and pushes nothing. After the merge, wait for that run's success (`gh run list --workflow apply-deploy-pipeline-fix.yml -L 3`), then the dry-run |
+| `link_env_invalid` | the host's link env file (`/mnt/data/inngest-link/inngest-link.env`) is neither valid shape; the probes fall back to plaintext http there, the write path refuses. Nothing was read | the next web deploy's resolver (`resolve_inngest_link` in `ci-deploy.sh`, [Link TLS (#10136)](#link-tls-10136)) rewrites it; after that deploy, the dry-run. If it repeats, stop and hand it to the owner |
+| `dependency_missing` | `inngest-registry-probe.sh` is not beside the script | re-deliver through the nonce PR, as for `bad_mode` (a manual dispatch pushes nothing); after its `apply-deploy-pipeline-fix.yml` run succeeds, the dry-run |
+| `read_failed`, `gql_errors`, `malformed` | the state could not be read completely | `gh workflow run cutover-inngest.yml --ref main -f op=inventory`, then the dry-run |
+| `duplicate_id` | two rows in the read share an id (impossible in Postgres, where the id is the key), or a selected row has the public row's id: the response is not what the database holds | stop; never archive. An engineer reads the dry-run output and the link state |
+| `unexpected_app`, `public_missing`, `duplicate_public`, `duplicate_url` | the row set is not the expected three | stop; an engineer reads the dry-run output |
+| `public_row_error`, `public_row_empty` | the public row is unhealthy | fix the SDK sync first (next web deploy, or the `PUT` re-sync above) |
+| `not_placeholder`, `owns_functions`, `not_stale` | a stale-URL row does not look like a dead placeholder | stop; never archive it |
+| `delete_failed` (`PARTIAL`, or `FAILED` when nothing was archived) | a `deleteApp` failed. `PARTIAL` lists the selected rows the re-read no longer shows (else the confirmed deletes). `FAILED` means no archived row to report: with a readable re-read nothing was archived; with `postcheck=postcheck_unreadable` no delete was confirmed and the failed row's state is unknown (its delete may have landed with the answer lost). `postcheck=` compares the re-read with the pre-write read (`none` means no function count moved), or is `postcheck_unreadable` when the re-read failed | read `postcheck=`: anything but `none` is handled as the row of that token below. Then the dry-run, then apply for what it still lists |
+| `stale_remaining` | a stale row is still listed after the deletes | the dry-run, then apply for what it still lists |
+| `postcheck_unexpected_rows` | after the deletes the read lists a row that is neither the public row nor a stale row, or a second public row | stop; an engineer reads the dry-run output |
+| `public_row_changed` | after the deletes the public row is missing or has another id | the SDK re-sync (step 4), then the dry-run; confirm `registry_fns` in the next probe row (step 3) |
+| `functions_changed`, `public_functions_changed` | a function count moved between reads | check whether a web deploy overlapped the run: list both deploying arms (`gh run list --workflow web-platform-release.yml --event workflow_run -L 5 --json databaseId,createdAt,updatedAt` and the same with `--event workflow_dispatch`), then count a run only if its own deploy job succeeded (`gh run view <id> --json jobs -q '.jobs[]\|select(.name=="deploy")\|[.conclusion,.startedAt,.completedAt]\|@tsv'`; a run-level `success` with `skipped` deployed nothing); the dry-run after it |
+| `postcheck_unreadable` | the re-read failed | the dry-run |
+| `internal` (`FAILED`) | the script died before writing an outcome; `rc=`/`line=` locate it and `archived=` lists the confirmed deletes | the marker read (same fields); then the dry-run |
+
+**Re-appearance (#13371).** `inngest-bootstrap.sh` defaults `SDK_URL` to `http://127.0.0.1:3000/api/inngest` (stored as
+`http://localhost:3000/api/inngest`). A boot without the rendered `sdk_url` upserts that row again and un-archives it; the
+hourly probe then shows `http://localhost:3000/api/inngest!error` in `sdk_app_url`. Read it after every host replace or
+birth (the post-replace checks above); if it is back, confirm the boot rendered `sdk_url`, then run steps 1 to 3 again.
 
 ## Arming the probe heartbeat (#9703)
 
@@ -2998,7 +3290,7 @@ since (`gh run list --workflow=scheduled-inngest-probe-heartbeat.yml --created "
 and read each run's `verdict=` line as in P2. Expect `verdict=beat http=2xx` on the forced run, then a second
 `verdict=beat` on a LATER run (one slot later), and the P3 state `504655 up false 3600 1800`. Only then drop
 `arming_pending` from the manifest row in a record PR. The Stage 3a record PR (#10134, 2026-10-12) does this;
-from its merge it re-arms the nightly reconcile's `fed-but-paused`
+from its merge it re-arms the twice-daily reconcile's `fed-but-paused`
 class (`SOLEUR_HEARTBEAT_RECONCILE_*`), which is the net if anything re-pauses the heartbeat (a paused heartbeat
 makes the feeder report `fresh_heartbeat_paused` with exit 0, so the feeder itself would not alert), and the
 reconcile is only meaningful after that record PR. If the command rolled back, read the newest completed run's

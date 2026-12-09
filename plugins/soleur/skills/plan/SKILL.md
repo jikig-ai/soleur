@@ -263,9 +263,15 @@ Session Summary — degrading to the pre-#7418 behaviour rather than aborting a 
 paying for. Do not reach for the guard's acknowledgement opt-out to force the write: it asserts a
 real infrastructure step was reviewed, which would be false here.
 
+### 0.8. Research Briefs: Coverage Questions, Not Word Counts
+
+Every research brief this skill writes (§1, §1.6b, and research tasks written into tasks.md) follows [research-brief-coverage.md](./references/research-brief-coverage.md): numbered coverage questions, no length target; check each Coverage list before the §1.7 write.
+
 ## Main Tasks
 
 ### 1. Local Research (Always Runs - Parallel)
+
+**Recall (optional):** Passive [phase-boundary-recall.md](${CLAUDE_PLUGIN_ROOT}/skills/kb-search/references/phase-boundary-recall.md) (`adrs`,`specs`); silent if empty.
 
 Run these agents **in parallel** to gather local context:
 
@@ -297,9 +303,9 @@ echo 'SOLEUR_RULE_APPLIED rule=hr-ssh-diagnosis-verify-firewall note=When a plan
 
 This step is a single file read, not a subagent spawn. If the feature description does not match any trigger pattern, skip this step silently.
 
-### 1.5. Community Discovery Check (Conditional)
+### 1.5. Stack Skills and Community Discovery
 
-**Read `plugins/soleur/skills/plan/references/plan-community-discovery.md` now** for the full community discovery procedure (stack detection, coverage gap check, soleur:engineering:discovery:agent-finder). Skip if no uncovered stacks detected.
+**Read `${CLAUDE_PLUGIN_ROOT}/skills/plan/references/plan-community-discovery.md` now**: its stack-skills step always runs; its soleur:engineering:discovery:agent-finder steps only for uncovered stacks.
 
 ### 1.5b. Functional Overlap Check
 
@@ -316,11 +322,6 @@ Based on signals from Step 0 and findings from Step 1, decide on external resear
 **Uncertainty or unfamiliar territory → research.** User is exploring, codebase has no examples, new technology. External perspective is valuable.
 
 **Announce the decision and proceed.** Brief explanation, then continue. User can redirect if needed.
-
-Examples:
-
-- "Your codebase has solid patterns for this. Proceeding without external research."
-- "This involves payment processing, so I'll research current best practices first."
 
 ### 1.6b. External Research (Conditional)
 
@@ -406,8 +407,6 @@ After the plan draft has enumerated its `## Files to Edit` and `## Files to Crea
     - **Defer:** plan is not the right place; update the scope-out issue with a re-evaluation note (e.g., "revisit after feat-X lands"). Do NOT silently leave the overlap unaddressed — the reviewer will re-surface it.
 
 5. If no matches, still record `## Open Code-Review Overlap` with `None` so the next planner can see the check ran.
-
-**Why this matters:** In the 2026-04-17 window, PR #2486 closed three scope-outs (#2467 + #2468 + #2469) because the planner noticed the overlap. PRs #2463 and #2477 grew the backlog instead because no overlap check ran. This phase makes the #2486 pattern the default, not the exception. See `knowledge-base/project/learnings/best-practices/2026-04-17-review-backlog-net-positive-filing.md`.
 
 ### 1.8. Skill Description Budget Check (Conditional)
 
@@ -852,31 +851,6 @@ Apply the returned guidance before Step 5. Advisory only — do not block, loop,
 - [ ] Mention relevant team members with @username if needed
 - [ ] Add links to external resources with descriptive text
 
-**Code & Examples:**
-
-````markdown
-# Good example with syntax highlighting and line references
-
-
-```ruby
-# app/services/user_service.rb:42
-def process_user(user)
-
-# Implementation here
-
-end
-```
-
-# Collapsible error logs
-
-<details>
-<summary>Full error stacktrace</summary>
-
-`Error details here...`
-
-</details>
-````
-
 **AI-Era Considerations:**
 
 - [ ] Account for accelerated development with AI pair programming
@@ -925,14 +899,14 @@ Examples:
 plan file is complete (Acceptance Criteria land last, so this is the first
 point at which there is a finished plan to check) — and apply it as a
 verification pass over the plan before handing it to Plan Review.** It is a
-~150 KB / ~58k-token catalogue of plan-writing traps, each written against a
+~294 KB catalogue (about 113k tokens at ADR-229's measured ratio) of plan-writing traps, each written against a
 concrete past failure; most entries (diff-scope ACs, census-over-enumeration,
 universal-negative claims, verification commands that cannot fail) apply to
 ANY plan, so the load is not conditional on the plan's shape. It sits here, at
-the end of the run, deliberately: the Read tool pages it in three ~25k-token
-pages, and a block loaded at turn k is re-sent on every turn after k — loading
+the end of the run, deliberately: the Read tool pages it in ~25k-token
+pages (about five at this size), and a block loaded at turn k is re-sent on every turn after k — loading
 it last is what keeps it off every earlier turn (ADR-229 records the ledger).
-Read all three pages; the paging notice on page 1 is not the catalogue. **If
+Read every page to the end of the file; the paging notice on page 1 is not the catalogue. **If
 the file is not present, STOP and report that the plugin install is
 incomplete**: a silently-absent catalogue is the ADR-151 failure mode this repo
 has already paid for once.
@@ -941,7 +915,7 @@ has already paid for once.
 
 After writing the plan file, automatically run `/plan_review <plan_file_path>` to get feedback from the reviewer panel in parallel:
 
-- **Eng panel (always):** DHH Rails Reviewer (challenges overengineering), Kieran Rails Reviewer (correctness, convention), Code Simplicity Reviewer (YAGNI) — escalating to +soleur:engineering:review:architecture-strategist +soleur:product:spec-flow-analyzer at the single-user-incident threshold.
+- **Eng panel (stack-gated, see `plan-review/SKILL.md`):** Code Simplicity Reviewer always; DHH + Kieran for Rails; soleur:engineering:review:typescript-reviewer for TypeScript; else soleur:engineering:review:architecture-strategist. The single-user-incident threshold adds the architecture seat (once) and spec-flow.
 - **Named CEO/design/devex panel (relevance-gated):** `soleur:product:cpo`/`soleur:marketing:cmo` (business), `soleur:product:design:ux-design-lead` (design), `soleur:engineering:cto` (devex) — spawned only when the plan is relevant to the lens, by an independent content scan (see `plan-review/SKILL.md`). Their findings are frequently **taste**, so `plan-review` tags each consolidated decision `decisionClass ∈ {mechanical, taste, user-challenge}` per [decision-principles.md](../brainstorm-techniques/references/decision-principles.md) (ADR-084).
 
 **After review completes**, present the consolidated feedback (agreements first, then disagreements), then apply by class:

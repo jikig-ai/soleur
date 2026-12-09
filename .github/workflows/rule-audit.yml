@@ -41,7 +41,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-        run: bash scripts/rule-audit.sh
+        run: bash scripts/rule-audit.sh --apply
 
       # Model-launch drift detection (#5100). audit-models.sh --detect exits 10 on
       # stale config model IDs. On drift, find-or-update ONE idempotent model-drift
@@ -646,7 +646,7 @@ jobs:
             echo "\`$PROV\` (the sidecar is authoritative; it reconciles inngest.tf)"
             echo "**in that direction**, and read the merge-vs-apply boundary note — the pin"
             echo "merge is host-inert; the live flip is the operator-gated"
-            echo "\`apply_target=inngest-host-replace\` window tracked in #9224."
+            echo "\`apply_target=inngest-host-replace\` window described in \`## Bump procedure\` step 7."
             echo "Agent entry point:"
             echo
             echo '```'

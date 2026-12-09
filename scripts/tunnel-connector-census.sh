@@ -53,6 +53,15 @@
 #                         silently pass on a broken guard
 set -euo pipefail
 
+# The Cloudflare account the `soleur-web-platform` tunnel lives on since ADR-329's tunnel phase ran
+# (#12937; the #12931 migration moved it, PR #12958): the zone-owning Soleur account. It is a literal and not
+# Doppler's CF_ACCOUNT_ID because that value was set on its own schedule during the migration (#12931). The
+# scheduled census step reads it after sourcing this file, and
+# apps/web-platform/infra/tunnel-origin-relative-ingress.test.sh (AC5) asserts it equals the Soleur account
+# literal `readonly CF_VERIFY_ACCOUNT=` in scripts/check-cloudflare-token-drift.sh. Not a secret.
+# shellcheck disable=SC2034  # read by the sourcing workflow step, not here
+CF_TUNNEL_ACCOUNT_ID="66d4f93f7397f196544e9fe84c3557c2"
+
 # Advisory floor: cloudflared < 2026.10.2 trusts the compromised eMudhra (emSign)
 # intermediates. Comparisons MUST be field-wise numeric — lexical order lies
 # ("2026.9.0" > "2026.10.2" as strings). A malformed constant must fail LOUD

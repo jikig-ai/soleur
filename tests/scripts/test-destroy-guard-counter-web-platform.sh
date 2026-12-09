@@ -18,6 +18,9 @@
 #                                                        random_bytes.proxy_hello_hmac +
 #                                                        doppler_secret.proxy_hello_hmac_key,
 #                                                        rows T66a-T66o (15; floor tally at the foot)
+#   9. tunnel create (#13300 review, CTO ruling R2)       tunnel_creates: any "create" at
+#                                                        cloudflare_zero_trust_tunnel_cloudflared(_config),
+#                                                        rows T68a-T68c (3)
 #
 # Deterministic; no network. Uses synthesized fixtures plus one captured
 # real `terraform show -json` baseline (redacted).
@@ -1078,7 +1081,10 @@ t_deploy_pipeline_fix_carries_ntd_halt() {
   # `|| true` inside the capture: under this suite's `set -e` a no-match grep would otherwise
   # abort the run at the assignment, before the row that reports it.
   halt_ln=$({ grep -nF '[[ "$ntd_deletes" -gt 0 ]]' <<<"$code" || true; } | head -1 | cut -d: -f1)
-  apply_ln=$({ grep -nF 'terraform apply -auto-approve -input=false tfplan' <<<"$code" || true; } | head -1 | cut -d: -f1)
+  # dispatch-agnostic: the broker migration invokes the apply as `doppler-read.sh tf apply ...`,
+  # a de-brokered reversion as `terraform apply ...` — the invariant is the apply with these
+  # exact flags over the plan file, not which binary execs it
+  apply_ln=$({ grep -nF 'apply -auto-approve -input=false tfplan' <<<"$code" || true; } | head -1 | cut -d: -f1)
   if [[ -n "$halt_ln" && -n "$apply_ln" && "$halt_ln" -lt "$apply_ln" ]]; then
     _report "T56g deploy-pipeline-fix HALTs on non_terraform_data_deletes > 0 before its apply" ok
   else
@@ -1802,8 +1808,13 @@ _run_apply_halt_span() { # <fixture> <tfplan.txt> [mutate-sed-expr]
   chmod +x "$w/bin/doppler" "$w/bin/terraform"
   _with_deploy_policy < "$fixture" > "$w/plan.json"; cp "$txt" "$w/plan.txt"
   printf '%s\n' "$span" > "$w/span.sh"
+  # The deploy-policy gate reads tunnel.tf's committed deploy id; these rows judge the HALTs, so the nil
+  # placeholder is filled in a workspace copy (a no-op once minted; test-deploy-access-token-forget.sh Q8 owns it).
+  mkdir -p "$w/ws/apps/web-platform/infra"; ln -s "$REPO_ROOT/tests" "$w/ws/tests"
+  sed 's/"00000000-0000-0000-0000-000000000000"/"00000000-0000-4000-8000-0000000000a1"/' \
+    "$REPO_ROOT/apps/web-platform/infra/tunnel.tf" > "$w/ws/apps/web-platform/infra/tunnel.tf"
   APPLY_SPAN_RC=0
-  APPLY_SPAN_OUT="$( cd "$w" && env -i PATH="$w/bin:$PATH" HOME="$w" GITHUB_WORKSPACE="$REPO_ROOT" INFRA_DIR="$w" \
+  APPLY_SPAN_OUT="$( cd "$w" && env -i PATH="$w/bin:$PATH" HOME="$w" GITHUB_WORKSPACE="$w/ws" INFRA_DIR="$w" \
       DOPPLER_TOKEN=stub CI_SSH_PUB=stub STUB_TXT="$w/plan.txt" STUB_JSON="$w/plan.json" \
       HEAD_MSG=$'chore: unrelated\n\n[ack-destroy]\n[ack-luks]\n[skip-web-platform-apply]' ALLOW_LUKS=1 SKIP_LUKS=1 SKIP_GUARD=1 \
       bash -e span.sh 2>&1 )" || APPLY_SPAN_RC=$?
@@ -2257,6 +2268,93 @@ t_apply_job_relay_hello_halt_executes() { # T66o
   fi
 }
 
+# ── T68 — tunnel-create HALT (#13300 review, CTO ruling R2): `tunnel_creates` ─────────────────────────────────────────
+#
+# Any action list holding "create" at cloudflare_zero_trust_tunnel_cloudflared or ..._config counts; the apply job
+# HALTs on it OUTSIDE the destroy_count sum, so [ack-destroy] cannot reach it. Fixtures are synthesized inline
+# (cq-test-fixtures-synthesized-only). TEST-SIDE type literals, never read from the filter.
+TC_TYPES=(cloudflare_zero_trust_tunnel_cloudflared cloudflare_zero_trust_tunnel_cloudflared_config)
+_tc_plan() { # <type> <actions-json> -> one-entry plan JSON
+  jq -cn --arg t "$1" --argjson a "$2" '{resource_changes:[{address:($t + ".web"),mode:"managed",type:$t,name:"web",change:{actions:$a,before:null,after:{}}}]}'
+}
+_tc_shape_check() { # <filter file> -> mismatch detail (empty = every shape scored as wanted)
+  local filter="$1" t shape want got detail='' tmp; tmp="$(mktemp)"
+  for t in "${TC_TYPES[@]}"; do
+    for shape in '["create"]:1' '["delete","create"]:1' '["create","delete"]:1' '["update"]:0' '["delete"]:0' '["no-op"]:0' '["forget"]:0'; do
+      want="${shape##*:}"
+      _tc_plan "$t" "${shape%:*}" > "$tmp"
+      got="$(jq -f "$filter" "$tmp" | jq -r '.tunnel_creates')"
+      [[ "$got" == "$want" ]] || detail="${detail} ${t} actions=${shape%:*} got=${got} want=${want};"
+    done
+  done
+  # a create of a neighbouring type (the tunnel route, the virtual network, an Access app) is not a tunnel birth
+  for t in cloudflare_zero_trust_tunnel_route cloudflare_zero_trust_tunnel_virtual_network cloudflare_zero_trust_access_application; do
+    _tc_plan "$t" '["create"]' > "$tmp"
+    got="$(jq -f "$filter" "$tmp" | jq -r '.tunnel_creates')"
+    [[ "$got" == "0" ]] || detail="${detail} neighbour ${t} create got=${got} want=0;"
+  done
+  rm -f "$tmp"
+  printf '%s' "$detail"
+}
+
+t_tunnel_creates_counter() { # T68a
+  local d; d="$(_tc_shape_check "$FILTER")"
+  if [[ -z "$d" ]]; then
+    _report "T68a tunnel_creates counts create, delete+create and create+delete at the tunnel and its config, and 0 on update, delete, no-op, forget and neighbour types" ok
+  else
+    _report "T68a tunnel_creates verb and type table" fail "$d"
+  fi
+}
+
+t_tunnel_creates_mutant_config_type_dropped() { # T68b
+  local mut; mut="$(mktemp)"
+  sed '/^  tunnel_creates: (/,/^  ),/ s/ or \.type == "cloudflare_zero_trust_tunnel_cloudflared_config")/)/' "$FILTER" > "$mut"
+  if cmp -s "$FILTER" "$mut"; then
+    _report "T68b mutant: dropping the _config type from tunnel_creates" fail "the mutation did not land"
+  elif [[ -z "$(_tc_shape_check "$FILTER")" && -n "$(_tc_shape_check "$mut")" ]]; then
+    _report "T68b mutant: dropping the _config type from tunnel_creates is caught by T68a's table (control green)" ok
+  else
+    _report "T68b mutant: dropping the _config type from tunnel_creates is caught" fail "control or mutant verdict wrong"
+  fi
+  rm -f "$mut"
+}
+
+# EXECUTED (the T66o shape): the REAL apply step through the line before the destroy_count sum, under bash -e with
+# [ack-destroy] in HEAD_MSG. A tunnel replace plan exits 1 with the tunnel HALT text and its own plan-line grep; the
+# real baseline falls through; and the executor sees each way of skipping or neutering the HALT.
+t_apply_job_tunnel_create_halt_executes() { # T68c
+  local txt plan i detail=''
+  txt="$(mktemp)"; plan="$(mktemp)"
+  for i in $(seq 1 30); do printf '  # hcloud_volume.tunnel_noise%s will be created\n' "$i"; done > "$txt"
+  printf '  # cloudflare_zero_trust_tunnel_cloudflared.web must be replaced\nPlan: 1 to add, 0 to change, 1 to destroy.\n' >> "$txt"
+  _tc_plan cloudflare_zero_trust_tunnel_cloudflared '["delete","create"]' > "$plan"
+  _run_apply_halt_span "$plan" "$txt"
+  [[ "$APPLY_SPAN_RC" == "1" ]] || detail="${detail} replace-rc=${APPLY_SPAN_RC}(want 1):${APPLY_SPAN_OUT:0:200};"
+  grep -q 'Cloudflare tunnel resource' <<<"$APPLY_SPAN_OUT" || detail="${detail} tunnel-halt-message-missing;"
+  grep -qE '^  # cloudflare_zero_trust_tunnel_cloudflared\.web must be replaced$' <<<"$APPLY_SPAN_OUT" || detail="${detail} grep-output-lacks-tunnel-line;"
+  grep -q 'noise' <<<"$APPLY_SPAN_OUT" && detail="${detail} grep-printed-unrelated-lines;"
+  grep -qF '[skip-web-platform-apply]' <<<"$APPLY_SPAN_OUT" || detail="${detail} UNWEDGE-text-missing;"
+  _run_apply_halt_span "$FIXTURES/tfplan-web-platform-real-baseline.json" "$txt"
+  [[ "$APPLY_SPAN_RC" == "0" ]] || detail="${detail} real-baseline-rc=${APPLY_SPAN_RC}(want 0):${APPLY_SPAN_OUT:0:200};"
+  local -a MUTS=(
+    '/tunnel_creates" -gt 0/,/^ *fi *$/ s/^( *)exit 1 *$/\1[[ "$HEAD_MSG" == *"[ack-destroy]"* ]] \&\& exit 0\n\1exit 1/'
+    '/tunnel_creates" -gt 0/,/^ *fi *$/ s/^( *)exit 1 *$/\1exit 0/'
+    's/^( *)(tunnel_creates=.*)$/\1\2\n\1[[ "$HEAD_MSG" == *"[ack-destroy]"* ]] \&\& tunnel_creates=0/'
+    's/"\$tunnel_creates" -gt 0 \]\]/"$tunnel_creates" -gt 999 ]]/'
+  )
+  local -a MUT_NAMES=(HEAD_MSG-before-exit-1 exit-1-flipped-to-0 HEAD_MSG-counter-rewrite threshold-raised)
+  for i in "${!MUTS[@]}"; do
+    _run_apply_halt_span "$plan" "$txt" "${MUTS[$i]}"
+    [[ "$APPLY_SPAN_RC" == "0" ]] || detail="${detail} instrument-${MUT_NAMES[$i]}-rc=${APPLY_SPAN_RC}(want 0);"
+  done
+  rm -f "$txt" "$plan"
+  if [[ -z "$detail" ]]; then
+    _report "T68c the REAL apply step, run with [ack-destroy] in HEAD_MSG under bash -e, exits 1 on a tunnel replace (tunnel HALT text, its own plan-line grep), falls through on the real baseline, and the executor sees each of 4 skip/neuter mutations" ok
+  else
+    _report "T68c the real apply step executes the tunnel-create HALT as a hard stop" fail "$detail"
+  fi
+}
+
 # ── #6997: the shared fail-closed preamble is INVOKED, not merely sourced ─────────
 #
 # A1/A2 pin the two degraded shapes the retrofit closes. Both PASSED this gate's
@@ -2544,6 +2642,10 @@ t_relay_hello_mutant_doppler_secret_removed
 t_relay_hello_mutant_normalization_dropped
 t_relay_hello_mutant_create_list_removed
 t_apply_job_relay_hello_halt_executes
+# Tunnel-create HALT (#13300 review, CTO ruling R2): T68a-T68c.
+t_tunnel_creates_counter
+t_tunnel_creates_mutant_config_type_dropped
+t_apply_job_tunnel_create_halt_executes
 
 # ── T67 — coalesced-commit feed for the kill-switch + [ack-destroy] gates (#12403). ────
 #
@@ -2659,15 +2761,16 @@ _ran=$((pass + fail))
 # T47c roster-change cert replace is ackable) = 113, + 8 origin-TLS rollback replay rows (ADR-321 item 10: T65 x 5 toggles, 2 cleanup, 1 hazard) = 121, + 15 relay hello-key counter rows (PR A of #8211 / #12167, F1: T66a-T66o, one
 # _report call per id: a-j behaviour, k-n the four mutant rows, o the executed HALT segment) = 136, + 8 coalesced-feed rows (#12403:
 # T67a-c feed pins + T67d-g executed kill-switch span + T67h apply-side feed pin; renumbered from T66 on the
-# hello-key merge collision) = 144, + 1 T65 cleanup-fixture after-shape row (ADR-321 item 13, #10479) = 145, + 1 T29c bastion create row (#12866) = 146. Exact, not a
-# ceiling: deleting a single arm invocation reports "only 145 assertions ran, floor is 146". The floor sits at the
+# hello-key merge collision) = 144, + 1 T65 cleanup-fixture after-shape row (ADR-321 item 13, #10479) = 145, + 1 T29c bastion create row (#12866) = 146, + 3 tunnel-create rows (#13300 review, CTO ruling R2:
+# T68a verb/type table, T68b config-type mutant, T68c executed HALT) = 149. Exact, not a
+# ceiling: deleting a single arm invocation reports "only 148 assertions ran, floor is 149". The floor sits at the
 # current count rather than leaving slack: the review panel showed 3 assertions of headroom absorbed a deleted arm
 # silently, and slack in an anti-vacuity floor is attack budget, not padding. Re-derive with a green run when adding rows.
-if [[ "$_ran" -lt 146 ]]; then
+if [[ "$_ran" -lt 149 ]]; then
   fail=$((fail + 1))
-  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 146. Arms were deleted, skipped, or the suite exited early.\n' "$_ran"
+  printf '  FAIL ANTI-VACUITY: only %s assertions ran, floor is 149. Arms were deleted, skipped, or the suite exited early.\n' "$_ran"
 else
-  printf '  ok   anti-vacuity floor: %s assertions ran (floor 146)\n' "$_ran"
+  printf '  ok   anti-vacuity floor: %s assertions ran (floor 149)\n' "$_ran"
 fi
 
 echo "=== $pass passed, $fail failed ==="

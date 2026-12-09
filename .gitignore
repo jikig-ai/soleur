@@ -186,3 +186,8 @@ packages/opencode-plugin/.claude-plugin/
 
 # cloudflare-readonly.test.sh scratch (in-worktree by design; removed by its trap, ignored if a kill leaves one)
 .cf-readonly-test.*
+
+# Local Doppler CLI files (any directory) — keep out of git.
+# Pinned by plugins/soleur/test/gitleaks-rules.test.sh T13.
+doppler.json
+doppler.env

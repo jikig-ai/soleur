@@ -305,7 +305,7 @@ done
 | `unverified - not-found` or plain `unverified - bad-response` | HTTP 404, or a non-numeric status | re-run once; if it repeats record `other: not-found` or `other: bad-response`; not a fix PR |
 | `unverified - token-lacks-scope` | HTTP 403: the token lacks the zone scope | the owner's credential change; record `other: token-lacks-scope`; never answer with another token |
 | `unverified - no-zone-access` | the zone is not visible to the token, or the zone id is wrong (not told apart) | check the zone id and the token's zone |
-| `unverified - token-invalid` | the token is expired or revoked (it expires 2027-02-07) | rotation is the owner's credential change |
+| `unverified - token-invalid` | the token is expired or revoked (it was rotated or passed the `expires_on` its verify answer reports) | rotation is the owner's credential change |
 | `unverified - no-credential (<name>)` | the Doppler config lacks that variable | add it to the config; never borrow another token |
 | `unverified - no-tool (jq or date)` | the host lacks the tool | record `no-tool` |
 | no wrapper line on stdout | the wrapper wrote one fixed line to stderr only (exit 64 or 78), or doppler itself failed | read the printed `stderr line 1` and `rc`: rc 64 with a refused source or token shape is `other: refused-source` (a usage error records nothing, re-run correctly); rc 78 is `other: xtrace`; a doppler login or config error is `Unverified: no-credential` |
@@ -584,7 +584,7 @@ ix-two-null-colos-one-hour: inconclusive: positive-colo; null_colo_rows=2 null_c
 
 **"Supported" is not a reachable outcome.** The v0.395.7 release deploy is an origin-side change in the flip's own hour, and a per-colo shape cannot tell the two apart: both act on the origin side. So the label on the p90 step stays "provisionally attributed" (the CTO ruling of 2026-11-16 above) unless the outcome is `not supported`. On `not supported` it becomes "unexplained" (the 2026-11-16 evidence bar's word for a step that is neither attributed nor noise), recorded as `p90 step at the 11-08 strict flip: unexplained - per-colo falsification test not supported (#12846)` (CTO Q3). Every `inconclusive:` outcome, `positive-colo` included, leaves "provisionally attributed" in place.
 
-**Deadline.** Only the old zone holds the flip-window hours. It has been in status `moved` since 2026-11-18 and may be deleted from about 2026-11-25 (Cloudflare deletes a Free-plan zone 7 days after it enters `moved`, and says the timing for a paid plan such as this Pro zone "may not correspond": <https://developers.cloudflare.com/dns/zone-setups/reference/domain-status/>; check the zone's status before the read), and #12931 will change Doppler `CF_ZONE_ID` to the new zone. A read after the `CF_ZONE_ID` change prints the new zone in the `zone` field; a read after the deletion prints no line 2 at all and stops with `no-zone-access` (exit 14). Hard date for the capture: 2026-11-24 (CTO T3). Run it in the session that lands the change, from a fresh `origin/main`, push the kept evidence files alone on a branch at once, then post a comment on #12846 with a line starting `S1-HEALTHCOLO-CAPTURED: <read instant, YYYY-MM-DDTHH:MM:SSZ>` followed by the kept file names, the branch and the archival read's result (its kept file, or its not-kept line). Post it only when the main read is kept for the whole R1 window (the H=216 file, or every split file); otherwise record the fallback line below instead. The follow-through tracker's probe `scripts/followthroughs/health-colo-capture-12846.sh` closes on that line and nags daily until it exists (CTO Q10). The comment is a record marker, which standing-delegation §9 item 5 keeps outside Class R: the owner posts it, or the session posts it under the owner's typed go. Then record the verdict later: the verdict has no deadline, the capture does. The verdict goes into the change that closes #12846, as an `Unverified:` line carrying the recipe's line 1. If the capture cannot run in time, record `Unverified: Cloudflare analytics-health-colo (H) #12846, other: no-zone-access` (or `other: wrong-zone`); the label then stays "provisionally attributed", with the 2026-11-11 evidence file as the only wrapper-read pre-flip hourly record (the 2026-11-09 addendum also holds owner-supplied pre-flip figures).
+**Deadline.** Only the old zone holds the flip-window hours. It has been in status `moved` since 2026-11-18 and may be deleted from about 2026-11-25 (Cloudflare deletes a Free-plan zone 7 days after it enters `moved`, and says the timing for a paid plan such as this Pro zone "may not correspond": <https://developers.cloudflare.com/dns/zone-setups/reference/domain-status/>; check the zone's status before the read), and #12931 will change Doppler `CF_ZONE_ID` to the new zone. A read after the `CF_ZONE_ID` change prints the new zone in the `zone` field; a read after the deletion prints no line 2 at all and stops with `no-zone-access` (exit 14). Hard date for the capture: 2026-11-24 (CTO T3). Run it in the session that lands the change, from a fresh `origin/main`, push the kept evidence files alone on a branch at once, then post a comment on #12846 with a line starting `S1-HEALTHCOLO-CAPTURED: <read instant, YYYY-MM-DDTHH:MM:SSZ>` followed by the kept file names, the branch and the archival read's result (its kept file, or its not-kept line). Post it only when the main read is kept for the whole R1 window (the H=216 file, or every split file); otherwise record the fallback line below instead. The follow-through tracker for that line (#13003, CTO Q10) closed on PASS on 2026-12-01, and its probe is retired by #13586. The comment is a record marker, which standing-delegation §9 item 5 keeps outside Class R: the owner posts it, or the session posts it under the owner's typed go. Then record the verdict later: the verdict has no deadline, the capture does. The verdict goes into the change that closes #12846, as an `Unverified:` line carrying the recipe's line 1. If the capture cannot run in time, record `Unverified: Cloudflare analytics-health-colo (H) #12846, other: no-zone-access` (or `other: wrong-zone`); the label then stays "provisionally attributed", with the 2026-11-11 evidence file as the only wrapper-read pre-flip hourly record (the 2026-11-09 addendum also holds owner-supplied pre-flip figures).
 
 **If the first H read fails.** Route by the wrapper header's "What to do next" table. `api-error (graphql: ...)`, a repeated plain `api-error`, or `bad-response (shape)`/`(jq exit n)` means one wrapper fix PR for H, at most one in total. It names the field as written in the compiled-in query, never the vendor text. Merging it is not Class R: it needs the owner's typed go, and it must merge before 2026-11-24 so the read can be re-run from a fresh `origin/main`. If it cannot land by then, record `Unverified: Cloudflare analytics-health-colo (H) #12846, other: api-error` (or `other: bad-response`), and the label stays "provisionally attributed" (CTO Q8).
 
@@ -632,6 +632,34 @@ Keep rules (CTO T3): rc 0, line 1 exactly `cloudflare-readonly: analytics-health
 **This session's premise read.**
 
 Unverified: Cloudflare analytics-health (F) #12441, premise read for #12846, run 2026-11-19T10:03:19Z through `doppler run -p soleur -c prd_terraform -- plugins/soleur/scripts/cloudflare-readonly.sh analytics-health 216`: `ok`, 199 contiguous hourly rows, 2026-11-10T10Z to 2026-11-18T16Z, and no rows after them (inferred, not printed: F prints no zone, and the series ending at the 2026-11-18 move is taken to mean the configured zone was the old zone). Evidence file `knowledge-base/engineering/operations/runbooks/evidence/2026-11-19-analytics-health-216h.json`. The window starts 2026-11-10T10Z, so no pre-flip hour is in it and it adds nothing to the flip comparison. Every figure in it is a sampled estimate.
+
+##### Addendum 2026-11-22: the H capture and the T2 outcome (Ref #12846)
+
+Written 2026-11-23; records the 2026-11-22 reads. Additions-only: the addenda above, the recipe block and its sha256 are left as written. The durations and the request counts behind them are sampled estimates.
+
+**The reads.** Both ran on 2026-11-22 through the H handoff loop in the 2026-11-19 addendum, from a fresh `origin/main` at `6e491a9fd4`. Both passed the loop's keep rules on zone `5af02a2f394e9ba6e0ea23c381a26b67`, each as one H=216 read, so no split was needed. The files are under `knowledge-base/engineering/operations/runbooks/evidence/`.
+
+| Read | Read at | Evidence file | Window end E | Offset O | Hours | Rows | `truncated` |
+|---|---|---|---|---|---|---|---|
+| Main (the R1 window) | 2026-11-22T22:59:45Z | `analytics-health-colo-216h-end20261112T12Z.json` | 2026-11-12T12:00:00Z | 250 | 216 | 2264 | false |
+| Archival (never a verdict input) | 2026-11-22T22:59:47Z | `analytics-health-colo-216h-end20261118T17Z.json` | 2026-11-18T17:00:00Z | 101 | 216 | 2198 | false |
+
+R1 asks for E, O and the read instant. The read instants are copied from the loop's `kept <file>, read at <time>` lines, because the files do not carry them. The loop does not print O, so both values above are derived: the read instant's hour (2026-11-22T22:00:00Z) minus E. The main read printed `null_colo_rows=0 null_colo_qualifying=0`.
+
+**The T2 outcome.** The pinned four-line block above ran on the main file only, and its hash check passed. The record, carrying the recipe's line 1 verbatim:
+
+Unverified: Cloudflare analytics-health-colo (H) #12846, inconclusive: positive-colo; null_colo_rows=0 null_colo_qualifying=0
+
+The file holds 36 colos: 2 judged and 34 not judged. The two judged colos:
+
+| Colo | Qualifying hours before | Qualifying hours after | Baseline max (ms) | Change point | Positive | Late run |
+|---|---|---|---|---|---|---|
+| SEA | 29 | 27 | 514 | 2026-11-08T00:00:00Z | true | null (not scanned) |
+| IAD | 49 | 45 | 342 | 2026-11-08T14:00:00Z | false | null |
+
+**What this does and does not show.** SEA is positive. IAD is not, and has no sustained run from 01Z on, so the outcome is `positive-colo`. SEA's `null` means the recipe does not scan a positive colo, not that SEA has no late run. IAD is not flat: by a direct count from the file, not a recipe output, 25 of its 45 qualifying after-hours are above its baseline max, the first at 14Z. A per-colo shape cannot separate the flip from the v0.395.7 release deploy in the same hour, so this is still not "supported". The label on the p90 step stays "provisionally attributed", because every `inconclusive:` outcome leaves it in place. The evidence bar for "attributed" (CTO ruling, 2026-11-16) is not met: the window holds the other origin-path changes listed under "Other events in the window" in the 2026-11-19 addendum, and this runbook names no read as the matching mechanism read. No cause is claimed.
+
+**Not run.** The 2026-11-19 addendum's "check the zone's status before the read" was not run, because the wrapper has no zone-status subcommand. The read's own `zone` field and the keep predicate are what showed the old zone was still readable at the read. They do not show the zone's Cloudflare status.
 
 #### What was NOT run before the flip
 
@@ -790,6 +818,16 @@ to `flexible` (each suite run once); the file list below is what that run needed
    DPD, DPA template and Article 30 register, canonical and mirror), ledger row 7 and `sdk_url` (any host other than loopback or 10.0.1.0/24, any scheme, or an interpolated value, with a
    non-`strict` mode is RED; a present-tense note such as the Last Updated line counts, a past-tense *(Corrected …)* note does not); there is no row-6 escape in the guard. The ADR and addendum corrections are on the author.
 
+   *Added 2026-12-03 (#12742, PR #13479):* from the merge of PR #13479, ledger row 6 ('dedicated inngest host -> web-platform app sdk_url poll') is
+   `cert_verification: on` with no exception, and the SDK POLL ROW guard in the same test file couples it to `sdk_url` in both directions: a row `on` with any `sdk_url` other than
+   `https://app.soleur.ai/api/inngest` is RED, and so is a label whose `(…)` slot does not name the declared `sdk_url`. The forward PR therefore also sets row 6
+   to `cert_verification: off`, puts the new private URL in its label's `(…)` slot, and adds the `exception` block the lint requires (`tracking_issue`,
+   `expires_on`). No A7 acceptance is available for that block: the 2026-11-17 record's Addendum — 2026-12-03 (d) bars accepting any fallback of this leg to
+   plain HTTP under A7, by any route, and a CLO ruling cannot supply one. A CLO ruling is still a precondition of the forward PR: it decides
+   whether the rollback may ship as an unaccepted, disclosed regression (its exception block then cites that ruling, not an acceptance) or
+   must not ship. Correct `knowledge-base/legal/audits/2026-11-17-a7-leg2-owner-renewal-inngest-sdk-url-poll.md` by a new
+   addendum, not only the 2026-11-13 record.
+
 **No `[ack-destroy]`.** Measured offline on 2026-11-13 (Terraform 1.9.8, cloudflare 4.52.7 from the plugin cache, prior state = the cleanup's 3 rules): `Plan: 0 to add,
 1 to change, 0 to destroy`, the only diff `ssl = "strict" -> "flexible"`; through the real filter `resource_deletes` 0, `nested_deletes` 0. `ssl-full-mitigation.test.sh` and
 the T65 suite stay green unchanged.
@@ -823,6 +861,9 @@ until the forward PR lands.
   the edit makes that poll unverified under Full and plaintext under Flexible at once, and voids ledger row 6 (A7 leg 2) from that moment: the forward PR carries Rollback item 6 (`sdk_url` re-pointed,
   Guard 4, the ADR-100 amendment and A7 addendum) the same day. Until the forward PR lands, do not dispatch `inngest-host-replace` or an `inngest-host` birth
   (both boot the public `sdk_url`; the dispatch-time re-read in `inngest-server.md` would show the edit).
+
+  > *Superseded 2026-12-03 (#12742), as to "voids ledger row 6 (A7 leg 2)":* row 6 is verified TLS from the merge of PR #13479 and no A7 acceptance remains to void. The edit
+  > downgrades it, and the forward PR's Rollback item 6 now also covers row 6 (see the note under item 6).
 
 ## Cleanup (ADR-321 item 13, #10479, 2026-11-13)
 

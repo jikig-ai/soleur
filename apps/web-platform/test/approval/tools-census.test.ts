@@ -6,8 +6,11 @@ import { CC_GRANT_WIRED_APPROVAL_TOOLS } from "@/server/cc-github-push";
 import {
   APPROVAL_EXEMPT_TOOLS,
   APPROVAL_REQUIRED_TOOLS,
+  APPROVAL_TOOL_CALL_TOOLS,
+  CREDENTIAL_VEND_TOOL,
   classifyGatedTools,
   isApprovalRequiredTool,
+  isToolCallApprovalTool,
 } from "@/server/approval/tools";
 import { ExecutionGrants } from "@/server/approval/grants";
 import { TOOLS } from "./fixtures";
@@ -15,14 +18,26 @@ import { stripComments } from "./source-scan";
 
 describe("slice-1 tool set", () => {
   it("is exactly the eight tools of the spec (fully qualified names)", () => {
-    expect([...APPROVAL_REQUIRED_TOOLS].sort()).toEqual(Object.values(TOOLS).sort());
+    expect([...APPROVAL_TOOL_CALL_TOOLS].sort()).toEqual(Object.values(TOOLS).sort());
     for (const t of Object.values(TOOLS)) expect(isApprovalRequiredTool(t)).toBe(true);
+    for (const t of Object.values(TOOLS)) expect(isToolCallApprovalTool(t)).toBe(true);
     expect(isApprovalRequiredTool("mcp__soleur_platform__create_issue")).toBe(false);
     expect(isApprovalRequiredTool("Bash")).toBe(false);
   });
 
-  it("every slice-1 tool is gated in TOOL_TIER_MAP (an auto-approve tool must never need an approval row)", () => {
-    for (const t of APPROVAL_REQUIRED_TOOLS) expect(TOOL_TIER_MAP[t]).toBe("gated");
+  it("the approval-required set is exactly the nine: the eight tool-call tools plus the credential vend name (#11637)", () => {
+    expect(CREDENTIAL_VEND_TOOL).toBe("mcp__soleur_platform__credential_vend");
+    expect([...APPROVAL_REQUIRED_TOOLS]).toHaveLength(9);
+    expect([...APPROVAL_REQUIRED_TOOLS].sort()).toEqual([...Object.values(TOOLS), CREDENTIAL_VEND_TOOL].sort());
+    expect(isApprovalRequiredTool(CREDENTIAL_VEND_TOOL)).toBe(true);
+    // The vend is not a tool call: the tool-call canonicalizer and the PHRASES card never treat it as one (it has its own card).
+    expect(isToolCallApprovalTool(CREDENTIAL_VEND_TOOL)).toBe(false);
+    expect([...APPROVAL_TOOL_CALL_TOOLS]).not.toContain(CREDENTIAL_VEND_TOOL);
+  });
+
+  it("every approval-required name is gated in TOOL_TIER_MAP except CREDENTIAL_VEND_TOOL, which is blocked", () => {
+    for (const t of APPROVAL_REQUIRED_TOOLS) expect(TOOL_TIER_MAP[t], t).toBe(t === CREDENTIAL_VEND_TOOL ? "blocked" : "gated");
+    expect(TOOL_TIER_MAP[CREDENTIAL_VEND_TOOL]).toBe("blocked");
   });
 });
 
@@ -96,9 +111,10 @@ describe("the cc runner cannot be promoted onto an approval tool through CC_MCP_
   const shortOf = (fqn: string) => fqn.replace(P, "");
   const required = [...APPROVAL_REQUIRED_TOOLS];
 
-  it("is non-vacuous: all 8 required names are covered, and the grant-wired name is one of them", () => {
-    expect(required).toHaveLength(8);
+  it("is non-vacuous: all 9 required names are covered (the credential vend name included), and the grant-wired name is one of them", () => {
+    expect(required).toHaveLength(9);
     expect(required).toContain(`${P}github_push_branch`);
+    expect(required).toContain(`${P}credential_vend`);
     expect([...CC_GRANT_WIRED_APPROVAL_TOOLS].every((t) => isApprovalRequiredTool(t))).toBe(true);
   });
 
@@ -256,6 +272,17 @@ describe("cc registration sweep (derived from the registry function)", () => {
     expect(sweep([fake], { [fake]: "gated" }, {}).gatedNotExempt).toEqual([fake]);
     expect(sweep([fake], { [fake]: "gated" }, { [fake]: "a recorded reason" }).gatedNotExempt).toEqual([]);
     expect(sweep([`${P}narrate`]).required).toEqual([]);
+  });
+
+  it("self-test: the credential vend name in a registered list is unexpectedRequired (it is never registered, #11637)", () => {
+    const VEND = `${P}credential_vend`;
+    const r = sweep([...registeredNames(true), VEND]);
+    expect(r.required.sort()).toEqual([VEND, PUSH].sort());
+    expect(r.unexpectedRequired).toEqual([VEND]);
+    expect(sweep([...registeredNames(false), VEND]).unexpectedRequired).toEqual([VEND]);
+    // The real registry never produces it, with or without the registrar's tool.
+    expect(registeredNames(true)).not.toContain(VEND);
+    expect(registeredNames(false)).not.toContain(VEND);
   });
 
   it("self-test: a SECOND required tool next to the compliant push tool is reported (the allowed set is not a blanket pass)", () => {

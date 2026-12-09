@@ -3,7 +3,7 @@ title: "Groundwork for scheduled agents that read GitHub text as data"
 type: feature-launch
 publish_date: 2026-12-01
 channels: x, bluesky
-status: scheduled
+status: published
 pr_reference: "#12705"
 ---
 

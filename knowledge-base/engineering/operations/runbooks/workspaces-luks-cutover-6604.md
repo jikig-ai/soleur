@@ -212,7 +212,7 @@ forever — which the escrow proof + off-host header backup exist to prevent.
    presence of the verdict line, not by the absence of an error:
 
    ```
-   [luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8 capacity=use=41%,mount=rw
+   [luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8 capacity=use=41%,mount=rw worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true
    ```
 
    > **This gate was NON-FUNCTIONAL until #6807.** It asserted 200 on the API-prefixed health path,
@@ -258,6 +258,7 @@ forever — which the escrow proof + off-host header backup exist to prevent.
    | `rc=3` `readyz_not_ready` + `capacity` `use=100%` or `mount=ro` | `readiness` | **CAPACITY fault**, not data loss | Free space / remount rw. **Never** run a data-recovery procedure for this |
    | `rc=3` `readyz_not_ready` on a healthy `rw` mount, space free, `writable=false` | `readiness` | Permission/IO fault (EACCES/EIO/inode exhaustion) — `df -P` block-use looks healthy but the write probe failed | **Not data loss.** Check ownership/perms of the workspaces root and `df -Pi` inodes before any recovery |
    | `rc=3` `readyz_not_ready`, healthy `rw` mount, space free, `writable=true`, `populated=false` | `readiness` | The mount is writable but empty | Data-recovery incident on sole-copy data — halt and escalate |
+   | `rc=3` `readyz_not_ready`, healthy `rw` mount, space free, `writable=true`, `populated=true`, and any of `worktrees_on_luks`, `worktrees_writable`, `transcripts_on_luks`, or `transcripts_writable` = `false` (prefixed `readyz_*` in `luks-monitor` `FAIL` logs and Sentry tags, #13702) | `readiness` | `/workspaces` is healthy, but the container's LUKS worktree (`/var/lib/soleur/worktrees`) or Claude transcript (`/home/soleur/.claude`, including `/home/soleur/.claude/projects`) bind mount is off-LUKS or not writable (`*_on_luks=false` is worktree/transcript encryption-at-rest drift) | **Not `/workspaces` data loss.** Treat any `*_on_luks=false` as encryption-at-rest drift to remediate promptly. Inspect the Sentry `workspaces-luks-drift` event tags and Better Stack `luks-monitor` `FAIL (readyz_not_ready):` / `worktrees_luks_probe` / `worktrees_luks_canary_failed` / `WORKTREES_LUKS_CANARY` telemetry to identify which sibling bind mount drifted or lost write permissions, then remediate via the immutable deploy / bind-mount pipeline (`web-platform-release.yml`) rather than `/workspaces` data recovery |
    | `rc=3` `readyz_gate_regression` | `unavailable` | 307/401/403/404/405 — loopback gate or route regression | **Probe-integrity/routing bug. NOT data loss**, despite the endpoint being about the mount |
    | `rc=3` `readyz_unparseable` | `unavailable` | Proxy error page / truncated body | Transport or proxy fault. Not data loss |
    | `rc=3` `readyz_unreachable` | `unavailable` | `/internal/readyz` gave no response for the whole budget | Container still coming up, or the port moved. Since the probe runs as `docker exec soleur-web-platform curl …` (#6812 — bridge-gateway peer 403 fix), this ALSO covers the transport failing: container not running, wrong `WL_READYZ_CONTAINER`, or `curl` absent from the image (each → code 000, fail-closed). Not (yet) a data finding — re-dispatch |
@@ -1199,6 +1200,7 @@ is named in the Precondition column.
 | inngest host | the emitter embedded in `inngest-bootstrap.sh`, delivered ONLY through the digest-pinned bootstrap OCI image | a new bootstrap tag is minted and the pin is bumped. A replaced host boots with whatever the pin names, and a routine bootstrap-version bump re-runs the bootstrap on the RUNNING host and installs the emitter too, so the pin bump itself is the delivery event | none until the pin moves; the pin bump then shows as its own change |
 | registry host | the registry emitter is not in the change that introduces the marker: it is a separate follow-up PR (6-hourly stamp-gated block in `zot-disk-heartbeat.sh`, baked through `cloud-init-registry.yml`) | its merge auto-fires `registry-host-replace-dispatch.yml` (ADR-190) and replaces the production registry host (the sole pull path, no rollback if the create fails): merge only with the owner's explicit go-ahead; do not merge ahead of the owner (verify target-type stock first) | none from the marker change (the registry user_data is unchanged, so the dispatcher emits deliver=false); the follow-up PR's merge IS the delivery event |
 | git-data host, grok-dogfood host | none | git-data is tracked in #12385; grok-dogfood is a census exemption (default off, no shipper) | none; both read `unknown` by design |
+| bastion | cloud-init bake of its own emitter `bastion-kernel-marker.sh` and its timer (#13157), posting to its own Logs source `soleur-bastion-logs-prd` | the source mint of the #13157 bootstrap, then the owner-gated bastion replace (each its own typed go); it must land before #12867 | none: it ships with the template the replaced host is born from |
 
 Until a host class above is delivered, the marker for it does not exist and the host reads `unknown`; that is the honest
 state and not a fault. For the inngest host, #12386 must say that the pin bump is the delivery event, so nobody bumps the pin
@@ -1214,7 +1216,8 @@ row, the `soleur:cve-exposure` host-state output prints `unknown` for it. For th
 long-lived state, because each is delivered by the carrier in the delivery matrix above (the separate registry-emitter PR, or a bootstrap pin
 bump for the inngest host), not by being replaced for an unrelated reason. It is the honest answer and
 not a bug; a host that reads `unknown` is never read as clean. The git-data host (#12385) and the default-off grok-dogfood host
-have no heartbeat here and read `unknown` by design.
+have no heartbeat here and read `unknown` by design. So does the bastion (#13157): its Better Stack heartbeat proves liveness
+and carries no kernel marker.
 
 ## Read back the delete-protection flag (read-only token)
 

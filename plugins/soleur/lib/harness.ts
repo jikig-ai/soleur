@@ -20,7 +20,7 @@ import {
   PLUGIN_ROOT,
 } from "./agent-registry";
 import { cursorAgentSlash, cursorSkillSlash } from "../scripts/sync-cursor-name-map";
-import { behindSyncInstructions } from "./pr-merge-poll";
+import { behindSyncInstructions, GH_STDOUT_ONLY_READ } from "./pr-merge-poll";
 import { pipelineInvocationSuffix, workflowFidelityInstructions } from "./workflow-fidelity";
 
 export type Harness = "claude" | "grok" | "codex" | "devin" | "cursor" | "opencode" | "antigravity" | "unknown";
@@ -60,6 +60,89 @@ export interface AgentSpawn {
   agent: string;
   prompt: string;
   instruction: string;
+}
+
+/**
+ * Per-harness spawned-agent liveness and recovery capability descriptor (#12524, ADR-332).
+ */
+export interface LivenessCapabilities {
+  harness: Harness;
+  /** Whether the parent can nudge or resume an in-flight subagent in-band without a full respawn. */
+  inBandNudge: boolean;
+  /** Whether the harness exposes an async/background completion notification or wait primitive for subagent turns. */
+  asyncWait: boolean;
+  /** Whether spawned subagents can reliably write on-disk progress heartbeats by default. */
+  childDiskHeartbeat: boolean;
+  /** Whether the harness fires SubagentStart/SubagentStop lifecycle hooks. */
+  subagentHooks: boolean;
+}
+
+const LIVENESS_CAPABILITIES: Record<Harness, LivenessCapabilities> = {
+  claude: {
+    harness: "claude",
+    inBandNudge: true,
+    asyncWait: true,
+    childDiskHeartbeat: true,
+    subagentHooks: true,
+  },
+  codex: {
+    harness: "codex",
+    inBandNudge: true,
+    asyncWait: true,
+    childDiskHeartbeat: true,
+    subagentHooks: false,
+  },
+  antigravity: {
+    harness: "antigravity",
+    inBandNudge: true,
+    asyncWait: true,
+    childDiskHeartbeat: true,
+    subagentHooks: false,
+  },
+  grok: {
+    harness: "grok",
+    inBandNudge: false,
+    asyncWait: true,
+    childDiskHeartbeat: true,
+    subagentHooks: false,
+  },
+  opencode: {
+    harness: "opencode",
+    inBandNudge: false,
+    asyncWait: true,
+    childDiskHeartbeat: true,
+    subagentHooks: false,
+  },
+  devin: {
+    harness: "devin",
+    inBandNudge: false,
+    asyncWait: true,
+    childDiskHeartbeat: false,
+    subagentHooks: false,
+  },
+  cursor: {
+    harness: "cursor",
+    inBandNudge: false,
+    asyncWait: false,
+    childDiskHeartbeat: false,
+    subagentHooks: false,
+  },
+  unknown: {
+    harness: "unknown",
+    inBandNudge: false,
+    asyncWait: false,
+    childDiskHeartbeat: false,
+    subagentHooks: false,
+  },
+};
+
+/**
+ * Return the liveness and recovery capability flags for the given harness (#12524).
+ */
+export function getLivenessCapabilities(
+  harness: Harness = detectHarness(),
+): LivenessCapabilities {
+  return LIVENESS_CAPABILITIES[harness] ?? LIVENESS_CAPABILITIES.unknown;
 }
 
 /** Strip `soleur:` prefix; Grok exposes bare skill names as slash commands. */
@@ -478,6 +561,7 @@ export function pollInstructions(harness: Harness): string {
         "**Merge/deploy polling (Codex)**",
         "- Use exec_command for bounded status probes; resume yielded shell sessions with write_stdin.",
         "- Poll PR state and mergeStateStatus, resolve BEHIND in the PR worktree before continuing (except when `main` has a merge queue and the PR is armed (the Phase 7 poll prints `[ship.phase7.queue_wait]`): GitHub then enqueues it).",
+        `- ${GH_STDOUT_ONLY_READ}`,
         "- Keep waiting through merge and release completion; load $soleur:postmerge before declaring completion.",
         behind,
       ].join("\n");
@@ -486,6 +570,7 @@ export function pollInstructions(harness: Harness): string {
       return [
         "**Merge/deploy polling (Claude Code)**",
         "- Poll `gh pr view --jq '.state,.mergeStateStatus'` — not checks alone.",
+        `- ${GH_STDOUT_ONLY_READ}`,
         "- Use the **Monitor tool**, and prefer the canonical loop over hand-rolling one:",
         "  `Monitor({command: \"bash plugins/soleur/scripts/monitor-pr-checks.sh <PR>\",",
         "  persistent: true, description: \"PR #<N> checks\"})`.",
@@ -533,11 +618,12 @@ export function pollInstructions(harness: Harness): string {
       return [
         "**Merge/deploy polling (Grok Build)**",
         "- Poll `gh pr view --json state,mergeStateStatus` on every tick — **pending checks alone miss BEHIND**.",
+        `- ${GH_STDOUT_ONLY_READ}`,
         "- Use **Shell** with adequate `block_until_ms` for short `gh` probes.",
         "- Use **AwaitShell** with `pattern` for long loops — match `MERGED`, `BEHIND detected`, `auto-sync.*pushed`, `BEHIND resolved`, `Merge poll timed out`, `\\[ship\\.phase7\\.`, `\\[pr-behind-sync\\] kind=`, `postmerge verification complete`.",
         "- NEVER ask the operator to monitor merge, CI, or deploy — you own the wait.",
         "- After `/ship` merge: poll release workflows, invoke `/postmerge <PR>`, then emit `<promise>DONE</promise>`.",
-        "- FORBIDDEN: heartbeating on CI while `mergeStateStatus` is `BEHIND` — except when `main` has a merge queue and the PR is armed (the Phase 7 poll prints `[ship.phase7.queue_wait]`: GitHub enqueues it; never sync it by hand until `[ship.phase7.queue_wait_expired]`, a push line, MERGED, a dequeue or any poll exit).",
+        "- FORBIDDEN: heartbeating on CI while `mergeStateStatus` is `BEHIND` — except when `main` has a merge queue and the PR is armed (the Phase 7 poll prints `[ship.phase7.queue_wait]`: GitHub enqueues it; never sync it by hand until `[ship.phase7.queue_wait_expired]`, a push line, MERGED, a dequeue or any poll exit except `[ship.phase7.disarmed]` (a stop: never sync after it)).",
         "",
         behind,
       ].join("\n");
@@ -546,6 +632,7 @@ export function pollInstructions(harness: Harness): string {
       return [
         "**Merge/deploy polling (Devin CLI)**",
         "- Poll `gh pr view --json state,mergeStateStatus` on every tick — **pending checks alone miss BEHIND**.",
+        `- ${GH_STDOUT_ONLY_READ}`,
         "- Use **exec** with adequate timeout for short `gh` probes.",
         // SOLEUR-DEBT: partially live-verified. Measured 2026-09-23 on Devin CLI
         // 3000.11.1 (authenticated, `devin -p` in a scratch repo): `run_subagent` DOES
@@ -578,7 +665,7 @@ export function pollInstructions(harness: Harness): string {
         "- Mutations (`gh pr update-branch`, the merge itself) stay in the foreground — never inside the waiting subagent.",
         "- NEVER ask the operator to monitor merge, CI, or deploy — you own the wait.",
         "- After `/soleur:ship` merge: poll release workflows, invoke `/soleur:postmerge <PR>`, then emit `<promise>DONE</promise>`.",
-        "- FORBIDDEN: heartbeating on CI while `mergeStateStatus` is `BEHIND` — except when `main` has a merge queue and the PR is armed (the Phase 7 poll prints `[ship.phase7.queue_wait]`: GitHub enqueues it; never sync it by hand until `[ship.phase7.queue_wait_expired]`, a push line, MERGED, a dequeue or any poll exit).",
+        "- FORBIDDEN: heartbeating on CI while `mergeStateStatus` is `BEHIND` — except when `main` has a merge queue and the PR is armed (the Phase 7 poll prints `[ship.phase7.queue_wait]`: GitHub enqueues it; never sync it by hand until `[ship.phase7.queue_wait_expired]`, a push line, MERGED, a dequeue or any poll exit except `[ship.phase7.disarmed]` (a stop: never sync after it)).",
         "",
         behind,
       ].join("\n");
@@ -587,11 +674,12 @@ export function pollInstructions(harness: Harness): string {
       return [
         "**Merge/deploy polling (Antigravity CLI)**",
         "- Poll `gh pr view --json state,mergeStateStatus` on every tick — **pending checks alone miss BEHIND**.",
+        `- ${GH_STDOUT_ONLY_READ}`,
         "- Launch background status checks via **run_command** (with `IsDaemon: false` and check progress via **manage_task**) or schedule wakeups using the **schedule** tool (`DurationSeconds` with `TimerCondition: 'never'` or task ID).",
         "- Antigravity provides native reactive wakeup on background task or subagent completion; NEVER run blocking sleep loops in the foreground.",
         "- NEVER ask the operator to monitor merge, CI, or deploy — you own the wait.",
         "- After `/soleur:ship` merge: poll release workflows, invoke `/soleur:postmerge <PR>`, then emit `<promise>DONE</promise>`.",
-        "- FORBIDDEN: heartbeating on CI while `mergeStateStatus` is `BEHIND` — except when `main` has a merge queue and the PR is armed (the Phase 7 poll prints `[ship.phase7.queue_wait]`: GitHub enqueues it; never sync it by hand until `[ship.phase7.queue_wait_expired]`, a push line, MERGED, a dequeue or any poll exit).",
+        "- FORBIDDEN: heartbeating on CI while `mergeStateStatus` is `BEHIND` — except when `main` has a merge queue and the PR is armed (the Phase 7 poll prints `[ship.phase7.queue_wait]`: GitHub enqueues it; never sync it by hand until `[ship.phase7.queue_wait_expired]`, a push line, MERGED, a dequeue or any poll exit except `[ship.phase7.disarmed]` (a stop: never sync after it)).",
         "",
         behind,
       ].join("\n");
@@ -600,10 +688,11 @@ export function pollInstructions(harness: Harness): string {
       return [
         "**Merge/deploy polling (OpenCode)**",
         "- Poll `gh pr view --json state,mergeStateStatus` on every tick — **pending checks alone miss BEHIND**.",
+        `- ${GH_STDOUT_ONLY_READ}`,
         "- Use the **shell** tool with bounded `gh` probes. No wait primitive is measured on this harness (no Monitor, no AwaitShell), so run the canonical sync block itself inside a bounded foreground loop with a deadline exit and a probe-error exit.",
         "- NEVER ask the operator to monitor merge, CI, or deploy — you own the wait.",
         "- After `ship` merges: poll the release workflows, invoke `postmerge`, then emit `<promise>DONE</promise>` (advisory on this harness — ADR-291 D3).",
-        "- FORBIDDEN: heartbeating on CI while `mergeStateStatus` is `BEHIND` — except when `main` has a merge queue and the PR is armed (the Phase 7 poll prints `[ship.phase7.queue_wait]`: GitHub enqueues it; never sync it by hand until `[ship.phase7.queue_wait_expired]`, a push line, MERGED, a dequeue or any poll exit).",
+        "- FORBIDDEN: heartbeating on CI while `mergeStateStatus` is `BEHIND` — except when `main` has a merge queue and the PR is armed (the Phase 7 poll prints `[ship.phase7.queue_wait]`: GitHub enqueues it; never sync it by hand until `[ship.phase7.queue_wait_expired]`, a push line, MERGED, a dequeue or any poll exit except `[ship.phase7.disarmed]` (a stop: never sync after it)).",
         "",
         behind,
       ].join("\n");
@@ -612,6 +701,7 @@ export function pollInstructions(harness: Harness): string {
       return [
         "**Merge/deploy polling**",
         "- Poll PR state + mergeStateStatus; resync on BEHIND before watching checks (except when `main` has a merge queue and the PR is armed (the Phase 7 poll prints `[ship.phase7.queue_wait]`): GitHub then enqueues it).",
+        `- ${GH_STDOUT_ONLY_READ}`,
         "- Invoke postmerge verification before declaring done.",
         "",
         behind,
