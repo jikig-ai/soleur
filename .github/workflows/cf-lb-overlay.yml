@@ -509,6 +509,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
       - name: Typo-guard
         env:
           CONFIRM_RAW: ${{ inputs.confirm }}
@@ -691,6 +692,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
       - name: Typo-guard
         env:
           CONFIRM_RAW: ${{ inputs.confirm }}
@@ -848,6 +850,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
       - name: Typo-guard
         env:
           CONFIRM_RAW: ${{ inputs.confirm }}
@@ -1062,6 +1065,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
       - name: Typo-guard + mode pin
         env:
           CONFIRM_RAW: ${{ inputs.confirm }}

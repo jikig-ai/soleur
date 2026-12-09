@@ -328,6 +328,14 @@ reset_env; run_mint apply false TF_VAR_doppler_token_tf=
 eq "R10 no provider token exits 1" "$RC" 1; has "R10b verdict" "$OUT" "verdict=no_provider_token"
 reset_env; run_mint apply false TF_VAR_doppler_token_tf="dp.pt.WRONG0123456789012345678901234567890"
 eq "R11 a rejected provider token fails closed" "$RC" 1; has "R11b verdict" "$OUT" "verdict=cf_token_unreadable"
+# #13626: a job that did not opt in to doppler-token-tf holds the infra-credentials loader's inert stand-in under both names. It
+# has the dp.pt. shape, so only a by-name refusal keeps it from Doppler (an opaque 401 as cf_token_unreadable). Concatenated
+# (cq-test-fixtures-synthesized-only); the value is the loader's literal.
+DTF_STANDIN_FIXTURE="dp.pt.""tierAplaceholderNotARealToken0000000000"
+reset_env; run_mint apply false DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
+eq "R10c the loader's withheld stand-in is refused by name before any Doppler call" "$RC|$(grep -c '^ARGV' "$TMP/stub.log")" "1|0"
+has "R10d verdict" "$OUT" "verdict=no_provider_token"
+has "R10e the refusal names the stand-in and the fix" "$OUT" "DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf; nothing was written. Fix: add \`doppler-token-tf: true\` to this job's infra-credentials step."
 reset_env; run_mint bogus false; eq "R12 an unknown mode is refused by the body too" "$RC" 1
 reset_env; run_mint apply false STUB_CF_TOKEN="a-different-token"; eq "R13 a Cloudflare 401 on the list fails closed" "$RC" 1; has "R13b verdict" "$OUT" "verdict=cf_list_failed"
 

@@ -82,6 +82,7 @@ jobs:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
           git-data-root-state-migrated: ${{ vars.GIT_DATA_ROOT_STATE_MIGRATED }}
+          doppler-token-tf: true
 
       - name: Extract R2 backend credentials
         env:
