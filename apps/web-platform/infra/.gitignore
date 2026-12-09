@@ -19,3 +19,6 @@ tfplan.txt
 # skipped — the grade-refused path. The glob covers both.
 tfplan-repush*
 tfplan-destroy
+# #12867 J-a: the push-apply SSH stage saved plan (graded by ci_key_rotation_gate, then applied). A binary plan
+# carries the state it was built from, so it never lands in the repo.
+ssh-stage.tfplan
