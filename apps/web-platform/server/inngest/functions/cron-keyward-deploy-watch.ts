@@ -48,10 +48,10 @@
  * trigger=<event name>, main_sha, event_id and events=[event:cause, ...]. It is
  * the positive signal a manual trigger is verified by: green means no
  * deploy_mismatch and no watch_blind (deploy_seen alone is still green). It goes
- * through this module's own pino instance at WARN (verdictLog), never the Inngest
- * ctx logger: the client passes no `logger:`, so ctx.logger is a ConsoleLogger
- * behind a ProxyLogger muted on memoization passes, and Vector's
- * `[transforms.app_container_warn_filter]` ships pino only at level >= 40 (see
+ * through this module's own pino instance at WARN (verdictLog), not the Inngest
+ * ctx logger, so the carrier test can pin one structured row at level 40.
+ * Vector's `[transforms.app_container_warn_filter]` drops JSON pino lines below
+ * level 40 and keeps non-JSON lines such as the ctx logger's console text (see
  * server/cert-reissue-marker.ts H-T1/H-T2, server/compound-promote-marker.ts).
  * Path: pino WARN -> container stdout -> journald (CONTAINER_NAME=soleur-web-platform)
  * -> Vector app_container_journald -> app_container_warn_filter -> pii_scrub_*

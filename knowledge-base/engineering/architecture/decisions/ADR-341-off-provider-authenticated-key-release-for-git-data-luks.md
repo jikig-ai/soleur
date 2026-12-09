@@ -75,7 +75,7 @@ The Ed25519 admin keys stay. A signature protects no confidentiality and every e
 
 ## Amendment 2026-12-09: dedicated Cloudflare account, workers.dev, suite and origin in the signed bytes (#13799)
 
-Plan: `knowledge-base/project/plans/archive/20261209-133220-2026-12-09-feat-keyward-dedicated-cloudflare-account-plan.md` (CTO rulings T1–T7, T1b, F1–F11, S1–S7 in the spec's `decision-challenges.md`). Measurements: the spec's `phase0-measurements.md`.
+Plan: `knowledge-base/project/plans/archive/20261209-133220-2026-12-09-feat-keyward-dedicated-cloudflare-account-plan.md` (CTO rulings T1–T7, T1b, F1–F11, S1–S7 in the spec's `decision-challenges.md`). Measurements: the spec's `phase0-measurements.md`. Spec: `knowledge-base/project/specs/archive/20261209-133220-feat-one-shot-13799-keyward-dedicated-cf-account/`.
 
 **Account.** keyward is deployed only to the dedicated account `ef4cdddb9aae42cb52055c99a4e8b912` ("Soleur Keyward", Workers Paid, sole member the founder, no account tokens until a deploy mints them). The id is a committed constant (`worker/src/config.js` `CF_ACCOUNT_ID`, the root's `local.cf_account_id`, the watcher's `KEYWARD_EXPECTED.account`; parity tests hold them equal). Doppler `prd_terraform` `KEYWARD_CF_ACCOUNT_ID`, written by `apps/web-platform/infra/keyward-account.tf`, is a tripwire that `deploy` compares against the constant, not a source of truth (T4). This removes every main-account member, token and user group from the custody set. It does not remove Cloudflare itself, the founder's Global API Key and dashboard sessions, or any user token with "All accounts" reach (none existed on 2026-12-09: all ten founder user tokens are scoped to the main account or one zone).
 

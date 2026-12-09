@@ -103,7 +103,7 @@ export const dopplerNames = (src) =>
   [
     ...src.matchAll(new RegExp(`\\b(?:dopplerGet|get)\\(\\s*${Q}[^"'\`]*${Q}\\s*,\\s*${Q}[^"'\`]*${Q}\\s*,\\s*${Q}([A-Za-z0-9_]+)${Q}\\s*\\)`, "g")),
     ...src.matchAll(new RegExp(`${Q}secrets${Q}\\s*,\\s*${Q}get${Q}\\s*,\\s*${Q}([A-Za-z0-9_]+)${Q}`, "g")),
-    ...src.matchAll(/\bdoppler\s+secrets\s+get\s+(?:(?:-[pc]|--project|--config)[ =]\S+\s+|--?[a-z-]+\s+)*["']?([A-Za-z0-9_]+)/g),
+    ...src.matchAll(/\bdoppler\s+secrets\s+get\s+(?:(?:-[pc]|--project|--config)[ =]\S+\s+|-(?!(?:[pc]|-project|-config)[ =])[a-z-]+\s+)*["']?([A-Za-z0-9_]+)/g),
   ].map((m) => m[1]).sort();
 const ACCT_NAME = /^[A-Za-z0-9_]*(?:ACCOUNT|ZONE)[A-Za-z0-9_]*$/i;
 // Environment reads whose name mentions an account or a zone (any case; `?.` included).

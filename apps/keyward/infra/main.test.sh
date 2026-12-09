@@ -153,13 +153,16 @@ PROVIDER_ATTRS = {
 # is RED, not hidden). workspace_key_prefix, a profile, a second endpoint or a
 # `cloud {}` block all fail. This file is the authority on the backend's
 # shape; apps/keyward/worker/test/infra-parity.test.js only ties these values
-# to keyward-admin's exported STATE_* constants.
+# to keyward-admin's exported STATE_* constants. The legacy account id and the
+# R2 host are split into adjacent literals here and in row 80, as
+# plugins/soleur/test/r2-legacy-endpoint-shrink.test.ts does for itself: this
+# file opens no backend, so it is not a member of that census (#13199).
 BACKEND_TYPE = "s3"
 BACKEND_PINNED = {
     "bucket": '"soleur-terraform-state"',
     "key": '"keyward/terraform.tfstate"',
     "region": '"auto"',
-    "endpoints": '{ s3 = "https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com" }',
+    "endpoints": '{ s3 = "https://4d5ba6f096b2686f' 'bdd404167dd4e125.r2.' 'cloudflarestorage.com" }',
     "skip_credentials_validation": "true",
     "skip_requesting_account_id": "true",
     "skip_metadata_api_check": "true",
@@ -976,7 +979,7 @@ mutate 76 'provider "cloudflare": base_url is not allowed' "$H"'sub("infra/main.
 mutate 77 'backend "s3": attribute workspace_key_prefix is not allowed' "$H"'sub("infra/main.tf", "    key                         = \"keyward/terraform.tfstate\"\n", "    key                         = \"keyward/terraform.tfstate\"\n    workspace_key_prefix        = \"ws:\"\n")'
 mutate 78 'backend "s3": key must be exactly' "$H"'sub("infra/main.tf", "    key                         = \"keyward/terraform.tfstate\"\n", "    # /*\n    key = \"keyward/other.tfstate\"\n    # */\n")'
 mutate 79 'backend "s3": region must be exactly' "$H"'sub("infra/main.tf", "    region                      = \"auto\"\n", "    region = " + "<" * 2 + "EOT\nauto\n    key = \"keyward/terraform.tfstate\"\nEOT\n")'
-mutate 80 'backend "s3": endpoints must be exactly' "$H"'sub("infra/main.tf", "endpoints                   = { s3 = \"https://4d5ba6f096b2686fbdd404167dd4e125", "endpoints                   = { s3 = \"https://0123456789abcdef0123456789abcdef")'
+mutate 80 'backend "s3": endpoints must be exactly' "$H"'sub("infra/main.tf", "endpoints                   = { s3 = \"https://4d5ba6f096b2686f" "bdd404167dd4e125", "endpoints                   = { s3 = \"https://0123456789abcdef0123456789abcdef")'
 mutate 81 "terraform: cloud is not allowed" "$H"'sub("infra/main.tf", "  required_version = \">= 1.7\"\n", "  required_version = \">= 1.7\"\n  cloud {\n    organization = \"x\"\n  }\n")'
 mutate 82 "cloudflare_account_token.keyward_watch: policies must be exactly" "$H"'sub("infra/tokens.tf", "resources = jsonencode({ \"com.cloudflare.api.account.${local.cf_account_id}\" = \"*\" })", "resources = jsonencode({ (join(\".\", [\"com.cloudflare.api\", \"account\", local.cf_account_id])) = \"*\" })")'
 mutate 83 "cloudflare_account_token.keyward_watch: policies must be exactly" "$H"'sub("infra/tokens.tf", "resources = jsonencode({ \"com.cloudflare.api.account.${local.cf_account_id}\" = \"*\" })", "resources = jsonencode({ \"com.cloudflare.api.account.${local.cf_account_id}\" = \"*\", \"com.cloudflare.api.user.x\" = \"*\" })")'

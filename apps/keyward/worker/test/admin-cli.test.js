@@ -1913,7 +1913,7 @@ describe("keyward-admin checkout checks (CTO D8)", () => {
     ["unmerged (M)", "M package.json"],
   ])("a tracked file whose index bits hide edits refuses: %s", async (_, line) => {
     const w = deployWorld({ run: { "git ls-files": () => ({ status: 0, stdout: `H a.txt\n${line}\nH b.txt\n` }) } });
-    await expect(deployCore({}, w.d)).rejects.toThrow(new RegExp(`index bits that hide local edits[^]*${line.replace(/[.]/g, "\\.")}`));
+    await expect(deployCore({}, w.d)).rejects.toThrow(new RegExp(`index bits that hide local edits[^]*${line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
     expect(existsSync(w.deployFile)).toBe(true);
   });
 });

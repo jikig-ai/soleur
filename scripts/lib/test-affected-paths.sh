@@ -997,6 +997,17 @@ AFFECTED_TESTS_SCRIPTS_DESTROY_GUARD_COUNTER_WEB_PLATFORM_PATHS=(
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
   "tests/scripts/test-destroy-guard-counter-web-platform.sh"
 )
+# tests/scripts/test-keyward-mint-browser.sh (#13799): the pinned mint/revoke bodies and their manifest under
+# apps/keyward/bin/, the README that cites the sink pin, the archived p5 sink and its pin, and the archived
+# phase0-measurements.md that the LEGACY parity row reads.
+AFFECTED_TESTS_SCRIPTS_KEYWARD_MINT_BROWSER_PATHS=(
+  "apps/keyward/bin/"
+  "apps/keyward/README.md"
+  "knowledge-base/project/specs/archive/20261127-221105-feat-one-shot-12931-phase5-token-remint/"
+  "knowledge-base/project/specs/archive/20261209-133220-feat-one-shot-13799-keyward-dedicated-cf-account/phase0-measurements.md"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+  "tests/scripts/test-keyward-mint-browser.sh"
+)
 AFFECTED_TESTS_SCRIPTS_INNGEST_HOST_SHAPE_GATE_PATHS=(
   ".github/workflows/apply-web-platform-infra.yml"  # tests/scripts/test-inngest-host-shape-gate.sh:3
   "scripts/lib/test-affected-paths.sh"  # THIS FILE

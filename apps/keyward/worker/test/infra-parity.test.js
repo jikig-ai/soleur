@@ -153,7 +153,7 @@ describe("extractors (harness rows)", () => {
     expect([hclAttr(b, "key"), hclAttr(b, "region")]).toEqual([["real"], ["<<heredoc>>"]]);
   });
   test("a `#` or `/*` inside a string (interpolation included) is not a comment", () => {
-    expect(stripHcl(`a = "x # y" # c\nb = "\${f("/*")}" /* c */\n`)).toBe(`a = "x # y" \nb = "\${f("/*")}"  \n`);
+    expect(stripHcl('a = "x # y" # c\nb = "${f("/*")}" /* c */\n')).toBe('a = "x # y" \nb = "${f("/*")}"  \n');
   });
   test("attributes in another block are not read", () => {
     const t = `resource "x" "a" {\n  url = "https://a"\n}\nresource "x" "b" {\n  url = "https://b"\n}\n`;

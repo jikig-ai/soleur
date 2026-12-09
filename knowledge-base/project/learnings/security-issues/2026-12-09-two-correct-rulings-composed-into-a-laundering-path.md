@@ -1,10 +1,11 @@
 ---
-title: Two correct rulings composed into a laundering path, and the log line the plan read never shipped
+title: Two correct rulings composed into a laundering path, and a log-line verdict nobody measured
 date: 2026-12-09
 category: security-issues
 module: keyward
 tags: [keyward, review, fix-round, state-guard, observability, test-design]
-issues: [13799, 13809, 13822]
+issues: [13799, 13822]
+pr: 13809
 ---
 
 # Learning: two correct rulings composed into a laundering path
@@ -21,11 +22,16 @@ class, reintroduced by the code that fixed it:
    own. Together they let a preflight whose state check REFUSED publish the foreign ETag as `etag`.
    The recovery text then named that line as a trusted record, so Guard 6 could be bypassed through
    its own recovery instructions. That is the same laundering that D1 had closed.
-2. **The read path never reached the sink.** The watcher's `keyward_watch_verdict` line, which the
-   plan's Step 5 reads from Better Stack, went through the Inngest ctx logger at INFO. That logger is
-   muted on replay, and Vector ships pino only at level ≥ 40. A missing line counts as "not
-   measured", so Step 5 could never pass. It failed safe, but it blocked the post-merge sequence.
-   This is the fourth occurrence of the class in this repo.
+2. **A read path was judged by a mechanism nobody measured.** The watcher's `keyward_watch_verdict`
+   line, which the plan's Step 5 reads from Better Stack, went through the Inngest ctx logger at
+   INFO. Review said it would never arrive: the logger is muted on replay, and Vector ships pino only
+   at level ≥ 40. Both halves were wrong, and a later fix-round seat refuted them from the code. The
+   ProxyLogger mutes only during memoization, so each line prints once per run.
+   `app_container_warn_filter` applies the level cut only to lines that parse as JSON and keeps the
+   ctx logger's console text; `apps/web-platform/server/inngest/client.ts` passes no `logger:` for
+   exactly that reason. The drop class is real for JSON pino below level 40, which is what the three
+   earlier occurrences were. The move to a module pino logger at WARN stays, because a test can pin
+   one structured row at level 40.
 3. **The unit was pinned and the wiring was not.** The errored.tfstate recovery hint was tested only
    where the test passed `infra` itself. Because `infra` defaulted to null, deleting it at the
    deploy call site stayed green.
@@ -78,8 +84,9 @@ differently (`liveEtag`, not `etag`).
    SendMessage. **Prevention:** the lead checks for the WROTE line on every completion, as it did
    here.
 7. **The fix rounds reintroduced their own classes (the five P2s above).** Recovery: fix round 3
-   plus a 2-seat verification, both clean. **Prevention:** an INFO/ctx-logger read path is now a P1
-   check in `observability-coverage-reviewer.md`. For ruling composition, the fix-round brief asks
+   plus a 2-seat verification, both clean. **Prevention:** a JSON pino read path below level 40 is now a
+   P1 check in `observability-coverage-reviewer.md`; its first wording also flagged ctx-logger lines,
+   and the next fix round corrected it after measuring the filter. For ruling composition, the fix-round brief asks
    seats to check every value a recovery message tells the operator to trust against the verdict
    that produced it.
 
