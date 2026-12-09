@@ -1,0 +1,176 @@
+/**
+ * The iron-proxy harness of the conformance table (#11637 PR-3b1; CTO F67, F84, F88, F98, F103; plan item 4, task 5.3). Each
+ * `RequestSpec` goes the way iron-proxy carries it:
+ *
+ *   1. `route()` on the CONNECT target. `forwarder` -> the forwarder streams the request unchanged to the upstream: no hook
+ *      call, no credential stage, no `body()` (row 6). The router is the adapter's own `route.ts`.
+ *   2. `injector` -> a `TransformRequestRequest` built as iron-proxy's wire would carry it: the header map (one key per name as
+ *      sent, every value in order), `request.host`, `request.url` (the request-target), `context.tunnel.target` (the CONNECT
+ *      target; no tunnel when there is none), `context.sni` (`""` when none), the body bytes. It is encoded and decoded through
+ *      the vendored `transform.proto` with the PR-3b2 server's proto-loader options, so the adapter sees what proto3 delivers.
+ *      iron-proxy cuts a body at `VEND_BODY_CAP_BYTES + 1` (F71), which is the only way its wire says "incomplete": a spec
+ *      with `complete: false` is carried as a body cut at cap + 1, a longer body is cut there too.
+ *   3. `handleTransformRequest` over the REAL `createInterceptor(world.deps, world.session, IRON_PROXY_CAPABILITIES)`, wrapped
+ *      with `withDecideFault` (row 31). The response is encoded and decoded through the proto too.
+ *   4. CONTINUE -> iron-proxy forwards `modified_request` when set, else its original request, through `fakeSecrets` (the
+ *      secrets transform, only after CONTINUE) and `fakeUpstream`. REJECT -> the client gets the response: nothing forwarded.
+ *
+ * The decoded message's `request.body` is a counting getter over the world's body source, whose second read returns the
+ * row's `secondBody` (row 46): the adapter must read it once and forward exactly those bytes (F98).
+ *
+ * What the wire loses: a REJECT carries only status, content type and body; a CONTINUE carries no class or approval id. The
+ * reply is read from the wire; outcome, reason, subreason, class and approval id from the verdict `decide()` resolved (a
+ * recorder between the adapter and the interceptor). A REJECT with no deny/pending verdict behind it (a `decide()` that
+ * rejected, a passthrough at the injector) is the adapter's internal refusal: `deny` / `internal`. The wire decides which:
+ * a CONTINUE is reported `inject` whatever the verdict was, so an adapter that CONTINUEs a refusal is seen.
+ *
+ * It imports no row expectation: only the world, the core's public module, and the adapter.
+ */
+import path from "node:path";
+
+import * as protoLoader from "@grpc/proto-loader";
+
+import { createInterceptor, VEND_BODY_CAP_BYTES, type BrokerReply, type BrokerVerdict, type Interceptor } from "@/server/credential-broker/intercept";
+import { handleTransformRequest, IRON_PROXY_CAPABILITIES } from "@/server/egress-adapters/iron-proxy/handler";
+import { route } from "@/server/egress-adapters/iron-proxy/route";
+import {
+  TransformAction,
+  type HeaderValues,
+  type HttpRequest,
+  type TransformRequestRequest,
+  type TransformRequestResponse,
+} from "@/server/egress-adapters/iron-proxy/types";
+
+import {
+  fakeSecrets,
+  fakeUpstream,
+  runScript,
+  summarize,
+  withDecideFault,
+  type Carrier,
+  type CarrierResult,
+  type ForwardedRequest,
+  type Harness,
+  type RequestSpec,
+  type World,
+} from "./world";
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The wire: the vendored proto, decoded as the PR-3b2 gRPC server will decode it (types.ts's options)
+// ---------------------------------------------------------------------------------------------------------------------------
+
+const PROTO = path.join(path.dirname(new URL(import.meta.url).pathname), "..", "..", "..", "server", "egress-adapters", "iron-proxy", "transform.proto");
+const METHOD = (() => {
+  const pkg = protoLoader.loadSync(PROTO, { keepCase: true, enums: Number, longs: String, defaults: true });
+  const service = pkg["transform.v1.TransformService"] as protoLoader.ServiceDefinition;
+  return service.TransformRequest as protoLoader.MethodDefinition<TransformRequestRequest, TransformRequestResponse>;
+})();
+
+/** One request through the wire: encoded by the sender, decoded by the hook server. */
+const overWire = (msg: TransformRequestRequest): TransformRequestRequest => METHOD.requestDeserialize(METHOD.requestSerialize(msg));
+/** The hook's answer back to iron-proxy. */
+const answerOverWire = (res: TransformRequestResponse): TransformRequestResponse => METHOD.responseDeserialize(METHOD.responseSerialize(res));
+
+/** The header list as iron-proxy's map carries it: one key per name as sent, every value in order. */
+function headerMap(headers: ReadonlyArray<readonly [string, string]>): Record<string, HeaderValues> {
+  const map: Record<string, HeaderValues> = {};
+  for (const [name, value] of headers) (map[name] ??= { values: [] }).values?.push(value);
+  return map;
+}
+
+/** The map back to the list a forwarded request carries (map order, then value order). */
+function headerList(map: Record<string, HeaderValues> | undefined): Array<readonly [string, string]> {
+  return Object.entries(map ?? {}).flatMap(([name, hv]) => (hv?.values ?? []).map((v) => [name, String(v)] as const));
+}
+
+/** What iron-proxy buffers and sends: at most cap + 1 bytes; an incomplete read is a body cut there (F71). */
+function wireBytes(bytes: Uint8Array, complete: boolean): Uint8Array {
+  const cut = VEND_BODY_CAP_BYTES + 1;
+  if (bytes.length >= cut) return bytes.slice(0, cut);
+  if (complete) return bytes;
+  const out = new Uint8Array(cut);
+  out.set(bytes);
+  return out;
+}
+
+function encodeRequest(spec: RequestSpec, body: Uint8Array): TransformRequestRequest {
+  return {
+    context: { sni: spec.sni ?? "", tunnel: spec.connectTarget === null ? null : { target: spec.connectTarget } },
+    request: { method: spec.method, url: spec.requestTarget, headers: headerMap(spec.headers), body, host: spec.host, remote_addr: "10.0.0.2:41000" },
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// The carrier
+// ---------------------------------------------------------------------------------------------------------------------------
+
+/** Reads every field but `body` (never the counting getter): the forwarded body is given. */
+function forwardedOf(req: HttpRequest, body: Uint8Array): ForwardedRequest {
+  return { method: String(req.method ?? ""), host: String(req.host ?? ""), requestTarget: String(req.url ?? ""), headers: headerList(req.headers), body };
+}
+
+function ironProxyCarrier(world: World): Carrier {
+  const interceptor = withDecideFault(world, createInterceptor(world.deps, world.session, IRON_PROXY_CAPABILITIES));
+  return {
+    async send(spec: RequestSpec): Promise<CarrierResult> {
+      if (route(spec.connectTarget) === "forwarder") {
+        fakeUpstream({ method: spec.method, host: spec.host, requestTarget: spec.requestTarget, headers: spec.headers, body: world.rawBody(spec) });
+        return summarize({ outcome: "passthrough" });
+      }
+
+      const msg = overWire(encodeRequest(spec, wireBytes(spec.body, spec.complete)));
+      const body: Uint8Array = msg.request?.body ?? new Uint8Array(0); // the bytes proto3 delivered
+      // The body field, read through the world's counting source; a second read returns the row's `secondBody` (F98, row 46).
+      const count = world.bodySource(spec);
+      let reads = 0;
+      Object.defineProperty(msg.request as HttpRequest, "body", {
+        enumerable: true,
+        configurable: true,
+        get: () => {
+          reads++;
+          void count();
+          return reads > 1 && spec.secondBody ? new Uint8Array(spec.secondBody) : body;
+        },
+      });
+
+      // The verdict `decide()` resolved for THIS request (rows 35 and 41 run two at once); null when it rejected.
+      const seen: { verdict: BrokerVerdict | null } = { verdict: null };
+      const recorder: Pick<Interceptor, "decide"> = { decide: async (req) => (seen.verdict = await interceptor.decide(req)) };
+      const res = answerOverWire(await handleTransformRequest(recorder, msg));
+      const verdict = seen.verdict;
+
+      if (res.action === TransformAction.TRANSFORM_ACTION_CONTINUE) {
+        // iron-proxy forwards `modified_request` when set, else the request it holds (the bytes it buffered and sent).
+        const forwarded = res.modified_request
+          ? forwardedOf(res.modified_request, res.modified_request.body ?? new Uint8Array(0))
+          : forwardedOf(msg.request ?? {}, body);
+        fakeUpstream(fakeSecrets(forwarded, { continued: true }));
+        return {
+          outcome: "inject",
+          reason: null,
+          subreason: null,
+          class: verdict?.outcome === "inject" ? verdict.class : null,
+          approvalId: verdict?.outcome === "inject" ? verdict.approvalId : null,
+          reply: null,
+        };
+      }
+      if (res.action !== TransformAction.TRANSFORM_ACTION_REJECT) throw new Error(`iron-proxy harness: unknown action ${String(res.action)}`);
+
+      const contentType = res.response?.headers?.["content-type"]?.values ?? [];
+      if (contentType.length !== 1) throw new Error(`iron-proxy harness: a REJECT carries ${contentType.length} content-type values`);
+      const [type] = contentType;
+      if (type !== "application/json" && type !== "text/plain") throw new Error(`iron-proxy harness: a REJECT with content-type ${type}`);
+      const replyBody = Buffer.from(res.response?.body ?? new Uint8Array(0)).toString("utf8");
+      const reply: BrokerReply = { status: Number(res.response?.status_code), contentType: type, body: replyBody };
+      if (verdict?.outcome === "deny" || verdict?.outcome === "pending") return { ...summarize(verdict), reply };
+      return { outcome: "deny", reason: "internal", subreason: null, class: null, approvalId: null, reply };
+    },
+  };
+}
+
+export const harness: Harness = {
+  name: "iron-proxy",
+  capabilities: IRON_PROXY_CAPABILITIES,
+  kind: "adapter",
+  run: (input) => runScript(input, (world) => ironProxyCarrier(world)),
+};

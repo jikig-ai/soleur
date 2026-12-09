@@ -28,10 +28,14 @@ import { safeVendFields, VEND_REASONS } from "@/server/credential-broker/vend-au
 
 import { CASES, OPERATOR_ROW_IDS, type ConformanceRow } from "./cases";
 import { coreHarness, harness as coreHarnessInstance } from "./harness-core";
+import { harness as ironProxyHarness } from "./harness-iron-proxy";
 import type { Harness, HarnessObservation, RowInput } from "./world";
 
 /** Every registered harness, by file. Asserted equal to the `harness-*.ts` files on disk. */
-const HARNESSES: ReadonlyArray<{ file: string; harness: Harness }> = [{ file: "harness-core.ts", harness: coreHarnessInstance }];
+const HARNESSES: ReadonlyArray<{ file: string; harness: Harness }> = [
+  { file: "harness-core.ts", harness: coreHarnessInstance },
+  { file: "harness-iron-proxy.ts", harness: ironProxyHarness },
+];
 
 const DIR = path.dirname(new URL(import.meta.url).pathname);
 const SEED = Number(process.env.CONFORMANCE_SEED ?? 11637);

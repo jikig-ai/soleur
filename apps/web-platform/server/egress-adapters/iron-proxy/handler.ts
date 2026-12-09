@@ -1,30 +1,26 @@
 /**
- * The iron-proxy transform hook, in process (#11637 PR-3b1; CTO F67, F84, F88, F98): a decoded `TransformRequestRequest` in,
- * a `TransformRequestResponse` out. The gRPC server, mTLS, the socket and the router-credential check are PR-3b2's.
+ * The iron-proxy transform hook, in process (#11637 PR-3b1; CTO F67, F84, F88, F98, F103): a decoded `TransformRequestRequest`
+ * in, a `TransformRequestResponse` out. The gRPC server, mTLS, the socket and the router-credential check are PR-3b2's.
  *
  * - `inject` -> CONTINUE. When a header named in `stripHeaders` (lowercased, `_` read as `-`, trimmed) is present, the
  *   response carries `modified_request`: the original request minus those headers, its body the very bytes `body()` returned
  *   (adapter obligations 2 and 4). Otherwise no `modified_request`, and iron-proxy forwards the original. The credential is
  *   iron-proxy's secrets transform's to attach, after this hook and only on CONTINUE; no verdict carries one (obligation 3).
  * - `deny`, `pending` -> REJECT with the core's reply: status, `content-type`, body.
- * - `passthrough` -> REJECT with `INTERNAL_REPLY`: the router sends only inject-host tunnels to the injector, so a passthrough
- *   here means the router and the core disagree, and the request must not reach the credential stage (F88).
- * - A `decide()` that rejects or throws, or an outcome this adapter does not know -> REJECT with `INTERNAL_REPLY` (F88).
+ * - `passthrough` -> REJECT with the core's `internalReply(request.host)`: the router sends only inject-host tunnels to the
+ *   injector, so a passthrough here means the router and the core disagree, and the request must not reach the credential
+ *   stage (F88).
+ * - A `decide()` that rejects or throws, or an outcome this adapter does not know -> REJECT with the core's
+ *   `internalReply(request.host)` (F88, F103). The adapter renders no reply of its own: every reply the client sees is the
+ *   core's (403, JSON on the API hosts, text/plain otherwise; the fault is carried by reason `internal`, not by the status).
  */
-import type { BrokerReply, CarrierCapabilities, Interceptor } from "@/server/credential-broker/intercept";
+import { internalReply, type BrokerReply, type CarrierCapabilities, type Interceptor } from "@/server/credential-broker/intercept";
 
 import { fromTransformRequest } from "./translate";
 import { TransformAction, type HeaderValues, type HttpRequest, type TransformRequestRequest, type TransformRequestResponse } from "./types";
 
 /** What iron-proxy vouches for (F84): the CONNECT target, the terminated SNI, and every header value in order. */
 export const IRON_PROXY_CAPABILITIES: Readonly<CarrierCapabilities> = Object.freeze({ connect: true, sni: true, duplicateHeaders: true });
-
-/** The adapter's own refusal, when the core gave no usable verdict. Names no reason and no request detail. */
-export const INTERNAL_REPLY: Readonly<BrokerReply> = Object.freeze({
-  status: 500,
-  contentType: "text/plain",
-  body: "The credential broker could not decide this request, so it was not sent. Retry it; if this repeats, report it.\n",
-});
 
 const normalizeHeaderName = (name: string) => name.trim().toLowerCase().replace(/_/g, "-");
 
@@ -74,9 +70,10 @@ export async function handleTransformRequest(interceptor: Pick<Interceptor, "dec
       case "pending":
         return reject(verdict.reply);
       default:
-        return reject(INTERNAL_REPLY);
+        return reject(internalReply(msg.request?.host ?? ""));
     }
   } catch {
-    return reject(INTERNAL_REPLY);
+    // Silent in process by design (PR-3b1 runs only in tests); PR-3b2 must mirror this catch to Sentry (cq-silent-fallback-must-mirror-to-sentry, F103).
+    return reject(internalReply(msg.request?.host ?? ""));
   }
 }
