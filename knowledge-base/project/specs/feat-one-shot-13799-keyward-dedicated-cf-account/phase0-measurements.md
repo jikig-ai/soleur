@@ -38,3 +38,13 @@ Ten user tokens; every one is scoped to the main account or to one zone. None ha
 - `tokens/verify` on the dedicated account: id8 `68a4a2cb`, active.
 - F3: with Workers Scripts Read only, `GET /accounts/{id}/workers/subdomain` answered 200 `success:true`, so the watcher's `account_subdomain` check stays (`CHECK_ACCOUNT_SUBDOMAIN = true`). `workers/scripts` 200; `pages/projects` 403 (expected: no Pages Read on this token).
 - `keyward-revoke.js` deleted it: `{"status":200,"success":true,"remaining":[]}`. `tokens/verify` then answered 401, and the file was removed with `shred -u`.
+
+## PQ evidence (addendum, 2026-12-09, PR #13809 review)
+
+Collected here because the PQ measurements were recorded in other files, not in this one. The raw command output of these probes was not kept; each line below names where it is recorded.
+
+- `openssl s_client -groups X25519MLKEM768` (OpenSSL 4.1.1) to `workers.dev` and to `keyward.soleur-keyward.workers.dev`: `Negotiated TLS1.3 group: X25519MLKEM768`, certificate verified. Source: the plan, "Measurements taken in this session".
+- `curl --curves X25519MLKEM768 https://keyward.soleur-keyward.workers.dev/health`: `error code: 1042`, HTTP 404 (no Worker yet). `curl --curves X25519` (a classical group) also connected, so the edge accepts classical clients. Source: the plan, same section.
+- `GET https://keyward.soleur-keyward.workers.dev/cdn-cgi/trace` returned `kex=X25519MLKEM768` and `tls=TLSv1.3` from Bun 1.4.5 `fetch` and from curl 8.23 / OpenSSL 4.1.1 with `--curves X25519MLKEM768`. Source: the ledger row's `pqc_evidence` (`scripts/encryption-posture-ledger.json`, connection `operator machine -> keyward.soleur-keyward.workers.dev`) and the ADR-341 amendment's PQ paragraph. The `h=` line and the full trace body: not recorded.
+- The same edge answered a request made with `--tls-max 1.2`, so the server floor is TLS 1.2. Source: the same `pqc_evidence`. The exact command line, the negotiated cipher and the HTTP status of that request: not recorded. This measurement is why F7's fallback fired (`classical-exception`, decision-challenges F7-note).
+- Account-subdomain read: with Workers Scripts Read only, `GET /accounts/{id}/workers/subdomain` answered 200 `success:true` (section 3.5 above). Because it measured 200, the watcher's `CHECK_ACCOUNT_SUBDOMAIN` flag, which existed only to switch the read off on a 403, was removed along with its skipped test, and the watcher reads the account subdomain on every run.

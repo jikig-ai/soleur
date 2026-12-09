@@ -9,7 +9,7 @@ lane: cross-domain
 
 # Tasks: keyward dedicated Cloudflare account (#13799)
 
-Derived from the post-review, post-deepen plan. Rulings: `decision-challenges.md` (T1-T9, T1b, T2b, F2-F11, S1-S7). Never read `admin-full.key`, `admin-lock.key` or `age-identity.txt`. Operator-typed acts (`deploy`, `window`, `arm`, `ack-recovery`) are never run by an agent.
+Derived from the post-review, post-deepen plan. Rulings: `decision-challenges.md` (T1-T9, T1b, T2b, F2-F11, S1-S7, review D1-D8). Never read `admin-full.key`, `admin-lock.key` or `age-identity.txt`. Operator-typed acts (`deploy`, `window`, `arm`, `ack-recovery`) are never run by an agent.
 
 ## Phase 0 - Preconditions (agent; read-only except 0.1 subdomain registration)
 
@@ -47,16 +47,16 @@ Derived from the post-review, post-deepen plan. Rulings: `decision-challenges.md
 - [x] 2.1 ADR-341 Amendment 2026-12-09 via `soleur:architecture` (T1-T7, T1b, F2-F7, residuals incl. T2a, T3 state custody, ORIGIN lockstep, Doppler tripwire).
 - [x] 2.2 C4: `cloudflare` description (three accounts), `founder -> cloudflare`, `api -> cloudflare`, comment near `model.c4:907`; regenerate `model.likec4.json`; run the C4 tests and `c4-count-parity.test.sh`.
 - [x] 2.3 `apps/keyward/README.md`: token permissions (no zone grant), watcher token line, past-tense custody sentence, mint procedure.
-- [x] 2.4 Ledger: operator-machine row `pqc_kex: "hybrid-mlkem"` with the 2026-12-09 evidence (fallback `classical-exception`); watcher row; envelopes row; `lint-encryption-posture.py --repo-sweep`.
+- [x] 2.4 Ledger: operator-machine row `pqc_kex: "hybrid-mlkem"` with the 2026-12-09 evidence (fallback `classical-exception`; the fallback fired: the lint requires min TLS 1.3 for `hybrid-mlkem` and the edge accepts TLS 1.2, so the row is `classical-exception`, F7-note); watcher row; envelopes row; `lint-encryption-posture.py --repo-sweep`.
 - [x] 2.5 `expenses.md` keyward row (Workers Paid, $5, active, renewal, lapse alert owner); account-migration runbook table.
 - [x] 2.6 Issues: comments on #13779 (trigger, list-shape test) and #13762 (`host_suite` before first enrollment); watch-token expiry reminder; founder-token narrowing issue as a blocker of #13762 (if any).
 
 ## Phase 3 - Mint body and rehearsal (agent; no write-capable token minted in this PR)
 
 - [x] 3.0 Never call the Playwright network, console, snapshot or screenshot tools on a Cloudflare token page.
-- [x] 3.1 `apps/keyward/bin/keyward-mint.js` modeled on `p5-mint.js`: pinned account, three name shapes with exact group sets, expiry now+1h..now+2d, same-name refusal, Node-side `page.request` POST, policy read-back, sink hand-off (`maxRedirects: 0`), re-list/DELETE/re-list cleanup, returns only `id8` and status.
+- [x] 3.1 `apps/keyward/bin/keyward-mint.js` modeled on `p5-mint.js`: pinned account, three name shapes with exact group sets, expiry now+1h..now+1d (cap lowered from 2 days by CTO ruling D6), same-name refusal, Node-side `page.request` POST, policy read-back, sink hand-off (`maxRedirects: 0`), re-list/DELETE/re-list cleanup, returns only `id8` and status.
 - [x] 3.2 `apps/keyward/bin/keyward-revoke.js` modeled on `p5-revoke.js` (delete by id, re-list).
-- [x] 3.3 `apps/keyward/bin/keyward-mint.sha256`; check archived `p5-sink.py` against `67d960eb…94a` and run it in place.
+- [x] 3.3 `apps/keyward/bin/keyward-browser.sha256`; check archived `p5-sink.py` against `67d960eb…94a` and run it in place.
 - [x] 3.4 `tests/scripts/test-keyward-mint-browser.sh` (stub page refusing in-page writes; Guard 5 rows); register in `scripts/test-all.sh`.
 - [x] 3.5 Rehearsal: strict registration check; mint `keyward-rehearsal-<yyyymmdd>` (Workers Scripts Read, 1 day) via `browser_run_code_unsafe` into the sink; `tokens/verify` status only; F3 subdomain read (200 keep, 403 drop); revoke by id; re-list clean; shred.
 - [x] 3.6 Roll on doubt: any token-shaped tool result revokes at once.
@@ -70,10 +70,11 @@ Derived from the post-review, post-deepen plan. Rulings: `decision-challenges.md
 ## Post-merge (one follow-through issue, operator-bootstrap protocol)
 
 - [ ] 5.0 `apply-web-platform-infra.yml` green on the merge commit.
-- [ ] 5.1 Agent pre-mint gate (Doppler key, `pqPreflight`, `gitPreflight`).
-- [ ] 5.2 Operator types one go; agent mints `keyward-deploy-<date>` and `keyward-minter-<date>` (1 day each) with `keyward-mint.js`.
-- [ ] 5.3 Operator types `deploy` and confirms `deploy keyward`.
-- [ ] 5.4 Agent revokes both tokens with `keyward-revoke.js` after every attempt; re-list shows only the watch token; a partial apply is retried as a new attempt.
-- [ ] 5.5 Agent runs the web-platform redeploy and `soleur:trigger-cron`; green = no `deploy_mismatch`, no `watch_blind`.
+- [ ] 5.0a Operator types its own go naming `0fe6ae8e` (`keyward-deploy`) and `bfc6ab6d` (`keyward-minter`); agent revokes both on the main account with `keyward-revoke.js` legacy mode and re-lists; then deletes `~/.config/keyward/deploy-token` with `shred -u`, never reading it (D3).
+- [ ] 5.1 Agent runs `bun --no-env-file apps/keyward/bin/keyward-admin.ts preflight`; exit 0 continues, 1 refused or 2 could-not-measure stops before any mint; the JSON line goes into the follow-through issue (D7).
+- [ ] 5.2 Operator types one go naming six acts: mint `keyward-deploy-<date>`, mint `keyward-minter-<date>` (each `expires_on` now+6h) into `$XDG_RUNTIME_DIR/keyward/{deploy,minter}-token`; revoke both; `gh workflow run web-platform-release.yml -f bump_type=patch`; the trigger-cron fire (D5, D6).
+- [ ] 5.3 Operator types `KEYWARD_DEPLOY_TOKEN_FILE="$XDG_RUNTIME_DIR/keyward/deploy-token" bun --no-env-file apps/keyward/bin/keyward-admin.ts deploy --minter-token-file "$XDG_RUNTIME_DIR/keyward/minter-token"` and confirms `deploy keyward`; agent re-runs `preflight` and posts the state ETag, `lastModified` and time to the follow-through issue (D2, D8).
+- [ ] 5.4 Agent checks both token files are gone, then revokes both by id8 with `keyward-revoke.js` after every attempt; re-list shows exactly one `keyward-*` entry, `keyward-deploy-watch (read-only)`; a partial apply is retried as a new attempt (D6).
+- [ ] 5.5 Agent runs the release run (watched to green), then `soleur:trigger-cron`; green = a `keyward_watch_verdict verdict=green` line in Better Stack after the trigger and no Sentry `component:keyward` `deploy_mismatch`/`watch_blind` event after it; no line = not measured.
 - [ ] 5.6 Operator: signed `status`, then `lock`/`arm` round trip (act-1 6.4-6.5).
-- [ ] 5.7 T7a revoke main-account keyward tokens; T7b narrow founder user tokens; billing contact, renewal alert owner and 2FA recovery recorded (all block the first `prd` window).
+- [ ] 5.7 T7b narrow founder user tokens (none found in Phase 0.3); billing contact, renewal alert owner and 2FA recovery recorded (all block the first `prd` window).

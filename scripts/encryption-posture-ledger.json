@@ -903,7 +903,7 @@
     "pqc_exception": {
      "justification": "Cloudflare offers no PQ-only switch for a workers.dev hostname and a Worker cannot read the negotiated group, so fail-closed PQ is a client property; deploy and smoke enforce it, ordinary admin calls rely on the runtime default (ADR-341 amendment 2026-12-09).",
      "tracking_issue": "#13762",
-     "reevaluate_when": "every admin call refuses a non-X25519MLKEM768 handshake (slice B's pinned client, #13762) or expires_on is reached",
+     "reevaluate_when": "the keyward workers.dev edge enforces a TLS 1.3 minimum (re-probed with curl --tls-max 1.2 at each Workers Paid renewal, monthly, next 2027-01-09), or keyward-admin pins X25519MLKEM768 on every admin call (would reverse CTO ruling T6), or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }

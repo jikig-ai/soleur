@@ -14,7 +14,8 @@
 - Tokens: read-only rehearsal only in this PR; deploy token and minter minted per deploy (1-day), revoked after every attempt, captured through the pinned sink.
 - State stays on legacy R2 bucket until #13199; deploy refuses state it did not write.
 - Account id pinned in code and Terraform; KEYWARD_CF_ACCOUNT_ID Doppler key is a deploy-time tripwire; watcher reads pinned account, no zones check.
-- PQ TLS measured pre- and post-apply from the CLI; ledger moves to hybrid-mlkem; Ref #13762.
+- PQ TLS measured pre- and post-apply from the CLI; ledger row is classical-exception (F7's fallback fired: the lint requires min TLS 1.3 for hybrid-mlkem and the edge accepts TLS 1.2); Ref #13762.
+- Review (2026-12-09): CTO rulings D1-D8 in decision-challenges.md (state pin semantics and printed ETag, main-account revoke at Step 0.5, six-act typed go, 1-day token cap with unlink, `keyward-admin preflight`, repo trust boundary).
 
 ### Components Invoked
 - soleur:plan, soleur:plan-review, soleur:deepen-plan, CTO (3 batches), COO, CLO, CPO, terraform-architect, review panel, security-sentinel, user-impact-reviewer.
