@@ -95,8 +95,9 @@ variable "web_hosts" {
   # probe/monitor — uptime is now monitored at app.soleur.ai, see uptime-alerts.tf.)
   # Keyed role fields (#9421 Part 2a, ADR-327): every role a host holds is a field here, never a
   # `key == "web-N"` predicate, so a new host is one map entry. lb_weight is the host's declared GA
-  # pool weight (a gated drain can only lower it, cloudflare-lb.tf); exactly one host carries each of
-  # luks_monitor_profile = "primary" and tunnel_connector (ADR-114 I1). The ssh. ingress target is not a field here:
+  # pool weight (a gated drain can only lower it, cloudflare-lb.tf); exactly one host carries
+  # luks_monitor_profile = "primary". The tunnel connector is not a field here: var.tunnel_connector_holders below
+  # names its holders (#12867 C-a, F11). The ssh. ingress target is not a field either:
   # it is local.jump_holder in tunnel.tf (#12867 J-a), which names a web_hosts key or "bastion", so no key may be "bastion".
   # luks_monitor_profile is not yet wired into a host: cloud-init.yml writes LUKS_MONITOR_PROFILE=standby
   # for every birth, and web-1, the primary, is never re-born. The PR that first births a primary wires it
@@ -108,7 +109,6 @@ variable "web_hosts" {
     server_type          = optional(string, "cx33")
     lb_weight            = optional(number, 0)
     luks_monitor_profile = optional(string, "standby")
-    tunnel_connector     = optional(bool, false)
   }))
   # web-2 RE-ADDED 2026-07-24 as a FRESH cattle out-of-band standby (ADR-143, #6459) — a
   # different host from the fsn1/10.0.1.11 warm standby RETIRED 2026-07-17 (#6538, which cost
@@ -194,12 +194,12 @@ variable "web_hosts" {
   # intermittently from the 2026-11-08 serve flip (#12167) until the 2026-11-18T14:08:06Z drain (run 44320672915; windows: ADR-143 2026-12-02 marker), then left the pool when the pool left the configuration (#12931): a
   # Soleur-account GA LB pool holds it at weight 0 since 2026-12-02 (#12983; lb_weight = 1 below is capped by
   # var.web2_lb_weight, default 0 as of 2026-12-02). The dns.tf app record stays web-1-only, and the single tunnel connector is
-  # web-2's (tunnel_connector = true below: management-plane ingress only, no app.soleur.ai weight). A request to web-2
+  # web-2's (var.tunnel_connector_holders below: management-plane ingress only, no app.soleur.ai weight). A request to web-2
   # pre-flip hit the empty /workspaces (the sole copy is web-1's volume) = workspace-gone.
   # Keys are IMMUTABLE (moved-block for_each; never rename web-1 — 29 refs / 6 files, ADR-143 D4).
   default = {
     "web-1" = { location = "hel1", private_ip = "10.0.1.10", lb_weight = 1, luks_monitor_profile = "primary" }
-    "web-2" = { location = "hel1", private_ip = "10.0.1.11", server_type = "cpx22", lb_weight = 1, tunnel_connector = true }
+    "web-2" = { location = "hel1", private_ip = "10.0.1.11", server_type = "cpx22", lb_weight = 1 }
   }
   validation {
     condition     = alltrue([for h in values(var.web_hosts) : contains(["nbg1", "fsn1", "hel1"], h.location)])
@@ -231,9 +231,25 @@ variable "web_hosts" {
     condition     = !contains(keys(var.web_hosts), "bastion")
     error_message = "web_hosts may not hold a key named bastion: local.jump_holder reserves that name for the dedicated bastion (#12867 J-a)."
   }
+}
+
+# (#12867 C-a, F11) The hosts that run a tunnel connector: exactly one var.web_hosts key, plus "bastion" when the
+# bastion holds a second connector (ADR-114 I1 as amended by ADR-327's connector addendum). web-2 alone today; C-b's
+# flip is the one-line ["web-2", "bastion"]. tunnel-connector-holders.lock records length() for the connector census
+# (F7), and a tftest row holds the two equal.
+#
+# The validation is self-contained on purpose: membership in var.web_hosts and the jump-holder rule (F15) are
+# preconditions on cloudflare_zero_trust_tunnel_cloudflared_config.web and hcloud_server.bastion, because on Terraform
+# 1.10.5 a validation does not fire under a -target that does not reach the variable, and every route that applies
+# either resource is a targeted plan. No validation here references another object, so required_version stays >= 1.7.
+# A set, so a duplicate element cannot fake a second holder.
+variable "tunnel_connector_holders" {
+  description = "Tunnel connector holders: exactly one var.web_hosts key, plus optionally \"bastion\" (#12867, ADR-327)."
+  type        = set(string)
+  default     = ["web-2"]
   validation {
-    condition     = length([for h in values(var.web_hosts) : h if h.tunnel_connector]) == 1
-    error_message = "web_hosts must mark exactly one host tunnel_connector = true (ADR-114 I1: one connector)."
+    condition     = alltrue([for k in var.tunnel_connector_holders : can(regex("^(bastion|web-[0-9]+)$", k))]) && length([for k in var.tunnel_connector_holders : k if k != "bastion"]) == 1
+    error_message = "tunnel_connector_holders must hold only bastion or web-N names, and exactly one element other than bastion (one web host, ADR-114 I1 as amended)."
   }
 }
 

@@ -835,11 +835,12 @@ PY
   # risk that darkens the connector host (AC5's inverted-predicate catastrophe). Pin it at
   # the source: the connector lives on web-2, the replaceable cattle standby — web-1 is
   # LUKS-pinned and `web-host-replace` refuses it, so it can never carry a binary fix. Since
-  # #9421 Part 2a the predicate is the keyed tunnel_connector field (exactly one, validated).
-  assert "server.tf reads the connector predicate from the keyed tunnel_connector field" \
-    "grep -qE '^[[:space:]]*web_tunnel_connector[[:space:]]*=[[:space:]]*each\.value\.tunnel_connector[[:space:]]*\$' '$SCRIPT_DIR/server.tf'"
-  assert "var.web_hosts gives the connector to web-2" \
-    "grep -qE '^[[:space:]]*\"web-2\"[[:space:]]*=[[:space:]]*\{.*tunnel_connector[[:space:]]*=[[:space:]]*true' '$SCRIPT_DIR/variables.tf'"
+  # #9421 Part 2a made the predicate a keyed field; #12867 C-a (F11) made it membership in
+  # var.tunnel_connector_holders (exactly one web host, validated; an optional "bastion" renders on no web host).
+  assert "server.tf reads the connector predicate from var.tunnel_connector_holders" \
+    "grep -qE '^[[:space:]]*web_tunnel_connector[[:space:]]*=[[:space:]]*contains\(var\.tunnel_connector_holders, each\.key\)[[:space:]]*\$' '$SCRIPT_DIR/server.tf'"
+  assert "var.tunnel_connector_holders gives the connector to web-2" \
+    "awk '/^variable \"tunnel_connector_holders\" \{/{f=1} f&&/^\}/{exit} f' '$SCRIPT_DIR/variables.tf' | grep -qE '^[[:space:]]*default[[:space:]]*=[[:space:]]*\[\"web-2\"\][[:space:]]*\$'"
 
   rm -rf "$RENDER_SCRATCH"
 else

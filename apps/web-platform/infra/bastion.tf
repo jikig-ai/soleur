@@ -53,11 +53,33 @@ locals {
   # (#13414) The four scripts (three since #13414, the proof script since #12867 PR B) go in as raw file() text: see bastion-cloud-init.yml and bastion.test.sh's BUDGET line.
   # (#12867 PR B) The jump account's reach and the one source sshd admits, derived here and nowhere else.
   # bastion-jump-inputs.lock records the values; bastion.test.sh JUMP reds when they drift, and the PR that
-  # moves them owns a "bastion replace follows" hold. one() is today's role shape (exactly one connector):
-  # the connector PR that makes tunnel_connector a set of one or two holders rewrites one(), the
-  # precondition below and the input row into a set (ADR-327 addendum, PR B).
+  # moves them owns a "bastion replace follows" hold.
+  # (#12867 C-a, F11) The source is the address of the one web-host member of var.tunnel_connector_holders. The
+  # variable's validation holds the set to exactly one element other than "bastion", so one() sees exactly one key
+  # and the source stays a single address (10.0.1.11, web-2, unchanged); the bastion's own connector, when the set
+  # names it, dials sshd through loopback and needs no input row. try() turns a key that is not in var.web_hosts into
+  # null, which the F11 precondition below refuses.
   bastion_jump_targets  = sort(concat([for h in values(var.web_hosts) : h.private_ip], [local.git_data_private_ip]))
-  bastion_ssh_source_ip = one([for h in values(var.web_hosts) : h.private_ip if h.tunnel_connector])
+  bastion_ssh_source_ip = try(var.web_hosts[one([for k in var.tunnel_connector_holders : k if k != "bastion"])].private_ip, null)
+
+  # (#12867 C-a, F1, F3) The bastion runs a second tunnel connector only when the holder set names it. Off (today),
+  # every connector block of bastion-cloud-init.yml renders to nothing and the render is byte-identical to before C-a.
+  bastion_tunnel_connector = contains(var.tunnel_connector_holders, "bastion")
+
+  # (#12867 C-a, F10, F15) The private origins the bastion's cloudflared may dial, as "<ip>:<port>", sorted: the uid-bound
+  # rows of the bastion's output chain. HOLDER-FREE: it never reads local.jump_holder or local.jump_holder_private_ip,
+  # so a jump move never changes the bastion's rows and never needs a bastion replace. The ssh. row is web-1's address
+  # (the drain target), not the holder's; with the bastion holding the jump, ssh. reaches its own sshd through loopback,
+  # which iif/oif "lo" accept already admit. The two web-1 rows exist only while web-1 is a var.web_hosts key (the
+  # filters yield nothing once it leaves; Step 7, #12871, moves deploy. and the drain target off web-1 first). The
+  # deploy. row reads var.web_hosts, not local.tunnel_origin_deploy, because that local fails to evaluate once web-1
+  # leaves the map. The ports are tunnel.tf's literals. bastion-connector-origins.lock records the value;
+  # tests/bastion-jump-locals.tftest.hcl and bastion-origins-holder-swap.test.sh hold the two equal.
+  bastion_connector_origins = sort(concat(
+    [for k, ip in local.jump_role_private_ips : "${ip}:22" if k == "web-1"],
+    [for k, h in var.web_hosts : "${h.private_ip}:9000" if k == "web-1"],
+    [local.registry_endpoint],
+  ))
   # Joined here, not inside the precondition message: a quote nested in an interpolation inside an
   # hcloud block is refused by scripts/host-tcp-exposure.test.sh (its quote pairing would drift).
   bastion_jump_targets_text = join(", ", local.bastion_jump_targets)
@@ -90,8 +112,19 @@ locals {
     bastion_hostkey_proof_sh = file("${path.module}/bastion-hostkey-proof.sh")
     bastion_permitopen       = join(" ", [for ip in local.bastion_jump_targets : "${ip}:22"])
     bastion_jump_set         = join(", ", local.bastion_jump_targets)
-    ssh_source_ip            = local.bastion_ssh_source_ip
-    jump_authorized_key      = local.ci_ssh_pubkey
+    # (#12867 C-a) "" only when the holder set's web host is not a var.web_hosts key (the local is then null): the F11
+    # precondition below refuses that plan, and a null here would fail the render first, before any precondition
+    # could name the cause.
+    ssh_source_ip       = local.bastion_ssh_source_ip != null ? local.bastion_ssh_source_ip : ""
+    jump_authorized_key = local.ci_ssh_pubkey
+    # (#12867 C-a, F2, F3, F10) The connector's inputs, read only inside the template's connector blocks. The flag;
+    # the tunnel token as a base64 env-file line ("" while off, so no token reaches the off render; the same token
+    # the web hosts get, ADR-114: one tunnel); the connector script, raw; and the origin rows as nft
+    # concatenated elements ("<ip> . <port>, ...").
+    bastion_tunnel_connector       = local.bastion_tunnel_connector
+    bastion_tunnel_token_env_b64   = local.bastion_tunnel_connector ? base64encode("TUNNEL_TOKEN=${cloudflare_zero_trust_tunnel_cloudflared.web.tunnel_token}\n") : ""
+    bastion_connector_sh           = file("${path.module}/bastion-connector.sh")
+    bastion_connector_origin_elems = join(", ", [for o in local.bastion_connector_origins : replace(o, ":", " . ")])
   })
   bastion_user_data = base64gzip(local.bastion_user_data_plain)
 }
@@ -120,6 +153,12 @@ resource "hcloud_server" "bastion" {
   }
 
   user_data = local.bastion_user_data
+
+  # (#12867 C-a, F17) A replace or destroy first asks the guest to shut down (ACPI), so systemd stops the connector unit
+  # and cloudflared drains its in-flight streams within its 30 s grace; new requests go to the web host's connector.
+  # Not verified until the first drain replace: that a destroy honours the prior state's value, and how long Hetzner
+  # waits for the shutdown.
+  shutdown_before_deletion = true
 
   lifecycle {
     # (#12867 J-a, F5, Guard 3) No plan of the bastion passes unless the committed pin equals the Terraform key. A plan
@@ -150,17 +189,27 @@ resource "hcloud_server" "bastion" {
       )
       error_message = "local.bastion_private_ip=${local.bastion_private_ip} must be inside ${hcloud_network_subnet.private.ip_range} and distinct from every web host and fixed host private IP."
     }
-    # (#12867 PR B) The jump reach and the ssh source: every target inside the private subnet and not the
-    # bastion itself, and exactly one connector holder, which is a web host (one() returns null for none and
-    # fails the plan for two).
+    # (#12867 PR B, C-a F11) The jump reach and the ssh source: every target inside the private subnet and not the
+    # bastion itself, and the holder set exactly one var.web_hosts key plus an optional "bastion" (the same rule as the
+    # tunnel config's precondition; a bastion replace applies this resource under -target, where the variable's
+    # validation alone would not be enough, F15). The web-host holder's address is the ssh source.
     precondition {
       condition = (
+        alltrue([for k in var.tunnel_connector_holders : k == "bastion" || contains(keys(var.web_hosts), k)]) &&
+        length([for k in var.tunnel_connector_holders : k if k != "bastion"]) == 1 &&
         local.bastion_ssh_source_ip != null &&
         contains([for h in values(var.web_hosts) : h.private_ip], coalesce(local.bastion_ssh_source_ip, "-")) &&
         length(local.bastion_jump_targets) == length(distinct(local.bastion_jump_targets)) &&
         alltrue([for ip in local.bastion_jump_targets : can(cidrhost("${ip}/32", 0)) && cidrhost(hcloud_network_subnet.private.ip_range, tonumber(split(".", ip)[3])) == ip && ip != local.bastion_private_ip])
       )
-      error_message = "the bastion's jump targets (${local.bastion_jump_targets_text}) must be distinct private-subnet addresses other than ${local.bastion_private_ip}, and exactly one web host must hold tunnel_connector (the ssh source)."
+      error_message = "the bastion's jump targets (${local.bastion_jump_targets_text}) must be distinct private-subnet addresses other than ${local.bastion_private_ip}, and var.tunnel_connector_holders must be exactly one var.web_hosts key plus optionally bastion (#12867 F11; that web host is the ssh source)."
+    }
+    # (#12867 C-a, F15) The holder rule, twinned on the tunnel config (what a jump move applies): while the bastion
+    # holds a connector, the jump holder is web-1 or the bastion, because local.bastion_connector_origins admits
+    # only web-1's tcp/22 for ssh. (the bastion's own sshd is loopback).
+    precondition {
+      condition     = !contains(var.tunnel_connector_holders, "bastion") || contains(["web-1", "bastion"], local.jump_holder)
+      error_message = "While var.tunnel_connector_holders holds bastion, local.jump_holder must be web-1 or bastion (#12867 F15): the bastion connector's rows reach only web-1's tcp/22 and its own sshd."
     }
     # (#13157, Guard 5) The STORED bytes against Hetzner's cap, and the header cloud-init needs. Both
     # nonsensitive() calls unmark only a boolean and a byte count, never the token; without the one in
@@ -173,15 +222,19 @@ resource "hcloud_server" "bastion" {
     # permissions}, content byte-identical to its repo file (bastion.test.sh header, layer 2). nonsensitive()
     # unmarks only the boolean; the message names paths only, never the render (host private key, heartbeat
     # URL, Logs token). An unknown render (a birth plan's new host key) defers the check to the create.
+    # (#12867 C-a) bastion-connector.sh joins the map only while the connector is on; off, the render carries no
+    # connector script and the check is the five scripts as before.
     precondition {
-      condition = nonsensitive(alltrue([for p, f in {
+      condition = nonsensitive(alltrue([for p, f in merge({
         "/usr/local/sbin/bastion-egress.sh"        = "bastion-egress.sh"
         "/usr/local/sbin/bastion-heartbeat.sh"     = "bastion-heartbeat.sh"
         "/usr/local/sbin/bastion-kernel-marker.sh" = "bastion-kernel-marker.sh"
         "/usr/local/sbin/bastion-jump-log.sh"      = "bastion-jump-log.sh"
         "/usr/local/sbin/bastion-hostkey-proof.sh" = "bastion-hostkey-proof.sh"
-      } : try(one([for w in yamldecode(local.bastion_user_data_plain).write_files : toset(keys(w)) == toset(["path", "content", "owner", "permissions"]) && w.content == file("${path.module}/${f}") if w.path == p]) == true, false)]))
-      error_message = "bastion user_data must install /usr/local/sbin/bastion-egress.sh, bastion-heartbeat.sh, bastion-kernel-marker.sh, bastion-jump-log.sh and bastion-hostkey-proof.sh each as exactly one raw write_files entry (path, content, owner, permissions; no encoding or source) byte-identical to its repo file."
+        }, local.bastion_tunnel_connector ? {
+        "/usr/local/sbin/bastion-connector.sh" = "bastion-connector.sh"
+      } : {}) : try(one([for w in yamldecode(local.bastion_user_data_plain).write_files : toset(keys(w)) == toset(["path", "content", "owner", "permissions"]) && w.content == file("${path.module}/${f}") if w.path == p]) == true, false)]))
+      error_message = "bastion user_data must install /usr/local/sbin/bastion-egress.sh, bastion-heartbeat.sh, bastion-kernel-marker.sh, bastion-jump-log.sh and bastion-hostkey-proof.sh (and bastion-connector.sh while the connector is on) each as exactly one raw write_files entry (path, content, owner, permissions; no encoding or source) byte-identical to its repo file."
     }
     ignore_changes = [ssh_keys]
   }

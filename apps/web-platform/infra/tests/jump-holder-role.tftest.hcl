@@ -189,10 +189,11 @@ run "reject_a_web_host_keyed_bastion" {
   }
   variables {
     web_hosts = {
-      "web-a"   = { location = "hel1", private_ip = "10.0.1.13", lb_weight = 1, luks_monitor_profile = "primary" }
-      "web-b"   = { location = "hel1", private_ip = "10.0.1.14", server_type = "cpx22", tunnel_connector = true }
+      "web-3"   = { location = "hel1", private_ip = "10.0.1.13", lb_weight = 1, luks_monitor_profile = "primary" }
+      "web-4"   = { location = "hel1", private_ip = "10.0.1.14", server_type = "cpx22" }
       "bastion" = { location = "hel1", private_ip = "10.0.1.15" }
     }
+    tunnel_connector_holders = ["web-4"]
   }
   expect_failures = [var.web_hosts]
 }
