@@ -11,7 +11,7 @@
  *   here means the router and the core disagree, and the request must not reach the credential stage (F88).
  * - A `decide()` that rejects or throws, or an outcome this adapter does not know -> REJECT with `INTERNAL_REPLY` (F88).
  */
-import type { BrokerReply, CarrierCapabilities, Interceptor } from "@/server/credential-broker/intercept-contract"; // TODO(lead): switch to @/server/credential-broker/intercept
+import type { BrokerReply, CarrierCapabilities, Interceptor } from "@/server/credential-broker/intercept";
 
 import { fromTransformRequest } from "./translate";
 import { TransformAction, type HeaderValues, type HttpRequest, type TransformRequestRequest, type TransformRequestResponse } from "./types";

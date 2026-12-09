@@ -43,11 +43,30 @@ const sources = new Map(
 );
 const outside = [...sources].filter(([f]) => !f.startsWith("server/credential-broker/"));
 
-/** file -> the one specifier it may use. */
+/**
+ * file -> the one specifier it may use. A key ending in `/` is a directory prefix (CTO F83): every file under it may use that
+ * one specifier and no other. The iron-proxy adapter reaches the core only through `intercept.ts`, which re-exports the
+ * contract types, `normalizeHost`, `isGithubInjectHost` and `VEND_BODY_CAP_BYTES`.
+ */
 const SANCTIONED: Record<string, string> = {
   "server/approval/canonical.ts": "@/server/credential-broker/inject-hosts",
   "server/sentry-scrub.ts": "./credential-broker/vend-audit-keys",
+  "server/egress-adapters/iron-proxy/": "@/server/credential-broker/intercept",
 };
+
+/** The SANCTIONED key that covers `file`: its exact key, else the directory-prefix key it sits under. */
+function sanctionKey(file: string): string | undefined {
+  if (Object.hasOwn(SANCTIONED, file)) return file;
+  return Object.keys(SANCTIONED).find((k) => k.endsWith("/") && file.startsWith(k));
+}
+
+/** The (file, specifier) pairs that no SANCTIONED key permits. */
+function unsanctioned(found: readonly (readonly [string, string])[]): [string, string][] {
+  return found.filter(([f, s]) => {
+    const k = sanctionKey(f);
+    return k === undefined || SANCTIONED[k] !== s;
+  }).map(([f, s]) => [f, s]);
+}
 
 describe("dark boundary", () => {
   it("the scan read the production tree", () => {
@@ -58,9 +77,13 @@ describe("dark boundary", () => {
     }
   });
 
-  it("nothing outside server/credential-broker/ imports it, except the two constant leaves", () => {
-    const found = outside.flatMap(([f, src]) => brokerSpecifiers(src, f).map((s) => [f, s]));
-    expect(found.sort()).toEqual(Object.entries(SANCTIONED).sort());
+  it("nothing outside server/credential-broker/ imports it, except the two constant leaves and the adapter (through intercept)", () => {
+    const found = outside.flatMap(([f, src]) => brokerSpecifiers(src, f).map((s) => [f, s] as const));
+    expect(unsanctioned(found)).toEqual([]);
+    // Every key is used: an exact key by its file, the directory key by at least one adapter file (no stale entry).
+    for (const k of Object.keys(SANCTIONED)) expect(found.some(([f]) => sanctionKey(f) === k), k).toBe(true);
+    const adapter = found.filter(([f]) => f.startsWith("server/egress-adapters/iron-proxy/")).map(([f]) => f);
+    expect(new Set(adapter)).toEqual(new Set(["server/egress-adapters/iron-proxy/handler.ts", "server/egress-adapters/iron-proxy/route.ts", "server/egress-adapters/iron-proxy/translate.ts"]));
   });
 
   it("the leaves import only import-free modules, so they cannot carry the decision module in (W3, F10)", () => {
@@ -119,6 +142,20 @@ describe("the scanner reds on what it must", () => {
     expect(brokerSpecifiers('// import "@/server/credential-broker/flag"')).toEqual([]);
     expect(brokerSpecifiers('/* import "@/server/credential-broker/flag" */')).toEqual([]);
     expect(brokerSpecifiers('const a = "/*"; import "@/server/credential-broker/flag"; const b = "*/";')).toHaveLength(1);
+  });
+  it("the directory key permits only intercept, only under iron-proxy/ (F83)", () => {
+    const ok = "@/server/credential-broker/intercept";
+    expect(unsanctioned([["server/egress-adapters/iron-proxy/route.ts", ok]])).toEqual([]);
+    expect(unsanctioned([["server/egress-adapters/iron-proxy/sub/x.ts", ok]])).toEqual([]);
+    for (const bad of [
+      ["server/egress-adapters/iron-proxy/route.ts", "@/server/credential-broker/egress-policy"],
+      ["server/egress-adapters/iron-proxy/translate.ts", "@/server/credential-broker/intercept-contract"],
+      ["server/egress-adapters/iron-proxy/translate.ts", "@/server/credential-broker/vend-limits"],
+      ["server/egress-adapters/iron-proxy/handler.ts", "../../credential-broker/intercept"],
+      ["server/egress-adapters/iron-proxy-v2/route.ts", ok],
+      ["server/egress-adapters/other.ts", ok],
+      ["server/cc-dispatcher.ts", ok],
+    ] as const) expect(unsanctioned([bad]), bad.join(" -> ")).toEqual([bad]);
   });
   it("the vend-name pattern sees the identifier and the literal", () => {
     expect(VEND.test('create({ tool: "mcp__soleur_platform__credential_vend" })')).toBe(true);

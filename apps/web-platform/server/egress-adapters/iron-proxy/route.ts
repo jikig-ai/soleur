@@ -8,7 +8,7 @@
  * The normalizer is the core's own (`normalizeHost`), never a local copy, so the router and the core cannot disagree on what
  * an inject host is. Pure. The router-credential check on a CONNECT is PR-3b2's (F88).
  */
-import { normalizeHost } from "@/server/credential-broker/egress-policy"; // TODO(lead): switch to @/server/credential-broker/intercept
+import { normalizeHost } from "@/server/credential-broker/intercept";
 
 export type Route = "injector" | "forwarder";
 

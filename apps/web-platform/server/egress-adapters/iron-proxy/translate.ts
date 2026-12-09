@@ -14,8 +14,8 @@
  *
  * Pure: no I/O, no environment, no gRPC type.
  */
-import type { InterceptedBody, InterceptedRequest } from "@/server/credential-broker/intercept-contract"; // TODO(lead): switch to @/server/credential-broker/intercept
-import { VEND_BODY_CAP_BYTES } from "@/server/credential-broker/vend-limits"; // TODO(lead): switch to @/server/credential-broker/intercept
+import type { InterceptedBody, InterceptedRequest } from "@/server/credential-broker/intercept";
+import { VEND_BODY_CAP_BYTES } from "@/server/credential-broker/intercept";
 
 import type { HeaderValues, TransformRequestRequest } from "./types";
 
