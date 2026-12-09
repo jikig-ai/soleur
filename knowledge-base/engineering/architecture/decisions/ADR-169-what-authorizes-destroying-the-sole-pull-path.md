@@ -647,6 +647,18 @@ rather than left implicit in a passing gate.
 > mechanism by decision: ADR-172's amendment of 2026-09-28 records `push-config` as realized by it,
 > and `restart` / `reclaim` as not built. No in-place lever sits beside it.
 
+> **Note 2026-12-09 (#11488):** the push arm no longer delivers on a watermark it cannot use. A
+> missing watermark, an unreadable run list, and a watermark that is not an ancestor of the head
+> each used to fall to `deliver=true`, which authorized destroying the sole pull path with the
+> render inputs byte-identical. Each now proves the answer another way or refuses with
+> `unproven=<reason>`, one of four: `cap` (#10650), `ancestry`, `watermark-unreadable`,
+> `no-watermark`. A `diverged` watermark is decided by the same git-blob compare of the three
+> render inputs as the cap arm. A `behind` watermark is `deliver=false` only when a second compare
+> shows it still in `main`'s history: it then contains the head, and delivering would roll the
+> host back. Otherwise `behind` is `ancestry`. The manual re-fire arm is unchanged and is the only
+> route forward from `no-watermark`. This narrows the authorization above; it adds none.
+> Operator detail: `registry-host-replace-dispatch.md` § gate-unproven.
+
 ## Amendment 2026-09-28 — the boot-image asset is a replace precondition (P6, #8714 step 5.3b-iii)
 
 The registry host no longer pulls zot from ghcr.io at boot. It downloads a release asset of this
