@@ -550,7 +550,9 @@ transient cause, re-run the run instead", which contradicts the `no-watermark` t
 must not appear on `no-watermark` (V19 asserts its absence).
 
 The marker stays `<!-- registry-delivery run=… kind=gate-unproven attempt=… -->`, so the runbook's jq
-reader is unchanged. The reason appears in the body. **Targeting (Ruling R5):** on a push, the change
+reader is unchanged. The reason appears in the body. *(Note, review round 2, FQ-6: the marker now also
+ends `reason=<token>`, a closed token (`reason=${UNPROVEN_ARM:-none}`); the readers capture only run and
+kind, so they are still unchanged.)* **Targeting (Ruling R5):** on a push, the change
 step still attributes an unproven range to `github.sha`'s PR, and it clears `TARGETS` only on
 `workflow_dispatch`. So without a change, a `no-watermark` verdict would become a comment on an
 already-merged PR. For `no-watermark` and `watermark-unreadable`, which are standing conditions not
@@ -797,12 +799,19 @@ also matched; this PR closes it.
   - **An outage caused by a bad newest release:** pin `image_tag` to the last known-good release
     whose baked host-scripts match the commit being applied. The coherence preflight compares the
     host-scripts hash only; it does not catch a bad app build, so it will pass the bad release too.
+    If the bad release also changed host-scripts, the preflight refuses the last known-good release
+    too (its baked host-scripts no longer match main): revert the bad commit on main (or re-release
+    from a fixed main), then dispatch.
   - **Recovering from `no-watermark`** is a deliberate `workflow_dispatch` re-fire that rebuilds
     the registry host: a planned pause in image pulls for `app.soleur.ai` deploys. Schedule it
     outside a release window.
-  - **A bridge refusal** (the un-graded bridge apply's runtime `TF_*` / auto-load / dirty-tree
-    checks) holds back delivery of web-host hardening until it clears. It is loud (a red apply
-    job) and non-destructive: nothing is applied.
+  - **A bridge refusal** (the un-graded bridge apply's runtime `TF_*` / auto-load / dirty-tree /
+    hidden-flag / workspace checks). Per ruling E1 these refusals run first in the main
+    `Terraform apply` step, before the graded apply, so a refusal applies nothing; the bridge step
+    keeps a copy as a recheck. Until it clears it holds back the bridge deliveries: the LUKS unlock
+    token install, the cosign trusted root, the registry config and web-host hardening. It is loud
+    (a red apply job) and non-destructive. A bridge failure for other reasons (SSH, the tunnel) can
+    still leave a rotation half-applied, as it could before this PR.
 
 ## Observability
 

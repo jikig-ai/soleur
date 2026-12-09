@@ -1338,6 +1338,12 @@ Decision record: ADR-079 addendum 2026-10-22.
 The `soleur:postmerge` bound for watching this workflow moved with it: it must stay above the 53-minute job ceiling (about 65 minutes
 with queueing), because a bound below the ceiling reads a healthy slow run as "not delivered".
 
+Bridge-apply refusals (#13737, ruling E1, 2026-12-09): the refusal lines of the un-graded `Terraform apply (SSH-provisioned
+resources, over the bridge)` step (exported `TF_*`/`TERRAFORM_CONFIG` names outside the allow-set, auto-loaded tfvars/override
+files, a dirty infra dir, assume-unchanged/skip-worktree flags, a non-default workspace) run twice, and the first copy, at the top
+of the main `Terraform apply` step before the graded apply, is the one that prevents a half-apply (nothing rotates when it
+refuses); the bridge step's copy is a recheck.
+
 ## registry-host scoped -replace
 
   Selected by `-f apply_target=registry-host-replace`. zot-registry.tf resources are
@@ -1559,9 +1565,11 @@ source when web-1's /health cannot be read (the fleet is down; web-1 itself is r
 both jobs, so it is never the host being born or replaced), or when the host must boot a
 release other than the running one. Name a released version whose baked host-scripts match the commit you are
 applying (the coherence preflight refuses one whose do not); during an outage prefer the last known-good release. The
-preflight compares the baked host-scripts hash only, so it does not catch a bad app build. Reading web-1's /health to
-pick the tag is circular when web-1 is the host being born (#6964), so the birth path takes the tag from this input or
-from the running fleet. Not a safety weakening: the value still passes the
+preflight compares the baked host-scripts hash only, so it does not catch a bad app build. If a bad release also
+changed host-scripts, the preflight refuses the last known-good release too (its baked host-scripts no longer match
+main): revert the bad commit on main (or re-release from a fixed main), then dispatch. A web-1 birth would have to read
+web-1's own /health to pick its tag, which is circular (#6964); the birth gate refuses web-1, so the /health read only
+ever pins a host other than the one serving it. Not a safety weakening: the value still passes the
 strict-semver guard, still resolves to an immutable digest, and still faces the coherence
 preflight. Same env:-routed, shape-validated handling as web_host_key.
 

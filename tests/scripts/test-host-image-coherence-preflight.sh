@@ -137,6 +137,25 @@ t_bad_want_aborts() {
   fi
 }
 
+# T5b (review F2): a WANT carrying a newline must not inject a second workflow command. The runner
+# reads `::error::` only at a line start, so a raw value printed inside the refusal would emit the
+# text after its newline as an annotation of its own. The refusal prints the value through %q and
+# names the WANT source.
+t_newline_want_no_injection() {
+  local rc=0 err n
+  err=$(PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$SEED" \
+    HOST_SCRIPTS_WANT_HASH=$'deadbeef\n::error::injected annotation' bash "$PREFLIGHT" 2>&1 >/dev/null) || rc=$?
+  n="$(grep -c '^::error::' <<<"$err" || true)"
+  if [[ "$rc" -ne 0 && "$n" -eq 1 ]] && grep -qF "applied hash WANT=" <<<"$err" \
+     && grep -qF "(WANT from environment (HOST_SCRIPTS_WANT_HASH):" <<<"$err" \
+     && ! grep -q '^::error::injected' <<<"$err"; then
+    _report "T5b a newline in WANT emits exactly one annotation line and names the WANT source" ok
+  else
+    _report "T5b a newline in WANT emits exactly one annotation line and names the WANT source" fail \
+      "rc=$rc annotation-lines=$n err='$err'"
+  fi
+}
+
 # T6: missing PINNED → non-zero (required input), on the ':?' required-var reason.
 t_missing_pinned_aborts() {
   local rc=0 err
@@ -791,10 +810,11 @@ t_empty_got_refused() {
   local rc=0 out
   out=$(PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$EMPTY_SEED" HOST_SCRIPTS_WANT_HASH="$MATCH_HASH" \
     bash "$PREFLIGHT" 2>&1) || rc=$?
-  # Under the seed seam the refusal must not blame the pinned image, which was never read (review PR-7).
+  # Under the seed seam the refusal must not blame the pinned image, which was never read (review PR-7):
+  # one message serves both sources, and only GOT_FROM says which was read. The digest appears nowhere.
   if [[ "$rc" -ne 0 ]] && grep -qF "recomputed hash GOT is the sha256 of empty content" <<<"$out" \
-     && grep -qF "test-seam dir holds no files (GOT from TEST SEAM HOST_SCRIPTS_SEED_DIR)" <<<"$out" \
-     && ! grep -qF "holds no files under /opt/soleur/host-scripts" <<<"$out" \
+     && grep -qF "holds no files (GOT from TEST SEAM HOST_SCRIPTS_SEED_DIR)" <<<"$out" \
+     && ! grep -qF "${VALID_DIGEST#sha256:}" <<<"$out" \
      && ! grep -qF "COHERENCE MISMATCH" <<<"$out"; then
     _report "T12 an empty-content GOT is named as such, not as a generic mismatch" ok
   else
@@ -895,7 +915,7 @@ STUB
     PINNED="$VALID_PINNED" HOST_SCRIPTS_WANT_HASH="$MATCH_HASH" bash "$PREFLIGHT" 2>&1) || rc=$?
   argv="$(cat "$DOCKER_STUB_DIR/argv.log" 2>/dev/null || true)"
   if [[ "$rc" -ne 0 ]] && grep -qF "recomputed hash GOT is the sha256 of empty content" <<<"$out" \
-     && grep -qF "holds no files under /opt/soleur/host-scripts (GOT from docker image)" <<<"$out" \
+     && grep -qF "holds no files (GOT from docker image)" <<<"$out" \
      && grep -q '^create ' <<<"$argv" && grep -qF "cp host-image-coherence-preflight-seed-" <<<"$argv" \
      && grep -qF " $DOCKER_TMP/" <<<"$argv" && grep -q '^rm ' <<<"$argv" \
      && grep -qxF "GOT source: docker image $VALID_PINNED" <<<"$out" \
@@ -1002,6 +1022,7 @@ t_mismatch_aborts
 t_bare_tag_aborts
 t_bad_digest_hex_aborts
 t_bad_want_aborts
+t_newline_want_no_injection
 t_missing_pinned_aborts
 t_boot_hash_is_tree_hash
 t_preflight_asks_for_tree_hash
@@ -1020,7 +1041,7 @@ t_single_render_site_tree_wide
 echo "=== $pass passed, $fail failed ==="
 # Case-count floor: reported through printf + exit, never through _report, so a
 # deleted case call cannot pass as "0 failed" (a gutted _report is the self-test's).
-expected=19
+expected=20
 if [[ $((pass + fail)) -ne "$expected" ]]; then
   printf 'case-count floor: ran %s of %s\n' "$((pass + fail))" "$expected" >&2
   exit 1

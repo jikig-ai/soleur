@@ -4,7 +4,7 @@
 - Plan file: knowledge-base/project/plans/2026-12-09-fix-web-host-coherence-gaps-and-registry-dispatch-fail-closed-plan.md
 - Status: complete
 - Plan artifact: complete (selector=branch)
-- cto_spawns=0 (main context; planning subagent ran its own CTO rulings F1-F8, R1-R6, S1-S2)
+- cto_spawns=2 (review phase: D1/D2 batch; E1/E2 batch). Planning subagent ran its own CTO rulings F1-F8, R1-R6, S1-S2.
 
 ### Errors
 - collision-precheck.sh exit 10 on both issues: hits were this branch's own draft PR #13826 and sibling test-all processes; reported only.

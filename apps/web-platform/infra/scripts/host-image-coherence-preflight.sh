@@ -90,13 +90,15 @@ if [[ -n "${HOST_SCRIPTS_WANT_HASH:-}" ]]; then
   WANT_FROM="environment (HOST_SCRIPTS_WANT_HASH)"
   printf 'WANT source: environment (HOST_SCRIPTS_WANT_HASH=%q)\n' "$WANT"
 else
-  WANT="$(cd "$INFRA_DIR" && terraform console -input=false <<<'local.host_scripts_content_hash' | tr -d '"')" \
-    || die "terraform console failed to resolve local.host_scripts_content_hash."
   WANT_FROM="terraform console"
   printf 'WANT source: terraform console local.host_scripts_content_hash in %q\n' "$INFRA_DIR"
+  WANT="$(cd "$INFRA_DIR" && terraform console -input=false <<<'local.host_scripts_content_hash' | tr -d '"')" \
+    || die "$(printf 'terraform console failed to resolve local.host_scripts_content_hash (WANT from %s in INFRA_DIR %q).' "$WANT_FROM" "$INFRA_DIR")"
 fi
+# A malformed value is printed through %q only: a raw one could carry a newline, and the text after
+# it would reach the runner as a second workflow command line (an injected annotation).
 if [[ ! "$WANT" =~ ^[0-9a-f]{64}$ ]]; then
-  die "applied hash WANT='${WANT}' is not ^[0-9a-f]{64}\$ (terraform console failure or unresolved vars)."
+  die "$(printf 'applied hash WANT=%q is not ^[0-9a-f]{64}$ (WANT from %s: terraform console failure or unresolved vars).' "$WANT" "$WANT_FROM")"
 fi
 if [[ "$WANT" == "$EMPTY_SHA256" ]]; then
   die "applied hash WANT is the sha256 of empty content (${EMPTY_SHA256}): it was computed over no files, so it proves nothing about the host-scripts (WANT from ${WANT_FROM}). NOT proceeding."
@@ -137,13 +139,12 @@ GOT="$(cd "$SEED" && find . -type f -exec sha256sum {} + | awk '{print $1}' | LC
 [[ -n "$CLEANUP_DIR" ]] && rm -rf "$CLEANUP_DIR"
 
 if [[ ! "$GOT" =~ ^[0-9a-f]{64}$ ]]; then
-  die "recomputed hash GOT='${GOT}' is not ^[0-9a-f]{64}\$ (empty/garbage extraction)."
+  die "$(printf 'recomputed hash GOT=%q is not ^[0-9a-f]{64}$ (GOT from %s: empty/garbage extraction).' "$GOT" "$GOT_FROM")"
 fi
+# One message for both GOT sources: GOT_FROM names which one was read, so under the seed seam the
+# refusal never blames the pinned image (it was not read).
 if [[ "$GOT" == "$EMPTY_SHA256" ]]; then
-  if [[ "$SEAM" -eq 1 ]]; then
-    die "recomputed hash GOT is the sha256 of empty content (${EMPTY_SHA256}): the HOST_SCRIPTS_SEED_DIR test-seam dir holds no files (GOT from ${GOT_FROM}); the pinned image ${DIGEST} was not read. NOT proceeding."
-  fi
-  die "recomputed hash GOT is the sha256 of empty content (${EMPTY_SHA256}): the pinned image ${DIGEST} holds no files under /opt/soleur/host-scripts (GOT from ${GOT_FROM}). A host booted on it would abort at cloud-init stage=verify. NOT proceeding."
+  die "recomputed hash GOT is the sha256 of empty content (${EMPTY_SHA256}): the host-scripts dir it was computed over holds no files (GOT from ${GOT_FROM}). A host booted on an image with no baked host-scripts aborts at cloud-init stage=verify. NOT proceeding."
 fi
 
 # 5. The load-bearing comparison.

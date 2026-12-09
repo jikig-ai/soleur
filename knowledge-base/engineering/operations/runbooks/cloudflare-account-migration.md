@@ -817,8 +817,9 @@ on their `_PREV` keys.
      -f web_host_key=web-2 -f image_tag=<vX.Y.Z> -f confirm=REPLACE-web-2 -f plan_only=true -f reason='#12931 tunnel token'
    ```
 
-   `-f image_tag=<vX.Y.Z>` names a released version built from the commit being applied; the job resolves it to a
-   digest and runs the coherence preflight before any destroy. Take that digest from the rehearsal's `Resolve
+   `-f image_tag=<vX.Y.Z>` names a released version whose baked host-scripts match the commit being applied (the
+   coherence preflight refuses one whose do not); the job resolves it to a digest and runs that preflight before any
+   destroy. Take that digest from the rehearsal's `Resolve
    known-good image digest off-host (freeze $PINNED)` step, which prints `resolved <repo>:<vX.Y.Z> -> <repo>@sha256:<hex>`; the real run must
    print the same line, or be cancelled before its apply step (the environment is approved once at job start and
    nothing pauses before the apply). Immediately before dispatch, prove zot pullability of that resolved digest from

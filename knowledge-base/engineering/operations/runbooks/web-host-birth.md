@@ -11,7 +11,9 @@ for web-1; it escalates on #9421 instead.
 **When web-1's `/health` cannot be read (the fleet is down), pass `-f image_tag=<vX.Y.Z>`.** The
 pin defaults to whatever the running fleet serves. Name a released version whose baked host-scripts
 match the commit you are applying (the coherence preflight refuses one whose do not); during an
-outage prefer the last known-good release. It still goes through the
+outage prefer the last known-good release. If a bad release also changed host-scripts, the
+preflight refuses the last known-good release too: revert the bad commit on main (or re-release
+from a fixed main), then dispatch. The tag still goes through the
 strict-semver guard, the digest resolve and the coherence preflight. Without it the job aborts
 rather than guessing.
 
