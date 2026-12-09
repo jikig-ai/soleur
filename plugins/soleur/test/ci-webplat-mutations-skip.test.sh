@@ -230,6 +230,8 @@ else
 fi
 
 validate_script="$(mktemp)"
+cleanup_validate_script() { rm -f "$validate_script"; }
+trap cleanup_validate_script EXIT
 if python3 - "$CI_YML" "$validate_script" <<'PY'
 import sys, yaml
 workflow, out = sys.argv[1], sys.argv[2]
