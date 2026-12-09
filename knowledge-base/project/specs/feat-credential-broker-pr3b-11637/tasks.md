@@ -43,7 +43,7 @@ Legend: [x] done · [~] partial · [ ] todo. TDD: every task lands its failing t
 
 - [x] 5.1 Vendor `transform.proto`; `types.ts` with a field-name test against the proto (F91).
 - [x] 5.2 `translate.ts`, `route.ts`, `handler.ts` (passthrough at the injector and a rejected `decide()` → REJECT; capabilities `{connect, sni, duplicateHeaders}` all true) (F88).
-- [ ] 5.3 `harness-iron-proxy.ts` (proto encode-then-decode inputs); every applicable row green through the adapter; adapter unit tests.
+- [x] 5.3 `harness-iron-proxy.ts` (proto encode-then-decode inputs); every applicable row green through the adapter; adapter unit tests.
 
 ## Phase P6 — guards
 
