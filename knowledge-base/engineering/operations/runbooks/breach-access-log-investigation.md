@@ -202,6 +202,12 @@ unmatched. `open` lines are a lower bound: the nft log row's 30-a-minute allowan
 so in a burst a dial can leave no `open` line. Count `accept` lines first; an `open` short of a run's dials is not
 by itself unmatched, an `open dst` the run never dialled is.
 
+**Rehearsal windows (#12867 J-b1).** Before the flip, the one workflow that logs in to the bastion is
+`jump-dial-probe.yml` dispatched with `arm=via-web-2`, from web-2's address. Each such run's
+`[started_at, completed_at]` is recorded in `knowledge-base/project/specs/feat-12867-jump-b-flip/jb-evidence.md`;
+a line inside a recorded window is matched to that run when its `open dst` set is within web-1, web-2 and git-data
+on port 22, and any other line before the flip is unmatched.
+
 **After a replace.** The replace that boots the log posts `start cursor=fresh` at first boot, before the host is
 ready. A window that holds it reads `reason=start` for good; read from the start line's time plus one second
 (`--since` from the replace run in `gh run list --workflow bastion-host-replace.yml`) and expect `no-jump-use`

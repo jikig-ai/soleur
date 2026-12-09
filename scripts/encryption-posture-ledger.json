@@ -818,7 +818,7 @@
    "in_transit": {
     "tls": "SSH (OpenSSH, public-key only)",
     "cert_verification": "on",
-    "does_not_defend": "B ships no client: host-key verification is the jump PR's pin of the Terraform-minted key, which the bastion's host-key proof makes true on the host, and `on` here holds only once that client pins it (the jump PR re-verifies this row: the client pins the host key, never trust-on-first-use); a stolen CI private key used from the connector holder's address",
+    "does_not_defend": "the client is .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh (#12867 J-a): its bastion holder row pins the Terraform-minted key committed as apps/web-platform/infra/bastion-ssh-host-key.pub (StrictHostKeyChecking yes, HostKeyAlias bastion, ED25519 only, never trust-on-first-use), and J-b1's rehearsal dials through that same block; a stolen CI private key used from the connector holder's address",
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "ssh-2",
     "pqc_kex": "classical-exception",
@@ -827,6 +827,25 @@
      "justification": "Bastion sshd hardening config has not yet been updated to prioritize hybrid PQC KEXAlgorithms in Wave 1.4 (#13771).",
      "tracking_issue": "#13771",
      "reevaluate_when": "Bastion sshd hybrid PQC KEX is pinned and verified live (#13771) or expires_on is reached",
+     "expires_on": "2027-03-06"
+    }
+   }
+  },
+  {
+   "connection": "GitHub Actions runner -> web-1 -> web-2 -> bastion sshd (soleur-jump; the jump-dial-probe via-web-2 rehearsal, #12867 J-b1)",
+   "enforced_at": "dispatch-only .github/workflows/jump-dial-probe.yml (arm=via-web-2, refused unless the committed holder is web-1) writes a second config with .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh in its rehearsal mode: Host jump is the bastion's private address with its own pin (HostKeyAlias bastion, ED25519, StrictHostKeyChecking yes), reached by ProxyJump through via-web-2 (web-2's pin) and via-entry (web-1's pin, the tunnel landing); tests/scripts/test-no-tofu-ssh.sh guard 8 keeps every other caller off the flag; apps/web-platform/infra/scripts/jump-dial-probe.sh dials it and teardown.sh shreds it",
+   "in_transit": {
+    "tls": "SSH-2 inside a Cloudflare-verified TLS tunnel to web-1, then an SSH-2 hop to web-2 and one to the bastion, each hop authenticated by its own committed host key (web-1 and web-2 ECDSA-P256, the bastion ED25519)",
+    "cert_verification": "on",
+    "does_not_defend": "a compromised web-1 or web-2 (each holds a real host key and relays only the next hop's ciphertext, but can drop or delay it); a stolen CI SSH key plus a CF Access service token; the rehearsal proves the hop only at its dispatch, so a later bastion change is caught by the next dial, not by this row",
+    "disclosed_as": "not-publicly-claimed",
+    "min_tls_version": "ssh-2",
+    "pqc_kex": "classical-exception",
+    "pqc_evidence": "OpenSSH KEXAlgorithms on the CF tunnel SSH bridge and the bastion sshd not yet pinned to hybrid mlkem768x25519-sha256 / sntrup761x25519-sha512@openssh.com (#13771)",
+    "pqc_exception": {
+     "justification": "The rehearsal reuses the bridge's and the bastion's SSH configuration, neither of which pins hybrid PQC KEXAlgorithms yet in Wave 1.4 (#13771).",
+     "tracking_issue": "#13771",
+     "reevaluate_when": "OpenSSH hybrid PQC KEX is pinned and verified live on the web-host SSH bridge and the bastion sshd (#13771), the via-web-2 arm is removed (#12871), or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }

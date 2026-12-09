@@ -524,8 +524,8 @@ plan file is wrong, not the holder: re-plan, then gate, bind and apply that same
 ### The jump-dial probe
 
 `jump-dial-probe.yml` checks the holder's path end to end. It runs only on dispatch, only from `main`, and is
-read-only: `Host jump` first, then each target that is not the holder (with holder web-1: web-2 and git-data). It logs
-in to no target: it reads each target's banner through the jump and checks that the target answers with its pinned
+read-only: `Host jump` first, then each target that is not the holder (with holder web-1: web-2 and git-data). In its
+default `arm=holder` it logs in to no target: it reads each target's banner through the jump and checks that the target answers with its pinned
 host key, offering no identity. Each dispatch needs the owner's typed go naming the command. No bash-mode bridge caller
 (`git-data-cutover.yml`, `workspaces-luks-cutover.yml`, `workspaces-luks-verify.yml`) is dispatched after a change to
 the bridge or the holder until the probe prints `verdict=PASS`.
@@ -556,6 +556,45 @@ host comes before it: `target=jump banner=n/a hostkey=ok`, then `target=<t> bann
 after J-a's push-apply is green, before the next 04:41 UTC cron run (if J-a merges between 00:00 and 04:41 UTC, that is
 the same day's run). A red cron run before the probe has passed is read as a bridge fault first: run the probe, and on
 one `FAIL` revert J-a.
+
+### The via-web-2 rehearsal (#12867 J-b1)
+
+`jump-dial-probe.yml` with `-f arm=via-web-2` proves the hop J-b2 will make CI's jump while the committed holder is
+still web-1. It writes a second config (`write-ssh-config.sh` in its rehearsal mode) in which `jump` is the bastion,
+reached through web-1 (the tunnel landing) and then web-2 (the bastion's one admitted source), and logs in to the
+bastion as `soleur-jump`, so it is a real jump use that J-log records. It refuses, dialling nothing, unless
+`local.jump_holder` is web-1. J-b1's merge and the first dispatch are one owner typed go naming both commands.
+
+```bash
+gh workflow run jump-dial-probe.yml --ref main -f arm=via-web-2
+gh run list --workflow jump-dial-probe.yml --event workflow_dispatch -L1 --json databaseId,url
+gh run watch <id> --exit-status
+gh run view <id> --log | grep -m1 'SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict='
+gh run view <id> --json startedAt,updatedAt   # the run window, for jb-evidence.md and the breach runbook
+```
+
+Done is `SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=PASS reason=ok hops=3 targets=3 ok=3`; `ok` counts the targets.
+One line per stage comes before it, in order: `stage=via-entry`, `stage=via-web-2`, `stage=jump`, then
+`stage=<target> banner=<b> hostkey=<h>` for web-1, web-2 and git-data. The run prints no `SOLEUR_JUMP_DIAL` line, so a
+rehearsal PASS is never UF-d's post-flip PASS. Then, at least one J-log `alive` interval after the run, read J-log
+(`scripts/bastion-jump-log-read.sh --since <started_at>`): expect `outcome=jump-use reason=none` with every event
+inside the run window. A J-log event outside every recorded window goes to `breach-access-log-investigation.md`.
+
+| `reason=` | Meaning | Next act |
+| --- | --- | --- |
+| `bastion_hostkey_mismatch` | the bastion's served key differs from the pin | stop; breach triage (`breach-access-log-investigation.md`); no retry |
+| `hop_hostkey_mismatch` | web-1 or web-2 served a key that is not its pin | stop; breach triage; no retry |
+| `bastion_refused` | the bastion refused the login or a forward (nft source, the key's `from=`, PermitOpen, the key) | owner diagnosis from J-log and the monitor; a fix is a replace, then a new dispatch |
+| `hop_failed` | the web-1 entry or the web-2 hop failed: not a bastion fault | fix the hop, dispatch again |
+| `target_hostkey_mismatch` | a target's key, read from the bastion, differs from its pin | per-target triage; breach triage if the pin did not change |
+| `target_unreachable` | the bastion could not reach a target, or it gave no banner | per-target triage, dispatch again |
+| `config_refused` | the rehearsal config is not the expected shape | fix the generator |
+| `holder_not_web_1` | the committed holder is not web-1 (J-b2 is live) or unreadable | none: the arm is inert by design |
+
+J-b1 stays merged on a `FAIL`: the arm is dispatch-only and nothing else emits its config. At most three dispatches
+after a FAIL, each its own typed go. Once J-b2 has merged and the holder is the bastion, a CI SSH failure is recovered
+by merging J-c on the owner's typed go (`gh pr merge <J-c PR> --squash`), then one push-apply; the J-b plan's
+"The stop and reverse rule" lists when.
 
 ### Reverting J-a
 

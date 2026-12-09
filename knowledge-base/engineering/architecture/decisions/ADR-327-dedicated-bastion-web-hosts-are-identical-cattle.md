@@ -695,3 +695,10 @@ This amends the fix-round-2 entries "C2's scope" and "The sweep's contract" abov
   (`terraform "apply"`, `ap""ply`, `\apply`, `"terraform" apply`); an apply seen only after quote removal is a
   violation, and a command naming terraform that cannot be split into words is an unreadable apply. The full text is
   in the sweep's header in `tests/scripts/test-jump-holder-gate.sh`.
+
+### Addendum: 2026-12-10, J-b1 (#12867)
+
+J-b1 adds one owner-dispatched dial and changes no status above: `jump-dial-probe.yml` `arm=via-web-2` writes a second
+config with `write-ssh-config.sh --rehearsal-via web-2` and logs in to the bastion as `soleur-jump` through web-1 and
+web-2 (its one admitted source), refusing unless `local.jump_holder` is web-1, so the bastion hop is proven before J-b2
+makes it CI's jump; the reasons it reports and their next acts are in `bastion-host.md`.

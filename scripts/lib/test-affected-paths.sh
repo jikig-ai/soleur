@@ -5417,6 +5417,7 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   ".github/workflows/build-inngest-config-bundle.yml"
   ".github/workflows/cla-evidence-timestamp.yml"
   ".github/workflows/git-data-cutover.yml"
+  ".github/workflows/jump-dial-probe.yml"  # cited by the ledger's via-web-2 rehearsal row (#12867 J-b1)
   ".github/workflows/reusable-release.yml"
   "apps/cla-evidence/freetsa/cacert.pem"
   "apps/cla-evidence/freetsa/tsa.crt"
