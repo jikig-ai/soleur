@@ -413,6 +413,31 @@ else
   # preflight in the resolver runs on whichever arm produced the root.
   DO_RESTORE=true
   if [ -f "${ROOT}/skills/git-worktree/scripts/worktree-manager.sh" ]; then
+    # Re-take this worktree's lease BEFORE the reaper runs (#13602 retro item 7): a resumed
+    # session whose lease has expired is otherwise reapable by its own session start. Runs only
+    # inside a linked worktree with a branch checked out. The key is the reaper's
+    # `_safe_worktree_name` (every `/` becomes `-`), computed inline because that helper lives
+    # only in worktree-manager.sh. rc 0 is not proof: acquire_lease returns 0 and writes nothing
+    # when the layer is disabled, so the FILE is checked and the existing paged marker printed
+    # when it is absent. Never stops the session; nothing releases it at go exit (postmerge
+    # releases it after the merge, or it expires).
+    LEASE_BRANCH="$(git branch --show-current 2>/dev/null)"
+    case "$(git rev-parse --show-toplevel 2>/dev/null)" in
+      */.worktrees/*)
+        if [ -n "$LEASE_BRANCH" ]; then
+          LEASE_KEY="${LEASE_BRANCH//\//-}"
+          if [ -f "${ROOT}/scripts/lib/session-state.sh" ]; then
+            bash "${ROOT}/scripts/lib/session-state.sh" acquire_lease "$LEASE_KEY" go 240
+            LEASE_STATE="${SOLEUR_SESSION_STATE_ROOT:-$(git rev-parse --git-common-dir 2>/dev/null)/soleur-session-state}"
+            if [ ! -f "${LEASE_STATE}/leases/${LEASE_KEY}.lease" ]; then
+              echo "SOLEUR_WORKTREE_LEASE_ACQUIRE_FAILED key=${LEASE_KEY} site=go reason=file-absent"
+            fi
+          else
+            echo "SOLEUR_SESSION_STATE_UNAVAILABLE site=go reason=worktree-UNLEASED-and-reapable"
+          fi
+        fi
+        ;;
+    esac
     bash "${ROOT}/skills/git-worktree/scripts/worktree-manager.sh" cleanup-merged
     git worktree list
   else

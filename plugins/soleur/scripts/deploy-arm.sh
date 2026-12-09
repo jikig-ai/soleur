@@ -349,6 +349,10 @@ evaluate() {
       classify "$n" || { gh_failed; return 0; }
       diag "$n"
       if [[ "${C_CLASS[n]}" == "exact" ]] && delivering "${C_DEPLOY[n]}"; then arm_line "$n"; return 0; fi
+      # This CI run's own arm clean-skipped (nothing to deploy) is final too: a later commit's deploy says nothing about a
+      # merge with nothing to deploy (#13659, CTO F7). Rule 3's condition, on attempt 1 only (this block); a re-run's arm
+      # is the slow path's to decide.
+      if [[ "${C_CLASS[n]}" == "exact" && "${C_DEPLOY[n]}" == "skipped" ]] && (( C_CREATED[n] >= ci_started_e )); then arm_line "$n"; return 0; fi
       n=$((n + 1))
     done < <(LC_ALL=C sort -r "$fg")
     reset_candidates; n=0
