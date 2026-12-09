@@ -970,11 +970,11 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "1.3",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "Node 24 / OpenSSL 3.5+ TLS 1.3 enforced; awaiting post-deploy live X25519MLKEM768 measurement (#13769)",
+    "pqc_evidence": "Node 24 / OpenSSL 3.5+ TLS 1.3 enforced (#13769); awaiting post-deploy live X25519MLKEM768 verification via scripts/followthroughs/web-platform-node24-pqc-13769.sh (#13840)",
     "pqc_exception": {
-     "justification": "Session-router proxy (:8443) enforces TLS 1.3 on Node 24/OpenSSL 3.5+, awaiting post-deploy live X25519MLKEM768 measurement before claiming hybrid-mlkem per ADR-343 C1.",
-     "tracking_issue": "#13769",
-     "reevaluate_when": "Live pqc_peer_kex_probe and session_proxy_kex logs confirm X25519MLKEM768 negotiation on :8443 post-deploy (#13769) or expires_on is reached",
+     "justification": "Session-router proxy (:8443) enforces TLS 1.3 on Node 24/OpenSSL 3.5+ (#13769), awaiting post-deploy live X25519MLKEM768 measurement before claiming hybrid-mlkem per ADR-343 C1.",
+     "tracking_issue": "#13840",
+     "reevaluate_when": "scripts/followthroughs/web-platform-node24-pqc-13769.sh emits VERIFIED_READY_FOR_LEDGER_FLIP on #13840 (live pqc_peer_kex_probe confirms X25519MLKEM768 on :8443 across all web hosts; session_proxy_kex adds opportunistic runtime confirmation when peer routing is active) or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
@@ -989,11 +989,11 @@
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "1.3",
     "pqc_kex": "classical-exception",
-    "pqc_evidence": "Node 24 / OpenSSL 3.5+ TLS 1.3 enforced; awaiting post-deploy live X25519MLKEM768 measurement (#13769)",
+    "pqc_evidence": "Node 24 / OpenSSL 3.5+ TLS 1.3 enforced (#13769); awaiting post-deploy live X25519MLKEM768 verification via scripts/followthroughs/web-platform-node24-pqc-13769.sh (#13840)",
     "pqc_exception": {
-     "justification": "Inngest exec-step receiver (:8445) enforces TLS 1.3 on Node 24/OpenSSL 3.5+, awaiting post-deploy live X25519MLKEM768 measurement before claiming hybrid-mlkem per ADR-343 C1.",
-     "tracking_issue": "#13769",
-     "reevaluate_when": "Live pqc_peer_kex_probe and exec_forward_kex logs confirm X25519MLKEM768 negotiation on :8445 post-deploy (#13769) or expires_on is reached",
+     "justification": "Inngest exec-step receiver (:8445) enforces TLS 1.3 on Node 24/OpenSSL 3.5+ (#13769), awaiting post-deploy live X25519MLKEM768 measurement before claiming hybrid-mlkem per ADR-343 C1.",
+     "tracking_issue": "#13840",
+     "reevaluate_when": "scripts/followthroughs/web-platform-node24-pqc-13769.sh emits VERIFIED_READY_FOR_LEDGER_FLIP on #13840 (live pqc_peer_kex_probe confirms X25519MLKEM768 on :8445 across all web hosts; exec_forward_kex adds opportunistic runtime confirmation when peer forwarding is active) or expires_on is reached",
      "expires_on": "2027-03-06"
     }
    }
