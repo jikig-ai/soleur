@@ -228,3 +228,9 @@ comments only, no code change).
 | G6 | P3 | `terraform${IFS}apply` | R3, #13764 |
 | G7 | P3 | the R2 amendment filed shell divergences under "another language" | fixed: R2 amendment removed, R3 lists them |
 | G8 | P3 | "ruling 1 matches status functions case-insensitively" (header, ADR-327); ADR omitted per-step scope | fixed (text) |
+
+> **Correction 2026-12-09 (session forensics):** the seat stops recorded above as "output volume" were hook deferrals:
+> each silent stop matches a `hook_deferred_tool` event in that seat's own transcript (12 events across 7 seats, from the
+> first panel through round 4), triggered by Bash heredocs writing probe fixtures that contain the text `terraform apply`.
+> The round-1 brief warned about this; the round 3-5 briefs dropped the line. Only the round-4 test-design seat also ran
+> out of context. Proposals: /var/tmp/ja-run/forensics/ (queued as pending-operator retrospective proposals).
