@@ -5,9 +5,11 @@ Implementation is gated on J-a (the jump PR's role map and gate library) reachin
 
 ## Phase 0 (read-only, after J-a merges)
 
-- [ ] 0.1 Read J-a on `main`: gate-library function names, the map, DR-1, `jump-dial-probe.yml`; adjust plan names.
-  Open as of 2026-12-07: J-a is draft #13684 (J-log is draft #13671); neither is on `main`, and
-  `jump-dial-probe.yml` is absent there.
+- [x] 0.1 Read J-a on `main`: gate-library function names, the map, DR-1, `jump-dial-probe.yml`; adjust plan names.
+  Done 2026-12-09 against J-a's merge `5071817a34` (merged into this branch). The holder is `local.jump_holder`, a
+  local with no tftest override (D2), so F15 was re-ruled (Ruled by CTO agent, 2026-12-09): the rule is a precondition
+  on the tunnel config and the bastion, the bastion's origins are holder-free, a sandboxed holder-swap suite proves
+  it, and `required_version` stays `>= 1.7`. Names and the ruling are written into the plan.
 - [x] 0.2 Read the pinned cloudflared tag's `/diag/tunnel` id field and the connections API `.id` docs (F5).
   Done 2026-12-07. At tag 2026.10.4, `diagnostic/consts.go` maps `/diag/tunnel` to `TunnelState`, whose
   `connectorID` field is `ClientConfig.ConnectorID` (`client/config.go`: `uuid.NewRandom()` on each start, sent to the
@@ -27,12 +29,15 @@ Implementation is gated on J-a (the jump PR's role map and gate library) reachin
 - [ ] 1.2 RED: Guard 2 census rows (`[expected]` argument; existing rows unchanged).
 - [ ] 1.3 RED: Guard 3 lint rows (origins lock set-equality, 7844 rule).
 - [ ] 1.4 RED: Guard 4 replace-guard fixtures and the route sweep.
-- [ ] 1.5 RED: tftest rows (F11 holders, F15 `jump_holder` validation and origins-lock rows, holders-lock row).
+- [ ] 1.5 RED: tftest rows (F11 holders validation and preconditions, origins-lock row for the committed holder,
+  holders-lock row); `bastion-origins-holder-swap.test.sh` (holder rewritten to `bastion` and `web-2`); the holder-free
+  static row in `bastion.test.sh`; W1 in `jump-dial-probe.test.sh` admits the one `target` input.
 - [ ] 1.6 RED: `.deb` parity row in `cloudflared-pin-staleness.test.sh`; rehearsal connector-on rows.
-- [ ] 2.1 GREEN: `variables.tf`, `main.tf`, `server.tf`, `tunnel.tf`, `bastion.tf`.
+- [ ] 2.1 GREEN: `variables.tf`, `server.tf`, `tunnel.tf` (with the F11/F15 preconditions), `bastion.tf`.
 - [ ] 2.2 GREEN: `bastion-cloud-init.yml` connector blocks; `bastion-connector.sh` (+ test); both locks.
 - [ ] 2.3 GREEN: `bastion-lint.py`; census script, workflow count, title and remediation texts; verifier arm.
-- [ ] 2.4 GREEN: gate-library guard and both route calls; `target=deploy` on `jump-dial-probe.yml`.
+- [ ] 2.4 GREEN: gate-library guard and both route calls; the `target` choice input (`jump`, `deploy`; default
+  `jump`) on `jump-dial-probe.yml`.
 - [ ] 3.1 Sweep single-holder consumers to the set shape.
 - [ ] 4.1 `run-registered-suites.sh` detached, exit-code file read; measure connector-on stored bytes; one-time
   off-render diff into the PR body.

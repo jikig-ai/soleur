@@ -30,7 +30,8 @@ role map. Implementation is gated on that role map reaching `main`. This session
   heartbeat green; recorded at #12867 issuecomment-7486110320).
 - Collision pre-check: draft PR #13671 (branch `feat-feat-12867-jump-pr`) names #12867. It is the jump PR's J-log, owned
   by another session. The owner assigned the jump PR to that session (2026-12-07). This plan does not plan or edit it;
-  it reads that plan's role-map ruling (F1: `var.jump_holder` plus one name-to-address map that includes `bastion`).
+  it reads that plan's role-map ruling (F1: one holder value plus one name-to-address map that includes `bastion`; J-a shipped the holder as
+  `local.jump_holder`, a local, by the CTO's 2026-12-08 D2 ruling).
 - **Stale premise in ADR-327's 2026-12-07 amendment.** The Connector PR bullet asks for "each connection's `origin_ip`
   matched to one `tunnel_connector_holders` holder's public IPv4". Cloudflare returns `origin_ip` null on both live
   entries (`scripts/tunnel-connector-census.sh`, comment above `describe_connectors`, verified live). The check is
@@ -228,11 +229,21 @@ re-ruled them the same day (R1 to R14), and the text below is the re-ruled form.
   address on tcp/22, and only while `web-1` is a key in `var.web_hosts`.
   - When the bastion holds the jump, `ssh.` reaches 10.0.1.70:22 through loopback, already accepted by `iif "lo"
     accept` and `oif "lo" accept` ahead of every other row. The PR names this loopback path.
-  - tftest runs with `jump_holder` set to `web-1` and to `bastion` each assert `local.bastion_connector_origins` equals
-    the origins lock, so a jump move never needs a bastion replace.
-  - A validation on `var.jump_holder`: `!contains(var.tunnel_connector_holders, "bastion") || contains(["web-1",
-    "bastion"], var.jump_holder)`. `main.tf`'s `required_version` rises from `>= 1.7` to `>= 1.9` for cross-variable
-    validation (precedent `sentry/versions.tf`; CI runs 1.10.5).
+  - `local.bastion_connector_origins` names no jump holder: its `ssh.` row is `local.jump_role_private_ips["web-1"]`
+    on tcp/22, present only while `web-1` is a `var.web_hosts` key, and never reads `local.jump_holder` or
+    `local.jump_holder_private_ip`. A jump move therefore never changes the bastion's rows and never needs a bastion
+    replace. The holder is a local with no override channel (J-a, D2 ruling), so the proof is: `bastion.test.sh`
+    refuses a `bastion_connector_origins` assignment that names `jump_holder`; rows in
+    `tests/bastion-jump-locals.tftest.hcl` assert the origins equal `bastion-connector-origins.lock` for the committed
+    holder; and `bastion-origins-holder-swap.test.sh` copies the module to a sandbox, rewrites the one committed
+    `jump_holder` line to `bastion` and to `web-2` (each read back through `jump_holder_committed`), and runs
+    `terraform test` there with the fixture rows under `tests/fixtures/holder-swap/`.
+  - The holder rule is a `precondition` on both `cloudflare_zero_trust_tunnel_cloudflared_config.web` (what a jump move
+    applies) and `hcloud_server.bastion` (what the activation replace applies):
+    `!contains(var.tunnel_connector_holders, "bastion") || contains(["web-1", "bastion"], local.jump_holder)`.
+    It is not a variable validation: on Terraform 1.10.5 a validation does not fire under a `-target` that does not
+    reach the variable, and both routes are targeted plans. No validation references another object, so
+    `required_version` stays `>= 1.7`. (Ruled by CTO agent, 2026-12-09.)
   - Step 7 (#12871) must move both the `deploy.` origin and the jump drain target off web-1 before it removes web-1.
     A comment on #12871 records this.
 - **F16 sshd source.** Loopback dials carry 10.0.1.70 as their source. Key `from=` gains 10.0.1.70 inside the
@@ -310,22 +321,25 @@ L3-to-L7 order is applied to the design's failure modes instead:
 
 **Terraform** (`variables.tf`, `server.tf`, `tunnel.tf`, `bastion.tf`, `main.tf`):
 
-- `variable "tunnel_connector_holders"`: `set(string)`, default `["web-2"]`, validated as exactly one `var.web_hosts`
-  key plus an optional `"bastion"` (F11). The `jump_holder` validation of F15 is added, and `required_version` rises to
-  `>= 1.9`.
+- `variable "tunnel_connector_holders"`: `set(string)`, default `["web-2"]`. Its validation is self-contained: every
+  element matches `^(bastion|web-[0-9]+)$` and exactly one element is not `"bastion"` (F11). Membership in
+  `var.web_hosts` and the F15 holder rule are preconditions on `cloudflare_zero_trust_tunnel_cloudflared_config.web`
+  and `hcloud_server.bastion`. `required_version` is unchanged (`>= 1.7`).
 - The `tunnel_connector` bool field and its `== 1` validation are removed. In `server.tf`, `web_tunnel_connector`
   becomes `contains(var.tunnel_connector_holders, each.key)`.
-- `tunnel.tf`: `local.tunnel_origin_deploy`, `local.tunnel_origin_ssh` and `local.tunnel_origin_registry` replace the
-  inline expressions. `tunnel-origin-relative-ingress.test.sh` pins the rendered config unchanged.
+- `tunnel.tf`: `local.tunnel_origin_deploy`, `local.tunnel_origin_ssh` (`"ssh://${local.jump_holder_private_ip}:22"`,
+  which J-a already renders; C-a only names it) and `local.tunnel_origin_registry` replace the inline expressions.
+  `tunnel-origin-relative-ingress.test.sh` pins the rendered config unchanged. The F11 and F15 preconditions sit on
+  `cloudflare_zero_trust_tunnel_cloudflared_config.web`.
 - `bastion.tf`:
   - `bastion_ssh_source_ip` reads the one non-bastion holder (F11); its rendered value is unchanged.
   - `bastion_tunnel_connector = contains(var.tunnel_connector_holders, "bastion")`.
-  - `local.bastion_connector_origins`, the three uid-bound origin rows (F10, F15).
+  - `local.bastion_connector_origins`, the three uid-bound origin rows, holder-free (F10, F15).
   - New template inputs, used only inside the connector blocks: the tunnel token, the origin rows, the `.deb` version
     and sha256, the `from=` addition. `tpl_inputs` and `WANT` in `bastion.test.sh` gain them.
   - The four-script precondition accepts `bastion-connector.sh` as a fifth only when the connector is on.
   - `shutdown_before_deletion = true` (F17).
-  - The one-holder precondition becomes the F11 shape.
+  - The one-holder precondition becomes the F11 shape plus the F15 holder rule.
 
 **Bastion template** (`bastion-cloud-init.yml`; all new content between column-0 directive lines):
 
@@ -351,8 +365,8 @@ L3-to-L7 order is applied to the design's failure modes instead:
   `bastion-connector-origins.lock`, as a set, and requires every 7844 row to bind to uid `cloudflared` and the two
   /24s.
 
-**Locks:** `bastion-connector-origins.lock` (new) records the origins; its tftest rows (F15) hold it equal to the
-local for both `jump_holder` values. `tunnel-connector-holders.lock` (new) records the holders count for the census
+**Locks:** `bastion-connector-origins.lock` (new) records the origins; a tftest row holds it equal to the local for the
+committed holder, and `bastion-origins-holder-swap.test.sh` holds it equal with the holder rewritten to `bastion` (F15). `tunnel-connector-holders.lock` (new) records the holders count for the census
 (F7).
 
 **Census** (`scripts/tunnel-connector-census.sh`, `.github/workflows/scheduled-inngest-health.yml`,
@@ -415,6 +429,10 @@ Each act is the owner's typed go.
 ### Phase 0 (read-only, before C-a)
 
 - Read J-a on `main`: the gate library's function names, the map, DR-1, `jump-dial-probe.yml`. Adjust this plan's names.
+  Done 2026-12-09 against `5071817a34`: holder `local.jump_holder` (a local, D2), map `local.jump_role_private_ips`,
+  address `local.jump_holder_private_ip`, gate library `tests/scripts/lib/jump-holder-gate.sh` (`jump_holder_verdict`,
+  `ci_key_rotation_gate`, `ci_key_rotation_bound`), DR-1 `bastion_replace_jump_refusal` in
+  `tests/scripts/lib/bastion-host-replace-gate.sh`, `jump-dial-probe.yml` with no inputs. F15 re-ruled for the local.
 - Read the pinned cloudflared tag's source for the `/diag/tunnel` id field and the connections API docs for `.id`
   (F5).
 - Confirm `SENTRY_ACTIONS_RO_TOKEN` reaches both replace routes with a known-granted control read.
@@ -426,9 +444,15 @@ Each act is the owner's typed go.
    - Guard 2 (census model), with the existing two-argument rows unchanged;
    - Guard 3 (rows and lint, the origins lock);
    - Guard 4 (the replace guard);
-   - the F11 and F15 tftest rows in `tests/bastion-jump-locals.tftest.hcl` (`reject_two_connectors` becomes
-     `reject_two_web_holders`, `reject_bastion_alone`, `accept_web2_and_bastion`, the `jump_holder` validation rows,
-     the origins-lock rows for both `jump_holder` values);
+   - the F11 and F15 rows in `tests/bastion-jump-locals.tftest.hcl`: `reject_two_connectors` becomes
+     `reject_two_web_holders`; `reject_bastion_alone`; `reject_bad_element` (validation); `reject_unknown_web_key`
+     (expect_failures on both preconditions); `accept_web2_and_bastion`; the origins-lock row for the committed holder;
+   - `bastion-origins-holder-swap.test.sh` (RED first): holder `bastion` -> `accept_web2_and_bastion` passes and the
+     origins equal the lock; holder `web-2` -> holders `{web-2, bastion}` fails both preconditions, holders `{web-2}`
+     passes; a missing terraform binary or a sandbox reader result other than the rewritten value is a FAIL, never a
+     skip;
+   - the static row in `bastion.test.sh`: the `bastion_connector_origins` assignment names no `jump_holder`;
+   - `jump-dial-probe.test.sh` W1 amended to admit exactly the one `target` input;
    - the `.deb` parity row in `cloudflared-pin-staleness.test.sh`;
    - the rehearsal's connector-on rows.
 2. GREEN: the Terraform, template, `bastion-connector.sh`, lint, locks, census, workflow text, guard and dial changes.
@@ -452,18 +476,19 @@ body line names the same four workflows and "No host changes until the activatio
 
 C-a unless marked.
 
-- `apps/web-platform/infra/variables.tf`: the holders variable, the `jump_holder` validation, the field and validation
+- `apps/web-platform/infra/variables.tf`: the holders variable (self-contained validation), the field and validation
   removal, the web-2 literal.
-- `apps/web-platform/infra/main.tf`: `required_version >= 1.9`.
 - `apps/web-platform/infra/server.tf`: `web_tunnel_connector` from the set.
-- `apps/web-platform/infra/tunnel.tf`: three origin locals.
+- `apps/web-platform/infra/tunnel.tf`: three origin locals; the F11 and F15 preconditions on
+  `cloudflare_zero_trust_tunnel_cloudflared_config.web`.
 - `apps/web-platform/infra/bastion.tf`: the connector flag, inputs and origins local, the fifth-script precondition,
-  `shutdown_before_deletion`, the F11 precondition.
+  `shutdown_before_deletion`, the F11 precondition with the F15 holder rule.
 - `apps/web-platform/infra/bastion-cloud-init.yml`: the connector blocks (users, write_files, nft rows, runcmd, `from=`).
 - `apps/web-platform/infra/lib/bastion-lint.py`: the origin-lock rule, the 7844 rule, `CONNECTOR_STAGE_ORDER`.
-- `apps/web-platform/infra/bastion.test.sh`: `no_directive`, `tpl_inputs`/`WANT`, Guard 1, the connector-on render rows.
+- `apps/web-platform/infra/bastion.test.sh`: `no_directive`, `tpl_inputs`/`WANT`, Guard 1, the connector-on render rows,
+  the holder-free origins static row.
 - `apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh`: the connector-on fixture.
-- `apps/web-platform/infra/tests/bastion-jump-locals.tftest.hcl`: the F11, F15 and holders-lock rows.
+- `apps/web-platform/infra/tests/bastion-jump-locals.tftest.hcl`: the F11, F15 (committed holder) and holders-lock rows.
 - `apps/web-platform/infra/cloudflared-pin-staleness.test.sh`: the `.deb` parity row.
 - `apps/web-platform/infra/cloudflared.provenance.md`: the bump step for the bastion.
 - `apps/web-platform/infra/lb-weight-gate.test.sh`, `web-hosts-generic.test.sh`,
@@ -478,7 +503,9 @@ C-a unless marked.
 - `tests/scripts/lib/bastion-host-replace-gate.sh` (and its test): the F8 guard.
 - `.github/workflows/bastion-host-replace.yml` and `.github/workflows/apply-web-platform-infra.yml` (web-host replace
   job): the guard call.
-- `.github/workflows/jump-dial-probe.yml` (from J-a): the `target=deploy` input.
+- `.github/workflows/jump-dial-probe.yml` (from J-a): its first and only input, `target`, `type: choice`, options
+  `[jump, deploy]`, default `jump` (a dispatch with no input behaves as J-a does today).
+- `apps/web-platform/infra/scripts/jump-dial-probe.test.sh`: W1 (which pins "no inputs") admits exactly that one input.
 - `plugins/soleur/test/cloud-init-user-data-size.test.ts` (C-b): the model bracket.
 - `scripts/encryption-posture-ledger.json` (C-b): the token row and the edge row.
 - `knowledge-base/engineering/architecture/decisions/ADR-327-dedicated-bastion-web-hosts-are-identical-cattle.md`: the
@@ -495,6 +522,9 @@ C-a unless marked.
 - `apps/web-platform/infra/bastion-connector.test.sh`: unit tests for the modes and token absence.
 - `apps/web-platform/infra/bastion-connector-origins.lock`: the derived origins.
 - `apps/web-platform/infra/tunnel-connector-holders.lock`: the holders count.
+- `apps/web-platform/infra/bastion-origins-holder-swap.test.sh`: the sandboxed holder-swap `terraform test` (F15).
+- `apps/web-platform/infra/tests/fixtures/holder-swap/holder-bastion.tftest.hcl` and `holder-web2.tftest.hcl`: copied
+  into the sandbox's `tests/` only, so the repo's plain `terraform test` never runs them.
 
 ## Open Code-Review Overlap
 
@@ -698,7 +728,7 @@ output is today's two fields.
 | 3 | bind 7844 to root | the 7844 uid rule |
 | 4 | widen a /24 to a /16 | the 7844 destination rule |
 | 5 | a compliant origin row, then a duplicate with a wider port range | the lock set-equality rule |
-| 6 | derive the `ssh.` row from `jump_holder` | the F15 tftest row with `jump_holder = "bastion"` |
+| 6 | derive the bastion's `ssh.` origin row from `local.jump_holder` / `local.jump_holder_private_ip` | the static row in `bastion.test.sh` and `bastion-origins-holder-swap.test.sh` with the holder rewritten to `bastion` |
 
 **Harness rows.** Must-PASS: a render with web-1 absent from `var.web_hosts`, where the lock and the rows both drop the
 web-1 rows.
@@ -848,7 +878,8 @@ ADR-327's Owner-only clause makes each production act below a typed go naming it
 
 - Holders `["web-2"]`, any `jump_holder`: the off render equals the stripped template.
 - Holders `["bastion"]` fails validation; so do `["web-1", "web-2"]` and `["web-2", "web-1", "bastion"]` (F11).
-  Holders `["web-2", "bastion"]` with `jump_holder = "web-2"` fails the `jump_holder` validation (F15).
+  Holders `["web-2", "bastion"]` with the committed holder rewritten to `web-2` (in the holder-swap sandbox) fails
+  both F15 preconditions (F15).
 - The census returns `ok 1` today; `under_expected 1` with expected 2 between C-b's merge and its activation;
   `ok 2` after it; `multi_connector 3` with expected 2.
 - The boot probe with one origin stopped leaves the unit stopped, sends one warning, and the boot is ready.
