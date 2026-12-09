@@ -35,11 +35,12 @@ Every PR says `Ref #11637`; PR-4 closes it.
 
 Sources:
 
-- PR-3a plan: `knowledge-base/project/plans/2026-12-04-feat-credential-broker-pr3-session-topology-plan.md`
-  on branch `feat-credential-broker-pr3-11637` (under `knowledge-base/project/plans/archive/` once
-  PR-3a merges). Its Research Insights, PR-3a items and AC-A ids are referenced here by content.
-- Rulings: `knowledge-base/project/specs/feat-credential-broker-pr3-11637/decision-challenges.md`
-  (under knowledge-base/project/specs/archive/ once PR-3a merges).
+- PR-3a plan (merged 2026-12-07, archived):
+  `knowledge-base/project/plans/archive/20261207-201555-2026-12-04-feat-credential-broker-pr3-session-topology-plan.md`.
+  Its Research Insights, PR-3a items and AC-A ids are referenced here by content.
+- Rulings F1-F65: `knowledge-base/project/specs/archive/20261207-201555-feat-credential-broker-pr3-11637/decision-challenges.md`
+  (F36-F50 are also in the PR-3a0 record, `knowledge-base/project/specs/archive/20261206-184125-feat-credential-broker-pr3a0-11637/decision-challenges.md`);
+  F66 onward (this plan, 2026-12-09): `knowledge-base/project/specs/feat-credential-broker-pr3b-11637/decision-challenges.md`.
 
 ## Research Reconciliation — Spec vs. Codebase
 
@@ -52,9 +53,44 @@ Sources:
 | The hook holds "an HMAC key" (ADR-325) | The action-hash key is HKDF-derived from `SENTRY_USERID_PEPPER` (`canonical.ts:22, 336-342`) | Superseded by CTO F13: the hook holds no secret; the dispatcher derives the 32-byte action-hash subkey and passes only that over the socketpair |
 | Obligation 10 needs a deploy-time running-digest check | `ci-deploy.sh` sets `IMAGE_VERIFY_MODE` with default `enforce`; the binary is baked from a pinned digest and checked at build time | CTO F31: met by construction, subject to CLO confirmation; no new deploy-time check |
 
+### [Updated 2026-12-09] Plan vs. the merged PR-3a (#13692, 4957c52df4) and #13798 (fc914e24c8)
+
+Verified on disk at f3c7c78745 (rebased onto origin/main today). `WP/` = `apps/web-platform/`.
+
+| Plan claim (2026-12-05) | Reality on disk | Plan response |
+|---|---|---|
+| PR-3b declares `graphql-refused` and `body-too-large` (CTO F34) | Both already in `VEND_REASONS` (`vend-audit-keys.ts`, 16 entries) and in `VEND_AGENT_TEXT` (`vend-agent-text.ts`, typed `Record<VendReason, Text>`) | PR-3b adds only `chain-dead` and `session-restart-required` (with agent text; the Record type makes a missing text a compile error). `push-not-vended` stays unbuilt (AC-L7 admitted discovery) and its mention in the `VEND_REASONS` comment is removed |
+| The hook calls `create_vend_approval_request` | PR-3a shipped `createVendApprovalRequest` (`vend-create.ts`, the only TS caller; refuses over-cap bodies before any RPC; deadline `VEND_CREATE_DEADLINE_MS`) | PR-3b calls it from the core orchestrator, never re-implements it |
+| 3 MiB cap lives in the hook port | `VEND_BODY_CAP_BYTES` is a core leaf (`vend-limits.ts`), shared with `vend-create.ts`; the spike's 3 MiB equals iron-proxy `max_request_body_bytes: 3145728`; ~4 MiB is grpc-js's default receive limit (`approval-hook.mjs` comment on `BODY_CAP_BYTES`) | Core cap stays core; the two iron-proxy numbers are adapter/infra and listed under "Does not carry to Cloudflare" |
+| `_method` refusal at `canonical.ts:297` | No `_method` code: the refusal is structural (rest schema `query: z.literal("")` plus `.refine(isVendRestEndpoint)`); `canonical-vend.test.ts` covers `_method=DELETE` | AC-A8's classifier is new work in the core classifier (not in `canonical.ts`) |
+| Raw-request classifier exists in some form | Absent: no `Method-Override` anywhere in `server/`, `lib/`, `test/credential-broker/` | Built in PR-3b (core, transport-neutral) |
+| `policy.mjs` is "asserted import-free" | It imports `node:crypto`, `node:zlib` and npm `graphql`; `test/egress-injector-policy.test.ts` asserts "no server or network import", not import-free | Wording corrected; the production port is a TS core module |
+| Sentry rules and runbook "moved from PR-3a" | Neither `credential-vend-refused` nor `approval-vend-unshown` is in `issue-alerts.tf` or `alert-reference.json`; the runbook does not exist; the `approval-vend-unshown` op emitter exists (`server/approval/ops.ts`); the gate script is repo-root `scripts/sentry-alert-reference-gate.sh` | All owed by PR-3b as planned |
+| "The real per-session token, scoped to the session allowlist" (item 6) | The session token is minted UNSCOPED: `cc-dispatcher.ts` "Issue A" block calls `generateInstallationToken(id, { minRemainingMs })` with no `repositories` or `permissions`; `git-auth.ts` also mints unscoped. `github-app.ts` `generateInstallationToken` already accepts `repositories` and `permissions` (both in its cache key). No "session repo allowlist" concept exists in code | New work: one core source for the allowlist, feeding the broker mint and the classifier (constraint 4, AC-B21). The flag-off token stays byte-equal (A-1) |
+| Dispatcher calls the approval RPCs with its client | #13798 added `toApprovalRpcClient` (`server/approval/rpc-client.ts`); every non-test call site narrows through it (Guard 1, `rpc-client-single-narrowing.test.ts`) | The dispatcher's socketpair handler wraps its client with `toApprovalRpcClient` before `createVendApprovalRequest`, `listLiveApprovals`, `consumeApproval` |
+| RPC names | `create_vend_approval_request` (mig 198), `list_live_approvals`, `consume_approval` (`service.ts`); no vend-specific consume RPC; mig 199 changes only `anonymise_approval_request`'s return | The three socketpair requests map 1:1 to these |
+| Line citations | Moved: forwarder spawn `spawnEgressForwarder` in `cc-dispatcher.ts` (inside `if (webEgressEntitled && mode.runRepoLifecycle)`), teardown sites (close path, factory-throw path, `reResolveWarmWebEgress`); the "reaper" is now the startup orphan reaper; `decideVend` starts 2 lines later; `CanUseToolContext` carries `sandboxNetworkEgress?: { isLive }` | Code cites content anchors, never line numbers (`cq-cite-content-anchor-not-line-number`) |
+| A-5 needs "the newest signed mirror+verify pair" | Exists: mirror run 47706845678 (2026-12-06, `mode=mirror-zot targets=2 signed=2`) and verify run 47725888587 (2026-12-07T00:58Z, 3 h later, `signed=2 unsigned_refused=0`), posted on #11637 | AC-B8/AC-L8 record these two ids. F49 (PR-3a0 review) adds a build-time `cosign verify` (AC-B22) |
+| PR-3a's archive paths | Plan: `knowledge-base/project/plans/archive/20261207-201555-2026-12-04-feat-credential-broker-pr3-session-topology-plan.md`; rulings: `knowledge-base/project/specs/archive/20261207-201555-feat-credential-broker-pr3-11637/decision-challenges.md`; PR-3a0 rulings (F36-F50): `knowledge-base/project/specs/archive/20261206-184125-feat-credential-broker-pr3a0-11637/decision-challenges.md` | Sources list updated |
+
 ## Research Insights
 
 **Premise validation.** As in the PR-3a plan (Research Insights). A-5: CTO F9 rules the 12-02 mirror and verify runs valid; signing (obligation 8, PR-3a0) needs a newer signed mirror+verify pair before PR-3b, which runs during PR-3a review.
+
+**[Updated 2026-12-09] Premise validation (re-run).** #11637 open (PR-4 closes it); #9842, #9859 and #12906 open; PR-3a0 #13625, PR-3a #13692 and #13798 merged; the signed pair exists (runs 47706845678 and 47725888587, #11637 comments of 2026-12-06/07); the Doppler mirror `FLAG_CREDENTIAL_BROKER=0` is set in dev and prd and the Flagsmith feature is not created yet (#11637 comment of 2026-12-08), so the flag reads off. Collision pre-check: the only open PR naming #11637 is this branch's draft #13848. Every 2026-12-05 file:line citation was re-checked; the deltas are in the reconciliation table above. Nothing cited is stale in a way that changes the plan's shape except the unscoped session token (new work) and the classifier (new work, not partial).
+
+**[Updated 2026-12-09] Cloudflare Sandbox interception API (verified via Context7, `/websites/developers_cloudflare_sandbox`, sources developers.cloudflare.com `sandbox/network/call-an-authenticated-api/`, `sandbox/get-started/build-a-coding-agent-runner/`, `containers/configuration/outbound-traffic/`).** On a Durable Object with a container: `await this.ctx.container.interceptOutboundHttps("<host or *>", this.ctx.exports.<Gateway>)` and `interceptAllOutboundHttp(this.ctx.exports.Outbound({ props: {} }))`; the gateway is `class <Gateway> extends WorkerEntrypoint<Env> { async fetch(request: Request): Promise<Response> }` imported from `cloudflare:workers`; the container's TLS is re-signed by Cloudflare's CA at `/etc/cloudflare/certs/cloudflare-containers-ca.crt` (clients pointed at it with `NODE_EXTRA_CA_CERTS`, `GIT_SSL_CAINFO`); `container.start({ enableInternet: false })` limits the container to intercepted hosts. The API is the Containers API on `ctx.container`, used by the Sandbox SDK docs. **Not verified** (and therefore not load-bearing in this plan): any request-body size limit on the outbound entrypoint, whether `props` can carry a per-session binding that the sandbox cannot forge, streaming semantics of `request.body`, and EU placement (ADR-325 option B: "US importer, no stated hard EU guarantee"). Nothing in this plan asserts that a Cloudflare handler passes the conformance table; it asserts only that the table and the core take no iron-proxy or gRPC type, so such a handler could be run through it later.
+
+**[Updated 2026-12-09] Property List additions (operator constraint of 2026-12-09).**
+
+- P16 The broker core (`server/credential-broker/`, `server/approval/`) imports no interception-point type: no iron-proxy, gRPC, protobuf or Cloudflare Workers shape (constraint 1).
+- P17 One adapter contract, one conformance table: every adapter registered against the table runs every row and reports the same normalized outcome (constraint 2).
+- P18 Platform-specific mechanisms (session CA, proxy env, router, gRPC transport and its limits, iron-proxy body cut, image supply chain, watchdog) live only in the adapter or infra and are listed in the PR body (constraint 3).
+- P19 The broker's installation token is scoped to the session's repository allowlist, from one source that also feeds the classifier's repository check; action hashing stays in `server/approval/canonical.ts` (constraint 4).
+
+**[Updated 2026-12-09] Cut List.** (a) A Cloudflare Worker handler in PR-3b: cut, the constraint asks only that one *could* pass the table later; Arm D of #9859 owns the trial (ADR-325 Decision 2). (b) A second copy of the read/write policy per adapter: cut, the core classifier is the one copy (P19). (c) A new hash or canonical module: cut, `canonical.ts` already holds `canonicalizeVendAction`, `computeActionHash` and `VEND_REST_ENDPOINTS`. (d) A vend-specific consume RPC: cut, `consume_approval` is exactly-once already. (e) `push-not-vended`: cut (AC-L7 admitted discovery).
+
+**[Updated 2026-12-09] Learnings applied to the adapter work.** `security-issues/2026-11-10-the-hook-judged-a-cleaned-path-and-my-brief-stated-a-source-fact-i-had-not-read.md` (the adapter maps raw wire fields, never through WHATWG URL; vendor limits are read from source, not inferred); `test-failures/2026-12-01-a-no-reference-guard-must-be-a-closed-allowlist-not-a-root-list.md` and `security-issues/2026-07-01-depcruise-reachability-baseline-softens-per-rule-name-ignoring-type.md` (the core/transport boundary is a closed allowlist plus a dependency-cruiser rule with an empty baseline); `best-practices/2026-07-07-drift-guard-extraction-must-mirror-production-checker-boundaries-and-all-emission-shapes.md` (the conformance table is an exact-equality contract, never a copied subset); `security-issues/2026-06-04-concierge-403-wrong-installation-and-owner-match-needs-entitlement-gate.md` and `integration-issues/2026-05-20-github-app-installation-grant-vs-manifest-three-plane-drift.md` (a scoped mint is the installation grant intersected with the request; read `repository_selection` and `permissions` back from the mint response); `2026-07-17-test-only-override-seam-leaves-prod-default-untested.md` (a conformance harness must not set a seam the production wiring leaves unset).
 
 **Property List (PR-3b).**
 
@@ -78,10 +114,12 @@ P6 and P13 are PR-3a's.
 
 - Sentry rules: `apps/web-platform/infra/sentry/issue-alerts.tf` (e.g. `approval-key-unavailable` :3087) with `infra/sentry/alert-reference.json` checked by `scripts/sentry-alert-reference-gate.sh`.
 - Vend core: `vend-decision.ts:70-168`; reasons `VEND_REASONS` (`vend-audit-keys.ts:14-29`); `reportVendRefusal` (`vend-audit.ts:34-50`, no caller until the hook).
-- Canonical: `server/approval/canonical.ts` (`_method` refusal :297).
+- Canonical: `server/approval/canonical.ts` (`VEND_REST_ENDPOINTS`, `isVendRestEndpoint`, `canonicalizeVendAction`, `deriveApprovalHashKey`, `computeActionHash`; a `_method` query is refused structurally by the rest schema's empty-query literal, [Updated 2026-12-09]).
+- [Updated 2026-12-09] PR-3a vend leaves: `vend-create.ts` (`createVendApprovalRequest`), `vend-agent-text.ts` (`VEND_AGENT_TEXT`, `vendAgentText`), `vend-limits.ts` (`VEND_BODY_CAP_BYTES`, deadlines), `vend-rpc.ts` (`within`, `VendDeadlineError`); `server/approval/rpc-client.ts` (`toApprovalRpcClient`, #13798); token mint `server/github-app.ts` (`generateInstallationToken`, options `repositories`, `permissions`), session call site `cc-dispatcher.ts` ("Issue A" block, `GH_TOKEN_MIN_LIFETIME_MS`).
+- [Updated 2026-12-09] Spike hook protocol: gRPC `transform.v1.TransformService` (`transform.proto`, vendored from iron-proxy v0.56.0), RPC `TransformRequest(TransformRequestRequest{context{sni, client_cert_der, tunnel{target}}, request HttpRequest{method, url, headers, body, host}}) -> TransformRequestResponse{action CONTINUE|REJECT, response, modified_request, annotations}`; `approval-hook.mjs` `fromTransformRequest` (raw split, no WHATWG URL), `STRIPPED_HEADERS`; `@grpc/grpc-js` 1.14.6 and `@grpc/proto-loader` 0.8.1 are already in `WP/package.json`; no `maxReceiveMessageLength` is set (grpc-js default 4 MiB).
 - Env and arm: `server/agent-env.ts:338-349` (proxy vars), `WEB_EGRESS_NO_PROXY` `server/sandbox-network-access.ts:25-26`, arm `:121-142`, `createCanUseTool` branch `server/permission-callback.ts:636-658`, context type `:358-364`; real `GH_TOKEN` injected `agent-env.ts:294-296`.
 - Lifecycle: forwarder spawn `cc-dispatcher.ts:3841-3847`, teardown `:2084, :4128, :4816`, reaper `:4317-4320`, warm re-resolve `:4807`; forwarder baked `Dockerfile:302-311, 409`; ppid watchdog `infra/egress-forwarder.mjs:86-88`.
-- Spike to port: `apps/web-platform/test/infra/egress-injector-spike/` (`policy.mjs` — portable, asserted import-free; `approval-hook.mjs` mTLS identity :474, 3 MiB cap :38, 5 s race :31, 281-292; `connect-router.mjs`; the injector config template; CA minting `lib/harness.sh:151-160`).
+- Spike to port: `apps/web-platform/test/infra/egress-injector-spike/` (`policy.mjs` — no server or network import, but imports `node:crypto`, `node:zlib` and `graphql` [Updated 2026-12-09]; `approval-hook.mjs` mTLS identity :474, 3 MiB cap :38, 5 s race :31, 281-292; `connect-router.mjs`; the injector config template; CA minting `lib/harness.sh:151-160`).
 - A-5 image-pin Guard 3: the image-pin test under `apps/web-platform/test/infra/`, closed list :1007-1027, production-config carve-out :1028-1036.
 - Deploy verify: `apps/web-platform/infra/ci-deploy.sh` `IMAGE_VERIFY_MODE` (default `enforce`).
 
@@ -395,6 +433,15 @@ Ask 2 ("plan it") maps to the PR-3a plan and this one together.
 - Planned files: about 38. Estimated changed lines: about 2,600.
 - Thresholds: exceeded.
 - Recommendation: split as ruled (CTO F1, F30, F35); the B-1/B-11 stores and their data decisions go to PR-3c.
+
+## Open Code-Review Overlap
+
+[Updated 2026-12-09] Four open `code-review` issues name files this plan edits:
+
+- #3242 (tool_use WS event lacks raw name field; `cc-dispatcher.ts`): acknowledge — a different concern on the same file.
+- #3243 (decompose `cc-dispatcher.ts`): acknowledge — PR-3b puts the chain lifecycle and the hook socketpair handler in their own modules and adds only call sites to the dispatcher, which moves in #3243's direction without taking it on.
+- #2246 (KB polish; names `github-app.ts`): acknowledge — PR-3b only calls `generateInstallationToken` with `repositories` and `permissions`.
+- #11825 (harden `extractTfMonitorNames()`; names `issue-alerts.tf`): acknowledge — PR-3b adds issue alerts, not cron monitors, so the monitor-name parse is not exercised.
 
 ## Operator Holds
 
