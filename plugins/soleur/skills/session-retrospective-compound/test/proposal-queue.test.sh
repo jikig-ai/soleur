@@ -484,7 +484,7 @@ ap_queue() {
           --rationale "Not needed" 2>"$err" || { fail "$row setup: reject $id" "$(cat "$err")"; return 1; } ;;
     esac
     if [[ "$state" == "applied" ]]; then
-      bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id "$id" --pr 4242 --rationale "Shipped in PR 4242" 2>"$err" \
+      bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id "$id" --pr 4242 --rationale "Shipped in PR 4242" >/dev/null 2>"$err" \
         || { fail "$row setup: apply $id" "$(cat "$err")"; return 1; }
     fi
   done
@@ -511,6 +511,17 @@ if ap_queue AP1 ap-ok=approved; then
     pass "AP1 apply moves an approved proposal to applied with an applied audit event carrying the PR"
   else
     fail "AP1 apply moves an approved proposal to applied with an applied audit event carrying the PR" "rc=$rc audit=$AP1_AUDIT err=$(cat "$TMP/ap1.err")"
+  fi
+fi
+
+# AP1b: a successful apply prints exactly one result line on stdout (stdout captured apart from stderr).
+if ap_queue AP1b ap-ok=approved; then
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-ok --pr 4242 --rationale "Shipped in PR 4242" \
+    >"$TMP/ap1b.out" 2>"$TMP/ap1b.err"; rc=$?
+  if [[ "$rc" -eq 0 && "$(cat "$TMP/ap1b.out")" == "applied ap-ok pr=4242" && "$(wc -l <"$TMP/ap1b.out")" -eq 1 ]]; then
+    pass "AP1b apply prints 'applied <id> pr=<N>' on stdout"
+  else
+    fail "AP1b apply prints 'applied <id> pr=<N>' on stdout" "rc=$rc out=$(cat "$TMP/ap1b.out") err=$(cat "$TMP/ap1b.err")"
   fi
 fi
 
@@ -647,6 +658,106 @@ time.sleep(20)
     fail "AP11 apply holds the queue lock across its status check and write; a concurrent second apply is refused" \
       "rc_held=$rc_held held_status=$held_status rc_r1=$rc_r1 rc_r2=$rc_r2 audit=$(ap_audit ap-race)"
   fi
+fi
+
+# ---------------------------------------------------------------------------
+# GQ1-GQ6: redaction-gate failure messages (Guard 3, plan decision D2). Only a child rc of 2 forwards stderr,
+# as its last non-empty line, control/C1/bidi characters replaced and cut to 300 characters; every other
+# outcome prints a fixed string. Exit 1 and no queue write in every case.
+# ---------------------------------------------------------------------------
+# gq_stub <name> <rc> : writes $TMP/<name>-redact.sh, a stand-in redaction gate that copies $TMP/<name>.payload
+# to stderr, writes no output file and exits <rc>. Reached through the SOLEUR_RETROSPECTIVE_REDACT_SH seam.
+gq_stub() {
+  [[ -e "$TMP/$1.payload" ]] || : > "$TMP/$1.payload"
+  printf 'cat %q >&2\nexit %s\n' "$TMP/$1.payload" "$2" > "$TMP/$1-redact.sh"
+}
+# gq_enqueue <name> : enqueue through the <name> stub into a fresh queue; sets GQ_RC, GQ_ERR (stderr file), GQ_Q.
+gq_enqueue() {
+  GQ_Q="$TMP/gq-$1"; GQ_ERR="$TMP/$1.err"
+  SOLEUR_RETROSPECTIVE_REDACT_SH="$TMP/$1-redact.sh" bash "$QUEUE_SUT" enqueue --queue-dir "$GQ_Q" --id "gq-$1" \
+    --category skill --title "Gate row $1" --body-file "$BODY1" >/dev/null 2>"$GQ_ERR"; GQ_RC=$?
+}
+
+# GQ1: apply with the redact engine missing names the cause (rc 2 forwarded) and leaves the proposal untouched.
+if ap_queue GQ1 gq-ok=approved; then
+  cp "$AQ/gq-ok.md" "$TMP/gq1-before.md"
+  SOLEUR_REDACT_ENGINE_PATH="$TMP/gq1-no-such-engine.py" bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id gq-ok \
+    --pr 4242 --rationale "Shipped in PR 4242" >"$TMP/gq1.out" 2>"$TMP/gq1.err"; rc=$?
+  if [[ "$rc" -eq 1 ]] && grep -qF 'redaction gate refused (rc=2)' "$TMP/gq1.err" \
+    && grep -qF 'redact-engine.py' "$TMP/gq1.err" && grep -qF "$TMP/gq1-no-such-engine.py" "$TMP/gq1.err" \
+    && cmp -s "$TMP/gq1-before.md" "$AQ/gq-ok.md" && [[ -z "$(ap_audit gq-ok)" && ! -s "$TMP/gq1.out" ]]; then
+    pass "GQ1 apply with a missing redact engine names the engine path and writes nothing"
+  else
+    fail "GQ1 apply with a missing redact engine names the engine path and writes nothing" "rc=$rc err=$(cat "$TMP/gq1.err")"
+  fi
+fi
+
+# GQ2: a content rejection (rc 1) prints the fixed string and forwards none of the child's lines.
+GQ2_Q="$TMP/gq-gq2"
+bash "$QUEUE_SUT" enqueue --queue-dir "$GQ2_Q" --id "gq-b64" --category skill --title "Encoded" \
+  --body-file "$B64_BODY" >/dev/null 2>"$TMP/gq2.err"; rc=$?
+if [[ "$rc" -eq 1 && ! -e "$GQ2_Q/gq-b64.md" ]] && grep -qF 'rejected content (rc=1)' "$TMP/gq2.err" \
+  && ! grep -qF 'post-scrub verification failed' "$TMP/gq2.err"; then
+  pass "GQ2 a content rejection prints the fixed rc=1 string without the child's line"
+else
+  fail "GQ2 a content rejection prints the fixed rc=1 string without the child's line" "rc=$rc err=$(cat "$TMP/gq2.err")"
+fi
+
+# GQ3: any other non-zero rc (127 here) prints exactly the fixed string; the child's canary is not forwarded.
+printf 'GQ3-CANARY child stderr line\n' > "$TMP/gq3.payload"
+gq_stub gq3 127
+gq_enqueue gq3
+if [[ "$GQ_RC" -eq 1 && "$(cat "$GQ_ERR")" == "proposal-queue: redaction gate unavailable (rc=127)" ]] \
+  && [[ ! -e "$GQ_Q/gq-gq3.md" ]]; then
+  pass "GQ3 a non-2 failure rc prints exactly the fixed unavailable string"
+else
+  fail "GQ3 a non-2 failure rc prints exactly the fixed unavailable string" "rc=$GQ_RC err=$(cat "$GQ_ERR")"
+fi
+
+# GQ4: rc 2 forwards only the LAST non-empty line, with ESC, C1 and bidi characters replaced and cut to 300.
+python3 -I -c '
+import sys
+line = "x" * 50 + "\x1b" + "y" * 50 + "\u009b" + "z" * 50 + "‮" + "w" * 247
+assert len(line) == 400
+with open(sys.argv[1], "wb") as fh:
+    fh.write(("GQ4-CANARY first line\n" + line + "\n\n").encode("utf-8"))
+with open(sys.argv[2], "w", encoding="utf-8") as fh:
+    fh.write("x" * 50 + " " + "y" * 50 + " " + "z" * 50 + " " + "w" * 147)
+' "$TMP/gq4.payload" "$TMP/gq4.expected"
+gq_stub gq4 2
+gq_enqueue gq4
+GQ4_WANT="proposal-queue: redaction gate refused (rc=2): $(cat "$TMP/gq4.expected")"
+if [[ "$GQ_RC" -eq 1 && "$(cat "$GQ_ERR")" == "$GQ4_WANT" && ! -e "$GQ_Q/gq-gq4.md" ]] \
+  && ! grep -qF 'GQ4-CANARY' "$GQ_ERR" \
+  && python3 -I -c '
+import sys
+data = open(sys.argv[1], "rb").read()
+sys.exit(1 if any(b in data for b in (b"\x1b", "\u009b".encode(), "‮".encode())) else 0)
+' "$GQ_ERR"; then
+  pass "GQ4 rc 2 forwards the last non-empty line, sanitized and cut to 300 characters"
+else
+  fail "GQ4 rc 2 forwards the last non-empty line, sanitized and cut to 300 characters" "rc=$GQ_RC err=$(cat -v "$GQ_ERR")"
+fi
+
+# GQ5: rc 0 with no output file is a gate failure with its own fixed string, not a crash or a pass.
+gq_stub gq5 0
+gq_enqueue gq5
+if [[ "$GQ_RC" -eq 1 && "$(cat "$GQ_ERR")" == "proposal-queue: redaction gate unavailable (rc=0): no output written" ]] \
+  && [[ ! -e "$GQ_Q/gq-gq5.md" ]]; then
+  pass "GQ5 rc 0 with no output file prints the fixed no-output string"
+else
+  fail "GQ5 rc 0 with no output file prints the fixed no-output string" "rc=$GQ_RC err=$(cat "$GQ_ERR")"
+fi
+
+# GQ6: rc 2 with non-UTF-8 stderr is decoded with replacement characters, never a Python traceback.
+printf 'bad \377\376 bytes\n' > "$TMP/gq6.payload"
+gq_stub gq6 2
+gq_enqueue gq6
+if [[ "$GQ_RC" -eq 1 && "$(cat "$GQ_ERR")" == "proposal-queue: redaction gate refused (rc=2): bad "$'\xef\xbf\xbd\xef\xbf\xbd'" bytes" ]] \
+  && ! grep -qF 'Traceback' "$GQ_ERR" && [[ ! -e "$GQ_Q/gq-gq6.md" ]]; then
+  pass "GQ6 rc 2 with non-UTF-8 stderr forwards a replaced line without a traceback"
+else
+  fail "GQ6 rc 2 with non-UTF-8 stderr forwards a replaced line without a traceback" "rc=$GQ_RC err=$(cat -v "$GQ_ERR")"
 fi
 
 # ---------------------------------------------------------------------------
@@ -1990,4 +2101,4 @@ verdict "R7i a duration threshold of 0 is accepted" $?
 
 echo "passes=$passes fails=$fails"
 # Without set -e a bare pin line never gates: only the last command sets the exit status.
-[[ "$passes" -eq 169 && "$fails" -eq 0 ]]
+[[ "$passes" -eq 176 && "$fails" -eq 0 ]]

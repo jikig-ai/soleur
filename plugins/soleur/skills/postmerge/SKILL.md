@@ -492,6 +492,40 @@ drive-by edit to a SIBLING feature's in-flight spec — verify the dir belongs t
 edit (`git checkout origin/main -- <path>` then commit) rather than `git mv`-ing another feature's dir. Like Phases 5.6/5.7
 it never blocks the "done" verdict; the signal is for immediate operator attention, not rollback.
 
+## Phase 5.85: Plan agent-run post-merge steps
+
+Run the merged plan's `### Post-merge (agent-run, ...)` steps now, from a detached worktree of the merge commit (a full tree:
+scripts resolve sibling skills by relative path). Never use the PR worktree: it holds the branch tip, and session-start cleanup
+reaps it. [plan-agent-steps.sh](./scripts/plan-agent-steps.sh) `--run` finds the plan the merge added (else the one whose
+frontmatter `branch:` is `<branch>`), classifies every step, and only then execs each allowed one as an argv array (no shell,
+nothing expanded) with `HEADLESS_MODE=true` and stdin from /dev/null. It prints `no plan found`, `many: <paths>` or
+`plan=<path>` then `none`, `none (prose steps: run by hand)`, or per step `step=<n> run <cmd>`, its output prefixed `  | `, <!-- markdownlint-disable-line MD038 -->
+and `step=<n> rc=<rc>`, or `step=<n> skipped=<why> <cmd>`; then `ran=<k> failed=<f> skipped=<s>`. It exits non-zero, having
+run nothing, on a classifier error. The classifier is the installed one, run inside the merge tree; the plan and the steps come from that tree.
+Run this once:
+
+```bash
+(
+  start="$PWD"; d="$(mktemp -d "${TMPDIR:-/var/tmp}/pm-XXXXXX")" || { echo "classifier-error: mktemp failed"; exit 1; }
+  wt="$d/steps"; trap 'cd "$start"; git worktree remove --force "$wt" 2>/dev/null; rm -rf "$d"' EXIT
+  git worktree add --detach --quiet "$wt" <merge-sha> || { echo "classifier-error: worktree add failed"; exit 1; }
+  cd "$wt" || exit 1
+  bash "${CLAUDE_PLUGIN_ROOT}/skills/postmerge/scripts/plan-agent-steps.sh" --merge-sha <merge-sha> --pr <number> --branch <branch> --run \
+    || echo "classifier-error"
+)
+```
+
+Never retype a step, run a `skipped=` line by hand, or run the block twice. `classifier-error` is a blocking
+failure; so is each step with a non-zero rc: add it to Phase 5.9 `blocking_failures` (`status` becomes `fail`). A skip is
+not blocking but is never silently dropped: list each skipped step with its command and reason on the Phase 7 `Not run:`
+line, for the plan's owner. `many: <paths>`, `no plan found` and `none (prose steps: run by hand)` are not blocking and run
+nothing: headless, list them (the paths, or the prose section) on that report line; never guess a plan or run prose.
+**Deferral** is allowed only with a resume line naming a runnable full-tree location, verbatim:
+"create a detached worktree of origin/main and run from it; never extract single files, because scripts resolve sibling skills by relative path".
+Scope: only plans with a `### Post-merge (agent-run, ...)` heading and one runnable, self-contained command per fence line
+are run; scripts opt in with a `# postmerge-safe` header line plus a `SUBCOMMANDS` entry in the classifier (`--census` lists
+the marked set).
+
 ## Phase 5.9: Machine-readable verification artifact (BLOCKING for orchestrated children)
 
 Before the Phase 6 issue comment, write the postmerge result as atomic JSON. If `.soleur/orchestrated-child.json` exists in the child worktree, read `orchestrator_postmerge_path` from it and write exactly there. Otherwise write `.soleur/postmerge/pr-<number>-verification.json` in the current worktree. Create the parent directory first, write to a sibling temporary file, then rename. Never include secrets, signed URLs, bearer tokens, or raw transcripts.
@@ -534,6 +568,7 @@ gh issue comment <issue-number> --body "Post-merge verification complete for PR 
 - Live verification: <PASS/FAIL/CANT-RUN:reason/SKIPPED/UNVERIFIED:capability> (blocking in CI, #5463)
 - Sole-copy read-back: <protected/not-protected/volume-gone/read-failed/missing-token/no word/SKIPPED> (report-only, #9879)
 - KB archival read-back: <clean/verbatim rows> (report-only)
+- Plan agent-run post-merge steps: <as in Phase 7>; Not run: <as in Phase 7>
 - Verification artifact: <absolute-path> (status=<pass/fail>)
 "
 ```
@@ -564,6 +599,8 @@ Browser verification: <PASSED/SKIPPED/DELEGATED-TO-LIVE-VERIFY>
 Live verification: <PASS/FAIL/CANT-RUN:reason/SKIPPED/UNVERIFIED:capability> (blocking in CI, #5463)
 Sole-copy read-back: <protected/not-protected/volume-gone/read-failed/missing-token/no word/SKIPPED> (report-only, #9879)
 KB archival read-back: <clean/verbatim rows> (report-only)
+Plan agent-run post-merge steps: <ran=<k> failed=<f> skipped=<s> | none | none (prose steps: run by hand) | no plan found | many: <paths> | classifier-error>
+Not run: <each `step=<n> skipped=<why> <cmd>` verbatim | the many: paths | the prose section's steps | none> (for the plan's owner)
 Verification artifact: <absolute-path> (status=<pass/fail>)
 Feature-tweet draft: <path + "flip publish_date + status: scheduled to publish" / CATCH-UP: run soleur:feature-tweet #N / NONE — ineligible>
 ```

@@ -361,6 +361,16 @@ else
   fail "Guard 1 Mutation 3: # stage1-sub-call marker present in SUT"
 fi
 
+# Case 21: a missing redact engine exits 2 and names the resolved path and the env var that sets it
+MISSING_ENGINE="$TMP/missing-engine.py"
+SOLEUR_REDACT_ENGINE_PATH="$MISSING_ENGINE" bash "$SUT" "$CLEAN_IN" "$TMP/c21-out.md" 2>"$TMP/c21.err"; rc=$?
+if [[ "$rc" -eq 2 && ! -e "$TMP/c21-out.md" ]] && grep -qF "$MISSING_ENGINE" "$TMP/c21.err" \
+  && grep -qF 'SOLEUR_REDACT_ENGINE_PATH' "$TMP/c21.err"; then
+  pass "missing redact engine names the resolved path and SOLEUR_REDACT_ENGINE_PATH"
+else
+  fail "missing redact engine names the resolved path and SOLEUR_REDACT_ENGINE_PATH" "rc=$rc err=$(cat "$TMP/c21.err")"
+fi
+
 echo "passes=$passes fails=$fails"
-[[ "$passes" -eq 20 ]]
+[[ "$passes" -eq 21 ]]
 [[ "$fails" -eq 0 ]]
