@@ -297,6 +297,18 @@ Plan-review rulings, by the CTO agent on 2026-12-09. Full rows are in decision-c
 
 ### Part A item 1: the bridge-apply guard (static)
 
+> **Superseded 2026-12-09 (implementation, #13737):** measured against the live tree, two points
+> below were wrong:
+> - **(d)'s reached list has four members, not two.** The bridge targets also reference
+>   `doppler_service_token.web_probes` and `doppler_service_token.workspaces_luks`. The bound for
+>   both is that the graded main plan targets them directly.
+> - **The `TF_*` allow-set also admits exactly `TF_STATE_AWS_ACCESS_KEY_ID` and
+>   `TF_STATE_AWS_SECRET_ACCESS_KEY`.** `.github/actions/infra-credentials` exports them under those
+>   names, and Terraform reads neither. Without them, every merge's bridge apply would refuse.
+>
+> Also measured: the pinned `hashicorp/setup-terraform` exports no `TF_*` name, and the target
+> floor is the measured 28, not 20.
+
 A new `describe("the un-graded bridge apply cannot reach past terraform_data (#13737)")` in
 `plugins/soleur/test/terraform-target-parity.test.ts`. It READS the workflow the way GitHub does
 (`parseYaml`), with closed lists:
