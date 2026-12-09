@@ -44,17 +44,20 @@ differs goes through the same by-value, render and wiring checks as above; all t
 `deliver=false`; an input it cannot read is `gate-unproven` (table below) and the run is red.
 
 **A push never delivers on a watermark it cannot use (#11488).** Each case below either proves the
-answer another way or refuses with `gate-unproven`, naming the reason in the verdict body:
+answer another way or refuses with `gate-unproven`, naming the reason in the verdict marker
+(`reason=`). This is about the watermark commit; a watermark *render* that is unmeasurable still
+delivers, as before (#9149).
 
 - **No watermark** (no successful run of this workflow on main in the retained run history):
   `no-watermark`. There is nothing to compare against, so re-running cannot help.
 - **The run list could not be read**: `watermark-unreadable`, usually transient.
-- **`diverged`** (a force-push or rewritten history): the same blob compare as the cap arm, skipping
-  the file list. Identical inputs are `deliver=false`; a differing input goes through the downstream
-  checks; an unreadable one is `ancestry`.
-- **`behind`**: a second compare of the watermark against `main`. If the watermark is still in
-  main's history it contains this head, so delivering would roll the host back: `deliver=false`.
-  Otherwise `ancestry`.
+- **`diverged`** (a force-push or rewritten history): `ancestry`, with no blob reads. Re-running
+  cannot clear it and the next push compares against the same watermark.
+- **`behind`**: `deliver=false` only when this run was created before the watermark run AND a second
+  compare shows the watermark still in `main`'s history (it then contains this head, so delivering
+  would roll the host back). Otherwise `ancestry`. The creation-time check matters because a
+  successful run becomes the watermark by creation time: a newer run that skipped on an older head
+  would move the watermark back.
 - **Any other compare status**, a missing one included: `ancestry`, with no blob reads.
 
 Only the manual dispatch arm still delivers unconditionally, and the preflight still gates it.
@@ -93,7 +96,7 @@ gh api --paginate --slurp "repos/jikig-ai/soleur/issues/N/comments?per_page=100"
 | `unverified` | the apply's conclusion could not be read in the poll window (job stayed green) | read the apply run; the delivering change's follow-through is the authority |
 | `cancelled` | the job hit its ceiling; a replace may be in flight | read the run before re-firing |
 | `gate-failed` | the delta gate could not classify the diff (compare API), or the head render is unmeasurable / over the 32,768 B cap (#7582) | read the gate's `::error::`, fix, re-fire |
-| `gate-unproven` | the gate could not prove whether the render inputs changed. Nothing was dispatched, the run is red and the watermark did not advance. The body names one reason: **`cap`**, the compare list hit its 300-file cap and a render input (`cloud-init-registry.yml`, `zot-registry.tf` or `variables.tf`) could not be read as a file at the watermark or the head after 3 attempts (#10650); **`ancestry`**, the watermark is not an ancestor of the head and the inputs could not be proven identical (the body prints each input's result: `identical`, `differs`, `unreadable` or `not compared`); **`watermark-unreadable`**, the run list could not be read; **`no-watermark`**, no successful run exists to compare against (#11488) | read the gate's `::error::`. **`cap`, `ancestry`, `watermark-unreadable`:** **re-run the run** (`gh run rerun <run-id>`) or wait for the next push; neither replaces the host. If it fails the same way after two re-runs, the cause is not transient (an unreachable watermark commit, a renamed workflow): stop re-running. **`no-watermark`:** leaving it red is safe, the current host keeps serving; re-running cannot help, and only `gh workflow run registry-host-replace-dispatch.yml --ref main` moves forward. Every push until then re-reds and adds one more verdict comment (the owner issue is deduplicated, the comments are not); `no-watermark` and `watermark-unreadable` also post to the owner issue, because the push did not cause them. A `workflow_dispatch` re-fire delivers unconditionally and **replaces the host**: use it only for a confirmed change, such as an add, delete or rename of a render input (an input absent at either revision is unprovable, never "unchanged") |
+| `gate-unproven` | the gate could not prove whether the render inputs changed. Nothing was dispatched, the run is red and the watermark did not advance. The marker names the reason as `reason=<token>` (`reason=none` on every other kind, `reason=unknown` for one the verdict step does not know); the body describes it in prose. **`cap`**: the compare list hit its 300-file cap and a render input (`cloud-init-registry.yml`, `zot-registry.tf` or `variables.tf`) could not be read as a file at the watermark or the head after 3 attempts (#10650). **`ancestry`**: the watermark is not an ancestor of the head (`diverged`; `behind` when main no longer contains the watermark or this run is newer than the watermark run; or an unreadable compare status). No input is compared, so the body prints `not compared` for each, and the gate's `::error::` names the case. **`watermark-unreadable`**: the run list could not be read. **`no-watermark`**: no successful run exists to compare against (#11488) | read the gate's `::error::`. **`cap`, `watermark-unreadable`, and `ancestry` from an unreadable status or a watermark missing from main:** re-run the run (`gh run rerun <run-id>`) or wait for the next push; neither replaces the host. Stop after two re-runs that fail the same way. **`ancestry` from `diverged`:** re-running cannot help and the next push compares against the same watermark. **`ancestry` because this run is newer than the watermark run:** re-running cannot help (a re-run keeps its creation time); the next push re-derives the range. **A stuck `ancestry`** (diverged, or still failing after two re-runs): a deliberate re-fire, `gh workflow run registry-host-replace-dispatch.yml --ref main -f reason='<why>'`, is the only thing that moves the watermark, and it replaces the host: escalate that decision on the owner issue. **A stuck `watermark-unreadable`** (for example a renamed workflow): escalate on the owner issue. **`no-watermark`:** leaving it red is safe, the current host keeps serving; re-running cannot help, and only `gh workflow run registry-host-replace-dispatch.yml --ref main -f reason='<why>'` moves forward. Every push that touches a watched path until then re-reds and adds one more verdict comment (the owner issue is deduplicated, the comments are not); `no-watermark` and `watermark-unreadable` also post to the owner issue, because the push did not cause them. Outside `no-watermark` and a stuck `ancestry`, a `workflow_dispatch` re-fire delivers unconditionally and **replaces the host**: use it only for a confirmed change, such as an add, delete or rename of a render input (an input absent at either revision is unprovable, never "unchanged") |
 | `undetermined` | no step failed yet the job did not succeed (a checkout failure) | read the run |
 
 The body's `Delivering:` line names the change(s); `(attribution unproven: …)` means the range

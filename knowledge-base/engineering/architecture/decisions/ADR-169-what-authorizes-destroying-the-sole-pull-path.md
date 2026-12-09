@@ -647,8 +647,9 @@ rather than left implicit in a passing gate.
 > mechanism by decision: ADR-172's amendment of 2026-09-28 records `push-config` as realized by it,
 > and `restart` / `reclaim` as not built. No in-place lever sits beside it.
 
-> **Note 2026-12-09 (#11488):** the push arm no longer delivers on a watermark it cannot use. A
-> missing watermark, an unreadable run list, and a watermark that is not an ancestor of the head
+> **Note 2026-12-09 (#11488):** the push arm no longer delivers on a watermark it cannot use (an
+> unmeasurable watermark RENDER still delivers, as before, #9149; this is about the watermark
+> commit). A missing watermark, an unreadable run list, and a watermark that is not an ancestor of the head
 > each used to fall to `deliver=true`, which authorized destroying the sole pull path with the
 > render inputs byte-identical. Each now proves the answer another way or refuses with
 > `unproven=<reason>`, one of four: `cap` (#10650), `ancestry`, `watermark-unreadable`,
@@ -658,6 +659,11 @@ rather than left implicit in a passing gate.
 > host back. Otherwise `behind` is `ancestry`. The manual re-fire arm is unchanged and is the only
 > route forward from `no-watermark`. This narrows the authorization above; it adds none.
 > Operator detail: `registry-host-replace-dispatch.md` § gate-unproven.
+>
+> > **Amended 2026-12-09 (review, #11488):** a `diverged` watermark now refuses with `ancestry`
+> > outright (no blob compare: a deliberate re-fire is its recovery), and `behind` is
+> > `deliver=false` only when this run was also created before the watermark run, so a skip can
+> > never move the watermark back to an older head; every other `behind` refuses with `ancestry`.
 
 ## Amendment 2026-09-28 — the boot-image asset is a replace precondition (P6, #8714 step 5.3b-iii)
 

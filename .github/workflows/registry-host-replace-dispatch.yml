@@ -103,9 +103,11 @@ concurrency:
 #             on the push arm, `render_changed=true` + `why=` (what it measured); on a compare
 #             list truncated at the API's 300-file cap it compares the three render inputs by
 #             git blob instead, and when it cannot read them emits `unproven=cap` and exits 1
-#             (#10650: a cap hit delivers only on a proven render-input change). A missing,
-#             unreadable or non-ancestor watermark never delivers on a push (#11488): it emits
-#             `unproven=no-watermark|watermark-unreadable|ancestry` (+ `blob_results=`) and exits 1
+#             (#10650: a cap hit delivers only on a proven render-input change; `blob_results=`
+#             comes only from that cap blob compare). A missing, unreadable or non-ancestor
+#             watermark never delivers on a push (#11488): a `behind` watermark still in main's
+#             history, on a run created before the watermark run, is `deliver=false`; every other
+#             case emits `unproven=no-watermark|watermark-unreadable|ancestry` and exits 1
 #   change    names the change(s) this run delivers — the helper's six keys `range=`,
 #             `range_note=`, `commits=`, `prs=`, `unattributed=`, `summary=` plus `targets=` —
 #             via scripts/registry-delivery-change.sh; never fails the job
@@ -199,8 +201,9 @@ jobs:
         id: gate
         # Two renders (~3 terraform console calls each) take seconds; this bounds a hung console
         # so it cannot consume the job ceiling. Part of the job's timeout-minutes sum below. The
-        # blob compare (#10650, #11488) adds at most 6 reads x 3 attempts with 1+2 s sleeps per
-        # read, about 18 API calls and 18 s, still far inside this bound.
+        # cap blob compare (#10650) adds at most 6 reads x 3 attempts with 1+2 s sleeps per read,
+        # about 18 API calls and 18 s, and the `behind` arm (#11488) two single reads, still far
+        # inside this bound.
         timeout-minutes: 5
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -246,25 +249,33 @@ jobs:
           # pre-classify anything; a failed lookup emits no watermark and the manual arm still
           # delivers unconditionally below.
           #
-          # The render inputs are defined HERE, above every arm that reads them (#11488): the
-          # diverged arm below calls the blob compare before the file list is read, and `set -u`
-          # would abort a use-before-define into an rc 1 with no `unproven=`, a `gate-failed`
-          # verdict instead of the `gate-unproven` one the reason keys.
+          # The render inputs are defined HERE, above every arm that reads them (#11488), so no
+          # later edit can introduce a use-before-define: `set -u` would abort it into an rc 1 with
+          # no `unproven=`, a `gate-failed` verdict instead of the `gate-unproven` one the reason keys.
           INFRA=apps/web-platform/infra
           TF="$INFRA/zot-registry.tf"
           VARS="$INFRA/variables.tf"
+          # A GitHub creation timestamp, compared as a string by the `behind` arm below.
+          TS_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
           wrc=0
           # `NONE` is the jq's own answer for an EMPTY list, so "no successful run exists" is a
           # value the gate reads, not an absence it infers. (MEASURED 2026-12-09: the old program
-          # printed NOTHING, rc 0, on an empty list; entries without headSha print "null".) So an
-          # empty answer, "null" and garbage are all UNREADABLE, never "none".
+          # printed NOTHING, rc 0, on an empty list, because real `gh --jq` prints an EMPTY line
+          # for a JSON null. The string interpolation below renders a missing headSha as the text
+          # "null".) So an empty answer, "null" and garbage are all UNREADABLE, never "none".
+          # The watermark run's createdAt rides along for the `behind` arm (#11488 D1).
           WM_RAW="$(gh run list --workflow="$SELF" --branch main --status success \
             --limit 50 --json headSha,createdAt \
-            --jq 'if length == 0 then "NONE" else (sort_by(.createdAt) | last | .headSha) end' 2>/dev/null)" || wrc=$?
+            --jq 'if length == 0 then "NONE" else (sort_by(.createdAt) | last | "\(.headSha) \(.createdAt)") end' 2>/dev/null)" || wrc=$?
+          WM_SHA=""; WM_CREATED=""
+          read -r WM_SHA WM_CREATED <<<"$WM_RAW" || true
           WM_STATE=unreadable; BEFORE_SHA=""
           # API-trusted for shape, validated anyway before it becomes a URL path segment below.
           if [[ "$wrc" -eq 0 && "$WM_RAW" == "NONE" ]]; then WM_STATE=none
-          elif [[ "$wrc" -eq 0 && "$WM_RAW" =~ ^[0-9a-f]{40}$ ]]; then WM_STATE=ok; BEFORE_SHA="$WM_RAW"; fi
+          elif [[ "$wrc" -eq 0 && "$WM_SHA" =~ ^[0-9a-f]{40}$ ]]; then WM_STATE=ok; BEFORE_SHA="$WM_SHA"; fi
+          # An unusable createdAt does NOT make the watermark unreadable: only the `behind` arm
+          # reads it, and that arm refuses without it.
+          [[ "$WM_CREATED" =~ $TS_RE ]] || WM_CREATED=""
           if [[ "$WM_STATE" == ok ]]; then
             echo "watermark=${BEFORE_SHA}" >> "$GITHUB_OUTPUT"
           fi
@@ -281,14 +292,14 @@ jobs:
           # route forward is the deliberate manual re-fire above, which becomes the watermark.
           if [[ "$WM_STATE" == none ]]; then
             echo "unproven=no-watermark" >> "$GITHUB_OUTPUT"   # BEFORE the exit: the verdict step reads it
-            echo "::error::no successful run of $SELF exists on main in the retained run history, so nothing proves which user_data the registry host boots. Refusing to replace the host on a guess. Leaving this red is safe: the current registry host keeps serving, and every later push will also go red until a deliberate re-fire succeeds. Re-running this run cannot help. To move forward, run: gh workflow run $SELF --ref main (this REPLACES the registry host; image pulls pause while it is rebuilt)."
+            echo "::error::no successful run of $SELF exists on main in the retained run history, so nothing proves which user_data the registry host boots. Refusing to replace the host on a guess. Leaving this red is safe: the current registry host keeps serving, and every later push that touches a watched render path (or this workflow file) will also go red until a deliberate re-fire succeeds. Re-running this run cannot help. To move forward, run: gh workflow run $SELF --ref main -f reason='<why>' (this REPLACES the registry host; image pulls pause while it is rebuilt)."
             exit 1
           fi
           # A run-list READ failure is a different uncertainty from "none exists": it is usually
           # transient, so the recovery is a re-run, not a host-replacing re-fire.
           if [[ "$WM_STATE" != ok ]]; then
             echo "unproven=watermark-unreadable" >> "$GITHUB_OUTPUT"
-            echo "::error::could not read the delivery watermark: the run list of $SELF failed (gh rc=$wrc) or answered without a usable head sha. Refusing to replace the registry host without one. Re-run this run (gh run rerun); if it still fails after two re-runs it is not transient (for example the workflow was renamed), so stop re-running."
+            echo "::error::could not read the delivery watermark: the run list of $SELF failed (gh rc=$wrc) or answered without a usable head sha. Refusing to replace the registry host without one. Re-run this run (gh run rerun); if it still fails after two re-runs it is not transient (for example the workflow was renamed), so stop re-running and escalate on the owner issue (the verdict is posted there too)."
             exit 1
           fi
           echo "Delivery watermark: ${BEFORE_SHA} (head of the last successful run of $SELF on main)."
@@ -300,9 +311,10 @@ jobs:
             echo "::error::could not resolve the changed-file set via the compare API (rc=$rc, base=${BEFORE_SHA}). Refusing to dispatch a registry host replace on an unclassifiable diff — re-fire via workflow_dispatch once verified."
             exit 1
           fi
-          # THE BLOB COMPARE, shared by the cap arm (#10650) and the diverged arm (#11488). Both ask
-          # the same question when the file list cannot answer it: do the three render inputs differ
-          # between the watermark and the head, by git blob sha through the contents API?
+          # THE BLOB COMPARE, used by the cap arm (#10650) when the truncated file list cannot
+          # answer: do the three render inputs differ between the watermark and the head, by git
+          # blob sha through the contents API? (A `diverged` watermark no longer reaches it: since
+          # #11488 D2 that status refuses outright, below.)
           blob_at() {  # $1 = repo path, $2 = ref -> prints the 40-hex blob sha; rc 1 = unprovable
             # Called inside $( ), so the failure class of the LAST attempt travels via $WHY_FILE
             # (a variable set here would die with the subshell).
@@ -317,9 +329,10 @@ jobs:
             done
             return 1
           }
-          # $1 = the unproven reason (cap|ancestry). Sets the globals `changed` (the differing
-          # inputs) and `blob_results` (one closed token per input, in CFG,TF,VARS order). On an
-          # unreadable input it writes unproven=$1 BEFORE an `exit 1`.
+          # $1 = the unproven reason (only `cap` today). Reads the globals n_files, BEFORE_SHA and
+          # AFTER_SHA; sets `changed` (the differing inputs), `blob_results` (one closed token per
+          # input, in CFG,TF,VARS order) and WHY_FILE. On an unreadable input it writes
+          # unproven=$1 BEFORE an `exit 1`.
           # NEVER call this inside $( ): the `exit 1` would leave only the subshell, the step would
           # carry on to deliver=false, and the run would go GREEN on an unproven range.
           changed_by_blob() {
@@ -340,7 +353,8 @@ jobs:
               echo "unproven=$1" >> "$GITHUB_OUTPUT"   # BEFORE the exit: the verdict step reads it
               case "$1" in
                 cap) echo "::error::the compare API returned ${n_files} files (its 300 cap), so the changed-file list is TRUNCATED, and render input ${unread} could not be read as a file at both the watermark ${BEFORE_SHA:0:7} and the head ${AFTER_SHA:0:7}: $(cat "$WHY_FILE") (only the first unreadable input is named). Refusing to dispatch a registry host replace on an unprovable diff: it neither delivers nor skips. To retry without replacing the host, re-run this run (gh run rerun) or wait for the next push, which re-derives the range. A workflow_dispatch re-fire delivers unconditionally and REPLACES the host: use it only for a confirmed add, delete or rename of a render input." ;;
-                *) echo "::error::the delivery watermark ${BEFORE_SHA:0:7} is not an ancestor of the head ${AFTER_SHA:0:7} (compare status ${cmp_status}), and render input ${unread} could not be read as a file at both revisions: $(cat "$WHY_FILE") (only the first unreadable input is named). Refusing to dispatch a registry host replace on an unprovable diff: it neither delivers nor skips. Re-run this run (gh run rerun); if the input is still unreadable after two re-runs, the watermark commit is unreachable and re-running cannot fix it. A workflow_dispatch re-fire REPLACES the host: use it only once a render input is known to differ." ;;
+                # Generic fallback for a reason added later: name the input, refuse.
+                *) echo "::error::render input ${unread} could not be read as a file at both the watermark ${BEFORE_SHA:0:7} and the head ${AFTER_SHA:0:7}: $(cat "$WHY_FILE") (reason: $1; only the first unreadable input is named). Refusing to dispatch a registry host replace on an unprovable diff: it neither delivers nor skips." ;;
               esac
               exit 1
             fi
@@ -353,51 +367,66 @@ jobs:
           # through with an empty file list, which the existing logic reads correctly as "nothing".
           #
           # None of the non-ancestor arms delivers by default any more (#11488): each either proves
-          # the answer another way or refuses with `unproven=ancestry`.
-          #   * diverged  -> the blob compare above, skipping the file list entirely;
-          #   * behind    -> deliver=false only when a second compare shows the watermark still in
-          #                  main's history (it then CONTAINS this head, so delivering this older
-          #                  head would roll the host back); anything else refuses;
-          #   * any other answer, a missing status included -> refuse, with no blob reads.
+          # the answer another way or refuses with `unproven=ancestry`, with no blob reads.
+          #   * behind    -> deliver=false only when (a) this run was CREATED BEFORE the watermark
+          #                  run and (b) a second compare shows the watermark still in main's history
+          #                  (it then CONTAINS this head, so delivering this older head would roll the
+          #                  host back). (a) is what keeps a skip from moving the watermark BACK: a
+          #                  successful run becomes the watermark by createdAt, so a NEWER run that
+          #                  skipped on an older head would make that older head the watermark (D1).
+          #                  Anything else refuses;
+          #   * diverged, and any other answer, a missing status included -> refuse (D2: a diverged
+          #                  watermark is not re-derived by re-running or by the next push; a
+          #                  deliberate re-fire is the way forward, and the ::error:: says so).
           # The status is a closed token before it is echoed or written anywhere: anything that is
           # not `^[a-z_]{1,32}$` becomes `malformed` (an API answer must not inject an annotation).
           cmp_status="$(printf '%s' "$cmp_json" | jq -r '.status // ""' 2>/dev/null || echo "")"
           [[ "$cmp_status" =~ ^[a-z_]{1,32}$ ]] || cmp_status=malformed
+          REFIRE_CMD="gh workflow run $SELF --ref main -f reason='<why>'"
           case "$cmp_status" in
-            ahead|identical|diverged) ;;
+            ahead|identical) ;;
             behind)
+              # This run's own creation time. A re-run keeps it, so it is stable across attempts.
+              rrc=0
+              RUN_CREATED="$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" --jq .created_at 2>/dev/null)" || rrc=$?
+              [[ "$rrc" -eq 0 && "$RUN_CREATED" =~ $TS_RE ]] || RUN_CREATED=""
               mrc=0
-              main_status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BEFORE_SHA}...refs/heads/main" --jq .status 2>/dev/null)" || mrc=$?
+              main_status="$(gh api "repos/${GITHUB_REPOSITORY}/compare/${BEFORE_SHA}...refs/heads/main" --jq '.status // ""' 2>/dev/null)" || mrc=$?
               [[ "$main_status" =~ ^[a-z_]{1,32}$ ]] || main_status=malformed
-              if [[ "$mrc" -eq 0 && ( "$main_status" == "ahead" || "$main_status" == "identical" ) ]]; then
+              main_ok=0
+              if [[ "$mrc" -eq 0 && ( "$main_status" == "ahead" || "$main_status" == "identical" ) ]]; then main_ok=1; fi
+              if [[ -n "$RUN_CREATED" && -n "$WM_CREATED" && "$RUN_CREATED" < "$WM_CREATED" && "$main_ok" -eq 1 ]]; then
                 echo "deliver=false" >> "$GITHUB_OUTPUT"
-                echo "The delivery watermark ${BEFORE_SHA} is AHEAD of this head ${AFTER_SHA} and still in main's history (watermark...main is '${main_status}'), so a newer run already left the host current. Delivering this older head would roll the host back. Not dispatching."
+                echo "The delivery watermark ${BEFORE_SHA} is AHEAD of this head ${AFTER_SHA} and still in main's history (watermark...main is '${main_status}'), and this run (created ${RUN_CREATED}) predates the watermark run (created ${WM_CREATED}), so a newer run already left the host current. Delivering this older head would roll the host back. Not dispatching."
                 exit 0
               fi
               echo "unproven=ancestry" >> "$GITHUB_OUTPUT"
-              echo "::error::the delivery watermark ${BEFORE_SHA:0:7} is 'behind' relative to the head ${AFTER_SHA:0:7}, and it could not be shown to be in main's history (watermark...main is '${main_status}', gh rc=${mrc}), so main may have been rewound. Refusing to dispatch a registry host replace on an unprovable range. Re-run this run (gh run rerun); if it fails the same way after two re-runs, the watermark is not on main and re-running cannot fix it."
+              if [[ -z "$RUN_CREATED" || -z "$WM_CREATED" ]]; then
+                echo "::error::the delivery watermark ${BEFORE_SHA:0:7} is 'behind' relative to the head ${AFTER_SHA:0:7}, and the creation time of this run (gh rc=${rrc}) or of the watermark run could not be read as a timestamp, so the gate cannot show that skipping would not move the watermark back to an older head. Refusing to dispatch a registry host replace on an unprovable range. Re-run this run (gh run rerun); stop after two re-runs: then a deliberate re-fire ($REFIRE_CMD, which REPLACES the host) is the only thing that moves the watermark, so escalate on the owner issue."
+              elif [[ "$main_ok" -ne 1 ]]; then
+                echo "::error::the delivery watermark ${BEFORE_SHA:0:7} is 'behind' relative to the head ${AFTER_SHA:0:7}, and it could not be shown to be in main's history (watermark...main is '${main_status}', gh rc=${mrc}), so main may have been rewound. Refusing to dispatch a registry host replace on an unprovable range. Re-run this run (gh run rerun); if it fails the same way after two re-runs, the watermark is not on main and re-running cannot fix it: a deliberate re-fire ($REFIRE_CMD, which REPLACES the host) is then the only thing that moves the watermark, so escalate on the owner issue."
+              else
+                echo "::error::the delivery watermark ${BEFORE_SHA:0:7} is 'behind' relative to the head ${AFTER_SHA:0:7}, but this run (created ${RUN_CREATED}) is newer than the watermark run (created ${WM_CREATED}). A skip would make this run the newest success, moving the watermark back to an older head. Refusing to dispatch a registry host replace on an unprovable range. Re-running cannot help: a re-run keeps this run's creation time. The next push re-derives the range."
+              fi
               exit 1 ;;
             *)
               echo "unproven=ancestry" >> "$GITHUB_OUTPUT"
-              echo "::error::the compare API reports the watermark ${BEFORE_SHA:0:7} as '${cmp_status}' relative to the head ${AFTER_SHA:0:7}, not as an ancestor, so this range cannot prove what the host is missing. Refusing to dispatch a registry host replace on an unprovable range. Re-run this run (gh run rerun); if it answers the same after two re-runs, re-running cannot fix it."
+              if [[ "$cmp_status" == "diverged" ]]; then
+                echo "::error::the compare API reports the watermark ${BEFORE_SHA:0:7} as 'diverged' from the head ${AFTER_SHA:0:7} (a force-push or a rewritten main), so this range cannot prove what the host is missing. Refusing to dispatch a registry host replace on an unprovable range. Re-running cannot help, and the next push compares against the same watermark: a deliberate re-fire ($REFIRE_CMD, which REPLACES the host) is the only thing that moves the watermark, so escalate on the owner issue."
+              else
+                echo "::error::the compare API reports the watermark ${BEFORE_SHA:0:7} as '${cmp_status}' relative to the head ${AFTER_SHA:0:7}, not as an ancestor, so this range cannot prove what the host is missing. Refusing to dispatch a registry host replace on an unprovable range. Re-run this run (gh run rerun); if it answers the same after two re-runs, re-running cannot fix it: a deliberate re-fire ($REFIRE_CMD, which REPLACES the host) is then the only thing that moves the watermark, so escalate on the owner issue."
+              fi
               exit 1 ;;
           esac
-          ancestry_blob=0
           capped=0
-          n_files=0
-          if [[ "$cmp_status" == "diverged" ]]; then
-            ancestry_blob=1
-            changed_by_blob ancestry
-          else
-            # A 200 whose `files` is null or absent would read below as "0 files" -> deliver=false: refuse.
-            if ! printf '%s' "$cmp_json" | jq -e '(.files | type) == "array"' >/dev/null 2>&1; then
-              echo "::error::the compare API answer carries no files array (status=${cmp_status}, base=${BEFORE_SHA}). Refusing to dispatch a registry host replace on an unclassifiable diff — re-fire via workflow_dispatch once verified."
-              exit 1
-            fi
-            # A rename lists the NEW path as `filename` and the old one as `previous_filename`: a render
-            # input renamed AWAY is touched yet never appears as a `filename`, so both names count.
-            changed="$(printf '%s' "$cmp_json" | jq -r '.files[]? | .filename, (.previous_filename // empty)' 2>/dev/null)"
+          # A 200 whose `files` is null or absent would read below as "0 files" -> deliver=false: refuse.
+          if ! printf '%s' "$cmp_json" | jq -e '(.files | type) == "array"' >/dev/null 2>&1; then
+            echo "::error::the compare API answer carries no files array (status=${cmp_status}, base=${BEFORE_SHA}). Refusing to dispatch a registry host replace on an unclassifiable diff — re-fire via workflow_dispatch once verified."
+            exit 1
           fi
+          # A rename lists the NEW path as `filename` and the old one as `previous_filename`: a render
+          # input renamed AWAY is touched yet never appears as a `filename`, so both names count.
+          changed="$(printf '%s' "$cmp_json" | jq -r '.files[]? | .filename, (.previous_filename // empty)' 2>/dev/null)"
           # (#7582) THE QUESTION IS WHETHER THE RENDERED user_data CHANGED, NOT WHETHER THE TEMPLATE DID.
           # The host boots base64gzip(replace(templatefile(cloud-init-registry.yml, {...}), strip, ""))
           # and that map also reads zot-registry.tf (zot_image, doppler_sha256, users, IP, ingest URL)
@@ -437,9 +466,7 @@ jobs:
           #                            submodule's `.sha` would otherwise pass as a 40-hex sha).
           # #9149's "or could not be computed => deliver" is about the DOWNSTREAM render arms
           # (unchanged below); an unprovable touched-set is a different uncertainty and fails closed.
-          if (( ! ancestry_blob )); then
-            n_files="$(printf '%s' "$cmp_json" | jq -r '(.files | length) // 0' 2>/dev/null || echo 0)"
-          fi
+          n_files="$(printf '%s' "$cmp_json" | jq -r '(.files | length) // 0' 2>/dev/null || echo 0)"
           if [[ "${n_files:-0}" -ge 300 ]]; then
             capped=1
             changed_by_blob cap
@@ -451,9 +478,7 @@ jobs:
           grep -qx "$VARS" <<<"$changed" && vars_changed=1
           if (( tpl_changed + tf_changed + vars_changed == 0 )); then
             echo "deliver=false" >> "$GITHUB_OUTPUT"
-            if (( ancestry_blob )); then
-              echo "The delivery watermark ${BEFORE_SHA} is not an ancestor of the head (compare status diverged), but none of the render inputs ($CFG, $TF, $VARS) differs between the watermark and the head by git blob. Not dispatching."
-            elif (( capped )); then
+            if (( capped )); then
               echo "The compare list was truncated at ${n_files} files, but none of the render inputs ($CFG, $TF, $VARS) differs between the watermark ${BEFORE_SHA} and the head by git blob. Not dispatching."
             else
               echo "Nothing since the watermark ${BEFORE_SHA} touched a render input ($CFG, $TF, $VARS) — registration-only pushes. Not dispatching."
@@ -519,7 +544,8 @@ jobs:
               vb="$(read_default "$v" "$WORK/variables.before.tf" || true)"
               va="$(read_default "$v" "$VARS" || true)"
               if [[ -z "$vb" || -z "$va" ]]; then
-                # Cannot prove it is unchanged: fail toward delivering, like every arm above.
+                # Cannot prove it is unchanged: fail toward delivering, like the other downstream
+                # render arms (#9149); the touched-set arms above refuse instead.
                 WHY+=("$v unreadable (watermark='${vb:-?}' head='${va:-?}')")
                 echo "::warning::could not read $v at both revisions — delivering rather than assuming it is unchanged."
               elif [[ "$vb" != "$va" ]]; then
@@ -922,8 +948,9 @@ jobs:
           if [[ "${CHANGE_OUTCOME:-}" != "success" ]]; then TARGETS="${TARGETS:-$TRACKER}"; fi
           SUMMARY_MD="$(md_esc "$SUMMARY")"
           # FILTER FIRST, THEN BRANCH. A non-numeric target must not be able to take the run into
-          # "posted nothing AND created nothing": the invalid value is dropped loudly and the
-          # remaining set decides between the comment loop and the owned-issue fallback.
+          # "posted nothing AND created nothing": the invalid value is dropped loudly. The
+          # remaining set feeds the comment loop; the owner issue is reached when that set is
+          # EMPTY, or when the condition is STANDING (#11488 R5), in which case both are written.
           VALID=""; DROPPED=""
           for n in $TARGETS; do
             if [[ "$n" =~ ^[0-9]{1,9}$ ]]; then VALID="${VALID:+$VALID }$n"
@@ -1010,22 +1037,28 @@ jobs:
                 STATE="Whether the registry host's user_data is current is UNPROVEN (not known to be stale). The delivery watermark did not advance, so the next push re-derives this range, and so does \`gh run rerun ${GITHUB_RUN_ID}\` once the cause (the gate's \`::error::\` names it) has cleared. A manual re-fire delivers unconditionally and REPLACES the host: use it only for a confirmed add, delete or rename of a render input." ;;
               ancestry)
                 # The per-input results are closed tokens from the gate; re-validated here before
-                # they reach a markdown surface, and anything else prints as "not compared".
+                # they reach a markdown surface, and anything else prints as "not compared". Since
+                # #11488 D2 no ancestry exit reads a blob (the gate writes blob_results= only on the
+                # cap arm), so a current gate always lands in the all-"not compared" text below.
                 if [[ "${BLOB_RESULTS:-}" =~ ^(identical|differs|unreadable|not_compared)(,(identical|differs|unreadable|not_compared)){2}$ ]]; then
                   IFS=, read -r _r1 _r2 _r3 <<<"$BLOB_RESULTS"
                 else _r1=not_compared; _r2=not_compared; _r3=not_compared; fi
                 RESULTS="cloud-init-registry.yml: ${_r1//_/ }, zot-registry.tf: ${_r2//_/ }, variables.tf: ${_r3//_/ }"
                 WHAT="Delivery UNPROVEN: the delivery watermark is not an ancestor of this head"
-                WHY="The compare API reports the last delivered commit as not an ancestor of this head (a force-push, a rewound main, or an unreadable compare status), so the changed-file list cannot say what the host is missing, and the render inputs could not be proven identical. Each input's compare result: ${RESULTS}. Nothing was dispatched."
-                STATE="Whether the registry host's user_data is current is UNPROVEN (not known to be stale). If an input is unreadable, \`gh run rerun ${GITHUB_RUN_ID}\`; if it is still unreadable after two re-runs, the watermark commit is unreachable and re-running cannot fix it. If an input differs, only a deliberate re-fire delivers it, and that REPLACES the host." ;;
+                WHY="The compare API reports the last delivered commit as not an ancestor of this head (\`diverged\` after a force-push or a rewritten main; \`behind\` when main no longer contains the watermark, or when this run is newer than the watermark run; or an unreadable compare status; the gate's \`::error::\` names which), so the changed-file list cannot say what the host is missing. Each input's compare result: ${RESULTS}. Nothing was dispatched."
+                if [[ "$_r1,$_r2,$_r3" == "not_compared,not_compared,not_compared" ]]; then
+                  STATE="Whether the registry host's user_data is current is UNPROVEN (not known to be stale). No render input was compared. If the gate's \`::error::\` names \`diverged\`, re-running cannot help and the next push compares against the same watermark: recovery is a deliberate re-fire. If it says this run is newer than the watermark run, re-running cannot help either (a re-run keeps its creation time); the next push re-derives the range. Otherwise \`gh run rerun ${GITHUB_RUN_ID}\`, and stop after two re-runs. In the diverged and stopped cases a deliberate re-fire (\`gh workflow run registry-host-replace-dispatch.yml --ref main -f reason='<why>'\`) is the only thing that moves the watermark, and it REPLACES the host: escalate that decision on the owner issue."
+                else
+                  STATE="Whether the registry host's user_data is current is UNPROVEN (not known to be stale). If an input is unreadable, \`gh run rerun ${GITHUB_RUN_ID}\`; if it is still unreadable after two re-runs, re-running cannot fix it: the watermark commit is unreachable, or a render input was deleted, renamed or turned into a symlink at the head. If an input differs, only a deliberate re-fire delivers it, and that REPLACES the host."
+                fi ;;
               watermark-unreadable)
                 WHAT="Delivery UNPROVEN: the delivery watermark could not be read"
                 WHY="The run list of this workflow could not be read, so there is no delivered commit to compare this head against. Nothing was dispatched."
-                STATE="Whether the registry host's user_data is current is UNPROVEN (not known to be stale). \`gh run rerun ${GITHUB_RUN_ID}\` recovers a transient read. If it fails after two re-runs it is not transient (for example the workflow was renamed): stop re-running." ;;
+                STATE="Whether the registry host's user_data is current is UNPROVEN (not known to be stale). \`gh run rerun ${GITHUB_RUN_ID}\` recovers a transient read. If it fails after two re-runs it is not transient (for example the workflow was renamed): stop re-running and escalate on the owner issue, where this verdict is also posted." ;;
               no-watermark)
                 WHAT="Delivery UNPROVEN: no successful delivery run exists to compare against"
                 WHY="No successful run of this workflow exists on main in the retained run history, so nothing proves which user_data the registry host boots. Nothing was dispatched."
-                STATE="Leaving this red is safe: the current registry host keeps serving; every later push will also go red. Re-running cannot help. Only a deliberate re-fire moves forward: \`gh workflow run registry-host-replace-dispatch.yml --ref main\`. It REPLACES the registry host behind the preflight (image pulls for app.soleur.ai pause while the host is rebuilt), and a successful one becomes the watermark." ;;
+                STATE="Leaving this red is safe: the current registry host keeps serving; every later push that touches a watched render path (or this workflow file) will also go red. Re-running cannot help. Only a deliberate re-fire moves forward: \`gh workflow run registry-host-replace-dispatch.yml --ref main -f reason='<why>'\`. It REPLACES the registry host behind the preflight (image pulls for app.soleur.ai pause while the host is rebuilt), and a successful one becomes the watermark." ;;
               *)
                 # A reason this step does not know (a newer gate, an older verdict): print it
                 # escaped rather than guess what it means.
@@ -1070,7 +1103,7 @@ jobs:
           elif [[ -n "$UNPROVEN_ARM" ]]; then
             # (#10650) The default tail ("to deliver again") would steer the operator to the one
             # action that REPLACES the host on a range nobody proved changed it.
-            REFIRE="${REFIRE} only for a confirmed add, delete or rename of a render input: it delivers unconditionally and replaces the host. For a transient cause, re-run the run instead."
+            REFIRE="${REFIRE} only for a confirmed add, delete or rename of a render input, or where the text above names it as the only way forward: it delivers unconditionally and replaces the host. For a transient cause, re-run the run instead."
           else
             REFIRE="${REFIRE} to deliver again, after reading the run."
           fi
@@ -1081,30 +1114,23 @@ jobs:
           # prescribes (the documented recovery is workflow_dispatch, a new run id), and a
           # duplicate comment is recoverable where a missing artifact is not.
           # `attempt=` keeps a `gh run rerun` duplicate distinguishable (same run id, new attempt).
-          MARKER="<!-- registry-delivery run=${GITHUB_RUN_ID} kind=${KIND} attempt=${RUN_ATTEMPT:-1} -->"
+          # `reason=` (#11488) is the gate-unproven reason as a CLOSED token (cap, ancestry,
+          # watermark-unreadable, no-watermark, or `unknown` for one this step does not know) and
+          # `none` on every other kind. Appended after `attempt=`: every reader (the runbook jq,
+          # postmerge Phase 5.6, scripts/followthroughs/registry-htpasswd-stdin-10119.sh) captures
+          # only `run=`/`kind=`, so none of them changes.
+          MARKER="<!-- registry-delivery run=${GITHUB_RUN_ID} kind=${KIND} attempt=${RUN_ATTEMPT:-1} reason=${UNPROVEN_ARM:-none} -->"
           # (#11488, Ruling R5) `no-watermark` and `watermark-unreadable` are STANDING conditions,
           # not caused by this push, so the verdict also reaches the owner issue below, and the
           # contributor commit subjects stay off both surfaces: "Delivering:" would be false, and
           # md_esc does not neutralise a `[x](url)` link or a `#N` cross-reference on a new surface.
           STANDING=0
           case "$UNPROVEN_ARM" in no-watermark|watermark-unreadable) STANDING=1 ;; esac
-          if [[ "$STANDING" -eq 1 ]]; then
-            BODY="$(printf '%s\n' \
-              "${WHAT} for \`${MERGE_SHA}\`. ${WHY} ${STATE} Verdict and cause: ${RUN_URL}" \
-              "" \
-              "${REFIRE}" \
-              "" \
-              "${MARKER}")"
-          else
-            BODY="$(printf '%s\n' \
-              "${WHAT} for \`${MERGE_SHA}\`. ${WHY} ${STATE} Verdict and cause: ${RUN_URL}" \
-              "" \
-              "Delivering: ${SUMMARY_MD}." \
-              "" \
-              "${REFIRE}" \
-              "" \
-              "${MARKER}")"
-          fi
+          DELIVERING=""
+          [[ "$STANDING" -eq 1 ]] || DELIVERING="Delivering: ${SUMMARY_MD}."$'\n\n'
+          BODY="$(printf '%s\n\n%s%s\n\n%s\n' \
+            "${WHAT} for \`${MERGE_SHA}\`. ${WHY} ${STATE} Verdict and cause: ${RUN_URL}" \
+            "${DELIVERING}" "${REFIRE}" "${MARKER}")"
           # The red run on the Actions tab is the other place the operator lands.
           { echo "### ${WHAT}"; echo ""; echo "${REFIRE}"; echo ""; echo "${MARKER}"; } >> "$GITHUB_STEP_SUMMARY"
           echo "verdict kind=${KIND} targets='${VALID}' ${MARKER}"
@@ -1137,11 +1163,20 @@ jobs:
             OWNER="$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open --label action-required \
               --search '"registry-host-replace delivery" in:title' --json number --jq '.[0].number // empty' 2>/dev/null)" || rc=$?
             [[ "$rc" -eq 0 && "$OWNER" =~ ^[0-9]{1,9}$ ]] || OWNER=""
+            # The failure text must not claim "no PR or tracker" when a STANDING verdict reached
+            # this block WITH targets: the comment loop above already wrote (or reported) those.
+            if [[ "$STANDING" -eq 1 && -n "${VALID// /}" ]]; then
+              OWNER_CTX="this standing-condition verdict also belongs on the owner issue, beside target(s) #${VALID// /, #} (each reported above)"
+              OWNER_RECORD="the owner issue has no copy of it"
+            else
+              OWNER_CTX="no PR or tracker could be derived for this delivery"
+              OWNER_RECORD="this run is the only record"
+            fi
             if [[ -n "$OWNER" ]]; then
               if gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${OWNER}/comments" -f body="$BODY" >/dev/null; then
                 echo "Posted the delivery verdict to the open owner issue #${OWNER}."
               else
-                echo "::error::no PR or tracker could be derived AND the verdict could not be posted to the open owner issue #${OWNER} — this run is the only record. Verdict and cause: ${RUN_URL}"
+                echo "::error::${OWNER_CTX} AND the verdict could not be posted to the open owner issue #${OWNER} — ${OWNER_RECORD}. Verdict and cause: ${RUN_URL}"
                 exit 1
               fi
             else
@@ -1153,7 +1188,7 @@ jobs:
               if ! url="$(gh issue create --repo "${GITHUB_REPOSITORY}" \
                   --title "registry-host-replace delivery at ${MERGE_SHA:0:7} needs an owner: ${WHAT}" \
                   --body "$BODY" --label action-required)"; then
-                echo "::error::no PR or tracker could be derived for this delivery AND the fallback issue could not be created — this run is the only record. Verdict and cause: ${RUN_URL}"
+                echo "::error::${OWNER_CTX} AND the owner issue could not be created — ${OWNER_RECORD}. Verdict and cause: ${RUN_URL}"
                 exit 1
               fi
               echo "Created the owner issue ${url}."
