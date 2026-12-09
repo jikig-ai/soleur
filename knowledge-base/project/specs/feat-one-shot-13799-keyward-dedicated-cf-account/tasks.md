@@ -9,14 +9,14 @@ lane: cross-domain
 
 # Tasks: keyward dedicated Cloudflare account (#13799)
 
-Derived from the post-review plan. Rulings: `decision-challenges.md` (T1-T9, T1b, T2b, F2-F11). Never read `admin-full.key`, `admin-lock.key` or `age-identity.txt`. Operator-typed acts (`deploy`, `window`, `arm`, `ack-recovery`) are never run by an agent.
+Derived from the post-review, post-deepen plan. Rulings: `decision-challenges.md` (T1-T9, T1b, T2b, F2-F11, S1-S7). Never read `admin-full.key`, `admin-lock.key` or `age-identity.txt`. Operator-typed acts (`deploy`, `window`, `arm`, `ack-recovery`) are never run by an agent.
 
 ## Phase 0 - Preconditions (agent; read-only except 0.1 subdomain registration)
 
 - [ ] 0.1 Playwright (persistent profile) on account `ef4cdddb9aae42cb52055c99a4e8b912`: record the workers.dev subdomain (register `soleur-keyward` only if none), members (founder only), no account tokens yet, Workers Paid plan and its renewal date and amount.
 - [ ] 0.2 Main account: list `keyward`-named account tokens read-only (id, name, permissions, last used); prove the local deploy token's id via account `tokens/verify`, falling back to `/user/tokens/verify`.
-- [ ] 0.2b State check: `aws s3api list-objects-v2 --prefix keyward/` must exit 0 with KeyCount `0`; anything else stops work (STATE_PRESENT or STATE_UNKNOWN).
-- [ ] 0.3 Founder user tokens (read-only): record reach and permissions; any with write reach into the keyward account becomes an ADR residual and a narrowing issue.
+- [ ] 0.2b State check: `aws s3api list-objects-v2 --query 'length(Contents || `[]`)'` for `--prefix keyward/` and `--prefix env:/` must each exit 0 and print `0`; anything else stops work (STATE_PRESENT or STATE_UNKNOWN).
+- [ ] 0.3 Founder user tokens and authorized OAuth apps (read-only): record reach and permissions; the Global API Key is a standing residual; any with write reach into the keyward account becomes an ADR residual and a narrowing issue.
 - [ ] 0.4 Append the founder's email to `~/.config/keyward/custodians` if needed (mode kept 0600).
 
 ## Phase 1 - Code (TDD: failing tests first)
@@ -25,13 +25,14 @@ Derived from the post-review plan. Rulings: `decision-challenges.md` (T1-T9, T1b
 - [ ] 1.2 Terraform root `apps/keyward/infra`
   - [ ] 1.2.1 `variables.tf`: drop `cf_zone_id` and `cf_account_id`; add `local.cf_account_id`; replace every `var.cf_account_id`.
   - [ ] 1.2.2 `worker.tf`: workers.dev `enabled = true`, `previews_enabled = false`; delete the custom domain; rewrite comments.
-  - [ ] 1.2.3 `tokens.tf`: drop `workers_routes_read` and the zone policy (no new grant); delete `doppler_secret.keyward_watch_cf_zone_id` and `doppler_secret.keyward_watch_cf_account_id`.
+  - [ ] 1.2.3 `tokens.tf`: drop `workers_routes_read`, the zone policy and its `precondition` entry (no new grant); delete `doppler_secret.keyward_watch_cf_zone_id` and `doppler_secret.keyward_watch_cf_account_id`.
   - [ ] 1.2.4 `main.tf`: comments only (provider names the dedicated account; backend stays on the legacy endpoint until #13199 P4).
-  - [ ] 1.2.5 `main.test.sh`: drop both variables from `VARIABLES`; remove `cloudflare_workers_custom_domain` from `RESOURCE_TYPES`; neutral host in mutation rows 15 and 26; new mutation rows; update `EXPECTED_OK` and the comment in `scripts/guard-vacuity-floor.test.sh`.
+  - [ ] 1.2.5 `main.test.sh`: drop both variables from `VARIABLES`; pin `cf_account_id` in `LOCALS_EXACT`; retarget the mutation-14 `var.cf_account_id` fixture; remove `cloudflare_workers_custom_domain` from `RESOURCE_TYPES`; neutral host in mutation rows 15 and 26; new mutation rows; update `EXPECTED_OK` and the comment in `scripts/guard-vacuity-floor.test.sh`.
 - [ ] 1.3 `keyward-admin.ts` (exported helpers with injected deps)
   - [ ] 1.3.1 `baseUrl()` default `ORIGIN`; `deploy`/`smoke` refuse a `KEYWARD_URL` that differs from `ORIGIN`.
   - [ ] 1.3.2 `resolveDeployAccount(get)`: `KEYWARD_CF_ACCOUNT_ID` must equal `CF_ACCOUNT_ID`; drop the `CF_ACCOUNT_ID`/`CF_ZONE_ID` reads and both `TF_VAR`s.
-  - [ ] 1.3.3 `pqPreflight(fetch, run, origin)` before `terraform init` and first in `smoke()`: trace `kex=X25519MLKEM768`, curl `--curves X25519MLKEM768 --max-time 10` handshake.
+  - [ ] 1.3.3 `pqPreflight(fetch, run, origin)` before `terraform init` and first in `smoke()`: refuse proxy/extra-CA env vars; trace lines `kex=X25519MLKEM768`, `tls=TLSv1.3`, `h=<ORIGIN host>`; curl `--disable --noproxy '*' --curves X25519MLKEM768 --max-time 10` handshake.
+  - [ ] 1.3.3a `stateGuard`: before `terraform init`, absent state (both prefixes) without a pin, or live ETag equal to `~/.config/keyward/state.etag`; re-pin after every apply; `--accept-state-etag` override.
   - [ ] 1.3.4 `pqPostApply(run, origin, sleep)`: 6 tries 5 s apart for 200, else "applied, smoke failed: re-run keyward-admin smoke".
   - [ ] 1.3.5 HELP and comments drop the zone grant.
 - [ ] 1.4 Signed bytes: `crypto.js` `canonical()` emits `["keyward/v2", ORIGIN, "ed25519", ...]`; passphrase domain stays `keyward/v1`; no other worker source changes.
@@ -48,32 +49,31 @@ Derived from the post-review plan. Rulings: `decision-challenges.md` (T1-T9, T1b
 - [ ] 2.3 `apps/keyward/README.md`: token permissions (no zone grant), watcher token line, past-tense custody sentence, mint procedure.
 - [ ] 2.4 Ledger: operator-machine row `pqc_kex: "hybrid-mlkem"` with the 2026-12-09 evidence (fallback `classical-exception`); watcher row; envelopes row; `lint-encryption-posture.py --repo-sweep`.
 - [ ] 2.5 `expenses.md` keyward row (Workers Paid, $5, active, renewal, lapse alert owner); account-migration runbook table.
-- [ ] 2.6 Issues: comments on #13779 (trigger, list-shape test) and #13762 (`host_suite` before first enrollment); deploy-token expiry reminder; founder-token narrowing issue as a blocker of #13762 (if any).
+- [ ] 2.6 Issues: comments on #13779 (trigger, list-shape test) and #13762 (`host_suite` before first enrollment); watch-token expiry reminder; founder-token narrowing issue as a blocker of #13762 (if any).
 
-## Phase 3 - Deploy token mint (agent, Playwright; value never in the transcript)
+## Phase 3 - Mint body and rehearsal (agent; no write-capable token minted in this PR)
 
-- [ ] 3.0 Never call the Playwright network or console tools for the rest of the session.
-- [ ] 3.1 `umask 077`; 0700 capture dir and marker; record file names; move an unprovable old token to `deploy-token.main-account`.
-- [ ] 3.1a Rehearsal token (Workers Scripts Read, 1 day): verify a clean tool result, the landing path and one-pass capture; measure `GET /accounts/{id}/workers/subdomain` (200 keep, 403 cut); shred and delete.
-- [ ] 3.2 Fill `keyward-deploy` (Workers Scripts Edit, Account API Tokens Read, Account Settings Read; 90 days; no zone).
-- [ ] 3.3 One `browser_evaluate` with `filename`: Create, capture, dismiss; `jq -r` into `deploy-token.new`, `chmod 600`, `mv -f`, shred.
-- [ ] 3.4 Verify active without printing; id and expiry in the PR body; token list by API shows exactly `keyward-deploy`.
-- [ ] 3.4a Roll on doubt if the tool result is not clean.
-- [ ] 3.5 Remove the capture dir; check modes and leftover file names.
+- [ ] 3.0 Never call the Playwright network, console, snapshot or screenshot tools on a Cloudflare token page.
+- [ ] 3.1 `apps/keyward/bin/keyward-mint.js` modeled on `p5-mint.js`: pinned account, three name shapes with exact group sets, expiry now+1h..now+2d, same-name refusal, Node-side `page.request` POST, policy read-back, sink hand-off (`maxRedirects: 0`), re-list/DELETE/re-list cleanup, returns only `id8` and status.
+- [ ] 3.2 `apps/keyward/bin/keyward-revoke.js` modeled on `p5-revoke.js` (delete by id, re-list).
+- [ ] 3.3 `apps/keyward/bin/keyward-mint.sha256`; check archived `p5-sink.py` against `67d960eb…94a` and run it in place.
+- [ ] 3.4 `tests/scripts/test-keyward-mint-browser.sh` (stub page refusing in-page writes; Guard 5 rows); register in `scripts/test-all.sh`.
+- [ ] 3.5 Rehearsal: strict registration check; mint `keyward-rehearsal-<yyyymmdd>` (Workers Scripts Read, 1 day) via `browser_run_code_unsafe` into the sink; `tokens/verify` status only; F3 subdomain read (200 keep, 403 drop); revoke by id; re-list clean; shred.
+- [ ] 3.6 Roll on doubt: any token-shaped tool result revokes at once.
 
 ## Phase 4 - Verification (ACs)
 
 - [ ] 4.1 AC1-AC2 greps at the PR head; AC4 `terraform validate` and `main.test.sh`; AC9 test runs; AC10 lints; `lint-guard-contract.py` on the plan.
-- [ ] 4.2 AC11-AC12 mint post-conditions; AC13 PR body (production-change first line, refs, #13712 note, holds, token id and expiry); AC14 issues.
+- [ ] 4.2 AC11 mint suite and pins; AC12 rehearsal post-condition; AC13 PR body (production-change first line, refs, #13712 note, holds); AC14 issues; `lint-guard-contract.py` (6 guards).
 - [ ] 4.3 Review at the single-user-incident tier (incl. user-impact-reviewer, security-sentinel); NFR register assessment.
 
 ## Post-merge (one follow-through issue, operator-bootstrap protocol)
 
 - [ ] 5.0 `apply-web-platform-infra.yml` green on the merge commit.
-- [ ] 5.1 Agent pre-mint gate (Doppler key, custody audit, `pqPreflight`, `gitPreflight`).
-- [ ] 5.2 Operator types one go; agent mints the minter (1 day).
+- [ ] 5.1 Agent pre-mint gate (Doppler key, `pqPreflight`, `gitPreflight`).
+- [ ] 5.2 Operator types one go; agent mints `keyward-deploy-<date>` and `keyward-minter-<date>` (1 day each) with `keyward-mint.js`.
 - [ ] 5.3 Operator types `deploy` and confirms `deploy keyward`.
-- [ ] 5.4 Agent revokes the minter after every attempt; token list clean; a partial apply is retried as a new attempt.
+- [ ] 5.4 Agent revokes both tokens with `keyward-revoke.js` after every attempt; re-list shows only the watch token; a partial apply is retried as a new attempt.
 - [ ] 5.5 Agent runs the web-platform redeploy and `soleur:trigger-cron`; green = no `deploy_mismatch`, no `watch_blind`.
 - [ ] 5.6 Operator: signed `status`, then `lock`/`arm` round trip (act-1 6.4-6.5).
-- [ ] 5.7 T7a revoke main-account keyward tokens; T7b narrow founder user tokens (blocks the first `prd` window).
+- [ ] 5.7 T7a revoke main-account keyward tokens; T7b narrow founder user tokens; billing contact, renewal alert owner and 2FA recovery recorded (all block the first `prd` window).

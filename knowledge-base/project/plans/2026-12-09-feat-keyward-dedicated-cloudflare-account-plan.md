@@ -18,6 +18,27 @@ requires_cpo_signoff: true
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-09
+**Sections enhanced:** 11 (Phase 0, Phase 1.3, Phase 1.4, Phase 2.1, Phase 2.6, Phase 3, Alternatives, Encryption Posture, Guard Contract, User-Brand Impact, Operator Holds)
+**Agents used:** a verify-the-negative and post-edit self-audit sweep, `soleur:engineering:review:security-sentinel`, `soleur:engineering:review:user-impact-reviewer`, `soleur:engineering:research:best-practices-researcher`, and a third batched `soleur:engineering:cto` ruling (S1-S7). The full every-agent fan-out was not run: this plan had already been through a seven-seat plan review and two CTO ruling batches the same day.
+
+### Key Improvements
+
+1. Token capture moves to the reviewed #12931 pattern: a Node-side `page.request` POST into a sha-pinned one-shot sink, so a token value never enters the page, a tool result or the transcript (S1, Guard 5).
+2. No write-capable keyward credential stays on disk: the deploy token and the minter are minted per deploy with a 1-day expiry and revoked after every attempt (S7). This PR mints only a read-only rehearsal token.
+3. `deploy()` refuses Terraform state it did not write, via an ETag pin (S6, Guard 6).
+4. The PQ pre-flight refuses proxies and extra CAs, and matches `kex=`, `tls=` and `h=` exactly.
+5. Phase 0.2b counts objects instead of trusting `KeyCount`, and covers the `env:/` prefix.
+
+### New Considerations Discovered
+
+- The repo's Playwright proxy refuses `outputDir`, so the earlier `filename` capture would have written into the server's default output directory.
+- `main.test.sh` refuses any local outside `LOCALS_EXACT`, so `local.cf_account_id` must be pinned there.
+- The slot-0 Playwright profile's Cloudflare session reaches the keyward account while one user belongs to both accounts (S2 residual; U4 is the operator's choice).
+- An ORIGIN binding stops cross-hostname replay only; same-host replay after a DO state loss is bounded by `not_after` (S4).
+
 ## Overview
 
 keyward (ADR-341) has not been deployed yet. This plan moves its Worker, its deploy path, its watcher token, its custody audit and its uptime monitor from the main Soleur Cloudflare account to a dedicated account that holds nothing else, served on that account's workers.dev hostname. It also settles the post-quantum signature question for the admin and host keys and records the post-quantum TLS client requirement for the host's release call.
@@ -34,7 +55,7 @@ keyward (ADR-341) has not been deployed yet. This plan moves its Worker, its dep
 - **#13199** OPEN (move the R2 state buckets off the legacy account). The archived ADR-341 plan's alternatives row reads `Dedicated Cloudflare account | Loses the soleur.ai custom domain and collides with #13199.` The collision is the Terraform backend: `apps/keyward/infra/main.tf` stores state in `soleur-terraform-state` on the legacy account's R2 endpoint, admitted to the shrink-only ratchet by a CTO ruling (`plugins/soleur/test/r2-legacy-endpoint-shrink.test.ts`, LIVE and P1_BASELINE entries plus `CAPS.roots: 10`, "moves with #13199 P4"). keyward has never been applied, so no state object exists yet.
 - **"The host release URL"** does not exist in code: the slice-B host client (`apps/web-platform/infra/keyward-client.sh` in the archived plan) was never built. The archived plan names the URL only in prose (`POST https://keyward.soleur.ai/v1/...`). The plan response is a single committed constant plus the ADR text, not an edit to a host script.
 - **Collision pre-check** (`collision-precheck.sh 13799|13762|13199`): the only open PR naming #13799 is this one (#13809). The foreign rows are `test-all.sh` runs in unrelated worktrees.
-- **Doppler (names only, read 2026-12-09):** `soleur/prd_terraform` holds `CF_ACCOUNT_ID`, `CF_ZONE_ID`, `CF_R2_ACCOUNT_ID` (+ `_PREV`); no `KEYWARD_*` key exists yet anywhere (the `KEYWARD_WATCH_CF_*` keys are written by this root's first apply). `apps/web-platform/infra` already manages `doppler_secret` resources in `prd_terraform` (`web-arm-write-token.tf`, `ci-ssh-key.tf`), applied by `apply-web-platform-infra.yml`'s `-target` list.
+- **Doppler (names only, read 2026-12-09):** `soleur/prd_terraform` holds `CF_ACCOUNT_ID`, `CF_ZONE_ID`, `CF_R2_ACCOUNT_ID` (+ `_PREV`); no `KEYWARD_*` key exists yet anywhere (the `KEYWARD_WATCH_CF_TOKEN` key is written by this root's first apply; the old account and zone watch keys are cut). `apps/web-platform/infra` already manages `doppler_secret` resources in `prd_terraform` (`web-arm-write-token.tf`, `ci-ssh-key.tf`), applied by `apply-web-platform-infra.yml`'s `-target` list.
 - **Admin keys are already committed** (`apps/keyward/worker/src/config.js` `ADMIN_KEYS`, Ed25519 SPKI from act-1 keygen). Any change to the key scheme is an operator round trip before the first deploy.
 
 ### Measurements taken in this session (2026-12-09)
@@ -67,7 +88,7 @@ keyward (ADR-341) has not been deployed yet. This plan moves its Worker, its dep
 
 ### Institutional learnings applied
 
-- `2026-05-19-playwright-click-navigate-auto-snapshot-leaks-modal-tokens.md`, `2026-05-18-vendor-token-mint-and-oci-image-content-carrier-patterns.md`: click, extract and dismiss in ONE `browser_evaluate` with a `filename`; never snapshot the token panel; the file content is JSON-quoted, strip it before writing the 0600 file; verify through the API, never by printing.
+- The #12931 Phase 5 mint (runbook `knowledge-base/engineering/operations/runbooks/cloudflare-old-login-token-remint.md` §5; bodies `p5-mint.js`, `p5-revoke.js`, `p5-sink.py` in `knowledge-base/project/specs/archive/20261127-221105-feat-one-shot-12931-phase5-token-remint/`), with `integration-issues/2026-11-28-cloudflare-dashboard-edge-refuses-in-page-writes.md` and `security-issues/run-code-has-no-fetch-and-a-scoped-opt-out-moves-the-risk-to-server-choice-20261128.md`: the token POST runs Node-side through `page.request`, the value goes to a one-shot 127.0.0.1 sink that writes a 0600 file, the body runs only through `browser_run_code_unsafe` on the strict repo registration, and the tool result carries only an id prefix and a status (CTO S1). `2026-05-19-playwright-click-navigate-auto-snapshot-leaks-modal-tokens.md`: never snapshot a token panel.
 - `2026-12-08-keyward-custody-audit-empty-listing-and-name-drift.md`: empty listings answer `total_pages: 0`; newer Workers groups end in `Admin`/`Editor`; run the audit against the new account before any enrollment.
 - `security-issues/2026-12-06-key-custody-is-every-copy-not-the-disk.md`: list every copy of each credential (local file, Playwright output dir, state, Doppler).
 - `2026-12-07-keyward-review-every-fix-round-found-the-class-one-layer-out.md`: name the property and check every path that reaches it (here: every consumer of the hostname and of the account id).
@@ -128,13 +149,14 @@ Retarget every account- and hostname-bound surface to the dedicated account and 
 #### Phase 0 - Preconditions (agent; read-only except the subdomain registration in 0.1)
 
 1. Playwright with the persistent profile (never `--isolated`): open the dedicated account (`https://dash.cloudflare.com/ef4cdddb9aae42cb52055c99a4e8b912`). Record from the page, never a token value:
-   - the account's workers.dev subdomain (Workers & Pages overview). Expected `soleur-keyward` from the DNS evidence above; the recorded value is authoritative. If none is registered, register `soleur-keyward` there (the only write in this phase; it creates no credential). Provider 5.30 has no resource for the account subdomain (only the per-script `cloudflare_workers_script_subdomain`; checked by the terraform-architect review and the docs research), so this one-time account setting stays outside Terraform; the watcher's `account_subdomain` check is its drift guard if Phase 3.1a shows the watch token's grants can read it (CTO F3).
+   - the account's workers.dev subdomain (Workers & Pages overview). Expected `soleur-keyward` from the DNS evidence above; the recorded value is authoritative. If none is registered, register `soleur-keyward` there (the only write in this phase; it creates no credential). Provider 5.30 has no resource for the account subdomain (only the per-script `cloudflare_workers_script_subdomain`; checked by the terraform-architect review and the docs research), so this one-time account setting stays outside Terraform; the watcher's `account_subdomain` check is its drift guard if Phase 3.5 shows the watch token's grants can read it (CTO F3).
    - Members: exactly one, the founder. Account API tokens: none yet. Plan: Workers Paid, with its renewal date and amount from Billing (Phase 2.5 writes them to `expenses.md`).
 2. Main account, read-only (Playwright): list account API tokens whose name contains `keyward`; record id, name, permissions, last-used. Then prove the id of the current local deploy token before it is replaced:
 
    ```bash
-   # prints only the token id and status; the value never reaches stdout
-   curl -sS --max-time 20 -H @<(printf 'Authorization: Bearer %s\n' "$(cat ~/.config/keyward/deploy-token)") \
+   # prints only the token id and status; the value never reaches stdout.
+   # --disable first: a ~/.curlrc with verbose/trace would otherwise dump the Authorization header.
+   curl --disable -sS --max-time 20 -H @<(printf 'Authorization: Bearer %s\n' "$(cat ~/.config/keyward/deploy-token)") \
      "https://api.cloudflare.com/client/v4/accounts/$(doppler secrets get CF_ACCOUNT_ID -p soleur -c prd_terraform --plain)/tokens/verify" \
      | jq -c '{id: .result.id, status: .result.status}'
    ```
@@ -147,11 +169,11 @@ Retarget every account- and hostname-bound surface to the dedicated account and 
    AWS_SECRET_ACCESS_KEY=$(doppler secrets get TF_STATE_AWS_SECRET_ACCESS_KEY -p soleur-infra-privileged -c prd --plain) \
    aws s3api list-objects-v2 --bucket soleur-terraform-state --prefix keyward/ \
      --endpoint-url https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com --region auto \
-     --query 'KeyCount' --output text
+     --query 'length(Contents || `[]`)' --output text
    ```
 
-   Accept "absent" only when the command exits 0 and prints `0`. Any key present (`STATE_PRESENT`), a non-zero exit or an unparsable answer (`STATE_UNKNOWN`: 403, DNS failure, expired key) stops the work phase: the plan's no-migration premise is unproven and the CTO rules on the state before anything else.
-3. The founder's user API tokens (My Profile → API Tokens), read-only: record name, account scope ("All accounts" or listed accounts) and permission summary for each. Any token whose reach includes the keyward account with Workers Scripts, API Tokens, Pages, Zone or DNS write, and the Global API Key, becomes a residual row in the ADR amendment and one narrowing issue (T7).
+   Run it for `--prefix keyward/` and for `--prefix env:/` (where Terraform keeps non-default workspaces). Accept "absent" only when both commands exit 0 and print `0` (counting `Contents` rather than reading `KeyCount`, whose presence in R2's ListObjectsV2 response is not documented). Any key present (`STATE_PRESENT`), a non-zero exit or an unparsable answer (`STATE_UNKNOWN`: 403, DNS failure, expired key) stops the work phase: the plan's no-migration premise is unproven and the CTO rules on the state before anything else.
+3. The founder's user API tokens (My Profile → API Tokens) and authorized OAuth apps (for example `wrangler login` grants and MCP connectors), read-only: record name, account scope ("All accounts" or listed accounts) and permission summary for each. The Global API Key cannot be narrowed, only rolled; it is recorded as a standing residual rather than a T7b item. Any token whose reach includes the keyward account with Workers Scripts, API Tokens, Pages, Zone or DNS write, and the Global API Key, becomes a residual row in the ADR amendment and one narrowing issue (T7).
 4. Read `~/.config/keyward/custodians` (member ids or emails, not a secret). If it lists only main-account member ids, append the founder's email so the custody audit recognizes the sole member of the new account (one line, mode kept 0600).
 
 #### Phase 1 - Code (TDD: failing tests first)
@@ -160,19 +182,20 @@ Retarget every account- and hostname-bound surface to the dedicated account and 
 2. **Terraform root** (`apps/keyward/infra`):
    - `variables.tf`: drop `cf_zone_id` and `cf_account_id`; add `locals { cf_account_id = "ef4cdddb9aae42cb52055c99a4e8b912" }` with a comment naming the dedicated account and T4 (CTO F5: a local cannot be overridden by a caller). Every `var.cf_account_id` reference in the root becomes `local.cf_account_id`.
    - `worker.tf`: `cloudflare_workers_script_subdomain.keyward` `enabled = true`, `previews_enabled = false`; delete `cloudflare_workers_custom_domain.keyward`; rewrite the comments (workers.dev is now the only way in; previews stay off because a preview URL can run an undeployed version that binds `KeywardDO`).
-   - `tokens.tf`: drop the `workers_routes_read` data source and the zone policy, so the watch token keeps only its account-scoped reads and gains no grant (CTO F2); delete `doppler_secret.keyward_watch_cf_zone_id` and `doppler_secret.keyward_watch_cf_account_id` (the watcher no longer reads an account id, CTO F4); header comment lists the remaining reads.
+   - `tokens.tf`: drop the `workers_routes_read` data source, the zone policy and its entry in the Read-only `precondition` `concat()`, so the watch token keeps only its account-scoped reads and gains no grant (CTO F2); delete `doppler_secret.keyward_watch_cf_zone_id` and `doppler_secret.keyward_watch_cf_account_id` (the watcher no longer reads an account id, CTO F4); header comment lists the remaining reads.
    - `main.tf`: comments only. The provider comment loses "zone Workers Routes:Edit" and names the dedicated account; a new comment says the backend stays on the legacy endpoint until #13199 P4 (T3). The backend block is byte-identical.
-   - `main.test.sh`: drop `cf_zone_id` and `cf_account_id` from `VARIABLES` (admit the `locals` block if a closed set covers it); keep `cloudflare_workers_custom_domain` out of `RESOURCE_TYPES` (remove it, so re-adding a custom domain fails Guard 3's closed set); add a mutation row for each removal; rewrite the URLs in existing mutation rows 15 and 26 (`https://keyward.soleur.ai/...`) to a neutral host such as `https://example.invalid`; update `EXPECTED_OK` (and the comment in `scripts/guard-vacuity-floor.test.sh` that quotes it).
+   - `main.test.sh`: drop `cf_zone_id` and `cf_account_id` from `VARIABLES`; add `cf_account_id` to `LOCALS_EXACT` with its pinned literal (`locals` is already in `BLOCK_KINDS`, but any local name outside `LOCALS_EXACT` is refused); retarget the mutation-14 fixture string that contains `var.cf_account_id` to `local.cf_account_id`; remove `cloudflare_workers_custom_domain` from `RESOURCE_TYPES`, so re-adding a custom domain fails Guard 3's closed set; update the `main.test.sh` row-count comment; add a mutation row for each removal; rewrite the URLs in existing mutation rows 15 and 26 (`https://keyward.soleur.ai/...`) to a neutral host such as `https://example.invalid`; update `EXPECTED_OK` (and the comment in `scripts/guard-vacuity-floor.test.sh` that quotes it).
 3. **Operator CLI** (`apps/keyward/bin/keyward-admin.ts`). New logic lives in exported pure helpers with injected `get`/`run`/`fetch`/`sleep`, because `deploy()` and `smoke()` are not exported and `dopplerGet`/`run()` call `spawnSync` directly; the tests drive the helpers.
    - `baseUrl()` default becomes `ORIGIN` imported from `config.js`. `deploy` and `smoke` refuse when `KEYWARD_URL` is set and differs from `ORIGIN`, so the PQ claim covers the host that was smoke-tested.
    - `resolveDeployAccount(get)`: reads `KEYWARD_CF_ACCOUNT_ID` from `soleur/prd_terraform` and refuses unless it equals `CF_ACCOUNT_ID` from `config.js` (a tripwire: the deploy uses the pinned constant either way). `deploy()` drops the `CF_ACCOUNT_ID`/`CF_ZONE_ID` reads and `TF_VAR_cf_zone_id`/`TF_VAR_cf_account_id`, and passes the pinned id to `cfVerify` and the custody audit. The environment stays minimal.
-   - `pqPreflight(fetch, run, origin)` (CTO F6), run by `deploy()` before `terraform init` and by `smoke()` first: (1) the CLI's own `fetch` of `${origin}/cdn-cgi/trace` must contain the line `kex=X25519MLKEM768`; (2) `curl --disable --proto '=https' --curves X25519MLKEM768 --max-time 10 -sS -o /dev/null -w '%{http_code}' ${origin}/health` must exit 0 (a completed handshake; any HTTP code, since the route answers 404 before the first deploy). No `curl --version` parse.
+   - `pqPreflight(fetch, run, origin)` (CTO F6), run by `deploy()` before `terraform init` and by `smoke()` first: refuse first when `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `NODE_EXTRA_CA_CERTS` or `SSL_CERT_FILE` is set (an intercepting proxy or extra CA would make the trace describe the proxy's connection); (1) the CLI's own `fetch` of `${origin}/cdn-cgi/trace` must contain the exact line `kex=X25519MLKEM768`, the line `tls=TLSv1.3`, and `h=` equal to the `ORIGIN` host; (2) `curl --disable --noproxy '*' --proto '=https' --curves X25519MLKEM768 --max-time 10 -sS -o /dev/null -w '%{http_code}' ${origin}/health` must exit 0 (a completed handshake; any HTTP code, since the route answers 404 before the first deploy). No `curl --version` parse.
    - `pqPostApply(run, origin, sleep)`, run by `deploy()` after the apply: the same curl, up to 6 tries 5 s apart, must return 200. A failure there throws "applied, smoke failed: re-run keyward-admin smoke", not a deploy failure message, because the Worker is live.
+   - `stateGuard(...)` (CTO S6), run by `deploy()` just before `terraform init`: with no pin file `~/.config/keyward/state.etag` (0600), `list-objects-v2` on `keyward/` and `env:/` must exit 0 with zero objects; with a pin file, the live ETag of `keyward/terraform.tfstate` must equal the pin, else refuse. `deploy()` re-pins after every `terraform apply`, successful or not, so a mismatch means someone else wrote the state. A lost pin file (new machine) needs a typed `--accept-state-etag <etag>`.
    - Every failure is an `AdminError` (exit 1) with a distinct message; there is no separate exit code.
    - HELP and the deploy-token comments drop the zone grant.
    - `adminRequest()` signs the new canonical bytes (Phase 1.4).
 4. **Signed format: suite and origin in the bytes** (T1, T1b as ruled by CTO F1; `apps/keyward/worker/src/`):
-   - `crypto.js`: `canonical()` emits `["keyward/v2", ORIGIN, "ed25519", method, path, label, counterOrNonce, bodySha256]`. `ORIGIN` is imported from `config.js` and never taken from `request.url`; the suite is a fixed constant the verifier supplies and never reads from the request. Its callers' arguments do not change. The signing prefix moves to `keyward/v2`; the passphrase domain stays `keyward/v1/passphrase|...` (D6 unchanged, no KEK exists either way). Binding `ORIGIN` means a captured admin request cannot be replayed against a later deployment whose Durable Object counters restarted.
+   - `crypto.js`: `canonical()` emits `["keyward/v2", ORIGIN, "ed25519", method, path, label, counterOrNonce, bodySha256]`. `ORIGIN` is imported from `config.js` and never taken from `request.url`; the suite is a fixed constant the verifier supplies and never reads from the request. Its callers' arguments do not change. The signing prefix moves to `keyward/v2`; the passphrase domain stays `keyward/v1/passphrase|...` (D6 unchanged, no KEK exists either way). Binding `ORIGIN` stops a request captured against one hostname or account from being replayed on another (CTO S4). On the same hostname, replay after a loss of Durable Object state is bounded by the admin `not_after` (at most 600 s, `policy.js`), and host releases additionally need an enrolled meta with a persisted counter.
    - Unchanged on purpose: `verifySignature`, `adminRole` (full then lock), `adminKeysCommitted`, `ADMIN_KEYS` in `config.js`, `label-do.js` (including the 200-character `host_pub` cap), `policy.js`, `control-do.js`. The suite registry, per-role key lists and `host_suite` were cut (F1); slice B's enroll carries `host_suite` before the first enrollment (comment on #13762, Phase 2.6).
    - `test/fixtures/canonical.json`: regenerate the `canonical` cases with the new prefix, `ORIGIN` and the suite, computing expected values with `sha256sum`/`openssl` (the fixture's stated discipline), not with `crypto.js`; passphrase cases unchanged. Generate them only after Phase 0.1 has recorded the subdomain, because `ORIGIN` is inside the bytes.
    - A control-do test sends a request addressed to a different host, signed over `ORIGIN`, and expects it to verify, so the Worker is shown to read `ORIGIN` from config rather than from the request.
@@ -180,7 +203,7 @@ Retarget every account- and hostname-bound surface to the dedicated account and 
    - `KEYWARD_EXPECTED` gains `account: "ef4cdddb9aae42cb52055c99a4e8b912"`, `workersSubdomain`, and `hostname = keyward.<subdomain>.workers.dev`. Every Cloudflare read uses `KEYWARD_EXPECTED.account`; `KEYWARD_WATCH_CF_ACCOUNT_ID` and `KEYWARD_WATCH_CF_ZONE_ID` are no longer read, and the config gate requires only `KEYWARD_WATCH_CF_TOKEN`. A token scoped to another account gets 403 on the real one and lands in the existing `watch_blind` catch-all.
    - workers.dev: mismatch when `enabled` is not `true` or `previews_enabled` is not `false` (`cause=workers_dev`). `readDeployed` changes `subdomainEnabled: sub.enabled !== false` to `sub.enabled === true`: the old reading was safe only while "off" was expected, and now a missing or non-boolean field must count as a mismatch. `previewsEnabled` keeps `sub.previews_enabled !== false`.
    - custom domains: any entry is `deploy_mismatch cause=domains`.
-   - account subdomain (kept only if Phase 3.1a's Workers-Scripts-Read-only rehearsal token gets 200 from it, CTO F3): `GET /accounts/{id}/workers/subdomain`, `result.subdomain` must equal `workersSubdomain` (`cause=account_subdomain`; unreadable → `watch_blind cause=cf_account_subdomain`). It catches a re-registration of the old subdomain by someone else, whose `/health` Better Stack would see as green. On a 403 the read is dropped and nothing is added to the watch token.
+   - account subdomain (kept only if Phase 3.5's Workers-Scripts-Read-only rehearsal token gets 200 from it, CTO F3): `GET /accounts/{id}/workers/subdomain`, `result.subdomain` must equal `workersSubdomain` (`cause=account_subdomain`; unreadable → `watch_blind cause=cf_account_subdomain`). It catches a re-registration of the old subdomain by someone else, whose `/health` Better Stack would see as green. On a 403 the read is dropped and nothing is added to the watch token.
    - no zones read.
    - delete `readZone` and `routeCoversHost` (and its test table) once nothing calls them.
    - header comment and the credentials paragraph rewritten.
@@ -192,31 +215,29 @@ Retarget every account- and hostname-bound surface to the dedicated account and 
 
 #### Phase 2 - Records
 
-1. **ADR-341 amendment 2026-12-09** (via `soleur:architecture`; frontmatter unchanged except `related_adrs` gains ADR-343): dedicated account `ef4cdddb...` (Workers Paid, sole member the founder); what it removes (every main-account member, token and user group) and what it does not (Cloudflare itself; the founder's user tokens with "All accounts" reach and the Global API Key, listed from Phase 0.3; state on the legacy R2 bucket until #13199 P4, T3); workers.dev hostname and the zero-custom-domain watch (T5 as amended: no zones read, because signatures bind `ORIGIN` and adding a zone needs account write the custody audit lists); DNS for `*.workers.dev` is Cloudflare's zone, so the rerouting question reduces to Cloudflare itself; the PQ-signature ruling and its trigger (T1), and the signed bytes now carrying the suite name and `ORIGIN` (T1b), with the consequence that renaming the account subdomain or adding a custom domain later needs the Worker and the host client released in lockstep (CPO); `KEYWARD_CF_ACCOUNT_ID` described as a tripwire, not a source of truth (T4); the release client requirement restated against `ORIGIN` with the 2026-12-09 measurements (curl/OpenSSL 4.1.1 and Bun 1.4.5 `fetch` both negotiate `kex=X25519MLKEM768` per `/cdn-cgi/trace`), the pre- and post-apply PQ gates, and the residual that admin calls are not forced to PQ per call (T6); the agent-captured token residual (T2a); the state-custody residual (T3): state stays on the legacy account's R2 bucket (`4d5ba6f…`), which is neither the main nor the keyward account, so whoever can write that bucket and every holder of `TF_STATE_AWS_*` can influence an attended apply, the custody audit sees none of them, and #13199 P4 must move this state without an apply; the Alternatives sentence updated (a dedicated account, rejected in the original plan, is now adopted).
+1. **ADR-341 amendment 2026-12-09** (via `soleur:architecture`; frontmatter unchanged except `related_adrs` gains ADR-343): dedicated account `ef4cdddb...` (Workers Paid, sole member the founder); what it removes (every main-account member, token and user group) and what it does not (Cloudflare itself; the founder's user tokens with "All accounts" reach and the Global API Key, listed from Phase 0.3; state on the legacy R2 bucket until #13199 P4, T3); workers.dev hostname and the zero-custom-domain watch (T5 as amended: no zones read, because signatures bind `ORIGIN` and adding a zone needs account write the custody audit lists); DNS for `*.workers.dev` is Cloudflare's zone, so the rerouting question reduces to Cloudflare itself; the PQ-signature ruling and its trigger (T1), and the signed bytes now carrying the suite name and `ORIGIN` (T1b), with the consequence that renaming the account subdomain or adding a custom domain later needs the Worker and the host client released in lockstep (CPO); `KEYWARD_CF_ACCOUNT_ID` described as a tripwire, not a source of truth (T4); the release client requirement restated against `ORIGIN` with the 2026-12-09 measurements (curl/OpenSSL 4.1.1 and Bun 1.4.5 `fetch` both negotiate `kex=X25519MLKEM768` per `/cdn-cgi/trace`), the pre- and post-apply PQ gates, and the residual that admin calls are not forced to PQ per call (T6); the agent-minted token path (T2a, S1: Node-side `page.request` POST into a one-shot 127.0.0.1 sink, value never in the page, a tool result or the transcript) and per-deploy 1-day deploy and minter tokens revoked after every attempt, so no write-capable keyward credential stays on disk between deploys (S7); the residual that the slot-0 Playwright profile's Cloudflare dashboard session reaches the keyward account while one Cloudflare user belongs to both accounts (S2); the state ETag pin in `deploy()` (S6); the state-custody residual (T3): state stays on the legacy account's R2 bucket (`4d5ba6f…`), which is neither the main nor the keyward account, so whoever can write that bucket and every holder of `TF_STATE_AWS_*` can influence an attended apply, the custody audit sees none of them, and #13199 P4 must move this state without an apply; the Alternatives sentence updated (a dedicated account, rejected in the original plan, is now adopted).
 2. **C4** (`knowledge-base/engineering/architecture/diagrams/model.c4`): the `cloudflare` element description ("TWO ACCOUNTS" → three accounts, naming the keyward account as holding only the keyward Worker); edge `founder -> cloudflare` (deploys keyward on its dedicated account with an attended token); edge `api -> cloudflare` (watcher reads the dedicated account: workers.dev state, zero custom domains, account subdomain if kept); the keyward comment near `model.c4:907` ("on the Soleur Cloudflare…"); regenerate `model.likec4.json`; run `apps/web-platform/test/c4-code-syntax.test.ts`, `c4-render.test.ts` and `plugins/soleur/test/c4-count-parity.test.sh`.
-3. **README** (`apps/keyward/README.md`): deploy token on the dedicated account with Workers Scripts Edit, Account API Tokens Read, Account Settings Read (no zone grant), 90-day expiry; watcher token line (Workers Scripts Read, Pages Read; no zone or account id key); the custody paragraph's "moves to a dedicated account" sentence becomes past tense; the token-mint procedure names the Playwright path and the file targets.
-4. **Ledger** (`scripts/encryption-posture-ledger.json`): connection `operator machine -> keyward.<subdomain>.workers.dev` moves from `pqc_kex: "vendor-blocked"` to `"hybrid-mlkem"` (CTO F7); its `pqc_evidence` cites the 2026-12-09 `/cdn-cgi/trace` measurement (`kex=X25519MLKEM768` from Bun 1.4.5 `fetch` and from curl/OpenSSL 4.1.1) and the pre-apply re-check; its `does_not_defend` adds that admin calls are not forced per call and that a runtime upgrade dropping the group is caught only at the next deploy; `disclosed_as` stays `not-publicly-claimed` (ADR-343 anti-overclaim). If the lint's overclaim check refuses `hybrid-mlkem`, use `classical-exception` with a `pqc_exception` tied to #13762. The watcher connection's `does_not_defend` drops the soleur.ai zone read; the `keyward.ed25519_envelopes` row's `enforced_at` and notes cite `canonical()` (suite and `ORIGIN` bound) and the T1 trigger. Run `python3 scripts/lint-encryption-posture.py --repo-sweep`.
+3. **README** (`apps/keyward/README.md`): deploy token on the dedicated account with Workers Scripts Edit, Account API Tokens Read, Account Settings Read (no zone grant), 1-day, minted per deploy with `keyward-mint.js` and revoked after the attempt; watcher token line (Workers Scripts Read, Pages Read; no zone or account id key); the custody paragraph's "moves to a dedicated account" sentence becomes past tense; the token-mint procedure names `keyward-mint.js`, `keyward-revoke.js`, the pinned sink and the file targets.
+4. **Ledger** (`scripts/encryption-posture-ledger.json`): connection `operator machine -> keyward.<subdomain>.workers.dev` moves from `pqc_kex: "vendor-blocked"` to `"hybrid-mlkem"` (CTO F7); its `pqc_evidence` cites the 2026-12-09 `/cdn-cgi/trace` measurement (`kex=X25519MLKEM768` from Bun 1.4.5 `fetch` and from curl/OpenSSL 4.1.1) and the pre-apply re-check; its `does_not_defend` adds that admin calls are not forced per call, that a runtime upgrade dropping the group is caught only at the next deploy, and that the check covers neither Terraform's connection to `api.cloudflare.com` (which carries the deploy token and the script) nor the slice B host release call; `disclosed_as` stays `not-publicly-claimed` (ADR-343 anti-overclaim). If the lint's overclaim check refuses `hybrid-mlkem`, use `classical-exception` with a `pqc_exception` tied to #13762. The watcher connection's `does_not_defend` drops the soleur.ai zone read; the `keyward.ed25519_envelopes` row's `enforced_at` and notes cite `canonical()` (suite and `ORIGIN` bound) and the T1 trigger. Run `python3 scripts/lint-encryption-posture.py --repo-sweep`.
 5. **Expenses** (`knowledge-base/operations/expenses.md`): rewrite the existing keyward row as `Cloudflare Workers Paid (keyward account) | Cloudflare | hosting | 5.00 | active | <renewal read from the account's billing page in Phase 0.1>` with notes naming the third account and the alert owner for a lapsed renewal (Durable Objects stop if Workers Paid lapses) (COO). `knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md`: add the keyward account to its account table.
 6. **Issues** (work phase, `gh`):
    - comment on #13779 with the T1 trigger, the suite and `ORIGIN` now in the signed bytes, and that the ML-DSA PR adds the per-role key list together with an at-most-2-entries, distinct-suites test and a rollover window (CTO F11);
    - comment on #13762 that items 1 and 6 are partly addressed here and what remains, and that slice B's enroll must carry `host_suite` before the first enrollment (CTO F1);
    - if Phase 0.3 found founder user tokens with reach into the keyward account, file one narrowing issue that blocks #13762's first enrollment (linked as a blocker, not only milestoned; CPO condition);
-   - file one reminder issue dated 14 days before the deploy token's expiry, naming the Phase 3 mint procedure (CTO F10);
+   - file one reminder issue dated 14 days before the watch token's `2027-12-01` expiry (the deploy token is per deploy, so F10's reminder is withdrawn by S7), so an expired watch token does not page `watch_blind` hourly;
    - at ship time, file the one post-merge follow-through issue carrying the Operator Holds sequence under the `soleur:operator-bootstrap` stage protocol (CTO F9).
 
-#### Phase 3 - Token mint (agent, Playwright; values never in the transcript; T2/T2a)
+#### Phase 3 - Mint body and rehearsal (agent; values never in the transcript; T2, T2b, CTO S1, S7)
 
-Done after Phase 1 is green so the permission list matches the merged code.
+Done after Phase 1 is green. No write-capable token is minted in this PR: the deploy token and the minter are minted per deploy in the post-merge sitting (S7).
 
-0. For the rest of the session, never call `browser_network_requests`, `browser_network_request` or `browser_console_messages`: the create response body holds the token value.
-1. `umask 077`; confirm `~/.config/keyward` is 0700. Create a capture directory `mktemp -d` under it (0700) and touch a marker file there (AC12). Record every file name the mint writes (AC11, AC12). If Phase 0.2 could not prove the old main-account deploy token's id, move the old file to `~/.config/keyward/deploy-token.main-account` (0600) now, so step 3's `mv -f` cannot destroy the only copy; it is deleted after T7a (CTO F9).
-1a. Rehearsal with a throwaway token (T2b). On the dedicated account, mint `keyward-rehearsal` (Workers Scripts Read only, 1-day expiry) through the identical `browser_evaluate` used in step 3, with `filename` in the capture directory. Confirm three things before going on: the tool result contains no token-shaped string (it reports only that the file was written); the file landed at the requested path rather than being redirected into the Playwright MCP output directory (`ls -la`, names only; if the tool keeps output in its own directory, capture there and move with `jq -r` as in step 3); and the evaluate clicked Create, captured and dismissed in one pass without throwing. With the rehearsal token read from that file into a header (never printed), call `GET /accounts/ef4cdddb9aae42cb52055c99a4e8b912/workers/subdomain` and print only `{success, status}`: 200 keeps the watcher's `account_subdomain` check, 403 drops it (CTO F3). Then `shred -u` the capture and delete `keyward-rehearsal` in the dashboard. If any of the three fails, fix the script and rehearse again; the real mint never runs on an unrehearsed script.
-2. Dedicated account → Manage account → Account API tokens → Create: name `keyward-deploy`, permissions Workers Scripts Edit, Account API Tokens Read, Account Settings Read, expiry 90 days, no zone resources. Fill with `browser_fill_form`/`browser_click`; never call `browser_snapshot` or `browser_take_screenshot` after Create.
-3. In ONE `browser_evaluate` with `filename` pointing at the capture directory: click Create, read the token value from the DOM, dismiss the panel, return only the value. Strip the JSON quotes with `jq -r . <capture> > ~/.config/keyward/deploy-token.new`, `chmod 600`, `mv -f` over `deploy-token`, `shred -u` the capture file.
-4. Verify without printing: the Phase 0.2 command against the dedicated account id; expect `status: "active"` and a new id. Record the id and its expiry date in the PR body (CTO F10). Then, with the deploy token (Account API Tokens Read), list the account's tokens by API, printing names and ids only: exactly `keyward-deploy` must remain (no `keyward-rehearsal`; a leftover would fail the custody audit at deploy).
-4a. Roll on doubt. If the step 3 tool result cannot be shown clean (it holds anything token-shaped, the evaluate threw after Create, or a page snapshot was taken while the panel was open), roll the token in the dashboard at once and capture the rolled value with the rehearsed evaluate before going on. The id stays the same; the value seen in the transcript is dead.
-5. Remove the capture directory. Confirm with `ls -la ~/.config/keyward` (names and modes only) that `deploy-token` is 0600 and no capture file remains, and that the Playwright MCP output directory holds none of the recorded file names.
-6. The short-lived minter (Account API Tokens Edit, 1-day expiry) is minted the same way in the post-merge session, immediately before the first deploy (see Operator Holds), so its 1-day life covers that apply and nothing else.
+0. For the rest of the session, never call `browser_network_requests`, `browser_network_request`, `browser_console_messages`, `browser_snapshot` or `browser_take_screenshot` on a Cloudflare token page.
+1. `apps/keyward/bin/keyward-mint.js`, modeled on `p5-mint.js` (which cannot be reused: it requires zone groups, Read-only groups, a `cf_api_token_*` name and a 30-day expiry). Refusals before any POST: owner must be the account and the account id the committed constant; name must match `^keyward-(rehearsal|deploy|minter)-\d{8}$`, each name with its exact account permission-group set and no zone (`rehearsal`: Workers Scripts Read; `deploy`: Workers Scripts Edit, Account API Tokens Read, Account Settings Read; `minter`: Account API Tokens Edit); `expires_on` between now+1h and now+2d; permission groups resolved by name; a token with the same name already present refuses. Then a Node-side `page.request` POST with the dashboard atok, a policy read-back, the hand-off to the sink with `maxRedirects: 0`, and on every failure path a re-list, DELETE and re-list. It returns only `id8` and a status.
+2. `apps/keyward/bin/keyward-revoke.js`, modeled on `p5-revoke.js`: delete by exact id, then re-list and return the remaining `keyward-*` names and id prefixes.
+3. `apps/keyward/bin/keyward-mint.sha256` pins both bodies; the sink is the archived `p5-sink.py`, run in place after `sha256sum` equals its pin `67d960eb4bbfe73165019f89fbdf0c4ca39b89dcca7333821954fa28d9cbe94a` (never copied).
+4. `tests/scripts/test-keyward-mint-browser.sh`, modeled on `tests/scripts/test-cf-old-login-token-remint-browser.sh`: a stub page that refuses in-page writes; rows for each refusal in step 1, the cleanup path, the sink hand-off and the return shape; registered in `scripts/test-all.sh`.
+5. Rehearsal (T2b): `claude mcp get playwright` shows the strict repo registration with no opt-out flag; `umask 077`; start the sink writing `~/.config/keyward/rehearsal-token` (0600); run `keyward-mint.js` for `keyward-rehearsal-<yyyymmdd>` (1 day) only through `mcp__playwright__browser_run_code_unsafe`; confirm the tool result holds only `id8` and a status; `tokens/verify` with the file in a header (curl `--disable` first, status only); the F3 read `GET /accounts/ef4cdddb9aae42cb52055c99a4e8b912/workers/subdomain`, printing only `{success, status}` (200 keeps the watcher's `account_subdomain` check, 403 drops it); `keyward-revoke.js` by the exact id; the re-list shows no `keyward-*` token; `shred -u` the file.
+6. Roll on doubt: if any tool result holds anything token-shaped, or the body threw after the POST, the rehearsal token is revoked at once and the body is fixed before any further run.
 
 ## Files to Edit
 
@@ -231,6 +252,7 @@ Done after Phase 1 is green so the permission list matches the merged code.
 - `apps/keyward/worker/test/fixtures/canonical.json`
 - `apps/keyward/worker/test/crypto.test.js`, `admin-cli.test.js`, `control-do.test.js`, `helpers.js`, `static.test.js`, and `label-do.test.js` only if its signed fixtures go through the new canonical
 - `scripts/guard-vacuity-floor.test.sh` (comment quoting `EXPECTED_OK`)
+- `scripts/test-all.sh` (register the mint browser suite)
 - `apps/keyward/README.md`
 - `apps/web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts`
 - `apps/web-platform/test/server/inngest/cron-keyward-deploy-watch.test.ts`
@@ -245,6 +267,8 @@ Done after Phase 1 is green so the permission list matches the merged code.
 ## Files to Create
 
 - `apps/web-platform/infra/keyward-account.tf`
+- `apps/keyward/bin/keyward-mint.js`, `apps/keyward/bin/keyward-revoke.js`, `apps/keyward/bin/keyward-mint.sha256`
+- `tests/scripts/test-keyward-mint-browser.sh`
 
 Unchanged on purpose: `apps/keyward/worker/src/{control-do,label-do,policy}.js` and `ADMIN_KEYS` (CTO F1), `apps/keyward/bin/keyward-custody-audit.sh` (account-generic), `plugins/soleur/test/r2-legacy-endpoint-shrink.test.ts` (T3), `apps/keyward/infra/main.tf` backend block, `scripts/check-cloudflare-token-drift.sh` (does not enumerate keyward tokens).
 
@@ -260,7 +284,9 @@ Unchanged on purpose: `apps/keyward/worker/src/{control-do,label-do,policy}.js` 
 | Keep the zone-route check, or replace it with a zero-zones read | No zone exists; a route can only match a zone the account owns. A zones read was planned and cut at review (CTO F2): it needed a new Zone Read grant, could not tell "no zones" from "no grant", and signatures bind `ORIGIN` anyway. |
 | Dedicated domain with its zone in the new account, or a CNAME from soleur.ai | The operator named no domain; a zone adds DNS surface and cost. workers.dev is the brief's default. |
 | Force PQ TLS on the CLI's admin calls | Admin traffic carries no long-lived secret; recorded as a residual (T6). |
-| Mint the minter token now | It would outlive the 1-day bound the README sets; minted right before the deploy instead. |
+| Mint a 90-day deploy token now, or the minter now | A 90-day Workers Scripts Edit token on disk is the largest standing credential for a service that deploys a few times a year; both tokens are minted per deploy with a 1-day expiry and revoked after the attempt (CTO S7). |
+| Scrape the token from the dashboard panel with `browser_evaluate` + `filename`, or encrypt it in-page with RSA-OAEP | The repo proxy refuses `outputDir`, so `filename` lands in the server's default output directory; both render the value in the page. The reviewed #12931 Node-side POST + sink pattern keeps it out of the page entirely (CTO S1). |
+| A dedicated Playwright profile for keyward minting | While one Cloudflare user belongs to both accounts, a second profile removes no session; it becomes mandatory only if the operator gives the keyward account its own user (CTO S2, U4). |
 
 ## Infrastructure (IaC)
 
@@ -315,12 +341,12 @@ liveness_signal:
   configured_in: apps/web-platform/infra/uptime-alerts.tf; apps/web-platform/infra/sentry/cron-monitors.tf; apps/web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts
 error_reporting:
   destination: Sentry project soleur-web-platform (watcher via reportSilentFallback and captured findings; the keyward DO sends its own envelopes to the DSN in apps/keyward/worker/src/config.js)
-  fail_loud: watcher raises deploy_mismatch with cause workers_dev, domains or account_subdomain, and watch_blind with cause config, cf_account_subdomain or the read catch-all; keyward-admin deploy refuses before the apply when the CLI's fetch does not negotiate X25519MLKEM768 or the curl handshake fails, and reports "applied, smoke failed" when the post-apply check does not reach 200
+  fail_loud: watcher raises deploy_mismatch with cause workers_dev, domains or (if kept after Phase 3.5) account_subdomain, and watch_blind with cause config, the read catch-all or (if kept) cf_account_subdomain; keyward-admin deploy refuses before the apply when the CLI's fetch does not negotiate X25519MLKEM768 or the curl handshake fails, and reports "applied, smoke failed" when the post-apply check does not reach 200
 failure_modes:
   - mode: workers.dev route disabled or previews enabled on the keyward script
     detection: watcher reads GET accounts/{id}/workers/scripts/keyward/subdomain hourly
     alert_route: Sentry deploy_mismatch cause=workers_dev -> keyward-refusal-or-watch email
-  - mode: account workers.dev subdomain changed (the host's release URL moves)
+  - mode: account workers.dev subdomain changed (the host's release URL moves); watcher arm only if kept after Phase 3.5
     detection: watcher compares GET accounts/{id}/workers/subdomain result.subdomain with the committed constant; Better Stack monitor goes down
     alert_route: Sentry deploy_mismatch cause=account_subdomain; Better Stack email
   - mode: watch token swapped for one scoped to another account, or the subdomain read refused
@@ -393,7 +419,7 @@ Harness rows: (H1, must-PASS) `variables.tf` with the pinned local on a re-inden
 
 **Property.** `ORIGIN` reaches the keyward script: its workers.dev route is on, previews are off, and it has zero custom domains.
 
-**Assembly.** Declared in `apps/keyward/infra/worker.tf` (subdomain resource, absence of a custom-domain resource) and Guard 3's `RESOURCE_TYPES` closed set in `main.test.sh`; observed live by the watcher's reads (script subdomain, domains, and the account subdomain if Phase 3.1a keeps it); `ORIGIN` consumed by `keyward-admin.ts`, `uptime-alerts.tf` and the watcher's `KEYWARD_EXPECTED.hostname`.
+**Assembly.** Declared in `apps/keyward/infra/worker.tf` (subdomain resource, absence of a custom-domain resource) and Guard 3's `RESOURCE_TYPES` closed set in `main.test.sh`; observed live by the watcher's reads (script subdomain, domains, and the account subdomain if Phase 3.5 keeps it); `ORIGIN` consumed by `keyward-admin.ts`, `uptime-alerts.tf` and the watcher's `KEYWARD_EXPECTED.hostname`.
 
 **Mutation matrix:**
 
@@ -446,14 +472,52 @@ Harness rows: (H1, must-PASS) a valid Ed25519 admin envelope signed by `keyward-
 
 Harness rows: (H1, must-PASS) a trace body with extra lines around `kex=X25519MLKEM768` passes, so the check reads a line and not the whole body; (H2, must-RED) a stub that exits 0 without recording its argv would let row 1 pass, so every probe test asserts the stub saw exactly one handshake invocation per attempt.
 
+### Guard 5 — the mint body creates only the three keyward token shapes on the dedicated account
+
+**Property.** `keyward-mint.js` POSTs only an account-owned token on `ef4cdddb9aae42cb52055c99a4e8b912` whose name, permission-group set and expiry match one of the three declared shapes; the value reaches only the sink; on any failure after the POST the token is deleted.
+
+**Assembly.** One argument-validation function in `keyward-mint.js` that every POST goes through, holding the shape table (name pattern → exact group set); the Node-side `page.request` POST; the sink hand-off; the cleanup path; the sha pin in `keyward-mint.sha256`; the stub-page suite `tests/scripts/test-keyward-mint-browser.sh`.
+
+**Mutation matrix:**
+
+| # | Mutation | Expected |
+|---|---|---|
+| 1 | account id taken from an argument instead of the constant | suite row with another account id RED (must refuse before any POST) |
+| 2 | `deploy` shape gains a zone resource or an extra group | suite row RED (exact set required) |
+| 3 | expiry bound widened to 30 days | suite row with `expires_on` now+3d RED |
+| 4 | the POST moved into the page (`page.evaluate(fetch…)`) | suite RED: the stub page refuses in-page writes |
+| 5 | cleanup skipped when the sink hand-off fails | suite row RED: the stub re-list still shows the token |
+| 6 | the body edited without updating `keyward-mint.sha256` | pin check RED |
+
+Harness rows: (H1, must-PASS) a valid `keyward-rehearsal-<date>` request against the stub returns only `id8` and a status; (H2, must-RED) a stub that accepts in-page writes would let row 4 pass, so the suite first asserts the stub refuses an in-page write.
+
+### Guard 6 — deploy refuses state it did not write
+
+**Property.** `keyward-admin deploy` reaches `terraform init` only when the keyward state is absent (first deploy, no pin) or its live ETag equals the pin `deploy()` wrote after its last apply.
+
+**Assembly.** `stateGuard` in `keyward-admin.ts` (exported, injected `run`/`readPin`), called by `deploy()` before `terraform init`; the re-pin after every apply; the `--accept-state-etag` override.
+
+**Mutation matrix:**
+
+| # | Mutation | Expected |
+|---|---|---|
+| 1 | no pin and one object under `keyward/` | RED unless refused |
+| 2 | no pin and one object under `env:/` | RED unless refused |
+| 3 | pin present and live ETag differs | RED unless refused |
+| 4 | the list command exits non-zero | RED unless refused (never read as absent) |
+| 5 | `deploy()` skips the re-pin after a failed apply | RED: the next run must see the pin match |
+
+Harness rows: (H1, must-PASS) pin equal to the live ETag passes; (H2, must-RED) a stubbed `run` that ignores its argv would let rows 1-2 pass, so each row asserts the prefix the stub was called with.
+
 ## Open Code-Review Overlap
 
 2 open code-review issues name a planned file (`.github/workflows/apply-web-platform-infra.yml`): #13737 (coherence-gate gaps from #13708) and #7098 (`set` without `-e` in `run:` bodies). **Acknowledge** both: this plan adds one `-target` line and touches neither concern. No open code-review issue names any other planned path.
 
 ## User-Brand Impact
 
-- **If this lands broken, the user experiences:** nothing today (keyward serves no host yet). After slice B: every customer loses access to their git repositories when the host's release call is refused at boot (a canonical whose suite or `ORIGIN` differs between the Worker and the host client, for example after a subdomain rename released to only one side, or admin control locked out by a verify failure) until the founder uses break-glass. A broken watcher pages every hour and trains the founder to ignore keyward pages.
-- **If this leaks, the user's data is exposed via:** the git-data volume holds every customer's repositories and one passphrase opens all of it, so one breach exposes every customer, not one. Paths: a deploy credential for the dedicated account (it can read every KEK once hosts enroll; a KEK plus a copy of the LUKS header opens the volume); after the move the holders able to deploy are the founder, the deploy token, the 1-day minter, and the founder's user tokens with all-accounts reach plus the Global API Key (Phase 0.3 lists them); a watcher that is blind (a foreign or expired watch token), which hides a malicious deploy until the `watch_blind` page is acted on.
+- **If this lands broken, the user experiences:** nothing today (keyward serves no host yet). After slice B: every customer loses access to their git repositories when the host's release call is refused at boot (a canonical whose suite or `ORIGIN` differs between the Worker and the host client, for example after a subdomain rename released to only one side, or admin control locked out by a verify failure) until the founder uses break-glass. The same outage follows if the dedicated account lapses or locks: Workers Paid unpaid, the account suspended, or the sole login's 2FA lost (the final `window` hold requires billing contact, renewal alert owner and 2FA recovery recorded). Every redeploy, including a hotfix during such an outage, needs a Playwright mint sitting for the per-deploy tokens (S7); the rehearsed `keyward-mint.js` keeps that to one call per token. A broken watcher pages every hour and trains the founder to ignore keyward pages.
+- **If this leaks, the user's data is exposed via:** the git-data volume holds every customer's repositories and one passphrase opens all of it, so one breach exposes every customer, not one. Paths: a deploy credential for the dedicated account (it can read every KEK once hosts enroll; a KEK plus a copy of the LUKS header opens the volume); after the move the holders able to deploy are the founder, the per-deploy 1-day deploy token and minter (revoked after every attempt), the slot-0 Playwright profile's Cloudflare dashboard session (S2 residual), the founder's user tokens with all-accounts reach plus the Global API Key (Phase 0.3 lists them), and the old local deploy token if Phase 0.2 finds it is a user token (revoked in Step 7, before any `prd` window); a token value reaching the agent transcript (closed by the Node-side POST into the sink, S1; AC11, AC12); anyone holding `TF_STATE_AWS_*` or write access to the legacy R2 bucket, who can tamper with the state an attended apply reads (T3 residual); a watcher that is blind (a foreign or expired watch token), which hides a malicious deploy until the `watch_blind` page is acted on.
+- **Subdomain takeover:** if the `soleur-keyward` subdomain were ever released and re-registered by someone else, Better Stack would see their `/health` as green. The watcher's `account_subdomain` check covers it only if Phase 3.5 gets 200; on 403 the plan accepts the gap because a re-registration requires the dedicated account to give up the name first (an account-write act the custody audit lists), and the host client refuses a release signed for no enrolled key, so an impostor can deny service but cannot obtain a KEK.
 - **Exposure today:** none. Nothing is deployed and no KEK exists; exposure starts at the first host enrollment (slice B).
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** one leaked or misused deploy credential exposes every customer's git data on the host, which is the single-user-incident class ADR-341 was written for; `aggregate pattern` would understate it.
@@ -480,10 +544,10 @@ Conditions carried from the CPO sign-off (each recorded where it binds):
 | 4 | "Update: apps/keyward/infra (worker.tf, tokens.tf), keyward-admin.ts deploy, the custody audit target, the uptime-alerts.tf monitor URL, the host release URL. Amend ADR-341." [brief] | Phase 1.2, 1.3, 1.7, 1.1 (`ORIGIN`), 2.1 | mapped |
 | 5 | "Decide on PQ signatures now (hybrid Ed25519+ML-DSA for the admin and host keys; check native Workers support first)" [brief] | T1, T1b; Phase 1.4; Guard 3; Phase 2.6 (#13779 trigger) | mapped |
 | 6 | "fold in #13762's PQ-TLS fail-closed client requirement. Epic #13780." [brief] | T6; Phase 1.3 (`pqPreflight`, `pqPostApply`), 2.1, 2.4; Guard 4 | mapped |
-| 7 | "New deploy and minter tokens must be minted on the new account ... via Playwright, with values never entering the transcript." [brief] | Phase 3 (deploy token), Operator Holds (minter, right before deploy), T2/T2a | mapped |
+| 7 | "New deploy and minter tokens must be minted on the new account ... via Playwright, with values never entering the transcript." [brief] | Phase 3 (mint body, rehearsal), Operator Holds Step 2 (deploy token and minter per deploy), T2/T2a, S1, S7 | mapped |
 | 8 | "#13670 and #13712 are context only. #13620 gets Ref only." [brief] | AC13 (PR body refs) | mapped |
 | 9 | "Never read admin-full.key, admin-lock.key or age-identity.txt." [brief] | Sharp Edges; NFR; no step reads them | mapped |
-| 10 | "No secrets via ! or chat." [brief] | Phase 3 (file capture only) | mapped |
+| 10 | "No secrets via ! or chat." [brief] | Phase 3 (Node-side POST into the sink; only id8 and status in tool results) | mapped |
 | 11 | "deploy, window, arm and ack-recovery are typed by the operator." [brief] | Operator Holds | mapped |
 | 12 | "After it ships: the operator runs keyward-admin deploy, then 6.4–6.5 from the act-1 tasks.md." [brief] | Operator Holds | mapped |
 | 13 | "Check the collision with #13199 that the plan names." [issue #13799] | T3; Research Insights | mapped |
@@ -531,15 +595,15 @@ Conditions carried from the CPO sign-off (each recorded where it binds):
 - [ ] AC8 PQ gates: Guard 4 rows pass. The live probes are not part of CI; they run inside the operator's first deploy and the pre-mint gate.
 - [ ] AC9 `cd apps/keyward/worker && bun test`, `cd apps/web-platform && ./node_modules/.bin/vitest run test/server/inngest/cron-keyward-deploy-watch.test.ts`, and `bash scripts/test-all.sh --affected` against the merge base recorded in the PR body all pass.
 - [ ] AC10 ADR-341 carries `## Amendment 2026-12-09` covering T1-T7, T1b and the residuals; the ledger's operator-machine row reads `pqc_kex: "hybrid-mlkem"` (or `classical-exception` with a `pqc_exception` if the lint refuses it); the C4 tests and `plugins/soleur/test/c4-count-parity.test.sh` pass; `python3 scripts/lint-encryption-posture.py --repo-sweep` passes (the CI form).
-- [ ] AC11 `~/.config/keyward/deploy-token` is mode 0600, verifies `active` against `/accounts/ef4cdddb9aae42cb52055c99a4e8b912/tokens/verify`, and its id (not its value) is in the PR body; no capture file remains in `~/.config/keyward`, and none of the file names this mint wrote (recorded in Phase 3) remains in the Playwright output directory.
-- [ ] AC12 Post-condition of the mint: with a marker file touched at Phase 3 step 1, `find ~/.config/keyward -type f -newer <marker> ! -name deploy-token ! -name custodians ! -name '<marker>'` prints nothing, and the Playwright output directory holds none of the mint's recorded file names. The transcript rules (no snapshot or screenshot with the panel open, value capture only through `browser_evaluate` with `filename`, no Bash print of a `~/.config/keyward` file other than `custodians`) are Phase 3 steps, checked by the review panel.
-- [ ] AC13 PR body: first line "Merging this changes production: it writes Doppler `prd_terraform` `KEYWARD_CF_ACCOUNT_ID`, repoints `betteruptime_monitor.keyward_health` at the new hostname (it answers 404 until the first deploy), and `web-platform-release.yml` redeploys the watcher, which reports `watch_blind cause=config` hourly until the first deploy writes the watch keys"; `Closes #13799`; `Ref #13762`, `Ref #13780`, `Ref #13779`, `Ref #13620`; context links #13670, #13712 (stays open; a 404 incident on the new URL is expected until the first deploy), #13199; the Operator Holds below; the deploy token's id and expiry date (Phase 3.4).
-- [ ] AC14 Issues filed or commented per Phase 2.6: #13779 and #13762 comments, the deploy-token expiry reminder, the founder-token narrowing issue linked as a blocker of #13762 (if Phase 0.3 found any). The post-merge follow-through issue is filed at ship time.
+- [ ] AC11 Mint body: `tests/scripts/test-keyward-mint-browser.sh` passes (every Guard 5 row); `keyward-mint.sha256` matches both bodies; `p5-sink.py` matches its pin.
+- [ ] AC12 Rehearsal post-condition (Phase 3.5): the `keyward-revoke.js` re-list shows no `keyward-*` token on the dedicated account; `~/.config/keyward/rehearsal-token` does not exist; every mint tool result recorded in the session holds only an id prefix and a status; the F3 answer (200 or 403) is recorded in the PR body and Phase 1.5 matches it.
+- [ ] AC13 PR body: first line "Merging this changes production: it writes Doppler `prd_terraform` `KEYWARD_CF_ACCOUNT_ID`, repoints `betteruptime_monitor.keyward_health` at the new hostname (it answers 404 until the first deploy), and `web-platform-release.yml` redeploys the watcher, which reports `watch_blind cause=config` hourly until the first deploy writes the watch token"; `Closes #13799`; `Ref #13762`, `Ref #13780`, `Ref #13779`, `Ref #13620`; context links #13670, #13712 (stays open; a 404 incident on the new URL is expected until the first deploy), #13199; the Operator Holds below.
+- [ ] AC14 Issues filed or commented per Phase 2.6: #13779 and #13762 comments, the watch-token expiry reminder, the founder-token narrowing issue linked as a blocker of #13762 (if Phase 0.3 found any). The post-merge follow-through issue is filed at ship time.
 
 ### Non-Functional Requirements
 
 - [ ] The Worker keeps zero dependencies (`apps/keyward/worker/package.json` unchanged).
-- [ ] The agent opens no file under `$KEYWARD_HOME` other than `deploy-token` (Phase 0.2 verify and Phase 3 write), `custodians` and its transient capture directory; `admin-full.key`, `admin-lock.key` and `age-identity.txt` are never read.
+- [ ] The agent opens no file under `$KEYWARD_HOME` other than `deploy-token` (Phase 0.2 verify only), `custodians` and the transient `rehearsal-token` (Phase 3.5, as a header source, never printed); `admin-full.key`, `admin-lock.key` and `age-identity.txt` are never read.
 - [ ] NFR register assessment: `soleur:architecture assess` against `knowledge-base/engineering/architecture/nfr-register.md`, findings recorded in the PR.
 
 ### Quality Gates
@@ -554,12 +618,12 @@ Conditions carried from the CPO sign-off (each recorded where it binds):
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** Seven technical rulings by the CTO (T1-T7 in `decision-challenges.md`), amended at plan review by a second batch (F1-F11, T1b, T2b; T5a withdrawn): Ed25519 at first deploy with the suite name and `ORIGIN` bound into the signed bytes and a dated ML-DSA trigger; tokens in local 0600 files; state stays on the legacy R2 bucket with #13199; account id pinned as a Terraform local and in code, with a Doppler tripwire in `deploy()`; zone-less watcher on the committed account id with no zones read; PQ key exchange measured from the CLI's own runtime before every apply and checked again after it; read-only measurement of main-account and user tokens with operator-authorized revokes; one ordered post-merge sequence. Phase 2.8 IaC review by `soleur:engineering:infra:terraform-architect`.
+**Assessment:** Seven technical rulings by the CTO (T1-T7 in `decision-challenges.md`), amended at plan review by a second batch (F1-F11, T1b, T2b; T5a withdrawn): Ed25519 at first deploy with the suite name and `ORIGIN` bound into the signed bytes and a dated ML-DSA trigger; tokens in local 0600 files; state stays on the legacy R2 bucket with #13199; account id pinned as a Terraform local and in code, with a Doppler tripwire in `deploy()`; zone-less watcher on the committed account id with no zones read; PQ key exchange measured from the CLI's own runtime before every apply and checked again after it; read-only measurement of main-account and user tokens with operator-authorized revokes; one ordered post-merge sequence. A third batch at deepen-plan (S1, S2, S4, S6, S7) moved the mint to the #12931 sink pattern, made the deploy token per-deploy, and added the state ETag pin. Phase 2.8 IaC review by `soleur:engineering:infra:terraform-architect`.
 
 ### Operations
 
 **Status:** reviewed
-**Assessment:** Rewrite the existing keyward expense row (it says Soleur account, $0, approved-not-billing) as Workers Paid on the keyward account, $5/month, active, renewal read from that account's billing page; add the third account to the Cloudflare account-migration runbook's table; the deploy token carries a 90-day expiry, and the existing CF token-expiry check reads only `CF_ACCOUNT_ID`'s account, so the README rotation note says keyward-account tokens are outside it; point the new account's billing at the ops address and record which login owns the account and its 2FA recovery. The cost-model line for keyward is the CFO's follow-up.
+**Assessment:** Rewrite the existing keyward expense row (it says Soleur account, $0, approved-not-billing) as Workers Paid on the keyward account, $5/month, active, renewal read from that account's billing page; add the third account to the Cloudflare account-migration runbook's table; the deploy token is minted per deploy with a 1-day expiry (CTO S7), so no expiry tracking is needed for it; the watch token's expiry gets a reminder issue; point the new account's billing at the ops address and record which login owns the account and its 2FA recovery. The cost-model line for keyward is the CFO's follow-up.
 
 ### Legal
 
@@ -569,32 +633,50 @@ Conditions carried from the CPO sign-off (each recorded where it binds):
 ### Product/UX Gate
 
 **Tier:** none (no user-facing surface; no UI file in the file lists)
-**Decision:** reviewed. CPO plan-time sign-off for the single-user-incident threshold: approved on re-review, 2026-12-09, after its first read found the sections still being written; its conditions are in `## User-Brand Impact` and `## Operator Holds
+**Decision:** reviewed. CPO plan-time sign-off for the single-user-incident threshold: approved on re-review, 2026-12-09, after its first read found the sections still being written; its conditions are in `## User-Brand Impact` and `## Operator Holds`. Plan-review named panel (2026-12-09): approve with conditions; its condition on the zero-zones check is moot after F2, its token-narrowing condition is applied (blocker of #13762), and its remaining findings are Taste rows in `decision-challenges.md`.
+**Agents invoked:** soleur:product:cpo
+**Skipped specialists:** none
+**Pencil available:** N/A (no UI surface)
+
+## Test Scenarios
+
+1. Watcher green world (dedicated account shape) → `{ok: true}`, no Sentry event, cron check-in ok.
+2. Each Guard 2 mutation → exactly one finding with the named cause.
+3. Watcher with `KEYWARD_WATCH_CF_ACCOUNT_ID` set to the main account id → every fetched URL still carries the committed account; `KEYWARD_WATCH_CF_TOKEN` unset → `watch_blind cause=config`; a read answering 403 → `watch_blind`.
+4. `resolveDeployAccount` with `KEYWARD_CF_ACCOUNT_ID` = the main account id → refuses before any token verify or audit.
+5. Admin envelope signed by the CLI verifies in the DO; the same signature over bytes with another origin or suite fails; a request addressed to another host but signed over `ORIGIN` verifies.
+6. `pqPreflight`: trace with `kex=X25519MLKEM768` and curl exit 0 (HTTP 404) → pass; trace with `kex=X25519` → refuse before `terraform init`; curl exit 35 → refuse.
+7. `pqPostApply`: 404 then 200 within 6 tries → pass; 404 six times → "applied, smoke failed".
+8. `deploy`/`smoke` with `KEYWARD_URL` set to another host → refuse.
+9. `main.test.sh`: re-adding `cloudflare_workers_custom_domain` → RED; re-adding `cf_zone_id` → RED.
+10. Parity and census tests (Guard 1, AC6) on the committed tree → green; each single-file id change → RED.
+
+## Operator Holds
 
 One ordered sequence (CTO F9), carried by ONE post-merge follow-through issue filed at ship time under the `soleur:operator-bootstrap` stage protocol. A step starts only when the one before it is done.
 
 - Hold: Step 0. After merge, `apply-web-platform-infra.yml` applies `doppler_secret.keyward_cf_account_id` and the monitor URL (CI, no operator act). The sequence continues only when that run is green on the merge commit, not on the merge alone.
   Gate: pr-merged 13809
-- Hold: Step 1. Pre-mint gate the agent runs, read-only: Doppler `KEYWARD_CF_ACCOUNT_ID` equals the constant; the custody audit with the deploy token alone passes; `pqPreflight` against `ORIGIN` passes (trace `kex=X25519MLKEM768`, curl handshake with HTTP 404 before the deploy); HEAD equals origin/main with a clean tree (`gitPreflight`). Any failure stops before a minter exists.
-- Hold: Step 2. Operator-authorizes, with one typed go naming both acts: the agent mints the short-lived minter token on the dedicated account via Playwright (Account API Tokens Edit, 1-day expiry) into a 0600 file under `~/.config/keyward` with the rehearsed capture, and revokes it by its recorded id at the end of the attempt (Step 4).
+- Hold: Step 1. Pre-mint gate the agent runs, read-only: Doppler `KEYWARD_CF_ACCOUNT_ID` equals the constant; `pqPreflight` against `ORIGIN` passes (trace `kex=X25519MLKEM768`, curl handshake with HTTP 404 before the deploy); HEAD equals origin/main with a clean tree (`gitPreflight`). Any failure stops before a minter exists.
+- Hold: Step 2. Operator-authorizes, with one typed go naming all four acts: the agent mints `keyward-deploy-<date>` and `keyward-minter-<date>` (1 day each) with `keyward-mint.js` into the pinned sink (0600 files under `~/.config/keyward`; if Phase 0.2 could not prove the old main-account token's id, its file is first moved to `deploy-token.main-account`), and revokes both by id at the end of the attempt (Step 4). The custody audit and `stateGuard` run inside `deploy()`.
 - Hold: Step 3. Operator-reserved: type `bun apps/keyward/bin/keyward-admin.ts deploy --minter-token-file <that file>` and confirm with `deploy keyward` (act-1 task 6.3; never run by an agent). "applied, smoke failed" means the Worker is live: re-run `keyward-admin smoke`, not `deploy`.
-- Hold: Step 4. The agent revokes the minter by id and shreds its file at the end of every attempt, including a refusal before the apply; a minter is never carried across attempts. A partial apply is retried as a new attempt (Step 1 again, fresh minter), and the attempt is done only when `terraform plan` shows no changes. After each revoke the agent lists the account's tokens by API with the deploy token (names and ids only): exactly the deploy and watch tokens remain.
+- Hold: Step 4. The agent revokes the deploy token and the minter by id with `keyward-revoke.js` and shreds both files at the end of every attempt, including a refusal before the apply; tokens are never carried across attempts. A partial apply is retried as a new attempt (Step 1 again, fresh tokens), and the attempt is done only when `terraform plan` shows no changes. The revoke re-list must show exactly the watch token among `keyward-*` names.
 - Hold: Step 5. The agent dispatches the web-platform redeploy, so the watcher reads the new `KEYWARD_WATCH_CF_TOKEN`, then fires the watcher with `soleur:trigger-cron`; each production write goes through the harness approval prompt. Green means no `deploy_mismatch` and no `watch_blind` (`deploy_seen` is allowed), read before any later merge touches `apps/keyward/worker/src`.
 - Hold: Step 6. Operator-reserved: a signed read-only `status` first, then the `lock --lock-key`/`arm` round trip (act-1 tasks 6.4 to 6.5), with `window`, `arm` and `ack-recovery` typed by the operator. If `status` fails, stop: the fix is a code change and a redeploy, never a `lock` first.
 - Hold: Step 7. Operator-authorizes: revoke the main-account keyward token ids recorded in the PR body (T7a); then delete `deploy-token.main-account` if it exists.
 - Hold: Step 8. Operator-authorizes: narrow or revoke the founder user tokens recorded in the PR body (T7b), if Phase 0.3 found any. This blocks the first `prd` enrollment window (linked as a blocker of #13762).
-- Hold: Operator-reserved: no `window --label prd` before Steps 3 to 6 have passed and Step 8 is done.
+- Hold: Operator-reserved: no `window --label prd` before Steps 3 to 6 have passed, Steps 7 and 8 are done, and the keyward account's billing contact, renewal alert owner and login 2FA recovery are recorded (a lapsed or locked account refuses every boot-time release).
 
 ## Sharp Edges
 
 - A plan whose `## User-Brand Impact` section is empty, contains only placeholder text, or omits the threshold will fail `deepen-plan` Phase 4.6.
 - Never read `admin-full.key`, `admin-lock.key` or `age-identity.txt`; `ls -la` on `$KEYWARD_HOME` lists names and modes only.
-- Never call `browser_snapshot` or `browser_take_screenshot` while a token value is on the page; `browser_click` and `browser_navigate` auto-snapshot, so the Create click happens inside the same `browser_evaluate` that extracts and dismisses.
-- The `browser_evaluate` output file is JSON-quoted; `jq -r .` strips it. A token file with quotes fails `cfVerify` with a 400, not a clear error.
+- Token values never touch the page: `keyward-mint.js` POSTs Node-side with `page.request` (the dashboard edge refuses in-page writes) and hands the value to the sink. `browser_run_code_unsafe` has no `fetch`; a body that tries one fails. Run it only on the strict repo registration (`claude mcp get playwright`, no opt-out flag).
+- The sink is the archived `p5-sink.py`, run in place after its sha256 check; a copy would escape the pin.
 - `keyward-admin.ts` `readSecretFile` refuses a symlink and any group/other bit: write with `umask 077` and `mv -f` from the same directory.
 - The account subdomain recorded in Phase 0.1 is load-bearing in five places (`config.js`, the watcher, `uptime-alerts.tf`, the canonical fixture, the observability probe). `ORIGIN` is inside the signed bytes, so a later subdomain rename or custom domain needs the Worker and the host client released together, or every boot-time release is refused.
 - Whether `/cdn-cgi/trace` is still served on `ORIGIN` after the Worker is deployed is unverified; that is why the post-apply gate uses curl `--curves` against `/health`, and the pre-mint gate runs before the deploy.
-- The rehearsal token (Phase 3.1a) carries Workers Scripts Read only, the same grant as the watch token, so its answer on the account-subdomain read is the watcher's answer.
+- The rehearsal token (Phase 3.5) carries Workers Scripts Read only, the same grant as the watch token, so its answer on the account-subdomain read is the watcher's answer.
 - The `keyward/v2` signing prefix is not the passphrase domain: keep `keyward/v1/passphrase|...` so D6 and the passphrase fixture cases stay valid.
 - Main-account token ids come from the read-only listing and the verify call; a revoke matched by name alone is refused (T7).
 - If the old local deploy token turns out to be a user token, the account-scoped verify returns an error; retry against `/user/tokens/verify` before recording "unknown".
