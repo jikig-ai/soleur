@@ -650,6 +650,20 @@ describe("down migration", () => {
   it("states in its header that it is NOT a hot rollback", () => {
     expect(down.split("\n").slice(0, 8).join("\n")).toMatch(/NOT A HOT ROLLBACK/);
   });
+
+  it("runs as one hand-applied transaction with a 5 s lock_timeout, and points to the rollback doc section", () => {
+    const code = down
+      .split("\n")
+      .filter((l) => !l.trimStart().startsWith("--"))
+      .join("\n")
+      .trim();
+    expect(code.startsWith("BEGIN;\n\nSET LOCAL lock_timeout = '5s';")).toBe(true);
+    expect(code.endsWith("COMMIT;")).toBe(true);
+    expect(code.match(/^(BEGIN|COMMIT);$/gm)).toEqual(["BEGIN;", "COMMIT;"]);
+    expect(down).toContain("-- APPLY WITH: psql -v ON_ERROR_STOP=1 -f 180_approval_request.down.sql");
+    expect(down).toContain("Approval-request migrations (180, 189, 198, 199)");
+    expect(down).toMatch(/DEV reset only: delete the _schema_migrations row/);
+  });
 });
 
 describe("verify sentinel", () => {
