@@ -186,7 +186,7 @@ DIAL_ALLOWLIST="$(cat <<'ALLOW'
 .github/actions/cf-tunnel-ssh-bridge/action.yml|5|header and comments describing the generated ProxyJump/ProxyCommand route, and the one cloudflared listener for ssh.; the bridge dials only through the generated config
 apps/web-platform/infra/tunnel.tf|1|comment naming the bridge's cloudflared listener for the ssh. route
 apps/web-platform/infra/git-data-cutover.sh|1|its -W banner read goes through the bridge's generated config (WEB_HOST_SSH = ssh -F <config>)
-apps/web-platform/infra/scripts/jump-dial-probe.sh|1|its -W banner read goes through the generated config (ssh -F "$CFG" ... jump)
+apps/web-platform/infra/scripts/jump-dial-probe.sh|2|its two -W banner reads go through a generated config: the holder arm's (ssh -F "$CFG" ... jump) and the via-web-2 rehearsal arm's (ssh -F "$rcfg" ... jump)
 apps/web-platform/infra/git-data-container-probe.sh|1|runs ON a web host (inside the app container) and dials git-data directly over the private NIC with its own pinned known_hosts; never a CI dial
 apps/web-platform/infra/server.tf|1|comment: Terraform's Go SSH client ignores ssh_config and its proxy directives
 scripts/encryption-posture-ledger.json|1|the git-data ledger row names the generated ProxyJump route (J-a)
