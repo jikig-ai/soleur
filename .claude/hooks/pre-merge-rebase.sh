@@ -106,6 +106,24 @@ fi
 # a malformed payload yields no merge-detection and a clean exit 0 (#4600).
 CMD="$HOOK_CMD"
 
+# _deny_json <reason-jq-expr> [jq --arg ...] — the ONE place this hook builds a deny (F4). Every refusal
+# ends with lib/incidents.sh merge_disarm_hint's sentence when $CMD carries `--disable-auto`, so a refused
+# piped, chained or `$PR` disarm learns the bare form from whichever deny refused it (review evidence,
+# dirty tree, merge or push failure), not only the dirty-tree one (r13707 P1). The reason expression reads
+# the caller's --arg names; a hint failure costs the hint, never the deny. T-D5 asserts no
+# permissionDecisionReason exists outside this body.
+_deny_json() {
+  local expr="$1"
+  shift
+  jq -n "$@" --arg disarm_hint "$(merge_disarm_hint "$CMD" 2>/dev/null || true)" '{
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: (('"$expr"') + $disarm_hint)
+    }
+  }'
+}
+
 # Strip commit-message bodies before merge-detection so a commit whose message
 # documents "gh pr merge" (e.g. `git commit -m "do not hand-roll gh pr merge"`)
 # is not mistaken for a merge (#4600). perl -0777 slurps the whole (possibly
@@ -639,13 +657,8 @@ if [[ -z "$REVIEW_TODOS" ]] && [[ -z "$REVIEW_COMMIT" ]] && [[ -z "$REVIEW_ISSUE
       _where=" Run the trailer script and the push from a checkout of PR #$PR_HEAD_NUMBER's branch ($PR_HEAD_REF); the gate reads the PR head as pushed."
     fi
   fi
-  jq -n --arg range "$_range" --arg source "$RANGE_SOURCE" --arg notes "$_notes" --arg where "$_where" '{
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "deny",
-      permissionDecisionReason: ("BLOCKED: No review evidence for commits in " + $range + " (" + $source + ")." + $notes + " If review has NOT run: run /soleur:review. If it HAS run (or found nothing, which emits no artifacts): bash plugins/soleur/skills/review/scripts/emit-review-trailer.sh --findings <n>." + $where + " Signals checked: todos/ tagged code-review introduced by the PR, a review: commit or Reviewed-By-Soleur: trailer, a code-review-labelled issue citing this PR. Note the scope is the PR only — evidence already on main does not count. Run the trailer script as its own command, then git push, then re-issue gh pr merge: a chained `emit-review-trailer.sh && gh pr merge` is denied because this hook evaluates the whole command before any of it runs. A code-review issue filed only to satisfy this gate is not review.")
-    }
-  }'
+  _deny_json '"BLOCKED: No review evidence for commits in " + $range + " (" + $source + ")." + $notes + " If review has NOT run: run /soleur:review. If it HAS run (or found nothing, which emits no artifacts): bash plugins/soleur/skills/review/scripts/emit-review-trailer.sh --findings <n>." + $where + " Signals checked: todos/ tagged code-review introduced by the PR, a review: commit or Reviewed-By-Soleur: trailer, a code-review-labelled issue citing this PR. Note the scope is the PR only — evidence already on main does not count. Run the trailer script as its own command, then git push, then re-issue gh pr merge: a chained `emit-review-trailer.sh && gh pr merge` is denied because this hook evaluates the whole command before any of it runs. A code-review issue filed only to satisfy this gate is not review."' \
+    --arg range "$_range" --arg source "$RANGE_SOURCE" --arg notes "$_notes" --arg where "$_where"
   exit 0
 fi
 
@@ -681,15 +694,7 @@ if [[ "$(git -C "$WORK_DIR" rev-parse --is-inside-work-tree 2>/dev/null)" == "tr
      ! git -C "$WORK_DIR" diff --cached --quiet 2>/dev/null; then
     emit_incident "hr-when-a-command-exits-non-zero-or-prints" deny \
       "When a command exits non-zero or prints a warning" "$CMD"
-    # A refused command carrying `--disable-auto` learns that a bare disarm passes (r13707 P1).
-    hint="$(merge_disarm_hint "$CMD" 2>/dev/null || true)"
-    jq -n --arg h "$hint" '{
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        permissionDecisionReason: ("BLOCKED: Uncommitted changes detected. Commit before merging." + $h)
-      }
-    }'
+    _deny_json '"BLOCKED: Uncommitted changes detected. Commit before merging."'
     exit 0
   fi
 fi
@@ -909,13 +914,8 @@ if ! git -C "$WORK_DIR" merge origin/main >/dev/null 2>&1; then
     REGEN_WHY="$(printf '%s\n' "$REGEN_ERR" | grep '^\[regen-on-conflict\]' | grep -v '\] regenerating ' | tail -1 | soleur_ctx_sanitize | cut -c1-400)" || REGEN_WHY=""
     emit_incident "hr-when-a-command-exits-non-zero-or-prints" deny \
       "When a command exits non-zero or prints a warning" "$CMD"
-    jq -n --arg files "${CONFLICT_FILES:-unknown}" --arg why "$REGEN_WHY" --arg qnote "$_Q_NOTE" '{
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        permissionDecisionReason: ("BLOCKED: Merge of origin/main failed. Conflicting files: " + $files + ". " + (if $why != "" then $why + " " else "" end) + "Resolve conflicts manually before merging; regenerate a generated artifact rather than hand-merging it (merge-pr SKILL.md 3.2b)." + $qnote)
-      }
-    }'
+    _deny_json '"BLOCKED: Merge of origin/main failed. Conflicting files: " + $files + ". " + (if $why != "" then $why + " " else "" end) + "Resolve conflicts manually before merging; regenerate a generated artifact rather than hand-merging it (merge-pr SKILL.md 3.2b)." + $qnote' \
+      --arg files "${CONFLICT_FILES:-unknown}" --arg why "$REGEN_WHY" --arg qnote "$_Q_NOTE"
     exit 0
   fi
 fi
@@ -925,13 +925,8 @@ fi
 if ! PUSH_OUTPUT=$(git -C "$WORK_DIR" push origin HEAD 2>&1); then
   emit_incident "hr-when-a-command-exits-non-zero-or-prints" deny \
     "When a command exits non-zero or prints a warning" "$CMD"
-  jq -n --arg output "$PUSH_OUTPUT" --arg qnote "$_Q_NOTE" '{
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "deny",
-      permissionDecisionReason: ("BLOCKED: Merge succeeded but push failed. Push manually before merging. Error: " + $output + $qnote)
-    }
-  }'
+  _deny_json '"BLOCKED: Merge succeeded but push failed. Push manually before merging. Error: " + $output + $qnote' \
+    --arg output "$PUSH_OUTPUT" --arg qnote "$_Q_NOTE"
   exit 0
 fi
 

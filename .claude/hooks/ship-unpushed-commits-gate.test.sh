@@ -644,7 +644,7 @@ t17_disarm_lookalikes_deny() {
 # the `Unpushed commits:` list; the WHOLE sentence is pinned so a hook that drops the call is caught.
 # Rows: (a) piped disarm -> deny + sentence; (b) `--squash --auto` -> deny, no sentence; (c') `$PR`
 # disarm -> deny + sentence. The bare disarm staying allowed is T16.
-T17B_HINT=' A disarm passes this gate only as a command of its own: `gh pr merge <N> --disable-auto` (optionally `-R owner/repo`, `>/dev/null`, `2>&1`). No pipe, no quotes, no other command on the line. Run that alone first; do not commit or push to get past this.'
+T17B_HINT=' A disarm passes this gate only as a command of its own: `gh pr merge <N> --disable-auto` with a literal PR number (no `$`), optionally `-R owner/repo`, `>/dev/null`, `2>&1`. No pipe, no quotes, no other command on the line. Run that alone first; do not commit or push to get past this.'
 t17b_disarm_hint() {
   local cmd want tmp work incidents out exit_code reason
   # shellcheck disable=SC2016  # command rows are literal inputs, never expanded here
@@ -675,6 +675,69 @@ t17b_disarm_hint() {
     TOTAL=$((TOTAL + 1))
     rm -rf "$tmp"
   done
+}
+
+# --- T17c: the fetch-failed deny carries the disarm sentence too (F4) ------------------------------------
+# origin/<branch> exists but origin is unreachable: the gate denies with "git fetch ... && git push
+# manually". A piped disarm refused there must learn the bare disarm, or it pushes with auto-merge armed.
+# Control: the same fixture with `--squash` (no `--disable-auto`) carries no sentence.
+t17c_fetch_failed_disarm_hint() {
+  local cmd tmp work origin incidents out exit_code reason ok
+  for cmd in "gh pr merge 7 --disable-auto 2>&1 | grep -v x" \
+             "gh pr merge 7 --squash 2>&1 | grep -v x"; do
+    exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work origin incidents < <(make_synced_branch "$tmp" "feat-no-net-hint")
+    assert_fixture_dir "$work"
+    git -C "$work" remote set-url origin /nonexistent/path/to/repo.git
+    out=$(printf '%s' "$(make_payload "$work" "$cmd")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    assert_deny "T17c fetch failure refused [$cmd]" "$incidents" "$out" "$exit_code"
+    reason=$(jq -r '.hookSpecificOutput.permissionDecisionReason // ""' <<<"$out" 2>/dev/null || true)
+    ok=0
+    if [[ "$cmd" == *"--disable-auto"* ]]; then
+      [[ "$reason" == *"git fetch origin feat-no-net-hint"*"failed"* && "$reason" == *"${T17B_HINT}" ]] && ok=1
+      echo "$([[ $ok == 1 ]] && echo PASS || echo FAIL): T17c fetch-failed deny ends with the full disarm sentence [$cmd]$([[ $ok == 1 ]] || echo ": $reason")"
+    else
+      [[ "$reason" == *"git fetch origin feat-no-net-hint"*"failed"* && "$reason" != *"as a command of its own"* ]] && ok=1
+      echo "$([[ $ok == 1 ]] && echo PASS || echo FAIL): T17c fetch-failed deny carries no sentence without --disable-auto [$cmd]$([[ $ok == 1 ]] || echo ": $reason")"
+    fi
+    if [[ $ok == 1 ]]; then PASS=$((PASS + 1)); else FAIL=$((FAIL + 1)); fi
+    TOTAL=$((TOTAL + 1))
+    rm -rf "$tmp"
+  done
+}
+
+# --- T17d: every deny in the hook is built by _deny_json, the one site that appends the hint (F4) ---------
+# On the comment-stripped hook source: exactly one `permissionDecisionReason` and one `permissionDecision:`
+# key, both inside the `_deny_json() {` body, which also calls merge_disarm_hint; every deny site is a
+# `_deny_json '…'` call (6 today: orchestrated state, fetch failed, missing metadata, binding, scope,
+# unpushed commits).
+t17d_every_deny_uses_helper() {
+  local src body_start body_end n_reason reason_ln n_dec dec_ln n_calls n_hint ok
+  src=$(sed -E 's/^[[:space:]]*#.*$//' "$HOOK")
+  body_start=$(grep -nE '^_deny_json\(\) \{$' <<<"$src" | head -1 | cut -d: -f1 || true)
+  body_end=""
+  [[ -n "$body_start" ]] && body_end=$(awk -v s="$body_start" 'NR > s && /^\}$/ { print NR; exit }' <<<"$src")
+  n_reason=$(grep -c 'permissionDecisionReason' <<<"$src" || true)
+  reason_ln=$(grep -n 'permissionDecisionReason' <<<"$src" | head -1 | cut -d: -f1 || true)
+  n_dec=$(grep -cE 'permissionDecision:' <<<"$src" || true)
+  dec_ln=$(grep -nE 'permissionDecision:' <<<"$src" | head -1 | cut -d: -f1 || true)
+  n_hint=$(awk -v s="${body_start:-0}" -v e="${body_end:-0}" 'NR > s && NR < e && /merge_disarm_hint "\$CMD"/' <<<"$src" | grep -c . || true)
+  n_calls=$(grep -cE "^[[:space:]]*_deny_json '" <<<"$src" || true)
+  ok=0
+  if [[ -n "$body_start" && -n "$body_end" \
+        && "$n_reason" == 1 && "$reason_ln" -gt "$body_start" && "$reason_ln" -lt "$body_end" \
+        && "$n_dec" == 1 && "$dec_ln" -gt "$body_start" && "$dec_ln" -lt "$body_end" \
+        && "$n_hint" == 1 && "$n_calls" == 6 ]]; then
+    ok=1
+  fi
+  if [[ $ok == 1 ]]; then
+    echo "PASS: T17d every deny is a _deny_json call (6) and the helper alone emits the reason + hint"; PASS=$((PASS + 1))
+  else
+    echo "FAIL: T17d deny assembly: body=$body_start-$body_end reason=$n_reason@$reason_ln decision=$n_dec@$dec_ln hint=$n_hint calls=$n_calls"
+    FAIL=$((FAIL + 1))
+  fi
+  TOTAL=$((TOTAL + 1))
 }
 
 # --- T20: orchestrated-child out-of-scope diff → DENY --------------------
@@ -1480,6 +1543,8 @@ for _case in t1_unpushed_commits_deny \
              t16_disarm_with_unpushed_pass \
              t17_disarm_lookalikes_deny \
              t17b_disarm_hint \
+             t17c_fetch_failed_disarm_hint \
+             t17d_every_deny_uses_helper \
              t18_orchestrated_missing_metadata_deny \
              t19_orchestrated_wrong_base_deny \
              t20_orchestrated_scope_deny \
@@ -1514,7 +1579,7 @@ for _case in t1_unpushed_commits_deny \
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=50
+EXPECTED_CASES=52
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1
