@@ -112,6 +112,10 @@ func isPublicIP(ip net.IP) bool {
 	if ip == nil {
 		return false
 	}
+	if v4 := ip.To4(); v4 != nil && v4[0] == 100 && (v4[1]&0xc0) == 64 {
+		// RFC 6598 CGNAT (100.64.0.0/10)
+		return false
+	}
 	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() &&
 		!ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() && !ip.IsUnspecified()
 }

@@ -349,6 +349,11 @@ for req in spec.get("result_match", []):
         assert any(r.get(k) == v for r in matches), f"result field {k} want {v!r}, got {[r.get(k) for r in matches]!r}"
     for k, sub in req.get("contains", {}).items():
         assert any(sub in str(r.get(k, "")) for r in matches), f"result field {k} missing substring {sub!r}, got {[r.get(k) for r in matches]!r}"
+if "expired_keys" in spec:
+    want_keys = set(spec["expired_keys"])
+    assert d["expired_verify_by"], "expired_verify_by is empty"
+    for item in d["expired_verify_by"]:
+        assert want_keys.issubset(item.keys()) and all(item[k] for k in want_keys), f"bad expired_verify_by item: {item!r}"
 PY
   )"; then
     pass "$label"
@@ -475,9 +480,9 @@ run_fix_case "P26 SSH standardized sntrup761x25519-sha512 recognized" "$TMPDIR_T
 
 # P27: expired_verify_by populated with provider, tier, procurement_status, verify_by
 run_fix_case "P27 expired_verify_by populated when today >= verify_by" "$TMPDIR_TEST/ledger.json" "$TMPDIR_TEST/fix-clean.json" 0 "clean" \
-  '{"eq":{"expired_verify_by_count":3}}' "2027-06-08"
+  '{"eq":{"expired_verify_by_count":3},"expired_keys":["provider","tier","procurement_status","verify_by"]}' "2027-06-08"
 
-# P28: Live loopback Python socket test for probe_ssh_kex() (SSH-1.99-, pre-banner, IGNORE+DEBUG+KEXINIT)
+# P28: Live loopback Python socket test for probe_ssh_kex() (SSH-1.99-, pre-banner, 4096B boundary, IGNORE+DEBUG+KEXINIT)
 CASES=$((CASES + 1))
 ssh_loop_err=""
 if ssh_loop_err="$(python3 - "$EVAL_PY" <<'PY' 2>&1
@@ -491,36 +496,44 @@ def mk_pkt(payload: bytes, pad: int = 8) -> bytes:
     plen = 1 + len(payload) + pad
     return struct.pack("!IB", plen, pad) + payload + (b"\x00" * pad)
 
-srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-srv.bind(("127.0.0.1", 0))
-srv.listen(1)
-port = srv.getsockname()[1]
+def run_loop(pre_banner: bytes, banner_line: bytes):
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
 
-def serve():
-    conn, _ = srv.accept()
-    try:
-        conn.settimeout(3.0)
-        conn.recv(128)
-        conn.sendall(b"Welcome line\r\nSSH-1.99-LoopbackTest\r\n")
-        conn.sendall(mk_pkt(bytes([2]) + b"\x00" * 16))  # SSH_MSG_IGNORE
-        conn.sendall(mk_pkt(bytes([4]) + b"\x00" * 16))  # SSH_MSG_DEBUG
-        kex = b"mlkem768x25519-sha256,curve25519-sha256"
-        kex_payload = bytes([20]) + (b"\x22" * 16) + struct.pack("!I", len(kex)) + kex + b"\x00" * 16
-        conn.sendall(mk_pkt(kex_payload))
-    finally:
-        conn.close()
-        srv.close()
+    def serve():
+        conn, _ = srv.accept()
+        try:
+            conn.settimeout(3.0)
+            conn.recv(128)
+            conn.sendall(pre_banner + banner_line)
+            conn.sendall(mk_pkt(bytes([2]) + b"\x00" * 16))  # SSH_MSG_IGNORE
+            conn.sendall(mk_pkt(bytes([4]) + b"\x00" * 16))  # SSH_MSG_DEBUG
+            kex = b"mlkem768x25519-sha256,curve25519-sha256"
+            kex_payload = bytes([20]) + (b"\x22" * 16) + struct.pack("!I", len(kex)) + kex + b"\x00" * 16
+            conn.sendall(mk_pkt(kex_payload))
+        finally:
+            conn.close()
+            srv.close()
 
-t = threading.Thread(target=serve, daemon=True)
-t.start()
-res = mod.probe_ssh_kex("ssh.example.test", 22, 5, dial_addr=("127.0.0.1", port))
-t.join(timeout=3.0)
+    t = threading.Thread(target=serve, daemon=True)
+    t.start()
+    res = mod.probe_ssh_kex("ssh.example.test", 22, 5, dial_addr=("127.0.0.1", port))
+    t.join(timeout=3.0)
+    return res
+
+res = run_loop(b"Welcome line\r\n", b"SSH-1.99-LoopbackTest\r\n")
 assert res["status"] == "ok", f"unexpected status: {res}"
 assert res["observed_group"] == "mlkem768x25519-sha256", f"unexpected group: {res}"
 assert res["banner"] == "SSH-1.99-LoopbackTest", f"unexpected banner: {res}"
+
+# 4096-byte boundary: 4000B pre-banner + banner ending at 4018B (strictly <= 4096B) + KEXINIT
+res2 = run_loop((b"A" * 398 + b"\r\n") * 10, b"SSH-2.0-Test4096\r\n")
+assert res2["status"] == "ok" and res2["banner"] == "SSH-2.0-Test4096", f"4096B boundary failed: {res2}"
 PY
 )"; then
-  pass "P28 live loopback probe_ssh_kex() handles pre-banner, SSH-1.99-, IGNORE/DEBUG, and KEXINIT"
+  pass "P28 live loopback probe_ssh_kex() handles pre-banner, 4096B boundary, SSH-1.99-, IGNORE/DEBUG, and KEXINIT"
 else
   fail "P28 live loopback probe_ssh_kex()" "$ssh_loop_err"
 fi
@@ -597,31 +610,50 @@ else
   fail "P30a --backend auto Go fallback" "rc=$auto_rc out=$auto_out"
 fi
 
-# P30b: Go 1.24 on PATH is rejected by go_is_ge_125 (fails closed exit 2 when no 1.25+ exists)
+# P30b: Go 1.24 on PATH is rejected by go_is_ge_125 (sentinel proves fake go1.24 build NEVER runs)
 mkdir -p "$TMPDIR_TEST/fakebin-go124"
 cat > "$TMPDIR_TEST/fakebin-go124/openssl" <<'EOF'
 #!/usr/bin/env bash
 echo "  classical-only"
 EOF
-cat > "$TMPDIR_TEST/fakebin-go124/go" <<'EOF'
+cat > "$TMPDIR_TEST/fakebin-go124/go" <<EOF
 #!/usr/bin/env bash
-if [[ "${1:-}" == "env" && "${2:-}" == "GOVERSION" ]]; then echo "go1.24.5"; exit 0; fi
+if [[ "\${1:-}" == "env" && "\${2:-}" == "GOVERSION" ]]; then echo "go1.24.5"; exit 0; fi
+if [[ "\${1:-}" == "env" && "\${2:-}" == "GOCACHE" ]]; then echo ""; exit 0; fi
+if [[ "\${1:-}" == "build" && "\${2:-}" == "-o" ]]; then
+  : > "$TMPDIR_TEST/go124-build-ran"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "\$3"
+  chmod +x "\$3"
+  exit 0
+fi
 exit 1
 EOF
 chmod +x "$TMPDIR_TEST/fakebin-go124/openssl" "$TMPDIR_TEST/fakebin-go124/go"
-for _tool in python3 bash grep mktemp date dirname mkdir rm tr cut sort env; do
+for _tool in python3 bash grep mktemp date dirname mkdir rm tr cut sort env chmod; do
   ln -sf "$(command -v "$_tool")" "$TMPDIR_TEST/fakebin-go124/$_tool"
 done
+rm -f "$TMPDIR_TEST/go124-build-ran"
 g124_rc=0; g124_out=""
 CASES=$((CASES + 1))
 g124_out="$(PATH="$TMPDIR_TEST/fakebin-go124" bash "$SUT" --backend go --check-backend 2>&1)" || g124_rc=$?
-# If host has /opt/hostedtoolcache/go/1.25+, find_go_bin falls through to it (also valid!); else exits 2
-if [[ "$g124_rc" == "2" ]] && grep -qF 'no_pqc_tls_backend' <<<"$g124_out"; then
-  pass "P30b Go 1.24 on PATH rejected (exits 2 when no hostedtoolcache 1.25+ exists)"
-elif [[ "$g124_rc" == "0" ]] && grep -qF 'backend=go' <<<"$g124_out" && compgen -G '/opt/hostedtoolcache/go/1.2[5-9].*/x64/bin/go' >/dev/null; then
-  pass "P30b Go 1.24 on PATH skipped in favor of hostedtoolcache Go >= 1.25"
+shopt -s nullglob
+_p30b_tc=(
+  /opt/hostedtoolcache/go/1.2[5-9].*/x64/bin/go
+  /opt/hostedtoolcache/go/1.2[5-9].*/arm64/bin/go
+  /opt/hostedtoolcache/go/1.[3-9][0-9].*/x64/bin/go
+  /opt/hostedtoolcache/go/1.[3-9][0-9].*/arm64/bin/go
+  /opt/hostedtoolcache/go/2.*/x64/bin/go
+  /opt/hostedtoolcache/go/2.*/arm64/bin/go
+)
+shopt -u nullglob
+if [[ -e "$TMPDIR_TEST/go124-build-ran" ]]; then
+  fail "P30b Go 1.24 version gate" "go1.24 stub build was erroneously invoked (go_is_ge_125 failed)"
+elif [[ "${#_p30b_tc[@]}" -eq 0 && "$g124_rc" == "2" ]] && grep -qF 'go >= 1.25 binary not found' <<<"$g124_out"; then
+  pass "P30b Go 1.24 on PATH rejected without invoking build (exits 2 when no hostedtoolcache 1.25+ exists)"
+elif [[ "${#_p30b_tc[@]}" -gt 0 && "$g124_rc" == "0" ]] && grep -qF 'backend=go' <<<"$g124_out"; then
+  pass "P30b Go 1.24 on PATH skipped in favor of hostedtoolcache Go >= 1.25 (go1.24 build never invoked)"
 else
-  fail "P30b Go 1.24 version gate" "rc=$g124_rc out=$g124_out"
+  fail "P30b Go 1.24 version gate" "rc=$g124_rc tc_count=${#_p30b_tc[@]} out=$g124_out"
 fi
 
 # P31: CLI / JSON / date / --fixture-file / --host error exit-code contract (ALWAYS exit 2, never 1)
@@ -684,9 +716,9 @@ def extract_job_block(text: str, job_name: str) -> str:
     if not m:
         return ""
     lines = m.group(0).splitlines()
-    # Trim trailing separator comment block belonging to the FOLLOWING job (starting with `# ──`)
+    # Trim trailing separator comment block belonging to the FOLLOWING job ONLY if all tail lines are blank/comments
     for i in range(len(lines) - 1, 0, -1):
-        if lines[i].startswith("  # ──"):
+        if lines[i].startswith("  # ──") and all(not ln.strip() or ln.lstrip().startswith("#") for ln in lines[i:]):
             lines = lines[:i]
             break
     return "\n".join(lines) + "\n"
@@ -719,10 +751,14 @@ def check_pqc_job(text: str) -> list[str]:
     job = (wf.get("jobs") or {}).get("pqc-provider-probe")
     if not isinstance(job, dict):
         return errs + ["missing jobs.pqc-provider-probe in parsed YAML"]
+    if job.get("if") != "github.ref == 'refs/heads/main'":
+        errs.append(f"pqc-provider-probe must gate on github.ref == 'refs/heads/main', got {job.get('if')!r}")
     if job.get("permissions") != {"contents": "read", "issues": "write"}:
         errs.append(f"permissions must be exact {{contents: read, issues: write}}, got {job.get('permissions')!r}")
     steps = job.get("steps") or []
     step_by_id = {s.get("id"): s for s in steps if isinstance(s, dict) and s.get("id")}
+    if (step_by_id.get("pqc_checkout", {}).get("with") or {}).get("persist-credentials") is not False:
+        errs.append("pqc_checkout must set with.persist-credentials: false")
     missing_ts = [s.get("id") or s.get("name") for s in steps if not isinstance(s.get("timeout-minutes"), int)]
     if missing_ts:
         errs.append(f"steps missing timeout-minutes: {missing_ts}")

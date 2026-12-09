@@ -3738,9 +3738,11 @@ jobs:
                       f"backend=`{d.get('backend', 'unknown')}`"
                   )
                   if d.get("reason"):
-                      lines.append(f"- Reason: `{d.get('reason')}`")
+                      safe_reason = str(d.get("reason")).replace("`", "'")
+                      lines.append(f"- Reason: `{safe_reason}`")
                   if d.get("error"):
-                      lines.append(f"- Error: `{d.get('error')}`")
+                      safe_err = str(d.get("error")).replace("`", "'")
+                      lines.append(f"- Error: `{safe_err}`")
                   results = d.get("results") if isinstance(d.get("results"), list) else []
                   bad = [
                       r for r in results
@@ -3750,7 +3752,8 @@ jobs:
                       lines.append("")
                       lines.append("### Affected endpoints")
                       for r in bad[:25]:
-                          err_tail = f" — `{r.get('error')}`" if r.get("error") else ""
+                          safe_rerr = str(r.get("error") or "").replace("`", "'")
+                          err_tail = f" — `{safe_rerr}`" if safe_rerr else ""
                           lines.append(
                               f"- `{r.get('outcome')}` **{r.get('provider')}** "
                               f"`{r.get('protocol')}://{r.get('host')}:{r.get('port')}` — "

@@ -498,9 +498,11 @@ def probe_ssh_kex(
             total_read = 0
             lines_seen = 0
             prebuf = bytearray()
-            while lines_seen < 32 and total_read < 4096:
+            while lines_seen < 32:
                 nl_idx = prebuf.find(b"\n")
                 if nl_idx == -1:
+                    if total_read >= 4096:
+                        break
                     rem = deadline - time.monotonic()
                     if rem <= 0:
                         raise TimeoutError("overall SSH banner deadline exceeded")
