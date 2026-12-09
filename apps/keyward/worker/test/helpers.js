@@ -2,7 +2,7 @@
 // and a Sentry capture. Nothing here ships; src/ never imports it.
 import { installNetworkGuard } from "./no-network.js";
 import worker, { KeywardDO } from "../src/index.js";
-import { ADMIN_KEYS } from "../src/config.js";
+import { ADMIN_KEYS, ORIGIN } from "../src/config.js";
 import { canonical, sha256Hex, b64 } from "../src/crypto.js";
 import { resetThrottle } from "../src/telemetry.js";
 
@@ -142,13 +142,21 @@ export async function installAdminKeys() {
 export const now = () => Math.floor(Date.now() / 1000);
 
 // Build a signed POST exactly as a client would.
-export async function signedPost({ path, label, counterOrNonce, body, key, ip = "203.0.113.7", sig }) {
+// `host` is where the request is addressed; `signOrigin` replaces the ORIGIN line of the
+// signed bytes (a client signing for another deployment). Both default to ORIGIN.
+export async function signedPost({ path, label, counterOrNonce, body, key, ip = "203.0.113.7", sig, host = ORIGIN, signOrigin }) {
   const raw = typeof body === "string" ? body : JSON.stringify(body);
-  const msg = canonical({ method: "POST", path, label, counterOrNonce: String(counterOrNonce), bodySha256: await sha256Hex(raw) });
+  let msg = canonical({ method: "POST", path, label, counterOrNonce: String(counterOrNonce), bodySha256: await sha256Hex(raw) });
+  if (signOrigin !== undefined) {
+    const lines = msg.split("\n");
+    if (lines[1] !== ORIGIN) throw new Error("signedPost: canonical line 2 is not ORIGIN");
+    lines[1] = signOrigin;
+    msg = lines.join("\n");
+  }
   const headers = { "content-type": "application/json", "cf-connecting-ip": ip };
   if (sig !== undefined) headers.sig = sig;
   else if (key) headers.sig = await signMsg(key.privateKey, msg);
-  return new Request(`https://keyward.soleur.ai${path}`, { method: "POST", headers, body: raw });
+  return new Request(`${host}${path}`, { method: "POST", headers, body: raw });
 }
 
 export function makeCtx() {
@@ -195,10 +203,10 @@ export function captureFetch({ fail = false } = {}) {
 }
 
 // Full flow helpers.
-export async function adminPost(env, op, body, key, { label = "", ip } = {}) {
+export async function adminPost(env, op, body, key, { label = "", ip, host, signOrigin } = {}) {
   const nonce = body.nonce ?? `n-${crypto.randomUUID()}`;
   const full = { nonce, not_after: now() + 300, ...body };
-  return call(env, await signedPost({ path: `/v1/admin/${op}`, label, counterOrNonce: nonce, body: full, key, ip }));
+  return call(env, await signedPost({ path: `/v1/admin/${op}`, label, counterOrNonce: nonce, body: full, key, ip, host, signOrigin }));
 }
 
 export async function openWindow(env, admin, { label = "prd", expect_kek = false, pinned_ipv4 = "203.0.113.7", ttl = 900, ...extra } = {}) {

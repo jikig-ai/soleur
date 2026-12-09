@@ -16,7 +16,23 @@ afterEach(() => {
   Object.assign(ADMIN_KEYS, savedKeys);
 });
 
-const health = (env) => call(env, new Request("https://keyward.soleur.ai/health"));
+const health = (env) => call(env, new Request("https://keyward.soleur-keyward.workers.dev/health"));
+
+describe("signed bytes bind ORIGIN, not the request host (#13799, T1b)", () => {
+  test("a request addressed to another host but signed over ORIGIN verifies", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    const r = await adminPost(env, "lock", { reason: "host is not in the bytes" }, admin.lock, { host: "https://keyward.example.invalid" });
+    expect(r.status).toBe(200);
+  });
+  test("a signature over another origin is refused, even when addressed to ORIGIN", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    const r = await adminPost(env, "lock", { reason: "replayed from elsewhere" }, admin.lock, { signOrigin: "https://keyward.soleur.ai" });
+    expect(r.status).toBe(401);
+    expect(await env.__storage("_control").get("global_lock")).toBeUndefined();
+  });
+});
 
 describe("lock / arm", () => {
   test("lock-only key locks; lock-only key cannot arm; full key arms", async () => {
@@ -93,7 +109,7 @@ describe("status", () => {
 describe("/health", () => {
   test("ok by default; reveals a single field", async () => {
     const env = makeEnv();
-    const r = await call(env, new Request("https://keyward.soleur.ai/health"));
+    const r = await call(env, new Request("https://keyward.soleur-keyward.workers.dev/health"));
     expect(r.status).toBe(200);
     expect(r.json).toEqual({ status: "ok" });
   });
@@ -114,7 +130,7 @@ describe("/health", () => {
 
   test("degraded when _control is unreachable", async () => {
     const env = makeEnv({ controlDown: true });
-    const r = await call(env, new Request("https://keyward.soleur.ai/health"));
+    const r = await call(env, new Request("https://keyward.soleur-keyward.workers.dev/health"));
     expect(r.json).toEqual({ status: "degraded" });
   });
 
@@ -126,7 +142,7 @@ describe("/health", () => {
     await adminPost(env, "lock", {}, admin.full);
     const tf = await env.__storage("_control").get("telemetry_failures");
     expect(tf.count).toBeGreaterThanOrEqual(1);
-    const r = await call(env, new Request("https://keyward.soleur.ai/health"));
+    const r = await call(env, new Request("https://keyward.soleur-keyward.workers.dev/health"));
     expect(r.json).toEqual({ status: "degraded" });
   });
 });
@@ -249,7 +265,7 @@ describe("silent 5xx are emitted", () => {
   test("an unreachable prd DO behind /v1/window-open is 503 and emits refusal/do_unavailable", async () => {
     const env = makeEnv();
     env.__down.add("prd");
-    const r = await call(env, new Request("https://keyward.soleur.ai/v1/window-open?label=prd"));
+    const r = await call(env, new Request("https://keyward.soleur-keyward.workers.dev/v1/window-open?label=prd"));
     expect([r.status, r.json]).toEqual([503, { error: "unavailable" }]);
     const ev = cap.events().filter((e) => e.tags.reason === "do_unavailable");
     expect(ev.length).toBe(1);
@@ -273,7 +289,7 @@ describe("silent 5xx are emitted", () => {
     for (let i = 0; i < 20; i++) {
       // Three throttle keys: prd|do_unavailable, rehearsal|no_window, _control|signature.
       expect((await release(env, host, { counter: 1 })).status).toBe(503);
-      expect((await call(env, new Request("https://keyward.soleur.ai/v1/window-open?label=prd"))).status).toBe(503);
+      expect((await call(env, new Request("https://keyward.soleur-keyward.workers.dev/v1/window-open?label=prd"))).status).toBe(503);
       expect((await enroll(env, rogue, { label: "rehearsal" })).status).toBe(409);
       expect((await adminPost(env, "lock", {}, rogue)).status).toBe(401);
     }
@@ -314,13 +330,13 @@ describe("test harness", () => {
 describe("routing", () => {
   test("unknown paths are 404 and wrong methods 405", async () => {
     const env = makeEnv();
-    expect((await call(env, new Request("https://keyward.soleur.ai/v1/nope", { method: "POST", body: "{}" }))).status).toBe(404);
-    expect((await call(env, new Request("https://keyward.soleur.ai/v1/release"))).status).toBe(405);
+    expect((await call(env, new Request("https://keyward.soleur-keyward.workers.dev/v1/nope", { method: "POST", body: "{}" }))).status).toBe(404);
+    expect((await call(env, new Request("https://keyward.soleur-keyward.workers.dev/v1/release"))).status).toBe(405);
   });
 
   test("an oversize body is 413 before any DO is touched", async () => {
     const env = makeEnv();
-    const r = await call(env, new Request("https://keyward.soleur.ai/v1/release", { method: "POST", body: "x".repeat(9000) }));
+    const r = await call(env, new Request("https://keyward.soleur-keyward.workers.dev/v1/release", { method: "POST", body: "x".repeat(9000) }));
     expect(r.status).toBe(413);
     expect(env.__calls.jurisdiction.length).toBe(0);
   });
@@ -329,7 +345,7 @@ describe("routing", () => {
     const env = makeEnv();
     const r = await call(
       env,
-      new Request("https://keyward.soleur.ai/v1/release", { method: "POST", body: JSON.stringify({ label: "_control", counter: 1, boot_id: "x" }) }),
+      new Request("https://keyward.soleur-keyward.workers.dev/v1/release", { method: "POST", body: JSON.stringify({ label: "_control", counter: 1, boot_id: "x" }) }),
     );
     expect(r.status).toBe(400);
     expect(env.__calls.jurisdiction.length).toBe(0);
@@ -338,7 +354,7 @@ describe("routing", () => {
   test("every DO id goes through jurisdiction('eu') (Guard 3 runtime half)", async () => {
     const { env, admin, host } = await enrolledEnv();
     await adminPost(env, "status", {}, admin.full);
-    await call(env, new Request("https://keyward.soleur.ai/health"));
+    await call(env, new Request("https://keyward.soleur-keyward.workers.dev/health"));
     expect(env.__calls.jurisdiction.length).toBeGreaterThan(0);
     expect(env.__calls.jurisdiction.every((j) => j === "eu")).toBe(true);
     expect(env.__calls.bareIdFromName).toEqual([]);

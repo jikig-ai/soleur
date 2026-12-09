@@ -555,12 +555,12 @@ describe("window", () => {
   test("window-open returns a boolean only, for prd only", async () => {
     const env = makeEnv();
     const admin = await installAdminKeys();
-    const closed = await call(env, new Request("https://keyward.soleur.ai/v1/window-open?label=prd"));
+    const closed = await call(env, new Request("https://keyward.soleur-keyward.workers.dev/v1/window-open?label=prd"));
     expect(closed.json).toEqual({ open: false });
     await openWindow(env, admin);
-    const open = await call(env, new Request("https://keyward.soleur.ai/v1/window-open?label=prd"));
+    const open = await call(env, new Request("https://keyward.soleur-keyward.workers.dev/v1/window-open?label=prd"));
     expect(open.json).toEqual({ open: true });
-    const other = await call(env, new Request("https://keyward.soleur.ai/v1/window-open?label=rehearsal"));
+    const other = await call(env, new Request("https://keyward.soleur-keyward.workers.dev/v1/window-open?label=rehearsal"));
     expect(other.status).toBe(404);
   });
 

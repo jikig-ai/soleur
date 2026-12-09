@@ -1,5 +1,5 @@
 {
-  "_comment": "Cross-language fixture for keyward canonical bytes and passphrase derivation. Expected values were computed with sha256sum and openssl dgst -mac HMAC, not with crypto.js. The slice B shell client must reproduce every case.",
+  "_comment": "Cross-language fixture for keyward canonical bytes and passphrase derivation. Expected values were computed with sha256sum and openssl dgst -mac HMAC, not with crypto.js. Canonical v2 (2026-12-09, #13799) binds the fixed signing suite and the committed ORIGIN: keyward/v2, ORIGIN, ed25519, then the request fields. The slice B shell client must reproduce every case.",
   "canonical": [
     {
       "method": "POST",
@@ -8,7 +8,7 @@
       "counter_or_nonce": "7",
       "body": "{\"label\":\"prd\",\"counter\":7,\"boot_id\":\"b0b0\"}",
       "body_sha256": "4ffc6028f0d886ac30d71eb26daec2f9bbc90a29489bb37e6df26f87c40fab20",
-      "expected": "keyward/v1\nPOST\n/v1/release\nprd\n7\n4ffc6028f0d886ac30d71eb26daec2f9bbc90a29489bb37e6df26f87c40fab20"
+      "expected": "keyward/v2\nhttps://keyward.soleur-keyward.workers.dev\ned25519\nPOST\n/v1/release\nprd\n7\n4ffc6028f0d886ac30d71eb26daec2f9bbc90a29489bb37e6df26f87c40fab20"
     },
     {
       "method": "POST",
@@ -17,7 +17,7 @@
       "counter_or_nonce": "nonce-abcdef0123456789",
       "body": "",
       "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
-      "expected": "keyward/v1\nPOST\n/v1/admin/lock\n\nnonce-abcdef0123456789\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      "expected": "keyward/v2\nhttps://keyward.soleur-keyward.workers.dev\ned25519\nPOST\n/v1/admin/lock\n\nnonce-abcdef0123456789\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
     }
   ],
   "passphrase": [
