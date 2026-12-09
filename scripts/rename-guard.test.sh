@@ -676,7 +676,7 @@ shallow_clone() {
   (
     git_fixture_env "$dst" || exit 1
     git clone -q --depth="$depth" --branch pr "file://$src" "$dst" >/dev/null 2>&1 || exit 1
-    if [[ -n "$extra" ]]; then git -C "$dst" fetch -q --depth=1 origin "$extra" >/dev/null 2>&1 || exit 1; fi
+    if [[ -n "$extra" ]]; then git -C "$dst" fetch -q --no-tags --depth=1 origin "$extra" >/dev/null 2>&1 || exit 1; fi
   )
 }
 
