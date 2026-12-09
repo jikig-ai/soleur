@@ -425,6 +425,18 @@ const ROWS: ConformanceRow[] = [
       row("24a", "upload-pack GET info/refs?service=git-upload-pack", [], one(req({ host: GH, target: `/${REPO}.git/info/refs?service=git-upload-pack` })), [ROW_1]),
       row("24b", "upload-pack POST, identity", [], one(post(new Uint8Array(want))), [readInject({ upstreamBodySha256: sha256Hex(want) })]),
       row("24c", "upload-pack POST, gzip", [], one(post(gzWant, [GZIP_CE])), [readInject({ upstreamBodySha256: sha256Hex(gzWant) })]),
+      // [F104] The upload-pack POST decodes gzip with git-push's decoder and limit, after the gate (GATE, F97): an injected gzip
+      // body is always one step 3's stand-in check decoded. The raw bodies are far under the cap; only the decoded size is over.
+      row("24d", "upload-pack POST, gzip decoding past the cap (F104)", [], one(post(gz(new Uint8Array(VEND_BODY_CAP_BYTES + 1).fill(0x41)), [GZIP_CE])), [
+        deny("body-too-large", null, { host: GH, rpc: GATE }),
+      ]),
+      row("24e", "upload-pack POST, malformed gzip (F104)", [], one(post(new Uint8Array(Buffer.concat([Buffer.from(gzWant), Buffer.from("junk")])), [GZIP_CE])), [
+        deny("invalid-action", "encoding", { host: GH, rpc: GATE }),
+      ]),
+      // [F104] GET read routes are identity only.
+      row("24f", "upload-pack GET info/refs carrying Content-Encoding: gzip (F104)", [], one(req({ host: GH, target: `/${REPO}.git/info/refs?service=git-upload-pack`, headers: [GZIP_CE] })), [
+        deny("invalid-action", "encoding", { host: GH, rpc: GATE }),
+      ]),
     ];
   })(),
 
@@ -530,8 +542,12 @@ const ROWS: ConformanceRow[] = [
         { do: "finish", id: "B" },
       ],
     },
-    // As the plan's row reads: exactly one inject, one pending.
-    [consumedInject(1, restAction(), PR_BODY), createdPending(2, restAction(), { afterUsedApproval: true })],
+    // [F102] Exactly one inject; B lost the consume race and is denied, with no row created (barrier kept: both list before
+    // either consumes). B's agent text sends a retry to row 13 (a new card with the afterUsedApproval copy), never a re-list.
+    [
+      consumedInject(1, restAction(), PR_BODY),
+      decisionDeny("consume-failed", "already_consumed", { rpc: rpc({ flag: 2, web: 1, list: 1, consume: 1 }), actionHash: actionHashOf(restAction()) }),
+    ],
   ),
   row("36", "two live rows match", [], one(restWrite(), { rows: [{ status: "approved", action: restAction(), count: 2 }] }), [decisionDeny("ambiguous-approval", null)]),
 
@@ -686,6 +702,11 @@ const ROWS: ConformanceRow[] = [
       row(id, `git-push parse differential: ${what}`, requires, one(r), [deny("invalid-action", sub, { host: GH, kind: "git-push", rpc: GATE })]),
     );
   })(),
+  // [F104] GET read routes are identity only: a read carrying Content-Encoding: gzip (the plan's "44+").
+  row("44l", "an api.github.com GET read carrying Content-Encoding: gzip (F104)", [], one(apiRead({ headers: [GZIP_CE] })), [deny("invalid-action", "encoding", { rpc: GATE })]),
+  row("44m", "a codeload.github.com GET carrying Content-Encoding: gzip (F104)", [], one(req({ host: CODELOAD, target: `/${REPO}/tar.gz/refs/heads/main`, headers: [GZIP_CE] })), [
+    deny("invalid-action", "encoding", { host: CODELOAD, rpc: GATE }),
+  ]),
 
   // --- Negative discovery shapes: never push-discovery -----------------------------------------------------------------------
   ...(

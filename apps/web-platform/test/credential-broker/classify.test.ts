@@ -265,6 +265,46 @@ describe("classifyRequest: reads (rows 1, 24, 37, 43)", () => {
     });
   });
 
+  // F104: the upload-pack POST decodes gzip with the git-push decoder and limit, so an injected gzip body is one step 3's
+  // stand-in check decoded; GET/HEAD reads are identity only.
+  const uploadPost = (headers: Headers, body: Uint8Array) =>
+    classify({ host: GITHUB_HOST, method: "POST", requestTarget: "/acme/widgets.git/git-upload-pack", headers, body });
+
+  it("the upload-pack POST gzip body decoding past the cap is body-too-large; exactly the cap is a read (F104)", () => {
+    const over = Buffer.alloc(VEND_BODY_CAP_BYTES + 1, 0x41);
+    expect(uploadPost([["Content-Encoding", "gzip"]], new Uint8Array(gzipSync(over)))).toEqual({ ...deny("body-too-large"), class: "read" });
+    expect(uploadPost([["Content-Encoding", "gzip"]], new Uint8Array(gzipSync(over.subarray(0, VEND_BODY_CAP_BYTES))))).toEqual({
+      outcome: "inject",
+      class: "read",
+      repository: "acme/widgets",
+    });
+  });
+
+  it.each([
+    ["not gzip", () => Buffer.from("0009done\n")],
+    ["truncated", () => gzipSync(Buffer.from("0009done\n")).subarray(0, 20)],
+    ["trailing bytes", () => Buffer.concat([gzipSync(Buffer.from("0009done\n")), Buffer.from("junk")])],
+    ["multi-member", () => Buffer.concat([gzipSync(Buffer.from("0009")), gzipSync(Buffer.from("done\n"))])],
+  ])("the upload-pack POST with a gzip body that is %s is encoding (F104)", (_n, make) => {
+    expect(uploadPost([["Content-Encoding", "gzip"]], new Uint8Array(make()))).toEqual({ ...deny("invalid-action", "encoding"), class: "read" });
+  });
+
+  it.each([
+    [API_HOST, "GET", "/repos/acme/widgets"],
+    [API_HOST, "HEAD", "/repos/acme/widgets/pulls/3"],
+    [CODELOAD_HOST, "GET", "/acme/widgets/tar.gz/refs/heads/main"],
+    [GITHUB_HOST, "GET", "/acme/widgets.git/info/refs?service=git-upload-pack"],
+  ] as const)("a GET/HEAD read on %s %s %s is identity only (F104)", (host, method, requestTarget) => {
+    for (const ce of ["gzip", "br", "deflate", "x-gzip", "GZIP", "gzip, identity"]) {
+      expect(classify({ host, method, requestTarget, headers: [["Content-Encoding", ce]] }), ce).toEqual({ ...deny("invalid-action", "encoding"), class: "read" });
+    }
+    expect(classify({ host, method, requestTarget, headers: [["Content-Encoding", "gzip"], ["Content-Encoding", "gzip"]] })).toEqual({
+      ...deny("invalid-action", "encoding"),
+      class: "read",
+    });
+    expect(classify({ host, method, requestTarget, headers: [["Content-Encoding", "identity"]] })).toEqual({ outcome: "inject", class: "read", repository: "acme/widgets" });
+  });
+
   it("the upload-pack POST with another encoding is encoding", () => {
     expect(
       classify({ host: GITHUB_HOST, method: "POST", requestTarget: "/acme/widgets.git/git-upload-pack", headers: [["Content-Encoding", "br"]], body: enc("x") }),

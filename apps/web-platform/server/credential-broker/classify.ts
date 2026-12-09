@@ -8,7 +8,7 @@
  *                                  in `Content-Type` (merged duplicates). Body cap, framing and the credential stand-in are
  *                                  `intercept.ts`'s
  *   step 5    `classifyRequest`    GraphQL, the allowlist, the per-host templates, AC-B14, the class-keyed encoding check
- *                                  (F97), AC-L7 discovery, the receive-pack body through `receive-pack.ts` (F101) and the
+ *                                  (F97, F104), AC-L7 discovery, the receive-pack body through `receive-pack.ts` (F101) and the
  *                                  `fast_forward` push-option refusal (F100)
  *
  * A read is a method byte-equal to `GET` or `HEAD` matching a read template; every other method takes the write path. Every
@@ -247,12 +247,22 @@ function onAllowlist(repository: string, repositories: readonly string[]): boole
   return repositories.some((r) => r.toLowerCase() === repository);
 }
 
+/** A gzip body that did not decode within the cap (F104: one rule for the upload-pack POST and a push). */
+const gzipFailure = (tooLarge: boolean, cls: AuditClass): Deny => (tooLarge ? deny(cls, "body-too-large") : deny(cls, "invalid-action", "encoding"));
+
+/** The refusal for a gzip body that does not decode as one member within `VEND_BODY_CAP_BYTES`, else null. */
+function gzipRefusal(body: Uint8Array, cls: AuditClass): Deny | null {
+  const d = decodeGzipMember(body, VEND_BODY_CAP_BYTES);
+  return d.ok ? null : gzipFailure(d.tooLarge, cls);
+}
+
 /**
  * Classifies one request on a bound inject host against the session allowlist (`InterceptSession.repositories`). Order:
  * request-target; GraphQL (`graphql-refused`, B-6); the repository (unresolvable or off the allowlist:
  * `not-allowlisted` / `outside-allowlist`, before any approval read, L-j); the route and its body and header checks.
- * Encoding is checked per class (F97): identity only for REST writes and push discovery; identity or one `gzip` for the
- * upload-pack POST; for a push, identity or one single-member `gzip` decoded within `VEND_BODY_CAP_BYTES`.
+ * Encoding is checked per class (F97, F104): identity only for every GET/HEAD read, REST writes and push discovery; for the
+ * upload-pack POST and a push, identity or one single-member `gzip` decoded within `VEND_BODY_CAP_BYTES` by the same
+ * `decodeGzipMember` call step 3's stand-in check makes, so every body that injects as gzip is one that check decoded.
  */
 export function classifyRequest(input: ClassifyInput, repositories: readonly string[]): Classification {
   const target: RequestTarget | null = parseRequestTarget(input.requestTarget);
@@ -268,9 +278,14 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
     case "rest-read":
     case "codeload-read":
     case "upload-pack-advert":
-      return { outcome: "inject", class: "read", repository };
-    case "upload-pack":
-      return encoding === "invalid" ? deny(cls, "invalid-action", "encoding") : { outcome: "inject", class: "read", repository };
+      // F104: a GET/HEAD read is identity only.
+      return encoding === "identity" ? { outcome: "inject", class: "read", repository } : deny(cls, "invalid-action", "encoding");
+    case "upload-pack": {
+      // F104: decoded as a push's body is (same decoder, same limit); the decoded bytes are not otherwise read.
+      if (encoding === "invalid") return deny(cls, "invalid-action", "encoding");
+      const refused = encoding === "gzip" ? gzipRefusal(input.body, cls) : null;
+      return refused ?? { outcome: "inject", class: "read", repository };
+    }
     case "receive-pack-advert":
       if (encoding !== "identity") return deny(cls, "invalid-action", "encoding");
       return input.body.length === 0 ? { outcome: "inject", class: "push-discovery", repository } : deny(cls, "unclassified");
@@ -281,7 +296,7 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
       let decoded = input.body;
       if (encoding === "gzip") {
         const d = decodeGzipMember(input.body, VEND_BODY_CAP_BYTES);
-        if (!d.ok) return d.tooLarge ? deny(cls, "body-too-large") : deny(cls, "invalid-action", "encoding");
+        if (!d.ok) return gzipFailure(d.tooLarge, cls);
         decoded = d.bytes;
       }
       // The one parser (F101): any parse failure, or a body with no ref update (a gzipped `0000`), is invalid-action.
