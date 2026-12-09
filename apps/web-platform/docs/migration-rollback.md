@@ -117,7 +117,7 @@ is safe. The 199 and 198 downs are one transaction each, the 189 down is one
 | Down | What it refuses or drops | Verify files the revert PR deletes | Safe stop after it | Notes |
 |---|---|---|---|---|
 | 199 | Restores 180's `anonymise_approval_request` (it counts a deleted personal-workspace row twice again). No data effect. | `verify/199_approval_request_anonymise_count.sql`; also delete or edit `test/supabase-migrations/199-approval-request-anonymise-count.test.ts`, which asserts verify/199 | Yes | Preferred rollback: a forward migration at the next free ordinal that restores 180's body, so every environment built from the repo matches production; hand-running this down is the fallback. The signature is unchanged, so the app needs no change, and if verify-migrations fails after 199's migrate step committed, production safely runs the new function under the old app while that fix ships. |
-| 198 | Refuses while any `approval_request` row carries the credential vend tool name. Drops `shown_action_sha256` and `notify_sent_at` from EVERY row, vend or not. | `verify/198_approval_request_vend_surfaces.sql` (keep `verify/180`) | Yes | Revert the app first: an app that sends `p_shown_action_sha256` fails against the two-argument `decide_approval`. The 198 header describes the 198-alone case. |
+| 198 | Refuses while any `approval_request` row carries the credential vend tool name. Drops `shown_action_sha256` and `notify_sent_at` from EVERY row, vend or not. | `verify/198_approval_request_vend_surfaces.sql` (keep `verify/180`) | Yes | Revert the app first: an app that sends `p_shown_action_sha256` fails against the two-argument `decide_approval`. The 198 header describes the 198-alone case. Vend rows are audit records that no down deletes, so once one exists the chain stops at 199. |
 | 189 | Refuses while any vend row exists. | `verify/189_approval_request_credential_vend.sql` | Yes | If it refuses after the 198 down has succeeded, stop at 198: that state is consistent. |
 | 180 | NOT a hot rollback. Refuses while 198's `create_vend_approval_request` exists. Drops the table, its RPCs and the guard, deletes the `approval_required` inbox rows and restores the narrower `inbox_item.source` CHECK. | `verify/180_approval_request.sql`; the approval rows of `verify/068_jti_deny_rls_predicate_and_revoke_rpc.sql` (`approval_request_jti_not_denied_policy_present`, and the policy count of `jti_deny_policies_count_29`); and the `anonymise_approval_request` row of `verify/184_legal_acceptance.sql`, deleted, not converted (its bare `::regprocedure` cast ERRORs once the function is gone, and a `to_regprocedure` conversion reads bad=1 then, so either blocks every release). The 068 policy count must hold both before and after the 180 down, because the revert PR's release runs verify before any down: make it `count(*) = 28 + (to_regclass('public.approval_request') IS NOT NULL)::int` | Target | Breaks account deletion if the app still calls the RPCs. Two transactions. The first refuses while any `create_vend_approval_request` or a `decide_approval` without two arguments exists (run the 198 and 189 downs first) or while an `inbox_item` row has a source other than `task_completed`, `system` or `approval_required`; then drops the RPCs, deletes the inbox rows, re-adds the CHECK `NOT VALID`, and LAST drops the table (its FK triggers also lock `public.users` and `public.workspaces`) and the guard, committing at once, so those locks are held only until that commit. The second runs `VALIDATE` under SHARE UPDATE EXCLUSIVE, which blocks neither reads nor writes but is I/O-heavy: run it off-peak. If the second fails (a straggler row), re-run the whole file. Hand-run only, on dev too: dev-ledger-reconcile refuses a down with two transaction pairs, and 180 is on main, so no unmerged PR re-applies it. |
 
@@ -155,17 +155,24 @@ a copy of personal data that later erasures never reach, so:
    `HEADER MATCH` refuses a file whose column names or order differ from the
    table, so the three adjacent user-id columns can never load swapped. The
    target schema is the one the snapshot was taken from: re-apply 180, 189, 198
-   and 199 first (the snapshot holds 198's columns and vend rows 180's CHECK
-   alone would refuse, and 199 restores the distinct-count anonymise);
-   the same for the inbox). Then, in the same transaction, with
+   and 199 first (the snapshot holds 198's columns, and 199 restores the
+   distinct-count anonymise; the same for the inbox). Their ledger rows stayed,
+   so the runner skips them: hand-run each up file, in that order, from the
+   checkout of the PR that re-lands the feature, before it merges, with the
+   run recipe's psql line plus `--single-transaction` (the ups carry no
+   `BEGIN` of their own), then reload the schema cache. That PR restores the
+   verify files, so its release reads them against the re-applied schema. Then, in the same transaction, with
    `SET LOCAL session_replication_role = replica` (the guard trigger's INSERT
    branch refuses any row that is not pending, so triggers must be off, and so
    are the FK checks):
    1. insert only rows whose `workspace_id` still exists in
       `public.workspaces` (both tables): a workspace deleted after the
       snapshot must not come back as orphaned rows whose action text no
-      erasure will ever reach. Insert the approval rows with their ORIGINAL
-      user ids;
+      erasure will ever reach. Insert the approval rows with every original
+      column value, including `id` and the ORIGINAL user ids: each inbox row's
+      `dedup_key` is its request's `id`, so a request restored under a new `id`
+      is never settled, and its inbox entry stays an un-acted action-required
+      entry that the 90-day clean-up never deletes;
    2. insert the inbox rows, only where `user_id` is NULL or still exists;
    3. only then, call `public.anonymise_approval_request(u)` for every
       distinct `u` among their `requested_by_user_id`, `decided_by` and
