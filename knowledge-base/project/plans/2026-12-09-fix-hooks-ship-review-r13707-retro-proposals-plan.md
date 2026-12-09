@@ -581,8 +581,10 @@ words exist, not that the logic refuses anything).
      line (fail closed).
    - **PS14** headings: `### Post-merge (agent-run, no operator step)` matched; `(automated)` and
      `(operator)` sections ignored.
+   <!-- lint-infra-ignore start: describes the classifier refusing these commands; nothing here is a step to run -->
    - **PS15** two matched agent-run sections in one plan; the second carries a `terraform apply` line ->
      that line is `skipped=not-allowlisted` (every section is classified, not only the first).
+   <!-- lint-infra-ignore end -->
 2. Code, `plugins/soleur/skills/postmerge/scripts/plan-agent-steps.sh --merge-sha <sha> --pr <N> --list`:
    lookup and classification only, it EXECUTES NOTHING. Prints one line per step,
    `step=<n> run <cmd>` or `step=<n> skipped=<why>`, or `no plan found` / `many: <paths>`.
@@ -1074,6 +1076,7 @@ tooling and skill prose.
 
 ## Test Scenarios
 
+<!-- lint-infra-ignore start: describes the classifier refusing these commands; nothing here is a step to run -->
 | ID | Scenario | Expected |
 |---|---|---|
 | T1 | Reviewed branch, dirty tracked file, `gh pr merge 7 --disable-auto 2>&1 \| grep -v x` | deny; reason has `Uncommitted changes detected` + `as a command of its own` |
@@ -1093,6 +1096,7 @@ tooling and skill prose.
 | T16 | a plan step `bash scripts/x.sh; terraform apply` | `skipped=metachar` (PS8) |
 | T17 | a plan step calling an unmarked repo script | `skipped=not-marked` (PS9) |
 | T15 | `cat > f <<'EOF'; ` + an executed `pkill` + `-f` (opener tail) | deny |
+<!-- lint-infra-ignore end -->
 
 ## Sharp Edges
 

@@ -2697,7 +2697,7 @@ for frag in 'informational lines such as `shard_red` are not final' 'On `[ship.p
             'until 90 min after the first arm, then it is the timeout exit (a re-invoked poll starts a new clock)' "$SR_DISARM"; do
   if [[ "$SR_SHIP" == *"$frag"* ]]; then pass "[S-prose:ship] carries: $frag"; else fail "[S-prose:ship] missing: $frag"; fi
 done
-for frag in '`[ship.phase7.shard_red]` is informational' "once per poll (step 2's logs exist only after the workflow run ends), edit nothing" 're-arm until 90 min after the first arm (ship/SKILL.md Phase 7), then treat it as the timeout exit; a re-invoked poll (after a fix push or a recovery) starts a new 90 min'; do
+for frag in '`[ship.phase7.shard_red]` is informational' "once per poll (step 2's logs exist only after the workflow run ends), edit nothing until the disarm (ship 4a: stop this Monitor, then run \`gh pr merge <number> --disable-auto\` as its own command before any edit)" 're-arm until 90 min after the first arm (ship/SKILL.md Phase 7), then treat it as the timeout exit; a re-invoked poll (after a fix push or a recovery) starts a new 90 min'; do
   if [[ "$SR_MPR" == *"$frag"* ]]; then pass "[S-prose:merge-pr] carries: $frag"; else fail "[S-prose:merge-pr] missing: $frag"; fi
 done
 frag='A re-invoked poll (after a fix push, ship Phase 7 step 5, or any recovery) is a new poll with a new 90 minutes'
