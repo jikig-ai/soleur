@@ -3,12 +3,15 @@
 **Status:** current as of 2026-07-26 (#6730, ADR-145).
 **Applies to:** any `hcloud_server.web[<key>]` declared in `var.web_hosts` other than `web-1`.
 The birth gate refuses `web-1` by name (#6931, #6964): its LUKS volume attachment is hard-bound
-to it. The only web-1 route is the break-glass PINNED-IMAGE CHAIN printed by the apply job's
-`host_creates` HALT (#6712).
+to it. A web-1 rebirth is not a supported recovery until the de-pet rebuild (#9421), by any route: a
+rebuilt web-1 fails closed at the provisioner's `discriminate` arm. That includes the break-glass
+PINNED-IMAGE CHAIN printed by the apply job's `host_creates` HALT (#6712). An agent does not run it
+for web-1; it escalates on #9421 instead.
 
 **When web-1's `/health` cannot be read (the fleet is down), pass `-f image_tag=<vX.Y.Z>`.** The
-pin defaults to whatever web-1 is currently serving. Name a released version built from the
-commit you are applying (the coherence preflight refuses any other); it still goes through the
+pin defaults to whatever the running fleet serves. Name a released version whose baked host-scripts
+match the commit you are applying (the coherence preflight refuses one whose do not); during an
+outage prefer the last known-good release. It still goes through the
 strict-semver guard, the digest resolve and the coherence preflight. Without it the job aborts
 rather than guessing.
 
@@ -146,7 +149,7 @@ fleet is down, the only route is the break-glass operator-local apply below, whi
 repair `prd_workspaces_luks_web` first, or the host is born with `escrow=missing`. A **web-1** rebirth is not a
 supported recovery today whatever the preflight says: a rebuilt web-1 fails closed at the provisioner's
 `discriminate` arm (see "`web-1` is refused" in `web-host-replace.md`), and that stays true until the de-pet
-rebuild (#9421).
+rebuild (#9421). An agent does not run the break-glass apply for web-1; it escalates on #9421.
 
 Dispatch `web-host-create` and approve it:
 
@@ -158,13 +161,15 @@ gh workflow run apply-web-platform-infra.yml \
   -f confirm=BIRTH-web-2 \
   -f reason='birth web-2 — <why>'
 
-# web-1, or any birth while the fleet is down — the pin source must be explicit
+# any birth while the fleet is down (/health unreadable) — the pin source must be explicit.
+# image_tag: a release whose baked host-scripts match this commit; prefer the last known-good one.
+# (web-1 is refused by name and is not born by any route until #9421 — escalate there.)
 gh workflow run apply-web-platform-infra.yml \
   -f apply_target=web-host-create \
-  -f web_host_key=web-1 \
-  -f confirm=BIRTH-web-1 \
+  -f web_host_key=web-2 \
+  -f confirm=BIRTH-web-2 \
   -f image_tag=v1.2.3 \
-  -f reason='rebirth web-1 after <incident>'
+  -f reason='birth web-2 while the fleet is down — <incident>'
 ```
 
 The run pauses on the `web-platform-infra-apply` environment for reviewer approval before its

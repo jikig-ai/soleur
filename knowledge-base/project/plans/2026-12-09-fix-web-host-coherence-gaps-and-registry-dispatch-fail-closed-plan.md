@@ -163,6 +163,20 @@ re-run the suite.
 > also reports itself through Ruling R5 (owner issue). A cron (Ruling R6) stays rejected. Every
 > "90-day" / "after 90 days of silence" reading in this plan about the watermark is superseded by
 > this note; the `logs.retention` field below is about logs and stays.
+>
+> **Superseded 2026-12-09 (review, #13737):** the evidence in the note above is not reproducible
+> for this workflow. Measured read-only (`gh run list --workflow registry-host-replace-dispatch.yml
+> -L 1000`): 47 runs, oldest retained run 2026-08-16T22:28:56Z, 115 days old, none from
+> 2026-02-27. A 115-day-old run record is still listed, past the 90-day log retention, so the
+> conclusion stands and the deferral stays cut.
+>
+> **Superseded 2026-12-09 (review, #13737), the rejected schedule option:** Ruling R6 said to record
+> the rejected `schedule` trigger on the durable-watermark deferral issue. That issue was never
+> filed (the note above cut it), so the record lives HERE: a `schedule` (cron) trigger on
+> `registry-host-replace-dispatch.yml`, to keep a fresh watermark in the run history, is a
+> **rejected option**. A cron must never be able to replace the sole image-pull host. Recovery
+> from `no-watermark` stays a deliberate `workflow_dispatch` re-fire. Re-evaluate only if a durable
+> watermark (a repo variable or tag written after a proven delivery) is proposed again.
 
 ### Relevant files (anchors, not line numbers)
 
@@ -399,6 +413,16 @@ the race applies only to a plain unpinned apply, which this runbook no longer pr
 stage table's `unpinned` row as the explanation. Remove "Digest-pinning … tracked in #5933" as the
 fix (#5933 stays open for its other items).
 
+> **Superseded 2026-12-09 (review, #13737; AN-3, AN-7, history F1):** three points above changed in
+> the runbook. (1) The `image_tag` rule is "a released version whose baked host-scripts match the
+> commit you are applying (the preflight refuses one whose do not); during an outage prefer the last
+> known-good release". "Built from the commit" was false: the preflight compares the baked
+> host-scripts hash only. (2) web-1 has **no** supported route: #9421 is open (checked 2026-12-09),
+> a rebuilt web-1 fails closed at the provisioner's `discriminate` arm, and an agent escalates on
+> #9421 instead of running the break-glass chain for web-1. The chain stays the operator-local route
+> for a non-web-1 host. (3) "Never a plain `terraform apply`" reads "never an unpinned or
+> unpreflighted apply", and both dispatch bullets carry the required `-f reason='<why>'`.
+
 ### Part A item 3: the preflight
 
 In `host-image-coherence-preflight.sh`:
@@ -450,6 +474,16 @@ because T9 pins them.
 | rationale §web_host_key, §image_tag | "web-host-create ONLY"; "…the case when the host being birthed IS web-1" | Both jobs read the inputs. web-1 is refused by both, so the circular-read case is "the fleet is down", not "birthing web-1". |
 | `web-host-birth.md` header paragraph | "including `web-1`"; "Birthing `web-1` needs `-f image_tag`… Pass the last known-good released version" | web-1 is refused by name (the PINNED-IMAGE CHAIN is the only web-1 route). `image_tag` names a released version built from the commit you are applying. |
 | `web-host-replace.md` `Add -f image_tag=vX.Y.Z` paragraph | "when you need a specific version" | Add the same version rule. |
+
+> **Superseded 2026-12-09 (review, #13737; CQ-7, AN-2, user-impact 1):** every "built from the
+> commit you are applying" / "the coherence preflight refuses any other" wording in the table above
+> was false. The preflight compares the baked host-scripts hash only, so many releases pass it and
+> it does not catch a bad app build. The runbooks and the rationale §image_tag now say "a released
+> version whose baked host-scripts match the commit you are applying (the coherence preflight
+> refuses one whose do not); during an outage prefer the last known-good release". The rationale
+> also carries the #6964 circularity note. When this note was written, three workflow sites still
+> carried the old wording (the `image_tag` input description and the two `could not read a running
+> version` errors in `apply-web-platform-infra.yml`); they were outside this doc fix's file set.
 
 ### Part B: the registry dispatch gate
 
@@ -759,6 +793,16 @@ also matched; this PR closes it.
 - **Threshold decision (challengeable):** every failure mode degrades deploy or host-birth
   availability for the whole platform and is loud (red runs, verdict issues, a dark host held out of
   the pool). None exposes or corrupts one user's data, so not `single-user incident`.
+- *Added 2026-12-09 (review, #13737, user-impact 1-3):*
+  - **An outage caused by a bad newest release:** pin `image_tag` to the last known-good release
+    whose baked host-scripts match the commit being applied. The coherence preflight compares the
+    host-scripts hash only; it does not catch a bad app build, so it will pass the bad release too.
+  - **Recovering from `no-watermark`** is a deliberate `workflow_dispatch` re-fire that rebuilds
+    the registry host: a planned pause in image pulls for `app.soleur.ai` deploys. Schedule it
+    outside a release window.
+  - **A bridge refusal** (the un-graded bridge apply's runtime `TF_*` / auto-load / dirty-tree
+    checks) holds back delivery of web-host hardening until it clears. It is loud (a red apply
+    job) and non-destructive: nothing is applied.
 
 ## Observability
 
@@ -791,6 +835,14 @@ discoverability_test:
   command: "grep -o 'unproven=no-watermark' .github/workflows/registry-host-replace-dispatch.yml"
   expected_output: "unproven=no-watermark"
 ```
+
+> **Superseded 2026-12-09 (review, #13737, architecture A5):** the first failure mode above,
+> "no successful prior run (retention aged out)", reads as **"no successful main run in the
+> retained run history"**. Run records are not removed at 90 days (oldest retained run of this
+> workflow: 2026-08-16, 115 days old; see the Cut List supersession note), so on this workflow's
+> cadence the mode is close to "first run ever". Only an exact `NONE` answer with rc 0 reaches it;
+> an empty or `null` answer is `watermark-unreadable`. The `logs.retention` value is about logs
+> and stays.
 
 ## Architecture Decision (ADR/C4)
 

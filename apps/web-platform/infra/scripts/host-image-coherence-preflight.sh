@@ -48,7 +48,10 @@
 # Provenance (#13737 item 3): the run prints where WANT, INFRA_DIR and GOT came from, so a hash
 # left in the operator's shell from an earlier session cannot pass as one this tree computed. The
 # break-glass chain runs it with all three inputs unset (`env -u`). Under the HOST_SCRIPTS_SEED_DIR
-# seam the verdict line says so and does not license an apply.
+# seam the verdict line says so and does not license an apply. Each refusal names the WANT/GOT
+# source in its own text: the provenance lines go to the log only, and an `::error::` annotation
+# reader never sees them. The verdict tail keys on the SEAM flag set where the seed seam is chosen,
+# never on the display label.
 #
 # sha256 of empty content (e3b0c442…b855) is refused on either side: it is what the boot
 # recompute prints over an EMPTY host-scripts tree and what a hash over no files evaluates to, so
@@ -85,7 +88,7 @@ fi
 if [[ -n "${HOST_SCRIPTS_WANT_HASH:-}" ]]; then
   WANT="$HOST_SCRIPTS_WANT_HASH"
   WANT_FROM="environment (HOST_SCRIPTS_WANT_HASH)"
-  echo "WANT source: environment (HOST_SCRIPTS_WANT_HASH=${WANT})"
+  printf 'WANT source: environment (HOST_SCRIPTS_WANT_HASH=%q)\n' "$WANT"
 else
   WANT="$(cd "$INFRA_DIR" && terraform console -input=false <<<'local.host_scripts_content_hash' | tr -d '"')" \
     || die "terraform console failed to resolve local.host_scripts_content_hash."
@@ -96,13 +99,15 @@ if [[ ! "$WANT" =~ ^[0-9a-f]{64}$ ]]; then
   die "applied hash WANT='${WANT}' is not ^[0-9a-f]{64}\$ (terraform console failure or unresolved vars)."
 fi
 if [[ "$WANT" == "$EMPTY_SHA256" ]]; then
-  die "applied hash WANT is the sha256 of empty content (${EMPTY_SHA256}): it was computed over no files, so it proves nothing about the host-scripts. Check the WANT source above. NOT proceeding."
+  die "applied hash WANT is the sha256 of empty content (${EMPTY_SHA256}): it was computed over no files, so it proves nothing about the host-scripts (WANT from ${WANT_FROM}). NOT proceeding."
 fi
 
 # 3. Extract the pinned image's baked host-scripts. In prod, docker-cp them out of
 #    a `docker create` container; in tests, use the injected seed dir.
 CLEANUP_DIR=""
+SEAM=0
 if [[ -n "${HOST_SCRIPTS_SEED_DIR:-}" ]]; then
+  SEAM=1
   SEED="$HOST_SCRIPTS_SEED_DIR"
   [[ -d "$SEED" ]] || die "HOST_SCRIPTS_SEED_DIR='${SEED}' is not a directory."
   GOT_FROM="TEST SEAM HOST_SCRIPTS_SEED_DIR"
@@ -135,15 +140,18 @@ if [[ ! "$GOT" =~ ^[0-9a-f]{64}$ ]]; then
   die "recomputed hash GOT='${GOT}' is not ^[0-9a-f]{64}\$ (empty/garbage extraction)."
 fi
 if [[ "$GOT" == "$EMPTY_SHA256" ]]; then
-  die "recomputed hash GOT is the sha256 of empty content (${EMPTY_SHA256}): the pinned image ${DIGEST} holds no files under /opt/soleur/host-scripts (or the GOT source above is empty). A host booted on it would abort at cloud-init stage=verify. NOT proceeding."
+  if [[ "$SEAM" -eq 1 ]]; then
+    die "recomputed hash GOT is the sha256 of empty content (${EMPTY_SHA256}): the HOST_SCRIPTS_SEED_DIR test-seam dir holds no files (GOT from ${GOT_FROM}); the pinned image ${DIGEST} was not read. NOT proceeding."
+  fi
+  die "recomputed hash GOT is the sha256 of empty content (${EMPTY_SHA256}): the pinned image ${DIGEST} holds no files under /opt/soleur/host-scripts (GOT from ${GOT_FROM}). A host booted on it would abort at cloud-init stage=verify. NOT proceeding."
 fi
 
 # 5. The load-bearing comparison.
 if [[ "$GOT" != "$WANT" ]]; then
-  die "COHERENCE MISMATCH: the pinned digest ${DIGEST} bakes host-scripts hashing to ${GOT}, but the applied local.host_scripts_content_hash is ${WANT}. Creating or replacing a host on this image would RE-ABORT at cloud-init stage=verify, leaving it dark (runcmd is once-per-instance; no reboot repairs it). The checkout has drifted from the pinned image — either pin an older digest whose baked scripts match this tree, or wait for the image rebuild that matches this commit (web-platform-release.yml rebuilds on every merge to main). NOT proceeding."
+  die "COHERENCE MISMATCH: the pinned digest ${DIGEST} bakes host-scripts hashing to ${GOT}, but the applied local.host_scripts_content_hash is ${WANT} (WANT from ${WANT_FROM}; GOT from ${GOT_FROM}). Creating or replacing a host on this image would RE-ABORT at cloud-init stage=verify, leaving it dark (runcmd is once-per-instance; no reboot repairs it). The checkout has drifted from the pinned image — either pin an older digest whose baked scripts match this tree, or wait for the image rebuild that matches this commit (web-platform-release.yml rebuilds on every merge to main). NOT proceeding."
 fi
 
-if [[ "$GOT_FROM" == "TEST SEAM"* ]]; then
+if [[ "$SEAM" -eq 1 ]]; then
   VERDICT_TAIL="This is a TEST SEAM result: do NOT apply on it."
 else
   VERDICT_TAIL="Safe to -replace."

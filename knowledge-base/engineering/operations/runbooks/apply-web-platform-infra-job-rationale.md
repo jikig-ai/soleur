@@ -1557,8 +1557,11 @@ protects production. Three layers because a typo here births the wrong host.
 For apply_target=web-host-create and web-host-replace (#6730, #6969). Overrides the pin
 source when web-1's /health cannot be read (the fleet is down; web-1 itself is refused by
 both jobs, so it is never the host being born or replaced), or when the host must boot a
-release other than the running one. Name a released version built from the commit you are applying: the coherence
-preflight refuses any other. Not a safety weakening: the value still passes the
+release other than the running one. Name a released version whose baked host-scripts match the commit you are
+applying (the coherence preflight refuses one whose do not); during an outage prefer the last known-good release. The
+preflight compares the baked host-scripts hash only, so it does not catch a bad app build. Reading web-1's /health to
+pick the tag is circular when web-1 is the host being born (#6964), so the birth path takes the tag from this input or
+from the running fleet. Not a safety weakening: the value still passes the
 strict-semver guard, still resolves to an immutable digest, and still faces the coherence
 preflight. Same env:-routed, shape-validated handling as web_host_key.
 

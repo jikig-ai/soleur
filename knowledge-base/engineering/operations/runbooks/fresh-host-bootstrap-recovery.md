@@ -51,23 +51,29 @@ There is **no SSH remediation**. The fresh-host path runs only cloud-init.
    corrected `ghcr.io/jikig-ai/soleur-web-platform` image whose baked files match the
    Terraform `host_scripts_content_hash` **at the commit you will apply**.
 3. **Recreate the fresh host through a digest-pinned route** (re-runs cloud-init from scratch).
-   Never a plain `terraform apply`: a tag-only image ref fails the seed pull (`cause=unpinned`,
+   Never an unpinned or unpreflighted apply: a tag-only image ref fails the seed pull (`cause=unpinned`,
    stage table above), and a digest nobody checked can bake host-scripts that disagree with this
    tree, so the host aborts at `stage=verify`. Each
    route below resolves a digest pin, runs the coherence preflight
    (`host-image-coherence-preflight.sh`), and grades the plan before it applies. For a `verify`
-   (hash-mismatch) failure, `image_tag` must name a released version built from the commit you are
-   applying; the preflight refuses any other.
+   (hash-mismatch) failure, `image_tag` must name a released version whose baked host-scripts match
+   the commit you are applying (the preflight refuses one whose do not); during an outage prefer the
+   last known-good release.
    - **A host in state, other than web-1** (for example web-2): dispatch `apply-web-platform-infra.yml`
      with `-f apply_target=web-host-replace -f web_host_key=<key> -f confirm=REPLACE-<key>
-     -f image_tag=<vX.Y.Z>`. See `web-host-replace.md`.
+     -f image_tag=<vX.Y.Z> -f reason='<why>'` (`reason` is a required input). See `web-host-replace.md`.
    - **A host declared in `var.web_hosts` but absent from state:** `-f apply_target=web-host-create
-     -f web_host_key=<key> -f confirm=BIRTH-<key>`, with the same `image_tag` rule. See `web-host-birth.md`.
+     -f web_host_key=<key> -f confirm=BIRTH-<key> -f reason='<why>'`, with the same `image_tag` rule.
+     See `web-host-birth.md`.
    - **web-1:** both dispatch routes refuse it by name (the LUKS-pinned host: the replace job, and
-     the birth gate `web-host-birth-gate.sh`). The only route is the break-glass PINNED-IMAGE CHAIN
-     that the apply job's `host_creates` HALT prints: resolve the digest, run the preflight with the
-     inherited inputs unset (`env -u …`), check `SENTRY_DSN`, then
-     `terraform apply -var image_name="$PINNED"` (#6712).
+     the birth gate `web-host-birth-gate.sh`). A web-1 rebirth is not a supported recovery until the
+     de-pet rebuild (#9421): a rebuilt web-1 fails closed at the provisioner's `discriminate` arm. An
+     agent does not run the break-glass PINNED-IMAGE CHAIN (#6712) for web-1; it escalates on #9421.
+   - **The break-glass PINNED-IMAGE CHAIN** that the apply job's `host_creates` HALT prints is the
+     operator-local route for a non-web-1 host when a dispatch cannot run: resolve the digest, run the
+     preflight with the inherited inputs unset (`env -u …`), check `SENTRY_DSN`, then
+     `terraform apply -var image_name="$PINNED"` (#6712). It is pinned and preflighted, so it is not
+     the apply this step forbids.
    On the break-glass chain you read the plan yourself: abort if it creates, changes or deletes `cloudflare_load_balancer_monitor.web`, `cloudflare_load_balancer_pool.web_1`, `cloudflare_load_balancer.app` or
    `cloudflare_notification_policy.web_lb_health`
    (only `cf-lb-overlay.yml` creates or changes them), except a pool origin-address update, or the web-2 weight going to 0, that comes with a web-2 replace.

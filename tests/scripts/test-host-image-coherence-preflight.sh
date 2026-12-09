@@ -40,7 +40,18 @@ seed_hash() {
   ( cd "$1" && find . -type f -exec sha256sum {} + | awk '{print $1}' | LC_ALL=C sort | tr -d '\n' | sha256sum | awk '{print $1}' )
 }
 
+# Every scratch dir is created HERE, under the cleanup trap that is armed before the first mktemp,
+# so an abort anywhere below (set -euo pipefail) leaks nothing.
+SEED="" STUB_DIR="" EMPTY_INFRA="" EMPTY_SEED="" DOCKER_STUB_DIR="" DOCKER_TMP="" COH_STUB_DIR="" COH_TMP=""
+trap 'rm -rf "$SEED" "$STUB_DIR" "$EMPTY_INFRA" "$EMPTY_SEED" "$DOCKER_STUB_DIR" "$DOCKER_TMP" "$COH_STUB_DIR" "$COH_TMP"' EXIT
 SEED="$(make_seed)"
+STUB_DIR="$(mktemp -d)"
+EMPTY_INFRA="$(mktemp -d)"
+EMPTY_SEED="$(mktemp -d)"
+DOCKER_STUB_DIR="$(mktemp -d)"
+DOCKER_TMP="$(mktemp -d)"
+COH_STUB_DIR="$(mktemp -d)"
+COH_TMP="$(mktemp -d)"
 MATCH_HASH="$(seed_hash "$SEED")"
 # A different-but-well-formed 64-hex hash (drift/mismatch).
 MISMATCH_HASH="$(printf 'deadbeef%.0s' {1..8})"
@@ -48,8 +59,6 @@ MISMATCH_HASH="$(printf 'deadbeef%.0s' {1..8})"
 # process, so the hash and log paths are baked into its body here; it logs argv, stdin
 # and $PWD, and exits 64 unless asked exactly `console -input=false` for
 # local.host_scripts_content_hash.
-STUB_DIR="$(mktemp -d)"
-EMPTY_INFRA="$(mktemp -d)"
 {
   printf '#!/usr/bin/env bash\n'
   printf 'HASH=%q\nLOG_DIR=%q\n' "$MATCH_HASH" "$STUB_DIR"
@@ -83,7 +92,9 @@ t_mismatch_aborts() {
   local rc=0 err
   err=$(PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$SEED" HOST_SCRIPTS_WANT_HASH="$MISMATCH_HASH" \
     bash "$PREFLIGHT" 2>&1 >/dev/null) || rc=$?
-  if [[ "$rc" -ne 0 && "$err" == *"COHERENCE MISMATCH"* ]]; then
+  # The refusal carries its own provenance (review AN-8): an annotation reader never sees the log lines.
+  if [[ "$rc" -ne 0 && "$err" == *"COHERENCE MISMATCH"* \
+        && "$err" == *"(WANT from environment (HOST_SCRIPTS_WANT_HASH); GOT from TEST SEAM HOST_SCRIPTS_SEED_DIR)"* ]]; then
     _report "T2 hash mismatch aborts on COHERENCE MISMATCH (the durable :latest fix, pre-destruction)" ok
   else
     _report "T2 hash mismatch aborts on COHERENCE MISMATCH" fail "rc=$rc err='$err'"
@@ -737,10 +748,6 @@ PY
 # on either side. The constant is derived here and pinned to the literal, so a typo in either is RED.
 EMPTY="$(printf '' | sha256sum | cut -d' ' -f1)"
 EMPTY_LIT=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-EMPTY_SEED="$(mktemp -d)"
-DOCKER_STUB_DIR="$(mktemp -d)"
-DOCKER_TMP="$(mktemp -d)"
-trap 'rm -rf "$SEED" "$STUB_DIR" "$EMPTY_INFRA" "$EMPTY_SEED" "$DOCKER_STUB_DIR" "$DOCKER_TMP"' EXIT
 
 t_empty_constant() {
   if [[ "$EMPTY" == "$EMPTY_LIT" && "$(seed_hash "$EMPTY_SEED")" == "$EMPTY_LIT" ]]; then
@@ -771,6 +778,7 @@ t_empty_want_refused() {
   out=$(PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$SEED" HOST_SCRIPTS_WANT_HASH="$EMPTY" \
     bash "$PREFLIGHT" 2>&1) || rc=$?
   if [[ "$rc" -ne 0 ]] && grep -qF "applied hash WANT is the sha256 of empty content" <<<"$out" \
+     && grep -qF "(WANT from environment (HOST_SCRIPTS_WANT_HASH))" <<<"$out" \
      && ! grep -qF "COHERENCE MISMATCH" <<<"$out"; then
     _report "T11 an empty-content WANT is named as such, not as a generic mismatch" ok
   else
@@ -783,7 +791,10 @@ t_empty_got_refused() {
   local rc=0 out
   out=$(PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$EMPTY_SEED" HOST_SCRIPTS_WANT_HASH="$MATCH_HASH" \
     bash "$PREFLIGHT" 2>&1) || rc=$?
+  # Under the seed seam the refusal must not blame the pinned image, which was never read (review PR-7).
   if [[ "$rc" -ne 0 ]] && grep -qF "recomputed hash GOT is the sha256 of empty content" <<<"$out" \
+     && grep -qF "test-seam dir holds no files (GOT from TEST SEAM HOST_SCRIPTS_SEED_DIR)" <<<"$out" \
+     && ! grep -qF "holds no files under /opt/soleur/host-scripts" <<<"$out" \
      && ! grep -qF "COHERENCE MISMATCH" <<<"$out"; then
     _report "T12 an empty-content GOT is named as such, not as a generic mismatch" ok
   else
@@ -884,6 +895,7 @@ STUB
     PINNED="$VALID_PINNED" HOST_SCRIPTS_WANT_HASH="$MATCH_HASH" bash "$PREFLIGHT" 2>&1) || rc=$?
   argv="$(cat "$DOCKER_STUB_DIR/argv.log" 2>/dev/null || true)"
   if [[ "$rc" -ne 0 ]] && grep -qF "recomputed hash GOT is the sha256 of empty content" <<<"$out" \
+     && grep -qF "holds no files under /opt/soleur/host-scripts (GOT from docker image)" <<<"$out" \
      && grep -q '^create ' <<<"$argv" && grep -qF "cp host-image-coherence-preflight-seed-" <<<"$argv" \
      && grep -qF " $DOCKER_TMP/" <<<"$argv" && grep -q '^rm ' <<<"$argv" \
      && grep -qxF "GOT source: docker image $VALID_PINNED" <<<"$out" \
@@ -892,6 +904,35 @@ STUB
   else
     _report "T16 an image with no host-scripts is refused on the empty GOT and leaves no scratch dir" fail \
       "rc=$rc argv='$argv' tmp='$(ls -A "$DOCKER_TMP")' out='$out'"
+  fi
+}
+
+# T16b (review TD-F9): a COHERENT result through the docker path. Every other COHERENT row runs under
+# the seed seam, so nothing pinned the non-seam verdict tail: a tail reading "do NOT apply" on every
+# production run survived. This stub's `cp` copies the synthesized seed into the destination dir.
+t_docker_path_coherent_licenses_apply() {
+  local rc=0 out last
+  {
+    printf '#!/usr/bin/env bash\nSRC=%q\n' "$SEED"
+    cat <<'STUB'
+case "${1:-}" in
+  create|rm) exit 0 ;;
+  cp) [[ "$#" -eq 3 && "$2" == *":/opt/soleur/host-scripts/." ]] || exit 64; cp -R "$SRC/." "$3" ;;
+  *) exit 64 ;;
+esac
+STUB
+  } > "$COH_STUB_DIR/docker"
+  chmod +x "$COH_STUB_DIR/docker"
+  out=$(env -u HOST_SCRIPTS_SEED_DIR PATH="$COH_STUB_DIR:$PATH" TMPDIR="$COH_TMP" \
+    PINNED="$VALID_PINNED" HOST_SCRIPTS_WANT_HASH="$MATCH_HASH" bash "$PREFLIGHT" 2>&1) || rc=$?
+  last="$(tail -1 <<<"$out")"
+  if [[ "$rc" -eq 0 && "$last" == *"COHERENT"* && "$last" == *"GOT from docker image)"* \
+        && "$last" == *". Safe to -replace." && "$last" != *"do NOT apply"* ]] \
+     && [[ -z "$(ls -A "$COH_TMP")" ]]; then
+    _report "T16b a COHERENT docker-path result ends 'Safe to -replace.' and leaves no scratch dir" ok
+  else
+    _report "T16b a COHERENT docker-path result ends 'Safe to -replace.' and leaves no scratch dir" fail \
+      "rc=$rc tmp='$(ls -A "$COH_TMP")' out='$out'"
   fi
 }
 
@@ -973,12 +1014,13 @@ t_want_provenance
 t_got_provenance
 t_breakglass_line_unsets_inputs
 t_docker_path_empty_image_cleans_up
+t_docker_path_coherent_licenses_apply
 t_single_render_site_tree_wide
 
 echo "=== $pass passed, $fail failed ==="
 # Case-count floor: reported through printf + exit, never through _report, so a
 # deleted case call cannot pass as "0 failed" (a gutted _report is the self-test's).
-expected=18
+expected=19
 if [[ $((pass + fail)) -ne "$expected" ]]; then
   printf 'case-count floor: ran %s of %s\n' "$((pass + fail))" "$expected" >&2
   exit 1

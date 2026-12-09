@@ -144,8 +144,10 @@ Add `-f image_tag=vX.Y.Z` to pin the image explicitly. Without it the pin is rea
 live `/health` — the tag the fleet is actually serving, which is the right default. That read
 is **not** circular on this path the way it is for a birth, because web-1 is never the host
 being replaced here; supply `image_tag` when the fleet is down or when you need a specific
-version. Either way it must name a released version built from the commit you are applying:
-the coherence preflight refuses any other, and the job stays digest-pinned.
+version. Either way it must name a released version whose baked host-scripts match the commit
+you are applying (the coherence preflight refuses one whose do not); during an outage prefer the
+last known-good release. The preflight compares host-scripts only: it does not catch a bad app
+build. The job stays digest-pinned.
 
 The run pauses on the `web-platform-infra-apply` environment for reviewer approval before its
 first step. Approve it in the Actions UI. **That approval is the only human input** — dispatch
