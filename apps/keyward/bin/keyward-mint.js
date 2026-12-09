@@ -4,7 +4,7 @@
 // #12931 Phase 5 body p5-mint.js (archived beside p5-sink.py in
 // knowledge-base/project/specs/archive/20261127-221105-feat-one-shot-12931-phase5-token-remint/), which cannot be
 // reused: it requires zone groups, Read-only groups, a cf_api_token_* name and a 30-day expiry. Guard 5 of
-// knowledge-base/project/plans/2026-12-09-feat-keyward-dedicated-cloudflare-account-plan.md is this file's
+// knowledge-base/project/plans/archive/20261209-133220-2026-12-09-feat-keyward-dedicated-cloudflare-account-plan.md is this file's
 // contract. Nothing is edited into this file: its sha256 is pinned in keyward-browser.sha256, and every per-mint
 // value arrives in the single JSON argument object below.
 //

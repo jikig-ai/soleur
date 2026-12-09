@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # test-keyward-mint-browser.sh — #13799 Phase 3 (Guard 5 of
-# knowledge-base/project/plans/2026-12-09-feat-keyward-dedicated-cloudflare-account-plan.md): the committed
+# knowledge-base/project/plans/archive/20261209-133220-2026-12-09-feat-keyward-dedicated-cloudflare-account-plan.md): the committed
 # dashboard browser bodies apps/keyward/bin/keyward-mint.js and keyward-revoke.js, pinned by
 # apps/keyward/bin/keyward-browser.sha256, and their hand-off to the archived one-shot sink p5-sink.py (run in place,
 # pinned by the p5-sink.py line of the archived p5-browser.sha256 beside it). Modeled on
