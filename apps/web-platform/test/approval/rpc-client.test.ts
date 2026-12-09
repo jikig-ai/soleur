@@ -44,4 +44,16 @@ describe("toApprovalRpcClient", () => {
     expect(w).not.toBe(client);
     expect(Object.keys(w)).toEqual(["rpc"]);
   });
+
+  it("does not reach the client through its prototype or a hidden key: from and auth are not reachable on the result", () => {
+    // Each assertion reds a body that keeps Object.keys(w) equal to ["rpc"] yet still exposes the client:
+    // Object.setPrototypeOf(w, client) and Object.assign(Object.create(client), { rpc }) (prototype, `in`), and
+    // Object.defineProperty(w, "client", { value: client }) (a non-enumerable own key).
+    const client = { rpc: () => Promise.resolve<RpcResult>({ data: null, error: null }), from: () => "table", auth: {} };
+    const w = toApprovalRpcClient(client);
+    expect(Object.getPrototypeOf(w)).toBe(Object.prototype);
+    expect(Reflect.ownKeys(w)).toEqual(["rpc"]);
+    expect("from" in w).toBe(false);
+    expect("auth" in w).toBe(false);
+  });
 });
