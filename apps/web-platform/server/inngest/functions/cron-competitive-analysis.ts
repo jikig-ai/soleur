@@ -27,8 +27,8 @@
 // SHAPE DIFF vs PR-7 cron-roadmap-review.ts:
 //   - --model claude-opus-5-5 — competitive-analysis
 //     skill uses opus for cross-tier landscape reasoning.
-//   - --max-turns 45 (was 40) — multi-tier fan-out (tiers 0,3) plus the
-//     follow-up PR creation step needs slightly more headroom.
+//   - --max-turns 60 (was 45) — multi-tier fan-out (tiers 0,3) plus
+//     index + N shard writes and the 4-specialist cascade.
 //   - --allowedTools adds Task to PR-7's set (Bash,Read,Write,Edit,Glob,Grep,
 //     WebSearch,WebFetch + Task) — competitive-analysis skill delegates
 //     per-tier scans via sub-agent invocations.
@@ -39,10 +39,10 @@
 //
 // PLUGIN-LOADING — Verbatim PR-5/PR-7 ephemeral-workspace pattern:
 //   - repo/                          (in-handler `git clone --depth=1`)
-//   - repo/plugins/soleur            (the clone's own tracked tree — #5091)
+//   - repo/plugins/soleur            (the clone's tracked tree; never loaded — #12824)
 //   - repo/.claude/settings.json     (DEFAULT_SETTINGS overlay)
 // Plugin resolution under headless `--print` requires the explicit
-// `--plugin-dir plugins/soleur` flag in CLAUDE_CODE_FLAGS below — the
+// `--plugin-dir` flag, which the substrate sets to the read-only deployed root (`loadPlugin: true`, #12824) — the
 // plugins/soleur dir is NOT auto-discovered from spawn cwd in headless mode (the
 // interactive marketplace/enabledPlugins trust flow does not run under --print).
 // See #4993 / #4987.
@@ -91,6 +91,7 @@ import { inngest } from "@/server/inngest/client";
 import { reportSilentFallback } from "@/server/observability";
 import { AUDIT_CLI_ARGS } from "@/server/inngest/model-tiers";
 import { CLAUDE_EVAL_THROTTLE } from "@/server/inngest/cron-budgets";
+import { CRON_GIT_CONFIG_PIN } from "@/server/host-git";
 
 // =============================================================================
 // Constants
@@ -102,7 +103,7 @@ const SENTRY_MONITOR_SLUG = "scheduled-competitive-analysis";
 // 50-min wall-clock budget + 10-min slack for setup + teardown + retry.
 const TOKEN_MIN_LIFETIME_MS = 50 * 60 * 1000 + 10 * 60 * 1000;
 
-// 50 min wall-clock budget. Math: 50min / 45turns = ~1.1 min/turn,
+// 50 min wall-clock budget. Math: 50min / 60turns = ~1.1 min/turn,
 // above the 0.75 min/turn floor. Exported for test parity
 // (cron-competitive-analysis.test.ts imports to avoid hard-coded timing
 // drift across SUT tuning).
@@ -122,11 +123,9 @@ const CLAUDE_CODE_FLAGS = [
   "--print",
   ...AUDIT_CLI_ARGS,
   "--max-turns",
-  "45",
+  "60",
   "--allowedTools",
   "Bash,Read,Write,Edit,Glob,Grep,WebSearch,WebFetch,Task,Skill",
-  "--plugin-dir",
-  "plugins/soleur",
   "--",
 ];
 
@@ -154,7 +153,7 @@ with the label "scheduled-competitive-analysis" summarizing your findings.
 
 PERSISTENCE: Do NOT run git add, git commit, git push, or gh pr create/merge.
 The platform commits and opens a PR for your changes automatically after the run.
-Only changes under knowledge-base/product/competitive-intelligence.md, knowledge-base/marketing/content-strategy.md, knowledge-base/product/pricing-strategy.md, knowledge-base/sales/battlecards/, and knowledge-base/marketing/seo-refresh-queue.md are persisted — keep all edits inside those paths.
+Only changes under knowledge-base/product/competitive-intelligence.md and knowledge-base/product/competitive-intelligence/ (the report index + its shard files), knowledge-base/marketing/content-strategy.md, knowledge-base/product/pricing-strategy.md, knowledge-base/sales/battlecards/, and knowledge-base/marketing/seo-refresh-queue.md are persisted — keep all edits inside those paths.
 Creating the analysis issue above is REQUIRED: the platform only persists your changes after it verifies the issue exists.
 `;
 
@@ -186,6 +185,10 @@ const COMMIT_MESSAGE = "docs: update competitive intelligence report";
 
 export const COMPETITIVE_ANALYSIS_ALLOWED_PATHS = [
   "knowledge-base/product/competitive-intelligence.md",
+  // Trailing-slash dir entry is REQUIRED: isPathAllowed is a bare
+  // startsWith, so the ".md" file entry never matches shard paths and a
+  // bare dir stem would also match "competitive-intelligence-evil/".
+  "knowledge-base/product/competitive-intelligence/",
   "knowledge-base/marketing/content-strategy.md",
   "knowledge-base/product/pricing-strategy.md",
   "knowledge-base/sales/battlecards/",
@@ -203,6 +206,7 @@ function buildSpawnEnv(installationToken: string): NodeJS.ProcessEnv {
     NODE_ENV: process.env.NODE_ENV,
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
     GH_TOKEN: installationToken,
+    ...CRON_GIT_CONFIG_PIN,
   };
 }
 
@@ -395,6 +399,7 @@ export async function cronCompetitiveAnalysisHandler({
         "claude-eval",
         async (): Promise<SpawnResult> => {
           return spawnClaudeEval({
+            loadPlugin: true, // #12824 — the substrate owns --plugin-dir (read-only root)
             spawnCwd: spawnCwd,
             installationToken,
             flags: CLAUDE_CODE_FLAGS,
@@ -434,6 +439,7 @@ export async function cronCompetitiveAnalysisHandler({
       heartbeatOk = await step.run("verify-output", async () =>
         resolveOutputAwareOk({
           spawnOk: spawnResult!.ok,
+          pluginReseeded: spawnResult!.pluginReseeded,
           label: SENTRY_MONITOR_SLUG,
           runStartedAt,
           cronName: "cron-competitive-analysis",
@@ -699,10 +705,10 @@ export const cronCompetitiveAnalysis = inngest.createFunction(
     ],
     retries: 1,
     throttle: { ...CLAUDE_EVAL_THROTTLE }, // #8611 manual-fire bound (cron-budgets.ts)
+    triggers: [
+      { cron: "0 9 1 * *" },
+      { event: "cron/competitive-analysis.manual-trigger" },
+    ],
   },
-  [
-    { cron: "0 9 1 * *" },
-    { event: "cron/competitive-analysis.manual-trigger" },
-  ],
-  cronCompetitiveAnalysisHandler as unknown as Parameters<typeof inngest.createFunction>[2],
+  cronCompetitiveAnalysisHandler as unknown as Parameters<typeof inngest.createFunction>[1],
 );

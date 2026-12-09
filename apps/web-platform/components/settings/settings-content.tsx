@@ -7,6 +7,8 @@ import { WorkspaceLogoSettings } from "./workspace-logo-settings";
 import { KeyboardShortcutsToggle } from "./keyboard-shortcuts-toggle";
 import type { WorkspaceIdentity } from "@/server/workspace-identity-resolver";
 import { AgentEngineSettings } from "./agent-engine-settings";
+import { describeCredentialBasis } from "@/lib/credential-basis";
+import type { HeldRouteState } from "@/lib/kb-sync-held-copy";
 
 interface SettingsContentProps {
   userEmail: string;
@@ -23,11 +25,36 @@ interface SettingsContentProps {
    */
   canUseOauthCredential?: boolean;
   /**
+   * #11524 — an `anthropic_oauth` row is stored (any validity). Drives the
+   * status lines and the Remove control, independent of
+   * `canUseOauthCredential`.
+   */
+  hasOauthToken?: boolean;
+  /** #11524 — the stored token is what conversations use now (flag on AND valid). */
+  oauthInEffect?: boolean;
+  /** #11524 — the stored row's `updated_at` (ISO), for `saved <date>`. */
+  oauthTokenSavedAt?: string | null;
+  /**
    * #4916 follow-up: workspace-identity controls (logo + rename) relocated here
    * from the flag-gated Team page so they are reachable for all users. Absent →
    * the controls don't render (e.g. an unresolvable workspace).
    */
   workspaceIdentity?: WorkspaceIdentity | null;
+  /** #12714 — `workspaces.kb_sync_held_files` (display-only; null = nothing shown). */
+  heldFiles?: number | null;
+  /** #12714 — the viewer's publish-route predicate result; omitted = "unknown" (transient copy). */
+  heldRoute?: HeldRouteState;
+}
+
+function formatDate(iso: string): string {
+  // UTC-pinned so the rendered date does not depend on the server process's
+  // timezone (this module is server-rendered only; it has no "use client").
+  return new Date(iso).toLocaleDateString("en-US", {
+    timeZone: "UTC",
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
 }
 
 export function SettingsContent({
@@ -40,8 +67,21 @@ export function SettingsContent({
   repoLastSyncedAt,
   needsReconnect,
   canUseOauthCredential = false,
+  hasOauthToken = false,
+  oauthInEffect = false,
+  oauthTokenSavedAt = null,
   workspaceIdentity = null,
+  heldFiles = null,
+  heldRoute = "unknown",
 }: SettingsContentProps) {
+  // Computed ONCE and passed to KeyRotationForm (null iff no token stored), so
+  // the status line and the remove-token confirm dialog cannot disagree.
+  const basis = describeCredentialBasis({
+    hasOauthToken,
+    oauthInEffect,
+    hasApiKey,
+  });
+
   return (
     <div className="space-y-10">
       <h1 className="mb-8 text-2xl font-semibold text-soleur-text-primary">Settings</h1>
@@ -91,6 +131,19 @@ export function SettingsContent({
         // or owner of their own workspace) keep the full controls.
         isOwner={workspaceIdentity?.isOwner ?? true}
         ownerLabel={workspaceIdentity?.organizationName ?? null}
+        heldFiles={heldFiles}
+        heldRoute={heldRoute}
+        // #12704 V10: the held notice's audience is "unknown" when the identity did not resolve or the owner check failed;
+        // the controls keep their own rule (out of scope, V10): `isOwner ?? true` applies only when the identity is null; a
+        // failed owner check resolves `isOwner` false (fail closed, workspace-identity-resolver), so an Owner whose check
+        // failed sees the read-only card. Never the notice's rule.
+        heldAudience={
+          !workspaceIdentity || workspaceIdentity.ownerCheck === "unknown"
+            ? "unknown"
+            : workspaceIdentity.ownerCheck === "owner"
+              ? "owner"
+              : "member"
+        }
       />
 
       {/* API Key Section */}
@@ -110,18 +163,32 @@ export function SettingsContent({
                 {apiKeyLastValidated && (
                   <p className="text-sm text-soleur-text-secondary">
                     Last validated:{" "}
-                    {new Date(apiKeyLastValidated).toLocaleDateString()}
+                    {formatDate(apiKeyLastValidated)}
                   </p>
                 )}
               </div>
             ) : (
               <p className="text-sm text-soleur-text-secondary">No key configured</p>
             )}
+            {basis && (
+              <div className="mt-1 space-y-1">
+                <p className="text-sm text-soleur-text-secondary">
+                  Subscription token: saved
+                  {oauthTokenSavedAt
+                    ? ` ${formatDate(oauthTokenSavedAt)}`
+                    : ""}
+                </p>
+                <p className="text-sm text-soleur-text-secondary">
+                  Conversations use: {basis.conversationsUse}
+                </p>
+              </div>
+            )}
           </div>
 
           <KeyRotationForm
             hasExistingKey={hasApiKey}
             canUseOauthCredential={canUseOauthCredential}
+            basis={basis}
           />
         </div>
       </section>

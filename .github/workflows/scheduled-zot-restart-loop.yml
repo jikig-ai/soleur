@@ -37,7 +37,7 @@
 # Closes #6291.
 #
 # STANDING FILL-RATE LEG (#7521, ADR-096 2026-10-16). The last four steps of job `alarm`, after the
-# Sentry check-in, run scripts/followthroughs/zot-fill-rate-7341.sh in place as an independent
+# Sentry check-in, run scripts/followthroughs/zot-fill-rate-probe.sh in place as an independent
 # verdict stream (the NIC stream is the precedent): they watch the registry store's fill rate, so
 # a store filling toward the 85 percent heartbeat cliff surfaces as a deduped action-required
 # `[ci/zot-fill-rate]` issue hours or days ahead, with no follow-through tracker needing to be open.
@@ -312,6 +312,7 @@ jobs:
           # positive evidence that ingest resumed — by construction, not by inference. Without
           # this, a reporter that stays quiet after restoration leaves [ci/betterstack-ingest-dark]
           # open falsely while this issue says the opposite about the same warehouse.
+          # dedupe: benign — || STALE_DARK="" on a close-path read: a gh fault closes nothing; the ingest-dark issue stays open = alarm persists.
           STALE_DARK=$(gh issue list --repo "$GH_REPO" --state open \
             --search 'in:title "[ci/betterstack-ingest-dark] Better Stack is accepting no writes"' --json number --jq '.[0].number // empty') || STALE_DARK=""
           if [[ -n "$STALE_DARK" ]]; then
@@ -397,6 +398,7 @@ jobs:
           # emit the body to the run log (layer 6) and let the next run file. Since #8495 the lookup
           # LISTS by label (not search-index-backed), so a just-created issue is always visible.
           search_rc=0
+          # dedupe: fail-closed — deliberate search_rc: an unreadable search cannot tell new from existing, so the body is emitted to the log and nothing is filed (documented above).
           EXISTING=$(gh issue list --repo "$GH_REPO" --state open --label "$(sed -E 's/^\[([^]]+)\].*/\1/' <<<"$ISSUE_TITLE")" --limit 100 --json number,title | jq -r --arg t "$ISSUE_TITLE" '[.[] | select(.title | contains($t))][0].number // empty') || search_rc=$?
           if [[ "$search_rc" -ne 0 ]]; then
             echo "::error::ingest-dark: the issue search failed (rc=${search_rc}), so this run cannot tell a new occurrence from an existing one and is NOT filing. Body follows; the next run will file."
@@ -549,6 +551,7 @@ jobs:
             '[ci/registry-private-nic] Registry host has no private NIC' \
             '[ci/registry-private-nic] Registry private-NIC boot race self-healed' \
             '[ci/registry-private-nic] Private-NIC guard went dark'; do
+            # dedupe: benign — close-path read in the per-title loop: a gh fault aborts remaining closes; every affected issue stays open = alarm persists.
             N=$(gh issue list --repo "$GH_REPO" --state open --search "in:title \"$T\"" --json number --jq '.[0].number // empty')
             if [[ -n "$N" ]]; then
               gh issue close "$N" --repo "$GH_REPO" --comment "Registry private NIC healthy again at ${NOW} (newest boot: nic_ok=true, converged_by=already, reboot_count=0). Run: ${RUN_URL}"
@@ -567,11 +570,13 @@ jobs:
           NOW=$(date -u '+%Y-%m-%d %H:%M UTC')
           # Close EACH class with its OWN-title search — never a union search across the two titles
           # (a union close-search would close the wrong issue; #5562 plan R5 / union-AC trap).
+          # dedupe: benign — close-path read: a gh fault leaves the issue open; the alarm persists.
           STALE_LOOP=$(gh issue list --repo "$GH_REPO" --state open \
             --search 'in:title "[ci/zot-restart-loop] Zot registry restart-loop recurrence detected"' --json number --jq '.[0].number // empty')
           if [[ -n "$STALE_LOOP" ]]; then
             gh issue close "$STALE_LOOP" --repo "$GH_REPO" --comment "Zot registry serving healthy again at ${NOW} (newest boot flat, no OOM). Run: ${RUN_URL}"
           fi
+          # dedupe: benign — close-path read: a gh fault leaves the issue open; the alarm persists.
           STALE_SILENT=$(gh issue list --repo "$GH_REPO" --state open \
             --search 'in:title "[ci/zot-telemetry-silent] Zot SOLEUR_ZOT_DISK reporter went dark"' --json number --jq '.[0].number // empty')
           if [[ -n "$STALE_SILENT" ]]; then
@@ -582,6 +587,7 @@ jobs:
           # measurement as fact. The evidence GREEN actually produces is different and still
           # sufficient: anchored SOLEUR_ZOT_DISK rows are present in the 3h window, so the
           # warehouse is demonstrably accepting writes. Own-title search, never a union.
+          # dedupe: benign — close-path read: a gh fault leaves the issue open; the alarm persists.
           STALE_DARK=$(gh issue list --repo "$GH_REPO" --state open \
             --search 'in:title "[ci/betterstack-ingest-dark] Better Stack is accepting no writes"' --json number --jq '.[0].number // empty')
           if [[ -n "$STALE_DARK" ]]; then
@@ -692,7 +698,7 @@ jobs:
           # shell) and sets its own pipefail above, so a bare `out="$(...)"; rc=$?` would abort the
           # step on the very exit codes (1 and 2) this probe exists to read.
           rc=0
-          out="$(bash scripts/followthroughs/zot-fill-rate-7341.sh 2>&1)" || rc=$?
+          out="$(bash scripts/followthroughs/zot-fill-rate-probe.sh 2>&1)" || rc=$?
 
           # The run log of this public repository is world-readable and the runner trims leading
           # whitespace before matching `::`, so indenting is not a control. Strip control
@@ -704,11 +710,11 @@ jobs:
           # Headers are read from the RAW output and anchored at column 0, so a carriage return
           # cannot be stripped into a spoofed header. SINGLE backslashes: `run: |` is a literal
           # block and sed receives these bytes verbatim.
-          headers="$(printf '%s\n' "$out" | sed -n 's/^zot-fill-rate\[#7341\]: \(PASS\|FAIL\|TRANSIENT\)\( .*\)\{0,1\}$/\1/p')" || headers=""
+          headers="$(printf '%s\n' "$out" | sed -n 's/^zot-fill-rate: \(PASS\|FAIL\|TRANSIENT\)\( .*\)\{0,1\}$/\1/p')" || headers=""
           hdr_count="$(printf '%s' "$headers" | sed -n '$=')" || hdr_count=0
           hdr_count="${hdr_count:-0}"
           hdr_verdict="$(printf '%s\n' "$headers" | sed -n '1p')" || hdr_verdict=""
-          hdr_line="$(printf '%s\n' "$out" | sed -n 's/^\(zot-fill-rate\[#7341\]: \(PASS\|FAIL\|TRANSIENT\)\( .*\)\{0,1\}\)$/\1/p' | sed -n '1p')" || hdr_line=""
+          hdr_line="$(printf '%s\n' "$out" | sed -n 's/^\(zot-fill-rate: \(PASS\|FAIL\|TRANSIENT\)\( .*\)\{0,1\}\)$/\1/p' | sed -n '1p')" || hdr_line=""
 
           case "$rc" in
             0) mapped=PASS ;;
@@ -727,7 +733,7 @@ jobs:
           cause=""
           rows_scoped=""
           if [[ "$verdict" == "TRANSIENT" ]]; then
-            cause="$(printf '%s\n' "$hdr_line" | sed -n 's/^zot-fill-rate\[#7341\]: TRANSIENT \([^ ]*\).*$/\1/p')" || cause=""
+            cause="$(printf '%s\n' "$hdr_line" | sed -n 's/^zot-fill-rate: TRANSIENT \([^ ]*\).*$/\1/p')" || cause=""
             rows_scoped="$(printf '%s\n' "$hdr_line" | sed -n 's/^.* rows_scoped=\([0-9]*\)\( .*\)\{0,1\}$/\1/p')" || rows_scoped=""
           fi
 
@@ -761,7 +767,7 @@ jobs:
           if [[ "$verdict" == "UNEVALUATED" ]]; then
             raw_line="UNEVALUATED rc=${rc} headers=${hdr_count}"
           fi
-          fill_line="$(strip_log_injection "$raw_line" | sed 's/^zot-fill-rate\[#7341\]: //' | tr -d '#@`')" || fill_line=""
+          fill_line="$(strip_log_injection "$raw_line" | sed 's/^zot-fill-rate: //' | tr -d '#@`')" || fill_line=""
           fill_line="${fill_line:0:400}"
 
           {
@@ -808,10 +814,10 @@ jobs:
             printf -- '- **Verdict line:** `%s`\n' "$FILL_LINE"
             printf -- '- **Detected at:** %s\n' "$NOW"
             printf -- '- **Run log:** %s\n\n' "$RUN_URL"
-            printf '### Reproduce (no SSH)\n\n```\ndoppler run -p soleur -c prd_terraform -- bash scripts/followthroughs/zot-fill-rate-7341.sh\n```\n\n'
+            printf '### Reproduce (no SSH)\n\n```\ndoppler run -p soleur -c prd_terraform -- bash scripts/followthroughs/zot-fill-rate-probe.sh\n```\n\n'
             printf '### Remediation (no SSH)\n\nFull verdict and attribution block: `gh run view <run id> --log`, or run the reproduce command above. Runbooks: `knowledge-base/engineering/operations/runbooks/registry-luks-recut-6929.md` and `knowledge-base/engineering/operations/post-mortems/zot-registry-disk-full-postmortem.md`. A remediating agent should COMMENT here with the remediation instead of closing: closing opens a new issue within the hour while the projection holds.\n\n'
             printf '### Why this matters\n\nThe `soleur-registry-disk-prd` heartbeat stops pinging at 85 percent, and image pulls then fail fleet-wide. This probe usually fires while the store is still below that line, from the projected trend.\n\n'
-            printf '### Close rule\n\nThis issue auto-closes on a PASS run once 6 hours have passed with no new FAIL comment. After a reclaim or a host replace the probe returns TRANSIENT while it rebuilds a 24 hour baseline, so expect the close about 25 hours after the store recovers. Silence during that window is the probe rebuilding its baseline, not a dead probe. Closing this issue by hand opens a new one within the hour while the projection holds: fix the store or comment instead.\n'
+            printf '### Close rule\n\nThis issue auto-closes on a PASS run once 6 hours have passed with no new FAIL comment. After a reclaim or a host replace, a store back at or over 85 percent FAILs again within about an hour (the level reading needs only the last hour). Below that line the probe returns TRANSIENT while it rebuilds the 24 hour baseline the slope needs, so expect the close about 25 hours after the store recovers. Silence during that window is the probe rebuilding its baseline, not a dead probe. Closing this issue by hand opens a new one within the hour while the projection holds: fix the store or comment instead.\n'
           } > "$BODY_FILE"
           EXISTING=$(gh issue list --repo "$GH_REPO" --state open --label "$(sed -E 's/^\[([^]]+)\].*/\1/' <<<"$ISSUE_TITLE")" --limit 100 --json number,title | jq -r --arg t "$ISSUE_TITLE" '[.[] | select(.title | contains($t))][0].number // empty') || { echo "::error::zot-fill-rate: dedupe query failed — filing without dedupe; a duplicate is the deliberate trade against filing nothing."; EXISTING=""; }
           if [[ -n "$EXISTING" ]]; then
@@ -823,6 +829,7 @@ jobs:
           fi
 
           # A FAIL proves the probe evaluated, so any open probe-defect issue is stale.
+          # dedupe: benign — || DEFECTS="" on a close-path read: a gh fault closes no defect issues; they stay open = alarm persists.
           DEFECTS=$(gh issue list --repo "$GH_REPO" --state open --label "ci/zot-fill-rate" --limit 100 --json number,title | jq -r --arg t "$DEFECT_TITLE" '.[] | select(.title | contains($t)) | .number') || DEFECTS=""
           for N in $DEFECTS; do
             gh issue close "$N" --repo "$GH_REPO" --comment "A FAIL run proves the probe evaluated, so the probe defect is cleared at ${NOW}. Run: ${RUN_URL}"
@@ -851,7 +858,7 @@ jobs:
             printf -- '- **Detected at:** %s\n' "$NOW"
             printf -- '- **Run log:** %s\n\n' "$RUN_URL"
             printf '### What this is\n\nThe standing fill-rate probe could not evaluate. This is the probe failing, not a store state and not a restart loop. There are three causes: the script returned an exit code or output shape outside its contract (UNEVALUATED); it reported a TRANSIENT whose cause is not one of the expected ones, unless the zot leg already files the shared fault (alarm exit 2, 3 or 4), so the fill leg alone is blind; or the probe step did not complete, for example a step timeout (the Cause line then reads: probe step did not complete). The full script output is in the run log: `gh run view <run id> --log`. A precondition such as a missing python3 or an unreadable script may not reproduce outside the runner, so read the run log first.\n\n'
-            printf '### Reproduce (no SSH)\n\n```\ndoppler run -p soleur -c prd_terraform -- bash scripts/followthroughs/zot-fill-rate-7341.sh\n```\n\n'
+            printf '### Reproduce (no SSH)\n\n```\ndoppler run -p soleur -c prd_terraform -- bash scripts/followthroughs/zot-fill-rate-probe.sh\n```\n\n'
             printf '### Close rule\n\nThe next PASS or FAIL run of the probe closes this issue at once, since either verdict proves the probe evaluated. A one-run blip is closed by the next PASS or FAIL run (a TRANSIENT run leaves it open), without a human.\n'
           } > "$BODY_FILE"
           EXISTING=$(gh issue list --repo "$GH_REPO" --state open --label "$(sed -E 's/^\[([^]]+)\].*/\1/' <<<"$ISSUE_TITLE")" --limit 100 --json number,title | jq -r --arg t "$ISSUE_TITLE" '[.[] | select(.title | contains($t))][0].number // empty') || { echo "::error::zot-fill-rate-defect: dedupe query failed — filing without dedupe; a duplicate is the deliberate trade against filing nothing."; EXISTING=""; }
@@ -876,6 +883,7 @@ jobs:
           BREACH_TITLE='[ci/zot-fill-rate] Registry store fill rate projects a breach'
           DEFECT_TITLE='[ci/zot-fill-rate] Registry fill-rate probe defect'
           # ONE lookup for both titles, filtered per title below. A failed lookup closes nothing.
+          # dedupe: benign — deliberate || { ::warning::; exit 0; }: a failed lookup closes nothing this run; the warning breadcrumb records the miss.
           LIST=$(gh issue list --repo "$GH_REPO" --state open --label "ci/zot-fill-rate" --limit 100 --json number,title,updatedAt) || { echo "::warning::zot-fill-rate: the open-issue lookup failed; nothing is closed this run."; exit 0; }
           # The breach issue closes on hysteresis. updatedAt is the proxy for "last FAIL" (each FAIL
           # run comments): close only an issue quiet for 6 hours, so a store sitting at the

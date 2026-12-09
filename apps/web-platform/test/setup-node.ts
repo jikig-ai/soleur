@@ -15,9 +15,41 @@
 // per-test delete restores the unset state for its own scenarios.
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { vi } from "vitest";
 import { installViWaitForFloor } from "./helpers/install-vi-waitfor-floor";
 
+// #12757 (CTO H1) — the cron chokepoints probe the image-owned identity file and the XDG ignore/attributes residual on
+// every spawn and report a transition to Sentry. Off-image the identity file is missing, so without this partial mock
+// every suite that drives a cron would see an extra `cron-git-config-pin` report (and the `reportSilentFallback` count
+// assertions would go red). Both probes read "healthy" here; everything else in host-git is the real module. The real
+// probes are covered by cron-spawn-git-config-pin.test.ts (vi.importActual), and substrate-exit overrides this mock to
+// drive the report wiring.
+vi.mock("@/server/host-git", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/host-git")>()),
+  agentGitConfigReadable: () => true,
+  xdgGitResidualPresent: () => false,
+}));
+
 process.env.WORKSPACES_ROOT ||= join(tmpdir(), "soleur-vitest-workspaces");
+
+// #10734 — the quiet-window kill-switch's env mirror is ON in the dev Doppler config while the
+// git-data rehearsal is armed, and the push-time `tenant-integration` job runs this project under
+// `doppler run -c dev`. An ambient FLAG_NEW_SESSIONS_PAUSED=1 made `newAgentSessionsRefused()` true
+// in every suite that drives the real `startAgentSession` / `triggerHeadlessSync`, so those suites
+// took the refusal branch (and, with a partial `@/server/observability` mock, threw) on every push
+// to main while passing on a clean env. Clear it here; a test that needs the switch on sets it
+// itself, and that assignment runs after this setup.
+delete process.env.FLAG_NEW_SESSIONS_PAUSED;
+// The env mirror was only HALF of it (PR 10784 cleared it and the push run still failed 3/3): the dev
+// Doppler config ALSO carries FLAGSMITH_ENVIRONMENT_KEY, so `client()` in lib/feature-flags/server.ts
+// is live and `isNewAgentSessionsPaused()` reads the dev Flagsmith environment, where the flag is ON
+// during the rehearsal. A unit suite must never reach a vendor: with no key `client()` returns null and
+// the (now cleared) env mirror answers "allowed". A test that exercises the Flagsmith path mocks the
+// client or sets the key itself, after this setup.
+delete process.env.FLAGSMITH_ENVIRONMENT_KEY;
+// The rehearsal's exempt synthetic account id (#8211) must never leak in from an ambient Doppler config:
+// a suite that needs it sets it itself, after this setup.
+delete process.env.QUIET_WINDOW_EXEMPT_USER_ID;
 
 // #5796 — raise vitest's `vi.waitFor` default timeout floor (1s → 10s) for the
 // node/unit project. Must mirror the identical install in setup-dom.ts: a

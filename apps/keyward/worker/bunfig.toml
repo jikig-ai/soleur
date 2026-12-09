@@ -1,0 +1,4 @@
+# Applies when bun test runs from apps/keyward/worker. A run from the repo
+# root uses the root bunfig instead; test/helpers.js installs the same guard.
+[test]
+preload = ["./test/preload.js"]

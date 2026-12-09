@@ -293,9 +293,10 @@ const ENTITLED_EGRESS_DOMAINS = Object.freeze([
 //     them; model calls unaffected — see plan §corrections).
 //   - every ALLOWED_SERVICE_ENV_VARS name — the full BYOK service-token
 //     census (STRIPE_SECRET_KEY, GITHUB_TOKEN, DOPPLER_TOKEN, …).
-// `GIT_CONFIG_NOSYSTEM`/`GIT_CONFIG_GLOBAL` are deliberately ABSENT: they
-// are `/dev/null` neutralizations, and denying them would undo the
-// neutralization (plan review correction (a)).
+// Every GIT_CARRIER_ENV_PIN name (GIT_CONFIG_NOSYSTEM/GLOBAL/COUNT/KEY_0/VALUE_0) is deliberately
+// ABSENT: they are git-config neutralizations and the safe.bareRepository pin (#9600), and denying
+// them would unset the pin for sandboxed commands (plan review correction (a); asserted in
+// test/web-egress.test.ts against Object.keys(GIT_CARRIER_ENV_PIN)).
 // Deduped: GITHUB_TOKEN appears in BOTH the fixed list and
 // ALLOWED_SERVICE_ENV_VARS (plan review correction (b)). The two Anthropic
 // auth vars are absent on purpose — the W1 baseline denies them for every
@@ -441,8 +442,10 @@ export function sessionTranscriptDirs(env: Record<string, string | undefined> = 
  * `opts.allowGithubEgress` widens ONLY `network.allowedDomains` to the
  * exact GitHub hosts. Callers must derive it from entitled-token
  * presence (`Boolean(ghToken)`), never pass `true` unconditionally —
- * the sandbox proxy denies all other hosts either way
- * (`allowManagedDomainsOnly` stays on).
+ * for every other host the sandbox proxy ASKS canUseTool
+ * (`SandboxNetworkAccess {host}`), and the explicit arm in
+ * permission-callback.ts denies it (#12585; ADR-278 addendum 2026-11-18).
+ * `allowManagedDomainsOnly` stays on.
  */
 export function buildAgentSandboxConfig(
   workspacePath: string,
@@ -523,19 +526,36 @@ export function buildAgentSandboxConfig(
   // per-flag.
   // The SDK skips a deny landing that does not exist, so create each masked dir first (0700, the mode the CLI
   // itself uses). A failure here leaves that dir's mask OFF for a cross-tenant channel, so it is reported to
-  // Sentry (reportSilentFallback, an error event; no dedicated alert routes it yet, #10455), unlike the c4 staging root above.
+  // Sentry (unlike the c4 staging root above) and routed by the Sentry rule `masked-dir-precreate-failed`
+  // (infra/sentry/issue-alerts.tf, filters feature=agent-sandbox AND op=masked-dir-precreate; #10455). The entry
+  // stays in denyRead (fail-open per dir, never by dropping it).
+  // The emit is on the MESSAGE path: the first argument is the literal `null`, NEVER the caught Error. An Error
+  // makes reportSilentFallback log `logger.error({ err })`, whose pino mirror captures it as
+  // `feature=pino-mirror` and Sentry then drops the second, tagged capture (#8629 class), so the rule could never
+  // match. The errno goes in `extra.code` / `extra.syscall` instead; `dir_kind` is a closed three-value tag (never
+  // the env-derived path, which is unbounded). The message is constant per kind with no path, so the three kinds
+  // are three Sentry issues and an acknowledged benign one cannot silence a later one.
+  // Contract tests: sentry-masked-dir-precreate-alert-op-contract.test.ts, agent-sandbox-precreate-sentry-path.test.ts.
   const peerSocketDirs = peerMessagingSocketDirs();
   const transcriptDirs = sessionTranscriptDirs();
-  for (const dir of [...peerSocketDirs, ...transcriptDirs, AGENT_SESSION_TMP_ROOT]) {
-    try {
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
-    } catch (err) {
-      reportSilentFallback(err, {
-        feature: "agent-sandbox",
-        op: "masked-dir-precreate",
-        extra: { dir },
-        message: "agent-sandbox: a masked dir could not be created; its read-deny may not apply",
-      });
+  for (const [kind, dirs] of [
+    ["peer-socket", peerSocketDirs],
+    ["transcript", transcriptDirs],
+    ["session-tmp", [AGENT_SESSION_TMP_ROOT]],
+  ] as const) {
+    for (const dir of dirs) {
+      try {
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+      } catch (err) {
+        const e = err as NodeJS.ErrnoException;
+        reportSilentFallback(null, {
+          feature: "agent-sandbox",
+          op: "masked-dir-precreate",
+          tags: { dir_kind: kind },
+          extra: { dir, code: e?.code ?? "unknown", syscall: e?.syscall ?? "unknown" },
+          message: `agent-sandbox: ${kind} masked dir could not be created; its read-deny may not apply`,
+        });
+      }
     }
   }
   const denyRoots = workspaceTenantDenyRoots();

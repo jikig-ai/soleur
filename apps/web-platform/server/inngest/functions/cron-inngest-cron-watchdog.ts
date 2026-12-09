@@ -16,6 +16,11 @@
 // self-restores — no operator SSH (never-defer-operator-actions,
 // hr-no-ssh-fallback-in-runbooks).
 //
+// CURRENT STATE (#4682, #12787): the handler is a liveness heartbeat only, and the 60 s poll
+// re-pings only rows with a stored error. A lost schedule of a stored function is re-synced by
+// the server's one-minute cron health check; a function missing from the store returns only by
+// an app registration (boot PUT, deploy). The model below is the superseded #4652 design.
+//
 // POLLING + BACKSTOP MODEL (#4652): inngest-bootstrap.sh ExecStart now sets
 // --poll-interval 60 --sdk-url http://127.0.0.1:3000/api/inngest, so the
 // server continuously re-syncs AND re-plans functions from the app's serve
@@ -37,9 +42,7 @@
 //   I5 — Deterministic step.run return shapes (plain JSON).
 //
 // The watchdog rides the substrate it monitors (Sharp Edge): a full-substrate
-// H9a can drop the watchdog itself — defended by (a) --poll-interval re-syncs
-// ALL functions including this one within <=60s (the backstop restart also
-// re-syncs everything), (b) its own Sentry monitor
+// H9a can drop the watchdog itself — defended by its own Sentry monitor
 // (scheduled-inngest-cron-watchdog) flips to missed if it stops firing.
 
 import { inngest } from "@/server/inngest/client";
@@ -83,7 +86,7 @@ const INNGEST_HOST_FALLBACK = "http://10.0.1.40:8288";
 // the ok=false Sentry heartbeat keeps paging in between.
 export const RESTART_COOLDOWN_MS = 6 * 60 * 60 * 1000;
 
-// Backstop grace window (#4652). With --poll-interval 60 the server re-syncs
+// Backstop grace window (#4652; superseded, see CURRENT STATE above). With --poll-interval 60 the server re-syncs
 // AND re-plans a dropped/de-planned function within <=60s automatically, so the
 // watchdog no longer restarts on the first defective tick. It restarts only
 // after a function stays defective (MISSING ∪ UNPLANNED) for this many
@@ -283,10 +286,11 @@ export async function cronInngestCronWatchdogHandler({
   // CANNOT read it; no auth/network change fixes that.
   //
   // The self-heal is also redundant now:
-  //   - `--poll-interval 60` (#4652, live) re-syncs AND re-plans dropped/
-  //     de-planned functions within <=60s — the PRIMARY self-heal.
+  //   - the server's one-minute cron health check re-syncs a lost schedule of a
+  //     stored function (#12787); it cannot restore one missing from the store.
   //   - the per-function Sentry cron monitors (failure_issue_threshold) already
-  //     page on missed check-ins (how the #4650 regression was caught).
+  //     page on missed check-ins for the 24 retained monitors (how the #4650
+  //     regression was caught; 43 were destroyed by the #6590 PR-B prune).
   //
   // So this function just posts an ok=true liveness heartbeat: its own check-in
   // proves the inngest cron scheduler is alive enough to fire it (if the whole
@@ -331,12 +335,10 @@ export const cronInngestCronWatchdog = inngest.createFunction(
       { scope: "account", key: '"cron-platform"', limit: 1 },
     ],
     retries: 1,
+    triggers: [
+      { cron: "0 */4 * * *" },
+      { event: "cron/inngest-cron-watchdog.manual-trigger" },
+    ],
   },
-  [
-    { cron: "0 */4 * * *" },
-    { event: "cron/inngest-cron-watchdog.manual-trigger" },
-  ],
-  cronInngestCronWatchdogHandler as unknown as Parameters<
-    typeof inngest.createFunction
-  >[2],
+  cronInngestCronWatchdogHandler as unknown as Parameters<typeof inngest.createFunction>[1],
 );

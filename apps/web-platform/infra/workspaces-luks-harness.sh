@@ -703,6 +703,9 @@ run_case() {
 #   MON_DEV_TYPE      blkid -s TYPE -o value         (default crypto_LUKS)
 #   MON_KEY           doppler WORKSPACES_LUKS_KEY    (default "k"; empty = Doppler unreachable)
 #   MON_ESCROW_RC     cryptsetup luksOpen --test-passphrase rc (default 0)
+#   MON_ESCROW_ERR    stderr text the luksOpen arm prints before exiting (default none) —
+#                     the SUT's escrow split reads it to tell a real keyslot rejection
+#                     ("No key available …") from an early cryptsetup fault (#9325)
 #   MON_UUID          cryptsetup luksUUID            (default a fixed uuid; empty = header unreadable)
 #   MON_READYZ_CODE   readyz HTTP status             (default 200)
 #   MON_READYZ_BODY   readyz body                    (default ready:true with both checks true)
@@ -764,7 +767,7 @@ esac
 case "$1" in
   status)  printf '  type:    LUKS2\n  device:  %s\n' "${MON_REAL_DEV-$FAKE_MAPPER}" ;;
   luksUUID) printf '%s\n' "${MON_UUID-3f07b655-31ab-48b9-b02d-013c6b08feba}" ;;
-  luksOpen) exit "${MON_ESCROW_RC:-0}" ;;
+  luksOpen) { [ -n "${MON_ESCROW_ERR:-}" ] && printf '%s\n' "$MON_ESCROW_ERR" >&2; exit "${MON_ESCROW_RC:-0}"; } ;;
 esac
 exit 0
 STUB
@@ -787,6 +790,7 @@ case "$*" in
   # resolve to a real endpoint.
   *WORKSPACES_LUKS_HEARTBEAT_URL*) printf '%s' "${MON_HB_URL-https://uptime.betterstack.test/api/v1/heartbeat/stub-token}" ;;
   *WORKSPACES_LUKS_KEY*)           printf '%s' "${MON_KEY-k}" ;;
+  *SENTRY_DSN*)                    if [ -n "${MON_SENTRY_DSN:-}" ]; then printf '%s' "$MON_SENTRY_DSN"; fi ;;
 esac
 STUB
   # Emulates `-o <file> -w %{http_code}`: body to the file, status to stdout — the shape
@@ -808,13 +812,20 @@ case " $* " in
     printf 'hbcfg %s\n' "$hb_line" >> "$CALLS"
     exit "${MON_HB_PUSH_RC:-0}" ;;
 esac
-outfile=""; wfmt=""; prev=""
+outfile=""; wfmt=""; data_arg=""; prev=""
 for a in "$@"; do
   [ "$prev" = "-o" ] && outfile="$a"
   [ "$prev" = "-w" ] && wfmt="$a"
+  [ "$prev" = "-d" ] && data_arg="$a"
   prev="$a"
 done
 case "$*" in
+  # Match Sentry store POST before *heartbeat* so a Sentry payload whose -d body mentions
+  # "heartbeat" (e.g. reason=heartbeat_push_failed) still captures into MON_SENTRY_BODY_FILE.
+  */api/*/store/*)
+    if [ -n "${MON_SENTRY_BODY_FILE:-}" ] && [ -n "$data_arg" ]; then
+      printf '%s' "$data_arg" > "$MON_SENTRY_BODY_FILE"
+    fi ;;
   # #6808 — the heartbeat push. Matched BEFORE the catch-all so a case can drive a failing push
   # (MON_HB_PUSH_RC=7) and reach the heartbeat_push_failed arm; the catch-all's unconditional
   # `exit 0` below makes every push succeed and leaves that arm unreachable.
@@ -903,7 +914,7 @@ has()     { grep -qE -- "$1" "$CALLS"; }            # a recorded call matches
 hasF()    { grep -qF -- "$1" "$CALLS"; }            # literal
 nhas()    { ! grep -qE -- "$1" "$CALLS"; }
 cnt()     { grep -cE -- "$1" "$CALLS" || true; }
-idx()     { grep -nE -- "$1" "$CALLS" | head -1 | cut -d: -f1; }   # value only; rc unused
+idx()     { grep -m1 -nE -- "$1" "$CALLS" | cut -d: -f1; }   # value only; rc unused. -m1, not `| head -1`: an early-exit consumer can SIGPIPE a still-writing producer under pipefail (#9325 class)
 markerF() { grep -qF -- "$1" "$MARKER_LOG"; }
 outF()    { [[ "$CASE_OUT" == *"$1"* ]]; }
 undef()   { [[ "$CASE_OUT" == *"HARNESS_UNDEFINED:"* ]]; }

@@ -43,7 +43,7 @@ const {
   mockGetCurrentRepoUrl: vi.fn(),
   mockGetCurrentRepoStatus: vi.fn(),
   mockResolveEffectiveInstallationId: vi.fn(),
-  mockSyncPull: vi.fn(),
+  mockSyncPull: vi.fn(async () => ({ heldFiles: 0, onRecovered: 0, pullReason: null, checkedAt: null })),
   mockSendToClient: vi.fn(),
   mockCaptureException: vi.fn(),
   mockReportSilentFallback: vi.fn(),
@@ -125,6 +125,10 @@ vi.mock("@/server/resolve-web-egress", () => ({
   resolveWebEgressStrict: vi.fn(async () => false),
 }));
 vi.mock("@/server/egress-forwarder", () => ({
+  markEgressRevoked: vi.fn(),
+  EgressRevokedError: class extends Error {},
+  egressRevocationEpoch: () => 0,
+  isEgressRevoked: () => false,
   spawnEgressForwarder: vi.fn(),
   teardownEgressForwarder: vi.fn(),
   reapOrphanEgressForwarders: vi.fn(),
@@ -246,7 +250,11 @@ function setupSupabaseMock() {
         select: () => {
           const chain: Record<string, unknown> = {
             eq: () => chain,
-            order: () => Promise.resolve({ data: [], error: null }),
+            neq: () => chain,
+            is: () => chain,
+            in: () => chain,
+            order: () => chain,
+            limit: () => Promise.resolve({ data: [], error: null }),
             then: (resolve: (v: unknown) => void) => resolve({ data: [], error: null }),
           };
           return chain;
@@ -335,6 +343,26 @@ describe("agent-runner leader — quiet-window kill-switch (#8211)", () => {
     expect(prior.signal.aborted).toBe(false);
     expect(getSession(MEMBER_ID, "conv-live", "cpo")?.abort).toBe(prior);
     expect(quietWindowEmits()).toHaveLength(1);
+  });
+
+  test("flag ON + the configured exempt account: the start gate admits it (a different account is still refused)", async () => {
+    setupSupabaseMock();
+    createQueryMock(mockQuery);
+    process.env.FLAG_NEW_SESSIONS_PAUSED = "1";
+    process.env.QUIET_WINDOW_EXEMPT_USER_ID = MEMBER_ID;
+    __resetFeatureFlagsForTests();
+    try {
+      await startAgentSession(MEMBER_ID, "conv-1", "cpo");
+      expect(quietWindowEmits()).toHaveLength(0);
+      expect(mockGetCurrentRepoStatus).toHaveBeenCalled();
+
+      vi.clearAllMocks();
+      await startAgentSession("bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "conv-2", "cpo");
+      expect(quietWindowEmits()).toHaveLength(1);
+      expect(mockGetCurrentRepoStatus).not.toHaveBeenCalled();
+    } finally {
+      delete process.env.QUIET_WINDOW_EXEMPT_USER_ID;
+    }
   });
 
   test("flag absent: no maintenance frame, the session proceeds past the gate", async () => {

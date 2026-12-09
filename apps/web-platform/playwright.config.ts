@@ -8,6 +8,10 @@ const PUBLIC_PORT = 3099;
 const AUTH_PORT = 3100;
 const MOCK_SUPABASE_PORT = 54399;
 const MOCK_SUPABASE_URL = `http://localhost:${MOCK_SUPABASE_PORT}`;
+// Every webServer entry runs through e2e/web-server.sh: on child exit it
+// prints `e2e-webserver: exited rc=<n> …` to stderr, so a mid-run death is
+// attributable in the job log instead of bare ERR_CONNECTION_REFUSED (#9167).
+const DEV_SERVER_COMMAND = `bash e2e/web-server.sh npm run dev`;
 
 export default defineConfig({
   testDir: "./e2e",
@@ -37,6 +41,7 @@ export default defineConfig({
         "**/start-fresh-*.e2e.ts",
         "**/cc-soleur-go-*.e2e.ts",
         "**/nav-states-*.e2e.ts",
+        "**/settings-kb-sync-held.e2e.ts",
       ],
       use: {
         browserName: "chromium",
@@ -50,6 +55,7 @@ export default defineConfig({
         "**/start-fresh-*.e2e.ts",
         "**/cc-soleur-go-*.e2e.ts",
         "**/nav-states-*.e2e.ts",
+        "**/settings-kb-sync-held.e2e.ts",
       ],
       timeout: 60_000,
       use: {
@@ -64,7 +70,8 @@ export default defineConfig({
   webServer: [
     // Server for public page tests (original config — fake unreachable Supabase URL)
     {
-      command: `npm run dev`,
+      name: "e2e-public",
+      command: DEV_SERVER_COMMAND,
       // `url:` readiness, not `port:`. A TCP check calls a server "ready" the
       // moment it listens, so a first compile of app/layout.tsx that 5xx's let
       // the suite start and fail one test at a time (64 reds, ~14 min). The
@@ -91,7 +98,8 @@ export default defineConfig({
     },
     // Server for authenticated tests (mock Supabase for middleware auth)
     {
-      command: `npm run dev`,
+      name: "e2e-auth",
+      command: DEV_SERVER_COMMAND,
       // Same readiness contract as the public server above (url, 180s).
       url: `http://localhost:${AUTH_PORT}/login`,
       timeout: 180_000,
@@ -103,6 +111,15 @@ export default defineConfig({
         NEXT_PUBLIC_SUPABASE_ANON_KEY: "test-anon-key",
         SUPABASE_URL: MOCK_SUPABASE_URL,
         SUPABASE_SERVICE_ROLE_KEY: "test-service-role-key",
+        // Founder legal-acceptance surface (#12197): the id of MOCK_FOUNDER in
+        // e2e/mock-supabase.ts, written as a literal (importing the mock here
+        // would load a second instance of it in every worker). The approval-queue
+        // flag is pinned OFF and Flagsmith unconfigured so
+        // e2e/nav-states-inbox-legal.e2e.ts proves "flag off, founder configured:
+        // the row is visible" instead of inheriting the developer's shell.
+        LEGAL_ACCEPTANCE_FOUNDER_ID: "00000000-0000-4000-8000-0000000000f0",
+        FLAG_APPROVAL_QUEUE: "0",
+        FLAGSMITH_ENVIRONMENT_KEY: "",
       },
     },
   ],

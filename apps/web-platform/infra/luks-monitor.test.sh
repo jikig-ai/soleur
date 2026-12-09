@@ -599,6 +599,34 @@ else
   no "escrow passphrase never reached cryptsetup — stdin undrained (captured: $(cat "$CALLS.escrow-stdin" 2>/dev/null || echo '<absent>'))"
 fi
 
+# (t1c)(t1d)(t1e) #9325 — the escrow FAILURE split. cryptsetup rejecting every keyslot is a real
+# escrow_passphrase_mismatch (the at-rest p0 class). cryptsetup that never reached a keyslot
+# verdict — an early device/tooling error, or the feed's producer taking SIGPIPE — must NOT
+# file that verdict: it reports escrow_check_failed, which the workflow classes as
+# probe-integrity (unavailable — still alarms, never the legal claim). The stub emits the
+# knobbed stderr the SUT discriminates on.
+mon_prepare "$PROBE"
+mon_run MON_ESCROW_RC=1 MON_ESCROW_ERR='No key available with this passphrase.'
+if [ "$MON_RC" -eq 1 ] && monOut 'escrow_passphrase_mismatch'; then
+  ok "a keyslot rejection reports escrow_passphrase_mismatch (rc=1, the at-rest arm still reachable)"
+else
+  no "a keyslot rejection did not report escrow_passphrase_mismatch (rc=$MON_RC): ${MON_OUT:0:200}"
+fi
+mon_prepare "$PROBE"
+mon_run MON_ESCROW_RC=1 MON_ESCROW_ERR='Device /dev/x failed: early cryptsetup error'
+if [ "$MON_RC" -eq 1 ] && monOut 'escrow_check_failed' && monOut 'early cryptsetup error'; then
+  ok "an early cryptsetup error reports escrow_check_failed + logs the real cause (probe-integrity, never the at-rest verdict)"
+else
+  no "an early cryptsetup error was misreported (rc=$MON_RC): ${MON_OUT:0:200}"
+fi
+mon_prepare "$PROBE"
+mon_run MON_ESCROW_RC=141
+if [ "$MON_RC" -eq 1 ] && monOut 'escrow_check_failed' && ! monOut 'escrow_passphrase_mismatch'; then
+  ok "a 141 with empty stderr (the producer-SIGPIPE shape) reports escrow_check_failed, never mismatch"
+else
+  no "the SIGPIPE-shaped failure was misreported (rc=$MON_RC): ${MON_OUT:0:200}"
+fi
+
 # (t2) ABSENT URL => fatal. The exact state #6808 existed to remove.
 mon_prepare "$PROBE"; mkdir -p "$WSDIR/ws-a"; seed_count 1
 mon_run LUKS_MONITOR_ASSERT_READYZ=1 MON_HB_URL=
@@ -867,8 +895,10 @@ kc_run() {
   mon_run "LUKS_MONITOR_BOOT_ENV_FILE=$MON_DIR/bootenv" "$@"
 }
 # kc_key_cfg: the --config the recorded WORKSPACES_LUKS_KEY read used (empty = no read happened).
-kc_key_cfg() { grep -E '^doppler secrets get WORKSPACES_LUKS_KEY ' "$CALLS" | sed -n 's/.*--config //p' | head -1; }
-kc_hb_cfg()  { grep -E '^doppler secrets get WORKSPACES_LUKS_HEARTBEAT_URL ' "$CALLS" | sed -n 's/.*--config //p' | head -1; }
+# `grep -m1`, not `| head -1`: head is an early-exit consumer, and a still-writing producer
+# takes SIGPIPE under pipefail (#9325 class). -m1 makes grep itself stop at the first match.
+kc_key_cfg() { grep -m1 -E '^doppler secrets get WORKSPACES_LUKS_KEY ' "$CALLS" | sed -n 's/.*--config //p'; }
+kc_hb_cfg()  { grep -m1 -E '^doppler secrets get WORKSPACES_LUKS_HEARTBEAT_URL ' "$CALLS" | sed -n 's/.*--config //p'; }
 BOOT_DEV='WORKSPACES_LUKS_DEV=/dev/disk/by-id/scsi-0HC_Volume_123\n'
 
 kc_check() { # <label> <probe> <content> <want key cfg> <want hb cfg>|- [env...]
@@ -962,10 +992,211 @@ kc_mut "the closed-set check removed (shared prd would be honoured)" 'prd_worksp
 kc_mut "the web config never selected (parse result ignored)" 'KEY_CONFIG="$_kc"' 'KEY_CONFIG="$KEY_CONFIG"' "$WEBFILE" "$KC_CFG_WEB" red
 kc_mut "HARMLESS: a trailing comment on the fallback line" 'KEY_CONFIG=prd_workspaces_luks' 'KEY_CONFIG=prd_workspaces_luks # harmless' "$WEBFILE" "$KC_CFG_WEB" green
 
+# ===========================================================================
+# (#13702) wl_probe_readyz 4-field worktree/transcript LUKS scraping,
+# per-attempt reset, Sentry tag emission, SOLEUR_WORKSPACES_READYZ surfacing,
+# and workspaces-cutover.sh failure parity (placed OUTSIDE /etc/default skip).
+# ===========================================================================
+WT_UNIT_DIR="$RUN_SCRATCH/wl-readyz-13702"
+assert_fixture_dir "$WT_UNIT_DIR"
+mkdir -p "$WT_UNIT_DIR/bin"
+cat > "$WT_UNIT_DIR/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+[ "${1:-}" = exec ] && [ "${3:-}" = curl ] || exit 99
+if [ -n "${WL_TEST_SEQ_FILE:-}" ]; then
+  idx=0
+  [ -f "${WL_TEST_SEQ_FILE}.idx" ] && idx="$(cat "${WL_TEST_SEQ_FILE}.idx")"
+  idx=$((idx + 1))
+  printf '%s' "$idx" > "${WL_TEST_SEQ_FILE}.idx"
+  line="$(sed -n "${idx}p" "$WL_TEST_SEQ_FILE")"
+  code="${line%%|*}"
+  body="${line#*|}"
+  printf '%s\n%s' "$body" "$code"
+  exit 0
+fi
+printf '%s\n%s' "${WL_TEST_BODY:-}" "${WL_TEST_CODE:-200}"
+STUB
+cat > "$WT_UNIT_DIR/bin/sleep" <<'STUB'
+#!/usr/bin/env bash
+exit 0
+STUB
+chmod +x "$WT_UNIT_DIR"/bin/*
+
+# (13702-a) Direct wl_probe_readyz scraping on compact 503 JSON with worktrees_on_luks=false and transcripts_writable=false
+_wl13702_compact="$(
+  PATH="$WT_UNIT_DIR/bin:$PATH" \
+  WL_TEST_CODE=503 \
+  WL_TEST_BODY='{"ready":false,"checks":{"workspaces_writable":true,"workspaces_populated":true,"worktrees_on_luks":false,"worktrees_writable":true,"transcripts_on_luks":true,"transcripts_writable":false}}' \
+  WORKSPACES_CANARY_ATTEMPTS=1 WORKSPACES_CANARY_INTERVAL_S=0 \
+  EMIT="$EMIT" bash -c '
+    . "$EMIT"
+    rc=0; wl_probe_readyz "http://127.0.0.1:3000/internal/readyz" 2>/dev/null || rc=$?
+    printf "rc=%s reason=%s wr=%s pop=%s wt_luks=%s wt_wr=%s tr_luks=%s tr_wr=%s\n" \
+      "$rc" "$WL_READYZ_REASON" "$WL_READYZ_WRITABLE" "$WL_READYZ_POPULATED" \
+      "${WL_READYZ_WORKTREES_ON_LUKS:-unset}" "${WL_READYZ_WORKTREES_WRITABLE:-unset}" \
+      "${WL_READYZ_TRANSCRIPTS_ON_LUKS:-unset}" "${WL_READYZ_TRANSCRIPTS_WRITABLE:-unset}"
+  '
+)"
+if [ "$_wl13702_compact" = "rc=1 reason=readyz_not_ready wr=true pop=true wt_luks=false wt_wr=true tr_luks=true tr_wr=false" ]; then
+  ok "#13702 wl_probe_readyz scrapes all 4 worktree/transcript LUKS booleans from compact JSON"
+else
+  no "#13702 wl_probe_readyz compact scraping wrong: got '$_wl13702_compact'"
+fi
+
+# (13702-b) Direct wl_probe_readyz scraping on whitespace-spaced JSON with complementary polarity
+#           (kills the remaining worktrees_writable=false and transcripts_on_luks=false case-arm mutants)
+_wl13702_spaced="$(
+  PATH="$WT_UNIT_DIR/bin:$PATH" \
+  WL_TEST_CODE=503 \
+  WL_TEST_BODY='{ "ready": false, "checks": { "workspaces_writable": true, "workspaces_populated": true, "worktrees_on_luks": true, "worktrees_writable": false, "transcripts_on_luks": false, "transcripts_writable": true } }' \
+  WORKSPACES_CANARY_ATTEMPTS=1 WORKSPACES_CANARY_INTERVAL_S=0 \
+  EMIT="$EMIT" bash -c '
+    . "$EMIT"
+    rc=0; wl_probe_readyz "http://127.0.0.1:3000/internal/readyz" 2>/dev/null || rc=$?
+    printf "rc=%s reason=%s wr=%s pop=%s wt_luks=%s wt_wr=%s tr_luks=%s tr_wr=%s\n" \
+      "$rc" "$WL_READYZ_REASON" "$WL_READYZ_WRITABLE" "$WL_READYZ_POPULATED" \
+      "${WL_READYZ_WORKTREES_ON_LUKS:-unset}" "${WL_READYZ_WORKTREES_WRITABLE:-unset}" \
+      "${WL_READYZ_TRANSCRIPTS_ON_LUKS:-unset}" "${WL_READYZ_TRANSCRIPTS_WRITABLE:-unset}"
+  '
+)"
+if [ "$_wl13702_spaced" = "rc=1 reason=readyz_not_ready wr=true pop=true wt_luks=true wt_wr=false tr_luks=false tr_wr=true" ]; then
+  ok "#13702 wl_probe_readyz scrapes complementary 4-boolean polarity from whitespace-spaced JSON"
+else
+  no "#13702 wl_probe_readyz whitespace-spaced scraping wrong: got '$_wl13702_spaced'"
+fi
+
+# (13702-c) Pre-PR-3b readyz omitting the 4 new keys succeeds (rc=0) with all 4 vars defaulted to unknown
+_wl13702_pre="$(
+  PATH="$WT_UNIT_DIR/bin:$PATH" \
+  WL_TEST_CODE=200 \
+  WL_TEST_BODY='{"ready":true,"checks":{"workspaces_writable":true,"workspaces_populated":true}}' \
+  WORKSPACES_CANARY_ATTEMPTS=1 WORKSPACES_CANARY_INTERVAL_S=0 \
+  EMIT="$EMIT" bash -c '
+    . "$EMIT"
+    rc=0; wl_probe_readyz "http://127.0.0.1:3000/internal/readyz" 2>/dev/null || rc=$?
+    printf "rc=%s reason=%s wt_luks=%s wt_wr=%s tr_luks=%s tr_wr=%s\n" \
+      "$rc" "$WL_READYZ_REASON" \
+      "${WL_READYZ_WORKTREES_ON_LUKS:-unset}" "${WL_READYZ_WORKTREES_WRITABLE:-unset}" \
+      "${WL_READYZ_TRANSCRIPTS_ON_LUKS:-unset}" "${WL_READYZ_TRANSCRIPTS_WRITABLE:-unset}"
+  '
+)"
+if [ "$_wl13702_pre" = "rc=0 reason= wt_luks=unknown wt_wr=unknown tr_luks=unknown tr_wr=unknown" ]; then
+  ok "#13702 wl_probe_readyz pre-PR-3b body omits 4 keys -> rc=0 and all 4 vars stay unknown"
+else
+  no "#13702 wl_probe_readyz pre-PR-3b fallback wrong: got '$_wl13702_pre'"
+fi
+
+# (13702-d) Per-attempt reset: attempt 1 returns 502 with all 4 false (retryable), attempt 2 returns 000 -> all 4 reset to unknown
+printf '%s\n%s\n' \
+  '502|{"ready":false,"checks":{"workspaces_writable":false,"workspaces_populated":false,"worktrees_on_luks":false,"worktrees_writable":false,"transcripts_on_luks":false,"transcripts_writable":false}}' \
+  '000|' > "$WT_UNIT_DIR/seq.txt"
+rm -f "$WT_UNIT_DIR/seq.txt.idx"
+_wl13702_reset="$(
+  PATH="$WT_UNIT_DIR/bin:$PATH" \
+  WL_TEST_SEQ_FILE="$WT_UNIT_DIR/seq.txt" \
+  WORKSPACES_CANARY_ATTEMPTS=2 WORKSPACES_CANARY_INTERVAL_S=0 \
+  EMIT="$EMIT" bash -c '
+    . "$EMIT"
+    rc=0; wl_probe_readyz "http://127.0.0.1:3000/internal/readyz" 2>/dev/null || rc=$?
+    printf "rc=%s reason=%s wr=%s pop=%s wt_luks=%s wt_wr=%s tr_luks=%s tr_wr=%s\n" \
+      "$rc" "$WL_READYZ_REASON" "$WL_READYZ_WRITABLE" "$WL_READYZ_POPULATED" \
+      "${WL_READYZ_WORKTREES_ON_LUKS:-unset}" "${WL_READYZ_WORKTREES_WRITABLE:-unset}" \
+      "${WL_READYZ_TRANSCRIPTS_ON_LUKS:-unset}" "${WL_READYZ_TRANSCRIPTS_WRITABLE:-unset}"
+  '
+)"
+if [ "$_wl13702_reset" = "rc=1 reason=readyz_unreachable wr=unknown pop=unknown wt_luks=unknown wt_wr=unknown tr_luks=unknown tr_wr=unknown" ]; then
+  ok "#13702 wl_probe_readyz resets all 4 new WL_READYZ_* vars to unknown on every retry attempt (no cross-attempt bleed)"
+else
+  no "#13702 wl_probe_readyz per-attempt reset leaked stale booleans: got '$_wl13702_reset'"
+fi
+
+# (13702-e) End-to-end mon_run readyz_not_ready (worktrees_on_luks=false, /workspaces healthy):
+#           rc=3, FAIL log names all 4 readyz_* booleans, 0 heartbeats, Sentry JSON carries all 4 tags
+mon_prepare "$PROBE"; mkdir -p "$WSDIR/ws-a"; seed_count 1
+_sbody_13702="$MON_DIR/sentry-body-13702.json"
+mon_run LUKS_MONITOR_ASSERT_READYZ=1 \
+  MON_READYZ_CODE=503 \
+  MON_READYZ_BODY='{"ready":false,"checks":{"workspaces_writable":true,"workspaces_populated":true,"worktrees_on_luks":false,"worktrees_writable":true,"transcripts_on_luks":true,"transcripts_writable":false}}' \
+  MON_SENTRY_DSN="$EM_FAKE_DSN" \
+  MON_SENTRY_BODY_FILE="$_sbody_13702"
+if [ "$MON_RC" -eq 3 ] && [ "$(hbcnt)" -eq 0 ] \
+   && monOut 'FAIL (readyz_not_ready):' \
+   && monOut 'readyz_writable=true readyz_populated=true' \
+   && monOut 'readyz_worktrees_on_luks=false readyz_worktrees_writable=true readyz_transcripts_on_luks=true readyz_transcripts_writable=false'; then
+  ok "#13702 mon_run readyz_not_ready exits 3, pushes 0 heartbeats, and logs all 4 worktree/transcript LUKS booleans"
+else
+  no "#13702 mon_run readyz_not_ready wrong (rc=$MON_RC pushes=$(hbcnt)): ${MON_OUT:0:300}"
+fi
+if [ -s "$_sbody_13702" ] && jq -e '
+  .tags.feature == "workspaces-luks"
+  and .tags.op == "workspaces-luks-drift"
+  and .tags.reason == "readyz_not_ready"
+  and .tags.readyz_writable == "true"
+  and .tags.readyz_populated == "true"
+  and .tags.readyz_worktrees_on_luks == "false"
+  and .tags.readyz_worktrees_writable == "true"
+  and .tags.readyz_transcripts_on_luks == "true"
+  and .tags.readyz_transcripts_writable == "false"
+' "$_sbody_13702" >/dev/null 2>&1; then
+  ok "#13702 mon_run Sentry envelope JSON carries feature/op and all 4 scrubbed readyz_* worktree/transcript tags"
+else
+  no "#13702 mon_run Sentry envelope JSON missing or wrong: $(cat "$_sbody_13702" 2>/dev/null || echo '<absent>')"
+fi
+
+# (13702-f) End-to-end mon_run green run emits SOLEUR_WORKSPACES_READYZ with all 4 new booleans while preserving prefix anchor
+mon_prepare "$PROBE"; mkdir -p "$WSDIR/ws-a"; seed_count 1
+mon_run LUKS_MONITOR_ASSERT_READYZ=1 \
+  MON_READYZ_CODE=200 \
+  MON_READYZ_BODY='{"ready":true,"checks":{"workspaces_writable":true,"workspaces_populated":true,"worktrees_on_luks":true,"worktrees_writable":true,"transcripts_on_luks":true,"transcripts_writable":true}}'
+if [ "$MON_RC" -eq 0 ] \
+   && monOut '[luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true ' \
+   && monOut 'worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true'; then
+  ok "#13702 mon_run green SOLEUR_WORKSPACES_READYZ verdict line preserves anchor and surfaces all 4 worktree/transcript booleans"
+else
+  no "#13702 mon_run green SOLEUR_WORKSPACES_READYZ wrong (rc=$MON_RC): ${MON_OUT:0:300}"
+fi
+
+# (13702-g) Static pin (syntax-anchored): workspaces_luks_emit() body=printf template carries all 4 new readyz_* tags
+_missing_13702_tags=""
+for _t in readyz_worktrees_on_luks readyz_worktrees_writable readyz_transcripts_on_luks readyz_transcripts_writable; do
+  have '^[[:space:]]*body=\$\(printf.*'"\"$_t\":\"%s\"" "$EMIT" || _missing_13702_tags="$_missing_13702_tags $_t"
+done
+if [ -z "$_missing_13702_tags" ]; then
+  ok "#13702 workspaces-luks-emit.sh Sentry envelope printf template carries all 4 worktree/transcript readyz_* tags"
+else
+  no "#13702 workspaces-luks-emit.sh Sentry envelope printf template missing tag(s):$_missing_13702_tags"
+fi
+
+# (13702-h) Static pin (syntax-anchored on live die statement): workspaces-cutover.sh app_canary die line carries all 4 fields (CTO Ruling T2)
+if have '^[[:space:]]*die ".*populated=\$\{WL_READYZ_POPULATED\} worktrees_on_luks=\$\{WL_READYZ_WORKTREES_ON_LUKS:-unknown\} worktrees_writable=\$\{WL_READYZ_WORKTREES_WRITABLE:-unknown\} transcripts_on_luks=\$\{WL_READYZ_TRANSCRIPTS_ON_LUKS:-unknown\} transcripts_writable=\$\{WL_READYZ_TRANSCRIPTS_WRITABLE:-unknown\}' "$CUT"; then
+  ok "#13702 workspaces-cutover.sh app_canary live die statement surfaces all 4 WL_READYZ_* worktree/transcript fields"
+else
+  no "#13702 workspaces-cutover.sh app_canary live die statement missing 4 WL_READYZ_* worktree/transcript fields"
+fi
+
+# (13702-i) Behavioral pin: workspaces_luks_emit() defaults all 4 new readyz_* Sentry tags to "unknown" when WL_READYZ_* vars are unset
+mon_prepare "$PROBE"
+_sbody_13702_unk="$MON_DIR/sentry-body-13702-unk.json"
+env -u WL_READYZ_WORKTREES_ON_LUKS -u WL_READYZ_WORKTREES_WRITABLE -u WL_READYZ_TRANSCRIPTS_ON_LUKS -u WL_READYZ_TRANSCRIPTS_WRITABLE \
+  PATH="$MON_DIR/bin:$PATH" CALLS="$CALLS" MARKER_LOG="$MARKER_LOG" \
+  MON_SENTRY_DSN="$EM_FAKE_DSN" MON_SENTRY_BODY_FILE="$_sbody_13702_unk" \
+  WL_REASON=mapper_absent EMIT="$EMIT" \
+  bash -c '. "$EMIT"; workspaces_luks_emit' >/dev/null 2>&1 || true
+if [ -s "$_sbody_13702_unk" ] && jq -e '
+  .tags.readyz_worktrees_on_luks == "unknown"
+  and .tags.readyz_worktrees_writable == "unknown"
+  and .tags.readyz_transcripts_on_luks == "unknown"
+  and .tags.readyz_transcripts_writable == "unknown"
+' "$_sbody_13702_unk" >/dev/null 2>&1; then
+  ok "#13702 workspaces_luks_emit defaults all 4 readyz_* worktree/transcript Sentry tags to unknown when unset"
+else
+  no "#13702 workspaces_luks_emit unset default tags wrong: $(cat "$_sbody_13702_unk" 2>/dev/null || echo '<absent>')"
+fi
+
 # Anti-vacuity: an EXACT assertion count (deleting a block of cases, e.g. (t5)/(t6), must not leave the suite
 # green; adding one means moving the number). A host with a readable /etc/default/luks-monitor reports the
 # three emit-skip cases as one skip line, hence the adjustment.
-EXPECTED_PASSES=155
+EXPECTED_PASSES=168
 [ -r /etc/default/luks-monitor ] && EXPECTED_PASSES=$((EXPECTED_PASSES - 2))
 if [ "$passes" -ne "$EXPECTED_PASSES" ]; then no "count: ${passes} assertions passed, expected exactly ${EXPECTED_PASSES} — a block of cases was deleted or added without moving the number"; fi
 
@@ -976,7 +1207,7 @@ echo "=== luks-monitor.test.sh: ${passes} passed, ${fails} failed ==="
 # counting. It reports through printf + exit 1, never through no() (ADR-193), and its bound is the
 # literal on the line directly above the `if`, so guard-vacuity-floor can mutation-test it. Raise it
 # when adding rows.
-LUKS_MONITOR_MIN_PASS=89
+LUKS_MONITOR_MIN_PASS=166
 if [ "$passes" -lt "$LUKS_MONITOR_MIN_PASS" ]; then
   printf '[FATAL] luks-monitor.test.sh: only %s assertions passed (floor %s) — a case was dropped, stopped dispatching, or its verdict was discarded\n' "$passes" "$LUKS_MONITOR_MIN_PASS" >&2
   exit 1

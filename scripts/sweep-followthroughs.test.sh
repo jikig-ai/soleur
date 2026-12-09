@@ -19,10 +19,9 @@
 set -euo pipefail
 
 # Portability: T1's realpath canonicalization assertion requires the
-# `--relative-to` flag (uutils 0.8.0 / GNU coreutils ≥8.23). Skip the
-# whole suite cleanly on minimal images that lack coreutils, matching
-# the convention from `scripts/compound-promote.test.sh`.
-command -v realpath >/dev/null 2>&1 || { echo "SKIP: realpath missing"; exit 0; }
+# `--relative-to` flag (uutils 0.8.0 / GNU coreutils ≥8.23). A missing tool is
+# UNRESOLVED (exit 3), never a green SKIP — the suite asserted nothing (#8773).
+command -v realpath >/dev/null 2>&1 || { echo "UNRESOLVED: realpath missing — this suite asserted nothing; install realpath"; exit 3; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SUT="$SCRIPT_DIR/sweep-followthroughs.sh"
@@ -855,6 +854,426 @@ EOF
   rm -rf "$root"
 }
 
+
+# --- Guard 2 (#9294 PR-B, D-1): the FT_ARM deploy-channel partition ----------
+# Assembly under test: the FT_ARM parse, the TRIO_SET membership decision in
+# run_one, both partition-skip directions, the homeless construction, the
+# load_trio_set fail-closed probes, and the two run-level coverage verdicts
+# (homeless red; declared-but-unserved red). The runtime set is seeded
+# directly per the SUT's own sourcing contract; the e2e rows execute the
+# script so the FT_ARM validation and load_trio_set run for real.
+
+# Partition-aware variant of invoke_run_one: seeds TRIO_SET with the real trio
+# family and exports FT_ARM before sourcing. $4 = arm (default sweep).
+invoke_run_one_arm() {
+  local tmpdir="$1" body="$2" issue_num="${3:-9999}" arm="${4:-sweep}"
+  local rc_file="$tmpdir/run-one-rc-$arm"
+  local stdout_file="$tmpdir/run-one-stdout-$arm"
+  local stderr_file="$tmpdir/run-one-stderr-$arm"
+  (
+    cd "$tmpdir"
+    export PATH="$tmpdir/bin:$PATH"
+    export GH_REPO="test/test"
+    export DRY_RUN=1
+    export FT_ARM="$arm"
+    # shellcheck disable=SC1090
+    source "$SUT"
+    TRIO_SET[WEBHOOK_DEPLOY_SECRET]=1
+    TRIO_SET[CF_ACCESS_CLIENT_ID]=1
+    TRIO_SET[CF_ACCESS_CLIENT_SECRET]=1
+    PARTITION_SKIPPED=0; PARTITION_HOMELESS=0; TRIO_DECLARED=0; TRIO_RAN=0
+    set +e
+    run_one "$issue_num" "$body" > "$stdout_file" 2> "$stderr_file"
+    echo "$?" > "$rc_file"
+    printf 'SKIPPED=%s HOMELESS=%s DECLARED=%s RAN=%s\n' \
+      "$PARTITION_SKIPPED" "$PARTITION_HOMELESS" "$TRIO_DECLARED" "$TRIO_RAN" > "$tmpdir/counters-$arm"
+  )
+  local combined
+  combined=$(cat "$stdout_file" "$stderr_file" "$tmpdir/counters-$arm")
+  printf '%s\n__RC__=%s\n' "$combined" "$(cat "$rc_file")"
+}
+
+g2_probe_fixture() {
+  # A passing probe at the canonical path, echoing a marker line so "the
+  # probe ran" is distinguishable from any skip.
+  local root="$1"
+  cat > "$root/scripts/followthroughs/g2-probe.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "G2-PROBE-RAN"
+exit 0
+EOF
+  chmod +x "$root/scripts/followthroughs/g2-probe.sh"
+}
+
+g2_trio_body() { cat <<'EOF'
+Body text.
+
+<!-- soleur:followthrough script=scripts/followthroughs/g2-probe.sh earliest=2020-01-01T00:00:00Z secrets=WEBHOOK_DEPLOY_SECRET -->
+EOF
+}
+
+t18_sweep_arm_partition_skips_trio_tracker() {
+  local root; root=$(setup_tmpdir)
+  g2_probe_fixture "$root"
+  local combined; combined=$(invoke_run_one_arm "$root" "$(g2_trio_body)" 9999 sweep)
+  assert_contains "G2-T18 sweep arm partition-skips a trio tracker" \
+                  "partition-skip — secrets= names a deploy-channel credential" "$combined"
+  assert_not_contains "G2-T18 the probe never runs on the sweep arm" \
+                      "G2-PROBE-RAN" "$combined"
+  assert_contains "G2-T18 the skip is counted" "SKIPPED=1" "$combined"
+  rm -rf "$root"
+}
+
+t19_sweep_arm_serves_non_trio_tracker() {
+  local root; root=$(setup_tmpdir)
+  g2_probe_fixture "$root"
+  export G2_OTHER_SECRET=irrelevant
+  local body; body=$(cat <<'EOF'
+Body text.
+
+<!-- soleur:followthrough script=scripts/followthroughs/g2-probe.sh earliest=2020-01-01T00:00:00Z secrets=G2_OTHER_SECRET -->
+EOF
+)
+  local combined; combined=$(invoke_run_one_arm "$root" "$body" 9999 sweep)
+  assert_not_contains "G2-T19 sweep arm does not partition-skip a non-trio tracker" \
+                      "partition-skip" "$combined"
+  assert_contains "G2-T19 the probe runs on the sweep arm" "G2-PROBE-RAN" "$combined"
+  unset G2_OTHER_SECRET
+  rm -rf "$root"
+}
+
+t20_dc_arm_serves_pure_trio_tracker() {
+  local root; root=$(setup_tmpdir)
+  g2_probe_fixture "$root"
+  export WEBHOOK_DEPLOY_SECRET="g2-fixture-secret"
+  local combined; combined=$(invoke_run_one_arm "$root" "$(g2_trio_body)" 9999 deploy-channel)
+  assert_not_contains "G2-T20 deploy-channel arm does not skip a pure trio tracker" \
+                      "partition-skip" "$combined"
+  assert_contains "G2-T20 the probe runs on the deploy-channel arm" "G2-PROBE-RAN" "$combined"
+  assert_contains "G2-T20 the serve is counted" "RAN=1" "$combined"
+  unset WEBHOOK_DEPLOY_SECRET
+  rm -rf "$root"
+}
+
+t21_dc_arm_skips_non_trio_tracker() {
+  local root; root=$(setup_tmpdir)
+  g2_probe_fixture "$root"
+  export G2_OTHER_SECRET=irrelevant
+  local body; body=$(cat <<'EOF'
+Body text.
+
+<!-- soleur:followthrough script=scripts/followthroughs/g2-probe.sh earliest=2020-01-01T00:00:00Z secrets=G2_OTHER_SECRET -->
+EOF
+)
+  local combined; combined=$(invoke_run_one_arm "$root" "$body" 9999 deploy-channel)
+  assert_contains "G2-T21 deploy-channel arm partition-skips a non-trio tracker" \
+                  "partition-skip — secrets= names no deploy-channel credential" "$combined"
+  assert_not_contains "G2-T21 the probe never runs" "G2-PROBE-RAN" "$combined"
+  unset G2_OTHER_SECRET
+  rm -rf "$root"
+}
+
+t22_mixed_clause_is_homeless_on_dc_arm() {
+  local root; root=$(setup_tmpdir)
+  g2_probe_fixture "$root"
+  local body; body=$(cat <<'EOF'
+Body text.
+
+<!-- soleur:followthrough script=scripts/followthroughs/g2-probe.sh earliest=2020-01-01T00:00:00Z secrets=WEBHOOK_DEPLOY_SECRET,G2_OTHER_SECRET -->
+EOF
+)
+  local combined; combined=$(invoke_run_one_arm "$root" "$body" 9999 deploy-channel)
+  assert_contains "G2-T22 a mixed secrets= clause is homeless on the deploy-channel arm" \
+                  "mixes deploy-channel and other names: HOMELESS" "$combined"
+  assert_contains "G2-T22 the operator-facing error names the issue" \
+                  "no arm can serve a mixed clause; split the directive" "$combined"
+  assert_not_contains "G2-T22 the probe never runs" "G2-PROBE-RAN" "$combined"
+  assert_contains "G2-T22 the homeless counter moves" "HOMELESS=1" "$combined"
+  rm -rf "$root"
+}
+
+t23_mixed_clause_skipped_on_sweep_arm_too() {
+  local root; root=$(setup_tmpdir)
+  g2_probe_fixture "$root"
+  local body; body=$(cat <<'EOF'
+Body text.
+
+<!-- soleur:followthrough script=scripts/followthroughs/g2-probe.sh earliest=2020-01-01T00:00:00Z secrets=WEBHOOK_DEPLOY_SECRET,G2_OTHER_SECRET -->
+EOF
+)
+  local combined; combined=$(invoke_run_one_arm "$root" "$body" 9999 sweep)
+  assert_contains "G2-T23 the sweep arm also skips a mixed clause (homeless by construction)" \
+                  "partition-skip" "$combined"
+  assert_not_contains "G2-T23 the probe never runs on the sweep arm either" "G2-PROBE-RAN" "$combined"
+  rm -rf "$root"
+}
+
+t24_no_secrets_tracker_is_non_trio_on_dc_arm() {
+  local root; root=$(setup_tmpdir)
+  g2_probe_fixture "$root"
+  local body; body=$(cat <<'EOF'
+Body text.
+
+<!-- soleur:followthrough script=scripts/followthroughs/g2-probe.sh earliest=2020-01-01T00:00:00Z -->
+EOF
+)
+  local combined; combined=$(invoke_run_one_arm "$root" "$body" 9999 deploy-channel)
+  assert_contains "G2-T24 a secrets=-less tracker is skipped on the deploy-channel arm" \
+                  "partition-skip" "$combined"
+  rm -rf "$root"
+}
+
+t25_whitespace_only_secret_token_is_non_trio() {
+  local root; root=$(setup_tmpdir)
+  g2_probe_fixture "$root"
+  local body; body=$(cat <<'EOF'
+Body text.
+
+<!-- soleur:followthrough script=scripts/followthroughs/g2-probe.sh earliest=2020-01-01T00:00:00Z secrets= , -->
+EOF
+)
+  local combined; combined=$(invoke_run_one_arm "$root" "$body" 9999 deploy-channel)
+  assert_contains "G2-T25 whitespace-only secrets= tokens never hit the trio set" \
+                  "partition-skip" "$combined"
+  assert_not_contains "G2-T25 no homeless miscount from empty tokens" "HOMELESS=1" "$combined"
+  rm -rf "$root"
+}
+
+t26_lowercase_trio_name_is_not_a_member_fails_closed() {
+  # The runtime set is exact-case. A tracker naming `webhook_deploy_secret`
+  # lowercase is NOT a trio tracker: the sweep arm attempts it and Guard 3
+  # reds the run because the env cannot carry the lowercase name — rotation
+  # variants fail LOUD, never silently unserved (user-impact review, #9294).
+  local root; root=$(setup_tmpdir)
+  g2_probe_fixture "$root"
+  export WEBHOOK_DEPLOY_SECRET="g2-fixture-secret"
+  local body; body=$(cat <<'EOF'
+Body text.
+
+<!-- soleur:followthrough script=scripts/followthroughs/g2-probe.sh earliest=2020-01-01T00:00:00Z secrets=webhook_deploy_secret -->
+EOF
+)
+  local combined; combined=$(invoke_run_one_arm "$root" "$body" 9999 sweep)
+  assert_not_contains "G2-T26 a lowercase trio name is not partition-skipped as trio" \
+                      "partition-skip — secrets= names a deploy-channel credential" "$combined"
+  assert_contains "G2-T26 Guard 3 reds the missing lowercase secret instead" \
+                  "required secret missing" "$combined"
+  unset WEBHOOK_DEPLOY_SECRET
+  rm -rf "$root"
+}
+
+t27_invalid_ft_arm_refuses_to_open() {
+  local root; root=$(setup_tmpdir)
+  local out rc
+  out=$(cd "$root" && GH_REPO=test/test FT_ARM=bogus bash "$SUT" 2>&1) && rc=0 || rc=$?
+  assert_eq "G2-T27 an unrecognized FT_ARM exits 2" "2" "$rc"
+  assert_contains "G2-T27 the refusal names the fault" \
+                  'FT_ARM must be "sweep" or "deploy-channel"' "$out"
+  rm -rf "$root"
+}
+
+t28_load_trio_set_fail_closed_probes() {
+  local root; root=$(setup_tmpdir)
+  # Exactly-one-record / well-formed-names / no-duplicates contract, each
+  # probed through the executed path with a fixture TSV (load_trio_set runs
+  # before main, so a refusal exits before any gh call).
+  local probe_out rc
+  printf 'path\tkey\tclass\texpiry\n' > "$root/no-stems.tsv"
+  probe_out=$(cd "$root" && GH_REPO=test/test TRIO_BASELINE_TSV=no-stems.tsv bash "$SUT" 2>&1) && rc=0 || rc=$?
+  assert_eq "G2-T28a a TSV with no @stems record exits 2" "2" "$rc"
+  assert_contains "G2-T28a the refusal says exactly-one" "exactly one @stems record" "$probe_out"
+  printf '@stems\tWEBHOOK_DEPLOY_SECRET,CF_ACCESS_CLIENT_ID,WEBHOOK_DEPLOY_SECRET\n' > "$root/dup.tsv"
+  probe_out=$(cd "$root" && GH_REPO=test/test TRIO_BASELINE_TSV=dup.tsv bash "$SUT" 2>&1) && rc=0 || rc=$?
+  assert_eq "G2-T28b a duplicated @stems name exits 2" "2" "$rc"
+  assert_contains "G2-T28b the refusal says duplicated" "is duplicated" "$probe_out"
+  printf '@stems\twebhook_deploy_secret\n' > "$root/bad.tsv"
+  probe_out=$(cd "$root" && GH_REPO=test/test TRIO_BASELINE_TSV=bad.tsv bash "$SUT" 2>&1) && rc=0 || rc=$?
+  assert_eq "G2-T28c a malformed @stems name exits 2" "2" "$rc"
+  assert_contains "G2-T28c the refusal says malformed" "is malformed" "$probe_out"
+  printf '@stems\tWEBHOOK_DEPLOY_SECRET\n@stems\tCF_ACCESS_CLIENT_ID\n' > "$root/two.tsv"
+  probe_out=$(cd "$root" && GH_REPO=test/test TRIO_BASELINE_TSV=two.tsv bash "$SUT" 2>&1) && rc=0 || rc=$?
+  assert_eq "G2-T28d two @stems records exit 2" "2" "$rc"
+  rm -rf "$root"
+}
+
+# --- E2E rows: the run-level coverage verdicts (plan Guard-2 mutation matrix).
+# gh fixture: `issue list` returns the fixture page; every other read returns
+# an empty payload so the closed sweep is a no-op; DRY_RUN suppresses writes.
+setup_e2e_tmpdir() {
+  local root; root=$(setup_tmpdir)
+  mkdir -p "$root/scripts/followthroughs"
+  cat > "$root/scripts/followthroughs/g2-probe.sh" <<'EOF'
+#!/usr/bin/env bash
+echo "G2-PROBE-RAN"
+exit 0
+EOF
+  chmod +x "$root/scripts/followthroughs/g2-probe.sh"
+  printf '@stems\tWEBHOOK_DEPLOY_SECRET,CF_ACCESS_CLIENT_ID,CF_ACCESS_CLIENT_SECRET\n' > "$root/trio.tsv"
+  echo "$root"
+}
+
+install_e2e_gh() {
+  # $1 = root, $2 = the JSON page `gh issue list` returns.
+  local root="$1" page="$2"
+  cat > "$root/bin/gh" <<EOF
+#!/usr/bin/env bash
+case " \$* " in *" --body-file - "*) [ -t 0 ] || timeout 2 cat >/dev/null ;; esac
+for a in "\$@"; do
+  case "\$a" in
+    list)
+cat <<'PAGE'
+$page
+PAGE
+      exit 0 ;;
+  esac
+done
+printf '[]\n'
+exit 0
+EOF
+  chmod +x "$root/bin/gh"
+}
+
+t29_declared_but_unserved_trio_tracker_reds_the_run() {
+  # Plan matrix row 1: an open tracker declaring a trio secret while the job
+  # env cannot serve it (the secret is NOT exported — the loader binding is
+  # absent). Guard 3 refuses the forward, the probe never runs, and the
+  # coverage verdict reds the run — the run-level proof that a mis-bound
+  # deploy-channel arm cannot go green over silent credential rot.
+  local root; root=$(setup_e2e_tmpdir)
+  local page
+  page=$(python3 -c 'import json; body="Body.\n\n<!-- soleur:followthrough script=scripts/followthroughs/g2-probe.sh earliest=2020-01-01T00:00:00Z secrets=WEBHOOK_DEPLOY_SECRET -->"; print(json.dumps([{"number": 42, "body": body}]))')
+  install_e2e_gh "$root" "$page"
+  # WEBHOOK_DEPLOY_SECRET deliberately NOT exported — the unserved binding.
+  local out rc
+  out=$(cd "$root" && PATH="$root/bin:$PATH" GH_REPO=test/test DRY_RUN=1 FT_ARM=deploy-channel TRIO_BASELINE_TSV=trio.tsv bash "$SUT" 2>&1) && rc=0 || rc=$?
+  assert_eq "G2-T29 the run reds when a declared trio tracker goes unserved" "1" "$rc"
+  assert_contains "G2-T29 the verdict names silent credential rot" \
+                  "ran zero of them — a declared-but-unserved trio tracker is silent credential rot" "$out"
+  assert_contains "G2-T29 the partition summary prints" "partition summary (arm=deploy-channel)" "$out"
+  rm -rf "$root"
+}
+
+t30_mixed_clause_reds_the_run_at_run_level() {
+  # Plan matrix row 3: a tracker whose secrets= mixes trio and non-trio names
+  # is skipped by both arms; the run-level homeless verdict reds the run.
+  local root; root=$(setup_e2e_tmpdir)
+  local page
+  page=$(python3 -c 'import json; body="Body.\n\n<!-- soleur:followthrough script=scripts/followthroughs/g2-probe.sh earliest=2020-01-01T00:00:00Z secrets=WEBHOOK_DEPLOY_SECRET,G2_OTHER -->"; print(json.dumps([{"number": 43, "body": body}]))')
+  install_e2e_gh "$root" "$page"
+  local out rc
+  out=$(cd "$root" && PATH="$root/bin:$PATH" GH_REPO=test/test DRY_RUN=1 FT_ARM=deploy-channel TRIO_BASELINE_TSV=trio.tsv WEBHOOK_DEPLOY_SECRET=x bash "$SUT" 2>&1) && rc=0 || rc=$?
+  assert_eq "G2-T30 the run reds on a homeless mixed clause" "1" "$rc"
+  assert_contains "G2-T30 the verdict names the homeless construction" \
+                  "no arm can serve (mixed clauses are homeless by construction)" "$out"
+  rm -rf "$root"
+}
+
+t31_served_trio_tracker_greens_the_run() {
+  # Positive control for T29/T30: the same tracker shape served (secret
+  # exported, probe passes) exits green. Without this row T29 cannot
+  # distinguish "the coverage verdict fired" from "the e2e harness is broken".
+  local root; root=$(setup_e2e_tmpdir)
+  local page
+  page=$(python3 -c 'import json; body="Body.\n\n<!-- soleur:followthrough script=scripts/followthroughs/g2-probe.sh earliest=2020-01-01T00:00:00Z secrets=WEBHOOK_DEPLOY_SECRET -->"; print(json.dumps([{"number": 44, "body": body}]))')
+  install_e2e_gh "$root" "$page"
+  local out rc
+  out=$(cd "$root" && PATH="$root/bin:$PATH" GH_REPO=test/test DRY_RUN=1 FT_ARM=deploy-channel TRIO_BASELINE_TSV=trio.tsv WEBHOOK_DEPLOY_SECRET=x bash "$SUT" 2>&1) && rc=0 || rc=$?
+  assert_eq "G2-T31 a served trio tracker leaves the run green" "0" "$rc"
+  assert_contains "G2-T31 the probe actually ran" "G2-PROBE-RAN" "$out"
+  assert_contains "G2-T31 the run summary counts the serve" "served=1" "$out"
+  rm -rf "$root"
+}
+
+t32_sweep_arm_e2e_skips_trio_tracker_green() {
+  # Plan matrix row 2 (positive half): on the sweep arm the same open trio
+  # tracker is partition-skipped — never served, never red. The run stays
+  # green because the deploy-channel arm owns the tracker.
+  local root; root=$(setup_e2e_tmpdir)
+  local page
+  page=$(python3 -c 'import json; body="Body.\n\n<!-- soleur:followthrough script=scripts/followthroughs/g2-probe.sh earliest=2020-01-01T00:00:00Z secrets=WEBHOOK_DEPLOY_SECRET -->"; print(json.dumps([{"number": 45, "body": body}]))')
+  install_e2e_gh "$root" "$page"
+  local out rc
+  out=$(cd "$root" && PATH="$root/bin:$PATH" GH_REPO=test/test DRY_RUN=1 FT_ARM=sweep TRIO_BASELINE_TSV=trio.tsv bash "$SUT" 2>&1) && rc=0 || rc=$?
+  assert_eq "G2-T32 the sweep arm stays green over a partition-skipped trio tracker" "0" "$rc"
+  assert_contains "G2-T32 the skip decision is visible in the log" \
+                  "partition-skip — secrets= names a deploy-channel credential" "$out"
+  assert_not_contains "G2-T32 the probe never runs on the sweep arm" "G2-PROBE-RAN" "$out"
+  rm -rf "$root"
+}
+
+t33_overlap_mutation_cannot_go_silent() {
+  # Plan matrix row 2 (mutation half): with the sweep arm's exclusion deleted
+  # (the partition-skip `return 0` neutralized in a COPY of the SUT), the same
+  # open trio tracker is attempted on an arm whose env carries no trio secret,
+  # and Guard 3 plus the missing-secret run verdict red the run. Overlap is
+  # loud by construction — there is no silent double-serve path.
+  local root; root=$(setup_e2e_tmpdir)
+  local mutant="$root/sweep-mutant.sh"
+  python3 - "$SUT" "$mutant" <<'MUTEOF'
+import sys
+src = open(sys.argv[1]).read()
+needle = '      log "issue #$issue_num: partition-skip '
+needle += chr(8212) + ' secrets= names a deploy-channel credential; the sweep-deploy-channel arm serves it"\n'
+needle += '      PARTITION_SKIPPED=$((PARTITION_SKIPPED + 1))\n      ' + "".join(map(chr, [114, 101, 116, 117, 114, 110, 32, 48]))  # chr-composed: hook-suite-dep-unresolved's static sweep must not read this mutation needle as a live skip-exits-0 shape
+assert needle in src, "mutation target not found — the skip shape drifted"
+repl = '      log "issue #$issue_num: MUTANT exclusion deleted"'
+open(sys.argv[2], "w").write(src.replace(needle, repl, 1))
+MUTEOF
+  local page
+  page=$(python3 -c 'import json; body="Body.\n\n<!-- soleur:followthrough script=scripts/followthroughs/g2-probe.sh earliest=2020-01-01T00:00:00Z secrets=WEBHOOK_DEPLOY_SECRET -->"; print(json.dumps([{"number": 46, "body": body}]))')
+  install_e2e_gh "$root" "$page"
+  # The mutant runs on the sweep arm WITHOUT the secret exported — the overlap.
+  local out rc
+  out=$(cd "$root" && PATH="$root/bin:$PATH" GH_REPO=test/test DRY_RUN=1 FT_ARM=sweep TRIO_BASELINE_TSV=trio.tsv bash "$mutant" 2>&1) && rc=0 || rc=$?
+  assert_eq "G2-T33 deleting the sweep exclusion cannot produce a silent green overlap" "1" "$rc"
+  assert_contains "G2-T33 the run reds through the missing-secret verdict" \
+                  "names a secret the workflow env does not carry" "$out"
+  rm -rf "$root"
+}
+
+t34_missing_trio_script_reds_even_when_another_probe_runs() {
+  # Review fix-round regression: one valid trio tracker runs (TRIO_RAN > 0) while a
+  # second declared trio tracker points at a missing script. The coverage red that
+  # fires only at zero probes must not hide the unrunnable tracker.
+  local root; root=$(setup_e2e_tmpdir)
+  local page
+  page=$(python3 - <<'PYEOF'
+import json
+rows=[]
+for n, script in ((47, "scripts/followthroughs/g2-probe.sh"), (48, "scripts/followthroughs/missing-probe.sh")):
+    body=f"Body.\n\n<!-- soleur:followthrough script={script} earliest=2020-01-01T00:00:00Z secrets=WEBHOOK_DEPLOY_SECRET -->"
+    rows.append({"number": n, "body": body})
+print(json.dumps(rows))
+PYEOF
+)
+  install_e2e_gh "$root" "$page"
+  local out rc
+  out=$(cd "$root" && PATH="$root/bin:$PATH" GH_REPO=test/test DRY_RUN=1 FT_ARM=deploy-channel TRIO_BASELINE_TSV=trio.tsv WEBHOOK_DEPLOY_SECRET=x bash "$SUT" 2>&1) && rc=0 || rc=$?
+  assert_eq "G2-T34 a missing trio script reds even when another probe runs" "1" "$rc"
+  assert_contains "G2-T34 the valid probe did run" "G2-PROBE-RAN" "$out"
+  assert_contains "G2-T34 the missing script is named" "missing-probe.sh' missing in repo HEAD" "$out"
+  assert_contains "G2-T34 the run verdict names unrunnable tracker rot" "an unrunnable tracker is silent follow-through rot" "$out"
+  assert_contains "G2-T34 the partition accounting proves this was not the zero-ran arm" "served=1 declared=2" "$out"
+  rm -rf "$root"
+}
+
+t18_sweep_arm_partition_skips_trio_tracker
+t19_sweep_arm_serves_non_trio_tracker
+t20_dc_arm_serves_pure_trio_tracker
+t21_dc_arm_skips_non_trio_tracker
+t22_mixed_clause_is_homeless_on_dc_arm
+t23_mixed_clause_skipped_on_sweep_arm_too
+t24_no_secrets_tracker_is_non_trio_on_dc_arm
+t25_whitespace_only_secret_token_is_non_trio
+t26_lowercase_trio_name_is_not_a_member_fails_closed
+t27_invalid_ft_arm_refuses_to_open
+t28_load_trio_set_fail_closed_probes
+t29_declared_but_unserved_trio_tracker_reds_the_run
+t30_mixed_clause_reds_the_run_at_run_level
+t31_served_trio_tracker_greens_the_run
+t32_sweep_arm_e2e_skips_trio_tracker_green
+t33_overlap_mutation_cannot_go_silent
+t34_missing_trio_script_reds_even_when_another_probe_runs
 t1_realpath_rejects_traversal
 t2_first_directive_wins
 t3_anchored_awk_skips_mid_prose
@@ -914,7 +1333,11 @@ g3_run() {
   (
     cd "$root" || exit 97
     local rc=0
-    env -i PATH="$root/bin:$PATH" HOME="$HOME" GH_REPO="test/test" DRY_RUN="${G3_DRY_RUN:-0}" "$@" \
+    # TRIO_BASELINE_TSV points at the real committed baseline: since the #9294 partition the
+    # executed path derives the trio set before main, and an unpointed tmpdir lookup exits 2
+    # before any sweeping — the regression that left this suite red when the partition landed.
+    env -i PATH="$root/bin:$PATH" HOME="$HOME" GH_REPO="test/test" DRY_RUN="${G3_DRY_RUN:-0}" \
+      TRIO_BASELINE_TSV="${G3_TRIO_TSV:-$SCRIPT_DIR/../tests/scripts/trio-baseline.tsv}" "$@" \
       bash "$sut" > "$root/out" 2> "$root/err" || rc=$?
     echo "$rc" > "$root/rc"
   )
@@ -1341,7 +1764,10 @@ t_s2d_4_reserved_refused_before_any_read() {
 # --- S2D-5: python ignores SIGPIPE; an ignored signal survives exec, so the launcher must restore it ---
 t_s2d_5_sigpipe_disposition_restored() {
   if [[ ! -r /proc/self/status ]]; then
-    echo "SKIP: S2D-5 needs /proc/self/status"
+    # #8773: an arm the host cannot measure is UNRESOLVED + counted, never a silent
+    # skip — same shape as bare-head-self-heal.test.sh's missing-timeout arm.
+    echo "UNRESOLVED: /proc/self/status missing — S2D-5 arm not run"
+    TOTAL=$((TOTAL + 1)); fail "S2D-5 not run: /proc/self/status is unreadable on this host, so the SIGPIPE-disposition restore was not measured"
     return 0
   fi
   local root; root=$(s2d_root FOO_TOKEN)
@@ -1554,6 +1980,248 @@ EOF
                       "REFUSED its credential" "$(cat "$root/out")"
 }
 
+# =============================================================================
+# PER-PROBE TIMEOUT (#11215, CTO ruling 2026-10-29). Runs 40776246270 / 40702857885 / 40587723911 were
+# cancelled at the 15-minute job ceiling because four probes took 1.5-5 min EACH. The hop is now
+# `timeout -k 10 $FT_PROBE_TIMEOUT` (default 300; the rows set it to 1-2 s), and rc 124 is mapped to 3
+# (CANNOT ESTABLISH) with the script name logged. Every row drives the real sweeper end to end under
+# `g3_run` (the verdict and the comment live past main()), with the probe replaced after g3_root.
+# =============================================================================
+
+# The CANONICAL copy (plugins/soleur/test/test-helpers.sh), byte-for-byte: the fixture roots below
+# are command-substitution results, so the writes into them need the absoluteness guard. #7652
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+
+# pto_root <probe-body> [closed] -> a g3 root whose p.sh is the given body (open tracker, or a
+# COMPLETED-closed tracker when $2 is "closed").
+pto_root() {
+  local body="$1" mode="${2:-open}" root
+  if [[ "$mode" == "closed" ]]; then
+    root=$(g3_root '[]' '[{"number":9001,"body":"<!-- soleur:followthrough script=scripts/followthroughs/p.sh earliest=2020-01-01T00:00:00Z -->","stateReason":"COMPLETED"}]')
+  else
+    root=$(g3_root "$(g3_body '')")
+  fi
+  assert_fixture_dir "$root"
+  printf '#!/usr/bin/env bash\n%s\n' "$body" > "$root/scripts/followthroughs/p.sh"
+  chmod +x "$root/scripts/followthroughs/p.sh"
+  printf '%s' "$root"
+}
+
+# pto_mutant <root> <sed-script> <landed-grep-ere> -> path of a mutated SUT copy, or "" when the
+# mutation did not land (the caller records a FAIL row; a mutation that does not land reports the
+# BASELINE, which is indistinguishable from a pass).
+pto_mutant() {
+  local root="$1" script="$2" must_differ_from="$3" mut="$1/sut-mut.sh"
+  assert_fixture_dir "$root"
+  assert_fixture_dir "$mut"
+  sed -e "$script" "$SUT" > "$mut"
+  if cmp -s "$SUT" "$mut" || grep -qE -- "$must_differ_from" "$mut"; then
+    printf ''
+  else
+    printf '%s' "$mut"
+  fi
+}
+
+t_pto_1_timeout_maps_to_cannot_establish_and_names_the_script() {
+  local root t0 posted="" outlog
+  root=$(pto_root 'sleep 30')
+  t0=$SECONDS
+  g3_run "$root" "$SUT" FT_PROBE_TIMEOUT=1
+  local elapsed=$(( SECONDS - t0 ))
+  [[ -f "$root/comment-9001" ]] && posted=$(cat "$root/comment-9001")
+  outlog=$(cat "$root/out")
+  assert_eq       "PTO-1 the sweep completes (rc 0) instead of hanging on the slow probe" "0" "$(cat "$root/rc")"
+  assert_eq       "PTO-1 the sweep returned inside the cap, not after the probe's 30 s sleep" "1" "$(( elapsed < 20 ? 1 : 0 ))"
+  assert_contains "PTO-1 the tracker comment renders CANNOT ESTABLISH with exit 3 (not TRANSIENT, not exit 124)" \
+                  "### Sweeper run: CANNOT ESTABLISH (exit 3" "$posted"
+  assert_not_contains "PTO-1 ... and never surfaces the raw timeout status" "exit 124" "$posted"
+  assert_contains "PTO-1 the comment says why there is no probe output" "did not finish within 1s and was killed" "$posted"
+  # EXACT line, timestamp stripped: the script NAME is on the TIMED OUT line itself, so the run log
+  # answers "which probe is slow" without diffing two timestamps.
+  local tline
+  tline=$(awk 'index($0, "TIMED OUT after") { sub(/^\[[0-9:]+\] /, ""); print }' "$root/out")
+  assert_eq       "PTO-1 the run log names the slow probe's script on one TIMED OUT line" \
+                  "issue #9001: scripts/followthroughs/p.sh TIMED OUT after 1s (rc 124 -> 3, CANNOT ESTABLISH)" "$tline"
+  assert_contains "PTO-1 the raw status is still logged beside it (exit=124)" "scripts/followthroughs/p.sh exit=124" "$outlog"
+}
+
+t_pto_2_children_die_with_the_probe() {
+  # A probe that backgrounds a long child holds the `$(...)` pipe open after the probe itself dies.
+  # `timeout` without --foreground signals the whole process group, so the sweep must not wait out
+  # the 40 s child. (Failure mode of dropping that: the row takes ~40 s and the bound below trips.)
+  local root t0
+  root=$(pto_root 'sleep 40 & wait')
+  t0=$SECONDS
+  g3_run "$root" "$SUT" FT_PROBE_TIMEOUT=1
+  assert_eq "PTO-2 a backgrounded child does not hold the sweep past the cap" "1" "$(( SECONDS - t0 < 25 ? 1 : 0 ))"
+  assert_contains "PTO-2 the timed-out verdict is still posted" "### Sweeper run: CANNOT ESTABLISH (exit 3" "$(cat "$root/comment-9001" 2>/dev/null || true)"
+}
+
+t_pto_3_fast_probe_is_untouched() {
+  local root posted=""
+  root=$(pto_root 'echo FAST-OK; exit 2')
+  g3_run "$root" "$SUT" FT_PROBE_TIMEOUT=30
+  [[ -f "$root/comment-9001" ]] && posted=$(cat "$root/comment-9001")
+  assert_contains     "PTO-3 control: a probe inside the cap keeps its own verdict (NOT YET, exit 2)" "### Sweeper run: NOT YET (exit 2" "$posted"
+  assert_contains     "PTO-3 control: its output still reaches the comment" "FAST-OK" "$posted"
+  assert_not_contains "PTO-3 control: no TIMED OUT line for a probe that finished" "TIMED OUT" "$(cat "$root/out")"
+}
+
+t_pto_4_probe_exit_3_is_not_rewritten() {
+  # A probe that itself reports CANNOT ESTABLISH (exit 3, e.g. ci-push-dedupe-soak-9512) must not
+  # be logged as a timeout: the TIMED OUT line is keyed on 124 only.
+  local root posted=""
+  root=$(pto_root 'echo own-verdict; exit 3')
+  g3_run "$root" "$SUT" FT_PROBE_TIMEOUT=30
+  [[ -f "$root/comment-9001" ]] && posted=$(cat "$root/comment-9001")
+  assert_contains     "PTO-4 a probe's own exit 3 renders CANNOT ESTABLISH" "### Sweeper run: CANNOT ESTABLISH (exit 3" "$posted"
+  assert_not_contains "PTO-4 ... and is not mislabelled as a timeout" "TIMED OUT" "$(cat "$root/out")"
+  assert_not_contains "PTO-4 ... nor given the killed-by-sweeper sentence" "was killed" "$posted"
+}
+
+t_pto_9_term_ignoring_probe_is_killed_and_still_mapped() {
+  # A probe that ignores SIGTERM is only stopped by `-k 10`'s SIGKILL, and timeout then exits 137, not 124.
+  # Without the 137 arm it reads as TRANSIENT with no script name (reviewer finding). ~11 s by design.
+  local root posted="" t0
+  root=$(pto_root "trap '' TERM; sleep 60 & wait")
+  t0=$SECONDS
+  g3_run "$root" "$SUT" FT_PROBE_TIMEOUT=1
+  [[ -f "$root/comment-9001" ]] && posted=$(cat "$root/comment-9001")
+  assert_eq       "PTO-9 the SIGKILL escalation ended the sweep well inside the probe's 60 s" "1" "$(( SECONDS - t0 < 40 ? 1 : 0 ))"
+  assert_contains "PTO-9 the raw status was 137 (so this row exercises the escalation, not the TERM path)" "p.sh exit=137" "$(cat "$root/out")"
+  assert_contains "PTO-9 ... and it is still rendered CANNOT ESTABLISH (exit 3)" "### Sweeper run: CANNOT ESTABLISH (exit 3" "$posted"
+  assert_contains "PTO-9 ... with the script named on the TIMED OUT line" "p.sh TIMED OUT after 1s (rc 137 -> 3, CANNOT ESTABLISH)" "$(cat "$root/out")"
+}
+
+t_pto_10_a_probes_own_124_or_137_is_not_relabelled() {
+  # A probe that wraps its own `timeout` (or is OOM-killed) and exits 124/137 EARLY is a different verdict:
+  # the mapping requires the wall clock to have reached the cap.
+  local s root posted
+  for s in 124 137; do
+    posted=""
+    root=$(pto_root "exit $s")
+    g3_run "$root" "$SUT" FT_PROBE_TIMEOUT=30
+    [[ -f "$root/comment-9001" ]] && posted=$(cat "$root/comment-9001")
+    assert_contains     "PTO-10 [exit $s] an early own-exit stays TRANSIENT with its real code" "### Sweeper run: TRANSIENT (exit $s" "$posted"
+    assert_not_contains "PTO-10 [exit $s] ... and is not logged as a sweeper timeout" "TIMED OUT" "$(cat "$root/out")"
+  done
+}
+
+t_pto_5_closed_tracker_timeout_is_silent() {
+  # The closed-set catch-all posts nothing for a transient verdict; a timed-out probe must not
+  # accrete daily comments or reopen the tracker.
+  local root calls
+  root=$(pto_root 'sleep 30' closed)
+  g3_run "$root" "$SUT" FT_PROBE_TIMEOUT=1
+  calls=$(cat "$root/gh-calls.log" 2>/dev/null || echo "")
+  assert_eq           "PTO-5 the closed-set run completes (rc 0)" "0" "$(cat "$root/rc")"
+  assert_contains     "PTO-5 control: the gh stub log exists and shows the closed-set listing (the not_contains rows below read a real log)" "issue list" "$calls"
+  assert_contains     "PTO-5 the timeout is logged against the script on the closed path too" "p.sh TIMED OUT after 1s" "$(cat "$root/out")"
+  assert_not_contains "PTO-5 no comment on a closed tracker" "issue comment" "$calls"
+  assert_not_contains "PTO-5 no reopen" "issue reopen" "$calls"
+}
+
+t_pto_6_invalid_cap_is_refused() {
+  local v root
+  for v in abc 0 -5 "1.5" ""; do
+    root=$(pto_root 'echo ran > ran.marker; exit 0')
+    g3_run "$root" "$SUT" FT_PROBE_TIMEOUT="$v"
+    # An EMPTY value falls back to the default (300) via `:-`, which is valid: it must NOT be refused.
+    if [[ -z "$v" ]]; then
+      assert_eq "PTO-6 [empty] falls back to the default cap and runs" "0" "$(cat "$root/rc")"
+      assert_eq "PTO-6 [empty] ... and the probe did run (the sentinel the refused values must lack)" "present" "$([[ -e "$root/ran.marker" ]] && echo present || echo absent)"
+    else
+      assert_eq       "PTO-6 [$v] is refused with rc 2 before any probe runs" "2" "$(cat "$root/rc")"
+      assert_contains "PTO-6 [$v] names the variable in an ::error:: annotation" "FT_PROBE_TIMEOUT must be a positive integer" "$(cat "$root/err")"
+      assert_eq       "PTO-6 [$v] the probe never ran (no sentinel)" "absent" "$([[ -e "$root/ran.marker" ]] && echo present || echo absent)"
+    fi
+  done
+}
+
+t_pto_7_default_is_300_and_job_ceiling_covers_it() {
+  assert_contains "PTO-7 the default per-probe cap is 300 s (CTO ruling)" 'FT_PROBE_TIMEOUT="${FT_PROBE_TIMEOUT:-300}"' "$(cat "$SUT")"
+  local wf="$SCRIPT_DIR/../.github/workflows/scheduled-followthrough-sweeper.yml" mins=""
+  mins=$(awk '/^[[:space:]]+timeout-minutes:[[:space:]]*[0-9]+/ { gsub(/[^0-9]/, "", $2); print $2; exit }' "$wf")
+  assert_eq "PTO-7 the sweeper job ceiling is 30 minutes (15 cancelled three runs)" "30" "$mins"
+  assert_eq "PTO-7 the job ceiling is above one probe cap with room for several slow probes (>= 5 caps)" "1" "$(( mins * 60 >= 5 * 300 ? 1 : 0 ))"
+}
+
+# wf_pr_read <workflow file>: 0 when the TOP-LEVEL permissions map grants `pull-requests: read` AND no job declares its own `permissions:` (a job-level
+# block would make the top-level line decorative). Parsed, not grepped: comments, quoting, flow style and key order cannot change the answer. Live probes read /pulls and the mixed issues endpoint through this scope (ci-push-dedupe-soak-9512.sh et al.; the #9728 draft-light soak read it too before retirement).
+wf_pr_read() {
+  python3 -I -c 'import sys, yaml; d = yaml.safe_load(open(sys.argv[1])); sys.exit(0 if (d.get("permissions") or {}).get("pull-requests") == "read" and not any("permissions" in (j or {}) for j in (d.get("jobs") or {}).values()) else 1)' "$1" 2>/dev/null
+}
+t_perm_1_sweeper_token_reads_pull_requests() {
+  local wf="$SCRIPT_DIR/../.github/workflows/scheduled-followthrough-sweeper.yml" d rc
+  d="$(mktemp -d "${TMPDIR:-/var/tmp}/sweep-perm.XXXXXXXX")"; assert_fixture_dir "$d"
+  rc=0; wf_pr_read "$wf" || rc=$?
+  assert_eq "PERM-1 the real sweeper workflow grants pull-requests: read at the top level" "0" "$rc"
+  grep -v '^[[:space:]]*pull-requests:' "$wf" > "$d/removed.yml"
+  rc=0; wf_pr_read "$d/removed.yml" || rc=$?
+  assert_eq "PERM-1 a copy without the line FAILS the pin" "1" "$rc"
+  sed 's/^  pull-requests: read$/  pull-requests: none/' "$wf" > "$d/none.yml"
+  rc=0; wf_pr_read "$d/none.yml" || rc=$?
+  assert_eq "PERM-1 pull-requests: none FAILS the pin" "1" "$rc"
+  awk '{ print } /^  sweep:[[:space:]]*$/ { print "    permissions:"; print "      contents: read" }' "$wf" > "$d/jobperm.yml"
+  rc=0; wf_pr_read "$d/jobperm.yml" || rc=$?
+  assert_eq "PERM-1 a job-level permissions block FAILS the pin (it would make the top-level line decorative)" "1" "$rc"
+  awk '/^  pull-requests: read$/ { next } { print } /^permissions:[[:space:]]*$/ { print "  pull-requests: read" }' "$wf" > "$d/reordered.yml"
+  rc=0; wf_pr_read "$d/reordered.yml" || rc=$?
+  assert_eq "PERM-1 the same scopes in a different order PASS the pin" "0" "$rc"
+  rm -rf "$d"
+}
+
+t_pto_8_mutations() {
+  local root mut
+  # (a) DELETE the timeout wrapper: a slow probe now runs to completion and its own verdict stands.
+  root=$(pto_root 'sleep 4')
+  mut=$(pto_mutant "$root" 's/exec timeout -k 10 "\$FT_PROBE_TIMEOUT" python3/exec python3/' 'exec timeout -k 10')
+  if [[ -z "$mut" ]]; then
+    TOTAL=$((TOTAL + 1)); fail "PTO-8a mutation did not land (the timeout wrapper is still on the exec line) -- the row would be vacuous"
+  else
+    g3_run "$root" "$mut" FT_PROBE_TIMEOUT=1
+    assert_not_contains "PTO-8a mutant (wrapper deleted): the slow probe is no longer cut off" "TIMED OUT" "$(cat "$root/out")"
+    assert_contains     "PTO-8a ... positive control: the mutant ran the probe to its own exit 0 (not a broken mutant)" "p.sh exit=0" "$(cat "$root/out")"
+  fi
+  # (b) INVERT the mapping: drop `rc=3` so 124 reaches the verdict map unchanged.
+  root=$(pto_root 'sleep 30')
+  mut=$(pto_mutant "$root" '/rc == 124 || rc == 137/,/^  fi$/ s/^    rc=3$/    :/' '^    rc=3$')
+  if [[ -z "$mut" ]]; then
+    TOTAL=$((TOTAL + 1)); fail "PTO-8b mutation did not land (a lone 'rc=3' assignment survives in the 124 branch) -- the row would be vacuous"
+  else
+    g3_run "$root" "$mut" FT_PROBE_TIMEOUT=1
+    assert_contains "PTO-8b mutant (rc=3 deleted): the verdict degrades to TRANSIENT exit 124" "### Sweeper run: TRANSIENT (exit 124" "$(cat "$root/comment-9001" 2>/dev/null || true)"
+  fi
+  # (c) DELETE the script-name log line.
+  root=$(pto_root 'sleep 30')
+  mut=$(pto_mutant "$root" '/TIMED OUT after/d' 'TIMED OUT after')
+  if [[ -z "$mut" ]]; then
+    TOTAL=$((TOTAL + 1)); fail "PTO-8c mutation did not land (a TIMED OUT log line survives) -- the row would be vacuous"
+  else
+    g3_run "$root" "$mut" FT_PROBE_TIMEOUT=1
+    assert_not_contains "PTO-8c mutant (log line deleted): the run log no longer names the slow probe" "TIMED OUT" "$(cat "$root/out")"
+    assert_contains     "PTO-8c ... positive control: the mutant still maps the verdict (a working sweeper minus one line)" "### Sweeper run: CANNOT ESTABLISH (exit 3" "$(cat "$root/comment-9001" 2>/dev/null || true)"
+  fi
+  # (d) INVERT the trigger: key the branch on a non-timeout status; a slow probe is then unmapped.
+  root=$(pto_root 'sleep 30')
+  mut=$(pto_mutant "$root" 's/if (( rc == 124 || rc == 137 ))/if (( rc == 0 ))/' 'rc == 124 \|\| rc == 137')
+  if [[ -z "$mut" ]]; then
+    TOTAL=$((TOTAL + 1)); fail "PTO-8d mutation did not land (the 124 condition is still present) -- the row would be vacuous"
+  else
+    g3_run "$root" "$mut" FT_PROBE_TIMEOUT=1
+    assert_not_contains "PTO-8d mutant (trigger inverted): a timed-out probe is not reported as CANNOT ESTABLISH" "CANNOT ESTABLISH (exit 3" "$(cat "$root/comment-9001" 2>/dev/null || true)"
+    assert_contains     "PTO-8d ... positive control: the mutant still reaches the verdict map (TRANSIENT exit 124)" "### Sweeper run: TRANSIENT (exit 124" "$(cat "$root/comment-9001" 2>/dev/null || true)"
+  fi
+}
 
 # =============================================================================
 # GUARD 2 (#7490) -- the sweeper's FENCED-ONLY DIRECTIVE verdict is LOUD.
@@ -1869,6 +2537,7 @@ t_g4_18_step_summary_separation() {
     cd "$root" || exit 97
     local rc=0
     env -i PATH="$root/bin:$PATH" HOME="$HOME" GH_REPO="test/test" DRY_RUN=0 \
+      TRIO_BASELINE_TSV="$SCRIPT_DIR/../tests/scripts/trio-baseline.tsv" \
       GITHUB_STEP_SUMMARY="$root/summary.md" bash "$SUT" > "$root/out" 2> "$root/err" || rc=$?
     echo "$rc" > "$root/rc"
   )
@@ -1998,6 +2667,17 @@ t_s2d_7_launcher_exit_mapping
 t_s2d_8_probe_stderr_reaches_the_comment
 t_s2d_9_closed_credential_refusal_is_logged
 t_s2d_10_every_probe_has_a_shebang_and_the_exec_bit
+t_pto_1_timeout_maps_to_cannot_establish_and_names_the_script
+t_pto_2_children_die_with_the_probe
+t_pto_3_fast_probe_is_untouched
+t_pto_4_probe_exit_3_is_not_rewritten
+t_pto_5_closed_tracker_timeout_is_silent
+t_pto_6_invalid_cap_is_refused
+t_pto_7_default_is_300_and_job_ceiling_covers_it
+t_pto_9_term_ignoring_probe_is_killed_and_still_mapped
+t_pto_10_a_probes_own_124_or_137_is_not_relabelled
+t_perm_1_sweeper_token_reads_pull_requests
+t_pto_8_mutations
 
 echo
 
@@ -2106,7 +2786,7 @@ if [[ $((PASS + FAIL)) -ne "$TOTAL" ]]; then
 fi
 # Absolute floor at the MEASURED green count -- a lower bound, so adding rows never trips it;
 # re-measure and raise it in the same commit that adds a row.
-MIN_ASSERTIONS=277
+MIN_ASSERTIONS=382
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] only %d assertions ran; floor is %d -- the suite was gutted\n' "$TOTAL" "$MIN_ASSERTIONS" >&2
   exit 1

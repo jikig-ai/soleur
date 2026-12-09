@@ -84,6 +84,7 @@ infra/
 !infra/journald-soleur.conf
 !infra/soleur-host-bootstrap.sh
 !infra/cosign-trusted-root.json
+!infra/soleur-doppler-fetch.sh
 !infra/vector.toml
 !infra/seccomp-bwrap.json
 !infra/apparmor-soleur-bwrap.profile
@@ -95,6 +96,13 @@ infra/
 !infra/web-private-nic-guard.sh
 !infra/web-private-nic-guard.service
 !infra/web-private-nic-guard.timer
+!infra/web-bash-synthetic.sh
+!infra/web-bash-synthetic.service
+!infra/web-bash-synthetic.timer
+!infra/sdk-bash-verdict.sh
+!infra/host-kernel-marker.sh
+!infra/host-kernel-marker.service
+!infra/host-kernel-marker.timer
 !infra/web-zot-consumer-probe.sh
 !infra/web-zot-consumer-probe.service
 !infra/web-zot-consumer-probe.timer
@@ -140,10 +148,19 @@ scripts/
 # #5863 outer-wrap canary shared payload — baked for the `--replay-outer`
 # arm (the probe content is piped into the realized mountns via `bash -s`).
 !scripts/tenant-isolation-inner-probe.sh
+# Stage 3 KB semantic (#13311, ADR-337): build-time SHA256 weight baker (run
+# inside /tmp/kb-bake and deleted before runner finalizes) and weight-free
+# deploy-time canary probe (`COPY --from=builder` into /app/scripts/).
+!scripts/bake-kb-semantic-weights.mjs
+!scripts/kb-semantic-canary-probe.mjs
 
 .git
 .gitignore
 *.md
+# Founder legal texts (#12011 PR-C): the registry files are `.md` and the runner stage COPYs them. `*.md` above matches only at
+# the context root (checked with a scratch build context), so nothing drops these files today; the re-include is
+# belt-and-braces in case that rule is ever widened to `**/*.md` (the hash is taken over these exact bytes).
+!server/legal-acceptance/texts/*.md
 
 test/
 # ...but vitest.config.ts is NOT excluded, it sits at the context root, and

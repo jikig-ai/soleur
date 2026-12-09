@@ -323,7 +323,7 @@ fi
 PASS=$_ck_p; FAIL=$_ck_f; cases=$((cases - 1))
 detail_clean() { # <detail>: <=120, only A-Za-z0-9=.:_-, starts boot=<8>.
   local d="$1"
-  [[ ${#d} -le 120 ]] && [[ "$d" =~ ^[A-Za-z0-9=.:_-]+$ ]] && [[ "$d" == "boot=$BOOT8."* ]]
+  [[ ${#d} -le 120 && $d =~ ^[A-Za-z0-9=.:_-]+$ && $d == "boot=$BOOT8."* ]]
 }
 no_forbidden() {
   ! awk '$1=="reboot"||$1=="poweroff"||$1=="shutdown"||$1=="halt"{f=1}
@@ -583,7 +583,7 @@ h_whitespace() {
 # --- 2. shellcheck the extracted helper -----------------------------------------------------------
 if command -v shellcheck >/dev/null 2>&1; then
   cases=$((cases + 1))
-  if shellcheck -s sh "$HELPER" > "$WORK/shellcheck.out" 2>&1; then
+  if "$SCRIPT_DIR/../../../plugins/soleur/scripts/lib/shellcheck-polite.sh" -s sh "$HELPER" > "$WORK/shellcheck.out" 2>&1; then
     pass "shellcheck -s sh on the extracted helper is clean"
   else
     cat "$WORK/shellcheck.out"

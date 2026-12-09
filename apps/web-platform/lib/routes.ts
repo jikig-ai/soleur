@@ -51,12 +51,25 @@ export const PUBLIC_PATHS = [
   // timingSafeEqual gate runs. Same class as schedule-reminder / trigger-cron.
   // NARROW exact path — do NOT broaden to /api/internal.
   "/api/internal/cohort",
+  // /api/internal/home-census: Bearer-shared-secret-gated POST (the same
+  // INNGEST_MANUAL_TRIGGER_SECRET), counts-only census of the shared HOME. Cookieless
+  // operator caller; without PUBLIC_PATHS membership Supabase middleware 307s it to
+  // /login before the route's own timingSafeEqual gate runs. NARROW exact path — do NOT
+  // broaden to /api/internal. Removed with the route after its sunset (#11714).
+  "/api/internal/home-census",
   // /api/internal/egress-audit-ingest: bearer-gated POST (EGRESS_AUDIT_INGEST_TOKEN, current
   // plus previous for rotation) from Vector on the same host (#9545, ADR-288). Carries no
   // session cookie — without PUBLIC_PATHS membership Supabase middleware 307s Vector to
   // /login before the route's own loopback-Host, forwarding-header and constant-time bearer
   // gates run. NARROW exact path — do NOT broaden to /api/internal.
   "/api/internal/egress-audit-ingest",
+  // /api/internal/legal-acceptance/[key]: bearer-gated GET (LEGAL_ACCEPTANCE_VERIFY_TOKEN, a token separate from the
+  // Inngest one) from the ship hold evaluator on the operator's machine (#12011 PR-D, ADR-319). Cookieless caller —
+  // without PUBLIC_PATHS membership Supabase middleware 307s it to /login before the route's own token gate runs, and
+  // every web-acceptance hold would read "unreachable". The predicate is `p` or `p/...`, so this is a prefix entry (dynamic
+  // [key] segment): every handler under it must check the bearer first (test/legal-acceptance/verify-route-census.test.ts
+  // enforces it). `/api/internal/legal-acceptance-foo` is not covered — do NOT broaden to /api/internal.
+  "/api/internal/legal-acceptance",
   "/ws",
   "/manifest.webmanifest",
   // /robots.txt: Next.js robots.ts metadata route (Disallow: /). Public-by-design,

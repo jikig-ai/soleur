@@ -12,7 +12,7 @@
 # under a synthesized path, so we want default rules to fire if such a token shape
 # appears anywhere in the tree.
 #
-# Allowlist scope (each custom rule below repeats this block):
+# Allowlist scope (each custom rule below repeats this block, except path-only rule 15):
 #   - __goldens__/.*                                   golden snapshots from PR2
 #   - (__snapshots__|__goldens__)/.*\.snap$            anchored snapshot files
 #   - apps/web-platform/test/__synthesized__/.*        fixtures with semi-sensitive shapes
@@ -470,3 +470,19 @@ tags = ["key", "private"]
   [[rules.allowlists]]
   description = "Synthesized fixtures, test files, plan/spec/skill-reference docs, learning files (private-key only — see issue:#3268)"
   paths = ['''__goldens__/.*''', '''(__snapshots__|__goldens__)/.*\.snap$''', '''apps/web-platform/test/__synthesized__/.*''', '''reports/mutation/.*''', '''apps/web-platform/test/.*\.test\.(ts|tsx)$''', '''apps/web-platform/lib/.*\.test\.(ts|tsx)$''', '''apps/web-platform/infra/.*\.test\.sh$''', '''knowledge-base/.*/(plans|specs)/.*\.md$''', '''knowledge-base/project/learnings/.*\.md$''', '''knowledge-base/plans/.*\.md$''', '''plugins/soleur/skills/.*/references/.*\.md$''', '''plugins/soleur/skills/.*/test/fixtures/.*\.md$''']
+
+# ---------------------------------------------------------------------------
+# 15. Local Doppler CLI file (path-only). Flags any committed path whose basename
+#     is doppler.json or doppler.env, any directory, any case, regardless of
+#     contents. No regex, keywords or rule-level allowlist by design; the
+#     inherited default allowlist still applies. Limits (diff-scan blind spots,
+#     that default allowlist, archives): see "Path-only rules" in
+#     knowledge-base/engineering/operations/secret-scanning.md.
+#     Pinned by plugins/soleur/test/gitleaks-rules.test.sh T12/T12c/T12b/T13 and
+#     plugins/soleur/test/gitleaks-merge-commit.test.sh T9/T9b.
+# ---------------------------------------------------------------------------
+[[rules]]
+id = "doppler-cli-local-file"
+description = "Local Doppler CLI file (config or downloaded secrets) committed. Unstage with git rm --cached (lowercase names are git-ignored). If already pushed, remove it from history and treat its contents as exposed."
+path = '''(?i)(?:^|[/!])doppler\.(?:json|env)$'''
+tags = ["config-file", "doppler"]

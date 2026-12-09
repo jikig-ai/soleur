@@ -38,7 +38,9 @@ LOG_TAG="luks-monitor"
 PROFILE="${LUKS_MONITOR_PROFILE:-primary}"
 # The kernel's per-boot id, DIAGNOSTIC only: the probe row is per boot, the SOLEUR_FRESH_BOOT_READY row is
 # per INSTANCE (cloud-init runcmd), so the verify join is instance-level (probe newer than the green
-# readiness row), never boot_id equality (ADR-263). Lower-cased and charset-bound. The stderr redirect
+# readiness row), never boot_id equality (ADR-263). Exception, #12849 R2: the serve arm's grader
+# (W2L_REQUIRE_BOOT_JOIN=1) requires the newest probe row's boot_id to equal the readiness row's, so a change
+# to how BOOT_ID falls back to `unknown` refuses every serve. Lower-cased and charset-bound. The stderr redirect
 # precedes the `<` so a missing file stays silent (a redirect after the `<` is applied too late).
 BOOT_ID="$(tr 'A-F' 'a-f' 2>/dev/null < "${LUKS_MONITOR_BOOT_ID_FILE:-/proc/sys/kernel/random/boot_id}" | tr -cd '0-9a-f-' | head -c 36 || true)"
 [ -n "$BOOT_ID" ] || BOOT_ID=unknown
@@ -124,9 +126,11 @@ emit_and_die() {
 emit_readiness_and_die() {
   WL_REASON="$1"
   export WL_READYZ_WRITABLE WL_READYZ_POPULATED WL_READYZ_CAPACITY \
+    WL_READYZ_WORKTREES_ON_LUKS WL_READYZ_WORKTREES_WRITABLE \
+    WL_READYZ_TRANSCRIPTS_ON_LUKS WL_READYZ_TRANSCRIPTS_WRITABLE \
     WL_WORKSPACE_COUNT WL_WORKSPACE_COUNT_EXPECTED \
     WL_PROBE_LAST_CODE WL_PROBE_ATTEMPTS WL_PROBE_ELAPSED_S WL_PROBE_CLASS WL_REASON
-  log "FAIL ($WL_REASON): readyz_writable=${WL_READYZ_WRITABLE:-unknown} readyz_populated=${WL_READYZ_POPULATED:-unknown} capacity=${WL_READYZ_CAPACITY:-unknown} workspace_count=${WL_WORKSPACE_COUNT:-unknown} expected=${WL_WORKSPACE_COUNT_EXPECTED:-unknown} probe_last_code=${WL_PROBE_LAST_CODE:-unknown} probe_attempts=${WL_PROBE_ATTEMPTS:-unknown}"
+  log "FAIL ($WL_REASON): readyz_writable=${WL_READYZ_WRITABLE:-unknown} readyz_populated=${WL_READYZ_POPULATED:-unknown} readyz_worktrees_on_luks=${WL_READYZ_WORKTREES_ON_LUKS:-unknown} readyz_worktrees_writable=${WL_READYZ_WORKTREES_WRITABLE:-unknown} readyz_transcripts_on_luks=${WL_READYZ_TRANSCRIPTS_ON_LUKS:-unknown} readyz_transcripts_writable=${WL_READYZ_TRANSCRIPTS_WRITABLE:-unknown} capacity=${WL_READYZ_CAPACITY:-unknown} workspace_count=${WL_WORKSPACE_COUNT:-unknown} expected=${WL_WORKSPACE_COUNT_EXPECTED:-unknown} probe_last_code=${WL_PROBE_LAST_CODE:-unknown} probe_attempts=${WL_PROBE_ATTEMPTS:-unknown}"
   if command -v workspaces_luks_emit >/dev/null 2>&1; then
     WL_LEVEL=fatal workspaces_luks_emit
   else
@@ -221,10 +225,27 @@ else
   log "key read failed: config=$KEY_CONFIG source=$KEY_CONFIG_SRC"
   emit_and_die doppler_unreachable
 fi
-if printf '%s' "$key" | cryptsetup luksOpen --test-passphrase --key-file - "$real_dev" >/dev/null 2>&1; then
+# (#9325) stderr is CAPTURED, not /dev/null'd: on a non-zero rc it is the only discriminator
+# between "cryptsetup tested every keyslot and none matched" (the escrow secret really is
+# wrong — at-rest, p0) and "cryptsetup never reached a keyslot verdict" (an early
+# device/tooling error, or this pipeline's producer taking SIGPIPE under pipefail when the
+# reader exits early — the exact fake-verdict mechanism #9325 chased in the test stubs;
+# a producer EPIPE arrives here with rc 141 and EMPTY stderr). The `printf |` producer
+# stays deliberately: a `<<<"$key"` here-string is a bash TMPDIR tempfile under the hood,
+# a filesystem-backed copy of the live passphrase this file refuses xtrace to protect —
+# capturing stderr removes the misattribution without that regression. The match fails
+# TOWARD the integrity class: a cryptsetup whose rejection wording drifts reports
+# escrow_check_failed (unavailable — still alarms) rather than filing the p0 at-rest
+# Article-32 verdict on a fault it cannot prove.
+_luks_open_err="$(printf '%s' "$key" | cryptsetup luksOpen --test-passphrase --key-file - "$real_dev" 2>&1 >/dev/null)" \
+  && _luks_open_rc=0 || _luks_open_rc=$?
+if [ "$_luks_open_rc" -eq 0 ]; then
   WL_LUKS_OPEN_RESULT=ok
-else
+elif [[ "$_luks_open_err" == *"No key available"* || "$_luks_open_err" == *"No usable keyslot"* ]]; then
   WL_LUKS_OPEN_RESULT=fail; emit_and_die escrow_passphrase_mismatch
+else
+  log "escrow check failed (cryptsetup rc=$_luks_open_rc): ${_luks_open_err:0:160}"
+  WL_LUKS_OPEN_RESULT=fail; emit_and_die escrow_check_failed
 fi
 
 # 5. Header-UUID match: the live mapper's UUID must equal the device header's UUID (a swapped
@@ -329,7 +350,7 @@ if [ "${LUKS_MONITOR_ASSERT_READYZ:-0}" = "1" ]; then
     emit_readiness_and_die readiness_helper_unavailable
   fi
   # Capacity FIRST, so a ready=false verdict can be discriminated capacity-fault vs data-loss. A
-  # full or read-only mount makes isWorkspacesWritable fail closed (readiness.ts:54-60 catches
+  # full or read-only mount makes isWorkspacesWritable fail closed (readiness.ts isWorkspacesWritable catches
   # ENOSPC/EROFS/EACCES/EIO alike), and escalating a full disk to "data-recovery incident on
   # sole-copy data" is a destructive operator response to a non-destructive problem.
   # Shared with app_canary via the helper — both emitters of a not-ready verdict must populate it.
@@ -341,7 +362,7 @@ if [ "${LUKS_MONITOR_ASSERT_READYZ:-0}" = "1" ]; then
   fi
 
   # --- INVENTORY. readyz proves a FLOOR, not an inventory ---------------------
-  # readiness.ts:81 is `countWorkspaceDirsAt(root) > 0`, so a cutover that preserved 1 of 8
+  # readiness.ts isWorkspacesPopulated is `countWorkspaceDirsAt(root) > 0`, so a cutover that preserved 1 of 8
   # sole-copy workspaces returns ready=true. The count below is what actually carries the claim
   # "the inventory survived". It runs HOST-SIDE (not in the workflow run block) for four reasons:
   # it BINDS the value (a runner-side echo plus a prefix grep passes on workspace_count=1 exactly
@@ -394,7 +415,7 @@ if [ "${LUKS_MONITOR_ASSERT_READYZ:-0}" = "1" ]; then
   # workflow prints PASSED: byte-for-byte the failure shape #6807 is about. The workflow therefore
   # asserts this line is PRESENT rather than asserting no error occurred. Integers only — workspace
   # directory NAMES are user-identifying and must not cross this boundary.
-  log "SOLEUR_WORKSPACES_READYZ ready=true writable=${WL_READYZ_WRITABLE} populated=${WL_READYZ_POPULATED} workspace_count=${WL_WORKSPACE_COUNT} expected=${WL_WORKSPACE_COUNT_EXPECTED} capacity=${WL_READYZ_CAPACITY}"
+  log "SOLEUR_WORKSPACES_READYZ ready=true writable=${WL_READYZ_WRITABLE} populated=${WL_READYZ_POPULATED} workspace_count=${WL_WORKSPACE_COUNT} expected=${WL_WORKSPACE_COUNT_EXPECTED} capacity=${WL_READYZ_CAPACITY} worktrees_on_luks=${WL_READYZ_WORKTREES_ON_LUKS:-unknown} worktrees_writable=${WL_READYZ_WORKTREES_WRITABLE:-unknown} transcripts_on_luks=${WL_READYZ_TRANSCRIPTS_ON_LUKS:-unknown} transcripts_writable=${WL_READYZ_TRANSCRIPTS_WRITABLE:-unknown}"
 fi
 
 # All asserts passed — push the heartbeat so a dead probe FAILS it (P1-4).

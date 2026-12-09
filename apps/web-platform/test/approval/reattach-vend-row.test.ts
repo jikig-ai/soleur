@@ -1,0 +1,226 @@
+/**
+ * #11637: a live credential-vend row in a conversation never costs the later approval cards (PR-1, CTO Q3). Since PR-3a the
+ * vend row has a card: `reemitLiveApprovals` re-sends it with its bound hash, `readStoredApproval` reads a verified vend row
+ * as `ok` with a vend view, and a vend row that does not verify is a `reattachFailed` / `unverifiable`, never a card.
+ *
+ * Drives the REAL `reemitLiveApprovals`, `readStoredApproval` and canonical/hash code; only the DB client, the role read,
+ * the flag and `send` are injected. Synthesized data only.
+ */
+import { readFileSync, readdirSync } from "node:fs";
+import { join, relative } from "node:path";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const h = vi.hoisted(() => ({ report: vi.fn(), render: vi.fn() }));
+vi.mock("@/server/approval/ops", async (orig) => ({
+  ...(await orig<typeof import("@/server/approval/ops")>()),
+  reportApprovalOp: (...a: unknown[]) => h.report(...a),
+}));
+vi.mock("@/server/approval/render", async (orig) => {
+  const real = await orig<typeof import("@/server/approval/render")>();
+  return {
+    ...real,
+    renderApprovalView: (...a: Parameters<typeof real.renderApprovalView>) => {
+      h.render(...a);
+      return real.renderApprovalView(...a);
+    },
+  };
+});
+
+import { canonicalizeAction, canonicalizeVendAction, computeActionHash } from "@/server/approval/canonical";
+import { enrichApprovalInboxRows } from "@/server/approval/inbox-enrich";
+import { reemitLiveApprovals } from "@/server/approval/reattach";
+import { renderApprovalView } from "@/server/approval/render";
+import { readStoredApproval, type StoredApprovalRow } from "@/server/approval/view-model";
+import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
+import type { ApprovalRpcClient } from "@/server/approval/service";
+import type { WSMessage } from "@/lib/types";
+import { stripComments } from "./source-scan";
+import { CONVERSATION_ID, SHA40, TOOLS, USER_ID, WORKSPACE_ID } from "./fixtures";
+
+type ApprovalFrame = Extract<WSMessage, { type: "approval_request" }>;
+const VEND_ROW_ID = "3c1f8a2e-5b7d-4e9a-8c6f-1d2e3f4a5b6c";
+const PUSH_ROW_ID = "7a9b0c1d-2e3f-4a5b-8c6d-7e8f9a0b1c2d";
+
+function row(id: string, tool: string, action: unknown, status: "pending" | "approved" = "pending") {
+  return {
+    id,
+    workspace_id: WORKSPACE_ID,
+    conversation_id: CONVERSATION_ID,
+    requested_by_user_id: USER_ID,
+    tool_name: tool,
+    action_sha256: computeActionHash({ toolName: tool, workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, action: action as never }),
+    status,
+    expires_at: "2099-01-01T00:00:00.000Z",
+    decided_at: null,
+    decided_by: null,
+    consumed_at: null,
+    expired_at: null,
+    revoked_at: null,
+    revoked_by: null,
+    unanswered_flagged_at: null,
+    created_at: "2026-11-19T10:00:00.000Z",
+    canonical_action: action,
+  };
+}
+
+const vendAction = () =>
+  canonicalizeVendAction("git-push", "github.com", {
+    repository: "example-org/example-repo",
+    updates: [{ ref: "refs/heads/feature-x", old: "0".repeat(40), new: SHA40 }],
+    capabilities: ["report-status"],
+    push_options: [],
+  });
+const pushAction = () =>
+  canonicalizeAction(TOOLS.pushBranch, { branch: "feature-x", force: false }, { repo: "example-org/example-repo", headSha: SHA40 });
+
+async function reemit(rows: ReturnType<typeof row>[]) {
+  const frames: WSMessage[] = [];
+  const client: ApprovalRpcClient = {
+    rpc: async () => ({ data: rows.map((approval) => ({ approval, request_count: 1 })), error: null }),
+  };
+  const sent = await reemitLiveApprovals({
+    userId: USER_ID,
+    conversationId: CONVERSATION_ID,
+    workspaceId: WORKSPACE_ID,
+    send: (_u, p) => {
+      frames.push(p);
+      return true;
+    },
+    client: () => client,
+    viewerRole: async () => "owner",
+    requesterLabel: async () => "you",
+    isEnabled: async () => true,
+  });
+  return { sent, cards: frames.filter((f): f is ApprovalFrame => f.type === "approval_request") };
+}
+
+beforeEach(() => {
+  h.report.mockReset();
+  h.render.mockReset();
+  process.env.SENTRY_USERID_PEPPER = "reattach-vend-row-test-pepper";
+});
+
+describe("reemitLiveApprovals re-sends a live vend card (PR-3a) and never costs the later cards", () => {
+  it("both cards are re-sent; the vend frame carries its bound hash and a vend view, the push frame carries neither", async () => {
+    const { sent, cards } = await reemit([row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction()), row(PUSH_ROW_ID, TOOLS.pushBranch, pushAction())]);
+    expect(sent).toBe(2);
+    expect(cards.map((c) => c.approvalId)).toEqual([VEND_ROW_ID, PUSH_ROW_ID]);
+    const [vend, push] = cards;
+    expect(vend.toolName).toBe(CREDENTIAL_VEND_TOOL);
+    expect(vend.actionSha256).toBe(row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction()).action_sha256);
+    expect(vend.view?.vend?.kind).toBe("git-push");
+    expect(push.actionSha256).toBeUndefined();
+    expect(push.view?.vend).toBeUndefined();
+    expect(h.report).not.toHaveBeenCalled();
+  });
+
+  it("a vend row whose stored action is not a vend action is a reattachFailed, and the next card is still re-sent", async () => {
+    const { cards } = await reemit([
+      { ...row("9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a", CREDENTIAL_VEND_TOOL, vendAction()), canonical_action: pushAction() },
+      row(PUSH_ROW_ID, TOOLS.pushBranch, pushAction(), "approved"),
+    ]);
+    expect(cards.map((c) => c.approvalId)).toEqual([PUSH_ROW_ID]);
+    expect(h.report.mock.calls.map((c) => c[0])).toEqual(["reattachFailed"]);
+  });
+
+  it("a vend row whose stored action was changed after hashing is a reattachFailed, never a card", async () => {
+    const tampered = { ...vendAction(), fields: { ...vendAction().fields, repository: "example-org/other-repo" } };
+    const { cards } = await reemit([{ ...row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction()), canonical_action: tampered }]);
+    expect(cards).toHaveLength(0);
+    expect(h.render).not.toHaveBeenCalled();
+    expect(h.report.mock.calls.map((c) => c[0])).toEqual(["reattachFailed"]);
+  });
+
+  it("control: a push row whose stored action is a vend action is still a reattachFailed", async () => {
+    const { cards } = await reemit([{ ...row(PUSH_ROW_ID, TOOLS.pushBranch, pushAction()), canonical_action: vendAction() }]);
+    expect(cards).toHaveLength(0);
+    expect(h.report.mock.calls.map((c) => c[0])).toEqual(["reattachFailed"]);
+  });
+});
+
+describe("readStoredApproval reads a verified vend row and renders its vend view", () => {
+  it("a vend row with a matching hash reads ok, with a vend view", () => {
+    const r = row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction()) as unknown as StoredApprovalRow;
+    const read = readStoredApproval(r);
+    expect(read.kind).toBe("ok");
+    expect(read.kind === "ok" && read.view.vend?.kind).toBe("git-push");
+    expect(h.render).toHaveBeenCalledTimes(1);
+  });
+
+  it("a vend row whose hash does not match, or whose action names another tool, is unverifiable and never rendered", () => {
+    const base = row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction());
+    // CTO F62: each refusal names its cause.
+    expect(readStoredApproval({ ...base, action_sha256: "0".repeat(64) } as unknown as StoredApprovalRow)).toEqual({ kind: "unverifiable", cause: "hash-mismatch" });
+    expect(readStoredApproval({ ...base, canonical_action: pushAction() } as unknown as StoredApprovalRow)).toEqual({ kind: "unverifiable", cause: "tool-mismatch" });
+    expect(readStoredApproval({ ...base, tool_name: TOOLS.pushBranch } as unknown as StoredApprovalRow)).toEqual({ kind: "unverifiable", cause: "tool-mismatch" });
+    expect(readStoredApproval({ ...base, canonical_action: { v: 1, tool: CREDENTIAL_VEND_TOOL } } as unknown as StoredApprovalRow)).toEqual({ kind: "unverifiable", cause: "shape" });
+    expect(h.render).not.toHaveBeenCalled();
+  });
+
+  it("an unset hash key is key-unavailable, not a shape fault (CTO F62)", () => {
+    const r = row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction()) as unknown as StoredApprovalRow;
+    vi.stubEnv("SENTRY_USERID_PEPPER", "");
+    try {
+      expect(readStoredApproval(r)).toEqual({ kind: "unverifiable", cause: "key-unavailable" });
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("must-pass: a push row with a matching hash still reads ok and renders", () => {
+    const r = row(PUSH_ROW_ID, TOOLS.pushBranch, pushAction()) as unknown as StoredApprovalRow;
+    expect(readStoredApproval(r).kind).toBe("ok");
+    expect(h.render).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("renderApprovalView builds the vend card (PR-3a)", () => {
+  it("a vend action renders the vend view, never the tool-call phrases", () => {
+    const v = renderApprovalView(vendAction());
+    expect(v.tool).toBe(CREDENTIAL_VEND_TOOL);
+    expect(v.vend?.title.map((x) => x.text)).toEqual(["Create branch", "feature-x", "in example-org/example-repo"]);
+    expect(v.title).not.toMatch(/^Your agent wants to/);
+  });
+});
+
+describe("founder-facing readers of a vend row (CPO, W2)", () => {
+  const item = (approvalId: string, title: string) => ({ id: `item-${approvalId}`, source: "approval_required", source_ref: { approvalId }, title }) as never;
+  const clientOf = (rows: unknown[]) => ({ from: () => ({ select: () => ({ in: async () => ({ data: rows, error: null }) }) }) });
+
+  it("the inbox names a verified vend row with the copy deck's row; an unverifiable one keeps its static title", async () => {
+    const good = row(VEND_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction());
+    const bad = { ...row(PUSH_ROW_ID, CREDENTIAL_VEND_TOOL, vendAction()), action_sha256: "0".repeat(64) };
+    const out = (await enrichApprovalInboxRows(clientOf([good, bad]) as never, [item(VEND_ROW_ID, "static-vend"), item(PUSH_ROW_ID, "static-bad")])) as unknown as {
+      title: string;
+    }[];
+    expect(out[0].title).toBe(
+      "Approval needed: push to 1 branch in example-org/example-repo with the GitHub access you connected to Soleur",
+    );
+    expect(out[1].title).toBe("static-bad");
+  });
+
+  const READER = /\breadStoredApproval\(|\blistLiveApprovals\(|\bfrom\(\s*["'`]approval_request["'`]|["'`]list_live_approvals["'`]/;
+  it.each(["from('approval_request')", 'from("approval_request")', "from(`approval_request`)", 'from(\n  "approval_request")', 'rpc("list_live_approvals")'])(
+    "the reader pattern sees %j",
+    (call) => expect(READER.test(call)).toBe(true),
+  );
+  it("the readers of stored approval rows are exactly the three covered here", () => {
+    const root = join(__dirname, "..", "..");
+    const walk = (d: string): string[] =>
+      readdirSync(d, { withFileTypes: true }).flatMap((e) =>
+        e.name === "node_modules" || e.name.startsWith(".") ? [] : e.isDirectory() ? walk(join(d, e.name)) : [join(d, e.name)],
+      );
+    const readers = ["server", "app", "lib", "components"]
+      .flatMap((d) => walk(join(root, d)))
+      .filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f))
+      .filter((f) => {
+        const raw = readFileSync(f, "utf8");
+        if (!READER.test(raw)) return false; // the parse below is the slow part
+        const src = stripComments(raw, f);
+        return READER.test(src) && !/export (async )?function (readStoredApproval|listLiveApprovals)\b/.test(src);
+      })
+      .map((f) => relative(root, f))
+      .sort();
+    expect(readers).toEqual(["app/(dashboard)/dashboard/approvals/[id]/page.tsx", "server/approval/inbox-enrich.ts", "server/approval/reattach.ts"]);
+  });
+});

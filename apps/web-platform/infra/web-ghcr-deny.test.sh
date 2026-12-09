@@ -11,7 +11,7 @@
 #
 # Checks (each takes a root dir, so the in-suite mutation battery can point it at a sandbox):
 #   parity    A == B == R, whole entry, parsed (render -> yaml.safe_load; terraform console), on
-#             BOTH web_tunnel_connector arms (web-1 is born with true, web-2 with false)
+#             BOTH web_tunnel_connector arms (web-2 is born with true, web-1 with false)
 #   order     runcmd[0] is the trap arm, runcmd[1] is the one deny entry (both arms)
 #   exec      copy B runs under sh + set -e against temp files: one 0.0.0.0 and one :: line per
 #             name, idempotent, unrelated lines untouched, an existing entry not duplicated
@@ -207,7 +207,7 @@ tfconsole() {  # <scratch dir> <expr> <out> : the console's quoted base64 string
 render_a() {
   assert_fixture_dir "$WORK"; mkdir -p "$2" "$WORK/tfa"
   local expr
-  expr=$(printf 'base64encode(templatefile("%s", { image_name="ghcr.io/jikig-ai/soleur-web-platform:v9.9.9", fail2ban_sshd_local_b64="x", host_scripts_content_hash="h", tunnel_token="tt", webhook_deploy_secret="w", doppler_token="d", sentry_dsn="https://k@o1.ingest.de.sentry.io/1", resend_api_key="r", ci_ssh_public_key_openssh="k", workspaces_volume_id="v", workspaces_luks_fresh_boot_token="lt", registry_endpoint="10.0.1.30:5000", web_colocate_inngest=false, web_tunnel_connector=%s, host_name="soleur-web-2", private_ip="10.0.1.20", web_probes_token="t", expected_ip="10.0.1.20", web_host_key="web-2", zot_probe_repo="zr", betterstack_ingest_url="bs", soleur_doppler_token_env_b64="RE9QUExFUl9UT0tFTj1k", zot_pull_user="zot-pull", zot_pull_token="dkryFMT07elszGNU18fmtAHOV29gnuBIPW3ahovC" }))' "$1/cloud-init.yml" "$3")
+  expr=$(printf 'base64encode(templatefile("%s", { image_name="ghcr.io/jikig-ai/soleur-web-platform:v9.9.9", fail2ban_sshd_local_b64="x", host_scripts_content_hash="h", tunnel_token="tt", webhook_deploy_secret="w", webhook_deploy_secret_next="", doppler_token="d", sentry_dsn="https://k@o1.ingest.de.sentry.io/1", resend_api_key="r", ci_ssh_public_key_openssh="k", workspaces_volume_id="v", workspaces_luks_fresh_boot_token="lt", registry_endpoint="10.0.1.30:5000", web_colocate_inngest=false, web_tunnel_connector=%s, host_name="soleur-web-2", private_ip="10.0.1.20", web_probes_token="t", expected_ip="10.0.1.20", web_host_key="web-2", zot_probe_repo="zr", betterstack_ingest_url="bs", soleur_doppler_token_env_b64="RE9QUExFUl9UT0tFTj1k", zot_pull_user="zot-pull", zot_pull_token="dkryFMT07elszGNU18fmtAHOV29gnuBIPW3ahovC" }))' "$1/cloud-init.yml" "$3")
   tfconsole "$WORK/tfa" "$expr" "$2/web.b64" || { printf 'render failed: %s' "$(head -c 300 "$2/web.b64.err")" > "$2/why"; return 1; }
   python3 "$WORK/g2.py" runcmd "$2/web.b64" "$2" || { echo "runcmd parse failed" > "$2/why"; return 1; }
 }
@@ -545,11 +545,11 @@ start = s.index("  - |\n    for f in /etc/hosts")
 end = s.index("  # #8651/#6438: converge")
 open(p, "w").write(s[:start] + "%{ if !web_tunnel_connector ~}\n" + s[start:end] + "%{ endif ~}\n" + s[end:])
 PY
-row "17 copy A wrapped so it vanishes on the web_tunnel_connector=true (web-1) arm" parity cloud-init.yml
+row "17 copy A wrapped so it vanishes on the web_tunnel_connector=true (web-2) arm" parity cloud-init.yml
 sub server.tf '  user_data = base64gzip(templatefile("${path.module}/cloud-init.yml", {' '  user_data = base64gzip(replace(templatefile("${path.module}/cloud-init.yml", {'
 row "18 hcloud_server.web user_data post-processed instead of the plain render" wiring server.tf
-sub variables.tf $'    "web-2" = { location = "hel1", private_ip = "10.0.1.11", server_type = "cpx22" }\n' \
-  $'    "web-2" = { location = "hel1", private_ip = "10.0.1.11", server_type = "cpx22" }\n    "web-3" = { location = "hel1", private_ip = "10.0.1.12", server_type = "cpx22" }\n'
+sub variables.tf $'    "web-2" = { location = "hel1", private_ip = "10.0.1.11", server_type = "cpx22", lb_weight = 1, tunnel_connector = true }\n' \
+  $'    "web-2" = { location = "hel1", private_ip = "10.0.1.11", server_type = "cpx22", lb_weight = 1, tunnel_connector = true }\n    "web-3" = { location = "hel1", private_ip = "10.0.1.12", server_type = "cpx22" }\n'
 row "19 a third web host that neither running-host route reaches" wiring variables.tf
 # #9390: the deny names THREE hosts. Rows 20-24 each break exactly one copy or the assertion for the third
 # (docker.pkg.github.com) name. Copy R is the reference every check compares against, so a BODY drift in R

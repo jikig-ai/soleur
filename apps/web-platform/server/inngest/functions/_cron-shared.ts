@@ -16,10 +16,11 @@ import {
   isAnthropicCreditExhausted,
   reportAnthropicCreditExhausted,
 } from "@/server/anthropic-credit";
+import { getSoleurRepoOwner } from "@/server/github/soleur-repo-owner";
 import type { SpawnResult } from "./_cron-claude-eval-substrate";
 import type { Octokit } from "@octokit/core";
 
-export const REPO_OWNER = "jikig-ai";
+export const REPO_OWNER = getSoleurRepoOwner();
 export const REPO_NAME = "soleur";
 
 /**
@@ -126,7 +127,7 @@ export class DeployInProgressError extends Error {
  *
  * With `maxAttempts` present it agrees with the SDK's choice between a
  * retriable StepError and a terminal StepFailed (`maxAttempts - 1 === attempt`
- * in inngest's components/execution/v1.js, the executor this app runs). With it
+ * in inngest's components/execution/engine.js, the executor this app runs). With it
  * ABSENT this reads "final" where the SDK would retry — deliberately: a caller
  * that plumbed nothing degrades to skipping one fire or over-paging, never to
  * masking a real failure.
@@ -139,6 +140,8 @@ export function isFinalAttempt(ctx: { attempt?: number; maxAttempts?: number }):
 export interface EphemeralWorkspace {
   ephemeralRoot: string;
   spawnCwd: string;
+  /** #12824 — the read-only plugin root, resolved when the cron's allowlist names a plugin script. */
+  pluginRoot?: string | null;
 }
 
 /**
@@ -1431,7 +1434,13 @@ export async function resolveOutputAwareOk(args: {
   // #9272 — passthrough to verifyScheduledIssueCreated's bounded retry; tests
   // inject `verifyRetryDelayMs: 0` so the empty-read path does not sleep.
   verifyRetryDelayMs?: number;
+  // #12847 fix round — the run loaded a plugin tree that was reseeded mid-run (SpawnResult.pluginReseeded).
+  // Its output came from a mixed tree, so it is red even when the issue exists: the caller's
+  // persistence step (safe-commit-pr) is gated on this verdict. The tagged Sentry event is the
+  // substrate's `plugin-reseeded-mid-run`.
+  pluginReseeded?: boolean;
 }): Promise<boolean> {
+  if (args.pluginReseeded) return false;
   const {
     spawnOk,
     label,
@@ -1582,7 +1591,9 @@ export type EvalFatalClass =
   | "timeout"
   // #8611: the run hit its per-run `--max-budget-usd` ceiling (result subtype
   // `error_max_budget_usd`) and stopped before finishing its work.
-  | "budget-capped";
+  | "budget-capped"
+  // #12824: a deploy reseeded the read-only plugin mount while the child ran (SpawnResult.pluginReseeded).
+  | "plugin-reseeded";
 
 // The claude CLI's result-event subtype for a run stopped by `--max-budget-usd`
 // (string taken from the pinned @anthropic-ai/claude-code binary; #8611).
@@ -1595,9 +1606,16 @@ export const CLAUDE_BUDGET_STOP_SUBTYPE = "error_max_budget_usd";
 export function classifyEvalFatal(
   spawnResult: Pick<
     SpawnResult,
-    "exitCode" | "abortedByTimeout" | "stdoutTail" | "stderrTail" | "subtype"
+    "exitCode" | "abortedByTimeout" | "stdoutTail" | "stderrTail" | "subtype" | "pluginReseeded"
   >,
 ): { fatal: boolean; fatalClass?: EvalFatalClass; reason?: string } {
+  if (spawnResult.pluginReseeded === true) {
+    return {
+      fatal: true,
+      fatalClass: "plugin-reseeded",
+      reason: "the read-only plugin mount was reseeded while claude-eval ran (it may have loaded two plugin versions)",
+    };
+  }
   // Read from the parsed result event, not the tail: whatever the exit code, a
   // capped run did not finish, and a green monitor would hide it (#8611).
   if (spawnResult.subtype === CLAUDE_BUDGET_STOP_SUBTYPE) {
@@ -1677,6 +1695,7 @@ export function resolveBestEffortEvalOk(
     | "stdoutTail"
     | "stderrTail"
     | "subtype"
+    | "pluginReseeded"
   >,
 ): EvalHeartbeatDecision {
   const sentryExtra: Record<string, unknown> = {
@@ -1927,3 +1946,49 @@ export async function ensureDedupIssue(
   })) as { data: { number: number } };
   return { created: true, issueNumber: created.data.number };
 }
+
+/**
+ * Walk all pages of a paginated octokit list call (`per_page: 100`) up to a
+ * defensive cap of 20 pages — the `fetchAllPages` pattern established in
+ * `get-workstream-issue-options.ts` (the octokit client here is bare
+ * `@octokit/core`; no `paginate` plugin is installed).
+ *
+ * Any dedup path that ENUMERATES items to decide "does a matching open item
+ * exist" must page to completion: a bounded first page makes an existing open
+ * item beyond it invisible and the cron files a duplicate — a failure that
+ * grows exactly when the repo is busiest (#8182). The enumeration call sites
+ * are `listOpenPrHeads` (open-PR dedup for both the drift and attestation
+ * arms) and the per-bundle issue scan in `open-drift-issue-<slug>`.
+ */
+export async function fetchAllPages<T>(
+  fetchPage: (page: number) => Promise<{ data: T[] }>,
+  opts?: { perPage?: number; maxPages?: number },
+): Promise<T[]> {
+  const perPage = opts?.perPage ?? 100;
+  const maxPages = opts?.maxPages ?? 20;
+  const out: T[] = [];
+  let lastSize = 0;
+  for (let page = 1; page <= maxPages; page++) {
+    const { data } = await fetchPage(page);
+    out.push(...data);
+    lastSize = data.length;
+    if (data.length < perPage) break;
+  }
+  // The cap is a bound on runaway walks, not a silent truncation point: a
+  // full final page means the enumeration is INCOMPLETE and a dedup decided
+  // on it can miss an existing open item — the exact defect #8182 exists to
+  // close. Fail loud rather than dedup on a partial view.
+  if (lastSize === perPage) {
+    throw new Error(
+      `fetchAllPages hit the ${maxPages}-page cap with a full final page — enumeration is incomplete; dedup must not decide on a partial view`,
+    );
+  }
+  return out;
+}
+
+/**
+ * The login GitHub reports for a PR authored by the Soleur GitHub App. Single source for
+ * the compound-promote ledger reader's identity binding (#8293). `cron-bot-pr-reaper.ts`
+ * keeps its own local literal; a suite pins the two equal (the reaper is not edited here).
+ */
+export const SOLEUR_BOT_LOGIN = "soleur-ai[bot]";

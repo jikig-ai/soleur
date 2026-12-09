@@ -1,0 +1,252 @@
+{
+  "schema": 3,
+  "generated_at": "2026-12-01T22:22:37Z",
+  "corpus_count": 3398,
+  "sampled_query_count": 1500,
+  "sample_seed": "stage1-2026-12-01",
+  "model_id": "claude-haiku-5-5",
+  "prompts": {
+    "light": "You are a paraphrase generator. Given a learning-summary passage from a software engineering knowledge base, produce a SHORT (1-2 sentence) paraphrase that preserves the technical terms verbatim but substitutes synonyms for surrounding verbs and connectors. Output ONLY the paraphrase as a single line of plain text — no preamble, no quotes, no markdown.",
+    "heavy": "You are a paraphrase generator. Given a learning-summary passage from a software engineering knowledge base, produce a SHORT (1-2 sentence) reformulation in a DIFFERENT framing: change sentence shape, swap nouns for verbs where natural, and avoid reusing the same technical terms unless the term IS the canonical name (e.g., \"Postgres\", \"RLS\", a file path). Output ONLY the reformulation as a single line of plain text — no preamble, no quotes, no markdown."
+  },
+  "extraction_stats": {
+    "has_frontmatter_pct": 0.7513,
+    "has_problem_section_pct": 0.8853,
+    "fallback_distribution": {
+      "description": 32,
+      "problem_section": 1301,
+      "title_paragraph": 143,
+      "first_500": 24
+    }
+  },
+  "api_stats": {
+    "calls_made": 0,
+    "retries": 0,
+    "errors": 0
+  },
+  "cost_estimate_usd": 0.0000,
+  "r5": {
+    "identity_kbsearch": 0.6746666666666666,
+    "light_kbsearch": 0.478,
+    "heavy_kbsearch": 0.204,
+    "identity_grep": 0.948,
+    "light_grep": 0.756,
+    "heavy_grep": 0.33466666666666667,
+    "identity_hybrid": 0.9506666666666667,
+    "light_hybrid": 0.8853333333333333,
+    "heavy_hybrid": 0.8666666666666667
+  },
+  "r10": {
+    "identity_kbsearch": 0.9346666666666666,
+    "light_kbsearch": 0.7446666666666667,
+    "heavy_kbsearch": 0.344,
+    "identity_grep": 0.958,
+    "light_grep": 0.7873333333333333,
+    "heavy_grep": 0.39066666666666666,
+    "identity_hybrid": 0.9553333333333334,
+    "light_hybrid": 0.9113333333333333,
+    "heavy_hybrid": 0.904
+  },
+  "mrr": {
+    "identity_kbsearch": 0.5429810478593745,
+    "light_kbsearch": 0.3604024136653378,
+    "heavy_kbsearch": 0.14154844791145105,
+    "identity_grep": 0.9112959959430547,
+    "light_grep": 0.678395933993767,
+    "heavy_grep": 0.25904024626903854,
+    "identity_hybrid": 0.9425894764391669,
+    "light_hybrid": 0.842879714076773,
+    "heavy_hybrid": 0.8014744948521265
+  },
+  "gap_honesty": 0.4707,
+  "gap_skill_roi": -0.1307,
+  "fixture_seeds": [
+    {
+      "path": "knowledge-base/project/learnings/2026-02-22-archiving-slug-extraction-must-match-branch-conventions.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": 17,
+      "rank_heavy_hybrid": 1
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-03-05-bulk-yaml-frontmatter-migration-patterns.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "rank_heavy_hybrid": 1
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-04-14-plan-prescribed-test-framework-not-available.md",
+      "rank_heavy_kbsearch": 11,
+      "rank_heavy_grep": 3,
+      "rank_heavy_hybrid": 1
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-03-21-kb-migration-verification-pitfalls.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "rank_heavy_hybrid": 1
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-03-12-directory-driven-content-discovery-frontmatter-parsing.md",
+      "rank_heavy_kbsearch": 12,
+      "rank_heavy_grep": 4,
+      "rank_heavy_hybrid": 1
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-03-05-awk-scoping-yaml-frontmatter-shell.md",
+      "rank_heavy_kbsearch": 13,
+      "rank_heavy_grep": 5,
+      "rank_heavy_hybrid": 1
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-03-06-disambiguation-budget-compounds-with-domain-size.md",
+      "rank_heavy_kbsearch": 4,
+      "rank_heavy_grep": 5,
+      "rank_heavy_hybrid": 1
+    }
+  ],
+  "worst_n": [
+    {
+      "path": "knowledge-base/project/learnings/2026-02-09-parallel-subagent-fan-out-in-work-command.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "cause": "unknown"
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-02-09-plugin-staleness-audit-patterns.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "cause": "unknown"
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-02-09-worktree-cleanup-gap-after-merge.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "cause": "unknown"
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-02-10-api-key-leaked-in-git-history-cleanup.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "cause": "unknown"
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-02-12-plugin-loader-agent-vs-skill-recursion.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "cause": "unknown"
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-02-13-static-docs-site-from-brand-guide.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "cause": "unknown"
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-02-14-pencil-mcp-local-binary-constraint.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "cause": "unknown"
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-02-16-inline-only-output-for-security-agents.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "cause": "unknown"
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-02-17-worktree-not-enforced-for-new-work.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "cause": "unknown"
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-02-18-token-env-var-not-cli-arg.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "cause": "unknown"
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-02-21-cookie-free-analytics-legal-update-pattern.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "cause": "unknown"
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-02-21-gdpr-article-30-email-provider-documentation.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "cause": "unknown"
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-02-21-private-document-generation-pattern.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "cause": "unknown"
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-02-22-archiving-slug-extraction-must-match-branch-conventions.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": 17,
+      "cause": "retriever-miss"
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-02-22-cleanup-merged-path-mismatch.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "cause": "unknown"
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-02-22-command-substitution-in-plugin-markdown.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "cause": "unknown"
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-02-22-github-issue-auto-close-syntax.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "cause": "unknown"
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-02-22-simplify-workflow-thin-router-over-migration.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "cause": "unknown"
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-02-24-guardrails-chained-commit-bypass.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "cause": "unknown"
+    },
+    {
+      "path": "knowledge-base/project/learnings/2026-02-24-pull-latest-main-after-cleanup-merged.md",
+      "rank_heavy_kbsearch": null,
+      "rank_heavy_grep": null,
+      "cause": "unknown"
+    }
+  ],
+  "bucket": "reopen-rag",
+  "r5_identity": 0.6746666666666666,
+  "r5_light": 0.478,
+  "r5_heavy": 0.204,
+  "hybrid_config": {
+    "model_id": "Xenova/all-MiniLM-L6-v2",
+    "rrf_k": 60,
+    "w_lex": 1.0,
+    "w_vec": 1.0,
+    "max_embedded_chunks_per_doc": 6
+  },
+  "gap_hybrid_vs_grep": 0.532,
+  "stage3_gate": {
+    "passed": true,
+    "r5_heavy_hybrid": 0.8666666666666667,
+    "r5_heavy_ci95_low": 0.8485237662771262,
+    "r5_identity_hybrid": 0.9506666666666667,
+    "r5_light_hybrid": 0.8853333333333333,
+    "delta_identity": 0.276,
+    "delta_light": 0.4073333333333333,
+    "gap_hybrid_vs_grep": 0.532,
+    "degraded_count": 0
+  }
+}

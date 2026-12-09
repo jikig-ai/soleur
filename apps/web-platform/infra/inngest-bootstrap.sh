@@ -5,7 +5,7 @@
 #   - Downloads pinned inngest-cli, SHA256-verifies, installs to /usr/local/bin.
 #   - Writes systemd units for inngest-server.service, inngest-heartbeat.{service,timer},
 #     inngest-heartbeat-failure-log.service, inngest-server-probe.{service,timer}, and
-#     vector.service; stages the flip + LUKS cutover units from the image's /tmp payload.
+#     vector.service; stages the flip units from the image's /tmp payload (the LUKS cutover trio was retired, #10112).
 #   - On second invocation with the SAME version, short-circuits via
 #     `systemctl is-active` + version match.
 #   - On version bump: a DRAIN_SLEEP_SEC settle delay, then binary replace, then
@@ -81,6 +81,10 @@ esac
 readonly INSTALL_PATH="/usr/local/bin/inngest"
 readonly VERSION_FILE="/var/lib/inngest/version"
 readonly UNIT_FILE="/etc/systemd/system/inngest-server.service"
+# #11103: the resolve-after-refusal launcher the unit's ExecStart names. Named -launch (NOT
+# -start): `inngest-server-start-REFUSED` is a live phone-home marker string below and a
+# substring-colliding name would poison every grep anchor that reads it.
+readonly LAUNCH_SCRIPT="/usr/local/bin/inngest-server-launch.sh"
 readonly HEARTBEAT_UNIT="/etc/systemd/system/inngest-heartbeat.service"
 readonly HEARTBEAT_TIMER="/etc/systemd/system/inngest-heartbeat.timer"
 readonly HEARTBEAT_SCRIPT="/usr/local/bin/inngest-heartbeat.sh"
@@ -126,7 +130,8 @@ fi
 if [[ -z "$SKIP_BINARY_INSTALL" ]]; then
 
 # Detect in-place version upgrade (existing service running an older version).
-# No pause/resume verb exists (measured absent on v1.19.4 and v1.45.1, #7463/#9219);
+# No `inngest pause`/`resume` verb exists (measured absent on v1.19.4, v1.45.1 and v1.53.0,
+# #7463/#9219/#12787; v1.53.0's `inngest api pause-function` is not evaluated as a drain);
 # the sleep is a settle delay, not a drain — nothing is quiesced before the restart,
 # and a host replace never enters this block.
 UPGRADE_FROM=""
@@ -183,6 +188,14 @@ fi  # end SKIP_BINARY_INSTALL guard — unit + heartbeat reconcile below always 
 # also `sensitive = true` in the TF output.
 cat > "$HEARTBEAT_SCRIPT" <<'HEARTBEATSCRIPTEOF'
 #!/bin/sh
+# Refuse to run under tracing (#7797, #10363): this body expands the heartbeat URL whose path is
+# the credential, and `sh -x`/`set -x` would print it to stderr, which journald ships off-box. The
+# guard tests the STATE ($-), works in dash (this script's interpreter), and stays above every
+# expansion below. The message must stay value-free AND name-free: inngest.test.sh bans any
+# logger/echo/printf line naming INNGEST_HEARTBEAT_URL.
+case $- in
+  *x*) printf '[FATAL] refusing to run under xtrace: this script handles a live credential and -x would print it (see #7797)\n' >&2; exit 78 ;;
+esac
 # Posted to Better Stack every 60s by inngest-heartbeat.timer.
 #
 # LOG_TAG is a REAL assignment, never an inline tag literal in the logger call: the drift
@@ -636,6 +649,13 @@ LOG_TAG="inngest-server-probe"
 # here rather than sourced. The guard is a `grep -qF` over this file, so writing the filename even
 # in a COMMENT trips it -- which it did, on the first draft of this block.
 readonly FUNCTIONS_GQL_QUERY='query RegistryProbe { functions { id slug triggers { type value } } }'
+# #12742 probe_schema=10: the SDK-sync probe's own query — column zero for the same reason as
+# FUNCTIONS_GQL_QUERY above (the drift pin greps `^readonly`, an indented copy is invisible).
+# `apps { url error }` reads the server's OWN pollSDKs state: `error` is refreshed by the
+# server's poll loop, which re-pings only errored rows (#12787), so the row reports the verdict
+# of the last attempt made, not of a fresh one, and
+# `url` names what the server actually registered (rationale: the gather block below).
+readonly SDK_SYNC_GQL_QUERY='query SdkSyncProbe { apps { url error } }'
 
 # --- gather (never branch on the results before the emit below) ---
 # `|| true` on every capture: this probe must ALWAYS reach its logger call. A non-zero curl
@@ -666,6 +686,12 @@ boot_id="$(cat /proc/sys/kernel/random/boot_id 2>/dev/null || true)"
 # is also the MORE useful value (registry + tag + digest in one field); only the name was wrong.
 image_ref="$(sed -n 's/^INNGEST_BOOTSTRAP_IMAGE=//p' /etc/default/soleur-inngest-image 2>/dev/null | head -1 || true)"
 [ -n "$image_ref" ] || image_ref=unknown
+# #12742: free-text values are row-tokenization hostile — a value carrying ` registry_fns=5 `
+# re-parses the space-separated emit as an EXTRA registry_fns field and can mask a real
+# registry_fns=0 from the alert. Confine every free-text field to the row charset, same
+# contract data_mount_devid's whitespace guard states: fix the data at bind time so EVERY
+# key=value consumer (host-state, heartbeat classifier, the alert) is protected at once.
+image_ref="$(printf '%s' "$image_ref" | tr -c 'A-Za-z0-9_:.@/+-' '_')"
 
 # --- #7228: three fields whose absence cost this incident the most time -----------------
 # WHICH HOST IS THIS. 1,459 of the 1,839 rows naming inngest-server.service in a 72h window
@@ -691,6 +717,9 @@ case "$instance_id" in '' | *[!0-9]*) instance_id=unknown ;; *) instance_id="het
 # is indistinguishable from a dead host (the #6617a failure this marker exists to close).
 cli_version="$(timeout 10 /usr/local/bin/inngest version 2>/dev/null | head -1 || true)"
 [ -n "$cli_version" ] || cli_version=unknown
+# #12742: same free-text sanitize as image_ref above — `inngest version` output is not
+# guaranteed single-token, and a space-bearing value corrupts every key=value consumer.
+cli_version="$(printf '%s' "$cli_version" | tr -c 'A-Za-z0-9_:.@/+-' '_')"
 
 # WHY THE SERVER IS NOT RUNNING, when it is not. inngest-server-flip-guard.sh refuses EVERY
 # prod-URI start on a flag outside {armed, flipping, flushed, done}, so this field is the
@@ -725,7 +754,7 @@ cutover_flag="$(printf '%s' "$cutover_flag" | tr -d '[:space:]')"
 # before the emit loses the whole row — including vector_active and the Vector-down fallback.
 # `du` on a sick block device blocks in D-state and `redis-cli` has no default deadline, so an
 # unbounded call here goes dark exactly when the disk is the thing being measured.
-probe_schema=8
+probe_schema=10
 data_mount="${PROBE_DATA_MOUNT:-/mnt/data}"
 latch_dir="${PROBE_LATCH_DIR:-${data_mount}/inngest-cutover}"
 
@@ -746,6 +775,16 @@ redis_expires=n/a
 data_mount_devid=n/a
 data_mount_base=n/a
 registry_fns=n/a
+# #8525 probe_schema=9. Same unconditional-emit contract as every field above: bound here so no
+# code path can leave it unset and silently drop a field from the row. `n/a` = the question does
+# not apply on this host (web role); `__UNREADABLE__` = it applied and could not be answered.
+data_luks=n/a
+# #12742 probe_schema=10. Same unconditional-emit contract: `n/a` = the question does not
+# apply on this host (web role); `__UNREADABLE__` = it applied and could not be answered.
+# sdk_sync is ok | error | no_apps (measured). sdk_app_url is `<url>!<ok|error>` entries joined
+# by `,` (capped, `,+<n>` = n more), or `none` = measured, the server lists zero apps.
+sdk_sync=n/a
+sdk_app_url=n/a
 
 case "$host_role" in
 dedicated)
@@ -782,6 +821,7 @@ dedicated)
     # naming the backing kernel device, which separates "failed open onto the root disk" from
     # "attached to some other volume".)
     data_mount_devid=__UNREADABLE__
+    data_luks=__UNREADABLE__
     ;;
   *)
     # `lsblk -s` walks the INVERSE tree: through a device-mapper node to its backing device AND
@@ -895,6 +935,46 @@ dedicated)
   # character outside [A-Za-z0-9_.-], whitespace included, and the two sentinels it can otherwise
   # hold are `n/a` and `__UNREADABLE__`. A second guard here would be unreachable.)
 
+  # ── #8525 probe_schema=9: is the mount's backing device a LUKS container? ─────────────────
+  # `data_mount_devid` proves WHICH device backs /mnt/data; it does not prove the bytes sit
+  # inside dm-crypt — the encryption-posture ledger's live_verification reads this field.
+  # THE SIGNATURE IS READ OFF THE BACKING DEVICE, NEVER THE MAPPER NODE: on a LUKS mount
+  # src=/dev/mapper/inngest-redis reports TYPE=ext4 (the filesystem inside the container),
+  # so blkid on the mount source would emit `ext4` on an encrypted store — the exact
+  # confident-wrong-answer shape. For a /dev/mapper source the backing device is the one
+  # `cryptsetup status` names on its `device:` line (the same discriminator cloud-init-registry
+  # uses): that names the partition (sdb1) on a partitioned layout, where the crypto_LUKS
+  # signature actually lives — /dev/$data_mount_base (the parent disk) would read `unknown`
+  # there. For a RAW source the mount sits on the device itself, whose TYPE is the fs
+  # signature: `ext4` is then the honest "not a container" reading, emitted verbatim.
+  #
+  # Sentinels, identical contract to the siblings: `__UNREADABLE__` when the source read
+  # failed (bound above), when cryptsetup refuses to name the backing device (a non-crypt
+  # mapper, a missing tool, a timeout — each says the QUESTION was refused, not the bytes),
+  # or when blkid yields nothing parseable. NEVER `no`/`unknown`: a refused question must
+  # never be read as a plaintext verdict, the same polarity the rest of this row carries.
+  #
+  # EVERY CALL IS timeout-BOUNDED, for the same reason as the calls above it: a stall before
+  # the unconditional emit loses the whole row.
+  case "$data_mount_src" in
+  /dev/mapper/*)
+    _luks_backing="$(timeout 5 cryptsetup status "${data_mount_src##*/}" 2>/dev/null \
+      | sed -n 's/^[[:space:]]*device:[[:space:]]*//p' | head -1 || true)"
+    case "$_luks_backing" in
+    '' | *[!A-Za-z0-9_./-]*) data_luks=__UNREADABLE__ ;;
+    *)
+      data_luks="$(timeout 5 blkid -o value -s TYPE "$_luks_backing" 2>/dev/null || true)"
+      case "$data_luks" in '' | *[!A-Za-z0-9_.-]*) data_luks=__UNREADABLE__ ;; esac
+      ;;
+    esac
+    unset _luks_backing
+    ;;
+  *)
+    data_luks="$(timeout 5 blkid -o value -s TYPE "$data_mount_src" 2>/dev/null || true)"
+    case "$data_luks" in '' | *[!A-Za-z0-9_.-]*) data_luks=__UNREADABLE__ ;; esac
+    ;;
+  esac
+
   # ── #8015 probe_schema=8: registry evidence, so G18 stops passing vacuously ───────────────
   # The #7674 probe grants PASS to a host that answers /health and owns NOTHING -- which is the
   # signature of a diagnostic boot. `registry_fns` is the field that separates "serving" from
@@ -935,6 +1015,98 @@ dedicated)
     case "$registry_fns" in
     '' | *[!0-9]*) registry_fns=__UNREADABLE__ ;;
     esac
+  fi
+
+  # ── #12742 probe_schema=10: did the server's own sdk_url poll succeed? ────────────────
+  # `registry_fns` proves the host SERVES a non-empty registry; it says nothing about whether
+  # the server's 60s pollSDKs loop can still reach the app — which is the question the
+  # post-replace measurement (item 4, #10538/#10479) has to answer. `apps[].error` is
+  # refreshed BY that poll only while the row is errored, so `ok` certifies the last attempt made, and
+  # `sdk_app_url` names the registered URL so a stale private web-host row (still polling the
+  # pre-#12737 private address) is legible in the same event rather than a second query.
+  #
+  # Same failure-arm shape as registry_fns: the /health http_code gates first, jq is a host
+  # fact (guarded, never assumed), every failure arm lands on __UNREADABLE__ — a refused
+  # question must never read as a healthy sync. NO GQL error text is shipped for the same
+  # reason the registry block gives: this row's tag is allowlisted to a third-party
+  # warehouse, so an {"errors":[…]} body stays on the host.
+  if [ "$http_code" != "200" ] || ! command -v jq >/dev/null 2>&1; then
+    # Not serving at all, or no jq to parse the answer: the question could not be asked.
+    sdk_sync=__UNREADABLE__
+    sdk_app_url=__UNREADABLE__
+  else
+    _sdk_out="$(timeout 10 curl -s --max-time 10 -H 'Content-Type: application/json' \
+      --data-binary "$(jq -nc --arg q "$SDK_SYNC_GQL_QUERY" '{query:$q}' 2>/dev/null)" \
+      -w '
+%{http_code}' http://127.0.0.1:8288/v0/gql 2>/dev/null || true)"
+    _sdk_code="$(printf '%s' "$_sdk_out" | sed -n '$p')"
+    _sdk_body="$(printf '%s' "$_sdk_out" | sed '$d')"
+    if [ "$_sdk_code" != "200" ]; then
+      sdk_sync=__UNREADABLE__
+      sdk_app_url=__UNREADABLE__
+    else
+      # Two emit lines: verdict, then the entries. Drift — a non-array `apps`, a row whose
+      # `url` is not a non-empty string, or a non-empty top-level `errors` array (a PARTIAL
+      # answer: the apps listed are not the whole registry) — is `bad` -> __UNREADABLE__, never
+      # a silent healthy reading. A row's absent/null/"" `error` is the healthy shape (last
+      # sync ok), so only `url` is required.
+      #
+      # #12742 R4: one entry per app, `<url>!<ok|error>`, joined by `,`, so the row answers
+      # BOTH "does the public poll work" and "is the stale private row gone". Each URL loses
+      # its userinfo FIRST — everything up to the last `@` before the first `/` after an
+      # optional scheme, so a `?` inside a password cannot end the URL early and ship the
+      # credential's head — then its query/fragment (this row reaches a third-party warehouse),
+      # then is reduced to [A-Za-z0-9_:./+-] — no `@`, no space, so it can never re-tokenize
+      # the row. The public entry is moved to the front (stable otherwise) so the cap can never
+      # drop the one entry item 4 reads. The value is capped at 160 bytes at an ENTRY boundary
+      # (the row's other fields measure ~837 B at live width and logger truncates the tail past
+      # 1024 B; 160 B still holds the public + private pair): the first k entries that fit, then
+      # `,+<dropped>` (just `+<n>` if none fits) — an entry is never cut mid-URL, so a cut can
+      # never read as a shorter, healthier list. The aggregate counts every app, kept or not.
+      # The search starts at min(n, 41): the shortest entry is 3 B (`!ok`), so 41 entries
+      # (163 B) can never fit — a search from n re-joins up to n entries n times (40 s of jq
+      # CPU measured at 5000 apps).
+      _sdk_parsed="$(printf '%s' "$_sdk_body" | jq -r '
+        (.data.apps // null) as $apps
+        | if ((.errors // []) | if type == "array" then length > 0 else true end) then "bad\n"
+          elif ($apps | type) != "array" then "bad\n"
+          elif ($apps | length) == 0 then "no_apps\nnone"
+          elif any($apps[]; (.url | type) != "string" or .url == "") then "bad\n"
+          else
+            [ $apps[]
+              | (.url | sub("^(?<s>(([A-Za-z][A-Za-z0-9+.-]*:)?//)?)[^/]*@"; "\(.s)") | sub("[?#].*$"; "")
+                      | gsub("[^A-Za-z0-9_:./+-]"; "_"))
+                + "!" + (if ((.error // "") | tostring) != "" then "error" else "ok" end) ]
+            | map(select(startswith("https://app.soleur.ai/api/inngest!")))
+              + map(select(startswith("https://app.soleur.ai/api/inngest!") | not))
+            | . as $e
+            | ($e | length) as $n
+            | (if any($e[]; endswith("!error")) then "error" else "ok" end)
+              + "\n"
+              + first(range([$n, 41] | min; -1; -1) as $k
+                  | ($e[0:$k] | join(",")) as $j
+                  | if $k == $n then $j
+                    elif $k == 0 then "+\($n)"
+                    else $j + ",+\($n - $k)" end
+                  | select(length <= 160))
+          end
+      ' 2>/dev/null || true)"
+      sdk_sync="$(printf '%s' "$_sdk_parsed" | sed -n '1p')"
+      sdk_app_url="$(printf '%s' "$_sdk_parsed" | sed -n '2p')"
+      case "$sdk_sync" in
+      ok | error | no_apps)
+        # Defence in depth behind the jq reduction: confine to the emit charset (the URL
+        # charset plus the `,` entry separator and the `!` state separator).
+        sdk_app_url="$(printf '%s' "$sdk_app_url" | tr -c 'A-Za-z0-9_:./+,!-' '_')"
+        [ -n "$sdk_app_url" ] || { sdk_sync=__UNREADABLE__; sdk_app_url=__UNREADABLE__; }
+        ;;
+      *)
+        sdk_sync=__UNREADABLE__
+        sdk_app_url=__UNREADABLE__
+        ;;
+      esac
+    fi
+    unset _sdk_out _sdk_code _sdk_body _sdk_parsed
   fi
 
   case "$data_mount_src" in
@@ -1038,10 +1210,14 @@ dedicated)
       # says "confirm before emptying anything", and a count alone makes that unfollowable without
       # SSH — the fallback this repo forbids (hr-no-ssh-fallback-in-runbooks).
       #
-      # NAMES ONLY, NEVER VALUES. This ships to Better Stack. Key NAMES are structural metadata;
-      # key VALUES are run payloads that can carry customer data, so nothing here reads a value.
-      # Even the names are reduced to their first two colon segments, so `inngest:run:<uuid>`
-      # contributes `inngest:run:*` and the identifier never leaves the box.
+      # NAMES ONLY, NEVER VALUES — AND, SINCE SCHEMA 8, ONLY SEGMENTS THE ALLOWLIST CALLS A
+      # CATEGORY. This ships to Better Stack. Key NAMES are structural metadata; key VALUES are
+      # run payloads that can carry customer data, so nothing here reads a value. The sentence
+      # this block once carried — "the identifier never leaves the box" — was FALSE as written:
+      # the pre-schema-8 two-segment reduction passed segment 2 VERBATIM, so `estate:<ULID>:runs:1`
+      # shipped `estate:<ULID>:*` whole. Measured by #8013 against the live row: a 26-char ULID
+      # reached the third-party warehouse on every fire. The rule now is the ALLOWLIST in the awk
+      # below: a segment is emitted only if it looks like a category; anything else becomes `*`.
       #
       # ⚠️ SANITISATION IS LOAD-BEARING. Key names are the FIRST value in this row that anything
       # writing to Redis can influence, and the row is parsed by whitespace tokens on `name=`. A
@@ -1271,7 +1447,7 @@ dedicated)
 esac
 
 # --- emit: unconditional, one event, all fields. NO `if` may precede this line. ---
-logger -t "$LOG_TAG" "SOLEUR_INNGEST_SERVER_PROBE http_code=$http_code server_active=$server_active vector_active=$vector_active redis_active=$redis_active uptime_s=$uptime_s boot_id=$boot_id image_ref=$image_ref instance_id=$instance_id cli_version=$cli_version cutover_flag=$cutover_flag probe_schema=$probe_schema host_role=$host_role flush_latched=$flush_latched redis_keys=$redis_keys redis_expires=$redis_expires redis_key_patterns=$redis_key_patterns data_mount_src=$data_mount_src data_bytes=$data_bytes data_mount_base=$data_mount_base data_mount_devid=$data_mount_devid registry_fns=$registry_fns"
+logger -t "$LOG_TAG" "SOLEUR_INNGEST_SERVER_PROBE http_code=$http_code server_active=$server_active vector_active=$vector_active redis_active=$redis_active uptime_s=$uptime_s boot_id=$boot_id image_ref=$image_ref instance_id=$instance_id cli_version=$cli_version cutover_flag=$cutover_flag probe_schema=$probe_schema host_role=$host_role flush_latched=$flush_latched redis_keys=$redis_keys redis_expires=$redis_expires redis_key_patterns=$redis_key_patterns data_mount_src=$data_mount_src data_bytes=$data_bytes data_mount_base=$data_mount_base data_mount_devid=$data_mount_devid registry_fns=$registry_fns data_luks=$data_luks sdk_sync=$sdk_sync sdk_app_url=$sdk_app_url"
 
 # --- #9963: second unconditional emit, SAME invariant (no `if` may precede it) ---
 # Positive control for the SYSLOG_IDENTIFIER=systemd journald delivery path. Vector's
@@ -1302,7 +1478,7 @@ logger -t "$LOG_TAG" "SOLEUR_INNGEST_SERVER_PROBE http_code=$http_code server_ac
 # branching BEFORE the unconditional emit, not after it. Fail-open: the emitter exits 0 on any
 # error and is absent on the co-located web host, so `[ -x ]` guards it.
 if [ "$vector_active" != "active" ] && [ -x /usr/local/bin/inngest-boot-phone-home.sh ]; then
-  /usr/local/bin/inngest-boot-phone-home.sh inngest-server-probe-vector-down "http_code=$http_code server_active=$server_active vector_active=$vector_active redis_active=$redis_active uptime_s=$uptime_s boot_id=$boot_id image_ref=$image_ref instance_id=$instance_id cli_version=$cli_version cutover_flag=$cutover_flag probe_schema=$probe_schema host_role=$host_role flush_latched=$flush_latched redis_keys=$redis_keys redis_expires=$redis_expires redis_key_patterns=$redis_key_patterns data_mount_src=$data_mount_src data_bytes=$data_bytes data_mount_base=$data_mount_base data_mount_devid=$data_mount_devid registry_fns=$registry_fns" || true
+  /usr/local/bin/inngest-boot-phone-home.sh inngest-server-probe-vector-down "http_code=$http_code server_active=$server_active vector_active=$vector_active redis_active=$redis_active uptime_s=$uptime_s boot_id=$boot_id image_ref=$image_ref instance_id=$instance_id cli_version=$cli_version cutover_flag=$cutover_flag probe_schema=$probe_schema host_role=$host_role flush_latched=$flush_latched redis_keys=$redis_keys redis_expires=$redis_expires redis_key_patterns=$redis_key_patterns data_mount_src=$data_mount_src data_bytes=$data_bytes data_mount_base=$data_mount_base data_mount_devid=$data_mount_devid registry_fns=$registry_fns data_luks=$data_luks sdk_sync=$sdk_sync sdk_app_url=$sdk_app_url" || true
 fi
 exit 0
 PROBESCRIPTEOF
@@ -1321,9 +1497,10 @@ SyslogIdentifier=inngest-server-probe
 # Type=oneshot disables the start timeout by default; the probe makes bounded calls before its
 # unconditional emit, so bound the unit too — a hung probe holds the unit `activating`, and
 # OnUnitActiveSec cannot re-fire while it is, silently ending the hourly marker.
-# Budget (#8017/#8015): curl 5 + curl 3 + inngest 10 + doppler 10 + findmnt 5 + du 15 + redis-cli 5
-# + lsblk 5 + registry curl 10 = 68s worst case
-# = 53s of bounded work, so 60 no longer leaves headroom. Raised to 120 rather than trimming a bound:
+# Budget (#8017/#8015, +#12742 sdk-sync curl 10): curl 5 + curl 3 + inngest 10 + doppler 10
+# + findmnt 5 + du 15 + redis-cli 5 + lsblk 5 + registry curl 10 + sdk-sync curl 10
+# = 78s worst case
+# of bounded work, so 60 no longer leaves headroom. Raised to 120 rather than trimming a bound:
 # a bound that fires degrades ONE field, the unit timeout loses the WHOLE row.
 TimeoutStartSec=120
 # #7228: the cutover_flag field reads Doppler, which needs DOPPLER_TOKEN + DOPPLER_CONFIG_DIR
@@ -1419,7 +1596,7 @@ else
     log "ERROR: /etc/default/webhook-deploy not found — cannot source DOPPLER_TOKEN"
     exit 1
   fi
-  TOKEN=$(grep -oP '(?<=^DOPPLER_TOKEN=)dp\.\S+' /etc/default/webhook-deploy | head -n1)
+  TOKEN=$(grep -oP '(?<=^DOPPLER_TOKEN=)dp\.\S+' /etc/default/webhook-deploy | head -n1) || true
   if [[ -z "$TOKEN" ]]; then
     log "ERROR: webhook-deploy env file has no DOPPLER_TOKEN — aborting"
     exit 1
@@ -1502,7 +1679,6 @@ fi
 # gate silently fell through to DEDICATED_FLIP=0.) This runs BEFORE the inngest-server unit
 # write + restart below so the ExecStartPre guard script exists on disk first.
 DEDICATED_FLIP=0
-DEDICATED_LUKS_CUTOVER=0
 if [[ "$DOPPLER_PROJECT" == "soleur-inngest" ]]; then
   if [[ -f /tmp/inngest-cutover-flip.sh && -f /tmp/inngest-server-flip-guard.sh \
         && -f /tmp/inngest-cutover-flip.service && -f /tmp/inngest-cutover-flip.timer ]]; then
@@ -1522,27 +1698,9 @@ if [[ "$DOPPLER_PROJECT" == "soleur-inngest" ]]; then
   else
     log "warn: cutover flip assets not staged at /tmp/inngest-cutover-flip.* (pre-#6178 image or undelivered assets); skipping flip install"
   fi
-  # LUKS blue-green cutover trio (#6894) — dedicated host only, delivered like the flip trio.
-  # FAIL-CLOSED, deliberately NOT a mirror of the flip's skip arm above: a skipped install yields a
-  # host that boots healthy with a flag nothing polls, so op=luks-cutover "succeeds" while the host
-  # never moves. A missing trio therefore emits install_missing under the unit's own tag (shipped by
-  # Vector, the only off-box read of this host) and the timer is NOT enabled. It does not abort the
-  # bootstrap: the scheduler this host exists to run must still come up.
-  if [[ -f /tmp/inngest-luks-cutover.sh && -f /tmp/inngest-luks-cutover.service && -f /tmp/inngest-luks-cutover.timer ]]; then
-    log "installing LUKS cutover trio (#6894)"
-    install -m 0755 /tmp/inngest-luks-cutover.sh /usr/local/bin/inngest-luks-cutover.sh
-    install -m 0644 /tmp/inngest-luks-cutover.service /etc/systemd/system/inngest-luks-cutover.service
-    install -m 0644 /tmp/inngest-luks-cutover.timer /etc/systemd/system/inngest-luks-cutover.timer
-    DEDICATED_LUKS_CUTOVER=1
-  else
-    log "ERROR: LUKS cutover assets not staged at /tmp/inngest-luks-cutover.{sh,service,timer}; the cutover timer will NOT be enabled (install_missing, #6894)"
-    logger -t inngest-luks-cutover '{"marker":"SOLEUR_INNGEST_LUKS_CUTOVER","exit_code":1,"reason":"install_missing","flag":"unknown","detail":"the cutover trio was not staged to /tmp by cloud-init; the timer is not enabled","guard":"6894"}' 2>/dev/null || true
-    # AND the Vector-independent path. This is a BOOT-time failure, which is exactly the case where
-    # the journald->Vector leg may not exist yet: Vector is installed later in this same script, and
-    # its own install is non-fatal. A marker that depends on the shipper to report that delivery
-    # failed is the shape that hid #6178 for a whole cutover attempt.
-    /usr/local/bin/inngest-boot-phone-home.sh luks-cutover-install-MISSING "the cutover trio was not staged to /tmp; inngest-luks-cutover.timer is NOT enabled (#6894)" 2>/dev/null || true
-  fi
+  # The LUKS blue-green cutover trio (inngest-luks-cutover.{sh,service,timer}, #6894) is retired from
+  # the image (#10112): this script neither installs nor looks for it, so a host staged by an older
+  # cloud-init that still names it logs nothing and enables nothing.
 fi
 
 # Write the inngest-server systemd unit. RECONCILE-ALWAYS — deliberately
@@ -1567,16 +1725,18 @@ fi
 # 32-byte HMAC seed; the prefix is purely a SDK-side string marker.
 # Surfaced 2026-05-19 via #4017 substrate audit.
 #
-# --poll-interval 60 + --sdk-url: the server polls the co-located web-platform
-# app serve route (loopback port 3000 per Dockerfile PORT=3000; /api/inngest is
-# in PUBLIC_PATHS per the #4017 fix so the poll is not 307→/login) every 60s,
-# re-syncing AND re-planning any dropped/de-planned function within one
-# interval — without a restart. This is what lets the #4650 watchdog demote its
-# restart-on-first-tick to a guarded backstop (#4652).
-# #5159: re-planning via this poll REQUIRES the SDK to register the canonical
-# PUBLIC serve URL (serveHost pinned in app/api/inngest/route.ts) — a
+# --poll-interval 60 + --sdk-url: the server polls the PUBLIC serve URL
+# (`https://app.soleur.ai/api/inngest` — inngest-host.tf's sdk_url, ADR-100 Decision 1 as
+# amended 2026-11-13, #10538) through the Cloudflare edge every 60s, re-syncing rows that
+# carry a stored error only (0 PUTs on a healthy row, measured on v1.45.1 and v1.53.0, #12787).
+# A lost schedule of a stored function is re-synced by the server's one-minute cron health
+# check. A function missing from the store returns only by an app registration (boot PUT, deploy).
+# /api/inngest is in PUBLIC_PATHS per the #4017 fix so the poll is not 307→/login.
+# (#4652 credited this poll with the re-planning; the watchdog has been a heartbeat since #4682.)
+# #5159: re-planning via a registration REQUIRES the SDK to register the canonical
+# PUBLIC serve URL (serveOrigin pinned in app/api/inngest/route.ts) — a
 # 127.0.0.1-host registration is accepted (HTTP 200) but its crons are never
-# planned. Without that pin, neither this poll nor the loopback re-register PUT
+# planned. Without that pin, neither a poll ping nor the loopback re-register PUT
 # re-plans crons after a restart (the 2026-06-11 cron-deplan incident).
 # Durable backend (#5450): the durable backend uses a dedicated Supabase project
 # (Supavisor SESSION pooler :5432 — transaction pooler breaks inngest's sqlc
@@ -1584,17 +1744,20 @@ fi
 # Phase-0 spike (runbook § Durable backend) proved Postgres-ALONE loses armed
 # future-ts reminders on a host re-provision; durable external Redis is what survives.
 #
-# Secrets delivery (#5560): inngest reads INNGEST_POSTGRES_URI, INNGEST_REDIS_URI,
+# Secrets delivery (#5560, #11103): inngest reads INNGEST_POSTGRES_URI, INNGEST_REDIS_URI,
 # INNGEST_SIGNING_KEY, and INNGEST_EVENT_KEY from the ENVIRONMENT (self-hosting
 # docs). We rely on that — NO secret is passed on the `inngest start` argv, because
 # argv is world-readable via /proc/<pid>/cmdline (mode 0444); the inherited env is
 # owner-only (/proc/<pid>/environ, mode 0400). The `doppler run --config prd`
 # wrapper injects INNGEST_POSTGRES_URI / INNGEST_SIGNING_KEY / INNGEST_EVENT_KEY by
 # name; INNGEST_REDIS_URI is constructed in @@BACKEND_ENV@@ from INNGEST_REDIS_PASSWORD
-# (Doppler holds only the password). The signing key is re-exported with the
-# `signkey-prod-` prefix stripped (the self-hosted server wants the bare hex; the
-# SDK side keeps the prefixed form in its own scope). This avoids the #4116
-# EnvironmentFile-empty trap (env stays inside the doppler-run scope, not a file).
+# (Doppler holds only the password) — inside the launch script below, AFTER its
+# unconditional xtrace refusal, so a traced launch exits before the value can print
+# (the #11103 inner-`bash -c` leak: xtrace prints commands POST-expansion to stderr,
+# and journald ships this unit to Better Stack at any priority). The signing key is
+# re-exported with the `signkey-prod-` prefix stripped (the self-hosted server wants
+# the bare hex; the SDK side keeps the prefixed form in its own scope). This avoids
+# the #4116 EnvironmentFile-empty trap (env stays inside the doppler-run scope, not a file).
 #
 # Postgres pool footprint (#6258 — supersedes the #5558 "cap 10 holds total under 15"
 # invariant, which was FALSE): `inngest start` opens SEPARATE Postgres pools per
@@ -1614,7 +1777,7 @@ fi
 #   --postgres-conn-max-idle-time 1  close idle conns after 1 MINUTE so they RELEASE their
 #                                 Supavisor session (this is the release lever). ⚠ UNIT TRAP:
 #                                 this IntFlag is MINUTES (default 5), NOT seconds — verified
-#                                 against inngest v1.45.1 cmd/start; the plan's "SECS=30" was
+#                                 against inngest v1.53.0 cmd/start; the plan's "SECS=30" was
 #                                 mis-labelled (30 would mean 30 MINUTES — worse than default).
 # default_pool_size stays 30 (the #5562 30→15 revert is SUPERSEDED — its premise "cap holds
 # total under 15" is falsified by the per-pool model; a 15-slot upstream while inngest bursts
@@ -1629,13 +1792,14 @@ fi
 # of real SQLite state. The drift-guard catches a RENAME, not a prefix-promotion (#5560).
 # Inngest FAILS CLOSED on an unreachable/empty backend (verdict 0.3) —
 # #5547 Gap 2: rather than configure the durable backend unconditionally (which
-# crash-loops when Redis is unprovisioned), the ExecStart below carries literal
-# @@BACKEND_ENV@@ + @@BACKEND_FLAGS@@ sentinels substituted (just after the heredoc)
-# with the durable fragments ONLY when REDIS_READY=1 (Redis verifiably active), else
-# the fail-safe form (unset INNGEST_POSTGRES_URI + empty flags) → a SQLite-only
-# ExecStart that keeps inngest-server available.
-# --sqlite-dir stays in the shared prefix (load-bearing in the SQLite form,
-# vestigial-but-harmless in the durable form).
+# crash-loops when Redis is unprovisioned), the unit + launch script below carry
+# literal @@BACKEND_ENV@@ (script) + @@BACKEND_FLAGS@@ (unit argv) sentinels
+# substituted (just after the heredocs) with the durable fragments ONLY when
+# REDIS_READY=1 (Redis verifiably active), else the fail-safe form
+# (unset INNGEST_POSTGRES_URI + empty flags) → a SQLite-only launch that keeps
+# inngest-server available.
+# --sqlite-dir stays in the shared prefix inside the launch script (load-bearing
+# in the SQLite form, vestigial-but-harmless in the durable form).
 cat > "$UNIT_FILE" <<'UNITEOF'
 [Unit]
 Description=Inngest self-hosted server (:8288/:8289, firewall+nftables scoped)
@@ -1643,7 +1807,7 @@ After=network-online.target
 Wants=network-online.target
 # SKIP-VS-FAIL (#9962, the #9939 pattern): /etc/default/inngest-server is a late-runcmd write —
 # on an aborted first boot a missing file must SKIP the start, never FAIL it into the
-# RestartSec=5 crash-loop storm. The EnvironmentFile= line stays unprefixed: once a start IS
+# RestartSec crash-loop storm. The EnvironmentFile= line stays unprefixed: once a start IS
 # attempted, an absent file still fails the unit — the fail-closed contract is retained.
 # A skipped server is a DARK server — the designed off-box detectors are the web-1-fed
 # betteruptime_heartbeat.inngest_consumer beat (armed; dies in ~4 min when the dedicated host
@@ -1672,9 +1836,27 @@ EnvironmentFile=/etc/default/inngest-server
 # inngest-server-flip-guard.test.sh derives both sets from source so the pair cannot drift again
 # without a suite failure.
 @@FLIP_GUARD_EXECSTARTPRE@@
-ExecStart=/usr/bin/doppler run --config @@DOPPLER_CONFIG@@ -- /usr/bin/bash -c 'export INNGEST_SIGNING_KEY="$${INNGEST_SIGNING_KEY#signkey-prod-}"; @@BACKEND_ENV@@exec /usr/local/bin/inngest start --host 0.0.0.0 --port 8288 --sqlite-dir /var/lib/inngest @@BACKEND_FLAGS@@ --poll-interval 60 --sdk-url @@SDK_URL@@'
+# #11103: the ExecStart expands NOTHING — no inner `bash -c`, no $ of any spelling. The old
+# shape ran `bash -c 'export INNGEST_SIGNING_KEY="$${...#signkey-prod-}"; @@BACKEND_ENV@@exec
+# inngest start …'`, and a traced launch (SHELLOPTS=xtrace / BASH_ENV / bash -x) printed the
+# resolved signing key AND the durable arm's redis password to stderr — journald ships this
+# unit to Better Stack at ANY priority (vector.toml Source 1 include_units). The launch
+# script resolves the credentials AFTER its unconditional xtrace refusal (the #10637 shape).
+# @@BACKEND_FLAGS@@ stays on the unit argv: `--postgres-max-open-conns` in the durable arm is
+# the non-secret detection sentinel read by `systemctl show -p ExecStart` (ci-deploy.sh,
+# inngest-inventory.sh, inngest-wiped-volume-verify.sh, the cloud-init latch) — moving it into
+# the script would falsify all four.
+ExecStart=/usr/bin/doppler run --config @@DOPPLER_CONFIG@@ -- /usr/local/bin/inngest-server-launch.sh @@BACKEND_FLAGS@@ --poll-interval 60 --sdk-url @@SDK_URL@@
 Restart=on-failure
-RestartSec=5
+# #8080: 300, not 5. The class this quiets is the flip-guard BLOCK loop: with the cutover flag
+# outside {armed,flipping,flushed,done} the P1-5 ExecStartPre refuses every start, and at
+# RestartSec=5 the journald rows measured ~229 BLOCK + ~271 doppler-wrapper per 500-row window
+# ≈ 55k rows/day on 2026-09-11 (the #7577 row-count tracker, knowledge-base/operations/
+# expenses.md). Same loop semantics at 300 s ≈ ~1k rows/day. NO StartLimitBurst is set, so the
+# unit never latches `failed` and inngest-cutover-flip.sh's bare `systemctl start` needs no
+# reset-failed. Baked-carrier: takes effect on the next image + host replace, like the
+# probe_schema=10 emit above.
+RestartSec=300
 User=deploy
 Group=deploy
 # Resource guardrails: cx33 has 8GB RAM + 4 vCPU shared with web-platform.
@@ -1694,6 +1876,40 @@ TimeoutStopSec=180
 WantedBy=multi-user.target
 UNITEOF
 
+# #11103: the resolve-after-refusal launcher — RECONCILE-ALWAYS, outside the
+# SKIP_BINARY_INSTALL guard (same masking class as the unit write above). The unit's
+# ExecStart runs this under `doppler run`; it expands nothing, so a traced launch
+# (SHELLOPTS=xtrace / BASH_ENV / bash -x) prints the resolved credentials to stderr and
+# journald ships them off-box (vector.toml Source 1 admits inngest-server.service at any
+# priority). Order is load-bearing: the unconditional xtrace refusal runs BEFORE any
+# expansion; set -u makes an absent signing key fail the launch loudly; the
+# @@BACKEND_ENV@@ sentinel is substituted into THIS script (the durable arm's
+# INNGEST_REDIS_URI export and the fail-safe `unset INNGEST_POSTGRES_URI`), and the
+# non-secret flag tail rides the unit's argv into "$@" so the durable sentinel still
+# shows in `systemctl show -p ExecStart`.
+cat > "$LAUNCH_SCRIPT" <<'SERVERLAUNCHEOF'
+#!/bin/sh
+# inngest-server-launch.sh (#11103) — the ExecStart half of the inner-`bash -c` credential
+# fix. The unit expands NOTHING; this script resolves the doppler-injected credentials
+# below, AFTER an unconditional xtrace refusal.
+#
+# Refuse to run under tracing FIRST (the #7797/#10363 shape): the exports below resolve
+# INNGEST_SIGNING_KEY and (durable arm) INNGEST_REDIS_PASSWORD, and a traced launch would
+# print the resolved values to stderr, which journald ships off-box. Unconditional on
+# purpose, tests the STATE ($-), works in bash and dash, and stays above every expansion.
+# The message must stay value-free.
+case $- in
+  *x*) printf '[FATAL] refusing to run under xtrace: this script handles live credentials and -x would print them (see #11103)\n' >&2; exit 78 ;;
+esac
+# Fail loud on an absent signing key rather than crash-loop inngest on a bad one.
+set -u
+# Strip the SDK-side `signkey-prod-` prefix: `inngest start` wants the bare 64-hex (the
+# app container keeps the prefixed form in its own scope — both are the same HMAC seed).
+export INNGEST_SIGNING_KEY="${INNGEST_SIGNING_KEY#signkey-prod-}"
+@@BACKEND_ENV@@
+exec /usr/local/bin/inngest start --host 0.0.0.0 --port 8288 --sqlite-dir /var/lib/inngest "$@"
+SERVERLAUNCHEOF
+
 # #5547 Gap 2 + #5560: substitute the @@BACKEND_ENV@@ + @@BACKEND_FLAGS@@ sentinels
 # based on Redis readiness. Secrets are delivered via the ENVIRONMENT (BACKEND_ENV),
 # never argv (#5560) — BACKEND_FLAGS carries only NON-SECRET pool-sizing flags: the
@@ -1709,15 +1925,17 @@ UNITEOF
 #                   LOAD-BEARING, #5560); empty flags; inngest stays available on SQLite
 #                   rather than crash-looping. verify_inngest_health then SKIPs the durable
 #                   gate (sentinel absent) and a rollback deploy succeeds.
-# --sqlite-dir stays in the SHARED prefix above (load-bearing in the SQLite form,
-# vestigial-but-harmless in the durable form). Use bash parameter expansion (NOT sed):
-# the fragments contain `/`, `&`, and the literal `$${...}` Doppler token, all of which
-# sed's replacement string would mangle. The fragments are single-quoted so `$${...}`
-# stays literal until systemd unescapes $$→$ and the doppler-wrapped bash -c expands the
-# injected env (same $${...} contract as before). NOTE the `exec` inside the bash -c
-# payload does NOT make inngest the unit's main PID — `doppler run` forks the bash
-# child and stays the MainPID itself (signal-forwarding supervisor), which is why
-# /proc/<MainPID>/exe resolves to doppler, not inngest.
+# --sqlite-dir stays in the SHARED prefix inside the launch script (load-bearing in the
+# SQLite form, vestigial-but-harmless in the durable form). Use bash parameter expansion
+# (NOT sed): the fragments contain `/`, `&`, and the literal `${...}` expansion, all of
+# which sed's replacement string would mangle. #11103 changed WHERE the env fragment
+# lands: @@BACKEND_ENV@@ is now substituted into the LAUNCH SCRIPT (a .sh), so the
+# durable fragment is SINGLE-$ — `${INNGEST_REDIS_PASSWORD}` expands at launch time
+# below the xtrace refusal; the old `$${...}` spelling was the systemd escape and in a
+# .sh it would expand as the PID, not the credential. NOTE the `exec` inside the launch
+# script still does NOT make inngest the unit's main PID — `doppler run` forks the
+# script's shell child and stays the MainPID itself (signal-forwarding supervisor),
+# which is why /proc/<MainPID>/exe resolves to doppler, not inngest.
 # #7228 DIAGNOSTIC BOOT takes precedence over Redis readiness. After the 2026-08-11 rollback
 # the cutover flag rests at `rollback`, outside the flip guard's allowlist, so the guard refuses
 # every prod-URI start — and a replaced host could therefore never attempt a bind, leaving every
@@ -1755,7 +1973,10 @@ if [[ "$DIAGNOSTIC_BOOT" == "1" ]]; then
   # pointed at a closed loopback port), not a diagnosis of an observed failure.
   log "inngest-server ExecStart: DIAGNOSTIC BOOT (#7228) — SQLite-only by request; prod Postgres unreachable so no second scheduler is possible. --sdk-url is pointed at a closed loopback port so the host adopts NO registry and cannot double-fire prod crons. The host can now bind :8288 and emit net-health. This is NOT a cutover state: clear INNGEST_DIAGNOSTIC_BOOT before arming."
 elif [[ "$REDIS_READY" == "1" ]]; then
-  BACKEND_ENV='export INNGEST_REDIS_URI="redis://:$${INNGEST_REDIS_PASSWORD}@127.0.0.1:6379"; '
+  # SINGLE-$ (#11103): this fragment lands in the launch SCRIPT, not the unit — $$ there
+  # is the PID, not a systemd escape. The expansion still evaluates at launch time
+  # (below the script's xtrace refusal), inside the doppler run scope.
+  BACKEND_ENV='export INNGEST_REDIS_URI="redis://:${INNGEST_REDIS_PASSWORD}@127.0.0.1:6379"; '
   BACKEND_FLAGS='--postgres-max-open-conns 5 --postgres-max-idle-conns 2 --postgres-conn-max-idle-time 1'
   log "inngest-server ExecStart: durable backend (env-delivered URIs; bounded per-pool footprint open=5/idle=2/idle-time=1min; --postgres-max-open-conns sentinel FIRST) #6258"
 else
@@ -1764,7 +1985,13 @@ else
   log "inngest-server ExecStart: SQLite-only fail-safe (INNGEST_DURABLE_DEGRADED — Redis not ready)"
 fi
 unit_content="$(cat "$UNIT_FILE")"
-unit_content="${unit_content//@@BACKEND_ENV@@/$BACKEND_ENV}"
+# #11103: @@BACKEND_ENV@@'s only consumer moved from the unit to the launch script — the
+# env exports/unset must evaluate inside it (after its xtrace refusal), where the unit's
+# expansion-free ExecStart cannot carry them.
+launch_content="$(cat "$LAUNCH_SCRIPT")"
+launch_content="${launch_content//@@BACKEND_ENV@@/$BACKEND_ENV}"
+printf '%s\n' "$launch_content" > "$LAUNCH_SCRIPT"
+chmod 0755 "$LAUNCH_SCRIPT"
 unit_content="${unit_content//@@BACKEND_FLAGS@@/$BACKEND_FLAGS}"
 # #6178: wire the arm-atomicity ExecStartPre guard ONLY when the flip trio installed
 # (DEDICATED_FLIP=1 ⟹ DOPPLER_PROJECT=soleur-inngest AND the guard script is on disk).
@@ -1840,6 +2067,255 @@ systemctl restart inngest-heartbeat.service || log "warn: heartbeat oneshot non-
 systemctl enable --now inngest-server-probe.timer
 systemctl start inngest-server-probe.service || log "warn: server-probe oneshot non-zero (timer will retry hourly)"
 
+# host-kernel-marker:begin
+if [[ "$DOPPLER_PROJECT" == "soleur-inngest" ]]; then
+  # SOLEUR_HOST_KERNEL periodic marker (#12007), dedicated host only: the co-located web host takes the SAME collector from the web image
+  # bake with `--role web` under the same unit names, so writing this pair there would overwrite it. The three heredocs below are BYTE COPIES
+  # of apps/web-platform/infra/host-kernel-marker.{sh,service,timer} (the unit differing only in `--role inngest`); host-kernel-marker-delivery.test.sh
+  # extracts them and fails on any drift. To re-sync after an edit to a source file, re-paste it between the delimiters. Embedded here, rather than as a
+  # new staged asset, because the OCI bootstrap image already carries this script: cloud-init-inngest.yml's STAGED list and the image build are
+  # unchanged by this feature. DELIVERY: the inngest host receives inngest-bootstrap.sh and vector.toml ONLY through the digest-pinned bootstrap OCI image,
+  # so the emitter reaches a replaced host only after a new bootstrap tag is minted and the digest pin is bumped. Quoted delimiters: the bodies are fully literal.
+  # Observability, never a gate: every step below is guarded so a failure logs a warning and does not abort the bootstrap (set -euo pipefail).
+  HKM_SCRIPT="/usr/local/bin/host-kernel-marker.sh"
+  HKM_UNIT="/etc/systemd/system/host-kernel-marker.service"
+  HKM_TIMER="/etc/systemd/system/host-kernel-marker.timer"
+  # hkm_warn <step> <message>: every guarded failure below goes through it. `log` writes to the bootstrap's stderr only, which is NOT shipped off-box, so a
+  # failed install would be invisible without SSH (hr-no-ssh-fallback-in-runbooks); the `logger` line reaches journald under the allowlisted tag
+  # (vector.toml Source 4) and so Better Stack. It is deliberately NOT a SOLEUR_HOST_KERNEL row (readers parse only that prefix), and `|| true` keeps
+  # a missing logger from aborting the bootstrap under set -euo pipefail. ORDER MATTERS: the shipped `logger` line runs FIRST and `log` runs last with its own `|| true`, because `log`
+  # writes to stderr and a closed or failing stderr makes it return 1, which under set -e would exit the bootstrap BEFORE the off-box line was ever written.
+  hkm_warn() {
+    logger -t host-kernel-marker "HOST_KERNEL_MARKER_INSTALL_WARN step=$1" || true
+    log "warn: host-kernel-marker $2" || true
+  }
+  cat > "$HKM_SCRIPT" <<'HKMSCRIPTEOF' || hkm_warn write_script "collector write failed (#12007)"
+#!/usr/bin/env bash
+# host-kernel-marker.sh --role <web|inngest|registry>
+#
+# Prints EXACTLY ONE line describing the running kernel of this host, for the SOLEUR_HOST_KERNEL periodic marker
+# (#12007; consumed by plugins/soleur/skills/cve-exposure/scripts/host-state.sh and the host-kernel dead-man feeder):
+#
+#   SOLEUR_HOST_KERNEL v=1 role=<web|inngest|registry> kernel=<uname -r|unreadable> uptime_s=<uint|unknown> \
+#     reboot_required=<0|1|unknown> sec_updates=<uint|unknown>[ host=<registry host id>]
+#
+# (one physical line; the backslash above is documentation only). ` host=` is printed ONLY for --role registry: the
+# registry ships no journald identity, so the in-message host is its only isolation (the SOLEUR_ZOT_DISK precedent);
+# the journald hosts are identified by the Vector-stamped host_name and a `host=` token on their rows is rejected.
+#
+# GRAMMAR PROMISES readers rely on:
+#   - `kernel=<value>` is ALWAYS followed by a single space and `uptime_s=`, so a reader delimits the kernel without a
+#     `$` anchor (the feeder's SQL builder refuses a bare `$`).
+#   - `kernel=` carries a value only when `uname -r` matches the anchored shape the reader also pins
+#     (^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[a-z0-9-]+$); anything else (empty, multi-line, upper-case flavour, shell
+#     metacharacters, a failed read) is the literal `unreadable`. No raw host-controlled string ever reaches the line.
+#   - A measurement failure is a token value (`unknown` / `unreadable`), NEVER a non-zero exit: this runs from a timer
+#     (and, once the registry emitter ships in its follow-up PR, #12386, from a cron wrapper), and a failing unit would turn a missing apt list into a journal storm. The only non-zero
+#     exit is 64 (usage: bad or missing role), which prints nothing on stdout.
+#
+# sec_updates is DISPLAY ONLY. It counts `^Inst .*-security` lines of a SIMULATED `apt-get -s upgrade` over the LOCAL
+# package lists (no `apt-get update`, no network, no lock), so a stale list undercounts; it never feeds kernel_state.
+# It is bounded by `timeout` (default 20 s) and is `unknown` on any failure or timeout.
+#
+# ENVIRONMENT. PATH is set explicitly to the system directories only (no /usr/local: this runs as root and a planted
+# /usr/local/bin/{uname,apt-get,timeout} must not be picked up) and includes /usr/sbin: cron and systemd both start
+# without it (the 2026-07-15 blind-host learning), and a bare `command not found` would read as a dark host. LC_ALL=C
+# pins apt's output.
+#
+# TEST SEAM. Honoured ONLY when HKM_TEST=1 (no unit sets it): HKM_STUB_BIN_DIR (prepended to PATH), HKM_PROC_UPTIME,
+# HKM_REBOOT_FILE, HKM_APT_TIMEOUT_S. host-kernel-marker.test.sh proves the seam is inert without HKM_TEST=1.
+
+export LC_ALL=C
+readonly REGISTRY_HOST_ID='soleur-registry'
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+
+UPTIME_FILE=/proc/uptime
+REBOOT_FILE=/var/run/reboot-required
+APT_TIMEOUT=20
+if [[ "${HKM_TEST:-}" == 1 ]]; then
+  if [[ -n "${HKM_STUB_BIN_DIR:-}" && -d "${HKM_STUB_BIN_DIR}" ]]; then PATH="${HKM_STUB_BIN_DIR}:${PATH}"; fi
+  UPTIME_FILE="${HKM_PROC_UPTIME:-$UPTIME_FILE}"
+  REBOOT_FILE="${HKM_REBOOT_FILE:-$REBOOT_FILE}"
+  if [[ "${HKM_APT_TIMEOUT_S:-}" =~ ^[1-9][0-9]?$ ]]; then APT_TIMEOUT="$HKM_APT_TIMEOUT_S"; fi
+fi
+
+usage() {
+  printf 'usage: host-kernel-marker.sh --role <web|inngest|registry>\n' >&2
+  exit 64
+}
+
+role=""
+role_seen=0
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --role)
+      [[ $# -ge 2 && "$role_seen" -eq 0 ]] || usage
+      role="$2"; role_seen=1; shift 2 ;;
+    *) usage ;;
+  esac
+done
+case "$role" in
+  web | inngest | registry) : ;;
+  *) usage ;;
+esac
+
+# kernel: only the anchored shape is ever printed.
+kernel=unreadable
+if k="$(uname -r 2>/dev/null)" && [[ "$k" =~ ^[0-9]+\.[0-9]+\.[0-9]+-[0-9]+-[a-z0-9-]+$ ]]; then
+  kernel="$k"
+fi
+
+# uptime_s: integer part of the first /proc/uptime field.
+uptime_s=unknown
+up=""
+{ read -r up _ < "$UPTIME_FILE"; } 2>/dev/null
+if [[ "$up" =~ ^[0-9]{1,12}(\.[0-9]+)?$ ]]; then uptime_s="${up%%.*}"; fi
+
+# reboot_required: marker file present -> 1; absent in a readable directory -> 0; unreadable directory -> unknown.
+if [[ -e "$REBOOT_FILE" ]]; then
+  reboot_required=1
+elif [[ -d "${REBOOT_FILE%/*}" ]]; then
+  reboot_required=0
+else
+  reboot_required=unknown
+fi
+
+# sec_updates: simulated upgrade over the local lists, bounded, display only.
+sec_updates=unknown
+if command -v timeout > /dev/null 2>&1 && command -v apt-get > /dev/null 2>&1; then
+  if apt_out="$(timeout -k 2 "$APT_TIMEOUT" apt-get -s -o Debug::NoLocking=1 upgrade 2> /dev/null)"; then
+    n="$(printf '%s\n' "$apt_out" | grep -c '^Inst .*-security')"
+    if [[ "$n" =~ ^[0-9]{1,9}$ ]]; then sec_updates="$n"; fi
+  fi
+fi
+
+line="SOLEUR_HOST_KERNEL v=1 role=${role} kernel=${kernel} uptime_s=${uptime_s} reboot_required=${reboot_required} sec_updates=${sec_updates}"
+
+if [[ "$role" == registry ]]; then
+  # The registry id is a CONSTANT, never whatever `hostname` prints: the helper (host-state.sh REGISTRY_HOST_ID) and the
+  # dead-man feeder predicate pin this same literal, and a test asserts equality across all three.
+  line="${line} host=${REGISTRY_HOST_ID}"
+fi
+
+printf '%s\n' "$line"
+exit 0
+HKMSCRIPTEOF
+  chmod 0755 "$HKM_SCRIPT" || hkm_warn chmod_script "chmod failed (#12007)"
+  cat > "$HKM_UNIT" <<'HKMUNITEOF' || hkm_warn write_unit "unit write failed (#12007)"
+[Unit]
+Description=Report the running kernel to the host log (SOLEUR_HOST_KERNEL, #12007)
+Documentation=https://github.com/jikig-ai/soleur/issues/12007
+
+[Service]
+Type=oneshot
+# SyslogIdentifier retags the unit's stdout away from the ExecStart basename `bash` to the identifier
+# vector.toml Source 4 (host_scripts_journald) allowlists, so the one marker line reaches Better Stack off-box
+# (hr-no-ssh-fallback-in-runbooks). Mirrored in vector.toml; the AC3 derived-tag test in vector-pii-scrub.test.sh
+# derives this literal and reds if the allowlist entry and this line drift apart.
+SyslogIdentifier=host-kernel-marker
+# The collector reads uname, /proc/uptime, the reboot-required marker and the LOCAL apt lists; it needs no credential
+# and no EnvironmentFile. It exits 0 on every measurement failure (the failure is a token value in the line).
+TimeoutStartSec=60
+Nice=10
+# Background work: the simulated apt upgrade must never compete with the workload on the host. A MemoryMax OOM kill of apt must degrade
+# sec_updates to `unknown`, not stop the unit before the line prints: systemd's default OOMPolicy (stop) would tear the whole unit down on
+# the first kill in the cgroup, and the collector's contract is a printed line with token values, never a non-zero exit.
+# OOMPolicy=continue keeps the unit running so the collector prints its row. It does not take the host down either way.
+OOMPolicy=continue
+IOSchedulingClass=idle
+CPUSchedulingPolicy=idle
+MemoryMax=256M
+ExecStart=/usr/local/bin/host-kernel-marker.sh --role inngest
+HKMUNITEOF
+  cat > "$HKM_TIMER" <<'HKMTIMEREOF' || hkm_warn write_timer "timer write failed (#12007)"
+[Unit]
+Description=Report the running kernel every 6 hours and shortly after boot (SOLEUR_HOST_KERNEL, #12007)
+
+[Timer]
+# One row shortly after every boot, then 00:00/06:00/12:00/18:00 plus a randomized delay: at least one row per day
+# survives a missed slot, and the 36 h dead-man tolerates five missed 6 h slots. Persistent=true replays
+# one missed slot after downtime; the oneshot service cannot overlap itself.
+OnBootSec=2min
+OnCalendar=*-*-* 00/6:00:00
+Persistent=true
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target
+HKMTIMEREOF
+  systemctl daemon-reload || hkm_warn daemon_reload "daemon-reload failed (#12007)"
+  # Observability, never a gate: `enable --now` arms the timer (OnBootSec does not refire on an already-booted host), and the immediate `start` ships
+  # the first row now. Source 4 (vector.toml host_scripts_journald) allowlists the SyslogIdentifier.
+  systemctl enable --now host-kernel-marker.timer || hkm_warn timer_enable "timer enable failed (#12007)"
+  systemctl start host-kernel-marker.service || hkm_warn oneshot_start "oneshot non-zero (timer will retry in 6h)"
+fi
+# host-kernel-marker:end
+
+# #5150: 7-day status-gated trace retention. Dedicated host only. A host that has not
+# been replaced onto an image carrying these assets is not yet pruning. Missing assets
+# log and skip; they do not fail bootstrap. The timer is enabled only after psql is
+# present and --ensure-indexes succeeds. enable --now applies to the TIMER. The oneshot
+# is not started here, and Persistent=false so a fresh boot does not catch up.
+if [[ "$DOPPLER_PROJECT" == "soleur-inngest" ]]; then
+  if [[ -f /tmp/inngest-trace-retention.sh \
+        && -f /tmp/inngest-trace-retention.sql \
+        && -f /tmp/inngest-trace-retention.sqlite.sql ]]; then
+    install -d -o deploy -g deploy -m 0750 /var/lib/inngest
+    install -d -m 0755 /usr/local/lib/soleur/inngest-trace-retention
+    install -m 0755 /tmp/inngest-trace-retention.sh /usr/local/lib/soleur/inngest-trace-retention/inngest-trace-retention.sh
+    install -m 0644 /tmp/inngest-trace-retention.sql /usr/local/lib/soleur/inngest-trace-retention/inngest-trace-retention.sql
+    install -m 0644 /tmp/inngest-trace-retention.sqlite.sql /usr/local/lib/soleur/inngest-trace-retention/inngest-trace-retention.sqlite.sql
+    cat > /etc/systemd/system/inngest-trace-retention.service <<'RETENTIONUNITEOF'
+[Unit]
+Description=Expire finished Inngest trace and log history after 7 days (#5150)
+ConditionPathExists=/etc/default/inngest-server
+
+[Service]
+Type=oneshot
+User=deploy
+Group=deploy
+PrivateTmp=true
+EnvironmentFile=/etc/default/inngest-server
+ExecStart=/usr/bin/flock -n /run/lock/inngest-trace-retention.lock @@DOPPLER_BIN@@ run --config @@DOPPLER_CONFIG@@ -- /usr/local/lib/soleur/inngest-trace-retention/inngest-trace-retention.sh
+RETENTIONUNITEOF
+    cat > /etc/systemd/system/inngest-trace-retention.timer <<'RETENTIONTIMEREOF'
+[Unit]
+Description=Daily Inngest trace retention (#5150)
+
+[Timer]
+OnCalendar=daily
+Persistent=false
+RandomizedDelaySec=30min
+AccuracySec=15min
+
+[Install]
+WantedBy=timers.target
+RETENTIONTIMEREOF
+    sed -i "s|@@DOPPLER_BIN@@|${DOPPLER_BIN}|; s|@@DOPPLER_CONFIG@@|${DOPPLER_CONFIG}|" /etc/systemd/system/inngest-trace-retention.service
+    if ! command -v psql >/dev/null 2>&1; then
+      DEBIAN_FRONTEND=noninteractive apt-get update -y || log "warn: apt-get update failed; trace retention timer stays disabled (#5150)"
+      DEBIAN_FRONTEND=noninteractive apt-get install -y postgresql-client || log "warn: postgresql-client install failed; trace retention timer stays disabled (#5150)"
+    fi
+    if ! command -v psql >/dev/null 2>&1 || [[ -z "${DOPPLER_BIN}" ]]; then
+      log "warn: trace retention timer not enabled (psql or doppler missing) (#5150)"
+    elif (
+      set -a
+      # The token stays in this subshell. doppler run injects the database URI into the child.
+      . /etc/default/inngest-server
+      set +a
+      exec "$DOPPLER_BIN" run --config "$DOPPLER_CONFIG" -- /usr/local/lib/soleur/inngest-trace-retention/inngest-trace-retention.sh --ensure-indexes
+    ); then
+      systemctl daemon-reload
+      systemctl enable --now inngest-trace-retention.timer || log "warn: trace retention timer enable failed (#5150)"
+      log "trace retention timer enabled (#5150)"
+    else
+      log "warn: trace retention indexes were not ensured; timer not enabled (#5150)"
+    fi
+  else
+    log "warn: trace retention assets not staged at /tmp; timer not installed (#5150)"
+  fi
+fi
+
 # #6178: enable the cutover flip poll timer (dedicated host only; daemon-reload above
 # already picked up the new units). It SHIPS ENABLED and is NEVER disabled for the host's
 # whole life (P0-1) — the FSM flag on soleur-inngest/prd is the sole gate, and keeping the
@@ -1847,12 +2323,6 @@ systemctl start inngest-server-probe.service || log "warn: server-probe oneshot 
 if [[ "${DEDICATED_FLIP:-0}" == "1" ]]; then
   systemctl enable --now inngest-cutover-flip.timer
   log "cutover flip poll timer enabled (#6178)"
-fi
-# #6894: the LUKS cutover poll. Its flag is unset on every host until op=luks-cutover, and unset is
-# a no-op, so enabling it is inert until an operator arms it.
-if [[ "${DEDICATED_LUKS_CUTOVER:-0}" == "1" ]]; then
-  systemctl enable --now inngest-luks-cutover.timer
-  log "LUKS cutover poll timer enabled (#6894)"
 fi
 
 # In-place upgrade completion marker. Logged even when the restart above was refused

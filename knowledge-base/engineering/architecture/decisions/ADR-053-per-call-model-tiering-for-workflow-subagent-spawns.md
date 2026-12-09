@@ -12,6 +12,8 @@ superseded 2026-09-03 — see the Fable 5.1 re-tier review below. Sonnet 5 bills
 Fable-vs-Sonnet multiple is now 5×, not 3.3×. The ratios in this paragraph are retained as the
 basis the original decision was made on, not as current pricing.)** All 66 plugin agents use `model: inherit` and no workflow script passed `opts.model`, so a Fable 5 session ran every mechanical subagent step (diff classification, GitHub-issue filing, comment fetching, commit-message generation, report assembly) at top-tier rates. Anthropic's agent-design guidance endorses cheaper-model subagents for sub-tasks, and the web platform already tiers in production (Sonnet crons, Haiku routing, deliberate sonnet→opus upgrades for scoring workloads).
 
+> **Superseded 2026-11-09 (Fable 5.2 launch):** the "5×" Fable-vs-Sonnet multiple above compares Fable 5.1 with Sonnet 5; Fable 5.2 ($8/$40) against Sonnet 5.5 ($2/$10) is 4×. See the 2026-11-09 addendum at the end.
+
 ## Decision
 
 1. **Frontmatter stays `inherit` for all agents** (operator session-model agency preserved; overrides still need written justification).
@@ -305,7 +307,7 @@ their tier is unchanged by the verdict.
 |---|---|---|
 | **Move to 5.5 now** | `domain-router`, email summarize, leader classes `triage.p0p1_issue` and `knowledge.kb_drift`, the CI preflight action, the manual retrieval bench `scripts/learning-retrieval-bench.sh` | Classification shape, same tier. `domain-router` and the summarizer send `effort: "low"`. The leader loop is unchanged: a live probe on 2026-10-08 (N=5 per cell) showed no truncation and 0/5 refusals on a security-flavored issue body, and a refusal ends in the existing `persistFailure` branch. The preflight probe at `max_tokens: 1` returned HTTP 200. |
 | **Follows via alias** | Five `engineering/research/*` agents (`model: haiku`); workflow `'cheap'` pins | The `haiku` alias resolves to 5.5 on Claude Code CLIs at or above 2.1.293, so this repo's pin does not control it (the silent-retargeting row of the lifecycle table). Inside the Agent SDK's bundled CLI (0.3.284) the alias still resolves to Haiku 4.5, so product-runtime runs of these agents stay on 4.5 until the SDK bump. Measure with the transcript-grep recipe in a real `/plan` run; no edit. |
-| **Candidate, not adopted (eval gate)** | `pdf-chapter-router` (Agent SDK, blocked on the SDK pin); the triage/summarize-shaped execution crons `cron-daily-triage`, `cron-follow-through-monitor`, `cron-campaign-calendar`, `cron-community-monitor`; workflow `'standard'` pins (`classify`, `parse`, `analyze`, `commit`, `report`, `cluster`, `detect-threshold`); CI `claude-code-review.yml` | Mechanical on paper, but the crons are multi-turn tool-using agents on the operator key whose failures are silent, and the pin allowlist and the CI `--model` swap each need their own attested change. Re-tiering a cron is "a separate clo-attestation-class model-bump PR" per the header comment of `apps/web-platform/server/inngest/model-tiers.ts`; this ADR's own clo-attestation clause (Decision item 3) applies to the workflow allowlist. A `claude-code-review.yml` swap also needs the coupled `claude-code-action` pin check. Tracked as the 2026-10-08 comment on #8643 (pdf-chapter-router to Haiku 5.5 after the SDK bump; the trigger is that issue's own bump, so it did not get a separate issue) and #9790 (one eval-gated re-tiering issue covering the execution crons and the `'standard'` to `'cheap'` pins, including `claude-code-review.yml`, so the `eval-harness` arm is built once). |
+| **Candidate, not adopted (eval gate)** | `pdf-chapter-router` (Agent SDK, blocked on the SDK pin; see the 2026-11-04 addendum); the triage/summarize-shaped execution crons `cron-daily-triage`, `cron-follow-through-monitor`, `cron-campaign-calendar`, `cron-community-monitor`; workflow `'standard'` pins (`classify`, `parse`, `analyze`, `commit`, `report`, `cluster`, `detect-threshold`); CI `claude-code-review.yml` | Mechanical on paper, but the crons are multi-turn tool-using agents on the operator key whose failures are silent, and the pin allowlist and the CI `--model` swap each need their own attested change. Re-tiering a cron is "a separate clo-attestation-class model-bump PR" per the header comment of `apps/web-platform/server/inngest/model-tiers.ts`; this ADR's own clo-attestation clause (Decision item 3) applies to the workflow allowlist. A `claude-code-review.yml` swap also needs the coupled `claude-code-action` pin check. Tracked as the 2026-10-08 comment on #8643 (pdf-chapter-router to Haiku 5.5 after the SDK bump; the trigger is that issue's own bump, so it did not get a separate issue) and #9790 (one eval-gated re-tiering issue covering the execution crons and the `'standard'` to `'cheap'` pins, including `claude-code-review.yml`, so the `eval-harness` arm is built once). |
 | **Not a fit** | `cron-compound-promote`, `cron-weekly-release-digest`, the audit tier and Concierge/leader reasoning classes, `cron-bug-fixer`, `fix-constraints-stage-a.yml`, `test-pretooluse-hooks.yml`, leader class `security.cve_alert` | Reads operator-session learnings or writes PRs, deep reasoning, agentic coding (the launch guidance says Haiku 5.5 is not for complex agentic coding), or security-flavored input where Haiku 5.5's cyber safeguards decline pentest-style prompts with no server-side fallback and a refusal would drop a real alert. |
 | **Unchanged** | `cron-anthropic-credit-probe` (immaterial: about $0.00002 per call, the value is key liveness); advisor consults ([ADR-083](./ADR-083-scoped-strong-model-consult-at-decision-gates.md)) and the harness tier map ([ADR-110](./ADR-110-harness-semantic-model-tier-map.md)); the effort/model router (#6000, a future consumer of the five effort levels) | ADR-083 gates are judgment steps and stay on the advisor tier. ADR-110's `cheap` tier maps to the `haiku` alias on Claude, which follows the alias row above. |
 
@@ -315,6 +317,8 @@ their tier is unchanged by the verdict.
 > unchanged (blocked on the SDK pin, recorded on #8643).
 
 ### SDK-path carve-out
+
+> **Superseded 2026-11-04 (#12026):** this carve-out is retired and the 0.3.293 trigger below has fired; see the dated addendum at the end of this ADR.
 
 Two scripts stay on `claude-haiku-4-5` because they call the Agent SDK, whose bundled CLI
 (`claude-agent-sdk` 0.3.284) does not know the new id: `apps/web-platform/scripts/sandbox-canary.mjs`
@@ -448,3 +452,45 @@ call is attributed to whichever key the CLI lists first. No code change.
 - The review layer (never pinned) remains the quality safety net for the execution layer — the brand-survival invariant at `single-user incident` threshold.
 - The allowlist test converts the prose never-downgrade policy into a CI-blocking gate.
 - Decision 4 makes future re-tiering a spend question first: the 2026-10-09 addendum applies it and moves nothing.
+
+## Addendum — 2026-11-04 (#12026): the SDK-path carve-out is retired
+
+The "SDK-path carve-out" above is retired: the SDK pin is now `@anthropic-ai/claude-agent-sdk` 0.3.311 (>= the 0.3.293 trigger), whose bundled CLI knows `claude-haiku-5-5`. `sandbox-canary.mjs` and `plugin-root-sandbox-propagation-probe.mjs` (and the other SDK-path probes and real-SDK test drivers) now use the Haiku 5.5 id, and `SDK_PATH_CARVEOUT` is deleted from the model-launch-review audit, so `--detect` scans those paths like any other. The re-evaluation trigger "when the SDK pin reaches 0.3.293" has fired. Test-side ids are inside the audit's `/test/` exclusion, so `--detect` never scans them and they are kept on 5.5 by hand; #8643 tracks the remaining coverage boundary (the tier-file harvest does not read SDK-path literals) and now also carries the pdf-chapter-router candidate: its pin blocker is gone, and it stays under the 2026-10-09 Gate 0 spend gate until decided there.
+
+## Addendum — 2026-11-09 (Fable 5.2 launch)
+
+Claude Fable 5.2 (`claude-fable-5-2`) launched 2026-11-09. **Outcome: no pin moves.** Fable reaches Soleur only
+as the version-agnostic `model: fable` alias on the two ADR-083 gates, so there is no pin to move; the
+re-tier review below is recorded because "we looked and changed nothing" is a result.
+
+Every row was re-read from `https://platform.claude.com/docs/en/about-claude/pricing` on 2026-11-09, none
+inherited from the tables above. $/MTok, Anthropic list price:
+
+| model | input | 5m write | 1h write | cache read | output |
+|---|---|---|---|---|---|
+| Fable 5.2 | 8 | 10 | 16 | 0.20 | 40 |
+| Fable 5.1 | 10 | 12.50 | 20 | 0.25 | 50 |
+| Opus 5.5 | 4 | 5 | 8 | 0.20 | 20 |
+| Sonnet 5.5 | 2 | 2.50 | 4 | 0.10 | 10 |
+| Haiku 5.5 (prompt up to 100K) | 0.10 | 0.125 | 0.20 | 0.01 | 0.50 |
+
+Fast mode for Fable 5.2 lists at $16 input / $80 output.
+
+The 5.1 → 5.2 delta that matters for this workload is the cache-read line: this ADR measured Task spawns as
+cache-read dominated (section above), and that rate moved $0.25 → $0.20 (Opus 5.5: $0.20; Sonnet 5.5: $0.10).
+
+`MODEL_PRICING` (`agent-on-spawn-requested.ts`) is untouched: it is a billing constant, and no Fable id appears
+under `apps/web-platform/server/` (`git grep -inwE 'fable|claude-fable[-0-9a-z]*' -- 'apps/web-platform/server/**/*.ts'`
+returns nothing on 2026-11-09).
+
+These are list prices, not spend in effect: whether the `fable` alias resolves to 5.2 on the pinned CLI 2.1.311 is
+unverified and tracked in #12514. Anthropic's claims of up to 30% faster output and about 55% fewer
+safety-classifier blocks are vendor claims, not measured here. What the launch offered and was not adopted is in
+the [ADR-083 addendum](ADR-083-scoped-strong-model-consult-at-decision-gates.md).
+
+> **Superseded 2026-11-10 (#12514), in part:** the "unverified" sentence above. Measured: the bundled `fable`
+> alias resolves to `claude-fable-5-1` on claude-code 2.1.311 / agent-sdk 0.3.311 and to `claude-fable-5-2` on
+> 2.1.321 / 0.3.321, the pair this repository now pins. The measurement's scope (which binary each consumer
+> resolves through, what it does not rule out) is recorded once, in the
+> [ADR-083 2026-11-10 addendum](ADR-083-scoped-strong-model-consult-at-decision-gates.md). The prices above are
+> still list prices; no spend figure is claimed.

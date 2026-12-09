@@ -82,5 +82,66 @@ if [[ -f "${set_dir}/gh.stdin" ]] && grep -qF "$SENTINEL" "${set_dir}/gh.stdin";
 if [[ -f "${set_dir}/gh.argv" ]] && grep -qF "$SENTINEL" "${set_dir}/gh.argv"; then
   bad "secret value leaked onto gh argv (must be stdin-only)"; else ok; fi
 
+# --- #13331: the script writes only with --apply ---------------------------------------------
+# Every stub logs its argv to one file. A refusal must leave that file empty: rc 64 alone is not
+# the property (a gate that called gh first and exited 64 afterwards would satisfy it).
+# Canonical fixture-dir guard (byte-identical to plugins/soleur/test/test-helpers.sh); the relative-path
+# ratchet recognises only this executed statement before a write into a fixture root.
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
+make_logbin() {  # <dir>
+  local dir="$1" t
+  assert_fixture_dir "$dir"
+  mkdir -p "$dir"
+  for t in gh doppler; do
+    cat > "$dir/$t" <<EOF
+#!/usr/bin/env bash
+[ -t 0 ] || timeout 2 cat >/dev/null
+printf '%s %s\n' "$t" "\$*" >> "${dir}/calls"
+case "\$*" in *"secrets get"*) printf 'sk-ant-FAKEVALUE' ;; esac
+exit 0
+EOF
+    chmod +x "$dir/$t"
+  done
+}
+gate_rows=0
+gate() {  # <label> <expected-rc|any> <calls: empty|nonempty> [args...]
+  local label="$1" want="$2" calls="$3" d rc=0; shift 3
+  gate_rows=$((gate_rows+1))
+  d="${tmproot}/gate${gate_rows}"; make_logbin "$d"
+  env -u OPERATOR_GH_LOGIN PATH="${d}:$PATH" bash ${XFLAG:-} "$PROVISION" "$@" </dev/null >"${d}/out" 2>"${d}/err" || rc=$?
+  if [[ "$want" != any && "$rc" -ne "$want" ]]; then bad "${label}: rc=${rc}, want ${want}"; return; fi
+  if [[ "$want" == any ]] && [[ "$rc" -eq 64 || "$rc" -eq 78 ]]; then bad "${label}: refused (rc=${rc})"; return; fi
+  if [[ "$calls" == empty && -s "${d}/calls" ]]; then bad "${label}: called $(head -1 "${d}/calls")"; return; fi
+  if [[ "$calls" == nonempty && ! -s "${d}/calls" ]]; then bad "${label}: reached no gh/doppler call"; return; fi
+  if [[ "$want" == 64 ]] && ! grep -qi usage "${d}/err"; then bad "${label}: no usage on stderr"; return; fi
+  if [[ "$want" == 0 && "$calls" == empty ]] && ! grep -qi usage "${d}/out"; then bad "${label}: no usage on stdout"; return; fi
+  ok
+}
+gate "no args refuses" 64 empty
+gate "unknown arg refuses" 64 empty --bogus
+gate "--apply with an extra arg refuses" 64 empty --apply extra
+gate "--help prints usage" 0 empty --help
+gate "-h prints usage" 0 empty -h
+# rc is not asserted: the stubs cannot satisfy every later step (operator-login resolution);
+# the property is that --apply gets past the gate to the first gh/doppler call.
+gate "--apply reaches gh/doppler" any nonempty --apply
+XFLAG=-x gate "--apply under xtrace refuses with 78" 78 empty --apply
+# Floor: a literal bound adjacent to the test and a direct exit, so a neutered bad() cannot
+# disarm it (guard-vacuity-floor.test.sh builds a mutant from exactly this block).
+PROVISION_GATE_MIN_ROWS=7
+if [[ "$gate_rows" -lt "$PROVISION_GATE_MIN_ROWS" ]]; then
+  printf 'FAIL anti-vacuity: only %s gate row(s) ran, floor is %s\n' "$gate_rows" "$PROVISION_GATE_MIN_ROWS" >&2
+  exit 1
+fi
+
 echo "=== operator-digest-provision: ${pass} passed, ${fail} failed ===" >&2
 [[ "$fail" == 0 ]]

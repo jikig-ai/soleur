@@ -115,8 +115,12 @@ declare -A FLAG_ENV_VARS=(
   ["untrusted-content-classify"]="FLAG_UNTRUSTED_CONTENT_CLASSIFY"
   ["untrusted-content-wrap"]="FLAG_UNTRUSTED_CONTENT_WRAP"
   ["egress-audit-collection"]="FLAG_EGRESS_AUDIT_COLLECTION"
+  ["approval-queue"]="FLAG_APPROVAL_QUEUE"
+  ["credential-broker"]="FLAG_CREDENTIAL_BROKER"
   ["agent-sandbox-unix-deny"]="FLAG_AGENT_SANDBOX_UNIX_DENY"
   ["new-sessions-paused"]="FLAG_NEW_SESSIONS_PAUSED"
+  ["workspace-tree-erasure-reconciler-paused"]="FLAG_WORKSPACE_TREE_ERASURE_RECONCILER_PAUSED"
+  ["kb-semantic-search"]="FLAG_KB_SEMANTIC_SEARCH"
 )
 
 # --- arg parsing ------------------------------------------------------------
@@ -309,6 +313,8 @@ print('missing')
 flip_segment_in_env() {
   local env_id="$1" feature_id="$2" segment_id="$3" enabled="$4"
   [[ "$feature_id" =~ ^[0-9]+$ ]] || { echo "invalid feature id (expected an integer)" >&2; return 1; }
+  [[ "$segment_id" =~ ^[1-9][0-9]*$ ]] || { echo "invalid segment id (expected an integer)" >&2; return 1; }
+  [[ "$enabled" == "true" || "$enabled" == "false" ]] || { echo "invalid enabled value (expected true or false)" >&2; return 1; }
 
   local existing_fs_id
   existing_fs_id=$(read_feature_segment_id "$env_id" "$feature_id" "$segment_id")
@@ -318,8 +324,10 @@ flip_segment_in_env() {
     # First-time override: feature_states_to_create.
     body=$(printf '{"feature_states_to_create":[{"feature_segment":{"segment":%d},"enabled":%s,"feature_state_value":{"type":"unicode","string_value":null,"integer_value":null,"boolean_value":null}}],"feature_states_to_update":[],"segment_ids_to_delete_overrides":[],"publish_immediately":true}' "$segment_id" "$enabled")
   else
-    # Existing override: feature_states_to_update referencing the fs_id.
-    body=$(printf '{"feature_states_to_create":[],"feature_states_to_update":[{"feature_segment":{"id":%d},"enabled":%s,"feature_state_value":{"type":"unicode","string_value":null,"integer_value":null,"boolean_value":null}}],"segment_ids_to_delete_overrides":[],"publish_immediately":true}' "$existing_fs_id" "$enabled")
+    # Existing override: feature_states_to_update referencing the fs_id. Flagsmith requires BOTH
+    # feature_segment.id and feature_segment.segment here: an {id}-only body was rejected live on
+    # 2026-10-23 with "segment: This field is required.".
+    body=$(printf '{"feature_states_to_create":[],"feature_states_to_update":[{"feature_segment":{"id":%d,"segment":%d},"enabled":%s,"feature_state_value":{"type":"unicode","string_value":null,"integer_value":null,"boolean_value":null}}],"segment_ids_to_delete_overrides":[],"publish_immediately":true}' "$existing_fs_id" "$segment_id" "$enabled")
   fi
 
   local resp
@@ -745,7 +753,7 @@ fi
 # --- proposed delta --------------------------------------------------------
 echo "→ Proposed: $FLAG / role=$ROLE → $VALUE (in BOTH dev and prd envs)"
 if [[ "$ROLE" == "prd" ]]; then
-  echo "  + Doppler mirror: FLAG_${FLAG^^}=${VALUE}  in soleur/dev AND soleur/prd"
+  echo "  + Doppler mirror: ${ENV_VAR}=$([[ "$VALUE" == "on" ]] && echo 1 || echo 0)  in soleur/dev AND soleur/prd"
   echo "    (replacing $(doppler secrets get $ENV_VAR -p soleur -c prd --plain 2>/dev/null || echo unset) / $(doppler secrets get $ENV_VAR -p soleur -c dev --plain 2>/dev/null || echo unset))"
 fi
 

@@ -18,7 +18,11 @@
 # only when the session cwd is PR N's own checkout (state O) or the PR could not be
 # resolved (state L); from any other checkout it is skipped and reported (#8778).
 # The sync is skipped when the PR is already in the merge queue (#9454: a push would dequeue it); a
-# failed or unparseable queue read falls through to the sync, never to a block.
+# failed or unparseable queue read falls through to the sync, never to a block. It is also skipped for an
+# ARMED PR that GitHub reports BEHIND or UNKNOWN on a merge-queue repo but that is not in the queue yet (#9869:
+# the queue makes it current, a resync push restarts every required check for nothing): the verdict is
+# `sync-pr-behind.sh <N> --queue-wait`, the script's one copy of that predicate; an unreadable answer falls
+# through to the sync with a named note (cause=queue_wait_unreadable), never to a block.
 # The sync itself is also conditional (#9401): when the incoming origin/main delta shares
 # NO file with the branch's diff it is skipped (`delta disjoint` in additionalContext) so a
 # green head SHA is not invalidated; a diff that cannot be computed falls through to the
@@ -151,9 +155,25 @@ _scan_args=$(_merge_args "$SCAN")
 # quote-stripped $SCAN carries an argument token exactly `--help` or `-h`, exit 0 now — no sync, no push, no
 # review-evidence deny. Quoted text is blanked in $SCAN, so `--body "--help"` is not a help form; a single real
 # merge anywhere (`gh pr merge --help && gh pr merge 5`) keeps the hook running. No invocation parsed → no skip.
-# A trailing shell comment is cut first (`gh pr merge 5 # -h` is a real merge).
+# A trailing shell comment is cut first (`gh pr merge 5 # -h` is a real merge), and the token after a
+# value-taking flag (or a bundle ending in one, `-st`) or a bare redirection operator is its value, never a
+# help flag: `--squash --subject --help` and `-st --help` merge with subject "--help"; `> --help` is a file.
 if [[ -n "$_scan_args" ]] \
-   && awk '{ sub(/[[:space:]]#.*$/, "") } $0 !~ /(^|[[:space:]])(--help|-h)([[:space:]]|$)/ { bad = 1 } END { exit bad }' <<<"$_scan_args"; then
+   && awk '{ sub(/[[:space:]]#.*$/, ""); n = split($0, t, /[[:space:]]+/); h = 0; sk = 0
+            for (i = 1; i <= n; i++) { x = t[i]; if (x == "") continue
+              if (sk) { sk = 0; continue }
+              if (x ~ /^(--subject|--body|--body-file|--match-head-commit|--author-email|--repo)$/) { sk = 1; continue }
+              if (x ~ /^-[A-Za-z]*[tbFAR]$/) { sk = 1; continue }
+              if (x ~ /^[0-9]*(<|<<<|>|>>|>[|]|&>|&>>|<>)$/) { sk = 1; continue }
+              if (x == "--help" || x == "-h") h = 1 }
+            if (!h) bad = 1 } END { exit bad }' <<<"$_scan_args"; then
+  exit 0
+fi
+# Disarm pass-through (#13441): `gh pr merge <N> --disable-auto` merges nothing, and review-evidence-comment.md
+# requires it BEFORE a CI-fix push, so a dirty tree or a missing review must not refuse it. Judged on the RAW
+# $CMD (never $SCAN, whose blanked quotes would hide a quoted flag or `"$(...)"`), and only when the WHOLE
+# command is disarms (lib/incidents.sh merge_disarm_only); anything else keeps the hook running.
+if merge_disarm_only "$CMD"; then
   exit 0
 fi
 # Note: the `\s--\s` alternative catches the with_lock wrapped form
@@ -745,6 +765,50 @@ if [[ -n "$PR_HEAD_NUMBER" ]]; then
     }'
     exit 0
   fi
+
+  # Armed-BEHIND skip (#9869). Between `gh pr merge --auto` and the enqueue a PR is OPEN, armed, BEHIND (or UNKNOWN: recompute lag)
+  # and NOT in the queue, so the queued skip above cannot see it, and the sync below pushes a commit that restarts every required
+  # check for nothing: on a merge-queue repo the queue makes the PR current itself. Asked ONLY when this hook's own --queue-state read
+  # said `not_queued OPEN armed` (an UNARMED PR still syncs: the first arm's pre-sync is what this hook exists for), and answered by
+  # `sync-pr-behind.sh <N> --queue-wait`, the one copy of the predicate (OPEN, BEHIND/UNKNOWN never DIRTY, armed, a merge_queue rule on
+  # the PR's own base branch; an unusable or queue-less non-main base answers queue_wait too: the hook CANNOT tell `wait` from that
+  # refusal, since both print queue_wait, and a third stdout token would fall through to the sync below). Two bounded reads
+  # (PR_QUEUE_ATTEMPTS=1, PR_QUEUE_TIMEOUT 5 s each) inside a 20 s outer wrapper: shorter than the reads would
+  # fail OPEN into the push this exists to prevent. The verdict is read from STDOUT only (2>/dev/null) and accepted only when the rc is 0
+  # and exactly one line of the CR-stripped output is exactly `queue_wait` or `proceed`; anything else (a non-zero rc incl. 124, an OLD
+  # script that exits 2, no line, a forged queue_wait followed by proceed, a suffix) is unreadable and falls THROUGH to today's sync with a
+  # named note on every exit path (_Q_NOTE), never a block. A PR that GitHub never enqueues, or that stays UNKNOWN, makes this skip quiet
+  # and bounded: the Phase 7 fence's queue-wait expiry fallback performs the sync. `--admin` takes the skip too (consistent with the
+  # queued skip), so its context says an --admin merge bypasses the queue and lands the head as pushed.
+  if [[ "$_q_state" == "not_queued" && -r "$_QS_SH" ]]; then
+    _q_v=""; _q_st=""; _q_am=""; _q_rm=""
+    read -r _q_v _q_st _q_am _q_rm <<<"$_q_first" || true
+    if [[ "$_q_st" == "OPEN" && "$_q_am" == "armed" ]]; then
+      _to20=()
+      if command -v timeout >/dev/null 2>&1; then _to20=(timeout -k 2 20)
+      elif command -v gtimeout >/dev/null 2>&1; then _to20=(gtimeout -k 2 20); fi
+      _qw_rc=0
+      _qw_out=$(cd "$WORK_DIR" && PR_QUEUE_ATTEMPTS=1 PR_QUEUE_TIMEOUT=5 ${_to20[@]+"${_to20[@]}"} bash "$_QS_SH" "$PR_HEAD_NUMBER" --queue-wait 2>/dev/null) || _qw_rc=$?
+      _qw_clean=$(printf '%s\n' "$_qw_out" | tr -d '\r' || true)
+      _qw_verdict=""
+      if [[ "$_qw_rc" -eq 0 && "$(grep -cxE 'queue_wait|proceed' <<<"$_qw_clean" || true)" == "1" ]]; then
+        _qw_verdict=$(grep -xE 'queue_wait|proceed' <<<"$_qw_clean" || true)
+      fi
+      if [[ "$_qw_verdict" == "queue_wait" ]]; then
+        headless_or_stderr info "PR #$PR_HEAD_NUMBER is BEHIND with auto-merge armed on a merge-queue repo — origin/main sync skipped (the queue makes it current; or, for a base that is not main and has no queue, a refusal: see the hook context)"
+        jq -n --arg n "$PR_HEAD_NUMBER" '{
+          hookSpecificOutput: {
+            hookEventName: "PreToolUse",
+            additionalContext: ("Pre-merge hook: PR #" + $n + " is BEHIND with auto-merge armed (GitHub merge state BEHIND or UNKNOWN) and is not in the queue yet; skipped the origin/main sync. This skip is ALSO a refusal when the PR\u0027s base branch has no merge queue or is not a supported branch name (both print the same answer, so this hook cannot tell them apart; read the base with gh pr view " + $n + " --json baseRefName): this hook and the Phase 7 poll\u0027s fallback only merge origin/main, which is wrong for a PR on another base. For such a PR whose base has no merge queue, sync by hand against its own base (git fetch origin <base> && git merge origin/<base>, then push); if that base has a merge queue of its own, the queue makes the PR current and no sync is needed. Either way do NOT disarm and re-arm: disarming makes the next check find the PR disarmed, and this hook then merges origin/main. If the PR is based on main (a merge-queue repo): no sync is needed, the queue makes the PR current itself and a resync push restarts every required check for nothing. Red required check? Push the fix itself, not a resync. Green and never enqueued? Follow plugins/soleur/skills/ship/references/merge-queue-dequeue.md (\u0027Armed and green but never enqueued\u0027). For a main-based PR keep polling for MERGED: the Phase 7 poll\u0027s expiry fallback is the sanctioned sync, and only for a main-based PR, if you truly need a hand sync, disarm first (gh pr merge " + $n + " --disable-auto), sync, then re-arm. A --admin merge bypasses the queue and lands the head as pushed, so a not-up-to-date refusal there is real: gate it with plugins/soleur/scripts/admin-merge-ready.sh.")
+          }
+        }'
+        exit 0
+      elif [[ "$_qw_verdict" != "proceed" ]]; then
+        headless_or_stderr warn "merge-queue wait check failed (cause=queue_wait_unreadable) for PR #$PR_HEAD_NUMBER — proceeding with the origin/main sync; if the PR is waiting on the queue, the push restarts its required checks"
+        _Q_NOTE="${_Q_NOTE} Merge-queue wait check unreadable (cause=queue_wait_unreadable) for PR #$PR_HEAD_NUMBER, so the origin/main sync ran as if the PR were not waiting on the queue; if it was, that push restarted its required checks, and if the PR is not based on main that merge of origin/main was the wrong base (gh pr view $PR_HEAD_NUMBER --json baseRefName). Re-check: bash plugins/soleur/scripts/sync-pr-behind.sh $PR_HEAD_NUMBER --queue-wait."
+      fi
+    fi
+  fi
 fi
 
 # Disjoint-delta skip (#9401). The sync below exists to satisfy the ruleset's
@@ -764,11 +828,12 @@ fi
 # --no-renames so a main-side rename of a PR-touched path lists its OLD name
 # (delete+add) instead of only the destination — a rename+modify would
 # otherwise read disjoint. --name-only reports post-image names under default
-# rename detection.
+# rename detection. --ignore-submodules=none so a gitlink hidden by a
+# .gitmodules `ignore = all` still lists (a shared submodule bump is an overlap).
 _PR_FILES=""
 _INCOMING_FILES=""
-if _PR_FILES=$(git -C "$WORK_DIR" diff --name-only --no-renames "$MERGE_BASE" HEAD 2>/dev/null) \
-   && _INCOMING_FILES=$(git -C "$WORK_DIR" diff --name-only --no-renames "$MERGE_BASE" "$REMOTE_MAIN" 2>/dev/null); then
+if _PR_FILES=$(git -C "$WORK_DIR" diff --name-only --no-renames --ignore-submodules=none "$MERGE_BASE" HEAD 2>/dev/null) \
+   && _INCOMING_FILES=$(git -C "$WORK_DIR" diff --name-only --no-renames --ignore-submodules=none "$MERGE_BASE" "$REMOTE_MAIN" 2>/dev/null); then
   # Fixed-string whole-line membership: no sorting, no locale hazard, -q
   # early-exit. rc is captured because ! alone conflates grep error (rc>=2 →
   # must fall through to the sync) with clean no-match (rc=1 → disjoint). A

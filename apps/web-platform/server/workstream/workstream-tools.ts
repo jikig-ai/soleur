@@ -22,6 +22,7 @@ import {
   updateWorkstreamIssueFields,
   updateWorkstreamIssueTitle,
 } from "@/server/workstream/mutate-workstream-issue";
+import { untrustedRowsResponse } from "@/server/untrusted-content";
 
 interface BuildWorkstreamToolsOpts {
   /** The operator the agent acts for (parity with the routines builder). */
@@ -112,7 +113,8 @@ export function buildWorkstreamTools(opts: BuildWorkstreamToolsOpts) {
             // no second repo-URL read, and meta can never diverge from issues.
             const ctx = await resolveBoardReadContext(userId);
             const issues = await collectWorkstreamIssues(ctx);
-            return textResponse({ issues, board: ctx.board });
+            // Issue titles and descriptions are third-party GitHub text: frame them.
+            return untrustedRowsResponse("github", { issues, board: ctx.board });
           } catch (err) {
             return textResponse(
               {
@@ -153,7 +155,7 @@ export function buildWorkstreamTools(opts: BuildWorkstreamToolsOpts) {
           "`title` is required; `body` optional; `status` optionally seeds the " +
           "column (defaults Backlog). owner/repo + the creator attribution are " +
           "resolved server-side (never accepted as input). Returns { issue } — " +
-          "the created issue with its real number. Gated (founder approval).",
+          "the created issue with its real number. Gated (the session user approves).",
         {
           title: z.string().describe("Issue title (required, non-empty)."),
           body: z.string().optional().describe("Optional issue body/description."),

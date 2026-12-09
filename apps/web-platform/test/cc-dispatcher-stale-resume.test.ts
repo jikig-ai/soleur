@@ -16,13 +16,17 @@ const mockTeardownEgressForwarder = vi.hoisted(() => vi.fn());
 
 const {
   mockReportSilentFallback,
+  mockWarnSilentFallback,
   mockFetchUserWorkspacePath,
   mockMessagesInsert,
+  mockMessagesSelect,
   mockUpdateConversationFor,
 } = vi.hoisted(() => ({
   mockReportSilentFallback: vi.fn(),
+  mockWarnSilentFallback: vi.fn(),
   mockFetchUserWorkspacePath: vi.fn(),
   mockMessagesInsert: vi.fn().mockResolvedValue({ error: null }),
+  mockMessagesSelect: vi.fn().mockResolvedValue({ data: [], error: null }),
   mockUpdateConversationFor: vi.fn().mockResolvedValue({ ok: true }),
 }));
 
@@ -38,7 +42,7 @@ vi.mock("@/server/conversation-writer", async () => {
 
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: mockReportSilentFallback,
-  warnSilentFallback: vi.fn(),
+  warnSilentFallback: mockWarnSilentFallback,
   infoSilentFallback: vi.fn(),
   hashUserId: (u: string) => `hash-${u}`,
   mirrorP0Deduped: vi.fn(),
@@ -51,6 +55,10 @@ vi.mock("@/server/observability", () => ({
 }));
 
 vi.mock("@/server/egress-forwarder", () => ({
+  markEgressRevoked: vi.fn(),
+  EgressRevokedError: class extends Error {},
+  egressRevocationEpoch: () => 0,
+  isEgressRevoked: () => false,
   spawnEgressForwarder: vi.fn(),
   teardownEgressForwarder: mockTeardownEgressForwarder,
   reapOrphanEgressForwarders: vi.fn(),
@@ -71,7 +79,22 @@ vi.mock("@/lib/supabase/service", () => ({
   serverUrl: () => "https://test.supabase.co",
   createServiceClient: () => ({
     from: (table: string) => {
-      if (table === "messages") return { insert: mockMessagesInsert };
+      if (table === "messages") {
+        return {
+          insert: mockMessagesInsert,
+          select: () => {
+            const chain: Record<string, unknown> = {
+              eq: () => chain,
+              neq: () => chain,
+              is: () => chain,
+              in: () => chain,
+              order: () => chain,
+              limit: () => mockMessagesSelect(),
+            };
+            return chain;
+          },
+        };
+      }
       // mig 059: cc-dispatcher reads the parent conversation's workspace_id
       // before the messages INSERT; satisfy that read.
       if (table === "conversations")
@@ -95,7 +118,22 @@ vi.mock("@/lib/supabase/service", () => ({
 vi.mock("@/lib/supabase/tenant", () => ({
   getFreshTenantClient: vi.fn(async () => ({
     from: (table: string) => {
-      if (table === "messages") return { insert: mockMessagesInsert };
+      if (table === "messages") {
+        return {
+          insert: mockMessagesInsert,
+          select: () => {
+            const chain: Record<string, unknown> = {
+              eq: () => chain,
+              neq: () => chain,
+              is: () => chain,
+              in: () => chain,
+              order: () => chain,
+              limit: () => mockMessagesSelect(),
+            };
+            return chain;
+          },
+        };
+      }
       if (table === "conversations")
         return {
           select: () => ({
@@ -201,9 +239,12 @@ describe("dispatchSoleurGo — onStaleResume recovery (#9538)", () => {
   beforeEach(() => {
     __resetDispatcherForTests();
     mockReportSilentFallback.mockClear();
+    mockWarnSilentFallback.mockClear();
     mockFetchUserWorkspacePath.mockReset();
     mockMessagesInsert.mockClear();
     mockMessagesInsert.mockResolvedValue({ error: null });
+    mockMessagesSelect.mockReset();
+    mockMessagesSelect.mockResolvedValue({ data: [], error: null });
     mockUpdateConversationFor.mockClear();
     mockUpdateConversationFor.mockResolvedValue({ ok: true });
     mockFetchUserWorkspacePath.mockResolvedValue("/tmp/claude-XXXX/workspace");
@@ -383,10 +424,18 @@ describe("dispatchSoleurGo — onStaleResume recovery (#9538)", () => {
     await dispatchSoleurGo(args);
     await flushMicrotasks(20);
 
-    // The clear + honesty frame still land; only the re-dispatch is held.
+    // Superseded !isToolOrphan recovery: clear ran, no retry, zero stale
+    // context_reset frame on the newer turn, and superseded warn op emitted.
     expect(stubRunner.dispatch).toHaveBeenCalledTimes(1);
     expect(clearStaleSessionIdCalls()).toHaveLength(1);
-    expect(framesOfType(sendToClient, "context_reset")).toHaveLength(1);
+    expect(framesOfType(sendToClient, "context_reset")).toHaveLength(0);
+    expect(mockWarnSilentFallback).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        feature: "cc-dispatcher",
+        op: "stale-resume-recovery-superseded",
+      }),
+    );
   });
 
   it("selects the tool_use_orphan reason + notice when the turn died mid-tool_use", async () => {
@@ -547,6 +596,24 @@ describe("dispatchSoleurGo — onStaleResume recovery (#9538)", () => {
     expect(mockTeardownEgressForwarder).toHaveBeenCalledWith("conv-stale");
   });
 
+  it("handleCcCloseQuery detaches (not releases) the worktree lease on auth-failed (#11086)", async () => {
+    const release = vi.fn().mockResolvedValue(undefined);
+    const detach = vi.fn();
+    __registerCcWorktreeLeaseForTests("u-auth", "conv-auth", {
+      leaseGeneration: 1,
+      release,
+      detach,
+    });
+
+    handleCcCloseQuery({ conversationId: "conv-auth", userId: "u-auth", reason: "auth-failed" });
+    await flushMicrotasks(20);
+
+    // Same hold-for-the-immediate-re-acquire shape as the dead-resume re-dispatch: the cold rebuild after a terminal sign-in
+    // failure re-leases the credential and re-acquires the worktree lease, so a deferred release would tombstone the row.
+    expect(release).not.toHaveBeenCalled();
+    expect(detach).toHaveBeenCalledTimes(1);
+  });
+
   it("control: a non-stale close still releases the worktree lease", async () => {
     const release = vi.fn().mockResolvedValue(undefined);
     __registerCcWorktreeLeaseForTests("u-ctl", "conv-ctl", {
@@ -560,5 +627,254 @@ describe("dispatchSoleurGo — onStaleResume recovery (#9538)", () => {
 
     expect(release).toHaveBeenCalledTimes(1);
     expect(mockTeardownEgressForwarder).toHaveBeenCalledWith("conv-ctl");
+  });
+
+  it("#9544: !isToolOrphan with prior DB messages replays context, suppresses context_reset, and emits stale-resume-history-rebuilt", async () => {
+    mockMessagesSelect.mockResolvedValueOnce({
+      data: [
+        {
+          id: "m-prev-1",
+          role: "user",
+          content: "Deploy staging first",
+          status: "complete",
+          created_at: "2026-12-08T09:00:00Z",
+          message_attachments: [],
+        },
+        {
+          id: "m-prev-2",
+          role: "assistant",
+          content: "Staging is live.",
+          status: "complete",
+          created_at: "2026-12-08T09:01:00Z",
+          message_attachments: [],
+        },
+      ],
+      error: null,
+    });
+    const sendToClient = vi.fn().mockReturnValue(true);
+    const args = baseDispatchArgs(sendToClient, { sessionId: "sess-dead" });
+    let calls = 0;
+    const stubRunner = makeStubRunner(async (dispatchArgs) => {
+      calls++;
+      if (calls === 1) {
+        dispatchArgs.events.onStaleResume?.({
+          deadSessionId: "sess-dead",
+          lastBlockKind: "text",
+        });
+      }
+      return { queryReused: false };
+    });
+    __setCcRunnerForTests(stubRunner);
+
+    await dispatchSoleurGo(args);
+    await flushMicrotasks(25);
+
+    expect(stubRunner.dispatch).toHaveBeenCalledTimes(2);
+    const retry = stubRunner.dispatch.mock.calls[1]![0] as {
+      replayContext?: string;
+      contextResetNotice?: string;
+      sessionId?: string;
+    };
+    expect(retry.sessionId).toBeUndefined();
+    expect(retry.contextResetNotice).toBeUndefined();
+    expect(retry.replayContext).toContain("<prior-conversation>");
+    expect(retry.replayContext).toContain("Deploy staging first");
+    expect(retry.replayContext).toContain("Staging is live.");
+    expect(framesOfType(sendToClient, "context_reset")).toHaveLength(0);
+    expect(mockWarnSilentFallback).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        feature: "cc-dispatcher",
+        op: "stale-resume-history-rebuilt",
+      }),
+    );
+  });
+
+  it("CTO T3 / CLO floor: isToolOrphan === true NEVER queries DB messages, skips replayContext, and emits tool_use_orphan", async () => {
+    const sendToClient = vi.fn().mockReturnValue(true);
+    const args = baseDispatchArgs(sendToClient, { sessionId: "sess-dead" });
+    let calls = 0;
+    const stubRunner = makeStubRunner(async (dispatchArgs) => {
+      calls++;
+      if (calls === 1) {
+        dispatchArgs.events.onStaleResume?.({
+          deadSessionId: "sess-dead",
+          lastBlockKind: "tool_use",
+        });
+      }
+      return { queryReused: false };
+    });
+    __setCcRunnerForTests(stubRunner);
+
+    await dispatchSoleurGo(args);
+    await flushMicrotasks(25);
+
+    expect(mockMessagesSelect).not.toHaveBeenCalled();
+    expect(stubRunner.dispatch).toHaveBeenCalledTimes(2);
+    const retry = stubRunner.dispatch.mock.calls[1]![0] as {
+      replayContext?: string;
+      contextResetNotice?: string;
+    };
+    expect(retry.replayContext).toBeUndefined();
+    expect(retry.contextResetNotice).toBe(CONTEXT_RESET_NOTICE_TOOL_USE_ORPHAN);
+    expect(framesOfType(sendToClient, "context_reset")).toHaveLength(1);
+  });
+
+  it("CTO T7: concurrent Turn 5 supersedes Turn 4's pending onStaleResume via dispatchGeneration (even when hasActiveQuery is false)", async () => {
+    let resolveClear!: (v: { ok: boolean }) => void;
+    const clearGate = new Promise<{ ok: boolean }>((r) => {
+      resolveClear = r;
+    });
+    mockUpdateConversationFor.mockImplementation(
+      (_u: string, _c: string, _p: unknown, opts?: { op?: string }) =>
+        opts?.op === "clear-stale-session-id"
+          ? clearGate
+          : Promise.resolve({ ok: true }),
+    );
+    const sendToClient = vi.fn().mockReturnValue(true);
+    let calls = 0;
+    const stubRunner = makeStubRunner(async (dispatchArgs) => {
+      calls++;
+      if (calls === 1) {
+        dispatchArgs.events.onStaleResume?.({
+          deadSessionId: "sess-dead",
+          lastBlockKind: "text",
+        });
+      }
+      return { queryReused: false };
+    }, () => false);
+    __setCcRunnerForTests(stubRunner);
+
+    // Turn 4 fires onStaleResume and awaits clearGate
+    await dispatchSoleurGo(baseDispatchArgs(sendToClient, { sessionId: "sess-dead", userMessage: "turn 4" }));
+    // Turn 5 arrives while Turn 4's clear is in flight
+    await dispatchSoleurGo(baseDispatchArgs(sendToClient, { sessionId: undefined, userMessage: "turn 5" }));
+    resolveClear({ ok: true });
+    await flushMicrotasks(25);
+
+    // Only Turn 4 + Turn 5 dispatched; Turn 4's stale retry was aborted by generation mismatch
+    expect(stubRunner.dispatch).toHaveBeenCalledTimes(2);
+    expect(framesOfType(sendToClient, "context_reset")).toHaveLength(0);
+    expect(mockWarnSilentFallback).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({ op: "stale-resume-recovery-superseded" }),
+    );
+  });
+
+  it("ADR-113: persona === 'support' suppresses context_reset on onStaleResume", async () => {
+    const sendToClient = vi.fn().mockReturnValue(true);
+    const args = baseDispatchArgs(sendToClient, {
+      persona: "support",
+      sessionId: "sess-dead",
+    });
+    let calls = 0;
+    const stubRunner = makeStubRunner(async (dispatchArgs) => {
+      calls++;
+      if (calls === 1) {
+        dispatchArgs.events.onStaleResume?.({
+          deadSessionId: "sess-dead",
+          lastBlockKind: "text",
+        });
+      }
+      return { queryReused: false };
+    });
+    __setCcRunnerForTests(stubRunner);
+
+    await dispatchSoleurGo(args);
+    await flushMicrotasks(25);
+
+    expect(stubRunner.dispatch).toHaveBeenCalledTimes(2);
+    expect(framesOfType(sendToClient, "context_reset")).toHaveLength(0);
+  });
+
+  it("#9544: !isToolOrphan with empty DB emits stale-resume-history-rebuild-empty, context_reset('prefill-guard'), CONTEXT_RESET_NOTICE_GENERIC, and CAS-guarded clearCcSessionId", async () => {
+    mockMessagesSelect.mockResolvedValueOnce({ data: [], error: null });
+    const sendToClient = vi.fn().mockReturnValue(true);
+    const args = baseDispatchArgs(sendToClient, { sessionId: "sess-dead-empty" });
+    let calls = 0;
+    const stubRunner = makeStubRunner(async (dispatchArgs) => {
+      calls++;
+      if (calls === 1) {
+        dispatchArgs.events.onStaleResume?.({
+          deadSessionId: "sess-dead-empty",
+          lastBlockKind: "text",
+        });
+      }
+      return { queryReused: false };
+    });
+    __setCcRunnerForTests(stubRunner);
+
+    await dispatchSoleurGo(args);
+    await flushMicrotasks(25);
+
+    expect(mockUpdateConversationFor).toHaveBeenCalledWith(
+      "u-stale",
+      "conv-stale",
+      { session_id: null },
+      expect.objectContaining({
+        op: "clear-stale-session-id",
+        onlyIfSessionId: "sess-dead-empty",
+      }),
+    );
+    expect(mockWarnSilentFallback).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        feature: "cc-dispatcher",
+        op: "stale-resume-history-rebuild-empty",
+      }),
+    );
+    const retry = stubRunner.dispatch.mock.calls[1]![0] as {
+      replayContext?: string;
+      contextResetNotice?: string;
+    };
+    expect(retry.replayContext).toBeUndefined();
+    expect(retry.contextResetNotice).toBe(CONTEXT_RESET_NOTICE_GENERIC);
+    expect(framesOfType(sendToClient, "context_reset")).toEqual([
+      ["u-stale", { type: "context_reset", reason: "prefill-guard", conversationId: "conv-stale" }],
+    ]);
+  });
+
+  it("#9544: !isToolOrphan with DB error emits stale-resume-history-rebuild-failed via mirrorWithDebounce (rawErr: null), context_reset('prefill-guard'), and CONTEXT_RESET_NOTICE_GENERIC", async () => {
+    mockMessagesSelect.mockResolvedValueOnce({
+      data: null,
+      error: { code: "57014", message: "statement timeout" },
+    });
+    const sendToClient = vi.fn().mockReturnValue(true);
+    const args = baseDispatchArgs(sendToClient, { sessionId: "sess-dead-err" });
+    let calls = 0;
+    const stubRunner = makeStubRunner(async (dispatchArgs) => {
+      calls++;
+      if (calls === 1) {
+        dispatchArgs.events.onStaleResume?.({
+          deadSessionId: "sess-dead-err",
+          lastBlockKind: "text",
+        });
+      }
+      return { queryReused: false };
+    });
+    __setCcRunnerForTests(stubRunner);
+
+    await dispatchSoleurGo(args);
+    await flushMicrotasks(25);
+
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        feature: "cc-dispatcher",
+        op: "stale-resume-history-rebuild-failed",
+        tags: { pg_code: "57014" },
+      }),
+      "u-stale",
+      "cc-dispatcher:stale-resume-history-rebuild-failed",
+    );
+    const retry = stubRunner.dispatch.mock.calls[1]![0] as {
+      replayContext?: string;
+      contextResetNotice?: string;
+    };
+    expect(retry.replayContext).toBeUndefined();
+    expect(retry.contextResetNotice).toBe(CONTEXT_RESET_NOTICE_GENERIC);
+    expect(framesOfType(sendToClient, "context_reset")).toEqual([
+      ["u-stale", { type: "context_reset", reason: "prefill-guard", conversationId: "conv-stale" }],
+    ]);
   });
 });

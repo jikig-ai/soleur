@@ -5,7 +5,17 @@ import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
 import { SlidingWindowCounter } from "@/server/rate-limiter";
 import { deleteWorkspace } from "@/server/workspace";
 import { resolveActiveWorkspace } from "@/server/workspace-resolver";
-import { abortAllSessionsForWorkspace } from "@/server/agent-session-registry";
+import {
+  abortAllSessionsForWorkspace,
+  drainBeforeReap,
+  waitForWorkspaceSessionsToDeregister,
+} from "@/server/agent-session-registry";
+import { hashUserId } from "@/server/observability";
+import {
+  WORKSPACE_TREE_ERASURE_OP,
+  WorkspaceReapError,
+  type ReapFailure,
+} from "@/server/workspace-reap-error";
 import { verifiedUserId } from "@/server/request-auth";
 import logger from "@/server/logger";
 
@@ -127,7 +137,7 @@ export async function DELETE(request: Request) {
   // appears connected and the agent could still act under the revoked GitHub
   // grant. The helper throws on either failure so we surface a 500 and the
   // (idempotent) disconnect is retried.
-  const { writeRepoColsToWorkspace } = await import(
+  const { writeRepoColsToWorkspace, clearKbSyncHeldCols } = await import(
     "@/server/workspace-repo-mirror"
   );
   try {
@@ -189,17 +199,38 @@ export async function DELETE(request: Request) {
     );
   }
 
-  // Best-effort workspace cleanup — deleteWorkspace derives the path from
-  // getWorkspacesRoot() + the workspace identifier and handles non-existent
-  // directories. Tears down `/workspaces/<activeWorkspaceId>` (team or solo).
+  // Abort only SIGNALS: wait (bounded) for the aborted sessions to deregister before the reap.
+  const workspaceIdHash = hashUserId(activeWorkspaceId);
+  await drainBeforeReap(() => waitForWorkspaceSessionsToDeregister(activeWorkspaceId), logger, {
+    workspaceIdHash,
+  });
+
+  // #12714 (D29(1), D33(2), D39(f), D42): the held-files columns describe this connection, so they must not reappear
+  // after a reconnect. Cleared AFTER the drain (history H2: a sync that already read its installation could otherwise
+  // write a count back after an earlier clear; `repo_status = 'not_connected'` above already makes any later held
+  // write a no-op) and BEFORE the reap. A SEPARATE best-effort UPDATE: it never throws, and a failure (a missing
+  // column) sends one debounced mirror and leaves this route's status and response unchanged.
+  await clearKbSyncHeldCols(serviceClient, activeWorkspaceId);
+
+  // Best-effort workspace cleanup — deleteWorkspace derives the paths from every
+  // tenant root + the workspace identifier and handles non-existent directories.
+  // Tears down `/workspaces/<activeWorkspaceId>` AND the live clone under
+  // `WORKTREE_ROOT/<activeWorkspaceId>` (team or solo; #8211).
   try {
     await deleteWorkspace(activeWorkspaceId);
   } catch (err) {
+    // Hashed ids and path-free failure summaries only: a raw error from rm/unlink/lstat
+    // embeds `<root>/<workspace uuid>`, and WorkspaceReapError carries none of that.
+    const failures: readonly ReapFailure[] = err instanceof WorkspaceReapError ? err.failures : [];
     logger.warn(
-      { err, userId, workspaceId: activeWorkspaceId },
+      { err, userIdHash: hashUserId(userId), workspaceIdHash },
       "Workspace cleanup failed during disconnect (best-effort)",
     );
-    Sentry.captureException(err);
+    Sentry.captureException(err, {
+      // Same op as the account-delete leg: the sibling alert pages on the op, whatever the feature.
+      tags: { feature: "repo-disconnect", op: WORKSPACE_TREE_ERASURE_OP },
+      extra: { workspaceIdHash, failures },
+    });
   }
 
   return NextResponse.json({ ok: true });
