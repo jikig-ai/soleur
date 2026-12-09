@@ -76,7 +76,7 @@ test('fixed role/action partition permits only its documented combinations', asy
 test('a parse crossing the deadline never invokes key source', async () => {
   const original = JSON.parse; let calls = 0, blocked = false;
   JSON.parse = function (value, ...args) {
-    if (value === body) { blocked = true; const until = performance.now() + 1050; while (performance.now() < until) {} }
+    if (value === body) { blocked = true; const until = performance.now() + 1050; while (performance.now() < until) { /* Simulate a synchronous stall. */ } }
     return original.call(this, value, ...args);
   };
   try {

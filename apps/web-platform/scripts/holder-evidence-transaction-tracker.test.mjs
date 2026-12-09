@@ -87,7 +87,7 @@ test('inspection state is snapshotted once before validation and emission', asyn
 test('inspection result projection cannot start a transaction after inspection returned', async () => {
   let starts = 0;
   const tracked = trackInspectionTransaction({ begin: () => { starts++; return Promise.resolve(); } }, db => ({
-    get state() { try { db.begin('read only', () => {}); } catch {} return 'failed'; },
+    get state() { try { db.begin('read only', () => {}); } catch { /* The fixture ignores the refused transaction. */ } return 'failed'; },
   }));
   assert.equal((await tracked.inspection).state, 'failed');
   assert.equal(starts, 0);
@@ -97,7 +97,7 @@ test('inspection result projection cannot start a transaction after inspection r
 test('a synchronous result then getter cannot start a transaction after return', async () => {
   let starts = 0;
   const tracked = trackInspectionTransaction({ begin: () => { starts++; return Promise.resolve(); } }, db => ({
-    get then() { try { db.begin('read only', () => {}); } catch {} return undefined; }, state: 'failed',
+    get then() { try { db.begin('read only', () => {}); } catch { /* The fixture ignores the refused transaction. */ } return undefined; }, state: 'failed',
   }));
   assert.equal((await tracked.inspection).state, 'failed');
   assert.equal(starts, 0);

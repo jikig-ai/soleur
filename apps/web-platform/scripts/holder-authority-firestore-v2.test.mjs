@@ -128,7 +128,7 @@ test('refuses duplicate provider document keys and escaped aliases', async () =>
 
 test('a stalled response getter cannot start a late POST', async () => {
  let posts = 0;
- const wait = () => { const end = performance.now() + 1050; while (performance.now() < end) {} };
+ const wait = () => { const end = performance.now() + 1050; while (performance.now() < end) { /* Simulate a synchronous stall. */ } };
  const request = async req => { if (req.method === 'POST') { posts++; return null; } return { get status() { wait(); return 404; }, body: '{}' }; };
  assert.equal((await adapter({ request }).submit(input('prepare','unprepared',0))).state, 'unknown');
  assert.equal(posts, 0);
@@ -139,7 +139,7 @@ test('a stalled document parse cannot start a late POST', async () => {
  f.calls.length = 0;
  const original = JSON.parse; let blocked = false;
  JSON.parse = function (text, ...rest) {
-   if (typeof text === 'string' && text.startsWith('{"name":"projects/demo-project/') && !blocked) { blocked = true; const end = performance.now() + 1050; while (performance.now() < end) {} }
+   if (typeof text === 'string' && text.startsWith('{"name":"projects/demo-project/') && !blocked) { blocked = true; const end = performance.now() + 1050; while (performance.now() < end) { /* Simulate a synchronous stall. */ } }
    return original.call(this, text, ...rest);
  };
  try {
@@ -152,7 +152,7 @@ test('a stalled candidate validation cannot start a late POST', async () => {
  const f = fixture(), store = adapter(f); let blocked = false;
  const original = JSON.stringify;
  JSON.stringify = function (value, ...rest) {
-   if (value && value.schema_version === 2 && value.state === 'unarmed' && !blocked) { blocked = true; const end = performance.now() + 1050; while (performance.now() < end) {} }
+   if (value && value.schema_version === 2 && value.state === 'unarmed' && !blocked) { blocked = true; const end = performance.now() + 1050; while (performance.now() < end) { /* Simulate a synchronous stall. */ } }
    return original.call(this, value, ...rest);
  };
  try {
@@ -165,7 +165,7 @@ test('a stalled commit encoding cannot start a late POST', async () => {
  const f = fixture(), store = adapter(f); let blocked = false;
  const original = JSON.stringify;
  JSON.stringify = function (value, ...rest) {
-   if (value && Array.isArray(value.writes) && !blocked) { blocked = true; const end = performance.now() + 1050; while (performance.now() < end) {} }
+   if (value && Array.isArray(value.writes) && !blocked) { blocked = true; const end = performance.now() + 1050; while (performance.now() < end) { /* Simulate a synchronous stall. */ } }
    return original.call(this, value, ...rest);
  };
  try {

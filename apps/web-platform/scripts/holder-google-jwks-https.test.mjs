@@ -66,7 +66,7 @@ test('refuses fake signal and destroys a synchronously returned request after ea
 test('does not resolve after synchronous response construction crosses deadline', async () => {
   const original = Buffer.concat; let blocked = false;
   Buffer.concat = function (...args) {
-    blocked = true; const until = performance.now() + 1050; while (performance.now() < until) {}
+    blocked = true; const until = performance.now() + 1050; while (performance.now() < until) { /* Simulate a synchronous stall. */ }
     return original.apply(this, args);
   };
   try {

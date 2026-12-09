@@ -20,8 +20,8 @@ describe("migration 175: notice-bound Codex acknowledgment", () => {
     const issue = migration.search(/^CREATE FUNCTION public\.issue_codex_history_transfer_notice\($/m);
     const record = migration.search(/^CREATE FUNCTION public\.record_codex_history_transfer_acknowledgment\($/m);
     const recordBody = migration.slice(record);
-    const issuanceDelete = record + recordBody.search(/^  DELETE FROM public\.codex_history_transfer_notice_issuances AS i$/m);
-    const ackInsert = record + recordBody.search(/^  INSERT INTO public\.codex_history_transfer_acknowledgments \($/m);
+    const issuanceDelete = record + recordBody.search(/^ {2}DELETE FROM public\.codex_history_transfer_notice_issuances AS i$/m);
+    const ackInsert = record + recordBody.search(/^ {2}INSERT INTO public\.codex_history_transfer_acknowledgments \($/m);
     expect(issue).toBeGreaterThan(-1);
     expect(record).toBeGreaterThan(issue);
     expect(migration.slice(issue, record)).toMatch(/c\.user_id = v_member_user_id/);

@@ -123,7 +123,7 @@ test('throwing and stalled response accessors cannot start a late commit', async
   let writes = 0;
   for (const response of [
     {get status() { throw Error('sensitive'); }},
-    {get status() { const end = performance.now() + 1020; while (performance.now() < end) {} return 404; },body:'{}'},
+    {get status() { const end = performance.now() + 1020; while (performance.now() < end) { /* Simulate a synchronous stall. */ } return 404; },body:'{}'},
   ]) {
     const a = adapter({request:async req => { if (req.method === 'POST') writes++; return response; }});
     assert.equal((await a.reserve(reserve)).state,'unknown');

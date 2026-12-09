@@ -31,7 +31,10 @@ export function createGoogleJwksHttpsTransport(requestImpl = nodeRequest) {
       let req, res, settled = false;
       const end = performance.now() + 1000;
       const cleanup = () => { clearTimeout(timer); try { remove.call(signal, 'abort', fail); return true; } catch { return false; } };
-      const destroy = () => { try { req?.destroy(); } catch {} try { res?.destroy(); } catch {} };
+      const destroy = () => {
+        try { req?.destroy(); } catch { /* Continue to destroy the response. */ }
+        try { res?.destroy(); } catch { /* Preserve the original transport failure. */ }
+      };
       const fail = () => { if (settled) return; settled = true; cleanup(); destroy(); reject(failError()); };
       const expired = () => settled || abortState.call(signal) || performance.now() >= end;
       const timer = setTimeout(fail, 1000);
@@ -77,7 +80,10 @@ export function createGoogleJwksHttpsTransport(requestImpl = nodeRequest) {
           } catch { fail(); }
         });
         req.on('error', fail);
-        if (settled) { try { req.destroy(); } catch {} return; }
+        if (settled) {
+          try { req.destroy(); } catch { /* The transport promise has already settled. */ }
+          return;
+        }
         if (expired()) return fail();
         req.end();
       } catch { fail(); }

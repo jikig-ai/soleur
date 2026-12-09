@@ -69,25 +69,25 @@ test('offline bundle binds role and membership SQL and its executable bytes', as
 
 test('bundled runner refuses wrong query pins before using the adapter', async () => {
   const bundle = await buildQueryBundle();
-  const module = await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
+  const bundledRunner = await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
   let calls = 0;
   const db = { async begin() { calls++; throw new Error('private'); } };
-  const result = await module.inspectBundledRoster(db, { ...bundle.queries, memberships_sha256: '0'.repeat(64) });
+  const result = await bundledRunner.inspectBundledRoster(db, { ...bundle.queries, memberships_sha256: '0'.repeat(64) });
   assert.equal(result.roles.state, 'failed');
   assert.equal(result.holder_coverage, 'unknown');
   assert.equal(result.writer_clearance, false);
   assert.equal(result.backend_stop, 'unknown');
   assert.equal(calls, 0);
-  const functions = await module.inspectBundledRoster(db, { ...bundle.queries, functions_sha256: '0'.repeat(64) });
+  const functions = await bundledRunner.inspectBundledRoster(db, { ...bundle.queries, functions_sha256: '0'.repeat(64) });
   assert.equal(functions.functions.state,'failed');
   assert.equal(calls,0);
-  const schemas = await module.inspectBundledRoster(db, { ...bundle.queries, schemas_sha256: '0'.repeat(64) });
+  const schemas = await bundledRunner.inspectBundledRoster(db, { ...bundle.queries, schemas_sha256: '0'.repeat(64) });
   assert.equal(schemas.schemas.state,'failed');
   assert.equal(calls,0);
-  const tables = await module.inspectBundledRoster(db, { ...bundle.queries, tables_sha256: '0'.repeat(64) });
+  const tables = await bundledRunner.inspectBundledRoster(db, { ...bundle.queries, tables_sha256: '0'.repeat(64) });
   assert.equal(tables.tables.state,'failed');
   assert.equal(calls,0);
-  const sessions = await module.inspectBundledRoster(db, { ...bundle.queries, sessions_sha256: '0'.repeat(64) });
+  const sessions = await bundledRunner.inspectBundledRoster(db, { ...bundle.queries, sessions_sha256: '0'.repeat(64) });
   assert.equal(sessions.sessions.state,'failed');
   assert.equal(sessions.sessions.future_reconnects,'unknown');
   assert.equal(sessions.sessions.write_capability,'unknown');
@@ -95,16 +95,16 @@ test('bundled runner refuses wrong query pins before using the adapter', async (
   assert.equal(sessions.session_coverage,'unknown');
   assert.deepEqual(sessions.unimplemented_arms,{});
   assert.equal(calls,0);
-  const control = await module.inspectBundledRoster(db, { ...bundle.queries, control_acls_sha256: '0'.repeat(64) });
+  const control = await bundledRunner.inspectBundledRoster(db, { ...bundle.queries, control_acls_sha256: '0'.repeat(64) });
   assert.equal(control.control_acls.state,'failed');
   assert.equal(control.control_acl_coverage,'unknown');
   assert.equal(calls,0);
-  const policies = await module.inspectBundledRoster(db, { ...bundle.queries, policies_sha256: '0'.repeat(64) });
+  const policies = await bundledRunner.inspectBundledRoster(db, { ...bundle.queries, policies_sha256: '0'.repeat(64) });
   assert.equal(policies.policies.state,'failed');
   assert.equal(policies.policies.effect,'unknown');
   assert.equal(calls,0);
   for (const arm of ['triggers','sequences','materialized_views','sequence_acls']) {
-    const rejected=await module.inspectBundledRoster(db,{...bundle.queries,[`${arm}_sha256`]:'0'.repeat(64)});
+    const rejected=await bundledRunner.inspectBundledRoster(db,{...bundle.queries,[`${arm}_sha256`]:'0'.repeat(64)});
     assert.equal(rejected[arm].state,'failed');
     assert.equal(calls,0);
   }
@@ -112,7 +112,7 @@ test('bundled runner refuses wrong query pins before using the adapter', async (
 
 test('bundled runner executes thirteen embedded query snapshots through the adapter', async () => {
   const bundle = await buildQueryBundle();
-  const module = await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
+  const bundledRunner = await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
   const queries = [];
   const tx = {
     async savepoint(callback) { return callback(tx); },
@@ -124,7 +124,7 @@ test('bundled runner executes thirteen embedded query snapshots through the adap
     },
   };
   const db = { async begin(_mode, callback) { return callback(tx); } };
-  const result = await module.inspectBundledRoster(db, bundle.queries);
+  const result = await bundledRunner.inspectBundledRoster(db, bundle.queries);
   assert.equal(result.cross_reference, 'consistent');
   assert.equal(result.functions.state, 'complete');
   assert.equal(result.functions.scope, 'filtered_query_walk');
@@ -167,7 +167,7 @@ test('bundled runner executes thirteen embedded query snapshots through the adap
 
 test('function-arm failure is isolated and function names are not returned', async () => {
   const bundle=await buildQueryBundle();
-  const module=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
+  const bundledRunner=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
   const functionRow={role_oid:1,schema_oid:2,function_oid:3,owner_oid:1,prokind:'f',security_definer:true,schema_usage:true,can_execute:false,role_name:'private-role',function_name:'private-function'};
   for (const fail of [false,true]) {
     const tx={async savepoint(callback){return callback(tx);},unsafe(sql){
@@ -179,7 +179,7 @@ test('function-arm failure is isolated and function names are not returned', asy
       }
       return {cursor(){return {async *[Symbol.asyncIterator](){}};}};
     }};
-    const result=await module.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
+    const result=await bundledRunner.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
     assert.equal(result.roles.state,'complete');
     assert.equal(result.memberships.state,'complete');
     assert.equal(result.functions.state,fail?'failed':'complete');
@@ -191,7 +191,7 @@ test('function-arm failure is isolated and function names are not returned', asy
 
 test('function duplicates, malformed rows, row cap and shared byte cap fail closed', async () => {
   const bundle=await buildQueryBundle();
-  const module=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
+  const bundledRunner=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
   const row={role_oid:1,schema_oid:2,function_oid:3,owner_oid:1,prokind:'f',security_definer:true,schema_usage:true,can_execute:false};
   for (const [items,expected] of [
     [[row,row],'failed'],
@@ -205,7 +205,7 @@ test('function duplicates, malformed rows, row cap and shared byte cap fail clos
       const selected=sql.includes('CROSS JOIN pg_catalog.pg_proc p')?items:[];
       return {cursor(){return {async *[Symbol.asyncIterator](){for (const item of selected) yield [{row_to_json:JSON.stringify(item)}];}};}};
     }};
-    const result=await module.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
+    const result=await bundledRunner.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
     assert.equal(result.functions.state,expected);
     assert.deepEqual(result.functions.rows,[]);
     assert.equal(result.functions.scope,'filtered_query_walk');
@@ -215,9 +215,9 @@ test('function duplicates, malformed rows, row cap and shared byte cap fail clos
 
 test('bad bundle options return an explicit failed function arm', async () => {
   const bundle=await buildQueryBundle();
-  const module=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
+  const bundledRunner=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
   let calls=0;
-  const result=await module.inspectBundledRoster({begin(){calls++;}},bundle.queries,{get timeoutMs(){throw Error('private');}});
+  const result=await bundledRunner.inspectBundledRoster({begin(){calls++;}},bundle.queries,{get timeoutMs(){throw Error('private');}});
   assert.equal(result.functions.state,'failed');
   assert.equal(result.function_coverage,'unknown');
   assert.equal(result.sessions.state,'failed');
@@ -231,7 +231,7 @@ test('bad bundle options return an explicit failed function arm', async () => {
 
 test('schema arm strips extra names, rejects duplicate or malformed entries and records partial limits', async () => {
   const bundle=await buildQueryBundle();
-  const module=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
+  const bundledRunner=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
   const row={kind:'schema_privilege',role_oid:1,schema_oid:2,owner_oid:1,schema_usage:true,schema_create:false,database_connect:true,database_create:false,database_temporary:true,schema_name:'private-schema'};
   for (const [items,expected] of [[[row],'complete'],[[row,row],'failed'],[[{...row,database_create:'yes'}],'failed'],[Array.from({length:10001},(_,i)=>({...row,schema_oid:i+1})),'partial']]) {
     const tx={async savepoint(callback){return callback(tx);},unsafe(sql){
@@ -240,7 +240,7 @@ test('schema arm strips extra names, rejects duplicate or malformed entries and 
       const selected=sql.includes('CROSS JOIN pg_catalog.pg_database d')?items:[];
       return {cursor(){return {async *[Symbol.asyncIterator](){for (const item of selected) yield [{row_to_json:JSON.stringify(item)}];}};}};
     }};
-    const result=await module.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
+    const result=await bundledRunner.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
     assert.equal(result.schemas.state,expected);
     assert.equal(result.schema_coverage,'unknown');
     assert.equal(JSON.stringify(result).includes('private-schema'),false);
@@ -250,7 +250,7 @@ test('schema arm strips extra names, rejects duplicate or malformed entries and 
 
 test('table arm rejects malformed column identifiers and preserves unknown coverage', async () => {
   const bundle=await buildQueryBundle();
-  const module=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
+  const bundledRunner=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
   const row={role_oid:1,schema_oid:2,relation_oid:3,owner_oid:1,relkind:'r',rls_enabled:false,rls_forced:false,schema_usage:true,can_insert:false,can_update_table:false,can_delete:false,can_truncate:false,insertable_column_numbers:[2],updatable_column_numbers:[],relation:'private-table'};
   for (const [items,expected] of [[[row],'complete'],[[row,row],'failed'],[[{...row,insertable_column_numbers:[2,2]}],'failed'],[[{...row,updatable_column_numbers:['private-column']}],'failed'],[[{...row,insertable_column_numbers:Array.from({length:1600},(_,i)=>i+1)}],'failed'],[Array.from({length:10001},(_,i)=>({...row,relation_oid:i+1})),'partial']]) {
     const tx={async savepoint(callback){return callback(tx);},unsafe(sql){
@@ -259,7 +259,7 @@ test('table arm rejects malformed column identifiers and preserves unknown cover
       const selected=sql.includes('AS insertable_column_numbers')?items:[];
       return {cursor(){return {async *[Symbol.asyncIterator](){for (const item of selected) yield [{row_to_json:JSON.stringify(item)}];}};}};
     }};
-    const result=await module.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
+    const result=await bundledRunner.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
     assert.equal(result.tables.state,expected);
     assert.equal(result.table_coverage,'unknown');
     assert.equal(JSON.stringify(result).includes('private-table'),false);
@@ -269,7 +269,7 @@ test('table arm rejects malformed column identifiers and preserves unknown cover
 
 test('session arm refuses incomplete summaries and limits restricted visibility', async () => {
   const bundle=await buildQueryBundle();
-  const module=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
+  const bundledRunner=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
   const session={kind:'session',role_oid:1,application_class:'other',state_class:'active',transaction_age_bucket:'under_1m',write_capability:'unknown',role_name:'private'};
   const summary=(observed_count,capped,visibility)=>({kind:'session_summary',observed_count,capped,visibility,future_reconnects:'unknown'});
   const cases=[[[summary(1,false,'full_stats_privilege'),session],'complete'],[[session,summary(1,false,'full_stats_privilege')],'complete'],[[summary(1,false,'restricted'),session],'partial'],
@@ -286,7 +286,7 @@ test('session arm refuses incomplete summaries and limits restricted visibility'
       const selected=sql.includes('FROM pg_catalog.pg_stat_activity')?items:[];
       return {cursor(){return {async *[Symbol.asyncIterator](){for (const item of selected) yield [{row_to_json:JSON.stringify(item)}];}};}};
     }};
-    const result=await module.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
+    const result=await bundledRunner.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
     assert.equal(result.sessions.state,expected);
     if (expected==='partial' && items[0]?.capped===true) assert.equal(result.sessions.capped,true);
     if (expected==='partial' && items[0]?.capped===true) assert.ok(result.sessions.partial_reasons.includes('row_limit'));
@@ -302,9 +302,9 @@ test('session arm refuses incomplete summaries and limits restricted visibility'
 
 test('transaction failure and deadline retain all explicit session unknowns', async () => {
   const bundle=await buildQueryBundle();
-  const module=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
+  const bundledRunner=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
   for (const db of [{begin(){throw Error('private');}},{begin(){return new Promise(()=>{});}}]) {
-    const result=await module.inspectBundledRoster(db,bundle.queries,{timeoutMs:10});
+    const result=await bundledRunner.inspectBundledRoster(db,bundle.queries,{timeoutMs:10});
     assert.equal(result.sessions.state,'failed');
     assert.equal(result.sessions.future_reconnects,'unknown');
     assert.equal(result.sessions.write_capability,'unknown');
@@ -316,7 +316,7 @@ test('transaction failure and deadline retain all explicit session unknowns', as
 
 test('relation ACL projection validates PUBLIC, column scope, duplicates and limits', async () => {
   const bundle=await buildQueryBundle();
-  const module=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
+  const bundledRunner=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
   const row={kind:'relation_acl',scope:'table',schema_oid:1,relation_oid:2,column_number:null,grantee_oid:0,grantor_oid:3,privilege:'SELECT',grantable:false,relation:'private-name'};
   for (const [items,expected] of [[[row],'complete'],[[row,row],'failed'],[[{...row,scope:'column',column_number:null}],'failed'],[[{...row,privilege:'private'}],'failed'],
     ...['DELETE','TRUNCATE','TRIGGER','MAINTAIN'].map(privilege=>[[{...row,scope:'column',column_number:2,privilege}],'failed']),
@@ -327,7 +327,7 @@ test('relation ACL projection validates PUBLIC, column scope, duplicates and lim
       const selected=sql.includes("'relation_acl' AS kind")?items:[];
       return {cursor(){return {async *[Symbol.asyncIterator](){for (const item of selected) yield [{row_to_json:JSON.stringify(item)}];}};}};
     }};
-    const result=await module.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
+    const result=await bundledRunner.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
     assert.equal(result.relation_acls.state,expected);
     assert.equal(result.relation_acl_coverage,'unknown');
     assert.equal(JSON.stringify(result).includes('private-name'),false);
@@ -337,7 +337,7 @@ test('relation ACL projection validates PUBLIC, column scope, duplicates and lim
 
 test('control ACL projection validates scope-specific permissions and drops names', async () => {
   const bundle=await buildQueryBundle();
-  const module=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
+  const bundledRunner=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
   const row={kind:'control_acl',scope:'schema',object_oid:1,owner_oid:2,grantee_oid:0,grantor_oid:2,privilege:'USAGE',grantable:false,object_name:'private-schema'};
   for (const [items,expected] of [[[row],'complete'],[[row,row],'failed'],[[{...row,scope:'schema',privilege:'CONNECT'}],'failed'],[[{...row,scope:'database',privilege:'USAGE'}],'failed'],[Array.from({length:10001},(_,i)=>({...row,object_oid:i+1})),'partial']]) {
     const tx={async savepoint(callback){return callback(tx);},unsafe(sql){
@@ -346,7 +346,7 @@ test('control ACL projection validates scope-specific permissions and drops name
       const selected=sql.includes("'control_acl' AS kind")?items:[];
       return {cursor(){return {async *[Symbol.asyncIterator](){for (const item of selected) yield [{row_to_json:JSON.stringify(item)}];}};}};
     }};
-    const result=await module.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
+    const result=await bundledRunner.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
     assert.equal(result.control_acls.state,expected);
     assert.equal(result.control_acl_coverage,'unknown');
     assert.equal(JSON.stringify(result).includes('private-schema'),false);
@@ -356,7 +356,7 @@ test('control ACL projection validates scope-specific permissions and drops name
 
 test('policy metadata strips names and never asserts policy effects', async () => {
   const bundle=await buildQueryBundle();
-  const module=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
+  const bundledRunner=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
   const row={kind:'policy',policy_oid:1,schema_oid:2,relation_oid:3,command:'r',permissive:true,role_oids:[0],has_using:true,has_check:false,policy_effect:'unknown',policy_name:'private-policy'};
   for (const [items,expected] of [[[row],'complete'],[[row,row],'failed'],[[{...row,command:'bad'}],'failed'],[[{...row,policy_effect:'allow'}],'failed'],[[{...row,role_oids:[1,1]}],'failed'],[[{...row,role_oids:Array(1601).fill(0)}],'failed'],[Array.from({length:10001},(_,i)=>({...row,policy_oid:i+1})),'partial']]) {
     const tx={async savepoint(callback){return callback(tx);},unsafe(sql){
@@ -365,7 +365,7 @@ test('policy metadata strips names and never asserts policy effects', async () =
       const selected=sql.includes('FROM pg_catalog.pg_policy p')?items:[];
       return {cursor(){return {async *[Symbol.asyncIterator](){for (const item of selected) yield [{row_to_json:JSON.stringify(item)}];}};}};
     }};
-    const result=await module.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
+    const result=await bundledRunner.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
     assert.equal(result.policies.state,expected);
     assert.equal(result.policy_coverage,'unknown');
     assert.equal(JSON.stringify(result).includes('private-policy'),false);
@@ -375,7 +375,7 @@ test('policy metadata strips names and never asserts policy effects', async () =
 
 test('trigger metadata rejects malformed modes and never asserts body effects', async () => {
   const bundle=await buildQueryBundle();
-  const module=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
+  const bundledRunner=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
   const row={kind:'trigger',trigger_oid:1,schema_oid:2,relation_oid:3,function_oid:4,function_owner_oid:5,trigger_type:7,enabled:'O',internal:false,security_definer:false,trigger_name:'private-trigger'};
   for (const [items,expected] of [[[row],'complete'],[[row,row],'failed'],[[{...row,enabled:'private'}],'failed'],[[{...row,trigger_type:128}],'failed'],[[{...row,trigger_type:1}],'failed'],[[{...row,trigger_type:3}],'failed'],[[{...row,security_definer:'true'}],'failed'],[Array.from({length:10001},(_,i)=>({...row,trigger_oid:i+1})),'partial']]) {
     const tx={async savepoint(callback){return callback(tx);},unsafe(sql){
@@ -384,7 +384,7 @@ test('trigger metadata rejects malformed modes and never asserts body effects', 
       const selected=sql.includes('FROM pg_catalog.pg_trigger t')?items:[];
       return {cursor(){return {async *[Symbol.asyncIterator](){for (const item of selected) yield [{row_to_json:JSON.stringify(item)}];}};}};
     }};
-    const result=await module.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
+    const result=await bundledRunner.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
     assert.equal(result.triggers.state,expected);
     assert.equal(result.triggers.effect,'unknown');
     assert.equal(result.trigger_coverage,'unknown');
@@ -395,7 +395,7 @@ test('trigger metadata rejects malformed modes and never asserts body effects', 
 
 test('object arms validate independent permissions without emitting names', async () => {
   const bundle=await buildQueryBundle();
-  const module=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
+  const bundledRunner=await import(`data:text/javascript;base64,${bundle.bytes.toString('base64')}`);
   const sequence={kind:'sequence_privilege',role_oid:1,schema_oid:2,object_oid:3,owner_oid:1,schema_usage:true,can_usage:true,can_select:false,can_update:false,object_name:'private'};
   const view={kind:'materialized_view_privilege',role_oid:1,schema_oid:2,object_oid:4,owner_oid:1,schema_usage:true,can_maintain:true,object_name:'private'};
   const acl={kind:'sequence_acl',schema_oid:2,sequence_oid:3,owner_oid:1,grantee_oid:0,grantor_oid:1,privilege:'USAGE',grantable:false,object_name:'private'};
@@ -412,7 +412,7 @@ test('object arms validate independent permissions without emitting names', asyn
       const selected=sql.includes(marker)?items:[];
       return {cursor(){return {async *[Symbol.asyncIterator](){for (const item of selected) yield [{row_to_json:JSON.stringify(item)}];}};}};
     }};
-    const result=await module.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
+    const result=await bundledRunner.inspectBundledRoster({begin:async (_mode,fn)=>fn(tx)},bundle.queries);
     assert.equal(result[arm].state,expected);
     assert.equal(result.object_coverage,'unknown');
     assert.equal(JSON.stringify(result).includes('private'),false);

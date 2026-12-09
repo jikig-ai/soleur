@@ -66,8 +66,8 @@ export async function prepareGoogleJwksVerifier(configJson, fetcher, timeoutMs =
     } catch { return unknown(); }
     finally {
       if (reader) {
-        try { Promise.resolve(reader.cancel()).catch(() => {}); } catch {}
-        try { reader.releaseLock(); } catch {}
+        try { Promise.resolve(reader.cancel()).catch(() => {}); } catch { /* Continue to release the lock. */ }
+        try { reader.releaseLock(); } catch { /* The verification result was already determined. */ }
       }
     }
   };

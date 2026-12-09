@@ -73,7 +73,7 @@ test('refuses hostile chunk size and synchronous transport beyond deadline', asy
   let read = false;
   const slow = () => {
     const end = performance.now() + 30;
-    while (performance.now() < end) {}
+    while (performance.now() < end) { /* Simulate a synchronous stall. */ }
     return { get status() { read = true; return 200; } };
   };
   assert.equal((await prepareGoogleJwksVerifier(config, slow, 10)).state, 'unknown');

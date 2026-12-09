@@ -67,7 +67,7 @@ test('timed out verifier result is never inspected or sent to binding', async ()
 });
 
 test('worker does not send or inspect a response after a synchronous deadline crossing', async () => {
-  const block = () => { const end = performance.now() + 30; while (performance.now() < end) {} };
+  const block = () => { const end = performance.now() + 30; while (performance.now() < end) { /* Simulate a synchronous stall. */ } };
   let sends = 0, inspections = 0;
   const expiredExchange = () => { block(); return 'synthetic-id-token'; };
   const send = () => { sends++; return { toJSON() { inspections++; return {}; } }; };

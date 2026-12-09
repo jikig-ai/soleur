@@ -272,7 +272,9 @@ describe("Codex neutral adapter boundary", () => {
     });
     const transport = {
       start: vi.fn(async function* () { yield* []; }),
-      continue: vi.fn(async function* () { throw Object.assign(new Error("ambiguous turn/start"), { code: "unauthorized" }); }),
+      continue: vi.fn(async function* () {
+        yield await Promise.reject(Object.assign(new Error("ambiguous turn/start"), { code: "unauthorized" }));
+      }),
       cancel: vi.fn().mockResolvedValue("requested" as const),
       reconcile: vi.fn().mockResolvedValue("running" as const),
       resumeFromCursor: vi.fn(async function* () { yield* []; }),
