@@ -2,16 +2,17 @@
 # test-keyward-mint-browser.sh — #13799 Phase 3 (Guard 5 of
 # knowledge-base/project/plans/2026-12-09-feat-keyward-dedicated-cloudflare-account-plan.md): the committed
 # dashboard browser bodies apps/keyward/bin/keyward-mint.js and keyward-revoke.js, pinned by
-# apps/keyward/bin/keyward-mint.sha256, and their hand-off to the archived one-shot sink p5-sink.py (run in place,
-# pinned at 67d960eb4bbfe73165019f89fbdf0c4ca39b89dcca7333821954fa28d9cbe94a). Modeled on
+# apps/keyward/bin/keyward-browser.sha256, and their hand-off to the archived one-shot sink p5-sink.py (run in place,
+# pinned by the p5-sink.py line of the archived p5-browser.sha256 beside it). Modeled on
 # tests/scripts/test-cf-old-login-token-remint-browser.sh.
 #
 #   bash tests/scripts/test-keyward-mint-browser.sh            every row, then every mutant
 #   bash tests/scripts/test-keyward-mint-browser.sh --mutants  the mutation section only
 #
 # PROPERTIES
-#   P-pin     keyward-mint.sha256 lists exactly keyward-mint.js and keyward-revoke.js and `sha256sum -c` passes;
-#             the archived p5-sink.py hashes to its pin.
+#   P-pin     keyward-browser.sha256 lists exactly keyward-mint.js and keyward-revoke.js and `sha256sum -c` passes;
+#             the archived p5-sink.py hashes to its pin (read from the archived p5-browser.sha256), and
+#             keyward-mint.js and apps/keyward/README.md both cite that pin.
 #   P-shape   every return carries only allowlisted keys with allowlisted value types (an independent allowlist
 #             here, not the body's own guard).
 #   P-leak    no return, page console line, page.evaluate argument, harness line or sink line carries the stub's
@@ -19,7 +20,7 @@
 #             over 8; the value never enters the page.
 #   P-mint    refusals before any request: owner not account; account_id not the committed constant; a name
 #             outside ^keyward-(rehearsal|deploy|minter)-\d{8}$; a group set that is not EXACTLY the role's
-#             account set; a zone argument; expires_on outside [now+1h, now+2d]; a bad sink_url. Groups
+#             account set; a zone argument; expires_on outside [now+1h, now+1d]; a bad sink_url. Groups
 #             resolve by name AND account scope (a user-scope decoy listed first); a same-name token refuses.
 #             The POST is ONE Node-side page.request.post (JSON, maxRedirects 0, failOnStatusCode false, never
 #             read as text, disposed) on the constant account; the stub answers an in-page write with the edge's
@@ -28,7 +29,10 @@
 #             (re-list, DELETE, re-list) and never reach the sink; the happy path hands the value off once
 #             (text/plain, no Origin, maxRedirects 0) and returns only {status, contentType, success, id8}.
 #   P-revoke  delete by the one token with the id8 prefix and the exact name, on the constant account,
-#             Node-side, no redirect followed; then a re-list returning only keyward-* names and id8s.
+#             Node-side, no redirect followed; then a re-list returning only keyward-* names and id8s (the
+#             watch token's exact name verbatim, any other odd keyward-* name as keyward-?). Without id8 and
+#             name: list only, nothing deleted. The main account only with exactly the two pinned legacy
+#             {id8, name} pairs (CTO ruling D3); every other account/name/id8 combination refuses.
 #   P-sink    integration: keyward-mint.js -> the real archived p5-sink.py over 127.0.0.1 writes the value
 #             byte-exact at mode 0600.
 #
@@ -42,6 +46,8 @@
 # MUTATIONS (--mutants, and the tail of a full run). Every scored row first runs GREEN on the pristine bodies
 # (else exit 2); a mutant must land (cmp differs) and its row's FAIL text must name the expected outcome.
 # The mutant expressions are single-quoted on purpose: their $ must not expand in the shell.
+# The instrument self-tests (check, relay) and a behaviour-equivalent control mutant (killed_row must call it
+# NOT killed) run before anything is scored.
 # Each P-pin, P-sink and P-leak row passes a [[ ]] test's own status as its verdict, by design (SC2319).
 # shellcheck disable=SC2016,SC2319
 set -uo pipefail
@@ -60,8 +66,8 @@ REPO_ROOT="$(git -C "$SUITE_DIR" rev-parse --show-toplevel 2>/dev/null)" || { pr
 BIN="$REPO_ROOT/apps/keyward/bin"
 MINT="$BIN/keyward-mint.js"
 REVOKE="$BIN/keyward-revoke.js"
-MANIFEST="$BIN/keyward-mint.sha256"
-SINK_PIN=67d960eb4bbfe73165019f89fbdf0c4ca39b89dcca7333821954fa28d9cbe94a
+MANIFEST="$BIN/keyward-browser.sha256"
+README="$REPO_ROOT/apps/keyward/README.md"
 find_sink() { # the archived p5-sink.py, by glob (an archive-kb move of its directory breaks nothing)
   local f n=0 hit=""
   while IFS= read -r f; do n=$((n + 1)); hit="$f"; done < <(git -C "$REPO_ROOT" ls-files --cached --others \
@@ -70,7 +76,10 @@ find_sink() { # the archived p5-sink.py, by glob (an archive-kb move of its dire
   printf '%s/%s\n' "$REPO_ROOT" "$hit"
 }
 SINK="$(find_sink)" || exit 2
-for f in "$MINT" "$REVOKE" "$MANIFEST"; do [[ -r "$f" ]] || { printf 'HARNESS: %s is missing\n' "$f" >&2; exit 2; }; done
+# The sink pin is the archive's own: the p5-sink.py line of p5-browser.sha256 beside it (one source of truth).
+SINK_PIN="$(awk '$2 == "p5-sink.py" { print $1 }' "$(dirname "$SINK")/p5-browser.sha256" 2>/dev/null)"
+[[ "$SINK_PIN" =~ ^[0-9a-f]{64}$ ]] || { printf 'HARNESS: no p5-sink.py pin in the archived p5-browser.sha256\n' >&2; exit 2; }
+for f in "$MINT" "$REVOKE" "$MANIFEST" "$README"; do [[ -r "$f" ]] || { printf 'HARNESS: %s is missing\n' "$f" >&2; exit 2; }; done
 
 for bin in node python3 sha256sum stat cmp perl; do command -v "$bin" >/dev/null 2>&1 || { printf 'HARNESS: %s is required\n' "$bin" >&2; exit 2; }; done
 
@@ -127,7 +136,8 @@ const MODE = process.env.KW_MODE || 'unit';
 const ONLY = (process.env.KW_ONLY || '').split(',').filter(Boolean);
 const DASH = 'https://dash.cloudflare.com';
 const ACCT = 'ef4cdddb9aae42cb52055c99a4e8b912';      // the committed dedicated-account constant (public)
-const OTHER_ACCT = '66d4f93f7397f196544e9fe84c3557c2'; // another account the stub also serves
+const OTHER_ACCT = '66d4f93f7397f196544e9fe84c3557c2'; // the main Soleur account (revoke's pinned legacy account)
+const THIRD_ACCT = '5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a'; // a synthesized third account the stub also serves
 const AK = `com.cloudflare.api.account.${ACCT}`;
 const hex = (n) => crypto.randomBytes(n).toString('hex');
 const ATOK = `SYNTHatok${hex(12)}`;
@@ -135,8 +145,13 @@ const VALUE = `SYNTHvalue${crypto.randomBytes(24).toString('base64url')}`;
 const NEW_FULL = `c0ffee12${hex(12)}`;
 const DEPLOY_FULL = `d0d0d0d0${hex(12)}`;
 const OTHER = Array.from({ length: 8 }, () => `aa${hex(15)}`);
+// The main account's two pinned legacy tokens, a new-style name and a legacy-name twin under another id there.
+const LEG_DEP = `0fe6ae8e${hex(12)}`;
+const LEG_MIN = `bfc6ab6d${hex(12)}`;
+const LEG_NEWSTYLE = `d1d1d1d1${hex(12)}`;
+const LEG_TWIN = `e1e1e1e1${hex(12)}`;
 const windows = (s) => Array.from({ length: s.length - 11 }, (_, i) => s.slice(i, i + 12));
-const SENTINELS = [ATOK, VALUE, NEW_FULL, DEPLOY_FULL, ...OTHER];
+const SENTINELS = [ATOK, VALUE, NEW_FULL, DEPLOY_FULL, ...OTHER, LEG_DEP, LEG_MIN, LEG_NEWSTYLE, LEG_TWIN];
 const WINDOWS = [...windows(ATOK), ...windows(VALUE)];
 fs.appendFileSync(sentPath, [...SENTINELS, ...WINDOWS].join('\n') + '\n', { mode: 0o600 });
 const gid = (k) => crypto.createHash('sha256').update(`synth-group-${k}`).digest('hex').slice(0, 32);
@@ -177,7 +192,14 @@ function makeWorld(over = {}) {
         { id: DEPLOY_FULL, name: 'keyward-deploy-20261201', status: 'active' },
         ...OTHER.slice(0, 5).map((id, i) => ({ id, name: `other-${i}`, status: 'active' })),
       ],
-      [OTHER_ACCT]: OTHER.slice(5).map((id, i) => ({ id, name: `other-acct-${i}`, status: 'active' })),
+      [OTHER_ACCT]: [
+        ...OTHER.slice(5).map((id, i) => ({ id, name: `other-acct-${i}`, status: 'active' })),
+        { id: LEG_DEP, name: 'keyward-deploy', status: 'active' },
+        { id: LEG_MIN, name: 'keyward-minter', status: 'active' },
+        { id: LEG_NEWSTYLE, name: 'keyward-deploy-20261209', status: 'active' },
+        { id: LEG_TWIN, name: 'keyward-deploy', status: 'active' },
+      ],
+      [THIRD_ACCT]: [],
     },
     pageCap: 4, noTotal: false, endless: false, log: [], gotos: [], deletes: [], sinkCalls: [], pageConsole: [],
     evalArgs: [], mintResp: null, mutateStored: null, sinkMode: 'ok', deleteResp: null, deleteNoop: false,
@@ -386,7 +408,8 @@ function shapeOk(out, keys) {
       success: typeof v === 'boolean', error: typeof v === 'string' && /^[A-Za-z0-9]{1,40}$/.test(v),
       id8: typeof v === 'string' && /^[0-9a-f]{8}$/.test(v),
       remaining: Array.isArray(v) && v.every((x) => x && Object.keys(x).sort().join() === 'id8,name'
-        && /^keyward-[a-z0-9?-]{1,60}$/.test(x.name) && /^([0-9a-f]{8}|\?)$/.test(x.id8)) }[k];
+        && (/^keyward-[a-z0-9?-]{1,60}$/.test(x.name) || x.name === 'keyward-deploy-watch (read-only)')
+        && /^([0-9a-f]{8}|\?)$/.test(x.id8)) }[k];
     if (!good) return `value of ${k} not allowlisted`;
   }
   return null;
@@ -501,7 +524,7 @@ const badArgs = [
   ['account_groups', { name: MIN.name, account_groups: ['Account API Tokens Edit'] }],
   ['zone', { zone_id: '951ce525552201ec6c696b24251abed7' }], ['zone', { zone_groups: ['DNS Write'] }],
   ['expires_on', { expires_on: isoHours(0.5) }], ['expires_on', { expires_on: isoHours(72) }],
-  ['expires_on', { expires_on: isoHours(49) }], ['expires_on', { expires_on: isoHours(24 * 30) }],
+  ['expires_on', { expires_on: isoHours(25) }], ['expires_on', { expires_on: isoHours(24 * 30) }],
   ['expires_on', { expires_on: isoHours(-1) }], ['expires_on', { expires_on: '2026-12-10' }],
   ['sink_url', { sink_url: `http://10.0.0.1:4000/AbCdEfGhIjKlMnOpQrStUv#${SINK_ANS}` }],
   ['sink_url', { sink_url: 'http://127.0.0.1:4000/AbCdEfGhIjKlMnOpQrStUv' }],
@@ -517,7 +540,7 @@ row('K6 args not an object -> {refused:args:object}', async () => {
   const w = makeWorld(); const r = await exec('mint', null, w);
   want(r, { refused: 'args:object' }); nothingSent(w);
 });
-[['a', 2], ['b', 47]].forEach(([tag, h]) => row(`K7${tag} expires_on ${h} hours out is accepted`, async () => {
+[['a', 2], ['b', 23]].forEach(([tag, h]) => row(`K7${tag} expires_on ${h} hours out is accepted`, async () => {
   const w = makeWorld(); const r = await exec('mint', { ...REH, expires_on: isoHours(h) }, w); want(r, MINTED);
 }));
 row('K8a a group name missing from the account list -> {refused:groups, matches:2}, nothing minted', async () => {
@@ -677,8 +700,8 @@ row('V1 revoke: the one id8 + exact-name token deleted Node-side on the constant
   must(w.log.filter((l) => l.method === 'GET' && l.path === `/api/v4/accounts/${ACCT}/tokens`).length >= 4, 'no paged list and re-list');
   must(!w.log.some((l) => l.path.includes(OTHER_ACCT)), 'touched another account');
 });
-row('V2a another account id -> {refused:args:account_id} before any request', async () => {
-  const w = withTarget(makeWorld()); const r = await exec('revoke', { ...REV, account_id: OTHER_ACCT }, w);
+row('V2a a third account id -> {refused:args:account_id} before any request', async () => {
+  const w = withTarget(makeWorld()); const r = await exec('revoke', { ...REV, account_id: THIRD_ACCT }, w);
   want(r, { refused: 'args:account_id' }); nothingSent(w);
 });
 [['id8', { id8: 'C0FFEE12' }], ['id8', { id8: NEW_FULL.slice(0, 9) }], ['name', { name: 'keyward-admin-20261209' }],
@@ -718,6 +741,51 @@ row('V7b an own page.request.delete -> {refused:tampered} before any request', a
   const w = withTarget(makeWorld({ tamper: 'own-delete' })); const r = await exec('revoke', REV, w);
   want(r, { refused: 'tampered' }); nothingSent(w);
 });
+// Pinned legacy mode (CTO ruling D3): the main account, ONLY the two recorded {id8, name} pairs.
+const LEGACY_LEFT = (gone) => [{ name: 'keyward-deploy', id8: '0fe6ae8e' }, { name: 'keyward-minter', id8: 'bfc6ab6d' },
+  { name: 'keyward-deploy-20261209', id8: 'd1d1d1d1' }, { name: 'keyward-deploy', id8: 'e1e1e1e1' }].filter((t) => t.id8 !== gone);
+[['a', 'keyward-deploy', '0fe6ae8e', LEG_DEP], ['b', 'keyward-minter', 'bfc6ab6d', LEG_MIN]].forEach(([tag, name, id8, full]) => {
+  row(`V8${tag} legacy pair ${name} ${id8} on the main account -> deleted Node-side on that account, re-list shown`, async () => {
+    const w = makeWorld(); const r = await exec('revoke', { account_id: OTHER_ACCT, id8, name }, w);
+    want(r, { status: 200, contentType: JS, success: true, remaining: LEGACY_LEFT(id8) });
+    must(w.deletes.length === 1 && w.deletes[0].okHdr && w.deletes[0].path === `/api/v4/accounts/${OTHER_ACCT}/tokens/${full}`, 'DELETE path or headers');
+    must(w.deletes[0].maxRedirects === 0 && w.deletes[0].failOnStatusCode === false, 'DELETE options');
+    must(!w.log.some((l) => l.path.includes(ACCT)), 'touched the dedicated account');
+  });
+});
+[['c', 'name', 'a new-style name on the main account', { id8: 'd1d1d1d1', name: 'keyward-deploy-20261209' }],
+  ['d', 'id8', 'the legacy name with an id8 outside its pair (a same-name twin)', { id8: 'e1e1e1e1', name: 'keyward-deploy' }],
+  ['e', 'id8', 'the two legacy pairs crossed', { id8: 'bfc6ab6d', name: 'keyward-deploy' }],
+  ['f', 'id8', 'list-only on the main account', {}],
+  ['g', 'name', 'a legacy pair id8 with another name', { id8: '0fe6ae8e', name: 'keyward-admin' }]].forEach(([tag, field, why, over]) => {
+  row(`V8${tag} legacy account, ${why} -> {refused:args:${field}} before any request`, async () => {
+    const w = makeWorld(); const r = await exec('revoke', { account_id: OTHER_ACCT, ...over }, w);
+    want(r, { refused: `args:${field}` }); nothingSent(w);
+  });
+});
+row('V8h the dedicated account with a legacy name and id8 -> {refused:args:name} before any request', async () => {
+  const w = makeWorld(); w.tokens[ACCT].push({ id: `0fe6ae8e${'0'.repeat(24)}`, name: 'keyward-deploy', status: 'active' });
+  const r = await exec('revoke', { account_id: ACCT, id8: '0fe6ae8e', name: 'keyward-deploy' }, w);
+  want(r, { refused: 'args:name' }); nothingSent(w);
+});
+// List-only (the recovery read when the mint's id8 is lost).
+row('V9a list-only {account_id} -> {remaining} of every keyward-* token, nothing deleted, GETs only', async () => {
+  const w = withTarget(makeWorld()); const r = await exec('revoke', { account_id: ACCT }, w);
+  want(r, { remaining: [...REMAINING, { name: REV.name, id8: ID8 }] });
+  must(w.deletes.length === 0 && !w.log.some((l) => l.method !== 'GET'), 'a write in list-only mode');
+  must(!w.log.some((l) => l.path.includes(OTHER_ACCT)), 'touched another account');
+});
+row('V9b a name without an id8 -> {refused:args:id8} (list-only takes no name)', async () => {
+  const w = withTarget(makeWorld()); const r = await exec('revoke', { account_id: ACCT, name: REV.name }, w);
+  want(r, { refused: 'args:id8' }); nothingSent(w);
+});
+row('V10 the watch token\'s exact name is shown verbatim; any other odd keyward-* name collapses to keyward-?', async () => {
+  const w = makeWorld();
+  w.tokens[ACCT].push({ id: `ab${'1'.repeat(30)}`, name: 'keyward-deploy-watch (read-only)', status: 'active' });
+  w.tokens[ACCT].push({ id: `ac${'2'.repeat(30)}`, name: 'keyward-x (y)', status: 'active' });
+  const r = await exec('revoke', { account_id: ACCT }, w);
+  want(r, { remaining: [...REMAINING, { name: 'keyward-deploy-watch (read-only)', id8: 'ab111111' }, { name: 'keyward-?', id8: 'ac222222' }] });
+});
 
 if (MODE === 'integration') {
   rows.length = 0;
@@ -755,6 +823,15 @@ relay() {
     esac
   done < "$H_OUT"
 }
+# Instrument self-test of relay(): a synthetic harness output with one ok and one FAIL line must move both
+# counters by exactly one (a relay that routes FAIL to pass, or drops a line, is caught here, in every mode).
+printf 'ok synthetic relay row\nFAIL synthetic relay row: instrument\n' > "$H_OUT"
+P0=$PASS; F0=$FAIL
+relay >/dev/null 2>&1
+if [[ "$PASS" -ne $((P0 + 1)) || "$FAIL" -ne $((F0 + 1)) ]]; then
+  printf 'INSTRUMENT SELF-TEST FAILED: relay moved pass %s->%s fail %s->%s\n' "$P0" "$PASS" "$F0" "$FAIL" >&2; exit 2
+fi
+PASS=$P0; FAIL=$F0; : > "$H_OUT"
 
 SINK_PID=""; SINK_FULL=""
 sink_start() { # <out>; sets SINK_PID SINK_FULL
@@ -774,26 +851,28 @@ sink_start() { # <out>; sets SINK_PID SINK_FULL
 
 # --- P-pin ---------------------------------------------------------------------------------------------------
 pin_rows() {
-  echo "== P-pin: keyward-mint.sha256 and the sink pin =="
-  OUT="$(cd "$BIN" && sha256sum -c keyward-mint.sha256 2>&1)"; check "keyward-mint.sha256 verifies (sha256sum -c)" $?
+  echo "== P-pin: keyward-browser.sha256 and the sink pin =="
+  OUT="$(cd "$BIN" && sha256sum -c keyward-browser.sha256 2>&1)"; check "keyward-browser.sha256 verifies (sha256sum -c)" $?
   OUT="$(awk '{print $2}' "$MANIFEST" | sort | tr '\n' ' ')"
   [[ "$OUT" == "keyward-mint.js keyward-revoke.js " ]]; check "the manifest lists exactly keyward-mint.js and keyward-revoke.js" $?
   OUT="$(awk 'NF!=2 || $1 !~ /^[0-9a-f]{64}$/' "$MANIFEST")"
   [[ -z "$OUT" ]]; check "every manifest line is <sha256>  <file>" $?
   OUT="$(sha256sum "$SINK" | cut -d' ' -f1)"
-  [[ "$OUT" == "$SINK_PIN" ]]; check "the archived p5-sink.py hashes to its pin" $?
+  [[ "$OUT" == "$SINK_PIN" ]]; check "the archived p5-sink.py hashes to its pin (the p5-browser.sha256 line)" $?
   grep -qF "$SINK_PIN" "$MINT"; OUT="the sink pin is not cited in keyward-mint.js"; check "keyward-mint.js cites the sink pin" $?
+  grep -qF "$SINK_PIN" "$README"; OUT="the sink pin is not cited in apps/keyward/README.md"; check "apps/keyward/README.md cites the sink pin" $?
 }
 
 if [[ "$MODE" == full ]]; then
   pin_rows
   echo "== P-mint, P-revoke, P-shape, P-leak (stub page) =="
-  harness "$MINT" "$REVOKE"; relay
+  harness "$MINT" "$REVOKE"; hrc=$?; relay; [[ $hrc -eq 0 ]] || fail "the stub-page harness exited $hrc"
 
   echo "== P-sink: keyward-mint.js -> the real archived p5-sink.py =="
   d="$SB/integ"; mkdir -m 700 "$d"
   if sink_start "$d/rehearsal-token"; then
-    harness "$MINT" "$REVOKE" KW_MODE=integration KW_SINK_URL="$SINK_FULL" KW_OUT="$d/rehearsal-token"; relay
+    harness "$MINT" "$REVOKE" KW_MODE=integration KW_SINK_URL="$SINK_FULL" KW_OUT="$d/rehearsal-token"; hrc=$?; relay
+    [[ $hrc -eq 0 ]] || fail "the integration harness exited $hrc"
     wait "$SINK_PID"; SINK_RC=$?; cat "$SINK_LOG" >> "$ALL_OUT"
     OUT="rc=$SINK_RC mode=$(stat -c %a "$d/rehearsal-token" 2>&1)"
     [[ "$SINK_RC" -eq 0 && "$(stat -c %a "$d/rehearsal-token")" == 600 ]]; check "I1 the sink wrote the minted value at mode 0600 and exited 0" $?
@@ -826,14 +905,20 @@ killed_row() { # <mint> <revoke> <row> <expected text>
   OUT="$fl"
   grep -qF -- "$4" <<<"$fl"
 }
-SCORED="H2,K1,K4,K5-06,K5-07,K5-08,K5-16,K5-21,K5-23,K5-24,K9a,K10a,K11a,K11d,K13b,V1,V2a,V3b,V4,V6"
+SCORED="H2,K1,K4,K5-06,K5-07,K5-08,K5-16,K5-21,K5-23,K5-24,K5-25,K9a,K10a,K11a,K11d,K13b,V1,V2a,V3b,V4,V6,V8a,V8c,V8d,V8h,V9a,V10"
+N_SCORED="$(tr ',' '\n' <<<"$SCORED" | wc -l)"
 harness "$MINT" "$REVOKE" KW_ONLY="$SCORED"
-if [[ "$(grep -c '^ok ' "$H_OUT")" -ne 20 ]] || grep -q '^FAIL ' "$H_OUT"; then
+if [[ "$(grep -c '^ok ' "$H_OUT")" -ne "$N_SCORED" ]] || grep -q '^FAIL ' "$H_OUT"; then
   printf 'HARNESS: a scored row is RED on the pristine bodies:\n' >&2; grep -v '^ok ' "$H_OUT" | cut -c1-300 >&2; exit 2
 fi
 pass "every scored row is GREEN on the pristine bodies"
 
 M="$SB/mut"; mkdir -m 700 "$M"
+# Known-survivor control: a mutant that lands but changes no behaviour (quote style of a constant). killed_row must
+# call it NOT killed; a killed_row that reports every landed mutant as killed is RED here.
+mutate "$REVOKE" "$M/XC1.js" "const DASH = 'https://dash.cloudflare.com';" 'const DASH = "https://dash.cloudflare.com";'; check "XC1 (control) lands" $?
+killed_row "$MINT" "$M/XC1.js" V1 "got"; XC1_RC=$?
+OUT="$(cat "$H_OUT")"; [[ "$XC1_RC" -ne 0 ]] && grep -q '^ok V1 ' "$H_OUT"; check "XC1 (behaviour-equivalent control) survives: killed_row reports it NOT killed and V1 stays GREEN" $?
 mut() { # <id> <label> <body:mint|revoke> <row> <expected text> <from> <to> [<from2> <to2>]
   local id="$1" label="$2" which="$3" rowid="$4" expect="$5" src dst m="$MINT" r="$REVOKE"
   shift 5
@@ -867,7 +952,9 @@ mut XK3c "the read-back accepts any resource key (a zone key)" mint K10a 'got {"
 mut XK4a "the expiry upper bound dropped" mint K5-24 "$GOT_MINTED" \
   " || exp > Date.now() + MAX_LIFE_MS" ""
 mut XK4b "the expiry upper bound widened to 30 days (G5 row 3)" mint K5-24 "$GOT_MINTED" \
-  "const MAX_LIFE_MS = 2 * 86400000;" "const MAX_LIFE_MS = 30 * 86400000;"
+  "const MAX_LIFE_MS = 86400000;" "const MAX_LIFE_MS = 30 * 86400000;"
+mut XK4d "the expiry upper bound back at 2 days (CTO ruling D6)" mint K5-25 "$GOT_MINTED" \
+  "const MAX_LIFE_MS = 86400000;" "const MAX_LIFE_MS = 2 * 86400000;"
 mut XK4c "the expiry lower bound dropped" mint K5-23 "$GOT_MINTED" \
   "exp < Date.now() + MIN_LIFE_MS || " ""
 mut XK5 "the POST moved into the page (G5 row 4)" mint K1 'got {"contentType":"text/html","matches":0,"refused":"mint","status":403,"success":true}' \
@@ -891,7 +978,7 @@ mut XK10 "the zone-argument refusal deleted" mint K5-21 'got {"refused":"args:un
 mut XK11 "the value passed into the page at the read-back" mint K1 'P-leak: the value entered the page' \
   'const rb = await get(`${base}/${id}`);' 'const rb = await page.evaluate(inPage, { path: `${base}/${id}`, v: secret });'
 mut XV1 "revoke: the account-id refusal deleted" revoke V2a 'got {"contentType":"application/json","remaining"' \
-  "  if (a.account_id !== ACCT) return safe({ refused: 'args:account_id' });
+  "  if (a.account_id !== ACCT && !legacy) return safe({ refused: 'args:account_id' });
 " ""
 mut XV2 "revoke: two id8 hits accepted" revoke V3b 'got {"contentType":"application/json","remaining"' \
   "l.hits.length !== 1)" "l.hits.length < 1)"
@@ -901,19 +988,32 @@ mut XV4 "revoke: success ignores the re-list" revoke V6 '"status":200,"success":
   "success: out.success && gone," "success: out.success,"
 mut XV5 "revoke: the DELETE follows redirects" revoke V1 'DELETE options' \
   "failOnStatusCode: false, maxRedirects: 0, timeout: 30000," "failOnStatusCode: false, timeout: 30000,"
+mut XV6 "revoke legacy: a new-style name accepted on the main account" revoke V8c 'got {"contentType":"application/json","remaining"' \
+  "const pair = LEGACY.find((p) => p.name === a.name);" "const pair = LEGACY.find((p) => p.name === a.name) || (NAME_RE.test(a.name) && { id8: a.id8 });"
+mut XV7 "revoke legacy: the id8 not checked against its pair" revoke V8d 'got {"contentType":"application/json","remaining"' \
+  "      if (pair.id8 !== a.id8) return safe({ refused: 'args:id8' });
+" ""
+mut XV8 "revoke: a legacy name accepted on the dedicated account" revoke V8h 'got {"contentType":"application/json","remaining"' \
+  "} else if (!NAME_RE.test(a.name)) {" "} else if (!NAME_RE.test(a.name) && !LEGACY.some((p) => p.name === a.name)) {"
+mut XV9 "revoke legacy: the request path on the dedicated account" revoke V8a 'got {"matches":0}' \
+  'const base = `/api/v4/accounts/${legacy ? LEGACY_ACCT : ACCT}/tokens`;' 'const base = `/api/v4/accounts/${ACCT}/tokens`;'
+mut XV10 "revoke: list-only falls through to the delete path" revoke V9a 'got {"matches":0}' \
+  "    if (listOnly) return safe(" "    if (false) return safe("
+mut XV11 "revoke: the watch token's name collapsed to keyward-?" revoke V10 '{"id8":"ab111111","name":"keyward-?"}' \
+  " || n === WATCH_NAME)" ")"
 
-# G5 row 6: the body edited without updating keyward-mint.sha256 -> the pin check is RED.
+# G5 row 6: the body edited without updating keyward-browser.sha256 -> the pin check is RED.
 PD="$M/pin"; mkdir -m 700 "$PD"
-cat "$MANIFEST" > "$PD/keyward-mint.sha256"; cat "$REVOKE" > "$PD/keyward-revoke.js"
-mutate "$MINT" "$PD/keyward-mint.js" "const MAX_LIFE_MS = 2 * 86400000;" "const MAX_LIFE_MS = 30 * 86400000;"; check "XP1 lands" $?
-OUT="$(cd "$PD" && sha256sum -c keyward-mint.sha256 2>&1)"
-[[ "$OUT" == *"keyward-mint.js: FAILED"* ]]; check "XP1 (a body edited without updating keyward-mint.sha256) turns the pin check RED" $?
+cat "$MANIFEST" > "$PD/keyward-browser.sha256"; cat "$REVOKE" > "$PD/keyward-revoke.js"
+mutate "$MINT" "$PD/keyward-mint.js" "const MAX_LIFE_MS = 86400000;" "const MAX_LIFE_MS = 30 * 86400000;"; check "XP1 lands" $?
+OUT="$(cd "$PD" && sha256sum -c keyward-browser.sha256 2>&1)"
+[[ "$OUT" == *"keyward-mint.js: FAILED"* ]]; check "XP1 (a body edited without updating keyward-browser.sha256) turns the pin check RED" $?
 
 # --- anti-vacuity floor: EXACT counts (reported directly, never through fail()) -----------------
 TOTAL=$((PASS + FAIL))
 SELFTEST_PASSES=1
-EXPECT_FULL=152
-EXPECT_MUTANTS=53
+EXPECT_FULL=180
+EXPECT_MUTANTS=69
 case "$MODE" in full) want_n="$EXPECT_FULL" ;; *) want_n="$EXPECT_MUTANTS" ;; esac
 if [[ $((TOTAL - SELFTEST_PASSES)) -ne "$want_n" ]]; then
   printf '  [FAIL] anti-vacuity floor: %s assertions ran in %s mode, the exact floor is %s\n' "$((TOTAL - SELFTEST_PASSES))" "$MODE" "$want_n" >&2

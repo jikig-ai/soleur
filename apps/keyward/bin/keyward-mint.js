@@ -5,7 +5,7 @@
 // knowledge-base/project/specs/archive/20261127-221105-feat-one-shot-12931-phase5-token-remint/), which cannot be
 // reused: it requires zone groups, Read-only groups, a cf_api_token_* name and a 30-day expiry. Guard 5 of
 // knowledge-base/project/plans/2026-12-09-feat-keyward-dedicated-cloudflare-account-plan.md is this file's
-// contract. Nothing is edited into this file: its sha256 is pinned in keyward-mint.sha256, and every per-mint
+// contract. Nothing is edited into this file: its sha256 is pinned in keyward-browser.sha256, and every per-mint
 // value arrives in the single JSON argument object below.
 //
 // SHAPE. This file is ONE function expression `(args) => async (page) => {...}` with no trailing semicolon. The
@@ -13,7 +13,7 @@
 // string literal, so the argument is data and never JavaScript. Pass the run file to Playwright MCP
 // `browser_run_code_unsafe`, which evaluates `(<run-file>)` to the inner `async (page) => ...` and calls it with
 // the current tab's page. The tool echoes the code it ran, so ARGS carries no secret. Composition (run from the
-// repo root, after `cd apps/keyward/bin && sha256sum -c keyward-mint.sha256` passes):
+// repo root, after `cd apps/keyward/bin && sha256sum -c keyward-browser.sha256` passes):
 //   A="$(jq -sce 'if length==1 and (.[0]|type)=="object" then .[0] else error("not one object") end' \
 //        <<<'<ARGS-JSON>' | jq -Rs .)" && mkdir -p .playwright-mcp \
 //     && { printf '('; cat apps/keyward/bin/keyward-mint.js; printf ')(JSON.parse(%s))\n' "$A"; } \
@@ -39,7 +39,7 @@
 //                     deploy     Workers Scripts Write, Account API Tokens Read, Account Settings Read
 //                     minter     Account API Tokens Write
 //                   granted only on com.cloudflare.api.account.<the constant>; no zone resource ever
-//   expires_on      required: "YYYY-MM-DDTHH:MM:SSZ", no earlier than now + 1 hour, no later than now + 2 days
+//   expires_on      required: "YYYY-MM-DDTHH:MM:SSZ", no earlier than now + 1 hour, no later than now + 1 day
 //   sink_url        required: "http://127.0.0.1:<port>/<nonce>#<answer>" exactly as p5-sink.py printed it. The
 //                   fragment is never sent; the hand-off counts only when the sink answers exactly <answer>
 //   zone_id, zone_groups  refused (`args:zone`): a keyward token carries no zone resource
@@ -85,8 +85,10 @@
 //   {status, contentType, success:true, id8}   MINTED and handed off: POST status, read-back passed, sink answered
 //   {refused:"mint"|"mint-shape"|"readback"|"sink", [id8], status, contentType, success, [matches],
 //    [del_status, del_contentType]}            as p5-mint.js: success is the cleanup verdict; success:false means a
-//                                              token with this name or id MAY still exist: stop, revoke by hand
-//                                              (keyward-revoke.js) before any re-mint
+//                                              token with this name or id MAY still exist: stop and revoke
+//                                              before any re-mint. keyward-revoke.js with only account_id
+//                                              lists every keyward-* token as {name, id8}; then run it
+//                                              again with that id8 and name
 //   {error:<e.name>}                           a thrown error before the POST was sent
 //   {error:<e.name>, [id8, status, contentType], success, [matches, del_status, del_contentType]}
 //                                              a thrown error after the POST was sent; the cleanup as above
@@ -104,7 +106,7 @@
     minter: ['Account API Tokens Write'],
   };
   const MIN_LIFE_MS = 3600000;
-  const MAX_LIFE_MS = 2 * 86400000;
+  const MAX_LIFE_MS = 86400000;
   const PER = 50;
   const PAGES = 20;
   const KEYS = ['atok', 'matches', 'refused', 'status', 'contentType', 'success', 'error', 'id8', 'del_status',
