@@ -10,11 +10,8 @@ import type { ApprovalRpcClient } from "./service";
  * rejection propagates, and the name, the arguments and the result pass through unchanged. There is deliberately no default
  * client: which client is passed decides whose `auth.uid()` the database sees.
  *
- * What is enforced: test/approval/rpc-client-single-narrowing.test.ts (Guard 1) fails on a cast to `ApprovalRpcClient` or
- * to an alias of it in non-test source, on a cast inside a `toApprovalRpcClient(...)` argument, and on any cast in this
- * file. What is NOT enforced: `ApprovalRpcClient` is structural, so a bare Supabase client passed straight to a service
- * function still type-checks without going through this adapter. That is a documented limit, tracked in #13817 (ADR-309
- * addendum 2026-12-09).
+ * What is enforced, and the bare-client limit: the header of test/approval/rpc-client-single-narrowing.test.ts (Guard 1);
+ * the limit is tracked in #13817.
  */
 export function toApprovalRpcClient(client: ApprovalRpcClient): ApprovalRpcClient {
   return { rpc: (fn, args) => client.rpc(fn, args) };

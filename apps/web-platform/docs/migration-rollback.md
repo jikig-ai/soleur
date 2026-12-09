@@ -79,19 +79,21 @@ ADR-309 point here.
 **Step 0: the production rollback is a flag, not a down.** Turn
 `credential-broker` OFF, then `approval-queue` if the queue itself must stop,
 with the `soleur:flag-set-role` skill (it flips the flag in Flagsmith and
-mirrors the prd value to Doppler; no dashboard). The schema stays. The downs
+mirrors a prd-role flip to Doppler `dev` and `prd`; no dashboard). The schema stays. The downs
 below exist only to revert the feature fully.
 
 **Order.** Merge the PR that reverts the app code and deletes the matching
 verify files; once its release has passed verify-migrations, hand-run the downs
 in reverse order from the newest applied, stopping at the target (199, 198,
-189, 180), keep every ledger row, and reload the PostgREST schema cache.
+189, 180), keep every ledger row, and reload the PostgREST schema cache. The
+revert PR also deletes or edits every test that reads a verify file it
+deletes (`git grep -l 'verify/<n>'` under `apps/web-platform/test/`).
 
 **How to run a down.** From a checkout of `main` at or after the revert PR, in
 `apps/web-platform/supabase/migrations/`:
 
 ```bash
-doppler run -p soleur -c prd -- bash -c 'psql "${DATABASE_URL_POOLER:-${DATABASE_URL:?neither DATABASE_URL_POOLER nor DATABASE_URL is set}}" -v ON_ERROR_STOP=1 -f <file>.down.sql'
+doppler run -p soleur -c prd -- bash -c 'psql -X "${DATABASE_URL_POOLER:-${DATABASE_URL:?neither DATABASE_URL_POOLER nor DATABASE_URL is set}}" -v ON_ERROR_STOP=1 -f <file>.down.sql'
 doppler run -p soleur -c prd -- bash ../../scripts/postgrest-reload-schema.sh
 doppler run -p soleur -c prd -- bash ../../scripts/run-verify.sh
 ```
@@ -117,7 +119,7 @@ is safe. The 199 and 198 downs are one transaction each, the 189 down is one
 | 199 | Restores 180's `anonymise_approval_request` (it counts a deleted personal-workspace row twice again). No data effect. | `verify/199_approval_request_anonymise_count.sql`; also delete or edit `test/supabase-migrations/199-approval-request-anonymise-count.test.ts`, which asserts verify/199 | Yes | Preferred rollback: a forward migration at the next free ordinal that restores 180's body, so every environment built from the repo matches production; hand-running this down is the fallback. The signature is unchanged, so the app needs no change, and if verify-migrations fails after 199's migrate step committed, production safely runs the new function under the old app while that fix ships. |
 | 198 | Refuses while any `approval_request` row carries the credential vend tool name. Drops `shown_action_sha256` and `notify_sent_at` from EVERY row, vend or not. | `verify/198_approval_request_vend_surfaces.sql` (keep `verify/180`) | Yes | Revert the app first: an app that sends `p_shown_action_sha256` fails against the two-argument `decide_approval`. The 198 header describes the 198-alone case. |
 | 189 | Refuses while any vend row exists. | `verify/189_approval_request_credential_vend.sql` | Yes | If it refuses after the 198 down has succeeded, stop at 198: that state is consistent. |
-| 180 | NOT a hot rollback. Drops the table, its RPCs and the guard, deletes the `approval_required` inbox rows and restores the narrower `inbox_item.source` CHECK. | `verify/180_approval_request.sql`; the approval rows of `verify/068_jti_deny_rls_predicate_and_revoke_rpc.sql` (`approval_request_jti_not_denied_policy_present`, and the policy count of `jti_deny_policies_count_29`); and the `anonymise_approval_request` row of `verify/184_legal_acceptance.sql`, removed or converted to `to_regprocedure` (its bare `::regprocedure` cast ERRORs once the function is gone and blocks every release) | Target | Breaks account deletion if the app still calls the RPCs. Two transactions. The first drops the RPCs, deletes the inbox rows, drops the table (its FK triggers also lock `public.users` and `public.workspaces`, briefly) and the guard, adds the CHECK `NOT VALID`, and commits at once. The second runs `VALIDATE` under SHARE UPDATE EXCLUSIVE, which blocks neither reads nor writes but is I/O-heavy: run it off-peak. If the second fails (a straggler row), re-run the whole file. |
+| 180 | NOT a hot rollback. Refuses while 198's `create_vend_approval_request` exists. Drops the table, its RPCs and the guard, deletes the `approval_required` inbox rows and restores the narrower `inbox_item.source` CHECK. | `verify/180_approval_request.sql`; the approval rows of `verify/068_jti_deny_rls_predicate_and_revoke_rpc.sql` (`approval_request_jti_not_denied_policy_present`, and the policy count of `jti_deny_policies_count_29`); and the `anonymise_approval_request` row of `verify/184_legal_acceptance.sql`, deleted, not converted (its bare `::regprocedure` cast ERRORs once the function is gone, and a `to_regprocedure` conversion reads bad=1 then, so either blocks every release). The 068 policy count must hold both before and after the 180 down, because the revert PR's release runs verify before any down: make it `count(*) = 28 + (to_regclass('public.approval_request') IS NOT NULL)::int` | Target | Breaks account deletion if the app still calls the RPCs. Two transactions. The first drops the RPCs, deletes the inbox rows, drops the table (its FK triggers also lock `public.users` and `public.workspaces`, briefly) and the guard, adds the CHECK `NOT VALID`, and commits at once. The second runs `VALIDATE` under SHARE UPDATE EXCLUSIVE, which blocks neither reads nor writes but is I/O-heavy: run it off-peak. If the second fails (a straggler row), re-run the whole file. Hand-run only, on dev too: dev-ledger-reconcile refuses a down with two transaction pairs, and 180 is on main, so no unmerged PR re-applies it. |
 
 **Data snapshot for a full revert** (CLO ruling H12, 2026-12-09). A snapshot is
 a copy of personal data that later erasures never reach, so:
@@ -129,21 +131,33 @@ a copy of personal data that later erasures never reach, so:
    touches disk (`<owner-recipient>` is the owner's `age` public key):
 
    ```bash
-   doppler run -p soleur -c prd -- bash -c 'psql "${DATABASE_URL_POOLER:-${DATABASE_URL:?neither DATABASE_URL_POOLER nor DATABASE_URL is set}}" -v ON_ERROR_STOP=1' <<'SQL'
-   \copy (SELECT * FROM public.approval_request) TO PROGRAM 'age -r <owner-recipient> -o approval_request.csv.age' WITH (FORMAT csv, HEADER)
-   \copy (SELECT * FROM public.inbox_item WHERE source = 'approval_required') TO PROGRAM 'age -r <owner-recipient> -o inbox.csv.age' WITH (FORMAT csv, HEADER)
+   doppler run -p soleur -c prd -- bash -c 'psql -X "${DATABASE_URL_POOLER:-${DATABASE_URL:?neither DATABASE_URL_POOLER nor DATABASE_URL is set}}" -v ON_ERROR_STOP=1' <<'SQL'
+   \copy (SELECT * FROM public.approval_request) TO PROGRAM 'age -r <owner-recipient> -o <snapshot-dir>/approval_request.csv.age' WITH (FORMAT csv, HEADER)
+   \copy (SELECT * FROM public.inbox_item WHERE source = 'approval_required') TO PROGRAM 'age -r <owner-recipient> -o <snapshot-dir>/inbox.csv.age' WITH (FORMAT csv, HEADER)
    SQL
    ```
 
-   Both tables go through `\copy` rather than `pg_dump`: `pg_dump` cannot
-   filter the inbox rows, and the restore below must filter rows of both.
+   `-X` skips the operator's `~/.psqlrc` against prd. `<snapshot-dir>` is an
+   absolute path outside the repo checkout, created with `umask 077` (the run
+   recipe's working directory is inside it). Both tables go through `\copy`
+   rather than `pg_dump`: `pg_dump` cannot filter the inbox rows, and the
+   restore below must filter rows of both.
 2. Keep it encrypted at rest, never in the repo, a ticket or chat, with one
    named owner: the engineer running the downs.
 3. Delete it within 30 days, or on restore, whichever comes first.
-4. To restore, load each file into a session `TEMP` table
-   (`CREATE TEMP TABLE r_ar (LIKE public.approval_request)`, then
-   `\copy r_ar FROM PROGRAM 'age -d -i <owner-key> approval_request.csv.age' WITH (FORMAT csv, HEADER)`;
-   the same for the inbox). Then, in one transaction with
+4. To restore, run everything below in ONE psql session inside one
+   `BEGIN` … `COMMIT`: `DATABASE_URL_POOLER` is the transaction-mode pooler,
+   which does not keep a session's connection between transactions, so a
+   `TEMP` table made in one autocommit statement may be missing in the next.
+   Load each file into a `TEMP` table
+   (`CREATE TEMP TABLE r_ar (LIKE public.approval_request) ON COMMIT DROP`, then
+   `\copy r_ar FROM PROGRAM 'age -d -i <owner-key> <snapshot-dir>/approval_request.csv.age' WITH (FORMAT csv, HEADER MATCH)`;
+   `HEADER MATCH` refuses a file whose column names or order differ from the
+   table, so the three adjacent user-id columns can never load swapped. The
+   target schema is the one the snapshot was taken from: re-apply 180, 189 and
+   198 first (the snapshot holds 198's columns and vend rows 180's CHECK alone
+   would refuse);
+   the same for the inbox). Then, in the same transaction, with
    `SET LOCAL session_replication_role = replica` (the guard trigger's INSERT
    branch refuses any row that is not pending, so triggers must be off, and so
    are the FK checks):

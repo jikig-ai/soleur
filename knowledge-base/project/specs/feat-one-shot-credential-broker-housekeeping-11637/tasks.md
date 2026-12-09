@@ -64,7 +64,7 @@ Branch: `feat-one-shot-credential-broker-housekeeping-11637` | Draft PR: #13798 
 
 - [x] 3.1 RED:
   - `test/approval/rpc-client.test.ts`, 3 rows: `this`-preserving call, rejection propagates, identity of name, args and result;
-  - `test/approval/rpc-client-single-narrowing.test.ts` (Guard 1): walk every tracked non-test `.ts`/`.tsx` under `apps/web-platform/` with `stripComments` from `test/approval/source-scan.ts`; match casts to `ApprovalRpcClient` and any `as` inside `rpc-client.ts`; floor at least 300 files; the WS reattach site in `ws-handler.ts` (`client: () => toApprovalRpcClient(supabase)`) must pass.
+  - `test/approval/rpc-client-single-narrowing.test.ts` (Guard 1): walk every tracked or untracked-not-ignored non-test `.ts`/`.tsx` under `apps/web-platform/`, parse with the TypeScript compiler; red on a cast to `ApprovalRpcClient` or any alias of it, a cast inside a `toApprovalRpcClient(...)` argument, and any cast in `rpc-client.ts` (CTO H13); floor 1060 files (1119 measured) with the four call-site files in the walk; the WS reattach site in `ws-handler.ts` (`client: () => toApprovalRpcClient(supabase)`) must pass.
 - [x] 3.2 GREEN:
   - `server/approval/rpc-client.ts` `toApprovalRpcClient(client)`: zero casts, client required, `(fn, args) => client.rpc(fn, args)`;
   - replace the 5 casts, each with the same expression it cast before (route `supabase`, gate `createServiceClient()`, cron `createServiceClient()`, ws reattach `supabase` Proxy, ws decide `tenantDecide`);
@@ -89,7 +89,7 @@ Branch: `feat-one-shot-credential-broker-housekeeping-11637` | Draft PR: #13798 
 - [x] V0 `bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch` exits 0.
 - [x] V1 `bash apps/web-platform/scripts/lint-migration-immutability.sh --from-pr-diff` green on the final rebase.
 - [ ] V2 vitest (full `apps/web-platform`) and typecheck green.
-- [ ] V3 `bash apps/web-platform/test/approval-guard1-mutation.test.sh --check-anchors` (done: anchors 429/429); the CI `test-webplat-mutations` lane is green (full CI lane pending).
+- [ ] V3 `bash apps/web-platform/test/approval-guard1-mutation.test.sh --check-anchors` (done: anchors 430/430); the CI `test-webplat-mutations` lane is green (full CI lane pending).
 - [ ] V4 Ratchet lane with `SOLEUR_SCRATCH_ROOT` outside `$HOME` (#10233).
 - [x] V5 `git diff --name-only origin/main...HEAD -- docs/legal plugins/soleur/docs/pages/legal` is empty.
 - [ ] V6 (post-merge) The release run log shows 199 applied and verify/199 bad=0 (`gh run view --log`).
