@@ -172,6 +172,7 @@ plugins/soleur/skills/mastra/test/detect-mastra.test.sh	10
 plugins/soleur/skills/mastra/test/no-egress.test.sh	12
 plugins/soleur/skills/mastra/test/privacy-check.test.sh	10
 plugins/soleur/skills/nextjs-react/test/detect-nextjs-react.test.sh	7
+plugins/soleur/skills/postmerge/test/plan-agent-steps.test.sh	12
 plugins/soleur/skills/provision-hetzner/test/provision-hetzner-characterization.test.sh	1
 plugins/soleur/skills/registry-breakglass-mirror/test/mirror-ghcr-to-zot.test.sh	4
 plugins/soleur/skills/review/test/ci-red-reduced-eligible.test.sh	2
