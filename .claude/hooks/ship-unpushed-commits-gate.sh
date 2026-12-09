@@ -94,8 +94,10 @@ WORK_DIR="$HOOK_CWD"
 # expressions read the caller's --arg names; a hint failure costs the hint, never the deny.
 # T17d asserts no permissionDecisionReason exists outside this body.
 _deny_json() {
+  # FR-8: a one-argument call still denies: shift only what is there (a bare `shift 2` would fail and
+  # leave the reason expression in "$@" as a jq argument).
   local expr="$1" tail="${2:-}"
-  shift 2
+  shift "$(( $# < 2 ? $# : 2 ))"
   [[ -n "$tail" ]] || tail='""'
   jq -n "$@" --arg disarm_hint "$(merge_disarm_hint "$CMD" 2>/dev/null || true)" '{
     hookSpecificOutput: {

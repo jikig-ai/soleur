@@ -556,7 +556,7 @@ For a wait-for-quiet count:
   cmd & pid=\$!; kill -0 \"\$pid\"    # a captured PID names the process exactly — NOT under
                                      # setsid/nohup wrappers, where \$! is the forked parent
 
-Only WRITING about this shape (a commit message, a PR body, an issue comment)? Write the text to a file with the Write tool and pass \`--body-file <file>\` or \`-F <file>\`, or break the token — this check scans the whole command, heredoc bodies included."
+Only WRITING about this shape (a commit message, a PR body, an issue comment)? Write the text to a file with the Write tool and pass \`--body-file <file>\` or \`-F <file>\`, or break the token."
 
   emit "pkill-self-match-guard-readonly" deny "pkill-self-match-guard: read-only ps pipeline matches its own wrapper" "$CMD"
   jq -nc --arg r "$reason" \

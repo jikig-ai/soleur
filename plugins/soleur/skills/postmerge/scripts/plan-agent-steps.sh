@@ -259,8 +259,10 @@ def extract_steps(text):
                     cur = s
                 else:
                     cur = pending + s
-                if cur.endswith("\\"):
-                    pending = cur[:-1].rstrip() + " "
+                # FR-1: as in bash, a comment ends at its physical line, so a `\` inside a comment does not
+                # continue the step; test the comment-stripped physical line, never the joined text.
+                if strip_comment(s).endswith("\\"):
+                    pending = strip_comment(cur)[:-1].rstrip() + " "
                     continue
                 pending = None
                 steps.append(cur.strip())

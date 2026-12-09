@@ -366,6 +366,9 @@ CPLAN="$PLANS/2026-12-06-class-plan.md"
   # Q-2: a word-initial unquoted # starts a comment, as in bash; a mid-word or quoted # is literal
   printf 'bash %s list --status approved # trailing note; with (metachars) $X\n' "$PQ"
   printf 'bash %s show --id a#b --q "x # y"\n' "$PQ"
+  # FR-1: a comment ending in a backslash does not continue the step (bash ends a comment at its line)
+  printf 'bash %s list # note \\\n' "$PQ"
+  printf 'terraform apply -auto-approve\n'
   printf '```\n'
 } | write_file "$R" "$CPLAN" 644
 commit_all "$R" "feat: class plan"
@@ -391,7 +394,11 @@ assert_eq "step=$((N_TABLE + 4)) run bash $PQ list --status approved" "$(step_li
   "Q-2: a trailing # comment (even one holding metachars) is dropped, not passed as argv words"
 assert_eq "step=$((N_TABLE + 5)) run bash $PQ show --id a#b --q \"x # y\"" "$(step_line $((N_TABLE + 5)))" \
   "Q-2: a mid-word or quoted # is literal, as in bash"
-assert_eq "$((N_TABLE + 6))" "$(printf '%s\n' "$OUT" | grep -c .)" \
+assert_eq "step=$((N_TABLE + 6)) run bash $PQ list" "$(step_line $((N_TABLE + 6)))" \
+  "FR-1: a backslash inside a trailing comment ends the step there"
+assert_eq "step=$((N_TABLE + 7)) skipped=not-allowlisted terraform apply -auto-approve" "$(step_line $((N_TABLE + 7)))" \
+  "FR-1: the line after a backslash-ending comment is its own step, reported, never swallowed"
+assert_eq "$((N_TABLE + 8))" "$(printf '%s\n' "$OUT" | grep -c .)" \
   "steps: one line per step plus the plan line (comment and blank fence lines are not steps)"
 
 # PS10: a script whose working copy differs from the merge tree is not the reviewed script
