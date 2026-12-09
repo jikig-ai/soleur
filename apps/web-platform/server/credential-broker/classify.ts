@@ -1,0 +1,362 @@
+/**
+ * The raw-request classifier of the credential broker's interceptor (#11637 PR-3b1; CTO F73, F84, F86, F90, F97; AC-A8, AC-B14,
+ * AC-B15, AC-L7; CLO L-j). Pure functions over the exact bytes a carrier forwards, on top of `egress-policy.ts`. No I/O, no
+ * environment, no transport type: `intercept.ts` calls them in its fixed order.
+ *
+ *   step 1-2  `bindHost`           passthrough, `host-spelling`, `host-mismatch`, or the one bound inject host
+ *   step 3    `structuralRefusal`  `request-target`, `method-override` (headers and every `_method` query spelling), a comma
+ *                                  in `Content-Type` (merged duplicates). Body cap, framing and the credential stand-in are
+ *                                  `intercept.ts`'s
+ *   step 5    `classifyRequest`    GraphQL, the allowlist, the per-host templates, AC-B14, the class-keyed encoding check
+ *                                  (F97), AC-L7 discovery, the receive-pack command section
+ *
+ * A read is a method byte-equal to `GET` or `HEAD` matching a read template; every other method takes the write path. Every
+ * refusal's reason is a `VEND_REASONS` member and its subreason a `VEND_INTERCEPT_SUBREASONS` one.
+ */
+import { createHash } from "node:crypto";
+import { crc32, inflateRawSync } from "node:zlib";
+import type { CarrierCapabilities, InterceptedRequest } from "./intercept-contract";
+import { decodePercent, matchPolicy, normalizeHost, parseRequestTarget, type PolicyRoute, type RequestTarget } from "./egress-policy";
+import type { GithubInjectHost } from "./inject-hosts";
+import type { VEND_INTERCEPT_SUBREASONS, VendReason } from "./vend-audit-keys";
+import { VEND_BODY_CAP_BYTES } from "./vend-limits";
+
+type InterceptSubreason = (typeof VEND_INTERCEPT_SUBREASONS)[number];
+type Headers = InterceptedRequest["headers"];
+
+/** The request headers an adapter removes on `inject` (criterion 2): a replayed key could pair with a new approval. */
+export const STRIPPED_HEADERS = Object.freeze(["idempotency-key"] as const);
+
+/** Headers some servers honour to run another method than the request line's (AC-A8, AC-B14). Normalized names. */
+export const METHOD_OVERRIDE_HEADERS = Object.freeze(["x-http-method-override", "x-http-method", "x-method-override"] as const);
+
+/** A header name as every check here compares it: trimmed, lowercased, `_` read as `-` (a CGI-style server folds them). */
+export function normalizeHeaderName(name: string): string {
+  return name.trim().toLowerCase().replace(/_/g, "-");
+}
+
+/** Every value of the header `name` (compared normalized), in order. Values are returned exactly as sent. */
+export function headerValues(headers: Headers, name: string): string[] {
+  const want = normalizeHeaderName(name);
+  return headers.filter(([n]) => normalizeHeaderName(n) === want).map(([, v]) => v);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Steps 1-2: host binding (AC-B15, F84, F90)
+// ---------------------------------------------------------------------------------------------------------------------------
+
+export type HostBinding =
+  | { kind: "passthrough" }
+  | { kind: "deny"; reason: "not-allowlisted"; subreason: "host-spelling" }
+  | { kind: "deny"; reason: "invalid-action"; subreason: "host-mismatch" }
+  | { kind: "bound"; host: GithubInjectHost };
+
+/**
+ * Passthrough when none of `host`, `connectTarget`, `sni` is an inject host in any spelling (the `Host` header alone never
+ * makes a request governed). Otherwise: any carrier name or `Host` header in a non-canonical inject spelling is
+ * `host-spelling`; a declared name that is missing, names that differ after normalization, a non-inject name, two `Host`
+ * headers, no `Host` header when the carrier keeps duplicates, or a `Host` header naming another host is `host-mismatch`.
+ */
+export function bindHost(req: Pick<InterceptedRequest, "host" | "connectTarget" | "sni" | "headers">, carrier: CarrierCapabilities): HostBinding {
+  const names = [req.host, req.connectTarget, req.sni].filter((n): n is string => typeof n === "string").map(normalizeHost);
+  if (names.every((n) => n.kind === "other")) return { kind: "passthrough" };
+  const hostHeaders = headerValues(req.headers, "host").map(normalizeHost);
+  if ([...names, ...hostHeaders].some((n) => n.kind === "host-spelling")) {
+    return { kind: "deny", reason: "not-allowlisted", subreason: "host-spelling" };
+  }
+  const mismatch: HostBinding = { kind: "deny", reason: "invalid-action", subreason: "host-mismatch" };
+  if (typeof req.host !== "string" || (carrier.connect && req.connectTarget === null) || (carrier.sni && req.sni === null)) return mismatch;
+  if (hostHeaders.length > 1 || (carrier.duplicateHeaders && hostHeaders.length !== 1)) return mismatch;
+  const first = names[0];
+  if (first?.kind !== "inject") return mismatch;
+  const same = (n: (typeof names)[number]) => n.kind === "inject" && n.host === first.host;
+  return names.every(same) && hostHeaders.every(same) ? { kind: "bound", host: first.host } : mismatch;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Step 3: structural refusals (AC-A8, AC-B14, F84, row 42)
+// ---------------------------------------------------------------------------------------------------------------------------
+
+/**
+ * Whether a raw query carries a `_method` override in any spelling (AC-A8): percent-decoded until stable (at most 8 rounds),
+ * NFKC-normalized and lowercased, it contains `_method` anywhere (bracketed, a key suffix or prefix, a value), or a key that is
+ * `method` after one or more non-alphanumeric characters (canonical.ts's CTO F53 rule). A plain `method=` key passes.
+ */
+export function isMethodOverrideQuery(query: string): boolean {
+  let s = query.replace(/\+/g, " ");
+  for (let i = 0; i < 8; i++) {
+    const d = decodePercent(s);
+    if (d === s) break;
+    s = d;
+  }
+  s = s.normalize("NFKC").toLowerCase();
+  if (s.includes("_method")) return true;
+  return s.split(/[&;]/).some((part) => /^[^a-z0-9]+method(?![a-z0-9_])/.test(part.split("=")[0] ?? ""));
+}
+
+export type StructuralRefusal = { reason: "invalid-action"; subreason: Extract<InterceptSubreason, "request-target" | "method-override" | "content-type"> };
+
+/**
+ * The step-3 checks this module owns, in order: a non-canonical request-target (`parseRequestTarget`), an override header
+ * (names normalized), a `_method` query, a `Content-Type` value containing a comma. Null when none applies. The interceptor
+ * runs its own body-cap, framing and stand-in checks alongside, all before any RPC.
+ */
+export function structuralRefusal(req: Pick<InterceptedRequest, "requestTarget" | "headers">): StructuralRefusal | null {
+  const target = parseRequestTarget(req.requestTarget);
+  if (target === null) return { reason: "invalid-action", subreason: "request-target" };
+  const overrides = new Set<string>(METHOD_OVERRIDE_HEADERS);
+  if (req.headers.some(([n]) => overrides.has(normalizeHeaderName(n)))) return { reason: "invalid-action", subreason: "method-override" };
+  if (target.query !== null && isMethodOverrideQuery(target.query)) return { reason: "invalid-action", subreason: "method-override" };
+  if (headerValues(req.headers, "content-type").some((v) => v.includes(","))) return { reason: "invalid-action", subreason: "content-type" };
+  return null;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Bodies: gzip and the receive-pack command section (F97, rows 9, 20, 44)
+// ---------------------------------------------------------------------------------------------------------------------------
+
+/** A view (never a copy-typed Buffer), so a decoded and an identity body compare equal. */
+const view = (b: Uint8Array, start = 0, end = b.length): Uint8Array => new Uint8Array(b.buffer, b.byteOffset + start, end - start);
+
+/**
+ * Decodes exactly one gzip member (RFC 1952) with nothing after it, to at most `limit` bytes. Refused (`tooLarge: false`): a
+ * bad magic, method or reserved flag, a truncated header or stream, a second member, any trailing byte, a CRC-32 or ISIZE
+ * that does not match. Past `limit`: `tooLarge: true`.
+ */
+export function decodeGzipMember(body: Uint8Array, limit: number): { ok: true; bytes: Uint8Array } | { ok: false; tooLarge: boolean } {
+  const bad = { ok: false, tooLarge: false } as const;
+  const b = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+  if (b.length < 18 || b[0] !== 0x1f || b[1] !== 0x8b || b[2] !== 8 || (b[3] & 0xe0) !== 0) return bad;
+  const flags = b[3];
+  let off = 10;
+  if (flags & 0x04) {
+    if (off + 2 > b.length) return bad;
+    off += 2 + b.readUInt16LE(off);
+  }
+  for (const bit of [0x08, 0x10]) {
+    if (!(flags & bit)) continue;
+    const end = b.indexOf(0, off);
+    if (end === -1) return bad;
+    off = end + 1;
+  }
+  if (flags & 0x02) off += 2;
+  if (off + 8 > b.length) return bad;
+  let out: { buffer: Buffer; engine: { bytesWritten: number } };
+  try {
+    out = inflateRawSync(b.subarray(off), { info: true, maxOutputLength: limit } as Parameters<typeof inflateRawSync>[1]) as unknown as typeof out;
+  } catch (e) {
+    return { ok: false, tooLarge: (e as { code?: unknown })?.code === "ERR_BUFFER_TOO_LARGE" };
+  }
+  // The deflate stream ends where the engine stopped consuming: exactly the 8-byte trailer may follow, nothing else.
+  const trailer = off + out.engine.bytesWritten;
+  if (trailer + 8 !== b.length) return bad;
+  if (b.readUInt32LE(trailer) !== crc32(out.buffer) || b.readUInt32LE(trailer + 4) !== out.buffer.length % 2 ** 32) return bad;
+  return { ok: true, bytes: view(out.buffer) };
+}
+
+export interface RefUpdate {
+  ref: string;
+  old: string;
+  new: string;
+}
+
+/** The receive-pack request's command section (F86: read from the bytes only), and the pack that follows it. */
+export interface ParsedReceivePack {
+  updates: RefUpdate[];
+  /** In the order sent; canonicalizeVendAction sorts them and refuses a duplicate. */
+  capabilities: string[];
+  /** In the order sent, when `push-options` was negotiated. Reported as sent: nothing here interprets an option. */
+  pushOptions: string[];
+  /** The bytes after the command section (and push options): the packfile, empty for a delete-only push. */
+  pack: Uint8Array;
+}
+
+const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const COMMAND = /^(\S+) (\S+) (refs\/\S+)$/;
+
+/**
+ * Parses the pkt-line command section of a decoded receive-pack body, or returns null (deny `invalid-action`). Stricter than
+ * git: the 4 length digits must be lowercase hex; `0001`-`0004` are refused; a first line starting `push-cert` (a signed push)
+ * is refused; old and new must be full shas of one length; at least one update is required; push options must end with a
+ * flush. Shallow lines before the first command are skipped.
+ */
+export function parseReceivePack(body: Uint8Array): ParsedReceivePack | null {
+  const buf = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
+  let off = 0;
+  /** A line without its one trailing LF, or null for a flush; throws on anything else. */
+  const readPkt = (): string | null => {
+    if (off + 4 > buf.length) throw new Error("truncated");
+    const hex = buf.toString("latin1", off, off + 4);
+    if (!/^[0-9a-f]{4}$/.test(hex)) throw new Error("bad length");
+    const len = parseInt(hex, 16);
+    if (len === 0) {
+      off += 4;
+      return null;
+    }
+    if (len <= 4 || off + len > buf.length) throw new Error("bad length");
+    const line = buf.toString("latin1", off + 4, off + len);
+    off += len;
+    return line.endsWith("\n") ? line.slice(0, -1) : line;
+  };
+  try {
+    const updates: RefUpdate[] = [];
+    let capabilities: string[] = [];
+    for (let first = true; ; first = false) {
+      let line = readPkt();
+      if (line === null) break;
+      if (first && line.startsWith("push-cert")) return null;
+      if (updates.length === 0 && /^shallow [0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(line)) continue;
+      const nul = line.indexOf("\0");
+      if (nul !== -1) {
+        if (updates.length !== 0) return null;
+        capabilities = line.slice(nul + 1).split(" ").filter((c) => c !== "");
+        line = line.slice(0, nul);
+      }
+      const m = COMMAND.exec(line);
+      if (!m || !OID.test(m[1]) || !OID.test(m[2]) || m[1].length !== m[2].length) return null;
+      updates.push({ old: m[1], new: m[2], ref: m[3] });
+    }
+    if (updates.length === 0) return null;
+    const pushOptions: string[] = [];
+    if (capabilities.some((c) => /^push-options(?:=|$)/.test(c))) {
+      for (let line = readPkt(); line !== null; line = readPkt()) pushOptions.push(line);
+    }
+    return { updates, capabilities, pushOptions, pack: view(body, off) };
+  } catch {
+    return null;
+  }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Step 5: classification
+// ---------------------------------------------------------------------------------------------------------------------------
+
+/** The input of `classifyRequest`: the bound host and exactly the bytes `body()` returned (complete, within the cap). */
+export interface ClassifyInput {
+  method: string;
+  host: GithubInjectHost;
+  requestTarget: string;
+  headers: Headers;
+  body: Uint8Array;
+}
+
+/** The audit `class` of a refusal (vend-audit-keys.ts's CLASSES). */
+export type AuditClass = "read" | "push-discovery" | "git-push" | "rest" | "graphql" | "unknown";
+
+/** A REST write's canonical fields, exactly what `canonicalizeVendAction("rest", host, fields)` takes. */
+export interface RestFields {
+  method: string;
+  repository: string;
+  path: string;
+  query: "";
+  body_sha256: string;
+}
+
+export type Classification =
+  /** Inject with no approval row: an allowlisted read, or the AC-L7 push discovery shapes. */
+  | { outcome: "inject"; class: "read" | "push-discovery"; repository: string }
+  /** A REST write for `decideVend` / `createVend`: kind `rest`, these fields, `bodyBytes` for the create's cap check. */
+  | { outcome: "write"; class: "rest"; repository: string; fields: RestFields; bodyBytes: number }
+  /**
+   * A git push for `decideVend` / `createVend` (method POST, kind `git-push`). The interceptor builds the fields from `push`
+   * and `fast-forward.ts` (F86): `{repository, updates (+ fast_forward), capabilities, push_options}`.
+   */
+  | { outcome: "write"; class: "git-push"; repository: string; push: ParsedReceivePack }
+  | {
+      outcome: "deny";
+      class: AuditClass;
+      reason: Extract<VendReason, "graphql-refused" | "not-allowlisted" | "unclassified" | "invalid-action" | "body-too-large">;
+      subreason?: Extract<InterceptSubreason, "outside-allowlist" | "content-type" | "encoding" | "request-target">;
+    };
+
+type Deny = Extract<Classification, { outcome: "deny" }>;
+const deny = (cls: AuditClass, reason: Deny["reason"], subreason?: Deny["subreason"]): Deny =>
+  subreason ? { outcome: "deny", class: cls, reason, subreason } : { outcome: "deny", class: cls, reason };
+
+const ROUTE_CLASS: Readonly<Record<PolicyRoute, AuditClass>> = Object.freeze({
+  "rest-read": "read",
+  "codeload-read": "read",
+  "upload-pack-advert": "read",
+  "upload-pack": "read",
+  "receive-pack-advert": "push-discovery",
+  "receive-pack": "git-push",
+  "rest-write": "rest",
+});
+
+/** `identity` (no header, or exactly one `identity`), `gzip` (exactly one, byte-exact lowercase `gzip`), else `invalid`. */
+function contentEncoding(headers: Headers): "identity" | "gzip" | "invalid" {
+  const values = headerValues(headers, "content-encoding");
+  if (values.length === 0) return "identity";
+  if (values.length !== 1) return "invalid";
+  return values[0] === "identity" ? "identity" : values[0] === "gzip" ? "gzip" : "invalid";
+}
+
+/** AC-B14: exactly one `Content-Type`, `application/json` with at most `charset=utf-8` (what `gh` sends). */
+function isJsonContentType(headers: Headers): boolean {
+  const values = headerValues(headers, "content-type");
+  return values.length === 1 && /^application\/json(?:\s*;\s*charset="?utf-8"?)?$/.test(values[0].trim().toLowerCase());
+}
+
+const FLUSH = [0x30, 0x30, 0x30, 0x30]; // "0000"
+const isFlushOnly = (b: Uint8Array): boolean => b.length === 4 && FLUSH.every((c, i) => b[i] === c);
+
+function onAllowlist(repository: string, repositories: readonly string[]): boolean {
+  return repositories.some((r) => r.toLowerCase() === repository);
+}
+
+/**
+ * Classifies one request on a bound inject host against the session allowlist (`InterceptSession.repositories`). Order:
+ * request-target; GraphQL (`graphql-refused`, B-6); the repository (unresolvable or off the allowlist:
+ * `not-allowlisted` / `outside-allowlist`, before any approval read, L-j); the route and its body and header checks.
+ * Encoding is checked per class (F97): identity only for REST writes and push discovery; identity or one `gzip` for the
+ * upload-pack POST; for a push, identity or one single-member `gzip` decoded within `VEND_BODY_CAP_BYTES`.
+ */
+export function classifyRequest(input: ClassifyInput, repositories: readonly string[]): Classification {
+  const target: RequestTarget | null = parseRequestTarget(input.requestTarget);
+  if (target === null) return deny("unknown", "invalid-action", "request-target");
+  const match = matchPolicy(input.host, input.method, target);
+  if (match.route === "graphql") return deny("graphql", "graphql-refused");
+  if (match.route === "unresolved") return deny("unknown", "not-allowlisted", "outside-allowlist");
+  const { repository } = match;
+  const cls: AuditClass = match.route === "unmatched" ? "unknown" : ROUTE_CLASS[match.route];
+  if (!onAllowlist(repository, repositories)) return deny(cls, "not-allowlisted", "outside-allowlist");
+  const encoding = contentEncoding(input.headers);
+  switch (match.route) {
+    case "rest-read":
+    case "codeload-read":
+    case "upload-pack-advert":
+      return { outcome: "inject", class: "read", repository };
+    case "upload-pack":
+      return encoding === "invalid" ? deny(cls, "invalid-action", "encoding") : { outcome: "inject", class: "read", repository };
+    case "receive-pack-advert":
+      if (encoding !== "identity") return deny(cls, "invalid-action", "encoding");
+      return input.body.length === 0 ? { outcome: "inject", class: "push-discovery", repository } : deny(cls, "unclassified");
+    case "receive-pack": {
+      if (encoding === "invalid") return deny(cls, "invalid-action", "encoding");
+      // Discovery is the identity body `0000` only: a gzipped `0000` is a write (row 45).
+      if (encoding === "identity" && isFlushOnly(input.body)) return { outcome: "inject", class: "push-discovery", repository };
+      let decoded = input.body;
+      if (encoding === "gzip") {
+        const d = decodeGzipMember(input.body, VEND_BODY_CAP_BYTES);
+        if (!d.ok) return d.tooLarge ? deny(cls, "body-too-large") : deny(cls, "invalid-action", "encoding");
+        decoded = d.bytes;
+      }
+      const push = parseReceivePack(decoded);
+      return push === null ? deny(cls, "invalid-action") : { outcome: "write", class: "git-push", repository, push };
+    }
+    case "rest-write": {
+      if (!isJsonContentType(input.headers)) return deny(cls, "invalid-action", "content-type");
+      if (encoding !== "identity") return deny(cls, "invalid-action", "encoding");
+      const body_sha256 = createHash("sha256").update(input.body).digest("hex");
+      return {
+        outcome: "write",
+        class: "rest",
+        repository,
+        fields: { method: input.method, repository, path: target.path, query: "", body_sha256 },
+        bodyBytes: input.body.length,
+      };
+    }
+    case "unmatched":
+      return deny(cls, "unclassified");
+  }
+}
