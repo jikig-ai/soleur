@@ -31,13 +31,13 @@ Implementation is gated on J-a (the jump PR's role map and gate library) reachin
 - [ ] 1.4 RED: Guard 4 replace-guard fixtures and the route sweep.
 - [ ] 1.5 RED: tftest rows (F11 holders validation and preconditions, origins-lock row for the committed holder,
   holders-lock row); `bastion-origins-holder-swap.test.sh` (holder rewritten to `bastion` and `web-2`); the holder-free
-  static row in `bastion.test.sh`; W1 in `jump-dial-probe.test.sh` admits the one `target` input.
+  static row in `bastion.test.sh`.
 - [ ] 1.6 RED: `.deb` parity row in `cloudflared-pin-staleness.test.sh`; rehearsal connector-on rows.
 - [ ] 2.1 GREEN: `variables.tf`, `server.tf`, `tunnel.tf` (with the F11/F15 preconditions), `bastion.tf`.
 - [ ] 2.2 GREEN: `bastion-cloud-init.yml` connector blocks; `bastion-connector.sh` (+ test); both locks.
 - [ ] 2.3 GREEN: `bastion-lint.py`; census script, workflow count, title and remediation texts; verifier arm.
-- [ ] 2.4 GREEN: gate-library guard and both route calls; the `target` choice input (`jump`, `deploy`; default
-  `jump`) on `jump-dial-probe.yml`.
+- [ ] 2.4 GREEN: gate-library guard and both route calls. (No `target` input: the `deploy.` dial is `canary-status.yml`,
+  Ruled by CTO agent, 2026-12-10.)
 - [ ] 3.1 Sweep single-holder consumers to the set shape.
 - [ ] 4.1 `run-registered-suites.sh` detached, exit-code file read; measure connector-on stored bytes; one-time
   off-render diff into the PR body.

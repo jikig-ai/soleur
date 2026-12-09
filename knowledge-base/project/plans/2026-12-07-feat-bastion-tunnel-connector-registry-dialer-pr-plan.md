@@ -382,8 +382,11 @@ committed holder, and `bastion-origins-holder-swap.test.sh` holds it equal with 
 web-host replace job of `apply-web-platform-infra.yml`.
 
 **After-read dials (F6):** `ssh.` through J-a's `jump-dial-probe.yml`; `registry.` through `registry-zot-inventory.yml`;
-`deploy.` through a new `target=deploy` input on `jump-dial-probe.yml`, added in C-a, reusing the deploy-status read in
-`verify-tunnel-ingress-origin.sh`.
+`deploy.` through `canary-status.yml` (its authenticated, read-only `/hooks/deploy-status` GET through the tunnel),
+dispatched one at a time on main. A `deploy.` run passes only if it concludes `success` and its log has a line beginning
+`sandbox_canary={`; a 200 without that field counts as a failure. `jump-dial-probe.yml` gains no input (Ruled by CTO
+agent, 2026-12-10: a `target=deploy` input would need the deploy-channel credentials, a second job and new baseline
+rows, all duplicating `canary-status.yml`).
 
 **Rehearsal** (`bastion-runcmd-rehearsal.test.sh`, stub-only and labelled so): a connector-on render with a stub token,
 a stub cloudflared serving `/diag/tunnel`, and stub origins on the fixture network. It asserts:
@@ -420,7 +423,7 @@ Each act is the owner's typed go.
 4. The after-read:
    - census `ok 2`, with the bastion's sent id among the live ids;
    - `paused=false status=up`;
-   - the F6 dials, 10 runs each.
+   - the F6 dials, 10 runs each (`deploy.` by the pass rule of the After-read paragraph).
 
    A failure means a revert of C-b and a replace. Moving the jump back is the jump plan's step (F14).
 
@@ -452,7 +455,6 @@ Each act is the owner's typed go.
      passes; a missing terraform binary or a sandbox reader result other than the rewritten value is a FAIL, never a
      skip;
    - the static row in `bastion.test.sh`: the `bastion_connector_origins` assignment names no `jump_holder`;
-   - `jump-dial-probe.test.sh` W1 amended to admit exactly the one `target` input;
    - the `.deb` parity row in `cloudflared-pin-staleness.test.sh`;
    - the rehearsal's connector-on rows.
 2. GREEN: the Terraform, template, `bastion-connector.sh`, lint, locks, census, workflow text, guard and dial changes.
@@ -503,9 +505,6 @@ C-a unless marked.
 - `tests/scripts/lib/bastion-host-replace-gate.sh` (and its test): the F8 guard.
 - `.github/workflows/bastion-host-replace.yml` and `.github/workflows/apply-web-platform-infra.yml` (web-host replace
   job): the guard call.
-- `.github/workflows/jump-dial-probe.yml` (from J-a): its first and only input, `target`, `type: choice`, options
-  `[jump, deploy]`, default `jump` (a dispatch with no input behaves as J-a does today).
-- `apps/web-platform/infra/scripts/jump-dial-probe.test.sh`: W1 (which pins "no inputs") admits exactly that one input.
 - `plugins/soleur/test/cloud-init-user-data-size.test.ts` (C-b): the model bracket.
 - `scripts/encryption-posture-ledger.json` (C-b): the token row and the edge row.
 - `knowledge-base/engineering/architecture/decisions/ADR-327-dedicated-bastion-web-hosts-are-identical-cattle.md`: the

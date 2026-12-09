@@ -611,8 +611,10 @@ cloudflared start and once a day. The id changes on every start, so always read 
 3. Boot-verify: READY, with `tunnel_origin_probe` and `tunnel_connector` passed. A connector warning means: revert C-b,
    then replace.
 4. The after-read: census `ok 2` with the bastion's latest sent id among the live ids, `paused=false status=up`, and the
-   `deploy.`, `ssh.` and `registry.` dials, 10 runs each. Record the result on #12867. A failure means: revert C-b, then
-   replace.
+   dials, 10 runs each, dispatched one at a time on main: `ssh.` by `jump-dial-probe.yml`, `registry.` by
+   `registry-zot-inventory.yml`, `deploy.` by `canary-status.yml`. A `canary-status.yml` run counts only if it concludes
+   `success` and its log has a line beginning `sandbox_canary={`. Record the result on #12867. A failure means: revert
+   C-b, then replace.
 
 **Census pages.** `under_expected` (fewer live connectors than holders) is expected between C-b's merge and the
 activation replace, and the census keeps one issue open until then. At any other time compare the live ids against the
