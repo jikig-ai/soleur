@@ -657,12 +657,19 @@ P585="$(awk '/^## Phase 5\.85/ { inside = 1; next } inside && /^## / { exit } in
 P585_FENCE="$(printf '%s\n' "$P585" | awk '/^```bash$/ && !seen { f = 1; seen = 1; next } f && /^```$/ { exit } f { print }')"
 CALLS="$(printf '%s\n' "$P585_FENCE" | grep -F 'plan-agent-steps.sh' || true)"
 assert_eq "1" "$(printf '%s\n' "$CALLS" | grep -c .)" "PS20: the Phase 5.85 fence calls plan-agent-steps.sh exactly once"
-CALL_FORM='bash "$wt/plugins/soleur/skills/postmerge/scripts/plan-agent-steps.sh" --merge-sha <merge-sha> --pr <number> --branch <branch> --run'
+# The installed classifier, run inside the merge-tree worktree the fence cd's into (CTO ruling 2026-12-09:
+# a `$wt/plugins/soleur` prefix is the dynamic prefix plugin-root-anchoring.test.ts W2 refuses, a relative
+# one the CWD anchor R2 refuses, and a customer repo's merge tree has no such file).
+CALL_FORM='bash "${CLAUDE_PLUGIN_ROOT}/skills/postmerge/scripts/plan-agent-steps.sh" --merge-sha <merge-sha> --pr <number> --branch <branch> --run'
 assert_eq "$CALL_FORM" "$(printf '%s\n' "$CALLS" | sed -E 's/^[[:space:]]+//; s/[[:space:]]*(\\|\|\|.*)$//')" \
-  "PS20: the call is the merge tree's own classifier with --run (not \${CLAUDE_PLUGIN_ROOT}, not --list)"
-assert_eq "0|0" "$(printf '%s\n' "$P585_FENCE" | grep -c -e '--list' -e 'eval' -e 'CLAUDE_PLUGIN_ROOT')|$(grep -c 'bash -c' "$SKILL_MD")" \
-  "PS20: the fence has no --list, eval or CLAUDE_PLUGIN_ROOT, and the whole SKILL.md has no 'bash -c'"
+  "PS20: the call is the installed classifier with --run (not --list)"
+assert_eq "0|0" "$(printf '%s\n' "$P585_FENCE" | grep -c -e '--list' -e 'eval')|$(grep -c 'bash -c' "$SKILL_MD")" \
+  "PS20: the fence has no --list or eval, and the whole SKILL.md has no 'bash -c'"
+CD_LN="$(printf '%s\n' "$P585_FENCE" | grep -nxE '[[:space:]]*cd "\$wt" \|\| exit 1' | head -1 | cut -d: -f1)"
+CALL_LN="$(printf '%s\n' "$P585_FENCE" | grep -nF 'plan-agent-steps.sh' | head -1 | cut -d: -f1)"
+assert_eq "yes" "$([[ -n "$CD_LN" && -n "$CALL_LN" && "$CD_LN" -lt "$CALL_LN" ]] && echo yes || echo no)" \
+  "PS20: the fence cd's into the merge-tree worktree (\`cd \"\$wt\" || exit 1\`) before the call, so the classifier reads that tree"
 assert_eq "yes|yes" "$(case "$P585_FENCE" in *"git worktree add --detach"*) echo yes ;; *) echo no ;; esac)|$(case "$P585_FENCE" in *classifier-error*) echo yes ;; *) echo no ;; esac)" \
   "PS20: the fence makes a detached worktree and reports classifier-error on failure"
 
-print_results 123
+print_results 124

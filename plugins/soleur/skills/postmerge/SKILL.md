@@ -497,7 +497,7 @@ frontmatter `branch:` is `<branch>`), classifies every step, and only then execs
 nothing expanded) with `HEADLESS_MODE=true` and stdin from /dev/null. It prints `no plan found`, `many: <paths>` or
 `plan=<path>` then `none`, `none (prose steps: run by hand)`, or per step `step=<n> run <cmd>`, its output prefixed `  | `, <!-- markdownlint-disable-line MD038 -->
 and `step=<n> rc=<rc>`, or `step=<n> skipped=<why> <cmd>`; then `ran=<k> failed=<f> skipped=<s>`. It exits non-zero, having
-run nothing, on a classifier error. The classifier is the merge tree's own copy, so it and the steps come from one tree.
+run nothing, on a classifier error. The classifier is the installed one, run inside the merge tree; the plan and the steps come from that tree.
 Run this once:
 
 ```bash
@@ -506,7 +506,7 @@ Run this once:
   wt="$d/steps"; trap 'cd "$start"; git worktree remove --force "$wt" 2>/dev/null; rm -rf "$d"' EXIT
   git worktree add --detach --quiet "$wt" <merge-sha> || { echo "classifier-error: worktree add failed"; exit 1; }
   cd "$wt" || exit 1
-  bash "$wt/plugins/soleur/skills/postmerge/scripts/plan-agent-steps.sh" --merge-sha <merge-sha> --pr <number> --branch <branch> --run \
+  bash "${CLAUDE_PLUGIN_ROOT}/skills/postmerge/scripts/plan-agent-steps.sh" --merge-sha <merge-sha> --pr <number> --branch <branch> --run \
     || echo "classifier-error"
 )
 ```

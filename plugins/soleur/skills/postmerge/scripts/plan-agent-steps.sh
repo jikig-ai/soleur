@@ -7,8 +7,9 @@
 #                                    reads as marked (the one predicate, header_marked below), one per line
 #   plan-agent-steps.sh --help
 #
-#   Run it from a detached worktree of the merge commit (`git worktree add --detach <tmp> <merge-sha>`), invoking the
-#   copy IN that worktree, so the classifier and the steps come from one tree. --list executes nothing. --run classifies
+#   Run it with the current directory inside a detached worktree of the merge commit (`git worktree add --detach <tmp>
+#   <merge-sha>`): the installed classifier, run inside the merge tree; the plan and the steps come from that tree.
+#   --list executes nothing. --run classifies
 #   exactly as --list, then execs each `run` step itself (see RUN).
 #
 # OUTPUT (stdout, exit 0)
