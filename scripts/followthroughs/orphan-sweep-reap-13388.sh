@@ -99,7 +99,7 @@ verdict_json="$(jq -sR --arg hosts "$EXPECTED_HOSTS" '
       | select(startswith("workspace_tree_orphan_sweep "))
       | (split("workspace_tree_orphan_sweep ")[1:]) as $parts
       | reduce range(0; $parts | length) as $idx ({ ok: true, out: [] };
-          if .ok and ($idx == 0 or ($parts[$idx - 1] | test(" hash_prefixes=([0-9a-f,]*|pepper_unset)$"))) then
+          if .ok and ($idx == 0 or ($parts[$idx - 1] | test("^([a-z_]+=[^[:space:]]* )+hash_prefixes=([0-9a-f,]*|pepper_unset)$"))) then
             .out += [$parts[$idx]]
           else
             .ok = false
@@ -124,7 +124,7 @@ verdict_json="$(jq -sR --arg hosts "$EXPECTED_HOSTS" '
 
   (split("\n") | map(select(length > 0))) as $lines
   | reduce $lines[] as $line ({ bad: 0, total: 0, rows: [] };
-      try ($line | fromjson) catch "__BAD__" as $obj
+      (try ($line | fromjson) catch "__BAD__") as $obj
       | if $obj == "__BAD__" or ($obj | type) != "object" then
           .bad += 1
         else
@@ -229,5 +229,5 @@ if [[ -n "$expected_clean_csv" && "$reap_clean_csv" == "$expected_clean_csv" ]];
   exit 0
 fi
 
-echo "NOT YET: mode=reap active on ${reap_pairs} pair(s) (clean=[${reap_clean_csv}], report_only=${report_only_pairs}); awaiting all 4 pairs clean with owner_gone=0."
+echo "NOT YET: mode=reap active on ${reap_pairs} pair(s) (clean=[${reap_clean_csv}], report_only=${report_only_pairs}); awaiting all expected pairs (${expected_clean_csv}) clean with owner_gone=0."
 exit 2
