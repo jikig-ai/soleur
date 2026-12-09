@@ -12,8 +12,8 @@ brand_survival_threshold: single-user incident
 
 # ADR-343: Post-Quantum Cryptography triage, claimability contract, and Layer A ledger governance
 
-Plan: `knowledge-base/project/plans/2026-12-08-feat-pqc-adr-ledger-schema-anti-overclaim-guard-plan.md` (Wave 0 of Epic `#13780`).
-Spec: `knowledge-base/project/specs/feat-post-quantum-encryption/spec.md`.
+Plan: `knowledge-base/project/plans/archive/20261209-011221-2026-12-08-feat-pqc-adr-ledger-schema-anti-overclaim-guard-plan.md` (Wave 0 of Epic `#13780`).
+Spec: `knowledge-base/project/specs/archive/20261209-011221-feat-post-quantum-encryption/spec.md`.
 
 ## Context
 
