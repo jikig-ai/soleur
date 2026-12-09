@@ -3,8 +3,9 @@
 # compliance probe against scripts/encryption-posture-ledger.json (ADR-343 / #13768).
 #
 # Dual TLS backend selection (fail-closed):
-#   1. openssl s_client when local OpenSSL advertises MLKEM768 / X25519MLKEM768
-#   2. Zero-dep Go >= 1.25 stdlib scripts/lib/pqc_probe/tls_probe.go (GOWORK=off)
+#   1. openssl s_client when local OpenSSL advertises X25519MLKEM768
+#   2. Zero-dep Go >= 1.25 stdlib scripts/lib/pqc_probe/tls_probe.go
+#      (CGO_ENABLED=0 GOWORK=off GOTOOLCHAIN=local GO111MODULE=off)
 #   3. Otherwise emit structured verdict=probe-error (reason=no_pqc_tls_backend), exit 2
 #
 # Exit codes:
@@ -18,6 +19,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 
 LEDGER="$REPO_ROOT/scripts/encryption-posture-ledger.json"
+HOST_TARGET=""
 JSON_OUT=""
 BACKEND="auto"
 FIXTURE_FILE=""
@@ -27,9 +29,10 @@ TODAY=""
 CHECK_BACKEND=0
 
 usage() {
-  cat >&2 <<'EOF'
+  cat <<'EOF'
 Usage: scripts/probe-pqc-compliance.sh [options]
   --ledger <path>          Ledger JSON path (default: scripts/encryption-posture-ledger.json)
+  --host <host[:port]>     Ad-hoc single-target TLS 1.3 X25519MLKEM768 probe (default port 443)
   --json-out <path>        Write full JSON report to <path>
   --backend <mode>         auto, openssl, go, or fixture (default: auto)
   --fixture-file <path>    Fixture JSON map (required for --backend fixture)
@@ -37,6 +40,7 @@ Usage: scripts/probe-pqc-compliance.sh [options]
   --timeout <1..120>       Per-endpoint timeout in seconds (default: 10)
   --today <YYYY-MM-DD>     Override date for verify_by checks
   --check-backend          Verify ML-KEM-768 backend availability without network calls
+  -h, --help               Show this help message
 EOF
 }
 
@@ -45,6 +49,9 @@ while [[ $# -gt 0 ]]; do
     --ledger)
       [[ $# -ge 2 ]] || { echo "ERROR: --ledger requires a value" >&2; exit 2; }
       LEDGER="$2"; shift 2 ;;
+    --host)
+      [[ $# -ge 2 ]] || { echo "ERROR: --host requires a value" >&2; exit 2; }
+      HOST_TARGET="$2"; shift 2 ;;
     --json-out)
       [[ $# -ge 2 ]] || { echo "ERROR: --json-out requires a value" >&2; exit 2; }
       JSON_OUT="$2"; shift 2 ;;
@@ -69,7 +76,7 @@ while [[ $# -gt 0 ]]; do
       usage; exit 0 ;;
     *)
       echo "ERROR: unknown argument: $1" >&2
-      usage
+      usage >&2
       exit 2 ;;
   esac
 done
@@ -79,6 +86,14 @@ case "$BACKEND" in
   *) echo "ERROR: invalid --backend '$BACKEND' (want auto, openssl, go, or fixture)" >&2; exit 2 ;;
 esac
 
+if [[ -n "$FIXTURE_FILE" && "$BACKEND" != "fixture" ]]; then
+  echo "ERROR: --fixture-file requires --backend fixture (got --backend '$BACKEND')" >&2
+  exit 2
+fi
+if [[ -n "$TODAY" && ! "$TODAY" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]]; then
+  echo "ERROR: --today must be YYYY-MM-DD (got '$TODAY')" >&2
+  exit 2
+fi
 if ! [[ "$CONCURRENCY" =~ ^[0-9]+$ ]] || [[ "$CONCURRENCY" -lt 1 ]] || [[ "$CONCURRENCY" -gt 32 ]]; then
   echo "ERROR: --concurrency must be an integer 1..32 (got '$CONCURRENCY')" >&2
   exit 2
@@ -121,7 +136,7 @@ payload = {
 out_path.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
 PY
   fi
-  echo "pqc-provider-probe verdict: probe-error backend=none reason=no_pqc_tls_backend detail=${detail}" >&2
+  echo "pqc-provider-probe verdict: probe-error backend=none reason=no_pqc_tls_backend detail=${detail}"
   exit 2
 }
 
@@ -130,8 +145,23 @@ openssl_supports_mlkem() {
   local kem_out=""
   kem_out="$(openssl list -kem-algorithms 2>/dev/null || true)"
   # Capture-then-grep (zero piped grep -q* — satisfies grep-q-pipe-guard and prevents SIGPIPE)
-  if grep -qiE 'MLKEM768|X25519MLKEM768' <<<"$kem_out"; then
+  if grep -qiE '\bX25519MLKEM768\b' <<<"$kem_out"; then
     return 0
+  fi
+  return 1
+}
+
+go_is_ge_125() {
+  local bin="$1"
+  [[ -x "$bin" ]] || return 1
+  local ver=""
+  ver="$(env -u GOROOT "$bin" env GOVERSION 2>/dev/null || env -u GOROOT "$bin" version 2>/dev/null || true)"
+  if [[ "$ver" =~ go([0-9]+)\.([0-9]+) ]]; then
+    local maj="${BASH_REMATCH[1]}"
+    local min="${BASH_REMATCH[2]}"
+    if (( maj > 1 )) || (( maj == 1 && min >= 25 )); then
+      return 0
+    fi
   fi
   return 1
 }
@@ -140,17 +170,49 @@ find_go_bin() {
   local cand=""
   if command -v go >/dev/null 2>&1; then
     cand="$(command -v go)"
-    printf '%s\n' "$cand"
-    return 0
-  fi
-  local tool_cand
-  for tool_cand in /opt/hostedtoolcache/go/1.2[5-9].*/x64/bin/go /opt/hostedtoolcache/go/1.[3-9][0-9].*/x64/bin/go; do
-    if [[ -x "$tool_cand" ]]; then
-      cand="$tool_cand"
+    if go_is_ge_125 "$cand"; then
+      printf '%s\n' "$cand"
+      return 0
     fi
-  done
-  if [[ -n "$cand" ]]; then
-    printf '%s\n' "$cand"
+  fi
+  local tool_cands=() sorted_cand
+  shopt -s nullglob
+  tool_cands=(
+    /opt/hostedtoolcache/go/1.2[5-9].*/x64/bin/go
+    /opt/hostedtoolcache/go/1.2[5-9].*/arm64/bin/go
+    /opt/hostedtoolcache/go/1.[3-9][0-9].*/x64/bin/go
+    /opt/hostedtoolcache/go/1.[3-9][0-9].*/arm64/bin/go
+    /opt/hostedtoolcache/go/2.*/x64/bin/go
+    /opt/hostedtoolcache/go/2.*/arm64/bin/go
+  )
+  shopt -u nullglob
+  if [[ "${#tool_cands[@]}" -gt 0 ]]; then
+    cand=""
+    while IFS= read -r sorted_cand; do
+      if [[ -n "$sorted_cand" ]] && go_is_ge_125 "$sorted_cand"; then
+        cand="$sorted_cand"
+      fi
+    done < <(printf '%s\n' "${tool_cands[@]}" | sort -V)
+    if [[ -n "$cand" ]]; then
+      printf '%s\n' "$cand"
+      return 0
+    fi
+  fi
+  return 1
+}
+
+build_go_probe() {
+  local go_cmd="$1"
+  local out_bin="$WORKDIR/tls_probe"
+  local cache_env=()
+  local def_cache=""
+  def_cache="$(env -u GOROOT "$go_cmd" env GOCACHE 2>/dev/null || true)"
+  if [[ -z "$def_cache" ]] || ! mkdir -p "$def_cache" 2>/dev/null || [[ ! -w "$def_cache" ]]; then
+    cache_env=(GOCACHE="$WORKDIR/gocache")
+  fi
+  if env -u GOROOT "${cache_env[@]}" CGO_ENABLED=0 GOWORK=off GOTOOLCHAIN=local GO111MODULE=off \
+    "$go_cmd" build -o "$out_bin" "$SCRIPT_DIR/lib/pqc_probe/tls_probe.go" 2>"$WORKDIR/go-build.err"; then
+    GO_PROBE_BIN="$out_bin"
     return 0
   fi
   return 1
@@ -165,35 +227,33 @@ elif [[ "$BACKEND" == "openssl" ]]; then
   if openssl_supports_mlkem; then
     RESOLVED_BACKEND="openssl"
   else
-    emit_backend_error "openssl lacks MLKEM768/X25519MLKEM768 support"
+    emit_backend_error "openssl lacks X25519MLKEM768 support"
   fi
 elif [[ "$BACKEND" == "go" ]]; then
   GO_CMD="$(find_go_bin || true)"
   if [[ -z "$GO_CMD" ]]; then
     emit_backend_error "go >= 1.25 binary not found"
   fi
-  GO_PROBE_BIN="$WORKDIR/tls_probe"
-  if ! GOWORK=off "$GO_CMD" build -o "$GO_PROBE_BIN" "$SCRIPT_DIR/lib/pqc_probe/tls_probe.go" 2>"$WORKDIR/go-build.err"; then
+  if ! build_go_probe "$GO_CMD"; then
     build_err="$(tr '\n' ' ' < "$WORKDIR/go-build.err" | cut -c1-160)"
     emit_backend_error "go build tls_probe.go failed (Go >= 1.25 required): ${build_err}"
   fi
   RESOLVED_BACKEND="go"
 else
-  # auto: prefer local OpenSSL >= 3.5 with MLKEM768, else compile Go >= 1.25 stdlib tls_probe.go
+  # auto: prefer local OpenSSL >= 3.5 with X25519MLKEM768, else compile Go >= 1.25 stdlib tls_probe.go
   if openssl_supports_mlkem; then
     RESOLVED_BACKEND="openssl"
   else
     GO_CMD="$(find_go_bin || true)"
     if [[ -n "$GO_CMD" ]]; then
-      GO_PROBE_BIN="$WORKDIR/tls_probe"
-      if GOWORK=off "$GO_CMD" build -o "$GO_PROBE_BIN" "$SCRIPT_DIR/lib/pqc_probe/tls_probe.go" 2>"$WORKDIR/go-build.err"; then
+      if build_go_probe "$GO_CMD"; then
         RESOLVED_BACKEND="go"
       else
         build_err="$(tr '\n' ' ' < "$WORKDIR/go-build.err" | cut -c1-160)"
-        emit_backend_error "openssl lacks MLKEM768 and go build failed (Go >= 1.25 required): ${build_err}"
+        emit_backend_error "openssl lacks X25519MLKEM768 and go build failed (Go >= 1.25 required): ${build_err}"
       fi
     else
-      emit_backend_error "neither OpenSSL with MLKEM768 nor Go >= 1.25 is available"
+      emit_backend_error "neither OpenSSL with X25519MLKEM768 nor Go >= 1.25 is available"
     fi
   fi
 fi
@@ -203,18 +263,22 @@ if [[ "$CHECK_BACKEND" -eq 1 ]]; then
   exit 0
 fi
 
-if [[ ! -f "$LEDGER" ]]; then
+if [[ -z "$HOST_TARGET" && ! -f "$LEDGER" ]]; then
   echo "ERROR: ledger file not found: $LEDGER" >&2
   exit 2
 fi
 
 EVAL_ARGS=(
   "$SCRIPT_DIR/lib/pqc_probe/evaluate.py"
-  --ledger "$LEDGER"
   --backend "$RESOLVED_BACKEND"
   --concurrency "$CONCURRENCY"
   --timeout "$TIMEOUT"
 )
+if [[ -n "$HOST_TARGET" ]]; then
+  EVAL_ARGS+=(--host "$HOST_TARGET")
+else
+  EVAL_ARGS+=(--ledger "$LEDGER")
+fi
 [[ -n "$GO_PROBE_BIN" ]] && EVAL_ARGS+=(--go-bin "$GO_PROBE_BIN")
 [[ -n "$FIXTURE_FILE" ]] && EVAL_ARGS+=(--fixture-file "$FIXTURE_FILE")
 [[ -n "$JSON_OUT" ]] && EVAL_ARGS+=(--json-out "$JSON_OUT")

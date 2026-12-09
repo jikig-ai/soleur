@@ -9,8 +9,10 @@ import (
 	"crypto/x509/pkix"
 	"math/big"
 	"net"
+	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 )
 
 func makeTestCert(t *testing.T, dnsName string) (tls.Certificate, *x509.CertPool) {
@@ -117,8 +119,8 @@ func TestProbeTLS_RejectsTLS12(t *testing.T) {
 	defer stop()
 
 	res := probeTLS("tls12.example.test", port, addr, 5*time.Second, pool)
-	if res.Status != "error" {
-		t.Fatalf("expected error for TLS 1.2 server, got: %+v", res)
+	if res.Status != "error" || res.Cause != "tls_version_downgrade" {
+		t.Fatalf("expected tls_version_downgrade error for TLS 1.2 server, got: %+v", res)
 	}
 }
 
@@ -143,17 +145,24 @@ func TestProbeTLS_HandshakeTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("net.Listen: %v", err)
 	}
-	defer ln.Close()
+	release := make(chan struct{})
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		c, err := ln.Accept()
 		if err != nil {
 			return
 		}
 		defer c.Close()
-		time.Sleep(3 * time.Second)
+		<-release
+	}()
+	defer func() {
+		close(release)
+		_ = ln.Close()
+		<-done
 	}()
 	tcpAddr := ln.Addr().(*net.TCPAddr)
-	res := probeTLS("hang.example.test", tcpAddr.Port, ln.Addr().String(), 300*time.Millisecond, nil)
+	res := probeTLS("hang.example.test", tcpAddr.Port, ln.Addr().String(), 200*time.Millisecond, nil)
 	if res.Status != "error" || res.Cause != "timeout" {
 		t.Fatalf("expected timeout error, got: %+v", res)
 	}
@@ -163,5 +172,38 @@ func TestClassifyUnknownCurveFailsClosed(t *testing.T) {
 	_, _, ok := classifyCurve(tls.CurveID(0x9999))
 	if ok {
 		t.Fatalf("expected unknown CurveID to fail closed")
+	}
+}
+
+func TestScrubText_TripleColonAndUTF8(t *testing.T) {
+	got := scrubText(":::error::bad\r\nline")
+	if strings.Contains(got, "::") {
+		t.Fatalf("expected zero residual '::', got: %q", got)
+	}
+	if strings.ContainsAny(got, "\r\n") {
+		t.Fatalf("expected control chars stripped, got: %q", got)
+	}
+	longUTF8 := strings.Repeat("é", 250)
+	trunc := scrubText(longUTF8)
+	if !utf8.ValidString(trunc) {
+		t.Fatalf("expected valid UTF-8 after truncation, got invalid bytes")
+	}
+	if utf8.RuneCountInString(trunc) != 200 {
+		t.Fatalf("expected 200 runes, got %d", utf8.RuneCountInString(trunc))
+	}
+}
+
+func TestProbeTLS_InvalidHostAndPort(t *testing.T) {
+	for _, badHost := range []string{"127.0.0.1", "localhost", "a..b.test", "-bad.test", ""} {
+		res := probeTLS(badHost, 443, "", time.Second, nil)
+		if res.Status != "error" || res.Cause != "invalid_host" {
+			t.Fatalf("expected invalid_host for %q, got: %+v", badHost, res)
+		}
+	}
+	for _, badPort := range []int{0, -1, 65536} {
+		res := probeTLS("ok.example.test", badPort, "", time.Second, nil)
+		if res.Status != "error" || res.Cause != "invalid_port" {
+			t.Fatalf("expected invalid_port for %d, got: %+v", badPort, res)
+		}
 	}
 }

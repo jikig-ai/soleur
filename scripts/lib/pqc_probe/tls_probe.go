@@ -1,8 +1,9 @@
 // Zero-dependency Go >= 1.25 stdlib TLS 1.3 X25519MLKEM768 probe for
 // scripts/probe-pqc-compliance.sh (ADR-343 / #13768).
 //
-// Builds with GOWORK=off without go.mod. Requires Go >= 1.25 for
-// tls.ConnectionState.CurveID (fails closed at compile time on older Go).
+// Builds with CGO_ENABLED=0 GOWORK=off GOTOOLCHAIN=local GO111MODULE=off
+// without go.mod. Requires Go >= 1.25 for tls.ConnectionState.CurveID
+// (fails closed at compile time on older Go).
 package main
 
 import (
@@ -18,10 +19,11 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 )
 
-var safeHostRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$`)
+var safeHostRe = regexp.MustCompile(`^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z][A-Za-z0-9-]{1,62}$`)
 
 type probeResult struct {
 	Status        string `json:"status"`
@@ -46,9 +48,13 @@ func scrubText(s string) string {
 			b.WriteRune(r)
 		}
 	}
-	out := strings.ReplaceAll(strings.TrimSpace(b.String()), "::", ": :")
-	if len(out) > 200 {
-		out = out[:200]
+	out := strings.TrimSpace(b.String())
+	for strings.Contains(out, "::") {
+		out = strings.ReplaceAll(out, "::", ": :")
+	}
+	runes := []rune(out)
+	if len(runes) > 200 {
+		out = string(runes[:200])
 	}
 	return out
 }
@@ -85,21 +91,34 @@ func classifyError(err error) string {
 	if errors.As(err, &dnsErr) {
 		return "dns_error"
 	}
+	var certVerify *tls.CertificateVerificationError
 	var certUnknown x509.UnknownAuthorityError
 	var certHost x509.HostnameError
 	var certInvalid x509.CertificateInvalidError
-	if errors.As(err, &certUnknown) || errors.As(err, &certHost) || errors.As(err, &certInvalid) {
+	if errors.As(err, &certVerify) || errors.As(err, &certUnknown) || errors.As(err, &certHost) || errors.As(err, &certInvalid) {
 		return "cert_verify_error"
 	}
 	msg := strings.ToLower(err.Error())
+	if strings.Contains(msg, "non-public ip") {
+		return "non_public_ip"
+	}
 	if strings.Contains(msg, "protocol version") || strings.Contains(msg, "unsupported version") {
 		return "tls_version_downgrade"
 	}
 	return "tls_handshake_error"
 }
 
-// probeTLS dials addr (usually host:port), validates TLS 1.3 + certificate chain
-// against serverName (or host when serverName is empty), and classifies CurveID.
+func isPublicIP(ip net.IP) bool {
+	if ip == nil {
+		return false
+	}
+	return ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() &&
+		!ip.IsLinkLocalUnicast() && !ip.IsLinkLocalMulticast() && !ip.IsUnspecified()
+}
+
+// probeTLS dials dialAddr (or host:port when dialAddr is empty), enforces TLS 1.3 +
+// certificate verification against host (SNI + hostname), and classifies CurveID.
+// When dialAddr is empty (production path), non-public resolved IPs are refused before connect.
 // rootCAs is nil in production (system trust store) and injected only by unit tests.
 func probeTLS(host string, port int, dialAddr string, timeout time.Duration, rootCAs *x509.CertPool) probeResult {
 	res := probeResult{
@@ -111,7 +130,7 @@ func probeTLS(host string, port int, dialAddr string, timeout time.Duration, roo
 	}
 	if !safeHostRe.MatchString(host) {
 		res.Cause = "invalid_host"
-		res.Error = "host failed strict hostname validation"
+		res.Error = "host failed strict FQDN validation"
 		return res
 	}
 	if port < 1 || port > 65535 {
@@ -119,6 +138,7 @@ func probeTLS(host string, port int, dialAddr string, timeout time.Duration, roo
 		res.Error = "port must be in 1..65535"
 		return res
 	}
+	enforcePublicIP := dialAddr == ""
 	if dialAddr == "" {
 		dialAddr = net.JoinHostPort(host, strconv.Itoa(port))
 	}
@@ -126,8 +146,23 @@ func probeTLS(host string, port int, dialAddr string, timeout time.Duration, roo
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 
+	nd := &net.Dialer{Timeout: timeout}
+	if enforcePublicIP {
+		nd.Control = func(network, address string, _ syscall.RawConn) error {
+			ipStr, _, err := net.SplitHostPort(address)
+			if err != nil {
+				return fmt.Errorf("non-public ip check failed: %w", err)
+			}
+			ip := net.ParseIP(ipStr)
+			if !isPublicIP(ip) {
+				return fmt.Errorf("refusing to dial non-public ip %s", ipStr)
+			}
+			return nil
+		}
+	}
+
 	dialer := &tls.Dialer{
-		NetDialer: &net.Dialer{Timeout: timeout},
+		NetDialer: nd,
 		Config: &tls.Config{
 			MinVersion:         tls.VersionTLS13,
 			ServerName:         host,
