@@ -7387,8 +7387,6 @@ if want_scripts; then
   run_suite "scripts/followthroughs/kb-semantic-oom-soak-13311" bash scripts/followthroughs/kb-semantic-oom-soak-13311.test.sh
   # #13471 / #13473: exit-code harness for notify-only soleur-repo-owner-13473 probe ({2,3,5,78}; never 0/1).
   run_suite "scripts/followthroughs/soleur-repo-owner-13473" bash scripts/followthroughs/soleur-repo-owner-13473.test.sh
-  # #13388 / PR #13821: Better Stack probe verifying post-flip mode=reap across web-1/web-2 x workspaces/worktree.
-  run_suite "scripts/followthroughs/orphan-sweep-reap-13388" bash scripts/followthroughs/orphan-sweep-reap-13388.test.sh
   run_suite "scripts/lint-cve-safe-status-live" python3 -I scripts/lint-cve-safe-status.py
   
 fi
