@@ -739,7 +739,7 @@ replay() {  # $1 = sha, $2 = expected reason or "any"
      || ! git -C "$REPO_ROOT" merge-base refs/remotes/origin/main "$sha" >/dev/null 2>&1; then
     skips=$((skips + 1))
     printf '  SKIP real-SHA replay %s: object or merge-base absent in this checkout\n' "$sha"
-    return 0
+    return 3  # not a pass: the replay asserted nothing; counted in the summary's skipped total
   fi
   out="$(cd "$REPO_ROOT" && bash "$SUT" --head "$sha" 2>/dev/null)"; rc=$?
   printf '  replay %s: %s (rc %d)\n' "$sha" "$out" "$rc"
