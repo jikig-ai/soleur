@@ -2,7 +2,7 @@
 // through the in-memory Worker rather than re-deriving the canonical bytes.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir, tmpdir, userInfo } from "node:os";
 import { spawnSync } from "node:child_process";
 import { join } from "node:path";
 import { EventEmitter } from "node:events";
@@ -677,8 +677,10 @@ describe("keyward-admin interception environment (checked first)", () => {
       KEYWARD_DEPLOY_TOKEN_FILE: "/run/user/1000/keyward/deploy-token",
       LD_PRELOAD: "/tmp/x.so",
     };
-    expect(toolEnv(src)).toEqual({ PATH: "/usr/bin", HOME: "/home/op", DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus", XDG_RUNTIME_DIR: "/run/user/1000" });
-    expect(toolEnv({ PATH: "/bin" })).toEqual({ PATH: "/bin", HOME: homedir() });
+    // HOME is the passwd entry's home, never the caller's $HOME (which picks ~/.doppler).
+    expect(toolEnv(src)).toEqual({ PATH: "/usr/bin", HOME: userInfo().homedir, DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus", XDG_RUNTIME_DIR: "/run/user/1000" });
+    expect(toolEnv({ PATH: "/bin" })).toEqual({ PATH: "/bin", HOME: userInfo().homedir });
+    expect(toolEnv({ PATH: "/bin", HOME: "/tmp/elsewhere-synthetic" }).HOME).toBe(userInfo().homedir);
   });
 
   test("pqPreflight refuses first, with zero fetch and run calls (injected env)", async () => {
@@ -943,7 +945,10 @@ describe("keyward-admin stateGuard (Guard 6)", () => {
     await stateGuard(s.store, PIN, undefined, OTHER).catch((e) => (err = e));
     expect(err.message).toMatch(/a failed apply changed the state: .* holds ETag 99998888777766665555444433332222/);
     expect(await stateGuard(s.store, PIN, OTHER, OTHER)).toEqual({ pin: OTHER, live: H(OTHER), accepted: true });
-    await expect(stateGuard(s.store, PIN, PIN, OTHER)).rejects.toThrow(/is not the pending ETag/);
+    let notPending;
+    await stateGuard(s.store, PIN, PIN, OTHER, join(dir, "state.etag")).catch((e) => (notPending = e));
+    expect(notPending.message).toMatch(/is not the pending ETag/);
+    expect(notPending.message).toMatch(RECOVERY);
     await expect(stateGuard(fakeStore({ head: H(NEW) }).store, PIN, OTHER, OTHER)).rejects.toThrow(/does not match the live state/);
   });
 
@@ -995,7 +1000,7 @@ async function captureStderr(fn) {
   }
 }
 
-const RECOVERY = /To recover: compare the live ETag with your off-machine record .*rm -f \S+state\.etag \S+state\.etag\.pending and deploy again with --accept-state-etag <live ETag>/;
+const RECOVERY = /To recover: compare the live ETag with your off-machine record \(only the ETag this machine printed at "== applied; the state is now \.\.\." or its re-pin, or a preflight line taken before the change with state\.status pass and state\.pinned true; never a preflight whose state step refused, whose liveEtag is the ETag in question\); only if this change is yours, run rm -f \S+state\.etag \S+state\.etag\.pending and deploy again with --accept-state-etag <live ETag>/;
 
 describe("keyward-admin applyWithRepin (Guard 6, CTO D1/D2, E1)", () => {
   const paths = () => {
@@ -1009,7 +1014,7 @@ describe("keyward-admin applyWithRepin (Guard 6, CTO D1/D2, E1)", () => {
 
   test("a successful apply prints the new ETag, then pins it", async () => {
     const { p, pending } = paths();
-    const { result, lines } = await captureStderr(() => applyWithRepin(() => 0, fakeStore({ head: H(`"${NEW}"`) }).store, p, null, nap()));
+    const { result, lines } = await captureStderr(() => applyWithRepin(() => 0, fakeStore({ head: H(`"${NEW}"`) }).store, p, null, dir, nap()));
     expect(result.v).toEqual(H(NEW));
     expect(readPin(p)).toBe(NEW);
     expect(existsSync(pending)).toBe(false);
@@ -1019,7 +1024,7 @@ describe("keyward-admin applyWithRepin (Guard 6, CTO D1/D2, E1)", () => {
   test("after a successful apply, an absent state is its own 'applied, ' error and the pin is unchanged", async () => {
     const { p } = paths();
     writePin(p, PIN);
-    await expect(applyWithRepin(() => 0, fakeStore({ head: null }).store, p, PIN, nap())).rejects.toThrow(`applied, but ${STATE_KEY} is absent`);
+    await expect(applyWithRepin(() => 0, fakeStore({ head: null }).store, p, PIN, dir, nap())).rejects.toThrow(`applied, but ${STATE_KEY} is absent`);
     expect(readPin(p)).toBe(PIN);
   });
 
@@ -1028,8 +1033,13 @@ describe("keyward-admin applyWithRepin (Guard 6, CTO D1/D2, E1)", () => {
     writePin(p, PIN);
     const s = fakeStore({ head: new Error("503 SlowDown") });
     const n = nap();
-    let err;
-    await applyWithRepin(() => 0, s.store, p, PIN, n).catch((e) => (err = e));
+    const { result, lines } = await captureStderr(() => applyWithRepin(() => 0, s.store, p, PIN, dir, n));
+    const err = result.e;
+    // Each retry (not the first read) says it is reading and that a held signal waits.
+    expect(lines.filter((l) => l.startsWith("== reading the state ETag"))).toEqual([
+      "== reading the state ETag (try 2/3); a held signal waits for this",
+      "== reading the state ETag (try 3/3); a held signal waits for this",
+    ]);
     expect(err.message).toMatch(/^applied, but the state ETag could not be read after 3 tries \(.*503 SlowDown.*\): the pin is unchanged/);
     expect(err.message).toMatch(RECOVERY);
     expect(s.calls).toEqual([`head:${STATE_KEY}`, `head:${STATE_KEY}`, `head:${STATE_KEY}`]);
@@ -1041,13 +1051,13 @@ describe("keyward-admin applyWithRepin (Guard 6, CTO D1/D2, E1)", () => {
     const { p } = paths();
     let tries = 0;
     const s = fakeStore({ head: () => (++tries < 3 ? new Error("timeout") : H(NEW)) });
-    expect(await applyWithRepin(() => 0, s.store, p, PIN, nap())).toEqual(H(NEW));
+    expect(await applyWithRepin(() => 0, s.store, p, PIN, dir, nap())).toEqual(H(NEW));
     expect(readPin(p)).toBe(NEW);
   });
 
   test("the ETag is printed before the pin write: a failed write still shows it, says 'applied, ' and names the recovery", async () => {
     const p = join(dir, "no-such-dir", "state.etag");
-    const { result, lines } = await captureStderr(() => applyWithRepin(() => 0, fakeStore({ head: H(NEW) }).store, p, null, nap()));
+    const { result, lines } = await captureStderr(() => applyWithRepin(() => 0, fakeStore({ head: H(NEW) }).store, p, null, dir, nap()));
     expect(lines.join("\n")).toContain(`ETag ${NEW}`);
     expect(result.e.message).toMatch(/^applied, but the pin could not be written \(cannot write .*\); the live state is ETag 1234/);
     expect(result.e.message).toMatch(RECOVERY);
@@ -1056,8 +1066,8 @@ describe("keyward-admin applyWithRepin (Guard 6, CTO D1/D2, E1)", () => {
   test("a failed apply that left the state unchanged keeps the pin and writes no pending", async () => {
     const { p, pending } = paths();
     writePin(p, PIN);
-    await expect(applyWithRepin(() => 1, fakeStore({ head: H(LIVE) }).store, p, PIN)).rejects.toThrow(/terraform apply failed \(exit 1\); the state is unchanged .*the pin is kept/);
-    await expect(applyWithRepin(() => 1, fakeStore({ head: null }).store, join(dir, "first.etag"), null)).rejects.toThrow(/state is unchanged \(absent\)/);
+    await expect(applyWithRepin(() => 1, fakeStore({ head: H(LIVE) }).store, p, PIN, dir)).rejects.toThrow(/terraform apply failed \(exit 1\); the state is unchanged .*the pin is kept/);
+    await expect(applyWithRepin(() => 1, fakeStore({ head: null }).store, join(dir, "first.etag"), null, dir)).rejects.toThrow(/state is unchanged \(absent\)/);
     expect(readPin(p)).toBe(PIN);
     expect(existsSync(pending)).toBe(false);
     expect(existsSync(join(dir, "first.etag"))).toBe(false);
@@ -1072,7 +1082,7 @@ describe("keyward-admin applyWithRepin (Guard 6, CTO D1/D2, E1)", () => {
     expect(g.pin).toBe(PIN);
     world.etag = OTHER; // a foreign write, then terraform fails (stale plan)
     let err;
-    await applyWithRepin(() => 1, s.store, p, g.pin).catch((e) => (err = e));
+    await applyWithRepin(() => 1, s.store, p, g.pin, dir).catch((e) => (err = e));
     expect(err.message).toMatch(/terraform apply failed \(exit 1\) and the state changed \(ETag 9999.*\): recorded in .*state\.etag\.pending, pin kept/);
     expect(readPin(p)).toBe(PIN);
     expect(readPin(pending)).toBe(OTHER);
@@ -1091,6 +1101,7 @@ describe("keyward-admin applyWithRepin (Guard 6, CTO D1/D2, E1)", () => {
         s.store,
         p,
         null,
+        dir,
       ),
     ).rejects.toThrow(/spawn terraform ENOENT/);
     expect(existsSync(p)).toBe(false);
@@ -1102,10 +1113,19 @@ describe("keyward-admin applyWithRepin (Guard 6, CTO D1/D2, E1)", () => {
     const { p } = paths();
     writePin(p, PIN);
     let err;
-    await applyWithRepin(() => 1, fakeStore({ head: new Error("503") }).store, p, PIN, nap()).catch((e) => (err = e));
+    await applyWithRepin(() => 1, fakeStore({ head: new Error("503") }).store, p, PIN, dir, nap()).catch((e) => (err = e));
     expect(err.message).toMatch(/terraform apply failed \(exit 1\), and the state ETag could not be read after 3 tries/);
     expect(err.message).toMatch(RECOVERY);
     expect(readPin(p)).toBe(PIN);
+  });
+
+  test("infra is a required argument: without it nothing is applied", async () => {
+    const { p } = paths();
+    let applied = 0;
+    for (const infra of [undefined, null, ""]) {
+      await expect(applyWithRepin(() => (applied++, 1), fakeStore({ head: H(LIVE) }).store, p, PIN, infra, nap())).rejects.toThrow(/infra \(the Terraform root\) is required/);
+    }
+    expect(applied).toBe(0);
   });
 
   test("a failed apply that left infra/errored.tfstate prints how to push it, remove it and accept", async () => {
@@ -1113,11 +1133,11 @@ describe("keyward-admin applyWithRepin (Guard 6, CTO D1/D2, E1)", () => {
     writePin(p, PIN);
     const infra = mkdtempSync(join(dir, "infra-"));
     let err;
-    await applyWithRepin(() => 1, fakeStore({ head: H(LIVE) }).store, p, PIN, { ...nap(), infra }).catch((e) => (err = e));
+    await applyWithRepin(() => 1, fakeStore({ head: H(LIVE) }).store, p, PIN, infra, nap()).catch((e) => (err = e));
     expect(err.message).not.toContain("errored.tfstate");
     writeFileSync(join(infra, "errored.tfstate"), "{}", { mode: 0o600 });
     for (const head of [H(LIVE), H(OTHER), new Error("503")]) {
-      await applyWithRepin(() => 1, fakeStore({ head }).store, p, PIN, { ...nap(), infra }).catch((e) => (err = e));
+      await applyWithRepin(() => 1, fakeStore({ head }).store, p, PIN, infra, nap()).catch((e) => (err = e));
       expect(err.message).toMatch(/^terraform apply failed \(exit 1\)/);
       expect(err.message).toContain(`${join(infra, "errored.tfstate")} exists: terraform could not upload the state it wrote, and that file holds secret values`);
       expect(err.message).toMatch(/Push it first \(terraform state push errored\.tfstate in .*\), then shred -u it, then compare the live ETag/);
@@ -1153,6 +1173,7 @@ describe("keyward-admin signal deferral around apply + re-pin", () => {
               s.store,
               p,
               PIN,
+              dir,
             ),
           "re-pinned before exiting",
         ),
@@ -1176,7 +1197,7 @@ describe("keyward-admin signal deferral around apply + re-pin", () => {
       em.emit("SIGTERM", "SIGTERM");
       return 1;
     };
-    await expect(withSignalCleanup(() => {}, "x", (defer) => defer(() => applyWithRepin(apply, s.store, p, PIN), "y"), { signals: em, exit: exitTo(codes) })).rejects.toThrow("exit 143");
+    await expect(withSignalCleanup(() => {}, "x", (defer) => defer(() => applyWithRepin(apply, s.store, p, PIN, dir), "y"), { signals: em, exit: exitTo(codes) })).rejects.toThrow("exit 143");
     expect(codes).toEqual([143]);
     expect(readPin(p)).toBe(PIN);
     expect(readPin(`${p}.pending`)).toBe(OTHER);
@@ -1195,7 +1216,7 @@ describe("keyward-admin signal deferral around apply + re-pin", () => {
       withSignalCleanup(
         () => {},
         "nothing applied",
-        (defer) => defer(() => applyWithRepin(apply, fakeStore({ head: new Error("503 SlowDown") }).store, p, PIN, { sleep: async () => {} }), "re-pinned before exiting"),
+        (defer) => defer(() => applyWithRepin(apply, fakeStore({ head: new Error("503 SlowDown") }).store, p, PIN, dir, { sleep: async () => {} }), "re-pinned before exiting"),
         { signals: em, exit: exitTo(codes) },
       ),
     );
@@ -1217,7 +1238,7 @@ describe("keyward-admin signal deferral around apply + re-pin", () => {
       return 0;
     };
     const { lines } = await captureStderr(() =>
-      withSignalCleanup(() => {}, "x", (defer) => defer(() => applyWithRepin(apply, fakeStore({ head: H(NEW) }).store, p, null, { sleep: async () => {} }), "re-pinned before exiting"), {
+      withSignalCleanup(() => {}, "x", (defer) => defer(() => applyWithRepin(apply, fakeStore({ head: H(NEW) }).store, p, null, dir, { sleep: async () => {} }), "re-pinned before exiting"), {
         signals: em,
         exit: exitTo(codes),
       }),
@@ -1245,6 +1266,7 @@ describe("keyward-admin signal deferral around apply + re-pin", () => {
               store,
               p,
               null,
+              dir,
             ),
           "re-pinned before exiting",
         ),
@@ -1354,11 +1376,17 @@ describe("keyward-admin r2StateStore (against a local fake S3)", () => {
   });
 
   test("count: one deadline bounds the whole listing, not just each page", async () => {
-    const s3 = fakeS3(() => new Promise(() => {}));
+    // Every page answers (truncated) after ~30 ms, inside the 50 ms per-request bound;
+    // only a deadline shared by all pages (80 ms) stops the listing before 10 pages.
+    let page = 0;
+    const s3 = fakeS3(() => Bun.sleep(30).then(() => xml(listXml({ keys: ["env:/x"], truncated: true, next: `p${++page}` }))));
     try {
-      const t0 = Date.now();
-      await expect(r2StateStore("A", "S", s3.url, 20000, 80).count("env:/", /./)).rejects.toThrow(/timed out after (79|80) ms/);
-      expect(Date.now() - t0).toBeLessThan(5000);
+      let err;
+      await r2StateStore("A", "S", s3.url, 50, 80).count("env:/", /./).catch((e) => (err = e));
+      expect(err?.message).toMatch(/timed out after \d+ ms/);
+      const ms = Number(err.message.match(/timed out after (\d+) ms/)[1]);
+      expect(ms).toBeLessThanOrEqual(80);
+      expect(s3.seen.length).toBeLessThan(10);
     } finally {
       s3.srv.stop(true);
     }
@@ -1413,6 +1441,7 @@ function deployWorld(opts = {}) {
   const state = { etag: opts.etag ?? null };
   const tfEnvs = [];
   const curlEnvs = [];
+  const audits = [];
   const gitArgs = [];
   const shArgs = [];
   const signals = new EventEmitter();
@@ -1441,6 +1470,10 @@ function deployWorld(opts = {}) {
       events.push(`run:${key}`);
       if (cmd === "terraform") tfEnvs.push(o.env);
       if (cmd === "curl") curlEnvs.push(o.env);
+      if (cmd === "bash") {
+        const h = o.env?.HOME;
+        audits.push({ env: o.env, mode: h && existsSync(h) ? statSync(h).mode & 0o777 : null, entries: h && existsSync(h) ? readdirSync(h) : null });
+      }
       if (overrides[key]) return overrides[key](args, { state, signals });
       if (cmd === "git") return { status: 0, stdout: sub === "rev-parse" ? "abc123" : "" };
       if (cmd === "curl") return { status: 0, stdout: events.includes("run:terraform apply") ? "200" : "404" };
@@ -1503,7 +1536,7 @@ function deployWorld(opts = {}) {
       throw new Error(`exit ${code}`);
     },
   };
-  return { d, events, state, tfEnvs, curlEnvs, gitArgs, shArgs, deployFile, minterFile, home, infra, repo, xdg, exitCodes, signals };
+  return { d, events, state, tfEnvs, curlEnvs, audits, gitArgs, shArgs, deployFile, minterFile, home, infra, repo, xdg, exitCodes, signals };
 }
 
 const KEY_EVENT = /^(doppler:KEYWARD_CF_ACCOUNT_ID|fetch:.*|run:bash|run:curl|store:.*|run:terraform (init|plan|show|apply)|tty|smoke:.*|exit:.*)$/;
@@ -1612,6 +1645,42 @@ describe("keyward-admin deployCore wiring (Guards 1, 4, 6)", () => {
     expect(keyEvents(w.events).at(-1)).toBe("run:bash");
     expect(w.events).not.toContain("fetch:trace");
     expect(anyTerraform(w.events)).toBe(false);
+  });
+
+  test("the custody audit runs with a fresh, empty 0700 HOME (no ~/.jq), removed afterwards", async () => {
+    const w = deployWorld();
+    await deployCore({}, w.d);
+    expect(w.audits.length).toBe(1);
+    const { env, mode, entries } = w.audits[0];
+    expect(env.HOME).not.toBe(homedir());
+    expect(env.HOME.startsWith(join(tmpdir(), "keyward-audit-"))).toBe(true);
+    expect([mode, entries]).toEqual([0o700, []]);
+    expect(env.HOME).not.toBe(w.tfEnvs[0].HOME);
+    expect(existsSync(env.HOME)).toBe(false);
+  });
+
+  test("a failed deploy apply that left infra/errored.tfstate names the file and the push, shred, accept recovery", async () => {
+    let infra;
+    const w = deployWorld({
+      pin: PIN,
+      etag: PIN,
+      run: {
+        "terraform apply": (a, { state }) => {
+          writeFileSync(join(infra, "errored.tfstate"), "{}", { mode: 0o600 });
+          state.etag = OTHER;
+          return { status: 1, stdout: "" };
+        },
+      },
+    });
+    infra = w.infra;
+    let err;
+    await deployCore({}, w.d).catch((e) => (err = e));
+    expect(err?.message).toMatch(/^terraform apply failed \(exit 1\) and the state changed/);
+    expect(err.message).toContain(`${join(w.infra, "errored.tfstate")} exists: terraform could not upload the state it wrote, and that file holds secret values`);
+    expect(err.message).toMatch(/Push it first \(terraform state push errored\.tfstate in .*\), then shred -u it, then compare the live ETag/);
+    expect(err.message).toContain("--accept-state-etag <live ETag>");
+    expect(readPin(join(w.home, "state.etag"))).toBe(PIN);
+    expect(readPin(join(w.home, "state.etag.pending"))).toBe(OTHER);
   });
 
   test("a token that verifies as not active refuses before the custody audit", async () => {
@@ -1912,7 +1981,8 @@ describe("keyward-admin preflight (CTO D7)", () => {
     expect(report.preflight).toBe("refused");
     expect(report[key].status).toBe("refused");
     expect(report[key].reason).toMatch(re);
-    if (key === "state") expect([report.state.etag, report.state.lastModified]).toEqual([OTHER, LM]);
+    // A refused state step is never a record: the live ETag is liveEtag, etag stays null.
+    if (key === "state") expect(report.state).toEqual({ status: "refused", reason: report.state.reason, etag: null, lastModified: null, liveEtag: OTHER, liveLastModified: LM });
     if (key === "env") {
       expect(w.events).toEqual([]);
       expect([report.git.status, report.pq.status, report.state.status]).toEqual(["skipped", "skipped", "skipped"]);

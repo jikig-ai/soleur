@@ -31,7 +31,7 @@ import {
   writeFileSync,
   writeSync,
 } from "node:fs";
-import { constants as osConstants, homedir, tmpdir } from "node:os";
+import { constants as osConstants, homedir, tmpdir, userInfo } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { b64, canonical, sha256Hex, unb64 } from "../worker/src/crypto.js";
 import { ADMIN_KEYS, CF_ACCOUNT_ID, ORIGIN } from "../worker/src/config.js";
@@ -606,10 +606,13 @@ export const pqCurlArgs = () => [
 
 // curl and doppler get a minimal environment, never the caller's whole one. doppler
 // reads its login from ~/.doppler and the OS keyring (D-Bus Secret Service on
-// Linux), so it also gets the keyring transport; none of these choose whose Doppler
-// answers (the variables that do are refused above).
+// Linux), so it also gets the keyring transport. HOME comes from the passwd entry,
+// not from $HOME, so a shell with HOME pointed elsewhere (sudo -E, a sandbox) does
+// not pick another ~/.doppler login. This guards against accidents, not an
+// adversary: PATH is forwarded and trusted, so whoever controls the caller's
+// environment controls which doppler and curl run.
 export function toolEnv(env: Env = process.env): Record<string, string> {
-  const out: Record<string, string> = { PATH: env.PATH ?? "", HOME: env.HOME ?? homedir() };
+  const out: Record<string, string> = { PATH: env.PATH ?? "", HOME: userInfo().homedir };
   for (const k of ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"]) if (env[k] !== undefined) out[k] = env[k] as string;
   return out;
 }
@@ -680,8 +683,12 @@ const pendingPathFor = (pinPath: string) => `${pinPath}.pending`;
 // The one documented way out of a pin this machine can no longer vouch for (its own
 // apply whose re-pin failed, a crash, a hand-pushed errored.tfstate). Every refusal
 // and post-apply failure that can lead there names it.
+// The off-machine record is ONLY an ETag this machine printed at "== applied; the
+// state is now ..." (its re-pin), or a preflight line taken before the change whose
+// state.status is pass AND state.pinned is true. A preflight whose state step refused
+// reports the live ETag as liveEtag: that is the ETag under suspicion, never a record.
 const recoverySteps = (pinPath: string) =>
-  `compare the live ETag with your off-machine record (the ETag printed at the last re-pin, or a preflight's state.etag); only if this change is yours, run rm -f ${pinPath} ${pendingPathFor(pinPath)} and deploy again with --accept-state-etag <live ETag>`;
+  `compare the live ETag with your off-machine record (only the ETag this machine printed at "== applied; the state is now ..." or its re-pin, or a preflight line taken before the change with state.status pass and state.pinned true; never a preflight whose state step refused, whose liveEtag is the ETag in question); only if this change is yours, run rm -f ${pinPath} ${pendingPathFor(pinPath)} and deploy again with --accept-state-etag <live ETag>`;
 export const recoveryHint = (pinPath: string) => `To recover: ${recoverySteps(pinPath)}`;
 
 export type StateHead = { etag: string; lastModified: string | null };
@@ -820,7 +827,7 @@ export async function stateGuard(
   if (accept !== undefined) {
     const want = normEtag(accept);
     if (pending !== null) {
-      if (want !== pending) throw new StateRefused(`--accept-state-etag ${want} is not the pending ETag ${pending} in ${pendingFile}: refusing`, null);
+      if (want !== pending) throw new StateRefused(`--accept-state-etag ${want} is not the pending ETag ${pending} in ${pendingFile}: refusing. ${recoveryHint(pinFile)}`, null);
     } else if (pin !== null) {
       throw new StateRefused(`--accept-state-etag is only for a lost pin or a pending ETag, and ${pinFile} exists with nothing pending (pin ETag ${pin}): refusing`, null);
     }
@@ -887,20 +894,26 @@ export async function recheckState(store: StateStore, guardPin: string | null): 
 //    next deploy refuses until --accept-state-etag names exactly that pending ETag.
 //  - apply failed and left infra/errored.tfstate (a state terraform could not upload):
 //    every failed-apply message says how to push it, remove it and accept.
+// infra is required (no default), so a call site cannot silently drop that check.
 const READ_TRIES = 3;
 export async function applyWithRepin(
   apply: () => number,
   store: StateStore,
   pinPath: string,
   prePin: string | null,
-  { sleep = Bun.sleep as (ms: number) => Promise<unknown>, infra = null as string | null } = {},
+  infra: string,
+  { sleep = Bun.sleep as (ms: number) => Promise<unknown> } = {},
 ): Promise<StateHead | null> {
+  if (typeof infra !== "string" || !infra) throw new AdminError("applyWithRepin: infra (the Terraform root) is required");
   const status = apply();
   const pendingPath = pendingPathFor(pinPath);
   let live: StateHead | null = null;
   let readErr: any = null;
   for (let i = 0; i < READ_TRIES; i++) {
-    if (i > 0) await sleep(1000 * 2 ** (i - 1));
+    if (i > 0) {
+      console.error(`== reading the state ETag (try ${i + 1}/${READ_TRIES}); a held signal waits for this`);
+      await sleep(1000 * 2 ** (i - 1));
+    }
     try {
       live = await liveHead(store);
       readErr = null;
@@ -924,9 +937,9 @@ export async function applyWithRepin(
     console.error(`== state re-pinned: ETag ${live.etag}`);
     return live;
   }
-  const errored = infra === null ? null : join(infra, "errored.tfstate");
+  const errored = join(infra, "errored.tfstate");
   const erroredNote =
-    errored && existsSync(errored)
+    existsSync(errored)
       ? ` ${errored} exists: terraform could not upload the state it wrote, and that file holds secret values. Push it first (terraform state push errored.tfstate in ${infra}, with deploy's backend credentials), then shred -u it, then ${recoverySteps(pinPath)}`
       : "";
   const failed = `terraform apply failed (exit ${status})`;
@@ -1166,6 +1179,7 @@ export async function deployCore(f: Record<string, string | true>, d: DeployDeps
   localChecks(d);
 
   let planDir: string | null = null;
+  let auditHome: string | null = null;
   // Only a file that was read is removed.
   const read = new Set<string>();
   const readToken = (path: string) => {
@@ -1176,6 +1190,7 @@ export async function deployCore(f: Record<string, string | true>, d: DeployDeps
   };
   const cleanup = () => {
     if (planDir) rmSync(planDir, { recursive: true, force: true });
+    if (auditHome) rmSync(auditHome, { recursive: true, force: true });
     for (const path of read) rmSync(path, { force: true });
   };
   let applied = false;
@@ -1190,16 +1205,22 @@ export async function deployCore(f: Record<string, string | true>, d: DeployDeps
       if (minterToken) allow.push(await cfVerify(d.fetch, minterToken, account));
 
       console.error("== custody audit");
+      // A fresh, empty 0700 HOME: the audit's jq must not auto-load ~/.jq definitions
+      // (they could redefine the filters that decide exit 1 vs 0).
+      auditHome = mkdtempSync(join(tmpdir(), "keyward-audit-"));
+      chmodSync(auditHome, 0o700);
       const audit = d.run("bash", [join(HERE, "keyward-custody-audit.sh")], {
         env: {
           PATH: d.env.PATH ?? "",
-          HOME: homedir(),
+          HOME: auditHome,
           CF_AUDIT_TOKEN: deployToken,
           CF_ACCOUNT_ID: account,
           KEYWARD_ALLOW_TOKEN_IDS: allow.join(" "),
           KEYWARD_CUSTODIANS_FILE: join(d.home, "custodians"),
         },
       });
+      rmSync(auditHome, { recursive: true, force: true });
+      auditHome = null;
       if (audit.status === 1) throw new AdminError("custody audit exit 1: it flagged holders above; narrow them (or name the member in custodians) before deploying (README, Custody)");
       if (audit.status === 78) throw new AdminError("custody audit exit 78: it refused to run with shell tracing on while holding the token; run it without -x or SHELLOPTS=xtrace");
       if (audit.status !== 0) throw new AdminError(`custody audit exit ${audit.status}: it could not measure custody (API, token scope or unparsable names), so nothing was checked; fix that first`);
@@ -1267,7 +1288,7 @@ export async function deployCore(f: Record<string, string | true>, d: DeployDeps
       if ((await d.ttyLine('Type "deploy keyward" to apply this plan: ')) !== "deploy keyward") throw new AdminError("not confirmed; nothing applied");
       await recheckState(store, guard.pin);
       const apply = () => d.run("sh", [...APPLY_NOHUP, "apply", "-input=false", plan], { env, cwd: d.infra }).status;
-      await defer(() => applyWithRepin(apply, store, pinPath, guard.pin, { sleep: d.sleep, infra: d.infra }), "terraform apply succeeded and its state was re-pinned before exiting");
+      await defer(() => applyWithRepin(apply, store, pinPath, guard.pin, d.infra, { sleep: d.sleep }), "terraform apply succeeded and its state was re-pinned before exiting");
       applied = true;
     },
     { signals: d.signals, exit: d.exit },
@@ -1327,8 +1348,10 @@ export async function preflightCore(d: Pick<DeployDeps, "env" | "repo" | "infra"
     } catch (e: any) {
       // A missing tool (SpawnFailed) or any non-AdminError is "could not measure".
       const status = e instanceof AdminError && !(e instanceof Unmeasured) ? "refused" : "unmeasured";
+      // A refused state step reports the live ETag as liveEtag, never as etag: it is the
+      // ETag under suspicion, so it can never be mistaken for an off-machine record.
       const live: StateHead | null = e instanceof StateRefused ? e.live : null;
-      report[key] = { ...report[key], status, reason: e?.message ?? String(e), ...(key === "state" && live ? { etag: live.etag, lastModified: live.lastModified } : {}) };
+      report[key] = { ...report[key], status, reason: e?.message ?? String(e), ...(key === "state" && live ? { liveEtag: live.etag, liveLastModified: live.lastModified } : {}) };
       verdict(status);
       return false;
     }
@@ -1416,7 +1439,9 @@ commands:
                                soleur-infra-privileged/prd with the caller's own Doppler
                                identity. Prints one JSON line
                                {preflight,env,git,account,pq,state}, each check
-                               {status,reason?}, state also {pinned,etag,lastModified};
+                               {status,reason?}, state also {pinned,etag,lastModified}
+                               (a refused state step reports the live ETag as
+                               liveEtag, never as etag: it is not a record);
                                exit 1 if any check refused, else 2 if any could not be
                                measured (a missing tool included), else 0
   deploy [--minter-token-file F] [--accept-state-etag E]

@@ -856,6 +856,17 @@ sink_start() { # <out>; sets SINK_PID SINK_FULL
 }
 
 # --- P-pin ---------------------------------------------------------------------------------------------------
+legacy_pairs() { # <revoke.js>: "id8 name ..." from the LEGACY array literal only: // comments are stripped and
+  # the whole literal is anchored, so a pair inside any comment is never read as code.
+  local line
+  line="$(grep -E '^[[:space:]]*const LEGACY = \[' "$1" | sed -E 's://.*$::')"
+  [[ "$(printf '%s\n' "$line" | grep -c .)" -eq 1 ]] || return 0
+  printf '%s\n' "$line" \
+    | grep -E "^[[:space:]]*const LEGACY = \[(\{ id8: '[0-9a-f]{8}', name: '[a-z-]+' \}(, )?)+\];[[:space:]]*$" \
+    | grep -oE "id8: '[0-9a-f]{8}', name: '[a-z-]+'" \
+    | sed -E "s/id8: '([0-9a-f]{8})', name: '([a-z-]+)'/\1 \2/" | sort | tr '\n' ' '
+}
+
 pin_rows() {
   echo "== P-pin: keyward-browser.sha256 and the sink pin =="
   OUT="$(cd "$BIN" && sha256sum -c keyward-browser.sha256 2>&1)"; check "keyward-browser.sha256 verifies (sha256sum -c)" $?
@@ -873,8 +884,7 @@ pin_rows() {
   local meas legacy_body legacy_meas
   meas="$(git -C "$REPO_ROOT" ls-files --cached --others --exclude-standard --full-name \
     "*feat-one-shot-13799-keyward-dedicated-cf-account/phase0-measurements.md")"
-  legacy_body="$(grep -E '^[[:space:]]*const LEGACY = \[' "$REVOKE" | grep -oE "id8: '[0-9a-f]{8}', name: '[a-z-]+'" \
-    | sed -E "s/id8: '([0-9a-f]{8})', name: '([a-z-]+)'/\1 \2/" | sort | tr '\n' ' ')"
+  legacy_body="$(legacy_pairs "$REVOKE")"
   legacy_meas=""
   if [[ "$(printf '%s\n' "$meas" | grep -c .)" -eq 1 ]]; then
     legacy_meas="$(awk '/^## /{ on = ($2 == "0.2") } on' "$REPO_ROOT/$meas" \
@@ -883,6 +893,16 @@ pin_rows() {
   OUT="revoke LEGACY: [${legacy_body}] measured: [${legacy_meas}] (measurement files found: $(printf '%s\n' "$meas" | grep -c .))"
   [[ -n "$legacy_meas" && "$(wc -w <<<"$legacy_meas")" -eq 4 && "$legacy_body" == "$legacy_meas" ]]
   check "keyward-revoke.js LEGACY id8s equal the prefixes of the two ids measured in phase0-measurements.md section 0.2" $?
+  # The extraction reads code, not comments: an emptied LEGACY with the pairs in a trailing // comment (or a
+  # /* */ comment inside the brackets) extracts no pair, so the parity row above would be RED.
+  local m="$SB/legacy-mutant.js" lit
+  for lit in "const LEGACY = []; // { id8: '0fe6ae8e', name: 'keyward-deploy' }, { id8: 'bfc6ab6d', name: 'keyward-minter' }" \
+    "const LEGACY = [/* { id8: '0fe6ae8e', name: 'keyward-deploy' }, { id8: 'bfc6ab6d', name: 'keyward-minter' } */];"; do
+    LIT="$lit" perl -pe 's/^(\s*)const LEGACY = \[.*$/$1$ENV{LIT}/' "$REVOKE" > "$m"
+    OUT="lands: $(cmp -s "$REVOKE" "$m" && echo no || echo yes); extracted: [$(legacy_pairs "$m")]"
+    [[ "$OUT" == "lands: yes; extracted: []" ]]
+    check "a LEGACY whose pairs sit only in a $([[ "$lit" == *"/*"* ]] && echo "/* */" || echo "trailing //") comment extracts no pair" $?
+  done
 }
 
 if [[ "$MODE" == full ]]; then
@@ -1040,7 +1060,7 @@ OUT="$(cd "$PD" && sha256sum -c keyward-browser.sha256 2>&1)"
 # --- anti-vacuity floor: EXACT counts (reported directly, never through fail()) -----------------
 TOTAL=$((PASS + FAIL))
 SELFTEST_PASSES=1
-EXPECT_FULL=183
+EXPECT_FULL=185
 EXPECT_MUTANTS=71
 case "$MODE" in full) want_n="$EXPECT_FULL" ;; *) want_n="$EXPECT_MUTANTS" ;; esac
 if [[ $((TOTAL - SELFTEST_PASSES)) -ne "$want_n" ]]; then
