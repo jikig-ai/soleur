@@ -2208,6 +2208,7 @@ AFFECTED_TESTS_SCRIPTS_HOST_IMAGE_COHERENCE_PREFLIGHT_PATHS=(
   "apps/web-platform/infra/cloud-init.yml"
   "apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"
   "apps/web-platform/infra/server.tf"
+  "knowledge-base/engineering/operations/runbooks/web-host-birth.md"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-host-image-coherence-preflight.sh"
 )

@@ -29,29 +29,25 @@ fi
 # A synthesized "baked host-scripts" seed dir + its BOOT-IDENTICAL recomputed hash
 # (same pipeline as the `GOT=$(cd "$SEED"` line in cloud-init.yml and the script
 # under test).
-make_seed() {
-  local d; d="$(mktemp -d)"
-  printf 'ci-deploy stub\n' > "$d/ci-deploy.sh"
-  printf 'bootstrap stub\n' > "$d/soleur-host-bootstrap.sh"
-  printf 'hooks tmpl stub\n' > "$d/hooks.json.tmpl"
-  echo "$d"
-}
 seed_hash() {
   ( cd "$1" && find . -type f -exec sha256sum {} + | awk '{print $1}' | LC_ALL=C sort | tr -d '\n' | sha256sum | awk '{print $1}' )
 }
 
-# Every scratch dir is created HERE, under the cleanup trap that is armed before the first mktemp,
-# so an abort anywhere below (set -euo pipefail) leaks nothing.
-SEED="" STUB_DIR="" EMPTY_INFRA="" EMPTY_SEED="" DOCKER_STUB_DIR="" DOCKER_TMP="" COH_STUB_DIR="" COH_TMP=""
-trap 'rm -rf "$SEED" "$STUB_DIR" "$EMPTY_INFRA" "$EMPTY_SEED" "$DOCKER_STUB_DIR" "$DOCKER_TMP" "$COH_STUB_DIR" "$COH_TMP"' EXIT
-SEED="$(make_seed)"
-STUB_DIR="$(mktemp -d)"
-EMPTY_INFRA="$(mktemp -d)"
-EMPTY_SEED="$(mktemp -d)"
-DOCKER_STUB_DIR="$(mktemp -d)"
-DOCKER_TMP="$(mktemp -d)"
-COH_STUB_DIR="$(mktemp -d)"
-COH_TMP="$(mktemp -d)"
+# Every scratch dir is created under ONE root whose cleanup trap is armed right after that root's
+# mktemp, so an abort anywhere below (set -euo pipefail) leaks nothing.
+SCRATCH="$(mktemp -d)"
+trap 'rm -rf "$SCRATCH"' EXIT
+SEED="$(mktemp -d -p "$SCRATCH")"
+printf 'ci-deploy stub\n' > "$SEED/ci-deploy.sh"
+printf 'bootstrap stub\n' > "$SEED/soleur-host-bootstrap.sh"
+printf 'hooks tmpl stub\n' > "$SEED/hooks.json.tmpl"
+STUB_DIR="$(mktemp -d -p "$SCRATCH")"
+EMPTY_INFRA="$(mktemp -d -p "$SCRATCH")"
+EMPTY_SEED="$(mktemp -d -p "$SCRATCH")"
+DOCKER_STUB_DIR="$(mktemp -d -p "$SCRATCH")"
+DOCKER_TMP="$(mktemp -d -p "$SCRATCH")"
+COH_STUB_DIR="$(mktemp -d -p "$SCRATCH")"
+COH_TMP="$(mktemp -d -p "$SCRATCH")"
 MATCH_HASH="$(seed_hash "$SEED")"
 # A different-but-well-formed 64-hex hash (drift/mismatch).
 MISMATCH_HASH="$(printf 'deadbeef%.0s' {1..8})"

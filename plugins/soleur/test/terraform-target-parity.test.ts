@@ -12649,7 +12649,7 @@ const MAIN_APPLY_ARGS = ["-auto-approve", "-input=false", "tfplan", "2>&1"];
  *  to that line is a two-file edit. */
 const APPLY_RECOVER = "a re-run replays the same commit, so fix it in a PR to main; to unwedge main meanwhile, put a line containing exactly '[skip-web-platform-apply]' in the body of a commit on each PR merged before the fix (the fix PR itself must not carry it): it skips the apply, it does not perform it";
 /** The recovery of a failed READ (git or terraform): nothing in the commit caused it, so a re-run is the fix. */
-const READ_RECOVER = "re-run (this is not caused by the commit)";
+const READ_RECOVER = "re-run (the read itself failed, so this line checked nothing)";
 /** The script ahead of the apply line of BOTH apply steps (comment-stripped logical lines, in order), each with the role a
  *  missing copy is reported as. The main `Terraform apply` step runs it first and the bridge step re-runs it (#13737 E1).
  *  `\${` is a literal `${` here. */
