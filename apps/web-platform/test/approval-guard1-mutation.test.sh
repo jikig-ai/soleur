@@ -368,6 +368,10 @@ M("G199-2-overlap-filter-dropped", M199, E("  SELECT count(*), count(*) FILTER (
 M("G199-3-overlap-subtracted-outside-the-memberless-branch", M199, E("  END IF;\n\n  RETURN affected;\n", "  END IF;\n\n  RETURN affected - v_overlap;\n"), T_199, [K199_BODY])
 M("G199-4-scrub-update-matches-nothing", M199, E("     WHERE requested_by_user_id = p_user_id\n        OR decided_by = p_user_id\n        OR revoked_by = p_user_id\n    RETURNING workspace_id\n", "     WHERE false\n    RETURNING workspace_id\n"), T_199, [K199_BODY])
 M("G199-5-memberless-delete-removed", M199, E("    DELETE FROM public.approval_request WHERE workspace_id = p_user_id;\n", ""), T_199, [K199_BODY, "keeps the substrings verify/180 checks on every release"])
+# verify/199's ordered LIKE is the live-catalog pin of the fix; dropping it leaves only the NOT LIKE, which 180's body also
+# fails but a body with neither form (a zero return) passes. Killed by the 199 test's verify block, anchored on the pattern.
+V199 = "supabase/verify/199_approval_request_anonymise_count.sql"
+M("G199-6-verify-ordered-like-removed", V199, E("prosrc LIKE '%count(*) FILTER (WHERE workspace_id = p_user_id)%INTO affected, v_overlap%IF NOT EXISTS%RETURN affected - v_overlap + deleted;%END IF;%RETURN affected;%'\n                         AND prosrc NOT LIKE", "prosrc NOT LIKE"), T_199, ["two rows: presence through to_regprocedure, and the fix in the live prosrc"])
 # AC-A16 (#11534): the one approval RPC adapter. Both mutants keep the type and the call shape; the unit test sees them.
 RPCC = "server/approval/rpc-client.ts"
 T_RPCC = "test/approval/rpc-client.test.ts"
@@ -922,6 +926,8 @@ assert_fixture_dir "$SB"
 
 tar -C "$APP" --exclude=./node_modules --exclude=./.next --exclude=./e2e --exclude=./public --exclude=./docs -cf - . | tar -C "$APPCOPY" -xf -
 rc=$?; [ "$rc" = 0 ] || { printf 'HALT: could not copy the app tree (rc=%s)\n' "$rc"; exit 2; }
+# The 199 shape test reads the rollback section every approval down points to: copy that one file, not the docs tree.
+mkdir -p "$APPCOPY/docs" && cp "$APP/docs/migration-rollback.md" "$APPCOPY/docs/migration-rollback.md" || { printf 'HALT: could not copy docs/migration-rollback.md\n'; exit 2; }
 # A full byte copy of node_modules is the expensive portable fallback, but a symlink would be a realpath portal back to
 # the checkout. The sandbox is created beside the checkout so GNU cp can hardlink the read-only dependency tree cheaply;
 # cache directories are then dropped so vitest recreates them in the sandbox namespace. If hardlinks are unavailable the
@@ -1154,10 +1160,11 @@ python3 "$PROBE_PY" "$CAN/commented.ts" "$CAN/commented.json" > "$CAN/commented.
 check "harness row (probe-comment): anchors that exist only in comments are reported MISSING by the static probe checker" grep -q 'MISSING probe: a case where canUseTool was never invoked is the BYPASS verdict' "$CAN/commented.log"
 
 assert_fixture_dir "$SB"
-# 422 rows today (the test-design seat added G1-VC5 and G1-CV23; before it, 420: the review's CTO F54-F57/F60 rulings re-anchored G198-ST1, ST2, G2-2, replaced G2-3 (no tool-name argument
+# 430 rows today (#11534 added 8: G1-RPC1..2 and G199-1..6, the RPC adapter, migration 199 and verify/199's ordered LIKE; before it, 422:
+# the test-design seat added G1-VC5 and G1-CV23; before it, 420: the review's CTO F54-F57/F60 rulings re-anchored G198-ST1, ST2, G2-2, replaced G2-3 (no tool-name argument
 # any more) and added 7: G198-ST3, ST4, PS1 and G1-VC1..VC4; before it, 413: CTO F52 retired 6: G1-CV5..CV9 and G1-CV15, with the generic REST path and query validators, and added 7:
 # G1-CV16..CV22, the VEND_REST_ENDPOINTS allowlist; before it, 412: #11637 PR-3a task 5.3 added 15: G1-CV1..G1-CV15, the vend builder, the audit validator and the RPC-code list; before it, 397: #11637 PR-3a added 23: G198-*, migration 198's functions and Guards 1-2; before it, 374: #11637 added 1: G1-7g, the credential vend name re-tiered to gated; before it, 373: #12704 fix round 4 added 2: G1-ISO78, G1-ISO79 on the isolated runner; before it, 371: #12597 added 15: G1-LO1..G1-LO15, the legacy runner's Owner check (review added LO11..LO15 and re-anchored LO4, LO7, LO10, G1-7e, G1-7f, G1-GR4, G1-GR5); before it, 356 (the 9b isolated-push change deleted 2 and added 38: G1-ISO1..ISO25, G1-WH1..WH10, G1-GD29, G1-GD30 and the ISO7b equivalent; review round 1 added 34: G1-ISO26..ISO57, G1-WH11, G1-WH12; review round 2 added 23: G1-ISO58..ISO77, G1-WH13..WH15, with G1-ISO27 and G1-HD8 re-anchored); the floor is the count. The verdict classes are pinned too (below, full run only).)
-MIN_MUTANTS=429
+MIN_MUTANTS=430
 TOTAL="$(jq 'length' "$MUTANTS")"
 if [ "$TOTAL" -lt "$MIN_MUTANTS" ]; then printf 'HALT: mutant table has %s rows, floor %s: a truncated table is vacuous\n' "$TOTAL" "$MIN_MUTANTS"; exit 1; fi
 
@@ -1207,8 +1214,8 @@ declare -A FLOOR=(
   ["test/git-isolated-push-dir.test.ts"]=59
   ["test/approval/workspace-head.test.ts"]=42
   ["test/server/inngest/cron-safe-commit.test.ts"]=96
-  ["test/approval/rpc-client.test.ts"]=3  # #11534: rows G1-RPC1..2 (AC-A16 adapter)
-  ["test/supabase-migrations/199-approval-request-anonymise-count.test.ts"]=15  # #11534: rows G199-1..5 (15 shape tests)
+  ["test/approval/rpc-client.test.ts"]=4  # #11534: rows G1-RPC1..2 (AC-A16 adapter); +1 H13 fresh-object test
+  ["test/supabase-migrations/199-approval-request-anonymise-count.test.ts"]=16  # #11534: rows G199-1..6 (16 shape tests: review dropped the tautological unlisted-change test, added the base-body premise and the rollback-doc pointer tests)
   ["test/supabase-migrations/198-approval-request-vend-surfaces.test.ts"]=18  # #11637 PR-3a: 3 replaced-body rows + 15 shape tests (review: the F55/F57 re-check row)
   ["test/approval/canonical-vend.test.ts"]=140  # CTO F52: rows G1-CV1..CV4, CV10, CV16..CV22 (the REST allowlist replaced the generic path and query rows; was 145)
   ["test/credential-broker/vend-audit.test.ts"]=40  # #11637 PR-3a task 5.3: rows G1-CV11..CV13 (CTO F57: 2 fewer reasons, 2 fewer it.each cases; was 42)

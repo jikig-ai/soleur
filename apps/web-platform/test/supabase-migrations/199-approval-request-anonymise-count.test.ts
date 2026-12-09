@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { lexSql } from "../helpers/sql-lex";
-import type { BodyEdit } from "./198-body-edits";
+import { stripSqlComments } from "../helpers/sql-lex";
 import { ANONYMISE_EDITS } from "./199-body-edits";
+import { applyEdits, flat, seg, topLevelTxControl } from "./body-edit-helpers";
 
 // Shape test for 199_approval_request_anonymise_count.sql, its down and its verify sentinel (#11534, task 8.1 of
 // #11637; plan Guard 2, AC2, AC3, AC6). Offline: the behaviour is proven on a live database by
@@ -21,44 +21,19 @@ const up = readIf(UP_F);
 const down = readIf(DOWN_F);
 const verify = readIf(VERIFY_F);
 
-/** Comments removed; whitespace collapsed to one space OUTSIDE literals only. */
-const flat = (sql: string): string =>
-  lexSql(sql)
-    .map((t) => (t.kind === "lit" ? t.text : t.text.replace(/\s+/g, " ")))
-    .join("")
-    .trim();
-
-/** Top-level transaction-control statements; literals and dollar-quoted bodies blanked first (198 precedent). */
-const topLevelTxControl = (sql: string): string[] =>
-  lexSql(sql)
-    .map((t) => (t.kind === "lit" ? "''" : t.text.replace(/\s+/g, " ")))
-    .join("")
-    .replace(/\$([A-Za-z_]\w*)?\$[\s\S]*?\$\1\$/g, "''")
-    .match(/(?<=^|;)\s*(?:BEGIN|START TRANSACTION|COMMIT|END|ROLLBACK|ABORT|PREPARE TRANSACTION)\b[^;]*;/gi)
-    ?.map((s) => s.trim()) ?? [];
-
-/** The raw text from `start` through the first `end` after it ("" when absent). */
-function seg(src: string, start: string, end: string): string {
-  const i = src.indexOf(start);
-  if (i < 0) return "";
-  const j = src.indexOf(end, i);
-  return j < 0 ? "" : src.slice(i, j + end.length);
-}
-
-function applyEdits(body: string, edits: readonly BodyEdit[]): string {
-  let s = body;
-  for (const [from, to, n] of edits) {
-    expect(s.split(from).length - 1, `edit anchor occurs ${n}x: ${from.slice(0, 60)}`).toBe(n);
-    s = s.split(from).join(to);
-  }
-  return s;
-}
-
 const ANON = [
   "CREATE OR REPLACE FUNCTION public.anonymise_approval_request(p_user_id uuid)",
   "GRANT EXECUTE ON FUNCTION public.anonymise_approval_request(uuid)\n  TO service_role;",
 ] as const;
 const ROLLBACK_HEADING = "Approval-request migrations (180, 189, 198, 199)";
+/** verify/199's one ordered LIKE: the overlap from the scrub, subtracted only in the memberless branch, then the plain return. */
+const ORDERED_LIKE =
+  "'%count(*) FILTER (WHERE workspace_id = p_user_id)%INTO affected, v_overlap%IF NOT EXISTS%RETURN affected - v_overlap + deleted;%END IF;%RETURN affected;%'";
+/** A LIKE pattern (no escapes) as an anchored regex over the whole text: `%` any run, `_` any one character. */
+function likeRe(pat: string): RegExp {
+  const esc = (c: string): string => c.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`^${[...pat].map((c) => (c === "%" ? "[\\s\\S]*" : c === "_" ? "[\\s\\S]" : esc(c))).join("")}$`);
+}
 
 describe("199: files exist", () => {
   it("ships the up, the down and the verify sentinel", () => {
@@ -75,14 +50,16 @@ describe("199: anonymise_approval_request is 180's body plus exactly the reviewe
   it("applying the edit list to 180's body gives 199's body byte-for-byte", () => {
     expect(before).not.toBe("");
     expect(after).not.toBe("");
+    expect(before).not.toBe(after);
     expect(applyEdits(before, ANONYMISE_EDITS)).toBe(after);
   });
 
-  it("an unlisted change is RED, and an unedited 180 body is RED (the comparison is not vacuous)", () => {
-    const mutant = after.replace("RETURN affected - v_overlap + deleted;", "RETURN affected + deleted;");
-    expect(mutant).not.toBe(after);
-    expect(applyEdits(before, ANONYMISE_EDITS)).not.toBe(mutant);
-    expect(before).not.toBe(after);
+  it("180 is the only earlier migration that defines anonymise_approval_request, so its body is the base 199 replaces", () => {
+    const definers = readdirSync(MIG)
+      .filter((f) => /^\d+_.*\.sql$/.test(f) && !f.endsWith(".down.sql") && Number.parseInt(f, 10) < 199)
+      .filter((f) => stripSqlComments(readFileSync(path.join(MIG, f), "utf8")).includes("CREATE OR REPLACE FUNCTION public.anonymise_approval_request("))
+      .sort();
+    expect(definers).toEqual(["180_approval_request.sql"]);
   });
 
   it("180's GET DIAGNOSTICS affected is gone (a leftover one would count the SELECT's single row)", () => {
@@ -145,6 +122,14 @@ describe("199 up: shape (AC2)", () => {
     for (const sql of [up, down, verify]) expect(sql).not.toContain("\r");
     for (const sql of [up, down]) expect(sql).toContain(ROLLBACK_HEADING);
   });
+
+  it("the rollback doc carries the section every approval down points to, and the 189 and 198 downs point to it", () => {
+    const doc = readIf(path.join(__dirname, "../../docs/migration-rollback.md"));
+    expect(doc).toMatch(/^## Approval-request migrations \(180, 189, 198, 199\)$/m);
+    for (const f of ["189_approval_request_credential_vend.down.sql", "198_approval_request_vend_surfaces.down.sql"]) {
+      expect(readIf(path.join(MIG, f))).toContain(`section "${ROLLBACK_HEADING}"`);
+    }
+  });
 });
 
 describe("199 down: restores 180's body verbatim in one transaction (AC3)", () => {
@@ -179,8 +164,13 @@ describe("verify/199", () => {
     expect(v).toContain("'anonymise_approval_request_exists'");
     expect(v).toContain("to_regprocedure('public.anonymise_approval_request(uuid)') IS NOT NULL");
     expect(v).toContain("'anonymise_approval_request_counts_distinct_rows'");
-    expect(v).toContain("prosrc LIKE '%v_overlap%'");
-    expect(v).toContain("prosrc NOT LIKE '%affected + deleted%'");
+    expect(v).toContain(`(SELECT prosrc LIKE ${ORDERED_LIKE} AND prosrc NOT LIKE '%affected + deleted%' FROM pg_proc`);
+    expect(v.split("prosrc LIKE").length - 1).toBe(1);
+    // The pattern matches 199's body as written (prosrc is the text between the dollar quotes) and not 180's.
+    const body = (sql: string): string => seg(sql, ANON[0], "$$;").split("AS $$")[1] ?? "";
+    expect(body(up)).not.toBe("");
+    expect(body(up)).toMatch(likeRe(ORDERED_LIKE.slice(1, -1)));
+    expect(body(m180)).not.toMatch(likeRe(ORDERED_LIKE.slice(1, -1)));
     expect(v).not.toMatch(/'public\.anonymise_approval_request\(uuid\)'::regprocedure/);
   });
 });

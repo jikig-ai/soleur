@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { APPROVAL_TRANSITIONS } from "@/server/approval/service";
+import { flat, topLevelTxControl } from "../supabase-migrations/body-edit-helpers";
 
 /**
  * Migration 180 is immutable, so its CHECK is pinned to a FROZEN literal of the eight tool-call names it shipped with (the
@@ -651,15 +652,32 @@ describe("down migration", () => {
     expect(down.split("\n").slice(0, 8).join("\n")).toMatch(/NOT A HOT ROLLBACK/);
   });
 
-  it("runs as one hand-applied transaction with a 5 s lock_timeout, and points to the rollback doc section", () => {
-    const code = down
-      .split("\n")
-      .filter((l) => !l.trimStart().startsWith("--"))
-      .join("\n")
-      .trim();
-    expect(code.startsWith("BEGIN;\n\nSET LOCAL lock_timeout = '5s';")).toBe(true);
-    expect(code.endsWith("COMMIT;")).toBe(true);
-    expect(code.match(/^(BEGIN|COMMIT);$/gm)).toEqual(["BEGIN;", "COMMIT;"]);
+  it("runs as two hand-applied transactions: drops and the NOT VALID add in the first, the VALIDATE alone in the second", () => {
+    // Comments stripped and whitespace collapsed by the lexer (a commented-out statement is not code).
+    expect(topLevelTxControl(down)).toEqual(["BEGIN;", "COMMIT;", "BEGIN;", "COMMIT;"]);
+    const f = flat(down);
+    const split = f.indexOf("COMMIT; BEGIN;");
+    expect(split).toBeGreaterThan(0);
+    const tx1 = f.slice(0, split + "COMMIT;".length);
+    const tx2 = f.slice(split + "COMMIT; ".length);
+    expect(tx1.startsWith("BEGIN; SET LOCAL lock_timeout = '5s';")).toBe(true);
+    expect(tx2).toBe("BEGIN; SET LOCAL lock_timeout = '5s'; ALTER TABLE public.inbox_item VALIDATE CONSTRAINT inbox_item_source_check; COMMIT;");
+    expect(tx1).not.toContain("VALIDATE CONSTRAINT");
+    // Tx1 order: the refusal while 198's vend RPC exists, every RPC drop, the inbox DELETE (before DROP TABLE locks
+    // users/workspaces through the FK triggers), the table and guard, then the CHECK restored NOT VALID.
+    const refuse = tx1.indexOf("IF to_regprocedure('public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb)') IS NOT NULL THEN RAISE EXCEPTION");
+    const rpcDrops = [...tx1.matchAll(/DROP FUNCTION IF EXISTS public\.(?!approval_request_guard\()\w+\([^)]*\);/g)].map((m) => m.index ?? -1);
+    const del = tx1.indexOf("DELETE FROM public.inbox_item WHERE source = 'approval_required';");
+    const dropTable = tx1.indexOf("DROP TABLE IF EXISTS public.approval_request;");
+    const dropGuard = tx1.indexOf("DROP FUNCTION IF EXISTS public.approval_request_guard();");
+    const addCheck = tx1.indexOf("ADD CONSTRAINT inbox_item_source_check CHECK (source IN ('task_completed', 'system')) NOT VALID; COMMIT;");
+    expect(refuse).toBeGreaterThan(0);
+    expect(rpcDrops).toHaveLength(9);
+    expect(Math.min(...rpcDrops)).toBeGreaterThan(refuse);
+    expect(Math.max(...rpcDrops)).toBeLessThan(del);
+    expect(dropTable).toBeGreaterThan(del);
+    expect(dropGuard).toBeGreaterThan(dropTable);
+    expect(addCheck).toBeGreaterThan(dropGuard);
     expect(down).toContain("-- APPLY WITH: psql -v ON_ERROR_STOP=1 -f 180_approval_request.down.sql");
     expect(down).toContain("Approval-request migrations (180, 189, 198, 199)");
     expect(down).toMatch(/DEV reset only: delete the _schema_migrations row/);

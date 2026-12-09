@@ -685,6 +685,32 @@ describe.skipIf(!ENABLED)("migration 198: credential vend approval surfaces (loc
     });
   });
 
+  test("F5 (199): a deleted-but-not-scrubbed personal row counts once; returns 4 distinct rows (affected 3, overlap 2, deleted 3)", async () => {
+    await scenario(async (t, c) => {
+      const pws = await personalWs(t, c.owner2);
+      const own1 = await requestIn(t, pws, c.owner2, hashN(61));
+      const own2 = await requestIn(t, pws, c.owner2, hashN(62));
+      await t`insert into workspace_members (workspace_id, user_id, role) values (${pws}, ${c.member}, 'member')`;
+      const otherMember = await requestIn(t, pws, c.member, hashN(63));
+      const team = await requestIn(t, c.ws, c.owner2, hashN(64));
+      await t`delete from workspace_members where workspace_id = ${pws}`;
+
+      // Mutants: RETURN affected -> 3; RETURN deleted -> 3; affected + deleted (180) -> 6;
+      // affected + deleted - 1 -> 5; GREATEST(affected, deleted) -> 3. Only affected - v_overlap + deleted gives 4.
+      expect(await anonymise(t, c.owner2)).toBe(4);
+
+      for (const id of [own1.id, own2.id, otherMember.id]) {
+        expect(await row(t, id)).toBeUndefined();
+      }
+      const r = await row(t, team.id);
+      expect(r.requested_by_user_id).toBeNull();
+      expect(r.canonical_action).toBeNull();
+      expect(r.status).toBe("expired");
+      const [pin] = await t`select count(*)::int as n from public.inbox_item where workspace_id = ${pws} and source = 'approval_required'`;
+      expect(pin.n).toBe(0);
+    });
+  });
+
   test("F4 (H10 pin): an expired approval's inbox item becomes info whether or not it was approved; acted_at is kept", async () => {
     await scenario(async (t, c) => {
       const approved = await requestIn(t, c.ws, c.owner, hashN(51));

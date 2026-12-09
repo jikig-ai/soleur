@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import path from "node:path";
-import { lexSql } from "../helpers/sql-lex";
-import { CREATE_EDITS, DECIDE_EDITS, GUARD_EDITS, VEND_EDITS, type BodyEdit } from "./198-body-edits";
+import { CREATE_EDITS, DECIDE_EDITS, GUARD_EDITS, VEND_EDITS } from "./198-body-edits";
+import { applyEdits, flat, seg, topLevelTxControl } from "./body-edit-helpers";
 
 // Shape test for 198_approval_request_vend_surfaces.sql, its down and its verify sentinel (#11637 PR-3a; plan Guards 1-2,
 // AC-A1, AC-A4, AC-A17, AC-L2). Offline: the behaviour is proven on a live database by
@@ -17,42 +17,6 @@ const down = read("198_approval_request_vend_surfaces.down.sql");
 const verify = readFileSync(path.join(__dirname, "../../supabase/verify/198_approval_request_vend_surfaces.sql"), "utf8");
 
 const VEND = "'mcp__soleur_platform__credential_vend'";
-
-/** Comments removed; whitespace collapsed to one space OUTSIDE literals only. */
-const flat = (sql: string): string =>
-  lexSql(sql)
-    .map((t) => (t.kind === "lit" ? t.text : t.text.replace(/\s+/g, " ")))
-    .join("")
-    .trim();
-
-/** Top-level transaction-control statements (BEGIN, START TRANSACTION, COMMIT, END, ROLLBACK, ABORT, PREPARE
- *  TRANSACTION), with any options (AND CHAIN, TO SAVEPOINT, ISOLATION LEVEL). Quoted literals and
- *  dollar-quoted bodies are blanked first: lexSql keeps `$$`/`$fn$` bodies as code, and their PL/pgSQL `END;` is a
- *  block keyword, not a COMMIT. */
-const topLevelTxControl = (sql: string): string[] =>
-  lexSql(sql)
-    .map((t) => (t.kind === "lit" ? "''" : t.text.replace(/\s+/g, " ")))
-    .join("")
-    .replace(/\$([A-Za-z_]\w*)?\$[\s\S]*?\$\1\$/g, "''")
-    .match(/(?<=^|;)\s*(?:BEGIN|START TRANSACTION|COMMIT|END|ROLLBACK|ABORT|PREPARE TRANSACTION)\b[^;]*;/gi)
-    ?.map((s) => s.trim()) ?? [];
-
-/** The raw text from `start` through the first `end` after it ("" when absent). */
-function seg(src: string, start: string, end: string): string {
-  const i = src.indexOf(start);
-  if (i < 0) return "";
-  const j = src.indexOf(end, i);
-  return j < 0 ? "" : src.slice(i, j + end.length);
-}
-
-function applyEdits(body: string, edits: readonly BodyEdit[]): string {
-  let s = body;
-  for (const [from, to, n] of edits) {
-    expect(s.split(from).length - 1, `edit anchor occurs ${n}x: ${from.slice(0, 60)}`).toBe(n);
-    s = s.split(from).join(to);
-  }
-  return s;
-}
 
 const GUARD = ["CREATE OR REPLACE FUNCTION public.approval_request_guard()", "$fn$;"] as const;
 const CREATE = [

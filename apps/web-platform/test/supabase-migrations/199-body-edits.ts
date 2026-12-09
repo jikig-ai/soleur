@@ -4,7 +4,7 @@
 // The only behaviour change is the return value: the number of DISTINCT rows anonymised or deleted. 180 returned
 // `affected + deleted`, which counts a personal-workspace row twice (once by the scrub UPDATE, once by the DELETE).
 
-import type { BodyEdit } from "./198-body-edits";
+import type { BodyEdit } from "./body-edit-helpers";
 
 export const ANONYMISE_EDITS: readonly BodyEdit[] = [
   ["  deleted  integer := 0;\n", "  deleted  integer := 0;\n  v_overlap integer;\n", 1],
