@@ -490,10 +490,10 @@ PARKED_RE='(awaiting|waiting[[:space:]]+(on|for)|pending|needs?|requires?)[^.]{0
 # old token as part of cleanup. Paused: PR #8244 is green and awaiting
 # your merge." ALLOWED, because `revoke` appeared in an unrelated sentence.
 #
-# THE SESSION-HOLD STOP (ADR-342, CTO ruling W6) is the one exact sentence the gate tells the agent to end on:
-# "Paused: session hold, waiting for your go on <command>". Only that phrase is exempt. A bare "session hold"
-# was polarity-blind like the rest of this list: "no session hold here, awaiting your merge" bought an exit.
-PARKED_AUTH_RE='(spawn(ing)?[[:space:]]+[a-z -]{0,30}agents?|invoice|customer|irreversible|destroy|destructive|wipe|revoke|cutover|host[[:space:]]+replace|replace[[:space:]]+the[[:space:]]+(production[[:space:]]+)?host|per-command|paused: session hold, waiting for your go on|prod(uction)?[[:space:]]+(write|mutation|apply))'
+# THE SESSION-HOLD STOP (ADR-342, CTO ruling W6) is NOT in this list. It is exempt only as a WHOLE sentence, in
+# session_hold_stop below. A bare "session hold" was polarity-blind like the rest of this list ("no session hold
+# here, awaiting your merge" bought an exit), and a phrase prefix let a hand-off ride after the command.
+PARKED_AUTH_RE='(spawn(ing)?[[:space:]]+[a-z -]{0,30}agents?|invoice|customer|irreversible|destroy|destructive|wipe|revoke|cutover|host[[:space:]]+replace|replace[[:space:]]+the[[:space:]]+(production[[:space:]]+)?host|per-command|prod(uction)?[[:space:]]+(write|mutation|apply))'
 
 # ALL THREE TERMS ARE TESTED ON THE MARKER'S OWN SENTENCE, not on the window.
 #
@@ -512,6 +512,26 @@ PARKED_AUTH_RE='(spawn(ing)?[[:space:]]+[a-z -]{0,30}agents?|invoice|customer|ir
 # escape, it would otherwise reverse that judgement for labelled turns without
 # amending the residual.
 PARKED_SENTENCE=$(printf '%s\n' "$CLOSING" | grep -iE "$STOP_MARK_RE" | tail -n 1)
+# session_hold_stop -- 0 when the final labelled sentence is, WHOLE, one of the session-hold stops the gate
+# (ADR-342) tells the agent to end on, case-insensitive, with a bold label allowed as STOP_MARK_RE allows it:
+#   Paused: session hold, waiting for your go on `<command in one backtick span>`
+#   Paused: session hold, waiting for your go on the fenced command above
+#   Paused: session hold, waiting for the owner to repair or remove <path>
+# then an optional period and the end of the sentence (end of text, a line break, or ". "). Anything after the
+# command in the same sentence ("..., then I will mark the PR ready") is not the stop and gets no exemption.
+# Matched on PROSE, not on PARKED_SENTENCE, because the sentence splitter cuts a command containing ". " or a
+# line break; PARKED_SENTENCE only has to open with the label, so an earlier exact stop cannot excuse a later
+# label. Bash regex (no REG_NEWLINE), so a backtick span may hold line breaks; no GNU-only flags (macOS).
+session_hold_stop() {
+  local pre='paused[*[:space:]]*:[*[:space:]]*session hold, waiting for ' t rest nl=$'\n' body re
+  grep -qiE "^[*]*${pre}" <<<"$PARKED_SENTENCE" || return 1
+  t=$(printf '%s' "$PROSE" | tr '[:upper:]' '[:lower:]')
+  rest=$t
+  while [[ $rest =~ $pre ]]; do rest=${rest#*"${BASH_REMATCH[0]}"}; done
+  body='(your go on `[^`]+`|your go on the fenced command above|the owner to repair or remove (`[^`]+`|[^[:space:]`,;]+))'
+  re="^${body}(\\.([[:space:]]|\$)|[[:blank:]]*(${nl}|\$))"
+  [[ $rest =~ $re ]]
+}
 # The session's own review seats and agents are a legitimate wait (item (a) of both
 # reasons), so "awaiting review seats X" must not read as "awaiting review" (#13580
 # review). Only that phrase is removed; a hand-off later in the same sentence
@@ -551,16 +571,16 @@ fi
 if [ -n "$PARKED_SENTENCE" ] &&
    ! grep -q '?' < <(printf '%s' "$PROSE" | sed 's/[[:space:]]*$//' | tail -c 2) &&
    { { [ "$PARKED_CI_WAIT" -eq 0 ] && grep -qiE "$PARKED_RE" <<<"$PARKED_SEATLESS"; } || grep -qiE "$PARKED_GO_RE" <<<"$PARKED_SENTENCE"; } &&
-   ! grep -qiE "$PARKED_AUTH_RE" <<<"$PARKED_SENTENCE"; then
+   ! grep -qiE "$PARKED_AUTH_RE" <<<"$PARKED_SENTENCE" && ! session_hold_stop; then
   PARKED_REASON="Your Paused/Blocked line hands finished pipeline work back to the operator. That is not a
 legitimate gate -- it defers to someone who should not be asked.
 
 Marking a PR ready, editing its body, filing a follow-up issue, and running review, compound, ship or
 merge on a green PR are YOURS. \"Waiting for your go\" on any of them is a violation: do the act now.
-A Paused: or Blocked: line is for exactly two things: (a) an event you cannot advance this turn (a CI run in
+A Paused: or Blocked: line is for exactly three things: (a) an event you cannot advance this turn (a CI run in
 progress, a queued lock, a vendor reply, background agents or review seats you launched that have not
-reported), or (b) an operator-reserved act (money, scope, legal, brand,
-production-mutating authorization).
+reported), (b) an operator-reserved act (money, scope, legal, brand,
+production-mutating authorization), or (c) a session hold the owner recorded.
 
   rf-never-skip-qa-review-before-merging: \"Carry every PR to MERGED in-session;
   'awaiting review'/'needs a human' as an end state defers to an operator who

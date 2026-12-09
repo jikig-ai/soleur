@@ -581,37 +581,64 @@ assert_guard "TS-24b the override label clears the false-positive pair" 0 "$R24"
 git -C "$R24" commit -q --allow-empty -m "acknowledge the false pair" -m "Rename-Allowed-By: tester"
 assert_guard "TS-24c the Rename-Allowed-By trailer clears the false-positive pair" 0 "$R24" "$SUT"
 
-# TS-25: each rename-detection call runs under a time bound, and a timeout (or git saying it skipped detection) exits 2,
-# never 0. R5 has no renames, so an unbounded or unchecked call would read as a clean pass. A `timeout` shim stands in
-# for a slow scan (exit 124 on the named git subcommand); a `git` shim prints git's own skipped-detection warning.
+# TS-25: both rename-detection calls share ONE time budget (420 s; the second gets what the first left), and a timeout,
+# an exhausted budget, or git saying it skipped detection exits 2, never 0, naming a next step. R5 has no renames, so an
+# unbounded or unchecked call would read as a clean pass. A `timeout` shim stands in for a slow scan (exit 124 on the
+# named git subcommand). It REFUSES (exit 64, logged) unless it is given `-k 10 <n>` with <n> within 20 s below the
+# expected budget (RG_BUDGET, default 420), so a bound of 0 (GNU: no limit) or a per-call 600 cannot pass. RG_SLOW_LOG
+# makes the log call take that many seconds before running. A `git` shim prints git's own skipped-detection warnings.
 SHIM25="$WORK/shim25"
 assert_fixture_dir "$SHIM25"
 mkdir -p "$SHIM25"
 REAL_TIMEOUT="$(command -v timeout)"
+TO_REFUSED="$SHIM25/timeout-refused.log"
 cat > "$SHIM25/timeout" <<SHIM
 #!/usr/bin/env bash
-for a in "\$@"; do case "\$a" in log|diff) [[ "\$a" == "\${RG_TIMEOUT_ON:-}" ]] && exit 124; break ;; esac; done
+want="\${RG_BUDGET:-420}"
+if [[ "\${1:-}" != -k || "\${2:-}" != 10 || ! "\${3:-}" =~ ^[0-9]+\$ ]] || (( \$3 > want || \$3 < want - 20 || \$3 < 1 )); then
+  echo "refused: \$*" >> "$TO_REFUSED"; exit 64
+fi
+for a in "\$@"; do case "\$a" in log|diff)
+  [[ "\$a" == "\${RG_TIMEOUT_ON:-}" ]] && exit 124
+  [[ "\$a" == log && -n "\${RG_SLOW_LOG:-}" ]] && sleep "\$RG_SLOW_LOG"
+  break ;; esac; done
 exec "$REAL_TIMEOUT" "\$@"
 SHIM
 cat > "$SHIM25/git" <<SHIM
 #!/usr/bin/env bash
 if [[ -n "\${RG_WARN:-}" && " \$* " == *" log "* && " \$* " == *" --diff-filter=RC "* ]]; then
-  echo "warning: exhaustive rename detection was skipped due to too many files." >&2
+  case "\$RG_WARN" in
+    copies) echo "warning: only found copies from modified paths due to too many files." >&2 ;;
+    *) echo "warning: exhaustive rename detection was skipped due to too many files." >&2 ;;
+  esac
 fi
 exec "$(command -v git)" "\$@"
 SHIM
 chmod +x "$SHIM25/timeout" "$SHIM25/git"
+: > "$TO_REFUSED"
 R5_BASE="$(git -C "$R5" rev-list --max-parents=0 HEAD)"
 R5_HEAD="$(git -C "$R5" rev-parse HEAD)"
 sync_rc "$SUT" "$R5" "$R5_BASE" "$R5_HEAD" PATH="$SHIM25:$PATH" RG_TIMEOUT_ON=log
-sync_expect "TS-25a the per-commit rename scan timing out exits 2" 2 \
-  "::error::rename-guard: git log $R5_BASE..$R5_HEAD timed out after 600s" "no renames in PR"
+sync_expect "TS-25a the per-commit rename scan timing out exits 2 and names the next step" 2 \
+  "::error::rename-guard: git log $R5_BASE..$R5_HEAD timed out after " "no renames in PR"
+sync_expect "TS-25a' the timeout line names the shared budget and a next step" 2 \
+  "(both scans share a 420s budget); cannot tell whether the PR renames anything. Next step: re-run the job"
 sync_rc "$SUT" "$R5" "$R5_BASE" "$R5_HEAD" PATH="$SHIM25:$PATH" RG_TIMEOUT_ON=diff
 sync_expect "TS-25b the net-diff rename scan timing out exits 2" 2 \
-  "::error::rename-guard: git diff $R5_BASE...$R5_HEAD timed out after 600s" "no renames in PR"
+  "::error::rename-guard: git diff $R5_BASE...$R5_HEAD timed out after " "no renames in PR"
 sync_rc "$SUT" "$R5" "$R5_BASE" "$R5_HEAD" PATH="$SHIM25:$PATH" RG_WARN=1
 sync_expect "TS-25c git's 'rename detection was skipped' warning exits 2" 2 \
   "git skipped part of rename detection" "no renames in PR"
+sync_rc "$SUT" "$R5" "$R5_BASE" "$R5_HEAD" PATH="$SHIM25:$PATH" RG_WARN=copies
+sync_expect "TS-25e git's 'only found copies from modified paths' warning exits 2" 2 \
+  "git skipped part of rename detection" "no renames in PR"
+# TS-25f: the budget is SHARED. With it shortened to 3 s and the log call taking 4 s, the diff call has no time left:
+# exit 2 with the named out-of-budget error (a per-call bound would give the diff its own 3 s and pass).
+sync_rc "$SUT" "$R5" "$R5_BASE" "$R5_HEAD" PATH="$SHIM25:$PATH" RENAME_SCAN_BUDGET_S=3 RG_BUDGET=3 RG_SLOW_LOG=4
+sync_expect "TS-25f the second scan gets only what the first left: out of budget exits 2, named" 2 \
+  "::error::rename-guard: git diff $R5_BASE...$R5_HEAD: the 3s rename-scan budget ran out before it could start" "no renames in PR"
+if [[ ! -s "$TO_REFUSED" ]]; then pass "TS-25d every scan call got the shared budget's bound (-k 10, <= 420 s and > 0)"
+else fail "TS-25d the timeout shim refused a bound" "$(head -3 "$TO_REFUSED" | tr '\n' ' ')"; fi
 
 # TS-19a: remerge-diff needs git >= 2.36. A git that cannot do it must not be trusted to have scanned the merges.
 FAKEGIT_DIR="$WORK/fakegit"
@@ -843,9 +870,10 @@ done
 # ---------------------------------------------------------------------------
 # Anti-vacuity floor on this harness's own dispatch. 28 = 16 + 12 (#8348: TS-14, TS-16, TS-17, TS-18,
 # TS-19a-d, MB-8a/b, MB-9a/b), + 4 of the #13709 review (TS-20..TS-23) = 32, + 6 of the #13709 fix round (TS-24a-c,
-# TS-25a-c) = 38. TS-15 is not counted: its objects are absent from every CI checkout.
+# TS-25a-c) = 38, + 4 of the #13709 panel round (TS-25a', TS-25d, TS-25e, TS-25f) = 42. TS-15 is not counted: its
+# objects are absent from every CI checkout.
 # ---------------------------------------------------------------------------
-EXPECTED_MIN=38
+EXPECTED_MIN=42
 if [[ "$TOTAL" -lt "$EXPECTED_MIN" ]]; then
   echo "FAIL: harness dispatched only $TOTAL assertions (expected >= $EXPECTED_MIN) — vacuous run" >&2
   exit 1
@@ -858,7 +886,7 @@ if [ "$ROWS_D7" -lt "$MIN_D7_ROWS" ]; then
 fi
 
 # TS-15 is excluded: its objects are absent from every CI checkout (it prints SKIP there).
-MIN_SYNC_ROWS=16
+MIN_SYNC_ROWS=19
 if [ "$ROWS_SYNC" -lt "$MIN_SYNC_ROWS" ]; then
   echo "FAIL: only $ROWS_SYNC sync-merge rows ran (expected >= $MIN_SYNC_ROWS) — vacuous run" >&2
   exit 1

@@ -646,17 +646,23 @@ queue_wait_gate() {  # <state_line>
 # go), not a draft, whose base has a merge_queue rule, and whose every required context is green on the head (ci-head-verdict.sh required
 # reads state=complete for this PR with required > 0) is not synced: `kind=queue_wait` rc=0, nothing fetched, merged or pushed. Its merge
 # is the owner's to type, a resync push restarts every required check, and the queue makes the PR current once the merge enqueues it. The
-# record is the only trigger (an unreadable record counts as one); every other unreadable input (no library, no record, a failed rules or checks read, an empty required set)
-# proceeds to the sync as before. A draft is synced as before: it cannot merge, so nothing is waiting on a go. Not in queue_wait_eval:
+# record is the only trigger (an unreadable record counts as one). With no record, or with the session-state library or the resolver
+# (ci-head-verdict.sh) missing or unreadable, a rules read that is not a merge-queue wait or has an empty required set, or a resolver
+# read that fails, times out or is anything but state=complete for this PR with required > 0, the loop proceeds to the sync as before. A draft is synced as before: it cannot merge, so nothing is waiting on a go. Not in queue_wait_eval:
 # --step, --step --fence and --queue-wait are unchanged.
 # KNOWN GAP (CTO ruling P5', recorded, not fixed): the resolver reads a PR that edits .github/workflows or .github/actions as
 # untrusted-ci, never state=complete, so a held, all-green PR touching a workflow file is synced and its required checks restart.
 # Accepting untrusted-ci as green here was ruled out.
 # HG_RESOLVER_TIMEOUT: the resolver's wall-clock bound in seconds. The standalone loop runs inside one Bash tool call (120 s default
-# timeout), so the resolver must finish well inside it; 90 s leaves room for the state, queue and rules reads of the same tick.
-HG_RESOLVER_TIMEOUT=90
+# timeout). The same tick's state read and the queue and rules reads can take about 44 s on a slow API (each up to 2x(10+2) s plus a
+# 2 s nap), so 50 s (+5 s kill grace) keeps the tick under 120 s. A test may SHORTEN it with SOLEUR_HG_RESOLVER_TIMEOUT_S (1..50);
+# any other value is ignored, so the knob can never lengthen the bound.
+HG_RESOLVER_TIMEOUT=50
+if [[ "${SOLEUR_HG_RESOLVER_TIMEOUT_S:-}" =~ ^[0-9]{1,2}$ ]] && (( 10#$SOLEUR_HG_RESOLVER_TIMEOUT_S >= 1 && 10#$SOLEUR_HG_RESOLVER_TIMEOUT_S <= 50 )); then
+  HG_RESOLVER_TIMEOUT=$((10#$SOLEUR_HG_RESOLVER_TIMEOUT_S))
+fi
 held_green_gate() {  # <state_line>
-  local am lib resolver out rc=0 last st pr_m n_req rec next to=()
+  local am lib resolver out rc=0 last st pr_m sha n_req rec next to=()
   read -r _ _ am _ <<<"$QS_OUT"
   [[ "$1" == OPEN\ * && "$1" == *BEHIND* && "$1" != *DIRTY* && "$am" == disarmed ]] || return 0
   # The loop's state read appends ` draft` for a draft PR (see the loop's state read).
@@ -679,14 +685,16 @@ held_green_gate() {  # <state_line>
   out="$(${to[@]+"${to[@]}"} bash "$resolver" required "$PR" 2>/dev/null)" || rc=$?
   [[ "$rc" -eq 0 ]] || return 0
   last="$(printf '%s\n' "$out" | tail -n 1)"
-  read -r st pr_m n_req <<<"$(printf '%s\n' "$last" | sed -n 's/^SOLEUR_CI_REQUIRED_SET state=\([a-z]*\) pr=\([0-9]*\) sha=[^ ]* required=\([0-9]*\) reason=.*/\1 \2 \3/p')"
+  read -r st pr_m n_req sha <<<"$(printf '%s\n' "$last" | sed -n 's/^SOLEUR_CI_REQUIRED_SET state=\([a-z]*\) pr=\([0-9]*\) sha=\([^ ]*\) required=\([0-9]*\) reason=.*/\1 \2 \4 \3/p')"
   [[ "$st" == complete && "$pr_m" == "$PR" && "$n_req" =~ ^[0-9]+$ && "$n_req" -gt 0 ]] || return 0
   if [[ "$hrc" == 2 ]]; then
     # An unreadable record: the pre-merge hook refuses every merge on it, so a go cannot help (CTO ruling W5).
     rec="$(bash "$lib" hold_path "$BRANCH" 2>/dev/null | head -n 1)" || rec=""; rec="$(printf '%s' "$rec" | qb_clean)"
     next="The hold record cannot be read, so a go cannot lift this; the owner repairs or removes ${rec:-the hold record} by hand."
   else
-    next="Ask the owner for a typed go naming the exact merge command."
+    # The sha is the resolver's own head (the marker's sha=); anything but hex prints a placeholder rather than a forged value.
+    [[ "$sha" =~ ^[0-9a-f]{7,40}$ ]] || sha="<head sha>"
+    next="The merge command is \`gh pr merge $PR --squash --auto --match-head-commit $sha\`. Show the owner the exact command that will run (when a skill arms inside its arm block, that whole block, fenced) and wait for their message that starts with \`go\` and holds nothing but that command (bare, in backticks, or in a fenced block)."
   fi
   tag queue_wait 0 "PR #$PR is BEHIND, auto-merge is not armed, every required check ($n_req) is green, and a session hold on its branch keeps the merge for the owner's typed go: not syncing — a resync push restarts every required check, and the merge queue makes the PR current once the owner's merge enqueues it. $next Red required check? Push the fix itself, not a resync."
   exit 0

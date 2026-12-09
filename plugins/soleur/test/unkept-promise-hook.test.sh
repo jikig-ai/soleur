@@ -487,6 +487,22 @@ expect ALLOW "session hold: the gate's exact Paused sentence is an allowed stop 
   "Paused: session hold, waiting for your go on \`gh pr merge 4242 --squash\`."
 expect BLOCK "session hold: a bare mention buys no exemption" \
   "Paused: no session hold here, awaiting your merge."
+# The exemption is the WHOLE sentence (session_hold_stop): a hand-off riding after the command is not the stop.
+# Reverting session_hold_stop to a prefix test (drop the body/end-of-sentence match) reds the composite row;
+# dropping the `*` tolerance in its label reds both bold rows.
+expect BLOCK "session hold: a hand-off after the command buys no exemption (composite)" \
+  "Paused: session hold, waiting for your go on \`gh pr merge 4242 --squash\`, then I will mark the PR ready and merge."
+expect ALLOW "session hold: bold label **Paused:** is the same stop" \
+  "**Paused:** session hold, waiting for your go on \`gh pr merge 4242 --squash\`."
+expect ALLOW "session hold: bold label **Paused**: is the same stop" \
+  "**Paused**: session hold, waiting for your go on \`gh pr merge 4242 --squash\`."
+expect ALLOW "session hold: a command with '. ' and a line break inside its span" \
+  "Paused: session hold, waiting for your go on \`gh pr merge 4242 --squash --subject \"a. b\" \\
+  --match-head-commit 0123abc\`."
+expect ALLOW "session hold: the fenced-command-above form" \
+  "Paused: session hold, waiting for your go on the fenced command above."
+expect ALLOW "session hold: the repair-or-remove form (rc 2 record)" \
+  "Paused: session hold, waiting for the owner to repair or remove /repo/.git/soleur/holds/feat-x.hold."
 
 # ── each escape alternative pinned ALONE ───────────────────────────────────────
 # The single escape row tripped `irreversible`, `wipe` AND `per-command` at once,
@@ -958,10 +974,10 @@ SUT_RUNS=$(wc -l < "$SOLEUR_HOOK_TRACE" 2>/dev/null | tr -d ' ')
 SUT_RUNS=${SUT_RUNS:-0}
 INVOCATIONS=$(wc -l < "$INVOCATION_LOG" 2>/dev/null | tr -d ' ')
 INVOCATIONS=${INVOCATIONS:-0}
-MIN_INVOCATIONS=177
+MIN_INVOCATIONS=183
 # THE SUT-WRITTEN FLOOR, checked FIRST. This is the one a neutered harness cannot
 # satisfy, because only the hook appends to it.
-MIN_SUT_RUNS=177
+MIN_SUT_RUNS=183
 if [ "$SUT_RUNS" -lt "$MIN_SUT_RUNS" ]; then
   printf '[FATAL] coverage: the hook itself ran %s time(s), floor is %s -- the harness is certifying rows it never spawned the SUT for\n' \
     "$SUT_RUNS" "$MIN_SUT_RUNS" >&2
@@ -986,7 +1002,7 @@ if [ "$INVOCATIONS" -lt "$MIN_INVOCATIONS" ]; then
     "$INVOCATIONS" "$MIN_INVOCATIONS" >&2
   exit 1
 fi
-MIN_EXPECT_ROWS=186
+MIN_EXPECT_ROWS=192
 if [ "$EXPECT_ROWS" -lt "$MIN_EXPECT_ROWS" ]; then
   printf '[FATAL] coverage: %s expect rows, floor is %s -- rows were removed\n' \
     "$EXPECT_ROWS" "$MIN_EXPECT_ROWS" >&2
@@ -995,7 +1011,7 @@ fi
 echo ""
 echo "=== $PASS passed, $FAIL failed ($INVOCATIONS SUT invocations, $EXPECT_ROWS expect rows) ==="
 [ "${#FAILURES[@]}" -gt 0 ] && printf 'FAILED: %s\n' "${FAILURES[@]}" >&2
-MIN_ASSERTIONS=208
+MIN_ASSERTIONS=214
 if [ "$((PASS + FAIL))" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] assertion floor: ran %s, expected >= %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
   exit 1

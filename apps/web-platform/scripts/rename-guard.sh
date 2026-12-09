@@ -203,17 +203,38 @@ while read -r kind commit val; do
   fi
 done <<<"${hdrs}"
 
-# Both rename-detection calls run under a wall-clock bound. diff.renameLimit=0 means no limit (git-diff(1), `-l<num>`:
+# Both rename-detection calls run under ONE wall-clock budget. diff.renameLimit=0 means no limit (git-diff(1), `-l<num>`:
 # "a value of 0 is treated as unlimited"), so git compares every unpaired source with every unpaired destination, and a
-# pathological PR could otherwise hang the job. RENAME_SCAN_TIMEOUT is that bound in seconds, per call. A timeout, or git
-# saying it skipped part of the detection, exits 2: a partial scan is never a pass.
-readonly RENAME_SCAN_TIMEOUT=600
-if command -v timeout >/dev/null 2>&1; then scan_to=(timeout -k 10 "${RENAME_SCAN_TIMEOUT}")
-elif command -v gtimeout >/dev/null 2>&1; then scan_to=(gtimeout -k 10 "${RENAME_SCAN_TIMEOUT}")
+# pathological PR could otherwise hang the job. RENAME_SCAN_BUDGET is the TOTAL for both calls in seconds: the second call
+# gets what the first left. 420 s (+10 s kill grace per call) keeps both inside the secret-guards job's 15-minute limit
+# with its other steps (~2.5 min), so a slow scan ends on this script's named error, not on the job being killed. A
+# timeout, an exhausted budget, or git saying it skipped part of the detection exits 2: a partial scan is never a pass.
+# RENAME_SCAN_BUDGET_S (1..420) may SHORTEN the budget for a test; any other value is ignored.
+RENAME_SCAN_BUDGET=420
+if [[ "${RENAME_SCAN_BUDGET_S:-}" =~ ^[0-9]{1,3}$ ]] && (( 10#${RENAME_SCAN_BUDGET_S} >= 1 && 10#${RENAME_SCAN_BUDGET_S} <= 420 )); then
+  RENAME_SCAN_BUDGET=$((10#${RENAME_SCAN_BUDGET_S}))
+fi
+readonly RENAME_SCAN_BUDGET
+# The remedy every exit-2 line below names: the label and the trailer are read only after a COMPLETE scan, so neither lifts it.
+readonly SCAN_NEXT="Next step: re-run the job; if it fails again, split the PR's mass deletes/adds into smaller PRs (the override label and trailer do not bypass an incomplete scan)."
+if command -v timeout >/dev/null 2>&1; then scan_tbin=timeout
+elif command -v gtimeout >/dev/null 2>&1; then scan_tbin=gtimeout
 else
   echo "::error::rename-guard: no timeout or gtimeout command; refusing to run rename detection without a time bound." >&2
   exit 2
 fi
+scan_deadline=$((SECONDS + RENAME_SCAN_BUDGET))
+scan_left=0
+# scan_bound <what> — sets scan_to to the time bound for the next call: what is left of the shared budget. Out of time
+# before the call starts exits 2.
+scan_bound() {
+  scan_left=$((scan_deadline - SECONDS))
+  if (( scan_left < 1 )); then
+    echo "::error::rename-guard: ${1}: the ${RENAME_SCAN_BUDGET}s rename-scan budget ran out before it could start; cannot tell whether the PR renames anything. ${SCAN_NEXT}" >&2
+    exit 2
+  fi
+  scan_to=("${scan_tbin}" -k 10 "${scan_left}")
+}
 # scan_check <rc> <what> — exit 2 on a timeout, a git failure, or git's own "detection was skipped" warning in TMP_ERR.
 # git's stderr is replayed to the job log either way.
 scan_check() {
@@ -222,14 +243,14 @@ scan_check() {
   case "${rc}" in
     0) ;;
     124|137)
-      echo "::error::rename-guard: ${what} timed out after ${RENAME_SCAN_TIMEOUT}s; cannot tell whether the PR renames anything." >&2
+      echo "::error::rename-guard: ${what} timed out after ${scan_left}s (both scans share a ${RENAME_SCAN_BUDGET}s budget); cannot tell whether the PR renames anything. ${SCAN_NEXT}" >&2
       exit 2 ;;
     *)
-      echo "::error::rename-guard: ${what} failed (rc ${rc}); cannot tell whether the PR renames anything." >&2
+      echo "::error::rename-guard: ${what} failed (rc ${rc}); cannot tell whether the PR renames anything. ${SCAN_NEXT}" >&2
       exit 2 ;;
   esac
   if grep -qiE 'rename detection was skipped|only found copies from modified paths' "${TMP_ERR}"; then
-    echo "::error::rename-guard: ${what}: git skipped part of rename detection; cannot tell whether the PR renames anything." >&2
+    echo "::error::rename-guard: ${what}: git skipped part of rename detection; cannot tell whether the PR renames anything. ${SCAN_NEXT}" >&2
     exit 2
   fi
 }
@@ -238,6 +259,7 @@ scan_check() {
 # clone) used to read as "no renames in PR; nothing to guard" at exit 0, disarming the whole gate. awk then runs on
 # the file under LC_ALL=C (byte semantics: a name holding an invalid UTF-8 byte must not change what awk sees).
 scan_rc=0
+scan_bound "git log ${BASE_SHA}..${HEAD_SHA}"
 "${scan_to[@]}" git -c core.quotePath=false -c diff.renameLimit=0 log --diff-merges=remerge \
   --diff-filter=RC \
   --find-renames=5% --find-copies=5% `# MUT:renamethresh` \
@@ -249,6 +271,7 @@ scan_check "${scan_rc}" "git log ${BASE_SHA}..${HEAD_SHA}"
 # Not --find-copies-harder: a copy of an untouched file is the known residual (every file in the tree would become a
 # copy source, and renameLimit=0 sets no limit on that comparison).
 scan_rc=0
+scan_bound "git diff ${BASE_SHA}...${HEAD_SHA}"
 "${scan_to[@]}" git -c core.quotePath=false -c diff.renameLimit=0 diff --diff-filter=RC \
   --find-renames=5% --find-copies=5% \
   --name-status "${BASE_SHA}...${HEAD_SHA}" >> "${TMP_LOG}" 2> "${TMP_ERR}" || scan_rc=$?

@@ -1229,6 +1229,17 @@ else
   fail "T29d: rc=$rc ($out)"
 fi
 
+# T29e: W7's "at or after" is inclusive: mergedAt EQUAL to recorded_at clears (a `>` would refuse it).
+hcli record_hold feat/e "Operator-authorizes: gh pr merge 9" >/dev/null 2>&1
+echo MERGED > "$HSTUB/state"; t_at "$HROOT/holds/feat-e.hold" 0 > "$HSTUB/at"
+out=$(hcli clear_hold feat/e 2>&1); rc=$?
+rm -f "$HSTUB/at"
+if [[ "$rc" == 0 && ! -e "$HROOT/holds/feat-e.hold" ]]; then
+  pass "T29e: mergedAt equal to recorded_at clears the hold"
+else
+  fail "T29e: rc=$rc ($out)"
+fi
+
 # T30: clear_hold removes the record on MERGED; a branch with no record clears without calling gh.
 echo MERGED > "$HSTUB/state"
 out=$(hcli clear_hold feat/x 2>&1); rc=$?
@@ -1242,7 +1253,7 @@ fi
 
 # T30b: CLOSED (never merged) clears only when the head branch is gone from origin (ls-remote rc 2),
 # since a closed PR whose branch remains can be reopened. Branch present (rc 0) -> refused with
-# next=delete-remote-branch-then-retry; an ls-remote failure (rc 128) -> refused, no next (a retry can help).
+# next=owner-deletes-remote-branch-then-retry (the owner acts, not the agent); an ls-remote failure (rc 128) -> refused, no next (a retry can help).
 hcli record_hold feat/c "Operator-authorizes: gh pr merge 5" >/dev/null 2>&1
 echo CLOSED > "$HSTUB/state"
 echo 0 > "$HSTUB/remote"; : > "$HSTUB/git.log"
@@ -1253,7 +1264,7 @@ t30b_kept=$([[ -e "$HROOT/holds/feat-c.hold" ]] && echo yes || echo no)
 echo 2 > "$HSTUB/remote"
 out3=$(hcli clear_hold feat/c 2>&1); rc3=$?
 rm -f "$HSTUB/remote"
-if [[ "$rc" == 4 && "$out" == *"state=CLOSED-branch-on-remote file=$HROOT/holds/feat-c.hold next=delete-remote-branch-then-retry"* \
+if [[ "$rc" == 4 && "$out" == *"state=CLOSED-branch-on-remote file=$HROOT/holds/feat-c.hold next=owner-deletes-remote-branch-then-retry"* \
       && "$rc2" == 4 && "$out2" == *"state=CLOSED-remote-unknown file=$HROOT/holds/feat-c.hold" \
       && "$t30b_kept" == yes && "$rc3" == 0 && ! -e "$HROOT/holds/feat-c.hold" \
       && "$(head -n1 "$HSTUB/git.log")" == "ls-remote --exit-code --heads origin refs/heads/feat/c" ]]; then
@@ -1273,16 +1284,21 @@ else
   fail "T30c: rc=$rc ($out)"
 fi
 # T30d: hold_path names the record path; outside a repository record_hold refuses (rc 2) rather than
-# writing to the orphan root no hook reads.
+# writing to the orphan root no hook reads. The orphan holds dir is snapshotted before and after (listing
+# plus a -newer marker), so a file an earlier run or another checkout left there cannot red or green it.
 out=$(hcli hold_path feat/x 2>&1); rc=$?
 HNOREPO=$(mktemp -d); ROOTS+=("$HNOREPO")
+HORPH="$(sed -n 's/^readonly _SOLEUR_ORPHAN_ROOT=//p' "$HELPER")/holds"
+orph_snap() { find "$HORPH" 2>/dev/null | LC_ALL=C sort; }
+t30d_before=$(orph_snap); touch "$HNOREPO/.t30d-marker"
 out2=$(cd "$HNOREPO" && env -u SOLEUR_SESSION_STATE_ROOT -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_COMMON_DIR \
          GIT_CEILING_DIRECTORIES="$(dirname "$HNOREPO")" bash "$HELPER" record_hold feat/o "Operator-authorizes: x" 2>&1); rc2=$?
 if [[ "$rc" == 0 && "$out" == "$HROOT/holds/feat-x.hold" && "$rc2" == 2 && "$out2" == *"not in a git repository"* \
-      && ! -e /tmp/soleur-session-state-orphan/holds/feat-o.hold ]]; then
+      && "$HORPH" == /*/holds && "$(orph_snap)" == "$t30d_before" \
+      && -z "$(find "$HORPH" -newer "$HNOREPO/.t30d-marker" 2>/dev/null)" ]]; then
   pass "T30d: hold_path prints the path; record_hold outside a repository refuses with rc 2"
 else
-  fail "T30d: hold_path rc=$rc ($out); no-repo rc=$rc2 ($out2)"
+  fail "T30d: hold_path rc=$rc ($out); no-repo rc=$rc2 ($out2); orphan dir $HORPH changed: $(find "$HORPH" -newer "$HNOREPO/.t30d-marker" 2>/dev/null)"
 fi
 
 # T31: production path: with no SOLEUR_SESSION_STATE_ROOT the record lands in
@@ -1335,7 +1351,7 @@ echo "FAIL: $FAIL"
 # A FLOOR, never `-eq`: equality turns every added assertion into a spurious
 # failure, which is how a floor gets deleted rather than maintained. Raise it
 # when you add assertions; the number below is the count on a green run.
-MIN_ASSERTIONS=60
+MIN_ASSERTIONS=61
 if [[ "$PASS" -lt "$MIN_ASSERTIONS" ]]; then
   echo "FAIL: only $PASS assertions ran, expected >= $MIN_ASSERTIONS — the suite did not execute what it claims to cover."
   exit 1

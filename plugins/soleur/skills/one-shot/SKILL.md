@@ -75,7 +75,7 @@ If the script exits non-zero and its output contains `NO_GIT_REPOSITORY`, the wo
 
 Then `cd` into the worktree path printed by the script. Parallel agents on the same repo cause silent merge conflicts when both work on main.
 
-**Session hold.** When the brief carries an `Operator-authorizes:` merge hold, record it right after that `cd`, keyed on the branch that now exists (never at pipeline start, before the branch exists). In this repository `.claude/hooks/pre-merge-rebase.sh` then refuses a merge or ready of that branch until the owner's latest message starts with `go` and contains the exact command; elsewhere the record is advisory (ADR-342). A non-zero exit is shown and the merge stays held; postmerge clears the record once the PR reads MERGED. Pass the line through a quoted heredoc, never inside double quotes: hold lines quote commands in backticks, which bash would run:
+**Session hold.** When the brief carries an `Operator-authorizes:` merge hold, record it right after that `cd`, keyed on the branch that now exists (never at pipeline start, before the branch exists). In this repository `.claude/hooks/pre-merge-rebase.sh` then refuses a merge or ready of that branch until the owner's latest message starts with `go` and holds nothing but the exact command (for an arm or ready, the whole block ship runs, shown fenced); elsewhere the record is advisory (ADR-342). A non-zero exit is shown and the merge stays held; postmerge clears the record once the PR reads MERGED. Pass the line through a quoted heredoc, never inside double quotes: hold lines quote commands in backticks, which bash would run:
 
 ```bash
 HOLD_LINE=$(cat <<'HOLD'

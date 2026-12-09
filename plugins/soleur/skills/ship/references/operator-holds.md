@@ -185,9 +185,10 @@ The evaluator exits 2 (`cannot read <plan file>, so no hold can be checked`) bef
 When that is why it exited 2, read the session-hold record for the PR's head branch: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/lib/session-state.sh" read_hold <branch>`.
 A record is a standing `Operator-authorizes:` hold on merging; name its `Operator-authorizes:` line as the hold.
 Holds are never read from the conversation or from a compaction summary.
-The arm step stops and shows the exact command, `gh pr merge <N> --squash --auto --match-head-commit <sha>`.
-It waits for the operator's typed go naming that command.
-In this repository the pre-merge hook enforces it (ADR-342): the owner's latest message must start with `go` and contain the command exactly as it will run, as a backtick span or on its own line; run that command and nothing around it (no `cd … &&` the go did not name, no added flag or redirection).
+The arm step stops and shows, fenced, the exact command it will run. For an arm or a ready it is the whole block ship runs in one Bash call (for an arm: the arm check, then the merge-main lock block with `gh pr merge <N> --squash --auto --match-head-commit <sha>`), never the bare command alone.
+It waits for the operator's typed go on that block.
+In this repository the pre-merge hook enforces it (ADR-342): the owner's latest message must start with `go` and hold nothing but the exact command (bare, one backtick span, or one fenced block); any other word, a second span, or a changed command is refused.
+Run the block exactly as the go holds it: no `cd … &&`, flag or redirection the go did not hold, and never the merge without the arm check and lock around it.
 A stop typed after the go wins. A refusal names the record path (`session-state.sh hold_path <branch>`) and the cause.
 Read `read_hold <branch>` before the arm step on every path, not only after an exit 2, so the first sign of a hold is never the refusal.
 A "continue without asking" after a compaction never discharges this hold.

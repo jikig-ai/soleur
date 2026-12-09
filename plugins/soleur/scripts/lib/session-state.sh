@@ -710,11 +710,11 @@ _lease_release_safe() {
 # grammar), `branch=<full branch>` and `recorded_at=<UTC ISO-8601>`. `a/b` and `a-b`
 # share a file name, so every reader compares the stored `branch=` exactly. In THIS
 # repository .claude/hooks/pre-merge-rebase.sh refuses a merge or ready of the held
-# branch unless the owner's latest message is a go containing that exact command;
-# elsewhere the record is advisory. It stops an ordinary mistaken merge, not a
-# deliberate bypass: the record is an agent-writable file.
+# branch unless the owner's latest message is a go holding nothing but that exact
+# command; elsewhere the record is advisory. A pre-merge mistake guard; scope and
+# residuals in ADR-342.
 #
-# None of the three honours the SOLEUR_DISABLE_SESSION_STATE kill switch: a
+# None of the hold functions honours the SOLEUR_DISABLE_SESSION_STATE kill switch: a
 # disabled layer must not silently drop, hide or keep a hold (the lease lesson,
 # where acquire_lease returns 0 and writes nothing when disabled).
 #
@@ -731,7 +731,7 @@ _lease_release_safe() {
 #   hold_path <branch>           prints the record's path, whether or not it exists.
 #   clear_hold <branch>          0 removed, or no record for <branch> (gh not called);
 #                                4 refused (prints SOLEUR_SESSION_HOLD_CLEAR_REFUSED
-#                                branch=<b> state=<s> file=<path>[ next=owner-removes-by-hand|delete-remote-branch-then-retry]).
+#                                branch=<b> state=<s> file=<path>[ next=owner-removes-by-hand|owner-deletes-remote-branch-then-retry]).
 #                                It clears when `gh pr view <branch>` reads MERGED with
 #                                mergedAt at or after the record's recorded_at, or CLOSED
 #                                (never merged) with closedAt at or after recorded_at AND the
@@ -740,7 +740,8 @@ _lease_release_safe() {
 #                                No clock tolerance: a reused branch name's earlier PR must
 #                                not lift a newer hold. A record with no recorded_at predates
 #                                the field: the time check is skipped. next=owner-removes-by-hand
-#                                marks a refusal that no go or retry can lift; next=delete-remote-branch-then-retry marks a closed PR whose branch still exists.
+#                                marks a refusal that no go or retry can lift; next=owner-deletes-remote-branch-then-retry marks a closed PR whose
+#                                branch still exists: the OWNER deletes it (an agent must not delete the owner's branch).
 # ---------------------------------------------------------------------------
 _hold_file() {  # <branch> -> path; 1 when the branch cannot be a key
   local branch="$1" key
@@ -832,7 +833,7 @@ clear_hold() {
     else
       ${to[@]+"${to[@]}"} git ls-remote --exit-code --heads origin "refs/heads/$branch" >/dev/null 2>&1 || lsrc=$?
       if [[ "$lsrc" == 2 ]]; then ok=1
-      elif [[ "$lsrc" == 0 ]]; then state="CLOSED-branch-on-remote"; next="delete-remote-branch-then-retry"
+      elif [[ "$lsrc" == 0 ]]; then state="CLOSED-branch-on-remote"; next="owner-deletes-remote-branch-then-retry"
       else state="CLOSED-remote-unknown"; fi
     fi
   fi

@@ -245,7 +245,8 @@ STUB
 # puts a wrapper for it beside the copied SUT, where the SUT looks for the resolver. Every call appends its argv to checks-calls. Modes
 # (checks-mode, env knob QCHECKS, default none): none (state=absent) | green (state=complete required=1) | red (state=failed) | forged
 # (a state=complete line, then a state=failed marker last: only the LAST line is the marker) | partial (state=absent required=2, one of
-# two contexts never reported) | otherpr (state=complete for a different PR) | fail (state=error, exit 3).
+# two contexts never reported) | otherpr (state=complete for a different PR) | fail (state=error, exit 3) | hang (prints nothing and
+# sleeps 60 s, so only the SUT's resolver timeout ends it).
 install_checks() {  # <bin> <mode>
   local bin="$1" mode="$2"
   assert_fixture_dir "$bin"
@@ -263,6 +264,7 @@ case "$(cat "$d/checks-mode")" in
   forged)  m complete "$2" 1 all-green '[]' '[]'; m failed "$2" 1 failed '[]' '["test"]' ;;
   partial) m absent "$2" 2 absent '["lint"]' '[]' ;;
   otherpr) m complete 99999 1 all-green '[]' '[]' ;;
+  hang)    exec sleep 60 ;;
   *)       m absent "$2" 1 absent '["test"]' '[]' ;;
 esac
 STUB
@@ -1724,8 +1726,10 @@ hg_why() { echo "rc=$QW_RC moved=$QW_MOVED rules=$(qw_rulescalls) checks=$(hg_ch
 
 QHOLD=rec QCHECKS=green qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
 if hg_held_ok && [[ "$(qw_rulescalls)" == 1 && "$(hg_checkscalls)" == 1 ]] \
-   && grep -qxF -- "required $QUEUE_PR" "$QW_D/bin/checks-calls"; then
-  pass "HG1 disarmed, green, merge_queue base, session hold: kind=queue_wait rc 0, no fetch/merge/push, one rules read, one resolver read"
+   && grep -qxF -- "required $QUEUE_PR" "$QW_D/bin/checks-calls" \
+   && grep -qF "\`gh pr merge $QUEUE_PR --squash --auto --match-head-commit 0123abc\`" "$QW_D/out" \
+   && grep -qF "starts with \`go\` and holds nothing but that command" "$QW_D/out"; then
+  pass "HG1 disarmed, green, merge_queue base, session hold: kind=queue_wait rc 0, no fetch/merge/push, one rules read, one resolver read, the exact merge command (resolver sha) and the go grammar"
 else fail "HG1 held green: $(hg_why)"; fi
 qw_done
 QHOLD=rec QCHECKS=red qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
@@ -1781,11 +1785,21 @@ QHOLD=rec QCHECKS=otherpr qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
 if hg_synced_ok; then pass "HG14 a state=complete marker for a different PR + hold: still syncs (the marker must name this PR)"
 else fail "HG14 marker for another PR: $(hg_why)"; fi
 qw_done
+# HG16: the resolver bound. A hung resolver is killed at HG_RESOLVER_TIMEOUT and the arm syncs as before. The test shortens the
+# bound to 2 s (SOLEUR_HG_RESOLVER_TIMEOUT_S); the stub would sleep 60 s, so dropping the timeout, or ignoring the knob (50 s),
+# reds the elapsed-time bound.
+hg16_t0=$SECONDS
+SOLEUR_HG_RESOLVER_TIMEOUT_S=2 QHOLD=rec QCHECKS=hang qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
+hg16_dt=$((SECONDS - hg16_t0))
+if hg_synced_ok && [[ "$(hg_checkscalls)" == 1 && "$hg16_dt" -lt 30 ]]; then
+  pass "HG16 a hung resolver + hold: killed at the (test-shortened) bound, then syncs as before (${hg16_dt}s)"
+else fail "HG16 hung resolver: dt=${hg16_dt}s $(hg_why)"; fi
+qw_done
 QHOLD=bad QCHECKS=green qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
 # rc 2 (CTO ruling W5): the text says a go cannot lift it and names the record to repair or remove, never "ask for a go".
 hg13_rec="$QW_D/work/.git/soleur-session-state/holds/feat.hold"
 if hg_held_ok && grep -qF "a go cannot lift this; the owner repairs or removes $hg13_rec by hand." "$QW_D/out" \
-   && ! grep -q 'Ask the owner for a typed go' "$QW_D/out"; then
+   && ! grep -q 'holds nothing but that command' "$QW_D/out"; then
   pass "HG13 an unreadable hold record (read_hold rc 2) counts as a hold: not synced, and the text says a go cannot lift it"
 else fail "HG13 unreadable record: $(hg_why)"; fi
 qw_done
@@ -2778,7 +2792,7 @@ echo "=== $PASS passed, $FAIL failed ==="
 # plus the per-read hint failure rows (H-S4 state read, H-S5 post-push read) = 281, plus the gql-stub position-gate row (#13543) = 282,
 # plus the non-numeric position row (#13578 review) = 283, plus its one-line string row (#13578 fix round 1) = 284,
 # plus the 10 held-green rows of #13602 item 6 (HG1..HG10) = 294, plus HG11..HG14 of the #13709 review = 298,
-# plus HG15 and HG15b (held drafts) of the #13709 fix round = 300.
+# plus HG15 and HG15b (held drafts) of the #13709 fix round = 300, plus HG16 (the resolver bound, hang mode) = 301.
 # Moved deliberately, in the change that adds or removes a row.
-[[ "$FAIL" -eq 0 && "$PASS" -eq 300 ]]
+[[ "$FAIL" -eq 0 && "$PASS" -eq 301 ]]
 exit $?
