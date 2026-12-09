@@ -64,7 +64,7 @@ if grep -q "github/workflows/" "$DEP" && ! grep -q "github/workflows/dependency-
 
 # A6 — fail-open: exit-status capture (a `|| true` capture lets a failed page
 # leave a truncated list → false-skip) plus the empty-list arm.
-fetch_line=$(grep -n "pulls/\$PR_NUMBER/files" "$DEP" | head -1 || true)
+fetch_line=$(awk '/pulls\/\$PR_NUMBER\/files/ {print NR ":" $0; exit}' "$DEP")
 if grep -q 'if ! files=$(gh api --paginate' "$DEP" && grep -q 'deps=true' "$DEP" \
    && ! printf '%s' "$fetch_line" | grep -c >/dev/null '|| true'; then
   pass
@@ -96,10 +96,10 @@ if printf '%s' "$ADV" | grep -c >/dev/null 'needs: detect'; then pass; else
 # block-wide grep would pass a member whose outputs.<flag> condition drifted
 # onto a sibling step's `if:` — the binding must be step-local.
 member_slice() {
-  printf '%s\n' "$ADV" | awk -v id="      - id: $1" '
-    $0 == id {f=1; print; next}
-    f && /^[[:space:]]+- id:/ {exit}
-    f {print}'
+  awk -v id="      - id: $1" '
+    !done && $0 == id {f=1; print; next}
+    f && /^[[:space:]]+- id:/ {f=0; done=1; next}
+    f {print}' <<< "$ADV"
 }
 for job in "${!GATE[@]}"; do
   out="${GATE[$job]}"

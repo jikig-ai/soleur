@@ -555,10 +555,13 @@ log="$2"; state="$4"
 [[ -f "$state" ]] || { echo "wait stub: --state is not a file" >&2; exit 66; }
 echo "state=$state" >> "$REC/wait.state"
 if [[ -e "$REC/aff.running" ]]; then echo "running=1" >> "$REC/wait.state"; else echo "running=0" >> "$REC/wait.state"; fi
-# fresh=0: the log still belongs to an EARLIER launch (a stale rc file let the recipe read a verdict that was not this launch's)
-if [[ "$(head -n 1 "$log")" == "stub battery log $(wc -l < "$REC/aff.argv" | tr -d ' ')" ]]; then echo "fresh=1" >> "$REC/wait.state"; else echo "fresh=0" >> "$REC/wait.state"; fi
+n="$(wc -l < "$REC/wait.argv" | tr -d ' ')"
+# fresh=0: the log still belongs to an EARLIER launch (a stale rc file let the recipe read a verdict that was not this launch's).
+# Compare against wait.argv (synchronous foreground count), NOT aff.argv (written asynchronously by the background launch):
+# when R11 omits `rm -f "$RCF"`, wait #2 can run before launch #2 has even appended to aff.argv.
+if [[ "$(head -n 1 "$log")" == "stub battery log $n" ]]; then echo "fresh=1" >> "$REC/wait.state"; else echo "fresh=0" >> "$REC/wait.state"; fi
 echo "prev=<$(cat "$state")>" >> "$REC/wait.state"
-n="$(wc -l < "$REC/wait.argv" | tr -d ' ')"; echo "epoch-$n" > "$state"
+echo "epoch-$n" > "$state"
 code="$(head -n 1 "$REC/wait.codes" 2>/dev/null)"; [[ -n "$code" ]] || code=11
 tail -n +2 "$REC/wait.codes" > "$REC/wait.codes.new" 2>/dev/null; mv -f "$REC/wait.codes.new" "$REC/wait.codes" 2>/dev/null
 echo "BATTERY_REFUSAL_WAIT verdict=STUB code=$code"
@@ -567,7 +570,8 @@ STUB
 chmod +x "$RSTUB/sleep" "$RPLUG/scripts/affected-tests.sh" "$RPLUG/skills/ship/scripts/battery-refusal-wait.sh"
 run_recipe() { # <recipe-text> <FULL_BATTERY> <battery-rc> <wait codes...> ; sets REC_OUT
   local recipe="$1" fb="$2" arc="$3"; shift 3
-  export REC="$RECROOT/rec"
+  REC_SEQ=$(( ${REC_SEQ:-0} + 1 ))
+  export REC="$RECROOT/rec-$REC_SEQ"
   assert_fixture_dir "$REC"
   rm -rf "$REC"; mkdir -p "$REC"
   printf '%s\n' "$arc" > "$REC/aff.rc"; : > "$REC/aff.argv"; : > "$REC/wait.argv"; : > "$REC/wait.state"
