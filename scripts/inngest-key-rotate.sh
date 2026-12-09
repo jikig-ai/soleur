@@ -388,6 +388,15 @@ kr_bs_classify() {
 }
 
 # ---------------------------------------------------------------------------------------------------------------------------
+# The infra-credentials loader hands a job that did not opt in to doppler-token-tf this inert stand-in for DOPPLER_TOKEN_TF and
+# TF_VAR_doppler_token_tf (#13626). It has the dp.pt. shape on purpose, so a presence or shape check accepts it and the job would
+# die on an opaque Doppler 401; every reader of the provider token refuses it BY NAME first. scripts/key-rotate.sh (which sources
+# this file and reads the token through kr_tf_prepare and its own copy reads) type-checks these symbols and pins the literal.
+KR_DTF_STANDIN='dp.pt.tierAplaceholderNotARealToken0000000000'
+KR_DTF_STANDIN_VERDICT="DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf"
+kr_dtf_standin() { [[ "${DOPPLER_TOKEN_TF:-}" == "$KR_DTF_STANDIN" || "${TF_VAR_doppler_token_tf:-}" == "$KR_DTF_STANDIN" ]]; }
+
+# ---------------------------------------------------------------------------------------------------------------------------
 # Value-silent compare. The key exists only on the pipe into sha256sum; only a hash (never printed) or a boolean leaves.
 # kr_hash <host|app> <signing|event>: prints the sha256 hex or returns 1 (unreadable or empty). Used by the apply jobs, which
 # hold the provider token (DOPPLER_TOKEN_TF) that can read both projects.
@@ -395,6 +404,7 @@ kr_hash() {
   local proj name h
   case "$1" in host) proj="$KR_HOST_PROJECT" ;; app) proj="$KR_APP_PROJECT" ;; *) return 2 ;; esac
   name="$(kr_secret_name "$2")" || return 2
+  kr_dtf_standin && return 1
   h="$(DOPPLER_TOKEN="${DOPPLER_TOKEN_TF:-}" bash "$KR_ROOT/scripts/lib/doppler-read.sh" hash "$proj" "$KR_COPY_CONFIG" "$name" 2>/dev/null)" || return 1
   [[ "$h" =~ ^[0-9a-f]{64}$ && "$h" != "$KR_EMPTY_SHA" ]] || return 1
   printf '%s' "$h"
@@ -406,6 +416,7 @@ kr_name_state() {
   local proj name names
   case "$1" in host) proj="$KR_HOST_PROJECT" ;; app) proj="$KR_APP_PROJECT" ;; *) return 2 ;; esac
   name="$(kr_secret_name "$2")" || return 2
+  kr_dtf_standin && return 2
   names="$(DOPPLER_TOKEN="${DOPPLER_TOKEN_TF:-}" doppler secrets --only-names -p "$proj" -c "$KR_COPY_CONFIG" 2>/dev/null)" || return 2
   [[ -n "$names" ]] || return 2
   if grep -Eq "(^|[^A-Za-z0-9_])${name}([^A-Za-z0-9_]|\$)" <<<"$names"; then return 0; fi
@@ -530,6 +541,7 @@ kr_tf_prepare() { # init + the throwaway public key var.ssh_key_path must parse
   local rc=0
   [[ -n "${AWS_ACCESS_KEY_ID:-}" && -n "${AWS_SECRET_ACCESS_KEY:-}" && -n "${DOPPLER_TOKEN:-}" && -n "${DOPPLER_TOKEN_TF:-}" ]] \
     || { kr_refuse credential_absent "the Terraform backend pair, DOPPLER_TOKEN or DOPPLER_TOKEN_TF is not set (loader or secret missing)"; return 1; }
+  if kr_dtf_standin; then kr_refuse credential_absent "${KR_DTF_STANDIN_VERDICT}; nothing was run"; return 1; fi
   ssh-keygen -t ed25519 -f "$KR_TMP/ci_ssh_key" -N "" -q >/dev/null 2>&1 || { kr_refuse internal_error "ssh-keygen failed"; return 1; }
   KR_TF_T="$KR_TF_INIT_S" kr_tf init init -input=false -lockfile=readonly || rc=$?
   if [[ "$rc" != 0 ]]; then kr_refuse terraform_failed "the init step exited ${rc}; its output stays on the runner"; return 1; fi
@@ -1080,6 +1092,11 @@ kr_cmd_apply2() {
   [[ "$mode" == rotate || "$mode" == converge ]] || { kr_refuse internal_error "apply2 runs for rotate and converge only"; return 1; }
   kr_init || return 1
   kr_require_first_attempt post || return 1
+  # The copy compare below reads with the provider token BEFORE kr_tf_prepare, so the stand-in is refused here first.
+  if kr_dtf_standin; then
+    kr_post_write_failure credential_absent "$KR_DTF_STANDIN_VERDICT" "Phase 2 could not start: the dedicated copy is new and verified, the app copy is old or missing."
+    return 1
+  fi
   klist="$(kr_keys_list "$keys")"
   kr_require_no_inflight_post || return 1
   for k in $klist; do

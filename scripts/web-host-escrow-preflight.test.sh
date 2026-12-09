@@ -283,6 +283,16 @@ run "$WRAP_FAKE" TF_VAR_doppler_token_tf="" DOPPLER_TOKEN=""
 if { [[ "$RC" -ne 0 ]] && [[ "$(checker_calls)" == 0 ]]; }; then rc=0; else rc=1; fi
 check "W4d both set but EMPTY -> non-zero, checker never called" "$rc"
 
+# #13626: a job that did not opt in to doppler-token-tf holds the infra-credentials loader's inert stand-in. It has the dp.pt.
+# shape, so only a by-name refusal keeps it from the checker (an opaque exit 3) and from the legacy fallback read.
+# Concatenated (cq-test-fixtures-synthesized-only); the value is the loader's literal.
+DTF_STANDIN_FIXTURE="dp.pt.""tierAplaceholderNotARealToken0000000000"
+reset_logs
+run "$WRAP_FAKE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" DOPPLER_TOKEN="$STEPTOK" MOCK_TFVAL="$FALLTOK" FAKE_EXPECT_TOK="$DTF_STANDIN_FIXTURE"
+if { [[ "$RC" -eq 1 ]] && [[ "$(checker_calls)" == 0 ]] && log_lacks_re '^ARGV' "$MOCK_LOG" \
+     && grep -qF -- "DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf" <<<"$OUT"; }; then rc=0; else rc=1; fi
+check "W4o the loader's withheld stand-in is refused by name: rc 1, no Doppler fallback read, the checker never called" "$rc"
+
 # A failing read that ALSO prints a token-shaped value on stdout (a CLI that reports an error after writing the value) must
 # still fail: dropping the rc test would let the shape check and the mask directive accept it.
 reset_logs
@@ -474,7 +484,7 @@ if { [[ "$RC" -eq 1 ]] && [[ "$(grep -c '^::error::escrow-split-contract:CAUSE' 
 check "E8 all five names missing -> both CAUSE lines and all five FAIL lines are annotations (no cause is dropped by the cap)" "$rc"
 
 # --- Anti-vacuity: an exact assertion count ------------------------------------------------------------------------------------
-EXPECTED_PASSES=68
+EXPECTED_PASSES=69
 if [[ "$passes" -ne "$EXPECTED_PASSES" ]]; then no "count: ${passes} assertions passed, expected exactly ${EXPECTED_PASSES} — a block of rows was deleted or added without moving the number"; fi
 
 echo ""

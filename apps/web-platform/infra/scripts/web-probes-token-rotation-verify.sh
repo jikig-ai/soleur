@@ -28,7 +28,11 @@
 # Credential: the token-list endpoint needs a WORKPLACE token (a read service token gets HTTP 403
 # there, measured 2026-09-24), so this reads DOPPLER_TOKEN_TF (dp.pt., Tier-B) from the
 # environment, else soleur-infra-privileged/prd, else the pre-#8209-O10 fallback
-# soleur/prd_terraform; the verdict line names which source answered. RESIDUAL: until #8209 O11,
+# soleur/prd_terraform; the verdict line names which source answered. An environment value equal to
+# the infra-credentials loader's withheld stand-in (a job that did not opt in to doppler-token-tf,
+# #13626) is refused by name as inconclusive (fetch rc 92) before any use: it has the service-token
+# shape on purpose, so without the by-name check it would reach curl and die on an opaque 401, and it
+# never falls through to the Doppler reads. RESIDUAL: until #8209 O11,
 # soleur/prd_terraform is writable by DOPPLER_TOKEN_WRITE (ADR-241 D6), so a value planted there
 # could point this read at another workplace's listing. A src=soleur/prd_terraform verdict is only
 # as trustworthy as that config. The Authorization header
@@ -92,15 +96,23 @@ declare +x T
 T="${DOPPLER_TOKEN_TF:-}"
 unset DOPPLER_TOKEN_TF
 [[ -n "$T" ]] && SRC="env"
-if [[ -z "$T" ]]; then
+# The loader's withheld stand-in (#13626): refused by name, before any use and before the fallbacks.
+DTF_STANDIN='dp.pt.tierAplaceholderNotARealToken0000000000'
+if [[ "$T" == "$DTF_STANDIN" ]]; then
+  T=""
+  FETCH_RC=92 # the job did not opt in to doppler-token-tf
+fi
+if [[ "$FETCH_RC" == 0 && -z "$T" ]]; then
   T="$(doppler secrets get DOPPLER_TOKEN_TF --project soleur-infra-privileged --config prd --plain --timeout 10s 2>/dev/null)" || T=""
   [[ -n "$T" ]] && SRC="soleur-infra-privileged/prd"
 fi
-if [[ -z "$T" ]]; then
+if [[ "$FETCH_RC" == 0 && -z "$T" ]]; then
   T="$(doppler secrets get DOPPLER_TOKEN_TF --project soleur --config prd_terraform --plain --timeout 10s 2>/dev/null)" || T=""
   [[ -n "$T" ]] && SRC="soleur/prd_terraform"
 fi
-if [[ -z "$T" ]]; then
+if [[ "$FETCH_RC" != 0 ]]; then
+  : # refused above; the verdict names the reason
+elif [[ -z "$T" ]]; then
   FETCH_RC=90 # no credential resolved
 elif [[ ! "$T" =~ ^[A-Za-z0-9._-]+$ ]]; then
   FETCH_RC=91 # the value would not survive curl config quoting; refuse rather than inject
@@ -122,7 +134,8 @@ body_path, fetch_rc, http, src, retired, retired_name, prefix, not_before, confi
 SAFE = re.compile(r"[^A-Za-z0-9._:+/-]")
 STAMP = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})")
 FETCH_REASONS = {"90": "no DOPPLER_TOKEN_TF resolved (env, soleur-infra-privileged/prd, soleur/prd_terraform)",
-                 "91": "DOPPLER_TOKEN_TF has characters outside the service-token alphabet"}
+                 "91": "DOPPLER_TOKEN_TF has characters outside the service-token alphabet",
+                 "92": "DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf"}
 VERDICTS = {
     "rotated": ("ROTATED", 0),
     "stale": ("STALE", 1),

@@ -832,6 +832,13 @@ fresh; printf '1' > "$D/state/init_rc"; run_script apply1 "${APPLY_ROT[@]}"
 [[ "$RC" != 0 && "$(verdict_of)" == terraform_failed ]] && ok "F15 a failed init is terraform_failed" || bad "F15"
 fresh; run_script apply1 EFF_MODE=rotate EFF_KEYS=both AWS_ACCESS_KEY_ID= AWS_SECRET_ACCESS_KEY= DOPPLER_TOKEN=dp.x DOPPLER_TOKEN_TF=dp.y
 [[ "$RC" != 0 && "$(verdict_of)" == credential_absent && ! -e "$D/tf.log" ]] && ok "F16 a missing Terraform backend pair is credential_absent and nothing runs" || bad "F16"
+# #13626: a job that did not opt in to doppler-token-tf holds the infra-credentials loader's inert stand-in under both names. It
+# has the dp.pt. shape, so it is refused BY NAME before any use (no Terraform call, no Doppler read on it). Concatenated
+# (cq-test-fixtures-synthesized-only); the value is the loader's literal.
+DTF_STANDIN_FIXTURE="dp.pt.""tierAplaceholderNotARealToken0000000000"
+DTF_STANDIN_VERDICT="DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf"
+fresh; run_script apply1 "${APPLY_ROT[@]}" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
+[[ "$RC" != 0 && "$(verdict_of)" == credential_absent && "$ALL" == *"$DTF_STANDIN_VERDICT"* && ! -e "$D/tf.log" && ! -e "$D/doppler.log" ]] && ok "F16b apply1 holding the loader's withheld DOPPLER_TOKEN_TF stand-in is credential_absent, named, and nothing runs" || bad "F16b rc=$RC" "$OUT"
 fresh; printf '[{"databaseId":7}]' > "$D/state/inflight_cutover-inngest.yml_queued.json"; run_script apply1 "${APPLY_ROT[@]}"
 [[ "$RC" != 0 && "$(verdict_of)" == run_in_flight && ! -e "$D/tf.log" ]] && ok "F17 rotate apply1 re-runs the in-flight refusal first: a queued cutover-inngest run stops it before any Terraform call" || bad "F17"
 fresh; run_script apply1 "${APPLY_PLAN[@]}"; [[ "$(nlog "$D/gh.log" 'run list')" == 0 ]] && ok "F18 mode=plan skips the in-flight refusal (it writes nothing)" || bad "F18"
@@ -899,6 +906,9 @@ fresh; after_phase1; run_script apply2 "${APPLY_2[@]}" GITHUB_RUN_ATTEMPT=
 # the other post-write refusals file the stop sentence and the issue
 fresh; after_phase1; run_script apply2 EFF_MODE=rotate EFF_KEYS=both AWS_ACCESS_KEY_ID= AWS_SECRET_ACCESS_KEY= DOPPLER_TOKEN=dp.fixture DOPPLER_TOKEN_TF=dp.tffixture
 [[ "$RC" != 0 && "$(verdict_of)" == credential_absent && -s "$D/issues_created.log" && "$ALL" == *"STOP: do not retry"* ]] && ok "F37 apply2 with no Terraform backend pair is credential_absent as a post-write failure (stop sentence and issue)" || bad "F37 rc=$RC" "$OUT"
+# #13626: apply2 compares the copies BEFORE its Terraform prepare, so the stand-in refusal must come before that read too.
+fresh; after_phase1; run_script apply2 "${APPLY_2[@]}" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
+[[ "$RC" != 0 && "$(verdict_of)" == credential_absent && "$ALL" == *"$DTF_STANDIN_VERDICT"* && -s "$D/issues_created.log" && "$ALL" == *"STOP: do not retry"* && ! -e "$D/tf.log" && ! -e "$D/doppler.log" ]] && ok "F37d apply2 holding the stand-in is credential_absent, named, as a post-write failure, with no Doppler read and no Terraform call" || bad "F37d rc=$RC" "$OUT"
 fresh; after_phase1; printf '1' > "$D/state/plan_rc"; run_script apply2 "${APPLY_2[@]}"
 [[ "$RC" != 0 && "$(verdict_of)" == terraform_failed && -s "$D/issues_created.log" && "$ALL" == *"-f mode=converge"* ]] && ok "F37b a failed phase-2 plan is terraform_failed as a post-write failure: the converge command and one issue" || bad "F37b rc=$RC" "$OUT"
 fresh; after_phase1; touch "$D/state/apply_noeffect"; printf '%s' '[{"address":"doppler_secret.inngest_signing_key_dedicated","mode":"managed","change":{"actions":["update"]}}]' > "$D/state/plan_extra_b"; run_script apply2 "${APPLY_2[@]}"
@@ -1850,7 +1860,7 @@ REFUSED_ANY=""; for ((i = 1; i <= NONMUT_N; i++)); do [[ -s "$TMP/s$i/refusals.l
 [[ -z "$(ls -d "$TMP"/s*/rt/inngest-key-rotate.* 2>/dev/null)" ]] && ok "J2 no scenario left its private temp dir (and so no plan JSON) behind" || bad "J2 leftover temp dir"
 
 printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
-FLOOR=478
+FLOOR=480
 if (( PASS + FAIL < FLOOR )); then
   printf 'FAIL ANTI-VACUITY: %d assertions ran, floor is %d\n' $((PASS + FAIL)) "$FLOOR" >&2
   exit 1

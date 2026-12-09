@@ -63,7 +63,7 @@ source "$KK_ROOT/scripts/inngest-key-rotate.sh" || { printf '[FAIL SETUP] script
 KK_SYMBOL_FUNCS=(kr_tf kr_init kr_tf_prepare kr_scrub kr_gate_rows kr_gate_targets kr_gate_replaces kr_gate_want kr_refuse kr_ok
   kr_inflight_check kr_chk_attempt kr_chk_quiet kr_summary kr_out kr_token_known kr_now kr_sleep kr_post_write_failure)
 KK_SYMBOL_ARRAYS=(KR_GATE_TABLE KR_INFLIGHT_WORKFLOWS KR_VERDICT_TOKENS)
-KK_SYMBOL_SCALARS=(KR_GATE_JQ KR_CHANGED)
+KK_SYMBOL_SCALARS=(KR_GATE_JQ KR_CHANGED KR_DTF_STANDIN KR_DTF_STANDIN_VERDICT)
 for _kk_s in "${KK_SYMBOL_FUNCS[@]}"; do
   declare -F "$_kk_s" >/dev/null 2>&1 || { printf '[FAIL SETUP] sourced function %s is missing (verdict=internal_error)\n' "$_kk_s" >&2; exit 78; }
 done
@@ -73,6 +73,11 @@ done
 for _kk_s in "${KK_SYMBOL_SCALARS[@]}"; do
   [[ "$(declare -p "$_kk_s" 2>/dev/null)" == "declare -- "* ]] || { printf '[FAIL SETUP] sourced %s is not a scalar (verdict=internal_error)\n' "$_kk_s" >&2; exit 78; }
 done
+# The DOPPLER_TOKEN_TF stand-in refusal (#13626) is SOURCED: kr_tf_prepare refuses the infra-credentials loader's withheld
+# stand-in by name before every read below that uses DOPPLER_TOKEN_TF (kk_copy_state, kk_egress_previous_feed, the clear job).
+# Pin the sourced literal here, so a drifted copy fails setup instead of letting the stand-in reach Doppler.
+[[ "$KR_DTF_STANDIN" == 'dp.pt.tierAplaceholderNotARealToken0000000000' ]] \
+  || { printf '[FAIL SETUP] the sourced DOPPLER_TOKEN_TF stand-in literal drifted (verdict=internal_error)\n' >&2; exit 78; }
 
 # (3) wholesale assignment of the three override points. The sourced token list carries tokens this route never emits, so appending
 # would make "the list equals the emitted literals" unsatisfiable.

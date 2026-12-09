@@ -75,10 +75,10 @@ ctl_report "check()" "$(ctl_moves_fail check "ctl" false)"
 # LITERAL ORACLES (never derived from the script under test).
 SYMBOL_FUNCS="kr_tf kr_init kr_tf_prepare kr_scrub kr_gate_rows kr_gate_targets kr_gate_replaces kr_gate_want kr_refuse kr_ok kr_inflight_check kr_chk_attempt kr_chk_quiet kr_summary kr_out kr_token_known kr_now kr_sleep kr_post_write_failure"
 SYMBOL_ARRAYS="KR_GATE_TABLE KR_INFLIGHT_WORKFLOWS KR_VERDICT_TOKENS"
-SYMBOL_SCALARS="KR_GATE_JQ KR_CHANGED"
-# the sourced bodies the script calls, plus their transitive callees (kr_init -> kr_cleanup; kr_post_write_failure -> the overridden pair)
-SOURCED_CALLED="kr_tf kr_init kr_cleanup kr_tf_prepare kr_scrub kr_gate_rows kr_gate_targets kr_gate_replaces kr_gate_want kr_inflight_check kr_chk_attempt kr_chk_quiet kr_summary kr_token_known kr_now kr_sleep kr_post_write_failure"
-SOURCED_PIN="7c748c2a34d089edac8625379530f02dfc9dc3c2e10ba0b68a511d12f8baa28a"
+SYMBOL_SCALARS="KR_GATE_JQ KR_CHANGED KR_DTF_STANDIN KR_DTF_STANDIN_VERDICT"
+# the sourced bodies the script calls, plus their transitive callees (kr_init -> kr_cleanup; kr_tf_prepare -> kr_dtf_standin; kr_post_write_failure -> the overridden pair)
+SOURCED_CALLED="kr_tf kr_init kr_cleanup kr_tf_prepare kr_scrub kr_gate_rows kr_gate_targets kr_gate_replaces kr_gate_want kr_inflight_check kr_chk_attempt kr_chk_quiet kr_summary kr_token_known kr_now kr_sleep kr_post_write_failure kr_dtf_standin"
+SOURCED_PIN="46424c5b7063f9109356a8d47f6fd4e0199691680531286816296297896236d4"
 OVERRIDES="kr_refuse kr_ok kr_print_contract main kr_chk_confirm kr_stop_sentence kr_post_write_stop kr_file_issue kr_verdict_recipe kr_converge_cmd kr_cmd_notify"
 KEYS="inngest_manual_trigger_secret_dev inngest_manual_trigger_secret_prd inngest_signing_key_dev inngest_event_key_dev kb_drift_ingest_signing_key egress_audit_ingest_token github_webhook_secret"
 ROTATABLE="inngest_manual_trigger_secret_dev inngest_manual_trigger_secret_prd inngest_signing_key_dev inngest_event_key_dev kb_drift_ingest_signing_key egress_audit_ingest_token github_webhook_secret"
@@ -1371,6 +1371,14 @@ fresh; rm -f "$D/state/copy_soleur_dev_INNGEST_MANUAL_TRIGGER_SECRET"; : > "$D/s
 eq "C4.19e a superset name (INNGEST_MANUAL_TRIGGER_SECRET_PREVIOUS) in the listing reads as ABSENT (anchored on whole names)" "$(verdict_of)" 'plan_ok'
 fresh; run_g apply a_env plan "$DEVK" DOPPLER_TOKEN_TF=
 eq "C4.19f no Terraform-scope token: credential_absent" "$(verdict_of)" 'credential_absent'
+# #13626: a job that did not opt in to doppler-token-tf holds the infra-credentials loader's inert stand-in under both names. It has
+# the dp.pt. shape, so the sourced kr_tf_prepare refuses it BY NAME before any Terraform call or copy read. Concatenated
+# (cq-test-fixtures-synthesized-only); the value is the loader's literal.
+DTF_STANDIN_FIXTURE="dp.pt.""tierAplaceholderNotARealToken0000000000"
+fresh; run_g apply a_env plan "$DEVK" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
+eq "C4.19j the loader's withheld DOPPLER_TOKEN_TF stand-in: credential_absent, named, no Terraform call, no Doppler read" \
+  "$RC|$(verdict_of)|$([[ "$ALL" == *"DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf"* ]] && echo named)|$(nlog "$D/tf.log" .)|$(nlog "$D/doppler.log" .)" \
+  '1|credential_absent|named|0|0'
 fresh; rm -f "$D/state/copy_soleur_dev_INNGEST_MANUAL_TRIGGER_SECRET"; : > "$D/state/copy_soleur_dev_OLD_INNGEST_MANUAL_TRIGGER_SECRET"; touch_state "state_absent_random_id.$DEVK"; run_g apply a_env plan "$DEVK"
 eq "C4.19g a PREFIX-superset name (OLD_INNGEST_MANUAL_TRIGGER_SECRET) in the listing reads as ABSENT (the leading name anchor; the fake's listing is exact, so this is the only thing exercising it)" "$(verdict_of)" 'plan_ok'
 # M14: the Terraform cause class is a fixed word; no byte of the stream is printed
@@ -2222,7 +2230,7 @@ eq "D9.4 N10 every run on a non-mutant tree, section D included, is free of fake
 [[ -z "$MUT_FAIL" ]] && ok "D9.3 every mutation landed (exactly-once anchor, bash -n, inside the target function)" || bad "D9.3 mutations that did not land" "$MUT_FAIL"
 
 printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
-FLOOR=685
+FLOOR=686
 if (( PASS + FAIL < FLOOR )); then
   printf 'FAIL ANTI-VACUITY: %d assertions ran, floor is %d\n' $((PASS + FAIL)) "$FLOOR" >&2
   exit 1

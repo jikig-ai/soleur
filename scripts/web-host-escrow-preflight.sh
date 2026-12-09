@@ -10,7 +10,8 @@
 # prd_terraform token is config-scoped and exits 3). That provider token is TF_VAR_doppler_token_tf (exported, masked,
 # by the Tier-B loader) or, in the legacy arm, the prd_terraform secret DOPPLER_TOKEN_TF. Order, and why:
 #   1. refuse xtrace FIRST: a trace echoes a credential the moment it is bound (#7797), and the fallback read binds one.
-#   2. the environment token wins; otherwise read exactly ONE named secret with the step's token. Never `doppler run`
+#   2. the environment token wins (unless it is the loader's withheld stand-in, #13626, which is refused by name: the
+#      job did not opt in to doppler-token-tf); otherwise read exactly ONE named secret with the step's token. Never `doppler run`
 #      (the checker would inherit every prd_terraform secret) and never an ambient login.
 #   3. shape-check the fallback value BEFORE echoing anything, then ::add-mask:: it. A prd_terraform value that could be
 #      planted cannot then carry a newline or a workflow directive into the log.
@@ -33,6 +34,13 @@ case "$-" in
 esac
 
 tok="${TF_VAR_doppler_token_tf:-}"
+# The infra-credentials loader hands a job that did not opt in to doppler-token-tf an inert stand-in (#13626). It has the
+# dp.pt. shape on purpose, so it is refused by name, before any use and before the fallback read; the checker would
+# otherwise exit 3 on an opaque Doppler 401.
+if [[ "$tok" == 'dp.pt.tierAplaceholderNotARealToken0000000000' ]]; then
+  echo "::error::escrow preflight: DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf. Birth aborted before any change."
+  exit 1
+fi
 if [[ -z "$tok" ]]; then
   if [[ -z "${DOPPLER_TOKEN:-}" ]]; then
     echo "::error::escrow preflight: neither TF_VAR_doppler_token_tf nor DOPPLER_TOKEN is set; no Doppler credential to read the web-class config with. Birth aborted before any change."

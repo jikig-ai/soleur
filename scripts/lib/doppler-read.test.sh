@@ -112,10 +112,18 @@ if [[ "$rc" == 0 && "$envrows" == *$'stale_tfvars=absent\n'* && "$envrows" == *d
 else
   fail "tfapply drops inherited TF_VAR_* and preserves explicit AWS/domain pins" "rc=$rc rows=$(tr '\n' ' ' <<<"$envrows") err=$(head -c 160 "$TMPD/tfapply.err")"
 fi
-if [[ "$(grep -c '^run --preserve-env -p soleur-infra-privileged -c prd --name-transformer tf-var -- doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform apply -input=false$' "$DOPPLER_LOG" 2>/dev/null)" == 1 ]]; then
+if [[ "$(grep -c '^run --preserve-env -p soleur-r2-account-tokens -c prd --name-transformer tf-var -- doppler run --preserve-env -p soleur-infra-privileged -c prd --name-transformer tf-var -- doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform apply -input=false$' "$DOPPLER_LOG" 2>/dev/null)" == 1 ]]; then
   pass "tfapply keeps preserve-env on exactly the nested loader chain"
 else
   fail "tfapply keeps preserve-env on exactly the nested loader chain" "$(cat "$DOPPLER_LOG" 2>/dev/null)"
+fi
+# Layer order, read from the exec line (#13623-B): under --preserve-env the first layer to set a name wins, so the isolated
+# R2 project must be OUTERMOST (its CF_API_TOKEN_R2* beat the broad copies), then infra-privileged, then prd_terraform.
+layers="$(grep -m1 '^run ' "$DOPPLER_LOG" 2>/dev/null | grep -oE -- '-p [A-Za-z0-9_-]+' | cut -d' ' -f2 | paste -sd' ' -)"
+if [[ "$layers" == "soleur-r2-account-tokens soleur-infra-privileged soleur" ]]; then
+  pass "tfapply layer order: soleur-r2-account-tokens outermost, then soleur-infra-privileged, then soleur/prd_terraform"
+else
+  fail "tfapply layer order: soleur-r2-account-tokens outermost, then soleur-infra-privileged, then soleur/prd_terraform" "got: ${layers:-<no run line>}"
 fi
 
 # TF: the read-only Terraform mode deliberately remains caller-preserving because key-rotate

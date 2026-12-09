@@ -22,9 +22,13 @@
 #                                  root first, so the lever is spelled
 #                                  root-relative like the other modes.
 #   tfapply <terraform args...>      the canonical OPERATOR state-writing lever:
-#                                  exports the Tier-B AWS state pair, nests the
-#                                  infra-privileged loader outside prd_terraform,
-#                                  then runs terraform from the web-platform root.
+#                                  exports the Tier-B AWS state pair, then nests
+#                                  three loaders, outermost first: the isolated
+#                                  R2 project soleur-r2-account-tokens/prd (the
+#                                  authoritative CF_API_TOKEN_R2* copies,
+#                                  #13623-B), soleur-infra-privileged/prd, then
+#                                  soleur/prd_terraform; then runs terraform from
+#                                  the web-platform root.
 #   bs   <command> [args...]         run <command> with BETTERSTACK_QUERY_{HOST,
 #                                  USERNAME,PASSWORD} injected from soleur/
 #                                  prd_terraform via targeted gets for the names
@@ -106,16 +110,16 @@ case "$_mode" in
   tfapply)
     shift
     # Same cwd/domain pin as tf, then the two pieces the prose form repeatedly
-    # dropped: the bare AWS state backend pair and the outer infra-privileged
-    # loader. Targeted gets put the AWS values in the process environment only;
-    # neither value is ever an argv member.
+    # dropped: the bare AWS state backend pair and the outer loaders (the isolated
+    # R2 project, then infra-privileged). Targeted gets put the AWS values in the
+    # process environment only; neither value is ever an argv member.
     _libd="$(cd "$(dirname "$0")" && pwd)"
     cd "$_libd/../../apps/web-platform/infra" || {
       printf 'doppler-read.sh: web-platform infra root is missing\n' >&2; exit 1; }
     # tfapply is the canonical state-writing lever, not a generic Terraform shell: every
-    # input must come from the two loaders or from this wrapper's explicit pins. Drop
-    # inherited TF_VAR_* first; otherwise a stale operator value silently wins under both
-    # --preserve-env layers. The tf mode deliberately does not do this because key-rotate
+    # input must come from the three loaders or from this wrapper's explicit pins. Drop
+    # inherited TF_VAR_* first; otherwise a stale operator value silently wins under every
+    # --preserve-env layer. The tf mode deliberately does not do this because key-rotate
     # uses an exported TF_VAR_egress_audit_ingest_token_previous shadow as part of its
     # rotation contract.
     while IFS= read -r _tfv; do unset "$_tfv"; done < <(compgen -v TF_VAR_)
@@ -128,9 +132,14 @@ case "$_mode" in
       printf 'doppler-read.sh: AWS state secret read failed\n' >&2; exit 1; }
     [ -n "$_aws_id" ] && [ -n "$_aws_secret" ] || {
       printf 'doppler-read.sh: AWS state pair read empty\n' >&2; exit 1; }
+    # Layer order is load-bearing: under --preserve-env the FIRST layer to set a name wins,
+    # so the isolated R2 project is outermost and its TF_VAR_cf_api_token_r2* beat the
+    # broad copies still held in soleur-infra-privileged/prd until R2-O4 (#13623) deletes
+    # them. scripts/lib/doppler-read.test.sh reads this order off the exec line.
     AWS_ACCESS_KEY_ID="$_aws_id" AWS_SECRET_ACCESS_KEY="$_aws_secret" \
-      exec doppler run --preserve-env -p soleur-infra-privileged -c prd --name-transformer tf-var -- \
-        doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform "$@"
+      exec doppler run --preserve-env -p soleur-r2-account-tokens -c prd --name-transformer tf-var -- \
+        doppler run --preserve-env -p soleur-infra-privileged -c prd --name-transformer tf-var -- \
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform "$@"
     ;;
   bs)
     shift
