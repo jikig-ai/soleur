@@ -4052,7 +4052,10 @@ got_bs=$(set_of backslash); got_unp=$(set_of unparseable)
 # mentions CONCURRENTLY only in a comment, so no file is non-transactional; the
 # later-row-sensitive set is every CASCADE / CREATE OR REPLACE / policy / grant /
 # ALTER FUNCTION down. A change here must be a reviewed diff of these literals.
-PIN_TXN=""
+# 2026-12-09 (#11637, CTO ruling H14): 180_approval_request.down.sql is two BEGIN;/COMMIT;
+# pairs (DROP TABLE commits before the VALIDATE), so it is transaction-control and the
+# reconcile refuses it; it is hand-run only (docs/migration-rollback.md, its row).
+PIN_TXN="180_approval_request.down.sql "
 PIN_NONTX=""
 PIN_LATER=$(tr '\n' ' ' <<'LIST'
 051_action_class_widening_and_action_sends.down.sql
@@ -4118,6 +4121,7 @@ PIN_LATER=$(tr '\n' ' ' <<'LIST'
 196_workspace_tree_erasure_retained_and_paging.down.sql
 197_workspace_tree_erasure_hosts_and_late_members.down.sql
 198_approval_request_vend_surfaces.down.sql
+199_approval_request_anonymise_count.down.sql
 LIST
 )
 if [[ "$scan_rc" == "0" && "${#DOWNS[@]}" -ge 95 && "$(grep -c . <<<"$scan")" == "${#DOWNS[@]}" \

@@ -926,8 +926,6 @@ assert_fixture_dir "$SB"
 
 tar -C "$APP" --exclude=./node_modules --exclude=./.next --exclude=./e2e --exclude=./public --exclude=./docs -cf - . | tar -C "$APPCOPY" -xf -
 rc=$?; [ "$rc" = 0 ] || { printf 'HALT: could not copy the app tree (rc=%s)\n' "$rc"; exit 2; }
-# The 199 shape test reads the rollback section every approval down points to: copy that one file, not the docs tree.
-mkdir -p "$APPCOPY/docs" && cp "$APP/docs/migration-rollback.md" "$APPCOPY/docs/migration-rollback.md" || { printf 'HALT: could not copy docs/migration-rollback.md\n'; exit 2; }
 # A full byte copy of node_modules is the expensive portable fallback, but a symlink would be a realpath portal back to
 # the checkout. The sandbox is created beside the checkout so GNU cp can hardlink the read-only dependency tree cheaply;
 # cache directories are then dropped so vitest recreates them in the sandbox namespace. If hardlinks are unavailable the

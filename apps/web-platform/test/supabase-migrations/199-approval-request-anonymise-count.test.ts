@@ -126,9 +126,9 @@ describe("199 up: shape (AC2)", () => {
     for (const sql of [up, down]) expect(sql).toContain(ROLLBACK_HEADING);
   });
 
-  it("the rollback doc carries the section every approval down points to, and the 189 and 198 downs point to it", () => {
-    const doc = readIf(path.join(__dirname, "../../docs/migration-rollback.md"));
-    expect(doc).toMatch(/^## Approval-request migrations \(180, 189, 198, 199\)$/m);
+  // The doc side of this pointer is not read here: web-platform tests read no repository markdown
+  // (ci-webplat-mutations-kb-census.py), since a docs-only change skips the mutation lane.
+  it("the 189 and 198 downs point to the same rollback section", () => {
     for (const f of ["189_approval_request_credential_vend.down.sql", "198_approval_request_vend_surfaces.down.sql"]) {
       expect(readIf(path.join(MIG, f))).toContain(`section "${ROLLBACK_HEADING}"`);
     }
