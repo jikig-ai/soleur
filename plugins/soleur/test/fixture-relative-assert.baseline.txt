@@ -337,7 +337,8 @@
 1	.claude/hooks/post-dispatch-watch-gate.sh
 3	.claude/hooks/pre-merge-auto-close-scan.test.sh
 1	.claude/hooks/pre-merge-rebase-parity.test.sh
-8	.claude/hooks/pre-merge-rebase.sh
+11	.claude/hooks/pre-merge-rebase.sh
+4	.claude/hooks/pre-merge-rebase.test.sh
 1	.claude/hooks/prod-write-defer-gate.sh
 1	.claude/hooks/session-rules-loader.sh
 3	.claude/hooks/session-rules-loader.test.sh
@@ -380,7 +381,7 @@
 1	plugins/soleur/scripts/lib/affected-tests/python.sh
 1	plugins/soleur/scripts/lib/bearer-fetch.sh
 9	plugins/soleur/scripts/lib/operator-script.sh
-8	plugins/soleur/scripts/lib/session-state.sh
+10	plugins/soleur/scripts/lib/session-state.sh
 3	plugins/soleur/scripts/lib/tmp-classify.sh
 1	plugins/soleur/scripts/pipeline-tally.sh
 5	plugins/soleur/scripts/pipeline-tally.test.sh

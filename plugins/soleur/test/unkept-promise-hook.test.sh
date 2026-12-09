@@ -270,6 +270,14 @@ printf '%s' "$(hook_out "Done. Paused: awaiting your merge.")" \
   | jq -e '.reason | test("background agents or review seats you launched")' >/dev/null 2>&1 \
   && pass "parked-work reason lists own background agents as a legitimate stop" \
   || fail "parked-work reason omits own background agents / review seats"
+# Both reasons name the session-hold stop, in the exact words PARKED_AUTH_RE exempts (CTO ruling W6).
+printf '%s' "$body" | jq -e '.reason | test("Paused: session hold, waiting for your go on")' >/dev/null 2>&1 \
+  && pass "reason names the session-hold stop as a legitimate stop" \
+  || fail "reason omits the session-hold stop"
+printf '%s' "$(hook_out "Done. Paused: awaiting your merge.")" \
+  | jq -e '.reason | test("Paused: session hold, waiting for your go on")' >/dev/null 2>&1 \
+  && pass "parked-work reason names the session-hold stop" \
+  || fail "parked-work reason omits the session-hold stop"
 # NO PREFIX unless a populated label sits before the final sentence. $body above is
 # one sentence, so it cannot exercise the label guard: each row below is a BLOCK with
 # two or more sentences whose earlier sentence is NOT a populated, anchored label.
@@ -415,6 +423,86 @@ expect ALLOW "outward-facing send (invoice to a customer) stays an operator gate
   "Paused: awaiting your approval to mark the invoice ready to send to the customer."
 expect ALLOW "in-flight CI that will end in marking ready is an external event, not a go" \
   "Paused: waiting on CI run 123; once it is green I mark the PR ready."
+
+# ── the CI-wait exemption on the PARKED_RE arm (#13614 item 9; CTO F8' and F8'') ──
+# A parked sentence whose FIRST waited-on object is CI / checks / a run / a workflow / the merge queue is the agent's own wait,
+# even when it names the merge the agent will run after it. The exemption is cancelled by a later operator object in the same
+# sentence: any party noun (you / your / yours / operator / owner / human) anywhere in the label's sentence, or a second
+# waited-on object that is not CI-shaped. The only carve-out is the agent's own act on a go it holds (`run|arm|issue|execute
+# your approved|recorded|authorized <x>`). It never touches PARKED_GO_RE or PARKED_AUTH_RE, and there is NO "your approved
+# go/merge" exemption: "awaiting your merge" still blocks.
+# MUTATION MAP (Guard 3): whole-closing scope reds the two-sentence row; exempting PARKED_GO_RE reds the "which needs your go"
+# row; ignoring a second waited-on object reds the "then awaiting merge" row; dropping any one party noun reds its own
+# "#13709 leak" row below; widening the carve-out to every `your` reds "then your merge"; dropping the carve-out reds the
+# quoted #13614 row and the "before I run" row.
+expect ALLOW "CI wait: the quoted #13614 sentence (the agent runs the approved merge after CI)" \
+  "Paused: waiting for CI to finish on 7b8b235150 before running your approved merge."
+expect ALLOW "CI wait: awaiting the required checks, then the agent runs the merge" \
+  "Paused: awaiting the required checks on 7b8b235150 before I run your approved merge."
+expect ALLOW "CI wait: the merge queue building the entry" \
+  "Paused: waiting on the merge queue to build the entry."
+expect ALLOW "CI wait: a bare 'your go' stays outside PARKED_RE's merge/review/ship object set" \
+  "Paused: waiting for CI and your go."
+expect BLOCK "no 'your merge' exemption: awaiting your merge still blocks" \
+  "Paused: awaiting your merge."
+expect BLOCK "CI wait cancelled by arm (a) alone: then for your merge" \
+  "Paused: waiting for CI, then for your merge."
+expect BLOCK "CI wait cancelled by arms (a)+(b): and your go to merge" \
+  "Paused: waiting for CI and your go to merge."
+expect BLOCK "CI wait cancelled by arm (b) alone: then your merge" \
+  "Paused: waiting for CI, then your merge."
+expect BLOCK "CI wait cancelled by arm (c) alone: before your merge" \
+  "Paused: waiting for CI before your merge."
+expect BLOCK "CI wait cancelled by a second waited-on object: then awaiting merge" \
+  "Paused: waiting for CI, then awaiting merge."
+expect BLOCK "CI wait is scoped to the label's sentence: a CI sentence, then awaiting your merge" \
+  "Waiting for CI to finish on 7b8b235150. Paused: awaiting your merge."
+expect BLOCK "CI wait never exempts PARKED_GO_RE: then your go to mark it ready" \
+  "Paused: waiting for CI, then your go to mark it ready."
+expect BLOCK "CI wait never exempts PARKED_GO_RE: no cancel arm, a go to mark ready" \
+  "Paused: waiting for CI, which needs your go to mark it ready."
+# #13709 review: each of these passed the old three cancel arms. One party noun apiece where possible.
+expect BLOCK "#13709 leak (your): your merge after that" \
+  "Paused: waiting for CI; your merge after that."
+expect BLOCK "#13709 leak (you): ready to merge when you say" \
+  "Paused: awaiting CI, ready to merge when you say."
+expect BLOCK "#13709 leak (yours): yours to merge after that" \
+  "Paused: waiting for CI, yours to merge after that."
+expect BLOCK "#13709 leak (operator): the operator merges after" \
+  "Paused: waiting on CI; the operator merges after."
+expect BLOCK "#13709 leak (owner): I will ask the owner to merge" \
+  "Paused: waiting for CI; I will ask the owner to merge after green."
+expect BLOCK "#13709 leak (human): it needs a human to merge" \
+  "Paused: waiting for CI, it needs a human to merge."
+# Q2: plural and possessive party nouns cancel the exemption too.
+expect BLOCK "#13709 leak (owners): then the owners merge" \
+  "Paused: waiting for CI, then the owners merge."
+expect BLOCK "#13709 leak (operators): then the operators merge" \
+  "Paused: waiting for CI, then the operators merge it."
+expect BLOCK "#13709 leak (humans): humans merge after that" \
+  "Paused: waiting for CI, humans merge after that."
+# W6: the session-hold stop is exempt only as the gate's exact sentence. Reverting to a bare `session hold`
+# in PARKED_AUTH_RE reds the "no session hold here" row; dropping the phrase reds the exact-sentence row.
+expect ALLOW "session hold: the gate's exact Paused sentence is an allowed stop (PARKED_AUTH_RE)" \
+  "Paused: session hold, waiting for your go on \`gh pr merge 4242 --squash\`."
+expect BLOCK "session hold: a bare mention buys no exemption" \
+  "Paused: no session hold here, awaiting your merge."
+# The exemption is the WHOLE sentence (session_hold_stop): a hand-off riding after the command is not the stop.
+# Reverting session_hold_stop to a prefix test (drop the body/end-of-sentence match) reds the composite row;
+# dropping the `*` tolerance in its label reds both bold rows.
+expect BLOCK "session hold: a hand-off after the command buys no exemption (composite)" \
+  "Paused: session hold, waiting for your go on \`gh pr merge 4242 --squash\`, then I will mark the PR ready and merge."
+expect ALLOW "session hold: bold label **Paused:** is the same stop" \
+  "**Paused:** session hold, waiting for your go on \`gh pr merge 4242 --squash\`."
+expect ALLOW "session hold: bold label **Paused**: is the same stop" \
+  "**Paused**: session hold, waiting for your go on \`gh pr merge 4242 --squash\`."
+expect ALLOW "session hold: a command with '. ' and a line break inside its span" \
+  "Paused: session hold, waiting for your go on \`gh pr merge 4242 --squash --subject \"a. b\" \\
+  --match-head-commit 0123abc\`."
+expect ALLOW "session hold: the fenced-command-above form" \
+  "Paused: session hold, waiting for your go on the fenced command above."
+expect ALLOW "session hold: the repair-or-remove form (rc 2 record)" \
+  "Paused: session hold, waiting for the owner to repair or remove /repo/.git/soleur/holds/feat-x.hold."
 
 # ── each escape alternative pinned ALONE ───────────────────────────────────────
 # The single escape row tripped `irreversible`, `wipe` AND `per-command` at once,
@@ -886,10 +974,10 @@ SUT_RUNS=$(wc -l < "$SOLEUR_HOOK_TRACE" 2>/dev/null | tr -d ' ')
 SUT_RUNS=${SUT_RUNS:-0}
 INVOCATIONS=$(wc -l < "$INVOCATION_LOG" 2>/dev/null | tr -d ' ')
 INVOCATIONS=${INVOCATIONS:-0}
-MIN_INVOCATIONS=157
+MIN_INVOCATIONS=183
 # THE SUT-WRITTEN FLOOR, checked FIRST. This is the one a neutered harness cannot
 # satisfy, because only the hook appends to it.
-MIN_SUT_RUNS=157
+MIN_SUT_RUNS=183
 if [ "$SUT_RUNS" -lt "$MIN_SUT_RUNS" ]; then
   printf '[FATAL] coverage: the hook itself ran %s time(s), floor is %s -- the harness is certifying rows it never spawned the SUT for\n' \
     "$SUT_RUNS" "$MIN_SUT_RUNS" >&2
@@ -914,7 +1002,7 @@ if [ "$INVOCATIONS" -lt "$MIN_INVOCATIONS" ]; then
     "$INVOCATIONS" "$MIN_INVOCATIONS" >&2
   exit 1
 fi
-MIN_EXPECT_ROWS=162
+MIN_EXPECT_ROWS=192
 if [ "$EXPECT_ROWS" -lt "$MIN_EXPECT_ROWS" ]; then
   printf '[FATAL] coverage: %s expect rows, floor is %s -- rows were removed\n' \
     "$EXPECT_ROWS" "$MIN_EXPECT_ROWS" >&2
@@ -923,7 +1011,7 @@ fi
 echo ""
 echo "=== $PASS passed, $FAIL failed ($INVOCATIONS SUT invocations, $EXPECT_ROWS expect rows) ==="
 [ "${#FAILURES[@]}" -gt 0 ] && printf 'FAILED: %s\n' "${FAILURES[@]}" >&2
-MIN_ASSERTIONS=182
+MIN_ASSERTIONS=214
 if [ "$((PASS + FAIL))" -lt "$MIN_ASSERTIONS" ]; then
   printf '[FATAL] assertion floor: ran %s, expected >= %s\n' "$((PASS + FAIL))" "$MIN_ASSERTIONS" >&2
   exit 1
