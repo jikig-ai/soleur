@@ -217,6 +217,8 @@ export interface ChatApprovalMessage extends ChatMessageBase {
   toolName: string;
   /** `null` = the action text is withheld from this viewer (#9601): the card shows the waiting copy and nothing else. */
   view: ApprovalCardView | null;
+  /** A credential vend card's bound hash (#11637 PR-3a): echoed unchanged on Approve, never recomputed (CTO F15). */
+  actionSha256?: string;
   status: ApprovalWireStatus;
   expiresAt: string;
   requestCount: number;
@@ -1599,6 +1601,8 @@ export function applyStreamEvent(
         // the upsert below writes this FRESH card object over the entry (the old entry is not spread), so a later frame
         // without a label clears a stale one.
         ...(event.requester !== undefined ? { requester: event.requester } : {}),
+        // Same rule: a fresh frame carries the hash of the view it carries, so the card never echoes an older view's hash.
+        ...(event.actionSha256 !== undefined ? { actionSha256: event.actionSha256 } : {}),
         agentWaiting: event.agentWaiting === true,
       };
       if (existingIdx !== -1) {

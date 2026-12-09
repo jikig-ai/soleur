@@ -31,13 +31,16 @@ Where the pair lives: Doppler `soleur-infra-privileged/prd` (`CF_ACCESS_CLIENT_I
 by the loader (`.github/actions/infra-credentials`). The token's id (not secret) is the committed constant
 `local.deploy_service_token_ids` in `apps/web-platform/infra/tunnel.tf`; the deploy application's policy admits exactly those ids.
 
-1. **Mint** a new Access service token in Cloudflare, outside Terraform. Keep its id (a UUID); write the client id and secret straight into
-   `soleur-infra-privileged/prd` without printing them. Do not delete the old token yet.
+1. **Mint** a new Access service token in Cloudflare, outside Terraform. Keep its id (a UUID); capture the client id and secret into a
+   0600 local file without printing them. Do not write the live Doppler holders yet and do not delete the old token yet: writing the
+   holders before the new id is admitted would make consumers use a pair Cloudflare still denies.
 2. **PR-A — admit both.** Add the new id to `local.deploy_service_token_ids` (old and new, in one list). The apply changes the policy in
    place, so the merge commit message carries a line containing exactly `[ack-deploy-policy]` (`[ack-destroy]` does not count). The
    web-platform apply's deploy-policy gate (`tests/scripts/lib/deploy-policy-gate.sh`) refuses any other policy change.
-3. **Switch the secrets.** Update both Tier-B copies (the privileged project and, once it exists, the narrow deploy-channel project) and verify
-   them hash-equal. Then canary through the deploy path (a `mode=redeploy` dispatch of `git-data-cutover.yml` is its own named command).
+3. **Switch the secrets.** Before the first holder write, save the current old pair to a local 0600 file without printing it: Cloudflare
+   never re-shows a service-token secret, so the overwrite is the irreversible point and the saved pair is the only rollback path if the
+   canary fails. Then update both Tier-B copies (the privileged project and the narrow deploy-channel project) and verify them hash-equal.
+   Canary through the deploy path (a `mode=redeploy` dispatch of `git-data-cutover.yml` is its own named command).
 4. **PR-B — drop the old id.** Remove the old id from the list, again with `[ack-deploy-policy]`, then delete the old token in Cloudflare.
 5. **Probe.** The old pair must now be denied at Access (HTTP 403) and the new pair must deploy.
 
@@ -50,16 +53,16 @@ The ADR-329 `tunnel` phase recreates the tunnel's Access gate on the Soleur Clou
 existing Terraform addresses; the sequence is in `cloudflare-account-migration.md`, and the gates and detection are in
 [ADR-331](../../architecture/decisions/ADR-331-tunnel-and-access-gate-live-in-the-zone-owning-account.md). Ref #12937.
 
-**Deploy pair (minted outside Terraform).** The first mint on the Soleur account is
-`apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh`, with `CF_API_TOKEN_ACCESS_MINT` (Access: Service Tokens Edit only). It
-writes the pair to every copy below from one in-memory value, with the values on stdin, and prints only the token UUID, which goes into
-`local.deploy_service_token_ids` in `apps/web-platform/infra/tunnel.tf`. Later rotations follow the procedure above and write the same copies:
+**Deploy pair (minted outside Terraform).** The first mint on the Soleur account used
+`apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh`, with `CF_API_TOKEN_ACCESS_MINT` (Access: Service Tokens Edit only). That helper is first-mint-only:
+it refuses when a token of the same name exists and writes holders immediately, so it must NOT be used for later overlap rotations. Later rotations follow the
+two-PR procedure above: mint and capture the new pair without writing holders, admit its id, save the old pair, then write exactly the two surviving Tier-B copies below.
+The first-mint helper must never recreate the deleted `soleur/prd_terraform` or repository-level GitHub Actions copies.
 
 | Copy | Names | How it is checked |
 |---|---|---|
-| GitHub repo secrets, written with the infra GitHub App installation token (never a PAT) | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | Cannot be read back. The deploy arm's `deploy.soleur.ai/hooks/deploy-status` call passing Access proves it |
 | Doppler `soleur-infra-privileged/prd` | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | sha256 equal to the minted value (never printed) |
-| Doppler `soleur/prd_terraform` (the TF var source for the `server.tf` `push-infra-config.sh` local-exec) | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | sha256 equal to the minted value (never printed) |
+| Doppler `soleur-deploy-channel/prd` | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | sha256 equal to the minted value (never printed) |
 
 **`registry_push` (Terraform-managed).** Rotate it by bumping `client_secret_version` on
 `cloudflare_zero_trust_access_service_token.registry_push` in a PR. The apply rotates the secret in place, and
@@ -89,12 +92,54 @@ Confirm the deploy step completes with HTTP 200 (not 403).
 - **Token name:** `github-actions-deploy`
 - **Resource:** none (forgotten from Terraform state by #9294; the token itself lives in Cloudflare)
 - **Admitted ids:** `local.deploy_service_token_ids` in `apps/web-platform/infra/tunnel.tf`
-- **Secrets:** Doppler `soleur-infra-privileged/prd` `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` (the Tier-A and repo-secret copies are deleted in a later owner-named step). Corrected 2026-11-19 (#12937): those copies are still read, by the GitHub repo secrets and Doppler `soleur/prd_terraform`, so every copy is in the table under "Soleur-account tokens (#12937)"
+- **Secrets:** Doppler `soleur-infra-privileged/prd` and `soleur-deploy-channel/prd` `CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET`. The legacy Tier-A `soleur/prd_terraform` and repository-level GitHub Actions copies are deleted and must not be recreated by rotation tooling. A re-created name in `soleur/prd_terraform` is detected (repository-level copies are not): see [Names-only absence check](#names-only-absence-check-13587).
 - **Default lifetime:** 8760h (~1 year)
 - **Created:** 2026-03-21
 - **Expected expiry:** ~2027-03-21
 - **Parent issue:** #974; **re-homed by:** #9294
 - **Originating PR:** #963 (token); server-side provisioning #971 / #967
+
+## Names-only absence check (#13587)
+
+The job `deploy-channel-absent-check` in `.github/workflows/scheduled-terraform-drift.yml` runs twice daily (06:00 and 18:00 UTC, dispatched by the Inngest cron `cron-terraform-drift`, main only). It runs `scripts/check-deploy-channel-absent-prd-terraform.sh`, which lists the **names only** of `soleur/prd_terraform` (never a value; every listed value must be exactly `{}` or the check refuses to read) and fails if any name is in the deploy-channel family: the stems of the `@stems` record in `tests/scripts/trio-baseline.tsv`, with an optional `TF_VAR_` prefix and any `_SUFFIX` (for example `_NEXT`), in any case.
+
+**Coverage.** A re-created name in `soleur/prd_terraform` is detected; repository-level Actions secret copies are not. Out of scope: prefixed or renamed plants (`OLD_<name>`, `<name>` glued to another word) are not detected: names only, census family (ruling F2).
+
+- **Clean:** the job is green and closes its could-not-read issue. On an open finding issue it adds one "name no longer present" comment, once (not again while that note is the last comment the workflow itself posted there; a human comment does not re-arm it).
+- **Finding (`verdict=present`):** a p1 issue under the `infra-drift` label, titled "infra: a deploy-channel credential name is back in the Terraform credential config", naming the matched names and the run. Each later run comments on it, and each such run emails through `notify-ops-email` (fixed text, no names).
+- **Could not read:** a p2 issue under `infra-drift` with its own title; its body and every comment carry `Cause: <slug>`, the probe's one error slug. A could-not-read episode emails once (when its issue is created), then stays on the p2 issue.
+- If a filer or the clear step fails, an email goes out through `notify-ops-email`. No Sentry check-in covers this job yet (#10430).
+
+**Removal procedure.** Steps 1, 3 and 5 are owner-authorized production writes: an agent prepares them but does not run them. Steps 2 and 4 are read-only toward infrastructure; step 2 is owner-run because it reads a production token.
+
+1. The owner deletes each matched name from `soleur/prd_terraform`, one command per matched name: `doppler secrets delete <NAME> -p soleur -c prd_terraform --yes > /dev/null` (the bare command prints every remaining secret of the config, values included).
+2. Owner-run (it reads a production token): confirm by running the committed check locally, never by re-implementing the listing. It needs Linux and bash >= 4 with coreutils `timeout`. Paste a read token for `soleur/prd_terraform` at the silent prompt (never inline on the command line); the subshell keeps the token out of the parent shell: `( read -rs DOPPLER_TOKEN && export DOPPLER_TOKEN && bash scripts/check-deploy-channel-absent-prd-terraform.sh )`. Expect its summary line to read `verdict=clean`.
+3. Rotate the planted credential with this runbook's own rotation steps (the Access pair above, or the webhook secret generations below): its value sat in a branch-reachable config, so absence alone is not resolution.
+4. The next scheduled drift run must report `verdict=clean`. An agent MAY re-dispatch it instead of waiting. A dispatch is read-only toward infrastructure (plan and list only); a dispatch also files, comments on and closes issues, may send ops email and posts Sentry check-ins, and runs every job of the workflow. To find the dispatched run, record a UTC timestamp first (`since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"`), run `gh workflow run scheduled-terraform-drift.yml --ref main`, then list `gh run list -w scheduled-terraform-drift.yml -b main -e workflow_dispatch -L 5 --json databaseId,createdAt --jq ".[] | select(.createdAt >= \"$since\") | .databaseId"` (repeat until it prints an id) and watch it with `gh run watch <id> --exit-status`. Readout: the `deploy-channel-absent-check` job concluded `success` (`gh run view <run id> --json jobs --jq '.jobs[] | select(.name == "deploy-channel-absent-check") | .conclusion'`), or grep the probe step's log for `verdict=`. A clean run only comments on the finding issue.
+5. The owner closes the finding issue after the rotation. Target: within 24 hours of the issue, since the forge-a-deploy path stays open until rotation.
+
+**Retirement.** The job retires when the `@stems` record of `tests/scripts/trio-baseline.tsv` is retired; the procedure (every file and registration to delete) is the RETIREMENT block in the header of `scripts/check-deploy-channel-absent-prd-terraform.sh`.
+
+### Leak response (follow-through exit 5)
+
+The first-run log probe `scripts/followthroughs/deploy-channel-first-run-log-13587.sh` exits 5 when a probe-step log line of a named run is off the closed vocabulary. It prints only `run <id> line <n>` (at most 20, then `and <k> more`), never the line. Treat every named run's log as possibly carrying a value from `soleur/prd_terraform` (the token can read every value of that config). The owner authorizes each step; an agent prepares them.
+
+1. IMMEDIATELY delete each named run's logs, one API call per run: `gh api -X DELETE repos/jikig-ai/soleur/actions/runs/<id>/logs`. The 24 hours is an outer bound, not a target: the logs are public until deleted. If the probe printed `and <k> more`, re-run it after the first deletions to name the remaining runs.
+2. Deleting the logs does not resolve the exposure: a public log may already have been read or copied. Every value the token could read is in scope until the off-list line is shown to carry none, and the readable values are ROTATED, not only ticketed. Owner-run, in this order: the deploy webhook HMAC secret (with a `webhook_secret_generation` bump in the same PR, see the section "Webhook HMAC secret" below), then the deploy SSH key, then the Stripe webhook secret, then the R2 state keys, then the rest of the config.
+3. Open an incident with `soleur:incident`. Disclosure is decided on the exposure (a value was in a public log), not on whether use of the value was observed.
+4. After the logs are deleted the probe can no longer read those runs, so later sweeps exit 3 (CANNOT ESTABLISH). The owner closes the follow-through tracker with a link to the incident.
+
+## Webhook HMAC secret (`WEBHOOK_DEPLOY_SECRET`) — three generations
+
+The deploy webhook signs requests with a separate secret from the Access pair above, and its delivery to the hosts works differently. Since #13382 the delivery triggers in `apps/web-platform/infra/server.tf` hash only credential-free renders and the committed `webhook_secret_generation` literal. **Changing `WEBHOOK_DEPLOY_SECRET` or `WEBHOOK_DEPLOY_SECRET_NEXT` in Doppler on its own changes nothing on the hosts.** Every change to either value needs a `webhook_secret_generation` bump in the same PR, or the apply reports no changes and the hosts keep the old rules.
+
+Never swap the primary in one step. Signers would move to the new value while the hosts still accept only the old one, so every hook would return 403, including the fix-up push to web-1. Rotate in three phases, each one its own PR that bumps the generation by one:
+
+1. **Phase A (stage):** set `WEBHOOK_DEPLOY_SECRET_NEXT` to the new value wherever Terraform and the signers read the webhook secret. Bump the generation. Hosts now accept the old (still signing) or the new value.
+2. **Phase B (promote):** set `WEBHOOK_DEPLOY_SECRET` to the new value and `WEBHOOK_DEPLOY_SECRET_NEXT` to the old one. Bump. Signers now use the new value; canary one release.
+3. **Phase C (retire):** clear `WEBHOOK_DEPLOY_SECRET_NEXT`. Bump. Hosts accept only the new value. A request signed with the saved old value must now return 403.
+
+From Phase A to Phase C, freeze releases, `apply-deploy-pipeline-fix` runs other than the rotation's own bumps, and fresh web-host creation (a new host bakes the then-current primary from cloud-init). If web-1 updates and web-2 fails during a phase, re-run that phase's apply before starting the next one. The generation literal makes the push idempotent.
 
 ## Related: CLA Evidence R2 token rotation
 

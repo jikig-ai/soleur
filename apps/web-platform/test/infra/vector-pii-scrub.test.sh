@@ -527,6 +527,12 @@ fi
 INFRA_DIR="$REPO_ROOT/apps/web-platform/infra"
 EXPECTED_TAGS=$(
   for f in "$INFRA_DIR"/*.sh; do
+    # (#13157) A test suite is never an emitter: its unit-text fixtures carry column-0
+    # `SyslogIdentifier=` lines for hosts that run no Vector (bastion.test.sh models the bastion's
+    # bastion-kernel-marker.service), and deriving from them demanded a vector.toml entry for a tag
+    # no web host emits. Every tag a *.test.sh yielded on 2026-12-02 other than that one is also
+    # derived from a shipped source, so this drops nothing real.
+    case "$f" in *.test.sh) continue ;; esac
     # Channel A (#6536) — a systemd unit heredoc's EXPLICIT `SyslogIdentifier=<tag>`,
     # which retags everything the unit writes (here: doppler's AND curl's stderr).
     # Derived unconditionally, BEFORE the `logger -t` gate below, because the two

@@ -305,9 +305,21 @@ t06_envprefix_deny() {
   local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
   read -r work origin incidents < <(make_kb_branch "$tmp" "feat-env" specdir)
   assert_fixture_dir "$work"
+  assert_fixture_dir "$incidents"   # T06c-T06e reset it with rm -rf between runs
   local out exit_code=0
   out=$(run_hook "$incidents" "$(make_payload "$work" "FOO=1 gh pr merge --squash --auto")") || exit_code=$?
   assert_deny "T06 env-assignment prefix" "$incidents" "$out" "${exit_code:-0}"
+  # The shared anchor (lib/gh-merge-anchor.sh, #13387 R4-8) admits an EMPTY assignment value
+  # (`FOO=`, and a quoted value strip_command_bodies blanks) and the eval prefix word.
+  rm -rf "$incidents"; mkdir -p "$incidents"
+  out=$(run_hook "$incidents" "$(make_payload "$work" "FOO= gh pr merge --squash --auto")") || exit_code=$?
+  assert_deny "T06c empty env-assignment prefix" "$incidents" "$out" "${exit_code:-0}"
+  rm -rf "$incidents"; mkdir -p "$incidents"
+  out=$(run_hook "$incidents" "$(make_payload "$work" "FOO=\"a b\" gh pr merge --squash --auto")") || exit_code=$?
+  assert_deny "T06d quoted env-assignment prefix" "$incidents" "$out" "${exit_code:-0}"
+  rm -rf "$incidents"; mkdir -p "$incidents"
+  out=$(run_hook "$incidents" "$(make_payload "$work" "eval gh pr merge --squash --auto")") || exit_code=$?
+  assert_deny "T06e unquoted eval prefix" "$incidents" "$out" "${exit_code:-0}"
   rm -rf "$tmp"
 }
 
@@ -1738,6 +1750,390 @@ t92_flag_value_spellings() {
     'gh pr merge 5 --squash --auto -sbx -Ro/r'
 }
 
+t97_body_file_spellings() {
+  # #13373 / Guard 1: the positional census never counts a flag VALUE. The
+  # documented ship arm carries a squash message via --body-file; before the
+  # fix the spaced spellings (`--body-file <p>`, `-F <p>`) read <p> as "a
+  # second positional beside the bare PR number" and denied the merge, while
+  # the glued spellings passed only because they start with `-`. One row per
+  # spelling x {no --match-head-commit, variable operand} x {PR number first,
+  # PR number after the flag}, plus the literal-sha census and live twins (a
+  # census that skipped the PR would pass the archived rows unnoticed).
+  #
+  # PR number AFTER the flag keeps the deny: the first-token rule (T19,
+  # "put the number right after 'gh pr merge'") is a separate ruling this
+  # fix does not relax — the rows pin that it still names the reorder.
+  local p s_arch form n=0 want_rows=33
+  p="$SUITE_TMP/squash-body.md"
+  printf 'fix: thing\n\nRef #1\n' > "$p"
+  s_arch=$(git -C "$G1_ARCH" rev-parse "refs/remotes/origin/feat-g1arch")
+  local -a forms=("--body-file $p" "--body-file=$p" "-F $p" "-F$p")
+  for form in "${forms[@]}"; do
+    g1_pass "T97 '$form' PR first, no --match-head-commit: archived head allowed" "$G1_ARCH" \
+      "gh pr merge 5 --squash $form --auto"; n=$((n + 1))
+    g1_deny "T97 '$form' PR first, no --match-head-commit: live head still censused" "$G1_LIVE" \
+      "gh pr merge 5 --squash $form --auto" "lands KB artifacts at live paths"; n=$((n + 1))
+    g1_pass "T97 '$form' PR first + --match-head-commit \"\$H\": archived head allowed" "$G1_ARCH" \
+      "gh pr merge 5 --squash $form --auto --match-head-commit \"\${H:?x}\""; n=$((n + 1))
+    g1_deny "T97 '$form' PR first + --match-head-commit \"\$H\": live head still censused" "$G1_LIVE" \
+      "gh pr merge 5 --squash $form --auto --match-head-commit \"\${H:?x}\"" "lands KB artifacts at live paths"; n=$((n + 1))
+    g1_pass "T97 '$form' PR first + literal archived sha allowed" "$G1_ARCH" \
+      "gh pr merge 5 --squash $form --auto --match-head-commit $s_arch"; n=$((n + 1))
+    g1_deny "T97 '$form' PR number after the flag: reorder named" "$G1_ARCH" \
+      "gh pr merge --squash $form 5 --auto" "put the number right after 'gh pr merge'"; n=$((n + 1))
+    g1_deny "T97 '$form' PR number after the flag + --match-head-commit \"\$H\": reorder named" "$G1_ARCH" \
+      "gh pr merge --squash $form 5 --auto --match-head-commit \"\${H:?x}\"" "needs one bare PR number right after 'gh pr merge'"; n=$((n + 1))
+  done
+  # Guard 1 harness row: the must-PASS input in a non-canonical flag order.
+  g1_pass "T97 harness: 'gh pr merge 5 --squash -F /tmp/x.md --auto' allowed" "$G1_ARCH" \
+    "gh pr merge 5 --squash -F /tmp/x.md --auto"; n=$((n + 1))
+  # A quoted --body is blanked before the census; the -F value beside it is
+  # still a value, and the PR number is still the one censused.
+  g1_pass "T97 quoted --body beside -F <p> allowed" "$G1_ARCH" \
+    "gh pr merge 5 --squash --body \"text\" -F $p --auto"; n=$((n + 1))
+  g1_deny "T97 quoted --body beside -F <p>: live head still censused" "$G1_LIVE" \
+    "gh pr merge 5 --squash --body \"text\" -F $p --auto" "lands KB artifacts at live paths"; n=$((n + 1))
+  # A genuine second positional beside a body-file value still denies: the
+  # value drop must not swallow an operand gh would see.
+  g1_deny "T97 a real second positional beside -F <p> still denied" "$G1_ARCH" \
+    "gh pr merge 5 --squash -F $p 6 --auto" "does not name a bare PR number"; n=$((n + 1))
+  g1_deny "T97 a real second positional beside -F <p> + --match-head-commit \"\$H\" still denied" "$G1_ARCH" \
+    "gh pr merge 5 --squash -F $p 6 --match-head-commit \"\${H:?x}\"" "a second positional beside the bare PR number"; n=$((n + 1))
+  # Row-count pin (Guard 1 harness): dropping a spelling row from the matrix
+  # above turns THIS row red, independently of the suite-wide floor.
+  TOTAL=$((TOTAL + 1))
+  if [[ "$n" -eq "$want_rows" ]]; then
+    pass "T97 --body-file family row count pinned ($n)"
+  else
+    fail "T97 --body-file family row count pinned (got $n, want $want_rows)"
+  fi
+}
+
+t98_help_flag_value() {
+  # #13387 review (H2): the help pass-through read the RAW residue, so a `-h`
+  # that is the VALUE of a value-taking flag (`-t -h`: the subject is "-h")
+  # passed as help while gh merged. The check now reads the flag-value-dropped
+  # census copy. Live head: each must reach the census and deny.
+  g1_deny "T98 '-t -h' (subject value) reaches the census" "$G1_LIVE" \
+    'gh pr merge 5 --squash -t -h --auto' "lands KB artifacts at live paths"
+  g1_deny "T98 '--subject -h' (subject value) reaches the census" "$G1_LIVE" \
+    'gh pr merge 5 --squash --subject -h --auto' "lands KB artifacts at live paths"
+  g1_deny "T98 '-b -h' (body value) reaches the census" "$G1_LIVE" \
+    'gh pr merge 5 --squash -b -h --auto' "lands KB artifacts at live paths"
+  # Twins: the archived head still passes the census, and a REAL -h beside a
+  # valued -t is still help (gh prints usage and merges nothing).
+  g1_pass "T98 '-t -h' on the archived head passes the census" "$G1_ARCH" \
+    'gh pr merge 5 --squash -t -h --auto'
+  g1_pass "T98 '-t x -h' is a real help form → pass on the live head" "$G1_LIVE" \
+    'gh pr merge 5 -t x -h'
+  # Placeholder-residue fallback: a quoted redirect target makes the $SCAN
+  # residue (whose redirect strip eats the blank AND `--auto`) disagree with the
+  # placeholder residue, so the census keeps the undropped residue. The help
+  # check must still drop flag values there, or `-t -h` passes again.
+  g1_deny "T98 '-t -h' with a quoted redirect (placeholder fallback) reaches the census" "$G1_LIVE" \
+    'gh pr merge 5 --squash -t -h > "merge.log" --auto' "lands KB artifacts at live paths"
+  # An untrusted placeholder residue (_census_dropped != 1) never takes the help
+  # exit: dropping flag values from the $SCAN residue is not safe there. `-b ""`
+  # is a blank in $SCAN, so `-b` eats `-t` and `-h` reads as help, while gh reads
+  # body "" and subject "-h" and merges. A real `-h` there now reaches the
+  # census too (fail closed; gh merges nothing, so the census costs one deny).
+  # (It is denied at the census's head proof: from this command's residues the
+  # hook cannot prove which head lands. Before the fix it exited 0 as help.)
+  g1_deny "T98 '-b \"\" -t -h x\\ y' (untrusted residue) reaches the census" "$G1_LIVE" \
+    'gh pr merge 5 -b "" -t -h x\ y' "cannot prove which head this merge lands"
+  g1_deny "T98 real '-h' with a quoted redirect (untrusted residue) reaches the census" "$G1_LIVE" \
+    'gh pr merge 5 -h > "merge.log" --auto' "lands KB artifacts at live paths"
+  g1_pass "T98 real '-h' with a quoted redirect on the archived head passes the census" "$G1_ARCH" \
+    'gh pr merge 5 -h > "merge.log" --auto'
+}
+
+t99_subst_prefix_rows() {
+  # #13387 R5-2: an UNQUOTED substitution in an assignment value or a launcher argument is one
+  # word to bash and several to the anchor, so the plain copy saw no merge and the gate exited 0.
+  # lib/gh-merge-anchor.sh's gh_merge_subst_copy reads each as one placeholder word. R6-5: in one
+  # process (no self re-run, one census): a plain copy with no merge and a substitution copy with
+  # one → the copy is judged; a copy holding MORE merges than a plain copy that has one → the
+  # multi-merge deny.
+  local multi="more than one gh pr merge invocation in one command; merge one PR per call"
+  g1_deny "T99 GH_TOKEN=\$(gh auth token) gh pr merge 5 reaches the census" "$G1_LIVE" \
+    'GH_TOKEN=$(gh auth token) gh pr merge 5 --squash' "lands KB artifacts at live paths"
+  g1_deny "T99 env GH_TOKEN=\$(gh auth token) gh pr merge 5 reaches the census" "$G1_LIVE" \
+    'env GH_TOKEN=$(gh auth token) gh pr merge 5' "lands KB artifacts at live paths"
+  g1_deny "T99 timeout \$((60)) gh pr merge 5 reaches the census" "$G1_LIVE" \
+    'timeout $((60)) gh pr merge 5' "lands KB artifacts at live paths"
+  # Twin: the archived head passes the census through the same copy.
+  g1_pass "T99 GH_TOKEN=\$(gh auth token) gh pr merge 5 on the archived head passes" "$G1_ARCH" \
+    'GH_TOKEN=$(gh auth token) gh pr merge 5 --squash'
+  # The copy ADDS a merge the plain copy missed: PR 5 alone is clean, the hidden PR 6 is not
+  # censused, so the command is denied (reason=hidden_merge, the multi-merge reason). Both orders.
+  g1_deny "T99 gh pr merge 5 && GH_TOKEN=\$(…) gh pr merge 6 → the hidden second merge denies" "$G1_ARCH" \
+    'gh pr merge 5 --squash && GH_TOKEN=$(gh auth token) gh pr merge 6 --squash' "$multi"
+  g1_deny "T99 GH_TOKEN=\$(…) gh pr merge 5 && gh pr merge 6 → the hidden first merge denies" "$G1_ARCH" \
+    'GH_TOKEN=$(gh auth token) gh pr merge 5 --squash && gh pr merge 6 --squash' "$multi"
+  # The copy cannot CLEAR a deny the plain copy raises: the copy alone is clean (PR 5 archived),
+  # and the plain copy's quoted-subcommand deny still fires.
+  g1_deny "T99 a clean copy does not clear the plain copy's deny" "$G1_ARCH" \
+    "gh pr 'merge' 5 --squash && GH_TOKEN=\$(gh auth token) gh pr merge 5 --squash" \
+    "unparseable gh pr merge spelling"
+  # R6-3: a body is kept only when it holds a `gh … pr merge` in command position, not the
+  # substring `merge`. These bodies hide nothing, so the merge after them is censused.
+  g1_deny "T99 BASE=\$(git merge-base HEAD origin/main) gh pr merge 5 reaches the census" "$G1_LIVE" \
+    'BASE=$(git merge-base HEAD origin/main) gh pr merge 5 --squash' "lands KB artifacts at live paths"
+  g1_deny "T99 GH_TOKEN=\$(<~/.merge_token) gh pr merge 5 reaches the census" "$G1_LIVE" \
+    'GH_TOKEN=$(<~/.merge_token) gh pr merge 5' "lands KB artifacts at live paths"
+  # …while a body that does merge is kept, so it still counts beside a hidden merge.
+  g1_deny "T99 x=\$(gh pr merge 5) && GH_TOKEN=\$(gh auth token) gh pr merge 6 → multi-merge deny" "$G1_ARCH" \
+    'x=$(gh pr merge 5 --squash) && GH_TOKEN=$(gh auth token) gh pr merge 6' "$multi"
+  # R6-6: a repo or host operand holding `$` or a backtick is not parsed, so the merge reaches the
+  # deny arm instead of the proven-foreign exit 0 (an unexpanded host proves nothing foreign). The
+  # rows assert that arm's reason (#13387 R7-10), not any deny.
+  local foreign="cannot prove is this checkout's origin"
+  g1_deny "T99 GH_HOST=\$(…) gh pr merge 5 → not proven foreign, deny" "$G1_ARCH" \
+    'GH_HOST=$(echo h) gh pr merge 5 --squash' "$foreign"
+  g1_deny "T99 GH_REPO=x/\$(…) gh pr merge 5 → not proven foreign, deny" "$G1_ARCH" \
+    'GH_REPO=x/$(echo r) gh pr merge 5 --squash' "$foreign"
+  g1_deny "T99 GH_HOST=\$H gh pr merge 5 → not proven foreign, deny" "$G1_ARCH" \
+    'GH_HOST=$H gh pr merge 5 --squash' "$foreign"
+  g1_deny "T99 GH_REPO=o/\`r\` gh pr merge 5 → not proven foreign, deny" "$G1_ARCH" \
+    'GH_REPO=o/`r` gh pr merge 5 --squash' "$foreign"
+  # R7-6: a `$((...))` whose body holds a merge in command position is kept like a `$(...)` one, so
+  # a fake arithmetic merge cannot cancel a real hidden one in the count.
+  g1_deny "T99 echo \$((gh pr merge 1)); GH_TOKEN=\$(t) gh pr merge 2 → the arithmetic body is kept, hidden merge" \
+    "$G1_ARCH" 'echo $((gh pr merge 1)); GH_TOKEN=$(gh auth token) gh pr merge 2' "reason=hidden_merge"
+  # R7-7: the copy is built from the continuation-joined command, so `$\<newline>(` is a `$(`.
+  g1_deny "T99 GH_TOKEN=\$\\<NL>(gh auth token) gh pr merge 5 reaches the census" "$G1_LIVE" \
+    $'GH_TOKEN=$\\\n(gh auth token) gh pr merge 5 --squash' "lands KB artifacts at live paths"
+  g1_pass "T99 GH_TOKEN=\$\\<NL>(gh auth token) gh pr merge 5 on the archived head passes" "$G1_ARCH" \
+    $'GH_TOKEN=$\\\n(gh auth token) gh pr merge 5 --squash'
+  # Argument parsing beside the one terminator (R7-8): a space follows `merge` in each, so these
+  # pin the PR read from the argument residue, not the terminator (T101 does that).
+  local t8
+  for t8 in 'gh pr merge 5; echo ok' 'gh pr merge 5&&git pull' '(gh pr merge 5)'; do
+    g1_deny "T99 '$t8' → argument parsing reads PR 5, the census runs" "$G1_LIVE" "$t8" "lands KB artifacts at live paths"
+  done
+  # R8-2: the gate reads the continuation-joined command (the lib's gh_merge_join: a
+  # backslash-newline is a continuation only when the backslash is itself unescaped and outside a
+  # comment), so its plain flag and count come from the text the copy is built from.
+  # `echo \<NL>gh pr merge 1` is `echo gh pr merge 1`: PR 2 is the one merge, and it is censused
+  # (no PR 2 here, so the head read denies naming it), not PR 1.
+  g1_deny "T99 echo \\<NL>gh pr merge 1; GH_TOKEN=\$(t) gh pr merge 2 → the joined echo merges nothing, PR 2 censused" \
+    "$G1_ARCH" $'echo \\\ngh pr merge 1; GH_TOKEN=$(gh auth token) gh pr merge 2' "refs/pull/2/head"
+  # `a\\<NL>` is a literal backslash then a separator: PR 5 merges beside the hidden PR 6.
+  g1_deny "T99 echo a\\\\<NL>gh pr merge 5; GH_TOKEN=\$(t) gh pr merge 6 → an escaped backslash is no continuation, hidden merge" \
+    "$G1_ARCH" $'echo a\\\\\ngh pr merge 5; GH_TOKEN=$(gh auth token) gh pr merge 6' "reason=hidden_merge"
+  # A comment ending in a backslash ends at its newline: the merge on the next line is censused.
+  g1_deny "T99 echo x # c\\<NL>gh pr merge 6 → a comment's backslash is no continuation, PR 6 censused" \
+    "$G1_ARCH" $'echo x # c\\\ngh pr merge 6 --squash' "lands KB artifacts at live paths"
+  # A merge split by a continuation is the merge bash runs.
+  g1_deny "T99 gh pr \\<NL>merge 6 → the joined merge is censused" \
+    "$G1_ARCH" $'gh pr \\\nmerge 6 --squash' "lands KB artifacts at live paths"
+  # One census per invocation: the hook never runs itself again (R6-5), and never runs the
+  # command's own substitutions. Counted on PATH shims, not read from the source (R7-10): the
+  # numbered census reads the PR head with exactly one `git ls-remote`, a re-run would read it
+  # twice, and the hook calls no `gh` at all (`$(gh auth token)` stays text).
+  local shim n_ls n_gh
+  shim=$(t99_shims)
+  t99_shim_run "$shim" "$G1_ARCH" 'GH_TOKEN=$(gh auth token) gh pr merge 5 --squash'
+  n_ls=$(grep -c 'ls-remote' "$shim/git.log" 2>/dev/null || true)
+  n_gh=$(grep -c . "$shim/gh.log" 2>/dev/null || true)
+  if [[ "$n_ls" == 1 && "${n_gh:-0}" == 0 ]]; then
+    pass "T99 one census per invocation (1 git ls-remote, 0 gh calls)"
+  else
+    fail "T99 one census per invocation — git ls-remote calls=$n_ls (want 1), gh calls=${n_gh:-0} (want 0)"
+  fi
+  TOTAL=$((TOTAL + 1))
+  # R6-5 / R7-7 speed guard: the copy is built only when the continuation-joined command holds
+  # `$(` — a perl shim logs each run that carries _GH_SUBST_MERGE_RE (only gh_merge_subst_copy
+  # sets it). A plain merge builds no copy; the `$(` and `$\<newline>(` controls do.
+  local row want got
+  for row in 'none|gh pr merge 5 --squash' 'built|GH_TOKEN=$(gh auth token) gh pr merge 5' \
+             $'built|GH_TOKEN=$\\\n(gh auth token) gh pr merge 5'; do
+    want=${row%%|*}
+    t99_shim_run "$shim" "$G1_ARCH" "${row#*|}"
+    got=none; grep -qx subst "$shim/perl.log" 2>/dev/null && got=built
+    if [[ "$got" == "$want" ]]; then
+      pass "T99 '${row#*|}' → substitution copy $got"
+    else
+      fail "T99 '${row#*|}' → substitution copy $got, want $want"
+    fi
+    TOTAL=$((TOTAL + 1))
+  done
+  # R8-2 speed guard: the join's perl runs only for a command holding a backslash-newline (the
+  # shim logs each run carrying _GH_JOIN_REPL, which only gh_merge_join sets).
+  for row in 'none|gh pr merge 5 --squash' $'built|gh pr merge 5 \\\n  --squash'; do
+    want=${row%%|*}
+    t99_shim_run "$shim" "$G1_ARCH" "${row#*|}"
+    got=none; grep -qx join "$shim/perl.log" 2>/dev/null && got=built
+    if [[ "$got" == "$want" ]]; then
+      pass "T99 '${row#*|}' → continuation join $got"
+    else
+      fail "T99 '${row#*|}' → continuation join $got, want $want"
+    fi
+    TOTAL=$((TOTAL + 1))
+  done
+}
+
+# t99_shims: a PATH dir whose git, gh and perl log their calls (git and perl then run the real
+# binary; gh answers nothing). Written with printf, not a heredoc: they log argv and dispatch
+# nothing, so stub-argv-fidelity's heredoc census does not count them. Echoes the dir.
+t99_shims() {
+  local d; d=$(mktemp -d -p "$SUITE_TMP")
+  printf '#!/bin/sh\necho "$*" >> "%s/git.log"\nexec "%s" "$@"\n' "$d" "$(command -v git)" > "$d/git"
+  printf '#!/bin/sh\necho "$*" >> "%s/gh.log"\nexit 0\n' "$d" > "$d/gh"
+  printf '#!/bin/sh\n[ -n "${_GH_SUBST_MERGE_RE+x}" ] && echo subst >> "%s/perl.log"\n[ -n "${_GH_JOIN_REPL+x}" ] && echo join >> "%s/perl.log"\nexec "%s" "$@"\n' \
+    "$d" "$d" "$(command -v perl)" > "$d/perl"
+  chmod +x "$d/git" "$d/gh" "$d/perl"
+  echo "$d"
+}
+# t99_shim_run <shim-dir> <work> <cmd>: one hook run with the shims first on PATH, logs cleared.
+t99_shim_run() {
+  local inc; inc=$(mktemp -d -p "$SUITE_TMP")
+  rm -f "$1/git.log" "$1/gh.log" "$1/perl.log"
+  printf '%s' "$(make_payload "$2" "$3")" | PATH="$1:$PATH" CLAUDECODE='' \
+    SOLEUR_SESSION_STATE_ROOT="$inc/state" INCIDENTS_REPO_ROOT="$inc" "$HOOK" >/dev/null 2>&1 || true
+}
+
+t101_bare_merge_terminators() {
+  # #13387 R7-8, R8-3: one terminator — `merge` then a space, `;`, `&`, `|`, `)`, a redirection
+  # (`<`, `>`) or the end. A BARE merge (the HEAD path) followed straight by one is a merge, so the
+  # live spec dir denies; `gh pr merge-x` and `gh pr merges` are not merges, so the gate stays closed.
+  local tmp work origin incidents cmd inc out rc
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_kb_branch "$tmp" "feat-bare" specdir)
+  assert_fixture_dir "$work"
+  for cmd in 'gh pr merge; echo ok' 'gh pr merge&&git pull' '(gh pr merge)' 'x=$(gh pr merge)' 'gh pr merge>log'; do
+    inc=$(mktemp -d -p "$SUITE_TMP"); rc=0
+    out=$(run_hook "$inc" "$(make_payload "$work" "$cmd")") || rc=$?
+    assert_deny_why "T101 '$cmd' (bare merge, separator next) reaches the census" "$inc" "$out" "$rc" \
+      "lands KB artifacts at live paths"
+  done
+  for cmd in 'gh pr merge-x; echo ok' 'gh pr merges --squash'; do
+    inc=$(mktemp -d -p "$SUITE_TMP"); rc=0
+    out=$(run_hook "$inc" "$(make_payload "$work" "$cmd")") || rc=$?
+    assert_pass "T101 '$cmd' (not a merge) → the gate stays closed" "$inc" "$out" "$rc"
+  done
+  rm -rf "$tmp"
+}
+
+t100_anchor_lib_missing() {
+  # #13387 R5-3, R6-7: a copy of the hook runs from a tmp tree whose lib/ lacks
+  # gh-merge-anchor.sh. On a merge it must exit 0 without a verdict and say so where someone
+  # looks: a bracketed `systemMessage` on stdout naming the remedy (stderr is discarded on exit 0)
+  # and a `degraded` incident row with no command text. On a command that names no merge it
+  # stays silent (no message, no row). Control: the same tree WITH the lib prints no such message.
+  local tmp tree inc out rc msg dec deg snip want="gh-merge-anchor lib missing or sourced before lib/incidents.sh"
+  local work origin incidents
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_kb_branch "$tmp" "feat-nolib" specdir)
+  assert_fixture_dir "$work"
+  tree="$tmp/tree"
+  mkdir -p "$tree/.claude/hooks/lib"
+  cp "$HOOK" "$tree/.claude/hooks/"
+  cp "$SCRIPT_DIR"/lib/*.sh "$tree/.claude/hooks/lib/"
+  local pass_n
+  local cmd
+  # `stale` (#13387 R7-9): the anchor lib still missing AND lib/incidents.sh out of date (no
+  # hook_stand_down): a fixed printf systemMessage names the out-of-date lib.
+  for pass_n in control hidden nonmerge stale; do
+    [[ "$pass_n" == hidden ]] && rm -f "$tree/.claude/hooks/lib/gh-merge-anchor.sh"
+    [[ "$pass_n" == stale ]] && perl -0pi -e 's/^hook_stand_down\(\)/hook_stand_down_gone()/m' \
+      "$tree/.claude/hooks/lib/incidents.sh"
+    cmd="gh pr merge --squash --auto"; [[ "$pass_n" == nonmerge ]] && cmd="git status --short"
+    inc=$(mktemp -d -p "$SUITE_TMP"); rc=0
+    out=$(printf '%s' "$(make_payload "$work" "$cmd")" \
+      | CLAUDECODE='' SOLEUR_SESSION_STATE_ROOT="$inc/state" INCIDENTS_REPO_ROOT="$inc" \
+        bash "$tree/.claude/hooks/ship-kb-archive-gate.sh" 2>/dev/null) || rc=$?
+    msg=$(jq -r '.systemMessage // ""' <<<"$out" 2>/dev/null || true)
+    dec=$(jq -r '.hookSpecificOutput.permissionDecision // ""' <<<"$out" 2>/dev/null || true)
+    deg=$(jq -r 'select(.event_type == "degraded") | .rule_id' "$inc/.claude/.rule-incidents.jsonl" 2>/dev/null || true)
+    snip=$(jq -r 'select(.event_type == "degraded") | .command_snippet' "$inc/.claude/.rule-incidents.jsonl" 2>/dev/null || true)
+    if [[ "$pass_n" == stale ]]; then
+      if [[ "$rc" == 0 && -z "$dec" && "$msg" == "[ship-kb-archive-gate] "*"lib/incidents.sh lacks hook_stand_down (out of date)"* \
+            && "$msg" == *"guards did NOT run"* ]]; then
+        pass "T100d lib hidden + incidents.sh lacks hook_stand_down → printf systemMessage names it"
+      else
+        fail "T100d out-of-date incidents.sh — rc=$rc decision=$dec msg=$msg"
+      fi
+    elif [[ "$pass_n" == nonmerge ]]; then
+      if [[ "$rc" == 0 && -z "$dec" && -z "$msg" && ! -s "$inc/.claude/.rule-incidents.jsonl" ]]; then
+        pass "T100c lib hidden, non-merge command → silent exit 0 (no message, no row)"
+      else
+        fail "T100c lib hidden, non-merge command — rc=$rc decision=$dec msg=$msg degraded=$deg"
+      fi
+    elif [[ "$pass_n" == control ]]; then
+      # The live spec dir denies through the copied tree: the copy is a working hook.
+      if [[ "$rc" == 0 && "$dec" == deny && "$msg" != *"$want"* ]]; then
+        pass "T100a control — the copied tree WITH the lib censuses (deny), no anchor notice"
+      else
+        fail "T100a control — rc=$rc decision=$dec msg=$msg"
+      fi
+    elif [[ "$rc" == 0 && -z "$dec" && "$msg" == "[ship-kb-archive-gate] $want"* && "$msg" == *"guards did NOT run"* \
+            && "$msg" == *"restore"*"from main"* && "$msg" == *"do not merge until the hook runs"* \
+            && "$deg" == "wg-kb-artifacts-archived-in-pr" && -z "$snip" ]]; then
+      pass "T100b lib hidden → exit 0, bracketed systemMessage with the remedy + degraded row (no command), no verdict"
+    else
+      fail "T100b lib hidden — rc=$rc decision=$dec msg=$msg degraded=$deg snippet=$snip"
+    fi
+    TOTAL=$((TOTAL + 1))
+  done
+  rm -rf "$tmp"
+}
+
+t102_hook_input_stand_down() {
+  # #13387 R8-4: lib/hook-input.sh present but out of date (no hook_parse_input). On a merge the
+  # gate stands down through hook_stand_down: exit 0, a bracketed systemMessage naming the helper
+  # and a `degraded` row with no command text. A command that names no merge stays silent, and so
+  # does a payload whose CWD names `merge` while its command does not: the `merge` test reads
+  # only the command. Control: the same tree with the helper censuses (deny).
+  local tmp tree inc out rc msg dec deg snip work origin incidents pass_n cmd cwd
+  local want="lib/hook-input.sh helper missing"
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_kb_branch "$tmp" "feat-nohi" specdir)
+  assert_fixture_dir "$work"
+  tree="$tmp/tree"
+  mkdir -p "$tree/.claude/hooks/lib"
+  cp "$HOOK" "$tree/.claude/hooks/"
+  cp "$SCRIPT_DIR"/lib/*.sh "$tree/.claude/hooks/lib/"
+  for pass_n in control merge nonmerge cwdmerge; do
+    [[ "$pass_n" == merge ]] && perl -0pi -e 's/^hook_parse_input\(\)/hook_parse_input_gone()/m' \
+      "$tree/.claude/hooks/lib/hook-input.sh"
+    cmd="gh pr merge --squash --auto"; cwd="$work"
+    [[ "$pass_n" == nonmerge || "$pass_n" == cwdmerge ]] && cmd="git status --short"
+    [[ "$pass_n" == cwdmerge ]] && cwd="$tmp/merge-wt"
+    inc=$(mktemp -d -p "$SUITE_TMP"); rc=0
+    out=$(printf '%s' "$(make_payload "$cwd" "$cmd")" \
+      | CLAUDECODE='' SOLEUR_SESSION_STATE_ROOT="$inc/state" INCIDENTS_REPO_ROOT="$inc" \
+        bash "$tree/.claude/hooks/ship-kb-archive-gate.sh" 2>/dev/null) || rc=$?
+    msg=$(jq -r '.systemMessage // ""' <<<"$out" 2>/dev/null || true)
+    dec=$(jq -r '.hookSpecificOutput.permissionDecision // ""' <<<"$out" 2>/dev/null || true)
+    deg=$(jq -r 'select(.event_type == "degraded") | .rule_id' "$inc/.claude/.rule-incidents.jsonl" 2>/dev/null || true)
+    snip=$(jq -r 'select(.event_type == "degraded") | .command_snippet' "$inc/.claude/.rule-incidents.jsonl" 2>/dev/null || true)
+    case "$pass_n" in
+      control)
+        if [[ "$rc" == 0 && "$dec" == deny && "$msg" != *"$want"* ]]; then
+          pass "T102a control — the copied tree WITH hook_parse_input censuses (deny)"
+        else
+          fail "T102a control — rc=$rc decision=$dec msg=$msg"
+        fi ;;
+      merge)
+        if [[ "$rc" == 0 && -z "$dec" && "$msg" == "[ship-kb-archive-gate] $want"* && "$msg" == *"guards did NOT run"* \
+              && "$deg" == "wg-kb-artifacts-archived-in-pr" && -z "$snip" ]]; then
+          pass "T102b hook_parse_input missing, a merge → systemMessage + degraded row (no command), no verdict"
+        else
+          fail "T102b hook_parse_input missing, a merge — rc=$rc decision=$dec msg=$msg degraded=$deg snippet=$snip"
+        fi ;;
+      *)
+        if [[ "$rc" == 0 && -z "$dec" && -z "$msg" && ! -s "$inc/.claude/.rule-incidents.jsonl" ]]; then
+          pass "T102 hook_parse_input missing, $pass_n (no merge in the command) → silent exit 0"
+        else
+          fail "T102 hook_parse_input missing, $pass_n — rc=$rc decision=$dec msg=$msg degraded=$deg"
+        fi ;;
+    esac
+    TOTAL=$((TOTAL + 1))
+  done
+  rm -rf "$tmp"
+}
+
 t93_net_timeouts() {
   # The census network reads are bounded: a hung origin times out into the
   # deny instead of holding the hook (a killed hook lets the merge through).
@@ -1767,7 +2163,9 @@ t93_net_timeouts() {
   read -r kill bound <<< "$to_lines"
   # Worst case on the PR-number path: two reads succeed just under the bound,
   # the third is killed (a timed-out read denies at once, so three timeouts
-  # cannot chain): 3 x bound + kill. Budget 60 s, a conservative figure —
+  # cannot chain): 3 x bound + kill. That is ONE census per invocation: the
+  # hook never re-runs itself (a substitution copy is judged in the same
+  # process, #13387 R6-5; T99 pins the absence of a self re-run). Budget 60 s, a conservative figure —
   # settings.json sets no timeout for this hook, and a longer harness default
   # only adds margin. Both lines at 20 s (62) red this row; one line changed
   # alone reds the agreement check above.
@@ -1872,6 +2270,84 @@ t96_assert_pass_control() {
 
 # --- registration + parity (integration) -----------------------------------
 
+# t103_tree <tree> <variant> — a COPY of the hook dir (the live lib/sh-tok.pl is never edited) whose
+# tokenizer fails per variant: intact (control), strip / repos (that one mode exits 7, the other
+# runs), nocompile (a syntax error: every mode exits non-zero). FATAL when the break did not take.
+t103_tree() {
+  local tree="$1" variant="$2" pl
+  assert_fixture_dir "$tree"
+  mkdir -p "$tree/.claude/hooks/lib"
+  cp "$HOOK" "$tree/.claude/hooks/"
+  cp "$SCRIPT_DIR"/lib/*.sh "$tree/.claude/hooks/lib/"
+  cp "$SCRIPT_DIR"/lib/sh-tok.pl "$tree/.claude/hooks/lib/"
+  pl="$tree/.claude/hooks/lib/sh-tok.pl"
+  case "$variant" in
+    strip|repos)
+      V="$variant" perl -0pi -e 's/^(my \$mode = shift\(\@ARGV\) \/\/ "gate";\n)/$1exit 7 if \$mode eq "$ENV{V}";\n/m' "$pl"
+      grep -qxF "exit 7 if \$mode eq \"$variant\";" "$pl" \
+        || { echo "FATAL: t103_tree: the $variant-mode break did not apply to $pl" >&2; exit 2; } ;;
+    nocompile)
+      printf 'sub {{{\n' >> "$pl"
+      ! perl -c "$pl" >/dev/null 2>&1 || { echo "FATAL: t103_tree: $pl still compiles" >&2; exit 2; } ;;
+  esac
+}
+
+# t103_hook <tree> <incidents> <payload> [VAR=value ...] — run_hook against a copied tree, with
+# GH_REPO/GH_HOST cleared from the ambient env first (a row sets the ones it names).
+t103_hook() {
+  local tree="$1" inc="$2" payload="$3"; shift 3
+  printf '%s' "$payload" | env -u GH_REPO -u GH_HOST "$@" CLAUDECODE='' SOLEUR_SESSION_STATE_ROOT="$inc/state" \
+    INCIDENTS_REPO_ROOT="$inc" bash "$tree/.claude/hooks/ship-kb-archive-gate.sh" 2>/dev/null
+}
+
+t103_tokenizer_failure_rows() {
+  # A -R the tokenizer cannot read or strip is a DENY naming the tokenizer, never a flag-only
+  # residue: before the fix the `-R` sentinel read flag-only (`_pos_scan` skips `-` tokens), so
+  # the merge took the HEAD path (exit 0 on main; the wrong head on a reviewer branch), and a
+  # failing `repos` mode let a GH_REPO/GH_HOST operand alone prove the pointer set same-repo or
+  # foreign. PR 5's head carries a live spec dir (the T13 shape), so the intact control denies on
+  # the KB census and each failure row must deny on the tokenizer instead.
+  local tmp work origin incidents slug="fixture-org/fixture-repo" url="git@github.com:fixture-org/fixture-repo.git"
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_kb_branch "$tmp" "feat-tokfail" specdir)
+  assert_fixture_dir "$work"
+  git -C "$work" remote set-url origin "$url"
+  git -C "$work" config url."$origin".insteadOf "$url"
+  git -C "$work" push -q origin feat-tokfail:refs/pull/5/head
+  git -C "$work" checkout -q main
+  local v
+  for v in intact strip repos nocompile; do t103_tree "$tmp/tree-$v" "$v"; done
+  local why_tail="so the hook cannot read or remove the -R/--repo operand; a -R naming this checkout's origin is redundant — drop it and re-issue 'gh pr merge <N>'. Diagnose with: perl -c .claude/hooks/lib/sh-tok.pl"
+  local inc out rc pl
+  # args: <row name> <tree variant> <want substring> <command> [VAR=value ...]
+  _t103_row() {
+    local name="$1" variant="$2" want="$3" cmd="$4"; shift 4
+    inc=$(mktemp -d -p "$SUITE_TMP"); rc=0
+    out=$(t103_hook "$tmp/tree-$variant" "$inc" "$(make_payload "$work" "$cmd")" "$@") || rc=$?
+    assert_deny_why "$name" "$inc" "$out" "$rc" "$want"
+  }
+  _t103_pl() { printf '%s/sh-tok.pl' "$(cd "$tmp/tree-$1/.claude/hooks/lib" && pwd -P)"; }
+  _t103_row "T103 control: intact tokenizer, -R same on main -> the PR head's KB census denies" intact \
+    "archive them inside the PR" "gh pr merge 5 -R $slug"
+  _t103_row "T103a strip mode fails, -R same on main -> deny names the tokenizer" strip \
+    "the -R tokenizer failed (perl $(_t103_pl strip) strip exited 7), $why_tail" "gh pr merge 5 -R $slug"
+  _t103_row "T103c every mode fails, GH_REPO=same + -R same -> deny (env operand alone proves nothing)" nocompile \
+    "the -R tokenizer failed (perl $(_t103_pl nocompile) strip exited 255), $why_tail" "gh pr merge 5 -R $slug" \
+    GH_REPO="$slug"
+  _t103_row "T103d every mode fails, GH_HOST=github.com prefix + -R same -> deny" nocompile \
+    "the -R tokenizer failed (perl $(_t103_pl nocompile) strip exited 255), $why_tail" \
+    "GH_HOST=github.com gh pr merge 5 -R $slug"
+  _t103_row "T103e repos mode fails, GH_REPO=foreign + -R same -> deny, not the proven-foreign exit" repos \
+    "the -R tokenizer failed (perl $(_t103_pl repos) repos exited 7), $why_tail" "gh pr merge 5 -R $slug" \
+    GH_REPO="other-org/other-repo"
+  # (b) a reviewer branch off main: the HEAD path would census THIS branch, not PR 5's head.
+  git -C "$work" checkout -q -b reviewer main
+  _t103_row "T103b strip mode fails, -R same on a reviewer branch -> deny, not the wrong head" strip \
+    "the -R tokenizer failed (perl $(_t103_pl strip) strip exited 7), $why_tail" "gh pr merge 5 -R $slug"
+  unset -f _t103_row _t103_pl
+  rm -rf "$tmp"
+}
+
 t40_settings_registration() {
   local settings="$REPO_ROOT/.claude/settings.json"
   if [[ ! -f "$settings" ]] || ! grep -q "ship-kb-archive-gate.sh" "$settings"; then
@@ -1923,13 +2399,23 @@ t43_resolver_parity() {
   # source, body for body (a presence grep cannot see drift).
   local src="$REPO_ROOT/.claude/hooks/pre-merge-rebase.sh"
   local fn ok=1
-  for fn in _repo_url_parts _repo_flag_operands _repo_env_operands _repo_pointers_same_repo _strip_repo_flags; do
+  # `_sh_tok` and its two globals are the tokenizer the copied helpers run; only
+  # `_sh_tok_warn` (label + refusal sentence) is unpinned.
+  for fn in _repo_url_parts _repo_flag_operands _repo_env_operands _repo_pointers_same_repo _strip_repo_flags _sh_tok; do
     local a b
     a=$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{" {on=1} on{print} on&&/^}/{exit}' "$src")
     b=$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{" {on=1} on{print} on&&/^}/{exit}' "$HOOK")
     if [[ -z "$a" || -z "$b" || "$a" != "$b" ]]; then
       ok=0
       echo "  parity FAIL: $fn body differs from pre-merge-rebase.sh (or missing)"
+    fi
+  done
+  local re
+  for re in '^_SH_TOK_PL=' '^_SH_PERL='; do
+    a=$(grep -E "$re" "$src" || true); b=$(grep -E "$re" "$HOOK" || true)
+    if [[ -z "$a" || -z "$b" || "$a" != "$b" ]]; then
+      ok=0
+      echo "  parity FAIL: the $re line differs from pre-merge-rebase.sh (or missing)"
     fi
   done
   if [[ "$ok" == "1" ]]; then
@@ -2035,6 +2521,13 @@ t93_net_timeouts
 t94_nameref_spellings
 t95_deny_reason_text
 t96_assert_pass_control
+t97_body_file_spellings
+t98_help_flag_value
+t99_subst_prefix_rows
+t100_anchor_lib_missing
+t101_bare_merge_terminators
+t102_hook_input_stand_down
+t103_tokenizer_failure_rows
 
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
@@ -2053,10 +2546,27 @@ echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 # tail + third copy + 2 leads + PR 5/6 pair + literal-sha pair), T92 20 (12
 # short spellings + 4 long `=` + 2 --match-head-commit + 2 twins), T93 3,
 # T94 9, T95 4; T96 is a control reported outside the counters. T93 +1
-# budget row (3 x bound + kill < 60 s). The floor
-# is the exact measured total (215) — a dropped row is a FATAL, not a quiet
-# shrink.
-MIN_ASSERTIONS=215
+# budget row (3 x bound + kill < 60 s). #13373 adds T97 34 (28 spelling
+# matrix rows + harness + 2 quoted-body + 2 real-second-positional + the
+# row-count pin). #13387 adds T98 9 (3 flag-value `-h` denies, archived
+# and real-help twins, placeholder-fallback deny, the untrusted-residue
+# `-b ""` deny, and the untrusted-residue real `-h` deny + archived twin).
+# #13387 R5-2/R5-3 add T99 6 (3 substitution-prefix denies, the archived
+# twin, the hidden second merge, the no-clear row) and T100 2 (lib-hidden
+# control + row). #13387 R6-3/R6-5/R6-6/R6-7 add T99 9 (the hidden first
+# merge, 2 `merge`-naming bodies, the kept merging body, 4 unparsed pointer
+# operands, the no-self-re-run pin) and T100 1 (non-merge command silent).
+# #13387 R7-6 to R7-10 add T99 9 (the kept arithmetic body, the `$\<NL>(`
+# deny and archived twin, 3 terminator rows, 3 perl-shim copy rows; the
+# no-self-re-run pin is now a shim count, same row), T100 1 (out-of-date
+# incidents.sh) and T101 6 (4 bare-merge terminator denies, 2 non-merge
+# passes). #13387 R8-2 to R8-4 add T99 6 (the joined-echo and escaped-
+# backslash rows, the comment-backslash and split-merge rows, 2 join speed
+# rows), T101 1 (`gh pr merge>log`) and T102 4 (hook_parse_input missing:
+# control, merge, non-merge, cwd-names-merge). PR #13709 adds T103 6 (the
+# intact-tokenizer control + 5 tokenizer-failure denies). The floor is the
+# exact measured total (312) — a dropped row is a FATAL, not a quiet shrink.
+MIN_ASSERTIONS=312
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] vacuity floor: only %d assertions ran (floor %d) — the suite did not execute\n' "$TOTAL" "$MIN_ASSERTIONS" >&2
   exit 1

@@ -47,6 +47,9 @@ re_evaluation_triggers:
   - "Any request-driven row on web-2 while its pool weight is 0. A row on account delete, repo disconnect, sign-in callback or /api/workspace: disable the load balancer, then CLO and CTO rulings. Any other row: CLO re-evaluation, plus the D28 redeploy cure if that workspace is later deleted. Bound as an alert on #13352; until then a scheduled automated query (ruling D32)."
   - "Any account deletion while a web host other than the one that runs it holds, or may hold, a working copy of that workspace. Interim cure: redeploy that host; no SSH (ruling D28, #13364)."
   - "Any prd account not classified owner, alias or team member (#12983 re-ruling, comment 7342716040)."
+addendum_2026_12_07: "PR #13664 (docs PR-A; conditioned on merge): Finding B (D28) / #13364 discharged; DPD §10.3(b) L2 + #13311 7-location claim sweep; CPO C3 dialog & T&C §14.1b confirmed; #13350, #13351, #13352, #13365, #13366, #13388, #13389, #13390, #13418, #13419, #13453 stay open."
+addendum_2026_12_07_pr_b: "PR #13678 (docs PR-B; conditioned on merge): #13366 (PA-36 (h) / D33 / D37 DSAR export completeness) & #13390 (0-population re-offer) discharged; CLO L4 + 2026-12-06 Art. 12(3) sentence across all 6 copies + sibling sweep; CTO failed-email Sentry mirror; #13350, #13351, #13352, #13365, #13388, #13389, #13418, #13419, #13453 stay open."
+addendum_2026_12_08_pr_c: "PR #13704 (docs PR-C; conditioned on merge): Finding A (D27 / D38 / CLO L3 / L7) & #13365 discharged; 2026-12-counsel-review-13311.md trigger #3 discharged (external-counsel trigger #1 stays OPEN/armed); PR-3a (#13677) + PR-3b (#13701, 8971711fe3, run 47941271063) verified live on both web-1 & web-2; Hetzner snapshots=0/backups=0 read & inflight-checkpoint.ts local-only CLO Art. 4(12)/33/34 no-breach determination recorded; web_host.container_writable_layer converted to mechanism:luks via bind_mounted_onto (R-PR3C-LEDGER-LUKS, live_coverage_floor=4); FINDING_ISSUES=(13364 13365) now both CLOSED; #13350, #13351, #13352, #13388, #13389, #13418, #13419, #13453 stay open."
 ---
 
 # Counsel review audit — #13173 / PR #13348 (web-2's November 2026 serving and the live git-data store)
@@ -406,3 +409,288 @@ D9, D15 and D23(b) by D31; D16, D17, D22 and D26 by D36 (D22's triggers also by 
 **Disposition: DISCHARGED**, on the condition that the D37-D39 edits land in PR #13348 exactly as ruled, the five legal gates and the SHA re-pin are green, and a prose re-read confirms the published text says what the code does. If any of those fails, this attestation is void and the gate re-runs.
 
 **Open conditions:** #13350 (PA-36 (f)/(g)/(h) re-run, class (ii) LIA, Q1-Q4), #13351 (pre-dispatch conditions and their enforcement), #13352 (trigger binding), #13364 (cross-host deletion, the 2026-11-18 window read, T&C §14.1b and the dialog), #13365 (`WORKTREE_ROOT` onto LUKS, root-disk residue end events), #13366 (export completeness; not discharged by the disclosure). External counsel is not advised now (D31).
+
+## Addendum — 2026-12-02 (PR #13387; #13364, #13365, #13366)
+
+*Appended after the attestation above; nothing above is edited. This addendum takes effect on the merge
+of PR #13387 and is void if that PR does not merge. The rulings it applies are the CLO agent's L1-L7 of
+2026-12-02 and its re-confirmation after CTO B-3, recorded in
+`knowledge-base/project/specs/archive/20261203-180622-feat-one-shot-web2-followups-erasure-export-ship-guards/decision-challenges.md`
+(the spec directory is archived at ship).*
+
+**Finding A extension: session transcripts and the export temp copy (CLO L3, L7).** Finding A named the
+working copy under `WORKTREE_ROOT`. Two more kinds of tenant content sit in the same container writable
+layer on each web host's root disk, which is not LUKS-encrypted:
+
+- **Session transcripts** ("the record the agent keeps to resume a conversation"): the CLI writes them
+  under `$HOME/.claude/projects` (`sessionTranscriptDirs` in
+  `apps/web-platform/server/agent-runner-sandbox-config.ts`), and `$HOME` has never been bound to a
+  volume. `<T0>` was derived from `git log` of `apps/web-platform/infra/ci-deploy.sh`,
+  `apps/web-platform/Dockerfile` and `apps/web-platform/server/agent-env.ts`: no revision of the production
+  `docker run` binds `$HOME`, `$HOME/.claude` or `CLAUDE_CONFIG_DIR` (the only `/home/soleur` bind ever
+  present was `/mnt/data:/home/soleur/data`, introduced by #825 and removed with the Telegram bridge by #1586),
+  and the agent subprocess has received the container `HOME` since the web platform MVP (commit
+  `5b8e24206c`, 2026-03-18; the allowlist kept `HOME` from #872, 2026-03-20). `<T0>` is therefore
+  **2026-03-18**, the earliest date the code could have written a transcript, not a measured first write.
+  This window is wider than Finding A's (2026-11-05): before the git-data cutover the transcripts were
+  also outside the LUKS volume while the published text described workspace data as LUKS-encrypted.
+  The public text is corrected in present tense in PR #13387 (DPD 4.2 and 6.4, Privacy Policy 5.7 and
+  11, GDPR Policy 2.2), with no revert of any December 2 qualification.
+- **The DSAR export temp copy**: from PR #13387, an export prepared from the repository store
+  materializes the workspace files into `<WORKTREE_ROOT>/.dsar-export-<workspace_id>-<uuid>` (mode 0700),
+  removed in a `finally`, by a stale-dir reaper within 2 hours, and on account deletion; log lines carry
+  the workspace hash prefix, never the path (CLO L7 (a)-(d) and the re-confirmation). The L7 sentence is
+  added in the same places.
+
+The same Art. 32 and Art. 5(1)(a) disclosure-accuracy characterisation applies: no Art. 4(12) breach, no
+Art. 33 notification, no Art. 34 communication. One encryption-posture `plaintext-exception` row
+(`web_host.container_writable_layer`, tracking #13365, expires 2027-03-01) records all three kinds of
+content. The cure for all three is #13365 (PR-3: bind a per-generation directory on the LUKS volume
+onto `WORKTREE_ROOT`, with the transcripts moved alongside); the public revert (CLO L3) is a later docs
+PR after PR-3's deploy evidence on both hosts. Runbook condition (c) widens finding A to name session
+transcripts and the export temp copy.
+
+**#13364 disposition path (Finding B).** PR #13387 adds a per-host erasure ledger (migration
+`195_workspace_tree_erasure_ledger`: one request row per deletion, one confirmation row per web host),
+an in-process reconciler on every web host that reaps the working copy, its move-aside siblings, the
+session transcripts and the export temp dirs once the owner is proven gone, and a report-only orphan
+sweep that removes nothing. The ledger disclosure (CLO L1) lands in the same PR: DPD 10.3(k), Privacy
+Policy 4.16, GDPR Policy 3.18, 8.4, 9 and 10(14), and Art. 30 PA-39 (c), (d), (f), (g). Binding condition
+added by the CLO re-ruling: a web host leaves the roster only after a destruction record for its disk
+is filed. **Finding B is not discharged by the merge.** The DPD 10.3(b) qualification stays until the
+five L2 conditions are met (merge; reconciler lines from the merged build for `soleur-web-1` and
+`soleur-web-2` in Better Stack; transcript reaping; the D39 read recorded on #13364; the orphan-sweep
+count recorded on #13364), and is then reverted in docs PR-A with the CLO-drafted L2 text. If the sweep
+count is above 0, #13364 stays open until the reap authorized on #13388 runs and a count-only
+destruction record is filed. PR #13387 references #13364 and does not close it.
+
+**#13366 disposition path.** PR #13387 makes the export read the local working copy only when this
+host holds every live lease, and otherwise build it from the repository store's worktree heads; a store
+that cannot be read fails the job with `workspace_source_unavailable` (no partial archive, a Sentry
+event and an email) rather than completing silently without workspace files. The DPD 5.3(a), Privacy
+Policy 8.1 and GDPR Policy 5.3 qualifications stay until the fix is live on both hosts; the CLO L4
+replacement is then applied in docs PR-B, with the clause on an unreadable store re-worded by the CLO
+to match the fail-the-job behaviour. The count-only read of earlier exports with no workspace files is
+recorded on #13366; the re-offer of a complete export to affected accounts is an operator act tracked
+on #13390. PR #13387 references #13366 and does not close it.
+
+**Still open after this addendum:** #13350, #13351 (enforced in part by the R5 gate in PR #13387; the
+dispatch stays an operator authorization), #13352, #13364, #13365, #13366, #13388, #13389, #13390.
+
+*Recorded 2026-12-02 by the work phase of PR #13387 from the CLO agent's rulings; not a new attestation.
+The ship Counsel-Review gate re-reads it.*
+
+### Ship-time attestation — 2026-12-03
+
+**Verdict: DISCHARGED, with two in-PR conditions.** The CLO agent read the PR #13387 legal diff
+(Privacy Policy, GDPR Policy and DPD, canonical and mirror; Art. 30 PA-39, PA-36 and PA-2 and Register
+Maintenance item 18; compliance posture; DPA template). It checked that prose against migrations `195`,
+`196` and `197` (`record_workspace_tree_erasure_request`, `list_workspace_tree_erasure_open`,
+`finalize_workspace_tree_erasure`, `workspace_tree_erasure_owner_gone`,
+`revoke_invitations_and_read_members`, the `retained_reason` column and the LAWFUL_BASIS lines),
+`deleteAccount` in `server/account-delete.ts` (steps 1.2, 1.3 and 3.0, the logo purge gated on
+`membersRemain`, the fail-closed refusals), `reapIfOwnerGone` in `server/workspace-tree-erasure-reconciler.ts`,
+the report-only `server/workspace-tree-orphan-sweep.ts`, `resolveDsarWorkspaceSource`,
+`storeDisabledVerdict`, `DSAR_EXPORT_TEMP_MAX_AGE_MS` plus `DSAR_EXPORT_TEMP_REAPER_INTERVAL_MS` (together
+2 hours) in `server/dsar-workspace-source.ts`, `renderDsarExportReadme` and `dsarFailureReasonFor` in
+`server/dsar-export.ts`, the `workspace_source_unavailable` email copy in `server/notifications.ts`,
+`isIntendedInvitee` on the accept-invite route ("no one can accept it"), and the replacement-owner
+promotion of migration `081` (PP "one of them becomes its Owner"). The CLO agent found no misstatement of
+the implementation, no missing disclosure and no lawful-basis gap beyond what Register Maintenance item 18
+already holds open. The drift-baseline, scope-block and SHA-pin gates exit 0. The "Since December 3, 2026"
+phrases agree between canonical and mirror.
+
+**In-PR conditions.** (1) The PR merges on 2026-12-03 UTC. If it does not, every "Since December 3, 2026"
+and "(added/qualified December 3, 2026" phrase, plus each `**Last Updated:**` date, is re-dated to the
+actual merge date before merge. The SHA pin is then re-pinned. (2) The deploy of the merged build follows
+the merge on the same day. If it does not, the behaviour-start date is re-dated to the deploy date in a
+follow-up docs PR.
+
+**Observation (non-blocking, P3).** `mark_workspace_tree_erasure_done` does not check
+`retained_reason`. Suppose a host reaps before a late member joins, but writes its confirmation row only
+after `finalize_workspace_tree_erasure` has marked the request retained. In that sub-second race, that row
+is also kept with the retained request. The published sentence, "confirmation records … written before
+the request was marked as kept", does not list that row. The row's fields are already disclosed and the
+window is sub-second, so this is not a misstatement that blocks the merge. It is closed in code by a
+follow-up that makes the RPC refuse a retained request, not by changing the text.
+
+*Recorded 2026-12-03 by the CLO agent as the v1 internal counsel-review attestation for PR #13387; the
+operator keeps an optional veto. External re-review follows this audit's frontmatter re-evaluation
+triggers.*
+
+**Ship-time addendum — 2026-12-03 (delta review).** The legal-compliance-auditor seat found 13 inline
+annotations per copy that the PR adds but still dated December 2, 2026 (`(qualified … ref #13365)`,
+`(added … ref #13366)` and `(added December 2, 2026, rewritten December 3, 2026, ref #13387)`). None of that
+text was ever published on December 2, so each now reads December 3, 2026, in `docs/legal/` and
+`plugins/soleur/docs/pages/legal/`, and `legal-doc-shas.ts` is re-pinned. Condition (1) above therefore
+covers every "Since December 3, 2026" phrase, every inline "(added …" or "(qualified … December 3, 2026,
+ref #13365, #13366 or #13387)" annotation, and each `**Last Updated:**` date, in both copies. The
+pre-existing `ref #13173` annotations dated December 2 are unchanged: they were published that day.
+
+**Merge-date addendum — 2026-12-04 (condition (1) applied).** The PR did not merge on 2026-12-03 UTC: CI on
+the armed head (98d9fb3f30, CI run started 21:26 UTC) failed late on 2026-12-03 UTC. Under condition (1), every date phrase that this PR adds
+and that read December 3, 2026 now reads December 4, 2026, in both `docs/legal/` and
+`plugins/soleur/docs/pages/legal/`: each "Since …" phrase, each inline "(added …" or "(qualified …" annotation
+with ref #13365, #13366 or #13387, and each `**Last Updated:**` date. `legal-doc-shas.ts` is re-pinned. The
+one line left at December 3 in each copy is the `**Amended:** December 3, 2026` notice for hosted semantic
+search (#13311), which `main` published that day; this PR does not change it. Condition (2), a same-day
+deploy, now means December 4, 2026 UTC. If the merge slips again, apply condition (1) again before merging.
+
+---
+
+## Addendum — 2026-12-07 (PR #13664; docs PR-A — Finding B / #13364 discharge)
+
+**Conditioned on the merge of PR #13664.** Every discharge, status change, and publication record in this addendum fires on the merge of PR #13664 (closing #13364). If PR #13664 closes unmerged, this addendum is void. Existing frontmatter keys and all sections above remain verbatim as the signed historical record.
+
+### 1. Preconditions verified for Finding B (D28) / #13364 discharge
+
+1. **PR #13387 merged and deployed:** `8301f2a57f364ca0f2d6193f0532bffe673a146c` merged `2026-12-04T14:57:05Z` and deployed to both `soleur-web-1` and `soleur-web-2` on **December 4, 2026** (release run `47359980662`; migrations 195, 196, 197 applied; `/health` serving `8301f2a57f`).
+2. **Live reconciler healthy on both hosts:** `workspace-tree-erasure-status.sh --since 20m --build 8301f2a57f364ca0f2d6193f0532bffe673a146c` returned `RECONCILER_OK open=0 failed=0 oldest_open_age_s=0` on both `soleur-web-1` and `soleur-web-2` (`#13364` `issuecomment-7415848146`, 2026-12-04).
+3. **Reconciler cadence & reap scope verified in code:** `startWorkspaceTreeErasureReconciler` (`apps/web-platform/server/workspace-tree-erasure-reconciler.ts`) runs an immediate tick at startup and every `RECONCILER_INTERVAL_MS` (5 minutes), calling `reapIfOwnerGone` → `reapWorkspaceTenantArtifacts` (`apps/web-platform/server/workspace.ts`), removing `WORKSPACES_ROOT` and `WORKTREE_ROOT` working copies (evicting any in-memory semantic index via `abortAndEvictWorkspaceSemanticIndex`), tenant-scoped `<id>.orphaned-<digits>` siblings (matched strictly via `isOrphanOf`), CLI session transcripts (`transcriptTargets` / `sessionTranscriptDirs` / `claudeProjectSlug`, including `<slug>-*` and `<slug>.orphaned-<digits>` siblings via `isOrphanOf`), and `.dsar-export-<id>-<uuid>` temp directories.
+4. **D39 read recorded:** `#13364` `issuecomment-7385909007` — first completed production swap on `soleur-web-2` at `2026-11-18T16:07:28Z`, closing the `2026-11-18T12:44:04Z`–`14:08:06Z` window.
+5. **Report-only orphan-sweep count recorded (`owner_gone=0`):** `#13364` `issuecomment-7415848146` (December 4, 2026) — `owner_gone=0, errors=0` across all four roots (`web-1 workspaces: scanned=10`, `web-1 worktree: 0`, `web-2 workspaces: 0`, `web-2 worktree: 0`). Because `owner_gone=0`, `#13364` does not wait on `#13388`.
+6. **AC-P5 Sentry rule closed:** `#13559` (`dsar_workspace_source_unavailable`) closed via PR `#13561` (merged 2026-12-06).
+
+### 2. Scope discharged on merge of PR #13664
+
+- **Finding B (D28) and `#13364`:** discharged and closed (`Closes #13364` in PR `#13664` body). Also satisfies the `#13364` limb of `FINDING_ISSUES` in `scripts/cf-lb-predispatch-audit-check.sh` (conjunctive with `#13365`; see §3 under `#13351`).
+- **D39 window (`2026-11-18T12:44:04Z`–`14:08:06Z`):** closed by the recorded `2026-11-18T16:07:28Z` swap.
+- **Published legal disclosures & register (canonical + Eleventy mirrors + `LEGAL_DOC_SHAS` re-pin):**
+  - DPD §10.3(b) L2 replacement (cross-host deletion since December 4, 2026, 5-minute + startup cadence, CTO B-3 pending/confirmation wording matching §10.3(k), co-member cross-reference, non-overwrite reality while `#13365` is open, anchored November 5–December 4 working-copy window and March 18–December 4 conversation-resume-record window, December 4 count=0 directory check).
+  - Claim sweep across all 7 sibling December 3, 2026 `#13311` / `#13364` hosted KB semantic search single-host clauses (DPD §10.3(b) & §2.3(ak), Privacy Policy §4.7 & §7, GDPR Policy §3.7 & §8.4, canonical + mirrors, plus append-only `Superseded` marker under Art. 30 PA-2), distinguishing cross-host account deletion from host-local whole-workspace deletion outside account deletion (`deleteWorkspace`). Discharges trigger 4 of `knowledge-base/legal/audits/2026-12-counsel-review-13311.md` without modifying that signed record.
+- **Delete Account dialog (CPO C3 / CLO re-confirmation (4)) and T&C §14.1b:** re-read and confirmed accurate with no edit required (`TC_VERSION` remains `2.6.1`, `TC_DOCUMENT_SHA` untouched; co-member dialog/tool/login copy stays tracked on `#13419`).
+
+### 3. Scope that stays OPEN (NOT discharged by PR #13664)
+
+- `#13350` (PA-36 `(f)` retention, class (ii) LIA, `(g)`/`(h)` re-run, Q1–Q4)
+- `#13351` (web-2 pool / weight-gate / operational follow-up — operational note: `scripts/cf-lb-predispatch-audit-check.sh` evaluates `FINDING_ISSUES=(13364 13365)` conjunctively, so while `#13365` stays OPEN, any `cf-lb-overlay.yml mode=serve` pre-dispatch audit must still carry `finding_b: "accepted-for-dispatch; interim_cure: D28"` and a non-empty `d39_read:` as a mechanical form requirement to avoid refusing and spending the single-use audit path, even though Finding B itself is discharged on merge of PR `#13664`)
+- `#13352` (web-2 weight-0 request-driven row alert instrument and D32 triggers — `#13364` limb superseded in `compliance-posture.md`, row remains OPEN)
+- `#13365` (working copies and agent conversation-resume records on each web server's unencrypted system disk; non-overwrite on delete)
+- `#13366` (DSAR export working-copy/completeness follow-up and docs PR-B when preconditions are met)
+- `#13388` (orphan-sweep live reap arm, once enabled/needed)
+- `#13389` (follow-up from PR `#13387`)
+- `#13390` (follow-up from PR `#13387`)
+- `#13418` (erasure when the last remaining member of a shared workspace leaves)
+- `#13419` (shared-workspace / co-member copy in Delete Account dialog, `account_delete_initiate`, and login notice — invitations OFF in production)
+- `#13453` (`accept_workspace_invitation` RPC intended-invitee check when invitee email is NULL + revocation at anonymisation)
+- **Permanent CLO condition (unchanged):** removing a serving web host from `SOLEUR_HOST_ROSTER` / the serving fleet requires an Art. 5(2) destruction/decommission record before retirement.
+
+### 4. Ship-time attestation
+
+**Verdict: DISCHARGED, conditioned on the merge of PR `#13664` and Merge-Date Condition (1) below.** On `2026-12-07` UTC, the `soleur:legal:clo` agent audited the full `origin/main...HEAD` diff on PR `#13664` (`ae2e8a357b`, docs PR-A, closing `#13364`; `brand_survival_threshold: single-user incident`) across all 10 changed legal, SHA-pin, register, posture, and audit files: `docs/legal/{data-protection-disclosure,privacy-policy,gdpr-policy}.md`, their Eleventy mirrors in `plugins/soleur/docs/pages/legal/`, `apps/web-platform/lib/legal/legal-doc-shas.ts`, `knowledge-base/legal/article-30-register.md`, `knowledge-base/legal/compliance-posture.md`, and this file.
+
+- **Code and disclosure accuracy verified:** Every statement across DPD §10.3(b) and §2.3(ak), Privacy Policy §4.7 and §7, GDPR Policy §3.7 and §8.4 (canonical and mirror), Art. 30 PA-2, `compliance-posture.md`, and Addendum §§1–3 above checks accurately against the implementing code in the worktree: `RECONCILER_INTERVAL_MS` (5 minutes), `startWorkspaceTreeErasureReconciler` (immediate startup tick plus interval), `reapIfOwnerGone`, and `finalizeWorkspaceTreeErasure` in `apps/web-platform/server/workspace-tree-erasure-reconciler.ts`; `reapWorkspaceTenantArtifacts`, `deleteWorkspace` (`reapWorkspace` with `tenantArtifacts: false`), `isOrphanOf`, `isDsarExportTempOf`, `transcriptTargets`, `sessionTranscriptDirs`, `claudeProjectSlug`, and `abortAndEvictWorkspaceSemanticIndex` in `apps/web-platform/server/workspace.ts`; `deleteAccount` (`recordWorkspaceTreeErasureRequestWithRetry` and `reapWorkspaceTenantArtifacts`) in `apps/web-platform/server/account-delete.ts`; `runOrphanSweep`, `ORPHAN_MIN_AGE_MS` (1 hour), and `UUID_RE` in `apps/web-platform/server/workspace-tree-orphan-sweep.ts`; `loadHostRoster` (`SOLEUR_HOST_ROSTER`) in `apps/web-platform/server/host-roster.ts`; and `FINDING_ISSUES=(13364 13365)` in `scripts/cf-lb-predispatch-audit-check.sh`.
+- **Preconditions and rulings satisfied verbatim:** All five CLO L2 preconditions on `#13364`, AC-P5 (`#13559`, closed via PR `#13561`), and the review-round rulings (`R-L2-DPD-r1` Dec 4 directory-check exclusions, `R-L2-SEMANTIC-r1` distinction between cross-host account deletion and host-local whole-workspace deletion outside account deletion, and `R-L2-AUDIT-CODE-SYMBOLS` for `SOLEUR_HOST_ROSTER` and `isOrphanOf`-scoped orphan patterns) are satisfied verbatim. Zero `[DRAFT — pending CLO/counsel review` markers are added in the diff.
+- **Lockstep, SHA pins, untouched invariants, and append-only record verified:** Every changed body line is byte-identical between canonical and Eleventy mirrors; all three mirror hero dates read `Effective February 20, 2026 | Last Updated December 7, 2026`; `LEGAL_DOC_SHAS` match the raw bytes of all eight canonical legal docs; `TC_VERSION` stays `2.6.1` with `TC_DOCUMENT_SHA`, `docs/legal/terms-and-conditions.md` §14.1b, `apps/web-platform/components/settings/delete-account-dialog.tsx`, `apps/web-platform/lib/legal/account-deletion-copy.ts`, and `knowledge-base/legal/audits/2026-12-counsel-review-13311.md` untouched (CPO C3 / `R-L2-DIALOG-TC` discharged; co-member UI copy stays on `#13419`). This audit file is strictly append-only (0 lines modified or deleted in the signed frontmatter or signed body above this addendum). All read-only legal CI gates (`check-tc-document-sha.sh`, `lint-legal-scope-block-placement.sh`, `lint-legal-mirror-drift-baseline.sh`, `lint-legal-registers.sh`, and `probe-legal-corpus-truth.sh`) pass with 0 violations and 0 new drift (non-blocking pre-existing `#7465` 67-line drift advisory unchanged).
+- **In-PR condition — Merge-Date Condition (1):** PR `#13664` merges on `2026-12-07` UTC. If merge slips past `2026-12-07` UTC, re-date only the newly added publication and amendment dates (`December 7, 2026`, `2026-12-07`, `addendum_2026_12_07`, and PA-2's `Authority:` heading reference) across canonical docs, Eleventy mirrors, mirror hero lines, Art. 30 PA-2, `compliance-posture.md`, and this addendum, re-pin `LEGAL_DOC_SHAS`, and re-run all legal CI gates before merge; fixed historical dates (`March 18, 2026`, `November 5, 2026`, `December 4, 2026`, and historical `**Amended:** December 3, 2026` notices) never move.
+
+*Recorded 2026-12-07 by `soleur:legal:clo` as the Phase 5.5 internal counsel-review attestation for PR `#13664` (Soleur-as-tenant-zero v1 posture; the operator retains an optional veto). External counsel re-review follows the frontmatter re-evaluation triggers of this audit and of `knowledge-base/legal/audits/2026-12-counsel-review-13311.md`. Draft material for counsel review, not legal advice.*
+
+---
+
+## Addendum — 2026-12-07 (PR #13678; docs PR-B — #13366 & #13390 discharge)
+
+**Conditioned on the merge of PR #13678.** Every discharge, status change, and publication record in this addendum fires on the merge of PR #13678 (closing `#13366` and `#13390`). If PR #13678 closes unmerged, this addendum is void. Existing frontmatter keys and all sections above remain verbatim as the signed historical record.
+
+### 1. Preconditions verified for `#13366` (PA-36 `(h)` / D33 / D37) & `#13390` discharge
+
+1. **PR `#13387` merged and deployed to both serving web hosts:** `8301f2a57f364ca0f2d6193f0532bffe673a146c` merged `2026-12-04T14:57:05Z` and deployed to both `soleur-web-platform` and `soleur-web-2` on **December 4, 2026** (release run `47359980662`; migrations 195–197 applied; `/health` serving `8301f2a57f`).
+2. **Export code behavior verified by symbol:** `resolveDsarWorkspaceSource`, `withDsarWorkspaceSource`, `storeDisabledVerdict`, `materializeExportTrees`, and `WorkspaceSourceUnavailableError` in `apps/web-platform/server/dsar-workspace-source.ts`; `resolveDsarWorkspacePath`, `ManifestRoot` (`workspace_source`, `uncommitted_changes_not_included`, `workspace_aliases`, `workspace_source_reason`, `co_member_worktrees_excluded`), `renderDsarExportReadme`, `dsarFailureReasonFor`, `sendJobEmailBounded`, and `runExport` in `apps/web-platform/server/dsar-export.ts`; and `DSAR_FAILURE_COPY.workspace_source_unavailable` / `sendDsarExportFailedEmail` in `apps/web-platform/server/notifications.ts`.
+3. **Post-deploy count-only export read recorded (`0` rows):** `#13366` `issuecomment-7480822635` (`2026-12-07T11:36Z`, count-only PostgREST `Prefer: count=exact`, `Range: 0-0`, no row content, no SSH): `public.dsar_export_jobs` = **0 rows** total; WORM 24-month `public.dsar_export_audit_pii` = **0 rows** total (neither table deletes rows on account erasure per migration `041_dsar_export_jobs.sql`); positive control `public.users` = **23 rows**. Conclusive `0`-account affected population during `2026-11-05`–`2026-12-04` and post-deploy through `2026-12-07`.
+4. **AC-P5 Sentry rule and gap count closed:** `#13559` (`dsar_workspace_source_unavailable`) closed via PR `#13561` (rule live `2026-12-06T04:41:53Z`, `apply-sentry-infra` run `47609392036`); `#13601` closed `2026-12-06` (`issuecomment-7451720641`: `0` `workspace_source_unavailable` job rows, `0` `op:dsar-workspace-source-unavailable` Sentry events, `0` `pin_fault` events in the `2026-12-04T14:57Z`–`2026-12-06T04:41:53Z` unpaged window; discharges `2026-12-counsel-review-13559.md` trigger 2 without firing triggers 1 or 3 and without editing that signed record).
+5. **CTO failed-email Sentry mirror landed in PR `#13678`:** failed `sendDsarExportFailedEmail` (missing email address or Resend error) and thrown errors in `sendJobEmailBounded` are mirrored to Sentry via `reportSilentFallback` / `warnSilentFallback` with zero email-address interpolation and unit-test coverage, making the `"we email you"` failure statement operationally observable (with `knowledge-base/engineering/operations/runbooks/dsar-export-failed-job.md` updated in lockstep).
+
+### 2. Scope discharged on merge of PR `#13678`
+
+- **PA-36 `(h)` / D33 / D37 and `#13366`:** discharged and closed (`Closes #13366`).
+- **`#13390` (re-offer tracker):** discharged and closed (`Closes #13390` per CLO ruling `R-L4-13390`) because the `2026-11-05`–`2026-12-04` defect window is permanently closed and the post-deploy count-only read across `dsar_export_jobs` and WORM `dsar_export_audit_pii` proves `0` affected accounts (`0` emails owed).
+- **Published legal disclosures & register (canonical + Eleventy mirrors + `LEGAL_DOC_SHAS` re-pin x3):**
+  - CLO `R-L4-EXPORT` replacement in DPD §5.3(a), Privacy Policy §8.1, and GDPR Policy §5.3 (present-tense behavior anchored at `December 4, 2026`, verbatim CLO `2026-12-06` Art. 12(3) sentence `"We will still answer your original request within one month of receiving it."`, historical `November 5, 2026`–`December 4, 2026` defect window, and `December 7, 2026` count-only check + standing `<legal@jikigai.com>` contact fallback).
+  - CLO `R-L4-SIBLING-SWEEP` across DPD §2.3(l), §2.3(ak), §5.3(a) parent bullet & exclusion list; Privacy Policy §4.7 (both hosted KB semantic search and Right of access / portability); GDPR Policy §3.7 (both Data-subject-rights fulfilment and hosted KB semantic search) & §5.3 parent bullet (canonical + mirrors), plus append-only `Superseded` markers in Art. 30 PA-36 `(h)` and PA-2 (`#13311` amendment). Updates the `#13311` export-qualification cross-references without modifying `knowledge-base/legal/audits/2026-12-counsel-review-13311.md`.
+  - Five L7 export-temp-copy sentences (`DPD §4.2/§6.4`, `PP §5.7/§11`, `GP §2.2`) intentionally kept untouched while `#13365` stays OPEN.
+- **T&C, `TC_VERSION`, and Privacy Settings UI (`R-L4-AUDIT-CLOSE`):** `docs/legal/terms-and-conditions.md`, `TC_VERSION` (`2.6.1`), `TC_DOCUMENT_SHA`, `apps/web-platform/app/(dashboard)/dashboard/settings/privacy/page.tsx`, `apps/web-platform/components/settings/dsar-export-dialog.tsx`, and `apps/web-platform/components/settings/dsar-export-job-list.tsx` verified accurate with no edit required.
+
+### 3. Scope that stays OPEN (NOT discharged by PR `#13678`)
+
+- `#13350` (PA-36 `(f)` retention, class (ii) LIA, `(g)`/`(h)` re-run, external counsel Q1–Q4)
+- `#13351` (web-2 pool / weight-gate / operational follow-up)
+- `#13352` (web-2 weight-0 request-driven row alert instrument and D32 triggers — `#13366` limb superseded in `compliance-posture.md`, row remains OPEN)
+- `#13365` (working copies, agent conversation-resume records, and export temp copies on each web server's unencrypted system disk; non-overwrite on delete; docs PR-C)
+- `#13388` (orphan-sweep live reap arm)
+- `#13389` (follow-up from PR `#13387`)
+- `#13418` (erasure when the last remaining member of a shared workspace leaves)
+- `#13419` (shared-workspace / co-member copy in Delete Account dialog, `account_delete_initiate`, and login notice)
+- `#13453` (`accept_workspace_invitation` RPC intended-invitee check when invitee email is NULL + revocation at anonymisation)
+- **Permanent CLO condition (unchanged):** removing a serving web host from `SOLEUR_HOST_ROSTER` / the serving fleet requires an Art. 5(2) destruction/decommission record before retirement.
+
+### 4. Pre-merge condition — Merge-Date Condition (1)
+
+PR `#13678` is drafted for merge on `2026-12-07` UTC. If merge slips past `2026-12-07` UTC, re-date **only** the newly added publication and amendment dates (`**Last Updated:**`, Eleventy mirror hero lines, inline `amended December 7, 2026` tags, `2026-12-07` register/posture/addendum headers, and the `addendum_2026_12_07_pr_b` frontmatter key) to the actual UTC merge date, re-pin `LEGAL_DOC_SHAS`, and re-run all five legal CI gates before merge. Fixed historical and measurement dates (`November 5, 2026`, `December 2, 2026`, `December 4, 2026`, `December 6, 2026`, `"A count-only check on December 7, 2026"`, and all `**Amended:** December 3, 2026` / `Previous:` entries) never move. Ship-time CLO attestation runs on the final PR `#13678` diff at Phase 5.5.
+
+### 5. Ship-time attestation
+
+**Verdict: DISCHARGED, conditioned on the merge of PR `#13678` (with standalone `Closes #13366` and `Closes #13390` lines in the PR body) and Merge-Date Condition (1) below.** On `2026-12-07` UTC, the `soleur:legal:clo` agent audited the full `origin/main...21ba965499` diff on PR `#13678` (docs PR-B, closing `#13366` and `#13390` + CTO Sentry email-failure mirror; `brand_survival_threshold: single-user incident`) across all changed legal, SHA-pin, register, posture, audit, server-code, test, and runbook files: `docs/legal/{data-protection-disclosure,privacy-policy,gdpr-policy}.md`, their Eleventy mirrors in `plugins/soleur/docs/pages/legal/`, `apps/web-platform/lib/legal/legal-doc-shas.ts`, `knowledge-base/legal/{article-30-register,compliance-posture}.md`, this file, `apps/web-platform/server/{notifications,dsar-export}.ts`, `apps/web-platform/test/{dsar-notifications,dsar-export-workspace-source}.test.ts`, and `knowledge-base/engineering/operations/runbooks/dsar-export-failed-job.md`.
+
+- **Code, observability, and disclosure accuracy verified by symbol:** Every statement across DPD §5.3(a), §2.3(l), and §2.3(ak), Privacy Policy §8.1 and §4.7, GDPR Policy §5.3 and §3.7 (canonical and mirror), Art. 30 PA-36 `(h)` and PA-2, `compliance-posture.md`, `dsar-export-failed-job.md`, and Addendum §§1–3 above checks accurately against the implementing code in the worktree: `resolveDsarWorkspaceSource`, `withDsarWorkspaceSource`, `storeDisabledVerdict`, `materializeExportTrees`, `WorkspaceSourceUnavailableError`, `UNAVAILABLE_OP`, `DSAR_EXPORT_TEMP_MAX_AGE_MS`, and `DSAR_EXPORT_TEMP_REAPER_INTERVAL_MS` in `apps/web-platform/server/dsar-workspace-source.ts`; `resolveDsarWorkspacePath`, `ManifestRoot` (`workspace_source`, `uncommitted_changes_not_included`, `workspace_aliases`, `workspace_source_reason`, `co_member_worktrees_excluded`), `renderDsarExportReadme`, `dsarFailureReasonFor`, `sendJobEmailBounded` (mirroring sync/async throws via `reportSilentFallback` as `op: "dsar-export-email-throw"` with `afterTimeout`, without a preceding `log.error` per `#8629`, and keeping `warnSilentFallback` as `op: "dsar-export-email-timeout"`), and `runExport` in `apps/web-platform/server/dsar-export.ts`; `DSAR_FAILURE_COPY.workspace_source_unavailable`, `sendDsarExportReadyEmail` (`op: "dsar-export-ready-email-missing-address"` and `op: "dsar-export-ready-email-send-error"` via `reportSilentFallback`), and `sendDsarExportFailedEmail` (`op: "dsar-export-failed-email-missing-address"` and `op: "dsar-export-failed-email-send-error"` via `reportSilentFallback`) in `apps/web-platform/server/notifications.ts`; and `reportSilentFallback` / `redactErrorForEmit` / `hashExtraUserId` (`userId` → `userIdHash` via `SENTRY_USERID_PEPPER`, ADR-029; zero email-address interpolation) in `apps/web-platform/server/observability.ts`. All 79 tests across `dsar-notifications.test.ts`, `dsar-export-workspace-source.test.ts`, and `dsar-export-runbook-vocabulary.test.ts` pass, and `dsar-export-failed-job.md` matches all five new email-failure ops in lockstep while preserving `"do not assume the user was told"`.
+- **Preconditions and binding rulings satisfied verbatim:** All binding CLO rulings (`R-L4-EXPORT`, `R-L4-SIBLING-SWEEP`, `R-L4-13390`, and `R-L4-AUDIT-CLOSE`) and the verbatim CLO `2026-12-06` Art. 12(3) sentence (`"We will still answer your original request within one month of receiving it."`) are verified across all six published copies, with zero remaining stale working-copy export qualification pointers and zero `[DRAFT — pending CLO/counsel review` markers added in any legal, register, posture, audit, code, or runbook file.
+- **Lockstep, SHA pins, untouched invariants, and append-only record verified:** Every changed line in `docs/legal/{data-protection-disclosure,privacy-policy,gdpr-policy}.md` is byte-identical to its Eleventy mirror in `plugins/soleur/docs/pages/legal/`; all three mirror hero lines read `Effective February 20, 2026 | Last Updated December 7, 2026`; `LEGAL_DOC_SHAS` match the raw bytes of all eight canonical legal docs; all five L7 export-temp-copy sentences (`DPD §4.2/§6.4`, `PP §5.7/§11`, `GP §2.2`, `ref #13366`) remain untouched while `#13365` stays OPEN; `TC_VERSION` stays `2.6.1` with `TC_DOCUMENT_SHA`, `docs/legal/terms-and-conditions.md`, `/dashboard/settings/privacy` UI (`page.tsx`, `dsar-export-dialog.tsx`, `dsar-export-job-list.tsx`), `knowledge-base/legal/audits/2026-12-counsel-review-13311.md`, and `knowledge-base/legal/audits/2026-12-counsel-review-13559.md` untouched (and no new `2026-12-counsel-review-13366.md` created). This audit file is strictly append-only (0 lines modified or deleted in the signed frontmatter or signed body above this addendum). All five read-only legal CI gates (`check-tc-document-sha.sh`, `lint-legal-scope-block-placement.sh`, `lint-legal-mirror-drift-baseline.sh`, `lint-legal-registers.sh`, and `probe-legal-corpus-truth.sh`) exit `0` with 0 violations and 0 new drift (pre-existing `#7465` 67-line drift advisory unchanged).
+- **In-PR condition — Merge-Date Condition (1):** Satisfied for `2026-12-07` UTC. If merge slips past `2026-12-07` UTC, re-date only the newly added publication and amendment dates (`**Last Updated:**`, Eleventy mirror hero lines, inline `amended December 7, 2026` tags, `2026-12-07` register/posture/addendum headers, and the `addendum_2026_12_07_pr_b` frontmatter key) to the actual UTC merge date, re-pin `LEGAL_DOC_SHAS`, and re-run all five legal CI gates before merge; fixed historical and measurement dates (`November 5, 2026`, `December 2, 2026`, `December 4, 2026`, `December 6, 2026`, `"A count-only check on December 7, 2026"`, and all `**Amended:** December 3, 2026` / `Previous:` entries) never move.
+
+*Recorded 2026-12-07 by `soleur:legal:clo` as the Phase 5.5 internal counsel-review attestation for PR `#13678` (Soleur-as-tenant-zero v1 posture; the operator retains an optional veto). External counsel re-review follows the frontmatter re-evaluation triggers of this audit and of `knowledge-base/legal/audits/2026-12-counsel-review-13311.md` and `knowledge-base/legal/audits/2026-12-counsel-review-13559.md`. Draft material for counsel review, not legal advice.*
+
+---
+
+## Addendum — 2026-12-08 (PR #13704; docs PR-C — Finding A / #13365 discharge)
+
+**Conditioned on the merge of PR #13704 (docs PR-C).** Every discharge, status change, and publication record in this addendum fires on the merge of PR #13704 (closing `#13365`). If PR #13704 closes unmerged, this addendum is void. Existing frontmatter keys and all sections above remain verbatim as the signed historical record.
+
+### 1. Preconditions verified for Finding A (D27 / D38 / CLO L3 / L7) & `#13365` discharge
+
+1. **PR-3a (`#13677`) & PR-3b (`#13701`) merged and deployed to both serving web hosts:** PR-3a (`#13677`, `52b4e703555e9a7dcb7b302e79c91c9f1c0f6e61`, merged `2026-12-07T15:41:55Z`; `apply-deploy-pipeline-fix.yml` run `47857249596` `success`, `workspaces-luks-verify` run `47864713602` `success`) + PR-3b (`#13701`, `8971711fe31f4ea5063b603b475485683f3e43f1`, merged `2026-12-07T23:05:46Z`, deployed `December 7, 2026` via `Web Platform Release` run `47941271063` green on `deploy` + `live-verify` + `verify-peer-deploy`, `Apply web-platform infra` run `47940896148` `success`, `Apply sentry infra` run `47940895945` `success`, `deploy-arm.sh served 8971711fe3` -> `CONTAINS BUILD_SHA=8971711fe31f4ea5063b603b475485683f3e43f1`) bind-mount disjoint sibling per-container-generation directories on `/dev/mapper/workspaces` (`/mnt/data/worktrees/<gen>/worktrees` → `/var/lib/soleur/worktrees` and `<gen>/claude` → `/home/soleur/.claude`, with `claude/projects` pre-created `1001:1001 0700`) in `apps/web-platform/infra/ci-deploy.sh` and `apps/web-platform/infra/cloud-init.yml`, with host-side `findmnt` deploy gating before canary and swap, post-swap generation reaping, and unconditional `NODE_ENV=production` `/internal/readyz` 4-boolean enforcement (`apps/web-platform/server/readiness.ts`, independent of `GIT_DATA_STORE_ENABLED`, failing closed HTTP 503 with per-reason 15-min rate-limited Sentry `workspaces-luks-drift`).
+2. **Live deploy evidence verified on BOTH `soleur-web-platform` and `soleur-web-2` (no SSH):**
+   - **`soleur-web-platform` (`web-1`, container `beb22e978aff`, `2026-12-07T23:19:02Z`–`23:19:21Z`, Better Stack):** all 8 `WORKTREES_LUKS_CHECK: ok` phases (`source=/dev/mapper/workspaces`); `2026-12-07T23:19:12.042639Z` `WORKTREES_LUKS_CANARY: ok http=200 worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true gen=canary-20261207T231902Z-2244488` (explicitly not `probe_absent`); `2026-12-07T23:19:19.116251Z` `WORKTREES_REAP: mode=except target=prod-20261207T231902Z-2244488 reaped_count=2 freed_bytes=838877184` (zero `WORKTREES_REAP_WARN`); `2026-12-07T23:19:21.222321Z` (`app_container`) `worktrees_luks_probe enforced=1 host=web-1 worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true workspaces_writable=true workspaces_populated=true`.
+   - **`soleur-web-2` (`web-2`, container `17ff763fd062`, `2026-12-07T23:20:38Z`–`23:20:52Z`, Better Stack):** all 8 `WORKTREES_LUKS_CHECK: ok` phases (`source=/dev/mapper/workspaces`); `2026-12-07T23:20:46.041082Z` `WORKTREES_LUKS_CANARY: ok http=503 worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true gen=canary-20261207T232038Z-1062294` (explicitly not `probe_absent`); `2026-12-07T23:20:50.826073Z` `WORKTREES_REAP: mode=except target=prod-20261207T232038Z-1062294 reaped_count=2 freed_bytes=49152` (zero `WORKTREES_REAP_WARN`); `2026-12-07T23:20:52.461457Z` (`app_container`) `worktrees_luks_probe enforced=1 host=web-2 worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true workspaces_writable=true workspaces_populated=false`.
+   - **Sentry (`jikigai-eu` / `web-platform`):** `0` new `workspaces-luks-drift` (`feature:workspaces-luks op:workspaces-luks-drift`) events on either host after deploy (sole historical issue `135268270`, `lastSeen: 2026-09-30T11:48:57Z`). Note on `web-2` behavior: while `workspaces_populated=false`, `readiness.ts` stays silent on `workspaces-luks-drift` only when all 4 LUKS checks are `true` (while returning HTTP 503 on `/internal/readyz` and emitting `worktrees_luks_probe`); if any of the 4 LUKS checks fail on `web-2`, `readiness.ts` DOES emit rate-limited `workspaces-luks-drift` alerts.
+3. **Read 1 — Hetzner snapshots & backups (`#13365` comment 3, `2026-12-07T11:36Z`, Hetzner Cloud API, no SSH):** `GET /v1/images?type=snapshot` → `snapshot_count=0`; `GET /v1/images?type=backup` → `backup_count=0`; `soleur-web-platform` (`123931471`, created `2026-03-17`) and `soleur-web-2` (`178132793`, created `2026-11-28`) both read `backup_window=null` (`backups = false` in Terraform) and `0` snapshot/backup actions in Hetzner's retained action history. *Honest evidentiary boundary:* the Hetzner API enumerates currently existing snapshots/backups and retained action history; it cannot independently prove whether an ad-hoc snapshot was created and deleted outside Hetzner's retained action window (though backups were never enabled in Terraform and no automated snapshot workflow exists).
+4. **Read 2 — Redeploy checkpoint `inflight-checkpoint.ts` (`#13365` comment 2, `2026-12-03`) & CLO Art. 4(12) / Art. 33 / Art. 34 determination:** `apps/web-platform/server/inflight-checkpoint.ts` saves uncommitted in-flight edits only to a local git ref (`refs/checkpoints/<conversationId>`) and `apps/web-platform/server/git-data-replication.ts` pushes only `refs/soleur/worktrees/<id>/heads/*` and `/tags/*` (not `refs/checkpoints/*`), so uncommitted changes at container redeploy or host replace are discarded. **CLO determination (`R-L3-CHECKPOINT-ART412`):** **NO personal-data breach under Art. 4(12), NO Art. 33 notification, NO Art. 34 communication.** Planned redeploys and the controller-authorized `2026-11-16` `soleur-web-2` replace are intentional lifecycle operations (not a breach of security). For `2026-11-16` specifically, zero arms-length accounts existed (owner workspace `0b53517b` with two owner-classified team members), committed state replicated to PA-36, conversation messages persisted in Supabase, and the last measured user-driven turn in Serve 1 was `2026-11-09T20:35Z` (~7 days before the drained replace); whether any uncommitted local checkpoint existed on `2026-11-16` remains unmeasured, but even assuming an uncommitted owner scratch edit was discarded, risk to natural persons' rights and freedoms is nil/unlikely. This resolves the second INCONCLUSIVE limb of §5 item 5 above (no new breach-register entry required). Prospectively, non-replication of `refs/checkpoints/*` is an ephemeral-durability limitation, not a breach; non-blocking follow-up before first arms-length multi-host GA to either replicate `refs/checkpoints/*` or scope `CHECKPOINT_REFUSED_MESSAGE` so it does not imply cross-redeploy durability.
+5. **CLO L7 & `os.tmpdir()` scope verified:** Container `/tmp` is mounted RAM-backed `--tmpfs /tmp:rw,nosuid,nodev,size=256m` in both `ci-deploy.sh` and `cloud-init.yml` (host swap posture unmeasured), so `buildArchiveToDisk` ZIP staging (`os.tmpdir()/dsar-exports`), `pdf-linearize.ts`, and `inflight-checkpoint.ts` temp indexes do not write to the unencrypted system disk. CLO L7 covers `<raw WORKTREE_ROOT>/.dsar-export-<workspace_id>-<uuid>` (`dsar-workspace-source.ts`), now on `/dev/mapper/workspaces`.
+
+### 2. Scope discharged on merge of PR #13704 (docs PR-C)
+
+- **Finding A (D27 / D38 / CLO L3 / L7) and `#13365`:** discharged and closed (`Closes #13365` in PR `#13704` body).
+- **`knowledge-base/legal/audits/2026-12-counsel-review-13311.md` trigger #3:** PR `#13704` discharges **trigger #3** of `knowledge-base/legal/audits/2026-12-counsel-review-13311.md` (`#13365` relocation of `WORKTREE_ROOT` onto LUKS) without modifying that signed record.
+- **`scripts/cf-lb-predispatch-audit-check.sh` `FINDING_ISSUES=(13364 13365)`:** both issues are now **CLOSED** (`findings_closed=1`), so future `cf-lb-overlay.yml mode=serve` pre-dispatch audits emit `findings=closed` and no longer require the temporary `finding_a`, `finding_b`, or `d39_read` acceptance keys. (A single-use CLO pre-dispatch audit under `#13351` and the `NO_BYPASS_ISSUES=(13389)` product blocker still gate any `mode=serve` dispatch.)
+- **Published legal disclosures, ledger, and register (canonical + Eleventy mirrors + `LEGAL_DOC_SHAS` re-pin x3):**
+  - CLO `R-L3-AT-REST-REVERT` across DPD §4.2, §6.4, §10.3(b), §2.3(ak); Privacy Policy §5.7, §11, §4.7, §7; GDPR Policy §2.2, §3.7, §8.4 (canonical + mirrors; mirror hero lines read `Last Updated December 8, 2026`), preserving the `#8624` host-held-passphrase qualification verbatim, all three historical unencrypted windows (`November 5, 2026`–`December 7, 2026`, `March 18, 2026`–`December 7, 2026`, `December 4, 2026`–`December 7, 2026`), D38 historical system-disk non-overwrite residue, and accurate present-tense non-overwrite wording for freed blocks on the encrypted volume. Updates the `#13311` semantic search encryption/non-overwrite clauses without modifying `knowledge-base/legal/audits/2026-12-counsel-review-13311.md`.
+  - `scripts/encryption-posture-ledger.json` (CTO `R-PR3C-LEDGER-LUKS` + CLO `R-L3-LEDGER`): `web_host.container_writable_layer` is converted (not deleted) from `plaintext-exception` to `mechanism: luks`, `kind: guest-luks-volume`, with a schema-validated, fail-closed `bind_mounted_onto` object (`mapper: workspaces`, `stores: ["hcloud_volume.workspaces_luks", "hcloud_volume.workspaces"]`, `mount_points` verified against `ci-deploy.sh` and `cloud-init.yml`, `enforced_by` verified against `ci-deploy.sh` and `readiness.ts`), added to `non_iac_stores`, `disclosed_as: docs/legal/data-protection-disclosure.md:kept on that server's **LUKS-encrypted volume**`, and `live_verification: available` (ratcheting `live_coverage_floor` from `3` to `4`), with full PR-3a/3b live evidence, `#8624`, D38, `--tmpfs /tmp`, and `web-2` `readiness.ts` honesty notes; `hcloud_volume.workspaces_luks` and `hcloud_volume.workspaces` carry matching `#13365` cross-references.
+  - Append-only Art. 30 PA-1 `(g)`, PA-2 `(g)` (plus `#13311` amendment blockquote), and PA-36 `(g)` markers and `compliance-posture.md` closure of `#13365` + `#13352` `#13365`-limb `Superseded` marker.
+- **Standing D38 historical-residue end-event (recorded, non-blocking):** pre-`2026-12-07` unoverwritten system-disk blocks clear on each host's next server replace (`soleur-web-platform` `123931471`, created `2026-03-17`; `soleur-web-2` `178132793`, created `2026-11-28`); zero arms-length accounts existed in the historical windows and the public notices disclose this residue.
+- **T&C and `TC_VERSION`:** `docs/legal/terms-and-conditions.md`, `TC_VERSION` (`2.6.1`), and `TC_DOCUMENT_SHA` untouched.
+
+### 3. Scope that stays OPEN (NOT discharged by PR #13704)
+
+- **External-counsel trigger #1 of `knowledge-base/legal/audits/2026-12-counsel-review-13311.md` (still OPEN / armed):** enabling `kb-semantic-search` for any first arms-length customer account outside Soleur-as-tenant-zero / Jikigai operator workspaces (alongside triggers #2, #5, #6, and #7 of `2026-12-counsel-review-13311.md` and the `#13173` D31 external-counsel trigger) remains **OPEN / armed** and is NOT discharged by closing `#13364`, `#13365`, or `#13366`.
+- `#13350` (PA-36 `(f)` retention, class (ii) LIA, `(g)`/`(h)` re-run, external counsel Q1–Q4)
+- `#13351` (web-2 pool / weight-gate / operational follow-up — single-use CLO pre-dispatch audit remains required for `cf-lb-overlay.yml mode=serve`)
+- `#13352` (web-2 weight-0 request-driven row alert instrument and D32 triggers — `#13365` limb superseded in `compliance-posture.md`, row remains OPEN)
+- `#13388` (orphan-sweep live reap arm)
+- `#13389` (product blocker in `NO_BYPASS_ISSUES` from PR `#13387`)
+- `#13418` (erasure when the last remaining member of a shared workspace leaves)
+- `#13419` (shared-workspace / co-member copy in Delete Account dialog, `account_delete_initiate`, and login notice)
+- `#13453` (`accept_workspace_invitation` RPC intended-invitee check when invitee email is NULL + revocation at anonymisation)
+- **Permanent CLO condition (unchanged):** removing a serving web host from `SOLEUR_HOST_ROSTER` / the serving fleet requires an Art. 5(2) destruction/decommission record before retirement.
+
+### 4. Pre-merge condition — Merge-Date Condition (1)
+
+PR `#13704` (docs PR-C) is dated `2026-12-08` UTC for publication and amendment (Merge-Date Condition (1) applied after UTC midnight rollover from the initial `2026-12-07` draft), updating **only** newly added publication and amendment dates (`**Last Updated:**`, Eleventy mirror hero lines, inline `Updated/Amended` tags, register/posture/addendum headers, and the `addendum_2026_12_08_pr_c` frontmatter key) while preserving the verified PR-3b deploy & behavior-change date (`December 7, 2026` / `2026-12-07`) verbatim for `"Since December 7, 2026"` / `"until December 7, 2026"` / `"before December 7, 2026"` windows and live deploy timestamps. If merge slips past `2026-12-08` UTC, apply the same rule to move only those publication and amendment dates to the actual UTC merge date, re-pin `LEGAL_DOC_SHAS`, and re-run all five legal CI gates plus `scripts/lint-encryption-posture.py` before merge. Fixed historical and deploy dates (`March 18, 2026`, `November 5, 2026`, `December 2, 2026`, `December 3, 2026`, `December 4, 2026`, `December 7, 2026`, and all `Previous:` entries) never move. Ship-time CLO attestation runs on the final PR `#13704` diff at Phase 5.5.
+
+### 5. Ship-time attestation
+
+**Verdict: DISCHARGED, conditioned on the merge of PR `#13704` (with a standalone `Closes #13365` line in the PR body) and Merge-Date Condition (1) below.** On `2026-12-08` UTC, the `soleur:legal:clo` agent audited the full `origin/main...50ead0a87a` diff on PR `#13704` (docs PR-C, closing `#13365`; `brand_survival_threshold: single-user incident`) across all changed legal, SHA-pin, register, posture, audit, ledger, schema, and linter files: `docs/legal/{data-protection-disclosure,privacy-policy,gdpr-policy}.md`, their Eleventy mirrors in `plugins/soleur/docs/pages/legal/`, `apps/web-platform/lib/legal/legal-doc-shas.ts`, `knowledge-base/legal/{article-30-register,compliance-posture}.md`, this file, `scripts/encryption-posture-ledger.json`, `scripts/encryption-posture-ledger.schema.json`, `scripts/lint-encryption-posture.py`, `scripts/lint-encryption-posture.test.sh`, and `scripts/lib/test-affected-paths.sh`.
+
+- **Verified live deploy evidence (`R-L3-MERGE-GATE` items 1–4) and code-symbol accuracy:** PR-3a (`#13677`, `52b4e70355`, `apply-deploy-pipeline-fix.yml` run `47857249596`, `workspaces-luks-verify` run `47864713602`) and PR-3b (`#13701`, `8971711fe3`, `Web Platform Release` run `47941271063`, `apply-web-platform-infra` run `47940896148`, `apply-sentry-infra` run `47940895945`) evidence — all 8 `WORKTREES_LUKS_CHECK: ok` phases (`source=/dev/mapper/workspaces`), `WORKTREES_LUKS_CANARY: ok` (explicitly not `probe_absent`; `http=200` on `web-1`, `http=503` on `web-2`), `WORKTREES_REAP` (`reaped_count=2` on both hosts, zero `WORKTREES_REAP_WARN`), and `worktrees_luks_probe enforced=1` with all 4 LUKS booleans (`worktrees_on_luks`, `worktrees_writable`, `transcripts_on_luks`, `transcripts_writable`) `true` on BOTH `soleur-web-platform` (`beb22e978aff`, `2026-12-07T23:19:02Z`–`23:19:21Z`) and `soleur-web-2` (`17ff763fd062`, `2026-12-07T23:20:38Z`–`23:20:52Z`), plus `0` new Sentry `workspaces-luks-drift` events post-deploy — is accurately recorded in `scripts/encryption-posture-ledger.json`, `article-30-register.md`, `compliance-posture.md`, and this file. Implementing symbols (`verify_worktrees_luks_mount`, `WORKTREES_LUKS_EXPECTED_SOURCE`, `WORKTREES_LUKS_CHECK`, `WORKTREES_LUKS_CANARY`, `WORKTREES_REAP`, and `--tmpfs /tmp:rw,nosuid,nodev,size=256m` in `apps/web-platform/infra/ci-deploy.sh` and `cloud-init.yml`; `worktrees_on_luks`, `worktrees_writable`, `transcripts_on_luks`, `transcripts_writable`, `worktrees_luks_probe`, and `workspaces-luks-drift` in `apps/web-platform/server/readiness.ts`; `refs/checkpoints/` in `apps/web-platform/server/inflight-checkpoint.ts`; `refs/soleur/worktrees/` in `apps/web-platform/server/git-data-replication.ts`; and `FINDING_ISSUES=(13364 13365)` / `NO_BYPASS_ISSUES=(13389)` in `scripts/cf-lb-predispatch-audit-check.sh`) check accurately against the worktree.
+- **Finding A (`#13365`), `R-PR3C-LEDGER-LUKS`, both reads, and `#13311` trigger accounting verified:** Finding A (`D27` / `D38` / CLO `L3` / `L7` / `#13365`), `R-L3-MERGE-GATE`, `R-L3-AT-REST-REVERT`, `R-L3-LEDGER`, `R-PR3C-LEDGER-LUKS`, and `R-L3-CHECKPOINT-ART412` are satisfied verbatim. In `scripts/encryption-posture-ledger.json`, `web_host.container_writable_layer` is converted (not deleted) from `plaintext-exception` to `mechanism: luks` (`kind: guest-luks-volume`) with fail-closed `bind_mounted_onto` (`mapper: workspaces`, `stores: ["hcloud_volume.workspaces_luks", "hcloud_volume.workspaces"]`), added to `non_iac_stores`, and ratchets `live_coverage_floor` from `3` to `4`; `python3 scripts/lint-encryption-posture.py --repo-sweep` exits `0` (`24 stores, 18 connections, 0 unledgered, 0 failing checks -> PASS`). Both `#13365` reads are accurately recorded with honest evidentiary boundaries: Read 1 (Hetzner Cloud API `2026-12-07T11:36Z`, `#13365` comment 3: `snapshot_count=0`, `backup_count=0`, `backup_window=null`, `0` retained snapshot/backup actions) and Read 2 (`inflight-checkpoint.ts`, `#13365` comment 2: local-only `refs/checkpoints/*`, CLO `R-L3-CHECKPOINT-ART412` no Art. 4(12) personal-data breach and no Art. 33/34 duty, resolving §5 item 5's second INCONCLUSIVE limb). Trigger #3 of `knowledge-base/legal/audits/2026-12-counsel-review-13311.md` is recorded discharged without modifying that signed record, while external-counsel trigger #1 (`kb-semantic-search` for any first arms-length customer account, alongside triggers #2/#5/#6/#7 and `#13173` D31) remains explicitly **OPEN / armed**. Zero `[DRAFT — pending CLO/counsel review` markers are added in the diff.
+- **Lockstep, SHA pins, untouched invariants, and append-only record verified:** Every changed body line in `docs/legal/{data-protection-disclosure,privacy-policy,gdpr-policy}.md` is byte-identical to its Eleventy mirror in `plugins/soleur/docs/pages/legal/`; all three mirror hero lines read `Effective February 20, 2026 | Last Updated December 8, 2026`; `LEGAL_DOC_SHAS` match the raw SHA-256 bytes of all eight canonical legal docs; the `#8624` host-held-passphrase qualification, all three historical unencrypted windows (`November 5, 2026`–`December 7, 2026`, `March 18, 2026`–`December 7, 2026`, `December 4, 2026`–`December 7, 2026`), and D38 historical system-disk non-overwrite residue are preserved; `TC_VERSION` stays `2.6.1` with `TC_DOCUMENT_SHA`, `docs/legal/terms-and-conditions.md`, and `knowledge-base/legal/audits/2026-12-counsel-review-13311.md` untouched. This audit file is strictly append-only (0 lines modified or deleted in the signed frontmatter or signed body above this addendum). All five read-only legal CI gates (`apps/web-platform/scripts/check-tc-document-sha.sh`, `scripts/lint-legal-scope-block-placement.sh`, `scripts/lint-legal-mirror-drift-baseline.sh`, `scripts/lint-legal-registers.sh`, and `scripts/probe-legal-corpus-truth.sh`) plus `python3 scripts/lint-encryption-posture.py --repo-sweep` exit `0` with 0 violations and 0 new drift (pre-existing `#7465` 67-line drift advisory unchanged).
+- **In-PR condition — Merge-Date Condition (1):** Satisfied for `2026-12-08` UTC (`date -u +%Y-%m-%d` = `2026-12-08`). All newly added publication and amendment dates (`**Last Updated:** December 8, 2026`, Eleventy mirror hero lines `Effective February 20, 2026 | Last Updated December 8, 2026`, inline `Updated/amended December 8, 2026, ref #13365`, register/posture/addendum headers, and `addendum_2026_12_08_pr_c`) read `2026-12-08` / `December 8, 2026`, while all verified PR-3b deploy and behavior-change dates (`Since December 7, 2026`, `until December 7, 2026`, `before December 7, 2026`, `since 2026-12-07`, `pre-2026-12-07`, live timestamps `2026-12-07T...`, and all `Previous:` / historical dates) remain fixed at `December 7, 2026` / `2026-12-07` and their original historical dates. If merge slips past `2026-12-08` UTC, re-date only those newly added publication and amendment dates to the actual UTC merge date, re-pin `LEGAL_DOC_SHAS`, and re-run all five legal CI gates plus `scripts/lint-encryption-posture.py --repo-sweep` before merge.
+
+*Recorded 2026-12-08 by `soleur:legal:clo` as the Phase 5.5 internal counsel-review attestation for PR `#13704` (Soleur-as-tenant-zero v1 posture; the operator retains an optional veto). External counsel re-review follows the frontmatter re-evaluation triggers of this audit and of `knowledge-base/legal/audits/2026-12-counsel-review-13311.md` and `knowledge-base/legal/audits/2026-12-counsel-review-13559.md`. Draft material for counsel review, not legal advice.*

@@ -56,6 +56,14 @@ The same holds for a negative claim: "no holder found" is true only for the sear
 12. **The revoke needed the login that owns the token.** Several sign-in round trips with the operator passed before the right account was found. Recovery: the recipe now names the owning login, and the agent asks the operator to sign in rather than switching logins itself. **Prevention:** the recipe's step 3 text.
 13. **An in-page `fetch` DELETE got an HTML 403 from the dashboard edge.** Recovery: a Node-side `page.request.delete` with an absolute URL. **Prevention:** the recipe's step 3.3 text.
 
+## Recurrence (2026-12-03, PR #13387)
+
+The reconciler runbook's "Retiring a web host" section prescribed a retirement nobody planned and drew P2s in review
+rounds 6, 7 and 8 (expected-plan lists missing always-replaced dependents, a tunnel-connector route that does not
+exist, web-2 pins in the deploy workflow). Cutting it to the ADR-338 invariant plus a pointer to #13458, with the
+facts moved onto that issue, ended the class in one round. The class fix would have saved two rounds had it been
+applied at the first P2. See `2026-12-03-eight-review-rounds-and-the-loop-had-no-total-cap.md`.
+
 ## Tags
 
 category: workflow-issues

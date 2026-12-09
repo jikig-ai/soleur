@@ -1692,3 +1692,69 @@ This addendum supersedes the default in the 2026-11-08 addendum and the gating i
   because the plan JSON cannot show a foreign literal beside the pool id. A partial apply can be re-dispatched, including a pool update beside the load balancer create when web-2 came
   back on a new address. An update of a pool that already serves stays with `ga-pool-update`.
 - **Two endpoints.** The purchase covers 2. A third origin or a second pool is refused, and so are the three staging arms.
+
+## Addendum — 2026-12-02 (#13366, PR #13387): the DSAR export source follows the live lease
+
+The self-serve DSAR export (`apps/web-platform/server/dsar-export.ts`) used to read workspace files from
+`<WORKTREE_ROOT>/<id>` on whichever web host ran the export job. Under this ADR's host-local worktrees
+that copy may be absent (a host that never held the lease, or one redeployed since) or stale (an older
+copy left on a host that no longer holds the lease), and the export then held no workspace files, or an
+older copy, without saying so (#13366).
+
+CTO ruling Q3 and R-retry of 2026-12-02, narrowed by the CLO ruling of the same date on co-members:
+
+- **The subject's own files only (CLO).** A worktree id is the user id (`resolveWorktreeId`), so the
+  subject's saved state is the namespace `refs/soleur/worktrees/<subject id>/heads/*`. The export fetches
+  that namespace only (`exportFetchRefspec` in `server/git-data-client.ts`), so no co-member ref or object
+  reaches the export host, and the materializer refuses any ref outside it. The local working copy is one
+  directory per workspace, shared by every member who ran a session on that host, so it is read only when
+  no lease row names another worktree and the workspace has no other member. The manifest records
+  `co_member_worktrees_excluded` (distinct co-member worktree ids among the lease rows; `null` when the
+  lease read failed); no co-member id appears in any archive path or file name.
+- **Local copy only under the live lease.** Within that rule, the export reads the local working copy only
+  when this host holds the subject's live (non-tombstoned) lease.
+- **Otherwise the git-data store.** It fetches the subject's tips, rescue heads included, from the shared
+  git-data store into a temp dir `<WORKTREE_ROOT>/.dsar-export-<workspace_id>-<uuid>` (mode 0700, removed
+  in a `finally`, by a stale-dir reaper that runs every 15 min with a 1 h 45 min max age, so no temp dir
+  outlives 2 h, and on account deletion), dedupes by tree, and runs it through the same enumerate and
+  redaction pipeline. The manifest records `workspace_source`; a store-built export records
+  `uncommitted_changes_not_included`. One fetch attempt is bounded at 120 s (`EXPORT_FETCH_TIMEOUT_MS`)
+  and is killed by the export job's AbortSignal.
+- **Fail, do not truncate.** A transient store failure is retried in the job (3 attempts, jittered, under
+  7 minutes in the worst case). After that, or on a non-transient failure, the job fails with
+  `workspace_source_unavailable` (no archive, a Sentry event, the failure email). One answer is not a
+  failure: when there is no lease row and no local dir and the store says the workspace has no repository,
+  nothing was ever saved, and the export completes with `workspace_source: none` and the reason
+  `no_saved_workspace`. A missing repository for a workspace that had a lease or a local dir stays
+  fail-closed.
+- **Store disabled on the export host.** When `GIT_DATA_STORE_ENABLED` is not `true` on the host that runs
+  the job (the store is never asked), the export reads the local path if it exists and the workspace has no
+  other member; otherwise it completes with `workspace_source: none_store_disabled` and the named skip
+  `store_disabled` (no local path) or `shared_with_members` (the shared copy cannot be scoped to the
+  subject). A membership read error there fails the job closed. (An earlier draft of this addendum said
+  "a store that is `unconfigured`"; the trigger is the per-host flag, not a store state.)
+- **The job row is re-read (X6).** Before the upload and before `completed`, the worker re-reads the job;
+  the `completed` and `failed` UPDATEs are conditional on `status = 'running'`. A job that left `running`
+  (the Art. 17 cascade, or another process's startup orphan reset) is not uploaded, or its uploaded
+  bundle is removed, and no email is sent for it.
+
+This is a read edge from the web application to the git-data store, over the same pinned-host-key SSH
+transport as replication (ADR-237). Checkpoint refs (`refs/checkpoints/*`) are pushed by no refspec
+(`gitDataPushRefspecs` in `server/git-data-replication.ts`), so in-flight checkpoint state is not in a
+store-built export; that is what `uncommitted_changes_not_included` states.
+
+**Pending, not authored here:** the worktree-placement amendment (bind a per-generation directory on the
+LUKS volume onto the unchanged in-container `WORKTREE_ROOT`, with session transcripts moved alongside, CTO
+Q1) is PR-3's deliverable on #13365. Until it lands, the working copy, the session transcripts and the
+export temp dir stay in the container writable layer on the unencrypted root disk (encryption-posture row
+`web_host.container_writable_layer`). The cross-host erasure of these host-local copies is ADR-338.
+
+## Addendum — 2026-12-07 (#13365): WORKTREE_ROOT and .claude relocated onto LUKS via disjoint per-generation sibling mounts
+
+This addendum settles the placement gap flagged at the end of the 2026-12-02 addendum above and extends the at-rest encryption architecture of [ADR-119](./ADR-119-luks-at-rest-for-the-live-workspaces-volume.md) (live `/workspaces` LUKS volume), [ADR-140](./ADR-140-encryption-posture-as-a-design-time-default.md) (encryption posture as a design-time default), and [ADR-263](./ADR-263-guest-side-fresh-boot-luks-for-web-hosts.md) (guest-side fresh-boot LUKS on web hosts). Delivery was split under CTO ruling `R-PR3-ROLLOUT-ORDER` into host-side infrastructure (PR-3a, #13677, merged at `52b4e70355` and live-verified on both `soleur-web-platform` and `soleur-web-2` in Better Stack across all 8 `WORKTREES_LUKS_CHECK` phases and `WORKTREES_REAP` with 0 failures) followed by in-container enforcement (PR-3b, this change).
+
+- **Disjoint per-generation sibling mounts (`R-PR3-CLAUDE-MOUNT`).** Each deploy generation `<gen>` under `/mnt/data/worktrees/<gen>` on `/dev/mapper/workspaces` exposes two disjoint sibling bind mounts into the container: `<gen>/worktrees:/var/lib/soleur/worktrees` (`WORKTREE_ROOT`) and `<gen>/claude:/home/soleur/.claude`, with `<gen>/claude/projects` pre-created `1001:1001 0700` by the one-shot prep helper container (zero sudoers expansion). Mounting `/home/soleur/.claude` directly (rather than nesting a mount at `.claude/projects`) keeps both directories on the same LUKS device without a rollback conflict for pre-PR-3 images whose writable layer lacked a pre-created `.claude/projects` mountpoint.
+- **Pre-stop vs post-stop host `findmnt` gates.** `ci-deploy.sh` runs fail-closed host LUKS verification against `/dev/mapper/workspaces` across seven pre-stop phases (`canary_parent`, `canary_root`, `canary`, `prod_parent`, `prod_root`, `prod`, `prod_pre_stop`) so a missing or detached LUKS mount aborts **before** `docker stop`, preserving the live production container. A final post-stop check (`prod_pre_run`) runs immediately before `docker run`. Because `webhook.service` (`ProtectSystem=strict` + `ReadWritePaths=/mnt/data`) creates stacked mounts in `/proc/self/mountinfo` and `findmnt` prints oldest-first, every gate reads `tail -n 1` to verify the kernel-served top mount layer.
+- **Rollback-safe idempotent reaping.** `reap_worktrees_generations` cleans old generations via a one-shot `-u 0` helper constrained to a strict `first-boot|canary-*|prod-*` allowlist: `single <gen>` removes only a failed canary/prod generation on rollback, and `except <prod_gen>` sweeps superseded generations after the new container is confirmed running. The reaper refuses to launch `-u 0` unless `validate_worktree_host_root` passes and `findmnt ... | tail -n 1` confirms `/dev/mapper/workspaces` is mounted, and it preserves any non-generation directories under `/mnt/data/worktrees`.
+- **In-container `/internal/readyz` enforcement (`R-PR3-PROD-ENFORCE`).** `apps/web-platform/server/readiness.ts` adds four booleans to `ReadinessResponse["checks"]` — `worktrees_on_luks`, `worktrees_writable`, `transcripts_on_luks`, and `transcripts_writable` — probing raw `WORKTREE_ROOT` (never `workspaceEffectiveRoot()`, so a false `GIT_DATA_STORE_ENABLED` cannot mask an unmounted worktree root), `$HOME/.claude`, and `$HOME/.claude/projects` fresh on every call using `lstatSync` (symlink-rejecting, same `st_dev` as `WORKSPACES_ROOT`) and `O_EXCL` write+unlink probes (guarding `unlinkSync` on `created` against `EEXIST`). Enforcement is unconditional in `NODE_ENV=production`, independent of `GIT_DATA_STORE_ENABLED` (superseding PR-3a `Q6`'s `GIT_DATA_STORE_ENABLED` gate). Compatibility with `web-2` (`workspaces_populated=false`, HTTP 503 with all four LUKS booleans `true`) is preserved: `ci-deploy.sh`'s `worktrees_luks_canary_check` inspects the four booleans directly, and the rate-limited (15 min) `workspaces-luks` / `workspaces-luks-drift` Sentry drift mirror stays silent when all four LUKS checks pass. At boot, `verifyWorkspacesMountOnce` emits a single warn-level `worktrees_luks_probe` log line (`enforced=1|0`, `host`, and all six booleans) to Better Stack via Vector Source 3 (`app_container`).
+- **DSAR export temp dir continuity and posture-ledger follow-up.** The DSAR store-fetch temp directory `<raw WORKTREE_ROOT>/.dsar-export-<workspace_id>-<uuid>` (`server/dsar-workspace-source.ts`, CLO L7) rides the LUKS `WORKTREE_ROOT` bind mount automatically with zero DSAR code changes. Docs PR-C updates legal disclosures and `encryption-posture-ledger.json` only after production verification confirms `WORKTREES_LUKS_CANARY: ok` and `worktrees_luks_probe enforced=1` (all four booleans `true`, zero `workspaces-luks-drift` Sentry events) on both web hosts.

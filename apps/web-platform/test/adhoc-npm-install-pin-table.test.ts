@@ -147,6 +147,11 @@ const MANIFEST_CARVEOUTS: { manifest: string; deps: Record<string, string>; why:
     why: "scripts-only manifest; its `cd ../../../` npx scripts resolve through the root lockfile",
   },
   {
+    manifest: "apps/keyward/worker/package.json",
+    deps: {},
+    why: "keyward Worker (ADR-341): no dependencies by design; `bun test` runs on bun's built-ins and terraform uploads worker/src as-is",
+  },
+  {
     manifest: "plugins/soleur/skills/code-to-prd/test/fixture/package.json",
     deps: {},
     why: "synthetic walker fixture, private, never installed",

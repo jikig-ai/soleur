@@ -78,6 +78,17 @@ inputs:
       soleur-github-app project). Only the jobs that deliver it to a web host opt in:
       apply-deploy-pipeline-fix.yml's apply and the web-host-create / web-host-replace jobs.
       Every other job gets the name exported EMPTY, never absent (see the load step).
+      Exactly `true` or `false`; anything else is refused before any Doppler call
+      (github_app_runtime_token_input_invalid).
+    required: false
+    default: "false"
+  r2-account-tokens:
+    description: >-
+      #13199 P3 / ADR-241. `"true"` hands this job the REAL values of the two account-wide
+      Cloudflare R2 tokens (CF_API_TOKEN_R2_SOLEUR, CF_API_TOKEN_R2, plain and TF_VAR_);
+      every other job gets an inert stand-in. Exactly `true` or `false`. Which jobs opt in,
+      and every refusal verdict: infra-credential-tiers-8209.md, section "R2 account
+      tokens: withheld by default (#13199 P3)".
     required: false
     default: "false"
   doppler-project:
@@ -127,9 +138,35 @@ runs:
     # Every Tier-B guarantee rests on `doppler run --preserve-env` semantics (ADR-241 D6, and
     # #8609's always-exported token name), so the CLI that evaluates it must not move under
     # us. Same release and sha256 as the web host's own install (cloud-init.yml doppler_dl);
-    # bump both together.
+    # bump both together (and .github/actions/shell-launch-smoke, which installs the same pin).
+    #
+    # THE SHELL STRING (#13627; plan 2026-12-07 D1). Both run steps launch under
+    #   env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4
+    #   bash --noprofile --norc -p -eo pipefail {0}
+    # rather than the builtin `bash`, which reads a job's environment at startup. Each part
+    # closes one launch vector a job-level `env:` or an earlier GITHUB_ENV write could plant:
+    #   BASH_ENV        a file the shell sources before line 1 of the body
+    #   SHELLOPTS       xtrace on, so every payload value is traced into the log
+    #   BASH_XTRACEFD   the same trace, sent to a descriptor the step does not watch
+    #   PS4             a command substitution run on every traced line
+    #   BASHOPTS        shell options (xpg_echo and others) the body never asked for
+    #   BASH_FUNC_*     an exported function shadowing jq, openssl or doppler (-p ignores it)
+    #   ENV             the posix-mode startup file (regression only: bash does not read it here)
+    # `-p` stops the shell itself honouring them; `env -u` keeps the six named ones from every
+    # CHILD process too. The bodies start no child shell (suite row S.2). Long options must
+    # precede `-p`, `{0}` stays last, and the string holds no quote: the suite splits it on
+    # whitespace exactly as the runner does. infra-credentials.test.sh S.1 pins this string,
+    # S.3 pins the smoke fixture to it, and rows E1-E7 and E9 run the bodies under it.
+    #
+    # This closes one route: the two steps of THIS action, which is where DOPPLER_TOKEN_INFRA_PRIVILEGED
+    # is held. Still open, and listed in #13696 (which gates the #13199 cutover) as the one place
+    # that list is kept: everything this step EXPORTS to $GITHUB_ENV is held by every later step of
+    # the job under the runner's default shell, which honours a planted BASH_ENV, SHELLOPTS or
+    # BASH_FUNC_*; the same token held outside this action (mint-infra-app-token); LD_PRELOAD,
+    # PATH and GITHUB_PATH; BASH_FUNC_* inherited by children; env-only input files; and a planted
+    # ~/.doppler config that steers later steps (the load step moves HOME for itself only).
     - name: Install Doppler CLI (pinned)
-      shell: bash
+      shell: env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile --norc -p -eo pipefail {0}
       env:
         DOPPLER_CLI_VERSION: "3.75.3"
         DOPPLER_CLI_SHA256: "9c840cdd32cffff06d048329549ba2fa908146b385f21cd1d54bf34a0082d0db"
@@ -141,13 +178,16 @@ runs:
           --retry-max-time 180 -o "$d/doppler.tar.gz" \
           "https://github.com/DopplerHQ/cli/releases/download/${DOPPLER_CLI_VERSION}/doppler_${DOPPLER_CLI_VERSION}_linux_amd64.tar.gz"
         echo "${DOPPLER_CLI_SHA256}  $d/doppler.tar.gz" | sha256sum -c -
+        # GNU tar reads TAR_OPTIONS; `--to-command=` there would run code AFTER the sha256
+        # check and could replace the binary the load step runs with the token (#13627, D11b).
+        unset TAR_OPTIONS
         tar xzf "$d/doppler.tar.gz" -C "$d" doppler
         rm -f "$d/doppler.tar.gz"
         echo "$d" >> "$GITHUB_PATH"
 
     - name: Load tiered infra credentials
       id: load
-      shell: bash
+      shell: env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile --norc -p -eo pipefail {0}
       env:
         DP_INFRA: ${{ inputs.doppler-token-infra-privileged }}
         DP_LEGACY: ${{ inputs.doppler-token-legacy }}
@@ -155,11 +195,21 @@ runs:
         DP_DEPLOY_CHANNEL: ${{ inputs.doppler-token-deploy-channel }}
         GIT_DATA_ROOT_STATE_MIGRATED: ${{ inputs.git-data-root-state-migrated }}
         GITHUB_APP_RUNTIME_OPT_IN: ${{ inputs.github-app-runtime-token }}
+        R2_ACCOUNT_TOKENS_OPT_IN: ${{ inputs.r2-account-tokens }}
       run: |
         set -euo pipefail
+        # (#13627 review) Two inputs the shell string does not strip, cleared before any read.
+        # TMOUT bounds every `read`, so a tiny planted value ends the mask and export loops below
+        # before they finish; today the run then fails closed (privileged_empty), but which loop
+        # loses the race is timing, not design (row H4).
+        # LC_ALL=C: the name case-folding below (`tr`, `${k^^}`) follows the inherited locale.
+        unset TMOUT LANGUAGE
+        export LC_ALL=C
 
         # `soleur-terraform-state-privileged` is declared in
-        # apps/web-platform/infra/infra-privileged-environment.tf. A bucket name is not
+        # apps/web-platform/infra/infra-privileged-environment.tf (legacy account; the same
+        # name on the Soleur account is r2-soleur-account.tf, empty until the #13199
+        # cutover, and the endpoint, not the name, picks the account). A bucket name is not
         # a secret, so it is a literal here rather than a ninth Doppler key to keep in
         # sync (terraform-architect; plan simplification pass).
         readonly PRIV_BUCKET="soleur-terraform-state-privileged"
@@ -170,10 +220,43 @@ runs:
         # A caller-side DOPPLER_API_HOST or DOPPLER_VERIFY_TLS would steer EVERY authenticated
         # Doppler call this step makes — a token-exfil channel, not configuration. The job may
         # set neither; presence is a named refusal, never a warning.
-        if [[ -n "${DOPPLER_API_HOST:-}" || -n "${DOPPLER_VERIFY_TLS:-}" ]]; then
-          echo "::error title=infra-privileged::verdict=doppler_cli_env_refused — DOPPLER_API_HOST/DOPPLER_VERIFY_TLS set by the job would steer every authenticated call. Refused."
+        # (#13627, D11 + D11b S1) The same class, by other routes: DOPPLER_CONFIG_DIR points the
+        # CLI at a config file that can carry an api-host, and a proxy plus a planted CA steers
+        # the Go CLI's TLS the way the API host does. Refused, never unset: a job that sets one
+        # has a wiring to fix, and nothing under .github sets any of them today.
+        # DOPPLER_PASSPHRASE (#13627 review): the CLI encrypts its on-disk fallback copy of a
+        # download with it, so a planted value is a key every later step of the job knows.
+        if [[ -n "${DOPPLER_API_HOST:-}" || -n "${DOPPLER_VERIFY_TLS:-}" \
+              || -n "${DOPPLER_CONFIG_DIR:-}" || -n "${DOPPLER_PASSPHRASE:-}" \
+              || -n "${HTTPS_PROXY:-}" || -n "${https_proxy:-}" \
+              || -n "${HTTP_PROXY:-}" || -n "${http_proxy:-}" \
+              || -n "${ALL_PROXY:-}" || -n "${all_proxy:-}" \
+              || -n "${SSL_CERT_FILE:-}" || -n "${SSL_CERT_DIR:-}" ]]; then
+          # Names only, never a value, so the log says which wiring to fix.
+          set_names=""
+          for n in DOPPLER_API_HOST DOPPLER_VERIFY_TLS DOPPLER_CONFIG_DIR DOPPLER_PASSPHRASE \
+                   HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy \
+                   SSL_CERT_FILE SSL_CERT_DIR; do
+            [[ -z "${!n:-}" ]] || set_names+="${set_names:+,}$n"
+          done
+          echo "::error title=infra-privileged::verdict=doppler_cli_env_refused set=${set_names} — a Doppler CLI steering variable (DOPPLER_API_HOST, DOPPLER_VERIFY_TLS, DOPPLER_CONFIG_DIR, DOPPLER_PASSPHRASE, an HTTP(S)/ALL proxy or an SSL_CERT_* override) set by the job would steer every authenticated call. Refused."
           exit 1
         fi
+
+        # (#13627, D11) A FRESH HOME, before the first doppler or jq call. The inherited HOME can
+        # hold a ~/.doppler config (an api-host the token is then sent to) or a ~/.jq library
+        # (jq sources it into every program; `-L` does not stop it), so neither is read here.
+        # Two statements on purpose: `export HOME="$(…)"` returns 0 even when mktemp fails. An
+        # unset RUNNER_TEMP is a fatal expansion error that names it. This moves HOME for THIS
+        # step only; later steps of the job still read the inherited one (#13696).
+        loader_home="$(mktemp -d "${RUNNER_TEMP:?}/infra-credentials-home.XXXXXX")" \
+          || { echo "::error title=infra-privileged::verdict=loader_home_unavailable — could not create a fresh HOME under RUNNER_TEMP, so the Doppler CLI and jq would read the inherited one. Refused."; exit 1; }
+        HOME="$loader_home"
+        export HOME
+        # Removed on every exit: nothing after this step reads it, and it is where the CLI
+        # writes its config and any fallback copy (row H5). The trap names the directory mktemp
+        # returned, never $HOME, so nothing a job plants can choose what is removed.
+        trap 'rm -rf -- "$loader_home"' EXIT
 
         # ---- #9294 / ADR-241: the project allowlist ----------------------------
         #
@@ -203,6 +286,23 @@ runs:
           | map(select(.key | IN(${META_NAMES}) | not))
           | from_entries"
 
+        # ---- The two opt-in inputs: exactly true or false (#13199 P3, S3 + D1) ----
+        #
+        # BEFORE any $GITHUB_ENV write and any Doppler call, like the two refusals above, so a
+        # refused run leaves nothing half-written. `yes`, `True`, a trailing space or a typo is a
+        # named refusal, never a silent "not opted in". Runbook: infra-credential-tiers-8209.md,
+        # section "R2 account tokens: withheld by default (#13199 P3)".
+        r2_refuse_input() {
+          echo "::error title=infra-privileged::verdict=r2_account_tokens_input_invalid r2_account_tokens=refused — the r2-account-tokens input must be exactly true or false. Fix: set it to true on a job that manages R2 buckets, or remove the line. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
+          exit 1
+        }
+        gar_refuse_input() {
+          echo "::error title=infra-privileged::verdict=github_app_runtime_token_input_invalid github_app_runtime_token=refused — the github-app-runtime-token input must be exactly true or false. Fix: set it to true only on a job that delivers the token to a web host, or remove the line. See infra-credential-tiers-8209.md."
+          exit 1
+        }
+        case "${R2_ACCOUNT_TOKENS_OPT_IN:-}" in true|false) ;; *) r2_refuse_input ;; esac
+        case "${GITHUB_APP_RUNTIME_OPT_IN:-}" in true|false) ;; *) gar_refuse_input ;; esac
+
         # ---- #8609: the runtime App key's read token, ALWAYS exported ---------
         #
         # BEFORE THE ARM SPLIT, so every job -- legacy arm included -- carries the name.
@@ -214,12 +314,15 @@ runs:
         # Tier-B arm below re-exports the real value (later lines win in $GITHUB_ENV) only when
         # the job opted in. Guard 8 (infra-credentials.test.sh rows 8.1-8.p).
         readonly GAR_NAME="GITHUB_APP_RUNTIME_DOPPLER_TOKEN"
-        export_gar() {
+        # One writer for every name this loader special-cases (the App-runtime token here, the
+        # two R2 tokens below): the plain name and its TF_VAR_<lowercase> twin, each with a
+        # random heredoc delimiter so a value cannot inject a second $GITHUB_ENV line.
+        export_pair() { # <NAME> <value>
           local d; d="SOLEUR_EOF_$(openssl rand -hex 12)"
-          printf '%s<<%s\n%s\n%s\n' "$GAR_NAME" "$d" "$1" "$d" >> "$GITHUB_ENV"
-          printf 'TF_VAR_%s<<%s\n%s\n%s\n' "github_app_runtime_doppler_token" "$d" "$1" "$d" >> "$GITHUB_ENV"
+          printf '%s<<%s\n%s\n%s\n' "$1" "$d" "$2" "$d" >> "$GITHUB_ENV"
+          printf 'TF_VAR_%s<<%s\n%s\n%s\n' "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" "$d" "$2" "$d" >> "$GITHUB_ENV"
         }
-        export_gar ""
+        export_pair "$GAR_NAME" ""
         # The NON-secret twin: "is this the delivering job?". server.tf requires a non-empty token
         # only where this is true (after PR-B), so non-opted-in plans never fail on the isolation
         # flag. Exported in every job, like the token name, so a prd_terraform plant cannot win.
@@ -227,6 +330,31 @@ runs:
         # "true", which is exactly the job whose plan must fail after PR-B. Guard 8 row 8.6.
         if [[ "${GITHUB_APP_RUNTIME_OPT_IN:-false}" == "true" ]]; then gar_delivered=true; else gar_delivered=false; fi
         printf 'TF_VAR_github_app_runtime_token_delivered=%s\n' "$gar_delivered" >> "$GITHUB_ENV"
+
+        # ---- #13199 P3: the account-wide R2 tokens, WITHHELD by default -------
+        #
+        # CF_API_TOKEN_R2_SOLEUR and CF_API_TOKEN_R2 can each be turned into S3 credentials for
+        # EVERY bucket of their account, so only the jobs that manage R2 buckets get the real
+        # values (input `r2-account-tokens`). Same opt-in shape as the App-runtime token above;
+        # it differs in four ways. (1) The withheld value is an inert STAND-IN, not "": empty
+        # fails the cf_api_token_r2_soleur validation (every web-root plan would stop), and an
+        # absent name would let a prd_terraform plant win under --preserve-env. (2) An opted-in
+        # job missing either token is refused; the App-runtime token reports `absent` instead.
+        # (3) The legacy arm refuses an opt-in. (4) Any other Tier-B key holding either value is
+        # refused (an alias would reach every job). The stand-in satisfies the
+        # variables.tf regex and the provider's 40-80 api_token check (row r2.0), and
+        # authenticates as nobody: a non-opted job that refreshes an R2 bucket fails with a 401
+        # rather than planning against a real token. Not a secret, so not masked.
+        # Runbook: infra-credential-tiers-8209.md, "R2 account tokens: withheld by default".
+        # The input was already checked, above the #8609 section.
+        readonly R2_NAMES=(CF_API_TOKEN_R2_SOLEUR CF_API_TOKEN_R2)
+        readonly R2_STANDIN='0000000000tierAplaceholder0000000000zzzz'
+        for r2n in "${R2_NAMES[@]}"; do export_pair "$r2n" "$R2_STANDIN"; done
+        # The ONE place the real values are read. `// ""` so an absent key reads as empty, never
+        # as the string "null". When #13623 moves them to their own Doppler project, this body
+        # AND the masking change: the delivery below relies on the Tier-B per-line mask loop,
+        # which masks only $payload.
+        r2_read() { printf '%s' "$payload" | jq -r --arg k "$1" '.[$k] // ""'; }
 
         # ---- Arm N: the narrow deploy-channel project (#9294 / ADR-241) --------
         #
@@ -293,7 +421,10 @@ runs:
           n=0
           while IFS= read -r k; do
             [[ -n "$k" ]] || continue
-            [[ "$k" == "$GAR_NAME" ]] && continue
+            # `${k^^}` (D5): a lower-case key would still be lower-cased into the same TF_VAR_ name.
+            [[ "${k^^}" == "$GAR_NAME" ]] && continue
+            # The narrow arm NEVER delivers the R2 account tokens (#13199 P3); they keep the stand-in.
+            [[ " ${R2_NAMES[*]} " == *" ${k^^} "* ]] && continue
             v="$(printf '%s' "$payload" | jq -r --arg k "$k" '.[$k]')"
             delim="SOLEUR_EOF_$(openssl rand -hex 12)"
             { printf '%s<<%s\n' "$k" "$delim"
@@ -319,7 +450,7 @@ runs:
           # Later $GITHUB_ENV lines win: the narrow arm NEVER delivers the App-runtime
           # token, so the pre-split delivered flag is pinned back to false.
           printf 'TF_VAR_github_app_runtime_token_delivered=false\n' >> "$GITHUB_ENV"
-          echo "::notice title=infra-privileged::source=tier_b_deploy_channel exported=${n}"
+          echo "::notice title=infra-privileged::source=tier_b_deploy_channel exported=${n} r2_account_tokens=withheld"
           emit source "tier_b_deploy_channel"
           emit git_data_root_state_bucket ""
           exit 0
@@ -339,7 +470,16 @@ runs:
             echo "::error title=infra-privileged::verdict=no_credential_source neither DOPPLER_TOKEN_INFRA_PRIVILEGED (Tier B) nor DOPPLER_TOKEN (Tier A) is set. If this job should be Tier B it needs an \`environment:\` from the tier_b_environments set; see knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md."
             exit 1
           fi
-          echo "::warning title=infra-privileged::source=legacy verdict=privileged_source_missing — this job read its credentials from Doppler prd_terraform (Tier A). Expected before operator step O3; after O10 it means the Tier-B environment secret is missing and this run is using credentials that no longer exist."
+          # An opted-in job on the legacy arm would plan against the stand-in and fail late with a
+          # 401 that names no cause. Refuse here, BEFORE any legacy Doppler read.
+          r2_refuse_legacy() {
+            echo "::error title=infra-privileged::source=legacy verdict=r2_account_tokens_legacy_arm r2_account_tokens=refused — this job set r2-account-tokens: true but ran on the legacy Tier-A arm, where the R2 account tokens are never delivered. The legacy arm runs when DOPPLER_TOKEN_INFRA_PRIVILEGED is empty in this job: either the job has no Tier-B \`environment:\` (or ran outside main), or that environment's secret is missing. Fix whichever applies. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
+            emit source "legacy"
+            emit git_data_root_state_bucket ""
+            exit 1
+          }
+          if [[ "${R2_ACCOUNT_TOKENS_OPT_IN}" == "true" ]]; then r2_refuse_legacy; fi
+          echo "::warning title=infra-privileged::source=legacy verdict=privileged_source_missing r2_account_tokens=withheld — this job read its credentials from Doppler prd_terraform (Tier A). Expected before operator step O3; after O10 it means the Tier-B environment secret is missing and this run is using credentials that no longer exist."
 
           # THE LEGACY ARM SUPPLIES A READ-ONLY HETZNER TOKEN AND NOTHING ELSE (#9927 item 8b).
           #
@@ -367,8 +507,8 @@ runs:
           # shadow a read/write value that is ever re-minted into Tier A (row 8.8 measures the
           # precedence; CTO ruling 2026-10-22: the F6 flip clause fired, behaviour unchanged).
           #
-          # `DOPPLER_TOKEN=` IS LOAD-BEARING. The step's `env:` binds only DP_INFRA/DP_LEGACY/
-          # GIT_DATA_ROOT_STATE_MIGRATED, never DOPPLER_TOKEN, so without the inline prefix the
+          # `DOPPLER_TOKEN=` IS LOAD-BEARING. The step's `env:` binds the DP_* tokens and the
+          # opt-in flags, never DOPPLER_TOKEN, so without the inline prefix the
           # read runs UNAUTHENTICATED, `doppler` exits non-zero, and `2>>` hides the reason: the
           # first version of this arm exported nothing while looking like it had run. Auth
           # failure and absent-key are separated below, and the reason is carried into the
@@ -427,10 +567,15 @@ runs:
         # ---- Arm 2: Tier B ---------------------------------------------------
         #
         # Download the WHOLE project. One call, no name list to drift (see header).
-        # `--no-file --format json` writes to stdout; the value never touches disk.
+        # `--no-file --format json` writes the payload to stdout. `--no-fallback`: without it the
+        # CLI also writes an encrypted copy of the whole config under $HOME/.doppler/fallback
+        # (#13627 review), which would hold the very values the opt-ins withhold.
         rc=0
+        # stderr goes to a file, never the log (#13627, D8): a Doppler auth error can quote the
+        # token prefix. Never read or echoed; the narrow arm's deploy-channel-download.err twin.
         payload="$(DOPPLER_TOKEN="$DP_INFRA" doppler secrets download \
-          --no-file --format json -p soleur-infra-privileged -c prd)" || rc=$?
+          --no-file --no-fallback --format json -p soleur-infra-privileged -c prd \
+          2>"${RUNNER_TEMP:-/tmp}/infra-privileged-download.err")" || rc=$?
         if [[ "$rc" -ne 0 || -z "$payload" ]]; then
           # ADR-168: a service token errors LOUDLY on a project/config mismatch, so an
           # explicit -p/-c is what turns a mis-bound token into this message instead of
@@ -498,6 +643,21 @@ runs:
           [[ -n "$line" ]] && printf '::add-mask::%s\n' "$line"
         done < <(printf '%s' "$payload" | jq -r '.[] | select(type == "string")' | sed 's/\r$//')
 
+        # D4 (#13199 P3): any OTHER key whose value equals a non-empty R2 token is an alias, and
+        # the generic loop below would hand it to every Tier-B job. Refuse it by key NAME; the
+        # value is never printed. Exact equality only: a value that merely CONTAINS a token is a
+        # recorded residual (runbook), as is an alias in soleur-deploy-channel.
+        r2_aliased="$(printf '%s' "$payload" | jq -r --argjson names "$(printf '%s\n' "${R2_NAMES[@]}" | jq -Rsc 'split("\n")[:-1]')" '
+          . as $p | [$names[] | $p[.] // "" | select(type == "string" and . != "")] as $vals
+          | to_entries[] | select((.key | IN($names[]) | not) and (.value as $v | any($vals[]; . == $v)))
+          | .key' | tr -c 'A-Za-z0-9_\n' '?' | paste -sd, -)"
+        if [[ -n "$r2_aliased" ]]; then
+          echo "::error title=infra-privileged::verdict=r2_account_tokens_aliased r2_account_tokens=refused aliased=${r2_aliased} — these key(s) in soleur-infra-privileged/prd hold the same value as an R2 account token, so the generic export would hand that token to every Tier-B job. Nothing was exported. Fix: delete the alias key(s) from that Doppler config. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
+          emit source "tier_b"
+          emit git_data_root_state_bucket ""
+          exit 1
+        fi
+
         # Export each key twice: the plain name (scripts read `$HCLOUD_TOKEN`) and the
         # TF_VAR_ form (`--name-transformer tf-var` lowercases and prefixes). Doing it
         # here rather than through `doppler run` is what lets `--preserve-env` in the
@@ -506,7 +666,10 @@ runs:
         while IFS= read -r k; do
           [[ -n "$k" ]] || continue
           # Exported below, and only on opt-in: the generic loop would hand it to every job.
-          [[ "$k" == "$GAR_NAME" ]] && continue
+          # `${k^^}` (D5): a lower-case key would still be lower-cased into the same TF_VAR_ name.
+          [[ "${k^^}" == "$GAR_NAME" ]] && continue
+          # Exported below, and only on opt-in (#13199 P3). Not counted in n either.
+          [[ " ${R2_NAMES[*]} " == *" ${k^^} "* ]] && continue
           v="$(printf '%s' "$payload" | jq -r --arg k "$k" '.[$k]')"
           # A multi-line value (a PEM) needs heredoc delimiter syntax in $GITHUB_ENV;
           # the `printf 'K=V\n'` form silently truncates at the first newline and the
@@ -543,10 +706,39 @@ runs:
         if [[ -z "$gar" ]]; then
           gar_state="absent"
         elif [[ "${GITHUB_APP_RUNTIME_OPT_IN:-false}" == "true" ]]; then
-          export_gar "$gar"
+          export_pair "$GAR_NAME" "$gar"
           gar_state="delivered"
         else
           gar_state="withheld"
+        fi
+
+        # ---- #13199 P3: the R2 account tokens, delivered only on opt-in ------
+        #
+        # BOTH are required on opt-in: Terraform declares both variables, so the loader requires
+        # exactly what Terraform requires. The PR that retires CF_API_TOKEN_R2 drops it from
+        # R2_NAMES in the same change. Values are masked by the per-line loop over $payload
+        # above (see r2_read). ORDER: after the anti-vacuity floor and the App-runtime
+        # re-export, before the state-key alias; its refusal emits the same two outputs as the
+        # other Tier-B refusals. The pre-split stand-in is already written, so a refusal here
+        # leaves all four names at the stand-in.
+        r2_missing=""; r2_n_missing=0
+        for r2n in "${R2_NAMES[@]}"; do
+          [[ -n "$(r2_read "$r2n")" ]] && continue
+          r2_missing="${r2_missing:+${r2_missing},}${r2n}"; r2_n_missing=$((r2_n_missing + 1))
+        done
+        if [[ "${R2_ACCOUNT_TOKENS_OPT_IN}" == "true" ]]; then
+          if [[ -n "$r2_missing" ]]; then
+            echo "::error title=infra-privileged::verdict=r2_account_tokens_absent r2_account_tokens=refused project=${PROJECT} missing=${r2_missing} — this job set r2-account-tokens: true and the named token(s) are not in that Doppler project's prd config, so Terraform would plan R2 buckets with no credential. Nothing was delivered. Fix: mint the missing token(s) into that project. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
+            emit source "tier_b"
+            emit git_data_root_state_bucket ""
+            exit 1
+          fi
+          for r2n in "${R2_NAMES[@]}"; do export_pair "$r2n" "$(r2_read "$r2n")"; done
+          r2_state="delivered"
+        elif [[ "$r2_n_missing" -eq "${#R2_NAMES[@]}" ]]; then
+          r2_state="absent"
+        else
+          r2_state="withheld"
         fi
 
         # ---- Alias the Tier-B state key onto the plain backend names ---------
@@ -613,6 +805,6 @@ runs:
           exit 1
         fi
 
-        echo "::notice title=infra-privileged::source=tier_b exported=${n} git_data_root_state=$([[ "$bucket" == "$PRIV_BUCKET" ]] && echo privileged || echo legacy) github_app_runtime_token=${gar_state}"
+        echo "::notice title=infra-privileged::source=tier_b exported=${n} git_data_root_state=$([[ "$bucket" == "$PRIV_BUCKET" ]] && echo privileged || echo legacy) github_app_runtime_token=${gar_state} r2_account_tokens=${r2_state}"
         emit source "tier_b"
         emit git_data_root_state_bucket "$bucket"

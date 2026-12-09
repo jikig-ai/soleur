@@ -1,14 +1,16 @@
 ---
 title: "A7 ledger: new acceptance after a lapse of the leg-2 accepted-risk record for the Inngest sdk_url poll (#10538)"
-status: record (owner-pending)
+status: record
 date: 2026-11-13
 related: [10136, 10538, 10479, 10205]
-addenda: ["2026-11-13 CLO-cures addendum (PR #12737; its ledger-row and sdk_url limbs fire on that PR's merge), amended 2026-11-15 by CLO fix-round rulings (a) and (c): see 'Addendum — 2026-11-13 (CLO cures, PR #12737)' and 'Unsigned owner-record draft'", "2026-11-17 supersession markers (owner renewal to 2026-12-10; ledger date fires on the merge of PR #12884)"]
+addenda: ["2026-11-13 CLO-cures addendum (PR #12737; its ledger-row and sdk_url limbs fire on that PR's merge), amended 2026-11-15 by CLO fix-round rulings (a) and (c): see 'Addendum — 2026-11-13 (CLO cures, PR #12737)' and 'Unsigned owner-record draft'", "2026-11-17 supersession markers (owner renewal to 2026-12-10; ledger date fires on the merge of PR #12884)", "2026-12-09 Q-3 marker (#10538, comment 7544706139): see the 2026-12-09 markers under the H1 and the 'Owner's words' bullet"]
 ---
 
 # A7 ledger: owner extension, leg-2 Inngest `sdk_url` poll
 
 > **Superseded 2026-11-15 (#12737): this is a new acceptance after a lapse, not an extension (see the 2026-11-13 addendum), and its owner items are still owner-pending.**
+
+> **Superseded 2026-12-09 (#10538), as to "its owner items are still owner-pending":** the owner's own words (Q-3) are recorded in #10538 comment 7544706139. The owner-typed record was superseded, not discharged, on 2026-11-17. No owner item is pending.
 
 ## Provenance
 
@@ -70,6 +72,8 @@ Appended by a Claude Code agent under the CLO agent's ruling of 2026-11-13 (agen
 - **Owner's words.** The quoted sentence was drafted by the agent and chosen by the owner. The CLO ruled that the record should carry the owner's own words, with a timestamp, as the 2026-11-02 record did ("I confirm A7 as read"). **That is owner-pending**: the owner confirms in their own words on #12742 (#10538 closes on the merge of PR #12737). An agent cannot supply it.
 
   > **Superseded 2026-11-17 (#10479), as to "(#10538 closes on the merge of PR #12737)":** PR #12737's body was edited from `Closes #10538` to `Ref #10538` at 2026-11-16T12:59:10Z, before the 13:10:30Z merge (233c690996), so GitHub did not close #10538. It is OPEN (read 2026-11-17) and may close only as "not planned, superseded by #12742", never as "completed" (CLO ruling 2026-11-16, #10479 comment 6946870123). The route stays live: the owner confirms in their own words on #12742.
+
+  > **Superseded 2026-12-09 (#10538), as to "That is owner-pending" and "the owner confirms in their own words on #12742":** the owner's own words, «I accepted the scheduler-connection risk on 13 November», were given in session on 2026-12-09 and relayed on #10538 (Q-3's home from the merge of PR #13531), comment 7544706139. See the 2026-12-09 Q-3 bracket in `2026-11-counsel-review-10479.md`.
 
 - **Companion change superseded.** On the merge of PR #12737, ledger row 7 converts (Cloudflare to origin) to verified TLS and removes its exception. The 2026-11-19 date that this record's companion change set no longer applies once PR #12737 merges.
 - **After PR #12737.** That PR changes the declared `--sdk-url` to `https://app.soleur.ai/api/inngest`. The live host keeps the plain-HTTP poll until the owner's `inngest-host-replace` (#12742). *(Corrected 2026-11-15, CLO fix-round ruling (c): this sentence used to say "nothing live changes at merge".)* On the merge of PR #12737, the push apply rewrites the live Cloudflare config ruleset (`cloudflare_ruleset.seo_config_settings`: the adopted rule becomes `ssl = "strict"` for `app.soleur.ai` alone and the two ORIGIN-TLS rules are deleted). The effective SSL mode for `app.soleur.ai` (`strict`) and the live `--sdk-url` (private plain HTTP until #12742) stay the same. The void "pointing `--sdk-url` at the public host while Cloudflare to origin is flexible" is avoided only because #12742 lands after that apply; before #12742 runs, a read-only read-back (`cloudflare-readonly.sh config-entrypoint`) must show that no `flexible` rule matches `app.soleur.ai`. If the owner's act lands after 2026-11-20, a record that the owner types, beginning "SIGNED BY OWNER (human, not an agent)", is required. The draft is in the section 'Unsigned owner-record draft' below.

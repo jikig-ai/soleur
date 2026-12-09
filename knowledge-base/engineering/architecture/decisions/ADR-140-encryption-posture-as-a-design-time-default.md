@@ -3,7 +3,7 @@ title: Encryption posture is a design-time default, enforced by a resolvable-evi
 status: accepted
 date: 2026-07-24
 related: [6588]
-related_adrs: [ADR-033-inngest-cron-functions-invoke-claude-code-via-child-process-spawn, ADR-117, ADR-119, ADR-129]
+related_adrs: [ADR-033-inngest-cron-functions-invoke-claude-code-via-child-process-spawn, ADR-117, ADR-119, ADR-129, ADR-343-post-quantum-cryptography-triage-claimability-and-ledger-contract]
 brand_survival_threshold: single-user incident
 ---
 
@@ -326,3 +326,25 @@ any `#` that starts a word, which can only hide evidence (a false FAIL), never s
 `luks` row, and a Terraform resource spelled `*.tf.json` or with an unquoted label is invisible to every arm (pre-existing).
 The `apparatus` pin is review-anchored, like the floor it feeds (ADR-141): a diff can edit the row and the code it grades
 together.
+
+## Addendum — 2026-12-06 (#8620): `disclosed_as` is graded on every row; the 90-day ceiling is enforced
+
+Superseded as to the 2026-10-10 addendum's "`disclosed_as` is not graded for a `luks` row". Layer A now resolves every
+`disclosed_as` other than `not-publicly-claimed`, on every store mechanism and every connection, in the canonical
+`docs/legal/` file and in its published mirror (`check_disclosed_as_resolves`). It proves the anchor exists, not that the
+surrounding text is true, and one surviving occurrence satisfies it. An empty value, an anchor under 8 characters, or a
+citation outside `docs/legal/` (a symlink anywhere in the path counts as outside) FAILs, and so does a missing mirror file
+whenever the mirror directory exists. The sweep surface named in the 2026-09-23 addendum therefore now includes the
+published mirrors under `plugins/soleur/docs/pages/legal/`; it is still disjoint from the bot action's `ALLOWED_PATHS`.
+
+R3's "≤90 days, enforced by Layer A" is now true in code. `check_exception_block` FAILs an `expires_on` in the past, and
+one more than `EXCEPTION_MAX_DAYS` (90) days after the sweep date. The sweep date stands in for acceptance because the schema
+has no acceptance-date field, so this caps the horizon, not the total time a residual has been accepted. An `exception`
+block on a row that needs none also FAILs.
+
+## Addendum — 2026-12-08 (#13767): PQC schema extensions, Layer A anti-overclaim guard, and widened sweep surface
+
+Amended by [ADR-343](./ADR-343-post-quantum-cryptography-triage-claimability-and-ledger-contract.md) (Wave 0 of Epic `#13780`).
+Layer A (`scripts/lint-encryption-posture.py`) now enforces additive `schema_version: 1` PQC posture fields (`stores[].at_rest.{symmetric_key_bits,pqc_status}`, `connections[].in_transit.{min_tls_version,pqc_kex,pqc_evidence,pqc_exception}`, `asymmetric_primitives[]`, and `providers[]`), a Layer A PQC anti-overclaim guard over canonical `docs/legal/` and `plugins/soleur/docs/pages/legal/` mirrors (both anchor-cited and unlinked passages), owned-vs-`vendor-blocked` `pqc_exception` polarity, `providers[]` DPA/expenses parity against `knowledge-base/legal/compliance-posture.md` and `knowledge-base/operations/expenses.md`, `enforced_at` / `app-layer-envelope` code resolution, and unconditional rejection of explicit weak LUKS `--cipher`/`--key-size` flags.
+
+**Widened sweep surface.** Superseding the 2026-09-23 and 2026-12-06 surface descriptions, the `encryption-posture` sweep now reads: the ledger, every `*.tf`, every file under `apps/*/infra/`, all markdown files under `docs/legal/` and `plugins/soleur/docs/pages/legal/`, `knowledge-base/legal/compliance-posture.md`, `knowledge-base/operations/expenses.md`, and code files cited by `connections[].enforced_at`, `asymmetric_primitives[].enforced_at`, and `app-layer-envelope` `evidence`. That widened surface remains strictly disjoint from `.github/actions/bot-pr-with-synthetic-checks/action.yml` `ALLOWED_PATHS` (`{knowledge-base/project/weakness-digest.md}`); the same updated surface note sits in `action.yml` and `scripts/required-checks.txt`.

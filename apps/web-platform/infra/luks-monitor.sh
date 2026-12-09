@@ -126,9 +126,11 @@ emit_and_die() {
 emit_readiness_and_die() {
   WL_REASON="$1"
   export WL_READYZ_WRITABLE WL_READYZ_POPULATED WL_READYZ_CAPACITY \
+    WL_READYZ_WORKTREES_ON_LUKS WL_READYZ_WORKTREES_WRITABLE \
+    WL_READYZ_TRANSCRIPTS_ON_LUKS WL_READYZ_TRANSCRIPTS_WRITABLE \
     WL_WORKSPACE_COUNT WL_WORKSPACE_COUNT_EXPECTED \
     WL_PROBE_LAST_CODE WL_PROBE_ATTEMPTS WL_PROBE_ELAPSED_S WL_PROBE_CLASS WL_REASON
-  log "FAIL ($WL_REASON): readyz_writable=${WL_READYZ_WRITABLE:-unknown} readyz_populated=${WL_READYZ_POPULATED:-unknown} capacity=${WL_READYZ_CAPACITY:-unknown} workspace_count=${WL_WORKSPACE_COUNT:-unknown} expected=${WL_WORKSPACE_COUNT_EXPECTED:-unknown} probe_last_code=${WL_PROBE_LAST_CODE:-unknown} probe_attempts=${WL_PROBE_ATTEMPTS:-unknown}"
+  log "FAIL ($WL_REASON): readyz_writable=${WL_READYZ_WRITABLE:-unknown} readyz_populated=${WL_READYZ_POPULATED:-unknown} readyz_worktrees_on_luks=${WL_READYZ_WORKTREES_ON_LUKS:-unknown} readyz_worktrees_writable=${WL_READYZ_WORKTREES_WRITABLE:-unknown} readyz_transcripts_on_luks=${WL_READYZ_TRANSCRIPTS_ON_LUKS:-unknown} readyz_transcripts_writable=${WL_READYZ_TRANSCRIPTS_WRITABLE:-unknown} capacity=${WL_READYZ_CAPACITY:-unknown} workspace_count=${WL_WORKSPACE_COUNT:-unknown} expected=${WL_WORKSPACE_COUNT_EXPECTED:-unknown} probe_last_code=${WL_PROBE_LAST_CODE:-unknown} probe_attempts=${WL_PROBE_ATTEMPTS:-unknown}"
   if command -v workspaces_luks_emit >/dev/null 2>&1; then
     WL_LEVEL=fatal workspaces_luks_emit
   else
@@ -413,7 +415,7 @@ if [ "${LUKS_MONITOR_ASSERT_READYZ:-0}" = "1" ]; then
   # workflow prints PASSED: byte-for-byte the failure shape #6807 is about. The workflow therefore
   # asserts this line is PRESENT rather than asserting no error occurred. Integers only — workspace
   # directory NAMES are user-identifying and must not cross this boundary.
-  log "SOLEUR_WORKSPACES_READYZ ready=true writable=${WL_READYZ_WRITABLE} populated=${WL_READYZ_POPULATED} workspace_count=${WL_WORKSPACE_COUNT} expected=${WL_WORKSPACE_COUNT_EXPECTED} capacity=${WL_READYZ_CAPACITY}"
+  log "SOLEUR_WORKSPACES_READYZ ready=true writable=${WL_READYZ_WRITABLE} populated=${WL_READYZ_POPULATED} workspace_count=${WL_WORKSPACE_COUNT} expected=${WL_WORKSPACE_COUNT_EXPECTED} capacity=${WL_READYZ_CAPACITY} worktrees_on_luks=${WL_READYZ_WORKTREES_ON_LUKS:-unknown} worktrees_writable=${WL_READYZ_WORKTREES_WRITABLE:-unknown} transcripts_on_luks=${WL_READYZ_TRANSCRIPTS_ON_LUKS:-unknown} transcripts_writable=${WL_READYZ_TRANSCRIPTS_WRITABLE:-unknown}"
 fi
 
 # All asserts passed — push the heartbeat so a dead probe FAILS it (P1-4).

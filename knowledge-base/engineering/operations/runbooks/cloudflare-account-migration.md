@@ -701,11 +701,10 @@ on their `_PREV` keys.
    the script also accepts it staged as `CF_API_TOKEN_ACCESS_MINT_NEXT`) with the Phase 0 hand-off. `Agent:` run
    `apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh` with no argument: a dry run that proves every
    read, lists the holders and mints nothing. `Operator-authorizes:` the same line with `--apply`.
-   It writes `CF_ACCESS_CLIENT_ID`/`CF_ACCESS_CLIENT_SECRET` on stdin to `soleur-infra-privileged/prd`,
-   `soleur/prd_terraform`, every other Doppler config that already holds both names (a config holding only one of them
-   refuses), and the GitHub repository secrets of the same names (through the infra GitHub App), and prints only the
-   token UUID. Doppler copies are checked by digest; GitHub cannot return a secret, so those are checked by their
-   `updated_at` moving. Its last line is `verdict=ok token_id=<uuid> written=<n>`; that UUID goes into
+   It writes `CF_ACCESS_CLIENT_ID`/`CF_ACCESS_CLIENT_SECRET` on stdin to exactly `soleur-infra-privileged/prd` and
+   `soleur-deploy-channel/prd`, each checked by digest, and prints only the token UUID. It does not write
+   `soleur/prd_terraform`, any other Doppler config, or repository-level GitHub Actions secrets; those legacy copies were
+   deleted under #9294 and must not be recreated. Its last line is `verdict=ok token_id=<uuid> written=<n>`; that UUID goes into
    `local.deploy_service_token_ids` (step 2). The 31-day clock of `deploy-token-refused` starts now. After
    `verdict=ok`, revoke `CF_API_TOKEN_ACCESS_MINT` with the revoke recipe. For each `CF_ACCOUNT_ID` holder the
    inventory stage lists outside `prd_terraform`, decide whether it is read for R2 (leave it, or move the reader to `CF_R2_ACCOUNT_ID`) or for zone and Access (write the new id after this
@@ -815,18 +814,26 @@ on their `_PREV` keys.
 
    ```bash
    gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=web-host-replace \
-     -f web_host_key=web-2 -f image_tag=v0.415.0 -f confirm=REPLACE-web-2 -f plan_only=true -f reason='#12931 tunnel token'
+     -f web_host_key=web-2 -f image_tag=<vX.Y.Z> -f confirm=REPLACE-web-2 -f plan_only=true -f reason='#12931 tunnel token'
    ```
 
-   `-f image_tag=v0.415.0` is mandatory for this first recovery replacement. The workflow must resolve it
-   exactly to `ghcr.io/jikig-ai/soleur-web-platform@sha256:bc3e411c3c3a857a2db107f6e588ac5fd5ee5108aaced73fe24f948f642ccb4b`.
-   Immediately before dispatch, prove zot pullability from web-2's own private-network vantage (web-2 is the host
-   about to be destroyed, so the pull cannot harm a serving peer): SSH to it from an ADMIN_IPS egress using the
-   committed host-key pin, read `/etc/default/soleur-zot-read` without printing it, log in to `10.0.1.30:5000`
-   with `ZOT_PULL_USER`/`ZOT_PULL_TOKEN`, and `docker pull
-   10.0.1.30:5000/jikig-ai/soleur-web-platform@sha256:bc3e411c3c3a857a2db107f6e588ac5fd5ee5108aaced73fe24f948f642ccb4b`.
+   `-f image_tag=<vX.Y.Z>` names a released version built from the commit being applied; the job resolves it to a
+   digest and runs the coherence preflight before any destroy. Take that digest from the rehearsal's `Resolve
+   known-good image digest off-host (freeze $PINNED)` step, which prints `resolved <repo>:<vX.Y.Z> -> <repo>@sha256:<hex>`; the real run must
+   print the same line, or be cancelled before its apply step (the environment is approved once at job start and
+   nothing pauses before the apply). Immediately before dispatch, prove zot pullability of that resolved digest from
+   web-2's own private-network vantage (web-2 is the host about to be destroyed, so the
+   pull cannot harm a serving peer): SSH to it from an ADMIN_IPS egress using the committed host-key pin, read
+   `/etc/default/soleur-zot-read` without printing it, log in to `10.0.1.30:5000` with
+   `ZOT_PULL_USER`/`ZOT_PULL_TOKEN`, and `docker pull 10.0.1.30:5000/jikig-ai/soleur-web-platform@<resolved digest>`.
    Record only the non-secret verdict and digest on #12931. Any manifest, auth, blob, or network failure means stop
    before the destructive replace; do not treat the GHCR coherence preflight as proof zot can serve the image.
+
+   History (2026-11-28): the first replacement (run 46198436203) ran on an incident-scoped recovery image that a
+   temporary exact-digest exception in `server.tf` admitted (PR #13132). The convergence replacement onto v0.415.1
+   (run 46203954064, step 5) retired it, and #13134 (PR #13708) removes the exception, so the preflight refuses that
+   image like any other stale one. This runbook authorizes no new exception: one needs its own reviewed PR and
+   operator decision.
 
    Expected: the replace gate sees exactly its four allow-listed addresses, web-2 boots, and
    `soleur-wait-ready service cloudflared` passes (a failure emits a fresh-boot Sentry event and a Better Stack boot
@@ -852,9 +859,11 @@ on their `_PREV` keys.
      `::add-mask::` lines from its output (#12931 comment 7319794597);
    - a CI SSH bridge round-trip and a `registry.` push canary succeed;
    - mirror a current release image into zot without resuming normal deploy fan-out (a supervised no-deploy
-     release/mirror path), and verify the exact current digest/index in zot;
+     release/mirror path), and verify the exact current digest/index in zot. Done: Web Platform Release run
+     46202756114 mirrored v0.415.1;
    - **replace web-2 a second time** with an explicit `-f image_tag=<that current release>` so it no longer runs
-     v0.415.0's birth-frozen deploy/LUKS scripts. This convergence replacement is mandatory before release fan-out;
+     the recovery image's birth-frozen deploy/LUKS scripts. Done 2026-11-28T23:56Z (run 46203954064,
+     `image_tag=v0.415.1`). This convergence replacement is mandatory before release fan-out;
      `apply-deploy-pipeline-fix` alone cannot deliver birth-frozen files such as `luks-monitor.sh` and
      `workspaces-luks-emit.sh`;
    - after the final replacement only, run `scripts/capture-web-2-host-key.sh` from an ADMIN_IPS egress, merge the
@@ -959,8 +968,9 @@ the PR thread, and its comment is the read-back.
 
 ## Phase 5 — cleanup PR (after Phase 3 verification)
 
-Status, then the remaining post-merge items in the order they run. Each `Operator-authorizes:` item needs the owner's
-own typed go naming the exact command; none runs in the cleanup PR.
+Status, then the remaining post-merge items in document order; an item that states its own timing (the backup objects)
+runs by that timing. Each `Operator-authorizes:` item needs the owner's own typed go naming the exact command; none runs
+in the cleanup PR.
 
 - Done: the cleanup PR deleted the migration machinery (the imports file, the state-forget script, the predicate and
   its call sites, the `cf_migration_*` variables, `cf-account-migrate.yml` with its job script, the alert workflow
@@ -991,12 +1001,27 @@ own typed go naming the exact command; none runs in the cleanup PR.
   and needs its own read, in a session signed in to the old account, before any revoke (7278934840).
 - `R2 Paid` hosts the Terraform state: never cancel it before #13199 completes (7278934840).
 - `Operator-authorizes:` the pre-migration backup objects (the keys under the prefix
-  `web-platform/backups/pre-cf-account-migration-` in the Terraform state bucket): deleted LAST of the account objects,
-  after every other legacy delete, before only the Pages project. The pre-delete read is metadata only:
-  `list-object-versions` with that prefix, returning Key, VersionId, Size, LastModified and ETag. Never get an object
-  body, and never post state contents: the repo is public and this state holds LUKS and SSH private keys. Delete one
-  exact Key and VersionId per call; never a glob, prefix, recursive or purge delete. Then post an empty re-list of
-  that prefix on #12931.
+  `web-platform/backups/pre-cf-account-migration-` in the Terraform state bucket `soleur-terraform-state`). The R2 move
+  does not copy this prefix (#12931 comment 7344979401 item 2). Gate: the first `scheduled-terraform-drift.yml` run
+  whose checkout contains the Phase 5 cleanup merge `78c7e12c2d` must be clean; if it is not, post it on #12931 and stop
+  for a CTO ruling, never wait for a later run (clean: attempt 1, completed, success, and its plan is exactly Phase 3
+  step 6's standing (a) plus all four `[0]` load-balancer creates from #13169
+  (`Plan: 12 to add, 1 to change, 6 to destroy`), or (a) alone (`Plan: 8 to add, 1 to change, 6 to destroy`) only when a
+  green `ga-overlay` dispatch precedes the run; read as step 6 reads it. Only some of the four creates, or any other
+  address or action, is not clean; CTO ruling 2026-12-02). Order: after that run, after the deletes that may run now
+  (7344979401 item 1: the old tunnel, the account ruleset, the lists, the Access apps and their policies, the service
+  tokens and the notification policy `b00f9d92…`; the identity provider is not a precondition), and before #13199 P4's
+  fence (#13199 comment 7279117255 items 3-4: the step that revokes every legacy state write pair). They do not wait for
+  the held deletes (the LB objects, the notification policies `fbee954f…` and `9742e844…`, and the Pages project, which
+  still goes last). Once #13199 P4's fence starts (the first legacy state write pair is revoked), Phase 5 never deletes
+  these objects: post on #12931 that the item passed to #13199, whose P4 removes them; P4 does not wait for this item.
+  The pre-delete read is metadata only: `list-object-versions` with that prefix, returning Key, VersionId, Size,
+  LastModified and ETag. If R2 answers `NotImplemented` to it, read the metadata with `list-objects-v2` with that prefix
+  (Key, Size, LastModified and ETag) instead; any other error from either list is a stop. Never get an object body, and
+  never post state contents: the repo is public and this state holds LUKS and SSH private keys. Delete one exact Key and
+  VersionId per call when `list-object-versions` answered, or one exact Key per call (`delete-object --key`, no
+  `--version-id`) after the `list-objects-v2` fallback; never a glob, prefix, recursive or purge delete. On either path,
+  re-list the prefix with the same list command and post the empty result on #12931.
 - `Operator-authorizes:` the legacy Pages project `soleur-docs` (`580147db…`, on the LEGACY account `4d5ba6f0…`). The
   live docs project on the Soleur account has the SAME name (subdomain `soleur-docs-40x.pages.dev`), so the command
   names the account id and the GET-before-delete must show `580147db…` and `soleur-docs.pages.dev`. It is deleted by
@@ -1426,7 +1451,7 @@ is a reviewed PR that deletes its validation (DNSSEC #12982).
     `<cfg>/<KEY>=matches-prd_terraform`: run `branch-copies-tokens`; if it refuses with `need=verify`, stop for an
     owner decision. `<cfg>=readable` or `inventory=readable`: as `SOLEUR_CFAM_UNREADABLE`.
 - The backup object is disaster-recovery evidence only. It is never pushed back as state; Phase 5's backup item deletes
-  each object under the `pre-cf-account-migration-` prefix by exact Key and VersionId, after a metadata-only read.
+  each object under the `pre-cf-account-migration-` prefix, one exact object per call, after a metadata-only read.
 - If the migration is abandoned outright, stop at the last verified phase, keep the merge freeze, and record the
   state on #12931 for an owner decision. The old zone was never mutated, and objects created in the new zone or
   account stay there.

@@ -1232,6 +1232,9 @@ done < "$class_c_out"
 # Addendum 2026-11-05: …→ 28 `resource "sentry_cron_monitor"` blocks — the #8839
 # scheduled-agent-spawn-stale-settle monitor (the 15-minute stale-Working sweep) is
 # declared, taking the root to 28.
+# Addendum 2026-12-07: …→ 29 `resource "sentry_cron_monitor"` blocks — the #13620
+# cron-keyward-deploy-watch monitor (the hourly keyward deploy watcher's liveness) is
+# declared, taking the root to 29.
 # This is a count of DECLARATIONS, not a re-verification against the live
 # org: the newest monitors do not exist in Sentry until apply-sentry-infra.yml
 # runs on merge, so the 2026-08-19 live figure above is left standing rather

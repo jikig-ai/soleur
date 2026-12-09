@@ -148,6 +148,7 @@ vi.mock("@/server/cc-reprovision", () => ({
 // --- agent-runner's dep surface (result-branch harness shape) ---------------
 vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   query: mockQuery,
+  getSessionMessages: vi.fn(async () => []),
   tool: vi.fn(),
   createSdkMcpServer: vi.fn(() => ({
     type: "sdk",
@@ -225,8 +226,18 @@ vi.mock("../server/domain-leaders", () => ({
 vi.mock("../server/domain-router", () => ({ routeMessage: vi.fn() }));
 vi.mock("../server/byok-resolver", () => ({
   resolveKeyOwnerThenLease: vi.fn(
-    async (_a: unknown, _b: unknown, cb: (lease: { getRestApiKey: () => string }) => unknown) =>
-      cb({ getRestApiKey: () => "sk-test" }),
+    async (
+      _a: unknown,
+      _b: unknown,
+      cb: (lease: {
+        getRestApiKey: () => string;
+        getAgentCredential: () => Promise<{ value: string; scheme: "api_key" }>;
+      }) => unknown,
+    ) =>
+      cb({
+        getRestApiKey: () => "sk-test",
+        getAgentCredential: async () => ({ value: "sk-test", scheme: "api_key" }),
+      }),
   ),
 }));
 vi.mock("../server/session-sync", () => ({
@@ -498,7 +509,11 @@ describe("sendUserMessage — turn-start status='active' write", () => {
           select: () => {
             const chain: Record<string, unknown> = {
               eq: () => chain,
-              order: () => Promise.resolve({ data: [], error: null }),
+              neq: () => chain,
+              is: () => chain,
+              in: () => chain,
+              order: () => chain,
+              limit: () => Promise.resolve({ data: [], error: null }),
               then: (resolve: (v: unknown) => void) =>
                 resolve({ data: [], error: null }),
             };
@@ -543,5 +558,156 @@ describe("sendUserMessage — turn-start status='active' write", () => {
     ).rejects.toThrow("Failed to save message");
 
     expect(callsWithStatus("active")).toHaveLength(0);
+  });
+
+  it("legacy agent-runner cold start excludes current messageId and mirrors cold-start-history-rebuild-failed with rawErr: null on DB error (#13389)", async () => {
+    const seenNeq: Array<[string, unknown]> = [];
+    mockFrom.mockImplementation((table: string) => {
+      if (table === "conversations") {
+        const selectChain: Record<string, unknown> = {
+          eq: vi.fn(),
+          single: vi.fn(() => ({
+            data: { domain_leader: "cpo", session_id: null, workspace_id: "ws-test" },
+            error: null,
+          })),
+        };
+        (selectChain.eq as ReturnType<typeof vi.fn>).mockReturnValue(selectChain);
+        return {
+          select: vi.fn(() => selectChain),
+          update: vi.fn(() => {
+            const chain: Record<string, unknown> = {
+              error: null,
+              eq: vi.fn(),
+              select: vi.fn(() => Promise.resolve({ data: [{ id: "mock" }], error: null })),
+            };
+            (chain.eq as ReturnType<typeof vi.fn>).mockReturnValue(chain);
+            return chain;
+          }),
+        };
+      }
+      if (table === "messages") {
+        return {
+          insert: mockMessagesInsert,
+          select: () => {
+            const chain: Record<string, unknown> = {
+              eq: () => chain,
+              neq: (col: string, val: unknown) => {
+                seenNeq.push([col, val]);
+                return chain;
+              },
+              is: () => chain,
+              in: () => chain,
+              order: () => chain,
+              limit: () =>
+                Promise.resolve({
+                  data: null,
+                  error: { code: "57014", message: "query canceled" },
+                }),
+            };
+            return chain;
+          },
+        };
+      }
+      return {
+        select: () => ({
+          eq: () => ({
+            single: () => ({ data: null, error: null }),
+            maybeSingle: () => ({ data: null, error: null }),
+          }),
+        }),
+        update: () => ({ eq: () => ({ error: null }) }),
+        insert: () => ({ error: null }),
+      };
+    });
+
+    await sendUserMessage("u-turn-status", "conv-existing", "hello legacy");
+
+    expect(seenNeq).toHaveLength(1);
+    expect(seenNeq[0][0]).toBe("id");
+    expect(typeof seenNeq[0][1]).toBe("string");
+    expect(mockReportSilentFallback).toHaveBeenCalledWith(
+      null,
+      expect.objectContaining({
+        feature: "agent-runner",
+        op: "cold-start-history-rebuild-failed",
+        tags: { pg_code: "57014" },
+      }),
+    );
+  });
+
+  it("legacy agent-runner stale-resume fallback passes CAS onlyIfSessionId and mirrors stale-resume-history-rebuild-failed with rawErr: null (#13389)", async () => {
+    const { resolveKeyOwnerThenLease } = await import("../server/byok-resolver");
+    vi.mocked(resolveKeyOwnerThenLease).mockRejectedValueOnce(
+      new Error("No conversation found with session ID: sess-legacy-dead"),
+    );
+    const baseFrom = vi.fn();
+    createSupabaseMockImpl(baseFrom, { mockMessagesInsert });
+    mockFrom.mockImplementation((table: string) => {
+      if (table === "conversations") {
+        const selectChain: Record<string, unknown> = {
+          eq: vi.fn(),
+          single: vi.fn(() => ({
+            data: { domain_leader: "cpo", session_id: "sess-legacy-dead", workspace_id: "ws-test" },
+            error: null,
+          })),
+        };
+        (selectChain.eq as ReturnType<typeof vi.fn>).mockReturnValue(selectChain);
+        return {
+          select: vi.fn(() => selectChain),
+          update: vi.fn(() => {
+            const chain: Record<string, unknown> = {
+              error: null,
+              eq: vi.fn(),
+              select: vi.fn(() => Promise.resolve({ data: [{ id: "mock" }], error: null })),
+            };
+            (chain.eq as ReturnType<typeof vi.fn>).mockReturnValue(chain);
+            return chain;
+          }),
+        };
+      }
+      if (table === "messages") {
+        return {
+          insert: mockMessagesInsert,
+          select: () => {
+            const chain: Record<string, unknown> = {
+              eq: () => chain,
+              neq: () => chain,
+              is: () => chain,
+              in: () => chain,
+              order: () => chain,
+              limit: () =>
+                Promise.resolve({
+                  data: null,
+                  error: { code: "42501", message: "rls denied" },
+                }),
+            };
+            return chain;
+          },
+        };
+      }
+      return baseFrom(table);
+    });
+
+    await sendUserMessage("u-turn-status", "conv-existing", "retry legacy");
+    await vi.waitFor(() =>
+      expect(mockReportSilentFallback).toHaveBeenCalledWith(
+        null,
+        expect.objectContaining({
+          feature: "agent-runner",
+          op: "stale-resume-history-rebuild-failed",
+          tags: { pg_code: "42501" },
+        }),
+      ),
+    );
+    expect(mockUpdateConversationFor).toHaveBeenCalledWith(
+      "u-turn-status",
+      "conv-existing",
+      { session_id: null },
+      expect.objectContaining({
+        feature: "agent-runner",
+        op: "clear-stale-session-id",
+        onlyIfSessionId: "sess-legacy-dead",
+      }),
+    );
   });
 });

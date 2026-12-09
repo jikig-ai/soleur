@@ -190,10 +190,11 @@ variable "web_hosts" {
   #
   # Resize to a serving shape at the GA flip only if web-2's OWN metrics warrant (a
   # server_type change is a reboot-forcing in-place update — reboot_updates guard). It reuses
-  # the freed 10.0.1.11 address. web-2 was OUT-OF-BAND (serving-weight 0, ADR-143 D2) until the
-  # 2026-11-08 serve flip (#12167) and drained again when the pool left the configuration (#12931): a
-  # fresh GA LB pool holds it at weight 0 (web2_lb_weight below, default 0). The dns.tf app record stays web-1-only and the single tunnel connector
-  # stays web-1-gated (the flip changed the pool weight, nothing else). A request to web-2
+  # the freed 10.0.1.11 address. web-2 was a weight-0 pool member by 2026-11-01 (ADR-263 2026-12-02 marker; ADR-068 addendum 2026-11-01), served
+  # intermittently from the 2026-11-08 serve flip (#12167) until the 2026-11-18T14:08:06Z drain (run 44320672915; windows: ADR-143 2026-12-02 marker), then left the pool when the pool left the configuration (#12931): a
+  # Soleur-account GA LB pool holds it at weight 0 since 2026-12-02 (#12983; lb_weight = 1 below is capped by
+  # var.web2_lb_weight, default 0 as of 2026-12-02). The dns.tf app record stays web-1-only, and the single tunnel connector is
+  # web-2's (tunnel_connector = true below: management-plane ingress only, no app.soleur.ai weight). A request to web-2
   # pre-flip hit the empty /workspaces (the sole copy is web-1's volume) = workspace-gone.
   # Keys are IMMUTABLE (moved-block for_each; never rename web-1 — 29 refs / 6 files, ADR-143 D4).
   default = {
@@ -405,15 +406,58 @@ variable "cf_api_token_bot_management" {
   sensitive   = true
 }
 
-# No default: an unprovisioned no-default var fails the WHOLE merge-triggered apply (Terraform
-# resolves all root vars before -target pruning), so CF_API_TOKEN_R2 MUST be provisioned into
-# Doppler prd_terraform BEFORE this merges (ADR-065 sequencing). Scope: Workers R2 Storage:Edit
-# only (no API Tokens:Edit — no cloudflare_api_token resource is minted; the S3 creds are a
-# separately-minted R2 API Token written to prd_workspaces_luks). See workspaces-luks-header.tf.
+# No default: Terraform resolves all root vars before -target pruning, so a job that plans this
+# root with neither the real value nor the stand-in fails the WHOLE apply. The infra-credentials
+# loader reads CF_API_TOKEN_R2 from Doppler soleur-infra-privileged/prd; only jobs that set
+# `r2-account-tokens: true` receive the real value, and every other loader job gets an inert
+# stand-in (#13199 P3). Scope: Workers R2 Storage:Edit only (no API Tokens:Edit — no
+# cloudflare_api_token resource is minted; the S3 creds are a separately-minted R2 API Token
+# written to prd_workspaces_luks). See workspaces-luks-header.tf.
 variable "cf_api_token_r2" {
   description = "Cloudflare API token narrowed to Workers R2 Storage:Edit (cloudflare_r2_bucket.workspaces_luks_header; see workspaces-luks-header.tf and main.tf provider alias cloudflare.r2) — #6649/#6604"
   type        = string
   sensitive   = true
+}
+
+# SCOPE LEDGER (#13199 P2) — read this before rotating, widening, or reusing this token.
+#
+# PERMISSION: one policy, Workers R2 Storage Write on the Soleur account 66d4f93f… only. In
+#   practice that is read, write and delete on EVERY R2 bucket and object of that account: a
+#   Cloudflare token carrying an R2 permission can be turned into S3 credentials, so it is not
+#   bucket-scoped. After each group's cutover that reach covers the privileged state and the
+#   LUKS header escrow. Narrowing to bucket-scoped credentials remains open: the P3 withhold
+#   narrowed which jobs receive the token, not what the token can do.
+# DELIVERY: like CF_API_TOKEN_R2, the real value reaches only the three jobs that set
+#   `r2-account-tokens: true` on the Tier-B loader (.github/actions/infra-credentials):
+#   apply-web-platform-infra.yml::apply, apply-deploy-pipeline-fix.yml::apply, and the
+#   apps/web-platform/infra leg of scheduled-terraform-drift.yml::drift-check. Every other loader
+#   job gets an inert stand-in, and the PR plan gets a placeholder. Census row G8a pins that set.
+# OWNER / EXPIRY: user-owned; expires 2027-03-02. The expiry is watched by
+#   scripts/followthroughs/r2-soleur-token-expiry-13505.sh (scheduled-followthrough-sweeper.yml);
+#   the drift scanner does not cover it (it reads project soleur unless DOPPLER_PROJECT overrides
+#   it, and no workflow points it at soleur-infra-privileged), tracked in #13505. After the token expires,
+#   every default push-apply plan refreshes these three buckets and fails. That blocks auto-apply
+#   of every infra merge, the manual-rerun recovery and the scheduled drift plan (host replace and
+#   birth dispatches exclude these addresses from -target and keep working).
+# REACH: the default withhold landed on 2026-12-07 (1aa5fa8276, #13199 P3), so the loader no longer
+#   hands this token to every job. The remaining readers are any holder of
+#   DOPPLER_TOKEN_INFRA_PRIVILEGED, which reads the whole project (#13623), any holder of
+#   DOPPLER_TOKEN_TF (#13626), and the operator-only lever `scripts/lib/doppler-read.sh tfapply`,
+#   which injects the whole project into an operator's terraform run (no CI job calls it).
+# ONE VALUE, TWO NAMES: Doppler soleur-infra-privileged/prd CF_API_TOKEN_R2_SOLEUR ->
+#   TF_VAR_cf_api_token_r2_soleur.
+# NO DEFAULT (hr-tf-variable-no-operator-mint-default): Terraform resolves every root variable
+#   before -target pruning, so a missing value fails the whole merge-triggered apply. Minted
+#   into Tier B on 2026-12-02 (#13199 comment 7358108628), before this merges (ADR-065).
+variable "cf_api_token_r2_soleur" {
+  description = "Cloudflare API token for R2 on the Soleur account only (provider alias cloudflare.r2_soleur; r2-soleur-account.tf) — #13199 P2. Tier B: Doppler soleur-infra-privileged/prd CF_API_TOKEN_R2_SOLEUR. No default (hr-tf-variable-no-operator-mint-default)."
+  type        = string
+  sensitive   = true
+
+  validation {
+    condition     = can(regex("^[A-Za-z0-9_-]{40,}$", var.cf_api_token_r2_soleur))
+    error_message = "cf_api_token_r2_soleur must be 40 or more characters from [A-Za-z0-9_-]. Its value comes from Doppler soleur-infra-privileged/prd CF_API_TOKEN_R2_SOLEUR (#13199)."
+  }
 }
 
 # SCOPE LEDGER — read this before rotating, widening, or reusing this token.
@@ -500,7 +544,7 @@ variable "app_domain" {
 }
 
 variable "cf_account_id" {
-  description = "Cloudflare account that homes every zone-bound resource (DNS, rulesets, lists, Pages, tunnel, Access, notifications). The Soleur account since #12931. R2 is NOT on this account: see cf_r2_account_id."
+  description = "Cloudflare account that homes every zone-bound resource (DNS, rulesets, lists, Pages, tunnel, Access, notifications) - the Soleur account since #12931 - and, since #13199 P2, the three target R2 buckets in r2-soleur-account.tf (provider cloudflare.r2_soleur). The live R2 consumers stay on the legacy account until their cutover: the LUKS header escrow and the legacy privileged-state bucket through cf_r2_account_id, the state backends through literal legacy endpoints, and the apps/cla-evidence root (its own backend and variables)."
   type        = string
 
   validation {
@@ -514,8 +558,10 @@ variable "cf_account_id" {
   }
 }
 
-# R2 stays on the legacy account (ADR-329): the Terraform state buckets, the LUKS header
-# escrow buckets and the privileged state bucket live there, and moving them buys nothing.
+# The LIVE R2 data stays on the legacy account until each group's cutover (ADR-329 as amended
+# 2026-12-01, #13199): the Terraform state buckets, the LUKS header escrow buckets and the
+# privileged state bucket live there today. The empty target buckets of #13199 P2 are on the
+# Soleur account (r2-soleur-account.tf, var.cf_account_id), not on this variable.
 # No default (ADR-065 sequencing): Doppler prd_terraform CF_R2_ACCOUNT_ID must exist before
 # this lands, or every plan of this root fails at variable resolution.
 # PINNED to the legacy account (CTO ruling D8): this id also builds the LUKS header escrow
@@ -581,6 +627,18 @@ variable "webhook_deploy_secret" {
   description = "HMAC shared secret for webhook deploy authentication"
   type        = string
   sensitive   = true
+}
+
+variable "webhook_deploy_secret_next" {
+  description = "Optional next HMAC shared secret accepted during webhook deploy credential rotation; empty outside rotation"
+  type        = string
+  sensitive   = true
+  default     = ""
+  # No validation block: variable validation echoes the value even when sensitive
+  # (see server.tf's doppler_token_shape_ok note). Empty means single-secret mode;
+  # non-empty values are shape-gated in server.tf to 32..128 shell-safe characters.
+  # No workflow binding is needed: infra-credentials downloads the whole Tier-B
+  # project and exports every name in both plain and TF_VAR_ form.
 }
 
 variable "cf_access_client_id" {
@@ -772,6 +830,12 @@ variable "betterstack_logs_token" {
 
 variable "git_data_betterstack_logs_token" {
   description = "Write-only Better Stack Logs ingest token for git-data's OWN source (2734275, soleur-git-data-prd, platform http, eu-central-1a, 90d retention) — NOT the shared 2457081 credential its four siblings use. Split out by #7772 item 1: the shared token fans out to the Inngest bake, the zot registry's Doppler secret and the web host's Vector sink, so a git-data metadata leak forced a rotation that darkened two other shippers and cost two host replaces. A dedicated source shrinks forged-row blast radius to git-data's own stream and satisfies leg (3) of ADR-198's capability test, which was the open residual. Published to Doppler soleur/prd_terraform as TF_VAR_git_data_betterstack_logs_token (--name-transformer tf-var). NO default (hr-tf-variable-no-operator-mint-default). Minted 2026-09-03 via POST /api/v2/sources — not Terraform-managed (inngest.tf's IaC gap; ADR-198 addendum 2026-12-02), so this is the same out-of-band provision that source 2457081 took, recorded rather than claimed; ADR-198's 2026-09-03 addendum carries the rotation procedure."
+  type        = string
+  sensitive   = true
+}
+
+variable "bastion_betterstack_logs_token" {
+  description = "Write-only Better Stack Logs ingest token for the bastion's OWN source (soleur-bastion-logs-prd, platform http, eu-central-1a, 90d retention; #13157) — NOT the shared 2457081 credential and NOT git-data's 2734275. The bastion ships no Vector, so its SOLEUR_HOST_KERNEL marker is POSTed directly by bastion-kernel-marker.sh; a dedicated source keeps a forged-row blast radius to the bastion's own stream (ADR-198's capability test, leg 3). Baked into the bastion's user_data as a 0600 env file (bastion.tf), so it reaches the host only through a bastion-host-create or -replace run. Published to Doppler soleur/prd_terraform as TF_VAR_bastion_betterstack_logs_token by the mint stage of the #13157 bootstrap.sh (found by git ls-files '*feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh', archived under knowledge-base/project/specs/archive/ at merge; --stage mint). NO default (hr-tf-variable-no-operator-mint-default). Not Terraform-managed (the same out-of-band provision sources 2457081 and 2734275 took; ADR-198 addendum)."
   type        = string
   sensitive   = true
 }

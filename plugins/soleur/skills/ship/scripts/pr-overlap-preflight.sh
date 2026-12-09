@@ -16,9 +16,11 @@
 #               exists).
 #
 # An "overlap" is an open change that (a) edits a file in the set, or (b) carries a change with the
-# same title as one of ours (generic titles such as `chore: initialize ...`, `WIP ...`, merge commits
-# and titles under 20 characters are ignored). Generated files (lockfiles, suite timing tables,
-# *.likec4.json, rule-body-hashes.txt, *.baseline.txt) never count as shared files.
+# same title as one of ours (generic titles such as `chore: initialize ...`, `WIP ...`, merge commits,
+# `review-fix-round: ...`, default review-trailer subjects like `review: review complete` /
+# `review: <N> finding(s) triaged` / `review: no findings`, and titles under 20 characters are ignored).
+# Generated files (lockfiles, suite timing tables, *.likec4.json, rule-body-hashes.txt, *.baseline.txt)
+# never count as shared files.
 #
 # A DUPLICATE is an overlap where the other change makes the identical edit (equal per-file patch
 # identity) on ALL of our changed files, or on at least two of them; or carries the same title. One
@@ -45,7 +47,8 @@
 # on the last line. Without `timeout`/`gtimeout` the clock is checked before every call.
 #
 # Output: a plain-language human block, then ONE last line for the calling agent:
-#   SOLEUR_OVERLAP exit=<code> prs=<n,n|none> vehicle=<n|this|none>[ deadline=hit]
+#   SOLEUR_OVERLAP exit=<code> prs=<n,n|none> vehicle=<n|this|none>[ deadline=hit][ skipped=no-remote]
+# `skipped=no-remote`: the repository has no git remote at all, so nothing can overlap; no gh call.
 # A change from outside the team is shown as a link only: its title is never printed.
 # Titles are attacker-controllable text on a public repository: they are printed as data (control,
 # format, bidirectional and line-separator characters stripped, change number and conventional-commit
@@ -158,6 +161,16 @@ while [ $# -gt 0 ]; do
   esac
 done
 
+# No git remote at all: no other open change can exist, so "nothing overlaps" is the true answer,
+# not "could not check". One plain line plus the machine line, before any gh/jq probe. Its own
+# printf, not finish(): finish() can add a second plain line and echoes --vehicle. Any git failure
+# falls through to the normal path. Ship's no-remote path: ../references/no-remote-local-merge.md.
+if command -v git >/dev/null 2>&1 && NR_REMOTES="$(git remote 2>/dev/null)" && [ -z "$NR_REMOTES" ]; then # mut:noremote
+  say "There is no remote here, so no other open work can overlap with this change."
+  printf 'SOLEUR_OVERLAP exit=0 prs=none vehicle=none skipped=no-remote\n'
+  exit 0
+fi
+
 command -v gh >/dev/null 2>&1 || cannot_check "the GitHub tool is not available here" noretry
 command -v jq >/dev/null 2>&1 || cannot_check "a required reading tool is not available here" noretry
 command -v git >/dev/null 2>&1 || cannot_check "git is not available here" noretry
@@ -174,7 +187,7 @@ JQ_DEFS='
 def clean: explode | map(select(. >= 32 and . != 127 and (. < 128 or . > 159) and . != 173 and . != 1564 and . != 6158 and (. < 8203 or . > 8207) and (. < 8232 or . > 8238) and (. < 8288 or . > 8297) and . != 65279 and (. < 65529 or . > 65531) and (. < 917504 or . > 917631))) | implode; # mut:clean
 def norm: clean | sub("\\s*\\(#[0-9]+\\)\\s*$";"") | ascii_downcase | gsub("\\s+";" ") | sub("^ +";"") | sub(" +$";""); # mut:norm
 def short: length < 20; # mut:short
-def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!|merge )") or . == "chore: record plan-phase session state" or short; # mut:generic
+def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!|merge |review-fix-round:|review: (no findings|review complete|[0-9]+ finding\\(s\\) triaged)$)") or . == "chore: record plan-phase session state" or short; # mut:generic
 def disp: clean | sub("\\s*\\(#[0-9]+\\)\\s*$";"") | sub("^[a-zA-Z]+(\\([^)]*\\))?!?: *";"") | gsub("#(?=[0-9])";"") | gsub("\\s+";" ") | sub("^ +";"") | sub(" +$";"") | (if length == 0 then "untitled" else . end) | (if length > 80 then .[0:77] + "..." else . end);
 def shown: if .trusted then "\"" + (.title | disp) + "\"" else "a change from someone outside the team" end; # mut:untitle
 def noise: test("(^|/)(package-lock\\.json|npm-shrinkwrap\\.json|bun\\.lockb?|yarn\\.lock|pnpm-lock\\.yaml|Gemfile\\.lock|Cargo\\.lock|poetry\\.lock|uv\\.lock|composer\\.lock|go\\.sum|suite-[a-z-]+\\.tsv|rule-body-hashes\\.txt)$") or test("\\.likec4\\.json$") or test("\\.baseline\\.txt$"); # mut:noise

@@ -44,8 +44,29 @@ Keeping more than five versions side by side is a PR-3 question.
 | GHCR (private package) | `ghcr.io/<mirror_repo>:<mirror_tag>` | operator-dispatched private copy. Not in zot's restore pin set (`scripts/registry-pull-path-health.sh`) until PR-3, so a zot store loss does not restore it before then |
 | zot | `<mirror_repo>:<mirror_tag>` | the production pull path once PR-3 references it (ADR-096) |
 
-Both are written only by `.github/workflows/iron-proxy-image-mirror.yml` in `mirror` mode, run on
-main with the operator's go-ahead, and checked by the same workflow in `verify` mode at least three
-hours later. Run ids, the observed digests and the GHCR visibility are posted on #11637 and written
+Both are written only by `.github/workflows/iron-proxy-image-mirror.yml` in `mirror` mode (jobs
+`mirror-ghcr`, then `mirror-zot`), run on main with the operator's go-ahead, and checked by the same
+workflow in `verify` mode at least three hours later.
+
+## Signature
+
+From PR-3a0 of #11637 (CTO rulings F22 and F36-F50 in
+`knowledge-base/project/specs/feat-credential-broker-pr3a0-11637/decision-challenges.md`):
+
+- The `mirror-ghcr` job, the workflow's only job with `id-token: write`, keyless-signs the index by
+  digest at GHCR, only if no signature already verifies. cosign v3.1.1 stores the bundle as an OCI
+  referrer and, because GHCR has no referrers API, at the tag `sha256-<hex of the digest>`.
+- The `mirror-zot` job copies that signature tag to zot before the image, so zot never holds the image
+  tag without its signature tag. zot keeps it under the `sha256-.*` retention rule.
+- Every check verifies offline against `apps/web-platform/infra/cosign-trusted-root.json` with exactly
+  one of two identities: this workflow on `refs/heads/main` under `jikig-ai/soleur` or `soleur-ai/soleur`
+  (ADR-340 transfer), with the GitHub OIDC issuer, repository and ref flags. A signature by any other
+  workflow does not verify.
+- The copies made on 2026-12-02 (runs 46832329854 and 46861086688) carry no signature. A `verify` run
+  fails on them with `reason=unsigned` until the first signing `mirror` run.
+- Order after merge: `mirror` (operator go-ahead), then `verify` at least three hours later; both run
+  ids are posted on #11637.
+- PR-3b must resolve this image only by the pinned digest and verify this signature at build time with
+  the same identities (CTO F49). Run ids, the observed digests and the GHCR visibility are posted on #11637 and written
 here by PR-3. Dependency review and the AP-012 record:
 `knowledge-base/engineering/audits/2026-12-01-iron-proxy-dependency-review.md`.

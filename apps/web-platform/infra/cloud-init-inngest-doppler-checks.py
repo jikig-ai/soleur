@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Doppler CLI download checks for apps/web-platform/infra/cloud-init-inngest.yml (#12742).
 
-Driven by apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh, never run on its own:
+Driven by apps/web-platform/infra/cloud-init-inngest-bootstrap.test.sh; dd without a fixture dir is
+also the plan's discoverability probe (it makes and removes its own):
   python3 -I cloud-init-inngest-doppler-checks.py ng1 <stripped terraform-console render>
-  python3 -I cloud-init-inngest-doppler-checks.py dd <cloud-init-inngest.yml> <fixture dir>
+  python3 -I cloud-init-inngest-doppler-checks.py dd <cloud-init-inngest.yml> [<fixture dir>]
 Each mode prints its KEY=VALUE facts, then a final DOPPLER_CHECKS_DONE=<mode> line; the test
 records a FAIL when that line is missing, so a broken or absent helper cannot pass vacuously.
 
@@ -11,27 +12,77 @@ Why a separate file: the bootstrap test names a deploy-channel credential (a dum
 variable for the web render), and the ADR-241 trio census counts any file that both names one and
 holds a doppler-CLI-shaped token as a read site. These checkers quote the CLI's install lines as
 data, so they live here, in a file that names no trio credential (ADR-241: residual read shapes are
-split per file, never exempted). Each mode body is the test's former heredoc, moved verbatim and
-indented one level (one change: the ng1 render is opened with `with`, for the ruff ratchet);
-keep it free of trio names.
+split per file, never exempted). The mode bodies began as the test's former heredocs; keep this
+file free of trio names.
 """
+import re
 import sys
+
+# The one surface pattern (the CLI's install surface), read by ng1's tail scan and dd's outside().
+# It has no exemption. It matches these literal spellings only; the spellings it misses are listed in
+# the test header's RESIDUALS. `-C` is case-sensitive: `sh -c /bin/x` is not an extract.
+_BIN = r"/(usr/+)?(local/+)?s?bin"
+SURFACE = re.compile(r"(?i)doppler\.tar\.gz"
+                     rf"|{_BIN}/+(\./+)*doppler\b"
+                     rf"|((?-i:-C)\s*|--directory[=\s]+){_BIN}\b"
+                     rf"|\b(cp|mv|install)\b[^;&|\n]*\s{_BIN}/?(\s|$)"
+                     r"|dopplerhq|doppler\.com|\binstall\b.*\bdoppler\b")
+# The refresh unit's line runs the CLI; only the text after this prefix is scanned for SURFACE.
+# DD-R1 pins its hash (the `prefix` fact), so lengthening it over a regression reds.
+UNIT_PREFIX = "      ExecStart=/usr/bin/doppler run "
+# Synthesized lines run through each mode's own scan (ng1 tail, dd scan); the fact counts the hits,
+# so a dropped sample reds too. A sampled shape (a narrowed alternative, a ` run ` or `ExecStart=`
+# exemption, a whole-line or misordered unit-line exemption, a local SURFACE copy that drops one)
+# leaves a sample unmatched and the fact names it. Unit samples spell the prefix out, so they do not
+# move with UNIT_PREFIX.
+SAMPLES = {
+    "tarball": "    curl -o /tmp/doppler.tar.gz https://x.invalid/d",
+    # ` run ` after the path reds a `(?! run )` exemption.
+    "path": "    curl -fsSL https://x.invalid/d | tee /usr/bin/doppler run >/dev/null",
+    "extract": "    tar xzf /tmp/x.tgz --directory=/usr/local/sbin",
+    # Reds a `-C` that requires a space, or a single `/` after usr.
+    "extract-attached": "    tar xzf /tmp/x.tgz -C/usr//bin",
+    "copy-into": "    cp /var/lib/x /usr/local/bin/",
+    "mv-sbin": "    mv /var/lib/x /usr//sbin/",
+    "install-lsbin": "    install -m 0755 /var/lib/x /usr/local/sbin",
+    # Reds a PATH branch that requires usr/ (the usrmerge /bin alias).
+    "bin-root": "    curl -fsSL https://x.invalid/d | tee /bin/doppler >/dev/null",
+    # Reds a PATH branch without `(\./+)*` or `/+` after bin.
+    "slashdot": "    curl -fsSL https://x.invalid/d | tee /usr/sbin//./doppler >/dev/null",
+    "org": "    git clone https://github.com/dopplerhq/cli",
+    "host": "    curl -o /tmp/x https://cli.doppler.com/x",
+    "pkg": "    apt-get install -y doppler",
+    # Reds a SURFACE without (?i).
+    "case": "    TEE /USR/LOCAL/BIN/DOPPLER",
+    # Reds an exemption keyed on `ExecStart=` (a lookbehind), not on UNIT_PREFIX's indent.
+    "execstart": "ExecStart=/usr/bin/doppler run -- sh",
+    # Red an outside() that exempts the whole prefixed line, or that applies the comment skip or the
+    # pinned set to the text after the prefix (systemd passes a mid-line `#` as an argument).
+    "unit-tail": "      ExecStart=/usr/bin/doppler run -- sh -c 'tee /usr/local/bin/doppler </tmp/x'",
+    "unit-hash": "      ExecStart=/usr/bin/doppler run #x tee /usr/local/bin/doppler",
+    "unit-pin": "      ExecStart=/usr/bin/doppler run     ln -sf /usr/local/bin/doppler /usr/bin/doppler",
+}
+
+
+def split_hits(hits, n):
+    """Indices from one scan over (n real items + SAMPLES): real hits, and the surface fact."""
+    names = list(SAMPLES)
+    missed = [names[k] for k in range(len(names)) if n + k not in hits]
+    return [i for i in hits if i < n], f"hit:{len(names)}" if not missed else "miss:" + ",".join(missed)
 
 
 def ng1():
-    import os, re, sys, yaml
+    import os, yaml
     try:
         with open(sys.argv[1]) as f:
             d = yaml.safe_load(f)
     except Exception:
         print("head=parse-error tail=parse-error")
-        sys.exit(0)
+        return
     if not isinstance(d, dict):
         print("head=not-a-mapping tail=not-a-mapping")
-        sys.exit(0)
+        return
     KEYS = {"package_update", "packages", "groups", "users", "write_files", "runcmd"}
-    SURFACE = re.compile(r"(?i)doppler\.tar\.gz|/usr/local/bin/doppler|/usr/bin/doppler\b(?! run )"
-                         r"|-C\s*/usr/(local/)?bin\b|dopplerhq|doppler\.com|\binstall\b.*\bdoppler\b")
     # Every runcmd item up to the Doppler item, as cloud-init hands them to ONE /bin/sh script.
     HEAD = [
         r"set \+e\nprintf '%s' '[A-Za-z0-9]+' > /run/inngest-bs-logs-token\n"
@@ -60,9 +111,12 @@ def ng1():
             got = repr(rc[i])[:60] if i < len(rc) else "absent"
             head.append(f"item{i}-differs:{got}")
             break
-    # Later items, packages, and write_files: nothing else fetches or writes the CLI, and no file
-    # lands on PATH under the name of a command the pinned items run, nor reconfigures curl or DNS.
-    tail = [f"runcmd{i}" for i, x in enumerate(rc[len(HEAD):], len(HEAD)) if SURFACE.search(text(x))]
+    # Later runcmd items name no install surface; no package names doppler; no write_files path is
+    # a pinned command's name in a PATH dir or a listed curl, DNS or loader config file.
+    later = rc[len(HEAD):] + list(SAMPLES.values())
+    hits, surface = split_hits([i for i, x in enumerate(later) if SURFACE.search(text(x))],
+                               len(rc[len(HEAD):]))
+    tail = [f"runcmd{i + len(HEAD)}" for i in hits]
     tail += ["packages" for p in (d.get("packages") or []) if re.search(r"(?i)doppler", text(p))]
     CMDS = {"curl", "tar", "gzip", "sha256sum", "ln", "head", "doppler", "sh", "dash", "env", "chmod",
             "printf", "echo", "mkdir", "networkctl", "systemctl", "command", "set"}
@@ -72,15 +126,31 @@ def ng1():
         if (os.path.dirname(p) in PATHDIRS and os.path.basename(p) in CMDS) or \
                 re.search(r"\.curlrc$|^/etc/(hosts|resolv\.conf|environment|ld\.so\.preload|gai\.conf)$|^/etc/ssl/", p):
             tail.append("wf:" + p)
-    print("head=" + (";".join(head) or "ok") + " tail=" + (",".join(tail[:6]) or "none"))
+    # The NIC-G1 render row compares this whole line to `head=ok tail=none surface=hit:17`; a
+    # format change edits that literal in the same PR.
+    print("head=" + (";".join(head) or "ok") + " tail=" + (",".join(tail[:6]) or "none")
+          + " surface=" + surface)
 
 
 def dd():
-    import hashlib, http.server, io, os, re, shlex, shutil, socketserver, subprocess, sys, tarfile, threading
+    import shutil, tempfile
 
-    src, root = sys.argv[1], sys.argv[2]
+    # The fixture root is optional: without one, dd makes and removes its own (a hand run).
+    own_root = len(sys.argv) < 3
+    root = tempfile.mkdtemp() if own_root else sys.argv[2]
+    try:
+        _dd(sys.argv[1], root)
+    finally:
+        if own_root:
+            shutil.rmtree(root, ignore_errors=True)
+
+
+def _dd(src, root):
+    import hashlib, http.server, io, os, shlex, shutil, socketserver, subprocess, tarfile, threading
+
     assert root.startswith("/")
-    facts = {k: "missing" for k in ("line", "outside", "new", "old", "join", "selftest")}
+    facts = {k: "missing" for k in ("line", "outside", "new", "old", "join", "selftest", "surface",
+                                    "prefix")}
 
     URL = ("https://github.com/DopplerHQ/cli/releases/download/$${DOPPLER_VERSION}/"
            "doppler_$${DOPPLER_VERSION}_linux_${doppler_arch}.tar.gz")
@@ -89,9 +159,6 @@ def dd():
     WANT_JOIN = ('echo "$${DOPPLER_SHA256}  /tmp/doppler.tar.gz" | sha256sum -c - && '
                  'tar xzf /tmp/doppler.tar.gz -C /usr/local/bin doppler')
     VERSION_RE = re.compile(r'    DOPPLER_VERSION="([0-9]+\.[0-9]+\.[0-9]+)"')
-    # Same surface the NIC-G1 rendered row scans after the item (keep the two in step).
-    SURFACE = re.compile(r"(?i)doppler\.tar\.gz|/usr/local/bin/doppler|/usr/bin/doppler\b(?! run )"
-                         r"|-C\s*/usr/(local/)?bin\b|dopplerhq|doppler\.com|\binstall\b.*\bdoppler\b")
     BODY = b"synthesized archive bytes\n" * 64
 
     with open(src, encoding="utf-8") as fh:
@@ -103,9 +170,20 @@ def dd():
                      else f"download={n_want} join={n_join} version={len(vers)}")
     version = vers[0] if len(vers) == 1 else None
     pinned = {"    " + WANT, "    " + WANT_JOIN, "    ln -sf /usr/local/bin/doppler /usr/bin/doppler"}
-    bad = [i + 1 for i, l in enumerate(raw) if l not in pinned and l.strip()
-           and not l.lstrip().startswith("#") and SURFACE.search(l)]
-    facts["outside"] = "none" if not bad else "lines=" + ",".join(map(str, bad[:6]))
+
+    facts["prefix"] = hashlib.sha256(UNIT_PREFIX.encode()).hexdigest()[:12]
+
+    def outside(line):
+        # Blank, comment and pinned are judged on the whole line; a prefixed line's tail gets none.
+        if not line.strip() or line.lstrip().startswith("#") or line in pinned:
+            return False
+        return SURFACE.search(line[len(UNIT_PREFIX):] if line.startswith(UNIT_PREFIX) else line)
+
+    # DD-R2 and DD-R7 share this one scan: the samples ride after the template's lines.
+    bad, facts["surface"] = split_hits([i for i, l in enumerate(raw + list(SAMPLES.values()))
+                                        if outside(l)], len(raw))
+    facts["outside"] = ("none" if not bad else "cloud-init-inngest.yml:"
+                        + ",".join(str(i + 1) for i in bad[:6]))
 
     # PATH holds only the tools the two shipped lines need (a closed set: any other command is "not
     # found"), and an empty .curlrc in HOME (without one, curl falls back to the account's home dir).

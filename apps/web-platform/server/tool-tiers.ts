@@ -79,6 +79,10 @@ export const TOOL_TIER_MAP: Record<string, ToolTier> = {
   // a security benefit.
   // cc-router (#2909): Tier 1 candidate (Phase 2 via #3722)
   "mcp__soleur_platform__kb_share_preview": "auto-approve",
+  // Hosted KB semantic search (#13311, ADR-337 Stage 3): read-only in-process
+  // metadata-only lookup over the active workspace's knowledge-base/, dark-launched
+  // behind Flagsmith `kb-semantic-search` for Command Center sessions only.
+  "mcp__soleur_platform__kb_semantic_search": "auto-approve",
 
   // Auth revocation status (#4440 follow-up to #4418): read-only RPC
   // (`my_revocation_status()`) — auto-approve. Agents call this on auth

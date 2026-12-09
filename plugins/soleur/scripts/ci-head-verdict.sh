@@ -3,7 +3,7 @@
 #
 #   ci-head-verdict.sh verdict <pr> [--repo OWNER/REPO]
 #   ci-head-verdict.sh wait-ready-run <pr> --before-count K [--timeout SEC] [--repo OWNER/REPO]
-#   ci-head-verdict.sh ready-count <pr> [--repo OWNER/REPO]
+#   ci-head-verdict.sh ready-count <pr> [--lane] [--repo OWNER/REPO]
 #   ci-head-verdict.sh required <pr> [--repo OWNER/REPO]
 #
 # WHY. With CI_DRAFT_LIGHT on, a draft PR's `test` context is RED BY DESIGN ("draft: full battery owed at ready",
@@ -67,14 +67,22 @@
 # until the PR's ReadyForReviewEvent count exceeds K AND a live read says it is not a draft (read-after-write lag
 # guard: the previous event is never taken as T), takes the newest event's server time as T, then polls for a
 # pull_request run at H created at or after T. Last stdout line:
-#   SOLEUR_CI_WAIT_READY_RUN result=<ok|fail> pr=<N> sha=<H|unknown> run=<id|none> reason=<run-created|not-applicable|no-ready-event|no-run|awaiting-approval|api-error>
+#   SOLEUR_CI_WAIT_READY_RUN result=<ok|fail> pr=<N> sha=<H|unknown> run=<id|none> reason=<run-created|not-applicable|no-ready-event|no-run|conflicting|awaiting-approval|api-error>
 # Exit 0 on ok, 1 on fail (FAIL CLOSED: the caller must NOT run `gh pr merge --auto`), 2 usage, 3 when the LAST poll
 # could not read (api-error: the ready state is unknown, so re-run `verdict`; do NOT `gh pr ready --undo`).
+# A conflicting PR (mergeable_state dirty) ends the wait at once with reason=conflicting: GitHub builds no run for it.
 #
 # `ready-count` prints the number of ReadyForReviewEvents on the PR (the filtered nodes, NOT the timeline totalCount,
-# which counts every event type) and exits 3 without a number when it cannot be counted.
+# which counts every event type) and exits 3 without a number when it cannot be counted. With `--lane` (ship's ready
+# step, #13707) it first requires two receipts under `$(git rev-parse --absolute-git-dir)/ratchet-ready/`, each reading exactly
+# `ok head=<HEAD>`: `token-sweep` (written only by ready-run-wait.md's closed-set token-sweep block on TOKEN_SWEEP ok) and
+# `verdict` (written only by ready-run-wait.md step 3 on READY_LANE ok); and the PR's head to equal HEAD. Otherwise it
+# prints one `READY_GATE refuse: <cause>` line on stderr (the caller captures stdout as K) and exits 4 with no number: every
+# missing receipt in one line, in that order (`missing TOKEN_SWEEP,READY_LANE for HEAD <h>`), or the moved PR head.
+# Without `--lane` the behaviour is unchanged: drain-prs and merge-pr ready a PR without running the lane (ruling E1, #13718).
+# `--lane` is this script's only local, non-CI read (this checkout's HEAD and git dir); drain-prs and merge-pr do not use it (#13718).
 #
-# EXIT CODES: 0 decided/ok | 1 wait failed | 2 usage | 3 gh/jq/API error (verdict prints state=error reason=<cause>).
+# EXIT CODES: 0 decided/ok | 1 wait failed | 2 usage | 3 gh/jq/API error (verdict prints state=error reason=<cause>) | 4 ready-count --lane refused.
 # PORTABILITY: bash, gh and jq only (jq does the time arithmetic; no GNU `date -d`), so it runs on a stock macOS host.
 # TEST SEAMS: CI_HEAD_VERDICT_NOW (ISO-8601 UTC, replaces the server clock), CI_HEAD_VERDICT_POLL_SECONDS (default 10,
 # the sleep between wait polls; the poll BUDGET is always counted in 10-second units).
@@ -145,7 +153,7 @@ usage() {
   cat <<'EOF'
 usage: ci-head-verdict.sh verdict <pr> [--repo OWNER/REPO]
        ci-head-verdict.sh wait-ready-run <pr> --before-count K [--timeout SEC] [--repo OWNER/REPO]
-       ci-head-verdict.sh ready-count <pr> [--repo OWNER/REPO]
+       ci-head-verdict.sh ready-count <pr> [--lane] [--repo OWNER/REPO]
        ci-head-verdict.sh required <pr> [--repo OWNER/REPO]
 
 verdict: last stdout line
@@ -154,8 +162,10 @@ verdict: last stdout line
   stalled = pending-full or no-run for more than 120 minutes since the later of the ready event and the head's first
   appearance in CI (the kept run's created_at, else the earliest check suite; a conflicting PR stays no-run); the full rule is in this script's header
 wait-ready-run: last stdout line
-  SOLEUR_CI_WAIT_READY_RUN result=<ok|fail> pr=<N> sha=<H|unknown> run=<id|none> reason=<run-created|not-applicable|no-ready-event|no-run|awaiting-approval|api-error>
+  SOLEUR_CI_WAIT_READY_RUN result=<ok|fail> pr=<N> sha=<H|unknown> run=<id|none> reason=<run-created|not-applicable|no-ready-event|no-run|conflicting|awaiting-approval|api-error>
 exit 0 ok | 1 wait failed (do NOT arm auto-merge) | 2 usage | 3 gh/jq/API error (ready state unknown: re-run verdict)
+  conflicting (exit 1, at once): the PR conflicts with main and GitHub builds no run for it; resolve it, never --undo
+ready-count --lane: exit 4 + one stderr READY_GATE refuse line (every missing receipt: TOKEN_SWEEP, then READY_LANE) unless both are ok for HEAD and the PR head is HEAD
 arm order: K=$(ready-count PR) && gh pr ready PR && wait-ready-run PR --before-count "$K"; arm only on exit 0
 required: read-only required-context set check (runs admin-merge-ready.sh without --wait); last stdout line
   SOLEUR_CI_REQUIRED_SET state=<complete|absent|pending|failed|error> pr=<N> sha=<H|-> required=<n|-> reason=<token> absent=<json|-> pending=<json|-> failed=<json|->
@@ -178,7 +188,7 @@ PR="${1-}"
 # decimal: `required 007` must equal the child's pr=7, and a leading 0 must never read as octal
 PR="$( { printf '%s' "$((10#$PR))"; } 2>/dev/null )" || usage_error "<pr> is not a plain decimal number"
 shift
-BEFORE=""; TIMEOUT=300
+BEFORE=""; TIMEOUT=300; LANE=0
 while (( $# > 0 )); do
   case "$1" in
     --repo)
@@ -187,6 +197,9 @@ while (( $# > 0 )); do
     --before-count)
       [[ "$CMD" == wait-ready-run && "${2-}" =~ ^[0-9]+$ ]] || usage_error "--before-count K (an integer) is for wait-ready-run only"
       BEFORE=$((10#$2)); shift 2 ;;
+    --lane)
+      [[ "$CMD" == ready-count ]] || usage_error "--lane is for ready-count only"
+      LANE=1; shift ;;
     --timeout)
       # shellcheck disable=SC2015  # A && B || usage_error is the guard idiom here
       [[ "$CMD" == wait-ready-run && "${2-}" =~ ^[0-9]+$ ]] && (( 10#$2 > 0 )) || usage_error "--timeout takes a positive integer and is for wait-ready-run only"
@@ -415,6 +428,27 @@ cmd_verdict() {
 
 # ── ready-count ───────────────────────────────────────────────────────────────────────────────
 cmd_ready_count() {
+  if (( LANE == 1 )); then
+    local h gd v t m="" r
+    h="$(git rev-parse --verify --quiet HEAD 2>/dev/null)" || h=""
+    gd="$(git rev-parse --absolute-git-dir 2>/dev/null)" || gd=""
+    v=""; [[ -n "$gd" && -f "$gd/ratchet-ready/verdict" ]] && v="$(cat "$gd/ratchet-ready/verdict" 2>/dev/null)"
+    t=""; [[ -n "$gd" && -f "$gd/ratchet-ready/token-sweep" ]] && t="$(cat "$gd/ratchet-ready/token-sweep" 2>/dev/null)"
+    # The token sweep first, then the lane (the doc's order); every missing receipt is named in the one refusal line.
+    [[ -n "$h" && "$t" == "ok head=$h" ]] || m="TOKEN_SWEEP"
+    [[ -n "$h" && "$v" == "ok head=$h" ]] || m="${m:+$m,}READY_LANE"
+    if [[ -n "$m" ]]; then
+      case "$m" in
+        TOKEN_SWEEP,READY_LANE) r="run the token-sweep block, then the ratchet-lane steps" ;;
+        TOKEN_SWEEP) r="run the token-sweep block" ;;
+        *) r="run the ratchet-lane steps" ;;
+      esac
+      echo "READY_GATE refuse: missing $m for HEAD ${h:-unreadable}; $r in ready-run-wait.md" >&2
+      exit 4
+    fi
+    read_pr || fail_api "$ERRMSG"
+    [[ "$PR_SHA" == "$h" ]] || { echo "READY_GATE refuse: the PR head $PR_SHA is not HEAD $h (it moved on the remote); fetch and reconcile, then run the token-sweep block and the ratchet-lane steps" >&2; exit 4; }
+  fi
   read_ready || fail_api "$ERRMSG"
   [[ "$READY_TRUNC" != true ]] || fail_api "more ReadyForReviewEvents than one timeline page holds; cannot count" too-many-events
   printf '%s\n' "$READY_COUNT"
@@ -440,7 +474,9 @@ wait_once() {
   t_epoch=$(epoch_of "$READY_T") || { echo "ci-head-verdict: unparseable ready-event time '$READY_T'" >&2; WAIT_API_ERR=1; return 1; }
   WAIT_REASON="no-run"
   read_newest_run "$PR_SHA" "$t_epoch" || { echo "ci-head-verdict: $ERRMSG" >&2; WAIT_API_ERR=1; return 1; }
-  [[ -n "$RUN_ID" ]] || return 1
+  # A conflicting PR (mergeable_state dirty) gets no pull_request run: GitHub builds no merge ref, so waiting never clears
+  # it (verdict's reason=conflicting). Terminal at once, like awaiting-approval.
+  if [[ -z "$RUN_ID" ]]; then [[ "$PR_MSTATE" == dirty ]] && { WAIT_REASON="conflicting"; return 2; }; return 1; fi
   WAIT_RUN="$RUN_ID"
   read -r st rs <<<"$(classify_run "$RUN_STATUS" "$RUN_CONCLUSION")"
   case "$st" in

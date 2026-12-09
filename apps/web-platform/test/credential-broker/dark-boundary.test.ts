@@ -81,12 +81,20 @@ describe("dark boundary", () => {
     expect(readers).toEqual(["server/credential-broker/flag.ts"]);
   });
 
-  it("the vend name is in the approval set, its canonical builder, the re-emit skip, the tier map and the broker only", () => {
+  it("the vend name is in the approval set, its canonical builder, the card surfaces (#11637 PR-3a), the tier map and the broker only", () => {
     const named = [...sources].filter(([f, src]) => VEND.test(src) && VEND.test(stripComments(src, f))).map(([f]) => f).sort();
     expect(named).toEqual([
+      // PR-3a: the vend card. The landing page counts and echoes for vend rows, the wire carries the client-safe name, the
+      // frame builder adds the hash, and render / view-model / reattach show a verified vend row.
+      "app/(dashboard)/dashboard/approvals/[id]/page.tsx",
+      "lib/approval-wire.ts",
       "server/approval/canonical.ts",
+      "server/approval/card-frame.ts",
       "server/approval/reattach.ts",
+      "server/approval/render.ts",
       "server/approval/tools.ts",
+      "server/approval/view-model.ts",
+      "server/credential-broker/vend-create.ts",
       "server/credential-broker/vend-decision.ts",
       "server/tool-tiers.ts",
     ]);

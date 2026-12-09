@@ -105,6 +105,8 @@ on:
       # TRIGGER_FILES by ship-deploy-pipeline-fix-gate.test.ts.
       - "apps/web-platform/infra/inngest-registry-probe.sh"
       - "apps/web-platform/infra/inngest-doublefire-probe.sh"
+      # #12742 — the guarded stale-app archive hook, same delivery + trigger registration.
+      - "apps/web-platform/infra/inngest-archive-stale-apps.sh"
       # #6780 — the four dedicated-host carriers (ADR-135 refresh-set members D3). Their real
       # channel is the dedicated host's signed bundle pull; on web hosts they are inert
       # /usr/local/bin files — but they ARE in FILE_MAP + push payload + the
@@ -278,6 +280,9 @@ jobs:
           # #8609: this push delivers the web host's soleur-github-app read token to web-1
           # (one line of /etc/default/soleur-doppler-token); every other Tier-B job gets "".
           github-app-runtime-token: true
+          # #13199 P3: the post-apply full-root drift plan refreshes the R2 buckets, so this job
+          # gets the real account-wide R2 tokens (runbook 8209, "R2 account tokens").
+          r2-account-tokens: true
 
       - name: Verify DOPPLER_TOKEN
         env:

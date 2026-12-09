@@ -702,9 +702,10 @@ for stm in "$S4_RP"/*.stm; do
   res="$(grep -cx OK "$stm.out" || true)"; [[ "$(grep -c REFUSED "$stm.out" || true)" == 0 ]] || res=0
   [[ "$res" -ge 1 ]] && S4_RP_OK=$((S4_RP_OK + 1)) || S4_RP_BAD+=" $(basename "$stm")"
 done
-# BOTH operands are literals on the lines IMMEDIATELY above the `if`: 28 bc_curl statements in the eleven files
-# (29 in twelve until the #12931 Phase 5 cleanup deleted the tunnel-host predelete script and its one call).
-S4_REPLAY_FLOOR=28
+# BOTH operands are literals on the lines IMMEDIATELY above the `if`: 27 bc_curl statements in the eleven files
+# (29 in twelve until the #12931 Phase 5 cleanup deleted the tunnel-host predelete script and its one call; 28 until
+# #13382 removed cf-access-deploy-token-mint's repo-level GitHub-secret cleanup DELETE, its holders being Doppler only).
+S4_REPLAY_FLOOR=27
 if [[ -z "$S4_RP_BAD" && "$S4_RP_OK" == "$S4_RP_N" && "$S4_RP_OK" -ge "$S4_REPLAY_FLOOR" ]]; then row "S4 replay (static): all $S4_RP_OK converted bc_curl statements hand an argument list the library's own _bc_tail_ok accepts (zero refusals; anti-vacuity floor $S4_REPLAY_FLOOR)" ok
 else row "S4 replay (static): a converted call's argument list is refused or does not parse" fail "ok=$S4_RP_OK of $S4_RP_N bad:$S4_RP_BAD"; fi
 s4_tail_probe() { # <argv file>: the recorded call minus the library's own prefix and the config channel, judged by _bc_tail_ok

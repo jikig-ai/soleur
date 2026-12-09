@@ -149,11 +149,11 @@ require_line "matrix retains approval battery" 'approval-guard1-mutation'
 require_line "matrix retains destroy battery" 'destroy-ask-mutation'
 require_line "matrix retains home-census battery" 'home-census-mutations'
 require_line "matrix uses include entries for battery/rows coupling" 'include:'
-require_line "approval rows arm 1-148 is matrixed" 'rows: "1-148"'
-require_line "approval rows arm 149-241 is matrixed" 'rows: "149-241"'
-require_line "approval rows arm 242-374 is matrixed" 'rows: "242-374"'
+require_line "approval rows arm 1-159 is matrixed" 'rows: "1-159"'
+require_line "approval rows arm 160-283 is matrixed" 'rows: "160-283"'
+require_line "approval rows arm 284-430 is matrixed" 'rows: "284-430"'
 require_line "checkout preserves full history for merge-base classification" 'fetch-depth: 0'
-require_line "approval job timeout is tightened to twenty-five minutes" 'timeout-minutes: 25'
+require_line "approval job timeout is tightened to forty minutes" 'timeout-minutes: 40'
 require_line "approval battery step timeout is twenty minutes" 'timeout-minutes: 20'
 require_line "rows value reaches the battery through env" 'MATRIX_ROWS: ${{ matrix.rows }}'
 require_line "approval without rows fails closed" 'approval-guard1-mutation matrix child carries no --rows arm'
@@ -166,17 +166,17 @@ import sys, yaml
 doc = yaml.safe_load(open(sys.argv[1]))
 matrix = doc["jobs"]["test-webplat-mutations"]["strategy"]["matrix"]
 expected = {"include": [
-    {"battery": "approval-guard1-mutation", "rows": "1-148"},
-    {"battery": "approval-guard1-mutation", "rows": "149-241"},
-    {"battery": "approval-guard1-mutation", "rows": "242-374"},
+    {"battery": "approval-guard1-mutation", "rows": "1-159"},
+    {"battery": "approval-guard1-mutation", "rows": "160-283"},
+    {"battery": "approval-guard1-mutation", "rows": "284-430"},
     {"battery": "destroy-ask-mutation"},
     {"battery": "home-census-mutations"},
 ]}
 if matrix != expected:
     raise SystemExit(f"matrix drift: {matrix!r}")
 approval = [e for e in matrix["include"] if e["battery"] == "approval-guard1-mutation"]
-if sorted((int(e["rows"].split("-")[0]), int(e["rows"].split("-")[1])) for e in approval) != [(1, 148), (149, 241), (242, 374)]:
-    raise SystemExit("approval rows arms do not tile 1-374 contiguously")
+if sorted((int(e["rows"].split("-")[0]), int(e["rows"].split("-")[1])) for e in approval) != [(1, 159), (160, 283), (284, 430)]:
+    raise SystemExit("approval rows arms do not tile 1-430 contiguously")
 unsplit = [e for e in matrix["include"] if e["battery"] != "approval-guard1-mutation"]
 if any("rows" in e for e in unsplit):
     raise SystemExit("an unsplit battery carries rows")
@@ -252,7 +252,7 @@ then
   }
   matrix_shape_case "rejects an approval child with no rows" approval-guard1-mutation "" 2
   matrix_shape_case "rejects rows on an unsplit battery" destroy-ask-mutation "1-2" 2
-  matrix_shape_case "accepts a valid approval rows arm" approval-guard1-mutation "1-148" 0
+  matrix_shape_case "accepts a valid approval rows arm" approval-guard1-mutation "1-159" 0
   matrix_shape_case "accepts an unflagged unsplit battery" home-census-mutations "" 0
 else
   fail "shipped matrix-shape validation body could not be extracted"
@@ -280,7 +280,7 @@ require_line "run_battery output is emitted" 'echo "run_battery=$RUN_BATTERY" >>
 require_line "git stderr is captured for fallback diagnostics" 'GIT_ERR'
 require_line "explicit uppercase skip notice exists" '::notice::SKIP webplat-mutations: markdown-only diff'
 require_line "explicit uppercase skip summary exists" '**SKIP webplat-mutations: markdown-only diff**'
-require_line "leg-count contract is documented" "x1.5+roundup5 rule gives a 20min battery-step"
+require_line "leg-count contract is documented" "battery step carries"
 
 step_block() { # <step name>
   awk -v name="$1" '

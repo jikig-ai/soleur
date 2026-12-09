@@ -358,6 +358,15 @@ export function registerHeldLease(lease: HeldWorktreeLease): HeldLeaseToken {
   return token;
 }
 
+/** #13364 — whether THIS host currently holds a live lease on any worktree of
+ *  `workspaceId` (the erasure reconciler's live-member guard: never reap a tree a
+ *  session here is still writing). Case-insensitive on the id. */
+export function holdsWorktreeLeaseFor(workspaceId: string): boolean {
+  const id = workspaceId.toLowerCase();
+  for (const l of heldLeases.values()) if (l.workspaceId.toLowerCase() === id) return true;
+  return false;
+}
+
 /** Drop a specific held lease from the registry by its token (call after release /
  *  on loss). No-op if already removed. */
 export function unregisterHeldLease(token: HeldLeaseToken): void {

@@ -32,6 +32,7 @@ export DEPLOY_DOCKER_CONFIG_DIR
 # `bash "$DEPLOY_SCRIPT"` subshells inherit it. The pin test near the #8743
 # seed block re-arms the guard explicitly to prove the refusal fires.
 export PLUGIN_MOUNT_DIR_ALLOW_UNSAFE=1
+export WORKTREE_HOST_ROOT_ALLOW_UNSAFE=1
 
 # #10136: resolve_inngest_link writes /mnt/data/inngest-link/inngest-ca.pem and inngest-link.env (mkdir -p first). /mnt/data is
 # absent on the runner, so every deploy subshell (they inherit this export) writes under a scratch dir instead, in a
@@ -260,6 +261,39 @@ create_mock_chown() {
 exit 0
 MOCK
   chmod +x "$1/chown"
+}
+
+create_mock_findmnt() {
+  cat > "$1/findmnt" << 'MOCK'
+#!/bin/bash
+if [[ -n "${MOCK_FINDMNT_LOG:-}" ]]; then printf '%s\n' "$*" >> "$MOCK_FINDMNT_LOG"; fi
+_fm_target="" _fm_prev=""
+for _fm_a in "$@"; do
+  [[ "$_fm_prev" == "--target" ]] && _fm_target="$_fm_a"
+  _fm_prev="$_fm_a"
+done
+if [[ -n "$_fm_target" && ! -e "$_fm_target" ]]; then
+  exit 1
+fi
+if [[ -n "${MOCK_FINDMNT_FAIL_ON_MATCH:-}" && "$*" == *"$MOCK_FINDMNT_FAIL_ON_MATCH"* ]]; then
+  printf '%s\n' "${MOCK_FINDMNT_FAIL_SOURCE-}"
+  exit "${MOCK_FINDMNT_FAIL_RC:-0}"
+fi
+if [[ -n "${MOCK_FINDMNT_FAIL_AFTER:-}" && -n "${MOCK_FINDMNT_LOG:-}" ]]; then
+  _fm_cnt="$(wc -l < "$MOCK_FINDMNT_LOG" 2>/dev/null || echo 0)"
+  if (( _fm_cnt >= MOCK_FINDMNT_FAIL_AFTER )); then
+    printf '%s\n' "${MOCK_FINDMNT_FAIL_SOURCE-}"
+    exit "${MOCK_FINDMNT_FAIL_RC:-0}"
+  fi
+fi
+if [[ "${MOCK_FINDMNT_STACKED:-}" == "1" ]]; then
+  printf '%s\n%s\n' "${MOCK_FINDMNT_STACKED_BASE:-/dev/mapper/workspaces}" "${MOCK_FINDMNT_SOURCE-/dev/mapper/workspaces}"
+  exit "${MOCK_FINDMNT_RC:-0}"
+fi
+printf '%s\n' "${MOCK_FINDMNT_SOURCE-/dev/mapper/workspaces}"
+exit "${MOCK_FINDMNT_RC:-0}"
+MOCK
+  chmod +x "$1/findmnt"
 }
 
 create_mock_seq() {
@@ -587,6 +621,62 @@ mode="${MOCK_DOCKER_MODE:-default}"
 # trace rows are unchanged. Default rc 1 = the running prod container does not publish 3443, i.e. it does not own host :443.
 if [[ "${1:-}" == "port" ]]; then exit "${MOCK_DOCKER_PORT_RC:-1}"; fi
 
+# #13365: per-generation LUKS worktrees root helpers (soleur-worktrees-prep / soleur-worktrees-reap) and
+# post-swap `docker inspect -f '{{.State.Running}}' soleur-web-platform`. Answered BEFORE MOCK_RELAY_SEQ_LOG /
+# MOCK_GAK_LOG / MOCK_DOCKER_STOPRM_LOG / mode case so existing exact-order trace rows stay untouched while
+# faithfully executing the directory prep/reap against the temp WORKTREE_HOST_ROOT.
+if [[ "${1:-}" == "rm" && ( "$*" == *"soleur-worktrees-prep"* || "$*" == *"soleur-worktrees-reap"* ) ]]; then
+  exit 0
+fi
+if [[ "${1:-}" == "run" && "$*" == *"soleur-worktrees-prep"* ]]; then
+  if [[ -n "${MOCK_WORKTREES_PREP_LOG:-}" ]]; then printf '%s\n' "$*" >> "$MOCK_WORKTREES_PREP_LOG"; fi
+  if [[ "${MOCK_WORKTREES_PREP_FAIL:-}" == "1" ]]; then
+    echo "docker: soleur-worktrees-prep failed (mock)" >&2
+    exit 1
+  fi
+  _wtp_root=""; _wtp_gen=""; _wtp_script=""; _wtp_prev=""
+  for _wtp_a in "$@"; do
+    [[ "$_wtp_prev" == "-v" && "$_wtp_a" == *":/worktrees-root" ]] && _wtp_root="${_wtp_a%:/worktrees-root}"
+    [[ "$_wtp_prev" == "-e" && "$_wtp_a" == WORKTREE_GEN=* ]] && _wtp_gen="${_wtp_a#WORKTREE_GEN=}"
+    [[ "$_wtp_prev" == "-c" ]] && _wtp_script="$_wtp_a"
+    _wtp_prev="$_wtp_a"
+  done
+  if [[ -z "$_wtp_root" || -z "$_wtp_script" ]]; then
+    echo "docker mock: soleur-worktrees-prep missing -v /worktrees-root or -c script" >&2
+    exit 64
+  fi
+  _wtp_rewritten="${_wtp_script//\/worktrees-root/$_wtp_root}"
+  _wtp_mock_dir="$(dirname "$0")"
+  WORKTREE_GEN="$_wtp_gen" PATH="$_wtp_mock_dir:/usr/local/bin:/usr/bin:/bin" /bin/sh -c "$_wtp_rewritten"
+  exit $?
+fi
+if [[ "${1:-}" == "run" && "$*" == *"soleur-worktrees-reap"* ]]; then
+  if [[ -n "${MOCK_WORKTREES_REAP_LOG:-}" ]]; then printf '%s\n' "$*" >> "$MOCK_WORKTREES_REAP_LOG"; fi
+  if [[ "${MOCK_WORKTREES_REAP_FAIL:-}" == "1" ]]; then
+    echo "docker: soleur-worktrees-reap failed (mock)" >&2
+    exit 1
+  fi
+  _wtr_root=""; _wtr_mode=""; _wtr_gen=""; _wtr_script=""; _wtr_prev=""
+  for _wtr_a in "$@"; do
+    [[ "$_wtr_prev" == "-v" && "$_wtr_a" == *":/worktrees-root" ]] && _wtr_root="${_wtr_a%:/worktrees-root}"
+    [[ "$_wtr_prev" == "-e" && "$_wtr_a" == REAP_MODE=* ]] && _wtr_mode="${_wtr_a#REAP_MODE=}"
+    [[ "$_wtr_prev" == "-e" && "$_wtr_a" == TARGET_GEN=* ]] && _wtr_gen="${_wtr_a#TARGET_GEN=}"
+    [[ "$_wtr_prev" == "-c" ]] && _wtr_script="$_wtr_a"
+    _wtr_prev="$_wtr_a"
+  done
+  if [[ -z "$_wtr_root" || -z "$_wtr_script" ]]; then
+    echo "docker mock: soleur-worktrees-reap missing -v /worktrees-root or -c script" >&2
+    exit 64
+  fi
+  _wtr_rewritten="${_wtr_script//\/worktrees-root/$_wtr_root}"
+  REAP_MODE="$_wtr_mode" TARGET_GEN="$_wtr_gen" PATH="/usr/local/bin:/usr/bin:/bin" /bin/sh -c "$_wtr_rewritten"
+  exit $?
+fi
+if [[ "${1:-}" == "inspect" && "$*" == *"State.Running"* && "${*: -1}" == "soleur-web-platform" ]]; then
+  printf '%s\n' "${MOCK_PROD_RUNNING-true}"
+  exit 0
+fi
+
 # #12167 PR-E. MOCK_RELAY_SEQ_LOG records `run <--name>`, `stop|rm <name>` and `probe <peer>` in order (the canary-gone-before-prod and
 # probe-after-swap rows). The relay peer probe is the one `docker exec` carrying RELAY_PROBE_PEER=: it is answered here, in EVERY mode and
 # without a DOCKER_TRACE line (so no exact-order trace row changes), with MOCK_RELAY_PROBE_OUT on stdout (printf, no newline: the real script
@@ -849,6 +939,33 @@ if [[ "${1:-}" == "exec" && "$*" == *"node /app/infra/lib/sdk-bash-probe.mjs"* ]
   exit "${MOCK_SMOKE_RC:-0}"
 fi
 
+# #13311 KB semantic weight-free canary probe (run_kb_semantic_canary_probe), BEFORE the
+# trace recorder so existing exact-order DOCKER_TRACE rows stay untouched.
+# MOCK_KB_SEMANTIC_PROBE_OUT uses +x so an explicitly empty string ("") is preserved.
+if [[ "${1:-}" == "exec" && "$*" == *kb-semantic-canary-probe.mjs* ]]; then
+  if [[ "$*" == *"test -f"* ]]; then
+    exit "${MOCK_KB_SEMANTIC_PROBE_ABSENT:-0}"
+  fi
+  if [[ -n "${MOCK_KB_SEMANTIC_PROBE_OUT+x}" ]]; then
+    printf '%s\n' "$MOCK_KB_SEMANTIC_PROBE_OUT"
+  else
+    printf '{"verdict":"ok","files":5,"transformersResolved":true,"sqliteFts5":true,"rssMiB":12.4}\n'
+  fi
+  exit "${MOCK_KB_SEMANTIC_PROBE_RC:-0}"
+fi
+
+# #13365 worktrees/transcripts LUKS canary readyz probe (`docker exec soleur-web-platform-canary curl ... /internal/readyz`),
+# BEFORE the trace recorder so existing exact-order DOCKER_TRACE rows stay untouched.
+if [[ "${1:-}" == "exec" && "$*" == *"/internal/readyz"* ]]; then
+  if [[ -n "${MOCK_WORKTREES_READYZ_LOG:-}" ]]; then printf '%s\n' "$*" >> "$MOCK_WORKTREES_READYZ_LOG"; fi
+  if [[ -n "${MOCK_WORKTREES_READYZ_OUT+x}" ]]; then
+    printf '%s\n' "$MOCK_WORKTREES_READYZ_OUT"
+  else
+    printf '{"ready":true,"checks":{"workspaces_writable":true,"workspaces_populated":true,"worktrees_on_luks":true,"worktrees_writable":true,"transcripts_on_luks":true,"transcripts_writable":true}}\n200\n'
+  fi
+  exit "${MOCK_WORKTREES_READYZ_RC:-0}"
+fi
+
 # #5933 Item 4 image-verify handlers, BEFORE the mode case so they work in every
 # mode and the app-run failure arming (canary/prod) cannot misfire on them.
 #
@@ -913,7 +1030,7 @@ if [[ "${1:-}" == "run" ]]; then
             --certificate-github-workflow-repository=*) _cs_repo="${_b#*=}" ;;
           esac
         done
-        _cs_san="https://github.com/jikig-ai/soleur/.github/workflows/reusable-release.yml@${MOCK_COSIGN_SAN_REF:-refs/heads/main}"
+        _cs_san="https://github.com/${MOCK_COSIGN_SAN_REPO:-jikig-ai/soleur}/.github/workflows/reusable-release.yml@${MOCK_COSIGN_SAN_REF:-refs/heads/main}"
         if [[ -n "$_cs_re" ]] && ! [[ "$_cs_san" =~ $_cs_re ]]; then
           echo "Error: none of the expected identities matched what was in the certificate" >&2; exit 1
         fi
@@ -921,6 +1038,9 @@ if [[ "${1:-}" == "run" ]]; then
           echo "Error: expected GitHub Workflow Ref not found in certificate" >&2; exit 1
         fi
         if [[ -n "$_cs_repo" && "$_cs_repo" != "${MOCK_COSIGN_WF_REPO:-jikig-ai/soleur}" ]]; then
+          if [[ "${MOCK_COSIGN_V3_STDERR:-}" == "1" ]]; then
+            echo "Error: no matching attestations: failed to verify certificate identity: no matching CertificateIdentity found, last error: expected GithubWorkflowRepository to be \"$_cs_repo\", got \"${MOCK_COSIGN_WF_REPO:-jikig-ai/soleur}\"" >&2; exit 1
+          fi
           echo "Error: expected GitHub Workflow Repository not found in certificate" >&2; exit 1
         fi
       fi
@@ -957,9 +1077,12 @@ if [[ "${1:-}" == "inspect" ]]; then
         # selects the entry for the pulled registry. In the zot-primary state the local
         # image carries BOTH a zot and a GHCR RepoDigest; emit both so the registry-scoped
         # grep can pick the right one (zot ⇒ --allow-insecure-registry; ghcr ⇒ not).
-        echo "ghcr.io/jikig-ai/soleur-web-platform@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+        _insp_arg="${*: -1}"
+        _insp_org="jikig-ai"
+        [[ "$_insp_arg" == *"/soleur-ai/"* ]] && _insp_org="soleur-ai"
+        echo "ghcr.io/${_insp_org}/soleur-web-platform@sha256:0000000000000000000000000000000000000000000000000000000000000000"
         [[ "${MOCK_ZOT_CONFIGURED:-}" == "1" ]] && \
-          echo "10.0.1.30:5000/jikig-ai/soleur-web-platform@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+          echo "10.0.1.30:5000/${_insp_org}/soleur-web-platform@sha256:0000000000000000000000000000000000000000000000000000000000000000"
       fi
       exit 0
     fi
@@ -1274,6 +1397,25 @@ if [[ "${1:-}" == "run" && "$*" == *":/plugin-mount"* ]]; then
     echo "docker: seed container exited non-zero (mock)" >&2
     exit 1
   fi
+fi
+
+# #12857 (#13227): the cron plugin-mount readiness gate is ONE `docker exec soleur-web-platform-canary /bin/sh -c '<checks>'`
+# whose script names the in-container plugin root; no other exec in the script carries that path. Answered BEFORE the mode
+# case so the recorder and the rc arm work in every mode. The gate's exec IS part of the canary's exact-order trace, so when
+# the rc arm answers it still emits DOCKER_TRACE:exec in trace mode; unarmed, it falls through (trace: the marker, rc 0).
+#   MOCK_PLUGIN_MOUNT_LOG  append the gate exec's raw argv, one space-joined line (target container + check script rows).
+#   MOCK_PLUGIN_MOUNT_RC   the in-container check's exit code (ci-deploy.sh: 11 manifest missing, 12 seed incomplete, 13 writable).
+if [[ "${1:-}" == "exec" && "$*" == *"/app/shared/plugins/soleur"* ]]; then
+  if [[ -n "${MOCK_PLUGIN_MOUNT_LOG:-}" ]]; then printf '%s\n' "$*" >> "$MOCK_PLUGIN_MOUNT_LOG"; fi
+  if [[ -n "${MOCK_PLUGIN_MOUNT_RC:-}" ]]; then
+    [[ "${MOCK_DOCKER_MODE:-}" == "trace" ]] && echo "DOCKER_TRACE:exec"
+    exit "$MOCK_PLUGIN_MOUNT_RC"
+  fi
+fi
+#   MOCK_DOCKER_STOPRM_LOG append every `docker stop` / `docker rm` argv, one space-joined line, so a row can pin WHICH
+#                          container a stop/rm hit (the trace records only the verb). Falls through: the mode case answers.
+if [[ ( "${1:-}" == "stop" || "${1:-}" == "rm" ) && -n "${MOCK_DOCKER_STOPRM_LOG:-}" ]]; then
+  printf '%s\n' "$*" >> "$MOCK_DOCKER_STOPRM_LOG"
 fi
 
 case "$mode" in
@@ -1739,7 +1881,9 @@ create_base_mocks() {
   create_curl_mock "$mock_dir"
   create_mock_sudo "$mock_dir"
   create_mock_chown "$mock_dir"
+  create_mock_findmnt "$mock_dir"
   create_mock_seq "$mock_dir"
+  if [[ -z "${WORKTREE_HOST_ROOT:-}" ]]; then export WORKTREE_HOST_ROOT="$mock_dir/worktrees"; fi
   # #10479: `ss -ltnH 'sport = :443'` (the host :443 pre-swap check). The default reports nothing listening, so a runner that
   # really has something on :443 cannot redden every deploy row. MOCK_SS_443=1 reports a listener; MOCK_SS_FAIL=1 fails the call.
   cat > "$mock_dir/ss" << 'MOCK'

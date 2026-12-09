@@ -192,6 +192,26 @@ resource "sentry_cron_monitor" "cron_kb_template_health" {
   timezone                = "UTC"
 }
 
+# #13620 (ADR-341, Guard 2): Inngest-fired via
+# `apps/web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts`.
+# Liveness of the keyward deploy watcher: its findings page through
+# sentry_alert.keyward_refusal_or_watch, but a watcher that stops running raises
+# nothing there, and silence would read as "deploy matches main". The handler
+# checks in `error` on any blind read and `ok` otherwise. Slug matches
+# SENTRY_MONITOR_SLUG in the handler; crontab matches its trigger
+# ("23 * * * *"); margin and runtime mirror cron_kb_template_health above.
+resource "sentry_cron_monitor" "cron_keyward_deploy_watch" {
+  organization            = var.sentry_org
+  project                 = data.sentry_project.web_platform.slug
+  name                    = "cron-keyward-deploy-watch"
+  schedule                = { crontab = "23 * * * *" }
+  checkin_margin_minutes  = 30
+  max_runtime_minutes     = 10
+  failure_issue_threshold = 1
+  recovery_threshold      = 1
+  timezone                = "UTC"
+}
+
 # scheduled-realtime-probe is GHA-fired (.github/workflows/scheduled-realtime-probe.yml,
 # on.schedule "0 7 * * *"), so it is subject to GitHub Actions scheduler
 # reliability gaps. On 2026-05-26 GitHub dropped the scheduled run ENTIRELY
@@ -220,8 +240,8 @@ resource "sentry_cron_monitor" "scheduled_realtime_probe" {
 # the server's /v1/functions registry to classify + self-restore dropped (H9a) /
 # de-planned (H9b) cron triggers, but that introspection API is loopback-gated
 # and unreachable from the app container (health=200, /v1/functions=404), and the
-# self-heal is redundant with --poll-interval 60 (#4652) + the per-function cron
-# monitors. The function now just posts ok=true every 4h: its own check-in proves
+# self-heal was retired (#4682): the server's cron health check re-syncs a lost schedule, and
+# the per-function cron monitors page. The function now just posts ok=true every 4h: its own check-in proves
 # the inngest cron scheduler is alive enough to fire it. So THIS monitor pages
 # only on a MISSED check-in (scheduler dead / function dropped), never on ok=false.
 # 4-hourly (0 */4 * * *) — 120-min margin per the Inngest ≤2-min jitter.

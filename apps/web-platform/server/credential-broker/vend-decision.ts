@@ -4,7 +4,9 @@ import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { isUuid } from "@/lib/is-uuid";
 import type { BrokerFlag } from "./flag";
 import { isGithubInjectHost } from "./inject-hosts";
-import { safeVendFields, VEND_CONSUME_SUBREASONS, VEND_RPC_CODES, type VendAuditFields, type VendReason } from "./vend-audit-keys";
+import { safeVendFields, VEND_CONSUME_SUBREASONS, type VendAuditFields, type VendReason } from "./vend-audit-keys";
+import { VendDeadlineError, within, withCode } from "./vend-rpc";
+import { VEND_CONSUME_DEADLINE_MS, VEND_LIST_DEADLINE_MS } from "./vend-limits";
 
 /**
  * The vend decision (#11637, ADR-311 D4/D5): may the broker vend one GitHub credential for exactly this request? Pure apart
@@ -56,10 +58,6 @@ const _consumeReasons: [ConsumeRejectReason] extends [(typeof VEND_CONSUME_SUBRE
 void _consumeReasons;
 
 const CONSUME = new Set<string>(VEND_CONSUME_SUBREASONS);
-const RPC_CODES = new Set<string>(VEND_RPC_CODES);
-/** `list-failed` / `rpc_error`, with the fault code when it is one of the closed set (never database text). */
-const withCode = (token: string, code: unknown) => (typeof code === "string" && RPC_CODES.has(code) ? `${token}:${code}` : token);
-
 const bindingValid = (b: VendBinding): boolean => [b.sessionId, b.workspaceId, b.conversationId, b.requesterUserId].every(isUuid);
 
 /** The request line must be the approved action's: the REST method it names, and POST for a push. */
@@ -124,7 +122,7 @@ export async function decideVend(deps: VendDeps, binding: VendBinding, request: 
     // 6. Exactly one live row bound to this action, workspace and requester.
     let rows: LiveApproval["approval"][];
     try {
-      rows = (await deps.listLive(b.conversationId))
+      rows = (await within(deps.listLive(b.conversationId), VEND_LIST_DEADLINE_MS))
         .map((l) => l.approval)
         .filter(
           (r) =>
@@ -135,6 +133,7 @@ export async function decideVend(deps: VendDeps, binding: VendBinding, request: 
             r.requested_by_user_id === b.requesterUserId,
         );
     } catch (e) {
+      if (e instanceof VendDeadlineError) return refuse("approval-unavailable", "list-timeout");
       return refuse("approval-unavailable", withCode("list-failed", e instanceof ApprovalServiceError ? e.code : undefined));
     }
     if (rows.length > 1) return refuse("ambiguous-approval");
@@ -146,8 +145,9 @@ export async function decideVend(deps: VendDeps, binding: VendBinding, request: 
     // 7. Spend it, once. Only the database's own `consumed: true` is an allow.
     let c: ConsumeResult;
     try {
-      c = await deps.consume({ id: row.id, hash, conversationId: b.conversationId });
-    } catch {
+      c = await within(deps.consume({ id: row.id, hash, conversationId: b.conversationId }), VEND_CONSUME_DEADLINE_MS);
+    } catch (e) {
+      if (e instanceof VendDeadlineError) return refuse("approval-unavailable", "consume-timeout", ids);
       return refuse("consume-failed", "rpc_error", ids);
     }
     if (c?.consumed !== true) {

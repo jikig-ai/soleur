@@ -15,7 +15,7 @@ on:
   # the CLA rows (CodeQL is advisory, not required) — e.g. `test`, `e2e`, and the
   # `guards-ruleset` umbrella, whose `name:` IS the required context for the
   # folded member guards: adr-ordinals, rule-body-lint, tc-document-sha-guard,
-  # marketplace-manifest-guard, service-role-allowlist-gate, credential-path-guard,
+  # marketplace-manifest-guard, actions-event-policy, service-role-allowlist-gate, credential-path-guard,
   # cve-safe-status, kb-archive, lockfile-sync, grok-fidelity) must run on
   # `merge_group` — do NOT add an `event_name == 'pull_request'` gate to any of
   # them or that required context never reports → the queue entry stalls pending
@@ -450,10 +450,11 @@ jobs:
             printf 'oracle-lane: switch=unreadable locked=na reason=no_base_driver files=0 oracle_only=false would_skip=none active=false\n' >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  # oracle-review-required (PR3b, #10859; ADR-276 ruling (a) of 2026-11-06): the bound owner-review gate for the
-  # oracle surface (scripts/ci-oracle-surface.txt), REQUIRED from its first commit (paired-edit contract, ADR-032). pull_request: the
-  # merge-ref diff's intersection with the BASE commit's resolved oracle list must be empty, or the author is deruelle, or a
-  # deruelle APPROVED review bound to the head SHA exists. merge_group: every member's queued head must show its
+  # oracle-review-required (PR3b, #10859; ADR-276 ruling (a) of 2026-11-06, amended 2026-12-04): the bound
+  # admin/maintainer review gate for the oracle surface (scripts/ci-oracle-surface.txt), REQUIRED from its first
+  # commit (paired-edit contract, ADR-032). pull_request: the merge-ref diff's intersection with the BASE commit's
+  # resolved oracle list must be empty, or the author is a human repository admin/maintainer, or a human repository
+  # admin/maintainer APPROVED review bound to the head SHA exists. merge_group: every member's queued head must show its
   # LATEST oracle-review-required check-run completed/success — the self-loop is closed by enumerating members, never
   # by self-report. Fail-closed on every unknown (API failure, truncated enumeration, unbindable anchor, missing
   # member context, unreadable base list). Runs on pull_request and merge_group only, written positively — a required
@@ -935,6 +936,24 @@ jobs:
         name: Guard 1 self-test (marketplace ruleset probe, fixture-driven)
         run: bash scripts/verify-marketplace-ruleset.test.sh
 
+      # ── member: actions-event-policy (#13445 — the pull_request_target
+      # Actions event policies). Any repo-level `restrict_action_events` policy
+      # lifts GitHub's pull_request_target block REPO-WIDE, so this guard is the
+      # sole control: the set of workflows declaring pull_request_target must
+      # equal the canonical's exact include paths, and each file's full event set
+      # must equal its policy's allowed_events
+      # (scripts/actions-event-policy-canonical.json). No automation reads the
+      # live policies (#13457); the drift leg watches CLA run outcomes, and
+      # `--check` is a local maintainer tool. `-I` as for cve-safe-status. ──
+      - id: actions-event-policy
+        if: ${{ !cancelled() }}
+        name: Lint pull_request_target workflows against the Actions event policy canonical
+        run: python3 -I scripts/lint-actions-event-policy.py
+      - id: actions-event-policy-selftest
+        if: ${{ !cancelled() }}
+        name: Actions event policy guard self-test (mutation matrix)
+        run: bash scripts/actions-event-policy.test.sh
+
       # ── member: service-role-allowlist-gate (PR-B §1.6 — rejects any importer
       # of createServiceClient / getServiceClient in apps/web-platform/{server,
       # lib} not in .service-role-allowlist; CODEOWNERS pins the allowlist). ──
@@ -1132,6 +1151,7 @@ jobs:
           member rule-body-lint '*' 'rule-body-lint,rule-body-lint-ratchet' '${{ steps.rule-body-lint.conclusion }},${{ steps.rule-body-lint-ratchet.conclusion }}' '${{ steps.rule-body-lint.outcome }},${{ steps.rule-body-lint-ratchet.outcome }}' || failed=1
           member tc-document-sha-guard '*' 'tc-document-sha-guard' '${{ steps.tc-document-sha-guard.conclusion }}' '${{ steps.tc-document-sha-guard.outcome }}' || failed=1
           member marketplace-manifest-guard '*' 'marketplace-manifest-guard,marketplace-manifest-guard-selftest,marketplace-manifest-guard-probe' '${{ steps.marketplace-manifest-guard.conclusion }},${{ steps.marketplace-manifest-guard-selftest.conclusion }},${{ steps.marketplace-manifest-guard-probe.conclusion }}' '${{ steps.marketplace-manifest-guard.outcome }},${{ steps.marketplace-manifest-guard-selftest.outcome }},${{ steps.marketplace-manifest-guard-probe.outcome }}' || failed=1
+          member actions-event-policy '*' 'actions-event-policy,actions-event-policy-selftest' '${{ steps.actions-event-policy.conclusion }},${{ steps.actions-event-policy-selftest.conclusion }}' '${{ steps.actions-event-policy.outcome }},${{ steps.actions-event-policy-selftest.outcome }}' || failed=1
           member service-role-allowlist-gate '*' 'service-role-allowlist-gate,service-role-allowlist-gate-selftest' '${{ steps.service-role-allowlist-gate.conclusion }},${{ steps.service-role-allowlist-gate-selftest.conclusion }}' '${{ steps.service-role-allowlist-gate.outcome }},${{ steps.service-role-allowlist-gate-selftest.outcome }}' || failed=1
           member credential-path-guard '*' 'credential-path-guard' '${{ steps.credential-path-guard.conclusion }}' '${{ steps.credential-path-guard.outcome }}' || failed=1
           member cve-safe-status '*' 'cve-safe-status' '${{ steps.cve-safe-status.conclusion }}' '${{ steps.cve-safe-status.outcome }}' || failed=1
@@ -1605,7 +1625,9 @@ jobs:
     # skip_suite-declines their registrations whenever VITEST_SHARD is set. (#12906: shard 1 also
     # carries the serial re-measure suite, ~4 min locally.) With the batteries
     # gone a healthy shard is back to the ~10-15 min shape it had before their growth; 35 min
-    # stays a real bound on a hang with deliberate slack for runner starvation. (Interim
+    # stays a real bound on a hang with deliberate slack for runner starvation. The apt step's
+    # 690 s worst case (#13512) fits: ~2 + 11.5 + 15 = ~29 (pinned by W5 in test-apt-install-retry.sh,
+    # which carries the 15-min shard budget in its UNTIMED_BUDGET table). (Interim
     # history: the ceiling went 25 -> 35 at #12279 and 35 -> 45 at #12646 while the
     # batteries still ran duplicated inside the shards; #12646's own comment names this
     # diff as the tighter-bound restore.)
@@ -1683,17 +1705,17 @@ jobs:
       # (test/c4-render-tenant-config.test.ts) also renders THROUGH real bwrap
       # and measures what a sandboxed
       # payload can reach (H4). Ephemeral GH-hosted runner only: relaxing the
-      # userns sysctl mirrors scripts/sandbox-canary-regression.test.sh, and like
+      # userns sysctl mirrors apps/web-platform/scripts/sandbox-canary-regression.test.sh, and like
       # it is best-effort: the suite's own bwrap probe plus C4_BWRAP_REQUIRED
       # decide whether the sandbox works here.
       # ubuntu-latest ships a newer bwrap than prod's 0.8.0; every option the
       # argv uses exists in 0.8.0 (measured, ADR-050 amendment).
       # C4_BWRAP_REQUIRED on the run step makes an unusable bwrap FAIL.
       - name: Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)
+        timeout-minutes: 14
         run: |
           set -euo pipefail
-          sudo -n apt-get update
-          sudo -n apt-get install -y --no-install-recommends bubblewrap socat
+          bash .github/scripts/apt-install-retry.sh bubblewrap socat
           sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
 
@@ -1727,18 +1749,18 @@ jobs:
       matrix:
         include:
           - battery: approval-guard1-mutation
-            rows: "1-148"
+            rows: "1-159"
           - battery: approval-guard1-mutation
-            rows: "149-241"
+            rows: "160-283"
           - battery: approval-guard1-mutation
-            rows: "242-374"
+            rows: "284-430"
           - battery: destroy-ask-mutation
           - battery: home-census-mutations
-    # Step+job ceilings after the #13318 rows split. The measured arm model is
-    # ~10.5min; the timeout budget's x1.5+roundup5 rule gives a 20min battery-step
-    # ceiling, and the 25min job ceiling leaves setup/install margin without
-    # preserving the unsplit 45min ceiling.
-    timeout-minutes: 25
+    # Job-level ceiling after the #13318 rows split. The battery step carries
+    # a 20-minute ceiling; the apt step's 690s worst case (#13512), untimed
+    # dependency setup, and checkout margin fit inside 40 minutes without
+    # preserving the unsplit battery's 45-minute ceiling.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
@@ -1842,10 +1864,10 @@ jobs:
 
       - name: Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)
         if: steps.detect.outputs.run_battery != 'false'
+        timeout-minutes: 14
         run: |
           set -euo pipefail
-          sudo -n apt-get update
-          sudo -n apt-get install -y --no-install-recommends bubblewrap socat
+          bash .github/scripts/apt-install-retry.sh bubblewrap socat
           sudo -n sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
           bwrap --version
 

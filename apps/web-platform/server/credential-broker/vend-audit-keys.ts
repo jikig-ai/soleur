@@ -25,6 +25,12 @@ export const VEND_REASONS = [
   "pending",
   "consume-failed",
   "internal",
+  // #11637 PR-3a (CTO F34, F57): the outcomes the vend create produces, each with agent text (vend-agent-text.ts). A cap or
+  // a recent deny is never a paging reason (AC-A28). A denied or expired row is no producer's answer: the agent's retry
+  // reads no-approval, or denied-recently from the create. PR-3b adds chain-dead, session-restart-required and push-not-vended.
+  "cap",
+  "denied-recently",
+  "body-too-large",
 ] as const;
 export type VendReason = (typeof VEND_REASONS)[number];
 
@@ -49,6 +55,8 @@ export const VEND_RPC_CODES = [
   "57014", "57P01", "57P03", "08006", "42501", "42883", "40001", "40P01", "53300", "55P03",
   "PGRST000", "PGRST001", "PGRST002", "PGRST003", "PGRST202", "PGRST301", "PGRST303", "bad_payload",
 ] as const;
+/** The vend create's refusals that mean the call itself was wrong, never the store: `binding-invalid` / `create-refused:<code>` (CTO F58). */
+export const VEND_CREATE_REFUSED_CODES = ["22023", "42501", "P0001"] as const;
 
 /** The only keys a vend line or event may carry. Never workspace_id, a user id, a path, a query, a header or a body. */
 export const VEND_AUDIT_KEYS = Object.freeze([
@@ -77,6 +85,13 @@ const SUBREASONS = new Set<string>([
   "key-unavailable",
   "method-mismatch",
   "list-failed",
+  // #11637 PR-3a (AC-A9): an approval RPC past its deadline (vend-limits.ts).
+  "list-timeout",
+  "consume-timeout",
+  // #11637 PR-3a (CTO F54, F58, F60): the vend create's own subreasons.
+  "create-timeout",
+  "requester-mismatch",
+  ...VEND_CREATE_REFUSED_CODES.map((c) => `create-refused:${c}`),
   ...VEND_RPC_CODES.flatMap((c) => [`list-failed:${c}`, `rpc_error:${c}`]),
 ]);
 const CLASSES = new Set(["git-push", "rest", "graphql", "read", "unknown"]);
