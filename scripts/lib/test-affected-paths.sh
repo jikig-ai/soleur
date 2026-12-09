@@ -5387,6 +5387,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_TOKEN_DRIFT_WORKFLOW_CAUSES_TEST_SH_PATHS=(
 # (byok.ts; Guard 3). Fixture trees are writes.
 AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "scripts/lint-encryption-posture.py"
+  "scripts/lib/encryption_posture/"
   "scripts/lint-encryption-posture.test.sh"
   "scripts/encryption-posture-ledger.json"
   "scripts/encryption-posture-ledger.schema.json"

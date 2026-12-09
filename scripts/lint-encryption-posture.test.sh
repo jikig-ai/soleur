@@ -21,6 +21,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SUT="$SCRIPT_DIR/lint-encryption-posture.py"
+SUT_PKG_DIR="$SCRIPT_DIR/lib/encryption_posture"
+export PYTHONPATH="$SCRIPT_DIR/lib${PYTHONPATH:+:$PYTHONPATH}"
 
 PASS=0
 FAIL=0
@@ -52,6 +54,19 @@ python3 -c 'import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.ar
   "$SUT" "$SUT_EXEC" || { echo "FATAL: could not byte-compile $SUT (error above)" >&2; exit 1; }
 python3 "$SUT_EXEC" --help >/dev/null \
   || { echo "FATAL: compiled $SUT_EXEC does not load under $(command -v python3)" >&2; exit 1; }
+
+# Verify isolated PYTHONPATH overlay takes precedence over scripts/lib/ (so mutant overlays
+# can never be silently shadowed by $SUT's conditional sys.path bootstrap).
+_OVERLAY_PROBE="$TMPDIR_TEST/overlay-probe"
+mkdir -p "$_OVERLAY_PROBE/encryption_posture"
+cp "$SUT_PKG_DIR"/*.py "$_OVERLAY_PROBE/encryption_posture/"
+_RESOLVED_PKG="$(PYTHONPATH="$_OVERLAY_PROBE" PYTHONDONTWRITEBYTECODE=1 python3 -c 'import encryption_posture, os; print(os.path.realpath(encryption_posture.__file__))')"
+_EXPECTED_PKG="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$_OVERLAY_PROBE/encryption_posture/__init__.py")"
+if [[ "$_RESOLVED_PKG" != "$_EXPECTED_PKG" ]]; then
+  echo "FATAL: isolated overlay PYTHONPATH did not shadow scripts/lib (got=$_RESOLVED_PKG want=$_EXPECTED_PKG)" >&2
+  exit 1
+fi
+rm -rf "$_OVERLAY_PROBE"
 
 TODAY="2026-07-24"
 
@@ -697,6 +712,51 @@ run_case_reports "TS-18 disclosed_as anchor does not resolve for a plaintext-exc
 # A mutation that does NOT flip its fixture means the branch was vacuous.
 # ===========================================================================
 
+# _make_mutated_overlay <mode: marker|sed> <key> <spec>: builds a *.py-only copy of
+# scripts/lib/encryption_posture/ under $TMPDIR_TEST/mut_overlay_<key>/encryption_posture
+# (never copying __pycache__), locates the exact single target file matching <spec>,
+# mutates and py_compiles it, and prints the overlay root path on stdout.
+# Returns: 0 on success, 10 if 0 or >1 files matched, 11 on SyntaxError after mutation.
+_make_mutated_overlay() {
+  local mode="$1" key="$2" spec="$3"
+  local overlay="$TMPDIR_TEST/mut_overlay_${key}"
+  local pkg_dst="$overlay/encryption_posture"
+  if [[ -f "$overlay/.ready" ]]; then
+    printf '%s\n' "$overlay"
+    return 0
+  fi
+  rm -rf "$overlay"
+  mkdir -p "$pkg_dst"
+  cp "$SUT_PKG_DIR"/*.py "$pkg_dst/"
+  local matched_files=() f bn
+  for f in "$TMPDIR_TEST/mut_overlay_${key}/encryption_posture"/*.py; do
+    bn="$(basename "$f")"
+    if [[ "$mode" == "marker" ]]; then
+      sed "/# MUTATION-TARGET: ${spec} start/,/# MUTATION-TARGET: ${spec} end/d" "$f" > "$TMPDIR_TEST/mut_overlay_${key}/encryption_posture/${bn}.mut"
+    else
+      sed -e "$spec" "$f" > "$TMPDIR_TEST/mut_overlay_${key}/encryption_posture/${bn}.mut"
+    fi
+    if ! cmp -s "$f" "$TMPDIR_TEST/mut_overlay_${key}/encryption_posture/${bn}.mut"; then
+      mv "$TMPDIR_TEST/mut_overlay_${key}/encryption_posture/${bn}.mut" "$TMPDIR_TEST/mut_overlay_${key}/encryption_posture/${bn}"
+      matched_files+=("$TMPDIR_TEST/mut_overlay_${key}/encryption_posture/${bn}")
+    else
+      rm -f "$TMPDIR_TEST/mut_overlay_${key}/encryption_posture/${bn}.mut"
+    fi
+  done
+  if [[ "${#matched_files[@]}" -ne 1 ]]; then
+    rm -rf "$overlay"
+    return 10
+  fi
+  if ! python3 -c "import py_compile,sys; py_compile.compile(sys.argv[1], doraise=True)" "${matched_files[0]}" >/dev/null 2>&1; then
+    rm -rf "$overlay"
+    return 11
+  fi
+  rm -rf "$pkg_dst/__pycache__"
+  touch "$overlay/.ready"
+  printf '%s\n' "$overlay"
+  return 0
+}
+
 run_mutation() {
   local mb="$1" marker="$2" repo="$3" ledger="$4"
   local base_rc=0
@@ -705,30 +765,28 @@ run_mutation() {
     fail "$mb baseline must FAIL before mutation" "baseline exit=$base_rc (expected 1) for $ledger"
     return
   fi
-  local mutated="$TMPDIR_TEST/mutated_marker_${marker}.py"
-  if [[ ! -f "$mutated" ]]; then
-    sed "/# MUTATION-TARGET: ${marker} start/,/# MUTATION-TARGET: ${marker} end/d" "$SUT" > "$mutated"
-    if cmp -s "$SUT" "$mutated"; then
-      rm -f "$mutated"
-      fail "$mb ($marker) mutation must land" "marker matched nothing in SUT"
-      return
-    fi
+  local overlay="" mk_rc=0
+  overlay="$(_make_mutated_overlay marker "marker_${marker}" "$marker")" || mk_rc=$?
+  if [[ "$mk_rc" == "10" ]]; then
+    fail "$mb ($marker) mutation must land" "marker matched 0 or >1 files under $SUT_PKG_DIR"
+    return
+  elif [[ "$mk_rc" == "11" ]]; then
+    fail "$mb mutated script must still compile" "syntax error after deleting the branch ($marker)"
+    return
+  elif [[ "$mk_rc" != "0" ]]; then
+    fail "$mb ($marker) overlay build failed" "rc=$mk_rc"
+    return
   fi
-  score_mutant "$mb" "$marker" "deleting the branch" "$mutated" "$repo" "$ledger"
+  score_mutant "$mb" "$marker" "deleting the branch" "$overlay" "$repo" "$ledger"
 }
 
-# score_mutant <mb> <marker> <how> <mutated> <repo> <ledger>: the shared tail of run_mutation and
-# run_mutation_sed. The mutant must compile and must exit 0 on a fixture the baseline FAILs.
+# score_mutant <mb> <marker> <how> <overlay> <repo> <ledger>: the shared tail of run_mutation and
+# run_mutation_sed. The mutant must exit 0 on a fixture the baseline FAILs under isolated PYTHONPATH.
 score_mutant() {
-  local mb="$1" marker="$2" how="$3" mutated="$4" repo="$5" ledger="$6"
-  if [[ ! -f "${mutated}c" ]]; then
-    if ! python3 -c "import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)" "$mutated" "${mutated}c" >/dev/null 2>&1; then
-      fail "$mb mutated script must still compile" "syntax error after ${how} ($marker)"
-      return
-    fi
-  fi
+  local mb="$1" marker="$2" how="$3" overlay="$4" repo="$5" ledger="$6"
   local mut_rc=0
-  python3 "${mutated}c" --repo-sweep --repo-root "$repo" --ledger "$ledger" --today "$TODAY" >/dev/null 2>&1 || mut_rc=$?
+  PYTHONPATH="$overlay" PYTHONDONTWRITEBYTECODE=1 \
+    python3 "$SUT_EXEC" --repo-sweep --repo-root "$repo" --ledger "$ledger" --today "$TODAY" >/dev/null 2>&1 || mut_rc=$?
   if [[ "$mut_rc" == "0" ]]; then
     pass "$mb ($marker): ${how} flips FAIL->PASS (branch is load-bearing)"
   else
@@ -739,7 +797,7 @@ score_mutant() {
 
 # run_mutation_sed <mb> <sed-program> <repo> <ledger>: for a mutation a marker-span deletion
 # cannot express (a reorder, a constant change). Same checks as run_mutation, plus the
-# mutation must land (cmp), as run_mutation_inverse asserts.
+# mutation must land in exactly one module under scripts/lib/encryption_posture/.
 run_mutation_sed() {
   local mb="$1" program="$2" repo="$3" ledger="$4"
   local base_rc=0
@@ -748,14 +806,21 @@ run_mutation_sed() {
     fail "$mb baseline must FAIL before mutation" "baseline exit=$base_rc (expected 1) for $ledger"
     return
   fi
-  local mutated="$TMPDIR_TEST/mutated_sed_${mb//[^A-Za-z0-9]/_}.py"
-  rm -f "${mutated}c"
-  sed -e "$program" "$SUT" > "$mutated"
-  if cmp -s "$SUT" "$mutated"; then
-    fail "$mb mutation must land" "the sed program changed nothing in the SUT"
+  local key="sed_${mb//[^A-Za-z0-9]/_}"
+  rm -rf "$TMPDIR_TEST/mut_overlay_${key}"
+  local overlay="" mk_rc=0
+  overlay="$(_make_mutated_overlay sed "$key" "$program")" || mk_rc=$?
+  if [[ "$mk_rc" == "10" ]]; then
+    fail "$mb mutation must land" "the sed program changed 0 or >1 files under $SUT_PKG_DIR"
+    return
+  elif [[ "$mk_rc" == "11" ]]; then
+    fail "$mb mutated script must still compile" "syntax error after the edit (sed)"
+    return
+  elif [[ "$mk_rc" != "0" ]]; then
+    fail "$mb overlay build failed" "rc=$mk_rc"
     return
   fi
-  score_mutant "$mb" "sed" "the edit" "$mutated" "$repo" "$ledger"
+  score_mutant "$mb" "sed" "the edit" "$overlay" "$repo" "$ledger"
 }
 
 # --- MB-1: delete the unledgered-store branch -> a dedicated TS-1-derived
@@ -1155,12 +1220,28 @@ REPO_TRUE_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 run_case "--check-templates against the real repo tree does not error" 0 \
   --check-templates --repo-root "$REPO_TRUE_ROOT"
 
-# Hermeticity (h): the SUT must never shell out to gh/curl or hit the network.
-if grep -qE 'gh api|subprocess\.run\(\s*\[.?(gh|curl)|urllib\.request|requests\.(get|post)|http\.client|socket\.' "$SUT"; then
-  fail "H1 hermeticity: SUT contains no network/gh/curl calls" "found a banned token in $SUT"
+# Hermeticity (h): the SUT entrypoint and every submodule under scripts/lib/encryption_posture/
+# must never shell out to gh/curl or hit the network (with explicit module-count floor >= 7).
+H1_BANNED_RE='gh api|subprocess\.run\(\s*\[.?(gh|curl)|urllib\.request|requests\.(get|post)|http\.client|socket\.'
+H1_FILES=("$SUT" "$SUT_PKG_DIR"/*.py)
+if [[ "${#H1_FILES[@]}" -lt 8 ]]; then
+  fail "H1 hermeticity: SUT + submodules floor (>= 7 modules)" "found only ${#H1_FILES[@]} file(s)"
+elif grep -qE "$H1_BANNED_RE" "${H1_FILES[@]}"; then
+  fail "H1 hermeticity: SUT contains no network/gh/curl calls" "found a banned token across $SUT or $SUT_PKG_DIR/*.py"
 else
   pass "H1 hermeticity: SUT contains no network/gh/curl calls"
 fi
+# H1b synthetic proof: injecting socket. into a copied submodule drives the same H1 grep RED.
+H1_PROBE_DIR="$TMPDIR_TEST/h1-probe"
+mkdir -p "$H1_PROBE_DIR"
+cp "$SUT_PKG_DIR/guards_providers.py" "$H1_PROBE_DIR/guards_providers.py"
+printf '\n# synthetic mutation\n_x = socket.socket\n' >> "$H1_PROBE_DIR/guards_providers.py"
+if grep -qE "$H1_BANNED_RE" "$SUT" "$H1_PROBE_DIR/guards_providers.py"; then
+  pass "H1b hermeticity synthetic check: submodule socket. injection caught"
+else
+  fail "H1b hermeticity synthetic check: submodule socket. injection caught" "grep missed injected socket."
+fi
+rm -rf "$H1_PROBE_DIR"
 
 # ===========================================================================
 # #9372 / #9572 — the web-class (indexed) luks row. A `for_each` volume with its
@@ -1933,18 +2014,21 @@ run_mutation_inverse() {
     fail "$mb instrument control: baseline must PASS before mutation" "baseline exit=$base_rc (expected 0)"
     return
   fi
-  local mutated="$TMPDIR_TEST/mutated_inv_${mb//\//_}.py"
-  sed "/# MUTATION-TARGET: ${marker} start/,/# MUTATION-TARGET: ${marker} end/d" "$SUT" > "$mutated"
-  if cmp -s "$SUT" "$mutated"; then
-    fail "$mb mutation must land" "marker ${marker} not found in the SUT"
+  local key="inv_${mb//\//_}"
+  local overlay="" mk_rc=0
+  overlay="$(_make_mutated_overlay marker "$key" "$marker")" || mk_rc=$?
+  if [[ "$mk_rc" == "10" ]]; then
+    fail "$mb mutation must land" "marker ${marker} matched 0 or >1 files under $SUT_PKG_DIR"
     return
-  fi
-  if ! python3 -c "import py_compile,sys; py_compile.compile(sys.argv[1], cfile=sys.argv[2], doraise=True)" "$mutated" "${mutated}c" >/dev/null 2>&1; then
+  elif [[ "$mk_rc" == "11" ]]; then
     fail "$mb mutated script must still compile" "syntax error after deleting $marker"
+    return
+  elif [[ "$mk_rc" != "0" ]]; then
+    fail "$mb overlay build failed" "rc=$mk_rc"
     return
   fi
   local mut_rc=0 out
-  out="$(python3 "${mutated}c" --repo-sweep --repo-root "$repo" --ledger "$ledger" --today "$TODAY" 2>&1)" || mut_rc=$?
+  out="$(PYTHONPATH="$overlay" PYTHONDONTWRITEBYTECODE=1 python3 "$SUT_EXEC" --repo-sweep --repo-root "$repo" --ledger "$ledger" --today "$TODAY" 2>&1)" || mut_rc=$?
   # exit 1 alone is not a lint FAIL: a crash or a .pyc the interpreter cannot load ("Bad magic
   # number", no Traceback line) also exits 1. Require the lint's own FAIL summary as well.
   if [[ "$mut_rc" == "1" ]] && grep -qF 'failing checks -> FAIL' <<<"$out" && ! grep -q Traceback <<<"$out"; then
@@ -2294,7 +2378,7 @@ G17_PROG='/^def check_at_rest/,/^def /{/^    regions = check_disclosed_as_resolv
 }'
 # Both halves must land: a reworded anchor would let only the delete land, and G1-7 would then
 # silently test a deletion instead of the reorder it names.
-sed -e "$G17_PROG" "$SUT" > "$TMPDIR_TEST/g17-probe.py"
+sed -e "$G17_PROG" "$SUT_PKG_DIR/sweep.py" > "$TMPDIR_TEST/g17-probe.py"
 if python3 - "$TMPDIR_TEST/g17-probe.py" <<'PY'
 import re, sys
 src = open(sys.argv[1]).read()
@@ -3723,7 +3807,7 @@ run_mutation "MB-P7/flag-before" "MB-P7" "$PQC_FIXTURE/g4-flag-before" "$PQC_FIX
 # ---------------------------------------------------------------------------
 # Minimum-cardinality guard (an empty/short run must not GREEN).
 # ---------------------------------------------------------------------------
-MIN_CASES=356  # measured TOTAL (248 before #13767 + 108 for PQC Wave 0 Guards 1-4, parity & MB-P1..MB-P7); raise with every added case (slack is attack budget)
+MIN_CASES=357  # measured TOTAL (248 before #13767 + 108 for PQC Wave 0 + 1 H1b submodule hermeticity check); raise with every added case (slack is attack budget)
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 if [[ "$TOTAL" -lt "$MIN_CASES" ]]; then
