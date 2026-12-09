@@ -10,6 +10,28 @@ brand_survival_threshold: single-user incident
 requires_cpo_signoff: true
 ---
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-09
+**Sections enhanced:** 6. Phase 1 (1.1, 1.2 F1/F4, 1.3, the 199 down), Phase 2.1 rollback table and snapshot handling, AC2/AC6, Research Insights learnings, and Scope Check provenance.
+**Agents used:**
+- precedent-diff plus verify-the-negative plus post-edit self-audit (general-purpose, standard tier);
+- `soleur:engineering:review:data-integrity-guardian`;
+- `soleur:legal:clo` (ruling H12);
+- inline citation checks: rule ids, issue and PR states, the #8583 attribution.
+
+**Halt gates:** 4.6, 4.7, 4.8, 4.9 (no UI), 4.10, 4.11 (`lint-guard-contract.py` rc=0), 4.12 and 4.13 (no scheduler) all pass. `technical-ruling-gate.sh --branch` exits 0.
+
+### Key Improvements
+1. **199's shape now matches the 198/189 precedent exactly.** `SET LOCAL lock_timeout` comes first, then the precondition DO block. The down restates REVOKE/GRANT. The overlap is pinned to the scrub UPDATE's `RETURNING`, as `v_overlap`, with `set_config` kept outside the CTE.
+2. **The F1 and F4 fixtures are buildable on the existing harness.** The user under test is `owner2`, its personal workspace is made memberless, each team row has a distinct action hash, and F4 forges a past `expires_at` and asserts only the forged rows.
+3. **The rollback recipe is data-safe.** The snapshot is taken before the first down; the 198 column drops are disclosed; the trigger-safe restore is documented; and the CLO's Art. 17 handling of the snapshot (H12) is followed. The off-peak note for the 180 down's VALIDATE scan is added.
+
+### New Considerations Discovered
+- The distinct-count formula is exact in every case, including a row inserted concurrently before the DELETE (data-integrity review). F1 returns 4; 180 returns 5.
+- A rollback snapshot is a personal-data copy that later erasures never reach. Restoring it is allowed only with a durable deletion log; without one, the snapshot is deleted.
+- Two more byte-identical `isObj` copies exist outside the approval scope (`legal-acceptance/service.ts:42`, `cron-keyward-deploy-watch.ts:112`). They are deliberately left alone (P6 is scoped to approval-local helpers).
+
 # chore(approval): credential-broker housekeeping before any flip
 
 Spec lacks valid lane: (no spec.md on this branch); defaulted to cross-domain (TR2 fail-closed).
@@ -69,8 +91,8 @@ Checked 2026-12-09 against origin/main 2cd4506ee2. Stale premise caught mid-plan
 - `2026-12-07-a-shape-row-anchored-on-the-effect-cannot-see-its-guard-disabled.md`: mutation rows for 199 anchor the condition (`acted_at IS NULL`, the overlap term) together with the effect.
 - `2026-11-08-a-credentialed-helper-must-run-its-verified-copy-and-a-refactor-strands-the-batteries-that-guard-it.md` and `2026-07-16-a-mutation-battery-only-covers-what-you-mutate.md`: moving the casts strands G1-GD26 and the status/isObj anchors; re-drive `--check-anchors` and give the adapter its own row.
 - `2026-07-20-adding-a-second-copy-of-a-guarded-literal-disarms-the-first.md`: the adapter must not add a second copy of a guarded literal; count occurrences origin/main vs HEAD.
-- `2026-05-06-supabase-default-privileges-defeat-revoke-from-public.md`: re-state `REVOKE ALL ... FROM PUBLIC, anon, authenticated, service_role` (and the `service_role` grant on anonymise) after each `CREATE OR REPLACE`; verify by `has_function_privilege`, not by text.
-- `2026-07-18-rls-initplan-wrap-breaks-verify-sentinels-and-dev-prod-policy-divergence.md`: verify/199 asserts `pg_proc` attributes; at most one `prosrc` predicate row per fix.
+- `2026-05-06-supabase-default-privileges-defeat-revoke-from-public.md`: re-state `REVOKE ALL ... FROM PUBLIC, anon, authenticated, service_role` (and the `service_role` grant on anonymise) after each `CREATE OR REPLACE`; verify by catalog, not by text: verify/180:191-207 re-checks the grants and definer on every release (`CREATE OR REPLACE` keeps the oid), and the 1.1 shape test pins the restated text.
+- `2026-07-18-rls-initplan-wrap-breaks-verify-sentinels-and-dev-prod-policy-divergence.md`: verify/199 carries one presence row and exactly one `prosrc` predicate row for the fix; the `pg_proc` attributes stay with verify/180.
 - `2026-05-31-worm-bypass-migration-comment-literal-trips-comment-stripped-test.md`: no retired symbol inside a SQL string literal.
 - `2026-04-27-cc-soleur-go-cleanup-six-fix-bundle.md` (rule `cq-pg-security-definer-search-path-pin-pg-temp`): `SET search_path = public, pg_temp` on both bodies.
 - `2026-05-30-migration-number-collision-and-stale-plan-current-state.md`: re-probe 199 at the last rebase (origin refs, worktrees, dev ledger).
@@ -128,7 +150,8 @@ Work in this worktree (fresh off origin/main; never the main checkout, whose `.m
 - `SECURITY DEFINER` and `SET search_path = public, pg_temp`. 180's `REVOKE ALL ... FROM PUBLIC, anon, authenticated, service_role` and `GRANT EXECUTE ... TO service_role` are restated.
 - The signature (`p_user_id uuid`) and `RETURNS integer` are unchanged, so the running app keeps calling it [PR-10].
 - 199 defines no other function, and the body has no `legal_acceptance` text (`verify/184:149-150`).
-- The down restores 180's body verbatim inside exactly one `BEGIN;` ... `COMMIT;`, with `SET LOCAL lock_timeout = '5s'` and an `APPLY WITH:` header line. No `\r` anywhere.
+- The down restores 180's body verbatim inside exactly one `BEGIN;` ... `COMMIT;`, with `SET LOCAL lock_timeout = '5s'`, an `APPLY WITH:` header line and the REVOKE/GRANT restated.
+- 199 (up and down) does not contain `approval_request_inbox_settle` (H9/H10: the settle helper stays 180's). No `\r` anywhere.
 
 1.2 RED live-database rows. Add them to the EXISTING `apps/web-platform/test/rls-fuzz/approval-request-vend-surfaces.integration.test.ts` (same harness, same workflow trigger), and set its executed-not-skipped floor in `.github/workflows/rls-authz-fuzz.yml` (currently `numPassedTests >= 29`, below the file's 33 cases today) to the file's new case count, 33 plus the cases added here [PR-4, sharp-edges]. Cases:
 - **(F1) Erasure parity fixture** (CPO H11.3, spec-flow gaps 1 and 3). In a memberless personal workspace: one row the user requested. In a team workspace: one row the user requested, one row another member requested that the user only decided, and one pending row the user requested.
@@ -137,21 +160,23 @@ Work in this worktree (fresh off origin/main; never the main checkout, whose `.m
   - The pending row ends `expired` with `expired_at` set, and its inbox item ends `severity='info'`.
   - The personal row and its `approval_required` inbox rows are gone.
   - The return is 4, the number of distinct rows (180 returns 5).
+  - *Construction* [deepen data-integrity]: the file's `seed()` workspace `ws` is the owner's personal workspace with members added, and a plain `member` cannot decide (`decide_approval` returns 42501). So the user under test is `owner2`. Create a conversation and its row in owner2's personal workspace, then delete owner2's own membership row to make it memberless. Give each team row its own action hash, because `approval_request_live_uniq` allows one live row per (conversation, hash).
+  - *Expected arithmetic* (confirmed by the data-integrity review): `affected` = 4, `v_overlap` = 1, `deleted` = 1, return 4. 180's `affected + deleted` returns 5.
 - **(F2) Personal workspace that still has a member** (spec-flow gap 2). The user requested one row there. The function returns 1 and deletes nothing, so the overlap is subtracted only inside the memberless branch.
 - **(F3) Re-run** (spec-flow gap 4). A second call for the same user returns 0 and raises nothing.
-- **(F4) H10 disclosed-behaviour pin.** An approved row whose inbox was settled `acted`, then expired by `sweep_approvals()`, ends `severity='info'` with `acted_at` set. An un-acted pending row expired by the sweep ends `severity='info'` with `acted_at` NULL. (The Gate C-5 PR flips the first half if it changes the rule.)
+- **(F4) H10 disclosed-behaviour pin.** An approved row whose inbox was settled `acted`, then expired by `sweep_approvals()`, ends `severity='info'` with `acted_at` set. An un-acted pending row expired by the sweep ends `severity='info'` with `acted_at` NULL. (The Gate C-5 PR flips the first half if it changes the rule.) *Construction* [deepen data-integrity]: each scenario runs in one rolled-back transaction, so `now()` is frozen and `sweep_approvals()` runs over the whole database (`LIMIT 500 ORDER BY expires_at`, SKIP LOCKED). Forge `expires_at = now() - interval '1 second'` with an earlier `created_at` (CHECK `expiry_after_create`), and assert only the forged rows' state, never the sweep's returned counts.
 - The existing AC-A18 row stays as is and still returns 1.
 
 Run these on the throwaway local Supabase of `rls-authz-fuzz.yml`, by a workflow_dispatch on the branch, before the dev lane applies 199. Never run them on dev first.
 
 1.3 GREEN: write `apps/web-platform/supabase/migrations/199_approval_request_anonymise_count.sql` ONCE; it freezes when the dev lane applies it. It holds:
-- a precondition DO block (`to_regprocedure('public.anonymise_approval_request(uuid)')` IS NOT NULL);
-- `SET LOCAL lock_timeout = '5s'`;
-- `CREATE OR REPLACE FUNCTION public.anonymise_approval_request(p_user_id uuid) RETURNS integer` with the distinct count. Kieran confirmed the arithmetic: put the anonymise `UPDATE ... RETURNING workspace_id` in a CTE that yields `affected` and `overlap = count(*) FILTER (WHERE workspace_id = p_user_id)`. The memberless branch returns `affected - overlap + deleted` and the other branch returns `affected`. The exact implementation is free per H3;
+- `SET LOCAL lock_timeout = '5s'` as the first statement after the header, then the header's `-- Transaction wrapping: NO top-level BEGIN/COMMIT` line, matching 198:39-41 and 189:26-28 [deepen precedent-diff];
+- a precondition DO block (`to_regprocedure('public.anonymise_approval_request(uuid)')` IS NULL -> `RAISE EXCEPTION 'Precondition failed: migration 180 ... must be applied before 199'`, the 198:47 shape);
+- `CREATE OR REPLACE FUNCTION public.anonymise_approval_request(p_user_id uuid) RETURNS integer` with the distinct count. Kieran confirmed the arithmetic: put the anonymise `UPDATE ... RETURNING workspace_id` in a CTE that yields `affected` and `overlap = count(*) FILTER (WHERE workspace_id = p_user_id)`. The memberless branch returns `affected - overlap + deleted` and the other branch returns `affected`. H3 leaves the style free, but two points are fixed [deepen data-integrity]. The overlap can only come from the scrub UPDATE's `RETURNING workspace_id`: a later SELECT cannot find those rows, because their user columns are already NULL. Name the variable `v_overlap`, declared next to 180's `affected integer;` / `deleted integer := 0;`. Keep the `PERFORM set_config('app.approval_scrub' ...)` / `('app.approval_erase' ...)` statements as separate statements outside the CTE, exactly where 180 has them. 180's lines after the UPDATE are `GET DIAGNOSTICS affected = ROW_COUNT;` and, after the DELETE, `GET DIAGNOSTICS deleted = ROW_COUNT;`. The first is replaced by the CTE's count, and the second stays;
 - a header comment naming the fix, #11534 and the pointer to the rollback doc section;
 - the REVOKE/GRANT.
 
-The down is `199_approval_request_anonymise_count.down.sql`: 180's body verbatim, in the 198-down shape, with the same pointer.
+The down is `199_approval_request_anonymise_count.down.sql`: 180's body verbatim, in the 198-down shape (header ending `-- APPLY WITH: psql -v ON_ERROR_STOP=1 -f 199_approval_request_anonymise_count.down.sql`, then `BEGIN;`, `SET LOCAL lock_timeout = '5s';`, the body, then 180's REVOKE/GRANT restated as the 198 down does after each restored function, then `COMMIT;`), with the same pointer [deepen precedent-diff].
 
 1.4 `apps/web-platform/supabase/verify/199_approval_request_anonymise_count.sql` [PR-2, PR-8], two rows only. verify/180:191-207 already checks definer, search_path and grants by `regprocedure` on every release, and `CREATE OR REPLACE` keeps the same oid.
 - (i) `to_regprocedure('public.anonymise_approval_request(uuid)') IS NOT NULL`. This row kills a missing or re-signatured function.
@@ -186,9 +211,18 @@ The order lives in ONE place, the new section of `migration-rollback.md`. Every 
   - **How to hand-run.** Use `doppler run -p soleur -c prd -- psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f <file>`, run from the repo checkout. No SSH (`hr-no-ssh-fallback-in-runbooks`). Rehearse on dev first. A `lock_timeout` failure rolls the whole file back, so re-running it is safe.
   - **A table**, one row per migration, with columns for what the down refuses or drops, which verify files the revert PR deletes, the safe stop point, and notes:
     - **199:** restores 180's anonymise; no data effect; delete verify/199; safe to stop after it alone.
-    - **198:** refuses while a vend row exists; app rollback before the 198 down; delete verify/198 and keep verify/180. This keeps the 198-alone case its header already describes, distinct from the full chain [arch P2].
+    - **198:** refuses while a vend row exists. Data effect: it drops `notify_sent_at` and `shown_action_sha256` (`198 down:439-440`) from every row, vend or not [deepen data-integrity]. app rollback before the 198 down; delete verify/198 and keep verify/180. This keeps the 198-alone case its header already describes, distinct from the full chain [arch P2].
     - **189:** refuses while a vend row exists. If it refuses after the 198 down has succeeded, stop at 198; that state is consistent. Delete verify/189.
-    - **180:** NOT a hot rollback. Take a `pg_dump` of `approval_request` and the `approval_required` inbox rows first. It breaks account deletion if the app is live. Delete the verify/068 edits and verify/180, and remove or convert to `to_regprocedure` the `anonymise_approval_request` row of `verify/184_legal_acceptance.sql:149-150`, which casts with a bare `::regprocedure` and would ERROR, blocking every release [arch P1].
+    - **180:** NOT a hot rollback. The data snapshot is taken before the FIRST down of the chain (199), not here, because the 198 down has already dropped two columns by this point (see the dump handling below). Inside its one transaction, the `inbox_item` constraint VALIDATE scan runs under the ACCESS EXCLUSIVE lock taken at ADD CONSTRAINT. `lock_timeout` bounds only the wait for that lock, so inbox reads block for the length of a full scan; run it off-peak [deepen data-integrity]. It breaks account deletion if the app is live. Delete the verify/068 edits and verify/180, and remove or convert to `to_regprocedure` the `anonymise_approval_request` row of `verify/184_legal_acceptance.sql:149-150`, which casts with a bare `::regprocedure` and would ERROR, blocking every release [arch P1].
+  - **Data snapshot handling for a full revert** (CLO ruling H12, 2026-12-09, after the data-integrity deepen review):
+    1. Take the snapshot only when a restore is really planned, and take it before the first down of the chain. It covers `approval_request` plus the `approval_required` inbox rows, via `\copy (SELECT ... WHERE source='approval_required')` for the inbox, because pg_dump cannot filter rows.
+    2. Keep it encrypted at rest, never in the repo, a ticket or chat, with one named owner (the engineer running the downs).
+    3. Delete it within 30 days or on restore, whichever comes first.
+    4. To restore, use `session_replication_role = replica` (or `pg_restore --data-only --disable-triggers`). The `approval_request_guard` INSERT branch rejects non-pending rows, so an ordinary restore fails. Right after the restore:
+       - re-run the 30-day action-text scrub;
+       - re-apply every account deletion processed since the snapshot (`anonymise_approval_request` for each erased user id), taking the ids from a durable deletion log. If no such log exists, delete the snapshot and do not restore;
+       - re-insert inbox rows only for users who still exist.
+    5. The revert PR keeps account-delete step 5.16. It treats only the undefined-function error (42883 / PGRST202) as success, mirrored to Sentry through `reportSilentFallback`, so erasures between the revert release and the down are not skipped and real failures still abort.
   - **The failure case "verify-migrations fails after 199's migrate committed"** [spec-flow 10]: deploy is blocked and prd runs the new function under the old app, which is compatible because the signature is unchanged. Recovery is a forward fix at the next ordinal, or the 199 down plus deleting verify/199 in the revert PR.
 - **(d)** Fix the dangling "break-glass note in 'Rollback Procedure' above" pointer.
 - **(e) Rehearse before writing the table** [sharp-edges]: on the throwaway rls-fuzz Supabase (no vend rows), hand-run the full chain 199 -> 198 -> 189 -> 180 with the doc's recipe, then run the verify set minus the files the table says to delete and confirm bad=0 (and no ERROR). Write the table from what that run showed.
@@ -431,7 +465,7 @@ in_transit: []
 
 | # | User ask (verbatim) | Plan item | Status |
 |---|---------------------|-----------|--------|
-| 1 | "Mig-180 P3s (inbox settle fyi, `lock_timeout` on 180 items, anonymise count)" [brief / archived tasks.md 8.1] | Phase 1 (anonymise count, lock_timeout on 199 and the 180 down); inbox settle fyi: Phase 1.2d pins today's behaviour | mapped (inbox settle fyi change descoped — justification: CLO ruling H9, the published Privacy Policy describes today's behaviour and this PR may not edit docs/legal; it moves to the Gate C-5 PR, H10) |
+| 1 | "Mig-180 P3s (inbox settle fyi, `lock_timeout` on 180 items, anonymise count)" [brief / archived tasks.md 8.1] | Phase 1 (anonymise count, lock_timeout on 199 and the 180 down); inbox settle fyi: rls-fuzz F4 pins today's behaviour | mapped (inbox settle fyi change descoped — justification: CLO ruling H9, the published Privacy Policy describes today's behaviour and this PR may not edit docs/legal; it moves to the Gate C-5 PR, H10) |
 | 2 | "rollback docs for 189/198" [brief] | Phase 2 (2.1, 2.2, 2.3) | mapped |
 | 3 | "adapter consolidation (AC-A12, A16)" [brief] | Phase 3 (AC-A16); AC-A12 is Phase 2 | mapped |
 | 4 | "this PR must not touch docs/legal/**" [brief] | Files to Edit has no docs/legal path; AC10 | mapped |
@@ -478,7 +512,7 @@ in_transit: []
 - [ ] AC6 rls-fuzz F4:
   - an approved-then-expired row's inbox item ends `severity='info'` with `acted_at` set;
   - an un-acted expired row ends `severity='info'` with `acted_at` NULL;
-  - the live `approval_request_inbox_settle` is still 180's definition.
+  - neither 199 file contains `approval_request_inbox_settle` (1.1 shape test), so the live settle helper stays 180's definition.
 - [ ] AC7 (AC-A16) `git grep -nE 'as (unknown as )?ApprovalRpcClient' -- apps/web-platform ':!apps/web-platform/test' ':!apps/web-platform/e2e'` exits 1. Guard 1's test passes. `rpc-client.ts` contains no `as` cast. Each of the five call sites passes `toApprovalRpcClient(...)` the same expression it cast before (route: `supabase`; gate and cron: `createServiceClient()`; WS reattach: the lazy `supabase` Proxy; WS decide: `tenantDecide`).
 - [ ] AC8 The 180 down:
   - is one transaction with `SET LOCAL lock_timeout = '5s'` and an `APPLY WITH:` line;
@@ -490,6 +524,7 @@ in_transit: []
   - contains Step 0 (flag OFF is the production rollback) and the run recipe (Doppler prd `DATABASE_URL`, no SSH, dev rehearsal, re-run after a lock_timeout);
   - contains the per-migration table, including the verify/184 note and the safe stop points;
   - contains the verify-fails-after-migrate case;
+  - contains the data snapshot handling of CLO ruling H12 (restore only with a durable deletion log, 30-day deletion, trigger-safe restore, step 5.16 kept with only 42883/PGRST202 as success), the 198 column drops, and the off-peak note for the 180 down;
   - no longer says "There are no automated down-migrations", and its step 4 no longer tells the reader to delete the record of a migration on main;
   - has no dangling "break-glass note" pointer.
 

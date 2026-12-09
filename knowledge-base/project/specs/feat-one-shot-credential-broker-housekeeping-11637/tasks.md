@@ -1,7 +1,7 @@
 # Tasks: credential-broker approval housekeeping (Ref #11637, Ref #11534)
 
 Plan: `knowledge-base/project/plans/2026-12-09-chore-credential-broker-approval-housekeeping-plan.md`
-Branch: `feat-one-shot-credential-broker-housekeeping-11637` | Draft PR: #13798 | Rulings: `decision-challenges.md` (H1-H11, H9a, PR-U1)
+Branch: `feat-one-shot-credential-broker-housekeeping-11637` | Draft PR: #13798 | Rulings: `decision-challenges.md` (H1-H11, H9a, PR-U1, H12)
 
 ## Phase 0 — re-probe
 
@@ -18,13 +18,13 @@ Branch: `feat-one-shot-credential-broker-housekeeping-11637` | Draft PR: #13798 
   - no other function and no `legal_acceptance` text;
   - the down shape (one transaction, `lock_timeout`, `APPLY WITH:`, 180 body verbatim).
 - [ ] 1.2 RED: add F1-F4 to `test/rls-fuzz/approval-request-vend-surfaces.integration.test.ts`:
-  - F1, the parity fixture: returns 4;
+  - F1, the parity fixture: returns 4. The user under test is `owner2`; make owner2's personal workspace memberless, and give each team row a distinct action hash;
   - F2, a personal workspace that still has a member: returns 1, deletes nothing;
   - F3, a re-run: returns 0;
-  - F4, the H10 settle pin, in both directions.
+  - F4, the H10 settle pin, in both directions: forge `expires_at` in the past and assert only the forged rows.
 
   Set the `rls-authz-fuzz.yml` vend-surfaces floor (`>= 29` today; the file has 33 cases) to 33 + the added cases. Run `rls-authz-fuzz.yml` on the branch (workflow_dispatch) before any dev apply.
-- [ ] 1.3 GREEN: write `199_approval_request_anonymise_count.sql` ONCE (it freezes on dev apply), then `199_approval_request_anonymise_count.down.sql` (180 body verbatim, 198-down shape, pointer to the doc section).
+- [ ] 1.3 GREEN: write `199_approval_request_anonymise_count.sql` ONCE (it freezes on dev apply): `SET LOCAL lock_timeout` first, then the precondition DO block, then the body with `v_overlap` from the scrub UPDATE's `RETURNING workspace_id` (set_config calls stay outside the CTE) and REVOKE/GRANT. Then `199_approval_request_anonymise_count.down.sql` (180 body verbatim plus REVOKE/GRANT restated, 198-down shape, pointer to the doc section).
 - [ ] 1.4 `verify/199_approval_request_anonymise_count.sql`, two rows: (i) `to_regprocedure(...)` IS NOT NULL; (ii) the `prosrc` fix predicate.
 - [ ] 1.5 Battery G199 rows:
   - restore `affected + deleted`;
@@ -46,6 +46,8 @@ Branch: `feat-one-shot-credential-broker-housekeeping-11637` | Draft PR: #13798 
   - reword the opener (the runner never applies downs);
   - step 4: keep the file and the ledger row, and roll forward at the next ordinal;
   - new section "Approval-request migrations (180, 189, 198, 199)" with Step 0 (flag OFF), the single order sentence, the run recipe (Doppler prd `DATABASE_URL`, no SSH, dev rehearsal, re-run after a lock_timeout), the per-migration table (verify files to delete including the verify/184 anonymise row, safe stop points, the 198-alone case), and the verify-fails-after-migrate case;
+  - the data snapshot handling (CLO H12): only if a restore is planned, before the first down, encrypted with one owner, deleted within 30 days; a trigger-safe restore, then the 30-day scrub re-run, erasures re-applied from a durable deletion log (no log means no restore), and inbox rows only for existing users; step 5.16 kept in the revert PR, with only 42883/PGRST202 treated as success and mirrored to Sentry;
+  - list the 198 column drops (`notify_sent_at`, `shown_action_sha256`) in the 198 row, and the off-peak note for the 180 down's VALIDATE scan;
   - fix the dangling break-glass pointer;
   - first, rehearse the full chain 199 -> 180 on the throwaway DB and confirm the remaining verify set reads bad=0; write the table from that run.
 - [ ] 2.2 189 down header: add the doc pointer and the `[[:<:]]` reason comment (no backslash byte); executable text unchanged.
