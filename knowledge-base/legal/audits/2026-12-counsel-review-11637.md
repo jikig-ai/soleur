@@ -34,7 +34,7 @@ This is the v1 internal counsel-review attestation under the ship Phase 5.5 gate
 - `.github/workflows/rls-authz-fuzz.yml`: the not-skipped assertion, `numPassedTests >= 38`. The file has 38 `test(` cases, and the `rls-fuzz` check passed on the PR head.
 - `apps/web-platform/docs/migration-rollback.md`: section "Approval-request migrations (180, 189, 198, 199)".
 - Privacy Policy Section 4.15, in `docs/legal/privacy-policy.md` and the mirror `plugins/soleur/docs/pages/legal/privacy-policy.md`. Each copy carries the "whether or not it had been approved" sentence exactly once.
-- The rulings in `knowledge-base/project/specs/feat-one-shot-credential-broker-housekeeping-11637/decision-challenges.md`: H9, H9a, H10, H11 and H12.
+- The rulings in `knowledge-base/project/specs/archive/20261209-125358-feat-one-shot-credential-broker-housekeeping-11637/decision-challenges.md`: H9, H9a, H10, H11 and H12.
 
 `gh issue view` showed `#11637`, `#11534` and `#4672` OPEN on 2026-12-09. The function bodies were compared mechanically: I extracted each `anonymise_approval_request` definition through its trailing `GRANT` and ran `diff` on them. `bash scripts/lint-legal-registers.sh` reported `11 assertion(s), 0 failed` before this file was written. This file is written so that it does not match the determination-shaped producer pattern.
 
