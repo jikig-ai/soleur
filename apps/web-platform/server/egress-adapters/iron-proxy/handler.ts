@@ -7,7 +7,7 @@
  *   (adapter obligations 2 and 4). Otherwise no `modified_request`, and iron-proxy forwards the original. The credential is
  *   iron-proxy's secrets transform's to attach, after this hook and only on CONTINUE; no verdict carries one (obligation 3).
  * - `deny`, `pending` -> REJECT with the core's reply: status, `content-type`, body.
- * - `passthrough` -> REJECT with the core's `internalReply(request.host)`: the router sends only inject-host tunnels to the
+ * - `passthrough` -> REJECT with the core's `internalReply(request.host)`: the router sends only inject-host tunnels, and tunnel-less requests (F105), to the
  *   injector, so a passthrough here means the router and the core disagree, and the request must not reach the credential
  *   stage (F88).
  * - A `decide()` that rejects or throws, or an outcome this adapter does not know -> REJECT with the core's

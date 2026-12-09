@@ -1,4 +1,4 @@
-// #11637 PR-3b1 (F88, F90; conformance rows 6 and 38): the CONNECT host goes to the injector when the core's one host
+// #11637 PR-3b1 (F88, F90, F105; conformance rows 6, 12c and 38): the CONNECT host goes to the injector when the core's one host
 // normalizer reads it as an inject host in ANY spelling (canonical or not), so a non-canonical spelling reaches the core and
 // is denied `host-spelling`; it is never routed to the forwarder, which carries no credential check.
 import { describe, expect, it } from "vitest";
@@ -33,13 +33,20 @@ describe("route", () => {
     }
   });
 
-  it("sends any other host, and a missing host, to the forwarder (row 6)", () => {
-    for (const h of ["example.com", "example.com:443", "github.com.evil.example", "evilgithub.com", "api.github.co", "", null, undefined]) {
+  it("sends any other named host to the forwarder (row 6)", () => {
+    for (const h of ["example.com", "example.com:443", "github.com.evil.example", "evilgithub.com", "api.github.co"]) {
       expect(route(h)).toBe("forwarder");
     }
   });
 
-  it("agrees with normalizeHost on every sample: injector iff the kind is not `other`", () => {
+  it("sends a missing or empty CONNECT host to the injector, never the forwarder (fail closed, row 12c, F105)", () => {
+    for (const h of ["", null, undefined]) {
+      expect(normalizeHost(h).kind).toBe("other"); // the normalizer alone would have said forwarder
+      expect(route(h)).toBe("injector");
+    }
+  });
+
+  it("for a named host, injector iff normalizeHost's kind is not `other`", () => {
     const samples = ["github.com", "GitHub.com:443", "codeload.github.com.", "uploads.github.com:80", "example.org", "localhost:443", "api.github.com​"];
     for (const h of samples) {
       expect(route(h) === "injector").toBe(normalizeHost(h).kind !== "other");

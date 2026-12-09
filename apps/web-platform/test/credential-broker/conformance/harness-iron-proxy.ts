@@ -3,7 +3,7 @@
  * `RequestSpec` goes the way iron-proxy carries it:
  *
  *   1. `route()` on the CONNECT target. `forwarder` -> the forwarder streams the request unchanged to the upstream: no hook
- *      call, no credential stage, no `body()` (row 6). The router is the adapter's own `route.ts`.
+ *      call, no credential stage, no `body()` (row 6). The router is the adapter's own `route.ts`; a missing CONNECT target routes to the injector (F105).
  *   2. `injector` -> a `TransformRequestRequest` built as iron-proxy's wire would carry it: the header map (one key per name as
  *      sent, every value in order), `request.host`, `request.url` (the request-target), `context.tunnel.target` (the CONNECT
  *      target; no tunnel when there is none), `context.sni` (`""` when none), the body bytes. It is encoded and decoded through

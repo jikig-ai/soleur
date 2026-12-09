@@ -503,7 +503,7 @@ All paths under `apps/web-platform/` unless noted. About 29 new files.
 - `server/egress-adapters/iron-proxy/transform.proto` — vendored from the spike; read by tests only (F91).
 - `server/egress-adapters/iron-proxy/types.ts` — TS mirrors of `transform.proto` (no `@grpc/*` import, F80).
 - `server/egress-adapters/iron-proxy/translate.ts` — `TransformRequestRequest` to `InterceptedRequest`.
-- `server/egress-adapters/iron-proxy/route.ts` — CONNECT host to injector or forwarder (F88).
+- `server/egress-adapters/iron-proxy/route.ts` — CONNECT host to injector or forwarder from the core's `normalizeHost`; a missing target to the injector (F88, [Updated 2026-12-09] F105).
 - `server/egress-adapters/iron-proxy/handler.ts` — `BrokerVerdict` to `TransformRequestResponse` (F88).
 - `test/credential-broker/conformance/cases.ts`, `world.ts`, `harness-core.ts`, `harness-iron-proxy.ts`, `run.test.ts` (F69, F84, F90, AC-B18, Guard 9).
 - `test/credential-broker/transport-boundary.test.ts` (F68, F81, AC-B19, AC-L13a, Guard 8; reuses `test/approval/source-scan.ts`'s `stripComments`, `resolveSpecifier`, `parseSource`, `censusSource`).
