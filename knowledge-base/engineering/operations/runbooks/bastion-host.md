@@ -446,6 +446,11 @@ pin with any other key line.
    state today the published value is `SHA256:13Vgres8zzS7Zo0Kcz+m+ZUUlFBjFKAZWYDsGrpbwhU` (#12867 comment 7485856633).
    The script refuses under CI. It prints three fingerprints (`ssh-keygen -lf` of the key it read, `terraform output
    bastion_ssh_host_key_fingerprint`, and the expected value) and writes the pin only when all three are equal.
+   Both the init and the script need the state backend's AWS pair in the environment: the script's `doppler-read.sh tf`
+   reads renames every `prd_terraform` secret to `TF_VAR_*`, so without the pair the console read fails with only
+   `console read failed (rc 1, from doppler or terraform)` (2026-12-09, first capture). Wrap both in
+   `doppler run -p soleur -c prd_terraform --only-secrets AWS_ACCESS_KEY_ID,AWS_SECRET_ACCESS_KEY -- …`; the init is
+   `terraform -chdir=apps/web-platform/infra init -input=false -lockfile=readonly`.
 2. **Pin PR.** `bash apps/web-platform/infra/bastion-ssh-host-key.test.sh` must pass. Commit the pin in a PR and merge it.
 3. **Re-dispatch the birth (a fresh birth only).** A birth mints a new key, unknown at plan time, so the precondition
    defers to the apply. It fails there, after the key is created and before the server is: the run is red and no
