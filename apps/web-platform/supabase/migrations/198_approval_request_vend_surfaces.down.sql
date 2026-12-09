@@ -14,6 +14,8 @@
 -- transaction (BEGIN ... COMMIT): the ACCESS EXCLUSIVE lock is taken before the vend-row count and held through the
 -- swap, so a vend row cannot appear between the check and the drop. After a production down keep 198_*.sql and its
 -- _schema_migrations row (precedent: 189 down header).
+-- The order above is the 198-alone case. The full chain of approval downs (199, 198, 189, 180) and the run recipe:
+-- apps/web-platform/docs/migration-rollback.md, section "Approval-request migrations (180, 189, 198, 199)".
 -- APPLY WITH: psql -v ON_ERROR_STOP=1 -f 198_approval_request_vend_surfaces.down.sql
 
 BEGIN;
