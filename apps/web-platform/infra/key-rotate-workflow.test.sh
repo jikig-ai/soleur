@@ -1384,7 +1384,7 @@ eq "C4.19j the loader's withheld DOPPLER_TOKEN_TF stand-in: credential_absent, n
 # STRUCT-6 (#13626 review): each DOPPLER_TOKEN_TF read in this script refuses the stand-in LOCALLY through the sourced
 # kr_dtf_standin, not only via kr_tf_prepare running first, so a future path that skips the prepare still names it. Driven
 # directly on the sourced functions with a fake doppler that logs every call (the control shows it sees a real read).
-UD="$TMP/u-standin"; mkdir -p "$UD/bin"
+UD="$TMP/u-standin"; assert_fixture_dir "$UD"; mkdir -p "$UD/bin"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/doppler.log"\nexit 0\n' "$UD" > "$UD/bin/doppler"; chmod +x "$UD/bin/doppler"
 u_kk() { rm -f "$UD/doppler.log" "$UD/out"; env -i PATH="$UD/bin:$PATH" HOME="$UD" GITHUB_OUTPUT="$UD/out" DOPPLER_TOKEN_TF="$1" bash -c "source \"\$1\"; $2" _ "$BODY" 2>&1; }
 U_OUT="$(u_kk dp.tffixture 'kk_copy_state soleur prd EGRESS_AUDIT_INGEST_TOKEN')"

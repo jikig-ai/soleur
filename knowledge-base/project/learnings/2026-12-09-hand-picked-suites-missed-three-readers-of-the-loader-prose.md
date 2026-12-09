@@ -57,6 +57,7 @@ round; residual P3s are #13837.
 10. **Hook blocked `rm` with a glob** — Recovery: literal paths. **Prevention:** already hook-enforced.
 11. **CodeQL `Analyze (go)` failed** — Recovery: confirmed not required and no Go files in the diff. **Prevention:** none (default setup, non-required).
 12. **Fix rounds reintroduced the classes they fixed** — Recovery: caught by the next round. **Prevention:** covered by the review skill's fix-commit rule; grade each fix commit for its own class first.
+13. **Two more readers failed on the ready CI run: the P1b ratchet `fixture-relative-assert.test.sh` and `.claude/hooks/grep-q-pipe-guard.test.sh`** (the guard: a `producer | grep -qF` in the census, and two new producer triples from the `doppler-read.sh` jq pipe, pinned as PJ_TRIPLES 441). The ratchet — two new test writes (`: > "$INHERIT_LOG"` inside `p_r2i_13`, and the `u-standin` stub write in `key-rotate-workflow.test.sh`) sat under a mktemp root the scanner could not prove absolute; the draft CI run never ran that shard. Recovery: an `assert_fixture_dir` guard at each site, so both files match the baseline again (no baseline edit); the census pipe became `grep -qF P < <(producer)`. **Prevention:** same as 6; any new file write in a test suite needs `python3 plugins/soleur/test/lib/fixture-scan.py --rule relative <file>` to report no new site before push.
 
 ## Tags
 category: test-failures

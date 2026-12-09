@@ -2903,6 +2903,7 @@ for _ib in mktemp:"$(command -v mktemp)" jq:"$REAL_JQ" openssl:"$REAL_OPENSSL"; 
   chmod +x "$INHERIT_BIN/${_ib%%:*}"
 done
 p_r2i_13() { # opted in with a token: no child process of the load body inherits DP_R2.
+  assert_fixture_dir "$WORK"
   : > "$INHERIT_LOG"
   LOADER_PATH="$INHERIT_BIN:$LOADER_PATH" r2i_run "$(r2_iso_payload)"
   [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
