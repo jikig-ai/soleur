@@ -14,12 +14,69 @@
 // expiry (Observability §).
 
 import { X509Certificate } from "node:crypto";
+import type { TLSSocket } from "node:tls";
 import { inspect } from "node:util";
 import { createChildLogger } from "./logger";
 import type { HelloVerifyKeys } from "./proxy-hello";
 import { reportSilentFallback, warnSilentFallback } from "./observability";
 
 const log = createChildLogger("proxy-tls");
+
+/** Minimum TLS version enforced on all Soleur-to-Soleur internal peer links (:8443, :8445). */
+export const INTERNAL_TLS_MIN_VERSION = "TLSv1.3" as const;
+
+export interface TlsKexSummary {
+  tlsProtocol: string;
+  kexGroup: string;
+}
+
+/**
+ * Extract negotiated TLS protocol and ephemeral KEX group from a client TLSSocket.
+ * Note: Node's `TLSSocket.getEphemeralKeyInfo()` always returns `null` on server
+ * sockets; call this on client-side sockets (`upgrade` / `secureConnect`).
+ */
+export function formatTlsKexSummary(socket: TLSSocket | null | undefined): TlsKexSummary {
+  const tlsProtocol = socket?.getProtocol?.() || "unknown";
+  const info = socket?.getEphemeralKeyInfo?.();
+  const kexGroup =
+    info &&
+    typeof info === "object" &&
+    "name" in info &&
+    typeof info.name === "string" &&
+    info.name.length > 0
+      ? info.name
+      : "unknown";
+  return { tlsProtocol, kexGroup };
+}
+
+export interface TlsKexReporter {
+  report(peer: string, socket: TLSSocket | null | undefined): void;
+  reset(): void;
+}
+
+/**
+ * Deduplicated, memory-bounded warn logger for negotiated client-side TLS KEX tuples.
+ * Emits at `warn` so Vector's `app_container_warn_filter` ships the line to Better Stack.
+ */
+export function createTlsKexReporter(
+  targetLog: { warn(obj: Record<string, unknown>, msg: string): void },
+  event: string,
+  maxEntries = 64,
+): TlsKexReporter {
+  const seen = new Set<string>();
+  return {
+    report(peer: string, socket: TLSSocket | null | undefined): void {
+      const { tlsProtocol, kexGroup } = formatTlsKexSummary(socket);
+      const key = `${peer}|${tlsProtocol}|${kexGroup}`;
+      if (seen.has(key) || seen.size >= maxEntries) return;
+      seen.add(key);
+      targetLog.warn({ event, peer, tlsProtocol, kexGroup }, `${event}: negotiated TLS KEX`);
+    },
+    reset(): void {
+      seen.clear();
+    },
+  };
+}
 
 /** TLS server options for the owning host's proxy listener. */
 export interface ProxyTlsServerOptions {

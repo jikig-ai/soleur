@@ -12,7 +12,7 @@
 // Node 21.x as a side-effect of the 20.16+ clause. The runtime floor enforced
 // here is narrower (rejects 21.x) because Node 21 reached EOL before
 // `process.getBuiltinModule` was back-ported. `apps/web-platform/.nvmrc`
-// pins the deployed Node line (`22.23.4`), which keeps contributor
+// pins the deployed Node line (`24.23.0`), which keeps contributor
 // workstations on the upper line.
 //
 // Use a regex match over `process.versions.node` (NOT `split(".").map(Number)`

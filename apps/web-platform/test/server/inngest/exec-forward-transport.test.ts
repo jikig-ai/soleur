@@ -11,15 +11,39 @@
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { createServer as createHttpsServer, request as httpsRequest } from "node:https";
 import type { AddressInfo } from "node:net";
+import { connect as tlsConnect } from "node:tls";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { makeProxyTestTls, type ProxyTestTls } from "../../helpers/proxy-test-tls";
 
-const { mockReport } = vi.hoisted(() => ({ mockReport: vi.fn() }));
+const { mockReport, mockLogWarn } = vi.hoisted(() => ({
+  mockReport: vi.fn(),
+  mockLogWarn: vi.fn(),
+}));
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: mockReport,
   warnSilentFallback: vi.fn(),
   infoSilentFallback: vi.fn(),
 }));
+vi.mock("@/server/logger", async (importOriginal) => {
+  const m = await importOriginal<typeof import("@/server/logger")>();
+  return {
+    ...m,
+    createChildLogger: (name: string) => {
+      const real = m.createChildLogger(name) as unknown as Record<string, unknown>;
+      return new Proxy(real, {
+        get(target, prop) {
+          if (prop === "warn") {
+            return (...a: unknown[]) => {
+              mockLogWarn(...a);
+              return (target.warn as (...x: unknown[]) => unknown)(...a);
+            };
+          }
+          return target[prop as string];
+        },
+      });
+    },
+  };
+});
 
 import {
   EXEC_FORWARD_HEADER,
@@ -27,6 +51,7 @@ import {
 } from "@/server/inngest/exec-placement";
 import {
   PlacementForwardError,
+  __resetExecForwardKexLogForTests,
   buildForwardHeaders,
   forwardStepCall,
 } from "@/server/inngest/exec-forward-client";
@@ -40,6 +65,7 @@ beforeAll(() => {
 afterEach(() => {
   vi.clearAllMocks();
   vi.unstubAllEnvs();
+  __resetExecForwardKexLogForTests();
 });
 
 interface SeenRequest {
@@ -391,5 +417,122 @@ describe("startInngestExecReceiver", () => {
 
   it("receiver default port constant is 8445 (not the deliberately-wrong 8444 fixture port)", () => {
     expect(EXEC_FORWARD_PORT).toBe(8445);
+  });
+
+  it("startInngestExecReceiver rejects a TLS 1.2-only client at handshake (#13769)", async () => {
+    vi.stubEnv("PROXY_TLS_KEY", tls.KEY);
+    vi.stubEnv("PROXY_TLS_CERT", tls.CERT);
+    vi.stubEnv("SOLEUR_PROXY_BIND", "127.0.0.1");
+    vi.stubEnv("SOLEUR_PROXY_PEER_ALLOWLIST", "127.0.0.1");
+    const app = createHttpServer((_req, res) => res.end("app"));
+    await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+    const receiver = startInngestExecReceiver({
+      httpServer: app,
+      port: 0,
+      privateBindPrefix: "127.0.0.",
+    });
+    await new Promise<void>((r) => receiver!.once("listening", r));
+    const port = (receiver!.address() as AddressInfo).port;
+
+    try {
+      await expect(
+        new Promise<void>((resolve, reject) => {
+          const sock = tlsConnect({
+            host: "127.0.0.1",
+            port,
+            ca: tls.CERT,
+            rejectUnauthorized: true,
+            minVersion: "TLSv1.2",
+            maxVersion: "TLSv1.2",
+          });
+          sock.once("secureConnect", () => {
+            sock.destroy();
+            resolve();
+          });
+          sock.once("error", reject);
+        }),
+      ).rejects.toThrow();
+    } finally {
+      await closeAll(receiver, app);
+    }
+  });
+
+  it("forwardStepCall rejects a TLS 1.2-only server at handshake (#13769)", async () => {
+    const tls12Upstream = createHttpsServer(
+      { key: tls.KEY, cert: tls.CERT, minVersion: "TLSv1.2", maxVersion: "TLSv1.2" },
+      (_req, res) => {
+        res.writeHead(200);
+        res.end("ok");
+      },
+    );
+    await new Promise<void>((r) => tls12Upstream.listen(0, "127.0.0.1", r));
+    const port = (tls12Upstream.address() as AddressInfo).port;
+
+    try {
+      const req = new Request("https://app.soleur.ai/api/inngest?fnId=x", {
+        method: "POST",
+        body: "{}",
+      });
+      await expect(
+        forwardStepCall(req, {
+          ca: tls.CERT,
+          target: `https://127.0.0.1:${port}/api/inngest`,
+        }),
+      ).rejects.toThrow(PlacementForwardError);
+    } finally {
+      await closeAll(tls12Upstream);
+    }
+  });
+
+  it("forwardStepCall negotiates TLS 1.3 + X25519MLKEM768, deduplicates exec_forward_kex across distinct handshakes, and resets via test seam (#13769)", async () => {
+    // Two distinct ephemeral servers guarantee two fresh TLS handshakes (no globalAgent keep-alive reuse).
+    const makeUpstream = () =>
+      createHttpsServer({ key: tls.KEY, cert: tls.CERT, minVersion: "TLSv1.3" }, (_req, res) => {
+        res.writeHead(201, { "content-type": "application/json", connection: "close" });
+        res.end('{"ok":true}');
+      });
+    const upstreamA = makeUpstream();
+    const upstreamB = makeUpstream();
+    await new Promise<void>((r) => upstreamA.listen(0, "127.0.0.1", r));
+    await new Promise<void>((r) => upstreamB.listen(0, "127.0.0.1", r));
+    const portA = (upstreamA.address() as AddressInfo).port;
+    const portB = (upstreamB.address() as AddressInfo).port;
+
+    try {
+      const callPort = async (port: number) => {
+        const req = new Request("https://app.soleur.ai/api/inngest?fnId=x", {
+          method: "POST",
+          body: "{}",
+        });
+        const res = await forwardStepCall(req, {
+          ca: tls.CERT,
+          target: `https://127.0.0.1:${port}/api/inngest`,
+        });
+        expect(res.status).toBe(201);
+        expect(await res.text()).toBe('{"ok":true}');
+      };
+
+      await callPort(portA);
+      await callPort(portB);
+      const kexCallsBeforeReset = mockLogWarn.mock.calls.filter(
+        (c) => typeof c[0] === "object" && (c[0] as Record<string, unknown>)?.event === "exec_forward_kex",
+      );
+      expect(kexCallsBeforeReset).toHaveLength(1);
+      expect(kexCallsBeforeReset[0][0]).toEqual({
+        event: "exec_forward_kex",
+        peer: "127.0.0.1",
+        tlsProtocol: "TLSv1.3",
+        kexGroup: "X25519MLKEM768",
+      });
+
+      __resetExecForwardKexLogForTests();
+      await callPort(portB);
+      const kexCallsAfterReset = mockLogWarn.mock.calls.filter(
+        (c) => typeof c[0] === "object" && (c[0] as Record<string, unknown>)?.event === "exec_forward_kex",
+      );
+      expect(kexCallsAfterReset).toHaveLength(2);
+    } finally {
+      await closeAll(upstreamA, upstreamB);
+    }
   });
 });

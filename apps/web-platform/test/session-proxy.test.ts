@@ -9,20 +9,50 @@
 
 import { EventEmitter } from "node:events";
 import { randomBytes, randomUUID } from "node:crypto";
+import { createServer as createHttpsServer } from "node:https";
+import type { AddressInfo } from "node:net";
+import { connect as tlsConnect } from "node:tls";
+import { WebSocketServer } from "ws";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { WS_CLOSE_CODES } from "@/lib/types";
+import { makeProxyTestTls } from "./helpers/proxy-test-tls";
 
-const { mockReport } = vi.hoisted(() => ({ mockReport: vi.fn() }));
+const { mockReport, mockLogWarn } = vi.hoisted(() => ({
+  mockReport: vi.fn(),
+  mockLogWarn: vi.fn(),
+}));
 vi.mock("@/server/observability", () => ({
   reportSilentFallback: mockReport,
   warnSilentFallback: vi.fn(),
   infoSilentFallback: vi.fn(),
 }));
+vi.mock("@/server/logger", async (importOriginal) => {
+  const m = await importOriginal<typeof import("@/server/logger")>();
+  return {
+    ...m,
+    createChildLogger: (name: string) => {
+      const real = m.createChildLogger(name) as unknown as Record<string, unknown>;
+      return new Proxy(real, {
+        get(target, prop) {
+          if (prop === "warn") {
+            return (...a: unknown[]) => {
+              mockLogWarn(...a);
+              return (target.warn as (...x: unknown[]) => unknown)(...a);
+            };
+          }
+          return target[prop as string];
+        },
+      });
+    },
+  };
+});
 
 import {
+  createProxyServer,
   proxyClientToOwner,
   normalizeProxyPeerAddress,
   parseProxyPeerAllowlist,
+  __resetSessionProxyKexLogForTests,
 } from "@/server/session-proxy";
 import { verifyProxyHello, createReplayCache } from "@/server/proxy-hello";
 import { __resetDenyReporterForTests } from "@/server/proxy-deny-report";
@@ -54,6 +84,7 @@ beforeEach(() => {
   vi.stubEnv("PROXY_HELLO_HMAC_KEY", KEY_HEX);
   __resetDenyReporterForTests();
   __resetProxyHelloKeyForTests();
+  __resetSessionProxyKexLogForTests();
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -285,5 +316,189 @@ describe("proxyClientToOwner", () => {
     // A client frame arriving before proxy_ready must be dropped, not leaked.
     client.emit("message", "premature", false);
     expect(owner.sent).not.toContain("premature");
+  });
+
+  test("handles mock upgrade event with missing res.socket safely without throwing", async () => {
+    const client = new FakeWs();
+    const owner = new FakeWs();
+    await proxyClientToOwner({
+      clientWs: client as never,
+      ownerAddress: "10.0.1.12",
+      userId: U,
+      workspaceId: W,
+      dial: (() => owner) as never,
+    });
+    expect(() => owner.emit("upgrade", undefined)).not.toThrow();
+    expect(() => owner.emit("upgrade", {})).not.toThrow();
+    const kexCalls = mockLogWarn.mock.calls.filter(
+      (c) => typeof c[0] === "object" && (c[0] as Record<string, unknown>)?.event === "session_proxy_kex",
+    );
+    expect(kexCalls).toHaveLength(1);
+    expect(kexCalls[0][0]).toEqual({
+      event: "session_proxy_kex",
+      peer: "10.0.1.12",
+      tlsProtocol: "unknown",
+      kexGroup: "unknown",
+    });
+  });
+});
+
+describe("session-proxy TLS 1.3 enforcement & KEX telemetry (#13769)", () => {
+  const proxyTls = makeProxyTestTls();
+
+  test("createProxyServer rejects a TLS 1.2-only client at handshake", async () => {
+    vi.stubEnv("PROXY_TLS_KEY", proxyTls.KEY);
+    vi.stubEnv("PROXY_TLS_CERT", proxyTls.CERT);
+    vi.stubEnv("SOLEUR_PROXY_BIND", "127.0.0.1");
+    vi.stubEnv("SOLEUR_PROXY_PEER_ALLOWLIST", "127.0.0.1");
+    vi.stubEnv("PROXY_HELLO_HMAC_KEY", KEY_HEX);
+    __resetProxyHelloKeyForTests();
+
+    const server = createProxyServer({
+      onProxiedSession: vi.fn(),
+      port: 0,
+      bindAddress: "127.0.0.1",
+      privateBindPrefix: "127.0.0.",
+    });
+    expect(server).not.toBeNull();
+    await new Promise<void>((r) => server!.once("listening", r));
+    const port = (server!.address() as AddressInfo).port;
+
+    try {
+      await expect(
+        new Promise<void>((resolve, reject) => {
+          const sock = tlsConnect({
+            host: "127.0.0.1",
+            port,
+            ca: proxyTls.CERT,
+            rejectUnauthorized: true,
+            minVersion: "TLSv1.2",
+            maxVersion: "TLSv1.2",
+          });
+          sock.once("secureConnect", () => {
+            sock.destroy();
+            resolve();
+          });
+          sock.once("error", reject);
+        }),
+      ).rejects.toThrow();
+    } finally {
+      server!.closeAllConnections?.();
+      await new Promise<void>((r) => server!.close(() => r()));
+    }
+  });
+
+  test("proxyClientToOwner rejects a TLS 1.2-only server at handshake", async () => {
+    vi.stubEnv("PROXY_TLS_CERT", proxyTls.CERT);
+    vi.stubEnv("PROXY_HELLO_HMAC_KEY", KEY_HEX);
+    __resetProxyHelloKeyForTests();
+
+    const tls12Server = createHttpsServer({
+      key: proxyTls.KEY,
+      cert: proxyTls.CERT,
+      minVersion: "TLSv1.2",
+      maxVersion: "TLSv1.2",
+    });
+    const wss = new WebSocketServer({ server: tls12Server, path: "/ws-proxy" });
+    await new Promise<void>((r) => tls12Server.listen(0, "127.0.0.1", r));
+    const port = (tls12Server.address() as AddressInfo).port;
+
+    try {
+      const client = new FakeWs();
+      const closedPromise = new Promise<void>((resolve) => {
+        const origClose = client.close.bind(client);
+        client.close = (code: number, reason: string) => {
+          origClose(code, reason);
+          resolve();
+        };
+      });
+      await proxyClientToOwner({
+        clientWs: client as never,
+        ownerAddress: "127.0.0.1",
+        port,
+        userId: U,
+        workspaceId: W,
+      });
+      await closedPromise;
+      expect(client.closed?.code).toBe(WS_CLOSE_CODES.ROUTING_UNAVAILABLE);
+      expect(mockReport).toHaveBeenCalled();
+    } finally {
+      wss.close();
+      tls12Server.closeAllConnections?.();
+      await new Promise<void>((r) => tls12Server.close(() => r()));
+    }
+  });
+
+  test("proxyClientToOwner negotiates TLS 1.3 + X25519MLKEM768, deduplicates session_proxy_kex, and resets via test seam", async () => {
+    vi.stubEnv("PROXY_TLS_KEY", proxyTls.KEY);
+    vi.stubEnv("PROXY_TLS_CERT", proxyTls.CERT);
+    vi.stubEnv("SOLEUR_PROXY_BIND", "127.0.0.1");
+    vi.stubEnv("SOLEUR_PROXY_PEER_ALLOWLIST", "127.0.0.1");
+    vi.stubEnv("PROXY_HELLO_HMAC_KEY", KEY_HEX);
+    __resetProxyHelloKeyForTests();
+
+    const tls13Server = createHttpsServer({
+      key: proxyTls.KEY,
+      cert: proxyTls.CERT,
+      minVersion: "TLSv1.3",
+    });
+    const wss = new WebSocketServer({ server: tls13Server, path: "/ws-proxy" });
+    wss.on("connection", (ws) => {
+      ws.once("message", () => {
+        ws.send(JSON.stringify({ type: "proxy_ready" }));
+      });
+    });
+    await new Promise<void>((r) => tls13Server.listen(0, "127.0.0.1", r));
+    const port = (tls13Server.address() as AddressInfo).port;
+
+    const dialOnce = async () => {
+      const client = new FakeWs();
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error("timed out waiting for upgrade")), 5000);
+        // Wait for server to accept and proxy_ready to be processed by sending a client frame after upgrade
+        wss.once("connection", (srvWs) => {
+          srvWs.once("message", () => {
+            clearTimeout(timer);
+            setTimeout(() => {
+              client.emit("close", 1000, Buffer.from("done"));
+              resolve();
+            }, 30);
+          });
+        });
+        void proxyClientToOwner({
+          clientWs: client as never,
+          ownerAddress: "127.0.0.1",
+          port,
+          userId: U,
+          workspaceId: W,
+        });
+      });
+    };
+
+    try {
+      await dialOnce();
+      await dialOnce();
+      const kexCallsBeforeReset = mockLogWarn.mock.calls.filter(
+        (c) => typeof c[0] === "object" && (c[0] as Record<string, unknown>)?.event === "session_proxy_kex",
+      );
+      expect(kexCallsBeforeReset).toHaveLength(1);
+      expect(kexCallsBeforeReset[0][0]).toEqual({
+        event: "session_proxy_kex",
+        peer: "127.0.0.1",
+        tlsProtocol: "TLSv1.3",
+        kexGroup: "X25519MLKEM768",
+      });
+
+      __resetSessionProxyKexLogForTests();
+      await dialOnce();
+      const kexCallsAfterReset = mockLogWarn.mock.calls.filter(
+        (c) => typeof c[0] === "object" && (c[0] as Record<string, unknown>)?.event === "session_proxy_kex",
+      );
+      expect(kexCallsAfterReset).toHaveLength(2);
+    } finally {
+      wss.close();
+      tls13Server.closeAllConnections?.();
+      await new Promise<void>((r) => tls13Server.close(() => r()));
+    }
   });
 });

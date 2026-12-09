@@ -7,6 +7,7 @@
  */
 
 import { execFileSync } from "node:child_process";
+import { X509Certificate } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { Agent as HttpsAgent, createServer, request as httpsRequest } from "node:https";
 import { createServer as createHttpServer, type Server } from "node:http";
@@ -72,6 +73,11 @@ import {
   type OriginTlsEnv,
   type OriginTlsListener,
 } from "@/server/origin-tls";
+import {
+  CLOUDFLARE_ORIGIN_CA_ROOTS,
+  __resetOriginTlsKexCapabilityForTests,
+  getOriginTlsKexCapability,
+} from "@/server/origin-tls-kex-state";
 
 let dir: string;
 const b64 = (s: string) => Buffer.from(s).toString("base64");
@@ -119,6 +125,7 @@ afterEach(() => {
   reportSilentFallback.mockClear();
   warnSilentFallback.mockClear();
   logged.length = 0;
+  __resetOriginTlsKexCapabilityForTests();
 });
 
 const envOf = (m: { key: string; cert: string }) => ({
@@ -797,5 +804,194 @@ describe("wiring and contract pins", () => {
 
   test("the handshake timeout is bounded well below Node's 120 s default", () => {
     expect(ORIGIN_TLS_HANDSHAKE_TIMEOUT_MS).toBeLessThanOrEqual(30_000);
+  });
+});
+
+describe("loopback TLS 1.3 KEX capability self-probe (#13769, CTO T2)", () => {
+  function mintCaSignedLeaf(): { key: string; leafCert: string; rootCert: string } {
+    const caKey = join(dir, "kex-ca.key");
+    const caCrt = join(dir, "kex-ca.crt");
+    const leafKey = join(dir, "kex-leaf.key");
+    const leafCsr = join(dir, "kex-leaf.csr");
+    const leafCrt = join(dir, "kex-leaf.crt");
+    const extPath = join(dir, "kex-leaf.ext");
+    const { writeFileSync } = require("node:fs") as typeof import("node:fs");
+    writeFileSync(extPath, "basicConstraints=critical,CA:FALSE\nsubjectAltName=DNS:app.soleur.ai\n");
+    execFileSync(
+      "openssl",
+      [
+        "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+        "-keyout", caKey, "-out", caCrt, "-days", "30", "-subj", "/CN=Synthetic Origin Test CA",
+        "-addext", "basicConstraints=critical,CA:TRUE",
+      ],
+      { stdio: "pipe" },
+    );
+    execFileSync(
+      "openssl",
+      [
+        "req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+        "-keyout", leafKey, "-out", leafCsr, "-subj", "/CN=app.soleur.ai",
+      ],
+      { stdio: "pipe" },
+    );
+    execFileSync(
+      "openssl",
+      [
+        "x509", "-req", "-in", leafCsr, "-CA", caCrt, "-CAkey", caKey, "-CAcreateserial",
+        "-out", leafCrt, "-days", "30", "-extfile", extPath,
+      ],
+      { stdio: "pipe" },
+    );
+    return {
+      key: readFileSync(leafKey, "utf8"),
+      leafCert: readFileSync(leafCrt, "utf8"),
+      rootCert: readFileSync(caCrt, "utf8"),
+    };
+  }
+
+  test("bundled CLOUDFLARE_ORIGIN_CA_ROOTS parse as valid CA X509Certificates", () => {
+    expect(CLOUDFLARE_ORIGIN_CA_ROOTS).toHaveLength(2);
+    for (const pem of CLOUDFLARE_ORIGIN_CA_ROOTS) {
+      const cert = new X509Certificate(pem);
+      expect(cert.ca).toBe(true);
+      expect(cert.subject).toContain("CloudFlare Origin SSL");
+    }
+  });
+
+  test("self-signed leaf cert probes loopback TLS 1.3 X25519MLKEM768, logs separately, preserves tlsClientError window, and leaks zero key material", async () => {
+    const http = createHttpServer((_req, res) => res.end("ok"));
+    let listener: OriginTlsListener | null = null;
+    try {
+      let resolveProbe!: (r: { tlsProtocol: string; kexGroup: string }) => void;
+      const probePromise = new Promise<{ tlsProtocol: string; kexGroup: string }>((r) => {
+        resolveProbe = r;
+      });
+      listener = startOriginTlsListener({
+        httpServer: http,
+        env: envOf(good),
+        port: 0,
+        onKexProbeDone: resolveProbe,
+      });
+      const probeResult = await probePromise;
+      expect(probeResult).toEqual({ tlsProtocol: "TLSv1.3", kexGroup: "X25519MLKEM768" });
+      expect(getOriginTlsKexCapability()).toBe("X25519MLKEM768");
+
+      const probeLog = logged.find((a) => a[1] === "origin-tls: loopback KEX capability probe");
+      expect(probeLog).toBeDefined();
+      expect(probeLog![0]).toEqual({
+        port: (listener!.server.address() as { port: number }).port,
+        tlsProtocol: "TLSv1.3",
+        kexGroup: "X25519MLKEM768",
+        openssl: process.versions.openssl,
+      });
+
+      // Clean socket.end() must not trigger a tlsClientError warning on the server.
+      const clientErrLog = logged.find((a) => String(a[1] ?? "").includes("failed the TLS handshake"));
+      expect(clientErrLog).toBeUndefined();
+      // Zero key or PEM leakage in logs.
+      const serialized = JSON.stringify(logged);
+      expect(serialized).not.toContain("BEGIN PRIVATE KEY");
+      expect(serialized).not.toContain("BEGIN CERTIFICATE");
+      expect(reportSilentFallback).not.toHaveBeenCalled();
+    } finally {
+      listener?.closeAllConnections();
+      listener?.close();
+      http.close();
+    }
+  });
+
+  test("CA-signed leaf with multi-cert PEM chain passes; negative control without issuing CA reports probe_error non-fatally under ORIGIN_TLS_REQUIRED=1", async () => {
+    const chain = mintCaSignedLeaf();
+    const http1 = createHttpServer((_req, res) => res.end("ok"));
+    let listener1: OriginTlsListener | null = null;
+    try {
+      let resolveOk!: (r: { tlsProtocol: string; kexGroup: string }) => void;
+      const okPromise = new Promise<{ tlsProtocol: string; kexGroup: string }>((r) => {
+        resolveOk = r;
+      });
+      listener1 = startOriginTlsListener({
+        httpServer: http1,
+        env: {
+          [ORIGIN_TLS_KEY_ENV]: b64(chain.key),
+          [ORIGIN_TLS_CERT_ENV]: b64(`${chain.leafCert}\n${chain.rootCert}`),
+        },
+        port: 0,
+        onKexProbeDone: resolveOk,
+      });
+      const okRes = await okPromise;
+      expect(okRes).toEqual({ tlsProtocol: "TLSv1.3", kexGroup: "X25519MLKEM768" });
+      expect(getOriginTlsKexCapability()).toBe("X25519MLKEM768");
+    } finally {
+      listener1?.closeAllConnections();
+      listener1?.close();
+      http1.close();
+    }
+
+    // Negative control: leaf-only CA-signed cert (neither self-signed nor issued by Cloudflare Origin CA)
+    // must fail verify with probe_error, stay non-fatal even under ORIGIN_TLS_REQUIRED=1, and never call exit.
+    const http2 = createHttpServer((_req, res) => res.end("ok"));
+    const exitSpy = vi.fn();
+    let listener2: OriginTlsListener | null = null;
+    try {
+      let resolveErr!: (r: { tlsProtocol: string; kexGroup: string }) => void;
+      const errPromise = new Promise<{ tlsProtocol: string; kexGroup: string }>((r) => {
+        resolveErr = r;
+      });
+      listener2 = startOriginTlsListener({
+        httpServer: http2,
+        env: {
+          [ORIGIN_TLS_KEY_ENV]: b64(chain.key),
+          [ORIGIN_TLS_CERT_ENV]: b64(chain.leafCert),
+          [ORIGIN_TLS_REQUIRED_ENV]: "1",
+        },
+        port: 0,
+        exit: exitSpy,
+        onKexProbeDone: resolveErr,
+      });
+      const errRes = await errPromise;
+      expect(errRes).toEqual({ tlsProtocol: "unknown", kexGroup: "probe_error" });
+      expect(getOriginTlsKexCapability()).toBe("probe_error");
+      expect(exitSpy).not.toHaveBeenCalled();
+      expect(listener2!.server.listening).toBe(true);
+      expect(reportSilentFallback).not.toHaveBeenCalled();
+    } finally {
+      listener2?.closeAllConnections();
+      listener2?.close();
+      http2.close();
+    }
+  });
+
+  test("fast close(), direct server.close(), and closeAllConnections() cancel loopback probe without leaking probe_error logs", async () => {
+    const scenarios: Array<(l: OriginTlsListener) => void> = [
+      (l) => l.close(),
+      (l) => l.server.close(),
+      (l) => {
+        l.closeAllConnections();
+        l.close();
+      },
+    ];
+    for (const shutdown of scenarios) {
+      logged.length = 0;
+      const http = createHttpServer((_req, res) => res.end("ok"));
+      const onKexProbeDone = vi.fn();
+      let listener: OriginTlsListener | null = null;
+      await new Promise<void>((resolve) => {
+        listener = startOriginTlsListener({
+          httpServer: http,
+          env: envOf(good),
+          port: 0,
+          onListening: () => {
+            shutdown(listener!);
+            resolve();
+          },
+          onKexProbeDone,
+        });
+      });
+      await new Promise((r) => setTimeout(r, 40));
+      http.close();
+      const probeLogs = logged.filter((a) => a[1] === "origin-tls: loopback KEX capability probe");
+      expect(probeLogs).toEqual([]);
+      expect(onKexProbeDone).not.toHaveBeenCalled();
+    }
   });
 });

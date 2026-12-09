@@ -987,7 +987,7 @@ jobs:
         name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
       - id: lockfile-sync-npm-pin
         if: ${{ !cancelled() }}
         name: Override bundled npm with npm@11
@@ -1168,11 +1168,11 @@ jobs:
   # the ruleset; a PR can merge with it red).
   #   - sandbox-canary-capture-gate (#5913 / ADR-079 deferral B): creds-gated
   #     canary CAPTURE gate. DARK-LAUNCH. Same-repo PRs only — fork PRs get no
-  #     secrets. The --verify runs INSIDE the node:22-slim deploy base via
+  #     secrets. The --verify runs INSIDE the node:24-trixie-slim deploy base via
   #     sandbox-canary-verify-in-image.sh (capture-env==replay-env invariant).
   #   - plugin-root-propagation-gate (Slice B / AC7a, #6121): proves
   #     CLAUDE_PLUGIN_ROOT reaches the bwrap-SANDBOXED Bash env (in-image,
-  #     node:22-slim). Creds-gated, same-repo PRs only.
+  #     node:24-trixie-slim). Creds-gated, same-repo PRs only.
   #   - harness-discovery (ADR-245): NON-REQUIRED on purpose — it drives three
   #     vendor CLIs over the network; #8574 owns promotion. Its folded job's
   #     `continue-on-error: true` became per-step `continue-on-error` below, so
@@ -1229,7 +1229,7 @@ jobs:
             echo "hit=0" >> "$GITHUB_OUTPUT"
             echo "sandbox-canary-capture-gate: no capture-input change — skipping (nothing to re-verify)."
           fi
-      # No node/bun/npm-ci on the runner: the --verify runs inside a node:22-slim
+      # No node/bun/npm-ci on the runner: the --verify runs inside a node:24-trixie-slim
       # container (the deploy base image) via the helper below, which does its own
       # npm ci. The runner needs only docker (preinstalled) + git.
       - id: sandbox-canary-capture-gate
@@ -1238,7 +1238,7 @@ jobs:
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           SANDBOX_CANARY_GATE_ENABLED: "1"
-          # --verify runs inside node:22-slim (deploy base) — see helper header.
+          # --verify runs inside node:24-trixie-slim (deploy base) — see helper header.
           SDK_GATE_VERIFY_CMD: bash apps/web-platform/scripts/sandbox-canary-verify-in-image.sh
         run: |
           git fetch --no-tags origin main 2>/dev/null || true  # NOT --depth=1: a shallow base has no merge base, so `git log base..HEAD` exits 128 and the ack scan silently reads empty
@@ -1270,7 +1270,7 @@ jobs:
             echo "hit=0" >> "$GITHUB_OUTPUT"
             echo "plugin-root-propagation-gate: no propagation-input change — skipping."
           fi
-      # Runs entirely inside node:22-slim (deploy base) via the helper, which does
+      # Runs entirely inside node:24-trixie-slim (deploy base) via the helper, which does
       # its own apt (socat) + npm ci. The runner needs only docker + git.
       - id: plugin-root-propagation-gate
         if: ${{ !cancelled() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && steps.trigger-propagation.outputs.hit == '1' }}
@@ -1448,7 +1448,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: apps/web-platform/package-lock.json
 
@@ -1660,7 +1660,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: apps/web-platform/package-lock.json
 
@@ -1817,7 +1817,7 @@ jobs:
         if: steps.detect.outputs.run_battery != 'false'
         uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
           cache-dependency-path: apps/web-platform/package-lock.json
 

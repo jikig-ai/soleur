@@ -32,10 +32,15 @@ import { request as httpsRequest } from "node:https";
 import { Readable } from "node:stream";
 import type { ReadableStream as NodeReadableStream } from "node:stream/web";
 import type { IncomingMessage } from "node:http";
+import type { TLSSocket } from "node:tls";
 
 import { createChildLogger } from "../logger";
 import { reportSilentFallback } from "../observability";
-import { loadProxyTlsClientCa } from "../proxy-tls";
+import {
+  INTERNAL_TLS_MIN_VERSION,
+  createTlsKexReporter,
+  loadProxyTlsClientCa,
+} from "../proxy-tls";
 import {
   EXEC_FORWARD_HEADER,
   EXEC_FORWARD_URL,
@@ -47,6 +52,12 @@ import {
 } from "./exec-placement";
 
 const log = createChildLogger("inngest-exec-placement");
+const kexReporter = createTlsKexReporter(log, "exec_forward_kex");
+
+/** Test seam: reset the deduplicated KEX log set between cases. */
+export function __resetExecForwardKexLogForTests(): void {
+  kexReporter.reset();
+}
 
 /** Bounded time to establish TCP+TLS to the exec host's private listener. */
 export const EXEC_FORWARD_CONNECT_TIMEOUT_MS = 10_000;
@@ -160,6 +171,7 @@ export async function forwardStepCall(
         // Node's default identity check — no checkServerIdentity override).
         ca,
         rejectUnauthorized: true,
+        minVersion: INTERNAL_TLS_MIN_VERSION,
         headers: buildForwardHeaders(req),
       },
       (res: IncomingMessage) => {
@@ -212,6 +224,7 @@ export async function forwardStepCall(
       });
       socket.once("secureConnect", () => {
         connected = true;
+        kexReporter.report(target.hostname, socket as TLSSocket);
         socket.setTimeout(idleTimeoutMs);
       });
     });
