@@ -122,6 +122,7 @@ apps/web-platform/infra/inngest-rearm-reminders.test.sh	4
 apps/web-platform/infra/inngest-redis-luks-import-rehearsal.test.sh	1
 apps/web-platform/infra/inngest-redis-luks.test.sh	2
 apps/web-platform/infra/inngest-registry-probe.test.sh	1
+apps/web-platform/infra/inngest-replace-preflight.test.sh	1
 apps/web-platform/infra/inngest-rls/apply-inngest-rls-workflow.test.sh	3
 apps/web-platform/infra/inngest-rls/inngest-rls.test.sh	4
 apps/web-platform/infra/inngest-server-flip-guard.test.sh	1

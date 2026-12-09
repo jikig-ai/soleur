@@ -1661,8 +1661,10 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "tests/scripts/lib/destroy-guard-filter-web-platform.jq"  # plugins/soleur/test/token-drift-workflow-causes.test.sh:1218
   "tests/scripts/lib/git-data-host-birth-gate.sh"
   "tests/scripts/lib/git-data-host-replace-gate.sh"
+  "tests/scripts/lib/inngest-first-probe-gate.sh"  # plugins/soleur/test/terraform-target-parity.test.ts reads it (#13663)
   "tests/scripts/lib/inngest-host-shape-gate.sh"
   "tests/scripts/lib/inngest-public-sdk-url-preflight.sh"  # plugins/soleur/test/terraform-target-parity.test.ts B10 runs it (#12742)
+  "tests/scripts/lib/inngest-replace-preflight.sh"  # apps/web-platform/test/seo-config-rules.test.ts drift rows run it (#13535)
   "tests/scripts/lib/tf-redact-random-ids.sh"
   "tests/scripts/lib/web-host-birth-gate.sh"
   "tests/scripts/lib/web-host-replace-gate.sh"

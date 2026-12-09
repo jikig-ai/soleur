@@ -38,6 +38,10 @@ jobs:
     # trigger is main-only, so the main-only branch policy admits it and the
     # job-level `if:` still no-ops the op.
     environment: deploy-channel
+    # #13535: packages: read lets the scope preflight read the private image's baked CLI version.
+    permissions:
+      contents: read
+      packages: read
     steps:
       # #9294 PR-B: the loader is a local composite action — it needs the repo on
       # disk, so this job gains a credentials-free checkout it did not need before.
@@ -59,6 +63,13 @@ jobs:
             echo "::error::tag '$TAG' is not a vX.Y.Z image tag"; exit 1
           fi
           echo "TAG=$TAG" >> "$GITHUB_ENV"
+
+      # #13535: refuse a tag whose baked CLI build, or inngest.tf's, is outside ledger row 6's
+      # verified scope. Fails closed; the deploy-channel trio is stripped from its env.
+      - name: Scope preflight (#13535)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: env -u WEBHOOK_DEPLOY_SECRET -u CF_ACCESS_CLIENT_ID -u CF_ACCESS_CLIENT_SECRET bash tests/scripts/lib/inngest-replace-preflight.sh scope --image-tag "$TAG"
 
       - name: Trigger deploy via webhook
         run: |
