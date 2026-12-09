@@ -360,9 +360,9 @@ jobs:
               if [[ "$main_ok" -ne 1 ]]; then
                 echo "::error::the delivery watermark ${BEFORE_SHA:0:7} is 'behind' relative to the head ${AFTER_SHA:0:7}, and it could not be shown to be in main's history (watermark...main is '${main_status}', gh rc=${mrc}), so main may have been rewound. Refusing to dispatch a registry host replace on an unprovable range. Re-run this run (gh run rerun); if it fails the same way after two re-runs, the watermark is not on main and re-running cannot fix it: a deliberate re-fire ($REFIRE_CMD, which REPLACES the host) is then the only thing that moves the watermark, so escalate on the owner issue."
               elif [[ -z "$RUN_CREATED" || -z "$WM_CREATED" ]]; then
-                echo "::error::the delivery watermark ${BEFORE_SHA:0:7} is 'behind' relative to the head ${AFTER_SHA:0:7} and still in main's history (watermark...main is '${main_status}'), but the creation time of this run (gh rc=${rrc}) or of the watermark run could not be read as a timestamp, so the gate cannot show that skipping would not move the watermark back to an older head. Refusing to dispatch a registry host replace on an unprovable range. The host is not known stale: main still contains the watermark, a descendant of this head. Leave this red, or re-run this run (gh run rerun) for a transient read; the next qualifying push compares the watermark as 'ahead' and re-derives the range. No re-fire is needed: escalate on the owner issue only if this persists across pushes."
+                echo "::error::the delivery watermark ${BEFORE_SHA:0:7} is 'behind' relative to the head ${AFTER_SHA:0:7} and still in main's history (watermark...main is '${main_status}'), but the creation time of this run (gh rc=${rrc}) or of the watermark run could not be read as a timestamp, so the gate cannot show that skipping would not move the watermark back to an older head. Refusing to dispatch a registry host replace on an unprovable range. The host is not known stale: main still contains the watermark, a descendant of this head. Leave this red, or re-run this run (gh run rerun) for a transient read; the next qualifying push compares the watermark as 'ahead' and re-derives the range. No re-fire is needed. This verdict is also posted to the owner issue: close that issue once a later run of this workflow on main is green."
               else
-                echo "::error::the delivery watermark ${BEFORE_SHA:0:7} is 'behind' relative to the head ${AFTER_SHA:0:7}, but this run (created ${RUN_CREATED}) is newer than the watermark run (created ${WM_CREATED}). A skip would make this run the newest success, moving the watermark back to an older head. Refusing to dispatch a registry host replace on an unprovable range. Re-running cannot help: a re-run keeps this run's creation time. The host is not known stale (main still contains the watermark, a descendant of this head): leave this red, and the next push re-derives the range. No re-fire is needed: escalate on the owner issue only if this persists across pushes."
+                echo "::error::the delivery watermark ${BEFORE_SHA:0:7} is 'behind' relative to the head ${AFTER_SHA:0:7}, but this run (created ${RUN_CREATED}) is newer than the watermark run (created ${WM_CREATED}). A skip would make this run the newest success, moving the watermark back to an older head. Refusing to dispatch a registry host replace on an unprovable range. Re-running cannot help: a re-run keeps this run's creation time. The host is not known stale (main still contains the watermark, a descendant of this head): leave this red, and the next push re-derives the range. No re-fire is needed. This verdict is also posted to the owner issue: close that issue once a later run of this workflow on main is green."
               fi
               exit 1 ;;
             *)
@@ -1110,12 +1110,15 @@ jobs:
           # only `run=`/`kind=`, so none of them changes.
           MARKER="<!-- registry-delivery run=${GITHUB_RUN_ID} kind=${KIND} attempt=${RUN_ATTEMPT:-1} reason=${UNPROVEN_ARM:-none} -->"
           # (#11488, Rulings R5 and E2) `no-watermark`, `watermark-unreadable` and `ancestry` are
-          # STANDING conditions: none is caused by this push, so the PR comment alone can miss them,
-          # and the verdict also reaches the owner issue below (R5; E2 adds `ancestry`). Not all of
+          # STANDING conditions: they are about the watermark or the run history, not this push's
+          # diff, so later pushes inherit them and the PR comment alone can miss them (the one push
+          # that causes its own is a force-push rewinding main: its run refuses with `ancestry`).
+          # The verdict also reaches the owner issue below (R5; E2 adds `ancestry`). Not all of
           # them recur: `no-watermark`, a `diverged` watermark and one off main recur on every push
           # until a re-fire, while a transient read (or a watermark still in main) clears on a later
-          # push. The owner issue is deduplicated, so a transient case leaves one comment there; its
-          # body says when to close it. `cap` is push-caused and stays on the PR only. The contributor commit subjects stay off both surfaces: "Delivering:"
+          # push. The owner issue is deduplicated: a transient case adds one comment to the open
+          # owner issue, or opens a new p1 one when none is open. `cap` is push-caused and stays
+          # on the PR only. The contributor commit subjects stay off both surfaces: "Delivering:"
           # would be false, and md_esc does not neutralise a `[x](url)` link or a `#N`
           # cross-reference on a new surface.
           STANDING=0
@@ -1125,9 +1128,25 @@ jobs:
           LEAD="${WHAT} for \`${MERGE_SHA}\`. ${WHY} ${STATE} Verdict and cause: ${RUN_URL}"
           BODY="$(printf '%s\n\n%s%s\n\n%s\n' "${LEAD}" "${DELIVERING}" "${REFIRE}" "${MARKER}")"
           # The owner issue has no workflow close step: its body names the exit, ahead of the
-          # marker (which stays the LAST line). Only a green run moves the watermark.
-          OWNER_CLOSE="Close this issue once a later run of this workflow on main is green (a qualifying push or a re-fire): that run becomes the delivery watermark."
-          OWNER_BODY="$(printf '%s\n\n%s%s\n\n%s\n\n%s\n' "${LEAD}" "${DELIVERING}" "${REFIRE}" "${OWNER_CLOSE}" "${MARKER}")"
+          # marker (which stays the LAST line), and only where the exit is TRUE for the kind.
+          # STANDING: a later green run becomes the watermark, so the condition is gone.
+          # `unverified`: this run is itself green, so a later green run proves nothing about the
+          # host; the apply run is the authority. `apply-failed`: the fix-forward can make the next
+          # push a green skip while the host is still dark. Every other kind gets no close line.
+          OWNER_CLOSE=""
+          if [[ "$STANDING" -eq 1 ]]; then
+            OWNER_CLOSE="Close this issue once a later run of this workflow on main is green (a qualifying push or a re-fire): that run becomes the delivery watermark."
+          elif [[ "$KIND" == "unverified" ]]; then
+            if [[ "${APPLY_RUN:-}" =~ ^[0-9]{1,12}$ ]]; then
+              OWNER_CLOSE="Close this issue once apply run ${APPLY_RUN} is read as success (\`gh run view ${APPLY_RUN} --json conclusion\`). A later green run of this workflow does not show it."
+            else
+              OWNER_CLOSE="Close this issue once the dispatched apply run (apply-web-platform-infra.yml's run list) is read as success. A later green run of this workflow does not show it."
+            fi
+          elif [[ "$KIND" == "apply-failed" ]]; then
+            OWNER_CLOSE="Do not close this issue until the registry host is confirmed serving (a re-dispatched \`registry-host-replace\` apply run read as success): a later green run of this workflow does not show that."
+          fi
+          OWNER_BODY="$BODY"
+          [[ -z "$OWNER_CLOSE" ]] || OWNER_BODY="$(printf '%s\n\n%s%s\n\n%s\n\n%s\n' "${LEAD}" "${DELIVERING}" "${REFIRE}" "${OWNER_CLOSE}" "${MARKER}")"
           # The red run on the Actions tab is the other place the operator lands.
           { echo "### ${WHAT}"; echo ""; echo "${REFIRE}"; echo ""; echo "${MARKER}"; } >> "$GITHUB_STEP_SUMMARY"
           echo "verdict kind=${KIND} targets='${VALID}' ${MARKER}"

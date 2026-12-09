@@ -293,9 +293,10 @@ reset_gate_trees; GCOMPARE="$(gcompare 300)"; run_gate STUB_SHA_GARBAGE="$TF_REL
 [[ "$RC" -eq 1 && "$(gout unproven)" == "cap" && -z "$(gout deliver)" ]] && grep -q '::error::.*zot-registry\.tf' "$TMP/glog" && [[ "$(reads_of "$TF_REL" "$H")" -eq 3 ]] && pass "K6e: a non-sha answer -> unprovable after 3 attempts" || fail "K6e: rc=$RC unproven=$(gout unproven) attempts=$(reads_of "$TF_REL" "$H")"
 # The recovery text must not steer to the host-replacing re-fire as the first move.
 grep -q 'gh run rerun' "$TMP/glog" && pass "K6e: the ::error:: offers the non-replacing recovery (gh run rerun)" || fail "K6e: no rerun advice"
-# K6f (test-design G3): one input DIFFERS and a later one is unreadable. The only row whose
-# blob_results carries `differs`; V17c feeds it to the verdict, so a `differs` written as
-# `identical` cannot tell the operator a changed input is unchanged.
+# K6f (test-design G3): one input DIFFERS and a later one is unreadable. K9 and K9c also make the
+# cap arm write a `differs` (unasserted there: their subject is the render arm), so K6f is the only
+# row that asserts a `differs`, and on a cap refusal; V17c feeds it to the verdict, so a `differs`
+# written as `identical` cannot tell the operator a changed input is unchanged.
 reset_gate_trees
 gmutate "$GBF/$CFG_REL" "s.replace('#cloud-config\\n', '#cloud-config\\n# rationale-only line (K6f)\\n', 1)"
 GCOMPARE="$(gcompare 300)"; run_gate STUB_SHA_FAIL="$VARS_REL@$H"
@@ -481,6 +482,9 @@ for _rc in 2026-01-01T00:00:00Z 2026-02-01T00:00:00Z; do
   refused_with "A10($_rc)" ancestry
   [[ "$(blob_reads)" -eq 0 ]] && grep -qF 'is newer than the watermark run' "$TMP/glog" && grep -qF 'a re-run keeps' "$TMP/glog" && pass "A10($_rc): zero blob reads; the ::error:: says newer-than-watermark and that a re-run cannot help" || fail "A10($_rc): blob reads=$(blob_reads) $(grep '::error::' "$TMP/glog" | head -c 250)"
   grep -qF 'No re-fire is needed' "$TMP/glog" && ! grep -qF -- "-f reason=" "$TMP/glog" && pass "A10($_rc): no re-fire advice" || fail "A10($_rc): re-fire advice on a current host"
+  # (Ruling E2) the verdict has already posted to the owner issue, so "escalate there only if this
+  # persists" would send the operator to post what is already there.
+  grep -qF 'This verdict is also posted to the owner issue: close that issue once a later run of this workflow on main is green' "$TMP/glog" && ! grep -qF 'only if this persists' "$TMP/glog" && pass "A10($_rc): names the owner-issue copy and its close condition" || fail "A10($_rc): $(grep '::error::' "$TMP/glog" | tail -c 200)"
 done
 # A10b: this run's creation time cannot be read (HTTP 502) or is garbage -> ancestry, never a skip.
 for _rc in FAIL not-a-timestamp; do
@@ -488,6 +492,7 @@ for _rc in FAIL not-a-timestamp; do
   refused_with "A10b($_rc)" ancestry
   grep -qF 'creation time of this run' "$TMP/glog" && pass "A10b($_rc): the ::error:: names the unreadable creation time" || fail "A10b($_rc): $(grep '::error::' "$TMP/glog" | head -c 250)"
   grep -qF 'No re-fire is needed' "$TMP/glog" && ! grep -qF 'only thing that moves the watermark' "$TMP/glog" && ! grep -qF -- "-f reason=" "$TMP/glog" && pass "A10b($_rc): watermark still in main -> leave it red, no re-fire advice" || fail "A10b($_rc): re-fire advice on a current host"
+  grep -qF 'This verdict is also posted to the owner issue: close that issue once a later run of this workflow on main is green' "$TMP/glog" && ! grep -qF 'only if this persists' "$TMP/glog" && pass "A10b($_rc): names the owner-issue copy and its close condition" || fail "A10b($_rc): $(grep '::error::' "$TMP/glog" | tail -c 200)"
 done
 # A10c: the WATERMARK run's createdAt is unusable (N5's fixture): the behind arm cannot order the two.
 reset_gate_trees; GCOMPARE='{"status":"behind","total_commits":0,"files":[]}'; run_gate STUB_MAIN_STATUS=ahead STUB_RUN_CREATED="$RUN_OLDER" STUB_RUNLIST_JSON="$WM_BAD_TS"
@@ -535,10 +540,12 @@ grep -q 'kind=gate-unproven' "$GH_LOG" && grep -qF 'Leaving this red is safe' "$
 ! grep -qF 'For a transient cause, re-run' "$GH_LOG" && ! grep -qF 'to deliver again' "$GH_LOG" && pass "V19: no 're-run' advice (re-running cannot help)" || fail "V19: contradicting re-run advice present"
 run_verdict "${UNP[@]}" GATE_UNPROVEN='future<b>' TARGETS= PRS= COMMITS=
 grep -q 'kind=gate-unproven' "$GH_LOG" && ! grep -q 'kind=gate-failed' "$GH_LOG" && grep -qF 'future&lt;b&gt;' "$GH_LOG" && ! grep -qF 'future<b>' "$GH_LOG" && pass "V20: an unknown reason -> generic gate-unproven text printing the escaped raw value" || fail "V20: $(grep -o 'kind=[a-z-]*' "$GH_LOG" | head -1)"
-# V21 (Rulings R5 and E2): a standing condition is not caused by this push, so the PR comment alone
-# can miss it and it ALSO reaches the owner issue (no-watermark, diverged and a watermark off main
-# recur until a re-fire; a transient case leaves one comment on the deduplicated issue). No
-# contributor text (the commit subjects) is published on either surface.
+# V21 (Rulings R5 and E2): a standing condition is about the watermark or the run history, not
+# this push's diff, so later pushes inherit it (only a force-push rewinding main causes its own
+# `ancestry`) and the PR comment alone can miss it: it ALSO reaches the owner issue (no-watermark,
+# diverged and a watermark off main recur until a re-fire; a transient case adds one comment to
+# the open owner issue, or opens one when none is open). No contributor text (the commit
+# subjects) is published on either surface.
 for _r in no-watermark watermark-unreadable ancestry; do
   run_verdict "${UNP[@]}" GATE_UNPROVEN="$_r"
   if grep -q 'issues/8272/comments' "$GH_LOG" && grep -q 'issue list' "$GH_LOG" && grep -q 'issue create' "$GH_LOG"; then pass "V21($_r): PR comment AND the owner issue"; else fail "V21($_r): $(grep -c 'comments' "$GH_LOG") comments, $(grep -c 'issue create' "$GH_LOG") creates"; fi
@@ -553,6 +560,19 @@ run_verdict "${UNP[@]}" GATE_UNPROVEN=ancestry
 [[ "$(grep -cF 'Close this issue once a later run of this workflow on main is green' "$GH_LOG")" -eq 1 ]] && grep -qF 'issue create' "$GH_LOG" && pass "V21b: the owner issue body (only) says to close it once a later run on main is green" || fail "V21b: close-line count=$(grep -cF 'Close this issue once' "$GH_LOG")"
 GH_OWNER=4100 run_verdict "${UNP[@]}" GATE_UNPROVEN=no-watermark TARGETS= PRS= COMMITS=
 grep -q 'issues/4100/comments' "$GH_LOG" && grep -qF 'Close this issue once' "$GH_LOG" && pass "V21b: a comment on the open owner issue carries the close line too" || fail "V21b: owner comment lacks the close line"
+# V21b (data E-D1, agent-native ESC-AN-1): the STANDING close line is true only for STANDING kinds.
+# An `unverified` run is itself green (a later green run proves nothing about the host), and after
+# an `apply-failed` the next push can be a green skip with the host still dark. Each no-target
+# owner issue carries its own exit, or none.
+_STAND='Close this issue once a later run of this workflow on main is green'
+run_verdict JOB_STATUS=success APPLY_CONCLUSION=unverified APPLY_RUN=777 TARGETS= PRS= COMMITS=
+grep -qF 'issue create' "$GH_LOG" && grep -q 'kind=unverified' "$GH_LOG" && ! grep -qF "$_STAND" "$GH_LOG" && grep -qF 'Close this issue once apply run 777 is read as success (`gh run view 777 --json conclusion`)' "$GH_LOG" && pass "V21b(unverified): the owner issue says to close once apply run 777 reads success, not on a later green run" || fail "V21b(unverified): $(grep -oF 'Close this issue once' "$GH_LOG" | wc -l) close lines, create=$(grep -c 'issue create' "$GH_LOG")"
+run_verdict JOB_STATUS=success APPLY_CONCLUSION=unverified APPLY_RUN= TARGETS= PRS= COMMITS=
+grep -qF 'issue create' "$GH_LOG" && ! grep -qF "$_STAND" "$GH_LOG" && grep -qF "Close this issue once the dispatched apply run (apply-web-platform-infra.yml's run list) is read as success" "$GH_LOG" && pass "V21b(unverified, no run id): close once the dispatched apply run reads success" || fail "V21b(unverified, no run id): $(grep -c 'issue create' "$GH_LOG") creates"
+run_verdict JOB_STATUS=failure POLL_OUTCOME=failure APPLY_RUN=999 APPLY_CONCLUSION=failure TARGETS= PRS= COMMITS=
+grep -qF 'issue create' "$GH_LOG" && grep -q 'kind=apply-failed' "$GH_LOG" && ! grep -qF "$_STAND" "$GH_LOG" && ! grep -qF 'Close this issue once' "$GH_LOG" && grep -qF 'Do not close this issue until the registry host is confirmed serving' "$GH_LOG" && pass "V21b(apply-failed): the owner issue says do not close until the host is confirmed serving" || fail "V21b(apply-failed): $(grep -c 'issue create' "$GH_LOG") creates"
+run_verdict JOB_STATUS=failure PREFLIGHT_OUTCOME=failure DISPATCH_OUTCOME=skipped POLL_OUTCOME=skipped TARGETS= PRS= COMMITS=
+grep -qF 'issue create' "$GH_LOG" && grep -q 'kind=refused' "$GH_LOG" && ! grep -qF 'Close this issue' "$GH_LOG" && ! grep -qF 'Do not close this issue' "$GH_LOG" && pass "V21b(refused): a non-standing owner issue gets no close line" || fail "V21b(refused): a close line on a refused owner issue"
 # V23 (AN-6/PR-2/CQ-4): a STANDING verdict that posted to its PR and then could not create the owner
 # issue must not claim "no PR or tracker could be derived ... this run is the only record".
 GH_CREATE_RC=1 run_verdict "${UNP[@]}" GATE_UNPROVEN=no-watermark
@@ -594,12 +614,13 @@ if [[ "$PASS" -ne $((_cp+1)) || "$FAIL" -ne $((_cf+1)) || "${#FAILURES[@]}" -ne 
   printf '  FATAL: the assertion helpers are not counting — every verdict above is void.\n' >&2; exit 2
 fi
 FAIL=$((FAIL-1)); unset 'FAILURES[-1]'
-# 158 = main's 64 + the 94 #11488 rows (N, A, K6/K6c/K6f blob_results, V17-V24, VS, after the
-# review's D1/D2/E2 rulings and the round-2 and round-3 fixes), counted from a green run.
+# 166 = main's 64 + the 102 #11488 rows (N, A, K6/K6c/K6f blob_results, V17-V24, VS, after the
+# review's D1/D2/E2 rulings, the round-2 and round-3 fixes, and the escalation round's A10/A10b
+# owner-issue rows and four V21b per-kind close-line rows), counted from a green run.
 # A literal bound adjacent to the test, reported by a direct printf + exit 1 (never through the
 # helpers it backstops), so scripts/guard-vacuity-floor.test.sh can construct its mutant.
-if [[ "$PASS" -lt 158 ]]; then
-  printf '  FATAL: anti-vacuity: only %s passes; the floor is 158 (fix the dispatch, do not lower it).\n' "$PASS" >&2
+if [[ "$PASS" -lt 166 ]]; then
+  printf '  FATAL: anti-vacuity: only %s passes; the floor is 166 (fix the dispatch, do not lower it).\n' "$PASS" >&2
   exit 1
 fi
 echo "=== Results: $PASS/$((PASS+FAIL)) passed, $FAIL failed ==="

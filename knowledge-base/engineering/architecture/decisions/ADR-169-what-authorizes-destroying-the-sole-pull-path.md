@@ -658,10 +658,12 @@ rather than left implicit in a passing gate.
 > contains the head, so delivering would roll the host back, and the creation-time order keeps a
 > skip from moving the watermark back to an older head. Every other `behind`, a `diverged`
 > watermark, and any other compare status refuse with `ancestry`, with no blob compare; only the
-> cap arm reads blobs. `no-watermark`, `watermark-unreadable` and `ancestry` are not caused by the
-> push, so the PR comment alone can miss them and their verdicts also go to the (deduplicated)
-> owner issue; `no-watermark`, `diverged` and a watermark off `main` recur until a re-fire, the
-> transient cases leave one comment. `cap` goes to the PR only. The
+> cap arm reads blobs. `no-watermark`, `watermark-unreadable` and `ancestry` concern the watermark
+> or the run history, not the push's diff, so later pushes inherit them (only a force-push that
+> rewinds `main` causes its own `ancestry`) and the PR comment alone can miss them: their verdicts
+> also go to the (deduplicated) owner issue. `no-watermark`, `diverged` and a watermark off `main`
+> recur until a re-fire; a transient case adds one comment to the open owner issue, or opens one
+> when none is open. `cap` goes to the PR only. The
 > manual re-fire arm is unchanged. It is the only route forward from `no-watermark`, from
 > `diverged`, and from a watermark missing from `main`. This narrows the authorization above; it
 > adds none. Operator detail: `registry-host-replace-dispatch.md` § Reading a verdict (the
