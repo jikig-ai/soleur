@@ -37,6 +37,7 @@ import { logApprovalMarker, reportApprovalOp, type ApprovalOpContext } from "./o
 import { renderApprovalView } from "./render";
 import { approvalRequestFrame } from "./card-frame";
 import { registerWaiter, unregisterWaiter, waitForDecision, type WaitStatus } from "./waiters";
+import { isObj } from "./is-obj";
 
 // Static deny texts: no tool input, no database text. The agent reads these.
 export const APPROVAL_PENDING_DENY =
@@ -142,8 +143,6 @@ async function boundedByAbort(fn: () => Promise<void>, signal: AbortSignal, dead
     if (onAbort) signal.removeEventListener("abort", onAbort);
   }
 }
-
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /**
  * Every DEFINED value in the snapshot must appear, equal, in the canonical fields: an argument the canonical object

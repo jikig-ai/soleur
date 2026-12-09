@@ -313,6 +313,7 @@ plugins/soleur/test/pencil-setup-skill-cli-form.test.sh	20	measured
 plugins/soleur/test/playwright-host-runner-pin.test.sh	1532	floor
 plugins/soleur/test/plugin-version.test.sh	10126	measured
 plugins/soleur/test/postmerge-inngest-family.test.sh	1535	floor
+plugins/soleur/test/pqc-provider-probe.test.sh	25000	estimate
 plugins/soleur/test/pr-fanout-ledger.test.sh	37879	measured
 plugins/soleur/test/pr-overlap-preflight.test.sh	87696	measured
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	35140	measured
@@ -481,6 +482,7 @@ scripts/followthroughs/inngest-provision-rehearsal-capture	2880	measured
 scripts/followthroughs/kb-semantic-oom-soak-13311	1535	floor
 scripts/followthroughs/main-health-monitor-mutations-12626	736	measured
 scripts/followthroughs/mq-lever-e-verdict-12269	592	measured
+scripts/followthroughs/orphan-sweep-reap-13388	1532	floor
 scripts/followthroughs/parked-green-synthesis-11362	142	measured
 scripts/followthroughs/placement-decision-forward-9137	338	measured
 scripts/followthroughs/post-deploy-incident-soak	1197	measured

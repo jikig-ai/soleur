@@ -13,6 +13,8 @@
 -- After a production down: keep 189_*.sql and its _schema_migrations row (a migration on main cannot be deleted, and
 -- deleting the row re-applies 189 on the next release). In one PR, remove verify/189 and revert the rest of the code;
 -- merge that PR first, then run this file (the other order makes the next release fail verify/189).
+-- The full order of the approval downs (199, 198, 189, 180) and the run recipe: apps/web-platform/docs/migration-rollback.md,
+-- section "Approval-request migrations (180, 189, 198, 199)".
 
 DO $$
 DECLARE
@@ -36,6 +38,7 @@ BEGIN
       FROM pg_constraint
      WHERE conrelid = 'public.approval_request'::regclass
        AND contype = 'c'
+       -- POSIX word boundaries, so this file holds no backslash byte (CTO F35, PR-1 decision-challenges).
        AND pg_get_constraintdef(oid) ~ '[[:<:]]tool_name[[:>:]]'
   LOOP
     EXECUTE format('ALTER TABLE public.approval_request DROP CONSTRAINT %I', c.conname);

@@ -3215,7 +3215,14 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // (`bash scripts/followthroughs/live-verify-runner-pin-13706.sh`) reads the live-verify job's harness-step log through
   // the authenticated Actions job-log endpoint with GH_TOKEN. NO SUBSTITUTE: the `RESULT:` line exists only inside that
   // log, and the job-log endpoint requires authentication even on this public repository. Genuine.
-  const BASELINE_DECLARED_PROBES = 112;
+  // 112 -> 113 on 2026-12-09 (#13388/#13351, PR #13821; measured at merge base 65d3caa867: Expected 112, Received 113):
+  // the new entry is `2026-12-09-feat-web2-serve-prep-orphan-sweep-reap-predispatch-audit-plan.md` (archived). PLACEMENT:
+  // a correctly-indented child of its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/followthroughs/orphan-sweep-reap-13388.sh`) queries the Better Stack ClickHouse warehouse with
+  // BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} for `workspace_tree_orphan_sweep` stdout rows from `soleur-web-platform`.
+  // NO SUBSTITUTE: Better Stack Logs exposes no unauthenticated read surface, and per-host orphan-sweep reap telemetry is
+  // emitted only to container stdout shipped there. Genuine.
+  const BASELINE_DECLARED_PROBES = 113;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

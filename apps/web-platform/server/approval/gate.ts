@@ -17,6 +17,7 @@ import { reportApprovalOp } from "./ops";
 import type { ApprovalGateDeps } from "./gate-types";
 import type { ExecutionGrants } from "./grants";
 import { consumeApproval, getApprovalStatus, submitApprovalRequest, type ApprovalRpcClient } from "./service";
+import { toApprovalRpcClient } from "./rpc-client";
 import type { WaitStatus } from "./waiters";
 import { readWorkspaceHeadSha, WorkspaceHeadUnreadable } from "./workspace-head";
 
@@ -70,7 +71,7 @@ export interface CreateApprovalGateDepsArgs {
 
 export function createApprovalGateDeps(args: CreateApprovalGateDepsArgs): ApprovalGateDeps {
   let service: ApprovalRpcClient | null = null;
-  const svc = (): ApprovalRpcClient => (service ??= (args.serviceClient ?? (() => createServiceClient() as unknown as ApprovalRpcClient))());
+  const svc = (): ApprovalRpcClient => (service ??= (args.serviceClient ?? (() => toApprovalRpcClient(createServiceClient())))());
   const tenant = (): Promise<TenantLike> =>
     args.tenantClient ? args.tenantClient() : (getFreshTenantClient(args.userId) as unknown as Promise<TenantLike>);
   const headSha = args.headSha ?? gitHeadSha;

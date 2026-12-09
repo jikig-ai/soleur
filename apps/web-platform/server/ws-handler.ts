@@ -29,7 +29,7 @@ import { reemitLiveApprovals } from "./approval/reattach";
 import { createRequesterLabeler, type RequesterQueryClient } from "./approval/requester-label";
 import { logApprovalMarker, reportApprovalOp } from "./approval/ops";
 import { hasWaiter as hasApprovalWaiter, wakeWaiter as wakeApprovalWaiter } from "./approval/waiters";
-import type { ApprovalRpcClient } from "./approval/service";
+import { toApprovalRpcClient } from "./approval/rpc-client";
 import { AgentEnginePersistenceRepository, type PersistenceClient } from "./agent-engine-persistence";
 import { assertLegacyConversationEngineBinding, assertLegacyEngineBinding } from "./agent-engine-route-guard";
 
@@ -1821,7 +1821,7 @@ function reattachApprovals(
       // The flag is read per workspace. Each row is checked again against its own workspace inside.
       workspaceId,
       send: sendToClient,
-      client: () => supabase as unknown as ApprovalRpcClient,
+      client: () => toApprovalRpcClient(supabase),
       // One labeler per attach: its memo is never shared across attaches. Reads through the lazy service proxy above.
       requesterLabel: createRequesterLabeler(() => supabase as unknown as RequesterQueryClient),
       viewerRole: async (workspaceId) => {
@@ -2958,7 +2958,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
         return;
       }
       try {
-        const result = await decideApproval(tenantDecide as unknown as ApprovalRpcClient, {
+        const result = await decideApproval(toApprovalRpcClient(tenantDecide), {
           id: msg.approvalId,
           decision: msg.decision,
           shownActionSha256: msg.shownActionSha256,
