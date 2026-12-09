@@ -25,3 +25,4 @@
 - constraint: Never read admin-full.key, admin-lock.key or age-identity.txt.
 - constraint: No secrets via bang prefix or chat.
 - constraint: deploy, window, arm and ack-recovery are typed by the operator.
+- ci-is-the-gate: shall we rely on CI later instead given the machine is contended?
