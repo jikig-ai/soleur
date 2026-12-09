@@ -218,8 +218,8 @@ assert_ok "6d. unexpected HTTP 500 on /internal/readyz aborts promotion fail-clo
 
 wt_deploy "web2-503-populated-false-pass" \
   MOCK_WORKTREES_READYZ_OUT=$'{"ready":false,"checks":{"workspaces_writable":true,"workspaces_populated":false,"worktrees_on_luks":true,"worktrees_writable":true,"transcripts_on_luks":true,"transcripts_writable":true}}\n503'
-assert_ok "6e. web-2 shape (HTTP 503, workspaces_populated=false, all 4 LUKS checks true) passes canary and promotes to prod" \
-  bash -c '[[ "$1" -eq 0 && "$2" == "ok" && "$3" == *"WORKTREES_LUKS_CANARY: ok http=503"* && "$4" == *"soleur-web-platform-canary"*"/internal/readyz"* ]]' \
+assert_ok "6e. web-2 shape (HTTP 503, workspaces_populated=false, workspaces_writable=true, all 4 LUKS checks true) passes canary and promotes to prod" \
+  bash -c '[[ "$1" -eq 0 && "$2" == "ok" && "$3" == *"WORKTREES_LUKS_CANARY: ok http=503 workspaces_writable=true"* && "$4" == *"soleur-web-platform-canary"*"/internal/readyz"* ]]' \
   _ "$WT_RC" "$WT_REASON" "$WT_LOG" "$WT_READYZ_LOG"
 
 wt_deploy "pre-pr3b-probe-absent-pass" \
@@ -232,6 +232,54 @@ wt_deploy "pre-pr3b-probe-absent-fail-closed" \
   MOCK_WORKTREES_READYZ_OUT=$'{"ready":false,"checks":{"workspaces_writable":false,"workspaces_populated":false}}\n503'
 assert_ok "6g. probe_absent with workspaces_writable=false FAILS closed with canary_worktrees_luks_failed" \
   bash -c '[[ "$1" -ne 0 && "$2" == "canary_worktrees_luks_failed" && "$3" == *"reason=probe_absent_workspaces_unwritable"* ]]' \
+  _ "$WT_RC" "$WT_REASON" "$WT_LOG"
+
+# (#13702) has_check == true with workspaces_writable=false MUST roll back even when all 4 worktree/transcript LUKS booleans are true
+d_c6h="$WT_WORK/canary-readyz-ws-wr-false"
+mkdir -p "$d_c6h/mnt/worktrees/prod-20261201T000000Z-1/worktrees" "$d_c6h/mnt/worktrees/prod-20261201T000000Z-1/claude/projects"
+printf 'keep-me-prod-6h\n' > "$d_c6h/mnt/worktrees/prod-20261201T000000Z-1/marker.txt"
+WT_ROOT_OVERRIDE="$d_c6h/mnt/worktrees"
+wt_deploy "canary-readyz-ws-wr-false-run" \
+  MOCK_WORKTREES_READYZ_OUT=$'{"ready":false,"checks":{"workspaces_writable":false,"workspaces_populated":true,"worktrees_on_luks":true,"worktrees_writable":true,"transcripts_on_luks":true,"transcripts_writable":true}}\n503'
+unset WT_ROOT_OVERRIDE
+assert_ok "6h. canary workspaces_writable=false with all 4 LUKS checks true rolls back (canary_worktrees_luks_failed), logs workspaces_writable=false, emits Sentry, reaps ONLY canary-*, preserves prior prod-*" \
+  bash -c '
+    [[ "$1" -ne 0 && "$2" == "canary_worktrees_luks_failed" ]] \
+    && [[ "$3" == *"DEPLOY_ROLLBACK: worktrees_luks_canary_failed"* && "$3" == *"workspaces_writable=false"* ]] \
+    && printf "%s\n" "$4" | jq -e ".tags.feature == \"workspaces-luks\" and .tags.op == \"workspaces-luks-drift\" and .tags.reason == \"worktrees_luks_canary_failed\"" >/dev/null \
+    && [[ -f "$5/prod-20261201T000000Z-1/marker.txt" ]] \
+    && [[ -z "$(ls -A "$5" | grep "^canary-" || true)" ]]
+  ' _ "$WT_RC" "$WT_REASON" "$WT_LOG" "$WT_SENTRY" "$d_c6h/mnt/worktrees"
+
+# (#13702) Strict boolean jq: string "true" must NOT coerce truthy for workspaces_writable or worktrees_on_luks
+wt_deploy "canary-readyz-ws-wr-string-true" \
+  MOCK_WORKTREES_READYZ_OUT=$'{"ready":true,"checks":{"workspaces_writable":"true","workspaces_populated":true,"worktrees_on_luks":true,"worktrees_writable":true,"transcripts_on_luks":true,"transcripts_writable":true}}\n200'
+assert_ok "6i-1. strict boolean jq rejects string \"workspaces_writable\":\"true\" fail-closed" \
+  bash -c '[[ "$1" -ne 0 && "$2" == "canary_worktrees_luks_failed" && "$3" == *"workspaces_writable=false"* ]]' \
+  _ "$WT_RC" "$WT_REASON" "$WT_LOG"
+
+wt_deploy "canary-readyz-wt-luks-string-true" \
+  MOCK_WORKTREES_READYZ_OUT=$'{"ready":true,"checks":{"workspaces_writable":true,"workspaces_populated":true,"worktrees_on_luks":"true","worktrees_writable":true,"transcripts_on_luks":true,"transcripts_writable":true}}\n200'
+assert_ok "6i-2. strict boolean jq rejects string \"worktrees_on_luks\":\"true\" fail-closed" \
+  bash -c '[[ "$1" -ne 0 && "$2" == "canary_worktrees_luks_failed" && "$3" == *"worktrees_on_luks=false"* ]]' \
+  _ "$WT_RC" "$WT_REASON" "$WT_LOG"
+
+wt_deploy "canary-readyz-wt-wr-string-true" \
+  MOCK_WORKTREES_READYZ_OUT=$'{"ready":true,"checks":{"workspaces_writable":true,"workspaces_populated":true,"worktrees_on_luks":true,"worktrees_writable":"true","transcripts_on_luks":true,"transcripts_writable":true}}\n200'
+assert_ok "6i-3. strict boolean jq rejects string \"worktrees_writable\":\"true\" fail-closed" \
+  bash -c '[[ "$1" -ne 0 && "$2" == "canary_worktrees_luks_failed" && "$3" == *"worktrees_writable=false"* ]]' \
+  _ "$WT_RC" "$WT_REASON" "$WT_LOG"
+
+wt_deploy "canary-readyz-tr-luks-string-true" \
+  MOCK_WORKTREES_READYZ_OUT=$'{"ready":true,"checks":{"workspaces_writable":true,"workspaces_populated":true,"worktrees_on_luks":true,"worktrees_writable":true,"transcripts_on_luks":"true","transcripts_writable":true}}\n200'
+assert_ok "6i-4. strict boolean jq rejects string \"transcripts_on_luks\":\"true\" fail-closed" \
+  bash -c '[[ "$1" -ne 0 && "$2" == "canary_worktrees_luks_failed" && "$3" == *"transcripts_on_luks=false"* ]]' \
+  _ "$WT_RC" "$WT_REASON" "$WT_LOG"
+
+wt_deploy "canary-readyz-tr-wr-string-true" \
+  MOCK_WORKTREES_READYZ_OUT=$'{"ready":true,"checks":{"workspaces_writable":true,"workspaces_populated":true,"worktrees_on_luks":true,"worktrees_writable":true,"transcripts_on_luks":true,"transcripts_writable":"true"}}\n200'
+assert_ok "6i-5. strict boolean jq rejects string \"transcripts_writable\":\"true\" fail-closed" \
+  bash -c '[[ "$1" -ne 0 && "$2" == "canary_worktrees_luks_failed" && "$3" == *"transcripts_writable=false"* ]]' \
   _ "$WT_RC" "$WT_REASON" "$WT_LOG"
 
 # ---------------------------------------------------------------------------
@@ -406,7 +454,7 @@ if (( PASS + FAIL != TOTAL )); then
   printf '[FATAL] accounting identity violated: PASS(%d) + FAIL(%d) != TOTAL(%d)\n' "$PASS" "$FAIL" "$TOTAL" >&2
   exit 1
 fi
-MIN_PASS=26
+MIN_PASS=32
 if (( PASS < MIN_PASS )); then
   printf '[FATAL] anti-vacuity assertion floor violated: PASS(%d) < MIN_PASS(%d)\n' "$PASS" "$MIN_PASS" >&2
   exit 1
