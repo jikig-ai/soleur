@@ -154,26 +154,30 @@ a copy of personal data that later erasures never reach, so:
    `\copy r_ar FROM PROGRAM 'age -d -i <owner-key> <snapshot-dir>/approval_request.csv.age' WITH (FORMAT csv, HEADER MATCH)`;
    `HEADER MATCH` refuses a file whose column names or order differ from the
    table, so the three adjacent user-id columns can never load swapped. The
-   target schema is the one the snapshot was taken from: re-apply 180, 189 and
-   198 first (the snapshot holds 198's columns and vend rows 180's CHECK alone
-   would refuse);
+   target schema is the one the snapshot was taken from: re-apply 180, 189, 198
+   and 199 first (the snapshot holds 198's columns and vend rows 180's CHECK
+   alone would refuse, and 199 restores the distinct-count anonymise);
    the same for the inbox). Then, in the same transaction, with
    `SET LOCAL session_replication_role = replica` (the guard trigger's INSERT
    branch refuses any row that is not pending, so triggers must be off, and so
    are the FK checks):
-   - insert only rows whose `workspace_id` still exists in `public.workspaces`
-     (both tables): a workspace deleted after the snapshot must not come back
-     as orphaned rows whose action text no erasure will ever reach;
-   - insert those rows with their ORIGINAL user ids, then, in the same
-     transaction, call `public.anonymise_approval_request(u)` for every
-     distinct `u` among their `requested_by_user_id`, `decided_by` and
-     `revoked_by` that no longer exists in `public.users`. The function finds
-     rows only by those three columns and nulls them itself (and the action
-     text of the requester's rows, and expires their live ones), so never
-     null the ids first: a row whose ids are already NULL is out of every
-     later erasure's reach, and an erased user's action text would come back
-     attributed to no one;
-   - insert inbox rows only where `user_id` is NULL or still exists.
+   1. insert only rows whose `workspace_id` still exists in
+      `public.workspaces` (both tables): a workspace deleted after the
+      snapshot must not come back as orphaned rows whose action text no
+      erasure will ever reach. Insert the approval rows with their ORIGINAL
+      user ids;
+   2. insert the inbox rows, only where `user_id` is NULL or still exists;
+   3. only then, call `public.anonymise_approval_request(u)` for every
+      distinct `u` among their `requested_by_user_id`, `decided_by` and
+      `revoked_by` that no longer exists in `public.users`. The function finds
+      rows only by those three columns and nulls them itself (and the action
+      text of the requester's rows, and expires their live ones), so never
+      null the ids first: a row whose ids are already NULL is out of every
+      later erasure's reach, and an erased user's action text would come back
+      attributed to no one. The inbox rows go in first because the function
+      settles and deletes them too: called earlier, it would leave the inbox
+      rows of the requests it expires and of a memberless personal workspace
+      in place.
 
    Right after the restore:
    - re-run the 30-day action-text scrub;

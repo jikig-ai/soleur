@@ -25,6 +25,7 @@ import ts from "typescript";
 //     import-equals, a variable, parameter-default or class-field initializer (`const n = toApprovalRpcClient.bind(null)`), an
 //     assignment (`n = toApprovalRpcClient`, `o.n = …`), a renamed destructuring (`const { toApprovalRpcClient: n } = m`) or an
 //     object-literal key (`{ n: toApprovalRpcClient }`);
+//   - a cast of the adapter itself or an alias of it (`const n = toApprovalRpcClient as any`), which widens its parameter;
 //   - any cast at all in server/approval/rpc-client.ts.
 // A type annotation (`client: ApprovalRpcClient`) is not a narrowing. Comments are trivia to the parser, so a cast written in
 // a comment is no cast. Known limits (each is a form this syntax check does not see):
@@ -227,6 +228,8 @@ function findings(files: ReadonlyArray<readonly [string, string]>): string[] {
     const visit = (n: ts.Node): void => {
       if (isCast(n) && namesAny(n.type, types.names)) out.push(`${file}: cast to ${n.type.getText(sf)}`);
       else if (isCast(n) && file === ADAPTER) out.push(`${file}: the adapter casts (${n.type.getText(sf)})`);
+      // a cast of the adapter itself widens its parameter wherever the result is called: `const n = toApprovalRpcClient as any`
+      if (isCast(n) && valueRefs(n.expression).some((r) => adapters.names.has(r))) out.push(`${file}: casts ${ADAPTER_FN} (${n.type.getText(sf)})`);
       if (ts.isCallExpression(n) && valueRefs(n.expression).some((r) => adapters.names.has(r))) {
         // the callee is searched too: `(toApprovalRpcClient as any)(x)` widens the parameter, and `.bind(null, x as any)` holds an argument
         const inner = (m: ts.Node): void => {
@@ -341,6 +344,8 @@ describe("Guard 1: no cast to the approval RPC client in non-test source", () =>
       ["server/e15.ts", "class C { n15 = toApprovalRpcClient; f() { return this.n15(x as any); } }"],
       ["server/e16.ts", `${m}let n16;\n({ toApprovalRpcClient: n16 } = m);\nconst c = n16(x as any);`],
       ["server/e17.ts", 'import * as m from "./approval/rpc-client";\nimport n17 = m.toApprovalRpcClient;\nconst c = n17(x as any);'],
+      ["server/e18.ts", "const n18 = toApprovalRpcClient as any;\nconst c = n18(x);"],
+      ["server/e19.ts", "const n19 = toApprovalRpcClient as (v: unknown) => unknown;\nconst c = n19(x);"],
     ];
     for (const f of forms) expect(violations([f]), `${f[0]} alone`).toEqual([f[0]]);
     expect(
