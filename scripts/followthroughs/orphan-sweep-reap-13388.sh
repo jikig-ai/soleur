@@ -29,7 +29,8 @@
 # RETIREMENT: Once #13388 is closed (WORKSPACE_TREE_ORPHAN_SWEEP_REAP=true live on web-1 and web-2,
 # owner_gone=0 verified, and CLO Step 3 destruction note recorded), close the dedicated follow-through
 # tracker and remove its `follow-through` label, delete this file and
-# scripts/followthroughs/orphan-sweep-reap-13388.test.sh, remove the run_suite line from scripts/test-all.sh,
+# scripts/followthroughs/orphan-sweep-reap-13388.test.sh, remove its ALLOW entry from
+# scripts/lint-betterstack-emitter-read.sh, remove the run_suite line from scripts/test-all.sh,
 # regenerate scripts/suite-shard-legs.tsv and scripts/suite-durations.tsv via
 # `python3 scripts/regenerate-shard-manifest.py --incremental --write`, remove the probe reference from
 # knowledge-base/engineering/operations/runbooks/workspace-tree-erasure-reconciler.md, and re-census with
@@ -86,23 +87,34 @@ timeout 60 bash "$QUERY_SH" --since 24h --grep 'workspace_tree_orphan_sweep host
 # Note: Vector may concatenate multiple stdout lines into one journald message (with or without newline),
 # so split lines starting with `workspace_tree_orphan_sweep ` on `\n` and directly after `hash_prefixes=...`,
 # and parse strictly whitespace-delimited tokens up to `hash_prefixes=` (first-key-wins).
+EXPECTED_HOSTS="${ORPHAN_SWEEP_EXPECTED_HOSTS:-web-1,web-2}"
 verdict_json=""
 jq_rc=0
-verdict_json="$(jq -sR '
-  def parse_sweep_lines(msg):
+verdict_json="$(jq -sR --arg hosts "$EXPECTED_HOSTS" '
+  ($hosts | split(",") | map(select(length > 0))) as $expected_hosts
+  | ($expected_hosts | map(. + ":workspaces", . + ":worktree") | sort) as $expected_keys
+  | def parse_sweep_lines(msg):
     [
       (msg | gsub("\r"; "\n") | split("\n")[])
       | select(startswith("workspace_tree_orphan_sweep "))
-      | gsub("(?<hp>hash_prefixes=(?:[0-9a-f,]*|pepper_unset))(?=workspace_tree_orphan_sweep )"; "\(.hp)\n")
-      | split("\n")[]
-      | select(startswith("workspace_tree_orphan_sweep "))
-      | (.[28:] | split(" ")) as $toks
+      | (split("workspace_tree_orphan_sweep ")[1:]) as $parts
+      | reduce range(0; $parts | length) as $idx ({ ok: true, out: [] };
+          if .ok and ($idx == 0 or ($parts[$idx - 1] | test(" hash_prefixes=([0-9a-f,]*|pepper_unset)$"))) then
+            .out += [$parts[$idx]]
+          else
+            .ok = false
+          end
+        )
+      | .out[]
+      | (split(" ")) as $toks
       | reduce $toks[] as $tok ({ obj: {}, done: false };
           if .done then .
           elif ($tok | test("^[a-z_]+=[^[:space:]]*$")) then
-            ($tok | capture("^(?<key>[a-z_]+)=(?<value>.*)$")) as $kv
-            | .obj = (if (.obj | has($kv.key)) then .obj else (.obj + { ($kv.key): $kv.value }) end)
-            | if $kv.key == "hash_prefixes" then .done = true else . end
+            ($tok | index("=")) as $eq
+            | ($tok[:$eq]) as $k
+            | ($tok[$eq+1:]) as $v
+            | .obj = (if (.obj | has($k)) then .obj else (.obj + { ($k): $v }) end)
+            | if $k == "hash_prefixes" then .done = true else . end
           else
             .done = true
           end
@@ -125,7 +137,7 @@ verdict_json="$(jq -sR '
                and (($r.message // "") | type) == "string" then
               .rows += [
                 parse_sweep_lines($r.message)[]
-                | select((.host == "web-1" or .host == "web-2") and (.root == "workspaces" or .root == "worktree"))
+                | select((.host as $h | $expected_hosts | index($h) != null) and (.root == "workspaces" or .root == "worktree"))
                 | . + { dt: (($obj.dt // $r.timestamp // "") | tostring) }
               ]
             else . end
@@ -169,6 +181,7 @@ verdict_json="$(jq -sR '
             report_only_pairs: ($ro_vals | length),
             reap_bad: ($reap_bad | map("\(.host):\(.root)(errors=\(.errors // "?"),reap_failed=\(.reap_failed // "?"),root_proof=\(.root_proof // "?"),paused=\(.paused // "?"),reason=\(.reason // "none"))")),
             reap_clean_keys: ($reap_clean | map("\(.host):\(.root)") | sort),
+            expected_clean_keys: $expected_keys,
             all_keys: ($latest | keys | sort)
           }
         end
@@ -198,6 +211,7 @@ reap_bad_count="$(jq -r '.reap_bad | length' <<<"$verdict_json")"
 reap_pairs="$(jq -r '.reap_pairs' <<<"$verdict_json")"
 report_only_pairs="$(jq -r '.report_only_pairs' <<<"$verdict_json")"
 reap_clean_csv="$(jq -r '.reap_clean_keys | join(",")' <<<"$verdict_json")"
+expected_clean_csv="$(jq -r '.expected_clean_keys | join(",")' <<<"$verdict_json")"
 
 if (( reap_bad_count > 0 )); then
   bad_summary="$(jq -r '.reap_bad | join("; ")' <<<"$verdict_json")"
@@ -210,8 +224,8 @@ if (( reap_pairs == 0 && report_only_pairs > 0 )); then
   exit 5
 fi
 
-if [[ "$reap_clean_csv" == "web-1:workspaces,web-1:worktree,web-2:workspaces,web-2:worktree" ]]; then
-  echo "PASS: all 4 (web-1|web-2) x (workspaces|worktree) pairs are in mode=reap with root_proof=ok, paused=0, owner_gone=0, reap_failed=0, errors=0."
+if [[ -n "$expected_clean_csv" && "$reap_clean_csv" == "$expected_clean_csv" ]]; then
+  echo "PASS: all expected (host x root) pairs (${expected_clean_csv}) are in mode=reap with root_proof=ok, paused=0, owner_gone=0, reap_failed=0, errors=0."
   exit 0
 fi
 

@@ -15,14 +15,6 @@ trap 'rm -rf "$TMP"' EXIT
 PASS=0
 FAIL=0
 
-assert_fixture_dir() {
-  local d="$1"
-  [[ -n "$d" && "$d" == /* && "$d" != "/" && "$d" == "${TMP}"* && -d "$d" ]] || {
-    printf 'FATAL: unsafe fixture dir %q\n' "$d" >&2
-    exit 99
-  }
-}
-
 pass() { PASS=$((PASS + 1)); printf 'PASS: %s\n' "$1"; }
 fail() { FAIL=$((FAIL + 1)); printf 'FAIL: %s\n' "$1" >&2; }
 
@@ -46,7 +38,6 @@ if (( PASS != _p0 + 1 || FAIL != _f0 + 1 )); then
 fi
 PASS=$_p0; FAIL=$_f0
 
-assert_fixture_dir "$TMP"
 STUB="${TMP}/bs-stub.sh"
 cat <<'EOF' > "$STUB"
 #!/usr/bin/env bash
