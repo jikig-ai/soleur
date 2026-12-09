@@ -6,6 +6,12 @@
 # (`fails=$((fails+1))` -> `passes=...`), which is the exact class this repo has
 # shipped twice. VERDICTS is appended to by each helper and the floor asserts a
 # minimum length, so silencing a helper DELETES evidence rather than moving a number.
+#
+# Pins that move together (r13707 P2): MIN_ASSERTIONS moves with every added or
+# removed verdict (set it to the exact total); the grep-q-pipe-guard.test.sh file pin
+# for this suite (`= | 4` counted pipe hits) must NOT move, so new rows use
+# herestrings and `[[ == ]]`, never `| grep`; D11 (the -f reason's opening line) must
+# NOT move — the bracket-hint paragraph is appended after the existing text.
 set -uo pipefail
 
 # Redirect incident telemetry into a sandbox before any case runs. Required of
@@ -19,7 +25,7 @@ set -uo pipefail
 
 HOOK="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/pkill-self-match-guard.sh"
 VERDICTS=()
-MIN_ASSERTIONS=139
+MIN_ASSERTIONS=191
 
 pass() { VERDICTS+=("PASS"); printf '  ok   %s\n' "$1"; }
 fail() { VERDICTS+=("FAIL"); printf '  FAIL %s\n' "$1"; }
@@ -325,6 +331,106 @@ out="$(jq -nc '{tool_name:"Bash", tool_input:{command:"pgrep -af lonelyprocess"}
 grep -q '"permissionDecision"[[:space:]]*:[[:space:]]*"deny"' <<<"$out" \
   && pass "A39 lib absent → -f arm still denies" || fail "A39 lib absent: -f arm did not deny"
 rm -rf "$LIBLESS"
+
+# ---------------------------------------------------------------------------
+# r13707 P2 (plan D1-amend): the -f arm ignores a heredoc BODY only for a CLOSED
+# list of shapes — every `<<` opener a whole quoted delimiter owned by a sink (cat,
+# tee, git commit, gh pr|issue create|comment|edit) with nothing after it but
+# redirections, or the `-m/--body "$(cat <<'X'` value form; bodies end at the FIRST
+# exact terminator; every residue command word allowed; no `>(` `<(` backtick `()`
+# function alias or stray `$`; redirect/tee targets plain and outside .git/.
+# Anything else is the raw-scan deny. Rows F1–F34 (plan §Phase 3 names F1–F20;
+# F21–F34 pin holes and branches found while implementing). Bodies name the
+# flagged spelling.
+# ---------------------------------------------------------------------------
+echo "--- r13707 P2: sink heredoc bodies are prose; everything else still denies ---"
+TAB=$'\t'
+# $1=command; prints the deny reason (empty on allow). jq on both ends, never grep.
+reason_of() {
+  jq -nc --arg c "$1" '{tool_name:"Bash", tool_input:{command:$c}}' | bash "$HOOK" 2>/dev/null \
+    | jq -r '.hookSpecificOutput.permissionDecisionReason // empty' 2>/dev/null || true
+}
+F1="cat > /tmp/n.md <<'EOF'${NL}A note: never run pgrep -f run-registered-suites in a poller.${NL}EOF"
+run_case "F1 cat heredoc body naming the spelling" "$F1" allow
+run_case "F2 git commit -F- heredoc body naming the spelling" \
+  "git commit -F- <<'EOF'${NL}fix: stop using pkill -f in pollers${NL}${NL}The wrapper carries the pattern.${NL}EOF" allow
+F3="grep -rn 'pgrep -f' plugins/soleur/skills/ship/references/"
+run_case "F3 quoted search literal still denies" "$F3" deny
+r="$(reason_of "$F3")"
+[[ "$r" == 'BLOCKED: `pgrep -f`'* && "$r" == *$'\n\nSearching for or writing this text, not running it? Break the token so it no longer matches (a bracket around the flag letter in a grep pattern), or put prose in a quoted heredoc or a `--body-file`.' ]] \
+  && pass "F3 reason keeps its opening line and ends with the bracket-hint paragraph" \
+  || fail "F3 reason lacks the bracket-hint paragraph: ${r: -160}"
+run_case "F4 executed heredoc (bash <<'EOF')" "bash <<'EOF'${NL}pkill -f foo${NL}EOF" deny
+run_case "F5 sink piped into bash" "cat <<'EOF' | bash${NL}pkill -f foo${NL}EOF" deny
+run_case "F6 executed line after a prose heredoc" "${F1}${NL}pkill -f foo" deny
+run_case "F6b second opener partly quoted (every opener judged)" \
+  "${F1}${NL}cat > b <<E'OF'${NL}harmless${NL}EOF${NL}pkill -f n${NL}E=1" deny
+run_case "F6c second opener after a comment (every opener judged)" \
+  "${F1}${NL}cat /dev/null # <<'EOF'${NL}pkill -f n${NL}EOF" deny
+run_case "F7 bracket form the hint teaches" "grep -rn 'pgrep -[f]' plugins/soleur/skills/" allow
+out="$(jq -nc --arg c "$F1" '{tool_name:"Bash", tool_input:{command:$c}}' | PKILL_GUARD_PROSE_BUDGET_S=0 bash "$HOOK" 2>/dev/null || true)"
+[[ "$out" == *'"permissionDecision":"deny"'* ]] \
+  && pass "F8 helper time budget overrun fails closed (F1 denied at budget 0)" \
+  || fail "F8 budget overrun did not deny: ${out:0:80}"
+run_case "F9a opener tail ;"  "cat > f <<'EOF'; pkill -f node${NL}x${NL}EOF" deny
+run_case "F9b opener tail &&" "cat > f <<'EOF' && pkill -f node${NL}x${NL}EOF" deny
+run_case "F9c opener tail |"  "cat > f <<'EOF' | pkill -f node${NL}x${NL}EOF" deny
+run_case "F10 unquoted delimiter expands \$(...)" "cat <<EOF${NL}\$(pkill -f node)${NL}EOF" deny
+run_case "F11 write-then-run" "cat > x.sh <<'EOF'${NL}pkill -f node${NL}EOF${NL}bash x.sh" deny
+F12_BODY="${NL}pkill -f node${NL}EOF"
+run_case "F12a python3 - owns the heredoc" "python3 - <<'EOF'${F12_BODY}" deny
+run_case "F12b sudo bash owns the heredoc" "sudo bash <<'EOF'${F12_BODY}" deny
+run_case "F12c timeout bash owns the heredoc" "timeout 5 bash <<'EOF'${F12_BODY}" deny
+run_case "F12d env bash owns the heredoc" "env bash <<'EOF'${F12_BODY}" deny
+run_case "F12e /bin/bash owns the heredoc" "/bin/bash <<'EOF'${F12_BODY}" deny
+run_case "F12f ./deploy.sh owns the heredoc" "./deploy.sh <<'EOF'${F12_BODY}" deny
+run_case "F13 tee into a process substitution" "tee >(bash) <<'EOF'${F12_BODY}" deny
+run_case "F14 gh pr comment --body-file - heredoc" \
+  "gh pr comment 1 --body-file - <<'EOF'${NL}Use pgrep without the flag; pgrep -f x matches its own wrapper.${NL}EOF" allow
+run_case "F16 \$(cat <<'EOF' ...) as the command word" "\$(cat <<'EOF'${NL}pkill -f node${NL}EOF${NL})" deny
+run_case "F17 pipe to bash across a continuation" "cat <<'EOF' | \\${NL}bash${NL}pkill -f node${NL}EOF" deny
+F18_TAIL="${NL}pkill -f n${NL}EOF"
+run_case "F18a << after a comment is not a heredoc" "cat /dev/null # <<'EOF'${F18_TAIL}" deny
+run_case "F18b << inside a quoted string is not a heredoc" "cat \"x <<'EOF'\"${F18_TAIL}" deny
+F18_PARTIAL="${NL}x${NL}EOF${NL}pkill -f n${NL}E=1"
+run_case "F18c partly quoted delimiter E'OF'" "cat <<E'OF'${F18_PARTIAL}" deny
+run_case "F18d partly quoted delimiter \"E\"OF" "cat <<\"E\"OF${F18_PARTIAL}" deny
+run_case "F18e trailing word after the quoted delimiter" "cat <<'EOF'X${F18_PARTIAL}" deny
+run_case "F18f the FIRST exact terminator ends the body" "cat > f <<'EOF'${NL}x${NL}EOF${F18_TAIL}" deny
+run_case "F19a chmod + ./script after the heredoc" \
+  "cat > s.sh <<'EOF'${NL}pkill -f node${NL}EOF${NL}chmod +x s.sh${NL}./s.sh" deny
+run_case "F19b write a git hook then commit" \
+  "cat > .git/hooks/pre-commit <<'EOF'${NL}pkill -f node${NL}EOF${NL}git commit -m x" deny
+run_case "F19c sink redefined as a function" "cat(){ sh; }; cat <<'EOF'${F12_BODY}" deny
+run_case "F19d gh subcommand outside the sink list" "gh x --body-file - <<'EOF'${F12_BODY}" deny
+run_case "F19e \$ outside the accepted token" "tee f \$(sh) <<'EOF'${F12_BODY}" deny
+run_case "F20 git commit -m \"\$(cat <<'EOF' value form" \
+  "git commit -m \"\$(cat <<'EOF'${NL}docs: why pkill -f self-matches${NL}EOF${NL})\"" allow
+run_case "F21 a quoted string spanning the heredoc lines" \
+  "echo \"${NL}cat <<'EOF'${NL}\"; pkill -f x; echo \"${NL}EOF${NL}echo done\"" deny
+run_case "F22 <<< is a here-string, not a heredoc" "cat <<<'EOF'${F18_TAIL}" deny
+run_case "F23 tee writing a git hook then commit" \
+  "tee .git/hooks/pre-commit <<'EOF'${NL}pkill -f node${NL}EOF${NL}git commit -m x" deny
+run_case "F24 heredoc owner after a separator" "cat /dev/null; bash <<'EOF'${F12_BODY}" deny
+run_case "F25 gh pr create: quoted title, --body value form, flags after the closing )\"" \
+  "gh pr create --title \"fix: self-match\" --body \"\$(cat <<'EOF'${NL}Avoid pgrep -f in pollers.${NL}EOF${NL})\" --base main" allow
+run_case "F26 <<- with tab-indented body and terminator" \
+  "cat > f <<-'EOF'${NL}${TAB}pkill -f x is prose here${NL}${TAB}EOF" allow
+run_case "F27 value form whose closing line runs a command" \
+  "git commit -m \"\$(cat <<'EOF'${NL}x${NL}EOF${NL})\"; pkill -f node" deny
+run_case "F28 tee -a with a >/dev/null redirect (not a tee file)" \
+  "tee -a notes.log >/dev/null <<'EOF'${NL}pgrep -f x is the self-matching spelling${NL}EOF" allow
+run_case "F29 mismatched delimiter quotes" "cat > f <<'EOF\"${NL}pgrep -f x${NL}EOF" deny
+run_case "F30 unterminated body" "cat > f <<'EOF'${NL}pgrep -f x" deny
+run_case "F31 value form: a line between the terminator and )\" runs inside \$(...)" \
+  "git commit -m \"\$(cat <<'EOF'${NL}x${NL}EOF${NL}pkill -f n${NL})\"" deny
+run_case "F32 a comment line before the heredoc" \
+  "# write the note${NL}cat > n.md <<'EOF'${NL}pgrep -f x self-matches${NL}EOF" allow
+run_case "F33 \$( ) in an echo after the heredoc" \
+  "cat > f <<'EOF'${NL}x${NL}EOF${NL}echo \$(pkill -f y)" deny
+F34_BIG="$(printf '%070000d' 0)"
+run_case "F34 a command over 64 kB denies (size cap)" \
+  "cat > f <<'EOF'${NL}${F34_BIG} pgrep -f x${NL}EOF" deny
 
 # Telemetry: the read-only arm emits exactly one ledger line under its own rule
 # id; the -f arm emits none. Asserted as a DELTA against the sandbox ledger the

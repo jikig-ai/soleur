@@ -44,6 +44,42 @@
 #   * a PID captured at spawn (`cmd & pid=$!`) names the process exactly.
 #   * proc.sh list_runs / kill_mine resolve ownership via /proc/<pid>/cwd.
 #
+# Arm 1 and heredoc bodies (r13707 P2, plan D1-amend). Writing ABOUT the spelling
+# (a learning, a commit message, a PR body) is not running it, so a heredoc BODY
+# is ignored — but only for a CLOSED list of command shapes, judged by the
+# self-contained `_pk_heredoc_prose_only` below (it does not use lib/incidents.sh
+# strip_heredocs, whose `(.*?)` capture blanks the rest of the opener line and whose
+# `\2\b` terminator accepts `EOF=1`). All five must hold, else the raw-scan deny:
+#   (1) every line carrying `<<` starts with a sink (`cat`, `tee`,
+#       `git commit`, `gh pr|issue create|comment|edit`) and is either
+#       `SINK … <<'X'` / `<<-"X"` (a WHOLE quoted delimiter, nothing after it but
+#       redirections) or the value form `SINK … -m|--message|-b|--body "$(cat <<'X'`,
+#       whose body is followed by a line starting `)"`; nothing before `<<` but
+#       characters other than `#`, a quote, `\` and `<`, or quoted strings without
+#       `$`, backtick or backslash (so `<<` is never in a comment or a string, and a
+#       second `<<` or a `<<<` here-string cannot match);
+#   (2) a body ends at the FIRST line that is exactly the delimiter (leading tabs
+#       only for `<<-`); an unterminated body denies;
+#   (3) with bodies removed, every simple command starts with `cat`, `tee`, `printf`,
+#       `echo`, `git commit` or `gh pr|issue create|comment|edit` (so `pkill`/`pgrep`,
+#       `bash`, `./x.sh` and any launcher deny); a quote left open at a line end or a
+#       trailing backslash denies;
+#   (4) with bodies removed, no `>(` `<(` backtick `()` `function` `alias` or `$`
+#       (the accepted `"$(cat <<'X'` token is cut first);
+#   (5) every `>` target and `tee` file is `[A-Za-z0-9_./-]+` and not under `.git/`.
+# Any helper error, unset variable (it runs in a subshell), a command over 64 kB or a
+# 2 s budget overrun is the deny — never fail open. PKILL_GUARD_PROSE_BUDGET_S (tests:
+# suite row F8) can only LOWER the budget. Threat model: this guard keeps an agent from
+# killing its own process BY ACCIDENT; it is not a sandbox against an attacker. The
+# accepted shapes are a closed list: a shape outside it is a deny, never a new parser
+# rule. Unlike arm 2 (suite row A17), arm 1 has NO executed-heredoc gap: `bash <<'EOF'`
+# whose body runs the spelling is denied (F4), because arm 1 signals processes. Known
+# false denies, by design: `cd x && cat > f <<'EOF'` (cd is not a sink), a body
+# written by any other command, a residue `$`. Accepted gap: a file written outside
+# .git/ that `git commit` then runs through a custom hooks path (core.hooksPath, husky).
+# Pins that move together: the suite's MIN_ASSERTIONS moves; the grep-q-pipe-guard
+# pin for the suite (`= | 4`) and D11 (the -f reason's first line) must not.
+#
 # ---------------------------------------------------------------------------
 # Detection (arm 2, read-only — #8330):
 #   the -f arm did not fire
@@ -185,8 +221,10 @@
 # a return code).
 #
 # Telemetry: the read-only arm emits rule id `pkill-self-match-guard-readonly`
-# through lib/incidents.sh (fail-soft); the -f arm emits none — its behaviour
-# and reason text are unchanged by #8330 (suite pins the single envelope, D11).
+# through lib/incidents.sh (fail-soft); the -f arm emits none. #8330 left the -f
+# arm unchanged; r13707 P2 changed it twice: the closed heredoc-prose list above and
+# a bracket-hint paragraph appended to its reason (the opening line, which D11 pins
+# as the single envelope's discriminator, is unchanged).
 #
 # Fail-open by construction: any parse failure exits 0 with no decision.
 set -uo pipefail
@@ -216,8 +254,9 @@ CMD="$(printf '%s' "$INPUT" | jq -r '.tool_input.command // empty' 2>/dev/null |
 
 # ---------------------------------------------------------------------------
 # Arm 2 helpers (read-only ps pipeline). Defined before the -f arm so the -f
-# arm's negative path can call readonly_arm; the -f arm's own text below is
-# byte-identical to its pre-#8330 form (plan AC6 diffs the reason string).
+# arm's negative path can call readonly_arm. The -f arm's trigger is unchanged
+# since #8330; r13707 P2 added the heredoc-prose exemption and appended the
+# bracket-hint paragraph to its reason (see the header).
 # ---------------------------------------------------------------------------
 NL=$'\n'
 # Prefix words that can precede `ps` (or a matcher) in a simple command without
@@ -517,13 +556,175 @@ readonly_arm() {
   return 0
 }
 
+# ---------------------------------------------------------------------------
+# Arm 1 heredoc-prose exemption (r13707 P2, D1-amend; conditions (1)-(5) in the
+# header). 0 = every `<<` is a sink-owned quoted heredoc and nothing outside the
+# bodies can run anything but a sink, so the bodies are prose. Any other return —
+# including an error, which the caller's subshell turns into a non-zero rc — is the
+# raw-scan deny.
+# ---------------------------------------------------------------------------
+PK_PROSE_BUDGET_S=2
+PK_TGTS=()
+# $1 = one residue line (bodies removed); $2 = 1 when its first segment continues
+# the sink command of a value form (the text after `)"`). Splits at unquoted `;`
+# `|` `&` `&&` `||`, checks each segment's command words (condition 3) and collects
+# `>` targets and `tee` files into PK_TGTS (condition 5). 1 = refuse.
+# shellcheck disable=SC1003  # '\' is a one-character backslash literal, not an escaped quote
+_pk_walk() {
+  local s="$1" cont="$2" seg="" ch j k n=${#1} i t skip
+  local -a segs=()
+  for (( i = 0; i < n; i++ )); do
+    ch="${s:i:1}"
+    case "$ch" in
+      "'")
+        t="${s:i+1}"; [[ "$t" == *"'"* ]] || return 1      # open quote at line end: refuse
+        t="${t%%\'*}"; seg+="'$t'"; i=$(( i + ${#t} + 1 )) ;;
+      '"')
+        for (( j = i + 1; j < n; j++ )); do
+          [[ "${s:j:1}" == '\' ]] && { j=$(( j + 1 )); continue; }
+          [[ "${s:j:1}" == '"' ]] && break
+        done
+        (( j < n )) || return 1
+        seg+="${s:i:j-i+1}"; i=$j ;;
+      '\')
+        (( i + 1 < n )) || return 1                          # trailing backslash joins lines: refuse
+        seg+="${s:i:2}"; i=$(( i + 1 )) ;;
+      '#')
+        if [[ -z "$seg" || "$seg" =~ [[:space:]]$ ]]; then break; fi   # a comment to the line end
+        seg+="#" ;;
+      ';') segs+=("$seg"); seg="" ;;
+      '|')
+        segs+=("$seg"); seg=""
+        [[ "${s:i+1:1}" == "|" || "${s:i+1:1}" == "&" ]] && i=$(( i + 1 )) ;;
+      '&')
+        if [[ "${s:i+1:1}" == ">" ]]; then seg+="&"
+        else segs+=("$seg"); seg=""; [[ "${s:i+1:1}" == "&" ]] && i=$(( i + 1 )); fi ;;
+      '>')
+        seg+=">"; j=$(( i + 1 ))
+        [[ "${s:j:1}" == ">" || "${s:j:1}" == "|" ]] && { seg+="${s:j:1}"; j=$(( j + 1 )); }
+        while [[ "${s:j:1}" == " " || "${s:j:1}" == "$TAB_CH" ]]; do seg+="${s:j:1}"; j=$(( j + 1 )); done
+        if [[ "${s:j:1}" == "&" ]]; then                     # fd duplication: >&2, 2>&1
+          k=$(( j + 1 ))
+          while [[ "${s:k:1}" =~ ^[0-9-]$ ]]; do k=$(( k + 1 )); done
+          (( k > j + 1 )) || return 1
+        else
+          for (( k = j; k < n; k++ )); do
+            case "${s:k:1}" in [[:space:]]|';'|'|'|'&'|'<'|'>'|'('|')') break ;; "'"|'"'|'`'|'\') return 1 ;; esac
+          done                                               # a quoted or escaped target: refuse
+          PK_TGTS+=("${s:j:k-j}")
+        fi
+        seg+="${s:j:k-j}"; i=$(( k - 1 )) ;;
+      *) seg+="$ch" ;;
+    esac
+  done
+  segs+=("$seg")
+  local -a w=()
+  for (( i = 0; i < ${#segs[@]}; i++ )); do
+    read -ra w <<<"${segs[i]}"
+    (( ${#w[@]} )) || continue
+    (( i == 0 && cont )) && continue
+    case "${w[0]}" in
+      cat|printf|echo) ;;
+      tee)                                                   # file operands; redirections were collected above
+        skip=0
+        for t in "${w[@]:1}"; do
+          if (( skip )); then skip=0; continue; fi
+          if [[ "$t" =~ ^[0-9\&]*\>\>?\|?$ ]]; then skip=1; continue; fi
+          [[ "$t" == -* || "$t" =~ ^[0-9\&]*\> ]] || PK_TGTS+=("$t")
+        done ;;
+      git) [[ "${w[1]:-}" == commit ]] || return 1 ;;
+      gh)  [[ "${w[1]:-}" =~ ^(pr|issue)$ && "${w[2]:-}" =~ ^(create|comment|edit)$ ]] || return 1 ;;
+      *)   return 1 ;;
+    esac
+  done
+  return 0
+}
+
+_pk_heredoc_prose_only() {
+  local cmd="$1" LC_ALL=C budget="$PK_PROSE_BUDGET_S" t0=$SECONDS
+  local TAB_CH=$'\t'
+  if [[ "${PKILL_GUARD_PROSE_BUDGET_S:-}" =~ ^[0-9]+$ ]] && (( PKILL_GUARD_PROSE_BUDGET_S < budget )); then
+    budget=$PKILL_GUARD_PROSE_BUDGET_S
+  fi
+  (( ${#cmd} <= 65536 )) || return 1
+  local sink='(cat|tee|git[[:space:]]+commit|gh[[:space:]]+(pr|issue)[[:space:]]+(create|comment|edit))'
+  # Before `<<`: a char that is not `#`, a quote, a backslash or `<`; or a quoted
+  # string with no `$`, backtick or backslash in it (so `<<` is never inside one).
+  local unit="([^#'\"\\<]|'[^']*'|\"[^\"\$\`\\]*\")"
+  local redir="[[:space:]]+([0-9&]?>>?[[:space:]]*[^][:space:]'\"|;&<>()]+|[0-9]?>&[0-9-])"
+  local op_re="^[[:space:]]*${sink}${unit}*<<-?['\"][A-Za-z0-9_]+['\"](${redir})*[[:space:]]*\$"
+  local val_re="^[[:space:]]*${sink}${unit}*[[:space:]](-m|--message|-b|--body)[[:space:]]+\"\\\$\\(cat[[:space:]]+<<-?['\"][A-Za-z0-9_]+['\"][[:space:]]*\$"
+  local tok_re="<<(-?)(['\"])([A-Za-z0-9_]+)(['\"])"
+  local meta_re="(>\\(|<\\(|\`|\\(\\)|\\\$|(^|[^A-Za-z0-9_])(function|alias)([^A-Za-z0-9_]|\$))"
+  local -a lines=() pieces=() conts=()
+  local i=0 n line form dash delim found rc t joined=""
+  mapfile -t lines <<<"$cmd"
+  n=${#lines[@]}
+  while (( i < n )); do
+    (( SECONDS - t0 < budget )) || return 1
+    line="${lines[i]}"
+    if [[ "$line" != *"<<"* ]]; then pieces+=("$line"); conts+=(0); i=$(( i + 1 )); continue; fi
+    # (1) opener shape — a sink, a whole quoted delimiter. `unit` and the redirection
+    # targets exclude `<`, so a second `<<` (or a `<<<` here-string) cannot match.
+    if [[ "$line" =~ $op_re ]]; then form=h
+    elif [[ "$line" =~ $val_re ]]; then form=v
+    else return 1; fi
+    [[ "$line" =~ $tok_re ]] || return 1
+    [[ "${BASH_REMATCH[2]}" == "${BASH_REMATCH[4]}" ]] || return 1
+    dash="${BASH_REMATCH[1]}"; delim="${BASH_REMATCH[3]}"
+    if [[ "$form" == h ]]; then pieces+=("${line/"${BASH_REMATCH[0]}"/ }")
+    else pieces+=("${line%\"\$(cat*}"); fi
+    conts+=(0)
+    # (2) the body ends at the FIRST exact terminator.
+    found=0; i=$(( i + 1 ))
+    while (( i < n )); do
+      (( SECONDS - t0 < budget )) || return 1
+      line="${lines[i]}"
+      if [[ -n "$dash" ]]; then while [[ "$line" == "$TAB_CH"* ]]; do line="${line:1}"; done; fi
+      if [[ "$line" == "$delim" ]]; then found=1; break; fi
+      i=$(( i + 1 ))
+    done
+    (( found )) || return 1
+    i=$(( i + 1 ))
+    if [[ "$form" == v ]]; then
+      (( i < n )) || return 1
+      [[ "${lines[i]}" == ')"'* ]] || return 1
+      pieces+=("${lines[i]#')"'}"); conts+=(1); i=$(( i + 1 ))
+    fi
+  done
+  # (3) residue command words (+ target collection for (5)).
+  PK_TGTS=()
+  for i in "${!pieces[@]}"; do
+    (( SECONDS - t0 < budget )) || return 1
+    joined+="${pieces[i]}"$'\n'
+    _pk_walk "${pieces[i]}" "${conts[i]}" || return 1
+  done
+  # (4) metacharacters on the residue. rc 1 is "no match"; rc 2 (a regex error) refuses.
+  [[ "$joined" =~ $meta_re ]]; rc=$?
+  (( rc == 1 )) || return 1
+  # (5) redirect and tee targets.
+  for t in ${PK_TGTS[@]+"${PK_TGTS[@]}"}; do
+    [[ "$t" =~ ^[A-Za-z0-9_./-]+$ ]] || return 1
+    # A glob, not a `(^|/)…` regex: boundary-prefix.test.sh censuses that shape as a gate site.
+    [[ "/$t/" == */.git/* ]] && return 1
+  done
+  return 0
+}
+
 # Does the command use pkill/pgrep with -f? Match the flag in any bundled form
 # (-f, -af, -fl) and as a separate token.
 # HERESTRING, deliberately (#6992 / #7024, enforced by
 # .claude/hooks/grep-q-pipe-guard.test.sh). `grep -q` exits on its first match,
 # so a piped producer can die on SIGPIPE — and in a policy gate that reads as
 # "no match", i.e. fail-OPEN. A herestring has no producer to kill.
-if ! grep -qE "\b(pkill|pgrep)\b[^|;&]*[[:space:]]-[a-zA-Z]*f" <<<"$CMD" 2>/dev/null; then
+# The raw scan is the fast path; only a match that carries `<<` asks the helper,
+# in a subshell so an unset variable or any other error is a non-zero rc (deny).
+PK_F=0
+if grep -qE "\b(pkill|pgrep)\b[^|;&]*[[:space:]]-[a-zA-Z]*f" <<<"$CMD" 2>/dev/null; then
+  PK_F=1
+  if [[ "$CMD" =~ \<\< ]] && ( _pk_heredoc_prose_only "$CMD" ) 2>/dev/null; then PK_F=0; fi
+fi
+if (( ! PK_F )); then
   # Arm 2 (#8330): the read-only spelling. Runs ONLY on the -f arm's negative
   # path, so a command carrying both spellings yields exactly one envelope.
   if readonly_arm; then exit 0; fi
@@ -571,7 +772,9 @@ Use one of:
   kill_mine                 # only this worktree's own runs (ownership via /proc/<pid>/cwd)
 
   cmd & pid=\$!; kill \"\$pid\"    # a captured PID names the process exactly
-  ${TOOL_USED} <name>                 # without -f, matches the process NAME only"
+  ${TOOL_USED} <name>                 # without -f, matches the process NAME only
+
+Searching for or writing this text, not running it? Break the token so it no longer matches (a bracket around the flag letter in a grep pattern), or put prose in a quoted heredoc or a \`--body-file\`."
 
 jq -nc --arg r "$reason" \
   '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: $r}}' 2>/dev/null
