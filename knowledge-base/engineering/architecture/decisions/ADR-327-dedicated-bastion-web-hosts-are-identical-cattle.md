@@ -686,11 +686,12 @@ This amends the fix-round-2 entries "C2's scope" and "The sweep's contract" abov
   `shell:` that mentions terraform is a violation.
 - **The sweep's class rulings (amended fix round 5).** The rulings above stand as written for round 4; round 5 changes
   three. (2) Status functions are matched case-insensitively, as the runner matches them (`Always()` is `always()`), in
-  ruling 1, ruling 2 and DR-1 alike. (4) is reversed: every apply is a site unless its directory is a committed
+  ruling 2 and DR-1 (ruling 1 matches no status function). (4) is reversed: every apply is a site unless its directory is a committed
   terraform root other than `apps/web-platform/infra`, named on an explicit list in the sweep (derived from the tree:
   every directory whose `*.tf` declares a backend; a test row recomputes it and fails on drift), and that directory is
   certain. A step that sets `CDPATH`, makes a symbolic link, or copies a directory (`cp -r`/`-a`, `rsync`) makes it
-  uncertain, since each gives this root a second name. (6) is new: each command is read after shell quote removal
+  uncertain, since each gives this root a second name. That check is per step and on literal spellings: a second name
+  made in an earlier step, or spelled otherwise, is residual R3 in the sweep header (#13764). (6) is new: each command is read after shell quote removal
   (`terraform "apply"`, `ap""ply`, `\apply`, `"terraform" apply`); an apply seen only after quote removal is a
   violation, and a command naming terraform that cannot be split into words is an unreadable apply. The full text is
   in the sweep's header in `tests/scripts/test-jump-holder-gate.sh`.

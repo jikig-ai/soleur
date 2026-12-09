@@ -209,3 +209,22 @@ doppler and curl in every gate run.
 
 After round 5: one verifier seat; anything further in the sweep becomes a named residual on a tracking issue, with no
 further review rounds on this PR (owner's ruling).
+
+## Verification pass after fix round 5 2026-12-09 (one seat on bed160f1db..a207e18081)
+
+F1, F3 and F4 close for every reported shape; F2 closes for the three reported shapes only (correction to the F2 row
+above: the class stays open across steps and in other spellings, residual R3). Real tree unchanged: 24 sites, 0
+violations, OTHER_ROOTS recomputed and matching. Per the owner's ruling the sweep shapes below are recorded, not
+fixed: residual R3 in the sweep header, tracked on #13764. The text that overstated the code was corrected (prose and
+comments only, no code change).
+
+| # | Sev | Residual (fails open in a synthetic workflow; none in the tree) | Disposition |
+|---|-----|-----------------|-------------|
+| G1 | P2 | a redirection between the command word and apply | R3, #13764 |
+| G2 | P2 | `\<newline>` inside a word joined with a space | R3, #13764 |
+| G3 | P2 | ruling 4 uncertainty per step and literal: `$GITHUB_ENV` CDPATH, ln/mv in an earlier step, `ln --sym`, `cp --recur`, `CDP""ATH` | R3, #13764 |
+| G4 | P3 | eval words with nested quoting and no whitespace | R3, #13764 |
+| G5 | P3 | computed subcommand behind nice/sudo | R3, #13764 |
+| G6 | P3 | `terraform${IFS}apply` | R3, #13764 |
+| G7 | P3 | the R2 amendment filed shell divergences under "another language" | fixed: R2 amendment removed, R3 lists them |
+| G8 | P3 | "ruling 1 matches status functions case-insensitively" (header, ADR-327); ADR omitted per-step scope | fixed (text) |

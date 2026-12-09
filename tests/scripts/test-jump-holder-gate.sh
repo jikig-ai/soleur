@@ -179,7 +179,8 @@ BOUND_EXACT = re.compile(r"""ci_key_rotation_bound\s+("[^"]*"|'[^']*'|[^\s;|&)"'
 #      only after quote removal is a violation wherever its directory is (spell it unquoted), unless the line is a pure
 #      message by ruling 3's test. A command shlex cannot split, or one using $'...' or $"..." quoting, that names
 #      terraform or tofu is an unreadable apply (a violation). Heredoc bodies that ruling 3 reads as code get the same reading.
-#   (Rulings 1, 2 and DR-1 match status functions case-insensitively, as the runner does: fix round 5, security P3.)
+#   (Ruling 2 and DR-1 match status functions case-insensitively, as the runner does: fix round 5, security P3. Ruling 1
+#   matches no status function; its dependency regex stays case-sensitive, which fails closed.)
 # Residuals, stated (verification pass 2026-12-09; a later shape inside one is recorded as "covered by R<n>"):
 #   R1. The blocking shapes say how a gate or bound line is written, not whether it is reached. A gate or bound inside an
 #       `if` branch, a function never called, a pipeline without pipefail (`{ gate || exit 1; } | tee log`), a subshell
@@ -189,8 +190,14 @@ BOUND_EXACT = re.compile(r"""ci_key_rotation_bound\s+("[^"]*"|'[^']*'|[^\s;|&)"'
 #   R2. Quoted text handed to another language's interpreter (`python3 -c 'os.system(...)'`, `node -e`, `perl -e`) is
 #       read as code only through rulings 3 and 6 (its command word is not echo or printf; its words are dequoted by the
 #       shell's rules, not that language's); an apply that language composes from parts is outside the contract. The
-#       evaluator list is the shell's own. (Amended fix round 5: ruling 6 reads quoting by shlex's posix grammar; a
-#       spelling shlex reads differently from bash, other than $'...' and $"..." which are refused, is covered by R2.)
+#       evaluator list is the shell's own.
+#   R3. Known divergences between this reader and bash that fail OPEN (verification pass after fix round 5; tracked on
+#       #13764, not covered by R1 or R2): a redirection word between the command word and apply (`terraform 2>/dev/null
+#       apply`); a `\<newline>` continuation inside a word (joined here with a space, by bash without one); words after
+#       eval that carry nested quoting without whitespace (`eval terraform '"apply"'`); a computed subcommand behind a
+#       wrapper (`nice terraform "${SUB:-apply}"`); `terraform${IFS}apply`; and ruling 4's uncertainty, which is judged per
+#       step on literal spellings, so a second name for this root made in an earlier step (`$GITHUB_ENV` CDPATH, `ln`,
+#       `mv`) or spelled otherwise (`ln --sym`, `cp --recur`, `CDP""ATH`) is not seen.
 # (An absolute path such as /usr/local/bin/terraform needs no prefix group: the lookbehind already admits a "/" before the name.)
 APPLYISH = re.compile(r"""(?P<kw>(?<![\w-])(?:terraform|tofu)\b|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"?)(?:\s+-[^\s;|&]*)*\s+(?P<a>apply)\b""")
 # Ruling 3: an evaluator word, bare, quoted ("bash"), backslashed (\bash), or a variable run with -c ($SHELL -c).
