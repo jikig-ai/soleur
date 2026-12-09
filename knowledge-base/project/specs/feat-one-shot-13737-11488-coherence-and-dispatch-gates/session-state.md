@@ -31,3 +31,11 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan; CTO, learnings-researcher, 
 ## Run Health
 
 run_health_dir: .soleur/runs/feat-one-shot-13737-11488-coherence-and-dispatch-gates-20261209T120447Z
+
+## Work Phase (2026-12-09)
+- Status: complete. Commits 51bafccd4e..e0ca72ee25 pushed; PR #13826 body filled (draft).
+- Follow-up filed: #13829 (contract limits + bridge residuals). #6712 scoping comment posted. Watermark deferral NOT filed (cut, CONCUR).
+- Local affected battery: NOT run. Operator chose "Let CI gate it" (2026-12-09).
+- Mutation battery: G1-G10, P1-P8 all caught (G8 re-run after a mutant-regex fix); bridge M/H rows in-suite.
+- Plan deviations recorded in the plan: bridge reached list has 4 members; TF_* allow-set admits TF_STATE_AWS_{ACCESS_KEY_ID,SECRET_ACCESS_KEY}.
+- Compactions this session: 4 — recommend a fresh session in the final resume prompt.
