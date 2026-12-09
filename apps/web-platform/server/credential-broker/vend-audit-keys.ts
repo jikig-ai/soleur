@@ -61,7 +61,8 @@ export const VEND_RPC_CODES = [
 /**
  * The interceptor's structural and gate subreasons (#11637 PR-3b1, F84, F85, F90, F95-F97): host binding and spelling, the
  * override header, content type and encoding, a repository outside the session allowlist, the latch's `flag-off` / `web-off`,
- * the credential stand-in outside the Authorization header, framing and a non-canonical request-target.
+ * the credential stand-in outside the Authorization header, framing and a non-canonical request-target; and a web-access read
+ * that failed (`approval-unavailable` / `web-read-failed`: denied without latching, F85; conformance row 26).
  */
 export const VEND_INTERCEPT_SUBREASONS = [
   "host-mismatch",
@@ -75,6 +76,7 @@ export const VEND_INTERCEPT_SUBREASONS = [
   "placeholder-position",
   "framing",
   "request-target",
+  "web-read-failed",
 ] as const;
 /** The vend create's refusals that mean the call itself was wrong, never the store: `binding-invalid` / `create-refused:<code>` (CTO F58). */
 export const VEND_CREATE_REFUSED_CODES = ["22023", "42501", "P0001"] as const;

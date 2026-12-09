@@ -140,7 +140,7 @@ describe("the allowlist", () => {
 describe("the PR-3b1 widening of the closed sets", () => {
   const INTERCEPT_SUBREASONS = [
     "host-mismatch", "host-spelling", "method-override", "content-type", "encoding", "outside-allowlist",
-    "flag-off", "web-off", "placeholder-position", "framing", "request-target",
+    "flag-off", "web-off", "placeholder-position", "framing", "request-target", "web-read-failed",
   ];
 
   it("exports exactly the interceptor's subreasons", () => {
@@ -236,9 +236,17 @@ describe("one emitter", () => {
   const emits = (src: string) => /\blogger\b|\bSentry\b|@sentry\/|console\.|observability/.test(stripComments(src));
   it("no other file in server/credential-broker/ logs or captures", () => {
     const files = readdirSync(DIR, { recursive: true }).map(String).filter((f) => f.endsWith(".ts"));
+    // PR-3b1 (#11637) adds the interceptor and its pure leaves; none of them logs or captures (the second assertion).
     expect(files.sort()).toEqual([
+      "classify.ts",
+      "egress-policy.ts",
+      "fast-forward.ts",
       "flag.ts",
       "inject-hosts.ts",
+      "intercept-contract.ts",
+      "intercept.ts",
+      "receive-pack.ts",
+      "session-scope.ts",
       "vend-agent-text.ts",
       "vend-audit-keys.ts",
       "vend-audit.ts",

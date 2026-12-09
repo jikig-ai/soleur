@@ -8,7 +8,8 @@
  *                                  in `Content-Type` (merged duplicates). Body cap, framing and the credential stand-in are
  *                                  `intercept.ts`'s
  *   step 5    `classifyRequest`    GraphQL, the allowlist, the per-host templates, AC-B14, the class-keyed encoding check
- *                                  (F97), AC-L7 discovery, the receive-pack command section
+ *                                  (F97), AC-L7 discovery, the receive-pack body through `receive-pack.ts` (F101) and the
+ *                                  `fast_forward` push-option refusal (F100)
  *
  * A read is a method byte-equal to `GET` or `HEAD` matching a read template; every other method takes the write path. Every
  * refusal's reason is a `VEND_REASONS` member and its subreason a `VEND_INTERCEPT_SUBREASONS` one.
@@ -17,6 +18,7 @@ import { createHash } from "node:crypto";
 import { crc32, inflateRawSync } from "node:zlib";
 import type { CarrierCapabilities, InterceptedRequest } from "./intercept-contract";
 import { decodePercent, matchPolicy, normalizeHost, parseRequestTarget, type PolicyRoute, type RequestTarget } from "./egress-policy";
+import { parseReceivePackRequest, type ReceivePackRequest } from "./receive-pack";
 import type { GithubInjectHost } from "./inject-hosts";
 import type { VEND_INTERCEPT_SUBREASONS, VendReason } from "./vend-audit-keys";
 import { VEND_BODY_CAP_BYTES } from "./vend-limits";
@@ -112,7 +114,7 @@ export function structuralRefusal(req: Pick<InterceptedRequest, "requestTarget" 
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
-// Bodies: gzip and the receive-pack command section (F97, rows 9, 20, 44)
+// Bodies: gzip and the receive-pack push options (F97, F100, F101, rows 9, 20, 22, 44)
 // ---------------------------------------------------------------------------------------------------------------------------
 
 /** A view (never a copy-typed Buffer), so a decoded and an identity body compare equal. */
@@ -154,77 +156,16 @@ export function decodeGzipMember(body: Uint8Array, limit: number): { ok: true; b
   return { ok: true, bytes: view(out.buffer) };
 }
 
-export interface RefUpdate {
-  ref: string;
-  old: string;
-  new: string;
-}
-
-/** The receive-pack request's command section (F86: read from the bytes only), and the pack that follows it. */
-export interface ParsedReceivePack {
-  updates: RefUpdate[];
-  /** In the order sent; canonicalizeVendAction sorts them and refuses a duplicate. */
-  capabilities: string[];
-  /** In the order sent, when `push-options` was negotiated. Reported as sent: nothing here interprets an option. */
-  pushOptions: string[];
-  /** The bytes after the command section (and push options): the packfile, empty for a delete-only push. */
-  pack: Uint8Array;
-}
-
-const OID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
-const COMMAND = /^(\S+) (\S+) (refs\/\S+)$/;
-
 /**
- * Parses the pkt-line command section of a decoded receive-pack body, or returns null (deny `invalid-action`). Stricter than
- * git: the 4 length digits must be lowercase hex; `0001`-`0004` are refused; a first line starting `push-cert` (a signed push)
- * is refused; old and new must be full shas of one length; at least one update is required; push options must end with a
- * flush. Shallow lines before the first command are skipped.
+ * Whether a push option is named `fast_forward` (F100): the name is the text before the first `=` (the whole option when
+ * bare), trimmed, compared case-insensitively with `-` read as `_`. Any value, or none. `fast_forward` is computed by the
+ * server from the pack (`fast-forward.ts`, F86) and shown on the card; an agent-supplied option of that name would put a
+ * second, agent-chosen fast-forward claim on the card, so the push is refused rather than hashed or stripped.
  */
-export function parseReceivePack(body: Uint8Array): ParsedReceivePack | null {
-  const buf = Buffer.from(body.buffer, body.byteOffset, body.byteLength);
-  let off = 0;
-  /** A line without its one trailing LF, or null for a flush; throws on anything else. */
-  const readPkt = (): string | null => {
-    if (off + 4 > buf.length) throw new Error("truncated");
-    const hex = buf.toString("latin1", off, off + 4);
-    if (!/^[0-9a-f]{4}$/.test(hex)) throw new Error("bad length");
-    const len = parseInt(hex, 16);
-    if (len === 0) {
-      off += 4;
-      return null;
-    }
-    if (len <= 4 || off + len > buf.length) throw new Error("bad length");
-    const line = buf.toString("latin1", off + 4, off + len);
-    off += len;
-    return line.endsWith("\n") ? line.slice(0, -1) : line;
-  };
-  try {
-    const updates: RefUpdate[] = [];
-    let capabilities: string[] = [];
-    for (let first = true; ; first = false) {
-      let line = readPkt();
-      if (line === null) break;
-      if (first && line.startsWith("push-cert")) return null;
-      if (updates.length === 0 && /^shallow [0-9a-f]{40}(?:[0-9a-f]{24})?$/.test(line)) continue;
-      const nul = line.indexOf("\0");
-      if (nul !== -1) {
-        if (updates.length !== 0) return null;
-        capabilities = line.slice(nul + 1).split(" ").filter((c) => c !== "");
-        line = line.slice(0, nul);
-      }
-      const m = COMMAND.exec(line);
-      if (!m || !OID.test(m[1]) || !OID.test(m[2]) || m[1].length !== m[2].length) return null;
-      updates.push({ old: m[1], new: m[2], ref: m[3] });
-    }
-    if (updates.length === 0) return null;
-    const pushOptions: string[] = [];
-    if (capabilities.some((c) => /^push-options(?:=|$)/.test(c))) {
-      for (let line = readPkt(); line !== null; line = readPkt()) pushOptions.push(line);
-    }
-    return { updates, capabilities, pushOptions, pack: view(body, off) };
-  } catch {
-    return null;
-  }
+export function isFastForwardPushOption(option: string): boolean {
+  const eq = option.indexOf("=");
+  const name = (eq === -1 ? option : option.slice(0, eq)).trim().toLowerCase().replace(/-/g, "_");
+  return name === "fast_forward";
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -258,10 +199,12 @@ export type Classification =
   /** A REST write for `decideVend` / `createVend`: kind `rest`, these fields, `bodyBytes` for the create's cap check. */
   | { outcome: "write"; class: "rest"; repository: string; fields: RestFields; bodyBytes: number }
   /**
-   * A git push for `decideVend` / `createVend` (method POST, kind `git-push`). The interceptor builds the fields from `push`
-   * and `fast-forward.ts` (F86): `{repository, updates (+ fast_forward), capabilities, push_options}`.
+   * A git push for `decideVend` / `createVend` (method POST, kind `git-push`), parsed by `receive-pack.ts`'s
+   * `parseReceivePackRequest`, the one parser (F101), with at least one update and no `fast_forward` push option (F100). The
+   * interceptor builds the fields from `push` and `fast-forward.ts` (F86): `{repository, updates (+ fast_forward),
+   * capabilities, push_options}`.
    */
-  | { outcome: "write"; class: "git-push"; repository: string; push: ParsedReceivePack }
+  | { outcome: "write"; class: "git-push"; repository: string; push: ReceivePackRequest }
   | {
       outcome: "deny";
       class: AuditClass;
@@ -341,8 +284,12 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
         if (!d.ok) return d.tooLarge ? deny(cls, "body-too-large") : deny(cls, "invalid-action", "encoding");
         decoded = d.bytes;
       }
-      const push = parseReceivePack(decoded);
-      return push === null ? deny(cls, "invalid-action") : { outcome: "write", class: "git-push", repository, push };
+      // The one parser (F101): any parse failure, or a body with no ref update (a gzipped `0000`), is invalid-action.
+      const parsed = parseReceivePackRequest(decoded);
+      if (!parsed.ok || parsed.request.updates.length === 0) return deny(cls, "invalid-action");
+      // F100: an agent-supplied fast_forward push option is refused, never hashed as sent, dropped or stripped.
+      if (parsed.request.pushOptions.some(isFastForwardPushOption)) return deny(cls, "invalid-action");
+      return { outcome: "write", class: "git-push", repository, push: parsed.request };
     }
     case "rest-write": {
       if (!isJsonContentType(input.headers)) return deny(cls, "invalid-action", "content-type");

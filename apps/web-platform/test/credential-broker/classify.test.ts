@@ -10,10 +10,10 @@ import {
   type ClassifyInput,
   decodeGzipMember,
   headerValues,
+  isFastForwardPushOption,
   isMethodOverrideQuery,
   METHOD_OVERRIDE_HEADERS,
   normalizeHeaderName,
-  parseReceivePack,
   STRIPPED_HEADERS,
   structuralRefusal,
 } from "@/server/credential-broker/classify";
@@ -417,6 +417,8 @@ describe("classifyRequest: git push (rows 9, 20, 22, 44)", () => {
         updates: [{ ref: "refs/heads/feat-0", old: SHA("a"), new: SHA("b") }],
         capabilities: ["report-status", "side-band-64k"],
         pushOptions: [],
+        shallow: [],
+        objectFormat: "sha1",
         pack: enc(PACK),
       },
     });
@@ -428,9 +430,24 @@ describe("classifyRequest: git push (rows 9, 20, 22, 44)", () => {
     expect(gz).toEqual(plain);
   });
 
-  it("push options are read when negotiated; a fast_forward option is reported as sent, never interpreted (F86)", () => {
-    const r = post(enc(pushBody({ caps: "report-status push-options", options: ["fast_forward=yes", "ci.skip"] })));
-    expect(r).toMatchObject({ class: "git-push", push: { pushOptions: ["fast_forward=yes", "ci.skip"], capabilities: ["report-status", "push-options"], pack: enc(PACK) } });
+  it("push options are read when negotiated and reported as sent", () => {
+    const r = post(enc(pushBody({ caps: "report-status push-options", options: ["ci.skip", "fast_forwarded=yes", "x=fast_forward"] })));
+    expect(r).toMatchObject({
+      class: "git-push",
+      push: { pushOptions: ["ci.skip", "fast_forwarded=yes", "x=fast_forward"], capabilities: ["report-status", "push-options"], pack: enc(PACK) },
+    });
+  });
+
+  it.each([["fast_forward=yes"], ["fast_forward=no"], ["FAST-FORWARD=yes"], ["fast_forward"], ["Fast-Forward="], [" fast_forward =yes"]])(
+    "a push carrying the push option %j is invalid-action (F100)",
+    (opt) => {
+      expect(post(enc(pushBody({ caps: "report-status push-options", options: ["ci.skip", opt] })))).toEqual({ ...deny("invalid-action"), class: "git-push" });
+    },
+  );
+
+  it("isFastForwardPushOption reads the name before `=`, case-insensitively, `-` as `_` (F100)", () => {
+    for (const o of ["fast_forward", "fast_forward=yes", "FAST_FORWARD=unknown", "fast-forward=no", "Fast-Forward"]) expect(isFastForwardPushOption(o), o).toBe(true);
+    for (const o of ["fast_forwarded", "fastforward=yes", "ci.skip", "x=fast_forward", "fast_forward.x=1"]) expect(isFastForwardPushOption(o), o).toBe(false);
   });
 
   it("several updates are all parsed", () => {
@@ -484,8 +501,8 @@ describe("classifyRequest: git push (rows 9, 20, 22, 44)", () => {
   });
 
   it("a gzip body decoding past the cap is body-too-large (row 20); exactly the cap is not", () => {
-    // A synthesized body: one update, then filler to the length wanted.
-    const head = pushBody().slice(0, -PACK.length);
+    // A synthesized body: one update and a pack header, then filler to the length wanted (receive-pack.ts checks the header only).
+    const head = pushBody().slice(0, -PACK.length) + PACK.slice(0, 12);
     const over = Buffer.concat([Buffer.from(head, "latin1"), Buffer.alloc(VEND_BODY_CAP_BYTES + 1 - head.length, 0x41)]);
     const at = over.subarray(0, VEND_BODY_CAP_BYTES);
     expect(post(new Uint8Array(gzipSync(over)), [["Content-Encoding", "gzip"]])).toEqual({ ...deny("body-too-large"), class: "git-push" });
@@ -516,23 +533,6 @@ describe("classifyRequest: git push (rows 9, 20, 22, 44)", () => {
     ["push options unterminated", () => pkt(`${SHA("a")} ${SHA("b")} refs/heads/x\0push-options\n`) + "0000" + pkt("opt\n")],
   ])("a receive-pack body with %s is invalid-action", (_n, make) => {
     expect(post(enc(make()))).toEqual({ ...deny("invalid-action"), class: "git-push" });
-  });
-});
-
-describe("parseReceivePack", () => {
-  it("skips shallow lines before the first command and keeps the pack bytes", () => {
-    const body = pkt(`shallow ${SHA("c")}\n`) + pkt(`${SHA("a")} ${SHA("b")} refs/heads/x\0report-status\n`) + "0000" + PACK;
-    expect(parseReceivePack(enc(body))).toEqual({
-      updates: [{ ref: "refs/heads/x", old: SHA("a"), new: SHA("b") }],
-      capabilities: ["report-status"],
-      pushOptions: [],
-      pack: enc(PACK),
-    });
-  });
-
-  it("a delete has no pack", () => {
-    const body = pkt(`${SHA("a")} ${SHA("0")} refs/heads/x\0report-status delete-refs\n`) + "0000";
-    expect(parseReceivePack(enc(body))).toMatchObject({ updates: [{ new: SHA("0") }], pack: EMPTY });
   });
 });
 

@@ -158,3 +158,33 @@ describe("parseReceivePackRequest", () => {
     expect(errorOf(pkt(`${A} ${B} refs/heads/main\0 report-status`))).toBe("truncated");
   });
 });
+
+// Moved from classify.test.ts when classify.ts dropped its own parser (F101): receive-pack.ts is the only one.
+describe("parseReceivePackRequest: cases moved from classify.test.ts (F101)", () => {
+  const SHA = (c: string) => c.repeat(40);
+  const PACK = Buffer.from("PACK\x00\x00\x00\x02\x00\x00\x00\x00synthesized", "latin1");
+
+  it("collects shallow lines before the first command and keeps the pack bytes", () => {
+    const body = Buffer.concat([pkt(`shallow ${SHA("c")}\n`), pkt(`${SHA("a")} ${SHA("b")} refs/heads/x\0report-status\n`), FLUSH, PACK]);
+    const r = parseReceivePackRequest(body);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    const { pack, ...rest } = r.request;
+    expect(rest).toEqual({
+      updates: [{ ref: "refs/heads/x", old: SHA("a"), new: SHA("b") }],
+      capabilities: ["report-status"],
+      pushOptions: [],
+      shallow: [SHA("c")],
+      objectFormat: "sha1",
+    });
+    expect(pack !== null && Buffer.from(pack).equals(PACK)).toBe(true);
+  });
+
+  it("a delete-only push has no pack: null, not empty", () => {
+    const body = Buffer.concat([pkt(`${SHA("a")} ${SHA("0")} refs/heads/x\0report-status delete-refs\n`), FLUSH]);
+    const r = parseReceivePackRequest(body);
+    expect(r.ok).toBe(true);
+    expect(r.ok && r.request.updates).toEqual([{ ref: "refs/heads/x", old: SHA("a"), new: SHA("0") }]);
+    expect(r.ok && r.request.pack).toBeNull();
+  });
+});
