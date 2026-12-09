@@ -1585,7 +1585,7 @@ Operating detail (inputs, notice states, refusals, symptom maps, owner steps): r
   #13626 closes with this change; its residual is #13790.
 
 Ruled by the CTO agent, 2026-12-08; rulings in
-`knowledge-base/project/specs/feat-one-shot-13626-13623b-r2-token-read-path/decision-challenges.md`.
+`knowledge-base/project/specs/archive/20261209-170032-feat-one-shot-13626-13623b-r2-token-read-path/decision-challenges.md`.
 
 ### 2026-12-09 (#9294): the deploy Access token is to rotate through Cloudflare's native `/rotate`
 
