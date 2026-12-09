@@ -580,7 +580,9 @@ describe("cron-keyward-deploy-watch (Guard 2)", () => {
   });
 
   describe("keyward_watch_verdict: one structured line on every run", () => {
-    const verdictLines = () => logger.info.mock.calls.filter((c) => c[1] === "keyward_watch_verdict").map((c) => c[0] as Obj);
+    const verdictCalls = () => logger.info.mock.calls.filter((c) => String(c[1]).startsWith("keyward_watch_verdict "));
+    const verdictLines = () => verdictCalls().map((c) => c[0] as Obj);
+    const verdictMessages = () => verdictCalls().map((c) => c[1] as string);
     const MAIN_SHA = "a".repeat(10);
     const MANUAL = { name: "cron/keyward-deploy-watch.manual-trigger", data: {} };
 
@@ -590,8 +592,21 @@ describe("cron-keyward-deploy-watch (Guard 2)", () => {
       installWorld(greenWorld());
       await run(MANUAL);
       expect(verdictLines()).toEqual([
-        { fn: "cron-keyward-deploy-watch", verdict: "green", trigger: MANUAL.name, main_sha: MAIN_SHA, events: [] },
+        { fn: "cron-keyward-deploy-watch", verdict: "green", trigger: MANUAL.name, main_sha: MAIN_SHA, event_id: "unknown", events: [] },
       ]);
+      // The message text carries the verdict: Better Stack rows are double-encoded, so a grep sees only plain text.
+      expect(verdictMessages()).toEqual([
+        `keyward_watch_verdict verdict=green trigger=${MANUAL.name} main_sha=${MAIN_SHA} event_id=unknown events=none`,
+      ]);
+    });
+
+    it("event_id: the Inngest event id, else the run id", async () => {
+      installWorld(greenWorld());
+      await runLikeInngest(({ step }) => cronKeywardDeployWatchHandler({ event: { ...MANUAL, id: "01EVENTID" }, step, logger, runId: "01RUNID" } as never), { maxAttempts: 1 });
+      await runLikeInngest(({ step }) => cronKeywardDeployWatchHandler({ event: MANUAL, step, logger, runId: "01RUNID" } as never), { maxAttempts: 1 });
+      expect(verdictLines().map((l) => l.event_id)).toEqual(["01EVENTID", "01RUNID"]);
+      expect(verdictMessages()[0]).toContain(" event_id=01EVENTID ");
+      expect(verdictMessages()[1]).toContain(" event_id=01RUNID ");
     });
 
     it("green with deploy_seen (a fresh deploy that matches main)", async () => {
@@ -610,6 +625,9 @@ describe("cron-keyward-deploy-watch (Guard 2)", () => {
       installWorld(w);
       await run(MANUAL);
       expect(verdictLines()).toEqual([expect.objectContaining({ verdict: "drift", main_sha: MAIN_SHA, events: ["deploy_mismatch:module_hash"] })]);
+      expect(verdictMessages()).toEqual([
+        `keyward_watch_verdict verdict=drift trigger=${MANUAL.name} main_sha=${MAIN_SHA} event_id=unknown events=deploy_mismatch:module_hash`,
+      ]);
     });
 
     it("blind (main unreadable: no main_sha)", async () => {
@@ -625,6 +643,7 @@ describe("cron-keyward-deploy-watch (Guard 2)", () => {
       installWorld(greenWorld());
       await run();
       expect(verdictLines()).toEqual([expect.objectContaining({ verdict: "blind", trigger: "unknown", main_sha: null, events: ["watch_blind:config"] })]);
+      expect(verdictMessages()).toEqual(["keyward_watch_verdict verdict=blind trigger=unknown main_sha=none event_id=unknown events=watch_blind:config"]);
     });
 
     it("a mismatch outranks a blind read (drift)", async () => {

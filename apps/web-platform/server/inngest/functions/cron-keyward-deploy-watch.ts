@@ -45,10 +45,13 @@
  * running is visible too. There is no cross-run state.
  *
  * Every run also logs one `keyward_watch_verdict` line (pino, so Better Stack)
- * with verdict=green|drift|blind, trigger=<event name>, main_sha and
+ * with verdict=green|drift|blind, trigger=<event name>, main_sha, event_id and
  * events=[event:cause, ...]. It is the positive signal a manual trigger is
  * verified by: green means no deploy_mismatch and no watch_blind (deploy_seen
- * alone is still green).
+ * alone is still green). The same fields are in the MESSAGE text as k=v pairs
+ * because Better Stack rows are double-encoded JSON: a substring grep matches
+ * `verdict=green` in the message but never the escaped structured field. Read:
+ *   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep keyward_watch_verdict
  *
  * Credentials: KEYWARD_WATCH_CF_TOKEN only (account Workers Scripts Read and
  * Pages Read on the dedicated keyward account, no zone grant; minted by
@@ -488,7 +491,14 @@ export function verdictOf(failures: readonly Failure[]): Verdict {
   return "green";
 }
 
-export async function cronKeywardDeployWatchHandler({ event, step, logger }: HandlerArgs): Promise<{ ok: boolean; failures: Failure[] }> {
+/** The Inngest event id (set on every sent and scheduled event), else the run id, else "unknown": what ties a manual trigger to its verdict line. */
+export function eventIdOf(event: HandlerArgs["event"], runId: string | undefined): string {
+  const id = (event as { id?: unknown } | undefined)?.id;
+  if (typeof id === "string" && id) return id;
+  return runId || "unknown";
+}
+
+export async function cronKeywardDeployWatchHandler({ event, step, logger, runId }: HandlerArgs): Promise<{ ok: boolean; failures: Failure[] }> {
   const { failures, mainSha } = await watch({ event, step });
 
   // Inside a step so a replay does not raise twice.
@@ -503,15 +513,19 @@ export async function cronKeywardDeployWatchHandler({ event, step, logger }: Han
       });
     }
     // Always one line, green included: the agent-readable verdict for a manual trigger (no SSH, no Inngest UI).
+    // The message repeats the fields as k=v text: Better Stack rows are double-encoded, so only plain
+    // message text survives a substring grep (`--grep 'verdict=green'`).
+    const line = {
+      fn: FUNCTION_NAME,
+      verdict: verdictOf(failures),
+      trigger: event?.name ?? "unknown",
+      main_sha: mainSha ?? null,
+      event_id: eventIdOf(event, runId),
+      events: failures.map((f) => `${f.event}:${f.cause}`),
+    };
     logger.info(
-      {
-        fn: FUNCTION_NAME,
-        verdict: verdictOf(failures),
-        trigger: event?.name ?? "unknown",
-        main_sha: mainSha ?? null,
-        events: failures.map((f) => `${f.event}:${f.cause}`),
-      },
-      "keyward_watch_verdict",
+      line,
+      `keyward_watch_verdict verdict=${line.verdict} trigger=${line.trigger} main_sha=${line.main_sha ?? "none"} event_id=${line.event_id} events=${line.events.join(",") || "none"}`,
     );
   });
 
