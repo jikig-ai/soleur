@@ -68,6 +68,7 @@ MIN_FILES="${NO_TOFU_MIN_FILES:-4750}"
 ALLOWLIST="$(cat <<'ALLOW'
 apps/web-platform/infra/git-data-ownership.test.sh|2|throwaway local container on 127.0.0.1:2222, never a real host (SHKC=no + UKHF=/dev/null on one line)
 apps/web-platform/infra/infra-config-gate.test.sh|1|detector fixture string inside the infra-config-gate test, never executed
+.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.test.sh|1|Guard 1 mutation MV2 (J-b1): a permissive Host * spliced into a sandbox copy of the rehearsal config, only ever read by ssh -G
 tests/scripts/test-no-tofu-ssh.sh|5|this guard's own banned-spellings documentation block
 ALLOW
 )"
@@ -355,6 +356,22 @@ if grep -q '^TEARDOWN ' <<<"$td_out"; then
   grep '^TEARDOWN ' <<<"$td_out" | sed 's/^/    /' >&2
 else
   echo "[ok] guard 7 teardown sweep: ${td_jobs} bridge job(s), each torn down by teardown.sh under if: always() after its last bridge use"
+fi
+
+# ══ GUARD 8 (J-b1, #12867, plan U2): only jump-dial-probe.yml passes --rehearsal-via ═══════════════
+# PROPERTY. The rehearsal config (jump through web-1 then web-2 to the bastion) is emitted only for the probe's
+# via-web-2 arm: outside tests and docs, the flag appears in exactly two files, the generator that defines it and
+# the probe workflow that passes it. The census requires BOTH to be found (an empty match set proves nothing), so
+# deleting the arm or renaming the flag turns it red as surely as a second caller does.
+RH_ALLOWED=$'.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh\n.github/workflows/jump-dial-probe.yml'
+rh_hits="$(git -C "$ROOT" grep --untracked -I -l -F -e '--rehearsal-via' -- . \
+  ':(exclude)knowledge-base/**' ':(exclude)*.test.sh' ':(exclude)*.test.ts' ':(exclude)tests/**' ':(exclude)*.md' \
+  | LC_ALL=C sort || true)"
+if [[ "$rh_hits" == "$RH_ALLOWED" ]]; then
+  echo "[ok] guard 8 rehearsal census: --rehearsal-via is passed only by jump-dial-probe.yml (and defined by the generator)"
+else
+  _red "guard 8 rehearsal census: --rehearsal-via outside tests and docs must appear in exactly the generator and jump-dial-probe.yml; found:"
+  sed 's/^/    /' <<<"${rh_hits:-<none>}" >&2
 fi
 
 if (( fail )); then
