@@ -67,32 +67,63 @@ omits the expiry revokes the previous secret at once.
    lines, and ends `verdict=dry-run`. Every refusal it can print is in the table after step 6.
 3. **Rotate.** `Operator-authorizes:` the same command with `--apply` (a production write). Before the POST it prints
    `token_expires_at=` again, then probes each holder with a same-value write and digest readback (`reason=write-probe-failed` stops it
-   with nothing rotated, see Partial writes; same-value writes fire nothing, because no Doppler webhook exists and the only sync,
-   `soleur/ci`, carries no deploy-channel name, measured 2026-12-09). It then rotates once and writes only `CF_ACCESS_CLIENT_SECRET`,
-   holder 1 then holder 2, each digest-verified, and ends `verdict=ok ... written=2`. Each holder write is retried once (same value,
-   idempotent) before a failure is classified. From the POST to the last write it ignores INT, TERM, HUP, QUIT and PIPE, and its
+   with nothing rotated, see Partial writes; same-value writes are believed to fire nothing: an API listing on 2026-12-09 found no Doppler webhook and the only sync,
+   `soleur/ci`, carries no deploy-channel name, but that listing had no positive control (it could not have shown a webhook it cannot see), so treat it as unproven). It then rotates once and writes only `CF_ACCESS_CLIENT_SECRET`,
+   holder 1 then holder 2, each digest-verified, and ends `verdict=ok ... written=2`. A holder write that fails fast is retried once (same value,
+   idempotent) before the failure is classified; a write or readback killed by the 25 s post-POST timeout is classified `cause=write-timeout` at once and never retried (it may have landed). From the POST to the last write it ignores INT, TERM, HUP, QUIT and PIPE, and its
    post-POST output cannot abort it if stdout is a closed pipe, so the holder writes still run: stop a running `--apply` only with
    `kill -9` from another terminal. A `warn=secret-not-header-safe` line means the new secret was stored but must be canaried before
    the expiry.
 
-   When an agent runs the owner-named `--apply`, use a Bash timeout of at least 600000 ms (the run makes several Doppler calls of up
-   to 60 s each plus the Cloudflare calls; a harness timeout would orphan a rotation whose verdict is then never seen), and send the
-   output to a log file in a fresh directory, never into `head` or any reader that can close early. The script prints no secret, so the
-   log is safe to read:
+   When an agent runs the owner-named `--apply`, run it DETACHED and never under a Bash-tool timeout (a harness timeout would orphan a
+   rotation whose verdict is then never seen). Start it in a fresh directory with its output in a log file, never into `head` or any
+   reader that can close early; each Bash call is a fresh shell, so carry the printed log path to the next call. The script prints no
+   secret, so the log is safe to read:
 
    ```bash
-   d="$(mktemp -d)" && bash apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh --rotate-secret --expires-at <RFC3339Z> --apply >"$d/apply.log" 2>&1; echo "exit=$? log=$d/apply.log"
-   grep -E 'verdict=|cause=|occurred=|warn=|token_expires_at=' "$d/apply.log"
+   d="$(mktemp -d)"
+   setsid nohup bash apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh --rotate-secret --expires-at <RFC3339Z> --apply >"$d/apply.log" 2>&1 &
+   echo "log=$d/apply.log"
    ```
 
+   Then wait for a `verdict=` line in that log (short repeated checks or the harness's Monitor; the run is detached, so a tool timeout
+   cannot kill it) and read the filtered view:
+
+   ```bash
+   grep -E 'verdict=|cause=|occurred=|warn=|note=|hazard=|token_expires_at=' "$d/apply.log"
+   ```
+
+   Worst case to a verdict is about 14 minutes (810 s): two names listings and four pair reads at the 60 s bound (360 s), two probe
+   set-and-readback pairs at 60 s each (240 s), the Cloudflare GET and POST at 30 s each (60 s), then after the POST per holder one
+   fast-failed set, a retried set and a readback at the 25 s bound (150 s); the rotation-token read is not bounded by the script.
+   Do not conclude "no verdict" before then.
+
    If the session dies or the run is killed before a `verdict=` line is printed, use the no-verdict branch under Partial writes.
-4. **Check the token's own expiry.** Before step 5 (the dry run needs the rotation token still staged), **Agent-runnable (read-only)**:
-   re-run the step-2 dry run and compare its `token_expires_at=` with the value written down before step 3. Whether `/rotate` renews the
-   token's `expires_at` is **unverified** until the first rotation measures it: record both values on #9294. If it did not move, the
-   token's own expiry still needs Cloudflare's refresh endpoint, `POST /accounts/{account}/access/service_tokens/{id}/refresh`
-   (per Cloudflare's docs it resets the expiry to now plus the token's configured duration and leaves the client id and secret alone;
-   <https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/>). The script has no refresh
-   mode, and the call is an `Operator-authorizes:` production write made with the staged rotation token, which must not reach argv.
+4. **Check the token's own expiry, and refresh it if it is near.** Run this right after step 3 and before step 5: the rotation token is
+   short-lived (about 2 hours) and the refresh needs it. **Agent-runnable (read-only)** for the check: re-run the step-2 dry run and
+   compare its `token_expires_at=` with the value written down before step 3. Whether `/rotate` renews the token's `expires_at` is
+   **unverified** until the first rotation measures it: record both values on #9294. If `token_expires_at` is `unknown` or within 60 days
+   of today, refresh it: per Cloudflare's docs, refreshing resets the expiry to now plus the token's configured duration and leaves the
+   client id and secret alone
+   (<https://developers.cloudflare.com/cloudflare-one/access-controls/service-credentials/service-tokens/>). The script has no refresh
+   mode. `Operator-authorizes:` this recipe (a production write); it reads the staged rotation token into a variable, hands it to curl on
+   stdin as a `--config -` header (never argv), discards the response body and prints only the HTTP status:
+
+   ```bash
+   (
+     set +x
+     set -o pipefail
+     t="$(timeout 60 doppler secrets get CF_API_TOKEN_ACCESS_ROTATE --plain --raw -p soleur-infra-privileged -c prd 2>/dev/null)" || { echo "refresh: token unreadable (use CF_API_TOKEN_ACCESS_ROTATE_NEXT if that is the staged name)"; exit 1; }
+     [ -n "$t" ] || { echo "refresh: token empty"; exit 1; }
+     printf 'header = "Authorization: Bearer %s"\n' "$t" | curl -sS --max-time 30 --config - -X POST -H 'Accept: application/json' -o /dev/null -w 'refresh: http=%{http_code}\n' \
+       "https://api.cloudflare.com/client/v4/accounts/66d4f93f7397f196544e9fe84c3557c2/access/service_tokens/1755f023-7f9b-456b-90ca-97ce27d3420e/refresh" || echo "refresh: curl failed"
+     t=""
+   )
+   ```
+
+   Expect `refresh: http=200`, then re-run the step-2 dry run and confirm `token_expires_at=` moved. Whether the rotation token's scope
+   (Access: Service Tokens Edit) covers `/refresh` is **unverified**, as is the exact request shape (no body is sent): on a 403 or 400,
+   stop and report it on #9294 rather than guessing.
 5. **Revoke the rotation token.** `Operator-authorizes:` deleting it in Cloudflare and deleting the staged name
    (`timeout 60 doppler secrets delete CF_API_TOKEN_ACCESS_ROTATE -p soleur-infra-privileged -c prd --yes > /dev/null`; repeat for
    `_NEXT` if that was the staged name). Then confirm, **Agent-runnable (read-only)**, with a names-only listing that prints one word and
@@ -102,7 +133,7 @@ omits the expiry revokes the previous secret at once.
    (
      set -o pipefail
      names="$(timeout 60 doppler secrets --only-names --json -p soleur-infra-privileged -c prd 2>/dev/null | jq -r 'keys[]')" || { echo unreadable; exit 1; }
-     if printf '%s\n' "$names" | grep -qE '^CF_API_TOKEN_ACCESS_ROTATE(_NEXT)?$'; then echo present; else echo absent; fi
+     if grep -qE '^CF_API_TOKEN_ACCESS_ROTATE(_NEXT)?$' <<<"$names"; then echo present; else echo absent; fi
    )
    ```
 
@@ -122,6 +153,8 @@ omits the expiry revokes the previous secret at once.
    procedure does not retain the old secret, so "the old pair is denied (HTTP 403)" can be proven only if the owner chose to keep it in
    a 0600 file; otherwise the proof is that Cloudflare's `previous_client_secret_expires_at` has passed and the canaries above still
    pass.
+7. **Post-expiry canary.** `Operator-authorizes:` each dispatch, once the `--expires-at` time has passed: canary both holders again (the
+   two dispatches of step 6). The old secret is dead by then, so a pass proves the new pair alone deploys through both consumer paths.
 
 **Other refusals (nothing rotated).** Each prints `verdict=refuse reason=<slug>` and exits 1 before the rotate POST, so nothing changed
 and the command can be fixed and re-run.
@@ -159,15 +192,20 @@ recovery for that cause. The compare recipe below is **Agent-runnable (read-only
   probably lost. Re-run the same command when no deploy is in flight, and accept the seconds until the next write lands, because in
   `--expires-at` mode the re-run probably revokes the original secret at once (in `--revoke-previous-now` mode it is already revoked and
   the re-run is safe).
-- `written=` empty, `cause=write-timeout` (the `set` or its readback hit the 60 s kill): the write may have landed. Run the compare recipe
-  before anything else and do not re-run. `differ` means holder 1 holds the new secret: canary it, then copy holder 1 to holder 2.
-  `equal` means the write did not land and the new secret is lost: take the `cause=write-refused` path.
-- `written=` empty, `cause=readback-failed`: holder 1 probably holds the new secret. Run the compare recipe. `differ`: canary holder 1's
-  pair, then copy holder 1 to holder 2 (a re-run refuses as `reason=current-pair-skewed`, by design). `equal`: the write never landed,
-  the new secret is lost: take the `cause=write-refused` path.
-- `written=` empty, `cause=digest-mismatch`: holder 1 holds a value other than the one written, or the readback was stale. Canary holder 1
-  first. If the canary passes, holder 1 holds the new secret: copy holder 1 to holder 2. Only if the canary fails, restore holder 1 from
-  holder 2 with the restore recipe, then re-run (in `--expires-at` mode that second rotation is the hazard above).
+- `written=` empty, `cause=write-timeout` (the `set` or its readback hit the 25 s post-POST kill; it is not retried): the write may have
+  landed. Run the compare recipe before anything else and do not re-run; run the compare twice and act only if it repeats. `differ`
+  means holder 1 holds the new secret: canary it, then copy holder 1 to holder 2. `equal` means both holders agree, so the write did not
+  land and the new secret is lost (the verdict says the rotation happened): take the `cause=write-refused` path. `unreadable`: fix the
+  read and compare again.
+- `written=` empty, `cause=readback-failed`: holder 1 probably holds the new secret. Run the compare recipe twice and act only if it
+  repeats. `differ`: canary holder 1's pair, then copy holder 1 to holder 2 (a re-run refuses as `reason=current-pair-skewed`, by
+  design). `equal`: both holders agree, so the write never landed and the new secret is lost: take the `cause=write-refused` path and
+  re-run. `unreadable`: fix the read and compare again.
+- `written=` empty, `cause=digest-mismatch`: holder 1 holds a value other than the one written, or the readback was stale. In
+  `--revoke-previous-now` mode canary holder 1: if it passes it holds the new secret (the old one is revoked), so copy holder 1 to
+  holder 2; if it fails, restore holder 1 from holder 2 with the restore recipe, then re-run. In `--expires-at` mode a canary cannot tell
+  the old secret from the new one during the overlap, so do not trust it: restore holder 1 from holder 2 with the restore recipe, then
+  re-run (the second rotation revokes the original at once, so deploys get a brief 403 until both holders are written: the hazard above).
 - `reason=write-probe-failed` (nothing rotated, before the POST), with `holder=` naming the probed holder: for `cause=write-refused` or
   `cause=write-timeout` fix write access and re-run (the probe writes the same value, so nothing changed). For `cause=readback-failed` or
   `cause=digest-mismatch` that holder may now hold a wrong value: restore it from the other holder (holder 1 from holder 2 with the
@@ -177,10 +215,13 @@ recovery for that cause. The compare recipe below is **Agent-runnable (read-only
   its secret was not stored) or, for a multi-line or control-character secret, `occurred=yes` (it did happen). The holders still carry the
   original secret, so the compare recipe prints `equal`. Re-run under the same conditions as `cause=write-refused`.
 - **No verdict at all** (the process was killed with `kill -9` or the OOM killer, or the session was lost after `--apply` started):
-  nothing was printed to tell the cases apart, so run the compare recipe. `differ`: holder 1 alone holds the new secret (the write order
-  is fixed: holder 1 first), so canary holder 1's pair, then copy holder 1 to holder 2. `equal`: the new secret may be lost (or the
-  rotation never happened). In `--revoke-previous-now` mode re-run the same command (safe). In `--expires-at` mode a second rotation
-  probably revokes the original at once: re-run only when no deploy is in flight and you accept that, or take the fallback below.
+  nothing was printed to tell the cases apart, so run the compare recipe twice and act only if it repeats. `differ`: holder 1 holds the
+  newer write (the write order is fixed: holder 1 first). In `--revoke-previous-now` mode canary holder 1's pair, then copy holder 1 to
+  holder 2; in `--expires-at` mode copy holder 1 to holder 2 (a canary proves nothing during the overlap). `equal` means only that the
+  holders agree, not that the secret is lost (the rotation may never have happened). In `--revoke-previous-now` mode canary the pair
+  first: if it passes, you are done; if it fails, re-run the same command (safe). In `--expires-at` mode a canary cannot distinguish old
+  from new during the overlap, so re-run (safe either way; a second rotation revokes the original at once, so deploys get a brief 403
+  until both holders are written, or take the fallback below). `unreadable`: fix the read and compare again.
 - If a re-run also fails to write, both holders may carry a dead secret: use the [id swap](#fallback-new-token-id-two-pr-swap).
 
 <!-- recipe:rotate-copy-holder1-to-holder2 -->
@@ -218,6 +259,7 @@ recovery for that cause. The compare recipe below is **Agent-runnable (read-only
   a="$(timeout 60 doppler secrets get CF_ACCESS_CLIENT_SECRET --plain --raw -p soleur-infra-privileged -c prd 2>/dev/null | sha256sum | cut -d' ' -f1)" || a=unreadable-1
   b="$(timeout 60 doppler secrets get CF_ACCESS_CLIENT_SECRET --plain --raw -p soleur-deploy-channel -c prd 2>/dev/null | sha256sum | cut -d' ' -f1)" || b=unreadable-2
   if { [ "$a" = "$e" ] || [ "$a" = "$n" ]; } && { [ "$b" = "$e" ] || [ "$b" = "$n" ]; }; then echo unreadable
+  elif [ "$a" = unreadable-1 ] || [ "$b" = unreadable-2 ]; then echo unreadable
   elif [ "$a" = "$b" ]; then echo equal
   else echo differ
   fi
@@ -229,8 +271,9 @@ refuse an empty or unreadable source (a failed read piped into a set would blank
 un-silenced set prints values), and run every Doppler call under `timeout 60`. Use the restore recipe only to put holder 2's value back
 into holder 1; it is the copy recipe with the two projects swapped, shipped as its own block so nothing is edited by hand. The compare
 prints only `equal`, `differ` or `unreadable`: two holders that both read empty print `unreadable`, never `equal`, and `pipefail`
-keeps a failed read from hashing as an empty value (it prints `differ`; a transient read failure looks the same, so run the compare
-twice and act on the answer only if it repeats). `equal` proves the holders agree, not that the value works: canary before trusting it.
+keeps a failed read from hashing as an empty value, so a failed read of EITHER holder prints `unreadable` (never `differ`). A transient
+read failure looks the same, so run the compare twice and act on the answer only if it repeats. `equal` proves only that the holders
+agree: not that the value works and not that the secret is lost. Canary before trusting it.
 
 ### Leaked deploy secret: revoke in place first
 
@@ -241,22 +284,28 @@ omitted `previous_client_secret_expires_at` revokes the previous secret at once
 and "Recover a leaked service token"). Whether the API refuses a future expiry for such a token with an error is **unverified**; this
 procedure never sends one.
 
-Cloudflare disables a token reported as leaked, and its docs say such a token cannot be re-enabled until its secret is rotated. The
-script's `--revoke-previous-now` therefore accepts a target with `enabled=false` (an absent `enabled` counts as enabled) and prints
-`note=token-disabled`; `--expires-at` mode still refuses it as `reason=token-target-mismatch`. Cloudflare's docs state that rotation
-does not itself re-enable a disabled token, so expect to re-enable it after the rotation (an `Operator-authorizes:` production write;
-the script has no mode for it) and treat the canary below as failing until you have.
+Cloudflare's docs say "A token reported as leaked cannot be re-enabled until you rotate its secret" and "Rotation does not
+automatically re-enable a disabled token" (the same page; re-enabling before the rotation returns `409`), and that Cloudflare emails
+when a secret-scanning partner reports a leaked token. That a report disables the token is therefore inferred, not stated: treat it as
+unverified, and read `note=token-disabled` and the dry run's refusal instead of assuming. The script's `--revoke-previous-now`
+accepts a target with `enabled=false` (an absent `enabled` counts as enabled) and prints `note=token-disabled`; `--expires-at` mode
+still refuses it as `reason=token-target-mismatch`. A disabled token keeps every deploy failing until it is re-enabled (not for seconds),
+and the canary below fails until then. Re-enabling is an `Operator-authorizes:` production write after the rotation: use the token's
+page under Service Tokens in Cloudflare Zero Trust (the dashboard; the menu path is unverified); the API shape for re-enabling is
+unverified, so do not guess a field. The script has no mode for it.
 
-1. Stage the rotation token as in step 1 above (`Operator-authorizes:`).
+1. Stage the rotation token as in routine step 1 above (`Operator-authorizes:`).
 2. **Agent-runnable (read-only):** `cf-access-deploy-token-mint.sh --rotate-secret --revoke-previous-now` (dry run;
-   `hazard=revoke-previous-now` banner). Then `Operator-authorizes:` the same command with `--apply`, run as in step 3 above. The POST
-   body is an empty JSON object `{}`, so the leaked secret dies at the POST and deploys fail for the seconds until both holder writes land (holder 1 first,
-   so the release path on holder 2 stays down until its write or the copy recipe).
+   `hazard=revoke-previous-now` banner). Then `Operator-authorizes:` the same command with `--apply`, run detached as in routine step 3
+   above. The POST body is an empty JSON object `{}`, so the leaked secret dies at the POST and deploys fail until both holder writes
+   land (holder 1 first, so the release path on holder 2 stays down until its write or the copy recipe), and for as long as the token
+   stays disabled.
 3. A re-run is safe in this mode, but not blindly: follow the Partial writes bullet for the printed `cause=`. In short, with `written=`
    empty and `cause=write-refused` re-run the same command; with `cause=write-timeout`, `readback-failed` or `digest-mismatch` run the
    compare recipe and canary holder 1 first; with `written=` non-empty copy holder 1 to holder 2 with the copy recipe.
-4. Re-enable the token if it was disabled, check `token_expires_at` as in step 4, revoke the rotation token as in step 5, then
-   canary and probe as in step 6 above.
+4. If the step-2 log printed `note=token-disabled`, re-enable the token (above). Then do routine step 4 (check, and if due refresh, the
+   token's own expiry), routine step 5 (revoke the rotation token) and routine step 6 (canary both holders). There is no post-expiry canary here:
+   `--revoke-previous-now` has no overlap.
 
 Delete-and-remint is only for when the token id itself must change or Cloudflare rejects the in-place rotation.
 

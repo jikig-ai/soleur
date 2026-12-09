@@ -16,7 +16,7 @@
 #       routine rotation: the previous secret stays accepted until <RFC3339Z> (1 hour to 30 days ahead).
 #   cf-access-deploy-token-mint.sh --rotate-secret --revoke-previous-now [--apply]
 #       leaked-secret rotation: the previous secret is revoked at once (the rotate body is an empty JSON object `{}`), so
-#       deploys fail for the seconds until both holder writes land.
+#       deploys fail until both holder writes land (and, for a disabled token, until it is re-enabled).
 #
 # Cloudflare API credentials, read from Doppler by this script and never taken from argv:
 #   first mint: soleur/prd_terraform CF_API_TOKEN_ACCESS_MINT (or its staged _NEXT; both present refuses);
@@ -41,8 +41,9 @@
 # and prints `verdict=partial ... written=<...> failed=<...> not_attempted=<...> cause=<...>` plus the
 # recovery for that cause. From the rotate POST to the last write, INT/TERM/HUP/QUIT/PIPE are ignored
 # and the post-POST output cannot abort the run (a closed stdout is tolerated): stop a running rotation
-# only with kill -9 from another terminal. Each holder write is retried once before it is classified; a
-# set or readback killed by `timeout -s KILL` is cause=write-timeout (the write may have landed).
+# only with kill -9 from another terminal. A fast (non-timeout) holder write failure is retried once before it
+# is classified; a set or readback killed by `timeout -s KILL` is cause=write-timeout at once and is never
+# retried (the write may have landed).
 #
 # Prints holder names, the token UUID, expiries (the token's own as token_expires_at=) and verdicts; never a
 # client id, a secret or a credential.
@@ -69,7 +70,10 @@ readonly NAMES=(CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET)
 readonly ROTATE_NAMES=(CF_ACCESS_CLIENT_SECRET)
 readonly UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
 readonly RFC3339Z_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+# Pre-POST reads and the probe may take their time (nothing is at stake yet); after the POST the new secret
+# lives only in this process, so each holder set and readback gets the shorter bound.
 readonly DOPPLER_TIMEOUT=60
+readonly POST_DOPPLER_TIMEOUT=25
 
 MINT_TOKEN="" MINTED_ID="" MINTED_SECRET="" CURRENT_ID="" CURRENT_SECRET=""
 HTTP_RC=0 HTTP_CODE="" HTTP_BODY=""
@@ -78,7 +82,9 @@ TOKEN_UUID=""
 ACTION=mint MODE=dry EXPIRES_AT="" REVOKE_NOW=0 PROBE=0
 
 # say <format> <args...>: printf whose write failure is ignored. After the rotate POST the new secret
-# exists only in this process, so a closed stdout (EPIPE) must never stop the holder writes.
+# exists only in this process, so a closed stdout (EPIPE) must never stop the holder writes. It matters only
+# together with the PIPE trap in main (the trap stops the SIGPIPE kill, say stops the write error from
+# surfacing); first-mint has no such trap, and its output is not guarded this way.
 # shellcheck disable=SC2059
 say() { local f="$1"; shift; printf -- "$f" "$@" 2>/dev/null || :; }
 refuse() { # <reason> <message> [<extra fields>]
@@ -120,7 +126,7 @@ http_ok() { [[ "$HTTP_RC" -eq 0 && "$HTTP_CODE" =~ ^20[01]$ ]]; }
 # names_of <project> <config>: secret names, one per line. rc 1 on an unreadable or reshaped listing.
 names_of() {
   local raw
-  raw="$(doppler secrets --only-names --json -p "$1" -c "$2" 2>/dev/null)" || return 1
+  raw="$(timeout -s KILL "$DOPPLER_TIMEOUT" doppler secrets --only-names --json -p "$1" -c "$2" 2>/dev/null)" || return 1
   printf '%s' "$raw" | jq -r 'if type == "object" and (keys | all(test("^[A-Z0-9_]+$"))) then keys[] else error("shape") end' 2>/dev/null
 }
 in_names() { grep -qxF -- "$1" <<<"$2"; }
@@ -250,8 +256,9 @@ check_rotate_target() {
   http MINT_TOKEN GET "$CF_TOKENS_URL/$DEPLOY_TOKEN_UUID"
   http_ok || refuse token-read-unreadable "the rotation token could not read the deploy service token (http=${HTTP_CODE:0:3} e=${HTTP_RC}); nothing was rotated." "token_id=$DEPLOY_TOKEN_UUID"
   # The client id reaches jq through a per-command environment prefix, never argv. An absent `enabled`
-  # counts as enabled. Cloudflare auto-disables a token reported as leaked and does not re-enable it on
-  # rotation, so --revoke-previous-now (the leaked-secret path) accepts a disabled target; --expires-at does not.
+  # counts as enabled. Cloudflare's docs say a token reported as leaked cannot be re-enabled until its secret
+  # is rotated and that rotation does not re-enable it (that a report disables it is unverified), so
+  # --revoke-previous-now (the leaked-secret path) accepts a disabled target; --expires-at does not.
   if ! printf '%s' "$HTTP_BODY" | CID="$CURRENT_ID" jq -e --arg id "$DEPLOY_TOKEN_UUID" --arg n "$TOKEN_NAME" --argjson now "$REVOKE_NOW" '
       .success == true and .result.id == $id and .result.name == $n and
       ($now == 1 or .result.enabled != false) and .result.client_id == $ENV.CID' >/dev/null 2>&1; then
@@ -336,15 +343,17 @@ value_of() { # PROBE=1 selects the current secret (the same-value write probe)
 WRITE_CAUSE=""
 timed_out() { [[ "$1" -eq 124 || "$1" -eq 137 ]]; } # the `timeout -s KILL` fired: the call may have landed
 write_doppler() { # <project/config> <name>: rc 0 on a verified write; prints nothing
-  local p="${1%%/*}" c="${1#*/}" want got rc=0
+  local p="${1%%/*}" c="${1#*/}" want got rc=0 tmo="$POST_DOPPLER_TIMEOUT"
+  ((!PROBE)) || tmo="$DOPPLER_TIMEOUT"
   WRITE_CAUSE=write-refused
-  # One retry after the rotate POST (the same value, so idempotent) before a failure is classified. The
-  # same-value probe is not retried: it runs before anything is at stake.
+  # One retry after the rotate POST (the same value, so idempotent) after a FAST failure only. A killed
+  # attempt (124/137) may have landed, so it is classified at once and never retried. The same-value probe
+  # is not retried: it runs before anything is at stake.
   for _ in 1 2; do
     rc=0
     # 2>&1 too: Doppler prints the config table (#7133). --no-interactive: no confirmation prompt.
-    value_of "$2" | timeout -s KILL "$DOPPLER_TIMEOUT" doppler secrets set "$2" --silent --no-interactive -p "$p" -c "$c" >/dev/null 2>&1 || rc=$?
-    ((rc == 0 || PROBE)) && break
+    value_of "$2" | timeout -s KILL "$tmo" doppler secrets set "$2" --silent --no-interactive -p "$p" -c "$c" >/dev/null 2>&1 || rc=$?
+    if ((rc == 0 || PROBE)) || timed_out "$rc"; then break; fi
   done
   if ((rc != 0)); then
     if timed_out "$rc"; then WRITE_CAUSE=write-timeout; fi
@@ -354,7 +363,7 @@ write_doppler() { # <project/config> <name>: rc 0 on a verified write; prints no
   # Keep this read literal: the trio census must see the operator rotation helper's
   # read shape instead of hiding it behind scripts/lib/doppler-read.sh.
   local rb=""
-  rb="$(timeout -s KILL "$DOPPLER_TIMEOUT" doppler secrets get "$2" --plain --raw -p "$p" -c "$c" 2>/dev/null)" || {
+  rb="$(timeout -s KILL "$tmo" doppler secrets get "$2" --plain --raw -p "$p" -c "$c" 2>/dev/null)" || {
     rc=$?
     if timed_out "$rc"; then WRITE_CAUSE=write-timeout; else WRITE_CAUSE=readback-failed; fi
     return 1
@@ -376,9 +385,14 @@ rotate_recovery() {
     return
   fi
   case "$WRITE_CAUSE" in
-    write-timeout) printf 'the write to %s hit the %s s kill and may have landed: run the compare recipe before anything else and do not re-run (differ: %s holds the new secret, so canary it, then converge holder 2 with the runbook copy recipe; equal: the new secret is lost, take the write-refused path); %s.' "$PRIV_HOLDER" "$DOPPLER_TIMEOUT" "$PRIV_HOLDER" "$deadline" ;;
-    readback-failed) printf '%s probably holds the new secret but did not read back: compare the holders by digest, canary its pair, then converge holder 2 from holder 1 with the runbook copy recipe; %s.' "$PRIV_HOLDER" "$deadline" ;;
-    digest-mismatch) printf '%s holds a value other than the one written, or its readback was stale: canary its pair first; if the canary passes it holds the new secret, so converge holder 2 with the runbook copy recipe; only if the canary fails restore it from %s with the runbook restore recipe (holder 2 to holder 1), then re-run the same command; %s.' "$PRIV_HOLDER" "$DEPLOY_HOLDER" "$deadline" ;;
+    write-timeout) printf 'the write to %s hit the %s s kill and may have landed (it is not retried): run the compare recipe before anything else and do not re-run; run the compare twice and act only if it repeats (differ: %s holds the new secret, so canary it, then converge holder 2 with the runbook copy recipe; equal: both holders agree, so the write did not land and the new secret is lost, take the write-refused path; unreadable: fix the read and compare again); %s.' "$PRIV_HOLDER" "$POST_DOPPLER_TIMEOUT" "$PRIV_HOLDER" "$deadline" ;;
+    readback-failed) printf '%s probably holds the new secret but did not read back: run the compare recipe twice and act only if it repeats (differ: canary its pair, then converge holder 2 from holder 1 with the runbook copy recipe; equal: both holders agree, so the write never landed and the new secret is lost, take the write-refused path and re-run; unreadable: fix the read and compare again); %s.' "$PRIV_HOLDER" "$deadline" ;;
+    digest-mismatch)
+      if ((REVOKE_NOW)); then
+        printf '%s holds a value other than the one written, or its readback was stale: canary holder 1 first; if it passes it holds the new secret (the old one is revoked), so converge holder 2 with the runbook copy recipe (holder 1 to holder 2); if it fails restore holder 1 from %s with the runbook restore recipe (holder 2 to holder 1), then re-run the same command; %s.' "$PRIV_HOLDER" "$DEPLOY_HOLDER" "$deadline"
+      else
+        printf '%s holds a value other than the one written, or its readback was stale: a canary cannot tell the old secret from the new one during the overlap, so do not trust it; restore holder 1 from %s with the runbook restore recipe (holder 2 to holder 1), then re-run the same command (the second rotation revokes the original at once: a brief 403 until both holders are written, the documented hazard); %s.' "$PRIV_HOLDER" "$DEPLOY_HOLDER" "$deadline"
+      fi ;;
     *)
       if ((REVOKE_NOW)); then rerun="Re-run the same command (the original secret is already revoked, so a re-run is safe)."
       else rerun="Re-run the same command when no deploy is in flight (runbook hazard: a second rotation probably revokes the original secret at once)."

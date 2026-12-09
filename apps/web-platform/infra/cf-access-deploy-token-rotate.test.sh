@@ -107,6 +107,8 @@ if [[ $# -eq 9 && "$1 $2 $4 $5 $6 $8" == "secrets set --silent --no-interactive 
   [[ ! -f "$D/setkill-new.$7.$9.$3" || "$v" != "$S_NEW" ]] || { rcf="$(cat "$D/setkill-new.$7.$9.$3")"; exit "${rcf:-137}"; }
   # setfail-once: the first set of the new secret fails, the retry succeeds.
   if [[ -f "$D/setfail-once.$7.$9.$3" && "$v" == "$S_NEW" && ! -f "$D/setfail-once-done.$7.$9.$3" ]]; then : >"$D/setfail-once-done.$7.$9.$3"; exit 1; fi
+  # setkill-once: the first set of the new secret is killed, a retry would succeed (a retried killed attempt hides a landed write).
+  if [[ -f "$D/setkill-once.$7.$9.$3" && "$v" == "$S_NEW" && ! -f "$D/setkill-once-done.$7.$9.$3" ]]; then : >"$D/setkill-once-done.$7.$9.$3"; exit 137; fi
   [[ ! -f "$D/slow.new" || "$v" != "$S_NEW" ]] || sleep 0.3 # lets a reader that quit early close the pipe first
   if [[ -f "$D/corrupt.$7.$9.$3" ]]; then v="corrupted-value"; fi
   if [[ -f "$D/corrupt-new.$7.$9.$3" && "$v" == "$S_NEW" ]]; then v="corrupted-value"; fi
@@ -237,13 +239,20 @@ delivered() { [[ -f "$D/sig.sent" && "$(cat "$D/sig.kill" 2>/dev/null)" == 0 ]];
 post_sets() { awk -v h="$1" '/^curl .*\/rotate/ {f=1; next} f && /^dp secrets set / && index($0, "-p " h " ") {n++} END {print n+0}' "$D/argv.log"; }
 # cfget <jq program>: replace the target GET reply (the program may use $id, the holders' client id).
 cfget() { printf '%s\n200' "$("$REAL_JQ" -nc --arg id "$S_ID" "$1")" >"$D/reply.cfget"; }
-# kill_sites <comment-stripped script>: every doppler get/set runs under `timeout -s KILL`, and no other timeout wraps it.
+# kill_sites <comment-stripped script>: every doppler get/set/names listing runs under `timeout -s KILL` (the pre-POST
+# bound, or the post-POST `$tmo`), and no other timeout wraps it.
 kill_sites() {
   local n_dop n_to n_kill
-  n_dop="$(grep -cE 'doppler secrets (get|set) ' "$1")"
+  n_dop="$(grep -cE 'dopple[r]\s+secrets\s+(get|set|--only-names)\s' "$1")"
   n_to="$(grep -cE '(^|[^A-Za-z_-])timeout ' "$1")"
-  n_kill="$(grep -cE 'timeout -s KILL "\$DOPPLER_TIMEOUT" doppler secrets (get|set) ' "$1")"
-  [[ "$n_dop" -ge 4 && "$n_to" -eq "$n_dop" && "$n_kill" -eq "$n_dop" ]]
+  n_kill="$(grep -cE 'timeout -s KILL "\$(DOPPLER_TIMEOUT|tmo)" dopple[r]\s+secrets\s+(get|set|--only-names)\s' "$1")"
+  [[ "$n_dop" -ge 5 && "$n_to" -eq "$n_dop" && "$n_kill" -eq "$n_dop" ]]
+}
+# timeout_pin <comment-stripped script>: both bounds are positive integers (0 would disable `timeout`), and the post-POST
+# writes use the post-POST bound.
+timeout_pin() {
+  grep -qE '^readonly DOPPLER_TIMEOUT=[1-9][0-9]*$' "$1" && grep -qE '^readonly POST_DOPPLER_TIMEOUT=[1-9][0-9]*$' "$1" \
+    && grep -qF 'tmo="$POST_DOPPLER_TIMEOUT"' "$1" && grep -qF 'tmo="$DOPPLER_TIMEOUT"' "$1"
 }
 # code_of <script>: the script without comments (full-line, and trailing ` # ...`), so a comment cannot satisfy a source check.
 code_of() { perl -ne 's/^\s*#.*//; s/\s#\s.*$//; print' "$1"; }
@@ -417,11 +426,11 @@ new_case probe-first; : >"$D/setfail.soleur-infra-privileged.prd.CF_ACCESS_CLIEN
 r=1; [[ "$RC" -eq 1 && "$(rotated)" -eq 0 && "$(n_writes)" -eq 0 ]] && has 'reason=write-probe-failed' && r=0
 check "$r" "a refused probe write on the first holder aborts with no write and no POST"
 new_case probe-digest; : >"$D/corrupt.soleur-infra-privileged.prd.CF_ACCESS_CLIENT_SECRET"; run --apply
-r=1; [[ "$RC" -eq 1 && "$(rotated)" -eq 0 ]] && has 'reason=write-probe-failed' && has 'cause=digest-mismatch' && has 'restore it from' && r=0
-check "$r" "a probe digest mismatch aborts before the POST and names the restore"
+r=1; [[ "$RC" -eq 1 && "$(rotated)" -eq 0 ]] && has 'reason=write-probe-failed' && has 'cause=digest-mismatch' && has "restore it from soleur-deploy-channel/prd with the runbook's no-print restore recipe" && ! has 'copy recipe' && r=0
+check "$r" "a probe digest mismatch on the privileged holder aborts before the POST and names the RESTORE recipe (holder 2 back into holder 1)"
 new_case probe-digest-2; : >"$D/corrupt.soleur-deploy-channel.prd.CF_ACCESS_CLIENT_SECRET"; run --apply
-r=1; [[ "$RC" -eq 1 && "$(rotated)" -eq 0 ]] && has 'reason=write-probe-failed' && has 'holder=soleur-deploy-channel/prd' && has 'cause=digest-mismatch' && has 'restore it from soleur-infra-privileged/prd with the runbook' && has 'copy recipe' && r=0
-check "$r" "a probe digest mismatch on the second holder aborts before the POST and names the copy recipe"
+r=1; [[ "$RC" -eq 1 && "$(rotated)" -eq 0 ]] && has 'reason=write-probe-failed' && has 'holder=soleur-deploy-channel/prd' && has 'cause=digest-mismatch' && has "restore it from soleur-infra-privileged/prd with the runbook's no-print copy recipe" && ! has 'restore recipe' && r=0
+check "$r" "a probe digest mismatch on the deploy-channel holder aborts before the POST and names the COPY recipe (holder 1 into holder 2)"
 new_case probe-timeout; : >"$D/setkill.soleur-infra-privileged.prd.CF_ACCESS_CLIENT_SECRET"; run --apply
 r=1; [[ "$RC" -eq 1 && "$(rotated)" -eq 0 && "$(n_writes)" -eq 0 ]] && has 'reason=write-probe-failed' && has 'cause=write-timeout' && has 'fix write access and re-run' && r=0
 check "$r" "a killed probe write aborts before the POST as a write-timeout and changed nothing"
@@ -486,19 +495,29 @@ r=1; [[ "$RC" -eq 1 ]] && has "written=$W1 failed=$W2 not_attempted= cause=write
 check "$r" "second write refused: exact fields and converge-from-the-written-holder recovery"
 new_case digest-first; : >"$D/corrupt-new.soleur-infra-privileged.prd.CF_ACCESS_CLIENT_SECRET"; run --apply
 l="$(grep -F '::error' "$D/out")"
-r=1; [[ "$RC" -eq 1 ]] && has "written= failed=$W1 not_attempted=$W2 cause=digest-mismatch" && [[ "$l" == *'canary its pair first'*'only if the canary fails restore it from soleur-deploy-channel/prd'* ]] && r=0
-check "$r" "a first-holder digest mismatch stops before the second holder: canary holder 1 first, restore from holder 2 only if the canary fails"
+r=1; [[ "$RC" -eq 1 ]] && has "written= failed=$W1 not_attempted=$W2 cause=digest-mismatch" && [[ "$l" == *'a canary cannot tell the old secret from the new one during the overlap'*'restore holder 1 from soleur-deploy-channel/prd with the runbook restore recipe'*'brief 403'* ]] && [[ "$l" != *'canary holder 1 first'* ]] && r=0
+check "$r" "expires-at digest mismatch at holder 1: a canary proves nothing in the overlap, so restore holder 1 from holder 2 and re-run (brief 403 hazard named)"
+new_case digest-first-now; EXPECT_BODY='{}'; : >"$D/corrupt-new.soleur-infra-privileged.prd.CF_ACCESS_CLIENT_SECRET"; raw --rotate-secret --revoke-previous-now --apply
+l="$(grep -F '::error' "$D/out")"
+r=1; [[ "$RC" -eq 1 ]] && has "written= failed=$W1 not_attempted=$W2 cause=digest-mismatch" && [[ "$l" == *'canary holder 1 first'*'the old one is revoked'*'copy recipe (holder 1 to holder 2)'*'if it fails restore holder 1 from soleur-deploy-channel/prd with the runbook restore recipe'* ]] && [[ "$l" != *'cannot tell'* ]] && r=0
+check "$r" "revoke-now digest mismatch at holder 1: canary holder 1, pass means it holds the new secret (copy to holder 2), fail means restore from holder 2 and re-run"
 new_case digest-second; : >"$D/corrupt-new.soleur-deploy-channel.prd.CF_ACCESS_CLIENT_SECRET"; run --apply
 r=1; [[ "$RC" -eq 1 ]] && has "written=$W1 failed=$W2 not_attempted= cause=digest-mismatch" && has 'converge the failed holder from the written one' && r=0
 check "$r" "a second-holder digest mismatch -> converge from the written holder"
 new_case readback-first; : >"$D/getfail.soleur-infra-privileged.prd.CF_ACCESS_CLIENT_SECRET"; run --apply
-r=1; [[ "$RC" -eq 1 ]] && has "written= failed=$W1 not_attempted=$W2 cause=readback-failed" && has 'probably holds the new secret' && r=0
-check "$r" "a first-holder readback failure says holder 1 probably holds the new secret"
+r=1; [[ "$RC" -eq 1 ]] && has "written= failed=$W1 not_attempted=$W2 cause=readback-failed" && has 'probably holds the new secret' && has 'equal: both holders agree, so the write never landed and the new secret is lost' && has 'run the compare recipe twice and act only if it repeats' && has 'unreadable: fix the read' && r=0
+check "$r" "a first-holder readback failure says holder 1 probably holds the new secret and names the equal (lost, re-run) and unreadable branches"
 rm -f "$D/getfail.soleur-infra-privileged.prd.CF_ACCESS_CLIENT_SECRET"; : >"$D/argv.log"; : >"$D/calls.log"; : >"$D/writes.log"; run --apply
 refused_clean current-pair-skewed; check "$?" "a re-run after a readback failure refuses as current-pair-skewed"
 new_case timeout-first; : >"$D/setkill-new.soleur-infra-privileged.prd.CF_ACCESS_CLIENT_SECRET"; run --apply
-r=1; [[ "$RC" -eq 1 ]] && has "verdict=partial action=rotate-secret token_id=$UUID written= failed=$W1 not_attempted=$W2 cause=write-timeout" && has 'may have landed' && has 'run the compare recipe before anything else and do not re-run' && ! has 'cause=write-refused' && r=0
-check "$r" "a set killed by the timeout at holder 1 is cause=write-timeout: it may have landed, compare before anything else, do not re-run"
+r=1; [[ "$RC" -eq 1 ]] && has "verdict=partial action=rotate-secret token_id=$UUID written= failed=$W1 not_attempted=$W2 cause=write-timeout" && has 'may have landed' && has 'run the compare recipe before anything else and do not re-run' && has 'run the compare twice and act only if it repeats' && has 'hit the 25 s kill' && ! has 'cause=write-refused' && [[ "$(post_sets soleur-infra-privileged)" -eq 1 && "$(post_sets soleur-deploy-channel)" -eq 0 ]] && r=0
+check "$r" "a set killed by the timeout at holder 1 is cause=write-timeout (25 s kill, one attempt, never retried): compare twice before anything else, do not re-run"
+new_case timeout-once; : >"$D/setkill-once.soleur-infra-privileged.prd.CF_ACCESS_CLIENT_SECRET"; run --apply
+r=1; [[ "$RC" -eq 1 && "$(post_sets soleur-infra-privileged)" -eq 1 && "$(post_sets soleur-deploy-channel)" -eq 0 ]] && has "written= failed=$W1 not_attempted=$W2 cause=write-timeout" && ! has 'verdict=ok' && ! has 'cause=write-refused' && r=0
+check "$r" "a killed first attempt whose retry would succeed is NOT retried: exactly one set at that holder and cause=write-timeout (the write may have landed)"
+new_case timeout-readback-once; : >"$D/getkill-new.soleur-infra-privileged.prd.CF_ACCESS_CLIENT_SECRET"; run --apply
+r=1; [[ "$RC" -eq 1 && "$(post_sets soleur-infra-privileged)" -eq 1 ]] && has 'cause=write-timeout' && r=0
+check "$r" "a killed readback does not trigger a second set: one set, then cause=write-timeout"
 new_case timeout-124; printf 124 >"$D/setkill-new.soleur-infra-privileged.prd.CF_ACCESS_CLIENT_SECRET"; run --apply
 r=1; [[ "$RC" -eq 1 ]] && has "written= failed=$W1 not_attempted=$W2 cause=write-timeout" && ! has 'cause=write-refused' && r=0
 check "$r" "a set that exits 124 (GNU timeout's own status when it kills) is cause=write-timeout too"
@@ -658,7 +677,7 @@ g1row "mutation 6: an unrelated id then a near-miss of the script id" 1 'is not 
 printf '\n[runbook]\n'
 # Scope: the "## Rotation Procedures" section only (other sections cite other scripts' slugs, e.g. verdict=clean).
 awk '/^## Rotation Procedures$/ {f=1; print; next} f && /^## / {exit} f' "$RUNBOOK" >"$SBX/rb-sec.md" || exit 2
-slugs_cited() { grep -oE '(reason|cause|verdict|hazard|warn|note)=[a-z][a-z0-9-]*' "$1" | sort -u; }
+slugs_cited() { grep -oE '(reason|cause|verdict|hazard|warn|note|occurred)=[a-z][a-z0-9-]*' "$1" | sort -u; }
 # The script without comments, so a comment that names a slug cannot satisfy a check.
 CODE="$SBX/sut-code.sh"; code_of "$SUT" >"$CODE" || exit 2
 emits() { # <key=slug> [<code file>]: rc 0 iff the script has an EMITTING site for it, keyed by how each key is printed
@@ -666,6 +685,7 @@ emits() { # <key=slug> [<code file>]: rc 0 iff the script has an EMITTING site f
   case "$k" in
     reason) grep -qE "(^|[^a-z_])(refuse|post_refuse) ${v}( |\$)" "$src" ;;
     cause) grep -qE "WRITE_CAUSE=${v}( |;|\$)" "$src" ;;
+    occurred) grep -qE "(^|[^a-z_])occurred=${v}( |;|\$)" "$src" ;;
     # verdict=, hazard=, warn=, note=: inside a printf or say format string, followed by a non-slug character
     *) grep -qE "(printf|say) '[^']*${1}([^a-z0-9-]|')" "$src" ;;
   esac
@@ -674,14 +694,53 @@ slug_gap() { local s missing=""; while read -r s; do emits "$s" || missing+=" $s
 n_cited="$(slugs_cited "$SBX/rb-sec.md" | grep -c .)"
 r=1; [[ "$(grep -c . "$SBX/rb-sec.md")" -ge 40 && "$n_cited" -ge 12 && -z "$(slug_gap "$SBX/rb-sec.md")" ]] && r=0
 check "$r" "every reason=/cause=/verdict=/hazard=/warn=/note= slug the rotation section cites is emitted by the script ($n_cited cited)$(slug_gap "$SBX/rb-sec.md")"
-cp "$SBX/rb-sec.md" "$SBX/rb-neg.md" && printf '\nreason=no-such-slug-anywhere\ncause=no-such-cause\nverdict=no-such-verdict\nhazard=no-such-hazard\nwarn=no-such-warn\nnote=no-such-note\n' >>"$SBX/rb-neg.md"
+cp "$SBX/rb-sec.md" "$SBX/rb-neg.md" && printf '\nreason=no-such-slug-anywhere\ncause=no-such-cause\nverdict=no-such-verdict\nhazard=no-such-hazard\nwarn=no-such-warn\nnote=no-such-note\noccurred=no-such-occurred\n' >>"$SBX/rb-neg.md"
 gap="$(slug_gap "$SBX/rb-neg.md")"
-r=1; [[ "$gap" == *reason=no-such-slug-anywhere* && "$gap" == *cause=no-such-cause* && "$gap" == *verdict=no-such-verdict* && "$gap" == *hazard=no-such-hazard* && "$gap" == *warn=no-such-warn* && "$gap" == *note=no-such-note* ]] && r=0
-check "$r" "negative control: a runbook citing a slug the script lacks is caught in every key family (reason, cause, verdict, hazard, warn, note)"
-cp "$SUT" "$SBX/sut-cmt.sh" && printf '# verdict=comment-only warn=comment-only cause=comment-only reason=comment-only\n# refuse comment-only\n' >>"$SBX/sut-cmt.sh"
+r=1; [[ "$gap" == *reason=no-such-slug-anywhere* && "$gap" == *cause=no-such-cause* && "$gap" == *verdict=no-such-verdict* && "$gap" == *hazard=no-such-hazard* && "$gap" == *warn=no-such-warn* && "$gap" == *note=no-such-note* && "$gap" == *occurred=no-such-occurred* ]] && r=0
+check "$r" "negative control: a runbook citing a slug the script lacks is caught in every key family (reason, cause, verdict, hazard, warn, note, occurred)"
+# Each planted comment has the exact shape its emits() arm reads, so stripping comments is the only thing that rejects it.
+cp "$SUT" "$SBX/sut-cmt.sh" && cat >>"$SBX/sut-cmt.sh" <<'PLANT'
+# say '%s verdict=comment-only\n' "$P"
+# say '%s warn=comment-only\n' "$P"
+# printf '%s hazard=comment-only\n' "$P"
+# say '%s note=comment-only\n' "$P"
+# WRITE_CAUSE=comment-only;
+# post_refuse comment-only "x"
+# refuse comment-only "x"
+# local occurred=comment-only
+true # say '%s verdict=trailing-comment\n' "$P"
+PLANT
 code_of "$SBX/sut-cmt.sh" >"$SBX/sut-cmt-code.sh"
-r=1; ! emits verdict=comment-only "$SBX/sut-cmt-code.sh" && ! emits warn=comment-only "$SBX/sut-cmt-code.sh" && ! emits cause=comment-only "$SBX/sut-cmt-code.sh" && ! emits reason=comment-only "$SBX/sut-cmt-code.sh" && emits verdict=partial "$SBX/sut-cmt-code.sh" && r=0
-check "$r" "negative control: a slug that only a comment names is not an emitting site (comments are stripped; a real emitter still matches)"
+r=1; emits verdict=comment-only "$SBX/sut-cmt.sh" && emits warn=comment-only "$SBX/sut-cmt.sh" && emits hazard=comment-only "$SBX/sut-cmt.sh" && emits note=comment-only "$SBX/sut-cmt.sh" \
+  && emits cause=comment-only "$SBX/sut-cmt.sh" && emits reason=comment-only "$SBX/sut-cmt.sh" && emits occurred=comment-only "$SBX/sut-cmt.sh" && emits verdict=trailing-comment "$SBX/sut-cmt.sh" && r=0
+check "$r" "control for the control: the planted comment text WOULD match every emits() arm if comments were not stripped"
+r=1; ! emits verdict=comment-only "$SBX/sut-cmt-code.sh" && ! emits warn=comment-only "$SBX/sut-cmt-code.sh" && ! emits hazard=comment-only "$SBX/sut-cmt-code.sh" && ! emits note=comment-only "$SBX/sut-cmt-code.sh" \
+  && ! emits cause=comment-only "$SBX/sut-cmt-code.sh" && ! emits reason=comment-only "$SBX/sut-cmt-code.sh" && ! emits occurred=comment-only "$SBX/sut-cmt-code.sh" && ! emits verdict=trailing-comment "$SBX/sut-cmt-code.sh" \
+  && emits verdict=partial "$SBX/sut-cmt-code.sh" && r=0
+check "$r" "negative control: a slug that only a comment (full-line or trailing) names is not an emitting site in any key family (comments are stripped; a real emitter still matches)"
+# Key-level coverage (keys that carry values, not slugs): each key the script emits is named in the rotation section, and each one the section names is emitted.
+KEYS="occurred token_expires_at note warn hazard"
+key_emitted() { # <key> <code file>
+  case "$1" in
+    occurred) grep -qE 'occurred=\$occurred' "$2" ;;
+    *) grep -qE "(printf|say) '[^']*[^a-z_]$1=" "$2" ;;
+  esac
+}
+key_gap() { # <code file> <section file>: keys emitted but never named (reverse) and keys named but never emitted (forward)
+  local k out=""
+  for k in $KEYS; do
+    if key_emitted "$k" "$1" && ! grep -qE "(^|[^a-z_])${k}=" "$2"; then out+=" reverse:$k"; fi
+    if grep -qE "(^|[^a-z_])${k}=" "$2" && ! key_emitted "$k" "$1"; then out+=" forward:$k"; fi
+  done
+  printf '%s' "$out"
+}
+r=1; [[ -z "$(key_gap "$CODE" "$SBX/rb-sec.md")" ]] && key_emitted occurred "$CODE" && key_emitted token_expires_at "$CODE" && key_emitted note "$CODE" && key_emitted warn "$CODE" && key_emitted hazard "$CODE" && r=0
+check "$r" "every value key the script emits (occurred=, token_expires_at=, note=, warn=, hazard=) is named in the rotation section and every one the section names is emitted$(key_gap "$CODE" "$SBX/rb-sec.md")"
+sed 's/hazard=//g; s/occurred=//g' "$SBX/rb-sec.md" >"$SBX/rb-nokeys.md"
+sed 's/token_expires_at=//g; s/note=//g' "$CODE" >"$SBX/sut-nokeys-code.sh"
+gap_rev="$(key_gap "$CODE" "$SBX/rb-nokeys.md")"; gap_fwd="$(key_gap "$SBX/sut-nokeys-code.sh" "$SBX/rb-sec.md")"
+r=1; [[ "$gap_rev" == *reverse:hazard* && "$gap_rev" == *reverse:occurred* && "$gap_fwd" == *forward:token_expires_at* && "$gap_fwd" == *forward:note* ]] && r=0
+check "$r" "negative control: a key the section lost (reverse) and a key the script lost (forward) are both reported"
 # Reverse coverage: every refusal and cause the script can emit is documented in the rotation section.
 FIRST_MINT_ONLY=" setup mint-token-missing mint-token-ambiguous token-list-unreadable token-list-truncated mint-failed mint-response-invalid "
 emitted_slugs() { # <code file>: every refuse/post_refuse slug and every cause slug
@@ -705,12 +764,20 @@ r=1; [[ "$gap" == *planted-undocumented-slug* && "$gap" == *planted-undocumented
 check "$r" "negative control: an emitted slug the runbook never names (including a bare prefix of a documented one) is reported"
 # Every holder Doppler call runs under `timeout -s KILL` (the rotation ignores TERM, which children inherit).
 r=1; kill_sites "$CODE" && r=0
-check "$r" "source check: every doppler get/set in the script runs under timeout -s KILL \"\$DOPPLER_TIMEOUT\", one timeout per call site"
-M1="$(mutant plaintimeout 's/timeout -s KILL ("\$DOPPLER_TIMEOUT" doppler secrets set)/timeout $1/')"; code_of "$M1" >"$SBX/mut-pt-code.sh"
-M2="$(mutant plaintimeout2 's/timeout -s KILL ("\$DOPPLER_TIMEOUT" doppler secrets get CF_ACCESS_CLIENT_SECRET)/timeout $1/')"; code_of "$M2" >"$SBX/mut-pt2-code.sh"
-M3="$(mutant notimeout 's/timeout -s KILL "\$DOPPLER_TIMEOUT" (doppler secrets get "\$2")/$1/')"; code_of "$M3" >"$SBX/mut-pt3-code.sh"
-r=1; [[ -f "$M1" && -f "$M2" && -f "$M3" ]] && ! kill_sites "$SBX/mut-pt-code.sh" && ! kill_sites "$SBX/mut-pt2-code.sh" && ! kill_sites "$SBX/mut-pt3-code.sh" && r=0
-check "$r" "negative control: a plain timeout, or no timeout, on any doppler call (write, readback, pair read) fails the source check"
+check "$r" "source check: every doppler get/set/names listing in the script runs under timeout -s KILL (\$DOPPLER_TIMEOUT pre-POST, \$tmo for the holder writes), one timeout per call site"
+M1="$(mutant plaintimeout 's/timeout -s KILL ("\$tmo" dopple[r]\s+secrets\s+set)/timeout $1/')"; code_of "$M1" >"$SBX/mut-pt-code.sh"
+M2="$(mutant plaintimeout2 's/timeout -s KILL ("\$DOPPLER_TIMEOUT" dopple[r]\s+secrets\s+get\s+CF_ACCESS_CLIENT_SECRET)/timeout $1/')"; code_of "$M2" >"$SBX/mut-pt2-code.sh"
+M3="$(mutant notimeout 's/timeout -s KILL "\$tmo" (dopple[r]\s+secrets\s+get\s+"\$2")/$1/')"; code_of "$M3" >"$SBX/mut-pt3-code.sh"
+M4="$(mutant notimeout-names 's/timeout -s KILL "\$DOPPLER_TIMEOUT" (dopple[r]\s+secrets\s+--only-names)/$1/')"; code_of "$M4" >"$SBX/mut-pt4-code.sh"
+r=1; [[ -f "$M1" && -f "$M2" && -f "$M3" && -f "$M4" ]] && ! kill_sites "$SBX/mut-pt-code.sh" && ! kill_sites "$SBX/mut-pt2-code.sh" && ! kill_sites "$SBX/mut-pt3-code.sh" && ! kill_sites "$SBX/mut-pt4-code.sh" && r=0
+check "$r" "negative control: a plain timeout, or no timeout, on any doppler call (write, readback, pair read, names listing) fails the source check"
+r=1; timeout_pin "$CODE" && r=0
+check "$r" "source pin: DOPPLER_TIMEOUT and POST_DOPPLER_TIMEOUT are positive integers (0 would disable the kill) and the holder writes pick the post-POST bound"
+for m in 'zero-pre:s/^readonly DOPPLER_TIMEOUT=60$/readonly DOPPLER_TIMEOUT=0/m' 'zero-post:s/^readonly POST_DOPPLER_TIMEOUT=25$/readonly POST_DOPPLER_TIMEOUT=0/m' 'word-post:s/^readonly POST_DOPPLER_TIMEOUT=25$/readonly POST_DOPPLER_TIMEOUT=x/m' 'pre-in-write:s/tmo="\$POST_DOPPLER_TIMEOUT"/tmo="\$DOPPLER_TIMEOUT"/'; do
+  MZ="$(mutant "${m%%:*}" "${m#*:}")"; code_of "$MZ" >"$SBX/mut-z-code.sh"
+  r=1; [[ -f "$MZ" ]] && ! timeout_pin "$SBX/mut-z-code.sh" && r=0
+  check "$r" "negative control: mutant ${m%%:*} fails the timeout pin"
+done
 recipe() { # <marker>: the first bash fence after <!-- recipe:<marker> -->
   awk -v m="<!-- recipe:$1 -->" '$0 == m {f=1; next} f && /^```bash$/ {b=1; next} b && /^```$/ {exit} b {print}' "$2"
 }
@@ -756,8 +823,17 @@ MUT_CMP="$(sed '/^  n=/s/=[0-9a-f]*/=0/' <<<"$CMP_R")"
 r=1; [[ "$MUT_CMP" != "$CMP_R" ]] && rrun "$MUT_CMP" && grep -qx equal "$D/out" && r=0
 check "$r" "mutant without the newline hash calls two empty-valued holders equal (the newline arm discriminates)"
 new_case recipe-cmp-unreadable; rm "$D/store/soleur-infra-privileged__prd__CF_ACCESS_CLIENT_SECRET" "$D/store/soleur-deploy-channel__prd__CF_ACCESS_CLIENT_SECRET"; rrun "$CMP_R"
-r=1; grep -qx differ "$D/out" && ! grep -qx equal "$D/out" && r=0
-check "$r" "compare recipe: two unreadable holders print differ, never equal"
+r=1; grep -qx unreadable "$D/out" && ! grep -qx equal "$D/out" && ! grep -qx differ "$D/out" && r=0
+check "$r" "compare recipe: two unreadable holders print unreadable, never differ or equal"
+new_case recipe-cmp-one-unreadable-1; rm "$D/store/soleur-infra-privileged__prd__CF_ACCESS_CLIENT_SECRET"; put soleur-deploy-channel prd CF_ACCESS_CLIENT_SECRET "$S_NEW"; rrun "$CMP_R"
+r=1; grep -qx unreadable "$D/out" && ! grep -qx differ "$D/out" && ! grep -qx equal "$D/out" && r=0
+check "$r" "compare recipe: holder 1 unreadable and holder 2 readable prints unreadable, not differ"
+new_case recipe-cmp-one-unreadable-2; put soleur-infra-privileged prd CF_ACCESS_CLIENT_SECRET "$S_NEW"; rm "$D/store/soleur-deploy-channel__prd__CF_ACCESS_CLIENT_SECRET"; rrun "$CMP_R"
+r=1; grep -qx unreadable "$D/out" && ! grep -qx differ "$D/out" && ! grep -qx equal "$D/out" && r=0
+check "$r" "compare recipe: holder 2 unreadable and holder 1 readable prints unreadable, not differ"
+new_case recipe-cmp-differ; put soleur-infra-privileged prd CF_ACCESS_CLIENT_SECRET "$S_NEW"; rrun "$CMP_R"
+r=1; grep -qx differ "$D/out" && ! grep -qx unreadable "$D/out" && r=0
+check "$r" "compare recipe: two readable holders holding different values print differ"
 new_case recipe-mut-guard; put soleur-infra-privileged prd CF_ACCESS_CLIENT_SECRET ""; rrun "$(sed '/\[ -n "\$v" \]/d' <<<"$COPY_R")"
 r=1; [[ -z "$(val soleur-deploy-channel prd CF_ACCESS_CLIENT_SECRET)" ]] && r=0
 check "$r" "mutant without the empty guard blanks holder 2 (the guard row discriminates)"
@@ -765,9 +841,31 @@ new_case recipe-mut-redirect; put soleur-infra-privileged prd CF_ACCESS_CLIENT_S
 r=1; grep -qF -- "$S_NEW" "$D/out" && r=0
 check "$r" "mutant without the setter redirect prints the value (the redirect is load-bearing)"
 printf 'scrubbed: the planted leak above was proven, then removed before the leak scan\n' >"$D/out"
-new_case recipe-mut-pipefail; rm "$D/store/soleur-infra-privileged__prd__CF_ACCESS_CLIENT_SECRET" "$D/store/soleur-deploy-channel__prd__CF_ACCESS_CLIENT_SECRET"; rrun "$(sed '/set -o pipefail/d' <<<"$CMP_R")"
-r=1; grep -qx unreadable "$D/out" && ! grep -qx equal "$D/out" && ! grep -qx differ "$D/out" && r=0
-check "$r" "mutant without pipefail: two unreadable holders hash as empty and print unreadable, not differ (pipefail is what makes a failed read print differ)"
+new_case recipe-mut-pipefail; rm "$D/store/soleur-infra-privileged__prd__CF_ACCESS_CLIENT_SECRET"; put soleur-deploy-channel prd CF_ACCESS_CLIENT_SECRET "$S_NEW"
+rrun "$CMP_R"; real_out="$(cat "$D/out")"
+rrun "$(sed '/set -o pipefail/d' <<<"$CMP_R")"
+r=1; [[ "$real_out" == unreadable && "$(cat "$D/out")" == differ ]] && r=0
+check "$r" "mutant without pipefail: a failed read of one holder hashes as empty and prints differ, where the real recipe prints unreadable (pipefail is what keeps a failed read unreadable)"
+
+# Prose the agents and the operator act on (key phrases, not the whole text).
+printf '\n[runbook prose]\n'
+prose() { # <label> <fixed string>...: every string appears in the rotation section
+  local label="$1" f r=0; shift
+  for f in "$@"; do grep -qF -- "$f" "$SBX/rb-sec.md" || { r=1; label+=" [missing: $f]"; }; done
+  check "$r" "$label"
+}
+prose "R2: equal means the holders agree; the no-verdict branch is canary-first in revoke-now and re-run in expires-at" \
+  'means only that the' 'not that the secret is lost' 'In `--revoke-previous-now` mode canary the pair' 'a canary cannot distinguish old' 'a canary proves nothing during the overlap'
+prose "R3: agents run --apply detached with a log and the step-3 filter carries note= and hazard=" \
+  'setsid nohup bash' "grep -E 'verdict=|cause=|occurred=|warn=|note=|hazard=|token_expires_at='" '810 s'
+prose "R4: step 4 has an Operator-authorizes refresh recipe with the bearer on stdin, a 60-day threshold, and the unverified scope" \
+  '`Operator-authorizes:` this recipe' '--config -' 'within 60 days' 'Run this right after step 3' 'covers `/refresh` is **unverified**'
+r=1; ! grep -qE -- "-H '?\"?Authorization" "$SBX/rb-sec.md" && grep -qF -- "printf 'header = \"Authorization: Bearer %s\"" "$SBX/rb-sec.md" && r=0
+check "$r" "R4: the refresh recipe passes the bearer only through a printf into curl --config - (never a -H header on argv)"
+prose "R5: a disabled token keeps deploys failing until re-enabled; re-enable is Operator-authorizes and unverified; a post-expiry canary step exists" \
+  'until it is re-enabled (not for seconds)' 'the API shape for re-enabling is' 'Post-expiry canary' 'routine step 4' 'no positive control'
+r=0; ! grep -qE 'printf [^|]*\| *grep -q' "$SBX/rb-sec.md" || r=1
+check "$r" "R6: no recipe in the rotation section pipes printf into grep -q (the names-only check uses a here-string)"
 
 # ---- instrument controls and end-of-suite scans --------------------------------------------------
 printf '\n[no secret anywhere]\n'
@@ -793,12 +891,8 @@ r=1; [[ -z "$empty" ]] && r=0
 check "$r" "every run left a non-empty output$empty"
 
 # ---- floor ---------------------------------------------------------------------------------------
-floor_ok() { [[ "$1" -ge "$2" ]]; } # <cases run> <floor>
-r=1; ! floor_ok 3 5 && floor_ok 5 5 && r=0
-check "$r" "harness (a): the case-count floor refuses a short run and admits an exact one"
-
 printf '\ncf-access-deploy-token-rotate: %d passed, %d failed\n' "$PASS" "$FAIL"
-MIN_CASES=157
+MIN_CASES=176
 if [[ "$((PASS + FAIL))" -lt "$MIN_CASES" ]]; then
   printf '[VACUITY] only %d cases ran, floor %d\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
   exit 1
