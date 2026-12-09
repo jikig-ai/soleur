@@ -1,49 +1,55 @@
 #!/usr/bin/env bash
-# plan-agent-steps.sh -- list a merged plan's agent-run post-merge steps and classify each one (postmerge Phase 5.85).
+# plan-agent-steps.sh -- list, or run, a merged plan's agent-run post-merge steps (postmerge Phase 5.85).
 #
 # USAGE
-#   plan-agent-steps.sh --merge-sha <sha> --pr <N> --list [--branch <head-branch>]
+#   plan-agent-steps.sh --merge-sha <sha> --pr <N> (--list | --run) [--branch <head-branch>]
 #
-#   Run it from a detached worktree of the merge commit (`git worktree add --detach <tmp> <merge-sha>`). It EXECUTES
-#   NOTHING from the plan: it prints one line per step and the caller runs only the `run` lines, byte-identical.
+#   Run it from a detached worktree of the merge commit (`git worktree add --detach <tmp> <merge-sha>`). --list
+#   executes nothing. --run classifies exactly as --list, then execs each `run` step itself (see RUN).
 #
 # OUTPUT (stdout, exit 0)
 #   no plan found                 the merge added no plan and no plan's frontmatter carries `branch: <head-branch>`
 #   many: <path> <path>...        more than one candidate plan: nothing runs
 #   plan=<path>                   the one selected plan, followed by
 #     none                        no step under an agent-run heading, or
-#     step=<n> run <cmd>          a step that may run, exactly as printed, or
+#     none (prose steps: run by hand)  an agent-run section with no ```bash fence, or
+#     step=<n> run <cmd>          (--list) a step that may run, or
+#     step=<n> rc=<rc>            (--run) a step that ran, after its own output, or
 #     step=<n> skipped=<why>      why: unsafe-main-root | unresolved-placeholder | metachar | unbalanced-quote |
-#                                      refused-flag | not-allowlisted | not-in-tree | not-marked
+#                                      refused-flag | not-allowlisted | not-in-tree | not-marked | verb-not-allowed
+#     ran=<k> failed=<f> skipped=<s>  (--run, when the plan has steps) the last line; a failed step is reported, not fatal
 #   Usage errors exit 2. Any other failure (git, an unparseable plan, an internal error) exits non-zero with NOTHING on
-#   stdout: the caller reports `classifier-error` and runs nothing (fail closed).
+#   stdout and, under --run, before any step runs: the caller reports `classifier-error` (fail closed).
 #
 # LOOKUP. The plans the merge ADDED under knowledge-base/project/plans (`<sha>^1..<sha>`, renames off, so an archived plan is
 #   an add); only when it added none, the plans in the merge tree whose LEADING frontmatter carries `branch: <head-branch>`.
 #
 # STEPS. Every non-comment line of every ```bash fence under every heading whose text contains both `post-merge` and
 #   `agent-run` (case-insensitive; the section ends at the next heading of the same or a higher level). Backslash
-#   continuations are joined. Each step is its own `bash -c`, so nothing carries between steps.
+#   continuations are joined.
 #
 # CHECKS, in this order (the per-line chokepoint is classify() below):
 #   1. substitute `<N>` (the PR number) and `<MAIN_ROOT>` (the main checkout root: the parent of the `.git` common dir;
 #      outside [A-Za-z0-9_./-]+ or not a `.git` dir -> unsafe-main-root)
 #   2. any other `<...>` -> unresolved-placeholder
-#   3. any of ; & | $ ` < > ( ), the expansion characters { } * ? [ ] ~, a backslash or a control character -> metachar
+#   3. any of ; & | $ ` < > ( ) { } ~, a backslash or a control character anywhere, or * ? [ ] outside quotes -> metachar
 #      (after substitution, so a prefix match cannot smuggle `; terraform apply`)
 #   4. a word (after shell-style unquoting) equal to --apply --yes -y --force --confirm --execute --prd, a `--flag=`
 #      form of one, or a short-option bundle containing y -> refused-flag
-#   5. allowlist: `gh <pr|issue|run|workflow|release|repo|label> <view|list|checks>`; `gh api` with none of
-#      -f -F --field --raw-field --input --method -X (attached forms included) and never graphql; a read-only git verb
-#      with no option before it and no --output / -O / --open-files-in-pager / --ext-diff / --no-index; or
-#      `bash <path>` / a direct `<path>` under plugins/, scripts/ or .claude/ that is a regular file (mode 100644 or
+#   5. `bash <path>` / a direct `<path>` under plugins/, scripts/ or .claude/ that is a regular file (mode 100644 or
 #      100755, no symlink, no `..`) in `git ls-tree <merge-sha>`, whose working copy is byte-identical to that blob
 #      (else not-in-tree), and whose header (the leading comment block) carries a `# postmerge-safe` line (else
-#      not-marked). Anything else -> not-allowlisted.
+#      not-marked). Any other command (gh, git, an interpreter) -> not-allowlisted.
+#   6. the script's first argument is in its SUBCOMMANDS entry; a marked script with no entry allows none (else
+#      verb-not-allowed). proposal-queue.sh: list, show, apply.
+#
+# RUN. Each `run` step is split into words by the classifier's own shell-style splitter (quotes removed, nothing
+#   expanded: no glob, no variable, no tilde) and exec'd as that argv array, never through `bash -c` or eval, from the
+#   work-tree root, with HEADLESS_MODE=true exported and stdin from /dev/null. Nothing carries between steps.
 set -uo pipefail
 
 usage() {
-  printf 'usage: plan-agent-steps.sh --merge-sha <sha> --pr <N> --list [--branch <head-branch>]\n' >&2
+  printf 'usage: plan-agent-steps.sh --merge-sha <sha> --pr <N> (--list | --run) [--branch <head-branch>]\n' >&2
   exit 2
 }
 die() {
@@ -51,17 +57,17 @@ die() {
   exit 1
 }
 
-sha="" pr="" branch="" list=0
+sha="" pr="" branch="" mode=""
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --merge-sha) [ "$#" -ge 2 ] || usage; sha="$2"; shift 2 ;;
     --pr) [ "$#" -ge 2 ] || usage; pr="$2"; shift 2 ;;
     --branch) [ "$#" -ge 2 ] || usage; branch="$2"; shift 2 ;;
-    --list) list=1; shift ;;
+    --list | --run) [ -z "$mode" ] || usage; mode="${1#--}"; shift ;;
     *) usage ;;
   esac
 done
-[ "$list" -eq 1 ] || usage
+[ -n "$mode" ] || usage
 [[ "$sha" =~ ^[0-9a-f]{7,64}$ ]] || usage
 [[ "$pr" =~ ^[0-9]+$ ]] || usage
 if [ -n "$branch" ] && ! [[ "$branch" =~ ^[A-Za-z0-9._/-]+$ ]]; then usage; fi
@@ -88,14 +94,17 @@ if ! git -C "$top" diff --name-only -z --no-renames --ignore-submodules=none --d
   die "git diff of the merge against its first parent failed"
 fi
 
-python3 -I - "$top" "$full" "$pr" "$branch" "$main_root" "$tmpd/added" <<'PY'
+# Classify everything first. Under --run the words of each `run` step land NUL-delimited in $tmpd/argv/<n>; nothing
+# executes until the classifier has exited 0, so a classifier failure runs no step at all.
+mkdir "$tmpd/argv" || die "cannot create the argv dir"
+python3 -I - "$top" "$full" "$pr" "$branch" "$main_root" "$tmpd/added" "$tmpd/argv" >"$tmpd/out" <<'PY'
 import os
 import re
 import shlex
 import subprocess
 import sys
 
-TOP, SHA, PR, BRANCH, MAIN_ROOT, ADDED = sys.argv[1:7]
+TOP, SHA, PR, BRANCH, MAIN_ROOT, ADDED, ARGV_DIR = sys.argv[1:8]
 PLANS = "knowledge-base/project/plans"
 
 
@@ -170,6 +179,7 @@ def extract_steps(text):
     fence = None  # (char, length, collect)
     section = None  # heading level of the matched agent-run section
     pending = None
+    matched = bash_fence = False
     for ln in text.split("\n"):
         ln = ln.rstrip("\r")
         if fence is not None:
@@ -197,6 +207,7 @@ def extract_steps(text):
         if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
             info = m.group(2).strip().split()
             fence = (m.group(1)[0], len(m.group(1)), section is not None and info[:1] == ["bash"])
+            bash_fence = bash_fence or fence[2]
             continue
         h = HEAD_RE.match(ln)
         if h:
@@ -205,23 +216,23 @@ def extract_steps(text):
                 section = None
             if section is None and is_agent_run(title):
                 section = level
+                matched = True
     if fence is not None:
         raise Fail("unterminated code fence")
-    return steps
+    return steps, matched and not bash_fence
 
 
 # ---- classification (the one chokepoint) -----------------------------------------------------------------------------
 SAFE_ROOT_RE = re.compile(r"[A-Za-z0-9_./-]+\Z")
 PLACEHOLDER_RE = re.compile(r"<[^<>\s]+>")
-METACHARS = set(";&|$`<>()") | set("{}*?[]~\\")
+METACHARS = set(";&|$`<>(){}~\\")  # refused anywhere, quoted or not
+GLOBCHARS = set("*?[]")  # refused outside quotes; --run never expands them, but unquoted they read as a pattern
 REFUSED_LONG = ("--apply", "--yes", "--force", "--confirm", "--execute", "--prd")
-GH_GROUPS = {"pr", "issue", "run", "workflow", "release", "repo", "label"}
-GH_VERBS = {"view", "list", "checks"}
-GH_API_WRITE = {"-f", "-F", "--field", "--raw-field", "--input", "--method", "-X"}
-GIT_VERBS = {"log", "show", "diff", "status", "rev-parse", "ls-tree", "ls-files", "cat-file", "merge-base", "describe",
-             "blame", "grep", "shortlog", "rev-list", "for-each-ref", "name-rev"}
-GIT_BAD_LONG = (("--output", 4), ("--open-files-in-pager", 4), ("--ext-diff", 4), ("--no-index", 6))
 SCRIPT_PREFIXES = ("plugins/", "scripts/", ".claude/")
+# The subcommands (first argument) each marked script may run with. A marked script with no entry runs none.
+SUBCOMMANDS = {
+    "plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh": {"list", "show", "apply"},
+}
 MARKER_RE = re.compile(r"# postmerge-safe(\s|$)")
 
 
@@ -236,24 +247,19 @@ def refused_flag(toks):
     return False
 
 
-def gh_api_ok(args):
-    if not args:
-        return False
-    for t in args:
-        if t in GH_API_WRITE or "graphql" in t.lower():
-            return False
-        if not t.startswith("--") and t[:2] in ("-f", "-F", "-X"):
-            return False
-        if t.startswith(("--field=", "--raw-field=", "--input=", "--method=")):
-            return False
-    return True
-
-
-def git_opt_bad(t):
-    name = t.split("=", 1)[0]
-    if t.startswith("-O"):
-        return True
-    return any(len(name) >= n and long.startswith(name) for long, n in GIT_BAD_LONG)
+def has_metachar(cmd):
+    quote = None
+    for c in cmd:
+        if c in METACHARS or ord(c) < 0x20 or ord(c) == 0x7F:
+            return True
+        if quote is not None:
+            if c == quote:
+                quote = None
+        elif c in "'\"":
+            quote = c
+        elif c in GLOBCHARS:
+            return True
+    return False
 
 
 def header_marked(data):
@@ -295,46 +301,42 @@ def script_verdict(path):
 
 
 def allow(toks):
-    t0 = toks[0]
-    if t0 == "gh":
-        if len(toks) >= 2 and toks[1] == "api":
-            return "run" if gh_api_ok(toks[2:]) else "skipped=not-allowlisted"
-        if len(toks) >= 3 and toks[1] in GH_GROUPS and toks[2] in GH_VERBS:
-            return "run"
-        return "skipped=not-allowlisted"
-    if t0 == "git":
-        if len(toks) >= 2 and toks[1] in GIT_VERBS and not any(git_opt_bad(t) for t in toks[2:]):
-            return "run"
-        return "skipped=not-allowlisted"
-    if t0 == "bash":
+    if toks[0] == "bash":
         if len(toks) < 2 or toks[1].startswith("-"):
             return "skipped=not-allowlisted"
-        return script_verdict(toks[1])
-    if "/" in t0:
-        return script_verdict(t0)
-    return "skipped=not-allowlisted"
+        path, args = toks[1], toks[2:]
+    elif "/" in toks[0]:
+        path, args = toks[0], toks[1:]
+    else:
+        return "skipped=not-allowlisted"
+    verdict = script_verdict(path)
+    if verdict != "run":
+        return verdict
+    if not args or args[0] not in SUBCOMMANDS.get(path, ()):
+        return "skipped=verb-not-allowed"
+    return "run"
 
 
 def classify(raw):
     cmd = raw.replace("<N>", PR)
     if "<MAIN_ROOT>" in cmd:
         if not MAIN_ROOT or not SAFE_ROOT_RE.match(MAIN_ROOT):
-            return "skipped=unsafe-main-root", None
+            return "skipped=unsafe-main-root", None, None
         cmd = cmd.replace("<MAIN_ROOT>", MAIN_ROOT)
     if PLACEHOLDER_RE.search(cmd):
-        return "skipped=unresolved-placeholder", None
-    if any(c in METACHARS or ord(c) < 0x20 or ord(c) == 0x7F for c in cmd):
-        return "skipped=metachar", None
+        return "skipped=unresolved-placeholder", None, None
+    if has_metachar(cmd):
+        return "skipped=metachar", None, None
     try:
         toks = shlex.split(cmd, posix=True)
     except ValueError:
-        return "skipped=unbalanced-quote", None
+        return "skipped=unbalanced-quote", None, None
     if not toks:
-        return "skipped=not-allowlisted", None
+        return "skipped=not-allowlisted", None, None
     if refused_flag(toks):
-        return "skipped=refused-flag", None
+        return "skipped=refused-flag", None, None
     verdict = allow(toks)
-    return verdict, (cmd if verdict == "run" else None)
+    return (verdict, cmd, toks) if verdict == "run" else (verdict, None, None)
 
 
 def main():
@@ -349,12 +351,19 @@ def main():
     except UnicodeDecodeError:
         raise Fail("plan %s is not UTF-8" % plan)
     out = ["plan=" + plan]
-    steps = extract_steps(text)
+    steps, prose_only = extract_steps(text)
     if not steps:
-        return out + ["none"]
+        return out + ["none (prose steps: run by hand)" if prose_only else "none"]
     for n, raw in enumerate(steps, 1):
-        verdict, cmd = classify(raw)
-        out.append("step=%d run %s" % (n, cmd) if verdict == "run" else "step=%d %s" % (n, verdict))
+        verdict, cmd, toks = classify(raw)
+        if verdict != "run":
+            out.append("step=%d %s" % (n, verdict))
+            continue
+        out.append("step=%d run %s" % (n, cmd))
+        # The argv --run execs: the same words classify() checked, one NUL after each (a word cannot hold a NUL:
+        # control characters are refused above).
+        with open(os.path.join(ARGV_DIR, str(n)), "wb") as f:
+            f.write(b"".join(t.encode("utf-8", "surrogateescape") + b"\0" for t in toks))
     return out
 
 
@@ -370,4 +379,40 @@ sys.stdout.write("".join(ln + "\n" for ln in lines))
 sys.stdout.flush()
 PY
 rc=$?
-exit "$rc"
+[ "$rc" -eq 0 ] || exit "$rc"
+out="$(cat "$tmpd/out")" || die "cannot read the classifier output"
+
+if [ "$mode" = list ]; then
+  printf '%s\n' "$out"
+  exit 0
+fi
+
+# --run: exec each `run` step as its argv array; no word is parsed by a shell again, so nothing expands.
+set -f
+cd "$top" || die "cannot enter $top"
+export HEADLESS_MODE=true
+ran=0 failed=0 skipped=0
+while IFS= read -r line; do
+  case "$line" in
+    step=*" run "*)
+      n="${line%% *}"
+      n="${n#step=}"
+      { [[ "$n" =~ ^[0-9]+$ ]] && [ -f "$tmpd/argv/$n" ]; } || die "no argv recorded for step $n"
+      argv=()
+      while IFS= read -r -d '' w; do argv+=("$w"); done <"$tmpd/argv/$n"
+      [ "${#argv[@]}" -gt 0 ] || die "empty argv for step $n"
+      "${argv[@]}" </dev/null
+      src=$?
+      ran=$((ran + 1))
+      [ "$src" -eq 0 ] || failed=$((failed + 1))
+      printf 'step=%s rc=%s\n' "$n" "$src"
+      ;;
+    step=*)
+      skipped=$((skipped + 1))
+      printf '%s\n' "$line"
+      ;;
+    *) printf '%s\n' "$line" ;;
+  esac
+done <<<"$out"
+if [ $((ran + skipped)) -gt 0 ]; then printf 'ran=%s failed=%s skipped=%s\n' "$ran" "$failed" "$skipped"; fi
+exit 0

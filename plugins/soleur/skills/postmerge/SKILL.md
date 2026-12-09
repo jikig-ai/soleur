@@ -481,9 +481,11 @@ it never blocks the "done" verdict; the signal is for immediate operator attenti
 
 Run the merged plan's `### Post-merge (agent-run, ...)` steps now, from a detached worktree of the merge commit (a full tree:
 scripts resolve sibling skills by relative path). Never use the PR worktree: it holds the branch tip, and session-start cleanup
-reaps it. [plan-agent-steps.sh](./scripts/plan-agent-steps.sh) executes nothing: it finds the plan the merge added (else the
-one whose frontmatter `branch:` is `<branch>`), prints `no plan found`, `many: <paths>` or `plan=<path>` then `none` or one
-`step=<n> run <cmd>` / `step=<n> skipped=<why>` line per step, and exits non-zero on any error. Run this once:
+reaps it. [plan-agent-steps.sh](./scripts/plan-agent-steps.sh) `--run` finds the plan the merge added (else the one whose
+frontmatter `branch:` is `<branch>`), classifies every step, and only then execs each allowed one as an argv array (no shell,
+nothing expanded) with `HEADLESS_MODE=true` and stdin from /dev/null. It prints `no plan found`, `many: <paths>` or
+`plan=<path>` then `none`, `none (prose steps: run by hand)`, or per step `step=<n> rc=<rc>` / `step=<n> skipped=<why>`, then
+`ran=<k> failed=<f> skipped=<s>`; it exits non-zero, having run nothing, on a classifier error. Run this once:
 
 ```bash
 (
@@ -491,27 +493,17 @@ one whose frontmatter `branch:` is `<branch>`), prints `no plan found`, `many: <
   git worktree add --detach --quiet "$wt" <merge-sha> || { echo "classifier-error: worktree add failed"; exit 1; }
   trap 'cd "$start" && git worktree remove --force "$wt"; rm -rf "${wt%/*}"' EXIT
   cd "$wt" || exit 1
-  out="$(bash "${CLAUDE_PLUGIN_ROOT}/skills/postmerge/scripts/plan-agent-steps.sh" --merge-sha <merge-sha> --pr <number> --branch <branch> --list)" \
-    || { echo "classifier-error"; exit 1; }
-  ran=0 failed=0 skipped=0
-  while IFS= read -r line; do
-    case "$line" in
-      step=*" run "*) bash -c "${line#* run }" </dev/null; rc=$?; ran=$((ran + 1)); [ "$rc" -eq 0 ] || failed=$((failed + 1)); echo "${line%% *} rc=$rc" ;;
-      step=*) skipped=$((skipped + 1)); echo "$line" ;;
-      *) echo "$line" ;;
-    esac
-  done <<<"$out"
-  echo "ran=$ran failed=$failed skipped=$skipped"
+  bash "${CLAUDE_PLUGIN_ROOT}/skills/postmerge/scripts/plan-agent-steps.sh" --merge-sha <merge-sha> --pr <number> --branch <branch> --run \
+    || echo "classifier-error"
 )
 ```
 
-Each `run` line executes byte-identical to the classifier's output, each as its own `bash -c` with nothing carried between
-steps; never retype a step, run a `skipped=` line by hand, or run the block twice. `classifier-error` runs nothing and is a
-blocking failure; so is each step with a non-zero rc: add it to Phase 5.9 `blocking_failures` (`status` becomes `fail`). A
-skip is reported, not blocking. **Deferral** is allowed only with a resume line naming a runnable full-tree location, verbatim:
+Never retype a step, run a `skipped=` line by hand, or run the block twice. `classifier-error` is a blocking
+failure; so is each step with a non-zero rc: add it to Phase 5.9 `blocking_failures` (`status` becomes `fail`). A skip is
+reported, not blocking. **Deferral** is allowed only with a resume line naming a runnable full-tree location, verbatim:
 "create a detached worktree of origin/main and run from it; never extract single files, because scripts resolve sibling skills by relative path".
 Scope: only plans with a `### Post-merge (agent-run, ...)` heading and one runnable, self-contained command per fence line
-are run; scripts opt in with a `# postmerge-safe` header line.
+are run; scripts opt in with a `# postmerge-safe` header line plus a `SUBCOMMANDS` entry in the classifier.
 
 ## Phase 5.9: Machine-readable verification artifact (BLOCKING for orchestrated children)
 
@@ -585,7 +577,7 @@ Browser verification: <PASSED/SKIPPED/DELEGATED-TO-LIVE-VERIFY>
 Live verification: <PASS/FAIL/CANT-RUN:reason/SKIPPED/UNVERIFIED:capability> (blocking in CI, #5463)
 Sole-copy read-back: <protected/not-protected/volume-gone/read-failed/missing-token/no word/SKIPPED> (report-only, #9879)
 KB archival read-back: <clean/verbatim rows> (report-only)
-Plan agent-run post-merge steps: <ran=<k> failed=<f> skipped=<s> | none | no plan found | classifier-error>
+Plan agent-run post-merge steps: <ran=<k> failed=<f> skipped=<s> | none | none (prose steps: run by hand) | no plan found | classifier-error>
 Verification artifact: <absolute-path> (status=<pass/fail>)
 Feature-tweet draft: <path + "flip publish_date + status: scheduled to publish" / CATCH-UP: run soleur:feature-tweet #N / NONE — ineligible>
 ```

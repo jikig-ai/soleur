@@ -4,23 +4,27 @@
 #
 # PROPERTY. The classifier prints `step=<n> run <cmd>` only for a plan line that, after `<N>` and
 # `<MAIN_ROOT>` substitution, carries no other placeholder, no metacharacter and no refused flag, and is
-# either a read-only gh/git verb or a call of a regular, in-tree, `# postmerge-safe`-marked script under
-# plugins/, scripts/ or .claude/. It executes nothing, and any internal error exits non-zero with no
-# `run` line on stdout (fail closed). The plan is found from the merge's own diff (plans it ADDED) first,
-# and by the `branch:` key of a plan's leading frontmatter only when the merge added none.
+# a call of a regular, in-tree, `# postmerge-safe`-marked script under plugins/, scripts/ or .claude/
+# with a subcommand that script allows (R-S1: no gh or git arm). --list executes nothing; --run execs
+# exactly the `run` steps as argv arrays (R-585). Any internal error exits non-zero with no `run` line
+# on stdout (fail closed). The plan is found from the merge's own diff (plans it ADDED) first, and by
+# the `branch:` key of a plan's leading frontmatter only when the merge added none.
 #
-# ROWS (plan Test Scenarios): PS1 this plan's own post-merge block shape, run from a detached linked
-# worktree, all 10 lines asserted byte-identical after substitution (H1/H2); PS2 no plan; PS3 many added
-# plans; PS4 `branch:` fallback; PS5 an edited plan does not count, an archived one (an ADD under
-# --no-renames) does; PS6 not-allowlisted commands; PS7/PS7b/PS7c placeholders and an unsafe or
-# missing main root; PS8 one row per refused metacharacter; PS9 unmarked scripts; PS10 symlink, `..`,
-# absent, directory and locally modified scripts; PS11 refused flags; PS12 gh api read/write forms;
-# PS13 fail closed (unterminated fence, dangling continuation, a failing git, bad arguments); PS14
-# heading matching; PS15 every matched section is classified.
+# ROWS (plan Test Scenarios, amended by the R-S1/R-585 review rulings): PS1 this plan's own post-merge
+# block shape, run from a detached linked worktree, all 10 lines asserted byte-identical after
+# substitution (H1/H2); PS2 no plan; PS3 many added plans; PS4 `branch:` fallback (kept: R-S1 keeps the
+# lookup); PS5 an edited plan does not count, an archived one (an ADD under --no-renames) does; PS6
+# not-allowlisted commands; PS7/PS7b/PS7c placeholders and an unsafe or missing main root; PS8 one row
+# per refused metacharacter; PS9 unmarked scripts; PS10 symlink, `..`, absent, directory and locally
+# modified scripts; PS11 refused flags; PS13 fail closed (unterminated fence, dangling continuation, a
+# failing git, bad arguments); PS14 heading matching and the prose-only section; PS15 every matched
+# section is classified; PS16 verb-not-allowed in --list and --run; PS17 the marker census; PS18 --run
+# argv fidelity.
 #
 # FIXTURES are synthesized (cq-test-fixtures-synthesized-only): scratch git repositories under one
 # mktemp root, environment scrubbed by git_fixture_env, with stub scripts that carry or lack the marker.
-# Nothing here reads the real plan or the real proposal-queue.sh.
+# Nothing here reads the real plan or runs the real proposal-queue.sh; only PS17 reads the real repository
+# (a read-only `git grep` census).
 #
 # Run via:  bash plugins/soleur/skills/postmerge/test/plan-agent-steps.test.sh
 # shellcheck disable=SC2016,SC2015  # SC2016: fixture plans carry literal markdown backticks and placeholders; SC2015: every
@@ -44,7 +48,12 @@ trap 'rm -rf "$WORK"' EXIT
 # git reports the PHYSICAL path of a repository, so every expected path is built from the physical root.
 WORK="$(cd -P "$WORK" && pwd -P)" || { echo "FATAL: cannot resolve $WORK" >&2; exit 2; }
 assert_fixture_dir "$WORK"
-git_fixture_env "$WORK" || { echo "FATAL: git_fixture_env refused $WORK" >&2; exit 2; }
+# PS17 census, read from the real repository BEFORE git_fixture_env scopes git to the fixture root.
+REPO_TOP="$(git -C "$SCRIPT_DIR" rev-parse --show-toplevel)" || { echo "FATAL: cannot resolve the repo root" >&2; exit 2; }
+assert_fixture_dir "$REPO_TOP"
+CENSUS="$(git -C "$REPO_TOP" grep -l '^# postmerge-safe' -- plugins scripts .claude 2>"$WORK/census.err")"
+CENSUS_ERR="$(cat "$WORK/census.err" 2>/dev/null)"
+git_fixture_env "$WORK" ||{ echo "FATAL: git_fixture_env refused $WORK" >&2; exit 2; }
 case "$WORK" in
   *[!A-Za-z0-9_./-]*) echo "FATAL: fixture root $WORK has a character outside [A-Za-z0-9_./-]; PS1 needs a safe <MAIN_ROOT>" >&2; exit 2 ;;
 esac
@@ -64,12 +73,33 @@ write_file() {
 
 marked_script() { printf '#!/usr/bin/env bash\n# fixture stub\n# postmerge-safe\nset -euo pipefail\necho stub\n'; }
 
+# pq_stub: the proposal-queue.sh stand-in. It prints each argv word bracketed, its HEADLESS_MODE and whether stdin
+# held data, appends its argv to <queue-dir>/queue.jsonl when given one, and exits 3 on --fail. The marker line is
+# printed, never written at column 0 here, so this suite stays out of the PS17 census.
+pq_stub() {
+  printf '%s\n' '#!/usr/bin/env bash' '# fixture stub of proposal-queue.sh' '# postmerge-safe'
+  cat <<'STUB'
+set -uo pipefail
+q="" prev="" rc=0
+for a in "$@"; do
+  printf 'argv=[%s]\n' "$a"
+  [ "$prev" = --queue-dir ] && q="$a"
+  [ "$a" = --fail ] && rc=3
+  prev="$a"
+done
+printf 'HEADLESS_MODE=%s\n' "${HEADLESS_MODE:-unset}"
+if IFS= read -r _; then echo stdin=data; else echo stdin=eof; fi
+[ -z "$q" ] || printf '%s\n' "$*" >> "$q/queue.jsonl"
+exit "$rc"
+STUB
+}
+
 # new_repo <dir>: a repository whose `main` holds the base tree (stub scripts, a symlink, two old plans).
 new_repo() {
   local r="$1"
   assert_fixture_dir "$r"
   mkdir -p "$r" && git -C "$r" init -q -b main || { echo "FATAL: git init $r" >&2; exit 2; }
-  marked_script | write_file "$r" "$PQ" 755
+  pq_stub | write_file "$r" "$PQ" 755
   marked_script | write_file "$r" "$SAFE" 755
   marked_script | write_file "$r" scripts/safe-tool.sh 755
   marked_script | write_file "$r" .claude/hooks/safe-hook.sh 755
@@ -77,7 +107,7 @@ new_repo() {
   printf '#!/usr/bin/env bash\n# fixture stub, no opt-in marker\necho stub\n' | write_file "$r" plugins/soleur/skills/x/scripts/unsafe.sh 755
   printf '#!/usr/bin/env bash\n# fixture stub\nset -euo pipefail\n# postmerge-safe\necho stub\n' | write_file "$r" plugins/soleur/skills/x/scripts/late-marker.sh 755
   ln -s safe-tool.sh "$r/scripts/link.sh" || { echo "FATAL: symlink" >&2; exit 2; }
-  printf -- '---\ntitle: old\nbranch: feat-ps4\n---\n# Old\n\n## Post-merge (agent-run)\n\n```bash\ngh pr view 404\n```\n' | write_file "$r" "$PLANS/2026-01-02-ps4-plan.md" 644
+  printf -- '---\ntitle: old\nbranch: feat-ps4\n---\n# Old\n\n## Post-merge (agent-run)\n\n```bash\nbash %s show --id 404\n```\n' "$PQ" | write_file "$r" "$PLANS/2026-01-02-ps4-plan.md" 644
   printf -- '---\ntitle: edited\nbranch: feat-ps5\n---\n# Edited\n' | write_file "$r" "$PLANS/2026-01-03-ps5-plan.md" 644
   printf '# Decoy\n\nThe body says\nbranch: feat-ps4\nbut there is no frontmatter.\n' | write_file "$r" "$PLANS/2026-01-04-decoy-plan.md" 644
   printf 'readme\n' | write_file "$r" README.md 644
@@ -162,8 +192,8 @@ run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list --branch feat-nobody
 assert_eq "0|no plan found" "$RC|$OUT" "PS2: no added plan and an unmatched --branch -> exactly 'no plan found'"
 
 # ── PS3: the merge adds two plans (one archived) -> many, nothing runs ──
-printf -- '---\nbranch: feat-ps3\n---\n## Post-merge (agent-run)\n\n```bash\ngh pr view 31\n```\n' | write_file "$R" "$PLANS/2026-12-01-ps3a-plan.md" 644
-printf -- '---\nbranch: feat-ps3b\n---\n## Post-merge (agent-run)\n\n```bash\ngh pr view 32\n```\n' | write_file "$R" "$PLANS/archive/20261201-000000-ps3b-plan.md" 644
+printf -- '---\nbranch: feat-ps3\n---\n## Post-merge (agent-run)\n\n```bash\nbash %s show --id 31\n```\n' "$PQ" | write_file "$R" "$PLANS/2026-12-01-ps3a-plan.md" 644
+printf -- '---\nbranch: feat-ps3b\n---\n## Post-merge (agent-run)\n\n```bash\nbash %s show --id 32\n```\n' "$PQ" | write_file "$R" "$PLANS/archive/20261201-000000-ps3b-plan.md" 644
 commit_all "$R" "feat: two plans"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list --branch feat-ps4
@@ -177,10 +207,10 @@ commit_all "$R" "chore: no plan again"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list --branch feat-ps4
 assert_eq "0|plan=$PLANS/2026-01-02-ps4-plan.md
-step=1 run gh pr view 404" "$RC|$OUT" "PS4: fallback selects the one plan whose leading frontmatter carries branch: feat-ps4"
+step=1 run bash $PQ show --id 404" "$RC|$OUT" "PS4: fallback selects the one plan whose leading frontmatter carries branch: feat-ps4"
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list --branch feat-ps3
 assert_eq "0|plan=$PLANS/2026-12-01-ps3a-plan.md
-step=1 run gh pr view 31" "$RC|$OUT" "PS4: the fallback reads the merge tree, so an earlier-added plan is found by branch"
+step=1 run bash $PQ show --id 31" "$RC|$OUT" "PS4: the fallback reads the merge tree, so an earlier-added plan is found by branch"
 printf -- '---\nbranch: "feat-ps3"\n---\n# second claimant\n' | write_file "$R" "$PLANS/2026-12-02-ps3-dup-plan.md" 644
 commit_all "$R" "feat: duplicate branch claimant"
 printf 'third\n' >> "$R/README.md"
@@ -191,13 +221,13 @@ assert_eq "0|many: $PLANS/2026-12-01-ps3a-plan.md $PLANS/2026-12-02-ps3-dup-plan
   "PS4: two frontmatter claimants of one branch (one quoted) -> many"
 
 # ── PS5: an EDITED plan does not count; the added one is selected; an archived (moved) plan is an ADD ──
-printf '\n## Post-merge (agent-run)\n\n```bash\ngh pr view 55\n```\n' >> "$R/$PLANS/2026-01-03-ps5-plan.md"
-printf -- '---\nbranch: other\n---\n## Post-merge (agent-run)\n\n```bash\ngh pr view 56\n```\n' | write_file "$R" "$PLANS/2026-12-05-ps5-new-plan.md" 644
+printf '\n## Post-merge (agent-run)\n\n```bash\nbash %s show --id 55\n```\n' "$PQ" >> "$R/$PLANS/2026-01-03-ps5-plan.md"
+printf -- '---\nbranch: other\n---\n## Post-merge (agent-run)\n\n```bash\nbash %s show --id 56\n```\n' "$PQ" | write_file "$R" "$PLANS/2026-12-05-ps5-new-plan.md" 644
 commit_all "$R" "feat: edit one plan, add another"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list --branch feat-ps5
 assert_eq "0|plan=$PLANS/2026-12-05-ps5-new-plan.md
-step=1 run gh pr view 56" "$RC|$OUT" "PS5: the added plan wins over the edited plan that carries the PR's branch"
+step=1 run bash $PQ show --id 56" "$RC|$OUT" "PS5: the added plan wins over the edited plan that carries the PR's branch"
 printf '\nmore text\n' >> "$R/$PLANS/2026-01-03-ps5-plan.md"
 commit_all "$R" "docs: edit only"
 SHA="$(head_sha "$R")" || exit 2
@@ -208,12 +238,11 @@ commit_all "$R" "chore: archive"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
 assert_eq "0|plan=$PLANS/archive/20261205-000000-ps5-new-plan.md
-step=1 run gh pr view 56" "$RC|$OUT" "PS5: an archived plan (a rename, listed as an ADD under --no-renames) is selected"
+step=1 run bash $PQ show --id 56" "$RC|$OUT" "PS5: an archived plan (a rename, listed as an ADD under --no-renames) is selected"
 
-# ── PS6-PS12: one classification plan, one step per row ──
+# ── PS6-PS11: one classification plan, one step per row ──
 # label <TAB> expected verdict (`run` = run with <N> substituted) <TAB> step line
 CLASS_ROWS="$(cat <<'TSV'
-PS6 gh workflow run	skipped=not-allowlisted	gh workflow run x.yml
 PS6 terraform apply	skipped=not-allowlisted	terraform apply
 PS6 python3 interpreter	skipped=not-allowlisted	python3 scripts/safe-tool.sh
 PS6 bash -c	skipped=not-allowlisted	bash -c ls
@@ -221,24 +250,18 @@ PS6 bare bash	skipped=not-allowlisted	bash
 PS6 path outside plugins/scripts/.claude	skipped=not-allowlisted	bash apps/tool.sh
 PS6 dot-slash path	skipped=not-allowlisted	./scripts/safe-tool.sh
 PS6 env assignment prefix	skipped=not-allowlisted	FOO=bar gh pr view 1
-PS6 gh pr merge	skipped=not-allowlisted	gh pr merge 1
-PS6 gh secret list	skipped=not-allowlisted	gh secret list
-PS6 gh global flag before the group	skipped=not-allowlisted	gh -R a/b pr view 1
-PS6 git push	skipped=not-allowlisted	git push origin main
-PS6 git -c before the verb	skipped=not-allowlisted	git -c core.pager=less log
-PS6 git diff --output	skipped=not-allowlisted	git diff --output=x.txt HEAD
-PS6 git diff --output abbreviated	skipped=not-allowlisted	git diff --outp=x.txt HEAD
-PS6 git grep -O pager	skipped=not-allowlisted	git grep -Oless foo
-PS6 git diff --no-index	skipped=not-allowlisted	git diff --no-index a b
-PS6 git log read	run	git log --oneline -1
-PS6 gh pr view read	run	gh pr view <N> --json state,number
-PS6 gh issue list read	run	gh issue list --label bug
-PS6 gh pr checks read	run	gh pr checks <N>
-PS6 bash marked plugins script	run	bash plugins/soleur/skills/x/scripts/safe.sh list --pr <N>
-PS6 direct marked plugins script	run	plugins/soleur/skills/x/scripts/safe.sh list
-PS6 direct marked scripts/ tool	run	scripts/safe-tool.sh
-PS6 bash marked .claude hook	run	bash .claude/hooks/safe-hook.sh check
-PS6 quoted rationale with commas	run	bash plugins/soleur/skills/x/scripts/safe.sh apply --rationale "a, b, PR <N>"
+PS6 bash marked plugins script	run	bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh list --pr <N>
+PS6 direct marked plugins script	run	plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh show --id x
+PS6 quoted rationale with commas	run	bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --rationale "a, b, PR <N>"
+PS6 quoted glob characters	run	bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh show --q "a*b?" --r '[x]'
+PS6 R-S1 gh read verb is not allowlisted	skipped=not-allowlisted	gh pr view <N> --json state
+PS6 R-S1 git read verb is not allowlisted	skipped=not-allowlisted	git log --oneline -1
+PS6 verb decide	skipped=verb-not-allowed	bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh decide --id r1 --decision approve
+PS6 verb enqueue	skipped=verb-not-allowed	bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh enqueue --id r1
+PS6 no subcommand	skipped=verb-not-allowed	bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh
+PS6 marked script with no SUBCOMMANDS entry	skipped=verb-not-allowed	bash plugins/soleur/skills/x/scripts/safe.sh list --pr <N>
+PS6 marked scripts/ tool with no entry	skipped=verb-not-allowed	scripts/safe-tool.sh list
+PS6 marked .claude hook with no entry	skipped=verb-not-allowed	bash .claude/hooks/safe-hook.sh check
 PS7 unresolved placeholder	skipped=unresolved-placeholder	bash plugins/soleur/skills/x/scripts/safe.sh list --id <SOME_VALUE>
 PS7 lowercase placeholder	skipped=unresolved-placeholder	gh pr view <merge-sha>
 PS8 metachar ;	skipped=metachar	bash plugins/soleur/skills/x/scripts/safe.sh list; terraform apply
@@ -250,7 +273,8 @@ PS8 metachar <	skipped=metachar	bash plugins/soleur/skills/x/scripts/safe.sh lis
 PS8 metachar >	skipped=metachar	bash plugins/soleur/skills/x/scripts/safe.sh list > out.txt
 PS8 metachar (	skipped=metachar	bash plugins/soleur/skills/x/scripts/safe.sh list (x
 PS8 metachar )	skipped=metachar	bash plugins/soleur/skills/x/scripts/safe.sh list x)
-PS8 metachar after a substituted placeholder	skipped=metachar	gh pr view <N>; terraform apply
+PS8 metachar after a substituted placeholder	skipped=metachar	bash plugins/soleur/skills/x/scripts/safe.sh list <N>; terraform apply
+PS8 metachar $ inside quotes	skipped=metachar	bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh list "$HOME"
 PS8 brace expansion	skipped=metachar	bash plugins/soleur/skills/x/scripts/safe.sh {--ap,--x}ply
 PS8 glob *	skipped=metachar	bash plugins/soleur/skills/x/scripts/*.sh
 PS8 glob ?	skipped=metachar	bash plugins/soleur/skills/x/scripts/saf?.sh
@@ -275,20 +299,6 @@ PS11 refused --prd	skipped=refused-flag	bash plugins/soleur/skills/x/scripts/saf
 PS11 refused --force=1	skipped=refused-flag	bash plugins/soleur/skills/x/scripts/safe.sh run --force=1
 PS11 refused quote-split --apply	skipped=refused-flag	bash plugins/soleur/skills/x/scripts/safe.sh run --ap"ply"
 PS11 refused bundled -qy	skipped=refused-flag	bash plugins/soleur/skills/x/scripts/safe.sh run -qy
-PS12 gh api read	run	gh api repos/x/y
-PS12 gh api read with --jq	run	gh api repos/x/y/pulls/<N> --jq .state
-PS12 gh api -f	skipped=not-allowlisted	gh api repos/x/y -f a=b
-PS12 gh api -F	skipped=not-allowlisted	gh api repos/x/y -F a=b
-PS12 gh api --field	skipped=not-allowlisted	gh api repos/x/y --field a=b
-PS12 gh api --raw-field	skipped=not-allowlisted	gh api repos/x/y --raw-field a=b
-PS12 gh api --input	skipped=not-allowlisted	gh api repos/x/y --input body.json
-PS12 gh api --method	skipped=not-allowlisted	gh api repos/x/y --method POST
-PS12 gh api -X	skipped=not-allowlisted	gh api repos/x/y -X POST
-PS12 gh api graphql	skipped=not-allowlisted	gh api graphql
-PS12 gh api attached -XPOST	skipped=not-allowlisted	gh api -XPOST repos/x/y
-PS12 gh api attached -fa=b	skipped=not-allowlisted	gh api repos/x/y -fa=b
-PS12 gh api --method=POST	skipped=not-allowlisted	gh api repos/x/y --method=POST
-PS12 gh api bare	skipped=not-allowlisted	gh api
 TSV
 )"
 CPLAN="$PLANS/2026-12-06-class-plan.md"
@@ -296,7 +306,7 @@ CPLAN="$PLANS/2026-12-06-class-plan.md"
   printf -- '---\nbranch: feat-class\n---\n# Class\n\n## Post-merge (agent-run, no operator step)\n\n```bash\n# a comment line is not a step\n\n'
   while IFS=$'\t' read -r _label _want step; do printf '%s\n' "$step"; done <<<"$CLASS_ROWS"
   # continuation join, unbalanced quote, control character (tab)
-  printf 'bash plugins/soleur/skills/x/scripts/safe.sh list \\\n    --status approved\n'
+  printf 'bash %s list \\\n    --status approved\n' "$PQ"
   printf 'bash plugins/soleur/skills/x/scripts/safe.sh list "x\n'
   printf 'bash plugins/soleur/skills/x/scripts/safe.sh list\tx\n'
   printf '```\n'
@@ -304,8 +314,8 @@ CPLAN="$PLANS/2026-12-06-class-plan.md"
 commit_all "$R" "feat: class plan"
 CLASS_SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$CLASS_SHA" --pr "$PR" --list
-assert_eq "0" "$RC" "PS6-PS12: the classification plan exits 0 (stderr: ${ERR:0:200})"
-assert_eq "plan=$CPLAN" "$(printf '%s\n' "$OUT" | head -n 1)" "PS6-PS12: the first line names the selected plan"
+assert_eq "0" "$RC" "PS6-PS11: the classification plan exits 0 (stderr: ${ERR:0:200})"
+assert_eq "plan=$CPLAN" "$(printf '%s\n' "$OUT" | head -n 1)" "PS6-PS11: the first line names the selected plan"
 i=0
 while IFS=$'\t' read -r label want step; do
   i=$((i + 1))
@@ -313,7 +323,7 @@ while IFS=$'\t' read -r label want step; do
   assert_eq "$exp" "$(step_line "$i")" "$label"
 done <<<"$CLASS_ROWS"
 N_TABLE=$i
-assert_eq "step=$((N_TABLE + 1)) run bash $SAFE list --status approved" "$(step_line $((N_TABLE + 1)))" \
+assert_eq "step=$((N_TABLE + 1)) run bash $PQ list --status approved" "$(step_line $((N_TABLE + 1)))" \
   "steps: a backslash continuation is joined into one step"
 assert_eq "step=$((N_TABLE + 2)) skipped=unbalanced-quote" "$(step_line $((N_TABLE + 2)))" "steps: an unbalanced quote is skipped"
 assert_eq "step=$((N_TABLE + 3)) skipped=metachar" "$(step_line $((N_TABLE + 3)))" "PS8 control character (tab)"
@@ -322,22 +332,22 @@ assert_eq "$((N_TABLE + 4))" "$(printf '%s\n' "$OUT" | grep -c .)" \
 
 # PS10: a script whose working copy differs from the merge tree is not the reviewed script
 MOD_N="$(awk -F'\t' '$1 == "PS6 bash marked plugins script" { print NR }' <<<"$CLASS_ROWS")"
-printf 'echo locally modified\n' >> "$R/$SAFE"
+printf 'echo locally modified\n' >> "$R/$PQ"
 run_sut "$R" --merge-sha "$CLASS_SHA" --pr "$PR" --list
 assert_eq "step=$MOD_N skipped=not-in-tree" "$(step_line "$MOD_N")" "PS10: a locally modified working copy of a marked script is not-in-tree"
-git -C "$R" checkout -q -- "$SAFE" || exit 2
+git -C "$R" checkout -q -- "$PQ" || exit 2
 
 # ── PS7b / PS7c: <MAIN_ROOT> outside [A-Za-z0-9_./-]+, or no main checkout root ──
 SP="$WORK/main root"
 new_repo "$SP"
-printf -- '---\nbranch: feat-ps7b\n---\n## Post-merge (agent-run)\n\n```bash\nbash %s list --queue-dir <MAIN_ROOT>/q\nbash %s list\n```\n' "$SAFE" "$SAFE" \
+printf -- '---\nbranch: feat-ps7b\n---\n## Post-merge (agent-run)\n\n```bash\nbash %s list --queue-dir <MAIN_ROOT>/q\nbash %s list\n```\n' "$PQ" "$PQ" \
   | write_file "$SP" "$PLANS/2026-12-07-ps7b-plan.md" 644
 commit_all "$SP" "feat: ps7b"
 SHA="$(head_sha "$SP")" || exit 2
 run_sut "$SP" --merge-sha "$SHA" --pr "$PR" --list
 assert_eq "0|plan=$PLANS/2026-12-07-ps7b-plan.md
 step=1 skipped=unsafe-main-root
-step=2 run bash $SAFE list" "$RC|$OUT" "PS7b: a main root with a space skips only the step that names <MAIN_ROOT>"
+step=2 run bash $PQ list" "$RC|$OUT" "PS7b: a main root with a space skips only the step that names <MAIN_ROOT>"
 SEP_WT="$WORK/sepwt"
 assert_fixture_dir "$SEP_WT"
 git init -q -b main --separate-git-dir="$WORK/sep.git" "$SEP_WT" || { echo "FATAL: separate-git-dir init" >&2; exit 2; }
@@ -376,6 +386,10 @@ PATH="$SHIM:$PATH"
 run_sut "$R" --merge-sha "$CLASS_SHA" --pr "$PR" --list
 PATH="$OLD_PATH"
 assert_eq "nonzero|" "$([ "$RC" -ne 0 ] && echo nonzero || echo zero)|$OUT" "PS13: a git failure inside classification exits non-zero with no partial output"
+PATH="$SHIM:$PATH"
+run_sut "$R" --merge-sha "$CLASS_SHA" --pr "$PR" --run
+PATH="$OLD_PATH"
+assert_eq "nonzero|" "$([ "$RC" -ne 0 ] && echo nonzero || echo zero)|$OUT" "PS13: under --run a classifier failure runs no step and prints nothing"
 run_sut "$R" --merge-sha 0123456789abcdef0123456789abcdef01234567 --pr "$PR" --list
 assert_eq "nonzero|" "$([ "$RC" -ne 0 ] && echo nonzero || echo zero)|$OUT" "PS13: a merge sha that is not a commit exits non-zero"
 ROOT_SHA="$(git -C "$R" rev-list --max-parents=0 HEAD)" || exit 2
@@ -384,42 +398,128 @@ assert_eq "nonzero|" "$([ "$RC" -ne 0 ] && echo nonzero || echo zero)|$OUT" "PS1
 run_sut "$R" --merge-sha "$CLASS_SHA" --pr 12a --list
 assert_eq "2|" "$RC|$OUT" "PS13: a non-numeric --pr is a usage error (exit 2)"
 run_sut "$R" --merge-sha "$CLASS_SHA" --pr "$PR"
-assert_eq "2|" "$RC|$OUT" "PS13: without --list it is a usage error (exit 2)"
+assert_eq "2|" "$RC|$OUT" "PS13: without --list or --run it is a usage error (exit 2)"
 run_sut "$R" --merge-sha "$CLASS_SHA" --pr "$PR" --list --branch 'a b'
 assert_eq "2|" "$RC|$OUT" "PS13: a --branch outside [A-Za-z0-9._/-] is a usage error (exit 2)"
 
 # ── PS14: heading matching ──
 {
-  printf -- '---\nbranch: feat-ps14\n---\n# PS14\n\n## Post-merge (automated)\n\n```bash\ngh pr view 1\n```\n\n'
-  printf '## Post-merge (operator)\n\n```bash\ngh pr view 2\n```\n\n```text\n### Post-merge (agent-run) inside a fence is not a heading\n```\n\n```bash\ngh pr view 3\n```\n\n'
-  printf '### Post-merge (agent-run, no operator step)\n\n```text\ngh pr view 99\n```\n\n```sh\ngh pr view 98\n```\n\n```bash\ngh pr view 4\n```\n\n'
-  printf '## Next section\n\n```bash\ngh pr view 5\n```\n\n#### POST-MERGE checks, AGENT-RUN\n\n```bash\ngh pr view 6\n```\n'
+  printf -- '---\nbranch: feat-ps14\n---\n# PS14\n\n## Post-merge (automated)\n\n```bash\nbash %s show --id 1\n```\n\n' "$PQ"
+  printf '## Post-merge (operator)\n\n```bash\nbash %s show --id 2\n```\n\n```text\n### Post-merge (agent-run) inside a fence is not a heading\n```\n\n```bash\nbash %s show --id 3\n```\n\n' "$PQ" "$PQ"
+  printf '### Post-merge (agent-run, no operator step)\n\n```text\nbash %s show --id 99\n```\n\n```sh\nbash %s show --id 98\n```\n\n```bash\nbash %s show --id 4\n```\n\n' "$PQ" "$PQ" "$PQ"
+  printf '## Next section\n\n```bash\nbash %s show --id 5\n```\n\n#### POST-MERGE checks, AGENT-RUN\n\n```bash\nbash %s show --id 6\n```\n' "$PQ" "$PQ"
 } | write_file "$R" "$PLANS/2026-12-08-ps14-plan.md" 644
 commit_all "$R" "feat: ps14"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
 assert_eq "0|plan=$PLANS/2026-12-08-ps14-plan.md
-step=1 run gh pr view 4
-step=2 run gh pr view 6" "$RC|$OUT" \
+step=1 run bash $PQ show --id 4
+step=2 run bash $PQ show --id 6" "$RC|$OUT" \
   "PS14: only bash fences under agent-run headings (case-insensitive); automated, operator, in-fence headings and non-bash fences ignored"
-printf -- '---\nbranch: feat-none\n---\n# No agent-run section\n\n## Post-merge (operator)\n\n```bash\ngh pr view 1\n```\n' | write_file "$R" "$PLANS/2026-12-08-none-plan.md" 644
+printf -- '---\nbranch: feat-none\n---\n# No agent-run section\n\n## Post-merge (operator)\n\n```bash\nbash %s show --id 1\n```\n' "$PQ" | write_file "$R" "$PLANS/2026-12-08-none-plan.md" 644
 commit_all "$R" "feat: no agent-run section"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
 assert_eq "0|plan=$PLANS/2026-12-08-none-plan.md
 none" "$RC|$OUT" "PS14: a plan without an agent-run section prints 'none'"
+printf -- '---\nbranch: feat-prose\n---\n# Prose only\n\n## Post-merge (agent-run)\n\n1. Open the dashboard and check the row.\n\n```text\nnot a step\n```\n' | write_file "$R" "$PLANS/2026-12-08-prose-plan.md" 644
+commit_all "$R" "feat: prose-only agent-run section"
+SHA="$(head_sha "$R")" || exit 2
+run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
+assert_eq "0|plan=$PLANS/2026-12-08-prose-plan.md
+none (prose steps: run by hand)" "$RC|$OUT" "PS14: an agent-run section with no bash fence prints 'none (prose steps: run by hand)'"
+run_sut "$R" --merge-sha "$SHA" --pr "$PR" --run
+assert_eq "0|plan=$PLANS/2026-12-08-prose-plan.md
+none (prose steps: run by hand)" "$RC|$OUT" "PS14: --run on a prose-only section runs nothing and prints no ran= line"
 
 # ── PS15: every matched section is classified, not only the first ──
 {
-  printf -- '---\nbranch: feat-ps15\n---\n# PS15\n\n### Post-merge (agent-run, no operator step)\n\n```bash\ngh pr view 7\n```\n\n## Other\n\ntext\n\n'
-  printf '### Post-merge (agent-run) part two\n\n#### a deeper subsection stays inside\n\n```bash\nterraform apply\ngh pr view 8\n```\n'
+  printf -- '---\nbranch: feat-ps15\n---\n# PS15\n\n### Post-merge (agent-run, no operator step)\n\n```bash\nbash %s show --id 7\n```\n\n## Other\n\ntext\n\n' "$PQ"
+  printf '### Post-merge (agent-run) part two\n\n#### a deeper subsection stays inside\n\n```bash\nterraform apply\nbash %s show --id 8\n```\n' "$PQ"
 } | write_file "$R" "$PLANS/2026-12-08-ps15-plan.md" 644
 commit_all "$R" "feat: ps15"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
 assert_eq "0|plan=$PLANS/2026-12-08-ps15-plan.md
-step=1 run gh pr view 7
+step=1 run bash $PQ show --id 7
 step=2 skipped=not-allowlisted
-step=3 run gh pr view 8" "$RC|$OUT" "PS15: the second agent-run section's terraform apply is skipped=not-allowlisted"
+step=3 run bash $PQ show --id 8" "$RC|$OUT" "PS15: the second agent-run section's terraform apply is skipped=not-allowlisted"
 
-print_results 109
+# ── PS16 (R-585): proposal-queue.sh subcommands outside list|show|apply never run, in --list or --run ──
+RR="$WORK/run-repo"
+new_repo "$RR"
+QD="$WORK/queue"
+assert_fixture_dir "$QD"
+mkdir -p "$QD" && printf '{"id":"r1","status":"pending"}\n' > "$QD/queue.jsonl" && cp "$QD/queue.jsonl" "$WORK/queue.before" || exit 2
+{
+  printf -- '---\nbranch: feat-ps16\n---\n## Post-merge (agent-run)\n\n```bash\n'
+  printf 'bash %s decide --id r1 --decision approve --rationale "operator approved" --queue-dir %s\n' "$PQ" "$QD"
+  printf 'bash %s enqueue --id r2 --queue-dir %s\n' "$PQ" "$QD"
+  printf '```\n'
+} | write_file "$RR" "$PLANS/2026-12-09-ps16-plan.md" 644
+commit_all "$RR" "feat: ps16 plan"
+SHA="$(head_sha "$RR")" || exit 2
+run_sut "$RR" --merge-sha "$SHA" --pr "$PR" --list
+assert_eq "0|plan=$PLANS/2026-12-09-ps16-plan.md
+step=1 skipped=verb-not-allowed
+step=2 skipped=verb-not-allowed" "$RC|$OUT" "PS16: proposal-queue.sh decide/enqueue classify as skipped=verb-not-allowed (--list)"
+run_sut "$RR" --merge-sha "$SHA" --pr "$PR" --run
+assert_eq "0|plan=$PLANS/2026-12-09-ps16-plan.md
+step=1 skipped=verb-not-allowed
+step=2 skipped=verb-not-allowed
+ran=0 failed=0 skipped=2" "$RC|$OUT" "PS16: --run passes the verb-not-allowed lines through and runs nothing (stderr: ${ERR:0:200})"
+assert_eq "same" "$(cmp -s "$WORK/queue.before" "$QD/queue.jsonl" && echo same || echo changed)" \
+  "PS16: --run leaves the fixture queue file byte-unchanged when the plan's only steps are decide/enqueue"
+
+# ── PS17 (R-585): the `# postmerge-safe` census is pinned ──
+assert_eq "$PQ" "$CENSUS" "PS17: git grep '^# postmerge-safe' over plugins scripts .claude is exactly proposal-queue.sh (stderr: ${CENSUS_ERR:0:200})"
+
+# ── PS18 (R-585): --run execs each run line as an argv array: quoted words exact, nothing glob-expanded,
+#    HEADLESS_MODE=true, stdin from /dev/null, a failing step reported not fatal ──
+AR="$WORK/argv-repo"
+new_repo "$AR"
+: > "$AR/axb" && : > "$AR/cd" || exit 2
+{
+  printf -- '---\nbranch: feat-ps18\n---\n## Post-merge (agent-run)\n\n```bash\n'
+  printf 'bash %s show --title "two  words" --glob "a?b" --star '"'"'c*'"'"' --empty "" --pr <N>\n' "$PQ"
+  printf '%s list --fail\n' "$PQ"
+  printf 'bash %s decide --id r1\n' "$PQ"
+  printf '```\n'
+} | write_file "$AR" "$PLANS/2026-12-09-ps18-plan.md" 644
+commit_all "$AR" "feat: ps18 plan"
+SHA="$(head_sha "$AR")" || exit 2
+printf 'stdin must not reach a step\n' > "$WORK/stdin.txt" || exit 2
+unset HEADLESS_MODE
+run_sut "$AR" --merge-sha "$SHA" --pr "$PR" --run < "$WORK/stdin.txt"
+assert_eq "0|plan=$PLANS/2026-12-09-ps18-plan.md
+argv=[show]
+argv=[--title]
+argv=[two  words]
+argv=[--glob]
+argv=[a?b]
+argv=[--star]
+argv=[c*]
+argv=[--empty]
+argv=[]
+argv=[--pr]
+argv=[$PR]
+HEADLESS_MODE=true
+stdin=eof
+step=1 rc=0
+argv=[list]
+argv=[--fail]
+HEADLESS_MODE=true
+stdin=eof
+step=2 rc=3
+step=3 skipped=verb-not-allowed
+ran=2 failed=1 skipped=1" "$RC|$OUT" \
+  "PS18: --run passes exact words (quotes removed, ? and * literal though axb and cd exist), HEADLESS_MODE=true, stdin </dev/null; rc 3 is reported, exit 0 (stderr: ${ERR:0:200})"
+run_sut "$AR" --merge-sha "$SHA" --pr "$PR" --list
+assert_eq "0|plan=$PLANS/2026-12-09-ps18-plan.md
+step=1 run bash $PQ show --title \"two  words\" --glob \"a?b\" --star 'c*' --empty \"\" --pr $PR
+step=2 run $PQ list --fail
+step=3 skipped=verb-not-allowed" "$RC|$OUT" "PS18: a glob character inside quotes is not a metachar; --list prints the line byte-identical"
+run_sut "$AR" --merge-sha "$SHA" --pr "$PR" --list --run
+assert_eq "2|" "$RC|$OUT" "PS18: --list and --run together are a usage error (exit 2)"
+
+print_results 99
