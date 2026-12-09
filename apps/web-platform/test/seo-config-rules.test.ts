@@ -1017,7 +1017,7 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
       const r = spawnSync("bash", [path.join(REPO_ROOT, "tests/scripts/lib/inngest-replace-preflight.sh"), "scope"], {
         cwd: REPO_ROOT,
         encoding: "utf8",
-        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, INNGEST_PF_TF: path.join(dir, "inngest.tf"), INNGEST_PF_VARS: path.join(dir, "variables.tf"), INNGEST_PF_LEDGER: path.join(dir, "ledger.json") },
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, NODE_ENV: "test", INNGEST_PF_TF: path.join(dir, "inngest.tf"), INNGEST_PF_VARS: path.join(dir, "variables.tf"), INNGEST_PF_LEDGER: path.join(dir, "ledger.json") },
       });
       return { rc: r.status, out: `${r.stdout}${r.stderr}` };
     } finally {
