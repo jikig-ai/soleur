@@ -287,6 +287,8 @@ hold_setup() {
   fi
   if [[ "$mode" == bad ]]; then
     local hf; hf=$(cd "$d/work" && env -u SOLEUR_SESSION_STATE_ROOT bash "$d/work/plugins/soleur/scripts/lib/session-state.sh" hold_path feat)
+    assert_fixture_dir "$hf"
+    [[ "$hf" == /*.hold && -f "$hf" ]] || { echo "FATAL: hold_setup: hold_path gave '$hf'" >&2; exit 97; }
     grep -v '^Operator-authorizes:' "$hf" > "$hf.x" && mv -f "$hf.x" "$hf" \
       || { echo "FATAL: hold_setup could not damage the hold" >&2; exit 97; }
   fi

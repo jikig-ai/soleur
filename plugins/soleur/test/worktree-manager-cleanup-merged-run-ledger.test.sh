@@ -465,11 +465,8 @@ U_FNS="$(grep -E '^RUN_LEDGER_SHARED_SUBDIR=' "$SCRIPT")"
 for _f in _run_ledger_shared_root _run_ledger_same_fs _run_ledger_rename _run_ledger_move _relocate_run_ledgers; do
   U_FNS+=$'\n'"$(fn_src "$_f" "$SCRIPT")"
 done
-# The helper reads the readonly _SOLEUR_ORPHAN_ROOT constant, so the extracted body carries that line too.
-SS_ORPHAN_LINE="$(grep -m1 '^readonly _SOLEUR_ORPHAN_ROOT=' "$REPO_ROOT/plugins/soleur/scripts/lib/session-state.sh")"
 SS_ROOT_FN="$(fn_src _session_state_root "$REPO_ROOT/plugins/soleur/scripts/lib/session-state.sh")"
-[[ -n "$SS_ROOT_FN" && -n "$SS_ORPHAN_LINE" ]] || { printf 'FATAL: _session_state_root or _SOLEUR_ORPHAN_ROOT not found in session-state.sh\n' >&2; exit 2; }
-SS_ROOT_FN="$SS_ORPHAN_LINE"$'\n'"$SS_ROOT_FN"
+[[ -n "$SS_ROOT_FN" ]] || { printf 'FATAL: _session_state_root not found in session-state.sh\n' >&2; exit 2; }
 U="$TMP/u"
 assert_fixture_dir "$U"
 mkdir -p "$U/nogit" "$U/abs" || { printf 'FATAL: mkdir failed\n' >&2; exit 2; }

@@ -670,7 +670,10 @@ _repo_url_parts() {
 # without perl the pre-tokenizer awk read below applies. Other copies of the -R
 # grammar: the sighting regex (the `_REPO_PTR` grep below), lib/incidents.sh
 # merge_disarm_only, and the awk reads here; drift there fails closed (an unproven
-# form is denied). A tokenizer failure prints nothing, which proves nothing → refused.
+# form is denied). A tokenizer failure prints nothing, and the `$(…; :)` gathers
+# that call this discard its status (an env operand alone can still prove same-repo),
+# so the refusal is the caller's: its `_strip_repo_flags` call site (and any `repos`
+# probe beside it) denies on it.
 _repo_flag_operands() {
   local rc=0
   if [[ "$_SH_PERL" == 1 ]]; then _sh_tok repos || { rc=$?; _sh_tok_warn repos "$rc"; return "$rc"; }; return 0; fi
@@ -755,8 +758,8 @@ _repo_pointers_same_repo() {
 # residue. Runs ONLY after _repo_pointers_same_repo proved every operand
 # same-repo; a residue it cannot clean must never reach the checks below. The
 # shared tokenizer's `strip` view (`_sh_tok`, Q1) with perl, else the pre-tokenizer
-# awk read; on a tokenizer failure the caller replaces the residue with `-R`, which
-# fails the bare-number check (closed).
+# awk read. On a tokenizer failure the refusal is the call site's: it must never
+# hand the uncleaned residue to the checks below.
 _strip_repo_flags() {
   local rc=0
   if [[ "$_SH_PERL" == 1 ]]; then _sh_tok strip || { rc=$?; _sh_tok_warn strip "$rc"; return "$rc"; }; return 0; fi
@@ -783,6 +786,7 @@ $CMD"; then
   _repo_pointers_same_repo && _REPO_SAME=1
 fi
 if [[ "$_REPO_SAME" == "1" ]]; then
+  # A strip failure leaves `-R`, whose selector is `-` (or no line): the bare-number check below refuses it.
   _scan_args=$(_strip_repo_flags <<<"$_scan_args") || _scan_args="-R"
   _cmd_args=$(_strip_repo_flags <<<"$_cmd_args") || _cmd_args="-R"
 fi

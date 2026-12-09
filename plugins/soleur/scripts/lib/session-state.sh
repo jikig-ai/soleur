@@ -21,7 +21,8 @@ fi
 _SOLEUR_SESSION_STATE_LOADED=1
 
 # The state root used when there is no repository. No hook reads it, so
-# record_hold refuses to write there. One constant for both uses.
+# record_hold refuses to write there. _session_state_root prints the same path as
+# a literal (the fixture scanner reads its emit): change both together.
 readonly _SOLEUR_ORPHAN_ROOT=/tmp/soleur-session-state-orphan
 
 # Kill switch (matches SOLEUR_DISABLE_* idiom). When set to 1, every function
@@ -40,7 +41,8 @@ _session_state_root() {
   fi
   local common
   common=$(git rev-parse --git-common-dir 2>/dev/null) || {
-    printf '%s\n' "$_SOLEUR_ORPHAN_ROOT"
+    # The same literal as _SOLEUR_ORPHAN_ROOT above (record_hold compares against that constant): change both together.
+    printf '/tmp/soleur-session-state-orphan\n'
     return 0
   }
   # Canonicalize per existing idiom.

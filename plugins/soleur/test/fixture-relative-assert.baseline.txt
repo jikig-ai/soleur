@@ -381,7 +381,7 @@
 1	plugins/soleur/scripts/lib/affected-tests/python.sh
 1	plugins/soleur/scripts/lib/bearer-fetch.sh
 9	plugins/soleur/scripts/lib/operator-script.sh
-2	plugins/soleur/scripts/lib/session-state.sh
+10	plugins/soleur/scripts/lib/session-state.sh
 3	plugins/soleur/scripts/lib/tmp-classify.sh
 1	plugins/soleur/scripts/pipeline-tally.sh
 5	plugins/soleur/scripts/pipeline-tally.test.sh
@@ -491,7 +491,6 @@
 11	plugins/soleur/test/ship-battery-owed.test.sh
 1	plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh
 1	plugins/soleur/test/ship-pir-action-items-gate.test.sh
-1	plugins/soleur/test/sync-pr-behind.test.sh
 1	plugins/soleur/test/technical-ruling-gate.test.sh
 3	plugins/soleur/test/test-helpers.sh
 1	plugins/soleur/test/vendor-drift-classify.test.sh
