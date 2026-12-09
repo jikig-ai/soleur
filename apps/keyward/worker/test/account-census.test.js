@@ -8,9 +8,22 @@
 //     `["secrets", "get", NAME]` argv, or a shell `doppler secrets get NAME`) is on a reviewed list;
 //   - every environment read whose name contains ACCOUNT or ZONE (`env.X`, `env["X"]`, a destructuring
 //     of `process.env` / `Bun.env`, a shell `$X` / `${X}`) is on a reviewed per-file list.
-// It does NOT see a computed id (join/concat), a computed Doppler name or an env name without ACCOUNT or
-// ZONE in it. Guard 3 (apps/keyward/infra/main.test.sh) pins every Terraform account_id to the local, and
-// the account-owned deploy token is the runtime backstop.
+// The Doppler and env extractors run on BOTH the comment-stripped code (exact per-read list) and the raw
+// file (its distinct names must be a subset of the same list), so a stripper desync (a regex literal holding
+// a lone quote turns the rest of a line into a "comment") cannot hide a read. Name patterns are
+// case-insensitive (`env.cfAccountId`, `$cf_zone_id`).
+// Guard 3 (apps/keyward/infra/main.test.sh) pins every Terraform account_id to the local, and the
+// account-owned deploy token is the runtime backstop.
+// RESIDUALS - forms this census does NOT see (stated, not chased):
+//   - a computed id (join/concat/fromCharCode), a computed Doppler name, or an env name without ACCOUNT or
+//     ZONE in it;
+//   - an aliased environment (`const e = process.env; e.CF_ACCOUNT_ID`, `Deno.env.get("X")`, a helper that
+//     takes the name as an argument);
+//   - a multi-name doppler argv (`doppler secrets get A B` captures only A) or a flag-first literal argv
+//     (`["secrets", "get", "--plain", NAME]`);
+//   - a shell `\` line continuation splitting `doppler secrets get` from its name;
+//   - regex-literal tokenization: stripComments does not know JS regex literals or nested `${}` templates;
+//     the raw-file pass is the backstop for the Doppler/env extractors and the raw `other` check for ids.
 import { describe, expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -92,17 +105,17 @@ export const dopplerNames = (src) =>
     ...src.matchAll(new RegExp(`${Q}secrets${Q}\\s*,\\s*${Q}get${Q}\\s*,\\s*${Q}([A-Za-z0-9_]+)${Q}`, "g")),
     ...src.matchAll(/\bdoppler\s+secrets\s+get\s+(?:(?:-[pc]|--project|--config)[ =]\S+\s+|--?[a-z-]+\s+)*["']?([A-Za-z0-9_]+)/g),
   ].map((m) => m[1]).sort();
-const ACCT_NAME = /^[A-Za-z0-9_]*(?:ACCOUNT|ZONE)[A-Za-z0-9_]*$/;
-// Environment reads whose name mentions an account or a zone.
+const ACCT_NAME = /^[A-Za-z0-9_]*(?:ACCOUNT|ZONE)[A-Za-z0-9_]*$/i;
+// Environment reads whose name mentions an account or a zone (any case; `?.` included).
 export const envAccountReads = (src) =>
   [
-    ...[...src.matchAll(/\benv(?:\.|\[\s*["'`])([A-Z0-9_]*(?:ACCOUNT|ZONE)[A-Z0-9_]*)/g)].map((m) => m[1]),
+    ...[...src.matchAll(/\benv\s*(?:\?\.|\.|(?:\?\.)?\[\s*["'`])\s*([A-Za-z0-9_]*(?:ACCOUNT|ZONE)[A-Za-z0-9_]*)/gi)].map((m) => m[1]),
     // const { CF_ACCOUNT_ID: acct, ... } = process.env / Bun.env / env
     ...[...src.matchAll(/\{([^{}]*)\}\s*=\s*(?:process\.|Bun\.)?env\b/g)].flatMap((m) =>
       m[1].split(",").map((p) => p.split(":")[0].replace(/["'`\s]/g, "")).filter((n) => ACCT_NAME.test(n))),
   ].sort();
 export const shellAccountReads = (src) =>
-  [...src.matchAll(/\$\{?([A-Za-z0-9_]*(?:ACCOUNT|ZONE)[A-Za-z0-9_]*)/g)].map((m) => m[1]).sort();
+  [...src.matchAll(/\$\{?([A-Za-z0-9_]*(?:ACCOUNT|ZONE)[A-Za-z0-9_]*)/gi)].map((m) => m[1]).sort();
 
 const read = (f) => readFileSync(join(ROOT, f), "utf8");
 const uniq = (a) => [...new Set(a)].sort();
@@ -124,14 +137,19 @@ describe("Guard 1 census: account ids in keyward surfaces", () => {
     }
   });
 
-  test("every literal-name Doppler read is on the reviewed list, per file", () => {
-    for (const f of SURFACES) expect({ f, names: dopplerNames(code(f, read(f))) }).toEqual({ f, names: ALLOWED_DOPPLER[f] ?? [] });
+  test("every literal-name Doppler read is on the reviewed list, per file (code exact; raw file a subset)", () => {
+    for (const f of SURFACES) {
+      const allowed = ALLOWED_DOPPLER[f] ?? [];
+      expect({ f, names: dopplerNames(code(f, read(f))) }).toEqual({ f, names: allowed });
+      const okNames = new Set(allowed);
+      expect({ f, rawExtra: uniq(dopplerNames(read(f))).filter((n) => !okNames.has(n)) }).toEqual({ f, rawExtra: [] });
+    }
   });
 
-  test("no surface reads an account or zone id from the environment beyond its reviewed list", () => {
+  test("no surface reads an account or zone id from the environment beyond its reviewed list (code and raw)", () => {
     for (const f of SURFACES) {
       const src = read(f);
-      const reads = f.endsWith(".sh") ? shellAccountReads(src) : envAccountReads(code(f, src));
+      const reads = f.endsWith(".sh") ? shellAccountReads(src) : [...envAccountReads(code(f, src)), ...envAccountReads(src)];
       expect({ f, reads: uniq(reads) }).toEqual({ f, reads: ALLOWED_ENV[f] ?? [] });
     }
   });
@@ -151,6 +169,16 @@ describe("census extractors (harness rows)", () => {
     expect(envAccountReads(`const { CF_ACCOUNT_ID: acct, PATH } = process.env;`)).toEqual(["CF_ACCOUNT_ID"]);
     expect(envAccountReads(`const {\n  KW_ZONE,\n} = Bun.env;`)).toEqual(["KW_ZONE"]);
     expect(shellAccountReads(`acct="\${KEYWARD_ACCOUNT_ID:?}"; z=$CF_ZONE_ID`)).toEqual(["CF_ZONE_ID", "KEYWARD_ACCOUNT_ID"]);
+  });
+  test("H4: names in any case and optional-chained env reads are reported", () => {
+    expect(envAccountReads(`env.cfAccountId; process.env?.CF_ZONE_ID; env?.["kw_zone"]`)).toEqual(["CF_ZONE_ID", "cfAccountId", "kw_zone"]);
+    expect(shellAccountReads(`a=$cf_account_id`)).toEqual(["cf_account_id"]);
+  });
+  test("H5: a stripper desync hides a read from code() but not from the raw pass", () => {
+    const f = "apps/keyward/bin/x.ts";
+    const src = `const r = /"/, s = "// "; const a = process.env.CF_ACCOUNT_ID; dopplerGet("p", "c", "CF_ZONE_ID");\n`;
+    expect([envAccountReads(code(f, src)), dopplerNames(code(f, src))]).toEqual([[], []]);
+    expect([envAccountReads(src), dopplerNames(src)]).toEqual([["CF_ACCOUNT_ID"], ["CF_ZONE_ID"]]);
   });
   test("H1: a longer hex run is not mistaken for an id", () => {
     expect(hexLiterals("a".repeat(64))).toEqual([]);

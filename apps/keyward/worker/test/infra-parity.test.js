@@ -1,7 +1,18 @@
 // Infra parity (#13799, Guards 1 and 2): the Terraform that deploys, watches and
 // health-checks keyward names the same account and origin as config.js.
-// Extractors anchor on HCL syntax (`^\s*name\s*=`) inside the named block, so a
-// comment carrying the token can neither satisfy nor trip an assertion.
+// Extractors anchor on HCL syntax (`^\s*name\s*=`) inside the named block, after stripHcl has removed
+// `#`, `//` and `/* */` comments OUTSIDE strings (interpolation-aware) and replaced every heredoc with
+// a placeholder string, so a comment or a heredoc body carrying the token can neither satisfy nor trip
+// an assertion.
+//
+// AUTHORITY. Guard 3 (apps/keyward/infra/main.test.sh, a real HCL lexer) owns the SHAPE of the keyward
+// root: the backend "s3" closed attribute set with pinned values, account_id use, the watch token's
+// policy. The "state backend" row here only checks PARITY between main.tf's bucket/key/endpoints.s3 and
+// keyward-admin's exported STATE_* constants; it does not refuse extra backend attributes.
+// RESIDUALS (not chased here; Guard 3 or review owns them): a value spelled as an expression (a
+// function call, a reference, an interpolated string) is not extracted, so it reads as absent (RED,
+// never a false GREEN); `${...}` inside a heredoc placeholder is not evaluated; HCL escapes in a
+// quoted value are compared raw.
 import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -12,12 +23,65 @@ const REPO = join(import.meta.dir, "..", "..", "..", "..");
 const KEYWARD_INFRA = join(REPO, "apps", "keyward", "infra");
 const WP_INFRA = join(REPO, "apps", "web-platform", "infra");
 
-const stripBlockComments = (s) => s.replace(/\/\*[\s\S]*?\*\//g, "");
+// Index just past the closing quote of the HCL string opening at i; `${ }` / `%{ }` bodies may nest strings.
+function skipHclString(s, i) {
+  let j = i + 1;
+  while (j < s.length) {
+    const c = s[j];
+    if (c === "\\") j += 2;
+    else if (c === '"') return j + 1;
+    else if (c === "\n") throw new Error("unterminated HCL string");
+    else if (s.startsWith("$${", j) || s.startsWith("%%{", j)) j += 3;
+    else if (s.startsWith("${", j) || s.startsWith("%{", j)) {
+      let depth = 1;
+      j += 2;
+      while (j < s.length && depth > 0) {
+        if (s[j] === '"') { j = skipHclString(s, j); continue; }
+        if (s[j] === "{") depth++;
+        else if (s[j] === "}") depth--;
+        j++;
+      }
+    } else j++;
+  }
+  throw new Error("unterminated HCL string");
+}
+
+const HEREDOC = /<<-?([A-Za-z_][A-Za-z0-9_]*)[ \t]*\n/y;
+// Comments removed outside strings; each heredoc becomes the placeholder string "<<heredoc>>".
+export function stripHcl(s) {
+  let out = "", i = 0;
+  while (i < s.length) {
+    const c = s[i];
+    if (c === '"') {
+      const j = skipHclString(s, i);
+      out += s.slice(i, j);
+      i = j;
+    } else if (c === "#" || s.startsWith("//", i)) {
+      const j = s.indexOf("\n", i);
+      i = j < 0 ? s.length : j;
+    } else if (s.startsWith("/*", i)) {
+      const j = s.indexOf("*/", i + 2);
+      if (j < 0) throw new Error("unterminated /* comment");
+      out += " ";
+      i = j + 2;
+    } else if (s.startsWith("<<", i) && ((HEREDOC.lastIndex = i), HEREDOC.test(s))) {
+      const tag = s.slice(i, HEREDOC.lastIndex).match(/<<-?([A-Za-z_][A-Za-z0-9_]*)/)[1];
+      const end = new RegExp(`^[ \\t]*${tag}[ \\t]*$`, "m").exec(s.slice(HEREDOC.lastIndex));
+      if (!end) throw new Error("unterminated heredoc");
+      out += '"<<heredoc>>"';
+      i = HEREDOC.lastIndex + end.index + end[0].length;
+    } else {
+      out += c;
+      i++;
+    }
+  }
+  return out;
+}
 const esc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 // Body of a `KIND "label"...` block, braces matched outside strings and `#` / `//` comments.
 function hclBlocks(text, kind, ...labels) {
-  const src = stripBlockComments(text);
+  const src = stripHcl(text);
   const head = new RegExp(`^[ \\t]*${kind}${labels.map((l) => `[ \\t]+"${esc(l)}"`).join("")}[ \\t]*\\{`, "gm");
   const out = [];
   for (const m of src.matchAll(head)) {
@@ -83,6 +147,14 @@ describe("extractors (harness rows)", () => {
     expect([hclAttr(b, "bucket"), hclAttr(b, "key"), hclS3Endpoint(b)]).toEqual([["b"], ["k"], ["https://e"]]);
     expect(s3Backend(`${t}terraform {\n  backend "s3" {\n    bucket = "b2"\n  }\n}\n`)).toEqual([]);
   });
+  test("a `# /*` ... `# */` pair of line comments hides nothing; a heredoc body is not an attribute", () => {
+    const t = `terraform {\n  backend "s3" {\n    bucket = "b"\n    # /*\n    key = "real"\n    # */\n    region = <<EOT\nauto\n    key = "decoy"\nEOT\n    endpoints = { s3 = "https://e" }\n  }\n}\n`;
+    const [b] = s3Backend(t);
+    expect([hclAttr(b, "key"), hclAttr(b, "region")]).toEqual([["real"], ["<<heredoc>>"]]);
+  });
+  test("a `#` or `/*` inside a string (interpolation included) is not a comment", () => {
+    expect(stripHcl(`a = "x # y" # c\nb = "\${f("/*")}" /* c */\n`)).toBe(`a = "x # y" \nb = "\${f("/*")}"  \n`);
+  });
   test("attributes in another block are not read", () => {
     const t = `resource "x" "a" {\n  url = "https://a"\n}\nresource "x" "b" {\n  url = "https://b"\n}\n`;
     expect(hclBlocks(t, "resource", "x", "b").flatMap((b) => hclAttr(b, "url"))).toEqual(["https://b"]);
@@ -135,6 +207,6 @@ describe("Guard 2: ORIGIN reaches keyward", () => {
   test("no cloudflare_workers_custom_domain in the keyward root", () => {
     const texts = tfTexts(KEYWARD_INFRA);
     expect(texts.length).toBeGreaterThan(0);
-    for (const t of texts) expect(stripBlockComments(t)).not.toMatch(/^[ \t]*resource[ \t]+"cloudflare_workers_custom_domain"/m);
+    for (const t of texts) expect(stripHcl(t)).not.toMatch(/^[ \t]*resource[ \t]+"cloudflare_workers_custom_domain"/m);
   });
 });

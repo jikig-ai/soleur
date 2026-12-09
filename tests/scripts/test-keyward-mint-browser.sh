@@ -12,7 +12,8 @@
 # PROPERTIES
 #   P-pin     keyward-browser.sha256 lists exactly keyward-mint.js and keyward-revoke.js and `sha256sum -c` passes;
 #             the archived p5-sink.py hashes to its pin (read from the archived p5-browser.sha256), and
-#             keyward-mint.js and apps/keyward/README.md both cite that pin.
+#             keyward-mint.js and apps/keyward/README.md both cite that pin; keyward-revoke.js's LEGACY id8s are the
+#             prefixes of the two full ids measured in phase0-measurements.md section 0.2.
 #   P-shape   every return carries only allowlisted keys with allowlisted value types (an independent allowlist
 #             here, not the body's own guard).
 #   P-leak    no return, page console line, page.evaluate argument, harness line or sink line carries the stub's
@@ -46,8 +47,12 @@
 # MUTATIONS (--mutants, and the tail of a full run). Every scored row first runs GREEN on the pristine bodies
 # (else exit 2); a mutant must land (cmp differs) and its row's FAIL text must name the expected outcome.
 # The mutant expressions are single-quoted on purpose: their $ must not expand in the shell.
-# The instrument self-tests (check, relay) and a behaviour-equivalent control mutant (killed_row must call it
-# NOT killed) run before anything is scored.
+# The instrument self-tests (check, relay: an ok, a FAIL and an unexpected line), a behaviour-equivalent control
+# mutant (XC1) and a RED-for-another-reason control mutant (XC2) (killed_row must call both NOT killed) run before
+# anything is scored.
+# RESIDUALS: the stub page emulates dash.cloudflare.com from what Phase 0 measured, not the live API; a response
+# shape the stub does not model is unproven. Mutants are a sample of the body's guards, not every branch. The
+# LEGACY parity row trusts phase0-measurements.md section 0.2 as the measured source.
 # Each P-pin, P-sink and P-leak row passes a [[ ]] test's own status as its verdict, by design (SC2319).
 # shellcheck disable=SC2016,SC2319
 set -uo pipefail
@@ -823,12 +828,13 @@ relay() {
     esac
   done < "$H_OUT"
 }
-# Instrument self-test of relay(): a synthetic harness output with one ok and one FAIL line must move both
-# counters by exactly one (a relay that routes FAIL to pass, or drops a line, is caught here, in every mode).
-printf 'ok synthetic relay row\nFAIL synthetic relay row: instrument\n' > "$H_OUT"
+# Instrument self-test of relay(): a synthetic harness output with one ok, one FAIL and one unexpected line must
+# move pass by exactly one and fail by exactly two (a relay that routes FAIL to pass, drops a line, or lets an
+# unexpected line through as `*) : ;;` or `*) pass` is caught here, in every mode).
+printf 'ok synthetic relay row\nFAIL synthetic relay row: instrument\nsynthetic junk line the harness never prints\n' > "$H_OUT"
 P0=$PASS; F0=$FAIL
 relay >/dev/null 2>&1
-if [[ "$PASS" -ne $((P0 + 1)) || "$FAIL" -ne $((F0 + 1)) ]]; then
+if [[ "$PASS" -ne $((P0 + 1)) || "$FAIL" -ne $((F0 + 2)) ]]; then
   printf 'INSTRUMENT SELF-TEST FAILED: relay moved pass %s->%s fail %s->%s\n' "$P0" "$PASS" "$F0" "$FAIL" >&2; exit 2
 fi
 PASS=$P0; FAIL=$F0; : > "$H_OUT"
@@ -861,6 +867,22 @@ pin_rows() {
   [[ "$OUT" == "$SINK_PIN" ]]; check "the archived p5-sink.py hashes to its pin (the p5-browser.sha256 line)" $?
   grep -qF "$SINK_PIN" "$MINT"; OUT="the sink pin is not cited in keyward-mint.js"; check "keyward-mint.js cites the sink pin" $?
   grep -qF "$SINK_PIN" "$README"; OUT="the sink pin is not cited in apps/keyward/README.md"; check "apps/keyward/README.md cites the sink pin" $?
+  # keyward-revoke.js's LEGACY {id8, name} pairs are the 8-char prefixes of the full ids MEASURED in phase0-measurements.md
+  # section 0.2 (read-only; only id8s are compared or printed, never a full id). A typo copied into both the body and
+  # this harness's own literals is RED here.
+  local meas legacy_body legacy_meas
+  meas="$(git -C "$REPO_ROOT" ls-files --cached --others --exclude-standard --full-name \
+    "*feat-one-shot-13799-keyward-dedicated-cf-account/phase0-measurements.md")"
+  legacy_body="$(grep -E '^[[:space:]]*const LEGACY = \[' "$REVOKE" | grep -oE "id8: '[0-9a-f]{8}', name: '[a-z-]+'" \
+    | sed -E "s/id8: '([0-9a-f]{8})', name: '([a-z-]+)'/\1 \2/" | sort | tr '\n' ' ')"
+  legacy_meas=""
+  if [[ "$(printf '%s\n' "$meas" | grep -c .)" -eq 1 ]]; then
+    legacy_meas="$(awk '/^## /{ on = ($2 == "0.2") } on' "$REPO_ROOT/$meas" \
+      | sed -nE 's/^\| `([0-9a-f]{8})[0-9a-f]{24}` \| (keyward-[a-z]+) \|.*/\1 \2/p' | sort | tr '\n' ' ')"
+  fi
+  OUT="revoke LEGACY: [${legacy_body}] measured: [${legacy_meas}] (measurement files found: $(printf '%s\n' "$meas" | grep -c .))"
+  [[ -n "$legacy_meas" && "$(wc -w <<<"$legacy_meas")" -eq 4 && "$legacy_body" == "$legacy_meas" ]]
+  check "keyward-revoke.js LEGACY id8s equal the prefixes of the two ids measured in phase0-measurements.md section 0.2" $?
 }
 
 if [[ "$MODE" == full ]]; then
@@ -919,6 +941,12 @@ M="$SB/mut"; mkdir -m 700 "$M"
 mutate "$REVOKE" "$M/XC1.js" "const DASH = 'https://dash.cloudflare.com';" 'const DASH = "https://dash.cloudflare.com";'; check "XC1 (control) lands" $?
 killed_row "$MINT" "$M/XC1.js" V1 "got"; XC1_RC=$?
 OUT="$(cat "$H_OUT")"; [[ "$XC1_RC" -ne 0 ]] && grep -q '^ok V1 ' "$H_OUT"; check "XC1 (behaviour-equivalent control) survives: killed_row reports it NOT killed and V1 stays GREEN" $?
+# Wrong-reason control: a mutant that DOES turn V1 RED (the DELETE follows redirects), scored against text its FAIL
+# line never carries. killed_row must call it NOT killed; a killed_row that counts any FAIL line as a kill (its
+# final grep dropped) is RED here.
+mutate "$REVOKE" "$M/XC2.js" "failOnStatusCode: false, maxRedirects: 0, timeout: 30000," "failOnStatusCode: false, timeout: 30000,"; check "XC2 (control) lands" $?
+killed_row "$MINT" "$M/XC2.js" V1 "control text no FAIL line carries"; XC2_RC=$?
+OUT="$(cat "$H_OUT")"; [[ "$XC2_RC" -ne 0 ]] && grep -q '^FAIL V1 ' "$H_OUT"; check "XC2 (RED for another reason) is NOT killed: killed_row matches the row's expected text, not any FAIL" $?
 mut() { # <id> <label> <body:mint|revoke> <row> <expected text> <from> <to> [<from2> <to2>]
   local id="$1" label="$2" which="$3" rowid="$4" expect="$5" src dst m="$MINT" r="$REVOKE"
   shift 5
@@ -1012,8 +1040,8 @@ OUT="$(cd "$PD" && sha256sum -c keyward-browser.sha256 2>&1)"
 # --- anti-vacuity floor: EXACT counts (reported directly, never through fail()) -----------------
 TOTAL=$((PASS + FAIL))
 SELFTEST_PASSES=1
-EXPECT_FULL=180
-EXPECT_MUTANTS=69
+EXPECT_FULL=183
+EXPECT_MUTANTS=71
 case "$MODE" in full) want_n="$EXPECT_FULL" ;; *) want_n="$EXPECT_MUTANTS" ;; esac
 if [[ $((TOTAL - SELFTEST_PASSES)) -ne "$want_n" ]]; then
   printf '  [FAIL] anti-vacuity floor: %s assertions ran in %s mode, the exact floor is %s\n' "$((TOTAL - SELFTEST_PASSES))" "$MODE" "$want_n" >&2
