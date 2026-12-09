@@ -213,10 +213,11 @@ recovery for that cause. The compare recipe below is **Agent-runnable (read-only
 ```bash
 (
   set -o pipefail
-  e=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+  e=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  # sha256 of zero bytes
+  n=01ba4719c80b6fe911b091a7c05124b64eeece964e09c058ef8f9805daca546b  # sha256 of one newline
   a="$(timeout 60 doppler secrets get CF_ACCESS_CLIENT_SECRET --plain --raw -p soleur-infra-privileged -c prd 2>/dev/null | sha256sum | cut -d' ' -f1)" || a=unreadable-1
   b="$(timeout 60 doppler secrets get CF_ACCESS_CLIENT_SECRET --plain --raw -p soleur-deploy-channel -c prd 2>/dev/null | sha256sum | cut -d' ' -f1)" || b=unreadable-2
-  if [ "$a" = "$e" ] && [ "$b" = "$e" ]; then echo unreadable
+  if { [ "$a" = "$e" ] || [ "$a" = "$n" ]; } && { [ "$b" = "$e" ] || [ "$b" = "$n" ]; }; then echo unreadable
   elif [ "$a" = "$b" ]; then echo equal
   else echo differ
   fi
@@ -249,7 +250,7 @@ the script has no mode for it) and treat the canary below as failing until you h
 1. Stage the rotation token as in step 1 above (`Operator-authorizes:`).
 2. **Agent-runnable (read-only):** `cf-access-deploy-token-mint.sh --rotate-secret --revoke-previous-now` (dry run;
    `hazard=revoke-previous-now` banner). Then `Operator-authorizes:` the same command with `--apply`, run as in step 3 above. The POST
-   body is empty, so the leaked secret dies at the POST and deploys fail for the seconds until both holder writes land (holder 1 first,
+   body is an empty JSON object `{}`, so the leaked secret dies at the POST and deploys fail for the seconds until both holder writes land (holder 1 first,
    so the release path on holder 2 stays down until its write or the copy recipe).
 3. A re-run is safe in this mode, but not blindly: follow the Partial writes bullet for the printed `cause=`. In short, with `written=`
    empty and `cause=write-refused` re-run the same command; with `cause=write-timeout`, `readback-failed` or `digest-mismatch` run the

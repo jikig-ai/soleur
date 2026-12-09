@@ -15,7 +15,7 @@
 #   cf-access-deploy-token-mint.sh --rotate-secret --expires-at <RFC3339Z> [--apply]
 #       routine rotation: the previous secret stays accepted until <RFC3339Z> (1 hour to 30 days ahead).
 #   cf-access-deploy-token-mint.sh --rotate-secret --revoke-previous-now [--apply]
-#       leaked-secret rotation: the previous secret is revoked at once (the rotate body is empty), so
+#       leaked-secret rotation: the previous secret is revoked at once (the rotate body is an empty JSON object `{}`), so
 #       deploys fail for the seconds until both holder writes land.
 #
 # Cloudflare API credentials, read from Doppler by this script and never taken from argv:
@@ -39,10 +39,13 @@
 #
 # PARTIAL FAILURE. The new secret exists only in this process, so the first failed write stops the run
 # and prints `verdict=partial ... written=<...> failed=<...> not_attempted=<...> cause=<...>` plus the
-# recovery for that cause. From the rotate POST to the last write, INT/TERM/HUP/QUIT are ignored: stop a
-# running rotation only with kill -9 from another terminal.
+# recovery for that cause. From the rotate POST to the last write, INT/TERM/HUP/QUIT/PIPE are ignored
+# and the post-POST output cannot abort the run (a closed stdout is tolerated): stop a running rotation
+# only with kill -9 from another terminal. Each holder write is retried once before it is classified; a
+# set or readback killed by `timeout -s KILL` is cause=write-timeout (the write may have landed).
 #
-# Prints holder names, the token UUID, expiries and verdicts; never a client id, a secret or a credential.
+# Prints holder names, the token UUID, expiries (the token's own as token_expires_at=) and verdicts; never a
+# client id, a secret or a credential.
 # Exit: 0 ok or dry run, 1 refused or partial, 2 usage, 78 xtrace.
 set -uo pipefail
 case "$-" in
@@ -74,9 +77,13 @@ HOLDERS=()
 TOKEN_UUID=""
 ACTION=mint MODE=dry EXPIRES_AT="" REVOKE_NOW=0 PROBE=0
 
+# say <format> <args...>: printf whose write failure is ignored. After the rotate POST the new secret
+# exists only in this process, so a closed stdout (EPIPE) must never stop the holder writes.
+# shellcheck disable=SC2059
+say() { local f="$1"; shift; printf -- "$f" "$@" 2>/dev/null || :; }
 refuse() { # <reason> <message> [<extra fields>]
-  printf '%s verdict=refuse reason=%s%s\n' "$P" "$1" "${3:+ $3}"
-  printf '::error title=%s::%s\n' "$P" "$2"
+  say '%s verdict=refuse reason=%s%s\n' "$P" "$1" "${3:+ $3}"
+  say '::error title=%s::%s\n' "$P" "$2"
   exit 1
 }
 csv() { local IFS=,; printf '%s' "$*"; }
@@ -239,17 +246,26 @@ read_current_pair() {
 }
 
 check_rotate_target() {
+  local disabled expires
   http MINT_TOKEN GET "$CF_TOKENS_URL/$DEPLOY_TOKEN_UUID"
   http_ok || refuse token-read-unreadable "the rotation token could not read the deploy service token (http=${HTTP_CODE:0:3} e=${HTTP_RC}); nothing was rotated." "token_id=$DEPLOY_TOKEN_UUID"
-  # The client id reaches jq through a per-command environment prefix, never argv.
-  if ! printf '%s' "$HTTP_BODY" | CID="$CURRENT_ID" jq -e --arg id "$DEPLOY_TOKEN_UUID" --arg n "$TOKEN_NAME" '
+  # The client id reaches jq through a per-command environment prefix, never argv. An absent `enabled`
+  # counts as enabled. Cloudflare auto-disables a token reported as leaked and does not re-enable it on
+  # rotation, so --revoke-previous-now (the leaked-secret path) accepts a disabled target; --expires-at does not.
+  if ! printf '%s' "$HTTP_BODY" | CID="$CURRENT_ID" jq -e --arg id "$DEPLOY_TOKEN_UUID" --arg n "$TOKEN_NAME" --argjson now "$REVOKE_NOW" '
       .success == true and .result.id == $id and .result.name == $n and
-      (.result.enabled != false) and .result.client_id == $ENV.CID' >/dev/null 2>&1; then
+      ($now == 1 or .result.enabled != false) and .result.client_id == $ENV.CID' >/dev/null 2>&1; then
     HTTP_BODY=""
     refuse token-target-mismatch "the Cloudflare token is missing, disabled, renamed, or its client id differs from the holders; nothing was rotated." "token_id=$DEPLOY_TOKEN_UUID"
   fi
+  { read -r disabled; read -r expires; } < <(printf '%s' "$HTTP_BODY" | jq -r '(.result.enabled == false | tostring), (.result.expires_at // "unknown" | tostring)' 2>/dev/null)
   HTTP_BODY=""
   TOKEN_UUID="$DEPLOY_TOKEN_UUID"
+  [[ "$expires" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]{8,16}(Z|[+-][0-9]{2}:[0-9]{2})$ ]] || expires=unknown
+  say '%s token_expires_at=%s\n' "$P" "$expires"
+  if [[ "$disabled" == true ]]; then
+    say '%s note=token-disabled detail=rotation-does-not-re-enable-a-disabled-token;re-enabling-it-is-a-separate-operator-step-after-the-rotation\n' "$P"
+  fi
 }
 
 banner() {
@@ -263,27 +279,29 @@ banner() {
 # probe_holders: apply only, before the POST. A same-value write with digest readback proves each holder
 # accepts a write before the one-shot rotate response exists.
 probe_holders() {
-  local h other
+  local h other recipe
   PROBE=1
   for h in "${HOLDERS[@]}"; do
     if ! write_doppler "$h" CF_ACCESS_CLIENT_SECRET; then
-      other="$DEPLOY_HOLDER"; [[ "$h" == "$DEPLOY_HOLDER" ]] && other="$PRIV_HOLDER"
-      if [[ "$WRITE_CAUSE" == write-refused ]]; then
-        refuse write-probe-failed "the same-value probe write to ${h} failed, so nothing was rotated; fix write access and re-run." "holder=$h cause=$WRITE_CAUSE"
-      fi
-      refuse write-probe-failed "the same-value probe write to ${h} did not verify (${WRITE_CAUSE}); nothing was rotated, but ${h} may now hold a wrong value: restore it from ${other} through the runbook's no-print copy recipe, then re-run." "holder=$h cause=$WRITE_CAUSE"
+      other="$DEPLOY_HOLDER" recipe=restore; [[ "$h" != "$DEPLOY_HOLDER" ]] || { other="$PRIV_HOLDER"; recipe=copy; }
+      # The probe writes the value the holder already carries, so a refused or killed write changed nothing.
+      case "$WRITE_CAUSE" in write-refused | write-timeout)
+        refuse write-probe-failed "the same-value probe write to ${h} failed (${WRITE_CAUSE}), so nothing was rotated; fix write access and re-run." "holder=$h cause=$WRITE_CAUSE" ;;
+      esac
+      refuse write-probe-failed "the same-value probe write to ${h} did not verify (${WRITE_CAUSE}); nothing was rotated, but ${h} may now hold a wrong value: restore it from ${other} with the runbook's no-print ${recipe} recipe, then run the compare recipe until it prints equal, then re-run." "holder=$h cause=$WRITE_CAUSE"
     fi
     printf '%s probe=ok holder=%s name=CF_ACCESS_CLIENT_SECRET\n' "$P" "$h"
   done
   PROBE=0
 }
 
-post_refuse() { # <reason> <what went wrong>
-  local tail
+post_refuse() { # <reason> <what went wrong> [yes]: occurred=maybe, or occurred=yes when the rotation is certain
+  local tail occurred=maybe lead="a rotation may have occurred"
+  if [[ "${3:-}" == yes ]]; then occurred=yes lead="the rotation occurred"; fi
   if ((REVOKE_NOW)); then tail="the original secret may already be revoked, so re-run the same command now."
   else tail="the original secret stays accepted until ${EXPIRES_AT} if a rotation occurred; see the runbook's partial-write section before re-running."
   fi
-  refuse "$1" "$2; a rotation may have occurred, and the new secret was not stored. Nothing was written to the holders; ${tail}" "token_id=$DEPLOY_TOKEN_UUID"
+  refuse "$1" "$2; ${lead}, and the new secret was not stored. Nothing was written to the holders; ${tail}" "token_id=$DEPLOY_TOKEN_UUID occurred=$occurred"
 }
 
 rotate_service_token() {
@@ -301,7 +319,7 @@ rotate_service_token() {
   [[ -n "$MINTED_SECRET" ]] || post_refuse rotate-response-invalid "the rotate response carried no secret"
   if [[ "$MINTED_SECRET" == *[[:cntrl:]]* ]]; then
     MINTED_SECRET=""
-    refuse rotate-response-invalid "the rotate response carried a multi-line or control-character secret: the rotation occurred; the new secret was not stored. Follow the runbook's partial-write section." "token_id=$DEPLOY_TOKEN_UUID"
+    post_refuse rotate-response-invalid "the rotate response carried a multi-line or control-character secret" yes
   fi
   if [[ "$MINTED_SECRET" == "$CURRENT_SECRET" ]]; then
     MINTED_SECRET=""
@@ -316,25 +334,40 @@ value_of() { # PROBE=1 selects the current secret (the same-value write probe)
 }
 
 WRITE_CAUSE=""
+timed_out() { [[ "$1" -eq 124 || "$1" -eq 137 ]]; } # the `timeout -s KILL` fired: the call may have landed
 write_doppler() { # <project/config> <name>: rc 0 on a verified write; prints nothing
-  local p="${1%%/*}" c="${1#*/}" want got
+  local p="${1%%/*}" c="${1#*/}" want got rc=0
   WRITE_CAUSE=write-refused
-  # 2>&1 too: Doppler prints the config table (#7133). --no-interactive: no confirmation prompt.
-  value_of "$2" | timeout -s KILL "$DOPPLER_TIMEOUT" doppler secrets set "$2" --silent --no-interactive -p "$p" -c "$c" >/dev/null 2>&1 || return 1
+  # One retry after the rotate POST (the same value, so idempotent) before a failure is classified. The
+  # same-value probe is not retried: it runs before anything is at stake.
+  for _ in 1 2; do
+    rc=0
+    # 2>&1 too: Doppler prints the config table (#7133). --no-interactive: no confirmation prompt.
+    value_of "$2" | timeout -s KILL "$DOPPLER_TIMEOUT" doppler secrets set "$2" --silent --no-interactive -p "$p" -c "$c" >/dev/null 2>&1 || rc=$?
+    ((rc == 0 || PROBE)) && break
+  done
+  if ((rc != 0)); then
+    if timed_out "$rc"; then WRITE_CAUSE=write-timeout; fi
+    return 1
+  fi
   want="$(value_of "$2" | sha256sum | cut -d' ' -f1)"
   # Keep this read literal: the trio census must see the operator rotation helper's
   # read shape instead of hiding it behind scripts/lib/doppler-read.sh.
-  local readback=""
-  readback="$(timeout -s KILL "$DOPPLER_TIMEOUT" doppler secrets get "$2" --plain --raw -p "$p" -c "$c" 2>/dev/null)" || { WRITE_CAUSE=readback-failed; return 1; }
-  [[ -n "$readback" ]] || { WRITE_CAUSE=readback-failed; return 1; }
-  got="$(printf '%s' "$readback" | sha256sum | cut -d' ' -f1)"
-  readback=""
+  local rb=""
+  rb="$(timeout -s KILL "$DOPPLER_TIMEOUT" doppler secrets get "$2" --plain --raw -p "$p" -c "$c" 2>/dev/null)" || {
+    rc=$?
+    if timed_out "$rc"; then WRITE_CAUSE=write-timeout; else WRITE_CAUSE=readback-failed; fi
+    return 1
+  }
+  [[ -n "$rb" ]] || { WRITE_CAUSE=readback-failed; return 1; }
+  got="$(printf '%s' "$rb" | sha256sum | cut -d' ' -f1)"
+  rb=""
   [[ "$want" == "$got" ]] || { WRITE_CAUSE=digest-mismatch; return 1; }
 }
 # rotate_recovery <index of the failed target>: the recovery text, keyed on the cause and on whether a
 # holder already holds the new secret.
 rotate_recovery() {
-  local deadline
+  local deadline rerun
   if ((REVOKE_NOW)); then deadline="the original secret is already revoked, so deploys fail until both holders hold the new one"
   else deadline="the original secret is still accepted until ${EXPIRES_AT}"
   fi
@@ -343,9 +376,14 @@ rotate_recovery() {
     return
   fi
   case "$WRITE_CAUSE" in
+    write-timeout) printf 'the write to %s hit the %s s kill and may have landed: run the compare recipe before anything else and do not re-run (differ: %s holds the new secret, so canary it, then converge holder 2 with the runbook copy recipe; equal: the new secret is lost, take the write-refused path); %s.' "$PRIV_HOLDER" "$DOPPLER_TIMEOUT" "$PRIV_HOLDER" "$deadline" ;;
     readback-failed) printf '%s probably holds the new secret but did not read back: compare the holders by digest, canary its pair, then converge holder 2 from holder 1 with the runbook copy recipe; %s.' "$PRIV_HOLDER" "$deadline" ;;
-    digest-mismatch) printf '%s holds a wrong value: restore it from %s with the runbook copy recipe (holder 2 to holder 1), then re-run the same command; %s.' "$PRIV_HOLDER" "$DEPLOY_HOLDER" "$deadline" ;;
-    *) printf 'nothing holds the new secret, so the new secret is probably lost; %s. Re-run the same command when no deploy is in flight (runbook hazard: a second rotation probably revokes the original secret at once).' "$deadline" ;;
+    digest-mismatch) printf '%s holds a value other than the one written, or its readback was stale: canary its pair first; if the canary passes it holds the new secret, so converge holder 2 with the runbook copy recipe; only if the canary fails restore it from %s with the runbook restore recipe (holder 2 to holder 1), then re-run the same command; %s.' "$PRIV_HOLDER" "$DEPLOY_HOLDER" "$deadline" ;;
+    *)
+      if ((REVOKE_NOW)); then rerun="Re-run the same command (the original secret is already revoked, so a re-run is safe)."
+      else rerun="Re-run the same command when no deploy is in flight (runbook hazard: a second rotation probably revokes the original secret at once)."
+      fi
+      printf 'nothing holds the new secret, so the new secret is probably lost; %s. %s' "$deadline" "$rerun" ;;
   esac
 }
 
@@ -360,25 +398,25 @@ write_all() {
     write_doppler "$h" "$n" || rc=1
     if [[ "$rc" -ne 0 ]]; then
       if [[ "$ACTION" == rotate ]]; then
-        printf '%s verdict=partial action=rotate-secret token_id=%s written=%s failed=%s not_attempted=%s cause=%s\n' "$P" "$TOKEN_UUID" \
+        say '%s verdict=partial action=rotate-secret token_id=%s written=%s failed=%s not_attempted=%s cause=%s\n' "$P" "$TOKEN_UUID" \
           "$(csv ${written[@]+"${written[@]}"})" "$t" "$(csv "${targets[@]:i+1}")" "$WRITE_CAUSE"
         recovery="$(rotate_recovery "$i")"
       else
-        printf '%s verdict=partial token_id=%s written=%s failed=%s not_attempted=%s cause=%s\n' "$P" "$TOKEN_UUID" \
+        say '%s verdict=partial action=first-mint token_id=%s written=%s failed=%s not_attempted=%s cause=%s\n' "$P" "$TOKEN_UUID" \
           "$(csv ${written[@]+"${written[@]}"})" "$t" "$(csv "${targets[@]:i+1}")" "$WRITE_CAUSE"
         recovery="The holders in written= hold the new pair. Recovery: delete token ${TOKEN_UUID} in Cloudflare and re-run, which rewrites every holder."
       fi
-      printf '::error title=%s::the write to %s failed (%s). %s\n' "$P" "$t" "$WRITE_CAUSE" "$recovery"
+      say '::error title=%s::the write to %s failed (%s). %s\n' "$P" "$t" "$WRITE_CAUSE" "$recovery"
       exit 1
     fi
-    printf '%s wrote holder=%s name=%s verify=digest\n' "$P" "$h" "$n"
+    say '%s wrote holder=%s name=%s verify=digest\n' "$P" "$h" "$n"
     written+=("$t")
   done
   if [[ "$ACTION" == rotate ]]; then
-    printf '%s verdict=ok action=rotate-secret token_id=%s written=%s expires_at=%s\n' "$P" "$TOKEN_UUID" "${#written[@]}" "$(expiry_label)"
-    bc_ok_var MINTED_SECRET || printf '%s warn=secret-not-header-safe note=the-new-secret-is-stored-but-is-not-a-plain-header-value;canary-it-before-the-expiry\n' "$P"
+    say '%s verdict=ok action=rotate-secret token_id=%s written=%s expires_at=%s\n' "$P" "$TOKEN_UUID" "${#written[@]}" "$(expiry_label)"
+    bc_ok_var MINTED_SECRET || say '%s warn=secret-not-header-safe note=the-new-secret-is-stored-but-is-not-a-plain-header-value;canary-it-before-the-expiry\n' "$P"
   else
-    printf '%s verdict=ok token_id=%s written=%s\n' "$P" "$TOKEN_UUID" "${#written[@]}"
+    say '%s verdict=ok token_id=%s written=%s\n' "$P" "$TOKEN_UUID" "${#written[@]}"
   fi
 }
 
@@ -418,9 +456,9 @@ main() {
     command -v "$c" >/dev/null 2>&1 || refuse missing-tool "$c is required; nothing was minted or rotated."
   done
   [[ -z "${CF_API_TOKEN:-}" ]] || refuse ambient-token-present "CF_API_TOKEN must not be exported where this runs; unset it so only the named Doppler token is used. Nothing was minted or rotated."
-  if [[ "$ACTION" == rotate ]]; then
+  if [[ "$ACTION" == rotate ]] && ((!REVOKE_NOW)); then # --revoke-previous-now never calls date
     gnu_date_ok || refuse missing-gnu-date "this date has no GNU -d, so --expires-at cannot be checked; run on a host with GNU coreutils. Nothing was rotated."
-    ((REVOKE_NOW)) || validate_expiry
+    validate_expiry
   fi
   trap cleanup EXIT
   discover_holders
@@ -449,9 +487,11 @@ main() {
     return 0
   fi
   probe_holders
-  # From here the new secret exists only in this process: a signal must not discard it. Doppler calls
-  # inherit the ignore, so each runs under timeout -s KILL; stop a running rotation only with kill -9.
-  trap '' INT TERM HUP QUIT
+  # From here the new secret exists only in this process: a signal must not discard it, and a closed
+  # stdout must not stop the writes (PIPE is ignored; the post-POST output goes through say). Doppler
+  # calls inherit the ignore, so each write and readback runs under timeout -s KILL; stop a running
+  # rotation only with kill -9.
+  trap '' INT TERM HUP QUIT PIPE
   rotate_service_token
   write_all
 }
