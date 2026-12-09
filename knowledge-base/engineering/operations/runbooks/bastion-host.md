@@ -483,8 +483,9 @@ Neither refusal has a bypass.
 The bastion bakes the CI public key as `soleur-jump`'s authorized key and never re-renders it (ADR-327 addendum
 2026-12-05). Rotating `tls_private_key.ci_ssh` while the bastion holds the jump cuts every CI dial through it.
 `ci_key_rotation_gate` runs on the saved plan before every workflow apply of `apps/web-platform/infra` (the sweep in
-`tests/scripts/test-jump-holder-gate.sh` finds them). The applies in `scripts/inngest-key-rotate.sh` are guarded by
-that script's own exact-table `kk_gate` instead, which admits no change to the CI key or the bastion. A plan passes
+`tests/scripts/test-jump-holder-gate.sh` finds them). The applies in `scripts/inngest-key-rotate.sh` and
+`scripts/key-rotate.sh` are guarded by those scripts' own exact-table gates instead (`kr_gate` and `kk_gate`), which
+admit no change to the CI key or the bastion. A plan passes
 with no live read when it neither deletes, creates nor forgets `tls_private_key.ci_ssh`, and deletes or forgets no
 part of the bastion: no `hcloud_*.bastion` resource (server, network attachment, firewall, firewall attachment) and no
 address in `tests/scripts/lib/bastion-resources.txt` (the host key included), matched on the address or its

@@ -112,13 +112,20 @@ BLOCK_C = BLOCK_B + r"""\s+exit\s+1\s*;\s*fi"""
 # a heredoc fed to one (HDAPPLY). Quoted text handed to anything else (echo, an alert function, an assignment) is a
 # message. Outside the contract, and owned by review: an apply composed at runtime from parts (`CMD="terraform apply";
 # $CMD`), or run from a script file the workflow writes.
+# Residuals, stated (verification pass 2026-12-09; a later shape inside one is recorded as "covered by R<n>"):
+#   R1. The blocking shapes say how a gate line is written, not whether it is reached. A gate inside an `if` branch, a
+#       function never called, a pipeline without pipefail (`{ gate || exit 1; } | tee log`), a subshell whose status is
+#       discarded (`( gate || exit 1 ) || true`), after an `exit 0`, or a shape-B body whose "echo line" itself exits 0
+#       reads as blocking. Review owns reachability.
+#   R2. Quoted text handed to another language's interpreter (`python3 -c 'os.system(...)'`, `node -e`, `perl -e`) is
+#       read as a message, not code: the evaluator list is the shell's own.
 # (An absolute path such as /usr/local/bin/terraform needs no prefix group: the lookbehind already admits a "/" before the name.)
 APPLYISH = re.compile(r"""(?P<kw>(?<![\w-])(?:terraform|tofu)\b|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"?)(?:\s+-[^\s;|&]*)*\s+(?P<a>apply)\b""")
 EVALWORD = r"""(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:eval|(?:\S*/)?(?:ba|z|da|k)?sh|ssh|sudo|su|env|xargs|nohup|timeout|doppler|setsid|script|parallel|watch)\b"""
 EVALCMD = re.compile(r"""^\s*""" + EVALWORD)
 # Fix round 3 (test-design F1): an evaluator word ANYWHERE unquoted in the command, not only at its start, so a compound
 # prefix (`if`, `{`, `!`, `exec`, `time`, `command`, `then`) cannot hide `bash -c '<apply>'` or `eval '<apply>'`.
-EVALANY = re.compile(r"""(?:^|(?<=[\s{!(]))(?P<ev>""" + EVALWORD + r""")""")
+EVALANY = re.compile(r"""(?:^|(?<=[\s{!(`]))(?P<ev>""" + EVALWORD + r""")""")
 # A heredoc opener feeds an evaluator when one is the command (after if/!/then/do) or sits after a pipe.
 HDEVAL = re.compile(r"""(?:^|[;&(]|\bif\b|\bthen\b|\bdo\b|!|\|)\s*""" + EVALWORD)
 # A write to the saved plan between its gate and its apply swaps the plan the gate graded (fix round 2026-12-08).
@@ -346,6 +353,12 @@ def events_of(run, wd, env, coe=False):
                 # A gate in a continue-on-error step cannot stop the job (review 2026-12-08, #19).
                 ev.append({"k": kind, "wd": wd, "arg": norm(arg, wd) if kind == "gate" else arg, "blocking": blocking and not coe})
         for x in ev[n0:]: x["ln"] = k
+        # The show's own `> json` is the FIRST write to its json after it on this line (verifier 2026-12-09, #1: keying the
+        # exemption on (step, line) spared every later write on the show's line, and unnamed steps shared one name).
+        for a in range(n0, len(ev)):
+            if ev[a]["k"] == "show":
+                own = next((b for b in range(a + 1, len(ev)) if ev[b]["k"] == "write" and ev[b]["plan"] == ev[a]["json"]), None)
+                if own is not None: ev[own]["own"] = True
     # HDAPPLY: an apply in the body of a heredoc fed to an evaluator (bash <<EOF, ssh host <<EOF, ... | bash) is unread.
     for opener, raw in list(HDBODY):
         if not HDEVAL.search(opener): continue
@@ -360,7 +373,9 @@ def skippable_from(g, e):
     outcome `skipped`, so neither is true for it (fix round 2: any read of steps.<id>. was exempt)."""
     if g["cond"] in ("", e["cond"]): return False
     sid = re.escape(g["sid"])
-    dep = g["sid"] and "||" not in e["cond"] and re.search(
+    # No `||` and no negation (`!` other than `!=`): a dependency read inside `!( ... )` is true exactly when the gate did
+    # not run (verifier 2026-12-09, #2).
+    dep = g["sid"] and "||" not in e["cond"] and not re.search(r"!(?!=)", e["cond"]) and re.search(
         r"""\bsteps\.%s\.(?:outputs\.[A-Za-z0-9_-]+\s*==\s*'[^']+'|(?:outcome|conclusion)\s*==\s*'success')""" % sid, e["cond"])
     return not dep
 
@@ -449,9 +464,9 @@ for path in files:
                 for g in range(s + 1, i):
                     if ev[g]["k"] != "gate": continue
                     # A write to the graded JSON between its show and its gate grades a file the apply never reads.
-                    # (The show's own `> json` redirect is on its line, so it is not counted.)
-                    if any(ev[w]["k"] == "write" and ev[w]["plan"] == ev[s]["json"]
-                           and (ev[w].get("step"), ev[w].get("ln")) != (ev[s].get("step"), ev[s].get("ln")) for w in range(s + 1, g)): continue
+                    # (The show's own `> json` redirect is marked "own" where the line is parsed, so it is not counted.)
+                    if any(ev[w]["k"] == "write" and ev[w]["plan"] == ev[s]["json"] and not ev[w].get("own")
+                           for w in range(s + 1, g)): continue
                     if ev[g]["arg"] == ev[s]["json"]:
                         if skippable_from(ev[g], e): skippable = True
                         elif ev[g]["blocking"]: ok = True
@@ -673,8 +688,14 @@ cases=$((cases + 1))
 err="$(jump_holder_verdict "$REPO_B" 2>&1 >/dev/null)"
 if [[ "$err" == "jump_holder_verdict: bastion-committed cause=committed_holder=bastion" ]]; then pass "V-cause-bcommitted (fix round 2): bastion-committed prints its cause line too"; else fail "V-cause-bcommitted: want the cause line (got '$err')"; fi
 cases=$((cases + 1))
+err="$(TMPDIR=/nonexistent-jhg jump_holder_verdict "$REPO_B" 2>&1 >/dev/null)"
+if [[ "$err" == "jump_holder_verdict: bastion-committed cause=committed_holder=bastion" ]]; then pass "V-tmpdir (verification pass): an unwritable TMPDIR does not turn a readable holder into committed-unreadable"; else fail "V-tmpdir: want the bastion-committed cause with TMPDIR unwritable (got '$err')"; fi
+cases=$((cases + 1))
+out="$(bash -c 'set -euo pipefail; source "$1"; jump_holder_verdict "$2" 2>/dev/null; echo "after=$?"' _ "$ROOT/tests/scripts/lib/jump-holder-gate.sh" "$REPO_BAD" 2>/dev/null)"
+if [[ "$out" == $'committed-unreadable\nafter=0' ]]; then pass "V-errexit (verification pass): a refused holder under set -euo pipefail prints its verdict and returns"; else fail "V-errexit: under set -euo pipefail want 'committed-unreadable' then after=0 (got '${out//$'\n'/|}')"; fi
+cases=$((cases + 1))
 err="$(jump_holder_verdict "$REPO_BAD" 2>&1 >/dev/null)"
-if [[ "$err" == "jump_holder_verdict: committed-unreadable cause=holder_line_refused("*")" && "$err" != *"no_reason"* ]]; then pass "V-cause-reader (fix round 2): committed-unreadable carries the reader's own reason"; else fail "V-cause-reader: want the reader's reason in the cause (got '$err')"; fi
+if [[ "$err" == "jump_holder_verdict: committed-unreadable cause=holder_line_refused("*")" && "$err" != *"no_reason"* && "$err" != *"_)" ]]; then pass "V-cause-reader (fix round 2): committed-unreadable carries the reader's own reason"; else fail "V-cause-reader: want the reader's reason in the cause (got '$err')"; fi
 # The wire: THIS repository's committed holder and the REAL generator's address for it (no address literal here).
 cases=$((cases + 1))
 real_holder="$(source "$ROOT/scripts/lib/jump-holder.sh"; jump_holder_committed "$ROOT" 2>/dev/null)"
@@ -848,11 +869,14 @@ RB_APPLY='bash "$R" tfapply apply "$d/tfplan"'
 rb_line() { local n; n="$(grep -nF -- "$1" "$TFC" | grep -E '^[0-9]+:#' | cut -d: -f1)"; [[ "$n" =~ ^[0-9]+$ ]] && echo "$n"; }
 cases=$((cases + 1))
 l1="$(rb_line "$RB_PLAN")"; l2="$(rb_line "$RB_SHOW")"; l3="$(rb_line "$RB_SCOPE")"; l4="$(rb_line "$GATE_LINE")"; l5="$(rb_line "$RB_APPLY")"
-if [[ -n "$l1" && -n "$l2" && -n "$l3" && -n "$l4" && -n "$l5" ]] && (( l1 < l2 && l2 < l3 && l3 < l4 && l4 < l5 )) \
+# One && chain (verification pass 2026-12-09, #4): five consecutive lines, each of the first four ending `&& \`, so a
+# refusing scope check or gate stops a pasted block before the apply.
+rb_chained() { local l; for l in "$l1" "$l2" "$l3" "$l4"; do sed -n "${l}p" "$TFC" | grep -qE '&& \\$' || return 1; done; }
+if [[ -n "$l1" && -n "$l2" && -n "$l3" && -n "$l4" && -n "$l5" ]] && (( l2 == l1 + 1 && l3 == l2 + 1 && l4 == l3 + 1 && l5 == l4 + 1 )) && rb_chained \
    && ! grep -qE '[[:space:]]apply[^"]*-replace=tls_private_key\.ci_ssh' "$TFC" \
    && ! grep -qE '> plan\.json|show -json tfplan' "$TFC" \
    && ! grep -qE '^#[[:space:]]+terraform -chdir' "$TFC"; then
-  pass "RB1: ci-ssh-key.tf's rotation recipe runs, in order and once each, a -target-scoped tfapply plan, show -json, the scope check, the gate and an apply of that saved file (no unsaved apply -replace, no bare terraform, no plan.json in the repo)"
+  pass "RB1: ci-ssh-key.tf's rotation recipe runs as one && chain, in order and once each, a -target-scoped tfapply plan, show -json, the scope check, the gate and an apply of that saved file (no unsaved apply -replace, no bare terraform, no plan.json in the repo)"
 else
   fail "RB1: ci-ssh-key.tf's rotation recipe must be tfapply plan -target -> show -json -> scope jq -> ci_key_rotation_gate -> tfapply apply the same file, each once and in that order (lines: $l1 $l2 $l3 $l4 $l5)"
 fi
@@ -1040,6 +1064,10 @@ swrow "C2-bracebashc (fix round 3): bash -c inside a { } group" c2 "$(fx 'n = s.
 swrow "C2-timeeval (fix round 3): eval behind time" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: time eval \x27terraform -chdir=apps/web-platform/infra apply -auto-approve\x27\n      - name: Apply\n")')" 1 "cannot read"
 swrow "C2-execbashc (fix round 3): bash -c behind exec" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: exec bash -c \x27terraform -chdir=apps/web-platform/infra apply -auto-approve\x27\n      - name: Apply\n")')" 1 "cannot read"
 swrow "C2-planredir (fix round 3): a redirect onto the saved plan between its show and its gate" c2 "$(fx 'n = s.count("          source \"${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh\"\n"); s = s.replace("          source \"${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh\"\n", "          cat other.tfplan > tfplan\n          source \"${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh\"\n")')" 1 ""
+swrow "C2-samelinecp (verification pass): a cp onto the graded JSON on the show's own line" c2 "$(fx 'n = s.count("          terraform show -json tfplan > \"$RUNNER_TEMP/plan.json\"\n"); s = s.replace("          terraform show -json tfplan > \"$RUNNER_TEMP/plan.json\"\n", "          terraform show -json tfplan > \"$RUNNER_TEMP/plan.json\"; cp /tmp/x.json \"$RUNNER_TEMP/plan.json\"\n")')" 1 ""
+swrow "C2-stderrnull (verification pass, must PASS): a 2>/dev/null on the show line is not a write to the JSON" c2 "$(fx 'n = s.count("          terraform show -json tfplan > \"$RUNNER_TEMP/plan.json\"\n"); s = s.replace("          terraform show -json tfplan > \"$RUNNER_TEMP/plan.json\"\n", "          terraform show -json tfplan 2>/dev/null > \"$RUNNER_TEMP/plan.json\"\n")')" 0 ""
+swrow "C2-negdep (verification pass): a gate dependency read inside a negation does not exempt a skippable gate" c2 "$(fx 'n = s.count("      - name: Gate\n"); s = s.replace("      - name: Gate\n", "      - name: Gate\n        id: gate\n        if: inputs.go == \x27yes\x27\n").replace("      - name: Apply\n", "      - name: Apply\n        if: \"!(steps.gate.outcome == \x27success\x27)\"\n")')" 1 "can be skipped"
+swrow "C2-backtick (verification pass): bash -c inside backticks hands its quoted apply to an evaluator" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: |\n          out=`bash -c \"terraform -chdir=apps/web-platform/infra apply -auto-approve\"`\n      - name: Apply\n")')" 1 "cannot read"
 swrow "C2-artifact (fix round 2): a marketplace action between the gate and the apply restarts the plan" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - uses: actions/download-artifact@v4\n        with:\n          path: apps/web-platform/infra\n      - name: Apply\n")')" 1 "no ci_key_rotation_gate"
 swrow "C2-hdtimeout (fix round 2): an apply in a heredoc piped to timeout bash is a violation" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: |\n          cat <<\x27EOS\x27 | timeout 60 bash\n          terraform -chdir=apps/web-platform/infra apply tfplanH\n          EOS\n      - name: Apply\n")')" 1 "heredoc"
 
@@ -1141,7 +1169,7 @@ if [[ "$(h1_replay 0)" == "0 ${#RED_ROWS[@]}" ]]; then
 fi
 
 echo
-MIN_CASES=164  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104, then +9 sweep rows C2-env..C2-always for #16/#17/#19; then +5 for #21: C-bbirth, C-bupd, C-brepl, C-bpass, LM10; fix round 2026-12-08: +19 (C-bnet, C-bfwa, C-rcnull, C-rcfalse, LM11, LM12, and 13 C2 contract rows)); fix round 2 of 2026-12-08: 139 -> 158 (+8 gate rows: C-state, C-kmoved, C-kforget, C-bmoved, C-bhk, C-annot, V-cause-bcommitted, V-cause-reader; +11 sweep rows: C2-bang..C2-hdtimeout, DR-gateif, DR-always); then +1 RB2 (the runbook holds no second rotation recipe) -> 159; fix round 3: +5 (C2-ifbashc, C2-bracebashc, C2-timeeval, C2-execbashc, C2-planredir) -> 164
+MIN_CASES=170  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104, then +9 sweep rows C2-env..C2-always for #16/#17/#19; then +5 for #21: C-bbirth, C-bupd, C-brepl, C-bpass, LM10; fix round 2026-12-08: +19 (C-bnet, C-bfwa, C-rcnull, C-rcfalse, LM11, LM12, and 13 C2 contract rows)); fix round 2 of 2026-12-08: 139 -> 158 (+8 gate rows: C-state, C-kmoved, C-kforget, C-bmoved, C-bhk, C-annot, V-cause-bcommitted, V-cause-reader; +11 sweep rows: C2-bang..C2-hdtimeout, DR-gateif, DR-always); then +1 RB2 (the runbook holds no second rotation recipe) -> 159; fix round 3: +5 (C2-ifbashc, C2-bracebashc, C2-timeeval, C2-execbashc, C2-planredir) -> 164; verification pass: +3 (C2-samelinecp, C2-stderrnull, C2-negdep) -> 167, +1 C2-backtick -> 168, +1 V-tmpdir -> 169, +1 V-errexit -> 170
 if [[ "$cases" -ne "$MIN_CASES" ]]; then
   printf '%s: FAIL (%d assertions ran; want exactly %d)\n' "$NAME" "$cases" "$MIN_CASES" >&2
   exit 1

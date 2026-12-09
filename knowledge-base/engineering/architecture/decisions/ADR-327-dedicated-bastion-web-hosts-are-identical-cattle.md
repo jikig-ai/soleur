@@ -651,8 +651,9 @@ This amends the 2026-12-08 entries "The generator" and "DR-1 and C2" above. Thos
   - Its input contract is `format_version` plus a list `resource_changes`, or no `resource_changes` together with
     `planned_values`. A `terraform show -json` of state is refused.
   - "C2 is called at every apply site" means every workflow apply that the sweep in
-    `tests/scripts/test-jump-holder-gate.sh` reads. The applies in `scripts/inngest-key-rotate.sh` are a second guard
-    surface: that script's exact-table `kk_gate` admits no change to the key or the bastion.
+    `tests/scripts/test-jump-holder-gate.sh` reads. The applies in `scripts/inngest-key-rotate.sh` and
+    `scripts/key-rotate.sh` are a second guard surface: their exact-table gates (`kr_gate`, `kk_gate`) admit no change
+    to the key or the bastion.
 - **The sweep's contract.** A gate call blocks only in one of three whole-line shapes: `<gate> <arg> || exit 1`, a
   multi-line `if ! <gate> <arg>; then` that has only `echo` lines before `exit 1` and `fi`, or the same `if !` form on
   one line. Every other spelling is read as not blocking.

@@ -1328,7 +1328,9 @@ plus the 30 s mint = 150 s, with 30 s of slack inside the 210 s post-gate term.
 > step now carries `timeout-minutes: 6`, and its full 360 s is a separate term of (2), on top of the measured maximum:
 > 3540 − 2820 = 720 ≥ 111 + 360 + 210 = 681, slack 39 s. The job goes from 53 to 59 min and the mutex sum from 59 to
 > 65 min, so an emergency dispatch behind a merge apply can now wait up to 65 minutes. The paragraphs above are left as
-> written. `terraform-target-parity.test.ts` reads the bridge cap live (`bridgeStepCapS`).
+> written. `terraform-target-parity.test.ts` reads the bridge cap live (`bridgeStepCapS`). The `soleur:postmerge`
+> watch bound below moves from about 65 to about 75 minutes, so it stays above both the 59-minute job and the 65-minute
+> mutex (verification pass 2026-12-09).
 
 WHY 300 s AND NOT `period + grace − 40` FOR THE NEW ARMS. The sibling formula would give 900 + 1800 − 40 = 2660 s per host, about 90
 minutes of worst-case wall clock in every merge's ARM step whenever no beat can land. 300 s stays far inside the first absence alert

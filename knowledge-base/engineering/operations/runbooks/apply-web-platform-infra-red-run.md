@@ -133,7 +133,7 @@ Not covered: an ordinary push-path merge still applies unreviewed while you wait
 Doppler or provider change nobody reported; an apply outside Actions; the gap between the re-read and the start, which
 a merge queue widens.
 
-A dispatch holds the fleet-wide apply mutex (`terraform-apply-web-platform-host`) for up to 59 minutes in
+A dispatch holds the fleet-wide apply mutex (`terraform-apply-web-platform-host`) for up to 65 minutes in
 the worst case, so an emergency dispatch issued at the same time will queue behind it.
 
 Cloudflare provider calls now retry API 5xx up to ~8 min per request (#10643), so a plan step red

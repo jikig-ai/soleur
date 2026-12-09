@@ -28,8 +28,8 @@
 #     matched on .address or .previous_address, WITHOUT a live read, so an ordinary merge gains no Cloudflare dependency.
 #     When it does, PASS only on the verdict `clear`. Anything else, an unreadable plan included, is an ABORT line and 1.
 #     Run on `terraform show -json <saved plan>` before every `terraform apply` of apps/web-platform/infra that a workflow
-#     runs (the sweep in tests/scripts/test-jump-holder-gate.sh states which; scripts/inngest-key-rotate.sh's applies are
-#     guarded by its own exact-table kk_gate instead):
+#     runs (the sweep in tests/scripts/test-jump-holder-gate.sh states which; the applies in scripts/inngest-key-rotate.sh
+#     and scripts/key-rotate.sh are guarded by those scripts' own exact-table gates, kr_gate and kk_gate, instead):
 #       terraform show -json tfplan > "$RUNNER_TEMP/plan.json"
 #       source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
 #       ci_key_rotation_gate "$RUNNER_TEMP/plan.json" || exit 1
@@ -69,12 +69,13 @@ jump_holder_verdict() {
   local root="${1:-}" committed want tok acct tun cfg rc=0 svcs s n=0 bad="" bas=0
   [[ -n "$root" ]] || return 2
   local why
-  # The reader's own reason rides the cause line, sanitized (fix round 2: it was discarded).
-  committed="$(jump_holder_committed "$root" 2>"${TMPDIR:-/tmp}/jhg-why.$$")" || {
-    why="$(sed -n 's/^jump_holder_committed: refused (\(.*\))$/\1/p' "${TMPDIR:-/tmp}/jhg-why.$$" | head -n1 | tr -c 'A-Za-z0-9=._-' '_' | head -c 80)"
-    rm -f -- "${TMPDIR:-/tmp}/jhg-why.$$"
+  # The reader's own reason rides the cause line, sanitized (fix round 2: it was discarded). No temp file (verification
+  # pass 2026-12-09, #7): on a refusal the pure reader runs again with only its stderr captured; its reason line is
+  # selected by prefix, so xtrace lines cannot become the holder or the reason.
+  committed="$(jump_holder_committed "$root" 2>/dev/null)" || {
+    why="$(jump_holder_committed "$root" 2>&1 >/dev/null | sed -n 's/^jump_holder_committed: refused (\(.*\))$/\1/p' | head -n1)" || true  # pipefail carries the reader's rc; the captured reason stands
+    why="${why//[^A-Za-z0-9=._-]/_}"; why="${why:0:80}"
     _jhg_say committed-unreadable "holder_line_refused(${why:-no_reason})"; return 0; }
-  rm -f -- "${TMPDIR:-/tmp}/jhg-why.$$"
   if [[ "$committed" == bastion ]]; then _jhg_say bastion-committed committed_holder=bastion; return 0; fi
   want="$(bash "${root}/.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh" --print-web-targets 2>/dev/null \
     | awk -v h="$committed" '$1 == h { print "ssh://" $2 ":22" }')" || want=""

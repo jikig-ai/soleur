@@ -128,3 +128,26 @@ The test-design seat is one of round 2's seats; it reported after round 2's fixe
 | TD-BM | - | bridge mutants BM1-BM3 built against 6756f2c199, never run | re-run at 32bcab997d: BM1 (bastion exclusion dropped) killed by T7; BM2 (empty login loop) killed by T1b, T10a, T10b, T10c. BM3 (narrowed host-key regex) not re-run: the seat expected it to survive and it is a diagnosis-text regex, not a trust check |
 
 Suites: test-jump-holder-gate 164/0, test-no-tofu-ssh-mutation 60/0, test-no-tofu-ssh PASS.
+
+## Verification pass 2026-12-09 (security-sentinel verifier on 6756f2c199..60a91fa078) and fix round 3 (escalated)
+
+The verifier's fixes were made after the verification pass, so they are a third round: per
+`risk-tier-and-fix-rounds.md` item 4 the full class panel re-reads the cumulative fix diff (`Reviewed-Fix-Round: escalated`).
+Branch merged with `origin/main` first (e18241e369; conflicts in apply-web-platform-infra.yml and
+guard-vacuity-floor.test.sh resolved as unions).
+
+| # | Sev | Finding | Status |
+|---|-----|---------|--------|
+| V1 | P2 | the json-write exclusion spared every write on the show's (step, line), and unnamed steps shared one name | fixed: only the first write to the JSON after its show on that line is the show's own (`own`); rows C2-samelinecp, C2-stderrnull |
+| V2 | P2 | a gate dependency read inside `!( … )` exempted a skippable gate | fixed: a condition with `!` (other than `!=`) is not a dependency; row C2-negdep |
+| V3 | P2 | the blocking shapes say nothing about whether the gate line is reached | stated as contract residual R1 in the sweep header (review owns reachability) |
+| V4 | P2 | the rotation recipe's lines ran independently when pasted, so a refusing jq/gate did not stop the apply | fixed: one `&&` chain; RB1 requires five consecutive chained lines (mutant: unchained jq line reds RB1) |
+| V5 | P2 | no CI on 60a91fa078 (PR CONFLICTING) | fixed by the merge; CI runs on e18241e369 |
+| V6 | P3 | EVALANY missed backticks; other interpreters read as messages | backtick added (row C2-backtick); other languages stated as residual R2 |
+| V7 | P3 | reader reason via a fixed `$$` temp file; unwritable TMPDIR named the wrong cause; trailing `_` | fixed: no temp file (stderr re-read on refusal); rows V-tmpdir, V-errexit; V-cause-reader rejects a trailing `_` |
+| V8 | P3 | inngest-key-rotate.sh's guard named as `kk_gate`; key-rotate.sh's applies unlisted | fixed at all four sites: `kr_gate` (inngest-key-rotate.sh) and `kk_gate` (key-rotate.sh); neither table names the CI key or the bastion |
+| V9 | P3 | stale 53/59-minute figures | fixed: postmerge SKILL.md (bound about 75 min), red-run runbook (65), inngest-luks-cutover-6894 (59/75), job-rationale 2026-12-09 addendum |
+
+Mutant (lead's, not a substitute for seats): the three sweep fixes dropped together redden 19 rows, including
+C2-negdep and C2-backtick (dropping `own` alone makes the show's own redirect a write, so most must-PASS rows red too);
+the fixes were not mutated one at a time. test-jump-holder-gate 170/0.
