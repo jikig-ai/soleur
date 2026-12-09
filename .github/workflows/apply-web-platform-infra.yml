@@ -799,7 +799,7 @@ jobs:
             echo "::error::PINNED-IMAGE CHAIN — the BREAK-GLASS fallback only, for when the web-host-create dispatch is itself unavailable (the job automates every step below). A create bakes var.image_name into user_data; the mutable ':latest' can resolve to an image whose baked /opt/soleur/host-scripts disagree with this tree, and the new host then aborts cloud-init at STAGE=verify and never serves (ADR-080). Pin a digest and prove coherence first:"
             echo "::error::    DIGEST=\$(crane digest ghcr.io/jikig-ai/soleur-web-platform:<vX.Y.Z>)   # the reviewed released tag the dispatch would pin; never :latest (ADR-080 stale-image trap). any OCI digest reader works; crane is not preinstalled — go install github.com/google/go-containerregistry/cmd/crane@latest"
             echo "::error::    PINNED=\"ghcr.io/jikig-ai/soleur-web-platform@\${DIGEST}\""
-            echo "::error::    (cd apps/web-platform/infra && doppler run -p soleur -c prd_terraform --name-transformer tf-var -- env -u HOST_SCRIPTS_WANT_HASH -u INFRA_DIR -u HOST_SCRIPTS_SEED_DIR PINNED=\"\$PINNED\" bash scripts/host-image-coherence-preflight.sh)   # docker-cp the pinned image's baked host-scripts out, recompute their combined sha256 byte-identically to the cloud-init boot check, and compare against 'terraform console local.host_scripts_content_hash' evaluated here; a WANT, INFRA_DIR or seed value left in your shell is unset (check its 'WANT source:' and 'GOT source:' lines). exit 0 = coherent, non-zero = do NOT apply."
+            echo "::error::    doppler run -p soleur -c prd_terraform --name-transformer tf-var -- env -u HOST_SCRIPTS_WANT_HASH -u INFRA_DIR -u HOST_SCRIPTS_SEED_DIR PINNED=\"\$PINNED\" bash apps/web-platform/infra/scripts/host-image-coherence-preflight.sh   # docker-cp the pinned image's baked host-scripts out, recompute their combined sha256 byte-identically to the cloud-init boot check, and compare against 'terraform console local.host_scripts_content_hash' evaluated here; a WANT, INFRA_DIR or seed value left in your shell is unset (check its 'WANT source:' and 'GOT source:' lines). exit 0 = coherent, non-zero = do NOT apply."
             echo "::error::    test -n \"\$(doppler secrets get SENTRY_DSN -p soleur -c prd_terraform --plain)\" || { echo 'EMPTY SENTRY_DSN — do NOT create the host'; exit 1; }   # MANDATORY (#6575, ADR-128 R1). The pre-extraction boot stages read ONLY the baked \${sentry_dsn}; doppler is not installed yet, so its fallback is dead. An empty DSN means the host boots DARK: no telemetry, no page, no signal that it died. The web-host-create job asserts this automatically — this line exists for the break-glass path, where nothing does."
             echo "::error::    cd apps/web-platform/infra && doppler run -p soleur -c prd_terraform --name-transformer tf-var -- terraform apply -var image_name=\"\$PINNED\"   # full apply per the OPERATOR_APPLIED_EXCLUSIONS contract (ADR-096); abort if it replaces hcloud_server.inngest (#12742) or births or replaces the bastion (#12866); abort if it creates, changes or deletes the app.soleur.ai load balancer, its pool, monitor or health alert (cf-lb-overlay.yml only), except a pool origin address after a web-2 replace"
             echo "::error::    Do not substitute 'just run the preflight' for this chain: the preflight REFUSES a mutable tag by design, so it is only actionable once DIGEST is resolved. And do not skip it — an incoherent pin destroys nothing at plan time, it strands you with a booted host that never passes verify."
@@ -941,8 +941,19 @@ jobs:
         working-directory: ${{ env.INFRA_DIR }}
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        # The run prelude refuses Terraform config injected by an exported TF_* name (or TERRAFORM_CONFIG, the legacy
+        # CLI-config alias), an auto-loaded file, any local change (with no exemption left, any non-empty status refuses;
+        # --no-renames only changes what is printed), an index flag that hides an edit from git status, or a non-default
+        # workspace. Pinned with the bridge copy by terraform-target-parity.test.ts (APPLY_PRELUDE).
         run: |
           set -euo pipefail
+          # Main copy: refuses before any apply writes, so a refusal cannot leave a half-apply (#13737 E1); the bridge step rechecks.
+          bad="$(compgen -e | grep -E '^(TF_|TERRAFORM_CONFIG$)' | grep -vE '^(TF_VAR_[A-Za-z0-9_]+|TF_IN_AUTOMATION|TF_STATE_AWS_ACCESS_KEY_ID|TF_STATE_AWS_SECRET_ACCESS_KEY)$' || true)"; [[ -z "$bad" ]] || { echo "::error::a Terraform-read name outside the allow-set is exported, refusing the apply (remove or rename that Doppler key, or add it to the allow-set per the Consumer (#13737) comment in .github/actions/infra-credentials/action.yml): ${bad//$'\n'/ }"; exit 1; }
+          for g in terraform.tfvars terraform.tfvars.json '*.auto.tfvars' '*.auto.tfvars.json' override.tf override.tf.json '*_override.tf' '*_override.tf.json'; do compgen -G "$g" >/dev/null || continue; echo "::error::Terraform auto-loads $g here, refusing the apply (remove the file and re-run)"; exit 1; done
+          st="$(git status --porcelain --no-renames -- .)"; [[ -z "$st" ]] || { echo "::error::infra dir has local changes, refusing the apply (remove or revert the file and re-run): ${st//$'\n'/ }"; exit 1; }
+          hid="$(git ls-files -v -- . | grep '^[a-zS]' || true)"; [[ -z "$hid" ]] || { echo "::error::tracked files flagged assume-unchanged or skip-worktree, refusing the apply (clear the flag with git update-index --no-assume-unchanged --no-skip-worktree and re-run): ${hid//$'\n'/ }"; exit 1; }
+          ws="$(terraform workspace show)"
+          [[ "$ws" == default ]] || { echo "::error::Terraform workspace is '$ws', not default, refusing the apply (terraform workspace select default and re-run)"; exit 1; }
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
@@ -1199,14 +1210,13 @@ jobs:
         # TF_VAR_ci_ssh_private_key is exported by the bridge action → agent=false.
         run: |
           set -euo pipefail
-          # This apply is un-graded: refuse Terraform config injected by an exported TF_* name (or TERRAFORM_CONFIG, the
-          # legacy CLI-config alias), an auto-loaded file, a local change (renames split, so none hides behind tfplan), an
-          # index flag that hides an edit from git status, or a non-default workspace (#13737). The test pins every line here.
-          bad="$(compgen -e | grep -E '^(TF_|TERRAFORM_CONFIG$)' | grep -vE '^(TF_VAR_[A-Za-z0-9_]+|TF_IN_AUTOMATION|TF_STATE_AWS_ACCESS_KEY_ID|TF_STATE_AWS_SECRET_ACCESS_KEY)$' || true)"; [[ -z "$bad" ]] || { echo "::error::a Terraform-read name outside the allow-set is exported, refusing the un-graded apply: ${bad//$'\n'/ }"; exit 1; }
-          for g in terraform.tfvars terraform.tfvars.json '*.auto.tfvars' '*.auto.tfvars.json' override.tf override.tf.json '*_override.tf' '*_override.tf.json'; do compgen -G "$g" >/dev/null || continue; echo "::error::Terraform auto-loads $g here, refusing the un-graded apply"; exit 1; done
-          st="$(git status --porcelain --no-renames -- .)"; [[ -z "$st" ]] || { echo "::error::infra dir has local changes, refusing the un-graded apply: ${st//$'\n'/ }"; exit 1; }
-          hid="$(git ls-files -v -- . | grep '^[a-zS]' || true)"; [[ -z "$hid" ]] || { echo "::error::tracked files flagged assume-unchanged or skip-worktree, refusing the un-graded apply: ${hid//$'\n'/ }"; exit 1; }
-          [[ "$(terraform workspace show)" == default ]] || { echo "::error::the Terraform workspace is not default, refusing the un-graded apply"; exit 1; }
+          # Recheck: the main Terraform apply ran these same lines first, byte-identical (#13737 E1); the parity test pins both copies.
+          bad="$(compgen -e | grep -E '^(TF_|TERRAFORM_CONFIG$)' | grep -vE '^(TF_VAR_[A-Za-z0-9_]+|TF_IN_AUTOMATION|TF_STATE_AWS_ACCESS_KEY_ID|TF_STATE_AWS_SECRET_ACCESS_KEY)$' || true)"; [[ -z "$bad" ]] || { echo "::error::a Terraform-read name outside the allow-set is exported, refusing the apply (remove or rename that Doppler key, or add it to the allow-set per the Consumer (#13737) comment in .github/actions/infra-credentials/action.yml): ${bad//$'\n'/ }"; exit 1; }
+          for g in terraform.tfvars terraform.tfvars.json '*.auto.tfvars' '*.auto.tfvars.json' override.tf override.tf.json '*_override.tf' '*_override.tf.json'; do compgen -G "$g" >/dev/null || continue; echo "::error::Terraform auto-loads $g here, refusing the apply (remove the file and re-run)"; exit 1; done
+          st="$(git status --porcelain --no-renames -- .)"; [[ -z "$st" ]] || { echo "::error::infra dir has local changes, refusing the apply (remove or revert the file and re-run): ${st//$'\n'/ }"; exit 1; }
+          hid="$(git ls-files -v -- . | grep '^[a-zS]' || true)"; [[ -z "$hid" ]] || { echo "::error::tracked files flagged assume-unchanged or skip-worktree, refusing the apply (clear the flag with git update-index --no-assume-unchanged --no-skip-worktree and re-run): ${hid//$'\n'/ }"; exit 1; }
+          ws="$(terraform workspace show)"
+          [[ "$ws" == default ]] || { echo "::error::Terraform workspace is '$ws', not default, refusing the apply (terraform workspace select default and re-run)"; exit 1; }
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \

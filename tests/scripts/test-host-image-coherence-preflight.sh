@@ -876,9 +876,9 @@ import sys
 from pathlib import Path
 import yaml
 wf = yaml.safe_load((Path(sys.argv[1]) / ".github/workflows/apply-web-platform-infra.yml").read_text())
-want = ('(cd apps/web-platform/infra && doppler run -p soleur -c prd_terraform --name-transformer tf-var -- '
+want = ('doppler run -p soleur -c prd_terraform --name-transformer tf-var -- '
         'env -u HOST_SCRIPTS_WANT_HASH -u INFRA_DIR -u HOST_SCRIPTS_SEED_DIR PINNED=\\"\\$PINNED\\" '
-        'bash scripts/host-image-coherence-preflight.sh)')
+        'bash apps/web-platform/infra/scripts/host-image-coherence-preflight.sh')
 hits = [l.strip() for st in wf["jobs"]["apply"]["steps"] for l in str(st.get("run") or "").splitlines()
         if "host-image-coherence-preflight.sh" in l and l.strip().startswith('echo "::error::')]
 if len(hits) != 1:

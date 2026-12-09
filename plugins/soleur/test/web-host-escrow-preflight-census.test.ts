@@ -49,7 +49,7 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 const WORKFLOW_DIR = resolve(REPO_ROOT, ".github/workflows");
 const PREFLIGHT_RUN = "bash scripts/web-host-escrow-preflight.sh";
 /** Hand-ratcheted to the exact shipped test count (see the last describe). */
-const TEST_FLOOR = 37;
+const TEST_FLOOR = 38;
 /** The census must see at least this many host-creating jobs on the real tree (today web_host_create + web_host_replace). */
 const HOST_CREATING_FLOOR = 2;
 
@@ -247,9 +247,25 @@ function censusViolations(doc: Doc, readAction: ReadAction): string[] {
 // `terraform plan|apply|destroy` step, unconditionally. Kept beside censusViolations, not inside it, so the escrow rows'
 // synthetic fixtures keep testing the escrow rule alone. The step's own `terraform console` is not a plan/apply.
 // #6712's remainder (the operator break-glass chain for a fresh web-1) is prose in a HALT, which no workflow census sees.
-// The call must be the WHOLE logical line (only NAME=value assignments ahead of it, nothing after it): `… || true`,
-// `… &` or `true || …` would disarm it while still naming the script.
-const COHERENCE_RE = /^\s*(?:[A-Za-z_]\w*=\S+\s+)*bash\s+"?[^\s"]*\/host-image-coherence-preflight\.sh"?\s*$/m;
+// The step is FOUND by its call, which must be the whole logical line (only NAME=value assignments ahead of it, each value
+// one quoted string or one word with no shell operator, nothing after it): `… || true`, `… &`, `true || …`, or `;true` /
+// `||true` hidden in an assignment value would disarm it while still naming the script. The found step's whole script
+// is then PINNED to COHERENCE_RUN (comment-stripped, continuation-joined, trimmed, non-blank logical lines), the way the
+// bridge apply's prelude is pinned, which closes the class a line regex cannot: `set +e`, `if false; then`, `exit 0`, a
+// `{ … } || true` wrapper or a never-called function around an intact call line.
+const COHERENCE_RE = /^\s*(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s;&|<>()"']+)\s+)*bash\s+"?[^\s"]*\/host-image-coherence-preflight\.sh"?\s*$/m;
+/** The coherence preflight step's script in every host-creating job, exactly. */
+const COHERENCE_RUN = [
+  "set -euo pipefail",
+  `WANT=$(doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform console -input=false <<<'local.host_scripts_content_hash' | tr -d '"')`,
+  `if [[ -z "$WANT" ]]; then`,
+  `echo "::error::terraform console returned an empty local.host_scripts_content_hash — the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."`,
+  "exit 1",
+  "fi",
+  `HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" bash "\${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"`,
+];
+const coherenceLines = (s: any): string[] =>
+  stripShellComments(typeof s?.run === "string" ? s.run : "").replace(/[ \t]*\\\n[ \t]*/g, " ").split("\n").map((l) => l.trim()).filter(Boolean);
 const TF_PLAN_APPLY_RE = new RegExp(String.raw`(?:^|[\s;&|(])${TF_BIN}\s+(?:-[^\s]+\s+)*(?:plan|apply|destroy)\b`, "m");
 const execText = (s: any): string =>
   joinCont(stripShellComments(typeof s?.run === "string" ? s.run : "")).split("\n").filter((l) => !/^\s*(?:echo|printf)\b/.test(l)).join("\n");
@@ -262,6 +278,9 @@ function coherenceViolations(doc: Doc, readAction: ReadAction): string[] {
     const idx = steps.findIndex(isCoherenceStep);
     if (idx < 0) { out.push(`${id}: no step runs host-image-coherence-preflight.sh`); continue; }
     for (const k of ["if", "continue-on-error"]) if (k in steps[idx]) out.push(`${id}: the coherence preflight step carries '${k}:'`);
+    const got = coherenceLines(steps[idx]);
+    const at = Array.from({ length: Math.max(got.length, COHERENCE_RUN.length) }, (_, i) => i).find((i) => got[i] !== COHERENCE_RUN[i]);
+    if (at !== undefined) out.push(`${id}: the coherence preflight script is not COHERENCE_RUN (line ${at + 1}: ${JSON.stringify(got[at] ?? "(end)")})`);
     const firstPlan = steps.findIndex((st, i) => i !== idx && (TF_PLAN_APPLY_RE.test(execText(st)) || TF_PLAN_APPLY_RE.test(joinCont(actionRunText(st, readAction)))));
     if (firstPlan >= 0 && firstPlan < idx) out.push(`${id}: the coherence preflight (#${idx}) comes AFTER the first terraform plan/apply (#${firstPlan})`);
   }
@@ -773,6 +792,40 @@ describe("Guard 3: mutation matrix (each row mutates a copy of the parsed real w
         st.run = run.replace(from, to);
         expect(coherenceViolations(dis, realReadAction), to).toEqual([`${jobId}: no step runs host-image-coherence-preflight.sh`]);
       }
+    });
+  }
+
+  for (const jobId of ["web_host_create", "web_host_replace"]) {
+    test(`M10 the coherence call disarmed around an intact line, or through an assignment value, in ${jobId} -> RED (#13737 FQ-3, F2, F5)`, () => {
+      const CALL = `HOST_SCRIPTS_WANT_HASH="$WANT" PINNED`;
+      const mutate = (from: string, to: string) => {
+        const d = clone(WEB);
+        const st = d.jobs![jobId].steps[stepIdx(d.jobs![jobId], isCoherenceStep)];
+        const run = String(st.run);
+        expect(run.split(from).length - 1, from).toBe(1);
+        st.run = run.replace(from, to);
+        return coherenceViolations(d, realReadAction);
+      };
+      // Through an assignment value: the call line no longer parses as the whole-line call, so the step is not found.
+      for (const to of [`HOST_SCRIPTS_WANT_HASH="$WANT";true PINNED`, `HOST_SCRIPTS_WANT_HASH="$WANT"||true PINNED`]) {
+        expect(mutate(CALL, to), to).toEqual([`${jobId}: no step runs host-image-coherence-preflight.sh`]);
+      }
+      // Around an intact call line: the step is found and its script differs from the pin at the inserted line.
+      const at = COHERENCE_RUN.length;
+      const pinned = (line: string) => [`${jobId}: the coherence preflight script is not COHERENCE_RUN (line ${at}: ${JSON.stringify(line)})`];
+      expect(mutate(CALL, `set +e\n          ${CALL}`)).toEqual(pinned("set +e"));
+      expect(mutate(CALL, `if false; then\n          ${CALL}`)).toEqual(pinned("if false; then"));
+      expect(mutate(CALL, `exit 0\n          ${CALL}`)).toEqual(pinned("exit 0"));
+      expect(mutate(CALL, `{\n          ${CALL}`)).toEqual(pinned("{"));
+      expect(mutate(CALL, `pf() {\n          ${CALL}`)).toEqual(pinned("pf() {"));
+      // A trailing line after the call (`} || true`, `fi`) reds one line past the pin.
+      const tail = (to: string) => {
+        const d = clone(WEB);
+        const st = d.jobs![jobId].steps[stepIdx(d.jobs![jobId], isCoherenceStep)];
+        st.run = `${String(st.run).replace(/\n*$/, "")}\n${to}\n`;
+        return coherenceViolations(d, realReadAction);
+      };
+      expect(tail("true")).toEqual([`${jobId}: the coherence preflight script is not COHERENCE_RUN (line ${at + 1}: "true")`]);
     });
   }
 
