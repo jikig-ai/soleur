@@ -121,15 +121,18 @@ CMD="$HOOK_CMD"
 # piped, chained or `$PR` disarm learns the bare form from whichever deny refused it (review evidence,
 # dirty tree, merge or push failure, session hold), not only the dirty-tree one (r13707 P1). The reason expression reads
 # the caller's --arg names; a hint failure costs the hint, never the deny. T-D5 asserts no
-# permissionDecisionReason exists outside this body.
+# permissionDecisionReason exists outside this body. An optional `--tail <jq-expr>` right after the
+# reason goes AFTER the hint, so a refusal whose last sentence is an instruction to stop (the session
+# hold's "Then end your turn with exactly: Paused: ...") keeps that sentence last.
 _deny_json() {
-  local expr="$1"
+  local expr="$1" tail='""'
   shift
+  if [[ "${1:-}" == --tail ]]; then tail="$2"; shift 2; fi
   jq -n "$@" --arg disarm_hint "$(merge_disarm_hint "$CMD" 2>/dev/null || true)" '{
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
-      permissionDecisionReason: (('"$expr"') + $disarm_hint)
+      permissionDecisionReason: (('"$expr"') + $disarm_hint + ('"$tail"'))
     }
   }'
 }
@@ -237,26 +240,28 @@ _SH_SS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../plugins/soleur/scripts/lib" 2
   || _SH_SS="plugins/soleur/scripts/lib/session-state.sh"
 
 _sh_deny() {  # <cause> <held-branches> <record> [nogo]
-  local r c="${_SH_SUGGEST:-$_SH_CMDT}"
+  local r t="" c="${_SH_SUGGEST:-$_SH_CMDT}"
   local clr=" A hold whose PR merged after the record, or closed after it with its branch deleted from the remote, is lifted by: bash $_SH_SS clear_hold <branch>."
   r="session hold: $1. Held branch(es): ${2:-none resolved}; record: ${3:-none}"
   r+=" (inspect: bash $_SH_SS read_hold <branch>)."
+  # Everything after the reason goes in the tail ($t), which _deny_json places after the disarm hint, so
+  # the "Then end your turn with exactly: Paused: ..." sentence stays the last one.
   if [[ -n "${4:-}" ]]; then
     # rc 2: no go lifts an unreadable record, and once it is repaired or removed the command is judged afresh.
-    r+=" Show the owner this refusal. Then end your turn with exactly: Paused: session hold, waiting for the owner to repair or remove ${3:-the record}."
+    t=" Show the owner this refusal. Then end your turn with exactly: Paused: session hold, waiting for the owner to repair or remove ${3:-the record}."
   elif [[ "${#c}" -gt 4000 ]]; then
-    r+=" The command is too long to authorize; run the merge as its own command, and move a long body into \`--body-file <path>\`.$clr"
+    t=" The command is too long to authorize; run the merge as its own command, and move a long body into \`--body-file <path>\`.$clr"
   else
-    r+="$clr Show the owner this exact command and wait for their message that starts with \`go\` and holds nothing but the command (bare, in backticks, or in a fenced block):"
-    r+=$'\n```\n'"$c"$'\n```\n'
+    t="$clr Show the owner this exact command and wait for their message that starts with \`go\` and holds nothing but the command (bare, in backticks, or in a fenced block):"
+    t+=$'\n```\n'"$c"$'\n```\n'
     if [[ "$c" == *$'\n'* ]]; then
-      r+="Then end your turn with exactly: Paused: session hold, waiting for your go on the fenced command above."
+      t+="Then end your turn with exactly: Paused: session hold, waiting for your go on the fenced command above."
     else
-      r+="Then end your turn with exactly: Paused: session hold, waiting for your go on \`$c\`."
+      t+="Then end your turn with exactly: Paused: session hold, waiting for your go on \`$c\`."
     fi
   fi
   emit_incident "hr-menu-option-ack-not-prod-write-auth" deny "Destructive shared-prod writes" "$CMD"
-  _deny_json '$r' --arg r "$r"
+  _deny_json '$r' --tail '$t' --arg r "$r" --arg t "$t"
   exit 0
 }
 # _sh_check <branch> <dir> — 0 when <dir>'s repository holds <branch> (appends `held`, sets `rec`), 1 when it

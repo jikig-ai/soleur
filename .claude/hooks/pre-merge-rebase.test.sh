@@ -3036,7 +3036,7 @@ t_d4_review_deny_disarm_hint() {
 # The hint is a property of the deny ASSEMBLY, not of each call site: a deny built anywhere else can drop it.
 # On the comment-stripped hook source: exactly one `permissionDecisionReason` and one `permissionDecision:`
 # key, both inside the `_deny_json() {` body, which also calls merge_disarm_hint; every deny site is a
-# `_deny_json '…'` call (4 today: review evidence, uncommitted, merge failed, push failed).
+# `_deny_json '…'` call (5 today: review evidence, uncommitted, merge failed, push failed, session hold).
 t_d5_every_deny_uses_helper() {
   local src body_start body_end n_reason reason_ln n_dec dec_ln n_calls n_hint
   src=$(sed -E 's/^[[:space:]]*#.*$//' "$HOOK")
@@ -3307,9 +3307,18 @@ t_sh17_rest_merge_spelling() {
   _sh_human "looks good" > "$tmp/transcript.jsonl"
   _sh_run "$tmp" "$tmp/root" "gh pr merge 4242 --disable-auto; gh api -X PUT repos/o/r/pulls/4242/merge"
   _sh_held "T-SH17 disarm chained with gh api -X PUT .../pulls/4242/merge -> refused" "$tmp"
+  # The disarm hint rides the hold refusal, BEFORE the closing Paused sentence, which stays last.
+  local ok=1 hint='A disarm passes this gate only as a command of its own'
+  [[ "$PRF_REASON" == *"$hint"*"Then end your turn with exactly: Paused: session hold"* ]] || ok=0
+  [[ "$PRF_REASON" == *'Paused: session hold, waiting for your go on the fenced command above.' \
+    || "$PRF_REASON" == *'Paused: session hold, waiting for your go on `'*'`.' ]] || ok=0
+  _verdict "T-SH17 a held --disable-auto command gets the disarm hint before the closing Paused sentence" "$ok" \
+    "reason=${PRF_REASON: -300}"
   rm -f "$tmp/incidents/.claude/.rule-incidents.jsonl"
   _sh_run "$tmp" "$tmp/root" "gh api -X PUT repos/o/r/pulls/4242/merge -f merge_method=squash"
   _sh_held "T-SH17 a bare gh api -X PUT .../pulls/4242/merge -> refused" "$tmp"
+  ok=1; [[ "$PRF_REASON" != *"$hint"* ]] || ok=0
+  _verdict "T-SH17 a held command without --disable-auto gets no disarm hint" "$ok" "reason=${PRF_REASON: -200}"
 }
 t_sh18_text_block_content() {
   local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
