@@ -25,7 +25,7 @@ requires_cpo_signoff: true
 ### Key Improvements
 1. **199's shape now matches the 198/189 precedent exactly.** `SET LOCAL lock_timeout` comes first, then the precondition DO block. The down restates REVOKE/GRANT. The overlap is pinned to the scrub UPDATE's `RETURNING`, as `v_overlap`, with `set_config` kept outside the CTE.
 2. **The F1 and F4 fixtures are buildable on the existing harness.** The user under test is `owner2`, its personal workspace is made memberless, each team row has a distinct action hash, and F4 forges a past `expires_at` and asserts only the forged rows.
-3. **The rollback recipe is data-safe.** The snapshot is taken before the first down; the 198 column drops are disclosed; the trigger-safe restore is documented; and the CLO's Art. 17 handling of the snapshot (H12) is followed. The off-peak note for the 180 down's VALIDATE scan is added.
+3. **The rollback recipe is data-safe.** The snapshot is taken before the first down; the 198 column drops are disclosed; the trigger-safe restore is documented; and the CLO's Art. 17 handling of the snapshot (H12) is followed. The off-peak note for the 180 down's VALIDATE scan is added (an I/O note since H14 split the down into two transactions).
 
 ### New Considerations Discovered
 - The distinct-count formula is exact in every case, including a row inserted concurrently before the DELETE (data-integrity review). F1 returns 4; 180 returns 5.
@@ -103,7 +103,7 @@ Checked 2026-12-09 against origin/main 2cd4506ee2. Stale premise caught mid-plan
 - P2. A hand-run 180 down (ACCESS EXCLUSIVE on `inbox_item` and `approval_request`) fails fast on lock contention instead of queueing readers; 199 and its down carry the same `lock_timeout` for consistency (199's `CREATE OR REPLACE` takes no table lock).
 - P3. `anonymise_approval_request` returns the number of distinct approval rows it anonymised or deleted, and its erasure effect (scrub, null the user columns, delete a memberless personal workspace's rows and inbox rows) is unchanged.
 - P4. One section of the rollback doc gives the order for a production down and says: keep the migration file and its ledger row; the approval down headers and ADR-309 point to it rather than restating it.
-- P5. Exactly one place in `server/` and `app/` narrows a Supabase client to `ApprovalRpcClient`.
+- P5. No non-test source casts a Supabase client to `ApprovalRpcClient`; the run-time narrowing is `toApprovalRpcClient`. A bare client passed to a service function still type-checks, since the type is structural (CTO H13, #13817).
 - P6. Each approval-local helper that the code uses in several copies has one definition, where the copies have the same meaning.
 - P7. A tool-call decide still sends exactly `{p_id, p_decision}` (the shown hash only when non-null).
 
@@ -191,19 +191,19 @@ The down is `199_approval_request_anonymise_count.down.sql`: 180's body verbatim
 
 No battery can run the rls-fuzz file (`approval-guard1-mutation.test.sh:310`), and every row needs a local test file with a `FLOOR[...]` entry or the run halts (`HALT: no control floor`). So every G199 row names the 199 shape test as its killer (body equality catches each of the five edits); the rls-fuzz rows F1-F2 are the behavioural second line, not the battery's killer [sharp-edges]. Add `FLOOR` entries for `test/supabase-migrations/199-approval-request-anonymise-count.test.ts` and `test/approval/rpc-client.test.ts`, raise `MIN_MUTANTS` (422 today) by the rows added, and `--check-anchors` must report zero stale rows.
 
-1.6 180 down (H2). Wrap it in `BEGIN; SET LOCAL lock_timeout = '5s'; ... COMMIT;` and add an `APPLY WITH: psql -v ON_ERROR_STOP=1 -f 180_approval_request.down.sql` line. In the header:
+1.6 180 down (H2; transaction shape amended by CTO H14). Split it into two transactions, each `BEGIN; SET LOCAL lock_timeout = '5s'; ... COMMIT;`: tx1 drops the RPCs, deletes the `approval_required` inbox rows, drops the table (its FK triggers also briefly lock `public.users` and `public.workspaces`) and the guard function, and re-adds `inbox_item_source_check` `NOT VALID`; tx2 runs `VALIDATE CONSTRAINT` (SHARE UPDATE EXCLUSIVE: blocks neither reads nor writes, I/O-heavy, so off-peak). If tx2 fails (a straggler row), re-run the whole file. Add an `APPLY WITH: psql -v ON_ERROR_STOP=1 -f 180_approval_request.down.sql` line. In the header:
 - keep "NOT A HOT ROLLBACK" within the first 8 lines (`migration-180-approval-request.test.ts:651`);
 - add the pointer to the rollback doc section;
 - label the ledger-row delete sentence "DEV reset only" [PR-9].
 
-Keep every DROP the 180 shape test asserts (:638-648), and extend that test with the BEGIN/COMMIT and lock_timeout assertions.
+Keep every DROP the 180 shape test asserts (`migration-180-approval-request.test.ts`, the down-file DROP assertions), and extend that test with the two-transaction and lock_timeout assertions.
 
 ### Phase 2 — rollback docs (AC-A12, H5)
 
 The order lives in ONE place, the new section of `migration-rollback.md`. Every approval down header (180, 189, 198, 199) and the ADR-309 addendum carry a one-line pointer to that section heading, not a copy of the text [PR-7, CTO devex P2].
 
 2.1 `apps/web-platform/docs/migration-rollback.md`:
-- **(a) Opener.** Reword it: the runner never applies `*.down.sql` (`scripts/run-migrations.sh`, and the exemption in `lint-migration-immutability.sh`). Down files are hand-run, one transaction each, with `ON_ERROR_STOP=1`.
+- **(a) Opener.** Reword it: the runner never applies `*.down.sql` (`scripts/run-migrations.sh`, and the exemption in `lint-migration-immutability.sh`). Down files are hand-run on prd, one file at a time, with `ON_ERROR_STOP=1`; each file sets its own transaction boundaries (the 180 down is two transactions, H14). On dev, `dev-ledger-reconcile.yml` runs a closed-unmerged PR's paired down automatically.
 - **(b) Step 4.** Replace it: for any migration on main, KEEP the file and its `_schema_migrations` row. Deleting the row re-applies the migration on the next release, and the immutability gate forbids removing the file. To go forward again, write a new migration at the next free ordinal. Deleting a ledger row is a DEV-reset step only.
 - **(c) New section, "Approval-request migrations (180, 189, 198, 199)"** [CTO devex P1, spec-flow 8-10, arch P1/P2]:
   - **Step 0.** The production rollback is a flag OFF (`credential-broker`, then `approval-queue`), and the schema stays. The downs exist only to fully revert the feature.
@@ -213,7 +213,7 @@ The order lives in ONE place, the new section of `migration-rollback.md`. Every 
     - **199:** restores 180's anonymise; no data effect; delete verify/199; safe to stop after it alone.
     - **198:** refuses while a vend row exists. Data effect: it drops `notify_sent_at` and `shown_action_sha256` (`198 down:439-440`) from every row, vend or not [deepen data-integrity]. app rollback before the 198 down; delete verify/198 and keep verify/180. This keeps the 198-alone case its header already describes, distinct from the full chain [arch P2].
     - **189:** refuses while a vend row exists. If it refuses after the 198 down has succeeded, stop at 198; that state is consistent. Delete verify/189.
-    - **180:** NOT a hot rollback. The data snapshot is taken before the FIRST down of the chain (199), not here, because the 198 down has already dropped two columns by this point (see the dump handling below). Inside its one transaction, the `inbox_item` constraint VALIDATE scan runs under the ACCESS EXCLUSIVE lock taken at ADD CONSTRAINT. `lock_timeout` bounds only the wait for that lock, so inbox reads block for the length of a full scan; run it off-peak [deepen data-integrity]. It breaks account deletion if the app is live. Delete the verify/068 edits and verify/180, and remove or convert to `to_regprocedure` the `anonymise_approval_request` row of `verify/184_legal_acceptance.sql:149-150`, which casts with a bare `::regprocedure` and would ERROR, blocking every release [arch P1].
+    - **180:** NOT a hot rollback. The data snapshot is taken before the FIRST down of the chain (199), not here, because the 198 down has already dropped two columns by this point (see the dump handling below). It runs as two transactions (CTO H14): the first commits right after the brief ACCESS EXCLUSIVE work and the `NOT VALID` CHECK add; the second VALIDATEs under SHARE UPDATE EXCLUSIVE, which blocks neither reads nor writes, so the off-peak note is for I/O only [deepen data-integrity; superseded the earlier one-transaction shape, whose VALIDATE blocked inbox reads for a full scan]. It breaks account deletion if the app is live. Delete the verify/068 edits and verify/180, and remove or convert to `to_regprocedure` the `anonymise_approval_request` row of `verify/184_legal_acceptance.sql:149-150`, which casts with a bare `::regprocedure` and would ERROR, blocking every release [arch P1].
   - **Data snapshot handling for a full revert** (CLO ruling H12, 2026-12-09, after the data-integrity deepen review):
     1. Take the snapshot only when a restore is really planned, and take it before the first down of the chain. It covers `approval_request` plus the `approval_required` inbox rows, via `\copy (SELECT ... WHERE source='approval_required')` for the inbox, because pg_dump cannot filter rows.
     2. Keep it encrypted at rest, never in the repo, a ticket or chat, with one named owner (the engineer running the downs).
@@ -236,13 +236,9 @@ The order lives in ONE place, the new section of `migration-rollback.md`. Every 
 
 2.4 ADR-309: append `## Addendum — 2026-12-09 (Ref #11637, Ref #11534): rollback order, migration 199, the approval RPC adapter` before `## Diagram`. No earlier text is edited. It covers:
 - **(a)** It supersedes the WHOLE 180 schema-down list (a)-(e) at ADR-309:259-264 (deploy the previous image first, delete the ledger row, revert verify edits after the down) and the "revert PR that removes migration" alternative. These conflict with the immutability gate and with the new order [arch P1]. It points to the doc section and names the full verify set: 068 edits, 180, the 184 anonymise row, 189, 198 and 199. The DEV-reset sentence stays, DEV only.
-- **(b)** 180's applied up file stays without a `lock_timeout`; the 180 and 199 downs now carry one.
+- **(b)** 180's applied up file stays without a `lock_timeout`; the 180 and 199 downs now set their own (transaction shape: the doc section).
 - **(c)** Trigger (a) of the 2026-11-19 and 2026-12-07 addenda is discharged by `server/approval/rpc-client.ts` and Guard 1.
-- **(d)** "fyi on decided rows" moves to the Gate C-5 PR (H9/H10), with the checklist that PR must ship [arch P2]:
-  - flip the F4 pin;
-  - `AND acted_at IS NULL` at the next free ordinal, based on the helper's latest definition and restating 180's ACL;
-  - a verify `prosrc` row and mutation rows;
-  - both privacy-policy copies (`docs/legal/privacy-policy.md:356`, `plugins/soleur/docs/pages/legal/privacy-policy.md:365`).
+- **(d)** "fyi on decided rows" moves to the Gate C-5 PR (H9/H10). The checklist that PR must ship lives in one place, the approval-queue entry of `knowledge-base/legal/compliance-posture.md`; the ADR item is a pointer to it [arch P2; review simplicity P2].
 
 The count fix and the status-set item are recorded in the PR body and the #11534 comment, not in the ADR [PR-7 simplicity].
 
@@ -345,8 +341,16 @@ No SKILL.md, `apps/*/infra/**` or `docs/legal/**` file is edited, so `lint-skill
 
 **Brand-survival threshold:** single-user incident
 
+**Rollback-time exposures (only in a deliberate full revert; `apps/web-platform/docs/migration-rollback.md`, section "Approval-request migrations (180, 189, 198, 199)"):**
+
+- The H12 data snapshot is a copy of action text and user ids that later erasures never reach. Handled there: taken only when a restore is planned, encrypted at write time, deleted within 30 days, restored only for workspaces and users that still exist, with erasures re-applied from a durable deletion log (no log, no restore).
+- The 180 down drops `anonymise_approval_request`; an app still calling it fails every account deletion closed at step 5.16. Handled by the order rule (the app revert merges and releases before any down) and by the revert PR adding a 42883/PGRST202-as-success branch to step 5.16, mirrored to Sentry. That branch does not exist in `server/account-delete.ts` today (any RPC error aborts); the revert PR must add it.
+- The 198 down drops `shown_action_sha256` and `notify_sent_at` from every row, vend or not: the record of which action an Owner was shown when approving, and the notification coalescing timestamps, are lost. Only in a full revert; take the snapshot before the 199 down if they must be restored.
+
+**Pre-existing, not changed here:** inbox rows of consumed, rejected or revoked approvals are kept with no time bound (Art. 5(1)(e)). Set aside by CLO H9 because the published policy describes today's behaviour; re-checked at the Gate C-5 PR merge checklist or on 2027-01-31, whichever comes first (`decision-challenges.md` H9a).
+
 - CPO sign-off: yes-with-conditions (H11); conditions are AC5, AC6, AC11 below. `soleur:engineering:review:user-impact-reviewer` runs at review.
-- No UI or copy change; "Your agent never receives your token" appears nowhere in this PR.
+- No UI or copy change, and no token-handling claim is added to any copy.
 
 ## Architecture Decision (ADR/C4)
 
@@ -479,7 +483,7 @@ in_transit: []
 | Migration 199 + down + verify + shape test + body edits + rls-fuzz rows F1-F3 (in the existing vend-surfaces file) | asks 1 | asked |
 | rls-fuzz row F4 (disclosed settle behaviour pin) | asks 1 ("inbox settle fyi") | asked (held-out change replaced by a pin, H10) |
 | `rls-authz-fuzz.yml` floor integer | — | inferred — justification: the executed-not-skipped floor must equal the file's case count or added cases can be silently skipped (Kieran P1) |
-| 180 down transaction + lock_timeout | asks 1 ("`lock_timeout` on 180 items") | asked |
+| 180 down transactions + lock_timeout | asks 1 ("`lock_timeout` on 180 items") | asked |
 | migration-rollback.md, 189 down header, ADR-309 addendum | asks 2-3 | asked |
 | rpc-client.ts, rpc-client.test.ts (3 rows), Guard 1 scan test, the five call sites, is-obj.ts leaf, route isUuid | asks 3 | asked |
 | 198 and 180 down header pointers | asks 2 ("rollback docs for 189/198") | asked |
@@ -515,7 +519,7 @@ in_transit: []
   - neither 199 file contains `approval_request_inbox_settle` (1.1 shape test), so the live settle helper stays 180's definition.
 - [ ] AC7 (AC-A16) `git grep -nE 'as (unknown as )?ApprovalRpcClient' -- apps/web-platform ':!apps/web-platform/test' ':!apps/web-platform/e2e'` exits 1. Guard 1's test passes. `rpc-client.ts` contains no `as` cast. Each of the five call sites passes `toApprovalRpcClient(...)` the same expression it cast before (route: `supabase`; gate and cron: `createServiceClient()`; WS reattach: the lazy `supabase` Proxy; WS decide: `tenantDecide`).
 - [ ] AC8 The 180 down:
-  - is one transaction with `SET LOCAL lock_timeout = '5s'` and an `APPLY WITH:` line;
+  - is two transactions (H14), each with `SET LOCAL lock_timeout = '5s'`, the CHECK added `NOT VALID` in the first and validated in the second, plus an `APPLY WITH:` line;
   - still says NOT A HOT ROLLBACK in its first 8 lines;
   - carries the doc pointer and labels its ledger-delete sentence DEV only;
   - still passes `migration-180-approval-request.test.ts`.
@@ -579,7 +583,7 @@ CPO: yes-with-conditions (H11); conditions folded into AC5, AC6, AC11 and the th
 5. AC-A18 (a team member with one vend row): returns 1, unchanged.
 6. F4: an approved row, then `sweep_approvals()` after expiry, leaves the inbox at `severity='info'` with `acted_at` set. A pending row leaves `severity='info'` with `acted_at` NULL.
 7. Hand-run the 199 down and then 199 up on the throwaway DB. After the down, verify/199 row (ii) reads bad=1 and verify/180 still reads bad=0. After the up, both read bad=0.
-8. Hand-run the 180 down while another session holds a lock on `inbox_item`. It fails within about 5 s with a lock_timeout error, the transaction rolls back and the schema is intact. A re-run after the lock is released succeeds.
+8. Hand-run the 180 down while another session holds a lock on `inbox_item`. It fails within about 5 s with a lock_timeout error, the first transaction rolls back and the schema is intact. A re-run after the lock is released succeeds.
 9. With the WS reattach lazy service Proxy, the Proxy target is created only on the first `rpc` call. This follows from the wrapper form; no dedicated test is added.
 10. Run Guard 1 M1-M5 and Guard 2 M1-M8 once during work. Each goes RED, and the harness checks behave as stated.
 
@@ -597,7 +601,7 @@ CPO: yes-with-conditions (H11); conditions folded into AC5, AC6, AC11 and the th
 - `isObj` moves to the leaf `server/approval/is-obj.ts`, not to `service.ts`. Keep the call spelling `isObj(` (G1-5l).
 - The adapter must contain no cast and must have no default client.
 - Do not change `approval_request_inbox_settle` in this PR: the published Privacy Policy describes today's behaviour (H9).
-- If the registry proxy image's product name ever needs naming, write `<proxy>`. Keep "Your agent never receives your token" out of all copy.
+- If the registry proxy image's product name ever needs naming, write `<proxy>`. Keep the retired token-guarantee tagline (quoted in the operator brief) out of all copy.
 - A plan whose `## User-Brand Impact` section is empty, contains only placeholder text, or omits the threshold fails `deepen-plan` Phase 4.6.
 
 ## Alternatives Considered

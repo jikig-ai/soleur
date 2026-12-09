@@ -1,7 +1,7 @@
 # Tasks: credential-broker approval housekeeping (Ref #11637, Ref #11534)
 
 Plan: `knowledge-base/project/plans/2026-12-09-chore-credential-broker-approval-housekeeping-plan.md`
-Branch: `feat-one-shot-credential-broker-housekeeping-11637` | Draft PR: #13798 | Rulings: `decision-challenges.md` (H1-H11, H9a, PR-U1, H12)
+Branch: `feat-one-shot-credential-broker-housekeeping-11637` | Draft PR: #13798 | Rulings: `decision-challenges.md` (H1-H14, H9a, PR-U1)
 
 ## Phase 0 — re-probe
 
@@ -35,7 +35,7 @@ Branch: `feat-one-shot-credential-broker-housekeeping-11637` | Draft PR: #13798 
 
   Every row's killer is the 199 shape test (no battery runs rls-fuzz). Add `FLOOR` entries for the 199 shape test and `rpc-client.test.ts`, raise `MIN_MUTANTS` (422), and get `--check-anchors` to zero stale.
 - [x] 1.6 180 down:
-  - one `BEGIN; SET LOCAL lock_timeout='5s'; ... COMMIT;` plus `APPLY WITH:`;
+  - two transactions (CTO H14), each `BEGIN; SET LOCAL lock_timeout='5s'; ... COMMIT;`: the drops, the inbox DELETE and the CHECK added `NOT VALID` in the first, `VALIDATE` in the second; plus `APPLY WITH:`;
   - NOT A HOT ROLLBACK stays in the first 8 lines;
   - add the doc pointer, and mark the ledger-delete sentence DEV only;
   - extend `migration-180-approval-request.test.ts`.
@@ -53,10 +53,10 @@ Branch: `feat-one-shot-credential-broker-housekeeping-11637` | Draft PR: #13798 
 - [x] 2.2 189 down header: add the doc pointer and the `[[:<:]]` reason comment (no backslash byte); executable text unchanged.
 - [x] 2.3 198 down header: add the doc pointer only.
 - [x] 2.4 ADR-309: append the 2026-12-09 addendum before `## Diagram` with items:
-  - (a) supersedes 180 down list (a)-(e) and the revert-PR alternative, and lists the full verify set;
+  - (a) supersedes 180 down list (a)-(e) and the revert-PR alternative, and points to the doc section for the verify set;
   - (b) `lock_timeout`;
-  - (c) adapter trigger discharged;
-  - (d) the Gate C-5 checklist.
+  - (c) adapter trigger discharged, with the structural-type limit (CTO H13, #13817);
+  - (d) a one-line pointer to the compliance-posture entry, which owns the Gate C-5 checklist.
 
   The diff adds lines only.
 
@@ -64,13 +64,13 @@ Branch: `feat-one-shot-credential-broker-housekeeping-11637` | Draft PR: #13798 
 
 - [x] 3.1 RED:
   - `test/approval/rpc-client.test.ts`, 3 rows: `this`-preserving call, rejection propagates, identity of name, args and result;
-  - `test/approval/rpc-client-single-narrowing.test.ts` (Guard 1): walk every tracked non-test `.ts`/`.tsx` under `apps/web-platform/` with `stripComments` from `test/approval/source-scan.ts`; match casts to `ApprovalRpcClient` and any `as` inside `rpc-client.ts`; floor at least 300 files; `ws-handler.ts:1826` must pass.
+  - `test/approval/rpc-client-single-narrowing.test.ts` (Guard 1): walk every tracked non-test `.ts`/`.tsx` under `apps/web-platform/` with `stripComments` from `test/approval/source-scan.ts`; match casts to `ApprovalRpcClient` and any `as` inside `rpc-client.ts`; floor at least 300 files; the WS reattach site in `ws-handler.ts` (`client: () => toApprovalRpcClient(supabase)`) must pass.
 - [x] 3.2 GREEN:
   - `server/approval/rpc-client.ts` `toApprovalRpcClient(client)`: zero casts, client required, `(fn, args) => client.rpc(fn, args)`;
   - replace the 5 casts, each with the same expression it cast before (route `supabase`, gate `createServiceClient()`, cron `createServiceClient()`, ws reattach `supabase` Proxy, ws decide `tenantDecide`);
   - `decide.ts:69-74` unchanged.
 - [x] 3.3 `server/approval/is-obj.ts` leaf: fold the 4 identical `isObj` copies (`service.ts`, `reattach.ts`, `gate-flow.ts`, `view-model.ts`) and keep the `isObj(` spelling. Change route `UUID_PATTERN` to `isUuid`.
-- [x] 3.4 Battery: retarget G1-GD26 to `toApprovalRpcClient(createServiceClient())` and add one adapter mutant row. `--check-anchors` must be clean. Record before/after `git grep -c` of the guarded literals.
+- [x] 3.4 Battery: retarget G1-GD26 to `toApprovalRpcClient(createServiceClient())` and add two adapter mutant rows (G1-RPC1, G1-RPC2). `--check-anchors` must be clean. Record before/after `git grep -c` of the guarded literals.
 
 ## Phase 4 — records
 
@@ -78,7 +78,8 @@ Branch: `feat-one-shot-credential-broker-housekeeping-11637` | Draft PR: #13798 
   - the retention bound owed;
   - the trigger: Gate C-5 merge checklist, or 2027-01-31;
   - carrier #11534;
-  - the stale enabling gate, which Gate C-5 fixes.
+  - the stale enabling gate, which Gate C-5 fixes;
+  - what the Gate C-5 PR must ship (the one list of it).
 - [x] 4.2 Comment on #11534: discharged, moved, obsolete, by-design and still-open lists.
 - [x] 4.3 Comment on #11637: the Gate C-5 carry-forward checklist.
 - [x] 4.4 Write `specs/feat-one-shot-credential-broker-housekeeping-11637/pr-body-notes.md` (`ship` reads it into the PR #13798 body): the first line says the merge applies 199 to prd; the count fix and the status-set item; `Ref #11637`, `Ref #11534`, no `Closes`.
@@ -88,7 +89,7 @@ Branch: `feat-one-shot-credential-broker-housekeeping-11637` | Draft PR: #13798 
 - [x] V0 `bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch` exits 0.
 - [x] V1 `bash apps/web-platform/scripts/lint-migration-immutability.sh --from-pr-diff` green on the final rebase.
 - [ ] V2 vitest (full `apps/web-platform`) and typecheck green.
-- [ ] V3 `bash apps/web-platform/test/approval-guard1-mutation.test.sh --check-anchors`; the CI `test-webplat-mutations` lane is green.
+- [ ] V3 `bash apps/web-platform/test/approval-guard1-mutation.test.sh --check-anchors` (done: anchors 429/429); the CI `test-webplat-mutations` lane is green (full CI lane pending).
 - [ ] V4 Ratchet lane with `SOLEUR_SCRATCH_ROOT` outside `$HOME` (#10233).
 - [x] V5 `git diff --name-only origin/main...HEAD -- docs/legal plugins/soleur/docs/pages/legal` is empty.
 - [ ] V6 (post-merge) The release run log shows 199 applied and verify/199 bad=0 (`gh run view --log`).
