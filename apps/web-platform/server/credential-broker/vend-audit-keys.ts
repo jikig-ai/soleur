@@ -27,10 +27,13 @@ export const VEND_REASONS = [
   "internal",
   // #11637 PR-3a (CTO F34, F57): the outcomes the vend create produces, each with agent text (vend-agent-text.ts). A cap or
   // a recent deny is never a paging reason (AC-A28). A denied or expired row is no producer's answer: the agent's retry
-  // reads no-approval, or denied-recently from the create. PR-3b adds chain-dead, session-restart-required and push-not-vended.
+  // reads no-approval, or denied-recently from the create. chain-dead joins with its emitter in PR-3b2 (F34).
   "cap",
   "denied-recently",
   "body-too-large",
+  // #11637 PR-3b1 (F79, F85): the interceptor's latch. Once a session observed the flag or web access off, every later
+  // request is refused with this reason (subreason `flag-off` or `web-off`) until the session ends.
+  "session-restart-required",
 ] as const;
 export type VendReason = (typeof VEND_REASONS)[number];
 
@@ -54,6 +57,24 @@ export const VEND_CONSUME_SUBREASONS = [
 export const VEND_RPC_CODES = [
   "57014", "57P01", "57P03", "08006", "42501", "42883", "40001", "40P01", "53300", "55P03",
   "PGRST000", "PGRST001", "PGRST002", "PGRST003", "PGRST202", "PGRST301", "PGRST303", "bad_payload",
+] as const;
+/**
+ * The interceptor's structural and gate subreasons (#11637 PR-3b1, F84, F85, F90, F95-F97): host binding and spelling, the
+ * override header, content type and encoding, a repository outside the session allowlist, the latch's `flag-off` / `web-off`,
+ * the credential stand-in outside the Authorization header, framing and a non-canonical request-target.
+ */
+export const VEND_INTERCEPT_SUBREASONS = [
+  "host-mismatch",
+  "host-spelling",
+  "method-override",
+  "content-type",
+  "encoding",
+  "outside-allowlist",
+  "flag-off",
+  "web-off",
+  "placeholder-position",
+  "framing",
+  "request-target",
 ] as const;
 /** The vend create's refusals that mean the call itself was wrong, never the store: `binding-invalid` / `create-refused:<code>` (CTO F58). */
 export const VEND_CREATE_REFUSED_CODES = ["22023", "42501", "P0001"] as const;
@@ -92,9 +113,13 @@ const SUBREASONS = new Set<string>([
   "create-timeout",
   "requester-mismatch",
   ...VEND_CREATE_REFUSED_CODES.map((c) => `create-refused:${c}`),
+  ...VEND_INTERCEPT_SUBREASONS,
   ...VEND_RPC_CODES.flatMap((c) => [`list-failed:${c}`, `rpc_error:${c}`]),
 ]);
-const CLASSES = new Set(["git-push", "rest", "graphql", "read", "unknown"]);
+// `push-discovery` (#11637 PR-3b1, AC-L7): the receive-pack ref advertisement and the `0000` flush, injected without an approval.
+const CLASSES = new Set(["git-push", "rest", "graphql", "read", "push-discovery", "unknown"]);
+/** Who wrote the line: the vend decision, or the interceptor's own refusals (PR-3b1, F92). */
+const SOURCES = new Set(["decision", "intercept"]);
 const METHODS = new Set(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "other"]);
 /** The full hash, or the 12-hex form an emitted line already carries. */
 const HASH = /^(?:[0-9a-f]{64}|[0-9a-f]{12})$/;
@@ -106,7 +131,7 @@ const RULE: Record<VendAuditKey, (v: string) => string | undefined> = {
   session: id,
   request_id: id,
   approval_id: id,
-  source: (v) => (v === "decision" ? v : undefined),
+  source: (v) => (SOURCES.has(v) ? v : undefined),
   host: (v) => (isGithubInjectHost(v) ? v : "other"),
   method: oneOf(METHODS, "other"),
   class: oneOf(CLASSES, "unknown"),

@@ -27,7 +27,7 @@ import {
   reportVendRefusal,
   resetVendRefusalReports,
 } from "@/server/credential-broker/vend-audit";
-import { VEND_AUDIT_KEYS, VEND_AUDIT_TAGS, VEND_REASONS, VEND_REFUSED_MESSAGE, VEND_RPC_CODES, VEND_VENDED_MESSAGE, safeVendFields, type VendAuditFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
+import { VEND_AUDIT_KEYS, VEND_AUDIT_TAGS, VEND_INTERCEPT_SUBREASONS, VEND_REASONS, VEND_REFUSED_MESSAGE, VEND_RPC_CODES, VEND_VENDED_MESSAGE, safeVendFields, type VendAuditFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
 import { stripComments } from "../approval/source-scan";
 
 const HASH = "ab".repeat(32);
@@ -133,6 +133,42 @@ describe("the allowlist", () => {
     reportVendRefusal({ reason: "internal", session: { toString: () => "canary" } as unknown as string, host: 1 as unknown as string });
     expect(emitted()).not.toContain("canary");
     expect((h.warn.mock.calls[0] as [object])[0]).toEqual({ reason: "internal", host: "other", outcome: "refused" });
+  });
+});
+
+// #11637 PR-3b1 (F79, F85, F92): the interceptor's values join the closed sets; anything else still falls back.
+describe("the PR-3b1 widening of the closed sets", () => {
+  const INTERCEPT_SUBREASONS = [
+    "host-mismatch", "host-spelling", "method-override", "content-type", "encoding", "outside-allowlist",
+    "flag-off", "web-off", "placeholder-position", "framing", "request-target",
+  ];
+
+  it("exports exactly the interceptor's subreasons", () => {
+    expect([...VEND_INTERCEPT_SUBREASONS]).toEqual(INTERCEPT_SUBREASONS);
+  });
+
+  it.each(INTERCEPT_SUBREASONS)("subreason %s is kept on a line and an event", (subreason) => {
+    reportVendRefusal({ reason: "invalid-action", subreason });
+    expect((h.warn.mock.calls[0] as [object])[0]).toEqual({ reason: "invalid-action", subreason, outcome: "refused" });
+    expect(h.captureMessage.mock.calls[0]?.[1]).toMatchObject({ tags: { reason: "invalid-action", subreason } });
+  });
+
+  it("class push-discovery is kept; an unlisted class is still unknown", () => {
+    expect(safeVendFields({ class: "push-discovery" })).toEqual({ class: "push-discovery" });
+    expect(safeVendFields({ class: "push-discovery-x" })).toEqual({ class: "unknown" });
+  });
+
+  it("source keeps decision and intercept and drops anything else", () => {
+    expect(safeVendFields({ source: "decision" })).toEqual({ source: "decision" });
+    expect(safeVendFields({ source: "intercept" })).toEqual({ source: "intercept" });
+    for (const v of ["Intercept", "intercept ", "create", "", "canary"]) expect(safeVendFields({ source: v })).toEqual({});
+  });
+
+  it("session-restart-required is a reason; a latched refusal's line carries it with its subreason", () => {
+    reportVendRefusal({ reason: "session-restart-required", subreason: "web-off", source: "intercept", class: "push-discovery" });
+    expect((h.warn.mock.calls[0] as [object])[0]).toEqual({
+      reason: "session-restart-required", subreason: "web-off", source: "intercept", class: "push-discovery", outcome: "refused",
+    });
   });
 });
 

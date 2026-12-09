@@ -67,6 +67,8 @@ export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze
     } Ask the user what they want instead.`,
   "body-too-large": (_c, what) =>
     `This request's body is larger than 3 MiB, the most one approval can cover. ${NOT_USED(what)} Split the change into smaller requests.`,
+  "session-restart-required": (_c, what) =>
+    `GitHub access settings for this workspace changed during this conversation. ${NOT_USED(what)} Ask the user to start a new conversation, then retry there. For a push, use the \`github_push_branch\` platform tool.`,
 });
 
 /** The agent's text for a refusal. */

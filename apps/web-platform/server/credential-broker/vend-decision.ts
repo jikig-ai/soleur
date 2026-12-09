@@ -1,4 +1,4 @@
-import { ApprovalCanonicalError, canonicalizeVendAction, computeActionHash, type VendCanonicalAction } from "@/server/approval/canonical";
+import { ApprovalCanonicalError, canonicalizeVendAction, computeActionHashWithKey, type VendCanonicalAction } from "@/server/approval/canonical";
 import { ApprovalServiceError, type ConsumeRejectReason, type ConsumeResult, type LiveApproval } from "@/server/approval/service";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { isUuid } from "@/lib/is-uuid";
@@ -43,6 +43,12 @@ export interface VendDeps {
     refused(fields: VendAuditFields & { reason: VendReason }): void;
   };
   randomId(): string;
+  /**
+   * The 32-byte action-hash key (F76): the dispatcher passes `deriveApprovalHashKey()` (`server/approval/hash-key.ts`), the hook
+   * its derived subkey, so this module reads no environment. Read once per decision, after the action is built; any throw,
+   * or a key that is not 32 bytes, refuses `approval-unavailable` / `key-unavailable` (F82).
+   */
+  actionHashKey(): Buffer;
 }
 
 export type VendDecision =
@@ -109,11 +115,23 @@ export async function decideVend(deps: VendDeps, binding: VendBinding, request: 
     if (kind === "read") return refuse("read-not-supported");
     if (kind !== "git-push" && kind !== "rest") return refuse("unclassified");
     // 4-5. The action and its hash.
+    let action: VendCanonicalAction;
+    try {
+      action = canonicalizeVendAction(kind, host, fields);
+    } catch {
+      return refuse("invalid-action");
+    }
+    if (!methodBound(action, method)) return refuse("invalid-action", "method-mismatch");
+    // The key in its own try (F82): whatever the dep throws is a key failure, never `internal` and never its text.
+    let key: Buffer;
+    try {
+      key = deps.actionHashKey();
+    } catch {
+      return refuse("approval-unavailable", "key-unavailable");
+    }
     let hash: string;
     try {
-      const action = canonicalizeVendAction(kind, host, fields);
-      if (!methodBound(action, method)) return refuse("invalid-action", "method-mismatch");
-      hash = computeActionHash({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: b.workspaceId, conversationId: b.conversationId, action });
+      hash = computeActionHashWithKey({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: b.workspaceId, conversationId: b.conversationId, action }, key);
     } catch (e) {
       return e instanceof ApprovalCanonicalError && e.code === "key_unavailable"
         ? refuse("approval-unavailable", "key-unavailable")

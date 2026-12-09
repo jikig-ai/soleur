@@ -1,8 +1,11 @@
 /**
  * #11637 PR-3a task 4.4 (AC-A6, AC-A20, AC-A26, AC-A28): one reason -> agent-text map for every `VEND_REASONS` value, the
- * widened reason set (13 -> 16; CTO F57 dropped the producer-less denied and expired), and the create-refusal mapping that keeps a cap or a deny block off the paging reasons.
+ * widened reason set (13 -> 16; CTO F57 dropped the producer-less denied and expired; PR-3b1 F79 adds session-restart-required: 17),
+ * and the create-refusal mapping that keeps a cap or a deny block off the paging reasons.
  * Copy source: knowledge-base/product/design/approvals/credential-vend-copy-deck.md (Agent rows).
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { VEND_REASONS, VEND_RPC_CODES, safeVendFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
 import { VEND_AGENT_TEXT, vendAgentText, vendCreateRefusalReason } from "@/server/credential-broker/vend-agent-text";
@@ -10,10 +13,11 @@ import { VEND_AGENT_TEXT, vendAgentText, vendCreateRefusalReason } from "@/serve
 const OUTCOME_WORDS = /\b(sent|executed|delivered|pushed|succeeded)\b|\bran\b(?! nothing\b)/i;
 
 describe("VEND_REASONS widening (AC-A20)", () => {
-  it("gains cap, denied-recently and body-too-large, not the producer-less denied/expired (CTO F57), and nothing PR-3b owns", () => {
-    for (const r of ["cap", "denied-recently", "body-too-large"]) expect(VEND_REASONS).toContain(r);
-    for (const r of ["denied", "expired", "chain-dead", "session-restart-required", "push-not-vended"]) expect(VEND_REASONS).not.toContain(r);
-    expect(VEND_REASONS).toHaveLength(16);
+  it("gains cap, denied-recently and body-too-large, not the producer-less denied/expired (CTO F57); PR-3b1 adds only session-restart-required", () => {
+    for (const r of ["cap", "denied-recently", "body-too-large", "session-restart-required"]) expect(VEND_REASONS).toContain(r);
+    // chain-dead waits for its emitter in PR-3b2 (F34); push-not-vended is no reason (F79).
+    for (const r of ["denied", "expired", "chain-dead", "push-not-vended"]) expect(VEND_REASONS).not.toContain(r);
+    expect(VEND_REASONS).toHaveLength(17);
     expect(new Set(VEND_REASONS).size).toBe(VEND_REASONS.length);
   });
 
@@ -78,6 +82,17 @@ describe("agent text map (AC-A6 exhaustiveness)", () => {
     expect(vendAgentText("body-too-large", { kind: "rest" })).toContain("larger than 3 MiB");
     expect(vendAgentText("graphql-refused", {})).toContain("`create_pull_request`");
     expect(vendAgentText("flag-off", {})).toContain("`github_push_branch`");
+  });
+
+  it("session-restart-required equals the copy deck's Agent row exactly, for a push and a request (F79, CPO)", () => {
+    const deck = readFileSync(resolve(__dirname, "../../../../knowledge-base/product/design/approvals/credential-vend-copy-deck.md"), "utf8");
+    const rows = deck.split("\n").filter((l) => l.startsWith("| Agent | session-restart-required |"));
+    expect(rows).toHaveLength(1);
+    const cell = rows[0].replace(/^\| Agent \| session-restart-required \| /, "").replace(/ \|$/, "");
+    expect(cell).toContain("`github_push_branch`");
+    expect(vendAgentText("session-restart-required", { kind: "git-push" })).toBe(cell.replace("{push / request}", "push"));
+    expect(vendAgentText("session-restart-required", { kind: "rest" })).toBe(cell.replace("{push / request}", "request"));
+    expect(vendAgentText("session-restart-required", {})).toBe(cell.replace("{push / request}", "request"));
   });
 
   it("the cap text states the limit that was hit", () => {

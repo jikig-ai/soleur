@@ -7,7 +7,8 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { canonicalizeVendAction, computeActionHash } from "@/server/approval/canonical";
+import { canonicalizeVendAction } from "@/server/approval/canonical";
+import { computeActionHash } from "@/server/approval/hash-key";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import type { ApprovalRpcClient, RpcResult } from "@/server/approval/service";
 import { createVendApprovalRequest, vendLiftsAt } from "@/server/credential-broker/vend-create";

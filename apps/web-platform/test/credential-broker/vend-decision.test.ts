@@ -8,7 +8,8 @@ const PEPPER = vi.hoisted(() => {
   return { original };
 });
 
-import { canonicalizeVendAction, computeActionHash } from "@/server/approval/canonical";
+import { canonicalizeVendAction, computeActionHashWithKey } from "@/server/approval/canonical";
+import { computeActionHash, deriveApprovalHashKey } from "@/server/approval/hash-key";
 import { ApprovalServiceError, type ApprovalRow, type ConsumeResult, type LiveApproval } from "@/server/approval/service";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import type { BrokerFlag } from "@/server/credential-broker/flag";
@@ -71,6 +72,8 @@ function harness(rows: ApprovalRow[], flag: BrokerFlag = { on: true }) {
     }),
     audit: { vended: vi.fn<VendDeps["audit"]["vended"]>(), refused: vi.fn<VendDeps["audit"]["refused"]>() },
     randomId: vi.fn(() => id(77)),
+    // Read at call time, like the dispatcher's key: the PR-3a tests that unset the pepper still see key-unavailable (F76).
+    actionHashKey: vi.fn<VendDeps["actionHashKey"]>(() => deriveApprovalHashKey()),
   };
   return deps;
 }
@@ -260,6 +263,53 @@ describe("refused before any approval read", () => {
   });
 });
 
+describe("the injected action-hash key (F76, F82)", () => {
+  const KEY = Buffer.alloc(32, 0x5a); // synthesized, not derived from any pepper
+  const keyedHash = (r: VendRequest) =>
+    computeActionHashWithKey(
+      { toolName: CREDENTIAL_VEND_TOOL, workspaceId: BINDING.workspaceId, conversationId: BINDING.conversationId, action: canonicalizeVendAction(r.kind, r.host, r.fields) },
+      KEY,
+    );
+
+  it("hashes with the key the dep returns, not the environment's: allows with the pepper unset", async () => {
+    const d = harness([row({ action_sha256: keyedHash(REQUEST) })]);
+    d.actionHashKey.mockReturnValue(KEY);
+    delete process.env.SENTRY_USERID_PEPPER;
+    await expect(decideVend(d, BINDING, REQUEST)).resolves.toEqual({ allow: true, approvalId: id(9) });
+    expect(d.actionHashKey).toHaveBeenCalledTimes(1);
+  });
+
+  it("a row hashed under the environment's key does not match a different injected key", async () => {
+    const d = harness([row()]);
+    d.actionHashKey.mockReturnValue(KEY);
+    await expectRefused(d, BINDING, REQUEST, { reason: "no-approval" }, { rpcs: true });
+  });
+
+  it.each([
+    ["throws an Error carrying a canary", () => { throw new Error("canary-key-/repos/acme?token=x"); }],
+    ["throws a non-Error", () => { throw "canary-key"; }],
+    ["returns a 31-byte key", () => Buffer.alloc(31, 1)],
+    ["returns a 33-byte key", () => Buffer.alloc(33, 1)],
+    ["returns no key", () => undefined as unknown as Buffer],
+  ])("the key dep %s: approval-unavailable/key-unavailable, nothing read", async (_n, impl) => {
+    const d = harness([row()]);
+    d.actionHashKey.mockImplementation(impl);
+    await expectRefused(d, BINDING, REQUEST, { reason: "approval-unavailable", subreason: "key-unavailable" });
+    expect(JSON.stringify(d.audit.refused.mock.calls)).not.toContain("canary");
+  });
+
+  it("the key is not read when the flag is off or the action is invalid", async () => {
+    const off = harness([row()], { on: false, subreason: "off" } as BrokerFlag);
+    await decideVend(off, BINDING, REQUEST);
+    expect(off.actionHashKey).not.toHaveBeenCalled();
+    const bad = harness([row()]);
+    bad.actionHashKey.mockImplementation(() => {
+      throw new Error("x");
+    });
+    await expectRefused(bad, BINDING, { ...REQUEST, fields: { ...PUSH, repository: "" } }, { reason: "invalid-action" });
+  });
+});
+
 describe("failures refuse, with no error text", () => {
   const CANARY = "canary-path-/repos/acme?token=x";
   it.each([
@@ -354,7 +404,7 @@ describe("the arguments are read once, at entry", () => {
 
 describe("shape", () => {
   it("the reason, consume-subreason and RPC-code sets are closed (PR-3a widening: AC-A20, AC-A26)", () => {
-    expect(VEND_REASONS).toHaveLength(16);
+    expect(VEND_REASONS).toHaveLength(17); // PR-3b1 (F79): + session-restart-required
     // CTO F57: `expired` and `denied` are no reason (no producer answers them); `expired` stays a consume-failed subreason
     // (the approval expired before use), and AP431 is denied-recently, not a fault code.
     expect(VEND_REASONS).not.toContain("expired");

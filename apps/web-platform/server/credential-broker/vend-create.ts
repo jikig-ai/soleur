@@ -1,4 +1,5 @@
-import { ApprovalCanonicalError, canonicalizeVendAction, computeActionHash } from "@/server/approval/canonical";
+import { ApprovalCanonicalError, canonicalizeVendAction } from "@/server/approval/canonical";
+import { computeActionHash } from "@/server/approval/hash-key";
 import { ApprovalServiceError, parseCreateApprovalResult, type ApprovalRpcClient, type RpcResult } from "@/server/approval/service";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { isUuid } from "@/lib/is-uuid";
@@ -11,8 +12,9 @@ import { VendDeadlineError, within, withCode } from "./vend-rpc";
  * `create_vend_approval_request`, which is the only creator of vend rows. Dark: no production module calls it yet; PR-3b's
  * dispatcher does, after `decideVend` refused `no-approval` (test/credential-broker/dark-boundary.test.ts).
  *
- * The action is built by the same `canonicalizeVendAction` and hashed by the same `computeActionHash` that `decideVend` uses
- * to look the row up, so the row created here is exactly the row the agent's retry will consume. The caller passes the
+ * The action is built by the same `canonicalizeVendAction` and hashed by the same canonical text and HMAC (`computeActionHash`
+ * is `computeActionHashWithKey` under `deriveApprovalHashKey()`, server/approval/hash-key.ts) that `decideVend` uses with its
+ * `actionHashKey()` to look the row up, so the row created here is exactly the row the agent's retry will consume. The caller passes the
  * classified request and the server-side session binding (CLO B-7), never anything the agent named.
  */
 export interface VendCreateBinding {

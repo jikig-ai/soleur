@@ -25,3 +25,7 @@ soleur:plan, soleur:plan-review, soleur:deepen-plan, cto, clo, dhh/kieran/simpli
 - constraint: Keep the parts that are specific to iron-proxy in the adapter or in infra, and list them in the PR body under does not carry to Cloudflare.
 - constraint: Keep per-session installation tokens scoped to the session repo allowlist, and keep canonical action hashing in server, approval, canonical.ts, so both adapters share one policy.
 - constraint: Ships dark, with no change to public or legal wording, ADR-311 Decision 6.
+
+## Merge Freeze
+
+- 2026-12-09 21:30 UTC: session soleur-e2 (PR #13684, J-a) froze the main merge queue. Do not queue or merge PR #13848 until soleur-e2 sends freeze lifted.
