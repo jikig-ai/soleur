@@ -729,9 +729,16 @@ function probe(port){
   return new Promise((resolve)=>{
     if(!ca){resolve(port+" none none error");return;}
     let done=false;
-    const fin=(line)=>{if(done)return;done=true;clearTimeout(t);resolve(line);};
-    const sock=tls.connect({host,port,ca,rejectUnauthorized:true,minVersion:"TLSv1.3"});
-    const t=setTimeout(()=>{try{sock.destroy();}catch{}fin(port+" none none error");},timeoutMs);
+    let t=null;
+    const fin=(line)=>{if(done)return;done=true;if(t)clearTimeout(t);resolve(line);};
+    let sock;
+    try{
+      sock=tls.connect({host,port,ca,rejectUnauthorized:true,minVersion:"TLSv1.3"});
+    }catch{
+      fin(port+" none none error");
+      return;
+    }
+    t=setTimeout(()=>{try{sock.destroy();}catch{}fin(port+" none none error");},timeoutMs);
     sock.once("secureConnect",()=>{
       const proto=sock.getProtocol()||"none";
       const info=sock.getEphemeralKeyInfo();
@@ -745,7 +752,7 @@ function probe(port){
 Promise.all([probe(8443),probe(8445)]).then((lines)=>{process.stdout.write(lines.join("\n")+"\n");process.exit(0);});
 '
 pqc_peer_kex_probe() {
-  local peer out line p_port p_tls p_kex p_res p_extra port v_tls v_kex v_res
+  local peer out line p_port p_tls p_kex p_res p_extra v_tls v_kex v_res
   local -a RELAY_PEERS=()
   local RELAY_PEERS_SKIP=""
   if ! resolve_relay_peers; then
@@ -791,11 +798,8 @@ pqc_peer_kex_probe() {
       fi
       logger -t "$LOG_TAG" "pqc_peer_kex_probe peer=$peer port=$p_port tls=$v_tls kex=$v_kex result=$v_res"
     done <<<"$out"
-    for port in 8443 8445; do
-      if [[ ( "$port" == "8443" && "$seen_8443" -eq 0 ) || ( "$port" == "8445" && "$seen_8445" -eq 0 ) ]]; then
-        logger -t "$LOG_TAG" "pqc_peer_kex_probe peer=$peer port=$port skipped=exec_failed"
-      fi
-    done
+    [[ "$seen_8443" -eq 0 ]] && logger -t "$LOG_TAG" "pqc_peer_kex_probe peer=$peer port=8443 skipped=exec_failed"
+    [[ "$seen_8445" -eq 0 ]] && logger -t "$LOG_TAG" "pqc_peer_kex_probe peer=$peer port=8445 skipped=exec_failed"
   done
   return 0
 }
@@ -812,9 +816,9 @@ pqc_runtime_probe() {
   line3=$(printf '%s\n' "$out" | sed -n '3p')
   read -r raw_node raw_openssl _ <<<"$line1"
   [[ "${raw_node:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && v_node="$raw_node"
-  [[ "${raw_openssl:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+[a-z]?$ ]] && v_openssl="$raw_openssl"
+  [[ "${raw_openssl:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([a-z]|\+[a-z0-9]+)?$ ]] && v_openssl="$raw_openssl"
   raw_ssh_ver=$(printf '%s' "$line2" | grep -oE 'OpenSSH_[0-9]+\.[0-9]+p[0-9]+' | head -n 1 || true)
-  [[ "${raw_ssh_ver:-}" =~ ^OpenSSH_[0-9]+\.[0-9]+p[0-9]+$ ]] && v_ssh_ver="$raw_ssh_ver"
+  [[ -n "${raw_ssh_ver:-}" ]] && v_ssh_ver="$raw_ssh_ver"
   raw_ssh_mlkem=$(printf '%s' "$line3" | tr -d '[:space:]')
   case "$raw_ssh_mlkem" in
     yes|no) v_ssh_mlkem="$raw_ssh_mlkem" ;;
@@ -6657,8 +6661,7 @@ case "$COMPONENT" in
         # Session-relay peer probe (#12167 PR-E): best-effort, bounded, journal-only; `|| true` is LOAD-BEARING (set -e).
         relay_peer_probe || true
 
-        # Post-swap PQC runtime & peer KEX telemetry (#13769, ADR-343): best-effort, bounded, journal-only; `|| true` is LOAD-BEARING (set -e).
-        pqc_peer_kex_probe || true
+        # Post-swap PQC runtime telemetry (#13769, ADR-343): best-effort, bounded, journal-only; `|| true` is LOAD-BEARING (set -e).
         pqc_runtime_probe || true
 
         echo "Deploy succeeded"
@@ -6666,9 +6669,13 @@ case "$COMPONENT" in
         # single-host state). A peer forward failure does NOT fail this host's
         # deploy (it succeeded); it degrades the state reason so deploy-status
         # surfaces "web-1 ok, web-2 down" (#5274 Phase 3, ADR-068).
+        # Run pqc_peer_kex_probe AFTER fan_out_to_peers so the primary host probes
+        # the peers' freshly swapped container image on the very first rollout (#13769).
         if fan_out_to_peers; then
+          pqc_peer_kex_probe || true
           final_write_state 0 "ok"
         else
+          pqc_peer_kex_probe || true
           final_write_state 0 "ok_peer_fanout_degraded"
         fi
         exit 0

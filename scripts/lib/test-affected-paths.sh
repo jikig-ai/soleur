@@ -5274,9 +5274,10 @@ AFFECTED_SCRIPTS_FOLLOWTHROUGHS_PARKED_GREEN_SYNTHESIS_11362_PATHS=(
 AFFECTED_SCRIPTS_FOLLOWTHROUGHS_WEB_PLATFORM_NODE24_PQC_13769_PATHS=(
   "scripts/followthroughs/web-platform-node24-pqc-13769.sh"
   "scripts/followthroughs/web-platform-node24-pqc-13769.test.sh"
+  "scripts/betterstack-query.sh"
   "scripts/lib/betterstack-sources.sh"
+  "apps/web-platform/infra/ci-deploy.sh"
   "apps/web-platform/infra/variables.tf"
-  "apps/web-platform/infra/lib/apt-bounded.sh"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
 
