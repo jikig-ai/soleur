@@ -1,7 +1,7 @@
 # Tasks: Web-Platform Node 24 LTS (OpenSSL 3.5+) + Trixie OpenSSH & ML-KEM Telemetry (`#13769`)
 
 **Branch:** `feat-one-shot-13769-web-platform-node-pqc`
-**Plan:** [2026-12-09-feat-web-platform-node-pqc-telemetry-plan.md](../../plans/2026-12-09-feat-web-platform-node-pqc-telemetry-plan.md)
+**Plan:** [2026-12-09-feat-web-platform-node-pqc-telemetry-plan.md](../../../plans/2026-12-09-feat-web-platform-node-pqc-telemetry-plan.md)
 **Lane:** `cross-domain` *(Spec lacks valid `lane:` — defaulted to `cross-domain` per TR2 fail-closed)*
 **Decisions:** [decision-challenges.md](./decision-challenges.md)
 
