@@ -2270,6 +2270,84 @@ t96_assert_pass_control() {
 
 # --- registration + parity (integration) -----------------------------------
 
+# t103_tree <tree> <variant> — a COPY of the hook dir (the live lib/sh-tok.pl is never edited) whose
+# tokenizer fails per variant: intact (control), strip / repos (that one mode exits 7, the other
+# runs), nocompile (a syntax error: every mode exits non-zero). FATAL when the break did not take.
+t103_tree() {
+  local tree="$1" variant="$2" pl
+  assert_fixture_dir "$tree"
+  mkdir -p "$tree/.claude/hooks/lib"
+  cp "$HOOK" "$tree/.claude/hooks/"
+  cp "$SCRIPT_DIR"/lib/*.sh "$tree/.claude/hooks/lib/"
+  cp "$SCRIPT_DIR"/lib/sh-tok.pl "$tree/.claude/hooks/lib/"
+  pl="$tree/.claude/hooks/lib/sh-tok.pl"
+  case "$variant" in
+    strip|repos)
+      V="$variant" perl -0pi -e 's/^(my \$mode = shift\(\@ARGV\) \/\/ "gate";\n)/$1exit 7 if \$mode eq "$ENV{V}";\n/m' "$pl"
+      grep -qxF "exit 7 if \$mode eq \"$variant\";" "$pl" \
+        || { echo "FATAL: t103_tree: the $variant-mode break did not apply to $pl" >&2; exit 2; } ;;
+    nocompile)
+      printf 'sub {{{\n' >> "$pl"
+      ! perl -c "$pl" >/dev/null 2>&1 || { echo "FATAL: t103_tree: $pl still compiles" >&2; exit 2; } ;;
+  esac
+}
+
+# t103_hook <tree> <incidents> <payload> [VAR=value ...] — run_hook against a copied tree, with
+# GH_REPO/GH_HOST cleared from the ambient env first (a row sets the ones it names).
+t103_hook() {
+  local tree="$1" inc="$2" payload="$3"; shift 3
+  printf '%s' "$payload" | env -u GH_REPO -u GH_HOST "$@" CLAUDECODE='' SOLEUR_SESSION_STATE_ROOT="$inc/state" \
+    INCIDENTS_REPO_ROOT="$inc" bash "$tree/.claude/hooks/ship-kb-archive-gate.sh" 2>/dev/null
+}
+
+t103_tokenizer_failure_rows() {
+  # A -R the tokenizer cannot read or strip is a DENY naming the tokenizer, never a flag-only
+  # residue: before the fix the `-R` sentinel read flag-only (`_pos_scan` skips `-` tokens), so
+  # the merge took the HEAD path (exit 0 on main; the wrong head on a reviewer branch), and a
+  # failing `repos` mode let a GH_REPO/GH_HOST operand alone prove the pointer set same-repo or
+  # foreign. PR 5's head carries a live spec dir (the T13 shape), so the intact control denies on
+  # the KB census and each failure row must deny on the tokenizer instead.
+  local tmp work origin incidents slug="fixture-org/fixture-repo" url="git@github.com:fixture-org/fixture-repo.git"
+  tmp=$(mktemp -d -p "$SUITE_TMP")
+  read -r work origin incidents < <(make_kb_branch "$tmp" "feat-tokfail" specdir)
+  assert_fixture_dir "$work"
+  git -C "$work" remote set-url origin "$url"
+  git -C "$work" config url."$origin".insteadOf "$url"
+  git -C "$work" push -q origin feat-tokfail:refs/pull/5/head
+  git -C "$work" checkout -q main
+  local v
+  for v in intact strip repos nocompile; do t103_tree "$tmp/tree-$v" "$v"; done
+  local why_tail="so the hook cannot read or remove the -R/--repo operand; a -R naming this checkout's origin is redundant — drop it and re-issue 'gh pr merge <N>'. Diagnose with: perl -c .claude/hooks/lib/sh-tok.pl"
+  local inc out rc pl
+  # args: <row name> <tree variant> <want substring> <command> [VAR=value ...]
+  _t103_row() {
+    local name="$1" variant="$2" want="$3" cmd="$4"; shift 4
+    inc=$(mktemp -d -p "$SUITE_TMP"); rc=0
+    out=$(t103_hook "$tmp/tree-$variant" "$inc" "$(make_payload "$work" "$cmd")" "$@") || rc=$?
+    assert_deny_why "$name" "$inc" "$out" "$rc" "$want"
+  }
+  _t103_pl() { printf '%s/sh-tok.pl' "$(cd "$tmp/tree-$1/.claude/hooks/lib" && pwd -P)"; }
+  _t103_row "T103 control: intact tokenizer, -R same on main -> the PR head's KB census denies" intact \
+    "archive them inside the PR" "gh pr merge 5 -R $slug"
+  _t103_row "T103a strip mode fails, -R same on main -> deny names the tokenizer" strip \
+    "the -R tokenizer failed (perl $(_t103_pl strip) strip exited 7), $why_tail" "gh pr merge 5 -R $slug"
+  _t103_row "T103c every mode fails, GH_REPO=same + -R same -> deny (env operand alone proves nothing)" nocompile \
+    "the -R tokenizer failed (perl $(_t103_pl nocompile) strip exited 255), $why_tail" "gh pr merge 5 -R $slug" \
+    GH_REPO="$slug"
+  _t103_row "T103d every mode fails, GH_HOST=github.com prefix + -R same -> deny" nocompile \
+    "the -R tokenizer failed (perl $(_t103_pl nocompile) strip exited 255), $why_tail" \
+    "GH_HOST=github.com gh pr merge 5 -R $slug"
+  _t103_row "T103e repos mode fails, GH_REPO=foreign + -R same -> deny, not the proven-foreign exit" repos \
+    "the -R tokenizer failed (perl $(_t103_pl repos) repos exited 7), $why_tail" "gh pr merge 5 -R $slug" \
+    GH_REPO="other-org/other-repo"
+  # (b) a reviewer branch off main: the HEAD path would census THIS branch, not PR 5's head.
+  git -C "$work" checkout -q -b reviewer main
+  _t103_row "T103b strip mode fails, -R same on a reviewer branch -> deny, not the wrong head" strip \
+    "the -R tokenizer failed (perl $(_t103_pl strip) strip exited 7), $why_tail" "gh pr merge 5 -R $slug"
+  unset -f _t103_row _t103_pl
+  rm -rf "$tmp"
+}
+
 t40_settings_registration() {
   local settings="$REPO_ROOT/.claude/settings.json"
   if [[ ! -f "$settings" ]] || ! grep -q "ship-kb-archive-gate.sh" "$settings"; then
@@ -2321,13 +2399,23 @@ t43_resolver_parity() {
   # source, body for body (a presence grep cannot see drift).
   local src="$REPO_ROOT/.claude/hooks/pre-merge-rebase.sh"
   local fn ok=1
-  for fn in _repo_url_parts _repo_flag_operands _repo_env_operands _repo_pointers_same_repo _strip_repo_flags; do
+  # `_sh_tok` and its two globals are the tokenizer the copied helpers run; only
+  # `_sh_tok_warn` (label + refusal sentence) is unpinned.
+  for fn in _repo_url_parts _repo_flag_operands _repo_env_operands _repo_pointers_same_repo _strip_repo_flags _sh_tok; do
     local a b
     a=$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{" {on=1} on{print} on&&/^}/{exit}' "$src")
     b=$(awk -v f="$fn" '$0 ~ "^"f"\\(\\) \\{" {on=1} on{print} on&&/^}/{exit}' "$HOOK")
     if [[ -z "$a" || -z "$b" || "$a" != "$b" ]]; then
       ok=0
       echo "  parity FAIL: $fn body differs from pre-merge-rebase.sh (or missing)"
+    fi
+  done
+  local re
+  for re in '^_SH_TOK_PL=' '^_SH_PERL='; do
+    a=$(grep -E "$re" "$src" || true); b=$(grep -E "$re" "$HOOK" || true)
+    if [[ -z "$a" || -z "$b" || "$a" != "$b" ]]; then
+      ok=0
+      echo "  parity FAIL: the $re line differs from pre-merge-rebase.sh (or missing)"
     fi
   done
   if [[ "$ok" == "1" ]]; then
@@ -2439,6 +2527,7 @@ t99_subst_prefix_rows
 t100_anchor_lib_missing
 t101_bare_merge_terminators
 t102_hook_input_stand_down
+t103_tokenizer_failure_rows
 
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
@@ -2474,9 +2563,10 @@ echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 # passes). #13387 R8-2 to R8-4 add T99 6 (the joined-echo and escaped-
 # backslash rows, the comment-backslash and split-merge rows, 2 join speed
 # rows), T101 1 (`gh pr merge>log`) and T102 4 (hook_parse_input missing:
-# control, merge, non-merge, cwd-names-merge). The floor is the exact
-# measured total (306) — a dropped row is a FATAL, not a quiet shrink.
-MIN_ASSERTIONS=306
+# control, merge, non-merge, cwd-names-merge). PR #13709 adds T103 6 (the
+# intact-tokenizer control + 5 tokenizer-failure denies). The floor is the
+# exact measured total (312) — a dropped row is a FATAL, not a quiet shrink.
+MIN_ASSERTIONS=312
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] vacuity floor: only %d assertions ran (floor %d) — the suite did not execute\n' "$TOTAL" "$MIN_ASSERTIONS" >&2
   exit 1

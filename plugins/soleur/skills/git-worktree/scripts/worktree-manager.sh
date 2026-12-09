@@ -4104,6 +4104,9 @@ cleanup_merged_worktrees() {
     # `_sanitize_marker_field` like every sibling mirrored marker in this file: a branch name
     # is contributor-authored and this marker egresses at happy-path volume.
     echo "SOLEUR_WORKTREE_REAPED branch=$(_sanitize_marker_field "$branch") sha=$_tip_sha local=yes remote=$_remote_deleted"
+    # A session-hold record (session-state.sh record_hold) must not outlive its branch: clear it (a no-op with
+    # no record; clear_hold itself re-checks MERGED and prints SOLEUR_SESSION_HOLD_CLEAR_REFUSED otherwise).
+    if declare -F clear_hold >/dev/null; then clear_hold "$branch" || true; fi
     cleaned+=("$branch")
   done
 
