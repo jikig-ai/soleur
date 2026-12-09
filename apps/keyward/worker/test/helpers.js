@@ -144,10 +144,16 @@ export const now = () => Math.floor(Date.now() / 1000);
 // Build a signed POST exactly as a client would.
 // `host` is where the request is addressed; `signOrigin` replaces the ORIGIN line of the
 // signed bytes (a client signing for another deployment). Both default to ORIGIN.
-export async function signedPost({ path, label, counterOrNonce, body, key, ip = "203.0.113.7", sig, host = ORIGIN, signOrigin }) {
+// `signV1` signs the pre-#13799 v1 form instead: "keyward/v1" then the request fields,
+// with no ORIGIN and no suite line (a client that was never upgraded).
+export async function signedPost({ path, label, counterOrNonce, body, key, ip = "203.0.113.7", sig, host = ORIGIN, signOrigin, signV1 = false }) {
   const raw = typeof body === "string" ? body : JSON.stringify(body);
-  let msg = canonical({ method: "POST", path, label, counterOrNonce: String(counterOrNonce), bodySha256: await sha256Hex(raw) });
-  if (signOrigin !== undefined) {
+  const fields = { method: "POST", path, label, counterOrNonce: String(counterOrNonce), bodySha256: await sha256Hex(raw) };
+  let msg = canonical(fields);
+  if (signV1) {
+    if (signOrigin !== undefined) throw new Error("signedPost: signV1 has no ORIGIN line to replace");
+    msg = ["keyward/v1", fields.method, fields.path, fields.label ?? "", fields.counterOrNonce, fields.bodySha256].join("\n");
+  } else if (signOrigin !== undefined) {
     const lines = msg.split("\n");
     if (lines[1] !== ORIGIN) throw new Error("signedPost: canonical line 2 is not ORIGIN");
     lines[1] = signOrigin;
@@ -203,10 +209,10 @@ export function captureFetch({ fail = false } = {}) {
 }
 
 // Full flow helpers.
-export async function adminPost(env, op, body, key, { label = "", ip, host, signOrigin } = {}) {
+export async function adminPost(env, op, body, key, { label = "", ip, host, signOrigin, signV1 } = {}) {
   const nonce = body.nonce ?? `n-${crypto.randomUUID()}`;
   const full = { nonce, not_after: now() + 300, ...body };
-  return call(env, await signedPost({ path: `/v1/admin/${op}`, label, counterOrNonce: nonce, body: full, key, ip, host, signOrigin }));
+  return call(env, await signedPost({ path: `/v1/admin/${op}`, label, counterOrNonce: nonce, body: full, key, ip, host, signOrigin, signV1 }));
 }
 
 export async function openWindow(env, admin, { label = "prd", expect_kek = false, pinned_ipv4 = "203.0.113.7", ttl = 900, ...extra } = {}) {
@@ -229,14 +235,18 @@ export function holdControl(env, path) {
   return { arrived, release: () => release() };
 }
 
-export async function enroll(env, host, { label = "prd", ip = "203.0.113.7", age_r = "age-ciphertext-AAAA", r_sha256 = "a".repeat(64) } = {}) {
+export async function enroll(
+  env,
+  host,
+  { label = "prd", ip = "203.0.113.7", age_r = "age-ciphertext-AAAA", r_sha256 = "a".repeat(64), signOrigin, signV1 } = {},
+) {
   const body = { label, host_pub: host.pub, counter: 0, age_r, r_sha256, boot_id: "boot-0" };
-  return call(env, await signedPost({ path: "/v1/enroll", label, counterOrNonce: 0, body, key: host, ip }));
+  return call(env, await signedPost({ path: "/v1/enroll", label, counterOrNonce: 0, body, key: host, ip, signOrigin, signV1 }));
 }
 
-export async function release(env, host, { label = "prd", counter, ip = "203.0.113.7", boot_id = "boot-1", sig } = {}) {
+export async function release(env, host, { label = "prd", counter, ip = "203.0.113.7", boot_id = "boot-1", sig, signOrigin, signV1 } = {}) {
   const body = { label, counter, boot_id };
-  return call(env, await signedPost({ path: "/v1/release", label, counterOrNonce: counter, body, key: host, ip, sig }));
+  return call(env, await signedPost({ path: "/v1/release", label, counterOrNonce: counter, body, key: host, ip, sig, signOrigin, signV1 }));
 }
 
 export async function enrolledEnv({ label = "prd", pinned_ipv4 = "203.0.113.7" } = {}) {
