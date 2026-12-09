@@ -19,7 +19,7 @@ Whoever can deploy the Worker can read every KEK, so **deploy custody is KEK cus
 - every deploy starts with `keyward-custody-audit.sh`. It flags every account token, member (pending invitations included) or account user group that can edit Workers scripts, mint tokens, edit Pages (a Pages Function can bind `KeywardDO`) or edit zone Workers routes and DNS, other than the deploy token, the short-lived minter and the named custodians. Names match case-insensitively. Exit 1 means a flagged holder; exit 2 means it could not measure (a failed or unparseable listing, a nameless permission group or role, or an allowed token that is missing or carries no custody permission); exit 78 means it refused to run with shell tracing on while holding a token. Any of them stops the deploy. It cannot list a custodian's own user API tokens: custodians are trusted not to mint user tokens with Workers or token permissions, and never to store one in Doppler or GitHub.
 - the hourly `cron-keyward-deploy-watch` compares the deployed modules with `main`'s `worker/src/` and pages on any difference.
 
-Custodians are listed one per line (member id or email) in `~/.config/keyward/custodians`. A flagged holder is narrowed before the deploy. If that is impossible, keyward moves to a dedicated account, which is an operator decision.
+Custodians are listed one per line (member id or email) in `~/.config/keyward/custodians`. A flagged holder is narrowed before the deploy. keyward moved to its dedicated account (`ef4cdddb9aae42cb52055c99a4e8b912`, "Soleur Keyward", founder only) before its first deploy (#13799, ADR-341 amendment 2026-12-09), so the audit runs against that account.
 
 ## Files on the operator's machine
 
@@ -30,17 +30,28 @@ Everything lives in `$KEYWARD_HOME` (default `~/.config/keyward`, mode 0700). Th
 | `admin-full.key` | `keygen` | password manager |
 | `admin-lock.key` | `keygen` | password manager. It can only `lock`, so it can sit on a second device. |
 | `age-identity.txt` | `keygen` (post-quantum ML-KEM-768 + X25519; needs age 1.3+) | **offline**, kept apart from the admin keys. Delete the local copy after backing it up. `ack-recovery` reads it from stdin. |
-| `deploy-token` | the operator, in the dashboard | none: a lost token is re-minted |
+| `deploy-token` | `keyward-mint.js`, per deploy (1 day) | none: revoked and shredded after the attempt |
+| `minter-token` | `keyward-mint.js`, per deploy (1 day) | none: revoked and shredded after the attempt |
+| `state.etag` | `deploy`, after every apply | none: a lost pin needs `--accept-state-etag <etag>` |
 | `custodians` | the operator | none |
 
 ## Deploy token lifecycle
 
-1. In the Cloudflare dashboard (Soleur account), create an **account** API token (Manage Account → Account API Tokens, not My Profile → API Tokens: `deploy` verifies it through the account-token endpoint and the custody audit lists only account tokens) named `keyward-deploy` with exactly:
-   - Account: Workers Scripts Edit, Account API Tokens Read, Account Settings Read (for the custody audit, which also lists account user groups; if Cloudflare refuses that listing the audit exits 2 and the deploy stops);
-   - Zone `soleur.ai`: Workers Routes Edit.
-   - Expiry: 90 days.
-2. Save it with `umask 077; $EDITOR ~/.config/keyward/deploy-token`. Never paste it into a `!` command or a chat, and never put it in Doppler.
-3. When it expires or is lost, create a new one and overwrite the file. Nothing else changes.
+The deploy token and the minter are **account-owned** tokens on the dedicated account, minted for one day per deploy and revoked after every attempt, so no write-capable keyward credential stays on disk between deploys.
+
+| Name | Account grants (no zone grant) |
+|---|---|
+| `keyward-deploy-<yyyymmdd>` | Workers Scripts Write, Account API Tokens Read, Account Settings Read (the custody audit also lists account user groups; if Cloudflare refuses that listing the audit exits 2 and the deploy stops) |
+| `keyward-minter-<yyyymmdd>` | Account API Tokens Write (only when the watcher token is created or rotated) |
+
+An agent mints them through the founder's Playwright dashboard session, and the value never enters the page, a tool result or the transcript:
+
+1. `sha256sum -c apps/keyward/bin/keyward-mint.sha256`, and check that the archived sink `knowledge-base/project/specs/archive/20261127-221105-feat-one-shot-12931-phase5-token-remint/p5-sink.py` hashes to `67d960eb4bbfe73165019f89fbdf0c4ca39b89dcca7333821954fa28d9cbe94a`.
+2. `umask 077; python3 -I <sink> --out ~/.config/keyward/deploy-token` (or `minter-token`); it prints the one-shot `url=`.
+3. Run `apps/keyward/bin/keyward-mint.js` through `browser_run_code_unsafe` with the name, the expiry and that URL. It refuses any other account, name, grant set or expiry, posts from Node, reads the policy back and hands the value to the sink; on any failure it deletes what it created. It returns only an id prefix and a status.
+4. After the attempt, `keyward-revoke.js` deletes each token by its exact id and re-lists, and the files are removed with `shred -u`.
+
+Never paste a token into a `!` command or a chat, and never put one in Doppler.
 
 ## Deploy
 
@@ -53,18 +64,18 @@ One operator applies at a time: the R2 backend has no lock file.
    bun apps/keyward/bin/keyward-admin.ts deploy
    ```
 
-   `deploy` checks that HEAD is `origin/main` (after a fetch whose exit status is checked) and that the admin keys are committed. It refuses any changed or ignored file under `apps/keyward` and any file in `infra/` ending in `.tfvars` or `.tfvars.json`, deletes `infra/.terraform` so `init` starts clean, and sets `TF_CLI_CONFIG_FILE=/dev/null`. It verifies the deploy token, runs the custody audit, builds a **minimal** environment for Terraform (backend credentials, `doppler_token_tf`, the account and zone ids, the deploy token, and nothing else from Doppler), and plans into a private 0700 directory outside the repo (removed on exit, Ctrl-C included). It refuses a plan that deletes, replaces or forgets the keyward script or changes its DO migrations; the script also carries `prevent_destroy`. Then it shows the plan, asks you to type `deploy keyward`, applies and runs `smoke`. `smoke` sends one unsigned status call, which pages one `refusal` by design, checks that `telemetry_failures` did not rise, and prints a JSON summary.
+   `deploy` checks that HEAD is `origin/main` (after a fetch whose exit status is checked) and that the admin keys are committed. It refuses any changed or ignored file under `apps/keyward` and any file in `infra/` ending in `.tfvars` or `.tfvars.json`, deletes `infra/.terraform` so `init` starts clean, and sets `TF_CLI_CONFIG_FILE=/dev/null`. It verifies the deploy token, runs the custody audit, builds a **minimal** environment for Terraform (backend credentials, `doppler_token_tf`, the deploy token, and nothing else from Doppler; the account id is the committed constant, which `deploy` checks against Doppler `KEYWARD_CF_ACCOUNT_ID`), and plans into a private 0700 directory outside the repo (removed on exit, Ctrl-C included). Before `init` it refuses unless its own `fetch` and a `curl --curves X25519MLKEM768` handshake to `https://keyward.soleur-keyward.workers.dev` both negotiate the hybrid post-quantum group, and unless the state object is the one it last wrote (`state.etag`; with no pin, the state prefixes must be empty). It refuses a plan that deletes, replaces or forgets the keyward script or changes its DO migrations; the script also carries `prevent_destroy`. Then it shows the plan, asks you to type `deploy keyward`, applies, re-pins the state ETag, checks the PQ handshake again until `/health` answers 200 and runs `smoke`. `smoke` sends one unsigned status call, which pages one `refusal` by design, checks that `telemetry_failures` did not rise, and prints a JSON summary.
 
-   The plan text proposed `doppler run --preserve-env`. `deploy` reads the five values it needs with `doppler secrets get` instead, so a value planted in a Doppler config cannot reach this apply.
+   The plan text proposed `doppler run --preserve-env`. `deploy` reads the values it needs with `doppler secrets get` instead, so a value planted in a Doppler config cannot reach this apply.
 3. The web container reads `KEYWARD_WATCH_CF_*` from Doppler only when web-platform deploys, so after the first deploy (or a watcher-token rotation) the watcher stays `watch_blind cause=config` until the next web-platform deploy. Then fire it instead of waiting for the hour: `soleur:trigger-cron --event cron/keyward-deploy-watch.manual-trigger`. The trigger only answers 202; read the outcome in the Inngest run (`{ok, failures}`) or in Sentry. The first run after any deploy, the operator's own included, pages `deploy_seen` once (every deployment in the last hour pages); after that a clean run returns `{ok: true, failures: []}` and opens no `component=keyward` issue.
 
 ### Creating or rotating the watcher token (first deploy; then yearly)
 
-`keyward_watch` (read-only: account Workers Scripts Read and Pages Read, zone `soleur.ai` Workers Routes Read; written to Doppler `prd` as `KEYWARD_WATCH_CF_TOKEN`, alongside `KEYWARD_WATCH_CF_ACCOUNT_ID` and `KEYWARD_WATCH_CF_ZONE_ID`) expires on `watch_token_expires_on`. Creating or rotating it needs a token that can mint tokens. The deploy token cannot, by design. So:
+`keyward_watch` (read-only: account Workers Scripts Read and Pages Read on the dedicated account, no zone grant; written to Doppler `prd` as `KEYWARD_WATCH_CF_TOKEN`; the watcher reads the account id from code, so there is no account or zone id key) expires on `watch_token_expires_on`. Creating or rotating it needs a token that can mint tokens. The deploy token cannot, by design. So:
 
-1. Create a short-lived token (1 day) with Account API Tokens Edit, and save it with mode 0600.
+1. Mint `keyward-minter-<yyyymmdd>` as above.
 2. `bun apps/keyward/bin/keyward-admin.ts deploy --minter-token-file <path>`. The custody audit allows it for this run only.
-3. Revoke the minter token in the dashboard, then delete the file.
+3. Revoke it with `keyward-revoke.js` and `shred -u` the file.
 
 To rotate, raise `watch_token_expires_on` in a PR, merge it, and repeat steps 1 to 3.
 

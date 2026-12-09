@@ -890,16 +890,22 @@
    }
   },
   {
-   "connection": "operator machine -> keyward.soleur.ai",
-   "enforced_at": "apps/keyward/bin/keyward-admin.ts assertHttps(): every request goes to an https:// origin, non-https KEYWARD_URL refused before any key is read",
+   "connection": "operator machine -> keyward.soleur-keyward.workers.dev",
+   "enforced_at": "apps/keyward/bin/keyward-admin.ts assertHttps() (every request goes to an https:// origin, non-https KEYWARD_URL refused before any key is read; deploy and smoke refuse any KEYWARD_URL other than config.js ORIGIN), pqPreflight() before every apply and pqPostApply() after it",
    "in_transit": {
-    "tls": "https / TLS 1.2+",
+    "tls": "https / TLS 1.2+ at the Cloudflare edge of the dedicated keyward account; the CLI's Bun fetch and curl/OpenSSL 3.5+ negotiate TLS 1.3 with hybrid X25519MLKEM768 by default",
     "cert_verification": "on",
-    "does_not_defend": "a compromised operator machine; Cloudflare terminates TLS and sees admin envelopes (signed, not secret) and, for ack-recovery, nothing secret (R is decrypted locally)",
+    "does_not_defend": "a compromised operator machine; Cloudflare terminates TLS and sees admin envelopes (signed, not secret) and, for ack-recovery, nothing secret (R is decrypted locally); a classical-only admin call: the edge also accepts TLS 1.2 and classical groups, and ordinary admin calls are not forced to PQ per call (only deploy and smoke check the group); a runtime upgrade that drops the hybrid group, caught only at the next deploy; Terraform's connection to api.cloudflare.com, which carries the deploy token and the script, and slice B's host release call, which keeps its own requirement (#13762)",
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "1.2",
-    "pqc_kex": "vendor-blocked",
-    "pqc_evidence": "Cloudflare Workers edge TLS KEX for keyward.soleur.ai unmeasured until Wave 1 live probe (#13768)"
+    "pqc_kex": "classical-exception",
+    "pqc_evidence": "Measured 2026-12-09 (#13799): GET https://keyward.soleur-keyward.workers.dev/cdn-cgi/trace returned kex=X25519MLKEM768 tls=TLSv1.3 from Bun 1.4.5 fetch and from curl 8.23 / OpenSSL 4.1.1 --curves X25519MLKEM768; keyward-admin deploy re-checks both before every apply (pqPreflight). The same edge answered a --tls-max 1.2 request, so the server floor is classical and the hybrid group is a client default, not an enforced minimum.",
+    "pqc_exception": {
+     "justification": "Cloudflare offers no PQ-only switch for a workers.dev hostname and a Worker cannot read the negotiated group, so fail-closed PQ is a client property; deploy and smoke enforce it, ordinary admin calls rely on the runtime default (ADR-341 amendment 2026-12-09).",
+     "tracking_issue": "#13762",
+     "reevaluate_when": "every admin call refuses a non-X25519MLKEM768 handshake (slice B's pinned client, #13762) or expires_on is reached",
+     "expires_on": "2027-03-06"
+    }
    }
   },
   {
@@ -916,12 +922,12 @@
    }
   },
   {
-   "connection": "Inngest cron-keyward-deploy-watch -> api.cloudflare.com",
+   "connection": "Inngest cron-keyward-deploy-watch -> api.cloudflare.com (dedicated keyward account)",
    "enforced_at": "apps/web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts CF_API = https://api.cloudflare.com/client/v4",
    "in_transit": {
     "tls": "https / TLS 1.2+",
     "cert_verification": "on",
-    "does_not_defend": "a leaked KEYWARD_WATCH_CF_TOKEN: Workers Scripts Read and Pages Read on the account and Workers Routes Read on the soleur.ai zone, so its holder can read script code, Pages project configuration and route patterns, none of which holds a secret; no certificate pin",
+    "does_not_defend": "a leaked KEYWARD_WATCH_CF_TOKEN: Workers Scripts Read and Pages Read on the dedicated keyward account (no zone grant), so its holder can read script code and Pages project configuration, none of which holds a secret; no certificate pin",
     "disclosed_as": "not-publicly-claimed",
     "min_tls_version": "1.2",
     "pqc_kex": "vendor-blocked",
@@ -978,11 +984,11 @@
    "class": "class-c-signature-pki",
    "algorithm": "Ed25519 (host release authentication + short-lived <=10 min admin envelopes)",
    "pqc_status": "classical-only",
-   "enforced_at": "apps/keyward/bin/keyward-admin.ts; apps/keyward/worker/src/label-do.js (verifySignature)",
+   "enforced_at": "apps/keyward/worker/src/crypto.js canonical() (signs keyward/v2, the committed ORIGIN and the fixed suite ed25519 ahead of the request fields); apps/keyward/bin/keyward-admin.ts; apps/keyward/worker/src/label-do.js (verifySignature)",
    "does_not_defend": "a real-time CRQC forging Ed25519 signatures once quantum cryptanalysis matures; short-lived online authentication tokens are non-HNDL under ADR-343 Class C",
    "disclosed_as": "not-publicly-claimed",
    "tracking_issue": "#13779",
-   "notes": "Non-HNDL online signature; crypto-agility tracked under ADR-343 Class C. ADR-341 notes keygen couples admin keys + age identity, so ML-DSA migration requires admin-keys-only rotation tracked in #13762."
+   "notes": "Non-HNDL online signature; crypto-agility tracked under ADR-343 Class C. The signed bytes bind the suite name and ORIGIN (#13799), so a request captured against one hostname or account cannot be replayed on another. Trigger (#13779): move the admin keys to hybrid Ed25519+ML-DSA-65 through an admin-keys-only rotation on the earlier of Cloudflare marking webcrypto_modern_algorithms stable or 2027-06-30 (ADR-341 amendment 2026-12-09); keygen couples admin keys and the age identity, so that rotation is tracked in #13762."
   },
   {
    "primitive": "github_app.rs256_jwt",
