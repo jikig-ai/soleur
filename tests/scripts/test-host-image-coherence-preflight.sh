@@ -139,8 +139,9 @@ t_missing_pinned_aborts() {
 }
 
 # T7: every image boots against the tree hash. Line-exact, not substring (review of #13708).
-#  - server.tf: user_data renders cloud-init.yml through one fixed templatefile() call whose
-#    argument is exactly `host_scripts_content_hash = local.host_scripts_content_hash`; the local
+#  - server.tf: user_data renders cloud-init.yml through one fixed templatefile() call, one of
+#    whose arguments (the pinned one, not the only one) is exactly
+#    `host_scripts_content_hash = local.host_scripts_content_hash`; the local
 #    is exactly the three-line tree hash; the file list it hashes is string literals only; no
 #    image-keyed exception identifiers remain.
 #  - cloud-init.yml (cloud_init_failures, read the way templatefile(), YAML and sh read it): lines
@@ -160,8 +161,8 @@ t_missing_pinned_aborts() {
 #    (one item per line under a bare-identifier key, no `\`, no `<<`, no comment, no bracket in a
 #    string but `${name.attr}`, balanced code brackets), then `}))`; `user_data =` appears on one
 #    code line only.
-# Contract limits (not guarded here): another .tf file that renders cloud-init.yml or defines the
-# hash local; the values server.tf passes for the block's other template variables; if-valuations
+# Contract limits (not guarded here; another .tf rendering cloud-init.yml or defining the hash
+# local is T17's): the values server.tf passes for the block's other template variables; if-valuations
 # other than all-true and all-false; shell that rebinds SEED or GOT other than by `NAME=` (`read`,
 # `for`, `printf -v`); shell control flow (`if false; then` ... `fi`, an early `exit 0`) around
 # the verify lines, inside the block or wrapped around it from outside (the block's own shell has
@@ -169,7 +170,7 @@ t_missing_pinned_aborts() {
 # beyond these line pins (which resource and for_each hold user_data, `lifecycle` ignore_changes,
 # a construct Terraform accepts that the subset above does not model). server.tf is read line by
 # line, not as HCL; the `terraform plan` in apply-web-platform-infra.yml is its HCL judge.
-# Tracked in #13737.
+# Tracked in #13829.
 t_boot_hash_is_tree_hash() {
   local detail rc=0
   detail=$(python3 -I - "$REPO_ROOT" 2>&1 <<'PY'
@@ -314,9 +315,11 @@ GOT_LINE = "GOT=$(cd \"$SEED\" && find . -type f -exec sha256sum {} + | awk '{pr
 BEGIN_PREFIX = "# BEGIN host-script extraction (#5921)"
 END_LINE = "# END host-script extraction (#5921)"
 # The block's template variables: names server.tf's pinned templatefile() call passes (UD_ARGS),
-# and exactly BLOCK_VAR_COUNT distinct ones. Adding a new `${name}` to the block changes the count
-# (review it, then update the count); replacing one with an unused arg does not, and only changes
-# a value, which is the "values server.tf passes" limit above. (Derived, not listed: a literal
+# and exactly BLOCK_VAR_COUNT distinct ones. Adding a `${name}` the block does not already use
+# changes the count (review it, then update the count). Replacing one with an arg the block does
+# not already use does not: it changes only a value, which is the header's "the values server.tf
+# passes for the block's other template variables" limit. Swapping one for a name already in use
+# drops the count, and the check catches that. (Derived, not listed: a literal
 # list would name a deploy-channel credential in a file that also pins a `doppler run` line,
 # which the deploy-channel trio census reads as a new consumer needing a baseline row.)
 BLOCK_VARS = UD_ARGS
@@ -569,8 +572,8 @@ t_preflight_asks_for_tree_hash() {
 #    workflow, job or step sets BASH_ENV; the job's only terraform plan/apply lines are the plan's and the apply's.
 # The preflight script's own console call is T8's, by execution.
 # Contract limits (not guarded here): a third job that creates web hosts (the census suite owns
-# job discovery), edits outside these two jobs, and deliberate obfuscation (a split string
-# literal, a PATH shim). Tracked in #13737.
+# job discovery, and requires this preflight in every job it finds), edits outside these two jobs,
+# and deliberate obfuscation (a split string literal, a PATH shim). Tracked in #13829.
 t_dispatch_jobs_wire_preflight() {
   local detail rc=0
   detail=$(python3 -I - "$REPO_ROOT" 2>&1 <<'PY'
@@ -892,6 +895,58 @@ STUB
   fi
 }
 
+# T17 (#13737 item 6, from T7's contract limits): T7 pins the render site in server.tf only. Across
+# EVERY .tf under the infra root (recursive, .terraform excluded) there must be exactly one
+# templatefile path ending in `/cloud-init.yml"`, exactly one `host_scripts_content_hash =`
+# definition, and exactly one `= local.host_scripts_content_hash` argument. A second .tf that renders
+# cloud-init.yml with its own hash argument is RED. Self-tested against a synthesized second render.
+# Contract limit: a path built from a variable (`"${local.p}"`) is not resolved.
+t_single_render_site_tree_wide() {
+  local detail rc=0
+  detail=$(python3 -I - "$REPO_ROOT/apps/web-platform/infra" 2>&1 <<'PY2'
+import re
+import sys
+from pathlib import Path
+
+infra = Path(sys.argv[1])
+RENDER = re.compile(r'["/]cloud-init\.yml"')
+ARG = re.compile(r'^\s*host_scripts_content_hash\s*=\s*local\.host_scripts_content_hash\s*$')
+DEF = re.compile(r'^\s*host_scripts_content_hash\s*=')
+
+def violations(texts):
+    out = []
+    renders = [n for n, t in texts.items() for l in t.splitlines() if RENDER.search(l)]
+    args = [n for n, t in texts.items() for l in t.splitlines() if ARG.match(l)]
+    defs = [n for n, t in texts.items() for l in t.splitlines() if DEF.match(l) and not ARG.match(l)]
+    for what, got in (("cloud-init.yml render sites", renders), ("hash arguments", args),
+                      ("hash definitions", defs)):
+        if len(got) != 1:
+            out.append(f"{what}: {len(got)} in {sorted(set(got))} (want exactly 1)")
+    return out
+
+texts = {str(p.relative_to(infra)): p.read_text() for p in sorted(infra.rglob("*.tf"))
+         if ".terraform" not in p.parts}
+probe = dict(texts)
+probe["second-render.tf"] = ('locals {\n  x = templatefile("${path.module}/cloud-init.yml", {\n'
+                             '    host_scripts_content_hash = local.host_scripts_content_hash\n  })\n'
+                             '  host_scripts_content_hash = "0"\n}\n')
+if len(violations(probe)) != 3:
+    print(f"self-test: a synthesized second render gave {violations(probe)} (want 3 violations)")
+    sys.exit(2)
+v = violations(texts)
+if v:
+    print("; ".join(v))
+    sys.exit(1)
+print(f"ok ({len(texts)} .tf files)")
+PY2
+) || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    _report "T17 one cloud-init.yml render site and one hash definition across every infra .tf" ok
+  else
+    _report "T17 one cloud-init.yml render site and one hash definition across every infra .tf" fail "$detail"
+  fi
+}
+
 # Instrument self-test (ADR-193): _report must move both counters, or "0 failed" means nothing.
 _report "instrument self-test (ok arm)" ok >/dev/null
 _report "instrument self-test (fail arm)" fail >/dev/null 2>&1
@@ -918,11 +973,12 @@ t_want_provenance
 t_got_provenance
 t_breakglass_line_unsets_inputs
 t_docker_path_empty_image_cleans_up
+t_single_render_site_tree_wide
 
 echo "=== $pass passed, $fail failed ==="
 # Case-count floor: reported through printf + exit, never through _report, so a
 # deleted case call cannot pass as "0 failed" (a gutted _report is the self-test's).
-expected=17
+expected=18
 if [[ $((pass + fail)) -ne "$expected" ]]; then
   printf 'case-count floor: ran %s of %s\n' "$((pass + fail))" "$expected" >&2
   exit 1

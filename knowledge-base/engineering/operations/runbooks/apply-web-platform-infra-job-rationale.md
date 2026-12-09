@@ -1538,8 +1538,9 @@ Selected by `-f apply_target=workspaces-luks-recut` (#6855, #6812). A scoped `te
 
 *(Relocated 2026-11-28 from the `workflow_dispatch.inputs` comment block, #12879, byte gate; ADR-231 2026-11-28 addendum. The workflow keeps the first line and a pointer here.)*
 
-For apply_target=web-host-create ONLY (#6730). The var.web_hosts key of the host to
-birth. Ignored by every other target.
+For apply_target=web-host-create and web-host-replace (#6730, #6969). The var.web_hosts key
+of the host to birth or replace (both jobs refuse web-1 by name). Ignored by every other
+target.
 
 UNTRUSTED BY POSTURE, not by threat model: only someone who can already dispatch this
 workflow can set it, but it is interpolated into `-target=` arguments and a shell
@@ -1553,10 +1554,12 @@ protects production. Three layers because a typo here births the wrong host.
 
 *(Relocated 2026-11-28 from the `workflow_dispatch.inputs` comment block, #12879, byte gate; ADR-231 2026-11-28 addendum. The workflow keeps the first line and a pointer here.)*
 
-For apply_target=web-host-create ONLY (#6730). Overrides the pin source when web-1's
-/health cannot be read — which is BY CONSTRUCTION the case when the host being
-birthed IS web-1. Not a safety weakening: the value still passes the strict-semver
-guard, still resolves to an immutable digest, and still faces the coherence
+For apply_target=web-host-create and web-host-replace (#6730, #6969). Overrides the pin
+source when web-1's /health cannot be read (the fleet is down; web-1 itself is refused by
+both jobs, so it is never the host being born or replaced), or when the host must boot a
+release other than the running one. Name a released version built from the commit you are applying: the coherence
+preflight refuses any other. Not a safety weakening: the value still passes the
+strict-semver guard, still resolves to an immutable digest, and still faces the coherence
 preflight. Same env:-routed, shape-validated handling as web_host_key.
 
 ## expected_luks_volume_id

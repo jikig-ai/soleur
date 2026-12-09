@@ -1,13 +1,16 @@
 # Runbook — birthing a web host
 
 **Status:** current as of 2026-07-26 (#6730, ADR-145).
-**Applies to:** any `hcloud_server.web[<key>]` declared in `var.web_hosts`, including `web-1`.
+**Applies to:** any `hcloud_server.web[<key>]` declared in `var.web_hosts` other than `web-1`.
+The birth gate refuses `web-1` by name (#6931, #6964): its LUKS volume attachment is hard-bound
+to it. The only web-1 route is the break-glass PINNED-IMAGE CHAIN printed by the apply job's
+`host_creates` HALT (#6712).
 
-**Birthing `web-1` needs `-f image_tag=<vX.Y.Z>`.** The pin defaults to whatever web-1 is
-currently serving, read from its live `/health` — which is circular when web-1 is the host
-being born. Pass the last known-good released version explicitly; it still goes through the
-strict-semver guard, the digest resolve and the coherence preflight. Without it the job
-aborts rather than guessing, and during a web-1 outage it would abort every time.
+**When web-1's `/health` cannot be read (the fleet is down), pass `-f image_tag=<vX.Y.Z>`.** The
+pin defaults to whatever web-1 is currently serving. Name a released version built from the
+commit you are applying (the coherence preflight refuses any other); it still goes through the
+strict-semver guard, the digest resolve and the coherence preflight. Without it the job aborts
+rather than guessing.
 
 ## The procedure
 

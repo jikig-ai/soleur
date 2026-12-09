@@ -49,7 +49,7 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 const WORKFLOW_DIR = resolve(REPO_ROOT, ".github/workflows");
 const PREFLIGHT_RUN = "bash scripts/web-host-escrow-preflight.sh";
 /** Hand-ratcheted to the exact shipped test count (see the last describe). */
-const TEST_FLOOR = 35;
+const TEST_FLOOR = 37;
 /** The census must see at least this many host-creating jobs on the real tree (today web_host_create + web_host_replace). */
 const HOST_CREATING_FLOOR = 2;
 
@@ -243,6 +243,29 @@ function censusViolations(doc: Doc, readAction: ReadAction): string[] {
   return out;
 }
 
+// Item 8 of #13737: every job the census finds must ALSO run the image-coherence preflight before its first
+// `terraform plan|apply|destroy` step, unconditionally. Kept beside censusViolations, not inside it, so the escrow rows'
+// synthetic fixtures keep testing the escrow rule alone. The step's own `terraform console` is not a plan/apply.
+// #6712's remainder (the operator break-glass chain for a fresh web-1) is prose in a HALT, which no workflow census sees.
+const COHERENCE_RE = /(?:^|\s)bash\s+"?[^\s"]*\/host-image-coherence-preflight\.sh"?(?:\s|$)/m;
+const TF_PLAN_APPLY_RE = new RegExp(String.raw`(?:^|[\s;&|(])${TF_BIN}\s+(?:-[^\s]+\s+)*(?:plan|apply|destroy)\b`, "m");
+const execText = (s: any): string =>
+  joinCont(stripShellComments(typeof s?.run === "string" ? s.run : "")).split("\n").filter((l) => !/^\s*(?:echo|printf)\b/.test(l)).join("\n");
+const isCoherenceStep = (s: any): boolean => COHERENCE_RE.test(execText(s));
+
+function coherenceViolations(doc: Doc, readAction: ReadAction): string[] {
+  const out: string[] = [];
+  for (const id of hostCreatingJobIds(doc, readAction)) {
+    const steps: any[] = doc.jobs![id]?.steps ?? [];
+    const idx = steps.findIndex(isCoherenceStep);
+    if (idx < 0) { out.push(`${id}: no step runs host-image-coherence-preflight.sh`); continue; }
+    for (const k of ["if", "continue-on-error"]) if (k in steps[idx]) out.push(`${id}: the coherence preflight step carries '${k}:'`);
+    const firstPlan = steps.findIndex((st, i) => i !== idx && (TF_PLAN_APPLY_RE.test(execText(st)) || TF_PLAN_APPLY_RE.test(joinCont(actionRunText(st, readAction)))));
+    if (firstPlan >= 0 && firstPlan < idx) out.push(`${id}: the coherence preflight (#${idx}) comes AFTER the first terraform plan/apply (#${firstPlan})`);
+  }
+  return out;
+}
+
 function floorViolation(count: number): string | null {
   return count >= HOST_CREATING_FLOOR ? null : `the census found ${count} host-creating job(s), below the floor of ${HOST_CREATING_FLOOR} (an empty or narrowed match set must not read as clean)`;
 }
@@ -341,6 +364,13 @@ describe("Guard 3: the real tree", () => {
     const bad: string[] = [];
     for (const [f, d] of Object.entries(realDocs)) for (const v of censusViolations(d, realReadAction)) bad.push(`${f}: ${v}`);
     expect(bad).toEqual([]);
+  });
+
+  test("every host-creating job on the real tree runs the image-coherence preflight, unconditionally, before its first plan/apply (#13737 item 8)", () => {
+    const bad: string[] = [];
+    for (const [f, d] of Object.entries(realDocs)) for (const v of coherenceViolations(d, realReadAction)) bad.push(`${f}: ${v}`);
+    expect(bad).toEqual([]);
+    expect(realCreating().length).toBeGreaterThanOrEqual(HOST_CREATING_FLOOR);
   });
 
   test("the two refusing routes keep their host_creates HALT (pinned by name, independent of the predicate)", () => {
@@ -716,6 +746,24 @@ describe("Guard 3: mutation matrix (each row mutates a copy of the parsed real w
       expect(censusViolations(mk({ if: benign, run: "terraform -chdir=x apply tfplan" }), realReadAction), benign).toEqual([]);
     }
   });
+
+  for (const jobId of ["web_host_create", "web_host_replace"]) {
+    test(`M9 deleting the coherence preflight from ${jobId}, or moving it after the plan -> RED (#13737 item 8)`, () => {
+      const del = clone(WEB);
+      const dj = del.jobs![jobId];
+      dj.steps.splice(stepIdx(dj, isCoherenceStep), 1);
+      expect(coherenceViolations(del, realReadAction)).toEqual([`${jobId}: no step runs host-image-coherence-preflight.sh`]);
+      const mv = clone(WEB);
+      const mj = mv.jobs![jobId];
+      const [step] = mj.steps.splice(stepIdx(mj, isCoherenceStep), 1);
+      mj.steps.push(step);
+      expect(coherenceViolations(mv, realReadAction).join("\n")).toContain(`${jobId}: the coherence preflight`);
+      expect(coherenceViolations(mv, realReadAction).join("\n")).toContain("AFTER the first terraform plan/apply");
+      const cond = clone(WEB);
+      cond.jobs![jobId].steps[stepIdx(cond.jobs![jobId], isCoherenceStep)].if = "always()";
+      expect(coherenceViolations(cond, realReadAction)).toEqual([`${jobId}: the coherence preflight step carries 'if:'`]);
+    });
+  }
 
   test("M8 the census finding fewer than the floor of host-creating jobs -> RED (it must not pass over an empty set)", () => {
     expect(floorViolation(0)).toContain("below the floor");

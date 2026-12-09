@@ -145,6 +145,25 @@ re-run the suite.
   `web-host-escrow-preflight-census.test.ts`) → **re-homed** to the follow-up issue (Ruling F8). It
   overlaps #6712.
 
+> **Superseded 2026-12-09 (Phase 0 CONCUR gate, code-simplicity-reviewer DISSENT):** item 8 and item 6
+> are folded INTO this PR, not re-homed. Item 8 is about 20 lines in `censusViolations` (a step
+> running `host-image-coherence-preflight.sh` before the first terraform step in every census-found
+> job); #6712's remainder is the operator break-glass chain, which no workflow census can see, so
+> F8's overlap reason does not hold. Item 6 is a recursive `INFRA/**/*.tf` scan asserting exactly one
+> `cloud-init.yml` render site and one `host_scripts_content_hash` definition. The #13737 wording
+> nits 2 and 3 are also inlined. The follow-up issue shrinks to the true contract limits (item 7,
+> obfuscation, template-variable values, mixed if-valuations, `SEED`/`GOT` rebinding, HCL
+> semantics) plus the bridge residuals with owners named.
+>
+> **Superseded 2026-12-09 (same gate):** the durable-watermark deferral (Phase 0 step 3) is
+> **cut**, not filed. Its premise was wrong: GitHub's 90-day retention applies to logs and
+> artifacts, not to run records. Measured: run records from 2026-02-27 (about 285 days) are still
+> listed, and the lookup has no time window, so `no-watermark` means no successful main run exists
+> in the retained run history, which on this workflow's cadence is close to "first run ever". It
+> also reports itself through Ruling R5 (owner issue). A cron (Ruling R6) stays rejected. Every
+> "90-day" / "after 90 days of silence" reading in this plan about the watermark is superseded by
+> this note; the `logs.retention` field below is about logs and stays.
+
 ### Relevant files (anchors, not line numbers)
 
 - `.github/workflows/registry-host-replace-dispatch.yml`, step `id: gate`: the watermark lookup
