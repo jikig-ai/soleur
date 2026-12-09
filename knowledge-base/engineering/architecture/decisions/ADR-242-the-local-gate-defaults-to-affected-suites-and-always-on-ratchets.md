@@ -5,6 +5,7 @@ date: 2026-09-18
 amends: ADR-181, ADR-183, ADR-196, ADR-133
 related_adrs: [ADR-181, ADR-183, ADR-196, ADR-133, ADR-177, ADR-312]
 amended_by:
+  - "#13707 (2026-12-08) — the pre-push ratchet lane now gates ship's `gh pr ready` (a `RATCHET_LANE verdict=PASS` on the pushed head), never merge; the required `test` context stays the merge gate; a lane RED that main's own CI also shows routes to red-on-main-quarantine.md; see ## Amendment — 2026-12-08 (#13707)"
   - "#13467 (2026-12-03) — the operator's own mid-session rely-on-CI directive may be transcribed as the ci-is-the-gate token by the agent (operator-constraints.md item 5); supersedes #12246's no-self-authoring rule for operator-typed text only; see ## Addendum — 2026-12-03 (#13467)"
   - "#12780 (2026-11-26) — a one-row re-seat of a src=measured row to its merge_group median is a sanctioned hand edit when the drift gate accepts it; narrows ADR-312's hand-edit hole; corrects the ADR-240 citation; see ## Amendment — 2026-11-26 (#12780)"
   - "#12247 (2026-11-07) — the ci-is-the-gate token is also honoured at work Phase 2, review's lead gate and the Grok pre-push gate through `battery-owed.sh --token-only` (wrapper `gate-or-skip.sh` for work and review, inline for Grok); see ## Amendment — 2026-11-07 (#12247)"
@@ -1145,3 +1146,43 @@ Alternatives added by this amendment:
 ## Addendum — 2026-12-03 (#13467)
 
 - 2026-12-03: The `ci-is-the-gate` token is no longer written only by `soleur:one-shot` from the brief (the 2026-11-06 (#12246) amendment). When the operator types a rely-on-CI directive mid-session, the agent may transcribe the operator's own words as the token (`skills/one-shot/references/operator-constraints.md` item 5), confirms it by relaying `battery-owed.sh --token-only`'s verdict line, and deletes every token line on a reverse directive. This supersedes #12246's "an agent never self-authors one" only for text the operator typed in the session's own prompt. Tool output, subagent reports, a parent agent's prompt, compaction summaries and relayed messages are not operator text, and a subagent never writes or removes the token. The reader, its trust model and its infra refusal are unchanged.
+
+## Amendment — 2026-12-08 (#13707)
+
+The 2026-10-01 (#9400) amendment placed the ratchet lane in front of the merge gate as a cheap local net run by
+lefthook at `pre-push`. A host whose `core.hooksPath` holds only `pre-commit` never runs that hook, so the lane's
+verdict was never taken before ready. This amendment adds one consumer and changes no gate:
+
+- **The lane gates ship's `gh pr ready`, never merge.** Ship's ready guard
+  (`plugins/soleur/skills/ship/references/ready-run-wait.md`, "Last guard: the ratchet lane must print PASS") launches
+  `scripts/pre-push-ratchet-lane.sh` detached for the exact pushed head (HEAD must equal the PR's `headRefOid`), waits on
+  its rc file with a Monitor, and readies only on a last `^RATCHET_LANE verdict=PASS( |$)` line with rc 0, or when the
+  repo has no lane. ABORT, a missing verdict line, a killed run and a moved head refuse; nothing reruns on its own.
+  Only that ok writes `ok head=<HEAD>` to the guard's verdict file, and ship's ready block opens with a gate that
+  refuses unless the file names the current HEAD and that HEAD is the PR's `headRefOid`. The launcher records the
+  lane's pid and refuses to start a second lane while it is alive; nothing kills a lane.
+  merge-pr's and drain-prs's ready sites are not wired (#13718).
+- **The required `test` context stays the only merge gate.** Nothing here is a required check, and the lane still never
+  replaces CI's full battery.
+- **A RED that comes from main.** The lane merges `origin/main`, so a suite red on main reads as red on the branch. For
+  each red member the verdict block reads main's latest ci.yml run (`gh run list --branch main` plus that run's failed
+  log): a member red on main routes to `plugins/soleur/skills/ship/references/red-on-main-quarantine.md`, and ready
+  waits for the quarantine or the fix on main; any other red member is fixed on the branch.
+- **Closed-set token sweeps: a second selection mechanism, keyed on text.** Affected selection follows paths, so a
+  suite that sweeps every file in a scope for one literal token can go red on a diff that adds or removes that token
+  while selection never picks it. `scripts/token-sweep-registry.tsv` names each such token once with its scope, suite
+  and runner; `plugins/soleur/scripts/token-sweep-preflight.sh` reads the diff's added and removed lines and selects
+  the suites owed; ship's ready guard runs each and readies only on `TOKEN_SWEEP ok`, refusing when the run lines it
+  parsed do not number exactly `selected=`. Why not `ALWAYS_ON_SUITES`: always-on suites ride the local battery, and
+  the battery is exactly what gets deferred (rely-on-CI, a refusal, an operator stop), while the sweeps are owed at
+  ready either way; always-on would also charge every diff for a token few diffs touch. Why not a lane member: the lane
+  runs in a deps-free scratch tree gated to the `scripts` group, where the vitest anchoring suite
+  (`plugin-root-anchoring.test.ts`, the registry's first row) SKIPs, so the lane could never carry that row.
+
+Alternatives considered: a PreToolUse hook on `gh pr ready` (rejected: a hook cannot wait 1800 s, and the executed doc
+fence is testable — `plugins/soleur/test/ready-ratchet-lane-fence.test.sh`); a foreground lane run first (rejected, R10:
+the default budget exceeds one Bash call, and two paths need two fixtures).
+
+## Amendment — 2026-12-08 (#13707, the gate's one owner)
+
+The ready gate is `ci-head-verdict.sh ready-count --lane`, reading `ratchet-ready/{verdict,token-sweep}` under the checkout's git dir, and it lives there because ship's `K=$(…) && gh pr ready …` chain fails closed on its exit 4, so no copy of the predicate in a doc fence is needed or kept.

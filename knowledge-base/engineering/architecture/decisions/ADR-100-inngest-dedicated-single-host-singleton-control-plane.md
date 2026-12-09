@@ -2052,3 +2052,44 @@ reasons, verification, recovery) is in the runbook's "Stale app rows: `op=archiv
 `knowledge-base/engineering/operations/runbooks/inngest-server.md`, and the rulings are in
 `knowledge-base/project/plans/archive/20261202-231638-2026-12-02-feat-inngest-archive-stale-apps-op-plan.md` ("Technical Rulings"). No new ADR: this
 extends Decision 1's control plane, it does not reverse it.
+
+## Addendum — 2026-12-08 (#10544, #13204, #13360, #13535, #13663) — pre-destroy interlocks, the rehearsal, and the birth liveness gate
+
+The replace path now refuses before any destroy when it cannot prove the boot is consistent with what is recorded;
+the birth path runs the ledger-scope check and the liveness gate (items 1 and 4 say which check runs where):
+
+1. **Interlocks (replace path).** One step, `tests/scripts/lib/inngest-replace-preflight.sh all`, runs after the
+   inherited-`done` preflight and before `terraform init`. It refuses when the CLI version or sha baked in the pinned
+   bootstrap image differs from `inngest_cli_version` / `inngest_cli_sha256` (`image`); when the pinned version or arch is
+   not the single build named by the encryption-posture ledger row `dedicated inngest host -> web-platform app sdk_url
+   poll` (`scope`, fail closed on an unreadable row); and when `soleur-inngest/prd` holds a secret NAME the boot
+   isolation check would reject, or fewer than six admitted names (`names`, which executes the `CHKEOF` body of
+   `cloud-init-inngest.yml` itself, so the admitted list has one source). The plan step then re-runs `scope` against the
+   plan's `after.server_type` and checks the id-pin.
+2. **Id-pin.** A replace requires `expected_inngest_server_id`, and it must equal both the plan's `before.id` of
+   `hcloud_server.inngest` and the single live `soleur-inngest` server (exact name and `app` label, never `?name=`
+   alone). There is no `none` pin: a lost host is reborn by `apply_target=inngest-host`, and this job's destroy-guard
+   refuses a bare create anyway. The apply step re-reads the live server and refuses if its id, name or label moved
+   since the plan. Modelled on `bastion_replace_identity`.
+3. **Rehearsal.** `plan_only=true` now applies to `inngest-host-replace`: it runs every preflight, carries interlock
+   refusals (never an instrument fault, which stops it) on to a report, and stops before any apply. The report's one
+   `::notice::[inngest-rehearsal]` log line gives the live id and the verdict counts; the exact real-dispatch command is
+   printed only when every interlock passed. That is how an inherited `done` flag and the id are learned before the
+   operator types the go.
+4. **Birth liveness.** The `inngest_host` birth job now ends in the same first-probe gate as the replace
+   (`tests/scripts/lib/inngest-first-probe-gate.sh`, reading a 90-minute window against the hourly probe timer), so a
+   birth that never emits is a red run; its timeout is 40 min. The birth runs `scope` before terraform and on the plan,
+   not `image` or `names`: it destroys nothing, and a foreign name or a stale image shows as a failed liveness gate.
+   `deploy-inngest-image.yml`, which deploys to the co-located web scheduler and not to this host (above), runs
+   `scope --image-tag` as a conservative check: the dispatched tag and `inngest.tf` on `main` must name the same
+   verified build, so a patch or a rollback lands on `main` first.
+
+**Deliberately absent: a zot-digest interlock.** Probing production zot from the privileged runner would add a
+CF-Access pull credential to a privileged destroy job, a new credential scope for that job; the boot unit's retry and
+the `mirror_only` backfill bound the outage. CTO ruling 2026-12-08, tracked by #13758.
+
+The interlocks prove a dispatch matches the record, not that the record is true: a pin bump that edits the ledger
+sentence without the hop-1 re-take still passes `scope`. A rollback to a build already measured (v1.45.1 linux amd64)
+rotates the sentence back in the revert commit (`inngest-cli.provenance.md`, Previous known-good pin). The
+owner-reserved local untargeted apply runs none of these checks. Refusal tags and remedies: the runbook section "Pre-destroy
+interlocks and the rehearsal" in `knowledge-base/engineering/operations/runbooks/inngest-server.md`.

@@ -18,7 +18,8 @@ ANALYST_MD="$PLUGIN_DIR/agents/engineering/research/session-retrospective-analys
 SKILL_MD="$SKILL_DIR/SKILL.md"
 
 TMP="$(mktemp -d -t retroqueue.XXXXXXXX)" || { echo "mktemp failed" >&2; exit 2; }
-trap 'rm -rf "$TMP"' EXIT
+AP11_HOLDER=""
+trap '[[ -n "$AP11_HOLDER" ]] && kill "$AP11_HOLDER" 2>/dev/null; rm -rf "$TMP"' EXIT
 
 passes=0; fails=0
 pass() { passes=$((passes + 1)); printf '  ok   %s\n' "$1"; }
@@ -456,6 +457,196 @@ if grep -q '# guard2-redact-body' "$QUEUE_SUT"; then
   fi
 else
   fail "Guard 2 Mutation 3: # guard2-redact-body marker present in proposal-queue.sh"
+fi
+
+# ---------------------------------------------------------------------------
+# AP1-AP11: `apply` records a merged PR against an operator-approved proposal
+# (approved -> applied only; runs headless, unlike `decide approve`). Plan Phase 8, Guard 8.
+# Each row builds its own queue, so no row depends on another row's outcome.
+# ---------------------------------------------------------------------------
+# ap_queue <row> <id>=<state>... : sets AQ to a fresh queue dir holding each id in <state>
+# (pending|approved|rejected|applied). A failed setup step records a FAIL for <row> and returns 1.
+ap_queue() {
+  local row="$1" spec id state err; shift
+  AQ="$TMP/apq-$row"
+  err="$TMP/apq-$row.setup.err"
+  for spec in "$@"; do
+    id="${spec%%=*}"; state="${spec#*=}"
+    bash "$QUEUE_SUT" enqueue --queue-dir "$AQ" --id "$id" --category skill --title "Apply row $id" \
+      --target-file "plugins/soleur/skills/work/SKILL.md" --body-file "$BODY1" 2>"$err" \
+      || { fail "$row setup: enqueue $id" "$(cat "$err")"; return 1; }
+    case "$state" in
+      approved|applied)
+        HEADLESS_MODE=false bash "$QUEUE_SUT" decide --queue-dir "$AQ" --id "$id" --decision approve \
+          --rationale "Operator approved" 2>"$err" || { fail "$row setup: approve $id" "$(cat "$err")"; return 1; } ;;
+      rejected)
+        HEADLESS_MODE=false bash "$QUEUE_SUT" decide --queue-dir "$AQ" --id "$id" --decision reject \
+          --rationale "Not needed" 2>"$err" || { fail "$row setup: reject $id" "$(cat "$err")"; return 1; } ;;
+    esac
+    if [[ "$state" == "applied" ]]; then
+      bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id "$id" --pr 4242 --rationale "Shipped in PR 4242" 2>"$err" \
+        || { fail "$row setup: apply $id" "$(cat "$err")"; return 1; }
+    fi
+  done
+}
+# ap_audit <id> : prints `event from to pr rationale` for the id's applied audit records in $AQ, one per line.
+ap_audit() {
+  python3 -I -c '
+import json, sys
+for line in open(sys.argv[1], encoding="utf-8"):
+    r = json.loads(line)
+    if r.get("id") == sys.argv[2] and r.get("event") == "applied":
+        print(r.get("event"), r.get("from_status"), r.get("to_status"), r.get("pr"), r.get("rationale"))
+' "$AQ/audit.jsonl" "$1"
+}
+
+# AP1: approved -> applied, with an `applied` audit event carrying the PR and a scrubbed rationale.
+if ap_queue AP1 ap-ok=approved; then
+  HEADLESS_MODE=false bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-ok --pr 4242 \
+    --rationale "Shipped in PR 4242 (token $TOK_DOPPLER)" 2>"$TMP/ap1.err"; rc=$?
+  AP1_AUDIT="$(ap_audit ap-ok)"
+  if [[ "$rc" -eq 0 ]] && grep -q '^status: applied$' "$AQ/ap-ok.md" && grep -q '^applied_pr: 4242$' "$AQ/ap-ok.md" \
+    && [[ "$(wc -l <<<"$AP1_AUDIT")" -eq 1 && "$AP1_AUDIT" == "applied approved applied 4242 Shipped in PR 4242"* ]] \
+    && ! grep -qF "$TOK_DOPPLER" "$AQ/audit.jsonl"; then
+    pass "AP1 apply moves an approved proposal to applied with an applied audit event carrying the PR"
+  else
+    fail "AP1 apply moves an approved proposal to applied with an applied audit event carrying the PR" "rc=$rc audit=$AP1_AUDIT err=$(cat "$TMP/ap1.err")"
+  fi
+fi
+
+# AP2: apply refuses a pending-operator proposal and names its status.
+if ap_queue AP2 ap-pending=pending; then
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-pending --pr 4243 --rationale "Too early" 2>"$TMP/ap2.err"; rc=$?
+  if [[ "$rc" -eq 1 ]] && grep -q "status 'pending-operator'" "$TMP/ap2.err" \
+    && grep -q '^status: pending-operator$' "$AQ/ap-pending.md" && [[ -z "$(ap_audit ap-pending)" ]]; then
+    pass "AP2 apply refuses a pending-operator proposal"
+  else
+    fail "AP2 apply refuses a pending-operator proposal" "rc=$rc err=$(cat "$TMP/ap2.err")"
+  fi
+fi
+
+# AP3: apply refuses a rejected proposal.
+if ap_queue AP3 ap-rejected=rejected; then
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-rejected --pr 4244 --rationale "Rejected" 2>"$TMP/ap3.err"; rc=$?
+  if [[ "$rc" -eq 1 ]] && grep -q "status 'rejected'" "$TMP/ap3.err" \
+    && grep -q '^status: rejected$' "$AQ/ap-rejected.md" && [[ -z "$(ap_audit ap-rejected)" ]]; then
+    pass "AP3 apply refuses a rejected proposal"
+  else
+    fail "AP3 apply refuses a rejected proposal" "rc=$rc err=$(cat "$TMP/ap3.err")"
+  fi
+fi
+
+# AP4: apply refuses an already-applied proposal (no second audit event).
+if ap_queue AP4 ap-ok=applied; then
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-ok --pr 4245 --rationale "Again" 2>"$TMP/ap4.err"; rc=$?
+  if [[ "$rc" -eq 1 ]] && grep -q "status 'applied'" "$TMP/ap4.err" && grep -q '^applied_pr: 4242$' "$AQ/ap-ok.md" \
+    && [[ "$(ap_audit ap-ok | wc -l)" -eq 1 ]]; then
+    pass "AP4 apply refuses an already-applied proposal"
+  else
+    fail "AP4 apply refuses an already-applied proposal" "rc=$rc err=$(cat "$TMP/ap4.err")"
+  fi
+fi
+
+# AP5: apply needs --pr (a positive integer) and --rationale; a usage refusal leaves the proposal approved.
+if ap_queue AP5 ap-nopr=approved; then
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-nopr --rationale "No PR" 2>"$TMP/ap5a.err"; rc_nopr=$?
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-nopr --pr abc --rationale "Bad PR" 2>"$TMP/ap5b.err"; rc_badpr=$?
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-nopr --pr 4246 2>"$TMP/ap5c.err"; rc_norat=$?
+  if [[ "$rc_nopr" -eq 2 && "$rc_badpr" -eq 2 && "$rc_norat" -eq 2 ]] && grep -q -- '--pr' "$TMP/ap5a.err" \
+    && grep -q '^status: approved$' "$AQ/ap-nopr.md" && [[ -z "$(ap_audit ap-nopr)" ]]; then
+    pass "AP5 apply refuses a missing or non-numeric --pr and a missing --rationale"
+  else
+    fail "AP5 apply refuses a missing or non-numeric --pr and a missing --rationale" "rc_nopr=$rc_nopr rc_badpr=$rc_badpr rc_norat=$rc_norat"
+  fi
+fi
+
+# AP6: list --status applied lists exactly the applied proposal, among one proposal in every other status.
+if ap_queue AP6 ap-ok=applied ap-pending=pending ap-nopr=approved ap-rejected=rejected; then
+  AP6_OUT="$(bash "$QUEUE_SUT" list --queue-dir "$AQ" --status applied 2>"$TMP/ap6.err")"; rc=$?
+  if [[ "$rc" -eq 0 && "$(wc -l <<<"$AP6_OUT")" -eq 1 && "$AP6_OUT" == "ap-ok"$'\t'"applied"$'\t'* ]]; then
+    pass "AP6 list --status applied lists the applied proposal"
+  else
+    fail "AP6 list --status applied lists the applied proposal" "rc=$rc out=$AP6_OUT"
+  fi
+fi
+
+# AP7: apply runs headless on an approved proposal (it records an approval, it grants none).
+if ap_queue AP7 ap-nopr=approved; then
+  HEADLESS_MODE=true bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-nopr --pr 4247 --rationale "Merged" 2>"$TMP/ap7.err"; rc=$?
+  if [[ "$rc" -eq 0 ]] && grep -q '^status: applied$' "$AQ/ap-nopr.md" && [[ "$(ap_audit ap-nopr)" == "applied approved applied 4247 Merged" ]]; then
+    pass "AP7 HEADLESS_MODE=true apply on an approved proposal succeeds"
+  else
+    fail "AP7 HEADLESS_MODE=true apply on an approved proposal succeeds" "rc=$rc err=$(cat "$TMP/ap7.err")"
+  fi
+fi
+
+# AP8: headless apply on a pending-operator proposal is refused with the status reason, not the headless one.
+if ap_queue AP8 ap-pending=pending; then
+  HEADLESS_MODE=true bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-pending --pr 4248 --rationale "Headless" 2>"$TMP/ap8.err"; rc=$?
+  if [[ "$rc" -eq 1 ]] && grep -q "status 'pending-operator'" "$TMP/ap8.err" && ! grep -q 'headless' "$TMP/ap8.err" \
+    && grep -q '^status: pending-operator$' "$AQ/ap-pending.md"; then
+    pass "AP8 HEADLESS_MODE=true apply on a pending-operator proposal is refused with the status reason"
+  else
+    fail "AP8 HEADLESS_MODE=true apply on a pending-operator proposal is refused with the status reason" "rc=$rc err=$(cat "$TMP/ap8.err")"
+  fi
+fi
+
+# AP9: --help names the apply verb, and decide refuses an applied proposal without calling it terminal.
+if ap_queue AP9 ap-ok=applied; then
+  AP9_HELP="$(bash "$QUEUE_SUT" --help 2>&1)"
+  HEADLESS_MODE=false bash "$QUEUE_SUT" decide --queue-dir "$AQ" --id ap-ok --decision reject --rationale "Late" 2>"$TMP/ap9.err"; rc=$?
+  if [[ "$AP9_HELP" == *"apply --id <id> --pr <N> --rationale <text>"* && "$rc" -eq 1 ]] \
+    && grep -q "status 'applied'" "$TMP/ap9.err" && ! grep -q 'terminal' "$TMP/ap9.err"; then
+    pass "AP9 --help names apply, and decide refuses a decided proposal without calling it terminal"
+  else
+    fail "AP9 --help names apply, and decide refuses a decided proposal without calling it terminal" "rc=$rc help=$AP9_HELP err=$(cat "$TMP/ap9.err")"
+  fi
+fi
+
+# AP10: a value with a trailing newline is refused (Python `$` matches before a final newline; the script uses
+# fullmatch): apply --pr $'12\n' and enqueue --id $'ap-nl2\n' both exit 2 and write nothing.
+if ap_queue AP10 ap-nl=approved; then
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-nl --pr $'12\n' --rationale "Newline PR" 2>"$TMP/ap10a.err"; rc_pr=$?
+  bash "$QUEUE_SUT" enqueue --queue-dir "$AQ" --id $'ap-nl2\n' --category skill --title "Newline id" \
+    --body-file "$BODY1" 2>"$TMP/ap10b.err"; rc_id=$?
+  if [[ "$rc_pr" -eq 2 && "$rc_id" -eq 2 ]] && grep -q '^status: approved$' "$AQ/ap-nl.md" \
+    && [[ -z "$(ap_audit ap-nl)" && ! -e "$AQ/ap-nl2"$'\n'".md" ]]; then
+    pass "AP10 apply --pr and enqueue --id with a trailing newline are refused"
+  else
+    fail "AP10 apply --pr and enqueue --id with a trailing newline are refused" "rc_pr=$rc_pr rc_id=$rc_id err=$(cat "$TMP/ap10a.err" "$TMP/ap10b.err")"
+  fi
+fi
+
+# AP11: apply reads and writes the proposal under the queue lock. (a) While another process holds .audit.lock,
+# apply blocks before touching the proposal: it times out and the file still reads approved. (b) Two concurrent
+# applies on one approved id: exactly one succeeds, the other is refused, one applied audit event.
+if ap_queue AP11 ap-race=approved; then
+  rm -f "$TMP/ap11.ready"
+  python3 -I -c '
+import fcntl, os, sys, time
+fd = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT, 0o600)
+fcntl.flock(fd, fcntl.LOCK_EX)
+open(sys.argv[2], "w").close()
+time.sleep(20)
+' "$AQ/.audit.lock" "$TMP/ap11.ready" &
+  holder=$!; AP11_HOLDER=$holder   # bounded (20 s) and reaped by the EXIT trap if the row dies early
+  for _ in $(seq 1 100); do [[ -e "$TMP/ap11.ready" ]] && break; sleep 0.1; done
+  timeout -k 2 5 bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-race --pr 4250 --rationale "Blocked" 2>"$TMP/ap11a.err"; rc_held=$?
+  held_status="$(grep '^status:' "$AQ/ap-race.md")"
+  kill "$holder" 2>/dev/null; wait "$holder" 2>/dev/null; AP11_HOLDER=""
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-race --pr 4251 --rationale "Racer one" 2>"$TMP/ap11b.err" & r1=$!
+  bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id ap-race --pr 4252 --rationale "Racer two" 2>"$TMP/ap11c.err" & r2=$!
+  wait "$r1"; rc_r1=$?
+  wait "$r2"; rc_r2=$?
+  if [[ -e "$TMP/ap11.ready" && "$rc_held" -eq 124 && "$held_status" == "status: approved" ]] \
+    && [[ "$((rc_r1 + rc_r2))" -eq 1 && "$rc_r1" -le 1 && "$rc_r2" -le 1 ]] \
+    && grep -q "status 'applied'" "$TMP/ap11b.err" "$TMP/ap11c.err" \
+    && [[ "$(ap_audit ap-race | wc -l)" -eq 1 ]]; then
+    pass "AP11 apply holds the queue lock across its status check and write; a concurrent second apply is refused"
+  else
+    fail "AP11 apply holds the queue lock across its status check and write; a concurrent second apply is refused" \
+      "rc_held=$rc_held held_status=$held_status rc_r1=$rc_r1 rc_r2=$rc_r2 audit=$(ap_audit ap-race)"
+  fi
 fi
 
 # ---------------------------------------------------------------------------
@@ -1799,4 +1990,4 @@ verdict "R7i a duration threshold of 0 is accepted" $?
 
 echo "passes=$passes fails=$fails"
 # Without set -e a bare pin line never gates: only the last command sets the exit status.
-[[ "$passes" -eq 158 && "$fails" -eq 0 ]]
+[[ "$passes" -eq 169 && "$fails" -eq 0 ]]

@@ -43,6 +43,7 @@ INVENTORY_REAL="$DIR/doppler-config-inventory.txt"
 STEP_NAME='Preflight - inherited-done check, fails closed on a blind instrument (#8252, #9927)'
 JOB='inngest_host_replace'
 SECRET_NAME='DOPPLER_TOKEN_INNGEST_FLIP_READ'
+BUNDLE_STEP='Pre-destroy interlocks (#10544, #13204, #13535, #13663)'
 OLD_SECRET='DOPPLER_TOKEN_INNGEST_ARM'
 
 passes=0; fails=0; MUTANTS_RUN=0; ROWS_RUN=0
@@ -198,6 +199,8 @@ meta = {
     "replace_jobs_n": rj,
     "replace_jobs_bad": ",".join(bad),
     "defaults_bad": defaults_bad,
+    # Every step of the job whose env names the flip-read secret, in order (#13663: the bundle is the second).
+    "flip_steps": "|".join(str(s.get("name", "")) for s in steps if "DOPPLER_TOKEN_INNGEST_FLIP_READ" in str(s.get("env") or {}).upper()),
 }
 open(out + "/meta", "w").write("\n".join("%s=%s" % kv for kv in meta.items()) + "\n")
 PY
@@ -280,6 +283,7 @@ static_viol() {
   case "$(meta_get "$od" replace_jobs_n)" in ''|*[!0-9]*|0) printf 'VIOL:replace-job-vacuous\n' ;; esac
   [ "$(meta_get "$od" defaults_bad)" = "0" ] || printf 'VIOL:defaults-or-shell-env\n'
   [ "$(grep -c 'timeout 30 doppler secrets' "$od/body.sh")" = "2" ] || printf 'VIOL:timeout-pin\n'
+  [ "$(meta_get "$od" flip_steps)" = "$STEP_NAME|$BUNDLE_STEP" ] || printf 'VIOL:flip-read-steps\n'
   [ "$(meta_get "$od" env_keys)" = "$SECRET_NAME" ] || printf 'VIOL:env-keys\n'
   [ "$(meta_get "$od" env_vals)" = '${{ secrets.'"$SECRET_NAME"' }}' ] || printf 'VIOL:env-value\n'
   local n; n="$(meta_get "$od" body_lines)"
@@ -300,7 +304,8 @@ scan_viol() {
   f="$(grep -rIlEi 'secrets(\.|\[[^]]*)doppler_token_inngest_flip_read' "$gh" 2>/dev/null | sed 's#.*/##' | sort | tr '\n' ' ')"
   [ "$f" = "apply-web-platform-infra.yml " ] || printf 'VIOL:flip-read-secret-readers\n'
   n="$(grep -rIiEh 'secrets(\.|\[[^]]*)doppler_token_inngest_flip_read' "$gh" 2>/dev/null | grep -vcE '^[[:space:]]*#')"
-  [ "$n" = "1" ] || printf 'VIOL:flip-read-ref-count\n'
+  # Two readers: the inherited-done step and the pre-destroy bundle's `names` read (#13663), pinned by flip-read-steps.
+  [ "$n" = "2" ] || printf 'VIOL:flip-read-ref-count\n'
   # Dynamic whole-context spellings reach either secret without naming it; no workflow uses them today.
   n="$(grep -rIiEh 'tojson\(secrets\)|join\(secrets|secrets\[[[:space:]]*format\(' "$gh/workflows" "$gh/actions" 2>/dev/null | grep -vcE '^[[:space:]]*#')"
   [ "$n" = "0" ] || printf 'VIOL:dynamic-secrets\n'
@@ -401,7 +406,7 @@ if [ "${#FAILURES[@]}" -eq 0 ]; then
   mutate "$WF_REAL" g1m2 2 "/${SECRET_NAME} is empty/{n;s/exit 1/exit 0/}"; m=$MUT;       need "$(rows "$m" m2)" 'BAD:empty-token' "G1 m2: empty-token arm exit 0 -> RED"
   mutate "$WF_REAL" g1m3 2 "s/$S/Preflight - renamed/"; m=$MUT;                           need "$(static_viol "$m" m3)" 'VIOL:step-not-found-once' "G1 m3: step renamed (dispatch) -> RED, not vacuous"
   mutate "$WF_REAL" g1m4 2 's/|| blind "read of INNGEST_CUTOVER_FLIP exit \${FLAG_RC}"/|| exit 0/'; m=$MUT;        need "$(rows "$m" m4)" 'BAD:get-fails' "G1 m4: present-key get failure exit 0 -> RED"
-  mutate "$WF_REAL" g1m5 2 "s/secrets\.${SECRET_NAME}/secrets.${OLD_SECRET}/"; m=$MUT;    need "$(static_viol "$m" m5)" 'VIOL:env-value' "G1 m5: env points back at the arm secret -> RED"
+  mutate "$WF_REAL" g1m5 2 "/Preflight - inherited-done check/,/Pre-destroy interlocks/{s/secrets\.${SECRET_NAME}/secrets.${OLD_SECRET}/}"; m=$MUT;    need "$(static_viol "$m" m5)" 'VIOL:env-value' "G1 m5: env points back at the arm secret -> RED"
   mutate "$WF_REAL" g1m6 2 's/|| blind "names list exit \${NAMES_RC}"/|| exit 0/'; m=$MUT; need "$(rows "$m" m6)" 'BAD:names-rc1' "G1 m6: names-list error treated as absent -> RED"
   mutate "$WF_REAL" g1m7 1 '$a\          X: ${{ secrets.'"$OLD_SECRET"' }}'; m=$MUT;    need "$(static_viol "$m" m7)" 'VIOL:residual-arm-reference' "G1 m7: a second reader of the arm secret -> RED"
   mutate "$WF_REAL" g1m8 3 -e "$RNG{" -e "/jq -e 'type==\"object\" and length>0'/d" -e 's/^\( *\)1)$/\1*)/' -e '}'; m=$MUT; need "$(rows "$m" m8)" 'BAD:names-invalid-json' "G1 m8: jq non-zero treated as absent -> RED"

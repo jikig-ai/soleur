@@ -1028,14 +1028,19 @@ the other.
 ## plan_only
 
 `plan_only` (boolean dispatch input, default false) is the incident-recovery REHEARSAL
-arm, honoured by `web_host_replace` and `git_data_host_replace`. It runs the credential
-load, `terraform init`, `terraform plan` and the path's own gate, then stops.
+arm, honoured by `web_host_replace`, `git_data_host_replace`, `bastion_host_replace` and
+`inngest_host_replace` (#13360). It runs the credential load, `terraform init`, `terraform plan` and
+the path's own gate, then stops. A rehearsal of `inngest-host-replace` still types
+`confirm=REPLACE-INNGEST-HOST` (the confirm step is unconditional) and prints the live id and the
+exact real-dispatch command; see `inngest-server.md`, "Pre-destroy interlocks and the rehearsal".
 
 Three properties make it safe to add to a destructive job, and the census asserts all
 three:
 
 1. It only ever SKIPS steps. Every mutating step from the boot-trail anchor onward carries
-   `inputs.plan_only != true`, so a true value can make the job do less and never more.
+   `inputs.plan_only != true`, so a true value can make the job do less and never more. On
+   `inngest-host-replace` it also lets an interlock REFUSAL (never an instrument fault) reach the
+   read-only report; no mutating step runs.
 2. The set of guarded steps is DERIVED from the mutating set, not hand-kept -- a newly
    added apply step with no guard is red.
 3. Input validation, the typo-guard and the environment gate are UNCONDITIONAL, so
@@ -1527,6 +1532,8 @@ The safe resolution is to skip THAT merge's apply and let the supervised operato
 <!-- lint-infra-ignore start: describes the pre-existing OPERATOR_APPLIED_EXCLUSIONS break-glass (a local untargeted apply the HALT messages print); owner-reserved recovery, not a prescribed agent step -->
 **Strict-SSL preflight (#12742 item 1; CTO rulings 4, 6 and 10, 2026-11-17; review rulings R1 to R6, 2026-11-18).** The step immediately after `Load infra credentials (tiered)` and before `Terraform init`, with no `if:`, runs `tests/scripts/lib/inngest-public-sdk-url-preflight.sh`; the `inngest_host` (birth) job runs the same step in the same slot. It execs `plugins/soleur/scripts/cloudflare-readonly.sh config-entrypoint` under `doppler run` and judges the wrapper's per-rule projection; the pass predicate, the exact `doppler run` line and the residuals are written once, in that script's header. Every refusal prints one `::error::[<tag>]` line naming #12742 and never a token, ref or body (the remedy per tag is the refusal-tag table in `inngest-server.md`). The protected property: no terraform step runs unless the live read passed, and the step sits before `Extract backend credentials` adds more secret material (ruling 6). The old #10538 step sat before any credential loaded; a live read needs the credential, so that property is gone by design. The replace job refuses unless `inputs.confirm == REPLACE-INNGEST-HOST` (R5), in its own `Validate typed confirm (inngest-host-replace)` step placed before `Load infra credentials (tiered)`, so a typo loads no Tier-B secret: a typo-guard on the destructive target, not authorization, matching the other destroying targets; the birth takes no token, and the `confirm` input stays for the other targets (ruling 10). The preflight is not the authorization either: `infra-privileged` has no reviewers (main-only), so the owner's go before the dispatch is. Since #12737 the host's `--sdk-url` is the public serve URL (`https://app.soleur.ai/api/inngest`), and that value reaches a host through this replace, a fresh birth (the disaster-recovery row "server absent" in `inngest-server.md`), or a local untargeted `terraform apply` (the OPERATOR_APPLIED_EXCLUSIONS break-glass that the HALT messages print, for example the pinned-image chain or `luks_key_touched=1`): `hcloud_server.inngest` has no `ignore_changes = [user_data]`, so a full apply plans its replace. That third path has no gate: run the "Read it yourself first" pair in `inngest-server.md` before it and abort on a refusal, or add `-target`s that exclude `hcloud_server.inngest`. A replace still carries all three known risks: (1) a stale non-zero `registry_fns` hiding a failing poll; (2) the first sync after boot can double-fire functions (#7228); (3) a stale private-URL app row can keep being polled over plaintext. Since probe_schema=10, (1) and (3) are readable in the probe row (`sdk_sync`, and `sdk_app_url`'s per-app entries) once a schema-10 host serves; neither pages (deferred, #12742 ruling 3). Pinned by B10 in `plugins/soleur/test/terraform-target-parity.test.ts`, which also requires every copy-paste replace recipe to carry `-f confirm=REPLACE-INNGEST-HOST` and every birth recipe to carry no `confirm=`.
 <!-- lint-infra-ignore end -->
+
+**Pre-destroy interlocks, id-pin and the shared liveness gate (#10544, #13204, #13360, #13535, #13663; ADR-100 addendum 2026-12-08).** `Pre-destroy interlocks (#10544, #13204, #13535, #13663)` runs after the inherited-`done` step and before `Terraform init`, with no `if:` (census G5c), and calls `tests/scripts/lib/inngest-replace-preflight.sh all`; under `plan_only` its refusals print as warnings only when `INNGEST_PREFLIGHT_REHEARSAL` is exactly `true` on a `workflow_dispatch`, the git-data precedent. The plan step re-runs `scope --plan` (under `plan_only` it carries only a recorded `scope=refused:` verdict on to the report) and calls `inngest_replace_identity` before the apply; the apply step re-reads the live server with `inngest_replace_recheck` first. The two inline steps that resolved the new iid and polled for the first probe row now live in `tests/scripts/lib/inngest-first-probe-gate.sh`; the replace step keeps its name, and the `inngest_host` birth job calls the same script after its apply (so its timeout is 40, like this job's) and runs `scope` after its strict-SSL preflight. Refusal tags and remedies: `inngest-server.md`.
 
 ## workspaces_luks_recut
 
