@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-06-02
+last_updated: 2026-12-01
 last_reviewed: 2026-06-02
 review_cadence: monthly
 owner: CRO
@@ -11,6 +11,10 @@ convergence_risk: High
 ---
 
 # Battlecard: Cursor
+
+> **[2026-12-01 Staleness note]** Competitor figures on this card were last verified 2026-05-30 (ARR/valuation early-2026) and must be re-checked before use in a live deal.
+
+> **[2026-12-01 Positioning update -- competitor AND partial host]** Cursor is both a competitor (IDE/agent platform) and a harness Soleur can run inside (`cursor` is one of seven harnesses in `plugins/soleur/lib/harness.ts`: `claude`, `grok`, `codex`, `devin`, `cursor`, `opencode`, `antigravity`). **Do NOT claim Cursor support yet.** Cursor support is partial ("Slice 1 does not detect this harness"). Public copy names only five harnesses (Claude Code, Grok Build, Codex, Devin CLI, OpenCode); Cursor is not one of them. Say "Soleur is portable across harnesses and is expanding Cursor support," never "Soleur works in Cursor."
 
 > **[2026-06-02 Review note]** Pricing and agent capabilities updated against `knowledge-base/product/competitive-intelligence.md` (2026-05-30 scan): Cursor restructured to **six plans** (Hobby/Pro/Pro+/Ultra/Teams/Enterprise, $0–$200/mo individual, $40/seat Business) on a usage-based credit pool, and **background agents now run up to 8 in parallel in the cloud, delivering PRs on completion**. ARR/valuation figures ($1B+, $29.3B) are carried forward from the early-2026 scan and were **not re-verified** in the 2026-05-30 scan — treat as stale-but-directional.
 
@@ -40,7 +44,7 @@ convergence_risk: High
 |-----------|--------|--------|-----------|
 | **Domain scope** | Engineering only | 8 domains: engineering, marketing, legal, operations, product, finance, sales, support | Soleur |
 | **Knowledge persistence** | Project-level (.cursorrules, project context) | Cross-domain knowledge base compounding across all sessions and domains | Soleur |
-| **Code editing experience** | Purpose-built IDE with inline completions, multi-file editing, chat | Terminal-first via Claude Code. No IDE. | Cursor |
+| **Code editing experience** | Purpose-built IDE with inline completions, multi-file editing, chat | Terminal-first; runs inside Claude Code and other agent harnesses (public copy names five: Claude Code, Grok Build, Codex, Devin CLI, OpenCode). Cursor support is partial -- do not claim it. No IDE of its own. | Cursor |
 | **Cloud agents** | Cloud agents with computer use, parallel sessions | Terminal-based. No cloud agent execution (yet). | Cursor |
 | **Bugbot / auto-review** | Bugbot autofix, 35% auto-merge rate on PRs | 13+ specialized review agents (security, performance, architecture, Rails, etc.) | Depends on need |
 | **Cross-domain context** | None. Engineering-only. | Engineering work connects to brand guide, competitive intel, legal review, product roadmap. | Soleur |
@@ -74,6 +78,7 @@ convergence_risk: High
 
 | Objection | Response |
 |-----------|----------|
+| "Is Soleur Claude-Code-only? What if I switch tools (or live in Cursor)?" | "No. Your knowledge base is plain files in your own repo, so it is portable and not locked to one tool. Soleur publicly supports five harnesses — Claude Code, Grok Build, Codex, Devin CLI, and OpenCode — and is expanding Cursor support. If you switch tools, the compounding knowledge base comes with you." *(Rep note: 7 harnesses exist in code; Cursor support is partial today — do not promise a full Cursor experience.)* |
 | "Cursor's cloud agents can do anything." | "Cloud agents execute computing tasks. They do not orchestrate business workflows across domains. Running code on a cloud VM is not the same as connecting your engineering decisions to your brand guide, competitive landscape, and legal requirements." |
 | "I do not need marketing/legal agents." | "Most solo founders say this until they have spent 40 hours on a brand identity, 20 hours researching competitors, and $5,000 on a lawyer for terms of service. Those are the hours Soleur saves. If you are building a side project, you do not need it. If you are building a company, you do." |
 | "Cursor's paid tiers vs. free for Soleur -- Cursor clearly has more value." | "Cursor's plans (from $0 Hobby up to $200/mo Ultra, $40/seat Business) buy a premium IDE experience with a usage-based credit pool. Soleur's free core provides 63 agents across 8 domains. Different products, different value propositions. Use both." |
@@ -88,8 +93,8 @@ Review monthly. If any triggers fire, escalate to marketing strategy review.
 | Cursor adds persistent cross-project memory | .cursorrules is project-scoped. Automation memory learns from past runs but is automation-scoped. | Monitor. If cross-project memory launches, emphasize cross-domain (not just cross-project) as differentiator. |
 | Cursor launches business workflow features beyond engineering events | Automations support Slack, PagerDuty, GitHub, Linear -- all engineering-adjacent. | Major escalation. Update positioning to emphasize depth of business domain coverage vs. Cursor's likely shallow initial offering. |
 | Cursor acquires a business-domain AI company | No signal | Assess acquisition target's capabilities against Soleur's. Publish comparison. |
-| Third-party builds "CaaS plugin" for Cursor marketplace | No signal | Evaluate quality and coverage. If credible, Cursor marketplace becomes a competitive distribution surface. Consider building a Soleur Cursor adapter to ride distribution. |
+| Third-party builds "CaaS plugin" for Cursor marketplace | No signal | Evaluate quality and coverage. If credible, Cursor marketplace becomes a competitive distribution surface. Cursor is already a partial Soleur host (2026-12-01; not claimable publicly) -- completing Cursor support is the way to ride this distribution. |
 
 ---
 
-_Updated: 2026-06-02. Source: competitive-intelligence.md (2026-05-30)._
+*Updated: 2026-12-01 (harness positioning, staleness note; no competitor facts re-verified). Prior: 2026-06-02, source competitive-intelligence.md (2026-05-30).*
