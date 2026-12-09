@@ -368,6 +368,11 @@ M("G199-2-overlap-filter-dropped", M199, E("  SELECT count(*), count(*) FILTER (
 M("G199-3-overlap-subtracted-outside-the-memberless-branch", M199, E("  END IF;\n\n  RETURN affected;\n", "  END IF;\n\n  RETURN affected - v_overlap;\n"), T_199, [K199_BODY])
 M("G199-4-scrub-update-matches-nothing", M199, E("     WHERE requested_by_user_id = p_user_id\n        OR decided_by = p_user_id\n        OR revoked_by = p_user_id\n    RETURNING workspace_id\n", "     WHERE false\n    RETURNING workspace_id\n"), T_199, [K199_BODY])
 M("G199-5-memberless-delete-removed", M199, E("    DELETE FROM public.approval_request WHERE workspace_id = p_user_id;\n", ""), T_199, [K199_BODY, "keeps the substrings verify/180 checks on every release"])
+# AC-A16 (#11534): the one approval RPC adapter. Both mutants keep the type and the call shape; the unit test sees them.
+RPCC = "server/approval/rpc-client.ts"
+T_RPCC = "test/approval/rpc-client.test.ts"
+M("G1-RPC1-adapter-detaches-rpc-from-its-client", RPCC, E("  return { rpc: (fn, args) => client.rpc(fn, args) };", "  const { rpc } = client;\n  return { rpc: (fn, args) => rpc(fn, args) };"), T_RPCC, ["calls rpc as a method of the client"])
+M("G1-RPC2-adapter-drops-the-arguments", RPCC, E("  return { rpc: (fn, args) => client.rpc(fn, args) };", "  return { rpc: (fn, _args) => client.rpc(fn) };"), T_RPCC, ["forwards the name and the arguments exactly"])
 # Pending caps (CTO ruling 4)
 M("G1-CAP1-sql-conversation-cap-dropped", SQL, E("""    IF (SELECT count(*) FROM public.approval_request
          WHERE conversation_id = p_conversation_id AND status = 'pending' AND expires_at > now()) >= 5 THEN
@@ -625,7 +630,7 @@ M("G1-GD21-factory-service-client-not-memoised", GD, E("(service ??= (args.servi
 M("G1-GD22-factory-head-read-in-the-process-cwd", WH, E("    const ws = realpathSync(workspacePath);", '    const ws = realpathSync(".");'), T_GD, ["push binds the HEAD of THE WORKSPACE PATH (not the process cwd's repository), as a bare commit sha"])
 M("G1-GD23-factory-head-body-not-newline-stripped", WH, E("    loose = stripOneNewline(readSmallRegularFile(refPath, REF_MAX_BYTES));", "    loose = readSmallRegularFile(refPath, REF_MAX_BYTES);"), T_GD, ["push binds the HEAD of THE WORKSPACE PATH (not the process cwd's repository), as a bare commit sha"])
 M("G1-GD25-factory-default-tenant-client-is-built-for-the-workspace", GD, E("getFreshTenantClient(args.userId)", "getFreshTenantClient(args.workspaceId)"), T_GD, ["the default tenant client is getFreshTenantClient(userId): the USER id, never the workspace id"])
-M("G1-GD26-factory-default-service-client-is-not-createServiceClient", GD, E("createServiceClient() as unknown as ApprovalRpcClient", "({}) as unknown as ApprovalRpcClient"), T_GD, ["the default service client is createServiceClient (service role), never the tenant client"])
+M("G1-GD26-factory-default-service-client-is-not-createServiceClient", GD, E("toApprovalRpcClient(createServiceClient())", "toApprovalRpcClient({ rpc: async () => ({ data: null, error: null }) })"), T_GD, ["the default service client is createServiceClient (service role), never the tenant client"])
 M("G1-GD27-factory-default-notifier-gets-the-user-not-the-workspace", GD, E("(args.notifyRequested ?? notifyApprovalRequested)(approvalId, args.workspaceId, expiresAt)", "(args.notifyRequested ?? notifyApprovalRequested)(approvalId, args.userId, expiresAt)"), T_GD, ["the default notifier forwards a newly created request to the real notify path with the approval id, the workspace id and the expiry"])
 M("G1-GD28-factory-default-notifier-is-not-the-real-notify-path", GD, E("args.notifyRequested ?? notifyApprovalRequested", "args.notifyRequested ?? (async () => true)"), T_GD, ["the default notifier forwards a newly created request to the real notify path with the approval id, the workspace id and the expiry"])
 M("G1-GD24-factory-head-shape-unchecked", GD, E('if (!COMMIT_SHA_RE.test(sha)) throw new Error("workspace HEAD is not a commit sha");', ""), T_GD, equivalent="`readWorkspaceHeadSha` returns a value only after `HEX40.test` passed on it (classifyBody, classifyHeadBody and packedRefSha each return the matched 40-hex string and throw for everything else, a 64-hex id included), and `COMMIT_SHA_RE` admits exactly that shape plus 64-hex, so the gate-side check can never reject what the reader returned; surveyed input shapes: a symbolic HEAD to a loose ref, a detached HEAD, a packed-only branch, a 64-hex body (the reader throws not_hex40 first), a garbage body (the reader throws first). No input reaches the shape check with a non-sha. Defence in depth for a future change of the reader.")
@@ -1152,7 +1157,7 @@ assert_fixture_dir "$SB"
 # 422 rows today (the test-design seat added G1-VC5 and G1-CV23; before it, 420: the review's CTO F54-F57/F60 rulings re-anchored G198-ST1, ST2, G2-2, replaced G2-3 (no tool-name argument
 # any more) and added 7: G198-ST3, ST4, PS1 and G1-VC1..VC4; before it, 413: CTO F52 retired 6: G1-CV5..CV9 and G1-CV15, with the generic REST path and query validators, and added 7:
 # G1-CV16..CV22, the VEND_REST_ENDPOINTS allowlist; before it, 412: #11637 PR-3a task 5.3 added 15: G1-CV1..G1-CV15, the vend builder, the audit validator and the RPC-code list; before it, 397: #11637 PR-3a added 23: G198-*, migration 198's functions and Guards 1-2; before it, 374: #11637 added 1: G1-7g, the credential vend name re-tiered to gated; before it, 373: #12704 fix round 4 added 2: G1-ISO78, G1-ISO79 on the isolated runner; before it, 371: #12597 added 15: G1-LO1..G1-LO15, the legacy runner's Owner check (review added LO11..LO15 and re-anchored LO4, LO7, LO10, G1-7e, G1-7f, G1-GR4, G1-GR5); before it, 356 (the 9b isolated-push change deleted 2 and added 38: G1-ISO1..ISO25, G1-WH1..WH10, G1-GD29, G1-GD30 and the ISO7b equivalent; review round 1 added 34: G1-ISO26..ISO57, G1-WH11, G1-WH12; review round 2 added 23: G1-ISO58..ISO77, G1-WH13..WH15, with G1-ISO27 and G1-HD8 re-anchored); the floor is the count. The verdict classes are pinned too (below, full run only).)
-MIN_MUTANTS=427
+MIN_MUTANTS=429
 TOTAL="$(jq 'length' "$MUTANTS")"
 if [ "$TOTAL" -lt "$MIN_MUTANTS" ]; then printf 'HALT: mutant table has %s rows, floor %s: a truncated table is vacuous\n' "$TOTAL" "$MIN_MUTANTS"; exit 1; fi
 
@@ -1202,6 +1207,7 @@ declare -A FLOOR=(
   ["test/git-isolated-push-dir.test.ts"]=59
   ["test/approval/workspace-head.test.ts"]=42
   ["test/server/inngest/cron-safe-commit.test.ts"]=96
+  ["test/approval/rpc-client.test.ts"]=3  # #11534: rows G1-RPC1..2 (AC-A16 adapter)
   ["test/supabase-migrations/199-approval-request-anonymise-count.test.ts"]=15  # #11534: rows G199-1..5 (15 shape tests)
   ["test/supabase-migrations/198-approval-request-vend-surfaces.test.ts"]=18  # #11637 PR-3a: 3 replaced-body rows + 15 shape tests (review: the F55/F57 re-check row)
   ["test/approval/canonical-vend.test.ts"]=140  # CTO F52: rows G1-CV1..CV4, CV10, CV16..CV22 (the REST allowlist replaced the generic path and query rows; was 145)
