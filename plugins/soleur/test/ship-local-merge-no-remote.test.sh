@@ -532,7 +532,10 @@ run_in "$FA/wt" bash "$FLOOR" --phase ship
 assert_eq "2" "$RC" "ship floor with an undecidable base: exit 2"
 assert_eq "SOLEUR_FLOOR_GATE phase=ship status=fail missing=base-unresolved" "$OUT" "ship floor with an undecidable base: says so"
 run_in "$FA/wt" bash "$FLOOR" --phase review
-assert_eq "no" "$(grep -q 'base-unresolved' <<<"$OUT" && echo yes || echo no)" "review floor reads no base: an undecidable base does not block it"
+assert_eq "2" "$RC" "review floor with an undecidable base: exit 2"
+assert_eq "SOLEUR_FLOOR_GATE phase=review status=fail missing=base-unresolved" "$OUT" "review floor with an undecidable base: says so"
+run_in "$FA/wt" bash "$FLOOR" --phase postmerge
+assert_eq "no" "$(grep -q 'base-unresolved' <<<"$OUT" && echo yes || echo no)" "postmerge floor reads no base: an undecidable base does not block it"
 
 
 echo "=== wiring: SKILL.md section and the reference ==="
@@ -551,4 +554,4 @@ assert_contains "$SEC" 'Anything else: stop and quote it.' "SKILL.md section: st
 assert_contains "$(cat "$REF")" 'Options: **Merge into <name>** → `merge --answer yes`; **Leave on <feature>** → `merge --answer no`.' "reference: each answer maps to its flag"
 assert_contains "$(cat "$REF")" 'second exit 4 → stop with one line; do not loop.' "reference: one sync round only"
 
-print_results 254
+print_results 256

@@ -90,9 +90,10 @@ export const FLOORS: Record<Phase, ArtifactCheck[]> = {
     },
     {
       id: "attestation-trailers",
-      description: "Latest commit carries attestation trailers.",
+      description: "Branch range since base carries a parsed Reviewed-Coverage attestation trailer.",
       predicate: (ctx) => true,
-      remediation: "Add attestation trailers to the commit message.",
+      remediation:
+        "Run emit-review-trailer.sh on the feature branch so a commit in the branch range carries a parsed Reviewed-Coverage trailer.",
     },
   ],
   qa: [
