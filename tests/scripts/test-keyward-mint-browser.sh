@@ -4,7 +4,7 @@
 # dashboard browser bodies apps/keyward/bin/keyward-mint.js and keyward-revoke.js, pinned by
 # apps/keyward/bin/keyward-browser.sha256, and their hand-off to the archived one-shot sink p5-sink.py (run in place,
 # pinned by the p5-sink.py line of the archived p5-browser.sha256 beside it). Modeled on
-# tests/scripts/test-cf-old-login-token-remint-browser.sh.
+# the #12931 old-login token remint browser suite under tests/scripts/.
 #
 #   bash tests/scripts/test-keyward-mint-browser.sh            every row, then every mutant
 #   bash tests/scripts/test-keyward-mint-browser.sh --mutants  the mutation section only

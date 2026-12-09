@@ -5425,6 +5425,7 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "apps/cla-evidence/freetsa/tsa.crt"
   "apps/keyward/bin/keyward-admin.ts"
   "apps/keyward/worker/src/config.js"
+  "apps/keyward/worker/src/crypto.js"
   "apps/keyward/worker/src/label-do.js"
   "apps/keyward/worker/src/telemetry.js"
   "apps/web-platform/app/api/inngest/route.ts"
