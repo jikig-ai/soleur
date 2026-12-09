@@ -23,13 +23,115 @@ Two layers of monitoring are in place:
 > `client_secret_version`) or ran `terraform apply -replace=...service_token.deploy` and piped `terraform output -raw
 > access_service_token_client_*` into `gh secret set` NO LONGER APPLY and are removed: re-declaring the resource mints a
 > brand-new token whose secret is in no Doppler project, and `-replace` of it is forbidden (tests/scripts/test-deploy-access-token-forget.sh
-> pins both). Rotation is the two-PR sequence below. Each step is OWNER-NAMED: an agent runs a step only after the owner names
-> the exact command; a menu answer is not authorization. Full chain and rationale: the archived plan
+> pins both). Each step below is OWNER-NAMED: an agent runs a step only after the owner names the exact command; a menu
+> answer is not authorization. Full chain and rationale for the holders: the archived plan
 > `knowledge-base/project/plans/archive/20261019-163644-2026-10-15-feat-g1-webhook-trio-tier-b-plan.md`, §Owner-named command chain.
 
-Where the pair lives: Doppler `soleur-infra-privileged/prd` (`CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET`), exported to every Tier-B job
-by the loader (`.github/actions/infra-credentials`). The token's id (not secret) is the committed constant
-`local.deploy_service_token_ids` in `apps/web-platform/infra/tunnel.tf`; the deploy application's policy admits exactly those ids.
+Where the pair lives: Doppler `soleur-infra-privileged/prd` and `soleur-deploy-channel/prd` (`CF_ACCESS_CLIENT_ID`,
+`CF_ACCESS_CLIENT_SECRET`); the privileged copy is exported to every Tier-B job by the loader (`.github/actions/infra-credentials`).
+The token's id (not secret) is the committed constant `local.deploy_service_token_ids` in `apps/web-platform/infra/tunnel.tf`;
+the deploy application's policy admits exactly those ids.
+
+**Merging the code does not rotate anything.** A rotation is its own owner-named `--apply` run, never delegated to an agent's
+work, review or ship step. Running a rotation also does not retire the four tier-a rows of `tests/scripts/trio-baseline.tsv` for
+`cf-access-deploy-token-mint`: those retire only when the script's literal readback and its test stub stop matching (#13805, fuse 2027-01-31).
+
+### Routine rotation: in-place `/rotate` (#9294)
+
+The routine path is Cloudflare's native rotation, driven by `apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh --rotate-secret`.
+It calls `POST /accounts/{account_id}/access/service_tokens/{id}/rotate` on the committed token id. Cloudflare keeps the token id and
+the client id and issues a new client secret; the previous secret stays accepted until `previous_client_secret_expires_at`. Because the
+admitted id does not change, `local.deploy_service_token_ids` and the Access policy do not change and no `[ack-deploy-policy]` PR is
+needed. The script's expiry bounds (one hour to thirty days ahead) are its own policy, mirroring the dashboard; a direct API call that
+omits the expiry revokes the previous secret at once.
+
+1. **Stage the rotation token safely.** The loader exports every name of `soleur-infra-privileged/prd` to every Tier-B job, and an
+   Access Service Tokens Edit token can rotate or delete any service token in the account. So: mint it in Cloudflare with only
+   Access: Service Tokens Edit, an `expires_on` about 2 hours out and a client-IP restriction; stage it as `CF_API_TOKEN_ACCESS_ROTATE`
+   (or `_NEXT`; both present refuses) in `soleur-infra-privileged/prd` by `read -rs` piped to
+   `doppler secrets set CF_API_TOKEN_ACCESS_ROTATE --silent --no-interactive -p soleur-infra-privileged -c prd >/dev/null 2>&1`
+   (never argv, never a `!` prefix); dispatch no Tier-B workflow while it is staged. Never stage it in `soleur/prd_terraform`, and
+   never export `CF_API_TOKEN` where the script runs (`reason=ambient-token-present`).
+2. **Dry run.** Read-only: `cf-access-deploy-token-mint.sh --rotate-secret --expires-at <RFC3339Z>`. It proves both holders carry
+   the same pair (`reason=current-pair-skewed` otherwise), reads the live token by its committed id and checks name, `enabled` and
+   client id (`reason=token-target-mismatch`), prints the `hazard=one-previous-secret` banner and two `would-write ... names=CF_ACCESS_CLIENT_SECRET`
+   lines, and ends `verdict=dry-run`. An expiry under one hour refuses as `reason=expiry-too-soon`.
+3. **Rotate.** `Operator-authorizes:` the same command with `--apply`. Before the POST it probes each holder with a same-value write and
+   digest readback (`reason=write-probe-failed` stops it with nothing rotated; same-value writes fire nothing, because no Doppler webhook
+   exists and the only sync, `soleur/ci`, carries no deploy-channel name, measured 2026-12-09). It then rotates once and writes only
+   `CF_ACCESS_CLIENT_SECRET`, holder 1 then holder 2, each digest-verified, and ends `verdict=ok ... written=2`. From the POST to the last
+   write it ignores INT, TERM, HUP and QUIT: stop a running `--apply` only with `kill -9` from another terminal. A
+   `warn=secret-not-header-safe` line means the new secret was stored but must be canaried before the expiry.
+4. **Revoke the rotation token.** Delete it in Cloudflare, delete the staged name, and confirm with a names-only listing of the holder
+   that neither `CF_API_TOKEN_ACCESS_ROTATE` nor its `_NEXT` remains.
+5. **Probe.** Canary through the deploy path while the overlap is open (a `mode=redeploy` dispatch of `git-data-cutover.yml` is its own
+   owner-named command). After the expiry, the old pair must be denied at Access (HTTP 403) and the new pair must deploy.
+
+**One-previous-secret hazard.** Cloudflare keeps one previous secret. Whether a second `/rotate` inside the overlap revokes the original
+secret at once is **unverified**; treat it as if it does. So once any holder holds the new secret, converge the holders with the
+recipes below instead of re-running, and re-run only when no holder holds it and no deploy is in flight.
+
+### Partial writes
+
+The script prints `verdict=partial ... written=<...> failed=<...> not_attempted=<...> cause=<...>` and the recovery for that cause.
+
+- `written=` non-empty (holder 1 holds the new secret): copy holder 1 to holder 2 with the copy recipe, then run the compare recipe and
+  expect `equal`.
+- `written=` empty, `cause=write-refused`: nothing holds the new secret, which is probably lost. Re-run the same command when no deploy is
+  in flight, and accept the seconds until the next write lands, because the re-run probably revokes the original secret at once.
+- `written=` empty, `cause=readback-failed`: holder 1 probably holds the new secret. Compare the holders, canary holder 1's pair, then
+  copy holder 1 to holder 2. A re-run refuses as `reason=current-pair-skewed`, by design.
+- `written=` empty, `cause=digest-mismatch`: holder 1 holds a wrong value. Restore it from holder 2 (the copy recipe with the two
+  `-p` values swapped), then re-run.
+- `reason=rotate-failed` or `reason=rotate-response-invalid`: a rotation may have occurred and its secret was not stored; the holders
+  still carry the original secret. Re-run under the same conditions as `cause=write-refused`.
+- If a re-run also fails to write, both holders may carry a dead secret: use the [id swap](#fallback-new-token-id-two-pr-swap).
+
+<!-- recipe:rotate-copy-holder1-to-holder2 -->
+```bash
+(
+  set -o pipefail
+  v="$(doppler secrets get CF_ACCESS_CLIENT_SECRET --plain --raw -p soleur-infra-privileged -c prd)" || { echo "copy: source unreadable"; exit 1; }
+  [ -n "$v" ] || { echo "copy: source empty"; exit 1; }
+  printf '%s' "$v" | doppler secrets set CF_ACCESS_CLIENT_SECRET --silent --no-interactive -p soleur-deploy-channel -c prd >/dev/null 2>&1 || { v=""; echo "copy: write failed"; exit 1; }
+  v=""
+  echo "copy: done"
+)
+```
+
+<!-- recipe:rotate-compare-holders -->
+```bash
+(
+  set -o pipefail
+  a="$(doppler secrets get CF_ACCESS_CLIENT_SECRET --plain --raw -p soleur-infra-privileged -c prd | sha256sum)" || a=unreadable-1
+  b="$(doppler secrets get CF_ACCESS_CLIENT_SECRET --plain --raw -p soleur-deploy-channel -c prd | sha256sum)" || b=unreadable-2
+  if [ "$a" = "$b" ]; then echo equal; else echo differ; fi
+)
+```
+
+The copy recipe takes the value through a pipe, never prints it, refuses an empty or unreadable source (a failed read piped into a set
+would blank the deploy-channel secret), and discards the setter's output (an un-silenced set prints values). The compare prints only
+`equal` or `differ`; `pipefail` keeps two unreadable holders from comparing equal.
+
+### Leaked deploy secret: revoke in place first
+
+For a deploy secret reported as leaked, rotate in place with immediate revocation before considering delete-and-remint. Cloudflare
+refuses any future expiry for a token reported as leaked, and an omitted expiry revokes the previous secret at once:
+
+1. Stage the rotation token as in step 1 above.
+2. `cf-access-deploy-token-mint.sh --rotate-secret --revoke-previous-now` (dry run; `hazard=revoke-previous-now` banner), then the
+   owner-named `--apply`. The POST body is empty, so the leaked secret dies at the POST and deploys fail for the seconds until both
+   holder writes land.
+3. A re-run is safe in this mode: if `written=` is empty, re-run the same command; if it is non-empty, copy holder 1 to holder 2 with
+   the recipe above.
+4. Revoke the rotation token, then probe as in step 5 above.
+
+Delete-and-remint is only for when the token id itself must change or Cloudflare rejects the in-place rotation.
+
+### Fallback: new token id (two-PR swap)
+
+Use this only when a NEW token id is wanted (in-place rotation rejected, the token itself compromised beyond its secret, or both holders
+dead after a failed re-run).
 
 1. **Mint** a new Access service token in Cloudflare, outside Terraform. Keep its id (a UUID); capture the client id and secret into a
    0600 local file without printing them. Do not write the live Doppler holders yet and do not delete the old token yet: writing the
@@ -42,6 +144,7 @@ by the loader (`.github/actions/infra-credentials`). The token's id (not secret)
    canary fails. Then update both Tier-B copies (the privileged project and the narrow deploy-channel project) and verify them hash-equal.
    Canary through the deploy path (a `mode=redeploy` dispatch of `git-data-cutover.yml` is its own named command).
 4. **PR-B — drop the old id.** Remove the old id from the list, again with `[ack-deploy-policy]`, then delete the old token in Cloudflare.
+   Update `DEPLOY_TOKEN_UUID` in the script in the same PR: its test pins it as a member of the committed list.
 5. **Probe.** The old pair must now be denied at Access (HTTP 403) and the new pair must deploy.
 
 Standing hazards: never `-replace` or `destroy` the token, and never re-declare it; the deleted outputs may still sit in state after the
@@ -54,15 +157,15 @@ existing Terraform addresses; the sequence is in `cloudflare-account-migration.m
 [ADR-331](../../architecture/decisions/ADR-331-tunnel-and-access-gate-live-in-the-zone-owning-account.md). Ref #12937.
 
 **Deploy pair (minted outside Terraform).** The first mint on the Soleur account used
-`apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh`, with `CF_API_TOKEN_ACCESS_MINT` (Access: Service Tokens Edit only). That helper is first-mint-only:
-it refuses when a token of the same name exists and writes holders immediately, so it must NOT be used for later overlap rotations. Later rotations follow the
-two-PR procedure above: mint and capture the new pair without writing holders, admit its id, save the old pair, then write exactly the two surviving Tier-B copies below.
-The first-mint helper must never recreate the deleted `soleur/prd_terraform` or repository-level GitHub Actions copies.
+`apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh` in its default first-mint mode, with `CF_API_TOKEN_ACCESS_MINT` (Access: Service Tokens Edit only).
+First-mint mode refuses when a token of the same name exists and writes holders immediately. Later rotations use the same script's `--rotate-secret`
+mode (above), which writes only `CF_ACCESS_CLIENT_SECRET` to the two surviving Tier-B copies below. Neither mode may recreate the deleted
+`soleur/prd_terraform` or repository-level GitHub Actions copies.
 
 | Copy | Names | How it is checked |
 |---|---|---|
-| Doppler `soleur-infra-privileged/prd` | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | sha256 equal to the minted value (never printed) |
-| Doppler `soleur-deploy-channel/prd` | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | sha256 equal to the minted value (never printed) |
+| Doppler `soleur-infra-privileged/prd` | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | sha256 equal to the minted or rotated value (never printed) |
+| Doppler `soleur-deploy-channel/prd` | `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` | sha256 equal to the minted or rotated value (never printed) |
 
 **`registry_push` (Terraform-managed).** Rotate it by bumping `client_secret_version` on
 `cloudflare_zero_trust_access_service_token.registry_push` in a PR. The apply rotates the secret in place, and
@@ -79,13 +182,9 @@ the apply's CI-SSH sync step, which fails when this run creates the token but it
 
 ## Verification
 
-After any rotation method, trigger a test deploy:
-
-```bash
-gh workflow run web-platform-release.yml
-```
-
-Confirm the deploy step completes with HTTP 200 (not 403).
+After any rotation method, run the owner-named canary and probe of that procedure. For the deploy pair that is step 5 of the routine
+rotation: prove the new pair through the deploy path during the overlap, then prove the old pair is denied after the expiry. A workflow
+dispatch is a production action and runs only when the owner names that exact dispatch.
 
 ## Key Details
 

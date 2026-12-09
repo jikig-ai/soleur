@@ -1,31 +1,48 @@
 #!/usr/bin/env bash
-# cf-access-deploy-token-mint.sh: FIRST-MINT helper for the deploy webhook's Cloudflare Access service
-# token on the Soleur account. It is not an overlap-rotation tool: it refuses an existing same-name
-# token and writes the pair to the surviving Tier-B holders immediately (#12931, ADR-329, ADR-241 D10).
+# cf-access-deploy-token-mint.sh: operator helper for the deploy webhook's Cloudflare Access service
+# token on the Soleur account (#12931, ADR-329, ADR-241 D10). Two disjoint modes:
+#   * first mint (default): refuses an existing same-name token and writes the minted pair;
+#   * --rotate-secret: Cloudflare's native /rotate, which keeps the token id and client id and issues a
+#     new client secret. The routine rotation path (#9294); the two-PR id swap is the fallback for a NEW
+#     token id only.
 # #9294 de-shape: never write soleur/prd_terraform or repository-level GitHub Actions secrets.
-# Runbook: knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md, Phase 3 step 1.
+# Runbooks: cloudflare-account-migration.md Phase 3 step 1 (first mint);
+#           cloudflare-service-token-rotation.md (rotation, partial-write recovery, leaked token).
 #
 # Usage:
-#   cf-access-deploy-token-mint.sh           dry run: prove every read and list the holders; mints nothing
-#   cf-access-deploy-token-mint.sh --apply   mint, write, verify
+#   cf-access-deploy-token-mint.sh [--apply]
+#       first mint: dry run by default; --apply mints, writes, verifies.
+#   cf-access-deploy-token-mint.sh --rotate-secret --expires-at <RFC3339Z> [--apply]
+#       routine rotation: the previous secret stays accepted until <RFC3339Z> (1 hour to 30 days ahead).
+#   cf-access-deploy-token-mint.sh --rotate-secret --revoke-previous-now [--apply]
+#       leaked-secret rotation: the previous secret is revoked at once (the rotate body is empty), so
+#       deploys fail for the seconds until both holder writes land.
 #
-# Credentials, read from Doppler by this script and never taken from argv:
-#   soleur/prd_terraform CF_API_TOKEN_ACCESS_MINT (or its staged _NEXT; both present refuses). This is
-#     the only Cloudflare token it reads: CF_API_TOKEN must never be exported where this runs (CTO F8).
+# Cloudflare API credentials, read from Doppler by this script and never taken from argv:
+#   first mint: soleur/prd_terraform CF_API_TOKEN_ACCESS_MINT (or its staged _NEXT; both present refuses);
+#   rotation:   soleur-infra-privileged/prd CF_API_TOKEN_ACCESS_ROTATE (or its staged _NEXT; both refuses).
+#   CF_API_TOKEN must never be exported where this runs (CTO F8); the script refuses if it is.
 #
-# HOLDERS, written in this order, each name on stdin:
+# HOLDERS, written in this order, each value on stdin:
 #   1. soleur-infra-privileged/prd (the privileged source of truth);
 #   2. soleur-deploy-channel/prd (the narrow deploy-channel copy).
+# First mint writes CF_ACCESS_CLIENT_ID and CF_ACCESS_CLIENT_SECRET. Rotation first proves both holders
+# carry the same pair and that it matches the live Cloudflare token, then (apply only) probes each holder
+# with a same-value write, then rotates and writes only CF_ACCESS_CLIENT_SECRET.
+#
+# HAZARD (rotation). Cloudflare keeps one previous secret. A second rotation probably revokes the
+# original secret at once (unverified; see the runbook), so converge a partial write rather than
+# re-running whenever a holder already holds the new secret.
 #
 # VERIFICATION. Every Doppler write is read back and compared by sha256. The value is proven end to
-# end only by a real deploy-status call through Access (runbook Phase 3 step 5).
+# end only by a real deploy-status call through Access (the rotation runbook).
 #
-# PARTIAL FAILURE. The client secret exists only in this process, so the first failed write stops the
-# run and prints `verdict=partial token_id=<uuid> written=<...> failed=<...> not_attempted=<...>`.
-# Recovery: delete that token in Cloudflare and re-run (this script refuses while a token of the name
-# exists), which rewrites every holder.
+# PARTIAL FAILURE. The new secret exists only in this process, so the first failed write stops the run
+# and prints `verdict=partial ... written=<...> failed=<...> not_attempted=<...> cause=<...>` plus the
+# recovery for that cause. From the rotate POST to the last write, INT/TERM/HUP/QUIT are ignored: stop a
+# running rotation only with kill -9 from another terminal.
 #
-# Prints holder names, the token UUID and verdicts; never a client id, a secret or a credential.
+# Prints holder names, the token UUID, expiries and verdicts; never a client id, a secret or a credential.
 # Exit: 0 ok or dry run, 1 refused or partial, 2 usage, 78 xtrace.
 set -uo pipefail
 case "$-" in
@@ -37,18 +54,25 @@ readonly P="cf-access-deploy-token-mint"
 readonly ACCOUNT_ID="66d4f93f7397f196544e9fe84c3557c2"
 readonly TOKEN_NAME="github-actions-deploy"
 readonly TOKEN_DURATION="8760h"
+# Non-secret identity of the live deploy token; native rotation keeps it. The deploy-access test pins it
+# as a member of local.deploy_service_token_ids in tunnel.tf.
+readonly DEPLOY_TOKEN_UUID="1755f023-7f9b-456b-90ca-97ce27d3420e"
 readonly CF_TOKENS_URL="https://api.cloudflare.com/client/v4/accounts/${ACCOUNT_ID}/access/service_tokens"
 readonly PROJ="soleur"
 readonly TFC="prd_terraform"
 readonly PRIV_HOLDER="soleur-infra-privileged/prd"
 readonly DEPLOY_HOLDER="soleur-deploy-channel/prd"
 readonly NAMES=(CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET)
+readonly ROTATE_NAMES=(CF_ACCESS_CLIENT_SECRET)
 readonly UUID_RE='^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+readonly RFC3339Z_RE='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+readonly DOPPLER_TIMEOUT=60
 
-MINT_TOKEN="" MINTED_ID="" MINTED_SECRET=""
+MINT_TOKEN="" MINTED_ID="" MINTED_SECRET="" CURRENT_ID="" CURRENT_SECRET=""
 HTTP_RC=0 HTTP_CODE="" HTTP_BODY=""
 HOLDERS=()
 TOKEN_UUID=""
+ACTION=mint MODE=dry EXPIRES_AT="" REVOKE_NOW=0 PROBE=0
 
 refuse() { # <reason> <message> [<extra fields>]
   printf '%s verdict=refuse reason=%s%s\n' "$P" "$1" "${3:+ $3}"
@@ -56,6 +80,12 @@ refuse() { # <reason> <message> [<extra fields>]
   exit 1
 }
 csv() { local IFS=,; printf '%s' "$*"; }
+usage() {
+  printf 'usage: %s [--apply]\n' "${0##*/}" >&2
+  printf '       %s --rotate-secret --expires-at <RFC3339Z> [--apply]\n' "${0##*/}" >&2
+  printf '       %s --rotate-secret --revoke-previous-now [--apply]\n' "${0##*/}" >&2
+  exit 2
+}
 
 SELF="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)" || refuse setup "cannot resolve the script directory"
 # shellcheck source=/dev/null
@@ -64,7 +94,7 @@ DOPPLER_READ="$SELF/../../../../scripts/lib/doppler-read.sh"
 [[ -f "$DOPPLER_READ" ]] || refuse setup "cannot find scripts/lib/doppler-read.sh"
 
 cleanup() {
-  MINT_TOKEN="" MINTED_ID="" MINTED_SECRET="" HTTP_BODY=""
+  MINT_TOKEN="" MINTED_ID="" MINTED_SECRET="" CURRENT_ID="" CURRENT_SECRET="" HTTP_BODY=""
 }
 
 # http <token-variable-name> <method> <url> [<json body>]: sets HTTP_RC, HTTP_CODE, HTTP_BODY.
@@ -84,19 +114,22 @@ http_ok() { [[ "$HTTP_RC" -eq 0 && "$HTTP_CODE" =~ ^20[01]$ ]]; }
 names_of() {
   local raw
   raw="$(doppler secrets --only-names --json -p "$1" -c "$2" 2>/dev/null)" || return 1
-  jq -r 'if type == "object" and (keys | all(test("^[A-Z0-9_]+$"))) then keys[] else error("shape") end' <<<"$raw" 2>/dev/null
+  printf '%s' "$raw" | jq -r 'if type == "object" and (keys | all(test("^[A-Z0-9_]+$"))) then keys[] else error("shape") end' 2>/dev/null
 }
 in_names() { grep -qxF -- "$1" <<<"$2"; }
 discover_holders() {
   # Exactly the two surviving Tier-B holders. This is deliberately NOT inventory-driven:
   # discovering and rewriting every legacy copy was the pre-deletion shape. A copy in
   # soleur/prd_terraform or a repository-level GitHub secret must stay absent after #9294.
-  TF_NAMES="$(names_of "$PROJ" "$TFC")" \
-    || refuse holders-unreadable "the names listing of ${PROJ}/${TFC} is unreadable, so the mint token cannot be resolved; nothing was minted." "holder=${PROJ}/${TFC}"
-  names_of "${PRIV_HOLDER%%/*}" "${PRIV_HOLDER#*/}" >/dev/null \
-    || refuse holders-unreadable "the names listing of ${PRIV_HOLDER} is unreadable; nothing was minted." "holder=${PRIV_HOLDER}"
+  # Rotation never reads soleur/prd_terraform: its token lives in the privileged holder.
+  if [[ "$ACTION" == mint ]]; then
+    TF_NAMES="$(names_of "$PROJ" "$TFC")" \
+      || refuse holders-unreadable "the names listing of ${PROJ}/${TFC} is unreadable, so the mint token cannot be resolved; nothing was minted." "holder=${PROJ}/${TFC}"
+  fi
+  PRIV_NAMES="$(names_of "${PRIV_HOLDER%%/*}" "${PRIV_HOLDER#*/}")" \
+    || refuse holders-unreadable "the names listing of ${PRIV_HOLDER} is unreadable; nothing was minted or rotated." "holder=${PRIV_HOLDER}"
   names_of "${DEPLOY_HOLDER%%/*}" "${DEPLOY_HOLDER#*/}" >/dev/null \
-    || refuse holders-unreadable "the names listing of ${DEPLOY_HOLDER} is unreadable; nothing was minted." "holder=${DEPLOY_HOLDER}"
+    || refuse holders-unreadable "the names listing of ${DEPLOY_HOLDER} is unreadable; nothing was minted or rotated." "holder=${DEPLOY_HOLDER}"
   HOLDERS=("$PRIV_HOLDER" "$DEPLOY_HOLDER")
 }
 
@@ -113,21 +146,34 @@ read_mint_token() {
   bc_ok_var MINT_TOKEN || refuse mint-token-missing "${key} is unreadable or malformed; nothing was minted."
 }
 
+read_rotate_token() {
+  local k=CF_API_TOKEN_ACCESS_ROTATE key
+  if in_names "$k" "$PRIV_NAMES" && in_names "${k}_NEXT" "$PRIV_NAMES"; then
+    refuse rotate-token-ambiguous "both ${k} and ${k}_NEXT exist in ${PRIV_HOLDER}; delete the stale one. Nothing was rotated."
+  elif in_names "$k" "$PRIV_NAMES"; then key="$k"
+  elif in_names "${k}_NEXT" "$PRIV_NAMES"; then key="${k}_NEXT"
+  else refuse rotate-token-missing "${k} is not in ${PRIV_HOLDER}; stage a short-lived Access Service Tokens Edit token first (runbook). Nothing was rotated."
+  fi
+  # shellcheck disable=SC2034 # read by NAME through bc_curl
+  MINT_TOKEN="$(bash "$DOPPLER_READ" get "${PRIV_HOLDER%%/*}" "${PRIV_HOLDER#*/}" "$key" 2>/dev/null)" || MINT_TOKEN=""
+  bc_ok_var MINT_TOKEN || refuse rotate-token-missing "${key} is unreadable or malformed; nothing was rotated."
+}
+
 check_no_existing_token() {
   local verdict
   http MINT_TOKEN GET "${CF_TOKENS_URL}?per_page=100"
   http_ok || refuse token-list-unreadable "the mint token could not list service tokens (http=${HTTP_CODE:0:3} e=${HTTP_RC}); nothing was minted."
-  verdict="$(jq -r --arg n "$TOKEN_NAME" '
+  verdict="$(printf '%s' "$HTTP_BODY" | jq -r --arg n "$TOKEN_NAME" '
     if (.success != true) or ((.result | type) != "array") then "unreadable"
     elif (.result_info.total_count // (.result | length)) > (.result | length) then "truncated"
-    else ([.result[] | select(.name == $n) | .id] | if length > 0 then "exists " + (.[0] | tostring) else "none" end) end' <<<"$HTTP_BODY" 2>/dev/null)" || verdict=unreadable
+    else ([.result[] | select(.name == $n) | .id] | if length > 0 then "exists " + (.[0] | tostring) else "none" end) end' 2>/dev/null)" || verdict=unreadable
   case "$verdict" in
     none) ;;
     truncated) refuse token-list-truncated "the service-token list did not fit one page, so an existing ${TOKEN_NAME} cannot be ruled out; nothing was minted." ;;
     "exists "*)
       local id="${verdict#exists }"
       [[ "$id" =~ $UUID_RE ]] || id=unknown
-      refuse token-exists "a service token named ${TOKEN_NAME} already exists. Its secret cannot be read again: delete it in Cloudflare to re-mint. Nothing was minted." "id=$id" ;;
+      refuse token-exists "a service token named ${TOKEN_NAME} already exists. Use --rotate-secret to issue a new secret for it; delete it in Cloudflare only to re-mint under a new token id. Nothing was minted." "id=$id" ;;
     *) refuse token-list-unreadable "the service-token list is not readable; nothing was minted." ;;
   esac
 }
@@ -137,83 +183,276 @@ mint_service_token() {
   body="$(jq -nc --arg n "$TOKEN_NAME" --arg d "$TOKEN_DURATION" '{name:$n,duration:$d}')"
   http MINT_TOKEN POST "$CF_TOKENS_URL" "$body"
   http_ok || refuse mint-failed "the service-token create failed (http=${HTTP_CODE:0:3} e=${HTTP_RC}). Check the dashboard for a ${TOKEN_NAME} token before re-running; nothing was written."
-  TOKEN_UUID="$(jq -r 'if .success == true then (.result.id // "") else "" end | tostring' <<<"$HTTP_BODY" 2>/dev/null)" || TOKEN_UUID=""
+  TOKEN_UUID="$(printf '%s' "$HTTP_BODY" | jq -r 'if .success == true then (.result.id // "") else "" end | tostring' 2>/dev/null)" || TOKEN_UUID=""
   [[ "$TOKEN_UUID" =~ $UUID_RE ]] || {
     TOKEN_UUID=""
     refuse mint-response-invalid "the create answered without a usable token id. A token may exist: read the dashboard for ${TOKEN_NAME}. Nothing was written."
   }
-  MINTED_ID="$(jq -r '.result.client_id // empty' <<<"$HTTP_BODY" 2>/dev/null)" || MINTED_ID=""
-  MINTED_SECRET="$(jq -r '.result.client_secret // empty' <<<"$HTTP_BODY" 2>/dev/null)" || MINTED_SECRET=""
+  MINTED_ID="$(printf '%s' "$HTTP_BODY" | jq -r '.result.client_id // empty' 2>/dev/null)" || MINTED_ID=""
+  MINTED_SECRET="$(printf '%s' "$HTTP_BODY" | jq -r '.result.client_secret // empty' 2>/dev/null)" || MINTED_SECRET=""
   local minted_name
-  minted_name="$(jq -r '.result.name // empty' <<<"$HTTP_BODY" 2>/dev/null)" || minted_name=""
+  minted_name="$(printf '%s' "$HTTP_BODY" | jq -r '.result.name // empty' 2>/dev/null)" || minted_name=""
   HTTP_BODY=""
   if ! bc_ok_var MINTED_ID || ! bc_ok_var MINTED_SECRET || [[ "$minted_name" != "$TOKEN_NAME" ]]; then
     refuse mint-response-invalid "the create answered without a usable client id or secret. Delete token ${TOKEN_UUID} in Cloudflare and re-run. Nothing was written." "token_id=$TOKEN_UUID"
   fi
 }
 
-value_of() { case "$1" in CF_ACCESS_CLIENT_ID) printf '%s' "$MINTED_ID" ;; *) printf '%s' "$MINTED_SECRET" ;; esac; }
+# ---- rotation ----------------------------------------------------------------------------------
+gnu_date_ok() { [[ "$(date -u -d @0 +%s 2>/dev/null)" == 0 ]]; }
+
+validate_expiry() {
+  [[ "$EXPIRES_AT" =~ $RFC3339Z_RE ]] || refuse expiry-invalid "--expires-at must be a UTC RFC3339 timestamp like 2027-01-15T09:00:00Z; nothing was rotated."
+  local now exp back delta
+  now="$(date -u +%s)"
+  exp="$(date -u -d "$EXPIRES_AT" +%s 2>/dev/null)" || refuse expiry-invalid "--expires-at is not a real UTC timestamp; nothing was rotated."
+  back="$(date -u -d "@$exp" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || back=""
+  [[ "$back" == "$EXPIRES_AT" ]] || refuse expiry-invalid "--expires-at does not name itself (it reads back as '${back}'); nothing was rotated."
+  delta=$((exp - now))
+  # The script's policy mirrors the dashboard's overlap window: one hour to thirty days. A typo must not
+  # consume the one-shot rotate response.
+  ((delta >= 3600)) || refuse expiry-too-soon "--expires-at must be at least one hour ahead so the old secret stays usable during rollout; for a leaked secret use --revoke-previous-now. Nothing was rotated."
+  ((delta <= 2592000)) || refuse expiry-too-late "--expires-at must be at most thirty days ahead; nothing was rotated."
+}
+
+read_pair() { # <project/config>: prints "<id>\n<secret>" or rc 1. Never log the output.
+  local p="${1%%/*}" c="${1#*/}" id secret
+  id="$(timeout -s KILL "$DOPPLER_TIMEOUT" doppler secrets get CF_ACCESS_CLIENT_ID --plain --raw -p "$p" -c "$c" 2>/dev/null)" || return 1
+  secret="$(timeout -s KILL "$DOPPLER_TIMEOUT" doppler secrets get CF_ACCESS_CLIENT_SECRET --plain --raw -p "$p" -c "$c" 2>/dev/null)" || return 1
+  [[ -n "$id" && -n "$secret" && "$id" != *$'\n'* && "$secret" != *$'\n'* ]] || return 1
+  printf '%s\n%s\n' "$id" "$secret"
+}
+
+read_current_pair() {
+  local first="" second=""
+  first="$(read_pair "$PRIV_HOLDER")" || refuse current-pair-unreadable "the current pair in ${PRIV_HOLDER} is unreadable or malformed; nothing was rotated." "holder=${PRIV_HOLDER}"
+  second="$(read_pair "$DEPLOY_HOLDER")" || refuse current-pair-unreadable "the current pair in ${DEPLOY_HOLDER} is unreadable or malformed; nothing was rotated." "holder=${DEPLOY_HOLDER}"
+  if [[ "$first" != "$second" ]]; then
+    first="" second=""
+    refuse current-pair-skewed "the two holders do not carry the same pair; converge them first (runbook copy recipe). Nothing was rotated."
+  fi
+  CURRENT_ID="${first%%$'\n'*}"
+  CURRENT_SECRET="${first#*$'\n'}"
+  first="" second=""
+  bc_ok_var CURRENT_ID || refuse current-pair-unreadable "the current client id is not a usable header value; nothing was rotated."
+  bc_ok_var CURRENT_SECRET || refuse current-pair-unreadable "the current client secret is not a usable header value; nothing was rotated."
+}
+
+check_rotate_target() {
+  http MINT_TOKEN GET "$CF_TOKENS_URL/$DEPLOY_TOKEN_UUID"
+  http_ok || refuse token-read-unreadable "the rotation token could not read the deploy service token (http=${HTTP_CODE:0:3} e=${HTTP_RC}); nothing was rotated." "token_id=$DEPLOY_TOKEN_UUID"
+  # The client id reaches jq through a per-command environment prefix, never argv.
+  if ! printf '%s' "$HTTP_BODY" | CID="$CURRENT_ID" jq -e --arg id "$DEPLOY_TOKEN_UUID" --arg n "$TOKEN_NAME" '
+      .success == true and .result.id == $id and .result.name == $n and
+      (.result.enabled != false) and .result.client_id == $ENV.CID' >/dev/null 2>&1; then
+    HTTP_BODY=""
+    refuse token-target-mismatch "the Cloudflare token is missing, disabled, renamed, or its client id differs from the holders; nothing was rotated." "token_id=$DEPLOY_TOKEN_UUID"
+  fi
+  HTTP_BODY=""
+  TOKEN_UUID="$DEPLOY_TOKEN_UUID"
+}
+
+banner() {
+  if ((REVOKE_NOW)); then
+    printf '%s hazard=revoke-previous-now note=the-previous-secret-is-revoked-at-the-POST;deploys-fail-until-both-writes-land\n' "$P"
+  else
+    printf '%s hazard=one-previous-secret note=cloudflare-keeps-one-previous-secret;a-second-rotation-probably-revokes-the-original-at-once;converge-a-partial-write-instead-of-re-running\n' "$P"
+  fi
+}
+
+# probe_holders: apply only, before the POST. A same-value write with digest readback proves each holder
+# accepts a write before the one-shot rotate response exists.
+probe_holders() {
+  local h other
+  PROBE=1
+  for h in "${HOLDERS[@]}"; do
+    if ! write_doppler "$h" CF_ACCESS_CLIENT_SECRET; then
+      other="$DEPLOY_HOLDER"; [[ "$h" == "$DEPLOY_HOLDER" ]] && other="$PRIV_HOLDER"
+      if [[ "$WRITE_CAUSE" == write-refused ]]; then
+        refuse write-probe-failed "the same-value probe write to ${h} failed, so nothing was rotated; fix write access and re-run." "holder=$h cause=$WRITE_CAUSE"
+      fi
+      refuse write-probe-failed "the same-value probe write to ${h} did not verify (${WRITE_CAUSE}); nothing was rotated, but ${h} may now hold a wrong value: restore it from ${other} through the runbook's no-print copy recipe, then re-run." "holder=$h cause=$WRITE_CAUSE"
+    fi
+    printf '%s probe=ok holder=%s name=CF_ACCESS_CLIENT_SECRET\n' "$P" "$h"
+  done
+  PROBE=0
+}
+
+post_refuse() { # <reason> <what went wrong>
+  local tail
+  if ((REVOKE_NOW)); then tail="the original secret may already be revoked, so re-run the same command now."
+  else tail="the original secret stays accepted until ${EXPIRES_AT} if a rotation occurred; see the runbook's partial-write section before re-running."
+  fi
+  refuse "$1" "$2; a rotation may have occurred, and the new secret was not stored. Nothing was written to the holders; ${tail}" "token_id=$DEPLOY_TOKEN_UUID"
+}
+
+rotate_service_token() {
+  local body ok
+  if ((REVOKE_NOW)); then body='{}'
+  else body="$(jq -nc --arg e "$EXPIRES_AT" '{previous_client_secret_expires_at:$e}')"
+  fi
+  http MINT_TOKEN POST "$CF_TOKENS_URL/$DEPLOY_TOKEN_UUID/rotate" "$body"
+  if ! http_ok; then HTTP_BODY=""; post_refuse rotate-failed "the rotate call failed (http=${HTTP_CODE:0:3} e=${HTTP_RC})"; fi
+  ok="$(printf '%s' "$HTTP_BODY" | CID="$CURRENT_ID" jq -r --arg id "$DEPLOY_TOKEN_UUID" --arg n "$TOKEN_NAME" '
+      .success == true and .result.id == $id and .result.name == $n and .result.client_id == $ENV.CID' 2>/dev/null)" || ok=false
+  MINTED_SECRET="$(printf '%s' "$HTTP_BODY" | jq -r '.result.client_secret // empty' 2>/dev/null)" || MINTED_SECRET=""
+  HTTP_BODY=""
+  if [[ "$ok" != true ]]; then MINTED_SECRET=""; post_refuse rotate-response-invalid "the rotate response did not describe the unchanged deploy token"; fi
+  [[ -n "$MINTED_SECRET" ]] || post_refuse rotate-response-invalid "the rotate response carried no secret"
+  if [[ "$MINTED_SECRET" == *[[:cntrl:]]* ]]; then
+    MINTED_SECRET=""
+    refuse rotate-response-invalid "the rotate response carried a multi-line or control-character secret: the rotation occurred; the new secret was not stored. Follow the runbook's partial-write section." "token_id=$DEPLOY_TOKEN_UUID"
+  fi
+  if [[ "$MINTED_SECRET" == "$CURRENT_SECRET" ]]; then
+    MINTED_SECRET=""
+    post_refuse rotate-response-invalid "Cloudflare returned the existing secret (a vacuous rotation)"
+  fi
+  MINTED_ID="$CURRENT_ID"
+}
+
+value_of() { # PROBE=1 selects the current secret (the same-value write probe)
+  if ((PROBE)); then printf '%s' "$CURRENT_SECRET"; return; fi
+  case "$1" in CF_ACCESS_CLIENT_ID) printf '%s' "$MINTED_ID" ;; *) printf '%s' "$MINTED_SECRET" ;; esac
+}
 
 WRITE_CAUSE=""
-write_doppler() { # <project/config> <name>
+write_doppler() { # <project/config> <name>: rc 0 on a verified write; prints nothing
   local p="${1%%/*}" c="${1#*/}" want got
   WRITE_CAUSE=write-refused
   # 2>&1 too: Doppler prints the config table (#7133). --no-interactive: no confirmation prompt.
-  value_of "$2" | doppler secrets set "$2" --silent --no-interactive -p "$p" -c "$c" >/dev/null 2>&1 || return 1
+  value_of "$2" | timeout -s KILL "$DOPPLER_TIMEOUT" doppler secrets set "$2" --silent --no-interactive -p "$p" -c "$c" >/dev/null 2>&1 || return 1
   want="$(value_of "$2" | sha256sum | cut -d' ' -f1)"
   # Keep this read literal: the trio census must see the operator rotation helper's
   # read shape instead of hiding it behind scripts/lib/doppler-read.sh.
   local readback=""
-  readback="$(doppler secrets get "$2" --plain --raw -p "$p" -c "$c" 2>/dev/null)" || { WRITE_CAUSE=readback-failed; return 1; }
+  readback="$(timeout -s KILL "$DOPPLER_TIMEOUT" doppler secrets get "$2" --plain --raw -p "$p" -c "$c" 2>/dev/null)" || { WRITE_CAUSE=readback-failed; return 1; }
   [[ -n "$readback" ]] || { WRITE_CAUSE=readback-failed; return 1; }
   got="$(printf '%s' "$readback" | sha256sum | cut -d' ' -f1)"
   readback=""
   [[ "$want" == "$got" ]] || { WRITE_CAUSE=digest-mismatch; return 1; }
-  printf '%s wrote holder=%s name=%s verify=digest\n' "$P" "$1" "$2"
 }
+# rotate_recovery <index of the failed target>: the recovery text, keyed on the cause and on whether a
+# holder already holds the new secret.
+rotate_recovery() {
+  local deadline
+  if ((REVOKE_NOW)); then deadline="the original secret is already revoked, so deploys fail until both holders hold the new one"
+  else deadline="the original secret is still accepted until ${EXPIRES_AT}"
+  fi
+  if (($1 > 0)); then
+    printf '%s holds the new secret: converge the failed holder from the written one with the runbook copy recipe (holder 1 to holder 2), then compare; %s.' "$PRIV_HOLDER" "$deadline"
+    return
+  fi
+  case "$WRITE_CAUSE" in
+    readback-failed) printf '%s probably holds the new secret but did not read back: compare the holders by digest, canary its pair, then converge holder 2 from holder 1 with the runbook copy recipe; %s.' "$PRIV_HOLDER" "$deadline" ;;
+    digest-mismatch) printf '%s holds a wrong value: restore it from %s with the runbook copy recipe (holder 2 to holder 1), then re-run the same command; %s.' "$PRIV_HOLDER" "$DEPLOY_HOLDER" "$deadline" ;;
+    *) printf 'nothing holds the new secret, so the new secret is probably lost; %s. Re-run the same command when no deploy is in flight (runbook hazard: a second rotation probably revokes the original secret at once).' "$deadline" ;;
+  esac
+}
+
 write_all() {
-  local i t h n rc
-  local -a targets=() written=()
-  for h in "${HOLDERS[@]}"; do for n in "${NAMES[@]}"; do targets+=("$h:$n"); done; done
+  local i t h n rc recovery
+  local -a targets=() written=() names=()
+  if [[ "$ACTION" == rotate ]]; then names=("${ROTATE_NAMES[@]}"); else names=("${NAMES[@]}"); fi
+  for h in "${HOLDERS[@]}"; do for n in "${names[@]}"; do targets+=("$h:$n"); done; done
   for ((i = 0; i < ${#targets[@]}; i++)); do
     t="${targets[$i]}"; n="${t##*:}"; h="${t%:*}"
     rc=0
     write_doppler "$h" "$n" || rc=1
     if [[ "$rc" -ne 0 ]]; then
-      printf '%s verdict=partial token_id=%s written=%s failed=%s not_attempted=%s cause=%s\n' "$P" "$TOKEN_UUID" \
-        "$(csv ${written[@]+"${written[@]}"})" "$t" "$(csv "${targets[@]:i+1}")" "$WRITE_CAUSE"
-      printf '::error title=%s::the write to %s failed (%s). The holders in written= hold the new pair. Recovery: delete token %s in Cloudflare and re-run, which rewrites every holder.\n' \
-        "$P" "$t" "$WRITE_CAUSE" "$TOKEN_UUID"
+      if [[ "$ACTION" == rotate ]]; then
+        printf '%s verdict=partial action=rotate-secret token_id=%s written=%s failed=%s not_attempted=%s cause=%s\n' "$P" "$TOKEN_UUID" \
+          "$(csv ${written[@]+"${written[@]}"})" "$t" "$(csv "${targets[@]:i+1}")" "$WRITE_CAUSE"
+        recovery="$(rotate_recovery "$i")"
+      else
+        printf '%s verdict=partial token_id=%s written=%s failed=%s not_attempted=%s cause=%s\n' "$P" "$TOKEN_UUID" \
+          "$(csv ${written[@]+"${written[@]}"})" "$t" "$(csv "${targets[@]:i+1}")" "$WRITE_CAUSE"
+        recovery="The holders in written= hold the new pair. Recovery: delete token ${TOKEN_UUID} in Cloudflare and re-run, which rewrites every holder."
+      fi
+      printf '::error title=%s::the write to %s failed (%s). %s\n' "$P" "$t" "$WRITE_CAUSE" "$recovery"
       exit 1
     fi
+    printf '%s wrote holder=%s name=%s verify=digest\n' "$P" "$h" "$n"
     written+=("$t")
   done
-  printf '%s verdict=ok token_id=%s written=%s\n' "$P" "$TOKEN_UUID" "${#written[@]}"
+  if [[ "$ACTION" == rotate ]]; then
+    printf '%s verdict=ok action=rotate-secret token_id=%s written=%s expires_at=%s\n' "$P" "$TOKEN_UUID" "${#written[@]}" "$(expiry_label)"
+    bc_ok_var MINTED_SECRET || printf '%s warn=secret-not-header-safe note=the-new-secret-is-stored-but-is-not-a-plain-header-value;canary-it-before-the-expiry\n' "$P"
+  else
+    printf '%s verdict=ok token_id=%s written=%s\n' "$P" "$TOKEN_UUID" "${#written[@]}"
+  fi
+}
+
+expiry_label() { if ((REVOKE_NOW)); then printf now; else printf '%s' "$EXPIRES_AT"; fi; }
+
+parse_args() {
+  local seen_apply=0 seen_rotate=0 seen_expiry=0 seen_now=0
+  while (($#)); do
+    case "$1" in
+      --apply) seen_apply=$((seen_apply + 1)) ;;
+      --rotate-secret) seen_rotate=$((seen_rotate + 1)) ;;
+      --revoke-previous-now) seen_now=$((seen_now + 1)) ;;
+      --expires-at)
+        shift
+        (($#)) || usage
+        EXPIRES_AT="$1"; seen_expiry=$((seen_expiry + 1)) ;;
+      --expires-at=*) EXPIRES_AT="${1#--expires-at=}"; seen_expiry=$((seen_expiry + 1)) ;;
+      *) usage ;;
+    esac
+    shift
+  done
+  ((seen_apply <= 1 && seen_rotate <= 1 && seen_expiry <= 1 && seen_now <= 1)) || usage
+  if ((seen_rotate)); then
+    # Exactly one of --expires-at and --revoke-previous-now.
+    ((seen_expiry + seen_now == 1)) || usage
+    ACTION=rotate REVOKE_NOW="$seen_now"
+  elif ((seen_expiry || seen_now)); then
+    usage
+  fi
+  if ((seen_apply)); then MODE=apply; fi
 }
 
 main() {
-  local mode=dry h
-  case "$#:${1:-}" in
-    0:) ;;
-    1:--apply) mode=apply ;;
-    *) printf 'usage: %s [--apply]\n' "${0##*/}" >&2; exit 2 ;;
-  esac
-  local c
-  for c in doppler jq curl sha256sum; do
-    command -v "$c" >/dev/null 2>&1 || refuse missing-tool "$c is required; nothing was minted."
+  parse_args "$@"
+  local c h
+  for c in doppler jq curl sha256sum date timeout; do
+    command -v "$c" >/dev/null 2>&1 || refuse missing-tool "$c is required; nothing was minted or rotated."
   done
+  [[ -z "${CF_API_TOKEN:-}" ]] || refuse ambient-token-present "CF_API_TOKEN must not be exported where this runs; unset it so only the named Doppler token is used. Nothing was minted or rotated."
+  if [[ "$ACTION" == rotate ]]; then
+    gnu_date_ok || refuse missing-gnu-date "this date has no GNU -d, so --expires-at cannot be checked; run on a host with GNU coreutils. Nothing was rotated."
+    ((REVOKE_NOW)) || validate_expiry
+  fi
   trap cleanup EXIT
   discover_holders
-  read_mint_token
-  check_no_existing_token
-  if [[ "$mode" == dry ]]; then
-    for h in "${HOLDERS[@]}"; do printf '%s would-write holder=%s names=%s\n' "$P" "$h" "$(csv "${NAMES[@]}")"; done
-    printf '%s verdict=dry-run holders=%s\n' "$P" "${#HOLDERS[@]}"
+  if [[ "$ACTION" == mint ]]; then
+    read_mint_token
+    check_no_existing_token
+    if [[ "$MODE" == dry ]]; then
+      for h in "${HOLDERS[@]}"; do printf '%s would-write action=first-mint holder=%s names=%s\n' "$P" "$h" "$(csv "${NAMES[@]}")"; done
+      printf '%s verdict=dry-run action=first-mint holders=%s\n' "$P" "${#HOLDERS[@]}"
+      return 0
+    fi
+    # Both holder listings and the mint token were proven BEFORE the mint: a token minted and then
+    # unwritable is a secret that exists nowhere.
+    mint_service_token
+    write_all
     return 0
   fi
-  # Both holder listings and the mint token were proven BEFORE the mint: a token minted and then
-  # unwritable is a secret that exists nowhere.
-  mint_service_token
+
+  banner
+  read_rotate_token
+  read_current_pair
+  check_rotate_target
+  if [[ "$MODE" == dry ]]; then
+    for h in "${HOLDERS[@]}"; do printf '%s would-write action=rotate-secret holder=%s names=%s\n' "$P" "$h" "$(csv "${ROTATE_NAMES[@]}")"; done
+    printf '%s verdict=dry-run action=rotate-secret token_id=%s expires_at=%s holders=%s\n' "$P" "$DEPLOY_TOKEN_UUID" "$(expiry_label)" "${#HOLDERS[@]}"
+    return 0
+  fi
+  probe_holders
+  # From here the new secret exists only in this process: a signal must not discard it. Doppler calls
+  # inherit the ignore, so each runs under timeout -s KILL; stop a running rotation only with kill -9.
+  trap '' INT TERM HUP QUIT
+  rotate_service_token
   write_all
 }
 
