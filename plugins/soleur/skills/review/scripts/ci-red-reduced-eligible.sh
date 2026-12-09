@@ -290,7 +290,7 @@ done
 
 # ── the CI-Red-Fix trailer (parsed once; checked after test-file-changed) ─────────
 TRAILER_OK=1
-T_CHECK=""; T_TEST=""; T_ROW=""; T_TOKEN=""; T_PASS=""
+T_CHECK=""; T_TEST=""; T_ROW=""; T_TOK=""; T_PASS=""
 TVAL="$(git log -1 --format='%(trailers:key=CI-Red-Fix,valueonly)' "$F")" || git_error "trailers of ${F}"
 TLINES=()
 while IFS= read -r _l; do [[ -n "$_l" ]] && TLINES+=("$_l"); done <<<"$TVAL"
@@ -305,12 +305,12 @@ else
       check)      [[ -z "$T_CHECK" ]] && T_CHECK="$_v" || TRAILER_OK=0 ;;
       test)       [[ -z "$T_TEST"  ]] && T_TEST="$_v"  || TRAILER_OK=0 ;;
       row)        [[ -z "$T_ROW"   ]] && T_ROW="$_v"   || TRAILER_OK=0 ;;
-      token)      [[ -z "$T_TOKEN" ]] && T_TOKEN="$_v" || TRAILER_OK=0 ;;
+      token)      [[ -z "$T_TOK" ]] && T_TOK="$_v" || TRAILER_OK=0 ;;
       local-pass) [[ -z "$T_PASS"  ]] && T_PASS="$_v"  || TRAILER_OK=0 ;;
       *)          TRAILER_OK=0 ;;
     esac
   done
-  [[ -n "$T_CHECK" && -n "$T_TEST" && -n "$T_ROW" && -n "$T_TOKEN" && -n "$T_PASS" ]] || TRAILER_OK=0
+  [[ -n "$T_CHECK" && -n "$T_TEST" && -n "$T_ROW" && -n "$T_TOK" && -n "$T_PASS" ]] || TRAILER_OK=0
 fi
 
 # ── test-file-changed: the named test is byte-identical across anchor..F (A2) ─────
@@ -329,7 +329,7 @@ FTREE="$(git rev-parse "${F}^{tree}")" || git_error "tree of ${F}"
 [[ "$T_PASS" == "$FTREE" ]] || ineligible trailer
 if ! git cat-file -e "${F}:${T_TEST}" 2>/dev/null; then ineligible trailer; fi
 git cat-file -p "${F}:${T_TEST}" >"$TMPD/testfile" || git_error "read ${T_TEST} at ${F}"
-grep -qF -- "$T_TOKEN" "$TMPD/testfile"; _rc=$?
+grep -qF -- "$T_TOK" "$TMPD/testfile"; _rc=$?
 case "$_rc" in
   0) ;;
   1) ineligible trailer ;;
