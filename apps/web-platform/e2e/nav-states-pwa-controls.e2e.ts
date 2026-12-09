@@ -29,6 +29,26 @@ const MOCK_ACTIVE_REPO = {
   fellBackToSolo: false,
 };
 
+const STATIC_JSON_ROUTES: ReadonlyArray<readonly [string, unknown]> = [
+  ["**/rest/v1/rpc/list_conversations_enriched*", []],
+  ["**/rest/v1/conversations*", []],
+  ["**/rest/v1/messages*", []],
+  ["**/api/admin/check", { isAdmin: false }],
+  ["**/api/inbox/**", { items: [] }],
+  ["**/api/workspace/active-repo", MOCK_ACTIVE_REPO],
+  ["**/api/workspace/list-memberships", { memberships: [MOCK_MEMBERSHIP] }],
+  ["**/api/workspace/pending-invites", { invites: [] }],
+  ["**/api/byok/**", { hasKey: true, status: "ok" }],
+  [
+    "**/api/dashboard/foundation-status*",
+    { paths: { "overview/vision.md": { exists: true, size: 1000 } } },
+  ],
+  ["**/api/kb/**", { tree: [], entries: [] }],
+  ["**/api/workstream/issues*", { issues: [] }],
+  ["**/api/releases*", { releases: [] }],
+  ["**/api/team-names*", { names: {} }],
+];
+
 interface Box {
   x: number;
   y: number;
@@ -51,129 +71,27 @@ async function setupDashboardMocks(page: Page): Promise<void> {
 
   await page.route("**/rest/v1/users*", async (route) => {
     const select = new URL(route.request().url()).searchParams.get("select") ?? "";
-    if (select.includes("repo_url")) {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ repo_url: "https://github.com/acme/repo" }),
-      });
-      return;
-    }
-    if (select.includes("subscription_status")) {
-      await route.fulfill({
-        status: 200,
-        contentType: "application/json",
-        body: JSON.stringify({ subscription_status: null }),
-      });
-      return;
-    }
+    const payload = select.includes("repo_url")
+      ? { repo_url: "https://github.com/acme/repo" }
+      : select.includes("subscription_status")
+        ? { subscription_status: null }
+        : {};
     await route.fulfill({
       status: 200,
       contentType: "application/json",
-      body: JSON.stringify({}),
+      body: JSON.stringify(payload),
     });
   });
 
-  await page.route("**/rest/v1/rpc/list_conversations_enriched*", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify([]),
-    }),
-  );
-  await page.route("**/rest/v1/conversations*", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify([]),
-    }),
-  );
-  await page.route("**/rest/v1/messages*", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify([]),
-    }),
-  );
-  await page.route("**/api/admin/check", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ isAdmin: false }),
-    }),
-  );
-  await page.route("**/api/inbox/**", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ items: [] }),
-    }),
-  );
-  await page.route("**/api/workspace/active-repo", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify(MOCK_ACTIVE_REPO),
-    }),
-  );
-  await page.route("**/api/workspace/list-memberships", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ memberships: [MOCK_MEMBERSHIP] }),
-    }),
-  );
-  await page.route("**/api/workspace/pending-invites", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ invites: [] }),
-    }),
-  );
-  await page.route("**/api/byok/**", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ hasKey: true, status: "ok" }),
-    }),
-  );
-  await page.route("**/api/dashboard/foundation-status*", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({
-        paths: { "overview/vision.md": { exists: true, size: 1000 } },
+  for (const [pattern, payload] of STATIC_JSON_ROUTES) {
+    await page.route(pattern, (route) =>
+      route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify(payload),
       }),
-    }),
-  );
-  await page.route("**/api/kb/**", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ tree: [], entries: [] }),
-    }),
-  );
-  await page.route("**/api/workstream/issues*", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ issues: [] }),
-    }),
-  );
-  await page.route("**/api/releases*", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ releases: [] }),
-    }),
-  );
-  await page.route("**/api/team-names*", (route) =>
-    route.fulfill({
-      status: 200,
-      contentType: "application/json",
-      body: JSON.stringify({ names: {} }),
-    }),
-  );
+    );
+  }
 }
 
 async function gotoOrSkip(page: Page, path: string): Promise<void> {
@@ -181,7 +99,7 @@ async function gotoOrSkip(page: Page, path: string): Promise<void> {
   let lastErr: unknown;
   for (let attempt = 0; attempt < 4; attempt++) {
     try {
-      res = await page.goto(path, { waitUntil: "domcontentloaded", timeout: 30_000 });
+      res = await page.goto(path, { waitUntil: "domcontentloaded", timeout: 45_000 });
       lastErr = undefined;
       break;
     } catch (err) {
@@ -193,6 +111,9 @@ async function gotoOrSkip(page: Page, path: string): Promise<void> {
       ) {
         throw err;
       }
+      // Page-independent backoff between cold-compile network aborts (mirrors
+      // nav-states-shell.e2e.ts — avoids page.waitForTimeout throwing if the
+      // context already tore down).
       await new Promise((resolve) => setTimeout(resolve, 1500));
     }
   }
@@ -247,8 +168,10 @@ test.describe("PWA Install App placement and dismissal — desktop", () => {
     const prevented = await dispatchBeforeInstallPrompt(page);
     expect(prevented).toBe(true);
 
+    const installRegion = page.getByRole("region", { name: "Install app" });
     const installBtn = page.getByRole("button", { name: /install app/i });
     const dismissBtn = page.getByRole("button", { name: "Dismiss install prompt" });
+    await expect(installRegion).toBeVisible();
     await expect(installBtn).toBeVisible();
     await expect(dismissBtn).toBeVisible();
 
@@ -271,16 +194,16 @@ test.describe("PWA Install App placement and dismissal — desktop", () => {
     expect(boxesOverlap(pwaBox!, composerBox!)).toBe(false);
     expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(800);
 
-    // Zero overlap with Chat header if present.
+    // Zero overlap with Chat header if rendered.
     const chatHeader = page.locator("#main-content header").first();
-    if ((await chatHeader.count()) > 0 && (await chatHeader.isVisible())) {
+    if (await chatHeader.isVisible()) {
       const headerBox = await chatHeader.boundingBox();
       if (headerBox) expect(boxesOverlap(pwaBox!, headerBox)).toBe(false);
     }
 
-    // Zero overlap with SupportLauncher FAB if flag-enabled in this environment.
+    // Zero overlap with SupportLauncher FAB when flag-enabled.
     const supportBtn = page.getByRole("button", { name: "Open support" });
-    if ((await supportBtn.count()) > 0 && (await supportBtn.isVisible())) {
+    if (await supportBtn.isVisible()) {
       const supportBox = await supportBtn.boundingBox();
       if (supportBox) expect(boxesOverlap(pwaBox!, supportBox)).toBe(false);
     }
@@ -305,15 +228,18 @@ test.describe("PWA Install App placement and dismissal — desktop", () => {
     expect(postReloadBox?.height ?? 0).toBe(0);
   });
 
-  for (const theme of ["dark", "light"] as const) {
-    test(`desktop dashboard (${theme}): Install strip sits above #main-content and collapses cleanly`, async ({
-      page,
-    }) => {
+  test("desktop dashboard: Solar Forge (dark) and Solar Radiance (light) render distinct surface tokens above #main-content", async ({
+    page,
+  }) => {
+    const measuredBg: Record<string, string> = {};
+
+    for (const theme of ["dark", "light"] as const) {
       await page.addInitScript(
-        ([k, v]) => {
+        ([k, v, dismissKey]) => {
           localStorage.setItem(k, v);
+          localStorage.removeItem(dismissKey);
         },
-        [THEME_KEY, theme] as const,
+        [THEME_KEY, theme, INSTALL_DISMISSED_KEY] as const,
       );
       await setupDashboardMocks(page);
       await gotoOrSkip(page, "/dashboard");
@@ -321,13 +247,16 @@ test.describe("PWA Install App placement and dismissal — desktop", () => {
       const pwaControls = page.getByTestId("pwa-controls");
       await expect(pwaControls).toBeAttached({ timeout: 15_000 });
 
+      await expect
+        .poll(() => page.evaluate(() => document.documentElement.dataset.theme))
+        .toBe(theme);
+
       const prevented = await dispatchBeforeInstallPrompt(page);
       expect(prevented).toBe(true);
 
-      const installBtn = page.getByRole("button", { name: /install app/i });
+      const installRegion = page.getByRole("region", { name: "Install app" });
       const dismissBtn = page.getByRole("button", { name: "Dismiss install prompt" });
-      await expect(installBtn).toBeVisible();
-      await expect(dismissBtn).toBeVisible();
+      await expect(installRegion).toBeVisible();
 
       const pwaBox = await pwaControls.boundingBox();
       const mainBox = await page.locator("#main-content").boundingBox();
@@ -339,12 +268,19 @@ test.describe("PWA Install App placement and dismissal — desktop", () => {
       expect(pwaBox!.y + pwaBox!.height).toBeLessThanOrEqual(mainBox!.y + 1);
       expect(pwaBox!.x).toBeGreaterThanOrEqual(asideBox!.x + asideBox!.width - 1);
 
+      const bg = await installRegion.evaluate((el) => getComputedStyle(el).backgroundColor);
+      expect(bg).not.toBe("rgba(0, 0, 0, 0)");
+      expect(bg).not.toBe("transparent");
+      measuredBg[theme] = bg;
+
       await dismissBtn.click();
-      await expect(installBtn).toHaveCount(0);
+      await expect(installRegion).toHaveCount(0);
       const collapsedBox = await pwaControls.boundingBox();
       expect(collapsedBox?.height ?? 0).toBe(0);
-    });
-  }
+    }
+
+    expect(measuredBg.dark).not.toBe(measuredBg.light);
+  });
 });
 
 for (const vp of [
@@ -374,51 +310,57 @@ for (const vp of [
       await expect(installBtn).toBeVisible();
       await expect(dismissBtn).toBeVisible();
 
-      // Zero horizontal overflow at mobile width.
-      const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth);
-      expect(scrollWidth).toBeLessThanOrEqual(vp.width);
+      // Measure both document AND the PwaControls container directly (body has
+      // overflow-x: hidden, which can mask child overflow on documentElement).
+      const overflow = await pwaControls.evaluate((el) => ({
+        docScrollWidth: document.documentElement.scrollWidth,
+        stripScrollWidth: el.scrollWidth,
+        stripClientWidth: el.clientWidth,
+      }));
+      expect(overflow.docScrollWidth).toBeLessThanOrEqual(vp.width);
+      expect(overflow.stripScrollWidth).toBeLessThanOrEqual(overflow.stripClientWidth);
 
-      // >= 44px touch targets.
+      // >= 44px touch targets and right-edge bounds inside viewport.
+      const pwaBox = await pwaControls.boundingBox();
       const installBox = await installBtn.boundingBox();
       const dismissBox = await dismissBtn.boundingBox();
-      expect(installBox).not.toBeNull();
-      expect(dismissBox).not.toBeNull();
-      expect(installBox!.height).toBeGreaterThanOrEqual(44);
-      expect(dismissBox!.height).toBeGreaterThanOrEqual(44);
-      expect(dismissBox!.width).toBeGreaterThanOrEqual(44);
-
-      // Non-overlap with composer, mobile top bar, and SupportLauncher (if rendered).
-      const pwaBox = await pwaControls.boundingBox();
       const composerBox = await composer.boundingBox();
       const navToggle = page.getByRole("button", { name: "Open navigation" });
       const navBox = await navToggle.boundingBox();
       expect(pwaBox).not.toBeNull();
+      expect(installBox).not.toBeNull();
+      expect(dismissBox).not.toBeNull();
       expect(composerBox).not.toBeNull();
       expect(navBox).not.toBeNull();
 
+      expect(installBox!.height).toBeGreaterThanOrEqual(44);
+      expect(dismissBox!.height).toBeGreaterThanOrEqual(44);
+      expect(dismissBox!.width).toBeGreaterThanOrEqual(44);
+      expect(pwaBox!.x + pwaBox!.width).toBeLessThanOrEqual(vp.width + 1);
+      expect(dismissBox!.x + dismissBox!.width).toBeLessThanOrEqual(vp.width + 1);
+      expect(composerBox!.y + composerBox!.height).toBeLessThanOrEqual(vp.height);
+
+      // Non-overlap with composer, mobile top bar, and SupportLauncher (when flag-enabled).
       expect(boxesOverlap(pwaBox!, composerBox!)).toBe(false);
       expect(boxesOverlap(pwaBox!, navBox!)).toBe(false);
       expect(pwaBox!.y).toBeGreaterThanOrEqual(navBox!.y + navBox!.height - 1);
 
       const supportBtn = page.getByRole("button", { name: "Open support" });
-      if ((await supportBtn.count()) > 0 && (await supportBtn.isVisible())) {
+      if (await supportBtn.isVisible()) {
         const supportBox = await supportBtn.boundingBox();
         if (supportBox) expect(boxesOverlap(pwaBox!, supportBox)).toBe(false);
       }
 
-      // Opening mobile drawer marks both the PwaControls slot wrapper and #main-content inert.
+      // Opening mobile drawer marks both the PwaControls slot wrapper and #main-content inert
+      // (auto-retrying web-first assertions with pre-click negative check).
+      const slotWrapper = pwaControls.locator("..");
+      const main = page.locator("#main-content");
+      await expect(slotWrapper).not.toHaveAttribute("inert");
+      await expect(main).not.toHaveAttribute("inert");
+
       await navToggle.click();
-      const inertState = await page.evaluate(() => {
-        const controls = document.querySelector('[data-testid="pwa-controls"]');
-        const slotWrapper = controls?.parentElement ?? null;
-        const main = document.getElementById("main-content");
-        return {
-          slotInert: slotWrapper?.hasAttribute("inert") ?? false,
-          mainInert: main?.hasAttribute("inert") ?? false,
-        };
-      });
-      expect(inertState.slotInert).toBe(true);
-      expect(inertState.mainInert).toBe(true);
+      await expect(slotWrapper).toHaveAttribute("inert", "");
+      await expect(main).toHaveAttribute("inert", "");
     });
   });
 }

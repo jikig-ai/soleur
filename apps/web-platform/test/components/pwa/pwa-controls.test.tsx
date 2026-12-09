@@ -10,7 +10,7 @@ const h = vi.hoisted(() => ({
   onCapture: null as ((e: unknown) => void) | null,
   onInstalled: null as (() => void) | null,
   postSkipWaiting: vi.fn(),
-  watchUpdateAcceptance: vi.fn(),
+  watchUpdateAcceptance: vi.fn(() => () => {}),
 }));
 
 vi.mock("@/lib/pwa/sw-update", () => ({
@@ -38,6 +38,17 @@ vi.mock("@/lib/pwa/install", () => ({
 }));
 
 import { PwaControls } from "@/components/pwa/pwa-controls";
+
+function renderWithMain(onRestoreFocus?: () => void) {
+  return render(
+    <>
+      <PwaControls onRestoreFocus={onRestoreFocus} />
+      <main id="main-content" tabIndex={-1}>
+        <textarea aria-label="Chat input" />
+      </main>
+    </>,
+  );
+}
 
 beforeEach(() => {
   h.isStandalone = false;
@@ -70,16 +81,17 @@ describe("PwaControls", () => {
     expect(container).toBeEmptyDOMElement();
   });
 
-  test("shows no affordances when not standalone and nothing is offerable", () => {
+  test("shows no affordances or empty landmarks when not standalone and nothing is offerable", () => {
     // The aria-live wrapper stays mounted (a stable live region), but it holds
-    // no interactive affordances until an update/install becomes available.
+    // no interactive affordances or empty region landmarks until a notice arrives.
     render(<PwaControls />);
     expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByRole("region")).toBeNull();
     expect(screen.queryByText("Update available")).toBeNull();
     expect(screen.queryByText(/install app/i)).toBeNull();
   });
 
-  test("shows the update pill when a worker is waiting; Reload posts SKIP_WAITING", async () => {
+  test("shows the update strip when a worker is waiting; Reload posts SKIP_WAITING once", async () => {
     render(<PwaControls />);
     // Let navigator.serviceWorker.ready resolve so watchForUpdate registers.
     await waitFor(() => expect(h.updateCb).not.toBeNull());
@@ -87,10 +99,13 @@ describe("PwaControls", () => {
     const worker = { id: "waiting" };
     act(() => h.updateCb!(worker));
 
+    expect(screen.getByRole("region", { name: "App update" })).toBeTruthy();
     const reload = await screen.findByRole("button", { name: "Reload" });
     expect(screen.getByText("Update available")).toBeTruthy();
 
     fireEvent.click(reload);
+    fireEvent.click(reload);
+    expect(h.postSkipWaiting).toHaveBeenCalledTimes(1);
     expect(h.postSkipWaiting).toHaveBeenCalledWith(worker);
     // #7084: accepting an update must also arm the watchdog, and it must be armed BEFORE
     // skipWaiting is posted — activation can complete fast enough that a listener attached
@@ -109,14 +124,18 @@ describe("PwaControls", () => {
     expect(h.postSkipWaiting).not.toHaveBeenCalled();
   });
 
-  test("update pill is dismissible", async () => {
-    render(<PwaControls />);
+  test("update strip is dismissible and restores focus to #main-content when nothing is queued", async () => {
+    renderWithMain();
     await waitFor(() => expect(h.updateCb).not.toBeNull());
     act(() => h.updateCb!({ id: "w" }));
 
     await screen.findByText("Update available");
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss update notice" }));
+    const dismiss = screen.getByRole("button", { name: "Dismiss update notice" });
+    dismiss.focus();
+    fireEvent.click(dismiss);
+
     expect(screen.queryByText("Update available")).toBeNull();
+    expect(document.activeElement).toBe(document.getElementById("main-content"));
   });
 
   test("shows the install button when a prompt is captured; click calls prompt()", async () => {
@@ -126,44 +145,52 @@ describe("PwaControls", () => {
     const prompt = vi.fn().mockResolvedValue(undefined);
     act(() => h.onCapture!({ prompt }));
 
+    expect(screen.getByRole("region", { name: "Install app" })).toBeTruthy();
     const button = await screen.findByRole("button", { name: /install app/i });
     fireEvent.click(button);
     expect(prompt).toHaveBeenCalledTimes(1);
   });
 
-  test("shows the iOS guidance card on iOS Safari and persists dismissal", async () => {
+  test("shows the iOS guidance strip on iOS Safari, persists dismissal, and restores focus", async () => {
     h.isIosSafari = true;
-    render(<PwaControls />);
+    renderWithMain();
 
-    expect(await screen.findByText(/Add to Home Screen/i)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss install guidance" }));
+    expect(await screen.findByRole("region", { name: "Install guidance" })).toBeTruthy();
+    expect(screen.getByText(/Add to Home Screen/i)).toBeTruthy();
+    const dismiss = screen.getByRole("button", { name: "Dismiss install guidance" });
+    dismiss.focus();
+    fireEvent.click(dismiss);
 
     expect(screen.queryByText(/Add to Home Screen/i)).toBeNull();
     expect(sessionStorage.getItem("soleur:pwa-ios-card-dismissed")).toBe("1");
+    expect(document.activeElement).toBe(document.getElementById("main-content"));
   });
 
-  test("does NOT show the iOS card if already dismissed this session", async () => {
+  test("does NOT show the iOS strip if already dismissed this session", async () => {
     h.isIosSafari = true;
     sessionStorage.setItem("soleur:pwa-ios-card-dismissed", "1");
     render(<PwaControls />);
-    // Nothing offerable → no card, no buttons (the aria-live wrapper stays mounted).
+    // Nothing offerable → no strip, no buttons (the aria-live wrapper stays mounted).
     await waitFor(() => expect(screen.queryByText(/Add to Home Screen/i)).toBeNull());
     expect(screen.queryByRole("button")).toBeNull();
   });
 
-  test("install bar renders X close button and persists dismissal in localStorage", async () => {
+  test("install strip renders X close button, persists localStorage, and suppresses subsequent captures in the same mount", async () => {
     render(<PwaControls />);
     await waitFor(() => expect(h.onCapture).not.toBeNull());
 
     act(() => h.onCapture!({ prompt: vi.fn().mockResolvedValue(undefined) }));
 
     await screen.findByRole("button", { name: /install app/i });
-    const dismiss = screen.getByRole("button", { name: "Dismiss install prompt" });
-    fireEvent.click(dismiss);
+    fireEvent.click(screen.getByRole("button", { name: "Dismiss install prompt" }));
 
     expect(screen.queryByRole("button", { name: /install app/i })).toBeNull();
     expect(screen.queryByRole("button", { name: "Dismiss install prompt" })).toBeNull();
     expect(localStorage.getItem("soleur:pwa-install-dismissed")).toBe("1");
+
+    // Firing another beforeinstallprompt in the same mount stays suppressed via installDismissedRef.
+    act(() => h.onCapture!({ prompt: vi.fn().mockResolvedValue(undefined) }));
+    expect(screen.queryByRole("button", { name: /install app/i })).toBeNull();
   });
 
   test("already-dismissed install prompt never renders, while watchInstallPrompt still attaches", async () => {
@@ -179,7 +206,7 @@ describe("PwaControls", () => {
     expect(screen.queryByRole("button", { name: "Dismiss install prompt" })).toBeNull();
   });
 
-  test("handleInstall locks against same-tick double-click and clears prompt on rejection without persisting dismissal", async () => {
+  test("handleInstall locks synchronously against same-tick double-click, sets loading/disabled, clears on rejection, and allows re-capture", async () => {
     render(<PwaControls />);
     await waitFor(() => expect(h.onCapture).not.toBeNull());
 
@@ -192,10 +219,19 @@ describe("PwaControls", () => {
     );
     act(() => h.onCapture!({ prompt }));
 
-    const button = await screen.findByRole("button", { name: /install app/i });
-    fireEvent.click(button);
-    fireEvent.click(button);
+    const button = (await screen.findByRole("button", { name: /install app/i })) as HTMLButtonElement;
+    const dismissBtn = screen.getByRole("button", { name: "Dismiss install prompt" }) as HTMLButtonElement;
+
+    // Two synchronous DOM clicks inside ONE act() prove the synchronous installingRef
+    // lock fires before React commits disabled={true}.
+    act(() => {
+      button.click();
+      button.click();
+    });
     expect(prompt).toHaveBeenCalledTimes(1);
+    expect(button.disabled).toBe(true);
+    expect(button.getAttribute("aria-busy")).toBe("true");
+    expect(dismissBtn.disabled).toBe(true);
 
     await act(async () => {
       rejectPrompt(new Error("user gesture expired"));
@@ -206,17 +242,18 @@ describe("PwaControls", () => {
       expect(screen.queryByRole("button", { name: /install app/i })).toBeNull(),
     );
     expect(localStorage.getItem("soleur:pwa-install-dismissed")).toBeNull();
+
+    // A subsequent captured prompt works cleanly (installingRef + installing state reset).
+    const retryPrompt = vi.fn().mockResolvedValue(undefined);
+    act(() => h.onCapture!({ prompt: retryPrompt }));
+    const retryBtn = (await screen.findByRole("button", { name: /install app/i })) as HTMLButtonElement;
+    expect(retryBtn.disabled).toBe(false);
+    fireEvent.click(retryBtn);
+    expect(retryPrompt).toHaveBeenCalledTimes(1);
   });
 
-  test("appinstalled hides install bar without stealing focus from a focused textarea", async () => {
-    render(
-      <>
-        <PwaControls />
-        <main id="main-content" tabIndex={-1}>
-          <textarea aria-label="Chat input" />
-        </main>
-      </>,
-    );
+  test("appinstalled hides install strip without stealing focus from a focused textarea", async () => {
+    renderWithMain();
     await waitFor(() => expect(h.onCapture).not.toBeNull());
 
     act(() => h.onCapture!({ prompt: vi.fn().mockResolvedValue(undefined) }));
@@ -231,7 +268,7 @@ describe("PwaControls", () => {
     expect(document.activeElement).toBe(textarea);
   });
 
-  test("throwing localStorage and sessionStorage getters do not abort SW/install watchers", async () => {
+  test("throwing localStorage and sessionStorage getters do not abort SW/install watchers and suppress in-memory re-capture", async () => {
     const origLocal = Object.getOwnPropertyDescriptor(window, "localStorage");
     const origSession = Object.getOwnPropertyDescriptor(window, "sessionStorage");
     Object.defineProperty(window, "localStorage", {
@@ -255,17 +292,24 @@ describe("PwaControls", () => {
 
       act(() => h.onCapture!({ prompt: vi.fn().mockResolvedValue(undefined) }));
       await screen.findByRole("button", { name: /install app/i });
+      // Priority 2 (Install) suppresses Priority 3 (iOS) while active.
+      expect(screen.queryByText(/Add to Home Screen/i)).toBeNull();
 
-      // In-memory dismiss still works even when setItem throws.
+      // In-memory dismiss hides Install and suppresses subsequent captures even when setItem throws.
       fireEvent.click(screen.getByRole("button", { name: "Dismiss install prompt" }));
       expect(screen.queryByRole("button", { name: /install app/i })).toBeNull();
-      // iOS card reveals cleanly next and can also be dismissed in memory.
+      act(() => h.onCapture!({ prompt: vi.fn().mockResolvedValue(undefined) }));
+      expect(screen.queryByRole("button", { name: /install app/i })).toBeNull();
+
+      // iOS strip reveals cleanly next and can also be dismissed in memory.
       await screen.findByText(/Add to Home Screen/i);
       fireEvent.click(screen.getByRole("button", { name: "Dismiss install guidance" }));
       expect(screen.queryByText(/Add to Home Screen/i)).toBeNull();
     } finally {
       if (origLocal) Object.defineProperty(window, "localStorage", origLocal);
+      else Reflect.deleteProperty(window, "localStorage");
       if (origSession) Object.defineProperty(window, "sessionStorage", origSession);
+      else Reflect.deleteProperty(window, "sessionStorage");
     }
   });
 
@@ -287,8 +331,9 @@ describe("PwaControls", () => {
     expect(screen.queryByRole("button", { name: /install app/i })).toBeNull();
   });
 
-  test("priority single-slot renders Update available over Install app and reveals Install on Update dismiss", async () => {
-    render(<PwaControls />);
+  test("priority single-slot renders Update > Install > iOS and moves focus to revealed Install button on Update dismiss", async () => {
+    h.isIosSafari = true;
+    renderWithMain();
     await waitFor(() => expect(h.updateCb).not.toBeNull());
     await waitFor(() => expect(h.onCapture).not.toBeNull());
 
@@ -299,11 +344,18 @@ describe("PwaControls", () => {
 
     await screen.findByText("Update available");
     expect(screen.queryByRole("button", { name: /install app/i })).toBeNull();
+    expect(screen.queryByText(/Add to Home Screen/i)).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: "Dismiss update notice" }));
+    const dismissUpdateBtn = screen.getByRole("button", { name: "Dismiss update notice" });
+    dismissUpdateBtn.focus();
+    fireEvent.click(dismissUpdateBtn);
+
     expect(screen.queryByText("Update available")).toBeNull();
-    await screen.findByRole("button", { name: /install app/i });
+    const installBtn = await screen.findByRole("button", { name: /install app/i });
+    expect(screen.queryByText(/Add to Home Screen/i)).toBeNull();
     expect(localStorage.getItem("soleur:pwa-install-dismissed")).toBeNull();
+    // Reveal-aware focus moves to the revealed Install strip rather than jumping past it.
+    expect(document.activeElement).toBe(installBtn);
   });
 
   test("renders in-flow non-fixed aria-live region with 0px idle wrapper", async () => {
@@ -311,48 +363,56 @@ describe("PwaControls", () => {
     const live = await screen.findByTestId("pwa-controls");
     expect(live.getAttribute("aria-live")).toBe("polite");
     expect(live.children.length).toBe(0);
-    expect(live.className).not.toMatch(/\b(fixed|bottom-|z-40|px-|border-)/);
+    expect(live.className).not.toMatch(/\b(fixed|absolute|sticky|bottom-|z-40|z-50|inset-x-0|px-|border-)/);
 
     await waitFor(() => expect(h.onCapture).not.toBeNull());
     act(() => h.onCapture!({ prompt: vi.fn().mockResolvedValue(undefined) }));
     const btn = await screen.findByRole("button", { name: /install app/i });
     let el: HTMLElement | null = btn;
     while (el) {
-      expect(el.className).not.toMatch(/\b(fixed|bottom-)/);
+      expect(el.className).not.toMatch(/\b(fixed|absolute|sticky|bottom-)/);
       el = el.parentElement;
     }
   });
 
-  test("restores focus to #main-content on dismiss without stealing focus during async prompt", async () => {
-    render(
-      <>
-        <PwaControls />
-        <main id="main-content" tabIndex={-1}>
-          <textarea aria-label="Chat input" />
-        </main>
-      </>,
-    );
+  test("dismissing Install prompt restores focus via onRestoreFocus callback (or #main-content fallback)", async () => {
+    const onRestoreFocus = vi.fn();
+    renderWithMain(onRestoreFocus);
     await waitFor(() => expect(h.onCapture).not.toBeNull());
 
-    // Case 1: dismissing with keyboard/focus inside PwaControls moves focus to #main-content.
     act(() => h.onCapture!({ prompt: vi.fn().mockResolvedValue(undefined) }));
     const dismiss = await screen.findByRole("button", { name: "Dismiss install prompt" });
     dismiss.focus();
     fireEvent.click(dismiss);
-    expect(document.activeElement).toBe(document.getElementById("main-content"));
 
-    // Case 2: if focus moved to an unrelated textarea while prompt() was pending,
-    // settling prompt() must NOT steal focus away from that textarea.
-    cleanup();
-    localStorage.clear();
-    render(
-      <>
-        <PwaControls />
-        <main id="main-content" tabIndex={-1}>
-          <textarea aria-label="Chat input" />
-        </main>
-      </>,
+    expect(onRestoreFocus).toHaveBeenCalledTimes(1);
+  });
+
+  test("settling handleInstall restores focus to #main-content when focus remained on Install button", async () => {
+    renderWithMain();
+    await waitFor(() => expect(h.onCapture).not.toBeNull());
+
+    let resolvePrompt!: () => void;
+    const prompt = vi.fn().mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePrompt = resolve;
+        }),
     );
+    act(() => h.onCapture!({ prompt }));
+    const installBtn = await screen.findByRole("button", { name: /install app/i });
+    installBtn.focus();
+    fireEvent.click(installBtn);
+
+    await act(async () => {
+      resolvePrompt();
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(document.getElementById("main-content"));
+  });
+
+  test("settling handleInstall does NOT steal focus when user moved focus to an unrelated textarea", async () => {
+    renderWithMain();
     await waitFor(() => expect(h.onCapture).not.toBeNull());
 
     let resolvePrompt!: () => void;

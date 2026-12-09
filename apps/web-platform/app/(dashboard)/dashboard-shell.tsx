@@ -672,7 +672,7 @@ export function DashboardShell({
             utility bar. Renders 0px when standalone or idle; inert while the
             mobile drawer is open so focus stays trapped in the drawer. */}
         <div inert={drawerOpen || undefined} className="shrink-0">
-          <PwaControls />
+          <PwaControls onRestoreFocus={() => mainRef.current?.focus({ preventScroll: true })} />
         </div>
 
         {/* Main content — inert when drawer is open for focus trapping */}
