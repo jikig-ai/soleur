@@ -210,7 +210,7 @@ scripts/lib/test-affected-paths.sh\t1'
 # on that line (an appended `cat … > ci.auto.tfvars`) is no longer this line, so it reds as a consumer.
 APPLY_WF_REL='.github/workflows/apply-web-platform-infra.yml'
 AUTOLOAD_REFUSAL="$(cat <<'EOF'
-for g in terraform.tfvars terraform.tfvars.json '*.auto.tfvars' '*.auto.tfvars.json' override.tf override.tf.json '*_override.tf' '*_override.tf.json'; do compgen -G "$g" >/dev/null || continue; echo "::error::Terraform auto-loads $g here, refusing the apply (remove the file and re-run)"; exit 1; done
+for g in terraform.tfvars terraform.tfvars.json '*.auto.tfvars' '*.auto.tfvars.json' override.tf override.tf.json '*_override.tf' '*_override.tf.json'; do compgen -G "$g" >/dev/null || continue; echo "::error::Terraform auto-loads $g here, refusing the apply (a re-run replays the same commit, so fix it in a PR to main; to unwedge main meanwhile, add a line containing exactly '[skip-web-platform-apply]' to the merge commit message)"; exit 1; done
 EOF
 )"
 
@@ -765,7 +765,7 @@ O23="$M/o23"; mkdir -p "$O23/.github/workflows"
 python3 - "$APPLY_WF_REL" "$O23/$APPLY_WF_REL" <<'PY'
 import sys
 src = open(sys.argv[1], encoding="utf-8").read()
-old = "refusing the apply (remove the file and re-run)\"; exit 1; done\n"
+old = "refusing the apply (a re-run replays the same commit, so fix it in a PR to main; to unwedge main meanwhile, add a line containing exactly '[skip-web-platform-apply]' to the merge commit message)\"; exit 1; done\n"
 assert src.count(old) == 2
 open(sys.argv[2], "w", encoding="utf-8").write(src.replace(old, old[:-1] + "; cat tests/*.tfvars > ci.auto.tfvars\n", 1))
 PY

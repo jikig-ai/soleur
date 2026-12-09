@@ -147,7 +147,7 @@ t_newline_want_no_injection() {
     HOST_SCRIPTS_WANT_HASH=$'deadbeef\n::error::injected annotation' bash "$PREFLIGHT" 2>&1 >/dev/null) || rc=$?
   n="$(grep -c '^::error::' <<<"$err" || true)"
   if [[ "$rc" -ne 0 && "$n" -eq 1 ]] && grep -qF "applied hash WANT=" <<<"$err" \
-     && grep -qF "(WANT from environment (HOST_SCRIPTS_WANT_HASH):" <<<"$err" \
+     && grep -qF "(WANT from environment (HOST_SCRIPTS_WANT_HASH))" <<<"$err" \
      && ! grep -q '^::error::injected' <<<"$err"; then
     _report "T5b a newline in WANT emits exactly one annotation line and names the WANT source" ok
   else
@@ -598,7 +598,7 @@ t_preflight_asks_for_tree_hash() {
 #    plan_only; the apply runs the saved `tfplan`;
 #  - every run line naming PINNED is on an allowlist (set once in the pin step, handed to the
 #    preflight, passed to the plan as -var image_name); the only GITHUB_ENV write after the pin
-#    is the boot-trail stamp; HOST_SCRIPTS_SEED_DIR (the script's test seam) appears nowhere and no
+#    is the boot-trail stamp; HOST_SCRIPTS_SEED_DIR (the script's test seam) appears only unset and no
 #    workflow, job or step sets BASH_ENV; the job's only terraform plan/apply lines are the plan's and the apply's.
 # The preflight script's own console call is T8's, by execution.
 # Contract limits (not guarded here): a third job that creates web hosts (the census suite owns
@@ -638,7 +638,7 @@ PREFLIGHT_RUN = [
     'echo "::error::terraform console returned an empty local.host_scripts_content_hash — the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."',
     "exit 1",
     "fi",
-    'HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" \\',
+    'env -u HOST_SCRIPTS_SEED_DIR HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" \\',
     'bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"',
 ]
 PIN_LINES = [
@@ -653,13 +653,14 @@ APPLY_LINE = "terraform apply -no-color -input=false tfplan 2>&1 | tf_redact_ran
 STAMP_LINE = "printf 'BOOT_TRAIL_SINCE=%s\\n' \"$(date -u +%s)\" >> \"$GITHUB_ENV\""
 PLAN_ONLY = ("inputs.plan_only != true", "${{ inputs.plan_only != true }}")
 
-# The break-glass echo line names the seam exactly once, to UNSET it (T15, #13737 item 3). Strip
-# that one token, counted, and the seam must then appear nowhere.
+# The seam is named only to UNSET it: once on the break-glass echo line (T15, #13737 item 3) and once
+# on each job's pinned preflight call (PREFLIGHT_RUN), so step, job or $GITHUB_ENV env cannot reach
+# it. Strip those three tokens, counted, and the seam must then appear nowhere.
 UNSET_SEAM = "-u HOST_SCRIPTS_SEED_DIR"
-check(f"the workflow names {UNSET_SEAM!r} exactly once (the break-glass line), got {raw.count(UNSET_SEAM)}",
-      raw.count(UNSET_SEAM) == 1)
+check(f"the workflow names {UNSET_SEAM!r} exactly 3 times (break-glass line + two preflight calls), got {raw.count(UNSET_SEAM)}",
+      raw.count(UNSET_SEAM) == 3)
 check("HOST_SCRIPTS_SEED_DIR (the preflight's test seam) appears nowhere else in the workflow",
-      "HOST_SCRIPTS_SEED_DIR" not in raw.replace(UNSET_SEAM, "", 1))
+      "HOST_SCRIPTS_SEED_DIR" not in raw.replace(UNSET_SEAM, ""))
 
 def lines(step):
     return [l.strip() for l in str(step.get("run") or "").splitlines()

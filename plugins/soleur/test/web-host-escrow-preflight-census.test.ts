@@ -43,13 +43,16 @@
 import { describe, test, expect } from "bun:test";
 import { parse as parseYaml } from "yaml";
 import { resolve, join } from "path";
-import { readFileSync, readdirSync, existsSync } from "fs";
+import { readFileSync, readdirSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from "fs";
+import { tmpdir } from "os";
+import { spawnSync } from "child_process";
 
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
 const WORKFLOW_DIR = resolve(REPO_ROOT, ".github/workflows");
 const PREFLIGHT_RUN = "bash scripts/web-host-escrow-preflight.sh";
-/** Hand-ratcheted to the exact shipped test count (see the last describe). */
-const TEST_FLOOR = 38;
+/** Hand-ratcheted to the exact shipped test count (see the last describe). 38 -> 40 (#13737 review round 3): M10b (the
+ *  coherence step's keys through pinnedStepViolations) and M10c (the seed seam through step env, job env and the call). */
+const TEST_FLOOR = 40;
 /** The census must see at least this many host-creating jobs on the real tree (today web_host_create + web_host_replace). */
 const HOST_CREATING_FLOOR = 2;
 
@@ -252,8 +255,13 @@ function censusViolations(doc: Doc, readAction: ReadAction): string[] {
 // `||true` hidden in an assignment value would disarm it while still naming the script. The found step's whole script
 // is then PINNED to COHERENCE_RUN (comment-stripped, continuation-joined, trimmed, non-blank logical lines), the way the
 // bridge apply's prelude is pinned, which closes the class a line regex cannot: `set +e`, `if false; then`, `exit 0`, a
-// `{ … } || true` wrapper or a never-called function around an intact call line.
-const COHERENCE_RE = /^\s*(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s;&|<>()"']+)\s+)*bash\s+"?[^\s"]*\/host-image-coherence-preflight\.sh"?\s*$/m;
+// `{ … } || true` wrapper or a never-called function around an intact call line. What runs AROUND the script is pinned
+// by pinnedStepViolations, the same step-key contract terraform-target-parity.test.ts holds the two apply steps to: env:
+// keys exactly DOPPLER_TOKEN (a step BASH_ENV can redefine `bash` ahead of an intact call), no shell: key, and
+// working-directory `${{ env.INFRA_DIR }}` (it is the INFRA_DIR the call hands the preflight, and the console's root). The
+// call itself starts `env -u HOST_SCRIPTS_SEED_DIR`: the preflight's test seam then cannot reach it from step env, job env
+// or a `>> "$GITHUB_ENV"` write; that last channel is not a YAML key, so the unset is the only thing closing it.
+const COHERENCE_RE = /^\s*(?:env\s+-u\s+HOST_SCRIPTS_SEED_DIR\s+)?(?:[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s;&|<>()"']+)\s+)*bash\s+"?[^\s"]*\/host-image-coherence-preflight\.sh"?\s*$/m;
 /** The coherence preflight step's script in every host-creating job, exactly. */
 const COHERENCE_RUN = [
   "set -euo pipefail",
@@ -262,8 +270,26 @@ const COHERENCE_RUN = [
   `echo "::error::terraform console returned an empty local.host_scripts_content_hash — the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."`,
   "exit 1",
   "fi",
-  `HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" bash "\${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"`,
+  `env -u HOST_SCRIPTS_SEED_DIR HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" bash "\${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"`,
 ];
+const COHERENCE_ENV_KEYS = ["DOPPLER_TOKEN"];
+const COHERENCE_WD = "${{ env.INFRA_DIR }}";
+/** THE step-key check for a pinned step: env: keys exactly `env`, no shell: key, working-directory exactly `wd`. Same
+ *  contract and messages as pinnedStepViolations in terraform-target-parity.test.ts (the apply steps); a shared module
+ *  would be a new file, so the two copies are kept to this one shape. */
+function pinnedStepViolations(st: Record<string, any>, env: readonly string[], wd: string): string[] {
+  const v: string[] = [];
+  const e = st?.env ?? {};
+  if (typeof e !== "object" || Array.isArray(e)) v.push(`env: is not a mapping (${JSON.stringify(e)})`);
+  else {
+    const keys = Object.keys(e).sort();
+    const w = [...env].sort();
+    if (keys.join(",") !== w.join(",")) v.push(`env keys are ${keys.join(",") || "(none)"}, want exactly ${w.join(",") || "(none)"}`);
+  }
+  if ("shell" in st) v.push(`a shell: key (${JSON.stringify(st.shell)})`);
+  if (st["working-directory"] !== wd) v.push(`working-directory is ${JSON.stringify(st["working-directory"] ?? null)}, want ${wd}`);
+  return v;
+}
 const coherenceLines = (s: any): string[] =>
   stripShellComments(typeof s?.run === "string" ? s.run : "").replace(/[ \t]*\\\n[ \t]*/g, " ").split("\n").map((l) => l.trim()).filter(Boolean);
 const TF_PLAN_APPLY_RE = new RegExp(String.raw`(?:^|[\s;&|(])${TF_BIN}\s+(?:-[^\s]+\s+)*(?:plan|apply|destroy)\b`, "m");
@@ -278,6 +304,7 @@ function coherenceViolations(doc: Doc, readAction: ReadAction): string[] {
     const idx = steps.findIndex(isCoherenceStep);
     if (idx < 0) { out.push(`${id}: no step runs host-image-coherence-preflight.sh`); continue; }
     for (const k of ["if", "continue-on-error"]) if (k in steps[idx]) out.push(`${id}: the coherence preflight step carries '${k}:'`);
+    for (const x of pinnedStepViolations(steps[idx], COHERENCE_ENV_KEYS, COHERENCE_WD)) out.push(`${id}: the coherence preflight step: ${x}`);
     const got = coherenceLines(steps[idx]);
     const at = Array.from({ length: Math.max(got.length, COHERENCE_RUN.length) }, (_, i) => i).find((i) => got[i] !== COHERENCE_RUN[i]);
     if (at !== undefined) out.push(`${id}: the coherence preflight script is not COHERENCE_RUN (line ${at + 1}: ${JSON.stringify(got[at] ?? "(end)")})`);
@@ -797,7 +824,7 @@ describe("Guard 3: mutation matrix (each row mutates a copy of the parsed real w
 
   for (const jobId of ["web_host_create", "web_host_replace"]) {
     test(`M10 the coherence call disarmed around an intact line, or through an assignment value, in ${jobId} -> RED (#13737 FQ-3, F2, F5)`, () => {
-      const CALL = `HOST_SCRIPTS_WANT_HASH="$WANT" PINNED`;
+      const CALL = `env -u HOST_SCRIPTS_SEED_DIR HOST_SCRIPTS_WANT_HASH="$WANT" PINNED`;
       const mutate = (from: string, to: string) => {
         const d = clone(WEB);
         const st = d.jobs![jobId].steps[stepIdx(d.jobs![jobId], isCoherenceStep)];
@@ -807,7 +834,7 @@ describe("Guard 3: mutation matrix (each row mutates a copy of the parsed real w
         return coherenceViolations(d, realReadAction);
       };
       // Through an assignment value: the call line no longer parses as the whole-line call, so the step is not found.
-      for (const to of [`HOST_SCRIPTS_WANT_HASH="$WANT";true PINNED`, `HOST_SCRIPTS_WANT_HASH="$WANT"||true PINNED`]) {
+      for (const to of [`env -u HOST_SCRIPTS_SEED_DIR HOST_SCRIPTS_WANT_HASH="$WANT";true PINNED`, `env -u HOST_SCRIPTS_SEED_DIR HOST_SCRIPTS_WANT_HASH="$WANT"||true PINNED`]) {
         expect(mutate(CALL, to), to).toEqual([`${jobId}: no step runs host-image-coherence-preflight.sh`]);
       }
       // Around an intact call line: the step is found and its script differs from the pin at the inserted line.
@@ -826,6 +853,52 @@ describe("Guard 3: mutation matrix (each row mutates a copy of the parsed real w
         return coherenceViolations(d, realReadAction);
       };
       expect(tail("true")).toEqual([`${jobId}: the coherence preflight script is not COHERENCE_RUN (line ${at + 1}: "true")`]);
+    });
+  }
+
+  for (const jobId of ["web_host_create", "web_host_replace"]) {
+    test(`M10b the coherence step's keys around an intact script in ${jobId}: a step BASH_ENV, a shell:, a moved working-directory -> RED (#13737 FQ2-1, G3)`, () => {
+      const step = (d: Doc) => d.jobs![jobId].steps[stepIdx(d.jobs![jobId], isCoherenceStep)];
+      const at = (mut: (s: any) => void) => { const d = clone(WEB); mut(step(d)); return coherenceViolations(d, realReadAction); };
+      const pre = `${jobId}: the coherence preflight step: `;
+      expect(at((s) => (s.env.BASH_ENV = "./x.sh"))).toEqual([`${pre}env keys are BASH_ENV,DOPPLER_TOKEN, want exactly DOPPLER_TOKEN`]);
+      expect(at((s) => (s.shell = "true {0}"))).toEqual([`${pre}a shell: key ("true {0}")`]);
+      expect(at((s) => (s["working-directory"] = "apps/web-platform/infra/tests"))).toEqual([`${pre}working-directory is "apps/web-platform/infra/tests", want ${COHERENCE_WD}`]);
+      expect(at((s) => delete s["working-directory"])).toEqual([`${pre}working-directory is null, want ${COHERENCE_WD}`]);
+      expect(at((s) => delete s.env)).toEqual([`${pre}env keys are (none), want exactly DOPPLER_TOKEN`]);
+    });
+
+    test(`M10c the preflight's seed seam in ${jobId}: step env -> RED through the key pin; job env -> harmless, because the pinned call unsets it (executed); the call without the unset -> RED through COHERENCE_RUN (#13737 G2)`, () => {
+      const idx = (d: Doc) => stepIdx(d.jobs![jobId], isCoherenceStep);
+      const viaStep = clone(WEB);
+      viaStep.jobs![jobId].steps[idx(viaStep)].env.HOST_SCRIPTS_SEED_DIR = "/tmp/seed";
+      expect(coherenceViolations(viaStep, realReadAction)).toEqual([`${jobId}: the coherence preflight step: env keys are DOPPLER_TOKEN,HOST_SCRIPTS_SEED_DIR, want exactly DOPPLER_TOKEN`]);
+      // Job env (like a `>> "$GITHUB_ENV"` write) is no step key: the census stays green, and the pinned call is what holds.
+      const viaJob = clone(WEB);
+      viaJob.jobs![jobId].env = { ...(viaJob.jobs![jobId].env ?? {}), HOST_SCRIPTS_SEED_DIR: "/tmp/seed" };
+      expect(coherenceViolations(viaJob, realReadAction)).toEqual([]);
+      const call = COHERENCE_RUN[COHERENCE_RUN.length - 1];
+      const ws = mkdtempSync(join(tmpdir(), "coherence-seam-"));
+      try {
+        mkdirSync(join(ws, "apps/web-platform/infra/scripts"), { recursive: true });
+        writeFileSync(join(ws, "apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"), 'printf "%s|%s|%s|%s" "${HOST_SCRIPTS_SEED_DIR-unset}" "$HOST_SCRIPTS_WANT_HASH" "$PINNED" "$INFRA_DIR"\n');
+        const run = (line: string) => spawnSync("bash", ["-c", line], {
+          cwd: ws,
+          env: { PATH: process.env.PATH ?? "/usr/bin:/bin", GITHUB_WORKSPACE: ws, WANT: "w", PINNED: "p", HOST_SCRIPTS_SEED_DIR: "/tmp/seed" },
+          encoding: "utf8",
+        });
+        const pinnedRun = run(call);
+        expect(`${pinnedRun.status} ${pinnedRun.stdout}`).toBe(`0 unset|w|p|${ws}`);
+        // Control: the same line without the unset hands the job-env seam to the preflight, so the unset is load-bearing.
+        const bare = call.replace(/^env -u HOST_SCRIPTS_SEED_DIR /, "");
+        expect(bare).not.toBe(call);
+        expect(run(bare).stdout).toBe(`/tmp/seed|w|p|${ws}`);
+      } finally { rmSync(ws, { recursive: true, force: true }); }
+      const dropped = clone(WEB);
+      const st = dropped.jobs![jobId].steps[idx(dropped)];
+      expect(String(st.run).split("env -u HOST_SCRIPTS_SEED_DIR ").length - 1).toBe(1);
+      st.run = String(st.run).replace("env -u HOST_SCRIPTS_SEED_DIR ", "");
+      expect(coherenceViolations(dropped, realReadAction)).toEqual([`${jobId}: the coherence preflight script is not COHERENCE_RUN (line ${COHERENCE_RUN.length}: ${JSON.stringify(call.replace(/^env -u HOST_SCRIPTS_SEED_DIR /, ""))})`]);
     });
   }
 
