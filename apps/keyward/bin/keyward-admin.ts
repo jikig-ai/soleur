@@ -8,6 +8,7 @@
 // Canonicalization comes from the Worker's own crypto.js, so the CLI and the
 // DO cannot disagree on the signed bytes.
 
+import { S3Client } from "bun";
 import { spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -16,19 +17,21 @@ import {
   existsSync,
   fstatSync,
   linkSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   closeSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { constants as osConstants, homedir, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { b64, canonical, sha256Hex, unb64 } from "../worker/src/crypto.js";
-import { ADMIN_KEYS } from "../worker/src/config.js";
+import { ADMIN_KEYS, CF_ACCOUNT_ID, ORIGIN } from "../worker/src/config.js";
 import { LABEL_SCOPED_ADMIN_OPS } from "../worker/src/policy.js";
 
 const enc = new TextEncoder();
@@ -71,7 +74,17 @@ export function assertHttps(url: string): string {
   return u.origin;
 }
 
-export const baseUrl = () => assertHttps(process.env.KEYWARD_URL ?? "https://keyward.soleur.ai");
+// KEYWARD_URL may point the signed commands elsewhere (a request signed over
+// ORIGIN fails anywhere else anyway); deploy and smoke use pinnedOrigin().
+export const baseUrl = () => assertHttps(process.env.KEYWARD_URL ?? ORIGIN);
+
+// deploy and smoke measure and report on ORIGIN only, so the PQ claim covers the
+// host that was smoke-tested: a KEYWARD_URL naming any other origin is refused.
+export function pinnedOrigin(env: Record<string, string | undefined> = process.env): string {
+  if (env.KEYWARD_URL !== undefined && assertHttps(env.KEYWARD_URL) !== ORIGIN)
+    throw new AdminError(`KEYWARD_URL ${env.KEYWARD_URL} differs from the committed ORIGIN ${ORIGIN}: deploy and smoke run only against ORIGIN; unset KEYWARD_URL`);
+  return ORIGIN;
+}
 
 // Refuse a secret file that group or others can read, that is a symlink, or
 // that is not a regular file. One descriptor for the check and the read.
@@ -155,7 +168,7 @@ const COMMAND_FLAGS: Record<string, Record<string, "value" | "bool">> = {
   arm: {},
   status: {},
   "ack-recovery": { label: "value" },
-  deploy: { "minter-token-file": "value" },
+  deploy: { "minter-token-file": "value", "accept-state-etag": "value" },
   smoke: {},
 };
 
@@ -228,7 +241,10 @@ export function gitEnv(src: Record<string, string | undefined> = process.env): R
   return out;
 }
 
-function run(cmd: string, args: string[], opts: { env?: Record<string, string>; input?: string | Uint8Array; capture?: boolean; cwd?: string } = {}) {
+type RunOpts = { env?: Record<string, string>; input?: string | Uint8Array; capture?: boolean; cwd?: string };
+export type Runner = (cmd: string, args: string[], opts?: RunOpts) => { status: number; stdout: string };
+
+function run(cmd: string, args: string[], opts: RunOpts = {}) {
   const r = spawnSync(cmd, args, {
     cwd: opts.cwd,
     env: opts.env ?? (process.env as Record<string, string>),
@@ -455,6 +471,192 @@ async function ackRecovery(f: Record<string, string | true>) {
 }
 
 // --- deploy (attended; D2, C6) ------------------------------------------------------
+// Guard 1: the deploy uses the pinned CF_ACCOUNT_ID from config.js. Doppler's
+// KEYWARD_CF_ACCOUNT_ID (written by apps/web-platform/infra/keyward-account.tf) is a
+// tripwire: if it names any other account, something upstream drifted, so refuse.
+export function resolveDeployAccount(get: (project: string, config: string, name: string) => string): string {
+  const v = get("soleur", "prd_terraform", "KEYWARD_CF_ACCOUNT_ID");
+  if (v !== CF_ACCOUNT_ID)
+    throw new AdminError(`Doppler soleur/prd_terraform KEYWARD_CF_ACCOUNT_ID (${v || "empty"}) is not the committed dedicated account ${CF_ACCOUNT_ID} (config.js CF_ACCOUNT_ID): refusing to deploy`);
+  return CF_ACCOUNT_ID;
+}
+
+// Guard 4: the TLS key exchange to ORIGIN is measured before anything is applied.
+// An intercepting proxy or an extra trusted CA would make both probes describe the
+// proxy's connection, so either refuses first (names only: a proxy URL can hold
+// credentials).
+export const PQ_REFUSED_ENV = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE"];
+export const PQ_KEX = "X25519MLKEM768";
+
+// --disable must stay first (curl reads ~/.curlrc otherwise). The handshake offers
+// only the hybrid group, so exit 0 means the PQ key exchange completed.
+export const PQ_CURL_ARGS = (origin: string) => [
+  "--disable",
+  "--noproxy",
+  "*",
+  "--proto",
+  "=https",
+  "--curves",
+  PQ_KEX,
+  "--max-time",
+  "10",
+  "-sS",
+  "-o",
+  "/dev/null",
+  "-w",
+  "%{http_code}",
+  `${origin}/health`,
+];
+
+export async function pqPreflight(
+  fetchFn: (url: string, init?: RequestInit) => Promise<Response>,
+  runFn: Runner,
+  origin: string = ORIGIN,
+  env: Record<string, string | undefined> = process.env,
+): Promise<void> {
+  const set = PQ_REFUSED_ENV.flatMap((n) => [n, n.toLowerCase()]).filter((n) => env[n] !== undefined);
+  if (set.length) throw new AdminError(`refusing the PQ check with ${set.join(", ")} set: a proxy or extra CA would be measured instead of ${origin}; unset it`);
+  const url = `${origin}/cdn-cgi/trace`;
+  let res: Response;
+  let text: string;
+  try {
+    res = await fetchFn(url, { signal: AbortSignal.timeout(20000) });
+    text = await res.text();
+  } catch (e: any) {
+    throw new AdminError(`${url} unreachable: ${e?.message ?? e}`);
+  }
+  if (!res.ok) throw new AdminError(`${url} -> ${res.status}: cannot measure the key exchange`);
+  const lines = text.split("\n").map((l) => l.replace(/\r$/, ""));
+  if (!lines.includes(`kex=${PQ_KEX}`)) throw new AdminError(`${url} has no line kex=${PQ_KEX}: the connection to ${origin} is not post-quantum`);
+  if (!lines.includes("tls=TLSv1.3")) throw new AdminError(`${url} has no line tls=TLSv1.3`);
+  const host = new URL(ORIGIN).host;
+  if (!lines.includes(`h=${host}`)) throw new AdminError(`${url}: h= is not ${host}, so the trace describes another host`);
+  const c = runFn("curl", PQ_CURL_ARGS(origin), { capture: true });
+  if (c.status !== 0) throw new AdminError(`curl exit ${c.status}: no ${PQ_KEX}-only TLS handshake with ${origin} (curl needs OpenSSL 3.5+ or another library with ${PQ_KEX})`);
+}
+
+// After the apply the Worker is live: the same PQ-only curl must reach /health with
+// 200 within 6 tries 5 s apart. A failure here is not a deploy failure.
+export async function pqPostApply(runFn: Runner, origin: string = ORIGIN, sleep: (ms: number) => Promise<unknown> = Bun.sleep): Promise<void> {
+  for (let i = 0; i < 6; i++) {
+    if (i > 0) await sleep(5000);
+    const c = runFn("curl", PQ_CURL_ARGS(origin), { capture: true });
+    if (c.status === 0 && c.stdout.trim() === "200") return;
+  }
+  throw new AdminError("applied, smoke failed: re-run keyward-admin smoke");
+}
+
+// Guard 6: deploy refuses state it did not write. The pin is the ETag of the state
+// object as this machine's last apply left it; ETags are never printed.
+export const STATE_KEY = "keyward/terraform.tfstate";
+export const STATE_PREFIXES = ["keyward/", "env:/"];
+export const STATE_BUCKET = "soleur-terraform-state";
+// The legacy R2 endpoint, the same one the backend block in infra/main.tf names.
+export const STATE_ENDPOINT = "https://4d5ba6f096b2686fbdd404167dd4e125.r2.cloudflarestorage.com";
+export const statePinPath = () => join(keywardHome(), "state.etag");
+
+// list(prefix): how many objects exist under prefix (throws on any failure);
+// etag(key): the live ETag, or null when the object does not exist.
+export type StateStore = { list(prefix: string): Promise<number>; etag(key: string): Promise<string | null> };
+
+const normEtag = (e: string) => e.trim().replace(/^W\//, "").replace(/^"(.*)"$/, "$1");
+
+// Bun's S3 client (the aws CLI is not assumed to be installed).
+export function r2StateStore(accessKeyId: string, secretAccessKey: string): StateStore {
+  const c = new S3Client({ accessKeyId, secretAccessKey, bucket: STATE_BUCKET, endpoint: STATE_ENDPOINT, region: "auto" });
+  return {
+    async list(prefix) {
+      const r = await c.list({ prefix, maxKeys: 1 });
+      const n = Math.max(r.contents?.length ?? 0, r.keyCount ?? 0);
+      return r.isTruncated ? Math.max(n, 1) : n;
+    },
+    async etag(key) {
+      if (!(await c.exists(key))) return null;
+      return (await c.stat(key)).etag;
+    },
+  };
+}
+
+export function readPin(path: string): string | null {
+  try {
+    lstatSync(path);
+  } catch (e: any) {
+    if (e?.code === "ENOENT") return null;
+    throw new AdminError(`cannot stat ${path}: ${e?.message ?? e}`);
+  }
+  return normEtag(readSecretFile(path));
+}
+
+export function writePin(path: string, etag: string) {
+  const tmp = `${path}.tmp-${process.pid}`;
+  writeFileSync(tmp, `${normEtag(etag)}\n`, { mode: 0o600 });
+  chmodSync(tmp, 0o600);
+  renameSync(tmp, path); // replaces a symlink at path rather than following it
+}
+
+export async function stateGuard(store: StateStore, pin: string | null, accept?: string): Promise<{ pin: string | null; accepted?: true }> {
+  if (pin !== null) pin = normEtag(pin);
+  const live = async () => {
+    let e: string | null;
+    try {
+      e = await store.etag(STATE_KEY);
+    } catch (err: any) {
+      throw new AdminError(`cannot read the ETag of ${STATE_KEY}: ${err?.message ?? err}; refusing`);
+    }
+    if (e === null) return null;
+    if (typeof e !== "string" || !normEtag(e)) throw new AdminError(`cannot read the ETag of ${STATE_KEY}: empty answer; refusing`);
+    return normEtag(e);
+  };
+  if (accept !== undefined) {
+    if (pin !== null) throw new AdminError(`--accept-state-etag is only for a lost pin, and ${statePinPath()} exists: refusing`);
+    const e = await live();
+    if (e === null) throw new AdminError(`--accept-state-etag given but ${STATE_KEY} is absent: nothing to accept`);
+    if (e !== normEtag(accept)) throw new AdminError(`--accept-state-etag does not match the live ETag of ${STATE_KEY}: refusing`);
+    return { pin: e, accepted: true };
+  }
+  if (pin === null) {
+    for (const prefix of STATE_PREFIXES) {
+      let n: number;
+      try {
+        n = await store.list(prefix);
+      } catch (err: any) {
+        throw new AdminError(`cannot list ${prefix} in ${STATE_BUCKET} (${err?.message ?? err}); refusing: a failed list is never read as empty`);
+      }
+      if (n !== 0)
+        throw new AdminError(`keyward state exists under ${prefix} but this machine has no pin (${statePinPath()}): refusing. If this machine lost its pin, compare the live ETag with your records and pass --accept-state-etag <etag>`);
+    }
+    return { pin: null };
+  }
+  const e = await live();
+  if (e === null) throw new AdminError(`${STATE_KEY} is pinned but keyward/terraform.tfstate is absent: someone removed the state; refusing`);
+  if (e !== pin) throw new AdminError(`the live ETag of ${STATE_KEY} does not match this machine's pin: someone else wrote the state since this machine's last apply; refusing`);
+  return { pin };
+}
+
+// Every apply, successful or not, is followed by a re-pin, so a later mismatch
+// means someone else wrote the state.
+export async function applyWithRepin(apply: () => number, store: StateStore, pinPath: string): Promise<void> {
+  let status: number | undefined;
+  let applyErr: unknown;
+  try {
+    status = apply();
+  } catch (e) {
+    applyErr = e;
+  }
+  const failed = applyErr !== undefined || status !== 0;
+  let e: string | null;
+  try {
+    e = await store.etag(STATE_KEY);
+  } catch (err: any) {
+    if (failed) throw new AdminError(`terraform apply failed, and the state ETag could not be re-pinned (${err?.message ?? err}): the next deploy refuses until the pin is fixed`);
+    throw new AdminError(`applied, but the state ETag could not be re-pinned (${err?.message ?? err}): the next deploy refuses until the pin is fixed`);
+  }
+  if (e) writePin(pinPath, e);
+  if (applyErr !== undefined) throw applyErr;
+  if (failed) throw new AdminError("terraform apply failed");
+  if (!e) throw new AdminError(`applied, but ${STATE_KEY} is absent: nothing to pin`);
+}
+
 async function cfVerify(token: string, account: string): Promise<string> {
   const res = await fetch(`${CF_API}/accounts/${account}/tokens/verify`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20000) });
   const j: any = await res.json().catch(() => null);
@@ -548,6 +750,7 @@ function gitPreflight() {
 
 async function deploy(f: Record<string, string | true>) {
   for (const c of ["terraform", "doppler", "git", "bash", "jq", "curl"]) need(c);
+  const origin = pinnedOrigin();
   if (!adminKeysCommitted()) throw new AdminError("ADMIN_KEYS in config.js are null: run keygen and merge the public keys first");
   process.umask(0o077);
 
@@ -562,8 +765,9 @@ async function deploy(f: Record<string, string | true>) {
   const minterFile = flagStr(f, "minter-token-file");
   const minterToken = minterFile ? readSecretFile(minterFile) : null;
 
-  const account = dopplerGet("soleur", "prd_terraform", "CF_ACCOUNT_ID");
-  const zone = dopplerGet("soleur", "prd_terraform", "CF_ZONE_ID");
+  const acceptEtag = flagStr(f, "accept-state-etag");
+
+  const account = resolveDeployAccount(dopplerGet);
   const allow = [await cfVerify(deployToken, account)];
   if (minterToken) allow.push(await cfVerify(minterToken, account));
 
@@ -585,6 +789,7 @@ async function deploy(f: Record<string, string | true>) {
   // An explicit, minimal environment: no Doppler-wide injection, no CLI config
   // (~/.terraformrc), so nothing planted in a config can stand in for the
   // deploy token, the providers or the backend.
+  // The account is the root's pinned local, not a variable.
   const env: Record<string, string> = {
     PATH: process.env.PATH ?? "",
     HOME: homedir(),
@@ -594,11 +799,17 @@ async function deploy(f: Record<string, string | true>) {
     AWS_ACCESS_KEY_ID: dopplerGet("soleur-infra-privileged", "prd", "TF_STATE_AWS_ACCESS_KEY_ID"),
     AWS_SECRET_ACCESS_KEY: dopplerGet("soleur-infra-privileged", "prd", "TF_STATE_AWS_SECRET_ACCESS_KEY"),
     TF_VAR_doppler_token_tf: dopplerGet("soleur-infra-privileged", "prd", "DOPPLER_TOKEN_TF"),
-    TF_VAR_cf_account_id: account,
-    TF_VAR_cf_zone_id: zone,
     TF_VAR_keyward_cf_deploy_token: deployToken,
   };
   if (minterToken) env.TF_VAR_keyward_cf_minter_token = minterToken;
+
+  console.error("== post-quantum key exchange");
+  await pqPreflight(fetch, run, origin);
+  console.error("== state guard");
+  const store = r2StateStore(env.AWS_ACCESS_KEY_ID, env.AWS_SECRET_ACCESS_KEY);
+  const pinPath = statePinPath();
+  const guard = await stateGuard(store, readPin(pinPath), acceptEtag);
+  if (guard.accepted && guard.pin) writePin(pinPath, guard.pin);
 
   // The plan file holds every TF_VAR in cleartext (the deploy token included):
   // it lives in a 0700 dir outside the repo and is removed on every exit path.
@@ -629,14 +840,17 @@ async function deploy(f: Record<string, string | true>) {
       // terraform show renders sensitive values as (sensitive value); print only that form.
       if (run("terraform", ["show", "-no-color", plan], { env, cwd: INFRA }).status !== 0) throw new AdminError("terraform show failed: refusing to apply a plan you have not seen");
       if ((await ttyLine('Type "deploy keyward" to apply this plan: ')) !== "deploy keyward") throw new AdminError("not confirmed; nothing applied");
-      if (run("terraform", ["apply", "-input=false", plan], { env, cwd: INFRA }).status !== 0) throw new AdminError("terraform apply failed");
+      await applyWithRepin(() => run("terraform", ["apply", "-input=false", plan], { env, cwd: INFRA }).status, store, pinPath);
     } else throw new AdminError("terraform plan failed");
   });
+  await pqPostApply(run, origin);
   await smoke();
 }
 
 async function smoke() {
-  const base = baseUrl();
+  const base = pinnedOrigin();
+  need("curl");
+  await pqPreflight(fetch, run, base);
   console.error("== smoke: the unsigned status probe below is refused by design and emits ONE keyward refusal event (reason=signature), so ONE refusal page arrives. That page is this smoke test.");
   const h: any = await (await fetch(`${base}/health`, { signal: AbortSignal.timeout(20000) })).json();
   if (h?.status !== "ok") throw new AdminError(`/health: ${JSON.stringify(h)}`);
@@ -670,10 +884,18 @@ commands:
                                it signs with admin-full.key)
   ack-recovery --label L       age identity on stdin; shows R as base64 (${R_BYTES} raw bytes) once,
                                then asks you to paste it back before acknowledging (attended)
-  deploy [--minter-token-file F]
-                               attended terraform apply of apps/keyward/infra, then smoke
-  smoke                        /health, one unsigned probe (one refusal page by design),
-                               signed status; prints a JSON summary line
+  deploy [--minter-token-file F] [--accept-state-etag E]
+                               attended terraform apply of apps/keyward/infra on the
+                               dedicated Cloudflare account, then smoke. Refuses unless
+                               the TLS key exchange to ORIGIN is X25519MLKEM768 (no proxy
+                               or extra CA variables may be set) and the state is absent
+                               or matches this machine's pin ($KEYWARD_HOME/state.etag,
+                               rewritten after every apply). --accept-state-etag E
+                               re-pins a lost pin, only if E equals the live state ETag
+  smoke                        PQ key-exchange check, /health, one unsigned probe (one
+                               refusal page by design), signed status; prints a JSON
+                               summary line. deploy and smoke refuse a KEYWARD_URL other
+                               than ORIGIN
 
 Agent-safe: only lock --lock-key (it signs with admin-lock.key, which can do
 nothing but lock). Every other command uses admin-full.key, the deploy token or

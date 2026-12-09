@@ -1,7 +1,7 @@
 // keyward-admin builds the exact envelopes the DO verifies: round-trip them
 // through the in-memory Worker rather than re-deriving the canonical bytes.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -15,23 +15,34 @@ import {
   ackRecoveryCore,
   adminKeysCommitted,
   adminRequest,
+  applyWithRepin,
   assertHttps,
+  baseUrl,
   exitCodeFor,
   gitEnv,
   loadPrivateKey,
   newKeyPair,
+  PQ_CURL_ARGS,
+  STATE_KEY,
   parseArgs,
   pastedRMatches,
+  pinnedOrigin,
   planRefusal,
+  pqPostApply,
+  pqPreflight,
+  readPin,
   readResponse,
   readSecretFile,
   recoveryRToBase64,
+  resolveDeployAccount,
+  stateGuard,
   sweepKeygenTemps,
   tfvarsFiles,
   ttyLine,
   windowBody,
+  writePin,
 } from "../../bin/keyward-admin.ts";
-import { ADMIN_KEYS } from "../src/config.js";
+import { ADMIN_KEYS, CF_ACCOUNT_ID, ORIGIN } from "../src/config.js";
 import { b64, sha256Hex } from "../src/crypto.js";
 import { call, captureFetch, enroll, genKey, makeEnv } from "./helpers.js";
 
@@ -62,7 +73,7 @@ async function cliKeys() {
   return { full: await loadPrivateKey(fp), lock: await loadPrivateKey(lp) };
 }
 
-const BASE = "https://keyward.soleur.ai";
+const BASE = ORIGIN;
 const IP = "203.0.113.7";
 
 describe("keyward-admin envelopes", () => {
@@ -441,5 +452,358 @@ describe("keyward-admin deploy checks", () => {
 
   test("gitEnv drops inherited GIT_* redirections", () => {
     expect(gitEnv({ PATH: "/bin", HOME: "/h", GIT_DIR: "/evil", GIT_WORK_TREE: "/evil", GIT_INDEX_FILE: "/i", X: undefined })).toEqual({ PATH: "/bin", HOME: "/h" });
+  });
+});
+
+// --- dedicated account, PQ key exchange and state guards (#13799) ------------------
+// Synthetic ids and ETags only (no real account or object is named here).
+const OTHER_ACCOUNT = "0123456789abcdef0123456789abcdef";
+const HOST = new URL(ORIGIN).host;
+const TRACE_OK = ["fl=123abc", `h=${HOST}`, "ip=203.0.113.9", "ts=1765300000.000", "visit_scheme=https", "http=http/2", "tls=TLSv1.3", "kex=X25519MLKEM768", "sni=plaintext", "warp=off", ""].join("\n");
+const traceWith = (key, value) => TRACE_OK.split("\n").map((l) => (l.startsWith(`${key}=`) ? `${key}=${value}` : l)).join("\n");
+const EXPECTED_CURL = ["--disable", "--noproxy", "*", "--proto", "=https", "--curves", "X25519MLKEM768", "--max-time", "10", "-sS", "-o", "/dev/null", "-w", "%{http_code}", `${ORIGIN}/health`];
+const PROXY_NAMES = ["HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE", "SSL_CERT_DIR", "CURL_CA_BUNDLE"];
+
+function fakeFetch(body, status = 200) {
+  const urls = [];
+  const fn = async (url) => {
+    urls.push(String(url));
+    if (body instanceof Error) throw body;
+    return new Response(body, { status });
+  };
+  return { fn, urls };
+}
+
+// Each call returns the next scripted result; the argv of every call is kept, so a
+// stub that ignored its argv could not pass the exact-argv assertions.
+function fakeRun(results) {
+  const calls = [];
+  const fn = (cmd, args, opts) => {
+    calls.push([cmd, ...args]);
+    const r = results[Math.min(calls.length - 1, results.length - 1)];
+    return { status: r[0], stdout: r[1] ?? "" };
+  };
+  return { fn, calls };
+}
+
+describe("keyward-admin ORIGIN (Guard 4)", () => {
+  let savedUrl;
+  beforeEach(() => {
+    savedUrl = process.env.KEYWARD_URL;
+    delete process.env.KEYWARD_URL;
+  });
+  afterEach(() => {
+    if (savedUrl === undefined) delete process.env.KEYWARD_URL;
+    else process.env.KEYWARD_URL = savedUrl;
+  });
+
+  test("the CLI's default base URL is the committed ORIGIN", () => {
+    expect(ORIGIN).toBe("https://keyward.soleur-keyward.workers.dev");
+    expect(baseUrl()).toBe(ORIGIN);
+  });
+
+  test("deploy and smoke refuse a KEYWARD_URL that differs from ORIGIN", () => {
+    expect(pinnedOrigin({})).toBe(ORIGIN);
+    expect(pinnedOrigin({ KEYWARD_URL: `${ORIGIN}/` })).toBe(ORIGIN);
+    for (const u of ["https://keyward.soleur.ai", "https://keyward.other.workers.dev", `${ORIGIN}.evil.example`]) {
+      expect(() => pinnedOrigin({ KEYWARD_URL: u })).toThrow(/differs from the committed ORIGIN/);
+      expect(() => pinnedOrigin({ KEYWARD_URL: u })).toThrow(AdminError);
+    }
+    expect(() => pinnedOrigin({ KEYWARD_URL: "http://keyward.soleur-keyward.workers.dev" })).toThrow(/non-https/);
+  });
+});
+
+describe("keyward-admin resolveDeployAccount (Guard 1)", () => {
+  test("returns the pinned account when Doppler's KEYWARD_CF_ACCOUNT_ID equals it", () => {
+    const calls = [];
+    const got = resolveDeployAccount((...a) => (calls.push(a), CF_ACCOUNT_ID));
+    expect(got).toBe(CF_ACCOUNT_ID);
+    expect(calls).toEqual([["soleur", "prd_terraform", "KEYWARD_CF_ACCOUNT_ID"]]);
+  });
+
+  test("refuses any other account id, and an unreadable one", () => {
+    for (const v of [OTHER_ACCOUNT, CF_ACCOUNT_ID.toUpperCase(), `${CF_ACCOUNT_ID}0`, ""]) {
+      expect(() => resolveDeployAccount(() => v)).toThrow(/KEYWARD_CF_ACCOUNT_ID .*is not the committed dedicated account/);
+      expect(() => resolveDeployAccount(() => v)).toThrow(AdminError);
+    }
+    expect(() =>
+      resolveDeployAccount(() => {
+        throw new AdminError("doppler: cannot read KEYWARD_CF_ACCOUNT_ID from soleur/prd_terraform");
+      }),
+    ).toThrow(/cannot read KEYWARD_CF_ACCOUNT_ID/);
+  });
+});
+
+describe("keyward-admin pqPreflight (Guard 4)", () => {
+  test("the handshake probe is exactly this curl argv", () => {
+    expect(PQ_CURL_ARGS(ORIGIN)).toEqual(EXPECTED_CURL);
+  });
+
+  test("passes on a PQ trace and a completed handshake (any HTTP code); extra trace lines are fine", async () => {
+    const f = fakeFetch(TRACE_OK);
+    const r = fakeRun([[0, "404"]]);
+    await pqPreflight(f.fn, r.fn, ORIGIN, {});
+    expect(f.urls).toEqual([`${ORIGIN}/cdn-cgi/trace`]);
+    expect(r.calls).toEqual([["curl", ...EXPECTED_CURL]]);
+  });
+
+  test.each([
+    ["kex=X25519", traceWith("kex", "X25519"), /kex=X25519MLKEM768/],
+    ["kex with a suffix", traceWith("kex", "X25519MLKEM768x"), /kex=X25519MLKEM768/],
+    ["kex only as a substring", TRACE_OK.replace("kex=X25519MLKEM768", "xkex=X25519MLKEM768"), /kex=X25519MLKEM768/],
+    ["no kex line", TRACE_OK.replace("kex=X25519MLKEM768\n", ""), /kex=X25519MLKEM768/],
+    ["TLS 1.2", traceWith("tls", "TLSv1.2"), /tls=TLSv1.3/],
+    ["another host", traceWith("h", "keyward.soleur.ai"), /h= is not/],
+    ["no h line", TRACE_OK.replace(`h=${HOST}\n`, ""), /h= is not/],
+  ])("refuses a trace with %s before any handshake probe", async (_, body, re) => {
+    const f = fakeFetch(body);
+    const r = fakeRun([[0, "200"]]);
+    await expect(pqPreflight(f.fn, r.fn, ORIGIN, {})).rejects.toThrow(re);
+    await expect(pqPreflight(f.fn, r.fn, ORIGIN, {})).rejects.toBeInstanceOf(AdminError);
+    expect(r.calls).toEqual([]);
+  });
+
+  test("refuses an unreachable or non-200 trace", async () => {
+    const r = fakeRun([[0, "200"]]);
+    await expect(pqPreflight(fakeFetch(new TypeError("fetch failed")).fn, r.fn, ORIGIN, {})).rejects.toThrow(/cdn-cgi\/trace unreachable/);
+    await expect(pqPreflight(fakeFetch(TRACE_OK, 403).fn, r.fn, ORIGIN, {})).rejects.toThrow(/cdn-cgi\/trace -> 403/);
+    expect(r.calls).toEqual([]);
+  });
+
+  test("refuses a curl that cannot complete the X25519MLKEM768-only handshake (exit 35)", async () => {
+    for (const code of [35, 7, 28, 1]) {
+      const r = fakeRun([[code, "000"]]);
+      await expect(pqPreflight(fakeFetch(TRACE_OK).fn, r.fn, ORIGIN, {})).rejects.toThrow(new RegExp(`curl exit ${code}`));
+      expect(r.calls).toEqual([["curl", ...EXPECTED_CURL]]);
+    }
+  });
+
+  test("refuses first when a proxy or extra CA is configured, without printing its value", async () => {
+    for (const name of [...PROXY_NAMES, ...PROXY_NAMES.map((n) => n.toLowerCase())]) {
+      const f = fakeFetch(TRACE_OK);
+      const r = fakeRun([[0, "200"]]);
+      let err;
+      await pqPreflight(f.fn, r.fn, ORIGIN, { [name]: "http://user:s3cret@proxy.invalid:3128" }).catch((e) => (err = e));
+      expect(err).toBeInstanceOf(AdminError);
+      expect(err.message).toContain(name);
+      expect(err.message).not.toContain("s3cret");
+      expect(f.urls).toEqual([]);
+      expect(r.calls).toEqual([]);
+    }
+  });
+});
+
+describe("keyward-admin pqPostApply (Guard 4)", () => {
+  const sleeper = () => {
+    const slept = [];
+    return { fn: async (ms) => void slept.push(ms), slept };
+  };
+
+  test("retries until a 200, 5 s apart", async () => {
+    const r = fakeRun([[0, "404"], [35, "000"], [0, "200"]]);
+    const s = sleeper();
+    await pqPostApply(r.fn, ORIGIN, s.fn);
+    expect(r.calls).toEqual([0, 1, 2].map(() => ["curl", ...EXPECTED_CURL]));
+    expect(s.slept).toEqual([5000, 5000]);
+  });
+
+  test("a 200 on the first try does not sleep", async () => {
+    const r = fakeRun([[0, "200"]]);
+    const s = sleeper();
+    await pqPostApply(r.fn, ORIGIN, s.fn);
+    expect(r.calls.length).toBe(1);
+    expect(s.slept).toEqual([]);
+  });
+
+  test.each([
+    ["a 404 six times", [0, "404"]],
+    ["a failed handshake six times", [35, "000"]],
+    ["a 200 body with a failed exit", [35, "200"]],
+  ])("%s: applied, smoke failed", async (_, result) => {
+    const r = fakeRun([result]);
+    const s = sleeper();
+    await expect(pqPostApply(r.fn, ORIGIN, s.fn)).rejects.toThrow("applied, smoke failed: re-run keyward-admin smoke");
+    expect(r.calls).toEqual([0, 1, 2, 3, 4, 5].map(() => ["curl", ...EXPECTED_CURL]));
+    expect(s.slept).toEqual([5000, 5000, 5000, 5000, 5000]);
+  });
+});
+
+// A fake state store: list(prefix) answers an object count (or throws), etag(key)
+// answers the live ETag, null when the object is absent, or throws.
+function fakeStore({ keyward = 0, env = 0, etag = null } = {}) {
+  const listed = [];
+  const read = [];
+  const answer = (v) => {
+    if (v instanceof Error) throw v;
+    return v;
+  };
+  return {
+    listed,
+    read,
+    store: {
+      list: async (prefix) => {
+        listed.push(prefix);
+        return answer({ "keyward/": keyward, "env:/": env }[prefix] ?? new Error(`unexpected prefix ${prefix}`));
+      },
+      etag: async (key) => {
+        read.push(key);
+        return answer(typeof etag === "function" ? etag() : etag);
+      },
+    },
+  };
+}
+
+const LIVE = '"aaaabbbbccccddddeeeeffff00001111"';
+const PIN = "aaaabbbbccccddddeeeeffff00001111";
+const OTHER = "99998888777766665555444433332222";
+
+describe("keyward-admin stateGuard (Guard 6)", () => {
+  test("no pin: both prefixes listed and empty passes", async () => {
+    const s = fakeStore();
+    expect(await stateGuard(s.store, null)).toEqual({ pin: null });
+    expect(s.listed.sort()).toEqual(["env:/", "keyward/"]);
+    expect(s.read).toEqual([]);
+  });
+
+  test.each([
+    ["an object under keyward/", { keyward: 1 }, "keyward/"],
+    ["an object under env:/", { env: 1 }, "env:/"],
+  ])("no pin and %s refuses", async (_, world, prefix) => {
+    const s = fakeStore(world);
+    await expect(stateGuard(s.store, null)).rejects.toThrow(new RegExp(`state exists under ${prefix.replace("/", "\\/")} but this machine has no pin`));
+    expect(s.listed).toContain(prefix);
+  });
+
+  test("a failed list is a refusal, never read as empty", async () => {
+    for (const world of [{ keyward: new Error("403 AccessDenied") }, { env: new Error("timeout") }]) {
+      const s = fakeStore(world);
+      await expect(stateGuard(s.store, null)).rejects.toThrow(/cannot list .* refusing: a failed list is never read as empty/);
+    }
+  });
+
+  test("a pin equal to the live ETag passes (quotes ignored)", async () => {
+    const s = fakeStore({ etag: LIVE, keyward: 1 });
+    expect(await stateGuard(s.store, PIN)).toEqual({ pin: PIN });
+    expect(await stateGuard(s.store, `"${PIN}"`)).toEqual({ pin: PIN });
+    expect(s.read).toEqual([STATE_KEY, STATE_KEY]);
+    expect(STATE_KEY).toBe("keyward/terraform.tfstate");
+  });
+
+  test("a pin that differs from the live ETag refuses without printing either", async () => {
+    const s = fakeStore({ etag: `"${OTHER}"` });
+    let err;
+    await stateGuard(s.store, PIN).catch((e) => (err = e));
+    expect(err).toBeInstanceOf(AdminError);
+    expect(err.message).toMatch(/does not match this machine's pin: someone else wrote the state/);
+    expect(err.message).not.toContain(PIN);
+    expect(err.message).not.toContain(OTHER);
+    expect(s.read).toEqual([STATE_KEY]);
+  });
+
+  test("a pin with no state object, or an unreadable ETag, refuses", async () => {
+    await expect(stateGuard(fakeStore({ etag: null }).store, PIN)).rejects.toThrow(/pinned but keyward\/terraform.tfstate is absent/);
+    await expect(stateGuard(fakeStore({ etag: new Error("503") }).store, PIN)).rejects.toThrow(/cannot read the ETag/);
+    await expect(stateGuard(fakeStore({ etag: "" }).store, PIN)).rejects.toThrow(/cannot read the ETag/);
+  });
+
+  test("--accept-state-etag recovers a lost pin only when it equals the live ETag", async () => {
+    const ok = fakeStore({ etag: LIVE, keyward: 1 });
+    expect(await stateGuard(ok.store, null, PIN)).toEqual({ pin: PIN, accepted: true });
+    expect(ok.listed).toEqual([]);
+    let err;
+    await stateGuard(fakeStore({ etag: `"${OTHER}"` }).store, null, PIN).catch((e) => (err = e));
+    expect(err.message).toMatch(/--accept-state-etag does not match the live ETag/);
+    expect(err.message).not.toContain(PIN);
+    expect(err.message).not.toContain(OTHER);
+    await expect(stateGuard(fakeStore({ etag: null }).store, null, PIN)).rejects.toThrow(/nothing to accept/);
+    await expect(stateGuard(fakeStore({ etag: LIVE }).store, PIN, PIN)).rejects.toThrow(/only for a lost pin/);
+  });
+
+  test("the pin file is 0600, read back exactly, and refused when loose or a symlink", () => {
+    const p = join(dir, "state.etag");
+    expect(readPin(p)).toBeNull();
+    writePin(p, LIVE);
+    expect(statSync(p).mode & 0o777).toBe(0o600);
+    expect(readPin(p)).toBe(PIN);
+    writePin(p, `"${OTHER}"`);
+    expect(readPin(p)).toBe(OTHER);
+    chmodSync(p, 0o644);
+    expect(() => readPin(p)).toThrow(/readable by group or others/);
+    const link = join(dir, "link.etag");
+    symlinkSync(p, link);
+    expect(() => readPin(link)).toThrow(/symlink/);
+  });
+
+  test("a failed apply still re-pins, so the next deploy sees its own write", async () => {
+    const p = join(dir, "state.etag");
+    const s = fakeStore({ etag: `"${OTHER}"`, keyward: 1 });
+    await expect(applyWithRepin(() => 1, s.store, p)).rejects.toThrow(/^terraform apply failed$/);
+    expect(readPin(p)).toBe(OTHER);
+    expect(await stateGuard(s.store, readPin(p))).toEqual({ pin: OTHER });
+    await expect(
+      applyWithRepin(
+        () => {
+          throw new AdminError("terraform: spawn failed");
+        },
+        fakeStore({ etag: LIVE }).store,
+        p,
+      ),
+    ).rejects.toThrow(/spawn failed/);
+    expect(readPin(p)).toBe(PIN);
+  });
+
+  test("a successful apply pins the new ETag; an unreadable one after apply is its own error", async () => {
+    const p = join(dir, "state.etag");
+    await applyWithRepin(() => 0, fakeStore({ etag: LIVE }).store, p);
+    expect(readPin(p)).toBe(PIN);
+    await expect(applyWithRepin(() => 0, fakeStore({ etag: null }).store, p)).rejects.toThrow(/applied, but keyward\/terraform.tfstate is absent/);
+    expect(readPin(p)).toBe(PIN);
+    await expect(applyWithRepin(() => 1, fakeStore({ etag: new Error("503") }).store, p)).rejects.toThrow(/terraform apply failed, and the state ETag could not be re-pinned/);
+    await expect(applyWithRepin(() => 0, fakeStore({ etag: new Error("503") }).store, p)).rejects.toThrow(/applied, but the state ETag could not be re-pinned/);
+  });
+});
+
+describe("keyward-admin deploy and smoke wiring (Guards 1, 4, 6)", () => {
+  const src = readFileSync(join(import.meta.dir, "../../bin/keyward-admin.ts"), "utf8");
+  const body = (start, end) => {
+    const i = src.indexOf(start);
+    const j = src.indexOf(end, i + 1);
+    expect(i).toBeGreaterThan(-1);
+    expect(j).toBeGreaterThan(i);
+    return src.slice(i, j);
+  };
+  const deploy = body("async function deploy(", "\nasync function smoke(");
+  const smoke = body("async function smoke(", "\nexport const HELP");
+  const at = (s, needle) => {
+    const k = s.indexOf(needle);
+    expect(k).toBeGreaterThan(-1);
+    return k;
+  };
+
+  test("deploy probes the PQ key exchange and the state before terraform init, and re-pins around apply", () => {
+    const init = at(deploy, 'run("terraform", ["init"');
+    expect(at(deploy, "const origin = pinnedOrigin()")).toBeLessThan(at(deploy, "await pqPreflight(fetch, run, origin)"));
+    expect(at(deploy, "await pqPreflight(fetch, run, origin)")).toBeLessThan(init);
+    expect(at(deploy, "await stateGuard(")).toBeLessThan(init);
+    const apply = at(deploy, "await applyWithRepin(");
+    expect(deploy.split('"apply"').length).toBe(2); // one apply, inside applyWithRepin
+    expect(apply).toBeLessThan(at(deploy, '"apply"'));
+    expect(at(deploy, "await pqPostApply(run, origin")).toBeGreaterThan(apply);
+  });
+
+  test("deploy reads the account only through resolveDeployAccount and passes no account or zone variable", () => {
+    expect(deploy).toContain("resolveDeployAccount(dopplerGet)");
+    for (const gone of ["CF_ZONE_ID", "TF_VAR_cf_zone_id", "TF_VAR_cf_account_id", '"CF_ACCOUNT_ID")']) expect(deploy).not.toContain(gone);
+  });
+
+  test("smoke pins the origin and probes PQ before any request", () => {
+    expect(at(smoke, "const base = pinnedOrigin()")).toBeLessThan(at(smoke, "await pqPreflight(fetch, run, base)"));
+    expect(at(smoke, "await pqPreflight(fetch, run, base)")).toBeLessThan(at(smoke, "fetch(`${base}/health`"));
+  });
+
+  test("--help documents --accept-state-etag and no zone grant; deploy takes the flag", () => {
+    expect(HELP).toContain("--accept-state-etag");
+    expect(HELP).not.toMatch(/zone/i);
+    expect(parseArgs(["deploy", "--accept-state-etag", PIN]).flags).toEqual({ "accept-state-etag": PIN });
   });
 });
