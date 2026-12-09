@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# postmerge-safe
+# (The marker above lets postmerge Phase 5.85 run this script from a plan's agent-run steps: it writes only the local queue.)
 # Proposal queue manager for session-retrospective-compound (#12578).
 # Enforces retrospective-redact.sh scrubbing, heal-skill diff preview contract,
 # eval-harness gated-skills.json classifier gating, and append-only audit.jsonl trail.
@@ -11,7 +13,7 @@
 #   proposal-queue.sh --discover
 # decide acts on pending-operator only and refuses approval headless. apply moves an approved proposal to applied
 # once its PR has merged (check `gh pr view <N> --json state` = MERGED first); it runs headless, because it records
-# an approval the operator already gave and grants none.
+# an approval the operator already gave and grants none. On success apply prints `applied <id> pr=<N>` on stdout.
 set -euo pipefail
 export TMPDIR="${TMPDIR:-/var/tmp}"
 
@@ -187,6 +189,8 @@ json_out = (json_out_s == "1")
 ID_RE = re.compile(r"[A-Za-z0-9._-]+")
 PR_RE = re.compile(r"[1-9][0-9]{0,9}")
 CTRL_RE = re.compile(r"[\x00-\x1f\x7f\x85\u2028\u2029]")
+# CTRL_RE widened to C1 controls and bidi embedding/override/isolate characters, for the one forwarded gate line.
+GATE_LINE_CTRL_RE = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029\u202a-\u202e\u2066-\u2069]")
 VALID_CATEGORIES = {
     "workflow",
     "agent",
@@ -251,10 +255,23 @@ def scrub_file(in_path: str, mode: str) -> str:
     proc = subprocess.run(
         ["bash", redact_sh, "--mode", mode, "--input", in_path, "--output", out_path],
         capture_output=True,
-        text=True,
     )
-    if proc.returncode != 0 or not os.path.isfile(out_path):
-        sys.stderr.write(f"proposal-queue: redaction gate rejected content (rc={proc.returncode})\n")
+    rc = proc.returncode
+    if rc != 0 or not os.path.isfile(out_path):
+        if rc == 1:
+            reason = "rejected content (rc=1)"
+        elif rc == 2:
+            # rc 2 is forwarded because this script builds the child's argv: its rc-2 lines name configuration,
+            # not content. Last non-empty line only, sanitized and cut to 300 characters.
+            err_text = proc.stderr.decode("utf-8", errors="replace")
+            lines = [GATE_LINE_CTRL_RE.sub(" ", ln).strip() for ln in err_text.split("\n")]
+            lines = [ln for ln in lines if ln]
+            reason = "unavailable (rc=2)" + (f": {lines[-1][:300]}" if lines else "")
+        elif rc == 0:
+            reason = "unavailable (rc=0): no output written"
+        else:
+            reason = f"unavailable (rc={rc})"
+        sys.stderr.write(f"proposal-queue: redaction gate {reason}\n")
         sys.exit(1)
     with open(out_path, "r", encoding="utf-8") as fh:
         return fh.read()
@@ -616,6 +633,7 @@ elif subcmd == "apply":
             "rationale": scrubbed_rat,
         },
     )
+    print(f"applied {prop_id} pr={pr_number}")
     sys.exit(0)
 
 else:
