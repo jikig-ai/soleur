@@ -309,8 +309,11 @@ _g2p 6 "a ${TP} 22NN NAT"            "sudo iptables -t nat -A OUTPUT -d 1.2.3.4 
 _g2p 7 "-o ${GKHF}= (override)"      "ssh -o ${GKHF}=/dev/null -F cfg web-2 true"
 _g2p 8 "-o ${SHKC}=no (override)"    "ssh -F cfg -o ${SHKC}=no web-2 true"
 _g2p 9 "-J (override)"               "ssh -""J jump web-2 true"
-_g2p 10 "a login to localhost (#20)"  "ssh root""@localhost -p 2222 true"
-_g2p 11 "-l root and -p 22NN (#20)"   "ssh -""l root -""p 2223 198.51.100.7 true"
+# P10, P11 and P14 each match ONE pattern (fix round 3, test-design F4): a line matching two kept a row red when one arm
+# was reverted, so the localhost, -l root and -p 22NN arms were each unguarded.
+_g2p 10 "a login to localhost (#20)"  "ssh root""@localhost true"
+_g2p 11 "-l root (#20)"               "ssh -""l root host true"
+_g2p 14 "-p 22NN (#20)"               "ssh -""p 2223 host true"
 _g2p 12 "a second ssh. listener (#20)" "cloudflared access tcp --host""name ssh.example.test --url 127.0.0.1:2223"
 _g2p 13 "-W to a variable host (#20)" "ssh -""W \"\${HOST}:22\" web"
 printf '# %s jump: a comment inside the generator\n' "$PJ" >> "$BRIDGE"

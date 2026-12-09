@@ -111,3 +111,20 @@ the same on one line). Everything else reads as not blocking.
 | Q10 | P3 | duplicated ci_ssh_access_denied remedy text | residual: left as is |
 | O6/P9 | P3 | missed P3s not on #13764 | commented on #13764 |
 
+
+## Fix round 3 2026-12-09 (test-design seat, reviewed at 6756f2c199, re-probed at 32bcab997d)
+
+The test-design seat reported after round 2 had landed. Each finding was re-probed at 32bcab997d before acting.
+
+| # | Sev | Finding | Status |
+|---|-----|---------|--------|
+| TD-F1 | P2 | an evaluator behind a compound prefix (`if ! bash -c`, `{ bash -c; }`, `exec`, `time eval`, `command eval`, `! eval`, `then eval`) passed the sweep | fixed: an unquoted evaluator word anywhere earlier in the same command makes the quoted apply code (`eval_before`). 15 probe forms red, real tree VIOLATIONS=0. C2-ifbashc, C2-bracebashc, C2-timeeval, C2-execbashc; each reds when `eval_before` is reverted |
+| TD-F2 | P2 | writes to the graded JSON before the gate | already fixed in round 2 (json-write exclusion); the seat's three probes read red at 32bcab997d |
+| TD-F3 | P2 | port lock keyed on TMPDIR | already fixed in round 2 (fixed path, announced wait) |
+| TD-F4 | P2 | G2-P10/P11 planted lines each matched two guard patterns, so the localhost, `-l root` and `-p 22NN` arms were unguarded | fixed: one pattern per planted line (checked against all 19 guard patterns), plus G2-P14 for `-p 22NN` |
+| TD-F5 | P3 | the redirect arm of the plan-write reset had no row | fixed: C2-planredir |
+| TD-F6 | P3 | APPLYISH's absolute-path prefix group was dead | fixed: group dropped (the lookbehind admits a `/`), C2-abspath still passes |
+| TD-F7 | P3 | floor comments stale | already fixed in round 2 |
+| TD-BM | - | bridge mutants BM1-BM3 built against 6756f2c199, never run | re-run at 32bcab997d: BM1 (bastion exclusion dropped) killed by T7; BM2 (empty login loop) killed by T1b, T10a, T10b, T10c. BM3 (narrowed host-key regex) not re-run: the seat expected it to survive and it is a diagnosis-text regex, not a trust check |
+
+Suites: test-jump-holder-gate 164/0, test-no-tofu-ssh-mutation 60/0, test-no-tofu-ssh PASS.

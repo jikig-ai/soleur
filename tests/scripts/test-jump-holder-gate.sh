@@ -112,9 +112,13 @@ BLOCK_C = BLOCK_B + r"""\s+exit\s+1\s*;\s*fi"""
 # a heredoc fed to one (HDAPPLY). Quoted text handed to anything else (echo, an alert function, an assignment) is a
 # message. Outside the contract, and owned by review: an apply composed at runtime from parts (`CMD="terraform apply";
 # $CMD`), or run from a script file the workflow writes.
-APPLYISH = re.compile(r"""(?P<kw>(?<![\w-])(?:[\w./-]*/)?(?:terraform|tofu)\b|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"?)(?:\s+-[^\s;|&]*)*\s+(?P<a>apply)\b""")
+# (An absolute path such as /usr/local/bin/terraform needs no prefix group: the lookbehind already admits a "/" before the name.)
+APPLYISH = re.compile(r"""(?P<kw>(?<![\w-])(?:terraform|tofu)\b|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"?)(?:\s+-[^\s;|&]*)*\s+(?P<a>apply)\b""")
 EVALWORD = r"""(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:eval|(?:\S*/)?(?:ba|z|da|k)?sh|ssh|sudo|su|env|xargs|nohup|timeout|doppler|setsid|script|parallel|watch)\b"""
 EVALCMD = re.compile(r"""^\s*""" + EVALWORD)
+# Fix round 3 (test-design F1): an evaluator word ANYWHERE unquoted in the command, not only at its start, so a compound
+# prefix (`if`, `{`, `!`, `exec`, `time`, `command`, `then`) cannot hide `bash -c '<apply>'` or `eval '<apply>'`.
+EVALANY = re.compile(r"""(?:^|(?<=[\s{!(]))(?P<ev>""" + EVALWORD + r""")""")
 # A heredoc opener feeds an evaluator when one is the command (after if/!/then/do) or sits after a pipe.
 HDEVAL = re.compile(r"""(?:^|[;&(]|\bif\b|\bthen\b|\bdo\b|!|\|)\s*""" + EVALWORD)
 # A write to the saved plan between its gate and its apply swaps the plan the gate graded (fix round 2026-12-08).
@@ -181,6 +185,14 @@ def logical_lines(body):
         out.append(line)
     if buf: out.append(buf)
     return out
+
+def eval_before(line, pos, code):
+    """True when an unquoted evaluator word sits in the same command as pos, before it."""
+    # `if`/`then`/`do` and `{`/`!` open a command without ; & | , so start at the last ; & | (not at `(`).
+    j = pos
+    while j > 0 and not (code[j - 1] and line[j - 1] in ";&|"):
+        j -= 1
+    return any(code[m.start("ev")] for m in EVALANY.finditer(line, j, pos))
 
 def command_text(line, pos, code):
     """The text of the command a position belongs to: back to the last code-position ; & | ( or the line start."""
@@ -287,7 +299,7 @@ def events_of(run, wd, env, coe=False):
             # A command word quoted on its own (`"$TF" apply`, after if/!/{/VAR=x too) is code, wherever it sits.
             ks = m.start("kw")
             qword = ks > 0 and line[ks - 1] in "\"'" and m.group("kw").endswith(line[ks - 1])
-            if not code[ks] and not qword and not EVALCMD.match(ct): continue
+            if not code[ks] and not qword and not EVALCMD.match(ct) and not eval_before(line, ks, code): continue
             found.append((m.start(), "unread", m.group(0)[:80]))
         for m in WRITECMD.finditer(line):
             if not code[m.start("kw")]: continue
@@ -1023,6 +1035,11 @@ swrow "C2-ifblock (fix round 2, must-PASS): the multi-line if ! form with echo l
 swrow "C2-ifq (fix round 2): a quoted command word after if is read as an apply" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: if \"$TF\" -chdir=apps/web-platform/infra apply tfplanQ; then :; fi\n      - name: Apply\n")')" 1 "cannot read"
 swrow "C2-depne (fix round 2): an apply if: that reads the gate step but is true when it was skipped does not depend on it" c2 "$(fx 'n = s.count("      - name: Gate\n"); s = s.replace("      - name: Gate\n", "      - name: Gate\n        id: gate\n        if: inputs.go == \x27yes\x27\n").replace("      - name: Apply\n", "      - name: Apply\n        if: steps.gate.outcome != \x27failure\x27\n")')" 1 "can be skipped"
 swrow "C2-jsonswap (fix round 2): a write to the graded JSON between its show and its gate" c2 "$(fx 'n = s.count("          source \"${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh\"\n"); s = s.replace("          source \"${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh\"\n", "          cp \"$RUNNER_TEMP/other.json\" \"$RUNNER_TEMP/plan.json\"\n          source \"${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh\"\n")')" 1 ""
+swrow "C2-ifbashc (fix round 3): bash -c behind if ! still hands its quoted apply to an evaluator" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: if ! bash -c \x27terraform -chdir=apps/web-platform/infra apply -auto-approve\x27; then echo no; fi\n      - name: Apply\n")')" 1 "cannot read"
+swrow "C2-bracebashc (fix round 3): bash -c inside a { } group" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: |\n          { bash -c \x27terraform -chdir=apps/web-platform/infra apply -auto-approve\x27; }\n      - name: Apply\n")')" 1 "cannot read"
+swrow "C2-timeeval (fix round 3): eval behind time" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: time eval \x27terraform -chdir=apps/web-platform/infra apply -auto-approve\x27\n      - name: Apply\n")')" 1 "cannot read"
+swrow "C2-execbashc (fix round 3): bash -c behind exec" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: exec bash -c \x27terraform -chdir=apps/web-platform/infra apply -auto-approve\x27\n      - name: Apply\n")')" 1 "cannot read"
+swrow "C2-planredir (fix round 3): a redirect onto the saved plan between its show and its gate" c2 "$(fx 'n = s.count("          source \"${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh\"\n"); s = s.replace("          source \"${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh\"\n", "          cat other.tfplan > tfplan\n          source \"${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh\"\n")')" 1 ""
 swrow "C2-artifact (fix round 2): a marketplace action between the gate and the apply restarts the plan" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - uses: actions/download-artifact@v4\n        with:\n          path: apps/web-platform/infra\n      - name: Apply\n")')" 1 "no ci_key_rotation_gate"
 swrow "C2-hdtimeout (fix round 2): an apply in a heredoc piped to timeout bash is a violation" c2 "$(fx 'n = s.count("      - name: Apply\n"); s = s.replace("      - name: Apply\n", "      - name: Apply2\n        run: |\n          cat <<\x27EOS\x27 | timeout 60 bash\n          terraform -chdir=apps/web-platform/infra apply tfplanH\n          EOS\n      - name: Apply\n")')" 1 "heredoc"
 
@@ -1124,7 +1141,7 @@ if [[ "$(h1_replay 0)" == "0 ${#RED_ROWS[@]}" ]]; then
 fi
 
 echo
-MIN_CASES=159  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104, then +9 sweep rows C2-env..C2-always for #16/#17/#19; then +5 for #21: C-bbirth, C-bupd, C-brepl, C-bpass, LM10; fix round 2026-12-08: +19 (C-bnet, C-bfwa, C-rcnull, C-rcfalse, LM11, LM12, and 13 C2 contract rows)); fix round 2 of 2026-12-08: 139 -> 158 (+8 gate rows: C-state, C-kmoved, C-kforget, C-bmoved, C-bhk, C-annot, V-cause-bcommitted, V-cause-reader; +11 sweep rows: C2-bang..C2-hdtimeout, DR-gateif, DR-always); then +1 RB2 (the runbook holds no second rotation recipe) -> 159
+MIN_CASES=164  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104, then +9 sweep rows C2-env..C2-always for #16/#17/#19; then +5 for #21: C-bbirth, C-bupd, C-brepl, C-bpass, LM10; fix round 2026-12-08: +19 (C-bnet, C-bfwa, C-rcnull, C-rcfalse, LM11, LM12, and 13 C2 contract rows)); fix round 2 of 2026-12-08: 139 -> 158 (+8 gate rows: C-state, C-kmoved, C-kforget, C-bmoved, C-bhk, C-annot, V-cause-bcommitted, V-cause-reader; +11 sweep rows: C2-bang..C2-hdtimeout, DR-gateif, DR-always); then +1 RB2 (the runbook holds no second rotation recipe) -> 159; fix round 3: +5 (C2-ifbashc, C2-bracebashc, C2-timeeval, C2-execbashc, C2-planredir) -> 164
 if [[ "$cases" -ne "$MIN_CASES" ]]; then
   printf '%s: FAIL (%d assertions ran; want exactly %d)\n' "$NAME" "$cases" "$MIN_CASES" >&2
   exit 1
