@@ -75,7 +75,7 @@ case "$WORK" in
 esac
 
 PR=13813
-PLANS=knowledge-base/project/plans
+FIXTURE_PLANS=knowledge-base/project/plans
 SAFE=plugins/soleur/skills/x/scripts/safe.sh
 PQ=plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh
 
@@ -127,9 +127,9 @@ new_repo() {
   printf '#!/usr/bin/env bash\n# fixture stub\nset -euo pipefail\n# postmerge-safe\necho stub\n' | write_file "$r" plugins/soleur/skills/x/scripts/late-marker.sh 755
   printf '#!/usr/bin/env bash\n# fixture stub\n  \t# postmerge-safe\necho stub\n' | write_file "$r" plugins/soleur/skills/x/scripts/indented-marker.sh 755
   ln -s safe-tool.sh "$r/scripts/link.sh" || { echo "FATAL: symlink" >&2; exit 2; }
-  printf -- '---\ntitle: old\nbranch: feat-ps4\n---\n# Old\n\n### Post-merge (agent-run)\n\n```bash\nbash %s show --id 404\n```\n' "$PQ" | write_file "$r" "$PLANS/2026-01-02-ps4-plan.md" 644
-  printf -- '---\ntitle: edited\nbranch: feat-ps5\n---\n# Edited\n' | write_file "$r" "$PLANS/2026-01-03-ps5-plan.md" 644
-  printf '# Decoy\n\nThe body says\nbranch: feat-ps4\nbut there is no frontmatter.\n' | write_file "$r" "$PLANS/2026-01-04-decoy-plan.md" 644
+  printf -- '---\ntitle: old\nbranch: feat-ps4\n---\n# Old\n\n### Post-merge (agent-run)\n\n```bash\nbash %s show --id 404\n```\n' "$PQ" | write_file "$r" "$FIXTURE_PLANS/2026-01-02-ps4-plan.md" 644
+  printf -- '---\ntitle: edited\nbranch: feat-ps5\n---\n# Edited\n' | write_file "$r" "$FIXTURE_PLANS/2026-01-03-ps5-plan.md" 644
+  printf '# Decoy\n\nThe body says\nbranch: feat-ps4\nbut there is no frontmatter.\n' | write_file "$r" "$FIXTURE_PLANS/2026-01-04-decoy-plan.md" 644
   printf 'readme\n' | write_file "$r" README.md 644
   git -C "$r" add -A && git -C "$r" commit -q -m base || { echo "FATAL: base commit in $r" >&2; exit 2; }
 }
@@ -177,7 +177,7 @@ bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue
 bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh list --status applied --queue-dir <MAIN_ROOT>/.soleur/retrospective-proposals
 BLOCK
   printf '```\n\nEach apply prints its result line.\n\n## Domain Review\n\nNone.\n'
-} | write_file "$R" "$PLANS/2026-12-09-ps1-plan.md" 644
+} | write_file "$R" "$FIXTURE_PLANS/2026-12-09-ps1-plan.md" 644
 commit_all "$R" "feat: ps1 plan"
 git -C "$R" checkout -q main && git -C "$R" merge -q --no-ff -m "Merge feat-ps1" feat-ps1 || { echo "FATAL: ps1 merge" >&2; exit 2; }
 PS1_SHA="$(head_sha "$R")" || exit 2
@@ -187,7 +187,7 @@ git -C "$R" worktree add -q --detach "$WT" "$PS1_SHA" || { echo "FATAL: worktree
 run_sut "$WT" --merge-sha "$PS1_SHA" --pr "$PR" --list
 Q="$R/.soleur/retrospective-proposals"
 P1="bash $PQ"
-WANT_PS1="plan=$PLANS/2026-12-09-ps1-plan.md
+WANT_PS1="plan=$FIXTURE_PLANS/2026-12-09-ps1-plan.md
 step=1 run $P1 list --status approved --queue-dir $Q
 step=2 run $P1 apply --id fixture-apply-1 --pr $PR --rationale \"Merge-gate denies now name the bare disarm form, PR $PR\" --queue-dir $Q
 step=3 run $P1 apply --id fixture-apply-2 --pr $PR --rationale \"pkill/pgrep arm skips sink-owned heredoc bodies and gives the bracket hint, PR $PR\" --queue-dir $Q
@@ -212,12 +212,12 @@ run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list --branch feat-nobody
 assert_eq "0|no plan found" "$RC|$OUT" "PS2: no added plan and an unmatched --branch -> exactly 'no plan found'"
 
 # ── PS3: the merge adds two plans (one archived) -> many, nothing runs ──
-printf -- '---\nbranch: feat-ps3\n---\n### Post-merge (agent-run)\n\n```bash\nbash %s show --id 31\n```\n' "$PQ" | write_file "$R" "$PLANS/2026-12-01-ps3a-plan.md" 644
-printf -- '---\nbranch: feat-ps3b\n---\n### Post-merge (agent-run)\n\n```bash\nbash %s show --id 32\n```\n' "$PQ" | write_file "$R" "$PLANS/archive/20261201-000000-ps3b-plan.md" 644
+printf -- '---\nbranch: feat-ps3\n---\n### Post-merge (agent-run)\n\n```bash\nbash %s show --id 31\n```\n' "$PQ" | write_file "$R" "$FIXTURE_PLANS/2026-12-01-ps3a-plan.md" 644
+printf -- '---\nbranch: feat-ps3b\n---\n### Post-merge (agent-run)\n\n```bash\nbash %s show --id 32\n```\n' "$PQ" | write_file "$R" "$FIXTURE_PLANS/archive/20261201-000000-ps3b-plan.md" 644
 commit_all "$R" "feat: two plans"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list --branch feat-ps4
-assert_eq "0|many: $PLANS/2026-12-01-ps3a-plan.md $PLANS/archive/20261201-000000-ps3b-plan.md" "$RC|$OUT" \
+assert_eq "0|many: $FIXTURE_PLANS/2026-12-01-ps3a-plan.md $FIXTURE_PLANS/archive/20261201-000000-ps3b-plan.md" "$RC|$OUT" \
   "PS3: two added plans -> exactly 'many: <paths>' even when --branch matches an older plan"
 assert_eq "0" "$(run_lines)" "PS3: no run line when the lookup is ambiguous"
 
@@ -226,63 +226,63 @@ printf 'again\n' >> "$R/README.md"
 commit_all "$R" "chore: no plan again"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list --branch feat-ps4
-assert_eq "0|plan=$PLANS/2026-01-02-ps4-plan.md
+assert_eq "0|plan=$FIXTURE_PLANS/2026-01-02-ps4-plan.md
 step=1 run bash $PQ show --id 404" "$RC|$OUT" "PS4: fallback selects the one plan whose leading frontmatter carries branch: feat-ps4"
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list --branch feat-ps3
-assert_eq "0|plan=$PLANS/2026-12-01-ps3a-plan.md
+assert_eq "0|plan=$FIXTURE_PLANS/2026-12-01-ps3a-plan.md
 step=1 run bash $PQ show --id 31" "$RC|$OUT" "PS4: the fallback reads the merge tree, so an earlier-added plan is found by branch"
-printf -- '---\nbranch: "feat-ps3"\n---\n# second claimant\n' | write_file "$R" "$PLANS/2026-12-02-ps3-dup-plan.md" 644
+printf -- '---\nbranch: "feat-ps3"\n---\n# second claimant\n' | write_file "$R" "$FIXTURE_PLANS/2026-12-02-ps3-dup-plan.md" 644
 commit_all "$R" "feat: duplicate branch claimant"
 printf 'third\n' >> "$R/README.md"
 commit_all "$R" "chore: no plan, duplicate branch in tree"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list --branch feat-ps3
-assert_eq "0|many: $PLANS/2026-12-01-ps3a-plan.md $PLANS/2026-12-02-ps3-dup-plan.md" "$RC|$OUT" \
+assert_eq "0|many: $FIXTURE_PLANS/2026-12-01-ps3a-plan.md $FIXTURE_PLANS/2026-12-02-ps3-dup-plan.md" "$RC|$OUT" \
   "PS4: two frontmatter claimants of one branch (one quoted) -> many"
 
 # ── PS5: an EDITED plan does not count; the added one is selected; an archived (moved) plan is an ADD ──
-printf '\n### Post-merge (agent-run)\n\n```bash\nbash %s show --id 55\n```\n' "$PQ" >> "$R/$PLANS/2026-01-03-ps5-plan.md"
-printf -- '---\nbranch: other\n---\n### Post-merge (agent-run)\n\n```bash\nbash %s show --id 56\n```\n' "$PQ" | write_file "$R" "$PLANS/2026-12-05-ps5-new-plan.md" 644
+printf '\n### Post-merge (agent-run)\n\n```bash\nbash %s show --id 55\n```\n' "$PQ" >> "$R/$FIXTURE_PLANS/2026-01-03-ps5-plan.md"
+printf -- '---\nbranch: other\n---\n### Post-merge (agent-run)\n\n```bash\nbash %s show --id 56\n```\n' "$PQ" | write_file "$R" "$FIXTURE_PLANS/2026-12-05-ps5-new-plan.md" 644
 commit_all "$R" "feat: edit one plan, add another"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list --branch feat-ps5
-assert_eq "0|plan=$PLANS/2026-12-05-ps5-new-plan.md
+assert_eq "0|plan=$FIXTURE_PLANS/2026-12-05-ps5-new-plan.md
 step=1 run bash $PQ show --id 56" "$RC|$OUT" "PS5: the added plan wins over the edited plan that carries the PR's branch"
-printf '\nmore text\n' >> "$R/$PLANS/2026-01-03-ps5-plan.md"
+printf '\nmore text\n' >> "$R/$FIXTURE_PLANS/2026-01-03-ps5-plan.md"
 commit_all "$R" "docs: edit only"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
 assert_eq "0|no plan found" "$RC|$OUT" "PS5: a merge that only EDITS a plan has no added plan"
 # R-LOOKUP: renames are detected (-M) and excluded, so a merge that only moves an EARLIER PR's plan never re-runs it
 # under the new PR number; a heavily edited move (which -M sees as delete + add) is dropped by the archive-name rule.
-git -C "$R" mv "$R/$PLANS/2026-12-05-ps5-new-plan.md" "$R/$PLANS/2026-12-05-ps5-renamed-plan.md" || exit 2
+git -C "$R" mv "$R/$FIXTURE_PLANS/2026-12-05-ps5-new-plan.md" "$R/$FIXTURE_PLANS/2026-12-05-ps5-renamed-plan.md" || exit 2
 commit_all "$R" "chore: rename a plan"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
 assert_eq "0|no plan found" "$RC|$OUT" "PS5: a pure rename of an earlier plan (outside archive/) is not an add (-M)"
-git -C "$R" mv "$R/$PLANS/2026-12-05-ps5-renamed-plan.md" "$R/$PLANS/archive/20261205-000000-ps5-renamed-plan.md" || exit 2
+git -C "$R" mv "$R/$FIXTURE_PLANS/2026-12-05-ps5-renamed-plan.md" "$R/$FIXTURE_PLANS/archive/20261205-000000-ps5-renamed-plan.md" || exit 2
 commit_all "$R" "chore: archive"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
 assert_eq "0|no plan found" "$RC|$OUT" "PS5: a merge that only archives an earlier PR's plan selects nothing (R-LOOKUP)"
-git -C "$R" mv "$R/$PLANS/2026-01-03-ps5-plan.md" "$R/$PLANS/archive/20261205-130000-2026-01-03-ps5-plan.md" || exit 2
+git -C "$R" mv "$R/$FIXTURE_PLANS/2026-01-03-ps5-plan.md" "$R/$FIXTURE_PLANS/archive/20261205-130000-2026-01-03-ps5-plan.md" || exit 2
 printf -- '---\ntitle: rewritten while archiving\n---\n# Entirely new body\n\nNothing of the old text survives here, so rename\ndetection cannot pair it with its source.\n\n### Post-merge (agent-run)\n\n```bash\nbash %s show --id 57\n```\n\nClosing prose that is also new.\n' "$PQ" \
-  > "$R/$PLANS/archive/20261205-130000-2026-01-03-ps5-plan.md" || exit 2
+  > "$R/$FIXTURE_PLANS/archive/20261205-130000-2026-01-03-ps5-plan.md" || exit 2
 commit_all "$R" "chore: archive and rewrite"
 SHA="$(head_sha "$R")" || exit 2
-assert_eq "A" "$(git -C "$R" diff --name-status -M "$SHA^1" "$SHA" -- "$PLANS/archive" | cut -c1)" \
+assert_eq "A" "$(git -C "$R" diff --name-status -M "$SHA^1" "$SHA" -- "$FIXTURE_PLANS/archive" | cut -c1)" \
   "PS5 precondition: the heavily edited move is an ADD even under -M"
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
 assert_eq "0|no plan found" "$RC|$OUT" "PS5: a moved-and-heavily-edited plan is excluded (plans/<name> exists at <sha>^1)"
 git -C "$R" checkout -q -b feat-ps5c || exit 2
-printf -- '---\nbranch: feat-ps5c\n---\n### Post-merge (agent-run)\n\n```bash\nbash %s show --id 58\n```\n' "$PQ" | write_file "$R" "$PLANS/2026-12-05-ps5c-plan.md" 644
+printf -- '---\nbranch: feat-ps5c\n---\n### Post-merge (agent-run)\n\n```bash\nbash %s show --id 58\n```\n' "$PQ" | write_file "$R" "$FIXTURE_PLANS/2026-12-05-ps5c-plan.md" 644
 commit_all "$R" "feat: ps5c plan"
-git -C "$R" mv "$R/$PLANS/2026-12-05-ps5c-plan.md" "$R/$PLANS/archive/20261205-140000-2026-12-05-ps5c-plan.md" || exit 2
+git -C "$R" mv "$R/$FIXTURE_PLANS/2026-12-05-ps5c-plan.md" "$R/$FIXTURE_PLANS/archive/20261205-140000-2026-12-05-ps5c-plan.md" || exit 2
 commit_all "$R" "chore: archive ps5c inside its own PR"
 git -C "$R" checkout -q main && git -C "$R" merge -q --no-ff -m "Merge feat-ps5c" feat-ps5c || { echo "FATAL: ps5c merge" >&2; exit 2; }
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
-assert_eq "0|plan=$PLANS/archive/20261205-140000-2026-12-05-ps5c-plan.md
+assert_eq "0|plan=$FIXTURE_PLANS/archive/20261205-140000-2026-12-05-ps5c-plan.md
 step=1 run bash $PQ show --id 58" "$RC|$OUT" "PS5: a plan created and archived inside one PR is still selected"
 
 # ── PS6-PS11: one classification plan, one step per row ──
@@ -355,7 +355,7 @@ PS11 refused quote-split --apply	skipped=refused-flag	bash plugins/soleur/skills
 PS11 refused bundled -qy	skipped=refused-flag	bash plugins/soleur/skills/x/scripts/safe.sh run -qy
 TSV
 )"
-CPLAN="$PLANS/2026-12-06-class-plan.md"
+CPLAN="$FIXTURE_PLANS/2026-12-06-class-plan.md"
 {
   printf -- '---\nbranch: feat-class\n---\n# Class\n\n### Post-merge (agent-run, no operator step)\n\n```bash\n# a comment line is not a step\n\n'
   while IFS=$'\t' read -r _label _want step; do printf '%s\n' "$step"; done <<<"$CLASS_ROWS"
@@ -413,11 +413,11 @@ git -C "$R" checkout -q -- "$PQ" || exit 2
 SP="$WORK/main root"
 new_repo "$SP"
 printf -- '---\nbranch: feat-ps7b\n---\n### Post-merge (agent-run)\n\n```bash\nbash %s list --queue-dir <MAIN_ROOT>/q\nbash %s list\n```\n' "$PQ" "$PQ" \
-  | write_file "$SP" "$PLANS/2026-12-07-ps7b-plan.md" 644
+  | write_file "$SP" "$FIXTURE_PLANS/2026-12-07-ps7b-plan.md" 644
 commit_all "$SP" "feat: ps7b"
 SHA="$(head_sha "$SP")" || exit 2
 run_sut "$SP" --merge-sha "$SHA" --pr "$PR" --list
-assert_eq "0|plan=$PLANS/2026-12-07-ps7b-plan.md
+assert_eq "0|plan=$FIXTURE_PLANS/2026-12-07-ps7b-plan.md
 step=1 skipped=unsafe-main-root bash $PQ list --queue-dir <MAIN_ROOT>/q
 step=2 run bash $PQ list" "$RC|$OUT" "PS7b: a main root with a space skips only the step that names <MAIN_ROOT>"
 SEP_WT="$WORK/sepwt"
@@ -425,22 +425,22 @@ assert_fixture_dir "$SEP_WT"
 git init -q -b main --separate-git-dir="$WORK/sep.git" "$SEP_WT" || { echo "FATAL: separate-git-dir init" >&2; exit 2; }
 marked_script | write_file "$SEP_WT" "$SAFE" 755
 printf -- '---\nbranch: feat-ps7c\n---\n### Post-merge (agent-run)\n\n```bash\nbash %s list --queue-dir <MAIN_ROOT>/q\n```\n' "$SAFE" \
-  | write_file "$SEP_WT" "$PLANS/2026-12-07-ps7c-plan.md" 644
+  | write_file "$SEP_WT" "$FIXTURE_PLANS/2026-12-07-ps7c-plan.md" 644
 printf 'x\n' | write_file "$SEP_WT" README.md 644
 git -C "$SEP_WT" add README.md && git -C "$SEP_WT" commit -q -m root || exit 2
 commit_all "$SEP_WT" "feat: ps7c"
 SHA="$(head_sha "$SEP_WT")" || exit 2
 run_sut "$SEP_WT" --merge-sha "$SHA" --pr "$PR" --list
-assert_eq "0|plan=$PLANS/2026-12-07-ps7c-plan.md
+assert_eq "0|plan=$FIXTURE_PLANS/2026-12-07-ps7c-plan.md
 step=1 skipped=unsafe-main-root bash $SAFE list --queue-dir <MAIN_ROOT>/q" "$RC|$OUT" "PS7c: a git dir not named .git yields no main root, so the step is skipped"
 
 # ── PS13: fail closed ──
-printf -- '---\nbranch: feat-ps13\n---\n### Post-merge (agent-run)\n\n```bash\ngh pr view 1\n\n## Later\n' | write_file "$R" "$PLANS/2026-12-08-ps13a-plan.md" 644
+printf -- '---\nbranch: feat-ps13\n---\n### Post-merge (agent-run)\n\n```bash\ngh pr view 1\n\n## Later\n' | write_file "$R" "$FIXTURE_PLANS/2026-12-08-ps13a-plan.md" 644
 commit_all "$R" "feat: unterminated fence"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
 assert_eq "nonzero|" "$([ "$RC" -ne 0 ] && echo nonzero || echo zero)|$OUT" "PS13: an unterminated fence exits non-zero with empty stdout"
-printf -- '---\nbranch: feat-ps13b\n---\n### Post-merge (agent-run)\n\n```bash\ngh pr view 1\ngh pr view 2 \\\n```\n' | write_file "$R" "$PLANS/2026-12-08-ps13b-plan.md" 644
+printf -- '---\nbranch: feat-ps13b\n---\n### Post-merge (agent-run)\n\n```bash\ngh pr view 1\ngh pr view 2 \\\n```\n' | write_file "$R" "$FIXTURE_PLANS/2026-12-08-ps13b-plan.md" 644
 commit_all "$R" "feat: dangling continuation"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
@@ -473,7 +473,7 @@ assert_eq "yes" "$(case "$ERR" in *"--pr must be a number: 12a"*) echo yes ;; *)
 run_sut "$R" --help
 assert_eq "0|usage: plan-agent-steps.sh" "$RC|$(printf '%s\n' "$OUT" | head -n 1 | cut -c1-26)" "PAT-5: --help prints the usage on stdout and exits 0"
 # SEC-3: a control character (here a newline) in an added plan's path fails closed instead of forging output lines
-NL_PLAN="$PLANS/z
+NL_PLAN="$FIXTURE_PLANS/z
 step=1 rc=0
 ran=1 failed=0 skipped=0
 x-plan.md"
@@ -494,11 +494,11 @@ assert_eq "2|" "$RC|$OUT" "PS13: a --branch outside [A-Za-z0-9._/-] is a usage e
   printf '## Post-merge (operator)\n\n```bash\nbash %s show --id 2\n```\n\n```text\n### Post-merge (agent-run) inside a fence is not a heading\n```\n\n```bash\nbash %s show --id 3\n```\n\n' "$PQ" "$PQ"
   printf '### Post-merge (agent-run, no operator step)\n\n```text\nbash %s show --id 99\n```\n\n```sh\nbash %s show --id 98\n```\n\n```bash\nbash %s show --id 4\n```\n\n' "$PQ" "$PQ" "$PQ"
   printf '## Next section\n\n```bash\nbash %s show --id 5\n```\n\n#### POST-MERGE checks, AGENT-RUN\n\n```bash\nbash %s show --id 6\n```\n' "$PQ" "$PQ"
-} | write_file "$R" "$PLANS/2026-12-08-ps14-plan.md" 644
+} | write_file "$R" "$FIXTURE_PLANS/2026-12-08-ps14-plan.md" 644
 commit_all "$R" "feat: ps14"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
-assert_eq "0|plan=$PLANS/2026-12-08-ps14-plan.md
+assert_eq "0|plan=$FIXTURE_PLANS/2026-12-08-ps14-plan.md
 step=1 run bash $PQ show --id 4" "$RC|$OUT" \
   "PS14: only bash fences under a '### Post-merge (agent-run' heading; automated, operator, in-fence, other-level and merely-naming headings and non-bash fences ignored"
 # structural F3: three shapes that name the words but are not the documented heading
@@ -507,38 +507,38 @@ step=1 run bash $PQ show --id 4" "$RC|$OUT" \
   printf '<!--\n### Post-merge (agent-run)\n\n```bash\nbash %s show --id 62\n```\n-->\n\n' "$PQ"
   printf '## Post-merge (agent-run)\n\n### Sub-steps\n\n```bash\nbash %s show --id 63\n```\n\n' "$PQ"
   printf '### Post-merge (agent-run) <!-- a same-line comment does not hide a heading -->\n\n```bash\nbash %s show --id 64\n```\n' "$PQ"
-} | write_file "$R" "$PLANS/2026-12-08-ps14b-plan.md" 644
+} | write_file "$R" "$FIXTURE_PLANS/2026-12-08-ps14b-plan.md" 644
 commit_all "$R" "feat: ps14b"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
-assert_eq "0|plan=$PLANS/2026-12-08-ps14b-plan.md
+assert_eq "0|plan=$FIXTURE_PLANS/2026-12-08-ps14b-plan.md
 step=1 run bash $PQ show --id 64" "$RC|$OUT" \
   "PS14 (F3): a feature heading naming the words, a heading inside an HTML comment, and a ### nested under a matching ## do not match"
-printf -- '---\nbranch: feat-none\n---\n# No agent-run section\n\n## Post-merge (operator)\n\n```bash\nbash %s show --id 1\n```\n' "$PQ" | write_file "$R" "$PLANS/2026-12-08-none-plan.md" 644
+printf -- '---\nbranch: feat-none\n---\n# No agent-run section\n\n## Post-merge (operator)\n\n```bash\nbash %s show --id 1\n```\n' "$PQ" | write_file "$R" "$FIXTURE_PLANS/2026-12-08-none-plan.md" 644
 commit_all "$R" "feat: no agent-run section"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
-assert_eq "0|plan=$PLANS/2026-12-08-none-plan.md
+assert_eq "0|plan=$FIXTURE_PLANS/2026-12-08-none-plan.md
 none" "$RC|$OUT" "PS14: a plan without an agent-run section prints 'none'"
-printf -- '---\nbranch: feat-prose\n---\n# Prose only\n\n### Post-merge (agent-run)\n\n1. Open the dashboard and check the row.\n\n```text\nnot a step\n```\n' | write_file "$R" "$PLANS/2026-12-08-prose-plan.md" 644
+printf -- '---\nbranch: feat-prose\n---\n# Prose only\n\n### Post-merge (agent-run)\n\n1. Open the dashboard and check the row.\n\n```text\nnot a step\n```\n' | write_file "$R" "$FIXTURE_PLANS/2026-12-08-prose-plan.md" 644
 commit_all "$R" "feat: prose-only agent-run section"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
-assert_eq "0|plan=$PLANS/2026-12-08-prose-plan.md
+assert_eq "0|plan=$FIXTURE_PLANS/2026-12-08-prose-plan.md
 none (prose steps: run by hand)" "$RC|$OUT" "PS14: an agent-run section with no bash fence prints 'none (prose steps: run by hand)'"
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --run
-assert_eq "0|plan=$PLANS/2026-12-08-prose-plan.md
+assert_eq "0|plan=$FIXTURE_PLANS/2026-12-08-prose-plan.md
 none (prose steps: run by hand)" "$RC|$OUT" "PS14: --run on a prose-only section runs nothing and prints no ran= line"
 
 # ── PS15: every matched section is classified, not only the first ──
 {
   printf -- '---\nbranch: feat-ps15\n---\n# PS15\n\n### Post-merge (agent-run, no operator step)\n\n```bash\nbash %s show --id 7\n```\n\n## Other\n\ntext\n\n' "$PQ"
   printf '### Post-merge (agent-run) part two\n\n#### a deeper subsection stays inside\n\n```bash\nterraform apply\nbash %s show --id 8\n```\n' "$PQ"
-} | write_file "$R" "$PLANS/2026-12-08-ps15-plan.md" 644
+} | write_file "$R" "$FIXTURE_PLANS/2026-12-08-ps15-plan.md" 644
 commit_all "$R" "feat: ps15"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
-assert_eq "0|plan=$PLANS/2026-12-08-ps15-plan.md
+assert_eq "0|plan=$FIXTURE_PLANS/2026-12-08-ps15-plan.md
 step=1 run bash $PQ show --id 7
 step=2 skipped=not-allowlisted terraform apply
 step=3 run bash $PQ show --id 8" "$RC|$OUT" "PS15: the second agent-run section's terraform apply is skipped=not-allowlisted"
@@ -556,11 +556,11 @@ mkdir -p "$QD" && printf '{"id":"r1","status":"pending"}\n' > "$QD/queue.jsonl" 
   printf 'bash %s enqueue --id r2 --queue-dir %s\n' "$PQ" "$QD"
   printf 'bash %s apply --id r1 --pr <N> --rationale x --queue-dir %s\n' "$PQ" "$QD"
   printf '```\n'
-} | write_file "$RR" "$PLANS/2026-12-09-ps16-plan.md" 644
+} | write_file "$RR" "$FIXTURE_PLANS/2026-12-09-ps16-plan.md" 644
 commit_all "$RR" "feat: ps16 plan"
 SHA="$(head_sha "$RR")" || exit 2
 run_sut "$RR" --merge-sha "$SHA" --pr "$PR" --list
-PS16_WANT="plan=$PLANS/2026-12-09-ps16-plan.md
+PS16_WANT="plan=$FIXTURE_PLANS/2026-12-09-ps16-plan.md
 step=1 skipped=verb-not-allowed bash $PQ decide --id r1 --decision approve --rationale \"operator approved\" --queue-dir $QD
 step=2 skipped=verb-not-allowed bash $PQ enqueue --id r2 --queue-dir $QD
 step=3 skipped=arg-not-allowed bash $PQ apply --id r1 --pr <N> --rationale x --queue-dir $QD"
@@ -596,7 +596,7 @@ assert_fixture_dir "$AR"
   printf 'bash %s decide --id r1\n' "$PQ"
   printf 'bash %s show --id a#b # a trailing note\n' "$PQ"
   printf '```\n'
-} | write_file "$AR" "$PLANS/2026-12-09-ps18-plan.md" 644
+} | write_file "$AR" "$FIXTURE_PLANS/2026-12-09-ps18-plan.md" 644
 commit_all "$AR" "feat: ps18 plan"
 SHA="$(head_sha "$AR")" || exit 2
 assert_fixture_dir "$WORK"
@@ -605,7 +605,7 @@ unset HEADLESS_MODE
 run_sut "$AR" --merge-sha "$SHA" --pr "$PR" --run < "$WORK/stdin.txt"
 # H-P3-1: each run step's command is printed before it runs; Q-5: every child output line is prefixed `  | `
 # (the stub's own `step=99 rc=0` and its unterminated last line included), so a step cannot forge a result line.
-assert_eq "0|plan=$PLANS/2026-12-09-ps18-plan.md
+assert_eq "0|plan=$FIXTURE_PLANS/2026-12-09-ps18-plan.md
 step=1 run bash $PQ show --title \"two  words\" --glob \"a?b\" --star 'c*' --empty \"\" --pr $PR
   | argv=[show]
   | argv=[--title]
@@ -644,7 +644,7 @@ step=4 rc=0
 ran=3 failed=1 skipped=1" "$RC|$OUT" \
   "PS18: --run passes exact words (quotes removed, ? and * literal though axb and cd exist, a trailing # comment dropped), HEADLESS_MODE=true, stdin </dev/null; rc 3 is reported, exit 0 (stderr: ${ERR:0:200})"
 run_sut "$AR" --merge-sha "$SHA" --pr "$PR" --list
-assert_eq "0|plan=$PLANS/2026-12-09-ps18-plan.md
+assert_eq "0|plan=$FIXTURE_PLANS/2026-12-09-ps18-plan.md
 step=1 run bash $PQ show --title \"two  words\" --glob \"a?b\" --star 'c*' --empty \"\" --pr $PR
 step=2 run $PQ list --fail
 step=3 skipped=verb-not-allowed bash $PQ decide --id r1
