@@ -23,23 +23,28 @@ constraint to PR-3b of the credential broker (#11637, epic #9842): a later inter
 possible later interception point, untested, owned by #9859 Arm D; ADR-325 option B) may replace iron-proxy, so the
 vend policy must live once, in a core with no iron-proxy, gRPC or Cloudflare type, behind one adapter contract and
 one shared conformance table. With that constraint PR-3b grew far past one PR (about 46-48 files and 3,200-3,500
-lines), so the CTO split it (F74, re-ruled F74a; `knowledge-base/project/specs/feat-credential-broker-pr3b-11637/decision-challenges.md`):
+lines), so the CTO split it (F74, revised by F74a, F87, F89 and F93; `knowledge-base/project/specs/feat-credential-broker-pr3b-11637/decision-challenges.md`):
 
 - **PR-3b1 (this plan, built by this branch):** the transport-neutral core (`intercept-contract.ts`, `intercept.ts`,
   `classify.ts`, `egress-policy.ts`, `fast-forward.ts`, `session-scope.ts`), the injected action-hash key (F76), the
   `session-restart-required` reason and its text, the iron-proxy adapter run **in-process only**
   (`server/egress-adapters/iron-proxy/`), the shared conformance table with its fake world and two harnesses, the
-  blocking transport-boundary guard, the `approval-vend-unshown` Sentry rule (its emitters are already live), and the
-  ADR-325 Decision 1 addendum carrying the "Does not carry to Cloudflare" list that the PR body quotes. Nothing is
-  spawned, nothing in production calls the core, no token is minted, no flag is read in production. Ships dark;
-  no public or legal wording changes (ADR-311 Decision 6).
+  blocking transport-boundary guard, the inject-host census, and the ADR-325 Decision 1 addendum carrying the
+  "Does not carry to Cloudflare" list that the PR body quotes. The production code it moves is the env-reading
+  action-hash key into `server/approval/hash-key.ts` (F81; callers change only their import path). Nothing is
+  spawned, nothing in production calls the core, no token is minted, no flag is read, no infrastructure is applied;
+  the merge releases and deploys the app with that code uncalled. Ships dark; no public or legal wording changes
+  (ADR-311 Decision 6).
 - **PR-3b2 (next PR; not built by this plan):** the iron-proxy carrier: the bake and F49 build-time `cosign verify`,
   the per-session chain (CA, router, injector, hook process, watchdog, `chain-dead`), the hook `main.ts` and its
   esbuild bundle, the dispatcher's socketpair handler, the env/flag/arm changes, the scoped mint, the
-  `credential-vend-refused` and `egress-chain-dead` rules and runbook beside their emitter, the CI measurement, the
-  A-5 record, the ADR-325 placement and custody amendment, C4 and memo section 15. Specified below under
-  "PR-3b2"; every phase, AC list and Files list of this plan covers PR-3b1 only. Moving the PR-3b2 and PR-3c sections
-  to their own plan file is a blocking PR-3b1 ship-checklist item, done before archive-kb runs (F74a, the F35 precedent).
+  `credential-vend-refused`, `egress-chain-dead` and `approval-vend-unshown` rules and runbook beside their emitters,
+  AC-B16 (the approve off switch, in the same merge as the vend-row creator, F87), the token half of
+  `session-scope.ts` (F89), the CI measurement, the A-5 record, the ADR-325 placement and custody amendment, C4 and
+  memo section 15. Specified below under "PR-3b2"; every phase, AC list and Files list of this plan covers PR-3b1
+  only. At PR-3b1's ship step (blocking) the PR-3b2 and PR-3c sections are committed as their own plan file on a
+  separate branch `feat-credential-broker-pr3b2-11637` cut from main, with a draft PR saying `Ref #11637` (F93:
+  archive-kb archives every plan file added or modified on a branch, so the new file cannot be created here).
 
 The order is:
 
@@ -112,7 +117,7 @@ Verified on disk at f3c7c78745 (rebased onto origin/main today). `WP/` = `apps/w
 - P18 Platform-specific mechanisms (session CA, proxy env, router, gRPC transport and its limits, iron-proxy body cut, image supply chain, watchdog) live only in the adapter or infra and are listed in the PR body (constraint 3).
 - P19 The broker's installation token is scoped to the session's repository allowlist, from one source that also feeds the classifier's repository check; action hashing stays in `server/approval/canonical.ts` (constraint 4).
 
-**[Updated 2026-12-09] Cut List.** (a) A Cloudflare Worker handler in PR-3b: cut, the constraint asks only that one *could* pass the table later; Arm D of #9859 owns the trial (ADR-325 Decision 2). (b) A second copy of the read/write policy per adapter: cut, the core classifier is the one copy (P19). (c) A new hash or canonical module: cut, `canonical.ts` already holds `canonicalizeVendAction`, `computeActionHash` and `VEND_REST_ENDPOINTS` (it gains only `computeActionHashWithKey`, F76). (f) A dependency-cruiser rule: cut, its gate is generated and non-blocking (F68); the blocking vitest scan replaces it. (g) The gRPC server, mTLS and `main.ts` in PR-3b1: cut to PR-3b2 (F74); PR-3b1 runs the adapter in-process. (d) A vend-specific consume RPC: cut, `consume_approval` is exactly-once already. (e) `push-not-vended`: cut (AC-L7 admitted discovery).
+**[Updated 2026-12-09] Cut List.** (a) A Cloudflare Worker handler in PR-3b: cut, the constraint asks only that one *could* pass the table later; Arm D of #9859 owns the trial (ADR-325 Decision 2). (b) A second copy of the read/write policy per adapter: cut, the core classifier is the one copy (P17, Cut List c). (c) A new hash or canonical module: cut, `canonical.ts` already holds `canonicalizeVendAction`, `computeActionHash` and `VEND_REST_ENDPOINTS` (it gains only `computeActionHashWithKey`, F76). (f) A dependency-cruiser rule: cut, its gate is generated and non-blocking (F68); the blocking vitest scan replaces it. (g) The gRPC server, mTLS and `main.ts` in PR-3b1: cut to PR-3b2 (F74); PR-3b1 runs the adapter in-process. (d) A vend-specific consume RPC: cut, `consume_approval` is exactly-once already. (e) `push-not-vended`: cut (AC-L7 admitted discovery).
 
 **[Updated 2026-12-09] Learnings applied to the adapter work.** `security-issues/2026-11-10-the-hook-judged-a-cleaned-path-and-my-brief-stated-a-source-fact-i-had-not-read.md` (the adapter maps raw wire fields, never through WHATWG URL; vendor limits are read from source, not inferred); `test-failures/2026-12-01-a-no-reference-guard-must-be-a-closed-allowlist-not-a-root-list.md` and `security-issues/2026-07-01-depcruise-reachability-baseline-softens-per-rule-name-ignoring-type.md` (the core/transport boundary is a closed allowlist, enforced by a blocking vitest scan, F68); `best-practices/2026-07-07-drift-guard-extraction-must-mirror-production-checker-boundaries-and-all-emission-shapes.md` (the conformance table is an exact-equality contract, never a copied subset); `security-issues/2026-06-04-concierge-403-wrong-installation-and-owner-match-needs-entitlement-gate.md` and `integration-issues/2026-05-20-github-app-installation-grant-vs-manifest-three-plane-drift.md` (a scoped mint is the installation grant intersected with the request; read `repository_selection` and `permissions` back from the mint response); `2026-07-17-test-only-override-seam-leaves-prod-default-untested.md` (a conformance harness must not set a seam the production wiring leaves unset).
 
@@ -159,146 +164,189 @@ No production code builds the topology the spike measured, nothing proposes a ve
 
 ### PR-3b1 — transport-neutral core, iron-proxy adapter, conformance table (THIS PR) [Updated 2026-12-09]
 
-The operator's four constraints of 2026-12-09, as ruled (CTO F66-F80, CLO L-a..L-i):
+The operator's four constraints of 2026-12-09, as ruled (CTO F66-F92, CLO L-a..L-j; plan-review 2026-12-09 rulings
+F81-F92 revised F74's placement of AC-B16 and `approval-vend-unshown`, F77's compare fallback and F72's scope of
+`session-scope.ts`):
 
 1. **One core, no transport types (constraint 1; F66, F67).** `apps/web-platform/server/credential-broker/intercept.ts`
-   exports `createInterceptor(deps: InterceptDeps, session: InterceptSession): Interceptor` with
-   `decide(req: InterceptedRequest): Promise<BrokerVerdict>`. `InterceptSession = { binding: VendBinding;
+   exports `createInterceptor(deps: InterceptDeps, session: InterceptSession, carrier: CarrierCapabilities): Interceptor`
+   with `decide(req: InterceptedRequest): Promise<BrokerVerdict>`. `InterceptSession = { binding: VendBinding;
    repositories: readonly string[] }`, both from the server's session registry (B-7), never from a request field.
-   The adapter turns a hook call into an `InterceptedRequest`, the core turns it into (`VendBinding`, `VendRequest`)
-   and calls `decideVend` for writes, and the adapter turns the `BrokerVerdict` back into allow / inject / deny /
-   pending on its own wire. The decision order is fixed (F70):
-   1. **Passthrough** when none of the CONNECT target, SNI and Host is an inject host (`inject-hosts.ts`): no flag
-      read, no credential, no RPC. The broker does not govern non-inject egress (ADR-278's gateway does).
-   2. **Host binding (AC-B15):** if any of the three names an inject host, all three must be present, equal and an
-      inject host, and there is exactly one `Host` header; else deny `invalid-action` / `host-mismatch`.
-   3. **Structural refusals, zero RPCs:** body over `VEND_BODY_CAP_BYTES` or `bodyComplete = false` (`body-too-large`);
-      any of `X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override` (any case) or any `_method` spelling in the
-      query, bracketed, encoded or partial (AC-A8); a content encoding other than identity on a REST write or
-      discovery, or a gzip git-push body that decodes past the cap.
-   4. **Gate:** flag (`deps.readFlag`), web access (`deps.readWebAccess`), the session latch (AC-L5: once the core
-      observes flag-off or web-off it refuses every later request of the session with `session-restart-required`,
-      even if the flag comes back), binding validity.
+   `CarrierCapabilities = { connect: boolean; sni: boolean; duplicateHeaders: boolean }` is declared once per adapter
+   (F84). The adapter turns a carrier request into an `InterceptedRequest`, the core turns it into (`VendBinding`,
+   `VendRequest`) and calls `decideVend` for writes, and the adapter turns the `BrokerVerdict` back into its own wire.
+   The decision order is fixed (F70, F84, F85):
+   1. **Passthrough** when none of `host`, `connectTarget` and `sni` normalizes to an inject host (`inject-hosts.ts`):
+      no flag read, no `body()` call, no credential, no RPC. The broker does not govern non-inject egress (ADR-278's
+      gateway does). Normalization: lowercase, strip one trailing dot, strip `:443`; an inject host reached only through
+      a non-canonical spelling is denied `not-allowlisted` / `host-spelling`, never passed through (F90).
+   2. **Host binding (AC-B15):** `host` is required; every name the carrier declared (`connect`, `sni`) must be present;
+      all present names must be equal and an inject host; when the carrier declared `duplicateHeaders`, exactly one
+      `Host` header. Else deny `invalid-action` / `host-mismatch`.
+   3. **Structural refusals, zero RPCs:** `await req.body()` (the only call site) gives `{bytes, complete}`; over
+      `VEND_BODY_CAP_BYTES` or `complete = false` is `body-too-large`; any of `X-HTTP-Method-Override`,
+      `X-HTTP-Method`, `X-Method-Override` (any case) or any `_method` spelling in the query, bracketed, encoded or
+      partial (AC-A8); a content encoding other than identity on a REST write or discovery, or a gzip body that decodes
+      past the cap; a `Content-Type` value containing a comma (merged duplicates, F84).
+   4. **Gate (F85):** the latch first — a latched session is refused `session-restart-required` (subreason `flag-off`
+      or `web-off`) with zero flag or web reads; then flag (`deps.readFlag`): an observed off latches (and is
+      `flag-off` / `off` if the flag was never seen on in this session, else `session-restart-required` / `flag-off`);
+      `read-failed`, `fell-back`, `no-workspace` deny `flag-off` with that subreason and do not latch; then web access
+      (`deps.readWebAccess`): off latches and is `session-restart-required` / `web-off`; a read failure denies without
+      latching; then binding validity. A `flag-off` / `off` returned by `decideVend`'s own flag read also latches.
    5. **Classification** (`classify.ts` over `egress-policy.ts`): GraphQL (query or mutation) is `graphql-refused`
-      (B-6, F73); a read on the session allowlist is `inject` with `class: "read"` and no approval row; the AC-L7
-      discovery shapes are `inject` with `class: "push-discovery"`; a REST write must carry exactly one
-      `Content-Type: application/json` (AC-B14); a write goes to `decideVend` unchanged ("the only allow is a consumed
-      approval"); `no-approval` becomes `deps.createVend({kind, host, fields, bodyBytes})` and `pending` (F78: no
-      hash crosses; the dispatcher hashes); an existing pending row is `pending` with no new row; anything else is
-      deny with a `VEND_REASONS` reason.
-   No verdict carries a token, header values to inject or a modified body (F67). `inject` carries
-   `stripHeaders` (`idempotency-key`, criterion 2). The core renders every refusal `reply`: `text/plain` for git on
-   `github.com`, a JSON `{message, reason, approval_id?}` for `gh` on `api.github.com` (core half of AC-B10).
-2. **The adapter contract, defined once (constraint 2; F67).** Types live in
-   `server/credential-broker/intercept-contract.ts` (type-only imports), re-exported by `intercept.ts`:
+      (B-6, F73). A request whose `{owner}/{repo}` is outside `InterceptSession.repositories` or cannot be resolved
+      from the exact bytes is `not-allowlisted` / `outside-allowlist` before any approval read (CLO L-j). A read on
+      the allowlist (REST GET, `codeload` GET, upload-pack discovery GET and its POST, identity or gzip) is `inject`
+      with `class: "read"` and no approval row; the AC-L7 receive-pack discovery shapes are `inject` with
+      `class: "push-discovery"`; a REST write must carry exactly one `Content-Type: application/json` (AC-B14) and match
+      `isVendRestEndpoint` (exported from `canonical.ts`, F92), else `unclassified`; a write goes to `decideVend`
+      unchanged ("the only allow is a consumed approval"); `no-approval` becomes `deps.createVend(VendCreateRequest)`
+      and `pending` (F78: no hash crosses; the dispatcher hashes; the dispatcher notifies, F92); an existing pending
+      row is `pending` with no new row; anything else is deny with a `VEND_REASONS` reason.
+   No verdict carries a token, header values to inject or a modified body (F67). `inject` carries `stripHeaders`
+   (`idempotency-key`, criterion 2). The core renders every refusal and pending `reply`: `text/plain` for git on
+   `github.com`, a JSON `{message, reason, approval_id?}` for `gh` on `api.github.com` (core half of AC-B10). Every
+   refusal is audited exactly once through `deps.audit` with `source: "intercept"` (F92). The core logs nothing else.
+2. **The adapter contract, defined once (constraint 2; F67, F84, F92).** Types live in
+   `server/credential-broker/intercept-contract.ts` (type-only imports), re-exported by `intercept.ts` together with
+   `VEND_BODY_CAP_BYTES` and `isGithubInjectHost`, so an adapter imports only `@/server/credential-broker/intercept`
+   (F83):
 
    ```ts
-   // apps/web-platform/server/credential-broker/intercept-contract.ts (sketch; F67)
+   // apps/web-platform/server/credential-broker/intercept-contract.ts (sketch; F67, F84, F92)
+   export interface CarrierCapabilities { connect: boolean; sni: boolean; duplicateHeaders: boolean }
    export interface InterceptedRequest {
      method: string;                                   // as sent, case-sensitive
-     connectTarget: string | null;                     // "host:port" of the tunnel, when the carrier has one
-     sni: string | null;                               // TLS SNI the carrier terminated, when it has one
-     requestTarget: string;                            // raw origin-form path?query; never parsed by WHATWG URL
-     headers: ReadonlyArray<readonly [string, string]>; // names as sent, order and duplicates kept, Host included
-     body: Uint8Array;                                 // as forwarded
-     bodyComplete: boolean;                            // the carrier saw the whole body
+     host: string;                                     // the host the carrier vouches it will connect to (required)
+     connectTarget: string | null;                     // "host:port" of the tunnel; required when capabilities.connect
+     sni: string | null;                               // TLS SNI the carrier terminated; required when capabilities.sni
+     requestTarget: string;                            // exactly the origin-form path?query the carrier forwards
+     headers: ReadonlyArray<readonly [string, string]>; // names as sent; order and duplicates kept when the carrier can
+     body(): Promise<{ bytes: Uint8Array; complete: boolean }>; // read at most cap + 1; called only at step 3
    }
    export type BrokerReply = { status: number; contentType: "text/plain" | "application/json"; body: string };
    export type BrokerVerdict =
      | { outcome: "passthrough" }
      | { outcome: "inject"; class: "read" | "push-discovery" | "git-push" | "rest"; approvalId: string | null; stripHeaders: readonly string[] }
-     | { outcome: "deny"; reason: VendReason; subreason?: string; reply: BrokerReply }
-     | { outcome: "pending"; reason: "no-approval" | "pending"; approvalId: string; notify: boolean; reply: BrokerReply };
+     | { outcome: "deny"; reason: Exclude<VendReason, "pending" | "no-approval">; subreason?: string; reply: BrokerReply }
+     | { outcome: "pending"; reason: "no-approval" | "pending"; approvalId: string; reply: BrokerReply };
    export interface InterceptDeps extends VendDeps {   // readFlag, listLive, consume, audit, randomId, actionHashKey (F76)
      readWebAccess(): Promise<boolean>;                // uncached re-resolve (CTO F4, F10)
-     createVend(p: { kind: string; host: string; fields: unknown; bodyBytes?: number }): Promise<VendCreateOutcome>;
-     compareCommits(p: { repo: string; base: string; head: string }): Promise<"yes" | "no" | "unknown">;
+     createVend(p: VendCreateRequest): Promise<VendCreateOutcome>;
    }
    export interface Interceptor { decide(req: InterceptedRequest): Promise<BrokerVerdict> }
    ```
 
-   An adapter is any module that maps its carrier's request to `InterceptedRequest`, calls
-   `createInterceptor(...).decide`, and maps the `BrokerVerdict` back. It must set `bodyComplete` honestly, must
-   attach the session's credential only on `inject` and only to an inject host, and must remove `stripHeaders`.
-   The shared conformance table (item 4) is the contract's executable half.
-3. **The iron-proxy adapter (constraint 1, 3; F67, F71).** `apps/web-platform/server/egress-adapters/iron-proxy/`:
-   `types.ts` (TS mirrors of the vendored `transform.proto` messages; no `@grpc/*` import, F80), `translate.ts` (port
-   of the spike's `fromTransformRequest`: raw split, `context.tunnel.target` to `connectTarget`, `context.sni` to `sni`,
-   header map to duplicate-preserving pairs, `bodyComplete = body.length <= VEND_BODY_CAP_BYTES` because iron-proxy
-   will cut at `VEND_BODY_CAP_BYTES + 1`), `route.ts` (CONNECT host to injector or forwarder from `inject-hosts.ts`),
-   `handler.ts` (decoded `TransformRequestRequest` to `TransformRequestResponse`: `inject` and `passthrough` to
-   CONTINUE with `modified_request` only when a strip applies; `deny` and `pending` to REJECT with the core's `reply`;
-   plus the CONNECT router-credential check, R26/R36). In PR-3b1 it runs only inside tests; the gRPC server, mTLS and
-   the socketpair client are PR-3b2's `main.ts`.
-4. **The shared conformance table (constraint 2; F69).** `apps/web-platform/test/credential-broker/conformance/`:
-   `cases.ts` (the table, expectations declared once), `world.ts` (one in-memory approval store with real
-   exactly-once consume, list-live, create with `created`/`notify` dedupe, flag, web access, compare), `harness-core.ts`
-   (calls the interceptor directly, with a fake secrets stage and a fake upstream), `harness-iron-proxy.ts` (runs
-   `route()`, then `translate`, then `handler` in-process on decoded `TransformRequestRequest` objects, then the same
-   fake secrets stage and upstream), `run.test.ts` (runs every row through every registered harness). Each harness
-   reports `{outcome, reason, subreason, credentialAttached, upstreamCalled, rowsCreated, rowsConsumed,
-   rpc:{flag,web,list,consume,create,compare}, reply, stripped}`; `credentialAttached` is observed at the fake upstream
-   (the fake secrets stage swaps the placeholder for a decoy only after CONTINUE on an inject host), never read from
-   the verdict. The rows (23; ids stable):
+   The three adapter obligations are TSDoc on `intercept-contract.ts`: set `complete` honestly, attach the session's
+   credential only on `inject` and only to an inject host, remove `stripHeaders`. `conformance/world.ts` exports the
+   `HarnessObservation` type and shared `fakeSecrets` / `fakeUpstream`, and `run.test.ts` opens with a header on how to
+   add a harness; the ADR-325 addendum points to all three (CTO devex review). The shared conformance table (item 4)
+   is the contract's executable half.
+3. **The iron-proxy adapter (constraints 1, 3; F67, F71, F83, F88, F91).** `apps/web-platform/server/egress-adapters/iron-proxy/`:
+   `transform.proto` (vendored from the spike; used by tests only), `types.ts` (TS mirrors of its messages; no
+   `@grpc/*` import, F80; a test asserts the field names against the proto), `translate.ts` (port of the spike's
+   `fromTransformRequest`: raw split, `request.host` to `host`, `context.tunnel.target` to `connectTarget`,
+   `context.sni` to `sni`, header map to duplicate-preserving pairs, `body()` resolving `complete = bytes.length <=
+   VEND_BODY_CAP_BYTES` because iron-proxy will cut at `VEND_BODY_CAP_BYTES + 1`), `route.ts` (CONNECT host to injector
+   or forwarder from `isGithubInjectHost`), `handler.ts` (decoded `TransformRequestRequest` to
+   `TransformRequestResponse`: `inject` to CONTINUE with `modified_request` only when a strip applies; `deny` and
+   `pending` to REJECT with the core's `reply`; a `passthrough` that reaches the injector, or a rejected `decide()`,
+   to REJECT with the internal reply, F88). The adapter declares `{connect: true, sni: true, duplicateHeaders: true}`.
+   In PR-3b1 it runs only inside tests; the gRPC server, mTLS, the socketpair client and the router-credential check
+   are PR-3b2's.
+4. **The shared conformance table (constraint 2; F69, F84, F90).** `apps/web-platform/test/credential-broker/conformance/`:
+   `cases.ts` (the table; each row's expected observation declared once, plus `requires: (keyof CarrierCapabilities)[]`),
+   `world.ts` (one in-memory approval store with real exactly-once consume, list-live, create through the real
+   `createVendApprovalRequest` over an in-memory RPC client with a synthesized test pepper and `actionHashKey =
+   deriveApprovalHashKey(testPepper)`, flag, web access, and controllable failures), `harness-core.ts` (calls the
+   interceptor directly, declares all capabilities), `harness-iron-proxy.ts` (encodes each row through the vendored
+   proto, decodes it, then runs `route()`, `translate`, `handler` in-process, then the same fake secrets stage and
+   upstream), `run.test.ts` (an explicit `HARNESSES` list asserted equal to the `harness-*.ts` glob; runs every
+   applicable row through every harness). Each harness reports `HarnessObservation`: `{outcome, reason, subreason,
+   credentialAttached, upstreamCalled, bodyRead, rowsCreated, rowsConsumed, rpc:{flag,web,list,consume,create},
+   audits, reply, stripped}`. `credentialAttached` is observed at the fake upstream (the fake secrets stage swaps the
+   placeholder for a decoy only after CONTINUE on an inject host), never read from the verdict. The rows (ids stable;
+   rows 1-7 are the operator's seven and are always required):
 
    | # | Row | Expected |
    |---|---|---|
-   | 1 | Allowlisted read (`GET api.github.com/repos/{allowed}/...`) | inject `read`, credential attached, 0 rows created, 0 list/consume/create |
-   | 2 | Write with no row (`POST /repos/{allowed}/pulls`) | pending `no-approval`, no credential, 1 row created, 0 consumed |
+   | 1 | Allowlisted read (`GET api.github.com/repos/{allowed}/...`) | inject `read`, credential attached, 0 rows, rpc `{flag:1, web:1, list:0, consume:0, create:0}`, 0 audits |
+   | 2 | Write with no row (`POST /repos/{allowed}/pulls`) | pending `no-approval`, no credential, 1 row created, 0 consumed, rpc flag 2 (gate + `decideVend`) |
    | 3 | Write with an approved row | inject `rest`, credential attached, exactly 1 consumed |
-   | 4 | Flag off, inject-host read | deny `flag-off`, no credential, 0 list/consume/create |
-   | 5 | GraphQL (`POST api.github.com/graphql`, a mutation) | deny `graphql-refused`, no credential, 0 list |
-   | 6 | Non-inject host (`example.com`) | passthrough, no credential, 0 flag reads |
-   | 7 | Body of cap + 1 byte (or `bodyComplete = false`) | deny `body-too-large` with a reply, 0 RPCs of any kind |
-   | 8 | Discovery `GET /{o}/{r}.git/info/refs?service=git-receive-pack` | inject `push-discovery`, 0 rows |
-   | 9 | Receive-pack POST with body `0000`; then `0000` plus one byte | inject `push-discovery`; then pending (a write) |
-   | 10 | Read of a repository outside the allowlist | deny `not-allowlisted` / `outside-allowlist`, 0 list/consume/create |
-   | 11 | Each override header; a `_method` query (bracketed, encoded, partial) | deny `invalid-action` / `method-override`, 0 list |
-   | 12 | Host vs SNI vs CONNECT mismatch; a duplicate `Host` | deny `invalid-action` / `host-mismatch` |
-   | 13 | Replay of a consumed row (F21) | pending with a new row, consumed count unchanged |
+   | 4 | Flag off (never seen on), inject-host read | deny `flag-off` / `off`, no credential, 0 list/consume/create, 1 audit |
+   | 5 | GraphQL mutation (`POST api.github.com/graphql`) | deny `graphql-refused`, no credential, 0 list |
+   | 6 | Non-inject host (`example.com`) | passthrough, no credential, 0 flag reads, `bodyRead: false` |
+   | 7 | Body of cap + 1 byte, or `complete = false` | deny `body-too-large` with a reply, 0 RPCs of any kind |
+   | 8 | Discovery `GET /{o}/{r}.git/info/refs?service=git-receive-pack` (allowlisted) | inject `push-discovery`, 0 rows |
+   | 9 | Receive-pack POST with body `0000`; then `0000` plus one byte; then a well-formed one-update pack | inject `push-discovery`; deny `invalid-action` (no parsed update), 0 rows; pending `no-approval`, 1 row |
+   | 10 | Read, discovery, REST write or receive-pack on a repo outside the allowlist; a repo not resolvable from the bytes | deny `not-allowlisted` / `outside-allowlist`, 0 list/create, no credential |
+   | 11 | Each override header; a `_method` query (bracketed, encoded, partial) | deny `invalid-action` / `method-override`, 0 RPCs |
+   | 12 | `host` vs SNI vs CONNECT mismatch; a declared name missing; a duplicate `Host` (requires `duplicateHeaders`) | deny `invalid-action` / `host-mismatch`, 0 RPCs |
+   | 13 | Replay of a consumed row (F21) | pending `no-approval` with a new row, consumed count unchanged |
    | 14 | A pending row already exists | pending (reason `pending`), no credential, 0 new rows |
    | 15 | Flag off on a non-inject host | passthrough, 0 flag reads |
-   | 16 | Latch: flag on, off, on; and web access off then on | `session-restart-required` after the first off, on every later request |
-   | 17 | GraphQL query (not a mutation) | deny `graphql-refused` |
-   | 18 | REST write with no `Content-Type`, two, or a non-JSON type (AC-B14) | deny before any list call |
-   | 19 | Body of exactly the cap | not refused for size |
-   | 20 | gzip git-push body decoding past the cap | deny `body-too-large` |
-   | 21 | Invalid binding | deny `binding-invalid` |
-   | 22 | An agent-supplied `fast_forward` | ignored; the server-side value is hashed (F77) |
-   | 23 | Every inject | `stripped` contains `idempotency-key` |
+   | 16 | Latch: flag on, off, on; web access off, on | the first observed off: `session-restart-required` / `flag-off` (or `web-off`); every later request that reaches step 4: the same, with 0 flag and web reads |
+   | 17 | GraphQL query (not a mutation) | deny `graphql-refused`, 0 list |
+   | 18 | REST write with no `Content-Type`, two (requires `duplicateHeaders`), a comma-merged value, or a non-JSON type | deny `invalid-action` / `content-type`, 0 list |
+   | 19 | Body of exactly the cap | the row's normal outcome (an allowlisted REST write: pending `no-approval`), not `body-too-large` |
+   | 20 | gzip git-push body decoding past the cap | deny `body-too-large`, 0 RPCs |
+   | 21 | Invalid binding | deny `binding-invalid`, 0 list |
+   | 22 | A push carrying an agent-supplied `fast_forward=yes` push option | the hash equals the same push without it (F86) |
+   | 23 | An inject read carrying `Idempotency-Key` | `stripped` is `["idempotency-key"]` |
+   | 24 | Upload-pack `GET info/refs?service=git-upload-pack` and its POST, identity and gzip, allowlisted | inject `read`, 0 rows |
+   | 25-31 | One per dep failure: `readFlag` throws, `readWebAccess` throws, `listLive` times out, `consume` times out, `createVend` throws, `actionHashKey` throws, `decide()` itself rejects (adapter harness only) | deny with the existing reason/subreason (`flag-off`/`read-failed`, `session-restart-required` not set, `approval-unavailable`/`list-timeout`, `consume-failed`/`consume-timeout`, `approval-unavailable`/`create-timeout`, `approval-unavailable`/`key-unavailable`; REJECT internal), no credential, upstream not called, no latch |
+   | 32 | `createVend` refuses `cap`; refuses `denied-recently` | deny `cap` with its scope; deny `denied-recently` with `liftsAt`, 0 rows |
+   | 33 | Pending, then approved in the world, then retry | inject, 1 consumed |
+   | 34 | Approved row expires between list and consume | deny `consume-failed` / `expired` |
+   | 35 | Two concurrent identical writes against one approved row | exactly one inject, one pending |
+   | 36 | Two live rows match | deny `ambiguous-approval` |
+   | 37 | `codeload.github.com` GET (allowlisted); `uploads.github.com` POST; a DELETE not in `VEND_REST_ENDPOINTS` | inject `read`; deny `unclassified`; deny `unclassified` |
+   | 38 | Host spelling: `API.GITHUB.COM`, `api.github.com.`, `api.github.com:443` normalize; `api.github.com:8443` | treated as `api.github.com`; deny `not-allowlisted` / `host-spelling` |
 
-   Rows 1-7 are the operator's seven cases. The runner fails unless each harness's executed ids equal the table's
-   ids (Guard 9). A later adapter registers a harness file and runs the same table; the core and the table do not
-   change for it.
-5. **Shared policy (constraint 4; F72, F73, F76, F77).** `classify.ts` and `egress-policy.ts` are the one copy of the
-   read/write policy (the REST write rules are generated from `VEND_REST_ENDPOINTS` in `server/approval/canonical.ts`,
-   not copied; AC-B17 stays as a pin). Action hashing stays in `canonical.ts`: it gains
-   `computeActionHashWithKey(input, key: Buffer)` (32 bytes), `computeActionHash` delegates to it with
-   `deriveApprovalHashKey()`, and `VendDeps` gains a required `actionHashKey(): Buffer` read inside `decideVend`'s try
-   block (a failure is `approval-unavailable` / `key-unavailable`). `session-scope.ts`'s
-   `sessionRepoScope(parseConnectedRepo(repoUrl))` returns `{repositories, tokenRepositoryNames, permissions:
-   BROKER_TOKEN_PERMISSIONS}` (`contents:write`, `pull_requests:write`, `issues:write`, `metadata:read`, the App
-   manifest's exact set, F72a), and is the one source the classifier's allowlist reads now and the PR-3b2 scoped mint
-   reads later (AC-B20, CLO L-i). `fast-forward.ts` computes `fast_forward` server-side from the pack's commit parents,
-   falls back to `deps.compareCommits`, answers `unknown` on any error, and caches per (repo, old, new) for the
-   interceptor's lifetime (F77).
-6. **Reasons and audit values (F79).** `session-restart-required` joins `VEND_REASONS` with agent text from the copy
-   deck (`knowledge-base/product/design/approvals/credential-vend-copy-deck.md`); `chain-dead` waits for its emitter
-   in PR-3b2 (F34). The "push-not-vended" mention leaves the `VEND_REASONS` comment. `CLASSES` gains
-   `push-discovery`; `SUBREASONS` gains `host-mismatch`, `method-override`, `content-type`, `encoding`,
-   `outside-allowlist`; the cross-consumer grep covers `sentry-scrub.ts` through `safeVendFields`
-   (`hr-type-widening-cross-consumer-grep`).
-7. **Guards (F68).** `test/credential-broker/transport-boundary.test.ts` (blocking vitest; Guard 8, AC-L13 core half);
-   `dark-boundary.test.ts` gains exactly one SANCTIONED entry (`server/egress-adapters/iron-proxy/handler.ts` ->
-   `@/server/credential-broker/intercept`); the AC-B12 census reads the new modules.
-8. **AC-B16** (PR-3a review, CTO F64): with `credential-broker` off, vend cards are not re-sent on attach and approve is
-   refused on every surface (card, landing page, decide route); deny and revoke stay available.
-9. **Sentry rule `approval-vend-unshown`** (its op emitter is live in `server/approval/ops.ts`; counted per row,
-   fingerprint includes the approval id) in `apps/web-platform/infra/sentry/issue-alerts.tf` and `alert-reference.json`,
-   passing `scripts/sentry-alert-reference-gate.sh`. `credential-vend-refused` stays in PR-3b2 beside its emitter.
-10. **ADR-325 Decision 1 addendum** (constraint 3): the adapter contract, the conformance table, and the
-    "Does not carry to Cloudflare" list below, worded per CLO AC-L14. The PR body quotes the list under the heading
-    "Does not carry to Cloudflare".
+   The exact reason and subreason names of rows 25-34 are pinned to `VEND_REASONS` / `SUBREASONS` at work time
+   (`vend-audit-keys.ts`); a name the table needs that does not exist is added with its agent text, never invented in
+   the table. The runner fails unless each harness's executed ids equal the table's applicable ids (Guard 9). A later
+   adapter registers a harness file and runs the same table; the core and the table do not change for it.
+5. **Shared policy and hashing (constraint 4; F72, F73, F76, F81, F86, F89).** `classify.ts` and `egress-policy.ts`
+   are the one copy of the read/write policy (REST write rules generated from `VEND_REST_ENDPOINTS` and
+   `isVendRestEndpoint` in `server/approval/canonical.ts`, not copied; AC-B17 stays as a pin). Action hashing stays in
+   `canonical.ts`: it keeps the canonical text and the HMAC construction and gains `computeActionHashWithKey(input,
+   key: Buffer)`, which throws `ApprovalCanonicalError("key_unavailable")` on a key that is not 32 bytes. The
+   env-reading `deriveApprovalHashKey`, the env-default `hmacActionText` and `computeActionHash` move to a new
+   dispatcher-side `server/approval/hash-key.ts` (F81), so the core's import closure reads no env and imports no
+   `hkdfSync`; their callers change only their import path. `VendDeps` gains a required `actionHashKey(): Buffer`,
+   read in its own try inside `decideVend` (any throw is `approval-unavailable` / `key-unavailable`, F82).
+   `session-scope.ts`'s `sessionRepoScope(connected)` returns `{ repositories }` (`owner/repo`, lowercased by
+   `sessionRepoScope` itself, github.com only; `null` means no session) and is the one source the classifier's
+   allowlist reads now and the PR-3b2 mint extends (F89; `tokenRepositoryNames`, `BROKER_TOKEN_PERMISSIONS` and the
+   manifest test land in PR-3b2 in the same function). `fast-forward.ts` computes `fast_forward` server-side by walking
+   commit parents inside the pack from `new`; a walk that ends exactly at `old` is `yes`, anything else (a deltified
+   commit whose base is not in the pack, a missing commit, an error) is `unknown`; no network read (F86); the agent's
+   value is never read.
+6. **Reasons and audit values (F79, F85, F92).** `session-restart-required` joins `VEND_REASONS` with agent text from
+   the copy deck (`knowledge-base/product/design/approvals/credential-vend-copy-deck.md`), including the
+   `github_push_branch` fallback for a push (CPO review); `chain-dead` waits for its emitter in PR-3b2 (F34). The
+   "push-not-vended" mention leaves the `VEND_REASONS` comment. `CLASSES` gains `push-discovery`; `SUBREASONS` gains
+   `host-mismatch`, `host-spelling`, `method-override`, `content-type`, `encoding`, `outside-allowlist`, `flag-off`,
+   `web-off`; the audit `source` rule admits `"intercept"`; the cross-consumer grep covers `vend-audit.ts`,
+   `sentry-scrub.ts` (`safeVendFields`), `vend-agent-text.test.ts` (its length pin), `vend-sentry-scrub.test.ts`
+   and `vend-audit.test.ts` (`hr-type-widening-cross-consumer-grep`).
+7. **Guards (F68, F81, F83).** `test/credential-broker/transport-boundary.test.ts` (blocking vitest; Guard 8, AC-L13a
+   core half); `dark-boundary.test.ts` gains one directory-prefix SANCTIONED key, `server/egress-adapters/iron-proxy/`,
+   permitting exactly `@/server/credential-broker/intercept`; the AC-B12a census is a new walk (item 8).
+8. **AC-B12a census.** A new `test/credential-broker/inject-host-census.test.ts` walks `server/`, `lib/` and `app/`
+   for the four inject-host literals; files that already hold them (`inject-hosts.ts`, `agent-runner-sandbox-config.ts`,
+   `canonical.ts`, `_predicate-validator.ts`, `cron-oauth-probe.ts`, confirmed at work time) are an explicit allowlist;
+   any other file lands in a red "unclassified" bucket; a must-RED row adds a synthetic unseen file.
+9. **ADR-325 Decision 1 addendum** (constraint 3): the adapter contract, the conformance table, and the
+   "Does not carry to Cloudflare" list below, worded per CLO AC-L14. The PR body quotes the list under the heading
+   "Does not carry to Cloudflare" and says the token half of constraint 4 ships in PR-3b2 (F89).
+
+Moved to PR-3b2 by the plan review (F87): AC-B16 (approve refused while the flag is off, with a distinct refusal code,
+a copy-deck row, Approve absent at landing-page render and the frame 26 layout without Reload, per the CPO review),
+and the `approval-vend-unshown` Sentry rule (with an emitter edit so the event carries a per-row fingerprint
+`["approval-vend-unshown", approvalId]`; today `ops.ts` sends it through `warnSilentFallback` with no fingerprint).
 
 ### Does not carry to Cloudflare (PR body list; CTO F75, worded per CLO AC-L14)
 
@@ -326,19 +374,29 @@ the RPC deadlines, `inject-hosts.ts`, the B-4 audit allowlist, and the conforman
 
 ### PR-3b2 — the iron-proxy carrier (NEXT PR; not built by this plan) [Updated 2026-12-09]
 
-Specified here per F74a; moved to its own plan file (`branch: feat-credential-broker-pr3b2-11637`) by PR-3b1's ship
-step. Items as written 2026-12-05, with these 2026-12-09 amendments: item 8's classifier, push-discovery, GraphQL
+Specified here per F74a; committed as its own plan file on branch `feat-credential-broker-pr3b2-11637` (cut from
+main, draft PR `Ref #11637`) by PR-3b1's ship step (F93). Items as written 2026-12-05, with these 2026-12-09 amendments: item 8's classifier, push-discovery, GraphQL
 refusal and body cap moved to PR-3b1 (F73, F79c), and the hook runs PR-3b1's interceptor with socketpair-backed
 deps; proposals go through `createVendApprovalRequest` on the dispatcher side with only `{kind, host, fields,
 bodyBytes}` from the hook (F78); the hook receives the derived action-hash subkey for `VendDeps.actionHashKey()`
 (F76); item 6's token is the scoped mint `generateInstallationToken(id, { repositories:
-sessionRepoScope(...).tokenRepositoryNames, permissions: BROKER_TOKEN_PERMISSIONS })`, a second dispatcher mint
+sessionRepoScope(...).tokenRepositoryNames, permissions: BROKER_TOKEN_PERMISSIONS })` (PR-3b2 adds both fields and
+`BROKER_TOKEN_PERMISSIONS = {contents:"write", pull_requests:"write", issues:"write", metadata:"read"}` to PR-3b1's
+`sessionRepoScope`, F89; its test asserts each entry is in the App manifest's `default_permissions` at or above that
+level, and covers a mixed-case connected repo and a non-github.com host, F94), a second dispatcher mint
 at the chain spawn site, failing closed with no unscoped fallback (F72, AC-L15), while the flag-off mint stays
 byte-equal (A-1); iron-proxy `max_request_body_bytes` is generated as `VEND_BODY_CAP_BYTES + 1` and the grpc-js
 receive limit is set explicitly with a test (F71); the hook bundle carries no devDependency at runtime and is booted
 in the runner image by a test (F80); the build-time `cosign verify` of the pinned digest with the shared identity
 constant (F49, AC-B22); the hook-bundle half of AC-L13; memo section 15 with items 8-10 and the CLO's L-g and L-h
-wording (appendix).
+wording (appendix); the router-credential check in the adapter's `handler.ts` (F88); AC-B16 with a distinct flag-off
+refusal code, one copy-deck row with copywriter sign-off, Approve absent at landing-page render with the route as the
+backstop, the frame 26 layout of `credential-vend-approval.pen` without the Reload button, and a tracking fix for the
+"Approved, can be used once" text once the flag is off or the latch fires (F87, CPO review); the
+`approval-vend-unshown` rule with an `ops.ts` emitter edit giving the event the fingerprint
+`["approval-vend-unshown", approvalId]` (sharp-edges review); the dispatcher wires `actionHashKey: () =>
+deriveApprovalHashKey()` from `server/approval/hash-key.ts`. A server-side `compare` fallback for `fast_forward`
+is a follow-up behind a CLO re-screen, not PR-3b2 scope (F86).
 
 #### PR-3b2 items (as specified 2026-12-05)
 
@@ -368,37 +426,42 @@ A separate PR merged before PR-4 starts B-2. It lands the stores the PR-3b seam 
 
 ## Files to Create (PR-3b1) [Updated 2026-12-09]
 
-All paths under `apps/web-platform/` unless noted.
+All paths under `apps/web-platform/` unless noted. About 25 new files.
 
-- `server/credential-broker/intercept-contract.ts` — the adapter contract types (F67).
-- `server/credential-broker/intercept.ts` — `createInterceptor`, the F70 order, gate, latch, reply rendering (F66).
+- `server/credential-broker/intercept-contract.ts` — the adapter contract types (F67, F84, F92).
+- `server/credential-broker/intercept.ts` — `createInterceptor`, the order, gate, latch, reply rendering, re-exports (F66, F83, F85).
 - `server/credential-broker/classify.ts` — raw-request classification (F73; AC-A8, AC-B14, AC-B15, AC-L7).
 - `server/credential-broker/egress-policy.ts` — the policy const; REST write rules generated from `VEND_REST_ENDPOINTS` (F73, AC-B17).
-- `server/credential-broker/fast-forward.ts` — server-side `fast_forward` (F77, AC-B21).
-- `server/credential-broker/session-scope.ts` — `sessionRepoScope`, `BROKER_TOKEN_PERMISSIONS` (F72, AC-B20).
+- `server/credential-broker/fast-forward.ts` — server-side `fast_forward` from the pack only (F86, AC-B21).
+- `server/credential-broker/session-scope.ts` — `sessionRepoScope` returning `{ repositories }` (F89, F94, AC-B20).
+- `server/approval/hash-key.ts` — `deriveApprovalHashKey`, env-default `hmacActionText`, `computeActionHash` (F81).
+- `server/egress-adapters/iron-proxy/transform.proto` — vendored from the spike; read by tests only (F91).
 - `server/egress-adapters/iron-proxy/types.ts` — TS mirrors of `transform.proto` (no `@grpc/*` import, F80).
 - `server/egress-adapters/iron-proxy/translate.ts` — `TransformRequestRequest` to `InterceptedRequest`.
-- `server/egress-adapters/iron-proxy/route.ts` — CONNECT host to injector or forwarder from `inject-hosts.ts`.
-- `server/egress-adapters/iron-proxy/handler.ts` — `BrokerVerdict` to `TransformRequestResponse`; router-credential check.
-- `test/credential-broker/conformance/cases.ts`, `world.ts`, `harness-core.ts`, `harness-iron-proxy.ts`, `run.test.ts` (F69, AC-B18, Guard 9).
-- `test/credential-broker/transport-boundary.test.ts` (F68, AC-B19, AC-L13a, Guard 8; reuses `test/approval/source-scan.ts`'s `stripComments`).
-- `test/credential-broker/{intercept,classify,egress-policy,fast-forward,session-scope}.test.ts` and `test/egress-adapters/iron-proxy/{translate,route,handler}.test.ts` (unit edges not in the table).
+- `server/egress-adapters/iron-proxy/route.ts` — CONNECT host to injector or forwarder (F88).
+- `server/egress-adapters/iron-proxy/handler.ts` — `BrokerVerdict` to `TransformRequestResponse` (F88).
+- `test/credential-broker/conformance/cases.ts`, `world.ts`, `harness-core.ts`, `harness-iron-proxy.ts`, `run.test.ts` (F69, F84, F90, AC-B18, Guard 9).
+- `test/credential-broker/transport-boundary.test.ts` (F68, F81, AC-B19, AC-L13a, Guard 8; reuses `test/approval/source-scan.ts`'s `stripComments`, `resolveSpecifier`, `parseSource`, `censusSource`).
+- `test/credential-broker/inject-host-census.test.ts` (AC-B12a).
+- `test/credential-broker/{intercept,classify,egress-policy,fast-forward,session-scope}.test.ts`, `test/approval/hash-key.test.ts` and `test/egress-adapters/iron-proxy/{types,translate,route,handler}.test.ts` (unit edges not in the table; `types.test.ts` asserts field names against the proto).
 
 ## Files to Edit (PR-3b1) [Updated 2026-12-09]
 
-- `server/approval/canonical.ts` — `computeActionHashWithKey`; `computeActionHash` delegates (F76).
-- `server/credential-broker/vend-decision.ts` — `VendDeps.actionHashKey()`, read inside the try block (F76).
-- `server/credential-broker/vend-audit-keys.ts` — `session-restart-required` in `VEND_REASONS`; `CLASSES` + `push-discovery`; `SUBREASONS` + `host-mismatch`, `method-override`, `content-type`, `encoding`, `outside-allowlist`; the stale "push-not-vended" comment (F79). Cross-consumer grep: `vend-audit.ts`, `server/sentry-scrub.ts` (`safeVendFields`), `test/credential-broker/vend-sentry-scrub.test.ts`, `vend-audit.test.ts`.
-- `server/credential-broker/vend-agent-text.ts` — `session-restart-required` text from the copy deck.
-- The `decideVend` dependency builder(s) found by `rg -n "decideVend\(" apps/web-platform` at work time — pass `actionHashKey: () => deriveApprovalHashKey()`.
-- AC-B16 surfaces: `server/approval/decide.ts`, `server/approval/reattach.ts`, `app/api/approvals/[id]/decide/route.ts`, `components/chat/approval-request-card.tsx`, `components/approvals/approval-landing.tsx` (exact edit set confirmed by the AC-B16 failing tests first).
-- `test/credential-broker/dark-boundary.test.ts` — one SANCTIONED entry.
-- `test/credential-broker/inject-hosts-consistency.test.ts` — census reads the new modules (AC-B12a).
-- `test/credential-broker/vend-decision.test.ts`, `test/approval/canonical.test.ts`, `test/approval/canonical-vend.test.ts` — the key-seam cases.
-- `infra/sentry/issue-alerts.tf`, `infra/sentry/alert-reference.json` — `approval-vend-unshown` (AC-A10a).
+About 25 edited files, most of them import-path changes.
+
+- `server/approval/canonical.ts` — add `computeActionHashWithKey` (throws `key_unavailable` on a key that is not 32 bytes); remove `deriveApprovalHashKey`, the env-default `hmacActionText` and `computeActionHash` (moved to `hash-key.ts`, F81); export `isVendRestEndpoint` (F92).
+- Production importers of the moved functions (import path only): `server/approval/gate-flow.ts`, `server/approval/reattach.ts`, `server/approval/view-model.ts`, `server/credential-broker/vend-create.ts`.
+- `server/credential-broker/vend-decision.ts` — `VendDeps.actionHashKey()` read in its own try (F76, F82); hashes with `computeActionHashWithKey`; a `flag-off` / `off` result is visible to the interceptor's latch (F85).
+- `server/credential-broker/vend-audit-keys.ts` — `session-restart-required` in `VEND_REASONS`; `CLASSES` + `push-discovery`; `SUBREASONS` + `host-mismatch`, `host-spelling`, `method-override`, `content-type`, `encoding`, `outside-allowlist`, `flag-off`, `web-off`; audit `source` admits `"intercept"`; the stale "push-not-vended" comment (F79, F85, F92).
+- Cross-consumers of that widening: `server/credential-broker/vend-audit.ts`, `server/sentry-scrub.ts` (`safeVendFields`), `test/credential-broker/vend-agent-text.test.ts` (its `toHaveLength(16)` pin and the absence assertion for `session-restart-required`), `test/credential-broker/vend-sentry-scrub.test.ts`, `test/credential-broker/vend-audit.test.ts`.
+- `server/credential-broker/vend-agent-text.ts` — `session-restart-required` text from the copy deck; `knowledge-base/product/design/approvals/credential-vend-copy-deck.md` gains the `github_push_branch` fallback for that text (CPO review).
+- `VendDeps` builders: `decideVend` has no production caller today, so `VendDeps` is built only in `test/credential-broker/vend-decision.test.ts`, `test/credential-broker/vend-create.test.ts` and `test/rls-fuzz/approval-request-vend-surfaces.integration.test.ts`; each gains `actionHashKey`.
+- Test importers of the moved functions (import path or `vi.mock` target only; the list from `rg -lE '\b(deriveApprovalHashKey|computeActionHash|hmacActionText)\b' apps/web-platform/test` on 2026-12-09): `test/approval/{canonical,canonical-vend,cc-push-boundaries,gate-deps,gate-flow-payload,gate-flow-resolver-snapshot,gate-flow,reattach-redaction,reattach-vend-row}.test.ts`, `test/approval/{inbox-surfaces,landing-page}.test.tsx`, `test/credential-broker/{vend-create,vend-decision}.test.ts`, `test/server/ws-handler-approval.test.ts`.
+- `test/credential-broker/dark-boundary.test.ts` — one directory-prefix SANCTIONED key (F83).
 - `knowledge-base/engineering/architecture/decisions/ADR-325-egress-credential-injection-is-a-property-of-the-hop.md` (repo root path) — Decision 1 addendum.
 
-PR-3b1 does not edit `cc-dispatcher.ts`, `github-app.ts`, `Dockerfile`, `server/sandbox*`, workflows, C4 or the DPIA memo.
+PR-3b1 does not edit `cc-dispatcher.ts`, `github-app.ts`, `Dockerfile`, `server/sandbox*`, `infra/sentry/**`, the
+approval UI components or routes, workflows, C4 or the DPIA memo.
 
 ## Technical Approach
 
@@ -424,7 +487,7 @@ flowchart LR
   icpt --> ff
   icpt --> scope
   icpt -- writes only --> dv
-  icpt -- "InterceptDeps: flag, web, listLive, consume, createVend, compareCommits, actionHashKey" --> deps[(deps: fakes in 3b1 tests; socketpair to dispatcher in PR-3b2)]
+  icpt -- "InterceptDeps: flag, web, listLive, consume, createVend, actionHashKey" --> deps[(deps: fakes in 3b1 tests; socketpair to dispatcher in PR-3b2)]
   table["conformance table (3b1): cases.ts, world.ts"] -. runs .-> adapter
   table -. runs .-> icpt
 ```
@@ -462,28 +525,34 @@ Revocation bound stated for #11637: no new vend decision more than 35 s after fl
 
 TDD (`cq-write-failing-tests-before`): each phase lands its failing tests first.
 
-- **P0 (done before work):** CLO plan re-screen 2026-12-05 and amendment re-screen 2026-12-09 (L-a..L-i).
-- **P1 — key seam and reasons:** `computeActionHashWithKey` and `VendDeps.actionHashKey()` (F76; the existing
-  `vend-decision.test.ts` and canonical tests keep passing with the delegated key); `session-restart-required` in
-  `VEND_REASONS`, `vend-agent-text.ts`, the reason map; the `CLASSES`/`SUBREASONS` widening with the cross-consumer
-  grep; the stale "push-not-vended" comment removed (F79).
-- **P2 — contract and policy leaves:** `intercept-contract.ts`, `egress-policy.ts` (REST rules generated from
-  `VEND_REST_ENDPOINTS`), `classify.ts`, `fast-forward.ts`, `session-scope.ts`, each with unit tests.
-- **P3 — interceptor:** `intercept.ts` (order F70, gate, latch, reply rendering, createVend/pending, F77 cache).
-- **P4 — conformance table and core harness:** `cases.ts`, `world.ts`, `harness-core.ts`, `run.test.ts` with the
-  completeness guard (Guard 9). All 23 rows green on the core.
-- **P5 — iron-proxy adapter:** `types.ts`, `translate.ts`, `route.ts`, `handler.ts`, `harness-iron-proxy.ts`; the
-  same 23 rows green through the adapter; adapter unit tests for the translation edge cases (duplicate headers,
-  CONNECT target vs SNI, body cut at cap + 1).
-- **P6 — guards:** `transport-boundary.test.ts` (Guard 8); the one SANCTIONED entry in `dark-boundary.test.ts`;
-  the AC-B12 census.
-- **P7 — AC-B16:** flag-off approve refusal on card, landing page and decide route; flag-off attach does not re-send
-  vend cards.
-- **P8 — Sentry rule and ADR:** `approval-vend-unshown` in `issue-alerts.tf` and `alert-reference.json`; the ADR-325
-  Decision 1 addendum with the does-not-carry list.
-- **Ship:** move the PR-3b2 and PR-3c sections to
-  `knowledge-base/project/plans/<date>-feat-credential-broker-pr3b2-chain-plan.md` (`branch:
-  feat-credential-broker-pr3b2-11637`) and carry the PR-3b2 ACs with them, before archive-kb runs (F74a; blocking).
+- **P0 (done before work):** CLO plan re-screen 2026-12-05 and amendment re-screen 2026-12-09 (L-a..L-j).
+- **P1 — key seam and reasons:** `hash-key.ts` split and the import-path changes (F81; every existing test green
+  with only its import changed, which is the refactor's proof); `computeActionHashWithKey` and
+  `VendDeps.actionHashKey()` in its own try (F76, F82; a known-answer test pins `computeActionHash(x) ===
+  computeActionHashWithKey(x, deriveApprovalHashKey())` on PR-3a's fixtures); `session-restart-required` in
+  `VEND_REASONS`, `vend-agent-text.ts`, the copy deck; the `CLASSES` / `SUBREASONS` / `source` widening with the
+  cross-consumer list; the stale "push-not-vended" comment removed (F79).
+- **P2 — contract and policy leaves:** `intercept-contract.ts`, `egress-policy.ts`, `classify.ts`,
+  `fast-forward.ts`, `session-scope.ts`, each with unit tests.
+- **P3 — interceptor:** `intercept.ts` (the order, host normalization and binding, lazy body, gate and latch,
+  reply rendering, createVend/pending, audit once per refusal).
+- **P4 — conformance table and core harness:** `cases.ts`, `world.ts` (with `HarnessObservation`, `fakeSecrets`,
+  `fakeUpstream`, controllable dep failures), `harness-core.ts`, `run.test.ts` with Guard 9 and its
+  how-to-add-a-harness header. All rows green on the core; the latch rows use injected flag and web-access stubs,
+  never real timers.
+- **P5 — iron-proxy adapter:** `transform.proto`, `types.ts`, `translate.ts`, `route.ts`, `handler.ts`,
+  `harness-iron-proxy.ts` (proto encode-then-decode); every row green through the adapter; adapter unit tests for
+  the translation edges (duplicate headers, CONNECT target vs SNI, body cut at cap + 1, passthrough-at-injector and a
+  rejected `decide()` to REJECT).
+- **P6 — guards:** `transport-boundary.test.ts` (Guard 8); the SANCTIONED directory key in `dark-boundary.test.ts`;
+  `inject-host-census.test.ts` (AC-B12a).
+- **P7 — ADR:** the ADR-325 Decision 1 addendum with the contract pointer, the table pointer and the
+  does-not-carry list.
+- **Ship (blocking, F93):** commit the PR-3b2 and PR-3c sections (with their ACs, Guards 3 and 5, and the PR-3b2
+  Observability, Encryption and Task Design blocks) as
+  `knowledge-base/project/plans/<date>-feat-credential-broker-pr3b2-chain-plan.md` on branch
+  `feat-credential-broker-pr3b2-11637` cut from main, push it with a draft PR saying `Ref #11637`; PR-3b1 does not
+  ship until that draft PR exists. PR-3b1's own archive keeps this plan whole.
 
 #### PR-3b2 phases (next PR; not built by this plan)
 
@@ -514,7 +583,7 @@ record, the ADR-325 placement amendment and C4 first, then the CI measurement an
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** one unapproved push to one user's repository, or one leaked installation token, is a single-user incident that ends trust in the product's core promise; it is not an aggregate-pattern risk.
 
-- **[Updated 2026-12-09] PR-3b1's own exposure:** nothing in production calls the core, so PR-3b1 cannot attach a credential or raise a card for a user; its user-facing changes are AC-B16 (approve refused on every surface while the flag is off, deny and revoke stay) and the `approval-vend-unshown` alert. What PR-3b1 fixes for later is the policy itself: a wrong row in the classifier, the latch or the order (F70) becomes PR-3b2's production behaviour unchanged, which is why the conformance table and the PR-3b1 CLO diff re-screen (L-i) gate its merge.
+- **[Updated 2026-12-09] PR-3b1's own exposure:** nothing in production calls the core, so PR-3b1 cannot attach a credential or raise a card for a user; its one live change is the import path of the action-hash key on the approval surfaces (F81), pinned by a known-answer test so no shown hash changes. What PR-3b1 fixes for later is the policy itself: a wrong row in the classifier, the latch or the order (F70) becomes PR-3b2's production behaviour unchanged, which is why the conformance table and the PR-3b1 CLO diff re-screen (L-i) gate its merge.
 
 CPO sign-off is required before `soleur:work` begins; `soleur:engineering:review:user-impact-reviewer` runs at review.
 
@@ -522,35 +591,37 @@ CPO sign-off is required before `soleur:work` begins; `soleur:engineering:review
 
 [Updated 2026-12-09] **PR-3b1** (this PR). The core has no production caller; its error paths return `deny`
 verdicts with a `VEND_REASONS` reason and call `deps.audit`, which PR-3b2 wires to `reportVendRefusal`. The one
-production signal PR-3b1 adds is the alert on an emitter that is already live.
+production path PR-3b1 changes is where the live approval code (`gate-flow.ts`, `reattach.ts`, `view-model.ts`,
+`vend-create.ts`) imports the action-hash key from (`hash-key.ts`, F81); its existing failure signal is the
+`approval-key-unavailable` alert, unchanged. PR-3b1 adds no Sentry rule (F87 moved `approval-vend-unshown` to PR-3b2).
 
 ```yaml
 liveness_signal:
-  what: Sentry issue alert approval-vend-unshown on PR-3a's op approval-vend-unshown (server/approval/ops.ts, reported via reportSilentFallback)
-  cadence: per refused approve of a vend row without the shown hash; counted per row (fingerprint includes the approval id)
-  alert_target: Sentry issue alert to the operator email route used by approval-key-unavailable
-  configured_in: apps/web-platform/infra/sentry/issue-alerts.tf and apps/web-platform/infra/sentry/alert-reference.json (PR-3b1)
+  what: existing Sentry issue alert approval-key-unavailable on op approval-key-unavailable (server/approval/ops.ts), the signal for the moved deriveApprovalHashKey path; unchanged by PR-3b1
+  cadence: per key-derivation failure on a live approval surface
+  alert_target: Sentry issue alert to the operator email route (existing)
+  configured_in: apps/web-platform/infra/sentry/issue-alerts.tf and apps/web-platform/infra/sentry/alert-reference.json (existing; PR-3b1 edits neither)
 error_reporting:
-  destination: Sentry web-platform project (SENTRY_DSN) for the live approve path; the interceptor reports only through deps.audit, a fake in PR-3b1 tests and reportVendRefusal from PR-3b2
-  fail_loud: every interceptor failure (dep timeout, key read failure, malformed request, classifier exception) is a deny verdict with a reason; the conformance table asserts no row returns passthrough or inject on a dep failure
+  destination: Sentry web-platform project (SENTRY_DSN) for the live approval paths (unchanged); the interceptor reports only through deps.audit, a fake in PR-3b1 tests and reportVendRefusal from PR-3b2
+  fail_loud: every interceptor failure (dep throw or timeout, key read failure, malformed request, decide() rejecting) is a deny or REJECT with a reason and exactly one audit; conformance rows 25-31 assert no credential and no upstream call on each dep failure
 failure_modes:
-  - mode: vend approve attempted without the shown hash (old client, generic card, direct RPC)
-    detection: PR-3a's RPC refusal mapped to op approval-vend-unshown
-    alert_route: Sentry issue alert approval-vend-unshown (PR-3b1)
+  - mode: the hash-key move changes a live approval hash (a card's shown hash no longer matches)
+    detection: the known-answer test computeActionHash(x) === computeActionHashWithKey(x, deriveApprovalHashKey()) on PR-3a fixtures, and every existing approval test green with only its import changed
+    alert_route: CI failure (blocking); in production the existing approval-key-unavailable alert and PR-3a's stale-hash refusal
   - mode: the core and an adapter disagree on a policy row
-    detection: test/credential-broker/conformance/run.test.ts (every row through every harness; Guard 9)
+    detection: test/credential-broker/conformance/run.test.ts (every applicable row through every harness; Guard 9)
     alert_route: CI failure (blocking)
   - mode: a transport type or a secret-reading module enters the core's import closure
     detection: test/credential-broker/transport-boundary.test.ts (Guard 8)
     alert_route: CI failure (blocking)
-  - mode: action-hash key unavailable inside decideVend
-    detection: decideVend returns approval-unavailable / key-unavailable through deps.audit (unit test in PR-3b1; mirrored to Sentry by credential-vend-refused in PR-3b2)
-    alert_route: CI in PR-3b1; Sentry issue alert credential-vend-refused from PR-3b2
+  - mode: an inject-host literal appears outside inject-hosts.ts and the allowlisted files
+    detection: test/credential-broker/inject-host-census.test.ts (AC-B12a)
+    alert_route: CI failure (blocking)
 logs:
   where: no new log line in PR-3b1 (the core logs nothing; audit goes through deps.audit with the B-4 allowlist)
   retention: n/a in PR-3b1; approval_request rows per ADR-309 (unchanged)
 discoverability_test:
-  command: jq -r 'has("approval-vend-unshown")' apps/web-platform/infra/sentry/alert-reference.json
+  command: jq -r 'has("approval-key-unavailable")' apps/web-platform/infra/sentry/alert-reference.json
   expected_output: "true"
 ```
 
@@ -561,14 +632,14 @@ liveness_signal:
   what: Sentry issue alert credential-vend-refused on the warning event "credential-vend refused" (reason/subreason tags), plus SOLEUR_EGRESS_VEND / SOLEUR_EGRESS_VEND_REFUSED / SOLEUR_EGRESS_ROUTE markers shipped by Vector to Better Stack
   cadence: per refusal (debounced 10 min per key in reportVendRefusal); per vend and per routed CONNECT for markers. Marker levels: SOLEUR_EGRESS_VEND info, journald only; SOLEUR_EGRESS_VEND_REFUSED and SOLEUR_EGRESS_CHAIN_DEAD warn, shipped (vector.toml app_container_warn_filter keeps level >= 40 only); SOLEUR_EGRESS_ROUTE info, journald only, consistent with B-3
   alert_target: Sentry issue alert to the operator email route used by approval-key-unavailable
-  configured_in: apps/web-platform/infra/sentry/issue-alerts.tf and apps/web-platform/infra/sentry/alert-reference.json (credential-vend-refused created in PR-3b2 beside its emitter, CTO F23; approval-vend-unshown in PR-3b1); markers in the PR-3b hook and router modules
+  configured_in: apps/web-platform/infra/sentry/issue-alerts.tf and apps/web-platform/infra/sentry/alert-reference.json (credential-vend-refused and approval-vend-unshown created in PR-3b2 beside their emitters, CTO F23, F87); markers in the PR-3b hook and router modules
 error_reporting:
   destination: Sentry web-platform project (SENTRY_DSN); hook-process refusals mirror through the dispatcher socketpair so the hook holds no Flagsmith key
   fail_loud: the watchdog kill emits SOLEUR_EGRESS_CHAIN_DEAD with session and reason; the B-1 seam refusal mirrors to Sentry
 failure_modes:
   - mode: vend approve attempted without the shown hash (old client, generic card, direct RPC)
-    detection: PR-3a's RPC refusal mapped to op approval-vend-unshown, reported via reportSilentFallback
-    alert_route: Sentry issue alert approval-vend-unshown (created in PR-3b1, counted per row)
+    detection: PR-3a's RPC refusal mapped to op approval-vend-unshown (ops.ts, warnSilentFallback; PR-3b2 adds the per-row fingerprint)
+    alert_route: Sentry issue alert approval-vend-unshown (created in PR-3b2 with the ops.ts fingerprint edit, counted per row)
   - mode: vend refused for approval-unavailable, internal, consume-failed (rpc_error or unknown) or flag-off read-failed
     detection: reportVendRefusal tags reason and subreason
     alert_route: Sentry issue alert credential-vend-refused
@@ -636,11 +707,11 @@ exception:
 
 ### Terraform changes
 
-[Updated 2026-12-09] **PR-3b1:** `apps/web-platform/infra/sentry/issue-alerts.tf` (existing root, auto-applied by `apply-sentry-infra.yml`) gains one issue alert, `approval-vend-unshown` (fingerprint includes the approval id), with its `alert-reference.json` entry; no other infrastructure. **PR-3b2:** issue alerts `credential-vend-refused` (three arms, per-reason fingerprint) and `egress-chain-dead`, beside their emitters (CTO F23). No new provider, no new variable. The binary is baked into the existing app image; no host change.
+[Updated 2026-12-09] **PR-3b1:** none (F87). **PR-3b2:** `apps/web-platform/infra/sentry/issue-alerts.tf` (existing root, auto-applied by `apply-sentry-infra.yml`) gains `credential-vend-refused` (three arms, per-reason fingerprint), `egress-chain-dead` and `approval-vend-unshown` (per-row fingerprint set by the `ops.ts` emitter), beside their emitters (CTO F23, F87). No new provider, no new variable. The binary is baked into the existing app image; no host change.
 
 ### Apply path
 
-Sentry: the existing push-to-main apply on PR-3b1's merge (one rule) and on PR-3b2's (two rules). Image (PR-3b2 only): the existing `ci-deploy.sh` pull-from-zot path with cosign verify (`IMAGE_VERIFY_MODE` default `enforce`); no host change.
+Sentry: the existing push-to-main apply on PR-3b2's merge (three rules); PR-3b1 applies nothing. Image (PR-3b2 only): the existing `ci-deploy.sh` pull-from-zot path with cosign verify (`IMAGE_VERIFY_MODE` default `enforce`); no host change.
 
 ### Host fan-out
 
@@ -679,9 +750,9 @@ tasks:
 ## Guard Contract
 
 Guards 1, 2 and 4 are in the PR-3a plan; Guard 4's flag-on rows run in PR-3b2 (AC-B1). [Updated 2026-12-09]
-Which PR builds each guard: Guard 8 and Guard 9 are new and PR-3b1's; Guard 6 row 5 (the census of new consumers)
-and Guard 7 rows 1, 4, 5 and 6 bind PR-3b1 at the core level; Guard 3, Guard 5, Guard 6 rows 1-4 and Guard 7 rows
-2-3 are PR-3b2's.
+Which PR builds each guard: Guard 8 and Guard 9 are new and PR-3b1's; Guard 6 row 5 (the census, as the new
+`inject-host-census.test.ts`) and Guard 7 rows 1, 4, 5 and 6 bind PR-3b1 at the core level; Guard 3, Guard 5,
+Guard 6 rows 1-4 and Guard 7 rows 2-3 are PR-3b2's.
 
 ### Guard 3 — vend alert covers the reason set
 
@@ -750,55 +821,72 @@ and Guard 7 rows 1, 4, 5 and 6 bind PR-3b1 at the core level; Guard 3, Guard 5, 
 | 5 | A `listLive`/`consume` deadline longer than the hook's 5 s limit | RED (the 35 s bound assumes the deadlines fit inside the hook limit and the 30 s flag cache) |
 | 6 | Remove the latch, or reset it when the flag comes back on (AC-L5) | RED (conformance row 16) |
 
-### Guard 8 — transport boundary (constraint 1; CTO F68, CLO L-f) [Updated 2026-12-09]
+### Guard 8 — transport boundary (constraint 1; CTO F68, F81, F83, CLO L-f) [Updated 2026-12-09]
 
-**Property.** No module reachable by import from `server/credential-broker/intercept.ts` names an iron-proxy, gRPC
-or Cloudflare type or package, reads `process.env`, or reaches a module that holds a Sentry, Flagsmith or Supabase
-client; nothing outside `server/egress-adapters/**` imports an adapter.
+**Property.** No file under `server/credential-broker/**` or `server/approval/**` names an iron-proxy, gRPC or
+Cloudflare type or package in any import form; no module reachable at runtime from
+`server/credential-broker/intercept.ts` reads `process.env` or reaches a module that holds a Sentry, Flagsmith,
+logger or Supabase client; no non-test module outside `server/egress-adapters/**` imports an adapter.
 
-**Assembly.** The transitive import closure of `intercept.ts` (static and type-only specifiers, re-exports and
-dynamic `import()` with a literal argument, resolved through the `@/` alias, comments stripped), every file under
-`server/credential-broker/**` and `server/approval/**`, and every importer of `server/egress-adapters/**` across
-`apps/web-platform/{server,app,lib,components,test}` — not one directory, not one import form. The closed allowlist is
-in-repo modules plus `node:crypto`, `node:zlib` and `zod/v4`; `vend-audit.ts`, `flag.ts` and the client-bearing
-`service.ts` paths are named as denied.
-
-**Mutation matrix:**
-
-| # | Mutation | Expected |
-|---|---|---|
-| 1 | `import type { TransformRequest } from "@/server/egress-adapters/iron-proxy/types"` in `classify.ts` | RED (deny scan; a type-only edge counts) |
-| 2 | `intercept.ts` imports `./vend-audit` (Sentry, logger) or `./flag` (Flagsmith) | RED (closure allowlist) |
-| 3 | `fast-forward.ts` adds `import { request } from "node:https"` | RED (bare specifier not in the closed allowlist) |
-| 4 | A core leaf reads `process.env.SENTRY_USERID_PEPPER` | RED |
-| 5 | `server/cc-dispatcher.ts` imports `@/server/egress-adapters/iron-proxy/handler` | RED (adapter isolation) |
-| 6 | The scan resolves zero files in the closure | RED (floor: the closure contains at least `intercept.ts`, `classify.ts`, `egress-policy.ts`, `vend-decision.ts`, `canonical.ts`) |
-
-**Harness rows.** Must-PASS: `handler.ts` importing `@/server/credential-broker/intercept` (the one SANCTIONED edge);
-a comment that mentions `@grpc/grpc-js`.
-
-**Anchor.** The allowlist is a literal in the test; widening it is a reviewed edit of the test file, and CLO L-f
-binds the three names.
-
-### Guard 9 — conformance completeness (constraint 2; CTO F69) [Updated 2026-12-09]
-
-**Property.** Every row of the shared conformance table runs through every registered harness, and every harness
-reports the same normalized observation the table expects.
-
-**Assembly.** `cases.ts` (the table and its pinned count), every `harness-*.ts` under
-`test/credential-broker/conformance/`, the runner `run.test.ts`, and the fake world's store (one instance per row).
+**Assembly.** Three scans, each over its whole population, not one directory or one import form:
+(1) the deny scan — every file under `server/credential-broker/**` and `server/approval/**`, comments stripped,
+every specifier form (static, `import type`, inline `type`, re-export, dynamic `import()` with a literal) checked for
+`egress-adapters`, `@grpc/`, `.proto`, `cloudflare:`, `@cloudflare/`, and identifiers `TransformRequest`,
+`transform.v1`; (2) the closure walk — the transitive runtime import closure of `intercept.ts` (value imports,
+re-exports, dynamic `import()` with a literal, resolved through the `@/` alias; a line starting `import type` is
+skipped, as depcruise's `tsPreCompilationDeps: false`, while an inline `type` specifier inside a value import counts,
+F81), accepting only in-repo modules plus `node:crypto`, `node:zlib` and `zod/v4`, denying by exact path
+`lib/supabase/{service,server,client,tenant}.ts`, `lib/feature-flags/**`, `server/credential-broker/{flag,vend-audit}.ts`,
+`server/logger*`, `server/approval/hash-key.ts` and `@sentry/*`, and failing on any `process.env` token in a closure
+file (`server/approval/service.ts` is admitted: it imports only approval-wire, tools and is-obj); (3) adapter
+isolation — every importer of `server/egress-adapters/**` under the roots of `dark-boundary.test.ts` plus `infra/`,
+with only `test/credential-broker/conformance/harness-iron-proxy.ts` and `test/egress-adapters/iron-proxy/*.test.ts`
+admitted by exact name. Cost bound: scan 3 finds candidates by a plain text search for `egress-adapters` and parses
+only matches. The walk reuses `test/approval/source-scan.ts`'s `stripComments`, `resolveSpecifier`, `parseSource`
+and `censusSource`.
 
 **Mutation matrix:**
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | The iron-proxy harness skips row 7 (filter, `.skip`, `.only` or `.todo`) | RED (executed ids != table ids; skip markers refused) |
-| 2 | Delete a row from `cases.ts` without changing the pinned count | RED |
-| 3 | A new `harness-*.ts` file that the runner does not register | RED (the runner globs the directory and compares) |
+| 1 | `import type { TransformRequest } from "@/server/egress-adapters/iron-proxy/types"` in `classify.ts` | RED (scan 1; every import form) |
+| 2 | `intercept.ts` value-imports `./vend-audit` (Sentry, logger) or `./flag` (Flagsmith) | RED (scan 2, denied by path) |
+| 3 | `fast-forward.ts` adds `import { request } from "node:https"` | RED (scan 2, not in the closed allowlist) |
+| 4 | `canonical.ts` regains `deriveApprovalHashKey(pepper = process.env.SENTRY_USERID_PEPPER)` | RED (scan 2, `process.env` in a closure file) |
+| 5 | `server/cc-dispatcher.ts` imports `@/server/egress-adapters/iron-proxy/handler` | RED (scan 3) |
+| 6 | The closure resolves fewer than its floor (`intercept.ts`, `classify.ts`, `egress-policy.ts`, `vend-decision.ts`, `canonical.ts`) | RED |
+| 7 | `vend-decision.ts` changes `import type { BrokerFlag } from "./flag"` to a value import | RED (scan 2) |
+
+**Harness rows.** Must-PASS: the existing `import type { BrokerFlag } from "./flag"` in `vend-decision.ts`; every
+adapter file importing `@/server/credential-broker/intercept` (the SANCTIONED directory key); a comment that
+mentions `@grpc/grpc-js`; `harness-iron-proxy.ts` and `test/egress-adapters/iron-proxy/handler.test.ts` importing
+the adapter.
+
+**Anchor.** The allowlist and the denied paths are literals in the test; widening them is a reviewed edit of the
+test file, and CLO L-f binds the closure rule.
+
+### Guard 9 — conformance completeness (constraint 2; CTO F69, F84, F90) [Updated 2026-12-09]
+
+**Property.** Every applicable row of the shared conformance table runs through every registered harness, and every
+harness reports the same normalized observation the table expects.
+
+**Assembly.** `cases.ts` (the rows, their `requires`, and the pinned ids of rows 1-7), every `harness-*.ts` under
+`test/credential-broker/conformance/` (each declaring its `CarrierCapabilities`), the runner's explicit `HARNESSES`
+list asserted equal to the `harness-*.ts` glob, and the fake world (one instance per row).
+
+**Mutation matrix:**
+
+| # | Mutation | Expected |
+|---|---|---|
+| 1 | The iron-proxy harness skips row 7 (filter, `.skip`, `.only` or `.todo`) | RED (executed ids != applicable ids; skip markers refused) |
+| 2 | Delete row 4 from `cases.ts`, or add `requires: ["sni"]` to row 1 | RED (rows 1-7 ids pinned and always required) |
+| 3 | A new `harness-*.ts` file missing from `HARNESSES` | RED (list != glob) |
 | 4 | The iron-proxy handler attaches the credential on `deny` (fake secrets stage swaps anyway) | RED (`credentialAttached` observed at the fake upstream) |
-| 5 | The fake store's consume is not exactly-once | RED (row 3's second request and row 13) |
+| 5 | The fake store's consume is not exactly-once | RED (rows 3, 13, 35) |
+| 6 | A harness declares `duplicateHeaders: false` while its carrier keeps duplicates | RED (the iron-proxy harness's capabilities are asserted equal to the adapter's declared constant) |
 
-**Harness rows.** Must-PASS: a harness that adds adapter-only assertions after the shared observation.
+**Harness rows.** Must-PASS: a harness that adds adapter-only assertions after the shared observation; a harness
+without `duplicateHeaders` skipping only the rows that require it.
 
 **Anchor.** The expected observation is declared once per row in `cases.ts`; a harness cannot override it.
 
@@ -815,7 +903,7 @@ reports the same normalized observation the table expects.
 | 6 | "The iron-proxy gRPC hook is a thin adapter. No iron-proxy or gRPC types in server/credential-broker/ or server/approval/" | Proposed Solution PR-3b1 items 1, 3; Guard 8; AC-B18, AC-B19 | mapped |
 | 7 | "One TS adapter interface and a shared conformance table with 7 cases ... a later Cloudflare Worker handler ... runnable against it without core changes" | items 2, 4; Guard 9; AC-B18 | mapped |
 | 8 | "iron-proxy-specific parts (per-session CA, NO_PROXY, gRPC receive limit, ~4 MiB cap) stay in the adapter or infra and are listed in the PR body under 'does not carry to Cloudflare'" | "Does not carry to Cloudflare" list; item 10; AC-L14 | mapped |
-| 9 | "Per-session installation tokens are scoped to the session's repo allowlist; canonical hashing stays in server/approval/canonical.ts" | item 5 (`session-scope.ts`, F76); AC-B20; PR-3b2 AC-L15 | mapped |
+| 9 | "Per-session installation tokens are scoped to the session's repo allowlist; canonical hashing stays in server/approval/canonical.ts" | item 5 (`session-scope.ts` repositories half, F89; `canonical.ts` with `hash-key.ts`, F76, F81); AC-B20; PR-3b2 AC-B20b, AC-L15 | mapped |
 | 10 | "ships dark with no change to public or legal wording (ADR-311 D6)" | Overview; AC-B18 (no production caller) | mapped |
 | 11 | "Keep the plan scoped to one shippable dark PR; if ... too large ... have the CTO rule on a split" | Split Assessment; F74, F74a | mapped |
 
@@ -833,7 +921,8 @@ paraphrased in the brief's own words).
 | PR-3c B-1 and B-11 stores | inferred: CTO F30 — before PR-4 starts B-2 | inferred (justified) |
 | PR-3b1 F76 key seam | inferred: CTO F76 — hashing with the pepper from env cannot run in a hook that holds only the subkey | inferred (justified) |
 | PR-3b1 `fast-forward.ts` | inferred: CTO F51 (PR-3a review) assigned it to PR-3b; F77 | inferred (justified) |
-| PR-3b1 AC-B16 and `approval-vend-unshown` | inferred: PR-3a review F64, CTO F23 (emitter already live) | inferred (justified) |
+| PR-3b2 AC-B16 and `approval-vend-unshown` | inferred: PR-3a review F64, CTO F23, F87 (land with the vend-row creator) | inferred (justified) |
+| PR-3b1 `hash-key.ts` move | inferred: CTO F81 — Guard 8 (ask 6) cannot pass while `canonical.ts` reads env | inferred (justified) |
 
 ### Split Assessment
 
@@ -842,10 +931,13 @@ paraphrased in the brief's own words).
 - Before the split, PR-3b as amended: about 46-48 files and 3,200-3,500 changed lines across the dispatcher, env,
   arm, `server/credential-broker`, the new adapter, `Dockerfile`, `test/infra`, `infra/sentry` and workflows.
   Thresholds exceeded.
-- Ruling: split (CTO F74, re-ruled F74a). **PR-3b1 (this plan):** subsystems `server/credential-broker`,
-  `server/approval/canonical.ts`, `server/egress-adapters/iron-proxy` (new), `test/credential-broker`, the approval
-  surfaces for AC-B16, `infra/sentry`, ADR-325. About 30 files (Files to Create / Files to Edit), about
-  1,900-2,300 changed lines, most of it tests. One self-contained dark unit: no spawn, no production caller, no token.
+- Ruling: split (CTO F74; revised by F74a, F87, F89, F93). **PR-3b1 (this plan):** subsystems
+  `server/credential-broker`, `server/approval/{canonical,hash-key}.ts` and the four import-path callers,
+  `server/egress-adapters/iron-proxy` (new), `test/credential-broker`, `test/approval` (import paths), ADR-325.
+  About 50 files by the Files lists (about 25 new, about 25 edited, more than half of the edits one-line import
+  changes), about 2,000-2,400 changed lines, most of it tests. One self-contained dark unit: no spawn, no production
+  caller of the core, no token, no flag read, no infrastructure apply. Above the file threshold only by the mechanical
+  import changes F81 requires; the CTO kept it one PR (F74, F87).
 - **PR-3b2:** the iron-proxy carrier (8-10 production files plus Dockerfile, workflows, C4, memo s15).
 - **PR-3c:** the B-1/B-11 stores (CTO F30).
 
@@ -860,8 +952,8 @@ paraphrased in the brief's own words).
 
 ## Operator Holds
 
-- [Updated 2026-12-09] Hold: Operator-authorizes: merging PR-3b1. The merge creates one Sentry issue alert, `approval-vend-unshown` (`apply-sentry-infra.yml`), and ships the core and the adapter with no production caller; nothing spawns and no token is minted.
-- Hold: Operator-authorizes: merging PR-3b2. The merge creates the `credential-vend-refused` and `egress-chain-dead` rules and ships the baked binary in the app image; the topology stays dark (flag off) and the B-1 seam refuses every chain until PR-3c.
+- [Updated 2026-12-09] Hold: Operator-authorizes: merging PR-3b1. The merge applies no infrastructure; it releases and deploys the app with the core and the adapter uncalled and the action-hash key read from its new module; nothing spawns and no token is minted.
+- Hold: Operator-authorizes: merging PR-3b2. The merge creates the `credential-vend-refused`, `egress-chain-dead` and `approval-vend-unshown` rules and ships the baked binary in the app image; the topology stays dark (flag off) and the B-1 seam refuses every chain until PR-3c.
 - Hold: Operator-authorizes: merging PR-3c (new personal-data stores reach prd).
 - The signing dispatches, #13549 and the Flagsmith flag creation are held in the PR-3a plan's Operator Holds.
 
@@ -897,34 +989,35 @@ ADR-325 stays `adopting`; PR-4 sets `accepted` after B-2.
 ## Acceptance Criteria
 
 AC ids are stable: AC-A8 and AC-A10 moved here from the PR-3a plan. [Updated 2026-12-09] Per the split (CTO F74,
-F74a; CLO L-i) this PR, PR-3b1, carries only the ACs under "PR-3b1". The ACs under "PR-3b2" are specified now and move
+F87, F89, F93; CLO L-i) this PR, PR-3b1, carries only the ACs under "PR-3b1". The ACs under "PR-3b2" are specified now and move
 with the PR-3b2 section at PR-3b1's ship step; PR-3b1 does not check them.
 
 ### PR-3b1 — Functional (this PR)
 
 - [ ] AC-A8 The raw-request classifier refuses the three override headers (any case) and every bracketed, encoded or partial `_method` spelling; a must-pass query row passes. (PR-3b1: in `classify.ts`, conformance row 11.)
-- [ ] AC-A10a Sentry rule `approval-vend-unshown` is in `issue-alerts.tf` and `alert-reference.json`, counted per row (fingerprint includes the approval id), and `scripts/sentry-alert-reference-gate.sh` passes. (The `credential-vend-refused` half is AC-A10b, PR-3b2.)
-- [ ] AC-B10a The core renders every refusal and pending `reply`: git on `github.com` gets `text/plain` with the reason text, `gh` on `api.github.com` gets JSON `{message, reason, approval_id?}`; `session-restart-required` is in `VEND_REASONS` with agent text from the copy deck. (Router, hook-timeout and `chain-dead` texts are AC-B10b, PR-3b2.)
-- [ ] AC-B12a Guard 6 census: an inject-host literal in `server/` (the new core modules and `server/egress-adapters/**` included) or the spike port not sourced from `inject-hosts.ts` lands in a red "unclassified" bucket.
+- [ ] AC-B10a The core renders every refusal and pending `reply`: git on `github.com` gets `text/plain` with the reason text, `gh` on `api.github.com` gets JSON `{message, reason, approval_id?}`; `session-restart-required` is in `VEND_REASONS` with agent text from the copy deck (with the `github_push_branch` fallback for a push), and a latched or web-off refusal carries subreason `flag-off` or `web-off` (F85). (Router, hook-timeout and `chain-dead` texts are AC-B10b, PR-3b2.)
+- [ ] AC-B12a Inject-host census: `test/credential-broker/inject-host-census.test.ts` walks `server/`, `lib/` and `app/` for the four inject-host literals; files outside `inject-hosts.ts` and the explicit allowlist of files that already hold them land in a red "unclassified" bucket; a must-RED row adds a synthetic unseen file; the new core and adapter modules import `isGithubInjectHost` and hold no literal.
 - [ ] AC-B14 A REST write vends only with exactly one `Content-Type` of `application/json` and no method-override header (`X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`); anything else is refused before the approval read. The content type is not hashed, so this check is the control (PR-3a review, CTO F53).
-- [ ] AC-B15 A credentialed request never follows a redirect, and the hashed host equals the CONNECT target, the SNI and the single `Host` header; a mismatch or a second `Host` is refused (PR-3a review, CTO F63). (PR-3b1: the host-binding half in the core, conformance row 12; the no-redirect half is the carrier's and is re-asserted in PR-3b2.)
-- [ ] AC-B16 With `credential-broker` off, vend cards are not re-sent on attach and approve is refused on every surface (card, landing page, decide route); deny and revoke stay available (PR-3a review, CTO F64).
+- [ ] AC-B15 A credentialed request never follows a redirect, and the hashed host equals the CONNECT target, the SNI and the single `Host` header; a mismatch or a second `Host` is refused (PR-3a review, CTO F63). (PR-3b1: the host-binding half in the core, generalized per F84 — `host` required, every carrier-declared name present, all present names equal after normalization — conformance rows 12 and 38; the no-redirect half is the carrier's and is re-asserted in PR-3b2.)
 - [ ] AC-B17 The policy's REST write rules equal PR-3a's `VEND_REST_ENDPOINTS` (`server/approval/canonical.ts`): a test reads both and fails on any difference (PR-3a review, CTO F52). (PR-3b1: the rules are generated from `VEND_REST_ENDPOINTS`; the test stays as a pin.)
-- [ ] AC-B18 One adapter contract and one conformance table (constraint 2): `intercept-contract.ts` defines `InterceptedRequest`, `BrokerVerdict`, `InterceptDeps` and `Interceptor`; `test/credential-broker/conformance/cases.ts` holds the 23 rows (the operator's seven are rows 1-7) with each expected observation declared once; `run.test.ts` runs every row through `harness-core.ts` and `harness-iron-proxy.ts` and both are green; the runner fails if a harness's executed ids differ from the table's (Guard 9). A new adapter needs a harness file only: no edit to `server/credential-broker/**` or `cases.ts`. Nothing in production imports `intercept.ts` (`dark-boundary.test.ts`).
-- [ ] AC-B19 Transport boundary (constraint 1): `test/credential-broker/transport-boundary.test.ts` is blocking and green with Guard 8's assembly; `dark-boundary.test.ts` has exactly one new SANCTIONED entry (`server/egress-adapters/iron-proxy/handler.ts` -> `@/server/credential-broker/intercept`); no `BrokerVerdict` variant has a field that can hold a token, an injected header value or a modified body (type test).
-- [ ] AC-B20 Session scope single source (constraint 4): `session-scope.ts` exports `sessionRepoScope` and `BROKER_TOKEN_PERMISSIONS` (`contents:write`, `pull_requests:write`, `issues:write`, `metadata:read`; equal to the App manifest's permissions, asserted by reading `infra/github-app-manifest.json`); the classifier's allowlist reads `InterceptSession.repositories` built from it; a test asserts `sessionRepoScope(null)` yields no session (no chain), and that owner/repo are lowercased and validated by `parseConnectedRepo`. Action hashing stays in `server/approval/canonical.ts`: `computeActionHashWithKey(input, key)` rejects a key that is not 32 bytes, `computeActionHash` equals `computeActionHashWithKey(input, deriveApprovalHashKey())` on PR-3a's fixtures, and `decideVend` reads `deps.actionHashKey()` inside its try block (`key-unavailable` on throw).
-- [ ] AC-B21 Server-side `fast_forward` (F51, F77): `fast-forward.ts` derives it from the pack's commit parents; a delta-encoded or missing commit falls back to `deps.compareCommits`; an error yields `unknown`; the value is cached per (repo, old, new) for the interceptor's lifetime, so a timeout-then-success retry hashes the same action (test); an agent-supplied `fast_forward` is ignored (conformance row 22).
+- [ ] AC-B18 One adapter contract and one conformance table (constraint 2): `intercept-contract.ts` defines `CarrierCapabilities`, `InterceptedRequest` (required `host`, lazy `body()`), `BrokerVerdict`, `InterceptDeps` and `Interceptor`, with the three adapter obligations as TSDoc; `test/credential-broker/conformance/cases.ts` holds the rows (the operator's seven are rows 1-7, ids pinned, always required; each row's expected observation declared once with its `requires`); `run.test.ts` runs every applicable row through `harness-core.ts` and `harness-iron-proxy.ts` and both are green; the runner fails if a harness's executed ids differ from its applicable ids, or if `HARNESSES` differs from the `harness-*.ts` glob (Guard 9). A new adapter needs a harness file only: no edit to `server/credential-broker/**` or `cases.ts`. Nothing in production imports `intercept.ts` (`dark-boundary.test.ts`).
+- [ ] AC-B19 Transport boundary (constraint 1): `test/credential-broker/transport-boundary.test.ts` is blocking and green with Guard 8's three scans; `dark-boundary.test.ts` gains one directory-prefix SANCTIONED key, `server/egress-adapters/iron-proxy/`, permitting exactly `@/server/credential-broker/intercept` (F83), and no other new entry; no `BrokerVerdict` variant has a field that can hold a token, an injected header value or a modified body (type test); `handler.ts` maps a passthrough at the injector and a rejected `decide()` to REJECT (F88).
+- [ ] AC-B20 Session scope single source and hashing in `canonical.ts` (constraint 4): `session-scope.ts` exports `sessionRepoScope`, which requires the github.com host and lowercases owner and repo itself (`null` or a wrong host yields no scope); the classifier's allowlist reads `InterceptSession.repositories` built from it; tests cover a mixed-case connected repo and a non-github.com host (F94). The token fields land in PR-3b2 in the same function (F89). `canonical.ts` keeps the canonical text and the HMAC construction and gains `computeActionHashWithKey(input, key)`, which throws `ApprovalCanonicalError("key_unavailable")` on a key that is not 32 bytes; `deriveApprovalHashKey`, the env-default `hmacActionText` and `computeActionHash` live in `server/approval/hash-key.ts` (F81); a known-answer test pins `computeActionHash(x) === computeActionHashWithKey(x, deriveApprovalHashKey())` on PR-3a's fixtures; `decideVend` reads `deps.actionHashKey()` in its own try (any throw is `approval-unavailable` / `key-unavailable`, F82).
+- [ ] AC-B21 Server-side `fast_forward` (F51, F86): `fast-forward.ts` walks commit parents inside the pack from `new`; a walk ending exactly at `old` is `yes`; a deltified commit whose base is not in the pack, a missing commit or any error is `unknown`; it makes no network read; the result is cached per (repo, old, new) for the interceptor's lifetime; an agent-supplied `fast_forward` is never read, so the hash equals that of the same push without it (conformance row 22).
 
 ### PR-3b1 — Legal conditions (CLO L-i)
 
-- [ ] AC-L5 Guard 7 covers read vends. After the hook observes flag-off or web-off, it refuses every request until the session ends. (PR-3b1: the latch logic in `intercept.ts`, conformance row 16, Guard 7 row 6; PR-3b2 measures it end to end.)
-- [ ] AC-L7 Discovery is only a GET to `/{owner}/{repo}[.git]/info/refs` with the query exactly `service=git-receive-pack` and no body, or a POST to `…/git-receive-pack` whose whole decoded body is the 4 bytes `0000`, classified on the exact bytes forwarded. The repository must be on the allowlist and the token must be the session token; anything else is a write. B-2 (PR-4) records that the probe changes no ref and fires no push webhook; if it does, discovery is withdrawn. (PR-3b1: the shapes in `classify.ts`, conformance rows 8-9.)
-- [ ] AC-L13a Everything reachable from `intercept.ts` holds no Supabase client, no `server/github-app.ts`, no Flagsmith or Sentry client and no secret read from env. A blocking vitest source scan enforces this. It walks the transitive import closure of `intercept.ts` (PR-3b1) and of the hook entrypoint (PR-3b2, over the esbuild metafile inputs), and accepts only in-repo modules plus `node:crypto`, `node:zlib` and `zod/v4`. It names `vend-audit.ts`, `flag.ts` and the client-bearing `service.ts` paths as denied, and fails on any `process.env` read in that closure (CLO L-f; Guard 8). The classifier's repository allowlist comes from `InterceptSession` (B-7), never from a request field; the core logs nothing outside the B-4 fields; every outcome reason is a `VEND_REASONS` member; conformance fixtures are synthesized (`cq-test-fixtures-synthesized-only`).
+- [ ] AC-L5 Guard 7 covers read vends. After the hook observes flag-off or web-off, it refuses every request until the session ends. (PR-3b1, F85: an observed off — at the gate or from `decideVend` — latches; a read failure denies without latching; a latched session makes zero flag and web reads; conformance row 16, Guard 7 row 6; PR-3b2 measures it end to end.)
+- [ ] AC-L7 Discovery is only a GET to `/{owner}/{repo}[.git]/info/refs` with the query exactly `service=git-receive-pack` and no body, or a POST to `…/git-receive-pack` whose whole decoded body is the 4 bytes `0000`, classified on the exact bytes forwarded. The repository must be on the session allowlist and the token must be the session token. A request to an allowlisted repository that does not match these shapes is a write. Any request whose {owner}/{repo} is outside the session allowlist, or cannot be resolved from the exact bytes forwarded, is refused before the approval read, with one `VEND_REASONS` member as the reason, no approval row and no credential (CLO L-j). B-2 (PR-4) records that the probe changes no ref and fires no push webhook; if it does, discovery is withdrawn. (PR-3b1: the shapes in `classify.ts`, conformance rows 8-9.)
+- [ ] AC-L13a Everything reachable at runtime from `intercept.ts` holds no Supabase client, no `server/github-app.ts`, no Flagsmith, logger or Sentry client and no secret read from env. A blocking vitest source scan enforces this. It walks the transitive import closure of `intercept.ts` (PR-3b1) and of the hook entrypoint (PR-3b2, over the esbuild metafile inputs), and accepts only in-repo modules plus `node:crypto`, `node:zlib` and `zod/v4`. It names `vend-audit.ts`, `flag.ts` and the client-bearing paths (`lib/supabase/{service,server,client,tenant}.ts`) as denied, and fails on any `process.env` read in that closure (CLO L-f; Guard 8 scan 2, which follows runtime edges per F81: `import type` lines are erased at compile time and skipped). The classifier's repository allowlist comes from `InterceptSession` (B-7), never from a request field; the core logs nothing outside the B-4 fields; every outcome reason is a `VEND_REASONS` member; conformance fixtures are synthesized (`cq-test-fixtures-synthesized-only`).
 - [ ] AC-L14a Cloudflare wording in the ADR-325 Decision 1 addendum and the PR-3b1 body: Cloudflare appears only as "a possible later interception point, untested, owned by #9859 Arm D"; the "Does not carry to Cloudflare" list says what does not carry, never what would; no processor, sub-processor, compliant, GDPR, DPA, EU, region, placement, secure or equivalent word next to Cloudflare; no claim that a Cloudflare handler passes or would pass the table; no Cloudflare name, type or import in `server/credential-broker/` or `server/approval/`; nothing added to `docs/legal/**`, the Art. 30 register, the sub-processor list or expenses.
-- [ ] AC-LD1 The CLO re-screens the PR-3b1 diff before merge (classification, AC-L7 shapes, the latch, AC-B16) (CLO L-i).
+- [ ] AC-LD1 The CLO re-screens the PR-3b1 diff before merge (classification, AC-L7 shapes, the latch, the hash-key move) (CLO L-i).
 
 ### PR-3b2 — Functional (next PR; not checked by PR-3b1)
 
+- AC-A10a Sentry rule `approval-vend-unshown` is in `issue-alerts.tf` and `alert-reference.json`, counted per row (the `ops.ts` emitter sets the fingerprint `["approval-vend-unshown", approvalId]`), and `scripts/sentry-alert-reference-gate.sh` passes (moved from PR-3b1, F87).
+- AC-B16 With `credential-broker` off, vend cards are not re-sent on attach and approve is refused on every surface (card, landing page, decide route) with a distinct flag-off refusal code and copy-deck text; Approve is absent at landing-page render; a non-vend approval still approves with the flag off; a failed flag read refuses approve and mirrors to Sentry; deny and revoke stay available (PR-3a review, CTO F64; moved from PR-3b1, F87; CPO review).
+- AC-B20b `sessionRepoScope` gains `tokenRepositoryNames` and `BROKER_TOKEN_PERMISSIONS`; each permission is in the App manifest's `default_permissions` at or above that level (F89, F94).
 - AC-A10b Sentry rule `credential-vend-refused` is in `issue-alerts.tf` and `alert-reference.json`, and the reference gate passes (Guard 3); one arm per cadence with a per-reason fingerprint and a free `frequency_minutes`; the runbook exists and maps every alerted reason to an action.
 - AC-B1 A-1 rows (off, unresolvable, unentitled) byte-equal to the literal golden; flag-on entitled row changes exactly `NO_PROXY`, `NODE_USE_ENV_PROXY`, `GH_TOKEN` placeholder and the CA vars (Guard 4). Asserted on the env sandboxed commands receive after `WEB_EGRESS_ENV_DENY_CENSUS`, with `GIT_INSTALLATION_TOKEN` named.
 - AC-B2 Arm: with the flag on and the chain live it allows only the four hosts; with the flag off, unresolvable or the chain not live it allows none; unentitled is denied (memo s13.5 bullet 1).
@@ -963,10 +1056,11 @@ with the PR-3b2 section at PR-3b1's ship step; PR-3b1 does not check them.
 
 ### Non-Functional and Quality Gates
 
-- [ ] CI green except the known flakes #13305, #13380, #13461 (suites rely on CI; no local battery).
+- [ ] CI green except the known flake #13380 (suites rely on CI; no local battery).
 - [ ] `soleur:gdpr-gate` run on the diff; CPO sign-off recorded; user-impact-reviewer at review.
 - [ ] PR bodies say `Ref #11637` and state that no mirror, verify or flag dispatch ran without the operator's go-ahead; the PR-3b1 body carries the "Does not carry to Cloudflare" list.
-- [ ] Before archive-kb runs at PR-3b1's ship step, the PR-3b2 and PR-3c sections (with their ACs, Guard 3/5 and the PR-3b2 Observability, Encryption and Task Design blocks) are moved to `knowledge-base/project/plans/<date>-feat-credential-broker-pr3b2-chain-plan.md` with `branch: feat-credential-broker-pr3b2-11637` (F74a; blocking).
+- [ ] Before PR-3b1 ships, the PR-3b2 and PR-3c sections (with their ACs, Guards 3 and 5 and the PR-3b2 Observability, Encryption and Task Design blocks) are committed as `knowledge-base/project/plans/<date>-feat-credential-broker-pr3b2-chain-plan.md` on branch `feat-credential-broker-pr3b2-11637` cut from main, and a draft PR saying `Ref #11637` exists for it (F93; blocking).
+- [ ] The PR-3b1 body quotes the "Does not carry to Cloudflare" list and states that the token half of constraint 4 ships in PR-3b2 (F89).
 
 ## Test Scenarios
 
@@ -979,7 +1073,7 @@ Covered by the Guard Contract matrices (run as mutants inside the suites), the A
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** CTO binding rulings F1-F21 of 2026-12-04 and F22-F35 of 2026-12-05. For PR-3b chiefly: F2 placement, F3 hook custody, F4 revocation bound, F5 CI measurement, F10 flag plumbing, F12 stale inputs, F13 no DB key in the hook, F20 reachability, F21 consumed stays spent, F23 Sentry rules beside their emitter, F26 hook mTLS with separate per-session roots, F27 Guards 5-7 not trimmed and Guard 3 here, F29 classifier and push-discovery here, F30 B-1 seam here and B-1/B-11 stores in PR-3c, F31 obligation 10 by construction, F32 no unusable marking (re-ruling F14), F34 no early reasons in PR-3a, F35 this plan split. Rulings table: `knowledge-base/project/specs/feat-credential-broker-pr3-11637/decision-challenges.md` (under knowledge-base/project/specs/archive/ once PR-3a merges). Code comments cite content anchors, never this plan's line numbers (`cq-cite-content-anchor-not-line-number`). [Updated 2026-12-09] CTO rulings F66-F80, F72a and F74a (the platform-neutral constraint and the PR-3b1/PR-3b2 split) are in `knowledge-base/project/specs/feat-credential-broker-pr3b-11637/decision-challenges.md`; the earlier table is archived at `knowledge-base/project/specs/archive/20261207-201555-feat-credential-broker-pr3-11637/decision-challenges.md`.
+**Assessment:** CTO binding rulings F1-F21 of 2026-12-04 and F22-F35 of 2026-12-05. For PR-3b chiefly: F2 placement, F3 hook custody, F4 revocation bound, F5 CI measurement, F10 flag plumbing, F12 stale inputs, F13 no DB key in the hook, F20 reachability, F21 consumed stays spent, F23 Sentry rules beside their emitter, F26 hook mTLS with separate per-session roots, F27 Guards 5-7 not trimmed and Guard 3 here, F29 classifier and push-discovery here, F30 B-1 seam here and B-1/B-11 stores in PR-3c, F31 obligation 10 by construction, F32 no unusable marking (re-ruling F14), F34 no early reasons in PR-3a, F35 this plan split. Rulings table: `knowledge-base/project/specs/feat-credential-broker-pr3-11637/decision-challenges.md` (under knowledge-base/project/specs/archive/ once PR-3a merges). Code comments cite content anchors, never this plan's line numbers (`cq-cite-content-anchor-not-line-number`). [Updated 2026-12-09] CTO rulings F66-F94, F72a and F74a (the platform-neutral constraint, the PR-3b1/PR-3b2 split, and the 2026-12-09 plan-review rulings F81-F94) are in `knowledge-base/project/specs/feat-credential-broker-pr3b-11637/decision-challenges.md`; the earlier table is archived at `knowledge-base/project/specs/archive/20261207-201555-feat-credential-broker-pr3-11637/decision-challenges.md`.
 
 ### Legal
 
@@ -989,13 +1083,13 @@ Covered by the Guard Contract matrices (run as mutants inside the suites), the A
 
 - Plan re-screen: DONE 2026-12-05 with conditions AC-L1..AC-L12 (AC-L3..L9 and AC-L12 bind PR-3b; AC-L10 binds PR-3c; AC-L1, AC-L2 were PR-3a's). Evidence: this section, and task 0.1 of `knowledge-base/project/specs/archive/20261207-201555-feat-credential-broker-pr3-11637/tasks.md` ("DONE 2026-12-05 (cleared with conditions AC-L1..L12; diff re-screen of PR-3b still owed)"). No standalone audit file was written for it; the memo has no section 15 yet (PR-3b adds it).
 - Amendment re-screen (the operator's constraints 1-4 of 2026-12-09): DONE 2026-12-09 by the CLO agent. The clearance carries with three new conditions, AC-L13 (hook-process isolation; enforced by a blocking closed-allowlist vitest scan per CLO L-f, replacing the dependency-cruiser rule first named), AC-L14 (Cloudflare wording) and AC-L15 (scoped mint fails closed), and memo section 15 gains items 8-10 (appendix). AC-L12 is widened to include items 8-10.
-- Diff re-screens (CLO L-i, after the split): OWED on **PR-3b1** before it merges (classification, AC-L7 shapes, the latch, AC-B16, AC-L13a, AC-L14a), and OWED on **PR-3b2** before it merges (A-6, A-5 against runs 47706845678 and 47725888587, custody, memo s15 with the L-g/L-h wording, AC-L13b, AC-L14b, AC-L15).
+- Diff re-screens (CLO L-i, after the split): OWED on **PR-3b1** before it merges (classification, AC-L7 shapes with L-j, the latch, the hash-key move, AC-L13a, AC-L14a), and OWED on **PR-3b2** before it merges (A-6, A-5 against runs 47706845678 and 47725888587, custody, memo s15 with the L-g/L-h wording, AC-B16, AC-L13b, AC-L14b, AC-L15).
 - Memo section 15 is carried by PR-3b2 and fires on its merge (CLO L-g); item 2 is reworded for F78 (CLO L-h).
 **Assessment:** Memo s13 item 5 cleared on the plans with conditions AC-L1 to AC-L12. A-6 is confirmed on the plan and will be confirmed again on the PR-3b2 diff. A-5 is confirmed against the signed pair when PR-3b2 records it. r9: no limb fires; PR-3b2 carries memo section 15 (L-g). Push discovery is admitted as a read under AC-L7, so F20's fallback is not needed. Obligation 10 is met by construction, with the `warn` residual. PR-3c data decisions are as AC-L10. "Your agent never receives your token" is refused until the C-4 measurement. `docs/legal/**` stays frozen.
 
 ### Product/UX Gate
 
-**Tier:** advisory ([Updated 2026-12-09] PR-3b1 edits the card and landing page only to refuse approve while the flag is off (AC-B16, no new UI element, existing refusal copy); PR-3b2 edits no card component; its agent texts join PR-3a's reason→agent-text map and follow the copy deck)
+**Tier:** advisory ([Updated 2026-12-09] PR-3b1 edits no UI surface; PR-3b2 carries AC-B16 — a distinct flag-off refusal, one copy-deck row with copywriter sign-off, Approve absent at landing-page render, frame 26 of `credential-vend-approval.pen` without Reload, so no new wireframe (CPO plan review, F87); its agent texts join PR-3a's reason→agent-text map and follow the copy deck)
 **Decision:** reviewed
 **Agents invoked:** cpo (2026-12-04 sign-off covers PR-3), copywriter (copy deck)
 **Skipped specialists:** ux-design-lead (no new screen in PR-3b1 or PR-3b2)
@@ -1004,6 +1098,7 @@ Covered by the Guard Contract matrices (run as mutants inside the suites), the A
 #### Findings
 
 - CPO condition C4 (copywriter sign-off on the final strings and the B-2 cards-per-task figure) blocks the flag-on PR, not PR-3b.
+- [Updated 2026-12-09] CPO plan review (PR-3b1): the flag-off approve refusal needs its own copy (neither `decideFailed` nor the 409 `stale` text fits; suggested: "Approving is turned off for this workspace. Your GitHub access was not used for this {push / request}. Deny to close it, or it expires on its own." with Deny only), Approve absent at landing-page render, frame 26 layout without Reload, and a fix for the "Approved, can be used once" text once the flag is off or latched — all moved to PR-3b2 with AC-B16 (F87). `session-restart-required` text gains the `github_push_branch` fallback for a push (PR-3b1).
 - The `chain-dead` (PR-3b2), `session-restart-required` (PR-3b1), `graphql-refused`, `body-too-large` agent texts come from `knowledge-base/product/design/approvals/credential-vend-copy-deck.md`.
 
 ### Operator decisions (2026-12-05)
@@ -1021,7 +1116,9 @@ Covered by the Guard Contract matrices (run as mutants inside the suites), the A
 - Risk (CTO F66 dissent): a later Cloudflare adapter must persist the session latch (a Durable Object can be evicted); adapter work, recorded so the table's row 16 is not read as proving it.
 - Risk (CTO F68 dissent): workerd's `nodejs_compat` support for `node:zlib` and `node:crypto` `createHmac` is unverified; the closed allowlist keeps the core's runtime surface to those two modules so the question is narrow.
 - Risk (CTO F71 dissent): Go's header-size limit inside iron-proxy is unverified; a header block above it fails closed without a reason (PR-3b2 CI row).
-- Risk (CTO F74a dissent): if PR-3b1's ship step skips moving the PR-3b2 section, archive-kb takes it; the move is a blocking quality-gate AC.
+- Risk (CTO F74a dissent, mechanism corrected by F93): archive-kb archives every plan file added or modified on a branch, so PR-3b2's plan is committed on its own branch with a draft PR before PR-3b1 ships; a blocking quality-gate AC.
+- Risk (F81): the `hash-key.ts` move touches live approval surfaces; every existing approval test must pass with only its import path changed, and a known-answer test pins the hash. A `vi.mock("@/server/approval/canonical")` that mocks a moved function silently stops mocking; the work phase greps `vi.mock` targets for the moved names.
+- Follow-up (F86): a server-side compare fallback for `fast_forward` behind a CLO re-screen (r9); file at PR-3b1 ship if still wanted.
 - Follow-up (issue to file at PR-3b2): hash only the receive-pack ref-update section so pushes over 3 MiB work.
 - Dependency (resolved): the CLO admitted push discovery as a read (AC-L7) and worded the r9 hook-custody addendum (section 15).
 
