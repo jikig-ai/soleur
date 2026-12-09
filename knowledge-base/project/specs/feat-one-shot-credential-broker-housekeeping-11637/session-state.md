@@ -26,3 +26,13 @@ soleur:plan, soleur:deepen-plan, plan-review panel, gdpr-gate, CTO/CLO/CPO agent
 - constraint: check SKILL.md headroom with lint-skill-body-budget.py --base <merge-base> before adding prose.
 - constraint: run the ratchet lane with SOLEUR_SCRATCH_ROOT outside $HOME (#10233).
 - constraint: Ref #11637, never Closes.
+
+## Work Phase
+- Status: complete (commits 0a99ef0b5b..6b206fe765, pushed)
+- 199 proven on a throwaway local Supabase copy (fuzz199) before any push: rls-fuzz 37/37, verify 180/184/198/199 bad=0, down/up round-trip, full down-chain rehearsal, 180 down lock_timeout rehearsal.
+- Battery: G199-1..5, G1-RPC1/2, G1-GD26 (retarget), G1-5l, G1-1f, G1-D2a/b all killed; --check-anchors 429/429.
+- gdpr-gate (work exit): 0 Critical, 0 Important.
+
+### Errors
+- V4 ratchet lane UNRESOLVED locally: `scripts/test-all.sh --affected` (SOLEUR_SCRATCH_ROOT=/var/tmp/...) was SIGKILLed three times (rc=137, once at 56 s during enumeration) by an external sender; session cgroup shows oom_kill 0 and pids max 0; no runner watchdog fired. CI's full battery is the gate.
+- email-triage-tools.test.ts timed out twice in a 75-file batch under load (16 s, TDZ ReferenceError after the timeout); green alone (22/22). CI decides.

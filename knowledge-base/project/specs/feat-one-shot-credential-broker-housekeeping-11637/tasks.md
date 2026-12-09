@@ -79,16 +79,16 @@ Branch: `feat-one-shot-credential-broker-housekeeping-11637` | Draft PR: #13798 
   - the trigger: Gate C-5 merge checklist, or 2027-01-31;
   - carrier #11534;
   - the stale enabling gate, which Gate C-5 fixes.
-- [ ] 4.2 Comment on #11534: discharged, moved, obsolete, by-design and still-open lists.
-- [ ] 4.3 Comment on #11637: the Gate C-5 carry-forward checklist.
+- [x] 4.2 Comment on #11534: discharged, moved, obsolete, by-design and still-open lists.
+- [x] 4.3 Comment on #11637: the Gate C-5 carry-forward checklist.
 - [x] 4.4 Write `specs/feat-one-shot-credential-broker-housekeeping-11637/pr-body-notes.md` (`ship` reads it into the PR #13798 body): the first line says the merge applies 199 to prd; the count fix and the status-set item; `Ref #11637`, `Ref #11534`, no `Closes`.
 
 ## Verification
 
-- [ ] V0 `bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch` exits 0.
-- [ ] V1 `bash apps/web-platform/scripts/lint-migration-immutability.sh --from-pr-diff` green on the final rebase.
+- [x] V0 `bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch` exits 0.
+- [x] V1 `bash apps/web-platform/scripts/lint-migration-immutability.sh --from-pr-diff` green on the final rebase.
 - [ ] V2 vitest (full `apps/web-platform`) and typecheck green.
 - [ ] V3 `bash apps/web-platform/test/approval-guard1-mutation.test.sh --check-anchors`; the CI `test-webplat-mutations` lane is green.
 - [ ] V4 Ratchet lane with `SOLEUR_SCRATCH_ROOT` outside `$HOME` (#10233).
-- [ ] V5 `git diff --name-only origin/main...HEAD -- docs/legal plugins/soleur/docs/pages/legal` is empty.
+- [x] V5 `git diff --name-only origin/main...HEAD -- docs/legal plugins/soleur/docs/pages/legal` is empty.
 - [ ] V6 (post-merge) The release run log shows 199 applied and verify/199 bad=0 (`gh run view --log`).
