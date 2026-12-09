@@ -45,6 +45,10 @@ mkdir -p "$BIN" || { echo "FATAL: mkdir shim bin" >&2; exit 2; }
 cat > "$BIN/doppler" <<'SHIM'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$DOPPLER_LOG"
+if [[ "$*" == "secrets --only-names --json -p soleur-r2-account-tokens -c prd" ]]; then
+  printf '%s\n' "${R2_NAMES_JSON-}"
+  exit 0
+fi
 if [[ "${1-}" == "secrets" && "${2-}" == "get" ]]; then
   case "${3-}" in
     TF_STATE_AWS_ACCESS_KEY_ID) printf 'synthetic-aws-id\n' ;;
@@ -88,6 +92,10 @@ env > "$RUN_CAPTURE"
 SHIM
 chmod +x "$BIN/doppler" "$BIN/terraform" "$BIN/capture-env"
 
+# The R2 project's names list as `doppler secrets --only-names --json` returns it (an object keyed
+# by name, values empty, DOPPLER_* metadata included). Default: exactly the two tokens.
+R2_EXACT='{"CF_API_TOKEN_R2":"","CF_API_TOKEN_R2_SOLEUR":"","DOPPLER_CONFIG":"","DOPPLER_ENVIRONMENT":"","DOPPLER_PROJECT":""}'
+export R2_NAMES_JSON="$R2_EXACT"
 export DOPPLER_LOG="$TMPD/doppler.log" TERRAFORM_LOG="$TMPD/terraform.log" TERRAFORM_ENV="$TMPD/terraform.env" RUN_CAPTURE="$TMPD/run.env"
 export PATH="$BIN:$PATH"
 
@@ -113,18 +121,39 @@ else
   fail "tfapply drops inherited TF_VAR_* and preserves explicit AWS/domain pins" "rc=$rc rows=$(tr '\n' ' ' <<<"$envrows") err=$(head -c 160 "$TMPD/tfapply.err")"
 fi
 if [[ "$(grep -c '^run --preserve-env -p soleur-r2-account-tokens -c prd --name-transformer tf-var -- doppler run --preserve-env -p soleur-infra-privileged -c prd --name-transformer tf-var -- doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform apply -input=false$' "$DOPPLER_LOG" 2>/dev/null)" == 1 ]]; then
-  pass "tfapply keeps preserve-env on exactly the nested loader chain"
+  pass "tfapply keeps preserve-env on exactly the nested loader chain, in layer order"
 else
-  fail "tfapply keeps preserve-env on exactly the nested loader chain" "$(cat "$DOPPLER_LOG" 2>/dev/null)"
+  # The exact line also fixes the LAYER ORDER (#13623-B): under --preserve-env the first layer to set a name wins, so the
+  # isolated R2 project must be OUTERMOST, then soleur-infra-privileged, then soleur/prd_terraform.
+  fail "tfapply keeps preserve-env on exactly the nested loader chain, in layer order (soleur-r2-account-tokens outermost, then soleur-infra-privileged, then soleur/prd_terraform)" "$(cat "$DOPPLER_LOG" 2>/dev/null)"
 fi
-# Layer order, read from the exec line (#13623-B): under --preserve-env the first layer to set a name wins, so the isolated
-# R2 project must be OUTERMOST (its CF_API_TOKEN_R2* beat the broad copies), then infra-privileged, then prd_terraform.
-layers="$(grep -m1 '^run ' "$DOPPLER_LOG" 2>/dev/null | grep -oE -- '-p [A-Za-z0-9_-]+' | cut -d' ' -f2 | paste -sd' ' -)"
-if [[ "$layers" == "soleur-r2-account-tokens soleur-infra-privileged soleur" ]]; then
-  pass "tfapply layer order: soleur-r2-account-tokens outermost, then soleur-infra-privileged, then soleur/prd_terraform"
+# The exact R2 pair (plus DOPPLER_* metadata) proceeds, and the names check precedes the exec.
+if [[ "$(head -1 "$DOPPLER_LOG" 2>/dev/null)" == "secrets --only-names --json -p soleur-r2-account-tokens -c prd" ]]; then
+  pass "tfapply lists the R2 project's names (names only) before any read, and the exact pair proceeds"
 else
-  fail "tfapply layer order: soleur-r2-account-tokens outermost, then soleur-infra-privileged, then soleur/prd_terraform" "got: ${layers:-<no run line>}"
+  fail "tfapply lists the R2 project's names (names only) before any read, and the exact pair proceeds" "$(cat "$DOPPLER_LOG" 2>/dev/null)"
 fi
+
+# TFAPPLY R2 names gate (#13623-B review): a missing name would fall through to the broad soleur-infra-privileged copy and
+# an extra name would shadow the inner layers, both silently. Each refuses by name, before any value read or terraform run.
+r2_refusal_row() {  # <label> <names-json> <expected listed names>
+  : > "$DOPPLER_LOG"; : > "$TERRAFORM_LOG"
+  local rc=0
+  R2_NAMES_JSON="$2" bash "$SUT" tfapply apply -input=false >"$TMPD/r2.out" 2>"$TMPD/r2.err" || rc=$?
+  local err; err="$(cat "$TMPD/r2.err" 2>/dev/null)"
+  if [[ "$rc" == 1 && "$err" == *"tfapply refused (r2_names_mismatch)"* && "$err" == *"it holds: $3."* \
+        && ! -s "$TERRAFORM_LOG" && "$(grep -c '^secrets get\|^run ' "$DOPPLER_LOG" 2>/dev/null)" == 0 ]]; then
+    pass "tfapply refuses $1 before any value read or terraform run"
+  else
+    fail "tfapply refuses $1 before any value read or terraform run" "rc=$rc err=$(head -c 300 "$TMPD/r2.err") log=$(tr '\n' '|' < "$DOPPLER_LOG")"
+  fi
+}
+r2_refusal_row "a third name in soleur-r2-account-tokens/prd" \
+  '{"CF_API_TOKEN_R2":"","CF_API_TOKEN_R2_SOLEUR":"","HCLOUD_TOKEN":"","DOPPLER_PROJECT":""}' \
+  "CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR,HCLOUD_TOKEN"
+r2_refusal_row "a name missing from soleur-r2-account-tokens/prd" \
+  '{"CF_API_TOKEN_R2_SOLEUR":"","DOPPLER_CONFIG":""}' \
+  "CF_API_TOKEN_R2_SOLEUR"
 
 # TF: the read-only Terraform mode deliberately remains caller-preserving because key-rotate
 # uses a TF_VAR shadow as part of its rotation contract.
@@ -154,6 +183,27 @@ else
   fail "generic run argv carries no blanket preserve-env" "$(cat "$DOPPLER_LOG" 2>/dev/null)"
 fi
 
+# RUN refuses the Tier-B projects: with no --preserve-env it would REPLACE the infra-credentials loader's withheld
+# DOPPLER_TOKEN_TF stand-in (or deliver the R2 tokens) in a job that never opted in (#13626 review, structural map 1 row 4).
+for _proj in soleur-infra-privileged soleur-r2-account-tokens; do
+  : > "$RUN_CAPTURE"; : > "$DOPPLER_LOG"
+  rc=0
+  bash "$SUT" run "$_proj" prd capture-env >"$TMPD/runp.out" 2>"$TMPD/runp.err" || rc=$?
+  if [[ "$rc" == 2 && ! -s "$DOPPLER_LOG" && ! -s "$RUN_CAPTURE" \
+        && "$(cat "$TMPD/runp.err" 2>/dev/null)" == *"run refused (privileged_project): $_proj holds Tier-B tokens"* ]]; then
+    pass "generic run refuses $_proj by name before any doppler call"
+  else
+    fail "generic run refuses $_proj by name before any doppler call" "rc=$rc err=$(head -c 200 "$TMPD/runp.err") log=$(cat "$DOPPLER_LOG" 2>/dev/null)"
+  fi
+done
+
 TOTAL=$((PASS + FAIL))
 printf '== %d/%d rows passed ==\n' "$PASS" "$TOTAL"
+# Row floor = the measured count (12: self-test + xtrace + 3 tfapply + 2 r2-gate + tf + 2 run + 2 run-refusal),
+# so a row that silently stops executing reds instead of shrinking the denominator.
+MIN_ROWS=12
+if [[ "$TOTAL" -lt "$MIN_ROWS" ]]; then
+  printf '[FATAL] only %d rows executed, floor is %d\n' "$TOTAL" "$MIN_ROWS" >&2
+  exit 1
+fi
 [[ "$FAIL" -eq 0 ]]

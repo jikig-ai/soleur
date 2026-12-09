@@ -83,15 +83,28 @@ lane: cross-domain
 - [x] P.4 Owner: R2-O3 (copy both names)
 - [x] P.4b Runbook R2-O1+O2 row: hardened pipe (`dp.st.` guard, throwaway HOME, stderr discarded) + orphan-token recovery; R2-O4 preconditions gain the names-only R2-value alias sweep
 - [ ] P.4c PR body: hand-check table for the 13 not-needs jobs; stays draft until P.5 passes
-- [ ] P.5 Names/sha256 (via `doppler-read.sh hash`, mismatch exits 1) + DTF alias sweep prints `dtf-aliases: none` checks in the same step as the merge command; terminal halt on any failure
+- [ ] P.5 The runbook's five exit-code checks (§"The merging session's checks, before PR-B merges": secret listed, exactly one read token, exactly the two names, exact-byte `equal` per R2 name (not `doppler-read.sh hash`, which strips trailing newlines), `dtf-aliases: none`) in the same step as the merge command; the block must end `pre-merge checks: PASS`; terminal halt on `HALT`
 - [ ] P.6 Stop at ready-for-merge; name `gh pr merge 13788 --squash` (owner's typed go; never auto-merge)
 
 ## Post-merge
 
-- [ ] M.1 Push-apply green, 0/0/0, notice `r2_account_tokens=delivered doppler_token_tf=delivered r2_broad_copies=present`
-- [ ] M.2 Owner typed go: `gh workflow run scheduled-terraform-drift.yml --ref main`, watched; web leg delivered, other legs withheld
-- [ ] M.3 A withheld job's next run shows `doppler_token_tf=withheld` and succeeds (read from its log)
+- [ ] M.1 Push-apply green, plan 0/0/0, notice fields delivered/delivered/present, checked order-independently:
+  ```bash
+  SHA=$(gh pr view 13788 --repo jikig-ai/soleur --json mergeCommit -q .mergeCommit.oid)
+  RUN=$(gh run list --repo jikig-ai/soleur --workflow apply-web-platform-infra.yml --commit "$SHA" --event push --json databaseId -q '.[0].databaseId')
+  JID=$(gh run view "$RUN" --repo jikig-ai/soleur --json jobs -q '.jobs[]|select(.name=="apply")|.databaseId')
+  [ "$(gh api repos/jikig-ai/soleur/actions/jobs/$JID --jq .conclusion)" = success ] && echo apply-green || echo apply-NOT-green
+  diff <(gh api repos/jikig-ai/soleur/check-runs/$JID/annotations --jq '.[]|select(.title=="infra-privileged")|.message|select(startswith("source="))' \
+           | grep -oE '(r2_account_tokens|r2_broad_copies|doppler_token_tf)=[a-z]+' | sort) \
+       <(printf '%s\n' doppler_token_tf=delivered r2_account_tokens=delivered r2_broad_copies=present) && echo notice-ok
+  L=$(gh run view --repo jikig-ai/soleur --job "$JID" --log)
+  grep -qE 'No changes\.|Plan: (0 to import, )?0 to add, 0 to change, 0 to destroy' <<<"$L" \
+    && ! grep -E 'Plan: .*[0-9]+ to add' <<<"$L" | grep -vqE 'Plan: (0 to import, )?0 to add, 0 to change, 0 to destroy' \
+    && echo plan-000 || echo plan-NOT-000
+  ```
+- [ ] M.2 Owner typed go: `gh workflow run scheduled-terraform-drift.yml --ref main`, watched; web leg (`drift-check (apps/web-platform/infra)`) delivered, other legs withheld, each leg's job id and notice read with the anchored query (runbook §R2 account tokens, "Reading the loader's notice")
+- [ ] M.3 `apply-github-infra.yml::apply`'s first run after the merge passes the runbook criterion with `doppler_token_tf=withheld`, read from its annotations with the anchored query (runbook §R2 account tokens, "Reading the loader's notice"), never from a bare log grep: `r=$(first_run apply-github-infra.yml apply) && check_job "${r#* }" withheld` (helpers in runbook §"First post-merge run checks (#13626)")
 - [ ] M.4 #13626 closed; #13623 open with a comment naming R2-O4
 - [ ] M.5 #13199 comment + PR body name #13790 and #13696 as reach residuals; owner rules gate vs accepted risk (decision-challenges row)
-- [ ] M.7 Follow-through issue: first post-merge run of each rarely-run withheld job shows `doppler_token_tf=withheld` and passes
-- [ ] M.6 First post-merge dispatch of each multi-apply owner job (host replaces, key rotations, LUKS jobs) shows `doppler_token_tf=delivered` before its first apply
+- [ ] M.6 Each multi-apply OPTED-IN owner job (runbook §"First post-merge run checks (#13626)", group (b): host replaces, LUKS jobs, key rotations) prints `PASS` from that section's loop with `delivered`: first run after the merge concluded success, its `infra-privileged` notice carries `doppler_token_tf=delivered`, and no step shows a Doppler 401, `credential_absent`, `no_provider_token` or `doppler_token_tf_*` verdict
+- [ ] M.7 Follow-through issue listing group (a) of the same section (the 13 WITHHELD jobs, rarely-run ones first); each closes when that loop prints `PASS` with `withheld` under the same criterion. "Passes its credential step" is not a criterion: a withheld job always passes the loader step

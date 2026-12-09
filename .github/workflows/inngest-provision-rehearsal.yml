@@ -713,6 +713,12 @@ jobs:
           set -euo pipefail
           ENV_TOKEN="${DOPPLER_TOKEN_TF:-}"
           [[ -n "$ENV_TOKEN" ]] || { echo "::error::DOPPLER_TOKEN_TF is empty — the infra-credentials loader exported no provider token, so the scratch-environment check has no verdict. Fail-closed."; exit 1; }
+          # The loader writes this stand-in when the job did not opt in (#13626); it passes the
+          # non-empty check above and would otherwise die below on an opaque Doppler 401.
+          if [[ "$ENV_TOKEN" == 'dp.pt.tierAplaceholderNotARealToken0000000000' ]]; then
+            echo "::error::DOPPLER_TOKEN_TF is the loader's withheld stand-in, not a real token: this job did not opt in to doppler-token-tf, so the scratch-environment check has no verdict. Fix: add \`doppler-token-tf: true\` to this job's infra-credentials step."
+            exit 1
+          fi
           printf '::add-mask::%s\n' "$ENV_TOKEN"
           env_rc=0
           env_raw="$(DOPPLER_TOKEN="$ENV_TOKEN" doppler environments -p soleur-inngest --json)" || env_rc=$?

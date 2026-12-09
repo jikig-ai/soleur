@@ -38,7 +38,7 @@ tok="${TF_VAR_doppler_token_tf:-}"
 # dp.pt. shape on purpose, so it is refused by name, before any use and before the fallback read; the checker would
 # otherwise exit 3 on an opaque Doppler 401.
 if [[ "$tok" == 'dp.pt.tierAplaceholderNotARealToken0000000000' ]]; then
-  echo "::error::escrow preflight: DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf. Birth aborted before any change."
+  echo "::error::escrow preflight: DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf. Birth aborted before any change. Fix: add \`doppler-token-tf: true\` to this job's infra-credentials step."
   exit 1
 fi
 if [[ -z "$tok" ]]; then

@@ -335,7 +335,7 @@ DTF_STANDIN_FIXTURE="dp.pt.""tierAplaceholderNotARealToken0000000000"
 reset_env; run_mint apply false DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
 eq "R10c the loader's withheld stand-in is refused by name before any Doppler call" "$RC|$(grep -c '^ARGV' "$TMP/stub.log")" "1|0"
 has "R10d verdict" "$OUT" "verdict=no_provider_token"
-has "R10e the refusal names the stand-in" "$OUT" "DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf"
+has "R10e the refusal names the stand-in and the fix" "$OUT" "DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf; nothing was written. Fix: add \`doppler-token-tf: true\` to this job's infra-credentials step."
 reset_env; run_mint bogus false; eq "R12 an unknown mode is refused by the body too" "$RC" 1
 reset_env; run_mint apply false STUB_CF_TOKEN="a-different-token"; eq "R13 a Cloudflare 401 on the list fails closed" "$RC" 1; has "R13b verdict" "$OUT" "verdict=cf_list_failed"
 

@@ -290,8 +290,8 @@ DTF_STANDIN_FIXTURE="dp.pt.""tierAplaceholderNotARealToken0000000000"
 reset_logs
 run "$WRAP_FAKE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" DOPPLER_TOKEN="$STEPTOK" MOCK_TFVAL="$FALLTOK" FAKE_EXPECT_TOK="$DTF_STANDIN_FIXTURE"
 if { [[ "$RC" -eq 1 ]] && [[ "$(checker_calls)" == 0 ]] && log_lacks_re '^ARGV' "$MOCK_LOG" \
-     && grep -qF -- "DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf" <<<"$OUT"; }; then rc=0; else rc=1; fi
-check "W4o the loader's withheld stand-in is refused by name: rc 1, no Doppler fallback read, the checker never called" "$rc"
+     && grep -qF -- "DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf. Birth aborted before any change. Fix: add \`doppler-token-tf: true\` to this job's infra-credentials step." <<<"$OUT"; }; then rc=0; else rc=1; fi
+check "W4o the loader's withheld stand-in is refused by name, with the fix: rc 1, no Doppler fallback read, the checker never called" "$rc"
 
 # A failing read that ALSO prints a token-shaped value on stdout (a CLI that reports an error after writing the value) must
 # still fail: dropping the rc test would let the shape check and the mask directive accept it.

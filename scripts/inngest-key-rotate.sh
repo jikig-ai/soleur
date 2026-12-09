@@ -393,13 +393,15 @@ kr_bs_classify() {
 # die on an opaque Doppler 401; every reader of the provider token refuses it BY NAME first. scripts/key-rotate.sh (which sources
 # this file and reads the token through kr_tf_prepare and its own copy reads) type-checks these symbols and pins the literal.
 KR_DTF_STANDIN='dp.pt.tierAplaceholderNotARealToken0000000000'
-KR_DTF_STANDIN_VERDICT="DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf"
+KR_DTF_STANDIN_VERDICT="DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf. Fix: add \`doppler-token-tf: true\` to this job's infra-credentials step."
 kr_dtf_standin() { [[ "${DOPPLER_TOKEN_TF:-}" == "$KR_DTF_STANDIN" || "${TF_VAR_doppler_token_tf:-}" == "$KR_DTF_STANDIN" ]]; }
 
 # ---------------------------------------------------------------------------------------------------------------------------
 # Value-silent compare. The key exists only on the pipe into sha256sum; only a hash (never printed) or a boolean leaves.
 # kr_hash <host|app> <signing|event>: prints the sha256 hex or returns 1 (unreadable or empty). Used by the apply jobs, which
-# hold the provider token (DOPPLER_TOKEN_TF) that can read both projects.
+# hold the provider token (DOPPLER_TOKEN_TF) that can read both projects. It (and kr_name_state) refuses the stand-in without a
+# read; every caller's failure branch then checks kr_dtf_standin and reports credential_absent with the stand-in verdict, never
+# copy_unreadable (a read failure that was not measured). Today every caller has already refused the stand-in upstream.
 kr_hash() {
   local proj name h
   case "$1" in host) proj="$KR_HOST_PROJECT" ;; app) proj="$KR_APP_PROJECT" ;; *) return 2 ;; esac
@@ -541,7 +543,7 @@ kr_tf_prepare() { # init + the throwaway public key var.ssh_key_path must parse
   local rc=0
   [[ -n "${AWS_ACCESS_KEY_ID:-}" && -n "${AWS_SECRET_ACCESS_KEY:-}" && -n "${DOPPLER_TOKEN:-}" && -n "${DOPPLER_TOKEN_TF:-}" ]] \
     || { kr_refuse credential_absent "the Terraform backend pair, DOPPLER_TOKEN or DOPPLER_TOKEN_TF is not set (loader or secret missing)"; return 1; }
-  if kr_dtf_standin; then kr_refuse credential_absent "${KR_DTF_STANDIN_VERDICT}; nothing was run"; return 1; fi
+  if kr_dtf_standin; then kr_refuse credential_absent "${KR_DTF_STANDIN_VERDICT} Nothing was run."; return 1; fi
   ssh-keygen -t ed25519 -f "$KR_TMP/ci_ssh_key" -N "" -q >/dev/null 2>&1 || { kr_refuse internal_error "ssh-keygen failed"; return 1; }
   KR_TF_T="$KR_TF_INIT_S" kr_tf init init -input=false -lockfile=readonly || rc=$?
   if [[ "$rc" != 0 ]]; then kr_refuse terraform_failed "the init step exited ${rc}; its output stays on the runner"; return 1; fi
@@ -868,7 +870,9 @@ kr_cmd_apply1() {
   kr_tf_prepare || return 1
   if [[ "$mode" == rotate ]]; then
     for k in $klist; do
-      prior[$k]="$(kr_hash host "$k")" || { kr_refuse copy_unreadable "cannot read the dedicated ${k} key copy (value-silent hash)"; return 1; }
+      prior[$k]="$(kr_hash host "$k")" || {
+        if kr_dtf_standin; then kr_refuse credential_absent "${KR_DTF_STANDIN_VERDICT} Nothing was run."; return 1; fi
+        kr_refuse copy_unreadable "cannot read the dedicated ${k} key copy (value-silent hash)"; return 1; }
     done
   fi
   kr_gate_plan A "$klist" a || return 1
@@ -896,7 +900,9 @@ kr_cmd_apply1() {
   fi
   for k in $klist; do
     local now_h
-    now_h="$(kr_hash host "$k")" || { kr_post_write_failure copy_unreadable "cannot read the dedicated ${k} copy after the apply" "Phase 1 applied but could not be verified." rotate; return 1; }
+    now_h="$(kr_hash host "$k")" || {
+      if kr_dtf_standin; then kr_post_write_failure credential_absent "$KR_DTF_STANDIN_VERDICT" "Phase 1 applied but could not be verified." rotate; return 1; fi
+      kr_post_write_failure copy_unreadable "cannot read the dedicated ${k} copy after the apply" "Phase 1 applied but could not be verified." rotate; return 1; }
     if [[ "$now_h" == "${prior[$k]}" ]]; then
       kr_post_write_failure value_unchanged "the dedicated ${k} copy did not change (new_differs_from_prior=false)" "Phase 1 reported success but the dedicated ${k} key did not change." rotate
       return 1
@@ -1102,7 +1108,9 @@ kr_cmd_apply2() {
   for k in $klist; do
     eqst=0; kr_copies_equal "$k" || eqst=$?
     case "$eqst" in
-      2) kr_post_write_failure copy_unreadable "cannot compare the ${k} copies (value-silent hash)" "Phase 2 could not compare the two copies: the dedicated copy is new and verified, the app copy is old or unreadable."; return 1 ;;
+      2)
+        if kr_dtf_standin; then kr_post_write_failure credential_absent "$KR_DTF_STANDIN_VERDICT" "Phase 2 could not compare the two copies: the dedicated copy is new and verified, the app copy is old or unreadable."; return 1; fi
+        kr_post_write_failure copy_unreadable "cannot compare the ${k} copies (value-silent hash)" "Phase 2 could not compare the two copies: the dedicated copy is new and verified, the app copy is old or unreadable."; return 1 ;;
       1) bkeys="${bkeys:+$bkeys }$k" ;;
       0)
         # rotate: phase 1 just made the copies differ, so equal here means phase 1 did not land. converge: equal means done.

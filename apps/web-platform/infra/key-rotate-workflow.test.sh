@@ -73,12 +73,12 @@ ctl_report "check()" "$(ctl_moves_fail check "ctl" false)"
 
 # ---------------------------------------------------------------------------------------------------------------------------
 # LITERAL ORACLES (never derived from the script under test).
-SYMBOL_FUNCS="kr_tf kr_init kr_tf_prepare kr_scrub kr_gate_rows kr_gate_targets kr_gate_replaces kr_gate_want kr_refuse kr_ok kr_inflight_check kr_chk_attempt kr_chk_quiet kr_summary kr_out kr_token_known kr_now kr_sleep kr_post_write_failure"
+SYMBOL_FUNCS="kr_tf kr_init kr_tf_prepare kr_dtf_standin kr_scrub kr_gate_rows kr_gate_targets kr_gate_replaces kr_gate_want kr_refuse kr_ok kr_inflight_check kr_chk_attempt kr_chk_quiet kr_summary kr_out kr_token_known kr_now kr_sleep kr_post_write_failure"
 SYMBOL_ARRAYS="KR_GATE_TABLE KR_INFLIGHT_WORKFLOWS KR_VERDICT_TOKENS"
 SYMBOL_SCALARS="KR_GATE_JQ KR_CHANGED KR_DTF_STANDIN KR_DTF_STANDIN_VERDICT"
 # the sourced bodies the script calls, plus their transitive callees (kr_init -> kr_cleanup; kr_tf_prepare -> kr_dtf_standin; kr_post_write_failure -> the overridden pair)
 SOURCED_CALLED="kr_tf kr_init kr_cleanup kr_tf_prepare kr_scrub kr_gate_rows kr_gate_targets kr_gate_replaces kr_gate_want kr_inflight_check kr_chk_attempt kr_chk_quiet kr_summary kr_token_known kr_now kr_sleep kr_post_write_failure kr_dtf_standin"
-SOURCED_PIN="46424c5b7063f9109356a8d47f6fd4e0199691680531286816296297896236d4"
+SOURCED_PIN="97d5686b29d33f74489eb6b8bef0f540e0e6edf7ca0000599ef1fbd8f5544223"
 OVERRIDES="kr_refuse kr_ok kr_print_contract main kr_chk_confirm kr_stop_sentence kr_post_write_stop kr_file_issue kr_verdict_recipe kr_converge_cmd kr_cmd_notify"
 KEYS="inngest_manual_trigger_secret_dev inngest_manual_trigger_secret_prd inngest_signing_key_dev inngest_event_key_dev kb_drift_ingest_signing_key egress_audit_ingest_token github_webhook_secret"
 ROTATABLE="inngest_manual_trigger_secret_dev inngest_manual_trigger_secret_prd inngest_signing_key_dev inngest_event_key_dev kb_drift_ingest_signing_key egress_audit_ingest_token github_webhook_secret"
@@ -386,7 +386,7 @@ fn_range() {
 fn_text() { local r; r="$(fn_range "$2" "$1")"; [[ -n "$r" ]] || return 1; sed -n "${r% *},${r#* }p" "$2"; }
 # --- symbols: the list is a LITERAL here; the script's own list must equal it, and the sibling must define each with that type
 SCRIPT_FUNCS="$(sed -n '/^KK_SYMBOL_FUNCS=(/,/)$/p' "$BODY" | tr -d '\n' | sed -E 's/^KK_SYMBOL_FUNCS=\(//; s/\)$//; s/[[:space:]]+/ /g; s/^ //; s/ $//')"
-eq "B3 the script's type-checked function list equals the literal list (19 names)" "$SCRIPT_FUNCS" "$SYMBOL_FUNCS"
+eq "B3 the script's type-checked function list equals the literal list (20 names)" "$SCRIPT_FUNCS" "$SYMBOL_FUNCS"
 SIB_TYPES="$(env -i PATH="$PATH" bash -c '
   source "$1"
   for f in $2; do declare -F "$f" >/dev/null && printf "F:%s\n" "$f" || printf "MISSING-F:%s\n" "$f"; done
@@ -1375,10 +1375,28 @@ eq "C4.19f no Terraform-scope token: credential_absent" "$(verdict_of)" 'credent
 # the dp.pt. shape, so the sourced kr_tf_prepare refuses it BY NAME before any Terraform call or copy read. Concatenated
 # (cq-test-fixtures-synthesized-only); the value is the loader's literal.
 DTF_STANDIN_FIXTURE="dp.pt.""tierAplaceholderNotARealToken0000000000"
+DTF_STANDIN_TEXT="DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf. Fix: add \`doppler-token-tf: true\` to this job's infra-credentials step."
+out_of_u() { grep '^verdict=' "$UD/out" 2>/dev/null | tail -1 | cut -d= -f2-; }
 fresh; run_g apply a_env plan "$DEVK" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
 eq "C4.19j the loader's withheld DOPPLER_TOKEN_TF stand-in: credential_absent, named, no Terraform call, no Doppler read" \
-  "$RC|$(verdict_of)|$([[ "$ALL" == *"DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf"* ]] && echo named)|$(nlog "$D/tf.log" .)|$(nlog "$D/doppler.log" .)" \
+  "$RC|$(verdict_of)|$([[ "$ALL" == *"$DTF_STANDIN_TEXT"* ]] && echo named)|$(nlog "$D/tf.log" .)|$(nlog "$D/doppler.log" .)" \
   '1|credential_absent|named|0|0'
+# STRUCT-6 (#13626 review): each DOPPLER_TOKEN_TF read in this script refuses the stand-in LOCALLY through the sourced
+# kr_dtf_standin, not only via kr_tf_prepare running first, so a future path that skips the prepare still names it. Driven
+# directly on the sourced functions with a fake doppler that logs every call (the control shows it sees a real read).
+UD="$TMP/u-standin"; mkdir -p "$UD/bin"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/doppler.log"\nexit 0\n' "$UD" > "$UD/bin/doppler"; chmod +x "$UD/bin/doppler"
+u_kk() { rm -f "$UD/doppler.log" "$UD/out"; env -i PATH="$UD/bin:$PATH" HOME="$UD" GITHUB_OUTPUT="$UD/out" DOPPLER_TOKEN_TF="$1" bash -c "source \"\$1\"; $2" _ "$BODY" 2>&1; }
+U_OUT="$(u_kk dp.tffixture 'kk_copy_state soleur prd EGRESS_AUDIT_INGEST_TOKEN')"
+eq "C4.19k control: with a real-shaped token kk_copy_state DOES call doppler (so the next rows can see a read)" "$(nlog "$UD/doppler.log" .)" '1'
+U_OUT="$(u_kk "$DTF_STANDIN_FIXTURE" 'kk_copy_state soleur prd EGRESS_AUDIT_INGEST_TOKEN')"
+eq "C4.19l kk_copy_state holding the stand-in is its own cause class (unknown:dtf_standin), with no Doppler call" "$U_OUT|$(nlog "$UD/doppler.log" .)" 'unknown:dtf_standin|0'
+U_OUT="$(u_kk "$DTF_STANDIN_FIXTURE" 'KK_CP=("k|soleur|prd|EGRESS_AUDIT_INGEST_TOKEN|x"); kk_pre_state')"
+eq "C4.19m kk_pre_state names the stand-in as credential_absent (never copy_unreadable), with the fix, and no Doppler call" \
+  "$(out_of_u)|$([[ "$U_OUT" == *"$DTF_STANDIN_TEXT"* ]] && echo named)|$(nlog "$UD/doppler.log" .)" 'credential_absent|named|0'
+U_OUT="$(u_kk "$DTF_STANDIN_FIXTURE" 'KK_ABSENT_ALL=true; kk_egress_previous_feed; echo "rc=$? prev=${TF_VAR_egress_audit_ingest_token_previous-unset}"')"
+eq "C4.19n kk_egress_previous_feed refuses the stand-in by name BEFORE the recovery-rotate empty feed: credential_absent, nothing staged, no Doppler call" \
+  "$(out_of_u)|$([[ "$U_OUT" == *"$DTF_STANDIN_TEXT"* ]] && echo named)|$(grep -o 'rc=[0-9]* prev=[a-z]*' <<<"$U_OUT")|$(nlog "$UD/doppler.log" .)" 'credential_absent|named|rc=1 prev=unset|0'
 fresh; rm -f "$D/state/copy_soleur_dev_INNGEST_MANUAL_TRIGGER_SECRET"; : > "$D/state/copy_soleur_dev_OLD_INNGEST_MANUAL_TRIGGER_SECRET"; touch_state "state_absent_random_id.$DEVK"; run_g apply a_env plan "$DEVK"
 eq "C4.19g a PREFIX-superset name (OLD_INNGEST_MANUAL_TRIGGER_SECRET) in the listing reads as ABSENT (the leading name anchor; the fake's listing is exact, so this is the only thing exercising it)" "$(verdict_of)" 'plan_ok'
 # M14: the Terraform cause class is a fixed word; no byte of the stream is printed
@@ -2230,7 +2248,7 @@ eq "D9.4 N10 every run on a non-mutant tree, section D included, is free of fake
 [[ -z "$MUT_FAIL" ]] && ok "D9.3 every mutation landed (exactly-once anchor, bash -n, inside the target function)" || bad "D9.3 mutations that did not land" "$MUT_FAIL"
 
 printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
-FLOOR=686
+FLOOR=690
 if (( PASS + FAIL < FLOOR )); then
   printf 'FAIL ANTI-VACUITY: %d assertions ran, floor is %d\n' $((PASS + FAIL)) "$FLOOR" >&2
   exit 1

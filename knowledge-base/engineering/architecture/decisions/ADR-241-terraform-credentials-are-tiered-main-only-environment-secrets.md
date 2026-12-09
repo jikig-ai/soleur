@@ -51,8 +51,8 @@ claim 239.
 goes far past Terraform:
 
 1. `DOPPLER_TOKEN_TF` — a workplace **personal** token that reads every Doppler project, including
-   the isolated `soleur-git-data-root` (delivered only to opted-in jobs since #13626; see the
-   2026-12-08 amendment).
+   the isolated `soleur-git-data-root` (from #13788's merge, delivered only to opted-in jobs, #13626;
+   see the 2026-12-08 amendment).
 2. `CF_API_TOKEN_R2` — account-wide R2.
 3. `HCLOUD_TOKEN` — read/write Hetzner, which is root on any host through rescue, rebuild or a
    volume re-attach.
@@ -1077,8 +1077,8 @@ No status change: D1 stays `adopting` and D2 stays `proposed`. The dispatch-only
 - **One loader call, Tier-B arm only (V-14).** The loader runs once, after the flag re-read and before the detach marker, with `doppler-token-infra-privileged` and WITHOUT `doppler-token-legacy`. With both token inputs empty the loader exits `no_credential_source`, so the legacy arm cannot run and `outputs.source` is `tier_b` or the step fails. The detach-marker step asserts `source == 'tier_b'` BEFORE it writes `detach_attempted`, so a refusal never emits a marker.
 - **The post-loader containment convention.** The loader exports the whole privileged project into `$GITHUB_ENV` (the plain and `TF_VAR_` names, `TF_STATE_AWS_*`, `DOPPLER_TOKEN_TF`). That export is D9's residual and stays a residual, contained by convention, not closed. The convention for every step after the loader that executes anything: the step begins with the xtrace refusal and then `exec env -i <allow-list> bash ...`, so the step's own shell, which holds the loader's environment, is replaced; no allow-list carries `TF_VAR_*`, `AWS_*`, `TF_STATE_AWS_*` or `DOPPLER_*`; and a credential reaches a child on STDIN (`IFS= read -r` in a `bash -c` child), never as `NAME=$value` on an `env -i` line, which is argv (the class ADR-280 ratchets). The Tier-A `DOPPLER_TOKEN` reaches a post-loader child only through that one stdin-handoff shape (the provider re-read and the read-back). `env -u` is not containment against an open-ended environment and is not used after the loader. The earlier design's blanking step for the plain `HCLOUD_TOKEN` name (W11b) was deliberately dropped (plan 4.3, CTO ruling) as false assurance, so no post-loader step blanks anything and containment is `exec env -i` per step alone: it blanked one of about forty exported names while `TF_VAR_hcloud_token`, `DOPPLER_TOKEN_TF` and the state keys remained; once every post-loader step is `exec env -i`, nothing reads the plain name.
 
-  > **Amended 2026-12-08 (#13626):** the loader no longer exports `DOPPLER_TOKEN_TF` to a job that does not
-  > opt in; `wipe` does not, so it gets the inert stand-in. See the 2026-12-08 entry below.
+  > **Amended 2026-12-08 (#13626):** from #13788's merge the loader does not export `DOPPLER_TOKEN_TF` to a job
+  > that does not opt in; `wipe` does not, so it gets the inert stand-in. See the 2026-12-08 entry below.
 
 - **The pre-loader reads run in a closed environment.** The identity and boot-signal reads precede the SSH bridge and the loader, and no step before them writes `$GITHUB_ENV`, so the three-flag `env -u` form the boot-signal library uses (`DOPPLER_TOKEN`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`) strips everything that environment can carry. This is valid only while that ordering holds; the census suites pin it.
 - **The Tier-B write token is a value source in exactly two steps.** Only the detach and the delete steps read `HCLOUD_TOKEN` (from the loader's environment, handed to the helper on stdin). Every read uses `HCLOUD_TOKEN_READONLY` (D4), and there is no fall-back from the read-only token to the write token: the retired `workspaces-luks-cutover.yml` job fell back, and that behaviour is not reused.
@@ -1264,8 +1264,8 @@ No status change (D1 `adopting`, D2 `proposed`). Ruled by CTO agent, 2026-10-23.
 - **Why.** The same-version redeploy (and the finalizer's unwind of a flipped store) needs the webhook HMAC key and the Cloudflare Access pair, which are Tier-B reads after #9294. A `Webhook trio preflight` step (the loader's `source` output must be `tier_b`, then `track.sh` in `TRACK_PREFLIGHT=1` mode applies its own credential checks and sends nothing) runs BEFORE the freeze and every flag write, so a missing trio is a named precondition (`precondition_trio_absent`) and never a failure discovered after production was written. A rollback whose flag-off landed and whose redeploy never confirmed (`redeploy_confirmed` marker absent) now ends `RECOVERY_FAILED` instead of "unwind complete".
 - **The accepted residual.** The loader exports the whole privileged project into the job env for every later step (the plain and `TF_VAR_` names including `HCLOUD_TOKEN` read/write, `DOPPLER_TOKEN_TF`, `CF_API_TOKEN_R2`, the infra GitHub App key and `TF_STATE_AWS_*`, aliased to `AWS_*`). This job is reviewer-gated and, by a grep of its steps on 2026-10-23, no post-loader step reads those names. It is NOT contained by the `exec env -i` convention the `wipe` job follows: rewriting the steps of a roughly 1,700-line job on the certified flip path was judged the larger risk. The exposure is recorded, not closed. The follow-up is to move the job to the narrow carrier (three names) once the narrow loader mode exists (PR-1d); the pin on the job's `uses:` set (now the bridge, the loader and the notifier) is the only bounded check until then.
 
-  > **Amended 2026-12-08 (#13626):** `cutover` does not opt in to `doppler-token-tf`, so it now gets the inert
-  > stand-in for `DOPPLER_TOKEN_TF`, as it already does for the R2 tokens (2026-12-06 entry). The rest of this
+  > **Amended 2026-12-08 (#13626):** `cutover` does not opt in to `doppler-token-tf`, so from #13788's merge it
+  > gets the inert stand-in for `DOPPLER_TOKEN_TF`, as it already does for the R2 tokens (2026-12-06 entry). The rest of this
   > residual stands. See the 2026-12-08 entry below.
 
 - **Two Doppler CLIs in one job.** The pre-loader reads use the unpinned `DopplerHQ/cli-action`; the loader installs the pinned 3.75.3 and prepends it to `PATH`, so the flag write, the Better Stack readback and the finalizer run the pinned one.
@@ -1430,7 +1430,7 @@ rule. Operating detail (input, notice states, refusals, symptom map): runbook
   sufficient), #13626 (`DOPPLER_TOKEN_TF` reach) and #13627 (startup variables `BASH_ENV`/`SHELLOPTS` at
   the loader's shell launch).
 
-  > **Superseded 2026-12-08 (#13623-B, #13626), as to reach:** the R2 tokens now come from
+  > **Superseded 2026-12-08 (#13623-B, #13626), as to reach:** from #13788's merge the R2 tokens come from
   > `soleur-r2-account-tokens/prd`, and `DOPPLER_TOKEN_TF` reaches 35 opted-in jobs, not every Tier-B job.
   > The current reach is stated in the 2026-12-08 entry below.
 
@@ -1494,8 +1494,8 @@ default.
   values in (R2-O3, runbook `infra-credential-tiers-8209.md`); the loader's READ path is unchanged here and still reads
   them from `soleur-infra-privileged/prd`. The read path that repoints the loader lands in PR-B.
 
-  > **Superseded 2026-12-08 (#13623-B):** the loader now reads the two tokens from this project. R2-O3 is
-  > done. See the 2026-12-08 entry below.
+  > **Superseded 2026-12-08 (#13623-B):** from #13788's merge the loader reads the two tokens from this project.
+  > R2-O3 is done. See the 2026-12-08 entry below.
 
 - **No secret, token or data source in Terraform.** As for the other two narrow projects, the values are
   operator-supplied and never in tfstate, and the read token is operator-minted.
@@ -1511,12 +1511,14 @@ default.
 
 ### 2026-12-08 (#13623-B, #13626): the R2 tokens are read from their own project; DOPPLER_TOKEN_TF is withheld by default
 
-No status change. Two loader changes, both pinned by the Tier-B census. This entry is the one place their
+No status change. Two loader changes, both pinned by the Tier-B census. Decided 2026-12-08; both take effect only
+from the merge of PR-B (#13788), so every "gets", "reads" and "reaches" below describes the tree from that merge
+on, and a loader on `main` before it behaves as the 2026-12-06 entry says. This entry is the one place their
 reasoning and reach are recorded; the runbook, the C4 model, the posture ledger and `variables.tf` point here.
 Operating detail (inputs, notice states, refusals, symptom maps, owner steps): runbook
 `infra-credential-tiers-8209.md`, §R2 account tokens and §DOPPLER_TOKEN_TF: withheld by default (#13626).
 
-- **The R2 read path (#13623-B).** A job that sets `r2-account-tokens: true` now gets `CF_API_TOKEN_R2_SOLEUR` and
+- **The R2 read path (#13623-B).** From #13788's merge, a job that sets `r2-account-tokens: true` gets `CF_API_TOKEN_R2_SOLEUR` and
   `CF_API_TOKEN_R2` from `soleur-r2-account-tokens/prd` only. The loader reads that project through the new input
   `doppler-token-r2-account-tokens`. Its value is the read service token `gha-r2-account-tokens`, held as the
   environment secret `DOPPLER_TOKEN_R2_ACCOUNT_TOKENS` on `infra-privileged` (the seventh census `ENV_SECRETS`
@@ -1524,17 +1526,16 @@ Operating detail (inputs, notice states, refusals, symptom maps, owner steps): r
   `apply-deploy-pipeline-fix.yml::apply`, and the `apps/web-platform/infra` leg of
   `scheduled-terraform-drift.yml::drift-check`. Census row G8e pins that set.
 - **No fallback, every failure named.** There is no fallback to the broad copies. Each refusal fires before the
-  generic export, so nothing is partly delivered: `r2_account_tokens_token_missing`, `r2_account_tokens_read_failed`,
-  `r2_account_tokens_unexpected_keys`, `r2_account_tokens_token_unrequested` and `r2_account_tokens_absent`. Every
-  line of every isolated value is masked before any other use. A broad copy whose value differs from the isolated one
-  gives the warning `r2_broad_copy_differs`. The generic export skips the two R2 names for good.
+  generic export, so nothing is partly delivered; the verdicts are listed once, in the runbook's §R2 account tokens,
+  "Refusals, by verdict". Every line of every isolated value is masked before any other use. A broad copy whose
+  value differs from the isolated one gives a warning, not a refusal. The generic export skips the two R2 names for
+  good.
 - **The DOPPLER_TOKEN_TF withhold (#13626).** A new input, `doppler-token-tf` (default `false`), decides which jobs
   get the real token. 35 of the 48 broad-arm loader jobs opt in: 34 with `true`, plus
   `scheduled-terraform-drift.yml::drift-check` on its `apps/web-platform/infra` leg only. Every other loader job gets
   the inert stand-in `dp.pt.tierAplaceholderNotARealToken0000000000` for both `DOPPLER_TOKEN_TF` and
-  `TF_VAR_doppler_token_tf`. It is not empty, because the provider would read an empty token as unset. The refusals
-  are `doppler_token_tf_input_invalid`, `doppler_token_tf_absent`, `doppler_token_tf_aliased`,
-  `doppler_token_tf_legacy_arm` and `doppler_token_tf_deploy_channel_arm`. The Tier-B notice gains
+  `TF_VAR_doppler_token_tf`. It is not empty, because the provider would read an empty token as unset. Its refusals are
+  listed once, in the runbook's §DOPPLER_TOKEN_TF, "Refusals, by verdict". The Tier-B notice gains
   `r2_account_tokens=`, `r2_broad_copies=` and `doppler_token_tf=`; its `exported=` count drops by one.
 - **The needs criterion (CTO ruling D4).** A job needs the token if it runs a terraform plan, apply, destroy, import
   or refresh on any of the five roots with a `doppler` provider, whatever its `-target` list, or if a run step or a
@@ -1543,9 +1544,14 @@ Operating detail (inputs, notice states, refusals, symptom maps, owner steps): r
   and reds on any job that needs the token without the opt-in (its unseen-instance mutant is G8f); G8g requires every
   script that reads the token to refuse the stand-in by name.
 - **Why withhold, not replace (CTO ruling D1).** A non-personal Doppler identity needs a paid plan: service accounts
-  are Team or Enterprise only. It would not narrow reach either: ADR-168 measured that any service-account permission
-  able to see the managed projects reaches every project, and Terraform manages `soleur-r2-account-tokens`. Moving
-  the token into its own project needs a free project slot (10 of 10 are used). Both are deferred to #13790.
+  are Team or Enterprise only. Nor is it shown that one would narrow reach. ADR-168 measured two things, and only
+  two: a service account with a `viewer` project membership and no workplace permission could neither list nor
+  read its project (workplace-level visibility was a precondition for that shape), and the one workplace listing
+  permission it weighed, `all_enclave_projects`, reaches every project in the workplace. Whether a narrower
+  workplace permission, another project role, or per-project membership could let the provider manage
+  `soleur-r2-account-tokens` (and the other managed projects) without reading every project was not measured.
+  Moving the token into its own project needs a free project slot (10 of 10 are used). Both are deferred to
+  #13790, whose first step is that measurement.
 - **Reach, stated exactly (after this change and owner acts R2-O1 to R2-O3).**
   - **The R2 tokens** are readable by:
     - the three R2 jobs, through `DOPPLER_TOKEN_R2_ACCOUNT_TOKENS`;

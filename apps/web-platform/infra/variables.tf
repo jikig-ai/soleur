@@ -443,14 +443,8 @@ variable "cf_api_token_r2" {
 #   every default push-apply plan refreshes these three buckets and fails. That blocks auto-apply
 #   of every infra merge, the manual-rerun recovery and the scheduled drift plan (host replace and
 #   birth dispatches exclude these addresses from -target and keep working).
-# REACH: the default withhold landed on 2026-12-07 (1aa5fa8276, #13199 P3), so the loader no longer
-#   hands this token to every job. Since #13623-B and #13626 (2026-12-08) the readers are: the
-#   three jobs above; any holder of DOPPLER_TOKEN_TF, which reads every project (the 35 jobs
-#   opted in with `doppler-token-tf`); any holder of DOPPLER_TOKEN_INFRA_PRIVILEGED (the broad
-#   copy until R2-O4, then a two-hop route through DOPPLER_TOKEN_TF until #13790); and workplace
-#   members. The operator-only lever `scripts/lib/doppler-read.sh tfapply` runs as a workplace
-#   member (no CI job calls it) and injects soleur-r2-account-tokens/prd ahead of the broad
-#   project. The exact statement is ADR-241's amendment "2026-12-08 (#13623-B, #13626)".
+# REACH: delivered to three jobs via census G8e; every other reader (and every other route) is
+#   stated once, in ADR-241's amendment "2026-12-08 (#13623-B, #13626)".
 # ONE VALUE, TWO NAMES: Doppler soleur-r2-account-tokens/prd CF_API_TOKEN_R2_SOLEUR ->
 #   TF_VAR_cf_api_token_r2_soleur.
 # NO DEFAULT (hr-tf-variable-no-operator-mint-default): Terraform resolves every root variable

@@ -257,9 +257,11 @@ from the tree, so an untraced reader shows up as unclassified rather than silent
   - `tests/scripts/test-cf-lb-overlay-gate.sh`.
   - Others read single keys: `git-data-rung2-rehearsal.test.sh` and
     `terraform-target-parity.test.ts`.
-- **`apply-web-platform-infra.yml`** is 481,423 bytes against the 490,000-byte gate
-  (`plugins/soleur/test/workflow-file-size.test.ts`). PR-B adds about 15 opt-in lines plus one
-  secret line, roughly 650 bytes.
+- **`apply-web-platform-infra.yml`** is bound by its own 488,000-byte per-file ceiling
+  (`APPLY_WEB_PLATFORM_INFRA_CEILING_BYTES` in `plugins/soleur/test/workflow-file-size.test.ts`),
+  not the shared 490,000-byte gate (`WORKFLOW_FILE_GATE_BYTES`). PR-B adds about 15 opt-in lines
+  plus one secret line, roughly 650 bytes. *Re-measured 2026-12-09 (review perf-2), after merging
+  `main`:* 479,970 bytes, so 8,030 bytes of headroom to the 488,000 ceiling.
 
 ### Institutional learnings applied
 
@@ -419,7 +421,7 @@ each fails for the expected reason (cq-write-failing-tests-before).
      made, and the four names stay at the stand-in.
    - **r2i.3:** opted in, isolated read fails (`STUB_R2_RC=1`; wrong token): `r2_account_tokens_read_failed rc=`.
      The stderr fixture is absent from the output and present in
-     `$RUNNER_TEMP/r2-account-tokens-download.err`.
+     a `mktemp` file `$RUNNER_TEMP/r2-err.XXXXXX`, removed when the step exits; `cause=unknown` (review fix 2026-12-09).
    - **r2i.4:** opted in with one, the other, or neither name in the isolated project:
      `r2_account_tokens_absent project=soleur-r2-account-tokens missing=<exact names>`, nothing
      delivered.
@@ -674,7 +676,8 @@ In `.github/actions/infra-credentials/action.yml`:
      - `inngest-key-rotate.yml` (3), `key-rotate.yml` (2)
      - `mint-origin-ca-cert.yml`, `web-host-escrow-diagnose.yml`
      - `scheduled-terraform-drift.yml`
-   - Re-measure `apply-web-platform-infra.yml` against the 490,000-byte gate.
+   - Re-measure `apply-web-platform-infra.yml` against its 488,000-byte per-file ceiling
+     (`APPLY_WEB_PLATFORM_INFRA_CEILING_BYTES`), which binds before the 490,000-byte shared gate.
 8. **Env-first readers refuse the stand-in.**
    - `apps/web-platform/infra/scripts/web-probes-token-rotation-verify.sh`: when `T` equals the
      stand-in, treat it as `FETCH_RC=92` ("DOPPLER_TOKEN_TF is the loader's withheld stand-in; the
@@ -1024,8 +1027,8 @@ failure_modes:
   - mode: the environment secret DOPPLER_TOKEN_R2_ACCOUNT_TOKENS is absent or misnamed at merge (R2-O1+O2 skipped)
     detection: layer 6 (workflow-run log) — `verdict=r2_account_tokens_token_missing` on the push-apply's loader step, read via the check-run annotations (`gh api repos/jikig-ai/soleur/check-runs/<job_id>/annotations`); prevented pre-merge by the names check in ship
     alert_route: push-apply failure notification; recovery is R2-O1+O2 then a re-run, or a revert PR
-  - mode: the read token is revoked, expired, or bound to the wrong project/config
-    detection: layer 6 (workflow-run log) — `verdict=r2_account_tokens_read_failed rc=<n>`; the CLI stderr stays in $RUNNER_TEMP/r2-account-tokens-download.err and is never echoed
+  - mode: the isolated read fails (token revoked or mis-bound, a Doppler or network failure, or an empty payload)
+    detection: layer 6 (workflow-run log) — `verdict=r2_account_tokens_read_failed rc=<n> cause=<auth|network|empty|unknown>`; the CLI stderr goes to a mktemp file in $RUNNER_TEMP, is matched only against fixed substrings, never echoed, and is removed when the step exits
     alert_route: the failing job's existing notification (push-apply, drift)
   - mode: the isolated project lacks a name (R2-O3 incomplete) or gains a stray key
     detection: layer 6 (workflow-run log) — `r2_account_tokens_absent project=soleur-r2-account-tokens missing=<names>` / `r2_account_tokens_unexpected_keys keys=<names>`
@@ -1404,17 +1407,20 @@ secret, independently of G8e.
   reach residuals. The residual becomes a cutover gate or an accepted risk only by the owner's
   decision: a scope or priority class, recorded in `decision-challenges.md`, never decided by the
   session.
-- **AC-M6 (CPO finding 3).** The first post-merge dispatch of each multi-apply owner job reads
-  `doppler_token_tf=delivered` in its loader notice before its first apply. These jobs are
-  `web_host_replace`, `git_data_host_replace`, `inngest_host_replace`, `inngest-key-rotate`,
-  `key-rotate`, and the three LUKS jobs. Read the notice from the run log, in plan mode where the
-  workflow offers one. The per-job follow-through is listed in the runbook's DOPPLER_TOKEN_TF
-  subsection.
-- **AC-M7 (user-impact F7).** The first post-merge run of each rarely-run withheld job
-  (`git-data-cutover::cutover`/`wipe`, `apply-web-platform-infra::registry_store_restore`,
-  `cutover-inngest::cutover`, the `cf-lb-overlay` staging jobs) shows `doppler_token_tf=withheld`
-  and passes its credential step. This is tracked as a follow-through issue filed at ship, with the
-  job list. It is not assumed.
+- **AC-M6 (CPO finding 3).** For each multi-apply OPTED-IN owner job (the host replaces, the key
+  rotations and the LUKS jobs, listed in the runbook's §"First post-merge run checks (#13626)",
+  group (b)), the first run after the merge SHA passes that section's criterion: the run concluded
+  `success`, AND its `infra-privileged` annotation carries `doppler_token_tf=delivered`, AND no step
+  shows a Doppler 401, `credential_absent`, `no_provider_token` or `doppler_token_tf_*` verdict.
+  Checked with that section's `check_job` command, never read by eye.
+- **AC-M7 (user-impact F7).** For each rarely-run WITHHELD job (runbook §"First post-merge run
+  checks (#13626)", group (a): `git-data-cutover::cutover`/`wipe`,
+  `apply-web-platform-infra::registry_store_restore`, `cutover-inngest::cutover`, the
+  `cf-lb-overlay` staging jobs, and the others that section lists), the first run after the merge
+  SHA passes the same criterion with `doppler_token_tf=withheld`. "Passes its credential step" was
+  not a criterion: a withheld job always passes the loader step (it gets the stand-in), so a
+  misclassified job fails later, inside its own steps. This is tracked as a follow-through issue
+  filed at ship, with the job list. It is not assumed.
 
 ## Domain Review
 
@@ -1485,8 +1491,8 @@ moves to mint time (R2-O1+O2's in-pipe read check) and to the names and digests 
   warning, and the #13505 follow-through text now names the isolated copy.
 - **Unexpected keys stop the production apply** (CTO dissent). The fix is deleting the key; the
   verdict names it.
-- **Workflow byte cap.** About 650 bytes added against about 8.5 KB of headroom. It is
-  re-measured at rebase.
+- **Workflow byte cap.** About 650 bytes added; after merging `main` the file is 479,970 bytes, 8,030 bytes under
+  its 488,000-byte per-file ceiling. It is re-measured at rebase.
 - **Pre-existing drift failure on the `infra/github` leg** (CLA `startup_failure`, #13710) is out of
   scope. AC-M2 does not attribute it to PR-B.
 

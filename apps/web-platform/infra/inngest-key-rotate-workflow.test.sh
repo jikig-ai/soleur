@@ -836,7 +836,7 @@ fresh; run_script apply1 EFF_MODE=rotate EFF_KEYS=both AWS_ACCESS_KEY_ID= AWS_SE
 # has the dp.pt. shape, so it is refused BY NAME before any use (no Terraform call, no Doppler read on it). Concatenated
 # (cq-test-fixtures-synthesized-only); the value is the loader's literal.
 DTF_STANDIN_FIXTURE="dp.pt.""tierAplaceholderNotARealToken0000000000"
-DTF_STANDIN_VERDICT="DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf"
+DTF_STANDIN_VERDICT="DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf. Fix: add \`doppler-token-tf: true\` to this job's infra-credentials step."
 fresh; run_script apply1 "${APPLY_ROT[@]}" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
 [[ "$RC" != 0 && "$(verdict_of)" == credential_absent && "$ALL" == *"$DTF_STANDIN_VERDICT"* && ! -e "$D/tf.log" && ! -e "$D/doppler.log" ]] && ok "F16b apply1 holding the loader's withheld DOPPLER_TOKEN_TF stand-in is credential_absent, named, and nothing runs" || bad "F16b rc=$RC" "$OUT"
 fresh; printf '[{"databaseId":7}]' > "$D/state/inflight_cutover-inngest.yml_queued.json"; run_script apply1 "${APPLY_ROT[@]}"
@@ -1234,6 +1234,7 @@ M = {
  "copy_tier_a": ("h=\"$(DOPPLER_TOKEN=\"${DOPPLER_TOKEN_TF:-}\" bash \"$KR_ROOT/scripts/lib/doppler-read.sh\" hash", "h=\"$(bash \"$KR_ROOT/scripts/lib/doppler-read.sh\" hash"),
  "inflight_drop_self": ("web-platform-release.yml inngest-key-rotate.yml)", "web-platform-release.yml)"),
  "reboot_nomask": ("  printf '::add-mask::%s\\n' \"$HCLOUD_TOKEN\"\n", ""),
+ "standin_past_prepare": ("  if kr_dtf_standin; then kr_refuse credential_absent \"${KR_DTF_STANDIN_VERDICT} Nothing was run.\"; return 1; fi\n  ssh-keygen", "  ssh-keygen"),
  "gate_b_no_stop": ("kr_gate_plan B \"$bkeys\" b || { kr_post_write_stop \"$KR_VERDICT\" \"Phase 2 was refused before it applied anything: the dedicated copy is new and verified, the app copy is old or missing.\"; return 1; }", "kr_gate_plan B \"$bkeys\" b || return 1"),
 }
 for name, spec in M.items():
@@ -1256,7 +1257,7 @@ for name, spec in M.items():
     print("LANDED %s" % name)
 PYMUT
 LANDED_N="$(find "$MUTDIR" -name inngest-key-rotate.sh | wc -l | tr -d ' ')"
-[[ "$LANDED_N" == 68 && -z "$(grep NOLAND "$TMP/mutants.log")" ]] && ok "I0 all 68 script mutations landed exactly once (a mutation that matches nothing proves nothing)" || bad "I0 only $LANDED_N of 68 mutations landed" "$(grep NOLAND "$TMP/mutants.log")"
+[[ "$LANDED_N" == 69 && -z "$(grep NOLAND "$TMP/mutants.log")" ]] && ok "I0 all 69 script mutations landed exactly once (a mutation that matches nothing proves nothing)" || bad "I0 only $LANDED_N of 69 mutations landed" "$(grep NOLAND "$TMP/mutants.log")"
 mpath() { echo "$MUTDIR/$1/scripts/inngest-key-rotate.sh"; }
 with_script() { local m; m="$(mpath "$1")"; shift; RUN_SCRIPT="$m"; "$@"; RUN_SCRIPT="$BODY"; }
 for md in "$MUTDIR"/*/; do m="$(basename "$md")"; bash -n "$(mpath "$m")" 2>/dev/null || bad "I0b mutant $m does not parse (a syntax error would make every scenario 'fail closed' vacuously)"; done
@@ -1416,10 +1417,15 @@ fresh; with_script notify_green_files run_script notify EFF_MODE=rotate EFF_KEYS
 [[ -s "$D/issues_created.log" ]] && ok "I69 without the green-redeploy exit notify files an issue for a successful rotation (N5 turns RED)" || bad "I69"
 fresh; after_phase1; touch "$D/state/apply_noeffect"; printf '%s' '[{"address":"doppler_secret.inngest_signing_key_dedicated","mode":"managed","change":{"actions":["update"]}}]' > "$D/state/plan_extra_b"; with_script gate_b_no_stop run_script apply2 "${APPLY_2[@]}"
 [[ "$RC" != 0 && ! -s "$D/issues_created.log" ]] && ok "I70 a Gate B refusal in apply2 without the post-write stop leaves NO issue although phase 1 landed (F37c turns RED)" || bad "I70"
+# Q4 (#13626 review): kr_hash refuses the stand-in without a read. With kr_tf_prepare's own refusal removed, the copy read's
+# guard is what fires, and its caller must name the stand-in (credential_absent), never copy_unreadable (a read failure the
+# code did not measure).
+fresh; with_script standin_past_prepare run_script apply1 "${APPLY_ROT[@]}" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
+[[ "$RC" != 0 && "$(verdict_of)" == credential_absent && "$ALL" == *"$DTF_STANDIN_VERDICT"* && "$ALL" != *"cannot read the dedicated"* && "$(nlog "$D/tf.log" '^apply')" == 0 ]] && ok "I79 with kr_tf_prepare's stand-in refusal removed, the copy read's guard still names the stand-in: credential_absent, not copy_unreadable, nothing applied" || bad "I79 rc=$RC verdict=$(verdict_of)" "$OUT"
 # selector mutations: the strict fakes refuse a wrong project / config / token class / issue number, so the read FAILS (exit 64, logged)
 sel_red() { [[ "$RC" != 0 && -s "$D/refusals.log" ]]; }
 fresh; with_script soak_issue run_script guard "${G_ROTATE[@]}"
-sel_red && [[ "$(verdict_of)" == soak_unreadable ]] && ok "I71 reading tracker #11216 instead of #11215 is refused by the strict gh fake and the guard cannot pass (the fake keys on the issue number)" || bad "I71 rc=$RC verdict=$(verdict_of)"
+sel_red && [[ "$(verdict_of)" == soak_unreadable ]] && ok "I71 reading tracker #11216 instead of #11215 is refused by the strict gh fake and the guard cannot pass (the fake keys on the issue number)" || bad "I79 rc=$RC verdict=$(verdict_of)"
 fresh; with_script link_names_dev run_script guard "${G_ROTATE[@]}"
 sel_red && [[ "$(verdict_of)" == link_flag_unreadable ]] && ok "I72 listing the link flag's names from -c dev is refused by the strict dop''pler fake" || bad "I72 rc=$RC verdict=$(verdict_of)"
 fresh; with_script link_get_dev run_script guard "${G_ROTATE[@]}"
@@ -1860,7 +1866,7 @@ REFUSED_ANY=""; for ((i = 1; i <= NONMUT_N; i++)); do [[ -s "$TMP/s$i/refusals.l
 [[ -z "$(ls -d "$TMP"/s*/rt/inngest-key-rotate.* 2>/dev/null)" ]] && ok "J2 no scenario left its private temp dir (and so no plan JSON) behind" || bad "J2 leftover temp dir"
 
 printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
-FLOOR=480
+FLOOR=481
 if (( PASS + FAIL < FLOOR )); then
   printf 'FAIL ANTI-VACUITY: %d assertions ran, floor is %d\n' $((PASS + FAIL)) "$FLOOR" >&2
   exit 1

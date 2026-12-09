@@ -60,7 +60,7 @@ KK_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 source "$KK_ROOT/scripts/inngest-key-rotate.sh" || { printf '[FAIL SETUP] scripts/inngest-key-rotate.sh could not be sourced (verdict=internal_error)\n' >&2; exit 78; }
 
 # (2) fail-closed type check of every sourced symbol this script depends on, before any Terraform call.
-KK_SYMBOL_FUNCS=(kr_tf kr_init kr_tf_prepare kr_scrub kr_gate_rows kr_gate_targets kr_gate_replaces kr_gate_want kr_refuse kr_ok
+KK_SYMBOL_FUNCS=(kr_tf kr_init kr_tf_prepare kr_dtf_standin kr_scrub kr_gate_rows kr_gate_targets kr_gate_replaces kr_gate_want kr_refuse kr_ok
   kr_inflight_check kr_chk_attempt kr_chk_quiet kr_summary kr_out kr_token_known kr_now kr_sleep kr_post_write_failure)
 KK_SYMBOL_ARRAYS=(KR_GATE_TABLE KR_INFLIGHT_WORKFLOWS KR_VERDICT_TOKENS)
 KK_SYMBOL_SCALARS=(KR_GATE_JQ KR_CHANGED KR_DTF_STANDIN KR_DTF_STANDIN_VERDICT)
@@ -74,7 +74,9 @@ for _kk_s in "${KK_SYMBOL_SCALARS[@]}"; do
   [[ "$(declare -p "$_kk_s" 2>/dev/null)" == "declare -- "* ]] || { printf '[FAIL SETUP] sourced %s is not a scalar (verdict=internal_error)\n' "$_kk_s" >&2; exit 78; }
 done
 # The DOPPLER_TOKEN_TF stand-in refusal (#13626) is SOURCED: kr_tf_prepare refuses the infra-credentials loader's withheld
-# stand-in by name before every read below that uses DOPPLER_TOKEN_TF (kk_copy_state, kk_egress_previous_feed, the clear job).
+# stand-in by name before every read below that uses DOPPLER_TOKEN_TF, and each such read (kk_copy_state,
+# kk_egress_previous_feed) also refuses it locally through the sourced kr_dtf_standin, mirroring inngest-key-rotate.sh's kr_hash,
+# so a future call path that skips kr_tf_prepare still names the stand-in instead of dying on a Doppler 401.
 # Pin the sourced literal here, so a drifted copy fails setup instead of letting the stand-in reach Doppler.
 [[ "$KR_DTF_STANDIN" == 'dp.pt.tierAplaceholderNotARealToken0000000000' ]] \
   || { printf '[FAIL SETUP] the sourced DOPPLER_TOKEN_TF stand-in literal drifted (verdict=internal_error)\n' >&2; exit 78; }
@@ -748,8 +750,10 @@ kk_cmd_guard() {
 # string's hash are all `unknown`. Mirrors the sourced kr_name_state, which is Inngest-specific and is not called.
 # The unknown result carries a fixed-vocabulary cause class (listing_/read_ + timeout|failed|empty), derived from the exit code and
 # the emptiness of the read only; no byte of a Doppler stream or value leaves the function. Each Doppler call is capped.
+# The loader's withheld DOPPLER_TOKEN_TF stand-in is its own class (dtf_standin), refused before any Doppler call.
 kk_copy_state() {
   local names h rc=0
+  kr_dtf_standin && { printf 'unknown:dtf_standin'; return 0; }
   names="$(DOPPLER_TOKEN="${DOPPLER_TOKEN_TF:-}" timeout "$KK_DOPPLER_READ_S" doppler secrets --only-names -p "$1" -c "$2" 2>/dev/null)" || rc=$?
   if [[ "$rc" != 0 ]]; then if [[ "$rc" == 124 || "$rc" == 137 ]]; then printf 'unknown:listing_timeout'; else printf 'unknown:listing_failed'; fi; return 0; fi
   [[ -n "$names" ]] || { printf 'unknown:listing_empty'; return 0; }
@@ -780,6 +784,7 @@ kk_pre_state() {
     esac
     kk_say "pre-state copy ${c}: ${KK_PRE_ST[i]}${cl:+ (cause class ${cl})}"
   done
+  if [[ " $cls " == *" dtf_standin "* ]]; then kr_refuse credential_absent "${KR_DTF_STANDIN_VERDICT} Nothing was written."; return 1; fi
   if [[ "$nu" != 0 ]]; then kr_refuse copy_unreadable "a copy of the key could not be read value-silently (cause class: ${cls}); nothing was written"; return 1; fi
   if [[ "$np" != 0 && "$na" != 0 ]]; then
     KR_SCRUB_CAP=420 kr_refuse partial_absent_state "some copies of the key are present and some absent (an external deletion or an interrupted earlier apply). URGENT, not auto-repaired: do not restart anything. A rotate refuses identically while the copies are mixed: recreate the missing copy in Doppler (or accept the mixed state), then rotate; nothing was written"
@@ -967,6 +972,8 @@ kk_has_post() { local s; for s in "${KK_POST_ST[@]}"; do [[ "$s" == "$1" ]] && r
 # feeds "": there is no old token left to preserve.
 kk_egress_previous_feed() {
   local v rc=0
+  # Before the KK_ABSENT_ALL branch: a refused read must never be fed as "" (the recovery rotate's legitimate empty).
+  if kr_dtf_standin; then kr_refuse credential_absent "${KR_DTF_STANDIN_VERDICT} Nothing was written."; return 1; fi
   v="$(DOPPLER_TOKEN="${DOPPLER_TOKEN_TF:-}" timeout "$KK_DOPPLER_READ_S" doppler secrets get EGRESS_AUDIT_INGEST_TOKEN --plain --raw -p soleur -c prd 2>/dev/null)" || rc=$?
   if [[ "$rc" != 0 ]]; then
     if [[ "$KK_ABSENT_ALL" == true ]]; then export TF_VAR_egress_audit_ingest_token_previous=""; return 0; fi

@@ -10,8 +10,9 @@ description: >-
 # WHY THIS ACTION EXISTS, and why it REPLACES the Doppler install step rather than
 # sitting beside it.
 #
-# `apply-web-platform-infra.yml` is 482 KB against ADR-231's 490,000-byte cap, so the
-# ~7.5 KB of headroom is the whole budget for this change. Every Tier-B job today runs
+# `apply-web-platform-infra.yml` sits close to its own byte ceiling (ADR-231; the live
+# number is APPLY_WEB_PLATFORM_INFRA_CEILING_BYTES in plugins/soleur/test/workflow-file-size.test.ts),
+# so every byte it gains is budget. Every Tier-B job used to run
 # `uses: DopplerHQ/cli-action@…`; swapping that line for this one is byte-neutral per
 # job, where adding a step would not be.
 #
@@ -230,6 +231,12 @@ runs:
         # LC_ALL=C: the name case-folding below (`tr`, `${k^^}`) follows the inherited locale.
         unset TMOUT LANGUAGE
         export LC_ALL=C
+        # (#13623-B) The R2 read token, moved into a shell variable and REMOVED from the environment
+        # here, before ANY child process (mktemp, jq, openssl, doppler) runs, so none of them
+        # inherits it (security review finding 7; row r2i.13). Everything above is a builtin. The
+        # checks on the token run below, with the opt-in inputs.
+        r2_tok="${DP_R2:-}"
+        unset DP_R2
 
         # `soleur-terraform-state-privileged` is declared in
         # apps/web-platform/infra/infra-privileged-environment.tf (legacy account; the same
@@ -334,19 +341,18 @@ runs:
         case "${GITHUB_APP_RUNTIME_OPT_IN:-}" in true|false) ;; *) gar_refuse_input ;; esac
         case "${DOPPLER_TOKEN_TF_OPT_IN:-}" in true|false) ;; *) dtf_refuse_input ;; esac
 
-        # (#13623-B) The R2 read token, held in a shell variable and REMOVED from the environment,
-        # so no later child (the broad download, jq, openssl) inherits it (security review
-        # finding 7). Only the Tier-B arm of an opted-in job can use it; anywhere else -- not opted
-        # in, the legacy arm, the narrow arm, whatever the opt-in -- a non-empty token is wiring
-        # that hands a job a credential it never reads, refused here before any Doppler call and
-        # any $GITHUB_ENV write. The arm is decided by the same two facts the split below reads.
-        r2_tok="${DP_R2:-}"
-        unset DP_R2
+        # (#13623-B) The R2 read token (r2_tok, taken out of the environment at the top of this
+        # body). Only the Tier-B arm of an opted-in job can use it. A non-empty token in a job that
+        # is not opted in, or on the narrow arm whatever the opt-in, is wiring that hands a job a
+        # credential it never reads: refused here before any Doppler call and any $GITHUB_ENV
+        # write. An OPTED-IN job on the legacy arm (DOPPLER_TOKEN_INFRA_PRIVILEGED empty) is not
+        # refused here: its fault is the missing Tier-B token, not this one, and the legacy arm
+        # refuses it as r2_account_tokens_legacy_arm, whose fix names that (review round 2 Q1).
         r2_refuse_unrequested() {
           echo "::error title=infra-privileged::verdict=r2_account_tokens_token_unrequested r2_account_tokens=refused — this job passes doppler-token-r2-account-tokens but cannot use it: the token is read only on the Tier-B arm (doppler-project soleur-infra-privileged with DOPPLER_TOKEN_INFRA_PRIVILEGED present) of a job that set r2-account-tokens: true. Nothing was read or exported. Fix: remove the token input from this job, or opt it in if it manages R2 buckets. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
           exit 1
         }
-        if [[ -n "$r2_tok" ]] && [[ "$R2_ACCOUNT_TOKENS_OPT_IN" != "true" || "$PROJECT" == "soleur-deploy-channel" || -z "${DP_INFRA:-}" ]]; then r2_refuse_unrequested; fi
+        if [[ -n "$r2_tok" ]] && [[ "$R2_ACCOUNT_TOKENS_OPT_IN" != "true" || "$PROJECT" == "soleur-deploy-channel" ]]; then r2_refuse_unrequested; fi
 
         # ---- #8609: the runtime App key's read token, ALWAYS exported ---------
         #
@@ -415,8 +421,8 @@ runs:
         # the real value (input `doppler-token-tf`); every other job, on every arm, ends with this
         # inert stand-in as the LAST $GITHUB_ENV value of both names, so a prd_terraform plant
         # cannot win under --preserve-env. NOT EMPTY on purpose: the provider would read an empty
-        # token as unset rather than as a credential that fails by name, and the env-first scripts
-        # check the `dp.pt.` shape, then refuse this literal by name. The same literal is the
+        # token as unset rather than as a credential that fails by name, and each env-first script
+        # that reads the token refuses this literal by name. The same literal is the
         # infra-validation.yml PR-plan placeholder (row dtf.0 pins the two). It contains the word
         # `placeholder`, so neither a reader nor a secret scanner can take it for a token. Not a
         # secret, so not masked. Runbook: infra-credential-tiers-8209.md, "DOPPLER_TOKEN_TF:
@@ -424,9 +430,29 @@ runs:
         readonly DTF_NAME="DOPPLER_TOKEN_TF"
         readonly DTF_STANDIN='dp.pt.tierAplaceholderNotARealToken0000000000'
         export_pair "$DTF_NAME" "$DTF_STANDIN"
-        dtf_refuse_arm() { # <arm-verdict> <arm-text> — an opt-in on an arm that never delivers it
-          echo "::error title=infra-privileged::verdict=doppler_token_tf_$1 doppler_token_tf=refused — this job set doppler-token-tf: true but ran on the $2, where DOPPLER_TOKEN_TF is never delivered, so Terraform's doppler provider would authenticate with the stand-in and fail later with a 401 that names no cause. Nothing was read. See infra-credential-tiers-8209.md section \"DOPPLER_TOKEN_TF: withheld by default (#13626)\"."
+        # The caller passes the FULL verdict word, so each one is greppable at its call site.
+        dtf_refuse_arm() { # <verdict> <arm-text> — an opt-in on an arm that never delivers it
+          echo "::error title=infra-privileged::verdict=$1 doppler_token_tf=refused — this job set doppler-token-tf: true but ran on the $2, where DOPPLER_TOKEN_TF is never delivered, so Terraform's doppler provider would authenticate with the stand-in and fail later with a 401 that names no cause. Nothing was read. See infra-credential-tiers-8209.md section \"DOPPLER_TOKEN_TF: withheld by default (#13626)\"."
           exit 1
+        }
+
+        # SHAPE FIRST, for every payload this loader downloads (review round 2 SEC2/SEC3): exactly ONE
+        # JSON document, an object, every value a string. jq quotes bad input in its error message,
+        # so a jq call that met a top-level string would print it unmasked before any mask loop ran;
+        # the mask loops mask strings only, so a nested value would be exported unmasked; and the
+        # stream is judged whole (`-s`), so a second document beside a valid object cannot slip past.
+        # jq's stderr is discarded; the callers print a verdict, never the payload.
+        payload_shape_ok() { jq -se 'length == 1 and (.[0] | type == "object" and all(.[]; type == "string"))' >/dev/null 2>&1 <<<"$1"; }
+        # The staleness probe both arms run: DOPPLER_-prefixed keys that are neither CLI config
+        # (META_NAMES) nor a name this loader special-cases (DOPPLER_TOKEN_TF, the App-runtime token,
+        # the two R2 tokens: each is withheld or delivered by its own rule above, never by the generic
+        # export, so naming one as "exported" would contradict its own notice field). Case-folded like
+        # the export loops' `${k^^}` skips. Names only; call it on a payload that passed the shape check.
+        unknown_doppler_keys() { # <payload>
+          printf '%s' "$1" | jq -r --argjson special "$(printf '%s\n' "$DTF_NAME" "$GAR_NAME" "${R2_NAMES[@]}" | jq -Rsc 'split("\n")[:-1]')" "
+            keys[] | select(startswith(\"DOPPLER_\"))
+                   | select(IN(${META_NAMES}) | not)
+                   | select(ascii_upcase | IN(\$special[]) | not)" 2>/dev/null | paste -sd, -
         }
 
         # ---- Arm N: the narrow deploy-channel project (#9294 / ADR-241) --------
@@ -446,7 +472,7 @@ runs:
         if [[ "$PROJECT" == "soleur-deploy-channel" ]]; then
           # (#13626) The narrow arm never delivers DOPPLER_TOKEN_TF (the project does not hold it,
           # and the loop below skips the name): an opted-in job is refused before its read.
-          if [[ "${DOPPLER_TOKEN_TF_OPT_IN}" == "true" ]]; then dtf_refuse_arm deploy_channel_arm "narrow soleur-deploy-channel arm"; fi
+          if [[ "${DOPPLER_TOKEN_TF_OPT_IN}" == "true" ]]; then dtf_refuse_arm doppler_token_tf_deploy_channel_arm "narrow soleur-deploy-channel arm"; fi
           # Broad-mode inputs set alongside the narrow project are not used to LOAD, and not
           # merged: a job that passed doppler-token-infra-privileged must not believe its
           # privileged token served. Remove them from a deploy-channel-only job.
@@ -473,12 +499,15 @@ runs:
             exit 1
           fi
 
+          if ! payload_shape_ok "$payload"; then
+            echo "::error title=infra-privileged::verdict=deploy_channel_read_failed shape=invalid — soleur-deploy-channel/prd did not return one JSON object of string values. Nothing was printed or exported."
+            exit 1
+          fi
+
           # The same staleness probe and the same filter as the broad arm: a name list
           # is a claim about the vendor, so an unknown DOPPLER_-prefixed key says so
           # rather than being exported quietly.
-          unknown="$(printf '%s' "$payload" | jq -r "
-            keys[] | select(startswith(\"DOPPLER_\"))
-                   | select(IN(${META_NAMES}) | not)" | paste -sd, -)"
+          unknown="$(unknown_doppler_keys "$payload")"
           if [[ -n "$unknown" ]]; then
             echo "::notice title=infra-privileged::exporting DOPPLER_-prefixed keys as SECRETS (not CLI config): ${unknown}. If Doppler has added a new CLI configuration variable, add it to META_FILTER in .github/actions/infra-credentials/action.yml."
           fi
@@ -558,7 +587,7 @@ runs:
           }
           if [[ "${R2_ACCOUNT_TOKENS_OPT_IN}" == "true" ]]; then r2_refuse_legacy; fi
           # (#13626) The same for DOPPLER_TOKEN_TF: the legacy arm only ever has the stand-in.
-          if [[ "${DOPPLER_TOKEN_TF_OPT_IN}" == "true" ]]; then emit source "legacy"; emit git_data_root_state_bucket ""; dtf_refuse_arm legacy_arm "legacy Tier-A arm (DOPPLER_TOKEN_INFRA_PRIVILEGED is empty in this job: no Tier-B environment, a run outside main, or the environment secret is missing)"; fi
+          if [[ "${DOPPLER_TOKEN_TF_OPT_IN}" == "true" ]]; then emit source "legacy"; emit git_data_root_state_bucket ""; dtf_refuse_arm doppler_token_tf_legacy_arm "legacy Tier-A arm (DOPPLER_TOKEN_INFRA_PRIVILEGED is empty in this job: no Tier-B environment, a run outside main, or the environment secret is missing)"; fi
           echo "::warning title=infra-privileged::source=legacy verdict=privileged_source_missing r2_account_tokens=withheld doppler_token_tf=withheld — this job read its credentials from Doppler prd_terraform (Tier A). Expected before operator step O3; after O10 it means the Tier-B environment secret is missing and this run is using credentials that no longer exist."
 
           # THE LEGACY ARM SUPPLIES A READ-ONLY HETZNER TOKEN AND NOTHING ELSE (#9927 item 8b).
@@ -646,8 +675,10 @@ runs:
 
         # ---- Arm 2: Tier B ---------------------------------------------------
         #
-        # The two opt-ins, read ONCE each, so every R2 and DOPPLER_TOKEN_TF decision below reads
-        # the same fact (and a one-line inversion is one line).
+        # The two opt-ins as booleans for the Tier-B decisions below (the isolated R2 read, the R2
+        # delivery and the DOPPLER_TOKEN_TF delivery). The checks ABOVE the arm split still read the
+        # raw inputs (token_unrequested, the narrow and legacy refusals); all of them are exactly
+        # true or false by then, so the two spellings cannot disagree.
         if [[ "${R2_ACCOUNT_TOKENS_OPT_IN}" == "true" ]]; then r2_opted=true; else r2_opted=false; fi
         if [[ "${DOPPLER_TOKEN_TF_OPT_IN}" == "true" ]]; then dtf_opted=true; else dtf_opted=false; fi
         #
@@ -666,6 +697,11 @@ runs:
           # explicit -p/-c is what turns a mis-bound token into this message instead of
           # a silent read of the wrong config.
           echo "::error title=infra-privileged::verdict=privileged_read_failed rc=${rc} — DOPPLER_TOKEN_INFRA_PRIVILEGED could not read soleur-infra-privileged/prd. The token is bound to a project and config; a mismatch fails closed here rather than serving another config."
+          exit 1
+        fi
+        # Before ANY jq call on the payload (review round 2 SEC3; see payload_shape_ok).
+        if ! payload_shape_ok "$payload"; then
+          echo "::error title=infra-privileged::verdict=privileged_read_failed shape=invalid — soleur-infra-privileged/prd did not return one JSON object of string values. Nothing was printed or exported."
           exit 1
         fi
 
@@ -716,9 +752,9 @@ runs:
         # ever adds a config variable this filter does not know, SAY SO rather than
         # silently exporting it. A warning is the right level — the greedy alternative
         # broke production, this one at worst repoints a later `doppler run`, loudly.
-        unknown="$(printf '%s' "$payload" | jq -r "
-          keys[] | select(startswith(\"DOPPLER_\"))
-                 | select(IN(${META_NAMES}) | not)" | paste -sd, -)"
+        # The probe runs only on a payload that passed the shape check (payload_shape_ok, defined
+        # above the arm split), so its jq cannot meet, and print, a non-object.
+        unknown="$(unknown_doppler_keys "$payload")"
         if [[ -n "$unknown" ]]; then
           echo "::notice title=infra-privileged::exporting DOPPLER_-prefixed keys as SECRETS (not CLI config): ${unknown}. If Doppler has added a new CLI configuration variable, add it to META_FILTER in .github/actions/infra-credentials/action.yml."
         fi
@@ -744,9 +780,12 @@ runs:
             exit 1
           }
           # stderr goes to a file, never the log: a Doppler auth error can quote the token prefix.
-          # It is never read or echoed, and the EXIT trap removes it when the step ends, so no later
-          # step, third-party action or `if: always()` step can read it (security review finding 7).
-          r2_err_file="${RUNNER_TEMP:?}/r2-account-tokens-download.err"
+          # Its CONTENTS are never echoed (only matched against fixed substrings for cause=, below),
+          # and the EXIT trap removes it when the step ends, so no later step, third-party action or
+          # `if: always()` step can read it (security review finding 7). A fresh mktemp name, never
+          # a fixed one, so a link an earlier step planted cannot redirect the stream (SEC5).
+          r2_err_file="$(mktemp "${RUNNER_TEMP:?}/r2-err.XXXXXX")" \
+            || { echo "::error title=infra-privileged::verdict=r2_account_tokens_read_failed r2_account_tokens=refused cause=unknown — could not create the stderr file under RUNNER_TEMP, so soleur-r2-account-tokens/prd was not read. Nothing was delivered. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."; emit source "tier_b"; emit git_data_root_state_bucket ""; exit 1; }
           trap 'rm -rf -- "$loader_home"; rm -f -- "$r2_err_file"' EXIT
           # The explicit -p/-c pair is the ADR-168 property: a token bound to another project or
           # config fails loudly here instead of serving it. --no-fallback: no on-disk copy.
@@ -755,15 +794,34 @@ runs:
           rc=0
           r2_payload="$(r2_download)" || rc=$?
           if [[ "$rc" -ne 0 || -z "$r2_payload" ]]; then
-            echo "::error title=infra-privileged::verdict=r2_account_tokens_read_failed r2_account_tokens=refused rc=${rc} — DOPPLER_TOKEN_R2_ACCOUNT_TOKENS could not read soleur-r2-account-tokens/prd: the token is revoked, or bound to another project or config. Nothing was delivered. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
+            # cause= is MEASURED, from a closed set (observability review P2): the CLI exits 1 for an
+            # auth refusal and for an outage alike, and only its stderr tells them apart. The file is
+            # matched against FIXED substrings and its contents are never printed. Auth is tried
+            # first: an auth error is the one that needs a new token.
+            if [[ "$rc" -eq 0 ]]; then
+              r2_cause=empty
+            elif grep -qiF -e 'Invalid Auth token' -e 'Unauthorized' -e '403' -e '401' -- "$r2_err_file" 2>/dev/null; then
+              r2_cause=auth
+            elif grep -qiF -e 'dial tcp' -e 'no such host' -e 'timeout' -e 'refused' -e '503' -e '502' -- "$r2_err_file" 2>/dev/null; then
+              r2_cause=network
+            else
+              r2_cause=unknown
+            fi
+            # One static line per cause, so no annotation expands anything but the download rc.
+            case "$r2_cause" in
+              auth) echo "::error title=infra-privileged::verdict=r2_account_tokens_read_failed r2_account_tokens=refused rc=${rc} cause=auth — Doppler rejected DOPPLER_TOKEN_R2_ACCOUNT_TOKENS reading soleur-r2-account-tokens/prd: the token is revoked or mistyped, or bound to another project or config. Nothing was delivered. Fix: re-mint the read token gha-r2-account-tokens for soleur-r2-account-tokens/prd and update the environment secret. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"." ;;
+              network) echo "::error title=infra-privileged::verdict=r2_account_tokens_read_failed r2_account_tokens=refused rc=${rc} cause=network — the read of soleur-r2-account-tokens/prd did not reach Doppler (network error, timeout or a Doppler 5xx); the token itself was not judged. Nothing was delivered. Fix: re-run the job once before re-minting anything; if it repeats, check Doppler's status. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"." ;;
+              empty) echo "::error title=infra-privileged::verdict=r2_account_tokens_read_failed r2_account_tokens=refused rc=${rc} cause=empty — the read of soleur-r2-account-tokens/prd exited 0 with an empty payload. Nothing was delivered. Fix: re-run the job once; if it repeats, check that the project's prd config exists and holds CF_API_TOKEN_R2_SOLEUR and CF_API_TOKEN_R2. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"." ;;
+              *) echo "::error title=infra-privileged::verdict=r2_account_tokens_read_failed r2_account_tokens=refused rc=${rc} cause=unknown — the read of soleur-r2-account-tokens/prd failed with an error this loader does not classify; causes include a revoked or misbound token and Doppler being unreachable. Nothing was delivered. Fix: re-run the job once; if it repeats, re-mint the read token gha-r2-account-tokens. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"." ;;
+            esac
             emit source "tier_b"; emit git_data_root_state_bucket ""
             exit 1
           fi
           # SHAPE FIRST (security review finding 2), before any jq call that could echo the input:
-          # jq quotes bad input in its error message, so a top-level string would print unmasked,
-          # and a nested-object value would slip past the string-only mask loop. Every jq call on
-          # the payload before the mask discards its stderr.
-          if ! jq -e 'type == "object" and all(.[]; type == "string")' >/dev/null 2>&1 <<<"$r2_payload"; then
+          # payload_shape_ok (above the arm split) judges the whole stream, so a second document
+          # beside a valid object is refused too (review round 2 SEC2). Every jq call on the payload
+          # before the mask discards its stderr.
+          if ! payload_shape_ok "$r2_payload"; then
             echo "::error title=infra-privileged::verdict=r2_account_tokens_read_failed r2_account_tokens=refused shape=invalid — soleur-r2-account-tokens/prd did not return a JSON object of string values. Nothing was printed or delivered. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
             emit source "tier_b"; emit git_data_root_state_bucket ""
             exit 1

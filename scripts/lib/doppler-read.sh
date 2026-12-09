@@ -28,7 +28,10 @@
 #                                  authoritative CF_API_TOKEN_R2* copies,
 #                                  #13623-B), soleur-infra-privileged/prd, then
 #                                  soleur/prd_terraform; then runs terraform from
-#                                  the web-platform root.
+#                                  the web-platform root. Refuses first (names
+#                                  only, no value read) unless the R2 project
+#                                  holds exactly CF_API_TOKEN_R2 and
+#                                  CF_API_TOKEN_R2_SOLEUR besides DOPPLER_*.
 #   bs   <command> [args...]         run <command> with BETTERSTACK_QUERY_{HOST,
 #                                  USERNAME,PASSWORD} injected from soleur/
 #                                  prd_terraform via targeted gets for the names
@@ -39,6 +42,9 @@
 #                                  run <command> with the full <project>/<config>
 #                                  secret set in env — the generic bulk-read
 #                                  form, for steps whose target needs prd env.
+#                                  Refuses soleur-infra-privileged and
+#                                  soleur-r2-account-tokens (no --preserve-env,
+#                                  so it would replace the loader's stand-in).
 set -u -o pipefail
 case "$-" in
   *x*) printf '[FATAL] refusing to run under xtrace: this script handles live credentials and -x would print them (see #7797)\n' >&2; exit 78 ;;
@@ -123,6 +129,25 @@ case "$_mode" in
     # uses an exported TF_VAR_egress_audit_ingest_token_previous shadow as part of its
     # rotation contract.
     while IFS= read -r _tfv; do unset "$_tfv"; done < <(compgen -v TF_VAR_)
+    # The R2 layer's name set, NAMES ONLY, before any value is read. Under --preserve-env
+    # nesting a name ABSENT from soleur-r2-account-tokens/prd falls through to the broad
+    # soleur-infra-privileged copy, and any EXTRA name there shadows the same name in the
+    # inner layers — both silently. The CI loader refuses both (r2_account_tokens_absent,
+    # r2_account_tokens_unexpected_keys); this operator lever mirrors it: the set, minus
+    # Doppler's DOPPLER_* metadata, must be exactly the two R2 tokens. Names are sanitised
+    # like the loader's key list; no value is ever fetched here.
+    command -v jq >/dev/null 2>&1 || {
+      printf 'doppler-read.sh: tfapply refused: jq is required for the soleur-r2-account-tokens/prd names check\n' >&2; exit 1; }
+    _r2_json="$(doppler secrets --only-names --json -p soleur-r2-account-tokens -c prd 2>/dev/null)" || {
+      printf 'doppler-read.sh: tfapply refused (r2_names_unreadable): could not list the names in soleur-r2-account-tokens/prd\n' >&2; exit 1; }
+    _r2_names="$(printf '%s' "$_r2_json" | jq -r 'if type == "object" then keys[] else error("shape") end' 2>/dev/null)" || {
+      printf 'doppler-read.sh: tfapply refused (r2_names_unreadable): soleur-r2-account-tokens/prd names list is not a JSON object\n' >&2; exit 1; }
+    _r2_names="$(printf '%s\n' "$_r2_names" | grep -v -e '^DOPPLER_' -e '^$' | tr -c 'A-Za-z0-9_\n' '?' | LC_ALL=C sort)"
+    if [ "$_r2_names" != "$(printf 'CF_API_TOKEN_R2\nCF_API_TOKEN_R2_SOLEUR')" ]; then
+      printf 'doppler-read.sh: tfapply refused (r2_names_mismatch): soleur-r2-account-tokens/prd must hold exactly CF_API_TOKEN_R2 and CF_API_TOKEN_R2_SOLEUR (plus DOPPLER_* metadata); it holds: %s. A missing name would fall through to the broad soleur-infra-privileged copy and an extra one would shadow the inner layers. Fix: copy the missing token(s) in (owner step R2-O3) or delete the extra name(s). Nothing was read or run.\n' \
+        "$(printf '%s' "$_r2_names" | paste -sd, - | sed 's/^$/<none>/')" >&2
+      exit 1
+    fi
     TF_VAR_app_domain_base="$(bash "$_libd/../derive-app-domain-base.sh")" || {
       printf 'doppler-read.sh: app-domain-base derivation failed\n' >&2; exit 1; }
     export TF_VAR_app_domain_base
@@ -165,6 +190,15 @@ case "$_mode" in
   run)
     shift
     _p="$1"; _c="$2"; shift 2
+    # run carries no --preserve-env (so canonical prd values beat stale caller ones). Pointed
+    # at a project holding DOPPLER_TOKEN_TF or the R2 account tokens, that same property
+    # would REPLACE the infra-credentials loader's withheld stand-in with the real token in a
+    # job that never opted in (#13626 review). No caller uses these projects here; refuse them.
+    case "$_p" in
+      soleur-infra-privileged|soleur-r2-account-tokens)
+        printf 'doppler-read.sh: run refused (privileged_project): %s holds Tier-B tokens (DOPPLER_TOKEN_TF / the R2 account tokens) and run has no --preserve-env, so it would replace the loader'"'"'s withheld stand-in. Use the infra-credentials loader opt-in (doppler-token-tf / r2-account-tokens) or the tfapply mode instead.\n' "$_p" >&2
+        exit 2 ;;
+    esac
     exec doppler run -p "$_p" -c "$_c" -- "$@"
     ;;
 esac

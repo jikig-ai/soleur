@@ -253,7 +253,7 @@ mc_run() {
   # dp.pt. shape on purpose, so it is refused by name here, before any use, rather than dying on an opaque Doppler 401.
   if [[ "$MC_DT" == 'dp.pt.tierAplaceholderNotARealToken0000000000' ]]; then
     MC_DT=""
-    mc_refuse no_provider_token "DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf; nothing was written"
+    mc_refuse no_provider_token "DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf; nothing was written. Fix: add \`doppler-token-tf: true\` to this job's infra-credentials step."
     return 1
   fi
   mc_mask "$MC_DT"

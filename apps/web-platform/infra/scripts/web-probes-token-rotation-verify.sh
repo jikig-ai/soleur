@@ -30,7 +30,7 @@
 # environment, else soleur-infra-privileged/prd, else the pre-#8209-O10 fallback
 # soleur/prd_terraform; the verdict line names which source answered. An environment value equal to
 # the infra-credentials loader's withheld stand-in (a job that did not opt in to doppler-token-tf,
-# #13626) is refused by name as inconclusive (fetch rc 92) before any use: it has the service-token
+# #13626) is refused by name as inconclusive (REFUSED=standin, not a curl exit code) before any use: it has the service-token
 # shape on purpose, so without the by-name check it would reach curl and die on an opaque 401, and it
 # never falls through to the Doppler reads. RESIDUAL: until #8209 O11,
 # soleur/prd_terraform is writable by DOPPLER_TOKEN_WRITE (ADR-241 D6), so a value planted there
@@ -88,7 +88,11 @@ done
 BODY_FILE="$(mktemp -t wptr-verify.XXXXXXXX)" || { printf 'cannot create a scratch file\n' >&2; exit 2; }
 trap 'rm -f "$BODY_FILE"' EXIT INT TERM HUP
 
+# FETCH_RC is curl's own exit code ONLY. A refusal this script makes before curl runs is carried in
+# REFUSED instead: curl's exit codes include 90/91/92 (92 = HTTP/2 framing-layer stream error), so a
+# shared variable would report a real curl failure as one of these refusals (#13626 review).
 FETCH_RC=0
+REFUSED=""
 HTTP="000"
 SRC="none"
 unset T
@@ -100,22 +104,22 @@ unset DOPPLER_TOKEN_TF
 DTF_STANDIN='dp.pt.tierAplaceholderNotARealToken0000000000'
 if [[ "$T" == "$DTF_STANDIN" ]]; then
   T=""
-  FETCH_RC=92 # the job did not opt in to doppler-token-tf
+  REFUSED=standin # the job did not opt in to doppler-token-tf
 fi
-if [[ "$FETCH_RC" == 0 && -z "$T" ]]; then
+if [[ -z "$REFUSED" && -z "$T" ]]; then
   T="$(doppler secrets get DOPPLER_TOKEN_TF --project soleur-infra-privileged --config prd --plain --timeout 10s 2>/dev/null)" || T=""
   [[ -n "$T" ]] && SRC="soleur-infra-privileged/prd"
 fi
-if [[ "$FETCH_RC" == 0 && -z "$T" ]]; then
+if [[ -z "$REFUSED" && -z "$T" ]]; then
   T="$(doppler secrets get DOPPLER_TOKEN_TF --project soleur --config prd_terraform --plain --timeout 10s 2>/dev/null)" || T=""
   [[ -n "$T" ]] && SRC="soleur/prd_terraform"
 fi
-if [[ "$FETCH_RC" != 0 ]]; then
+if [[ -n "$REFUSED" ]]; then
   : # refused above; the verdict names the reason
 elif [[ -z "$T" ]]; then
-  FETCH_RC=90 # no credential resolved
+  REFUSED=no_credential
 elif [[ ! "$T" =~ ^[A-Za-z0-9._-]+$ ]]; then
-  FETCH_RC=91 # the value would not survive curl config quoting; refuse rather than inject
+  REFUSED=bad_alphabet # the value would not survive curl config quoting; refuse rather than inject
 else
   HTTP="$(curl --disable --noproxy '*' -sS --fail --max-time 10 --proto '=https' \
     -K <(printf 'header = "Authorization: Bearer %s"\n' "$T") \
@@ -124,18 +128,19 @@ else
 fi
 unset T
 
-python3 - "$BODY_FILE" "$FETCH_RC" "$HTTP" "$SRC" "$RETIRED_SLUG" "$RETIRED_NAME" "$NAME_PREFIX" "$NOT_BEFORE" "$CONFIG" <<'PY'
+python3 - "$BODY_FILE" "$FETCH_RC" "$HTTP" "$SRC" "$RETIRED_SLUG" "$RETIRED_NAME" "$NAME_PREFIX" "$NOT_BEFORE" "$CONFIG" "$REFUSED" <<'PY'
 import json
 import re
 import sys
 from datetime import datetime
 
-body_path, fetch_rc, http, src, retired, retired_name, prefix, not_before, config = sys.argv[1:10]
+body_path, fetch_rc, http, src, retired, retired_name, prefix, not_before, config, refused = sys.argv[1:11]
 SAFE = re.compile(r"[^A-Za-z0-9._:+/-]")
 STAMP = re.compile(r"(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2})(\.\d+)?(Z|[+-]\d{2}:\d{2})")
-FETCH_REASONS = {"90": "no DOPPLER_TOKEN_TF resolved (env, soleur-infra-privileged/prd, soleur/prd_terraform)",
-                 "91": "DOPPLER_TOKEN_TF has characters outside the service-token alphabet",
-                 "92": "DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf"}
+REFUSALS = {"no_credential": "no DOPPLER_TOKEN_TF resolved (env, soleur-infra-privileged/prd, soleur/prd_terraform)",
+            "bad_alphabet": "DOPPLER_TOKEN_TF has characters outside the service-token alphabet",
+            "standin": "DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf. "
+                       "Fix: add `doppler-token-tf: true` to this job's infra-credentials step."}
 VERDICTS = {
     "rotated": ("ROTATED", 0),
     "stale": ("STALE", 1),
@@ -167,8 +172,11 @@ def unique_keys(pairs):
 
 
 def decide():
+    if refused:
+        why = REFUSALS.get(refused, f"refused={clean(refused)}")
+        return "unavailable", f"could not read the token listing ({why}); inconclusive"
     if fetch_rc != "0":
-        why = FETCH_REASONS.get(fetch_rc, f"fetch rc={clean(fetch_rc)} http={clean(http)}")
+        why = f"fetch rc={clean(fetch_rc)} http={clean(http)}"
         return "unavailable", f"could not read the token listing ({why}); inconclusive"
     try:
         with open(body_path, encoding="utf-8") as fh:
