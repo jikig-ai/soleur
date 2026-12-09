@@ -825,15 +825,19 @@ COMMIT_LIST=$(git -C "$WORK_DIR" log "origin/${CURRENT_BRANCH}..HEAD" --oneline 
 emit_incident "wg-ship-push-before-merge" deny \
   "Before \`gh pr merge\`, all local commits MUST be" "$CMD"
 
+# A refused command carrying `--disable-auto` learns that a bare disarm passes (r13707 P1).
+HINT="$(merge_disarm_hint "$CMD" 2>/dev/null || true)"
+
 jq -n \
   --arg n "$UNPUSHED_COUNT" \
   --arg branch "$CURRENT_BRANCH" \
   --arg commits "$COMMIT_LIST" \
+  --arg h "$HINT" \
   '{
     hookSpecificOutput: {
       hookEventName: "PreToolUse",
       permissionDecision: "deny",
-      permissionDecisionReason: ("BLOCKED: " + $n + " local commit(s) not pushed to origin/" + $branch + ". Run the ship Phase 6 secret scan first (bash \"${CLAUDE_PLUGIN_ROOT}/skills/ship/scripts/prepush-secret-scan.sh\", Bash timeout 400000; exit 0 or 43 continue, anything else STOP), then `git push`, before queuing auto-merge.\n\nUnpushed commits:\n" + $commits)
+      permissionDecisionReason: ("BLOCKED: " + $n + " local commit(s) not pushed to origin/" + $branch + ". Run the ship Phase 6 secret scan first (bash \"${CLAUDE_PLUGIN_ROOT}/skills/ship/scripts/prepush-secret-scan.sh\", Bash timeout 400000; exit 0 or 43 continue, anything else STOP), then `git push`, before queuing auto-merge." + $h + "\n\nUnpushed commits:\n" + $commits)
     }
   }'
 exit 0

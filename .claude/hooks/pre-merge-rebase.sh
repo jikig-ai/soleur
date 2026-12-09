@@ -681,11 +681,13 @@ if [[ "$(git -C "$WORK_DIR" rev-parse --is-inside-work-tree 2>/dev/null)" == "tr
      ! git -C "$WORK_DIR" diff --cached --quiet 2>/dev/null; then
     emit_incident "hr-when-a-command-exits-non-zero-or-prints" deny \
       "When a command exits non-zero or prints a warning" "$CMD"
-    jq -n '{
+    # A refused command carrying `--disable-auto` learns that a bare disarm passes (r13707 P1).
+    hint="$(merge_disarm_hint "$CMD" 2>/dev/null || true)"
+    jq -n --arg h "$hint" '{
       hookSpecificOutput: {
         hookEventName: "PreToolUse",
         permissionDecision: "deny",
-        permissionDecisionReason: "BLOCKED: Uncommitted changes detected. Commit before merging."
+        permissionDecisionReason: ("BLOCKED: Uncommitted changes detected. Commit before merging." + $h)
       }
     }'
     exit 0

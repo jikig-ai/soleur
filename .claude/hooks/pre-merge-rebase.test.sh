@@ -2939,6 +2939,48 @@ gh pr merge 4242 --disable-auto" \
   _verdict "T-D2 helper judges a 1 MB command inside 10 s (refused)" "$([[ $rc -eq 1 ]] && echo 1 || echo 0)" "rc=$rc (124 = timed out)"
 }
 
+# --- T-D3: a refused command carrying `--disable-auto` names the bare disarm (r13707 proposal P1) ---------
+# An agent whose disarm was refused (piped into grep, chained, `$PR`) read "Commit before merging" as "a
+# disarm needs a clean tree", committed, and pushed with auto-merge still armed. The deny now ends with the
+# sentence from lib/incidents.sh merge_disarm_hint (one source, so this suite pins the WHOLE sentence). The
+# T-D1 work2 shape: reviewed branch + dirty tracked file, so the review-evidence deny cannot mask this one.
+# Rows: (a) a piped disarm -> deny + sentence; (b) `--squash --auto` -> deny, no sentence (a hint keyed on
+# `-auto` would fire here); (c') `$PR` disarm -> deny + sentence (merge_disarm_only refuses any `$`).
+# The bare disarm staying allowed is T-D1's work2 row.
+T_D3_HINT=' A disarm passes this gate only as a command of its own: `gh pr merge <N> --disable-auto` (optionally `-R owner/repo`, `>/dev/null`, `2>&1`). No pipe, no quotes, no other command on the line. Run that alone first; do not commit or push to get past this.'
+t_d3_disarm_hint() {
+  local cmd want tmp work inc out rc reason
+  # shellcheck disable=SC2016  # rows are literal command text, never expanded here
+  for cmd in "gh pr merge 7 --disable-auto 2>&1 | grep -v x" \
+             "gh pr merge 7 --squash --auto" \
+             'gh pr merge $PR --disable-auto'; do
+    want=1; [[ "$cmd" == *"--squash --auto" ]] && want=0
+    tmp=$(mktemp -d); work="$tmp/work"; inc="$tmp/inc"; rc=0
+    mkdir -p "$work" "$inc"
+    init_git_repo "$work"
+    echo "initial" > "$work/file.txt"
+    git -C "$work" add file.txt
+    git -C "$work" commit -q -m "init"
+    attach_origin "$work" "$tmp/origin.git"
+    git -C "$work" checkout -q -b feat-dirty
+    seed_review_evidence "$work"
+    echo "dirty" > "$work/file.txt"
+    out=$(make_payload "$work" "$cmd" | INCIDENTS_REPO_ROOT="$inc" "$HOOK" 2>/dev/null) || rc=$?
+    assert_deny "T-D3 refused on a dirty tree [$cmd]" "$inc" "$out" "$rc" "hr-when-a-command-exits-non-zero-or-prints"
+    reason=$(jq -r '.hookSpecificOutput.permissionDecisionReason // ""' <<<"$out" 2>/dev/null || true)
+    if [[ "$want" == 1 ]]; then
+      _verdict "T-D3 reason is the uncommitted deny + the full disarm sentence [$cmd]" \
+        "$([[ "$reason" == "BLOCKED: Uncommitted changes detected. Commit before merging.${T_D3_HINT}" ]] && echo 1 || echo 0)" \
+        "reason=$reason"
+    else
+      _verdict "T-D3 reason carries no disarm sentence [$cmd]" \
+        "$([[ "$reason" == *"Uncommitted changes detected"* && "$reason" != *"as a command of its own"* ]] && echo 1 || echo 0)" \
+        "reason=$reason"
+    fi
+    rm -rf "$tmp"
+  done
+}
+
 # --- Instrument self-test: _verdict must move PASS on 1 and FAIL on 0 -----------
 # Reported with printf + exit, never through the helpers under test (ADR-193).
 _verdict_selftest() {
@@ -3057,7 +3099,8 @@ for _case in \
   t_h1_help_forms_pass_through \
   t_h2_mixed_and_quoted_still_run \
   t_d1_disarm_passes_through \
-  t_d2_disarm_lookalikes_still_run; do
+  t_d2_disarm_lookalikes_still_run \
+  t_d3_disarm_hint; do
   "$_case"
   CASES=$((CASES + 1))
   _CASES_RUN+=("$_case")
@@ -3077,7 +3120,7 @@ echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL CASES=$CASES"
 # Anti-vacuity floor (ADR-193): the bound is a literal directly above its `if`,
 # and the report is printf + exit, not a helper the floor exists to backstop.
-EXPECTED_CASES=83
+EXPECTED_CASES=84
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: anti-vacuity: %d case(s) executed, floor is %d. The suite ran but did not assert what it claims to.\n' \
     "$CASES" "$EXPECTED_CASES" >&2

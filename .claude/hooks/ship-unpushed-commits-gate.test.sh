@@ -638,6 +638,45 @@ t17_disarm_lookalikes_deny() {
   done
 }
 
+# --- T17b: a refused command carrying `--disable-auto` names the bare disarm (r13707 proposal P1) --------
+# "before queuing auto-merge" read as "a disarm needs a pushed branch", so an agent pushed with auto-merge
+# armed. The sentence comes from lib/incidents.sh merge_disarm_hint and sits between the base reason and
+# the `Unpushed commits:` list; the WHOLE sentence is pinned so a hook that drops the call is caught.
+# Rows: (a) piped disarm -> deny + sentence; (b) `--squash --auto` -> deny, no sentence; (c') `$PR`
+# disarm -> deny + sentence. The bare disarm staying allowed is T16.
+T17B_HINT=' A disarm passes this gate only as a command of its own: `gh pr merge <N> --disable-auto` (optionally `-R owner/repo`, `>/dev/null`, `2>&1`). No pipe, no quotes, no other command on the line. Run that alone first; do not commit or push to get past this.'
+t17b_disarm_hint() {
+  local cmd want tmp work incidents out exit_code reason
+  # shellcheck disable=SC2016  # command rows are literal inputs, never expanded here
+  for cmd in "gh pr merge 7 --disable-auto 2>&1 | grep -v x" \
+             "gh pr merge 7 --squash --auto" \
+             'gh pr merge $PR --disable-auto'; do
+    want=1; [[ "$cmd" == *"--squash --auto" ]] && want=0
+    exit_code=0
+    tmp=$(mktemp -d -p "$SUITE_TMP")
+    read -r work incidents < <(_t16_unpushed_fixture "$tmp" "feat-disarm-hint")
+    out=$(printf '%s' "$(make_payload "$work" "$cmd")" | INCIDENTS_REPO_ROOT="$incidents" "$HOOK" 2>/dev/null) || exit_code=$?
+    assert_deny "T17b refused with an unpushed commit [$cmd]" "$incidents" "$out" "$exit_code"
+    reason=$(jq -r '.hookSpecificOutput.permissionDecisionReason // ""' <<<"$out" 2>/dev/null || true)
+    if [[ "$want" == 1 ]]; then
+      if [[ "$reason" == *"before queuing auto-merge.${T17B_HINT}"$'\n\nUnpushed commits:\n'* \
+            && "$reason" == *"local commit(s) not pushed"* ]]; then
+        echo "PASS: T17b reason carries the full disarm sentence before the commit list [$cmd]"; PASS=$((PASS + 1))
+      else
+        echo "FAIL: T17b reason lacks the full disarm sentence [$cmd]: $reason"; FAIL=$((FAIL + 1))
+      fi
+    else
+      if [[ "$reason" == *"local commit(s) not pushed"* && "$reason" != *"as a command of its own"* ]]; then
+        echo "PASS: T17b reason carries no disarm sentence [$cmd]"; PASS=$((PASS + 1))
+      else
+        echo "FAIL: T17b reason carries the disarm sentence or lost its base text [$cmd]: $reason"; FAIL=$((FAIL + 1))
+      fi
+    fi
+    TOTAL=$((TOTAL + 1))
+    rm -rf "$tmp"
+  done
+}
+
 # --- T20: orchestrated-child out-of-scope diff → DENY --------------------
 t20_orchestrated_scope_deny() {
   local tmp; tmp=$(mktemp -d -p "$SUITE_TMP")
@@ -1440,6 +1479,7 @@ for _case in t1_unpushed_commits_deny \
              t15_commit_body_fp_pass \
              t16_disarm_with_unpushed_pass \
              t17_disarm_lookalikes_deny \
+             t17b_disarm_hint \
              t18_orchestrated_missing_metadata_deny \
              t19_orchestrated_wrong_base_deny \
              t20_orchestrated_scope_deny \
@@ -1474,7 +1514,7 @@ for _case in t1_unpushed_commits_deny \
   "$_case"
   CASES=$((CASES + 1))
 done
-EXPECTED_CASES=49
+EXPECTED_CASES=50
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: ran %s cases, expected at least %s\n' "$CASES" "$EXPECTED_CASES" >&2
   exit 1
