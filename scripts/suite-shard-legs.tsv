@@ -68,6 +68,9 @@
 .claude/hooks/skill-invocation-logger.test.sh	8
 .claude/hooks/skill-security-scan-write.test.sh	7
 .claude/hooks/stub-argv-fidelity.test.sh	11
+actions/cf-tunnel-ssh-bridge/bridge-run-bodies	12
+actions/cf-tunnel-ssh-bridge/teardown	12
+actions/cf-tunnel-ssh-bridge/write-ssh-config	10
 apps/cla-evidence/scripts/_cf-admin-token.test.sh	8
 apps/cla-evidence/scripts/_r2-endpoint.test.sh	8
 apps/cla-evidence/scripts/_r2-sigv4-curl.test.sh	1
@@ -174,6 +177,7 @@ plugins/soleur/skills/mastra/test/privacy-check.test.sh	10
 plugins/soleur/skills/nextjs-react/test/detect-nextjs-react.test.sh	7
 plugins/soleur/skills/provision-hetzner/test/provision-hetzner-characterization.test.sh	1
 plugins/soleur/skills/registry-breakglass-mirror/test/mirror-ghcr-to-zot.test.sh	4
+plugins/soleur/skills/review/test/ci-red-reduced-eligible.test.sh	2
 plugins/soleur/skills/review/test/emit-review-trailer.test.sh	11
 plugins/soleur/skills/review/test/ensure-semgrep.test.sh	11
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	12
@@ -311,13 +315,16 @@ plugins/soleur/test/operator-stage-approval-hook.test.sh	7
 plugins/soleur/test/pencil-adapter-auth-hard-fail.test.sh	7
 plugins/soleur/test/pencil-post-save-gate.test.sh	4
 plugins/soleur/test/pencil-setup-skill-cli-form.test.sh	6
+plugins/soleur/test/playwright-host-runner-pin.test.sh	2
 plugins/soleur/test/plugin-version.test.sh	10
 plugins/soleur/test/postmerge-inngest-family.test.sh	2
+plugins/soleur/test/pqc-provider-probe.test.sh	2
 plugins/soleur/test/pr-fanout-ledger.test.sh	2
 plugins/soleur/test/pr-overlap-preflight.test.sh	5
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	7
 plugins/soleur/test/proc.test.sh	10
 plugins/soleur/test/ralph-loop.test.sh	10
+plugins/soleur/test/ready-ratchet-lane-fence.test.sh	2
 plugins/soleur/test/real-sdk-ask-probe-workflow.test.sh	7
 plugins/soleur/test/redact-class-parity.test.sh	6
 plugins/soleur/test/regenerate-shard-manifest.test.sh	11
@@ -365,6 +372,7 @@ plugins/soleur/test/terraform-drift-tunnel-zone-authority.test.sh	11
 plugins/soleur/test/test-pyramid-fixtures.test.sh	12
 plugins/soleur/test/ticket-triage-clauses.test.sh	5
 plugins/soleur/test/token-drift-workflow-causes.test.sh	6
+plugins/soleur/test/token-sweep-registry.test.sh	10
 plugins/soleur/test/unkept-promise-hook.test.sh	4
 plugins/soleur/test/ux-design-lead-open-document-snapshot-guard.test.sh	2
 plugins/soleur/test/ux-design-lead-output-path-guard.test.sh	6
@@ -414,6 +422,7 @@ scripts/betterstack-emitter-read-live	1
 scripts/betterstack-incident-mirror	1
 scripts/betterstack-ingest-parity	11
 scripts/board/set-board-status	12
+scripts/capture-bastion-host-key	12
 scripts/capture-web-1-host-key	6
 scripts/capture-web-2-host-key	6
 scripts/cf-lb-predispatch-audit-check	2
@@ -479,6 +488,7 @@ scripts/followthroughs/inngest-provision-rehearsal-capture	8
 scripts/followthroughs/kb-semantic-oom-soak-13311	2
 scripts/followthroughs/main-health-monitor-mutations-12626	2
 scripts/followthroughs/mq-lever-e-verdict-12269	10
+scripts/followthroughs/orphan-sweep-reap-13388	12
 scripts/followthroughs/parked-green-synthesis-11362	9
 scripts/followthroughs/placement-decision-forward-9137	2
 scripts/followthroughs/post-deploy-incident-soak	9
@@ -538,6 +548,7 @@ scripts/lib/git-data-store-dirty-scan.test.sh	9
 scripts/lib/git-data-wipe-runs.test.sh	1
 scripts/lib/incidents-roots.test.sh	10
 scripts/lib/inngest-probe-row.test.sh	9
+scripts/lib/jump-holder.test.sh	10
 scripts/lib/legal-base-ref.test.sh	7
 scripts/lib/legal-normalise-property.test.sh	1
 scripts/lib/legal-normalise.test.sh	6
@@ -618,6 +629,7 @@ scripts/lint-workflow-local-action-checkout-live	7
 scripts/lint-workflow-run-body-syntax	7
 scripts/lint-workflow-step-env-refs	7
 scripts/lint-workflow-step-env-refs-live	6
+scripts/live-verify-runner-pin-13706	2
 scripts/machinery-drain-actor-gate-13122	9
 scripts/marketplace-drift-check	12
 scripts/marketplace-manifest-validate	6
@@ -767,6 +779,7 @@ tests/scripts/inngest-host-dark-gate	8
 tests/scripts/inngest-host-replace-gate	1
 tests/scripts/inngest-host-shape-gate	3
 tests/scripts/inngest-provision-plan-shape	8
+tests/scripts/jump-holder-gate	12
 tests/scripts/kb-drift-walker	4
 tests/scripts/lint-ratchet	9
 tests/scripts/lint-rule-bodies	8

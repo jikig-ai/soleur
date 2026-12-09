@@ -526,11 +526,15 @@ Mitigations in place:
    two-row mutation battery (deleting the source check reverts the archival case
    to a violation; widening the source set fails the guard open).
 
-   A red right after syncing `main` into a PR by merge can be the merge commit
-   carrying `main`'s changes that git's 5% detection reports as `R` or `C` (a
-   file `main` only added can read as a copy), because the guard scans each
-   commit's first-parent diff. Do not apply the override for that case: follow
-   `plugins/soleur/skills/ship/references/ci-run-diagnosis.md` (the rename-guard merge bullet), which proves each hit is `main`'s own and rebases.
+   Since #8348 the guard diffs each merge commit against git's own re-merge of
+   its parents (`--diff-merges=remerge`), so `main`'s renames and copies brought
+   in by a sync merge are not listed. A red after a sync is therefore a real
+   finding: a PR commit or the merge's own conflict resolution renamed a file
+   into an allowlisted path. Fix that rename; do not apply the override for it
+   (`plugins/soleur/skills/ship/references/ci-run-diagnosis.md`, the rename-guard
+   merge bullet). The guard also scans the PR's net diff from the merge base, so
+   a rename split across two commits is caught; a copy of a file the PR never
+   touched is not (git detects copies only from changed sources).
 
    **Accepted residual (2026-12-07, #13657):** an overwriting `git mv -f` onto an
    existing allowlisted file is recorded as `M` + `D`, not as a rename, so the

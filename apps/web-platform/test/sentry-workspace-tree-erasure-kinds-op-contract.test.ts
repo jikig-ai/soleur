@@ -53,6 +53,7 @@ function routesEveryKindOf(block: string, op: string): boolean {
 const tf = stripHcl(read("infra/sentry/issue-alerts.tf"));
 const block = ruleBlock(tf, "art17_workspace_tree_erasure_incomplete");
 const reconciler = stripJs(read("server/workspace-tree-erasure-reconciler.ts"));
+const orphanSweep = stripJs(read("server/workspace-tree-orphan-sweep.ts"));
 const accountDelete = stripJs(read("server/account-delete.ts"));
 const ledger = stripJs(read("server/workspace-tree-erasure-ledger.ts"));
 
@@ -68,6 +69,13 @@ const emittedKinds = (() => {
   }
   for (const m of accountDelete.matchAll(/tags:\s*\{\s*kind:\s*"([a-z0-9-]+)"/g)) set.add(m[1]);
   for (const m of ledger.matchAll(/tags:\s*\{\s*kind:\s*"([a-z0-9-]+)"/g)) set.add(m[1]);
+  for (const m of orphanSweep.matchAll(/emitSweepSentry\([^)]*?,\s*"([a-z0-9-]+)"\s*,/g)) set.add(m[1]);
+  return [...set].sort();
+})();
+
+const orphanSweepKinds = (() => {
+  const set = new Set<string>();
+  for (const m of orphanSweep.matchAll(/emitSweepSentry\([^)]*?,\s*"([a-z0-9-]+)"\s*,/g)) set.add(m[1]);
   return [...set].sort();
 })();
 
@@ -114,6 +122,8 @@ describe("art17_workspace_tree_erasure_incomplete routes every workspace-tree er
     }
     expect(ledger).toMatch(/op:\s*WORKSPACE_TREE_ERASURE_OP,\s*tags:\s*\{\s*kind:\s*"pepper-unset"\s*\}/);
     expect(accountDelete).toMatch(/export const ART17_WORKSPACE_TREE_ERASURE_OP = WORKSPACE_TREE_ERASURE_OP;/);
+    expect(orphanSweep).toMatch(/op:\s*WORKSPACE_TREE_ERASURE_RECONCILER_OP,/);
+    expect(orphanSweepKinds).toEqual(["root-unverified", "tick-failed"]);
   });
 
   it("retained-members-remain is an expected outcome: one plain stdout line only, never a kind under the paging op", () => {
@@ -161,11 +171,15 @@ const reasonWords = (() => {
   for (const m of reconciler.matchAll(/lineReasons\s*=\s*\[([^\]]*)\]/g)) quoted(m[1]).forEach((w) => set.add(w));
   for (const m of reconciler.matchAll(/\{\s*ok:\s*false,\s*reason:\s*([^}]+)\}/g)) quoted(m[1]).forEach((w) => set.add(w));
   for (const m of statusProbe.matchAll(/\$\{reasons:-([a-z0-9_]+)\}/g)) set.add(m[1]);
+  for (const m of orphanSweep.matchAll(/\breason=([a-z0-9_]+)\b/g)) set.add(m[1]);
+  for (const m of orphanSweep.matchAll(/\b(?:reason|pauseReason)\s*=\s*([^;\n]+)/g)) quoted(m[1]).forEach((w) => set.add(w));
+  for (const m of orphanSweep.matchAll(/reasons\.add\(\s*"([a-z0-9_]+)"\s*\)/g)) set.add(m[1]);
+  for (const m of orphanSweep.matchAll(/emitAbort\([^,]+,\s*[^,]+,\s*[^,]+,\s*"([a-z0-9_]+)"\)/g)) set.add(m[1]);
   return [...set].sort();
 })();
 
 /** Closed `extra.cause` / `extra.phase` words: account-delete's membership-read causes and phases, the ledger's
- *  request-write causes, and causeOf's one fixed word. */
+ *  request-write causes, orphan-sweep's fs causes, and causeOf's one fixed word. */
 const causeWords = (() => {
   const set = new Set<string>();
   for (const m of accountDelete.matchAll(/\bcause:\s*([^,}\n]+)/g)) quoted(m[1]).forEach((w) => set.add(w));
@@ -174,6 +188,7 @@ const causeWords = (() => {
   }
   for (const m of ledger.matchAll(/\bcause:\s*("[a-z_]+"(?:\s*\|\s*"[a-z_]+")+)/g)) quoted(m[1]).forEach((w) => set.add(w));
   for (const m of reconciler.matchAll(/WorkspaceTreeLedgerAbsentError\)\s*return\s*"([a-z_]+)"/g)) set.add(m[1]);
+  for (const m of orphanSweep.matchAll(/\bcause:\s*"([a-z0-9_]+)"/g)) set.add(m[1]);
   return [...set].sort();
 })();
 
@@ -194,14 +209,14 @@ describe("the reconciler runbook documents every closed word the erasure path em
     for (const w of ["retained_late_member", "identity_unverified", "escalation_20d", "escalation_28d", "stale_owner"]) {
       expect(reasonWords).toContain(w);
     }
-    for (const w of ["workspaces_root_empty_unmapped", "workspaces_root_mountinfo_unreadable", "proof_threw", "root_skipped", "unknown"]) {
+    for (const w of ["workspaces_root_empty_unmapped", "workspaces_root_mountinfo_unreadable", "proof_threw", "root_skipped", "unknown", "paused"]) {
       expect(reasonWords).toContain(w);
     }
-    for (const w of ["revoke_read_absent", "revoke_read_threw", "malformed", "threw", "pre-delete", "pre-reap", "timeout", "ledger_absent"]) {
+    for (const w of ["revoke_read_absent", "revoke_read_threw", "malformed", "threw", "pre-delete", "pre-reap", "timeout", "ledger_absent", "readdir_failed", "lstat_failed"]) {
       expect(causeWords).toContain(w);
     }
-    expect(reasonWords.length).toBeGreaterThanOrEqual(25);
-    expect(causeWords.length).toBeGreaterThanOrEqual(11);
+    expect(reasonWords.length).toBeGreaterThanOrEqual(26);
+    expect(causeWords.length).toBeGreaterThanOrEqual(13);
     expect(verdictWords).toEqual(
       ["RECONCILER_DEGRADED", "RECONCILER_OK", "RECONCILER_PAUSED", "RECONCILER_ROOT_UNVERIFIED", "RECONCILER_STALE"].sort(),
     );

@@ -50,7 +50,7 @@ cd "$INFRA_DIR"
 
 # --- Expected origins: canonical sources, never a hardcoded private IP literal ------
 # Piped `terraform console` prints only the LAST result (1.10.5 and 1.17.2, #13149), so both values ride ONE expression:
-# web-1's private IP (deploy./ssh.) and the zot endpoint (registry., zot-registry.tf local.registry_endpoint). The answer
+# web-1's private IP (deploy.; ssh. reads the jump holder's below) and the zot endpoint (registry., zot-registry.tf local.registry_endpoint). The answer
 # is a JSON string holding a JSON array, so `fromjson` decodes it. `|| VAR=""`, not `|| true` inside the substitution: jq
 # prints the first document before failing on trailing junk, and an unguarded failure would exit before the annotation.
 # jq alone also accepts an extra element, a second document or an element ending in a newline, so the answer must equal
@@ -70,6 +70,27 @@ if [[ ! "$WEB1_IP" =~ ^10\.0\.1\.[0-9]{1,3}$ || ! "$REGISTRY_ENDPOINT" =~ ^10\.0
   echo "::error::could not resolve var.web_hosts[\"web-1\"].private_ip (got '${WEB1_IP//[[:cntrl:]]/?}') and local.registry_endpoint (got '${REGISTRY_ENDPOINT//[[:cntrl:]]/?}') via terraform console; one expression reads both, so either one can be the fault. Both empty means the read or its decode failed, not a value; both well formed means the answer was not exactly that two-value encoding (console rc=${CONSOLE_RC}, from doppler or terraform; ${CONSOLE_BYTES} bytes; terraform prints warnings on stdout, and one alone stops this read). Refusing to verify against an unknown origin — a blind check is worse than none."
   exit 1
 fi
+
+# --- The ssh. origin: the jump holder's address (#12867 J-a, J-8) ---------------------------------------------------
+# tunnel.tf renders ssh. at local.jump_holder_private_ip (local.jump_holder indexed into the role map: a web host's
+# private_ip, or the bastion's). Its own read, kept apart from the two-value read above so that read, its annotation
+# and its checks are unchanged. Decoded as the FIRST JSON document only, then required to equal that one encoding, so
+# a second document or trailing text reds; the holder's name comes from the committed local.jump_holder line
+# (scripts/lib/jump-holder.sh). A local has no TF_VAR_ channel, so the console and the reader see the same value.
+JUMP_RC=0
+JUMP_OUT=$(bash "$INFRA_DIR/../../../scripts/lib/doppler-read.sh" tf \
+  console <<<'local.jump_holder_private_ip' 2>/dev/null) || JUMP_RC=$?
+JUMP_BYTES=$(LC_ALL=C; printf '%s' "${#JUMP_OUT}")
+[[ "$JUMP_RC" -eq 0 ]] || JUMP_OUT=""
+JUMP_IP="$(jq -rn 'input' <<<"$JUMP_OUT" 2>/dev/null)" || JUMP_IP=""
+JUMP_CANONICAL="$(jq -cn --arg a "$JUMP_IP" '$a' 2>/dev/null)" || JUMP_CANONICAL=""
+if [[ ! "$JUMP_IP" =~ ^10\.0\.1\.[0-9]{1,3}$ || "$JUMP_OUT" != "$JUMP_CANONICAL" ]]; then
+  echo "::error::could not resolve local.jump_holder_private_ip (got '${JUMP_IP//[[:cntrl:]]/?}') via terraform console (console rc=${JUMP_RC}, from doppler or terraform; ${JUMP_BYTES} bytes). Refusing to verify the ssh. row against an unknown origin."
+  exit 1
+fi
+# shellcheck source=scripts/lib/jump-holder.sh
+source "$INFRA_DIR/../../../scripts/lib/jump-holder.sh"
+JUMP_HOLDER="$(jump_holder_committed "$INFRA_DIR/../../.." 2>/dev/null)" || JUMP_HOLDER="<unreadable committed default>"
 
 CF_API_TOKEN=$(doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform --plain --raw 2>/dev/null || true)
 [[ -n "$CF_API_TOKEN" ]] && echo "::add-mask::$CF_API_TOKEN"
@@ -100,15 +121,24 @@ fi
 # position is too late), then `--noproxy '*'`. Without them a runner-level ~/.curlrc or an
 # ALL_PROXY/HTTPS_PROXY variable redirects this request — bearer token intact — to a host
 # of the attacker's choosing, with the destination URL below still reading correctly.
+# The read itself is scripts/lib/tunnel-config-read.sh (T5, shared with DR-1's live ssh. read): the same transport,
+# with its own xtrace refusal and bearer check. A failed transfer still exits with curl's own code.
 if ! _bearer_ok "$CF_API_TOKEN"; then
   echo "::error::CF_API_TOKEN failed the token-shape check — the ingress verification could NOT run. This is a gate failure, not a skip."
   exit 1
 fi
-CFG=$(curl --disable --noproxy '*' -sS --max-time 20 --config - \
-  "https://api.cloudflare.com/client/v4/accounts/${TUNNEL_ACCOUNT_ID}/cfd_tunnel/${TUNNEL_ID}/configurations" \
-  < <(printf 'header = "Authorization: Bearer %s"\n' "$CF_API_TOKEN"))
+# shellcheck source=scripts/lib/tunnel-config-read.sh
+source "$INFRA_DIR/../../../scripts/lib/tunnel-config-read.sh"
+CFG_JSON="$(mktemp)"
+trap 'rm -f "$DEPLOY_STATUS_TMP" "$DEPLOY_STATUS_HDR" "$CFG_JSON"' EXIT
+CFG_RC=0
+tunnel_config_read "$CFG_JSON" || CFG_RC=$?
+CFG="$(cat "$CFG_JSON")"
+if [[ "$CFG_RC" -ne 0 && "$CFG_RC" -ne 120 ]]; then
+  exit "$CFG_RC"
+fi
 
-if [[ "$(jq -r '.success // false' <<<"$CFG")" != "true" ]]; then
+if [[ "$CFG_RC" -eq 120 ]]; then
   echo "::error::CF API configurations read failed — cannot verify the live ingress."
   jq -r '.errors // empty' <<<"$CFG" >&2 || true
   exit 1
@@ -129,17 +159,18 @@ if [[ -n "$BAD" ]]; then
 fi
 
 # Every rule whose hostname starts with the route is checked (joined), not the first match: a second
-# rule after a compliant first makes `got` differ from `want` and reds.
+# rule after a compliant first makes `got` differ from `want` and reds (tunnel_config_route_services, T5).
 n_checked=0
-for pair in "deploy|http://${WEB1_IP}:9000" "ssh|ssh://${WEB1_IP}:22" "registry|tcp://${REGISTRY_ENDPOINT}"; do
+for pair in "deploy|http://${WEB1_IP}:9000" "ssh|ssh://${JUMP_IP}:22" "registry|tcp://${REGISTRY_ENDPOINT}"; do
   sub="${pair%%|*}"
   want="${pair#*|}"
-  got=$(jq -r --arg h "${sub}." '[.result.config.ingress[]?
-           | select((.hostname // "") | startswith($h))
-           | .service] | join(",")' <<<"$CFG")
+  got=$(tunnel_config_route_services "$CFG_JSON" "$sub")
   n_checked=$((n_checked + 1))
   if [[ -z "$got" ]]; then
     echo "::error::live tunnel config has NO ingress rule for ${sub}. — the route is missing entirely."
+    rc=1
+  elif [[ "$got" != "$want" && "$sub" == ssh ]]; then
+    echo "::error::live ssh. ingress service is '${got}', expected '${want}' (the jump holder ${JUMP_HOLDER}'s address, local.jump_holder_private_ip). The apply reported success but the edge is serving a different origin."
     rc=1
   elif [[ "$got" != "$want" ]]; then
     echo "::error::live ${sub}. ingress service is '${got}', expected '${want}'. The apply reported success but the edge is serving a different origin."

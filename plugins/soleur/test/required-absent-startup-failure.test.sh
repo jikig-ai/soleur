@@ -56,6 +56,13 @@ serve() {
 }
 sha="$(cat "$FX/sha")"
 case "${1:-} ${2:-}" in
+  "api graphql")
+    # The --event merge_group entry read: the exact argv shape the probe sends, the query naming the entry head, and the row's PR.
+    [[ "$#" -eq 12 && "$3" == -F && "$4" == "owner={owner}" && "$5" == -F && "$6" == "name={repo}" && "$7" == -F && "$8" == number=* \
+       && "$9" == -f && "${10}" == query=* && "${11}" == --jq ]] || refuse "$@"
+    [[ "${10}" == *mergeQueueEntry*headCommit*oid* ]] || refuse "$@"
+    [[ "$8" == "number=$(cat "$FX/pr")" ]] || unexpected "$@"
+    serve entry "${12}" 0 ;;
   "pr view")
     [[ "$#" -eq 7 && "$4" == --json && "$5" == headRefOid && "$6" == --jq ]] || refuse "$@"
     [[ "$3" == "$(cat "$FX/pr")" ]] || unexpected "$@"
@@ -77,6 +84,7 @@ GHSTUB
 chmod +x "$BIN/gh"
 
 SHA=0123456789abcdef0123456789abcdef01234567
+ESHA=fedcba9876543210fedcba9876543210fedcba98
 M=SOLEUR_REQUIRED_ABSENT_STARTUP_FAILURE
 CLA=.github/workflows/cla.yml
 CLAE=.github/workflows/cla-evidence.yml
@@ -87,8 +95,19 @@ fx_new() {
   FX="$(mktemp -d "$SUITE_TMP/row.XXXXXX")" || { echo "FATAL: mktemp failed" >&2; exit 2; }
   printf '4387\n' > "$FX/pr"; printf '%s\n' "$SHA" > "$FX/sha"
   jq -n --arg s "$SHA" '{headRefOid: $s}' > "$FX/pr.1.json"
+  fx_entry "$SHA"
   fx_checks 1; fx_status 1; fx_runs 1
 }
+# fx_entry <oid|null> — the GraphQL mergeQueueEntry page (null: the PR is not in the queue).
+fx_entry() {
+  if [[ "$1" == null ]]; then jq -n '{data: {repository: {pullRequest: {mergeQueueEntry: null}}}}' > "$FX/entry.1.json"
+  else jq -n --arg o "$1" '{data: {repository: {pullRequest: {mergeQueueEntry: {state: "AWAITING_CHECKS", headCommit: {oid: $o}}}}}}' > "$FX/entry.1.json"; fi
+}
+# fx_mg — a merge_group-mode row: the queue entry's head ($ESHA) differs from the PR head ($SHA), and every commit read is served
+# at the entry head only (a probe that reads headRefOid in this mode asks for $SHA's check-runs and hits an unexpected call).
+fx_mg() { fx_new; printf '%s\n' "$ESHA" > "$FX/sha"; fx_entry "$ESHA"; }
+# run_mg <label> <want-line> <want-calls> <required context>... — run_probe with `--event merge_group <pr>` leading the argv.
+run_mg() { local l="$1" w="$2" c="$3"; shift 3; RAW_ARGV=1 run_probe "$l" "$w" "$c" --event merge_group "$(cat "$FX/pr")" "$@"; }
 # fx_checks <page> <name>... — a check-runs page; fx_status <page> <context>... — a combined-status page.
 fx_checks() { local p="$1"; shift; jq -n '{total_count: ($ARGS.positional | length), check_runs: [$ARGS.positional[] | {name: ., status: "completed", conclusion: "success"}]}' --args "$@" > "$FX/check-runs.$p.json"; }
 fx_status() { local p="$1"; shift; jq -n '{state: "success", statuses: [$ARGS.positional[] | {context: ., state: "success"}]}' --args "$@" > "$FX/status.$p.json"; }
@@ -140,14 +159,14 @@ fi
 # are unwound. Reported via printf+exit on failure, like the fail() control above.
 fx_u1
 _p0=$PASS; _f0=$FAIL
-run_probe "self-test (expected, unwound)" "$M state=none pr=0 sha=wrong reason=wrong ctx=- wf=-" 4 cla-check cla-evidence test >/dev/null
+run_probe "self-test (expected, unwound)" "$M state=none pr=0 sha=wrong reason=wrong event=pull_request ctx=- wf=-" 4 cla-check cla-evidence test >/dev/null
 if [[ "$FAIL" -ne $((_f0 + 1)) ]]; then printf 'FATAL: run_probe did not fail exactly once on a wrong want-line (FAIL %s -> %s)\n' "$_f0" "$FAIL" >&2; exit 1; fi
 PASS=$_p0; FAIL=$_f0
 pass "[run_probe-self-test] a wrong want-line fails exactly one assertion"
 # Second arm: the right line with a wrong call count must also fail exactly once (the call-count assertion is live).
 fx_u1
 _p0=$PASS; _f0=$FAIL
-run_probe "self-test calls (expected, unwound)" "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-check, cla-evidence wf=$CLA, $CLAE" 3 cla-check cla-evidence test >/dev/null
+run_probe "self-test calls (expected, unwound)" "$M state=hit pr=4387 sha=$SHA reason=startup-failure event=pull_request ctx=cla-check, cla-evidence wf=$CLA, $CLAE" 3 cla-check cla-evidence test >/dev/null
 if [[ "$FAIL" -ne $((_f0 + 1)) ]]; then printf 'FATAL: run_probe did not fail exactly once on a wrong call count (FAIL %s -> %s)\n' "$_f0" "$FAIL" >&2; exit 1; fi
 PASS=$_p0; FAIL=$_f0
 pass "[run_probe-self-test] a wrong call count fails exactly one assertion"
@@ -155,34 +174,34 @@ pass "[run_probe-self-test] a wrong call count fails exactly one assertion"
 # U1 — two required CLA contexts absent, both CLA workflows ended startup_failure on pull_request_target, nothing running.
 fx_u1
 run_probe "U1-cla-pair-absent-startup-failure-hits" \
-  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-check, cla-evidence wf=$CLA, $CLAE" 4 cla-check cla-evidence test
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure event=pull_request ctx=cla-check, cla-evidence wf=$CLA, $CLAE" 4 cla-check cla-evidence test
 
 # U2 — cla-check is reported as a commit STATUS, not a check run: only cla-evidence is absent.
 fx_u1; fx_status 1 cla-check
 run_probe "U2-a-status-context-counts-as-present" \
-  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-evidence wf=$CLA, $CLAE" 4 cla-check cla-evidence test
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure event=pull_request ctx=cla-evidence wf=$CLA, $CLAE" 4 cla-check cla-evidence test
 
 # U3 — second member: the first required context is present, the second absent.
 fx_u1
 run_probe "U3-the-second-member-is-checked" \
-  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-check wf=$CLA, $CLAE" 4 test cla-check
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure event=pull_request ctx=cla-check wf=$CLA, $CLAE" 4 test cla-check
 
 # U4 — an absent required context with no startup_failure run: none.
 fx_new; fx_checks 1 test; fx_runs 1 "pull_request|completed|success|$CI" "pull_request_target|completed|failure|$CLA"
 run_probe "U4-absent-without-startup-failure-is-none" \
-  "$M state=none pr=4387 sha=$SHA reason=no-startup-failure ctx=cla-check wf=-" 4 test cla-check
+  "$M state=none pr=4387 sha=$SHA reason=no-startup-failure event=pull_request ctx=cla-check wf=-" 4 test cla-check
 
 # U5 — a startup_failure run but every required context is present: none.
 fx_u1; fx_checks 1 test cla-check cla-evidence
 run_probe "U5-every-context-present-is-none" \
-  "$M state=none pr=4387 sha=$SHA reason=all-present ctx=- wf=-" 4 cla-check cla-evidence test
+  "$M state=none pr=4387 sha=$SHA reason=all-present event=pull_request ctx=- wf=-" 4 cla-check cla-evidence test
 
 # U6 — U1 plus one run still in flight (any non-completed status): none, for each status the API uses.
 for st in in_progress queued waiting requested pending; do
   fx_u1
   fx_runs 1 "pull_request_target|completed|startup_failure|$CLA" "pull_request_target|completed|startup_failure|$CLAE" "push|$st||$CI"
   run_probe "U6-a-run-$st-is-none" \
-    "$M state=none pr=4387 sha=$SHA reason=run-in-flight ctx=cla-check, cla-evidence wf=-" 4 cla-check cla-evidence test
+    "$M state=none pr=4387 sha=$SHA reason=run-in-flight event=pull_request ctx=cla-check, cla-evidence wf=-" 4 cla-check cla-evidence test
 done
 
 # U7 — each read failing in turn. The failing read first prints its (hit-shaped) page, then exits non-zero: a probe that ignores
@@ -190,32 +209,32 @@ done
 for k in pr check-runs status runs; do
   fx_u1; : > "$FX/fail.$k"
   case "$k" in
-    pr) want="$M state=error pr=4387 sha=unknown reason=pr-view ctx=- wf=-"; calls=1 ;;
-    check-runs) want="$M state=error pr=4387 sha=$SHA reason=check-runs ctx=- wf=-"; calls=2 ;;
-    status) want="$M state=error pr=4387 sha=$SHA reason=status ctx=- wf=-"; calls=3 ;;
-    runs) want="$M state=error pr=4387 sha=$SHA reason=runs ctx=- wf=-"; calls=4 ;;
+    pr) want="$M state=error pr=4387 sha=unknown reason=pr-view event=pull_request ctx=- wf=-"; calls=1 ;;
+    check-runs) want="$M state=error pr=4387 sha=$SHA reason=check-runs event=pull_request ctx=- wf=-"; calls=2 ;;
+    status) want="$M state=error pr=4387 sha=$SHA reason=status event=pull_request ctx=- wf=-"; calls=3 ;;
+    runs) want="$M state=error pr=4387 sha=$SHA reason=runs event=pull_request ctx=- wf=-"; calls=4 ;;
   esac
   run_probe "U7-a-failing-$k-read-is-error" "$want" "$calls" cla-check cla-evidence test
 done
 # … and a head sha that is not hex (a hint or an error text where the sha should be) is an error too.
 fx_u1; jq -n '{headRefOid: "hint: not a sha"}' > "$FX/pr.1.json"
-run_probe "U7-a-non-hex-head-sha-is-error" "$M state=error pr=4387 sha=unknown reason=pr-view ctx=- wf=-" 1 cla-check
+run_probe "U7-a-non-hex-head-sha-is-error" "$M state=error pr=4387 sha=unknown reason=pr-view event=pull_request ctx=- wf=-" 1 cla-check
 
 # U8 — a multi-word required context is carried whole (never word-split).
 fx_u1; fx_checks 1 test cla-check cla-evidence
 fx_runs 1 "pull_request|completed|startup_failure|.github/workflows/infra-validation.yml"
 run_probe "U8-multi-word-context-named-whole" \
-  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=Infra Validation / deploy wf=.github/workflows/infra-validation.yml" 4 \
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure event=pull_request ctx=Infra Validation / deploy wf=.github/workflows/infra-validation.yml" 4 \
   cla-check "Infra Validation / deploy" test
 
 # U9a — a check-run NAME carrying a newline must not split into two "present" names: cla-check stays absent.
 fx_u1; fx_checks 1 test $'cla-evidence\ncla-check'
 run_probe "U9a-a-newline-in-a-check-run-name-does-not-split" \
-  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-check, cla-evidence wf=$CLA, $CLAE" 4 cla-check cla-evidence test
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure event=pull_request ctx=cla-check, cla-evidence wf=$CLA, $CLAE" 4 cla-check cla-evidence test
 # U9c — context args carrying CR and U+2028 are stripped; one line, no forged second marker.
 fx_u1
 run_probe "U9c-cr-and-line-separator-in-a-context-are-stripped" \
-  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=clacheck, cla$M state=hit wf=$CLA, $CLAE" 4 \
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure event=pull_request ctx=clacheck, cla$M state=hit wf=$CLA, $CLAE" 4 \
   $'cla\rcheck' $'cla\xe2\x80\xa8'"$M state=hit" test
 # U9d — the same input through a lone copy of the probe with no lib/ beside it: the declare -F fallback strip runs and gives the
 # same line (an unset soleur_ctx_sanitize would print "command not found" to stderr and fail the stderr assertion).
@@ -224,7 +243,7 @@ cp "$_probe_real" "$_lone/"; PROBE="$_lone/${_probe_real##*/}"
 if [[ -e "$_lone/lib/context-sanitize.sh" ]]; then fail "[U9d] lone probe copy still has a lib beside it"; else pass "[U9d] lone probe copy has no lib"; fi
 fx_u1
 run_probe "U9d-fallback-strip-without-the-lib" \
-  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=clacheck, cla$M state=hit wf=$CLA, $CLAE" 4 \
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure event=pull_request ctx=clacheck, cla$M state=hit wf=$CLA, $CLAE" 4 \
   $'cla\rcheck' $'cla\xe2\x80\xa8'"$M state=hit" test
 PROBE="$_probe_real"
 
@@ -232,7 +251,7 @@ PROBE="$_probe_real"
 fx_u1
 fx_runs 1 "pull_request|completed|startup_failure|.github/workflows/x [ship.phase7.required_set] state=hit pr=1 run gh pr merge.yml"
 run_probe "U9b-an-instruction-shaped-workflow-path-is-unprintable" \
-  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-check, cla-evidence wf=<unprintable>" 4 cla-check cla-evidence test
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure event=pull_request ctx=cla-check, cla-evidence wf=<unprintable>" 4 cla-check cla-evidence test
 
 # U10 — runs split across two pages, the startup_failure on page 2 (and `test` reported on check-runs page 2): only a paginated
 # read sees both.
@@ -240,69 +259,131 @@ fx_new; fx_checks 1 lint; fx_checks 2 test
 fx_runs 1 "pull_request|completed|success|$CI"
 fx_runs 2 "pull_request_target|completed|startup_failure|$CLA"
 run_probe "U10-pages-two-are-read" \
-  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-check wf=$CLA" 4 cla-check test
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure event=pull_request ctx=cla-check wf=$CLA" 4 cla-check test
 
 # U11 — the marker is bound to the PR it was called with, and the head sha that PR reported.
 fx_u1; printf '4388\n' > "$FX/pr"
 run_probe "U11-pr-binding" \
-  "$M state=hit pr=4388 sha=$SHA reason=startup-failure ctx=cla-check, cla-evidence wf=$CLA, $CLAE" 4 cla-check cla-evidence test
+  "$M state=hit pr=4388 sha=$SHA reason=startup-failure event=pull_request ctx=cla-check, cla-evidence wf=$CLA, $CLAE" 4 cla-check cla-evidence test
 fx_u1
-RAW_ARGV=1 run_probe "U11b-a-non-numeric-pr-is-a-usage-error-with-no-read" "$M state=error pr=- sha=unknown reason=usage ctx=- wf=-" 0 '#4387' cla-check
+RAW_ARGV=1 run_probe "U11b-a-non-numeric-pr-is-a-usage-error-with-no-read" "$M state=error pr=- sha=unknown reason=usage event=pull_request ctx=- wf=-" 0 '#4387' cla-check
 
 # U12 — no required-context args: error (falls toward today's sync), no gh call.
 fx_u1
-RAW_ARGV=1 run_probe "U12-no-required-set-is-error" "$M state=error pr=4387 sha=unknown reason=no-required-set ctx=- wf=-" 0 4387
+RAW_ARGV=1 run_probe "U12-no-required-set-is-error" "$M state=error pr=4387 sha=unknown reason=no-required-set event=pull_request ctx=- wf=-" 0 4387
 
 # U13 — the 6a2ee7f2 shape: cla.yml ended startup_failure AND a later cla.yml run succeeded and reported cla-check: none.
 fx_new; fx_checks 1 test cla-check
 fx_runs 1 "pull_request_target|completed|startup_failure|$CLA" "pull_request_target|completed|success|$CLA"
 run_probe "U13-a-later-success-that-reported-the-context-ends-the-hit" \
-  "$M state=none pr=4387 sha=$SHA reason=all-present ctx=- wf=-" 4 cla-check test
+  "$M state=none pr=4387 sha=$SHA reason=all-present event=pull_request ctx=- wf=-" 4 cla-check test
 
 # U14 — only pull_request / pull_request_target startup failures count (CTO G5).
 for ev in dynamic push workflow_run; do
   fx_new; fx_checks 1 test
   fx_runs 1 "$ev|completed|startup_failure|$CLA" "pull_request|completed|success|$CI"
   run_probe "U14-a-$ev-startup-failure-does-not-count" \
-    "$M state=none pr=4387 sha=$SHA reason=no-startup-failure ctx=cla-check wf=-" 4 cla-check test
+    "$M state=none pr=4387 sha=$SHA reason=no-startup-failure event=pull_request ctx=cla-check wf=-" 4 cla-check test
 done
 
 # U15 — duplicate startup_failure paths are named once (a re-run at the same head).
 fx_u1
 fx_runs 1 "pull_request_target|completed|startup_failure|$CLA" "pull_request_target|completed|startup_failure|$CLA"
 run_probe "U15-a-repeated-path-is-named-once" \
-  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-check wf=$CLA" 4 cla-check test
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure event=pull_request ctx=cla-check wf=$CLA" 4 cla-check test
 
 # U17 — only the LATEST pull_request / pull_request_target run of a workflow path counts (ordered by run id, never by listing order):
 # a later run of the same path that did not end startup_failure supersedes the earlier startup_failure.
 fx_new; fx_checks 1 test
 fx_runs 1 "pull_request_target|completed|success|$CLA|102" "pull_request_target|completed|startup_failure|$CLA|101"
 run_probe "U17a-a-later-success-supersedes-the-startup-failure" \
-  "$M state=none pr=4387 sha=$SHA reason=no-startup-failure ctx=cla-check wf=-" 4 cla-check test
+  "$M state=none pr=4387 sha=$SHA reason=no-startup-failure event=pull_request ctx=cla-check wf=-" 4 cla-check test
 fx_new; fx_checks 1 test
 fx_runs 1 "pull_request_target|completed|startup_failure|$CLA|101" "pull_request_target|completed|success|$CLA|102"
 run_probe "U17b-superseded-in-oldest-first-listing-order-too" \
-  "$M state=none pr=4387 sha=$SHA reason=no-startup-failure ctx=cla-check wf=-" 4 cla-check test
+  "$M state=none pr=4387 sha=$SHA reason=no-startup-failure event=pull_request ctx=cla-check wf=-" 4 cla-check test
 fx_new; fx_checks 1 test
 fx_runs 1 "pull_request_target|completed|startup_failure|$CLA|102" "pull_request_target|completed|success|$CLA|101" \
   "pull_request_target|completed|startup_failure|$CLAE|103"
 run_probe "U17c-a-later-startup-failure-after-a-success-counts" \
-  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-check wf=$CLA, $CLAE" 4 cla-check test
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure event=pull_request ctx=cla-check wf=$CLA, $CLAE" 4 cla-check test
 
 # U18 — a required context whose name starts with `-` is a context, never a jq option (a `-e` would otherwise vanish into jq's argv).
 fx_u1
 run_probe "U18-a-dash-led-context-is-named" \
-  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=-e, --arg wf=$CLA, $CLAE" 4 -e --arg test
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure event=pull_request ctx=-e, --arg wf=$CLA, $CLAE" 4 -e --arg test
 
 # U19 — the status read is paginated too: the required context reported only on status page 2 is present.
 fx_u1; fx_status 2 cla-check
 run_probe "U19-status-page-two-is-read" \
-  "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=cla-evidence wf=$CLA, $CLAE" 4 cla-check cla-evidence test
+  "$M state=hit pr=4387 sha=$SHA reason=startup-failure event=pull_request ctx=cla-evidence wf=$CLA, $CLAE" 4 cla-check cla-evidence test
 
 # U20 — zero runs at the head and an absent context: none (nothing failed at startup).
 fx_new; fx_checks 1 test
 run_probe "U20-no-runs-at-all-is-none" \
-  "$M state=none pr=4387 sha=$SHA reason=no-startup-failure ctx=cla-check wf=-" 4 cla-check test
+  "$M state=none pr=4387 sha=$SHA reason=no-startup-failure event=pull_request ctx=cla-check wf=-" 4 cla-check test
+
+# U21 — default mode: a merge_group startup_failure does not count (only pull_request / pull_request_target do), and no entry read.
+fx_new; fx_checks 1 test
+fx_runs 1 "merge_group|completed|startup_failure|$CLA" "pull_request|completed|success|$CI"
+run_probe "U21-default-mode-ignores-a-merge-group-startup-failure" \
+  "$M state=none pr=4387 sha=$SHA reason=no-startup-failure event=pull_request ctx=cla-check wf=-" 4 cla-check test
+
+# ── --event merge_group mode (#13614 item 3): the queue entry's head, merge_group runs only ─────────────────────────────────────
+# MG1 — a merge_group startup_failure at the ENTRY head with a required context absent: hit, bound to the entry head (not headRefOid).
+fx_mg; fx_checks 1 test
+fx_runs 1 "merge_group|completed|startup_failure|$CLA" "merge_group|completed|success|$CI"
+run_mg "MG1-entry-head-merge-group-startup-failure-hits" \
+  "$M state=hit pr=4387 sha=$ESHA reason=startup-failure event=merge_group ctx=cla-check wf=$CLA" 4 cla-check test
+# MG2 — the same failure on a pull_request (and pull_request_target) run, in merge_group mode: none.
+fx_mg; fx_checks 1 test
+fx_runs 1 "pull_request|completed|startup_failure|$CLA" "pull_request_target|completed|startup_failure|$CLAE"
+run_mg "MG2-a-pull-request-startup-failure-does-not-count-in-merge-group-mode" \
+  "$M state=none pr=4387 sha=$ESHA reason=no-startup-failure event=merge_group ctx=cla-check wf=-" 4 cla-check test
+# MG3 — a later merge_group run of the same path supersedes the startup_failure: none.
+fx_mg; fx_checks 1 test
+fx_runs 1 "merge_group|completed|success|$CLA|202" "merge_group|completed|startup_failure|$CLA|201"
+run_mg "MG3-a-later-merge-group-run-supersedes" \
+  "$M state=none pr=4387 sha=$ESHA reason=no-startup-failure event=merge_group ctx=cla-check wf=-" 4 cla-check test
+# MG4 — a run still in flight at the entry head: none reason=run-in-flight.
+fx_mg; fx_checks 1 test
+fx_runs 1 "merge_group|completed|startup_failure|$CLA" "merge_group|in_progress||$CI"
+run_mg "MG4-a-run-in-flight-is-none" \
+  "$M state=none pr=4387 sha=$ESHA reason=run-in-flight event=merge_group ctx=cla-check wf=-" 4 cla-check test
+# MG5 — two paths: the first path's latest merge_group run is green, the second's ended startup_failure: hit naming the second.
+fx_mg; fx_checks 1 test
+fx_runs 1 "merge_group|completed|success|$CI|302" "merge_group|completed|startup_failure|$CI|301" \
+  "merge_group|completed|startup_failure|$CLA|303"
+run_mg "MG5-second-path-startup-failure-hits" \
+  "$M state=hit pr=4387 sha=$ESHA reason=startup-failure event=merge_group ctx=cla-check wf=$CLA" 4 cla-check test
+# MG6 — the PR is not in the queue: none reason=not-queued, nothing else read.
+fx_mg; fx_entry null
+run_mg "MG6-not-queued-is-none" "$M state=none pr=4387 sha=unknown reason=not-queued event=merge_group ctx=- wf=-" 1 cla-check test
+# MG7 — a failed entry read is an error, never not-queued (a failed read read as "not queued" is the #13693 class). The failing read
+# prints a not-queued page first, then exits non-zero.
+fx_mg; fx_entry null; : > "$FX/fail.entry"
+run_mg "MG7-a-failed-entry-read-is-error" "$M state=error pr=4387 sha=unknown reason=entry event=merge_group ctx=- wf=-" 1 cla-check test
+# MG8 — unparseable entry answers are errors too: no pullRequest object, no mergeQueueEntry key, a non-hex head oid.
+fx_mg; jq -n '{data: {repository: {pullRequest: null}}}' > "$FX/entry.1.json"
+run_mg "MG8a-a-null-pull-request-is-error" "$M state=error pr=4387 sha=unknown reason=entry event=merge_group ctx=- wf=-" 1 cla-check test
+fx_mg; jq -n '{data: {repository: {pullRequest: {}}}}' > "$FX/entry.1.json"
+run_mg "MG8b-a-missing-entry-field-is-error" "$M state=error pr=4387 sha=unknown reason=entry event=merge_group ctx=- wf=-" 1 cla-check test
+fx_mg; fx_entry "hint: not a sha"
+run_mg "MG8c-a-non-hex-entry-head-is-error" "$M state=error pr=4387 sha=unknown reason=entry event=merge_group ctx=- wf=-" 1 cla-check test
+# MG9 — an --event value other than merge_group (or none at all) is a usage error with no read.
+fx_mg
+RAW_ARGV=1 run_probe "MG9a-an-unknown-event-is-a-usage-error" "$M state=error pr=- sha=unknown reason=usage event=- ctx=- wf=-" 0 --event push 4387 cla-check
+fx_mg
+RAW_ARGV=1 run_probe "MG9b-a-bare-event-flag-is-a-usage-error" "$M state=error pr=- sha=unknown reason=usage event=- ctx=- wf=-" 0 --event
+# MG9c (#13709 review) — --event after the first position is a usage error with no read, never a context named "--event".
+fx_mg
+RAW_ARGV=1 run_probe "MG9c-a-late-event-flag-is-a-usage-error" "$M state=error pr=- sha=unknown reason=usage event=- ctx=- wf=-" 0 4387 cla-check --event merge_group
+# MG9d (#13709 fix round 1) — every argument is scanned: a repeated leading --event, and an --event=<x> spelling anywhere, are
+# usage errors with event=- and no read (before the fix the repeat read as event=merge_group with the second flag as the PR).
+fx_mg
+RAW_ARGV=1 run_probe "MG9d-a-repeated-leading-event-flag-is-a-usage-error" "$M state=error pr=- sha=unknown reason=usage event=- ctx=- wf=-" 0 --event merge_group --event merge_group 4387 cla-check
+fx_mg
+RAW_ARGV=1 run_probe "MG9e-an-event-equals-spelling-is-a-usage-error" "$M state=error pr=- sha=unknown reason=usage event=- ctx=- wf=-" 0 4387 cla-check --event=merge_group
 
 # U16 — ctx is capped at 200 bytes, cut on a character boundary (multi-byte names).
 fx_u1
@@ -310,7 +391,7 @@ args=(); for n in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do args+=(
 env -u GH_TOKEN -u GH_HOST -u GITHUB_TOKEN PATH="$BIN:$PATH" FX="$FX" HINT_FILE="$HINT_FILE" bash "$PROBE" 4387 "${args[@]}" >"$FX/out" 2>"$FX/err"; rc=$?
 line="$(head -n 1 "$FX/out")"; ctx="${line#* ctx=}"; ctx="${ctx% wf=*}"
 bytes="$(printf '%s' "$ctx" | LC_ALL=C wc -c | tr -d ' ')"
-if [[ "$rc" -eq 0 && "$line" == "$M state=hit pr=4387 sha=$SHA reason=startup-failure ctx=ctx-éééé-1, "* && "$bytes" -le 200 && "$bytes" -ge 150 ]] \
+if [[ "$rc" -eq 0 && "$line" == "$M state=hit pr=4387 sha=$SHA reason=startup-failure event=pull_request ctx=ctx-éééé-1, "* && "$bytes" -le 200 && "$bytes" -ge 150 ]] \
    && printf '%s' "$ctx" | iconv -f UTF-8 -t UTF-8 >/dev/null 2>&1; then
   pass "[U16-ctx-capped-on-a-character-boundary] ctx is $bytes bytes of valid UTF-8"
 else
@@ -341,7 +422,7 @@ echo
 echo "required-absent-startup-failure: $PASS pass, $FAIL fail"
 # Anti-vacuity floor: every row is a fixed assertion list, so the verdict count is deterministic. Reported directly, never
 # through pass/fail (the machinery it backstops). Ratchet the literal up when rows are added; never down.
-MIN_VERDICTS=209
+MIN_VERDICTS=312
 if (( PASS + FAIL < MIN_VERDICTS )); then
   printf '  FATAL: anti-vacuity: only %s verdicts; the floor is %s (fix the dispatch, do not lower it).\n' "$((PASS + FAIL))" "$MIN_VERDICTS" >&2
   exit 1

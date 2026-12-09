@@ -1368,6 +1368,7 @@ CTO rulings: `knowledge-base/project/plans/2026-11-20-feat-deploy-trio-consumer-
 - G1 deploy-channel trio inventory, narrow carrier and census gap (2026-10-15): #9294, #8609, #10300, #9295; D11 (the narrow-project precedent)
 - Separated wipe inherits R1 (2026-10-15): #10138, #8609, #6897; ADR-239 Amendment 2026-10-15
 - Deploy-channel consumers migrate to the narrow carrier (2026-11-27): #9294 PR-B, #12810 (PR-A); D11 precedent
+- Deploy Access token to rotate through Cloudflare's native `/rotate` once #13756 merges; mint rows re-dated to 2027-01-31 (2026-12-09): #9294, #13756, #13805
 
 ### 2026-12-01 (#13102): argv-bearer tier-a residual re-dated to 2026-12-15
 
@@ -1464,3 +1465,40 @@ run time, so neither the job nor its script spells a stem. Procedure: `cloudflar
   with the same token the drift plan step of this workflow already uses, inside a workflow Inngest already dispatches.
 - **Expected first-run verdict: `clean`.** The #13587 plan measured zero family names in `soleur/prd_terraform` on
   2026-12-06 (a names-only listing of 196 names). A first run that reports `present` is a re-plant, not a baseline.
+
+### 2026-12-07 (#13623-A): a third narrow D11 project is declared for the two R2 account tokens
+
+No status change. `apps/web-platform/infra/r2-account-tokens-project.tf` declares the third narrow D11 project,
+`soleur-r2-account-tokens`, and its `prd` environment (`doppler_project.r2_account_tokens`,
+`doppler_environment.r2_account_tokens_prd`), in the same carrier shape as `infra-app-project.tf`. It is the future
+home of `CF_API_TOKEN_R2_SOLEUR` and `CF_API_TOKEN_R2`, the two tokens the 2026-12-06 (#13199 P3) entry withholds by
+default.
+
+- **Nothing reads it yet.** The merge-triggered push apply creates the project empty, once that apply succeeds (both
+  addresses are in the `apply` job's `-target=` list; on the free Doppler plan the create needs a free project slot,
+  and until it succeeds every later push apply re-plans it and stops at `Terraform apply`). The owner copies the two
+  values in (R2-O3, runbook `infra-credential-tiers-8209.md`); the loader's READ path is unchanged here and still reads
+  them from `soleur-infra-privileged/prd`. The read path that repoints the loader lands in PR-B.
+- **No secret, token or data source in Terraform.** As for the other two narrow projects, the values are
+  operator-supplied and never in tfstate, and the read token is operator-minted.
+- **Guard 7 covers it.** The project joins `G7_PROJECTS` in `tests/scripts/test-infra-privileged-tier-census.sh`, so
+  G7c, G7c2, G7d and G7e apply to it. A new row, G7k, requires every G7 project to resolve at least one
+  `doppler_project` and one `doppler_environment`, each with `lifecycle { prevent_destroy = true }`. A pinned row in
+  `plugins/soleur/test/terraform-target-parity.test.ts` requires both addresses inside the push-triggered `apply` job.
+- **What this does not change.** Until PR-B merges and the tokens are removed from `soleur-infra-privileged/prd`, the
+  isolation this project is for does not exist; the residuals named in the 2026-12-06 entry stay open, except #13627,
+  which the same PR closes for the loader's own two steps (hardened launch shell). Its residuals, and the routes that
+  hardening does not reach (values the loader exports, held by later default-shell steps; the same Tier-B token held
+  by `mint-infra-app-token`), are listed in #13696, which now gates the #13199 cutover in #13627's place.
+
+### 2026-12-09 (#9294): the deploy Access token is to rotate through Cloudflare's native `/rotate`
+
+No status change. Once #13756 merges, the deploy Access service token (`github-actions-deploy`) rotates through
+Cloudflare's native `POST .../access/service_tokens/{id}/rotate`; until then the two-PR id swap in the
+`cloudflare-service-token-rotation` runbook is the procedure. `/rotate` keeps the token id and client id and changes
+only the client secret, so `local.deploy_service_token_ids` and the deploy Access policy do not change and no
+`[ack-deploy-policy]` PR is involved. The previous secret keeps working until the `previous_client_secret_expires_at`
+the caller sets; omitting that field revokes it at once, which is also how a leaked secret is cut off without a new
+token id. The two-PR id swap stays the fallback when a new token id is wanted.
+
+Re-date: 2027-01-31 the four cf-access-deploy-token-mint tier-a rows (the mint script's literal `doppler secrets get` readback of CF_ACCESS_CLIENT_ID/SECRET and its test stub) are rotation machinery, not migration residue; running the rotation does not retire them, so before this date they are retired by removing those read shapes or re-dated again (tracked in #13805); the three argv-bearer rows stay with #13102. Ruled by CTO agent, 2026-12-08.

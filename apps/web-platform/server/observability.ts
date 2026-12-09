@@ -407,7 +407,10 @@ export function infoSilentFallback(
  * **Registry of `errorClass` strings** (extend when adding a caller):
  * - `cc-dispatcher` family: `agent-sandbox:sdk-startup`,
  *   `dispatch:invalid-payload`, `dispatch:invalid-response`,
- *   `dispatch:kind-mismatch`, `dispatch:internal-error`. The
+ *   `dispatch:kind-mismatch`, `dispatch:internal-error`,
+ *   `cc-concierge:prefill-guard-history-rebuild-failed`,
+ *   `cc-concierge:cold-start-history-rebuild-failed`,
+ *   `cc-dispatcher:stale-resume-history-rebuild-failed` (#13389/#9544). The
  *   op-slug emit sites in `cc-dispatcher.ts` reference
  *   `CC_OP_SLUGS.*` (e.g., `CC_OP_SLUGS.saveAssistant`,
  *   `CC_OP_SLUGS.persistUserMessage`) — see #3642 F7.

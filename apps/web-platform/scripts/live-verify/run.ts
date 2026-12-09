@@ -96,8 +96,9 @@ export interface Config {
   expectedRef: string;
   productionUrl: string;
   dryRun: boolean;
-  // Optional runner-portability overrides (#5485). Unset on ubuntu-latest CI,
-  // where the bundled @playwright/test chromium installs cleanly. Set on a host
+  // Optional runner-portability overrides (#5485). Unset on the live-verify CI
+  // runner (pinned ubuntu-24.04, #13706), where the bundled @playwright/test
+  // chromium installs cleanly. Set on a host
   // whose OS the bundled chromium does not support (the launch otherwise fails
   // with "Executable doesn't exist") to point the harness at a system browser.
   browserChannel?: string;
@@ -140,7 +141,7 @@ export function readConfig(): Config {
  * Build the Playwright launch options from the optional runner-portability
  * overrides (#5485). Returns `{}` when neither is set so the call is
  * byte-identical to the historical `chromium.launch()` (no `channel` key) and
- * ubuntu-latest CI keeps using the bundled chromium. An explicit
+ * the live-verify CI runner (pinned ubuntu-24.04) keeps using the bundled chromium. An explicit
  * `executablePath` wins over `channel` (a concrete binary is the stronger
  * signal). Empty strings are treated as unset.
  */
@@ -158,7 +159,7 @@ export function buildLaunchOptions(opts: {
   //                        local debugging, and for parity with the proven
   //                        headed MCP-browser fix (fdc4a0895).
   // Both are no-ops on a native-X11 host. The no-override (CI bundled-chromium)
-  // path returns `{}` byte-identical, so ubuntu-latest — which has no X server
+  // path returns `{}` byte-identical, so the CI runner — which has no X server
   // for --ozone-platform=x11 — is unaffected. See knowledge-base/project/
   // learnings/workflow-patterns/2026-06-17-playwright-mcp-wayland-vulkan-launch-crash.md.
   const WAYLAND_STABILIZATION_ARGS = ["--ozone-platform=x11", "--disable-gpu"];

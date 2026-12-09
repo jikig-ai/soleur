@@ -1906,11 +1906,22 @@ for _f in "$BRIDGE_ACTION" "$DRIFT_WF" "$INFRA_WF"; do
   [[ -f "$_f" ]] || { echo "FATAL: fixture precondition failed — $_f does not exist" >&2; exit 2; }
 done
 
+# The jump up-check's CAUSE read (#12867 J-a): when the jump never answers, the up-check runs
+# the detector once, writing $RUNNER_TEMP/jump-cause.json, so the failure names a dead CF
+# Access token as the cause. It gates nothing (the up-check has already failed) and it is
+# not the liveness gate, so W1/W2/W6 count every scoped invocation EXCEPT that one exact
+# line, and W1b pins that line to exactly one site, inside the up-check step, before the gate.
+SCOPED_RE='^\s*bash scripts/check-cloudflare-token-drift\.sh --only CI_SSH_ACCESS_TOKEN'
+CAUSE_RE='^\s*bash scripts/check-cloudflare-token-drift\.sh --only CI_SSH_ACCESS_TOKEN --json-file "\$RUNNER_TEMP/jump-cause\.json"'
+scoped_gate_lines() { # scoped_gate_lines <file>: numbered scoped invocations that are not the cause read
+  grep -nE "$SCOPED_RE" "$1" 2>/dev/null | grep -vE "^[0-9]+:${CAUSE_RE#^}" || true
+}
+
 echo "W1: the bridge's liveness gate is defined exactly once, inside the shared composite"
 # AC5d. Anchored at COMMAND POSITION (`^\s*bash `), not on the substring. The first
 # version grepped the bare invocation, which the header comment describing the gate also
 # satisfies — so a doc-only edit reddened it and a code-only deletion did not.
-W1_N=$(grep -Ec '^\s*bash scripts/check-cloudflare-token-drift\.sh --only CI_SSH_ACCESS_TOKEN' "$BRIDGE_ACTION" 2>/dev/null || true)
+W1_N=$(scoped_gate_lines "$BRIDGE_ACTION" | grep -c . || true)
 if [[ "$W1_N" == "1" ]]; then
   pass "one definition in the composite — six callers inherit it"
 else
@@ -1923,12 +1934,25 @@ echo "W2: the scoped check is not duplicated per bridge caller"
 #   2. the replace arm  — the AC10 halt gate, asserting a freshly minted credential is
 #                         admitted BEFORE the operator is told the re-mint worked
 # A third is per-caller duplication, which R2 rejected.
-W2_TOTAL=$(grep -rEc '^\s*bash scripts/check-cloudflare-token-drift\.sh --only CI_SSH_ACCESS_TOKEN' "$GH_DIR" 2>/dev/null | awk -F: '{s+=$NF} END {print s+0}')
-W2_IN_INFRA=$(grep -Ec '^\s*bash scripts/check-cloudflare-token-drift\.sh --only CI_SSH_ACCESS_TOKEN' "$INFRA_WF" 2>/dev/null || true)
+W2_TOTAL=$(grep -rhE "$SCOPED_RE" "$GH_DIR" 2>/dev/null | grep -vcE "$CAUSE_RE" || true)
+W2_IN_INFRA=$(scoped_gate_lines "$INFRA_WF" | grep -c . || true)
 if [[ "$W2_TOTAL" == "2" && "$W2_IN_INFRA" == "1" ]]; then
   pass "two call sites: the shared composite gate + the re-mint halt gate"
 else
   fail "expected exactly 2 scoped call sites across .github/ (composite + re-mint halt gate), found $W2_TOTAL with $W2_IN_INFRA in apply-web-platform-infra.yml — a third means a caller re-implemented the bridge gate"
+fi
+
+echo "W1b: the jump up-check's cause read is one site, inside the up-check step, before the gate"
+W1B_ALL=$(grep -rlE "$CAUSE_RE" "$GH_DIR" 2>/dev/null | paste -sd' ' - || true)
+W1B_N=$(grep -cE "$CAUSE_RE" "$BRIDGE_ACTION" 2>/dev/null || true)
+W1B_LINE=$(grep -nE "$CAUSE_RE" "$BRIDGE_ACTION" 2>/dev/null | head -1 | cut -d: -f1)
+W1B_STEP=$(awk -v g="${W1B_LINE:-0}" 'NR<=g && /^    - name: /{n=$0} END{print n}' "$BRIDGE_ACTION")
+W1B_GATE=$(scoped_gate_lines "$BRIDGE_ACTION" | head -1 | cut -d: -f1)
+if [[ "$W1B_ALL" == "$BRIDGE_ACTION" && "$W1B_N" == "1" && "$W1B_STEP" == "    - name: Jump up-check (bounded retry)" \
+      && -n "$W1B_GATE" && "$W1B_LINE" -lt "$W1B_GATE" ]]; then
+  pass "one cause read, in the up-check step, ahead of the liveness gate"
+else
+  fail "the jump-cause.json read must be exactly one line in the composite's 'Jump up-check (bounded retry)' step, before the gate (files=[$W1B_ALL] count=$W1B_N step=[$W1B_STEP] line=${W1B_LINE:-none} gate=${W1B_GATE:-none})"
 fi
 
 # W3-W5 anchor on `echo "::error::<enum>` — an EMISSION, which a comment cannot produce.
@@ -1937,7 +1961,19 @@ fi
 # gate step left the suite fully green. That is the exact class this file's preamble
 # claims to avoid, committed by the assertions immediately below it.
 echo "W3: a DEAD verdict fails the bridge with the terminal reason ci_ssh_access_denied"
-if grep -qE '^\s*echo "::error::ci_ssh_access_denied' "$BRIDGE_ACTION"; then
+# Scoped to the GATE step (the step holding the scoped --json-file invocation, as W6 finds it). Since J-a
+# (#12867) the jump up-check step emits the same enum, so a file-wide grep stayed green with the gate step
+# deleted and the M1 mutant was caught only by other rows.
+W3_GATE_LINE=$(scoped_gate_lines "$BRIDGE_ACTION" | grep -E -- '--json-file' | head -1 | cut -d: -f1)
+W3_EMITS=0
+if [[ -n "$W3_GATE_LINE" ]]; then
+  W3_EMITS=$(awk -v g="$W3_GATE_LINE" '
+    /^    - (name|uses|shell|run|id|if|with|env):/ { if (NR <= g) s = NR; else if (!e) e = NR }
+    { line[NR] = $0 }
+    END { if (!e) e = NR + 1; for (i = s; i < e; i++) if (line[i] ~ /^[[:space:]]*echo "::error::ci_ssh_access_denied/) n++; print n + 0 }
+  ' "$BRIDGE_ACTION")
+fi
+if [[ "$W3_EMITS" -gt 0 ]]; then
   pass "dead credential emits a named terminal reason"
 else
   fail "the gate must EMIT ci_ssh_access_denied (echo \"::error::…\") — a header comment naming the enum is not the gate"
@@ -1979,7 +2015,7 @@ echo "W6: the gate is the FINAL step of the composite"
 # composite, so a `- uses:`/`- shell:` step appended after the gate would otherwise be
 # invisible and W6 would pass while a step ran after the gate. MEASURED: appending a bare
 # `- shell: bash / run:` step passed the previous `^    - name: `-only form.
-W6_GATE_LINE=$(grep -nE '^\s*bash scripts/check-cloudflare-token-drift\.sh --only CI_SSH_ACCESS_TOKEN --json-file' "$BRIDGE_ACTION" | head -1 | cut -d: -f1)
+W6_GATE_LINE=$(scoped_gate_lines "$BRIDGE_ACTION" | grep -E -- '--json-file' | head -1 | cut -d: -f1)
 W6_LAST_STEP=$(grep -nE '^    - (name|uses|shell|run|id|if|with|env):' "$BRIDGE_ACTION" | tail -1 | cut -d: -f1)
 W6_GATE_STEP=$(awk -v g="${W6_GATE_LINE:-0}" 'NR<=g && /^    - (name|uses|shell|run|id|if|with|env):/{n=NR} END{print n+0}' "$BRIDGE_ACTION")
 if [[ -n "$W6_GATE_LINE" && "$W6_GATE_STEP" == "$W6_LAST_STEP" && "$W6_LAST_STEP" != "0" ]]; then
@@ -1996,7 +2032,7 @@ echo "W7: the eight bridge call sites are the expected eight, by NAME"
 # list also makes a legitimate NEW adopter produce a diff that names the file, instead of
 # a count mismatch blaming duplication.
 W7_ACTUAL=$(grep -rlE '^\s+uses: \./\.github/actions/cf-tunnel-ssh-bridge\s*$' "$GH_DIR/workflows" 2>/dev/null | xargs -r -n1 basename | sort -u | paste -sd, -)
-W7_EXPECTED="apply-deploy-pipeline-fix.yml,apply-web-platform-infra.yml,git-data-cutover.yml,workspaces-luks-cutover.yml,workspaces-luks-verify.yml"
+W7_EXPECTED="apply-deploy-pipeline-fix.yml,apply-web-platform-infra.yml,git-data-cutover.yml,jump-dial-probe.yml,workspaces-luks-cutover.yml,workspaces-luks-verify.yml"
 W7_N=$(grep -rEc '^\s+uses: \./\.github/actions/cf-tunnel-ssh-bridge\s*$' "$GH_DIR/workflows" 2>/dev/null | awk -F: '{s+=$NF} END {print s+0}')
 # #7542 took this 6 -> 7: apply-web-platform-infra.yml gained a SECOND call site, the
 # `vector_redeliver` job, which bridges to web-1 to replace terraform_data.journald_persistent.
@@ -2015,7 +2051,8 @@ W7_N=$(grep -rEc '^\s+uses: \./\.github/actions/cf-tunnel-ssh-bridge\s*$' "$GH_D
 # plaintext zero), total 7 -> 8; #6604 PR B retired that job, so it is back to 2 and the total to 7.
 # #10138 took git-data-cutover.yml 1 -> 2 (the owner-gated `wipe` job bridges to the git-data host), total 7 -> 8; the
 # PR that retires that job (PR-C, #10298) takes it back to 1 and the total to 7.
-W7_PERFILE_EXPECTED="apply-deploy-pipeline-fix.yml:1,apply-web-platform-infra.yml:2,git-data-cutover.yml:2,workspaces-luks-cutover.yml:2,workspaces-luks-verify.yml:1"
+# #12867 J-a added jump-dial-probe.yml (1: the dispatch-only dial probe through the generated config), total 8 -> 9.
+W7_PERFILE_EXPECTED="apply-deploy-pipeline-fix.yml:1,apply-web-platform-infra.yml:2,git-data-cutover.yml:2,jump-dial-probe.yml:1,workspaces-luks-cutover.yml:2,workspaces-luks-verify.yml:1"
 W7_PERFILE_ACTUAL=$(grep -rEc '^\s+uses: \./\.github/actions/cf-tunnel-ssh-bridge\s*$' "$GH_DIR/workflows" 2>/dev/null \
   | awk -F: '$NF > 0 {n=split($1,a,"/"); print a[n] ":" $NF}' | sort -u | paste -sd, -)
 if [[ "$W7_PERFILE_ACTUAL" == "$W7_PERFILE_EXPECTED" ]]; then
@@ -2024,10 +2061,10 @@ else
   fail "bridge call-site DISTRIBUTION drifted. Expected [$W7_PERFILE_EXPECTED]; got [$W7_PERFILE_ACTUAL]. A file keeping its membership while losing or gaining a call site lands here — that is a workflow silently losing (or double-arming) the liveness gate."
 fi
 
-if [[ "$W7_ACTUAL" == "$W7_EXPECTED" && "$W7_N" == "8" ]]; then
-  pass "5 workflows / 8 call sites (git-data-cutover uses it twice since #10138: the cutover job and the wipe job; workspaces-luks-cutover uses it twice — its #6604 step-7 wipe bridge was retired by PR B; apply-web-platform-infra.yml twice since #7542)"
+if [[ "$W7_ACTUAL" == "$W7_EXPECTED" && "$W7_N" == "9" ]]; then
+  pass "6 workflows / 9 call sites (jump-dial-probe once since #12867 J-a; git-data-cutover uses it twice since #10138: the cutover job and the wipe job; workspaces-luks-cutover uses it twice — its #6604 step-7 wipe bridge was retired by PR B; apply-web-platform-infra.yml twice since #7542)"
 else
-  fail "bridge callers drifted. Expected files [$W7_EXPECTED] with 8 call sites; got [$W7_ACTUAL] with $W7_N. If you ADDED a caller, add it to W7_EXPECTED and bump the count; if a file disappeared from the list, that workflow silently lost the liveness gate."
+  fail "bridge callers drifted. Expected files [$W7_EXPECTED] with 9 call sites; got [$W7_ACTUAL] with $W7_N. If you ADDED a caller, add it to W7_EXPECTED and bump the count; if a file disappeared from the list, that workflow silently lost the liveness gate."
 fi
 
 echo "W8: no -replace target names the .deploy service token"

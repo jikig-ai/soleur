@@ -2,6 +2,7 @@
 title: "Your Company's Notes Disappear the Moment You Ask in Different Words"
 seoTitle: "Find Your Company's Past Decisions Without Cloud Search Fees"
 date: 2026-12-07
+updated: 2026-12-09
 description: "Keyword search misses two-thirds of your past decisions on heavy rephrasing. Here is how we tested cheaper fixes first, then built private search at $0/month."
 ogImage: "blog/og-company-notes-disappear-when-you-rephrase.png"
 pillar: billion-dollar-solo-founder
@@ -72,7 +73,7 @@ Once you opt in, your AI team recalls relevant past decisions automatically at t
 
 We would rather tell you the boundaries plainly than round them into marketing.
 
-**Where it is live today.** Meaning-based search is available today as an opt-in feature for local workflows. On our hosted web platform, the same local engine has passed its internal stability checks, and we are deliberately keeping it turned off for customer accounts until three remaining legal and data-handling checks are closed (covering account deletion, workspace storage protection, and data export). We do not switch a memory feature on for hosted customers before those three checks meet our published standards.
+**Where it is live today.** Meaning-based search is live both as an opt-in feature for local workflows and across hosted Soleur workspaces as of December 2026. All three data-handling checks (covering account deletion, workspace storage protection, and data export) are now closed, so hosted workspaces run the same search engine inside each workspace with zero outside search vendors.
 
 **What setup touches the internet.** Once set up, searches make zero outside network connections. Opting in on a local machine does require a one-time setup that downloads the open-source language model and its supporting software from public hosting. After that one-time setup, search runs offline on your machine.
 
@@ -104,7 +105,7 @@ No. Once you complete the one-time opt-in setup to download the open-source lang
 
 ### Is meaning-based search already turned on for hosted web accounts?
 
-Not yet for customer accounts. It is live today as an opt-in capability for local workflows. On our hosted web platform, it has passed internal stability checks, and we are keeping it switched off for external customer accounts until three remaining legal and data-handling checks (covering deletion, workspace storage protection, and data export) are complete.
+Yes. It is live both as an opt-in capability for local workflows and across hosted Soleur workspaces as of December 2026, now that all three data-handling checks (covering account deletion, workspace storage protection, and data export) are complete.
 
 <script type="application/ld+json">
 {
@@ -140,7 +141,7 @@ Not yet for customer accounts. It is live today as an opt-in capability for loca
       "name": "Is meaning-based search already turned on for hosted web accounts?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Not yet for customer accounts. It is live today as an opt-in capability for local workflows. On our hosted web platform, it has passed internal stability checks, and we are keeping it switched off for external customer accounts until three remaining legal and data-handling checks (covering deletion, workspace storage protection, and data export) are complete."
+        "text": "Yes. It is live both as an opt-in capability for local workflows and across hosted Soleur workspaces as of December 2026, now that all three data-handling checks (covering account deletion, workspace storage protection, and data export) are complete."
       }
     }
   ]

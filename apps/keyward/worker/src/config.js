@@ -10,10 +10,11 @@
 
 export const SENTRY_DSN = "https://f473d6708fcc759122278b9e48222dd9@o4511404939345920.ingest.de.sentry.io/4511404943671376";
 
-// null until act 1: with no key compiled in, every admin call fails closed.
+// Ed25519 public keys (SPKI, base64) from act 1's keygen (#13670). The private halves
+// live only on the operator's machine and in the password manager.
 export const ADMIN_KEYS = {
-  full: null,
-  lock: null,
+  full: "MCowBQYDK2VwAyEAreaOvwmIlQln2O8PJ4DkInibdk7ZpydTkeMxmeeBNCk=",
+  lock: "MCowBQYDK2VwAyEAmMtUtPwanZdisasNzLweY0V1OEJZ9XxlEFQUZA+0nQQ=",
 };
 
 // The only labels keyward serves. The Worker answers 404 for any other label
@@ -22,8 +23,10 @@ export const ADMIN_KEYS = {
 export const LABELS = ["prd", "rehearsal"];
 
 export const LIMITS = {
-  maxBodyBytes: 4096,
-  maxAgeRBytes: 1024,
+  maxBodyBytes: 8192,
+  // A post-quantum (ML-KEM-768 + X25519) armored age ciphertext of the 32-byte R is
+  // 2,360 bytes; classic X25519 was 385.
+  maxAgeRBytes: 4096,
   adminNotAfterMaxS: 600,
   windowMaxS: 1800,
   releaseLogSize: 64,
