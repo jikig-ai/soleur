@@ -172,6 +172,7 @@ plugins/soleur/skills/mastra/test/privacy-check.test.sh	1539	floor
 plugins/soleur/skills/nextjs-react/test/detect-nextjs-react.test.sh	1539	floor
 plugins/soleur/skills/provision-hetzner/test/provision-hetzner-characterization.test.sh	83	measured
 plugins/soleur/skills/registry-breakglass-mirror/test/mirror-ghcr-to-zot.test.sh	298	measured
+plugins/soleur/skills/review/test/ci-red-reduced-eligible.test.sh	7994	estimate
 plugins/soleur/skills/review/test/emit-review-trailer.test.sh	2819	measured
 plugins/soleur/skills/review/test/ensure-semgrep.test.sh	148	measured
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	396	measured
@@ -309,6 +310,7 @@ plugins/soleur/test/operator-stage-approval-hook.test.sh	4926	measured
 plugins/soleur/test/pencil-adapter-auth-hard-fail.test.sh	138	measured
 plugins/soleur/test/pencil-post-save-gate.test.sh	652	measured
 plugins/soleur/test/pencil-setup-skill-cli-form.test.sh	20	measured
+plugins/soleur/test/playwright-host-runner-pin.test.sh	1532	floor
 plugins/soleur/test/plugin-version.test.sh	10126	measured
 plugins/soleur/test/postmerge-inngest-family.test.sh	1535	floor
 plugins/soleur/test/pr-fanout-ledger.test.sh	37879	measured
@@ -316,6 +318,7 @@ plugins/soleur/test/pr-overlap-preflight.test.sh	87696	measured
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	35140	measured
 plugins/soleur/test/proc.test.sh	2120	measured
 plugins/soleur/test/ralph-loop.test.sh	7090	measured
+plugins/soleur/test/ready-ratchet-lane-fence.test.sh	65000	estimate
 plugins/soleur/test/real-sdk-ask-probe-workflow.test.sh	306935	measured
 plugins/soleur/test/redact-class-parity.test.sh	110	measured
 plugins/soleur/test/regenerate-shard-manifest.test.sh	2654	measured
@@ -363,6 +366,7 @@ plugins/soleur/test/terraform-drift-tunnel-zone-authority.test.sh	1539	floor
 plugins/soleur/test/test-pyramid-fixtures.test.sh	142	measured
 plugins/soleur/test/ticket-triage-clauses.test.sh	22	measured
 plugins/soleur/test/token-drift-workflow-causes.test.sh	20626	measured
+plugins/soleur/test/token-sweep-registry.test.sh	18000	estimate
 plugins/soleur/test/unkept-promise-hook.test.sh	2448	measured
 plugins/soleur/test/ux-design-lead-open-document-snapshot-guard.test.sh	15	measured
 plugins/soleur/test/ux-design-lead-output-path-guard.test.sh	20	measured
@@ -402,6 +406,7 @@ scripts/assert-dependabot-drain-live	97	measured
 scripts/assert-dependabot-drain-unit	1564	measured
 scripts/audit-dev-scheduled-shapes	418	measured
 scripts/audit-suite-reads	61727	measured
+scripts/bastion-jump-log-read	1532	floor
 scripts/battery-ref-guard	114	measured
 scripts/battery-tag-authorship	27366	measured
 scripts/bearer-curl-s4-first-runs-9905	26181	measured
@@ -615,6 +620,7 @@ scripts/lint-workflow-local-action-checkout-live	4273	measured
 scripts/lint-workflow-run-body-syntax	4560	measured
 scripts/lint-workflow-step-env-refs	3858	measured
 scripts/lint-workflow-step-env-refs-live	2975	measured
+scripts/live-verify-runner-pin-13706	1532	floor
 scripts/machinery-drain-actor-gate-13122	1539	floor
 scripts/marketplace-drift-check	1672	measured
 scripts/marketplace-manifest-validate	825	measured

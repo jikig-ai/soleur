@@ -6304,6 +6304,9 @@ if want_scripts; then
   # #13587: exit-code harness for the deploy-channel first-run log probe (0/2/3/5, 78 under xtrace; a fetch failure
   # is 3, never 5; location-only output, no stderr). Registered explicitly (orphan-suite class above).
   run_suite "scripts/deploy-channel-first-run-log-13587" bash scripts/followthroughs/deploy-channel-first-run-log-13587.test.sh
+  # #13706: exit-code harness for the live-verify runner-pin probe (0 on a pinned RESULT: PASS, else 2; never 1;
+  # a strict gh stub refuses any argv the probe is not specified to send). Registered explicitly (orphan-suite class above).
+  run_suite "scripts/live-verify-runner-pin-13706" bash scripts/followthroughs/live-verify-runner-pin-13706.test.sh
   # #12008: exit-code harness for the host kernel cadence probe (notify-only; exits 2, 3 or 5, never 0 or 1).
   # Registered explicitly (orphan-suite class above); an unknown row read as within-cadence would turn the
   # tracker's all-clear into a false assurance about host patching.
@@ -7660,6 +7663,8 @@ if want_scripts; then
   # never documented to have. `test-scripts` is the job ci.yml describes as "bash + python3",
   # which is where the other 33 scripts/*.test.sh siblings already run.
   run_suite "scripts/betterstack-assert-absence" bash scripts/betterstack-assert-absence.test.sh
+  # #12867 J-log: the read-only jump login log reader (bash + jq, no network under BJR_TEST).
+  run_suite "scripts/bastion-jump-log-read" bash scripts/bastion-jump-log-read.test.sh
   run_suite "scripts/digest-oracle-guard" bash scripts/digest-oracle-guard.test.sh
   # Sandbox-only: copies scripts/ and .github/ into a mktemp -d, mutates the copies, and asserts
   # the working tree is unchanged when it finishes.

@@ -55,7 +55,12 @@ Recovery procedure (the running host changes only through `inngest-host-replace`
    `inngest vX.Y.Z` claim check 7 reads. Keep the bump's
    `2026-11-29` capture date (both binaries were measured then); check 6
    reds (advisory) past 60 days. A partial change fails the staleness and rehearsal suites; a revert that leaves
-   previous == current reds the gate, deliberately.
+   previous == current reds the gate, deliberately. In the SAME commit, rotate the hop-1 sentence of
+   `scripts/encryption-posture-ledger.json` row "dedicated inngest host -> web-platform app sdk_url poll" back to
+   `verified for Inngest v1.45.1 linux amd64 only`, citing its measurement (#12742 comment 7317031018, read by the CLO
+   agent in comment 7317174349), and swap the parenthetical after it so it names v1.53.0 as the build that was
+   verified and when it served. Without it every replace and birth refuses with `scope-out-of-ledger` (#13535). This
+   holds only for a build already measured: a pin with no hop-1 record needs the re-take first.
 2. Merge. It is host-inert (`OPERATOR_APPLIED_EXCLUSIONS`), and it mints a tag and a pin PR.
 3. **Wait for the pin PR to merge and for zot to serve its digest.** Before that, `user_data`
    carries the old sha while the pinned image bakes the new version, and the host boots dark.

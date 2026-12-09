@@ -37,7 +37,7 @@ INSTRUCTIONS:
 - Read referenced files before modifying them
 - Follow existing codebase patterns and conventions
 - Write tests for new functionality
-- Run tests relevant to your changes. If you create or edit a `*.test.sh` or a `tests/scripts/lib/*` file, ALSO run the repo-global ratchets no file-selected run can see: `plugins/soleur/test/fixture-relative-assert.test.sh`, `scripts/guard-vacuity-floor.test.sh`, `scripts/lint-trap-tempfile-ownership.test.sh`, `tests/scripts/test-plan-gate-preamble.sh` (#8189: four agents each shipped a green own-suite and 15 ratchet sites + 3 red ratchets between them)
+- Run tests relevant to your changes. If you create or edit a `*.test.sh` or a `tests/scripts/lib/*` file, ALSO run the repo-global ratchets no file-selected run can see: `plugins/soleur/test/fixture-relative-assert.test.sh`, `scripts/guard-vacuity-floor.test.sh`, `scripts/lint-trap-tempfile-ownership.test.sh`, `tests/scripts/test-plan-gate-preamble.sh`, and `scripts/markdown-lint.test.sh` (not registered in `scripts/test-all.sh`, so `--affected` never runs it; its M7 counts any file that names the linter in command position, #13707) (#8189: four agents each shipped a green own-suite and 15 ratchet sites + 3 red ratchets between them)
 - For EVERY file you edit, also run each suite that `git grep -l <basename>` returns, not only the suites you wrote (#9098: a new alert moved a sibling battery's exact-count anchors in the same .tf file, and CI went red)
 - Do NOT commit -- the lead will commit after reviewing all work
 - Do NOT modify files outside your assigned scope

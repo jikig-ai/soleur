@@ -12,6 +12,9 @@ triggers:
   - was the leaked key actually used
   - reachability confirmed but access unknown
   - access log investigation
+  - jump path compromise
+  - CI SSH key compromise
+  - bastion compromise
 ---
 
 # Runbook — breach access-log investigation (was the exposure actually used?)
@@ -147,3 +150,63 @@ path. In a §Recording-the-outcome block, write the branch first and the qualifi
 sub-state — `INCONCLUSIVE (sub-state BY-DECISION, #7945)` — so the enum stays greppable.
 First use: `knowledge-base/legal/audits/2026-09-07-clo-determination-7797-credential-exposure-art-4-12.md`,
 2026-09-14 addendum.
+
+## Addendum — 2026-12-07 (#13598, #12867 J-log): the jump path and a CI-key compromise
+
+Append-only. A new trigger, and where its clock starts. Basis: the CLO's C4 answer for PR #13428
+(`knowledge-base/project/specs/archive/20261206-103103-feat-one-shot-12867-host-edit-pr-b/c4-clo-answer.md`).
+
+**Triggers.** Any of: the CI SSH key (the key `soleur-jump` accepts) may be exposed; the bastion may be
+compromised; or a `soleur-jump` login nobody can tie to a workflow run.
+
+**When the clock starts.** Reaching a web host or the git-data host through the jump path is a personal
+data breach (Art. 4(12)): those hosts hold users' data and repositories, and the CI key is root on the web
+hosts. Root on a data-holding host can erase what would show access, so once an onward intrusion is
+confirmed, count the 72 hours (Art. 33) from becoming aware of the intrusion, not from finding evidence of
+data access. A compromise of the bastion alone, with no onward access, is a security incident, not by
+itself a breach: it holds no user data and relays SSH it cannot decrypt.
+
+**The read.** From the replace that boots it, the bastion posts every `soleur-jump` login, failed login and
+new jump connection to its own Better Stack source, normally within about a minute (ADR-327, 2026-12-07
+addendum). A post that fails is retried, so a line can arrive late; the reader places every line by its own
+time, not by when it arrived. Read the window, read-only:
+
+```bash
+doppler run -p soleur -c prd_terraform -- bash scripts/bastion-jump-log-read.sh --since '<UTC start>' [--until '<UTC end>']
+```
+
+Its last line is always `SOLEUR_JUMP_LOG_VERDICT outcome=<...> reason=<...> ...`. `reason=none` is the only
+reason that means the log covered the window (a line at or before its start and one after its end, a line at
+least every two hours, no `gap`, `refused` or new-host `start cursor=fresh`). Without `--until` the read covers up
+to the newest line that proves the log was flowing; `until=` says how far that is (if that line is over two hours
+old the reason is `stale`). Exit 0 `no-jump-use`, 4 `jump-use`, 2 not covered, 3 `outcome=no-verdict`. Map it
+onto Step 4, first matching row wins:
+
+| Reader result | Step 4 verdict for the jump path |
+|---|---|
+| any result, under the "bastion may be compromised" trigger, for the part of the window after the earliest possible compromise time | **INCONCLUSIVE**: root on the bastion holds the ingest token, can stop the emitter and can post lines that pass the grammar, so the log proves nothing after that time. Lines posted before it still stand (the token cannot delete). The legal reading of this INCONCLUSIVE is the CLO's. |
+| exit 3 `reason=grammar` (a row the emitter never posts) | **INCONCLUSIVE**, and open the "bastion may be compromised" trigger: someone holding the ingest token posted it. |
+| `jump-use` (exit 4 or 2) with a line not matched to a run (below) | **BREACH** path: route to the CLO now. Record each line (time, `src`, `key_fp`, `dst`). |
+| `jump-use` exit 4 (`reason=none`), every line matched | **CLEAN** for the jump path, with the matched runs recorded. |
+| `no-jump-use` exit 0 (`reason=none`), with `until=` at or after the window's end | **CLEAN** for the jump path. |
+| anything else: exit 2 (`jump-use` or `not-flowing` with a reason other than none), `until=` short of the window's end, or exit 3 | **INCONCLUSIVE**: the window is not covered. Record the `reason=`. |
+
+**Matching a line to a run.** The jump is used by the workflows that dial a host through the bastion (the bridge
+callers; after #12867's flip, every deploy). For each `EVENT` line take the runs of those workflows whose jobs
+were running at its time (`gh run list` around it, then `gh run view <id> --json jobs` for job start and end).
+`failed` and `denied` lines are matched the same way; one that matches no run is unmatched. Under the "CI SSH key
+may be exposed" trigger a match by time is not enough: the stolen key carries the same `key_fp`, and the key's
+`from=` restriction makes every `src` the same. There, a run is matched only when its count of `accept` lines and
+its set of `open dst` equal the dials its own log shows; an extra line, or a run whose dials cannot be read, is
+unmatched. `open` lines are a lower bound: the nft log row's 30-a-minute allowance is shared by every destination,
+so in a burst a dial can leave no `open` line. Count `accept` lines first; an `open` short of a run's dials is not
+by itself unmatched, an `open dst` the run never dialled is.
+
+**After a replace.** The replace that boots the log posts `start cursor=fresh` at first boot, before the host is
+ready. A window that holds it reads `reason=start` for good; read from the start line's time plus one second
+(`--since` from the replace run in `gh run list --workflow bastion-host-replace.yml`) and expect `no-jump-use`
+once the first `alive` line is posted, about an hour after boot.
+
+Scope: this reads the bastion only. While the jump is still held by web-1 (until #12867's flip), web-1's
+sshd is not in this source, and the read says nothing about that path. A CLEAN here never clears another
+path to the same hosts.

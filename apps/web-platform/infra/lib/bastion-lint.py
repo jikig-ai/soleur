@@ -243,6 +243,28 @@ def egress(render, tf_path):
     md_drop = next((i for i, s in enumerate(rules) if re.search(r"output ip daddr 169\.254\.169\.254 drop\b", s)), None)
     if md_drop is None:
         bad.append("the output chain carries no ip daddr 169.254.169.254 drop row")
+    # (#12867 J-log, Guard 2) A row with no accept is the metadata drop or the one jump log row: verdict-free, in
+    # the output chain, the jump row's exact qualifiers plus a rate limit, directly above the jump accept row.
+    log_want = ("add rule inet soleur_bastion output meta skuid %s ip daddr { %s } tcp dport 22 ct state new "
+                "limit rate 30/minute burst 10 packets log prefix \"soleur-jump-open \" level info") % (JUMP_USER, ", ".join(targets))
+    set_free = lambda r: re.sub(r"\{[^}]*\}", "{}", re.sub(r"\s+", " ", r))
+    log_rows = []
+    for i, s in enumerate(rules):
+        if re.search(r"\baccept\b", s) or re.search(r"output ip daddr 169\.254\.169\.254 drop\b", s):
+            continue
+        if not re.search(r"\blog\b", s):
+            bad.append("a row with no accept that is neither the metadata drop nor the jump log row: %s" % s)
+            continue
+        log_rows.append(s)
+        if re.search(r"(^|\s)(drop|reject|jump|goto|queue|return|continue)(\s|$)", re.sub(r'"[^"]*"', '""', s)):
+            bad.append("the jump log row carries a verdict (it must only log): %s" % s)
+        elif set_free(s) != set_free(log_want) or sorted(daddrs(re.sub(r"^add rule inet soleur_bastion output\s+", "", s)) or []) != targets:
+            bad.append("the jump log row is not exactly [%s] (any address order): %s" % (log_want, s))
+        nxt = rules[i + 1] if i + 1 < len(rules) else ""
+        if not (re.search(r"\baccept\b", nxt) and JUMP_USER in sk_names(nxt, "skuid")):
+            bad.append("the jump log row is not directly above the jump accept row: %s" % s)
+    if len(log_rows) != 1:
+        bad.append("%d jump log rows (exactly one, prefix soleur-jump-open, feeds bastion-jump-log.sh's event=open)" % len(log_rows))
     for i, s in enumerate(rules):
         if not re.search(r"\baccept\b", s):
             continue
@@ -360,7 +382,7 @@ BOOT_SOCKET = "systemctl unmask ssh.socket >/dev/null 2>&1; systemctl disable --
 BOOT_SERVICE = "test -e %s || systemctl mask --now ssh.service >/dev/null 2>&1 || true" % ARMED
 ON_ERR_HEAD = ["rm -f %s || :" % ARMED, "systemctl mask --now ssh.service ssh.socket >/dev/null 2>&1 || :",
                "pkill -KILL -u soleur-jump >/dev/null 2>&1 || :"]
-STAGE_ORDER = ["egress_load", "apt_path", "private_ip", "ssh_hostkey", "heartbeat_timer", "kernel_marker_timer", "ssh_listen"]
+STAGE_ORDER = ["egress_load", "apt_path", "private_ip", "ssh_hostkey", "heartbeat_timer", "kernel_marker_timer", "jump_log_timer", "ssh_listen"]
 # The jump account's sshd AuthorizedKeysFile (a path, not a secret: it holds the CI PUBLIC key).
 JUMP_ACL_PATH = "/etc/ssh/authorized_keys.d/soleur-jump"
 
@@ -533,6 +555,9 @@ EW_READS = 6
 # The kernel marker's first-post failure arm (#13157): its bounded journal reads are the one exception.
 KM_ARM_OPEN = "timeout 90 systemctl start bastion-kernel-marker.service || {"
 KM_ARM_CLOSE = '_emit "soleur-cloud-init boot stage" kernel_marker_first_post warning'
+# (#12867 J-log) The jump login log's first-run arm, the same exemption on the same terms.
+JL_ARM_OPEN = "timeout 70 systemctl start bastion-jump-log.service || {"
+JL_ARM_CLOSE = '_emit "soleur-cloud-init boot stage" jump_log_first_post warning'
 EW_TOKEN = re.compile(r"(?<![\w-])(journalctl|systemctl)(?![\w-])")
 EW_BOUNDED = re.compile(r"(?:^|\$\()timeout 10 (journalctl|systemctl)(?![\w-])")
 OPENERS = {"if", "case", "while", "until", "for", "{"}
@@ -563,7 +588,8 @@ def egresswhy(render):
     `timeout 10`: a reverted site falls back to systemd boilerplate with every other suite green, and
     an unbounded read can hang the fatal away (CTO Q29). The one other reader is the kernel marker's
     first-post failure arm (#13157), from its `systemctl start` to its kernel_marker_first_post warning,
-    and only with every read `timeout 10`-bounded (that arm is a warning; a hang would stall the boot)."""
+    and only with every read `timeout 10`-bounded (that arm is a warning; a hang would stall the boot); the
+    jump login log's first-run arm (#12867 J-log) is exempt on the same terms."""
     bad = []
     doc, _ = load_render(render)
     items = [str(i) for i in doc.get("runcmd") or []]
@@ -593,17 +619,17 @@ def egresswhy(render):
             if inside and l == "}":
                 inside = False
                 continue
-            if l == KM_ARM_OPEN:
+            if l in (KM_ARM_OPEN, JL_ARM_OPEN):
                 in_km = True
                 continue
-            if in_km and l.startswith(KM_ARM_CLOSE):
+            if in_km and l.startswith((KM_ARM_CLOSE, JL_ARM_CLOSE)):
                 in_km = False
                 continue
             if inside:
                 body.append(l)
             elif in_km and re.search(r"\bjournalctl\b", l):
                 if len(EW_TOKEN.findall(l)) != len(EW_BOUNDED.findall(l)):
-                    bad.append("an unbounded journalctl in the kernel_marker_first_post arm (every read begins with `timeout 10 `): %s" % l)
+                    bad.append("an unbounded journalctl in a first-post arm (kernel_marker or jump_log; every read begins with `timeout 10 `): %s" % l)
             elif re.search(r"\bjournalctl\b", l):
                 bad.append("journalctl outside _egress_why: %s" % l)
     if fns != 1:
@@ -753,6 +779,8 @@ BASTION_FILES = [
     "apps/web-platform/infra/bastion-heartbeat.sh",
     "apps/web-platform/infra/bastion-kernel-marker.sh",
     "apps/web-platform/infra/bastion-kernel-marker.test.sh",
+    "apps/web-platform/infra/bastion-jump-log.sh",
+    "apps/web-platform/infra/bastion-jump-log.test.sh",
     "apps/web-platform/infra/bastion.test.sh",
     "apps/web-platform/infra/lib/bastion-lint.py",
     "tests/scripts/lib/bastion-resources.txt",

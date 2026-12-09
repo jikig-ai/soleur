@@ -724,6 +724,11 @@ EOS
   c_pass=$(PRC=0 PLOG="$READYZ_OK" HEALTH=200 drive)
   expect_class "POSITIVE CONTROL: healthy scheduled run" "pass" "$c_pass"
 
+  # (#13702) Extended verdict line with 4 appended worktree/transcript LUKS fields still classifies pass
+  READYZ_OK_13702='[luks-monitor] SOLEUR_WORKSPACES_READYZ ready=true writable=true populated=true workspace_count=8 expected=8 capacity=use=41%,mount=rw worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true'
+  c_pass_13702=$(PRC=0 PLOG="$READYZ_OK_13702" HEALTH=200 drive)
+  expect_class "#13702: extended SOLEUR_WORKSPACES_READYZ verdict line with 4 worktree/transcript LUKS fields" "pass" "$c_pass_13702"
+
   # --- (#8706) the informational unit-state line: present, AFTER the probe, and verdict-neutral ---
   us_calls="$SCRATCH/calls.unitstate"
   c_us=$(CALLS="$us_calls" PRC=0 PLOG="$READYZ_OK" HEALTH=200 drive)
@@ -2385,7 +2390,8 @@ printf '\n%s passed, %s failed\n' "$pass" "$fail"
 # drifted 4 below green since #11766, so this raise also re-pins it to EXACT). Review round: the assignment must sit inside the
 # `doppler run ... --` pipeline (+ mutation rows: pipeline broken, separator dropped) 352 -> 354 (measured green).
 # #12934 R4: the inner env must unset BASH_ENV/ENV (+ mutation row: the -u flags dropped) 354 -> 355 (measured green).
-WF_MIN_ASSERTIONS=355
+# #13702: extended SOLEUR_WORKSPACES_READYZ verdict line with 4 worktree/transcript LUKS fields 355 -> 356 (measured green).
+WF_MIN_ASSERTIONS=356
 if [[ "$pass" -lt "$WF_MIN_ASSERTIONS" ]]; then
   echo "FAIL - only $pass assertions ran (floor $WF_MIN_ASSERTIONS) — fewer verdicts than expected; a green run here would be vacuous"
   exit 1

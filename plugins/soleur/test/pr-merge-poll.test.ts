@@ -181,6 +181,70 @@ describe("pr-merge-poll BEHIND contract", () => {
     expect(behindSyncInstructions("codex")).toMatch(/Exception \(first\): when `main` has a merge queue and the PR is armed \(the Phase 7 poll prints `\[ship\.phase7\.queue_wait\]`\)[^\n]*never merge origin\/main into it/);
   });
 
+  test("a [ship.phase7.disarmed] exit is a stop with no sync on every harness that prescribes the sync (RV6ii)", () => {
+    // The wait lifts on "any poll exit"; the disarm exit is the one exit after which a sync is wrong (nobody holds the arm).
+    // Anchored on the clause that ends the wait, in the same bullet as the queue exception, not on the bare tag.
+    const EXCEPT = /a dequeue or any poll exit except `\[ship\.phase7\.disarmed\]` \(a stop: never sync after it\)/;
+    for (const h of ["grok", "claude", "codex", "devin", "opencode", "unknown"] as const) {
+      const md = behindSyncInstructions(h);
+      const bullet = md.split("\n").find((l) => l.includes("[ship.phase7.queue_wait_expired]")) ?? "";
+      expect(bullet).toMatch(EXCEPT);
+      expect(md).not.toMatch(/a dequeue or any poll exit[.;]/);
+    }
+    const ship = readFileSync(resolve(PLUGIN_ROOT, "skills/ship/SKILL.md"), "utf-8");
+    const item = ship.split("\n").find((l) => l.startsWith("6. **BEHIND stop-and-sync:**")) ?? "";
+    expect(item).toMatch(/a dequeue or any poll exit except `\[ship\.phase7\.disarmed\]`;/);
+  });
+
+  // One predicate for the sweep and its known negatives, so neither can drift from the other.
+  const POLL_EXIT = /any\s+poll\s+exit/gi;
+  const POLL_EXIT_WINDOW = /any\s+poll\s+exit(?=([^]{0,40}))/gi;
+  const pollExitBad = (t: string): string[] => {
+    const bad: string[] = [];
+    // The lookahead reads the 40-char window without consuming it, so a second clause inside it is still checked;
+    // \s+ and [^] keep a phrase hard-wrapped across lines in scope.
+    for (const m of t.matchAll(POLL_EXIT_WINDOW)) {
+      if (!/^\s(?:except|but)\s\\?`(?:\[ship\.phase7\.disarmed\]|disarmed)\\?`/.test(m[1])) bad.push(`any poll exit${m[1]}`);
+    }
+    return bad;
+  };
+
+  test("the poll-exit sweep predicate refuses a capitalised, an unclosed and a look-alike carve-out", () => {
+    expect(pollExitBad("Any poll exit: run sync.")).toHaveLength(1);
+    expect(pollExitBad("any poll exit except `disarmed and sync")).toHaveLength(1);
+    expect(pollExitBad("any poll exit except `[ship.phase7.disarmedX]`")).toHaveLength(1);
+    expect(pollExitBad("any poll exit except `[ship.phase7.disarmed]` (a stop)")).toEqual([]);
+    expect(pollExitBad("any poll exit but `disarmed`), then")).toEqual([]);
+    expect(pollExitBad("any poll exit: sync, except `disarmed`")).toHaveLength(1);
+    expect(pollExitBad("any poll exit except `disarmed` and any poll exit: sync now")).toHaveLength(1);
+    expect(pollExitBad("any poll exit during `disarmed`")).toHaveLength(1);
+    expect(pollExitBad("any poll\nexit: sync")).toHaveLength(1);
+    expect(pollExitBad("any poll exit\nexcept `disarmed`")).toEqual([]);
+  });
+
+  test("every 'any poll exit' clause in lib/ and skills/ carves out [ship.phase7.disarmed] (sweep, not a site list)", () => {
+    // c106363381 fixed seven of these by hand; a new copy of the old wording would reopen the sync-after-disarm window.
+    const roots = ["lib", "skills"].map((d) => resolve(PLUGIN_ROOT, d));
+    const files: string[] = [];
+    const walk = (d: string) => {
+      for (const e of readdirSync(d, { withFileTypes: true })) {
+        const p = join(d, e.name);
+        if (e.isDirectory()) walk(p);
+        else if (/\.(md|ts)$/.test(e.name)) files.push(p);
+      }
+    };
+    roots.forEach(walk);
+    const sites: string[] = [];
+    const bad: string[] = [];
+    for (const f of files) {
+      const t = readFileSync(f, "utf-8");
+      for (const _ of t.matchAll(POLL_EXIT)) sites.push(f);
+      for (const b of pollExitBad(t)) bad.push(`${f}: ${b}`);
+    }
+    expect(sites.length).toBeGreaterThanOrEqual(11);
+    expect(bad).toEqual([]);
+  });
+
   // 2026-10-09 (PR 9839): an agent hand-wrote a poll loop and ran sync-pr-behind.sh on an armed PR in a merge-queue repo.
   // The exception was conditioned on a marker only the Phase 7 fence prints, and the text invited the ad-hoc call. The
   // script now refuses (kind=queue_wait); these assertions pin the TEXT so it does not drift back.

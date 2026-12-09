@@ -190,11 +190,25 @@ describe("enroll", () => {
     expect((await enroll(env, host)).status).toBe(200);
   });
 
-  test("an age_r larger than 1 KiB is 413", async () => {
+  test("a post-quantum age_r (an armored ML-KEM-768 + X25519 ciphertext of R is 2,360 bytes) enrolls", async () => {
     const env = makeEnv();
     const admin = await installAdminKeys();
     await openWindow(env, admin);
-    const r = await enroll(env, await genKey(), { age_r: "x".repeat(1025) });
+    expect((await enroll(env, await genKey(), { age_r: "x".repeat(2360) })).status).toBe(200);
+  });
+
+  test("a maximal 4 KiB age_r fits the 8 KiB body cap (the whole enroll body is over 4 KiB)", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    await openWindow(env, admin);
+    expect((await enroll(env, await genKey(), { age_r: "x".repeat(4096) })).status).toBe(200);
+  });
+
+  test("an age_r larger than 4 KiB is 413", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    await openWindow(env, admin);
+    const r = await enroll(env, await genKey(), { age_r: "x".repeat(4097) });
     expect(r.status).toBe(413);
   });
 });
