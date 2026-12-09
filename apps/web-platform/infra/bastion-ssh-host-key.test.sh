@@ -138,8 +138,10 @@ eq "verdict mutation 3: a key line with a trailing comment" "$(pin_verdict "$W/c
 eq "verdict: an ECDSA key line is not an ED25519 pin" "$(pin_verdict "$W/ecdsa.pub" "$FPA")" "key shape"
 eq "verdict: an indented key line is refused (no leading whitespace)" "$(pin_verdict "$W/indent.pub" "$FPA")" "key shape"
 eq "verdict: the header-only shape is 'no key line'" "$(pin_verdict "$W/header.pub" "$FPA")" "no key line"
-# Guard 3 mutation 5: the committed key line substituted with another valid key.
-cp "$PIN" "$W/substituted.pub"; printf '%s\n' "$KA" >>"$W/substituted.pub"
+# Guard 3 mutation 5: the committed key line substituted with another valid key. Keep only the committed header
+# (comment and blank lines), then add the other key: appending to the pin passed only while it was header-only, and
+# after the T2 capture it read as "key count 2" instead of the fingerprint row this mutation exists to exercise.
+grep -E '^(#|[[:space:]]*$)' "$PIN" >"$W/substituted.pub" || true; printf '%s\n' "$KA" >>"$W/substituted.pub"
 eq "verdict mutation 5: the committed pin with a substituted valid key fails the published-fingerprint row" \
   "$(pin_verdict "$W/substituted.pub" "$FP_PUBLISHED")" "fingerprint $FPA is not the published one"
 

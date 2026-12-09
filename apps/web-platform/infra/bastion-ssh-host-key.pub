@@ -6,5 +6,5 @@
 #   terraform console expression (never state show), cross-checks ssh-keygen -lf against terraform output
 #   bastion_ssh_host_key_fingerprint and --expect-fingerprint, and writes the key line below.
 # fingerprint source: #12867 comment 7485856633 (replace run 47843776211, 2026-12-07T14:51Z).
-# captured: not yet. The key line is written by the capture (the T2 hold); bastion-ssh-host-key.test.sh is red
-#   with "no key line" until then, and so is every plan that includes hcloud_server.bastion.
+# captured: 2026-12-09T15:42:56Z by scripts/capture-bastion-host-key.sh (three-way fingerprint check passed).
+ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIL6Hbdsn0WSTz9DwGgd4zL4WUPt6iVcPqzd14ZW2m+En
