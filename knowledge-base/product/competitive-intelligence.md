@@ -205,7 +205,7 @@ Best-effort list of competitors surfaced in research that are absent from (or ma
 
 ## Cascade Results
 
-_Generated: 2026-12-01_
+*Generated: 2026-12-01*
 
 All 4 specialists ran in parallel as autonomous subagents. They had no web access, so every edit is a repo-evidence correction: the seven-harness reframe, staleness banners, and stale-page flags. No competitor price, funding figure or metric was changed or added anywhere in the cascade.
 
