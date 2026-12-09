@@ -6,7 +6,8 @@
 // /32 LB pool; when the committed list goes stale a cron fire lands on an
 // uncovered IP, the container egress firewall default-drops it, and the GitHub
 // call (hence the Sentry heartbeat) never happens — a silent missed check-in
-// (the failure mode behind Sentry incident 5516336, #5281/#5285).
+// (the failure mode behind Sentry incident 5516336, #5281/#5285; the monitor
+// itself was destroyed by the #6590 PR-B prune — void-posts by design, spec NG4).
 //
 // Mechanism: clone the repo, fetch /meta via Octokit, run the COMMITTED generator
 // apps/web-platform/infra/scripts/gen-github-egress-cidr.sh (the single source of
@@ -44,6 +45,7 @@ import {
   type HandlerArgs,
 } from "./_cron-shared";
 import { SYNTHETIC_CHECK_NAMES, safeCommitAndPr } from "./_cron-safe-commit";
+import { CRON_GIT_CONFIG_PIN } from "@/server/host-git";
 
 // =============================================================================
 // Constants
@@ -119,12 +121,12 @@ async function setupEphemeralWorkspace(
   );
   const repoRoot = join(ephemeralRoot, "repo");
   await warnIfCronWorkspaceLowOnDisk(ephemeralRoot, CRON_NAME);
-  const clone = await runProc("git", [
-    "clone",
-    "--depth=1",
-    buildAuthenticatedCloneUrl(token),
-    repoRoot,
-  ]);
+  // #12757 — a token-bearing clone must not read HOME's ~/.gitconfig (env built at call time).
+  const clone = await runProc(
+    "git",
+    ["clone", "--depth=1", buildAuthenticatedCloneUrl(token), repoRoot],
+    { env: { ...process.env, ...CRON_GIT_CONFIG_PIN } },
+  );
   if (clone.exitCode !== 0) {
     throw new Error(
       `git clone failed (exit ${clone.exitCode}) for ${REPO_OWNER}/${REPO_NAME}`,
@@ -189,6 +191,7 @@ async function refreshCidr(args: {
       HOME: process.env.HOME,
       META_JSON_FILE: metaPath,
       OUT: join(repoRoot, CIDR_FILE_REL),
+      ...CRON_GIT_CONFIG_PIN,
     },
   });
   // The temp /meta JSON has served its purpose — remove it regardless of outcome.
@@ -203,7 +206,7 @@ async function refreshCidr(args: {
   const status = await runProc(
     "git",
     ["status", "--porcelain=v1", "--", CIDR_FILE_REL],
-    { cwd: repoRoot },
+    { cwd: repoRoot, env: { ...process.env, ...CRON_GIT_CONFIG_PIN } },
   );
   if (status.exitCode !== 0) {
     throw new Error(`git status failed: ${status.stderr.slice(-2000)}`);
@@ -341,12 +344,10 @@ export const cronGithubCidrRefresh = inngest.createFunction(
       { scope: "account", key: '"cron-platform"', limit: 1 },
     ],
     retries: 1,
+    triggers: [
+      { cron: "41 6 * * *" },
+      { event: "cron/github-cidr-refresh.manual-trigger" },
+    ],
   },
-  [
-    { cron: "41 6 * * *" },
-    { event: "cron/github-cidr-refresh.manual-trigger" },
-  ],
-  cronGithubCidrRefreshHandler as unknown as Parameters<
-    typeof inngest.createFunction
-  >[2],
+  cronGithubCidrRefreshHandler as unknown as Parameters<typeof inngest.createFunction>[1],
 );

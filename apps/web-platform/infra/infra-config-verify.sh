@@ -45,10 +45,19 @@ fi
 # the safe value explicit rather than incidental: 404-tolerance is opt-in.
 ALLOW_MISSING_STATUS="${ALLOW_MISSING_STATUS:-false}"
 
-APP_DOMAIN_BASE=$(doppler secrets get APP_DOMAIN_BASE --plain 2>/dev/null || echo "soleur.ai")
-WEBHOOK_SECRET=$(doppler secrets get WEBHOOK_DEPLOY_SECRET --plain)
-CF_ACCESS_ID=$(doppler secrets get CF_ACCESS_CLIENT_ID --plain 2>/dev/null || doppler secrets get CI_SSH_ACCESS_TOKEN_ID --plain)
-CF_ACCESS_SECRET=$(doppler secrets get CF_ACCESS_CLIENT_SECRET --plain 2>/dev/null || doppler secrets get CI_SSH_ACCESS_TOKEN_SECRET --plain)
+# APP_DOMAIN_BASE arrives in the env, exported by the calling workflow step from the committed
+# variables.tf derivation (scripts/derive-app-domain-base.sh) — never a runtime-store read: a
+# branch actor able to write a Doppler config could otherwise plant it and redirect the
+# credentialed webhook traffic below to an attacker host (security-sentinel P1, #13006 review).
+# The script stays a pure env consumer here because its actuation sweep forbids path-bearing
+# command lines; a direct invocation must export the derivation itself.
+APP_DOMAIN_BASE="${APP_DOMAIN_BASE:?APP_DOMAIN_BASE unset - export it from scripts/derive-app-domain-base.sh (committed variables.tf is the only sanctioned source)}"
+# The webhook trio comes from the caller's env (the Tier-B loader step exports and masks it, #9294); there is
+# no prd_terraform read and no CI_SSH_ACCESS_TOKEN_* fallback, so a job without the Tier-B seam fails here (UNSET aborts;
+# an empty or hostile value flows to the header-value guard below, which refuses it with its own named message).
+WEBHOOK_SECRET="${WEBHOOK_DEPLOY_SECRET?Tier-B loader exported no WEBHOOK_DEPLOY_SECRET - see the Load infra credentials step source= line}"
+CF_ACCESS_ID="${CF_ACCESS_CLIENT_ID?Tier-B loader exported no CF_ACCESS_CLIENT_ID - see the Load infra credentials step source= line}"
+CF_ACCESS_SECRET="${CF_ACCESS_CLIENT_SECRET?Tier-B loader exported no CF_ACCESS_CLIENT_SECRET - see the Load infra credentials step source= line}"
 
 # Initial delay: the async script + state write + sync + restart
 # scheduling takes ~5-8s; polling immediately wastes attempt 1.
@@ -472,7 +481,7 @@ elif [[ "$HTTP_CODE" == "200" ]]; then
         unreachable) PRE_DETAIL="the reading taken BEFORE the apply got no response (3 attempts over ~15s). Two readings are consistent with that and this run cannot distinguish them: a transient network blip, OR something restarted or reconfigured the listener outside this workflow — note the apply changed nothing on the host, so a listener that was down before and up after is not explained by this run" ;;
         http404)     PRE_DETAIL="the pre-apply reading returned HTTP 404 (no status endpoint) while the post-apply reading returned 200. On a run that pushed nothing the endpoint should not have appeared — treat this as a host changed outside this workflow, or a transient edge 404" ;;
         malformed)   PRE_DETAIL="the pre-apply reading returned HTTP 200 but carried no numeric start_ts" ;;
-        secret_unavailable) PRE_DETAIL="the pre-apply reading never fired because a credential the probe needs could not be read from Doppler or was unusable; see the pre_frame step's warning — the step DID run and DID record that. A prd credential read failing on the workflow that delivers /etc/default/soleur-doppler-token is its own incident, separate from a missing reading" ;;
+        secret_unavailable) PRE_DETAIL="the pre-apply reading never fired because a credential the probe needs was absent from the job env or unusable (the Tier-B loader step exports the webhook trio: its source= line says whether the job lacked the Tier-B token or soleur-infra-privileged/prd lacks the name); see the pre_frame step's warning — the step DID run and DID record that" ;;
         *)           PRE_DETAIL="the pre-apply reading step did not record a result at all (the step did not run, or its result did not reach this step)" ;;
       esac
       echo "::warning::Freshness evidence is DEGRADED on this run. No config push was expected (deploy_pipeline_fix was not replaced) and the status endpoint answered 200 after the apply — but ${PRE_DETAIL}, so this run cannot show the frame was unchanged. VERIFIED: the endpoint answered, the frame parses, its start_ts is not in the future, and no frame postdating this apply was published. NOT VERIFIED: that the frame is byte-identical to the one that preceded this apply. (The per-file digest match is omitted from the VERIFIED list deliberately — on a no-push arm it is guaranteed by construction and is not independent evidence.) The delivery channel is reachable now; this run is recorded in Sentry as op=infra-config-preframe-degraded."
@@ -491,7 +500,9 @@ elif [[ "$HTTP_CODE" == "000" || "$HTTP_CODE" == "502" || "$HTTP_CODE" == "503" 
   # have SUPPRESSED the very failure. Naming this shape separately is what stops a
   # bricked remediation channel reading as a stale-host cosmetic.
   echo "::error::infra-config-status is UNREACHABLE (HTTP $HTTP_CODE) after 3 attempts — this is the webhook listener being DOWN, not a missing endpoint. Do NOT re-run with allow_missing_status_endpoint=true: that flag suppresses exactly this failure."
-  echo "::error::RECOVERY — the bounded automatic re-push added by #7104 does NOT cover this shape: it fires only on a stale FRAME from a live listener, and this branch means the listener itself is DOWN, so there is nothing to re-push through. A plain workflow_dispatch re-run does NOT fix it either. -target SELECTS resources, it does not force replacement, and this branch fires after a SUCCESSFUL apply, so the provisioners are clean and their remote-exec never re-runs. The route back is an explicit replace: (run from apps/web-platform/infra) doppler run --name-transformer tf-var -- terraform apply -replace=terraform_data.infra_config_handler_bootstrap -target=terraform_data.infra_config_handler_bootstrap -input=false -lock-timeout=120s (root SSH over the CF Tunnel, which does not depend on the webhook being alive), or a nonce bump in push-infra-config.sh. webhook.service itself is delivered by terraform_data.deploy_pipeline_fix, not by the bridge. The webhook is the ONLY no-SSH remediation channel on this host and the host cannot be replaced (cx33, orderable in 0 of 3 EU DCs), so treat a persistent unreachable state as a P1."
+  echo "::error::RECOVERY — the bounded automatic re-push added by #7104 does NOT cover this shape: it fires only on a stale FRAME from a live listener, and this branch means the listener itself is DOWN, so there is nothing to re-push through. A plain workflow_dispatch re-run does NOT fix it either. -target SELECTS resources, it does not force replacement, and this branch fires after a SUCCESSFUL apply, so the provisioners are clean and their remote-exec never re-runs. The route back is an explicit replace (root SSH over the CF Tunnel, which does not depend on the webhook being alive), or a nonce bump in push-infra-config.sh. Run this exact command from the repo root; scripts/lib/doppler-read.sh tfapply performs the canonical privileged/prd + prd_terraform nested-loader chain and supplies the Terraform state backend pair internally:"
+  echo "::error::  bash scripts/lib/doppler-read.sh tfapply apply -replace=terraform_data.infra_config_handler_bootstrap -target=terraform_data.infra_config_handler_bootstrap -input=true -lock-timeout=120s"
+  echo "::error::webhook.service itself is delivered by terraform_data.deploy_pipeline_fix, not by the bridge. The webhook is the ONLY no-SSH remediation channel on this host and the host cannot be replaced (cx33, orderable in 0 of 3 EU DCs), so treat a persistent unreachable state as a P1."
   cat "$STATUS_RESPONSE" >&2 2>/dev/null || true
   exit 1
 else

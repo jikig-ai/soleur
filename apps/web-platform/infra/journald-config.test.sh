@@ -200,8 +200,8 @@ echo "--- AC5: journald-persistence runs (in the bootstrap) before the container
 # carries the persistence steps AND that the extraction launcher precedes the container start.
 assert "bootstrap sets up journald persistence (mkdir + tmpfiles + restart + flush)" \
   "grep -q 'mkdir -p /var/log/journal' '$BOOTSTRAP' && grep -q 'systemd-tmpfiles --create --prefix /var/log/journal' '$BOOTSTRAP' && grep -q 'systemctl restart systemd-journald' '$BOOTSTRAP' && grep -q 'journalctl --flush' '$BOOTSTRAP'"
-EXTRACT_LINE=$(grep -nE 'BEGIN host-script extraction' "$CLOUD_INIT" | head -1 | cut -d: -f1)
-WEBPLATFORM_LINE=$(grep -nE '^[[:space:]]+--name soleur-web-platform' "$CLOUD_INIT" | head -1 | cut -d: -f1)
+EXTRACT_LINE=$(grep -nE 'BEGIN host-script extraction' "$CLOUD_INIT" | head -1 | cut -d: -f1) || true
+WEBPLATFORM_LINE=$(grep -nE '^[[:space:]]+--name soleur-web-platform' "$CLOUD_INIT" | head -1 | cut -d: -f1) || true
 assert "host-script extraction (runs the bootstrap) found" "[[ -n '$EXTRACT_LINE' ]]"
 assert "soleur-web-platform container-start found"          "[[ -n '$WEBPLATFORM_LINE' ]]"
 assert "the bootstrap runs BEFORE the container starts" \
@@ -279,8 +279,34 @@ assert "P3-6 the journal dir is created BEFORE vector.service is restarted (orde
 # not the whole file — a name relocated into a comment / exclude / other sink would defeat a file-wide
 # grep while breaking Source-4 delivery (test-design + pattern review).
 HSJ="$(awk '/^\[sources\.host_scripts_journald\]/{f=1;next} f&&/^\[[a-z]/{f=0} f' "$SCRIPT_DIR/vector.toml")"
-assert "Source 4 (host_scripts_journald) include list carries all 3 probe SyslogIdentifiers" \
+assert "Source 4 (host_scripts_journald) include list carries the zot-consumer, git-data and nic-guard probe SyslogIdentifiers (the inngest probe and the synthetic have their own rows)" \
   "grep -q 'web-zot-consumer-probe' <<<\"\$HSJ\" && grep -q 'web-git-data-probe' <<<\"\$HSJ\" && grep -q 'web-nic-guard' <<<\"\$HSJ\""
+
+# --- #10455 b: the runtime Bash synthetic's tag, on BOTH sides of the join, and in all three vector.toml arrays ---
+# Exact-value equality (see R3-4.5 below): an allowlist entry with no unit emitting that tag is a silent no-op, and a unit tag
+# with no entry is a silent drop. The identifier is INCLUDED by Source 4 and EXCLUDED by the two other journald sources, so its
+# verdict line cannot ship twice.
+WBS_UNIT="$SCRIPT_DIR/web-bash-synthetic.service"
+assert "WBS-1: web-bash-synthetic is in the Source 4 (host_scripts_journald) allowlist" \
+  "grep -qE '^[[:space:]]*\"web-bash-synthetic\",?\$' <<<\"\$HSJ\""
+assert "WBS-2: the unit sets SyslogIdentifier=web-bash-synthetic (the join's other half)" \
+  "grep -qE '^SyslogIdentifier=web-bash-synthetic\$' \"\$WBS_UNIT\""
+assert "WBS-3: vector.toml carries the identifier in exactly three arrays (one include, two excludes)" \
+  "[[ \"\$(grep -cE '^[[:space:]]*\"web-bash-synthetic\",?\$' '$SCRIPT_DIR/vector.toml')\" -eq 3 ]]"
+
+# --- #12007: the periodic SOLEUR_HOST_KERNEL marker's tag, on BOTH sides of the join and in all three arrays ---
+# Same exact-value reasoning as WBS above: an allowlist entry whose unit does not set the literal tag is a silent no-op,
+# and a unit tag with no entry is a silent drop. INCLUDED by Source 4, EXCLUDED by the two other journald sources so the
+# marker line ships once. The unit file is a PLAIN service (no systemd template), so the tag is a fixed literal.
+HKM_UNIT="$SCRIPT_DIR/host-kernel-marker.service"
+assert "HKM-1: host-kernel-marker is in the Source 4 (host_scripts_journald) allowlist" \
+  "grep -qE '^[[:space:]]*\"host-kernel-marker\",?\$' <<<\"\$HSJ\""
+assert "HKM-2: the unit sets SyslogIdentifier=host-kernel-marker (anchored; the join's other half)" \
+  "grep -qE '^SyslogIdentifier=host-kernel-marker\$' \"\$HKM_UNIT\""
+assert "HKM-3: vector.toml carries the identifier in exactly three arrays (one include, two excludes)" \
+  "[[ \"\$(grep -cE '^[[:space:]]*\"host-kernel-marker\",?\$' '$SCRIPT_DIR/vector.toml')\" -eq 3 ]]"
+assert "HKM-4: 'systemd' is still absent from every SYSLOG_IDENTIFIER array (the marker joined Source 4 by its own tag, never via the PID-1 identifier)" \
+  "! grep -qE '^[[:space:]]*\"systemd\",?\$' < <(sed 's/#.*\$//' \"$SCRIPT_DIR/vector.toml\")"
 
 # --- #6617c (A5): the dedicated-host tag trio, asserted on BOTH sides of the join ---
 # Source 4's include_matches.SYSLOG_IDENTIFIER is sd_journal_add_match EXACT-VALUE equality,
@@ -344,18 +370,10 @@ assert "emitter side: the cloud-init LUKS stage logs under the same tag" \
 assert "vector side: Source 4 allowlists \"inngest-luks-stage\"" \
   "grep -qE '^[[:space:]]*\"inngest-luks-stage\",\$' <<<\"\$HSJ\""
 
-# --- #6894: the LUKS cutover unit's tag — DERIVED from the unit, then required on both sides -----
-# Equality against the unit's OWN value rather than a literal repeated here: renaming the tag in one
-# file and not the other is the silent-drop this block exists to catch, and a literal in the test
-# would have to be renamed too — i.e. it would be a third copy, not a check.
-CUTOVER_UNIT="$SCRIPT_DIR/inngest-luks-cutover.service"
-CUTOVER_TAG="$(sed -n 's/^SyslogIdentifier=\([A-Za-z0-9._-]*\)$/\1/p' "$CUTOVER_UNIT" 2>/dev/null | sed -n '1p')"
-assert "unit side: inngest-luks-cutover.service declares exactly one SyslogIdentifier (read: '$CUTOVER_TAG')" \
-  "[[ -n \"\$CUTOVER_TAG\" && \$(grep -c '^SyslogIdentifier=' '$CUTOVER_UNIT') -eq 1 ]]"
-assert "vector side: Source 4 allowlists the cutover unit's own SyslogIdentifier" \
-  "[[ -n \"\$CUTOVER_TAG\" ]] && grep -qxF \"  \\\"\$CUTOVER_TAG\\\",\" <<<\"\$HSJ\""
-assert "emitter side: inngest-luks-cutover.sh logs under the unit's tag (LOG_TAG)" \
-  "[[ -n \"\$CUTOVER_TAG\" ]] && grep -qxF \"readonly LOG_TAG=\\\"\$CUTOVER_TAG\\\"\" '$SCRIPT_DIR/inngest-luks-cutover.sh'"
+# --- #6894 (RETIRED, #10112): the LUKS cutover unit's tag --------------------------------------
+# The cutover unit and script are deleted, so their three lockstep rows (unit declares one tag, Source 4
+# allowlists it, the script logs under it) went with them, and the "inngest-luks-cutover" tag was removed from the three
+# vector.toml allowlists in the same PR (the AC3 tag-set parity guard otherwise reds). Guard 3 keeps it out of every carrier.
 
 # CF-4 (#7228): INVERTED from a negative pair to a POSITIVE one, in the direction the EMITTER
 # dictates. It used to assert that "inngest-boot-phone-home" was ABSENT from the allowlist, on
@@ -457,7 +475,7 @@ assert "every pii_scrub_string capture ref is templatefile-escaped (\$\${N}, nev
 # rule). `$${N}` is unescaped to the `${N}` Vector itself sees before perl runs it.
 vrl_rule_apply() {
   local marker="$1" input="$2" line re rep
-  line="$(grep -F 'replace(msg,' <<<"$PSS" | grep -F "$marker" | head -1)"
+  line="$(grep -F 'replace(msg,' <<<"$PSS" | grep -F "$marker" | head -1)" || true
   # Missing rule -> return the input UNCHANGED, so the redaction assertions below go red.
   # Erroring here instead would make a deleted rule look like a harness fault.
   if [[ -z "$line" ]]; then printf '%s\n' "$input"; return 0; fi
@@ -801,7 +819,10 @@ echo ""
 # equality — developer-incremented. Reports directly, never through assert/pass/fail.
 # Ratcheted 101 -> 110 by #6551 (the 9963m/9963m-bis exclude-direction pins);
 # -> 113 here (the #7596 CF-4e..g restage lockstep adds 3 rows over 110).
-MIN_TOTAL=113
+# -> 116 (#10455 b: WBS-1..3, the runtime Bash synthetic's identifier on both sides of the join and in all three arrays).
+# -> 113 (#10112: the three LUKS cutover unit-tag rows went with the retired trio; measured 113/113).
+# -> 117 (#12007: HKM-1..4, the SOLEUR_HOST_KERNEL marker's identifier on both sides of the join and in all three arrays).
+MIN_TOTAL=117
 if (( TOTAL < MIN_TOTAL )); then
   printf '[FATAL] anti-vacuity floor: only %s assertions ran, floor is %s\n' "$TOTAL" "$MIN_TOTAL" >&2
   exit 1

@@ -6,6 +6,7 @@
 process.env.HOME = process.env.HOME || "/tmp";
 
 import { describe, test, expect, afterEach, beforeEach, vi } from "vitest";
+import { AGENT_GIT_GLOBAL_CONFIG, hostGitInvocation } from "../server/host-git";
 import {
   existsSync,
   statSync,
@@ -18,6 +19,7 @@ import { randomUUID } from "crypto";
 // Real child_process, bound before any vi.doMock (doMock is not hoisted) — the ssh probe.
 import { execFileSync as realExecFileSync } from "child_process";
 import { BAD_PIN_SHAPES, makeEd25519Pin, TOFU_OPT } from "./helpers/ssh-host-key-fixture";
+import { PEM_BEGIN, PEM_END } from "./helpers/git-data-key-fixture";
 
 type ExecFileCallback = (
   err: Error | null,
@@ -268,7 +270,8 @@ describe("gitWithInstallationAuth", () => {
     expect(env.GIT_TERMINAL_PROMPT).toBe("0");
     expect(env.GIT_TERMINAL_PROGRESS).toBe("0");
     expect(env.GIT_CONFIG_NOSYSTEM).toBe("1");
-    expect(env.GIT_CONFIG_GLOBAL).toBe("/dev/null");
+    // the helper owns the global config: the image identity file, never /dev/null (a workspace with no local identity must commit)
+    expect(env.GIT_CONFIG_GLOBAL).toBe(AGENT_GIT_GLOBAL_CONFIG);
     expect(env.GIT_INSTALLATION_TOKEN).toBe(fakeToken);
     expect(env.GIT_USERNAME).toBe("x-access-token");
   });
@@ -287,8 +290,12 @@ describe("gitWithInstallationAuth", () => {
 
     expect(capturedCalls.length).toBe(1);
     const args = capturedCalls[0].args;
-    // The FIRST flags must reset credential.helper BEFORE the user's args
-    expect(args.slice(0, 2)).toEqual(["-c", "credential.helper="]);
+    // The shared host-git hardening block comes first (computed from the helper, not a copied literal), then the
+    // credential.helper reset, then the caller's args.
+    const block = hostGitInvocation([], { allowProtocol: "none" }).args;
+    expect(args.slice(0, block.length)).toEqual(block);
+    expect(args.slice(block.length, block.length + 2)).toEqual(["-c", "credential.helper="]);
+    expect(args.slice(block.length + 2)).toEqual(["push", "origin", "main"]);
     expect(args).toContain("push");
     expect(args).toContain("origin");
     expect(args).toContain("main");
@@ -493,9 +500,10 @@ describe("gitWithPrivateKeyAuth (git-data private-net SSH transport, #5274 Phase
     // Prompt-free + no system/global gitconfig leak (mirror the askpass path).
     expect(env.GIT_TERMINAL_PROMPT).toBe("0");
     expect(env.GIT_CONFIG_NOSYSTEM).toBe("1");
-    expect(env.GIT_CONFIG_GLOBAL).toBe("/dev/null");
+    expect(env.GIT_CONFIG_GLOBAL).toBe(AGENT_GIT_GLOBAL_CONFIG);
     // HELPER_RESET is prepended.
-    expect(capturedCalls[0].args.slice(0, 2)).toEqual(["-c", "credential.helper="]);
+    const keyBlock = hostGitInvocation([], { allowProtocol: "none" }).args;
+    expect(capturedCalls[0].args.slice(keyBlock.length, keyBlock.length + 2)).toEqual(["-c", "credential.helper="]);
 
     // The key material is on disk 0600 during the call, with the real key bytes,
     // and is removed afterward.
@@ -861,4 +869,35 @@ describe("git-data pinned argv — what ssh resolves (ssh -G)", () => {
       }
     },
   );
+});
+
+// #8211 PR-G: the container receives the git-data keys in docker env-file form (one line,
+// literal backslash-n pairs). The two key-file writers repair it whatever the caller passed,
+// so ssh reads a parseable key (`Load key ... invalid format` was rehearsal-2's auth_refused).
+describe("git-data key file holds the REPAIRED key when handed the docker env-file form (#8211 PR-G)", () => {
+  const MULTI = [PEM_BEGIN, "c3ludGhldGljLWRvY2tlcg==", "c2Vjb25kLWJvZHktbGluZQ==", PEM_END].join("\n");
+  const DOCKER = MULTI.split("\n").join("\\n");
+
+  async function keyBytesSeenBySsh(which: "git" | "ssh"): Promise<string> {
+    const capturedCalls: ExecFileMockArgs[] = [];
+    let seen = "";
+    mockExecFile(capturedCalls, (call) => {
+      const m = which === "git" ? (call.opts?.env?.GIT_SSH_COMMAND ?? "").match(/ -i (\S+) /) : null;
+      const keyPath = which === "git" ? m?.[1] : call.args[call.args.indexOf("-i") + 1];
+      if (keyPath) seen = readFileSync(keyPath, "utf8");
+      call.cb(null, { stdout: Buffer.from("ok"), stderr: Buffer.from("") });
+    });
+    const mod = await import("../server/git-auth");
+    if (which === "git") await mod.gitWithPrivateKeyAuth(["ls-remote", "git-data"], DOCKER, makeEd25519Pin());
+    else await mod.sshWithPrivateKeyAuth("10.0.1.20", "ws", DOCKER, makeEd25519Pin());
+    return seen;
+  }
+
+  test("gitWithPrivateKeyAuth writes the multi-line key plus ONE final LF", async () => {
+    expect(await keyBytesSeenBySsh("git")).toBe(`${MULTI}\n`);
+  });
+
+  test("sshWithPrivateKeyAuth writes the multi-line key plus ONE final LF", async () => {
+    expect(await keyBytesSeenBySsh("ssh")).toBe(`${MULTI}\n`);
+  });
 });

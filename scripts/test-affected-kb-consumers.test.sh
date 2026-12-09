@@ -222,6 +222,16 @@ def argv_code_refs(argv):
     files = set(code_files(argv))
     if any(os.path.basename(f) == OWN for f in files):
         return set()
+    # A suite split over fragments it SOURCES from its own companion directory (tests/scripts/test-X.sh sourcing
+    # tests/scripts/X/NN.sh, #13099) is one suite: the fragments are scanned as the suite, so the hop below starts from them too.
+    for f in list(files):
+        stem = re.sub(r'^test-|(?:\.test)?\.sh$', '', os.path.basename(f))
+        home = os.path.join(os.path.dirname(f), stem) + "/"
+        try:
+            text = open(f, errors="replace").read()
+        except OSError:
+            continue
+        files |= {t for t in re.findall(r'(?m)^source (\S+\.sh)$', text) if t.startswith(home) and os.path.isfile(t)}
     first = list(files)
     for f in first:                     # one hop: scripts the suite names
         try:
@@ -281,7 +291,8 @@ def covers(edge, p):
         e = edge[1:]
         if e.startswith("glob:"):
             # Third edge kind (#9813) — malformed-shape invariant: this predicate
-            # classifies the same shapes as the mint arm in _affected_add_edge, the
+            # classifies the same shapes as the mint arms in _affected_add_edge and
+            # _affected_add_declared_edge, the
             # in-flight revalidation in _diff_edge_hit, and the census arm in
             # lint-orphan-test-suites.sh (GLOBENT in the registration-only
             # classifier is a deliberate superset — admission can only widen). A
@@ -290,11 +301,20 @@ def covers(edge, p):
             head = re.match(r'[^*?\[\]]*', g).group(0)
             tail = g[len(head):]
             if (re.search(r'[^A-Za-z0-9_./*-]', g)
-                    or not head.endswith("/")
                     or head.startswith(("/", "./", "../"))
                     or "//" in head or "/./" in head or "/../" in head
+                    or ("/" in head and not head.endswith("/"))
+                    or ("/" not in head and "/" in tail)
                     or "*" not in tail or tail.endswith("/")):
                 return True
+            if "/" not in head:
+                # Root-anchored (#10198): covers only a dir-less non-dir ref
+                # matching the whole pattern — fnmatch's `*` crosses `/`, so
+                # the dir-less conjunct is load-bearing here too (mirrors the
+                # hit arm's `!= */*` in _diff_edge_hit).
+                if "/" in p or p in _tracked()[1] or os.path.isdir(p):
+                    return False
+                return fnmatch.fnmatchcase(p, g)
             if p in _tracked()[1] or os.path.isdir(p):
                 # A dir ref is covered iff EVERY tracked member beneath it
                 # matches the minted glob — path nesting alone certifies
@@ -490,7 +510,10 @@ else
 fi
 
 # Mutation rows drive the ORACLE with edited inputs.
-_first=$(cd "$REPO_ROOT" && python3 - "$ROWS" "$TESTROOT/refs.tsv" "$ORACLE" <<'PY'
+_flagged_files="$TESTROOT/flagged-files.txt"
+( cd "$REPO_ROOT" && python3 "$ORACLE" check "$ROWS" "$CMDS" /dev/null 2>/dev/null \
+  | grep -F 'VIOLATION' | cut -f2 | sort -u > "$_flagged_files" ) || true
+_first=$(cd "$REPO_ROOT" && python3 - "$ROWS" "$TESTROOT/refs.tsv" "$ORACLE" "$_flagged_files" <<'PY'
 import sys, importlib.util
 spec = importlib.util.spec_from_file_location("o", sys.argv[3]); o = importlib.util.module_from_spec(spec); spec.loader.exec_module(o)
 rows = o.load_rows(sys.argv[1])
@@ -498,12 +521,21 @@ refs = {}
 for line in open(sys.argv[2]):
     _, label, p = line.rstrip("\n").split("\t")
     refs.setdefault(label, set()).add(p)
+flagged = {l.rstrip("\n") for l in open(sys.argv[4]) if l.strip()}
 # A suite whose EVERY reference is covered and that carries a knowledge-base edge: removing
-# that edge must be the only thing that makes the oracle flag it.
+# that edge must be the only thing that makes the oracle flag it. refs coverage is necessary
+# but not sufficient — a suite whose corpus already contains flagged files (baselined or
+# argv-code violations) is not a clean mutation subject, so skip it.
 for label in sorted(refs):
+    prefix = label + "/"
+    if any(f == label or f.startswith(prefix) for f in flagged):
+        continue
     cls, edges = rows.get(label, ("", []))
-    if cls.startswith("edge:") and any("knowledge-base" in e for e in edges) \
-       and all(any(o.covers(e, p) for e in edges) for p in refs[label]):
+    kb = [e for e in edges if "knowledge-base" in e]
+    other = [e for e in edges if "knowledge-base" not in e]
+    if cls.startswith("edge:") and kb \
+       and all(any(o.covers(e, p) for e in edges) for p in refs[label]) \
+       and any(not any(o.covers(e, p) for e in other) for p in refs[label]):
         print(label); break
 PY
 )
@@ -599,6 +631,23 @@ if [[ "$_rc" == "1" ]] && grep -qF $'VIOLATION\tsyn/h\t' <<<"$_oh"; then
   pass "hop1: a knowledge-base read one hop away (a script the suite names) is flagged"
 else
   fail "hop1: rc=$_rc — $_oh"
+fi
+
+# frag1: a fragment a suite SOURCES from its own companion directory is scanned as the suite (so a script the fragment names is
+#        one hop away); a sourced file of another directory is itself the hop, and what it names is not read.
+cases=$((cases + 1))
+mkdir -p "$SYN/split" "$SYN/elsewhere"
+printf 'bash "%s/reader-b.sh"\n' "$SYN" > "$SYN/split/01.sh"
+cp "$SYN/split/01.sh" "$SYN/elsewhere/01.sh"
+printf 'source %s/split/01.sh\n' "$SYN" > "$SYN/test-split.sh"
+printf 'source %s/elsewhere/01.sh\n' "$SYN" > "$SYN/test-apart.sh"
+printf 'SUITE_COMMAND\tsyn/s\tbash\t%s\nSUITE_COMMAND\tsyn/p\tbash\t%s\n' "$SYN/test-split.sh" "$SYN/test-apart.sh" > "$TESTROOT/cmds-frag.tsv"
+printf 'AFFECTED_SELECTED\tsyn/s\t0\tedge:declared\t^scripts/foo.sh\nAFFECTED_SELECTED\tsyn/p\t0\tedge:declared\t^scripts/foo.sh\n' > "$TESTROOT/rows-frag.tsv"
+_of=$( cd "$REPO_ROOT" && python3 "$ORACLE" check "$TESTROOT/rows-frag.tsv" "$TESTROOT/cmds-frag.tsv" /dev/null 2>&1 ); _rc=$?
+if [[ "$_rc" == "1" ]] && grep -qF $'VIOLATION\tsyn/s\t' <<<"$_of" && ! grep -qF $'VIOLATION\tsyn/p\t' <<<"$_of"; then
+  pass "frag1: a companion-directory fragment is scanned as its suite, a file sourced from elsewhere is not"
+else
+  fail "frag1: rc=$_rc — $_of"
 fi
 
 # r1: a path rooted at the REAL repo root -- `$ROOT`, `$(git rev-parse --show-toplevel)` -- is a
@@ -757,7 +806,15 @@ tests = [
     ("^glob:../x/*.sh", KB + "/x.sh"),              # ../-head → always-cover
     ("^glob:" + KB + "/x", KB + "/x"),              # *-less tail → always-cover
     ("^glob:" + KB + "/x*/", "anywhere/file"),      # /-ending tail → always-cover
-    ("^glob:foo*.sh", KB + "/legal"),               # non-/ head → always-cover
+    ("^glob:foo*.sh", KB + "/legal"),               # root edge + dir ref → decline (#10198)
+    ("^glob:*.sh", "a.sh"),                         # root arm: dir-less match → cover
+    ("^glob:*.sh", "a/b.sh"),                       # root arm: dir-bearing line → decline
+    ("^glob:*.sh", "x.md"),                         # root arm: dir-less non-match → decline
+    ("^glob:*.sh", "docs"),                         # root arm: dir ref → decline
+    ("^glob:x*.sh", "x.sh"),                        # root arm, non-empty head → cover
+    ("^glob:x*.sh", "y.sh"),                        # root arm, non-empty head miss → decline
+    ("^glob:x*/y", "x"),                            # root-tail-slash malformed → always-cover
+    ("^glob:*.test.sh", "z.test.sh"),               # root arm: dir-less corpus match → cover
     ("^glob:" + KB + "/**.md", KB + "/legal/art-22-assessments"),  # single-member dir → accept
     ("^glob:" + KB + "/legal/audits/**.md", KB + "/legal"),        # head ⊋ ref: members outside head decline
     ("^glob:" + KB + "/project/**.md", KB),                        # same at root scale → decline
@@ -766,10 +823,10 @@ tests = [
 print(" ".join("1" if o.covers(e, p) else "0" for e, p in tests))
 COVPY
 )
-if [[ "$_k5" == "1 1 0 0 1 1 1 0 0 1 0 0 0 0 1 1 1 1 1 1 0 0 1" ]]; then
-  pass "k5: ^glob: covers .sh at any depth, declines .md/out-of-head/mixed-or-memberless dir refs, always-covers malformed mints"
+if [[ "$_k5" == "1 1 0 0 1 1 1 0 0 1 0 0 0 0 1 1 1 1 0 1 0 0 0 1 0 1 1 1 0 0 1" ]]; then
+  pass "k5: ^glob: covers .sh at any depth, declines .md/out-of-head/mixed-or-memberless dir refs + dir-bearing root lines, always-covers malformed mints"
 else
-  fail "k5: got '${_k5}' (want 1 1 0 0 1 1 1 0 0 1 0 0 0 0 1 1 1 1 1 1 0 0 1)"
+  fail "k5: got '${_k5}' (want 1 1 0 0 1 1 1 0 0 1 0 0 0 0 1 1 1 1 0 1 0 0 0 1 0 1 1 1 0 0 1)"
 fi
 
 # k6 (Guard 3, #10117) — mutation dispatch over the dir-ref all-containment arm.
@@ -849,10 +906,10 @@ fi
 #        vacuously ("" would merely fail the ==, but a malformed vector passing
 #        this row would mean the probe machinery itself is lying).
 cases=$((cases + 1))
-if [[ "$_k5" =~ ^([01]\ ){22}[01]$ ]]; then
-  pass "k6-m4: the k5 vector emits 23 binary cells (a crashed probe cannot satisfy the shape)"
+if [[ "$_k5" =~ ^([01]\ ){30}[01]$ ]]; then
+  pass "k6-m4: the k5 vector emits 31 binary cells (a crashed probe cannot satisfy the shape)"
 else
-  fail "k6-m4: k5 vector '${_k5:0:60}' is not 23 0/1 cells — the comparison may be vacuous"
+  fail "k6-m4: k5 vector '${_k5:0:60}' is not 31 0/1 cells — the comparison may be vacuous"
 fi
 
 # k6-m5: member-boundary mutant — dropping the trailing slash from the member
@@ -966,6 +1023,28 @@ else
   fail "k6-m7: landed=$_k6m7_n mutant='${_k6m7}' real='${_k6m7_real}' (want landed=1 mutant='0 1' real='1 1')"
 fi
 
+# k7 (#10198): the root arm's dir-less conjunct — a dir-bearing line must NOT
+#        cover under a root edge; dropping `"/" in p` re-covers a/b.sh the way
+#        fnmatch alone would (the *-crosses-/ hole the conjunct closes).
+cases=$((cases + 1))
+cp "$ORACLE" "$TESTROOT/oracle-k7.py"
+_k7_n=$(grep -cF 'if "/" in p or p in _tracked()[1] or os.path.isdir(p):' "$TESTROOT/oracle-k7.py")
+sed -i 's|if "/" in p or p in _tracked()\[1\] or os.path.isdir(p):|if p in _tracked()[1] or os.path.isdir(p):|' "$TESTROOT/oracle-k7.py"
+_k7=$(cd "$REPO_ROOT" && python3 - "$TESTROOT/oracle-k7.py" <<'COVPY'
+import sys, importlib.util
+spec = importlib.util.spec_from_file_location("o", sys.argv[1]); o = importlib.util.module_from_spec(spec); spec.loader.exec_module(o)
+print(" ".join("1" if o.covers(e, p) else "0" for e, p in [
+    ("^glob:*.sh", "a/b.sh"),   # dir-less conjunct dropped: fnmatch crosses / → 1
+    ("^glob:*.sh", "a.sh"),     # dir-less match: stays 1
+]))
+COVPY
+)
+if [[ "$_k7_n" == "1" && "$_k7" == "1 1" ]]; then
+  pass "k7: dropping the dir-less conjunct re-covers a dir-bearing line (the conjunct binds)"
+else
+  fail "k7: landed=$_k7_n mutant='${_k7}' (want landed=1 mutant='1 1')"
+fi
+
 # u1: the c1 predicate (the SAME function) flags UNCLASSIFIED, empty, unprefixed and reason-less classifications, and accepts a
 # reasoned one and a two-column (argv-code) row. The shape test (`!~ /^false-positive: ./`) is the clause that carries the weight:
 # the unprefixed and reason-less rows are flagged by it alone, so weakening it changes the count.
@@ -980,7 +1059,7 @@ if (( PASS + FAIL != cases )); then
   echo "[FATAL] verdict mismatch: PASS($PASS)+FAIL($FAIL) != cases($cases) — a row was skipped" >&2
   exit 2
 fi
-MIN_CASES=30
+MIN_CASES=32
 if (( cases < MIN_CASES )); then
   echo "[FATAL] only $cases cases ran — below the $MIN_CASES floor" >&2
   exit 2

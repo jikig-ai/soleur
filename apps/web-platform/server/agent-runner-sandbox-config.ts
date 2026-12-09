@@ -12,6 +12,13 @@ import { homedir } from "os";
 import * as Sentry from "@sentry/nextjs";
 
 import { ALLOWED_SERVICE_ENV_VARS } from "./agent-env";
+import {
+  SECCOMP_BASE_ARTIFACT,
+  SECCOMP_SELECTOR_ENV,
+  recordSandboxPosture,
+  unixdenyArtifactPath,
+  usesUnixDenyArtifact,
+} from "./agent-sandbox-seccomp";
 import { AGENT_SESSION_TMP_ROOT } from "./agent-session-tmp";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback, warnSilentFallback } from "./observability";
@@ -286,9 +293,10 @@ const ENTITLED_EGRESS_DOMAINS = Object.freeze([
 //     them; model calls unaffected — see plan §corrections).
 //   - every ALLOWED_SERVICE_ENV_VARS name — the full BYOK service-token
 //     census (STRIPE_SECRET_KEY, GITHUB_TOKEN, DOPPLER_TOKEN, …).
-// `GIT_CONFIG_NOSYSTEM`/`GIT_CONFIG_GLOBAL` are deliberately ABSENT: they
-// are `/dev/null` neutralizations, and denying them would undo the
-// neutralization (plan review correction (a)).
+// Every GIT_CARRIER_ENV_PIN name (GIT_CONFIG_NOSYSTEM/GLOBAL/COUNT/KEY_0/VALUE_0) is deliberately
+// ABSENT: they are git-config neutralizations and the safe.bareRepository pin (#9600), and denying
+// them would unset the pin for sandboxed commands (plan review correction (a); asserted in
+// test/web-egress.test.ts against Object.keys(GIT_CARRIER_ENV_PIN)).
 // Deduped: GITHUB_TOKEN appears in BOTH the fixed list and
 // ALLOWED_SERVICE_ENV_VARS (plan review correction (b)). The two Anthropic
 // auth vars are absent on purpose — the W1 baseline denies them for every
@@ -434,8 +442,10 @@ export function sessionTranscriptDirs(env: Record<string, string | undefined> = 
  * `opts.allowGithubEgress` widens ONLY `network.allowedDomains` to the
  * exact GitHub hosts. Callers must derive it from entitled-token
  * presence (`Boolean(ghToken)`), never pass `true` unconditionally —
- * the sandbox proxy denies all other hosts either way
- * (`allowManagedDomainsOnly` stays on).
+ * for every other host the sandbox proxy ASKS canUseTool
+ * (`SandboxNetworkAccess {host}`), and the explicit arm in
+ * permission-callback.ts denies it (#12585; ADR-278 addendum 2026-11-18).
+ * `allowManagedDomainsOnly` stays on.
  */
 export function buildAgentSandboxConfig(
   workspacePath: string,
@@ -452,6 +462,9 @@ export function buildAgentSandboxConfig(
      *  CLI's env proxy URL already steers both the in-process and the
      *  SRT-chained sandboxed paths (Phase-0 spike, spec TR7). */
     allowWebEgress?: boolean;
+    /** #10455 (a) — the resolved runtime flag `agent-sandbox-unix-deny` (default OFF). Recorded with the
+     *  session's egress so `checkSeccompAgreement` can check it against `buildAgentEnv`'s selector. */
+    sandboxUnixDeny?: boolean;
   },
 ): AgentSandboxConfig {
   // ADR-113 — support-persona containment: additional absolute paths to obscure
@@ -513,19 +526,36 @@ export function buildAgentSandboxConfig(
   // per-flag.
   // The SDK skips a deny landing that does not exist, so create each masked dir first (0700, the mode the CLI
   // itself uses). A failure here leaves that dir's mask OFF for a cross-tenant channel, so it is reported to
-  // Sentry (reportSilentFallback, an error event; no dedicated alert routes it yet, #10455), unlike the c4 staging root above.
+  // Sentry (unlike the c4 staging root above) and routed by the Sentry rule `masked-dir-precreate-failed`
+  // (infra/sentry/issue-alerts.tf, filters feature=agent-sandbox AND op=masked-dir-precreate; #10455). The entry
+  // stays in denyRead (fail-open per dir, never by dropping it).
+  // The emit is on the MESSAGE path: the first argument is the literal `null`, NEVER the caught Error. An Error
+  // makes reportSilentFallback log `logger.error({ err })`, whose pino mirror captures it as
+  // `feature=pino-mirror` and Sentry then drops the second, tagged capture (#8629 class), so the rule could never
+  // match. The errno goes in `extra.code` / `extra.syscall` instead; `dir_kind` is a closed three-value tag (never
+  // the env-derived path, which is unbounded). The message is constant per kind with no path, so the three kinds
+  // are three Sentry issues and an acknowledged benign one cannot silence a later one.
+  // Contract tests: sentry-masked-dir-precreate-alert-op-contract.test.ts, agent-sandbox-precreate-sentry-path.test.ts.
   const peerSocketDirs = peerMessagingSocketDirs();
   const transcriptDirs = sessionTranscriptDirs();
-  for (const dir of [...peerSocketDirs, ...transcriptDirs, AGENT_SESSION_TMP_ROOT]) {
-    try {
-      mkdirSync(dir, { recursive: true, mode: 0o700 });
-    } catch (err) {
-      reportSilentFallback(err, {
-        feature: "agent-sandbox",
-        op: "masked-dir-precreate",
-        extra: { dir },
-        message: "agent-sandbox: a masked dir could not be created; its read-deny may not apply",
-      });
+  for (const [kind, dirs] of [
+    ["peer-socket", peerSocketDirs],
+    ["transcript", transcriptDirs],
+    ["session-tmp", [AGENT_SESSION_TMP_ROOT]],
+  ] as const) {
+    for (const dir of dirs) {
+      try {
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+      } catch (err) {
+        const e = err as NodeJS.ErrnoException;
+        reportSilentFallback(null, {
+          feature: "agent-sandbox",
+          op: "masked-dir-precreate",
+          tags: { dir_kind: kind },
+          extra: { dir, code: e?.code ?? "unknown", syscall: e?.syscall ?? "unknown" },
+          message: `agent-sandbox: ${kind} masked dir could not be created; its read-deny may not apply`,
+        });
+      }
     }
   }
   const denyRoots = workspaceTenantDenyRoots();
@@ -604,10 +634,20 @@ export function buildAgentSandboxConfig(
   // agent sandbox). `deniedCount` is config-derived (raw roots + c4 staging +
   // /proc + /sys + realpath aliases) per session — a drift in it is a config
   // diff, not live directory state.
+  const posture = {
+    hasEgress: Boolean(opts?.allowGithubEgress) || Boolean(opts?.allowWebEgress),
+    unixDenyFlag: opts?.sandboxUnixDeny === true,
+  };
   log.info(
     {
       feature: "agent-sandbox",
       op: "tenant-deny",
+      // #10455 A7: the seccomp artifact this config is PAIRED with at build time (same predicate as the selector),
+      // not necessarily the one the session ran: the spawn-time correction toward the base artifact and an ambient
+      // override are applied later in buildAgentQueryOptions. This info line is host-local (the log pipeline keeps
+      // level>=40); the same field is on the classified bash-tool-result mirror event (cc-dispatcher.ts), which is the
+      // surface that reaches Sentry / Better Stack.
+      seccompArtifact: usesUnixDenyArtifact(posture.hasEgress, posture.unixDenyFlag) ? "unixdeny" : "base",
       // Self-describing per-root rows (not parallel arrays) — a Sentry query
       // reads root+existence as one record, no positional correlation.
       tenantDenyRoots: denyRoots.map((root, i) => ({
@@ -636,7 +676,7 @@ export function buildAgentSandboxConfig(
     },
     "agent-sandbox: computed tenant denyRead",
   );
-  return {
+  const config: AgentSandboxConfig = {
     enabled: true,
     // Refuse to start if sandbox deps (bubblewrap, socat) are missing.
     // Without this flag, the SDK silently runs unsandboxed on dependency
@@ -733,6 +773,10 @@ export function buildAgentSandboxConfig(
       ),
     },
   };
+  // #10455 (a): record which seccomp posture this config pairs with. Egress is the union of the two
+  // egress widenings (GitHub hosts, web egress); `buildAgentEnv` derives the same bit from the
+  // `ghToken` / `egressProxy` handles and `checkSeccompAgreement` compares them at spawn time.
+  return recordSandboxPosture(config, posture);
 }
 
 // ---------------------------------------------------------------------------
@@ -742,7 +786,7 @@ export function buildAgentSandboxConfig(
 /** Default path of the committed nested-userns filter artifact inside the
  *  runner image (Dockerfile COPY) — the same default the C4 close-fds prelude
  *  and the bwrap PATH shim resolve via `SOLEUR_BWRAP_SECCOMP_BPF`. */
-const BWRAP_SECCOMP_BPF_DEFAULT = "/app/infra/bwrap-userns-clone3-deny.bpf";
+const BWRAP_SECCOMP_BPF_DEFAULT = SECCOMP_BASE_ARTIFACT;
 
 /** PATH resolution for `name`; returns the first executable hit or null. */
 function resolveOnPath(name: string, env: Record<string, string | undefined>): string | null {
@@ -768,6 +812,11 @@ export interface AgentSandboxHardeningProbe {
   bpfBytes: number;
   /** Readable, non-empty, raw-sock_filter-sized (multiple of 8 bytes). */
   filter: boolean;
+  /** #10455 (a): the AF_UNIX-deny variant artifact, measured the same way. A missing variant is
+   *  reported even while the runtime flag is OFF, so the first flag flip cannot be the first time it is found. */
+  unixdenyPath: string;
+  unixdenyBytes: number;
+  unixdenyFilter: boolean;
   ok: boolean;
 }
 
@@ -790,15 +839,30 @@ export function probeAgentSandboxHardening(
       shim = false;
     }
   }
-  const bpfPath = env.SOLEUR_BWRAP_SECCOMP_BPF || BWRAP_SECCOMP_BPF_DEFAULT;
-  let bpfBytes = 0;
-  try {
-    bpfBytes = statSync(bpfPath).size;
-  } catch {
-    // artifact absent
-  }
+  const sizeOf = (path: string): number => {
+    try {
+      return statSync(path).size;
+    } catch {
+      return 0; // artifact absent
+    }
+  };
+  const bpfPath = env[SECCOMP_SELECTOR_ENV] || BWRAP_SECCOMP_BPF_DEFAULT;
+  const bpfBytes = sizeOf(bpfPath);
   const filter = bpfBytes > 0 && bpfBytes % 8 === 0;
-  return { bwrapPath, shim, bpfPath, bpfBytes, filter, ok: shim && filter };
+  const unixdenyPath = unixdenyArtifactPath(env);
+  const unixdenyBytes = sizeOf(unixdenyPath);
+  const unixdenyFilter = unixdenyBytes > 0 && unixdenyBytes % 8 === 0;
+  return {
+    bwrapPath,
+    shim,
+    bpfPath,
+    bpfBytes,
+    filter,
+    unixdenyPath,
+    unixdenyBytes,
+    unixdenyFilter,
+    ok: shim && filter && unixdenyFilter,
+  };
 }
 
 /**

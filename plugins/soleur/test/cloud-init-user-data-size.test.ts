@@ -26,9 +26,11 @@
 // script would gzip to near-nothing and never trip it).
 
 import { test, expect, describe } from "bun:test";
-import { readFileSync, readdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gzipSync } from "node:zlib";
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 
 const REPO_ROOT = join(import.meta.dir, "..", "..", "..");
@@ -181,7 +183,27 @@ const HETZNER_CAP = 32_768;
 // egress-gateway runcmd call-site, the SOLEUR_EGRESS_REAPER env flag and the token-dir mount
 // on the web container — boot-time call-sites (the bootstrap script body is baked, #5921
 // pattern), so irreducibly inline. Comments trimmed first. ~8.7 KB below HETZNER_CAP.
-const WEB_GZIP_BUDGET = 24_100;
+// #9639: +400 B modest re-baseline (24,100 → 24,500). The egress-enforce-probe rc-capture
+// restructure (real exit code into the stage detail file + explicit boot-emit before
+// poweroff -f) is boot-time runcmd logic — irreducibly inline. Comments trimmed first
+// (render 24,364 → 24,268 local); CI ≈ local + 32 → ~24,300; 24,500 restores ~200 B of
+// headroom and stays ~8.2 KB below HETZNER_CAP.
+// #12167 PR-G: +500 B modest re-baseline (24,500 -> 25,000). The host sysctl net.ipv4.ip_nonlocal_bind=1
+// (/etc/sysctl.d/99-soleur-nonlocal-bind.conf write_files entry + its first-boot `sysctl -p` runcmd) must be
+// IRREDUCIBLY inline: it is a 2-line boot-time kernel setting that has to exist before docker.service starts
+// the container publishing on the not-yet-leased private NIC, so it cannot ride the baked-script seed
+// (installed later, by soleur-host-bootstrap.sh). Comments trimmed first (the in-file comment is one line;
+// the YAML explanation lives in the paragraph here, not in cloud-init.yml). Measured 24,752 B local without the
+// one-line in-file comment (the baseline was under the 24,500 budget; the comment adds a few tens of bytes), so
+// ~24,790 with it; CI ~= local + 32 -> ~24,820; 25,000 leaves ~180 B of headroom (the same margin the earlier
+// raises used) and stays ~7.7 KB below HETZNER_CAP, so a ~1.5 KB re-inlined blob still trips it.
+// #12008 (ADR-326): +400 B modest re-baseline (25,000 -> 25,400). The kernel-settle runcmd item (one reboot
+// onto the kernel the bounded apt line just installed, before any item unsafe to re-run) plus the one package
+// token and the dpkg repair on that line. IRREDUCIBLY inline: it runs right after STAGE=apt_install, before the
+// baked bootstrap is seeded, so it cannot ride that script. Comments trimmed first (the in-file comment is one
+// short line; the explanation lives in ADR-326). Measured 25,192 B local; CI ~= local + 32 -> ~25,224; 25,400
+// leaves ~176 B of headroom (the same margin the earlier raises used) and stays ~7.3 KB below HETZNER_CAP.
+const WEB_GZIP_BUDGET = 25_400;
 const WEB_GZIP_FLOOR = 10_000;
 // git-data base64gzip'd budget (#5927). Measured base64gzip output ~21,929 B; the 28,000 B
 // budget leaves ~6 KB headroom over that — loose enough for Go(terraform)-vs-node(zlib) header/
@@ -289,6 +311,22 @@ const REGISTRY_GZIP_BUDGET = 21_600;
 const REGISTRY_GZIP_FLOOR = 4_000;
 const GROK_DOGFOOD_GZIP_BUDGET = 8_000;
 const GROK_DOGFOOD_GZIP_FLOOR = 500;
+// (#13157) The bastion's whole render is stored base64gzip'd (bastion.tf). The byte authority is
+// terraform's own base64gzip; this node-zlib model is the terraform-free arm the #7695 walker below
+// requires, and the cap itself is enforced by bastion.tf's precondition (ADR-327 keeps the #13157 figures).
+// (#13414) The three bastion scripts are raw text now: bastion.test.sh's BUDGET line measured 20,208 B stored
+// (terraform 1.10.5, fixture inputs, 2026-12-04; was 26,508 B in the same fixture shape, and the minted-URL
+// render was 26,512 B), and this model reads 19,356 B. The bracket is an early warning, not the cap: model
+// +1.5 KB / -2 KB. Re-encoding the egress script as base64 models 23,172 B (over), and dropping its slot
+// 15,716 B (under).
+// (#12867 PR B) The proof script (raw), the gate drop-in, 02-jump.conf, the jump key, pin and gate env files and the
+// ssh_hostkey/ssh_listen stages: bastion.test.sh's BUDGET line measured 25,648 B stored (terraform 1.17.2, fixture
+// inputs, 2026-12-05; 7,120 B under the cap), and this model reads 24,604 B. Re-based on the same rule: model +1.5 KB / -2 KB.
+// (#12867 J-log) The jump login log (bastion-jump-log.sh raw, its service and timer, the nft log row and the
+// jump_log_timer stage): bastion.test.sh's BUDGET line measured 31,528 B stored (terraform 1.17.2, fixture inputs,
+// 2026-12-07; 1,240 B under the cap), and this model reads 30,300 B. Re-based on the same rule: model +1.5 KB / -2 KB.
+const BASTION_GZIP_BUDGET = 31_800;
+const BASTION_GZIP_FLOOR = 28_300;
 // #8562 (2026-09-28): 18_000 -> 20_000. The first-boot provision path moved out of runcmd into a
 // latched, retrying systemd unit (a ~200-line write_files script + .service + .timer), which this
 // model measures at 18,072 B. The byte-authoritative terraform measurement is 18,396 B stored /
@@ -326,7 +364,11 @@ const SECRET_LENGTHS: Record<string, number> = {
   image_name: IMAGE_NAME.length,
   tunnel_token: 220,
   webhook_deploy_secret: 64,
+  // `doppler_token` is the SHARED web / registry / git-data length model (48): do not move it for one host.
+  // The dedicated Inngest host's longer `dp.st.prd.` + 48-char-body stubs (58 B each) live in
+  // INNGEST_SECRET_LENGTHS below, which only that host's render call uses.
   doppler_token: 48,
+  doppler_flip_token: 58,
   resend_api_key: 40,
   ci_ssh_public_key_openssh: 120,
   git_transport_pubkey: 120,
@@ -335,6 +377,11 @@ const SECRET_LENGTHS: Record<string, number> = {
   git_data_volume_id: 24,
   git_data_luks_volume_id: 24,
 };
+// The dedicated Inngest host's override of the shared table: BOTH of its Doppler tokens are stubbed at
+// `dp.st.prd.` (10) + a 48-char body = 58 B in inngest-userdata-budget.sh. This table is a LENGTH model
+// ("x".repeat(n) gzips to almost nothing), so it cannot resolve entropy; the byte-and-entropy gate is
+// that script. A test below pins this to the script's stub total so the two cannot drift.
+const INNGEST_SECRET_LENGTHS: Record<string, number> = { ...SECRET_LENGTHS, doppler_token: 58 };
 // The .tf sources modeledLen resolves a bare `local.<x>` against, to decide whether that local is
 // blob-backed (large) or a short scalar. Read lazily at first use so module init order cannot bite.
 const BLOB_SCAN_TF: string[] = ["server.tf", "zot-registry.tf", "inngest-host.tf", "git-data.tf"]
@@ -447,7 +494,12 @@ function renderDopplerTokenEnv(githubAppToken: string = GITHUB_APP_TOKEN_FIXTURE
   });
 }
 
-function modeledLen(name: string, expr: string, tfSrc: string): number {
+function modeledLen(
+  name: string,
+  expr: string,
+  tfSrc: string,
+  lengths: Record<string, number> = SECRET_LENGTHS,
+): number {
   const fileMatch = /^base64encode\(file\("\$\{path\.module\}\/([^"]+)"\)\)$/.exec(expr);
   if (fileMatch) return b64len(readFileSync(join(INFRA, fileMatch[1])).byteLength);
   // Guard: any other base64encode(file(...)) shape must be recognized, else the model would
@@ -480,7 +532,7 @@ function modeledLen(name: string, expr: string, tfSrc: string): number {
     throw new Error(`unmodeled base64encode(local....) for ${name}: ${expr} — add an explicit branch; DEFAULT_REF_LEN would under-count it`);
   }
   if (/^sha256\(/.test(expr)) return 64;
-  if (name in SECRET_LENGTHS) return SECRET_LENGTHS[name];
+  if (name in lengths) return lengths[name];
 
   // #7695 — WIDEN THE CLASS GUARD FROM `base64encode(...)` TO ANY FILE- OR LOCAL-BACKED BLOB.
   // The two guards above are shaped around `base64encode(`, so a BARE `file("...")` or a bare
@@ -576,7 +628,12 @@ function resolveFileBackedValue(
 // ~1000:1 and would make the gzip budget non-discriminating). Small variable-length secrets/ids
 // stay as fixed-length "x".repeat placeholders: at ~600 B total they don't move the budget, and
 // their exact byte content is unknown at test time anyway.
-function modeledValue(name: string, expr: string, tfSrc: string): string {
+function modeledValue(
+  name: string,
+  expr: string,
+  tfSrc: string,
+  lengths: Record<string, number> = SECRET_LENGTHS,
+): string {
   const fileMatch = /^base64encode\(file\("\$\{path\.module\}\/([^"]+)"\)\)$/.exec(expr);
   if (fileMatch) return readFileSync(join(INFRA, fileMatch[1])).toString("base64");
   if (/base64encode\(file\(/.test(expr)) {
@@ -594,7 +651,7 @@ function modeledValue(name: string, expr: string, tfSrc: string): string {
   if (/^base64encode\(local\.webhook_doppler_token_env\)$/.test(expr)) {
     return Buffer.from(renderDopplerTokenEnv(), "utf8").toString("base64");
   }
-  return "x".repeat(modeledLen(name, expr, tfSrc));
+  return "x".repeat(modeledLen(name, expr, tfSrc, lengths));
 }
 
 // Model the base64gzip() OUTPUT length — what Hetzner stores against the 32,768 cap for git-data
@@ -960,6 +1017,7 @@ function renderedGzipB64LenStripped(
   cloudInitFile: string,
   tfSrc: string,
   strip: RegExp | null,
+  lengths: Record<string, number> = SECRET_LENGTHS,
 ): number {
   const map = parseVarMap(extractTemplatefileMap(tfSrc, cloudInitFile));
   const src = readFileSync(join(INFRA, cloudInitFile), "utf8");
@@ -969,7 +1027,7 @@ function renderedGzipB64LenStripped(
     if (!(name in map)) {
       throw new Error(`${cloudInitFile} references un-provided template var \${${name}}`);
     }
-    return modeledValue(name, map[name], tfSrc);
+    return modeledValue(name, map[name], tfSrc, lengths);
   });
   s = s.split(ESC).join("${");
   // EXPLICIT null check. `s.replace(null, "")` coerces the argument to the STRING "null" and
@@ -993,6 +1051,7 @@ const gitDataTf = readFileSync(
 const registryTf = readFileSync(join(INFRA, "zot-registry.tf"), "utf8");
 const inngestTf = readFileSync(join(INFRA, "inngest-host.tf"), "utf8");
 const grokDogfoodTf = readFileSync(join(INFRA, "grok-dogfood.tf"), "utf8");
+const bastionTf = readFileSync(join(INFRA, "bastion.tf"), "utf8");
 const cloudInit = readFileSync(join(INFRA, "cloud-init.yml"), "utf8");
 const bootstrap = readFileSync(join(INFRA, "soleur-host-bootstrap.sh"), "utf8");
 const dockerfile = readFileSync(DOCKERFILE, "utf8");
@@ -1167,6 +1226,7 @@ describe("rendered user_data size (Hetzner 32,768 B cap)", () => {
       "cloud-init-inngest.yml",
       inngestTf,
       applied ? inngestStripRegex(inngestTf) : null,
+      INNGEST_SECRET_LENGTHS,
     );
     expect(size).toBeLessThan(HETZNER_CAP);
     expect(size).toBeLessThan(INNGEST_GZIP_BUDGET);
@@ -1408,6 +1468,15 @@ describe("rendered user_data size (Hetzner 32,768 B cap)", () => {
     expect(size).toBeGreaterThan(GROK_DOGFOOD_GZIP_FLOOR); // non-vacuity
   });
 
+  test("bastion host base64gzip'd user_data is under the Hetzner cap (#13157)", () => {
+    const size = renderedGzipB64LenStripped("bastion-cloud-init.yml", bastionTf, null);
+    expect(size).toBeLessThan(HETZNER_CAP);
+    const rebase =
+      "early-warning bracket, not the cap: re-base from this test's received model value: budget = model + 1.5 KB, floor = model - 2 KB (bastion.test.sh's BUDGET line is the terraform figure, ~1 KB higher, and checks the cap)";
+    expect(size, rebase).toBeLessThan(BASTION_GZIP_BUDGET);
+    expect(size, rebase).toBeGreaterThan(BASTION_GZIP_FLOOR); // non-vacuity
+  });
+
   // ---------------------------------------------------------------------------------------
   // (#7695) THE WALKER. Every arm above is hand-written per host, which is why the inngest host
   // went four days over the cap with nothing objecting: nobody had written its arms yet, and
@@ -1512,8 +1581,9 @@ describe("server.tf keep/remove contract (AC3/AC5/AC6)", () => {
   test("journald b64 arg is removed (now baked, #5921)", () => {
     expect(webMap).not.toContain("journald_soleur_conf_b64");
   });
-  test("webhook_deploy_secret is retained (injected into hooks at boot)", () => {
+  test("only the primary webhook_deploy_secret is retained for birth (rotation freeze)", () => {
     expect(webMap).toContain("webhook_deploy_secret");
+    expect(webMap).not.toContain("webhook_deploy_secret_next");
   });
   test("hooks_json_b64 is removed from the web templatefile map (AC6)", () => {
     expect(webMap).not.toContain("hooks_json_b64");
@@ -1693,7 +1763,9 @@ describe("baked bootstrap installer contract (AC4/AC5/AC6/AC8/AC9)", () => {
   });
   test("hooks.json secret is injected via literal jsonencode-equivalent (AC6)", () => {
     expect(bootstrap).toContain("${jsonencode(webhook_deploy_secret)}");
+    expect(bootstrap).not.toContain("${jsonencode(webhook_deploy_secret_next)}");
     expect(bootstrap).toMatch(/json\.dumps\(secret\)/);
+    expect(bootstrap).toContain("active = False");
     expect(bootstrap).toMatch(/grep -q infra-config-status/);
   });
   test("sentinel is written LAST (AC8)", () => {
@@ -1854,7 +1926,12 @@ describe("Dockerfile <-> server.tf baked-set parity (AC2)", () => {
     // +5 (=63): egress gateway (#9534) — squid.conf + auth-helper + shared deny
     // set + bootstrap, installed by soleur-host-bootstrap.sh and mounted :ro into
     // soleur-egress-gw; the forwarder rides the image for the PR-B dispatcher.
-    expect(serverTfBakedSet().length).toBe(63);
+    // +4 (=67): the runtime Bash synthetic (#10455 b, ADR-079 addendum 2026-10-22) — web-bash-synthetic.{sh,service,timer} plus
+    // sdk-bash-verdict.sh, the verdict mapping it shares with ci-deploy.sh (installed beside it, sourced not executed).
+    // +3 (=70): the SOLEUR_HOST_KERNEL collector (#12007) — host-kernel-marker.{sh,service,timer}, plain (non-template) unit names.
+    // +1 (=71): soleur-doppler-fetch.sh (#9294 PR-B, D-2) — the bulk prd env-file fetcher, split out of
+    // the bootstrap heredoc so the bulk-read line lives in a file that names no deploy-channel credential.
+    expect(serverTfBakedSet().length).toBe(71);
   });
 
   // ASSERTION A (build-integrity). server.tf computes local.host_scripts_content_hash over
@@ -2174,4 +2251,227 @@ locals {
       /identifier/,
     );
   });
+});
+
+// -----------------------------------------------------------------------------------------------
+// Flip-token split (ADR-282 addendum 2026-10-30, #9927 item 4; CTO R7/R9 of the review round). The
+// dedicated Inngest host now bakes TWO Doppler tokens into user_data (the read-only boot token and the
+// read/write flip token). The budget script's stubs were length upper bounds but NOT entropy upper
+// bounds (a repeated filler run gzips to almost nothing, a real token does not), so ALL FIVE secret
+// stubs are hash-derived and the script gained a hard cap-headroom floor of 384 B. These arms keep
+// that change from being vacuous. `--cap-only` is the replace job's form: it skips the floor only.
+// -----------------------------------------------------------------------------------------------
+describe("inngest-userdata-budget.sh: stub entropy and the cap-headroom floor (flip-token split)", () => {
+  const BUDGET_SH = join(INFRA, "inngest-userdata-budget.sh");
+  const budgetSrc = readFileSync(BUDGET_SH, "utf8");
+  const hasTerraform = spawnSync("terraform", ["version"], { encoding: "utf8" }).status === 0;
+  const FLOOR = 384;
+  const runBudget = (args: string[], floorSeam: string | undefined) =>
+    spawnSync("bash", [BUDGET_SH, ...args], {
+      encoding: "utf8",
+      env: { ...process.env, ...(floorSeam === undefined ? {} : { INNGEST_BUDGET_FLOOR_BYTES: floorSeam }) },
+    });
+  const lastJson = (stdout: string) => JSON.parse(stdout.trim().split("\n").pop() as string);
+
+  // The stub declaration, as the script writes it: join(".", ["dp", "st", "prd", substr(..., 0, N)])
+  const stubTotal = (varName: string): number => {
+    const m = new RegExp(
+      varName + String.raw`\s*=\s*join\("\.",\s*\["dp",\s*"st",\s*"prd",\s*substr\([^\n]*,\s*0,\s*(\d+)\)\]\)`,
+    ).exec(budgetSrc);
+    if (!m) throw new Error(`budget script has no hash-derived stub for ${varName}`);
+    return "dp.st.prd.".length + Number(m[1]);
+  };
+
+  test("all five secret stubs are hash-derived (high-entropy), not repeated filler", () => {
+    expect(stubTotal("doppler_token")).toBeGreaterThan(0);
+    expect(stubTotal("doppler_flip_token")).toBeGreaterThan(0);
+    // The three formerly-repeated stubs: each assignment line must derive from base64sha512 and no
+    // repeated-filler run may survive anywhere in the script.
+    for (const v of ["zot_pull_token", "betterstack_logs_token", "sentry_dsn"]) {
+      const line = budgetSrc.split("\n").find((l) => new RegExp("^\\s*" + v + "\\s*=").test(l));
+      expect(line).toBeDefined();
+      expect(line).toContain("base64sha512(");
+    }
+    const tokenLines = budgetSrc.split("\n").filter((l) => new RegExp("^\\s*" + "dop" + "pler(_flip)?_token\\s*=").test(l));
+    expect(tokenLines.length).toBe(2);
+    expect(budgetSrc).not.toContain("STUBSTUB");
+  });
+
+  test("the five stub labels are DISTINCT (two secrets hashed from one label are byte-identical and gzip dedups the second)", () => {
+    const code = budgetSrc.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+    const labels = [...code.matchAll(/base64sha512\("([^"]+)"\)/g)].map((m) => m[1]);
+    expect(labels.length).toBe(5);
+    expect(new Set(labels).size).toBe(5);
+    // the boot and flip token stubs in particular
+    const label = (v: string) =>
+      /base64sha512\("([^"]+)"\)/.exec(budgetSrc.split("\n").find((l) => new RegExp("^\\s*" + v + "\\s*=").test(l)) ?? "")?.[1];
+    expect(label("doppler_token")).toBeDefined();
+    expect(label("doppler_flip_token")).toBeDefined();
+    expect(label("doppler_flip_token")).not.toBe(label("doppler_token"));
+  });
+
+  test("the stub lines keep their exact widths (zot 40, Better Stack 64, DSN key 32)", () => {
+    const w = (v: string) => {
+      const line = budgetSrc.split("\n").find((l) => new RegExp("^\\s*" + v + "\\s*=").test(l)) ?? "";
+      return /,\s*0,\s*(\d+)\)/.exec(line)?.[1];
+    };
+    expect(w("zot_pull_token")).toBe("40");
+    expect(w("betterstack_logs_token")).toBe("64");
+    expect(w("sentry_dsn")).toBe("32");
+  });
+
+  test("INNGEST_SECRET_LENGTHS equals the script's stub total; the SHARED table stays 48 (the model cannot drift)", () => {
+    expect(INNGEST_SECRET_LENGTHS.doppler_token).toBe(stubTotal("doppler_token"));
+    expect(INNGEST_SECRET_LENGTHS.doppler_flip_token).toBe(stubTotal("doppler_flip_token"));
+    expect(INNGEST_SECRET_LENGTHS.doppler_flip_token).toBe(INNGEST_SECRET_LENGTHS.doppler_token);
+    // web / registry / git-data models keep the original shared value.
+    expect(SECRET_LENGTHS.doppler_token).toBe(48);
+  });
+
+  test("INNGEST_GZIP_BUDGET is the TypeScript length model's budget, unchanged and NOT the script's number", () => {
+    expect(INNGEST_GZIP_BUDGET).toBe(32_300);
+  });
+
+  test("the floor is ONE literal: FLOOR_MIN=384 defaults it, clamps the seam up, and the comparison is -lt", () => {
+    // Comment-stripped: a comment that quotes one of these lines must not satisfy its pin.
+    const code = budgetSrc.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+    expect(code).toMatch(/^FLOOR_MIN=384$/m);
+    expect(code).toContain('floor_bytes="${INNGEST_BUDGET_FLOOR_BYTES:-$FLOOR_MIN}"');
+    expect(code).toContain('[ "$floor_bytes" -lt "$FLOOR_MIN" ] && floor_bytes="$FLOOR_MIN"');
+    // seam hardening: digits only, 10+ characters fall back to the default, leading zeros stripped via 10#
+    expect(code).toContain("''|*[!0-9]*|??????????*) floor_bytes=\"$FLOOR_MIN\" ;; esac");
+    expect(code).toContain('floor_bytes=$(( 10#$floor_bytes ))');
+    expect(code).toContain('if [ "$CAP_ONLY" -eq 0 ] && [ "$headroom" -lt "$floor_bytes" ]; then');
+    // No second numeric floor literal anywhere in code (comments excluded).
+    expect(code.match(/\b(384|512)\b/g)?.length ?? 0).toBe(1);
+  });
+
+  test.skipIf(!hasTerraform)(
+    "the floor is live: a floor above the real headroom exits EXACTLY 1 with the floor message",
+    () => {
+      const r = runBudget([], "40000");
+      // rc 2 (unmeasurable) is also non-zero and would let this row pass for the wrong reason.
+      expect(r.status).toBe(1);
+      expect(r.stderr).toContain("HEADROOM FLOOR");
+      expect(r.stderr).not.toContain("OVER CAP");
+    },
+    120_000,
+  );
+
+  test.skipIf(!hasTerraform)(
+    "must-PASS: at the default floor the real render exits 0 with at least 384 B of cap headroom",
+    () => {
+      const r = runBudget(["--json"], "");
+      expect(r.status).toBe(0);
+      const j = lastJson(r.stdout);
+      expect(j.floor).toBe(FLOOR);
+      expect(j.headroom).toBeGreaterThanOrEqual(FLOOR);
+      // Bounded, not pinned (it drifts): a payload that collapsed to near nothing is the fail-open
+      // direction a ceiling-only gate cannot see.
+      expect(j.headroom).toBeLessThan(4_000);
+      expect(j.stored_bytes).toBeLessThanOrEqual(HETZNER_CAP - FLOOR);
+    },
+    120_000,
+  );
+
+  test.skipIf(!hasTerraform)(
+    "the seam can only RAISE the floor: 0, a lower number, and garbage all leave the effective floor at 384",
+    () => {
+      // 0384 and 08 carry leading zeros (the JSON floor must still be a valid integer: lastJson parses it);
+      // the two long values must NEVER skip the floor (a 19+ digit value used to make `[` error and exit 0).
+      for (const seam of ["0", "100", "abc", "-5", "0384", "08", "99999999999999999999", "9223372036854775808"]) {
+        const r = runBudget(["--json"], seam);
+        expect(r.status).toBe(0);
+        expect(lastJson(r.stdout).floor).toBe(FLOOR);
+      }
+      // Raise to the measured headroom. A literal above it fails when the payload
+      // grows while the 384 floor still holds. -lt means a floor equal to headroom exits 0.
+      const measured = runBudget(["--json"], "");
+      expect(measured.status).toBe(0);
+      const headroom = lastJson(measured.stdout).headroom;
+      expect(headroom).toBeGreaterThanOrEqual(FLOOR);
+      const raised = runBudget(["--json"], String(headroom));
+      expect(raised.status).toBe(0);
+      expect(lastJson(raised.stdout).floor).toBe(headroom);
+    },
+    600_000,
+  );
+
+  test.skipIf(!hasTerraform)(
+    "--cap-only skips ONLY the floor: exit 0 under a floor that would otherwise exit 1, floor still reported",
+    () => {
+      const r = runBudget(["--cap-only", "--json"], "40000");
+      expect(r.status).toBe(0);
+      expect(r.stderr).not.toContain("HEADROOM FLOOR");
+      const j = lastJson(r.stdout);
+      expect(j.headroom).toBeGreaterThan(0);
+      expect(j.cap_only).toBe(1);
+    },
+    120_000,
+  );
+
+  // `--cap-only` exists to keep the over-cap (exit 1) and unmeasurable (exit 2) exits on the replace job,
+  // so each is proven LIVE on an infra COPY (every file symlinked, one replaced). The script resolves its
+  // inputs from its own directory, so no seam is needed. Mutating `[ "$CAP_ONLY" -eq 0 ] &&` in front of the
+  // matching check turns the matching row red (proved in a sandbox in the PR record).
+  const infraCopy = (replace: Record<string, string>) => {
+    const dir = mkdtempSync(join(tmpdir(), "inngest-budget-copy-"));
+    for (const f of readdirSync(INFRA)) {
+      if (statSync(join(INFRA, f)).isFile()) symlinkSync(join(INFRA, f), join(dir, f));
+    }
+    for (const [name, text] of Object.entries(replace)) {
+      rmSync(join(dir, name), { force: true });
+      writeFileSync(join(dir, name), text);
+    }
+    return dir;
+  };
+  const runCopy = (dir: string, args: string[]) =>
+    spawnSync("bash", [join(dir, "inngest-userdata-budget.sh"), ...args], { encoding: "utf8", env: process.env });
+
+  test.skipIf(!hasTerraform)(
+    "--cap-only keeps the OVER-CAP exit: a script copy with the cap lowered below the real size exits EXACTLY 1 with OVER CAP",
+    () => {
+      expect(budgetSrc).toMatch(/^cap=32768$/m);
+      const lowered = budgetSrc.replace(/^cap=32768$/m, "cap=30000");
+      expect(lowered).not.toBe(budgetSrc); // the mutation landed
+      const dir = infraCopy({ "inngest-userdata-budget.sh": lowered });
+      try {
+        for (const args of [["--cap-only", "--json"], ["--json"]]) {
+          const r = runCopy(dir, args);
+          expect(r.status).toBe(1);
+          expect(r.stderr).toContain("OVER CAP");
+        }
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+    240_000,
+  );
+
+  test.skipIf(!hasTerraform)(
+    "--cap-only keeps the UNMEASURABLE exits (2): a tiny template trips the plausibility floor; a lost lifecycle.precondition trips the chain check",
+    () => {
+      const tiny = "#cloud-config\nruncmd:\n  - echo hi\n";
+      const d1 = infraCopy({ "cloud-init-inngest.yml": tiny });
+      const hostTf = readFileSync(join(INFRA, "inngest-host.tf"), "utf8");
+      const noPrecond = hostTf.replace(
+        /condition(\s*)=(\s*)length\(local\.inngest_user_data_b64gz\)/,
+        "condition$1=$2true || length(local.inngest_user_data_b64gz)",
+      );
+      expect(noPrecond).not.toBe(hostTf); // the mutation landed
+      const d2 = infraCopy({ "inngest-host.tf": noPrecond });
+      try {
+        const r1 = runCopy(d1, ["--cap-only", "--json"]);
+        expect(r1.status).toBe(2);
+        expect(r1.stderr).toContain("implausibly small");
+        const r2 = runCopy(d2, ["--cap-only", "--json"]);
+        expect(r2.status).toBe(2);
+        expect(r2.stderr).toContain("lifecycle.precondition");
+      } finally {
+        rmSync(d1, { recursive: true, force: true });
+        rmSync(d2, { recursive: true, force: true });
+      }
+    },
+    240_000,
+  );
 });

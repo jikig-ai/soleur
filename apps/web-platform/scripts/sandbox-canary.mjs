@@ -258,6 +258,12 @@ export function buildBwrapInvocation(fixture) {
 //     sandbox → `fd_hygiene_bypass`. Each fd is probed by a redirect in a
 //     subshell — no /proc dependency — so the census keeps discriminating
 //     under the mask.
+//   unixdeny_filter / base_af_unix_control (#10455 a) — BOTH seccomp artifacts are
+//     verified at deploy time: under the variant (SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY,
+//     default the baked /app/infra path) socket(AF_UNIX) MUST be EPERM
+//     (`unixdeny_filter_bypass` otherwise; `unixdeny_artifact_unusable` when the
+//     shim refuses the file), and under the base artifact it MUST still work
+//     (`base_denies_af_unix`: egress sessions' proxy bridges depend on it).
 //   args_fd_transport — the SDK's real spawn shape: setup argv rides
 //     `--args <fd>` NUL-separated on a pipe the shim consumes and re-emits
 //     on a fresh fd (the #9723 mask splice needs the content). Replay that
@@ -427,6 +433,60 @@ export function classifyProcMaskProbe({ status, stderr = "", errorCode } = {}) {
   return null;
 }
 
+// #10455 (a) - the AF_UNIX-deny variant (second seccomp artifact, selected per no-egress session). The probes spawn the
+// SAME connect() under each artifact: node's net.connect to a path that does not exist reports ENOENT when the AF_UNIX
+// socket was created (and the connect failed) and EPERM when socket() itself was denied, so the one program discriminates
+// "the filter is live" from "the filter never installed" without needing a listener.
+const AF_UNIX_PROBE_JS =
+  "const c=require('net').connect('/canary-af-unix-probe.sock');" +
+  "c.on('error',e=>{console.log(e.code);process.exit(0)});" +
+  "c.on('connect',()=>{console.log('CONNECTED');process.exit(0)});" +
+  "setTimeout(()=>{console.log('TIMEOUT');process.exit(0)},5000)";
+
+/** Baked path of the variant in the runner image; SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY overrides it (dev, tests). */
+const UNIXDENY_ARTIFACT_DEFAULT = "/app/infra/bwrap-userns-clone3-unixdeny.bpf";
+
+function afUnixProbeInfra(probe, reason, extra = {}) {
+  return { verdict: "canary_infra_error", reason, probe, ...extra };
+}
+
+/**
+ * Classify the probe run under the VARIANT artifact: socket(AF_UNIX) MUST be denied (EPERM). Returns a verdict or null.
+ *
+ * @param {{ status?: number | null, stdout?: string, stderr?: string, errorCode?: string }} res
+ */
+export function classifyUnixdenyFilterProbe({ status, stdout = "", stderr = "", errorCode } = {}) {
+  const probe = "unixdeny_filter";
+  if (errorCode) return afUnixProbeInfra(probe, `unixdeny_probe_spawn_${String(errorCode).toLowerCase()}`);
+  // Our own shim refused the spawn (absent / unreadable / unopenable variant artifact): the image cannot start a
+  // no-egress session once the flag is on.
+  if (/(^|\n)bwrap-shim:/.test(stderr)) {
+    return { verdict: "sandbox_broken", reason: "unixdeny_artifact_unusable", probe };
+  }
+  const out = stdout.trim();
+  if (status === 0 && out === "EPERM") return null;
+  if (status === 0 && out === "ENOENT") return { verdict: "sandbox_broken", reason: "unixdeny_filter_bypass", probe };
+  return afUnixProbeInfra(probe, `unixdeny_probe_${status === null || status === undefined ? "null" : `exit_${status}`}_${out.slice(0, 12) || "empty"}`);
+}
+
+/**
+ * Classify the probe run under the BASE artifact: socket(AF_UNIX) MUST still work (ENOENT = created, connect failed).
+ * Returns a verdict or null. A base that denies AF_UNIX breaks every egress session's in-sandbox proxy bridge.
+ *
+ * @param {{ status?: number | null, stdout?: string, stderr?: string, errorCode?: string }} res
+ */
+export function classifyBaseAfUnixControlProbe({ status, stdout = "", stderr = "", errorCode } = {}) {
+  const probe = "base_af_unix_control";
+  if (errorCode) return afUnixProbeInfra(probe, `base_af_unix_spawn_${String(errorCode).toLowerCase()}`);
+  if (/(^|\n)bwrap-shim:/.test(stderr)) {
+    return { verdict: "sandbox_broken", reason: "base_artifact_unusable", probe };
+  }
+  const out = stdout.trim();
+  if (status === 0 && out === "ENOENT") return null;
+  if (status === 0 && out === "EPERM") return { verdict: "sandbox_broken", reason: "base_denies_af_unix", probe };
+  return afUnixProbeInfra(probe, `base_af_unix_${status === null || status === undefined ? "null" : `exit_${status}`}_${out.slice(0, 12) || "empty"}`);
+}
+
 // The procfs-free fd enumerator: dup-test every fd 3..255 in a subshell — an
 // open fd accepts `<&` (read) or `>&` (write); a closed one fails both.
 // Stdio 0-2 are assumed present (the n<3 lower bound in the classifier stays
@@ -473,6 +533,19 @@ const HARDENING_PROBES = [
     classify: classifyFdCensusProbe,
     leakFd: true,
   },
+  {
+    // #10455 (a): the variant artifact, selected explicitly (the shim reads SOLEUR_BWRAP_SECCOMP_BPF per spawn).
+    argv: [process.execPath, "-e", AF_UNIX_PROBE_JS],
+    classify: classifyUnixdenyFilterProbe,
+    env: () => ({
+      SOLEUR_BWRAP_SECCOMP_BPF: process.env.SOLEUR_BWRAP_SECCOMP_BPF_UNIXDENY || UNIXDENY_ARTIFACT_DEFAULT,
+    }),
+  },
+  {
+    // #10455 (a): the control on the BASE artifact (the ambient selector / shim default): AF_UNIX must still work.
+    argv: [process.execPath, "-e", AF_UNIX_PROBE_JS],
+    classify: classifyBaseAfUnixControlProbe,
+  },
 ];
 
 /**
@@ -502,6 +575,7 @@ export function runHardeningProbes(setupArgv) {
     try {
       res = spawnSync("bwrap", [...setupArgv, "--", ...probe.argv], {
         encoding: "utf8",
+        ...(probe.env ? { env: { ...process.env, ...probe.env() } } : {}),
         timeout: 15_000, // a wedge lands as status null → canary_infra_error, never a soak reset
         ...(leakFd >= 0 ? { stdio: ["inherit", "pipe", "pipe", leakFd] } : {}),
       });
@@ -714,9 +788,14 @@ export const CANARY_C4_STAGING_PLACEHOLDER = "${CANARY_C4_STAGING}";
 export const CANARY_BRIDGE_SPAWN_PLACEHOLDER = "${CANARY_BRIDGE_SPAWN}";
 // #10445: the shared-HOME session-transcript dir (`$HOME/.claude/projects`),
 // which buildAgentSandboxConfig adds to denyRead for every session (a sibling's
-// proxy credential printed by `env` can land in a transcript). HOME-based like
-// the bridge-spawn dir, so without a placeholder the host_path census throws.
+// proxy credential printed by `env` can land in a transcript). Derived from the CLI
+// config dir (default `$HOME/.claude`), so without a placeholder the host_path census throws.
 export const CANARY_TRANSCRIPTS_PLACEHOLDER = "${CANARY_TRANSCRIPTS}";
+// #12026: claude-code 2.1.311 / SDK 0.3.311 (still 2.1.321 / 0.3.321, 2026-11-10 capture) covers `$HOME/.claude/seed-admin` (the private git directories of cloud-session
+// uploads, "managed by Claude Code") with a `--tmpfs` in its captured per-command argv. Like the transcripts dir above, and unlike
+// bridge-spawn (HOME-only), the bundle derives it from the CLI config dir (default `$HOME/.claude`; `CLAUDE_CONFIG_DIR` would move it;
+// the app's sessions and the canary never set it, only the runtime probe sets it for its own scratch child), so without a placeholder the host_path census throws.
+export const CANARY_SEED_ADMIN_PLACEHOLDER = "${CANARY_SEED_ADMIN}";
 
 // bwrap option arities for the projection parser. `null` = classify as a
 // bind-like 2-arg (src, dest). An unrecognized `--option` throws (fail loud →
@@ -816,11 +895,11 @@ export function isDeterministicConstPath(p) {
  * against the pre-#5874 profile, ADR-079 §2d proof obligation).
  *
  * @param {string[]} rawArgv
- * @param {{ wsRoot: string, c4StagingRoot?: string, bridgeSpawnRoot?: string, transcriptsRoot?: string }} opts - the realpath'd hermetic own-workspace path, the capture's C4 staging root (#8623), and the capture's SDK-internal bridge-spawn root (#9614).
+ * @param {{ wsRoot: string, c4StagingRoot?: string, bridgeSpawnRoot?: string, transcriptsRoot?: string, seedAdminRoot?: string }} opts - the realpath'd hermetic own-workspace path, the capture's C4 staging root (#8623), and the capture's SDK-internal bridge-spawn root (#9614).
  * @returns {{ bwrapSetupArgv: string[], prepDirs: string[],
  *   dropped: { setenv: number, hostBind: number, randomSocket: number, randomEmptyDirBind: number } }}
  */
-export function normalizeCapturedArgv(rawArgv, { wsRoot, c4StagingRoot, bridgeSpawnRoot, transcriptsRoot }) {
+export function normalizeCapturedArgv(rawArgv, { wsRoot, c4StagingRoot, bridgeSpawnRoot, transcriptsRoot, seedAdminRoot }) {
   const norm = (p) => {
     if (typeof p !== "string") return p;
     // A `..` segment inside a mapped subpath would survive the host_path
@@ -846,6 +925,9 @@ export function normalizeCapturedArgv(rawArgv, { wsRoot, c4StagingRoot, bridgeSp
     }
     if (transcriptsRoot && (p === transcriptsRoot || p.startsWith(`${transcriptsRoot}/`))) {
       return checkNoTraversal(CANARY_TRANSCRIPTS_PLACEHOLDER + p.slice(transcriptsRoot.length));
+    }
+    if (seedAdminRoot && (p === seedAdminRoot || p.startsWith(`${seedAdminRoot}/`))) {
+      return checkNoTraversal(CANARY_SEED_ADMIN_PLACEHOLDER + p.slice(seedAdminRoot.length));
     }
     return p;
   };
@@ -974,6 +1056,10 @@ export function normalizeCapturedArgv(rawArgv, { wsRoot, c4StagingRoot, bridgeSp
     // The SDK skips a deny landing that does not exist; bwrap cannot --tmpfs a path it cannot create.
     prepDirs.push(CANARY_TRANSCRIPTS_PLACEHOLDER);
   }
+  if (out.some((t) => typeof t === "string" && t.startsWith(CANARY_SEED_ADMIN_PLACEHOLDER))) {
+    // Same as the dirs above: bwrap cannot --tmpfs a path it cannot create under a read-only root (#12026).
+    prepDirs.push(CANARY_SEED_ADMIN_PLACEHOLDER);
+  }
   for (const d of subPrepDirs) prepDirs.push(d);
   for (const d of literalPrepDirs) prepDirs.push(d);
 
@@ -985,16 +1071,17 @@ export function normalizeCapturedArgv(rawArgv, { wsRoot, c4StagingRoot, bridgeSp
  * Applied to `bwrapSetupArgv` AND `prepDirs` before the bwrap spawn.
  *
  * @param {string[]} argv
- * @param {{ ws: string, empty: string, c4Staging?: string, bridgeSpawn?: string, transcripts?: string }} paths
+ * @param {{ ws: string, empty: string, c4Staging?: string, bridgeSpawn?: string, transcripts?: string, seedAdmin?: string }} paths
  * @returns {string[]}
  */
-export function substituteCanonicalArgv(argv, { ws, empty, c4Staging, bridgeSpawn, transcripts }) {
+export function substituteCanonicalArgv(argv, { ws, empty, c4Staging, bridgeSpawn, transcripts, seedAdmin }) {
   return argv.map((t) => {
     if (typeof t !== "string") return t;
     let out = t.split(CANARY_WS_PLACEHOLDER).join(ws).split(CANARY_EMPTY_PLACEHOLDER).join(empty);
     if (c4Staging !== undefined) out = out.split(CANARY_C4_STAGING_PLACEHOLDER).join(c4Staging);
     if (bridgeSpawn !== undefined) out = out.split(CANARY_BRIDGE_SPAWN_PLACEHOLDER).join(bridgeSpawn);
     if (transcripts !== undefined) out = out.split(CANARY_TRANSCRIPTS_PLACEHOLDER).join(transcripts);
+    if (seedAdmin !== undefined) out = out.split(CANARY_SEED_ADMIN_PLACEHOLDER).join(seedAdmin);
     return out;
   });
 }
@@ -1081,6 +1168,7 @@ function runReplay(fixtureUrl) {
     const c4Staging = mkdtempSync(join(tmpdir(), "canary-replay-c4-"));
     const bridgeSpawn = mkdtempSync(join(tmpdir(), "canary-replay-bridge-spawn-"));
     const transcripts = mkdtempSync(join(tmpdir(), "canary-replay-transcripts-"));
+    const seedAdmin = mkdtempSync(join(tmpdir(), "canary-replay-seed-admin-"));
     replayFixture = {
       ...fixture,
       bwrapSetupArgv: substituteCanonicalArgv(fixture.bwrapSetupArgv, {
@@ -1089,8 +1177,9 @@ function runReplay(fixtureUrl) {
         c4Staging,
         bridgeSpawn,
         transcripts,
+        seedAdmin,
       }),
-      prepDirs: substituteCanonicalArgv(fixture.prepDirs, { ws, empty, c4Staging, bridgeSpawn, transcripts }),
+      prepDirs: substituteCanonicalArgv(fixture.prepDirs, { ws, empty, c4Staging, bridgeSpawn, transcripts, seedAdmin }),
     };
     // A placeholder this replay does not know would reach bwrap as a literal
     // path — say so instead of spawning.
@@ -1463,11 +1552,12 @@ const EXIT_CAPTURE_MECH_FAIL = 4;
 const CAPTURE_ATTEMPTS = 3;
 const ATTEMPT_TIMEOUT_MS = 120_000; // per attempt; end-to-end ceiling N×this.
 // Cheapest model that reliably issues one Bash tool call. Verified against the
-// claude-api reference at implementation time (#5913): claude-haiku-4-5,
-// $1/$5 per MTok, 200K ctx. The turn OUTPUT is irrelevant — the shim execs
+// claude-api reference at implementation time (#5913); moved to the Haiku 5.5 id ($0.10/$0.50
+// per MTok up to 100K prompt tokens) in the 0.3.311 bump (#12026); the SDK bundle has known it
+// since 0.3.293. The turn OUTPUT is irrelevant — the shim execs
 // nothing; the SDK need only build+spawn bwrap once. Disclosed per-SDK-bump-PR
 // API cost: one short Haiku turn, creds-gated, never on routine deploys.
-const CAPTURE_MODEL = "claude-haiku-4-5";
+const CAPTURE_MODEL = "claude-haiku-5-5";
 // A maximally-directive no-op so the model acts instead of reasoning.
 const CAPTURE_PROMPT =
   "Run the Bash command `true` exactly once and then stop. Do not explain, do not run anything else.";
@@ -1540,7 +1630,7 @@ function readCapturedInvocations(captureFile) {
  * runs the secret-scrub then `normalizeCapturedArgv` (CTO Option A). The raw
  * argv is NOT written anywhere (it carries host paths + env forwarding).
  *
- * @returns {Promise<{ ok: true, rawSetupArgv: string[], wsRoot: string, c4StagingRoot: string, bridgeSpawnRoot: string, transcriptsRoot: string, sdkVersion: string, sdkPackage: string }
+ * @returns {Promise<{ ok: true, rawSetupArgv: string[], wsRoot: string, c4StagingRoot: string, bridgeSpawnRoot: string, transcriptsRoot: string, seedAdminRoot: string, sdkVersion: string, sdkPackage: string }
  *                  | { ok: false, reason: string }>}
  */
 export async function doCapture({
@@ -1590,6 +1680,8 @@ export async function doCapture({
   const bridgeSpawnRoot = join(homedir(), ".claude", "bridge-spawn");
   // #10445: buildAgentSandboxConfig denies `$HOME/.claude/projects` (session transcripts) for every session.
   const transcriptsRoot = join(homedir(), ".claude", "projects");
+  // #12026: the bundled CLI (2.1.311+) covers the config-dir `seed-admin` (default `$HOME/.claude/seed-admin`) with a --tmpfs; same no-realpath expression.
+  const seedAdminRoot = join(homedir(), ".claude", "seed-admin");
 
   try {
     process.env.C4_RENDER_STAGING_ROOT = c4StagingDir;
@@ -1678,6 +1770,7 @@ export async function doCapture({
           c4StagingRoot: c4StagingDir,
           bridgeSpawnRoot,
           transcriptsRoot,
+          seedAdminRoot,
           sdkVersion,
           sdkPackage: SDK_PACKAGE,
         };
@@ -1789,6 +1882,7 @@ async function runCapture(fixtureUrl, { verify = false } = {}) {
       c4StagingRoot: result.c4StagingRoot,
       bridgeSpawnRoot: result.bridgeSpawnRoot,
       transcriptsRoot: result.transcriptsRoot,
+      seedAdminRoot: result.seedAdminRoot,
     });
   } catch (err) {
     // Unrecognized bwrap option → SDK argv shape changed; fail loud (ack-fallback).

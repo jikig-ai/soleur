@@ -84,8 +84,8 @@ printf '\n=== git-data flag precheck (Guard 1, #8189) ===\n\n'
 # SHIM_ERR forces one error class, with a canary in its text so a printed stderr is visible.
 cat > "$BIN/doppler" <<'SHIM'
 #!/usr/bin/env bash
-printf 'doppler %s\n' "$*" >> "$DOPPLER_LOG"
-[ "${1:-}" = secrets ] && { [ "${2:-}" = get ] || [ "${2:-}" = set ]; } || { echo "doppler-shim: unsupported: $*" >&2; exit 64; }
+printf 'doppler %s\n' "$*" >> "$DOPPLER_LOG"; printf '%s %s %s\n' "${2:-}" "${3:-}" "${DOPPLER_TOKEN:-<none>}" >> "$DOPPLER_LOG.tok"
+[ "${1:-}" = secrets ] && { [ "${2:-}" = get ] || [ "${2:-}" = set ] || [ "${2:-}" = delete ]; } || { echo "doppler-shim: unsupported: $*" >&2; exit 64; }
 if [ "${2:-}" = set ]; then
   # secrets set NAME -p P -c C — value on stdin (the only supported form here; the caller
   # must never pass a value on argv). SHIM_SET_ERR forces a classified failure;
@@ -114,6 +114,37 @@ if [ "${2:-}" = set ]; then
   # discards stdout anyway — what matters is that nothing the caller needs is on stdout).
   exit 0
 fi
+# One token-log line per call (first code line above): the verb, the secret and WHICH token carried it (fixture tokens only), so a row
+# can prove the stamp delete rode DOPPLER_TOKEN_GIT_DATA_FLAG and not the read token. A separate file: DOPPLER_LOG stays argv-only.
+if [ "${2:-}" = delete ]; then
+  # secrets delete NAME -p P -c C --yes (#10297). SHIM_DELETE_ERR forces a classified failure (forbidden = the token lacks
+  # DELETE on prd, the unverified permission); SHIM_DELETE_NOOP models a delete that exits 0 and leaves the value.
+  name="${3:-}"; shift 3
+  proj=""; cfg=""; yes=0
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      -p|--project) proj="${2:-}"; shift 2 ;;
+      -c|--config) cfg="${2:-}"; shift 2 ;;
+      -y|--yes) yes=1; shift ;;
+      *) echo "doppler-shim: unknown argument $1" >&2; exit 64 ;;
+    esac
+  done
+  [ "$yes" = 1 ] || { echo "doppler-shim: delete without --yes would prompt" >&2; exit 64; }
+  [ -n "${DOPPLER_TOKEN:-}" ] || { echo "Doppler Error: you must provide a token" >&2; exit 1; }
+  case "${SHIM_DELETE_ERR:-}" in
+    forbidden) echo "Doppler Error: This token does not have access to delete secrets STDERR-CANARY-3b" >&2; exit 1 ;;
+    network)   echo "Doppler Error: dial tcp: i/o timeout STDERR-CANARY-3b" >&2; exit 3 ;;
+    other)     echo "Doppler Error: something unforeseen STDERR-CANARY-3b" >&2; exit 2 ;;
+  esac
+  d="$DOPPLER_STORE/$proj/$cfg"
+  [ -d "$d" ] || { echo "Doppler Error: Could not find requested config '$cfg'" >&2; exit 1; }
+  if [ "${SHIM_DELETE_NOOP:-0}" != 1 ]; then rm -f "$d/$name"; : > "$DOPPLER_STORE/.deleted-$name"; fi
+  # The real CLI prints the config's REMAINING secrets on a delete (cutover-inngest.sh keeps its delete >/dev/null for that
+  # reason; the repo hook doppler-secrets-delete-redirect refuses one without the redirect). The canary stands for that table,
+  # so a caller that stops discarding stdout puts it in the run log and RB1 goes RED.
+  echo "STDOUT-CANARY-DELETE GIT_DATA_SSH_HOST_KEY=fixture-remaining-secret"
+  exit 0
+fi
 name="${3:-}"; shift 3
 plain=0; noexit=0; proj=""; cfg=""
 while [ $# -gt 0 ]; do
@@ -130,6 +161,12 @@ done
 if [ "$name" = GIT_DATA_SSH_HOST_KEY ]; then
   case "${SHIM_PIN_ERR:-}" in
     auth)    echo "Doppler Error: Invalid Auth token STDERR-CANARY-3b" >&2; exit 1 ;;
+    network) echo "Doppler Error: dial tcp: lookup api.doppler.com: i/o timeout STDERR-CANARY-3b" >&2; exit 3 ;;
+  esac
+fi
+# SHIM_STAMP_READBACK_ERR forces one error class on the stamp read that follows a delete ONLY (the delete's read-back).
+if [ "$name" = GIT_DATA_LUKS_CUTOVER_AT ] && [ -e "$DOPPLER_STORE/.deleted-$name" ]; then
+  case "${SHIM_STAMP_READBACK_ERR:-}" in
     network) echo "Doppler Error: dial tcp: lookup api.doppler.com: i/o timeout STDERR-CANARY-3b" >&2; exit 3 ;;
   esac
 fi
@@ -206,6 +243,64 @@ mkdir -p "$T/deny-collapsed" || { printf 'FAIL SETUP: deny-collapsed fixture\n' 
 printf 'function getWorkspaceWorktreeRoot() { return process.env.WORKTREE_ROOT || "/x"; }\nexport function workspaceTenantDenyRoots() { return [getWorkspaceWorktreeRoot()]; }\n' > "$T/deny-collapsed/workspace-resolver.ts"
 printf 'const denyRoots = workspaceTenantDenyRoots();\n' > "$T/deny-collapsed/agent-runner-sandbox-config.ts"
 
+# WORKTREE_ROOT_WRITABLE fixtures (#8211 PR-E): a resolver declaring the default, and Dockerfiles in the shapes the detector must
+# separate. Every Dockerfile fixture is a complete multi-stage file with ONE variable part, so a verdict change is that part's.
+WT="$T/wt"; mkdir -p "$WT" || { printf 'FAIL SETUP: wt fixtures\n' >&2; exit 1; }
+printf 'const WORKTREE_ROOT_DEFAULT = "/var/lib/soleur/worktrees";\n' > "$WT/resolver-ok.ts"
+printf 'const SOMETHING_ELSE = "/var/lib/soleur/worktrees";\n' > "$WT/resolver-noconst.ts"
+mk_wt() { # <name> <runner-stage-body, printed verbatim between FROM runner and the end>
+  printf 'FROM node:22-slim AS deps\nRUN npm ci\nFROM deps AS runner\n%s\n' "$2" > "$WT/$1.Dockerfile"
+}
+WT_USER='USER soleur
+CMD ["node", "x"]'
+mk_wt ok "RUN useradd --uid 1001 -m soleur \\
+    && chown -R soleur:soleur .next \\
+    && mkdir -p /var/lib/soleur/worktrees \\
+    && chown 1001:1001 /var/lib/soleur/worktrees
+$WT_USER"
+mk_wt ok-split "RUN mkdir -p /var/lib/soleur/worktrees
+# a comment between the two instructions
+RUN chown -R 1001 /var/lib/soleur/worktrees
+$WT_USER"
+mk_wt ok-comment-in-continuation "RUN mkdir -p /var/lib/soleur/worktrees \\
+    # a continued RUN may carry a whole-line comment
+    && chown 1001:1001 /var/lib/soleur/worktrees
+$WT_USER"
+mk_wt no-mkdir "RUN chown 1001:1001 /var/lib/soleur/worktrees
+$WT_USER"
+mk_wt no-chown "RUN mkdir -p /var/lib/soleur/worktrees
+$WT_USER"
+mk_wt comment-only "# RUN mkdir -p /var/lib/soleur/worktrees && chown 1001:1001 /var/lib/soleur/worktrees
+RUN mkdir -p /var/lib/soleur/worktrees \\
+    && echo made \\
+    # && chown 1001:1001 /var/lib/soleur/worktrees
+RUN echo nothing
+$WT_USER"
+mk_wt wrong-owner "RUN mkdir -p /var/lib/soleur/worktrees && chown 1000:1000 /var/lib/soleur/worktrees
+$WT_USER"
+mk_wt after-user "$WT_USER
+RUN mkdir -p /var/lib/soleur/worktrees && chown 1001:1001 /var/lib/soleur/worktrees"
+mk_wt wrong-dir "RUN mkdir -p /var/lib/soleur/worktree && chown 1001:1001 /var/lib/soleur/worktree
+$WT_USER"
+mk_wt name-mention "RUN echo /var/lib/soleur/worktrees mkdir chown 1001:1001
+$WT_USER"
+R=/var/lib/soleur/worktrees
+mk_wt inline-comment "RUN true # && mkdir -p $R && chown 1001:1001 $R
+$WT_USER"
+mk_wt false-and "RUN false && mkdir -p $R && chown 1001:1001 $R
+$WT_USER"
+mk_wt rm-after "RUN mkdir -p $R && chown 1001:1001 $R && rm -rf $R
+$WT_USER"
+mk_wt rm-later-run "RUN mkdir -p $R && chown 1001:1001 $R
+RUN rm -rf $R
+$WT_USER"
+mk_wt chown-first "RUN chown 1001:1001 $R && mkdir -p $R
+$WT_USER"
+mk_wt quoted-hash "RUN echo \"a # b\" && mkdir -p $R && chown 1001:1001 $R
+$WT_USER"
+# The directory is made in an EARLIER stage only: the final stage ships none of it.
+printf 'FROM node:22-slim AS deps\nRUN mkdir -p /var/lib/soleur/worktrees && chown 1001:1001 /var/lib/soleur/worktrees\nFROM deps AS runner\nRUN echo runner\nUSER soleur\n' > "$WT/earlier-stage.Dockerfile"
+
 # run_case <name> <value|ABSENT> [VAR=value ...] — the flag's stored value (printf, no newline
 # unless given), then the script (CASE_SCRIPT, default the real one). Sets OUT, RC, DLOG, CTMP
 # (the case's own TMPDIR, so a leaked tempfile is visible) and RT (its RUNNER_TEMP). A store also
@@ -224,13 +319,14 @@ run_case() {
   assert_fixture_dir "$CTMP"
   assert_fixture_dir "$RT"
   rm -rf "$CTMP" "$RT"; mkdir -p "$CTMP" "$RT" || { printf 'FAIL SETUP: case tmp\n' >&2; exit 1; }
-  OUT="$T/$name.out"; DLOG="$T/$name.dlog"; : > "$DLOG"
+  OUT="$T/$name.out"; DLOG="$T/$name.dlog"; : > "$DLOG"; : > "$DLOG.tok"
   # CASE_DEFAULT_GIT_AUTH=1 leaves GIT_AUTH_TS_PATH genuinely UNSET (not empty).
   local gat=(GIT_AUTH_TS_PATH="$T/git-auth-tofu.ts")
   [ "${CASE_DEFAULT_GIT_AUTH:-0}" = 1 ] && gat=()
   timeout -k 3 30 env -i PATH="$BIN:/usr/bin:/bin" HOME="$T" TMPDIR="$CTMP" DOPPLER_STORE="$store" DOPPLER_LOG="$DLOG" \
     RUNNER_TEMP="$RT" "${gat[@]}" \
     SANDBOX_SRC_DIR="$(dirname "$PRECHECK")/../server" \
+    WORKTREE_DOCKERFILE="$DIR/../Dockerfile" WORKTREE_RESOLVER="$DIR/../server/workspace-resolver.ts" \
     DOPPLER_TOKEN=fixture-prd-read "$@" bash "${CASE_SCRIPT:-$PRECHECK}" > "$OUT" 2>&1
   RC=$?
 }
@@ -244,7 +340,8 @@ refusal() { # <verdict-detail> — the exact two-line output of a refusal
 TOFU_PRESENT='TOFU_ARM present
 ::warning title=git-data-flag-precheck::TOFU_ARM present - the app still carries the unpinned git-data fallback (#5914); it must be deleted before GIT_DATA_STORE_ENABLED is ever set'
 # ok_out <flag-line> — the exact output of a clear run with the default fixtures.
-DENY_LINE='SANDBOX_DENY_ROOTS present'
+# The two source-level probe lines every clear read run prints, in order: SANDBOX_DENY_ROOTS (#9725) then WORKTREE_ROOT_WRITABLE (#8211 PR-E).
+DENY_LINE=$'SANDBOX_DENY_ROOTS present\nWORKTREE_ROOT_WRITABLE present'
 ok_out() { printf '%s\n%s\ngit_data_pin=present fp=%s\n%s' "$TOFU_PRESENT" "$DENY_LINE" "$PIN_FP" "$1"; }
 detail() { printf 'rc=%s out=[%s]' "$RC" "$(tr '\n' '|' < "$OUT" | sed 's/::/: :/g')"; }
 
@@ -325,6 +422,109 @@ if case_write deny-absent-false ABSENT false DOPPLER_TOKEN_GIT_DATA_FLAG=fixture
   && [ "$(cat "$OUT")" = "flag_write=ok value=false" ]; then
   pass "W8: a `false` write proceeds WITHOUT deny coverage (rollback must never be blocked by it)"
 else fail "W8: a false write was incorrectly gated on deny coverage" "$(detail)"; fi
+
+# ── rollback arm clears GIT_DATA_LUKS_CUTOVER_AT (#10297, design-rollback-rehearsal section 6) ───────────────────
+# The stamp is the wipe's 7-day soak anchor, so a rollback that leaves it behind leaves a stale anchor. The delete rides the write
+# step's own token, runs BEFORE the flag-off write (a failed delete then leaves the flag true and the fleet unchanged, so the
+# rollback can be re-dispatched; a delete AFTER the flag-off write that failed would strand a fleet still running the store
+# against a flag that reads false, and a re-dispatch would then read nothing_to_rollback and never redeploy), and is read back.
+# The DELETE permission of that token on prd is UNVERIFIED: every row here runs against the shim, none proves the real API.
+RB_STAMP="2026-10-19T10:00:00Z"
+RB_WRITE=(DOPPLER_TOKEN_GIT_DATA_FLAG=fixture-prd-write FLAG_MODE=rollback)
+RB_STORE="$T/store-write-rb"
+case_rb() { # <label> <stored-flag> <write-value> [VAR=value ...] — a stamp is stored unless CASE_STAMP=ABSENT
+  local label="$1" stored="$2" wv="$3"; shift 3
+  CASE_STAMP="${CASE_STAMP-$RB_STAMP}" run_case "write-$label" "$stored" FLAG_WRITE_VALUE="$wv" "$@"
+  RB_STORE="$T/store-write-$label"
+}
+rb_flag() { cat "$RB_STORE/soleur/prd/GIT_DATA_STORE_ENABLED" 2>/dev/null; }
+RB_DLOG_OK="$(printf '%s\n' \
+  'doppler secrets get GIT_DATA_LUKS_CUTOVER_AT --plain --no-exit-on-missing-secret -p soleur -c prd' \
+  'doppler secrets delete GIT_DATA_LUKS_CUTOVER_AT -p soleur -c prd --yes' \
+  'doppler secrets get GIT_DATA_LUKS_CUTOVER_AT --plain --no-exit-on-missing-secret -p soleur -c prd' \
+  'doppler secrets set GIT_DATA_STORE_ENABLED -p soleur -c prd' \
+  'doppler secrets get GIT_DATA_STORE_ENABLED --plain --no-exit-on-missing-secret -p soleur -c prd')"
+case_rb_clears() {
+  case_rb rb-clear true false "${RB_WRITE[@]}" \
+    && [ "$RC" = 0 ] && [ "$(cat "$OUT")" = "$(printf 'cutover_at=cleared\nflag_write=ok value=false')" ] \
+    && [ "$(cat "$DLOG")" = "$RB_DLOG_OK" ] \
+    && [ ! -e "$RB_STORE/soleur/prd/GIT_DATA_LUKS_CUTOVER_AT" ] && [ "$(rb_flag)" = false ] \
+    && ! grep -qF "$RB_STAMP" "$OUT" "$DLOG" && ! grep -qF 'STDOUT-CANARY' "$OUT"
+}
+case_rb_token() { # every call of the clear rode the write token
+  case_rb rb-token true false "${RB_WRITE[@]}" && [ "$RC" = 0 ] \
+    && [ "$(wc -l < "$DLOG.tok")" = 5 ] && [ -z "$(grep -vF ' fixture-prd-write' "$DLOG.tok")" ] \
+    && [ -n "$(grep -F 'delete GIT_DATA_LUKS_CUTOVER_AT fixture-prd-write' "$DLOG.tok")" ]
+}
+case_rb_absent() { # no stamp: nothing to delete, no delete call, still green
+  CASE_STAMP=ABSENT case_rb rb-absent true false "${RB_WRITE[@]}" \
+    && [ "$RC" = 0 ] && [ "$(cat "$OUT")" = "$(printf 'cutover_at=absent\nflag_write=ok value=false')" ] \
+    && [ -z "$(grep -F 'secrets delete' "$DLOG")" ] && [ "$(rb_flag)" = false ]
+}
+case_rb_delete_refused() { # <label> <expected-step-reason> [VAR=value ...] — a failed clear stops BEFORE the flag write
+  local label="$1" want="$2"; shift 2
+  case_rb "$label" true false "${RB_WRITE[@]}" "$@"
+  [ "$RC" = 5 ] && grep -qF "verdict=cutover_at_clear_failed ${want}" "$OUT" && ! grep -q 'CANARY' "$OUT" \
+    && grep -qF 'R8' "$OUT" && grep -qF 'owner-gated delete' "$OUT" && grep -qF 'mode=rollback' "$OUT" \
+    && [ "$(rb_flag)" = true ] && [ -z "$(grep -F 'secrets set' "$DLOG")" ] && ! grep -qF "$RB_STAMP" "$OUT"
+}
+case_rb_flip_untouched() { # the flip's own flag-on write never reads, deletes or sets the stamp
+  case_rb rb-flip true true DOPPLER_TOKEN_GIT_DATA_FLAG=fixture-prd-write FLAG_MODE=flip SANDBOX_SRC_DIR="$T/deny-present" \
+    && [ "$RC" = 0 ] && [ "$(cat "$OUT")" = "flag_write=ok value=true" ] && [ -z "$(grep -F GIT_DATA_LUKS_CUTOVER_AT "$DLOG")" ] \
+    && [ "$(cat "$RB_STORE/soleur/prd/GIT_DATA_LUKS_CUTOVER_AT")" = "$RB_STAMP" ] && [ "$(wc -l < "$DLOG")" = 2 ]
+}
+case_rb_value_true() { # a rollback-mode TRUE write (never dispatched) must not clear the anchor either
+  case_rb rb-vtrue false true "${RB_WRITE[@]}" SANDBOX_SRC_DIR="$T/deny-present" \
+    && [ "$RC" = 0 ] && [ -z "$(grep -F GIT_DATA_LUKS_CUTOVER_AT "$DLOG")" ] && [ -e "$RB_STORE/soleur/prd/GIT_DATA_LUKS_CUTOVER_AT" ]
+}
+case_rb_other_modes() { # <mode> — only rollback clears: unfreeze/proof FALSE writes leave the stamp
+  case_rb "rb-mode-$1" true false DOPPLER_TOKEN_GIT_DATA_FLAG=fixture-prd-write FLAG_MODE="$1" \
+    && [ "$RC" = 0 ] && [ -z "$(grep -F GIT_DATA_LUKS_CUTOVER_AT "$DLOG")" ] && [ -e "$RB_STORE/soleur/prd/GIT_DATA_LUKS_CUTOVER_AT" ]
+}
+rb_ws_cleared() { CASE_STAMP=' ' case_rb rb-ws true false "${RB_WRITE[@]}" && [ "$RC" = 0 ] && [ ! -e "$RB_STORE/soleur/prd/GIT_DATA_LUKS_CUTOVER_AT" ] && [ -n "$(grep -F 'secrets delete' "$DLOG")" ]; }
+rb_ws_noop_refused() { CASE_STAMP=' ' case_rb_delete_refused rb-ws-noop 'step=readback reason=still_present' SHIM_DELETE_NOOP=1; }
+rb_nocred_refused() { case_rb rb-nocred true false DOPPLER_TOKEN_GIT_DATA_FLAG= FLAG_MODE=rollback && [ "$RC" = 5 ] && grep -qF 'verdict=flag_write_credential_absent' "$OUT" && [ ! -s "$DLOG" ]; }
+if case_rb_clears; then pass "RB1: a rollback flag-off write reads the stamp, deletes it with --yes, reads it back absent, THEN sets the flag false and reads it back (exactly 5 doppler calls in that order); the stamp value is never printed"
+else fail "RB1: the rollback arm did not clear the stamp then write the flag" "$(detail) dlog=[$(tr '\n' '|' < "$DLOG")]"; fi
+if case_rb_token; then pass "RB2: all five calls of the clear (read, delete, read-back, set, read-back) ride DOPPLER_TOKEN_GIT_DATA_FLAG, never the read token"
+else fail "RB2: a clear call did not use the write token" "$(detail) tok=[$(tr '\n' '|' < "$DLOG.tok")]"; fi
+if case_rb_absent; then pass "RB3: no stamp present: cutover_at=absent, no delete call, the flag-off write still lands (a rollback that finds nothing to clear is green)"
+else fail "RB3: an absent stamp was not a green no-op" "$(detail) dlog=[$(tr '\n' '|' < "$DLOG")]"; fi
+if case_rb_delete_refused rb-forbidden 'step=delete reason=forbidden' SHIM_DELETE_ERR=forbidden; then
+  pass "RB4: a delete the token is not permitted to make -> verdict=cutover_at_clear_failed step=delete reason=forbidden, exit 5, the message names R8 (owner-gated delete with read-back) and the re-dispatch, stderr never printed, and the flag is NOT written"
+else fail "RB4: a refused delete was not a hard failure before the flag write" "$(detail) dlog=[$(tr '\n' '|' < "$DLOG")]"; fi
+if case_rb_delete_refused rb-noop 'step=readback reason=still_present' SHIM_DELETE_NOOP=1; then
+  pass "RB5: a delete that exits 0 but leaves the stamp -> verdict=cutover_at_clear_failed step=readback reason=still_present, exit 5, flag NOT written"
+else fail "RB5: a delete that did not take was accepted" "$(detail) dlog=[$(tr '\n' '|' < "$DLOG")]"; fi
+if case_rb_delete_refused rb-rbread 'step=readback reason=network' SHIM_STAMP_READBACK_ERR=network; then
+  pass "RB6: a read-back that cannot be read -> verdict=cutover_at_clear_failed step=readback reason=network, exit 5 (an unreadable stamp is never read as absent), flag NOT written"
+else fail "RB6: an unreadable read-back was accepted" "$(detail) dlog=[$(tr '\n' '|' < "$DLOG")]"; fi
+if case_rb_delete_refused rb-read 'step=read reason=network' SHIM_STAMP_ERR=network; then
+  pass "RB7: a stamp that cannot be read before the delete -> verdict=cutover_at_clear_failed step=read reason=network, exit 5, flag NOT written"
+else fail "RB7: an unreadable stamp was treated as absent" "$(detail) dlog=[$(tr '\n' '|' < "$DLOG")]"; fi
+if case_rb_delete_refused rb-other 'step=delete reason=unknown' SHIM_DELETE_ERR=other; then
+  pass "RB8: an unclassified delete failure -> step=delete reason=unknown, exit 5, flag NOT written"
+else fail "RB8: an unclassified delete failure was accepted" "$(detail)"; fi
+if case_rb_flip_untouched; then pass "RB9: the FLIP's flag-on write never reads, deletes or sets the stamp (2 doppler calls, the stamp value intact)"
+else fail "RB9: the flip write touched the stamp" "$(detail) dlog=[$(tr '\n' '|' < "$DLOG")]"; fi
+if case_rb_value_true; then pass "RB10: a TRUE write under rollback mode leaves the stamp alone (the clear is keyed on mode=rollback AND value=false)"
+else fail "RB10: a true write cleared the stamp" "$(detail)"; fi
+if case_rb_other_modes unfreeze; then pass "RB11a: a FALSE write under unfreeze mode leaves the stamp alone (only mode=rollback clears)"
+else fail "RB11a: an unfreeze-mode false write cleared the stamp" "$(detail)"; fi
+if case_rb_other_modes proof; then pass "RB11b: a FALSE write under proof mode leaves the stamp alone (only mode=rollback clears)"
+else fail "RB11b: a proof-mode false write cleared the stamp" "$(detail)"; fi
+# RB12/RB13: the wipe reads ANY non-empty stamp as present (a garbage stamp counts as present), so the clear must too.
+if CASE_STAMP=' ' case_rb rb-ws true false "${RB_WRITE[@]}" && [ "$RC" = 0 ] && [ "$(cat "$OUT")" = "$(printf 'cutover_at=cleared\nflag_write=ok value=false')" ] \
+  && [ ! -e "$RB_STORE/soleur/prd/GIT_DATA_LUKS_CUTOVER_AT" ] && [ -n "$(grep -F 'secrets delete' "$DLOG")" ]; then
+  pass "RB12: a whitespace-only stamp is PRESENT (as the wipe reads it): it is deleted, read back absent, and the flag-off write lands"
+else fail "RB12: a whitespace-only stamp was treated as absent" "$(detail) dlog=[$(tr '\n' '|' < "$DLOG")]"; fi
+if CASE_STAMP=' ' case_rb_delete_refused rb-ws-noop 'step=readback reason=still_present' SHIM_DELETE_NOOP=1; then
+  pass "RB13: a delete that leaves a whitespace-only stamp behind is still step=readback reason=still_present (the read-back compares the raw value), flag NOT written"
+else fail "RB13: a residual whitespace-only stamp was accepted as cleared" "$(detail)"; fi
+# RB14: with the write credential absent, a rollback refuses BEFORE any doppler call (the clear must not run on an empty or ambient token).
+if case_rb rb-nocred true false DOPPLER_TOKEN_GIT_DATA_FLAG= FLAG_MODE=rollback && [ "$RC" = 5 ] && grep -qF 'verdict=flag_write_credential_absent' "$OUT" && [ ! -s "$DLOG" ]; then
+  pass "RB14: a rollback flag-off write without DOPPLER_TOKEN_GIT_DATA_FLAG -> verdict=flag_write_credential_absent, exit 5, doppler never called (the credential guard sits before the clear)"
+else fail "RB14: the clear ran without the write credential" "$(detail) dlog=[$(tr '\n' '|' < "$DLOG")]"; fi
 
 if case_absent; then pass "P1: an absent flag (exit 0, empty stdout WITH the flag) prints exactly the TOFU_ARM line, the pin fingerprint and flag=unset, exit 0"
 else fail "P1: an absent flag was not flag=unset" "$(detail)"; fi
@@ -656,8 +856,8 @@ check("G1-order: exactly one flag precheck step, and it precedes the bridge, the
 p = steps[pre[0]] if len(pre) == 1 else {}
 check("G1-step: the precheck step runs the script, gated only off redeploy (the mode that never touches git-data), no continue-on-error",
       "git-data-flag-precheck.sh" in str(p.get("run", "")) and "redeploy" in str(p.get("if")) and not p.get("continue-on-error"), p)
-check("G1-env: the precheck step binds exactly {DOPPLER_TOKEN: secrets.DOPPLER_TOKEN_PRD, FLAG_MODE}",
-      p.get("env") == {"DOPPLER_TOKEN": "${{ secrets.DOPPLER_TOKEN_PRD }}", "FLAG_MODE": "${{ steps.confirm.outputs.mode }}"}, p.get("env"))
+check("G1-env: the precheck step binds exactly {DOPPLER_TOKEN: secrets.DOPPLER_TOKEN_PRD, FLAG_MODE (the confirm mode; refs_assert reads as proof)}",
+      p.get("env") == {"DOPPLER_TOKEN": "${{ secrets.DOPPLER_TOKEN_PRD }}", "FLAG_MODE": "${{ steps.confirm.outputs.mode == 'refs_assert' && 'proof' || steps.confirm.outputs.mode }}"}, p.get("env"))
 cfg = [i for i, s in enumerate(steps) if s.get("id") == "ssh_config"]
 pin_users = [s.get("id") or s.get("name") for s in steps if "git-data.pin" in json.dumps(s)]
 check("G1-pin: the pin the precheck writes is read by the ssh_config step, which runs after the precheck and the bridge",
@@ -765,7 +965,7 @@ be = next(i for i in range(b + 1, len(lines)) if lines[i].startswith("      - ")
 lines[be:be] = chunk
 open(p, "w").write("\n".join(lines))
 PY
-if mutate precheck-after-bridge "$WF" 28 "python:$T/mut/reorder.py"; then
+if mutate precheck-after-bridge "$WF" 32 "python:$T/mut/reorder.py"; then
   python3 "$T/wf.py" "$MUTANT" "$IV" > "$T/mut/wf-order.tsv" 2>&1
   mutant_red precheck-after-bridge wf_row "$T/mut/wf-order.tsv" "G1-order:"
 fi
@@ -933,6 +1133,99 @@ if mutate reread-sep-no-compare "$PRECHECK" 2 's#^      if \[ "\$got" != separat
   CASE_SCRIPT="$MUTANT" mutant_red reread-sep-no-compare case_reread_sep_stamp_appeared
 fi
 
+# ── Stamp-clear mutants (#10297): each guard of the rollback arm goes RED when removed ───────────────────────────
+# M-rb-no-delete: the delete call becomes a read (exit 0, nothing deleted). RB1 goes RED.
+if mutate rb-no-delete "$PRECHECK" 2 's#doppler secrets delete GIT_DATA_LUKS_CUTOVER_AT -p soleur -c prd --yes#doppler secrets get GIT_DATA_LUKS_CUTOVER_AT --plain -p soleur -c prd#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red rb-no-delete case_rb_clears
+fi
+# M-rb-no-readback: a delete that did not take is accepted. RB5 goes RED.
+# shellcheck disable=SC2016
+if mutate rb-no-readback "$PRECHECK" 2 's#^      \[ -z "\$cur" \] \|\| clear_fail readback still_present$#      :#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red rb-no-readback case_rb_delete_refused rb-noop 'step=readback reason=still_present' SHIM_DELETE_NOOP=1
+fi
+# M-rb-delete-failure-ignored: a refused delete no longer fails the step at the delete. RB4 goes RED.
+# shellcheck disable=SC2016
+if mutate rb-delete-failure-ignored "$PRECHECK" 2 's#^        clear_fail delete "\$\(reason_of "\$ERRF"\)"$#        :#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red rb-delete-failure-ignored case_rb_delete_refused rb-forbidden 'step=delete reason=forbidden' SHIM_DELETE_ERR=forbidden
+fi
+# M-rb-read-failure-as-absent: an unreadable stamp reads as absent and the flag is written. RB7 goes RED.
+# shellcheck disable=SC2016
+if mutate rb-read-failure-as-absent "$PRECHECK" 2 's#\|\| clear_fail read "#|| : "#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red rb-read-failure-as-absent case_rb_delete_refused rb-read 'step=read reason=network' SHIM_STAMP_ERR=network
+fi
+# M-rb-delete-without-yes: the delete would prompt on the real CLI (the shim refuses it). RB1 goes RED.
+# shellcheck disable=SC2016
+if mutate rb-delete-without-yes "$PRECHECK" 2 's#(secrets delete GIT_DATA_LUKS_CUTOVER_AT -p soleur -c prd) --yes#\1#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red rb-delete-without-yes case_rb_clears
+fi
+# M-rb-delete-stdout-leaked: the delete's stdout (the config's remaining secrets on the real CLI) is no longer discarded. RB1 goes RED.
+# shellcheck disable=SC2016
+if mutate rb-delete-stdout-leaked "$PRECHECK" 2 's#(secrets delete GIT_DATA_LUKS_CUTOVER_AT -p soleur -c prd --yes) >/dev/null#\1#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red rb-delete-stdout-leaked case_rb_clears
+fi
+# M-rb-read-token: the delete rides the read token, not the write seam. RB2 goes RED.
+# shellcheck disable=SC2016
+if mutate rb-read-token "$PRECHECK" 2 's#DOPPLER_TOKEN="\$DOPPLER_TOKEN_GIT_DATA_FLAG" doppler secrets delete#doppler secrets delete#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red rb-read-token case_rb_token
+fi
+# M-rb-any-mode: the clear loses its mode key, so an unfreeze/proof false write clears the anchor. RB11 goes RED.
+# shellcheck disable=SC2016
+if mutate rb-any-mode "$PRECHECK" 2 's#^  if \[ "\$FLAG_MODE" = rollback \] && \[ "\$FLAG_WRITE_VALUE" = false \]; then$#  if [ "$FLAG_WRITE_VALUE" = false ]; then#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red rb-any-mode case_rb_other_modes unfreeze
+fi
+# M-rb-any-value: the clear loses its value key, so a true write under rollback mode clears the anchor. RB10 goes RED.
+# shellcheck disable=SC2016
+if mutate rb-any-value "$PRECHECK" 2 's#^  if \[ "\$FLAG_MODE" = rollback \] && \[ "\$FLAG_WRITE_VALUE" = false \]; then$#  if [ "$FLAG_MODE" = rollback ]; then#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red rb-any-value case_rb_value_true
+fi
+# M-rb-after-flag: the clear block moves AFTER the flag write and its read-back (the stranded-fleet order). RB4 goes RED
+# because the flag is then already written when the delete is refused.
+cat > "$T/mut/rb-after-flag.py" <<'PY'
+import sys
+p = sys.argv[1]
+src = open(p).read().split("\n")
+a = next(i for i, l in enumerate(src) if l.startswith("  # #10297: the rollback arm clears"))
+b = next(i for i, l in enumerate(src) if l.startswith("  # stdin carries the value (never argv)"))
+block = src[a:b]
+rest = src[:a] + src[b:]
+c = next(i for i, l in enumerate(rest) if l.startswith('  echo "flag_write=ok value='))
+open(p, "w").write("\n".join(rest[:c] + block + rest[c:]))
+PY
+if mutate rb-after-flag "$PRECHECK" 36 "python:$T/mut/rb-after-flag.py"; then
+  CASE_SCRIPT="$MUTANT" mutant_red rb-after-flag case_rb_delete_refused rb-forbidden 'step=delete reason=forbidden' SHIM_DELETE_ERR=forbidden
+fi
+
+# M-rb-readback-failure-as-absent: an unreadable read-back reads as cleared. RB6 goes RED.
+# shellcheck disable=SC2016
+if mutate rb-readback-failure-as-absent "$PRECHECK" 2 's#\|\| clear_fail readback "#|| : "#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red rb-readback-failure-as-absent case_rb_delete_refused rb-rbread 'step=readback reason=network' SHIM_STAMP_READBACK_ERR=network
+fi
+# M-rb-trimmed-presence: a whitespace-only stamp reads as absent and is never deleted. RB12 goes RED.
+# shellcheck disable=SC2016
+if mutate rb-trimmed-presence "$PRECHECK" 2 's#^    if \[ -n "\$cur" \]; then$#    if [ -n "${cur//[[:space:]]/}" ]; then#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red rb-trimmed-presence rb_ws_cleared
+fi
+# M-rb-trimmed-readback: a residual whitespace-only stamp reads as cleared. RB13 goes RED.
+# shellcheck disable=SC2016
+if mutate rb-trimmed-readback "$PRECHECK" 2 's#^      \[ -z "\$cur" \] \|\| clear_fail readback still_present$#      [ -z "${cur//[[:space:]]/}" ] || clear_fail readback still_present#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red rb-trimmed-readback rb_ws_noop_refused
+fi
+# M-rb-clear-before-credential-guard: the clear block moves above the write-credential guard. RB14 goes RED (here on the verdict word: ERRF is not yet created at that point, so the moved block dies before any doppler call; the row pins the guard order, not the ambient-token behaviour).
+cat > "$T/mut/rb-before-cred.py" <<'PY'
+import sys
+p = sys.argv[1]
+src = open(p).read().split("\n")
+a = next(i for i, l in enumerate(src) if l.startswith("  # #10297: the rollback arm clears"))
+b = next(i for i, l in enumerate(src) if l.startswith("  # stdin carries the value (never argv)"))
+block = src[a:b]
+rest = src[:a] + src[b:]
+c = next(i for i, l in enumerate(rest) if l.startswith('  if [ -z "${DOPPLER_TOKEN_GIT_DATA_FLAG:-}" ]; then'))
+open(p, "w").write("\n".join(rest[:c] + block + rest[c:]))
+PY
+if mutate rb-clear-before-credential-guard "$PRECHECK" 14 "python:$T/mut/rb-before-cred.py"; then
+  CASE_SCRIPT="$MUTANT" mutant_red rb-clear-before-credential-guard rb_nocred_refused
+fi
+
 # ── SANDBOX_DENY_ROOTS arm (#9725) ────────────────────────────────────────────────
 if case_deny absent "$T/deny-absent" proof   && [ "$RC" = 0 ] && grep -qF 'SANDBOX_DENY_ROOTS absent' "$OUT"; then
   pass "D1: source without the deny-root markers under proof -> SANDBOX_DENY_ROOTS absent, informational only (exit 0)"
@@ -956,6 +1249,132 @@ if case_deny collapsed-flip "$T/deny-collapsed" flip   && [ "$RC" = 5 ] && grep 
   pass "D7: the flag-COLLAPSED helper shape (env read outside the deny fn) -> sandbox_deny_coverage_absent — the function-scope needle catches the #9725 form"
 else fail "D7: flag-collapsed helper shape was not detected as absent" "$(detail)"; fi
 
+# ── WORKTREE_ROOT_WRITABLE arm (#8211 PR-E): the image owns the worktree root for uid 1001 ───────────
+case_wt() { # <label> <dockerfile|-> <mode> [resolver] — -> run_case with the fixture Dockerfile and resolver
+  local label="$1" df="$2" mode="$3" rs="${4:-$WT/resolver-ok.ts}"
+  run_case "wt-$label" false FLAG_MODE="$mode" WORKTREE_DOCKERFILE="$df" WORKTREE_RESOLVER="$rs"
+}
+case_wt_refused() { # <label> <dockerfile> <state> — a flip is refused as worktree_root_writable_<state>
+  case_wt "$1" "$2" flip "${4:-$WT/resolver-ok.ts}"
+  [ "$RC" = 5 ] && grep -qF "verdict=worktree_root_writable_$3" "$OUT" && ! grep -qF 'git_data_pin=' "$OUT"
+}
+case_wt_info() { # <label> <dockerfile> <state> — under proof the line is informational: exit 0, the state named
+  case_wt "$1" "$2" proof "${4:-$WT/resolver-ok.ts}"
+  [ "$RC" = 0 ] && grep -qxF "WORKTREE_ROOT_WRITABLE $3" "$OUT"
+}
+if run_case wt-real false FLAG_MODE=flip && [ "$RC" = 0 ] && grep -qxF 'WORKTREE_ROOT_WRITABLE present' "$OUT" && grep -qF 'flag=off' "$OUT"; then
+  pass "WT1: the REAL Dockerfile and resolver under flip -> WORKTREE_ROOT_WRITABLE present, proceeds to the pin (the committed image owns the worktree root)"
+else fail "WT1: the committed Dockerfile does not own the worktree root, or the line is missing" "$(detail)"; fi
+if case_wt_info ok "$WT/ok.Dockerfile" present && case_wt_info ok-split "$WT/ok-split.Dockerfile" present && case_wt_info ok-comment "$WT/ok-comment-in-continuation.Dockerfile" present; then
+  pass "WT2: mkdir -p + chown to 1001 in one RUN, across two RUNs, and with a whole-line comment inside a continued RUN -> present"
+else fail "WT2: a correct Dockerfile shape was not present" "$(detail)"; fi
+if case_wt_refused no-mkdir "$WT/no-mkdir.Dockerfile" absent && case_wt_refused no-chown "$WT/no-chown.Dockerfile" absent; then
+  pass "WT3: chown without mkdir, and mkdir without chown -> flip refused verdict=worktree_root_writable_absent, exit 5, before the pin"
+else fail "WT3: a half-made directory was accepted" "$(detail)"; fi
+if case_wt_refused comment-only "$WT/comment-only.Dockerfile" absent && case_wt_refused name-mention "$WT/name-mention.Dockerfile" absent; then
+  pass "WT4: the markers only in a comment, or only as echoed words (no mkdir/chown command) -> absent (code-shaped, not name-mentions)"
+else fail "WT4: a comment or a name mention counted as the image fix" "$(detail)"; fi
+if case_wt_refused wrong-owner "$WT/wrong-owner.Dockerfile" absent && case_wt_refused after-user "$WT/after-user.Dockerfile" absent; then
+  pass "WT5: chown to a uid other than 1001, and the RUNs placed after USER -> absent"
+else fail "WT5: a wrong owner or a post-USER RUN was accepted" "$(detail)"; fi
+if case_wt_refused wrong-dir "$WT/wrong-dir.Dockerfile" absent && case_wt_refused earlier-stage "$WT/earlier-stage.Dockerfile" absent; then
+  pass "WT6: a directory other than the resolver's default, and a directory made only in an earlier build stage -> absent"
+else fail "WT6: a directory the app does not use (or one the final stage does not ship) was accepted" "$(detail)"; fi
+if case_wt_refused no-dockerfile "$T/no-such.Dockerfile" unknown && case_wt_refused no-resolver "$WT/ok.Dockerfile" unknown "$T/no-such-resolver.ts" \
+  && case_wt_refused no-const "$WT/ok.Dockerfile" unknown "$WT/resolver-noconst.ts"; then
+  pass "WT7: an unreadable Dockerfile, an unreadable resolver and a resolver whose default is unparseable -> worktree_root_writable_unknown, exit 5 (fail closed, never absent)"
+else fail "WT7: an unreadable input was not unknown" "$(detail)"; fi
+if case_wt_info absent-proof "$WT/no-chown.Dockerfile" absent && case_wt_info unknown-proof "$T/no-such.Dockerfile" unknown; then
+  pass "WT8: under proof an absent or unknown state is informational (exit 0): only the flip and the true write block"
+else fail "WT8: proof mode blocked on the worktree root line" "$(detail)"; fi
+if case_wt_refused inline-comment "$WT/inline-comment.Dockerfile" absent && case_wt_refused false-and "$WT/false-and.Dockerfile" absent; then
+  pass "WT11: the markers after an inline '# ...' shell comment, and behind a 'false &&' -> absent (an inline comment is not code; a dead chain does not run)"
+else fail "WT11: an inline comment or a dead chain counted as the image fix" "$(detail)"; fi
+if case_wt_refused rm-after "$WT/rm-after.Dockerfile" absent && case_wt_refused rm-later-run "$WT/rm-later-run.Dockerfile" absent \
+  && case_wt_refused chown-first "$WT/chown-first.Dockerfile" absent; then
+  pass "WT12: the directory removed in the same RUN or a later one, and a chown that runs BEFORE its mkdir -> absent"
+else fail "WT12: a removed directory or a chown-before-mkdir counted as the image fix" "$(detail)"; fi
+if case_wt_info quoted-hash "$WT/quoted-hash.Dockerfile" present; then
+  pass "WT13 (must-pass): a '#' inside quotes is not a comment -> the fix after it still reads present"
+else fail "WT13: a quoted # was treated as a comment" "$(detail)"; fi
+case_wt_write() { # <label> <dockerfile> <value> — the write arm; a `true` write over a bad image must reach no doppler call
+  case_write "wt-$1" ABSENT "$3" DOPPLER_TOKEN_GIT_DATA_FLAG=fixture-prd-write WORKTREE_DOCKERFILE="$2" WORKTREE_RESOLVER="$WT/resolver-ok.ts"
+}
+case_wt_write_true_refused() {
+  case_wt_write badtrue "$WT/no-chown.Dockerfile" true && [ "$RC" = 5 ] && grep -qF 'verdict=worktree_root_writable_absent' "$OUT" && [ ! -s "$DLOG" ]
+}
+if case_wt_write_true_refused; then
+  pass "WT9: a true write over an image that does not own the worktree root -> verdict=worktree_root_writable_absent, exit 5, doppler never called"
+else fail "WT9: the write arm let a true write through over a bad image" "$(detail)"; fi
+if case_wt_write badfalse "$WT/no-chown.Dockerfile" false && [ "$RC" = 0 ] && [ "$(cat "$OUT")" = "flag_write=ok value=false" ]; then
+  pass "WT10: a FALSE write (the rollback's) is not gated on the worktree root: rolling back must work whatever the image is"
+else fail "WT10: a false write was blocked by the worktree gate" "$(detail)"; fi
+case_wt_unknown_flip() { case_wt_refused m-unknown "$T/no-such.Dockerfile" unknown; }
+case_wt_flip_refused() { case_wt_refused m-flip "$WT/no-chown.Dockerfile" absent; }
+case_wt_wholeline_present() { case_wt_info m-wholeline "$WT/ok-comment-in-continuation.Dockerfile" present; }
+case_wt_comment_refused() { case_wt_refused m-comment "$WT/comment-only.Dockerfile" absent; }
+case_wt_user_refused() { case_wt_refused m-user "$WT/after-user.Dockerfile" absent; }
+case_wt_owner_refused() { case_wt_refused m-owner "$WT/wrong-owner.Dockerfile" absent; }
+case_wt_dir_refused() { case_wt_refused m-dir "$WT/wrong-dir.Dockerfile" absent; }
+case_wt_stage_refused() { case_wt_refused m-stage "$WT/earlier-stage.Dockerfile" absent; }
+case_wt_chown_refused() { case_wt_refused m-chown "$WT/no-chown.Dockerfile" absent; }
+# shellcheck disable=SC2016  # sed programs are data
+if mutate wt-flip-gate "$PRECHECK" 2 's#"\$\{FLAG_MODE\}" = flip#"${FLAG_MODE}" = flip_never#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red wt-flip-gate case_wt_flip_refused
+fi
+# shellcheck disable=SC2016
+if mutate wt-write-gate "$PRECHECK" 2 's#"\$\{FLAG_WRITE_VALUE\}" = true#"${FLAG_WRITE_VALUE}" = never#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red wt-write-gate case_wt_write_true_refused
+fi
+# the unreadable-input arm answers `absent`: an unreadable Dockerfile would then read as a missing marker
+if mutate wt-unknown-as-absent "$PRECHECK" 2 '0,/echo unknown; return 0/s//echo absent; return 0/'; then
+  CASE_SCRIPT="$MUTANT" mutant_red wt-unknown-as-absent case_wt_unknown_flip
+fi
+# comment stripping removed: a commented-out fix then counts
+if mutate wt-comments-count "$PRECHECK" 2 's|^    /\^\[\[:space:\]\]\*#/ \{ next \}$|    /^$/ { next }|'; then
+  CASE_SCRIPT="$MUTANT" mutant_red wt-comments-count case_wt_wholeline_present
+fi
+# the USER ordering dropped: a RUN after USER (which would fail the build) counts
+if mutate wt-user-ignored "$PRECHECK" 2 's#\{ user = 1; return \}#{ return }#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red wt-user-ignored case_wt_user_refused
+fi
+# any numeric owner accepted
+if mutate wt-any-owner "$PRECHECK" 2 's#\^1001\(:1001\)\?\$/#^[0-9]+(:[0-9]+)?$/#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red wt-any-owner case_wt_owner_refused
+fi
+# the directory no longer compared with the resolver's default (both the mkdir and the chown operand)
+if mutate wt-dir-untied "$PRECHECK" 4 's#f\[j\+2\] == root#f[j+2] != ""#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red wt-dir-untied case_wt_dir_refused
+fi
+# the stage reset dropped: a fix made in an earlier build stage counts
+if mutate wt-stage-ignored "$PRECHECK" 2 's#\{ sm = 0; sc = 0; user = 0; return \}#{ return }#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red wt-stage-ignored case_wt_stage_refused
+fi
+case_wt_inline_refused() { case_wt_refused m-inline "$WT/inline-comment.Dockerfile" absent; }
+case_wt_dead_refused() { case_wt_refused m-dead "$WT/false-and.Dockerfile" absent; }
+case_wt_rm_refused() { case_wt_refused m-rm "$WT/rm-after.Dockerfile" absent; }
+case_wt_order_refused() { case_wt_refused m-order "$WT/chown-first.Dockerfile" absent; }
+# the inline comment no longer cut
+if mutate wt-inline-comment-kept "$PRECHECK" 2 's#^      l = strip\(l\)$#      l = l#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red wt-inline-comment-kept case_wt_inline_refused
+fi
+# the dead-chain rule dropped
+if mutate wt-dead-chain-ignored "$PRECHECK" 2 's#^        if \(f\[j\] == "false" \|\| f\[j\] == "exit"\) \{ dead = 1; continue \}$#        if (0) { dead = 1; continue }#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red wt-dead-chain-ignored case_wt_dead_refused
+fi
+# the removal rule dropped
+if mutate wt-rm-ignored "$PRECHECK" 2 's#^          for \(k = j \+ 1; k <= nf; k\+\+\) if \(f\[k\] == root\) \{ sm = 0; sc = 0 \}$#          for (k = j + 1; k <= nf; k++) if (0) { sm = 0 }#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red wt-rm-ignored case_wt_rm_refused
+fi
+# the chown no longer required to follow the mkdir
+if mutate wt-chown-order-ignored "$PRECHECK" 2 's#\{ sm = 1; sc = 0 \}#{ sm = 1 }#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red wt-chown-order-ignored case_wt_order_refused
+fi
+# the chown requirement dropped: mkdir alone then counts
+if mutate wt-chown-optional "$PRECHECK" 2 's#\(sm && sc\)#(sm)#'; then
+  CASE_SCRIPT="$MUTANT" mutant_red wt-chown-optional case_wt_chown_refused
+fi
+
 # ── pin_only (review of #10352): snapshot_clear needs the host-key pin and nothing else from this script ────────────
 # The REAL script, a doppler shim for the store: the pin is written and fingerprinted, no variant line, no flag verdict.
 case_pin_only_ok() { # <flag value>
@@ -975,12 +1394,15 @@ if mutate pin-only-dropped "$PRECHECK" 2 's#\|wipe_reread\|pin_only\) : ;;#|wipe
 fi
 
 # ── FLOOR + LEDGER ────────────────────────────────────────────────────────────────────
-MUTANT_FLOOR=34  # Guard 1 matrix rows 1-8, pin rows 9-16 (with 10b), deny-refusal 17, wipe Guard 6 rows (7), census rows 3b and 3c, A1 variant rows (5)
+MUTANT_FLOOR=61  # Guard 1 matrix rows 1-8, pin rows 9-16 (with 10b), deny-refusal 17, wipe Guard 6 rows (7), census rows 3b and 3c, A1 variant rows (5), stamp-clear rows (14, #10297), worktree-root rows (13, #8211 PR-E and its review: +4)
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2; exit 1
 fi
 # Assertion FLOOR: script cases 33 + pin/TOFU_ARM cases 15 (K1-K11 with K3b/K3c/K10b/K10c) + workflow rows 8 + deny-arm rows 7 + mutants 19 x 2 + census mutants 2 x 2 + wipe rows 26 + wipe mutants 7 x 2 + 1 must-refuse row = 146, plus the A1 (2026-10-15) variant rows WV1-WV14 (14) and 5 A1 mutants x 2 (10) = 170 (exact).
-FLOOR=175
+# #10297 stamp-clear: RB1-RB10, RB11a/b, RB12-RB14 (15) + 14 mutants x 2 (28) = 43 more, so the count is 175 + 43 = 218 (a -lt floor: scripts/guard-vacuity-floor.test.sh only recognises -lt/-le/-ge, so this suite stays out of -ne).
+# #8211 PR-E worktree root: WT1-WT10 (10) + 9 mutants x 2 (18) = 28 more, so the count is 218 + 28 = 246.
+# #11072 review (group C): WT11-WT13 (3) + 4 mutants x 2 (8) = 11 more: 246 -> 257.
+FLOOR=257
 _ran=$((passes + fails + SKIPPED))
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s\n' "$_ran" "$FLOOR" >&2; exit 1

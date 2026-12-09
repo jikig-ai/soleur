@@ -252,7 +252,7 @@ derive_A() {
              | grep -vE '^[[:space:]]*(//|\*|#)')
   done
   for f in $(git ls-files "${SHELL_ROOTS[@]}" 2>/dev/null \
-             | grep -E '/(([^/]*\.test\.sh)|(test[-_][^/]*\.sh))$'); do
+             | grep -E '/(([^/]*\.test\.sh)|(test[-_][^/]*\.sh))$|^tests/scripts/argv-bearer-sweep/[^/]*\.sh$'); do
     while IFS= read -r line; do
       [[ -z "$line" ]] && continue
       if _shell_line_is_mutating "$line"; then printf '%s\n' "$f"; break; fi
@@ -375,7 +375,7 @@ derive_B() {
     fi
   done
   for f in $(git ls-files "${SHELL_ROOTS[@]}" 2>/dev/null \
-             | grep -E '/(([^/]*\.test\.sh)|(test[-_][^/]*\.sh))$'); do
+             | grep -E '/(([^/]*\.test\.sh)|(test[-_][^/]*\.sh))$|^tests/scripts/argv-bearer-sweep/[^/]*\.sh$'); do
     if [[ "$(_strip_shell_data "$f" | grep -cE "$SHELL_HELPER_CALL_RE")" != 0 ]]; then
       printf '%s\n' "$f"
     fi
@@ -426,6 +426,15 @@ readonly DEFERRED=(
   # value, an [include] redirect and an unset. `git_fixture_env` sets GIT_CONFIG_NOSYSTEM, which
   # would delete those rows. Listed rather than special-cased, like the entries above.
   apps/web-platform/infra/git-data-cutover-access.test.sh
+  # Classifier boundary, #12517: the egress-injector spike's stub GitHub serves git smart HTTP by
+  # spawning `git http-backend` (a CGI process, an unclassified verb, so fail-closed MUTATING) with an
+  # env built from scratch: PATH, GIT_PROJECT_ROOT, GIT_HTTP_EXPORT_ALL=1, GIT_CONFIG_GLOBAL=/dev/null,
+  # GIT_CONFIG_NOSYSTEM=1, REMOTE_USER=stub-user, and the CGI request variables and GIT_PROTOCOL taken
+  # from the request. Nothing is inherited from the stub's env but PATH. http-backend resolves its
+  # bare fixture repo from GIT_PROJECT_ROOT + PATH_INFO, never by discovery, inside the spike's
+  # container. The helper is a .ts module the container cannot import. Listed rather than
+  # special-cased, like the entries above.
+  apps/web-platform/test/infra/egress-injector-spike/stub-github/server.mjs
 )
 
 # --- report ----------------------------------------------------------------------------------------
@@ -600,7 +609,7 @@ done
 call_sites=0
 unchecked=""
 for f in $(git ls-files "${SHELL_ROOTS[@]}" 2>/dev/null \
-           | grep -E '/(([^/]*\.test\.sh)|(test[-_][^/]*\.sh))$'); do
+           | grep -E '/(([^/]*\.test\.sh)|(test[-_][^/]*\.sh))$|^tests/scripts/argv-bearer-sweep/[^/]*\.sh$'); do
   while IFS= read -r ln; do
     [[ -z "$ln" ]] && continue
     call_sites=$((call_sites+1))

@@ -14,6 +14,9 @@ const {
   mockResolveActiveWorkspace,
   mockWriteRepoColsToWorkspace,
   mockAbortAllSessionsForWorkspace,
+  mockWaitForWorkspaceSessions,
+  mockReportSilentFallback,
+  mockMirrorWithDebounce,
 } = vi.hoisted(() => ({
   mockGetUser: vi.fn(),
   mockFrom: vi.fn(),
@@ -23,6 +26,9 @@ const {
   mockResolveActiveWorkspace: vi.fn(),
   mockWriteRepoColsToWorkspace: vi.fn(),
   mockAbortAllSessionsForWorkspace: vi.fn(),
+  mockWaitForWorkspaceSessions: vi.fn(),
+  mockReportSilentFallback: vi.fn(),
+  mockMirrorWithDebounce: vi.fn(),
 }));
 
 vi.mock("@/lib/supabase/server", () => ({
@@ -49,13 +55,24 @@ vi.mock("@/server/workspace-resolver", () => ({
 // ADR-044 PR-2: the repo-column CLEAR is now authoritative on the `workspaces`
 // row, written via the dynamically-imported mirror helper. Mock it so we can
 // assert the exact (client, id, patch, opts) and exercise the fail-closed path.
-vi.mock("@/server/workspace-repo-mirror", () => ({
+// #12714 (D33(2)): the REAL `clearKbSyncHeldCols` runs against the service mock below, so the held-column UPDATE and
+// its mirror are observed end to end.
+vi.mock("@/server/workspace-repo-mirror", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/workspace-repo-mirror")>()),
   writeRepoColsToWorkspace: mockWriteRepoColsToWorkspace,
+}));
+vi.mock("@/server/observability", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/server/observability")>()),
+  reportSilentFallback: mockReportSilentFallback,
+  mirrorWithDebounce: mockMirrorWithDebounce,
 }));
 
 // ADR-044 PR-2 / P0-6: live member agent sessions are aborted before teardown.
-vi.mock("@/server/agent-session-registry", () => ({
+vi.mock("@/server/agent-session-registry", async (importOriginal) => ({
+  // Real drainBeforeReap (the shared drain wording/logging), controlled abort + wait.
+  ...(await importOriginal<typeof import("@/server/agent-session-registry")>()),
   abortAllSessionsForWorkspace: mockAbortAllSessionsForWorkspace,
+  waitForWorkspaceSessionsToDeregister: mockWaitForWorkspaceSessions,
 }));
 
 vi.mock("@/lib/auth/validate-origin", () => ({
@@ -90,6 +107,9 @@ vi.mock("@sentry/nextjs", () => ({
 
 import { DELETE } from "@/app/api/repo/disconnect/route";
 import { validateOrigin } from "@/lib/auth/validate-origin";
+import * as Sentry from "@sentry/nextjs";
+import { WorkspaceReapError } from "@/server/workspace-reap-error";
+import logger from "@/server/logger";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -120,8 +140,13 @@ function setupServiceMocks(opts: {
   repoStatus?: string;
   selectError?: { message: string } | null;
   updateError?: { message: string } | null;
+  heldUpdateError?: { message: string; code?: string } | null;
 }) {
-  const { repoStatus = "ready", selectError = null, updateError = null } = opts;
+  const { repoStatus = "ready", selectError = null, updateError = null, heldUpdateError = null } = opts;
+  // #12714 (D33(2)): the separate best-effort held-column UPDATE on `workspaces` (`update(row).eq("id", id).select("id")`).
+  const mockHeldSelect = vi.fn().mockResolvedValue({ data: heldUpdateError ? null : [{ id: "ws" }], error: heldUpdateError });
+  const mockHeldUpdateEq = vi.fn(() => ({ select: mockHeldSelect }));
+  const mockHeldUpdate = vi.fn(() => ({ eq: mockHeldUpdateEq }));
 
   const selectChain = mockQueryChain(
     selectError ? null : { repo_status: repoStatus },
@@ -135,7 +160,7 @@ function setupServiceMocks(opts: {
     if (table === "workspaces") {
       // Only the cloning-guard select hits this table directly; the CLEAR goes
       // through the mocked writeRepoColsToWorkspace helper.
-      return { select: selectChain.select };
+      return { select: selectChain.select, update: mockHeldUpdate };
     }
     if (table === "users") {
       // Solo-only readiness reset (health_snapshot / workspace_status).
@@ -144,7 +169,7 @@ function setupServiceMocks(opts: {
     return {};
   });
 
-  return { mockUpdate };
+  return { mockUpdate, mockHeldUpdate, mockHeldUpdateEq };
 }
 
 // ---------------------------------------------------------------------------
@@ -155,6 +180,7 @@ describe("DELETE /api/repo/disconnect", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mockIsAllowed.mockReturnValue(true);
+    mockWaitForWorkspaceSessions.mockResolvedValue({ drained: true, waitedMs: 0 });
     // ADR-044 PR-1 owner-gate: default to owner. The non-owner case overrides.
     mockRpc.mockResolvedValue({ data: true, error: null });
     // ADR-044 PR-2: default the resolver to SOLO (active == caller), so every
@@ -432,6 +458,64 @@ describe("DELETE /api/repo/disconnect", () => {
     expect(mockWriteRepoColsToWorkspace).toHaveBeenCalled();
   });
 
+  test("a reap failure is captured to Sentry with TAGS and no raw ids, and still returns 200 (#8211)", async () => {
+    mockGetUser.mockResolvedValue({ data: { user: { id: TEST_USER_ID } } });
+    mockResolveActiveWorkspace.mockResolvedValue({ ok: true, workspaceId: TEAM_WORKSPACE_ID });
+    setupServiceMocks({ repoStatus: "ready" });
+    mockDeleteWorkspace.mockRejectedValue(
+      new WorkspaceReapError([{ root: "worktree", kind: "moved-aside" }], [new Error("reap worktree moved-aside")], 2),
+    );
+
+    const res = await DELETE(makeRequest());
+
+    expect(res.status).toBe(200);
+    expect(Sentry.captureException).toHaveBeenCalledTimes(1);
+    const [, ctx] = vi.mocked(Sentry.captureException).mock.calls[0] as [unknown, Record<string, unknown>];
+    expect(ctx).toMatchObject({
+      tags: { feature: "repo-disconnect", op: "workspace-tree-erasure" },
+      extra: { failures: [{ root: "worktree", kind: "moved-aside" }] },
+    });
+    expect(JSON.stringify([ctx, vi.mocked(logger.warn).mock.calls])).not.toContain(TEAM_WORKSPACE_ID);
+    expect(JSON.stringify(vi.mocked(logger.warn).mock.calls)).not.toContain(TEST_USER_ID);
+  });
+
+  test("order: abort sessions, wait for them to deregister, THEN reap (#8211)", async () => {
+    mockGetUser.mockResolvedValue({ data: { user: { id: TEST_USER_ID } } });
+    mockResolveActiveWorkspace.mockResolvedValue({ ok: true, workspaceId: TEAM_WORKSPACE_ID });
+    setupServiceMocks({ repoStatus: "ready" });
+    const order: string[] = [];
+    mockAbortAllSessionsForWorkspace.mockImplementation(() => void order.push("abort"));
+    mockWaitForWorkspaceSessions.mockImplementation(async () => {
+      order.push("wait");
+      return { drained: true, waitedMs: 0 };
+    });
+    mockDeleteWorkspace.mockImplementation(async () => void order.push("reap"));
+
+    await DELETE(makeRequest());
+
+    expect(order).toEqual(["abort", "wait", "reap"]);
+    expect(mockWaitForWorkspaceSessions).toHaveBeenCalledWith(TEAM_WORKSPACE_ID);
+  });
+
+  test("the drain bound elapsing logs a HASHED breadcrumb and still reaps", async () => {
+    mockGetUser.mockResolvedValue({ data: { user: { id: TEST_USER_ID } } });
+    mockResolveActiveWorkspace.mockResolvedValue({ ok: true, workspaceId: TEAM_WORKSPACE_ID });
+    setupServiceMocks({ repoStatus: "ready" });
+    mockWaitForWorkspaceSessions.mockResolvedValue({ drained: false, waitedMs: 5000 });
+
+    const res = await DELETE(makeRequest());
+
+    expect(res.status).toBe(200);
+    expect(mockDeleteWorkspace).toHaveBeenCalledWith(TEAM_WORKSPACE_ID);
+    const crumb = vi
+      .mocked(logger.warn)
+      .mock.calls.find(([, m]) => /drain bound/.test(String(m))) as [Record<string, unknown>, string];
+    expect(crumb).toBeDefined();
+    expect(crumb[0]).toMatchObject({ waitedMs: 5000 });
+    expect(crumb[0]).toHaveProperty("workspaceIdHash");
+    expect(JSON.stringify(crumb)).not.toContain(TEAM_WORKSPACE_ID);
+  });
+
   test("returns 200 idempotently when the active workspace has no connected repo", async () => {
     mockGetUser.mockResolvedValue({ data: { user: { id: TEST_USER_ID } } });
     setupServiceMocks({ repoStatus: "not_connected" });
@@ -490,5 +574,60 @@ describe("DELETE /api/repo/disconnect", () => {
       expect(res.status).toBe(200);
       expect(mockUpdate).not.toHaveBeenCalled();
     }
+  });
+});
+
+// ---------------------------------------------------------------------------
+// #12714 (D29(1), D33(2)): the held columns are nulled by a SEPARATE best-effort UPDATE after the repo-column clear.
+// ---------------------------------------------------------------------------
+
+describe("DELETE /api/repo/disconnect — held-files columns (#12714)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mockIsAllowed.mockReturnValue(true);
+    mockWaitForWorkspaceSessions.mockResolvedValue({ drained: true, waitedMs: 0 });
+    mockRpc.mockResolvedValue({ data: true, error: null });
+    mockResolveActiveWorkspace.mockResolvedValue({ ok: true, workspaceId: TEAM_WORKSPACE_ID });
+    mockGetUser.mockResolvedValue({ data: { user: { id: TEST_USER_ID } }, error: null });
+    mockWriteRepoColsToWorkspace.mockResolvedValue(undefined);
+    mockDeleteWorkspace.mockResolvedValue(undefined);
+  });
+
+  const heldMirrors = () =>
+    mockMirrorWithDebounce.mock.calls.filter((c) => (c[1] as { op?: string } | undefined)?.op === "kb-sync-held.clear");
+
+  test("clears the held columns on the active workspace, in its own UPDATE after the drain and before the reap (D39(f))", async () => {
+    const { mockHeldUpdate, mockHeldUpdateEq } = setupServiceMocks({});
+    const before = Date.now();
+    const res = await DELETE(makeRequest());
+    expect(res.status).toBe(200);
+    // count and pull-blocked null; checked_at STAMPED with the clear's instant, never null (verify-data-sec P3-3), so
+    // a session that read T before the disconnect loses the D39(f) guard after a reconnect
+    expect(mockHeldUpdate).toHaveBeenCalledWith({
+      kb_sync_held_files: null,
+      kb_sync_held_checked_at: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/),
+      kb_sync_pull_blocked: null,
+    });
+    const stamped = Date.parse(((mockHeldUpdate.mock.calls[0] as unknown[])[0] as { kb_sync_held_checked_at: string }).kb_sync_held_checked_at);
+    expect(stamped).toBeGreaterThanOrEqual(before);
+    expect(stamped).toBeLessThanOrEqual(Date.now());
+    expect(mockHeldUpdateEq).toHaveBeenCalledWith("id", TEAM_WORKSPACE_ID);
+    const heldAt = mockHeldUpdate.mock.invocationCallOrder[0];
+    expect(mockWriteRepoColsToWorkspace.mock.invocationCallOrder[0]).toBeLessThan(heldAt);
+    // History H2: an in-flight sync that already read its installation could repopulate a count cleared earlier, so
+    // the clear runs after the sessions are aborted and drained, and before the workspace is deleted.
+    expect(mockAbortAllSessionsForWorkspace.mock.invocationCallOrder[0]).toBeLessThan(heldAt);
+    expect(mockWaitForWorkspaceSessions.mock.invocationCallOrder[0]).toBeLessThan(heldAt);
+    expect(heldAt).toBeLessThan(mockDeleteWorkspace.mock.invocationCallOrder[0]);
+    expect(heldMirrors()).toHaveLength(0);
+  });
+
+  test("a failing held UPDATE (column missing) leaves the route's status and body unchanged, and mirrors once", async () => {
+    setupServiceMocks({ heldUpdateError: { message: "column workspaces.kb_sync_held_files does not exist", code: "42703" } });
+    const res = await DELETE(makeRequest());
+    expect(res.status).toBe(200);
+    expect((await res.json()).ok).toBe(true);
+    expect(mockDeleteWorkspace).toHaveBeenCalledWith(TEAM_WORKSPACE_ID);
+    expect(heldMirrors()).toHaveLength(1);
   });
 });

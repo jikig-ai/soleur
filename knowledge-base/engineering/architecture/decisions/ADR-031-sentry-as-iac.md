@@ -1170,6 +1170,49 @@ now has a monitor.**
 - **Revisit when** pending route PRs pile up: a live-to-live `detectorIds` check in the fidelity
   probe would retire the two-PR rule.
 
+**Amendment (2026-10-29, #6590 / feat-observability-vendor-eval) — monitor-per-cron is replaced
+by monitored-where-silence-is-undetectable.** The original monitor-per-cron policy (accepted
+2026-05-15, closing the "35 scheduled workflows with zero did-it-run detection" gap) overshot:
+67 monitors at $0.78/seat ≈ $51/mo PAYG on a ~$84 bill, for a product with ~1 active user.
+The #6591 telemetry pass (this amendment's evidence base, `monitor-prune-inventory.md`) shows
+most seats guard crons whose silence is already visible — artifact-producing content/machinery
+crons, muted monitors, and surfaces covered by downstream Better Stack journald pagers.
+
+- **New policy.** A `sentry_cron_monitor` is declared only where the cron's *silence* is
+  undetectable elsewhere AND dangerous: substrate/watchdog/wake-path monitors, product-function
+  host crons, and security lines. A cron that fails loudly throws to Sentry errors for free; a
+  cron whose missed run is visible in artifacts (reports, digests, filed issues) or covered by a
+  downstream pager does not earn a seat. New-cron monitors are opt-in per risk, not automatic.
+- **Executed scope.** 67 → 24 routed monitors after the PR-A unbind (declared count stays 67 until the PR-B destroy); the 43 pruned labels are inventoried with
+  per-row surviving-signal citations in
+  `knowledge-base/project/specs/feat-observability-vendor-eval/monitor-prune-inventory.md`.
+  Removal follows the two-PR rule: PR-A unbinds via `cron_monitor_alert_unrouted` (this PR);
+  PR-B destroys the resources with the README-listed removal edits.
+- **Hard constraints honoured.** `scheduled_github_app_drift_guard` retained (Art. 33 latency
+  primitive, register-cited); muted `scheduled_anthropic_credit_probe` retained because its
+  checkin stream feeds `sentry_alert.anthropic_credit_exhausted`.
+- **Re-evaluation.** Re-widen coverage when real multi-user traffic exists or the monitor count
+  re-accretes past ~60 (#6590's own revisit criterion), and prune again on any future
+  `single-user incident` cost regression.
+
+**Amendment (2026-11-13, IaC token rotation tool) — the rotation path and its store set.**
+
+- The IaC token is rotated by `scripts/rotate-sentry-actions-ro-token.sh --profile iac`, whose
+  `iac` `EXPECTED_SCOPES` is the executable copy of §"Why a dedicated Internal Integration"'s
+  scope set; `scripts/rotate-sentry-actions-ro-token.test.sh` pins the two against each other.
+  Runbook: `knowledge-base/engineering/operations/runbooks/sentry-actions-ro-token-rotation.md`
+  §IaC token rotation.
+- **Store set, named.** The GitHub repository secret, Doppler `soleur/prd` (the operator-run
+  mirror named in the 2026-09-11 amendment) and Doppler `soleur/prd_terraform` (read as
+  `SENTRY_IAC_AUTH_TOKEN` by the local Sentry-root workflow, `apps/web-platform/infra/sentry/README.md`).
+  A Doppler branch config either inherits the root's value or holds its own copy, so the tool
+  writes `prd_terraform` explicitly and classifies every other `prd_*` config that lists the key
+  by read-back digest; removal of the own-copy carriers is #12740.
+- **Permission form.** The `.auth.scopes` set above carries no `org:ci`, although the form above
+  lists `CI=checked`. If a rebuilt integration's token reads back with `org:ci` (or any other
+  extra), the tool's exact-equality gate refuses it before any store: uncheck the extra in-page
+  and re-read the scopes on the same token.
+
 ## Consequences
 
 ### Positive
@@ -1243,3 +1286,15 @@ operative reframe.
 
 See plan §"Open Questions" OQ4 for the full dissent text and re-evaluation
 criteria.
+
+## Addendum — 2026-12-05 (#13559)
+
+The provider-schema statement in the Decision section ("`trigger_conditions` offers ...
+`event_frequency_count`") stays true of provider `0.15.7`, but it no longer describes what
+Sentry accepts. Since getsentry/sentry PR #129225 (2026-11-19) every workflow create and update
+rejects a trigger outside Sentry's WORKFLOW_TRIGGER group with HTTP 400, and
+`event_frequency_count` is an action-filter condition. Rules stored before that change keep
+firing. New or edited rules use only the four lifecycle triggers, or an empty group to page on
+every event; tripwire Guard 5 enforces it. Recipes and the legacy-rule migration:
+`apps/web-platform/infra/sentry/README.md` "Trigger conditions Sentry accepts (#13559)";
+tracking #13563.

@@ -109,6 +109,14 @@ yes "the environment lives on the soleur-inngest project" \
   "grep -qF 'project = \"soleur-inngest\"' < <(grep -A4 'resource \"doppler_environment\" \"rehearsal\"' '$REH_CODE' )"
 yes "the service token is READ-scoped (the provision path only reads)" \
   "grep -qE 'access[[:space:]]*=[[:space:]]*\"read\"' < <(awk '/resource \"doppler_service_token\" \"rehearsal\"/{f=1} f&&/^}/{print;exit} f' '$REH_CODE' )"
+# Flip-token split (ADR-282 addendum 2026-10-30, #9927 item 4): the template gained `doppler_flip_token`, and
+# this root renders the same template. The rehearsal host never arms the cutover flip, so it carries its
+# READ-only token in both files; the pass-through is pinned to the rehearsal token itself so a rehearsal can
+# never be handed a read/write one (no new rehearsal resource is created, so the plan-shape test is unchanged).
+yes "the template's doppler_flip_token is the REHEARSAL (read) token, never a read/write one" \
+  "grep -qE '^[[:space:]]*doppler_flip_token[[:space:]]*=[[:space:]]*doppler_service_token\.rehearsal\.key[[:space:]]*\$' '$REH_CODE'"
+no "the rehearsal root declares no read/write service token (it has no flip-token resource)" \
+  "grep -qE 'access[[:space:]]*=[[:space:]]*\"read/write\"' '$REH_CODE'"
 yes "INNGEST_REDIS_LUKS_KEY is seeded in the scratch env (the LUKS stage FATALs on an empty key — 'refusing an unencrypted mount', attempt-3)" \
   "grep -qF 'name       = \"INNGEST_REDIS_LUKS_KEY\"' '$REH_CODE'"
 yes "INNGEST_DIAGNOSTIC_BOOT is staged true (the rehearsal can never run a live scheduler)" \
@@ -131,8 +139,8 @@ yes "the zot endpoint literal equals the parent's registry_private_ip operand" \
 
 # ── 5. Render parity: checksums copied from the parent must equal it ──────────
 for pair in \
-  'inngest_cli_sha256:52c07d837088a6712acd15b8edd4191f961b69884541f468a3c1b9bb4348a4e5' \
-  'inngest_cli_sha256_arm64:58db59dbe39afd7472c7c59bd7cc9f82f5da5810dabdac40b2bde3a8338aa7b5' \
+  'inngest_cli_sha256:9d65fd6968d077ac7350da6260bd7e866b01fe11a5b5493f86d0a28aa79ab0f8' \
+  'inngest_cli_sha256_arm64:71107537849881dc460d526f0850c6fdc63505f4df71006e9c063cbccf97f4b6' \
   'vector_sha256:8a3cc62d18ec88bb8433159d1d3455d3c77fefff73ce46d4f8cc464e100f65f1' \
   'vector_sha256_arm64:365bab73244780083eb95b3e42161a9179f23a0811ffa6180f613c3af06ed8e6' \
   ; do

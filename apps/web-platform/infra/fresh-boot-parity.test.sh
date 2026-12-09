@@ -99,20 +99,23 @@ else
 fi
 
 # ─────────────────────────────────────────────────────────────────────────────────────────────
-# Phase 2.2 PART 2 — the 3 SSH-only probes (#6438/#6548): private-NIC guard, zot-consumer,
-# git-data reachability. Unlike Part 1's orphan-reaper (heredoc units), the probes deliver their
+# Phase 2.2 PART 2 — the SSH-only probes (#6438/#6548): private-NIC guard, zot-consumer,
+# git-data reachability (and, #10455 b, the runtime Bash synthetic). Unlike Part 1's orphan-reaper (heredoc units), the probes deliver their
 # .sh + .service + .timer via `provisioner "file"` from the SAME repo files, so the units are
 # byte-identical across both paths BY CONSTRUCTION (no heredoc-drift risk). What DOES diverge is
 # the per-host env file (/etc/default/web-<probe>): the SSH path writes it via a remote-exec
 # `printf`, the fresh-boot path writes it via the baked `web-probe-envwrite.sh` invoked by
 # cloud-init. The env-content parity guard (section 12) pins the KEY SET of the two writers equal.
-PROBE_SCRIPTS="web-private-nic-guard.sh web-zot-consumer-probe.sh web-git-data-probe.sh web-probe-envwrite.sh"
+# (#10455 b) web-bash-synthetic rides the same machinery, plus sdk-bash-verdict.sh, the verdict lib it shares with ci-deploy.sh.
+PROBE_SCRIPTS="web-private-nic-guard.sh web-zot-consumer-probe.sh web-git-data-probe.sh web-probe-envwrite.sh web-bash-synthetic.sh sdk-bash-verdict.sh host-kernel-marker.sh"
 PROBE_UNITS="web-private-nic-guard.service web-private-nic-guard.timer \
              web-zot-consumer-probe.service web-zot-consumer-probe.timer \
-             web-git-data-probe.service web-git-data-probe.timer"
-PROBE_DESTS="web-private-nic-guard web-zot-consumer-probe web-git-data-probe"
+             web-git-data-probe.service web-git-data-probe.timer \
+             web-bash-synthetic.service web-bash-synthetic.timer \
+             host-kernel-marker.service host-kernel-marker.timer"
+PROBE_DESTS="web-private-nic-guard web-zot-consumer-probe web-git-data-probe web-bash-synthetic"
 
-# ── 7. Repo files exist (3 probe scripts + the new baked env-writer + 6 units) ──
+# ── 7. Repo files exist (the probe scripts + the baked env-writer + the shared verdict lib + the probe units) ──
 for f in $PROBE_SCRIPTS $PROBE_UNITS; do
   if [[ -s "$DIR/$f" ]]; then ok "7: repo file present: $f"; else no "7: missing repo file: $f"; fi
 done
@@ -146,7 +149,7 @@ else
   no "10: cloud-init does not invoke web-probe-envwrite.sh (env files would be absent on fresh boot)"
 fi
 
-# ── 11. cloud-init enables the 3 probe timers ──
+# ── 11. cloud-init enables every probe timer ──
 for d in $PROBE_DESTS; do
   if grep -qE "systemctl enable --now $d\.timer" "$CI"; then
     ok "11: cloud-init enables $d.timer"
@@ -161,8 +164,15 @@ done
 env_keys_from() { # $1=file  $2=dest-basename → sorted-unique KEY= tokens on the printf line writing that dest
   grep -F "/etc/default/$2" "$1" | grep -oE "printf '[^']*'" | grep -oE '[A-Za-z_][A-Za-z_0-9]*=' | sort -u
 }
+res_block() { # <tf-file> <terraform_data name> -> the resource block, comment lines stripped
+  awk -v hdr="resource \"terraform_data\" \"$2\" {" '$0 == hdr {f=1} f && $0 !~ /^[[:space:]]*#/ {print} f && /^}/ {exit}' "$1"
+}
+# The synthetic's dest is written by TWO server.tf resources (web-1 printf; web-2 derives it, section 13b). Reading the whole file would union
+# both, so the web-2 block's lone URL-key printf could hide a web-1 writer that lost a key: compare the web-1 block only.
+res_block "$SRV" web_bash_synthetic_install > "$PAR_SCR/wbs1.blk"
 for d in $PROBE_DESTS; do
-  ssh_keys="$(env_keys_from "$SRV" "$d")"
+  src="$SRV"; [[ "$d" == web-bash-synthetic ]] && src="$PAR_SCR/wbs1.blk"
+  ssh_keys="$(env_keys_from "$src" "$d")"
   bake_keys="$(env_keys_from "$DIR/web-probe-envwrite.sh" "$d")"
   if [[ -n "$ssh_keys" && "$ssh_keys" == "$bake_keys" ]]; then
     ok "12: /etc/default/$d key set matches across SSH remote-exec and baked env-writer"
@@ -171,14 +181,267 @@ for d in $PROBE_DESTS; do
   fi
 done
 
-# ── 13. The 3 probe SSH provisioners are RETAINED (Phase 2 adds coverage; Phase 5 removes SSH) ──
-for r in private_nic_guard_install zot_consumer_probe_install git_data_probe_install; do
+# ── 12b. ENV-FILE CONDITIONING (#10078, the #9962/#9939 skip-vs-fail pattern): all FIVE probe
+#        services fed by web-probe-envwrite.sh — the four web-<probe> units above PLUS
+#        inngest-consumer-probe.service (same writer, same arming block, same class — the
+#        unit the issue's enumeration missed) — carry ConditionPathExists= on their env file
+#        in [Unit], with EnvironmentFile= kept unprefixed in [Service] (fail-closed on a real
+#        start). A missing late-runcmd env file must SKIP the timer-driven start, never FAIL
+#        it into an every-cadence journal storm; the service-level condition re-evaluates on
+#        every fire, so the probe self-heals when the file appears. ──
+# unit:envfile:beat triples — beat is the betteruptime_heartbeat token each unit's own
+# SKIP-VS-FAIL comment must name as the detector that does not share the gated dependency.
+COND_UNITS="inngest-consumer-probe.service:/etc/default/inngest-consumer-probe:inngest_consumer
+            web-bash-synthetic.service:/etc/default/web-bash-synthetic:web_bash_synthetic
+            web-git-data-probe.service:/etc/default/web-git-data-probe:git_data_prd
+            web-private-nic-guard.service:/etc/default/web-private-nic-guard:web_nic_guard
+            web-zot-consumer-probe.service:/etc/default/web-zot-consumer-probe:web_zot_consumer"
+for triple in $COND_UNITS; do
+  unit_f="${triple%%:*}"; rest="${triple#*:}"
+  env_f="${rest%%:*}"; beat="${rest#*:}"
+  svc="$DIR/$unit_f"
+  [[ -s "$svc" ]] || { no "12b: missing probe unit $unit_f"; continue; }
+  # Section-scoped extraction: ConditionPathExists= is valid in [Unit] only and
+  # EnvironmentFile= in [Service] only — anywhere else systemd logs an unknown lvalue and the
+  # property silently dies (the inert-lvalue class from the #9962 Session Errors).
+  _unitsec="$(awk '/^\[Unit\]/{u=1;next} /^\[/{u=0} u' "$svc")"
+  _svcsec="$(awk '/^\[Service\]/{s=1;next} /^\[/{s=0} s' "$svc")"
+  if [[ -n "$_unitsec" && -n "$_svcsec" ]]; then
+    ok "12b: $unit_f [Unit]/[Service] sections extract"
+  else
+    no "12b: could not extract $unit_f [Unit]/[Service] — the remaining arms for this unit are vacuous"
+    continue
+  fi
+  # SET IDENTITY, not cardinality: the sorted [Unit] condition path-set must equal the sorted
+  # [Service] EnvironmentFile path-set — an unconditioned env file, a condition on a foreign
+  # path, or a coordinated mismatched pair all fail where a count comparison would pass.
+  _ef_set="$(printf '%s\n' "$_svcsec" | sed -n 's/^[[:space:]]*EnvironmentFile=//p' | tr ' \t' '\n' | sed '/^$/d' | sort -u)"
+  _cx_set="$(printf '%s\n' "$_unitsec" | sed -n 's/^[[:space:]]*ConditionPathExists=//p' | tr ' \t' '\n' | sed '/^$/d' | sort -u)"
+  if [[ -n "$_ef_set" && "$_ef_set" == "$_cx_set" && "$_cx_set" == "$env_f" ]]; then
+    ok "12b: $unit_f [Unit] condition path-set ≡ [Service] EnvironmentFile path-set ($env_f)"
+  else
+    no "12b: $unit_f EF set={${_ef_set}} vs condition set={${_cx_set}} (want exactly {$env_f}) — an unconditioned env file can fail a start"
+  fi
+  # Unprefixed retention: `EnvironmentFile=-` would mask the missing file even on a real
+  # start attempt — the fail-closed contract the #9962 precedent deliberately retains.
+  if printf '%s\n' "$_svcsec" | grep -cxF "EnvironmentFile=$env_f" >/dev/null \
+     && ! printf '%s\n' "$_svcsec" | grep -cE '^[[:space:]]*EnvironmentFile=-' >/dev/null; then
+    ok "12b: $unit_f EnvironmentFile= stays unprefixed in [Service] (fail-closed on a real start)"
+  else
+    no "12b: $unit_f EnvironmentFile= is missing, misplaced, or '-' tolerant-prefixed — the fail-closed contract is gone"
+  fi
+  # RESET LINES: a bare `Directive=` empties the list wholesale — the set extractors drop the
+  # empty token, so this check is file-wide, not section-scoped.
+  if ! grep -cE '^[[:space:]]*(EnvironmentFile|ConditionPathExists)=[[:space:]]*$' "$svc" >/dev/null; then
+    ok "12b: $unit_f carries no bare EnvironmentFile=/ConditionPathExists= reset lines"
+  else
+    no "12b: $unit_f carries a bare reset line — systemd reset semantics empty the set invisibly to the other arms"
+  fi
+  # SKIP-VS-FAIL comment contract: names the writer's own fatal channel and the heartbeat
+  # beat that reports the dark state — a skip must never be silent.
+  if grep -qF 'SKIP-VS-FAIL' "$svc" && grep -qF 'web_probe_envwrite' "$svc" && grep -qF "$beat" "$svc"; then
+    ok "12b: $unit_f SKIP-VS-FAIL comment names web_probe_envwrite + the $beat beat"
+  else
+    no "12b: $unit_f lost its SKIP-VS-FAIL comment (must name the boot-emit fatal channel + its own heartbeat beat)"
+  fi
+done
+# 12b MUTATION CONTROL: dropping one condition line must break the set-identity arm — run the
+# SAME predicate against a copy with the condition stripped, so a drifted needle or laxer
+# predicate reds here rather than certifying a vacuous comparison.
+_MUT_SVC="$PAR_SCR/web-git-data-probe.mutated.service"
+grep -vxF 'ConditionPathExists=/etc/default/web-git-data-probe' "$DIR/web-git-data-probe.service" > "$_MUT_SVC"
+if cmp -s "$DIR/web-git-data-probe.service" "$_MUT_SVC"; then
+  no "12b mutation: condition-strip did not land — the control is vacuous"
+else
+  _m_unitsec="$(awk '/^\[Unit\]/{u=1;next} /^\[/{u=0} u' "$_MUT_SVC")"
+  _m_svcsec="$(awk '/^\[Service\]/{s=1;next} /^\[/{s=0} s' "$_MUT_SVC")"
+  _m_ef="$(printf '%s\n' "$_m_svcsec" | sed -n 's/^[[:space:]]*EnvironmentFile=//p' | tr ' \t' '\n' | sed '/^$/d' | sort -u)"
+  _m_cx="$(printf '%s\n' "$_m_unitsec" | sed -n 's/^[[:space:]]*ConditionPathExists=//p' | tr ' \t' '\n' | sed '/^$/d' | sort -u)"
+  if [[ "$_m_ef" == "$_m_cx" ]]; then
+    no "12b mutation: a unit missing ConditionPathExists=/etc/default/web-git-data-probe still satisfies the set-identity predicate"
+  else
+    ok "12b mutation: dropping the condition breaks the set-identity arm (EF={$_m_ef} vs CX={${_m_cx:-<empty>}})"
+  fi
+fi
+
+# ── 13. The probe SSH provisioners are RETAINED (Phase 2 adds coverage; Phase 5 removes SSH) ──
+for r in private_nic_guard_install zot_consumer_probe_install git_data_probe_install web_bash_synthetic_install web_bash_synthetic_install_web2; do
   if grep -qE "resource \"terraform_data\" \"$r\"" "$SRV"; then
     ok "13: terraform_data.$r retained (web-1 running-host rotation until Phase 5)"
   else
     no "13: $r SSH provisioner was removed — that is a Phase-5 change, not Phase 2"
   fi
 done
+
+# ── 13b. The web-2 twin DERIVES its env file on the host (web_bash_synthetic_install_web2 carries no credential material, so it
+#         cannot printf the file like section 12's web-1 writer). The derivation is an ALLOW-LIST filter over the nic-guard env file
+#         that web-probe-envwrite.sh wrote at birth: feed that writer's REAL key set through the filter extracted from server.tf and
+#         require exactly the key set the synthetic's own writer emits. A key the nic-guard file gains, or a filter that stops
+#         selecting a Doppler key, reds here instead of at apply time on the host. ──
+w2_filter() { # <tf-file> -> the ERE of the block's `grep -E '<ere>' "$probe_env"` derivation (empty when absent or not exactly one)
+  local blk n
+  blk="$(res_block "$1" web_bash_synthetic_install_web2)"
+  n="$(grep -oE "grep -E '[^']+' \\\\\"\\\$probe_env\\\\\"" <<<"$blk" | grep -c . || true)"
+  [[ "$n" == 1 ]] || return 0
+  grep -oE "grep -E '[^']+' \\\\\"\\\$probe_env\\\\\"" <<<"$blk" | sed -E "s/^grep -E '//; s/' .*$//"
+}
+clean_env_keys() { # <file> <dest-basename> -> sorted-unique KEY= tokens of the printf writing that dest, split on the literal \n separators
+  grep -F "/etc/default/$2" "$1" | grep -oE "printf '[^']*'" | sed -E "s/\\\\+n/\n/g" | grep -oE '^(printf .)?[A-Z][A-Z_0-9]*=' | sed -E "s/^printf .//" | sort -u
+}
+w2_derived_bad() { # <tf-file> -> 1 when the derivation does not yield the synthetic writer's key set from the nic-guard writer's key set
+  local ere nic want got fixture="$PAR_SCR/w2-probe-env" blk
+  ere="$(w2_filter "$1")"
+  [[ -n "$ere" ]] || { echo 1; return; }
+  blk="$(res_block "$1" web_bash_synthetic_install_web2)"
+  # The deny-list form is gone for good: a filter that REMOVES known keys passes every key the next writer adds.
+  if grep -qE "grep -vE" <<<"$blk"; then echo 1; return; fi
+  nic="$(clean_env_keys "$DIR/web-probe-envwrite.sh" web-private-nic-guard)"
+  want="$(clean_env_keys "$DIR/web-probe-envwrite.sh" web-bash-synthetic)"
+  [[ -n "$nic" && -n "$want" ]] || { echo 1; return; }
+  # One KEY=value line per key of the nic-guard file (a non-empty value, as the real file carries), then the same filter the host runs.
+  while IFS= read -r k; do printf '%sv\n' "$k"; done <<<"$nic" > "$fixture"
+  got="$({ printf 'WEB_BASH_SYNTHETIC_URL_KEY=x\n'; grep -E "$ere" "$fixture" || true; } | grep -oE '^[A-Za-z_][A-Za-z_0-9]*=' | sort -u)"
+  [[ -n "$got" && "$got" == "$want" ]] && echo 0 || echo 1
+}
+if [[ "$(w2_derived_bad "$SRV")" == 0 ]]; then
+  ok "13b: web-2's derived env file (allow-list filter over the nic-guard writer's key set) yields exactly the synthetic writer's key set"
+else
+  no "13b: web-2's derivation DRIFTED from the synthetic's writer (filter='$(w2_filter "$SRV")')"
+fi
+w2_mut() { # <name> <sed-expr>
+  local m="$PAR_SCR/w2.mut"
+  sed -E "$2" "$SRV" > "$m"
+  if cmp -s "$SRV" "$m"; then no "13b mutation: $1 — did not land"; return; fi
+  if [[ "$(w2_derived_bad "$m")" == 1 ]]; then ok "13b mutation: $1 is caught"; else no "13b mutation: $1 SURVIVED"; fi
+}
+w2_mut "the filter widened to also pass the nic-guard's EXPECTED_IP" "s/\^DOPPLER_\(TOKEN\|ENABLE_VERSION_CHECK\)=/^(EXPECTED_IP|DOPPLER_(TOKEN|ENABLE_VERSION_CHECK))=/"
+w2_mut "the version-check key dropped from the filter" "s/\^DOPPLER_\(TOKEN\|ENABLE_VERSION_CHECK\)=/^DOPPLER_(TOKEN)=/"
+w2_mut "the allow-list reverted to a deny-list" "s/grep -E '\^DOPPLER_\(TOKEN\|ENABLE_VERSION_CHECK\)='/grep -vE '^(EXPECTED_IP|BETTERSTACK_INGEST_URL|WEB_NIC_GUARD_URL_KEY)='/"
+
+# ── 13c. PER-RESOURCE install-block pins for the two running-host synthetic installers. Sections 12/13 are satisfied by web-2 plus
+#         cloud-init alone, so web-1 (where the SSH block is the ONLY delivery) could lose the verdict lib, the enable line or the
+#         token's mode with every other suite green. Each block must: ship the four files to their exact destinations (one
+#         `provisioner "file"` each), hash all four into triggers_replace, chmod the script +x and the sourced lib 0644, lock the env
+#         file to 0600, enable the timer, and order itself after its host's journald_persistent. ──
+wbs_pin_bad() { # <tf-file> <resource> <depends_on target> -> space-joined labels of the pins that do not hold (empty == all hold)
+  local blk out="" pair f d
+  blk="$(res_block "$1" "$2")"
+  [[ -n "$blk" ]] || { echo "block-missing"; return; }
+  local pairs; pairs="$(awk '/provisioner "file" \{/ {f=1; src=""; dst=""} f && /source[[:space:]]*=/ {s=$0; sub(/^.*\$\{path\.module\}\//,"",s); sub(/".*$/,"",s); src=s} f && /destination[[:space:]]*=/ {d=$0; sub(/^[^"]*"/,"",d); sub(/".*$/,"",d); dst=d} f && /^  \}/ {print src "|" dst; f=0}' <<<"$blk")"
+  for pair in "web-bash-synthetic.sh|/usr/local/bin/web-bash-synthetic.sh" "sdk-bash-verdict.sh|/usr/local/bin/sdk-bash-verdict.sh" \
+              "web-bash-synthetic.service|/etc/systemd/system/web-bash-synthetic.service" "web-bash-synthetic.timer|/etc/systemd/system/web-bash-synthetic.timer"; do
+    [[ "$(grep -cxF -- "$pair" <<<"$pairs")" == 1 ]] || out="$out file:${pair%%|*}"
+  done
+  for f in web-bash-synthetic.sh web-bash-synthetic.service web-bash-synthetic.timer sdk-bash-verdict.sh; do
+    grep -qF "file(\"\${path.module}/$f\")," <<<"$blk" || out="$out trigger:$f"
+  done
+  grep -qF '"chmod +x /usr/local/bin/web-bash-synthetic.sh",' <<<"$blk" || out="$out chmod-x"
+  grep -qF '"chmod 0644 /usr/local/bin/sdk-bash-verdict.sh",' <<<"$blk" || out="$out chmod-lib"
+  grep -qF '"chmod 600 /etc/default/web-bash-synthetic",' <<<"$blk" || out="$out chmod-env"
+  grep -qF '"systemctl enable --now web-bash-synthetic.timer",' <<<"$blk" || out="$out enable"
+  grep -qE "^[[:space:]]*depends_on[[:space:]]*=[[:space:]]*\[terraform_data\.$3\]" <<<"$blk" || out="$out depends_on"
+  printf '%s' "${out# }"
+}
+for r in "web_bash_synthetic_install journald_persistent" "web_bash_synthetic_install_web2 journald_persistent_web2"; do
+  set -- $r
+  got="$(wbs_pin_bad "$SRV" "$1" "$2")"
+  if [[ -z "$got" ]]; then ok "13c: terraform_data.$1 ships the four files, hashes them, chmods, enables the timer and orders after $2"; else no "13c: terraform_data.$1 install block lost a pin: $got"; fi
+done
+wbs_mut() { # <name> <resource> <depends> <expected-label> <sed-expr limited to the resource block>
+  local m="$PAR_SCR/wbs.mut" got
+  sed -E "/^resource \"terraform_data\" \"$2\" \{/,/^\}/ $5" "$SRV" > "$m"
+  if cmp -s "$SRV" "$m"; then no "13c mutation: $1 — did not land"; return; fi
+  got="$(wbs_pin_bad "$m" "$2" "$3")"
+  if [[ " $got " == *" $4 "* ]]; then ok "13c mutation: $1 is caught as '$4'"; else no "13c mutation: $1 SURVIVED (got '${got:-green}', wanted '$4')"; fi
+}
+wbs_mut "web-1 stops shipping the verdict lib" web_bash_synthetic_install journald_persistent file:sdk-bash-verdict.sh 's#(source[[:space:]]*=[[:space:]]*"\$\{path\.module\}/)sdk-bash-verdict\.sh"#\1sdk-bash-verdict-moved.sh"#'
+wbs_mut "web-1 drops the lib from triggers_replace" web_bash_synthetic_install journald_persistent trigger:sdk-bash-verdict.sh 's#^[[:space:]]*file\("\$\{path\.module\}/sdk-bash-verdict\.sh"\),$#    "x",#'
+wbs_mut "web-1 drops the lib chmod" web_bash_synthetic_install journald_persistent chmod-lib 's#chmod 0644 /usr/local/bin/sdk-bash-verdict\.sh#true#'
+wbs_mut "web-1 drops the timer enable" web_bash_synthetic_install journald_persistent enable 's#systemctl enable --now web-bash-synthetic\.timer#systemctl list-timers#'
+wbs_mut "web-1 drops the journald ordering" web_bash_synthetic_install journald_persistent depends_on 's#depends_on = \[terraform_data\.journald_persistent\]#depends_on = []#'
+wbs_mut "web-1 drops the env file chmod 600" web_bash_synthetic_install journald_persistent chmod-env 's#chmod 600 /etc/default/web-bash-synthetic#chmod 644 /etc/default/web-bash-synthetic#'
+wbs_mut "web-2 stops shipping the verdict lib" web_bash_synthetic_install_web2 journald_persistent_web2 file:sdk-bash-verdict.sh 's#(destination[[:space:]]*=[[:space:]]*")/usr/local/bin/sdk-bash-verdict\.sh"#\1/tmp/sdk-bash-verdict.sh"#'
+
+# ── 13d. SOLEUR_HOST_KERNEL collector (#12007): PLAIN unit names (no systemd template -- the parity loops above key on <name>.timer),
+#         no env file, no credential. Sections 7/8/9 already pin presence, bake, Dockerfile COPY and bootstrap install for the three files
+#         (PROBE_SCRIPTS / PROBE_UNITS); this section pins the rest: the fresh-boot enable line, .dockerignore allow lines, and the
+#         per-resource installer shape on BOTH running-host paths (the web-1 installer and its web-2 twin). ──
+HKM_FILES="host-kernel-marker.sh host-kernel-marker.service host-kernel-marker.timer"
+DOCKERIGNORE="$DIR/../.dockerignore"
+if grep -qE '^[[:space:]]*-[[:space:]]+systemctl enable --now host-kernel-marker\.timer[[:space:]]*$' "$CI"; then
+  ok "13d: cloud-init enables host-kernel-marker.timer on a fresh boot"
+else
+  no "13d: cloud-init does not enable host-kernel-marker.timer (a fresh host would never emit)"
+fi
+for f in $HKM_FILES; do
+  if grep -qxF "!infra/$f" "$DOCKERIGNORE"; then ok "13d: .dockerignore allows infra/$f"; else no "13d: .dockerignore does not allow infra/$f (the image would not carry it)"; fi
+done
+hkm_pin_bad() { # <tf-file> <resource> <depends_on target> -> space-joined labels of pins that do not hold (empty == all hold)
+  local blk out="" f pairs pair want_key prev=0 n k
+  blk="$(res_block "$1" "$2")"
+  [[ -n "$blk" ]] || { echo "block-missing"; return; }
+  pairs="$(awk '/provisioner "file" \{/ {f=1; src=""; dst=""} f && /source[[:space:]]*=/ {s=$0; sub(/^.*\$\{path\.module\}\//,"",s); sub(/".*$/,"",s); src=s} f && /destination[[:space:]]*=/ {d=$0; sub(/^[^"]*"/,"",d); sub(/".*$/,"",d); dst=d} f && /^  \}/ {print src "|" dst; f=0}' <<<"$blk")"
+  for pair in "host-kernel-marker.sh|/usr/local/bin/host-kernel-marker.sh" "host-kernel-marker.service|/etc/systemd/system/host-kernel-marker.service" "host-kernel-marker.timer|/etc/systemd/system/host-kernel-marker.timer"; do
+    [[ "$(grep -cxF -- "$pair" <<<"$pairs")" == 1 ]] || out="$out file:${pair%%|*}"
+  done
+  for f in $HKM_FILES; do
+    grep -qF "file(\"\${path.module}/$f\")," <<<"$blk" || out="$out trigger:$f"
+  done
+  [[ "$(grep -m1 -F '"' <<<"$(awk '/inline[[:space:]]*=[[:space:]]*\[/{f=1;next} f{print; exit}' <<<"$blk")")" == *'"set -e",'* ]] || out="$out set-e-first"
+  grep -qF '"chown root:root /usr/local/bin/host-kernel-marker.sh /etc/systemd/system/host-kernel-marker.service /etc/systemd/system/host-kernel-marker.timer",' <<<"$blk" || out="$out chown"
+  grep -qF '"chmod 0755 /usr/local/bin/host-kernel-marker.sh",' <<<"$blk" || out="$out chmod-script"
+  grep -qF '"chmod 0644 /etc/systemd/system/host-kernel-marker.service /etc/systemd/system/host-kernel-marker.timer",' <<<"$blk" || out="$out chmod-units"
+  grep -qF '"systemctl daemon-reload",' <<<"$blk" || out="$out daemon-reload"
+  # server_id is bound to the block's OWN key: a web-2 installer that re-fires on web-1's id would never re-install on a replaced web-2 (and vice versa).
+  want_key="web-1"; [[ "$2" == *_web2 ]] && want_key="web-2"
+  grep -qE "server_id[[:space:]]*=[[:space:]]*hcloud_server\.web\[\"$want_key\"\]\.id" <<<"$blk" || out="$out server_id"
+  grep -qF '"systemctl enable --now host-kernel-marker.timer",' <<<"$blk" || out="$out enable"
+  # The first run is guarded: a non-zero first oneshot must NOT fail the provisioner (it would taint the resource and re-run the whole install); the timer retries.
+  grep -qF '"systemctl start host-kernel-marker.service || echo \"warn: ' <<<"$blk" || out="$out start-once"
+  # ORDER: chown, chmod-script, chmod-units, daemon-reload, enable, start. A reload after the enable (or a start before the units are readable) is a different install.
+  for k in '"chown root:root ' '"chmod 0755 /usr/local/bin/host-kernel-marker.sh"' '"chmod 0644 ' '"systemctl daemon-reload"' '"systemctl enable --now host-kernel-marker.timer"' '"systemctl start host-kernel-marker.service'; do
+    n="$(awk -v p="$k" 'index($0, p) {print NR; exit}' <<<"$blk")"
+    [[ -n "$n" ]] || continue # a missing entry is reported by its own label above
+    if [[ "$n" -le "$prev" ]]; then out="$out order"; break; fi
+    prev="$n"
+  done
+  # file-before-exec: all three `provisioner "file"` blocks precede the `provisioner "remote-exec"` (the exec would otherwise chmod/enable files that are not there
+  # yet). The ORDER pin above covers the inline list only; Terraform runs provisioners in declaration order.
+  n="$(awk '/provisioner "file" \{/ {c++; last=NR} /provisioner "remote-exec" \{/ && !ex {ex=NR} END {print c+0 ":" last+0 ":" ex+0}' <<<"$blk")"
+  IFS=: read -r nf lastf fex <<<"$n"
+  { [[ "$nf" == 3 && "$fex" -gt 0 && "$lastf" -lt "$fex" ]]; } || out="$out file-before-exec"
+  grep -qE "^[[:space:]]*depends_on[[:space:]]*=[[:space:]]*\[terraform_data\.$3\]" <<<"$blk" || out="$out depends_on"
+  grep -qE 'script_path[[:space:]]*=.*%RAND%' <<<"$blk" || out="$out rand"
+  if grep -qiE 'doppler|token|/etc/default/' <<<"$blk"; then out="$out credential-material"; fi
+  printf '%s' "${out# }"
+}
+for r in "host_kernel_marker_install journald_persistent" "host_kernel_marker_install_web2 journald_persistent_web2"; do
+  set -- $r
+  got="$(hkm_pin_bad "$SRV" "$1" "$2")"
+  if [[ -z "$got" ]]; then ok "13d: terraform_data.$1 ships the three files, hashes them, set -e first, enables the timer, starts the oneshot, orders after $2"; else no "13d: terraform_data.$1 install block lost a pin: $got"; fi
+done
+hkm_mut() { # <name> <resource> <depends> <expected-label> <sed-expr limited to the resource block>
+  local m="$PAR_SCR/hkm.mut" got
+  sed -E "/^resource \"terraform_data\" \"$2\" \{/,/^\}/ $5" "$SRV" > "$m"
+  if cmp -s "$SRV" "$m"; then no "13d mutation: $1 -- did not land"; return; fi
+  got="$(hkm_pin_bad "$m" "$2" "$3")"
+  if [[ " $got " == *" $4 "* ]]; then ok "13d mutation: $1 is caught as '$4'"; else no "13d mutation: $1 SURVIVED (got '${got:-green}', wanted '$4')"; fi
+}
+hkm_mut "web-1 drops the timer enable" host_kernel_marker_install journald_persistent enable 's#systemctl enable --now host-kernel-marker\.timer#systemctl list-timers#'
+hkm_mut "web-2 drops the one-shot start" host_kernel_marker_install_web2 journald_persistent_web2 start-once 's#systemctl start host-kernel-marker\.service#true#'
+hkm_mut "web-2 drops the collector from triggers_replace" host_kernel_marker_install_web2 journald_persistent_web2 trigger:host-kernel-marker.sh 's#^[[:space:]]*file\("\$\{path\.module\}/host-kernel-marker\.sh"\),$#    "x",#'
+hkm_mut "web-1 drops set -e" host_kernel_marker_install journald_persistent set-e-first 's#^[[:space:]]*"set -e",$#      "true",#'
+hkm_mut "web-2 loosens the script mode" host_kernel_marker_install_web2 journald_persistent_web2 chmod-script 's#chmod 0755 /usr/local/bin/host-kernel-marker\.sh#chmod +x /usr/local/bin/host-kernel-marker.sh#'
+hkm_mut "web-1 drops the daemon-reload" host_kernel_marker_install journald_persistent daemon-reload 's#"systemctl daemon-reload",#"true",#'
+hkm_mut "web-2 drops the server_id re-fire trigger" host_kernel_marker_install_web2 journald_persistent_web2 server_id 's|^[[:space:]]*server_id[[:space:]]*=.*$|    gone = 1|'
+hkm_mut "web-1 unguards the first oneshot run (a failed first run would taint the resource)" host_kernel_marker_install journald_persistent start-once 's#[[:space:]]\|\|[[:space:]]echo .*",$#",#'
+hkm_mut "web-1 runs daemon-reload AFTER enable --now" host_kernel_marker_install journald_persistent order '{/"systemctl daemon-reload",/{N;s#([^\n]*)\n([^\n]*)#\2\n\1#}}'
+hkm_mut "web-2 starts the oneshot BEFORE the daemon-reload and enable" host_kernel_marker_install_web2 journald_persistent_web2 order 's#^([[:space:]]*)("systemctl daemon-reload",)#\1"systemctl start host-kernel-marker.service || echo \\"warn: early\\"",\n\1\2#'
+hkm_mut "web-2 re-fires on web-1's server id (cross-wired)" host_kernel_marker_install_web2 journald_persistent_web2 server_id 's#(server_id[[:space:]]*=[[:space:]]*hcloud_server\.web\[")web-2("\]\.id)#\1web-1\2#'
+hkm_mut "web-1 re-fires on web-2's server id (cross-wired)" host_kernel_marker_install journald_persistent server_id 's#(server_id[[:space:]]*=[[:space:]]*hcloud_server\.web\[")web-1("\]\.id)#\1web-2\2#'
+hkm_mut "web-1 declares its remote-exec BEFORE the three file provisioners (the three file blocks moved below it: the exec would run on files not yet shipped)" host_kernel_marker_install journald_persistent file-before-exec '{/provisioner "file" \{/,/^  \}/{H;d};/^\}/{x;s/^\n//;p;x}}'
+hkm_mut "web-2 declares its remote-exec BEFORE the three file provisioners (the three file blocks moved below it)" host_kernel_marker_install_web2 journald_persistent_web2 file-before-exec '{/provisioner "file" \{/,/^  \}/{H;d};/^\}/{x;s/^\n//;p;x}}'
+hkm_mut "web-1 ships the collector to the wrong path" host_kernel_marker_install journald_persistent file:host-kernel-marker.sh 's#(destination[[:space:]]*=[[:space:]]*")/usr/local/bin/host-kernel-marker\.sh"#\1/usr/local/bin/hkm.sh"#'
 
 # ─────────────────────────────────────────────────────────────────────────────────────────────
 # #6931 PART 3 — guest-side fresh-boot LUKS (ADR-263). A fresh cattle host never receives web-1's SSH
@@ -490,7 +753,7 @@ mut_ddir "the provisioner's detail dir default drifted" prov 's#(DETAIL_DIR=.*)/
 mut_ddir "ONE emitter's detail dir default drifted" boot '0,/DDIR="\$\{SOLEUR_STAGE_DETAIL_DIR:-\/run\/soleur-stage-detail\.d\}"/s##DDIR="${SOLEUR_STAGE_DETAIL_DIR:-/run/soleur-stage-detail2.d}"#'
 
 # ── Anti-vacuity: an exact assertion count (deleting sections 14-21 leaves a lower one) ──
-EXPECTED_ASSERTIONS=166
+EXPECTED_ASSERTIONS=258  # 256 + 2 (13d file-before-exec pin: file-blocks-moved-below-exec mutation on each installer); 256 = 251 + 5 (#12007 fix round: 13d order pin and own-key server_id pin, five mutations: unguarded first run, reload after enable, start before reload, two cross-wired server_id); 225 + 26 for #12007 (measured: the three host-kernel-marker files join the PROBE sections 7/8/9, plus the 13d enable/.dockerignore/installer pins and eight mutations); before that 199 + 26 for the #10078 env-file conditioning pins: §12b = 5 units x 5 arms (extract / set-identity / unprefixed / no-reset-lines / SKIP-VS-FAIL comment) + 1 mutation control
 if [[ "$((pass + fail))" -ne "$EXPECTED_ASSERTIONS" ]]; then no "floor: ran $((pass + fail)) assertions, expected exactly $EXPECTED_ASSERTIONS (a section was deleted or added without moving the floor)"; fi
 
 echo "=== fresh-boot-parity: $pass passed, $fail failed ==="

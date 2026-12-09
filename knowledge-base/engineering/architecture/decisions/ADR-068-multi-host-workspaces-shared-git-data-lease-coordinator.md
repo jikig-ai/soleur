@@ -486,6 +486,7 @@ fixes for every per-step plan:
 > plus a detach/re-checkout dance and shallow-vs-branch ambiguity. Follow-ups (LOW,
 > post-GA, non-blocking): `--unshallow` for full-history parity; last-checked-out-branch
 > restoration (needs the HEAD symref, not currently replicated).
+> *Status note (2026-10-31, #11704): (d) is superseded in part — where the store tip does not descend from the clone tip the clone stands; see the addendum of that date.*
 > **(e) Host-side hardening (non-gating).** The transport key's bare `git-shell -c` is
 > replaced by a receive/upload-pack **allowlist wrapper** + CWE-22 path canonicalization.
 > **Status:** UNCHANGED — this ADR stays `adopting` and flips `adopting`→`accepted` only at
@@ -621,8 +622,10 @@ Phase 4b (continuous checkpoint).
 > claim — verify against CF docs + a staging convert before the GA window. The LB is a
 > paid add-on (~$5/mo) — record the recurring expense. web-2 sits in the pool at
 > **weight 0** (drained) until GA. **(c) Hard invariant.** NO live LB weight to web-2
-> before BOTH the owner-side relay is active (`SOLEUR_PROXY_BIND`/`PEER_ALLOWLIST`/
-> `HOST_ROSTER` set → `session-proxy.ts createProxyServer` binds) AND the git-data store
+> before BOTH the owner-side relay is active (`PEER_ALLOWLIST`/`HOST_ROSTER` set AND
+> `session-proxy.ts createProxyServer` binds; the bind address is the literal
+> `-e SOLEUR_PROXY_BIND=0.0.0.0` in `ci-deploy.sh`, NOT a Doppler value, and
+> `createProxyServer` refuses to bind without it) AND the git-data store
 > is cut over (`isGitDataStoreEnabled()` true, 3.C write-boundary sentinel merged, 3.D
 > LUKS cutover soak-verified). Rationale: with the router gated off (default) each host
 > serves purely locally on its own `/workspaces` volume, so any live request round-robined
@@ -779,8 +782,12 @@ Phase 4b (continuous checkpoint).
 > paragraph below describes what it DID, retained because the contract it encoded (especially the
 > `GIT_DATA_LUKS_CUTOVER_AT` soak-marker semantics) still binds any future implementation.
 >
+> *Amendment 2026-11-07 (#12167):* the rebuilt gate no longer shape-checks `SOLEUR_PROXY_BIND` (the
+> bind is a literal in `ci-deploy.sh`, not a Doppler value). Bind/reachability evidence is the serve
+> arm's relay-evidence step (#12168), not the gate.
+>
 > As deleted, it verified the config-shape of BOTH §(c) conditions
-> over injected env (owner-side relay: `SOLEUR_PROXY_BIND` + `SOLEUR_PROXY_PEER_ALLOWLIST` +
+> over injected env (owner-side relay: `SOLEUR_PROXY_PEER_ALLOWLIST` +
 > `SOLEUR_HOST_ROSTER` with web-2 in-roster and allowlist ⊆ roster, parser-parity with
 > `parseProxyPeerAllowlist`/`loadHostRoster`; git-data cut-over: `GIT_DATA_STORE_ENABLED=="true"`
 >
@@ -791,6 +798,8 @@ Phase 4b (continuous checkpoint).
 > `now - GIT_DATA_LUKS_CUTOVER_AT >= GIT_DATA_LUKS_SOAK_DAYS` (default 3, §3.D); an
 > absent / malformed / future-dated marker is **not satisfied** (the correct fail-closed default
 > today, before GA has happened).
+>
+> *Amendment 2026-11-18 (#12849):* "`GIT_DATA_LUKS_SOAK_DAYS` (default 3, §3.D)" is now a floor of 3 (`SOAK_FLOOR_DAYS` in `lb-weight-gate.sh`), not a default; a configured value may only lengthen it. See the ADR-263 addendum of 2026-11-18.
 >
 > **(3) Warm-standby verification: apply output = attach proof; deploy-status `reason` =
 > web-2-accepted; readyz is the DEFERRED on-host gate.** The volume attach is proven by the
@@ -1467,3 +1476,285 @@ single-flight guard that stops duplicate paid Claude sessions assumes one step-e
 ## Addendum — 2026-10-02 (#9358)
 
 `apps/web-platform/infra/lb-weight-gate-with-marker.sh` is the Phase-6 sourcing entry for the workspaces cutover marker; `lb-weight-gate.sh` stays env-only. See the ADR-263 addendum of the same date.
+
+## Addendum — 2026-10-27 (#8211): the app's remote URL is the wrapper's absolute bare-repo path
+
+The remote form recorded in the 2026-07-01 write-path amendment under Decision (`git+ssh://git@<private-ip>/<workspace_id>.git`) is not what the app ever built, and the form it did build (`ssh://git@host/repositories/<id>.git`) was refused by the transport wrapper: git sends an `ssh://` path to the server unchanged and absolute, and the wrapper requires a direct `<root>/<id>.git` child of `/mnt/git-data/repositories`. The app now builds `ssh://git@host/mnt/git-data/repositories/<workspace_id>.git` (CTO ruling 2026-10-27, form A, no env override). The `/home/git/repositories` symlink serves only scp-style relative paths and is on no app path; it is vestigial, but the bootstrap still creates and asserts it (step 4b), so it goes only when the bootstrap changes at the next deliberate host replacement. The URL embeds the host's mount path, a known leak of the host layout into the client that the immutable host accepts; a wrapper taking a logical id would be the long-term shape. Parity of the app constant with the host-side literals is pinned by `apps/web-platform/test/git-data-remote-url-wrapper.test.ts` (R-PARITY).
+
+The same day's R3 re-run then surfaced the second transport fault of the same class: the session-end replication push was remote-rejected `shallow update not allowed` (Better Stack `git-data replication push failed`, web-1 16:30:17Z) because the workspace clone is always `git clone --depth 1` and a shallow client's push needs the store's `.git/shallow` to gain roots. The transport wrapper now execs `git receive-pack` with `-c receive.shallowUpdate=true` — pinned on the command line for the same reason `core.hooksPath` is (a repo-local setting is git-writable), and receive-pack-only because shallow updates are a receive-side concern (the upload-pack argv is byte-identical). The read side mirrors it: the session-start overlay fetch runs `git fetch --update-shallow`, which accepts refs whose pack is cut at the store's shallow boundary instead of refusing them silently, and the replication push retries once on the positive-match transient class (`remote failure` / `failed to report status`) — never on `shallow update not allowed` or a fence reject, which are deterministic. The clone stays shallow: this ruling reaffirms the ADR-099 rejection of unshallowing (`--unshallow` remains a LOW post-GA follow-up). Posture is a transport refinement of this ADR's mechanism, not a new boundary; host delivery rides the existing cloud-init path, so it lands with the next owner-gated `git-data-host-replace`, not at merge.
+
+## Addendum — 2026-10-31 (#11704): the session-start overlay reset is ancestry-gated, and a skipped adoption keeps the store tip
+
+The session-start overlay (`ensure-workspace-repo.ts`) used to `reset --hard` a fresh GitHub clone onto the store tip unconditionally. The harm that can be shown is on the read side: when the store tip does not descend from the clone tip, that reset sets the working tree back to a tree that lacks commits only GitHub has, so the user resumes on a stale working tree and the GitHub-only commits are not visible. (The reset target is the store's own tip, so this addendum does not claim that the next replication push publishes an older tree.) The read side now asks first: the reset runs only when the store tip descends from the clone tip (`git merge-base --is-ancestor HEAD <store tip>`, exit 0). Exit 1 skips the reset. Any other exit is indeterminate: the overlay makes a best-effort rescue branch from the store tip (a failure of that secondary step is swallowed), then rethrows the original error into the existing level-50 catch, and no reset runs (CTO F14). Writes are unchanged: they stay ordered by the fence.
+
+A skip is not free. Before it, the store tip is preserved on a local branch `soleur-store-tip-<12 hex of the tip>`, created from the full sha (plain `git branch <name> <fullSha>`, never forced; an existing branch at the same sha counts as success; any other failure falls into the level-50 catch and the reset path never runs). The name is flat on purpose: a slash name (`soleur/store-tip-...`) would let a store head called `soleur` make every later push for that user fail, because the local rescue branch persists. The next ordinary `refs/heads/*` replication push carries that branch into the store namespace, so the commits that existed only in the store are not overwritten by the session-end push. The read gate therefore feeds the write's content, and the two are no longer independent: the rescue branch is what makes the skip safe.
+
+The replication therefore pushes in two steps (CTO F12, amended by F19, F20 and F21). Step 1 pushes the rescue ref alone into the worktree namespace with `--atomic` (skipped when there is no local `soleur-store-tip-*` branch). Step 2 is the ordinary `--force` push of `refs/heads/*` and tags and is NOT atomic (F20, below). Each step has its own single transient retry (`remote failure` / `failed to report status`), and a step-1 failure throws before `main` is touched, so the old store tip is referenced before anything overwrites it. Measured on a `file://` store with git 2.56: (a) in the real-git test (`ensure-workspace-repo-ancestry-real-git.test.ts`, S4) a single non-atomic push of `main` plus a second ref from a `--depth 1` clone forced `main` first and then failed the second ref with `failed to report status`, no cause asserted; (b) `--atomic` does NOT protect the old store tip in that shallow `failed to report status` class (`main` is still forced, only the rescue ref is left out), and covers only a ref rejected inside the ref transaction (a refname conflict on the rescue ref reproduced that case); (c) with the rescue ref pushed first, the old tip stayed referenced when the second push failed, and the fence accepts the equal lease generation on the second push; (d) `git push --atomic --force` with both `--push-option`s works from a `--depth 1` clone into a `receive.shallowUpdate=true` store. Not measured: the ssh wrapper path and the container's git. If a step fails after its retry, the error is reported once and no success marker is emitted.
+
+Rescue heads are not free either. They are reachable refs, so the earlier claim that they are "bounded by the existing gc" is false (the gc job expires reflogs and prunes unreachable objects; it deletes no refs). The set grows by one per distinct store tip that was skipped (same tip sha, same name), which includes the common store-behind case and not only a true divergence. They are excluded from the overlay fetch by a negative refspec (`^refs/soleur/worktrees/<id>/heads/soleur-store-tip-*`) so they cannot slow or fail the 60 s graft fetch. No `--prune` on the push (it would delete store-only feature branches) and no fixed rescue name (it would overwrite the previous rescue). A host-side reaper is deferred (tracked in #11725; trigger: more than 10 `soleur-store-tip-*` heads in one namespace, or 150 or more refs under `refs/soleur/worktrees/`). Separately, `git-data-refs-assert.sh` reads at most `RA_BOUND=200` refs under `refs/soleur/worktrees/` across the whole store and reports `refs_unreadable` beyond that, so it will not scale with users (tracked in #11725).
+
+There is one skip reason, `git-data-overlay-not-descendant` at warn level and without a Sentry event. On a `--depth 1` clone, `--is-ancestor` exiting 1 cannot separate "the store is behind the clone" from "the histories diverged", and deepening the clone to classify would add a network call to every session start. The reason is therefore expected after any GitHub-side change; read its count, not a single row. The expected first-session miss (a store repository that was never provisioned: exit 128 and `does not exist (provision it first)`) is logged at info, so the level-50 `git-data-overlay` signal stays meaningful for real faults; that info row is not evidence of "never provisioned" (a store lost to a rollback or restore reads the same), and the detector after any rollback or restore is `refs_assert` (CTO F5, F17).
+
+The replication-success marker (`git_data_replication_success=1 transient_retried=<0|1>`, warn level, counts only) is capped at one per 60 s per process per `transient_retried` value (CTO F15), so it is presence evidence, not a count. The signal script's `MARKERS_PRESENT` therefore means at least one replication in the window: not every user, not every session, and one synthetic account can satisfy it (CTO F18).
+
+**Supersedes §(d) in part (CTO F16, no new ADR).** Where the store tip does not descend from the GitHub clone tip, the clone stands and the store tip is preserved on `soleur-store-tip-<sha>`; git-data remains authoritative for writer ordering (the fence), not for overriding a newer clone. Where the store tip descends from the clone tip, §(d) is unchanged. Handing a rescue branch back to the user without SSH stays open as #11717; its re-evaluation trigger is the first non-zero `git-data-overlay-not-descendant` count on a real-user cohort, which is a read for the owner's flip decision.
+
+Accepted residual, tracked as #11716: a stale clone that holds the current lease generation can still overwrite its own namespace tip, because the fence orders by generation and the namespace check confines the write to the pusher's own namespace. A characterization test against the real pre-receive hook pins that no write lands outside the pusher's namespace and that a stale generation is rejected. Handing the rescue branches back to a user without SSH is #11717.
+
+**Amendments from the fix round (CTO F20-F23, 2026-10-31).**
+
+- **F20, the step-2 push is not atomic (amends F12/F19).** Step 2 drops `--atomic`; step 1 (the rescue push) keeps it. Under `--atomic` a stale store head plus a later local ref of the same family blocked every ref for good, and with the rescue ref pushed first, step 2's atomicity is redundant. A partial rejection (main landed, some other ref rejected) makes git exit non-zero, `pushWithRetry` throws, and the existing outer catch reports `git-data replication push failed` loudly. The stderr is not in the transient regex, so there is no retry, and the success marker does not fire. Self-heal of a stale store head is deferred to a tracked issue. This also reads F12's and F19's "atomic keeps both" and "`--atomic --force` push" as applying to step 1 only.
+- **F21, the pushed local rescue branch is deleted (amends F19).** After step 1's confirmed push the pushed local `soleur-store-tip-*` branches are deleted best-effort with `git update-ref -d <ref> <sha>` (compare-and-delete); a failure is logged at warn and replication carries on. The listing is `for-each-ref` over `refs/heads/soleur-store-tip-*` with `timeout: 5000`. The store copy persists (no prune, F13), so step 1 runs once per rescue and not at every session end. The slot hold is therefore up to about 240 s in the worst case (two steps, each with one transient retry) against the 120 s queue timeout; this is accepted and there is no shared deadline.
+- **F22, a rescue that cannot be created is an accepted residual (amends F11/F14).** When the overlay cannot create a rescue branch (the store tip's object is missing, or `fetchFromGitData` failed), the old tip is left exposed to the next force-push. Same class as #11716; no code change, because either option costs more than the double fault it covers and a marker would block replication on a transient fault. A level-50 `git-data-overlay` row means the store tip may be unreferenced after the next replication; it is a flip go/no-go read for the owner, covered by the #11716 decision. A rescue-push failure (step 1 throws) likewise leaves the old tip exposed to the next force, same residual.
+- **Reserved prefix.** The `soleur-store-tip-*` branch-name prefix is reserved. A user branch with that name is excluded from the overlay fetch by the negative refspec and is pushed as a rescue head.
+- **Retention.** Rescue heads pushed by step 1 persist in the store until the reaper (#11725). The reaper must tolerate heads that live workspaces still carry.
+- **Not measured.** The negative refspec needs git 2.29 or later; the container's git version is not measured (`node:22-slim` is Debian-based and expected to ship 2.39, unverified). The ssh wrapper path is unmeasured as before.
+- **Credential posture of the flip pause read.** `--only-secrets` on the reader is hygiene: it narrows what doppler injects into the step, but the token itself can still read `prd_terraform`. It is not isolation.
+- **Unanchored marker and reporter readers (accepted residual).** The success-marker and reporter-line readers (`scripts/followthroughs/git-data-replication-signal.sh`, the flip workflow, `quiet-window.ts`) match their closed grammars as substrings and take the host from the Better Stack `host_name` field. A foreign emitter that logs under a web host's `host_name` and quotes the phrase could supply a MARKERS_PRESENT reading or a reporter row. Pre-existing for the reporter line; the marker inherits it. The signal-script reads are advisory evidence for an owner decision, not an authorization. For the flip's pause read the direction matters: the every-row-equals-1 rule means a forged `=0` row can only add a refusal, but a forged `=1` row could stand in for a host whose real reporter row is missing, and nothing here prevents that; the writer would need to log under a web host's `host_name` in the Better Stack source.
+- **F23, runbook R3.** A `git-data-overlay-not-descendant` warn row does not change the R3 verdict; it is read as a count and recorded in the rehearsal record, not treated as a gating blemish.
+
+## Addendum — 2026-11-01 (#6027 continuation, PR #11766): GA LB monitor transport + web-2 as a drained member
+
+Two corrections against §(b) as-shipped 2026-11-01, both verified live before this amendment:
+
+1. **Monitor transport.** The `type=https` monitor probes origin:443/TLS, but the origin
+   publishes only `0.0.0.0:80:3000` (cloud-init) and the `ssl="flexible"` config rule on
+   `app.soleur.ai` makes HTTP:80 the real CF→origin path. Live CF pool-health read:
+   `healthy:false` / `TCP connection failed` since the GA overlay applied — the B1
+   self-fallback hid it (traffic still routes when every pool is down). The monitor is
+   now `type="http"`, `port=80`, `/health`, `expected_codes="200"` — the probe replicates
+   the request shape traffic actually takes. A new
+   `cloudflare_notification_policy.web_lb_health` (`load_balancing_health_alert`,
+   verified in `available_alerts` on this account's tier — unlike the `http_alert_*`
+   Enterprise types) pages on origin-down: this exact silent failure class must page.
+2. **web-2 pooling shape.** Correction **(b.3)** (PR #5968) — "drain web-2 STRUCTURALLY
+   (omit its pool from `default_pool_ids`), not `weight = 0`" — is superseded by the
+   drained member it always meant: web-2 is a pool origin at `weight = 0` — health-checked,
+   zero traffic — until the #6027 window flips 0→1 behind the §(c) gate chain
+   (`lb-weight-gate-with-marker.sh`, run fail-closed by the new `ga-pool-update` arm in
+   `mode=serve` BEFORE plan). Live gate state 2026-11-01: `GIT_DATA_STORE_ENABLED=false`,
+   `GIT_DATA_LUKS_CUTOVER_AT` absent (a `SOLEUR_PROXY_BIND` absence was also read as unmet until 2026-11-07, when that gate input was retired: #12167 — the bind is a literal in `ci-deploy.sh`, not a Doppler value) — the flip is not authorized
+   today. LB `steering_policy` stays `"off"` (it selects between POOLS — one default
+   pool); origin selection is pinned as `origin_steering { policy = "random" }` on the
+   pool (CTO ruling: `hash` is de facto session affinity contradicting
+   `session_affinity="none"`; `least_*` meaningless at a {1,0} drained shape).
+   The new shape neutralizes (b.3)'s two objections to `weight = 0`: the
+   affinity-cookie override is refused structurally (`session_affinity = "none"`
+   pinned in cloudflare-lb.tf and re-asserted by the ga-pool-update grader), and
+   the refactor-drops-the-block concern is closed by the C.3-sweep's block-scoped
+   weight pairing in lb-weight-gate.test.sh.
+
+Apply path unchanged in kind, widened in set: `ga-monitor-fix` and `ga-pool-update` are
+two new purpose-scoped dispatch arms of `cf-lb-overlay.yml` (per-arm confirm literals,
+`environment: web-platform-infra-apply`, saved-plan graders `cf_lb_gate_ga_monitor_update` +
+`cf_lb_gate_ga_pool_update`) — the `ga-overlay` gate keeps create-only semantics.
+
+## Addendum — 2026-11-08 (#12363): web-2 serves at weight 1 and `web2_lb_weight` defaults to 1
+
+The 2026-11-01 addendum above records web-2 as a pool member at weight 0 "until the #6027 window flips 0→1". That is now history: the serve flip applied on 2026-11-08 (`cf-lb-overlay.yml` `arm=ga-pool-update mode=serve`, run 42488889045), so web-2 serves at pool weight 1 and live is `{web-1:1, web-2:1}`. This addendum is the dated record of what changes in the tree because of it.
+
+- **The Terraform default follows live.** `variable "web2_lb_weight"` defaults to `1`. Before this change the tree said 0 while live said 1, so the scheduled full-root drift plan reported web-2 `1 -> 0` on every run and any full-root plan or `ga-overlay` run would have proposed a silent drain.
+- **Drain is an explicit act.** `ga-pool-update mode=drain` already passed `-var=web2_lb_weight=0`; `ga-overlay` now passes the same explicit `0`, so a fresh GA3 create stays the drained two-member shape its grader (`cf_lb_gate_ga`) pins (it is create-only: it cannot drain a live pool). The gated 0-to-1 act is `ga_pool_update` `mode=serve` after the §(c) gate chain.
+- **The structural guarantee ends at the first drain.** While the default was 0, weight 1 could be reached only through the serve arm and its gate chain. At default 1 that holds only until web-2 is first drained: afterwards, a full-root plan or apply that omits the variable (a local full-root run, a pool re-create after an out-of-band delete; CI cannot, its per-merge `-target` lists name no load-balancer address) restores weight 1 outside the gate chain. The runbook therefore carries a pre-step for full-root runs: the plan must show no `cloudflare_load_balancer_pool` change, or it is a re-serve outside the gate chain.
+- **Serve accepts a no-op plan.** Against live `{1,1}` the pool plans as a no-op. `cf_lb_gate_ga_pool_update` is now a thin wrapper around the unchanged grader: serve requires exactly one pool entry, grades an update as before, and normalises a provably plain no-op pool entry into an update in a private copy beside the plan file so every origins and weight pin grades it on the same terms; an absent, duplicated or oddly-shaped pool entry refuses. Drain is untouched.
+- **Operational rules that follow from the new default.** (1) An untargeted apply that creates or replaces `hcloud_server.web["web-2"]` (or the pool) MUST pass `-var=web2_lb_weight=0`, because at the default an empty replacement host would enter the pool at weight 1 before the serve gate chain runs; the same rule is in the runbooks. (2) A drain is not durable until the default is changed back: the next unrelated full-root apply restores weight 1, and a full-root plan after an intentional drain proposes `0 -> 1`.
+- **Rejected option: keep the default at 0 and pass `-var=web2_lb_weight=1` in every non-serve plan.** Rejected because the drift workflow, the PR plan and every ad-hoc plan would each need the variable, and a forgotten variable drains web-2; it also makes the committed tree disagree with the live pool permanently.
+
+The one-way language and the "only feeder is the serve arm" invariant lived in the `cf-lb-a-record-gaplessness-verify.md` runbook, the `variables.tf` comment and `lb-weight-gate.test.sh` C.4, not in this ADR (which did not name the variable before this addendum); they were rewritten with this change.
+
+## Addendum — 2026-11-09 (#12288, #12289, #12290; ADR-323): the allowlist now really runs before the handshake, and the hello is signed
+
+The 2026-07-02 amendment (a) says the peer allowlist is checked "BEFORE the handshake". Until this change it was not: `session-proxy.ts` checked `req.socket.remoteAddress` inside `wss.on("connection")`, i.e. after TLS and after the WebSocket upgrade, so any private-net host could force a handshake and one Sentry report per connection. The check now runs on the raw TCP `connection` event through a prepended listener (`admitProxyPeer`) and destroys a non-allowlisted source before Node's TLS wrapper reads a byte; the in-`wss` check remains as defence in depth. Denies are reported through a bounded reporter (5 events per reason per 60 s window plus an exact counter).
+
+The proxy hello is no longer `{type, userId, workspaceId}`: it is `{type, userId, workspaceId, ts, nonce, mac}` with an HMAC-SHA256 under a dedicated key (`PROXY_HELLO_HMAC_KEY`), verified fail-closed before the AP-2 membership lookup, ±30 s skew and a replay window of about 61 s. A malformed `SOLEUR_PROXY_PORT` or an absent hello key stops only the relay (`proxy_state=error`). The mTLS option stays rejected as dominated, as in the original amendment. Decision, check order, residuals and the rolling-deploy behaviour are in ADR-323; this addendum does not restate them.
+
+## Addendum — 2026-11-13 (#12600): the sync push keeps the GitHub tip an ancestor of the local branch
+
+Appended; no earlier text is edited. §(d)'s rationale says `syncPush` auto-commits only `knowledge-base/**`, "so the
+agent's real commits never land on origin's default branch". Until #12600 that was not enforced: the sync ran a bare
+`git push` of the checked-out branch, which published whatever commits the agent had made on it. It now holds by
+construction: the sync pushes only `S`, a commit the server builds on the remote tip `T` with `T`'s root tree and the
+workspace's `knowledge-base` entry (ADR-309 addendum of this date). The overlay's precondition, "the GitHub tip is an
+ancestor of the local branch", also holds after every sync push. On a push to the default branch, the local branch is
+moved to `S` (a KB-only turn) or to a merge `M` of HEAD and `S` (agent code held local) by a compare-and-swap
+`update-ref` BEFORE the push, and the tracking ref is set to `S` after it. When the `M` arm was taken only for side
+lineage (a present side tip in HEAD's history, `S`'s tree equal to HEAD's) and the push to the default branch
+succeeds, the local branch then moves back from `M` to `S` by a best-effort CAS (review fix-round 2, ruling D22(a)):
+lossless, because the trees are equal, and it leaves local = `S` = GitHub's tip rather than an unpushed merge. For the
+default branch, git-data therefore
+still holds at least what GitHub holds: `S` and `M` are local `refs/heads/*` commits that `replicateToGitData`
+replicates like any other. The protected-branch side commit on `soleur/kb-sync` is built on `T` the same way. Its
+objects are handed over to the workspace BEFORE the side push (review fix-round 2, ruling D22(b), amending D14(2)), so
+a failed hand-over delivers nothing. Right after the side push succeeds, and before the PR is ensured, the local
+branch moves onto it by CAS (review round 1, ruling D5c; review fix-round 1, ruling D14(2)): to the side commit on a
+KB-only turn, from `S`, or from `M` when a present side tip is already in HEAD's history (this `M -> side` CAS is
+the steady state of a protected repo from its second KB-only turn on); or to `M'`, with parents the turn's HEAD
+commit and the side commit, when code is held. The tracking ref is set to `T`, never to the side commit (D11). So the
+side commit is in the local history, and in git-data, once its push succeeded, also when the PR call then fails
+(`pr_failed` keeps the link; a later `side_pending` turn retries the PR, D17). The exception is a failed link CAS (a
+held reason). When the agent commits between the side push and the CAS (`head_moved`), the side tip is present in the
+workspace but not in HEAD's history: the next no-edit turn creates the PR (D17), and an editing turn is held
+`side_ahead` until Phase 9 (#12718) adopts the side tip. A crash in the same window ends the same way. A fallback that
+exits before the link (no side delivery: `side_ahead`, a side build or guard failure, a failed side push, or a failed
+hand-over, which now precedes the push) rolls the local branch back from `S` / `M` to the turn's HEAD commit, best
+effort (D14(4)), so a failed fallback leaves no undelivered Soleur commit on it. A non-protected push error to the default branch is not rolled back: the
+remote state is then unknown, and `S` / `M` descend from what that push would have set.
+A merge-commit merge of the PR fast-forwards a KB-only clone, whose local branch is the side commit. A squash merge,
+or a held-code clone, is reconciled by the session-start pull. A squash-merged KB-only clone may also be reset by the
+reconcile self-heal, which resets only when the local commits' content is already upstream (ADR-309 addendum of this
+date, "Self-heal"). Pinned by `test/session-sync-kb-only-push-real-git.test.ts` (H7, matrix 14, matrix 20) and
+`test/workspace-sync-self-heal-real-git.test.ts` (the squash-merged row).
+
+## Addendum — 2026-11-18 (#12910): the lease host_id is the verified var.web_hosts key
+
+§2 made the lease's `host_id` the Hetzner instance id (`hetzner-<id>`, read from metadata by `ci-deploy.sh`, with a hashed
+`machine-<id>` fallback). That was the wrong id. It changes on every host replace, and it is not the key `SOLEUR_HOST_ROSTER` is
+keyed by (`web-1`, `web-2`), so the router could not resolve a peer's lease: web-1 refused web-2's sessions as `owner-unresolved`
+while the serve gate passed the roster. (§2's 120 s liveness figure is superseded by migration 133's 240 s,
+`LEASE_LIVENESS_WINDOW_MS`.)
+
+- **The id.** From the first deploy whose `ci-deploy.sh` carries `resolve_host_key` (CTO ruling T9; verified by the
+  `host_key resolved=web-<n>` deploy line on both hosts), `host_id` is the host's `var.web_hosts` key. `resolve_host_key` derives
+  it from the metadata hostname by inverting `server.tf`'s server-name expression and injects it as `SOLEUR_HOST_KEY` (empty on
+  the canary). Until that deploy runs, a host keeps writing `hetzner-<id>`.
+- **Self-verification (CTO ruling T1).** `host-identity.ts` `describeHostIdentity()` accepts the key only when the roster maps
+  it to this container's own `SOLEUR_HOST_PRIVATE_IP`. Otherwise it falls back to `SOLEUR_HOST_ID`. Boot logs
+  `host_identity source=<enum>`, and the prod container (not the canary or the first-boot one) sends Sentry `host_identity` /
+  `resolveHostId.key-fallback` whenever it did not verify, including when a late private NIC left its IP empty. Two live hosts
+  cannot share a private IP, so a wrong key can only degrade to the instance id, never to a peer's key. Migration 116's "same
+  host" carve-out therefore now means "same `var.web_hosts` slot" for hosts that verified. When this host knows its private
+  IP, the router refuses to proxy a session to its own address (`owner-is-self`), which a host that fell back would otherwise
+  do for its own old-key leases. With a null IP the guard is inert and such a lease is proxied to itself until it expires
+  (up to 240 s). In production that case is covered upstream: ci-deploy refuses a deploy whose next container could not
+  verify the running key (`key_unverifiable`, below), and the boot sends the `resolveHostId.key-fallback` Sentry event.
+- **Stickiness (CTO rulings T3, T3a).** A deploy aborts before the canary when the running prod container had verified a key
+  and the new one differs (`key_change`) or is empty (`key_lost`), or when `docker inspect` fails (`inspect_failed`). Only a
+  verified running key pins, so a stray Doppler `SOLEUR_HOST_KEY` or a key the app rejected cannot lock deploys out. The key
+  string alone is not enough (round-2 CTO ruling Q1): after the env-file is final, ci-deploy puts the next prod container's
+  env through the same verification rule and aborts `key_unverifiable` when it would not verify the running key (a late
+  private NIC, or a Doppler roster that drifted). The shell check mirrors the verification RULE over the running env, not the
+  running app's own decision, so an old image under the new script can abort `key_lost` once; a re-run recovers it.
+- **Generation carry across a replace.** A replaced host re-acquires its predecessor's live leases at the same generation. That
+  rests on the two never running at once: Terraform's default destroy-before-create for `hcloud_server.web` (no
+  `create_before_destroy`, pinned by `web-hosts-generic.test.sh` C8 with the name round-trip and the five key regexes), plus
+  Hetzner's per-project unique server names and per-network unique private IPs. A replace does not change the placement id (when the
+  replaced host's first ci-deploy verifies its key; `SOLEUR_HOST_ID` does change); it leaves a gap. The cloud-init first-boot container has no usable id: it runs with an empty `-e SOLEUR_HOST_KEY=` (round-2 CTO ruling
+  Q3, so a Doppler key cannot reach it) and no `SOLEUR_HOST_ID`. In production its first lease throws and its boot line reads
+  `source=unresolved`. That lasts until the host's first ci-deploy writes `web-<n>` again.
+- **ADR-143 D5 precondition.** A volume-preserving reprovision must stop the app before the detach (stricter than D5's
+  write-quiesce), so the old host's leases are released (tombstoned) rather than carried by a host that is still writing.
+- **The gate.** `lb-weight-gate.sh` A.3 checks the roster against the committed `var.web_hosts` default whenever web-2 is being
+  pooled: every roster key is a committed key at its committed private IP, and every rotation member is in the roster
+  (`SOLEUR_WEB_HOSTS`, derived by `lb-weight-gate-with-marker.sh` from `variables.tf`). It does not run on the weight-0 standby
+  branch, and it checks configuration, not which key a running host actually wrote (that is the deploy and boot lines).
+- **Transition cost.** On the first rollout, a worktree whose lease outlived the old container's SIGTERM drain stays live under
+  `hetzner-<id>` for up to 240 s: the router closes its socket with 4014 (`owner-unresolved`) and the acquire is refused, then a
+  generation-bumped takeover follows. A revert deletes the `owner-is-self` guard along with the key, so on a revert the same
+  lease, live under `web-<n>` (a roster key at this host's own IP), is proxied to this host's own address until it expires (up
+  to 240 s). Leases the drain released are unaffected.
+
+Rejected options are recorded in
+[decision-challenges.md](../../../project/specs/archive/20261120-012010-feat-one-shot-12910-host-roster-lease-id/decision-challenges.md).
+
+## Addendum — 2026-11-19 (#12931): the GA load balancer is gated off on the new Cloudflare account
+
+The 2026-11-08 addendum above records web-2 serving at pool weight 1 behind `cloudflare_load_balancer.app`. That state does not survive the 2026-11-18 move of the `soleur.ai` zone to the Soleur Cloudflare account (ADR-329): the new account has no Load Balancing subscription, so the load balancer, its pool, its monitor and `cloudflare_notification_policy.web_lb_health` are count-gated by `var.cf_load_balancing_enabled` (default `false`), their old-account state entries are forgotten by the migration, and `cf-lb-overlay.yml` refuses while the flag is false. `app.soleur.ai` is served from its plain proxied A record, so every request and every Inngest step call lands on web-1; web-2 serves no public traffic and holds only the tunnel connector (ADR-304). `var.web2_lb_weight` and the serve/drain arms are dormant, not deleted. Re-enabling is an operator money decision, tracked by #12983. The flag is locked to `false` by a `variables.tf` validation, so turning it on is a reviewed PR that deletes that validation; when it happens the pool is re-created in the new account and the §(c) gate chain and the 2026-11-08 operational rules apply again from a fresh create.
+
+## Addendum — 2026-11-29 (#12983): the GA load balancer is back in the configuration, drained
+
+This addendum supersedes the default in the 2026-11-08 addendum and the gating in the 2026-11-19 one; neither body is changed.
+
+- **Flag.** `cf_load_balancing_enabled` defaults to true and its validation is deleted. The pool, monitor, policy and load
+  balancer are counted, so their plan addresses end in `[0]`; the graders name those, and parity rows in
+  `test-cf-lb-overlay-gate.sh` derive that from the `count` lines of `cloudflare-lb.tf`. Creation is by dispatch only
+  (`ga-overlay`, then `ga-pool-update mode=drain` for the policy).
+- **`web2_lb_weight` defaults to 0.** The 2026-11-08 rule is "the Terraform default follows live". Terraform has created no
+  pool on the Soleur account (live state unverified until the pre-dispatch listing), and the first one is created drained,
+  so the default that follows live is 0. This is not the option rejected on 2026-11-08 (default 0 against a live weight of
+  1): after the create, tree and pool agree at 0, and an untargeted apply fails safe as to web-2's weight. It is not safe
+  otherwise: before the dispatch it would create the four addresses outside every grader, so the rule for any
+  local full-root run is to read its plan first and stop on them (runbook "Pre-step for any local full-root run"). A serve ends with a PR that sets the default back to 1; until that PR lands, drift proposes `1 -> 0`.
+- **Weight 0 is not a wall (CTO ruling D1, 2026-11-29).** Cloudflare documents weight 0 as no pool traffic. Three paths are
+  not documented for it, all unverified: zero-downtime failover retries one request on 521, 522, 523, 525 or 526 to "another
+  healthy endpoint in the pool" without mentioning weight; a pool whose only healthy origin is the weight-0 one (web-1 down,
+  web-2 healthy); and an all-unhealthy or cold pool, which falls back (B1) to this same pool. So no record claims that every request lands on web-1; a request on web-2 can leave a sole-copy workspace there.
+  web-2 stays a weight-0 origin. Exposure starts at the dispatch, not at the merge. The controls are a `new-sessions-paused`
+  window from before the create until one web-1 release has been sampled with no web-2 answer, and a disable of the load
+  balancer otherwise. One release is weak evidence, and a sustained web-1 outage stays a residual: that page means disable
+  the load balancer.
+- **`ga-overlay` is not create-only.** This supersedes the 2026-11-01 addendum's "the `ga-overlay` gate keeps create-only
+  semantics" and the 2026-11-08 "(it is create-only: it cannot drain a live pool)" as to create-only: it also admits a pool
+  update beside the load balancer's own create. It still cannot drain a live pool.
+- **Create shape.** `cf_lb_gate_ga` grades the whole shape the plan leaves behind, whichever verb carries it: exactly one
+  monitor, one pool and one load balancer; exactly 2 origins bound by name to the plan-resolved addresses at weights
+  `{web-1:1, web-2:0}`; the reviewed https monitor; session affinity `none`; both pool references resolving to the one
+  graded pool. The shape is closed (D2): after-state equality, the configuration references, and a pin of the exact HCL text,
+  because the plan JSON cannot show a foreign literal beside the pool id. A partial apply can be re-dispatched, including a pool update beside the load balancer create when web-2 came
+  back on a new address. An update of a pool that already serves stays with `ga-pool-update`.
+- **Two endpoints.** The purchase covers 2. A third origin or a second pool is refused, and so are the three staging arms.
+
+## Addendum — 2026-12-02 (#13366, PR #13387): the DSAR export source follows the live lease
+
+The self-serve DSAR export (`apps/web-platform/server/dsar-export.ts`) used to read workspace files from
+`<WORKTREE_ROOT>/<id>` on whichever web host ran the export job. Under this ADR's host-local worktrees
+that copy may be absent (a host that never held the lease, or one redeployed since) or stale (an older
+copy left on a host that no longer holds the lease), and the export then held no workspace files, or an
+older copy, without saying so (#13366).
+
+CTO ruling Q3 and R-retry of 2026-12-02, narrowed by the CLO ruling of the same date on co-members:
+
+- **The subject's own files only (CLO).** A worktree id is the user id (`resolveWorktreeId`), so the
+  subject's saved state is the namespace `refs/soleur/worktrees/<subject id>/heads/*`. The export fetches
+  that namespace only (`exportFetchRefspec` in `server/git-data-client.ts`), so no co-member ref or object
+  reaches the export host, and the materializer refuses any ref outside it. The local working copy is one
+  directory per workspace, shared by every member who ran a session on that host, so it is read only when
+  no lease row names another worktree and the workspace has no other member. The manifest records
+  `co_member_worktrees_excluded` (distinct co-member worktree ids among the lease rows; `null` when the
+  lease read failed); no co-member id appears in any archive path or file name.
+- **Local copy only under the live lease.** Within that rule, the export reads the local working copy only
+  when this host holds the subject's live (non-tombstoned) lease.
+- **Otherwise the git-data store.** It fetches the subject's tips, rescue heads included, from the shared
+  git-data store into a temp dir `<WORKTREE_ROOT>/.dsar-export-<workspace_id>-<uuid>` (mode 0700, removed
+  in a `finally`, by a stale-dir reaper that runs every 15 min with a 1 h 45 min max age, so no temp dir
+  outlives 2 h, and on account deletion), dedupes by tree, and runs it through the same enumerate and
+  redaction pipeline. The manifest records `workspace_source`; a store-built export records
+  `uncommitted_changes_not_included`. One fetch attempt is bounded at 120 s (`EXPORT_FETCH_TIMEOUT_MS`)
+  and is killed by the export job's AbortSignal.
+- **Fail, do not truncate.** A transient store failure is retried in the job (3 attempts, jittered, under
+  7 minutes in the worst case). After that, or on a non-transient failure, the job fails with
+  `workspace_source_unavailable` (no archive, a Sentry event, the failure email). One answer is not a
+  failure: when there is no lease row and no local dir and the store says the workspace has no repository,
+  nothing was ever saved, and the export completes with `workspace_source: none` and the reason
+  `no_saved_workspace`. A missing repository for a workspace that had a lease or a local dir stays
+  fail-closed.
+- **Store disabled on the export host.** When `GIT_DATA_STORE_ENABLED` is not `true` on the host that runs
+  the job (the store is never asked), the export reads the local path if it exists and the workspace has no
+  other member; otherwise it completes with `workspace_source: none_store_disabled` and the named skip
+  `store_disabled` (no local path) or `shared_with_members` (the shared copy cannot be scoped to the
+  subject). A membership read error there fails the job closed. (An earlier draft of this addendum said
+  "a store that is `unconfigured`"; the trigger is the per-host flag, not a store state.)
+- **The job row is re-read (X6).** Before the upload and before `completed`, the worker re-reads the job;
+  the `completed` and `failed` UPDATEs are conditional on `status = 'running'`. A job that left `running`
+  (the Art. 17 cascade, or another process's startup orphan reset) is not uploaded, or its uploaded
+  bundle is removed, and no email is sent for it.
+
+This is a read edge from the web application to the git-data store, over the same pinned-host-key SSH
+transport as replication (ADR-237). Checkpoint refs (`refs/checkpoints/*`) are pushed by no refspec
+(`gitDataPushRefspecs` in `server/git-data-replication.ts`), so in-flight checkpoint state is not in a
+store-built export; that is what `uncommitted_changes_not_included` states.
+
+**Pending, not authored here:** the worktree-placement amendment (bind a per-generation directory on the
+LUKS volume onto the unchanged in-container `WORKTREE_ROOT`, with session transcripts moved alongside, CTO
+Q1) is PR-3's deliverable on #13365. Until it lands, the working copy, the session transcripts and the
+export temp dir stay in the container writable layer on the unencrypted root disk (encryption-posture row
+`web_host.container_writable_layer`). The cross-host erasure of these host-local copies is ADR-338.
+
+## Addendum — 2026-12-07 (#13365): WORKTREE_ROOT and .claude relocated onto LUKS via disjoint per-generation sibling mounts
+
+This addendum settles the placement gap flagged at the end of the 2026-12-02 addendum above and extends the at-rest encryption architecture of [ADR-119](./ADR-119-luks-at-rest-for-the-live-workspaces-volume.md) (live `/workspaces` LUKS volume), [ADR-140](./ADR-140-encryption-posture-as-a-design-time-default.md) (encryption posture as a design-time default), and [ADR-263](./ADR-263-guest-side-fresh-boot-luks-for-web-hosts.md) (guest-side fresh-boot LUKS on web hosts). Delivery was split under CTO ruling `R-PR3-ROLLOUT-ORDER` into host-side infrastructure (PR-3a, #13677, merged at `52b4e70355` and live-verified on both `soleur-web-platform` and `soleur-web-2` in Better Stack across all 8 `WORKTREES_LUKS_CHECK` phases and `WORKTREES_REAP` with 0 failures) followed by in-container enforcement (PR-3b, this change).
+
+- **Disjoint per-generation sibling mounts (`R-PR3-CLAUDE-MOUNT`).** Each deploy generation `<gen>` under `/mnt/data/worktrees/<gen>` on `/dev/mapper/workspaces` exposes two disjoint sibling bind mounts into the container: `<gen>/worktrees:/var/lib/soleur/worktrees` (`WORKTREE_ROOT`) and `<gen>/claude:/home/soleur/.claude`, with `<gen>/claude/projects` pre-created `1001:1001 0700` by the one-shot prep helper container (zero sudoers expansion). Mounting `/home/soleur/.claude` directly (rather than nesting a mount at `.claude/projects`) keeps both directories on the same LUKS device without a rollback conflict for pre-PR-3 images whose writable layer lacked a pre-created `.claude/projects` mountpoint.
+- **Pre-stop vs post-stop host `findmnt` gates.** `ci-deploy.sh` runs fail-closed host LUKS verification against `/dev/mapper/workspaces` across seven pre-stop phases (`canary_parent`, `canary_root`, `canary`, `prod_parent`, `prod_root`, `prod`, `prod_pre_stop`) so a missing or detached LUKS mount aborts **before** `docker stop`, preserving the live production container. A final post-stop check (`prod_pre_run`) runs immediately before `docker run`. Because `webhook.service` (`ProtectSystem=strict` + `ReadWritePaths=/mnt/data`) creates stacked mounts in `/proc/self/mountinfo` and `findmnt` prints oldest-first, every gate reads `tail -n 1` to verify the kernel-served top mount layer.
+- **Rollback-safe idempotent reaping.** `reap_worktrees_generations` cleans old generations via a one-shot `-u 0` helper constrained to a strict `first-boot|canary-*|prod-*` allowlist: `single <gen>` removes only a failed canary/prod generation on rollback, and `except <prod_gen>` sweeps superseded generations after the new container is confirmed running. The reaper refuses to launch `-u 0` unless `validate_worktree_host_root` passes and `findmnt ... | tail -n 1` confirms `/dev/mapper/workspaces` is mounted, and it preserves any non-generation directories under `/mnt/data/worktrees`.
+- **In-container `/internal/readyz` enforcement (`R-PR3-PROD-ENFORCE`).** `apps/web-platform/server/readiness.ts` adds four booleans to `ReadinessResponse["checks"]` — `worktrees_on_luks`, `worktrees_writable`, `transcripts_on_luks`, and `transcripts_writable` — probing raw `WORKTREE_ROOT` (never `workspaceEffectiveRoot()`, so a false `GIT_DATA_STORE_ENABLED` cannot mask an unmounted worktree root), `$HOME/.claude`, and `$HOME/.claude/projects` fresh on every call using `lstatSync` (symlink-rejecting, same `st_dev` as `WORKSPACES_ROOT`) and `O_EXCL` write+unlink probes (guarding `unlinkSync` on `created` against `EEXIST`). Enforcement is unconditional in `NODE_ENV=production`, independent of `GIT_DATA_STORE_ENABLED` (superseding PR-3a `Q6`'s `GIT_DATA_STORE_ENABLED` gate). Compatibility with `web-2` (`workspaces_populated=false`, HTTP 503 with all four LUKS booleans `true`) is preserved: `ci-deploy.sh`'s `worktrees_luks_canary_check` inspects the four booleans directly, and the rate-limited (15 min) `workspaces-luks` / `workspaces-luks-drift` Sentry drift mirror stays silent when all four LUKS checks pass. At boot, `verifyWorkspacesMountOnce` emits a single warn-level `worktrees_luks_probe` log line (`enforced=1|0`, `host`, and all six booleans) to Better Stack via Vector Source 3 (`app_container`).
+- **DSAR export temp dir continuity and posture-ledger follow-up.** The DSAR store-fetch temp directory `<raw WORKTREE_ROOT>/.dsar-export-<workspace_id>-<uuid>` (`server/dsar-workspace-source.ts`, CLO L7) rides the LUKS `WORKTREE_ROOT` bind mount automatically with zero DSAR code changes. Docs PR-C updates legal disclosures and `encryption-posture-ledger.json` only after production verification confirms `WORKTREES_LUKS_CANARY: ok` and `worktrees_luks_probe enforced=1` (all four booleans `true`, zero `workspaces-luks-drift` Sentry events) on both web hosts.

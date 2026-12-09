@@ -118,7 +118,7 @@
 # account-level rulesets endpoint must all return non-403. See ADR-130 for the
 # probe set and issue #6755 for the recorded results.
 #
-# ── PREREQUISITE 2: entrypoint adoption — SATISFIED ON APPLY (import block) ──
+# ── PREREQUISITE 2: entrypoint adoption — HISTORY (old zone); NOW A GUARDED CREATE ──
 #
 # A `kind = "zone"` ruleset OWNS its phase's entrypoint, which is a whole-list
 # replacement. `plan` reports "1 to add" because the resource is absent from
@@ -129,7 +129,7 @@
 # 2026-03-17) and carried one live dashboard-created rule:
 #
 #   description: "Flexible SSL for web platform"
-#   expression:  (http.host eq "app.soleur.ai")
+#   expression:  (http.host in {"app.soleur.ai" "lb-staging.soleur.ai"})
 #   action:      set_config { ssl: "flexible" }
 #
 # Had this resource been applied as originally written — one rules block, no
@@ -137,40 +137,40 @@
 # zone-level SSL mode. Outage-class, and completely invisible to `plan`, which
 # reported a clean "1 to add, 0 to change, 0 to destroy" throughout.
 #
-# Both halves of the fix are now in this file:
-#   1. the rule is reproduced verbatim as the FIRST rules block below, and
-#   2. the `import` block adopts the existing ruleset into state, so Terraform
-#      UPDATES the entrypoint rather than creating it.
-# Neither half is sufficient alone: (1) without (2) still creates and clobbers;
-# (2) without (1) still deletes the rule on the next plan.
+# In the OLD zone (until #12931) the fix had two halves: the rule was represented
+# as the FIRST rules block below (reproduced verbatim at adoption; made `strict` on
+# app.soleur.ai only by the 2026-11-13 origin-TLS cleanup, ADR-321 item 13, #10479),
+# and an `import` block adopted the existing entrypoint so Terraform UPDATED it
+# rather than creating it. The 2026-07-20 plan against live state read
+# "1 to import, 0 to add, 1 to change, 0 to destroy", the adopted rule unmarked.
 #
-# Verified plan against live state. Re-run 2026-07-20 against the SHIPPED config
-# — with the `for_each` gate and the `ref` pin both present. An earlier capture
-# predated the gate and was therefore evidence about a config that no longer
-# existed; re-running was cheaper than reasoning about whether it still applied.
-#
-#   Plan: 1 to import, 0 to add, 1 to change, 0 to destroy.
-#
-# — NOT the "1 to add" that task 3.1 originally recorded. The single change is
-# `+1 rule`. With `ref` pinned, the adopted rule now carries NO `~` markers at
-# all in the diff (its `id` and `ref` both stay
-# `dcb85b75bc3c4f4aa2a8c13a080bf854` instead of going `(known after apply)`), so
-# the plan proves the apply does not touch it. Only the new rule gets a fresh ID.
-#
-# **A plan that says "1 to add" means the import block was dropped.**
+# NO IMPORT BLOCK SINCE #12931 (ADR-329). That entrypoint lives in the old zone,
+# which moved to the Soleur account on 2026-11-18. In the new zone this resource was
+# created in the #12931 `redirects-dns` phase, and a create of a
+# `kind = "zone"` ruleset is a WHOLE-LIST PUT of the phase entrypoint: it replaces
+# whatever rules already live there, and `plan` cannot see them. The hazard above
+# therefore applied, so the create was guarded rather than adopted: the
+# migrate job (deleted in the Phase 5 cleanup, PR #13300) ran
+# tests/scripts/lib/preapply-entrypoint-gate.sh --gate on the phase plan before the
+# apply (CTO ruling D2, ADR-136), bound to the new zone. The resource has been in
+# state since that phase. A plan that shows "1 to add" for this address now means
+# state lost it: stop, and do not apply until the cause is known (a create would
+# replace the whole rule list of the live entrypoint).
 #
 # ── ROLL FORWARD, NEVER REVERT ───────────────────────────────────────────────
 #
 # Once applied, this resource is in state, so `git revert` of the PR removes the
-# resource AND the import block and Terraform plans a DESTROY of the entrypoint
-# — deleting BOTH rules and dropping app.soleur.ai to the zone SSL mode (live
-# zone setting is `strict`). That is strictly worse than the bug this file
+# resource and Terraform plans a DESTROY of the entrypoint
+# — deleting ALL rules (the apex `full` rule included -> the apex falls to the
+# zone default `strict`: HTTP 526 while the Pages origin cert is still invalid)
+# and dropping app.soleur.ai to the zone SSL mode (live zone setting is
+# `strict`). That is strictly worse than the bug this file
 # fixes, and the destroy-guard makes it look survivable: a full resource delete
 # increments `resource_deletes`, so the gate prints "Add [ack-destroy] to
 # acknowledge" — inviting exactly the bypass, under outage pressure, that
 # completes the outage. Recovery from a bad apply is ROLL-FORWARD ONLY: fix the
 # `rules` blocks and re-apply. If the entrypoint is ever emptied, the adopted
-# rule is reproduced verbatim below and can be PUT back through the same
+# rule is written out in full below and can be PUT back through the same
 # `zones/$ZONE/rulesets/phases/http_config_settings/entrypoint` endpoint the
 # ADR-130 probe set already curls — no dashboard needed.
 #
@@ -193,48 +193,12 @@
 #   - seo-rulesets.tf (sibling rulesets on the same provider alias)
 #   - Ref #3379 (the api.soleur.ai dormant-rule tracker — deliberately untouched here)
 
-# ADOPTION, not creation. The http_config_settings entrypoint for this zone
-# already exists and is already populated, so this resource IMPORTS it — see
-# "PREREQUISITE 2" above.
-#
-# Import ID format is `zone/<zone_id>/<ruleset_id>` — SINGULAR `zone`, on the
-# pinned provider 4.52.7. The published docs on the provider's `main` branch say
-# `zones/...` (plural); that is v5 syntax and it FAILS HERE, but not loudly:
-# v4 does not reject the unknown prefix, it silently falls through to the
-# account-level path and issues
-# `GET /accounts/<zone_id>/rulesets/<id>` — a zone ID in an accounts URL — which
-# surfaces as `Authentication error (10000)`. The error names authentication, so
-# it reads like a token-scope problem and sends you back to re-probe a
-# credential that was already correct. Verified empirically against 4.52.7:
-# 2-segment `<zone_id>/<ruleset_id>` → "invalid import identifier";
-# `zones/...` → wrong-path auth error; `zone/...` → correct
-# `GET /zones/<zone_id>/rulesets/<id>`.
-# test/seo-config-rules.test.ts pins the singular form.
-#
-# `provider` here is EXPLICIT, not required: an import block DOES inherit its
-# target resource's provider. Measured — with this line deleted and the DEFAULT
-# `cloudflare` provider's token replaced by a garbage value, the plan still
-# succeeded (`1 to import`), which is only possible via the `rulesets` alias.
-# (An earlier revision of this comment claimed the opposite. It was wrong: the
-# `zones/`→`zone/` ID fix alone resolved the failure, and adding `provider` had
-# changed nothing.) Kept because it makes the credential legible at the call
-# site, and pinned by the test so it cannot be dropped silently.
-#
-# The ruleset ID is hardcoded while the zone is a variable. That coupling is
-# deliberate — the ID is valid only for this zone — and it fails CLOSED: a
-# repointed `cf_zone_id`, or an entrypoint recreated in the dashboard, makes the
-# import read fail rather than clobber. Note the blast radius, though, measured
-# on Terraform 1.10.5 (2026-09-15, #7884): a plan whose `-target` set excludes
-# this import's `to` address skips the import silently, while an untargeted plan
-# or one that targets the address aborts on the failed read. The per-merge apply
-# targets cloudflare_ruleset.seo_config_settings and the scheduled drift plan is
-# untargeted, so both would abort for the whole root, not just this resource.
-import {
-  for_each = var.adopt_seo_config_entrypoint ? toset(["adopt"]) : toset([])
-  provider = cloudflare.rulesets
-  to       = cloudflare_ruleset.seo_config_settings
-  id       = "zone/${var.cf_zone_id}/a21ac79d368f425a95c895c43a090d57"
-}
+# NO IMPORT BLOCK SINCE #12931. The entrypoint this resource adopted (a21ac79d…) lives in
+# the OLD zone, which moved to the Soleur account on 2026-11-18. In the new zone the
+# entrypoint was created by Terraform in the #12931 `redirects-dns` phase and is in state; a
+# re-adoption, if ever needed, is an import block (by its NEW id) in a reviewed PR.
+# The `zone/<zone_id>/<ruleset_id>` import id (SINGULAR `zone`) still applies on 4.52.7:
+# `zones/...` silently falls through to the account path and fails as an auth error.
 
 # `name` and `description` deliberately mirror the live entrypoint EXACTLY
 # ("default" / empty) rather than carrying a descriptive label. Cloudflare names
@@ -251,31 +215,42 @@ resource "cloudflare_ruleset" "seo_config_settings" {
   kind        = "zone"
   phase       = "http_config_settings"
 
-  # ── ADOPTED RULE — pre-existing, NOT part of this change ───────────────────
+  # ── ADOPTED RULE — strict SSL for app.soleur.ai (ADR-321 item 13, #10479) ──
   #
-  # Created in the Cloudflare dashboard on 2026-03-17, never represented in
-  # Terraform. It is reproduced here verbatim because a `kind = "zone"` ruleset
-  # owns its phase entrypoint as a whole-list replacement: omitting it does not
-  # leave it alone, it DELETES it, dropping app.soleur.ai to the zone-level SSL
-  # mode. test/seo-config-rules.test.ts pins this block for exactly that reason
-  # — the regression it guards is a future edit quietly dropping it.
+  # HISTORY. Created in the Cloudflare dashboard on 2026-03-17 as "Flexible SSL
+  # for web platform" (`flexible` on app.soleur.ai + lb-staging.soleur.ai),
+  # never represented in Terraform until it was adopted from the dashboard on
+  # 2026-07-20 (PREREQUISITE 2 above). It must stay in this list because a
+  # `kind = "zone"` ruleset owns its phase entrypoint as a whole-list
+  # replacement: omitting it does not leave it alone, it DELETES it, dropping
+  # app.soleur.ai to the zone-level SSL mode.
   #
-  # Ordered first to match its live position. Order is not semantically
-  # load-bearing here (both rules are set_config over disjoint host sets), but
-  # matching live keeps the import diff empty.
-  # `ref` is pinned to the live rule's existing ref, not omitted. The v4 provider
-  # preserves rule IDs across a whole-list PUT by matching on `ref` — without it
-  # the original ref is lost on first apply and BOTH rules re-randomise their IDs
-  # on every future rule add/remove. Pinning it is what makes "reproduced
-  # verbatim" literally true and removes the `(known after apply)` churn.
+  # STRICT SINCE THE ORIGIN-TLS CLEANUP (2026-11-13). This change made it
+  # `strict` (Cloudflare validates the Origin CA certificate and the hostname
+  # on every request to the origin) and narrowed it to app.soleur.ai: the
+  # lb-staging host has no DNS record and the certificate does not name it. The
+  # same change deleted the ORIGIN-TLS canary and strict-flip rules and their
+  # two Doppler switches, so this rule is the ONLY one that sets `ssl` for the
+  # app host (Guard 1 in test/seo-config-rules.test.ts; `set_config` is
+  # non-terminating and the LAST match wins, so a later app-host ssl rule would
+  # override it whatever it says here).
+  #
+  # ROLLBACK: a forward PR, never `git revert`; see runbooks/
+  # origin-tls-strict-flip.md "Rollback" (incl. the legal and sdk_url coupling).
+  #
+  # Ordered first to match its live position. `ref` is pinned to the live
+  # rule's existing ref, not omitted, and is what the test selects it by. The
+  # v4 provider preserves rule IDs across a whole-list PUT by matching on `ref`
+  # — without it the original ref is lost on apply and every rule re-randomises
+  # its ID on every future rule add/remove.
   rules {
     action      = "set_config"
-    description = "Flexible SSL for web platform"
+    description = "Strict SSL for app.soleur.ai (ADR-321, #10479)"
     enabled     = true
     expression  = "(http.host eq \"app.soleur.ai\")"
     ref         = "dcb85b75bc3c4f4aa2a8c13a080bf854"
     action_parameters {
-      ssl = "flexible"
+      ssl = "strict"
     }
   }
 
@@ -316,7 +291,7 @@ resource "cloudflare_ruleset" "seo_config_settings" {
   # WHY NOT THE ZONE TOGGLE. Flipping the zone-level SSL mode would drop EVERY
   # proxied host off strict at once. This rule is scoped to the same two
   # marketing hosts as the rule above; `app.soleur.ai` is untouched (it carries
-  # its own `flexible` rule, first block in this ruleset) and the zone default
+  # its own adopted rule, first block in this ruleset) and the zone default
   # stays `strict` for `deploy.`/`ssh.`/`registry.` and anything added later.
   #
   # WHY THIS IS AN ACCEPTABLE RISK HERE, AND WOULD NOT BE ELSEWHERE. The origin

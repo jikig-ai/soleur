@@ -32,6 +32,7 @@ import {
 import { inngest } from "@/server/inngest/client";
 import { reportSilentFallback } from "@/server/observability";
 import { CLAUDE_EVAL_THROTTLE } from "@/server/inngest/cron-budgets";
+import { CRON_GIT_CONFIG_PIN } from "@/server/host-git";
 
 const FUNCTION_NAME = "oneshot-f2-defer-gate-review";
 
@@ -69,6 +70,7 @@ function buildSpawnEnv(installationToken: string): NodeJS.ProcessEnv {
     NODE_ENV: process.env.NODE_ENV,
     ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
     GH_TOKEN: installationToken,
+    ...CRON_GIT_CONFIG_PIN,
   };
 }
 
@@ -178,6 +180,7 @@ export async function oneshotF2DeferGateReviewHandler({
       "claude-eval",
       async (): Promise<SpawnResult> => {
         return spawnClaudeEval({
+          loadPlugin: false, // #12824 — no plugin loaded; only CRON_PLUGIN_LOADERS crons may pass true
           spawnCwd: workspace.spawnCwd,
           installationToken,
           flags: CLAUDE_CODE_FLAGS,
@@ -250,9 +253,7 @@ export const oneshotF2DeferGateReview = inngest.createFunction(
     ],
     retries: 1,
     throttle: { ...CLAUDE_EVAL_THROTTLE }, // #8611 manual-fire bound (cron-budgets.ts)
+    triggers: { event: "oneshot/f2-defer-gate-review.fire" },
   },
-  { event: "oneshot/f2-defer-gate-review.fire" },
-  oneshotF2DeferGateReviewHandler as unknown as Parameters<
-    typeof inngest.createFunction
-  >[2],
+  oneshotF2DeferGateReviewHandler as unknown as Parameters<typeof inngest.createFunction>[1],
 );

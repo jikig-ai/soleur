@@ -3,13 +3,12 @@
 # The deploy-time canary replays the SDK-captured bwrap argv inside the prod canary
 # container each deploy and records a verdict to the host deploy-state, surfaced —
 # no-SSH (hr-no-ssh-fallback-in-runbooks) — on /hooks/deploy-status.sandbox_canary.
-# The scheduled follow-through sweeper only reads this after #5889's `earliest`
-# window opens; this workflow_dispatch lets an operator read the CURRENT verdict +
+# The scheduled follow-through soak probe that read this was retired by G1 PR-4a
+# (#10937; history in git); this workflow_dispatch lets an operator read the CURRENT verdict +
 # soak counters at any time (e.g. to confirm the fixture replays `pass` after an
 # SDK bump or a fresh capture). Read-only: it prints verdict / consecutive_pass /
-# span — no secrets in the output. Same authenticated GET as
-# scripts/followthroughs/canary-promotion-5875.sh (HMAC over an empty body +
-# CF-Access service token).
+# span — no secrets in the output. Same authenticated GET as the retired soak probe
+# (G1 PR-4a, #10937; history in git): HMAC over an empty body + CF-Access service token.
 name: canary-status
 on:
   workflow_dispatch: {}
@@ -23,17 +22,23 @@ permissions:
 jobs:
   read-canary-status:
     runs-on: ubuntu-latest
+    # #9294 PR-B: the trio rides the main-only deploy-channel environment; the
+    # narrow loader exports WEBHOOK_DEPLOY_SECRET / CF_ACCESS_CLIENT_{ID,SECRET}
+    # to job env below — no `secrets.<trio>` bind remains.
+    environment: deploy-channel
     steps:
       - name: Checkout (for scripts/lib/bearer-curl.sh)
         uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
 
+      - name: Load deploy-channel credentials
+        uses: ./.github/actions/infra-credentials
+        with:
+          doppler-project: soleur-deploy-channel
+          doppler-token-deploy-channel: ${{ secrets.DOPPLER_TOKEN_DEPLOY_CHANNEL }}
+
       - name: Read /hooks/deploy-status .sandbox_canary
-        env:
-          WEBHOOK_DEPLOY_SECRET: ${{ secrets.WEBHOOK_DEPLOY_SECRET }}
-          CF_ACCESS_CLIENT_ID: ${{ secrets.CF_ACCESS_CLIENT_ID }}
-          CF_ACCESS_CLIENT_SECRET: ${{ secrets.CF_ACCESS_CLIENT_SECRET }}
         run: |
           set -uo pipefail
           : "${WEBHOOK_DEPLOY_SECRET:?}" "${CF_ACCESS_CLIENT_ID:?}" "${CF_ACCESS_CLIENT_SECRET:?}"
@@ -56,8 +61,8 @@ jobs:
             echo "::error::deploy-status returned HTTP $CODE"; exit 1
           fi
           # -e: a non-JSON 200 body (e.g. a CF Access interstitial) must fall into
-          # the MISSING branch, not silently through to "unknown" (parity with
-          # scripts/followthroughs/canary-promotion-5875.sh).
+          # the MISSING branch, not silently through to "unknown" (parity with the
+          # retired soak probe, G1 PR-4a #10937; history in git).
           SC="$(printf '%s' "$BODY" | jq -ce '.sandbox_canary // "MISSING"' 2>/dev/null || echo '"MISSING"')"
           if [[ "$SC" == '"MISSING"' ]]; then
             echo "::warning::deploy-status has no .sandbox_canary field (old host / not yet written)"; echo "$BODY" | head -c 400; exit 0

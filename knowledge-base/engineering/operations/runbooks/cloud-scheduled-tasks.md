@@ -85,12 +85,15 @@ quiet cycles or mask genuine multi-cycle silence. They were removed deliberately
 | bug-fixer | Opens `bot-fix/*` PRs; never attaches a `scheduled-bug-fixer` label to an issue. |
 | strategy-review | **Conditional/idempotent producer (#4874):** opens an issue ONLY per knowledge-base file needing review (title-dedup, skips `up_to_date`), so a quiet week with everything up-to-date legitimately yields zero issues. Issue-presence is the wrong silence signal. |
 
-**Liveness for these (and every cron) is covered separately** by the
-per-function Sentry cron monitors (see Self-healing below and **#4708**) — the
-heartbeat was never their liveness signal. For strategy-review specifically, the
-liveness signal is the Sentry cron monitor `scheduled-strategy-review`. Do NOT
-"restore" any of them to `TASK_INVENTORY` to regain coverage; that coverage
-already exists in Sentry.
+**Liveness for these was covered separately** by the per-function Sentry cron
+monitors (see Self-healing below and **#4708**) — **#6590 PR-B caveat:** 43
+monitors were destroyed while their emitters kept posting (void-post by design,
+spec NG4; the cohort lives in `apps/web-platform/test/server/inngest/pruned-monitor-slugs.ts`),
+and all four excluded non-producers (`daily-triage`, `ux-audit`, `bug-fixer`,
+`strategy-review`) are in it — the monitor path is gone for them; surviving
+signals are `reportSilentFallback` Sentry issues and the `cron-inngest-cron-watchdog`
+manifest check. Restoring any of them to `TASK_INVENTORY` is still the wrong
+lever — but the surviving-cover story changed, so verify before relying on it.
 
 The heartbeat does **not** and **cannot** use Inngest `/v1/*` run-history as a
 liveness signal: that introspection API is loopback-gated and unreachable from
@@ -349,7 +352,9 @@ function sync via PUT to `/api/inngest`. The self-hosted Inngest server
 (`inngest-server.service`, SQLite storage at `/var/lib/inngest/`) reconciles
 its cron scheduler state on each sync. Two failure sub-modes exist:
 
-> **#4652 update — polling now auto-recovers both sub-modes.** The server
+> **Superseded (#12787):** the poll re-pings only rows with a stored error, so it recovers
+> neither sub-mode on a healthy row. See [Self-healing](#self-healing-automated--primary-path-no-ssh).
+> The #4652 text follows as history. **#4652 update — polling now auto-recovers both sub-modes.** The server
 > ExecStart runs with `--poll-interval 60 --sdk-url http://127.0.0.1:3000/api/inngest`
 > (`inngest-bootstrap.sh`), so it re-syncs AND re-plans functions from the app's
 > serve manifest within **≤60s** automatically — for BOTH H9a and H9b, with no
@@ -359,16 +364,16 @@ its cron scheduler state on each sync. Two failure sub-modes exist:
 **H9a — Function deregistered (full desync).** A transient loopback HTTP
 failure during the Next.js container restart causes the sync response to
 be empty or incomplete. The Inngest server drops the affected function(s)
-from its registry entirely. Result: cron trigger never fires — until the next
-poll (≤60s) re-syncs the function from the SDK manifest.
+from its registry entirely. Result: cron trigger never fires — until an
+app registration (boot `PUT`, deploy) restores the function.
 
 **H9b — Cron scheduler re-planning failure (partial desync).** The function
 IS registered (appears in `/v1/functions`) but the cron trigger was not
 re-planned in the scheduler's plan table. This happens when the function
 registry write succeeds but the scheduler plan write fails silently (e.g.,
 SQLite write lock contention during a rapid sync burst). Result: function
-is registered, but cron never fires — until the next poll (≤60s) re-plans the
-cron trigger from the SDK manifest.
+is registered, but cron never fires — until the server's one-minute cron health
+check re-syncs the schedule.
 
 **Distinguishing H9a from H9b:**
 
@@ -407,13 +412,14 @@ curl -s http://127.0.0.1:8288/v1/functions | \
 > live-confirmed `inngest_register_http:200, inngest_register_modified:false,
 > inngest_crons:{}`). Crons re-arm ONLY via (a) **restarting the web-platform
 > container** (a redeploy, or `docker restart soleur-web-platform`) — the app's
-> disconnect+reconnect makes the inngest-server re-discover it on the next poll
+> disconnect+reconnect makes the inngest-server re-discover it at the app's boot `PUT`
 > and re-arm the cron schedule (this is reconnection-driven; the SDK sets no
 > `appVersion`, so it is NOT a version bump — it is the fresh app boot the server
 > treats as a new registration, which is why the old `docker restart` step
-> worked), or (b) the server's `--poll-interval` self-heal (~minutes, automatic).
+> worked), or (b) for a function still in the server's store, its one-minute cron health check.
 > So do NOT reach for `restart-inngest-server.yml` to recover de-planned crons —
-> it cannot re-arm them.
+> it does not re-arm them itself (as measured in #5159; on v1.45.1 and v1.53.0 the cron health
+> check re-synced a stored function's schedule after a restart, #12787).
 
 **Primary (immediate) — redeploy / restart web-platform.** Restarting the
 web-platform container makes the freshly-booted app reconnect; the inngest-server
@@ -436,10 +442,11 @@ latest release (it restarts the container):
 gh run rerun "$(gh run list --workflow=web-platform-release.yml --event workflow_run -L1 --json databaseId -q '.[0].databaseId')"
 ```
 
-**Secondary (automatic, ~minutes) — wait for the `--poll-interval` self-heal.**
-With `--poll-interval 60` the server re-syncs/re-plans a dropped (H9a) or
-de-planned (H9b) function from the app's `/api/inngest` manifest on its next poll
-with no action. **To confirm recovery WITHOUT host access
+**Secondary (automatic, H9b only) — the server's cron health check.** The poll
+re-pings only rows with a stored error. A lost schedule of a stored function (H9b) is
+re-synced by the server's one-minute cron health check. A function missing from the store
+(H9a) returns only by an app registration (boot `PUT`, deploy), and the two cannot be told
+apart without host access, so use the primary step by default (#12787). **To confirm recovery WITHOUT host access
 (`hr-no-dashboard-eyeball`/no-SSH):** watch the affected `scheduled-*` Sentry
 cron monitor flip back to `ok` (query the Sentry Crons monitor-list API). The
 on-host loopback re-query
@@ -451,11 +458,11 @@ on-host loopback re-query
 > cron-plan check is **advisory** (#5159) — it polls `/v1/functions` best-effort
 > and reports success even if no cron is re-armed yet, because a standalone
 > restart cannot re-arm crons. Use it to recover a *dead* `inngest-server`
-> process, NOT to recover de-planned crons (redeploy or wait-for-poll, above).
+> process, NOT to recover de-planned crons (redeploy, above).
 
 **Manual fallback (SSH required — only if the no-SSH paths above are themselves unavailable):**
 
-1. Restart `inngest-server.service`: `sudo systemctl restart inngest-server.service` (NOTE: this de-plans crons; it only recovers a wedged process — crons re-arm via the redeploy or poll below, NOT via this restart)
+1. Restart `inngest-server.service`: `sudo systemctl restart inngest-server.service` (NOTE: this de-plans crons; it only recovers a wedged process — crons re-arm via the redeploy above, NOT via this restart)
 2. Wait 30s for SQLite reinitialisation, then restart the web-platform container (`docker restart soleur-web-platform`, or the redeploy above) — the app's reconnect makes the inngest-server re-discover it and re-arm crons. A loopback `PUT /api/inngest` against the still-running app will NOT (it returns `modified:false`, #5159)
 3. Verify function registry: `curl -s http://127.0.0.1:8288/v1/functions | jq '[.[] | .slug] | sort | length'` (expect 41)
 4. Manual trigger to confirm end-to-end: `curl -X POST http://127.0.0.1:8288/e/<event-name> -H "Content-Type: application/json" -d '{"name":"<event-name>","data":{}}' -H "Authorization: Bearer ${INNGEST_EVENT_KEY}"`
@@ -479,13 +486,15 @@ does).
 
 ### Self-healing (automated — primary path, no SSH)
 
-**The H9 self-heal is now `--poll-interval 60` (#4652), not the watchdog.** The
-self-hosted server polls the co-located app's `/api/inngest` manifest every 60s
-and re-syncs (H9a) AND re-plans (H9b) any dropped/de-planned function within one
-interval, with no restart. This is the automatic, no-operator-action repair for
-both sub-modes.
+**Neither the watchdog nor the 60 s poll is the H9 self-heal (#12787).** The poll
+re-pings only rows with a stored error. A lost schedule of a stored function (H9b) is
+re-synced by the server's one-minute cron health check, with no restart. A function
+missing from the store (H9a) returns only by an app registration (boot `PUT`, deploy).
 
-**Alerting** is the per-function Sentry cron monitors: each monitored cron has
+**Alerting** is the per-function Sentry cron monitors — **of the 24 retained
+after the #6590 PR-B prune** (43 were destroyed; their emitters void-post by
+design, spec NG4 — check `pruned-monitor-slugs.ts` before treating a slug as
+monitored): each monitored cron has
 its own `scheduled-*` monitor with `failure_issue_threshold`, so a cron that
 stops checking in pages on its own (that is how the original #4650 regression —
 `scheduled-community-monitor` / `scheduled-gh-pages-cert-state` missed check-ins
@@ -1222,7 +1231,7 @@ instead:
 All three ops route to the operator via the `sentry_issue_alert.stale_bot_pr`
 rule (`apps/web-platform/infra/sentry/issue-alerts.tf`) — no dashboard gaze
 required. Discoverability without SSH:
-`gh api "/repos/jikig-ai/soleur/pulls?state=open&per_page=100" --jq '[.[] | select(.head.ref|startswith("ci/") or (.head.ref|startswith("self-healing/auto-")) or (.head.ref|startswith("bot-fix/")))] | length'`.
+`gh api --paginate "/repos/jikig-ai/soleur/pulls?state=open&per_page=100" --jq '[.[] | select(.head.ref|startswith("ci/") or (.head.ref|startswith("self-healing/auto-")) or (.head.ref|startswith("bot-fix/")))] | length'`.
 
 ## References
 

@@ -14,12 +14,25 @@ devin plugins install jikig-ai/soleur#plugins/soleur -y
 
 Start a Devin session and use `/soleur:go <what you want to do>`. Use `-y` to skip the confirmation prompt. If the install hangs or fails, clone the repository and install from `./soleur/plugins/soleur`.
 
-**Claude Code (marketplace):**
+**Claude Code (recommended, via the published marketplace):**
 
 ```bash
 claude plugin marketplace add jikig-ai/soleur-marketplace
 claude plugin install soleur@soleur-marketplace
 ```
+
+**Grok Build:** load the same in-repo plugin from the repository root — `grok inspect` must list the Soleur plugin, then start a session with `grok`. Use `/go <intent>`. See the [Grok Build onboarding guide](../../knowledge-base/engineering/grok-onboarding.md).
+
+**OpenCode:**
+
+Install Soleur into your OpenCode config directory via npm (this needs `bun` on `PATH`), then start a session:
+
+```bash
+npx @soleur/opencode install
+# or: bunx @soleur/opencode install
+```
+
+Verify the install with `npx @soleur/opencode install --check` — it prints `opencode-install ok` when the vendored payload in `~/.config/opencode/soleur/` matches. (From a local checkout of this repository, you can also run `bun plugins/soleur/scripts/install-opencode-adapter.ts` and keep the checkout in place.) Use `/go <what you want to do>`. Commands are bare (`/go`, `/sync`, `/help`) and skills are invoked by bare id (`plan`, not `soleur:plan`), because OpenCode has no `soleur:` namespace. Two guards decide shell commands on OpenCode, and both run for real — a `deny` blocks the call, an `ask` opens a prompt — but they decide shell calls only: actions taken through OpenCode's code-mode `execute` are not covered. Soleur's operator-stage approval gate is not wired on OpenCode: those flows refuse rather than approve. OpenCode has no Stop hook, so the pipeline's `<promise>DONE</promise>` completion marker is advisory: a finished gate sequence is reported rather than hard-stopped, and autonomous skills rely on their own structural checks. `/version` is installed but reports an unknown version, because the canonical command resolves the plugin through `CLAUDE_PLUGIN_ROOT`, which this harness does not set. Full routing rules and the remaining capability differences: [OpenCode instructions](opencode/INSTRUCTIONS.md).
 
 ## The Soleur Workflow
 
@@ -51,17 +64,19 @@ The recommended way to use Soleur is through the unified entry point:
 
 This classifies your intent and routes to the right workflow skill. For existing codebases, run `/soleur:sync` first to populate your knowledge-base.
 
-Claude Code: `/soleur:go`. Grok Build: `/go`.
+Claude Code: `/soleur:go`. Grok Build: `/go`. Codex: `$soleur:go`. Devin CLI: `/soleur:go`. OpenCode: `/go`.
 
-| Step | Claude Code | Grok Build |
-|------|-------------|------------|
-| Entry | `/soleur:go` | `/go` |
-| Sync | `/soleur:sync` | `/sync` |
-| Help | `/soleur:help` | `/help` |
-| Version | `/soleur:version` (Claude Code only) | not available |
-| Next skill | Skill tool `soleur:<skill>` | Read `SKILL.md` in this process (`/<skill>`) |
+| Step | Claude Code | Grok Build | Codex | Devin CLI | OpenCode |
+|------|-------------|------------|-------|-----------|----------|
+| Entry | `/soleur:go` | `/go` | `$soleur:go` | `/soleur:go` | `/go` |
+| Sync | `/soleur:sync` | `/sync` | `$soleur:sync` | `/soleur:sync` | `/sync` |
+| Help | `/soleur:help` | `/local:help` | `$soleur:help` | `/soleur:help` | `/help` |
+| Version | `/soleur:version` (Claude Code only) | not available | not available | not available | `/version` (reports unknown) |
+| Next skill | Skill tool `soleur:<skill>` | Read `SKILL.md` in this process (`/<skill>`) | Load `$soleur:<skill>`, or read `SKILL.md` | Slash `/soleur:<skill>` | `skill` tool, bare id (`plan`) |
 
-The 6-step workflow (invoked automatically via `/soleur:go` or Skill tool `soleur:<skill>` on Claude Code; via `/go` then Read `SKILL.md` in this process on Grok Build):
+Per-harness setup guides: [Claude Code](https://code.claude.com/docs/en/plugins) · [Grok Build](../../knowledge-base/engineering/grok-onboarding.md) · [Codex](codex/INSTRUCTIONS.md) · [Devin](devin/INSTRUCTIONS.md) · [OpenCode](opencode/INSTRUCTIONS.md).
+
+The 6-step workflow (invoked automatically via `/soleur:go` or Skill tool `soleur:<skill>` on Claude Code; via `/go` then Read `SKILL.md` in this process on Grok Build; via `/go` then the Skill tool with the bare id on OpenCode):
 
 ```text
 brainstorm  -->  plan  -->  work  -->  review  -->  compound  -->  ship
@@ -76,14 +91,15 @@ brainstorm  -->  plan  -->  work  -->  review  -->  compound  -->  ship
 | `compound` | Capture learnings for future work |
 | `ship` | Prepare the feature for production deployment |
 | `one-shot` | Full autonomous workflow from plan to PR |
+| `feature-orchestrator` | Internal dependency-aware decomposition into approved one-shot child dispatches |
 
 ## Components
 
 | Component | Count |
 |-----------|-------|
-| Agents | 67 |
+| Agents | 70 |
 | Commands | 4 |
-| Skills | 103 |
+| Skills | 113 |
 | MCP Servers | 5 |
 
 ## Agents
@@ -123,14 +139,14 @@ Agents are organized by domain, then by function.
 | `legal-document-generator` | Generate draft legal documents (Terms, Privacy Policy, Cookie Policy, GDPR, AUP, DPA, Disclaimer) |
 | `legal-compliance-auditor` | Audit legal documents for compliance gaps, outdated clauses, and cross-document consistency |
 
-### Engineering (31)
+### Engineering (34)
 
 | Agent | Description |
 |-------|-------------|
 | `cto` | Engineering domain leader -- assesses technical implications and flags architecture risks during brainstorm and planning |
 | `prompt-engineer` | Author, optimize, and test prompts and agent/skill definitions; ship happy/edge/failure prompt test cases |
 
-#### Review (17)
+#### Review (18)
 
 | Agent | Description |
 |-------|-------------|
@@ -150,6 +166,7 @@ Agents are organized by domain, then by function.
 | `security-sentinel` | Security audits, vulnerability assessments, and multi-org / workspace boundary integrity (R1-R6 checklist) |
 | `semgrep-sast` | Deterministic SAST scanning using semgrep CLI for known vulnerability patterns |
 | `test-design-reviewer` | Score test quality using Farley's 8 properties with weighted rubric |
+| `typescript-reviewer` | Review TypeScript/Node.js changes against the `typescript-node` skill (type safety, promises, ESM layout, strictness, TSDoc) |
 | `user-impact-reviewer` | Enumerate user-facing failure modes when a plan declares Brand-survival threshold = single-user incident |
 
 #### Discovery (2)
@@ -273,15 +290,19 @@ All commands use the `soleur:` prefix to avoid collisions with built-in commands
 |-------|-------------|
 | `agent-native-architecture` | Build AI agents using prompt-native architecture |
 | `agent-native-audit` | Run comprehensive agent-native architecture review |
+| `ai-elements` | Build AI chat and agent screens in React/Next.js with AI Elements, the project's brand, and visible progress |
 | `andrew-kane-gem-writer` | Write Ruby gems following Andrew Kane's patterns |
 | `atdd-developer` | Acceptance Test Driven Development with RED/GREEN/REFACTOR permission gates |
 | `code-to-prd` | Reverse-engineer a Next.js codebase into a redacted PRD for buyer/investor handoff |
 | `dhh-rails-style` | Write Ruby/Rails code in DHH's 37signals style |
 | `dspy-ruby` | Build type-safe LLM applications with DSPy.rb |
 | `frontend-design` | Create production-grade frontend interfaces |
-| `model-launch-review` | Audit the per-Anthropic-model-release checklist and auto-fix stale model-ID swaps via a CI-gated PR |
+| `mastra` | Build and test Mastra (TypeScript AI agent framework) projects, with no session content sent off-machine |
+| `model-launch-review` | Audit the per-model-release checklist (Anthropic; xAI/Cognition freshness rows) and auto-fix stale model-ID swaps via a CI-gated PR |
+| `nextjs-react` | Next.js and React guidance for plan, work and review, deferring to the project's own Next.js docs |
 | `skill-creator` | Create, refine, audit, and package Claude Code skills |
 | `spec-templates` | Structured feature specifications and task tracking |
+| `typescript-node` | TypeScript/Node.js style, ESM package layout, strict tsconfig, TSDoc, and Biome formatter/linter defaults |
 | `user-story-writer` | Decompose features into INVEST-compliant stories using Elephant Carpaccio |
 
 ### Review & Planning
@@ -314,9 +335,11 @@ All commands use the `soleur:` prefix to avoid collisions with built-in commands
 | `invoice` | Get paid via your own Stripe account: list who owes you, create/send behind an approval preview, chase overdue (test mode only in v1) |
 | `merge-pr` | Autonomous single-PR merge with conflict resolution and cleanup |
 | `one-shot` | Full autonomous engineering workflow from plan to PR |
+| `feature-orchestrator` | Internal dependency-aware decomposition into approved one-shot child dispatches |
 | `pencil-setup` | Auto-detect, install, and register Pencil MCP server with Claude Code CLI |
 | `rclone` | Upload files to S3, Cloudflare R2, Backblaze B2, and cloud storage |
 | `reproduce-bug` | Reproduce bugs using logs, console, and browser screenshots |
+| `registry-breakglass-mirror` | Mirror GHCR images into zot datacenter-side when the registry tunnel bridge is down (break-glass only) |
 | `resolve-parallel` | Resolve TODO comments in parallel |
 | `resolve-pr-parallel` | Resolve PR comments in parallel |
 | `resolve-todo-parallel` | Resolve CLI todos in parallel |
@@ -382,7 +405,7 @@ devin plugins install jikig-ai/soleur#plugins/soleur -y
 
 Use `-y` to skip the confirmation prompt. You must be signed in (`devin auth login`) for plugin installation. If the remote install hangs or fails, clone the repository and install from `./soleur/plugins/soleur`.
 
-**From the marketplace (recommended):**
+**Claude Code (recommended, via the published marketplace):**
 
 ```bash
 claude plugin marketplace add jikig-ai/soleur-marketplace
@@ -390,6 +413,15 @@ claude plugin install soleur@soleur-marketplace
 ```
 
 This installs the plugin subtree only — about 10 MiB in well under a minute.
+
+**Grok Build:** Soleur loads the same in-repo plugin under Grok Build. From the repository root, confirm discovery and start a session:
+
+```bash
+grok inspect    # the soleur plugin, skills, agents, and MCP servers must appear
+grok            # interactive session
+```
+
+Use `/go <intent>` (Grok's bare entry name), not `/soleur:go`. If `grok inspect` does not list Soleur, stop — there is no `grok plugin install` command to fall back on today. See the [Grok Build onboarding guide](../../knowledge-base/engineering/grok-onboarding.md).
 
 <details>
 <summary>Installing from the monorepo directly (slower, and may time out)</summary>
@@ -556,7 +588,7 @@ unconditionally.
 
 ### Harness support
 
-The compaction lifecycle is a Claude Code API. The other three harnesses
+The compaction lifecycle is a Claude Code API. The other four harnesses
 degrade to **silence**, never to a false claim that the behaviour is present.
 
 | Harness | Compaction hooks | What you get instead |
@@ -565,6 +597,7 @@ degrade to **silence**, never to a false claim that the behaviour is present.
 | Codex | No | The skill-prose fallback: the end-of-work resume prompt still fires, with no `/clear` recommendation |
 | Devin Cloud | No | Same as Codex. Plugin hooks do not fire in cloud sessions at all — see `devin/INSTRUCTIONS.md` §Cloud Mode |
 | Grok Build | No | Same as Codex |
+| OpenCode | No | Same as Codex. The adapter carries no compaction hook, so nothing is written and no directive is emitted |
 
 ## Destructive-Command Guard
 
@@ -581,6 +614,10 @@ It is a seatbelt, not a boundary: an agent that can edit your settings can switc
 
 The guard also asks, rather than allows, when it cannot read a command it was given: an oversized or unparsable command, a path, command name or option longer than 4096 bytes, `env -S`, or wrappers nested more than eight deep (the last two only on a command the guard parses in full, which any command that spells `rm`, `destroy` or `push`, or uses a quote or `$`, is). You may meet such an ask on a command that is not destructive.
 
+On a busy machine it can also refuse a command because it ran out of time checking it (rule id `bound-deadline`), even when nothing in the part it read was destructive: the command was not run and the rest of it was not checked, and the agent is told to send it again once, then split it, then stop and report the task as blocked.
+
+For a refusal like this, prefer running the command yourself in your own terminal over turning the guard off.
+
 `SOLEUR_DISABLE_DESTRUCTIVE_GUARD=1` turns it off. Set it in your own shell before you start the session; the
 harness reads it at startup, so a running session needs a restart. Any other value, including `0` and empty, leaves
 the guard on.
@@ -593,6 +630,35 @@ Headless and CI: under `claude -p` an ask blocks the call and the agent is told 
 no per-rule allow, and the kill switch is all-or-nothing and is read when the process starts. Soleur's own server-side scheduled
 agents that load this plugin outside the hosted session environment are covered by the guard too, and an ask there blocks the
 same way (ADR-277).
+
+## Review-Seat Guard
+
+`plugins/soleur/hooks/review-seat-guard.sh` is a `PreToolUse` hook on the Bash tool that acts only inside a review
+agent (`soleur:engineering:review:*`, plus `git-history-analyzer`, which every review panel spawns). Those agents
+report; they never write. Every one of their Bash calls must begin with a fixed prefix that points `HOME`, the XDG
+directories and the desktop keyring's D-Bus address at a dead path and clears git's credential helpers. Tools that
+find your logins through `HOME` (GitHub, Doppler, git credentials, the netrc file, Docker, npm) then find none, and on
+Linux the keyring is closed too (measured; macOS and Windows keychains are not measured). The guard denies a call
+without the prefix, a call that drops or changes it (`env -i`, `HOME=…`), one that reaches the network through a
+named client (`gh`, `doppler`, `curl`, `ssh`, `git push`/`fetch`, …), runs a script named by a variable or read from
+a file, writes your repository with git (the agent's scratch sandbox has its own checked path), or is only a `cd`.
+Each deny names the retry. Your own commands and every other agent are not affected.
+
+It is a seatbelt, not a sandbox (ADR-339 lists what it does not cover): credentials held in environment variables or
+files outside `HOME`'s usual stores (cloud, payment and database CLIs) stay usable; ssh keys stay usable by `rsync`,
+`ansible` and any script that calls `ssh` or `scp` (OpenSSH does not find them through `HOME`); and tools it does not
+name (`npx`, `node -e`) can still reach the network. Toolchains that keep their cache or data under `HOME` fail inside
+a review agent with an error naming `/dev/null/soleur-seat`, and the agent reports "could not run". Give them absolute
+paths for the session (`UV_CACHE_DIR`; `XDG_DATA_HOME` and `MISE_GLOBAL_CONFIG_FILE` for mise; `RUSTUP_HOME` and
+`CARGO_HOME`; `GOCACHE` and `GOMODCACHE`; `PLAYWRIGHT_BROWSERS_PATH`), or turn the guard off. A review agent writes
+git only in its scratch sandbox through `scripts/soleur-sandbox.sh`, which this repository ships and yours does not:
+in your repository it compares files with `diff -r` instead. It is off in Soleur-hosted
+sessions, where its prefix would overwrite the hosted git hardening.
+
+It needs `bash`, `jq` and `perl`; without `jq` or `perl` it denies every review-agent call and says so.
+`SOLEUR_DISABLE_REVIEW_SEAT_GUARD=1` turns it off, set the same way as the destructive guard's switch (read when the
+session starts). If git refuses the repository as "dubious ownership" inside a review agent (a checkout trusted only
+through a global `safe.directory`), the agent retries with `git -c safe.directory="$PWD" …`.
 
 ## Known Issues
 

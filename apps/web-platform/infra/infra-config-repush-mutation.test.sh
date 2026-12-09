@@ -237,9 +237,9 @@ elif case == 'G2-3':
     # pruned with the inline design; the replacement property is "exactly one step in the job
     # invokes terraform apply against tfplan-repush". Add a SECOND production apply.
     sub(WF,
-        '          terraform apply -no-color -input=false -lock-timeout=120s tfplan-repush || rc=$?\n',
-        '          terraform apply -no-color -input=false -lock-timeout=120s tfplan-repush || rc=$?\n'
-        '          terraform apply -no-color -input=false -lock-timeout=120s tfplan-repush || rc=$?\n')
+        '          terraform apply -no-color -input=false -lock-timeout=120s tfplan-repush 2>&1 | tf_redact_random_ids || rc=$?\n',
+        '          terraform apply -no-color -input=false -lock-timeout=120s tfplan-repush 2>&1 | tf_redact_random_ids || rc=$?\n'
+        '          terraform apply -no-color -input=false -lock-timeout=120s tfplan-repush 2>&1 | tf_redact_random_ids || rc=$?\n')
 
 elif case == 'G2-4':
     # Row 6 (the one R22.6 keeps from R18.2) — wrap the predicate call in a function. Bash
@@ -337,8 +337,9 @@ elif case == 'S4':
     # It is also the more realistic mutation: signing with a real-but-wrong secret is what a
     # copy-paste from the sibling CF_ACCESS lookups four lines above would produce, and it 401s
     # in production while every presence-only check stays green.
-    sub(VERIFY, 'doppler secrets get WEBHOOK_DEPLOY_SECRET --plain',
-                'doppler secrets get CF_ACCESS_CLIENT_SECRET --plain')
+    # (#9294: the key is the Tier-B loader's env export now, so the swap is which trio variable feeds the signature.)
+    sub(VERIFY, 'WEBHOOK_SECRET="${WEBHOOK_DEPLOY_SECRET?',
+                'WEBHOOK_SECRET="${CF_ACCESS_CLIENT_SECRET?')
 
 elif case == 'S5':
     # RETRY / SLEEP CARDINALITY. `sleep` was stubbed to a bare `exit 0`, so the documented 8 s

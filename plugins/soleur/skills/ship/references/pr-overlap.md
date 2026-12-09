@@ -39,8 +39,11 @@ preflight already list changes that mention the same issue, so a second search o
 1. The other change edits a file in the set. Generated files never count as shared: lockfiles, the
    suite timing tables (`suite-*.tsv`), `*.likec4.json`, `rule-body-hashes.txt` and `*.baseline.txt`.
 2. It carries a change with the same title as one of ours. `chore: initialize ...`, `WIP ...`,
-   `fixup!`/`squash!`, merge commits, titles under 20 characters and the session-state record title
-   are generic and ignored.
+   `fixup!`/`squash!`, merge commits, machine-written review trailer subjects (`review-fix-round: ...`,
+   and the exact default subjects `review: no findings`, `review: review complete`, and
+   `review: <N> finding(s) triaged` — custom `review: <summary>` commits remain specific and still
+   trigger exit 12), titles under 20 characters and the session-state record title are generic and
+   ignored.
 
 A DUPLICATE is the second kind, or an overlap where the other change makes the identical edit (equal
 per-file patch identity) on ALL of our changed files, or on at least two of them. One identical hunk in
@@ -104,8 +107,12 @@ Record the CTO ruling as a `decision-challenges.md` row whose Item is `overlap v
 A plain-language block, then ONE last machine line for the agent:
 
 ```text
-SOLEUR_OVERLAP exit=<code> prs=<n,n|none> vehicle=<n|this|none>[ deadline=hit]
+SOLEUR_OVERLAP exit=<code> prs=<n,n|none> vehicle=<n|this|none>[ deadline=hit][ skipped=no-remote]
 ```
+
+`skipped=no-remote` (always with `exit=0 prs=none vehicle=none`): the repository has no git remote
+at all, so no other change can exist. The block is then one line, and no `gh` call is made. Ship's
+path for that case: [no-remote-local-merge.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/no-remote-local-merge.md).
 
 An exit 13 with `deadline=hit` is NOT a clean 13: the run stopped comparing early, so a duplicate by a
 team author may be unchecked. Continue, but say plainly that the duplicate check was only partial.
@@ -143,7 +150,7 @@ asserts that each block below is byte-equal to the one in the call site.
 ### Ship (start of Phase 6.45, before the plan and rulings file are archived)
 
 ```text
-Before Phase 6.45 archives the plan and rulings file, run `bash "${CLAUDE_PLUGIN_ROOT}/skills/ship/scripts/pr-overlap-preflight.sh" --mode merge` (add `--vehicle <N|this>` from the `overlap vehicle` row of decision-challenges.md when it exists): exit 10 or 12 stops arming; 2 retries once then continues with the notice; 0, 11, 13 continue. If the plan has a `## Operator Holds` section with a `Delegation:` line, run `hold-gate-eval.sh --plan <plan>` again now ([operator-holds.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/operator-holds.md)): exit 1 or 2 stops arming.
+Before Phase 6.45 archives the plan and rulings file, run `bash "${CLAUDE_PLUGIN_ROOT}/skills/ship/scripts/pr-overlap-preflight.sh" --mode merge` (add `--vehicle <N|this>` from the `overlap vehicle` row of decision-challenges.md when it exists): exit 10 or 12 stops arming; 2 retries once then continues with the notice; 0, 11, 13 continue. If the plan has a `## Operator Holds` section with a `Gate:`/`Delegation:` line, run `hold-gate-eval.sh --plan <plan>` again now ([operator-holds.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/operator-holds.md)): exit 1 or 2 stops arming.
 ```
 
 Phase 6.45 moves the plan and the rulings file to archive/, so the merge-mode run, the `overlap vehicle` lookup and the hold re-evaluation must happen before it: afterwards the files are no longer where the call expects them.

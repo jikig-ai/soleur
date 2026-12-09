@@ -440,6 +440,233 @@ else
 fi
 ASSERTED=$((ASSERTED + 1))
 
+# (i)-(l) the declared inputs follow the RUNNER's entry grammar (a trailing `/`
+# is a directory prefix, `glob:` a pattern through scripts/lib/affected-glob.sh,
+# anything else an exact path). The lane once matched every entry by whole line
+# (`grep -qxF`), so no `glob:` entry could ever fire (#13336 follow-up).
+# (i) branch side: a path matching a `glob:` entry fires input-moved.
+new_fixture a4i
+mkdir -p "$F/scripts"
+printf '#!/usr/bin/env bash\necho floor\n' > "$F/scripts/guard-vacuity-floor.test.sh"
+g "$F" add scripts/guard-vacuity-floor.test.sh
+g "$F" commit -qm glob-input-on-branch
+stub "$FD/kbc.sh" 'exit 1'
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+test-affected-kb-consumers|conditional|bash $FD/kbc.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 1 ]] && has 'trigger=input-moved:glob:scripts/*guard-vacuity-floor.test*.sh' \
+  && ! has 'kb-trigger=degraded'; then
+  pass "conditional tier fires on a branch path matching a glob: input"
+else
+  fail "conditional trigger (i) branch glob input: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# (l) mutant: the whole-line matcher this replaced must MISS (i)'s fixture, or
+# (i) never tested the grammar. Same fixture and members as (i).
+MUT="$FD/lane-mutant.sh"
+# shellcheck disable=SC2016 # the $f/$BRANCH_ALL text is the literal call site, not an expansion
+sed -e 's/kb_input_hit "\$f" "\$BRANCH_ALL" || kb_input_hit "\$f" "\$MAIN_CHANGES"/grep -qxF "$f" "$BRANCH_ALL" || grep -qxF "$f" "$MAIN_CHANGES"/' \
+  "$SUT" > "$MUT"
+if cmp -s "$SUT" "$MUT"; then
+  printf 'FATAL: matcher call site not found — the (l) mutant cannot splice\n' >&2
+  exit 2
+fi
+mkdir -p "$FD/lib"
+cp "$REPO_ROOT/scripts/lib/scratch-root.sh" "$FD/lib/scratch-root.sh"
+cp "$REPO_ROOT/scripts/lib/affected-glob.sh" "$FD/lib/affected-glob.sh"
+MRC=0
+( cd "$F" && env PREPUSH_LANE_MEMBERS_FILE="$FD/members.txt" SOLEUR_SCRATCH_ROOT="$TESTROOT/scratchbase" bash "$MUT" ) \
+  > "$TESTROOT/mut-l.out" 2>&1 || MRC=$?
+if [[ $MRC -eq 0 ]] && grep -qF 'reason=no-trigger' "$TESTROOT/mut-l.out"; then
+  pass "whole-line matcher mutant misses the glob input — the grammar is load-bearing"
+else
+  fail "(l) mutant rc=$MRC (expected 0 + no-trigger); $(tail -8 "$TESTROOT/mut-l.out")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# (l2) the classifier absent: the unmodified lane still fires on (i)'s fixture
+# (fail WIDE) and says so in a line of its own, so a fail-wide match is never
+# indistinguishable from a real hit.
+mkdir -p "$FD/nolib/lib"
+cp "$SUT" "$FD/nolib/lane.sh"
+cp "$REPO_ROOT/scripts/lib/scratch-root.sh" "$FD/nolib/lib/"
+NRC=0
+( cd "$F" && env PREPUSH_LANE_MEMBERS_FILE="$FD/members.txt" SOLEUR_SCRATCH_ROOT="$TESTROOT/scratchbase" bash "$FD/nolib/lane.sh" ) \
+  > "$TESTROOT/nolib-l2.out" 2>&1 || NRC=$?
+if [[ $NRC -eq 1 ]] && grep -qF 'RATCHET_LANE kb-trigger=degraded reason=no-glob-classifier' "$TESTROOT/nolib-l2.out" \
+  && grep -qF 'trigger=input-moved:' "$TESTROOT/nolib-l2.out"; then
+  pass "no classifier: the trigger fails wide and the receipt marks it degraded"
+else
+  fail "(l2) no-classifier rc=$NRC (expected 1 + degraded marker); $(tail -8 "$TESTROOT/nolib-l2.out")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# (j) main side: the same glob-matching path arriving on main fires too.
+new_fixture a4j
+g "$F" checkout -q main
+mkdir -p "$F/scripts"
+printf '#!/usr/bin/env bash\necho floor\n' > "$F/scripts/guard-vacuity-floor.test.sh"
+g "$F" add scripts/guard-vacuity-floor.test.sh
+g "$F" commit -qm glob-input-on-main
+g "$F" push -q origin main
+g "$F" checkout -q feat-x
+stub "$FD/kbc.sh" 'exit 1'
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+test-affected-kb-consumers|conditional|bash $FD/kbc.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 1 ]] && has 'trigger=input-moved:glob:scripts/*guard-vacuity-floor.test*.sh'; then
+  pass "conditional tier fires on a main-side path matching a glob: input"
+else
+  fail "conditional trigger (j) main glob input: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# (k) the named exclusion: a knowledge-base/-only change on BOTH sides does not
+# fire. 102 of 109 main commits (UTC days 2026-11-26..12-02, at 9c4d5188f6) touched
+# knowledge-base/, so matching it would run the 4-11 min member on nearly every push (CTO ruling,
+# option B); CI's runner still matches it.
+new_fixture a4k
+g "$F" checkout -q main
+mkdir -p "$F/knowledge-base/project"
+printf '# main note\n' > "$F/knowledge-base/project/main-note.md"
+g "$F" add knowledge-base/project/main-note.md
+g "$F" commit -qm kb-on-main
+g "$F" push -q origin main
+g "$F" checkout -q feat-x
+mkdir -p "$F/knowledge-base/project"
+printf '# branch note\n' > "$F/knowledge-base/project/branch-note.md"
+g "$F" add knowledge-base/project/branch-note.md
+g "$F" commit -qm kb-on-branch
+stub "$FD/kbc.sh" 'exit 1'
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+test-affected-kb-consumers|conditional|bash $FD/kbc.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] && has 'member=test-affected-kb-consumers' && has 'reason=no-trigger' \
+   && has 'verdict=PASS'; then
+  pass "a knowledge-base/-only change does not fire the conditional tier (named exclusion)"
+else
+  fail "conditional trigger (k) kb exclusion: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# (m) kb_input_hit grammar rows, driven directly: exact, directory prefix, and
+# each glob class, each with a hit AND a miss so neither "always" nor "never"
+# survives an arm. The prefix arm has no live non-excluded entry today, so only
+# these rows pin it. A verdict other than rc 0/1 is recorded as-is and reds.
+KIH="$TESTROOT/kih.sh"
+{
+  printf '# shellcheck shell=bash\n'
+  sed -n '/^kb_input_hit() {/,/^}/p' "$SUT"
+} > "$KIH"
+grep -q '^kb_input_hit() {' "$KIH" || { printf 'FATAL: kb_input_hit not found in SUT\n' >&2; exit 2; }
+LST="$TESTROOT/kih-list.txt"
+printf '%s\n' 'a/b.txt' 'dir/sub/x.md' 'scripts/x-floor.test.sh' 'root.test.sh' 'foo/x' > "$LST"
+_kih_rows=0; _kih_bad=""
+while IFS='|' read -r _want _entry; do
+  _got=0
+  # shellcheck source=/dev/null
+  ( source "$REPO_ROOT/scripts/lib/affected-glob.sh"; source "$KIH"; kb_input_hit "$_entry" "$LST" ) || _got=$?
+  _kih_rows=$((_kih_rows + 1))
+  [[ "$_got" == "$_want" ]] || _kih_bad+=" [$_entry want=$_want got=$_got]"
+done <<'ROWS'
+0|a/b.txt
+1|a/b
+0|dir/
+1|di/
+0|glob:scripts/*floor.test*.sh
+1|glob:scripts/*nope*.sh
+0|glob:*.test.sh
+1|glob:*.md
+0|glob:a/b.txt
+1|glob:zz/absent.txt
+1|sub/
+0|glob:scripts/?x.sh
+0|glob:foo/
+ROWS
+if [[ $_kih_rows -eq 13 && -z "$_kih_bad" ]]; then
+  pass "kb_input_hit follows the runner grammar on all 13 rows"
+else
+  fail "kb_input_hit grammar rows ($_kih_rows/13):$_kih_bad"
+fi
+ASSERTED=$((ASSERTED + 1))
+# (m2) classifier absent: without affected-glob.sh every glob entry must match
+# (fail WIDE), never silently go dead.
+_got=0
+# shellcheck source=/dev/null
+( unset -f _affected_glob_split 2>/dev/null; source "$KIH"; kb_input_hit 'glob:zz/*.nope' "$LST" ) || _got=$?
+if [[ "$_got" == 0 ]]; then
+  pass "kb_input_hit matches every glob entry when the classifier is absent"
+else
+  fail "kb_input_hit with no classifier: rc=$_got (want 0, fail-wide)"
+fi
+ASSERTED=$((ASSERTED + 1))
+# (m3) (m) drives the EXTRACTED text, so a second definition later in the SUT
+# would win at runtime unseen. Exactly one definition, in either syntax.
+if [[ "$(grep -cE '^[[:space:]]*(function[[:space:]]+)?kb_input_hit[[:space:]]*(\(\))?[[:space:]]*[{(]' "$SUT")" -eq 1 ]]; then
+  pass "kb_input_hit is defined exactly once in the SUT"
+else
+  fail "kb_input_hit definition count != 1 — (m) would test a shadowed copy"
+fi
+ASSERTED=$((ASSERTED + 1))
+# (m4) DIFFERENTIAL against the runner itself, on every live KB_CONSUMERS_INPUTS
+# entry: the runner's own `_affected_add_declared_edge` mints the edges (live
+# tree, so its directory probes are real) and its own `_diff_edge_hit` matches
+# them, both EXTRACTED from scripts/test-all.sh, never restated. Each entry is
+# probed with synthesized hit and miss paths; any verdict split reds. A new
+# entry whose shape the lane reads differently fails here first.
+RUNNER="$REPO_ROOT/scripts/test-all.sh"
+DIFF_SRC="$TESTROOT/kih-diff.sh"
+{
+  printf '# shellcheck shell=bash\n'
+  awk '/^_affected_in_list\(\) \{/{f=1} f{print} f && /^_affected_add_edge\(\) \{/{g=1} g && /^\}/{exit}' "$RUNNER"
+  sed -n '/^_diff_edge_hit() {/,/^}/p' "$RUNNER"
+  cat "$KIH"
+  cat <<'DIFFBODY'
+_NL=$'\n'
+lst="$1"; shift
+bad=""; n=0
+for e in "$@"; do
+  case "$e" in
+    glob:*) p="${e#glob:}"; cands=("${p//\*/zz}" "${p//\*/a\/b}" "${p%%\**}zz-miss.none" "zz/${p//\*/zz}") ;;
+    */)     cands=("${e}x.sh" "${e%/}x/y.sh" "zz/${e}x.sh") ;;
+    *)      cands=("$e" "${e}.orig" "zz/$e" "${e%/*}/zz-miss.none") ;;
+  esac
+  _AC_EDGES=(); _AC_ESET=""
+  _affected_add_declared_edge "$e"
+  for c in "${cands[@]}"; do
+    printf '%s\n' "$c" > "$lst"
+    _diff_names="$c"; _DEH_SRC=$'\001'
+    r=1
+    for ed in "${_AC_EDGES[@]}"; do _diff_edge_hit "${ed#^}" && { r=0; break; }; done
+    l=0; kb_input_hit "$e" "$lst" || l=$?
+    n=$((n + 1))
+    [[ "$r" == "$l" ]] || bad+=" [$e <- $c runner=$r lane=$l]"
+  done
+done
+printf 'rows=%s\n' "$n"
+[[ -z "$bad" ]] || { printf 'split:%s\n' "$bad"; exit 1; }
+DIFFBODY
+} > "$DIFF_SRC"
+mapfile -t _live_inputs < <(sed -n '/^KB_CONSUMERS_INPUTS=(/,/^)/p' "$SUT" | grep -oE '"[^"]+"' | tr -d '"')
+_drc=0
+_dout="$(cd "$REPO_ROOT" && bash -c 'source scripts/lib/affected-glob.sh; source "$0" "$@"' \
+  "$DIFF_SRC" "$TESTROOT/kih-diff-list.txt" "${_live_inputs[@]}" 2>&1)" || _drc=$?
+_drows="$(sed -n 's/^rows=\([0-9][0-9]*\)$/\1/p' <<<"$_dout")"
+if [[ "$_drc" == 0 && ${#_live_inputs[@]} -ge 40 && "${_drows:-0}" -ge $(( ${#_live_inputs[@]} * 3 )) ]]; then
+  pass "kb_input_hit agrees with the runner's extracted mint+hit on ${_drows} live-input rows"
+else
+  fail "kb_input_hit vs runner differential (rc=$_drc inputs=${#_live_inputs[@]} rows=${_drows:-?}): $(tail -c 600 <<<"$_dout")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
 # --- Arm 5: dispatch vacuity ----------------------------------------------------
 printf '== arm 5: dispatch vacuity\n'
 new_fixture a5
@@ -657,6 +884,43 @@ else
   fail "branch-tier red: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
 fi
 ASSERTED=$((ASSERTED + 1))
+# (ii-b) a branch that touches only sourced fragments of the split sweep runs its driver, once (#13099).
+new_fixture a13frag
+mkdir -p "$F/tests/scripts/argv-bearer-sweep"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$F/tests/scripts/test-argv-bearer-sweep.sh"
+g "$F" add tests/scripts/test-argv-bearer-sweep.sh
+g "$F" commit -qm sweep-driver
+g "$F" push -q origin HEAD:main
+g "$F" fetch -q origin
+printf 'true\n' > "$F/tests/scripts/argv-bearer-sweep/01-a.sh"
+printf 'true\n' > "$F/tests/scripts/argv-bearer-sweep/02-b.sh"
+g "$F" add tests/scripts/argv-bearer-sweep/01-a.sh tests/scripts/argv-bearer-sweep/02-b.sh
+g "$F" commit -qm sweep-fragments
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] && [[ "$(grep -c 'member=test-argv-bearer-sweep tier=branch verdict=PASS' "$LANE_OUT")" == 1 ]]; then
+  pass "a fragment-only branch runs the split suite's driver once"
+else
+  fail "fragment-only branch: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# (ii-c) a knowledge-base read added in such a fragment fires the conditional member, as it did in the driver.
+printf 'cat knowledge-base/x.md\n' >> "$F/tests/scripts/argv-bearer-sweep/01-a.sh"
+g "$F" commit -qam fragment-kb-read
+stub "$FD/cond.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-cond|conditional|bash $FD/cond.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] && has 'kb-reading-suite:tests/scripts/argv-bearer-sweep/01-a.sh'; then
+  pass "a knowledge-base read added in a fragment fires the conditional tier"
+else
+  fail "fragment kb read: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
 # (iii) the runner and lib files are NOT suites: a branch touching
 # scripts/test-all.sh or a lib-side test-*.sh must not see either dispatched as
 # a branch member (the dogfood caught test-all's rc=4 refusal reading as RED).
@@ -863,6 +1127,7 @@ cat > "$EXPECTED" <<'EOF'
 lint-trap-tempfile-ownership|fast|python3 scripts/lint-trap-tempfile-ownership.py --check-highwater|ci:.github/workflows/ci.yml
 lint-supabase-deprecated-endpoints|fast|bash scripts/lint-supabase-deprecated-endpoints.sh --check-highwater|ci:.github/workflows/ci.yml
 lint-diagnosis-claims|fast|bash scripts/lint-diagnosis-claims.test.sh|suite:scripts/lint-diagnosis-claims
+lint-cve-safe-status-live|fast|python3 -I scripts/lint-cve-safe-status.py|suite:scripts/lint-cve-safe-status-live
 alarm-issue-filing-guard|fast|bash scripts/alarm-issue-filing-guard.test.sh|suite:scripts/alarm-issue-filing-guard
 lint-workflow-step-env-refs|fast|python3 scripts/lint-workflow-step-env-refs.py|suite:scripts/lint-workflow-step-env-refs-live
 plugin-root-anchor-debt|fast|bash scripts/plugin-root-anchor-debt.sh|probe:scripts/plugin-root-anchor-debt.sh
@@ -871,6 +1136,8 @@ fixture-dir-operand-assert|fast|bash plugins/soleur/test/fixture-dir-operand-ass
 fixture-cd-containment|fast|bash plugins/soleur/test/fixture-cd-containment.test.sh|glob:plugins/soleur/test/
 skill-body-budget|fast|python3 scripts/lint-skill-body-budget.py --base __BASE__|ci:.github/workflows/ci.yml
 rule-bodies|fast|python3 scripts/lint-rule-bodies.py --check --base __BASE__|ci:.github/workflows/ci.yml
+test-all-corpus-weight-budget|fast|bash scripts/test-all-corpus-weight-budget.test.sh|suite:scripts/test-all-corpus-weight-budget
+context-sanitize|fast|bash .claude/hooks/lib/context-sanitize.test.sh|glob:.claude/hooks/lib/
 test-affected-kb-consumers|conditional|bash scripts/test-affected-kb-consumers.test.sh|suite:scripts/test-affected-kb-consumers
 EOF
 
@@ -1057,12 +1324,341 @@ else
 fi
 ASSERTED=$((ASSERTED + 1))
 
+# --- Arm 23: changed-path readers are NUL-delimited, rename-free, submodule-honest -
+printf '== arm 23: changed-path reader hazards\n'
+CONSUMER_REL=".github/workflows/ci.yml"
+seed_consumer() {
+  # seed_consumer — on main, add a ci.yml (a KB_CONSUMERS_INPUTS entry) with
+  # enough body to survive rename detection; push; put feat-x on top.
+  assert_fixture_dir "$F"
+  g "$F" checkout -q main
+  mkdir -p "$F/.github/workflows"
+  printf 'name: ci\non: push\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: echo one\n      - run: echo two\n' \
+    > "$F/$CONSUMER_REL"
+  g "$F" add "$CONSUMER_REL"
+  g "$F" commit -qm add-consumer
+  g "$F" push -q origin main
+  g "$F" fetch -q origin
+  g "$F" checkout -q feat-x
+  g "$F" rebase -q main
+}
+
+# (a) the BRANCH renames a declared input away: the old path must still be read
+# as touched (rename detection would show only the destination).
+new_fixture a23a
+assert_fixture_dir "$F"
+seed_consumer
+mkdir -p "$F/.github/workflows-old"
+g "$F" mv "$CONSUMER_REL" .github/workflows-old/ci-renamed.yml
+g "$F" commit -qm rename-consumer-away
+stub "$FD/kbc.sh" 'exit 1'
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+test-affected-kb-consumers|conditional|bash $FD/kbc.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 1 ]] && has 'member=test-affected-kb-consumers' && has 'verdict=RED'; then
+  pass "branch-side rename-away from a declared input fires the conditional tier"
+else
+  fail "arm 23a: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# (b) the MERGE DELTA (main) renames a declared input away after the fork.
+new_fixture a23b
+assert_fixture_dir "$F"
+seed_consumer
+g "$F" checkout -q main
+g "$F" mv "$CONSUMER_REL" .github/workflows/ci-renamed.yml
+g "$F" commit -qm main-renames-consumer
+g "$F" push -q origin main
+g "$F" fetch -q origin
+g "$F" checkout -q feat-x
+stub "$FD/kbc.sh" 'exit 1'
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+test-affected-kb-consumers|conditional|bash $FD/kbc.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 1 ]] && has 'member=test-affected-kb-consumers' && has 'verdict=RED'; then
+  pass "main-side rename-away from a declared input fires the conditional tier"
+else
+  fail "arm 23b: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# (c) a branch-touched suite whose NAME carries a tab (git C-quotes it, so the
+# basename suite test never matched) and that gains a knowledge-base/ read.
+new_fixture a23c
+assert_fixture_dir "$F"
+mkdir -p "$F/scripts"
+TABNAME="$(printf 'scripts/tab\tname.test.sh')"
+printf '#!/usr/bin/env bash\n# reads knowledge-base/ paths\necho kb\n' > "$F/$TABNAME"
+g "$F" add -- "$TABNAME"
+g "$F" commit -qm tab-named-kb-suite
+stub "$FD/kbc.sh" 'exit 1'
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+test-affected-kb-consumers|conditional|bash $FD/kbc.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 1 ]] && has 'member=test-affected-kb-consumers' && has 'kb-reading-suite:'; then
+  pass "a tab-named kb-reading suite is selected (raw bytes, not the C-quoted name)"
+else
+  fail "arm 23c: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# (d) a branch whose ONLY change is a gitlink, under a .gitmodules ignore=all,
+# is not an empty diff: the early PASS must not swallow it.
+new_fixture a23d
+assert_fixture_dir "$F"
+g "$F" checkout -q main
+printf '[submodule "sub"]\n\tpath = sub\n\turl = ./nowhere\n\tignore = all\n' > "$F/.gitmodules"
+g "$F" add .gitmodules
+g "$F" commit -qm gitmodules-ignore-all
+g "$F" push -q origin main
+g "$F" fetch -q origin
+g "$F" checkout -q feat-x
+g "$F" reset -q --hard main
+g "$F" update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,sub
+g "$F" commit -qm gitlink-only
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] && has 'member=stub-pass' && ! has 'no-diff'; then
+  pass "a gitlink-only branch does not take the no-diff early PASS"
+else
+  fail "arm 23d: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# (e) a baseline renamed inside scripts/*.baseline.txt on main is a new
+# baseline in the delta (rename detection would report R, not A).
+new_fixture a23e
+assert_fixture_dir "$F"
+g "$F" checkout -q main
+mkdir -p "$F/scripts"
+printf 'one\ntwo\nthree\nfour\nfive\nsix\nseven\neight\n' > "$F/scripts/old.baseline.txt"
+g "$F" add scripts/old.baseline.txt
+g "$F" commit -qm add-baseline
+g "$F" push -q origin main
+g "$F" fetch -q origin
+g "$F" checkout -q feat-x
+g "$F" rebase -q main
+g "$F" checkout -q main
+g "$F" mv scripts/old.baseline.txt scripts/renamed.baseline.txt
+g "$F" commit -qm rename-baseline
+g "$F" push -q origin main
+g "$F" fetch -q origin
+g "$F" checkout -q feat-x
+stub "$FD/kbc.sh" 'exit 1'
+stub "$FD/pass.sh" 'exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+test-affected-kb-consumers|conditional|bash $FD/kbc.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 1 ]] && has 'member=test-affected-kb-consumers'; then
+  pass "a baseline renamed within scripts/ on main fires as a new baseline"
+else
+  fail "arm 23e: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# --- Arm 24: scripts/hooks/pre-push emptiness diff is submodule-honest -----------
+printf '== arm 24: pre-push hook emptiness diff\n'
+HOOK_SUT="$SCRIPT_DIR/hooks/pre-push"
+# hook_run <repo> — run the real hook with cwd=<repo>; the lane and the battery
+# it delegates to are stubs that leave a marker, so "the lane ran" is observable.
+hook_run() {
+  local repo="$1"
+  assert_fixture_dir "$repo"
+  mkdir -p "$repo/scripts"
+  printf '#!/usr/bin/env bash\ntouch "%s/lane-ran"\n' "$repo" > "$repo/scripts/pre-push-ratchet-lane.sh"
+  printf '#!/usr/bin/env bash\nexit 0\n' > "$repo/scripts/test-all.sh"
+  rm -f "$repo/lane-ran"
+  HOOK_RC=0
+  ( cd "$repo" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE bash "$HOOK_SUT" ) \
+    >"$repo/hook.out" 2>&1 || HOOK_RC=$?
+}
+
+# (a) control: a branch that carries a plain file change reaches the lane.
+new_fixture a24a
+assert_fixture_dir "$F"
+hook_run "$F"
+if [[ $HOOK_RC -eq 0 && -f "$F/lane-ran" ]]; then
+  pass "pre-push hook: a branch with a plain change reaches the lane"
+else
+  fail "arm 24a: rc=$HOOK_RC; out: $(tail -5 "$F/hook.out")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# (b) control: a truly empty branch exits before the lane.
+new_fixture a24b
+assert_fixture_dir "$F"
+g "$F" checkout -q main
+hook_run "$F"
+if [[ $HOOK_RC -eq 0 && ! -f "$F/lane-ran" ]]; then
+  pass "pre-push hook: an empty branch skips the lane"
+else
+  fail "arm 24b: rc=$HOOK_RC; out: $(tail -5 "$F/hook.out")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# (c) a branch whose ONLY change is a gitlink under .gitmodules ignore=all is
+# not empty: the hook must not skip the lane.
+new_fixture a24c
+assert_fixture_dir "$F"
+g "$F" checkout -q main
+printf '[submodule "sub"]\n\tpath = sub\n\turl = ./nowhere\n\tignore = all\n' > "$F/.gitmodules"
+g "$F" add .gitmodules
+g "$F" commit -qm gitmodules-ignore-all
+g "$F" push -q origin main
+g "$F" fetch -q origin
+g "$F" checkout -q feat-x
+g "$F" reset -q --hard main
+g "$F" update-index --add --cacheinfo 160000,1111111111111111111111111111111111111111,sub
+g "$F" commit -qm gitlink-only
+hook_run "$F"
+if [[ $HOOK_RC -eq 0 && -f "$F/lane-ran" ]]; then
+  pass "pre-push hook: a gitlink-only branch reaches the lane"
+else
+  fail "arm 24c: rc=$HOOK_RC; out: $(tail -5 "$F/hook.out")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# --- Arm 25: the corpus-weight and context-sanitize members go red on their defect --
+printf '== arm 25: corpus-weight and context-sanitize members go red on their defect\n'
+# A throwaway repo seeded from a SCOPED `git archive HEAD` and committed (corpus-weight's infra
+# enumerate resolves HEAD and exits 2 without a commit). No `git worktree add`, so nothing outlives the
+# TESTROOT trap. Every git call in the seed, and each member run, goes through the shared builder
+# (git_fixture_env: prefix sweep, discovery ceiling, pinned identity, commit.gpgsign=false). Both
+# members find their root from their own script path, so a run from the seed checks the seeded tree.
+# Each argv is read from the SHIPPED member table (Arm 16's extraction) by name, never restated here.
+# The pathspec list is the seed's width: if the control row fails, widen it, never drop the row.
+# The seed is COMMITTED HEAD, not the working tree: a local run with uncommitted member edits
+# checks the committed copy, and an unweighted suite already on main reds the control row too.
+A25="$TESTROOT/a25"; SEED="$A25/repo"; FENV="$REPO_ROOT/plugins/soleur/test/lib/git-fixture-env.sh"
+assert_fixture_dir "$A25"
+assert_fixture_dir "$SEED"
+mkdir -p "$SEED"
+SEED_RC=0
+git -C "$REPO_ROOT" archive -o "$A25/seed.tar" HEAD -- scripts plugins/soleur .claude \
+  apps/web-platform/infra apps/web-platform/scripts apps/cla-evidence >"$A25/seed.log" 2>&1 || SEED_RC=$?
+if [[ $SEED_RC -eq 0 ]]; then
+  tar -xf "$A25/seed.tar" -C "$SEED" >>"$A25/seed.log" 2>&1 || SEED_RC=$?
+  rm -f "$A25/seed.tar"
+fi
+if [[ $SEED_RC -eq 0 ]]; then
+  ( source "$FENV" && git_fixture_env "$SEED" || exit 9
+    cd "$SEED" || exit 9
+    git init -q -b main . && git add -A -f && git commit -qm seed \
+      && git ls-files | grep -c . > "$A25/seed.count" ) >>"$A25/seed.log" 2>&1 || SEED_RC=$?
+fi
+if [[ $SEED_RC -eq 0 && -f "$SEED/scripts/test-all-corpus-weight-budget.test.sh" \
+      && -f "$SEED/.claude/hooks/lib/context-sanitize.test.sh" ]]; then
+  pass "seed: scoped archive of HEAD extracted and committed ($(cat "$A25/seed.count") files)"
+else
+  fail "seed: rc=$SEED_RC; $(tail -5 "$A25/seed.log")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+CW_ARGV="$(awk -F'|' '$1 == "test-all-corpus-weight-budget" { print $3; exit }' "$LANE_TABLE")"
+CS_ARGV="$(awk -F'|' '$1 == "context-sanitize" { print $3; exit }' "$LANE_TABLE")"
+for _pair in "test-all-corpus-weight-budget|$CW_ARGV" "context-sanitize|$CS_ARGV"; do
+  if [[ -n "${_pair#*|}" ]]; then
+    pass "arm 25: [${_pair%%|*}] argv read from the shipped member table (${_pair#*|})"
+  else
+    fail "arm 25: [${_pair%%|*}] has no row in the shipped member table"
+  fi
+  ASSERTED=$((ASSERTED + 1))
+done
+
+# a25_run <argv> <out>: run one member (argv word-split from the shipped row) from the seed's
+# root; sets A25_RC. Harness codes, never a member verdict: 8 = no argv, 9 = the fixture env or
+# the cd into the seed failed. The RED rows exclude both, so a broken harness cannot pass as red.
+a25_run() {
+  A25_RC=0
+  ( source "$FENV" && git_fixture_env "$SEED" || exit 9
+    cd "$SEED" || exit 9
+    read -ra _argv <<<"$1"; (( ${#_argv[@]} > 0 )) || exit 8
+    "${_argv[@]}" ) >"$2" 2>&1 || A25_RC=$?
+}
+a25_run "$CW_ARGV" "$A25/cw-control.out"
+if [[ $A25_RC -eq 0 ]]; then
+  pass "arm 25 control: corpus-weight passes on the clean seed"
+else
+  fail "arm 25 control: corpus-weight rc=$A25_RC on the clean seed (seed too narrow?); $(tail -5 "$A25/cw-control.out")"
+fi
+ASSERTED=$((ASSERTED + 1))
+a25_run "$CS_ARGV" "$A25/cs-control.out"
+if [[ $A25_RC -eq 0 ]]; then
+  pass "arm 25 control: context-sanitize passes on the clean seed"
+else
+  fail "arm 25 control: context-sanitize rc=$A25_RC on the clean seed; $(tail -5 "$A25/cs-control.out")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# Defect class 1: a registered suite with no committed weight row.
+CW_PROBE="$SEED/plugins/soleur/test/zz-lane-probe-unweighted.test.sh"
+assert_fixture_dir "$CW_PROBE"
+printf '#!/usr/bin/env bash\nexit 0\n' > "$CW_PROBE" 2>/dev/null || true
+A25_LOG="$A25/seed.log"
+assert_fixture_dir "$A25_LOG"
+A25_RC=0
+( source "$FENV" && git_fixture_env "$SEED" || exit 9
+  cd "$SEED" || exit 9
+  git add plugins/soleur/test/zz-lane-probe-unweighted.test.sh && git commit -qm probe-unweighted \
+    && git ls-files --error-unmatch plugins/soleur/test/zz-lane-probe-unweighted.test.sh ) \
+  >>"$A25_LOG" 2>&1 || A25_RC=$?
+if [[ $A25_RC -eq 0 && -f "$CW_PROBE" ]]; then
+  pass "arm 25 (precondition) the unweighted probe suite exists and is committed"
+else
+  fail "arm 25 (precondition) unweighted probe not committed: rc=$A25_RC; $(tail -3 "$A25/seed.log")"
+fi
+ASSERTED=$((ASSERTED + 1))
+a25_run "$CW_ARGV" "$A25/cw-red.out"
+if [[ $A25_RC -ne 0 && $A25_RC -ne 8 && $A25_RC -ne 9 ]] && grep -qF 'zz-lane-probe-unweighted' "$A25/cw-red.out"; then
+  pass "arm 25: corpus-weight goes red on an unweighted registration and names it"
+else
+  fail "arm 25: corpus-weight rc=$A25_RC on an unweighted registration (expected non-zero naming the probe); $(tail -5 "$A25/cw-red.out")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# Defect class 2: an undispositioned NUL-strip site. Not *.test.sh: the sentinel skips those.
+CS_PROBE="$SEED/plugins/soleur/scripts/zz-lane-probe-strip.sh"
+assert_fixture_dir "$CS_PROBE"
+{ cat > "$CS_PROBE"; } 2>/dev/null <<'PROBE' || true
+#!/usr/bin/env bash
+printf 'x' | tr -d '\0'
+PROBE
+if [[ -f "$CS_PROBE" ]] && grep -qF "tr -d '\\0'" "$CS_PROBE"; then
+  pass "arm 25 (precondition) the strip-site probe exists and carries the raw strip"
+else
+  fail "arm 25 (precondition) strip-site probe missing or empty"
+fi
+ASSERTED=$((ASSERTED + 1))
+a25_run "$CS_ARGV" "$A25/cs-red.out"
+if [[ $A25_RC -ne 0 && $A25_RC -ne 8 && $A25_RC -ne 9 ]] \
+   && grep -qF 'undispositioned strip site: plugins/soleur/scripts/zz-lane-probe-strip.sh' "$A25/cs-red.out"; then
+  pass "arm 25: context-sanitize goes red on an undispositioned strip site and names it"
+else
+  fail "arm 25: context-sanitize rc=$A25_RC on an undispositioned strip site (expected non-zero naming it); $(tail -5 "$A25/cs-red.out")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
 printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
 # counts ASSERTED (call-site increments), not pass/fail, so a verdict-helper
 # mutation cannot satisfy it.
-MIN_ASSERTED=73
+MIN_ASSERTED=114
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2

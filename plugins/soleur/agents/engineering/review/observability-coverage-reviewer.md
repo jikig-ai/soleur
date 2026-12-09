@@ -26,7 +26,7 @@ You verify that every new surface is debuggable from a keyboard without SSH or `
 
 ### Step 1: Diff inventory
 
-Run `git diff origin/main...HEAD --name-only` and partition into:
+Run `bash "${CLAUDE_PLUGIN_ROOT}/scripts/changed-paths.sh" origin/main...HEAD` and partition its list into (non-zero exit = inventory unknown: treat every category below as in scope, never as an empty diff):
 
 - **Inngest functions**: any file under `apps/web-platform/server/inngest/functions/cron-*.ts` or `*-on-*.ts`
 - **Server routes / handlers**: `app/api/**/route.ts`, `server/**/*.ts`
@@ -42,9 +42,9 @@ Run `git diff origin/main...HEAD --name-only` and partition into:
   the file lives, so a `plugins/` producer needs BOTH answers: what reaches the
   operator on the CLI, and whether the hosted path is covered by layers 1–6.
 
-### Step 1.5: Pull live signal yourself (you can read Better Stack + Sentry)
+### Step 1.5: Use live signal from the brief (Better Stack + Sentry)
 
-You are not limited to reasoning about the producer side. When a diff's failure mode or a plan's claim is checkable against **live** production telemetry, read it yourself inline (no SSH, `hr-no-dashboard-eyeball-pull-data-yourself`):
+You are not limited to reasoning about the producer side. When a diff's failure mode or a plan's claim is checkable against **live** production telemetry, use the query output your spawn prompt carries (no SSH, `hr-no-dashboard-eyeball-pull-data-yourself`). A review seat runs without Doppler or GitHub logins and the review-seat guard (ADR-339) denies `doppler`, so do not run these yourself: name the exact command below in your report for the orchestrator to run, and when the brief does not carry its output write "live signal: not provided" rather than retrying. The read paths:
 
 - **Better Stack logs** (host/app pino over a time window): `doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1h --grep <symptom>` (runbook `knowledge-base/engineering/operations/runbooks/betterstack-log-query.md`).
 - **Sentry issue/event by id**: `doppler run -p soleur -c prd -- scripts/sentry-issue.sh <id>` / `--latest-event <id>` (runbook `knowledge-base/engineering/operations/runbooks/sentry-issue-read.md`).
@@ -82,6 +82,8 @@ For each server-side **or layer-7 `plugins/`** `.ts` file added or modified, gre
 Any other shape = **P1 finding**.
 
 **Tag-filtered alerts need the message path.** When a `sentry_alert` filters on the `feature`/`op` tags of a `reportSilentFallback` event, that call must pass `err = null`. With an `Error`, the pino mirror captures it first and the tagged capture is deduplicated away, so the rule never matches (#8629). For any "X pages" claim in the diff, also check that the rule exists and routes to a person. **Why:** #8505: a probe documented as paging emitted untagged events to a monitor that routes to no one.
+
+**A static message belongs to exactly one `op`.** Sentry groups message events by message text; level and tags do not split a group. When a paged op and an unpaged op (a decorative warn) share a message literal, the unpaged one can create the group first and the paged op's later events join a group whose first event does not match the rule's `op in (...)` filter, so the page stays dark until someone resolves the group. Grep the diff's mirror calls for any message literal that appears under two ops, and require the op-contract test to assert it. **Why:** #11115: a card's warn and the page's paged fault shared two strings; an op-set comparison could not see it.
 
 ### Step 4: Inngest-middleware-coverage check
 

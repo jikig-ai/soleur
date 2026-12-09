@@ -96,6 +96,42 @@ _COMMON_ENV = {
     "CRON_WORKSPACE_ROOT": {"/workspaces"},
     "SOLEUR_HOST_ID": {"$HOST_ID"},
 }
+# The session relay (server/session-proxy.ts, #12167 PR-E). The app container runs on the default docker bridge, where the HOST's
+# 10.0.1.x does not exist (listen EADDRNOTAVAIL), so the relay binds 0.0.0.0 INSIDE the container and the PROD start publishes the
+# port on the host's private IP: `-p "${RELAY_PUBLISH_BIND:-127.0.0.1}:8443:8443"` (an empty RELAY_PUBLISH_BIND is a loopback publish: unreachable by
+# peers, fail-closed, and the argv stays unconditional); ci-deploy.sh sets RELAY_PUBLISH_BIND to the host's private IP only when the
+# net.ipv4.ip_nonlocal_bind sysctl is 1 (the reboot race: the NIC address can be late), else leaves it empty. The literal 0.0.0.0 is only safe because of that publish address, which is
+# why the gate pins the publish, the literal bind and the port together. The canary publishes no 8443 and carries a literal EMPTY
+# bind (the app reports no_bind; no blue/green collision). The first-boot tuple has neither (unchanged).
+RELAY_PORT = "8443"
+RELAY_PUBLISH = "${RELAY_PUBLISH_BIND:-127.0.0.1}:%s:%s" % (RELAY_PORT, RELAY_PORT)
+RELAY_PROD_ENV = {"SOLEUR_PROXY_BIND": {"0.0.0.0"}, "SOLEUR_PROXY_PORT": {RELAY_PORT}}
+RELAY_CANARY_ENV = {"SOLEUR_PROXY_BIND": {""}}
+# The exec-forward receiver (#9137, CTO T2): a sibling pinned-TLS listener the prod container serves on 8445 so an
+# Inngest step call landing on a non-exec web host can be forwarded to the exec host over the private net. It is
+# published exactly like :8443 (-p "${RELAY_PUBLISH_BIND:-127.0.0.1}:8445:8445" — an empty RELAY_PUBLISH_BIND is a
+# loopback publish: the peer cannot reach it and forwarding fails closed, the accepted T3 dependency). Exec-host
+# identification travels as an env, not a bind: the prod container gets SOLEUR_HOST_PRIVATE_IP=$PROXY_BIND (the
+# RESOLVED host address — the container cannot see the host's 10.0.1.x NIC itself) which the app compares to the
+# drift-guarded 10.0.1.10 pin; equal -> execute, different -> forward, unset/empty -> refuse (never a local
+# fallback). The canary carries a literal EMPTY value (it serves no step traffic, so a pinned call refuses) and
+# publishes no 8445. The first-boot tuple carries the same identity env resolved at template time (${private_ip},
+# the Terraform-rendered var.web_hosts private_ip — cloud-init's `soleur-wait-nic ${private_ip}` gate precedes the
+# docker run), so a fresh host self-identifies before its first deploy; it publishes no 8445 (same as it publishes
+# no 8443: the exec-forward listener never needs to be reached before the first ci-deploy re-asserts the tuple).
+EXEC_FORWARD_PORT = "8445"
+EXEC_FORWARD_PUBLISH = "${RELAY_PUBLISH_BIND:-127.0.0.1}:%s:%s" % (EXEC_FORWARD_PORT, EXEC_FORWARD_PORT)
+# #12910: the lease placement key (the var.web_hosts key ci-deploy.sh resolves from the metadata hostname) travels the same
+# way: $HOST_KEY on prod, a literal EMPTY on the canary (T10: the canary must never place a lease under the prod key). The
+# first-boot tuple carries a literal EMPTY SOLEUR_HOST_KEY too (#12910 round-2 CTO ruling Q3: it is the one start that
+# would otherwise read a Doppler --env-file key, which the T3a sticky check would then pin), never the templated
+# ${web_host_key} (a terraform-vs-metadata mismatch would abort every deploy key_change), and no SOLEUR_HOST_ID
+# (_COMMON_ENV is not on it), so in production that container's resolveHostId() THROWS at the first lease (boot line
+# `host_identity source=unresolved`, an expected state) until the first ci-deploy re-asserts the tuple. The missing
+# SOLEUR_HOST_ID is pre-existing since #5818; tracked as #12981.
+IDENTITY_PROD_ENV = {"SOLEUR_HOST_PRIVATE_IP": {"$PROXY_BIND"}, "SOLEUR_HOST_KEY": {"$HOST_KEY"}}
+IDENTITY_CANARY_ENV = {"SOLEUR_HOST_PRIVATE_IP": {""}, "SOLEUR_HOST_KEY": {""}}
+IDENTITY_FIRST_BOOT_ENV = {"SOLEUR_HOST_PRIVATE_IP": {"${private_ip}"}, "SOLEUR_HOST_KEY": {""}}
 _VOLS = {"/mnt/data/workspaces:/workspaces", "/mnt/data/plugins/soleur:/app/shared/plugins/soleur:ro", INNGEST_CA_VOL}
 # Scalar options a start must CARRY (MISSING_DECLARED); their allowed VALUES are checked separately. The memory cap and
 # --init are required on the two deploy starts only: ADR-062 scopes them to ci-deploy.sh's two blocks, and the
@@ -105,38 +141,90 @@ _SCALARS_APP = _SCALARS | {"--init", "--memory", "--memory-swap"}
 # The host session-token dir (server.tf: 1001:1001, 0711). Prod and first-boot mount it and set SOLEUR_EGRESS_REAPER;
 # the canary's argv neither mounts it nor reaps (ADR-278 canary isolation: its /proc cannot see prod forwarders).
 _EGRESS_TOKENS_VOL = "/var/lib/soleur/egress-tokens:/var/lib/soleur/egress-tokens"
+# Disjoint sibling per-generation LUKS worktrees & .claude binds (#13365, R-PR3-CLAUDE-MOUNT).
+_CANARY_WORKTREE_VOLS = {
+    "${CANARY_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees",
+    "${CANARY_WORKTREE_DIR}/claude:/home/soleur/.claude",
+}
+_PROD_WORKTREE_VOLS = {
+    "${PROD_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees",
+    "${PROD_WORKTREE_DIR}/claude:/home/soleur/.claude",
+}
+_FIRST_BOOT_WORKTREE_VOLS = {
+    "/mnt/data/worktrees/first-boot/worktrees:/var/lib/soleur/worktrees",
+    "/mnt/data/worktrees/first-boot/claude:/home/soleur/.claude",
+}
 
 # tuple name -> declared spec. `file` is the basename of the file the tuple lives in.
 TUPLES = {
     "canary": {
         "file": "ci-deploy.sh", "name": "soleur-web-platform-canary", "restart": {"no"},
         "mem_exprs": {"$CANARY_MEMORY_CAP"}, "env_files": {"$ENV_FILE"}, "images": {"$VERIFIED_REF"},
-        "env": dict(_COMMON_ENV, NODE_OPTIONS={"$CANARY_NODE_OPTIONS"}),
-        "volumes": set(_VOLS), "ports": {"0.0.0.0:3001:3000"}, "scalars": _SCALARS_APP,
+        "env": dict(_COMMON_ENV, NODE_OPTIONS={"$CANARY_NODE_OPTIONS"}, **RELAY_CANARY_ENV, **IDENTITY_CANARY_ENV),
+        "volumes": _VOLS | _CANARY_WORKTREE_VOLS, "ports": {"0.0.0.0:3001:3000"}, "scalars": _SCALARS_APP,
     },
     "prod": {
         "file": "ci-deploy.sh", "name": "soleur-web-platform", "restart": {"unless-stopped"},
         "mem_exprs": {"$PROD_MEMORY_CAP"}, "env_files": {"$ENV_FILE"}, "images": {"$VERIFIED_REF"},
-        "env": dict(_COMMON_ENV, NODE_OPTIONS={"$PROD_NODE_OPTIONS"}, SOLEUR_EGRESS_REAPER={"1"}),
-        "volumes": _VOLS | {_EGRESS_TOKENS_VOL}, "ports": {"0.0.0.0:80:3000", "0.0.0.0:3000:3000"}, "scalars": _SCALARS_APP,
+        "env": dict(_COMMON_ENV, NODE_OPTIONS={"$PROD_NODE_OPTIONS"}, SOLEUR_EGRESS_REAPER={"1"}, **RELAY_PROD_ENV, **IDENTITY_PROD_ENV),
+        "volumes": _VOLS | {_EGRESS_TOKENS_VOL} | _PROD_WORKTREE_VOLS,
+        "ports": {"0.0.0.0:80:3000", "0.0.0.0:3000:3000", "0.0.0.0:443:3443", RELAY_PUBLISH, EXEC_FORWARD_PUBLISH}, "scalars": _SCALARS_APP,
     },
     "first-boot": {
         "file": "cloud-init.yml", "name": "soleur-web-platform", "restart": {"unless-stopped"},
         "mem_exprs": set(), "env_files": {"$TMPENV"}, "images": {"$(cat /run/soleur-image-ref)"},
-        "env": {"INNGEST_BASE_URL": {INNGEST_HTTP_LITERAL}, "NODE_EXTRA_CA_CERTS": {INNGEST_CA_PATH}, "SOLEUR_EGRESS_REAPER": {"1"}},
-        "volumes": _VOLS | {_EGRESS_TOKENS_VOL},
-        "ports": {"0.0.0.0:80:3000", "0.0.0.0:3000:3000"}, "scalars": _SCALARS,
+        "env": {"INNGEST_BASE_URL": {INNGEST_HTTP_LITERAL}, "NODE_EXTRA_CA_CERTS": {INNGEST_CA_PATH}, "SOLEUR_EGRESS_REAPER": {"1"}, **IDENTITY_FIRST_BOOT_ENV},
+        "volumes": _VOLS | {_EGRESS_TOKENS_VOL} | _FIRST_BOOT_WORKTREE_VOLS,
+        "ports": {"0.0.0.0:80:3000", "0.0.0.0:3000:3000", "0.0.0.0:443:3443"}, "scalars": _SCALARS,
     },
 }
 TUPLE_ORDER = ("canary", "prod", "first-boot")
 
 # Sites that are allowed to exist next to the app tuples. Matched on (file, verb, name or image expression).
 EXEMPT_RUN = {("ci-deploy.sh", "image", "$COSIGN_IMAGE")}      # the cosign verify `docker run --rm`
-# Name-keyed exempt runs: (file, --name). The #8743 plugin-mount seed is one
-# `docker run --rm --name soleur-plugin-seed -u 0 --entrypoint /bin/sh
-# -v $PLUGIN_MOUNT_DIR:/plugin-mount -e SEED_TAG=$TAG $VERIFIED_REF -c <script>`
-# — a container-side root seed, not an app tuple.
-EXEMPT_RUN_NAMED = {("ci-deploy.sh", "soleur-plugin-seed")}
+# Name-keyed exempt runs: (file, --name). Container-side root helpers (not app tuples), parsed closed-world
+# against EXEMPT_RUN_NAMED_SPECS below:
+#   - soleur-plugin-seed (#8743): plugin-mount seed
+#   - soleur-worktrees-prep (#13365): per-generation LUKS worktrees/transcripts dir create + chown 1001:1001
+#   - soleur-worktrees-reap (#13365): idempotent reaping of stale worktree generation dirs
+EXEMPT_RUN_NAMED_SPECS = {
+    ("ci-deploy.sh", "soleur-plugin-seed"): {
+        "flags": {"--rm"},
+        "value_opts": {
+            "--name": {"soleur-plugin-seed"},
+            "-u": {"0"},
+            "--entrypoint": {"/bin/sh"},
+            "-v": {"$PLUGIN_MOUNT_DIR:/plugin-mount"},
+            "-e": {"SEED_TAG=$TAG"},
+        },
+        "image": "$VERIFIED_REF",
+    },
+    ("ci-deploy.sh", "soleur-worktrees-prep"): {
+        "flags": {"--rm"},
+        "value_opts": {
+            "--name": {"soleur-worktrees-prep"},
+            "--network": {"none"},
+            "-u": {"0"},
+            "--entrypoint": {"/bin/sh"},
+            "-v": {"$WORKTREE_HOST_ROOT:/worktrees-root"},
+            "-e": {"WORKTREE_GEN=$gen"},
+        },
+        "image": "$VERIFIED_REF",
+    },
+    ("ci-deploy.sh", "soleur-worktrees-reap"): {
+        "flags": {"--rm"},
+        "value_opts": {
+            "--name": {"soleur-worktrees-reap"},
+            "--network": {"none"},
+            "-u": {"0"},
+            "--entrypoint": {"/bin/sh"},
+            "-v": {"$WORKTREE_HOST_ROOT:/worktrees-root"},
+            "-e": {"REAP_MODE=$mode", "TARGET_GEN=$target_gen"},
+        },
+        "image": "$VERIFIED_REF",
+    },
+}
+EXEMPT_RUN_NAMED = set(EXEMPT_RUN_NAMED_SPECS)
 EXEMPT_CREATE = {
     ("ci-deploy.sh", "$INNGEST_EXTRACT_CONTAINER"),
     ("cloud-init.yml", "soleur-hostscript-seed"),
@@ -172,17 +260,6 @@ COSIGN_VALUE_OPTS = {
     "-v": {"$GHCR_DOCKER_CONFIG:$cosign_cfg_dir/config.json:ro", "$COSIGN_TRUSTED_ROOT_HOST:/etc/cosign/trusted_root.json:ro"},
 }
 COSIGN_IMAGE = "$COSIGN_IMAGE"
-# The #8743 seed run's closed-world option set (image: $VERIFIED_REF, then
-# `-c <one script token>` and nothing else).
-SEED_RUN_FLAGS = {"--rm"}
-SEED_RUN_VALUE_OPTS = {
-    "--name": {"soleur-plugin-seed"},
-    "-u": {"0"},
-    "--entrypoint": {"/bin/sh"},
-    "-v": {"$PLUGIN_MOUNT_DIR:/plugin-mount"},
-    "-e": {"SEED_TAG=$TAG"},
-}
-SEED_RUN_IMAGE = "$VERIFIED_REF"
 # `case x in a) …`, `a|b) …` and the parenthesised `(a) …` label forms all put a command in command position.
 CASE_LABEL_RE = re.compile(r"^\(?[^()\s]*\)$")
 TIMEOUT_ARG_RE = re.compile(r"^(?:\d+[smhd]?|-{1,2}[\w-]+(?:=\S*)?)$")
@@ -796,12 +873,15 @@ def scan(root):
     unreadable = []
     node_viols = []
     covered = {}      # file -> set of line numbers owned by an accepted app tuple or already reported
+    named_exempt_counts = {k: 0 for k in EXEMPT_RUN_NAMED_SPECS}
+    readable_main = set()
 
     for fname in MAIN_FILES:
         text, why = read_text(os.path.join(infra, fname))
         if text is None:
             unreadable.append((fname, why))
             continue
+        readable_main.add(fname)
         lines, unterminated, ambiguous = logical_lines(text)
         for ln in ambiguous:
             scan_viols.append("FAIL UNPARSEABLE_OPTION: a heredoc opener inside ${ }, $[ ], $'...' or [[ ]] in %s:%d cannot be decided "
@@ -819,6 +899,8 @@ def scan(root):
                 if s.kind == "app":
                     own.update(range(s.line, s.end_line + 1))
                     app_sites.append(s)
+                elif getattr(s, "exempt_key", None) in named_exempt_counts:
+                    named_exempt_counts[s.exempt_key] += 1
                 # an exempt site does NOT own its lines: the indirect-wrapper and app-name scans below still read them
             else:
                 own.update(range(s.line, s.end_line + 1))
@@ -839,6 +921,10 @@ def scan(root):
         if fname == "ci-deploy.sh":
             node_viols.extend(check_node_options(lines))
 
+    for (ef, ename), cnt in sorted(named_exempt_counts.items()):
+        if ef in readable_main and cnt != 1:
+            extra.append("FAIL UNCLASSIFIED_DOCKER_RUN: %s expected exactly 1 exempt docker run for %s, got %d" % (ef, ename, cnt))
+
     # wider scope: the app container name in any other deployable text
     seen = 0
     targets = []
@@ -848,7 +934,7 @@ def scan(root):
         for dp, dns, fns in os.walk(base):
             dns[:] = sorted(d for d in dns if d not in SKIP_DIRS)
             for fn in sorted(fns):
-                if not fn.endswith(SCAN_EXT) or fn.endswith(".test.sh"):
+                if not fn.endswith(SCAN_EXT) or fn.endswith(".test.sh") or (fn.startswith("ci-deploy-test-") and fn.endswith(".sh")):
                     continue
                 path = os.path.join(dp, fn)
                 if os.path.dirname(path) == infra and fn in MAIN_FILES:
@@ -914,10 +1000,13 @@ def classify_site(s, fname):
         s.kind = "exempt"
         return None
     if s.verb == "run" and s.plain and name is not None and (fname, name) in EXEMPT_RUN_NAMED:
-        bad = seed_run_violation(s)
+        if not s.prefix_ok():
+            return "exempt `docker run` of %s run behind an unexpected command prefix '%s'" % (name, " ".join(s.prefix))
+        bad = named_exempt_run_violation(s, fname, name)
         if bad:
             return "exempt `docker run` of %s %s (an exempt site is parsed closed-world: only its real option set is allowed)" % (name, bad)
         s.kind = "exempt"
+        s.exempt_key = (fname, name)
         return None
     if s.verb == "create" and s.plain and name is not None and (fname, name) in EXEMPT_CREATE:
         bad = exempt_create_violation(s)
@@ -933,6 +1022,8 @@ def _statement(toks):
     """Tokens up to the first punctuation token (`;`, `&&`, `|`, a redirect): the docker command's own words."""
     for k, t in enumerate(toks):
         if t and all(c in "();<>|&" for c in t):
+            if k > 0 and t[0] in "<>" and toks[k - 1].isdigit():
+                return toks[:k - 1]
             return toks[:k]
     return toks
 
@@ -978,34 +1069,62 @@ def exempt_run_violation(s):
     return "has no image"
 
 
-def seed_run_violation(s):
+def named_exempt_run_violation(s, fname, name):
+    spec = EXEMPT_RUN_NAMED_SPECS[(fname, name)]
+    flags = spec["flags"]
+    value_opts = spec["value_opts"]
+    want_image = spec["image"]
     words = _statement(s.toks)
+    seen_flags = set()
+    seen_opts = {}
     i = 2
     n = len(words)
     while i < n:
         t = words[i]
-        if t in SEED_RUN_FLAGS:
+        if t in flags:
+            if t in seen_flags:
+                return "carries duplicate option %s" % t
+            seen_flags.add(t)
             i += 1
             continue
-        if t in SEED_RUN_VALUE_OPTS:
-            if i + 1 >= n or words[i + 1] not in SEED_RUN_VALUE_OPTS[t]:
+        if t.startswith("--") and "=" in t:
+            opt, val = t.split("=", 1)
+            if opt in value_opts:
+                if val not in value_opts[opt]:
+                    return "has an unexpected value for %s" % opt
+                vals = seen_opts.setdefault(opt, set())
+                if val in vals or (len(value_opts[opt]) == 1 and vals):
+                    return "carries duplicate option %s" % opt
+                vals.add(val)
+                i += 1
+                continue
+            return "carries the option %s" % opt
+        if t in value_opts:
+            if i + 1 >= n or words[i + 1] not in value_opts[t]:
                 return "has an unexpected value for %s" % t
+            val = words[i + 1]
+            vals = seen_opts.setdefault(t, set())
+            if val in vals or (len(value_opts[t]) == 1 and vals):
+                return "carries duplicate option %s" % t
+            vals.add(val)
             i += 2
-            continue
-        if t.startswith("--name="):
-            if t.split("=", 1)[1] != "soleur-plugin-seed":
-                return "names a different container (%s)" % t
-            i += 1
             continue
         if t.startswith("-"):
             return "carries the option %s" % t
-        if t != SEED_RUN_IMAGE:
-            return "starts a different image or command (%s) instead of %s" % (t, SEED_RUN_IMAGE)
+        if t != want_image:
+            return "starts a different image or command (%s) instead of %s" % (t, want_image)
         # image reached: `-c` plus exactly one script token, then the statement ends
         if i + 2 < n and words[i + 1] == "-c" and i + 3 == n:
+            missing_flags = sorted(flags - seen_flags)
+            if missing_flags:
+                return "is missing required flag %s" % ", ".join(missing_flags)
+            for opt, req_vals in sorted(value_opts.items()):
+                missing_vals = sorted(req_vals - seen_opts.get(opt, set()))
+                if missing_vals:
+                    return "is missing required option %s %s" % (opt, ", ".join(missing_vals))
             return None
         if i + 1 < n:
-            return "carries words beyond `%s -c <script>`: %s" % (SEED_RUN_IMAGE, " ".join(words[i + 1:i + 6]))
+            return "carries words beyond `%s -c <script>`: %s" % (want_image, " ".join(words[i + 1:i + 6]))
         return "has no `-c <script>` command after the image"
     return "has no image"
 

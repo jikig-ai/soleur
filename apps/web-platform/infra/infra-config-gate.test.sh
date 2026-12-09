@@ -353,10 +353,10 @@ if [[ ! -f "$APPLY_WF" ]]; then
 elif [[ ! -f "$VERIFY_SH" ]]; then
   fail "infra-config-verify.sh not found — the extracted gate body is missing, so production runs nothing"
 else
-  # (1) production INVOKES the extracted body. Anchored on the `run:` command
-  #     shape, not a bare basename: a bare grep would match a comment naming
-  #     the file (cq-assert-anchor-not-bare-token).
-  invoke_line=$(grep -nE '^[[:space:]]*run:[[:space:]]+bash[[:space:]]+.*infra-config-verify\.sh' "$APPLY_WF" | sed -n '1p' | cut -d: -f1)
+  # (1) production INVOKES the extracted body. Anchored on the command line
+  #     shape, not a bare basename: the workflow uses a `run: |` block, so the
+  #     invocation is the indented bash command rather than text on the `run:` line.
+  invoke_line=$(grep -nE '^[[:space:]]*bash[[:space:]]+.*infra-config-verify\.sh' "$APPLY_WF" | sed -n '1p' | cut -d: -f1)
   # (2) the terminal adjudication is called at all, inside the extracted body
   adj_line=$(grep -nE '(^|[^_[:alnum:]])adjudicate_infra_config[[:space:]]+"\$STATUS_RESPONSE"' "$VERIFY_SH" | sed -n '1p' | cut -d: -f1)
   # (3) the in-loop fast-path uses count_invariant (NOT adjudicate)
@@ -1611,7 +1611,7 @@ else
   # Ordering across the boundary: the sensor read must precede the step that runs
   # the verification body.
   DPF_LINE=$(grep -nE '\$\(infra_config_dpf_replaced[[:space:]]' "$APPLY_WF" | sed -n '1p' | cut -d: -f1)
-  INVOKE_LINE=$(grep -nE '^[[:space:]]*run:[[:space:]]+bash[[:space:]]+.*infra-config-verify\.sh' "$APPLY_WF" | sed -n '1p' | cut -d: -f1)
+  INVOKE_LINE=$(grep -nE '^[[:space:]]*bash[[:space:]]+.*infra-config-verify\.sh' "$APPLY_WF" | sed -n '1p' | cut -d: -f1)
   if [[ -n "$DPF_LINE" && -n "$INVOKE_LINE" && "$DPF_LINE" -lt "$INVOKE_LINE" ]]; then
     pass "#7104 call-site: the sensor is read (L$DPF_LINE) before the step that runs the verification body (L$INVOKE_LINE)"
   else
@@ -2080,7 +2080,12 @@ g1_problems=$(printf '%s\n' "$GUARD1" | grep -c '^PROBLEM=' || true)
 # 22 -> 23 (#9597): the alert step reads the verify script's `credential_refused` output, so a refused
 # credential (which truncates the status file and made the alert read an empty frame as a dead
 # listener) maps to its `ungraded` arm. One new env: ref on the gate chain, re-derived deliberately.
-G1_EXPECTED_REFERENCES=23
+# 23 -> 26 (#9061): the drift_plan step's own `if:` carries the two verdict refs, and the drift
+# auto-close `if:` gains `steps.drift_plan.outputs.exit_code` — three new refs on the gate chain,
+# re-derived deliberately.
+# 26 -> 27 (#9061 review): the post-apply summary echoes `steps.drift_plan.outputs.exit_code`
+# (DRIFT_PLAN_EXIT_CODE) — one more ref, re-derived deliberately.
+G1_EXPECTED_REFERENCES=27
 if [[ "$g1_problems" -eq 0 && "${g1_checked:-0}" == "$G1_EXPECTED_REFERENCES" ]]; then
   pass "#7104 WORKFLOW-REF PIN: all $g1_checked workflow if:/env: references resolve, and every compared literal is one the producer can emit"
 elif [[ "$g1_problems" -eq 0 ]]; then
@@ -2330,9 +2335,10 @@ else
   pass "#7104 AC18: the workflow never comments on or reopens the ledger (it is created closed and only edited)"
 fi
 
-# R19.4 §4: the plan's own "six success()-gated steps" is wrong; the measured count is five.
+# R19.4 §4: the plan's own "six success()-gated steps" is wrong; the measured count was five,
+# and is six since #9061 added the post-apply full-root drift plan.
 # Pinned because the backstop's whole justification is what re-arms behind a false green --
-# two of these five close the founder's GitHub issues and one swaps the running container.
+# two of these six close the founder's GitHub issues and one swaps the running container.
 #
 # MEMBERSHIP AND STRUCTURE, NOT A COUNT (#7546 review). This was `== 5` over a set, and a
 # scalar over a set samples only its SIZE. Two mutations were measured walking straight
@@ -2367,8 +2373,14 @@ EXPECT = {
     'Close':
         "success() && env.PLAN_HAS_CHANGES == 'true' && "
         "steps.check_4804.outputs.open == 'true' && " + VERDICT,
-    'Auto-close any open drift issues for this stack':
+    # #9061: the close gate reads a FRESH full-root plan's exit code, produced
+    # by the drift_plan step below — the recorded plan on the issue predates
+    # this apply and cannot substantiate a close.
+    'Post-apply full-root drift plan':
         "success() && env.PLAN_HAS_CHANGES == 'true' && " + VERDICT,
+    'Auto-close any open drift issues for this stack':
+        "success() && env.PLAN_HAS_CHANGES == 'true' && "
+        "steps.drift_plan.outputs.exit_code == '0' && " + VERDICT,
 }
 got = {}
 for st in steps[gi+1:]:
@@ -2389,7 +2401,7 @@ print("OK" if not problems else "; ".join(problems))
 PYEOF
 ) || ac18_measured="ERR"
 if [[ "$ac18_measured" == "OK" ]]; then
-  pass "#7104 AC18: all 5 success()-gated steps downstream of the gate carry their pinned condition VERBATIM -- the 3 that re-arm production (container swap, #4804 close, drift auto-close) are structurally gated on a verdict, so an && -> || inversion is loud rather than invisible to a count"
+  pass "#7104 AC18: all 6 success()-gated steps downstream of the gate carry their pinned condition VERBATIM -- the 3 that re-arm production (container swap, #4804 close, drift auto-close) are structurally gated on a verdict (drift auto-close additionally on a fresh full-root plan, #9061), so an && -> || inversion is loud rather than invisible to a count"
 else
   fail "#7104 AC18: the success()-gated step set downstream of the gate drifted from its pin: $ac18_measured. These steps re-arm behind a false green -- two close the founder's GitHub issues and one swaps the running container. If the change is deliberate, update the EXPECT table and say why in the commit."
 fi
@@ -2461,15 +2473,16 @@ fi
 LEVER_AUDIT=$(awk '/apply -replace=terraform_data\.infra_config_handler_bootstrap/{
     n++
     if (!/-target=terraform_data\.infra_config_handler_bootstrap/) bad = bad " L" NR ":no-target"
-    if (!/doppler run --name-transformer tf-var/)                  bad = bad " L" NR ":no-doppler"
+    if (!/doppler-read\.sh" tfapply|doppler-read\.sh tfapply/)     bad = bad " L" NR ":no-tfapply"
+    if (!/-input=true/)                                             bad = bad " L" NR ":noninteractive-input"
     if (!/Do NOT run terraform apply -replace=hcloud_server\.web/) bad = bad " L" NR ":no-guardrail"
   } END { printf "%d%s", n+0, bad }' "$APPLY_WF")
 lever_n="${LEVER_AUDIT%%[!0-9]*}"
 lever_bad="${LEVER_AUDIT#"$lever_n"}"
 if [[ "${lever_n:-0}" -ge 1 && -z "$lever_bad" ]]; then
-  pass "#7104 lever: all $lever_n operator-facing handler-replace lever(s) are TARGETED (-replace alone plans the whole 230-resource graph), doppler-wrapped (so the operator is never prompted for 20 secret variables), and name the forbidden hcloud_server.web target"
+  pass "#7104 lever: all $lever_n operator-facing handler-replace lever(s) are TARGETED (-replace alone plans the whole 230-resource graph), tfapply-wrapped (so the operator is never prompted for 20 secret variables), interactive-input explicit, and name the forbidden hcloud_server.web target"
 else
-  fail "#7104 lever: operator-facing recovery command(s) are incomplete or unguarded ($lever_n site(s);$lever_bad). A bare -replace plans the WHOLE graph, an unwrapped terraform prompts a non-technical founder for every secret variable, and an emission without the forbidden-target sentence is how a prior annotation told an operator to destroy an unreplaceable host."
+  fail "#7104 lever: operator-facing recovery command(s) are incomplete or unguarded ($lever_n site(s);$lever_bad). A bare -replace plans the WHOLE graph, an unwrapped terraform prompts a non-technical founder for every secret variable, a missing -input=true leaves the recovery unable to approve interactively, and an emission without the forbidden-target sentence is how a prior annotation told an operator to destroy an unreplaceable host."
 fi
 
 # Cardinality floor: if the reference extractor silently matches nothing, the clean
