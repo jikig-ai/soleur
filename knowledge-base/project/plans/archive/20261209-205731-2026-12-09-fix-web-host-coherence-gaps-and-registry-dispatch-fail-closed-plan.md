@@ -574,7 +574,7 @@ already-merged PR. For `no-watermark` and `watermark-unreadable`, which are stan
 caused by the push, the verdict ALSO posts to the deduped `action-required` owner issue: it comments on
 the open one, or creates it (the V4 path). For these two reasons the body OMITS `SUMMARY_MD` (the
 contributor commit subjects) on both the owner-issue post and the PR comment. "Delivering:" would be
-false, and `md_esc` does not neutralise `[x](url)` links or `#N` cross-references on a new surface. Row V21 covers this: a push with a derived PR and
+false, and `md_esc` does not neutralise `[x](../url)` links or `#N` cross-references on a new surface. Row V21 covers this: a push with a derived PR and
 `unproven=no-watermark` → PR comment AND an owner-issue post.
 
 **Runbook and ADR:** `registry-host-replace-dispatch.md` replaces "The delivery paths that are not
