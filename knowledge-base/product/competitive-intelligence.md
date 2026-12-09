@@ -5,7 +5,7 @@ review_cadence: monthly
 owner: CPO
 depends_on:
   - knowledge-base/product/business-validation.md
-tiers_scanned: [0, 3]
+tiers_scanned: [0, 1, 2, 3, 4, 5]
 ---
 
 # Competitive Intelligence Report
@@ -211,7 +211,7 @@ All 4 specialists ran in parallel as autonomous subagents. They had no web acces
 
 | Specialist | Status | Files Modified | Summary |
 |---|---|---|---|
-| growth-strategist | Success | `knowledge-base/marketing/content-strategy.md` | Added a dated 2026-12-01 cascade note and new **Gap 17** ("same company memory in whichever agent you use / KB stays in your repo when you switch"). Limits public claims to the 5 named harnesses. Added a hold caveat to the earlier Antigravity "no vendor lock-in" line. Flagged competitor figures as stale (more than 5 months old). |
+| growth-strategist | Success | `knowledge-base/marketing/content-strategy.md` | Added a dated 2026-12-01 cascade note and new **Gap 18** ("same company memory in whichever agent you use / KB stays in your repo when you switch"). Limits public claims to the 5 named harnesses. Added a hold caveat to the earlier Antigravity "no vendor lock-in" line. Flagged competitor figures as stale (more than 5 months old). |
 | pricing-strategist | Success (with contract deviation) | `knowledge-base/product/pricing-strategy.md` | Added a staleness banner on the competitive pricing matrix (last verified 2026-06-08; Cursor re-check due 2026-12-31). Added a multi-host wedge note and replaced a Claude-Code-only assumption. No prices changed. *Deviation: the specialist did not read this CI report or extract the matrix competitor list. It worked from the task brief. The seven-harness claim was verified by the CI agent in `plugins/soleur/lib/harness.ts`.* |
 | deal-architect | Success | `knowledge-base/sales/battlecards/tier-0-cursor.md`, `tier-0-anthropic-cowork.md`, `tier-3-polsia.md`, `tier-3-paperclip.md`, `tier-3-nanocorp.md`, `tier-3-notion-ai.md`, `tier-3-tanka.md` | Added a staleness note to all 7 cards. Cursor card reframed as competitor and partial host, with a "do not claim Cursor support" caveat. A portable-KB, seven-harness lock-in objection row was added to the Cowork, Polsia, Paperclip and Cursor cards. Claude-Code-only cells on the Cowork and Paperclip cards were reworded. No new cards. |
 | programmatic-seo-specialist | Success | `knowledge-base/marketing/seo-refresh-queue.md` | Appended a 2026-12-01 section with 11 stale comparison pages. **P1:** Soleur vs Cursor ("as of June 2026" prices, "your own Claude API key") and Soleur vs Devin ("runs in your Claude Code environment"). **P2:** Codex (no page yet), Cowork, Paperclip, Notion. **P3:** Polsia, Tanka, CrewAI, NanoCorp (no page yet), Best-Plugins. P2/P3 entries need an audit for Claude-Code-only phrasing; they are not confirmed defects. |

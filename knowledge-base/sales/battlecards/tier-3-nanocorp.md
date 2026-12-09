@@ -84,4 +84,4 @@ Review monthly. NanoCorp's closest analog is Polsia; watch both together.
 
 ---
 
-_Created: 2026-06-08 (cascade from full six-tier scan). Source: competitive-intelligence.md (2026-06-08)._
+_Updated: 2026-12-01 (staleness note; no competitor facts re-verified). Created: 2026-06-08 (cascade from full six-tier scan). Source: competitive-intelligence.md (2026-06-08)._
