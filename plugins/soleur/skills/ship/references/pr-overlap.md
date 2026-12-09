@@ -39,8 +39,9 @@ preflight already list changes that mention the same issue, so a second search o
 1. The other change edits a file in the set. Generated files never count as shared: lockfiles, the
    suite timing tables (`suite-*.tsv`), `*.likec4.json`, `rule-body-hashes.txt` and `*.baseline.txt`.
 2. It carries a change with the same title as one of ours. `chore: initialize ...`, `WIP ...`,
-   `fixup!`/`squash!`, merge commits, titles under 20 characters and the session-state record title
-   are generic and ignored.
+   `fixup!`/`squash!`, merge commits, machine-written review trailer subjects (`review-fix-round: ...`,
+   `review: no findings`, `review: review complete`, `review: <N> finding(s) triaged`), titles under
+   20 characters and the session-state record title are generic and ignored.
 
 A DUPLICATE is the second kind, or an overlap where the other change makes the identical edit (equal
 per-file patch identity) on ALL of our changed files, or on at least two of them. One identical hunk in
