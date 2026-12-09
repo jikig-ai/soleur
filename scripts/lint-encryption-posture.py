@@ -578,10 +578,12 @@ def _unwrap_yaml_command_line(line: str) -> tuple[str | None, list[str] | None, 
     if len(s_clean) >= 2 and s_clean[0] == '"' and s_clean.endswith('"'):
         try:
             unwrapped = json.loads(s_clean)
-            if isinstance(unwrapped, str):
-                return unwrapped, None, None
         except ValueError:
-            pass
+            # Not a single JSON/YAML double-quoted scalar (e.g. shell `"a" && "b"`):
+            # fall back to raw shell parsing.
+            return (s if stripped_dash else line), None, None
+        if isinstance(unwrapped, str):
+            return unwrapped, None, None
     if len(s_clean) >= 2 and s_clean[0] == "'" and s_clean.endswith("'"):
         return s_clean[1:-1].replace("''", "'"), None, None
     return (s if stripped_dash else line), None, None
