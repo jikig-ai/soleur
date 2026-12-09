@@ -15,6 +15,7 @@
 
 import { APPROVAL_SHA256_HEX_RE } from "@/lib/approval-wire";
 import { isToolCallApprovalTool } from "./tools";
+import { isObj } from "./is-obj";
 
 export const APPROVAL_STATUSES = ["pending", "approved", "rejected", "expired", "consumed"] as const;
 export type ApprovalStatus = (typeof APPROVAL_STATUSES)[number];
@@ -83,7 +84,6 @@ export interface ApprovalRow {
   notify_sent_at?: string | null;
 }
 
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const isStatus = (v: unknown): v is ApprovalStatus => typeof v === "string" && (APPROVAL_STATUSES as readonly string[]).includes(v);
 
 export function parseApprovalRow(fn: string, v: unknown): ApprovalRow {

@@ -125,6 +125,9 @@ is needed. It is recorded as an instruction to the work, not as a term of the ac
 
 - The owner's own words for the 2026-11-13 acceptance (Q-3) stay owner-pending on #12742. The 2026-11-17 words
   concern this renewal and do not supply them after the fact.
+
+  > **Superseded 2026-12-09 (#10538), as to "stay owner-pending on #12742":** recorded on #10538 (Q-3's home from the merge of PR #13531), comment 7544706139, in the owner's own words given in session on 2026-12-09. The second sentence stands: the 2026-11-17 words did not supply them.
+
 - The owner-typed "SIGNED BY OWNER" record that #12742 item 8, runbook precondition 4 and the 2026-11-13 addendum
   required if the replace landed after 2026-11-20 is no longer required for a replace before 2026-12-10
   (CLO ruling 2026-11-17). It is superseded, not discharged: nobody typed it.
