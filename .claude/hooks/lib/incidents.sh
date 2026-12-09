@@ -527,8 +527,8 @@ merge_disarm_only() {
 # with a leading space, or nothing. The raw token, never a parsed PR number (the
 # literal `<N>`); a herestring `grep -qF`, never a pipe or a `*…*` glob (quadratic
 # here). Callers: pre-merge-rebase.sh, ship-unpushed-commits-gate.sh, each as
-# `hint="$(merge_disarm_hint "$CMD" 2>/dev/null || true)"`, so an older copy of this
-# lib without the function yields an empty hint. Placed below merge_disarm_only so
+# `hint="$(merge_disarm_hint "$CMD" 2>/dev/null || true)"`, so a failure here costs
+# the hint, never the deny it decorates. Placed below merge_disarm_only so
 # nothing above detect_bypass moves (the boundary-prefix census counts lines).
 merge_disarm_hint() {
   grep -qF -- '--disable-auto' <<<"${1-}" 2>/dev/null || return 0
