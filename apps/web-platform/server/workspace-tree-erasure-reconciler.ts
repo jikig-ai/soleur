@@ -302,21 +302,31 @@ export interface ReconcilerDeps {
   build: string;
 }
 
-export function defaultReconcilerDeps(env: NodeJS.ProcessEnv = process.env): ReconcilerDeps {
+export type ReapDeps = Pick<ReconcilerDeps, "reap" | "abortSessions" | "drainSessions" | "holdsLease">;
+
+export function defaultReapDeps(): ReapDeps {
   return {
-    service: () => createServiceClient(),
-    identity: () => describeHostIdentity(env),
-    roster: () => rosterKeys(env),
-    paused: async () => {
-      const r = await readRuntimeFlagDetailed(WORKSPACE_TREE_ERASURE_PAUSE_FLAG, ANON_IDENTITY);
-      return { value: r.value, answered: !r.fellBack };
-    },
-    rootProof: () => proveReapRoots(),
     reap: (id) => reapWorkspaceTenantArtifacts(id),
     abortSessions: (id) => abortAllSessionsForWorkspace(id),
     drainSessions: (id) =>
       drainBeforeReap(() => waitForWorkspaceSessionsToDeregister(id), log, { workspaceIdHashPrefix: idHashPrefix(id) }),
     holdsLease: (id) => holdsWorktreeLeaseFor(id),
+  };
+}
+
+export async function readErasurePauseFlag(): Promise<PauseRead> {
+  const r = await readRuntimeFlagDetailed(WORKSPACE_TREE_ERASURE_PAUSE_FLAG, ANON_IDENTITY);
+  return { value: r.value, answered: !r.fellBack };
+}
+
+export function defaultReconcilerDeps(env: NodeJS.ProcessEnv = process.env): ReconcilerDeps {
+  return {
+    service: () => createServiceClient(),
+    identity: () => describeHostIdentity(env),
+    roster: () => rosterKeys(env),
+    paused: readErasurePauseFlag,
+    rootProof: () => proveReapRoots(),
+    ...defaultReapDeps(),
     prodHostRun: () => isProdHostRun(env),
     claimedHostKey: () => (env.SOLEUR_HOST_KEY ?? "").trim(),
     now: () => Date.now(),
@@ -408,7 +418,7 @@ export interface ReapOutcome {
  * drain can take a while, and a member who joined during it must keep this host's copy too), and the live-lease
  * guard passed. Any RPC error, throw or non-boolean result, on either proof, means no reap.
  */
-export async function reapIfOwnerGone(deps: ReconcilerDeps, service: Rpc, id: string): Promise<ReapOutcome> {
+export async function reapIfOwnerGone(deps: ReapDeps, service: Rpc, id: string): Promise<ReapOutcome> {
   const proveGone = async (): Promise<ReapOutcome | null> => {
     let gone: boolean;
     try {
