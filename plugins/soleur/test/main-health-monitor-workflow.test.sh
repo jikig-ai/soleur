@@ -879,8 +879,8 @@ else:
 _mut_p = []
 if _mut_bats != ["approval-guard1-mutation", "approval-guard1-mutation", "approval-guard1-mutation", "destroy-ask-mutation", "home-census-mutations"]:
     _mut_p.append(f"matrix.battery sequence={_mut_bats} != approval x3 + destroy + home-census")
-if [r for _, r in _mut_entries[:3]] != ["1-159", "160-283", "284-430"]:
-    _mut_p.append(f"approval rows arms={[r for _, r in _mut_entries[:3]]} != 1-159,160-283,284-430")
+if [r for _, r in _mut_entries[:3]] != ["1-180", "181-285", "286-430"]:
+    _mut_p.append(f"approval rows arms={[r for _, r in _mut_entries[:3]]} != 1-180,181-285,286-430")
 if any(r for _, r in _mut_entries[3:]):
     _mut_p.append("an unsplit mutation battery carries rows")
 if 'bash "apps/web-platform/test/${MATRIX_BATTERY}.test.sh" "${args[@]}"' not in _mut_b:

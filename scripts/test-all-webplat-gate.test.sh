@@ -111,7 +111,7 @@ echo ""
 #     precede `_diff_touches` (the batteries are not app-diff-relevant; they
 #     belong to exactly one surface per run).
 #   * BOTH workflows carry rows-aware matrix include entries covering all
-#     three stems: approval split over 1-148/149-241/242-374 plus unsplit
+#     three stems: approval split over 1-180/181-285/286-430 plus unsplit
 #     destroy-ask/home-census — a dropped stem or arm is a coverage hole the
 #     monitor cannot see, because the child simply never exists.
 BATTERIES=(destroy-ask-mutation approval-guard1-mutation home-census-mutations)
@@ -169,9 +169,9 @@ try:
 except Exception:
     raise SystemExit(1)
 expected = [
-    {"battery": "approval-guard1-mutation", "rows": "1-148"},
-    {"battery": "approval-guard1-mutation", "rows": "149-241"},
-    {"battery": "approval-guard1-mutation", "rows": "242-374"},
+    {"battery": "approval-guard1-mutation", "rows": "1-180"},
+    {"battery": "approval-guard1-mutation", "rows": "181-285"},
+    {"battery": "approval-guard1-mutation", "rows": "286-430"},
     {"battery": "destroy-ask-mutation"},
     {"battery": "home-census-mutations"},
 ]

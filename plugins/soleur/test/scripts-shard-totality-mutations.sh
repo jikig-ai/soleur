@@ -521,7 +521,7 @@ if in_range; then
           MATRIX_ROWS: ${{ matrix.rows }}' \
     '          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           MATRIX_BATTERY: ${{ matrix.battery }}
-          MATRIX_ROWS: "1-159"' \
+          MATRIX_ROWS: "1-180"' \
     RED "approval MATRIX_ROWS is a literal shared range rather than the matrix interpolation" \
     'approval invocation wiring is invalid'
   # The pre-skip validation step is the only copy of the matrix-shape guard
@@ -580,8 +580,8 @@ if in_range; then
   # The approval include parser must not normalize a garbage suffix into a
   # valid arm either; it validates the whole rows token before tiling.
   extra_row "ROWS-APPROVAL-MALFORMED" "$CI_YML" \
-    '            rows: "1-159"' \
-    '            rows: "1-159x"' \
+    '            rows: "1-180"' \
+    '            rows: "1-180x"' \
     RED "a garbage-suffixed approval rows range reaches the matrix shape validator" \
     'malformed rows value'
 fi
@@ -833,13 +833,13 @@ if in_range; then
   '  run_suite "scripts/lint-orphan-test-suites-mutations-b" bash scripts/lint-orphan-test-suites.test.sh --rows 21-40' \
   RED "a gapped --rows range leaves battery rows 19-20 unexecuted in every leg" \
   'scripts/lint-orphan-test-suites.test.sh: --rows ranges do not tile'
-  # The approval-matrix instance of the same coverage hole: row 284 falls
+  # The approval-matrix instance of the same coverage hole: row 286 falls
   # between the second and third arms while every arm's own accounting can
   # still be internally consistent.
   extra_row "ROWS-APPROVAL-GAP" "$CI_YML" \
-    '            rows: "284-430"' \
-    '            rows: "285-430"' \
-    RED "a gapped approval rows matrix leaves battery row 284 unexecuted in every arm" \
+    '            rows: "286-430"' \
+    '            rows: "287-430"' \
+    RED "a gapped approval rows matrix leaves battery row 286 unexecuted in every arm" \
     'approval rows entries do not tile'
 fi
 
@@ -856,7 +856,7 @@ if in_range; then
   # beside the two partial arms rather than owning a disjoint slice.
   extra_row "ROWS-APPROVAL-UNFLAGGED" "$CI_YML" \
     '          - battery: approval-guard1-mutation
-            rows: "160-283"' \
+            rows: "181-285"' \
     '          - battery: approval-guard1-mutation' \
     RED "an approval include entry without rows becomes an unflagged full-battery child" \
     'unflagged approval children'
@@ -881,13 +881,13 @@ if in_range; then
   # permutation would be over-tight and would false-fire on reorder-only PRs.
   extra_row "ROWS-APPROVAL-ORDER" "$CI_YML" \
     '          - battery: approval-guard1-mutation
-            rows: "1-159"
+            rows: "1-180"
           - battery: approval-guard1-mutation
-            rows: "160-283"' \
+            rows: "181-285"' \
     '          - battery: approval-guard1-mutation
-            rows: "160-283"
+            rows: "181-285"
           - battery: approval-guard1-mutation
-            rows: "1-159"' \
+            rows: "1-180"' \
     GREEN "approval rows arms permuted in matrix order tile identically after lo-sort"
 fi
 
@@ -912,10 +912,10 @@ if in_range; then
   'mutation row ranges do not tile'
   # Duplicating the first approval range in place of the third leaves three
   # include entries and a rows-key count that still looks structurally plausible;
-  # only the distinct-range/tiling reads can see that 284-430 disappeared.
+  # only the distinct-range/tiling reads can see that 286-430 disappeared.
   extra_row "ROWS-APPROVAL-DUPLICATE" "$CI_YML" \
-    '            rows: "284-430"' \
-    '            rows: "1-159"' \
+    '            rows: "286-430"' \
+    '            rows: "1-180"' \
     RED "duplicating one approval rows range while dropping another arm" \
     'approval rows ranges are not distinct'
 fi
@@ -1026,14 +1026,14 @@ if in_range; then
   extra_row "ROWS-APPROVAL-INCLUDE-COLLAPSE" "$CI_YML" \
     '        include:
           - battery: approval-guard1-mutation
-            rows: "1-159"
+            rows: "1-180"
           - battery: approval-guard1-mutation
-            rows: "160-283"
+            rows: "181-285"
           - battery: approval-guard1-mutation
-            rows: "284-430"' \
+            rows: "286-430"' \
     '        include:
           - battery: approval-guard1-mutation
-            rows: "284-430"' \
+            rows: "286-430"' \
     RED "the include-only approval matrix collapses so only the last rows value survives" \
     'approval-guard1-mutation include entries'
 fi
@@ -1051,10 +1051,10 @@ if in_range; then
   RED "every registration unflagged beside a DECLARED_TOTAL declaration" \
   'carry no --rows'
   # A single missing approval arm is distinct from include-collapse: two
-  # entries remain in the right shape, but 284-430 executes nowhere.
+  # entries remain in the right shape, but 286-430 executes nowhere.
   extra_row "ROWS-APPROVAL-MISSING-ARM" "$CI_YML" \
     '          - battery: approval-guard1-mutation
-            rows: "284-430"
+            rows: "286-430"
           - battery: destroy-ask-mutation' \
     '          - battery: destroy-ask-mutation' \
     RED "one approval rows arm is absent from the include matrix" \
@@ -1098,7 +1098,7 @@ if in_range; then
   # Drift in only the scheduled workflow is invisible to ci.yml-local tiling,
   # so the cross-workflow set comparison carries this verdict.
   extra_row "ROWS-APPROVAL-MONITOR-MISMATCH" "$MONITOR_YML" \
-    '            rows: "160-283"' \
+    '            rows: "181-285"' \
     '            rows: "149-240"' \
     RED "main-health-monitor approval rows arms drift from ci.yml" \
     'approval rows-arm sets differ'

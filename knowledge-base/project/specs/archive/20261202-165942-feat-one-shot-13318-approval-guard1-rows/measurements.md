@@ -61,3 +61,15 @@ Planning-time verification, 2026-12-02: `gh api repos/jikig-ai/soleur/rulesets/1
 ## Implementation validation timing
 
 Local authoritative validation run, 2026-12-02 (`--rows 1-148`, rc=0): selected=148, killed=145, equivalent-survivors=2, residual-gaps=1, unresolved=0; checks=575 pass=575 fail=0; elapsed 888s. This host run was concurrent with other focused test suites, so it is a correctness/accounting measurement and a conservative ceiling input, not a clean GitHub-runner duration measurement. The CI timeout ceilings therefore use the fresh CI-derived 10.5min worst-arm model with the repository x1.5+roundup5 rule (20min step), not the contended local 14.8min observation.
+
+## Post-merge-base re-split (2026-12-09)
+
+Merging current `main` grew the upstream mutant table from 374 to 430 rows. The 56 new rows are inserted early in the ordinal space (positions 29-62 and 88-109), so the original ranges could not be retained by renumbering alone.
+
+Fresh local accounting on the merged table:
+
+- `--rows 1-1`: green, selected=1 killed=1, checks=491/491, unconditional-check-base=488, elapsed 145s.
+- `--rows 29-34`: green, selected=6 killed=6, checks=496/496, unconditional-check-base=488, elapsed 136s. This sample covers six representative newly inserted migration-SQL rows and shows that those rows are lightweight relative to the legacy websocket outlier.
+- Full `scripts-shard-totality-mutations.sh`: 42/42 declared rows executed, 55/55 verdicts passed.
+
+The rebalanced ranges are `1-180`, `181-285`, and `286-430`. The balance model uses the fresh 2026-12-02 per-row CI timing distribution, preserves the measured websocket-mutation outlier, maps legacy rows through the upstream insertions, and treats the newly inserted rows as lightweight using the local sample above. Under that model the three row-loop costs differ by roughly 13-16s rather than the roughly 104s imbalance of the initial mechanically renumbered ranges. Exact postmerge CI durations remain the acceptance measurement.
