@@ -6669,8 +6669,12 @@ case "$COMPONENT" in
         # single-host state). A peer forward failure does NOT fail this host's
         # deploy (it succeeded); it degrades the state reason so deploy-status
         # surfaces "web-1 ok, web-2 down" (#5274 Phase 3, ADR-068).
-        # Run pqc_peer_kex_probe AFTER fan_out_to_peers so the primary host probes
-        # the peers' freshly swapped container image on the very first rollout (#13769).
+        # Run pqc_peer_kex_probe AFTER fan_out_to_peers. Because fan_out_to_peers
+        # returns on async HTTP 202 (spawn-acceptance only), rollout #1 on the
+        # primary host may still observe pre-convergence skew on a peer still
+        # upgrading; web-platform-node24-pqc-13769.sh grades pre-convergence
+        # TLSv1.3/X25519/ok as NOT YET (rolling_upgrade_skew) until all hosts
+        # have reached Node 24 and a post-convergence probe runs (#13769).
         if fan_out_to_peers; then
           pqc_peer_kex_probe || true
           final_write_state 0 "ok"

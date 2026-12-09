@@ -228,31 +228,33 @@ if [[ -z "${BETTERSTACK_QUERY_HOST:-}" || -z "${BETTERSTACK_QUERY_USERNAME:-}" |
 fi
 
 # Query both live (BS_CONTROL_TABLE) and S3 archive (BS_CONTROL_TABLE_S3, _row_type = 1)
-# via scripts/betterstack-query.sh mode 1 (`$BS_TABLE` / `$BS_TABLE_S3` substitution).
-# Push SYSLOG_IDENTIFIER, substring predicate, and ORDER BY/LIMIT into BOTH UNION ALL arms
-# to prevent LIMIT 5000 eviction by chatty non-ci-deploy logs on the shared control source.
+# via scripts/betterstack-query.sh Mode 1 (single positional SQL arg, `$BS_TABLE` / `$BS_TABLE_S3`
+# substitution, explicit `FORMAT JSONEachRow`).
+# Push cheap substring filter BEFORE JSONExtractString(SYSLOG_IDENTIFIER) + ORDER BY/LIMIT into
+# BOTH parenthesized UNION ALL arms to prevent LIMIT 5000 eviction by chatty non-ci-deploy logs.
 SQL="SELECT dt, raw FROM (
-  SELECT dt, raw FROM remote(\$BS_TABLE)
-  WHERE dt >= toDateTime('${SINCE_SQL}', 'UTC')
-    AND JSONExtractString(raw, 'SYSLOG_IDENTIFIER') = 'ci-deploy'
-    AND (position(raw, 'pqc_runtime_probe ') > 0 OR position(raw, 'pqc_peer_kex_probe ') > 0)
-  ORDER BY dt DESC
-  LIMIT ${LIMIT}
+  (SELECT dt, raw FROM remote(\$BS_TABLE)
+   WHERE dt >= toDateTime('${SINCE_SQL}', 'UTC')
+     AND (position(raw, 'pqc_runtime_probe ') > 0 OR position(raw, 'pqc_peer_kex_probe ') > 0)
+     AND JSONExtractString(raw, 'SYSLOG_IDENTIFIER') = 'ci-deploy'
+   ORDER BY dt DESC
+   LIMIT ${LIMIT})
   UNION ALL
-  SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3)
-  WHERE _row_type = 1
-    AND dt >= toDateTime('${SINCE_SQL}', 'UTC')
-    AND JSONExtractString(raw, 'SYSLOG_IDENTIFIER') = 'ci-deploy'
-    AND (position(raw, 'pqc_runtime_probe ') > 0 OR position(raw, 'pqc_peer_kex_probe ') > 0)
-  ORDER BY dt DESC
-  LIMIT ${LIMIT}
+  (SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3)
+   WHERE _row_type = 1
+     AND dt >= toDateTime('${SINCE_SQL}', 'UTC')
+     AND (position(raw, 'pqc_runtime_probe ') > 0 OR position(raw, 'pqc_peer_kex_probe ') > 0)
+     AND JSONExtractString(raw, 'SYSLOG_IDENTIFIER') = 'ci-deploy'
+   ORDER BY dt DESC
+   LIMIT ${LIMIT})
 )
 ORDER BY dt DESC
-LIMIT ${LIMIT}"
+LIMIT ${LIMIT}
+FORMAT JSONEachRow"
 
 RAWOUT="$(
   BS_TABLE="$BS_CONTROL_TABLE" BS_TABLE_S3="$BS_CONTROL_TABLE_S3" \
-    bash "$QUERY" --limit "$LIMIT" --sql "$SQL" 2>/dev/null
+    bash "$QUERY" "$SQL" 2>/dev/null
 )" || {
   echo "CANNOT ESTABLISH: Better Stack query failed (betterstack-query.sh exited non-zero)." >&2
   exit 3
@@ -503,7 +505,7 @@ for host in expected_hosts:
             if pr is None:
                 missing_or_pre_release.append(host + ":missing_peer_" + peer_ip + "_port_" + port)
                 continue
-            if abs(pr["ts_us"] - rt["ts_us"]) > DEPLOY_WINDOW_US:
+            if pr["ts_us"] < rt["ts_us"] - 5_000_000 or pr["ts_us"] - rt["ts_us"] > DEPLOY_WINDOW_US:
                 missing_or_pre_release.append(host + ":stale_peer_" + peer_ip + "_port_" + port)
                 continue
             if pr["skipped"] is not None:

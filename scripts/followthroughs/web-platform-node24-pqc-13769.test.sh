@@ -5,36 +5,63 @@ set -uo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 PROBE="$SCRIPT_DIR/web-platform-node24-pqc-13769.sh"
-WORK="$(mktemp -d)"
-trap 'rm -rf "$WORK"' EXIT
+APT_LIB="$ROOT/apps/web-platform/infra/lib/apt-bounded.sh"
 
+# shellcheck source=../../apps/web-platform/infra/lib/apt-bounded.sh
+source "$APT_LIB"
 # shellcheck source=../lib/betterstack-sources.sh
 source "$ROOT/scripts/lib/betterstack-sources.sh"
 
+WORK="$(mktemp -d "${TMPDIR:-/var/tmp}/ft-node24-pqc-13769.XXXXXXXX")"
+assert_fixture_dir "$WORK"
+cleanup() {
+  assert_fixture_dir "$WORK"
+  rm -rf "$WORK"
+}
+trap cleanup EXIT
+
 PASS=0
 FAIL=0
+CASES=0
 pass() { PASS=$((PASS + 1)); echo "  PASS: $1"; }
 fail() { FAIL=$((FAIL + 1)); echo "  FAIL: $1"; }
 
+# Instrument self-test (ADR-193): prove both pass() and fail() move their counters.
+_p0="$PASS" _f0="$FAIL"
+pass "instrument self-test (pass)" >/dev/null
+fail "instrument self-test (fail)" >/dev/null
+if [[ "$PASS" -ne $((_p0 + 1)) || "$FAIL" -ne $((_f0 + 1)) ]]; then
+  printf '[FATAL] instrument self-test failed: PASS=%s FAIL=%s\n' "$PASS" "$FAIL" >&2
+  exit 1
+fi
+PASS="$_p0"
+FAIL="$_f0"
+
 assert_eq() {
   local label="$1" got="$2" want="$3"
+  CASES=$((CASES + 1))
   if [[ "$got" == "$want" ]]; then pass "$label"; else fail "$label (got='$got' want='$want')"; fi
 }
 
-# Build a fake betterstack-query.sh stub that verifies SQL contract and outputs a fixture file.
+# Build a fake betterstack-query.sh stub that enforces Mode 1 positional raw SQL
+# (single arg starting with SELECT and ending with FORMAT JSONEachRow, rejecting flags with rc 64).
 FAKE_BQ="$WORK/fake-bq.sh"
 cat > "$FAKE_BQ" <<'EOF'
 #!/usr/bin/env bash
 set -euo pipefail
-SQL_ARG=""
-while [[ $# -gt 0 ]]; do
-  case "$1" in
-    --sql) SQL_ARG="$2"; shift 2 ;;
-    --limit) shift 2 ;;
-    *) shift ;;
-  esac
-done
-printf '%s\n' "$SQL_ARG" > "$FAKE_BQ_SQL_LOG"
+if [[ $# -ne 1 ]]; then
+  echo "FAKE_BQ: expected 1 positional SQL arg (Mode 1), got $#: $*" >&2
+  exit 64
+fi
+if ! [[ "$1" =~ ^[[:space:]]*SELECT[[:space:]] ]]; then
+  echo "FAKE_BQ: arg 1 is not Mode 1 SELECT SQL: $1" >&2
+  exit 64
+fi
+if ! [[ "$1" == *"FORMAT JSONEachRow"* ]]; then
+  echo "FAKE_BQ: Mode 1 SQL missing FORMAT JSONEachRow" >&2
+  exit 64
+fi
+printf '%s\n' "$1" > "$FAKE_BQ_SQL_LOG"
 cat "$FAKE_BQ_FIXTURE"
 EOF
 chmod +x "$FAKE_BQ"
@@ -134,6 +161,14 @@ write_green_2host_fixture() {
 
 echo "=== web-platform-node24-pqc-13769.test.sh ==="
 
+# Case 0: Static notify-only closure contract (ADR-343 C1) — zero exit 0/1 or sys.exit(0|1) paths
+CASES=$((CASES + 1))
+if ! grep -Eq '^[[:space:]]*(exit[[:space:]]+[01]\b|sys\.exit\([01]\))' "$PROBE"; then
+  pass "Case 0: probe script carries zero exit 0/1 or sys.exit(0|1) notify-only violations"
+else
+  fail "Case 0: probe script contains forbidden exit 0/1 path"
+fi
+
 # Case 1: xtrace refusal with live password (#7797) -> exit 78
 rc=0
 out=$(BETTERSTACK_QUERY_PASSWORD="secret" bash -x "$PROBE" 2>&1) || rc=$?
@@ -153,16 +188,18 @@ rc=0
 out=$(run_probe "$WORK/empty.jsonl" "$ONE_HOST_VARS") || rc=$?
 assert_eq "Case 3: < 2 web hosts in variables.tf exits 3" "$rc" "3"
 
-# Case 4: empty result set -> exit 2 (NOT YET) + SQL checks UNION ALL, _row_type = 1, SYSLOG_IDENTIFIER pushdown, inner LIMIT
+# Case 4: empty result set -> exit 2 (NOT YET) + SQL checks UNION ALL, _row_type = 1, SYSLOG_IDENTIFIER pushdown, inner LIMIT, FORMAT JSONEachRow
 rc=0
 out=$(run_probe "$WORK/empty.jsonl") || rc=$?
 assert_eq "Case 4a: empty Better Stack rows exits 2 (NOT YET)" "$rc" "2"
+CASES=$((CASES + 1))
 sql_text="$(cat "$WORK/last.sql")"
-if [[ "$sql_text" == *"UNION ALL"* && "$sql_text" == *"_row_type = 1"* && "$sql_text" == *"JSONExtractString(raw, 'SYSLOG_IDENTIFIER') = 'ci-deploy'"* ]]; then
-  pass "Case 4b: SQL includes UNION ALL, _row_type = 1, and SYSLOG_IDENTIFIER pushdown"
+if [[ "$sql_text" == *"UNION ALL"* && "$sql_text" == *"_row_type = 1"* && "$sql_text" == *"JSONExtractString(raw, 'SYSLOG_IDENTIFIER') = 'ci-deploy'"* && "$sql_text" == *"FORMAT JSONEachRow"* ]]; then
+  pass "Case 4b: SQL includes UNION ALL, _row_type = 1, SYSLOG_IDENTIFIER pushdown, and FORMAT JSONEachRow"
 else
-  fail "Case 4b: SQL missing UNION ALL / _row_type = 1 / SYSLOG_IDENTIFIER pushdown ($sql_text)"
+  fail "Case 4b: SQL missing required clauses ($sql_text)"
 fi
+CASES=$((CASES + 1))
 limit_occurrences=$(grep -c "LIMIT 5000" "$WORK/last.sql" || true)
 if [[ "$limit_occurrences" -ge 3 ]]; then
   pass "Case 4c: SQL pushes LIMIT 5000 into both UNION ALL arms plus outer query"
@@ -175,6 +212,7 @@ fi
   make_row "2026-12-09 13:00:00" "1796821200000000" "soleur-inngest-prd" "ci-deploy" "pqc_runtime_probe node=v22.23.4 openssl=3.5.9 ssh_ver=OpenSSH_9.2p1 ssh_mlkem=no origin_kex_cap=X25519MLKEM768"
   make_row "2026-12-09 13:00:01" "1796821201000000" "soleur-web-2" "ci-deploy" "pqc_runtime_probe node=v22.23.4 openssl=3.5.9 ssh_ver=OpenSSH_9.2p1 ssh_mlkem=no origin_kex_cap=X25519MLKEM768"
 } > "$WORK/v22.jsonl"
+CASES=$((CASES + 1))
 rc=0
 out=$(run_probe "$WORK/v22.jsonl") || rc=$?
 if [[ "$rc" -eq 2 && "$out" == *"NOT YET"* && "$out" == *"pre_release_v22.23.4"* ]]; then
@@ -189,6 +227,7 @@ fi
   make_row "2026-12-09 13:05:00" "1796821500000000" "soleur-inngest-prd" "ci-deploy" "pqc_runtime_probe node=v22.23.4 openssl=3.5.9 ssh_ver=OpenSSH_9.2p1 ssh_mlkem=no origin_kex_cap=X25519MLKEM768"
   make_row "2026-12-09 13:00:00" "1796821200000000" "soleur-web-2" "ci-deploy" "pqc_runtime_probe node=v24.23.0 openssl=3.5.9 ssh_ver=OpenSSH_10.0p2 ssh_mlkem=yes origin_kex_cap=X25519MLKEM768"
 } > "$WORK/rollback.jsonl"
+CASES=$((CASES + 1))
 rc=0
 out=$(run_probe "$WORK/rollback.jsonl") || rc=$?
 if [[ "$rc" -eq 5 && "$out" == *"PQC_REGRESSION"* && "$out" == *"node_rollback=v22.23.4"* ]]; then
@@ -199,6 +238,7 @@ fi
 
 # Case 7: all hosts green (including soleur-inngest-prd alias) -> exit 5 VERIFIED_READY_FOR_LEDGER_FLIP + evidence summary + label removal
 write_green_2host_fixture "$WORK/green.jsonl" "ci-deploy"
+CASES=$((CASES + 1))
 rc=0
 out=$(run_probe "$WORK/green.jsonl") || rc=$?
 if [[ "$rc" -eq 5 && "$out" == *"VERIFIED_READY_FOR_LEDGER_FLIP"* && "$out" == *"Evidence:"* && "$out" == *"remove the follow-through label from #13840"* ]]; then
@@ -209,6 +249,7 @@ fi
 
 # Case 8 (non-vacuous spoof negative control): full 6-row green fixture with wrong SYSLOG_IDENTIFIER must ignore ALL rows -> no_runtime_row
 write_green_2host_fixture "$WORK/spoof.jsonl" "inngest-webhook"
+CASES=$((CASES + 1))
 rc=0
 out=$(run_probe "$WORK/spoof.jsonl") || rc=$?
 if [[ "$rc" -eq 2 && "$out" == *"no_runtime_row"* && "$out" != *"missing_peer_"* ]]; then
@@ -220,6 +261,7 @@ fi
 # Case 9: individual regression discrimination across ALL grading axes
 check_regression_arm() {
   local label="$1" sed_expr="$2" want_tok="$3"
+  CASES=$((CASES + 1))
   sed "$sed_expr" "$WORK/green.jsonl" > "$WORK/reg.jsonl"
   rc=0
   out=$(run_probe "$WORK/reg.jsonl") || rc=$?
@@ -247,6 +289,7 @@ check_regression_arm "peer skipped=exec_failed" 's/peer=10.0.1.92 port=8445 tls=
   make_row "2026-12-09 13:01:02" "1796821262000000" "soleur-web-2" "ci-deploy" "pqc_peer_kex_probe peer=10.0.1.91 port=8443 tls=TLSv1.3 kex=X25519MLKEM768 result=ok"
   make_row "2026-12-09 13:01:03" "1796821263000000" "soleur-web-2" "ci-deploy" "pqc_peer_kex_probe peer=10.0.1.91 port=8445 tls=TLSv1.3 kex=X25519MLKEM768 result=ok"
 } > "$WORK/skew.jsonl"
+CASES=$((CASES + 1))
 rc=0
 out=$(run_probe "$WORK/skew.jsonl") || rc=$?
 if [[ "$rc" -eq 2 && "$out" == *"rolling_upgrade_skew"* ]]; then
@@ -255,19 +298,20 @@ else
   fail "Case 10: expected exit 2 rolling_upgrade_skew, got rc=$rc out=$out"
 fi
 
-# Case 11: stale peer row from earlier deploy (>5m outside runtime window) cannot certify newer deploy -> exit 2
+# Case 11: stale peer row from earlier deploy (both >5m AND 60s before rt_ts) cannot certify newer deploy -> exit 2
 {
-  make_row "2026-12-09 13:00:00" "1796821200000000" "soleur-web-platform" "ci-deploy" "pqc_peer_kex_probe peer=10.0.1.92 port=8443 tls=TLSv1.3 kex=X25519MLKEM768 result=ok"
-  make_row "2026-12-09 13:00:01" "1796821201000000" "soleur-web-platform" "ci-deploy" "pqc_peer_kex_probe peer=10.0.1.92 port=8445 tls=TLSv1.3 kex=X25519MLKEM768 result=ok"
+  make_row "2026-12-09 13:59:00" "1796824740000000" "soleur-web-platform" "ci-deploy" "pqc_peer_kex_probe peer=10.0.1.92 port=8443 tls=TLSv1.3 kex=X25519MLKEM768 result=ok"
+  make_row "2026-12-09 13:59:01" "1796824741000000" "soleur-web-platform" "ci-deploy" "pqc_peer_kex_probe peer=10.0.1.92 port=8445 tls=TLSv1.3 kex=X25519MLKEM768 result=ok"
   make_row "2026-12-09 14:00:00" "1796824800000000" "soleur-web-platform" "ci-deploy" "pqc_runtime_probe node=v24.23.0 openssl=3.5.9 ssh_ver=OpenSSH_10.0p2 ssh_mlkem=yes origin_kex_cap=X25519MLKEM768"
   make_row "2026-12-09 14:00:00" "1796824800000000" "soleur-web-2" "ci-deploy" "pqc_runtime_probe node=v24.23.0 openssl=3.5.9 ssh_ver=OpenSSH_10.0p2 ssh_mlkem=yes origin_kex_cap=X25519MLKEM768"
   make_row "2026-12-09 14:00:01" "1796824801000000" "soleur-web-2" "ci-deploy" "pqc_peer_kex_probe peer=10.0.1.91 port=8443 tls=TLSv1.3 kex=X25519MLKEM768 result=ok"
   make_row "2026-12-09 14:00:02" "1796824802000000" "soleur-web-2" "ci-deploy" "pqc_peer_kex_probe peer=10.0.1.91 port=8445 tls=TLSv1.3 kex=X25519MLKEM768 result=ok"
 } > "$WORK/stale.jsonl"
+CASES=$((CASES + 1))
 rc=0
 out=$(run_probe "$WORK/stale.jsonl") || rc=$?
 if [[ "$rc" -eq 2 && "$out" == *"stale_peer_10.0.1.92"* ]]; then
-  pass "Case 11: stale peer rows outside deploy window exit 2 (stale_peer)"
+  pass "Case 11: prior-deploy peer rows (60s before newest runtime row) exit 2 (stale_peer)"
 else
   fail "Case 11: expected exit 2 stale_peer, got rc=$rc out=$out"
 fi
@@ -277,7 +321,6 @@ fi
   for h in soleur-web-platform soleur-web-2 soleur-web-3; do
     make_row "2026-12-09 13:00:00" "1796821200000000" "$h" "ci-deploy" "pqc_runtime_probe node=v24.23.0 openssl=3.5.9 ssh_ver=OpenSSH_10.0p2 ssh_mlkem=yes origin_kex_cap=X25519MLKEM768"
   done
-  # web-1 -> web-2 regressed on :8445, followed later by web-1 -> web-3 green on :8445
   make_row "2026-12-09 13:00:10" "1796821210000000" "soleur-web-platform" "ci-deploy" "pqc_peer_kex_probe peer=10.0.1.92 port=8443 tls=TLSv1.3 kex=X25519MLKEM768 result=ok"
   make_row "2026-12-09 13:00:11" "1796821211000000" "soleur-web-platform" "ci-deploy" "pqc_peer_kex_probe peer=10.0.1.92 port=8445 tls=TLSv1.3 kex=X25519 result=ok"
   make_row "2026-12-09 13:00:15" "1796821215000000" "soleur-web-platform" "ci-deploy" "pqc_peer_kex_probe peer=10.0.1.93 port=8443 tls=TLSv1.3 kex=X25519MLKEM768 result=ok"
@@ -291,6 +334,7 @@ fi
     make_row "2026-12-09 13:00:13" "1796821213000000" "soleur-web-3" "ci-deploy" "pqc_peer_kex_probe peer=$p port=8445 tls=TLSv1.3 kex=X25519MLKEM768 result=ok"
   done
 } > "$WORK/three-host.jsonl"
+CASES=$((CASES + 1))
 rc=0
 out=$(run_probe "$WORK/three-host.jsonl" "$THREE_VARS") || rc=$?
 if [[ "$rc" -eq 5 && "$out" == *"PQC_REGRESSION"* && "$out" == *"peer_10.0.1.92_port_8445"* ]]; then
@@ -300,6 +344,7 @@ else
 fi
 
 # Case 13: pre-earliest rows filtered out -> exit 2 (NOT YET)
+CASES=$((CASES + 1))
 rc=0
 out=$(run_probe "$WORK/green.jsonl" "$SYNTH_VARS" "2026-12-09T14:00:00Z") || rc=$?
 if [[ "$rc" -eq 2 && "$out" == *"no_runtime_row"* ]]; then
@@ -320,6 +365,7 @@ out=$(run_probe "$WORK/unclocked.jsonl") || rc=$?
 assert_eq "Case 14b: unclocked ci-deploy probe row exits 3 (CANNOT ESTABLISH)" "$rc" "3"
 
 make_row "2026-12-09 13:00:00" "1796821200000000" "soleur-web-platform" "ci-deploy" "pqc_runtime_probe node=@attacker_mention openssl=3.5.9 ssh_ver=OpenSSH_10.0p2 ssh_mlkem=yes origin_kex_cap=X25519MLKEM768" > "$WORK/inject.jsonl"
+CASES=$((CASES + 1))
 rc=0
 out=$(run_probe "$WORK/inject.jsonl") || rc=$?
 if [[ "$rc" -eq 3 && "$out" != *"@attacker_mention"* ]]; then
@@ -333,5 +379,61 @@ rc=0
 out=$(run_probe "$WORK/empty.jsonl" "$ROOT/apps/web-platform/infra/variables.tf") || rc=$?
 assert_eq "Case 15: real repo variables.tf parses cleanly (>=2 hosts) and exits 2 on empty rows" "$rc" "2"
 
-echo "=== Results: PASS=$PASS FAIL=$FAIL ==="
+# Case 16: Real scripts/betterstack-query.sh Mode 1 transport-admissibility test (shimmed curl)
+CASES=$((CASES + 1))
+mkdir -p "$WORK/realbq-bin"
+cat > "$WORK/realbq-bin/curl" <<'EOF'
+#!/usr/bin/env bash
+# Capture posted SQL body and serve the green JSONEachRow fixture with HTTP 200 status.
+body=""
+out_file=""
+write_code=0
+args=("$@")
+for ((i=0; i<${#args[@]}; i++)); do
+  case "${args[$i]}" in
+    --data-binary|-d|--data) body="${args[$((i+1))]}" ;;
+    -o) out_file="${args[$((i+1))]}" ;;
+    -w) [[ "${args[$((i+1))]}" == *"http_code"* ]] && write_code=1 ;;
+  esac
+done
+printf '%s\n' "$body" > "$REALBQ_POSTED_SQL"
+if [[ -n "$out_file" ]]; then
+  cat "$REALBQ_GREEN_FIXTURE" > "$out_file"
+else
+  cat "$REALBQ_GREEN_FIXTURE"
+fi
+if [[ "$write_code" -eq 1 ]]; then printf '200'; fi
+exit 0
+EOF
+chmod 755 "$WORK/realbq-bin/curl"
+rc=0
+out="$(
+  PATH="$WORK/realbq-bin:$PATH" \
+  REALBQ_POSTED_SQL="$WORK/realbq-sql.txt" \
+  REALBQ_GREEN_FIXTURE="$WORK/green.jsonl" \
+  PQC_FT_13769_VARS_TF="$SYNTH_VARS" \
+  BETTERSTACK_QUERY_HOST="eu-north-1-connect.betterstackdata.com" \
+  BETTERSTACK_QUERY_USERNAME="u" \
+  BETTERSTACK_QUERY_PASSWORD="p" \
+  SOLEUR_FT_EARLIEST="2026-12-09T12:00:00Z" \
+  bash "$PROBE" 2>&1
+)" || rc=$?
+posted_sql="$(cat "$WORK/realbq-sql.txt" 2>/dev/null || true)"
+if [[ "$rc" -eq 5 && "$out" == *"VERIFIED_READY_FOR_LEDGER_FLIP"* && "$posted_sql" == *"$BS_CONTROL_TABLE"* && "$posted_sql" == *"$BS_CONTROL_TABLE_S3"* && "$posted_sql" == *"FORMAT JSONEachRow"* ]]; then
+  pass "Case 16: real scripts/betterstack-query.sh Mode 1 accepts SQL, substitutes BS_CONTROL_TABLE/_S3, preserves FORMAT JSONEachRow, and verifies green fixture"
+else
+  fail "Case 16: real betterstack-query.sh Mode 1 round-trip failed (rc=$rc out=$out sql=$posted_sql)"
+fi
+
+echo "=== Results: PASS=$PASS FAIL=$FAIL CASES=$CASES ==="
+
+MIN_CASES=28
+if [[ "$CASES" -lt "$MIN_CASES" ]]; then
+  printf '[FATAL] assertion floor: ran %s cases, expected at least %s\n' "$CASES" "$MIN_CASES" >&2
+  exit 1
+fi
+if [[ "$((PASS + FAIL))" -ne "$CASES" ]]; then
+  printf '[FATAL] assertion accounting mismatch: PASS(%s)+FAIL(%s) != CASES(%s)\n' "$PASS" "$FAIL" "$CASES" >&2
+  exit 1
+fi
 [[ "$FAIL" -eq 0 ]]
