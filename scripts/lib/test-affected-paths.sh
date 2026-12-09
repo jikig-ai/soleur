@@ -1460,6 +1460,24 @@ AFFECTED_PLUGINS_SOLEUR_TEST_CHANGED_PATH_READERS_TEST_SH_PATHS=(
   "scripts/test-all.sh"
   "scripts/lib/test-affected-paths.sh"
 )
+# plugins/soleur/test/token-sweep-registry.test.sh — drift over the registry's rows and the suites they name;
+# preflight selection over synthesized repos plus the 2c2e7e2d03 replay.
+AFFECTED_PLUGINS_SOLEUR_TEST_TOKEN_SWEEP_REGISTRY_TEST_SH_PATHS=(
+  "scripts/token-sweep-registry.tsv"
+  "plugins/soleur/scripts/token-sweep-preflight.sh"
+  "apps/web-platform/test/plugin-root-anchoring.test.ts"
+  "plugins/soleur/test/ship-battery-owed.test.sh"
+  "plugins/soleur/test/arm-check-sites.test.sh"
+  "plugins/soleur/test/changed-path-readers.test.sh"
+  "plugins/soleur/test/token-sweep-registry.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+# plugins/soleur/test/ready-ratchet-lane-fence.test.sh — executes the ready-run-wait.md lane blocks verbatim.
+AFFECTED_PLUGINS_SOLEUR_TEST_READY_RATCHET_LANE_FENCE_TEST_SH_PATHS=(
+  "plugins/soleur/skills/ship/references/ready-run-wait.md"
+  "plugins/soleur/test/ready-ratchet-lane-fence.test.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
 AFFECTED_PLUGINS_SOLEUR_TEST_SHIP_PHASE_7_POLL_FIXTURES_TEST_SH_PATHS=(
   "plugins/soleur/skills/ship/SKILL.md"
   "plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh"
