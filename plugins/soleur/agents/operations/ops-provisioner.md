@@ -25,9 +25,10 @@ If files do not exist, proceed without baseline context.
 Accept the tool name, purpose, and signup URL from the user. Check `knowledge-base/operations/expenses.md` for existing entries matching this tool. If an entry exists, warn the user and ask whether to proceed (upgrade/reconfigure) or stop.
 
 **Pre-signup Tier-1 PQC & DPA gate:** Before signing up a new **Tier-1** vendor (handling customer data, secrets, auth, billing, or core hosting):
-1. Check whether the vendor's API endpoint negotiates hybrid PQ TLS (`X25519MLKEM768`) and whether it has a published <=2027 PQC roadmap (reuse `soleur:operations:ops-research` output if already run).
+
+1. Check whether the vendor's API endpoint negotiates hybrid PQ TLS (`X25519MLKEM768`) and whether it has a published <=2027 PQC roadmap (reuse `soleur:operations:ops-research` output if already run, or run `bash scripts/probe-pqc-compliance.sh --host <api-host>[:443]` when `scripts/probe-pqc-compliance.sh` exists in the repository).
 2. If the vendor is classical-only today, pause via `AskUserQuestion` to obtain explicit operator accepted-risk sign-off with a `verify_by` review date of **<=180 days** before creating the account.
-3. Confirm Art. 28(3) DPA / Chapter V status with `soleur:legal:clo` and `knowledge-base/legal/compliance-posture.md` — a green PQC TLS probe **never** substitutes for DPA execution.
+3. Confirm Art. 28(3) DPA / Chapter V status with `soleur:legal:clo` and `knowledge-base/legal/compliance-posture.md` (if present) — a green PQC TLS probe **never** substitutes for DPA execution.
 
 Use Playwright MCP tools to automate the signup flow. Fill non-sensitive fields; when reaching payment or credential fields, stop and move to the pause step.
 
@@ -69,7 +70,7 @@ After verification, gather the expense details:
    - Dates: ISO 8601 (YYYY-MM-DD)
    - Categories: hosting, domain, dev-tools, saas, api
    - Update `last_updated` in YAML frontmatter
-4. For Tier-1/Tier-2 vendors, add or update the provider's row in `scripts/encryption-posture-ledger.json` `providers[]` (`tls_endpoints`, `expected_kex_group`, `verify_by` <=180d, optional annual `contract_renewal_date`, and `compliance_posture_key`/`dpa_status` matching `knowledge-base/legal/compliance-posture.md`).
+4. If `scripts/encryption-posture-ledger.json` exists in the repository, add or update the provider's row in `providers[]` with all schema-required fields (`provider`, `tier`, `procurement_status`, `compliance_posture_key`, `dpa_status`, `tls_endpoints`, `expected_kex_group`, `at_rest_pqc_status`, `signing_pqc_status`, `roadmap_url`, `target_date`, `retrieved_on`, `verify_by` <=180d, plus optional annual `contract_renewal_date` and `expenses_provider` when needed) and run `python3 scripts/lint-encryption-posture.py --repo-sweep` to confirm Layer A passes.
 
 **Summary:**
 

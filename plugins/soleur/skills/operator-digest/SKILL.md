@@ -66,7 +66,7 @@ Only emit the "Nothing …" fallback when the command **succeeded** and genuinel
 
 ## Scope guardrails (load-bearing — do not weaken)
 
-- **L1 — path scope.** Read ONLY the seven named sources below (the six section sources plus [scripts/encryption-posture-ledger.json](../../../../scripts/encryption-posture-ledger.json) `providers[]` under §2). Any other file path is out of scope.
+- **L1 — path scope.** Read ONLY the seven named sources below (the six section sources plus `$GITHUB_WORKSPACE/scripts/encryption-posture-ledger.json` `providers[]` under §2). Any other file path is out of scope.
   Do not wander the repository.
 - **L2 — summaries only (the named-PII + customer-email control).** A regex cannot catch "Jane Doe".
   - Incidents: build the section from each post-mortem's **frontmatter, title, and status ONLY —
@@ -160,11 +160,14 @@ from $29 to ~$40/mo." "No new vendors this week." Never reproduce the Notes colu
 - **First run:** an empty ledger read → "first reading — no cost trend yet," mirroring the
   first-digest continuity pattern.
 
-**Vendor security & renewal reviews (core vendors only, drift-only).** `Read`
-[scripts/encryption-posture-ledger.json](../../../../scripts/encryption-posture-ledger.json) (inspect **only** the `providers[]` fields `provider`,
-`tier`, `procurement_status`, `expected_kex_group`, `verify_by`, `contract_renewal_date`, and
-`target_date` — **never** read or echo `notes`). Surface a vendor **only** when `tier == "tier-1"`
-AND `procurement_status == "active"` (exclude `tier-2` and `blocked` vendors) AND **either**:
+**Vendor security & renewal reviews (core vendors only, drift-only).** Locate `"providers": [` in
+`$GITHUB_WORKSPACE/scripts/encryption-posture-ledger.json` using `Grep`, then `Read` from that line
+with `offset` and `limit: 550` so you inspect **only** `providers[]` (avoiding single-`Read`
+token limits on the full ledger; inspect only `provider`, `tier`, `procurement_status`,
+`expected_kex_group`, `verify_by`, `contract_renewal_date`, and `target_date` — **never** read or
+echo `notes`). Surface a vendor **only** when `tier == "tier-1"` AND
+`procurement_status == "active"` (exclude `tier-2` and `blocked` vendors) AND **either**:
+
 - `verify_by` is today or in the past (`today >= verify_by`) — scheduled vendor security check-in
   is due; **or**
 - `contract_renewal_date` is a **future** annual/multi-year date within the next 60 days
@@ -177,9 +180,9 @@ When zero vendors trigger, omit this block silently (no noise). When one or more
 most 3 plain chief-of-staff lines (cap 3, then "+N more") naming only the vendor, the due/renewal
 date, and the calm next check-in ("Time to check in on `<Vendor>`'s security upgrade plan before
 renewal on `<date>`") — **zero** cryptographic acronyms, **zero** file paths, **zero** issue
-numbers, **zero** `notes` text. If `Read` of [scripts/encryption-posture-ledger.json](../../../../scripts/encryption-posture-ledger.json) errors or the
-JSON is malformed, emit the ⚠️ read-failure warning line above (a failed read is NOT "all vendors up
-to date").
+numbers, **zero** `notes` text. If `Grep` or `Read` of
+`$GITHUB_WORKSPACE/scripts/encryption-posture-ledger.json` errors or the JSON slice is malformed,
+emit the ⚠️ read-failure warning line above (a failed read is NOT "all vendors up to date").
 
 ### 3. What broke & whether it's fixed
 
