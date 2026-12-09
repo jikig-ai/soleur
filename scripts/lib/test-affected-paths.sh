@@ -463,6 +463,7 @@ AFFECTED_CLAUDE_HOOKS_PROD_WRITE_DEFER_GATE_TEST_SH_PATHS=(
 )
 AFFECTED_CLAUDE_HOOKS_SHIP_KB_ARCHIVE_GATE_TEST_SH_PATHS=(
   ".claude/hooks/devin-dispositions.tsv"  # .claude/hooks/ship-kb-archive-gate.test.sh:1327
+  ".claude/hooks/lib/sh-tok.pl"  # the -R tokenizer, run by ship-kb-archive-gate.sh
   ".claude/hooks/ship-kb-archive-gate.test.sh"
   ".claude/settings.json"  # .claude/hooks/ship-kb-archive-gate.test.sh:1291
   ".devin/config.json"  # .claude/hooks/ship-kb-archive-gate.test.sh:1309
@@ -935,6 +936,7 @@ AFFECTED_CLAUDE_HOOKS_POST_DISPATCH_WATCH_GATE_TEST_SH_PATHS=(
 )
 AFFECTED_CLAUDE_HOOKS_PRE_MERGE_REBASE_TEST_SH_PATHS=(
   ".claude/hooks/pre-merge-rebase.sh"
+  ".claude/hooks/lib/sh-tok.pl"  # the gate's tokenizer, run by pre-merge-rebase.sh
   ".claude/hooks/pre-merge-rebase.test.sh"
   # sourced by .claude/hooks/lib/incidents.sh:34-38 when present (boundary-regex provider)
   "plugins/soleur/scripts/lib/wrapper-boundary.sh"
@@ -1013,6 +1015,7 @@ AFFECTED_TESTS_SCRIPTS_INNGEST_HOST_SHAPE_GATE_PATHS=(
 )
 AFFECTED_TEST_PRE_MERGE_REBASE_PATHS=(
   ".claude/hooks/pre-merge-rebase.sh"
+  ".claude/hooks/lib/sh-tok.pl"  # the gate's tokenizer, run by pre-merge-rebase.sh
   "test/pre-merge-rebase.test.ts"
   "scripts/lib/test-affected-paths.sh"
 )

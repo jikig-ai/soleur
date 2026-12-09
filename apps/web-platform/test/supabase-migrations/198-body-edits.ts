@@ -3,7 +3,7 @@
 // listed here (and reviewed) fails 198-approval-request-vend-surfaces.test.ts. `vend` applies to the 198
 // create_approval_request body, from which create_vend_approval_request was derived.
 
-export type BodyEdit = readonly [from: string, to: string, count: number];
+import type { BodyEdit } from "./body-edit-helpers";
 
 export const GUARD_EDITS: readonly BodyEdit[] = [
   ["OR NEW.revoked_at IS NOT NULL OR NEW.revoked_by IS NOT NULL THEN", "OR NEW.revoked_at IS NOT NULL OR NEW.revoked_by IS NOT NULL OR NEW.shown_action_sha256 IS NOT NULL THEN", 1],

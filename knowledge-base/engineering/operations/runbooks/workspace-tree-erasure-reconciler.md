@@ -29,6 +29,7 @@ shell. Four kinds of write do not:
 | How many deletions kept a shared workspace? | [Retained counts](#retained-counts) |
 | Taking a web host out of service | [Retiring a web host](#retiring-a-web-host) |
 | Rolling the code or the migrations back | [Rollback](#rollback) |
+| Orphan sweep backfill & opt-in reap mode (#13388) | [Orphan sweep (#13388)](#orphan-sweep-13388) |
 
 ## Status probe
 
@@ -688,3 +689,40 @@ doppler run -p soleur -c prd -- bash -c 'psql "$DATABASE_URL_POOLER" -v ON_ERROR
 A request whose owner rows are gone blocks `195.down.sql` until the code re-lands and its hosts reap
 and finalize it; never delete one by hand, because it is the only record of an erasure still owed on
 a peer host.
+
+## Orphan sweep (#13388)
+
+`apps/web-platform/server/workspace-tree-orphan-sweep.ts` runs on every web host whose verified
+identity matches `^web-[0-9]+$` (first pass 10 min after boot, then every 6 h) to catch pre-ledger
+workspace trees left since `2026-11-08`. It scans UUID-named, non-symlink directories older than 1 h
+(`ORPHAN_MIN_AGE_MS`) directly under `WORKSPACES_ROOT` (`workspaces`) and `WORKTREE_ROOT` (`worktree`).
+
+- **Default (`mode=report_only`):** Unless `WORKSPACE_TREE_ORPHAN_SWEEP_REAP` is set to exact `"true"`,
+  the sweep removes nothing and never calls the pause flag, `proveReapRoots`, or `reapIfOwnerGone`.
+  Each root emits one plain stdout line:
+  `workspace_tree_orphan_sweep host=<web-N> root=<workspaces|worktree> build=<sha> scanned=<n> owner_gone=<n> errors=<n> [reason=service_unavailable] mode=report_only hash_prefixes=<8-hex csv>`.
+- **Opt-in reap (`mode=reap`):** When `WORKSPACE_TREE_ORPHAN_SWEEP_REAP=true` is authorized on production
+  (`#13388`), the sweep reuses the reconciler's emergency stop (`workspace-tree-erasure-reconciler-paused`,
+  R2-4 held-pause fail-closed), `proveReapRoots` (`root_proof=ok|unverified|skipped`), per-pass cross-root
+  deduplication, and the single Guard-5 chokepoint `reapIfOwnerGone` (which checks
+  `workspace_tree_erasure_owner_gone` — excluding any workspace with a `workspace_members` row per
+  `#13418` item 2 — before and after session abort/drain, then checks `holdsWorktreeLeaseFor`, then
+  calls `reapWorkspaceTenantArtifacts`). Each root emits one plain stdout line:
+  `workspace_tree_orphan_sweep host=<web-N> root=<workspaces|worktree> build=<sha> scanned=<n> owner_gone=<n> reaped=<n> skipped_live=<n> not_gone=<n> reap_failed=<n> errors=<n> root_proof=<ok|unverified|skipped> paused=<0|1> [reason=<word>] mode=reap hash_prefixes=<8-hex csv>`.
+- **Emergency stop:** Flipping `workspace-tree-erasure-reconciler-paused` on pauses both the reconciler
+  and the orphan sweep (`paused=1`, `root_proof=skipped`, `reason=paused`, or `flag_unavailable` when
+  Flagsmith has not answered since boot).
+- **Sentry & closed causes:** In `mode=reap`, root-proof failures emit hourly-throttled `root-unverified`
+  (`proof_threw` or any [Root-proof reason](#root-proof-reasons)), and setup/scan/reap failures emit
+  hourly-throttled `tick-failed` (`service_unavailable`, `proof_error`, `reap_failed`) under
+  `op=workspace-tree-erasure` with closed id-free `extra.cause` (`readdir_failed`, `lstat_failed`, or
+  `causeOf(err)`).
+- **Read-only verification (no SSH):**
+
+  ```bash
+  doppler run -p soleur -c prd_terraform -- bash scripts/followthroughs/orphan-sweep-reap-13388.sh
+  ```
+
+  Expect exit `5` (`ACTION REQUIRED`) while production stays in `mode=report_only` before `#13388`
+  activation, and exit `0` (`PASS`) once both `web-1` and `web-2` report `mode=reap`, `root_proof=ok`,
+  `paused=0`, `owner_gone=0`, `reap_failed=0`, and `errors=0` across both roots.

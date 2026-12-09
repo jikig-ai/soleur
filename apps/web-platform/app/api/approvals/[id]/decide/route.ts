@@ -4,7 +4,9 @@ import { validateOrigin, rejectCsrf } from "@/lib/auth/validate-origin";
 import type { VerifiedUser } from "@/server/request-auth";
 import { withUserRateLimit } from "@/server/with-user-rate-limit";
 import { APPROVAL_DECISIONS, ApprovalVendUnshownError, decideApproval, type ApprovalDecision } from "@/server/approval/decide";
-import { ApprovalServiceError, type ApprovalRpcClient } from "@/server/approval/service";
+import { ApprovalServiceError } from "@/server/approval/service";
+import { toApprovalRpcClient } from "@/server/approval/rpc-client";
+import { isUuid } from "@/lib/is-uuid";
 import { APPROVAL_SHA256_HEX_RE } from "@/lib/approval-wire";
 import { logApprovalMarker, reportApprovalOp } from "@/server/approval/ops";
 
@@ -30,12 +32,10 @@ import { logApprovalMarker, reportApprovalOp } from "@/server/approval/ops";
 
 export const dynamic = "force-dynamic";
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
 async function decideHandler(req: Request, user: VerifiedUser): Promise<Response> {
   // Path shape: /api/approvals/<id>/decide (withUserRateLimit does not thread Next's dynamic params).
   const id = new URL(req.url).pathname.split("/").filter(Boolean).at(-2) ?? "";
-  if (!UUID_PATTERN.test(id)) return NextResponse.json({ error: "Invalid id" }, { status: 400 });
+  if (!isUuid(id)) return NextResponse.json({ error: "Invalid id" }, { status: 400 });
 
   const body = (await req.json().catch(() => null)) as { decision?: unknown; shownActionSha256?: unknown } | null;
   const decision = body?.decision;
@@ -49,7 +49,7 @@ async function decideHandler(req: Request, user: VerifiedUser): Promise<Response
 
   try {
     const supabase = await createClient();
-    const result = await decideApproval(supabase as unknown as ApprovalRpcClient, {
+    const result = await decideApproval(toApprovalRpcClient(supabase), {
       id,
       decision: decision as ApprovalDecision,
       shownActionSha256: shown,

@@ -30,6 +30,7 @@ import { canSeeAction, isVerifiedRequester, type RequesterLabelFn } from "./card
 import { hasWaiter } from "./waiters";
 import { listLiveApprovals, type ApprovalRpcClient } from "./service";
 import { CREDENTIAL_VEND_TOOL, isToolCallApprovalTool } from "./tools";
+import { isObj } from "./is-obj";
 
 export interface ReemitArgs {
   userId: string;
@@ -53,8 +54,6 @@ export interface ReemitArgs {
   /** Test seam; defaults to the flag read for `{userId, workspaceId}`. */
   isEnabled?: (workspaceId: string) => Promise<boolean>;
 }
-
-const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
 /** The stored action when it names a tool with a card (the eight tool-call names, or the credential vend since PR-3a). */
 function asCanonical(v: unknown): CanonicalAction | VendCanonicalAction | null {
