@@ -150,8 +150,15 @@ a copy of personal data that later erasures never reach, so:
    - insert only rows whose `workspace_id` still exists in `public.workspaces`
      (both tables): a workspace deleted after the snapshot must not come back
      as orphaned rows whose action text no erasure will ever reach;
-   - set `requested_by_user_id`, `decided_by` and `revoked_by` to NULL where
-     that user no longer exists in `public.users`;
+   - insert those rows with their ORIGINAL user ids, then, in the same
+     transaction, call `public.anonymise_approval_request(u)` for every
+     distinct `u` among their `requested_by_user_id`, `decided_by` and
+     `revoked_by` that no longer exists in `public.users`. The function finds
+     rows only by those three columns and nulls them itself (and the action
+     text of the requester's rows, and expires their live ones), so never
+     null the ids first: a row whose ids are already NULL is out of every
+     later erasure's reach, and an erased user's action text would come back
+     attributed to no one;
    - insert inbox rows only where `user_id` is NULL or still exists.
 
    Right after the restore:
