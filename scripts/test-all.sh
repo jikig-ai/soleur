@@ -6846,6 +6846,10 @@ if want_scripts; then
   # bootstrap (p5-mint.js, p5-revoke.js under a browser_run_code_unsafe emulation in stock node, and the
   # one-shot 127.0.0.1 sink p5-sink.py) plus their p5-browser.sha256 pin; found by glob like its sibling.
   run_suite "tests/scripts/cf-old-login-token-remint-browser" bash tests/scripts/test-cf-old-login-token-remint-browser.sh
+  # (#13799 Phase 3, Guard 5) The keyward dedicated-account mint/revoke bodies (apps/keyward/bin/keyward-mint.js,
+  # keyward-revoke.js, pinned by keyward-mint.sha256) under the same browser_run_code_unsafe emulation, plus the
+  # hand-off to the archived p5-sink.py run in place. `--mutants` runs its mutation section alone.
+  run_suite "tests/scripts/keyward-mint-browser" bash tests/scripts/test-keyward-mint-browser.sh
   # (#13157) The bastion Logs-source bootstrap suite (stub curl, doppler and gh that record argv; the real
   # approval hook and library): every stage, and no credential sentinel in any argv or output (hygiene S2).
   run_suite "tests/scripts/bastion-logs-bootstrap" bash tests/scripts/test-bastion-logs-bootstrap.sh

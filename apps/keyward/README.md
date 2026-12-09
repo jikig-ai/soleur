@@ -48,7 +48,7 @@ An agent mints them through the founder's Playwright dashboard session, and the 
 
 1. `sha256sum -c apps/keyward/bin/keyward-mint.sha256`, and check that the archived sink `knowledge-base/project/specs/archive/20261127-221105-feat-one-shot-12931-phase5-token-remint/p5-sink.py` hashes to `67d960eb4bbfe73165019f89fbdf0c4ca39b89dcca7333821954fa28d9cbe94a`.
 2. `umask 077; python3 -I <sink> --out ~/.config/keyward/deploy-token` (or `minter-token`); it prints the one-shot `url=`.
-3. Run `apps/keyward/bin/keyward-mint.js` through `browser_run_code_unsafe` with the name, the expiry and that URL. It refuses any other account, name, grant set or expiry, posts from Node, reads the policy back and hands the value to the sink; on any failure it deletes what it created. It returns only an id prefix and a status.
+3. Run `apps/keyward/bin/keyward-mint.js` through `browser_run_code_unsafe` with the name, its exact account group set, the expiry and that URL. It refuses any other account, name, grant set or expiry, posts from Node, reads the policy back and hands the value to the sink; on any failure it deletes what it created. It returns only an id prefix and a status.
 4. After the attempt, `keyward-revoke.js` deletes each token by its exact id and re-lists, and the files are removed with `shred -u`.
 
 Never paste a token into a `!` command or a chat, and never put one in Doppler.
