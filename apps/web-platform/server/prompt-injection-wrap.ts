@@ -42,13 +42,56 @@ export const MAX_USER_INPUT_CHARS = 8192;
 // whitespace in multi-line user messages.
 const CONTROL_CHAR_RE = /[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g;
 
+// Unicode line/paragraph separators (escape-only notation per
+// cq-regex-unicode-separators-escape-only).
+const UNICODE_SEPARATORS_RE = /[\u2028\u2029]/g;
+
+/**
+ * Slice a JS string to at most `maxUnits` UTF-16 code units without splitting
+ * a UTF-16 surrogate pair (high surrogate U+D800..U+DBFF left unpaired at end).
+ */
+export function safeSliceUtf16(str: string, maxUnits: number): string {
+  if (maxUnits <= 0) return "";
+  if (str.length <= maxUnits) return str;
+  let end = maxUnits;
+  const last = str.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) {
+    end -= 1;
+  }
+  return str.slice(0, end);
+}
+
+/**
+ * Normalize CRLF/CR to LF and strip ASCII C0 controls (preserving TAB/LF),
+ * DEL (0x7F), and Unicode U+2028/U+2029 separators.
+ */
+export function stripControlAndSeparatorChars(input: string): string {
+  return input
+    .replace(/\r\n?/g, "\n")
+    .replace(CONTROL_CHAR_RE, "")
+    .replace(UNICODE_SEPARATORS_RE, "");
+}
+
+// Sanitizer shared with `buildSoleurGoSystemPrompt` and `conversation-history`.
+// Strips control chars + U+2028/U+2029 (separator-based prompt injection) and
+// caps short identifiers (paths, filenames, MIME types) at 256 UTF-16 units.
+// See learning 2026-04-17-log-injection-unicode-line-separators.md.
+export function sanitizePromptIdentifier(v: unknown): string {
+  const cleaned = String(v ?? "")
+    // eslint-disable-next-line no-control-regex -- intentional: strip control chars + U+2028/U+2029
+    .replace(/[\x00-\x1f\x7f\u2028\u2029]/g, "");
+  return safeSliceUtf16(cleaned, 256);
+}
+
 export function wrapUserInput(
   userMessage: string,
   persona: "command_center" | "support" = "command_center",
   crmLead = false,
 ): string {
-  const stripped = userMessage.replace(CONTROL_CHAR_RE, "");
-  const capped = stripped.slice(0, MAX_USER_INPUT_CHARS);
+  const stripped = userMessage
+    .replace(CONTROL_CHAR_RE, "")
+    .replace(UNICODE_SEPARATORS_RE, "");
+  const capped = safeSliceUtf16(stripped, MAX_USER_INPUT_CHARS);
   const postamble = crmLead
     ? CRM_LEAD_POSTAMBLE
     : persona === "support"
