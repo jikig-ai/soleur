@@ -80,7 +80,7 @@ DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 LIVE_VERIFICATION_RE = re.compile(r"^(available|unavailable:.+)$")
 ROADMAP_URL_RE = re.compile(r"^(https://.+|none-published)$")
 TARGET_DATE_RE = re.compile(r"^([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{4}-Q[1-4]|[0-9]{4}|unannounced)$")
-SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$")
+SAFE_HOST_RE = re.compile(r"^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z][A-Za-z0-9-]{1,62}$")
 
 
 def iso_date(value) -> date | None:

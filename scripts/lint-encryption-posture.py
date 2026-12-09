@@ -28,7 +28,7 @@ Modes
                         single-parser contract Layer B shells out to).
 
 Checks implemented (each independently mutation-testable; see
-lint-encryption-posture.test.sh's `--mutation`-style battery MB-1..MB-16, MB-P1..MB-P7)
+lint-encryption-posture.test.sh's `--mutation`-style battery MB-1..MB-16, MB-P1..MB-P10)
 --------------------------------------------------------------------------------------
   a. Three-way *.tf resource-type partition (R7): every `resource "<type>"`
      found under apps/*/infra/**/*.tf (and top-level infra/**/*.tf, if present)
@@ -69,11 +69,14 @@ lint-encryption-posture.test.sh's `--mutation`-style battery MB-1..MB-16, MB-P1.
      if any unlinked legal doc passage matches PQC wording (including multi-line
      wraps, HTML comments/tags, CommonMark escapes, NFKC/ZWSP), or if owned vs.
      vendor-blocked pqc_exception / min_tls_version / completeness rules fail.
-  j. Guard 2 — Provider DPA & expenses parity (ADR-343, MB-P3/MB-P4/MB-P4b):
+  j. Guard 2 — Provider DPA, expenses & Wave 1 PQC parity (ADR-343, MB-P3/MB-P4/MB-P4b/MB-P8/MB-P9/MB-P10):
      cross-checks providers[] against Vendor DPA Status (preventing cross-vendor
      laundering, not-in-dpa-table dodges, and omitted open DPAs), Tier-1
      Recurring expenses (active-status allowlist + not-in-expenses dodge guard),
-     and 180-day retrieved_on freshness with 14-day advance warnings.
+     180-day retrieved_on freshness with 14-day advance warnings, Wave 1
+     expected_kex_group vs tls_endpoints[] parity, endpoint dedupe, blocked-row
+     non-procured enforcement, 180-day verify_by horizon + advisory expiry
+     warnings, and soleur_endpoints[] semantics.
   k. Guard 3 — Code resolution (ADR-343, MB-P5/MB-P6): resolves every explicit
      repo-relative code path in connections[].enforced_at and
      asymmetric_primitives[].enforced_at (blocking self-certification/docs/tests)
@@ -125,6 +128,9 @@ from encryption_posture import (
     PROVIDER_PROCUREMENT_STATUS_VALUES,
     PROVIDER_SIGNING_PQC_VALUES,
     PROVIDER_TIER_VALUES,
+    PROVIDER_WAVE1_REQUIRED_KEYS,
+    ROADMAP_URL_RE,
+    SAFE_HOST_RE,
     SOLEUR_ENDPOINT_ALLOWED_KEYS,
     SOLEUR_ENDPOINT_KEX_VALUES,
     SOLEUR_ENDPOINT_PROBE_STATUS_VALUES,
@@ -134,6 +140,7 @@ from encryption_posture import (
     STORE_ALLOWED_KEYS,
     STORE_CLASS_KIND_ENUM,
     STORE_KIND_ENUM,
+    TARGET_DATE_RE,
     TLS_ENDPOINT_ALLOWED_KEYS,
     TLS_ENDPOINT_KEX_VALUES,
     _ENFORCED_AT_PATH_RE,
@@ -162,12 +169,13 @@ __all__ = [
     "LEGAL_MIRROR_PREFIX", "MIN_TLS_VERSION_VALUES", "PQC_KEX_VALUES",
     "PROVIDER_ALLOWED_KEYS", "PROVIDER_AT_REST_PQC_VALUES", "PROVIDER_DPA_STATUS_VALUES",
     "PROVIDER_EXPECTED_KEX_VALUES", "PROVIDER_PROCUREMENT_STATUS_VALUES",
-    "PROVIDER_SIGNING_PQC_VALUES", "PROVIDER_TIER_VALUES",
-    "SOLEUR_ENDPOINT_ALLOWED_KEYS", "SOLEUR_ENDPOINT_KEX_VALUES",
-    "SOLEUR_ENDPOINT_PROBE_STATUS_VALUES", "SOLEUR_ENDPOINT_PROTOCOL_VALUES",
-    "SSH_ENDPOINT_ALLOWED_KEYS", "SSH_ENDPOINT_KEX_VALUES",
-    "STORE_ALLOWED_KEYS", "STORE_CLASS_KIND_ENUM", "STORE_KIND_ENUM",
-    "TLS_ENDPOINT_ALLOWED_KEYS", "TLS_ENDPOINT_KEX_VALUES",
+    "PROVIDER_SIGNING_PQC_VALUES", "PROVIDER_TIER_VALUES", "PROVIDER_WAVE1_REQUIRED_KEYS",
+    "ROADMAP_URL_RE", "SAFE_HOST_RE", "SOLEUR_ENDPOINT_ALLOWED_KEYS",
+    "SOLEUR_ENDPOINT_KEX_VALUES", "SOLEUR_ENDPOINT_PROBE_STATUS_VALUES",
+    "SOLEUR_ENDPOINT_PROTOCOL_VALUES", "SSH_ENDPOINT_ALLOWED_KEYS",
+    "SSH_ENDPOINT_KEX_VALUES", "STORE_ALLOWED_KEYS", "STORE_CLASS_KIND_ENUM",
+    "STORE_KIND_ENUM", "TARGET_DATE_RE", "TLS_ENDPOINT_ALLOWED_KEYS",
+    "TLS_ENDPOINT_KEX_VALUES",
     "_ENFORCED_AT_PATH_RE", "_LEGAL_CORPUS_EXTS", "_TRAILING_PATH_PUNCT",
     "_extract_luksformat_invocations", "_is_test_file", "check_legal_corpus_unlinked_pqc",
     "check_templates", "find_infra_files", "hcl_views", "load_json", "main",

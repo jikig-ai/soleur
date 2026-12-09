@@ -1100,14 +1100,14 @@
     { "host": "api.stripe.com", "port": 443, "expected_kex_group": "classical" }
    ],
    "expected_kex_group": "classical",
-   "at_rest_pqc_status": "symmetric-256-grover-safe",
+   "at_rest_pqc_status": "unverified",
    "signing_pqc_status": "n/a-no-signing",
    "roadmap_url": "none-published",
    "target_date": "unannounced",
    "retrieved_on": "2026-12-09",
    "verify_by": "2027-06-07",
    "tracking_issue": "#13768",
-   "notes": "Payment processing (expenses.md status test-mode); webhooks use HMAC-SHA256 (Class A Grover-safe); api.stripe.com currently negotiates classical X25519 TLS 1.3."
+   "notes": "Payment processing (expenses.md status test-mode); webhooks use HMAC-SHA256 (Class A Grover-safe); api.stripe.com currently negotiates classical X25519 TLS 1.3; at-rest encryption unverified pending stores[] attestation."
   },
   {
    "provider": "Cloudflare",
@@ -1178,14 +1178,14 @@
     { "host": "api.anthropic.com", "port": 443, "expected_kex_group": "X25519MLKEM768" }
    ],
    "expected_kex_group": "X25519MLKEM768",
-   "at_rest_pqc_status": "symmetric-256-grover-safe",
+   "at_rest_pqc_status": "unverified",
    "signing_pqc_status": "n/a-no-signing",
-   "roadmap_url": "https://www.anthropic.com",
-   "target_date": "2027",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
    "retrieved_on": "2026-12-09",
    "verify_by": "2027-06-07",
    "tracking_issue": "#13768",
-   "notes": "LLM API provider (joint Dec 2026 PQC statement signatory); api.anthropic.com negotiates X25519MLKEM768."
+   "notes": "LLM API provider; api.anthropic.com negotiates X25519MLKEM768; no standalone vendor PQC roadmap URL verified/pinned; at-rest encryption unverified pending stores[] attestation."
   },
   {
    "provider": "OpenAI",
@@ -1200,12 +1200,12 @@
    "expected_kex_group": "X25519MLKEM768",
    "at_rest_pqc_status": "unverified",
    "signing_pqc_status": "n/a-no-signing",
-   "roadmap_url": "https://openai.com",
-   "target_date": "2027",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
    "retrieved_on": "2026-12-09",
    "verify_by": "2027-06-07",
    "tracking_issue": "#13768",
-   "notes": "Blocked from customer-content execution pending DPA/transfer/CLO qualification (compliance-posture.md); probed informational-only (no P1 action-required paging; presence here does not establish a processor relationship)."
+   "notes": "Blocked from customer-content execution pending DPA/transfer/CLO qualification (compliance-posture.md); probed informational-only (no P1 action-required paging; presence here neither establishes nor negates a processor relationship); no standalone vendor PQC roadmap URL verified/pinned."
   },
   {
    "provider": "GitHub",
@@ -1221,14 +1221,14 @@
     { "host": "github.com", "port": 22, "expected_kex_group": "mlkem768x25519-sha256" }
    ],
    "expected_kex_group": "classical",
-   "at_rest_pqc_status": "symmetric-256-grover-safe",
+   "at_rest_pqc_status": "unverified",
    "signing_pqc_status": "vendor-blocked",
    "roadmap_url": "https://github.blog/security/cryptography/",
    "target_date": "2027",
    "retrieved_on": "2026-12-09",
    "verify_by": "2027-06-07",
    "tracking_issue": "#13768",
-   "notes": "Source hosting, Actions, GHCR (ghcr.io folded here under one legal entity), SSH git (github.com:22 advertises mlkem768x25519-sha256), GitHub App (RS256); open Art. 28(3) DPA #2/5."
+   "notes": "Source hosting, Actions, GHCR (ghcr.io folded here under one legal entity), SSH git (github.com:22 advertises mlkem768x25519-sha256), GitHub App (RS256); open Art. 28(3) DPA #2/5; at-rest encryption unverified pending stores[] attestation."
   },
   {
    "provider": "Flagsmith",
@@ -1260,14 +1260,14 @@
     { "host": "uptime.betterstack.com", "port": 443, "expected_kex_group": "X25519MLKEM768" }
    ],
    "expected_kex_group": "X25519MLKEM768",
-   "at_rest_pqc_status": "symmetric-256-grover-safe",
+   "at_rest_pqc_status": "unverified",
    "signing_pqc_status": "n/a-no-signing",
    "roadmap_url": "none-published",
    "target_date": "unannounced",
    "retrieved_on": "2026-12-09",
    "verify_by": "2027-06-07",
    "tracking_issue": "#7529",
-   "notes": "Uptime/heartbeats and EU Logs; open Art. 28(3) DPA #3/5 (#7529 / #7825)."
+   "notes": "Uptime/heartbeats and EU Logs; open Art. 28(3) DPA #3/5 (#7529 / #7825); at-rest encryption cipher/attestation tracked as unverified in stores[].betterstack.logs (#6911)."
   },
   {
    "provider": "Proton AG",
@@ -1280,7 +1280,7 @@
     { "host": "mail.proton.me", "port": 443, "expected_kex_group": "X25519MLKEM768" }
    ],
    "expected_kex_group": "X25519MLKEM768",
-   "at_rest_pqc_status": "hybrid-pqc",
+   "at_rest_pqc_status": "unverified",
    "signing_pqc_status": "classical-only",
    "roadmap_url": "https://proton.me/blog/post-quantum-encryption",
    "target_date": "2027",
@@ -1288,7 +1288,7 @@
    "verify_by": "2027-06-07",
    "contract_renewal_date": "2027-04-28",
    "tracking_issue": "#7845",
-   "notes": "Corporate email custody (legal@jikigai.com, ops@soleur.ai); annual renewal 2027-04-28; open Art. 28(3) DPA #4/5 (#7845)."
+   "notes": "Corporate email custody (legal@jikigai.com, ops@soleur.ai); annual renewal 2027-04-28; open Art. 28(3) DPA #4/5 (#7845); tenant mailbox PQ OpenPGP key status unverified (re-verify alongside #7845)."
   },
   {
    "provider": "Sentry",
@@ -1302,14 +1302,14 @@
     { "host": "o450.ingest.de.sentry.io", "port": 443, "expected_kex_group": "X25519MLKEM768" }
    ],
    "expected_kex_group": "X25519MLKEM768",
-   "at_rest_pqc_status": "symmetric-256-grover-safe",
+   "at_rest_pqc_status": "unverified",
    "signing_pqc_status": "n/a-no-signing",
    "roadmap_url": "none-published",
    "target_date": "unannounced",
    "retrieved_on": "2026-12-09",
    "verify_by": "2027-06-07",
    "tracking_issue": "#13768",
-   "notes": "EU error tracking and cron monitors (eu.sentry.io); not currently listed in compliance-posture.md Vendor DPA Status table."
+   "notes": "EU error tracking and cron monitors (eu.sentry.io); disclosed GDPR Art. 28 processor (docs/legal/privacy-policy.md §5.10, docs/legal/gdpr-policy.md §3.7/§10 item 14); pre-existing omission from compliance-posture.md Vendor DPA Status table; at-rest encryption unverified pending stores[] attestation."
   },
   {
    "provider": "Plausible",
@@ -1405,7 +1405,7 @@
    "retrieved_on": "2026-12-09",
    "verify_by": "2027-06-07",
    "tracking_issue": "#13768",
-   "notes": "Newsletter platform (free tier); Tier-2 TLS probe only."
+   "notes": "Newsletter and waitlist platform (free tier); disclosed GDPR Art. 28 processor (docs/legal/privacy-policy.md §5.3, docs/legal/gdpr-policy.md §3.6/§6/§10 item 6, Art. 30 PA-6); pre-existing omission from compliance-posture.md Vendor DPA Status table tracked under 2026-10-counsel-review-9579.md C5; tier-2 operational probe."
   },
   {
    "provider": "Squarespace",
@@ -1542,6 +1542,14 @@
    "expected_kex_group": "X25519MLKEM768",
    "probe_status": "active",
    "notes": "Web platform production edge (Cloudflare proxy); measured X25519MLKEM768. Soleur Hetzner host TCP/22 ports are var.admin_ips-firewalled (firewall.tf) and verified host-side in #13771."
+  },
+  {
+   "host": "api.soleur.ai",
+   "port": 443,
+   "protocol": "tls",
+   "expected_kex_group": "X25519MLKEM768",
+   "probe_status": "active",
+   "notes": "Unproxied customer auth, OAuth callback, and PostgREST API edge (DNS-only CNAME to Supabase custom domain, dns.tf); live-measured X25519MLKEM768."
   },
   {
    "host": "keyward.soleur.ai",

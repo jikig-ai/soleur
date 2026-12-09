@@ -411,10 +411,12 @@ def _validate_provider(p: dict, i: int) -> list[str]:
         isinstance(p["roadmap_url"], str) and ROADMAP_URL_RE.fullmatch(p["roadmap_url"])
     ):
         errs.append(f"{prefix}.roadmap_url must be https://... or 'none-published'")
-    if "target_date" in p and not (
-        isinstance(p["target_date"], str) and TARGET_DATE_RE.fullmatch(p["target_date"])
-    ):
-        errs.append(f"{prefix}.target_date must be YYYY-MM-DD, YYYY-Q[1-4], YYYY, or 'unannounced'")
+    if "target_date" in p:
+        td = p["target_date"]
+        if not (isinstance(td, str) and TARGET_DATE_RE.fullmatch(td)) or (
+            len(td) == 10 and td[4] == "-" and td[7] == "-" and iso_date(td) is None
+        ):
+            errs.append(f"{prefix}.target_date must be YYYY-MM-DD, YYYY-Q[1-4], YYYY, or 'unannounced'")
     if "verify_by" in p and not iso_date(p.get("verify_by")):
         errs.append(f"{prefix}.verify_by must be a real YYYY-MM-DD date")
     if "contract_renewal_date" in p and not iso_date(p.get("contract_renewal_date")):

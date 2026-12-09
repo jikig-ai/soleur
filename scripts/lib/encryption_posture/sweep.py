@@ -510,8 +510,6 @@ def run_sweep(
 
 # --- --check-templates --------------------------------------------------------
 
-EXPECTED_TEMPLATE_SECTIONS = {"at_rest", "in_transit", "exception"}
-
 
 def check_templates(repo_root: Path, templates_rel: str) -> int:
     path = repo_root / templates_rel

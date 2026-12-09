@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 import unicodedata
 from datetime import date
@@ -215,7 +216,8 @@ def _classify_dpa_status(cell: str) -> str | None:
     return None
 
 
-def _vendor_norm_variants(name: str) -> list[str]:
+@functools.lru_cache(maxsize=256)
+def _vendor_norm_variants(name: str) -> tuple[str, ...]:
     """Extract base + parenthetical aliases, NFKD-fold diacritics, strip
     punctuation & corporate suffixes for `not-in-dpa-table` dodge detection."""
     raw_variants = [re.sub(r"\([^()]*\)", " ", name)]
@@ -233,7 +235,7 @@ def _vendor_norm_variants(name: str) -> list[str]:
         norm = " ".join(tokens)
         if norm and norm not in out:
             out.append(norm)
-    return out
+    return tuple(out)
 
 
 def _vendor_names_match(candidate: str, table_vendor: str) -> bool:
@@ -355,6 +357,7 @@ def check_providers(
 
     linked_cp_keys: dict[str, str] = {}
     all_cp_keys: set[str] = set()
+    seen_provider_endpoints: set[tuple[str, int, str]] = set()
     for row in providers:
         pname = row["provider"]
         cp_key = row["compliance_posture_key"]
@@ -498,7 +501,7 @@ def check_providers(
         )
         # MUTATION-TARGET: MB-P4b end
 
-        # MUTATION-TARGET: MB-P8 start (Wave 1 expected_kex_group vs tls_endpoints[] consistency & tier/procurement parity)
+        # MUTATION-TARGET: MB-P8 start (Wave 1 expected_kex_group vs tls_endpoints[], endpoint dedupe, tier/procurement & verify_by horizon)
         tls_eps = row.get("tls_endpoints")
         exp_kex = row.get("expected_kex_group")
         if tls_eps is not None and exp_kex is not None:
@@ -515,6 +518,19 @@ def check_providers(
                     f"'{derived}') -> reconcile expected_kex_group with tls_endpoints[] "
                     "in scripts/encryption-posture-ledger.json"
                 )
+        for proto_name, eps_key, def_port in (
+            ("tls", "tls_endpoints", 443),
+            ("ssh", "ssh_endpoints", 22),
+        ):
+            for ep in row.get(eps_key) or []:
+                ep_key = (ep["host"].lower(), ep.get("port", def_port), proto_name)
+                if ep_key in seen_provider_endpoints:
+                    fails.append(
+                        f"FAIL: provider '{pname}' duplicates endpoint "
+                        f"{proto_name}://{ep['host']}:{ep.get('port', def_port)} -> "
+                        "deduplicate providers[] endpoints in scripts/encryption-posture-ledger.json"
+                    )
+                seen_provider_endpoints.add(ep_key)
         proc = row.get("procurement_status")
         if proc is not None:
             if row["tier"] == "tier-1" and proc not in {"active", "blocked"}:
@@ -526,6 +542,33 @@ def check_providers(
                 fails.append(
                     f"FAIL: tier-2 provider '{pname}' has invalid procurement_status "
                     f"'{proc}' -> tier-2 rows must use 'probe-only'"
+                )
+            if proc == "blocked":
+                exp_override = row.get("expenses_provider")
+                if exp_override != "not-in-expenses" or row["dpa_status"] not in {
+                    "not-in-dpa-table",
+                    "not-executed",
+                }:
+                    fails.append(
+                        f"FAIL: provider '{pname}' sets procurement_status='blocked' "
+                        f"with expenses_provider={exp_override!r} and dpa_status={row['dpa_status']!r} "
+                        "-> blocked status is permitted only for non-procured rows "
+                        "(expenses_provider='not-in-expenses' and dpa_status in "
+                        "not-in-dpa-table/not-executed)"
+                    )
+        vb_horizon_raw = row.get("verify_by")
+        if vb_horizon_raw is not None:
+            vb_h_date = iso_date(vb_horizon_raw)
+            ret_h_date = iso_date(row.get("retrieved_on"))
+            if (
+                vb_h_date is not None
+                and ret_h_date is not None
+                and (vb_h_date - ret_h_date).days > PROVIDER_STALE_DAYS
+            ):
+                fails.append(
+                    f"FAIL: provider '{pname}' verify_by {vb_horizon_raw} exceeds "
+                    f"retrieved_on {row['retrieved_on']} by {(vb_h_date - ret_h_date).days}d "
+                    f"(max {PROVIDER_STALE_DAYS}d) -> cap verify_by within 180d of retrieved_on"
                 )
         # MUTATION-TARGET: MB-P8 end
 

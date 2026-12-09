@@ -317,7 +317,7 @@
             "required": ["host", "expected_kex_group"],
             "additionalProperties": false,
             "properties": {
-              "host": { "type": "string", "minLength": 1 },
+              "host": { "type": "string", "minLength": 1, "pattern": "^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z][A-Za-z0-9-]{1,62}$" },
               "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 443 },
               "expected_kex_group": { "enum": ["X25519MLKEM768", "classical"] }
             }
@@ -332,7 +332,7 @@
             "required": ["host", "expected_kex_group"],
             "additionalProperties": false,
             "properties": {
-              "host": { "type": "string", "minLength": 1 },
+              "host": { "type": "string", "minLength": 1, "pattern": "^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z][A-Za-z0-9-]{1,62}$" },
               "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 22 },
               "expected_kex_group": { "enum": ["mlkem768x25519-sha256", "sntrup761x25519-sha512@openssh.com", "classical"] }
             }
@@ -380,7 +380,7 @@
       "required": ["host", "protocol", "expected_kex_group", "probe_status"],
       "additionalProperties": false,
       "properties": {
-        "host": { "type": "string", "minLength": 1 },
+        "host": { "type": "string", "minLength": 1, "pattern": "^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z][A-Za-z0-9-]{1,62}$" },
         "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
         "protocol": { "enum": ["tls", "ssh"] },
         "expected_kex_group": {

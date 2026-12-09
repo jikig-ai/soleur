@@ -55,15 +55,22 @@ python3 -c 'import py_compile, sys; py_compile.compile(sys.argv[1], cfile=sys.ar
 python3 "$SUT_EXEC" --help >/dev/null \
   || { echo "FATAL: compiled $SUT_EXEC does not load under $(command -v python3)" >&2; exit 1; }
 
-# Verify isolated PYTHONPATH overlay takes precedence over scripts/lib/ (so mutant overlays
-# can never be silently shadowed by $SUT's conditional sys.path bootstrap).
+# Verify isolated PYTHONPATH overlay takes precedence over scripts/lib/ when loading $SUT itself
+# (so mutant overlays can never be silently shadowed by $SUT's conditional sys.path bootstrap).
 _OVERLAY_PROBE="$TMPDIR_TEST/overlay-probe"
 mkdir -p "$_OVERLAY_PROBE/encryption_posture"
 cp "$SUT_PKG_DIR"/*.py "$_OVERLAY_PROBE/encryption_posture/"
-_RESOLVED_PKG="$(PYTHONPATH="$_OVERLAY_PROBE" PYTHONDONTWRITEBYTECODE=1 python3 -c 'import encryption_posture, os; print(os.path.realpath(encryption_posture.__file__))')"
+_RESOLVED_PKG="$(PYTHONPATH="$_OVERLAY_PROBE" PYTHONDONTWRITEBYTECODE=1 python3 -c '
+import importlib.util, os, sys
+spec = importlib.util.spec_from_file_location("sut_probe", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(mod)
+import encryption_posture
+print(os.path.realpath(encryption_posture.__file__))
+' "$SUT")"
 _EXPECTED_PKG="$(python3 -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$_OVERLAY_PROBE/encryption_posture/__init__.py")"
 if [[ "$_RESOLVED_PKG" != "$_EXPECTED_PKG" ]]; then
-  echo "FATAL: isolated overlay PYTHONPATH did not shadow scripts/lib (got=$_RESOLVED_PKG want=$_EXPECTED_PKG)" >&2
+  echo "FATAL: isolated overlay PYTHONPATH did not shadow scripts/lib via $SUT (got=$_RESOLVED_PKG want=$_EXPECTED_PKG)" >&2
   exit 1
 fi
 rm -rf "$_OVERLAY_PROBE"
@@ -732,6 +739,12 @@ _make_mutated_overlay() {
   for f in "$TMPDIR_TEST/mut_overlay_${key}/encryption_posture"/*.py; do
     bn="$(basename "$f")"
     if [[ "$mode" == "marker" ]]; then
+      if grep -qF "# MUTATION-TARGET: ${spec} start" "$f"; then
+        if ! grep -qF "# MUTATION-TARGET: ${spec} end" "$f"; then
+          rm -rf "$overlay"
+          return 12
+        fi
+      fi
       sed "/# MUTATION-TARGET: ${spec} start/,/# MUTATION-TARGET: ${spec} end/d" "$f" > "$TMPDIR_TEST/mut_overlay_${key}/encryption_posture/${bn}.mut"
     else
       sed -e "$spec" "$f" > "$TMPDIR_TEST/mut_overlay_${key}/encryption_posture/${bn}.mut"
@@ -1221,9 +1234,9 @@ run_case "--check-templates against the real repo tree does not error" 0 \
   --check-templates --repo-root "$REPO_TRUE_ROOT"
 
 # Hermeticity (h): the SUT entrypoint and every submodule under scripts/lib/encryption_posture/
-# must never shell out to gh/curl or hit the network (with explicit module-count floor >= 7).
+# (recursively) must never shell out to gh/curl or hit the network (with explicit module-count floor >= 7).
 H1_BANNED_RE='gh api|subprocess\.run\(\s*\[.?(gh|curl)|urllib\.request|requests\.(get|post)|http\.client|socket\.'
-H1_FILES=("$SUT" "$SUT_PKG_DIR"/*.py)
+mapfile -t H1_FILES < <(printf '%s\n' "$SUT"; find "$SUT_PKG_DIR" -type f -name '*.py' | sort)
 if [[ "${#H1_FILES[@]}" -lt 8 ]]; then
   fail "H1 hermeticity: SUT + submodules floor (>= 7 modules)" "found only ${#H1_FILES[@]} file(s)"
 elif grep -qE "$H1_BANNED_RE" "${H1_FILES[@]}"; then
@@ -3369,16 +3382,19 @@ mk_g2_repo("g2-auto-dash", cp=CP_GOOD.replace(
 mk_g2_repo("g2-fence-comment", cp="```md\n<!--\n```\n" + CP_GOOD + "\n```md\n-->\n```\n")
 
 # --- Wave 1 (#13768) provider + soleur_endpoints fixtures (synthesized) ---
-def mk_w1_prov(base_p, *, proc=None, tls_eps=None, exp_kex="X25519MLKEM768", at_rest="symmetric-256-grover-safe", signing="n/a-no-signing", verify_by="2027-01-01", renewal=None):
+def mk_w1_prov(base_p, *, proc=None, tls_eps=None, exp_kex="X25519MLKEM768", at_rest="unverified", signing="n/a-no-signing", verify_by="2027-01-01", renewal=None, target_date=None):
     row = dict(base_p)
+    slug = re.sub(r"[^a-z0-9]+", "-", row["provider"].lower()).strip("-") or "vendor"
     row["procurement_status"] = proc if proc is not None else ("probe-only" if row["tier"] == "tier-2" else "active")
-    row["tls_endpoints"] = tls_eps if tls_eps is not None else [{"host": "api.example.test", "port": 443, "expected_kex_group": "X25519MLKEM768"}]
+    row["tls_endpoints"] = tls_eps if tls_eps is not None else [{"host": f"api-{slug}.example.test", "port": 443, "expected_kex_group": "X25519MLKEM768"}]
     row["expected_kex_group"] = exp_kex
     row["at_rest_pqc_status"] = at_rest
     row["signing_pqc_status"] = signing
     row["verify_by"] = verify_by
     if renewal is not None:
         row["contract_renewal_date"] = renewal
+    if target_date is not None:
+        row["target_date"] = target_date
     return row
 
 def w1_open_dpas(exclude=()):
@@ -3395,7 +3411,7 @@ jw("w1-pass.json", w1_pass_led)
 w1_kex_bad = mk_base_ledger(provs=[
     mk_w1_prov(
         mk_prov("Hetzner", "tier-1", "Hetzner Online GmbH", "signed"),
-        tls_eps=[{"host": "api.example.test", "port": 443, "expected_kex_group": "classical"}],
+        tls_eps=[{"host": "api-hetzner.example.test", "port": 443, "expected_kex_group": "classical"}],
         exp_kex="X25519MLKEM768",
     )
 ] + w1_open_dpas())
@@ -3436,6 +3452,64 @@ w1_partial = mk_base_ledger(provs=[
     mk_w1_prov(mk_prov("Hetzner", "tier-1", "Hetzner Online GmbH", "signed"))
 ] + open_dpas())
 jw("w1-partial-sibling.json", w1_partial)
+
+# Wave 1 review-hardening fixtures (blocked-paid, dup-ep, verify-horizon, mixed, tier-2 proc, soleur dup/ssh, target_date, invalid host)
+w1_blocked_paid = mk_base_ledger(provs=[
+    mk_w1_prov(mk_prov("Hetzner", "tier-1", "Hetzner Online GmbH", "signed"), proc="blocked")
+] + w1_open_dpas())
+jw("w1-blocked-paid.json", w1_blocked_paid)
+
+w1_dup_ep = mk_base_ledger(provs=[
+    mk_w1_prov(mk_prov("Hetzner", "tier-1", "Hetzner Online GmbH", "signed"), tls_eps=[
+        {"host": "dup.example.test", "port": 443, "expected_kex_group": "X25519MLKEM768"},
+        {"host": "DUP.example.test", "port": 443, "expected_kex_group": "X25519MLKEM768"},
+    ])
+] + w1_open_dpas())
+jw("w1-dup-ep.json", w1_dup_ep)
+
+w1_vb_horizon = mk_base_ledger(provs=[
+    mk_w1_prov(mk_prov("Hetzner", "tier-1", "Hetzner Online GmbH", "signed"), verify_by="2099-12-31")
+] + w1_open_dpas())
+jw("w1-verify-horizon.json", w1_vb_horizon)
+
+w1_mixed = mk_base_ledger(provs=[
+    mk_w1_prov(mk_prov("Hetzner", "tier-1", "Hetzner Online GmbH", "signed"), tls_eps=[
+        {"host": "pq.example.test", "port": 443, "expected_kex_group": "X25519MLKEM768"},
+        {"host": "cls.example.test", "port": 443, "expected_kex_group": "classical"},
+    ], exp_kex="mixed")
+] + w1_open_dpas())
+jw("w1-mixed.json", w1_mixed)
+
+w1_t2_proc = mk_base_ledger(provs=[
+    mk_w1_prov(mk_prov("Hetzner", "tier-1", "Hetzner Online GmbH", "signed")),
+    mk_w1_prov(mk_prov("ExtraTool", "tier-2", "not-in-dpa-table", "not-in-dpa-table"), proc="active"),
+] + w1_open_dpas())
+jw("w1-t2-proc.json", w1_t2_proc)
+
+w1_sep_dup = dict(w1_pass_led)
+w1_sep_dup["soleur_endpoints"] = [
+    {"host": "app.example.test", "port": 443, "protocol": "tls", "expected_kex_group": "X25519MLKEM768", "probe_status": "active"},
+    {"host": "APP.example.test", "port": 443, "protocol": "tls", "expected_kex_group": "X25519MLKEM768", "probe_status": "active"},
+]
+jw("w1-soleur-dup.json", w1_sep_dup)
+
+w1_sep_ssh_tls = dict(w1_pass_led)
+w1_sep_ssh_tls["soleur_endpoints"] = [
+    {"host": "ssh.example.test", "port": 22, "protocol": "ssh", "expected_kex_group": "X25519MLKEM768", "probe_status": "active"}
+]
+jw("w1-soleur-ssh-tls.json", w1_sep_ssh_tls)
+
+w1_td_bad = mk_base_ledger(provs=[
+    mk_w1_prov(mk_prov("Hetzner", "tier-1", "Hetzner Online GmbH", "signed"), target_date="2027-02-30")
+] + w1_open_dpas())
+jw("w1-target-bad-date.json", w1_td_bad)
+
+w1_host_bad = mk_base_ledger(provs=[
+    mk_w1_prov(mk_prov("Hetzner", "tier-1", "Hetzner Online GmbH", "signed"), tls_eps=[
+        {"host": "127.0.0.1", "port": 443, "expected_kex_group": "X25519MLKEM768"}
+    ])
+] + w1_open_dpas())
+jw("w1-host-bad.json", w1_host_bad)
 
 # --- Guard 3 fixtures ---
 mk_base_files("g3-ok")
@@ -3799,12 +3873,34 @@ checks = [
 for name, got, exp in checks:
     if got != exp:
         parity_errs.append(f"{name}: linter={sorted(got)} schema={sorted(exp)}")
+for pat_name, pat_got, pat_exp in [
+    ("ROADMAP_URL_RE", mod.ROADMAP_URL_RE.pattern, defs["provider"]["properties"]["roadmap_url"]["pattern"]),
+    ("TARGET_DATE_RE", mod.TARGET_DATE_RE.pattern, defs["provider"]["properties"]["target_date"]["pattern"]),
+    ("SAFE_HOST_RE(tls)", mod.SAFE_HOST_RE.pattern, defs["provider"]["properties"]["tls_endpoints"]["items"]["properties"]["host"]["pattern"]),
+    ("SAFE_HOST_RE(ssh)", mod.SAFE_HOST_RE.pattern, defs["provider"]["properties"]["ssh_endpoints"]["items"]["properties"]["host"]["pattern"]),
+    ("SAFE_HOST_RE(soleur)", mod.SAFE_HOST_RE.pattern, defs["soleur_endpoint"]["properties"]["host"]["pattern"]),
+]:
+    if pat_got != pat_exp:
+        parity_errs.append(f"{pat_name}: linter={pat_got!r} schema={pat_exp!r}")
+eval_spec = importlib.util.spec_from_file_location("pqc_eval_parity", true_root / "scripts/lib/pqc_probe/evaluate.py")
+eval_mod = importlib.util.module_from_spec(eval_spec)
+eval_spec.loader.exec_module(eval_mod)
+if set(eval_mod.TLS_RANKS.keys()) != mod.TLS_ENDPOINT_KEX_VALUES:
+    parity_errs.append(f"evaluate.TLS_RANKS={sorted(eval_mod.TLS_RANKS)} != {sorted(mod.TLS_ENDPOINT_KEX_VALUES)}")
+if set(eval_mod.SSH_RANKS.keys()) != mod.SSH_ENDPOINT_KEX_VALUES:
+    parity_errs.append(f"evaluate.SSH_RANKS={sorted(eval_mod.SSH_RANKS)} != {sorted(mod.SSH_ENDPOINT_KEX_VALUES)}")
 if len(real_led.get("providers", [])) < 24:
     parity_errs.append(f"real providers={len(real_led.get('providers', []))} < 24")
+for rp in real_led.get("providers", []):
+    miss_w1 = sorted(k for k in mod.PROVIDER_WAVE1_REQUIRED_KEYS if k not in rp)
+    if miss_w1:
+        parity_errs.append(f"real provider '{rp.get('provider')}' missing Wave 1 keys: {miss_w1}")
 if len(real_led.get("asymmetric_primitives", [])) < 8:
     parity_errs.append(f"real asymmetric_primitives={len(real_led.get('asymmetric_primitives', []))} < 8")
-if len(real_led.get("soleur_endpoints", [])) < 3:
-    parity_errs.append(f"real soleur_endpoints={len(real_led.get('soleur_endpoints', []))} < 3")
+if len(real_led.get("soleur_endpoints", [])) < 4:
+    parity_errs.append(f"real soleur_endpoints={len(real_led.get('soleur_endpoints', []))} < 4")
+if not any(ep.get("host") == "api.soleur.ai" for ep in real_led.get("soleur_endpoints", [])):
+    parity_errs.append("real soleur_endpoints missing api.soleur.ai")
 if any("pqc_status" not in s["at_rest"] for s in real_led["stores"]):
     parity_errs.append("real ledger store missing pqc_status")
 if any("pqc_kex" not in c["in_transit"] for c in real_led["connections"]):
@@ -3856,6 +3952,15 @@ run_inproc("PQC-W1-6 MB-P10 empty soleur_endpoints[] -> FAIL", "g2-ok", "w1-sole
 run_inproc("PQC-W1-7 MB-P10 TLS soleur_endpoint with SSH KEX -> FAIL", "g2-ok", "w1-soleur-proto-kex.json", 1, "uses non-TLS expected_kex_group", 1)
 run_inproc("PQC-W1-8 MB-P10 not-yet-deployed soleur_endpoint without tracking_issue -> FAIL", "g2-ok", "w1-soleur-nyd-notrack.json", 1, "omits tracking_issue", 1)
 run_inproc("PQC-W1-9 Wave 1 all-or-nothing sibling completeness -> FAIL", "g2-ok", "w1-partial-sibling.json", 1, "omits Wave 1 PQC field(s)", 5)
+run_inproc("PQC-W1-10 MB-P8 blocked status on paid/DPA tier-1 vendor -> FAIL", "g2-ok", "w1-blocked-paid.json", 1, "sets procurement_status='blocked'", 1)
+run_inproc("PQC-W1-11 MB-P8 duplicate provider endpoint -> FAIL", "g2-ok", "w1-dup-ep.json", 1, "duplicates endpoint tls://DUP.example.test:443", 1)
+run_inproc("PQC-W1-12 MB-P8 verify_by exceeding 180d horizon -> FAIL", "g2-ok", "w1-verify-horizon.json", 1, "verify_by 2099-12-31 exceeds retrieved_on", 1)
+run_inproc("PQC-W1-13 MB-P8 mixed expected_kex_group with mixed tls_endpoints -> PASS", "g2-ok", "w1-mixed.json", 0, "encryption-posture:", 0)
+run_inproc("PQC-W1-14 MB-P8 tier-2 invalid procurement_status active -> FAIL", "g2-ok", "w1-t2-proc.json", 1, "tier-2 provider 'ExtraTool' has invalid procurement_status 'active'", 1)
+run_inproc("PQC-W1-15 MB-P10 duplicate soleur_endpoints -> FAIL", "g2-ok", "w1-soleur-dup.json", 1, "soleur_endpoints[] duplicate endpoint tls://APP.example.test:443", 1)
+run_inproc("PQC-W1-16 MB-P10 SSH soleur_endpoint with TLS KEX -> FAIL", "g2-ok", "w1-soleur-ssh-tls.json", 1, "uses non-SSH expected_kex_group", 1)
+run_inproc("PQC-W1-17 schema impossible target_date 2027-02-30 -> FAIL", "g2-ok", "w1-target-bad-date.json", 1, "target_date must be YYYY-MM-DD", 1)
+run_inproc("PQC-W1-18 schema non-FQDN host 127.0.0.1 -> FAIL", "g2-ok", "w1-host-bad.json", 1, ".host invalid: '127.0.0.1'", 1)
 
 with open(pqc_fixture / "batch-results.tsv", "w", encoding="utf-8") as fh:
     for st, lbl, det in results:
@@ -3899,27 +4004,34 @@ run_mutation "MB-P7/weak-ks" "MB-P7" "$PQC_FIXTURE/g4-weak-ks" "$PQC_FIXTURE/g4-
 run_mutation "MB-P7/flag-before" "MB-P7" "$PQC_FIXTURE/g4-flag-before" "$PQC_FIXTURE/g4-luks.json"
 run_mutation "MB-P8/kex-mismatch" "MB-P8" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/w1-kex-mismatch.json"
 run_mutation "MB-P8/proc-mismatch" "MB-P8" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/w1-proc-mismatch.json"
+run_mutation "MB-P8/blocked-paid" "MB-P8" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/w1-blocked-paid.json"
+run_mutation "MB-P8/dup-ep" "MB-P8" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/w1-dup-ep.json"
+run_mutation "MB-P8/verify-horizon" "MB-P8" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/w1-verify-horizon.json"
 run_mutation "MB-P10/soleur-empty" "MB-P10" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/w1-soleur-empty.json"
 run_mutation "MB-P10/soleur-proto-kex" "MB-P10" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/w1-soleur-proto-kex.json"
 run_mutation "MB-P10/soleur-nyd" "MB-P10" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/w1-soleur-nyd-notrack.json"
+run_mutation "MB-P10/soleur-dup" "MB-P10" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/w1-soleur-dup.json"
 # MB-P9 advisory-warning mutation check: deleting MB-P9 silences the expired verify_by ::warning::
-_MBP9_BASE_OUT="$(python3 "$SUT_EXEC" --repo-sweep --repo-root "$PQC_FIXTURE/g2-ok" --ledger "$PQC_FIXTURE/w1-verify-expired.json" --today "$TODAY" 2>&1)" || true
+# while still exiting 0 cleanly (-> PASS, no Traceback).
+_MBP9_BASE_RC=0
+_MBP9_BASE_OUT="$(python3 "$SUT_EXEC" --repo-sweep --repo-root "$PQC_FIXTURE/g2-ok" --ledger "$PQC_FIXTURE/w1-verify-expired.json" --today "$TODAY" 2>&1)" || _MBP9_BASE_RC=$?
 _MBP9_OV="$(_make_mutated_overlay marker "marker_MB-P9" "MB-P9")" || _MBP9_OV=""
-if [[ -n "$_MBP9_OV" ]] && grep -qF 'verify_by 2026-07-01 is due/expired' <<<"$_MBP9_BASE_OUT"; then
-  _MBP9_MUT_OUT="$(PYTHONPATH="$_MBP9_OV" PYTHONDONTWRITEBYTECODE=1 python3 "$SUT_EXEC" --repo-sweep --repo-root "$PQC_FIXTURE/g2-ok" --ledger "$PQC_FIXTURE/w1-verify-expired.json" --today "$TODAY" 2>&1)" || true
-  if ! grep -qF 'verify_by 2026-07-01 is due/expired' <<<"$_MBP9_MUT_OUT"; then
-    pass "MB-P9/verify-by-warn (MB-P9): deleting the advisory warning silences expired verify_by (branch is load-bearing)"
+if [[ "$_MBP9_BASE_RC" -eq 0 && -n "$_MBP9_OV" ]] && grep -qF 'verify_by 2026-07-01 is due/expired' <<<"$_MBP9_BASE_OUT"; then
+  _MBP9_MUT_RC=0
+  _MBP9_MUT_OUT="$(PYTHONPATH="$_MBP9_OV" PYTHONDONTWRITEBYTECODE=1 python3 "$SUT_EXEC" --repo-sweep --repo-root "$PQC_FIXTURE/g2-ok" --ledger "$PQC_FIXTURE/w1-verify-expired.json" --today "$TODAY" 2>&1)" || _MBP9_MUT_RC=$?
+  if [[ "$_MBP9_MUT_RC" -eq 0 ]] && grep -qF -- '-> PASS' <<<"$_MBP9_MUT_OUT" && ! grep -qF 'Traceback' <<<"$_MBP9_MUT_OUT" && ! grep -qF 'verify_by 2026-07-01 is due/expired' <<<"$_MBP9_MUT_OUT"; then
+    pass "MB-P9/verify-by-warn (MB-P9): deleting the advisory warning silences expired verify_by cleanly (rc=0, -> PASS)"
   else
-    fail "MB-P9/verify-by-warn (MB-P9): deleting the advisory warning silences expired verify_by" "warning still appeared after mutation"
+    fail "MB-P9/verify-by-warn (MB-P9): deleting the advisory warning silences expired verify_by" "mut_rc=$_MBP9_MUT_RC out=$_MBP9_MUT_OUT"
   fi
 else
-  fail "MB-P9/verify-by-warn (MB-P9): baseline warning & overlay setup" "missing baseline warning or overlay"
+  fail "MB-P9/verify-by-warn (MB-P9): baseline warning & overlay setup" "base_rc=$_MBP9_BASE_RC missing baseline warning or overlay"
 fi
 
 # ---------------------------------------------------------------------------
 # Minimum-cardinality guard (an empty/short run must not GREEN).
 # ---------------------------------------------------------------------------
-MIN_CASES=372  # measured TOTAL (357 Phase 1 + 9 PQC-W1 + 6 MB-P8/9/10); raise with every added case (slack is attack budget)
+MIN_CASES=385  # measured TOTAL (372 + 9 PQC-W1-10..18 + 4 MB-P8/10); raise with every added case (slack is attack budget)
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 if [[ "$TOTAL" -lt "$MIN_CASES" ]]; then
