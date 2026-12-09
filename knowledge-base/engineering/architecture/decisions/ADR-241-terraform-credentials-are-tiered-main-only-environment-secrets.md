@@ -1368,6 +1368,7 @@ CTO rulings: `knowledge-base/project/plans/2026-11-20-feat-deploy-trio-consumer-
 - G1 deploy-channel trio inventory, narrow carrier and census gap (2026-10-15): #9294, #8609, #10300, #9295; D11 (the narrow-project precedent)
 - Separated wipe inherits R1 (2026-10-15): #10138, #8609, #6897; ADR-239 Amendment 2026-10-15
 - Deploy-channel consumers migrate to the narrow carrier (2026-11-27): #9294 PR-B, #12810 (PR-A); D11 precedent
+- Deploy Access token rotates through Cloudflare's native `/rotate`; mint rows re-dated to 2027-01-31 (2026-12-09): #9294, #13756, #13102
 
 ### 2026-12-01 (#13102): argv-bearer tier-a residual re-dated to 2026-12-15
 
@@ -1489,3 +1490,13 @@ default.
   which the same PR closes for the loader's own two steps (hardened launch shell). Its residuals, and the routes that
   hardening does not reach (values the loader exports, held by later default-shell steps; the same Tier-B token held
   by `mint-infra-app-token`), are listed in #13696, which now gates the #13199 cutover in #13627's place.
+
+### 2026-12-09 (#9294): the deploy Access token rotates through Cloudflare's native `/rotate`
+
+No status change. The deploy Access service token (`github-actions-deploy`) rotates through Cloudflare's native
+`POST .../access/service_tokens/{id}/rotate` (#13756): the token id and client id stay, only the client secret
+changes, and the previous secret keeps working until the chosen `previous_client_secret_expires_at`. So
+`local.deploy_service_token_ids` and the deploy Access policy do not change, and no `[ack-deploy-policy]` PR is
+involved. The two-PR id swap stays the fallback for a new token id (a leaked token, which takes no grace window).
+
+Re-date: 2027-01-31 the four cf-access-deploy-token-mint tier-a rows are rotation machinery, not migration residue, and stay until the native-rotate PR (#13756) merges and the rotation runs; the three argv-bearer rows stay with #13102. Ruled by CTO agent, 2026-12-08.
