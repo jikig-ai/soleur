@@ -647,23 +647,22 @@ rather than left implicit in a passing gate.
 > mechanism by decision: ADR-172's amendment of 2026-09-28 records `push-config` as realized by it,
 > and `restart` / `reclaim` as not built. No in-place lever sits beside it.
 
-> **Note 2026-12-09 (#11488):** the push arm no longer delivers on a watermark it cannot use (an
-> unmeasurable watermark RENDER still delivers, as before, #9149; this is about the watermark
-> commit). A missing watermark, an unreadable run list, and a watermark that is not an ancestor of the head
+> **Note 2026-12-09 (#11488):** the push arm no longer delivers on a watermark commit it cannot
+> use. (An unmeasurable watermark RENDER still delivers, as the #7582 note above records.) A
+> missing watermark, an unreadable run list, and a watermark that is not an ancestor of the head
 > each used to fall to `deliver=true`, which authorized destroying the sole pull path with the
 > render inputs byte-identical. Each now proves the answer another way or refuses with
 > `unproven=<reason>`, one of four: `cap` (#10650), `ancestry`, `watermark-unreadable`,
-> `no-watermark`. A `diverged` watermark is decided by the same git-blob compare of the three
-> render inputs as the cap arm. A `behind` watermark is `deliver=false` only when a second compare
-> shows it still in `main`'s history: it then contains the head, and delivering would roll the
-> host back. Otherwise `behind` is `ancestry`. The manual re-fire arm is unchanged and is the only
-> route forward from `no-watermark`. This narrows the authorization above; it adds none.
-> Operator detail: `registry-host-replace-dispatch.md` § gate-unproven.
->
-> > **Amended 2026-12-09 (review, #11488):** a `diverged` watermark now refuses with `ancestry`
-> > outright (no blob compare: a deliberate re-fire is its recovery), and `behind` is
-> > `deliver=false` only when this run was also created before the watermark run, so a skip can
-> > never move the watermark back to an older head; every other `behind` refuses with `ancestry`.
+> `no-watermark`. A `behind` watermark is `deliver=false` only when this run was created before the
+> watermark run AND a second compare shows the watermark still in `main`'s history: it then
+> contains the head, so delivering would roll the host back, and the creation-time order keeps a
+> skip from moving the watermark back to an older head. Every other `behind`, a `diverged`
+> watermark, and any other compare status refuse with `ancestry`, with no blob compare; only the
+> cap arm reads blobs. `no-watermark`, `watermark-unreadable` and `ancestry` recur on every push
+> until resolved, so their verdicts also go to the owner issue; `cap` goes to the PR only. The
+> manual re-fire arm is unchanged. It is the only route forward from `no-watermark`, from
+> `diverged`, and from a watermark missing from `main`. This narrows the authorization above; it
+> adds none. Operator detail: `registry-host-replace-dispatch.md` § gate-unproven.
 
 ## Amendment 2026-09-28 — the boot-image asset is a replace precondition (P6, #8714 step 5.3b-iii)
 
