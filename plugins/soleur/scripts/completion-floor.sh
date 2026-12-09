@@ -69,10 +69,10 @@ BASE_REF="origin/main"
 # default branch that the ship script's `detect` resolves. Undecidable -> fail closed, never a
 # fallback to the nonexistent origin/main; postmerge reads no base and is not blocked by it.
 NO_REMOTE=0
+base_missing=""
 if remotes="$(git remote 2>/dev/null)" && [[ -z "$remotes" ]]; then
   NO_REMOTE=1
   detect_line="$(bash "$NO_REMOTE_SH" detect 2>/dev/null)" || detect_line=""
-  base_missing=""
   case "$detect_line" in
     "SHIP_REMOTE=none base=unresolved") base_missing="base-unresolved" ;;
     "SHIP_REMOTE=none base="?*) BASE_REF="refs/heads/${detect_line#SHIP_REMOTE=none base=}" ;;
@@ -170,13 +170,19 @@ check_review() {
     fi
   fi
   # attestation-trailers — parsed Reviewed-Coverage trailer in branch range (#13202)
-  if [[ -n "${base_missing:-}" ]] || ! git rev-parse --verify --quiet "${BASE_REF}^{commit}" >/dev/null 2>&1; then
+  local base_sha trailers_out trailers_rc
+  base_sha="$(git rev-parse --verify --quiet "${BASE_REF}^{commit}" 2>/dev/null)" || base_sha=""
+  if [[ -z "$base_sha" ]]; then
+    echo "completion-floor: attestation-trailers unresolvable reason=base-ref-missing base=${BASE_REF} — fetch or resolve ${BASE_REF}" >&2
     add_missing "attestation-trailers"
   else
-    local trailers_out trailers_rc
-    trailers_out="$(git log --first-parent "${BASE_REF}..HEAD" --format='%(trailers:key=Reviewed-Coverage,valueonly)' 2>/dev/null)"
+    trailers_out="$(git log --first-parent --format='%(trailers:key=Reviewed-Coverage,valueonly)' "${base_sha}..HEAD" -- 2>/dev/null)"
     trailers_rc=$?
-    if [[ "$trailers_rc" -ne 0 ]] || ! grep -q '[^[:space:]]' <<< "$trailers_out"; then
+    if [[ "$trailers_rc" -ne 0 ]]; then
+      echo "completion-floor: attestation-trailers unresolvable reason=git-log-failed rc=${trailers_rc} range=${BASE_REF}..HEAD" >&2
+      add_missing "attestation-trailers"
+    elif ! grep -q '[^[:space:]]' <<< "$trailers_out"; then
+      echo "completion-floor: attestation-trailers missing reason=no-parsed-reviewed-coverage range=${BASE_REF}..HEAD — inspect git log --first-parent" >&2
       add_missing "attestation-trailers"
     fi
   fi

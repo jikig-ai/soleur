@@ -48,7 +48,11 @@ case "$1 $2" in
 esac
 STUB
 chmod +x "$T/bin/gh"
-( git_fixture_env "$T/repo" && git -C "$T/repo" init -q \
+( git_fixture_env "$T/repo" && git -C "$T/repo" init -q -b main \
+  && git -C "$T/repo" commit -q --allow-empty -m "chore: base" \
+  && git -C "$T/repo" update-ref refs/remotes/origin/main HEAD \
+  && git -C "$T/repo" remote add origin "https://example.invalid/org/repo.git" \
+  && git -C "$T/repo" checkout -q -b feat-review \
   && git -C "$T/repo" commit -q --allow-empty -m "x" -m "Reviewed-Coverage: full" ) >/dev/null 2>&1 \
   || { echo "FATAL: fixture repo setup failed" >&2; exit 2; }
 floor_review() { ( git_fixture_env "$T/repo" >/dev/null 2>&1 && PATH="$T/bin:$PATH" "$VERIFIER" --phase review --root "$T/repo" 2>/dev/null ); }
@@ -219,44 +223,55 @@ if [[ "$got" == 1/1 ]]; then pass=$((pass+1)); else fail=$((fail+1)); echo "FAIL
 # `Reviewed-Coverage:`). check_review must scan first-parent commits in BASE_REF..HEAD
 # using git's trailer parser, not `git log -1 --format='%B'` + `grep -qi`.
 VERIFIER_UNDER_TEST="$VERIFIER"
-floor_attestation() { # <repo_dir> -> "<rc>|<stdout>"
+ATT_ERR="$T/att.err"
+floor_attestation() { # <repo_dir> -> "<rc>|<stdout>" (stderr captured in $ATT_ERR)
   local r="$1" out rc
+  : > "$ATT_ERR"
   out="$( git_fixture_env "$r" >/dev/null 2>&1 \
     && PATH="$T/bin:$PATH" FLOOR_PR=13202 FLOOR_ISSUES='[]' \
-       "$VERIFIER_UNDER_TEST" --phase review --root "$r" 2>/dev/null )"
+       "$VERIFIER_UNDER_TEST" --phase review --root "$r" 2>"$ATT_ERR" )"
   rc=$?
   printf '%s|%s' "$rc" "$out"
 }
-assert_attestation() { # <label> <repo_dir> <want: pass|missing>
-  local label="$1" r="$2" want="$3" got rc out
+assert_attestation() { # <label> <repo_dir> <want: pass|missing> [want-stderr-substring]
+  local label="$1" r="$2" want="$3" want_err="${4:-}" got rc out err_ok=1
   total=$((total+1))
   got="$(floor_attestation "$r")"
   rc="${got%%|*}"
   out="${got#*|}"
+  if [[ -n "$want_err" ]] && ! grep -qF -- "$want_err" "$ATT_ERR" 2>/dev/null; then
+    err_ok=0
+  fi
   if [[ "$want" == pass ]]; then
-    if [[ "$rc" -eq 0 && "$out" == "SOLEUR_FLOOR_GATE phase=review status=pass missing=" ]]; then
+    if [[ "$rc" -eq 0 && "$out" == "SOLEUR_FLOOR_GATE phase=review status=pass missing=" && "$err_ok" -eq 1 ]]; then
       pass=$((pass+1))
     else
-      fail=$((fail+1)); echo "FAIL: $label: want rc=0 pass, got rc=$rc out='$out'"
+      fail=$((fail+1)); echo "FAIL: $label: want rc=0 pass, got rc=$rc out='$out' err='$(cat "$ATT_ERR" 2>/dev/null)'"
     fi
   else
-    if [[ "$rc" -eq 1 && "$out" == "SOLEUR_FLOOR_GATE phase=review status=fail missing=attestation-trailers" ]]; then
+    if [[ "$rc" -eq 1 && "$out" == "SOLEUR_FLOOR_GATE phase=review status=fail missing=attestation-trailers" && "$err_ok" -eq 1 ]]; then
       pass=$((pass+1))
     else
-      fail=$((fail+1)); echo "FAIL: $label: want rc=1 missing=attestation-trailers, got rc=$rc out='$out'"
+      fail=$((fail+1)); echo "FAIL: $label: want rc=1 missing=attestation-trailers${want_err:+ err='$want_err'}, got rc=$rc out='$out' err='$(cat "$ATT_ERR" 2>/dev/null)'"
     fi
   fi
 }
 
-# Helper self-test for assert_attestation (stubbed, independent of SUT)
+# Helper self-test for assert_attestation (stubbed, independent of SUT):
+# drives BOTH pass and missing branches to PASS and FAIL, plus a wrong-reason failure.
 _st_p=$pass; _st_f=$fail; _st_t=$total
 _st_att_real="$(declare -f floor_attestation)"
+floor_attestation() { printf '0|SOLEUR_FLOOR_GATE phase=review status=pass missing='; }
+assert_attestation "self-test att pass-hit" "$T/repo" pass >/dev/null
+assert_attestation "self-test att missing-miss" "$T/repo" missing >/dev/null
 floor_attestation() { printf '1|SOLEUR_FLOOR_GATE phase=review status=fail missing=attestation-trailers'; }
-assert_attestation "self-test att missing" "$T/repo" missing >/dev/null
-assert_attestation "self-test att pass" "$T/repo" pass >/dev/null
+assert_attestation "self-test att missing-hit" "$T/repo" missing >/dev/null
+assert_attestation "self-test att pass-miss" "$T/repo" pass >/dev/null
+floor_attestation() { printf '1|SOLEUR_FLOOR_GATE phase=review status=fail missing=no-open-code-review-issues'; }
+assert_attestation "self-test att wrong-reason" "$T/repo" missing >/dev/null
 eval "$_st_att_real"
-if [[ "$pass" -ne $((_st_p + 1)) || "$fail" -ne $((_st_f + 1)) ]]; then
-  printf '[FATAL] helper self-test: assert_attestation cannot conclude (pass +%d, fail +%d; want +1/+1)\n' "$((pass - _st_p))" "$((fail - _st_f))" >&2
+if [[ "$pass" -ne $((_st_p + 2)) || "$fail" -ne $((_st_f + 3)) ]]; then
+  printf '[FATAL] helper self-test: assert_attestation cannot conclude both branches (pass +%d, fail +%d; want +2/+3)\n' "$((pass - _st_p))" "$((fail - _st_f))" >&2
   exit 1
 fi
 pass=$_st_p; fail=$_st_f; total=$_st_t
@@ -286,7 +301,8 @@ mk_att_repo "$ATT_FIXROUND" 1 0
   && git -C "$ATT_FIXROUND" commit -q --allow-empty -m "feat: implement feature" \
   && git -C "$ATT_FIXROUND" commit -q --allow-empty -m "review: 2 finding(s) triaged" -m "Reviewed-By-Soleur: 1.0" -m "Reviewed-Coverage: full 10/10 agents" \
   && git -C "$ATT_FIXROUND" commit -q --allow-empty -m "review: fix edge case (P2)" \
-  && git -C "$ATT_FIXROUND" commit -q --allow-empty -m "review-fix-round: targeted fix-commit round" -m "Reviewed-Fix-Round: full 4/4 agents" ) >/dev/null 2>&1
+  && git -C "$ATT_FIXROUND" commit -q --allow-empty -m "review-fix-round: targeted fix-commit round" -m "Reviewed-Fix-Round: full 4/4 agents" ) >/dev/null 2>&1 \
+  || { echo "FATAL: ATT_FIXROUND setup failed" >&2; exit 2; }
 assert_attestation "fix-round commit after Reviewed-Coverage passes" "$ATT_FIXROUND" pass
 
 # 2. Post-review commit (compound / KB archive) after Reviewed-Coverage
@@ -294,7 +310,8 @@ ATT_ARCHIVE="$T/att-archive"
 mk_att_repo "$ATT_ARCHIVE" 1 0
 ( git_fixture_env "$ATT_ARCHIVE" \
   && git -C "$ATT_ARCHIVE" commit -q --allow-empty -m "review: no findings" -m "Reviewed-Coverage: full 8/8 agents" \
-  && git -C "$ATT_ARCHIVE" commit -q --allow-empty -m "chore(kb): archive plan and spec" ) >/dev/null 2>&1
+  && git -C "$ATT_ARCHIVE" commit -q --allow-empty -m "chore(kb): archive plan and spec" ) >/dev/null 2>&1 \
+  || { echo "FATAL: ATT_ARCHIVE setup failed" >&2; exit 2; }
 assert_attestation "post-review archive commit after Reviewed-Coverage passes" "$ATT_ARCHIVE" pass
 
 # 3. Detached HEAD at fix-round commit with Reviewed-Coverage in origin/main..HEAD
@@ -303,57 +320,72 @@ mk_att_repo "$ATT_DETACHED" 1 0
 ( git_fixture_env "$ATT_DETACHED" \
   && git -C "$ATT_DETACHED" commit -q --allow-empty -m "review: review complete" -m "Reviewed-Coverage: full 9/9 agents" \
   && git -C "$ATT_DETACHED" commit -q --allow-empty -m "review-fix-round: targeted fix-commit round" -m "Reviewed-Fix-Round: full 2/2 agents" \
-  && git -C "$ATT_DETACHED" checkout -q --detach HEAD ) >/dev/null 2>&1
+  && git -C "$ATT_DETACHED" checkout -q --detach HEAD ) >/dev/null 2>&1 \
+  || { echo "FATAL: ATT_DETACHED setup failed" >&2; exit 2; }
 assert_attestation "detached HEAD on attested branch after fix-round passes" "$ATT_DETACHED" pass
 
-# 4. Zero-remote repo with resolved local main + Reviewed-Coverage + fix-round
+# 4. Zero-remote repo with resolved local main + Reviewed-Coverage + fix-round (and base-only negative control)
 ATT_NOREMOTE="$T/att-noremote"
 mk_att_repo "$ATT_NOREMOTE" 0 0
 ( git_fixture_env "$ATT_NOREMOTE" \
   && git -C "$ATT_NOREMOTE" commit -q --allow-empty -m "review: review complete" -m "Reviewed-Coverage: full 8/8 agents" \
-  && git -C "$ATT_NOREMOTE" commit -q --allow-empty -m "review-fix-round: targeted fix-commit round" -m "Reviewed-Fix-Round: full 2/2 agents" ) >/dev/null 2>&1
+  && git -C "$ATT_NOREMOTE" commit -q --allow-empty -m "review-fix-round: targeted fix-commit round" -m "Reviewed-Fix-Round: full 2/2 agents" ) >/dev/null 2>&1 \
+  || { echo "FATAL: ATT_NOREMOTE setup failed" >&2; exit 2; }
 assert_attestation "zero-remote repo with Reviewed-Coverage + fix-round passes" "$ATT_NOREMOTE" pass
+
+ATT_NOREMOTE_BASEONLY="$T/att-noremote-baseonly"
+mk_att_repo "$ATT_NOREMOTE_BASEONLY" 0 1
+( git_fixture_env "$ATT_NOREMOTE_BASEONLY" \
+  && git -C "$ATT_NOREMOTE_BASEONLY" commit -q --allow-empty -m "feat: unreviewed zero-remote change" ) >/dev/null 2>&1 \
+  || { echo "FATAL: ATT_NOREMOTE_BASEONLY setup failed" >&2; exit 2; }
+assert_attestation "zero-remote repo with Reviewed-Coverage only on main fails" "$ATT_NOREMOTE_BASEONLY" missing "reason=no-parsed-reviewed-coverage"
 
 # 5. Negative control: fix-round commit ONLY (no Reviewed-Coverage in range)
 ATT_FIXONLY="$T/att-fixonly"
 mk_att_repo "$ATT_FIXONLY" 1 0
 ( git_fixture_env "$ATT_FIXONLY" \
-  && git -C "$ATT_FIXONLY" commit -q --allow-empty -m "review-fix-round: targeted fix-commit round" -m "Reviewed-Fix-Round: full 4/4 agents" ) >/dev/null 2>&1
-assert_attestation "fix-round commit without branch Reviewed-Coverage fails" "$ATT_FIXONLY" missing
+  && git -C "$ATT_FIXONLY" commit -q --allow-empty -m "review-fix-round: targeted fix-commit round" -m "Reviewed-Fix-Round: full 4/4 agents" ) >/dev/null 2>&1 \
+  || { echo "FATAL: ATT_FIXONLY setup failed" >&2; exit 2; }
+assert_attestation "fix-round commit without branch Reviewed-Coverage fails" "$ATT_FIXONLY" missing "reason=no-parsed-reviewed-coverage"
 
 # 6. Negative control: Reviewed-Coverage in body prose (followed by non-trailer paragraph)
 ATT_PROSE="$T/att-prose"
 mk_att_repo "$ATT_PROSE" 1 0
 ( git_fixture_env "$ATT_PROSE" \
-  && git -C "$ATT_PROSE" commit -q --allow-empty -m "docs: mention trailer" -m "Reviewed-Coverage: full 10/10 agents" -m "Trailing prose paragraph prevents trailer parsing." ) >/dev/null 2>&1
+  && git -C "$ATT_PROSE" commit -q --allow-empty -m "docs: mention trailer" -m "Reviewed-Coverage: full 10/10 agents" -m "Trailing prose paragraph prevents trailer parsing." ) >/dev/null 2>&1 \
+  || { echo "FATAL: ATT_PROSE setup failed" >&2; exit 2; }
 assert_attestation "Reviewed-Coverage in body prose fails" "$ATT_PROSE" missing
 
 # 7. Negative control: broken final trailer paragraph (non-trailer line after key)
 ATT_BROKEN="$T/att-broken"
 mk_att_repo "$ATT_BROKEN" 1 0
 ( git_fixture_env "$ATT_BROKEN" \
-  && git -C "$ATT_BROKEN" commit -q --allow-empty -m $'chore: broken trailer\n\nReviewed-Coverage: full 10/10 agents\nRefs #13202.' ) >/dev/null 2>&1
+  && git -C "$ATT_BROKEN" commit -q --allow-empty -m $'chore: broken trailer\n\nReviewed-Coverage: full 10/10 agents\nRefs #13202.' ) >/dev/null 2>&1 \
+  || { echo "FATAL: ATT_BROKEN setup failed" >&2; exit 2; }
 assert_attestation "broken final trailer paragraph fails" "$ATT_BROKEN" missing
 
 # 8. Negative control: empty/whitespace Reviewed-Coverage value
 ATT_EMPTYVAL="$T/att-emptyval"
 mk_att_repo "$ATT_EMPTYVAL" 1 0
 ( git_fixture_env "$ATT_EMPTYVAL" \
-  && git -C "$ATT_EMPTYVAL" commit -q --allow-empty -m "chore: empty trailer" -m "Reviewed-Coverage:   " ) >/dev/null 2>&1
+  && git -C "$ATT_EMPTYVAL" commit -q --allow-empty -m "chore: empty trailer" -m "Reviewed-Coverage:   " ) >/dev/null 2>&1 \
+  || { echo "FATAL: ATT_EMPTYVAL setup failed" >&2; exit 2; }
 assert_attestation "empty Reviewed-Coverage trailer value fails" "$ATT_EMPTYVAL" missing
 
 # 9. Negative control: Provenance / Attestation trailers without Reviewed-Coverage (CTO T1)
 ATT_PROV="$T/att-prov"
 mk_att_repo "$ATT_PROV" 1 0
 ( git_fixture_env "$ATT_PROV" \
-  && git -C "$ATT_PROV" commit -q --allow-empty -m "docs: provenance note" -m $'Provenance: clean-room\nAttestation: self' ) >/dev/null 2>&1
+  && git -C "$ATT_PROV" commit -q --allow-empty -m "docs: provenance note" -m $'Provenance: clean-room\nAttestation: self' ) >/dev/null 2>&1 \
+  || { echo "FATAL: ATT_PROV setup failed" >&2; exit 2; }
 assert_attestation "Provenance and Attestation trailers without Reviewed-Coverage fail" "$ATT_PROV" missing
 
 # 10. Negative control: Reviewed-Coverage ONLY on origin/main, absent on feature branch
 ATT_BASEONLY="$T/att-baseonly"
 mk_att_repo "$ATT_BASEONLY" 1 1
 ( git_fixture_env "$ATT_BASEONLY" \
-  && git -C "$ATT_BASEONLY" commit -q --allow-empty -m "feat: unreviewed change" ) >/dev/null 2>&1
+  && git -C "$ATT_BASEONLY" commit -q --allow-empty -m "feat: unreviewed change" ) >/dev/null 2>&1 \
+  || { echo "FATAL: ATT_BASEONLY setup failed" >&2; exit 2; }
 assert_attestation "Reviewed-Coverage only on origin/main never satisfies feature branch" "$ATT_BASEONLY" missing
 
 # 11. Negative control: empty range (HEAD == origin/main)
@@ -366,8 +398,9 @@ ATT_NOBASE="$T/att-nobase"
 mk_att_repo "$ATT_NOBASE" 1 0
 ( git_fixture_env "$ATT_NOBASE" \
   && git -C "$ATT_NOBASE" commit -q --allow-empty -m "review: complete" -m "Reviewed-Coverage: full 10/10 agents" \
-  && git -C "$ATT_NOBASE" update-ref -d refs/remotes/origin/main ) >/dev/null 2>&1
-assert_attestation "missing origin/main in remote repo fails closed" "$ATT_NOBASE" missing
+  && git -C "$ATT_NOBASE" update-ref -d refs/remotes/origin/main ) >/dev/null 2>&1 \
+  || { echo "FATAL: ATT_NOBASE setup failed" >&2; exit 2; }
+assert_attestation "missing origin/main in remote repo fails closed" "$ATT_NOBASE" missing "reason=base-ref-missing"
 
 # 13. --first-parent discipline (CTO T2): side-branch merge cannot smuggle trailer, while merging origin/main into reviewed branch still passes
 ATT_SIDEBRANCH="$T/att-sidebranch"
@@ -377,7 +410,8 @@ mk_att_repo "$ATT_SIDEBRANCH" 1 0
   && git -C "$ATT_SIDEBRANCH" checkout -q -b foreign-side main \
   && git -C "$ATT_SIDEBRANCH" commit -q --allow-empty -m "review: foreign" -m "Reviewed-Coverage: full 10/10 agents" \
   && git -C "$ATT_SIDEBRANCH" checkout -q feat-test \
-  && git -C "$ATT_SIDEBRANCH" merge -q --no-ff -m "merge foreign side branch" foreign-side ) >/dev/null 2>&1
+  && git -C "$ATT_SIDEBRANCH" merge -q --no-ff -m "merge foreign side branch" foreign-side ) >/dev/null 2>&1 \
+  || { echo "FATAL: ATT_SIDEBRANCH setup failed" >&2; exit 2; }
 assert_attestation "merged side-branch trailer on parent 2 does not satisfy unreviewed branch" "$ATT_SIDEBRANCH" missing
 
 ATT_SYNCMAIN="$T/att-syncmain"
@@ -388,23 +422,30 @@ mk_att_repo "$ATT_SYNCMAIN" 1 0
   && git -C "$ATT_SYNCMAIN" commit -q --allow-empty -m "chore: advance main" \
   && git -C "$ATT_SYNCMAIN" update-ref refs/remotes/origin/main HEAD \
   && git -C "$ATT_SYNCMAIN" checkout -q feat-test \
-  && git -C "$ATT_SYNCMAIN" merge -q --no-ff -m "merge origin/main" origin/main ) >/dev/null 2>&1
+  && git -C "$ATT_SYNCMAIN" merge -q --no-ff -m "merge origin/main" origin/main ) >/dev/null 2>&1 \
+  || { echo "FATAL: ATT_SYNCMAIN setup failed" >&2; exit 2; }
 assert_attestation "reviewed branch that merges updated origin/main still passes" "$ATT_SYNCMAIN" pass
 
 # 14. Mutation checks on copied SUT (remote fixtures have NO_REMOTE=0 so NO_REMOTE_SH is never invoked)
 mkdir -p "$T/mut"
 # Mutant A: revert range scan to git log -1 -> ATT_FIXROUND must fail
-sed 's|--first-parent "${BASE_REF}\.\.HEAD"|-1|' "$VERIFIER" > "$T/mut/m-last1.sh"
+# shellcheck disable=SC2016
+sed 's|--first-parent --format='\''%(trailers:key=Reviewed-Coverage,valueonly)'\'' "${base_sha}\.\.HEAD" --|-1 --format='\''%(trailers:key=Reviewed-Coverage,valueonly)'\''|' "$VERIFIER" > "$T/mut/m-last1.sh"
+! cmp -s "$VERIFIER" "$T/mut/m-last1.sh" || { echo "FATAL: Mutant A sed did not land" >&2; exit 2; }
 chmod +x "$T/mut/m-last1.sh"
 VERIFIER_UNDER_TEST="$T/mut/m-last1.sh"
 assert_attestation "mutant A (revert range to -1) turns fix-round row red" "$ATT_FIXROUND" missing
-# Mutant B: revert native trailer format to %B -> ATT_PROSE must pass (proving parser kills prose)
-sed "s|%(trailers:key=Reviewed-Coverage,valueonly)|%B|" "$VERIFIER" > "$T/mut/m-body.sh"
+# Mutant B: revert native trailer parser to legacy %B + grep -qi 'Reviewed-Coverage:' -> ATT_PROSE falsely passes while ATT_PROV still fails
+sed -e "s|%(trailers:key=Reviewed-Coverage,valueonly)|%B|" \
+    -e "s|grep -q '\[\^\[:space:\]\]'|grep -qi 'Reviewed-Coverage:'|" "$VERIFIER" > "$T/mut/m-body.sh"
+! cmp -s "$VERIFIER" "$T/mut/m-body.sh" || { echo "FATAL: Mutant B sed did not land" >&2; exit 2; }
 chmod +x "$T/mut/m-body.sh"
 VERIFIER_UNDER_TEST="$T/mut/m-body.sh"
-assert_attestation "mutant B (revert trailer format to %B) turns body-prose row falsely green" "$ATT_PROSE" pass
-# Mutant C: drop --first-parent -> ATT_SIDEBRANCH must pass (proving --first-parent kills side-branch smuggling)
+assert_attestation "mutant B (legacy %B + grep -qi) turns body-prose row falsely green" "$ATT_PROSE" pass
+assert_attestation "mutant B (legacy %B + grep -qi) still rejects Provenance-only commit" "$ATT_PROV" missing
+# Mutant C: drop --first-parent -> ATT_SIDEBRANCH falsely passes (proving --first-parent kills side-branch smuggling)
 sed 's|git log --first-parent |git log |' "$VERIFIER" > "$T/mut/m-nofp.sh"
+! cmp -s "$VERIFIER" "$T/mut/m-nofp.sh" || { echo "FATAL: Mutant C sed did not land" >&2; exit 2; }
 chmod +x "$T/mut/m-nofp.sh"
 VERIFIER_UNDER_TEST="$T/mut/m-nofp.sh"
 assert_attestation "mutant C (drop --first-parent) turns side-branch smuggling row falsely green" "$ATT_SIDEBRANCH" pass
@@ -413,7 +454,7 @@ VERIFIER_UNDER_TEST="$VERIFIER"
 # Anti-vacuity: the exact measured total, counted on entry to each assertion
 # helper (not by pass/fail) and reported by printf, never through the helpers
 # it backstops — a dropped row is a FATAL.
-MIN_ASSERTIONS=49
+MIN_ASSERTIONS=51
 if [[ "$total" -lt "$MIN_ASSERTIONS" ]]; then
   printf '[FATAL] vacuity floor: only %d of %d assertions ran — rows were dropped or the suite stopped early\n' "$total" "$MIN_ASSERTIONS" >&2
   exit 1

@@ -201,6 +201,10 @@ mk_list() { # mk_list <json object>... -> list.json
   printf '%s\n' "$@" | jq -s -c '.' > "$SCN/list.json"
   split_list
 }
+mk_commits() { # mk_commits <pr> <message>... -> commits-<pr>.json (supports multi-line bodies)
+  local n="$1"; shift
+  printf '%s\0' "$@" | jq -R -s -c 'split("\u0000")[:-1] | map({commit: {message: .}})' > "$SCN/commits-$n.json"
+}
 
 # Per-file chunks of a change's diff, for the files of the fixture repository.
 dchunk() { # dchunk <file> <same|diff>
@@ -1085,41 +1089,36 @@ row_short_threshold() {
 
 row_review_trailer_generic() {
   # Machine-written review trailer subjects from emit-review-trailer.sh are generic and never
-  # trigger exit 12 on their own (#13139), while real shared titles — including real review fix
-  # commits (`review: <specific fix summary> (P<N>)`) and extended near-misses — still exit 12.
-  local s label
-  mk_commits() { # mk_commits <pr> <msg>...
-    local n="$1"; shift
-    printf '%s\n' "$@" | jq -R -s -c 'split("\n") | map(select(length > 0) | {commit: {message: .}})' > "$SCN/commits-$n.json"
-  }
-  for pair in \
-    "rev_fixround_def|review-fix-round: targeted fix-commit round" \
-    "rev_fixround_cust|review-fix-round: CI-red reduced fix round" \
-    "rev_complete|review: review complete" \
-    "rev_triaged|review: 3 finding(s) triaged" \
-    "rev_nofindings|review: no findings"; do
-    label="${pair%%|*}"; s="${pair#*|}"
-    new_scn "$label"
-    mk_list "$(pr_json 280 "feat: unrelated team work" MEMBER feat-unrelated-work "a.sh:2:1")"
-    mk_commits 280 "$s"
-    PF_CWD="$REPO_REV"
-    run_pf --mode merge --pr 100
-    PF_CWD="$REPO"
-    chk_eq 13 "$RC" "$label: machine-written review subject '$s' is generic (shared file only, exit 13)"
-    chk_hasnt "$OUTF" "same title" "$label: not called the same title"
-    finish_row "$label" 280
-  done
-  # Negative control 1: a real shared commit title alongside a fix-round commit still exits 12.
+  # trigger exit 12 on their own (#13139). Batched into one run_pf (like row_generic_prefix): any
+  # single leaked generic subject flips exit 13 -> 12 and kills M12g-M12i. Multi-line messages
+  # exercise split("\n")[0] against the real emit-review-trailer.sh commit shape.
+  new_scn rev_generic
+  mk_list "$(pr_json 280 "feat: unrelated team work" MEMBER feat-unrelated-work "a.sh:2:1")"
+  mk_commits 280 \
+    $'review-fix-round: targeted fix-commit round\n\nTargeted fix round.\n\nReviewed-Fix-Round: full 4/4 agents' \
+    $'review-fix-round: CI-red reduced fix round\n\nReviewed-Fix-Round: full 2/2 agents' \
+    $'review: review complete\n\nReviewed-By-Soleur: soleur:review\nReviewed-Coverage: full 10/10 agents' \
+    $'review: 3 finding(s) triaged\n\nReviewed-By-Soleur: soleur:review\nReviewed-Coverage: full 10/10 agents' \
+    $'review: no findings\n\nReviewed-By-Soleur: soleur:review\nReviewed-Coverage: full 10/10 agents'
+  PF_CWD="$REPO_REV"
+  run_pf --mode merge --pr 100
+  PF_CWD="$REPO"
+  chk_eq 13 "$RC" "rev_generic: all machine-written review trailer subjects are generic (shared file only, exit 13)"
+  chk_hasnt "$OUTF" "same title" "rev_generic: not called the same title"
+  finish_row rev_generic 280
+}
+row_review_trailer_specific() {
+  # Negative controls: real shared titles — including real review fix commits (`review: <summary>`)
+  # and extended near-misses — stay specific and still exit 12.
   new_scn rev_neg_real
   mk_list "$(pr_json 280 "feat: unrelated team work" MEMBER feat-unrelated-work "a.sh:2:1")"
-  mk_commits 280 "review-fix-round: targeted fix-commit round" "feat: tighten review gate logic"
+  mk_commits 280 $'review-fix-round: targeted fix-commit round\n\nReviewed-Fix-Round: full 4/4 agents' "feat: tighten review gate logic"
   PF_CWD="$REPO_REV"
   run_pf --mode merge --pr 100
   PF_CWD="$REPO"
   chk_eq 12 "$RC" "rev_neg_real: real shared title alongside fix-round commit still exits 12"
   chk_has "$OUTF" "same title as one of yours" "rev_neg_real: plain wording names same title"
   finish_row rev_neg_real 280
-  # Negative control 2: real shared `review: <fix summary> (P<N>)` commit still exits 12.
   new_scn rev_neg_fix
   mk_list "$(pr_json 280 "feat: unrelated team work" MEMBER feat-unrelated-work "a.sh:2:1")"
   mk_commits 280 "review: harden overlap preflight subject filter (P2)"
@@ -1129,7 +1128,6 @@ row_review_trailer_generic() {
   chk_eq 12 "$RC" "rev_neg_fix: real shared review fix commit still exits 12"
   chk_has "$OUTF" "same title as one of yours" "rev_neg_fix: plain wording names same title"
   finish_row rev_neg_fix 280
-  # Negative control 3: extended near-miss (`review: review complete with extra fixes (P2)`) still exits 12.
   new_scn rev_neg_nearmiss
   mk_list "$(pr_json 280 "feat: unrelated team work" MEMBER feat-unrelated-work "a.sh:2:1")"
   mk_commits 280 "review: review complete with extra fixes (P2)"
@@ -1141,7 +1139,7 @@ row_review_trailer_generic() {
   finish_row rev_neg_nearmiss 280
 }
 
-ALL_ROWS="clear shared vehicle dup dup_single assoc title listfail paginate diffcap diff_unreadable self view_default start start_nothing_saved hostile usage nobase noremote noise norenames ownnames owngitfail lcap deadline deadline_clip deadline_env notimeout generic_prefix short_threshold untitle review_trailer_generic"
+ALL_ROWS="clear shared vehicle dup dup_single assoc title listfail paginate diffcap diff_unreadable self view_default start start_nothing_saved hostile usage nobase noremote noise norenames ownnames owngitfail lcap deadline deadline_clip deadline_env notimeout generic_prefix short_threshold untitle review_trailer_generic review_trailer_specific"
 
 run_rows() { # run_rows "<row names>"
   local r t0
@@ -1382,13 +1380,14 @@ mut_expect_red dup 'EDIT_RULE_JQ='"'"'$e == $o'"'"'' "dup" "M11c two of three is
 mut_expect_red short 'def short: false;' "title" "M12 short subjects are not generic -> the short-subject row red"
 mut_expect_red short 'def short: length < 12;' "short_threshold" "M12b a 19-character title is specific -> the threshold row red"
 mut_expect_red short 'def short: length < 21;' "short_threshold" "M12c a 20-character title is generic -> the threshold row red"
-mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!)") or . == "chore: record plan-phase session state" or short;' "generic_prefix" "M12d merge-prefixed titles are specific -> the generic-prefix row red"
-mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|squash!|merge )") or . == "chore: record plan-phase session state" or short;' "generic_prefix" "M12e fixup!-prefixed titles are specific -> the generic-prefix row red"
-mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|merge )") or . == "chore: record plan-phase session state" or short;' "generic_prefix" "M12f squash!-prefixed titles are specific -> the generic-prefix row red"
-mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!|merge )") or test("^review: (no findings|review complete|[0-9]+ finding\\(s\\) triaged)$") or . == "chore: record plan-phase session state" or short;' "review_trailer_generic" "M12g review-fix-round:-prefixed titles are specific -> the review-trailer-generic row red"
-mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!|merge |review-fix-round:)") or test("^review: (no findings|[0-9]+ finding\\(s\\) triaged)$") or . == "chore: record plan-phase session state" or short;' "review_trailer_generic" "M12h review complete default title is specific -> the review-trailer-generic row red"
-mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!|merge |review-fix-round:)") or test("^review: (no findings|review complete)$") or . == "chore: record plan-phase session state" or short;' "review_trailer_generic" "M12i finding(s) triaged default title is specific -> the review-trailer-generic row red"
-mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!|merge |review-fix-round:|review:)") or . == "chore: record plan-phase session state" or short;' "review_trailer_generic" "M12j blanket review: prefix drops real review fix titles -> the review-trailer-generic row red"
+mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!|review-fix-round:|review: (no findings|review complete|[0-9]+ finding\\(s\\) triaged)$)") or . == "chore: record plan-phase session state" or short;' "generic_prefix" "M12d merge-prefixed titles are specific -> the generic-prefix row red"
+mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|squash!|merge |review-fix-round:|review: (no findings|review complete|[0-9]+ finding\\(s\\) triaged)$)") or . == "chore: record plan-phase session state" or short;' "generic_prefix" "M12e fixup!-prefixed titles are specific -> the generic-prefix row red"
+mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|merge |review-fix-round:|review: (no findings|review complete|[0-9]+ finding\\(s\\) triaged)$)") or . == "chore: record plan-phase session state" or short;' "generic_prefix" "M12f squash!-prefixed titles are specific -> the generic-prefix row red"
+mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!|merge |review: (no findings|review complete|[0-9]+ finding\\(s\\) triaged)$)") or . == "chore: record plan-phase session state" or short;' "review_trailer_generic" "M12g review-fix-round:-prefixed titles are specific -> the review-trailer-generic row red"
+mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!|merge |review-fix-round:|review: (no findings|[0-9]+ finding\\(s\\) triaged)$)") or . == "chore: record plan-phase session state" or short;' "review_trailer_generic" "M12h review complete default title is specific -> the review-trailer-generic row red"
+mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!|merge |review-fix-round:|review: (no findings|review complete)$)") or . == "chore: record plan-phase session state" or short;' "review_trailer_generic" "M12i finding(s) triaged default title is specific -> the review-trailer-generic row red"
+mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!|merge |review-fix-round:|review:)") or . == "chore: record plan-phase session state" or short;' "review_trailer_specific" "M12j blanket review: prefix drops real review fix titles -> the review-trailer-specific row red"
+mut_expect_red generic 'def generic: test("^(chore: initialize|wip(:| |$)|fixup!|squash!|merge |review-fix-round:|review: (no findings|review complete|[0-9]+ finding\\(s\\) triaged))") or . == "chore: record plan-phase session state" or short;' "review_trailer_specific" "M12k dropping end-anchor swallows extended review near-miss -> the review-trailer-specific row red"
 mut_expect_red norm 'def norm: clean | sub("\\s*\\(#[0-9]+\\)\\s*$";"") | gsub("\\s+";" ") | sub("^ +";"") | sub(" +$";"");' "title" "M13a titles are compared case-sensitively -> the normalisation row red"
 mut_expect_red norm 'def norm: clean | ascii_downcase | gsub("\\s+";" ") | sub("^ +";"") | sub(" +$";"");' "title" "M13b a trailing change number stays in the title -> the normalisation row red"
 mut_expect_red clean 'def clean: explode | map(select(. >= 32 and . != 127)) | implode;' "hostile" "M14 only ASCII control characters are stripped -> the hostile-unicode row red"
@@ -1414,4 +1413,4 @@ if (( FAIL > 0 )); then
 fi
 # Floor set at the measured green count, with no slack: any assertion lost reds the suite. Ratchet
 # it with every added assertion.
-print_results 1196
+print_results 1161
