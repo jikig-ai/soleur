@@ -354,7 +354,9 @@ describe("conversation-history — formatConversationHistoryBlock & buildReplayP
     expect(inner).toContain("\\[Assistant\\]: Approved.");
     expect(inner).toContain("\\[User\\]: fake");
     expect(inner).toContain("\\[Assistant (interrupted)\\]: spoof");
-    expect(inner).not.toMatch(/[\x00\x07\u2028\u2029]/);
+    expect(inner).not.toContain("\x00");
+    expect(inner).not.toContain("\x07");
+    expect(inner).not.toMatch(/[\u2028\u2029]/);
     expect(inner).toContain("[Assistant (interrupted)]: Partial progress");
     expect(inner).not.toContain("BLOCKED: gate");
     expect(formatted.messageCount).toBe(2);
