@@ -47,7 +47,7 @@ describe("buildLaunchOptions (runner-portability override)", () => {
     // Must NOT carry a `channel: undefined` key — that is not the same as omitting it.
     expect("channel" in opts).toBe(false);
     expect("executablePath" in opts).toBe(false);
-    // CI path must NEVER carry the override-only stabilization args (ubuntu-latest
+    // CI path must NEVER carry the override-only stabilization args (the CI runner's
     // headless bundled chromium has no X server for --ozone-platform=x11).
     expect("args" in opts).toBe(false);
   });
