@@ -1531,8 +1531,8 @@ if [[ "$MODE" == full ]]; then
     && grep -qE '^# P5-MANIFEST CF_API_TOKEN_PAGERULES_READ +\| 86aa993e +\| soleur/prd_terraform$' "$SCRIPT_SRC"
   check "the manifest block holds the three keys, their pinned ids and holders (plan Phase 3)" $?
   [[ "$(grep -c '^# P5-PROJECT-FLOOR ' "$SCRIPT_SRC")" -eq 1 ]] \
-    && grep -qxF '# P5-PROJECT-FLOOR soleur soleur-infra-privileged soleur-inngest soleur-registry soleur-deploy-channel soleur-infra-app soleur-github-app soleur-git-data-root example-project' "$SCRIPT_SRC"
-  check "the census floor line names exactly the nine projects measured 2026-11-27 (CTO D2), once" $?
+    && grep -qxF '# P5-PROJECT-FLOOR soleur soleur-infra-privileged soleur-inngest soleur-registry soleur-deploy-channel soleur-infra-app soleur-github-app soleur-git-data-root' "$SCRIPT_SRC"
+  check "the census floor line names exactly the eight projects measured 2026-11-27 less example-project, deleted 2026-12-08 for #13627 R2-O0 (CTO D2), once" $?
   r=1; awk -F'|' '$1 == "# SOLEUR-STAGE swap" { print NF; print $4 }' "$SCRIPT_SRC" > "$SB/swap-rollback.txt"
   [[ "$(sed -n 1p "$SB/swap-rollback.txt")" == 4 \
      && "$(sed -n 2p "$SB/swap-rollback.txt")" == "A partial swap has no rollback: re-run swap, which resumes every partial state unless a staged token is refused; that stops the stage for every key (runbook section 12). A completed swap whose new token is bad: follow the runbook's section 12 rollback (undo holder-copies only for AUDIT, then the guarded _PREV-over-KEY copy, then retire the bad token)." ]] \

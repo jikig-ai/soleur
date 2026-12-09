@@ -139,7 +139,9 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // absorbed here so it is exact again); the Guard 3 describe adds four (live, reference closure, the mutation table, must-PASS).
 // Exact: grep -cE '^\s*test\(' = 420.
 // Merged 2026-12-02: main's 418 plus this branch's four Guard 3 declarations. Exact: grep -cE '^\s*test\(' = 422.
-const TEST_FLOOR = 423;
+// 423 -> 425 (#13623-A, 2026-12-07, +1): main declared 424 against this floor of 423 (1 row of slack, absorbed here so it is
+// exact again) and the pinned isolated-R2-token-project row adds one. Exact: grep -cE '^\s*test\(' = 425.
+const TEST_FLOOR = 425;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -2277,6 +2279,43 @@ describe("terraform -target parity — ALL managed resources are reachable (non-
       expect(AUDIT_PENDING_UNCOVERED.has(a), `${a} must not be an audit-pending uncovered entry`).toBe(false);
       expect(OPERATOR_APPLIED_EXCLUSIONS.has(a), `${a} must not be an operator-applied exclusion`).toBe(false);
       expect(OPERATOR_APPLIED_TOKEN_EXCLUSIONS.has(a), `${a} must not be an operator-applied token exclusion`).toBe(false);
+    }
+  });
+
+  test("#13623-A: the isolated R2-token Doppler project and its prd environment are created by the DEFAULT push apply", () => {
+    // Merging #13623-A IS the apply (r2-account-tokens-project.tf). Unlike the #13199 P2 row above, this one parses
+    // the workflow BY JOB: each -target= line must sit inside the push-triggered `apply` job, not merely somewhere
+    // outside the stripped dispatch jobs. Pinned by address so an exclusion, an audit-pending entry or a move into
+    // another job turns this row red.
+    const wfText = readFileSync(WEB_PLATFORM_WORKFLOW, "utf8");
+    const applyJob = extractJobBlock(wfText, "apply");
+    expect(stripComments(applyJob), "the `apply` job must carry the push clause in its if:").toContain(
+      "github.event_name == 'push'",
+    );
+    const applyTargets = extractAllTargets(applyJob);
+    const r2TokenProject = [
+      "doppler_project.r2_account_tokens",
+      "doppler_environment.r2_account_tokens_prd",
+    ];
+    for (const a of r2TokenProject) {
+      expect(allResources, `${a} must be a declared resource`).toContain(a);
+      expect(applyTargets.has(a), `${a} must have a -target= line inside the push-triggered apply job`).toBe(true);
+      expect(AUDIT_PENDING_UNCOVERED.has(a), `${a} must not be an audit-pending uncovered entry`).toBe(false);
+      expect(OPERATOR_APPLIED_EXCLUSIONS.has(a), `${a} must not be an operator-applied exclusion`).toBe(false);
+      expect(OPERATOR_APPLIED_TOKEN_EXCLUSIONS.has(a), `${a} must not be an operator-applied token exclusion`).toBe(false);
+      expect(EXCLUSION_ALLOWLIST.has(a) || EXCLUSION_ALLOWLIST.has(a.split(".")[1]), `${a} must not be allowlisted`).toBe(false);
+      expect(MOVED_OPERATOR_CONSUMED.has(a), `${a} must not be a moved operator-consumed base`).toBe(false);
+    }
+    // The job scoping is load-bearing: the same two lines moved to the file's tail (the last job) still satisfy a
+    // whole-file grep, but leave the apply job without them. The mutation must land on exactly both lines.
+    const lines = wfText.split("\n");
+    const hits = lines.filter((l) => r2TokenProject.some((a) => l.trim() === `-target=${a} \\`));
+    expect(hits.length, "both -target= lines are found once each, so the mutation below can land").toBe(2);
+    const moved = lines.filter((l) => !hits.includes(l)).concat(hits).join("\n");
+    expect(moved.split("\n").length).toBe(lines.length);
+    for (const a of r2TokenProject) {
+      expect(extractAllTargets(moved).has(a), `${a}: the whole-file grep still sees the moved line`).toBe(true);
+      expect(extractAllTargets(extractJobBlock(moved, "apply")).has(a), `${a}: the moved line is outside apply`).toBe(false);
     }
   });
 
@@ -5477,9 +5516,13 @@ describe("inngest dispatch surfaces after the backstop retirement (#8285 PR B)",
       expect(JSON.stringify(j).split("inputs.confirm").length - 1, `${job} reads inputs.confirm only in the confirm step`).toBe(1);
       // The post-replace liveness read injects only the three Better Stack query keys (a planted BASH_ENV or BS_TABLE in
       // prd_terraform never reaches inngest-host-state.sh's bash), like git-data-boot-signal-poll.sh's read.
+      // Since #13663 the step is one call into the shared first-probe gate script, so the legs are read from that file.
       const live = steps.find((s) => String(s.name).startsWith("Post-replace liveness gate"));
-      const runs = String(live?.run ?? "").split("\n").filter((l) => /doppler run/.test(l) && !/^\s*echo\b/.test(l)).map((l) => l.trim());
+      expect(String(live?.run ?? "").trim(), "the liveness step calls the shared gate").toBe("bash tests/scripts/lib/inngest-first-probe-gate.sh replace");
+      const gateSrc = readFileSync(join(REPO_ROOT, "tests/scripts/lib/inngest-first-probe-gate.sh"), "utf8");
+      const runs = gateSrc.split("\n").filter((l) => /doppler run/.test(l) && !/^\s*(echo\b|#)/.test(l)).map((l) => l.trim());
       expect(runs, "the liveness gate's doppler legs").toEqual([
+        'INNGEST_NEW_IID="$( ( cd "$INFRA_DIR" && doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \\',
         "timeout 90 doppler run --preserve-env -p soleur -c prd_terraform --only-secrets BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- \\",
       ]);
     } else {
@@ -6071,6 +6114,129 @@ describe("inngest dispatch surfaces after the backstop retirement (#8285 PR B)",
     // Control for the same rewrite: add a real flag to it and it goes RED, so GREEN above is not a blind scan.
     expect(g2Verdict({ ...live, [G2_WORKFLOW]: rewritten + `\n      - run: terraform apply -replace=hcloud_volume.inngest_redis_luks\n` }).length).toBeGreaterThan(0);
   }, 60_000);
+
+  // #10544/#13204/#13535/#13663 — the pre-destroy interlocks. Every refusal sits before the destroy-capable apply.
+  type WfStep = Record<string, unknown>;
+  type WfJob = { steps: WfStep[]; permissions?: unknown; if?: unknown } & Record<string, unknown>;
+  const NO_GATE_KEYS = ["if", "continue-on-error", "shell", "working-directory", "uses", "with"];
+  const PREFLIGHT_SH = "tests/scripts/lib/inngest-replace-preflight.sh";
+  const idx = (steps: WfStep[], name: string) => steps.findIndex((s) => s.name === name);
+  // Shell comments are stripped first (a commented copy of a pinned line must never satisfy the pin), and the needle
+  // must occur exactly ONCE in the live text, so a second, weaker copy cannot carry the order assertion either.
+  const shellCode = (text: string) =>
+    text
+      .split("\n")
+      .map((line) => {
+        let q = "";
+        for (let i = 0; i < line.length; i++) {
+          const c = line[i];
+          if (q) { if (c === q) q = ""; else if (c === "\\" && q === '"') i++; continue; }
+          if (c === "'" || c === '"') q = c;
+          else if (c === "#" && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i);
+        }
+        return line;
+      })
+      .join("\n");
+  const at = (hay: string, needle: string, what: string) => {
+    const code = shellCode(hay);
+    const i = code.indexOf(needle);
+    expect(i, `${what}: ${needle}`).toBeGreaterThan(-1);
+    expect(code.indexOf(needle, i + 1), `${what}: exactly one live copy of ${needle}`).toBe(-1);
+    return i;
+  };
+
+  test("I1: inngest_host_replace runs the interlock bundle unconditionally after the inherited-done check and before any terraform step", () => {
+    const j = (parseYaml(wf) as { jobs: Record<string, WfJob> }).jobs.inngest_host_replace;
+    expect(j.permissions, "job permissions").toEqual({ contents: "read", packages: "read" });
+    const bi = idx(j.steps, "Pre-destroy interlocks (#10544, #13204, #13535, #13663)");
+    const inherited = j.steps.findIndex((s) => String(s.name).startsWith("Preflight - inherited-done check"));
+    expect(inherited, "inherited-done step").toBeGreaterThan(0);
+    expect(bi, "bundle immediately follows the inherited-done check").toBe(inherited + 1);
+    const b = j.steps[bi];
+    for (const k of NO_GATE_KEYS) expect(k in b, `bundle step key ${k}`).toBe(false);
+    expect(b.env).toEqual({
+      GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}",
+      DOPPLER_TOKEN_INNGEST_FLIP_READ: "${{ secrets.DOPPLER_TOKEN_INNGEST_FLIP_READ }}",
+      INNGEST_PREFLIGHT_REHEARSAL: "${{ inputs.plan_only }}",
+    });
+    expect(String(b.run).trim()).toBe(`bash ${PREFLIGHT_SH} all`);
+    const firstTf = j.steps.findIndex((s) => /terraform/i.test(`${s.name ?? ""} ${s.run ?? ""}`) && !/setup-terraform/.test(String(s.uses ?? "")));
+    expect(firstTf, "first terraform step after the bundle").toBeGreaterThan(bi);
+  });
+
+  test("I2: the replace plan step runs scope, the live read, the rehearsal stop and the id pin in that order, and the apply re-reads the live id", () => {
+    const parsed = parseYaml(wf) as { on: { workflow_dispatch: { inputs: Record<string, Record<string, unknown>> } }; jobs: Record<string, WfJob> };
+    expect(parsed.on.workflow_dispatch.inputs.expected_inngest_server_id, "the id-pin input").toMatchObject({ required: false, type: "string" });
+    const steps = parsed.jobs.inngest_host_replace.steps;
+    const pi = idx(steps, "Terraform plan (scoped inngest-host -replace) + destroy-guard");
+    const ai = idx(steps, "Terraform apply (inngest-host -replace) — Redis-volume-preserved assert");
+    expect(pi).toBeGreaterThan(0);
+    expect(ai).toBeGreaterThan(pi);
+    const plan = steps[pi];
+    expect(plan.env).toMatchObject({ PLAN_ONLY: "${{ inputs.plan_only }}", EXPECTED_INNGEST_SERVER_ID: "${{ inputs.expected_inngest_server_id }}" });
+    const run = String(plan.run);
+    const order = [
+      "terraform show -json tfplan > tfplan.json",
+      "inngest_host_replace_gate tfplan.json",
+      `${PREFLIGHT_SH}" scope --plan tfplan.json`,
+      `|| { [[ "$PLAN_ONLY" == true ]] && grep -q '^scope=refused:' "\${RUNNER_TEMP}/inngest-preflight-verdicts.txt"; } || exit 1`,
+      "inngest_replace_fetch_servers servers.json || exit 1",
+      'if [[ "$PLAN_ONLY" == true ]]; then inngest_replace_rehearsal_report tfplan.json servers.json; exit 0; fi',
+      'inngest_replace_identity "$EXPECTED_INNGEST_SERVER_ID" servers.json "$(inngest_replace_before_id tfplan.json)" || exit 1',
+    ].map((n) => at(run, n, "plan step"));
+    expect([...order].sort((a, b) => a - b), "plan step order").toEqual(order);
+    // A rehearsal may carry a recorded REFUSAL to its report, never an instrument fault or any other exit.
+    expect(shellCode(run), "no blanket plan_only tolerance of the scope --plan exit").not.toMatch(/\|\|\s*\[\[\s*"\$PLAN_ONLY"\s*==\s*true\s*\]\]\s*\|\|\s*exit 1/);
+    const apply = steps[ai];
+    expect(apply.if, "the apply never runs in a rehearsal").toBe("inputs.plan_only != true");
+    const arun = String(apply.run);
+    expect(at(arun, "inngest_replace_fetch_servers servers-now.json || exit 1", "apply step")).toBeLessThan(at(arun, "inngest_replace_recheck servers.json servers-now.json || exit 1", "apply step"));
+    expect(at(arun, "inngest_replace_recheck servers.json servers-now.json || exit 1", "apply step")).toBeLessThan(at(arun, "terraform apply -no-color -input=false tfplan", "apply step"));
+    const live = steps.find((s) => String(s.name).startsWith("Post-replace liveness gate"));
+    expect(live?.if, "the liveness gate never runs in a rehearsal").toBe("inputs.plan_only != true");
+    expect(JSON.stringify(steps.slice(0, idx(steps, "Validate typed confirm (inngest-host-replace)"))), "nothing before the confirm step reads it").not.toContain("inputs.confirm");
+  });
+
+  test("I3: the inngest_host birth runs the ledger scope check before terraform and again on the plan, and the shared first-probe gate after the apply", () => {
+    const steps = (parseYaml(wf) as { jobs: Record<string, WfJob> }).jobs.inngest_host.steps;
+    const ssl = steps.findIndex((s) => String(s.name).startsWith("Public sdk_url strict-SSL preflight"));
+    const si = idx(steps, "Ledger scope preflight (#13535)");
+    expect(si, "scope step immediately follows the strict-SSL preflight").toBe(ssl + 1);
+    for (const k of NO_GATE_KEYS) expect(k in steps[si], `scope step key ${k}`).toBe(false);
+    expect(String(steps[si].run).trim()).toBe(`bash ${PREFLIGHT_SH} scope`);
+    const firstTf = steps.findIndex((s) => /terraform/i.test(`${s.name ?? ""} ${s.run ?? ""}`) && !/setup-terraform/.test(String(s.uses ?? "")));
+    expect(firstTf).toBeGreaterThan(si);
+    const prun = String(steps[idx(steps, "Terraform plan (inngest-host target set)")].run);
+    expect(at(prun, `${PREFLIGHT_SH}" scope --plan tfplan.json || exit 1`, "birth plan")).toBeGreaterThan(at(prun, "terraform show -json tfplan > tfplan.json", "birth plan"));
+    const ap = idx(steps, "Terraform apply (inngest-host)");
+    const lg = idx(steps, "Post-birth liveness gate — first probe row on the new iid (#13663)");
+    expect(lg, "birth liveness follows the apply").toBeGreaterThan(ap);
+    expect(String(steps[lg].run).trim()).toBe("bash tests/scripts/lib/inngest-first-probe-gate.sh birth");
+  });
+
+  test("I4: deploy-inngest-image runs the scope check with only a read token before the deploy webhook fires", () => {
+    const d = parseYaml(readFileSync(join(REPO_ROOT, ".github/workflows/deploy-inngest-image.yml"), "utf8")) as { jobs: Record<string, WfJob> };
+    const j = d.jobs.deploy;
+    expect(j.permissions).toEqual({ contents: "read", packages: "read" });
+    const si = idx(j.steps, "Scope preflight (#13535)");
+    const vi = j.steps.findIndex((s) => String(s.name).startsWith("Validate tag"));
+    const ti = idx(j.steps, "Trigger deploy via webhook");
+    expect(si, "scope follows the tag validation").toBe(vi + 1);
+    expect(ti, "scope immediately precedes the webhook").toBe(si + 1);
+    for (const k of NO_GATE_KEYS) expect(k in j.steps[si], `scope step key ${k}`).toBe(false);
+    expect(j.steps[si].env).toEqual({ GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}" });
+    const run = String(j.steps[si].run);
+    // The WHOLE line: nothing may follow the call (a trailing `|| true` would let a refused tag reach the webhook).
+    expect(run.trim(), "the scope step is exactly env -u ... bash <preflight> scope --image-tag \"$TAG\"").toMatch(
+      new RegExp(`^env( -u [A-Z_]+)+ bash ${PREFLIGHT_SH.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&")} scope --image-tag "\\$TAG"$`),
+    );
+    // The unset names are derived, never spelled here: each must be a credential the webhook step itself reads.
+    const unset = [...run.matchAll(/-u ([A-Z_]+)/g)].map((m) => m[1]);
+    expect(new Set(unset).size, "the scope step strips three DISTINCT deploy credentials").toBe(3);
+    expect(unset.length, "no credential is named twice").toBe(3);
+    const hook = String(j.steps[ti].run);
+    for (const v of unset) expect(hook, `the webhook step reads ${v}`).toContain(v);
+  });
 });
 
 // --- G2e attribute pin (#9879): the INDEPENDENT anchor for the Guard 1 suite, in a REQUIRED check ---------------------------
@@ -6933,7 +7099,7 @@ describe("#8754 inngest firewall attachment forget rides the per-merge saved pla
   const ADDR = "hcloud_firewall_attachment.inngest";
   const applyJob = stripComments(extractJobBlock(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8"), "apply"));
   const savedPlan = commandIn(applyJob, /^\s*terraform plan\b.*-out=tfplan/);
-  const postBridge = commandIn(applyJob, /^\s*terraform apply -auto-approve -input=false \\$/);
+  const postBridge = commandIn(applyJob, /^\s*terraform plan -input=false -out=ssh-stage\.tfplan \\$/);
 
   test("the address is -targeted inside the saved-plan command", () => {
     expect(extractAllTargets(savedPlan).has("hcloud_firewall_attachment.web")).toBe(true); // non-vacuity
@@ -7023,7 +7189,7 @@ describe("betteruptime_team_member.ops is forgotten, never destroyed (FIX B hand
   test("(c) the forget's exact -target rides the saved plan, not the post-bridge apply", () => {
     const applyJob = stripComments(extractJobBlock(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8"), "apply"));
     const savedPlan = commandIn(applyJob, /^\s*terraform plan\b.*-out=tfplan/);
-    const postBridge = commandIn(applyJob, /^\s*terraform apply -auto-approve -input=false \\$/);
+    const postBridge = commandIn(applyJob, /^\s*terraform plan -input=false -out=ssh-stage\.tfplan \\$/);
     expect(extractAllTargets(savedPlan).has("hcloud_firewall_attachment.web")).toBe(true); // non-vacuity
     expect(extractAllTargets(postBridge).has("terraform_data.disk_monitor_install")).toBe(true); // non-vacuity
     expect(savedPlan).toMatch(/-target=betteruptime_team_member\.ops(?=[ \t\\]|$)/m); // exact operand, no [key]
@@ -9308,6 +9474,16 @@ function heartbeatWindows(): Record<string, number> {
 }
 
 /** Minutes from a `timeout-minutes:` value, failing closed on a missing budget. */
+/**
+ * The apply job's ONE bridge step's timeout-minutes, in seconds (#12867 J-a). No bridge step, two of them, or one with no
+ * usable timeout-minutes throws: the ladder must not read an unbounded bridge as zero.
+ */
+function bridgeStepCapS(steps: Array<Record<string, unknown>>): number {
+  const bridges = steps.filter((s) => s.uses === "./.github/actions/cf-tunnel-ssh-bridge");
+  if (bridges.length !== 1) throw new Error(`the apply job has ${bridges.length} bridge steps, expected exactly 1`);
+  return timeoutSeconds(bridges[0]["timeout-minutes"], "the bridge step");
+}
+
 function timeoutSeconds(v: unknown, what: string): number {
   if (typeof v !== "number" || !Number.isFinite(v) || v <= 0) {
     throw new Error(`${what} declares no usable timeout-minutes (got ${JSON.stringify(v)})`);
@@ -9320,6 +9496,8 @@ interface LadderTerms {
   curlMaxTimeS: number;
   rollbackAttempts: number;
   maxPreGateS: number;
+  /** The bridge step's own timeout-minutes (#12867 J-a): a term of (2) on top of the measured pre-gate maximum. */
+  bridgeCapS: number;
   mintTimeoutS: number;
 }
 
@@ -9354,8 +9532,8 @@ function ladderViolations(jobS: number, stepS: number, deadlines: number[], t: L
   // (2) the job must have room for what runs BEFORE the gate AND for what runs after it. The
   // sweep is the last-chance rollback and it runs precisely when the ARM step was cut.
   const post = postGateBudgetS(deadlines.length, t);
-  if (jobS - stepS < t.maxPreGateS + post) {
-    out.push(`job_timeout - arm_step_timeout = ${jobS - stepS}s < pre-gate ${t.maxPreGateS}s + post-gate ${post}s`);
+  if (jobS - stepS < t.maxPreGateS + t.bridgeCapS + post) {
+    out.push(`job_timeout - arm_step_timeout = ${jobS - stepS}s < pre-gate ${t.maxPreGateS}s + bridge cap ${t.bridgeCapS}s + post-gate ${post}s`);
   }
   // …and the step ceiling must be STRICTLY below the job's, or the gate is cancelled WITH the job
   // rather than failing inside it, which is #7587's shape.
@@ -9400,6 +9578,7 @@ describe("the ARM gate's deadlines fit its job", () => {
       curlMaxTimeS: scriptConst(script, "ARM_CURL_MAX_TIME_S"),
       rollbackAttempts: scriptConst(script, "ARM_ROLLBACK_ATTEMPTS"),
       maxPreGateS: pinnedFromMeasurements("MAX_PRE_GATE_S"),
+      bridgeCapS: bridgeStepCapS(applyJob.steps ?? []),
       mintTimeoutS: mintTimeoutSeconds(String(sweepStep?.run ?? "")),
     };
   }
@@ -9529,7 +9708,7 @@ describe("the ARM gate's deadlines fit its job", () => {
       "the notify job",
     );
     const mutexMin = (preflightS + jobS + notifyS) / 60;
-    expect(mutexMin).toBe(59);
+    expect(mutexMin).toBe(65);
     // Every comment line in the file that states an ADDITIVE minute sum. There are three copies —
     // the apply header, the notify-apply-failure header, and the registry_luks_recut accounting
     // paragraph 1,300 lines away — and they used to be able to drift apart silently.
@@ -9665,11 +9844,12 @@ describe("Guard 2 mutation battery (#7587)", () => {
     curlMaxTimeS: scriptConst(script, "ARM_CURL_MAX_TIME_S"),
     rollbackAttempts: scriptConst(script, "ARM_ROLLBACK_ATTEMPTS"),
     maxPreGateS: pinnedFromMeasurements("MAX_PRE_GATE_S"),
+    bridgeCapS: bridgeStepCapS(applyJob.steps ?? []),
     mintTimeoutS: mintTimeoutSeconds(String(sweepStep?.run ?? "")),
   };
 
   test("control: the SHIPPED ladder is clean, read live from the workflow", () => {
-    expect(JOB_S).toBe(53 * 60);
+    expect(JOB_S).toBe(59 * 60);
     expect(STEP_S).toBe(47 * 60);
     expect(ladderViolations(JOB_S, STEP_S, REAL_DEADLINES, T)).toEqual([]);
   });
@@ -9758,12 +9938,21 @@ describe("Guard 2 mutation battery (#7587)", () => {
   test("M7 RED: a post-gate budget of zero — the shape the old inequality shipped — is caught", () => {
     // Term (2) used to read `jobS - stepS >= p95(pre-gate)` and nothing else, so 129 s were left
     // for the sweep, the bridge teardown and the post-apply summary combined (#7657 D3).
-    const noPost = JOB_S - STEP_S - T.maxPreGateS;
+    const noPost = JOB_S - STEP_S - T.maxPreGateS - T.bridgeCapS;
     expect(noPost).toBeGreaterThanOrEqual(postGateBudgetS(REAL_DEADLINES.length, T));
     // A job sized on the OLD inequality: room for the pre-gate window and nothing else.
-    const tight = STEP_S + T.maxPreGateS + 10;
+    const tight = STEP_S + T.maxPreGateS + T.bridgeCapS + 10;
     const v = ladderViolations(tight, STEP_S, REAL_DEADLINES, T);
     expect(v.some((x) => x.includes("post-gate"))).toBe(true);
+  });
+
+  test("J-a RED: a bridge step with no timeout-minutes, or the old 53-min job with the bridge cap, is caught", () => {
+    const steps = (applyJob.steps ?? []).map((st) =>
+      st.uses === "./.github/actions/cf-tunnel-ssh-bridge" ? { ...st, "timeout-minutes": undefined } : st,
+    );
+    expect(() => bridgeStepCapS(steps)).toThrow(/no usable timeout-minutes/);
+    const v = ladderViolations(53 * 60, STEP_S, REAL_DEADLINES, T);
+    expect(v.some((x) => x.includes("bridge cap"))).toBe(true);
   });
 
   test("H3 RED: a job with NO timeout-minutes must fail CLOSED, never read as unbounded-and-fine", () => {
@@ -11918,12 +12107,12 @@ describe("bastion: one resource list, pinned to the birth job and the exclusions
 // arriving through `${{ vars.* }}` or TF_CLI_ARGS, one in any other workflow (in MAIN_ROOT_TF_WORKFLOWS or not), one pulled in by another target's
 // closure, or a second bake outside bastion.tf. The host_creates HALT is the runtime backstop for the host.
 const BASTION_HB = "betteruptime_heartbeat.bastion";
-// (#13414) bastion.tf's templatefile map keys, exactly (bastion.test.sh tpl_inputs renders the same 17; the last five are
-// #12867 PR B's: the proof script and the jump inputs).
+// (#13414) bastion.tf's templatefile map keys, exactly (bastion.test.sh tpl_inputs renders the same 18; the proof script
+// and the jump inputs are #12867 PR B's, bastion_jump_log_sh is J-log's).
 const BASTION_TPL_KEYS = [
   "host_name", "sentry_dsn", "sentry_ingest_host", "private_ip", "host_ssh_ed25519_private_key", "host_ssh_ed25519_public_key",
   "bastion_egress_sh", "bastion_heartbeat_env_b64", "bastion_heartbeat_sh", "bastion_kernel_marker_sh", "bastion_kernel_marker_env_b64",
-  "bastion_betterstack_ingest_host", "bastion_hostkey_proof_sh", "bastion_permitopen", "bastion_jump_set", "ssh_source_ip",
+  "bastion_betterstack_ingest_host", "bastion_jump_log_sh", "bastion_hostkey_proof_sh", "bastion_permitopen", "bastion_jump_set", "ssh_source_ip",
   "jump_authorized_key",
 ];
 /** Exact values of the monitor block; an attribute missing or written twice is RED too. */
@@ -12041,6 +12230,13 @@ function bastionHeartbeatViolations(t: BastionHbTree): string[] {
     if (keys !== 1 || script !== 1) v.push(`user_data ships bastion-${s}.sh ${script} times over ${keys} keys, want 1 over 1`);
   }
 
+  // (#12867 J-log) The jump login log emitter, raw, exactly once.
+  {
+    const keys = (map.match(/\bbastion_jump_log_sh\b/g) ?? []).length;
+    const script = [...map.matchAll(/^\s*bastion_jump_log_sh\s*=\s*file\("\$\{path\.module\}\/bastion-jump-log\.sh"\)\s*$/gm)].length;
+    if (keys !== 1 || script !== 1) v.push(`user_data ships bastion-jump-log.sh ${script} times over ${keys} keys, want 1 over 1`);
+  }
+
   // (#13157) The kernel marker: its script, its 0600 env file (the dedicated token and the ingest URL local), and the
   // egress Logs host read from that same local, each exactly once. bastion.test.sh pins the same values in its own map.
   {
@@ -12108,7 +12304,8 @@ describe("bastion heartbeat: created per merge, baked once, targeted by no basti
   const EG_SCRIPT_LINE = new RegExp(String.raw`^[ \t]*bastion_egress_sh[ \t]*= ` + EG_SCRIPT_VALUE.replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + "$", "m").exec(tree.bastion)?.[0] ?? "<no live bastion_egress_sh line>";
   const KM_ENV_VALUE = String.raw`base64encode("LOGS_TOKEN=${"$"}{var.bastion_betterstack_logs_token}\nLOGS_INGEST_URL=${"$"}{local.bastion_betterstack_ingest_url}\n")`;
   const KM_HOST_LINE = "bastion_betterstack_ingest_host = local.bastion_betterstack_ingest_host\n";
-  const SSH_STAGE = "            terraform apply -auto-approve -input=false \\\n";
+  // #12867 J-a: the SSH stage plans its -target set into a saved plan (graded by the C2 gate), then applies it.
+  const SSH_STAGE = "            terraform plan -input=false -out=ssh-stage.tfplan \\\n";
   const CALLEE_TARGET = /^( *)(-target=['"]?hcloud_server\.bastion['"]?)( \\)?$/m;
 
   test("the live tree holds every property", () => {

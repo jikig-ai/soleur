@@ -96,7 +96,8 @@ variable "web_hosts" {
   # Keyed role fields (#9421 Part 2a, ADR-327): every role a host holds is a field here, never a
   # `key == "web-N"` predicate, so a new host is one map entry. lb_weight is the host's declared GA
   # pool weight (a gated drain can only lower it, cloudflare-lb.tf); exactly one host carries each of
-  # luks_monitor_profile = "primary", jump (the ssh. ingress target) and tunnel_connector (ADR-114 I1).
+  # luks_monitor_profile = "primary" and tunnel_connector (ADR-114 I1). The ssh. ingress target is not a field here:
+  # it is local.jump_holder in tunnel.tf (#12867 J-a), which names a web_hosts key or "bastion", so no key may be "bastion".
   # luks_monitor_profile is not yet wired into a host: cloud-init.yml writes LUKS_MONITOR_PROFILE=standby
   # for every birth, and web-1, the primary, is never re-born. The PR that first births a primary wires it
   # into the render. Today one thing reads it: the GA pool's ungated-host precondition (cloudflare-lb.tf),
@@ -107,7 +108,6 @@ variable "web_hosts" {
     server_type          = optional(string, "cx33")
     lb_weight            = optional(number, 0)
     luks_monitor_profile = optional(string, "standby")
-    jump                 = optional(bool, false)
     tunnel_connector     = optional(bool, false)
   }))
   # web-2 RE-ADDED 2026-07-24 as a FRESH cattle out-of-band standby (ADR-143, #6459) — a
@@ -198,7 +198,7 @@ variable "web_hosts" {
   # pre-flip hit the empty /workspaces (the sole copy is web-1's volume) = workspace-gone.
   # Keys are IMMUTABLE (moved-block for_each; never rename web-1 — 29 refs / 6 files, ADR-143 D4).
   default = {
-    "web-1" = { location = "hel1", private_ip = "10.0.1.10", lb_weight = 1, luks_monitor_profile = "primary", jump = true }
+    "web-1" = { location = "hel1", private_ip = "10.0.1.10", lb_weight = 1, luks_monitor_profile = "primary" }
     "web-2" = { location = "hel1", private_ip = "10.0.1.11", server_type = "cpx22", lb_weight = 1, tunnel_connector = true }
   }
   validation {
@@ -228,12 +228,26 @@ variable "web_hosts" {
     error_message = "web_hosts luks_monitor_profile must be primary or standby, with exactly one primary host."
   }
   validation {
-    condition     = length([for h in values(var.web_hosts) : h if h.jump]) == 1
-    error_message = "web_hosts must mark exactly one host jump = true (the ssh. ingress target)."
+    condition     = !contains(keys(var.web_hosts), "bastion")
+    error_message = "web_hosts may not hold a key named bastion: local.jump_holder reserves that name for the dedicated bastion (#12867 J-a)."
   }
   validation {
     condition     = length([for h in values(var.web_hosts) : h if h.tunnel_connector]) == 1
     error_message = "web_hosts must mark exactly one host tunnel_connector = true (ADR-114 I1: one connector)."
+  }
+}
+
+# (#12867 J-a, F5) The committed bastion host-key pin the hcloud_server.bastion precondition compares with the Terraform
+# key, relative to this module. A variable only so the tftests can point it at synthesized pins under tests/fixtures/;
+# the validation keeps it inside the module. A planted TF_VAR_bastion_pin_path gains nothing: the precondition still
+# requires the file to equal the Terraform key, and the bridge reads the committed path, never this variable.
+variable "bastion_pin_path" {
+  description = "Module-relative path of the bastion SSH host-key pin (default the committed bastion-ssh-host-key.pub)."
+  type        = string
+  default     = "bastion-ssh-host-key.pub"
+  validation {
+    condition     = can(regex("^(tests/fixtures/)?[a-z0-9-]+\\.pub$", var.bastion_pin_path))
+    error_message = "bastion_pin_path must be a .pub file in this module, or in its tests/fixtures/."
   }
 }
 
@@ -406,11 +420,13 @@ variable "cf_api_token_bot_management" {
   sensitive   = true
 }
 
-# No default: an unprovisioned no-default var fails the WHOLE merge-triggered apply (Terraform
-# resolves all root vars before -target pruning), so CF_API_TOKEN_R2 MUST be provisioned into
-# Doppler prd_terraform BEFORE this merges (ADR-065 sequencing). Scope: Workers R2 Storage:Edit
-# only (no API Tokens:Edit — no cloudflare_api_token resource is minted; the S3 creds are a
-# separately-minted R2 API Token written to prd_workspaces_luks). See workspaces-luks-header.tf.
+# No default: Terraform resolves all root vars before -target pruning, so a job that plans this
+# root with neither the real value nor the stand-in fails the WHOLE apply. The infra-credentials
+# loader reads CF_API_TOKEN_R2 from Doppler soleur-infra-privileged/prd; only jobs that set
+# `r2-account-tokens: true` receive the real value, and every other loader job gets an inert
+# stand-in (#13199 P3). Scope: Workers R2 Storage:Edit only (no API Tokens:Edit — no
+# cloudflare_api_token resource is minted; the S3 creds are a separately-minted R2 API Token
+# written to prd_workspaces_luks). See workspaces-luks-header.tf.
 variable "cf_api_token_r2" {
   description = "Cloudflare API token narrowed to Workers R2 Storage:Edit (cloudflare_r2_bucket.workspaces_luks_header; see workspaces-luks-header.tf and main.tf provider alias cloudflare.r2) — #6649/#6604"
   type        = string
@@ -423,19 +439,25 @@ variable "cf_api_token_r2" {
 #   practice that is read, write and delete on EVERY R2 bucket and object of that account: a
 #   Cloudflare token carrying an R2 permission can be turned into S3 credentials, so it is not
 #   bucket-scoped. After each group's cutover that reach covers the privileged state and the
-#   LUKS header escrow; P3+ must re-evaluate with bucket-scoped credentials.
-# DELIVERY: like CF_API_TOKEN_R2, to every step of every job that runs the Tier-B loader
-#   (.github/actions/infra-credentials); the PR plan gets an inert placeholder.
-# OWNER / EXPIRY: user-owned; expires 2027-03-02 and is monitored nowhere yet (the drift scanner
-#   reads project soleur unless DOPPLER_PROJECT overrides it, and no workflow points it at
-#   soleur-infra-privileged) ->
-#   Tier-B drift coverage and the expiry warning are tracked in #13505. After the token expires,
+#   LUKS header escrow. Narrowing to bucket-scoped credentials remains open: the P3 withhold
+#   narrowed which jobs receive the token, not what the token can do.
+# DELIVERY: like CF_API_TOKEN_R2, the real value reaches only the three jobs that set
+#   `r2-account-tokens: true` on the Tier-B loader (.github/actions/infra-credentials):
+#   apply-web-platform-infra.yml::apply, apply-deploy-pipeline-fix.yml::apply, and the
+#   apps/web-platform/infra leg of scheduled-terraform-drift.yml::drift-check. Every other loader
+#   job gets an inert stand-in, and the PR plan gets a placeholder. Census row G8a pins that set.
+# OWNER / EXPIRY: user-owned; expires 2027-03-02. The expiry is watched by
+#   scripts/followthroughs/r2-soleur-token-expiry-13505.sh (scheduled-followthrough-sweeper.yml);
+#   the drift scanner does not cover it (it reads project soleur unless DOPPLER_PROJECT overrides
+#   it, and no workflow points it at soleur-infra-privileged), tracked in #13505. After the token expires,
 #   every default push-apply plan refreshes these three buckets and fails. That blocks auto-apply
 #   of every infra merge, the manual-rerun recovery and the scheduled drift plan (host replace and
 #   birth dispatches exclude these addresses from -target and keep working).
-# REACH: the infra-credentials export loop hands this account-wide token to every job that runs the
-#   loader against soleur-infra-privileged (every arm except the soleur-deploy-channel one). Narrowing
-#   it is a P3 precondition (#13199 comment 7405905577).
+# REACH: the default withhold landed on 2026-12-07 (1aa5fa8276, #13199 P3), so the loader no longer
+#   hands this token to every job. The remaining readers are any holder of
+#   DOPPLER_TOKEN_INFRA_PRIVILEGED, which reads the whole project (#13623), any holder of
+#   DOPPLER_TOKEN_TF (#13626), and the operator-only lever `scripts/lib/doppler-read.sh tfapply`,
+#   which injects the whole project into an operator's terraform run (no CI job calls it).
 # ONE VALUE, TWO NAMES: Doppler soleur-infra-privileged/prd CF_API_TOKEN_R2_SOLEUR ->
 #   TF_VAR_cf_api_token_r2_soleur.
 # NO DEFAULT (hr-tf-variable-no-operator-mint-default): Terraform resolves every root variable

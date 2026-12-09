@@ -454,4 +454,55 @@ describe("soleur-go-runner resumable cost cap (#9565)", () => {
     expect(runner.reapIdle()).toBe(1);
     expect(runner.activeQueriesSize()).toBe(0);
   });
+
+  it("pendingReplayContext survives a cold-start cost-cap park and is consumed on raise resume (#13389)", async () => {
+    const mock = createMockQuery();
+    const pushed: Array<{ content: unknown }> = [];
+    const factory = vi.fn<QueryFactory>((args) => {
+      args.setAuthScheme?.("api_key");
+      args.setReplayContext?.("<prior-conversation>\n[User]: earlier\n</prior-conversation>");
+      void (async () => {
+        for await (const m of args.prompt) {
+          pushed.push(m.message as { content: unknown });
+        }
+      })();
+      return mock.query;
+    });
+    const runner = createSoleurGoRunner({
+      queryFactory: factory,
+      now: () => Date.now(),
+      defaultCostCaps: { perWorkflow: {}, default: 0 },
+      pendingPrompts: registry,
+      emitInteractivePrompt,
+    });
+
+    // Cold-start dispatch while already at effectiveCap (0 >= 0) parks
+    // the message without pushing to the SDK.
+    await runner.dispatch(makeDispatchArgs({ userMessage: "resumed question" }));
+    await flushMicrotasks(10);
+    expect(pushed).toHaveLength(0);
+    expect(promptEvents).toHaveLength(1);
+
+    // Raising the cap flushes the parked message AND consumes pendingReplayContext once.
+    const ok = runner.applyCostCapRaise({
+      conversationId: "conv-cap",
+      response: "Raise to $10",
+    });
+    expect(ok).toBe(true);
+    await flushMicrotasks(10);
+
+    expect(pushed).toHaveLength(1);
+    const first = String(pushed[0]?.content);
+    expect(first.startsWith("<prior-conversation>\n[User]: earlier\n</prior-conversation>\n\n")).toBe(true);
+    expect(first).toContain("resumed question");
+
+    // Subsequent warm turn does not re-prepend replay context.
+    await runner.dispatch(makeDispatchArgs({ userMessage: "follow-up" }));
+    await flushMicrotasks(10);
+    expect(pushed).toHaveLength(2);
+    expect(String(pushed[1]?.content)).not.toContain("<prior-conversation>");
+
+    mock.finish();
+    await flushMicrotasks(5);
+  });
 });

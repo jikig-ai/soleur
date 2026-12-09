@@ -191,9 +191,11 @@ is_test_file() { # <path>
 
 # CLOSED named lists, "path<TAB>exact hit-line count", measured at HEAD 2cd373fac9 outside knowledge-base/ and outside
 # test files. A hit in any other file is a violation; a pinned file whose count moved (up or down to 0) is one too.
-# 6b, `-var-file`: two non-suffix test files that spell the flag as prose or as a scanner fixture.
+# 6b, `-var-file`: three non-suffix test files that spell the flag as prose or as a scanner fixture
+# (#12867 J-a: test-jump-holder-gate.sh's SW2 apply-site parser lists it among the value-taking options).
 PINNED_VARFILE=$'tests/scripts/argv-bearer-sweep/10-s8-s9.sh\t4
-tests/scripts/test-apply-github-infra-mint-shape.sh\t1'
+tests/scripts/test-apply-github-infra-mint-shape.sh\t1
+tests/scripts/test-jump-holder-gate.sh\t1'
 # 6d, an auto-loading tfvars name or a *.tfvars glob: ignore rules, docs and walkers that name the pattern to SKIP it.
 # Files named .gitignore are exempt by name (an ignore rule reads and writes nothing).
 PINNED_AUTOLOAD=$'.github/workflows/inngest-provision-rehearsal.yml\t1

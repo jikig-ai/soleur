@@ -50,6 +50,17 @@ STOPPED: PR #<number> is not merged (state: <state>). Run soleur:merge-pr first.
 
 Record the merge commit SHA for later verification.
 
+Then lease the merged branch's worktree for the rest of this run, so a sibling session's `cleanup-merged` does not reap it mid-verification.
+The key is the branch with every `/` made `-` (the key `cleanup-merged` checks).
+`acquire_lease` returns 0 and writes nothing when the layer is disabled, so check the file:
+
+```bash
+BRANCH="<branch>"; LEASE_KEY="${BRANCH//\//-}"
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/lib/session-state.sh" acquire_lease "$LEASE_KEY" postmerge 240
+[ -f "${SOLEUR_SESSION_STATE_ROOT:-$(git rev-parse --git-common-dir)/soleur-session-state}/leases/${LEASE_KEY}.lease" ] \
+  || echo "SOLEUR_WORKTREE_LEASE_ACQUIRE_FAILED key=${LEASE_KEY} site=postmerge reason=file-absent"
+```
+
 ## Phase 2: Wait for CI on Main
 
 Check the latest CI run on main triggered by the merge:
@@ -393,8 +404,12 @@ merge proves nothing about it. Otherwise record `Sole-copy read-back: SKIPPED (n
 2. **Find the merge-SHA run and wait for it:**
    `gh run list --workflow apply-web-platform-infra.yml --commit <merge-sha> --limit 5 --json databaseId,status,conclusion`. An empty
    list right after the merge is retried (every 30 s, up to 10 min), not read as "no run". Watch the id under Monitor
-   (`gh run watch <id>`; never `run_in_background` polling), bounded to about 65 min (the job's `timeout-minutes` is 53, so keep the bound above it; plus queueing
-   on the shared concurrency group). `success` is read back. `cancelled`, `timed_out`, `startup_failure`, `skipped`,
+   (`gh run watch <id>`; never `run_in_background` polling) in two stages, because the queue wait and the run add up.
+   While its status is `queued`, `pending` or `waiting` it is behind the `terraform-apply-web-platform-host` concurrency
+   group: keep watching, with no cap beyond GitHub's own queue limit; if the wait is long, report which run holds the
+   group (`gh run list --status in_progress --limit 20 --json databaseId,workflowName,createdAt`; other workflows share
+   it). Once it is `in_progress`, bound the run at about 70 min from its start (job `timeout-minutes` 59 + notify 5 +
+   margin). This is the one statement of this watch bound; runbooks point here. `success` is read back. `cancelled`, `timed_out`, `startup_failure`, `skipped`,
    `failure` or no run within the bound mean **not delivered or superseded**: read back anyway (a merge-SHA run can be
    `cancelled` by the shared concurrency group and still have delivered); the read-back is the arbiter.
 3. **Run the read-back** from runbook `knowledge-base/engineering/operations/runbooks/inngest-luks-cutover-6894.md` §5c
@@ -425,7 +440,7 @@ gh issue create --label type/chore --milestone "Post-MVP / Later" \
    `gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason='deliver sole-copy protection'`.
    After a go-ahead and the dispatch: note the newest run id first, then
    `gh run list --workflow apply-web-platform-infra.yml --event workflow_dispatch --limit 1 --json databaseId,status`
-   (an empty or unchanged id is stale: retry), watch it under Monitor bounded to about 65 min (above the apply job's 53-min ceiling), then read back again.
+   (an empty or unchanged id is stale: retry), watch it under Monitor as in step 2 (no cap while it is queued; about 70 min from its start once `in_progress`), then read back again.
    `success` is read back; `cancelled`, `timed_out`, `startup_failure`, `skipped` or no run within the bound mean not
    delivered or superseded: read back anyway, and if it is still `not-protected` recommend the dispatch again (go-ahead).
 6. **On a `protected` read-back that matches the expected word, and only while ADR-282's status is still `adopting`, file ONE tracking issue** so the status flip does not depend
@@ -553,6 +568,15 @@ Verification artifact: <absolute-path> (status=<pass/fail>)
 Feature-tweet draft: <path + "flip publish_date + status: scheduled to publish" / CATCH-UP: run soleur:feature-tweet #N / NONE — ineligible>
 ```
 
+Last, release the Phase 1 lease on the same key and clear the branch's session-hold record (the hold ends with the merge).
+Both fail open: an unreleased lease expires on its own window, and `clear_hold` refuses unless the PR merged after the record, or closed after it with its head branch deleted from the remote.
+
+```bash
+BRANCH="<branch>"; LEASE_KEY="${BRANCH//\//-}"
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/lib/session-state.sh" release_lease "$LEASE_KEY" || true
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/lib/session-state.sh" clear_hold "$BRANCH" || true
+```
+
 ## Graceful Degradation
 
 When a prerequisite is missing, read
@@ -564,6 +588,8 @@ per-prerequisite behaviour (skip / warn / poll).
 - Always read merged files out of git by **merge commit SHA** (`git show <merge-sha>:<path>`), never the local `main` ref — and `git fetch origin main` FIRST (the merge object may be absent locally, and git's `exists on disk, but not in <sha>` wording reads like a file verdict). See Phase 4 for the full doctrine.
 - MCP tools resolve paths from the repo root. Use absolute paths when in a worktree.
 - This skill is designed to run after `soleur:merge-pr` completes. It can also be invoked standalone with a PR number.
+- **Sharp edge:** once the PR is MERGED its worktree is reapable, so run every Monitor and every `gh`/`git` command from the repo root (the parent of `git rev-parse --git-common-dir`), never `cd` into the worktree.
+  On `CAUSE=gh_failed` or a vanished cwd, run `git worktree list` before treating the failure as transient.
 
 ## Production Debugging
 

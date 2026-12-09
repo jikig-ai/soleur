@@ -82,13 +82,22 @@ gh workflow run cutover-inngest.yml -f op=resume
 > recovery that is already in flight.
 >
 > **Until that approval, nothing deploys.** Every web-platform release is refused at the
-> `inngest_link` self-gate (`inngest_link_selfgate_failed`; phase `request` on 2026-12-04), and the dedicated-host
-> watchdog reports this state as `not-serving` "UNEXPLAINED" (#13534). So approve the waiting
-> `op=resume` promptly after a replace. Once the host serves, re-run the newest refused release's
+> `inngest_link` self-gate (`inngest_link_selfgate_failed`; phase `request` on 2026-12-04). The
+> dedicated-host watchdog names this state `awaiting-resume` (#13534), in the
+> `[ci/inngest-dedicated-host] Dedicated inngest host is not serving` issue. Its detail names the
+> recovery: `Approve <url>` when a run titled exactly `cutover-inngest resume` is already
+> waiting (the workflow's `run-name` carries the op, so a waiting `rollback` is never offered),
+> otherwise the `op=resume` dispatch command. So the owner approves the waiting `op=resume` promptly
+> after a replace (the `inngest-cutover` environment approval is the owner's; an agent never gives it). Once the host serves, re-run the newest refused release's
 > deploy (`gh run rerun <run-id> --failed`); older refused releases are superseded. Recorded because
 > on 2026-12-04 a replace dispatched at 04:29:47Z (host up 04:31Z) had its `op=resume` approved at
 > 08:09Z, and six releases (web-v0.419.10 to web-v0.420.0) were refused in between (#12742 comment
 > 7407921261).
+>
+> **A Better Stack heartbeat incident is also open in this state, and that is expected.**
+> `scripts/inngest-probe-heartbeat-feeder.sh` deliberately keeps grading `activating` + `done` as
+> `not-serving` (ruling F2, #13534), so it sends `/fail` while the host awaits resume. It needs no
+> separate action: it resolves on its own once the host serves after `op=resume`.
 
 `op=resume` exists for exactly this state. Its G1 requires the flag to be `done` (only that
 evidences a completed flip), G3 requires the host to be audible, G4 (#9177) requires the current
@@ -1150,6 +1159,47 @@ The `*/15` dedicated-host arm on `scheduled-inngest-health.yml` now surfaces the
 (`[ci/inngest-dedicated-host]`, verdict `stopped-by-brake`, no restart dispatched). It reports the
 HOST, not the dispatch failure; the dispatch failure is tracked separately.
 
+The arm's verdicts (`scripts/inngest-dedicated-host-classify.sh`), none of which dispatches a restart.
+To grade one row by hand, run the classifier directly:
+`bash scripts/inngest-dedicated-host-classify.sh <rows> <server_active> <http_code> <cutover_flag> [seen|none|unread]`
+(the optional 5th argument is the guard evidence; with fewer than four arguments it prints usage and exits 2).
+The workflow derives that evidence only on an `activating` + `done` row, from one read:
+`bash scripts/betterstack-query.sh --since 30m --grep inngest-server-flip-guard --limit 500`, keeping
+the rows that `bs_emitter_marker_row("inngest-server-flip-guard"; "BLOCK:")` or `…; "ALLOW:")`
+selects (`scripts/lib/bs-emitter-row.sh`) whose `host` is `soleur-inngest` and `host_name` is
+`soleur-inngest-prd`. `seen` means the newest such row is the `BLOCK:` carrying `no done-owner marker`;
+`none` means the read worked and it is not (or there is no such row); `unread` means the lib, the read
+or the selector failed.
+
+- `healthy`: `server_active=active` and `http_code=200`. Closes the dedicated-host issues.
+- `stopped-by-brake`: not serving, and `cutover_flag` is `rollback` or `rolled-back`. No issue is
+  filed — but it closes an open "Dedicated inngest host is not serving" issue, because the brake now
+  explains the stop and that issue's recovery advice no longer applies. An issue that reports
+  `probe-unavailable` closes too, with a comment saying the probe reads again: a brake verdict needs
+  readable probe rows.
+  If the host leaves the brake for a not-healthy verdict within 24 hours, the filer reopens the
+  closed issue instead of filing a new one. The reopen covers any "completed" close of the workflow's
+  own issue within 24 hours (the brake, `healthy`, or a manual close as completed). A "not planned"
+  close is never reopened: the next not-healthy run files a new issue, on purpose — a new outage gets
+  a new thread.
+- `awaiting-resume` (#13534): `server_active=activating`, `cutover_flag=done`, **and** the newest
+  `inngest-server-flip-guard` row for this host within 30 minutes (host and `host_name` both
+  matched, emitter-anchored) is the done-owner `BLOCK`. That is the inherited-`done` state
+  ([§ Inherited `done`](#inherited-done-after-a-host-replace-7228)). It files the same p1 issue as
+  `not-serving`, with the recovery in its detail. The evidence must be the **newest** guard row: a
+  newer `ALLOW` means a resume was already approved, and `op=resume` writes `flushed`, so it is
+  never recommended without that proof.
+- `not-serving`: not serving, and neither the flag nor the guard evidence explains it. The detail
+  still says UNEXPLAINED; on an `activating` + `done` row it adds
+  `(inherited-done check: owner_evidence=none|unread)` — `none` means the guard read worked and
+  either its newest row was not the done-owner `BLOCK` or there was **no guard row at all** within
+  the 30-minute window (the guard is not running, or its rows are not shipped to Better Stack);
+  `unread` means the read or its selector failed (a `::warning::#13534` in the run log names why).
+- `probe-unavailable`: no probe row in the window, or the read failed. Never read as healthy.
+
+The "Dedicated-host probe consumer is broken" issue (the arm itself crashed) closes on the next run
+whose dedicated-host step succeeds, whatever its verdict.
+
 ## Heartbeat-miss triage
 
 BetterStack emails `ops@jikigai.com` when the heartbeat is silent past the 30-second grace period. Triage:
@@ -1451,7 +1501,12 @@ the run prints `::error::`, files or comments `[ci/inngest-no-live-scheduler]` (
 `action-required`), and the Sentry check-in is `error`; the issue closes on the first tick without
 the alarm. Nothing is scheduling crons or reminders for any user while it is open. Remedy: finish the
 window (2.4 merged and redeployed, `op=arm` confirmed `done`; `op=arm` is retired since #9927 item 8, so on a host that is not already `done` this needs the reviewed re-introduction in [§ Retired cutover verbs](#retired-cutover-verbs-and-the-re-cutover--second-flushall-path-9927-item-8)) if the dedicated host is coming up;
-otherwise dispatch `op=rollback` to bring the web scheduler back.
+otherwise dispatch `op=rollback` to bring the web scheduler back. When the dedicated verdict is
+`awaiting-resume`, the remedy is `op=resume` instead (approve the waiting run, or dispatch it; the
+`[ci/inngest-dedicated-host]` issue names which, and the environment approval is owner-only), and the
+alarm and the issue body say so rather than offering `op=rollback`. When it is `stopped-by-brake`, the brake
+files no not-serving issue and closes any open one, so the remedy names #7674 and the cutover window instead.
+An open issue's body is refreshed on every alarming run, so its remedy stays current.
 
 **One false `[ci/inngest-down]` per window is expected.** The stop can take up to
 `TimeoutStopSec=180`. A tick that lands inside it reads the unit mid-stop, before the shape
@@ -2844,6 +2899,59 @@ third risks are readable in the `SOLEUR_INNGEST_SERVER_PROBE` row (below), once 
 
 The carrier comment in `inngest-bootstrap.sh` (it said the server "polls the co-located web-platform") was refreshed by
 #12742, which changes that file for a real reason (the schema-10 emitter), so no comment-only image release was minted.
+
+## Pre-destroy interlocks and the rehearsal (#10544, #13204, #13360, #13535, #13663)
+
+Why these exist: ADR-100 addendum 2026-12-08. This section is the operator recipe.
+
+**Before any replace, rehearse.** The rehearsal is read-only (it stops before any apply) and is the only place the
+exact real-dispatch command is printed. It still needs the operator's go for this exact command:
+
+```bash
+gh workflow run apply-web-platform-infra.yml -f apply_target=inngest-host-replace -f confirm=REPLACE-INNGEST-HOST -f plan_only=true -f reason="rehearsal: read the live id and the interlock verdicts"
+```
+
+Its log carries one `::notice::[inngest-rehearsal] live_id=<id> before_id=<id> would_refuse=<n> instrument_faults=<n>
+command=<printed|withheld>` line and, when every interlock passed, the real-dispatch command with
+`expected_inngest_server_id` filled in; the step summary repeats both with each verdict. The command is withheld while any
+interlock would refuse or could not run, and when the Hetzner project holds no `soleur-inngest` (a lost host is reborn by
+`apply_target=inngest-host`, never replaced). The inherited-flag step writes the summary and a `::warning::` for `done`; `armed`, `flipping`, an unset flag and any
+value outside the allowlist are `::warning::` annotations; `flushed` logs a plain line (it self-heals). A real replace is a second, separately approved dispatch of that printed command.
+Read the line without the summary:
+`gh run view <run-id> --log | grep -F '[inngest-rehearsal]'`.
+
+**Reading a refusal.** The runner renders `::error::` as `##[error]` in a log, and a step's own script text also lands
+there, so grep the rendered form of the failed steps: `gh run view <run-id> --log-failed | grep -F '##[error]['`. A
+rehearsal's job is green, so `--log-failed` shows nothing for it: read its full log instead,
+`gh run view <run-id> --log | grep -F -e '##[warning]would refuse: [' -e '##[error]['` (its downgraded refusals, and a
+plan-derived scope refusal the rehearsal carried to its report). The annotations themselves:
+`gh api repos/jikig-ai/soleur/check-runs/<job-id>/annotations --jq '.[].message'`, with the job id from
+`gh run view <run-id> --json jobs`. When the host was born or replaced but never emitted, the log carries a
+`BOOT_STAGE read:` line with the `scripts/betterstack-query.sh` command for its first failing stage.
+
+| Tag | Meaning | Remedy |
+|---|---|---|
+| `image-version-mismatch` | the pinned bootstrap image (replace) or the dispatched tag (`deploy-inngest-image`) bakes a CLI version or sha different from `inngest.tf` | replace, baked OLDER: wait for the auto-authored pin PR (`inngest-cli.provenance.md` step 7), then re-dispatch; replace, baked NEWER: `inngest.tf` was reverted ahead of the image, finish the rollback (its IREF and ledger sentence too). `deploy-inngest-image`: the tag and `inngest.tf` on `main` must name the same build, so a patch or a rollback lands on `main` first |
+| `scope-out-of-ledger` | the pinned CLI version or arch is not the build ledger row 6 names as verified | a NEW build: the hop-1 re-take and its evidence comment on #12742, then the ledger sentence; editing the sentence alone is not the remedy. A ROLLBACK to a build already measured (v1.45.1 linux amd64, #12742 comment 7317031018): rotate the sentence back in the same revert commit, citing that comment (`inngest-cli.provenance.md`, Previous known-good pin) |
+| `scope-ledger-unreadable` | the ledger row is missing, duplicated, or carries zero or two scope sentences, or one that does not read exactly `Hop 1 is verified for Inngest vX.Y.Z linux <arch> only` (a negated or hedged form) | repair the ledger row |
+| `foreign-secret-name` | `soleur-inngest/prd` holds a name the boot isolation check rejects (names only, never values) | remove the name from the config, or admit it in the `CHKEOF` check in `cloud-init-inngest.yml` |
+| `names-floor` | fewer than six admitted names | restore the missing admitted secrets |
+| `id-pin-missing` / `id-pin-mismatch` | the pin is absent, malformed, `none`, or disagrees with state, the live read, or the apply-time re-read (id, name or `app` label) | rehearse again, read the live id from its `[inngest-rehearsal]` line, approve the new printed command; no destroy happened. A `id-pin-mismatch` line's `api_ids=` carries the live ids |
+| `id-pin-unreadable` | the Hetzner server read failed or is not a server list (an instrument fault, never zero servers) | re-run; if it persists, check the Hetzner API status and `HCLOUD_TOKEN` in `prd_terraform` |
+| `instrument-fault` | a read failed (Doppler, crane, the ledger, the plan); never a pass, never downgraded, and a rehearsal stops on it too | re-run; if it persists, the `stage=` in the line says which read (`scope-read`, `scope-plan`, `image-read`, `image-config`, `image-digest`, `priv`, `crane-install`, `crane-login`, `names-token`, `names-read`, `names-extract`, `names-shape`, `names-exec`, `names-output`). `crane-install` and `crane-login` need github.com and GHCR: during their outage there is no fallback, and no destroy happens |
+| `xtrace` / `usage` | the preflight was run under shell tracing (a credential is in scope) or with bad arguments | a workflow edit introduced it; revert it |
+
+**What the birth path runs.** `apply_target=inngest-host` runs `scope` (before terraform and on the plan) and the
+first-probe liveness gate, not `image` or `names`: it has no destroy to protect, its credential scope stays the birth
+job's, and a foreign name or a stale IREF shows as a failed liveness gate whose BOOT_STAGE read names the stage. A CLI
+patch reaches the live host only once its hop-1 re-take and ledger sentence land, by design (#13535).
+
+**Break-glass.** The owner-reserved local untargeted `terraform apply` (the `apply` job's host-create HALT text names it)
+runs none of these interlocks: no scope, image, names, id-pin or liveness gate. It is the last resort when an interlock
+itself is broken, never the route around a refusal it reports correctly.
+
+**The zot half of #13204 is not gated** (#13758). If the new host cannot pull the pinned digest from zot, backfill it:
+`gh workflow run build-inngest-bootstrap-image.yml --ref main -f ref=vinngest-v<X.Y.Z of the IREF pin> -f mirror_only=true` (digest-preserving; never the default rebuild, which moves the pinned digest).
 
 ## Stale app rows: `op=archive-stale-apps` (#12742)
 

@@ -1,5 +1,7 @@
 import { describe, test, expect } from "vitest";
-import { readFileSync, existsSync, readdirSync } from "node:fs";
+import { readFileSync, existsSync, readdirSync, mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import {
   escapeRegExp,
@@ -748,9 +750,15 @@ function sdkPollRowViolations(input: { rowCert: string | null; rowHasException: 
  * Hop 1 is measured for one CLI build and arch. When the pinned build moves (inngest.tf), the row must say so in
  * does_not_defend with a tracker until hop 1 is re-taken; an arch the row was never measured on is always a violation.
  */
+// The scope sentence is anchored positively ("Hop 1 is verified for Inngest ..."): a negated or hedged form has no such
+// stem. Mirrors SCOPE_STEM in tests/scripts/lib/inngest-replace-preflight.sh; the drift rows below run both readers.
+const HOP1_STEM = "Hop 1 is ";
 function hop1ScopeViolations(input: { doesNotDefend: string; pinnedVersion: string; pinnedArch: string }): string[] {
-  const m = /verified for Inngest (v\d+\.\d+\.\d+) linux (amd64|arm64) only/.exec(input.doesNotDefend);
-  if (!m) return ['sdk_url poll row does_not_defend lost its "verified for Inngest vX.Y.Z linux <arch> only" hop-1 scope sentence'];
+  const all = [...input.doesNotDefend.matchAll(/verified for Inngest (v\d+\.\d+\.\d+) linux (amd64|arm64) only/g)];
+  if (all.length === 0) return ['sdk_url poll row does_not_defend lost its "verified for Inngest vX.Y.Z linux <arch> only" hop-1 scope sentence'];
+  if (all.length > 1) return [`sdk_url poll row does_not_defend carries ${all.length} hop-1 scope sentences; exactly one names the verified build`];
+  if (!input.doesNotDefend.includes(HOP1_STEM + all[0][0])) return [`sdk_url poll row's hop-1 scope sentence must read "${HOP1_STEM}${all[0][0]}"; a negated or hedged form verifies nothing`];
+  const m = all[0];
   const v: string[] = [];
   if (m[2] !== input.pinnedArch) v.push(`hop 1 measured on linux ${m[2]} but inngest_server_type derives ${input.pinnedArch} -> re-take hop 1 on ${input.pinnedArch} and update the row`);
   if (m[1] !== input.pinnedVersion && !new RegExp(`#\\d+[^.]*${escapeRegExp(input.pinnedVersion)}|${escapeRegExp(input.pinnedVersion)}[^.]*#\\d+`).test(input.doesNotDefend)) {
@@ -994,6 +1002,61 @@ describe("rollback coupling: published wording, ledger and sdk_url follow the ad
     ["scope sentence lost", { doesNotDefend: "Hop 1 is verified.", pinnedVersion: "v1.45.1", pinnedArch: "amd64" }, /lost its/],
   ])("hop-1 scope must-FAIL: %s", (_label, input, expected) => {
     expect(hop1ScopeViolations(input)).toEqual([expect.stringMatching(expected)]);
+  });
+
+  // #13535 drift row: the dispatch-time refusal (tests/scripts/lib/inngest-replace-preflight.sh scope) reads the same
+  // sentence with its own shell regexes and its own cax->arm64 derivation. Each fixture runs through both; they must
+  // agree, except that a pin moved under a named tracker passes the ledger lint and is still refused at dispatch.
+  const PF_LABEL = SDK_POLL_ROW_PREFIX;
+  const runScope = (sentence: string, pin: string, serverType: string) => {
+    const dir = mkdtempSync(path.join(tmpdir(), "pf-drift-"));
+    try {
+      writeFileSync(path.join(dir, "inngest.tf"), `locals {\n  inngest_cli_version = "${pin}"\n}\n`);
+      writeFileSync(path.join(dir, "variables.tf"), `variable "inngest_server_type" {\n  type    = string\n  default = "${serverType}"\n}\n`);
+      writeFileSync(path.join(dir, "ledger.json"), JSON.stringify({ connections: [{ connection: `${PF_LABEL} (fixture)`, in_transit: { does_not_defend: sentence } }] }));
+      const r = spawnSync("bash", [path.join(REPO_ROOT, "tests/scripts/lib/inngest-replace-preflight.sh"), "scope"], {
+        cwd: REPO_ROOT,
+        encoding: "utf8",
+        env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: dir, NODE_ENV: "test", INNGEST_PF_TF: path.join(dir, "inngest.tf"), INNGEST_PF_VARS: path.join(dir, "variables.tf"), INNGEST_PF_LEDGER: path.join(dir, "ledger.json") },
+      });
+      return { rc: r.status, out: `${r.stdout}${r.stderr}` };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  };
+  test.each([
+    ["same build, amd64", "Hop 1 is verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", true],
+    ["same build, arm64", "Hop 1 is verified for Inngest v10.20.30 linux arm64 only.", "v10.20.30", "cax21", true],
+    ["arch never measured", "Hop 1 is verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cax11", false],
+    ["arm64 row on an amd64 type", "Hop 1 is verified for Inngest v1.45.1 linux arm64 only.", "v1.45.1", "ccx13", false],
+    ["pin moved, not named", "Hop 1 is verified for Inngest v1.45.1 linux amd64 only.", "v1.54.0", "cpx31", false],
+    ["sentence lost", "Hop 1 is verified.", "v1.45.1", "cpx31", false],
+    ["sentence negated", "Hop 1 is NOT verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (un-)", "Hop 1 is unverified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (not yet)", "Hop 1 is not yet verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (not currently)", "Hop 1 is not currently verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (cannot be)", "Hop 1 cannot be verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (curly isn’t)", "Hop 1 isn’t verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (non-)", "Hop 1 is non-verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (could not have been)", "Hop 1 could not have been verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence hedged (yet to be)", "Hop 1 is yet to be verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (hyphen)", "Hop 1 is not-verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated (could not be)", "Hop 1 could not be verified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["sentence negated across a line break", "Hop 1 is NOT\nverified for Inngest v1.45.1 linux amd64 only.", "v1.45.1", "cpx31", false],
+    ["two sentences", "Hop 1 is verified for Inngest v1.45.1 linux amd64 only. Also verified for Inngest v1.53.0 linux amd64 only.", "v1.45.1", "cpx31", false],
+  ] as const)("hop-1 scope drift: the dispatch refusal and hop1ScopeViolations agree on %s", (_label, sentence, pin, stype, ok) => {
+    const ts = hop1ScopeViolations({ doesNotDefend: sentence, pinnedVersion: pin, pinnedArch: stype.startsWith("cax") ? "arm64" : "amd64" });
+    const sh = runScope(sentence, pin, stype);
+    expect(ts.length === 0, "hop1ScopeViolations verdict").toBe(ok);
+    expect(sh.rc === 0, `script verdict: ${sh.out}`).toBe(ok);
+    if (!ok) expect(sh.out).toMatch(/::error::\[scope-(out-of-ledger|ledger-unreadable)\]/);
+  });
+  test("hop-1 scope drift: a pin moved under a named tracker passes the lint and is still refused at dispatch", () => {
+    const sentence = "Hop 1 is verified for Inngest v1.45.1 linux amd64 only; v1.53.0 is tracked in #12742.";
+    expect(hop1ScopeViolations({ doesNotDefend: sentence, pinnedVersion: "v1.53.0", pinnedArch: "amd64" })).toEqual([]);
+    const sh = runScope(sentence, "v1.53.0", "cpx31");
+    expect(sh.rc).toBe(1);
+    expect(sh.out).toContain("::error::[scope-out-of-ledger]");
   });
 
   const UNIT = "--poll-interval 60 --sdk-url @@SDK_URL@@";

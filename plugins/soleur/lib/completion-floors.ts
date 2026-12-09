@@ -90,9 +90,10 @@ export const FLOORS: Record<Phase, ArtifactCheck[]> = {
     },
     {
       id: "attestation-trailers",
-      description: "Latest commit carries attestation trailers.",
+      description: "First-parent branch range since base carries a parsed Reviewed-Coverage attestation trailer.",
       predicate: (ctx) => true,
-      remediation: "Add attestation trailers to the commit message.",
+      remediation:
+        "Run soleur:review (which invokes ${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/emit-review-trailer.sh with --agents-ran/--agents-expected on the feature branch) and ensure the base ref is fetched; if a prior Reviewed-By-Soleur commit lacks a parsed Reviewed-Coverage trailer, emit a superseding trailer commit.",
     },
   ],
   qa: [

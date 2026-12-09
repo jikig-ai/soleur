@@ -37,7 +37,7 @@ INSTRUCTIONS:
 - Read referenced files before modifying them
 - Follow existing codebase patterns and conventions
 - Write tests for new functionality
-- Run tests relevant to your changes. If you create or edit a `*.test.sh` or a `tests/scripts/lib/*` file, ALSO run the repo-global ratchets no file-selected run can see: `plugins/soleur/test/fixture-relative-assert.test.sh`, `scripts/guard-vacuity-floor.test.sh`, `scripts/lint-trap-tempfile-ownership.test.sh`, `tests/scripts/test-plan-gate-preamble.sh` (#8189: four agents each shipped a green own-suite and 15 ratchet sites + 3 red ratchets between them)
+- Run tests relevant to your changes. If you create or edit a `*.test.sh` or a `tests/scripts/lib/*` file, ALSO run the repo-global ratchets no file-selected run can see: `plugins/soleur/test/fixture-relative-assert.test.sh`, `scripts/guard-vacuity-floor.test.sh`, `scripts/lint-trap-tempfile-ownership.test.sh`, `tests/scripts/test-plan-gate-preamble.sh`, and `scripts/markdown-lint.test.sh` (not registered in `scripts/test-all.sh`, so `--affected` never runs it; its M7 counts any file that names the linter in command position, #13707) (#8189: four agents each shipped a green own-suite and 15 ratchet sites + 3 red ratchets between them)
 - For EVERY file you edit, also run each suite that `git grep -l <basename>` returns, not only the suites you wrote (#9098: a new alert moved a sibling battery's exact-count anchors in the same .tf file, and CI went red)
 - Do NOT commit -- the lead will commit after reviewing all work
 - Do NOT modify files outside your assigned scope
@@ -69,4 +69,9 @@ Wait for all subagents to complete. Then:
 Then proceed to the remaining dependent tasks (if any) using the sequential loop,
 or skip directly to Phase 3 if all tasks are done.
 
-- **A fan-out or delegate prompt must say "run suites in the foreground; your final message is the report".** An agent that starts a suite in the background and ends its turn on "waiting for my watcher" leaves uncommitted work and no report, and nothing resumes it. Put that sentence in the SPAWN prompt, and when a delegate does stop that way, check `git status`/`git log` first and resume it with `SendMessage` asking for a foreground run. **Why:** #11542 — three delegates and review seats stopped on interim status lines; one left three files uncommitted. See `knowledge-base/project/learnings/2026-10-30-the-required-set-check-passed-review-with-no-p1-and-its-own-fixes-needed-two-more-rounds.md`.
+- **A fan-out or delegate prompt must carry the foreground clause.**
+  The clause, and the lead's bounded deadline, live in one place: the "Fix agents obey the same rule as seats: finish in the foreground." bullet of [risk-tier-and-fix-rounds.md](../../review/references/risk-tier-and-fix-rounds.md).
+  Copy the clause from there into the SPAWN prompt verbatim; do not restate it here.
+  The prompt also says that the agent's final message is its report.
+  An agent that starts a suite in the background and ends its turn on "waiting for my watcher" leaves uncommitted work and no report, and nothing resumes it.
+  When a delegate does stop that way, check `git status`/`git log` first and resume it with `SendMessage` asking for a foreground run. **Why:** #11542 — three delegates and review seats stopped on interim status lines; one left three files uncommitted. See `knowledge-base/project/learnings/2026-10-30-the-required-set-check-passed-review-with-no-p1-and-its-own-fixes-needed-two-more-rounds.md`.

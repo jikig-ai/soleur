@@ -44,7 +44,7 @@ on:
       # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §confirm and the gate model
       # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §plan_only
       plan_only:
-        description: "[web-host-replace, git-data-host-replace, bastion-host-create, bastion-host-replace] Rehearsal: credentials, init, plan and the path's own gate, then STOP before any apply, -replace, SSH or host contact. Operator step O4b."
+        description: "[web-host-replace, git-data-host-replace, bastion-host-create, bastion-host-replace, inngest-host-replace (still types its confirm)] Rehearsal: credentials, init, plan and the path's own gate, then STOP before any apply, -replace, SSH or host contact. Operator step O4b."
         required: false
         default: false
         type: boolean
@@ -61,7 +61,7 @@ on:
       # For apply_target=web-host-create ONLY (#6730). Overrides the pin source when web-1's
       # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §image_tag
       image_tag:
-        description: "For apply_target=web-host-create and web-host-replace: pin the image to this released tag (e.g. v1.2.3) instead of reading web-1's /health. During the temporary #12937 zot-bridge recovery, use v0.415.0 for the first web-2 replacement; it is the reviewed zot-resident compatibility image. Required for a fresh birth (the default reads the RUNNING version, which will not carry the baked fresh-boot LUKS provisioner; web-1 itself is refused by web-host-create) and when the fleet is down."
+        description: "For apply_target=web-host-create and web-host-replace: pin the image to this released tag (e.g. v1.2.3) instead of reading web-1's /health. Required for a fresh birth (the default reads the RUNNING version, which will not carry the baked fresh-boot LUKS provisioner; web-1 itself is refused by web-host-create) and when the fleet is down."
         required: false
         type: string
       # For apply_target=workspaces-luks-recut ONLY. The Hetzner id of the ORPHANED LUKS volume the
@@ -78,6 +78,10 @@ on:
         type: string
       expected_bastion_server_id:
         description: "[bastion-host-replace] the live soleur-bastion's Hetzner id (from a plan_only run's summary), or none to recover a lost server."
+        required: false
+        type: string
+      expected_inngest_server_id:
+        description: "[inngest-host-replace] the live soleur-inngest's Hetzner id (from a plan_only run's ::notice::[inngest-rehearsal] line). A lost host is reborn by apply_target=inngest-host."
         required: false
         type: string
       inngest_link_value:
@@ -254,12 +258,16 @@ jobs:
     #   (1) arm_step_timeout ≥ Σ over call sites of
     #       (deadline_i + poll_interval + (3 + rollback_attempts) × curl_max_time)
     #       → 2820 ≥ (200+440+200+440+200+300+300+30) + 8 × 85 = 2110 + 680 = 2790      ✓ slack 30 s
-    #   (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + post-gate budget
-    #       → 3180 − 2820 = 360 ≥ 111 + 210 = 321                               ✓ slack 39 s
+    #   (2) job_timeout − arm_step_timeout ≥ max(pre-gate) + bridge step cap + post-gate budget
+    #       → 3540 − 2820 = 720 ≥ 111 + 360 + 210 = 681                         ✓ slack 39 s
+    #   (2026-12-09, #12867 J-a: the generated bridge's worst case (jump check retries, forwards, logins before NAT) is
+    #    about 343 s of bounded terms (derivation: apply-web-platform-infra-job-rationale.md, 2026-12-09 addendum) against
+    #    ~75 s before; the bridge step now carries timeout-minutes: 6 and its full 360 s is a term of its own, on top of the
+    #    measured pre-gate maximum, so a slow bridge cannot eat the ARM step's room. 53 -> 59 min.)
     #   (2026-10-22, #10455 b: two web-bash-synthetic arms at 300 s each took the ladder from 2020 < 2100 < 2460 to 2790 < 2820 < 3180;
     #    runbooks/apply-web-platform-infra-job-rationale.md carries the dated addendum.)
-    #   Mutex sum (three push-chain jobs): preflight 1 + apply 53 + notify-apply-failure 5 = 59 min.
-    timeout-minutes: 53
+    #   Mutex sum (three push-chain jobs): preflight 1 + apply 59 + notify-apply-failure 5 = 65 min.
+    timeout-minutes: 59
     # No `environment:` reviewer gate. PR #4220 removed it: the per-apply
     # reviewer click was duplicative friction on top of the PR-merge gate,
     # and was blocking apply runs for up to 13h (#4204 on 2026-05-20). The
@@ -518,6 +526,8 @@ jobs:
               -target=doppler_environment.infra_app_prd \
               -target=doppler_project.deploy_channel \
               -target=doppler_environment.deploy_channel_prd \
+              -target=doppler_project.r2_account_tokens \
+              -target=doppler_environment.r2_account_tokens_prd \
               -target=cloudflare_r2_bucket.terraform_state_privileged \
               -target=cloudflare_r2_bucket.workspaces_luks_header \
               -target=doppler_secret.workspaces_luks_header_bucket \
@@ -556,6 +566,7 @@ jobs:
               -target=betteruptime_monitor.seo_redirect_blog_pair \
               -target=betteruptime_monitor.soleur_changelog_deep \
               -target=betteruptime_monitor.soleur_legal_terms \
+              -target=betteruptime_monitor.keyward_health \
               -target=random_id.inngest_signing_key_prd \
               -target=random_id.inngest_signing_key_dev \
               -target=random_id.inngest_event_key_prd \
@@ -790,9 +801,9 @@ jobs:
             echo "::error::  • hcloud_server.registry → no dispatch creates it FROM AN EMPTY ROOT, but two dispatches CAN re-create a registry host that is absent from state: 'registry-region-migrate' (a pure create in the new region) and 'registry-luks-recut' (its resume arm, admitted only by a live Hetzner probe). Both are gated by out_of_scope==0 over the registry's own 6-member allow-set, so neither can birth the fleet's other resources. If the registry host is missing ALONGSIDE out-of-scope resources, that is a from-empty root: run the operator-local full apply per the OPERATOR_APPLIED_EXCLUSIONS contract (ADR-096) BEFORE merging."
             echo "::error::  • a legitimate new WEB host (e.g. web-3 added to var.web_hosts) → dispatch web-host-create for that key, as above. Order matters: adding a key to var.web_hosts makes EVERY subsequent merge HALT here until the host is actually born, so dispatch promptly after the merge that introduces the key. For a NON-web new host, no dispatch creates it; note also that the HALT is NOT inherited — it is a separate inline copy per workflow (plus a distinct sourced gate for the luks cutover), living in the apply job whose if: guard is mutually exclusive with every dispatch job. A NEW dispatch job inherits nothing and MUST add its own guard."
             echo "::error::PINNED-IMAGE CHAIN — the BREAK-GLASS fallback only, for when the web-host-create dispatch is itself unavailable (the job automates every step below). A create bakes var.image_name into user_data; the mutable ':latest' can resolve to an image whose baked /opt/soleur/host-scripts disagree with this tree, and the new host then aborts cloud-init at STAGE=verify and never serves (ADR-080). Pin a digest and prove coherence first:"
-            echo "::error::    DIGEST=\$(crane digest ghcr.io/jikig-ai/soleur-web-platform:v0.415.0)   # TEMPORARY #12937 recovery pin; after the shim is removed this chain again applies to the reviewed current tag. any OCI digest reader works; crane is not preinstalled — go install github.com/google/go-containerregistry/cmd/crane@latest"
+            echo "::error::    DIGEST=\$(crane digest ghcr.io/jikig-ai/soleur-web-platform:<vX.Y.Z>)   # the reviewed released tag the dispatch would pin; never :latest (ADR-080 stale-image trap). any OCI digest reader works; crane is not preinstalled — go install github.com/google/go-containerregistry/cmd/crane@latest"
             echo "::error::    PINNED=\"ghcr.io/jikig-ai/soleur-web-platform@\${DIGEST}\""
-            echo "::error::    PINNED=\"\$PINNED\" bash apps/web-platform/infra/scripts/host-image-coherence-preflight.sh   # docker-cp the pinned image's baked host-scripts out, recompute their combined sha256 byte-identically to the cloud-init boot check, and compare against 'terraform console -var image_name=\$PINNED local.host_scripts_boot_hash'. exit 0 = coherent, non-zero = do NOT apply."
+            echo "::error::    PINNED=\"\$PINNED\" bash apps/web-platform/infra/scripts/host-image-coherence-preflight.sh   # docker-cp the pinned image's baked host-scripts out, recompute their combined sha256 byte-identically to the cloud-init boot check, and compare against 'terraform console local.host_scripts_content_hash'. exit 0 = coherent, non-zero = do NOT apply."
             echo "::error::    test -n \"\$(doppler secrets get SENTRY_DSN -p soleur -c prd_terraform --plain)\" || { echo 'EMPTY SENTRY_DSN — do NOT create the host'; exit 1; }   # MANDATORY (#6575, ADR-128 R1). The pre-extraction boot stages read ONLY the baked \${sentry_dsn}; doppler is not installed yet, so its fallback is dead. An empty DSN means the host boots DARK: no telemetry, no page, no signal that it died. The web-host-create job asserts this automatically — this line exists for the break-glass path, where nothing does."
             echo "::error::    cd apps/web-platform/infra && doppler run -p soleur -c prd_terraform --name-transformer tf-var -- terraform apply -var image_name=\"\$PINNED\"   # full apply per the OPERATOR_APPLIED_EXCLUSIONS contract (ADR-096); abort if it replaces hcloud_server.inngest (#12742) or births or replaces the bastion (#12866); abort if it creates, changes or deletes the app.soleur.ai load balancer, its pool, monitor or health alert (cf-lb-overlay.yml only), except a pool origin address after a web-2 replace"
             echo "::error::    Do not substitute 'just run the preflight' for this chain: the preflight REFUSES a mutable tag by design, so it is only actionable once DIGEST is resolved. And do not skip it — an incoherent pin destroys nothing at plan time, it strands you with a booted host that never passes verify."
@@ -883,6 +894,12 @@ jobs:
             grep -E 'will be destroyed|will be replaced|Plan:' tfplan.txt | head -40
             echo "::endgroup::"
           fi
+          # Last in the step, after the destroy-guard and its HALTs (whose statement order is pinned by
+          # plugins/soleur/test/terraform-target-parity.test.ts), and before anything is applied.
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
 
       # --- #6767: fail-closed PRE-APPLY ENTRYPOINT GATE ---
       # A `kind = "zone"` / `kind = "root"` cloudflare_ruleset OWNS its phase
@@ -938,6 +955,10 @@ jobs:
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -auto-approve -input=false tfplan 2>&1 | tf_redact_random_ids
 
@@ -1068,6 +1089,9 @@ jobs:
 
       - name: CF Tunnel SSH bridge (gated)
         if: steps.ssh_token_gate.outputs.ssh_apply_skip != 'true'
+        # A term of the job's budget ladder above (#12867 J-a): the bridge's worst case is about 343 s of bounded terms;
+        # derivation: apply-web-platform-infra-job-rationale.md, 2026-12-09 addendum.
+        timeout-minutes: 6
         uses: ./.github/actions/cf-tunnel-ssh-bridge
         with:
           doppler-token: ${{ secrets.DOPPLER_TOKEN }}
@@ -1075,99 +1099,11 @@ jobs:
           cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
           cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}
 
-      - name: SSH forward to web-2 through the web-1 bastion
-        if: steps.ssh_token_gate.outputs.ssh_apply_skip != 'true'
-        run: |
-          set -euo pipefail
-          command -v ssh >/dev/null || { echo "::error::ssh client not found on this runner — the web-2 forward cannot open."; exit 1; }
-          command -v iptables >/dev/null || { echo "::error::iptables not found — the web-2 NAT redirect cannot install."; exit 1; }
-
-          # `terraform output` reads STATE, and a new output is only recorded
-          # there by the first apply that contains it — the bootstrap apply this
-          # step exists to enable. Read the same attributes from state directly
-          # (hcloud_server.web["web-2"].ipv4_address is what the output renders;
-          # hcloud_server_network.web["web-2"].ip is the private side). Works
-          # identically before and after the outputs land in state, and each
-          # lookup fails closed on an empty/non-IPv4 result below.
-          WEB_2_STATE="$(terraform -chdir="$INFRA_DIR" show -json)" \
-            || { echo "::error::terraform show -json failed — cannot resolve web-2's addresses."; exit 1; }
-          WEB_2_IP="$(printf '%s' "$WEB_2_STATE" | jq -r \
-            '.values.root_module.resources[]? | select(.address == "hcloud_server.web[\"web-2\"]") | .values.ipv4_address // empty')"
-          WEB_2_PRIVATE="$(printf '%s' "$WEB_2_STATE" | jq -r \
-            '.values.root_module.resources[]? | select(.address == "hcloud_server_network.web[\"web-2\"]") | .values.ip // empty')"
-          [[ "$WEB_2_IP" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] \
-            || { echo "::error::could not resolve web-2's public IPv4 — hcloud_server.web[\"web-2\"].ipv4_address absent from state."; exit 1; }
-          [[ "$WEB_2_PRIVATE" =~ ^10\.0\.1\.[0-9]{1,3}$ ]] \
-            || { echo "::error::could not resolve web-2's private IPv4 — hcloud_server_network.web[\"web-2\"].ip absent from state."; exit 1; }
-          echo "WEB_2_IP=$WEB_2_IP" >> "$GITHUB_ENV"
-
-          # 0600 keyfile from the bridge-exported key material. `ssh -i` requires a
-          # file; the variable itself is multi-line PEM and survives the round trip.
-          WEB2_KEYFILE="$(mktemp /tmp/web2-fwd-key.XXXXXX)"
-          chmod 600 "$WEB2_KEYFILE"
-          printf '%s\n' "${TF_VAR_ci_ssh_private_key:?bridge did not export the CI key}" > "$WEB2_KEYFILE"
-          ssh-keygen -yf "$WEB2_KEYFILE" >/dev/null \
-            || { echo "::error::the CI key material did not parse as a private key."; exit 1; }
-          echo "WEB2_KEYFILE=$WEB2_KEYFILE" >> "$GITHUB_ENV"
-
-          # Pinned host keys for BOTH hops — the writer is the shape check every
-          # CI consumer applies; -F /dev/null so no runner-side config can widen it.
-          bash "$GITHUB_WORKSPACE/.github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh" \
-            web-1 "$GITHUB_WORKSPACE/apps/web-platform/infra/web-1-ssh-host-key.pub" \
-            "$RUNNER_TEMP/web-1.known_hosts"
-          bash "$GITHUB_WORKSPACE/.github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh" \
-            web-2 "$GITHUB_WORKSPACE/apps/web-platform/infra/web-2-ssh-host-key.pub" \
-            "$RUNNER_TEMP/web-2.known_hosts"
-
-          : > /tmp/web2-forward.log
-          ssh -N -F /dev/null \
-              -o ExitOnForwardFailure=yes \
-              -o StrictHostKeyChecking=yes \
-              -o HostKeyAlias=web-1 \
-              -o UserKnownHostsFile="$RUNNER_TEMP/web-1.known_hosts" \
-              -o GlobalKnownHostsFile=/dev/null \
-              -o HostKeyAlgorithms=ecdsa-sha2-nistp256 \
-              -o UpdateHostKeys=no \
-              -o BatchMode=yes \
-              -o ServerAliveInterval=30 -o ServerAliveCountMax=6 \
-              -i "$WEB2_KEYFILE" \
-              -L 127.0.0.1:2223:"${WEB_2_PRIVATE}:22" \
-              root@127.0.0.1 -p 2222 2>>/tmp/web2-forward.log &
-          WEB2_FORWARD_PID=$!
-          echo "WEB2_FORWARD_PID=$WEB2_FORWARD_PID" >> "$GITHUB_ENV"
-
-          up=0
-          for i in $(seq 1 30); do
-            if ! kill -0 "$WEB2_FORWARD_PID" 2>/dev/null; then break; fi
-            if (exec 3<>"/dev/tcp/127.0.0.1/2223") 2>/dev/null; then exec 3>&- 3<&- || true; up=1; break; fi
-            sleep 1
-          done
-          if [[ "$up" != 1 ]]; then
-            echo "::error::web-2 SSH forward did not open 127.0.0.1:2223 within 30s. Usual causes: AllowTcpForwarding=no on web-1's sshd, web-2's :22 closed on the private net, or the bastion auth failing."
-            tail -n 50 /tmp/web2-forward.log >&2 || true
-            exit 1
-          fi
-          echo "web-2 forward is up on 127.0.0.1:2223 (attempt ${i:-?})"
-
-          # End-to-end probe: authenticate to web-2 through the forward with the
-          # web-2 PINNED host key — proves the full path (tunnel + bastion +
-          # private-net forward + sshd auth + host-key pin) before Terraform plans
-          # against it. A failure here is a broken route, not a slow one.
-          timeout 30 ssh -F /dev/null -o BatchMode=yes -o ConnectTimeout=10 \
-              -o StrictHostKeyChecking=yes \
-              -o HostKeyAlias=web-2 \
-              -o UserKnownHostsFile="$RUNNER_TEMP/web-2.known_hosts" \
-              -o GlobalKnownHostsFile=/dev/null \
-              -o HostKeyAlgorithms=ecdsa-sha2-nistp256 \
-              -o UpdateHostKeys=no \
-              -i "$WEB2_KEYFILE" -p 2223 root@127.0.0.1 true \
-            || { echo "::error::end-to-end web-2 SSH probe failed — the forward is up but web-2 refused (auth, host key, or sshd config)."; tail -n 50 /tmp/web2-forward.log >&2 || true; exit 1; }
-          echo "end-to-end web-2 probe: root@web-2 ($WEB_2_PRIVATE) accepted the CI key and pinned host key"
-
-          sudo iptables -t nat -A OUTPUT -d "$WEB_2_IP" -p tcp --dport 22 \
-            -j REDIRECT --to-ports 2223
-          echo "NAT: $WEB_2_IP:22 → 127.0.0.1:2223 → $WEB_2_PRIVATE:22"
-
+      # web-2 is reached through the bridge itself (#12867 J-a): in Terraform mode it opens ONE forward
+      # through `Host jump` of the generated, pinned ssh_config (web-2 at 127.0.0.1:2232), checks it answers
+      # an SSH-2.0- banner (forward_down otherwise), and NATs each web host's public :22 (the holder's to the
+      # jump listener). The former inline "SSH forward to web-2" step and its -o pins are gone; teardown.sh
+      # below removes the recorded NAT rules and kills the forward.
 
       - name: Terraform apply (SSH-provisioned resources, over the bridge)
         if: steps.ssh_token_gate.outputs.ssh_apply_skip != 'true'
@@ -1182,8 +1118,11 @@ jobs:
         # A future maintainer adding a destroy-provisioned SSH resource here MUST
         # add guard coverage.
         #
-        # This is a SEPARATE `terraform apply` (not the saved tfplan), so it runs
-        # its own internal plan against its target set. R2 backend creds persist
+        # This is a SEPARATE plan and apply (not the per-merge tfplan): it plans its own
+        # target set into ssh-stage.tfplan, grades that plan with the C2 gate (#12867 J-a, R4:
+        # -target=terraform_data.journald_persistent pulls tls_private_key.ci_ssh in
+        # transitively), then applies EXACTLY that saved plan. `terraform apply <planfile>`
+        # rejects -var and -target: both are baked into ssh-stage.tfplan. R2 backend creds persist
         # in $GITHUB_ENV from "Extract backend credentials" (same pattern as the
         # main apply above).
         # `-var="ssh_key_path=${CI_SSH_PUB}"` satisfies HCL file() parsing for the
@@ -1194,7 +1133,7 @@ jobs:
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
-            terraform apply -auto-approve -input=false \
+            terraform plan -input=false -out=ssh-stage.tfplan \
               -var="ssh_key_path=${CI_SSH_PUB}" \
               -target=terraform_data.disk_monitor_install \
               -target=terraform_data.resource_monitor_install \
@@ -1224,6 +1163,14 @@ jobs:
               -target=terraform_data.nonlocal_bind_sysctl_web2 \
               -target=terraform_data.disk_monitor_install_web2 \
               -target=terraform_data.egress_gateway_web2 2>&1 | tf_redact_random_ids
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate ssh-stage.tfplan || exit 1
+          # C2: refuses unless ssh-stage.tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound ssh-stage.tfplan || exit 1
+          doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
+            terraform apply -auto-approve -input=false ssh-stage.tfplan 2>&1 | tf_redact_random_ids
 
       # --- #7539: the green-skip needs a CHANNEL, not a ::warning:: ---
       # When CI_SSH_ACCESS_TOKEN_ID is absent, `ssh_token_gate` sets ssh_apply_skip=true and the
@@ -1292,7 +1239,7 @@ jobs:
         if: always() && steps.ssh_token_gate.outputs.ssh_apply_skip != 'true'
         # STEP-LEVEL CEILING (#7587), the lower rung of the ladder documented on the job's own
         # `timeout-minutes` above: 2790 (the script's worst-case wall clock) < 2820 (this step)
-        # < 3180 (the job). It is what makes an over-running ARM gate fail INSIDE the job — where
+        # < 3540 (the job). It is what makes an over-running ARM gate fail INSIDE the job — where
         # the `if: always()` re-pause sweep below and the post-apply summary still run — instead
         # of being cancelled WITH the job, which is #7587's shape: the in-script rollback never
         # runs and a heartbeat is left unpaused-and-unfed until its grace window expires and it
@@ -1383,38 +1330,15 @@ jobs:
       - name: Tear down cloudflared SSH bridge
         if: always()
         # Caller-side teardown (the composite action cannot register a post-job
-        # hook). The `-n` guards make this a clean no-op when the bridge never ran
-        # (gated-skip or pre-bridge failure → SERVER_IP/CLOUDFLARED_PID unset), so
-        # it is intentionally `if: always()` (not gated on ssh_apply_skip). A
-        # left-over OUTPUT NAT rule or orphaned cloudflared would corrupt a later
-        # job on a persistent runner (moot on GH-hosted ephemeral runners, but the
-        # discipline is required — SpecFlow 1a).
-        run: |
-          set +e
-          if [[ -n "${SERVER_IP:-}" ]]; then
-            sudo iptables -t nat -D OUTPUT \
-              -d "$SERVER_IP" -p tcp --dport 22 \
-              -j REDIRECT --to-ports 2222 2>/dev/null || true
-          fi
-          if [[ -n "${WEB_2_IP:-}" ]]; then
-            sudo iptables -t nat -D OUTPUT \
-              -d "$WEB_2_IP" -p tcp --dport 22 \
-              -j REDIRECT --to-ports 2223 2>/dev/null || true
-          fi
-          if [[ -n "${WEB2_FORWARD_PID:-}" ]]; then
-            kill "$WEB2_FORWARD_PID" 2>/dev/null || true
-          fi
-          if [[ -n "${CLOUDFLARED_PID:-}" ]]; then
-            kill "$CLOUDFLARED_PID" 2>/dev/null || true
-          fi
-          if [[ -f /tmp/cloudflared.log ]]; then
-            echo "=== /tmp/cloudflared.log (last 200 lines) ==="
-            if [[ -s /tmp/cloudflared.log ]]; then
-              tail -n 200 /tmp/cloudflared.log
-            else
-              echo "(log empty — cloudflared may have failed before writing any output)"
-            fi
-          fi
+        # hook): the bridge's own teardown.sh (T9, #12867 J-a). It reads only the
+        # variables the bridge recorded (BRIDGE_NAT_RULES, JUMP_FORWARD_PID,
+        # CLOUDFLARED_PID, CI_SSH_KEYFILE, BRIDGE_SSH_CONFIG), each optional, so it
+        # is a clean no-op when the bridge never ran (gated-skip or pre-bridge
+        # failure), which is why it is `if: always()` and not gated on
+        # ssh_apply_skip. It removes the NAT rules, kills the forward and
+        # cloudflared, shreds the key and the generated config, tails
+        # /tmp/cloudflared.log and always exits 0.
+        run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh
 
       - name: Post-apply summary
         if: always()
@@ -1464,7 +1388,7 @@ jobs:
     runs-on: ubuntu-24.04
     # Bounds the fleet-mutex hold this job adds; GitHub's default is 360 minutes. The
     # `concurrency` group is WORKFLOW-level, so the run-level worst case is the SUM across every
-    # job that can execute on a push, chained by `needs:`: preflight 1 + apply 53 + this 5 = 59 min.
+    # job that can execute on a push, chained by `needs:`: preflight 1 + apply 59 + this 5 = 65 min.
     # `preflight` is counted — it was omitted from the earlier "40 min" arithmetic, which was 41.
     # Pinned to exactly 5 by the guard suite (raising it silently falsifies all three copies of the
     # sum, so the guard asserts the literal rather than a ceiling).
@@ -1673,7 +1597,7 @@ jobs:
     environment: infra-privileged
     if: github.event_name == 'workflow_dispatch' && inputs.apply_target == 'inngest-host'
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 40
     # SHARED inngest mutex (#7695): the group cutover-inngest.yml, deploy-inngest-image.yml and
     # restart-inngest-server.yml serialize on. Why: ADR-100 (one singleton control plane, one writer at a time); pinned by the B9 row of terraform-target-parity.test.ts.
     concurrency:
@@ -1697,6 +1621,9 @@ jobs:
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
         run: bash tests/scripts/lib/inngest-public-sdk-url-preflight.sh
+
+      - name: Ledger scope preflight (#13535)
+        run: bash tests/scripts/lib/inngest-replace-preflight.sh scope
 
       - name: Generate ephemeral SSH public key for var.ssh_key_path
         # HCL evaluates file() at plan-time regardless of -target= filtering. The
@@ -1804,6 +1731,11 @@ jobs:
           fi
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
+          bash "${GITHUB_WORKSPACE}/tests/scripts/lib/inngest-replace-preflight.sh" scope --plan tfplan.json || exit 1
           # #6894 (ADR-142 Guard 3) — the plan-SHAPE gate. The destroy-guard above only refuses
           # deletes; this grades every entry against a per-address permitted table (creates
           # permitted, never required) and refuses the LUKS passphrase pair's presence outright.
@@ -1831,8 +1763,17 @@ jobs:
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false tfplan 2>&1 | tf_redact_random_ids
+
+      - name: Post-birth liveness gate — first probe row on the new iid (#13663)
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        run: bash tests/scripts/lib/inngest-first-probe-gate.sh birth
 
       - name: Dispatch summary
         if: always()
@@ -1858,6 +1799,9 @@ jobs:
     if: github.event_name == 'workflow_dispatch' && inputs.apply_target == 'inngest-host-replace'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
+    permissions:
+      contents: read
+      packages: read
     concurrency:
       group: deploy-inngest-restart
       cancel-in-progress: false
@@ -1977,6 +1921,13 @@ jobs:
             echo "flag is '${FLAG}', not 'done' -- no INHERITED-DONE hazard specifically; see the warning above for what this value does mean."
           fi
 
+      - name: 'Pre-destroy interlocks (#10544, #13204, #13535, #13663)'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DOPPLER_TOKEN_INNGEST_FLIP_READ: ${{ secrets.DOPPLER_TOKEN_INNGEST_FLIP_READ }}
+          INNGEST_PREFLIGHT_REHEARSAL: ${{ inputs.plan_only }}
+        run: bash tests/scripts/lib/inngest-replace-preflight.sh all
+
       - name: Extract backend credentials
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
@@ -2030,6 +1981,8 @@ jobs:
         working-directory: ${{ env.INFRA_DIR }}
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          PLAN_ONLY: ${{ inputs.plan_only }}
+          EXPECTED_INNGEST_SERVER_ID: ${{ inputs.expected_inngest_server_id }}
         run: |
           set -uo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
@@ -2051,6 +2004,10 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
           # Sourced gate — the SAME bytes tests/scripts/test-inngest-host-replace-gate.sh exercises.
           # shellcheck source=tests/scripts/lib/inngest-host-replace-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/inngest-host-replace-gate.sh"
@@ -2072,10 +2029,17 @@ jobs:
             stock_abort_closing inngest-host-replace "Refusing to apply — the destroy would succeed and the create would not, stranding the inngest host with its Redis AOF volume detached (#6393, #6463). NO [ack-destroy] bypass on this path."
             exit 1
           fi
+          # A rehearsal carries a recorded REFUSAL (never an instrument fault) on to its report; nothing below can apply.
+          bash "${GITHUB_WORKSPACE}/tests/scripts/lib/inngest-replace-preflight.sh" scope --plan tfplan.json \
+            || { [[ "$PLAN_ONLY" == true ]] && grep -q '^scope=refused:' "${RUNNER_TEMP}/inngest-preflight-verdicts.txt"; } || exit 1
+          inngest_replace_fetch_servers servers.json || exit 1
+          if [[ "$PLAN_ONLY" == true ]]; then inngest_replace_rehearsal_report tfplan.json servers.json; exit 0; fi
+          inngest_replace_identity "$EXPECTED_INNGEST_SERVER_ID" servers.json "$(inngest_replace_before_id tfplan.json)" || exit 1
           echo "inngest-host-replace plan is the exact scoped recreate. Plan summary:"
           grep -E '^Plan:' tfplan.txt || true
 
       - name: Terraform apply (inngest-host -replace) — Redis-volume-preserved assert
+        if: inputs.plan_only != true
         working-directory: ${{ env.INFRA_DIR }}
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
@@ -2083,6 +2047,14 @@ jobs:
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/inngest-host-replace-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/inngest-host-replace-gate.sh"
+          inngest_replace_fetch_servers servers-now.json || exit 1
+          inngest_replace_recheck servers.json servers-now.json || exit 1
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           if ! doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false tfplan 2>&1 | tf_redact_random_ids; then
             # shellcheck source=tests/scripts/lib/stock-preflight-gate.sh
@@ -2100,92 +2072,25 @@ jobs:
           fi
           echo "Redis AOF volume preserved (0 delete actions in the applied plan)."
 
-      - name: Resolve the new host's server id
-        working-directory: ${{ env.INFRA_DIR }}
-        env:
-          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
-        run: |
-          set -euo pipefail
-          IID="$(doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
-            terraform show -json \
-            | jq -r '[.values.root_module.resources[]? | select(.address == "hcloud_server.inngest")] | .[0].values.id // empty')" || IID=""
-          case "$IID" in
-            ''|*[!0-9]*)
-              IID_SAN="$(printf '%s' "$IID" | tr -cd '0-9a-zA-Z._-' | cut -c1-40)"
-              echo "::error::could not resolve the new inngest server id from terraform state (got '${IID_SAN}'). The apply reported success but the state read did not — treat the host as UNVERIFIED and read the BOOT_STAGE channel before anything else."
-              exit 1 ;;
-          esac
-          printf 'INNGEST_NEW_IID=%s\n' "$IID" >> "$GITHUB_ENV"
-          echo "new host iid=$IID"
-
       - name: Post-replace liveness gate — first probe row on the new iid (#12708)
+        if: inputs.plan_only != true
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
-        run: |
-          set -uo pipefail
-          set +e
-          deadline=$(( SECONDS + 1200 ))
-          last_rc=9
-          verdict_reads=0
-          while [ "$SECONDS" -lt "$deadline" ]; do
-            timeout 90 doppler run --preserve-env -p soleur -c prd_terraform --only-secrets BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD -- \
-              env -u INNGEST_STATE_QUERY -u INNGEST_STATE_SINCE -u INNGEST_PROBE_ROW_LIB -u INNGEST_PROBE_EMITTER -u INNGEST_PROBE_MARKER \
-              scripts/inngest-host-state.sh --since 30m --instance-id "$INNGEST_NEW_IID" --no-errors
-            last_rc=$?
-            if [ "$last_rc" -eq 0 ]; then
-              echo "liveness gate PASSED: a SOLEUR_INNGEST_SERVER_PROBE row for iid=$INNGEST_NEW_IID has landed — the new host is emitting."
-              exit 0
-            fi
-            case "$last_rc" in
-              4)
-                verdict_reads=$(( verdict_reads + 1 ))
-                echo "liveness gate: no probe row for iid=$INNGEST_NEW_IID yet (rc=4, host not shipping) — retrying in 60s." ;;
-              6)
-                echo "liveness gate: the read path failed (rc=6, instrument fault, not a host verdict) — retrying in 60s." ;;
-              *)
-                echo "liveness gate: unexpected read rc=$last_rc (not a host verdict) — retrying in 60s." ;;
-            esac
-            sleep 60
-          done
-          {
-            echo "## inngest-host-replace liveness gate FAILED (#12708)"
-            echo ""
-            if [ "$verdict_reads" -eq 0 ]; then
-              echo "No read completed a verdict in 20min (last rc=\`$last_rc\`) — the host's emission"
-              echo "state is UNMEASURED (instrument fault), not confirmed dark."
-            else
-              echo "No \`SOLEUR_INNGEST_SERVER_PROBE\` row for iid=\`$INNGEST_NEW_IID\` within 20min of apply"
-              echo "(last read rc=\`$last_rc\`; 4 = host not shipping, 6 = the read path itself failed)."
-            fi
-            echo ""
-            echo "The apply succeeded. Read the BOOT_STAGE channel for the"
-            echo "first failing stage — \`isolation-check-FAILED\` now names the offending secret in its"
-            echo "detail (#12707). NOTE: a host whose metadata read failed emits probe rows with"
-            echo "\`instance_id=unknown\`, which cannot satisfy the pin — check unfiltered"
-            echo "\`inngest-host-state.sh\` output before re-dispatching:"
-            echo ""
-            echo '```'
-            echo "doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 30m --grep SOLEUR_INNGEST_BOOT_STAGE"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-          if [ "$verdict_reads" -eq 0 ]; then
-            echo "::error::liveness gate: no verdict read completed within 20min of apply (last rc=$last_rc, instrument fault — the host's emission state is UNMEASURED, not confirmed dark). Run the betterstack-query above directly before re-dispatching."
-          else
-            echo "::error::liveness gate: no SOLEUR_INNGEST_SERVER_PROBE row for iid=$INNGEST_NEW_IID within 20min of apply (last rc=$last_rc). The host is provisioned but not emitting — read SOLEUR_INNGEST_BOOT_STAGE rows for the failing stage before re-dispatching."
-          fi
-          exit 1
+        run: bash tests/scripts/lib/inngest-first-probe-gate.sh replace
 
       - name: Dispatch summary
         if: always()
         env:
           REASON: ${{ inputs.reason }}
           JOB_STATUS: ${{ job.status }}
+          PLAN_ONLY: ${{ inputs.plan_only }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           {
             echo "## inngest-host-replace (ADR-100, #6197)"
             echo ""
             echo "**Dispatch reason:** ${REASON:-n/a}"
+            if [[ "$PLAN_ONLY" == true ]]; then echo "**Rehearsal (plan_only): nothing applied.** The verdicts and live id are above; the dispatch command is printed only when every interlock passed (else the reason)."; fi
             echo "**Status:** ${JOB_STATUS}"
             echo "**Run:** ${RUN_URL}"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -2293,6 +2198,10 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
           # Sourced gate — the SAME bytes tests/scripts/test-registry-host-replace-gate.sh exercises.
           # shellcheck source=tests/scripts/lib/registry-host-replace-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/registry-host-replace-gate.sh"
@@ -2345,6 +2254,10 @@ jobs:
           # leaves the registry DOWN. Emit a self-documenting recovery annotation, then fail hard
           # (gating behavior unchanged). Serving is covered by the ADR-096 GHCR dark-launch
           # fallback; the store volume is preserved (guarded), so re-dispatch re-creates the host.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           if ! doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false tfplan 2>&1 | tf_redact_random_ids; then
             # "GHCR fallback covers serving" was RETRACTED by #7071 — the host->GHCR read PAT is
@@ -2538,6 +2451,10 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
           # Sourced gate — the SAME bytes tests/scripts/test-registry-region-migrate-gate.sh exercises.
           # shellcheck source=tests/scripts/lib/registry-region-migrate-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/registry-region-migrate-gate.sh"
@@ -2592,6 +2509,10 @@ jobs:
           # A mid-migration apply failure (old volume/host gone, new create fails — quota/stock/boot)
           # leaves the registry DOWN. Serving is covered by the ADR-096 GHCR dark-launch fallback;
           # the store is a GHCR mirror (re-fills), so re-dispatch re-creates the host + fresh volume.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           if ! doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false tfplan 2>&1 | tf_redact_random_ids; then
             # Same #7071 retraction as above. Do not reinstate the fallback claim.
@@ -3088,7 +3009,7 @@ jobs:
 
   # Selected by `-f apply_target=registry-luks-recut` (#6929, ADR-096 amendment 2026-07-24).
   # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §registry_luks_recut (test-anchored lines kept below)
-  # preflight 1 + apply 53 + notify 5 = 59 min rather than 15. (`preflight` is chained by `needs:`
+  # preflight 1 + apply 59 + notify 5 = 65 min rather than 15. (`preflight` is chained by `needs:`
   registry_luks_recut:
     environment: infra-privileged
     if: github.event_name == 'workflow_dispatch' && inputs.apply_target == 'registry-luks-recut'
@@ -3230,6 +3151,10 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
 
           # HCLOUD_TOKEN: this step's env: is DOPPLER_TOKEN only and the sourced gates run
           # OUTSIDE the `doppler run` wrapper above — without this read they fail-close on EVERY
@@ -3361,6 +3286,10 @@ jobs:
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           if ! doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false tfplan 2>&1 | tf_redact_random_ids; then
             # NOTE the corrected claim. This message previously said "GHCR fallback covers
@@ -4013,6 +3942,10 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
           # Sourced gate — the SAME bytes tests/scripts/test-git-data-host-replace-gate.sh exercises.
           # shellcheck source=tests/scripts/lib/git-data-host-replace-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/git-data-host-replace-gate.sh"
@@ -4104,6 +4037,10 @@ jobs:
           # rotate arm replaces the LUKS volume by design. Writes FAIL, not
           # corrupt (single-writer at replicas=1 → no split-brain). Emit a self-documenting
           # recovery annotation, then fail hard (gating behavior unchanged).
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           if ! doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false tfplan 2>&1 | tf_redact_random_ids; then
             # shellcheck source=tests/scripts/lib/stock-preflight-gate.sh
@@ -4355,6 +4292,10 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
           # Sourced gate — the SAME bytes tests/scripts/test-workspaces-luks-cutover-gate.sh exercises.
           # shellcheck source=tests/scripts/lib/workspaces-luks-cutover-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/workspaces-luks-cutover-gate.sh"
@@ -4377,6 +4318,10 @@ jobs:
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           if ! doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false tfplan 2>&1 | tf_redact_random_ids; then
             echo "::error::terraform apply (workspaces-luks-cutover) failed — the encrypted volume was not provisioned. The current /mnt/data is UNTOUCHED (additive create); re-dispatch to retry."
@@ -4554,6 +4499,10 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
           # Sourced gate — the SAME bytes tests/scripts/test-workspaces-luks-recut-gate.sh exercises.
           # shellcheck source=tests/scripts/lib/workspaces-luks-recut-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/workspaces-luks-recut-gate.sh"
@@ -4576,6 +4525,10 @@ jobs:
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           if ! doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false tfplan 2>&1 | tf_redact_random_ids; then
             echo "::error::terraform apply (workspaces-luks-recut) failed — the orphaned volume may be destroyed with the raw replacement not yet created (destroy-before-create; the volume then leaves state). The serving /mnt/data is UNTOUCHED (different volume) so serving is unaffected. RECOVERY: re-dispatch workspaces-luks-recut with the SAME confirm + expected_luks_volume_id — a re-dispatch plans a bare create which the gate's recovery arm accepts (before==null → id-pin is a no-op), completing the raw-volume + attachment create."
@@ -4864,7 +4817,7 @@ jobs:
               sleep 10
             done
             if [[ -z "$RUNNING_VERSION" ]]; then
-              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a birth on an unvetted image is the ADR-080 stale-image trap and the host cannot be repaired by a reboot if it aborts at stage=verify. If the fleet is down, or this host's image must carry files the RUNNING version does not (a fresh web-2 needs the baked workspaces-luks-provision.sh), this read is wrong or CIRCULAR by construction: re-dispatch with -f image_tag=<vX.Y.Z>, naming the reviewed recovery tag v0.415.0 for the first #12937 zot-bridge web-2 replacement, or otherwise a released version appropriate to the apply. It is still digest-pinned and coherence-preflighted. (web-host-create refuses web-1 by name.)"
+              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a birth on an unvetted image is the ADR-080 stale-image trap and the host cannot be repaired by a reboot if it aborts at stage=verify. If the fleet is down, or this host's image must carry files the RUNNING version does not (a fresh web-2 needs the baked workspaces-luks-provision.sh), this read is wrong or CIRCULAR by construction: re-dispatch with -f image_tag=<vX.Y.Z>, naming a released version built from the commit you are applying. It is still digest-pinned and coherence-preflighted. (web-host-create refuses web-1 by name.)"
               exit 1
             fi
             echo "pin source: web-1 live /health (${HEALTH_URL})"
@@ -4894,7 +4847,7 @@ jobs:
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
         # The pinned digest's baked /opt/soleur/host-scripts MUST recompute to the applied
-        # local.host_scripts_boot_hash. If they diverge, the born host aborts cloud-init
+        # local.host_scripts_content_hash. If they diverge, the born host aborts cloud-init
         # at stage=verify — no cloudflared, no deploy webhook, no monitors — and runcmd is
         # once-per-instance, so nothing repairs it but replacement. Catching it here means
         # the host is never created at all. The WANT hash comes from `terraform console`
@@ -4903,9 +4856,9 @@ jobs:
         run: |
           set -euo pipefail
           WANT=$(doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
-            terraform console -input=false -var "image_name=${PINNED}" <<<'local.host_scripts_boot_hash' | tr -d '"')
+            terraform console -input=false <<<'local.host_scripts_content_hash' | tr -d '"')
           if [[ -z "$WANT" ]]; then
-            echo "::error::terraform console returned an empty local.host_scripts_boot_hash — the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."
+            echo "::error::terraform console returned an empty local.host_scripts_content_hash — the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."
             exit 1
           fi
           HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" \
@@ -4952,6 +4905,10 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
           # Sourced gate — the SAME bytes tests/scripts/test-web-host-birth-gate.sh exercises.
           # shellcheck source=tests/scripts/lib/web-host-birth-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/web-host-birth-gate.sh"
@@ -5012,6 +4969,10 @@ jobs:
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           if ! doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false tfplan 2>&1 | tf_redact_random_ids; then
             # shellcheck source=tests/scripts/lib/stock-preflight-gate.sh
@@ -5281,7 +5242,7 @@ jobs:
               sleep 10
             done
             if [[ -z "$RUNNING_VERSION" ]]; then
-              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a replace onto an unvetted image is the ADR-080 stale-image trap, and the host being replaced is destroyed BEFORE the new one is created, so there is nothing to fall back to. Re-dispatch with -f image_tag=<vX.Y.Z> naming the last known-good released version; for the first #12937 zot-bridge web-2 replacement that tag is the reviewed recovery tag v0.415.0."
+              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a replace onto an unvetted image is the ADR-080 stale-image trap, and the host being replaced is destroyed BEFORE the new one is created, so there is nothing to fall back to. Re-dispatch with -f image_tag=<vX.Y.Z> naming the last known-good released version."
               exit 1
             fi
             echo "pin source: web-1 live /health (${HEALTH_URL})"
@@ -5307,7 +5268,7 @@ jobs:
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
         # The pinned digest's baked /opt/soleur/host-scripts MUST recompute to the applied
-        # local.host_scripts_boot_hash. If they diverge the replacement aborts cloud-init
+        # local.host_scripts_content_hash. If they diverge the replacement aborts cloud-init
         # at stage=verify — no cloudflared, no deploy webhook, no monitors — and runcmd is
         # once-per-instance, so nothing repairs it but another replacement. On a REPLACE that
         # is strictly worse than on a birth: the previous host has already been destroyed, so
@@ -5316,9 +5277,9 @@ jobs:
         run: |
           set -euo pipefail
           WANT=$(doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
-            terraform console -input=false -var "image_name=${PINNED}" <<<'local.host_scripts_boot_hash' | tr -d '"')
+            terraform console -input=false <<<'local.host_scripts_content_hash' | tr -d '"')
           if [[ -z "$WANT" ]]; then
-            echo "::error::terraform console returned an empty local.host_scripts_boot_hash — the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."
+            echo "::error::terraform console returned an empty local.host_scripts_content_hash — the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."
             exit 1
           fi
           HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" \
@@ -5369,6 +5330,10 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
           # Sourced gate — the SAME bytes tests/scripts/test-web-host-replace-gate.sh
           # exercises. It is NOT defense-in-depth behind the per-PR host_creates HALT: that
           # HALT is a separate inline copy in the `apply` job whose `if:` is mutually
@@ -5434,6 +5399,10 @@ jobs:
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           if ! doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false tfplan 2>&1 | tf_redact_random_ids; then
             # shellcheck source=tests/scripts/lib/stock-preflight-gate.sh
@@ -5781,6 +5750,10 @@ jobs:
           set -e
           terraform show -no-color tfplan > tfplan.txt
           terraform show -json tfplan > tfplan.json
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
           # Sourced gates — the SAME bytes tests/scripts/test-git-data-host-birth-gate.sh
           # exercises. An inline copy would be untestable and would break the parity test's
           # job-to-gate pairing assertion.
@@ -5854,6 +5827,10 @@ jobs:
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           if ! doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false tfplan 2>&1 | tf_redact_random_ids; then
             # shellcheck source=tests/scripts/lib/stock-preflight-gate.sh
@@ -6174,9 +6151,16 @@ jobs:
 
       - name: Blast-radius gate (reads the PLAN, not the flags)
         working-directory: ${{ env.INFRA_DIR }}
+        env:
+          # The C2 gate's live tunnel read (only when the plan touches tls_private_key.ci_ssh).
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
         run: |
           set -euo pipefail
           terraform show -json tfplan > "$RUNNER_TEMP/ci-ssh-plan.json"
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
           # Enumerate what the plan will actually CHANGE. `-target` is transitive on
           # dependencies, so the flag list above is a request; this is the proof.
           # A no-op resource carries actions == ["no-op"] and is not a change.
@@ -6255,6 +6239,10 @@ jobs:
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
 
@@ -6436,6 +6424,10 @@ jobs:
               -var="ssh_key_path=${CI_SSH_PUB}" \
               -target=doppler_secret.inngest_link_tls 2>&1 | tf_redact_random_ids
           terraform show -json tfplan > "$RUNNER_TEMP/flag-plan.json"
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
           # Blast-radius gate: only this address may change. `off` plans at most ONE delete (none = already absent);
           # any other value must plan EXACTLY ONE create or update (zero changes = the value did not land).
           jq -e --arg v "$LINK_VALUE" '
@@ -6499,6 +6491,10 @@ jobs:
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
 
@@ -6677,8 +6673,9 @@ jobs:
         # BEFORE the plan, deliberately — see "STEP ORDER IS LOAD-BEARING" in the job header.
         # The bridge is read-only setup (a cloudflared forward, a NAT rule, and an assertion
         # that CF Access still ADMITS the ci_ssh token), and proving the channel before the
-        # consequential step is this file's own doctrine (:5209-5217). It reads
-        # `terraform output -raw server_ip` from R2 state, so it must follow `terraform init`.
+        # consequential step is this file's own doctrine (:5209-5217). It reads the web hosts'
+        # public IPs with one `terraform console` expression over R2 state (#12867 J-a, R3), so it
+        # must follow `terraform init`.
         uses: ./.github/actions/cf-tunnel-ssh-bridge
         with:
           doppler-token: ${{ secrets.DOPPLER_TOKEN }}
@@ -6714,9 +6711,16 @@ jobs:
       - name: Vector-redeliver plan gate (reads the PLAN, not the flags)
         id: vector_gate
         working-directory: ${{ env.INFRA_DIR }}
+        env:
+          # The C2 gate's live tunnel read (only when the plan touches tls_private_key.ci_ssh).
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
         run: |
           set -euo pipefail
           terraform show -json tfplan > "$RUNNER_TEMP/vector-redeliver-plan.json"
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
           # Sourced gate — the SAME bytes tests/scripts/test-vector-redeliver-gate.sh exercises,
           # so the CI decision logic is never a re-derived inline copy that can drift.
           # shellcheck source=tests/scripts/lib/vector-redeliver-gate.sh
@@ -6764,34 +6768,22 @@ jobs:
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
 
       - name: Tear down cloudflared SSH bridge
         if: always()
         # Caller-side teardown — the composite action cannot register a post-job hook and
-        # declares this MANDATORY (action.yml:33-58). The `-n` guards make it a clean no-op when
-        # the bridge never ran or failed before exporting. It is also where
-        # /tmp/cloudflared.log surfaces, which is the evidence the runbook's L3 "tunnel
-        # unhealthy" hypothesis runs on — without it that triage step has nothing to read.
-        run: |
-          set +e
-          if [[ -n "${SERVER_IP:-}" ]]; then
-            sudo iptables -t nat -D OUTPUT \
-              -d "$SERVER_IP" -p tcp --dport 22 \
-              -j REDIRECT --to-ports 2222 2>/dev/null || true
-          fi
-          if [[ -n "${CLOUDFLARED_PID:-}" ]]; then
-            kill "$CLOUDFLARED_PID" 2>/dev/null || true
-          fi
-          if [[ -f /tmp/cloudflared.log ]]; then
-            echo "=== /tmp/cloudflared.log (last 200 lines) ==="
-            if [[ -s /tmp/cloudflared.log ]]; then
-              tail -n 200 /tmp/cloudflared.log
-            else
-              echo "(log empty — cloudflared may have failed before writing any output)"
-            fi
-          fi
+        # declares this MANDATORY (its CALLER-SIDE TEARDOWN CONTRACT): the bridge's own
+        # teardown.sh (T9, #12867 J-a), a clean no-op when the bridge never ran or failed before
+        # recording anything. It is also where /tmp/cloudflared.log surfaces, which is the
+        # evidence the runbook's L3 "tunnel unhealthy" hypothesis runs on — without it that
+        # triage step has nothing to read.
+        run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh
 
   entrypoint_audit:
     environment: infra-privileged

@@ -41,13 +41,29 @@
       "items": { "type": "string" }
     },
     "stores": { "type": "array", "items": { "$ref": "#/definitions/store" } },
-    "connections": { "type": "array", "items": { "$ref": "#/definitions/connection" } }
+    "connections": { "type": "array", "items": { "$ref": "#/definitions/connection" } },
+    "asymmetric_primitives": {
+      "description": "#13767/ADR-343: optional inventory of Class B (HNDL KEX/escrow) and Class C (signatures/PKI) asymmetric primitives outside connections[].",
+      "type": "array",
+      "items": { "$ref": "#/definitions/asymmetric_primitive" }
+    },
+    "providers": {
+      "description": "#13767/#13768/ADR-343: optional provider posture register cross-checked against compliance-posture.md (Vendor DPA Status), expenses.md (Recurring), and live TLS/SSH PQC probes.",
+      "type": "array",
+      "items": { "$ref": "#/definitions/provider" }
+    },
+    "soleur_endpoints": {
+      "description": "#13768/ADR-343: optional list of Soleur-owned public TLS/SSH endpoints monitored by scripts/probe-pqc-compliance.sh.",
+      "type": "array",
+      "items": { "$ref": "#/definitions/soleur_endpoint" }
+    }
   },
   "definitions": {
     "store": {
       "type": "object",
       "required": ["store", "kind", "at_rest"],
       "additionalProperties": false,
+      "not": { "required": ["device_binding", "bind_mounted_onto"] },
       "properties": {
         "store": {
           "type": "string",
@@ -60,7 +76,7 @@
           "items": { "type": "string", "minLength": 8 }
         },
         "device_binding": {
-          "description": "R1: REQUIRED for guest-luks-volume. Names the volume resource address AND its hcloud_volume_attachment, so the LUKS apparatus is reached from the attachment, NEVER from a name-similarity match against a sibling volume. Prevents a mechanism:luks row on the plaintext hcloud_volume.workspaces false-PASSing on hcloud_volume.workspaces_luks's apparatus.",
+          "description": "R1: REQUIRED for IaC (store_classes) mechanism:luks rows (mutually exclusive with bind_mounted_onto, which is for non-IaC bind-mounted luks rows). Names the volume resource address AND its hcloud_volume_attachment, so the LUKS apparatus is reached from the attachment, NEVER from a name-similarity match against a sibling volume. Prevents a mechanism:luks row on the plaintext hcloud_volume.workspaces false-PASSing on hcloud_volume.workspaces_luks's apparatus.",
           "type": "object",
           "required": ["volume", "attachment", "mapper"],
           "additionalProperties": false,
@@ -87,6 +103,58 @@
             }
           }
         },
+        "bind_mounted_onto": {
+          "description": "R-PR3C-LEDGER-LUKS (#13365): mutually exclusive with device_binding; for non-IaC mechanism:luks rows whose container paths are bind-mounted onto one or more IaC device_binding LUKS host volumes. Rejected on any IaC store_classes resource type or Terraform-inventoried address.",
+          "type": "object",
+          "required": ["mapper", "stores", "mount_points", "enforced_by"],
+          "additionalProperties": false,
+          "properties": {
+            "mapper": { "type": "string", "minLength": 1 },
+            "stores": {
+              "type": "array",
+              "items": { "type": "string", "minLength": 1 },
+              "minItems": 1,
+              "uniqueItems": true
+            },
+            "mount_points": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["file", "container_paths", "min_occurrences"],
+                "additionalProperties": false,
+                "properties": {
+                  "file": { "type": "string", "minLength": 1 },
+                  "container_paths": {
+                    "type": "array",
+                    "items": { "type": "string", "pattern": "^/.+" },
+                    "minItems": 1,
+                    "uniqueItems": true
+                  },
+                  "min_occurrences": { "type": "integer", "minimum": 1 }
+                }
+              }
+            },
+            "enforced_by": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["file", "anchors"],
+                "additionalProperties": false,
+                "properties": {
+                  "file": { "type": "string", "minLength": 1 },
+                  "anchors": {
+                    "type": "array",
+                    "items": { "type": "string", "minLength": 8 },
+                    "minItems": 1,
+                    "uniqueItems": true
+                  }
+                }
+              }
+            }
+          }
+        },
         "at_rest": {
           "type": "object",
           "required": ["mechanism", "defends_against", "does_not_defend", "disclosed_as", "live_verification"],
@@ -97,7 +165,7 @@
               "type": "string"
             },
             "evidence": {
-              "description": "Mechanically-resolvable citation. For luks it is implied by device_binding. For provider-managed: attestation name + URL. For app-layer-envelope: file:anchor.",
+              "description": "Mechanically-resolvable citation. For luks it is implied by device_binding. For provider-managed: attestation name + URL. For app-layer-envelope: apps/<app>/<server-code-file>:<anchor>[ && <anchor2>...] (non-test server code; every anchor verified verbatim in comment-stripped code).",
               "type": "string"
             },
             "attestation_url": { "type": "string" },
@@ -121,6 +189,15 @@
               "type": "string",
               "pattern": "^(available|unavailable:.+)$"
             },
+            "symmetric_key_bits": {
+              "description": "#13767/ADR-343: optional symmetric key bit length (>= 128). Set to 256 only on verified AES-256 / 256-bit effective symmetric stores; omitted on unverified and plaintext-exception stores.",
+              "type": "integer",
+              "minimum": 128
+            },
+            "pqc_status": {
+              "description": "#13767/ADR-343: optional at-rest PQC posture classification.",
+              "enum": ["symmetric-256-grover-safe", "hybrid-pqc", "classical-only", "unverified", "plaintext-exception"]
+            },
             "exception": { "$ref": "#/definitions/exception" }
           }
         }
@@ -132,7 +209,10 @@
       "additionalProperties": false,
       "properties": {
         "connection": { "type": "string" },
-        "enforced_at": { "type": "string", "description": "file:anchor of the CONNECTING code." },
+        "enforced_at": {
+          "type": "string",
+          "description": "Prose citing >= 1 explicit repo-relative production code/config path under .github/|apps/|scripts/|infra/|plugins/ (space/comma/semicolon-separated; no brace globs, symlinks, markdown docs, or ledger self-certification; Guard 3 resolves every cited path)."
+        },
         "in_transit": {
           "type": "object",
           "required": ["tls", "cert_verification", "does_not_defend"],
@@ -145,13 +225,27 @@
             },
             "does_not_defend": { "type": "string", "minLength": 8 },
             "disclosed_as": { "type": "string" },
+            "min_tls_version": {
+              "description": "#13767/ADR-343: optional minimum transport protocol version enforced on this connection.",
+              "enum": ["1.2", "1.3", "ssh-2", "none"]
+            },
+            "pqc_kex": {
+              "description": "#13767/ADR-343: optional PQC key-exchange classification. Owned classical-exception requires pqc_exception; vendor-blocked forbids pqc_exception.",
+              "enum": ["hybrid-mlkem", "hybrid-sntrup", "classical-exception", "vendor-blocked", "n/a-plaintext-exception"]
+            },
+            "pqc_evidence": {
+              "description": "#13767/ADR-343: optional non-empty evidence anchor or note supporting pqc_kex.",
+              "type": "string",
+              "minLength": 8
+            },
+            "pqc_exception": { "$ref": "#/definitions/exception" },
             "exception": { "$ref": "#/definitions/exception" }
           }
         }
       }
     },
     "exception": {
-      "description": "Present ONLY when mechanism is plaintext-exception OR cert_verification is off. R3: expires_on is Layer-A-enforced (<=90 days): check_exception_block FAILs an expires_on in the past and one more than EXCEPTION_MAX_DAYS (90) after the sweep date (#8620), and either FAILs the required check. accepted_by was DELETED per R3 (agent-authored control with one value in a one-person shop).",
+      "description": "Present ONLY when mechanism is plaintext-exception, cert_verification is off, OR (for pqc_exception) pqc_kex is classical-exception (never on vendor-blocked rows). R3: expires_on is Layer-A-enforced (<=90 days): check_exception_block FAILs an expires_on in the past and one more than EXCEPTION_MAX_DAYS (90) after the sweep date (#8620), and either FAILs the required check. accepted_by was DELETED per R3 (agent-authored control with one value in a one-person shop).",
       "type": "object",
       "required": ["justification", "tracking_issue", "reevaluate_when", "expires_on"],
       "additionalProperties": false,
@@ -163,6 +257,138 @@
           "type": "string",
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
         }
+      }
+    },
+    "asymmetric_primitive": {
+      "description": "#13767/ADR-343: Class B (HNDL KEX/escrow) or Class C (signatures/PKI) asymmetric primitive.",
+      "type": "object",
+      "required": ["primitive", "class", "algorithm", "pqc_status", "enforced_at", "does_not_defend", "disclosed_as"],
+      "additionalProperties": false,
+      "properties": {
+        "primitive": { "type": "string", "minLength": 1 },
+        "class": { "enum": ["class-b-kex-escrow", "class-c-signature-pki"] },
+        "algorithm": { "type": "string", "minLength": 1 },
+        "pqc_status": { "enum": ["hybrid-pqc", "pqc-only", "classical-only", "vendor-blocked", "disabled"] },
+        "enforced_at": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Explicit repo-relative production code/config path(s) under .github/|apps/|scripts/|infra/|plugins/ (no brace globs or symlinks; >= 1 non-test path required by Guard 3)."
+        },
+        "does_not_defend": { "type": "string", "minLength": 8 },
+        "disclosed_as": { "type": "string", "minLength": 1 },
+        "tracking_issue": { "type": "string", "pattern": "^#[0-9]+$" },
+        "notes": { "type": "string", "minLength": 1 }
+      }
+    },
+    "provider": {
+      "description": "#13767/#13768/ADR-343: provider posture row cross-checked against compliance-posture.md, expenses.md, and weekly live TLS/SSH PQC probes.",
+      "type": "object",
+      "required": ["provider", "tier", "compliance_posture_key", "dpa_status", "retrieved_on"],
+      "additionalProperties": false,
+      "properties": {
+        "provider": { "type": "string", "minLength": 1 },
+        "tier": { "enum": ["tier-1", "tier-2"] },
+        "compliance_posture_key": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Exact Vendor cell in knowledge-base/legal/compliance-posture.md '## Vendor DPA Status' (unique per provider and name-matched), or the literal 'not-in-dpa-table' only when genuinely absent from that table."
+        },
+        "dpa_status": { "enum": ["signed", "auto", "auto-verification-pending", "pending", "not-executed", "not-in-dpa-table"] },
+        "retrieved_on": {
+          "description": "ISO YYYY-MM-DD date provider DPA/PQC posture was verified. Layer A rejects future dates (> today), emits a 14-day advance ::warning:: at age 166-180d, and FAILs at > 180 days.",
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "expenses_provider": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Optional Provider cell in knowledge-base/operations/expenses.md '## Recurring' when different from `provider` (defaults to `provider` on tier-1 rows), or the literal 'not-in-expenses' only for genuinely zero-cost providers absent from expenses.md."
+        },
+        "procurement_status": {
+          "description": "#13768: procurement posture — active (in-use tier-1), blocked (non-procured tier-1 probed informational-only), or probe-only (tier-2).",
+          "enum": ["active", "blocked", "probe-only"]
+        },
+        "tls_endpoints": {
+          "description": "#13768: TLS 1.3 endpoints probed weekly by scripts/probe-pqc-compliance.sh.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["host", "expected_kex_group"],
+            "additionalProperties": false,
+            "properties": {
+              "host": { "type": "string", "minLength": 1, "pattern": "^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z][A-Za-z0-9-]{1,62}$" },
+              "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 443 },
+              "expected_kex_group": { "enum": ["X25519MLKEM768", "classical"] }
+            }
+          }
+        },
+        "ssh_endpoints": {
+          "description": "#13768: optional SSH KEX endpoints probed weekly via SSH_MSG_KEXINIT.",
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "required": ["host", "expected_kex_group"],
+            "additionalProperties": false,
+            "properties": {
+              "host": { "type": "string", "minLength": 1, "pattern": "^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z][A-Za-z0-9-]{1,62}$" },
+              "port": { "type": "integer", "minimum": 1, "maximum": 65535, "default": 22 },
+              "expected_kex_group": { "enum": ["mlkem768x25519-sha256", "sntrup761x25519-sha512@openssh.com", "classical"] }
+            }
+          }
+        },
+        "expected_kex_group": {
+          "description": "#13768: provider-level TLS KEX summary cross-checked by Layer A MB-P8 against tls_endpoints[].expected_kex_group.",
+          "enum": ["X25519MLKEM768", "classical", "mixed"]
+        },
+        "at_rest_pqc_status": {
+          "description": "#13768: provider at-rest cryptographic posture.",
+          "enum": ["symmetric-256-grover-safe", "hybrid-pqc", "classical-only", "unverified", "n/a-no-stored-data"]
+        },
+        "signing_pqc_status": {
+          "description": "#13768: provider digital-signature / PKI posture.",
+          "enum": ["hybrid-pqc", "classical-only", "rsa-1024-upgrade-tracked", "vendor-blocked", "n/a-no-signing"]
+        },
+        "roadmap_url": {
+          "description": "#13768: https:// URL to vendor PQC roadmap, or 'none-published'.",
+          "type": "string",
+          "pattern": "^(https://.+|none-published)$"
+        },
+        "target_date": {
+          "description": "#13768: vendor published PQC target date (YYYY-MM-DD, YYYY-Q[1-4], YYYY, or 'unannounced').",
+          "type": "string",
+          "pattern": "^([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{4}-Q[1-4]|[0-9]{4}|unannounced)$"
+        },
+        "verify_by": {
+          "description": "#13768: ISO YYYY-MM-DD scheduled PQC review date (<=180d cadence; Layer A emits advisory ::warning:: on expiry without blocking merges).",
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "contract_renewal_date": {
+          "description": "#13768: optional ISO YYYY-MM-DD annual/multi-year commitment renewal date (omitted for monthly/PAYG/free-tier to prevent digest alert fatigue).",
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "tracking_issue": { "type": "string", "pattern": "^#[0-9]+$" },
+        "notes": { "type": "string", "minLength": 1 }
+      }
+    },
+    "soleur_endpoint": {
+      "description": "#13768/ADR-343: Soleur-owned public endpoint probed weekly by scripts/probe-pqc-compliance.sh.",
+      "type": "object",
+      "required": ["host", "protocol", "expected_kex_group", "probe_status"],
+      "additionalProperties": false,
+      "properties": {
+        "host": { "type": "string", "minLength": 1, "pattern": "^(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\\.)+[A-Za-z][A-Za-z0-9-]{1,62}$" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "protocol": { "enum": ["tls", "ssh"] },
+        "expected_kex_group": {
+          "enum": ["X25519MLKEM768", "classical", "mlkem768x25519-sha256", "sntrup761x25519-sha512@openssh.com"]
+        },
+        "probe_status": { "enum": ["active", "not-yet-deployed"] },
+        "tracking_issue": { "type": "string", "pattern": "^#[0-9]+$" },
+        "notes": { "type": "string", "minLength": 1 }
       }
     }
   }

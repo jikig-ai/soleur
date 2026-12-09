@@ -2,17 +2,22 @@
 # Shared trusted-region parse + newest-boot scoping helpers for the SOLEUR_ZOT_DISK
 # telemetry stream (cloud-init-registry.yml emit line, Better Stack Logs source 2457081).
 #
-# WHY THIS EXISTS (single source of truth for the spoof-resistance invariant): the
-# #6288 soak probe (scripts/followthroughs/zot-restart-plateau-6288.sh) and the standing
-# restart-loop recurrence alarm (scripts/zot-restart-loop-alarm.sh, #6291) BOTH must parse
-# this stream identically. The trusted-region strip + newest-boot scoping is a *security*
-# guard (a crafted zot_last_err log tail must not spoof boot_id=/exit_code=137); duplicating
-# a security invariant across two scripts is a maintenance hazard, so it lives here and both
-# consumers `source` it. (This is NOT the "don't over-abstract a ≤3-file change" case — that
-# rule is about not building shared infra for convenience, not about copy-pasting a guard.)
+# WHY THIS EXISTS (single source of truth for the spoof-resistance invariant): every consumer of
+# this stream must apply the same invariants. (The line-oriented helpers below are looser than
+# zot_samples_json: zot_newest_boot takes the LAST boot_id= match, unanchored. Reconciling them is
+# #13682 item 5.) The trusted-region strip + newest-boot scoping is a
+# *security* guard (a crafted zot_last_err log tail must not spoof boot_id=/exit_code=137);
+# duplicating a security invariant across scripts is a maintenance hazard, so it lives here and the
+# consumers `source` it: the #6288 soak probe (scripts/followthroughs/zot-restart-plateau-6288.sh),
+# the standing restart-loop alarm (scripts/zot-restart-loop-alarm.sh, #6291), the htpasswd probe
+# (scripts/followthroughs/registry-htpasswd-stdin-10119.sh) and the fill-rate probe
+# (scripts/followthroughs/zot-fill-rate-probe.sh, #10463). (This is NOT the "don't over-abstract a
+# <=3-file change" case -- that rule is about not building shared infra for convenience, not about
+# copy-pasting a guard.)
 #
-# The functions are stdin filters so callers can pipe (both consumers store the intermediate
-# results in variables via command substitution, matching the pre-refactor soak-probe style).
+# The line-oriented functions are stdin filters so callers can pipe them. zot_samples_json is the
+# exception: it decodes JSON, writes the selected boot id to a file named by its argument, and can
+# return non-zero, so callers must check its exit status.
 #
 # betterstack-query.sh returns JSONEachRow lines `{"dt":"<iso>","raw":"..."}`; each line begins
 # with the ISO dt, so a lexical `sort` orders rows chronologically REGARDLESS of the query's
@@ -68,4 +73,71 @@ zot_scope_to_boot() {
 # line, in row order. Trailing `|| true` so an all-sentinel column yields empty, not a pipefail.
 zot_nonsentinel_values() {
   grep -oE "$1=-?[0-9]+" | cut -d= -f2 | grep -vE '^-' || true
+}
+
+# zot_samples_json <boot_out_path>: stdin = envelope-anchored JSONEachRow rows (the output of
+# zot_envelope_anchor). Prints "<epoch> <pcent>" for each sample of the newest real boot, in time
+# order, and writes that boot id to <boot_out_path>. Prints nothing (rc 0, file untouched) when no
+# row qualifies.
+#
+# The JSON-aware sibling of zot_trusted_region + zot_newest_boot + zot_scope_to_boot (#10463).
+# Those three cut to END OF LINE, which on a JSONEachRow row also removes the closing quote and
+# brace, so a consumer that must DECODE the row (the fill-rate probe reads dt) got n=0 from 144
+# rows. This applies the same invariants to the decoded message instead:
+#   - the free-text zot_last_err tail is cut at its FIRST occurrence, BEFORE any key=value parse
+#     (trusted region);
+#   - each key is read at its FIRST occurrence on a field boundary (start of message or after a
+#     space, the emitter's only separator) and then validated. A refused value DROPS the row; the search never walks on to
+#     a later occurrence or into a longer key that ends in the same name (`x_pcent=`, `prev_boot_id=`);
+#   - boot_id must be hex (with dashes); boot_id=unknown, the cloud-init /proc fallback, is not an
+#     identity and fails that class;
+#   - an inner `raw` that starts `{` but does not decode, or repeats a key, drops the row: the
+#     envelope check and json.loads must read the same `message`;
+#   - only the newest real boot is emitted (a host replace reuses the hostname).
+# pcent must be 1-3 digits: an over-long digit string DROPS the row instead of crashing int() or
+# becoming a level, and pcent=-1 (df failed) is refused.
+# dt is Better Stack naive UTC and is pinned to UTC, never read as host-local time.
+zot_samples_json() {
+  local boot_out="${1:?zot_samples_json: boot-id output path required}"
+  BOOT_OUT="$boot_out" python3 -c '
+import sys, json, re, datetime, os
+def no_dups(pairs):
+    keys=[k for k,_ in pairs]
+    if len(keys)!=len(set(keys)): raise ValueError("duplicate key")
+    return dict(pairs)
+def field(msg, key):
+    m=re.search(r"(?:^| )"+key+r"=(\S*)", msg)
+    return m.group(1) if m else None
+rows=[]
+for line in sys.stdin:
+    line=line.strip()
+    if not line: continue
+    try: row=json.loads(line)
+    except Exception: continue
+    if not isinstance(row,dict): continue
+    dt=row.get("dt","")
+    inner=row.get("raw","")
+    if isinstance(inner,str) and inner.lstrip().startswith("{"):
+        try: inner=json.loads(inner, object_pairs_hook=no_dups)
+        except Exception: continue
+    msg=inner.get("message","") if isinstance(inner,dict) else str(inner)
+    if not isinstance(msg,str): continue
+    msg=msg.split(" zot_last_err=")[0]
+    b=field(msg,"boot_id")
+    if b is None or not re.fullmatch(r"[0-9a-fA-F][0-9a-fA-F-]*", b): continue
+    p=field(msg,"pcent")
+    if p is None or not re.fullmatch(r"[0-9]{1,3}", p): continue
+    if not dt: continue
+    try:
+        ts=(datetime.datetime.fromisoformat(str(dt).split(".")[0])
+            .replace(tzinfo=datetime.timezone.utc).timestamp())
+    except Exception: continue
+    rows.append((int(ts), int(p), b))
+if not rows:
+    raise SystemExit(0)
+rows.sort()
+current=rows[-1][2]
+open(os.environ["BOOT_OUT"],"w").write(current)
+print("\n".join(f"{t} {p}" for t,p,b in rows if b==current))
+'
 }

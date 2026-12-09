@@ -642,11 +642,15 @@ SIBLING_PNS="$(strip_comments "$UPTIME_TF" | awk '
   }
 ')"
 sib_n="$(printf '%s\n' "$SIBLING_PNS" | grep -c . || true)"
-# 7 = soleur_apex, app, app_health (#7884) + the three sampled seo_redirect_*
-# deep-URL probes (#8364) + soleur_changelog_deep (moved from Sentry at ADR-328)
-# + soleur_legal_terms (#12844). Exact, so a sibling losing its name fails here.
-eq_case '8' "$sib_n" \
-  "the sibling pronounceable_name set is non-empty (distinctness over an empty set is vacuous); found ${sib_n}"
+# The expected count is DERIVED: every betteruptime_monitor other than soleur_www_redirect
+# must carry a pronounceable_name, so a sibling losing its name fails here and a new
+# monitor needs no hand bump (four hand bumps preceded this, the last at #13620). A
+# zero-sibling file still fails: distinctness over an empty set is vacuous.
+mon_n="$(strip_comments "$UPTIME_TF" | grep -cE '^resource[[:space:]]+"betteruptime_monitor"[[:space:]]+"' || true)"
+sib_want=$((mon_n - 1))
+if (( sib_want < 1 )); then sib_want="at least 1"; fi
+eq_case "$sib_want" "$sib_n" \
+  "every sibling betteruptime_monitor (all but soleur_www_redirect) carries a pronounceable_name; expected ${sib_want}, found ${sib_n}"
 
 pn_rc=1
 if [[ -n "$WWW_PN" ]] && ! grep -qxF "$WWW_PN" <<<"$SIBLING_PNS"; then pn_rc=0; fi

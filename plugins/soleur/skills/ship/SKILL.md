@@ -27,7 +27,7 @@ description: "This skill should be used when preparing a feature for production 
 3. Step 3.8: invoke `soleur:postmerge <PR-number>` (Grok) or `soleur:postmerge` (Claude) **before** Step 4 cleanup.
 4. **FORBIDDEN:** Ending the session at merge, at a red release run you did not investigate, or with "want me to watch CI?"
 5. **Harness polling:** `plugins/soleur/lib/harness.ts` → `pollInstructions()` — Claude uses **Monitor tool**; Grok uses **AwaitShell** (`pattern` for `MERGED`, `BEHIND detected`, `auto-sync.*pushed`, `\[ship\.phase7\.`, `\[pr-behind-sync\] kind=`, `postmerge verification complete`) or blocking Shell with `block_until_ms`.
-6. **BEHIND stop-and-sync:** **Queue mode first:** when `main` has a merge queue and the PR is armed (the Phase 7 loop prints `[ship.phase7.queue_wait]`), BEHIND is expected until GitHub enqueues it — keep polling and never sync, update-branch or merge it by hand until `[ship.phase7.queue_wait_expired]`, a push line, MERGED, a dequeue or any poll exit; `sync-pr-behind.sh` itself refuses it (`kind=queue_wait`). **Otherwise** when `mergeStateStatus` is `BEHIND`, **stop** CI-only polling and resync before continuing: use the Phase 7 loop, never write your own. Canonical spec: `plugins/soleur/lib/pr-merge-poll.ts`.
+6. **BEHIND stop-and-sync:** **Queue mode first:** when `main` has a merge queue and the PR is armed (the Phase 7 loop prints `[ship.phase7.queue_wait]`), BEHIND is expected until GitHub enqueues it — keep polling and never sync, update-branch or merge it by hand until `[ship.phase7.queue_wait_expired]`, a push line, MERGED, a dequeue or any poll exit except `[ship.phase7.disarmed]`; `sync-pr-behind.sh` itself refuses it (`kind=queue_wait`). **Otherwise** when `mergeStateStatus` is `BEHIND`, **stop** CI-only polling and resync before continuing: use the Phase 7 loop, never write your own. Canonical spec: `plugins/soleur/lib/pr-merge-poll.ts`.
 
 See `workflow-fidelity.ts` (`SHIP_MERGE_DEPLOY_SENTINEL`, `POST_MERGE_VERIFICATION_SKILLS`) and `wg-after-a-pr-merges-to-main-verify-all`.
 <!-- ship-merge-deploy-protocol:end -->
@@ -482,7 +482,7 @@ it. The battery you start on the final tree is the only local run there will be.
 - **This is the LAST LOCAL fail-fast checkpoint** — Phase 5.5 still runs code-mutating gates after it.
 - **It is the sole BLOCKING gate for `apps/web-platform/infra/`** — `no required status check runs that shard`, so nothing here stops the auto-merge arm. Under `--affected` the infra runner is selected by its declared consumed edge whenever the diff touches `apps/web-platform/infra/`, so this claim survives the mode change. It is NOT the only place those suites run: `infra-validation.yml`'s `deploy-script-tests` job executes the same registered set on every PR touching `apps/*/infra/**` (skipped only on `pr_duplicate`), and `main-health-monitor` re-runs `TEST_GROUP=infra` on `main` every six hours. Both are visible, neither blocks — an infra regression can reach `main` past a red-but-non-required check, never unobserved. The real fix is promoting `infra-validate-required` into the required set (#6480).
 - **A local `--affected` run is not, and is not meant to be, the full battery.** Suites the diff does not reach decline as counted `not-affected` skips — a healthy affected run reads `N-k/N` with a `not-affected` breakdown field, not `N/N`. Affected+ratchets does not exercise suite×suite interaction; the backstop for that class is CI's sharded full battery on the PR head, so a green affected run is not a full-coverage claim. Selection fails toward coverage: an undecidable diff, a missing declarations index, or a diff touching the runner or index itself degrades the run to the full battery and prints `AFFECTED_FALLBACK reason=…`. If the declined suites must execute, that is `--full` (or legacy `SOLEUR_TEST_FORCE_ALL=1`); `SOLEUR_INCIDENT_SKIP=1` drops the infra set while leaving this pin satisfied.
-- **Push time runs a ratchet lane (#9400):** [scripts/pre-push-ratchet-lane.sh](../../../../scripts/pre-push-ratchet-lane.sh) — the diff-reachable ratchets on a scratch `origin/main` merge; supplemental; under `ci-is-the-gate`, verdict=PASS before ready.
+- **Push time runs a ratchet lane (#9400):** [scripts/pre-push-ratchet-lane.sh](../../../../scripts/pre-push-ratchet-lane.sh) on a scratch `origin/main` merge; verdict=PASS required before ship's ready, every path (ready-run-wait.md).
 
 **The dispatch is pinned, and that pin is load-bearing.** This dispatch must run `affected-tests.sh` (or `affected-tests.sh --full` under `FULL_BATTERY`) — never a bare `test-all.sh` whose mode would silently be the operator's default, and never a `TEST_GROUP=` shard, which would delete the only *blocking* gate the registered infra suites have. It is asserted by `plugins/soleur/test/fullsuite-merge-gate.test.ts`, whose mutation is *sharding or de-flagging* the command rather than deleting it. `TEST_GROUP=affected` survives only as a deprecated compat alias of `--affected` (#8621 — the #8591 heuristic was folded), and it is NOT a substitute for this checkpoint: substituting it would read a scoped run as the ship gate, which is the exact misreading the runner's scope notes warn against. Read the pin honestly, though: the mode selects the battery's breadth, and `_infra_in_diff`/the infra consumed edge decides whether the infra runner executes at all — so the pin is necessary and not sufficient, and the epilogue is what tells you which happened.
 
@@ -762,6 +762,9 @@ Describe the *actual* reason. This was previously documented as an
 architectural-pivot-only hatch, which meant every other legitimate use had to be
 mis-described to fit — and a hatch that must be mis-described to be used gets
 reached for without being read.
+
+**A foreign issue citing this PR counts as FILED:** `Closes #N` (saying how) only if this PR resolves
+it, else override; never edit its body. **Why:** #13695.
 
 **Mandated-filing exemption (narrow, corpus-derived).** One case is resolved
 without the blanket hatch: an issue this repo's own rules REQUIRED you to file.
@@ -2173,16 +2176,16 @@ retired both the driver and AC17.)
 
 After confirming mergeability — and, for a draft, a passing `wait-ready-run` below — queue auto-merge and let GitHub handle waiting for CI.
 
-If the PR is a draft, first run [the repo-wide guards](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md#before-gh-pr-ready-the-repo-wide-guards) on this head as separate Bash calls, then mark it ready with a user token (`GITHUB_TOKEN` cannot ready a PR) and wait for the ready run before arming. One Bash call, `timeout: 420000`:
+If the PR is a draft, first run [the repo-wide guards](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md#before-gh-pr-ready-the-repo-wide-guards) on this head as separate Bash calls, then mark it ready with a user token (`GITHUB_TOKEN` cannot) and wait for the ready run before arming. One Bash call, `timeout: 420000`:
 
 ```bash
-K=$(bash "${CLAUDE_PLUGIN_ROOT}/scripts/ci-head-verdict.sh" ready-count PR_NUMBER) && gh pr ready PR_NUMBER \
+K=$(bash "${CLAUDE_PLUGIN_ROOT}/scripts/ci-head-verdict.sh" ready-count PR_NUMBER --lane) && gh pr ready PR_NUMBER \
   && bash "${CLAUDE_PLUGIN_ROOT}/scripts/ci-head-verdict.sh" wait-ready-run PR_NUMBER --before-count "$K"
 ```
 
-**Arm only through the arm check** in [review-evidence-comment.md](${CLAUDE_PLUGIN_ROOT}/skills/review/references/review-evidence-comment.md#arm-check) (also gate text, domain seats): run its first statement, then the lock block below, in one Bash call; on refusal, `soleur:review` first.
+**Arm only through the arm check** in [review-evidence-comment.md](${CLAUDE_PLUGIN_ROOT}/skills/review/references/review-evidence-comment.md#arm-check) (also gate text, domain seats): run its first statement, then the lock block below, in one Bash call; on `ARM_CHECK refused`, do what that file says next.
 
-Arm through the arm check ONLY on exit 0; else report "readied but unarmed" with the last stdout line and follow [ready-run-wait.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md) (a failed `ready-count` or `api-error` needs no undo). A non-draft PR goes straight to the arm.
+Arm through the arm check ONLY on exit 0; on exit 4 report "not readied", else "readied but unarmed", with its last output line; follow [ready-run-wait.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md) (no undo after a failed `ready-count`). A non-draft PR goes straight to the arm.
 
 If `bash "${CLAUDE_PLUGIN_ROOT}/scripts/changed-paths.sh" --match '^\.github/(workflows|actions)/' origin/main...HEAD` does not exit 42 (42 = no match), tell the operator in chat now: auto-merge is queued and polled as usual, but this PR has no agent `--admin` fallback (`UNTRUSTED-CI`), so if a BEHIND livelock sets in they will be asked to merge it. See [settle-then-admin-merge.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/settle-then-admin-merge.md). **Why:** #8611.
 
@@ -2241,6 +2244,7 @@ Use the **Monitor tool** with this shell loop (state-change + heartbeat, max `MA
 # (sync_step, run via --step) — fix it THERE; this fence only dispatches on its exit.
 PR="<number>"  # bare digits: a pasted `#8474` would print a false "pushed" downstream
 [[ $PR =~ ^[0-9]+$ ]] || { echo "[ship.phase7.precondition] PR='$PR' is not a bare PR number — set PR to digits only (no #), then re-arm the poll"; exit 2; }
+ASEEN0="<armed-by-this-run>"; [[ "$ASEEN0" =~ ^[01]$ ]] || ASEEN0=0  # 1 or 0: queue-mode.md ASEEN0
 prev=""; i=0; behind_syncs=0; behind_pushes=0; MAX_BEHIND_SYNCS=6; behind_warned=0; shard_names=$'\n'
 fetch_failures=0  # fetch outages counted separately so behind_exhausted is truthful (#8339)
 # Poll minutes (1 per `sleep 60`): PR CI + merge_group + queue. Backstop; see merge-pr.
@@ -2335,22 +2339,23 @@ mapfile -t REQUIRED_CHECKS < <(gh api 'repos/{owner}/{repo}/rules/branches/main'
 # with no queue leaves QUEUE_RULE=0. Only with auto-sync
 # usable (sync_ok and a snapshot): without SYNC_SNAP neither the dequeue read nor the enqueue report can run, and
 # today's behaviour there is the named behind_no_sync stop.
-QUEUE_RULE=0; QUEUE_GRACE_TICKS=5; queue_waits=0; qidle=0; nrun=0; qwait_expired=0; queued_reported=0
+QUEUE_RULE=0; QUEUE_GRACE_TICKS=5; queue_waits=0; qidle=0; nrun=0; qwait_expired=0; qs=""; qlast=""; fe=0; aseen=$ASEEN0
 if [[ "$sync_ok" -eq 1 && -n "$SYNC_SNAP" ]]; then
   [[ "$(gh api 'repos/{owner}/{repo}/rules/branches/main' \
     --jq '[.[] | select(.type == "merge_queue")] | length' 2>/dev/null || true)" =~ ^[1-9][0-9]*$ ]] && QUEUE_RULE=1
   (( ${#REQUIRED_CHECKS[@]} > 0 )) || QUEUE_RULE=0   # no required check to wait on (or that read failed): today's sync
 fi
+st_read() { s=$(gh pr view "$PR" --json state,mergeStateStatus --jq '"\(.state) \(.mergeStateStatus)"' 2>"${GH_ERR:-/dev/null}") || s="fetch-error: $(gh_err_line $?)"; if [[ "$s" == fetch-error* ]]; then fe=$((fe+1)); (( fe < 3 )) || s+=" (3 in a row: poll stops)"; else fe=0; fi; }
+dq_stop() { echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.dequeued] PR $PR left the merge queue unmerged ($1). Stopping the poll; see ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md"; }
 while true; do
   i=$((i+1))
-  s=$(gh pr view "$PR" --json state,mergeStateStatus \
-      --jq '"\(.state) \(.mergeStateStatus)"' 2>"${GH_ERR:-/dev/null}") \
-    || s="fetch-error: $(gh_err_line $?)"
-  if [[ "$s" != "$prev" ]] || (( i % 3 == 1 )); then
+  st_read
+  hb=3; [[ "$QUEUE_RULE" -eq 1 && "$qs" == queued* ]] && hb=15
+  if [[ "$s" != "$prev" || "$s" == fetch-error* ]] || (( i % hb == 1 )); then
     echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] PR $PR ${s}"
     prev="$s"
   fi
-  echo "$s" | grep -qE "^(MERGED|CLOSED|fetch-error)" && break
+  [[ "$s" == MERGED* || "$s" == CLOSED* ]] && break; (( fe >= 3 )) && break
   if (( i % 5 == 0 )) && [[ "$s" == OPEN* && -n "$SYNC_SNAP" ]]; then
     qs="$(bash "$SYNC_SNAP" "$PR" --queue-state 2>/dev/null || true)"
     rs_v=""
@@ -2360,17 +2365,13 @@ while true; do
       rs_vl="$(grep -m1 '^SOLEUR_CI_HEAD_VERDICT ' <<<"$rs_vo")" || rs_vl=""
       rs_v="${rs_vl#*state=}"; rs_v="${rs_v%% *}"
     fi
-    [[ "$qs" == dequeued* ]] && { echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.dequeued] PR $PR left the merge queue unmerged ($qs). Stopping the poll; see ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md"; break; }
-    [[ "$QUEUE_RULE" -eq 1 && "$qs" == queued* && "$queued_reported" -eq 0 ]] && { queued_reported=1; echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.queued] PR $PR is in the merge queue ($qs) — no sync from here (a push is refused); waiting for MERGED or removal"; }
+    [[ "$qs" == dequeued* ]] && { dq_stop "$qs"; break; }
+    [[ "$QUEUE_RULE" -eq 1 && "$qs" == queued* && "$qs" != "$qlast" ]] && { qlast="$qs"; echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.queued] PR $PR is in the merge queue ($qs) — no sync from here (a push is refused); waiting for MERGED or removal"; }
     [[ "$QUEUE_RULE" -eq 1 && "$qs" == queued* ]] && qidle=0   # a PR the queue holds is not idle: this read runs every 5th tick, expiry needs 6 idle ticks (an unreadable read does not restart it)
+    [[ "$qs" == queued* || "$qs" == *" armed "* ]] && aseen=1
   fi
 
-  # Required-check failure scan: if a required check has transitioned to
-  # bucket == "fail", exit immediately with the failing check name instead
-  # of heartbeating to the MAX_POLL_MIN cap. Tolerates absent checks (CI not
-  # yet registered) — only bucket="fail" produces an intersection match.
-  # Same fail-open rationale as the once-fetch above: transient `gh pr
-  # checks` 5xx → empty failure set → no-op for this tick.
+  # Required-check failure scan: a required bucket=="fail" exits now; absent checks and a 5xx read are a no-op (fail-open).
   vstate=""
   if (( ${#REQUIRED_CHECKS[@]} > 0 )); then
     mapfile -t failed_names < <(gh pr checks "$PR" --json name,bucket \
@@ -2407,7 +2408,7 @@ while true; do
   fi
 
   # Required-set read (#11544): count gate-holding ticks; a miss or a read restarts the count.
-  if [[ "$s" == "OPEN BLOCKED" && "$rs_v" == full-decided ]]; then rs_hold=$((rs_hold+1)); else rs_hold=0; fi
+  if [[ "$s" == "OPEN BLOCKED" && "$rs_v" == full-decided ]]; then rs_hold=$((rs_hold+1)); elif [[ "$s" != fetch-error* ]]; then rs_hold=0; fi
   if (( rs_hold >= RS_AFTER && rs_reads < RS_MAX )); then
     rs_reads=$((rs_reads+1)); rs_hold=0; rs_state=""; rs_reason=""; rs_own=0
     echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.required_set] PR $PR has been BLOCKED for ${RS_AFTER} ticks with auto-merge armed, not queued and a full-decided verdict: required-set read ${rs_reads}/${RS_MAX} (up to ~125s; this poll is alive, do not stop or re-arm it)"
@@ -2460,14 +2461,12 @@ while true; do
     fi
   fi
 
-  # Queue mode (#9710): GitHub reports BEHIND, auto-merge is armed and main has a merge queue: wait for
-  # GitHub to enqueue the PR instead of pushing. While waiting, only a positive count of pending REQUIRED checks resets the
-  # idle count (a pending advisory check must not hold the wait); zero or an unreadable answer counts as idle, so a broken
-  # read walks toward the fallback (a sync), never toward waiting forever.
-  qwait=0
-  if (( real_behind == 1 && QUEUE_RULE == 1 && qwait_expired == 0 )) \
-     && [[ "$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null || true)" == true ]]; then
-    qwait=1
+  # Queue mode (#9710, queue-mode.md): an armed PR GitHub reports BEHIND on a merge-queue main waits to be enqueued. Only pending
+  # REQUIRED checks reset the idle count; zero or an unreadable answer is idle, so a broken read walks toward the fallback sync.
+  qwait=0; amr=""
+  (( real_behind == 1 && QUEUE_RULE == 1 && qwait_expired == 0 )) && amr=$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null' 2>/dev/null || echo ERR)
+  if [[ "$amr" == true ]]; then
+    qwait=1; aseen=1
     pend=0; anypend=0; seen=$'\n'
     # #13165: the scan's draft-run red `test` is pending; a no-run for at most QUEUE_GRACE_TICKS ticks per poll.
     [[ "$vstate" == no-run ]] && (( ++nrun > QUEUE_GRACE_TICKS )) && vstate=""
@@ -2498,10 +2497,22 @@ while true; do
       echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.queue_wait_expired] PR $PR has been BEHIND with auto-merge armed and no required check pending for ${qidle} ticks (no-run ticks: ${nrun}) and this poll's last queue read did not show it queued. Falling back to the BEHIND auto-sync for the rest of this poll (a PR already in the merge queue is skipped by it, never pushed to). Before changing the ruleset, diagnose: ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md"
     fi
   fi
-  (( qwait == 1 )) || qidle=0   # CONSECUTIVE: any tick that is not a wait tick restarts the idle count
+  (( qwait == 1 )) || [[ "$s" == fetch-error* ]] || qidle=0   # CONSECUTIVE: any other non-wait tick restarts the idle count (#13597)
+  # Disarm exit (queue-mode.md): armed, then raw `false`: one queue read decides; ERR: no-op tick.
+  dq=""
+  if (( aseen == 1 )) && [[ -n "$amr" && "$amr" != true ]]; then
+    q=ERR; [[ "$amr" == ERR ]] || q="$(bash "$SYNC_SNAP" "$PR" --queue-state 2>/dev/null)" || q=""
+    case "$q" in
+      ERR|*" MERGED "*|*" CLOSED "*) dq=skip ;;
+      queued*|"not_queued "*" armed "*) ;;
+      dequeued*) dq_stop "$q"; break ;;
+      *) echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.disarmed] PR $PR raw=$amr queue-state=${q:-unreadable}: no sync. Stopping the poll; read ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/queue-mode.md (Disarmed after armed)"; break ;;
+    esac
+  fi
   if [[ "$qwait" -eq 1 ]]; then
     queue_waits=$((queue_waits+1))
     (( queue_waits == 1 )) && echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.queue_wait] PR $PR is BEHIND with auto-merge armed and main has a merge queue: no sync (a push restarts CI; a queued PR refuses it); waiting for GitHub to enqueue it"
+  elif [[ "$dq" == skip ]]; then :   # MERGED/CLOSED (next tick ends it) or ERR
   elif [[ "$s" == "OPEN BEHIND" && "$sync_ok" -eq 1 && "$behind_syncs" -lt "$MAX_BEHIND_SYNCS" ]]; then
     # Auto-sync on BEHIND: GitHub auto-merge will not fire while the head
     # ref is behind base. sync-pr-behind.sh --step merges origin/main and pushes
@@ -2525,11 +2536,8 @@ while true; do
          bash "$SYNC_ROOT/scripts/pipeline-tally.sh" incr ci_cycles || true
          # ci_wall_s posted at the Tally re-render below (Phase-6 recipe; skip unreadable)
          (( behind_pushes == 2 )) && echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.hatch_check] 2 BEHIND syncs pushed — read ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/settle-then-admin-merge.md now; it classifies eligibility (else keep polling)"
-         # Re-fetch now: GitHub may already be CLEAN → MERGED after the sync.
-         s=$(gh pr view "$PR" --json state,mergeStateStatus \
-             --jq '"\(.state) \(.mergeStateStatus)"' 2>"${GH_ERR:-/dev/null}") \
-           || s="fetch-error: $(gh_err_line $?)"
-         echo "$s" | grep -qE "^(MERGED|CLOSED|fetch-error)" && break ;;
+         st_read; [[ "$s" == fetch-error* ]] && { echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] PR $PR ${s}"; prev="$s"; }
+         [[ "$s" == MERGED* || "$s" == CLOSED* ]] && break; (( fe >= 3 )) && break ;;
       11) behind_syncs=$((behind_syncs-1))  # no-op: GitHub state lag, not a sync — budget and hatch untouched
           echo "$(date +%H:%M:%S) [${i}/${MAX_POLL_MIN}] [ship.phase7.sync_noop] no sync needed (state lag or queued) — not counted, polling on" ;;
       5) fetch_failures=$((fetch_failures+1))
@@ -2568,7 +2576,7 @@ done
 
 **Monitor hygiene (post-merge, release and deploy watches).** Never host the watched work inside the Monitor, floor a poll whose population can shrink, raise `--limit` rather than drop `--branch`, and run POST-merge Monitors from a detached `origin/main` worktree or `/var/tmp` (the pre-merge Phase 7 poll is the exception): read [monitor-hygiene.md](./references/monitor-hygiene.md) before arming one.
 
-Each event (first tick, state change, heartbeat every 3rd poll) arrives as a Monitor notification. React to the final state (the line the loop exits on; informational lines such as `shard_red` are not final). Arm with `timeout_ms: 1800000`; a watch that expires first: re-arm per [monitor-hygiene.md](./references/monitor-hygiene.md) until 90 min after the first arm, then it is the timeout exit (a re-invoked poll starts a new clock). `fetch-error:` (a `gh` API failure) breaks the loop so the outage surfaces. If the loop exits via timeout, report it and investigate why the PR has not merged (OPEN, not queued: see ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md).
+Each event (first tick, state change, heartbeat every 3rd poll, every 15th while queued) arrives as a Monitor notification. React to the final state (the line the loop exits on; informational lines such as `shard_red` are not final). Arm with `timeout_ms: 1800000`; a watch that expires first: re-arm per [monitor-hygiene.md](./references/monitor-hygiene.md) until 90 min after the first arm, then it is the timeout exit (a re-invoked poll starts a new clock). A single `fetch-error:` line is informational; 3 consecutive failed reads (the post-sync re-read counts) break the loop on a line ending `(3 in a row: poll stops)`: check `gh auth status`, then re-invoke the poll. If the loop exits via timeout, report it and investigate why the PR has not merged (OPEN, not queued: see ${CLAUDE_PLUGIN_ROOT}/skills/ship/references/merge-queue-dequeue.md).
 
 **Auto-sync on BEHIND.** (Queue mode, below, waits instead for an armed PR when `main` has a merge queue.) When the loop observes `OPEN BEHIND`, origin/main has moved ahead of the branch head since the queued auto-merge started waiting on CI, and GitHub's auto-merge will not fire until the branch catches up. The loop runs [sync-pr-behind.sh](../../scripts/sync-pr-behind.sh) `--step --fence` once per attempt: it refuses an operation it did not start or a detached HEAD, fetches, merges `origin/main` and pushes, and prints a `[pr-behind-sync] kind=… rc=…` line on stdout for every outcome except success. The fence counts exit 5 (fetch) as a skipped attempt, treats exit 11 (`kind=noop` state lag, or `kind=queued`: in the merge queue, a push is refused) as uncounted and keeps polling, and stops on every other non-zero exit (13 `kind=dequeued`, or `[ship.phase7.dequeued]` on any OPEN tick: left the queue unmerged, recovery on the line; 14 `kind=queue_wait`: a copy of this fence that predates `--fence` was refused, re-paste the fence from this file); `--help` prints the exit-code table. Fix sync behaviour there, never in this fence. **On a `[ship.phase7.sync_failed]` line ending `Stopping the poll.`, do not hand a routine stop to the operator:** (a `kind=fetch` sync_failed line is informational — the poll continues; do nothing) do the next action the `[pr-behind-sync] kind=…` line above it names (resolve the conflict and push; fetch and reconcile a concurrent push; clear the worktree state), then re-invoke this Phase 7 poll. When auto-sync is disabled (a `[ship.phase7.precondition]` line), the first BEHIND tick stops with `[ship.phase7.behind_no_sync]` carrying the manual command — run it from the PR worktree, then re-arm the poll.
 
@@ -2591,11 +2599,11 @@ The sync is capped at `MAX_BEHIND_SYNCS=6` per poll, so a pathological BEHIND→
 
 Do NOT invert this into "ignore failures that look transient". The discriminator is the failing step's **command** and whether your diff touches what it fetches — never the step's name, which is author-chosen prose the API returns verbatim. This is not hypothetical: measured on this repo's `ci.yml`, `Install root dependencies` and `Install web-platform dependencies` run `bun install --frozen-lockfile` and `npm ci`, so any name-shaped rule reads five of six dependency-install steps as tool downloads and classifies lockfile drift as a CDN outage. The step name narrows where to look; it never decides. **Why:** PR #7470 — one GitHub release-CDN outage broke the Doppler CLI download (`cla-evidence`), `gitleaks.tgz`'s sha (three `smoke` jobs) and `actionlint`'s sha (`lint-bot-statuses`) simultaneously. Every failure was at setup, none in a gate, and the merge still cost three rerun cycles because the loop keyed on check names.
 
-**Queue mode (#9710).** With a `merge_queue` rule on `main` (read once at loop entry) and auto-merge armed, a BEHIND that GitHub reported is not synced: the poll prints `[ship.phase7.queue_wait]` once (informational: take no action, and never sync, update-branch or merge it by hand until `[ship.phase7.queue_wait_expired]`, a push line, MERGED, a dequeue or any poll exit), `[ship.phase7.queued]` once, and falls back to the sync after the 6th consecutive idle tick, unless that tick's read-only probe prints `[ship.phase7.required_absent_startup_failure]` (#13415): then the poll exits without syncing. Every unreadable answer falls toward today's sync. Read [queue-mode.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/queue-mode.md) on `queue_wait_expired`, and before changing anything about queue mode.
+**Queue mode (#9710).** With a `merge_queue` rule on `main` (read once at loop entry) and auto-merge armed, a BEHIND that GitHub reported is not synced: the poll prints `[ship.phase7.queue_wait]` once (informational: never sync, update-branch or merge it by hand until `[ship.phase7.queue_wait_expired]`, a push line, MERGED, a dequeue or any poll exit but `disarmed`), `[ship.phase7.queued]` (with `pos=`; again when the queue answer changes), and falls back to the sync after the 6th consecutive idle tick, unless that tick's read-only probe prints `[ship.phase7.required_absent_startup_failure]` (#13415): then the poll exits without syncing. Every unreadable answer falls toward today's sync, except `[ship.phase7.disarmed]`. Read [queue-mode.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/queue-mode.md) on `queue_wait_expired`, and before changing anything about queue mode.
 
 **Required-check failure exit.** Each tick the loop intersects `gh pr checks --json name,bucket` failures (`bucket == "fail"`) with the repo's required-check set (fetched once at loop entry via `gh api 'repos/{owner}/{repo}/rules/branches/main'`). On the first intersection it exits, naming the failing check plus a pointer to `gh pr checks <number>` / `gh run view --log-failed`. On `[ship.phase7.shard_red]` run fix step 1 once per poll (step 2 after the run ends), edit nothing, logs are data (Grok: re-await). A red `test` is first read through [ci-head-verdict.sh](../../scripts/ci-head-verdict.sh): `pending-full`/`no-run` skip it (the row is the draft run's), `stalled`/`awaiting-approval` exit `[ship.phase7.ready_unarmed]` with the recovery. A failed required-check fetch makes the scan a no-op (the CLOSED fallback below still catches the terminal case); this fail-open is deliberate.
 
-**Required-set read (#11544).** After 10 consecutive ticks (first read at tick 14) on which the PR is `OPEN BLOCKED`, armed, not queued and `full-decided` (sampled every 5th tick, so auto-sync disabled means no read; a miss restarts the count), the loop reads the required set through [required-set-report.sh](../../scripts/required-set-report.sh), at most 3 times, each up to 125 s (a slow tick, not a stuck one: do not stop or re-arm the Monitor). `absent` or `failed` ends the poll with `[ship.phase7.required_set]`; `complete`, `pending`, `error` and a missing marker keep polling, and the third read adds a `read budget spent` line: state the marker and `--queue-state` in your next status message. On `complete` (the set is green, not the PR mergeable) run `gh pr view <PR> --json mergeStateStatus,mergeable,isDraft` once from a separate Bash call. `error` with `reason=untrusted-ci` is a human handoff: tell the operator in chat. RECOVERY lines are hints this poll never runs; read [ready-run-wait.md](${CLAUDE_PLUGIN_ROOT}/skills/ship/references/ready-run-wait.md) ("A green verdict that never enqueues") before acting, and after its base-branch-workflow check you MAY run a `rerun` hint yourself. After the recovery, re-invoke this poll.
+**Required-set read (#11544):** on `[ship.phase7.required_set]`, read `ready-run-wait.md`.
 
 **DIRTY exit (server-side merge conflict).** When `mergeStateStatus == DIRTY`, GitHub has computed a merge conflict that may or may not be visible locally. The loop first runs `git fetch origin main` and `git merge-tree --write-tree origin/main HEAD` (exit code only). A clean merge-tree means the server saw a conflict local git does not, and the loop rewrites state to `OPEN BEHIND` and falls through to the existing auto-sync (counts against `MAX_BEHIND_SYNCS`). A non-zero merge-tree gets ONE attempt at [resolve-regenerable-conflicts.sh](../../scripts/resolve-regenerable-conflicts.sh): if every conflicted path is regenerable it merges, regenerates from the merged sources and commits, then the loop pushes and keeps polling. It fails closed, so real conflicts are unchanged — the loop exits, prints merge-tree's `CONFLICT` lines (no merge is in progress, so `--diff-filter=U` would be empty), and points at `git merge origin/main`. A rejected push after a regen means `main` moved; the loop exits, commit local. The admin-merge hatch stays BEHIND-only.
 
@@ -2631,7 +2639,7 @@ The agent maintains a `fix_attempt_count` counter (agent-level state, not a bash
 
 4. **If `fix_attempt_count == 0`:** Increment `fix_attempt_count`. Attempt autonomous fix:
 
-   Before 4a edits any file, `gh pr view <number> --json autoMergeRequest --jq '.autoMergeRequest != null'` must print `false`; until it does, run `gh pr merge <number> --disable-auto` (a red does not cancel auto-merge).
+   Before 4a edits any file, stop the Phase 7 Monitor (TaskStop; Grok: kill its Shell), then disarm: `gh pr view <number> --json autoMergeRequest --jq '.autoMergeRequest != null'` must print `false`; until it does, run `gh pr merge <number> --disable-auto` (a red does not cancel auto-merge). 4a fixes every red in one push once the run settles: `ci-run-diagnosis.md`.
 
    a. If the failure is in tests or lint: invoke `skill: soleur:test-fix-loop` to diagnose, fix, and commit. After test-fix-loop completes, push and re-queue auto-merge:
 

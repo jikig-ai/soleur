@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Follow-through verification for #7341 — the post-recut FILL RATE.
+# Standing registry-store FILL RATE probe (born as the #7341 follow-through; #7341 closed 2026-08-14,
+# and since 2026-10-16 scheduled-zot-restart-loop.yml runs it every hour — ADR-096).
 #
 # WHY A FILL RATE AND NOT A DISK READING. The 2026-08-10 registry-luks-recut wiped a 100%-full
 # store and rebuilt on a fresh LUKS cpx22. Hours later `pcent` was 6 and `zot_restarts` 0. That
@@ -23,9 +24,10 @@
 #
 # ── EVERY PARSE STEP BELOW IS A GUARD. DO NOT REGEX THE WHOLE ROW. ───────────────────────────
 #
-# This probe reads a multiplexed log stream and its exit code AUTO-CLOSES a P1 incident tracker.
-# Three of the guards come from `scripts/lib/zot-telemetry-parse.sh`, which exists so the #6288
-# soak, the #6291 restart-loop alarm and this probe cannot drift apart on them; its header calls
+# This probe reads a multiplexed log stream and its verdict files, and through the workflow's
+# 6-hour hysteresis closes, the [ci/zot-fill-rate] breach issue. Three of the guards come from
+# `scripts/lib/zot-telemetry-parse.sh`, which exists so its consumers (listed in its header)
+# cannot drift apart on them; its header calls
 # duplicating them "a maintenance hazard", and the first version of this file was that hazard
 # realised — it hand-rolled `re.search(r"pcent=(\d+)")` over the raw row and had all three holes.
 # Each was demonstrated flipping a verdict, not argued:
@@ -63,7 +65,9 @@
 #
 # Exit semantics (per sweep-followthroughs.sh contract):
 #   0 = PASS       pcent under threshold AND the trailing segment not projecting a breach
-#   1 = FAIL       breach, or projected breach — the refill is live; #7341 stays open
+#   1 = FAIL       breach, or projected breach — the refill is live; the workflow files or keeps
+#                  the [ci/zot-fill-rate] breach issue open (a level breach FAILs from the trailing
+#                  hour alone, ahead of the 24h span gate that only the slope needs — #10464)
 #   * = TRANSIENT  the store's state could not be established. Each cause prints a DISTINCT
 #                  message: "cannot measure" must never read as "fine", and an operator reading
 #                  only the sweeper's issue comment has no other instrument.
@@ -74,8 +78,11 @@
 #                              expand them; the constants they need arrive via the environment.
 set -uo pipefail
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
+# CDPATH is cleared so a caller's CDPATH cannot redirect (or echo into) these resolutions; an empty
+# root would point the lib path at /scripts/lib, so it is refused rather than sourced.
+SCRIPT_DIR="$(CDPATH='' cd -P -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)"
+REPO_ROOT="$(CDPATH='' cd -P -- "${SCRIPT_DIR}/../.." && pwd -P)"
+[[ -n "$SCRIPT_DIR" && -n "$REPO_ROOT" ]] || { echo "TRANSIENT: could not resolve the probe's own directory"; exit 2; }
 # The indirection is the test seam. `betterstack-query.sh` is reached by absolute path, not via
 # PATH, so the stub-a-binary harness the sibling soaks use cannot reach it. Production never sets
 # ZOT_FILL_QUERY: the sweeper runs `env -i` with a CLOSED allowlist and this name is absent from
@@ -94,15 +101,26 @@ WINDOW="${ZOT_FILL_WINDOW:-72h}"
 [[ -x "$QUERY" ]] || { echo "TRANSIENT: ${QUERY} is not executable"; exit 2; }
 [[ -r "$PARSE_LIB" ]] || { echo "TRANSIENT: ${PARSE_LIB} is not readable — refusing to hand-roll the trusted-region parse"; exit 2; }
 command -v python3 >/dev/null || { echo "TRANSIENT: python3 is not on PATH"; exit 2; }
-# NOT sourced, and the reason is mechanical rather than a preference. `zot_trusted_region` is
-# `sort | sed 's/ zot_last_err=.*//'`, which cuts to END OF LINE — on a JSONEachRow row that also
-# removes the closing `"}`, so the row no longer decodes and every sample silently vanishes
-# (measured: n=0 from 144 rows). The library's consumers grep whole lines; this probe must decode
-# them, so the same three invariants are applied post-decode below, each labelled with the library
-# function it mirrors. Duplicating a security invariant is the hazard the library's own header
-# warns about, so this divergence is filed for reconciliation rather than left implicit — a
-# JSON-aware variant belongs in the library. The readability check above stays: if the library is
-# missing, the invariants it documents are probably being reasoned about wrongly here too.
+# SOURCED (#10463). zot_samples_json is the JSON-aware form of the three invariants above
+# (zot_trusted_region / zot_newest_boot / zot_scope_to_boot cut to END OF LINE, which on a
+# JSONEachRow row removes the closing quote and brace, so the row no longer decodes). This probe
+# kept a private copy until the library grew that form; it no longer does.
+# The load (the source rc, then the presence of each function the probe calls) and the call are
+# each checked, and every refusal is HEADERLESS: with no
+# `zot-fill-rate` header line the workflow classifies the run UNEVALUATED and files the
+# probe-defect issue, where an ordinary TRANSIENT would be suppressed by ALARM_EXIT 2/3/4. This
+# probe has no `set -e`, so an unchecked call that crashed would read as `no_real_boot_id`.
+# shellcheck source=scripts/lib/zot-telemetry-parse.sh
+if ! source "$PARSE_LIB"; then
+  echo "TRANSIENT: ${PARSE_LIB} did not load (source rc non-zero); refusing to hand-roll the parse"
+  exit 2
+fi
+for _fn in zot_samples_json zot_envelope_anchor; do
+  if ! declare -F "$_fn" >/dev/null; then
+    echo "TRANSIENT: ${PARSE_LIB} does not define ${_fn}; refusing to hand-roll the parse"
+    exit 2
+  fi
+done
 
 # Keep stderr AND the exit code. `2>/dev/null` here destroyed the most likely first-run failure:
 # an unprovisioned secret resolves to "", the sweeper still forwards it (it tests for SET, not
@@ -113,25 +131,28 @@ qerr="$(mktemp)"; WORK_BOOT="$(mktemp)"
 # trap owns every tempfile the script creates (ADR-129 rule (c)) rather than each call site
 # hand-rolling its own rm on each exit path.
 AERR="$(mktemp)"; APERR="$(mktemp)"
-trap 'rm -f "$qerr" "$WORK_BOOT" "$AERR" "$APERR"' EXIT INT TERM
+# EXIT only: bash runs it when a signal ends the script. A cleanup-only INT/TERM trap would remove
+# the tempfiles and let the script run on.
+trap 'rm -f "$qerr" "$WORK_BOOT" "$AERR" "$APERR"' EXIT
 # Capture rc on its OWN line. Inside `if ! cmd; then`, `$?` is the negated test result, not the
 # command's exit status, so `qrc` read 0 for every failure and the rc=3 credential branch below
 # was unreachable. The harness caught it; a live run would have printed "exited 0".
 raw="$("$QUERY" --since "$WINDOW" --grep SOLEUR_ZOT_DISK --limit 5000 2>"$qerr")"; qrc=$?
 if (( qrc != 0 )); then
-  echo "zot-fill-rate[#7341]: TRANSIENT query_rc=${qrc}"
-  echo "TRANSIENT: betterstack-query.sh exited ${qrc}: $(head -c 600 "$qerr")"
+  echo "zot-fill-rate: TRANSIENT query_rc=${qrc}"
+  # Flattened: a newline in the query's stderr must not put a second `zot-fill-rate:` line at column 0.
+  echo "TRANSIENT: betterstack-query.sh exited ${qrc}: $(head -c 600 "$qerr" | tr '\n\r\t' '   ')"
   [[ "$qrc" == "3" ]] && echo "  rc=3 is the credential guard — BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD} unset or EMPTY."
   echo "  NOT evidence about the store."
   exit 2
 fi
 
 rows_total="$(printf '%s\n' "$raw" | grep -c '[^[:space:]]' || true)"
-envelope="$(printf '%s\n' "$raw" | { grep -F '"raw":"{\"message\":\"SOLEUR_ZOT_DISK ' || true; })"   # guard 1
+envelope="$(printf '%s\n' "$raw" | zot_envelope_anchor)"   # guard 1 (the lib's anchor; it ends `|| true`)
 rows_env="$(printf '%s\n' "$envelope" | grep -c '[^[:space:]]' || true)"
 
 if [[ "${rows_env:-0}" -eq 0 ]]; then
-  echo "zot-fill-rate[#7341]: TRANSIENT no_emission_rows rows_returned=${rows_total} window=${WINDOW}"
+  echo "zot-fill-rate: TRANSIENT no_emission_rows rows_returned=${rows_total} window=${WINDOW}"
   echo "TRANSIENT: the query answered but ZERO rows matched the emission envelope. A MEASURED"
   echo "  absence, not a query failure: the heartbeat is not landing, so the registry is currently"
   echo "  UNOBSERVABLE from THIS instrument. A dead heartbeat is not a low disk. (Since 2026-08-12"
@@ -141,65 +162,23 @@ if [[ "${rows_env:-0}" -eq 0 ]]; then
   exit 2
 fi
 
-samples="$(printf '%s\n' "$envelope" | BOOT_OUT="$WORK_BOOT" python3 -c '
-import sys, json, re, datetime, os
-rows=[]
-for line in sys.stdin:
-    line=line.strip()
-    if not line: continue
-    try: row=json.loads(line)
-    except Exception: continue
-    dt=row.get("dt","")
-    inner=row.get("raw","")
-    if isinstance(inner,str) and inner.lstrip().startswith("{"):
-        try: inner=json.loads(inner)
-        except Exception: pass
-    msg=inner.get("message","") if isinstance(inner,dict) else str(inner)
-    # MIRRORS zot_trusted_region: cut the free-text zot_last_err tail BEFORE any key=value parse,
-    # so a crafted zot log line cannot spoof pcent= or boot_id=. Applied to the decoded message
-    # rather than the raw line, which is the only difference from the library.
-    msg=msg.split(" zot_last_err=")[0]
-    b=re.search(r"boot_id=([0-9a-fA-F-]+)", msg)
-    # MIRRORS zot_newest_boot: "unknown" is cloud-init /proc fallback, not an identity.
-    if not b or b.group(1)=="unknown": continue
-    # Does NOT match the pcent=-1 df-failure sentinel; with the tail already cut there is nothing
-    # further along to fall through to.
-    # {1,3} plus a trailing non-digit lookahead: an over-long digit string DROPS the row. The old
-    # `(\d+)` let a 5000-digit forgery crash int() (ValueError, a probe defect) or a 7-digit one
-    # become `cur`. This can only turn a crash or forgery into exit 2, never into a PASS.
-    m=re.search(r"pcent=([0-9]{1,3})(?![0-9])", msg)
-    if not (dt and m): continue
-    # Better Stack emits dt NAIVE IN UTC. .timestamp() on a naive datetime assumes LOCAL, which on
-    # a UTC+2 host read every sample two hours old and made the staleness gate call a live
-    # heartbeat 124 minutes stale. Differences are immune to a constant offset, so span and slope
-    # were never affected -- only the wall-clock comparison. Pin it, do not inherit the host.
-    try:
-        ts=(datetime.datetime.fromisoformat(dt.split(".")[0])
-            .replace(tzinfo=datetime.timezone.utc).timestamp())
-    except Exception: continue
-    rows.append((int(ts), int(m.group(1)), b.group(1)))
-if not rows:
-    raise SystemExit(0)
-rows.sort()
-# MIRRORS zot_scope_to_boot: newest real boot wins; a host replace reuses the hostname, so boot_id
-# is what separates old-host from new-host events.
-current=rows[-1][2]
-open(os.environ["BOOT_OUT"],"w").write(current)
-print("\n".join(f"{t} {p}" for t,p,b in rows if b==current))
-')"
+samples="$(printf '%s\n' "$envelope" | zot_samples_json "$WORK_BOOT")" || {
+  echo "TRANSIENT: zot_samples_json rc=$? on ${rows_env} envelope rows; the shared parse failed, NOT evidence about the store"
+  exit 2
+}
 
 n="$(printf '%s\n' "$samples" | grep -c '[0-9]' || true)"
 boot="$(cat "$WORK_BOOT" 2>/dev/null || true)"
 rows_scoped="$n"
 if [[ -z "$boot" ]]; then
-  echo "zot-fill-rate[#7341]: TRANSIENT no_real_boot_id rows_env=${rows_env} window=${WINDOW}"
+  echo "zot-fill-rate: TRANSIENT no_real_boot_id rows_env=${rows_env} window=${WINDOW}"
   echo "TRANSIENT: no emission carries a usable boot_id — every row has boot_id=unknown (cloud-init's"
   echo "  /proc fallback), so samples cannot be scoped to a boot. Unscoped, a recut reads as a trend,"
   echo "  the exact defect this probe exists to prevent. Refusing rather than guessing."
   exit 2
 fi
 if [[ "${n:-0}" -lt 12 ]]; then
-  echo "zot-fill-rate[#7341]: TRANSIENT too_few_samples n=${n:-0} rows_env=${rows_env} rows_scoped=${rows_scoped} boot=${boot:0:8} window=${WINDOW}"
+  echo "zot-fill-rate: TRANSIENT too_few_samples n=${n:-0} rows_env=${rows_env} rows_scoped=${rows_scoped} boot=${boot:0:8} window=${WINDOW}"
   if [[ "${rows_scoped:-0}" -ge 12 ]]; then
     echo "TRANSIENT: ${rows_scoped} rows for this boot but only ${n:-0} parsed — the marker shape may"
     echo "  have changed, or every row carries the pcent=-1 df-failure sentinel. A PARSE problem, not a quiet store."
@@ -250,10 +229,6 @@ if len(seg) < 12:
 t0=seg[0][0]
 xs=[(t-t0)/86400.0 for t,_ in seg]; ys=[float(p) for _,p in seg]
 span=xs[-1]
-if span < min_span:
-    tag = "since_reclaim" if segmented else "of_history"
-    print(f"TRANSIENT span={span*24:.1f}h_{tag}_under_{min_span*24:.0f}h_pcent={ys[-1]:.0f}")
-    raise SystemExit(0)
 
 # GUARD 5 -- cur is the MEDIAN of the trailing hour (12 five-minute beats), so one df-resolved-to-
 # root reading cannot flip the verdict. The max over that window is reported too: if they diverge
@@ -268,8 +243,33 @@ slope=(sum((x-mx)*(y-my) for x,y in zip(xs,ys))/den) if den else 0.0
 proj=cur+slope*horizon
 ends=f"first={ys[0]:.0f}_last={ys[-1]:.0f}_median12={cur:.0f}_max12={mx_tail:.0f}_span={span*24:.0f}h"
 if segmented: ends += f"_fit_from_reclaim@{cut}"
+
+level_fail=f"FAIL pcent={cur:.0f}_at_or_over_{pmax:.0f}_slope={slope:+.2f}pp/day_{ends}"
+
+# LEVEL BEFORE SPAN (#10464). A level reading needs only the trailing hour; only the SLOPE needs a
+# 24h baseline. Behind the span gate, a store back over the threshold within a day of a reclaim or
+# reboot read TRANSIENT for up to 25h. The trailing-3 median must agree as well: a reclaim registers
+# as a cut only after 12 following samples, so for its first few beats the trailing-12 median still
+# reads the pre-reclaim level. What that buys is bounded (R4 refinement): on a boot YOUNGER than the
+# span gate, beats 2-6 after a reclaim read TRANSIENT instead of FAIL (from beat 7 the trailing-12
+# median is below the line anyway); beat 1 still FAILs here, two of the last three samples being
+# pre-reclaim. On an OLDER boot beat 1 FAILs here too, and the median-only post-span check below
+# FAILs beats 2-6.
+last3=sorted(ys[-3:])
+if cur >= pmax and last3[len(last3)//2] >= pmax:
+    print(level_fail + "_level_check=pre_span")
+    raise SystemExit(0)
+
+if span < min_span:
+    tag = "since_reclaim" if segmented else "of_history"
+    print(f"TRANSIENT span={span*24:.1f}h_{tag}_under_{min_span*24:.0f}h_pcent={ys[-1]:.0f}")
+    raise SystemExit(0)
+
+# Median-only, by ruling (R4 refinement): with a 24h baseline a just-emptied store FAILs here until
+# the trailing-12 median falls, about 30 minutes. Harmless (the breach issue gets a comment), and the
+# early check above is the one the trailing-3 median protects.
 if cur >= pmax:
-    print(f"FAIL pcent={cur:.0f}_at_or_over_{pmax:.0f}_slope={slope:+.2f}pp/day_{ends}")
+    print(level_fail + "_level_check=post_span")
 elif slope > 0 and proj >= pmax:
     days=(pmax-cur)/slope
     print(f"FAIL pcent={cur:.0f}_slope={slope:+.2f}pp/day_projects_{pmax:.0f}_in_{days:.1f}d_{ends}")
@@ -417,10 +417,10 @@ else:
 # boot= on EVERY verdict: the correctness argument of this check is boot scoping, so the artifact
 # an operator reads must say which boot was measured, or a stale-vs-recut ambiguity is not
 # checkable from the issue comment alone.
-echo "zot-fill-rate[#7341]: ${verdict} ${detail} samples=${n} boot=${boot:0:8} window=${WINDOW}"
+echo "zot-fill-rate: ${verdict} ${detail} samples=${n} boot=${boot:0:8} window=${WINDOW}"
 case "$verdict" in
   PASS) exit 0 ;;
-  FAIL) echo "The store is refilling toward the threshold. The zot#4235 fix (#4236) ships in v2.1.21+ and is in the v2.1.22 pin (staged; the live host may still run the older one), so if this host is on that pin weigh other causes, including the orphaned .uploads/ lead (i/o timeout during PatchBlobUpload cleanup, observed 2026-08-10)."
+  FAIL) echo "The store is at or refilling toward the threshold (a level FAIL can arrive on a young boot, within an hour of a reclaim). The zot#4235 fix (#4236) ships in v2.1.21+ and is in the v2.1.22 pin (staged; the live host may still run the older one), so if this host is on that pin weigh other causes, including the orphaned .uploads/ lead (i/o timeout during PatchBlobUpload cleanup, observed 2026-08-10)."
         attribution_lead || true
         exit 1 ;;
   TRANSIENT) echo "TRANSIENT: the store's state could not be established. NOT a pass."; exit 2 ;;

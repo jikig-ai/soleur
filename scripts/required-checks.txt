@@ -62,10 +62,13 @@
 # encryption-posture ledger sweep, so a bot PR's synthetic `test` green is
 # sound only while the bot action's ALLOWED_PATHS ({weakness-digest.md}) stays
 # disjoint from the sweep's surface (the ledger, every *.tf, every file under
-# apps/*/infra/, and the docs/legal/ disclosed_as anchors, in docs/legal/ and
-# in their published mirrors under plugins/soleur/docs/pages/legal/, #8620). Re-derive that
-# intersection before widening ALLOWED_PATHS; see the ADR-140 addendum of
-# 2026-09-23.
+# apps/*/infra/, all markdown files under docs/legal/ and their published
+# mirrors under plugins/soleur/docs/pages/legal/, #8620/#13767,
+# knowledge-base/legal/compliance-posture.md,
+# knowledge-base/operations/expenses.md, and code files cited by enforced_at /
+# app-layer-envelope evidence, #13767 / ADR-343). Re-derive that intersection
+# before widening ALLOWED_PATHS; see the ADR-140 addenda of 2026-09-23 and
+# 2026-12-08.
 # That disjointness is the encryption-posture sweep's alone. The `test` sweep
 # also reaches the digest through always-on suites that read knowledge-base/
 # wholesale: scripts/generate-kb-index-live (predates #12348; the bot action
