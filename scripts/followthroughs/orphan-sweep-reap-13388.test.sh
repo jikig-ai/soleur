@@ -193,6 +193,7 @@ check_eq "xtrace-refused-rc" "78" "$xtrace_rc"
 
 # 9. Mutation control 1: drop CONTAINER_NAME filter -> spoofed rows wrongly accepted (Guard 3 row 1)
 M_NOSPOOF="${TMP}/mut-nospoof.sh"
+# shellcheck disable=SC2016  # sed pattern matches literal jq variable $r
 sed 's/and \$r\.CONTAINER_NAME == "soleur-web-platform"//' "$PROBE" > "$M_NOSPOOF"
 F_SPOOF4="${TMP}/spoof4.jsonl"
 {
