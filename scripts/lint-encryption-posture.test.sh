@@ -3368,6 +3368,75 @@ mk_g2_repo("g2-auto-dash", cp=CP_GOOD.replace(
 ).replace("| Hetzner Online GmbH | SIGNED |", "| Hetzner Online GmbH | SIGNED [2026-12-08: Superseded — NOT EXECUTED] |"))
 mk_g2_repo("g2-fence-comment", cp="```md\n<!--\n```\n" + CP_GOOD + "\n```md\n-->\n```\n")
 
+# --- Wave 1 (#13768) provider + soleur_endpoints fixtures (synthesized) ---
+def mk_w1_prov(base_p, *, proc=None, tls_eps=None, exp_kex="X25519MLKEM768", at_rest="symmetric-256-grover-safe", signing="n/a-no-signing", verify_by="2027-01-01", renewal=None):
+    row = dict(base_p)
+    row["procurement_status"] = proc if proc is not None else ("probe-only" if row["tier"] == "tier-2" else "active")
+    row["tls_endpoints"] = tls_eps if tls_eps is not None else [{"host": "api.example.test", "port": 443, "expected_kex_group": "X25519MLKEM768"}]
+    row["expected_kex_group"] = exp_kex
+    row["at_rest_pqc_status"] = at_rest
+    row["signing_pqc_status"] = signing
+    row["verify_by"] = verify_by
+    if renewal is not None:
+        row["contract_renewal_date"] = renewal
+    return row
+
+def w1_open_dpas(exclude=()):
+    return [mk_w1_prov(r) for r in open_dpas(exclude=exclude)]
+
+w1_ok_soleur = [
+    {"host": "app.example.test", "port": 443, "protocol": "tls", "expected_kex_group": "X25519MLKEM768", "probe_status": "active"},
+    {"host": "staging.example.test", "port": 443, "protocol": "tls", "expected_kex_group": "X25519MLKEM768", "probe_status": "not-yet-deployed", "tracking_issue": "#99999"},
+]
+w1_pass_led = mk_base_ledger(provs=[mk_w1_prov(mk_prov("Hetzner", "tier-1", "Hetzner Online GmbH", "signed"))] + w1_open_dpas())
+w1_pass_led["soleur_endpoints"] = w1_ok_soleur
+jw("w1-pass.json", w1_pass_led)
+
+w1_kex_bad = mk_base_ledger(provs=[
+    mk_w1_prov(
+        mk_prov("Hetzner", "tier-1", "Hetzner Online GmbH", "signed"),
+        tls_eps=[{"host": "api.example.test", "port": 443, "expected_kex_group": "classical"}],
+        exp_kex="X25519MLKEM768",
+    )
+] + w1_open_dpas())
+jw("w1-kex-mismatch.json", w1_kex_bad)
+
+w1_proc_bad = mk_base_ledger(provs=[
+    mk_w1_prov(mk_prov("Hetzner", "tier-1", "Hetzner Online GmbH", "signed"), proc="probe-only")
+] + w1_open_dpas())
+jw("w1-proc-mismatch.json", w1_proc_bad)
+
+w1_vb_exp = mk_base_ledger(provs=[
+    mk_w1_prov(mk_prov("Hetzner", "tier-1", "Hetzner Online GmbH", "signed"), verify_by="2026-07-01")
+] + w1_open_dpas())
+jw("w1-verify-expired.json", w1_vb_exp)
+
+w1_vb_bad = mk_base_ledger(provs=[
+    mk_w1_prov(mk_prov("Hetzner", "tier-1", "Hetzner Online GmbH", "signed"), verify_by="2027-02-30")
+] + w1_open_dpas())
+jw("w1-verify-bad-date.json", w1_vb_bad)
+
+w1_sep_empty = dict(w1_pass_led)
+w1_sep_empty["soleur_endpoints"] = []
+jw("w1-soleur-empty.json", w1_sep_empty)
+
+w1_sep_proto = dict(w1_pass_led)
+w1_sep_proto["soleur_endpoints"] = [
+    {"host": "app.example.test", "port": 443, "protocol": "tls", "expected_kex_group": "mlkem768x25519-sha256", "probe_status": "active"}
+]
+jw("w1-soleur-proto-kex.json", w1_sep_proto)
+
+w1_sep_nyd = dict(w1_pass_led)
+w1_sep_nyd["soleur_endpoints"] = [
+    {"host": "staging.example.test", "port": 443, "protocol": "tls", "expected_kex_group": "X25519MLKEM768", "probe_status": "not-yet-deployed"}
+]
+jw("w1-soleur-nyd-notrack.json", w1_sep_nyd)
+
+w1_partial = mk_base_ledger(provs=[
+    mk_w1_prov(mk_prov("Hetzner", "tier-1", "Hetzner Online GmbH", "signed"))
+] + open_dpas())
+jw("w1-partial-sibling.json", w1_partial)
+
 # --- Guard 3 fixtures ---
 mk_base_files("g3-ok")
 os.symlink("conn.ts", pqc_fixture / "g3-ok/apps/demo/conn-link.ts")
@@ -3707,10 +3776,22 @@ checks = [
     ("ASYM_PQC_STATUS_VALUES", mod.ASYM_PQC_STATUS_VALUES, set(defs["asymmetric_primitive"]["properties"]["pqc_status"]["enum"])),
     ("PROVIDER_TIER_VALUES", mod.PROVIDER_TIER_VALUES, set(defs["provider"]["properties"]["tier"]["enum"])),
     ("PROVIDER_DPA_STATUS_VALUES", mod.PROVIDER_DPA_STATUS_VALUES, set(defs["provider"]["properties"]["dpa_status"]["enum"])),
+    ("PROVIDER_PROCUREMENT_STATUS_VALUES", mod.PROVIDER_PROCUREMENT_STATUS_VALUES, set(defs["provider"]["properties"]["procurement_status"]["enum"])),
+    ("PROVIDER_EXPECTED_KEX_VALUES", mod.PROVIDER_EXPECTED_KEX_VALUES, set(defs["provider"]["properties"]["expected_kex_group"]["enum"])),
+    ("TLS_ENDPOINT_KEX_VALUES", mod.TLS_ENDPOINT_KEX_VALUES, set(defs["provider"]["properties"]["tls_endpoints"]["items"]["properties"]["expected_kex_group"]["enum"])),
+    ("SSH_ENDPOINT_KEX_VALUES", mod.SSH_ENDPOINT_KEX_VALUES, set(defs["provider"]["properties"]["ssh_endpoints"]["items"]["properties"]["expected_kex_group"]["enum"])),
+    ("PROVIDER_AT_REST_PQC_VALUES", mod.PROVIDER_AT_REST_PQC_VALUES, set(defs["provider"]["properties"]["at_rest_pqc_status"]["enum"])),
+    ("PROVIDER_SIGNING_PQC_VALUES", mod.PROVIDER_SIGNING_PQC_VALUES, set(defs["provider"]["properties"]["signing_pqc_status"]["enum"])),
+    ("SOLEUR_ENDPOINT_PROTOCOL_VALUES", mod.SOLEUR_ENDPOINT_PROTOCOL_VALUES, set(defs["soleur_endpoint"]["properties"]["protocol"]["enum"])),
+    ("SOLEUR_ENDPOINT_PROBE_STATUS_VALUES", mod.SOLEUR_ENDPOINT_PROBE_STATUS_VALUES, set(defs["soleur_endpoint"]["properties"]["probe_status"]["enum"])),
+    ("SOLEUR_ENDPOINT_KEX_VALUES", mod.SOLEUR_ENDPOINT_KEX_VALUES, set(defs["soleur_endpoint"]["properties"]["expected_kex_group"]["enum"])),
     ("AT_REST_ALLOWED_KEYS", mod.AT_REST_ALLOWED_KEYS, set(defs["store"]["properties"]["at_rest"]["properties"].keys())),
     ("IN_TRANSIT_ALLOWED_KEYS", mod.IN_TRANSIT_ALLOWED_KEYS, set(defs["connection"]["properties"]["in_transit"]["properties"].keys())),
     ("ASYM_ALLOWED_KEYS", mod.ASYM_ALLOWED_KEYS, set(defs["asymmetric_primitive"]["properties"].keys())),
     ("PROVIDER_ALLOWED_KEYS", mod.PROVIDER_ALLOWED_KEYS, set(defs["provider"]["properties"].keys())),
+    ("TLS_ENDPOINT_ALLOWED_KEYS", mod.TLS_ENDPOINT_ALLOWED_KEYS, set(defs["provider"]["properties"]["tls_endpoints"]["items"]["properties"].keys())),
+    ("SSH_ENDPOINT_ALLOWED_KEYS", mod.SSH_ENDPOINT_ALLOWED_KEYS, set(defs["provider"]["properties"]["ssh_endpoints"]["items"]["properties"].keys())),
+    ("SOLEUR_ENDPOINT_ALLOWED_KEYS", mod.SOLEUR_ENDPOINT_ALLOWED_KEYS, set(defs["soleur_endpoint"]["properties"].keys())),
     ("EXCEPTION_ALLOWED_KEYS", mod.EXCEPTION_ALLOWED_KEYS, set(defs["exception"]["properties"].keys())),
     ("STORE_ALLOWED_KEYS", mod.STORE_ALLOWED_KEYS, set(defs["store"]["properties"].keys())),
     ("CONNECTION_ALLOWED_KEYS", mod.CONNECTION_ALLOWED_KEYS, set(defs["connection"]["properties"].keys())),
@@ -3718,10 +3799,12 @@ checks = [
 for name, got, exp in checks:
     if got != exp:
         parity_errs.append(f"{name}: linter={sorted(got)} schema={sorted(exp)}")
-if len(real_led.get("providers", [])) < 13:
-    parity_errs.append(f"real providers={len(real_led.get('providers', []))} < 13")
-if len(real_led.get("asymmetric_primitives", [])) < 7:
-    parity_errs.append(f"real asymmetric_primitives={len(real_led.get('asymmetric_primitives', []))} < 7")
+if len(real_led.get("providers", [])) < 24:
+    parity_errs.append(f"real providers={len(real_led.get('providers', []))} < 24")
+if len(real_led.get("asymmetric_primitives", [])) < 8:
+    parity_errs.append(f"real asymmetric_primitives={len(real_led.get('asymmetric_primitives', []))} < 8")
+if len(real_led.get("soleur_endpoints", [])) < 3:
+    parity_errs.append(f"real soleur_endpoints={len(real_led.get('soleur_endpoints', []))} < 3")
 if any("pqc_status" not in s["at_rest"] for s in real_led["stores"]):
     parity_errs.append("real ledger store missing pqc_status")
 if any("pqc_kex" not in c["in_transit"] for c in real_led["connections"]):
@@ -3763,6 +3846,17 @@ if not parity_errs:
 else:
     results.append(("FAIL", "PQC-PARITY schema<->linter constants, real ledger completeness, and affected-paths coverage", "; ".join(parity_errs)))
 
+# Wave 1 (#13768) provider & soleur_endpoints checks (MB-P8, MB-P9, MB-P10, completeness)
+run_inproc("PQC-W1-1 valid Wave 1 providers + soleur_endpoints -> PASS", "g2-ok", "w1-pass.json", 0, "encryption-posture:", 0)
+run_inproc("PQC-W1-2 MB-P8 expected_kex_group vs tls_endpoints mismatch -> FAIL", "g2-ok", "w1-kex-mismatch.json", 1, "claims expected_kex_group 'X25519MLKEM768'", 1)
+run_inproc("PQC-W1-3 MB-P8 tier-1 procurement_status probe-only -> FAIL", "g2-ok", "w1-proc-mismatch.json", 1, "invalid procurement_status 'probe-only'", 1)
+run_inproc("PQC-W1-4 MB-P9 expired verify_by emits advisory ::warning:: and exits 0 -> PASS", "g2-ok", "w1-verify-expired.json", 0, "::warning::encryption-posture: provider 'Hetzner' verify_by 2026-07-01 is due/expired", 0)
+run_inproc("PQC-W1-5 invalid verify_by calendar date 2027-02-30 -> FAIL schema", "g2-ok", "w1-verify-bad-date.json", 1, "verify_by must be a real YYYY-MM-DD date", 1)
+run_inproc("PQC-W1-6 MB-P10 empty soleur_endpoints[] -> FAIL", "g2-ok", "w1-soleur-empty.json", 1, "soleur_endpoints[] is empty", 1)
+run_inproc("PQC-W1-7 MB-P10 TLS soleur_endpoint with SSH KEX -> FAIL", "g2-ok", "w1-soleur-proto-kex.json", 1, "uses non-TLS expected_kex_group", 1)
+run_inproc("PQC-W1-8 MB-P10 not-yet-deployed soleur_endpoint without tracking_issue -> FAIL", "g2-ok", "w1-soleur-nyd-notrack.json", 1, "omits tracking_issue", 1)
+run_inproc("PQC-W1-9 Wave 1 all-or-nothing sibling completeness -> FAIL", "g2-ok", "w1-partial-sibling.json", 1, "omits Wave 1 PQC field(s)", 5)
+
 with open(pqc_fixture / "batch-results.tsv", "w", encoding="utf-8") as fh:
     for st, lbl, det in results:
         fh.write(f"{st}\t{lbl}\t{det.replace(chr(10), ' ')}\n")
@@ -3803,11 +3897,29 @@ run_mutation "MB-P6/commented" "MB-P6" "$PQC_FIXTURE/g3-ok" "$PQC_FIXTURE/g3-env
 run_mutation "MB-P6/self-cert" "MB-P6" "$PQC_FIXTURE/g3-ok" "$PQC_FIXTURE/g3-env-selfcert.json"
 run_mutation "MB-P7/weak-ks" "MB-P7" "$PQC_FIXTURE/g4-weak-ks" "$PQC_FIXTURE/g4-luks.json"
 run_mutation "MB-P7/flag-before" "MB-P7" "$PQC_FIXTURE/g4-flag-before" "$PQC_FIXTURE/g4-luks.json"
+run_mutation "MB-P8/kex-mismatch" "MB-P8" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/w1-kex-mismatch.json"
+run_mutation "MB-P8/proc-mismatch" "MB-P8" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/w1-proc-mismatch.json"
+run_mutation "MB-P10/soleur-empty" "MB-P10" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/w1-soleur-empty.json"
+run_mutation "MB-P10/soleur-proto-kex" "MB-P10" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/w1-soleur-proto-kex.json"
+run_mutation "MB-P10/soleur-nyd" "MB-P10" "$PQC_FIXTURE/g2-ok" "$PQC_FIXTURE/w1-soleur-nyd-notrack.json"
+# MB-P9 advisory-warning mutation check: deleting MB-P9 silences the expired verify_by ::warning::
+_MBP9_BASE_OUT="$(python3 "$SUT_EXEC" --repo-sweep --repo-root "$PQC_FIXTURE/g2-ok" --ledger "$PQC_FIXTURE/w1-verify-expired.json" --today "$TODAY" 2>&1)" || true
+_MBP9_OV="$(_make_mutated_overlay marker "marker_MB-P9" "MB-P9")" || _MBP9_OV=""
+if [[ -n "$_MBP9_OV" ]] && grep -qF 'verify_by 2026-07-01 is due/expired' <<<"$_MBP9_BASE_OUT"; then
+  _MBP9_MUT_OUT="$(PYTHONPATH="$_MBP9_OV" PYTHONDONTWRITEBYTECODE=1 python3 "$SUT_EXEC" --repo-sweep --repo-root "$PQC_FIXTURE/g2-ok" --ledger "$PQC_FIXTURE/w1-verify-expired.json" --today "$TODAY" 2>&1)" || true
+  if ! grep -qF 'verify_by 2026-07-01 is due/expired' <<<"$_MBP9_MUT_OUT"; then
+    pass "MB-P9/verify-by-warn (MB-P9): deleting the advisory warning silences expired verify_by (branch is load-bearing)"
+  else
+    fail "MB-P9/verify-by-warn (MB-P9): deleting the advisory warning silences expired verify_by" "warning still appeared after mutation"
+  fi
+else
+  fail "MB-P9/verify-by-warn (MB-P9): baseline warning & overlay setup" "missing baseline warning or overlay"
+fi
 
 # ---------------------------------------------------------------------------
 # Minimum-cardinality guard (an empty/short run must not GREEN).
 # ---------------------------------------------------------------------------
-MIN_CASES=357  # measured TOTAL (248 before #13767 + 108 for PQC Wave 0 + 1 H1b submodule hermeticity check); raise with every added case (slack is attack budget)
+MIN_CASES=372  # measured TOTAL (357 Phase 1 + 9 PQC-W1 + 6 MB-P8/9/10); raise with every added case (slack is attack budget)
 echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
 if [[ "$TOTAL" -lt "$MIN_CASES" ]]; then

@@ -313,6 +313,7 @@ plugins/soleur/test/pencil-setup-skill-cli-form.test.sh	20	measured
 plugins/soleur/test/playwright-host-runner-pin.test.sh	1532	floor
 plugins/soleur/test/plugin-version.test.sh	10126	measured
 plugins/soleur/test/postmerge-inngest-family.test.sh	1535	floor
+plugins/soleur/test/pqc-provider-probe.test.sh	1532	floor
 plugins/soleur/test/pr-fanout-ledger.test.sh	37879	measured
 plugins/soleur/test/pr-overlap-preflight.test.sh	87696	measured
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	35140	measured

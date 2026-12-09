@@ -7,7 +7,13 @@ import unicodedata
 from datetime import date
 from pathlib import Path
 
-from .constants import EXPIRY_WARN_DAYS, PROVIDER_STALE_DAYS
+from .constants import (
+    EXPIRY_WARN_DAYS,
+    PROVIDER_STALE_DAYS,
+    SSH_ENDPOINT_KEX_VALUES,
+    TLS_ENDPOINT_KEX_VALUES,
+    iso_date,
+)
 from .guards_pqc import _MD_LINK_RE, _strip_html_comments_linear, check_retrieved_on_age
 from .infra import _resolve_confined_path, read_text
 
@@ -492,6 +498,49 @@ def check_providers(
         )
         # MUTATION-TARGET: MB-P4b end
 
+        # MUTATION-TARGET: MB-P8 start (Wave 1 expected_kex_group vs tls_endpoints[] consistency & tier/procurement parity)
+        tls_eps = row.get("tls_endpoints")
+        exp_kex = row.get("expected_kex_group")
+        if tls_eps is not None and exp_kex is not None:
+            ep_groups = {ep["expected_kex_group"] for ep in tls_eps}
+            derived = (
+                "mixed"
+                if len(ep_groups) > 1
+                else next(iter(ep_groups))
+            )
+            if exp_kex != derived:
+                fails.append(
+                    f"FAIL: provider '{pname}' claims expected_kex_group '{exp_kex}' "
+                    f"but tls_endpoints[] groups are {sorted(ep_groups)} (expected "
+                    f"'{derived}') -> reconcile expected_kex_group with tls_endpoints[] "
+                    "in scripts/encryption-posture-ledger.json"
+                )
+        proc = row.get("procurement_status")
+        if proc is not None:
+            if row["tier"] == "tier-1" and proc not in {"active", "blocked"}:
+                fails.append(
+                    f"FAIL: tier-1 provider '{pname}' has invalid procurement_status "
+                    f"'{proc}' -> tier-1 rows must use 'active' or 'blocked'"
+                )
+            elif row["tier"] == "tier-2" and proc != "probe-only":
+                fails.append(
+                    f"FAIL: tier-2 provider '{pname}' has invalid procurement_status "
+                    f"'{proc}' -> tier-2 rows must use 'probe-only'"
+                )
+        # MUTATION-TARGET: MB-P8 end
+
+        # MUTATION-TARGET: MB-P9 start (Wave 1 verify_by expiry advisory warning without merge freeze)
+        vb_raw = row.get("verify_by")
+        if vb_raw is not None:
+            vb_date = iso_date(vb_raw)
+            if vb_date is not None and today >= vb_date:
+                print(
+                    f"::warning::encryption-posture: provider '{pname}' verify_by "
+                    f"{vb_raw} is due/expired (today={today.isoformat()}); schedule "
+                    "a PQC/DPA review (advisory — does not block merge per ADR-343)"
+                )
+        # MUTATION-TARGET: MB-P9 end
+
     # MUTATION-TARGET: MB-P3b start (reverse completeness: every open DPA in compliance-posture.md must appear in providers[])
     if dpa_by_vendor is not None:
         for tbl_vendor, tbl_status in dpa_by_vendor.items():
@@ -502,4 +551,50 @@ def check_providers(
                     f"row linking '{tbl_vendor}' in scripts/encryption-posture-ledger.json"
                 )
     # MUTATION-TARGET: MB-P3b end
+
+
+def check_soleur_endpoints(ledger: dict, fails: list[str]) -> None:
+    """Guard 2b (#13768 / ADR-343): validate optional top-level `soleur_endpoints[]`
+    semantics (non-empty, unique host/port/protocol, protocol-matching KEX enum, and
+    `not-yet-deployed` tracking_issue requirement)."""
+    if "soleur_endpoints" not in ledger:
+        return
+    eps = ledger["soleur_endpoints"]
+    # MUTATION-TARGET: MB-P10 start (soleur_endpoints[] non-empty, unique, protocol-KEX match & not-yet-deployed tracking)
+    if not eps:
+        fails.append(
+            "FAIL: soleur_endpoints[] is empty -> remove the empty array in minimal "
+            "fixtures or populate soleur_endpoints[] in scripts/encryption-posture-ledger.json"
+        )
+        return
+    seen: set[tuple[str, int, str]] = set()
+    for ep in eps:
+        host = ep["host"]
+        proto = ep["protocol"]
+        port = ep.get("port", 443 if proto == "tls" else 22)
+        key = (host.lower(), port, proto)
+        if key in seen:
+            fails.append(
+                f"FAIL: soleur_endpoints[] duplicate endpoint {proto}://{host}:{port} -> "
+                "deduplicate soleur_endpoints[] in scripts/encryption-posture-ledger.json"
+            )
+        seen.add(key)
+        kex = ep["expected_kex_group"]
+        if proto == "tls" and kex not in TLS_ENDPOINT_KEX_VALUES:
+            fails.append(
+                f"FAIL: soleur_endpoints[] TLS endpoint '{host}' uses non-TLS "
+                f"expected_kex_group '{kex}' -> use one of {sorted(TLS_ENDPOINT_KEX_VALUES)}"
+            )
+        elif proto == "ssh" and kex not in SSH_ENDPOINT_KEX_VALUES:
+            fails.append(
+                f"FAIL: soleur_endpoints[] SSH endpoint '{host}' uses non-SSH "
+                f"expected_kex_group '{kex}' -> use one of {sorted(SSH_ENDPOINT_KEX_VALUES)}"
+            )
+        if ep["probe_status"] == "not-yet-deployed" and not ep.get("tracking_issue"):
+            fails.append(
+                f"FAIL: soleur_endpoints[] not-yet-deployed endpoint '{host}' omits "
+                "tracking_issue -> add tracking_issue (^#[0-9]+$) in "
+                "scripts/encryption-posture-ledger.json"
+            )
+    # MUTATION-TARGET: MB-P10 end
 

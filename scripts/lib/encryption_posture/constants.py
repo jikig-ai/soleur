@@ -49,10 +49,38 @@ PROVIDER_DPA_STATUS_VALUES = {
     "not-in-dpa-table",
 }
 PROVIDER_STALE_DAYS = 180
+PROVIDER_PROCUREMENT_STATUS_VALUES = {"active", "blocked", "probe-only"}
+PROVIDER_EXPECTED_KEX_VALUES = {"X25519MLKEM768", "classical", "mixed"}
+TLS_ENDPOINT_KEX_VALUES = {"X25519MLKEM768", "classical"}
+SSH_ENDPOINT_KEX_VALUES = {
+    "mlkem768x25519-sha256",
+    "sntrup761x25519-sha512@openssh.com",
+    "classical",
+}
+PROVIDER_AT_REST_PQC_VALUES = {
+    "symmetric-256-grover-safe",
+    "hybrid-pqc",
+    "classical-only",
+    "unverified",
+    "n/a-no-stored-data",
+}
+PROVIDER_SIGNING_PQC_VALUES = {
+    "hybrid-pqc",
+    "classical-only",
+    "rsa-1024-upgrade-tracked",
+    "vendor-blocked",
+    "n/a-no-signing",
+}
+SOLEUR_ENDPOINT_PROTOCOL_VALUES = {"tls", "ssh"}
+SOLEUR_ENDPOINT_PROBE_STATUS_VALUES = {"active", "not-yet-deployed"}
+SOLEUR_ENDPOINT_KEX_VALUES = TLS_ENDPOINT_KEX_VALUES | SSH_ENDPOINT_KEX_VALUES
 
 TRACKING_ISSUE_RE = re.compile(r"^#[0-9]+$")
 DATE_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
 LIVE_VERIFICATION_RE = re.compile(r"^(available|unavailable:.+)$")
+ROADMAP_URL_RE = re.compile(r"^(https://.+|none-published)$")
+TARGET_DATE_RE = re.compile(r"^([0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]{4}-Q[1-4]|[0-9]{4}|unannounced)$")
+SAFE_HOST_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]*[A-Za-z0-9])?$")
 
 
 def iso_date(value) -> date | None:
@@ -119,8 +147,13 @@ REQUIRED_TOP = (
 # Optional top-level keys (additive; do NOT bump schema_version). #6902/ADR-141:
 # live_coverage_floor is a self-declared integer arming the live-coverage floor
 # (see check_live_coverage_floor). Absent => 0 => floor inactive.
-# #13767/ADR-343: asymmetric_primitives and providers extend the ledger additively.
-OPTIONAL_TOP = ("live_coverage_floor", "asymmetric_primitives", "providers")
+# #13767/#13768/ADR-343: asymmetric_primitives, providers, and soleur_endpoints extend additively.
+OPTIONAL_TOP = (
+    "live_coverage_floor",
+    "asymmetric_primitives",
+    "providers",
+    "soleur_endpoints",
+)
 
 AT_REST_ALLOWED_KEYS = frozenset(
     {
@@ -167,8 +200,30 @@ PROVIDER_REQUIRED_KEYS = (
     "dpa_status",
     "retrieved_on",
 )
-PROVIDER_ALLOWED_KEYS = frozenset(PROVIDER_REQUIRED_KEYS) | {
+PROVIDER_WAVE1_REQUIRED_KEYS = (
+    "procurement_status",
+    "tls_endpoints",
+    "expected_kex_group",
+    "at_rest_pqc_status",
+    "signing_pqc_status",
+    "verify_by",
+)
+PROVIDER_WAVE1_ALL_KEYS = frozenset(PROVIDER_WAVE1_REQUIRED_KEYS) | {
+    "ssh_endpoints",
+    "roadmap_url",
+    "target_date",
+    "contract_renewal_date",
+}
+PROVIDER_ALLOWED_KEYS = frozenset(PROVIDER_REQUIRED_KEYS) | PROVIDER_WAVE1_ALL_KEYS | {
     "expenses_provider",
+    "tracking_issue",
+    "notes",
+}
+TLS_ENDPOINT_ALLOWED_KEYS = frozenset({"host", "port", "expected_kex_group"})
+SSH_ENDPOINT_ALLOWED_KEYS = frozenset({"host", "port", "expected_kex_group"})
+SOLEUR_ENDPOINT_REQUIRED_KEYS = ("host", "protocol", "expected_kex_group", "probe_status")
+SOLEUR_ENDPOINT_ALLOWED_KEYS = frozenset(SOLEUR_ENDPOINT_REQUIRED_KEYS) | {
+    "port",
     "tracking_issue",
     "notes",
 }

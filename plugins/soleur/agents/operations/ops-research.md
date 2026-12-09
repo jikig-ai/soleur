@@ -16,6 +16,7 @@ Read existing operations data before making recommendations:
 |------|---------|
 | `knowledge-base/operations/expenses.md` | Current recurring and one-time costs |
 | `knowledge-base/operations/domains.md` | Current domain registry |
+| `scripts/encryption-posture-ledger.json` | Tier-1/Tier-2 vendor PQC transit posture, `verify_by` dates, and DPA status parity |
 
 If files do not exist, proceed without baseline context.
 
@@ -24,6 +25,14 @@ If files do not exist, proceed without baseline context.
 Use WebSearch for broad research (pricing pages, reviews, comparisons). Use WebFetch for specific provider pages when detail is needed. Research 3-5 alternatives maximum. For cost optimization, include the current option as the baseline.
 
 Present a structured comparison table with a recommendation and explain why. Ask the user which option to pursue. If no option is better than the current setup, say so explicitly and stop.
+
+### Post-Quantum Transit & Renewal Gate (Tier-1 Vendors)
+
+When evaluating a new **Tier-1** vendor (any vendor handling customer data, secrets, auth, billing, or core hosting) or running a pre-renewal alternatives check:
+
+1. **Live TLS probe + roadmap + DPA columns:** Run `bash scripts/probe-pqc-compliance.sh --check-backend` and probe the candidate's production API endpoint(s) for TLS 1.3 hybrid post-quantum key exchange (`X25519MLKEM768`). Include three mandatory columns in the comparison table: `Hybrid PQ TLS`, `Published <=2027 Roadmap`, and `DPA Status` (cross-checked against `knowledge-base/legal/compliance-posture.md` — a green PQC probe **never** substitutes for an executed GDPR Art. 28(3) DPA or Chapter V transfer review, which route to `soleur:legal:clo`).
+2. **Non-PQC intake ceiling:** If a recommended Tier-1 vendor is classical-only today, explicitly note the gap and require a `verify_by` review expiry of **<=180 days** in `scripts/encryption-posture-ledger.json` before onboarding.
+3. **60-day pre-renewal / 180-day review check:** When an active Tier-1 vendor has neither hybrid PQ TLS nor a published <=2027 roadmap, run a bounded alternatives check **60 days before an annual/multi-year `contract_renewal_date`** (or at its **<=180-day `verify_by` review** for monthly/PAYG vendors). Preserve the stop rule above: if no viable replacement exists (e.g., ecosystem-locked vendors), state so explicitly and record the next `verify_by` date rather than recommending churn.
 
 ## Browser Navigation
 

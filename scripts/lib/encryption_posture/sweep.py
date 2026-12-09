@@ -10,7 +10,12 @@ import sys
 from datetime import date, datetime, timezone
 from pathlib import Path
 
-from .constants import EXPECTED_TEMPLATE_SECTIONS, MIN_ANCHOR_LEN
+from .constants import (
+    EXPECTED_TEMPLATE_SECTIONS,
+    MIN_ANCHOR_LEN,
+    PROVIDER_WAVE1_ALL_KEYS,
+    PROVIDER_WAVE1_REQUIRED_KEYS,
+)
 from .guards_pqc import (
     check_app_layer_envelope,
     check_disclosed_as_resolves,
@@ -21,7 +26,7 @@ from .guards_pqc import (
     check_provider_managed,
     does_not_defend_check,
 )
-from .guards_providers import check_providers
+from .guards_providers import check_providers, check_soleur_endpoints
 from .infra import (
     check_live_coverage_floor,
     check_positive_work_floor,
@@ -318,6 +323,16 @@ def check_pqc_completeness(ledger: dict, fails: list[str]) -> None:
                     "connections populate PQC metadata -> set in_transit.pqc_kex on "
                     "every connection"
                 )
+    provs = ledger.get("providers") or []
+    if any(any(k in p for k in PROVIDER_WAVE1_ALL_KEYS) for p in provs):
+        for p in provs:
+            missing = [k for k in PROVIDER_WAVE1_REQUIRED_KEYS if k not in p]
+            if missing:
+                fails.append(
+                    f"FAIL: provider '{p['provider']}' omits Wave 1 PQC field(s) "
+                    f"{missing} while sibling providers populate Wave 1 metadata -> "
+                    "set all required Wave 1 fields on every providers[] row"
+                )
 
 
 # --- Parity table (--report) --------------------------------------------------
@@ -361,6 +376,13 @@ def print_parity_table(
     print(f"connections.pqc_kex ({len(ledger['connections'])}): {fmt(conn_pqc)}")
     print(f"asymmetric_primitives ({len(prims)}): {fmt(prim_pqc)}")
     print(f"providers.dpa_status ({len(provs)}): {fmt(prov_dpa)}")
+    soleur_eps = ledger.get("soleur_endpoints") or []
+    if soleur_eps:
+        sep_status: dict[str, int] = {}
+        for ep in soleur_eps:
+            k = ep["probe_status"]
+            sep_status[k] = sep_status.get(k, 0) + 1
+        print(f"soleur_endpoints ({len(soleur_eps)}): {fmt(sep_status)}")
 
 
 # --- Sweep orchestration ------------------------------------------------------
@@ -469,6 +491,7 @@ def run_sweep(
         compliance_posture_rel=compliance_posture_rel,
         expenses_rel=expenses_rel,
     )
+    check_soleur_endpoints(ledger, fails)
 
     n_stores = len(ledger["stores"])
     n_connections = len(ledger["connections"])

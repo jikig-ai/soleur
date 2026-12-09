@@ -20,14 +20,30 @@ from .constants import (
     OPTIONAL_TOP,
     PQC_KEX_VALUES,
     PROVIDER_ALLOWED_KEYS,
+    PROVIDER_AT_REST_PQC_VALUES,
     PROVIDER_DPA_STATUS_VALUES,
+    PROVIDER_EXPECTED_KEX_VALUES,
+    PROVIDER_PROCUREMENT_STATUS_VALUES,
     PROVIDER_REQUIRED_KEYS,
+    PROVIDER_SIGNING_PQC_VALUES,
     PROVIDER_TIER_VALUES,
     REQUIRED_TOP,
+    ROADMAP_URL_RE,
+    SAFE_HOST_RE,
+    SOLEUR_ENDPOINT_ALLOWED_KEYS,
+    SOLEUR_ENDPOINT_KEX_VALUES,
+    SOLEUR_ENDPOINT_PROBE_STATUS_VALUES,
+    SOLEUR_ENDPOINT_PROTOCOL_VALUES,
+    SOLEUR_ENDPOINT_REQUIRED_KEYS,
+    SSH_ENDPOINT_ALLOWED_KEYS,
+    SSH_ENDPOINT_KEX_VALUES,
     STORE_ALLOWED_KEYS,
     STORE_CLASS_ALLOWED_KEYS,
     STORE_CLASS_KIND_ENUM,
     STORE_KIND_ENUM,
+    TARGET_DATE_RE,
+    TLS_ENDPOINT_ALLOWED_KEYS,
+    TLS_ENDPOINT_KEX_VALUES,
     TRACKING_ISSUE_RE,
     iso_date,
 )
@@ -311,6 +327,33 @@ def _validate_asymmetric_primitive(p: dict, i: int) -> list[str]:
     return errs
 
 
+def _validate_endpoint_item(
+    item,
+    prefix: str,
+    allowed_keys: frozenset[str],
+    kex_values: set[str],
+) -> list[str]:
+    errs: list[str] = []
+    if not isinstance(item, dict):
+        return [f"{prefix} must be an object"]
+    for req in ("host", "expected_kex_group"):
+        if req not in item:
+            errs.append(f"{prefix} missing '{req}'")
+    for extra in sorted(set(item) - allowed_keys):
+        errs.append(f"{prefix} has unexpected key '{extra}'")
+    if "host" in item:
+        h = item["host"]
+        if not isinstance(h, str) or not SAFE_HOST_RE.fullmatch(h):
+            errs.append(f"{prefix}.host invalid: {h!r}")
+    if "port" in item:
+        port = item["port"]
+        if not isinstance(port, int) or isinstance(port, bool) or not (1 <= port <= 65535):
+            errs.append(f"{prefix}.port must be an integer 1..65535")
+    if "expected_kex_group" in item and item["expected_kex_group"] not in kex_values:
+        errs.append(f"{prefix}.expected_kex_group invalid: {item.get('expected_kex_group')!r}")
+    return errs
+
+
 def _validate_provider(p: dict, i: int) -> list[str]:
     errs: list[str] = []
     prefix = f"providers[{i}]"
@@ -334,11 +377,86 @@ def _validate_provider(p: dict, i: int) -> list[str]:
         isinstance(p["expenses_provider"], str) and p["expenses_provider"].strip()
     ):
         errs.append(f"{prefix}.expenses_provider must be a non-empty string")
+    if "procurement_status" in p and p["procurement_status"] not in PROVIDER_PROCUREMENT_STATUS_VALUES:
+        errs.append(f"{prefix}.procurement_status invalid: {p.get('procurement_status')!r}")
+    if "tls_endpoints" in p:
+        eps = p["tls_endpoints"]
+        if not isinstance(eps, list) or not eps:
+            errs.append(f"{prefix}.tls_endpoints must be a non-empty list")
+        else:
+            for j, ep in enumerate(eps):
+                errs.extend(
+                    _validate_endpoint_item(
+                        ep, f"{prefix}.tls_endpoints[{j}]", TLS_ENDPOINT_ALLOWED_KEYS, TLS_ENDPOINT_KEX_VALUES
+                    )
+                )
+    if "ssh_endpoints" in p:
+        eps = p["ssh_endpoints"]
+        if not isinstance(eps, list) or not eps:
+            errs.append(f"{prefix}.ssh_endpoints must be a non-empty list")
+        else:
+            for j, ep in enumerate(eps):
+                errs.extend(
+                    _validate_endpoint_item(
+                        ep, f"{prefix}.ssh_endpoints[{j}]", SSH_ENDPOINT_ALLOWED_KEYS, SSH_ENDPOINT_KEX_VALUES
+                    )
+                )
+    if "expected_kex_group" in p and p["expected_kex_group"] not in PROVIDER_EXPECTED_KEX_VALUES:
+        errs.append(f"{prefix}.expected_kex_group invalid: {p.get('expected_kex_group')!r}")
+    if "at_rest_pqc_status" in p and p["at_rest_pqc_status"] not in PROVIDER_AT_REST_PQC_VALUES:
+        errs.append(f"{prefix}.at_rest_pqc_status invalid: {p.get('at_rest_pqc_status')!r}")
+    if "signing_pqc_status" in p and p["signing_pqc_status"] not in PROVIDER_SIGNING_PQC_VALUES:
+        errs.append(f"{prefix}.signing_pqc_status invalid: {p.get('signing_pqc_status')!r}")
+    if "roadmap_url" in p and not (
+        isinstance(p["roadmap_url"], str) and ROADMAP_URL_RE.fullmatch(p["roadmap_url"])
+    ):
+        errs.append(f"{prefix}.roadmap_url must be https://... or 'none-published'")
+    if "target_date" in p and not (
+        isinstance(p["target_date"], str) and TARGET_DATE_RE.fullmatch(p["target_date"])
+    ):
+        errs.append(f"{prefix}.target_date must be YYYY-MM-DD, YYYY-Q[1-4], YYYY, or 'unannounced'")
+    if "verify_by" in p and not iso_date(p.get("verify_by")):
+        errs.append(f"{prefix}.verify_by must be a real YYYY-MM-DD date")
+    if "contract_renewal_date" in p and not iso_date(p.get("contract_renewal_date")):
+        errs.append(f"{prefix}.contract_renewal_date must be a real YYYY-MM-DD date")
     if "tracking_issue" in p and not (
         isinstance(p["tracking_issue"], str) and TRACKING_ISSUE_RE.fullmatch(p["tracking_issue"])
     ):
         errs.append(f"{prefix}.tracking_issue must match ^#[0-9]+$")
     if "notes" in p and not (isinstance(p["notes"], str) and p["notes"].strip()):
+        errs.append(f"{prefix}.notes must be a non-empty string")
+    return errs
+
+
+def _validate_soleur_endpoint(ep: dict, i: int) -> list[str]:
+    errs: list[str] = []
+    prefix = f"soleur_endpoints[{i}]"
+    if not isinstance(ep, dict):
+        return [f"{prefix} must be an object"]
+    for f in SOLEUR_ENDPOINT_REQUIRED_KEYS:
+        if f not in ep:
+            errs.append(f"{prefix} missing '{f}'")
+    for f in sorted(set(ep) - SOLEUR_ENDPOINT_ALLOWED_KEYS):
+        errs.append(f"{prefix} has unexpected key '{f}'")
+    if "host" in ep:
+        h = ep["host"]
+        if not isinstance(h, str) or not SAFE_HOST_RE.fullmatch(h):
+            errs.append(f"{prefix}.host invalid: {h!r}")
+    if "port" in ep:
+        port = ep["port"]
+        if not isinstance(port, int) or isinstance(port, bool) or not (1 <= port <= 65535):
+            errs.append(f"{prefix}.port must be an integer 1..65535")
+    if "protocol" in ep and ep["protocol"] not in SOLEUR_ENDPOINT_PROTOCOL_VALUES:
+        errs.append(f"{prefix}.protocol invalid: {ep.get('protocol')!r}")
+    if "expected_kex_group" in ep and ep["expected_kex_group"] not in SOLEUR_ENDPOINT_KEX_VALUES:
+        errs.append(f"{prefix}.expected_kex_group invalid: {ep.get('expected_kex_group')!r}")
+    if "probe_status" in ep and ep["probe_status"] not in SOLEUR_ENDPOINT_PROBE_STATUS_VALUES:
+        errs.append(f"{prefix}.probe_status invalid: {ep.get('probe_status')!r}")
+    if "tracking_issue" in ep and not (
+        isinstance(ep["tracking_issue"], str) and TRACKING_ISSUE_RE.fullmatch(ep["tracking_issue"])
+    ):
+        errs.append(f"{prefix}.tracking_issue must match ^#[0-9]+$")
+    if "notes" in ep and not (isinstance(ep["notes"], str) and ep["notes"].strip()):
         errs.append(f"{prefix}.notes must be a non-empty string")
     return errs
 
@@ -428,6 +546,13 @@ def validate_ledger(ledger) -> list[str]:
                     if p["provider"] in seen_provs:
                         errs.append(f"providers[{i}].provider duplicate '{p['provider']}'")
                     seen_provs.add(p["provider"])
+
+    if "soleur_endpoints" in ledger:
+        if not isinstance(ledger["soleur_endpoints"], list):
+            errs.append("soleur_endpoints must be a list")
+        else:
+            for i, ep in enumerate(ledger["soleur_endpoints"]):
+                errs.extend(_validate_soleur_endpoint(ep, i))
 
     return errs
 
