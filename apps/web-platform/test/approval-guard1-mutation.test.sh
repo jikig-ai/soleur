@@ -124,6 +124,7 @@ set -uo pipefail
 
 WALL_BUDGET_S=3000
 APP="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+REPO="$(cd "$APP/../.." && pwd)"
 ONLY=""
 LIST=0
 CHECK_ANCHORS=0
@@ -136,13 +137,13 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-for t in python3 jq tar cmp diff timeout; do
+for t in python3 jq tar cmp diff timeout realpath; do
   command -v "$t" >/dev/null 2>&1 || { printf 'HALT: required tool missing: %s (a skipped mutation battery reads as a pass)\n' "$t"; exit 2; }
 done
 VITEST="$APP/node_modules/.bin/vitest"
 [ -x "$VITEST" ] || { printf 'HALT: %s is missing; run npm ci in apps/web-platform first\n' "$VITEST"; exit 2; }
 
-SB="$(mktemp -d "${TMPDIR:-/var/tmp}/approval-g1-mut.XXXXXXXX")" || exit 2
+SB="$(mktemp -d "$(dirname "$REPO")/approval-g1-mut.XXXXXXXX")" || exit 2
 # Canonical assert_fixture_dir — byte-identical copy (fixture-scan.py requires the verbatim body).
 assert_fixture_dir() {
   case "${1-}" in
@@ -155,6 +156,7 @@ assert_fixture_dir() {
   esac
 }
 assert_fixture_dir "$SB"
+# shellcheck disable=SC2329 # invoked indirectly by the EXIT trap
 cleanup() { assert_fixture_dir "$SB"; rm -rf "$SB"; }
 trap cleanup EXIT
 
@@ -207,6 +209,7 @@ DISP = "server/git-isolated-dispose.ts"  # disposeIsolated, extracted from push-
 WH = "server/approval/workspace-head.ts"
 GHARD = "server/inngest/functions/_git-hardening.ts"
 RPB = "server/resolve-protected-branches.ts"
+VAK = "server/credential-broker/vend-audit-keys.ts"
 
 T_GF = "test/approval/gate-flow.test.ts"
 T_RES = "test/approval/gate-flow-resolver-snapshot.test.ts"
@@ -244,6 +247,9 @@ T_ISO = "test/git-isolated-push-dir.test.ts"
 T_WH = "test/approval/workspace-head.test.ts"
 T_CSC = "test/server/inngest/cron-safe-commit.test.ts"
 T_LPO = "test/approval/legacy-push-owner-fallback.test.ts"
+T_CANV = "test/approval/canonical-vend.test.ts"
+T_VAUD = "test/credential-broker/vend-audit.test.ts"
+T_VDEC = "test/credential-broker/vend-decision.test.ts"
 STATIC = "static:probe"
 
 # Test-name fragments reused by several rows.
@@ -297,6 +303,58 @@ M("G1-RV1-sql-trigger-drops-the-revoke-edge", SQL, E("       ('approved', 'expir
 M("G1-RV2-sql-decide-deny-no-longer-revokes", SQL, E("       SET status = 'rejected', revoked_at = now(), revoked_by = auth.uid()\n", "       SET status = 'approved', revoked_at = now(), revoked_by = auth.uid()\n"), T_MIG, [K_REVOKE])
 M("G1-RV3-ts-machine-drops-the-revoke-edge", SVC, E('  ["approved", "rejected"],\n', ""), T_SVC, ["allows exactly pending->approved|rejected|expired, approved->consumed|expired and the Owner revoke approved->rejected"])
 M("G1-RV4-decide-outcome-revoked-unknown", DECIDE, E('"conflict", "revoked", "expired"', '"conflict", "expired"'), T_SVC, ["maps every outcome and keeps the not-authorised error distinct"])
+# #11637 PR-3a: migration 198 replaced decide_approval, create_approval_request and the guard, and added
+# create_vend_approval_request; the live functions are 198's. Each row mutates 198 and is killed by the 198 shape test,
+# which holds 198's bodies equal to 180's plus the reviewed edits (198-body-edits.ts) and pins the CHECK and grants.
+# Guards 1-2 of the PR-3a plan (CTO F27). The SQL behaviour itself is proven live in
+# test/rls-fuzz/approval-request-vend-surfaces.integration.test.ts (rls-authz-fuzz.yml), which no battery can run.
+M198 = "supabase/migrations/198_approval_request_vend_surfaces.sql"
+T_198 = "test/supabase-migrations/198-approval-request-vend-surfaces.test.ts"
+K198_DECIDE = "body: decide_approval"
+K198_CREATE = "body: create_approval_request"
+K198_VEND = "body: create_vend_approval_request"
+K198_GUARD = "body: approval_request_guard"
+K198_CHECK = "exactly one vend shown-hash CHECK, with the IS NOT NULL conjunct"
+M("G198-4-decide-without-owner-check", M198, E("  v_ok := FOUND AND COALESCE(public.is_workspace_owner(v_ws, auth.uid()), false);", "  v_ok := FOUND;"), T_198, [K198_DECIDE])
+M("G198-4b-decide-owner-polarity-inverted", M198, E("  v_ok := FOUND AND COALESCE(public.is_workspace_owner(v_ws, auth.uid()), false);", "  v_ok := FOUND AND NOT COALESCE(public.is_workspace_owner(v_ws, auth.uid()), false);"), T_198, [K198_DECIDE])
+M("G198-2b-decide-accepts-overdue", M198, E("  IF v_row.status IN ('pending', 'approved') AND v_row.expires_at <= now() THEN", "  IF FALSE THEN"), T_198, [K198_DECIDE])
+M("G198-9b-decide-closed-flag-never-refuses", M198, E("  IF NOT FOUND OR v_closed THEN", "  IF NOT FOUND THEN"), T_198, [K198_DECIDE])
+M("G198-RV2-decide-deny-no-longer-revokes", M198, E("       SET status = 'rejected', revoked_at = now(), revoked_by = auth.uid()\n", "       SET status = 'approved', revoked_at = now(), revoked_by = auth.uid()\n"), T_198, [K198_DECIDE])
+M("G198-CAP1-tool-call-conversation-cap-dropped", M198, E("AND tool_name <> 'mcp__soleur_platform__credential_vend') >= 5 THEN", "AND tool_name <> 'mcp__soleur_platform__credential_vend') >= 500 THEN"), T_198, [K198_CREATE])
+M("G198-CAP2-tool-call-workspace-cap-dropped", M198, E("AND tool_name <> 'mcp__soleur_platform__credential_vend') >= 20 THEN", "AND tool_name <> 'mcp__soleur_platform__credential_vend') >= 2000 THEN"), T_198, [K198_CREATE])
+M("G198-CAP3-vend-conversation-cap-dropped", M198, E("AND tool_name = 'mcp__soleur_platform__credential_vend') >= 5 THEN", "AND tool_name = 'mcp__soleur_platform__credential_vend') >= 500 THEN"), T_198, [K198_VEND])
+M("G198-CAP4-caps-not-per-class", M198, E("           AND tool_name <> 'mcp__soleur_platform__credential_vend') >= 5 THEN", "           AND true) >= 5 THEN"), T_198, [K198_CREATE])
+M("G198-N1-notify-window-slides-again", M198, E("       AND x.notify_sent_at > now() - interval '10 minutes'", "       AND x.created_at > now() - interval '10 minutes'", count=2, nth=1), T_198, [K198_CREATE])
+M("G198-N2-notify-sent-at-not-write-once", M198, E("     OR NEW.notify_sent_at IS DISTINCT FROM OLD.notify_sent_at THEN", "     THEN"), T_198, [K198_GUARD])
+M("G198-ST1-deny-window-from-decided-at", M198, E("       AND COALESCE(revoked_at, decided_at) > now() - interval '3600 seconds';", "       AND COALESCE(decided_at, revoked_at) > now() - interval '3600 seconds';", count=2, nth=1), T_198, [K198_VEND])
+M("G198-ST2-deny-stickiness-dropped", M198, E("    IF v_denied_at IS NOT NULL THEN\n      RAISE EXCEPTION 'approval: this action was denied recently' USING ERRCODE = 'AP431',", "    IF false THEN\n      RAISE EXCEPTION 'approval: this action was denied recently' USING ERRCODE = 'AP431',", count=2, nth=1), T_198, [K198_VEND])
+# CTO F55: the re-check after the INSERT (a deny that committed while the INSERT waited); CTO F57: the lift instant and the
+# previous status the caller reads.
+M("G198-ST3-deny-recheck-after-insert-dropped", M198, E("    IF v_denied_at IS NOT NULL THEN\n      RAISE EXCEPTION 'approval: this action was denied recently' USING ERRCODE = 'AP431',", "    IF false THEN\n      RAISE EXCEPTION 'approval: this action was denied recently' USING ERRCODE = 'AP431',", count=2, nth=2), T_198, [K198_VEND, "create_vend_approval_request re-checks the deny block AFTER its INSERT"])
+M("G198-ST4-lift-hint-not-utc", M198, E("HINT = to_char((v_denied_at + interval '3600 seconds') AT TIME ZONE 'UTC',", "HINT = to_char((v_denied_at + interval '3600 seconds'),", count=2, nth=1), T_198, [K198_VEND])
+M("G198-PS1-previous-status-dropped", M198, E("'previous_status', v_prev);", "'previous_status', NULL);"), T_198, [K198_VEND, "create_vend_approval_request re-checks the deny block AFTER its INSERT, and returns previous_status"])
+M("G198-TTL-vend-ttl-widened", M198, E("     'pending', now() + interval '3600 seconds'", "     'pending', now() + interval '86400 seconds'"), T_198, [K198_VEND])
+# Guard 1 (vend approve requires the shown hash)
+M("G198-G1-1-vend-check-dropped", M198, E("""ALTER TABLE public.approval_request
+  ADD CONSTRAINT approval_request_vend_shown_hash_check
+  CHECK (tool_name <> 'mcp__soleur_platform__credential_vend'
+         OR status NOT IN ('approved', 'consumed')
+         OR (shown_action_sha256 IS NOT NULL AND shown_action_sha256 = action_sha256))
+  NOT VALID;
+""", ""), T_198, [K198_CHECK])
+M("G198-G1-6-vend-check-not-null-conjunct-dropped", M198, E("         OR (shown_action_sha256 IS NOT NULL AND shown_action_sha256 = action_sha256))\n  NOT VALID;", "         OR (shown_action_sha256 = action_sha256))\n  NOT VALID;"), T_198, [K198_CHECK])
+M("G198-G1-2-decide-skips-hash-comparison", M198, E("     AND (p_shown_action_sha256 IS NULL OR p_shown_action_sha256 <> v_row.action_sha256) THEN", "     AND false THEN"), T_198, [K198_DECIDE])
+M("G198-G1-2b-decide-accepts-missing-hash", M198, E("     AND (p_shown_action_sha256 IS NULL OR p_shown_action_sha256 <> v_row.action_sha256) THEN", "     AND (p_shown_action_sha256 <> v_row.action_sha256) THEN"), T_198, [K198_DECIDE])
+M("G198-G1-4c-shown-hash-in-identity-list", M198, E("     OR NEW.notify_sent_at IS DISTINCT FROM OLD.notify_sent_at THEN", "     OR NEW.notify_sent_at IS DISTINCT FROM OLD.notify_sent_at\n     OR NEW.shown_action_sha256 IS DISTINCT FROM OLD.shown_action_sha256 THEN"), T_198, [K198_GUARD])
+M("G198-G1-7-guard-lets-non-vend-set-shown-hash", M198, E("          OR NEW.tool_name <> 'mcp__soleur_platform__credential_vend') THEN", "          ) THEN"), T_198, [K198_GUARD])
+# Guard 2 (vend rows are created only by the vend RPC)
+M("G198-G2-1-create-accepts-vend", M198, E("""  IF p_tool_name = 'mcp__soleur_platform__credential_vend' THEN
+    RAISE EXCEPTION 'approval: credential vend requests are created by create_vend_approval_request' USING ERRCODE = '22023';
+  END IF;
+""", ""), T_198, [K198_CREATE])
+M("G198-G2-2-vend-rpc-granted-to-authenticated", M198, E("GRANT EXECUTE ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb)\n  TO service_role;", "GRANT EXECUTE ON FUNCTION public.create_vend_approval_request(uuid, uuid, uuid, text, jsonb)\n  TO service_role, authenticated;"), T_198, ["create_vend_approval_request: definer, search_path pinned to public, pg_temp, service_role only, no tool-name argument (CTO F56)"])
+# CTO F56: the vend RPC takes no tool name and writes the vend name itself; the mutant writes another class's name.
+M("G198-G2-3-vend-rpc-inserts-another-name", M198, E("(p_workspace_id, p_requested_by, p_conversation_id, 'mcp__soleur_platform__credential_vend', p_action_sha256, p_canonical_action,", "(p_workspace_id, p_requested_by, p_conversation_id, 'mcp__soleur_platform__send_email', p_action_sha256, p_canonical_action,"), T_198, [K198_VEND, "no tool-name argument (CTO F56)"])
 # Pending caps (CTO ruling 4)
 M("G1-CAP1-sql-conversation-cap-dropped", SQL, E("""    IF (SELECT count(*) FROM public.approval_request
          WHERE conversation_id = p_conversation_id AND status = 'pending' AND expires_at > now()) >= 5 THEN
@@ -341,6 +399,39 @@ M("G1-K5-gate-key-failure-is-not-a-deny", GF, E('      a.logDecision(a.toolName,
 M("G1-K6-hkdf-derivation-skipped-pepper-used-as-the-key", CANON, E('return Buffer.from(hkdfSync("sha256", Buffer.from(pepper, "utf8"), Buffer.alloc(0), HASH_KEY_INFO, 32));', 'void hkdfSync;\n  return Buffer.from(pepper, "utf8");'), T_CAN, ["derives the key by HKDF-SHA256 from the pepper (known answer)"])
 M("G1-K7-hkdf-unset-pepper-derives-an-empty-key", CANON, E('if (!pepper) throw new ApprovalCanonicalError("key_unavailable");', 'if (!pepper) return Buffer.alloc(0);'), T_CAN, ["FAILS CLOSED when the pepper is unset or empty: key_unavailable, never an unkeyed hash"])
 M("G1-K8-key-unavailable-reported-under-the-shared-gate-failure-op", GF, E('reportApprovalOp("keyUnavailable", null, { ...op, extra: { code } });', 'reportApprovalOp("gateFailed", null, { ...op, extra: { code } });'), T_GF, KEYUNAV)
+# #11637 PR-3a task 5.3 (plan item 9, AC-A13): the vend builder's refusals (canonical-vend.test.ts), the audit validator's
+# outcome rule and hash anchors (vend-audit.test.ts) and the closed RPC-code list (vend-decision.test.ts). Each refusal row in
+# those files sits beside a must-pass control. CTO F52 replaced the generic REST path and query validators with the
+# VEND_REST_ENDPOINTS allowlist: their rows (G1-CV5..CV9, G1-CV15) are retired with the code, and G1-CV16..CV22 guard the table.
+K_PUSHOPT = ["a push option with a space throws", "a push option with a non-ASCII letter throws", "a push option with a DEL byte throws"]
+M("G1-CV1-push-option-not-printable", CANON, E("push_options: z.array(printable(256)).max(16),", "push_options: z.array(z.string().max(256)).max(16),"), T_CANV, K_PUSHOPT)
+M("G1-CV2-owner-cap-raised-to-40", CANON, E("(?:[a-z0-9-]{0,38})", "(?:[a-z0-9-]{0,39})"), T_CANV, ["an owner of 40 characters throws in both kinds (GitHub's maximum is 39)"])
+M("G1-CV3-owner-half-accepts-uppercase", CANON, E("/^[a-z0-9](?:[a-z0-9-]{0,38})\\/", "/^[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,38})\\/"), T_CANV, ["an uppercase letter in the owner half throws in both kinds", 'a repository "Example-Org/example-repo" throws in both kinds'])
+M("G1-CV4-name-half-accepts-uppercase", CANON, E("[a-z0-9._-]{1,100}$/", "[a-zA-Z0-9._-]{1,100}$/"), T_CANV, ["an uppercase letter in the name half throws in both kinds"])
+# CTO F52: the vend REST allowlist (canonical.ts VEND_REST_ENDPOINTS). Each widening is killed by a must-refuse row of
+# canonical-vend.test.ts that sits beside the "rest: must-pass endpoint" rows.
+M("G1-CV16-rest-endpoint-table-widened", CANON, E('  { method: "POST", path: "/repos/{repo}/pulls" },', '  { method: "POST", path: "/repos/{repo}/pulls" },\n  { method: "POST", path: "/repos/{repo}/issues" },'), T_CANV, ["rest: a path that is the issues collection throws"])
+M("G1-CV17-rest-path-prefix-match", CANON, E('new RegExp(`^${parts.join("")}$`)', 'new RegExp(`^${parts.join("")}`)'), T_CANV, ["rest: a path that is a trailing slash throws", "rest: a path that is a trailing slash after comments throws"])
+M("G1-CV18-rest-accepts-put", CANON, E("e.method === method", '(e.method === method || method === "PUT")'), T_CANV, ["rest: the method PUT throws"])
+M("G1-CV19-rest-accepts-a-non-empty-query", CANON, E('query: z.literal(""),', "query: z.string(),"), T_CANV, ["rest: the non-empty query "])
+M("G1-CV20-rest-accepts-the-uploads-host", CANON, E('host: z.literal("api.github.com"),', 'host: z.enum(["api.github.com", "uploads.github.com"]),'), T_CANV, ["rest: the uploads host throws", "uploads.github.com: git-push false, rest false"])
+M("G1-CV21-rest-issue-number-accepts-zero", CANON, E('"[1-9][0-9]{0,9}"', '"[0-9]{1,10}"'), T_CANV, ["rest: a path that is issue 0 throws", "rest: a path that is an issue number with a leading zero throws"])
+M("G1-CV22-rest-path-not-bound-to-the-repository", CANON, E("escapeRegExp(repository)", '"[a-z0-9-]+/[a-z0-9._-]+"'), T_CANV, ["rest: a path that is another repository throws", "rest: a path that is a repository that starts the same throws", "rest: a path that is the pulls of a sibling repository throws"])
+M("G1-CV23-rest-repository-not-escaped", CANON, E('p === "{repo}" ? escapeRegExp(repository) :', 'p === "{repo}" ? repository :'), T_CANV, ["rest: a path that is a dotted repository with the dot swapped throws"])
+M("G1-CV10-hashable-skips-the-own-text-comparison", CANON, E("return parsed.success && canonicalJson(parsed.data) === canonicalJson(action);", "return parsed.success;"), T_CANV, ["an action the builder would refuse is not hashable (Q2)", "an action whose v or tool is inherited, not its own, is not hashable"])
+M("G1-CV11-audit-outcome-rule-open", VAK, E('outcome: (v) => (v === "vended" || v === "refused" ? v : undefined),', "outcome: (v) => v,"), T_VAUD, ["outcome keeps only vended and refused; any other value is dropped"])
+M("G1-CV12-audit-hash-start-unanchored", VAK, E("const HASH = /^(?:", "const HASH = /(?:"), T_VAUD, ["action_sha256 with a prefix character is dropped", "action_sha256 with 13 hex is dropped"])
+M("G1-CV13-audit-hash-end-unanchored", VAK, E("{12})$/;", "{12})/;"), T_VAUD, ["action_sha256 with a suffix character is dropped", "action_sha256 with 13 hex is dropped"])
+M("G1-CV14-rpc-code-swapped-same-length", VAK, E('"57014", "57P01", "57P03",', '"57014", "57P01", "57P04",'), T_VDEC, ["the reason, consume-subreason and RPC-code sets are closed"])
+# #11637 PR-3a review (CTO F54, F57, F60): the vend create's read-back, its REST body size and its deadline.
+VCR = "server/credential-broker/vend-create.ts"
+T_VCR = "test/credential-broker/vend-create.test.ts"
+K_VCR_BACK = "a returned row of another class is bad_payload; one filed for another requester is binding-invalid (CTO F54)"
+M("G1-VC1-create-readback-skips-class", VCR, E(" || out.approval.tool_name !== CREDENTIAL_VEND_TOOL) {", ") {"), T_VCR, [K_VCR_BACK])
+M("G1-VC2-create-readback-skips-requester", VCR, E("    if (out.approval.requested_by_user_id !== b.requesterUserId) {", "    if (false) {"), T_VCR, [K_VCR_BACK])
+M("G1-VC3-rest-body-size-optional", VCR, E('  if (r.kind === "rest" && r.bodyBytes === undefined) return { ok: false, reason: "invalid-action" };\n', ""), T_VCR, ["a REST request without its body size is invalid-action (CTO F57)"])
+M("G1-VC5-create-readback-skips-conversation", VCR, E(" || out.approval.conversation_id !== b.conversationId", ""), T_VCR, [K_VCR_BACK])
+M("G1-VC4-create-deadline-unbounded", VCR, E("      VEND_CREATE_DEADLINE_MS,\n", "      VEND_CREATE_DEADLINE_MS * 1000,\n"), T_VCR, ["is approval-unavailable/create-timeout (CTO F60)"])
 
 # ---- 3. The gated flow: allow() input, snapshot, card source, binding ------------------------------------------------------
 GRANT_PUT = "putGrant(a.approval.grants, a.toolName, snapshot, { workspaceId: a.approval.workspaceId, headSha: derived?.headSha });"
@@ -435,7 +526,7 @@ M("G1-1e-consume-rpc-drops-hash", SVC, E("p_hash: p.hash,", "p_hash: p.id,"), T_
 M("G1-5j-allow-when-consume-rpc-errors", SVC, E('if (res.error) return { consumed: false, reason: "rpc_error", ...(res.error.code ? { code: res.error.code } : {}) };', "if (res.error) return { consumed: true };"), T_SVC, ["fails closed: an rpc error, a null payload or an unknown shape is a rejection, never a consume"])
 M("G1-5k-allow-when-consume-rpc-throws", SVC, E('} catch (e) {\n    return { consumed: false, reason: "rpc_error", ...(e instanceof Error && e.name ? { code: e.name } : {}) };\n  }', '} catch (e) {\n    return { consumed: true };\n  }'), T_GF, ["a consume that throws, or answers with anything but boolean true, is a deny"])
 M("G1-5l-truthy-rpc-payload-consumes", SVC, E("if (isObj(d) && d.consumed === true) return { consumed: true };", "if (isObj(d) && d.consumed) return { consumed: true };"), T_SVC, ["fails closed: an rpc error, a null payload or an unknown shape is a rejection, never a consume"])
-M("G1-1f-malformed-hash-reaches-the-database", SVC, E('if (!HASH_RE.test(p.hash)) return { consumed: false, reason: "bad_request" };', ""), T_SVC, ["refuses to call the rpc with a hash that is not 64 lowercase hex (never consume on a malformed bind)"])
+M("G1-1f-malformed-hash-reaches-the-database", SVC, E('if (!APPROVAL_SHA256_HEX_RE.test(p.hash)) return { consumed: false, reason: "bad_request" };', ""), T_SVC, ["refuses to call the rpc with a hash that is not 64 lowercase hex (never consume on a malformed bind)"])
 
 # ---- 7. The wait loop -----------------------------------------------------------------------------------------------------------
 M("G1-W1-transient-read-error-decides-approved", WAIT, E("          readErrors += 1;\n          lastReadError = err;\n        }", '          return { kind: "decided", status: "approved" };\n        }'), T_WAIT, ["waitForDecision a transient read error continues until the deadline and never allows"])
@@ -711,8 +802,8 @@ K_PAY_SUBMIT = ["gate-flow payload wiring the submitted request carries the REQU
 M("G1-PL1-requester-is-the-conversation", GF, E("requestedByUserId: a.userId,", "requestedByUserId: a.conversationId,"), T_PAY, K_PAY_SUBMIT)
 M("G1-PL2-submit-binds-the-user-as-the-conversation", GF, E("        conversationId: a.conversationId,\n        requestedByUserId: a.userId,", "        conversationId: a.userId,\n        requestedByUserId: a.userId,"), T_PAY, K_PAY_SUBMIT)
 M("G1-PL3-submit-carries-an-empty-canonical-action", GF, E("        canonicalAction: action,\n", "        canonicalAction: { ...action, fields: {} },\n"), T_PAY, K_PAY_SUBMIT)
-M("G1-PL4-card-expiry-is-blank", GF, E("          expiresAt: submitted.approval.expires_at,\n          requestCount", '          expiresAt: "",\n          requestCount'), T_PAY, ["the approval_request card carries the row's own expires_at"])
-M("G1-PL5-card-request-count-is-constant", GF, E("          requestCount: submitted.requestCount,\n          viewerRole,", "          requestCount: 1,\n          viewerRole,"), T_PAY, ["the approval_request card carries the row's own expires_at, the request count"])
+M("G1-PL4-card-expiry-is-blank", GF, E("            expiresAt: submitted.approval.expires_at,\n            requestCount", '            expiresAt: "",\n            requestCount'), T_PAY, ["the approval_request card carries the row's own expires_at"])
+M("G1-PL5-card-request-count-is-constant", GF, E("            requestCount: submitted.requestCount,\n            viewerRole,", "            requestCount: 1,\n            viewerRole,"), T_PAY, ["the approval_request card carries the row's own expires_at, the request count"])
 M("G1-PL6-dispatch-gets-the-cards-expiry", GF, E("                expiresAt: submitted.expiresAt,\n", "                expiresAt: submitted.approval.expires_at,\n"), T_PAY, ["the onRequested dispatch gets the approval id, the created and notify verdicts and the DATABASE's expiresAt (not the card's)"])
 
 # ---- 14. Art. 17 erasure emitters: a literal null first argument (round-2 Q2) ---------------------------------------------------
@@ -788,13 +879,23 @@ if [ $((PASS - p0)) -ne 1 ] || [ $((FAIL - f0)) -ne 1 ]; then printf 'HALT: the 
 PASS=$p0 FAIL=$f0
 
 PRISTINE="$SB/.pristine"
-REPO="$(cd "$APP/../.." && pwd)"
 APPCOPY="$SB/apps/web-platform"
 mkdir -p "$PRISTINE" "$APPCOPY" || exit 2
-# vitest.config.ts and its global setup reach ../../../plugins/soleur/test/lib/*: mirror that layout (read-only symlink; no mutant edits plugins/).
-ln -s "$REPO/plugins" "$SB/plugins" || exit 2
-# Some suites read knowledge-base (read-only symlink as well).
-[ -d "$REPO/knowledge-base" ] && { ln -s "$REPO/knowledge-base" "$SB/knowledge-base" || exit 2; }
+# vitest.config.ts and its global setup reach ../../../plugins/soleur/test/lib/*; the buildAllowedTools judge also
+# enumerates plugin skill/agent/command frontmatter. Copy exactly those narrow trees: copying is deliberate because a
+# plugin symlink would make plugins/../knowledge-base and root markdown realpath-reachable from the sandbox.
+mkdir -p "$SB/plugins/soleur/test" && cp -a "$REPO/plugins/soleur/test/lib" "$SB/plugins/soleur/test/lib" || exit 2
+for plugin_part in skills agents commands; do
+  cp -a "$REPO/plugins/soleur/$plugin_part" "$SB/plugins/soleur/$plugin_part" || exit 2
+done
+# Deliberately no live knowledge-base symlink. This sandbox is path hygiene, not OS confinement: absolute host paths
+# remain reachable to the test process, so the mechanical import/access census is the proof that no mutation judge
+# consumes allowlisted checkout markdown. Suites that exercise knowledge-base behavior synthesize their own fixture
+# repositories; if a future judge genuinely needs live KB input, its control run must fail here until re-proved.
+if [ -e "$SB/knowledge-base" ] || [ -L "$SB/knowledge-base" ]; then
+  printf 'HALT: live knowledge-base reached the mutation sandbox; markdown-only applicability proof is void\n'
+  exit 2
+fi
 
 # Tracked-file status of the WHOLE app tree before and after: the battery must leave no mutated source behind.
 git_status() { git -C "$APP" status --porcelain -- . 2>/dev/null | sort; }
@@ -803,7 +904,49 @@ assert_fixture_dir "$SB"
 
 tar -C "$APP" --exclude=./node_modules --exclude=./.next --exclude=./e2e --exclude=./public --exclude=./docs -cf - . | tar -C "$APPCOPY" -xf -
 rc=$?; [ "$rc" = 0 ] || { printf 'HALT: could not copy the app tree (rc=%s)\n' "$rc"; exit 2; }
-ln -s "$APP/node_modules" "$APPCOPY/node_modules" || exit 2
+# A full byte copy of node_modules is the expensive portable fallback, but a symlink would be a realpath portal back to
+# the checkout. The sandbox is created beside the checkout so GNU cp can hardlink the read-only dependency tree cheaply;
+# cache directories are then dropped so vitest recreates them in the sandbox namespace. If hardlinks are unavailable the
+# harness falls back to a real byte copy; it never silently reintroduces the portal.
+cp_err="$(mktemp "$SB/cp-node-modules.XXXXXX")" || exit 2
+if cp -al "$APP/node_modules" "$APPCOPY/node_modules" 2>"$cp_err"; then
+  rm -f "$cp_err" || exit 2
+else
+  hardlink_err="$(tr '\n' ' ' < "$cp_err" | cut -c1-300)"
+  rm -rf -- "$APPCOPY/node_modules" || { printf 'HALT: partial hardlink node_modules copy could not be removed before byte-copy fallback\n'; exit 2; }
+  if cp -a "$APP/node_modules" "$APPCOPY/node_modules" 2>"$cp_err"; then
+    printf 'WARN: hardlink node_modules copy unavailable; using a byte copy instead (hardlink cp stderr: [%s])\n' "$hardlink_err"
+    rm -f "$cp_err" || exit 2
+  else
+    printf 'HALT: could not copy node_modules into the mutation sandbox; hardlink cp stderr: [%s]; byte cp stderr: [%s]\n' "$hardlink_err" "$(tr '\n' ' ' < "$cp_err" | cut -c1-300)"
+    exit 2
+  fi
+fi
+rm -rf -- "$APPCOPY/node_modules/.vite" "$APPCOPY/node_modules/.cache" || { printf 'HALT: could not drop dependency cache directories in the mutation sandbox\n'; exit 2; }
+sandbox_real="$(realpath "$SB")" || exit 2
+symlink_escape=""
+while IFS= read -r -d '' sandbox_link; do
+  link_target="$(realpath "$sandbox_link" 2>/dev/null)" || { symlink_escape="$sandbox_link (unresolved)"; break; }
+  case "$link_target" in
+    "$sandbox_real"|"$sandbox_real"/*) ;;
+    *) symlink_escape="$sandbox_link -> $link_target"; break ;;
+  esac
+done < <(find "$SB" -type l -print0)
+if [ -n "$symlink_escape" ]; then
+  printf 'HALT: mutation sandbox symlink escapes its root: %s\n' "$symlink_escape"
+  exit 2
+fi
+# Repeat after population, not only before it: a later copy/link must fail control immediately.
+if [ -e "$SB/knowledge-base" ] || [ -L "$SB/knowledge-base" ]; then
+  printf 'HALT: live knowledge-base reached the mutation sandbox; markdown-only applicability proof is void\n'
+  exit 2
+fi
+for root_md in "$SB"/*.md; do
+  if [ -e "$root_md" ] || [ -L "$root_md" ]; then
+    printf 'HALT: root-level markdown reached the mutation sandbox; markdown-only applicability proof is void\n'
+    exit 2
+  fi
+done
 # Pristine copies of every file any mutant edits.
 while IFS= read -r f; do
   [ "$f" = "null" ] && continue
@@ -993,8 +1136,10 @@ python3 "$PROBE_PY" "$CAN/commented.ts" "$CAN/commented.json" > "$CAN/commented.
 check "harness row (probe-comment): anchors that exist only in comments are reported MISSING by the static probe checker" grep -q 'MISSING probe: a case where canUseTool was never invoked is the BYPASS verdict' "$CAN/commented.log"
 
 assert_fixture_dir "$SB"
-# 374 rows today (#11637 added 1: G1-7g, the credential vend name re-tiered to gated; before it, 373: #12704 fix round 4 added 2: G1-ISO78, G1-ISO79 on the isolated runner; before it, 371: #12597 added 15: G1-LO1..G1-LO15, the legacy runner's Owner check (review added LO11..LO15 and re-anchored LO4, LO7, LO10, G1-7e, G1-7f, G1-GR4, G1-GR5); before it, 356 (the 9b isolated-push change deleted 2 and added 38: G1-ISO1..ISO25, G1-WH1..WH10, G1-GD29, G1-GD30 and the ISO7b equivalent; review round 1 added 34: G1-ISO26..ISO57, G1-WH11, G1-WH12; review round 2 added 23: G1-ISO58..ISO77, G1-WH13..WH15, with G1-ISO27 and G1-HD8 re-anchored); the floor is the count. The verdict classes are pinned too (below, full run only).)
-MIN_MUTANTS=374
+# 422 rows today (the test-design seat added G1-VC5 and G1-CV23; before it, 420: the review's CTO F54-F57/F60 rulings re-anchored G198-ST1, ST2, G2-2, replaced G2-3 (no tool-name argument
+# any more) and added 7: G198-ST3, ST4, PS1 and G1-VC1..VC4; before it, 413: CTO F52 retired 6: G1-CV5..CV9 and G1-CV15, with the generic REST path and query validators, and added 7:
+# G1-CV16..CV22, the VEND_REST_ENDPOINTS allowlist; before it, 412: #11637 PR-3a task 5.3 added 15: G1-CV1..G1-CV15, the vend builder, the audit validator and the RPC-code list; before it, 397: #11637 PR-3a added 23: G198-*, migration 198's functions and Guards 1-2; before it, 374: #11637 added 1: G1-7g, the credential vend name re-tiered to gated; before it, 373: #12704 fix round 4 added 2: G1-ISO78, G1-ISO79 on the isolated runner; before it, 371: #12597 added 15: G1-LO1..G1-LO15, the legacy runner's Owner check (review added LO11..LO15 and re-anchored LO4, LO7, LO10, G1-7e, G1-7f, G1-GR4, G1-GR5); before it, 356 (the 9b isolated-push change deleted 2 and added 38: G1-ISO1..ISO25, G1-WH1..WH10, G1-GD29, G1-GD30 and the ISO7b equivalent; review round 1 added 34: G1-ISO26..ISO57, G1-WH11, G1-WH12; review round 2 added 23: G1-ISO58..ISO77, G1-WH13..WH15, with G1-ISO27 and G1-HD8 re-anchored); the floor is the count. The verdict classes are pinned too (below, full run only).)
+MIN_MUTANTS=422
 TOTAL="$(jq 'length' "$MUTANTS")"
 if [ "$TOTAL" -lt "$MIN_MUTANTS" ]; then printf 'HALT: mutant table has %s rows, floor %s: a truncated table is vacuous\n' "$TOTAL" "$MIN_MUTANTS"; exit 1; fi
 
@@ -1044,6 +1189,11 @@ declare -A FLOOR=(
   ["test/git-isolated-push-dir.test.ts"]=59
   ["test/approval/workspace-head.test.ts"]=42
   ["test/server/inngest/cron-safe-commit.test.ts"]=96
+  ["test/supabase-migrations/198-approval-request-vend-surfaces.test.ts"]=18  # #11637 PR-3a: 3 replaced-body rows + 15 shape tests (review: the F55/F57 re-check row)
+  ["test/approval/canonical-vend.test.ts"]=140  # CTO F52: rows G1-CV1..CV4, CV10, CV16..CV22 (the REST allowlist replaced the generic path and query rows; was 145)
+  ["test/credential-broker/vend-audit.test.ts"]=40  # #11637 PR-3a task 5.3: rows G1-CV11..CV13 (CTO F57: 2 fewer reasons, 2 fewer it.each cases; was 42)
+  ["test/credential-broker/vend-decision.test.ts"]=105  # #11637 PR-3a task 5.3: row G1-CV14
+  ["test/credential-broker/vend-create.test.ts"]=24  # #11637 PR-3a review: rows G1-VC1..VC5 (26 by the test-design seat's count; floor below it)
 )
 for tf in $(jq -r '.[].test' "$MUTANTS" | sort -u); do
   if [ "$tf" = "static:probe" ]; then
@@ -1076,12 +1226,14 @@ while IFS=$'\t' read -r rid rtf rkill; do
   if [ "$rtf" = "static:probe" ]; then names="$SB/names.probe"; else names="$SB/names.$(basename "$rtf")"; fi
   CHECKED=$((CHECKED + 1))
   if python3 - "$names" "$rkill" <<'PYK'
-import json, sys
+import base64, json, sys
 names = open(sys.argv[1], encoding="utf-8").read().split("\n")
-sys.exit(0 if all(any(k in n for n in names) for k in json.loads(sys.argv[2])) else 1)
+sys.exit(0 if all(any(k in n for n in names) for k in json.loads(base64.b64decode(sys.argv[2]).decode("utf-8"))) else 1)
 PYK
   then ok "control: $rid: every named detector test exists and is green"; else bad "control: $rid: a named detector test is not among the passed tests of $rtf (renamed or deleted?)"; fi
-done < <(jq -r '.[] | select((.kill | length) > 0) | [.id, .test, (.kill | tojson)] | @tsv' "$MUTANTS")
+# The kill list travels base64-encoded: `@tsv` doubles every backslash, so a test name holding a `"` (JSON `\"`) would reach
+# json.loads as `\\"` and end the string early. base64 has no character @tsv rewrites.
+done < <(jq -r '.[] | select((.kill | length) > 0) | [.id, .test, (.kill | tojson | @base64)] | @tsv' "$MUTANTS")
 
 # Presence of the plan's must-PASS case (harness row b): the control is only meaningful if it is there.
 CHECKED=$((CHECKED + 1))
@@ -1169,7 +1321,7 @@ fi
 # G1-F5, G1-DB3) and at least MIN_KILLED must-kill rows killed. A deleted or reclassified row moves one of these literals.
 EXPECT_EQUIV=4
 EXPECT_RESID=2
-MIN_KILLED=368
+MIN_KILLED=416
 if [ "$SURVIVED_EQ" != "$EXPECT_EQUIV" ] || [ "$SURVIVED_RES" != "$EXPECT_RESID" ] || [ "$KILLED" -lt "$MIN_KILLED" ]; then
   printf '[FATAL] verdict classes: killed=%s (floor %s) equivalent=%s (expected %s) residual=%s (expected %s)\n' "$KILLED" "$MIN_KILLED" "$SURVIVED_EQ" "$EXPECT_EQUIV" "$SURVIVED_RES" "$EXPECT_RESID" >&2
   exit 1
@@ -1178,7 +1330,12 @@ fi
 # Anti-vacuity: the floor is a literal directly above its `if`, and reported by printf + exit, never through ok/bad.
 # 794 = 421 checks before the mutant loop (19 harness, 36 controls, 365 rows with a named detector, harness row b = 421; the 6 equivalent / residual rows name none) + 371 mutants + 2 after the loop (tracked-status, harness row c). #12597 added 1 control (legacy-push-owner-fallback.test.ts), 15 named-detector checks and 15 mutants (was 763; review added 5 + 5).
 # #11637 added 3: 1 control (cc-approval-fail-closed.test.ts), 1 named-detector check and 1 mutant (G1-7g).
-MIN_CHECKS=797
+# #11637 PR-3a added 47 (G198-*: 1 control, 23 named-detector checks, 23 mutants) and task 5.3 added 31 (G1-CV*: 3 controls,
+# 14 named-detector checks, 14 mutants), then G1-CV15 added 2 (1 named-detector check, 1 mutant). By the formula above the full
+# count is 881: G1-ISO78/ISO79's 4 were never added here. CTO F52 retired 6 rows and added 7 (+2: 1 named-detector check and
+# 1 mutant net), so 883 by the formula. The review's F54-F60 rows added 15 (1 control, 7 named-detector checks, 7 mutants),
+# so 898 by the formula; G1-VC5 and G1-CV23 added 4, so 902.
+MIN_CHECKS=898
 if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
   printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
   exit 1

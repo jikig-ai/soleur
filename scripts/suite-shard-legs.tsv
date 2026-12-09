@@ -2,8 +2,8 @@
 # n=12
 # generated-from-run=incremental
 # generated-from-runs=incremental
-# default-weight-ms=1535
-# generated-at=2026-12-01T06:57:36Z
+# default-weight-ms=1532
+# generated-at=2026-12-05T18:38:58Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --incremental --write   # suite added/removed; --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)
@@ -78,6 +78,8 @@ apps/cla-evidence/scripts/sentinel-pr.test.sh	5
 apps/cla-evidence/scripts/timestamp.test.sh	12
 apps/cla-evidence/scripts/upload-bypass.test.sh	2
 apps/cla-evidence/scripts/upload-evidence.test.sh	7
+apps/keyward/bin/keyward-custody-audit.test.sh	2
+apps/keyward/infra/main-guard3	2
 apps/web-platform/infra/inngest-luks-sole-copy	12
 apps/web-platform/scripts/anthropic-key-distinctness.test.sh	10
 apps/web-platform/scripts/assert-byok-rules-exist.test.sh	2
@@ -99,6 +101,7 @@ apps/web-platform/scripts/seed-live-verify-user.test.sh	6
 apps/web-platform/scripts/sentry-monitors-audit.test.sh	8
 apps/web-platform/scripts/supabase-local.test.sh	4
 apps/web-platform/scripts/verify-required-secrets.test.sh	12
+apps/web-platform/scripts/workspace-tree-erasure-status.test.sh	2
 apps/web-platform/test/parse-gitleaks-allowlists	2
 plugins/soleur/scripts/admin-merge-ready.test.sh	10
 plugins/soleur/scripts/affected-tests.test.sh	8
@@ -106,6 +109,7 @@ plugins/soleur/scripts/alpha-metrics.test.sh	5
 plugins/soleur/scripts/completion-floor.test.sh	9
 plugins/soleur/scripts/delegation-verify.test.sh	10
 plugins/soleur/scripts/emit-decision.test.sh	8
+plugins/soleur/scripts/format-lint-gate.test.sh	10
 plugins/soleur/scripts/merge-effect-class.test.sh	12
 plugins/soleur/scripts/pipeline-tally.test.sh	4
 plugins/soleur/scripts/precommit-guard.test.sh	11
@@ -125,6 +129,7 @@ plugins/soleur/skills/code-to-prd/test/code-to-prd.test.sh	12
 plugins/soleur/skills/community/test/community-argv.test.sh	7
 plugins/soleur/skills/community/test/github-community.test.sh	11
 plugins/soleur/skills/compound/test/phase-16.test.sh	11
+plugins/soleur/skills/compound/test/route-budget-fit.test.sh	2
 plugins/soleur/skills/constraint-scaffold/test/bite-proof.test.sh	5
 plugins/soleur/skills/constraint-scaffold/test/boundary.test.sh	1
 plugins/soleur/skills/constraint-scaffold/test/emit-fix-constraints.test.sh	2
@@ -163,12 +168,19 @@ plugins/soleur/skills/linear-fetch/test/assert-no-linear-telemetry.test.sh	5
 plugins/soleur/skills/linear-fetch/test/parity.test.sh	3
 plugins/soleur/skills/linear-fetch/test/persist-safe-integration.test.sh	4
 plugins/soleur/skills/linear-fetch/test/redact-linear-urls.test.sh	6
+plugins/soleur/skills/mastra/test/detect-mastra.test.sh	10
+plugins/soleur/skills/mastra/test/no-egress.test.sh	12
+plugins/soleur/skills/mastra/test/privacy-check.test.sh	10
+plugins/soleur/skills/nextjs-react/test/detect-nextjs-react.test.sh	7
 plugins/soleur/skills/provision-hetzner/test/provision-hetzner-characterization.test.sh	1
 plugins/soleur/skills/registry-breakglass-mirror/test/mirror-ghcr-to-zot.test.sh	4
+plugins/soleur/skills/review/test/ci-red-reduced-eligible.test.sh	2
 plugins/soleur/skills/review/test/emit-review-trailer.test.sh	11
 plugins/soleur/skills/review/test/ensure-semgrep.test.sh	11
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	12
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	2
+plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh	10
+plugins/soleur/skills/session-retrospective-compound/test/retrospective-redact.test.sh	12
 plugins/soleur/skills/skill-security-scan/test/argv-ceiling.test.sh	10
 plugins/soleur/skills/skill-security-scan/test/meta-dir-reap.test.sh	2
 plugins/soleur/skills/skill-security-scan/test/parse-override.test.sh	6
@@ -203,6 +215,7 @@ plugins/soleur/test/ci-head-verdict.test.sh	5
 plugins/soleur/test/ci-path-gating.test.sh	5
 plugins/soleur/test/ci-shard-totality-skip.test.sh	1
 plugins/soleur/test/ci-test-aggregator-diagnosis.test.sh	5
+plugins/soleur/test/ci-webplat-mutations-skip.test.sh	12
 plugins/soleur/test/claude-code-action-auth.test.sh	10
 plugins/soleur/test/cloud-init-strip-helpers-mutation.test.sh	9
 plugins/soleur/test/cloudflare-readonly.test.sh	9
@@ -215,6 +228,7 @@ plugins/soleur/test/concurrent-ship.test.sh	3
 plugins/soleur/test/cto-interface-selector.test.sh	1
 plugins/soleur/test/debug-probe-residue.test.sh	6
 plugins/soleur/test/deploy-arm.test.sh	11
+plugins/soleur/test/deploy-channel-absent-check.test.sh	2
 plugins/soleur/test/deploy-script-tests-aggregator-diagnosis.test.sh	5
 plugins/soleur/test/destructive-command-guard-hook.test.sh	9
 plugins/soleur/test/destructive-command-guard-mutation.test.sh	12
@@ -226,6 +240,7 @@ plugins/soleur/test/drain-labeled-backlog.test.sh	9
 plugins/soleur/test/drain-prs.test.sh	5
 plugins/soleur/test/ext-filter-detect-hook.test.sh	1
 plugins/soleur/test/fanout-suite-scope.test.sh	4
+plugins/soleur/test/feature-orchestrator-graph.test.sh	12
 plugins/soleur/test/fixture-cd-containment.test.sh	7
 plugins/soleur/test/fixture-dir-operand-assert.test.sh	8
 plugins/soleur/test/fixture-env-adoption.test.sh	4
@@ -262,6 +277,8 @@ plugins/soleur/test/issue-flow-measure.test.sh	7
 plugins/soleur/test/kb-caches-untracked.test.sh	4
 plugins/soleur/test/kb-search-lockstep.test.sh	10
 plugins/soleur/test/kb-search-support-path.test.sh	9
+plugins/soleur/test/kb-semantic-guards.test.sh	12
+plugins/soleur/test/kb-semantic-stage2.test.sh	2
 plugins/soleur/test/lane-frontmatter.test.sh	2
 plugins/soleur/test/lefthook-bun-test-merge-skip.test.sh	8
 plugins/soleur/test/lefthook-typecheck-heap.test.sh	9
@@ -295,17 +312,22 @@ plugins/soleur/test/operator-stage-approval-hook.test.sh	7
 plugins/soleur/test/pencil-adapter-auth-hard-fail.test.sh	7
 plugins/soleur/test/pencil-post-save-gate.test.sh	4
 plugins/soleur/test/pencil-setup-skill-cli-form.test.sh	6
+plugins/soleur/test/playwright-host-runner-pin.test.sh	2
 plugins/soleur/test/plugin-version.test.sh	10
+plugins/soleur/test/postmerge-inngest-family.test.sh	2
+plugins/soleur/test/pqc-provider-probe.test.sh	2
 plugins/soleur/test/pr-fanout-ledger.test.sh	2
 plugins/soleur/test/pr-overlap-preflight.test.sh	5
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	7
 plugins/soleur/test/proc.test.sh	10
 plugins/soleur/test/ralph-loop.test.sh	10
+plugins/soleur/test/ready-ratchet-lane-fence.test.sh	2
 plugins/soleur/test/real-sdk-ask-probe-workflow.test.sh	7
 plugins/soleur/test/redact-class-parity.test.sh	6
 plugins/soleur/test/regenerate-shard-manifest.test.sh	11
 plugins/soleur/test/registry-host-replace-dispatch-verdict.test.sh	10
 plugins/soleur/test/render-c4-model.test.sh	2
+plugins/soleur/test/required-absent-startup-failure.test.sh	2
 plugins/soleur/test/required-checks-canonical-parity.test.sh	8
 plugins/soleur/test/required-checks-merge-group-coverage.test.sh	3
 plugins/soleur/test/resolve-debt.test.sh	8
@@ -316,6 +338,7 @@ plugins/soleur/test/reusable-release-degraded-pointer.test.sh	8
 plugins/soleur/test/reusable-release-idempotency.test.sh	9
 plugins/soleur/test/reusable-release-push-failed-marker.test.sh	2
 plugins/soleur/test/reusable-release-zot-mirror-retry.test.sh	12
+plugins/soleur/test/review-seat-guard-hook.test.sh	2
 plugins/soleur/test/roadmap-reconcile.test.sh	3
 plugins/soleur/test/rtk-grammar-parity.test.sh	6
 plugins/soleur/test/schedule-skill-once.test.sh	5
@@ -327,9 +350,11 @@ plugins/soleur/test/scripts-shard-totality.test.sh	10
 plugins/soleur/test/seat-liveness.test.sh	12
 plugins/soleur/test/session-state.test.sh	6
 plugins/soleur/test/shell-argv-parity.test.sh	9
+plugins/soleur/test/shellcheck-polite.test.sh	2
 plugins/soleur/test/ship-battery-owed.test.sh	3
 plugins/soleur/test/ship-battery-refusal-wait.test.sh	5
 plugins/soleur/test/ship-followthrough-directive.test.sh	11
+plugins/soleur/test/ship-local-merge-no-remote.test.sh	10
 plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh	3
 plugins/soleur/test/ship-pir-action-items-gate.test.sh	8
 plugins/soleur/test/ship-prepush-secret-scan.test.sh	2
@@ -344,6 +369,7 @@ plugins/soleur/test/terraform-drift-tunnel-zone-authority.test.sh	11
 plugins/soleur/test/test-pyramid-fixtures.test.sh	12
 plugins/soleur/test/ticket-triage-clauses.test.sh	5
 plugins/soleur/test/token-drift-workflow-causes.test.sh	6
+plugins/soleur/test/token-sweep-registry.test.sh	10
 plugins/soleur/test/unkept-promise-hook.test.sh	4
 plugins/soleur/test/ux-design-lead-open-document-snapshot-guard.test.sh	2
 plugins/soleur/test/ux-design-lead-output-path-guard.test.sh	6
@@ -358,6 +384,7 @@ plugins/soleur/test/worktree-manager-atomic-config.test.sh	10
 plugins/soleur/test/worktree-manager-bare-in-dotgit-layout.test.sh	4
 plugins/soleur/test/worktree-manager-bare-sync.test.sh	8
 plugins/soleur/test/worktree-manager-cleanup-merged-no-worktree.test.sh	3
+plugins/soleur/test/worktree-manager-cleanup-merged-run-ledger.test.sh	2
 plugins/soleur/test/worktree-manager-feature-spec-dir.test.sh	8
 plugins/soleur/test/worktree-manager-heal-stale-branch.test.sh	2
 plugins/soleur/test/worktree-manager-hook-deps.test.sh	11
@@ -369,6 +396,7 @@ plugins/soleur/test/worktree-manager-stale-lock-diag.test.sh	1
 plugins/soleur/test/zot-bridge-marker-emission.test.sh	10
 plugins/soleur/test/zot-http-deadlines-required.test.sh	3
 plugins/soleur/test/zot-image-mirror-publish.test.sh	8
+scripts/actions-event-policy	2
 scripts/actions-queue-health	6
 scripts/actions-queue-tail-8450	7
 scripts/alarm-issue-filing-guard	1
@@ -381,6 +409,7 @@ scripts/assert-dependabot-drain-live	10
 scripts/assert-dependabot-drain-unit	2
 scripts/audit-dev-scheduled-shapes	1
 scripts/audit-suite-reads	2
+scripts/bastion-jump-log-read	2
 scripts/battery-ref-guard	5
 scripts/battery-tag-authorship	4
 scripts/bearer-curl-s4-first-runs-9905	12
@@ -392,9 +421,11 @@ scripts/betterstack-ingest-parity	11
 scripts/board/set-board-status	12
 scripts/capture-web-1-host-key	6
 scripts/capture-web-2-host-key	6
+scripts/cf-lb-predispatch-audit-check	2
 scripts/cf-tunnel-liveness-gate-mutations	4
 scripts/check-backstop-revision	10
 scripts/check-cloudflare-token-drift	8
+scripts/check-deploy-channel-absent-prd-terraform	2
 scripts/check-deploy-script-parity	1
 scripts/check-pa-22-live	8
 scripts/check-pa-22-unit	3
@@ -410,6 +441,7 @@ scripts/ci-oracle-lane	4
 scripts/ci-oracle-review	5
 scripts/ci-parked-hold	10
 scripts/ci-push-dedupe	10
+scripts/cla-startup-failure-check	2
 scripts/classify-workflow-transitions	5
 scripts/compound-promote	6
 scripts/compound-promote-draft-edit-10552	10
@@ -421,6 +453,7 @@ scripts/cosign-verify-live-8037	11
 scripts/cpx22-invoice-reconcile-7431	2
 scripts/cron-artifact-age	12
 scripts/cwv-field-rum-9178	5
+scripts/deploy-channel-first-run-log-13587	2
 scripts/deploy-script-tests-legs-8736	5
 scripts/derive-app-domain-base	3
 scripts/devin-docs-drift-check	3
@@ -439,14 +472,16 @@ scripts/followthrough-exec-bit	4
 scripts/followthrough-predicate-parity	6
 scripts/followthrough-varq-ban	3
 scripts/followthrough-varq-ban-live	10
+scripts/followthroughs/archive-kb-staged-rename-9136	12
 scripts/followthroughs/ci-push-dedupe-soak-9512	12
 scripts/followthroughs/discord-blog-webhook-fallback	4
 scripts/followthroughs/dispatch-recovery-sweeper-11211	9
 scripts/followthroughs/inngest-bs-token-restage-7596	3
-scripts/followthroughs/inngest-cli-apply-window-7463	3
+scripts/followthroughs/inngest-cli-version-12787	12
 scripts/followthroughs/inngest-hostmetrics-trim-11602	7
 scripts/followthroughs/inngest-luks-keeper-dark-11265	9
 scripts/followthroughs/inngest-provision-rehearsal-capture	8
+scripts/followthroughs/kb-semantic-oom-soak-13311	2
 scripts/followthroughs/main-health-monitor-mutations-12626	2
 scripts/followthroughs/mq-lever-e-verdict-12269	10
 scripts/followthroughs/parked-green-synthesis-11362	9
@@ -455,16 +490,18 @@ scripts/followthroughs/post-deploy-incident-soak	9
 scripts/followthroughs/pr-battery-gate-saving-9323	9
 scripts/followthroughs/registry-clientip-alert-7530	3
 scripts/followthroughs/sdk-bash-smoke-verdict-10548	1
+scripts/followthroughs/soleur-repo-owner-13473	2
 scripts/followthroughs/t5-skip-persistence-bound-7510	5
 scripts/followthroughs/tty-ack-migration-9387	7
+scripts/ga-lb-pool-soak-6027	12
 scripts/generate-kb-index-live	9
+scripts/gh-org-transfer-snapshot	2
 scripts/ghcr-read-retired-8036	3
 scripts/git-data-boot-poll-8178	4
 scripts/git-data-reboot-evidence-landed-8210	6
 scripts/git-data-rehearsal-evidence-8211	1
 scripts/git-data-replication-signal-11704	3
 scripts/guard-vacuity-floor	7
-scripts/health-colo-capture-12846	12
 scripts/host-kernel-cadence-12008	9
 scripts/host-tcp-exposure	2
 scripts/hosted-destroy-ask-window-9776	8
@@ -481,6 +518,7 @@ scripts/infra-credentials-loader	1
 scripts/infra-drift-autoclose	8
 scripts/inngest-a5-a6-owner-ask-10136	4
 scripts/inngest-cutover-flip-rollout-7761	7
+scripts/inngest-flip-canary-retired-12878	12
 scripts/inngest-host-not-serving-7674	10
 scripts/inngest-host-state	10
 scripts/inngest-liveness-classify	3
@@ -518,6 +556,7 @@ scripts/lib/trusted-verdict.test.sh	4
 scripts/lib/tweet-eligibility.test.sh	6
 scripts/lib/validate-tweet-draft.test.sh	10
 scripts/lib/web2-relay-rows.test.sh	9
+scripts/lib/zot-telemetry-parse.test.sh	2
 scripts/lint-agents-compound-sync-live	10
 scripts/lint-agents-compound-sync-unit	3
 scripts/lint-agents-enforcement-tags-live	11
@@ -584,6 +623,7 @@ scripts/lint-workflow-local-action-checkout-live	7
 scripts/lint-workflow-run-body-syntax	7
 scripts/lint-workflow-step-env-refs	7
 scripts/lint-workflow-step-env-refs-live	6
+scripts/live-verify-runner-pin-13706	2
 scripts/machinery-drain-actor-gate-13122	9
 scripts/marketplace-drift-check	12
 scripts/marketplace-manifest-validate	6
@@ -600,6 +640,7 @@ scripts/pre-push-ratchet-lane	9
 scripts/probe-github-app-mint	6
 scripts/probe-legal-corpus-truth-live	11
 scripts/prod-version-drift-check	10
+scripts/r2-soleur-token-expiry-13505	2
 scripts/raise-tmp-tmpfs-ceiling	6
 scripts/registry-htpasswd-stdin-10119	12
 scripts/registry-luks-live-8386	7
@@ -607,6 +648,7 @@ scripts/rename-guard	6
 scripts/review-reminder-liveness	2
 scripts/rotate-sentry-actions-ro-token	6
 scripts/rotate-supabase-db-credential	2
+scripts/rule-audit	2
 scripts/rule-metrics-aggregate	4
 scripts/rules-loader-stamp-probe	1
 scripts/run-report-exit-first-contact-8076	11
@@ -615,6 +657,7 @@ scripts/secret-scan-smoke-gate	5
 scripts/send-failed-alert-probe-8097	3
 scripts/sentry-issue	3
 scripts/sentry-issue-discover	7
+scripts/sentry-uptime-billing-12911	12
 scripts/ship-incident-pir-gate-mutations	5
 scripts/ship-merge-mergebase-verdict-8151	7
 scripts/skill-freshness-aggregate	12
@@ -667,7 +710,7 @@ scripts/web-host-escrow-preflight	3
 scripts/web2-luks-live-6931	2
 scripts/web2-plugin-seed-8743	9
 scripts/workspaces-plaintext-hold-9348	2
-scripts/zot-fill-rate-7341	6
+scripts/zot-fill-rate-probe	6
 scripts/zot-fill-rate-standing-wiring	11
 scripts/zot-last-err-redact-7500	7
 scripts/zot-mirror-diagnosis	2
@@ -690,13 +733,12 @@ tests/scripts/bastion-boot-verify	3
 tests/scripts/bastion-host-birth-gate	7
 tests/scripts/bastion-host-replace-gate	9
 tests/scripts/bastion-host-replace-workflow	11
+tests/scripts/bastion-logs-bootstrap	2
 tests/scripts/betterstack-absence-classifier	8
 tests/scripts/betterstack-ingest-probe	12
 tests/scripts/betterstack-query-archive	2
 tests/scripts/betterstack-read-classify	8
 tests/scripts/betterstack-roundtrip-latency	4
-tests/scripts/cf-account-migrate-gate	10
-tests/scripts/cf-account-migration-bootstrap	2
 tests/scripts/cf-account-migration-runbook	3
 tests/scripts/cf-account-migration-scope	8
 tests/scripts/cf-lb-overlay-gate	11
@@ -714,6 +756,7 @@ tests/scripts/dev-suite-mutex	8
 tests/scripts/dev-suite-mutex-wiring	5
 tests/scripts/dispatch-web-redeploy	3
 tests/scripts/eu-location-allowset-parity	8
+tests/scripts/git-data-birth-disclosure-wiring	2
 tests/scripts/git-data-birth-readiness-gate	7
 tests/scripts/git-data-boot-signal-poll	6
 tests/scripts/git-data-host-birth-gate	11
@@ -782,6 +825,7 @@ tests/scripts/vendor-pin-gate-verdict	12
 tests/scripts/weakness-miner	10
 tests/scripts/web-host-birth-gate	6
 tests/scripts/web-host-replace-gate	11
+tests/scripts/web-platform-plan-time-data	2
 tests/scripts/workspaces-luks-cutover-gate	12
 tests/scripts/workspaces-luks-recut-gate	10
 tests/scripts/write-known-hosts	12

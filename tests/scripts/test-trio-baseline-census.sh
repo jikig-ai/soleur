@@ -1190,7 +1190,11 @@ elif b_status == "ok" and base_rec is not None:
             if t != tg:
                 v.append("T4: row %s %s tag %s differs from its @allow tag %s" % (f, n, t, tg))
             md, ed = parse_iso(mx), parse_iso(e)
-            if (mx == "-" and e != "-") or (md is not None and (ed is None or ed > md)):
+            # Expiry is meaningful only on a tier-a row; tier-b/sink rows must carry '-'.
+            # A finite-expiry reservation may therefore spend forward into an expiry-less
+            # tier-b/sink row when the computed class improved, while a tier-a spend still
+            # cannot outlive the reservation.
+            if c == "tier-a" and ((mx == "-" and e != "-") or (md is not None and (ed is None or ed > md))):
                 v.append("T4: row %s %s expiry %s exceeds its @allow max-expiry %s" % (f, n, e, mx))
         elif k in added_allow:
             v.append("T4: @allow %s %s was added in the same diff that spends it" % k)
@@ -2514,6 +2518,13 @@ printf '#!/usr/bin/env bash\necho "${WEBHOOK_DEPLOY_SECRET_NEXT:-}"\ndoppler run
 bl_add apps/web-platform/infra/soleur-host-bootstrap.sh WEBHOOK_DEPLOY_SECRET_NEXT tier-a 2026-11-30 '#9294:PR-2'
 bl_allow_del apps/web-platform/infra/soleur-host-bootstrap.sh WEBHOOK_DEPLOY_SECRET_NEXT
 commit_all; landed_dir; green c36d "D2/E7: the soleur-host-bootstrap.sh @allow member (tier-a through a bare doppler run) spends into a tier-a row at its max-expiry 2026-11-30"
+prep c36f
+printf '#!/usr/bin/env bash
+echo "${WEBHOOK_DEPLOY_SECRET_NEXT:-}"
+' > "$D/fx/apps/web-platform/infra/soleur-host-bootstrap.sh"
+bl_add apps/web-platform/infra/soleur-host-bootstrap.sh WEBHOOK_DEPLOY_SECRET_NEXT sink - '#9294:PR-2'
+bl_allow_del apps/web-platform/infra/soleur-host-bootstrap.sh WEBHOOK_DEPLOY_SECRET_NEXT
+commit_all; landed_dir; green c36f "E7: a finite-expiry @allow spends forward into an expiry-less sink row when the file has no read shape"
 prep m36e
 printf '#!/usr/bin/env bash\necho "${WEBHOOK_DEPLOY_SECRET_NEXT:-}"\ndoppler run -- true\n' > "$D/fx/apps/web-platform/infra/soleur-host-bootstrap.sh"
 bl_add apps/web-platform/infra/soleur-host-bootstrap.sh WEBHOOK_DEPLOY_SECRET_NEXT tier-a 2026-12-15 '#9294:PR-2'
@@ -3653,7 +3664,7 @@ if [ "$MUTANTS_RUN" -gt "$MUTANT_FLOOR" ]; then
 fi
 # Assertion FLOOR (exact), equal to the number of assertions this suite makes.
 _ran=$((passes + fails))
-FLOOR=652
+FLOOR=653
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s -- cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1

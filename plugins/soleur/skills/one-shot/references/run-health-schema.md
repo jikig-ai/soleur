@@ -23,7 +23,7 @@ Pass `--seal` with `--run-dir` and a terminal `--status`. That sets `sealed`, `c
 
 The parent one-shot context runs these lines. The planning subagent does not.
 
-After step 0d, once the worktree exists, set `RUN_DIR=".soleur/runs/<branch>-<utc>"` and append a line `run_health_dir: <RUN_DIR>` to `knowledge-base/project/specs/<branch>/session-state.md`. The session-state template rewrite keeps `## Operator Constraints` and drops other lines. Append `run_health_dir:` again after that rewrite. When `RUN_DIR` is unset, read it from that line.
+After step 0d, once the worktree exists, set `RUN_DIR=".soleur/runs/<branch>-<utc>"` (`<utc>` is `date -u +%Y%m%dT%H%M%SZ`) and append a line `run_health_dir: <RUN_DIR>` to `knowledge-base/project/specs/<branch>/session-state.md`. The session-state template rewrite keeps `## Operator Constraints` and drops other lines. Append `run_health_dir:` again after that rewrite. When `RUN_DIR` is unset, read it from that line.
 
 Snapshot the step invocation (step id, child skill, args) to a file. Do not snapshot this skill file. Call the helper at steps `0d`, `1-2`, `3`, `4`, `5`, `5.5`, `6`, `7`, and `8`:
 
@@ -31,12 +31,27 @@ Snapshot the step invocation (step id, child skill, args) to a file. Do not snap
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-health-emit.sh" --run-dir "$RUN_DIR" --phase 0d --status started --prompt-file "$STEP_INVOCATION"
 ```
 
-Use the step id as `--phase` (`1-2`, `3`, `4`, `5`, `5.5`, `6`, `7`, `8`). On every return path after step 0d, including abort and budget-capped, seal once before returning. Do not pass `--phase` on the seal. Set `RUN_HEALTH_STATUS` to `completed` only when the completion promise is true, to `budget-capped` on a tally stop, and to `failed` on every other return.
+Use the step id as `--phase` (`1-2`, `3`, `4`, `5`, `5.5`, `6`, `7`, `8`). On every return path after step 0d, including abort and budget-capped, seal once before returning. Do not pass `--phase` on the seal.
+
+Before sealing, resolve `RUN_DIR`. `cleanup-merged` moves a merged worktree's `.soleur/runs/*` to the shared root `$(_session_state_root)/runs/` (`<git-common-dir>/soleur-session-state/runs`) before it removes the worktree (#13384), so the worktree copy can be gone by the time the seal runs:
+
+```bash
+# resolve-run-dir (#13384): the worktree copy may have been relocated to the shared root.
+if [[ ! -d "$RUN_DIR" ]]; then
+  RUNS_ROOT="$( (source "${CLAUDE_PLUGIN_ROOT}/scripts/lib/session-state.sh" >/dev/null 2>&1 && _session_state_root) 2>/dev/null)/runs"
+  RUN_NAME="$RUN_DIR"; while [[ "$RUN_NAME" == */ ]]; do RUN_NAME="${RUN_NAME%/}"; done; RUN_NAME="${RUN_NAME##*/}"
+  if [[ -n "$RUN_NAME" && "$RUN_NAME" != . && "$RUN_NAME" != .. && -d "$RUNS_ROOT/$RUN_NAME" ]]; then RUN_DIR="$RUNS_ROOT/$RUN_NAME"; else echo "RUN_HEALTH_LEDGER_MISSING run_dir=$RUN_DIR runs_root=$RUNS_ROOT"; fi
+fi
+```
+
+On `RUN_HEALTH_LEDGER_MISSING`, do not seal (the helper would start a fresh ledger in an empty directory). Report the line in the run summary instead. The lookup is by the exact run name: trailing `/` characters are dropped, and a `RUN_DIR` whose last component is empty, `.` or `..` names no run, so it reports `RUN_HEALTH_LEDGER_MISSING` instead of resolving to the shared root itself. A copy moved as `<name>-dup-<N>` (a name already taken at the shared root) is not guessed at. Set `RUN_HEALTH_STATUS` to `completed` only when the completion promise is true, to `budget-capped` on a tally stop, and to `failed` on every other return.
 
 ```bash
 SESSION_STATE="knowledge-base/project/specs/<branch>/session-state.md"
 bash "${CLAUDE_PLUGIN_ROOT}/scripts/run-health-emit.sh" --run-dir "$RUN_DIR" --status "$RUN_HEALTH_STATUS" --seal --session-state "$SESSION_STATE" --import-tally
 ```
+
+After `--seal`, run `bash "${CLAUDE_PLUGIN_ROOT}/skills/session-retrospective-compound/scripts/triage-session.sh" --run-dir "$RUN_DIR" --session-state "$SESSION_STATE"` and, when it reports `WARRANTS_DEEP_ANALYSIS: true` (or on any `failed` / `budget-capped` exit), invoke `soleur:session-retrospective-compound`.
 
 ## test-fix-loop calls
 

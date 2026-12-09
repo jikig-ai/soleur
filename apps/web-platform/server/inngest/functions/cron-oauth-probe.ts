@@ -31,6 +31,7 @@ import { Octokit } from "@octokit/core";
 import { inngest } from "@/server/inngest/client";
 import { reportSilentFallback } from "@/server/observability";
 import { createProbeOctokit } from "@/server/github/probe-octokit";
+import { getSoleurRepoOwner } from "@/server/github/soleur-repo-owner";
 import { withGithubRetry } from "@/server/github-retry";
 import {
   postSentryHeartbeat,
@@ -476,6 +477,8 @@ function buildIssueBody(args: {
 
 // Issue-file-or-comment-or-close branch. Caller supplies the constructed
 // octokit and the probe result. Mirrors GHA workflow lines 424-526.
+const TRACKING_ISSUE_OWNER = getSoleurRepoOwner();
+
 async function handleTrackingIssue(args: {
   octokit: Octokit;
   result: ProbeResult;
@@ -484,7 +487,7 @@ async function handleTrackingIssue(args: {
   runbookUrl: string;
 }): Promise<void> {
   const { octokit, result } = args;
-  const owner = "jikig-ai";
+  const owner = TRACKING_ISSUE_OWNER;
   const repo = "soleur";
 
   // Search for an open tracking issue by literal title. Each call is wrapped

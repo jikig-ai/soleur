@@ -122,6 +122,13 @@ const RUNTIME_FLAGS = {
   // code ships dark. Fail-OPEN on a Flagsmith outage: FLAG_NEW_SESSIONS_PAUSED=0
   // mirror, so the live read-back line (new_sessions_paused=) is the proof.
   "new-sessions-paused": "FLAG_NEW_SESSIONS_PAUSED",
+  // #13364 (CTO B-7) — emergency stop for the per-host workspace-tree erasure reconciler
+  // (server/workspace-tree-erasure-reconciler.ts). Read every tick with the anonymous identity (fleet-wide,
+  // never per-org; 30 s cache). Default OFF = the reconciler runs (on at merge); absent means OFF. ON makes
+  // every tick reap, mark and finalize nothing and log paused=1, without a redeploy; the host heartbeat and the
+  // read-only age read still run, so a stuck pause is caught by the 20d escalation (R3-2). While ON the L1
+  // disclosure (DPD 10.3(k)) is untrue. FLAG_WORKSPACE_TREE_ERASURE_RECONCILER_PAUSED=0 mirror.
+  "workspace-tree-erasure-reconciler-paused": "FLAG_WORKSPACE_TREE_ERASURE_RECONCILER_PAUSED",
   // #4672 / ADR-309 — durable action-bound approval requests (gated platform tools held as rows a user decides).
   // Dark by default; read ONLY through server/approval/flag.ts (`isApprovalQueueEnabled`), evaluated once per gate
   // per workspace identity so a cohort can be targeted by a per-workspace segment override. Fail-closed:
@@ -134,6 +141,12 @@ const RUNTIME_FLAGS = {
   // CACHE_TTL_MS) turns it on; an env-mirror answer (Flagsmith failed) or a missing Flagsmith client never does, so the
   // broker ignores FLAG_CREDENTIAL_BROKER whatever it holds. Creating the Flagsmith feature is an operator action.
   "credential-broker": "FLAG_CREDENTIAL_BROKER",
+  // #13311 / ADR-337 Stage 3 — hosted in-process hybrid knowledge-base semantic search
+  // (node:sqlite FTS5 + quantized Xenova/all-MiniLM-L6-v2 ONNX RRF) for /api/kb/search and
+  // hosted Command Center Concierge (kb_semantic_search MCP tool). Enabled by default for
+  // role-dev and role-prd since 2026-12-08 with FLAG_KB_SEMANTIC_SEARCH=1 fallback mirror;
+  // flag remains available as an operational kill switch. Evaluated with active-workspace organizationId.
+  "kb-semantic-search": "FLAG_KB_SEMANTIC_SEARCH",
 } as const;
 
 export type EnvFlagName = keyof typeof ENV_FLAGS;
@@ -353,6 +366,11 @@ export async function isUntrustedContentWrapEnabled(identity: Identity): Promise
 /** #10455 (a) — AF_UNIX-deny seccomp artifact for no-egress sessions. Global flag: resolve with the anonymous identity. */
 export async function isAgentSandboxUnixDenyEnabled(identity: Identity = ANON_IDENTITY): Promise<boolean> {
   return getRuntimeFlag("agent-sandbox-unix-deny", identity);
+}
+
+/** #13311 / ADR-337 Stage 3 — hosted hybrid KB semantic search (/api/kb/search + Command Center Concierge). */
+export async function isKbSemanticSearchEnabled(identity: Identity): Promise<boolean> {
+  return getRuntimeFlag("kb-semantic-search", identity);
 }
 
 /**

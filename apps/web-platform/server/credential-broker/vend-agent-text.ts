@@ -1,0 +1,95 @@
+/**
+ * What the agent is told when a credential vend is refused (#11637 PR-3a, AC-A6, AC-A20): one entry per `VEND_REASONS`
+ * value, so a new reason that has no text fails to compile (and the exhaustiveness test). Copy source: the Agent rows of
+ * knowledge-base/product/design/approvals/credential-vend-copy-deck.md; the reasons the deck does not list follow its
+ * register. Every "was not used" line is scoped to this push or request (CLO AC-L11): reads use the access without approval.
+ *
+ * A leaf: no import beyond the reason set. Nothing here is interpolated from the request: the only variable parts are the
+ * kind (push or request), the cap that was hit and the time a deny block lifts.
+ */
+import { VEND_CREATE_REFUSED_CODES, type VendReason } from "./vend-audit-keys";
+
+export interface VendAgentTextContext {
+  /** The vend kind. Anything but a git push reads as a request. */
+  kind?: "git-push" | "rest";
+  /** `denied-recently`: when the block lifts, already formatted ("10:42 UTC"). */
+  liftsAt?: string;
+  /** `pending`: the requester is a member, so only an Owner can approve. */
+  requesterIsMember?: boolean;
+  /** `no-approval`: the conversation's earlier approval for this action was already used once. */
+  afterUsedApproval?: boolean;
+  /** `cap`: which pending cap was hit (AP429 conversation, AP430 workspace). Defaults to the workspace cap. */
+  capScope?: "conversation" | "workspace";
+}
+
+type Text = (c: VendAgentTextContext, what: "push" | "request") => string;
+
+const NOT_USED = (what: string) => `The Owner's GitHub access was not used for this ${what}.`;
+
+export const VEND_AGENT_TEXT: Readonly<Record<VendReason, Text>> = Object.freeze({
+  "flag-off": (_c, what) =>
+    `Using the Owner's GitHub access is not turned on for this workspace. Their GitHub access was not used for this ${what}. For a push, use the \`github_push_branch\` platform tool.`,
+  "binding-invalid": (_c, what) =>
+    `This conversation could not be matched to its workspace, so the Owner's GitHub access can't be used here. ${NOT_USED(what)} Tell the user and suggest starting a new conversation.`,
+  "not-allowlisted": (_c, what) =>
+    `This kind of GitHub request can't use the Owner's GitHub access. ${NOT_USED(what)} Use a platform tool for this change, or tell the user it can't be made from here.`,
+  "graphql-refused": (_c, what) =>
+    `GitHub GraphQL requests can't use the Owner's GitHub access, so \`gh pr create\` is refused here. ${NOT_USED(what)} To open a pull request, use the \`create_pull_request\` platform tool.`,
+  "read-not-supported": (_c, what) =>
+    `This read can't use the Owner's GitHub access through this path. ${NOT_USED(what)} Use a platform tool to read from GitHub.`,
+  unclassified: (_c, what) =>
+    `Soleur could not tell what this GitHub request would change, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Use a platform tool for this change.`,
+  "invalid-action": (_c, what) =>
+    `This request is not in a form an approval can cover exactly, so it can't use the Owner's GitHub access. ${NOT_USED(what)} Do not retry it unchanged; tell the user what you were trying to do.`,
+  "approval-unavailable": (_c, what) =>
+    `The approval check did not answer in time. ${NOT_USED(what)} Retry the same command once in a minute; if it fails again, tell the user.`,
+  "no-approval": (c) =>
+    c.afterUsedApproval
+      ? "The Owner's approval for this exact request was already used once. It does not cover a second attempt. If GitHub rejected the first attempt, do not retry it: tell the user what GitHub said and stop. Otherwise a new approval card is now in this conversation; tell the user it is waiting for the Owner and stop. Retry the same command unchanged only after the Owner decides."
+      : "This needs the workspace Owner's approval to use their GitHub access. An approval card is now in this conversation. Tell the user it is waiting for the Owner and stop; do not retry in a loop. Retry the exact same command only after the Owner decides. Do not amend, rebase or add commits: any change makes it a new request.",
+  "ambiguous-approval": (_c, what) =>
+    `More than one approval in this conversation matches this exact request, so none of them was used. ${NOT_USED(what)} Tell the user; they can revoke the extra approvals in this conversation.`,
+  pending: (c) =>
+    c.requesterIsMember
+      ? "This is waiting for a workspace Owner. Only an Owner can approve it. Tell the user and stop; do not retry in a loop. Retry the same command unchanged only after they decide."
+      : "An approval for this exact request is still waiting for the workspace Owner. Tell the user and stop; do not retry in a loop. Retry the same command unchanged only after they decide. Do not amend, rebase or add commits: a new commit changes the request and needs a new approval.",
+  "consume-failed": (_c, what) =>
+    `The approval for this exact request could not be used: it expired, was revoked, was already used, or no longer matches. ${NOT_USED(what)} Retrying the same command shows the Owner a new approval card if one is needed. If it fails again for the same command, stop and tell the user.`,
+  internal: (_c, what) =>
+    `Something went wrong on Soleur's side while checking this request. ${NOT_USED(what)} Retry once; if it fails again, tell the user.`,
+  cap: (c, what) =>
+    c.capScope === "conversation"
+      ? `This conversation already has 5 requests to use the Owner's GitHub access waiting for a decision, so no new card was shown. ${NOT_USED(what)} Ask the user to decide the waiting requests in their inbox, then retry.`
+      : `This workspace already has 20 requests to use the Owner's GitHub access waiting for a decision, so no new card was shown. ${NOT_USED(what)} Ask the user to decide the waiting requests in their inbox, then retry.`,
+  "denied-recently": (c, what) =>
+    `The workspace Owner denied or revoked this exact request less than an hour ago, so no new approval card was shown. Their GitHub access was not used for this ${what}. ${
+      c.liftsAt ? `You can ask again after ${c.liftsAt}.` : "You can ask again in an hour at most."
+    } Ask the user what they want instead.`,
+  "body-too-large": (_c, what) =>
+    `This request's body is larger than 3 MiB, the most one approval can cover. ${NOT_USED(what)} Split the change into smaller requests.`,
+});
+
+/** The agent's text for a refusal. */
+export function vendAgentText(reason: VendReason, c: VendAgentTextContext): string {
+  return VEND_AGENT_TEXT[reason](c, c.kind === "git-push" ? "push" : "request");
+}
+
+/**
+ * The refusal of `create_vend_approval_request` (mig 198), by SQLSTATE (AC-A28): a cap is `cap`, a recent deny is
+ * `denied-recently`, never a paging reason. A refusal of the call itself (a bad argument 22023, a user identity 42501, a
+ * plain RAISE P0001) is `binding-invalid` (CTO F58): retrying cannot help. Anything else means the approval store did not
+ * answer as expected.
+ */
+export function vendCreateRefusalReason(
+  code: string,
+):
+  | { reason: "cap"; capScope: "conversation" | "workspace" }
+  | { reason: "denied-recently" }
+  | { reason: "binding-invalid" }
+  | { reason: "approval-unavailable" } {
+  if (code === "AP429") return { reason: "cap", capScope: "conversation" };
+  if (code === "AP430") return { reason: "cap", capScope: "workspace" };
+  if (code === "AP431") return { reason: "denied-recently" };
+  if ((VEND_CREATE_REFUSED_CODES as readonly string[]).includes(code)) return { reason: "binding-invalid" };
+  return { reason: "approval-unavailable" };
+}

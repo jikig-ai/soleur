@@ -12,7 +12,7 @@ import {
   sweepApprovals,
   type ApprovalRpcClient,
 } from "@/server/approval/service";
-import { decideApproval } from "@/server/approval/decide";
+import { ApprovalVendUnshownError, decideApproval } from "@/server/approval/decide";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { APPROVAL_ID, CONVERSATION_ID, OTHER_CONVERSATION_ID, USER_ID, WORKSPACE_ID } from "./fixtures";
 
@@ -325,5 +325,43 @@ describe("decideApproval (user-JWT client only; the actor is auth.uid() inside t
   it("an unknown outcome string is an error, never a silent success", async () => {
     const { c } = client(() => ({ data: { outcome: "approved_for_all", approval: row() } }));
     await expect(decideApproval(c, { id: APPROVAL_ID, decision: "approve" })).rejects.toBeInstanceOf(ApprovalServiceError);
+  });
+});
+
+// #11637 PR-3a (mig 198, Guard 1, AC-A2): the shown action hash of a credential vend approve.
+describe("decideApproval: the shown action hash (credential vend approve)", () => {
+  const SHOWN = "b".repeat(64);
+
+  it("sends p_shown_action_sha256 only when a hash is given; otherwise the args are exactly id and decision", async () => {
+    const withHash = client(() => ({ data: { outcome: "decided", approval: row({ status: "approved" }) } }));
+    await decideApproval(withHash.c, { id: APPROVAL_ID, decision: "approve", shownActionSha256: SHOWN });
+    expect(withHash.calls[0]).toEqual({ fn: "decide_approval", args: { p_id: APPROVAL_ID, p_decision: "approve", p_shown_action_sha256: SHOWN } });
+    for (const shownActionSha256 of [undefined, null]) {
+      const plain = client(() => ({ data: { outcome: "decided", approval: row({ status: "approved" }) } }));
+      await decideApproval(plain.c, { id: APPROVAL_ID, decision: "approve", shownActionSha256 });
+      // An app rolled back ahead of a 198 down keeps calling the two-argument function.
+      expect(plain.calls[0]).toEqual({ fn: "decide_approval", args: { p_id: APPROVAL_ID, p_decision: "approve" } });
+    }
+  });
+
+  it("refuses a malformed shown hash before calling the database", async () => {
+    const { c, calls } = client(() => ({ data: {} }));
+    for (const bad of ["B".repeat(64), "b".repeat(63), "b".repeat(65), "", "g".repeat(64)]) {
+      await expect(decideApproval(c, { id: APPROVAL_ID, decision: "approve", shownActionSha256: bad })).rejects.toMatchObject({ code: "bad_shown_hash" });
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it("AP409 (a vend approve without the matching hash) is its own error class, still an ApprovalServiceError", async () => {
+    const { c } = client(() => ({ error: { message: "approval: approve the request that was shown", code: "AP409" } }));
+    const err = await decideApproval(c, { id: APPROVAL_ID, decision: "approve", shownActionSha256: SHOWN }).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ApprovalVendUnshownError);
+    expect(err).toBeInstanceOf(ApprovalServiceError);
+    expect(err).toMatchObject({ code: "AP409", fn: "decide_approval" });
+  });
+
+  it("'stale' is the server's answer to AP409, never an RPC outcome: a payload carrying it is bad_payload", async () => {
+    const { c } = client(() => ({ data: { outcome: "stale", approval: row() } }));
+    await expect(decideApproval(c, { id: APPROVAL_ID, decision: "approve" })).rejects.toMatchObject({ code: "bad_payload" });
   });
 });

@@ -35,6 +35,7 @@ import type { ApprovalGateDeps } from "./gate-types";
 import { putGrant } from "./grants";
 import { logApprovalMarker, reportApprovalOp, type ApprovalOpContext } from "./ops";
 import { renderApprovalView } from "./render";
+import { approvalRequestFrame } from "./card-frame";
 import { registerWaiter, unregisterWaiter, waitForDecision, type WaitStatus } from "./waiters";
 
 // Static deny texts: no tool input, no database text. The agent reads these.
@@ -399,19 +400,22 @@ export async function runApprovalGate(a: RunApprovalGateArgs): Promise<Permissio
       // a label for someone else is the reattach and landing surfaces' job, behind their Owner proof.
       const isSelf = isVerifiedRequester(a.userId, submitted.approval.requested_by_user_id);
       try {
-        a.sendToClient(a.userId, {
-          type: "approval_request",
-          approvalId,
-          conversationId: a.conversationId,
-          toolName: a.toolName,
-          view: renderApprovalView(action),
-          status: "pending",
-          expiresAt: submitted.approval.expires_at,
-          requestCount: submitted.requestCount,
-          viewerRole,
-          agentWaiting: true,
-          ...(isSelf ? { requester: REQUESTER_SELF } : {}),
-        });
+        a.sendToClient(
+          a.userId,
+          approvalRequestFrame({
+            approvalId,
+            conversationId: a.conversationId,
+            toolName: a.toolName,
+            actionSha256: submitted.approval.action_sha256,
+            view: renderApprovalView(action),
+            status: "pending",
+            expiresAt: submitted.approval.expires_at,
+            requestCount: submitted.requestCount,
+            viewerRole,
+            agentWaiting: true,
+            ...(isSelf ? { requester: REQUESTER_SELF } : {}),
+          }),
+        );
       } catch (err) {
         reportApprovalOp("notifyFailed", err, { ...ctx, extra: { channel: "ws-card" } });
       }

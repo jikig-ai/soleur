@@ -34,10 +34,19 @@ from its root, which is how these became branch-reachable in the first place; le
 GitHub **environment secrets**, on environments whose deployment-branch policy admits `main` only:
 `infra-privileged`, `web-platform-infra-apply`, `inngest-cutover`, `workspaces-luks-cutover`.
 
-The Tier-B names are `DOPPLER_TOKEN_TF`, `HCLOUD_TOKEN` (read/write), `CF_API_TOKEN_R2`, the
+The Tier-B names in the Doppler project (the census's `TIER_B_NAMES`,
+`tests/scripts/test-infra-privileged-tier-census.sh`) are `DOPPLER_TOKEN_TF`, `HCLOUD_TOKEN`
+(read/write), `CF_API_TOKEN_R2`, `CF_API_TOKEN_R2_SOLEUR` (Soleur-account R2, #13199), the
 Terraform GitHub App identity (`GITHUB_INFRA_APP_ID` / `GITHUB_INFRA_APP_INSTALLATION_ID` /
-`GITHUB_INFRA_APP_PRIVATE_KEY`), `DOPPLER_TOKEN_WRITE`, `DOPPLER_TOKEN_GIT_DATA_ROOT` and the
-read/write R2 state pair `TF_STATE_AWS_ACCESS_KEY_ID` / `TF_STATE_AWS_SECRET_ACCESS_KEY`.
+`GITHUB_INFRA_APP_PRIVATE_KEY`), the read/write R2 state pairs `TF_STATE_AWS_ACCESS_KEY_ID` /
+`TF_STATE_AWS_SECRET_ACCESS_KEY` and `GIT_DATA_ROOT_STATE_AWS_ACCESS_KEY_ID` /
+`GIT_DATA_ROOT_STATE_AWS_SECRET_ACCESS_KEY`, and the deploy-channel trio `WEBHOOK_DEPLOY_SECRET` /
+`CF_ACCESS_CLIENT_ID` / `CF_ACCESS_CLIENT_SECRET` (copied one-way into `soleur-deploy-channel`, which
+is what the loader's deploy-channel arm reads; ADR-241). `DOPPLER_TOKEN_WRITE` and
+`DOPPLER_TOKEN_GIT_DATA_ROOT` are GitHub secrets read directly by their jobs (the census still
+classes both as repo-scoped), not keys of the Doppler project. The two R2 account tokens are
+Tier-B names the loader does **not** hand to every Tier-B job: see §R2 account tokens: withheld by
+default (#13199 P3).
 
 **Residual R1, stated up front because it bounds every claim below.** The `soleur-ai` App's
 *runtime* private key stays in Doppler `prd`, readable by `DOPPLER_TOKEN_PRD` and by every `prd_*`
@@ -140,6 +149,7 @@ operator authorizes the change in the App or installation settings
 | `scheduled-terraform-drift.yml::inngest-rehearsal-orphan-sweep` (row added 2026-10-23, Ref #10664) | workflow_dispatch; job-gated `github.ref == 'refs/heads/main'` | (none) — no `environment:` and no `infra-credentials` loader step | `DOPPLER_TOKEN` → `HCLOUD_TOKEN_READONLY` from `soleur/prd_terraform` (no fallback to the read/write name), `api.hetzner.cloud` GETs only; `notify-ops-email` on failure | **read** — GETs only; the filer prints a read-only listing recipe | **A** — same shape as the rung-2 sweep, including the project-identity proof (2026-10-24, Ref #10952) |
 | `scheduled-terraform-drift.yml::orphan-sweeps-checkin` (row added 2026-10-24, Ref #10952) | workflow_dispatch; job-gated `always() && github.ref == 'refs/heads/main'` | (none) — no `environment:` and no `infra-credentials` loader step; job-level `permissions: contents: read` | the three `SENTRY_*` ingest secrets and `RESEND_API_KEY` only; no Hetzner or secret-store credential and no Hetzner host name | **none** — one Sentry check-in POST (slug `scheduled-orphan-sweeps`, `ok` only when both sweeps succeeded) and, when either sweep is not `success`, one `notify-ops-email` | **A** — holds no Tier-B credential |
 | `scheduled-terraform-drift.yml::sole-copy-protection-check` (added 2026-10-18, #10424, #9927 item 9) | workflow_dispatch; job-gated `github.ref == 'refs/heads/main'` | (none) — no `environment:` and no `infra-credentials` loader step | `DOPPLER_TOKEN` → `HCLOUD_TOKEN_READONLY` from `soleur/prd_terraform` (no fallback to the read/write `HCLOUD_TOKEN`), one `api.hetzner.cloud` GET by name per matrix leg (the Inngest store volume and, since 2026-11-10 (#10432), the web-1 workspaces volume; same token, same tier); `github.token` (workflow-level `contents: read` and `issues: write`; the filers need `issues: write`) for the issue filers and the commit-time read | **read** — one GET per attempt, up to three attempts per leg (six per run); the job spells no write and prints no command ([ADR-282](../../architecture/decisions/ADR-282-sole-copy-luks-volume-protection-set.md), addendum 2026-10-16) | **A** — reads the Hetzner Read-permission token only. If step O5 was never done or `HCLOUD_TOKEN_READONLY` is absent, the job reports `no-token` and files its own could-not-perform issue instead of reading the read/write token |
+| `scheduled-terraform-drift.yml::deploy-channel-absent-check` (added 2026-12-06, #13587) | workflow_dispatch; job-gated `github.ref == 'refs/heads/main'` | (none) — no `environment:` and no `infra-credentials` loader step | `DOPPLER_TOKEN`, bound in the probe step's env only, → `doppler secrets --only-names --json -p soleur -c prd_terraform` (names only; the script requires every value to be exactly `{}` and unsets the token after the listing); `github.token` for the issue filers and the clear step; `notify-ops-email` when a filer or the clear step fails, on every present verdict, and once when a could-not-read issue is created | **read**, names only — no value is read into the shell, printed or written; the job spells no write ([cloudflare-service-token-rotation.md](cloudflare-service-token-rotation.md#names-only-absence-check-13587)) | **A** — the token CAN read every value of the config (Doppler has no names-only scope, CTO ruling F7); the closed-vocabulary printer, the `{}` check and `plugins/soleur/test/deploy-channel-absent-check.test.sh` keep values out of the public log |
 | `infra-validation.yml::check-secrets` | push, pull_request, workflow_dispatch | (none) | `DOPPLER_TOKEN` presence probe — never reads a value | **read** | **A** |
 | `infra-validation.yml::plan` | **pull_request only**, deliberately | (none) | `DOPPLER_TOKEN` tf-var, R2 state `AWS_*` | **read** — plan only | **A.** This is the job the whole Tier-A design is built around: `-refresh=false`, a read-only Hetzner token, placeholders for the Doppler and R2 providers, and the workflow's own `github.token` for the GitHub provider (measured, plan M8) |
 | `workspaces-luks-cutover.yml::preflight` | workflow_dispatch | (none) by design | `DOPPLER_TOKEN` → the cf-tunnel SSH bridge | **read** | **A** |
@@ -162,18 +172,18 @@ operator authorizes the change in the App or installation settings
 | `build-inngest-bootstrap-image.yml::build` | workflow_dispatch (the `push: tags` trigger was removed by #9262) | (none) | `DOPPLER_TOKEN_PRD` | **read** | **A** — `prd` root config |
 | `mint-inngest-bootstrap-tag.yml::mint` (added by #4326; re-tiered by #9262) | push to `main` (paths), workflow_dispatch; job-gated `github.ref == 'refs/heads/main'` | **`infra-privileged`** (#9262) | Two, never in one step: `DOPPLER_TOKEN_INFRA_APP` (since 2026-10-03, #9321; `DOPPLER_TOKEN_INFRA_PRIVILEGED` from #9262 until then) → `.github/actions/mint-infra-app-token` (default source `soleur-infra-app`/`prd`; before 2026-10-03 the fixed source was `soleur-infra-privileged`/`prd`), installation `166065653`, scoped to `permissions: {"actions":"write"}`, `repositories: soleur`, minted BEFORE the tag step and read only by the dispatch step (then revoked); and the job's `GITHUB_TOKEN` (`contents: write`) for the tag write only | **write** — a tag ref, then one `workflow_dispatch` | **B** — a push-to-`main` job, so the `main` policy admits it. **Before #9262:** no `environment:`, and its App step read the soleur-ai key from `prd_terraform` through `DOPPLER_TOKEN`, so O10's sentinel would have failed it with `verdict=legacy_app_key_evicted` before any tag was cut (ADR-232 §8) |
 | `cutover-inngest.yml::cutover` (generation anchor) | workflow_dispatch, push | **`inngest-cutover`** | Since 2026-09-24 the G3 generation anchor (`GET /v1/servers?name=soleur-inngest`) on op=resume (op=arm, op=reflush and op=luks-* also consumed it until they were retired, #9927 item 8, 2026-11-05), which reads `HCLOUD_TOKEN_READONLY` alone (no read/write fallback since #10891, 2026-10-23; `scripts/lint-hcloud-token-readonly-no-fallback.sh` keeps one from returning) | **read** on the Hetzner side; no Terraform | **A** for the Hetzner read → `HCLOUD_TOKEN_READONLY`; keeps its Tier-B environment gate |
-| `cutover-inngest.yml::cutover` (`op=backup`, split from the row above 2026-10-08, #8767; re-plumbed to Tier B by #9755 on 2026-10-28) | workflow_dispatch | **`inngest-cutover`** (the `environment:` ternary lists rollback, resume and backup; arm, reflush and luks-cutover were retired by #9927 item 8 on 2026-11-05, and `luks-rollback` by #8285 PR B) | `DOPPLER_TOKEN_INFRA_PRIVILEGED` → `.github/actions/infra-credentials` (the `if: inputs.op == 'backup'` step, no `doppler-token-legacy`) → `HCLOUD_TOKEN` job env (`${HCLOUD_TOKEN:-}`), masked with `::add-mask::` immediately after the read and shape-checked before first use; the response body is never printed, only the HTTP code | **write** — a Hetzner `create_image` | **B** — the read/write name lives in `soleur-infra-privileged`/`prd` and arrives only on a reviewer-approved backup dispatch |
+| `cutover-inngest.yml::cutover` (`op=backup`, split from the row above 2026-10-08, #8767; re-plumbed to Tier B by #9755 on 2026-10-28) | workflow_dispatch | **`inngest-cutover`** (the `environment:` ternary lists rollback, resume, backup and archive-stale-apps, the last since #12742 with no credential step of its own, its write riding the deploy-channel webhook trio; arm, reflush and luks-cutover were retired by #9927 item 8 on 2026-11-05, and `luks-rollback` by #8285 PR B) | `DOPPLER_TOKEN_INFRA_PRIVILEGED` → `.github/actions/infra-credentials` (the `if: inputs.op == 'backup'` step, no `doppler-token-legacy`) → `HCLOUD_TOKEN` job env (`${HCLOUD_TOKEN:-}`), masked with `::add-mask::` immediately after the read and shape-checked before first use; the response body is never printed, only the HTTP code | **write** — a Hetzner `create_image` | **B** — the read/write name lives in `soleur-infra-privileged`/`prd` and arrives only on a reviewer-approved backup dispatch |
 | `git-data-cutover.yml::cutover` | workflow_dispatch | **`web-platform-infra-apply`** | `DOPPLER_TOKEN_PRD`, `DOPPLER_TOKEN`, **`DOPPLER_TOKEN_GIT_DATA_ROOT`** | **read** of all three; host-side cutover write | **B** — it holds `DOPPLER_TOKEN_GIT_DATA_ROOT`. Since #9294 PR-2 the job ALSO runs the Tier-B loader (privileged mode, both token inputs) in the flip, rollback and redeploy modes for the webhook trio, behind a fail-closed trio preflight; the whole-project export that follows is an accepted, recorded residual (ADR-241, 2026-10-23 amendment). It already declares a Tier-B environment, and an environment secret overrides a repository secret of the same name |
 | `git-data-cutover.yml::wipe` (added 2026-10-14, #10138) | workflow_dispatch; `mode` is `wipe_check`, `wipe`, `wipe_finish` or `snapshot_clear`, and the `cutover` job is skipped for all four (`snapshot_clear` loads no Tier-B credential and makes no provider write: it uses `DOPPLER_TOKEN_PRD` only to write the host-key pin, and the git-data root key for one ssh session) | **`web-platform-infra-apply`** | `DOPPLER_TOKEN`, `DOPPLER_TOKEN_PRD`, `DOPPLER_TOKEN_GIT_DATA_ROOT`, and `DOPPLER_TOKEN_INFRA_PRIVILEGED` through `.github/actions/infra-credentials` (one loader call, with only the Tier-B token: `doppler-token-legacy` is omitted, so only the Tier-B arm can run) | **write** — `mode=wipe`: one detach and one delete of the allow-listed plaintext volume `soleur-git-data-store`; `mode=wipe_finish`: no detach and at most one delete (none when the volume is already absent). The loader's `HCLOUD_TOKEN` is a value source in exactly two steps; every read uses `HCLOUD_TOKEN_READONLY`. `mode=wipe_check` only reads | **B** — the first loader consumer in `git-data-cutover.yml`: the `::cutover` row above only checks that the Tier-B secret is present and never calls the loader, and it is not edited. Every step after the loader runs under an `exec env -i` allow-list, a credential reaches a child on stdin, and the job's only remote `uses:` is `actions/checkout`, pinned by SHA (the two local actions are composite with no `post:` hook; ADR-241, amendment 2026-10-14). Runbook: `git-data-luks-cutover-5274.md`, "The wipe" |
 | `inngest-key-rotate.yml::guard` (added 2026-10-27, #10540) | workflow_dispatch; job-gated on the event; writes nothing (the refusal ladder only) | (none) | `DOPPLER_TOKEN` → the link flag `INNGEST_LINK_TLS` and `HCLOUD_TOKEN_READONLY` from `soleur/prd_terraform` (no fallback to the read/write token), the `BETTERSTACK_QUERY_*` repo secrets, the job's own `github.token` (`contents`, `actions`, `issues` read) | **read** — the Hetzner token is used through `scripts/lib/bearer-curl.sh` (ADR-280) for a server lookup only | **A** — read-only; no Terraform and no environment secret |
 | `inngest-key-rotate.yml::apply1` (added 2026-10-27, #10540) | workflow_dispatch; `needs: guard`, run only when the guard's `go` and `run_apply1` outputs are true | **`infra-privileged`** | `DOPPLER_TOKEN_INFRA_PRIVILEGED` through `.github/actions/infra-credentials` (R2 state `AWS_*`, tf-var project), `DOPPLER_TOKEN` tf-var; concurrency group `terraform-apply-web-platform-host` | **write** — Phase 1, the dedicated copy of the Inngest signing and event keys (`mode=plan` stops at the plan gates and applies nothing) | **B** — apply on the web-platform root, already on a Tier-B environment |
 | `inngest-key-rotate.yml::reboot` (added 2026-10-27, #10540) | workflow_dispatch; `needs: [guard, apply1]` | **`infra-privileged`** | `DOPPLER_TOKEN_INFRA_PRIVILEGED` through the loader (which exports `HCLOUD_TOKEN`, the Hetzner read/write token, into the job). Only the one reboot step passes `HCLOUD_TOKEN` on, under an `env -i` allow-list; the verify step reads the `BETTERSTACK_QUERY_*` repo secrets and no Hetzner token; concurrency group `deploy-inngest-restart` | **write** — one Hetzner reboot POST per run, no retry; then a read-only verify | **B** — holds the Hetzner write token, already on a Tier-B environment |
 | `inngest-key-rotate.yml::apply2` (added 2026-10-27, #10540) | workflow_dispatch; `needs: [guard, apply1, reboot]` | **`infra-privileged`** | `DOPPLER_TOKEN_INFRA_PRIVILEGED` through the loader (R2 state `AWS_*`, tf-var project), `DOPPLER_TOKEN` tf-var; concurrency group `terraform-apply-web-platform-host` | **write** — Phase 2, the app copies of the keys in `soleur/prd`; it never mints a key | **B** — apply on the web-platform root, already on a Tier-B environment |
-| `inngest-key-rotate.yml::redeploy` (added 2026-10-27, #10540) | workflow_dispatch; `needs: [guard, apply1, reboot, apply2]`, run only when the guard's `run_redeploy` output is true | (none) — names the deploy-channel trio in a job with no Tier-B environment | `WEBHOOK_DEPLOY_SECRET`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` repo secrets (the deploy webhook trio; no Doppler, no Hetzner token), the job's own `github.token` (`issues: write`) | **write** — the canary-then-prod fleet redeploy through `track.sh`, no Terraform | **A** — the same tier as the trio's other readers, so it carries the three `tier-a` rows in `tests/scripts/trio-baseline.tsv` (expiry 2026-11-30) and ends with the trio's own move to Tier B (#9294) |
+| `inngest-key-rotate.yml::redeploy` (added 2026-10-27, #10540) | workflow_dispatch; `needs: [guard, apply1, reboot, apply2]`, run only when the guard's `run_redeploy` output is true | (none) — names the deploy-channel trio in a job with no Tier-B environment | `WEBHOOK_DEPLOY_SECRET`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` repo secrets (the deploy webhook trio; no Doppler, no Hetzner token), the job's own `github.token` (`issues: write`) | **write** — the canary-then-prod fleet redeploy through `track.sh`, no Terraform | **A** — the same tier as the trio's other readers, so it carries the three `tier-a` rows in `tests/scripts/trio-baseline.tsv` (expiry 2026-11-30) and ends with the trio's own move to Tier B (#9294). *Superseded 2026-12-01 (`383dc19865`, #13006):* the environment is **`deploy-channel`** (Tier B, main-only), the credentials come from the narrow loader and not from repo secrets, and no baseline row exists for this workflow |
 | `key-rotate.yml::guard` (PR opened 2026-11-02, #11294) | workflow_dispatch; job-gated on the event; writes nothing (a redaction sanity step, then the refusal ladder) | (none) | none: no Doppler credential and no Hetzner or Better Stack credential; the job's own `github.token` (`contents`, `actions`, `issues` read) for run lists, labels and open owner-step issues | **read** — GitHub API reads only | **A** — read-only; no Terraform, no secret |
 | `key-rotate.yml::apply` (PR opened 2026-11-02, #11294) | workflow_dispatch; `needs: guard`, run only when the guard's `go`, `run_apply` and `redaction_ok` outputs are true | **`infra-privileged`** | `DOPPLER_TOKEN_INFRA_PRIVILEGED` through `.github/actions/infra-credentials` (R2 state `AWS_*`, tf-var project), `DOPPLER_TOKEN` tf-var; concurrency group `terraform-apply-web-platform-host` for `mode=rotate` only; never names the deploy trio | **write** — the chosen key's `random_id` (and, for the four `inngest_*` secrets, its `doppler_secret`); `mode=plan` applies nothing | **B** — apply on the web-platform root, already on a Tier-B environment (ADR-317) |
-| `key-rotate.yml::redeploy` (PR opened 2026-11-02, #11294) | workflow_dispatch; `needs: [guard, apply]`, run only when the guard's `run_redeploy` output is true and the apply succeeded | (none) — names the deploy-channel trio in a job with no Tier-B environment | `WEBHOOK_DEPLOY_SECRET`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` repo secrets in the `track.sh` step's env only (no `GH_TOKEN`, no Doppler token in that step); the job's own `github.token` (`contents`, `actions` read) for the re-checks | **write** — the canary-then-prod fleet redeploy through `track.sh`, no Terraform | **A** — the same tier as the trio's other readers, so it carries the three `tier-a` rows in `tests/scripts/trio-baseline.tsv` (expiry 2026-11-30) and ends with the trio's own move to Tier B (#9294) |
-| `key-rotate.yml::notify` (PR opened 2026-11-02, #11294) | workflow_dispatch; `always()` after a `mode=rotate` whose guard said go | (none) | the job's own `github.token` (`issues: write`); the only job in the workflow with that scope | **write** — files the one `action-required` issue after a write that did not end green and closes a key's earlier open key-rotate issues on `rotate_ok` or `owner_step_pending` | **A** — issues only; no credential |
+| `key-rotate.yml::redeploy` (PR opened 2026-11-02, #11294) | workflow_dispatch; `needs: [guard, apply]`, run only when the guard's `run_redeploy` output is true and the apply succeeded | (none) — names the deploy-channel trio in a job with no Tier-B environment | `WEBHOOK_DEPLOY_SECRET`, `CF_ACCESS_CLIENT_ID`, `CF_ACCESS_CLIENT_SECRET` repo secrets in the `track.sh` step's env only (no `GH_TOKEN`, no Doppler token in that step); the job's own `github.token` (`contents`, `actions` read) for the re-checks | **write** — the canary-then-prod fleet redeploy through `track.sh`, no Terraform | **A** — the same tier as the trio's other readers, so it carries the three `tier-a` rows in `tests/scripts/trio-baseline.tsv` (expiry 2026-11-30) and ends with the trio's own move to Tier B (#9294). *Superseded 2026-12-01 (`383dc19865`, #13006):* the environment is **`deploy-channel`** (Tier B, main-only), the credentials come from the narrow loader and not from repo secrets, and no baseline row exists for this workflow; they are ambient in every step after the loader, not in the `track.sh` step alone |
+| `key-rotate.yml::notify` (PR opened 2026-11-02, #11294) | workflow_dispatch; `always()` after a `mode=rotate` whose guard said go | (none) | the job's own `github.token` (`issues: write`); the only job in the workflow with that scope | **write** — files the one `action-required` issue after a write that did not end green and closes a key's earlier open key-rotate issues on `rotate_ok` or `owner_step_pending`, or `rotate_ok_no_redeploy` for a soleur/dev key whose redeploy was skipped (#11927) | **A** — issues only; no credential |
 | `inngest-config-drift.yml::compare` | workflow_dispatch | (none) | `DOPPLER_TOKEN` → ClickHouse / Better Stack read credentials from `prd_terraform` | **read** | **A** |
 | `scheduled-inngest-health.yml::connector_census` | schedule, workflow_dispatch | (none) | `DOPPLER_TOKEN` — already the read-only token for this config | **read** | **A** |
 | `build-inngest-config-bundle.yml::build-sign-publish` | workflow_dispatch | **`inngest-config-signing`** | `DOPPLER_TOKEN_PRD` | **read** | **A** — `prd`, not `prd_terraform` |
@@ -672,6 +682,128 @@ After the one-time move, rotating the key is R-step 9's sub-sequence without its
 
 **The read token rotates with every key rotation**, never on its own schedule, so one release and one web-2 replace cover both. Mint new before revoking old (learning `security-issues/2026-09-25-doppler-token-rotation-with-a-secret-consumer-and-revoke-first-removes-the-blanket-ack.md`): record the current `web-host-github-app-read` slug (names and slugs only), mint a second token of the same name through R-step 2's pipe, deliver it with R-step 3's dispatch, and ship the release and the web-2 replace. Only then revoke the recorded slug, after confirming it against the name↔slug table as O11 does. Revoking earlier strands web-2, whose credentials change only at a replace. R-step 8's token listing (exactly one `web-host-github-app-read`) is the check that the old one is gone.
 
+## R2 account tokens: withheld by default (#13199 P3)
+
+`CF_API_TOKEN_R2_SOLEUR` and `CF_API_TOKEN_R2` are account-wide: either one can be turned into S3
+credentials for every R2 bucket of its account. The infra-credentials loader therefore withholds
+both (plain names and their `TF_VAR_` forms) from every job that does not opt in. The reasoning is
+recorded once, in ADR-241's amendment log (2026-12-06, #13199 P3); this section is the operating
+manual.
+
+**Do not revert #13615 once any object sits in a `*_soleur` bucket** (for example, once the first
+#13199 cutover PR has merged). A revert puts `CF_API_TOKEN_R2_SOLEUR` back into the environment of
+every Tier-B job. Fix forward instead.
+
+**The input.** A loader step opts in with `r2-account-tokens: true`. The value must be exactly
+`true` or `false`; anything else stops the job (verdict below). `github-app-runtime-token` is held
+to the same rule (`github_app_runtime_token_input_invalid`). Opted in today, and pinned by the
+census row G8a:
+
+| Job | Value | Why |
+|---|---|---|
+| `apply-web-platform-infra.yml::apply` | `true` | the push apply refreshes the R2 buckets |
+| `apply-deploy-pipeline-fix.yml::apply` | `true` | its post-apply full-root drift plan refreshes them |
+| `scheduled-terraform-drift.yml::drift-check` | `${{ matrix.directory == 'apps/web-platform/infra' }}` | only the web-root leg plans them |
+
+A job that only reads or writes objects never opts in: it uses a bucket-scoped S3 pair. A job that
+targets `doppler_secret.workspaces_luks_header_bucket` or `doppler_secret.workspaces_luks_web_header_bucket`
+(they read the R2 bucket resources) needs the opt-in as well.
+
+**What a job that does not opt in gets.** Both names, and both `TF_VAR_` forms, set to the inert
+stand-in `0000000000tierAplaceholder0000000000zzzz`. It passes the `cf_api_token_r2_soleur`
+validation and the provider's token-length check, so plans that never touch R2 run unchanged, and
+it authenticates as nobody. It is not a secret and is not masked. Because the two names are no
+longer in the generic export, the Tier-B notice's `exported=` count is 2 lower than before this
+change.
+
+**The notice field.** Every loader run that gets past its input checks prints
+`r2_account_tokens=<state>` (on the Tier-B notice, the deploy-channel notice and the legacy
+warning); an input refusal stops before it:
+
+| State | Meaning |
+|---|---|
+| `delivered` | opted in, both real values exported |
+| `withheld` | not opted in, or the deploy-channel or legacy arm (which never deliver, even for an opted-in job); stand-ins exported |
+| `absent` | not opted in, and neither token is in the Doppler project |
+| `refused` | on `::error` lines only: the run stopped; the line names the verdict |
+| (no field) | the loader step predates #13615, or the job never ran the loader |
+
+**Refusals, by verdict.**
+
+- `r2_account_tokens_input_invalid` (and `github_app_runtime_token_input_invalid`) — the input is not
+  exactly `true` or `false`. Checked before any Doppler call and before anything is written to
+  `$GITHUB_ENV`. Fix: set `true` on a job that needs it, or delete the line.
+- `r2_account_tokens_absent project=<p> missing=<names>` — opted in, but the named token(s) are not in
+  that project's `prd` config (today `soleur-infra-privileged`). Nothing was delivered. Fix: mint the
+  missing token into that project, under its own go-ahead.
+- `r2_account_tokens_legacy_arm` — opted in, but the job ran on the legacy arm, where the tokens are
+  never delivered. That arm runs when `DOPPLER_TOKEN_INFRA_PRIVILEGED` is empty in the job: either the
+  job has no Tier-B `environment:` (or ran outside `main`), or that environment's secret is missing.
+  Fix whichever applies.
+- `r2_account_tokens_aliased aliased=<keys>` — another key in `soleur-infra-privileged/prd` holds
+  exactly the value of an R2 token (an alias, upper- or lower-case), which the generic export would
+  hand to every Tier-B job. Nothing was exported. Fix: delete the alias key(s). Residuals this check
+  does not catch: a value that merely *contains* a token (a prefix plus the token), and an alias in
+  `soleur-deploy-channel` (that arm never reads the R2 values, so it cannot compare them; it does
+  skip a lower-case R2 or App-runtime key name).
+
+**Symptom map.** A plan or apply fails with `Error: failed reading R2 bucket` and
+`Authentication error (10000)` (Terraform shows no HTTP status). First read the loader state from
+the job's annotations, not from `gh run view --log-failed` (the loader step succeeded, so its line
+is not in that output):
+
+```bash
+gh api repos/jikig-ai/soleur/check-runs/<job_id>/annotations \
+  --jq '.[] | select(.title == "infra-privileged") | .message'
+```
+
+- `r2_account_tokens=withheld` → the job is missing its opt-in (or ran on the deploy-channel or
+  legacy arm). Add it, and its G8a row. Any **new** advisory full-root plan step on the web root must
+  opt in too: a quiet 401 there is the one failure this design does not refuse up front (ADR-241
+  amendment 2026-12-06, "The one quiet failure").
+- `r2_account_tokens=absent` → neither token is in the project; an opted-in job would have refused, so
+  the job is also missing its opt-in. Both need fixing.
+- `r2_account_tokens=delivered` → the token itself is expired, revoked, or mis-scoped (a live token
+  without R2 permission or the right account also returns `10000`). Rotate or re-scope it in place;
+  never delete either name, or every opted-in job stops at `r2_account_tokens_absent`.
+- no `r2_account_tokens=` field → the run used a loader from before #13615.
+
+**Adding a job.** In one PR: the `r2-account-tokens:` line on the job's loader step; the job's entry
+in `R2_OPTIN_EXPECTED` in `tests/scripts/test-infra-privileged-tier-census.sh`; this section's table;
+and, if the job widens who can see the tokens, the reach sentence in
+`scripts/encryption-posture-ledger.json`. The job must have exactly one loader step, spelled
+`./.github/actions/infra-credentials` (census G8b): a second step would export the stand-in over the
+real value. No other action may wrap or copy the loader (also G8b).
+
+**Retiring a token.** The PR that retires `CF_API_TOKEN_R2` (removing `variable "cf_api_token_r2"`
+and the `cloudflare.r2` alias) also drops the name from `R2_NAMES` in
+`.github/actions/infra-credentials/action.yml`. Otherwise every opted-in job stops at
+`r2_account_tokens_absent`.
+
+**Residuals, each with its gating issue** (each blocks #13199):
+
+- #13623 — the two tokens still sit in `soleur-infra-privileged/prd`, which every Tier-B job's
+  Doppler token can read directly. Moving them to their own project is necessary, not sufficient.
+  When it lands, the delivery path must mask the values itself (today it relies on the Tier-B mask
+  loop over the payload).
+- #13626 — `DOPPLER_TOKEN_TF` is delivered to every Tier-B job, and it is a personal token that can
+  read every Doppler project, the R2 tokens' included.
+- #13627 — closed for the loader's own two steps by PR-A (one route, not every route: what it protects
+  is `DOPPLER_TOKEN_INFRA_PRIVILEGED` while the loader holds it). Both loader steps launch
+  under `env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile
+  --norc -p -eo pipefail {0}`, the load step clears `TMOUT`, refuses `DOPPLER_CONFIG_DIR`,
+  `DOPPLER_PASSPHRASE` and the proxy and `SSL_CERT_*` names (naming the one set), moves `HOME` to a
+  fresh directory it removes on exit, and the Tier-B download passes `--no-fallback` (the deploy-channel
+  download does not: its fallback copy is token-keyed and removed with the directory); the install step unsets `TAR_OPTIONS`,
+  and the Tier-B download's stderr goes to `$RUNNER_TEMP/infra-privileged-download.err`. Pinned by
+  `infra-credentials.test.sh` (rows S.1-S.4, E1-E7, E9, H1-H6, I1, F1 and their mutants) and proven on
+  a real runner by `shell-launch-smoke.yml` (its own advisory, secretless workflow: `infra-validation.yml`'s
+  guard seam bans the env names it must plant).
+- #13696 — the #13627 residuals, still open, and the one place their list is kept. Among them: every
+  value the loader EXPORTS to `$GITHUB_ENV` is held by every later step of the job under the runner's
+  default shell, which honours a planted `BASH_ENV`, `SHELLOPTS` or `BASH_FUNC_*`; and
+  `mint-infra-app-token` holds the same Tier-B token under plain `bash`.
+
 ## Release-job App source (#9321)
 
 **This section is the canonical order for giving the two App-token release jobs
@@ -994,6 +1126,32 @@ The backend credentials are the `AWS_*` pair for whichever bucket is named — T
 before O5b, `TF_STATE_AWS_*` from Tier B after it, and `GIT_DATA_ROOT_STATE_AWS_*` for the
 privileged bucket. The PR plan job never initializes this nested root (detect-changes collapses it
 into its parent, ADR-220 D2.2), so no PR-side backend config exists or is needed.
+
+## R2 account-token project owner steps (#13623)
+
+The isolated `soleur-r2-account-tokens` project (`apps/web-platform/infra/r2-account-tokens-project.tf`, ADR-241
+2026-12-07 entry) has its own owner steps. They are prefixed `R2-` because O0-O12 above already name the Tier-B
+rollout's steps. Each production-mutating step needs the owner's own typed go naming the exact command; an agent
+checks names and sha256 digests only and never prints a value.
+
+| Step | What | Done when |
+|---|---|---|
+| R2-O0 | Before PR-A merges: free one Doppler project slot (the free plan lists 10). A names-only `doppler projects --json \| jq -r '.[].name'` must show 9 or fewer names, include `soleur`, `soleur-cla-evidence` and `soleur-infra-privileged`, and NOT include `soleur-r2-account-tokens`. Before deleting a project, check its integrations tab: deleting a project deletes its integrations. | The listing meets all four conditions. |
+| R2-O1 + R2-O2 | After the merge's push apply is green: mint a read-only service token for `soleur-r2-account-tokens/prd` and store it straight into the GitHub environment secret PR-B names, in one pipe so the value is never printed: `doppler configs tokens create <name> -p soleur-r2-account-tokens -c prd --access read --plain \| gh secret set <SECRET> --env <ENV>`. PR-B fixes `<SECRET>` and `<ENV>`; do not run this before PR-B is reviewed. | `gh secret list --env <ENV>` shows `<SECRET>`. |
+| R2-O3 | Copy `CF_API_TOKEN_R2` and `CF_API_TOKEN_R2_SOLEUR` into `soleur-r2-account-tokens/prd`, one name at a time, without printing: `doppler secrets get <NAME> -p soleur-infra-privileged -c prd --plain \| doppler secrets set <NAME> -p soleur-r2-account-tokens -c prd --silent >/dev/null` (a bare `doppler secrets set` prints the config's values). Delete nothing yet. | The names exist in both projects and their sha256 digests match. |
+| R2-O4 | Irreversible. Only after PR-B's three opted-in jobs are green AND every other reader of the old copies is repointed: the operator lever `scripts/lib/doppler-read.sh tfapply` (it injects `soleur-infra-privileged/prd` into a break-glass apply, and neither variable has a default), the re-mint instructions in `scripts/followthroughs/r2-soleur-token-expiry-13505.sh` and in the `cf_api_token_r2_soleur` description in `variables.tf`. Then delete both names from `soleur-infra-privileged/prd`. | #13623 closes. |
+
+**If the push apply fails on the project.**
+
+- **The free plan is full:** the create fails. Then every later push apply stops at `Terraform apply`, and steps after
+  it are skipped, among them the CF Access CI-SSH token sync, the tunnel verify, the SSH bridge and the SSH-provisioned
+  apply. So host-provisioning changes merged after it are not delivered. Recover by freeing a slot (R2-O0) and
+  re-running the push apply, or by merging a PR that drops only the two `-target=` lines (reverting the whole merge
+  would also undo the #13627 loader hardening).
+- **A project with that name already exists** (made by hand, or a create that succeeded at Doppler but timed out in the
+  client): Terraform does not adopt it. Import the project, and its `prd` environment if one exists, rather than deleting them,
+  with an `import` block in the same PR-and-apply path as any other change. The import ID format is given at the
+  bottom of each resource's page in the DopplerHQ/doppler provider docs; it was not checked when this was written.
 
 ## Rollback
 

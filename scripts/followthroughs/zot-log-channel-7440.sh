@@ -231,7 +231,7 @@ decode_tsv() { # $1 = one-letter channel tag
 # resolves to "", the sweeper still forwards it (it tests for SET, not non-empty),
 # betterstack-query.sh exits 3 with an actionable "credentials not injected" message — and the
 # operator's issue comment said only "exited 3". The sibling probe already learned this
-# (zot-fill-rate-7341.sh keeps stderr and bounds it with `head -c 600`).
+# (zot-fill-rate-probe.sh keeps stderr and bounds it with `head -c 600`).
 #
 # BOUNDED, and the bound is not cosmetic: the sweeper posts this stdout VERBATIM into a comment on
 # a PUBLIC issue. The trailing space after %s keeps the rc field splittable when the message is

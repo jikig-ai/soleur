@@ -83,6 +83,17 @@ export const APPROVAL_OPS = {
     message: "Approval gate: the decision could not be recorded",
     level: "error",
   },
+  /**
+   * #11637 PR-3a (mig 198): a credential vend approve was refused (AP409) because the card or landing page that sent it
+   * did not show the current request (a stale tab, or an old client that sends no hash). Nothing was recorded. Carries
+   * the approval id so PR-3b can count per row; every event has this one static message (one Sentry issue, level warning),
+   * so that rule must fingerprint or count on the approval_id tag, not on events.
+   */
+  vendUnshown: {
+    op: "approval-vend-unshown",
+    message: "Approval gate: a credential vend approve was refused because the approver was not shown the current request",
+    level: "warn",
+  },
   /** Re-sending live approval cards on session attach failed. */
   reattachFailed: {
     op: "approval-reattach-failed",
@@ -94,6 +105,16 @@ export const APPROVAL_OPS = {
     op: "approval-landing-read-failed",
     message: "Approval gate: the landing page could not read the approval request",
     level: "error",
+  },
+  /**
+   * #11637 PR-3a (CTO F62): the landing page read a row whose stored action does not verify against its bound hash
+   * (`extra.cause`: shape, tool-mismatch or hash-mismatch); the page shows no Approve/Deny. A key fault reports
+   * `keyUnavailable` instead. Warn level: one row, fail closed, but it means a stored action changed or a builder drifted.
+   */
+  landingUnverifiable: {
+    op: "approval-landing-unverifiable",
+    message: "Approval gate: the landing page could not verify the stored request against its bound hash",
+    level: "warn",
   },
   /** GET /api/inbox could not read the approval requests behind the inbox rows; the rows keep their static title. */
   inboxEnrichFailed: {

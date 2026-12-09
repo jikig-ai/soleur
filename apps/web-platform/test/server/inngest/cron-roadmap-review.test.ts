@@ -96,6 +96,8 @@ describe("ROADMAP_REVIEW_PROMPT — anchor strings (regression-detection)", () =
       ["BIDIRECTIONAL RULE:", "rule keyword"],
       ["[Scheduled] Weekly Roadmap Review", "issue-title format"],
       ["scheduled-roadmap-review", "label name"],
+      ["repos/${REPO_OWNER}/soleur/milestones?state=all&per_page=100", "dual-org milestone API path (#13471)"],
+      ["repos/${REPO_OWNER}/soleur/issues?state=open&per_page=100", "dual-org issues API path (#13471)"],
     ])("contains %s (%s)", (anchor) => {
       expect(SUT_SOURCE).toContain(anchor);
     });

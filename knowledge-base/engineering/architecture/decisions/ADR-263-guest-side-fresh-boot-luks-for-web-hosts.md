@@ -23,6 +23,8 @@ its wiring in `apps/web-platform/infra/`) at merge, not of the live host. Mergin
 and a mapper-backed `/mnt/data`. Until then web-2 keeps its Hetzner-pre-formatted plaintext volume, which
 holds no user data and is kept that way by `lb-weight-gate.sh`.
 
+> **Superseded 2026-12-02 (#13173), as to "holds no user data":** web-2 served at weight 1 from 2026-11-08T14:38:32Z to 2026-11-16T11:58:21Z and from 2026-11-18T12:44:04Z to 14:08:06Z, and has been drained since (Art. 30 PA-2 (d) marker of 2026-12-02; `knowledge-base/legal/audits/2026-12-counsel-review-13173.md`).
+
 The status flips to `accepted` when `scripts/followthroughs/web2-luks-live-6931.sh` exits 0: the newest
 web-2 readiness row is green and at least three days old, probe rows report `crypto_LUKS` on
 `/dev/mapper/workspaces` in three distinct 24-hour buckets since, no non-green row follows it, and the newest
@@ -88,6 +90,8 @@ raw. A born-ext4 volume reaching the provisioner is FATAL (a wrong plan), never 
 **Raw-at-birth is an exception to the "volume is never rebuilt" posture, not a loosening of it:** the
 only volume ever created raw is one that has never held data, and the one-time conversion of the live
 web-2 volume (empty, never pooled) is the single deliberate, gated exception to `prevent_destroy`.
+
+> **Superseded 2026-12-02 (#13173), as to "(empty, never pooled)":** web-2 was a pool member at weight 0 by 2026-11-01 and served at weight 1 from 2026-11-08T14:38:32Z to 2026-11-16T11:58:21Z and from 2026-11-18T12:44:04Z to 14:08:06Z; the volume was populated from 2026-11-09 to 2026-11-10 (Art. 30 PA-2 (d) marker of 2026-12-02 (#13173)); destroying volume 107059048 now needs a destruction record (`knowledge-base/legal/audits/2026-12-counsel-review-13173.md`).
 
 **D3 - Code home: the baked `soleur-host-bootstrap.sh` family, not inline cloud-init.** A new baked
 `workspaces-luks-provision.sh`, plus the existing `workspaces-luks-reopen.{sh,service,timer}` and
@@ -258,6 +262,8 @@ escalation if web-2 never produces rows.
 > **Superseded 2026-10-08 (#9372), in part:** the reboot-proof requirement stated above (including `w2l_reboot_seen` and `reboot_not_seen`) no longer holds; see the addendum "evidence rule: immutability, not reboot" at the end of this ADR.
 
 > **Superseded 2026-10-12 (#9372), in part:** "Until #9372 runs, a plain `web-host-replace` of web-2 re-attaches that ext4 volume", "the workflow file is deleted after use" and "#9372 also owns the ledger flip" are dated. The conversion ran on 2026-10-06 (volume born raw, formatted at first boot), the ledger flip landed on 2026-10-11 (the grader PASS it rests on is 2026-10-10), and the workflow file was deleted on 2026-10-12; a volume re-birth would now need a new workflow in a new reviewed change (addendum 2026-10-12 at the end of this ADR).
+
+> **Superseded 2026-12-02 (#13173), as to "never pooled":** web-2 was a pool member at weight 0 by 2026-11-01 and served at weight 1 from 2026-11-08T14:38:32Z to 2026-11-16T11:58:21Z and from 2026-11-18T12:44:04Z to 14:08:06Z; the volume was populated from 2026-11-09 to 2026-11-10 (Art. 30 PA-2 (d) marker of 2026-12-02 (#13173)); destroying volume 107059048 now needs a destruction record (`knowledge-base/legal/audits/2026-12-counsel-review-13173.md`).
 
 ## Consequences
 
@@ -783,6 +789,8 @@ volume opens, that the backup matches the live volume, that either copy survives
 workspace data until those and #7992 are done. The marker config's only token is read/write today (#9358), bound to one
 names-only step that a census holds to that. Authorization is process, not mechanism: the typed confirm is a typo guard.
 
+> **Superseded 2026-12-02 (#13173), as to "web-2 stays at weight 0 and holds no workspace data":** web-2 served at weight 1 from 2026-11-08T14:38:32Z to 2026-11-16T11:58:21Z and from 2026-11-18T12:44:04Z to 14:08:06Z, and has been drained since (Art. 30 PA-2 (d) marker of 2026-12-02; `knowledge-base/legal/audits/2026-12-counsel-review-13173.md`).
+
 > **Superseded 2026-10-06 (#9372), in part:** the Better Stack JSON paths are now confirmed (the `dm-*` exclusion is still unconfirmed); see the addendum at the end of this ADR.
 
 **Single use and retirement.** The workflow, `scripts/web2-rebirth*.sh`, `tests/scripts/lib/web-host-rebirth-gate.sh` and
@@ -859,6 +867,8 @@ read-back, per ADR-282).
 
 **The claim boundary.** What the grade establishes is formatted/opened plus green probes. It does not establish that the volume can be reopened after a host restart (the rule decided on 2026-10-07 is immutability, and no restart is graded), and the static chain behind `available` describes new hosts only, because `user_data` is under `ignore_changes`; the running web-2 is covered by the probe rows alone. web-2 is not routed personal data (serving weight 0, no DNS or load-balancer route; its volume contents are not probed): the anti-pooling gate is unchanged, and the marker it reads still checks shape only (#9358).
 
+> **Superseded 2026-12-02 (#13173), as to "web-2 is not routed personal data (serving weight 0, no DNS or load-balancer route":** web-2 served at weight 1 from 2026-11-08T14:38:32Z to 2026-11-16T11:58:21Z and from 2026-11-18T12:44:04Z to 14:08:06Z, and has been drained since (Art. 30 PA-2 (d) marker of 2026-12-02; `knowledge-base/legal/audits/2026-12-counsel-review-13173.md`).
+
 **Not discharged.** Passphrase-loss recovery for a data-bearing web-class host (#9948), the `escrow=missing` re-escrow step (#9949), the state restore substrate (#7992), and the emptiness-evidence strictness decision (#9642, owner-gated, undecided here). These stay conditioned on the data-bearing period and lapse the moment web-2 receives weight or data.
 
 **Hosts, restarts and readiness rows.** The volume was formatted at boot 77985247 (readiness row `luks_arm=formatted`, 2026-10-06T18:24Z; the row carries no server id, and the rebirth run's target was server 169085156); a reboot of server 169085156 was requested at the end of the rebirth run 37508997529 (2026-10-06T18:26Z); a later server 169095540 (created 2026-10-06T19:32Z) was the target of a graded-reboot dispatch, run 37671563967 (2026-10-07T19:04Z), whose observer reported NOT YET and whose run concluded failure; and as of 2026-10-11 the volume is attached to server 169271252. Readiness rows with `luks_arm=opened` exist for boots 479cd3f3 (2026-10-06T19:36Z) and dd08ac9d (2026-10-07T20:07Z). None of this is graded as a reopen test: the rule is immutability (2026-10-08 addendum), the rows are self-reported, and instance identity is a weak anchor.
@@ -908,3 +918,5 @@ Appended; nothing above is edited except the one supersession blockquote in the 
 - **`rc=interrupted` (R9)** marks a cancel or timeout while the grader ran; `rc=none` now means only that the grader was not run.
 - **Residual named by the review:** both checks are point-in-time. The grader accepts a newest probe row up to 26 h old, so a LUKS mapper lost after that row is not seen by the serve arm; the serve arm adds no continuous control.
 - **Live state at merge:** web-2 has served since run 44304068922 (2026-11-18T12:46Z), on a marker soak of 87,883 s and without a grader run. The grader read on 2026-11-19 (posted on #12820) was `NOT YET: the newest readiness row is 69 h old`. The grader stops at that age check before it reads any probe row, so that read proves nothing about probe rows; the re-read after the 72 h mark (tracked on #12820) is the drain trigger: a `FAIL` there means drain. That re-read, at 2026-11-19T15:30Z with `W2L_REQUIRE_BOOT_JOIN=1`, was PASS (3 green probe days, 75 h, no non-green row, one boot_id), so no drain. After #12933 the first serve re-proves it; a refused serve does not drain.
+
+> **Superseded 2026-12-02 (#13173), as to "web-2 has served since run 44304068922" and "so no drain":** the serve ended at 2026-11-18T14:08:06Z (drain run 44320672915), and web-2 did not serve on 2026-11-19 (ADR-068 addendum 2026-11-19; `knowledge-base/legal/audits/2026-12-counsel-review-13173.md`).

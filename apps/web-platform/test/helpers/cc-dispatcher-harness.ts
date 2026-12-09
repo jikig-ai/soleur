@@ -136,7 +136,20 @@ export function supabaseServiceFactory(opts: {
     createServiceClient: () => ({
       from: (table: string) => {
         if (table === "messages") {
-          return { insert: opts.mockMessagesInsert };
+          const selectChain = (): Record<string, unknown> => {
+            const c: Record<string, unknown> = {
+              eq: () => c,
+              neq: () => c,
+              is: () => c,
+              in: () => c,
+              order: () => c,
+              limit: () => Promise.resolve({ data: [], error: null }),
+              then: (resolve: (v: unknown) => void) =>
+                resolve({ data: [], error: null }),
+            };
+            return c;
+          };
+          return { insert: opts.mockMessagesInsert, select: selectChain };
         }
         if (table === "conversations") {
           return conversationsWorkspaceIdChain(workspaceId);
@@ -169,7 +182,20 @@ export function supabaseTenantFactory(opts: {
     getFreshTenantClient: vi.fn(async () => ({
       from: (table: string) => {
         if (table === "messages") {
-          return { insert: opts.mockMessagesInsert };
+          const selectChain = (): Record<string, unknown> => {
+            const c: Record<string, unknown> = {
+              eq: () => c,
+              neq: () => c,
+              is: () => c,
+              in: () => c,
+              order: () => c,
+              limit: () => Promise.resolve({ data: [], error: null }),
+              then: (resolve: (v: unknown) => void) =>
+                resolve({ data: [], error: null }),
+            };
+            return c;
+          };
+          return { insert: opts.mockMessagesInsert, select: selectChain };
         }
         if (table === "conversations") {
           return conversationsWorkspaceIdChain(workspaceId);

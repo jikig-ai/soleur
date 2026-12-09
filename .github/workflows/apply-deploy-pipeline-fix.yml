@@ -105,6 +105,8 @@ on:
       # TRIGGER_FILES by ship-deploy-pipeline-fix-gate.test.ts.
       - "apps/web-platform/infra/inngest-registry-probe.sh"
       - "apps/web-platform/infra/inngest-doublefire-probe.sh"
+      # #12742 — the guarded stale-app archive hook, same delivery + trigger registration.
+      - "apps/web-platform/infra/inngest-archive-stale-apps.sh"
       # #6780 — the four dedicated-host carriers (ADR-135 refresh-set members D3). Their real
       # channel is the dedicated host's signed bundle pull; on web hosts they are inert
       # /usr/local/bin files — but they ARE in FILE_MAP + push payload + the
@@ -278,6 +280,9 @@ jobs:
           # #8609: this push delivers the web host's soleur-github-app read token to web-1
           # (one line of /etc/default/soleur-doppler-token); every other Tier-B job gets "".
           github-app-runtime-token: true
+          # #13199 P3: the post-apply full-root drift plan refreshes the R2 buckets, so this job
+          # gets the real account-wide R2 tokens (runbook 8209, "R2 account tokens").
+          r2-account-tokens: true
 
       - name: Verify DOPPLER_TOKEN
         env:
@@ -493,7 +498,7 @@ jobs:
           fi
           if [[ "$host_creates" -gt 0 ]]; then
             echo "::error::deploy-pipeline-fix plan would CREATE ${host_creates} hcloud_server resource(s). This path must never birth a host: it passes no -var image_name, so the host would boot against the mutable ':latest' tag and cloud-init's host_scripts_content_hash re-verify would abort the entire runcmd at stage=verify (no cloudflared, no webhook, no monitors, no egress firewall) — once per instance, unrepairable by reboot. (hcloud_volume creates are NOT counted since #6919/T55 — a for_each volume fan-out for a legitimate web host is routine, not a host birth.)"
-            echo "::error::ROUTING — do NOT re-run. A legitimate web-host birth needs an image pinned to a repo@sha256 digest, which THIS path does not perform: dispatch apply-web-platform-infra.yml with -f apply_target=web-host-create -f web_host_key=<key> -f confirm=BIRTH-<key> (#6730, ADR-145), which resolves a digest, runs the coherence preflight and grades the plan with an inverted birth gate. The operator-local full apply per the OPERATOR_APPLIED_EXCLUSIONS contract (ADR-096) with -var image_name=<pinned digest> remains the break-glass fallback."
+            echo "::error::ROUTING — do NOT re-run. A legitimate web-host birth needs an image pinned to a repo@sha256 digest, which THIS path does not perform: dispatch apply-web-platform-infra.yml with -f apply_target=web-host-create -f web_host_key=<key> -f confirm=BIRTH-<key> (#6730, ADR-145), which resolves a digest, runs the coherence preflight and grades the plan with an inverted birth gate. The operator-local full apply per the OPERATOR_APPLIED_EXCLUSIONS contract (ADR-096) with -var image_name=<pinned digest> remains the break-glass fallback; abort it if its plan touches the app.soleur.ai load balancer (cf-lb-a-record-gaplessness-verify.md, Pre-step for any local full-root run)."
             echo "::error::NO BYPASS on this path — there is no ack token here to type past."
             terraform show -no-color tfplan > tfplan.txt || true
             grep -E 'will be created|Plan:' tfplan.txt | head -20 >&2 || true

@@ -1,5 +1,5 @@
 ---
-last_updated: 2026-11-30
+last_updated: 2026-12-09
 ---
 # Campaign Calendar
 
@@ -9,9 +9,9 @@ Rolling view of content distributions. Auto-generated from `distribution-content
 
 | Title | Type | Publish Date | Channels | Status |
 |-------|------|--------------|----------|--------|
-| Groundwork for scheduled agents that read GitHub text as data | feature-launch | 2026-12-01 | x, bluesky | scheduled |
-| Your Alarm Passed Every Rehearsal. In Real Life It Never Rings. | pillar | 2026-12-03 | x, bluesky, discord, linkedin-personal | scheduled |
 | An Approval Only Covers the Version It Saw | pillar | 2026-12-09 | x, bluesky, linkedin-personal, discord | scheduled |
+| Your Company's Notes Disappear the Moment You Ask in Different Words | pillar | 2026-12-10 | discord, x, bluesky, linkedin-personal | scheduled |
+| Your AI Team Remembers Past Company Decisions by Meaning | announcement | 2026-12-11 | discord, x, linkedin-personal | scheduled |
 
 ## Stale Draft — needs approval
 
@@ -21,18 +21,16 @@ Rolling view of content distributions. Auto-generated from `distribution-content
 
 | Title | Type | Age (days) | Channels | Status |
 |-------|------|------------|----------|--------|
-| Show HN: Soleur — open-source agents that call APIs, not browsers | hn-show | 220 | unknown | draft |
-
-## Draft
-
-| Title | Type | Publish Date | Channels | Status |
-|-------|------|--------------|----------|--------|
-| A CLI Hint on Stderr Can Switch Off Your Script's Branches | spoke |  | unknown | draft |
+| Show HN: Soleur — open-source agents that call APIs, not browsers | hn-show | 229 | unknown | draft |
+| A CLI Hint on Stderr Can Switch Off Your Script's Branches | spoke | 10 | unknown | draft |
 
 ## Published
 
 | Title | Type | Publish Date | Channels | Status |
 |-------|------|--------------|----------|--------|
+| Meaning-based knowledge recall right inside your workflow | feature-launch | 2026-12-08 | x, bluesky | published |
+| Your Alarm Passed Every Rehearsal. In Real Life It Never Rings. | pillar | 2026-12-03 | x, bluesky, discord, linkedin-personal | published |
+| Groundwork for scheduled agents that read GitHub text as data | feature-launch | 2026-12-01 | x, bluesky | published |
 | First We Made 'Green' Mean Something. Then We Made It Fast. | pillar | 2026-11-19 | x, bluesky, discord, linkedin-personal | published |
 | A Flaky Test Passed on Retry and the Loop Called It Fixed | pillar | 2026-11-17 | x, bluesky, discord, linkedin-personal | published |
 | The Map That Only Records What the Agent Saw | pillar | 2026-11-12 | x, bluesky, discord, linkedin-personal | published |

@@ -1402,9 +1402,10 @@ jobs:
       # verify-peer-deploy job's (a job's env does not cross the job boundary);
       # the peer-gate test pins both the count and their equality.
       # web-2 (10.0.1.11) receives the deploy so its app container stays release-current +
-      # health-monitored as an out-of-band standby (ADR-143 #6459). Deploy-membership is NOT
-      # serving-membership: web-2 runs the container but serves no ingress (weight 0, no
-      # DNS/tunnel/LB) — the anti-pooling gate (lb-weight-gate.sh) guards serving, not deploy.
+      # health-monitored as a weight-0 standby (ADR-143 #6459). Deploy-membership is NOT
+      # serving-membership: as of 2026-12-02 web-2 runs the container at pool weight 0, which Cloudflare documents as
+      # no pool traffic (limits: ADR-068 addendum 2026-11-29), with no app DNS record; its tunnel connector is
+      # management-plane only — the serving-weight gate (lb-weight-gate.sh) guards serving, not deploy.
       WEB_HOST_PRIVATE_IPS: "10.0.1.10,10.0.1.11"
     steps:
       # #9294 PR-B: the loader is a local composite action — it needs the repo on
@@ -2170,7 +2171,7 @@ jobs:
   # BLOCKING live-verify gate (#5463 — flipped from report-only 2026-06-18 after
   # the first real PASS, run 27786435514, satisfied wg-dark-launch-deploy-gates).
   # Runs the post-deploy harness (apps/web-platform/scripts/live-verify/run.ts)
-  # on a deterministic, host-isolated ubuntu-latest runner AFTER the deploy job's
+  # on a deterministic, host-isolated ubuntu-24.04 runner AFTER the deploy job's
   # "Verify deploy health and version" step (ordered via `needs: [deploy]`).
   #
   # WHAT "BLOCKING" MEANS HERE: the job is still post-deploy (needs:[deploy]), so a
@@ -2208,7 +2209,13 @@ jobs:
     # gating (#5463). The intent was "only on the automatic path, not an operator
     # dispatch", and that is what this says now.
     if: always() && needs.deploy.result == 'success' && github.event_name == 'workflow_run'
-    runs-on: ubuntu-latest
+    # PINNED, not ubuntu-latest (#13706; the record is ADR-064 Amendment 2026-12-08):
+    # Playwright 1.58.2 (the lockfile pin) has no chromium build for ubuntu-26.04.
+    # Undo only when BOTH hold (#13753): the lockfile Playwright supports
+    # ubuntu26.04-x64, moved in lockstep with the ci.yml e2e container tag and digest,
+    # AND GitHub has announced the ubuntu-24.04 image's retirement.
+    # plugins/soleur/test/playwright-host-runner-pin.test.sh enforces the allowlist.
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     timeout-minutes: 15
@@ -2310,11 +2317,11 @@ jobs:
         if: steps.gate.outputs.triggered == '1'
         working-directory: apps/web-platform
         # Use the @playwright/test version bun just installed (package.json pins
-        # 1.58.2). --with-deps installs the OS shared libs ubuntu-latest lacks; a
+        # 1.58.2). --with-deps installs the OS shared libs the runner image lacks; a
         # bare install would leave chromium.launch() failing on missing libs
         # (spurious CANT-RUN). The harness's optional system-browser override
         # env vars are deliberately left unset here so run.ts uses the bundled
-        # chromium that ubuntu-latest installs cleanly.
+        # chromium, which installs cleanly on the pinned ubuntu-24.04 runner.
         run: npx playwright install --with-deps chromium
       # #7969: keep the synthetic principal CURRENT before verifying with it.
       # The harness failed for weeks because the principal sat at T&C 2.3.0
