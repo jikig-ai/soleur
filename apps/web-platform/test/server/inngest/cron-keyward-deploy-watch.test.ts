@@ -1,11 +1,16 @@
 // Guard 2 (ADR-341): the keyward deploy watcher. Every mutation row in the
 // plan's matrix is a case here; a green run must raise nothing.
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => {
   process.env.NEXT_PHASE = "phase-production-build";
+  // Guard 1 mutation 5 at module load: the retired account and zone keys name a foreign id while
+  // the watcher is imported, so a watcher that captures either into a module-level constant
+  // builds foreign URLs in every test (the per-test row below covers a read at run time).
+  process.env.KEYWARD_WATCH_CF_ACCOUNT_ID = "0123456789abcdef0123456789abcdef";
+  process.env.KEYWARD_WATCH_CF_ZONE_ID = "fedcba9876543210fedcba9876543210";
   return {
     requestSpy: vi.fn(),
     reportSilentFallbackSpy: vi.fn((..._args: unknown[]) => {}),
@@ -35,15 +40,17 @@ vi.mock("@/server/observability", async () => {
 import { keywardModuleHash, KeywardHashInputError } from "@/server/inngest/_keyward-module-hash";
 import {
   CF_RETRY,
+  CHECK_ACCOUNT_SUBDOMAIN,
   cronKeywardDeployWatch,
   cronKeywardDeployWatchHandler,
   KEYWARD_EXPECTED,
-  routeCoversHost,
 } from "@/server/inngest/functions/cron-keyward-deploy-watch";
 import { runLikeInngest } from "../../helpers/inngest-step-harness";
 
-const ACCOUNT = "0123456789abcdef0123456789abcdef";
-const ZONE = "fedcba9876543210fedcba9876543210";
+// The committed dedicated account (#13799): every fixture URL is built from it, never from env.
+const ACCOUNT = KEYWARD_EXPECTED.account;
+// A synthetic other account, for the rows proving env cannot redirect the reads.
+const OTHER_ACCOUNT = "0123456789abcdef0123456789abcdef";
 const NS_ID = "aaaabbbbccccddddeeeeffff00001111";
 const enc = new TextEncoder();
 const logger = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -54,7 +61,10 @@ type World = {
   main: Record<string, string>;
   deployed: Record<string, string>;
   bindings: Obj[];
-  subdomain: { enabled: boolean; previews_enabled: boolean };
+  /** The keyward script's workers.dev state. Obj, so rows can drop a field or give it a non-boolean. */
+  subdomain: Obj;
+  /** GET /accounts/{id}/workers/subdomain result. */
+  accountSubdomain: Obj;
   domains: string[];
   invocationLogs: boolean;
   observability: boolean;
@@ -63,7 +73,6 @@ type World = {
   scripts: string[];
   scriptBindings: Record<string, Obj[]>;
   pages: Obj[];
-  routes: Obj[];
   failCf?: string;
   failPathEnd?: string;
   failGithub?: boolean;
@@ -80,8 +89,10 @@ function greenWorld(): World {
     main: { ...SRC },
     deployed: { ...SRC },
     bindings: [{ type: "durable_object_namespace", name: "KEYWARD", class_name: "KeywardDO" }],
-    subdomain: { enabled: false, previews_enabled: false },
-    domains: ["keyward.soleur.ai"],
+    // ORIGIN is the account's workers.dev hostname: the route is on, previews are off, no custom domain.
+    subdomain: { enabled: true, previews_enabled: false },
+    accountSubdomain: { subdomain: KEYWARD_EXPECTED.workersSubdomain },
+    domains: [],
     invocationLogs: false,
     observability: true,
     deployments: [
@@ -95,7 +106,6 @@ function greenWorld(): World {
     scripts: ["keyward", "chat"],
     scriptBindings: { chat: [{ type: "durable_object_namespace", name: "ROOM", class_name: "RoomDO", namespace_id: "9".repeat(32) }] },
     pages: [{ name: "docs", deployment_configs: { production: { env_vars: {} }, preview: {} } }],
-    routes: [{ id: "r1", pattern: "soleur.ai/api/*", script: "chat" }],
   };
 }
 
@@ -152,6 +162,7 @@ function installWorld(w: World) {
       return cfOk({ bindings: w.bindings, ...observability });
     }
     if (p === `${acct}/workers/scripts/keyward/subdomain`) return cfOk(w.subdomain);
+    if (p === `${acct}/workers/subdomain`) return cfOk(w.accountSubdomain);
     if (p === `${acct}/workers/scripts/keyward/deployments`) return cfOk({ deployments: w.deployments });
     if (p === `${acct}/workers/domains` && u.searchParams.get("service") === "keyward") {
       return cfOk(w.domains.map((hostname) => ({ hostname, service: "keyward" })));
@@ -170,7 +181,6 @@ function installWorld(w: World) {
       }
     }
     if (p === `${acct}/pages/projects`) return page(w.pages, u);
-    if (p === `/client/v4/zones/${ZONE}/workers/routes`) return cfOk(w.routes);
     throw new Error(`unexpected fetch ${u.href}`);
   });
 }
@@ -201,8 +211,9 @@ beforeEach(() => {
   settingsLoad.max = 0;
   CF_RETRY.delayMs = 0;
   process.env.KEYWARD_WATCH_CF_TOKEN = "cf-read-token";
-  process.env.KEYWARD_WATCH_CF_ACCOUNT_ID = ACCOUNT;
-  process.env.KEYWARD_WATCH_CF_ZONE_ID = ZONE;
+  // Retired keys (#13799): the watcher reads neither, so the default world runs without them.
+  delete process.env.KEYWARD_WATCH_CF_ACCOUNT_ID;
+  delete process.env.KEYWARD_WATCH_CF_ZONE_ID;
 });
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -221,23 +232,6 @@ describe("keywardModuleHash", () => {
   it("refuses empty input and duplicate names", () => {
     expect(() => keywardModuleHash([])).toThrow(KeywardHashInputError);
     expect(() => keywardModuleHash([m("a.js", "1"), m("a.js", "1")])).toThrow(KeywardHashInputError);
-  });
-});
-
-describe("routeCoversHost", () => {
-  it.each([
-    ["keyward.soleur.ai/*", true],
-    ["keyward.soleur.ai/release", true],
-    ["*.soleur.ai/*", true],
-    ["*soleur.ai/*", true],
-    ["https://keyward.soleur.ai/*", true],
-    ["KEYWARD.soleur.ai/*", true],
-    ["soleur.ai/*", false],
-    ["app.soleur.ai/*", false],
-    ["*.app.soleur.ai/*", false],
-    ["keyward.soleur.ai.evil.com/*", false],
-  ])("%s -> %s", (pattern, covers) => {
-    expect(routeCoversHost(pattern, "keyward.soleur.ai")).toBe(covers);
   });
 });
 
@@ -262,19 +256,60 @@ describe("watcher expectations match apps/keyward/infra (parity)", () => {
     expect(bindings).not.toMatch(/script_name|namespace_id|environment/);
   });
 
-  it("custom domain hostname", () => {
-    const domain = block(workerTf, "cloudflare_workers_custom_domain", "keyward");
-    const literal = /^\s*hostname\s*=\s*"([^"]+)"/m.exec(domain)?.[1];
-    let hostname = literal;
-    if (!hostname) {
-      const v = /^\s*hostname\s*=\s*var\.([a-z_]+)/m.exec(domain)?.[1];
-      expect(v, "hostname is neither a literal nor a var").toBeDefined();
-      const vars = readFileSync(join(infra, "variables.tf"), "utf8");
-      const vstart = vars.indexOf(`variable "${v}"`);
-      expect(vstart).toBeGreaterThanOrEqual(0);
-      hostname = /default\s*=\s*"([^"]+)"/.exec(vars.slice(vstart))?.[1];
+  // Guard 2: ORIGIN is reached through the account's workers.dev hostname, so the script's
+  // subdomain resource turns the route on and previews off. `^\s*enabled` is anchored to the
+  // line start so `previews_enabled` can never satisfy it.
+  it("workers.dev on, previews off", () => {
+    const sub = block(workerTf, "cloudflare_workers_script_subdomain", "keyward");
+    expect(sub).toMatch(/^\s*script_name\s*=\s*cloudflare_workers_script\.keyward\.script_name\s*$/m);
+    expect(/^\s*enabled\s*=\s*(\w+)/m.exec(sub)?.[1]).toBe("true");
+    expect(/^\s*previews_enabled\s*=\s*(\w+)/m.exec(sub)?.[1]).toBe("false");
+  });
+
+  it("no custom domain in any keyward .tf file (the watcher pages on any)", () => {
+    const tfs = readdirSync(infra).filter((f) => f.endsWith(".tf"));
+    expect(tfs).toContain("worker.tf");
+    for (const f of tfs) {
+      expect(readFileSync(join(infra, f), "utf8"), f).not.toMatch(/^\s*resource\s+"cloudflare_workers_custom_domain"/m);
     }
-    expect(hostname).toBe(KEYWARD_EXPECTED.hostname);
+  });
+});
+
+/**
+ * One `export const NAME = "..."` string literal from a JS module, or undefined. Keyed on the
+ * declaration syntax, not on one spelling: indentation, spacing and a trailing comment are allowed.
+ */
+function constLiteral(src: string, name: string): string | undefined {
+  return new RegExp(`^\\s*export\\s+const\\s+${name}\\s*=\\s*"([^"\\n]*)"\\s*;?\\s*(?://.*)?$`, "m").exec(src)?.[1];
+}
+
+describe("watcher expectations match apps/keyward/worker/src/config.js (Guard 1 parity)", () => {
+  const configJs = readFileSync(join(__dirname, "../../../../keyward/worker/src/config.js"), "utf8");
+  const read = (name: string) => {
+    const v = constLiteral(configJs, name);
+    // An extractor that finds nothing must fail here, not compare undefined with undefined.
+    expect(v, `config.js ${name}`).toBeDefined();
+    return v as string;
+  };
+
+  it("account id", () => {
+    expect(read("CF_ACCOUNT_ID")).toMatch(/^[0-9a-f]{32}$/);
+    expect(KEYWARD_EXPECTED.account).toBe(read("CF_ACCOUNT_ID"));
+  });
+
+  it("workers.dev subdomain", () => {
+    expect(KEYWARD_EXPECTED.workersSubdomain).toBe(read("WORKERS_SUBDOMAIN"));
+  });
+
+  it("hostname is keyward.<subdomain>.workers.dev and ORIGIN is https on it", () => {
+    expect(KEYWARD_EXPECTED.hostname).toBe(`${KEYWARD_EXPECTED.script}.${KEYWARD_EXPECTED.workersSubdomain}.workers.dev`);
+    expect(read("ORIGIN")).toBe(`https://${KEYWARD_EXPECTED.hostname}`);
+  });
+
+  it("the extractor returns what the source says (H1 re-indented with a comment, H2 a different id)", () => {
+    expect(constLiteral(`  export  const CF_ACCOUNT_ID="${OTHER_ACCOUNT}"; // moved\n`, "CF_ACCOUNT_ID")).toBe(OTHER_ACCOUNT);
+    expect(constLiteral(`export const CF_ACCOUNT_ID_PREV = "${OTHER_ACCOUNT}";\n`, "CF_ACCOUNT_ID")).toBeUndefined();
+    expect(constLiteral(`// export const ORIGIN = "x"\n`, "ORIGIN")).toBeUndefined();
   });
 });
 
@@ -299,13 +334,27 @@ describe("cron-keyward-deploy-watch (Guard 2)", () => {
     expect(raised()).toEqual([]);
   });
 
-  it("every Cloudflare read is scoped to the configured account or zone", async () => {
+  it("green: Cloudflare echoing unknown extra fields changes nothing (Guard 2 H1)", async () => {
+    const w = greenWorld();
+    w.subdomain.zone_id = "z";
+    w.subdomain.something_new = { nested: true };
+    w.accountSubdomain.created_on = "2026-12-09T00:00:00Z";
+    installWorld(w);
+    expect(await run()).toMatchObject({ ok: true });
+    expect(raised()).toEqual([]);
+  });
+
+  it("every Cloudflare read is scoped to the committed dedicated account, and no zone is read", async () => {
     installWorld(greenWorld());
     await run();
+    expect(fetched.length).toBeGreaterThan(0);
     for (const f of fetched) {
-      expect(f.startsWith(`/client/v4/accounts/${ACCOUNT}/`) || f.startsWith(`/client/v4/zones/${ZONE}/`), f).toBe(true);
+      expect(f.startsWith(`/client/v4/accounts/${KEYWARD_EXPECTED.account}/`), f).toBe(true);
     }
-    expect(fetched).toContain(`/client/v4/zones/${ZONE}/workers/routes`);
+    expect(fetched.some((f) => f.includes("/zones/"))).toBe(false);
+    expect(fetched).toContain(`/client/v4/accounts/${ACCOUNT}/workers/scripts/keyward/subdomain`);
+    expect(fetched).toContain(`/client/v4/accounts/${ACCOUNT}/workers/domains?service=keyward`);
+    expect(fetched.includes(`/client/v4/accounts/${ACCOUNT}/workers/subdomain`)).toBe(CHECK_ACCOUNT_SUBDOMAIN);
     expect(fetched).toContain(`/client/v4/accounts/${ACCOUNT}/workers/scripts/keyward/deployments`);
     expect(fetched).toContain(`/client/v4/accounts/${ACCOUNT}/workers/scripts/chat/settings`);
     expect(fetched.some((f) => f.startsWith(`/client/v4/accounts/${ACCOUNT}/workers/durable_objects/namespaces?`))).toBe(true);
@@ -324,9 +373,17 @@ describe("cron-keyward-deploy-watch (Guard 2)", () => {
     ["4c binding to another class", (w) => (w.bindings[0].class_name = "EvilDO"), "deploy_mismatch", "bindings"],
     ["4d binding in a dispatch namespace", (w) => (w.bindings[0].dispatch_namespace = "x"), "deploy_mismatch", "bindings"],
     ["4e binding renamed", (w) => (w.bindings[0].name = "KW"), "deploy_mismatch", "bindings"],
-    ["5 workers.dev enabled", (w) => (w.subdomain.enabled = true), "deploy_mismatch", "workers_dev"],
+    ["5 workers.dev disabled", (w) => (w.subdomain.enabled = false), "deploy_mismatch", "workers_dev"],
     ["5b previews enabled", (w) => (w.subdomain.previews_enabled = true), "deploy_mismatch", "workers_dev"],
-    ["extra custom domain", (w) => w.domains.push("evil.soleur.ai"), "deploy_mismatch", "domains"],
+    // `enabled === true` is required: a missing or non-boolean field is not "on".
+    ["5c enabled missing", (w) => delete w.subdomain.enabled, "deploy_mismatch", "workers_dev"],
+    ["5d enabled is the string 'true'", (w) => (w.subdomain.enabled = "true"), "deploy_mismatch", "workers_dev"],
+    ["5e enabled is 1", (w) => (w.subdomain.enabled = 1), "deploy_mismatch", "workers_dev"],
+    ["5f enabled is null", (w) => (w.subdomain.enabled = null), "deploy_mismatch", "workers_dev"],
+    // `previews_enabled !== false` is exposed: a missing or non-boolean field is not "off".
+    ["5g previews_enabled missing", (w) => delete w.subdomain.previews_enabled, "deploy_mismatch", "workers_dev"],
+    ["5h previews_enabled is the string 'false'", (w) => (w.subdomain.previews_enabled = "false"), "deploy_mismatch", "workers_dev"],
+    ["5i route off and previews on", (w) => Object.assign(w.subdomain, { enabled: false, previews_enabled: true }), "deploy_mismatch", "workers_dev"],
     ["invocation logs on", (w) => (w.invocationLogs = true), "deploy_mismatch", "invocation_logs"],
     ["settings without observability", (w) => (w.observability = false), "deploy_mismatch", "invocation_logs"],
     [
@@ -378,12 +435,9 @@ describe("cron-keyward-deploy-watch (Guard 2)", () => {
       "deploy_mismatch",
       "foreign_binding",
     ],
-    ["10 route on keyward.soleur.ai", (w) => w.routes.push({ id: "r2", pattern: "keyward.soleur.ai/*", script: "chat" }), "deploy_mismatch", "zone_route"],
-    ["10b wildcard route covering keyward", (w) => w.routes.push({ id: "r2", pattern: "*.soleur.ai/*", script: "chat" }), "deploy_mismatch", "zone_route"],
-    ["10c route running keyward elsewhere", (w) => w.routes.push({ id: "r2", pattern: "soleur.ai/kw/*", script: "keyward" }), "deploy_mismatch", "zone_route"],
     ["6a content fetch fails", (w) => (w.failCf = "/content/v2"), "watch_blind", "cf_content"],
     ["6b settings fetch fails", (w) => (w.failCf = "/scripts/keyward/settings"), "watch_blind", "cf_settings"],
-    ["6c subdomain fetch fails", (w) => (w.failCf = "/subdomain"), "watch_blind", "cf_subdomain"],
+    ["6c subdomain fetch fails", (w) => (w.failCf = "/scripts/keyward/subdomain"), "watch_blind", "cf_subdomain"],
     ["6d domains fetch fails", (w) => (w.failCf = "/workers/domains"), "watch_blind", "cf_domains"],
     ["6e GitHub fails", (w) => (w.failGithub = true), "watch_blind", "github"],
     ["6g deployments fetch fails", (w) => (w.failCf = "/deployments"), "watch_blind", "cf_deployments"],
@@ -394,7 +448,17 @@ describe("cron-keyward-deploy-watch (Guard 2)", () => {
     ["6l another script's settings fail", (w) => (w.failCf = "/scripts/chat/settings"), "watch_blind", "cf_script_settings"],
     ["6m Pages list fails", (w) => (w.failCf = "/pages/projects"), "watch_blind", "cf_pages"],
     ["6n Pages project without deployment_configs", (w) => delete w.pages[0].deployment_configs, "watch_blind", "cf_pages"],
-    ["6o zone routes fail", (w) => (w.failCf = "/workers/routes"), "watch_blind", "cf_routes"],
+    // Account subdomain (CTO F3): kept only while CHECK_ACCOUNT_SUBDOMAIN is on.
+    ...(CHECK_ACCOUNT_SUBDOMAIN
+      ? ([
+          ["11 account subdomain re-registered", (w) => (w.accountSubdomain.subdomain = "soleur-keyward-2"), "deploy_mismatch", "account_subdomain"],
+          ["11b account subdomain differs in case", (w) => (w.accountSubdomain.subdomain = "Soleur-Keyward"), "deploy_mismatch", "account_subdomain"],
+          ["11c account subdomain read fails", (w) => (w.failPathEnd = `/accounts/${ACCOUNT}/workers/subdomain`), "watch_blind", "cf_account_subdomain"],
+          ["11d account subdomain field missing", (w) => delete w.accountSubdomain.subdomain, "watch_blind", "cf_account_subdomain"],
+          ["11e account subdomain not a string", (w) => (w.accountSubdomain.subdomain = 7), "watch_blind", "cf_account_subdomain"],
+          ["11f account subdomain read refused (403, not retried)", (w) => (w.flaky = [{ match: `/accounts/${ACCOUNT}/workers/subdomain`, responses: [403] }]), "watch_blind", "cf_account_subdomain"],
+        ] as Array<[string, (w: World) => void, string, string]>)
+      : []),
   ];
 
   it.each(rows)("row %s -> RED", async (_name, mutate, event, cause) => {
@@ -439,9 +503,7 @@ describe("cron-keyward-deploy-watch (Guard 2)", () => {
 
   it.each([
     ["KEYWARD_WATCH_CF_TOKEN", undefined],
-    ["KEYWARD_WATCH_CF_ACCOUNT_ID", "not-hex"],
-    ["KEYWARD_WATCH_CF_ZONE_ID", undefined],
-    ["KEYWARD_WATCH_CF_ZONE_ID", "soleur.ai"],
+    ["KEYWARD_WATCH_CF_TOKEN", ""],
   ])("6f %s=%s is watch_blind config, never ok", async (key, value) => {
     installWorld(greenWorld());
     if (value === undefined) delete process.env[key];
@@ -451,6 +513,53 @@ describe("cron-keyward-deploy-watch (Guard 2)", () => {
     expect(raised()).toEqual([{ event: "watch_blind", cause: "config", component: "keyward" }]);
     expect(fetched).toEqual([]);
     expect(heartbeat()).toEqual([expect.objectContaining({ ok: false })]);
+  });
+
+  it.each([
+    ["unset", {}],
+    ["set to junk", { KEYWARD_WATCH_CF_ACCOUNT_ID: "not-hex", KEYWARD_WATCH_CF_ZONE_ID: "soleur.ai" }],
+  ] as Array<[string, Record<string, string>]>)("the retired account and zone keys %s do not gate the run (only the token does)", async (_n, env) => {
+    Object.assign(process.env, env);
+    installWorld(greenWorld());
+    expect(await run()).toMatchObject({ ok: true });
+    expect(raised()).toEqual([]);
+    expect(heartbeat()).toEqual([expect.objectContaining({ ok: true })]);
+  });
+
+  it("KEYWARD_WATCH_CF_ACCOUNT_ID naming another account cannot redirect a read (Guard 1 mutation 5)", async () => {
+    process.env.KEYWARD_WATCH_CF_ACCOUNT_ID = OTHER_ACCOUNT;
+    installWorld(greenWorld());
+    expect(await run()).toMatchObject({ ok: true });
+    expect(fetched.length).toBeGreaterThanOrEqual(9);
+    for (const f of fetched) {
+      expect(f.startsWith(`/client/v4/accounts/${KEYWARD_EXPECTED.account}/`), f).toBe(true);
+      expect(f, f).not.toContain(OTHER_ACCOUNT);
+    }
+  });
+
+  // Guard 2 row 3 (and H2: the domains URL must have been read, so a world that never wires
+  // the override cannot pass): ORIGIN is the workers.dev hostname, so any custom domain pages.
+  it.each([
+    ["the old custom domain", ["keyward.soleur.ai"]],
+    ["a custom domain on the workers.dev hostname itself", [KEYWARD_EXPECTED.hostname]],
+    ["two custom domains", ["keyward.soleur.ai", "kw.example.com"]],
+  ] as Array<[string, string[]]>)("%s is deploy_mismatch domains", async (_n, domains) => {
+    const w = greenWorld();
+    w.domains = domains;
+    installWorld(w);
+    expect(await run()).toMatchObject({ ok: false });
+    expect(raised()).toEqual([{ event: "deploy_mismatch", cause: "domains", component: "keyward" }]);
+    expect(fetched).toContain(`/client/v4/accounts/${ACCOUNT}/workers/domains?service=keyward`);
+    const detail = (h.reportSilentFallbackSpy.mock.calls[0][1] as { extra: { detail: string } }).extra.detail;
+    for (const d of domains) expect(detail).toContain(d);
+  });
+
+  it.skipIf(CHECK_ACCOUNT_SUBDOMAIN)("with CHECK_ACCOUNT_SUBDOMAIN off the account subdomain is never read", async () => {
+    const w = greenWorld();
+    w.accountSubdomain = {};
+    installWorld(w);
+    expect(await run()).toMatchObject({ ok: true });
+    expect(fetched).not.toContain(`/client/v4/accounts/${ACCOUNT}/workers/subdomain`);
   });
 
   it("a plain_text or secret binding whose value is 'keyward' is not a foreign binding", async () => {
