@@ -61,3 +61,21 @@ trap, a `say` helper, and compare-first runbook branches. All findings pr-introd
 | 22 | P3 | no concurrency lock | data-integrity, user-impact | documented single-operator; no code |
 | 23 | P3 | first-mint refusal text says to check the dashboard; ambient DOPPLER_TOKEN scope | agent-native, data-integrity | pre-existing, not fixed |
 | 24 | P3 | Guard 1 misses heredoc or indirection decoys | structural | accepted: the runtime target check still blocks a wrong token |
+
+Rows 2, 3 and 13 were superseded by round 2: a killed write is never retried, and the durations row is 100000.
+Rows 14 and 23 are filed as #13830.
+
+## Review Round 2 — fix round (9 seats on 49646964e7..e9b0962d16) and verification
+
+| # | Sev | Finding | Seats | Disposition (8b4b1895b4 unless marked) |
+|---|-----|---------|-------|-------------|
+| 25 | P2 | the retry relabelled a killed write as write-refused when a later attempt failed fast | data-integrity, agent-native, performance, security, code-quality | fixed: no retry after rc 124/137 |
+| 26 | P2 | compare printed differ on a failed read, read as "holder 1 has the new secret" | data-integrity | fixed: unreadable |
+| 27 | P2 | digest-mismatch and no-verdict canary is meaningless during an --expires-at overlap | pattern, architecture | fixed: mode-aware recovery |
+| 28 | P2 | readback-failed text lacked the equal branch | pattern | fixed |
+| 29 | P2 | --apply worst case (810 s) exceeds a Bash-tool timeout | security, agent-native | fixed: detached run with a log |
+| 30 | P2 | log filter hid note=token-disabled; refresh step had no recipe | user-impact, agent-native, architecture | fixed |
+| 31 | P3 | post-POST timeout 60 s, names_of unbounded, timeouts unpinned, durations row low | performance, security, test-design, code-quality | fixed: 25 s, bounded, pinned, 100000 |
+| 32 | P3 | leaked-path wording, step-5 recipe pipe, key-name coverage, probe recipe direction, dead floor_ok, comment control | several | fixed |
+| 33 | P3 | census red at e9b0962d16 (mutant patterns spelled a doppler read shape) | fix agent | fixed |
+| 34 | P3 | step-3 log filter drops the script's ::error recovery lines | verifier | filed #13839 (a fix after verification would escalate to a full panel) |
