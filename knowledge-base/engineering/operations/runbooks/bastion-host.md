@@ -584,6 +584,47 @@ triage (ADR-237). A revert would dial the same host again.
 
 The rehearsal (2026-12-08, branch `feat-one-shot-12867-jump-a`, 15 commits): `git revert --no-commit <merge-base>..HEAD` in a scratch worktree applied with no conflict, and the result was byte-identical to the merge base (`git diff --name-only <merge-base>` empty). The reverted tree is therefore main's own tree, which main's CI already covers. A revert after other PRs have touched the same files (J-log #13671 overlaps on `bastion.tf`, `model.c4`, the ledger, ADR-327 and `terraform-target-parity.test.ts`) can conflict: resolve toward main's newer text, keeping only J-a's lines out.
 
+## The tunnel connector (#12867 connector PR)
+
+Design and rulings: the ADR-327 addendum "2026-12-07 (#12867 connector PR)". This section holds only the acts. No SSH.
+
+**What it is.** `var.tunnel_connector_holders` (in `apps/web-platform/infra/variables.tf`) names the hosts that run a
+cloudflared connector for the one tunnel serving `deploy.`, `ssh.` and `registry.`: exactly one web host, plus
+optionally `bastion`. C-a (default `["web-2"]`) ships the bastion's connector code rendered off, so nothing runs on the
+bastion. C-b sets `["web-2", "bastion"]`; the bastion starts its connector only at the bastion replace that follows.
+
+**Boot stages when the bastion is a holder.** `cloudflared_install` (before the egress filter loads: pinned `.deb`,
+sha256 check), `tunnel_origin_probe` (each origin dialled as the `cloudflared` user) and `tunnel_connector` (the unit
+`soleur-cloudflared.service` started). A failed probe sends a warning `tunnel_connector_<stage>`, leaves the unit stopped
+and disabled, and does not make the boot not-ready. The bastion then runs no connector and the census reads
+`under_expected`.
+
+**Which connector is the bastion's.** The bastion sends Sentry stage `tunnel_connector connector_id=<id>` on every
+cloudflared start and once a day. The id changes on every start, so always read the latest one. A live connector whose
+`conns[].client_id` equals it is the bastion's; the other live one is the web host's.
+
+**Activation (after C-b merges; each step is the owner's typed go naming the exact command).**
+
+1. If the bastion holds the jump, merge J-c first and confirm the live `ssh.` rule names web-1 (DR-1 refuses the replace
+   otherwise).
+2. Run a `plan_only` bastion replace from `main`, then the real one ("Replacing the bastion" above).
+3. Boot-verify: READY, with `tunnel_origin_probe` and `tunnel_connector` passed. A connector warning means: revert C-b,
+   then replace.
+4. The after-read: census `ok 2` with the bastion's latest sent id among the live ids, `paused=false status=up`, and the
+   `deploy.`, `ssh.` and `registry.` dials, 10 runs each. Record the result on #12867. A failure means: revert C-b, then
+   replace.
+
+**Census pages.** `under_expected` (fewer live connectors than holders) is expected between C-b's merge and the
+activation replace, and the census keeps one issue open until then. At any other time compare the live ids against the
+bastion's latest sent id to see which holder's connector is missing. Do not rotate the tunnel token as a first step.
+
+**The drain.** There is no watchdog. To take the bastion out of the connector set, revert C-b and run a bastion replace.
+Before that replace, wait for in-flight `cf-tunnel-registry-bridge` callers and deploy dispatches to end: the replace
+stops the bastion's connector with a 30 s grace, and new requests go to the web host's connector.
+
+**The replace guard.** No replace may take down the sole live connector; see `web-host-replace.md` for the guard both
+routes call.
+
 ## First-boot window
 
 The host has no packet filter of its own until the post-settle pass enables `nftables.service`. On the kernel-update path that window covers the first boot, the settle reboot and the second boot's apt run. Two things cover it: sshd is masked from `bootcmd`, before `ssh.socket` can listen, and the zero-rule Hetzner firewall drops public inbound. On the #12867 PR B template the settle boot ends before `ssh_listen`, so it never writes the armed marker, and later boots' gate refuses without the closed chain ("sshd" above). From the boot after the post-settle pass, the ruleset loads before `network-pre.target`.
