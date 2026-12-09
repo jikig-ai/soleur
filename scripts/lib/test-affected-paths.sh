@@ -2587,6 +2587,8 @@ AFFECTED_PLUGINS_SOLEUR_TEST_SHIP_PREPUSH_SECRET_SCAN_TEST_SH_PATHS=(
 AFFECTED_PLUGINS_SOLEUR_TEST_CI_TEST_AGGREGATOR_DIAGNOSIS_TEST_SH_PATHS=(
   ".github/workflows/"
   ".github/workflows/ci.yml"
+  "knowledge-base/legal/compliance-posture.md"  # one-hop transitive via scripts/lint-encryption-posture.py (#13767)
+  "knowledge-base/operations/expenses.md"  # one-hop transitive via scripts/lint-encryption-posture.py (#13767)
   "plugins/soleur/test/ci-test-aggregator-diagnosis.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )
@@ -5357,7 +5359,12 @@ AFFECTED_PLUGINS_SOLEUR_TEST_TOKEN_DRIFT_WORKFLOW_CAUSES_TEST_SH_PATHS=(
 # (check_disclosed_as_resolves). Since #13365 (R-PR3C-LEDGER-LUKS), non-IaC
 # bind_mounted_onto LUKS rows also verify enforcement anchors in
 # apps/web-platform/server/readiness.ts (ci-deploy.sh and cloud-init.yml are
-# already covered by glob:apps/*/infra/**). Fixture trees are writes.
+# already covered by glob:apps/*/infra/**). Since #13767 (ADR-343), Layer A also
+# scans all legal docs under docs/legal/** and plugins/soleur/docs/pages/legal/**
+# (Guards 1a/1b), cross-checks providers[] against compliance-posture.md and
+# expenses.md (Guard 2), and resolves connections[].enforced_at,
+# asymmetric_primitives[].enforced_at, and app-layer-envelope evidence
+# (byok.ts; Guard 3). Fixture trees are writes.
 AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "scripts/lint-encryption-posture.py"
   "scripts/lint-encryption-posture.test.sh"
@@ -5365,15 +5372,46 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "scripts/encryption-posture-ledger.schema.json"
   "apps/web-platform/infra/"
   "apps/web-platform/server/readiness.ts"
+  "apps/web-platform/server/byok.ts"
   "apps/cla-evidence/infra/"
   "infra/"
   "glob:apps/**.tf"
   "glob:apps/*/infra/**"
   "plugins/soleur/skills/plan/references/plan-issue-templates.md"
-  "docs/legal/privacy-policy.md"
-  "docs/legal/data-protection-disclosure.md"
-  "plugins/soleur/docs/pages/legal/privacy-policy.md"
-  "plugins/soleur/docs/pages/legal/data-protection-disclosure.md"
+  "glob:docs/legal/**.md"
+  "glob:plugins/soleur/docs/pages/legal/**.md"
+  "knowledge-base/legal/compliance-posture.md"
+  "knowledge-base/operations/expenses.md"
+  ".github/actions/cf-tunnel-registry-bridge/action.yml"
+  ".github/actions/cf-tunnel-ssh-bridge/action.yml"
+  ".github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh"
+  ".github/workflows/build-inngest-bootstrap-image.yml"
+  ".github/workflows/build-inngest-config-bundle.yml"
+  ".github/workflows/cla-evidence-timestamp.yml"
+  ".github/workflows/git-data-cutover.yml"
+  ".github/workflows/reusable-release.yml"
+  "apps/cla-evidence/freetsa/cacert.pem"
+  "apps/cla-evidence/freetsa/tsa.crt"
+  "apps/keyward/bin/keyward-admin.ts"
+  "apps/keyward/worker/src/config.js"
+  "apps/keyward/worker/src/label-do.js"
+  "apps/keyward/worker/src/telemetry.js"
+  "apps/web-platform/app/api/inngest/route.ts"
+  "apps/web-platform/lib/push-subscription.ts"
+  "apps/web-platform/lib/supabase/client.ts"
+  "apps/web-platform/lib/supabase/server.ts"
+  "apps/web-platform/lib/supabase/service.ts"
+  "apps/web-platform/lib/supabase/tenant.ts"
+  "apps/web-platform/server/git-auth.ts"
+  "apps/web-platform/server/git-data-replication.ts"
+  "apps/web-platform/server/github-app.ts"
+  "apps/web-platform/server/github/app-client.ts"
+  "apps/web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts"
+  "apps/web-platform/server/notifications.ts"
+  "apps/web-platform/server/origin-tls.ts"
+  "apps/web-platform/test/seo-config-rules.test.ts"
+  "scripts/inngest-host-state.sh"
+  "scripts/zot-inventory.sh"
   "package.json"
   "glob:.agents/**package.json"
   "glob:.claude-plugin/**package.json"
