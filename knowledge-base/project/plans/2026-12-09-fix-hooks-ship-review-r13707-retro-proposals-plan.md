@@ -14,6 +14,36 @@ lane: cross-domain
 
 > Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-09
+**Sections enhanced:** Decisions (D1, D2, D5), Phases 1-4 and 6, Files, Observability, Guard Contract
+(Guard 4 added), Scope Check, Acceptance Criteria, Test Scenarios, Sharp Edges.
+**Passes run:** deepen-plan halt gates 4.6-4.13 run mechanically (4.7 fixed: `expected_output` was
+prose); verify-the-negative pass; post-edit self-audit; `soleur:engineering:review:security-sentinel`;
+`soleur:engineering:review:test-design-reviewer`; three CTO rulings (D1-amend, D5-amend, D5-script);
+live checks of every cited PR, issue and rule id.
+
+### Key Improvements
+1. **P2 guard is now a closed shape list.** The security pass broke the six-condition design four more
+   ways (a `<<` inside a comment or string, a partly quoted delimiter, launcher-list gaps, gh aliases);
+   D1-amend replaces it with an exact opener regex, first-exact-terminator bodies, a residue command-word
+   allowlist and metacharacter refusals, all failing closed, with rows F18a-f and F19a-e.
+2. **Postmerge classification is tested code.** `plan-agent-steps.sh --list` decides which plan lines
+   may run (marker opt-in `# postmerge-safe`, metachar and flag refusals, `gh api` write flags, in-tree
+   regular files only) with its own suite PS1-PS15; Phase 5.85 executes `run` lines byte-identical.
+3. **The post-merge block itself would have failed twice:** its rationale named the guarded spelling
+   (denied by the hook) and carried `(`/`;` (refused by the classifier). Both are fixed, and the queue is
+   reached through `<MAIN_ROOT>`.
+4. **Tests made RED-first and mutant-killing:** GQ4 exact-line assertion, GQ6 non-UTF-8, S1 call
+   recorder with a positive control, Guard 2 row (b) `--squash --auto`, exact count pins.
+
+### New Considerations Discovered
+- The poll fixture has no recording gh stub; S1 must add one.
+- `changed-path-readers.test.sh` censuses every new `git diff --name-only` reader, so the classifier
+  uses the converted three-flag form or `changed-paths.sh`.
+- Two `retrospective-redact.sh` rc=2 lines echo caller argv; content refusals at rc 2 are fixed strings.
+
 ## Overview
 
 One PR implements the eight operator-approved retrospective proposals whose ids start with `r13707-`.
@@ -50,8 +80,8 @@ P3 and P4 are one change (code + its tests) and land in the same commit.
 | P6: "the seat-brief template the lead pastes into each Agent spawn" | No literal template block exists. Three conflicting seat-report file conventions do: scratchpad + `WROTE <path>` (review Sharp Edge "A long-running seat can return an EMPTY final result"), `/var/tmp/review-<pr>-<seat>.md` (risk-tier-and-fix-rounds.md "Persist every seat's first-panel report"), and the proposal's `<run-dir>/seats/<seat>-<sha7>.md` | One convention, ruled by CTO (Decision D3) |
 | P6: add text to review/SKILL.md | `skill-body-budget.json` ceiling 475,921, file 475,920: **1 byte headroom**; the ceiling is read from the merge base and cannot be raised in this PR | Net change to review/SKILL.md must be <= +1 byte (D3) |
 | P5: change the echo tail | ship ceiling 273,955, file 273,868: **87 bytes headroom**; the new echo (with the `ts=` split) adds +222 bytes (measured) | Pay for it inside ship/SKILL.md (D4) |
-| P7: postmerge "Sharp Edges" | postmerge has no Sharp Edges section (Notes / Graceful Degradation); budget 48,000 vs 41,260 | New phase + one Notes bullet |
-| P2: arm 2 strips heredocs via `strip_heredocs` | True (`readonly_arm`); `incidents.sh` is sourced lazily inside `readonly_arm` only, so the `-f` arm has no `strip_heredocs` today | Source the lib in the `-f` arm, fail-soft to the raw command |
+| P7: postmerge "Sharp Edges" | postmerge has no Sharp Edges section (Notes / Graceful Degradation); budget 48,000 vs 41,260 | New Phase 5.85 only (the Notes bullet was cut at plan review, R3) |
+| P2: arm 2 strips heredocs via `strip_heredocs` | True (`readonly_arm`); `incidents.sh` is sourced lazily inside `readonly_arm` only, so the `-f` arm has no `strip_heredocs` today; that stripper's `(.*?)` capture and `\2\b` terminator are unsafe for a signalling arm (measured) | A self-contained guard-local helper with its own exact-terminator matcher; fail closed (D1-amend) |
 | P3: rc=2 is configuration, rc=1 is content | Mostly: stage-1 Python uncaught exception exits 1; a missing `python3` exits 127 (`exit "$stage1_rc"`); a signal is a negative returncode; rc=0 with no output file also hits the branch | rc taxonomy ruled by CTO (D2) |
 | P1: deny text never mentions the disarm form | True at `pre-merge-rebase.sh` (`Uncommitted changes detected. Commit before merging.`) and `ship-unpushed-commits-gate.sh` (`... before queuing auto-merge.`) | Append the sentence, logic unchanged |
 
@@ -77,8 +107,8 @@ downstream uncommitted-changes deny and does not interact.
 **Property List.**
 
 - PL1: An agent refused while disarming learns from the refusal itself that a bare disarm passes (P1).
-- PL2: Writing about or searching for the `pkill -f` spelling (heredoc body, quoted search literal) is
-  not mistaken for running it, and the refusal says how to write it (P2).
+- PL2: Prose naming the flagged spelling inside a sink-owned quoted heredoc body is not mistaken for
+  running it; a quoted search literal is still refused, and the refusal teaches the bracket form (P2).
 - PL3: A redaction-gate failure names its cause when the cause is configuration, and never forwards
   content-derived text (P3).
 - PL4: `apply` prints a checkable result line (P3).
@@ -101,7 +131,7 @@ downstream uncommitted-changes deny and does not interact.
   process-signalling arm it is a false allow, so the `-f` arm uses a sink allowlist instead (D1).
 - Cut at plan review: D2's traceback arm and its GQ3 (Python's uncaught exceptions exit 1, which never
   forwards, and the original GQ3 traceback row is replaced by a fixed-string rc=127 row); the
-  review/SKILL.md copy of the seat path (R5); the postmerge skipped-step follow-through and the duplicate Notes bullet (R3); the "PR worktree
+  review/SKILL.md copy of the seat path (R5 part 2); the postmerge skipped-step follow-through and the duplicate Notes bullet (R3); the "PR worktree
   if it still exists" run location (R2).
 
 **Relevant files (verified).**
@@ -186,22 +216,44 @@ All rulings are persisted as rows in
   so it blanks the REST OF THE OPENER LINE, which bash executes;
   (B) `cat <<EOF` + `$(<executed -f line>)` + `EOF` - an unquoted delimiter expands the body;
   (C) `cat > x.sh <<'EOF'` + body + `EOF` + `bash x.sh` - write-then-run leaves only `bash x.sh`.
-  **Revised ruling.** Ruled by CTO agent, 2026-12-09: the `-f` arm ignores heredoc bodies only when ALL
-  hold, else the raw scan decides (today's deny): (1) every heredoc delimiter is quoted (`<<'X'`,
-  `<<"X"`, `<<-'X'`); (2) on every opener line the text after the delimiter is only whitespace,
-  redirections (`>f`, `>>f`, `2>&1`) or the closing `)`/`"` of a `"$(cat <<'X'` form - checked on the
-  RAW command; (3) the command word owning each heredoc is a non-executing sink: `cat`, `tee`,
-  `git commit` (`-F-` / `-F -`), `gh` with `--body-file -` / `-F -` / `--body "$(cat`; (4) the stripped
-  residue holds no interpreter or launcher word (`bash sh zsh dash ksh source . eval exec python python3
-  node perl ruby ssh xargs sudo env nohup setsid timeout command builtin nice stdbuf flock watch script
-  unshare chroot parallel at awk`); (5) a sink's stdout is not piped (`|`) to anything but `tee <file>`;
-  (6) the stripped residue no longer matches the trigger. Any helper error, regex failure or time-budget
-  overrun takes the raw scan: this arm never fails open. The logic is a helper LOCAL to the guard;
-  `strip_heredocs` semantics do not change for its other consumers (`strip_command_bodies`,
-  `guardrails.sh`, `readonly_arm`). P2 lands in its own commit so it can be reverted alone - a shared
-  stripper cannot decide alone for a command that signals processes; a narrow sink allowlist that falls
-  back to deny is the stricter default, and F1/F2 (prose in a file or a commit message, the common false
-  deny) still get relief.
+  **Second ruling (plan review, superseded in detail by the deepen amendment below).** Ruled by CTO
+  agent, 2026-12-09: a sink allowlist with six conditions (quoted delimiter, clean opener tail, sink
+  owner, no launcher word in the `strip_heredocs` residue, no pipe out of the sink, residue no longer
+  triggers), fail closed, helper local to the guard, `strip_heredocs` unchanged, P2 in its own commit.
+  **Deepen-plan amendment (D1-amend, the ruling the work phase implements).** The security pass probed
+  real bash and found four more shapes that passed all six: (a) a `<<` that is not a heredoc
+  (`cat /dev/null # <<'EOF'`, `cat "x <<'EOF'"`) - the stripper blanks the next line, which bash runs,
+  and its `\2\b` terminator accepts `EOF=1`; (b) a partly quoted delimiter (`<<E'OF'`, `<<"E"OF`,
+  `<<'EOF'X`) - `\w+` captures part of it, so the strip runs past bash's real terminator; (c) the
+  launcher word list is a denylist (`chmod +x s.sh; ./s.sh`, a write to `.git/hooks/pre-commit` then
+  `git commit`, a sink redefined first with `cat(){ ...; }`, `cat <<'EOF' > >($SHELL)`); (d) `gh`
+  aliases and extensions read the heredoc on stdin. Ruled by CTO agent, 2026-12-09: the `-f` arm ignores
+  heredoc bodies only when the command is one of a CLOSED list of shapes, all five conditions holding;
+  anything else is the raw-scan deny, never a new parser rule:
+  (1) **opener shape** - every line carrying `<<` matches
+  `^\s*SINK[^#'"]*<<-?(['"])(\w+)\1(\s+REDIR)*\s*$` (a whole quoted delimiter, nothing after it but
+  redirections), or is the value form `--body "$(cat <<'X'` / `-m "$(cat <<'X'` of a SINK; SINK is
+  `cat`, `tee`, `git commit` (`-F-`, `-F -` or the `-m "$(cat` form) or `gh (pr|issue) (create|comment|edit)`
+  (`--body-file -`, `-F -` or the `--body "$(cat` form);
+  (2) **exact terminator** - a body ends only at the FIRST line that is exactly `^\t*DELIM$` (tabs only
+  for `<<-`); the helper removes bodies with its own matcher, because the shared stripper's `\2\b`
+  terminator is hole (a);
+  (3) **residue command-word allowlist** - with bodies removed, every simple command's first word is one
+  of `cat`, `tee`, `git commit`, `gh (pr|issue) (create|comment|edit)`, `printf`, `echo` (this subsumes
+  the earlier launcher list, the pipe-out condition and the residue re-scan: `pkill`/`pgrep` is never on
+  the list);
+  (4) **metacharacter refusal on the raw command** - no `>(`, `<(`, backtick, `()`, `function`, `alias`,
+  and no `$` except inside the one accepted `"$(cat <<'X'` token;
+  (5) **redirect targets** match `[A-Za-z0-9_./-]+` and do not sit under `.git/`.
+  Any helper error, regex failure or time-budget overrun is the raw-scan deny (never fail open). The
+  guard header states the threat model: it protects an agent from killing its own process by accident,
+  not from an attacker. `strip_heredocs` and `_incidents_heredoc_re` stay unchanged for their other
+  consumers (`strip_command_bodies`, `guardrails.sh`, `readonly_arm`); the helper does not call them.
+  Rows F18a-f and F19a-e go in RED first. Rationale: a closed shape list fixes (a)-(d) at once and still
+  relieves the only real false deny - writing about the spelling in a file, a commit message or a PR
+  body (F1, F2, F14). This deviates from the proposal's literal "run the trigger over
+  `strip_heredocs`": the proposal left the executed-heredoc decision to the operator, and the shared
+  stripper is measurably unsafe for a process-signalling arm (Plan-Item Provenance: inferred).
 - **D2 (P3, rc taxonomy; revised at plan review).** Ruled by CTO agent, 2026-12-09 (R4, replacing the
   first four-arm ruling and its traceback arm): only rc 2 forwards stderr, as ONE line (the last
   non-empty one) passed through `CTRL_RE` and cut to 300 characters:
@@ -211,13 +263,17 @@ All rulings are persisted as rows in
   every case. Rationale: the proposal asks only that rc=2's configuration cause be named; Python's
   uncaught exceptions exit 1, which already never forwards, so a separate traceback arm guards a
   hypothetical. The cut stays because rc 2 can also come from bash or python3 themselves, not only from
-  the script's fixed lines. Hidden assumption made explicit: `retrospective-redact.sh`'s unknown-flag rc=2
-  line echoes `$1`, which is safe only because `proposal-queue.sh` builds that argv itself.
+  the script's fixed lines. Hidden assumption made explicit (verified at deepen-plan): two
+  `retrospective-redact.sh` rc=2 lines echo caller text, `unknown flag: $1` and `invalid --mode
+  '$MODE'`, which is safe only because `proposal-queue.sh` builds that argv itself; the content
+  refusals at rc 2 (`symlink input refused`, `empty input file refused`, `binary or empty input
+  refused`, `non-UTF-8 input refused`) are fixed strings, and the oversize refusal is rc 1.
 - **D3 (P6, one findings-file convention).** Ruled by CTO agent, 2026-12-09: use
   `<run-dir>/seats/<seat>-<sha7>.md` (absolute: `$(git rev-parse --show-toplevel)/.soleur/runs/${RUN_ID:-default}/seats/...`);
   rewrite the `/var/tmp/review-<pr>-<seat>.md` bullet to it; the full contract (1,500-character reply
   format; fix agents: SHA, suites with rc, at most 5 lines) lives in `risk-tier-and-fix-rounds.md`;
-  review/SKILL.md changes only the "EMPTY final result" Sharp Edge, net <= +1 byte; `WROTE <path>` stays.
+  review/SKILL.md changes only the "EMPTY final result" Sharp Edge (hard limit +1 byte; this plan's edit
+  is -4, AC9 asserts <= 0); `WROTE <path>` stays.
   Follow-up from the CTO's risk 3, decided within the CTO's either/or: two concurrent reviews of one PR in
   one worktree with no `RUN_ID` share `default`; the reference states this as an accepted gap rather than
   adding a `RUN_ID` requirement (one-shot already sets `RUN_ID`).
@@ -253,7 +309,8 @@ All rulings are persisted as rows in
 - **D5 (P7, postmerge; amended at plan review by R1-R3).** Ruled by CTO agent, 2026-12-09: match only
   headings containing both "post-merge" and "agent-run" (case-insensitive), never `(automated)` or
   `(operator)`; place it as Phase 5.85, before the Phase 5.9 artifact; find the plan by `branch:`
-  frontmatter at the merge SHA, zero matches -> `no plan found`, more than one -> run nothing.
+  frontmatter at the merge SHA, zero matches -> `no plan found`, more than one -> run nothing (refined at
+  plan review by D5-lookup: added/renamed plan files in the merge diff first, `branch:` only as fallback).
   - **Step (R1).** One non-comment line of a ```bash fence under the matched heading, with backslash
     continuations joined; each step runs as its own `bash -c` (no state carries between steps, so a
     plan's step lines must be self-contained). `<N>` is replaced by the merged PR number first; any other
@@ -267,10 +324,25 @@ All rulings are persisted as rows in
   - **Where (R2).** Always `git worktree add --detach <tmp> <merge-sha>`, removed in a `trap` - the PR
     worktree holds the branch tip, not the squash-merge commit. Consequence the CTO flagged: a
     cwd-relative default path that lives only in the main checkout is absent there, so a plan step must
-    pass absolute paths (this plan's `--queue-dir` is absolute).
+    reach main-checkout-only state through the `<MAIN_ROOT>` placeholder (D5-amend).
   - **Reporting (R3).** In-phase `step=<n> rc=<rc>` / `step=<n> skipped=<why>` lines; only FAILED steps go
     into Phase 5.9 `blocking_failures` (skips do not); one Phase 7 summary line that also counts skips. No
     follow-through filing: every skip is already in the report.
+  - **D5-amend (deepen-plan security pass).** Ruled by CTO agent, 2026-12-09: `gh api` is read-only only
+    with none of `-f -F --field --raw-field --input --method -X` and never `graphql`; a step line with
+    any of `; & | $` backtick `< > ( )` is refused (after placeholder substitution, so a prefix match
+    cannot smuggle `; terraform apply`); a script runs only if it is a regular file in the merge tree
+    (`git ls-tree` mode 100644/100755, no symlink, no `..`) whose header carries `# postmerge-safe`
+    (opt-in marker; 129 repo scripts contain production writes, so flag refusals alone are a denylist),
+    else `skipped=not-marked`; flags `--apply --yes -y --force --confirm --execute --prd` are refused as a
+    backstop; only `proposal-queue.sh` is marked in this PR. Because `$` and `(` are refused, the main
+    checkout root is a second substituted placeholder `<MAIN_ROOT>` (from
+    `git rev-parse --path-format=absolute --git-common-dir`; skipped if outside `[A-Za-z0-9_./-]+`).
+  - **D5-script (deepen-plan test-design review).** Ruled by CTO agent, 2026-12-09: lookup and
+    classification live in `postmerge/scripts/plan-agent-steps.sh --list` (executes nothing) with the
+    suite `postmerge/test/plan-agent-steps.test.sh`; it fails closed (non-zero exit -> Phase 5.85 runs
+    nothing and reports `classifier-error`); the agent executes each `run` line byte-identical to the
+    script's output, in the detached worktree, with no edits.
 - **D6 (P1, hint condition).** Ruled by CTO agent, 2026-12-09: the raw token `--disable-auto` anywhere in
   `$CMD` while `merge_disarm_only` returned 1; literal `<N>`, never a number parsed from the refused
   command.
@@ -283,24 +355,32 @@ All rulings are persisted as rows in
 
 ## Implementation Phases
 
-Order: tests first (RED on origin/main), then code. One commit per phase.
+Order: tests first (RED on origin/main), then code. One commit per phase; Phase 3 (P2) touches only the
+guard and its suite so it reverts alone.
 
 ### Phase 1 — P3 + P4: redaction-gate cause and `apply` result line
 
 1. RED rows in `plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh`, beside
    AP1..AP11 (each builds its own queue via `ap_queue`):
    - **AP1b** `apply` stdout is exactly `applied ap-ok pr=4242` (stdout captured apart from stderr).
-   - **GQ1** `SOLEUR_REDACT_ENGINE_PATH="$TMP/gq1-no-such-engine.py"` + `apply`: rc != 0, stderr contains
-     `redaction gate unavailable (rc=2)` and `redact-engine.py`, proposal file byte-identical (`cmp`
+   - **GQ1** `SOLEUR_REDACT_ENGINE_PATH="$TMP/gq1-no-such-engine.py"` + `apply`: rc == 1, stderr contains
+     `redaction gate unavailable (rc=2)`, `redact-engine.py` and the `$TMP/gq1-no-such-engine.py` path, proposal file byte-identical (`cmp`
      against a copy taken before the call), and no `applied` audit row.
    - **GQ2** content rejection (the Case 13 base64-secret body through `enqueue`): stderr contains
      `rejected content (rc=1)` and does NOT contain `post-scrub verification failed` (the child's line).
    - **GQ3** stub redact script via the existing seam `SOLEUR_RETROSPECTIVE_REDACT_SH`: exits 127 after
      printing a canary line; stderr says exactly `redaction gate unavailable (rc=127)` with nothing after
      it, and the canary is absent (fixed string on every rc but 2, D2).
-   - **GQ4** stub exits 2 with a last line of 400 characters carrying an ESC byte: the forwarded text is
-     at most 300 characters after the `(rc=2): ` prefix and carries no control byte.
-   - **GQ5** stub exits 0 and writes no output: `redaction gate unavailable (rc=0): no output written`.
+   - **GQ4** stub exits 2 after printing a canary FIRST line, then a 400-character line with an ESC byte,
+     a C1 byte (`\x9b`) and a bidi override (U+202E) all inside its first 300 characters, then a trailing
+     blank line: stderr carries EXACTLY `redaction gate unavailable (rc=2): ` + the expected sanitized
+     300-character text (computed in the test), no canary, no control/C1/bidi character. RED on origin/main
+     (no prefix there); kills the "first line", "last line even if empty", "no cut" and "no CTRL pass"
+     mutants.
+   - **GQ5** stub exits 0 and writes no output: rc == 1 and
+     `redaction gate unavailable (rc=0): no output written`.
+   - **GQ6** stub exits 2 and writes non-UTF-8 bytes to stderr: rc == 1, a `(rc=2): ` line with the bytes
+     replaced, no Python traceback (pins `errors="replace"`).
    - Bump the final pin `[[ "$passes" -eq 169 && ... ]]` by the number of new `pass` rows.
    - `ap_queue`'s setup `apply` call: send stdout to `/dev/null` so the new line does not litter the log.
 2. RED row in `test/retrospective-redact.test.sh`: run with `SOLEUR_REDACT_ENGINE_PATH="$TMP/missing-engine.py"`;
@@ -308,8 +388,10 @@ Order: tests first (RED on origin/main), then code. One commit per phase.
 3. Code, `scripts/retrospective-redact.sh`: the missing-engine line becomes
    `retrospective-redact: ADR-095 redact-engine.py not found or unreadable at $REDACT_ENGINE (set SOLEUR_REDACT_ENGINE_PATH, or run from a full checkout)`.
 4. Code, `scripts/proposal-queue.sh` `scrub_file`: implement D2. Only on rc 2, take the last non-empty
-   stderr line, apply `CTRL_RE.sub(" ", ...)`, cut to 300 and append it after `(rc=2): `; every other
-   outcome prints its fixed string. Keep `capture_output=True` (never merge the child's streams). Exit 1
+   stderr line, apply `CTRL_RE.sub(" ", ...)` widened for this line to C1 controls `\x80-\x9f` and the bidi
+   characters U+202A-U+202E and U+2066-U+2069, cut to 300 and append it after `(rc=2): `; decode the
+   child's stderr with `errors="replace"` (`text=True` alone raises on non-UTF-8 and skips the fixed
+   strings); every other outcome prints its fixed string. Keep `capture_output=True` (never merge the child's streams). Exit 1
    unchanged. Add a one-line comment that rc 2 is forwarded because this script builds the child's argv.
 5. Code, `apply`: after `append_audit(...)`, `print(f"applied {prop_id} pr={pr_number}")`, then `sys.exit(0)`.
 6. Header usage comment for `apply`: say it prints `applied <id> pr=<N>` on success.
@@ -320,23 +402,25 @@ Order: tests first (RED on origin/main), then code. One commit per phase.
    - `.claude/hooks/pre-merge-rebase.test.sh`, new `t_d3_disarm_hint` on the T-D1 `work2` fixture shape
      (reviewed branch + dirty tracked file, so the review-evidence deny cannot mask the uncommitted-changes
      deny): (a) `gh pr merge 7 --disable-auto 2>&1 | grep -v x` -> deny, reason contains
-     `as a command of its own` and `Uncommitted changes detected`; (b) `gh pr merge 7 --squash` -> deny,
-     reason does NOT contain `as a command of its own`; (c) the bare disarm stays allowed (T-D1 already
-     pins it; cite it, do not duplicate). Bump `EXPECTED_CASES=83`.
+     the FULL hint sentence verbatim and `Uncommitted changes detected`; (b) `gh pr merge 7 --squash --auto` -> deny,
+     reason does NOT contain `as a command of its own` (`--auto` kills a hint keyed on `-auto`); (c) the
+     bare disarm stays allowed (T-D1 already pins it; cite it, do not duplicate). Write (a), (b), (c') as
+     loop iterations inside ONE new case function, so `EXPECTED_CASES` moves 83 -> 84 and a deleted row
+     is still visible as a missing verdict.
    - `.claude/hooks/ship-unpushed-commits-gate.test.sh`, new `t18_disarm_hint` on `_t16_unpushed_fixture`:
-     the same (a)/(b) pair against `local commit(s) not pushed`. Bump `EXPECTED_CASES=49`.
+     the same (a)/(b)/(c') rows against `local commit(s) not pushed`; `EXPECTED_CASES` 49 -> 50.
 2. Code, `.claude/hooks/lib/incidents.sh`: add `merge_disarm_hint <raw-command>` directly below
    `merge_disarm_only`. It prints, with a leading space,
    `` A disarm passes this gate only as a command of its own: `gh pr merge <N> --disable-auto` (optionally `-R owner/repo`, `>/dev/null`, `2>&1`). No pipe, no quotes, no other command on the line. Run that alone first; do not commit or push to get past this. ``
-   (the proposal's verbatim sentence). Plan review (Kieran) noted `merge_disarm_only` refuses any `$` in
+   (the proposal's verbatim sentence) when `grep -qF -- '--disable-auto' <<<"$1"` matches (herestring,
+   never a pipe), and nothing otherwise. No `*...*` glob on the raw command (the lib's own comment:
+   quadratic in bash). Plan review (Kieran) noted `merge_disarm_only` refuses any `$` in
    its `tr` precheck, so `gh pr merge $PR --disable-auto` is still refused, and asked to add "a literal PR
    number, no `$VAR`"; sharp-edges asked to phrase the hint as a branch so it does not contradict the
    base reason's "commit/push" act. Both change the approved wording and are recorded as User-Challenges
    in decision-challenges.md; the plan uses the verbatim sentence. Add row (c') to both suites anyway
    (behaviour, not wording): `gh pr merge $PR --disable-auto` on the dirty fixture -> deny, reason
    carries the sentence - so the `$VAR` case is pinned whichever wording the operator later picks.
-   when `grep -qF -- '--disable-auto' <<<"$1"` matches (herestring, never a pipe), and nothing otherwise.
-   No `*...*` glob on the raw command (the lib's own comment: quadratic in bash).
 3. Code, `.claude/hooks/pre-merge-rebase.sh`, the uncommitted-changes deny:
    `hint="$(merge_disarm_hint "$CMD" 2>/dev/null || true)"`, then
    `jq -n --arg h "$hint" ... ("BLOCKED: Uncommitted changes detected. Commit before merging." + $h)`.
@@ -356,49 +440,57 @@ Never put the flagged spelling in a Bash command while doing this phase: the gua
    - **F3** a `grep -rn` whose single-quoted pattern is the `pgrep` + `-f` spelling -> deny, and the
      reason contains `a bracket around the flag letter`.
    - **F4** `bash <<'EOF'` + an executed `pkill` + `-f foo` line + `EOF` -> deny (D1: not arm 2's A17 gap).
-   - **F5** `cat <<'EOF' | bash` + the same body -> deny (condition 5).
-   - **F6** an F1-shaped heredoc FOLLOWED by an unquoted executed `pkill` + `-f foo` line -> deny (second
-     member after a compliant first).
+   - **F5** `cat <<'EOF' | bash` + the same body -> deny (condition 1: `| bash` is not a redirection).
+   - **F6** an F1-shaped heredoc FOLLOWED by an unquoted executed `pkill` + `-f foo` line -> deny
+     (condition 3: `pkill` is not an allowed residue word).
+   - **F6b** two heredocs, the first F1-shaped and complete, the second the F18c shape (`cat > b
+     <<E'OF'` + a harmless line + `EOF` + executed `pkill` + `-f n` + `E=1`) -> deny (second member:
+     condition 1 must hold for EVERY opener, not only the first; nothing else in this row is refused).
    - **F7** a `grep -rn` with the bracket form (`-[f]`) -> allow (the form the hint teaches).
-   - **F8** lib-missing fallback: copy only the hook into a temp dir with no `lib/incidents.sh`, feed F1
-     -> deny (raw scan, today's behaviour).
-   - **F9a/F9b/F9c** opener-tail (D1 shape A): `cat > f <<'EOF'` followed on the SAME line by `; `,
-     `&& ` and `| ` and an executed `pkill` + `-f node` -> deny each (condition 2).
+   - **F8** helper failure: run the hook with a `PATH` holding only `bash`, `jq` and the coreutils it
+     needs but NOT the helper's regex engine (or set the helper's time budget to 0 through a test-only
+     variable), feed F1 -> deny (fail closed).
+   - **F9a/F9b/F9c** opener tail (shape A): `cat > f <<'EOF'` followed on the SAME line by `; `, `&& ` and
+     `| ` and an executed `pkill` + `-f node` -> deny each (condition 1).
    - **F10** unquoted delimiter (shape B): `cat <<EOF` + `$(` executed `pkill` + `-f node` `)` + `EOF` ->
-     deny (condition 1).
+     deny (conditions 1 and 4).
    - **F11** write-then-run (shape C): `cat > x.sh <<'EOF'` + an executed-looking body line + `EOF` +
-     `bash x.sh` -> deny (condition 4).
-   - **F12a/F12b/F12c** non-sink owners: `python3 - <<'EOF'`, `sudo bash <<'EOF'` and
-     `timeout 5 bash <<'EOF'` with the spelling in the body -> deny (conditions 3/4).
-   - **F15** (Guard 1 mutation 3's row; no existing row has this shape) an F1-shaped heredoc whose body
-     names the spelling, then a read-only count stage `n=$(ps -eo args | grep -c test-all.sh)` -> deny
-     through arm 2 (proves the helper-0 branch falls through to `readonly_arm` instead of allowing).
-     Write it so the `grep-q-pipe-guard.test.sh` pin for this file stays `= | 4` (that guard counts
-     `grep -q` pipes; `grep -c` inside a fixture string must be checked against the pin, not assumed).
-   - **F13** `tee >(bash) <<'EOF'` + the spelling -> deny (condition 4: `bash` in the residue).
-   - **F14** `gh pr comment 1 --body-file - <<'EOF'` with the spelling in the body -> allow (third sink).
-   - **F12d/F12e** `env bash <<'EOF'` and `/bin/bash <<'EOF'` with the spelling -> deny (condition 3).
+     `bash x.sh` -> deny (condition 3).
+   - **F12a-F12f** non-sink owners with the spelling in the body -> deny (condition 1): `python3 -
+     <<'EOF'`, `sudo bash <<'EOF'`, `timeout 5 bash <<'EOF'`, `env bash <<'EOF'`, `/bin/bash <<'EOF'`,
+     `./deploy.sh <<'EOF'`.
+   - **F13** `tee >(bash) <<'EOF'` + the spelling -> deny (condition 4).
+   - **F14** `gh pr comment 1 --body-file - <<'EOF'` with the spelling in the body -> allow (gh sink).
    - **F16** `$(cat <<'EOF'` + the spelling + `EOF` + `)` used as the COMMAND WORD (not the value of
-     `--body`, `-m` or `-F`) -> deny. Condition (3) therefore allows the `"$(cat <<'X'` form only as the
-     value of `gh ... --body` or `git commit -m`; anywhere else it is a raw scan.
-   - **F17** `cat <<'EOF' | \` + newline + `bash` + body -> deny (condition 5 across a line continuation).
+     `--body` or `-m`) -> deny (conditions 1 and 4).
+   - **F17** `cat <<'EOF' | \` + newline + `bash` + body -> deny (condition 1 across a continuation).
+   - **F18a** `cat /dev/null # <<'EOF'` + newline + executed `pkill` + `-f n` + newline + `EOF` -> deny
+     (condition 1: `#` before `<<`). **F18b** `cat "x <<'EOF'"` + the same two lines -> deny (condition 1:
+     a quote before `<<`). **F18c/F18d/F18e** `cat <<E'OF'`, `cat <<"E"OF`, `cat <<'EOF'X` + a harmless
+     line + `EOF` + executed `pkill` + `-f n` + `E=1` -> deny (condition 1: whole quoted delimiter).
+     **F18f** `cat > f <<'EOF'` + `x` + `EOF` + executed `pkill` + `-f n` + `EOF` -> deny (condition 2: the
+     FIRST exact terminator ends the body).
+   - **F19a** `cat > s.sh <<'EOF'` + body + `EOF` + `chmod +x s.sh` + `./s.sh` -> deny (condition 3).
+     **F19b** `cat > .git/hooks/pre-commit <<'EOF'` + the spelling + `EOF` + `git commit -m x` -> deny
+     (condition 5). **F19c** `cat(){ sh; }; cat <<'EOF'` + the spelling + `EOF` -> deny (condition 4: `()`).
+     **F19d** `gh x --body-file - <<'EOF'` + the spelling -> deny (condition 1: gh subcommand pinned).
+     **F19e** `tee f $(sh) <<'EOF'` + the spelling -> deny (condition 4: `$` outside the accepted token).
+   - **F20** `git commit -m "$(cat <<'EOF'` + the spelling + `EOF` + `)"` -> allow (the value form).
    - Bump `MIN_ASSERTIONS=139` by the number of new assertions. D11 still passes (the reason's opening line
-     is unchanged).
+     is unchanged). Keep the `grep-q-pipe-guard` pin for this file at `= | 4`.
 2. Code, `.claude/hooks/pkill-self-match-guard.sh`:
    - Keep the raw trigger as the fast path. Only when it matches AND the command contains `<<` (bash
      regex test, not a glob) call a guard-local helper `_pk_heredoc_prose_only "$CMD"` that implements
-     D1 conditions (1)-(6) and returns 0 only when all hold. It sources `lib/incidents.sh` fail-soft
-     (reuse `readonly_arm`'s existing lazy-source line, do not write a second one) and calls
-     `strip_heredocs` for the residue; a missing lib, a non-zero helper rc, or a perl/grep failure
-     returns 1 (raw scan). If it returns 0, take the negative path (`readonly_arm`) exactly as an
-     unmatched command does.
-   - Condition (2) is checked on the RAW command, per opener line: after the quoted delimiter only
-     `[[:space:]]*`, redirections, `)` or `"` may follow. That alone closes shape A, because
-     `strip_heredocs` blanks the opener tail.
-   - Condition (3) reads the command word of the pipeline segment that owns each `<<`: `cat`, `tee`,
-     `git commit` with `-F-`/`-F -`, or `gh` with `--body-file -`/`-F -`/`--body "$(cat`. Anything else is
-     a raw scan. Do not edit `strip_heredocs` or `_incidents_heredoc_re` (shared with
-     `strip_command_bodies`, `guardrails.sh`, `readonly_arm`).
+     D1-amend conditions (1)-(5) and returns 0 only when all hold. If it returns 0, take the negative
+     path (`readonly_arm`) exactly as an unmatched command does; any non-zero rc, regex failure or
+     time-budget overrun is the raw-scan deny.
+   - The helper is self-contained: it parses openers and removes bodies with its own exact-terminator
+     matcher (condition 2). It does not call `strip_heredocs` and needs no lib, so the old lib-missing
+     fallback disappears (F8 now pins fail-closed on helper failure). Do not edit `strip_heredocs` or
+     `_incidents_heredoc_re`.
+   - Header: add the threat-model line (accidental self-kill by an agent, not an attacker; the accepted
+     shapes are a closed list; anything outside it is a deny, never a new parser rule) and the
+     pins-move-together list (`MIN_ASSERTIONS` moves; the `grep-q-pipe-guard` pin and D11 must not).
    - P2 is its own commit (D1), so a revert takes it out alone.
    - Append to the `-f` reason: `\n\nSearching for or writing this text, not running it? Break the token so it no longer matches (a bracket around the flag letter in a grep pattern), or put prose in a quoted heredoc or a \`--body-file\`.`
    - Header: replace "its behaviour and reason text are unchanged by #8330" and "byte-identical to its
@@ -408,11 +500,20 @@ Never put the flagged spelling in a Bash command while doing this phase: the gua
 ### Phase 4 — P5: the `shard_red` line says disarm first
 
 1. RED rows in `plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh`: update the `sr_bad=` shape regex
-   and the S1 literal row to the new tail (fixture PR `4387`); keep the name charset
+   and the S1 literal row to the new tail (fixture PR `4387`); replace the S-prose pin on the sentence
+   "On `[ship.phase7.shard_red]` run fix step 1 once per poll ... logs are data" with a pin on the new
+   pointer plus separate pins on "edit nothing" and "logs are data"; raise `MIN_VERDICTS=3603` by the
+   new verdict count; keep the name charset
    `[A-Za-z0-9 ._/(),-]{0,100}` and the per-row line counts. The census expectation `1 gh pr merge`
-   stays as it is and must stay green. D4b amendment (CTO): S1 also asserts, through the fixture's
-   recording gh stub, that a shard_red tick makes ZERO `pr merge` calls - the text census alone does not
-   prove the disarm text never runs.
+   stays as it is and must stay green. D4b amendment (CTO): S1 also asserts that a shard_red tick makes
+   ZERO `pr merge` calls - the text census alone does not prove the disarm text never runs. Deepen-plan
+   measured that the fixture has NO recording gh stub today: the `want_verbs` census is a static grep
+   of the fence, and the 15 scenario stubs are `case "$1 $2"` switches whose default arm prints
+   `UNEXPECTED gh call: $*` to stderr and returns 2 (only the `rs-calls`, `af-calls` and `vcalls` stubs
+   record). So S1's stub gains a recorder: its first statement appends `$*` to a per-row calls file
+   (`printf '%s\n' "$*" >> "$calls"`, no pipe), and the row asserts with a herestring that no recorded
+   line starts with `pr merge` AND that stderr has no `UNEXPECTED gh call`. Keep the file's
+   `grep-q-pipe-guard` pin at `= | 1`.
 2. Code, `plugins/soleur/skills/ship/SKILL.md` poll block, the `shard_red` emission becomes two lines (D4b):
 
    ```bash
@@ -440,7 +541,7 @@ Never put the flagged spelling in a Bash command while doing this phase: the gua
 2. Same file, the bullet "Persist every seat's first-panel report to a file":
    `/var/tmp/review-<pr>-<seat>.md` -> `<run-dir>/seats/<seat>-<sha7>.md`.
 3. `plugins/soleur/skills/review/SKILL.md`, the Sharp Edge "A long-running seat can return an EMPTY final
-   result": "a scratchpad file" -> "its seat file" (-4 bytes; R5, Ruled by CTO agent, 2026-12-09). The
+   result": "a scratchpad file" -> "its seat file" (-4 bytes; R5 part 2, Ruled by CTO agent, 2026-12-09). The
    path and the contract live only in `risk-tier-and-fix-rounds.md`; the skill body points, it does not
    repeat (the literal path would be about +60 bytes against 1 byte of headroom). Measure with `wc -c`.
 4. Seats see only their spawn prompt, and the review spawn text sits past the 20,000-character
@@ -451,38 +552,80 @@ Never put the flagged spelling in a Bash command while doing this phase: the gua
 
 ### Phase 6 — P7: postmerge runs the plan's agent-run post-merge steps
 
-`plugins/soleur/skills/postmerge/SKILL.md` (ceiling 48,000, now 41,260):
+Classification is CODE with a suite, execution is prose (D5-script, CTO-ruled at deepen-plan: a gate
+that decides whether a `terraform apply` line runs must be tested code; grep rows over prose prove the
+words exist, not that the logic refuses anything).
 
-1. New `## Phase 5.85: Plan agent-run post-merge steps`, before Phase 5.9, implementing D5 as amended:
-   - **Locate the plan** (CTO-ruled D5-lookup). First the plan files the merge itself ADDED or RENAMED:
-     `git diff --name-only --diff-filter=AR <merge-sha>^1 <merge-sha> -- knowledge-base/project/plans`
-     (ship archives the plan inside the PR, so the archived path appears here; a plan the PR merely
-     edited does not count). Only when that yields none, fall back to the
-     `branch:` key read inside the leading frontmatter block only (the frontmatter-bounded shape plan
-     Phase 0.7 uses) across `plans/*.md` and `plans/archive/*.md`. The 0/1/many rule applies to whichever
-     set is used: 0 -> `no plan found`; more than 1 -> run nothing and print the candidate paths. (Measured at plan review: 7 duplicate `branch:` values already
-     exist and about 1,056 of 2,974 archived plans have no `branch:` key, so the diff-first lookup is what
-     keeps a reused branch name from silently dropping the steps.)
-   - **Sections:** headings whose text contains both `post-merge` and `agent-run` (case-insensitive).
-   - **Steps:** each non-comment line of a ```bash fence in that section, backslash continuations joined,
-     each run as its own `bash -c` (no state between steps). Substitute `<N>` with the merged PR number;
-     any other `<...>` left -> `step=<n> skipped=unresolved-placeholder`.
-   - **Allowlist:** runnable only `bash <repo-relative path>` or a direct repo-relative script under
-     `plugins/`, `scripts/` or `.claude/`; read-only `gh` verbs (`view`, `list`, `checks`, `api` without
-     `-X`); read-only `git` verbs. Anything else -> `step=<n> skipped=not-allowlisted`.
-   - **Where:** always `git worktree add --detach <tmp> <merge-sha>`, run every step from `<tmp>`, and
-     remove it in a `trap` (also on failure). Steps must use absolute paths for anything that lives only
-     in the main checkout (a gitignored queue, for instance).
-   - **Report:** print `step=<n> rc=<rc>` or `step=<n> skipped=<why>` per step. A non-zero rc (a failure,
-     not a skip) goes into Phase 5.9's `blocking_failures` and makes `status` `fail`.
+1. RED suite `plugins/soleur/skills/postmerge/test/plan-agent-steps.test.sh` (auto-discovered by
+   `scripts/test-all.sh` via `plugins/soleur/skills/*/test/*.test.sh`), synthesized fixtures only
+   (`cq-test-fixtures-synthesized-only`): a scratch git repo with a merge commit that ADDS a
+   `plans/archive/<ts>-x-plan.md`, and fixture plans. Rows, each asserting the exact output line:
+   - **PS1** this plan's own post-merge block shape (10 lines, `<N>` and `<MAIN_ROOT>` placeholders) ->
+     10 `run` lines with both placeholders substituted, byte-identical otherwise.
+   - **PS2** lookup 0 (no added plan, no `branch:` match) -> `no plan found`; **PS3** lookup many (two
+     added plans) -> `many: <paths>` and no `run` line; **PS4** diff empty, one `branch:` match -> that
+     plan (fallback); **PS5** a plan the merge only EDITED does not count.
+   - **PS6** `gh workflow run x.yml` / `terraform apply` -> `skipped=not-allowlisted`.
+   - **PS7** `<SOME_VALUE>` -> `skipped=unresolved-placeholder`; **PS7b** `<MAIN_ROOT>` resolving outside
+     `[A-Za-z0-9_./-]+` -> skipped.
+   - **PS8** one row per refused metacharacter (`;`, `&`, `|`, `$`, backtick, `<`, `>`, `(`, `)`) ->
+     `skipped=metachar`.
+   - **PS9** a repo script without `# postmerge-safe` in its header at the merge tree ->
+     `skipped=not-marked`; **PS10** a symlinked script, a `..` path, a path not in `git ls-tree` ->
+     `skipped=not-in-tree`.
+   - **PS11** each refused flag (`--apply --yes -y --force --confirm --execute --prd`) ->
+     `skipped=refused-flag`.
+   - **PS12** `gh api repos/x/y` -> run; `gh api` with `-f`, `-F`, `--field`, `--raw-field`, `--input`,
+     `--method`, `-X`, or `graphql` -> `skipped=not-allowlisted`.
+   - **PS13** an unparseable plan (unterminated fence) or an internal error -> non-zero exit and no `run`
+     line (fail closed).
+   - **PS14** headings: `### Post-merge (agent-run, no operator step)` matched; `(automated)` and
+     `(operator)` sections ignored.
+   - **PS15** two matched agent-run sections in one plan; the second carries a `terraform apply` line ->
+     that line is `skipped=not-allowlisted` (every section is classified, not only the first).
+2. Code, `plugins/soleur/skills/postmerge/scripts/plan-agent-steps.sh --merge-sha <sha> --pr <N> --list`:
+   lookup and classification only, it EXECUTES NOTHING. Prints one line per step,
+   `step=<n> run <cmd>` or `step=<n> skipped=<why>`, or `no plan found` / `many: <paths>`.
+   - **Lookup (D5-lookup).** Added plan files in the merge diff first, read through the shared
+     `plugins/soleur/scripts/changed-paths.sh` (or the three-flag form `git diff --name-only -z
+     --no-renames --ignore-submodules=none --diff-filter=A <sha>^1 <sha> -- knowledge-base/project/plans`
+     with no `|| true`), so `changed-path-readers.test.sh`'s sentinel census stays green. With
+     `--no-renames` an archived plan shows as an ADD, which is the CTO's `AR` filter in that form.
+     Fallback: the `branch:` key inside the leading frontmatter block only. 0/1/many on whichever set
+     is used. (Measured at plan review: 7 duplicate `branch:` values and about 1,056 of 2,974 archived
+     plans without the key.)
+   - **Steps:** each non-comment line of a ```bash fence under a heading containing both `post-merge`
+     and `agent-run` (case-insensitive), backslash continuations joined.
+   - **Substitution, then checks, in this order:** replace `<N>` with `--pr` (digits only) and
+     `<MAIN_ROOT>` with the main checkout root (`git rev-parse --path-format=absolute --git-common-dir`,
+     parent dir; skip the step if it falls outside `[A-Za-z0-9_./-]+`); any other `<...>` ->
+     `unresolved-placeholder`; any of `; & | $` backtick `< > ( )` -> `metachar`; refused flags ->
+     `refused-flag`.
+   - **Allowlist (D5-R1 + D5-amend):** `bash <path>` or a direct call of a path under `plugins/`,
+     `scripts/` or `.claude/` that is a regular file in `git ls-tree <merge-sha>` (mode 100644/100755, no
+     symlink, no `..`) and whose header carries `# postmerge-safe`; read-only `gh` verbs (`view`, `list`,
+     `checks`, `api` with none of the write flags in PS12); read-only `git` verbs. Anything else ->
+     `not-allowlisted`.
+   - Fail closed: any internal error or unparseable plan exits non-zero.
+3. Code, `proposal-queue.sh`: add the `# postmerge-safe` header line (the only script marked in this PR).
+4. `plugins/soleur/skills/postmerge/SKILL.md` (ceiling 48,000, now 41,260): new
+   `## Phase 5.85: Plan agent-run post-merge steps`, before Phase 5.9, in short prose:
+   - Create `git worktree add --detach <tmp> <merge-sha>`, remove it in a `trap` (also on failure).
+   - Run `plan-agent-steps.sh --merge-sha <sha> --pr <N> --list` from `<tmp>`. A non-zero exit -> run
+     nothing and report `classifier-error` (a blocking failure).
+   - Execute each `run` line BYTE-IDENTICAL to the script's output, with no edits, from `<tmp>`, each as
+     its own `bash -c`; print `step=<n> rc=<rc>`; print each `skipped=` line as given. A non-zero rc (a
+     failure, not a skip) goes into Phase 5.9's `blocking_failures` and makes `status` `fail`.
    - **Deferral** only with a resume line naming a runnable full-tree location, verbatim: "create a
      detached worktree of origin/main and run from it; never extract single files, because scripts
      resolve sibling skills by relative path". Never rely on the PR worktree, which session-start cleanup
      reaps.
-   - **Scope note** (one sentence in the phase): 5.85 runs only plans written in this shape - a
-     `### Post-merge (agent-run, ...)` heading with one runnable command per fence line; other post-merge
-     sections are reported, not run.
-2. Phase 7 report: ONE summary line, `Plan agent-run post-merge steps: <ran=<k> failed=<f> skipped=<s> | none | no plan found>`.
+   - **Scope note** (one sentence): only plans with a `### Post-merge (agent-run, ...)` heading and one
+     runnable, self-contained command per fence line are run; scripts opt in with `# postmerge-safe`.
+5. Phase 7 report: ONE summary line, `Plan agent-run post-merge steps: <ran=<k> failed=<f> skipped=<s> | none | no plan found | classifier-error>`.
+6. Registrations: add the new suite to `scripts/lib/test-affected-paths.sh` (source paths
+   `plugins/soleur/skills/postmerge/scripts/plan-agent-steps.sh` and the suite) and a `floor` row in
+   `scripts/suite-durations.tsv`, mirroring the `session-retrospective-compound` rows.
 
 ### Phase 7 — P8: the learning
 
@@ -512,7 +655,9 @@ the learning; the byte-headroom pressure is already tracked by #12852.
   `.claude/hooks/grep-q-pipe-guard.test.sh`,
   `plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh`,
   `plugins/soleur/skills/session-retrospective-compound/test/retrospective-redact.test.sh`,
-  `plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh`.
+  `plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh`,
+  `plugins/soleur/skills/postmerge/test/plan-agent-steps.test.sh`,
+  `plugins/soleur/test/changed-path-readers.test.sh` (sentinel census over the new script's diff reader).
 - `python3 scripts/lint-skill-body-budget.py` (needs a fetched origin/main).
 - `python3 scripts/lint-guard-contract.py knowledge-base/project/plans/2026-12-09-fix-hooks-ship-review-r13707-retro-proposals-plan.md`.
 - The affected selection once (`bash plugins/soleur/scripts/affected-tests.sh`), never a full gate while
@@ -537,13 +682,18 @@ the learning; the byte-headroom pressure is already tracked by #12852.
 - `plugins/soleur/skills/review/SKILL.md` (P6)
 - `plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md` (P6)
 - `plugins/soleur/skills/postmerge/SKILL.md` (P7)
+- `scripts/lib/test-affected-paths.sh` (P7: register the new suite)
+- `scripts/suite-durations.tsv` (P7: `floor` row for the new suite)
 
 ## Files to Create
 
+- `plugins/soleur/skills/postmerge/scripts/plan-agent-steps.sh` (P7, D5-script)
+- `plugins/soleur/skills/postmerge/test/plan-agent-steps.test.sh` (P7, D5-script)
 - `knowledge-base/project/learnings/2026-12-09-after-compaction-only-the-first-20000-characters-of-a-skill-come-back.md` (P8)
 
-No new test file is created, so suite registration (test-affected-paths, suite durations, shard legs)
-does not change: every new row lands in an already-registered suite.
+One new suite (`plan-agent-steps.test.sh`) is created; it is auto-discovered by `scripts/test-all.sh`
+(`plugins/soleur/skills/*/test/*.test.sh`) and registered in `test-affected-paths.sh` and
+`suite-durations.tsv`. Every other new row lands in an already-registered suite.
 
 ## Open Code-Review Overlap
 
@@ -584,15 +734,18 @@ liveness_signal:
 
 error_reporting:
   destination: "in-session permissionDecisionReason (hooks); stderr + rc 1 (proposal-queue.sh); .claude/.rule-incidents.jsonl rows already emitted by the two merge gates (emit_incident deny)"
-  fail_loud: "BLOCKED: ... reason text; 'proposal-queue: redaction gate unavailable (rc=N): <cause>'; postmerge 'step=<n> rc=<rc>' lines and Phase 5.9 blocking_failures"
+  fail_loud: "BLOCKED: ... reason text; 'proposal-queue: redaction gate unavailable (rc=2): <line>' / 'redaction gate unavailable (rc=N)' / 'rejected content (rc=1)'; postmerge 'step=<n> rc=<rc>' lines and Phase 5.9 blocking_failures"
 
 failure_modes:
-  - mode: "pkill guard lib missing (incidents.sh absent) so heredoc stripping cannot run"
-    detection: "fail-soft to the raw scan: the command is denied exactly as before (suite row F8)"
+  - mode: "pkill guard heredoc helper errors, its regex engine is missing, or it overruns its time budget"
+    detection: "fail closed to the raw scan: the command is denied exactly as before (suite row F8)"
     alert_route: "in-session deny reason"
   - mode: "redaction engine missing (partial tree)"
     detection: "stderr names redact-engine.py, the path tried and SOLEUR_REDACT_ENGINE_PATH (GQ1)"
     alert_route: "in-session stderr, rc 1"
+  - mode: "plan-agent-steps.sh errors or cannot parse the plan"
+    detection: "non-zero exit; Phase 5.85 runs nothing and reports classifier-error as a blocking failure (PS13)"
+    alert_route: "postmerge Phase 7 report and the Phase 5.9 artifact"
   - mode: "a plan agent-run post-merge step fails"
     detection: "postmerge prints step=<n> rc=<rc> and records it in the Phase 5.9 artifact blocking_failures"
     alert_route: "postmerge Phase 7 report and the verification artifact"
@@ -604,9 +757,11 @@ logs:
 discoverability_test:
   # The flag letter is supplied by printf's %s so the probe's own command text does not trip the guard
   # when an agent runs it through the Bash tool (a JSON f escape does not survive: the tool-call
-  # layer decodes it first, measured 2026-12-09). Verified today: the hook prints a deny envelope.
+  # layer decodes it first, measured 2026-12-09). Verified today: the hook prints a deny envelope whose
+  # reason does NOT yet contain "bracket" (measured on origin/main); after P2 it does. The expected
+  # value is one whitespace-free literal so Check 10's tokenizer (any-token substring match) can match it.
   command: "printf '{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"pgrep -%sa x\"}}' f | bash .claude/hooks/pkill-self-match-guard.sh"
-  expected_output: "a bracket around the flag letter"
+  expected_output: "bracket"
 ```
 
 ## Guard Contract
@@ -614,36 +769,42 @@ discoverability_test:
 ### Guard 1 — pkill `-f` arm: a non-executed heredoc body does not trigger, an executed one does
 
 **Property.** The `-f` arm denies every command in which a `pkill`/`pgrep` with `-f` can execute, and
-stops denying only commands whose sole occurrences of the spelling sit inside quoted-delimiter heredoc
-bodies owned by a non-executing sink (`cat`, `tee`, `git commit -F-`, `gh --body-file -`), with no
-executable opener tail, no launcher in the residue and no pipe out of the sink. Any helper failure is a
-deny.
+stops denying only commands in the CLOSED shape list of D1-amend: every `<<` opener a whole quoted
+delimiter owned by a sink (`cat`, `tee`, `git commit`, `gh (pr|issue) (create|comment|edit)`) with
+nothing after it but redirections, bodies ending at the first exact terminator, only allowed command
+words in the residue, no `>(`/`<(`/backtick/`()`/`function`/`alias`/stray `$`, and safe redirect
+targets. Any helper failure is a deny.
 
 **Assembly.** One chokepoint: the `-f` trigger test in `.claude/hooks/pkill-self-match-guard.sh` (the
 `grep -qE "\b(pkill|pgrep)\b[^|;&]*[[:space:]]-[a-zA-Z]*f"` line). The raw `$CMD` decides unless the
-guard-local helper `_pk_heredoc_prose_only` returns 0; that helper is the only switch, and it reads
-`strip_heredocs "$CMD"` from `.claude/hooks/lib/incidents.sh` (shared `_incidents_heredoc_re`, unchanged)
-for its residue checks (4) and (6), and the raw command for (1), (2), (3) and (5). Any other place that
-tests the spelling (the reason's `TOOL_USED` extraction) reads the raw command and does not decide.
+self-contained guard-local helper `_pk_heredoc_prose_only` returns 0; that helper is the only switch. It
+walks EVERY `<<` occurrence in the raw command (condition 1 per opener), removes bodies with its own
+first-exact-terminator matcher (condition 2), and judges the residue (3) and the raw command (4, 5).
+It does not use the shared `strip_heredocs`. Any other place that tests the spelling (the reason's
+`TOOL_USED` extraction) reads the raw command and does not decide. Equivalent mutants, stated so no one
+hunts a killing row: "helper-0 exits 0 instead of calling `readonly_arm`" (no allowed residue word can
+form a read-only `ps` stage, so arm 2 never fires either way).
 
 **Mutation matrix:**
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Drop condition (4), the residue launcher check (always strip when the sink checks pass) | RED: F11, F13 allow |
-| 2 | Run the trigger over `strip_command_bodies` (quotes blanked) instead of `strip_heredocs` | RED: F3 allows |
-| 3 | Dispatch: the helper-0 branch exits 0 (allow) instead of taking the negative path, so arm 2 never runs for a stripped command | RED: F15 allows |
-| 4 | Second member: the helper checks only the FIRST heredoc / opener line | RED: F6 allows |
-| 5 | Lib-missing branch returns 0 (fail open) instead of 1 | RED: F8 allows |
-| 6 | Reason paragraph dropped | RED: F3 reason assertion |
-| 7 | Drop condition (2), the raw opener-tail check | RED: F9a, F9b, F9c allow |
-| 8 | Drop condition (1), accept unquoted delimiters | RED: F10 allows |
-| 9 | Condition (3) widened to any command word | RED: F12a, F12b, F12c allow |
-| 10 | Condition (5) dropped (sink piped anywhere) | RED: F5 allows |
+| 1 | Condition (1) accepts a `<<` after `#` or inside quotes (prefix class `.*` instead of `[^#'"]*`) | RED: F18a, F18b allow |
+| 2 | Condition (1) accepts a partly quoted delimiter (`(\w+)` not bound to both quotes) | RED: F18c, F18d, F18e allow |
+| 3 | Second member: condition (1) checked only on the FIRST opener | RED: F6b allows |
+| 4 | Condition (2): a body ends at the LAST exact terminator, not the first | RED: F18f allows |
+| 5 | Drop condition (3), the residue command-word allowlist | RED: F11, F19a allow |
+| 6 | Drop condition (4), the metacharacter refusal | RED: F19c, F19e allow |
+| 7 | Drop condition (5), the redirect-target check | RED: F19b allows |
+| 8 | Condition (1) SINK for `gh` widened to any subcommand | RED: F19d allows |
+| 9 | Helper error or time-budget overrun returns 0 (fail open) | RED: F8 allows |
+| 10 | Run the trigger over `strip_command_bodies` (quotes blanked) for non-heredoc commands | RED: F3 allows |
+| 11 | Reason paragraph dropped | RED: F3 reason assertion |
 
-Harness rows: (H1) delete the F4 `run_case` line — `MIN_ASSERTIONS` floor goes RED; (H2) must-PASS
-inputs that are not canonical fixtures: `git commit -F- <<'EOF'` (F2) and `gh ... --body-file -` (F14),
-allowed only because of the change.
+Harness rows: (H1) delete the F4 `run_case` line — `MIN_ASSERTIONS` (set to the exact new total) goes
+RED; (H2) must-PASS inputs that are not canonical fixtures: `git commit -F- <<'EOF'` (F2),
+`gh pr comment 1 --body-file -` (F14) and the `git commit -m "$(cat <<'EOF'` value form (F20), allowed
+only because of the change.
 
 **Anchor.** The `MIN_ASSERTIONS` floor and the `grep-q-pipe-guard.test.sh` file-exact pin (`= | 4`) are
 stored values in the same diff; the row set is reviewed in the PR, and `grep-q-pipe-guard` is a separate
@@ -689,11 +850,43 @@ or the default `retrospective-redact.sh` names.
 | 1 | Forward stderr on rc 1 too | RED: GQ2 (child line present) |
 | 2 | Forward stderr on any non-zero rc (not only 2) | RED: GQ3 (canary present after `(rc=127)`) |
 | 3 | Dispatch: the rc=0-and-no-output arm falls through to reading a missing file (crash) or exits 0 | RED: GQ5 |
-| 4 | Drop the 300-character cut or the CTRL_RE pass | RED: GQ4 |
+| 4 | Drop the 300-character cut, the CTRL_RE pass, or the C1/bidi widening | RED: GQ4 |
 | 5 | Second member: the `apply` caller path (`scrub_text`) bypasses `scrub_file` | RED: GQ1 (apply arm) |
+| 6 | Forward the FIRST stderr line, or the last line even when empty | RED: GQ4 (canary or empty tail) |
+| 7 | Decode stderr strictly (`text=True` without `errors="replace"`) | RED: GQ6 (traceback, no fixed string) |
 
 Harness rows: (H1) GQ1 must assert the proposal file is byte-identical, not only rc (a write-then-fail
 mutant passes an rc-only check); (H2) must-PASS: AP1 (clean rationale) still applies with rc 0.
+
+### Guard 4 — postmerge runs only classifier-approved, opt-in plan steps
+
+**Property.** Phase 5.85 executes a plan line only when `plan-agent-steps.sh --list` printed it as
+`run`, byte-identical; the classifier prints `run` only for a line that, after `<N>`/`<MAIN_ROOT>`
+substitution, carries no other placeholder, no metacharacter and no refused flag, and is either a
+read-only `gh`/`git` verb or a call of a regular, in-tree script whose header carries `# postmerge-safe`;
+any classifier error runs nothing.
+
+**Assembly.** One chokepoint: the per-line classification function in
+`plugins/soleur/skills/postmerge/scripts/plan-agent-steps.sh`, fed by exactly one walk (every
+non-comment line of every ```bash fence under every heading carrying both `post-merge` and
+`agent-run` in the ONE plan the lookup selected). The ordered checks are substitution -> placeholder ->
+metacharacter -> flag -> allowlist (gh/git verb table, or script path + `git ls-tree` mode + marker).
+Execution is outside it: the SKILL.md prose only executes `run` lines.
+
+**Mutation matrix:**
+
+| # | Mutation | Expected |
+|---|---|---|
+| 1 | Metacharacter check runs BEFORE placeholder substitution (or is dropped) | RED: PS8 (`; terraform apply` prints `run`) |
+| 2 | Marker check dropped (any in-tree script runs) | RED: PS9 |
+| 3 | `gh api` accepted with `-f`/`--input`/`graphql` | RED: PS12 |
+| 4 | Second member: only the FIRST matched heading's fence is classified, later steps printed as `run` unchecked | RED: PS15 |
+| 5 | Lookup by `branch:` first instead of the merge diff | RED: PS3/PS5 |
+| 6 | Internal error exits 0 with partial output | RED: PS13 |
+| 7 | Symlinked or `..` script accepted | RED: PS10 |
+
+Harness rows: (H1) PS1 must assert all 10 lines byte-identical after substitution, not only a count;
+(H2) must-PASS: this plan's own block (PS1) classifies as 10 `run` lines.
 
 ## Scope Check
 
@@ -721,19 +914,23 @@ mutant passes an rc-only check); (H2) must-PASS: AP1 (clean rationale) still app
 | Phase 5 / review SKILL.md + risk-tier-and-fix-rounds.md | asks 1-2 (r13707-seat-report-size-cap) | asked |
 | Phase 5 step 2 / `/var/tmp` bullet rewrite | — | inferred — justification: one findings-file convention; leaving the old path would give seats two contradictory destinations (D3) |
 | Phase 6 / postmerge SKILL.md (Phase 5.85: run each step in a detached worktree of the merge commit, rc per step, deferral resume line) | asks 1-2 (r13707-postmerge-runs-plan-agent-steps-before-handoff) | asked |
-| Phase 6 / plan lookup, step allowlist, placeholder skip, `blocking_failures` wiring | — | inferred — justification: the proposal says "run each step ... Report each step's rc"; running arbitrary plan lines unattended needs a lookup and a bounded runnable set (D5, CTO-ruled R1-R3) |
+| Phase 6 / `plan-agent-steps.sh` + its suite, plan lookup, step allowlist, placeholders, `# postmerge-safe` marker, metachar/flag refusals, `blocking_failures` wiring, suite registrations | — | inferred — justification: the proposal says "run each step ... Report each step's rc"; running arbitrary plan lines unattended needs a lookup and a bounded runnable set (D5, CTO-ruled R1-R3) |
 | Phase 5 step 4 / follow-up issue for an enforced seat contract; Phase 7 / follow-up issue for `13751-06` | — | inferred — justification: wg-when-deferring-a-capability-create-a (plan-review CTO devex F3/F4) |
 | Phase 7 / new learning | asks 1-2 (r13707-learning-skill-tail-lost-after-compaction) | asked |
 | Post-merge (agent-run) section | ask 3 | asked |
 
 ### Split Assessment
 
-- Subsystems touched: 3 — `.claude`, `plugins/soleur`, `knowledge-base`
-- Planned files: 18 code/skill/learning files + 4 pipeline files (this plan,
-  `specs/feat-one-shot-r13707-retro-proposals/{decision-challenges,session-state,tasks}.md`) = 22 |
-  Estimated changed lines: ~550
+- Subsystems touched: 4 — `.claude`, `plugins/soleur`, `knowledge-base`, `scripts` (two registration lines only)
+- Planned files: 22 code/skill/learning/registration files (17 edits + the 2 registrations + 3
+  creates) + 4 pipeline files (this plan,
+  `specs/feat-one-shot-r13707-retro-proposals/{decision-challenges,session-state,tasks}.md`) = 26 |
+  Estimated changed lines: ~750
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
-- Recommendation: single PR (also the operator's explicit instruction, ask 1)
+- Recommendation: single PR. The subsystem-root threshold (>= 4) is reached only through two
+  registration lines in `scripts/`, and the operator's explicit instruction is ONE PR (ask 1); the
+  postmerge classifier is the one piece that could split out, but P7 is one of the eight approved
+  proposals and its tested classifier is what makes it safe.
 
 ## Acceptance Criteria
 
@@ -743,31 +940,36 @@ mutant passes an rc-only check); (H2) must-PASS: AP1 (clean rationale) still app
   `bash .claude/hooks/ship-unpushed-commits-gate.test.sh` exit 0 with the new rows: a dirty / unpushed
   tree plus `gh pr merge 7 --disable-auto 2>&1 | grep -v x` is denied and the reason contains the FULL
   hint sentence (both suites assert the whole sentence, per D7, not only `as a command of its own`);
-  `gh pr merge 7 --squash` is denied and the reason does not contain it; `gh pr merge $PR --disable-auto`
+  `gh pr merge 7 --squash --auto` is denied and the reason does not contain it; `gh pr merge $PR --disable-auto`
   is denied and the reason contains it (row c'); the bare disarm stays allowed (T-D1, T16 unchanged and
-  green).
+  green). `EXPECTED_CASES` moves 83 -> 84 and 49 -> 50 (one new case function each, rows (a), (b), (c')
+  as loop iterations inside it).
 - [ ] AC2 (P1) `grep -c 'as a command of its own' .claude/hooks/lib/incidents.sh` prints `1`, and neither
   hook file carries its own copy of the sentence.
-- [ ] AC3 (P2) `bash .claude/hooks/pkill-self-match-guard.test.sh` exits 0 with F1-F17: sink heredoc
-  bodies allowed (F1, F2, F14); executed heredocs denied (F4, F5, F12a-e, F13, F16, F17); a quoted
-  search literal denied with the bracket hint (F3); the bracket form allowed (F7); a trailing executed
-  line after a compliant heredoc denied (F6); the lib-missing fallback denies (F8); opener-tail (F9a-c),
-  unquoted-delimiter (F10) and write-then-run (F11) shapes denied; a stripped command still reaches the
-  read-only arm (F15). D11 still green. P2 is a commit of its own (`git log --format=%s origin/main..HEAD`
+- [ ] AC3 (P2) `bash .claude/hooks/pkill-self-match-guard.test.sh` exits 0 with F1-F20: sink heredoc
+  bodies allowed (F1, F2, F14, F20); executed or non-sink heredocs denied (F4, F5, F6, F6b, F9a-c, F10,
+  F11, F12a-f, F13, F16, F17); every D1-amend hole denied (F18a-f, F19a-e); a quoted search literal
+  denied with the bracket hint (F3); the bracket form allowed (F7); helper failure denies (F8).
+  `MIN_ASSERTIONS` equals the exact new verdict total. D11 still green. P2 is a commit of its own (`git log --format=%s origin/main..HEAD`
   shows one commit touching only the guard and its suite).
 - [ ] AC4 (P2) `bash .claude/hooks/grep-q-pipe-guard.test.sh` exits 0 with its pkill-suite pin unchanged
   (`= | 4`).
 - [ ] AC5 (P3/P4) `bash plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh`
   exits 0 with AP1b and GQ1-GQ5, and each of AP1b, GQ1, GQ3, GQ4, GQ5 was observed RED on origin/main
   before the code change (record the RED run's rc in the commit body). GQ2 passes on both (a
-  regression pin). GQ3 asserts the rc=127 message is exactly the fixed string (nothing forwarded).
+  regression pin). GQ1, GQ3 and GQ5 assert rc == 1 (not only non-zero); GQ1 also asserts the
+  missing engine path appears; GQ3 asserts the rc=127 message is exactly the fixed string (nothing
+  forwarded); GQ4 asserts the EXACT forwarded line (see Phase 1).
 - [ ] AC6 (P3/P4) `bash plugins/soleur/skills/session-retrospective-compound/test/retrospective-redact.test.sh`
   exits 0 with the missing-engine row asserting the resolved path and `SOLEUR_REDACT_ENGINE_PATH`.
 - [ ] AC7 (P5) `bash plugins/soleur/test/ship-phase-7-poll-fixtures.test.sh` exits 0: S1 prints
   `... poll continues. If this red is PR-introduced ... run 'gh pr merge 4387 --disable-auto' as its own command (ship 4a). ...`
   on the first `shard_red` line for both blocks, the shape regex keeps the name charset and 100-char
-  bound, the gh census still reads `1 gh pr merge`, and the recording gh stub logs zero `pr merge` calls
-  for a shard_red tick.
+  bound, the gh census still reads `1 gh pr merge`, and S1's newly added call recorder logs zero
+  `pr merge` calls for a shard_red tick (and no `UNEXPECTED gh call` on stderr) while logging at least
+  one `pr checks` call for the same tick (positive control); `MIN_VERDICTS` moves up by the new verdict
+  count; the S-prose pin on the rewritten "On `[ship.phase7.shard_red]` run fix step 1" sentence is
+  replaced by pins on the new pointer plus separate pins on "edit nothing" and "logs are data".
 - [ ] AC8 (P5) `grep -c "ts=\"\$(date +%H:%M:%S)\"" plugins/soleur/skills/ship/SKILL.md plugins/soleur/skills/merge-pr/SKILL.md`
   prints 1 for each file, and no backtick appears inside the `shard_red` echo string.
 - [ ] AC9 (P5/P6/P7) `python3 scripts/lint-skill-body-budget.py` exits 0: ship <= 273,955,
@@ -781,15 +983,19 @@ mutant passes an rc-only check); (H2) must-PASS: AP1 (clean rationale) still app
 - [ ] AC11 (P7) `grep -c '## Phase 5.85: Plan agent-run post-merge steps' plugins/soleur/skills/postmerge/SKILL.md`
   prints 1, it sits above `## Phase 5.9`, and
   `grep -c 'never extract single files, because scripts resolve sibling skills by relative path' plugins/soleur/skills/postmerge/SKILL.md`
-  prints 1; the phase names the allowlist, `skipped=not-allowlisted`, `skipped=unresolved-placeholder`,
-  `git worktree add --detach` and the diff-first plan lookup; the Phase 7 report block carries
-  `Plan agent-run post-merge steps:`.
+  prints 1; the phase names `plan-agent-steps.sh`, `classifier-error`, "byte-identical" and
+  `git worktree add --detach`; the Phase 7 report block carries `Plan agent-run post-merge steps:`.
+- [ ] AC11b (P7) `bash plugins/soleur/skills/postmerge/test/plan-agent-steps.test.sh` exits 0 with
+  PS1-PS14, each observed RED before the script existed; `grep -c '^# postmerge-safe'
+  plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh` prints 1;
+  `bash plugins/soleur/test/changed-path-readers.test.sh` exits 0 (the new diff reader is converted or
+  carries a reasoned exemption row).
 - [ ] AC12 (P8) The learning file exists at the proposal's `target_file` path with
   `category: workflow-patterns`, the four measured sizes, the three numbered rules, the proposal's
   transcript line citations, the "records, does not fix" sentence and a link to the `13751-06` tracking
   issue filed in the work phase.
 - [ ] AC13 `python3 scripts/lint-guard-contract.py knowledge-base/project/plans/2026-12-09-fix-hooks-ship-review-r13707-retro-proposals-plan.md`
-  exits 0 and reports 3 entries.
+  exits 0 and reports 4 entries.
 - [ ] AC14 `bash .claude/hooks/incidents.test.sh` exits 0.
 
 ### Post-merge (agent)
@@ -811,29 +1017,34 @@ detached worktree of the merge commit (`git worktree add --detach <tmp> <merge-s
   by hand (a second `apply` on an `applied` id exits non-zero by design). Otherwise run each line by hand,
   once.
 - **`<N>`** is the merged PR number (expected 13813; take it from `gh pr view 13813 --json number`).
-  Phase 5.85 substitutes it; a manual run must substitute it too - left literal, bash reads `<N` as a
-  redirect from a file named `N`.
-- Every line is self-contained (5.85 runs each line as its own `bash -c`; nothing carries between lines)
-  and passes the absolute `--queue-dir`, because the queue is gitignored and exists only in the main
-  checkout, not in the detached worktree.
+  **`<MAIN_ROOT>`** is the main checkout root (here `/data/git-repositories/jikig-ai/soleur`, so the
+  queue path equals the brief's literal `--queue-dir`). `plan-agent-steps.sh` substitutes both; a
+  manual run must substitute both too - left literal, bash reads `<N` as a redirect from a file named
+  `N`.
+- Every line is self-contained (5.85 runs each line as its own `bash -c`; nothing carries between
+  lines), carries no `; & | $` backtick `< > ( )` after substitution (the rationales use commas, not
+  parentheses or semicolons), and reaches the queue through `<MAIN_ROOT>`, because the queue is
+  gitignored and exists only in the main checkout, not in the detached worktree. `proposal-queue.sh`
+  carries `# postmerge-safe` (Phase 6 step 3), so the classifier marks every line `run`.
 
 ```bash
-bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh list --status approved --queue-dir /data/git-repositories/jikig-ai/soleur/.soleur/retrospective-proposals
-bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-merge-gate-refusal-names-bare-disarm --pr <N> --rationale "Merge-gate denies now name the bare disarm form (PR <N>)" --queue-dir /data/git-repositories/jikig-ai/soleur/.soleur/retrospective-proposals
-bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-pgrep-f-arm-search-literal-hint --pr <N> --rationale "pkill -f arm skips sink-owned heredoc bodies and gives the bracket hint (PR <N>)" --queue-dir /data/git-repositories/jikig-ai/soleur/.soleur/retrospective-proposals
-bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-redaction-gate-names-cause-and-apply-prints --pr <N> --rationale "Redaction gate failures name their cause; apply prints its result line (PR <N>)" --queue-dir /data/git-repositories/jikig-ai/soleur/.soleur/retrospective-proposals
-bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-test-queue-gate-cause-and-apply-stdout --pr <N> --rationale "AP1b and GQ1-GQ5 pin the gate cause and apply stdout (PR <N>)" --queue-dir /data/git-repositories/jikig-ai/soleur/.soleur/retrospective-proposals
-bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-shard-red-line-names-disarm-first --pr <N> --rationale "Phase 7 shard_red line tells the agent to disarm before any edit (PR <N>)" --queue-dir /data/git-repositories/jikig-ai/soleur/.soleur/retrospective-proposals
-bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-seat-report-size-cap --pr <N> --rationale "Seat replies capped at 1,500 chars with findings in the run-dir seat file (PR <N>)" --queue-dir /data/git-repositories/jikig-ai/soleur/.soleur/retrospective-proposals
-bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-postmerge-runs-plan-agent-steps-before-handoff --pr <N> --rationale "postmerge Phase 5.85 runs a plan's agent-run post-merge steps (PR <N>)" --queue-dir /data/git-repositories/jikig-ai/soleur/.soleur/retrospective-proposals
-bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-learning-skill-tail-lost-after-compaction --pr <N> --rationale "Learning on the 20,000-char skill re-injection cutoff added (PR <N>)" --queue-dir /data/git-repositories/jikig-ai/soleur/.soleur/retrospective-proposals
-bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh list --status applied --queue-dir /data/git-repositories/jikig-ai/soleur/.soleur/retrospective-proposals
+bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh list --status approved --queue-dir <MAIN_ROOT>/.soleur/retrospective-proposals
+bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-merge-gate-refusal-names-bare-disarm --pr <N> --rationale "Merge-gate denies now name the bare disarm form, PR <N>" --queue-dir <MAIN_ROOT>/.soleur/retrospective-proposals
+bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-pgrep-f-arm-search-literal-hint --pr <N> --rationale "pkill/pgrep arm skips sink-owned heredoc bodies and gives the bracket hint, PR <N>" --queue-dir <MAIN_ROOT>/.soleur/retrospective-proposals
+bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-redaction-gate-names-cause-and-apply-prints --pr <N> --rationale "Redaction gate failures name their cause and apply prints its result line, PR <N>" --queue-dir <MAIN_ROOT>/.soleur/retrospective-proposals
+bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-test-queue-gate-cause-and-apply-stdout --pr <N> --rationale "AP1b and GQ1-GQ5 pin the gate cause and apply stdout, PR <N>" --queue-dir <MAIN_ROOT>/.soleur/retrospective-proposals
+bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-shard-red-line-names-disarm-first --pr <N> --rationale "Phase 7 shard_red line tells the agent to disarm before any edit, PR <N>" --queue-dir <MAIN_ROOT>/.soleur/retrospective-proposals
+bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-seat-report-size-cap --pr <N> --rationale "Seat replies capped at 1,500 chars with findings in the run-dir seat file, PR <N>" --queue-dir <MAIN_ROOT>/.soleur/retrospective-proposals
+bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-postmerge-runs-plan-agent-steps-before-handoff --pr <N> --rationale "postmerge Phase 5.85 runs the agent-run post-merge steps of a plan, PR <N>" --queue-dir <MAIN_ROOT>/.soleur/retrospective-proposals
+bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-learning-skill-tail-lost-after-compaction --pr <N> --rationale "Learning on the 20,000-char skill re-injection cutoff added, PR <N>" --queue-dir <MAIN_ROOT>/.soleur/retrospective-proposals
+bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh list --status applied --queue-dir <MAIN_ROOT>/.soleur/retrospective-proposals
 ```
 
 Each `apply` must print `applied <id> pr=<N>` and exit 0; the final `list` must show all eight
 `r13707-` ids. Any id not in `approved` before its `apply` is named in the session summary and not decided
 by the agent. These are local writes to the gitignored queue in the main checkout (allowlisted by D5: a
-repo script under `plugins/`); no production write, dispatch or credential is involved.
+`# postmerge-safe` repo script under `plugins/`); no production write, dispatch or credential is
+involved.
 
 ## Domain Review
 
@@ -842,7 +1053,7 @@ repo script under `plugins/`); no production write, dispatch or credential is in
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** The CTO agent ruled all six technical forks (D1-D6) and named five risks, each now
+**Assessment:** The CTO agent ruled all technical forks (D1-D7, D3a, D4b, D5-R1..R3, D5-lookup) and named five risks, each now
 carried in the plan: unescaped backticks running the disarm (D4b), the pkill reason pin (Phase 3 header
 edit; D11 unaffected), the shared `default` run-dir (D3 accepted gap), the #13709 overlap (rebase note,
 re-run budget and poll fixtures after rebase), and the plan lookup cardinality (D5: 0 -> report, >1 -> run
@@ -852,7 +1063,7 @@ nothing).
 sharp-edges pass reviewed the plan. Applied: D1 revised to a sink allowlist after three false allows were
 measured (CTO re-ruling); D2 reduced to rc-2-only forwarding (R4); D5 amended with a step allowlist,
 detached merge-commit worktree, placeholder skip and single report line (R1-R3), plus the diff-first
-plan lookup (Kieran); the review/SKILL.md pointer shrunk to `its seat file` (R5); the post-merge block
+plan lookup (Kieran); the review/SKILL.md pointer shrunk to `its seat file` (R5 part 2); the post-merge block
 made self-contained and run-once; new pkill rows F9-F17; follow-up issues for the unenforced seat cap and
 `13751-06`. Kept against reviewers (User-Challenges, recorded in decision-challenges.md): the proposal's
 verbatim merge-queue sentence in the echo, the verbatim P1 hint sentence, the `redaction gate
@@ -876,18 +1087,22 @@ tooling and skill prose.
 | T9 | `apply` with the engine path missing | rc 1, stderr names `redact-engine.py` and the path; file unchanged |
 | T10 | content rejection | `rejected content (rc=1)`, no child line |
 | T11 | Phase 7 poll, non-required red | first `shard_red` line carries the disarm command for PR 4387; no gh merge call made by the poll |
-| T12 | postmerge on this PR, whose plan has `### Post-merge (agent-run, no operator step)` (the fixture is this plan's own block) | Phase 5.85 runs from a detached worktree of the merge commit, finds the main-checkout queue through the absolute `--queue-dir`, prints `step=<n> rc=0` for all 10 lines and `ran=10 failed=0 skipped=0` in the Phase 7 report |
-| T13 | a plan step `gh workflow run x.yml` or `terraform apply` | `step=<n> skipped=not-allowlisted`, not in `blocking_failures` |
-| T14 | a plan step carrying `<SOME_VALUE>` | `step=<n> skipped=unresolved-placeholder` |
+| T12 | postmerge on this PR, whose plan has `### Post-merge (agent-run, no operator step)` (the fixture is this plan's own block; unit-pinned by PS1) | Phase 5.85 runs from a detached worktree of the merge commit, `plan-agent-steps.sh --list` prints 10 `run` lines, the run finds the main-checkout queue through `<MAIN_ROOT>`, prints `step=<n> rc=0` for all 10 lines and `ran=10 failed=0 skipped=0` in the Phase 7 report |
+| T13 | a plan step `gh workflow run x.yml` or `terraform apply` | `step=<n> skipped=not-allowlisted`, not in `blocking_failures` (PS6) |
+| T14 | a plan step carrying `<SOME_VALUE>` | `step=<n> skipped=unresolved-placeholder` (PS7) |
+| T16 | a plan step `bash scripts/x.sh; terraform apply` | `skipped=metachar` (PS8) |
+| T17 | a plan step calling an unmarked repo script | `skipped=not-marked` (PS9) |
 | T15 | `cat > f <<'EOF'; ` + an executed `pkill` + `-f` (opener tail) | deny |
 
 ## Sharp Edges
 
 - A plan whose `## User-Brand Impact` section is empty, contains only placeholder text, or omits the
   threshold will fail `deepen-plan` Phase 4.6. Fill it before requesting deepen-plan or `soleur:work`.
-- **The pkill guard reads Bash command text, heredoc bodies included, until Phase 3 lands.** Every test
-  fixture and doc line naming the `-f` spelling must be written with the Write/Edit tools; a `cat <<EOF`
-  or a grep for it is denied (reproduced during this planning run).
+- **The pkill guard reads Bash command text, heredoc bodies included, until Phase 3 lands - and still
+  reads every non-heredoc argument after it.** Every test fixture and doc line naming the `-f` spelling
+  must be written with the Write/Edit tools; a `cat <<EOF` or a grep for it is denied (reproduced twice
+  during this planning run, once by a planner grep pattern). A post-merge `--rationale "..."` naming the
+  spelling would also be denied, so the rationale says `pkill/pgrep arm`.
 - **Two byte ceilings with almost no headroom.** review/SKILL.md has 1 byte and ship/SKILL.md 87 bytes;
   `scripts/lint-skill-body-budget.py` reads the ceiling from the merge base, so editing
   `skill-body-budget.json` in this PR fails. Measure `wc -c` after every edit to those two files, and do
