@@ -29,7 +29,7 @@
 # The sweeps are a parser of the workflow YAML (python3 -I, PyYAML's safe loader, the C one when built) plus a bash-aware line scanner over each
 # run: body (line continuations joined, comments and heredoc bodies dropped, cd/-chdir/working-directory/env
 # resolved). It reads what the runner would run in the literal spellings it knows; it proves no absence. Its contract,
-# its five rulings and its residuals R1/R2 are stated in the sweep's own header below.
+# its six rulings and its residuals R1/R2 are stated in the sweep's own header below.
 #
 # Run:  bash tests/scripts/test-jump-holder-gate.sh
 #       bash tests/scripts/test-jump-holder-gate.sh --list-apply-sites   # the R4 apply-site enumeration, then exit
@@ -89,7 +89,25 @@ import glob, os, posixpath, re, shlex, sys
 import yaml
 
 ROOT_DIR = "apps/web-platform/infra"
+# Ruling 4's allowlist (fix round 5): the committed terraform roots OTHER than this one. Derived once from the tree as
+# every directory holding a tracked *.tf that declares a backend in its terraform {} block, minus ROOT_DIR:
+#   git ls-files '*.tf' | xargs grep -lE '^\s*backend\s+"' | xargs -n1 dirname | sort -u
+# (a module directory such as apps/web-platform/infra/modules/git-data-userdata declares no backend, so it is not a
+# root). Row R4-roots-drift recomputes the list from the tree on every run and fails when it drifts.
+OTHER_ROOTS = frozenset([
+    "apps/cla-evidence/infra",
+    "apps/keyward/infra",
+    "apps/web-platform/infra/git-data-root-key",
+    "apps/web-platform/infra/inngest-provision-rehearsal",
+    "apps/web-platform/infra/lb-staging",
+    "apps/web-platform/infra/rung2-rehearsal",
+    "apps/web-platform/infra/sentry",
+    "infra/github",
+    "infra/rundevoo-run",
+])
 mode, wfdir = sys.argv[1], sys.argv[2]
+if mode == "roots":
+    print("\n".join(sorted(OTHER_ROOTS))); sys.exit(0)
 MARK = re.compile(r"""-replace=['"]?(hcloud_server\.bastion|tls_private_key\.bastion_host_ssh)\b"""
                   r"""|(^|[\s;&|(])(source|\.)\s+\S*bastion-host-replace-gate\.sh""", re.M)
 HEREDOC = re.compile(r"""(?<!<)<<-?(?!<)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\1""")
@@ -139,13 +157,29 @@ BOUND_EXACT = re.compile(r"""ci_key_rotation_bound\s+("[^"]*"|'[^']*'|[^\s;|&)"'
 #      body holding an apply is code unless the opener's command word is cat (or the opener is `$(cat <<` in an
 #      assignment) and the opener line has no `|`. An evaluator word spelled quoted ("bash"), backslashed (\bash) or as a
 #      variable followed by -c ($SHELL -c, ${SHELL} -c) is an evaluator.
-#   4. Working directory, fail closed: an apply is a C2 site when its resolved directory is this root, OR its step's
-#      directory tracking is uncertain (the step uses pushd or popd, a cd inside $( ), ( ) or backticks, a cd that is not
-#      a plain relative literal or not at a command position), OR the apply's -chdir is absolute, holds a glob, or holds a
-#      variable that does not resolve. An absolute -chdir ending in apps/web-platform/infra is this root. A top-level cd or
-#      pushd to a plain relative literal still moves the tracked directory (best effort; the step is a site either way).
+#   4. Working directory, fail closed (reversed in fix round 5, security P2: a directory string is not the directory
+#      the shell is in): every apply is a C2 site UNLESS its resolved directory is a committed terraform root other
+#      than this one, named in OTHER_ROOTS, and its directory is certain. It is uncertain when its step uses pushd or
+#      popd, a cd inside $( ), ( ) or backticks, or a cd that is not a plain relative literal or not at a command
+#      position; when its step sets or names CDPATH (in its run text or its env), makes a symbolic link (ln -s, -sf,
+#      -sfn, --symbolic) or copies a directory (cp -r/-R/-a, --recursive, --archive, any rsync), since a CDPATH hop, a
+#      link or a copy is a second name for this root; or when the apply's -chdir is absolute, holds a glob, or holds a
+#      variable that does not resolve. An absolute -chdir ending in apps/web-platform/infra is this root. A top-level cd
+#      or pushd to a plain relative literal still moves the tracked directory (best effort; an uncertain step's applies
+#      are sites either way).
 #   5. A step whose shell (its own `shell:`, else the job's or workflow's defaults.run.shell) is not bash or sh and whose
 #      run text names terraform or tofu is a violation: this scanner reads only the shell.
+#   6. Quote removal, fail closed (fix round 5, security P2): each command at a code position (each $( ), ( ) and
+#      backtick body read on its own, its parent keeping the word _S_ in its place) is split into words by shlex in posix
+#      mode, which removes quotes and backslashes as the shell does (`terraform "apply"`, `ap""ply`, `\apply`,
+#      `"terraform" apply`). It is an apply when a word whose basename is terraform or tofu, a shell variable, or a
+#      command substitution is followed, past -options only, by the word `apply` (`doppler-read.sh tf|tfapply apply`
+#      likewise); a quoted word holding spaces is read again the same way (text handed to an evaluator). A terraform or
+#      tofu command word whose subcommand is computed ($X, $( ), a brace or glob) is an unreadable apply. An apply found
+#      only after quote removal is a violation wherever its directory is (spell it unquoted), unless the line is a pure
+#      message by ruling 3's test. A command shlex cannot split, or one using $'...' or $"..." quoting, that names
+#      terraform or tofu is an unreadable apply (a violation). Heredoc bodies that ruling 3 reads as code get the same reading.
+#   (Rulings 1, 2 and DR-1 match status functions case-insensitively, as the runner does: fix round 5, security P3.)
 # Residuals, stated (verification pass 2026-12-09; a later shape inside one is recorded as "covered by R<n>"):
 #   R1. The blocking shapes say how a gate or bound line is written, not whether it is reached. A gate or bound inside an
 #       `if` branch, a function never called, a pipeline without pipefail (`{ gate || exit 1; } | tee log`), a subshell
@@ -153,8 +187,10 @@ BOUND_EXACT = re.compile(r"""ci_key_rotation_bound\s+("[^"]*"|'[^']*'|[^\s;|&)"'
 #       itself exits 0 reads as blocking. A bound line continuing a list from the line above (`&&`, `||`, `|`) is refused.
 #       Review owns reachability.
 #   R2. Quoted text handed to another language's interpreter (`python3 -c 'os.system(...)'`, `node -e`, `perl -e`) is
-#       read as code only through ruling 3 (its command word is not echo or printf); an apply that language composes from
-#       parts is outside the contract. The evaluator list is the shell's own.
+#       read as code only through rulings 3 and 6 (its command word is not echo or printf; its words are dequoted by the
+#       shell's rules, not that language's); an apply that language composes from parts is outside the contract. The
+#       evaluator list is the shell's own. (Amended fix round 5: ruling 6 reads quoting by shlex's posix grammar; a
+#       spelling shlex reads differently from bash, other than $'...' and $"..." which are refused, is covered by R2.)
 # (An absolute path such as /usr/local/bin/terraform needs no prefix group: the lookbehind already admits a "/" before the name.)
 APPLYISH = re.compile(r"""(?P<kw>(?<![\w-])(?:terraform|tofu)\b|\$\{?[A-Za-z_][A-Za-z0-9_]*\}?"?)(?:\s+-[^\s;|&]*)*\s+(?P<a>apply)\b""")
 # Ruling 3: an evaluator word, bare, quoted ("bash"), backslashed (\bash), or a variable run with -c ($SHELL -c).
@@ -269,13 +305,17 @@ def command_span(line, pos, code):
 
 def is_message(line, pos, code):
     """Ruling 3: True only when the line is a pure message about an apply, never one that runs it."""
+    return is_message_cmd(line, code, command_span(line, pos, code))
+
+def is_message_cmd(line, code, cmd):
+    """is_message for one command's text (ruling 3's test; ruling 6 asks it about a flat command)."""
     # Read on the code mask: a `|` or an evaluator inside the message's own quotes is prose, but one inside $( ) or
     # backticks there, or unquoted, is code (every evaluator spelling of ruling 3 starts at a code position).
     # (`||` is a list operator, not a pipe: `alert "..." "unreachable" || true` is a message.)
     if any(code[i] and line[i + 1:i + 2] != "|" and line[i - 1:i] != "|" for i, c in enumerate(line) if c == "|"): return False
     if any(code[m.start()] for m in EVALWORD.finditer(line)): return False
     try:
-        ws = shlex.split(command_span(line, pos, code), posix=True)
+        ws = shlex.split(cmd, posix=True)
     except ValueError:
         return False
     while ws and re.match(r"[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=", ws[0]):
@@ -330,6 +370,117 @@ def positional(ws):
         pos.append(w)
     return pos
 
+def flat_texts(line):
+    """Ruling 6: the line's code as flat texts. Each $( ), ( ) and backtick body is cut out of its parent, which keeps the
+    word _S_ in its place, and is returned on its own, so every text splits into commands with its own quotes balanced."""
+    out, bufs, st, i = [], [[]], ["c"], 0
+    while i < len(line):
+        c, top = line[i], st[-1]
+        if c == "\\" and top != "q":
+            bufs[-1].append(line[i:i + 2]); i += 2; continue
+        opener = None
+        if top == "q":
+            if c == "'": st.pop()
+        elif top == "d":
+            if c == '"': st.pop()
+            elif line.startswith("$(", i): opener = ("s", 2)
+            elif c == "`": opener = ("b", 1)
+        else:
+            if c == "'": st.append("q")
+            elif c == '"': st.append("d")
+            elif (c == "`" and top == "b") or (c == ")" and top == "s"):
+                st.pop(); out.append("".join(bufs.pop())); bufs[-1].append("_S_"); i += 1; continue
+            elif line.startswith("$(", i): opener = ("s", 2)
+            elif c in "`(": opener = ("b" if c == "`" else "s", 1)
+        if opener:
+            st.append(opener[0]); bufs.append([]); i += opener[1]; continue
+        bufs[-1].append(c); i += 1
+    while len(bufs) > 1: out.append("".join(bufs.pop()))
+    out.append("".join(bufs[0]))
+    return out
+
+def flat_commands(text):
+    """Ruling 6: one flat text split at its unquoted ; | & (a redirect's & is not a split)."""
+    out, q, cur, i = [], None, "", 0
+    while i < len(text):
+        c = text[i]
+        if c == "\\" and q != "'":
+            cur += text[i:i + 2]; i += 2; continue
+        if q:
+            if c == q: q = None
+        elif c in "\"'": q = c
+        elif c in ";|&" and not (c == "&" and (text[i - 1:i] in ("<", ">") or text[i + 1:i + 2] == ">")):
+            out.append(cur); cur = ""; i += 1; continue
+        cur += c; i += 1
+    out.append(cur)
+    return [x for x in out if x.strip()]
+
+TFNAME = re.compile(r"""\b(?:terraform|tofu)\b""")
+CMDVAR = re.compile(r"""\$\{?[A-Za-z_][A-Za-z0-9_]*\}?|.*_S_.*""")
+COMPUTED = re.compile(r"""[$*?\[{]|_S_""")
+ASSIGNW = re.compile(r"""[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=""")
+# Words that may stand before a command word in one simple command (keywords, wrappers, their options and durations).
+LEADW = {"!", "{", "if", "then", "do", "else", "elif", "while", "until", "time", "command", "builtin", "exec", "nohup",
+         "sudo", "env", "timeout", "setsid", "--"}
+def at_command(ws, j):
+    """Ruling 6: ws[j] is in command position: only assignments, keywords, wrappers, their options or durations precede it,
+    or it follows a `--` (doppler run ... -- terraform)."""
+    if j > 0 and ws[j - 1] == "--": return True
+    return all(ASSIGNW.match(w) or w in LEADW or w.startswith("-") or re.fullmatch(r"[0-9.]+[smhd]?", w) for w in ws[:j])
+
+def deq_applies(ws, depth=0):
+    """Ruling 6: the applies in a dequoted word list (quoted words holding spaces read again, two levels deep)."""
+    n = 0
+    for j, w in enumerate(ws):
+        b, k, tfw = posixpath.basename(w), None, False
+        if b in ("terraform", "tofu"): k, tfw = j + 1, True
+        elif b == "doppler-read.sh" and j + 1 < len(ws) and ws[j + 1] in ("tf", "tfapply"): k, tfw = j + 2, True
+        elif CMDVAR.fullmatch(w): k = j + 1
+        if k is not None:
+            while k < len(ws) and ws[k].startswith("-"): k += 1
+            if k < len(ws) and (ws[k] == "apply" or (tfw and at_command(ws, j) and COMPUTED.search(ws[k]))): n += 1
+        if depth < 2 and re.search(r"\s", w):
+            try:
+                n += deq_applies(shlex.split(w, posix=True), depth + 1)
+            except ValueError:
+                # Quoted prose (an apostrophe) does not split; it counts only when, quotes and backslashes dropped, it
+                # reads as an apply.
+                if APPLYISH.search(re.sub(r"""["'\\]""", "", w)): n += 1
+    return n
+
+def ansi_c(cmd):
+    """Ruling 6: an unquoted $'...' or $"..." (bash decodes it; shlex does not)."""
+    q, i = None, 0
+    while i < len(cmd):
+        c = cmd[i]
+        if c == "\\" and q != "'":
+            i += 2; continue
+        if q:
+            if c == q: q = None
+        elif c == "$" and cmd[i + 1:i + 2] in ("'", '"'):
+            return True
+        elif c in "\"'":
+            q = c
+        i += 1
+    return False
+
+def quoted_apply(cmd):
+    """Ruling 6: the command's text when quote removal finds an apply its raw spelling hides (or the command names
+    terraform or tofu and cannot be split, or uses $'...' / $"..." quoting), else None."""
+    raw = ({m.start("a") for m in APPLYISH.finditer(cmd)}
+           | {m.start("sub") for m in TF.finditer(cmd) if m.group("sub") == "apply"})
+    text = cmd.strip()[:80]
+    if TFNAME.search(cmd) and ansi_c(cmd): return "ansi-c or locale quoting: " + text
+    try:
+        ws = shlex.split(cmd, posix=True)
+    except ValueError:
+        return ("unsplittable: " + text) if TFNAME.search(cmd) else None
+    return text if deq_applies(ws) > len(raw) else None
+
+def ruling6(line):
+    """Ruling 6 over one line: (flat command, reason) for each apply found only after quote removal."""
+    return [(cmd, r) for ft in flat_texts(line) for cmd in flat_commands(ft) for r in [quoted_apply(cmd)] if r]
+
 def blocking_at(lines, k, kw):
     """True only when lines[k] is gate shape A or C, or shape B with its body read to `fi` (see BLOCK_A/BLOCK_B)."""
     t = lines[k].strip()
@@ -339,10 +490,26 @@ def blocking_at(lines, k, kw):
     while j < len(lines) and re.match(r"echo(\s|$)", lines[j].strip()): j += 1
     return j + 1 < len(lines) and lines[j].strip() == "exit 1" and lines[j + 1].strip() == "fi"
 
-def dir_uncertain(lines):
+LINKCOPY = re.compile(r"""(?:^|(?<=[\s;&|({!`]))\\?(?:[\w./-]*/)?(?P<cmd>ln|cp|rsync)(?=\s|$)""")
+def links_or_copies(line, code):
+    """Ruling 4 (fix round 5): a symbolic link (ln -s...), a directory copy (cp -r/-R/-a) or any rsync at a code position."""
+    for m in LINKCOPY.finditer(line):
+        if not code[m.start("cmd")]: continue
+        if m.group("cmd") == "rsync": return True
+        ws = words(segment(line[m.end():]))
+        if ws is None: return True
+        opts = [w for w in ws if w.startswith("-") and w != "-"]
+        short = "".join(w[1:] for w in opts if not w.startswith("--"))
+        if m.group("cmd") == "ln" and ("s" in short or "--symbolic" in opts): return True
+        if m.group("cmd") == "cp" and (re.search(r"[rRa]", short) or {"--recursive", "--archive"} & set(opts)): return True
+    return False
+
+def dir_uncertain(lines, env=None):
     """Ruling 4: the step's directory tracking is uncertain."""
+    if "CDPATH" in (env or {}): return True
     for line in lines:
         code, nest = scan(line)
+        if re.search(r"\bCDPATH\b", line) or links_or_copies(line, code): return True
         for m in DIRWORD.finditer(line):
             ks = m.start("kw")
             if not code[ks]: continue
@@ -363,7 +530,7 @@ def chdir_eff(arg, wd):
 def events_of(run, wd, env, coe=False):
     ev = []
     lines = logical_lines(subst(run, env))
-    unc = dir_uncertain(lines)
+    unc = dir_uncertain(lines, env)
     line_wd = []
     for k, line in enumerate(lines):
         line_wd.append(wd)
@@ -394,6 +561,10 @@ def events_of(run, wd, env, coe=False):
             qword = ks > 0 and line[ks - 1] in "\"'" and m.group("kw").endswith(line[ks - 1])
             if not code[ks] and not qword and is_message(line, ks, code): continue
             found.append((m.start(), "unread", m.group(0)[:80]))
+        for cmd, why in ruling6(line):
+            # A message inside a { } group or after then/do/else is still a message (ruling 3's test on its own words).
+            if not is_message_cmd(line, code, re.sub(r"^\s*(?:(?:\{|then|do|else)\s+)*", "", cmd)):
+                found.append((len(line), "quoted", why))
         for kind, rx, kw in (("gate", GATE, "ci_key_rotation_gate"), ("dr1", DR1, "bastion_replace_jump_refusal"),
                              ("bound", BOUNDCALL, "ci_key_rotation_bound")):
             for m in rx.finditer(line):
@@ -423,6 +594,8 @@ def events_of(run, wd, env, coe=False):
                     if o: ev.append({"k": "planout", "wd": eff, "plan": norm(o, eff)})
             elif kind == "unread":
                 ev.append({"k": "unread", "text": data})
+            elif kind == "quoted":
+                ev.append({"k": "quoted", "text": data})
             else:
                 arg, blocking = data
                 # A gate in a continue-on-error step cannot stop the job (review 2026-12-08, #19).
@@ -433,6 +606,8 @@ def events_of(run, wd, env, coe=False):
         if heredoc_is_message(opener, opos): continue
         for m in APPLYISH.finditer(raw):
             ev.append({"k": "unread", "text": "heredoc: " + m.group(0)[:70]})
+        for _, why in ruling6(raw):
+            ev.append({"k": "quoted", "text": "heredoc: " + why})
     return ev
 
 def bound_before(lines, k, line_wd, plan):
@@ -447,7 +622,8 @@ def bound_before(lines, k, line_wd, plan):
     if k >= 2 and re.search(r"(&&|\|)\s*$", lines[k - 2]): return "chained"
     return "ok"
 
-AFTER_FAIL_FN = re.compile(r"""\b(always|failure|cancelled|success)\s*\(""")
+# Status functions match case-insensitively (fix round 5, security P3): the runner looks them up OrdinalIgnoreCase.
+AFTER_FAIL_FN = re.compile(r"""\b(always|failure|cancelled|success)\s*\(""", re.I)
 def strip_expr(cond):
     c = cond.strip()
     m = re.fullmatch(r"\$\{\{(.*)\}\}", c, re.S)
@@ -457,8 +633,8 @@ def runs_after_failure(cond):
     """Ruling 2."""
     c = strip_expr(cond)
     if not AFTER_FAIL_FN.search(c): return False
-    if re.fullmatch(r"success\(\s*\)", c): return False
-    m = re.fullmatch(r"success\(\s*\)\s*&&(?P<rest>.+)", c, re.S)
+    if re.fullmatch(r"success\(\s*\)", c, re.I): return False
+    m = re.fullmatch(r"success\(\s*\)\s*&&(?P<rest>.+)", c, re.S | re.I)
     if m and not AFTER_FAIL_FN.search(m.group("rest")) and "||" not in m.group("rest"): return False
     return True
 
@@ -555,6 +731,9 @@ for path in files:
             if e["k"] == "unread":
                 viol.append("C2 %s: an apply the sweep cannot read (%s); spell it terraform [-chdir=<dir>] apply <plan> (ruling 3)" % (where, e["text"]))
                 continue
+            if e["k"] == "quoted":
+                viol.append("C2 %s: an apply spelled with shell quoting or escapes, read only after quote removal (%s); spell it unquoted: terraform [-chdir=<dir>] apply <plan> (ruling 6)" % (where, e["text"]))
+                continue
             if e["k"] == "unresolved":
                 viol.append("C2 %s: an apply whose working directory does not resolve (%s); give it a literal or env working-directory" % (where, e["wd"]))
                 continue
@@ -571,9 +750,10 @@ for path in files:
             if not e["parsed"]:
                 if mode == "c2": viol.append("C2 %s: the apply's arguments did not parse" % where)
                 continue
-            if e["wd"] != ROOT_DIR and not e["uncertain"]: continue
+            if e["wd"] in OTHER_ROOTS and not e["uncertain"]: continue
             sites += 1
-            tag = " (a site by ruling 4: its directory is uncertain)" if e["wd"] != ROOT_DIR else ""
+            tag = ("" if e["wd"] == ROOT_DIR else " (a site by ruling 4: its directory is uncertain)" if e["uncertain"]
+                   else " (a site by ruling 4: %s is not a listed other terraform root)" % e["wd"])
             if not e["plan"]:
                 if mode == "c2": viol.append("C2 %s: applies %s without a saved plan (convert to plan -out, gate, bound, apply <plan>)%s" % (where, e["wd"], tag))
                 if mode == "list": print("SITE %s job=%s step=%r plan=- %s" % (base, jname, e["step"], "NO-SAVED-PLAN"))
@@ -782,13 +962,18 @@ ks_entry() { printf '{"address":"%s","change":{"actions":%s}}' "$1" "$2"; }
 P_KSUPD="$(mkplan ksupd "[$(ks_entry doppler_secret.deploy_ssh_private_key '["update"]')]")"
 P_KSNOOP="$(mkplan ksnoop "[$(ks_entry doppler_secret.deploy_ssh_private_key '["no-op"]'),$(ks_entry terraform_data.root_authorized_keys '["no-op"]')]")"
 P_KAREPL="$(mkplan karepl "[$(ks_entry terraform_data.root_authorized_keys '["delete","create"]')]")"
+# Fix round 5 (test-design round 4): the secret replaced, the secret only read, and a moved{} rename of each new member.
+P_KSREPL="$(mkplan ksrepl "[$(ks_entry doppler_secret.deploy_ssh_private_key '["delete","create"]')]")"
+P_KSREAD="$(mkplan ksread "[$(ks_entry doppler_secret.deploy_ssh_private_key '["read"]')]")"
+printf '{"format_version":"1.2","resource_changes":[{"address":"terraform_data.authorized_keys_moved","previous_address":"terraform_data.root_authorized_keys","change":{"actions":["delete","create"]}}]}\n' > "$WORK/plan-kamoved.json"; P_KAMOVED="$WORK/plan-kamoved.json"
+printf '{"format_version":"1.2","resource_changes":[{"address":"doppler_secret.deploy_key_moved","previous_address":"doppler_secret.deploy_ssh_private_key","change":{"actions":["update"]}}]}\n' > "$WORK/plan-ksmoved.json"; P_KSMOVED="$WORK/plan-ksmoved.json"
 J_NOOP="$P_NOOP"; J_REPL="$P_REPL"
 # Every gate row grades a SAVED plan (fix round 4): a synthesized stand-in whose first line names the fixture JSON the
 # terraform stub's show prints. The JSON paths stay in J_* for the rows that hand the gate a .json.
 saved() { local f; f="$WORK/saved-$(basename "$1" .json)"; printf 'SYNTHPLAN %s\n' "$1" > "$f"; printf '%s' "$f"; }
 for v in P_NOKEY P_NOOP P_REPL P_CBD P_DEL P_INST P_DEPOSED P_PREFIX P_READ P_EMPTY P_BREPL P_BBIRTH P_BUPD P_BNET P_BFWA \
          P_BVOL P_RCNULL P_RCFALSE P_BARE P_STATE P_KMOVED P_KFORGET P_BMOVED P_BHK P_BARENULL P_NORC P_OBJ P_RCOBJ P_GARBAGE \
-         P_KSUPD P_KSNOOP P_KAREPL; do
+         P_KSUPD P_KSNOOP P_KAREPL P_KSREPL P_KSREAD P_KAMOVED P_KSMOVED; do
   printf -v "$v" '%s' "$(saved "${!v}")"
 done
 P_MISSING="$WORK/saved-missing"
@@ -973,8 +1158,8 @@ grow "C-del: a bare delete of the key refuses" ci_key_rotation_gate RED "bastion
 with "$CFG_W1" 0
 grow "C-pass (must-PASS): the key replaced while the verdict is clear passes after one read" ci_key_rotation_gate PASS "" 1 "$P_REPL" "$REPO_W1"
 grow "C-bpass (#21, must-PASS): the bastion replaced while the verdict is clear passes after one read" ci_key_rotation_gate PASS "" 1 "$P_BREPL" "$REPO_W1"
-grow "C-unread: an unreadable plan refuses with no read" ci_key_rotation_gate RED "plan" 0 "$P_GARBAGE" "$REPO_W1"
-grow "C-missing: a missing plan refuses with no read" ci_key_rotation_gate RED "plan" 0 "$P_MISSING" "$REPO_W1"
+grow "C-unread: an unreadable plan refuses with no read" ci_key_rotation_gate RED "unreadable-plan" 0 "$P_GARBAGE" "$REPO_W1"
+grow "C-missing: a missing plan refuses with no read" ci_key_rotation_gate RED "unreadable-plan: the saved plan" 0 "$P_MISSING" "$REPO_W1"
 grow "C-norc: a real zero-change plan (terraform show -json omits resource_changes) passes with no read" ci_key_rotation_gate PASS "" 0 "$P_NORC" "$REPO_W1"
 grow "C-notplan: a JSON object with no format_version is not a plan and refuses" ci_key_rotation_gate RED "unreadable-plan" 0 "$P_OBJ" "$REPO_W1"
 grow "C-rcobj: a resource_changes that is not a list refuses" ci_key_rotation_gate RED "unreadable-plan" 0 "$P_RCOBJ" "$REPO_W1"
@@ -1005,6 +1190,10 @@ with "$CFG_B" 0
 grow "K-secret: a doppler_secret.deploy_ssh_private_key update (the stored key changed) reads live and refuses" ci_key_rotation_gate RED "changes doppler_secret.deploy_ssh_private_key (" 1 "$P_KSUPD" "$REPO_W1"
 grow "K-authkeys: terraform_data.root_authorized_keys replaced (it is replaced exactly when the key is) reads live and refuses" ci_key_rotation_gate RED "changes terraform_data.root_authorized_keys (" 1 "$P_KAREPL" "$REPO_W1"
 grow "K-noop (must-PASS): a no-op doppler_secret and authorized_keys pass with no read" ci_key_rotation_gate PASS "" 0 "$P_KSNOOP" "$REPO_W1"
+grow "K-secret-repl (fix round 5): doppler_secret.deploy_ssh_private_key replaced reads live and refuses" ci_key_rotation_gate RED "changes doppler_secret.deploy_ssh_private_key (" 1 "$P_KSREPL" "$REPO_W1"
+grow "K-secret-read (fix round 5, must-PASS): doppler_secret.deploy_ssh_private_key only read passes with no read" ci_key_rotation_gate PASS "" 0 "$P_KSREAD" "$REPO_W1"
+grow "K-authkeys-moved (fix round 5): terraform_data.root_authorized_keys renamed (previous_address) and replaced reads live" ci_key_rotation_gate RED "changes terraform_data.authorized_keys_moved (" 1 "$P_KAMOVED" "$REPO_W1"
+grow "K-secret-moved (fix round 5): doppler_secret.deploy_ssh_private_key renamed (previous_address) and updated reads live" ci_key_rotation_gate RED "changes doppler_secret.deploy_key_moved (" 1 "$P_KSMOVED" "$REPO_W1"
 with "$CFG_W1" 0
 grow "B-json: a .json argument is refused before any show (the gate grades only a saved plan)" ci_key_rotation_gate RED "json-argument: pass the saved plan" 0 "$J_NOOP" "$REPO_W1"
 grow "B-dash: a plan path starting with - is refused" ci_key_rotation_gate RED "bad-argument" 0 "-json" "$REPO_W1"
@@ -1322,6 +1511,7 @@ swrow "C2-boundgap: a code line between the bound and the apply" c2 "$(fxr "$BOU
 swrow "C2-boundother: the bound names another plan" c2 "$(fxr "$BOUND_L" $'          ci_key_rotation_bound tfplan-other || exit 1\n')" 1 "names another plan"
 swrow "C2-boundtrue: ci_key_rotation_bound <plan> || true does not stop the apply" c2 "$(fxr "$BOUND_L" $'          ci_key_rotation_bound tfplan || true\n')" 1 "is not exactly"
 swrow "C2-boundstep: the bound in the gate's step, not the apply's" c2 "$(fxr "$BOUND_L" "" "$GATE_L" "${GATE_L}${BOUND_L}")" 1 "in another step"
+swrow "C2-boundexit0 (fix round 5): ci_key_rotation_bound <plan> || exit 0 does not stop the apply" c2 "$(fxr "$BOUND_L" $'          ci_key_rotation_bound tfplan || exit 0\n')" 1 "is not exactly"
 swrow "C2-boundchain: a bound that continues a list from the line above (true ||) may not run" c2 "$(fxr "$BOUND_L" $'          true ||\n'"$BOUND_L")" 1 "continues a list"
 swrow "C2-boundcomment (must-PASS): a comment and a blank line between the bound and the apply are skipped" c2 "$(fxr "$BOUND_L" "${BOUND_L}"$'\n          # the apply\n')" 0 "SITES=1 " "VIOLATION "
 echo "Sweep rulings 1-5 (fix round 4; C2 and DR-1)"
@@ -1338,6 +1528,12 @@ for c in "!success()" "cancelled() == false" "success() || !success()"; do
 done
 swrow "R2-successand (must-PASS): success() && inputs.go == 'yes' does not run after a failure" c2 "$(fxr "$APPLY_H" "${APPLY_H}"$'        if: "success() && inputs.go == \'yes\'"\n')" 0 "SITES=1 " "VIOLATION "
 swrow "R2-successand-status: success() && !cancelled() runs after a failure" c2 "$(fxr "$APPLY_H" "${APPLY_H}"$'        if: "success() && !cancelled()"\n')" 1 "runs after a failure (a status function, ruling 2)"
+# Fix round 5 (security P3): the runner matches status functions case-insensitively, so the sweep does.
+swrow "R2-ci-always: the apply's if: \${{ Always() }} runs after a failure" c2 "$(fxr "$APPLY_H" "${APPLY_H}"$'        if: ${{ Always() }}\n')" 1 "runs after a failure (a status function, ruling 2)"
+swrow "R2-ci-failure: the apply's if: \${{ FAILURE() || true }} runs after a failure" c2 "$(fxr "$APPLY_H" "${APPLY_H}"$'        if: ${{ FAILURE() || true }}\n')" 1 "runs after a failure (a status function, ruling 2)"
+swrow "R2-ci-depalways: a gate dependency && Always() is exempt by ruling 1 but runs after a failure" c2 "$(fxr "$GATE_H" "$GATEDEP_H" "$APPLY_H" "${APPLY_H}"$'        if: "steps.gate.outputs.ok == \'x\' && Always()"\n')" 1 "runs after a failure (a status function, ruling 2)"
+swrow "R2-ci-success (must-PASS): SUCCESS() alone is success()" c2 "$(fxr "$APPLY_H" "${APPLY_H}"$'        if: ${{ SUCCESS() }}\n')" 0 "SITES=1 " "VIOLATION "
+swrow "R2-ci-successand (must-PASS): SUCCESS() && inputs.go == 'yes' is success() && <rest>" c2 "$(fxr "$APPLY_H" "${APPLY_H}"$'        if: "SUCCESS() && inputs.go == \'yes\'"\n')" 0 "SITES=1 " "VIOLATION "
 swrow "R3-bracehd: an apply in a heredoc under { bash <<EOS" c2 "$(s2 "{ bash <<'EOS'" 'terraform -chdir=apps/web-platform/infra apply tfplanH' 'EOS' '}')" 1 "heredoc"
 swrow "R3-timehd: an apply in a heredoc under time bash <<EOS" c2 "$(s2 "time bash <<'EOS'" 'terraform -chdir=apps/web-platform/infra apply tfplanH' 'EOS')" 1 "heredoc"
 swrow "R3-echopipe: echo '<apply>' | bash" c2 "$(s2 "echo $APPLYQ | bash")" 1 "cannot read"
@@ -1368,7 +1564,58 @@ swrow "R4-globchdir: a globbed -chdir is a site" c2 "$(s2 'terraform -chdir=apps
 swrow "R4-varchdir: a -chdir through an unresolved variable is a site" c2 "$(s2 'terraform -chdir="$SOME_DIR" apply tfplanV')" 1 "applies \$SOME_DIR/tfplanV: a ci_key_rotation_gate runs on a different saved plan than the one this apply applies (a site by ruling 4"
 swrow "R4-cdvar: a cd to an unresolved variable makes the step's applies sites" c2 "$(s2 'cd "$SOMEWHERE"' 'terraform apply tfplanW')" 1 "applies tfplanW: a ci_key_rotation_gate runs on a different saved plan than the one this apply applies (a site by ruling 4"
 swrow "R4-condcd: a cd after || (not at a command position) makes the step's applies sites" c2 "$(s2 'true || cd apps/web-platform/infra' 'terraform apply tfplanC')" 1 "applies tfplanC: a ci_key_rotation_gate runs on a different saved plan than the one this apply applies (a site by ruling 4"
+# Ruling 4 reversed (fix round 5, security P2): every apply is a site unless its directory is a listed other root and
+# certain; a CDPATH, a symbolic link or a directory copy makes a listed root's name uncertain.
+R4U="(a site by ruling 4: its directory is uncertain)"
+R4D="a ci_key_rotation_gate runs on a different saved plan than the one this apply applies"
+swrow "R4-cdpath: CDPATH turns cd infra in a listed root's parent into this root" c2 "$(s2 'wd=apps/keyward' 'export CDPATH=../web-platform' 'cd infra' 'terraform apply tfplanK')" 1 "applies apps/keyward/infra/tfplanK: ${R4D} ${R4U}"
+swrow "R4-cdpath-env: a CDPATH in the step's env makes its applies sites" c2 "$(fxr "$APPLY_H" $'      - name: Apply2\n        working-directory: apps/keyward\n        env:\n          CDPATH: ../web-platform\n        run: |\n          cd infra\n          terraform apply tfplanK\n'"$APPLY_H")" 1 "applies apps/keyward/infra/tfplanK: ${R4D} ${R4U}"
+swrow "R4-ln-cd: a symbolic link to this root under a listed root's name, then cd" c2 "$(s2 'rm -rf infra/github && ln -s ../apps/web-platform/infra infra/github' 'cd infra/github' 'terraform apply tfplanL')" 1 "applies infra/github/tfplanL: ${R4D} ${R4U}"
+swrow "R4-ln-chdir: ln -sfn to this root under a listed root's name, then -chdir" c2 "$(s2 'ln -sfn "$PWD/apps/web-platform/infra" infra/github' 'terraform -chdir=infra/github apply tfplanL')" 1 "applies infra/github/tfplanL: ${R4D} ${R4U}"
+swrow "R4-cpr: cp -r of this root over a listed root, then -chdir" c2 "$(s2 'cp -r apps/web-platform/infra/. infra/github/' 'terraform -chdir=infra/github apply tfplanC')" 1 "applies infra/github/tfplanC: ${R4D} ${R4U}"
+swrow "R4-cpa: cp -a of this root over a listed root" c2 "$(s2 'cp -a apps/web-platform/infra/. infra/github/' 'terraform -chdir=infra/github apply tfplanC')" 1 "applies infra/github/tfplanC: ${R4D} ${R4U}"
+swrow "R4-rsync: rsync of this root over a listed root" c2 "$(s2 'rsync -a apps/web-platform/infra/ infra/github/' 'terraform -chdir=infra/github apply tfplanC')" 1 "applies infra/github/tfplanC: ${R4D} ${R4U}"
+swrow "R4-cpfile (must-PASS): a plain file cp leaves a listed root's apply certain (not a site)" c2 "$(s2 'cp README.md infra/github/' 'terraform -chdir=infra/github apply tfplan')" 0 "SITES=1 " "VIOLATION "
+swrow "R4-listed (must-PASS): an apply of a listed other root (infra/github) is not a site" c2 "$(s2 'terraform -chdir=infra/github apply tfplan')" 0 "SITES=1 " "VIOLATION "
+swrow "R4-unlisted: an apply of a directory that is no listed root (a module dir) is a site" c2 "$(s2 'terraform -chdir=apps/web-platform/infra/modules/git-data-userdata apply tfplanM')" 1 "applies apps/web-platform/infra/modules/git-data-userdata/tfplanM: ${R4D} (a site by ruling 4: apps/web-platform/infra/modules/git-data-userdata is not a listed other terraform root)"
+cases=$((cases + 1))
+roots_tree="$(python3 -I - "$ROOT" <<'PY'
+import os, re, sys
+root, out = sys.argv[1], set()
+for d, dirs, fs in os.walk(root):
+    dirs[:] = [x for x in dirs if x not in (".git", "node_modules", ".terraform", ".worktrees")]
+    for f in fs:
+        if f.endswith(".tf") and re.search(r'^\s*backend\s+"', open(os.path.join(d, f), errors="replace").read(), re.M):
+            out.add(os.path.relpath(d, root))
+out.discard("apps/web-platform/infra")
+print("\n".join(sorted(out)))
+PY
+)"
+roots_sweep="$(python3 -I "$SWEEP" roots - 2>&1)"
+if [[ -n "$roots_tree" && "$roots_tree" == "$roots_sweep" ]]; then
+  pass "R4-roots-drift: the sweep's OTHER_ROOTS equals the tree's terraform roots with a backend, minus this root ($(wc -l <<<"$roots_tree") roots)"
+else
+  fail "R4-roots-drift: OTHER_ROOTS drifted from the tree (tree < >, sweep); re-derive it as the sweep's comment says" "$(diff <(printf '%s\n' "$roots_tree") <(printf '%s\n' "$roots_sweep"))"
+fi
 swrow "R4-plaincd (must-PASS): a plain relative cd into another root is tracked, not a site" c2 "$(s2 'cd apps/web-platform/infra/sentry' 'terraform apply tfplan')" 0 "SITES=1 " "VIOLATION "
+# Ruling 6 (fix round 5, security P2): shell quote removal on the command word and the subcommand.
+R6W='wd=${{ env.INFRA_DIR }}'
+R6Q="read only after quote removal ("
+swrow "R6-dq: terraform \"apply\"" c2 "$(s2 "$R6W" 'terraform "apply" -auto-approve')" 1 "${R6Q}terraform \"apply\" -auto-approve); spell it unquoted"
+swrow "R6-sq: terraform 'apply'" c2 "$(s2 "$R6W" "terraform 'apply' -auto-approve")" 1 "${R6Q}terraform 'apply' -auto-approve)"
+swrow "R6-bs: terraform \\apply" c2 "$(s2 "$R6W" 'terraform \apply -auto-approve')" 1 "${R6Q}terraform \\apply -auto-approve)"
+swrow "R6-concat: terraform ap\"\"ply" c2 "$(s2 "$R6W" 'terraform ap""ply -auto-approve')" 1 "${R6Q}terraform ap\"\"ply -auto-approve)"
+swrow "R6-qword: \"terraform\" apply" c2 "$(s2 "$R6W" '"terraform" apply -auto-approve')" 1 "${R6Q}\"terraform\" apply -auto-approve)"
+swrow "R6-chdir: terraform -chdir=. \"apply\" in this root" c2 "$(s2 "$R6W" 'terraform -chdir=. "apply" -auto-approve')" 1 "${R6Q}terraform -chdir=. \"apply\" -auto-approve)"
+swrow "R6-tofu: tofu ap\\ply" c2 "$(s2 "$R6W" 'tofu ap\ply -auto-approve')" 1 "${R6Q}tofu ap\\ply -auto-approve)"
+swrow "R6-evalq: bash -c 'terraform \"apply\"' (a quoted word read again)" c2 "$(s2 "$R6W" "bash -c 'terraform \"apply\" -auto-approve'")" 1 "${R6Q}bash -c 'terraform \"apply\" -auto-approve')"
+swrow "R6-subst: echo \"\$(terraform \"apply\")\" (a substitution body read on its own)" c2 "$(s2 "$R6W" 'echo "$(terraform "apply" -auto-approve)"')" 1 "${R6Q}terraform \"apply\" -auto-approve)"
+swrow "R6-heredoc: terraform \"apply\" in a heredoc fed to bash" c2 "$(s2 "$R6W" "bash <<'EOS'" 'terraform "apply" -auto-approve' 'EOS')" 1 "${R6Q}heredoc: terraform \"apply\" -auto-approve)"
+swrow "R6-dread: doppler-read.sh tfapply \"apply\"" c2 "$(s2 'bash "${GITHUB_WORKSPACE}/scripts/lib/doppler-read.sh" tfapply "apply" tfplan')" 1 "${R6Q}bash \"scripts/lib/doppler-read.sh\" tfapply \"apply\" tfplan)"
+swrow "R6-computed: terraform \"\$SUB\" (a computed subcommand) is an unreadable apply" c2 "$(s2 "$R6W" 'terraform "$SUB" tfplan')" 1 "${R6Q}terraform \"\$SUB\" tfplan)"
+swrow "R6-ansic: terraform \$'apply' (ANSI-C quoting) is an unreadable apply" c2 "$(s2 "$R6W" "terraform \$'apply' -auto-approve")" 1 "${R6Q}ansi-c or locale quoting: terraform \$'apply' -auto-approve)"
+swrow "R6-unsplit: a command naming terraform that shlex cannot split is an unreadable apply" c2 "$(s2 "$R6W" 'terraform ap"ply')" 1 "${R6Q}unsplittable: terraform ap\"ply)"
+swrow "R6-msg (must-PASS): an echo naming \"terraform\" 'apply' stays a message" c2 "$(s2 "$R6W" 'echo "::notice::run" "terraform" '"'apply'"' "by hand"' '{ echo "terraform" '"'apply'"' "is the lever, web-2'"'"'s too"; }')" 0 "SITES=1 " "VIOLATION "
 swrow "R5-python: a shell: python step naming terraform is a violation" c2 "$(fxr "$APPLY_H" $'      - name: Apply2\n        shell: python\n        run: print("terraform")\n'"$APPLY_H")" 1 "names terraform or tofu; this sweep reads only bash or sh (ruling 5)"
 swrow "R5-default: a job whose defaults.run.shell is pwsh reds its terraform steps" c2 "$(fxr $'    runs-on: ubuntu-24.04\n    steps:\n' $'    runs-on: ubuntu-24.04\n    defaults:\n      run:\n        shell: pwsh\n    steps:\n')" 1 "a step whose shell is 'pwsh' names terraform"
 
@@ -1386,6 +1633,7 @@ swrow "DR-unblocked: a bare DR-1 call is not blocking" dr1 "$(fxr "$SRC_GATE" "$
 swrow "DR-comment: a comment naming the gate file does not mark a workflow" dr1 "$(fxr $'          set -euo pipefail\n' $'          set -euo pipefail\n          # see tests/scripts/lib/bastion-host-replace-gate.sh\n')" 0 "MARKED=0 " "VIOLATION "
 swrow "DR-eqfalse (ruling 1): a DR-1 step skipped while the apply's if: (dep) == false holds" dr1 "$(fxr "${DR_OK[@]}" "$GATE_H" "$GATEDEP_H" "$APPLY_H" "${APPLY_H}"$'        if: "(steps.gate.outcome == \'success\') == false"\n')" 1 "no blocking bastion_replace_jump_refusal"
 swrow "DR-dep (ruling 1, must-PASS): an apply whose if: requires the DR-1 step's success" dr1 "$(fxr "${DR_OK[@]}" "$GATE_H" "$GATEDEP_H" "$APPLY_H" "${APPLY_H}"$'        if: steps.gate.outcome == \'success\'\n')" 0 "MARKED synth.yml" "VIOLATION "
+swrow "DR-ci-always (fix round 5): an apply under if: \${{ Always() }} runs past a refusing DR-1" dr1 "$(fxr "${DR_OK[@]}" "$APPLY_H" "${APPLY_H}"$'        if: ${{ Always() }}\n')" 1 "an if: calling a status function, ruling 2"
 swrow "DR-notsuccess (ruling 2): an apply under if: !success() runs past a refusing DR-1" dr1 "$(fxr "${DR_OK[@]}" "$APPLY_H" "${APPLY_H}"$'        if: "!success()"\n')" 1 "an if: calling a status function, ruling 2"
 
 echo "Sweep (1) DR-1 over the REAL bastion-host-replace.yml, mutated"
@@ -1412,7 +1660,7 @@ swrow "SW1 (DR-1): every workflow that replaces a bastion address calls bastion_
 cases=$((cases + 1))
 c2out="$(python3 -I "$SWEEP" c2 "$WFDIR" 2>&1)"; c2rc=$?
 c2sites="$(sed -nE 's/.* SITES=([0-9]+) .*/\1/p' <<<"$c2out")"
-MIN_SITES=24  # measured 2026-12-07 with --list-apply-sites (the R4 enumeration in ja-evidence-r4.md), and again in fix round 4 (ruling 4 added no site); a sweep that stops finding sites fails here
+MIN_SITES=24  # measured 2026-12-07 with --list-apply-sites (the R4 enumeration in ja-evidence-r4.md), and again in fix round 4 (ruling 4 added no site) and fix round 5 (the reversed ruling 4 added none: the 12 other applies in the tree resolve to listed roots); a sweep that stops finding sites fails here
 if [[ "$c2rc" -eq 0 && "${c2sites:-0}" -ge "$MIN_SITES" ]]; then
   pass "SW2 (C2): every terraform apply of apps/web-platform/infra (${c2sites} sites, floor ${MIN_SITES}) is preceded in its job by a blocking ci_key_rotation_gate on the saved plan it applies and bound on the code line before it"
 else
@@ -1440,7 +1688,7 @@ h1_replay() { # <0|1 neuter>: every RED row re-run -> "passes fails"
     done
     printf '%s %s' "$passes" "$fails" )
 }
-MIN_RED=43  # the literal number of grow RED rows above (never derived; review 2026-12-08: 23 -> 19, six R10 rows gone with the function, C-norc now PASS, C-notplan/C-rcobj/C-remedy added; then +1 C-brepl for #21); fix round 1 of 2026-12-08: +4 (C-bnet, C-bfwa, C-rcnull, C-rcfalse), +1 C-barenull; fix round 2: +6 (C-bare now RED, C-state, C-kmoved, C-kforget, C-bmoved, C-bhk); fix round 4: +12 (K-secret, K-authkeys, B-json, B-dash, B-showfail, B-changed, B-cpswap, B-redir, B-unbound, B-refusal-clears, B-unrecorded, C-bvol)
+MIN_RED=46  # the literal number of grow RED rows above (never derived; review 2026-12-08: 23 -> 19, six R10 rows gone with the function, C-norc now PASS, C-notplan/C-rcobj/C-remedy added; then +1 C-brepl for #21); fix round 1 of 2026-12-08: +4 (C-bnet, C-bfwa, C-rcnull, C-rcfalse), +1 C-barenull; fix round 2: +6 (C-bare now RED, C-state, C-kmoved, C-kforget, C-bmoved, C-bhk); fix round 4: +12 (K-secret, K-authkeys, B-json, B-dash, B-showfail, B-changed, B-cpswap, B-redir, B-unbound, B-refusal-clears, B-unrecorded, C-bvol); fix round 5: +3 (K-secret-repl, K-authkeys-moved, K-secret-moved) -> 46
 h1="$(h1_replay 1)"
 cases=$((cases + 1))
 if [[ "${#RED_ROWS[@]}" -eq "$MIN_RED" && "$h1" == "0 ${#RED_ROWS[@]}" ]]; then
@@ -1474,7 +1722,7 @@ if [[ "$(h1_replay 0)" == "0 ${#RED_ROWS[@]}" ]]; then
 fi
 
 echo
-MIN_CASES=242  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104, then +9 sweep rows C2-env..C2-always for #16/#17/#19; then +5 for #21: C-bbirth, C-bupd, C-brepl, C-bpass, LM10; fix round 2026-12-08: +19 (C-bnet, C-bfwa, C-rcnull, C-rcfalse, LM11, LM12, and 13 C2 contract rows)); fix round 2 of 2026-12-08: 139 -> 158 (+8 gate rows: C-state, C-kmoved, C-kforget, C-bmoved, C-bhk, C-annot, V-cause-bcommitted, V-cause-reader; +11 sweep rows: C2-bang..C2-hdtimeout, DR-gateif, DR-always); then +1 RB2 (the runbook holds no second rotation recipe) -> 159; fix round 3: +5 (C2-ifbashc, C2-bracebashc, C2-timeeval, C2-execbashc, C2-planredir) -> 164; verification pass: +3 (C2-samelinecp, C2-stderrnull, C2-negdep) -> 167, +1 C2-backtick -> 168, +1 V-tmpdir -> 169, +1 V-errexit -> 170; fix round 4 (run-time binding, rulings 1-5): -5 retired with the JSON/write modelling (C2-cpswap, C2-jsonswap, C2-planredir, C2-samelinecp, C2-stderrnull; their run-time equivalents are B-cpswap, B-redir, B-changed), +68: 15 gate-library (K-secret, K-authkeys, K-noop, B-json, B-dash, B-showfail, B-changed, B-record, B-bound, B-cpswap, B-redir, B-unbound, B-refusal-clears, B-unrecorded, B-chdir), C-bvol, V-cause-sanitize, 9 binding sweep rows (C2-cp-runtime, C2-nobound, C2-boundgap, C2-boundother, C2-boundtrue, C2-boundstep, C2-boundchain, C2-boundcomment, C2-real-nobound), 8 ruling-1 (R1-eqfalse x5, R1-and, R1-wrapped, R1-or), 5 ruling-2 (R2 x3, R2-successand, R2-successand-status), 12 ruling-3 (R3-bracehd, R3-timehd, R3-echopipe, R3-qbash, R3-bsbash, R3-shellc, R3-echo-qbash, R3-echo-bsbash, R3-echo-shellc, R3-notify, R3-msg, R3-catassign), 11 ruling-4 (R4-subcd, R4-subcd-only, R4-parencd, R4-pushdpopd, R4-abschdir, R4-abschdir-root, R4-globchdir, R4-varchdir, R4-cdvar, R4-plaincd, R4-condcd), 2 ruling-5 (R5-python, R5-default), 3 DR-1 (DR-eqfalse, DR-dep, DR-notsuccess), G5-6c -> 233; then +9 from the mutation check (each row the only one telling a guard from its mutant): R1-andor, R3-echopipe-py, R3-bt-bash, R3-bt-qbash, R3-bt-bsbash, R3-bt-shellc, R4-pushd-only, R4-subcd-semi, R4-subcd-semi-stay -> 242
+MIN_CASES=279  # the literal assertion count (never derived from the rows; review 2026-12-08: 97 -> 104, then +9 sweep rows C2-env..C2-always for #16/#17/#19; then +5 for #21: C-bbirth, C-bupd, C-brepl, C-bpass, LM10; fix round 2026-12-08: +19 (C-bnet, C-bfwa, C-rcnull, C-rcfalse, LM11, LM12, and 13 C2 contract rows)); fix round 2 of 2026-12-08: 139 -> 158 (+8 gate rows: C-state, C-kmoved, C-kforget, C-bmoved, C-bhk, C-annot, V-cause-bcommitted, V-cause-reader; +11 sweep rows: C2-bang..C2-hdtimeout, DR-gateif, DR-always); then +1 RB2 (the runbook holds no second rotation recipe) -> 159; fix round 3: +5 (C2-ifbashc, C2-bracebashc, C2-timeeval, C2-execbashc, C2-planredir) -> 164; verification pass: +3 (C2-samelinecp, C2-stderrnull, C2-negdep) -> 167, +1 C2-backtick -> 168, +1 V-tmpdir -> 169, +1 V-errexit -> 170; fix round 4 (run-time binding, rulings 1-5): -5 retired with the JSON/write modelling (C2-cpswap, C2-jsonswap, C2-planredir, C2-samelinecp, C2-stderrnull; their run-time equivalents are B-cpswap, B-redir, B-changed), +68: 15 gate-library (K-secret, K-authkeys, K-noop, B-json, B-dash, B-showfail, B-changed, B-record, B-bound, B-cpswap, B-redir, B-unbound, B-refusal-clears, B-unrecorded, B-chdir), C-bvol, V-cause-sanitize, 9 binding sweep rows (C2-cp-runtime, C2-nobound, C2-boundgap, C2-boundother, C2-boundtrue, C2-boundstep, C2-boundchain, C2-boundcomment, C2-real-nobound), 8 ruling-1 (R1-eqfalse x5, R1-and, R1-wrapped, R1-or), 5 ruling-2 (R2 x3, R2-successand, R2-successand-status), 12 ruling-3 (R3-bracehd, R3-timehd, R3-echopipe, R3-qbash, R3-bsbash, R3-shellc, R3-echo-qbash, R3-echo-bsbash, R3-echo-shellc, R3-notify, R3-msg, R3-catassign), 11 ruling-4 (R4-subcd, R4-subcd-only, R4-parencd, R4-pushdpopd, R4-abschdir, R4-abschdir-root, R4-globchdir, R4-varchdir, R4-cdvar, R4-plaincd, R4-condcd), 2 ruling-5 (R5-python, R5-default), 3 DR-1 (DR-eqfalse, DR-dep, DR-notsuccess), G5-6c -> 233; then +9 from the mutation check (each row the only one telling a guard from its mutant): R1-andor, R3-echopipe-py, R3-bt-bash, R3-bt-qbash, R3-bt-bsbash, R3-bt-shellc, R4-pushd-only, R4-subcd-semi, R4-subcd-semi-stay -> 242; fix round 5 (rulings 6 and reversed 4, case-insensitive status functions, test-design gaps): +37 -> 279: 4 gate-library (K-secret-repl, K-secret-read, K-authkeys-moved, K-secret-moved; C-missing and C-unread now name their verdict, no count change), C2-boundexit0, 6 case-insensitive (R2-ci-always, R2-ci-failure, R2-ci-depalways, R2-ci-success, R2-ci-successand, DR-ci-always), 11 reversed ruling-4 (R4-cdpath, R4-cdpath-env, R4-ln-cd, R4-ln-chdir, R4-cpr, R4-cpa, R4-rsync, R4-cpfile, R4-listed, R4-unlisted, R4-roots-drift), 15 ruling-6 (R6-dq, R6-sq, R6-bs, R6-concat, R6-qword, R6-chdir, R6-tofu, R6-evalq, R6-subst, R6-heredoc, R6-dread, R6-computed, R6-ansic, R6-unsplit, R6-msg)
 if [[ "$cases" -ne "$MIN_CASES" ]]; then
   printf '%s: FAIL (%d assertions ran; want exactly %d)\n' "$NAME" "$cases" "$MIN_CASES" >&2
   exit 1

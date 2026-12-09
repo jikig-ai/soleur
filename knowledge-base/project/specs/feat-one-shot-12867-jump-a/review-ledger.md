@@ -187,3 +187,25 @@ the 24 applies and the rotation recipe. Sweep: JSON/write modelling removed; rul
 caught (11 survived the first pass; 9 rows added). Local battery otherwise left to CI by the owner's choice. Open: the
 recipe's gate runs plain `terraform -chdir=… show` outside doppler-read.sh, which needs the caller's backend environment
 (not verifiable offline; a failure refuses as unreadable-plan).
+
+## Fix round 4 check 2026-12-09 (security, test-design on 6fcd2c6901..bed160f1db)
+
+Coverage 2 seats by the owner's choice. Both seats first stopped without a report (output volume; resumed or re-spawned
+with a small-output brief). Scan gate: `ok engine=shellcheck files=4 rules=0 findings=54 scanned=4 unscannable=0`.
+CI at bed160f1db: 63 pass, 5 fail: `test`, infra `plan`, `(4/4)` bastion-ssh-host-key no key line, `(2/4)`
+luks-monitor-install over its 360 s bound (#13349), `-done`. Run-time binding verified at all 24 sites and in the recipe.
+
+Rule breach (disclosed): one security-seat stub run stubbed only terraform, so the gate's live read reached this
+machine's real doppler CLI (`doppler secrets get CF_API_TOKEN -p soleur -c prd_terraform`). The value, if read, stayed
+in a local variable, was not printed or written; the run was repeated with a failing doppler stub. Round 5's brief stubs
+doppler and curl in every gate run.
+
+| # | Sev | Finding [seat] | Disposition (fix round 5, the closing round by the owner's ruling) |
+|---|-----|----------------|---------------------|
+| F1 | P2 | a quoted or escaped `apply` / command word hides an apply from the sweep [security] | ruling 6: quote removal before matching |
+| F2 | P2 | CDPATH, a symlink or a copy reaches this root unseen [security] | ruling 4 reversed: every apply is a site unless its directory is a listed other root |
+| F3 | P3 | status functions match case-sensitively; DR-1 has no run-time backstop [security] | re.I |
+| F4 | P3 | doppler_secret delete/replace and read unrowed; previous_address unrowed for two key-set members; bound `\|\| exit 0` unrowed; C-missing/C-unread expected text too broad [test-design] | rows added |
+
+After round 5: one verifier seat; anything further in the sweep becomes a named residual on a tracking issue, with no
+further review rounds on this PR (owner's ruling).
