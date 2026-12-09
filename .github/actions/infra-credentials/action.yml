@@ -337,7 +337,7 @@ runs:
           exit 1
         }
         dtf_refuse_input() {
-          echo "::error title=infra-privileged::verdict=doppler_token_tf_input_invalid doppler_token_tf=refused — the doppler-token-tf input must be exactly true or false. Fix: set it to true only on a job that runs terraform plan/apply/destroy/import/refresh on a root with provider \"doppler\" or reads DOPPLER_TOKEN_TF, or remove the line. See infra-credential-tiers-8209.md section \"DOPPLER_TOKEN_TF: withheld by default (#13626)\"."
+          echo "::error title=infra-privileged::verdict=doppler_token_tf_input_invalid doppler_token_tf=refused — the doppler-token-tf input must be exactly true or false. Fix: set it to true only on a job that runs Terraform (plan, apply, destroy, import or refresh) on a root with provider \"doppler\" or reads DOPPLER_TOKEN_TF, or remove the line. See infra-credential-tiers-8209.md section \"DOPPLER_TOKEN_TF: withheld by default (#13626)\"."
           exit 1
         }
         case "${R2_ACCOUNT_TOKENS_OPT_IN:-}" in true|false) ;; *) r2_refuse_input ;; esac

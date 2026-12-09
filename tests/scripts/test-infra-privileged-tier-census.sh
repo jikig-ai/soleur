@@ -2872,9 +2872,9 @@ def dtf_composite(uses):
     return None
 
 # Composite nesting bound. It exists for TERMINATION (a composite that uses itself, directly or through another,
-# would recurse forever: `seen` is keyed on scripts, not composites). 3 = the measured maximum nesting in this
-# tree (1: sentry-heartbeat is the only action holding a `uses: ./`, 2026-12-09) plus two levels of headroom. A
-# composite AT the bound is not skipped: its job is UNCLASSIFIED and G8d reds, so the bound can never hide a need.
+# would recurse forever: `seen` is keyed on scripts, not composites). 3 = headroom over the measured tree: on
+# 2026-12-09 no local composite uses another (a workflow step calling a composite is the deepest chain). A composite
+# one past the bound is not skipped: its job is UNCLASSIFIED and G8d reds, so the bound can never hide a need.
 DTF_COMPOSITE_DEPTH = 3
 
 def dtf_steps(steps, jenv, jwd, leg, origin, acc, seen, depth=0):

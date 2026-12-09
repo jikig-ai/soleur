@@ -1388,7 +1388,7 @@ UD="$TMP/u-standin"; mkdir -p "$UD/bin"
 printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$*" >> "%s/doppler.log"\nexit 0\n' "$UD" > "$UD/bin/doppler"; chmod +x "$UD/bin/doppler"
 u_kk() { rm -f "$UD/doppler.log" "$UD/out"; env -i PATH="$UD/bin:$PATH" HOME="$UD" GITHUB_OUTPUT="$UD/out" DOPPLER_TOKEN_TF="$1" bash -c "source \"\$1\"; $2" _ "$BODY" 2>&1; }
 U_OUT="$(u_kk dp.tffixture 'kk_copy_state soleur prd EGRESS_AUDIT_INGEST_TOKEN')"
-eq "C4.19k control: with a real-shaped token kk_copy_state DOES call doppler (so the next rows can see a read)" "$(nlog "$UD/doppler.log" .)" '1'
+eq "C4.19k control: with a real-shaped token kk_copy_state DOES invoke the Doppler stub (so the next rows can see a read)" "$(nlog "$UD/doppler.log" .)" '1'
 U_OUT="$(u_kk "$DTF_STANDIN_FIXTURE" 'kk_copy_state soleur prd EGRESS_AUDIT_INGEST_TOKEN')"
 eq "C4.19l kk_copy_state holding the stand-in is its own cause class (unknown:dtf_standin), with no Doppler call" "$U_OUT|$(nlog "$UD/doppler.log" .)" 'unknown:dtf_standin|0'
 U_OUT="$(u_kk "$DTF_STANDIN_FIXTURE" 'KK_CP=("k|soleur|prd|EGRESS_AUDIT_INGEST_TOKEN|x"); kk_pre_state')"
