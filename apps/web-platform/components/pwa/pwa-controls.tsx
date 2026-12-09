@@ -179,6 +179,10 @@ export function PwaControls({
   // Post-commit reveal-aware focus restoration: when an explicit user action
   // removes the active strip, move focus to the next revealed strip's primary
   // button if one became visible, otherwise restore focus to main content.
+  // `installing` is included so `handleInstall`'s `finally` commit (`true -> false`)
+  // always drains `pendingFocusRestoreRef` even if `appinstalled`, a waiting SW, or
+  // a newer `beforeinstallprompt` already kept `[showUpdate, showInstall, showIos]`
+  // unchanged while `prompt()` was pending.
   useEffect(() => {
     if (!pendingFocusRestoreRef.current) return;
     pendingFocusRestoreRef.current = false;
@@ -196,7 +200,7 @@ export function PwaControls({
     } else {
       document.getElementById("main-content")?.focus({ preventScroll: true });
     }
-  }, [showUpdate, showInstall, showIos]);
+  }, [showUpdate, showInstall, showIos, installing]);
 
   if (standalone) return null;
 

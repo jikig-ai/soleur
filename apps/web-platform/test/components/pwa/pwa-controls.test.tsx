@@ -222,16 +222,19 @@ describe("PwaControls", () => {
     const button = (await screen.findByRole("button", { name: /install app/i })) as HTMLButtonElement;
     const dismissBtn = screen.getByRole("button", { name: "Dismiss install prompt" }) as HTMLButtonElement;
 
-    // Two synchronous DOM clicks inside ONE act() prove the synchronous installingRef
-    // lock fires before React commits disabled={true}.
+    // Two synchronous DOM clicks + a same-tick dismiss click inside ONE act() prove
+    // the synchronous installingRef lock blocks both double-prompt and mid-prompt dismiss
+    // before React commits disabled={true}.
     act(() => {
       button.click();
       button.click();
+      dismissBtn.click();
     });
     expect(prompt).toHaveBeenCalledTimes(1);
     expect(button.disabled).toBe(true);
     expect(button.getAttribute("aria-busy")).toBe("true");
     expect(dismissBtn.disabled).toBe(true);
+    expect(localStorage.getItem("soleur:pwa-install-dismissed")).toBeNull();
 
     await act(async () => {
       rejectPrompt(new Error("user gesture expired"));
@@ -435,6 +438,48 @@ describe("PwaControls", () => {
       resolvePrompt();
       await Promise.resolve();
     });
+    expect(document.activeElement).toBe(textarea);
+  });
+
+  test("appinstalled mid-prompt drains focus-restore latch in finally so a later passive SW update never steals composer focus", async () => {
+    renderWithMain();
+    await waitFor(() => expect(h.onCapture).not.toBeNull());
+    await waitFor(() => expect(h.updateCb).not.toBeNull());
+
+    let resolvePrompt!: () => void;
+    const prompt = vi.fn().mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePrompt = resolve;
+        }),
+    );
+    act(() => h.onCapture!({ prompt }));
+
+    const installBtn = await screen.findByRole("button", { name: /install app/i });
+    installBtn.focus();
+    fireEvent.click(installBtn);
+
+    // Chromium fires `appinstalled` while `prompt()` is still pending, unmounting
+    // the Install strip and dropping activeElement to document.body.
+    act(() => h.onInstalled!());
+    expect(screen.queryByRole("button", { name: /install app/i })).toBeNull();
+
+    // Settling `prompt()` must run the focus-restore effect immediately (moving focus
+    // to #main-content) and clear pendingFocusRestoreRef — NOT leave it latched.
+    await act(async () => {
+      resolvePrompt();
+      await Promise.resolve();
+    });
+    expect(document.activeElement).toBe(document.getElementById("main-content"));
+
+    // Later, user focuses chat textarea and a background SW update arrives:
+    // focus MUST remain on the textarea (never stolen by a stale latch).
+    const textarea = screen.getByRole("textbox", { name: "Chat input" });
+    textarea.focus();
+    expect(document.activeElement).toBe(textarea);
+
+    act(() => h.updateCb!({ id: "bg-waiting-sw" }));
+    await screen.findByText("Update available");
     expect(document.activeElement).toBe(textarea);
   });
 });

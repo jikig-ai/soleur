@@ -232,6 +232,7 @@ test.describe("PWA Install App placement and dismissal — desktop", () => {
     page,
   }) => {
     const measuredBg: Record<string, string> = {};
+    await setupDashboardMocks(page);
 
     for (const theme of ["dark", "light"] as const) {
       await page.addInitScript(
@@ -241,7 +242,6 @@ test.describe("PWA Install App placement and dismissal — desktop", () => {
         },
         [THEME_KEY, theme, INSTALL_DISMISSED_KEY] as const,
       );
-      await setupDashboardMocks(page);
       await gotoOrSkip(page, "/dashboard");
 
       const pwaControls = page.getByTestId("pwa-controls");
