@@ -19,8 +19,8 @@ Ref #12867 (never Closes; #12867 stays open until the connector and registry PR 
 These are the last PRs in the jump move of the web-1 retirement (#12867, epic #9421, ADR-327). They move the CI SSH
 jump from web-1 to the dedicated bastion, and they keep a one-merge way back.
 
-- **J-a** (draft PR #13684, in review in another session) builds the parts these PRs rely on, with the holder value
-  still `"web-1"`: `var.jump_holder`, the generator's `--holder bastion` mode, the bastion host-key pin, the
+- **J-a** (PR #13684, merged 2026-12-09 as `5071817a34`) built the parts these PRs rely on, with the holder value
+  still `"web-1"`: `local.jump_holder` in `tunnel.tf`, the generator's `--holder bastion` mode, the bastion host-key pin, the
   DR-1/R10/C2 gates and `jump-dial-probe.yml`.
 - **J-log** (#13671, merged as 350ec081bb) is booted on bastion 179612616.
 
@@ -28,17 +28,96 @@ There are three PRs plus J-b1's revert (Ruled by CTO agent, 2026-12-08, Q1, re-a
 
 | PR | What | Does its merge alone change production? | Fallback |
 | --- | --- | --- | --- |
-| **J-b1** (this branch) | The probe's `via-web-2` rehearsal arm, J-a's `--holder bastion` config with only the `jump` block routed through web-1 then web-2, its own `SOLEUR_JUMP_REHEARSAL` verdict line, and the read-only `jump-flip-preflight.sh` | No. Its merge runs the push-apply and the web-platform release (it edits `apps/web-platform/infra/**`), but the generated config is byte-identical unless the probe sets the rehearsal input. A post-merge read proves it. | Its own revert PR, green before the arm is dispatched |
-| **J-b2** | The flip: `default = "bastion"`, two tftest rows, the Guard 2 assertions, and the ADR/ledger/C4/runbook wording against the variable | Yes: the push-apply rewrites the tunnel's `ssh.` ingress to `ssh://10.0.1.70:22` | J-c |
-| **J-c** | The drain: `default = "web-1"`, the two tftest rows back, one ADR-327 sentence. Stacked on J-b2, open and green before J-b2 merges, kept current while J-b2 is live | Yes: `ssh.` back to `ssh://10.0.1.10:22` | Not applicable |
+| **J-b1** (this branch) | The probe's `via-web-2` rehearsal arm, J-a's `--holder bastion` config with only the `jump` block routed through web-1 then web-2, its own `SOLEUR_JUMP_REHEARSAL` verdict line, and the read-only `jump-flip-preflight.sh` | No. Its merge runs the push-apply and the web-platform release (it edits `apps/web-platform/infra/scripts/jump-dial-probe.*`), but the bridge's config is byte-identical; only the probe writes a second config with `--rehearsal-via web-2`. A post-merge read proves it. | Its own revert PR, green before the arm is dispatched |
+| **J-b2** | The flip: `tunnel.tf` `jump_holder = "bastion"`, one tftest run, the holder row and `KEY_CEIL`, the Guard 2 assertions, the R11 freeze row, and the ADR/ledger/C4/runbook wording against `local.jump_holder` | Yes: the push-apply rewrites the tunnel's `ssh.` ingress to `ssh://10.0.1.70:22` | J-c |
+| **J-c** | The drain: `jump_holder = "web-1"`, the tftest run, holder row and `KEY_CEIL` back, one ADR-327 sentence. Stacked on J-b2, open and green before J-b2 merges, kept current while J-b2 is live | Yes: `ssh.` back to `ssh://10.0.1.10:22` | Not applicable |
 
-The docs are worded against the variable and name both admissible values, so J-c edits no ADR body, ledger or C4
+The docs are worded against `local.jump_holder` and name both admissible values, so J-c edits no ADR body, ledger or C4
 file (CTO R3). That keeps J-c small enough to stay current with `gh pr update-branch`.
 
 **What this session writes (CTO Q5).** This revision fixes the shape, the gates, the measurement and the ADR text.
 J-a's code is still being edited, so every item that depends on it is marked **[at J-a merge]**: probe inputs,
 generator internals, gate-library names, tftest run names, verdict reason words and the F7 file set. Phase 0 resolves
-them from J-a's merged commit in a dated update before any J-b1 code is written.
+them from J-a's merged commit in a dated update before any J-b1 code is written. Done: `## Plan update 2026-12-10`.
+
+## Plan update 2026-12-10 (Phase 0: J-a merged)
+
+J-a (#13684) merged 2026-12-09 as `5071817a34`. Its post-merge apply (run 48424642320) succeeded, and the probe (run
+48425384220) printed `SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict=PASS targets=3 ok=3`. The measurements, with the
+commands that produced them, are in `knowledge-base/project/specs/feat-12867-jump-b-flip/phase0-evidence.md`. J-a's
+shape moved four premises; the CTO agent ruled on them (Ruled by CTO agent, 2026-12-10). This section overrides any
+older text below that disagrees with it; the sections J-b1 executes were edited to match.
+
+- **U1, the holder is a local (Q1).** No `variable "jump_holder"` exists; the holder is `tunnel.tf`'s
+  `  jump_holder            = "web-1"` in a `locals` block, read by `scripts/lib/jump-holder.sh`
+  `jump_holder_committed`. J-b2 changes that one line to `"bastion"`; J-c puts it back. Docs say `local.jump_holder`.
+  In `tests/jump-holder-role.tftest.hcl` J-b2 turns `default_holder_is_web_1` into `holder_is_bastion` (holder
+  `bastion`, `local.jump_holder_private_ip == local.bastion_private_ip`, ingress `ssh://${local.bastion_private_ip}:22`,
+  role map unchanged); J-c restores it. Both also flip `web-hosts-generic.test.sh`'s holder row and lower or restore
+  its `KEY_CEIL` by the measured count of `"web-1"` literals removed (expected 2). The `reject_an_override_*` runs
+  cannot exist against a local. The IaC line "R12 refuses `TF_VAR_jump_holder` overrides" is moot (J-a's D2 closed
+  that channel); the architecture-review R12 (J-c needs the whole root to apply) and its follow-up issue stand.
+  J-b2 no longer edits `variables.tf`, so it no longer wakes `registry-host-replace-dispatch.yml`.
+- **U2, the rehearsal is a generator flag, not a bridge input (Q2).** `write-ssh-config.sh` gains
+  `--rehearsal-via web-2`, accepted only with `--holder bastion`. Only `jump-dial-probe.yml` passes it, in a step after
+  the bridge, writing a second file `$BRIDGE_SSH_CONFIG.rehearsal`; `teardown.sh` removes its `.known_hosts` and
+  `.dial.log` siblings. `action.yml` and the bridge's up-check are unchanged; without the flag the output is
+  byte-identical to the golden. Block order: `Host jump bastion 10.0.1.70` (HostName 10.0.1.70, Port 22, User
+  `soleur-jump`, HostKeyAlias `bastion`, ed25519 only, strict, `ProxyJump via-web-2`); `Host via-entry` (today's web-1
+  jump block: 127.0.0.1:2222, web-1's user, alias and pin); `Host via-web-2` (HostName 10.0.1.11, root,
+  `HostKeyAlias web-2`, `ProxyJump via-entry`); J-a's three target blocks unchanged; `Host *`. The rehearsal parser:
+  first Host `jump`; `via-*` are hops and must be exactly `via-entry` and `via-web-2`; the rest exactly
+  {web-1, web-2, git-data}, else `config_refused`. Dial order stops at the first failure: via-entry, via-web-2, jump,
+  then each target; on a failure the earlier stages are re-checked once and the reason moves to the first that now
+  fails. Verdict line: `SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=<PASS|FAIL> reason=<word> hops=3 targets=3
+  ok=<n>`, no `holder=` field. Reason words, a closed set: `ok`, `holder_not_web_1` (nothing dialled),
+  `config_refused`, `hop_hostkey_mismatch`, `hop_failed`, `bastion_hostkey_mismatch`, `bastion_refused`,
+  `target_hostkey_mismatch`, `target_unreachable`. The removal issue also removes the flag and the teardown line.
+- **U3, the preflight lives in `scripts/` (Q3).** `scripts/jump-flip-preflight.sh` and
+  `scripts/jump-flip-preflight.test.sh`, registered by `run_suite` in `scripts/test-all.sh` (precedent
+  `scripts/bastion-jump-log-read.sh`), so a fix to it is not a production push-apply. J-b1 still fires the push-apply
+  because it edits `apps/web-platform/infra/scripts/jump-dial-probe.{sh,test.sh}`, so the post-merge read
+  `jump_up ... reason=ok holder=web-1` stands. If a merge-trigger table ever shows no push-apply fired, the read is the
+  first bridge run on a sha at or after the squash (the arm dispatch's own bridge step, before any rehearsal dial).
+- **U4, F7 is 12 workflows (Q4).** A member is top-level triggerable (a `workflow_call`-only file counts as its caller)
+  and calls `cf-tunnel-ssh-bridge`, or runs terraform plan or apply against `apps/web-platform/infra` with the real
+  backend, or holds a workflow- or job-level concurrency group `terraform-apply-web-platform-host` or `web-1-swap`
+  (carried Ruling O), or is `jump-dial-probe.yml`. Members: apply-deploy-pipeline-fix, apply-web-platform-infra,
+  git-data-cutover, workspaces-luks-cutover, workspaces-luks-verify, jump-dial-probe, cf-lb-overlay,
+  scheduled-terraform-drift, key-rotate, inngest-key-rotate, inngest-provision-rehearsal, web-platform-release.
+  `infra-validation.yml` is out (backend off on push; its PR plan holds no lock and runs on J-c's own checks). J-b2
+  carries one `Gate: no-inflight-run <file>` line per member; the preflight test derives the set and pins 12.
+- **U5, the UF reads (Q5).** "After" is the first read at or after the later of UF-d PASS and "during" PASS + 60 min,
+  and no later than "during" PASS + 4 h; a read not taken by then is `unverified` and holds. Windows: "before" UF-c
+  `--since 24h`, UF-b `--since` the owner-attested session's start; "during" and "after" `--since` J-b2's squash
+  `committed_at`. Commands:
+  - UF-a, per `soleur-git-data-prd` and `soleur-git-data-host-prd`: `doppler run --no-fallback --only-secrets
+    BETTERSTACK_API_TOKEN_READONLY -p soleur -c prd_terraform -- env -u SHELLOPTS -u BASH_ENV -u BASHOPTS bash
+    --noprofile --norc -c 'BS_TOKEN="$BETTERSTACK_API_TOKEN_READONLY" exec bash
+    apps/web-platform/infra/arm-heartbeats.sh --status <name>'`; pass only on `paused=false status=up`.
+  - UF-b: `doppler run -p soleur -c prd_terraform --only-secrets
+    BETTERSTACK_QUERY_HOST,BETTERSTACK_QUERY_USERNAME,BETTERSTACK_QUERY_PASSWORD --no-exit-on-missing-only-secrets --
+    scripts/followthroughs/git-data-replication-signal.sh --since <stamp>`; pass `host_verdict=MARKERS_PRESENT` per
+    host in scope; N/A (LB weight 0, or store flag off) needs its proving read printed, else `unverified`;
+    `ZERO_MARKERS_WITH_SESSIONS` fails; `NO_SESSIONS`, `PENDING`, `READ_UNCLEAN` hold.
+  - UF-c: control read `doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since <w> --grep
+    'agent_sessions_live='` (each host's newest row under 2 min old), then the same command once per phrase:
+    `git-data replication push failed`, `git-data replication shed`, `git-data replication push pin fault`,
+    `git-data replication refused`, `ensure-workspace-repo silent fallback` (counted only with `op=git-data-overlay`);
+    each zero rows.
+  - UF-d: `gh workflow run jump-dial-probe.yml --ref main -f arm=holder`, then `gh run watch <id> --exit-status`; pass
+    `SOLEUR_JUMP_DIAL v=1 holder=bastion verdict=PASS targets=4 ok=4` (web-1 becomes a target).
+- **U6, Guard 2 (Q6).** Against the existing tests M1-M3 are RED and M4 (an `if:` on the tunnel write reading the
+  bridge's outcome) survives; J-b2's step-order and no-`if:` assertion closes it. J-b2 re-runs the battery: M4 must
+  turn RED, and a new M5 (the tunnel write moved after "CF Tunnel SSH bridge (gated)") must too.
+- **U7, R11 (Q7).** C2 (`tests/scripts/lib/jump-holder-gate.sh` `ci_key_rotation_gate`, wired into the per-merge plan
+  step and the other infra applies) discharges only R11's apply-time clause, and "the C2 rotation refusal cited (R11)"
+  is met by it. J-b2 still adds the `bastion.test.sh` JUMP freeze row: while `jump_holder_committed` is `bastion`, the
+  lock file's sha256 equals the value pinned in J-b2 and the `tls_private_key.ci_ssh` block in `ci-ssh-key.tf` equals
+  its pinned hash; inert while the holder is web-1, so J-c does not touch it.
+- **U8, merge triggers.** J-b1's files fire apply-web-platform-infra, infra-validation and web-platform-release (via
+  `apps/web-platform/infra/scripts/`); J-b2's fire those three plus validate-vector-config (`bastion.test.sh`) and
+  version-bump-and-release (`terraform-target-parity.test.ts`); J-c's fire the first three.
 
 ## Research Insights
 
@@ -103,6 +182,9 @@ them from J-a's merged commit in a dated update before any J-b1 code is written.
 
 On J-a's branch `origin/feat-one-shot-12867-jump-a`, pushed head 1ec57879c9:
 
+> **Superseded 2026-12-10:** J-a merged a different shape (no `variable "jump_holder"`, no `reject_an_override_*`
+> runs); see `## Plan update 2026-12-10` U1 and `phase0-evidence.md`.
+
 - `apps/web-platform/infra/variables.tf`, `variable "jump_holder"`: anchor `default     = "web-1"`.
 - `apps/web-platform/infra/tunnel.tf`: `jump_holder_committed`, `jump_role_private_ips`, `jump_holder_private_ip`,
   the R12 precondition, ingress `service = "ssh://${local.jump_holder_private_ip}:22"`.
@@ -162,6 +244,9 @@ On main (350ec081bb):
 
 ## Rulings this plan follows
 
+> **Amended 2026-12-10:** U1-U7 of `## Plan update 2026-12-10` supersede R3's variable and `variables.tf`
+> wording, Ruling B's path, the IaC R12 line and R11's scope; the rulings below are kept as given.
+
 **Carried, not re-litigated:** the archived governing plan's rulings, the J-a plan's R1-R12 and T1-T9, and the
 review-input table of #12867 comment 7314752658.
 
@@ -183,7 +268,7 @@ review-input table of #12867 comment 7314752658.
 
 - **R1/R2:** J-b1 stays, and it is a CI dial change. `jump_up reason=ok` proves only the host key (J-a's B6 row shows
   it beside `Permission denied (publickey)`), so only J-b1's authenticated hop proves login and PermitOpen first.
-- **R3:** docs worded against `var.jump_holder` naming both values; enforced-address sites (ADR-220 D4, ledger `/10`
+- **R3:** docs worded against `local.jump_holder` naming both values; enforced-address sites (ADR-220 D4, ledger `/10`
   `enforced_at`, the #12880 allowlist) list both 10.0.1.10 and 10.0.1.70. J-c is `variables.tf`, two tftest rows and
   one dated ADR-327 sentence. Q4's per-ADR addenda and Ruling A's keeper are withdrawn. First sync after J-b2's squash
   is a `rebase --onto` with a patch-id check; later syncs `gh pr update-branch`; every gate reads that J-c's diff
@@ -293,38 +378,47 @@ The network-outage checklist applies: SSH and the tunnel, L3 to L7.
 
 ### J-b1: the rehearsal arm (holder still web-1)
 
-- **Generator [at J-a merge: input and alias names].** When the bridge action's rehearsal input is set, the generator
-  emits J-a's `--holder bastion` config with only the `jump` block changed:
-  - a web-1 entry alias (today's `jump` block: 127.0.0.1:2222, web-1's user and pin)
-  - a web-2 hop alias (HostName 10.0.1.11, root, CI key, web-2's pin, `ProxyJump` the entry)
-  - `jump`: HostName 10.0.1.70, `User soleur-jump`, `HostKeyAlias bastion`, `HostKeyAlgorithms ssh-ed25519`, strict
-    checking against the pin, `ProxyJump` the web-2 hop
-  - J-a's target rows unchanged (each `ProxyJump jump`), so the rehearsal runs the exact rows J-b2 will run.
-  - The hop aliases are written before `jump`, or named so the probe's target parser skips them; the probe's target
-    list in a rehearsal config is exactly web-1, web-2, git-data.
-  - Without the input the output is byte-identical to J-a's golden. Only `jump-dial-probe.yml` sets the input.
-- **Probe arm [at J-a merge: function names, reason words].** `jump-dial-probe.yml` gains a `workflow_dispatch` input
-  `arm`: `holder` (default, today's behaviour, `SOLEUR_JUMP_DIAL v=1` lines unchanged) or `via-web-2`.
-  - `via-web-2` refuses with a named terminal state unless the committed holder (`scripts/lib/jump-holder.sh`) is
-    `web-1`. After J-b2 the arm is inert.
-  - It authenticates the hop chain to `jump` as `soleur-jump`, then runs the existing per-target banner and host-key
-    check over `-W` from the bastion.
-  - Lines: `SOLEUR_JUMP_REHEARSAL v=1 via=web-2 target=<t> ...` and one verdict line `SOLEUR_JUMP_REHEARSAL v=1
-    via=web-2 verdict=<PASS|FAIL> reason=<word> targets=<n>`.
-  - The probe header's "logs in to no target" property is restated: true for the holder arm; the rehearsal arm logs
-    in to web-2 (as a forward-only hop) and to the bastion as `soleur-jump`.
-- **`jump-flip-preflight.sh` (Ruling B).** Read-only. Acts `jb1-merge`, `jb1-dispatch`, `jb2-merge`, `post-flip`,
-  `later-act`. Every item in `## Measurement` is one `item=` line. Unreadable is `result=unverified`, never `ok`.
+- **Generator (U2).** `write-ssh-config.sh` gains `--rehearsal-via web-2`, refused unless `--holder bastion`. With
+  it, the output is J-a's `--holder bastion` config with only the `jump` block changed and two hop aliases added
+  after it, in this order:
+  - `Host jump bastion 10.0.1.70`: HostName 10.0.1.70, Port 22, `User soleur-jump`, `HostKeyAlias bastion`,
+    `HostKeyAlgorithms ssh-ed25519`, strict checking against the pin, `ProxyJump via-web-2`
+  - `Host via-entry`: today's web-1 `jump` block (127.0.0.1:2222, web-1's user, alias and pin)
+  - `Host via-web-2`: HostName 10.0.1.11, root, `HostKeyAlias web-2`, web-2's pin, `ProxyJump via-entry`
+  - J-a's target rows unchanged (each `ProxyJump jump`), so the rehearsal runs the exact rows J-b2 will run; then
+    `Host *`.
+  - Each hop alias has one name and no IP, so it never matches a target pattern.
+  - Without the flag the output is byte-identical to J-a's golden. Only `jump-dial-probe.yml` passes it, in a step
+    after the bridge, to a second file `$BRIDGE_SSH_CONFIG.rehearsal`; `teardown.sh` removes its `.known_hosts` and
+    `.dial.log` siblings. `action.yml` is not edited.
+- **Probe arm (U2).** `jump-dial-probe.yml` gains a `workflow_dispatch` input `arm`: `holder` (default, today's
+  behaviour, `SOLEUR_JUMP_DIAL v=1` lines unchanged) or `via-web-2`.
+  - `via-web-2` refuses with `reason=holder_not_web_1` and dials nothing unless `jump_holder_committed` reads `web-1`.
+    After J-b2 the arm is inert.
+  - The rehearsal parser takes `jump` first, `via-entry` and `via-web-2` as hops, and exactly web-1, web-2, git-data as
+    targets; anything else is `config_refused`.
+  - It dials via-entry, via-web-2, jump, then each target with the existing banner and host-key check, stopping at the
+    first failure; the earlier stages are re-checked once and the reason moves to the first that now fails.
+  - Lines: `SOLEUR_JUMP_REHEARSAL v=1 via=web-2 stage=<s> ...` per stage and one verdict line
+    `SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=<PASS|FAIL> reason=<word> hops=3 targets=3 ok=<n>`.
+  - The probe header's "authenticates to the jump holder only" is restated: true for the holder arm; the rehearsal arm
+    logs in to web-1 and web-2 as forward-only hops and to the bastion as `soleur-jump`.
+- **`scripts/jump-flip-preflight.sh` (Ruling B, U3).** Read-only. Acts `jb1-merge`, `jb1-dispatch`, `jb2-merge`,
+  `post-flip`, `later-act`. Every item in `## Measurement` is one `item=` line. Unreadable is `result=unverified`,
+  never `ok`.
 - **Arm FAIL handling.** J-b1 stays merged on FAIL: it is dispatch-only and no other caller emits the rehearsal
   config. At most three re-dispatches, each its own typed go and recorded window.
 
-  | Verdict reason [at J-a merge: exact words] | Meaning | Next act |
+  | Verdict reason (U2) | Meaning | Next act |
   | --- | --- | --- |
-  | host-key mismatch at `jump` | the bastion's served key differs from the pin | breach runbook (`breach-access-log-investigation.md`); no retry |
-  | refused or auth failure at `jump` | nft source, key `from=`, PermitOpen or the key | owner diagnosis from J-log and the monitor; a fix is a replace, then re-dispatch |
-  | failure at the entry or web-2 hop | not a bastion fault | fix the hop, re-dispatch |
-  | a target's key mismatch from the bastion | target pin vs served key | per-target triage; breach runbook if the pin did not change |
-  | refused: holder not web-1 | J-b2 is live | none; the arm is inert by design |
+  | `bastion_hostkey_mismatch` | the bastion's served key differs from the pin | breach runbook (`breach-access-log-investigation.md`); no retry |
+  | `bastion_refused` | nft source, key `from=`, PermitOpen or the key (also a target's `jump_refused`) | owner diagnosis from J-log and the monitor; a fix is a replace, then re-dispatch |
+  | `hop_failed` | the entry or web-2 hop failed: not a bastion fault | fix the hop, re-dispatch |
+  | `hop_hostkey_mismatch` | a hop's served key differs from its pin | breach runbook; no retry |
+  | `target_hostkey_mismatch` | a target's key mismatch from the bastion | per-target triage; breach runbook if the pin did not change |
+  | `target_unreachable` | bastion egress or nft to a target | per-target triage |
+  | `config_refused` | the rehearsal config is not the expected shape | fix the generator |
+  | `holder_not_web_1` | J-b2 is live, or the holder is unreadable | none; the arm is inert by design |
 
 - **J-log interplay.** The arm's login is a real jump use: the reader returns `outcome=jump-use` with `accept`/`open`
   events inside the arm's run window. `jb-evidence.md` records each run's `[started_at, completed_at]`; the breach
@@ -335,32 +429,32 @@ The network-outage checklist applies: SSH and the tunnel, L3 to L7.
 - **Revert PR.** Before the merge: a draft inverse-diff branch on J-b1's head, rehearsed against every gate and green.
   After the squash: rebuilt as `git revert <squash>` on main with a patch-id check against the inverse diff, green
   before the arm dispatch. Its apply needs no bastion path: J-b1 touches no `.tf`, the census shows only the probe
-  sets the rehearsal input, and the rehearsal-off golden is byte-identical. Merged only if J-b1 misbehaves (its
+  passes `--rehearsal-via`, and the rehearsal-off golden is byte-identical. Merged only if J-b1 misbehaves (its
   post-merge push-apply read is red, or a non-probe caller emits the rehearsal config). Closed unmerged when J-b2
   merges.
-- **Removal issue.** Filed at J-b1's ship: remove the `via-web-2` arm and the rehearsal input, triggered by #12871.
+- **Removal issue.** Filed at J-b1's ship: remove the `via-web-2` arm, the `--rehearsal-via` flag and its teardown line, triggered by #12871.
 
 ### J-b2: the flip
 
-- `apps/web-platform/infra/variables.tf`: `default = "web-1"` → `default = "bastion"`. `jump_holder_committed` and
-  R12 follow from the regex [at J-a merge: confirm].
-- `tests/jump-holder-role.tftest.hcl`: `default_holder_is_web_1` → `default_holder_is_bastion` (ingress
-  `ssh://10.0.1.70:22` through `local.bastion_private_ip`); `reject_an_override_to_bastion` →
-  `reject_an_override_to_web_1`; the other two kept.
+- `apps/web-platform/infra/tunnel.tf`: `jump_holder = "web-1"` → `"bastion"` (U1). `jump_holder_committed` reads it.
+  `web-hosts-generic.test.sh`'s holder row expects `"bastion"`; `KEY_CEIL` drops by the measured count.
+- `tests/jump-holder-role.tftest.hcl`: `default_holder_is_web_1` → `holder_is_bastion` (ingress
+  `ssh://${local.bastion_private_ip}:22`, `local.jump_holder_private_ip == local.bastion_private_ip`, role map
+  unchanged); every other run kept (U1).
 - **Guard 2 assertions** in `terraform-target-parity.test.ts`: the `refClosure` of
   `cloudflare_zero_trust_tunnel_cloudflared_config.web` holds no `hcloud_*`/`tls_*` bastion address; the step that
   applies the non-SSH allow-list (tunnel write) precedes "CF Tunnel SSH bridge (gated)" and has no `if:` on the
   bridge's outcome.
 - **Docs, worded against the variable (R3):**
-  - ADR-220: D1a "the runner reaches the jump holder (`var.jump_holder`: web-1 10.0.1.10, or bastion 10.0.1.70)"; D4
+  - ADR-220: D1a "the runner reaches the jump holder (`local.jump_holder`: web-1 10.0.1.10, or bastion 10.0.1.70)"; D4
     lists both addresses, not set now; every other `10.0.1.10` site gets a dated note.
-  - ADR-114 I2: "ingress terminates on the jump holder (`var.jump_holder`)"; correct "no cloudflared on web-2".
+  - ADR-114 I2: "ingress terminates on the jump holder (`local.jump_holder`)"; correct "no cloudflared on web-2".
   - ADR-327: a "2026-12-08 (#12867 J-b2)" addendum; J-a's addendum to accepted; the bastion's PerSourcePenalties
     exemption for 10.0.1.11 recorded as needed at ≥9.8.
-  - Ledger `connections/8`, `/9`, `/10`: "the jump holder (`var.jump_holder`: web-1 or bastion)"; `/10`'s
+  - Ledger `connections/8`, `/9`, `/10`: "the jump holder (`local.jump_holder`: web-1 or bastion)"; `/10`'s
     `enforced_at` lists both hosts.
-  - C4: keep `deploy.` on `tunnel -> hetzner` with `ssh.` worded "while `var.jump_holder` = web-1"; add
-    `tunnel -> bastion` "`ssh.` while `var.jump_holder` = bastion"; add forwards `bastion -> hetzner` and
+  - C4: keep `deploy.` on `tunnel -> hetzner` with `ssh.` worded "while `local.jump_holder` = web-1"; add
+    `tunnel -> bastion` "`ssh.` while `local.jump_holder` = bastion"; add forwards `bastion -> hetzner` and
     `bastion -> gitDataStore`; the tunnel element description and the bastion container's "no role yet" reworded the
     same way; regenerate `model.likec4.json`.
   - `breach-access-log-investigation.md`: the scope paragraph names the variable, not "until #12867's flip".
@@ -375,7 +469,7 @@ The network-outage checklist applies: SSH and the tunnel, L3 to L7.
 
 ### J-c: the drain
 
-- Branch from J-b2's head: `default = "web-1"`, the two tftest rows back, one ADR-327 sentence: "J-c (#12867) returns
+- Branch from J-b2's head: `jump_holder = "web-1"`, the tftest run, holder row and `KEY_CEIL` back, one ADR-327 sentence: "J-c (#12867) returns
   the jump to web-1; the merge commit dates it."
 - Open as a draft before J-b2 is ready, green.
 - Right after J-b2's squash: `git rebase --onto origin/main <J-b2 head> <J-c>`, patch-id equal to the pre-squash
@@ -416,7 +510,7 @@ Classified push-apply outcomes:
 
 ## Implementation Phases
 
-0. **[at J-a merge] Plan update.** From J-a's merged commit:
+0. **Plan update (done 2026-12-10, `## Plan update 2026-12-10`).** From J-a's merged commit:
    - confirm `bastion-ssh-host-key.pub` on main carries the key line; stop if not
    - resolve every **[at J-a merge]** item (input, alias, function, tftest and reason names)
    - derive the F7 set: every top-level-triggerable workflow that calls `cf-tunnel-ssh-bridge`, or runs
@@ -427,7 +521,7 @@ Classified push-apply outcomes:
    - run Guard 2's mutations against the existing tests
    - stop if J-a's shape moved a Rulings premise; that goes back to the CTO
 1. **J-b1 RED.** Guard 1 rows, the census row, probe rows (each rehearsal terminal state, the holder-not-web-1
-   refusal, `targets=3` in a rehearsal config, `SOLEUR_JUMP_DIAL` lines byte-unchanged), preflight rows over fixtures.
+   refusal, `hops=3 targets=3` in a rehearsal config, `SOLEUR_JUMP_DIAL` lines byte-unchanged), preflight rows over fixtures.
 2. **J-b1 GREEN,** then the docs and the full battery.
 3. **J-b1 revert:** the inverse-diff branch, rehearsed in a scratch worktree, opened as a draft.
 4. **J-b1 ship to draft;** ready when the Class R reads pass. The PR body's first line answers "does merging this
@@ -441,7 +535,7 @@ Classified push-apply outcomes:
 7. **J-b2 merge and UF-d** on one typed go naming both commands. Between them: the "during" read, J-c rebuilt and
    green, `--act post-flip`. The stop rule decides whether J-c merges.
 
-**F7 read of 2026-12-08 (input to Phase 0, not authoritative).** Bridge callers: `apply-deploy-pipeline-fix.yml`,
+**F7 read of 2026-12-08 (input to Phase 0, not authoritative; superseded by U4, 12 members).** Bridge callers: `apply-deploy-pipeline-fix.yml`,
 `apply-web-platform-infra.yml`, `git-data-cutover.yml`, `workspaces-luks-cutover.yml`, `workspaces-luks-verify.yml`
 (daily cron). `bastion-host-create.yml` and `bastion-host-replace.yml` are `workflow_call`-only and map to
 `apply-web-platform-infra.yml`. The other `INFRA_DIR`/`infra-credentials` users must be classified by Phase 0.
@@ -450,18 +544,19 @@ Classified push-apply outcomes:
 
 - `knowledge-base/project/specs/feat-12867-jump-b-flip/tasks.md` (this session)
 - `knowledge-base/project/specs/feat-12867-jump-b-flip/jb-evidence.md` (J-b1 work phase)
-- `apps/web-platform/infra/scripts/jump-flip-preflight.sh` and `.test.sh` (J-b1)
+- `scripts/jump-flip-preflight.sh` and `scripts/jump-flip-preflight.test.sh` (J-b1, U3), registered in `scripts/test-all.sh`
 
 ## Files to Edit
 
 This session: `plugins/soleur/test/preflight-discoverability-test.test.ts` (`BASELINE_DECLARED_PROBES` +1, with the
 PLACEMENT/TRUTH/NO SUBSTITUTE comment; this plan declares `credentials_required`).
 
-J-b1, after J-a merges; exact paths **[at J-a merge]**:
+J-b1, after J-a merges; exact paths resolved 2026-12-10 (U2, U3):
 
-- `.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh`, `action.yml` (input), `write-ssh-config.test.sh`
+- `.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh`, `teardown.sh` (the rehearsal file's siblings),
+  `write-ssh-config.test.sh`; not `action.yml`
 - `.github/workflows/jump-dial-probe.yml`, `apps/web-platform/infra/scripts/jump-dial-probe.sh`, `jump-dial-probe.test.sh`
-- `tests/scripts/test-no-tofu-ssh.sh` (census: only the probe sets the rehearsal input)
+- `tests/scripts/test-no-tofu-ssh.sh` (census: only the probe passes `--rehearsal-via`)
 - `scripts/encryption-posture-ledger.json` (the rehearsal row; `/13` stale text)
 - `knowledge-base/engineering/architecture/diagrams/model.c4` (the `hetzner -> bastion` rehearsal edge; regenerate `model.likec4.json`)
 - `knowledge-base/engineering/architecture/decisions/ADR-327-...md` (one dated line)
@@ -489,7 +584,7 @@ J-b2 and J-c: as listed in `## Technical Approach`.
   - web hosts: live founder sessions and the runtime secrets in their environment
   - LUKS cutover/verify: the workspace volumes [at Phase 0: name whether key material crosses the session]
   - J-b1 adds one: the rehearsal logs in to web-2 as a forward-only hop, through its own pinned alias.
-  - Mitigations: J-a's pin and Guard 1's resolved-value rows; the census (only the probe sets the rehearsal input);
+  - Mitigations: J-a's pin and Guard 1's resolved-value rows; the census (only the probe passes `--rehearsal-via`);
     `ForceCommand nologin`, `PermitTTY no`, `restrict,port-forwarding` and `PermitOpen` on the bastion; J-log as the
     off-host record of every jump use.
 - **Single point of failure.** After J-b2 every CI SSH path depends on the bastion. `git-data-cutover.yml` and
@@ -540,7 +635,7 @@ discoverability_test:
 ### Terraform changes
 
 - J-b1: none (`.tf` untouched).
-- J-b2: `variables.tf` default only. J-c: the same line back.
+- J-b2: `tunnel.tf` `jump_holder` local only (U1). J-c: the same line back.
 - No new resource, provider or sensitive variable.
 
 ### Apply path
@@ -556,7 +651,8 @@ No `terraform_data` SSH provisioner changes. The 33 connection blocks follow the
 
 ### Distinctness / drift safeguards
 
-- R12 refuses `TF_VAR_jump_holder` overrides.
+- The holder is a local, so no `TF_VAR` can override it (J-a D2; `jump-holder.test.sh` and `test-jump-holder-gate.sh`
+  assert no `variable "jump_holder"`).
 - Guard 2 keeps the tunnel write's closure free of bastion state and ahead of the bridge.
 - A zero-pending-drift read before J-b2 (P2).
 
@@ -724,10 +820,10 @@ Three PRs plus J-b1's revert are the minimum the amendment allows (CTO Q1, Q2, R
 ### J-b1 — Pre-merge (PR)
 
 - [ ] Guard 1 rows green; its mutation rows RED under mutation.
-- [ ] With the rehearsal input off, the generated config is byte-identical to J-a's golden.
-- [ ] The census row: only `jump-dial-probe.yml` sets the rehearsal input.
+- [ ] Without `--rehearsal-via`, the generated config is byte-identical to J-a's golden.
+- [ ] The census row: only `jump-dial-probe.yml` passes `--rehearsal-via`.
 - [ ] Probe rows: each rehearsal terminal state prints its `SOLEUR_JUMP_REHEARSAL` verdict and FAIL exits 1; the arm
-  refuses when the committed holder is not `web-1`; a rehearsal config yields `targets=3`; `SOLEUR_JUMP_DIAL` lines
+  refuses when the committed holder is not `web-1`; a rehearsal config yields `hops=3 targets=3`; `SOLEUR_JUMP_DIAL` lines
   are byte-unchanged.
 - [ ] `jump-flip-preflight.sh` rows: each act's items over fixtures; an unreadable source is `unverified`, never `ok`.
 - [ ] The inverse-diff revert branch is green and its gate rehearsal is recorded.
@@ -735,7 +831,7 @@ Three PRs plus J-b1's revert are the minimum the amendment allows (CTO Q1, Q2, R
 ### J-b1 — Post-merge (operator)
 
 - [ ] The post-merge push-apply prints `jump_up ... reason=ok holder=web-1`.
-- [ ] On the typed go: `SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=PASS ... targets=3`.
+- [ ] On the typed go: `SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=PASS reason=ok hops=3 targets=3 ok=3`.
 - [ ] `jb-evidence.md` records the staleness tuple, the run window and a J-log read taken at least one `alive`
   interval later: `outcome=jump-use reason=none`, every event inside the window.
 
@@ -767,9 +863,9 @@ Three PRs plus J-b1's revert are the minimum the amendment allows (CTO Q1, Q2, R
 
 ### Guard 1 — the rehearsal hop's resolved pin (`write-ssh-config.test.sh`)
 
-**Property.** With the rehearsal input set, ssh resolves `jump` to 10.0.1.70, user `soleur-jump`, host-key alias
-`bastion`, ED25519 only and strict checking, through the web-2 hop and the web-1 entry, each with its own pin and
-strict checking; no caller-supplied option reaches a hop. With the input unset, the output equals J-a's golden.
+**Property.** With `--rehearsal-via web-2`, ssh resolves `jump` to 10.0.1.70, user `soleur-jump`, host-key alias
+`bastion`, ED25519 only and strict checking, through `via-web-2` and `via-entry`, each with its own pin and
+strict checking; no caller-supplied option reaches a hop. Without the flag, the output equals J-a's golden.
 
 **Assembly.** The single chokepoint is `write-ssh-config.sh`'s emission. Every caller reaches a hop only through the
 aliases it writes, and the test reads `ssh -G <alias>` over the written file, never the generator's source.
@@ -780,12 +876,12 @@ aliases it writes, and the test reads `ssh -G <alias>` over the written file, ne
 | --- | --- |
 | Drop `HostKeyAlgorithms ssh-ed25519` from `jump` | RED |
 | Write a `Host *` block with `StrictHostKeyChecking no` above the hop aliases | RED |
-| Omit `HostKeyAlias` from the web-2 hop alias | RED |
-| Emit the override with the input unset | RED (golden) |
+| Omit `HostKeyAlias` from `via-web-2` | RED |
+| Emit the override without the flag | RED (golden) |
 | Make the test's alias loop iterate zero aliases | RED (anti-vacuity) |
 
 **Harness rows.** One edit to the suite (its `ssh -G` stub returns the canonical line regardless of input) must turn
-it RED. One must-PASS input with the rehearsal input unset shows the existing aliases unchanged.
+it RED. One must-PASS input without the flag shows the existing aliases unchanged.
 
 **Anchor.** The expected pin is read from `bastion-ssh-host-key.pub`, which J-a's capture test guards against the live
 fingerprint, so it moves only with a capture.
@@ -806,7 +902,8 @@ J-a's `web-hosts-generic.test.sh` (`bastion_private_ip` a literal), and two new 
 | Add `-target=hcloud_server.bastion` to the per-merge plan step | RED |
 | Make `tunnel.tf`'s tunnel config read `hcloud_server.bastion.ipv4_address` | RED |
 | Make `local.bastion_private_ip` reference `hcloud_server.bastion` | RED |
-| Move the tunnel write after the bridge step, or gate it on the bridge's outcome | RED |
+| Gate the tunnel write on the bridge's outcome (M4; survives today's tests, U6) | RED |
+| Move the tunnel write after "CF Tunnel SSH bridge (gated)" (M5) | RED |
 | The `refClosure` walker returns an empty set | RED (anti-vacuity) |
 
 **Harness rows.** One suite edit (the step-list extractor returns an empty list) must turn it RED. One must-PASS

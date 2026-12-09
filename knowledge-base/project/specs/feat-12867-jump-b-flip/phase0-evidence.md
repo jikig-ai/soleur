@@ -73,6 +73,11 @@ Command: `grep -l 'cf-tunnel-ssh-bridge' .github/workflows/*.yml`, plus
 Judgement case: infra-validation.yml (push runs `init -backend=false` + validate only; its plan job is
 `pull_request`-only, real backend, `-refresh=false`, no bridge).
 
+Ruled 2026-12-10 (plan U4): the criterion also takes the concurrency groups `terraform-apply-web-platform-host`
+and `web-1-swap` (carried Ruling O), which adds key-rotate, inngest-key-rotate, inngest-provision-rehearsal and
+web-platform-release (`grep -nE '^\s*group:.*(terraform-apply-web-platform-host|web-1-swap)' .github/workflows/*.yml`);
+infra-validation is out. F7 = 12.
+
 ## 0.4 Merge triggers (push workflows whose paths match each PR's files)
 
 - J-b1: only `apps/web-platform/infra/scripts/jump-flip-preflight.sh` (the planned path) is under `apps/`; it alone
@@ -90,7 +95,7 @@ Judgement case: infra-validation.yml (push runs `init -backend=false` + validate
 
 The archived plan `knowledge-base/project/plans/archive/20261208-083217-2026-12-07-feat-bastion-jump-holder-dialer-pr-plan.md`
 UF table carries no commands and no "after" delay. The definitions are in #12867 comment 7314752658; the commands and
-the delay go to the CTO ruling rather than being copied.
+the delay were set by the CTO ruling (plan U5).
 
 ## 0.6 C2 (R11)
 

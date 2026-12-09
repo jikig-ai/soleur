@@ -3,29 +3,29 @@
 Plan: `knowledge-base/project/plans/2026-12-08-feat-jump-holder-flip-j-b-and-drain-j-c-plan.md`.
 Ref #12867, never Closes. No merge, dispatch, apply or replace without the owner's typed go naming the exact command.
 
-## 0. Plan update at J-a merge (blocked: `Gate: pr-merged 13684`)
+## 0. Plan update at J-a merge (done 2026-12-10; #13684 merged as 5071817a34; evidence `phase0-evidence.md`)
 
-- [ ] 0.1 Confirm `apps/web-platform/infra/bastion-ssh-host-key.pub` on main carries the key line (J-a T2); stop if not.
-- [ ] 0.2 Resolve every [at J-a merge] item: rehearsal input name, alias names, probe function and reason words, tftest run names, the `User` of the web-2 hop.
-- [ ] 0.3 Derive the F7 set from `on:` triggers (bridge callers ∪ `terraform` on `apps/web-platform/infra`), map `workflow_call`-only files to callers, pin the count in a test.
-- [ ] 0.4 Measure the per-PR merge-trigger table (push workflows' `paths` vs each PR's files).
-- [ ] 0.5 Copy UF-a/UF-b/UF-c commands and the "after" delay from the archived plan's UF table.
-- [ ] 0.6 Cite J-a's C2 refusal of a CI-key rotation while the holder is `bastion` (R11), or note J-b2 adds it.
-- [ ] 0.7 Run Guard 2's mutations against `terraform-target-parity.test.ts` and `web-hosts-generic.test.sh`.
-- [ ] 0.8 Record a dated plan update; any moved Rulings premise goes back to the CTO.
+- [x] 0.1 Confirm `apps/web-platform/infra/bastion-ssh-host-key.pub` on main carries the key line (J-a T2); stop if not.
+- [x] 0.2 Resolve every [at J-a merge] item: rehearsal input name, alias names, probe function and reason words, tftest run names, the `User` of the web-2 hop.
+- [x] 0.3 (12 members per CTO U4; the count is pinned by 2.3's preflight test) Derive the F7 set from `on:` triggers (bridge callers ∪ `terraform` on `apps/web-platform/infra`), map `workflow_call`-only files to callers, pin the count in a test.
+- [x] 0.4 Measure the per-PR merge-trigger table (push workflows' `paths` vs each PR's files).
+- [x] 0.5 (the archived table had no commands or delay; CTO U5 set them) Copy UF-a/UF-b/UF-c commands and the "after" delay from the archived plan's UF table.
+- [x] 0.6 (C2 cited; J-b2 still adds the freeze row, U7) Cite J-a's C2 refusal of a CI-key rotation while the holder is `bastion` (R11), or note J-b2 adds it.
+- [x] 0.7 (M1-M3 RED, M4 survives until J-b2, U6) Run Guard 2's mutations against `terraform-target-parity.test.ts` and `web-hosts-generic.test.sh`.
+- [x] 0.8 Record a dated plan update; any moved Rulings premise goes back to the CTO.
 
 ## 1. J-b1 RED
 
 - [ ] 1.1 Guard 1 rows in `write-ssh-config.test.sh` (`ssh -G` resolved values per hop; rehearsal-off golden; mutation rows).
-- [ ] 1.2 Census row in `tests/scripts/test-no-tofu-ssh.sh`: only `jump-dial-probe.yml` sets the rehearsal input.
-- [ ] 1.3 Probe rows: each `SOLEUR_JUMP_REHEARSAL` terminal state; holder-not-web-1 refusal; `targets=3`; `SOLEUR_JUMP_DIAL` lines byte-unchanged.
-- [ ] 1.4 `jump-flip-preflight.test.sh` rows per act over fixtures; unreadable is `unverified`.
+- [ ] 1.2 Census row in `tests/scripts/test-no-tofu-ssh.sh`: only `jump-dial-probe.yml` passes `--rehearsal-via`.
+- [ ] 1.3 Probe rows: each `SOLEUR_JUMP_REHEARSAL` terminal state; `holder_not_web_1` refusal; `config_refused`; `hops=3 targets=3`; the nine reason words (U2); `SOLEUR_JUMP_DIAL` lines byte-unchanged.
+- [ ] 1.4 `scripts/jump-flip-preflight.test.sh` rows per act over fixtures; unreadable is `unverified`; the F7 set derived and pinned at 12 (U4).
 
 ## 2. J-b1 GREEN
 
-- [ ] 2.1 Generator rehearsal mode (`--holder bastion`, `jump` block via web-1 entry and web-2 hop).
-- [ ] 2.2 Probe `arm` input and the `via-web-2` arm; header text updated.
-- [ ] 2.3 `apps/web-platform/infra/scripts/jump-flip-preflight.sh`.
+- [ ] 2.1 Generator `--rehearsal-via web-2` (only with `--holder bastion`; `jump` via `via-web-2` and `via-entry`); `teardown.sh` siblings (U2).
+- [ ] 2.2 Probe `arm` input and the `via-web-2` arm writing `$BRIDGE_SSH_CONFIG.rehearsal`; header text updated.
+- [ ] 2.3 `scripts/jump-flip-preflight.sh`, registered by `run_suite` in `scripts/test-all.sh` (U3).
 - [ ] 2.4 Docs: ledger rehearsal row and `/13` fix; C4 `hetzner -> bastion` edge (regenerate `model.likec4.json`); one ADR-327 line; `bastion-host.md` and `breach-access-log-investigation.md` (rehearsal windows; "merge J-c" line).
 - [ ] 2.5 Full battery, run detached; read the exit-code files.
 
