@@ -5604,7 +5604,7 @@ AFFECTED_APPS_WEB_PLATFORM_INFRA_BASTION_HOSTKEY_PROOF_PATHS=(
 AFFECTED_SCRIPTS_CAPTURE_BASTION_HOST_KEY_PATHS=(
   "apps/web-platform/infra/bastion-ssh-host-key.test.sh"
   "apps/web-platform/infra/bastion-ssh-host-key.pub"
-  "knowledge-base/project/plans/archive"
+  "knowledge-base/project/plans/archive/"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
