@@ -32,8 +32,12 @@ retype or paraphrase.
   parse as JSON, with exactly 3 ledger lines changed and `expires_on` 2027-01-31 on rows 1 and 4.
 - 3.3 `bash scripts/markdown-lint.sh <five records>` and `bash scripts/lint-legal-registers.sh`.
 - 3.4 Parse the frontmatter YAML of the five records (T4).
-- 3.5 Run the affected suites (T5: lint-encryption-posture, lint-legal-registers, argv-bearer-sweep). Read the
-  verdicts of finished suites before relying on CI.
+- 3.5 Run the affected suites (T5): `bash scripts/lint-encryption-posture.test.sh`,
+  `bash scripts/lint-legal-registers.test.sh`, `bash scripts/lint-legal-registers.sh` and
+  `bash tests/scripts/test-argv-bearer-sweep.sh`. Read the verdicts of finished suites before relying on CI.
+- 3.6a Before the first edit, and again for the AC1 check, run
+  `git fetch origin main && git diff --name-only origin/main -- ':!knowledge-base/project'`. Use two-dot form,
+  never three-dot, which passes vacuously before a commit.
 - 3.6 Write the PR body with `Closes #13688` and `Ref #10538`, and no closing keyword for #10538.
 
 ## 4. Post-merge (parent pipeline)

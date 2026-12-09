@@ -12,6 +12,44 @@ brand_survival_threshold: none
 
 # docs(legal): apply the 2026-12-09 CLO ruling — Q-3 markers and the zot owner confirmation
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-09. The pass was kept proportionate to a six-file verbatim application: no external
+research, no fan-out of skill or review agents. There are no libraries, APIs or runtime code involved, so Context7
+and web search have nothing to add.
+
+**Agents used:** `soleur:engineering:cto` (3 technical rulings), `soleur:engineering:review:code-simplicity-reviewer`
+(plan review).
+
+### Key Improvements
+
+1. A plan-time simulation of all 16 edits (A1–A3, B1–B4, C1, D1, E1–E4, F1–F3) in scratch copies confirmed the following. Every anchor matches exactly
+   once. The YAML frontmatter of all five records parses. markdownlint 0.50.1 is clean. `lint-encryption-posture.py`
+   passes on the patched ledger. The T1 fidelity script is green on the patched tree and red on an unpatched 10479
+   record.
+2. The Scope Check was rebuilt to the Ask Mapping / Plan-Item Provenance / Split Assessment schema (Phase 4.12). An
+   `## Observability` section was added because Phase 4.7 counts the ledger JSON as a non-docs path. Its probe is
+   allowlisted (`python3`), measured at 5.1 s, and expects the literal `PASS`.
+3. The diff-scope AC was changed to two-dot `origin/main` against the working tree. The three-dot form passes
+   vacuously before a commit. The base drift was checked: the six targets are unchanged from `2cd4506ee2` to
+   `0d20dec30e`.
+4. T5 now names the four registered suite commands instead of an unspecified `test-all.sh` run.
+
+### New Considerations Discovered
+
+- The ledger does not survive a JSON round-trip byte-for-byte (1-space indent), so edits must be raw substring
+  replacements.
+- The relay times in the ruling (08:11:15Z) come from the comments' own stamp lines. The API `created_at` is 1–3 s
+  later. The CTO ruled that the text is applied unchanged.
+- No test pins the content of any of the six files. The trio-baseline census lesson does not fire because no test is
+  edited.
+
+Gates run in this pass: 4.6 User-Brand Impact (pass: threshold `none` with scope-out; no sensitive path),
+4.7 Observability (pass after adding the section), 4.8 PAT sweep (0 hits), 4.9 UI wireframe (no UI surface, skipped),
+4.10 Encryption Posture (no `.tf`/migration/cloud-init/compose file, and no new store or connection, so skipped),
+4.11 Guard Contract (no guard deliverable, skipped), 4.12 Scope Check (pass), 4.13 Task Design (no new autonomous
+task, skipped). The one cited rule ID resolves in AGENTS.md. All issue and comment numbers cited were resolved live.
+
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed). No `spec.md` exists for this branch; the only
 domain this touches is Legal, and the CLO agent has already ruled.
 
@@ -267,8 +305,8 @@ print("fidelity OK")
 EOF
 ```
 
-Then run the affected suite set: `bash scripts/test-all.sh` with the affected gate for this diff (see Test Scenarios
-T5). Before stopping a local battery to rely on CI, read the verdicts of the suites that already finished.
+Then run the four affected suite commands listed under Test Scenarios T5. Before stopping a local battery to rely on
+CI, read the verdicts of the suites that already finished.
 
 ## Post-merge (the parent pipeline runs these; not part of the six-file diff)
 
@@ -293,17 +331,37 @@ None. 101 open `code-review` issues were checked against all six paths; there we
 
 ## Scope Check
 
-| Ask (from the brief) | Plan item | Provenance |
-|---|---|---|
-| Q-3 markers in four audit records | Phase 1 (A1–A3, B1–B4, C1, D1) | stated |
-| zot Owner confirmation section + marker | Phase 2 (E1–E4) | stated |
-| three ledger in-cell replacements, each old string once, `expires_on` unchanged | Phase 3 (F1–F3) + Phase 4 asserts | stated |
-| name the ledger lint and legal-audit frontmatter/marker tests | Research Insights table | stated |
-| anchor-exists-once check with line recorded | Anchor table | stated |
-| record the three post-merge steps | Post-merge | stated |
-| separator rule for non-file-1 markers | Phase 1 note (CTO ruling) | inferred: the ruling is silent on it, and the rendering would otherwise change |
+### Ask Mapping
 
-Split assessment: one PR. The ruling binds all items to "one PR".
+| # | User ask (verbatim) | Plan item | Status |
+|---|---------------------|-----------|--------|
+| 1 | "the four records under knowledge-base/legal/audits/ (...) get the Q-3 markers" | Phase 1 (A1–A3, B1–B4, C1, D1) | mapped |
+| 2 | "the zot accepted-risk record (2026-11-05) gets its Owner confirmation section and marker" | Phase 2 (E1–E4) | mapped |
+| 3 | "scripts/encryption-posture-ledger.json gets three in-cell string replacements" | Phase 3 (F1–F3) | mapped |
+| 4 | "Each old string must occur exactly once. expires_on is unchanged." | Anchor table F1–F3 + Phase 4 / AC3 | mapped |
+| 5 | "Change exactly six files and nothing else" | Files to Edit + AC1 | mapped |
+| 6 | "The plan must name the encryption-posture ledger lint and the legal-audit frontmatter/marker tests that cover these files" | Research Insights, lints-and-tests table | mapped |
+| 7 | "check, for each target file, that the anchor each marker is placed under (...) exists exactly once on main, and record its line" | Anchor table | mapped |
+| 8 | "After merge (record in the plan; the parent runs these, not you)" | Post-merge 1–3 | mapped |
+| 9 | "Do not paraphrase or \"improve\" them." | Phase 4 T1 fidelity script + AC2 | mapped |
+
+### Plan-Item Provenance
+
+| Plan item | User words cited (verbatim quote) | Verdict |
+|-----------|-----------------------------------|---------|
+| Phases 1–3 (the six-file edit) | "Apply, verbatim, the binding CLO agent ruling of 2026-12-09" | asked |
+| Anchor table | "exists exactly once on main, and record its line" | asked |
+| T1 fidelity script | "Reviewers may flag only a mismatch with the ruling file or a broken JSON or lint" | asked |
+| Post-merge section | "record in the plan; the parent runs these" | asked |
+| Blank-line separator for the markers outside file 1 | none: the ruling is silent | inferred — justification: without a separator the inserted line becomes a lazy continuation of the preceding blockquote paragraph and changes how the existing ruled text renders; the CTO ruled the house idiom (see decision-challenges.md) |
+| `## Observability` section | none | inferred — justification: deepen-plan Phase 4.7 treats `scripts/encryption-posture-ledger.json` as a non-docs path, so the gate requires the section; it declares the existing lint as the signal and adds no mechanism |
+
+### Split Assessment
+
+- Subsystems touched: 2 — `knowledge-base/legal/`, `scripts/`
+- Planned files: 6 | Estimated changed lines: about 50 (measured on the plan-time simulation: +45/-6 across the five records, 3 changed lines in the ledger)
+- Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
+- Recommendation: single PR (the ruling binds all items to one PR)
 
 ## User-Brand Impact
 
@@ -320,6 +378,42 @@ public in issue comments.
 - threshold: none, reason: a verbatim docs and ledger-prose application of an already-binding CLO ruling, with no
   runtime, data-path or published-legal-document change.
 
+## Observability
+
+No runtime surface changes. The only machine consumer of an edited file is the posture lint, which already runs in
+CI. This section declares that existing signal and adds nothing.
+
+```yaml
+liveness_signal:
+  what: "lint-encryption-posture.py --repo-sweep prints its PASS summary line over the edited ledger"
+  cadence: "every PR and every push to main (ci.yml job encryption-posture)"
+  alert_target: "the PR's required CI checks (a red encryption-posture job)"
+  configured_in: ".github/workflows/ci.yml (job encryption-posture)"
+error_reporting:
+  destination: "CI job log and PR check status; no runtime component emits anything"
+  fail_loud: "yes: the lint exits non-zero on any failing check, which turns the job red"
+failure_modes:
+  - mode: "a replacement breaks JSON or the schema (e.g. an unescaped quote)"
+    detection: "lint-encryption-posture.py load/schema stage, plus T2 json.load"
+    alert_route: "red encryption-posture check on the PR"
+  - mode: "a marker is paraphrased, duplicated or placed in the wrong file"
+    detection: "Phase 4 T1 fidelity script (exact-once match of every ruling block)"
+    alert_route: "work-phase verification fails before commit; review checks against the ruling"
+  - mode: "markdown structure broken by an insertion"
+    detection: "scripts/markdown-lint.sh (lefthook pre-commit and the pr-quality-guards markdown-lint member)"
+    alert_route: "blocked commit or red guards check"
+logs:
+  where: "GitHub Actions run logs for ci.yml and pr-quality-guards.yml"
+  retention: "GitHub Actions default log retention for the repository"
+discoverability_test:
+  command: "python3 scripts/lint-encryption-posture.py --repo-sweep"
+  expected_output: "PASS"
+```
+
+Measured 2026-12-09: the command runs in 5.1 s locally (under preflight Check 10's 15 s cap) and prints
+`encryption-posture: 26 stores, 23 connections, 0 unledgered, 0 failing checks -> PASS`, both on main and on the
+simulated patched ledger.
+
 ## Domain Review
 
 **Domains relevant:** Legal
@@ -333,7 +427,8 @@ this PR is fixed by the brief: mismatch with the ruling file, broken JSON, or li
 
 No Product/UX surface: no file under the UI-surface globs, so tier NONE. No regulated-data code surface, so the
 GDPR gate is skipped. No infrastructure, so the IaC gate is skipped. No code under `apps/*/server|src|infra` or
-`plugins/*/scripts`, so the Observability section is skipped (pure docs). There is no new store and no new
+`plugins/*/scripts`. The `## Observability` section exists only because deepen-plan Phase 4.7 counts the ledger
+JSON as a non-docs path. There is no new store and no new
 connection. The ledger edit is in-cell prose on existing rows, and the Encryption Posture detection globs do not
 match, so that section is skipped. No guard is added, so there is no Guard Contract. No architectural decision,
 so there is no ADR/C4 change.
@@ -364,9 +459,14 @@ so there is no ADR/C4 change.
 - T2 ledger lint and JSON (AC3).
 - T3 markdownlint and legal-registers lint (AC4).
 - T4 frontmatter parse (AC5): `python3 -c 'import yaml,sys; [yaml.safe_load(open(f).read().split("---\n")[1]) for f in sys.argv[1:]]' <five files>`.
-- T5 affected suites: `scripts/test-all.sh` affected selection for these six paths. Must include
-  `scripts/lint-encryption-posture`, `lint-legal-registers` and `tests/scripts/argv-bearer-sweep` (declared
-  consumer of the 12742 record). All green.
+- T5 affected suites. Run each registration's own command directly, as registered in `scripts/test-all.sh`, rather
+  than a full `test-all.sh` run:
+  `bash scripts/lint-encryption-posture.test.sh` (`run_suite "scripts/lint-encryption-posture"`),
+  `bash scripts/lint-legal-registers.test.sh` and `bash scripts/lint-legal-registers.sh`
+  (`lint-legal-registers-unit` / `-live`), and `bash tests/scripts/test-argv-bearer-sweep.sh`
+  (`tests/scripts/argv-bearer-sweep`, the declared consumer of the 12742 record). All must be green. CI's
+  affected gate runs the full selection anyway. If any of these is stopped to rely on CI, first read the verdicts
+  of the ones that finished.
 
 ## Sharp Edges
 
