@@ -117,7 +117,10 @@ if [[ -n "${HOST_SCRIPTS_SEED_DIR:-}" ]]; then
 else
   command -v docker >/dev/null 2>&1 || die "docker not available to extract baked host-scripts."
   GOT_FROM="docker image"
-  echo "GOT source: docker image ${PINNED}"
+  # %q: only the digest after the last `@` is validated, so a newline in the repo part would otherwise start a second
+  # stdout line, which the runner parses as a workflow command. Every other value this script prints is either %q'd,
+  # regex-validated (DIGEST, WANT, GOT) or a constant (WANT_FROM, GOT_FROM, EMPTY_SHA256).
+  printf 'GOT source: docker image %q\n' "$PINNED"
   SEED="$(mktemp -d)"
   CLEANUP_DIR="$SEED"
   CNAME="host-image-coherence-preflight-seed-$$"

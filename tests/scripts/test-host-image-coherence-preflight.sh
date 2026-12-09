@@ -156,6 +156,26 @@ t_newline_want_no_injection() {
   fi
 }
 
+# T5c (escalated review E-1/E2): a newline in the REPO part of PINNED (only the digest after the last `@` is
+# validated) must not forge a workflow command on stdout, which the runner parses too. The docker path prints the
+# GOT source line, then a stub docker refuses `create`; stdout and stderr are merged, and the only `::` line allowed
+# is the script's own %q'd refusal.
+t_newline_pinned_no_injection() {
+  local rc=0 out forged
+  mkdir -p "$DOCKER_STUB_DIR/fail"
+  printf '#!/usr/bin/env bash\nexit 64\n' > "$DOCKER_STUB_DIR/fail/docker"
+  chmod +x "$DOCKER_STUB_DIR/fail/docker"
+  out=$(env -u HOST_SCRIPTS_SEED_DIR PATH="$DOCKER_STUB_DIR/fail:$PATH" TMPDIR="$DOCKER_STUB_DIR/fail" \
+    PINNED=$'ghcr.io/x\n::warning::forged@'"$VALID_DIGEST" HOST_SCRIPTS_WANT_HASH="$MATCH_HASH" bash "$PREFLIGHT" 2>&1) || rc=$?
+  forged="$(grep '^::' <<<"$out" | grep -v '^::error::host-image-coherence-preflight: ' || true)"
+  if [[ "$rc" -ne 0 && -z "$forged" ]] && grep -qF "GOT source: docker image \$'ghcr.io/x\\n::warning::forged@${VALID_DIGEST}'" <<<"$out" \
+     && grep -q '^::error::host-image-coherence-preflight: docker create from ' <<<"$out"; then
+    _report "T5c a newline in PINNED's repo part forges no workflow command on stdout or stderr" ok
+  else
+    _report "T5c a newline in PINNED's repo part forges no workflow command on stdout or stderr" fail "rc=$rc forged='$forged' out='$out'"
+  fi
+}
+
 # T6: missing PINNED → non-zero (required input), on the ':?' required-var reason.
 t_missing_pinned_aborts() {
   local rc=0 err
@@ -599,7 +619,8 @@ t_preflight_asks_for_tree_hash() {
 #  - every run line naming PINNED is on an allowlist (set once in the pin step, handed to the
 #    preflight, passed to the plan as -var image_name); the only GITHUB_ENV write after the pin
 #    is the boot-trail stamp; HOST_SCRIPTS_SEED_DIR (the script's test seam) appears only unset and no
-#    workflow, job or step sets BASH_ENV; the job's only terraform plan/apply lines are the plan's and the apply's.
+#    step sets BASH_ENV or names PINNED/HOST_SCRIPTS_*/TF_VAR_image_name in its env (the workflow and job env are closed
+#    sets in the census and parity suites); the job's only terraform plan/apply lines are the plan's and the apply's.
 # The preflight script's own console call is T8's, by execution.
 # Contract limits (not guarded here): a third job that creates web hosts (the census suite owns
 # job discovery, and requires this preflight in every job it finds), edits outside these two jobs,
@@ -677,10 +698,9 @@ def joined(step):
     return out + ([buf] if buf else [])
 
 jobs = wf.get("jobs") or {}
-for level, env in [("workflow", wf.get("env"))] + [(j, (jobs.get(j) or {}).get("env"))
-                                                  for j in ("web_host_create", "web_host_replace")]:
-    bad = [k for k in (env or {}) if re.fullmatch(r"PINNED|HOST_SCRIPTS_.*|TF_VAR_image_name|BASH_ENV", str(k))]
-    check(f"{level} env sets {bad}", not bad)
+# The workflow- and job-level env of these two jobs are CLOSED sets elsewhere, not a deny-list here: the census suite
+# (web-host-escrow-preflight-census.test.ts, COHERENCE_JOB: job keys, env keys exactly IMAGE_REPO, runs-on) and the
+# parity suite (terraform-target-parity.test.ts: workflow keys, WORKFLOW_ENV_KEYS, the INFRA_DIR value).
 
 for job in ("web_host_create", "web_host_replace"):
     steps = (jobs.get(job) or {}).get("steps") or []
@@ -867,9 +887,11 @@ t_got_provenance() {
 }
 
 # T15: the break-glass chain the per-PR apply HALT prints runs the preflight with the three inputs
-# UNSET, inside the canonical Doppler tf-var environment, from the infra root. A value left in the
+# UNSET, inside the canonical Doppler tf-var environment, from the repo root. A value left in the
 # operator's shell can then not stand in for the one this tree computes. Read from the PARSED
-# workflow, the `apply` job's own run lines.
+# workflow, the `apply` job's own run lines. The runbook's mandatory coherence check (web-host-birth.md
+# § "2. Verify image/apply coherence") must carry the SAME command, byte for byte once the echo's
+# escapes are undone, as the only command line of its fenced block (escalated review E3/E-7).
 t_breakglass_line_unsets_inputs() {
   local detail rc=0
   detail=$(python3 -I - "$REPO_ROOT" 2>&1 <<'PY'
@@ -888,13 +910,28 @@ if len(hits) != 1:
 if want not in hits[0]:
     print(f"break-glass line does not carry {want!r}: {hits[0][:300]!r}")
     sys.exit(1)
+cmd = want.replace('\\"', '"').replace('\\$', '$')
+rb = (Path(sys.argv[1]) / "knowledge-base/engineering/operations/runbooks/web-host-birth.md").read_text()
+sec = rb.split("### 2. Verify image/apply coherence", 1)
+if len(sec) != 2:
+    print("web-host-birth.md: no '### 2. Verify image/apply coherence' section")
+    sys.exit(1)
+body = sec[1].split("\n### ", 1)[0]
+blocks = body.split("```bash\n")
+code = [l for l in (blocks[1].split("```", 1)[0].splitlines() if len(blocks) > 1 else []) if l.strip() and not l.lstrip().startswith("#")]
+if code != [cmd]:
+    print(f"web-host-birth.md § 2 coherence block is {code!r}, want exactly [{cmd!r}] (the workflow's break-glass line)")
+    sys.exit(1)
+if "WANT source:" not in body or "GOT source:" not in body or "TEST SEAM" not in body:
+    print("web-host-birth.md § 2 must tell the operator to read the WANT source: / GOT source: lines and that a TEST SEAM verdict is not safe")
+    sys.exit(1)
 print("ok")
 PY
 ) || rc=$?
   if [[ "$rc" -eq 0 ]]; then
-    _report "T15 the break-glass preflight line unsets WANT, INFRA_DIR and the seed seam inside doppler tf-var" ok
+    _report "T15 the break-glass preflight line (workflow HALT and runbook) unsets WANT, INFRA_DIR and the seed seam inside doppler tf-var" ok
   else
-    _report "T15 the break-glass preflight line unsets WANT, INFRA_DIR and the seed seam inside doppler tf-var" fail "$detail"
+    _report "T15 the break-glass preflight line (workflow HALT and runbook) unsets WANT, INFRA_DIR and the seed seam inside doppler tf-var" fail "$detail"
   fi
 }
 
@@ -1024,6 +1061,7 @@ t_bare_tag_aborts
 t_bad_digest_hex_aborts
 t_bad_want_aborts
 t_newline_want_no_injection
+t_newline_pinned_no_injection
 t_missing_pinned_aborts
 t_boot_hash_is_tree_hash
 t_preflight_asks_for_tree_hash
@@ -1042,7 +1080,7 @@ t_single_render_site_tree_wide
 echo "=== $pass passed, $fail failed ==="
 # Case-count floor: reported through printf + exit, never through _report, so a
 # deleted case call cannot pass as "0 failed" (a gutted _report is the self-test's).
-expected=20
+expected=21
 if [[ $((pass + fail)) -ne "$expected" ]]; then
   printf 'case-count floor: ran %s of %s\n' "$((pass + fail))" "$expected" >&2
   exit 1

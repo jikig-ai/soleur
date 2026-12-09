@@ -294,11 +294,19 @@ needs no extra install (authenticate to GHCR first; the package is private).
 
 ### 2. Verify image/apply coherence — MANDATORY
 
+Run it from the repo root, exactly as the apply workflow's break-glass HALT prints it (the test
+`tests/scripts/test-host-image-coherence-preflight.sh` T15 holds the two lines equal):
+
 ```bash
-PINNED="$PINNED" bash apps/web-platform/infra/scripts/host-image-coherence-preflight.sh
+doppler run -p soleur -c prd_terraform --name-transformer tf-var -- env -u HOST_SCRIPTS_WANT_HASH -u INFRA_DIR -u HOST_SCRIPTS_SEED_DIR PINNED="$PINNED" bash apps/web-platform/infra/scripts/host-image-coherence-preflight.sh
 ```
 
-- **exit 0** — coherent, safe to apply.
+The `env -u` drops any WANT hash, INFRA_DIR or seed dir left in your shell from an earlier session, and
+`doppler run … tf-var` gives `terraform console` the same environment the apply uses. Then read the
+`WANT source:` and `GOT source:` lines it prints: WANT must come from `terraform console`, and GOT
+from `docker image` with your `$PINNED`. A verdict that says `TEST SEAM` is never safe to apply on.
+
+- **exit 0**, with both source lines as above — coherent, safe to apply.
 - **non-zero** — DO NOT APPLY. The host would abort at `stage=verify` and boot dark. Pin an older
   digest whose baked scripts match, or wait for the image rebuild that matches this commit
   (`web-platform-release.yml` rebuilds on every merge to `main`).

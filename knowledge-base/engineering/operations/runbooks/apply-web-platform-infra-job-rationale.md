@@ -1340,9 +1340,14 @@ with queueing), because a bound below the ceiling reads a healthy slow run as "n
 
 Bridge-apply refusals (#13737, ruling E1, 2026-12-09): the refusal lines of the un-graded `Terraform apply (SSH-provisioned
 resources, over the bridge)` step (exported `TF_*`/`TERRAFORM_CONFIG` names outside the allow-set, auto-loaded tfvars/override
-files, a dirty infra dir, assume-unchanged/skip-worktree flags, a non-default workspace) run twice, and the first copy, at the top
-of the main `Terraform apply` step before the graded apply, is the one that prevents a half-apply (nothing rotates when it
-refuses); the bridge step's copy is a recheck.
+files, a dirty infra dir, a `*.tf` not in the commit (untracked or git-ignored), assume-unchanged/skip-worktree flags, a non-default
+workspace) run twice, and the first copy, at the top of the main `Terraform apply` step before the graded apply, is the one that
+prevents a half-apply (nothing rotates when it refuses); the bridge step's copy is a recheck. A failed git or terraform READ in
+those lines refuses with its own "re-run" message: it is not caused by the commit. Every other file-class refusal says the same
+commit replays on a re-run, so the fix is a PR; until it merges, each PR merged before it carries `[skip-web-platform-apply]` as a
+body line of one of its commits (the fix PR does not), which skips that merge's apply and does not perform it. Deliveries wait for
+the fix PR's merge. The parity test also pins both apply lines' words, the apply job's key set, env and runner, and the workflow's
+keys, env names and INFRA_DIR value.
 
 ## registry-host scoped -replace
 

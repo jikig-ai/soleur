@@ -366,6 +366,19 @@ A new `describe("the un-graded bridge apply cannot reach past terraform_data (#1
    exported in the `apply` job today (CTO grep over the workflow and `.github/actions`). The one
    unverified case: if `hashicorp/setup-terraform` exports a `TF_` name, the post-merge bridge apply
    goes red. That is loud and destroys nothing, and AC-PM2 catches it.
+
+   > **Superseded 2026-12-09 (escalated review):** the design above is not the shipped one.
+   > The refusals run as one pinned script, APPLY_PRELUDE in `terraform-target-parity.test.ts`,
+   > byte-identical in the main `Terraform apply` step (first, before the graded apply: ruling E1) and
+   > in the bridge step (a recheck). The static guard pins that script line for line, not "both
+   > refusals exist". The allow-set adds `TF_STATE_AWS_ACCESS_KEY_ID` and `TF_STATE_AWS_SECRET_ACCESS_KEY`,
+   > and `TERRAFORM_CONFIG` is refused too. There is no `tfplan` exemption: any non-empty `git status`
+   > refuses. Further refusals: a `*.tf` not in the commit (`git ls-files --others`, which no ignore rule
+   > hides), an assume-unchanged or skip-worktree flag, and a non-default workspace. Each git or terraform
+   > read that fails refuses with its own "re-run" message. Both apply lines' words are pinned, the
+   > main apply's arguments exactly. Around the script, closed key sets (`plugins/soleur/test/lib/pinned-step.ts`)
+   > hold the step, the job (no `container:`, `services:` or `defaults:`) and the workflow, and the
+   > INFRA_DIR value.
 4. **The bound the guard relies on (Ruling F6).**
    - (a) In the main plan step `Terraform plan (allow-list, non-SSH resources only)`, at least one
      `-target` resolves to a resource whose `.tf` body references `hcloud_server.web`. Today these are
@@ -811,10 +824,11 @@ also matched; this PR closes it.
     hidden-flag / workspace checks). Per ruling E1 these refusals run first in the main
     `Terraform apply` step, before the graded apply, so a refusal applies nothing; the bridge step
     keeps a copy as a recheck. Until it clears it holds back the merge's WHOLE apply: every graded
-    target (Cloudflare/DNS, Doppler service tokens, hcloud) and the bridge deliveries (the LUKS
+    target (e.g. Cloudflare/DNS, Doppler service tokens, Better Stack monitors and heartbeats, hcloud firewalls) and the bridge deliveries (the LUKS
     unlock token install, the cosign trusted root, the registry config, web-host hardening). A stray
     `TF_*` Doppler key therefore reds every merge's apply until it is removed, so an urgent DNS fix
-    merged meanwhile waits. The failing step is `Terraform apply`. It is loud and non-destructive. A bridge failure for other reasons (SSH, the tunnel) can
+    merged meanwhile waits. The `[skip-web-platform-apply]` token only greens a merge's run: it skips
+    the apply and does not perform it, so deliveries wait for the fix PR's merge. The failing step is `Terraform apply`. It is loud and non-destructive. A bridge failure for other reasons (SSH, the tunnel) can
     still leave a rotation half-applied, as it could before this PR.
 
 ## Observability

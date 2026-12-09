@@ -942,18 +942,22 @@ jobs:
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
         # The run prelude refuses Terraform config injected by an exported TF_* name (or TERRAFORM_CONFIG, the legacy
-        # CLI-config alias), an auto-loaded file, any local change (with no exemption left, any non-empty status refuses;
-        # --no-renames only changes what is printed), an index flag that hides an edit from git status, or a non-default
-        # workspace. Pinned with the bridge copy by terraform-target-parity.test.ts (APPLY_PRELUDE).
+        # CLI-config alias), an auto-loaded file, any local change, a *.tf not in the commit (git status
+        # hides an ignored one), an index flag that hides an edit, or a non-default workspace; each git/terraform read
+        # that fails refuses on its own. Pinned with the bridge copy, and the apply line's words, by
+        # terraform-target-parity.test.ts (APPLY_PRELUDE).
         run: |
           set -euo pipefail
           # Main copy: refuses before any apply writes, so a refusal cannot leave a half-apply (#13737 E1); the bridge step rechecks.
-          bad="$(compgen -e | grep -E '^(TF_|TERRAFORM_CONFIG$)' | grep -vE '^(TF_VAR_[A-Za-z0-9_]+|TF_IN_AUTOMATION|TF_STATE_AWS_ACCESS_KEY_ID|TF_STATE_AWS_SECRET_ACCESS_KEY)$' || true)"; [[ -z "$bad" ]] || { echo "::error::a Terraform-read name outside the allow-set is exported, refusing the apply (remove or rename that Doppler key, or add it to the allow-set per the Consumer (#13737) comment in .github/actions/infra-credentials/action.yml): ${bad//$'\n'/ }"; exit 1; }
-          for g in terraform.tfvars terraform.tfvars.json '*.auto.tfvars' '*.auto.tfvars.json' override.tf override.tf.json '*_override.tf' '*_override.tf.json'; do compgen -G "$g" >/dev/null || continue; echo "::error::Terraform auto-loads $g here, refusing the apply (a re-run replays the same commit, so fix it in a PR to main; to unwedge main meanwhile, add a line containing exactly '[skip-web-platform-apply]' to the merge commit message)"; exit 1; done
-          st="$(git status --porcelain --no-renames -- .)"; [[ -z "$st" ]] || { echo "::error::infra dir has local changes, refusing the apply (a re-run replays the same commit, so fix it in a PR to main; to unwedge main meanwhile, add a line containing exactly '[skip-web-platform-apply]' to the merge commit message): ${st//$'\n'/ }"; exit 1; }
-          hid="$(git ls-files -v -- . | grep '^[a-zS]' || true)"; [[ -z "$hid" ]] || { echo "::error::tracked files flagged assume-unchanged or skip-worktree, refusing the apply (a re-run replays the same commit, so fix it in a PR to main; to unwedge main meanwhile, add a line containing exactly '[skip-web-platform-apply]' to the merge commit message): ${hid//$'\n'/ }"; exit 1; }
-          ws="$(terraform workspace show)" || ws="(unreadable)"
-          [[ "$ws" == default ]] || { printf "::error::Terraform workspace is %q, not default, refusing the apply (a re-run replays the same commit, so fix it in a PR to main; to unwedge main meanwhile, add a line containing exactly '[skip-web-platform-apply]' to the merge commit message)\n" "$ws"; exit 1; }
+          bad="$(compgen -e | grep -E '^(TF_|TERRAFORM_CONFIG$)' | grep -vE '^(TF_VAR_[A-Za-z0-9_]+|TF_IN_AUTOMATION|TF_STATE_AWS_ACCESS_KEY_ID|TF_STATE_AWS_SECRET_ACCESS_KEY)$' || true)"; [[ -z "$bad" ]] || { echo "::error::a Terraform-read name outside the allow-set is exported, refusing the apply (remove or rename that Doppler key or \$GITHUB_ENV write, or add it to the allow-set per the Consumer (#13737) comment in .github/actions/infra-credentials/action.yml): ${bad//$'\n'/ }"; exit 1; }
+          rec="a re-run replays the same commit, so fix it in a PR to main; to unwedge main meanwhile, put a line containing exactly '[skip-web-platform-apply]' in the body of a commit on each PR merged before the fix (the fix PR itself must not carry it): it skips the apply, it does not perform it"
+          for g in terraform.tfvars terraform.tfvars.json '*.auto.tfvars' '*.auto.tfvars.json' override.tf override.tf.json '*_override.tf' '*_override.tf.json'; do m="$(compgen -G "$g")" || continue; printf "::error::Terraform auto-loads %q here, refusing the apply (%s)\n" "$m" "$rec"; exit 1; done
+          st="$(git status --porcelain --no-renames --untracked-files=all -- .)" || { echo "::error::could not read git status here; re-run (this is not caused by the commit)"; exit 1; }; [[ -z "$st" ]] || { echo "::error::infra dir has local changes, refusing the apply ($rec): ${st//$'\n'/ }"; exit 1; }
+          ign="$(git ls-files --others -- ':(glob)*.tf' ':(glob)*.tf.json' ':(glob)modules/**/*.tf' ':(glob)modules/**/*.tf.json')" || { echo "::error::could not read git ls-files --others here; re-run (this is not caused by the commit)"; exit 1; }; [[ -z "$ign" ]] || { echo "::error::a .tf file Terraform loads here is not in the commit (untracked or git-ignored), refusing the apply ($rec): ${ign//$'\n'/ }"; exit 1; }
+          lsv="$(git ls-files -v -- .)" || { echo "::error::could not read git ls-files here; re-run (this is not caused by the commit)"; exit 1; }
+          hid="$(grep '^[a-zS]' <<<"$lsv" || true)"; [[ -z "$hid" ]] || { echo "::error::tracked files flagged assume-unchanged or skip-worktree, refusing the apply ($rec): ${hid//$'\n'/ }"; exit 1; }
+          ws="$(terraform workspace show)" || { echo "::error::could not read the Terraform workspace; re-run (this is not caused by the commit)"; exit 1; }
+          [[ "$ws" == default ]] || { printf "::error::Terraform workspace is %q, not default, refusing the apply (%s)\n" "$ws" "$rec"; exit 1; }
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
@@ -1211,12 +1215,15 @@ jobs:
         run: |
           set -euo pipefail
           # Recheck: the main Terraform apply ran these same lines first, byte-identical (#13737 E1); the parity test pins both copies.
-          bad="$(compgen -e | grep -E '^(TF_|TERRAFORM_CONFIG$)' | grep -vE '^(TF_VAR_[A-Za-z0-9_]+|TF_IN_AUTOMATION|TF_STATE_AWS_ACCESS_KEY_ID|TF_STATE_AWS_SECRET_ACCESS_KEY)$' || true)"; [[ -z "$bad" ]] || { echo "::error::a Terraform-read name outside the allow-set is exported, refusing the apply (remove or rename that Doppler key, or add it to the allow-set per the Consumer (#13737) comment in .github/actions/infra-credentials/action.yml): ${bad//$'\n'/ }"; exit 1; }
-          for g in terraform.tfvars terraform.tfvars.json '*.auto.tfvars' '*.auto.tfvars.json' override.tf override.tf.json '*_override.tf' '*_override.tf.json'; do compgen -G "$g" >/dev/null || continue; echo "::error::Terraform auto-loads $g here, refusing the apply (a re-run replays the same commit, so fix it in a PR to main; to unwedge main meanwhile, add a line containing exactly '[skip-web-platform-apply]' to the merge commit message)"; exit 1; done
-          st="$(git status --porcelain --no-renames -- .)"; [[ -z "$st" ]] || { echo "::error::infra dir has local changes, refusing the apply (a re-run replays the same commit, so fix it in a PR to main; to unwedge main meanwhile, add a line containing exactly '[skip-web-platform-apply]' to the merge commit message): ${st//$'\n'/ }"; exit 1; }
-          hid="$(git ls-files -v -- . | grep '^[a-zS]' || true)"; [[ -z "$hid" ]] || { echo "::error::tracked files flagged assume-unchanged or skip-worktree, refusing the apply (a re-run replays the same commit, so fix it in a PR to main; to unwedge main meanwhile, add a line containing exactly '[skip-web-platform-apply]' to the merge commit message): ${hid//$'\n'/ }"; exit 1; }
-          ws="$(terraform workspace show)" || ws="(unreadable)"
-          [[ "$ws" == default ]] || { printf "::error::Terraform workspace is %q, not default, refusing the apply (a re-run replays the same commit, so fix it in a PR to main; to unwedge main meanwhile, add a line containing exactly '[skip-web-platform-apply]' to the merge commit message)\n" "$ws"; exit 1; }
+          bad="$(compgen -e | grep -E '^(TF_|TERRAFORM_CONFIG$)' | grep -vE '^(TF_VAR_[A-Za-z0-9_]+|TF_IN_AUTOMATION|TF_STATE_AWS_ACCESS_KEY_ID|TF_STATE_AWS_SECRET_ACCESS_KEY)$' || true)"; [[ -z "$bad" ]] || { echo "::error::a Terraform-read name outside the allow-set is exported, refusing the apply (remove or rename that Doppler key or \$GITHUB_ENV write, or add it to the allow-set per the Consumer (#13737) comment in .github/actions/infra-credentials/action.yml): ${bad//$'\n'/ }"; exit 1; }
+          rec="a re-run replays the same commit, so fix it in a PR to main; to unwedge main meanwhile, put a line containing exactly '[skip-web-platform-apply]' in the body of a commit on each PR merged before the fix (the fix PR itself must not carry it): it skips the apply, it does not perform it"
+          for g in terraform.tfvars terraform.tfvars.json '*.auto.tfvars' '*.auto.tfvars.json' override.tf override.tf.json '*_override.tf' '*_override.tf.json'; do m="$(compgen -G "$g")" || continue; printf "::error::Terraform auto-loads %q here, refusing the apply (%s)\n" "$m" "$rec"; exit 1; done
+          st="$(git status --porcelain --no-renames --untracked-files=all -- .)" || { echo "::error::could not read git status here; re-run (this is not caused by the commit)"; exit 1; }; [[ -z "$st" ]] || { echo "::error::infra dir has local changes, refusing the apply ($rec): ${st//$'\n'/ }"; exit 1; }
+          ign="$(git ls-files --others -- ':(glob)*.tf' ':(glob)*.tf.json' ':(glob)modules/**/*.tf' ':(glob)modules/**/*.tf.json')" || { echo "::error::could not read git ls-files --others here; re-run (this is not caused by the commit)"; exit 1; }; [[ -z "$ign" ]] || { echo "::error::a .tf file Terraform loads here is not in the commit (untracked or git-ignored), refusing the apply ($rec): ${ign//$'\n'/ }"; exit 1; }
+          lsv="$(git ls-files -v -- .)" || { echo "::error::could not read git ls-files here; re-run (this is not caused by the commit)"; exit 1; }
+          hid="$(grep '^[a-zS]' <<<"$lsv" || true)"; [[ -z "$hid" ]] || { echo "::error::tracked files flagged assume-unchanged or skip-worktree, refusing the apply ($rec): ${hid//$'\n'/ }"; exit 1; }
+          ws="$(terraform workspace show)" || { echo "::error::could not read the Terraform workspace; re-run (this is not caused by the commit)"; exit 1; }
+          [[ "$ws" == default ]] || { printf "::error::Terraform workspace is %q, not default, refusing the apply (%s)\n" "$ws" "$rec"; exit 1; }
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
@@ -4883,8 +4890,9 @@ jobs:
         # once-per-instance, so nothing repairs it but replacement. Catching it here means
         # the host is never created at all. The WANT hash comes from `terraform console`
         # under the canonical Doppler tf-var invocation: single source of truth, no bash
-        # re-implementation of server.tf's file list. The `env -u` on the call: the preflight's test
-        # seam cannot reach it from step, job or $GITHUB_ENV env (#13737).
+        # re-implementation of server.tf's file list. The `env -u` on the call: the seed variable's
+        # name cannot reach the preflight from step, job or $GITHUB_ENV env (#13737); a $GITHUB_ENV
+        # BASH_ENV or DOCKER_* can, the #13829 residual.
         run: |
           set -euo pipefail
           WANT=$(doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
@@ -5297,8 +5305,9 @@ jobs:
         # once-per-instance, so nothing repairs it but another replacement. On a REPLACE that
         # is strictly worse than on a birth: the previous host has already been destroyed, so
         # the failure mode is an outage rather than a no-op. Catching it here means the
-        # destroy never happens. The `env -u` on the call: the preflight's test seam cannot reach
-        # it from step, job or $GITHUB_ENV env (#13737).
+        # destroy never happens. The `env -u` on the call: the seed variable's name cannot reach
+        # the preflight from step, job or $GITHUB_ENV env (#13737); a $GITHUB_ENV BASH_ENV or
+        # DOCKER_* can, the #13829 residual.
         run: |
           set -euo pipefail
           WANT=$(doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \

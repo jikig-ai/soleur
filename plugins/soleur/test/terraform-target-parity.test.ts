@@ -74,6 +74,7 @@ import {
 import { tmpdir } from "os";
 import { spawnSync } from "child_process";
 import { gitCleanEnv } from "./lib/git-clean-env";
+import { INFRA_DIR_VALUE, envKeySetViolation, jobContractViolations, keySetViolation, pinnedStepViolations } from "./lib/pinned-step";
 
 // plugins/soleur/test/ → ../../.. is the worktree (repo) root
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -149,8 +150,11 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // (step env/shell/working-directory, workflow- and job-level env names).
 // 469 -> 471 (#13737 review round 3, 2026-12-09, +2): M15f (the one step-key helper on both apply steps) and M14b (the
 // workspace refusal survives a failing read and quotes the name through %q). M15d/e became closed-set rows in place.
-// Exact: grep -cE '^\s*test\(' = 471.
-const TEST_FLOOR = 471;
+// 471 -> 482 (#13737 escalated review, 2026-12-09, +11): M16a-f (the graded main apply line's words and exact args),
+// M17a-b (the apply job's closed key set and runner; the INFRA_DIR value), M18 (a .tf not in the commit, executed),
+// M14c (each failing git read refuses on its own) and M6i (the new refusal in the main copy).
+// Exact: grep -cE '^\s*test\(' = 482.
+const TEST_FLOOR = 482;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -12584,31 +12588,33 @@ describe("bastion-host-replace wiring (Guard 2, #12879)", () => {
 // describe pins what that un-graded apply may carry (a closed flag set, -targets drawn only from the DERIVED
 // collectSshProvisioned() universe, one fixed suffix) and the step's WHOLE script ahead of it, not just that its refusals
 // are spelled right (Rulings R3, S1): the comment-stripped logical lines before the apply line must equal APPLY_PRELUDE
-// exactly, so a later line cannot undo a refusal (`export TF_CLI_ARGS_apply=…` after the TF_* check), and the apply
-// command's own words ahead of `apply` must equal BRIDGE_DOPPLER + `terraform` (no inline NAME=, no `env`, no global
-// option such as -chdir, no dropped --name-transformer). It also pins the bound the guard leans on (Ruling F6): the graded
-// main plan still reaches hcloud_server.web, the bridge `if:` is implicit-success, nothing before it is continue-on-error,
-// and the non-terraform_data resources the bridge targets reference (directly, through terraform_data, or through
-// local.NAME, resolved transitively against the locals {} blocks) form a CLOSED, derived list whose every member keeps its
-// own bound (Ruling R4). A module.NAME reference reached from a bridge target is a violation: the walk cannot see inside.
+// exactly, so a later line cannot undo a refusal (`export TF_CLI_ARGS_apply=…` after the TF_* check). The apply
+// command's own words ahead of `apply` must equal APPLY_DOPPLER + `terraform` (no inline NAME=, no `env`, no global
+// option such as -chdir, no dropped --name-transformer, nothing ahead of it on its line), on the bridge apply AND on the
+// graded main apply, whose arguments are pinned exactly (MAIN_APPLY_ARGS). It also pins the bound the guard leans on
+// (Ruling F6): the graded main plan still reaches hcloud_server.web, the bridge `if:` is implicit-success, nothing before
+// it is continue-on-error, and the non-terraform_data resources the bridge targets reference (directly, through
+// terraform_data, or through local.NAME, resolved transitively against the locals {} blocks) form a CLOSED, derived list
+// whose every member keeps its own bound (Ruling R4). A module.NAME reference reached from a bridge target is a violation.
 // The MAIN `Terraform apply` step runs the same APPLY_PRELUDE first, byte-identical (#13737 ruling E1), so a refusal stops
 // the run before the graded apply writes anything instead of between the two applies (a half-apply); the bridge copy is
-// the recheck. THE CONTRACT around the script is closed sets over the YAML keys this guard can see, not a deny-list of names:
-// on both apply steps (pinnedStepViolations) the env: keys are exactly STEP_ENV_KEYS, there is no shell: key and
-// working-directory is `${{ env.INFRA_DIR }}`; the workflow-level env: keys are exactly WORKFLOW_ENV_KEYS and the apply job's
-// exactly APPLY_JOB_ENV_KEYS (none), so BASH_ENV, LD_PRELOAD, XDG_CONFIG_HOME, PATH, GIT_* or a new TF_* name at either level
-// is RED by not being pinned; and defaults.run.shell is unset at both levels. With the run prelude and the apply argv, that
-// is every input the guard reads. A VALUE written at RUN TIME to $GITHUB_ENV / $GITHUB_PATH by an earlier step (BASH_ENV,
-// GIT_*, HOME, XDG_CONFIG_HOME, a PATH shim) is not a YAML key: it is a recorded residual on #13829, and only the runtime
-// TF_* refusal sees such a value, and only when its name is TF_* or TERRAFORM_CONFIG.
+// the recheck. THE CONTRACT around the script is closed sets over YAML keys, not a deny-list of names, through the one
+// helper module ./lib/pinned-step.ts the census suite uses too: on both apply steps the env: keys are exactly
+// STEP_ENV_KEYS, there is no shell: key and working-directory is `${{ env.INFRA_DIR }}`; the apply JOB's top-level keys,
+// env: keys and runs-on are exactly APPLY_JOB (so `container:`, `services:`, `defaults:` and any job env name are RED);
+// the WORKFLOW's top-level keys are exactly WORKFLOW_KEYS (no `defaults:`), its env: keys exactly WORKFLOW_ENV_KEYS, and
+// its INFRA_DIR value exactly INFRA_DIR_VALUE. Those are the YAML inputs to the two apply steps this guard reads.
 // NOT guarded here, on purpose (recorded on the #13737 follow-up issue, #13829):
+//   - a VALUE written at RUN TIME to $GITHUB_ENV / $GITHUB_PATH by an earlier step (BASH_ENV, GIT_*, HOME,
+//     XDG_CONFIG_HOME, INFRA_DIR, a PATH shim), and a git config file an earlier step writes (.git/config): none is a YAML
+//     key. Only the runtime TF_* refusal sees such a value, and only when its name is TF_* or TERRAFORM_CONFIG;
 //   - Terraform's -target DEPENDENCY closure: every bridge target pulls hcloud_server.web in through its `connection`
 //     block, so the closure is bounded by the reached-list check (d), not by the flag closure;
 //   - a deliberately split string (`terraform ap""ply`, `$T apply`) or a PATH shim named `terraform`;
-//   - a TF_VAR_ VALUE overridden by an earlier step (`doppler run --preserve-env` keeps the exported value), and any name an
-//     earlier step writes to $GITHUB_ENV (only the runtime TF_* refusal sees those; a BASH_ENV written there is unseen);
-//   - the step env: VALUES (only the key set is pinned);
-//   - `~/.terraformrc` (the CLI config file at its default path, which no TF_* name points at);
+//   - a TF_VAR_ VALUE overridden by an earlier step (`doppler run --preserve-env` keeps the exported value);
+//   - the env: VALUES of the step, job and workflow other than INFRA_DIR (only the key sets are pinned), and the job's
+//     other key values (`if:`, `needs:`, `environment:`);
+//   - `~/.terraformrc` (the CLI config file at its default path, which no TF_* name points at), and `.terraform/`;
 //   - the CONTENTS of the sourced tests/scripts/lib/tf-redact-random-ids.sh (its source line is pinned, its body is not);
 //   - an apply inside a script, a composite action or a reusable-workflow job: the extractor reads only inline
 //     `jobs.*.steps[].run` text, so such an apply is invisible to it and to the raw census;
@@ -12624,56 +12630,52 @@ const BRIDGE_MAIN_PLAN = "Terraform plan (allow-list, non-SSH resources only)";
 // shrink is the narrowing this floor exists to catch, and retiring a target on purpose costs one edit here.
 const BRIDGE_TARGET_FLOOR = 28;
 const BRIDGE_FLAGS = new Set(["-auto-approve", "-input=false", '-var="ssh_key_path=${CI_SSH_PUB}"']);
-const BRIDGE_TF_ALLOWSET =
+const APPLY_TF_ALLOWSET =
   `bad="$(compgen -e | grep -E '^(TF_|TERRAFORM_CONFIG$)' | grep -vE '^(TF_VAR_[A-Za-z0-9_]+|TF_IN_AUTOMATION|TF_STATE_AWS_ACCESS_KEY_ID|TF_STATE_AWS_SECRET_ACCESS_KEY)$' || true)"; [[ -z "$bad" ]] || {`;
-const BRIDGE_AUTOLOAD = ["terraform.tfvars", "terraform.tfvars.json", "'*.auto.tfvars'", "'*.auto.tfvars.json'", "override.tf", "override.tf.json", "'*_override.tf'", "'*_override.tf.json'"];
-/** The apply command's words ahead of `terraform apply`, exactly. */
-const BRIDGE_DOPPLER = "doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var --";
-/** The shared recovery of the refusals a re-run cannot clear (local changes, index flags, workspace): every run is a fresh
- *  checkout of the same commit, so the fix is a PR, and the job's kill switch unwedges main meanwhile (FR2-AN-1). The
- *  auto-load refusal keeps its old text: pr-plan-inert-tfvars.test.sh exempts that line by its exact text. */
-const APPLY_RECOVER = "a re-run replays the same commit, so fix it in a PR to main; to unwedge main meanwhile, add a line containing exactly '[skip-web-platform-apply]' to the merge commit message";
+const APPLY_AUTOLOAD = ["terraform.tfvars", "terraform.tfvars.json", "'*.auto.tfvars'", "'*.auto.tfvars.json'", "override.tf", "override.tf.json", "'*_override.tf'", "'*_override.tf.json'"];
+/** The .tf files Terraform loads here, as git pathspecs: the root module's and the one local module's (./modules/…).
+ *  `:(glob)` keeps `*` inside one path segment. Read with `git ls-files --others` and no exclude rules, so a .gitignore,
+ *  .git/info/exclude or status.showUntrackedFiles=no cannot hide one, and `.terraform/` is never listed (MEASURED: `git
+ *  status --ignored=matching` with these pathspecs prints `!! .terraform/` on the CI tree, which would red every merge). */
+const APPLY_TF_GLOBS = "':(glob)*.tf' ':(glob)*.tf.json' ':(glob)modules/**/*.tf' ':(glob)modules/**/*.tf.json'";
+/** Both apply commands' words ahead of `terraform apply`, exactly. */
+const APPLY_DOPPLER = "doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var --";
+/** The graded main apply's arguments after `terraform apply`, exactly, then `| tf_redact_random_ids`. */
+const MAIN_APPLY_ARGS = ["-auto-approve", "-input=false", "tfplan", "2>&1"];
+/** The shared recovery of every refusal a re-run cannot clear (auto-loaded file, local changes, untracked or ignored
+ *  .tf, index flags, workspace): every run is a fresh checkout of the same commit, so the fix is a PR, and the job's kill
+ *  switch unwedges main meanwhile (FR2-AN-1). The prelude sets it once as `rec` and every such refusal prints `$rec`; the
+ *  auto-load line is also matched by its exact text in pr-plan-inert-tfvars.test.sh (AUTOLOAD_REFUSAL, M23), so a change
+ *  to that line is a two-file edit. */
+const APPLY_RECOVER = "a re-run replays the same commit, so fix it in a PR to main; to unwedge main meanwhile, put a line containing exactly '[skip-web-platform-apply]' in the body of a commit on each PR merged before the fix (the fix PR itself must not carry it): it skips the apply, it does not perform it";
+/** The recovery of a failed READ (git or terraform): nothing in the commit caused it, so a re-run is the fix. */
+const READ_RECOVER = "re-run (this is not caused by the commit)";
 /** The script ahead of the apply line of BOTH apply steps (comment-stripped logical lines, in order), each with the role a
  *  missing copy is reported as. The main `Terraform apply` step runs it first and the bridge step re-runs it (#13737 E1).
  *  `\${` is a literal `${` here. */
 const APPLY_PRELUDE: ReadonlyArray<readonly [string, string]> = [
   ["set -euo pipefail", "set -euo pipefail"],
-  [`${BRIDGE_TF_ALLOWSET} echo "::error::a Terraform-read name outside the allow-set is exported, refusing the apply (remove or rename that Doppler key, or add it to the allow-set per the Consumer (#13737) comment in .github/actions/infra-credentials/action.yml): \${bad//$'\\n'/ }"; exit 1; }`, "the TF_* allow-set refusal"],
-  [`for g in ${BRIDGE_AUTOLOAD.join(" ")}; do compgen -G "$g" >/dev/null || continue; echo "::error::Terraform auto-loads $g here, refusing the apply (a re-run replays the same commit, so fix it in a PR to main; to unwedge main meanwhile, add a line containing exactly '[skip-web-platform-apply]' to the merge commit message)"; exit 1; done`, "the auto-loaded-file refusal"],
-  [`st="$(git status --porcelain --no-renames -- .)"; [[ -z "$st" ]] || { echo "::error::infra dir has local changes, refusing the apply (${APPLY_RECOVER}): \${st//$'\\n'/ }"; exit 1; }`, "the local-changes (git status) refusal"],
-  [`hid="$(git ls-files -v -- . | grep '^[a-zS]' || true)"; [[ -z "$hid" ]] || { echo "::error::tracked files flagged assume-unchanged or skip-worktree, refusing the apply (${APPLY_RECOVER}): \${hid//$'\\n'/ }"; exit 1; }`, "the assume-unchanged/skip-worktree refusal"],
-  [`ws="$(terraform workspace show)" || ws="(unreadable)"`, "the workspace read"],
-  [`[[ "$ws" == default ]] || { printf "::error::Terraform workspace is %q, not default, refusing the apply (${APPLY_RECOVER})\\n" "$ws"; exit 1; }`, "the default-workspace refusal"],
+  [`${APPLY_TF_ALLOWSET} echo "::error::a Terraform-read name outside the allow-set is exported, refusing the apply (remove or rename that Doppler key or \\$GITHUB_ENV write, or add it to the allow-set per the Consumer (#13737) comment in .github/actions/infra-credentials/action.yml): \${bad//$'\\n'/ }"; exit 1; }`, "the TF_* allow-set refusal"],
+  [`rec="${APPLY_RECOVER}"`, "the shared recovery text"],
+  [`for g in ${APPLY_AUTOLOAD.join(" ")}; do m="$(compgen -G "$g")" || continue; printf "::error::Terraform auto-loads %q here, refusing the apply (%s)\\n" "$m" "$rec"; exit 1; done`, "the auto-loaded-file refusal"],
+  [`st="$(git status --porcelain --no-renames --untracked-files=all -- .)" || { echo "::error::could not read git status here; ${READ_RECOVER}"; exit 1; }; [[ -z "$st" ]] || { echo "::error::infra dir has local changes, refusing the apply ($rec): \${st//$'\\n'/ }"; exit 1; }`, "the local-changes (git status) refusal"],
+  [`ign="$(git ls-files --others -- ${APPLY_TF_GLOBS})" || { echo "::error::could not read git ls-files --others here; ${READ_RECOVER}"; exit 1; }; [[ -z "$ign" ]] || { echo "::error::a .tf file Terraform loads here is not in the commit (untracked or git-ignored), refusing the apply ($rec): \${ign//$'\\n'/ }"; exit 1; }`, "the untracked/ignored .tf refusal"],
+  [`lsv="$(git ls-files -v -- .)" || { echo "::error::could not read git ls-files here; ${READ_RECOVER}"; exit 1; }`, "the git ls-files read"],
+  [`hid="$(grep '^[a-zS]' <<<"$lsv" || true)"; [[ -z "$hid" ]] || { echo "::error::tracked files flagged assume-unchanged or skip-worktree, refusing the apply ($rec): \${hid//$'\\n'/ }"; exit 1; }`, "the assume-unchanged/skip-worktree refusal"],
+  [`ws="$(terraform workspace show)" || { echo "::error::could not read the Terraform workspace; ${READ_RECOVER}"; exit 1; }`, "the workspace read"],
+  [`[[ "$ws" == default ]] || { printf "::error::Terraform workspace is %q, not default, refusing the apply (%s)\\n" "$ws" "$rec"; exit 1; }`, "the default-workspace refusal"],
   [`source "\${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"`, "the redaction source line"],
 ];
 /** Both apply steps: their env: keys, exactly. */
 const STEP_ENV_KEYS = ["DOPPLER_TOKEN"];
 const APPLY_WD = "${{ env.INFRA_DIR }}";
+/** The workflow's top-level keys, exactly (the live set, 2026-12-09): no `defaults:`. */
+const WORKFLOW_KEYS = ["concurrency", "env", "jobs", "name", "on", "permissions"];
 /** The workflow-level env: keys, exactly (the live set, 2026-12-09). Each reaches every step ahead of the prelude, so a new
  *  name is a deliberate edit here, not a pass because a deny-list missed it. */
 const WORKFLOW_ENV_KEYS = ["CLOUDFLARED_SHA256", "CLOUDFLARED_VERSION", "INFRA_DIR", "TERRAFORM_VERSION", "TF_VAR_terraform_version"];
-/** The apply job's env: keys, exactly: none. */
-const APPLY_JOB_ENV_KEYS: string[] = [];
-/** The env: key set of a workflow, job or step node against its pinned set; null when it matches. A non-mapping env:
- *  (an expression string) is never a match. */
-function envKeySetViolation(node: Record<string, any> | undefined, want: readonly string[]): string | null {
-  const env = node?.env ?? {};
-  if (typeof env !== "object" || Array.isArray(env)) return `env: is not a mapping (${JSON.stringify(env)})`;
-  const keys = Object.keys(env).sort();
-  const w = [...want].sort();
-  return keys.join(",") === w.join(",") ? null : `env keys are ${keys.join(",") || "(none)"}, want exactly ${w.join(",") || "(none)"}`;
-}
-/** THE step-key check for every pinned step: env: keys exactly `env`, no shell: key, working-directory exactly `wd`. The
- *  census suite (web-host-escrow-preflight-census.test.ts) carries the same contract for the coherence preflight step;
- *  a shared module would be a new file, so the two copies are kept to this one shape. */
-function pinnedStepViolations(st: Record<string, any>, env: readonly string[], wd: string): string[] {
-  const v: string[] = [];
-  const e = envKeySetViolation(st, env);
-  if (e) v.push(e);
-  if ("shell" in st) v.push(`a shell: key (${JSON.stringify(st.shell)})`);
-  if (st["working-directory"] !== wd) v.push(`working-directory is ${JSON.stringify(st["working-directory"] ?? null)}, want ${wd}`);
-  return v;
-}
+/** The apply job's top-level keys, env: keys (none) and runner, exactly (the live set, 2026-12-09). */
+const APPLY_JOB = { keys: ["environment", "if", "needs", "outputs", "runs-on", "steps", "timeout-minutes"], env: [] as string[], runsOn: "ubuntu-24.04" };
 // R4: the closed list of non-terraform_data resources the bridge targets' .tf bodies reference, each with its bound.
 // The plan named two members; the derivation measured four. The two Doppler tokens are bounded by being -targeted
 // DIRECTLY by the graded main plan, which runs (and HALTs) first.
@@ -12829,6 +12831,22 @@ function localExprs(stripped: string[]): Map<string, string> {
   }
   return out;
 }
+/** The apply command's own words ahead of `apply`: exactly APPLY_DOPPLER, then `terraform apply`, first on its logical
+ *  line. stripCmdPrefix and the global-option skip look past these positions, and each is where Terraform takes
+ *  behaviour-changing input (an inline TF_CLI_CONFIG_FILE=, `env TF_CLI_ARGS_apply=`, a BASH_ENV= prefix, -chdir). */
+function applyLineViolations(a: TfApply): string[] {
+  const v: string[] = [];
+  const di = a.pre.indexOf("doppler");
+  const dd = di === -1 ? -1 : a.pre.indexOf("--", di);
+  if (a.k !== 0) v.push("a command ahead of the apply on its line");
+  const ahead = di === -1 ? a.pre : a.pre.slice(0, di);
+  if (ahead.length) v.push(`"${ahead.join(" ")}" ahead of doppler run`);
+  const wrapper = di === -1 || dd === -1 ? "" : a.pre.slice(di, dd + 1).join(" ");
+  if (wrapper !== APPLY_DOPPLER) v.push(`the doppler wrapper is "${wrapper}", want "${APPLY_DOPPLER}"`);
+  if (dd !== -1 && dd < a.pre.length - 1) v.push(`"${a.pre.slice(dd + 1).join(" ")}" between doppler's -- and terraform`);
+  if (a.globals.length) v.push(`"${a.globals.join(" ")}" between terraform and apply`);
+  return v;
+}
 /** Named violations of the un-graded bridge apply contract; [] on a compliant tree. Pure over (parsed workflow, .tf texts). */
 function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string, string>): string[] {
   const v: string[] = [];
@@ -12859,37 +12877,33 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
     else targets.push(t[2]);
   }
   if (targets.length < BRIDGE_TARGET_FLOOR) v.push(`bridge targets ${targets.length} < floor ${BRIDGE_TARGET_FLOOR}`);
-  // The apply command's own words: exactly BRIDGE_DOPPLER, then `terraform apply`. stripCmdPrefix and the global-option
-  // skip look past these positions, and each is where Terraform takes behaviour-changing input.
-  const di = b.pre.indexOf("doppler");
-  const dd = di === -1 ? -1 : b.pre.indexOf("--", di);
-  if (b.k !== 0) v.push("apply line: a command ahead of the apply on its line");
-  const ahead = di === -1 ? b.pre : b.pre.slice(0, di);
-  if (ahead.length) v.push(`apply line: "${ahead.join(" ")}" ahead of doppler run`);
-  const wrapper = di === -1 || dd === -1 ? "" : b.pre.slice(di, dd + 1).join(" ");
-  if (wrapper !== BRIDGE_DOPPLER) v.push(`apply line: the doppler wrapper is "${wrapper}", want "${BRIDGE_DOPPLER}"`);
-  if (dd !== -1 && dd < b.pre.length - 1) v.push(`apply line: "${b.pre.slice(dd + 1).join(" ")}" between doppler's -- and terraform`);
-  if (b.globals.length) v.push(`apply line: "${b.globals.join(" ")}" between terraform and apply`);
+  for (const x of applyLineViolations(b)) v.push(`bridge apply line: ${x}`);
+  // The graded main apply: the same words ahead of it, and its arguments exactly.
+  const g = inv.find((i) => i.job === "apply" && i.graded);
+  if (g) {
+    for (const x of applyLineViolations(g)) v.push(`main apply line: ${x}`);
+    const mainOk = g.args.join(" ") === MAIN_APPLY_ARGS.join(" ") && g.op === "|" && g.rest.length === 1 && g.rest[0].words.join(" ") === REDACT_FN && g.rest[0].op === undefined;
+    if (!mainOk) v.push(`main apply line: want exactly "terraform apply ${MAIN_APPLY_ARGS.join(" ")} | ${REDACT_FN}", got "terraform apply ${g.args.join(" ")}${g.op ? ` ${g.op} ${g.rest.map((r) => r.words.join(" ")).join(" ")}` : ""}"`);
+  }
   // The whole script ahead of the apply line is pinned (APPLY_PRELUDE), in the main apply and the bridge recheck alike, so
   // nothing after a refusal can undo it. A pinned line that changed reports its role as missing plus the stray line.
   const bridge = (doc.jobs?.[b.job]?.steps ?? [])[b.step] ?? {};
   const mainStep: Record<string, unknown> = gradedAt === undefined ? {} : steps[gradedAt] ?? {};
   const pinned = APPLY_PRELUDE.map(([l]) => l);
-  for (const [where, st] of [["prelude", bridge], ["main prelude", mainStep]] as const) {
+  for (const [where, st] of [["bridge prelude", bridge], ["main prelude", mainStep]] as const) {
     const pre = applyPrelude(String(st.run ?? ""));
     for (const [line, role] of APPLY_PRELUDE) if (!pre.includes(line)) v.push(`${where}: ${role} is not ahead of doppler run`);
     for (const l of pre) if (!pinned.includes(l)) v.push(`${where}: a line outside the pinned script: ${l}`);
     if (pre.filter((l) => pinned.includes(l)).join("\n") !== pinned.filter((l) => pre.includes(l)).join("\n")) v.push(`${where}: the pinned lines are out of order`);
   }
-  // What runs AROUND the script: step env keys, shell and working-directory; env names and the default shell above the step.
+  // What runs AROUND the script, as closed sets (./lib/pinned-step.ts): the step keys, the apply job's keys, env and
+  // runner, and the workflow's keys, env names and INFRA_DIR value.
   for (const [where, st] of [["bridge", bridge], ["main", mainStep]] as const) {
     for (const x of pinnedStepViolations(st, STEP_ENV_KEYS, APPLY_WD)) v.push(`step(${where}): ${x}`);
   }
-  for (const [where, node, want] of [["workflow", doc, WORKFLOW_ENV_KEYS], ["apply job", doc.jobs?.apply, APPLY_JOB_ENV_KEYS]] as const) {
-    const e = envKeySetViolation(node, want);
-    if (e) v.push(`env(${where}): ${e}`);
-    if (node?.defaults?.run?.shell !== undefined) v.push(`env(${where}): defaults.run.shell is set (${JSON.stringify(node.defaults.run.shell)})`);
-  }
+  for (const x of jobContractViolations(doc.jobs?.apply, APPLY_JOB)) v.push(`job(apply): ${x}`);
+  for (const x of [keySetViolation(doc, WORKFLOW_KEYS), envKeySetViolation(doc, WORKFLOW_ENV_KEYS)]) if (x) v.push(`workflow: ${x}`);
+  if (doc.env?.INFRA_DIR !== INFRA_DIR_VALUE) v.push(`workflow: INFRA_DIR is ${JSON.stringify(doc.env?.INFRA_DIR ?? null)}, want ${INFRA_DIR_VALUE}`);
   if (bridge.if !== BRIDGE_IF) v.push(`bound(b): the bridge if: is ${JSON.stringify(bridge.if ?? null)}`);
   steps.slice(0, b.step).forEach((st) => { if ("continue-on-error" in st) v.push(`bound(c): continue-on-error on apply/${String(st.name ?? st.id ?? "")}`); });
   const main = steps.find((st) => st.name === BRIDGE_MAIN_PLAN);
@@ -12951,12 +12965,15 @@ describe("the un-graded bridge apply cannot reach past terraform_data (#13737)",
     return d;
   };
   const FIRST_TARGET = /(-target=terraform_data\.\w+)( \\\n)/;
-  const LOOP = `for g in ${BRIDGE_AUTOLOAD.join(" ")};`;
-  /** Runs the live prelude with a `terraform` stub on PATH that answers only `workspace show` (with `workspace`). */
-  const runPrelude = (cwd: string, env: Record<string, string>, workspace = "default", show = `echo ${workspace}; exit 0`) => {
+  const LOOP = `for g in ${APPLY_AUTOLOAD.join(" ")};`;
+  const REAL_GIT = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  /** Runs the live prelude with a `terraform` stub on PATH that answers only `workspace show` (with `workspace`). With
+   *  `gitFail`, a `git` shim on PATH fails (rc 5) any call whose argv contains that text and execs the real git otherwise. */
+  const runPrelude = (cwd: string, env: Record<string, string>, workspace = "default", show = `echo ${workspace}; exit 0`, gitFail?: string) => {
     const bin = mkdtempSync(join(tmpdir(), "bridge-tf-stub-"));
     try {
       writeFileSync(join(bin, "terraform"), `#!/bin/sh\n[ "$1 $2" = "workspace show" ] && { ${show}; }\necho "stub terraform: $*" >&2; exit 97\n`, { mode: 0o755 });
+      if (gitFail) writeFileSync(join(bin, "git"), `#!/bin/sh\ncase "$*" in *'${gitFail}'*) echo "stub git: boom" >&2; exit 5 ;; esac\nexec ${REAL_GIT} "$@"\n`, { mode: 0o755 });
       return spawnSync("bash", ["-e", "-c", applyPrelude(liveRun).join("\n")], {
         cwd,
         env: { PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: cwd, GITHUB_WORKSPACE: REPO_ROOT, ...env },
@@ -13028,38 +13045,38 @@ describe("the un-graded bridge apply cannot reach past terraform_data (#13737)",
   });
 
   test("M6a: deleting the TF_* allow-set refusal is RED", () => {
-    const d = withBridgeRun((r) => r.split("\n").filter((l) => !l.trim().startsWith(BRIDGE_TF_ALLOWSET)).join("\n"));
+    const d = withBridgeRun((r) => r.split("\n").filter((l) => !l.trim().startsWith(APPLY_TF_ALLOWSET)).join("\n"));
     expect(d.jobs.apply.steps[bridgeAt].run).not.toBe(liveRun);
-    expect(added(d)).toEqual(["prelude: the TF_* allow-set refusal is not ahead of doppler run"]);
+    expect(added(d)).toEqual(["bridge prelude: the TF_* allow-set refusal is not ahead of doppler run"]);
   });
 
   test("M6b: moving the TF_* allow-set refusal after the apply is RED", () => {
     const d = withBridgeRun((r) => {
       const lines = r.split("\n");
-      const line = lines.find((l) => l.trim().startsWith(BRIDGE_TF_ALLOWSET)) as string;
+      const line = lines.find((l) => l.trim().startsWith(APPLY_TF_ALLOWSET)) as string;
       expect(line).toBeDefined();
       return [...lines.filter((l) => l !== line), line].join("\n");
     });
-    expect(added(d)).toEqual(["prelude: the TF_* allow-set refusal is not ahead of doppler run"]);
+    expect(added(d)).toEqual(["bridge prelude: the TF_* allow-set refusal is not ahead of doppler run"]);
   });
 
   test("M6c: deleting the auto-loaded-file refusal is RED", () => {
     const d = withBridgeRun((r) => r.split("\n").filter((l) => !l.includes("compgen -G")).join("\n"));
     expect(d.jobs.apply.steps[bridgeAt].run).not.toBe(liveRun);
-    expect(added(d)).toEqual(["prelude: the auto-loaded-file refusal is not ahead of doppler run"]);
+    expect(added(d)).toEqual(["bridge prelude: the auto-loaded-file refusal is not ahead of doppler run"]);
   });
 
   test("M6d: deleting the local-changes (git status) refusal is RED under its own name", () => {
-    const d = withBridgeRun((r) => r.split("\n").filter((l) => !l.includes("git status --porcelain")).join("\n"));
+    const d = withBridgeRun((r) => r.split("\n").filter((l) => !l.trim().startsWith('st="$(git status')).join("\n"));
     expect(d.jobs.apply.steps[bridgeAt].run).not.toBe(liveRun);
-    expect(added(d)).toEqual(["prelude: the local-changes (git status) refusal is not ahead of doppler run"]);
+    expect(added(d)).toEqual(["bridge prelude: the local-changes (git status) refusal is not ahead of doppler run"]);
   });
 
   test("M6e: dropping terraform.tfvars from the auto-load loop is RED (` terraform.tfvars` is a substring of ` terraform.tfvars.json`)", () => {
     const d = withBridgeRun((r) => once(r, LOOP, LOOP.replace(" terraform.tfvars ", " ")));
     const weak = applyPrelude(d.jobs.apply.steps[bridgeAt].run).find((l) => l.startsWith("for g in ")) as string;
     expect(weak).not.toContain("in terraform.tfvars ");
-    expect(added(d)).toEqual(["prelude: the auto-loaded-file refusal is not ahead of doppler run", `prelude: a line outside the pinned script: ${weak}`]);
+    expect(added(d)).toEqual(["bridge prelude: the auto-loaded-file refusal is not ahead of doppler run", `bridge prelude: a line outside the pinned script: ${weak}`]);
   });
 
   test("M6f: a `# was: <old loop>` comment above a loop that dropped override.tf is RED (comments are not code)", () => {
@@ -13070,7 +13087,7 @@ describe("the un-graded bridge apply cannot reach past terraform_data (#13737)",
     });
     const weak = applyPrelude(d.jobs.apply.steps[bridgeAt].run).find((l) => l.startsWith("for g in ")) as string;
     expect(weak).not.toContain(" override.tf ");
-    expect(added(d)).toEqual(["prelude: the auto-loaded-file refusal is not ahead of doppler run", `prelude: a line outside the pinned script: ${weak}`]);
+    expect(added(d)).toEqual(["bridge prelude: the auto-loaded-file refusal is not ahead of doppler run", `bridge prelude: a line outside the pinned script: ${weak}`]);
   });
 
   test("M7: an always() on the bridge if: is RED", () => {
@@ -13132,29 +13149,29 @@ describe("the un-graded bridge apply cannot reach past terraform_data (#13737)",
 
   test("M13a: an inline TF_CLI_ARGS_apply= ahead of doppler run, or `env TF_CLI_ARGS_apply=` after its --, is RED", () => {
     const inline = withBridgeRun((r) => once(r, "doppler run --preserve-env", "TF_CLI_ARGS_apply=-destroy doppler run --preserve-env"));
-    expect(added(inline)).toEqual([`apply line: "TF_CLI_ARGS_apply=-destroy" ahead of doppler run`]);
+    expect(added(inline)).toEqual([`bridge apply line: "TF_CLI_ARGS_apply=-destroy" ahead of doppler run`]);
     const viaEnv = withBridgeRun((r) => once(r, "terraform apply -auto-approve", "env TF_CLI_ARGS_apply=-destroy terraform apply -auto-approve"));
-    expect(added(viaEnv)).toEqual([`apply line: "env TF_CLI_ARGS_apply=-destroy" between doppler's -- and terraform`]);
+    expect(added(viaEnv)).toEqual([`bridge apply line: "env TF_CLI_ARGS_apply=-destroy" between doppler's -- and terraform`]);
   });
 
   test("M13b: an `export TF_CLI_ARGS_apply=` placed after the refusals is RED", () => {
     const d = withBridgeRun((r) => once(r, "# shellcheck source=", "export TF_CLI_ARGS_apply=-destroy\n# shellcheck source="));
-    expect(added(d)).toEqual(["prelude: a line outside the pinned script: export TF_CLI_ARGS_apply=-destroy"]);
+    expect(added(d)).toEqual(["bridge prelude: a line outside the pinned script: export TF_CLI_ARGS_apply=-destroy"]);
   });
 
   test("M13c: a global option between terraform and apply (-chdir=x) is RED", () => {
     const d = withBridgeRun((r) => once(r, "terraform apply -auto-approve", "terraform -chdir=x apply -auto-approve"));
-    expect(added(d)).toEqual([`apply line: "-chdir=x" between terraform and apply`]);
+    expect(added(d)).toEqual([`bridge apply line: "-chdir=x" between terraform and apply`]);
   });
 
   test("M13d: dropping --name-transformer tf-var from the doppler wrapper is RED", () => {
     const d = withBridgeRun((r) => once(r, " --name-transformer tf-var --", " --"));
-    expect(added(d)).toEqual([`apply line: the doppler wrapper is "doppler run --preserve-env -p soleur -c prd_terraform --", want "${BRIDGE_DOPPLER}"`]);
+    expect(added(d)).toEqual([`bridge apply line: the doppler wrapper is "doppler run --preserve-env -p soleur -c prd_terraform --", want "${APPLY_DOPPLER}"`]);
   });
 
   test("M13e: `export TF_CLI_ARGS_apply=-destroy;` ahead of doppler run ON the apply line is RED (the b.k check)", () => {
     const d = withBridgeRun((r) => once(r, "doppler run --preserve-env", "export TF_CLI_ARGS_apply=-destroy; doppler run --preserve-env"));
-    expect(added(d)).toEqual(["apply line: a command ahead of the apply on its line"]);
+    expect(added(d)).toEqual(["bridge apply line: a command ahead of the apply on its line"]);
   });
 
   /** A deep clone with ONLY the main `Terraform apply` step's run edited. */
@@ -13166,14 +13183,14 @@ describe("the un-graded bridge apply cannot reach past terraform_data (#13737)",
   };
 
   test("M6g: dropping a refusal from the MAIN apply's copy is RED (the bridge recheck alone would be a half-apply)", () => {
-    const d = withMainRun((r) => r.split("\n").filter((l) => !l.trim().startsWith(BRIDGE_TF_ALLOWSET)).join("\n"));
+    const d = withMainRun((r) => r.split("\n").filter((l) => !l.trim().startsWith(APPLY_TF_ALLOWSET)).join("\n"));
     expect(added(d)).toEqual(["main prelude: the TF_* allow-set refusal is not ahead of doppler run"]);
   });
 
   test("M6h: moving a refusal after the MAIN apply's doppler run line is RED", () => {
     const d = withMainRun((r) => {
       const lines = r.split("\n");
-      const line = lines.find((l) => l.includes("git status --porcelain")) as string;
+      const line = lines.find((l) => l.trim().startsWith('st="$(git status')) as string;
       expect(line).toBeDefined();
       return [...lines.filter((l) => l !== line), line].join("\n");
     });
@@ -13207,7 +13224,7 @@ describe("the un-graded bridge apply cannot reach past terraform_data (#13737)",
   const wfKeys = (extra: string[]) => [...WORKFLOW_ENV_KEYS, ...extra].sort().join(",");
   const WF_WANT = `want exactly ${[...WORKFLOW_ENV_KEYS].sort().join(",")}`;
 
-  test("M15d: any workflow-level env name outside the pinned set is RED (closed set, not a deny-list); so is defaults.run.shell", () => {
+  test("M15d: any workflow-level env name outside the pinned set is RED (closed set, not a deny-list); so is a workflow defaults: key", () => {
     expect(Object.keys(wfDoc.env).sort()).toEqual([...WORKFLOW_ENV_KEYS].sort());
     // XDG_CONFIG_HOME blinds the git status refusal (a git/config with status.showUntrackedFiles=no), PATH shims git or
     // terraform, ENVIRONMENT and TF_IN_AUTOMATION are names the old deny-list got wrong in both directions, and
@@ -13215,29 +13232,30 @@ describe("the un-graded bridge apply cannot reach past terraform_data (#13737)",
     for (const k of ["BASH_ENV", "TF_CLI_ARGS", "GIT_DIR", "HOME", "TERRAFORM_CONFIG", "XDG_CONFIG_HOME", "PATH", "LD_PRELOAD", "ENVIRONMENT", "TF_IN_AUTOMATION", "TF_VAR_synthesized"]) {
       const d = structuredClone(wfDoc);
       d.env[k] = "x";
-      expect(added(d), k).toEqual([`env(workflow): env keys are ${wfKeys([k])}, ${WF_WANT}`]);
+      expect(added(d), k).toEqual([`workflow: env keys are ${wfKeys([k])}, ${WF_WANT}`]);
     }
     const gone = structuredClone(wfDoc);
     delete gone.env.INFRA_DIR;
-    expect(added(gone)).toEqual([`env(workflow): env keys are ${wfKeys([]).replace("INFRA_DIR,", "")}, ${WF_WANT}`]);
+    expect(added(gone)).toEqual([`workflow: env keys are ${wfKeys([]).replace("INFRA_DIR,", "")}, ${WF_WANT}`, `workflow: INFRA_DIR is null, want ${INFRA_DIR_VALUE}`]);
     const str = structuredClone(wfDoc);
     str.env = "${{ fromJSON(vars.X) }}";
-    expect(added(str)).toEqual([`env(workflow): env: is not a mapping ("\${{ fromJSON(vars.X) }}")`]);
+    expect(added(str)).toEqual([`workflow: env: is not a mapping ("\${{ fromJSON(vars.X) }}")`, `workflow: INFRA_DIR is null, want ${INFRA_DIR_VALUE}`]);
     const sh = structuredClone(wfDoc);
     sh.defaults = { run: { shell: "sh" } };
-    expect(added(sh)).toEqual([`env(workflow): defaults.run.shell is set ("sh")`]);
+    expect(added(sh)).toEqual([`workflow: keys are ${[...WORKFLOW_KEYS, "defaults"].sort().join(",")}, want exactly ${WORKFLOW_KEYS.join(",")}`]);
   });
 
-  test("M15e: any apply-job-level env name is RED (the pinned set is empty), LD_PRELOAD included; so is defaults.run.shell", () => {
+  test("M15e: any apply-job-level env name is RED (the pinned set is empty), LD_PRELOAD included; so is a job defaults: key", () => {
     expect(wfDoc.jobs.apply.env).toBeUndefined();
+    const JOB_WANT = `want exactly ${APPLY_JOB.keys.join(",")}`;
     for (const k of ["BASH_ENV", "TF_LOG", "LD_PRELOAD", "XDG_CONFIG_HOME", "TF_VAR_synthesized"]) {
       const d = structuredClone(wfDoc);
       d.jobs.apply.env = { [k]: "x" };
-      expect(added(d), k).toEqual([`env(apply job): env keys are ${k}, want exactly (none)`]);
+      expect(added(d), k).toEqual([`job(apply): keys are ${[...APPLY_JOB.keys, "env"].sort().join(",")}, ${JOB_WANT}`, `job(apply): env keys are ${k}, want exactly (none)`]);
     }
     const sh = structuredClone(wfDoc);
     sh.jobs.apply.defaults = { run: { shell: "sh" } };
-    expect(added(sh)).toEqual([`env(apply job): defaults.run.shell is set ("sh")`]);
+    expect(added(sh)).toEqual([`job(apply): keys are ${[...APPLY_JOB.keys, "defaults"].sort().join(",")}, ${JOB_WANT}`]);
   });
 
   test("M15f: the step-key helper is the one used on both apply steps: a step env XDG_CONFIG_HOME, a dropped env and a shell: each RED once per step", () => {
@@ -13249,6 +13267,115 @@ describe("the un-graded bridge apply cannot reach past terraform_data (#13737)",
       const none = structuredClone(wfDoc);
       delete none.jobs.apply.steps[at].env;
       expect(added(none), where).toEqual([`step(${where}): env keys are (none), want exactly DOPPLER_TOKEN`]);
+    }
+  });
+
+  test("M6i: dropping the untracked/ignored .tf refusal from the MAIN apply's copy is RED", () => {
+    const d = withMainRun((r) => r.split("\n").filter((l) => !l.trim().startsWith('ign="$(git ls-files')).join("\n"));
+    expect(added(d)).toEqual(["main prelude: the untracked/ignored .tf refusal is not ahead of doppler run"]);
+  });
+
+  // The graded main apply line's words (escalated review, structural F1): the class M13a-e closed on the bridge line.
+  const MAIN_DOPPLER = "doppler run --preserve-env -p soleur -c prd_terraform";
+  const MAIN_TF = "terraform apply -auto-approve -input=false tfplan";
+
+  test("M16a: an inline TF_CLI_CONFIG_FILE= ahead of the MAIN apply's doppler run is RED (a CLI config can swap the provider binary)", () => {
+    const d = withMainRun((r) => once(r, MAIN_DOPPLER, `TF_CLI_CONFIG_FILE=/tmp/x.rc ${MAIN_DOPPLER}`));
+    expect(added(d)).toEqual([`main apply line: "TF_CLI_CONFIG_FILE=/tmp/x.rc" ahead of doppler run`]);
+  });
+
+  test("M16b: `env TF_CLI_ARGS_apply=` between doppler's -- and the MAIN terraform apply is RED", () => {
+    const d = withMainRun((r) => once(r, MAIN_TF, `env TF_CLI_ARGS_apply=-lock=false ${MAIN_TF}`));
+    expect(added(d)).toEqual([`main apply line: "env TF_CLI_ARGS_apply=-lock=false" between doppler's -- and terraform`]);
+  });
+
+  test("M16c: a global option on the MAIN apply (terraform -chdir=../other apply) is RED", () => {
+    const d = withMainRun((r) => once(r, MAIN_TF, MAIN_TF.replace("terraform apply", "terraform -chdir=../other apply")));
+    expect(added(d)).toEqual([`main apply line: "-chdir=../other" between terraform and apply`]);
+  });
+
+  test("M16d: dropping --name-transformer tf-var from the MAIN apply's wrapper is RED", () => {
+    const d = withMainRun((r) => once(r, " --name-transformer tf-var --", " --"));
+    expect(added(d)).toEqual([`main apply line: the doppler wrapper is "${MAIN_DOPPLER} --", want "${APPLY_DOPPLER}"`]);
+  });
+
+  test("M16e: a BASH_ENV= prefix on the MAIN apply's doppler run is RED", () => {
+    const d = withMainRun((r) => once(r, MAIN_DOPPLER, `BASH_ENV=./x.sh ${MAIN_DOPPLER}`));
+    expect(added(d)).toEqual([`main apply line: "BASH_ENV=./x.sh" ahead of doppler run`]);
+  });
+
+  test("M16f: the MAIN apply's arguments are exact: an added flag, a dropped redaction pipe, or a command ahead on its line is RED", () => {
+    const flag = withMainRun((r) => once(r, MAIN_TF, MAIN_TF.replace("-input=false", "-lock=false -input=false")));
+    expect(added(flag)).toEqual([`main apply line: want exactly "terraform apply ${MAIN_APPLY_ARGS.join(" ")} | ${REDACT_FN}", got "terraform apply -auto-approve -lock=false -input=false tfplan 2>&1 | ${REDACT_FN}"`]);
+    const pipe = withMainRun((r) => once(r, ` 2>&1 | ${REDACT_FN}`, " 2>&1"));
+    expect(added(pipe)).toEqual([`main apply line: want exactly "terraform apply ${MAIN_APPLY_ARGS.join(" ")} | ${REDACT_FN}", got "terraform apply -auto-approve -input=false tfplan 2>&1"`]);
+    const k = withMainRun((r) => once(r, MAIN_DOPPLER, `export TF_LOG=trace; ${MAIN_DOPPLER}`));
+    expect(added(k)).toEqual(["main apply line: a command ahead of the apply on its line"]);
+  });
+
+  test("M17a: the apply job's key set is closed: a container:, a services: or a moved runs-on is RED", () => {
+    const JOB_WANT = `want exactly ${APPLY_JOB.keys.join(",")}`;
+    for (const [k, val] of [["container", { image: "ubuntu:24.04", env: { BASH_ENV: "./x.sh" } }], ["services", { s: { image: "alpine:3" } }]] as const) {
+      const d = structuredClone(wfDoc);
+      d.jobs.apply[k] = val;
+      expect(added(d), k).toEqual([`job(apply): keys are ${[...APPLY_JOB.keys, k].sort().join(",")}, ${JOB_WANT}`]);
+    }
+    const r = structuredClone(wfDoc);
+    r.jobs.apply["runs-on"] = "self-hosted";
+    expect(added(r)).toEqual([`job(apply): runs-on is "self-hosted", want ${APPLY_JOB.runsOn}`]);
+  });
+
+  test("M17b: the workflow-level INFRA_DIR VALUE is pinned, not only the `${{ env.INFRA_DIR }}` expression", () => {
+    expect(wfDoc.env.INFRA_DIR).toBe(INFRA_DIR_VALUE);
+    const d = structuredClone(wfDoc);
+    d.env.INFRA_DIR = "apps/web-platform/infra/tests";
+    expect(added(d)).toEqual([`workflow: INFRA_DIR is "apps/web-platform/infra/tests", want ${INFRA_DIR_VALUE}`]);
+  });
+
+  test("M18: the executed prelude refuses a .tf Terraform loads that git status hides: committed-ignore, info/exclude, a module dir, showUntrackedFiles=no; .terraform/ and the plan files pass", () => {
+    const refusal = (line: string) => `::error::a .tf file Terraform loads here is not in the commit (untracked or git-ignored), refusing the apply (${APPLY_RECOVER}): ${line}\n`;
+    inFixture((dir) => {
+      writeFileSync(join(dir, ".gitignore"), "tfplan\nhidden*\n");
+      git(dir, "add", ".gitignore");
+      git(dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "y");
+      writeFileSync(join(dir, "hidden.tf"), "# synthesized\n");
+      const r = runPrelude(dir, {});
+      expect(`${r.status} ${r.stdout}`).toBe(`1 ${refusal("hidden.tf")}`);
+    });
+    for (const [file, exclude] of [["x.tf", "x.tf"], ["x.tf.json", "*.json"], ["modules/m/z.tf", "z.tf"]]) {
+      inFixture((dir) => {
+        writeFileSync(join(dir, ".git/info/exclude"), `${exclude}\n`);
+        mkdirSync(join(dir, "modules/m"), { recursive: true });
+        writeFileSync(join(dir, file), "# synthesized\n");
+        const r = runPrelude(dir, {});
+        expect(`${r.status} ${r.stdout}`, file).toBe(`1 ${refusal(file)}`);
+      });
+    }
+    inFixture((dir) => {
+      git(dir, "config", "status.showUntrackedFiles", "no");
+      writeFileSync(join(dir, "y.tf"), "# synthesized\n");
+      const r = runPrelude(dir, {});
+      expect(`${r.status} ${r.stdout}`).toBe(`1 ::error::infra dir has local changes, refusing the apply (${APPLY_RECOVER}): ?? y.tf\n`);
+    });
+    // Control, the CI shape: an ignored .terraform/ (even holding a .tf) and the ignored plan files pass.
+    inFixture((dir) => {
+      writeFileSync(join(dir, ".git/info/exclude"), ".terraform/\ntfplan.json\ntfplan.txt\n");
+      mkdirSync(join(dir, ".terraform/modules/x"), { recursive: true });
+      writeFileSync(join(dir, ".terraform/environment"), "default");
+      writeFileSync(join(dir, ".terraform/modules/x/main.tf"), "# synthesized\n");
+      writeFileSync(join(dir, "tfplan.json"), "{}");
+      writeFileSync(join(dir, "tfplan.txt"), "x");
+      const r = runPrelude(dir, {});
+      expect(`${r.status} ${r.stdout}${r.stderr}`).toBe("0 ");
+    });
+  });
+
+  test("M14c: each failing git read refuses on its own, with the re-run message (a `|| true` cannot swallow the ls-files read)", () => {
+    for (const [argv, what] of [["status --porcelain --no-renames --untracked-files=all -- .", "git status"], ["ls-files --others", "git ls-files --others"], ["ls-files -v", "git ls-files"]]) {
+      inFixture((dir) => {
+        const r = runPrelude(dir, {}, "default", undefined, argv);
+        expect(`${r.status} ${r.stdout}`, what).toBe(`1 ::error::could not read ${what} here; ${READ_RECOVER}\n`);
+      });
     }
   });
 
@@ -13276,12 +13403,13 @@ describe("the un-graded bridge apply cannot reach past terraform_data (#13737)",
   });
 
   test("M12: the executed prelude refuses x.auto.tfvars, then y_override.tf, then an edited tracked file", () => {
-    for (const [file, named] of [["x.auto.tfvars", "*.auto.tfvars"], ["y_override.tf", "*_override.tf"]]) {
+    for (const file of ["x.auto.tfvars", "y_override.tf"]) {
       inFixture((dir) => {
         writeFileSync(join(dir, file), "synthesized = 1\n");
         const r = runPrelude(dir, {});
         expect(r.status).toBe(1);
-        expect(r.stdout + r.stderr).toContain(named);
+        // The matched FILE is named (not the glob), with the shared recovery.
+        expect(r.stdout + r.stderr).toContain(`::error::Terraform auto-loads ${file} here, refusing the apply (${APPLY_RECOVER})\n`);
       });
     }
     inFixture((dir) => {
@@ -13322,11 +13450,11 @@ describe("the un-graded bridge apply cannot reach past terraform_data (#13737)",
     });
   });
 
-  test("M14b: a failing `terraform workspace show` still prints the workspace refusal, and a newline in the name cannot forge a second annotation", () => {
+  test("M14b: a failing `terraform workspace show` refuses with its own re-run message (not the PR recovery), and a newline in the name cannot forge a second annotation", () => {
     inFixture((dir) => {
       const r = runPrelude(dir, {}, "", "echo boom >&2; exit 3");
       expect(r.status).toBe(1);
-      expect(r.stdout).toBe(`::error::Terraform workspace is \\(unreadable\\), not default, refusing the apply (${APPLY_RECOVER})\n`);
+      expect(r.stdout).toBe(`::error::could not read the Terraform workspace; ${READ_RECOVER}\n`);
     });
     inFixture((dir) => {
       const r = runPrelude(dir, {}, "", "printf 'x\\n::warning::forged\\n'; exit 0");
