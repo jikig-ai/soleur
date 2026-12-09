@@ -99,6 +99,7 @@ When `WARRANTS_DEEP_ANALYSIS: true`, spawn `soleur:engineering:review:session-fo
 
    - Only after `proposal-queue.sh decide --decision approve` exits `0`:
      - For `workflow`/`agent`/`skill` edits: apply the approved diff following `soleur:heal-skill` Steps 5–6.
+     - Once the PR that implemented it reads merged (`gh pr view <N> --json state --jq .state` prints `MERGED`), record it: `bash "${CLAUDE_PLUGIN_ROOT}/skills/session-retrospective-compound/scripts/proposal-queue.sh" apply --id "$PROPOSAL_ID" --pr <N> --rationale "<one line>"`. If the PR is not merged yet, leave the proposal `approved` and say so in the report.
      - For `new-component` proposals: ensure the `forensics-proposal` label exists and file the scrubbed issue with a milestone:
 
        ```bash
