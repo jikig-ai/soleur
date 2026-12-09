@@ -343,16 +343,16 @@ F81-F92 revised F74's placement of AC-B16 and `approval-vend-unshown`, F77's com
    | 17 | GraphQL query (not a mutation) | deny `graphql-refused`, 0 list |
    | 18 | REST write with no `Content-Type`, two (requires `duplicateHeaders`), a comma-merged value, or a non-JSON type | deny `invalid-action` / `content-type`, 0 list |
    | 19 | Body of exactly the cap | the row's normal outcome (an allowlisted REST write: pending `no-approval`), not `body-too-large` |
-   | 20 | gzip git-push body decoding past the cap | deny `body-too-large`, 0 RPCs |
+   | 20 | gzip git-push body decoding past the cap | deny `body-too-large`, [Updated 2026-12-09, F104] 0 list/consume/create (1 flag, 1 web; F97) |
    | 21 | Invalid binding | deny `binding-invalid`, 0 list |
-   | 22 | A push carrying an agent-supplied `fast_forward=yes` push option (sub-rows `fast_forward=no`, `FAST-FORWARD=yes`, bare `fast_forward`), and the same push without it | [Updated 2026-12-09, F100] the option variants: deny `invalid-action`, 0 rows, 0 RPCs; the plain push: pending with a row and `actionHash` equal to a pinned hex |
+   | 22 | A push carrying an agent-supplied `fast_forward=yes` push option (sub-rows `fast_forward=no`, `FAST-FORWARD=yes`, bare `fast_forward`), and the same push without it | [Updated 2026-12-09, F100] the option variants: deny `invalid-action`, 0 rows, [Updated 2026-12-09, F104] 0 list/consume/create (1 flag, 1 web; F97); the plain push: pending with a row and `actionHash` equal to a pinned hex |
    | 23 | An inject read carrying `Idempotency-Key` | `stripped` is `["idempotency-key"]` |
    | 24 | Upload-pack `GET info/refs?service=git-upload-pack` and its POST, identity and gzip, allowlisted | inject `read`, 0 rows |
    | 25-31 | One sub-row per dep failure: `readFlag` throws, `readWebAccess` throws, `listLive` times out, `consume` times out, `createVend` throws, `actionHashKey` throws, `decide()` itself rejects (adapter harness only) | deny with that dep's existing reason/subreason, pinned per sub-row from `vend-audit-keys.ts` (e.g. `flag-off`/`read-failed`, `approval-unavailable`/`key-unavailable`; REJECT internal for `decide()`); no credential, upstream not called; no latch, shown by a second request in the same world getting row 1's observation with `rpc.flag: 1` |
    | 32 | `createVend` refuses `cap`; refuses `denied-recently` | deny `cap` with its scope; deny `denied-recently` with `liftsAt`, 0 rows |
    | 33 | Pending, then approved in the world, then retry | inject, 1 consumed |
    | 34 | Approved row expires between list and consume | deny `consume-failed` / `expired` |
-   | 35 | Two concurrent identical writes against one approved row | exactly one inject, one pending |
+   | 35 | Two concurrent identical writes against one approved row | [Updated 2026-12-09, F102] exactly one inject, one deny `consume-failed` / `already_consumed`, 0 rows created |
    | 36 | Two live rows match | deny `ambiguous-approval` |
    | 37 | `codeload.github.com` GET (allowlisted); `uploads.github.com` POST; a DELETE not in `VEND_REST_ENDPOINTS` | inject `read`; deny `unclassified`; deny `unclassified` |
    | 38 | Host spelling: `API.GITHUB.COM`, `api.github.com.`, `api.github.com:443` normalize; `api.github.com:8443`, `:0443`, `api.github.com.:443`, `..`, userinfo, fullwidth or NFKC-equivalent forms | treated as `api.github.com`; deny `not-allowlisted` / `host-spelling` (pinned per sub-row; never routed to the forwarder, because `route.ts` and the core import one normalizer) |
@@ -362,6 +362,7 @@ F81-F92 revised F74's placement of AC-B16 and `approval-vend-unshown`, F77's com
 | 42 | Request-target forms: `/repos/{allowed}/../../victim/r`, `%2e%2e`, `%2f`, `\`, `//`, `;`, `#`, non-ASCII, absolute-form, `*`; and `/{o}/{r}.wiki.git/info/refs` with `o/r` allowlisted | deny `invalid-action` / `request-target`, 0 RPCs; the wiki case deny `not-allowlisted` / `outside-allowlist` |
 | 43 | Methods `get`, `Post`, `OPTIONS`, `PROPFIND`, `TRACE` on an allowlisted path | none is a read; each takes the write path and is pending or `unclassified` as pinned |
 | 44 | git-push parse differential: multi-member gzip, trailing bytes after gzip, `x-gzip`, `GZIP`, `gzip, identity`, two `Content-Encoding`, `deflate`, `br`, a `push-cert` section, uppercase or malformed pkt-line hex | deny `invalid-action` / `encoding` or `invalid-action` as pinned per sub-row |
+   | 44+ | [Added 2026-12-09, F104] an upload-pack POST whose gzip body decodes past the cap; an upload-pack POST with malformed gzip; a GET read carrying `Content-Encoding: gzip` | deny `body-too-large`; deny `invalid-action` / `encoding`; deny `invalid-action` / `encoding` |
 | 45 | Negative discovery shapes: extra or duplicate `service=`, trailing slash, a query on the receive-pack POST, the upload-pack path with `service=git-receive-pack`, a gzipped `0000` | each is a write (pending or deny as pinned), never `push-discovery` |
 | 46 | An adapter whose `body()` would return different bytes on a second call | `bodyRead: 1`; `upstreamBodySha256` equals the sha256 of the hashed bytes (F98) |
 
