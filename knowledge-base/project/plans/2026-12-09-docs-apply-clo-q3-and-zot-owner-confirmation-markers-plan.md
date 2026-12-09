@@ -467,6 +467,10 @@ so there is no ADR/C4 change.
   (`tests/scripts/argv-bearer-sweep`, the declared consumer of the 12742 record). All must be green. CI's
   affected gate runs the full selection anyway. If any of these is stopped to rely on CI, first read the verdicts
   of the ones that finished.
+  Baseline on the unchanged tree (2026-12-09): `lint-legal-registers.sh` passed in 1 s.
+  `test-argv-bearer-sweep.sh` was still running at a 300 s `timeout` (rc=124, "the sweep ended before its
+  verdict"), so it is slow, not red. Run it with no short timeout, or rely on CI for it after reading the
+  other verdicts.
 
 ## Sharp Edges
 
