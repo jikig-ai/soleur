@@ -16,6 +16,46 @@ requires_cpo_signoff: false
 
 # fix: web-host coherence gate gaps (#13737) + registry dispatch gate fail-closed arms (#11488)
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-09
+**Sections enhanced:** 9 (Technical Rulings, Design A1/A3/B, Files to Edit, Phases 1-3, Guard Contract,
+Acceptance Criteria, Test Scenarios, Sharp Edges)
+**Agents used:** plan-review panel (DHH, Kieran, code-simplicity, CTO devex, SpecFlow), the Step 4.5
+advisor, and the deepen panel (self-audit/verify-negative, test-design-reviewer, security-sentinel).
+CTO rulings: R1-R6, the F7 re-ruling, and S1-S2.
+
+### Key improvements
+1. `behind` is decided by a second compare against `refs/heads/main` (R1, S2). The tip read and the
+   run-attempt refinement are gone. The run-attempt check was wrong: a push queued behind a newer
+   manual run is a legitimate first-attempt `behind`.
+2. The watermark lookup emits an explicit `NONE` sentinel (measured: `gh --jq` prints nothing for an
+   empty list). The stub runs the gate's own jq, so the `NONE` branch is really exercised under test.
+3. The bridge-apply guard is a pure `bridgeApplyViolations()` with scoped clone mutants. The bridge
+   step gets runtime refusals: a closed `TF_*` allow-set and Terraform's auto-loaded files (R3, S1).
+   A derived, closed list of the non-`terraform_data` resources the closure reaches, each with its bound
+   asserted (R4), surfaced a pre-existing reach to `hcloud_volume.workspaces_luks`.
+4. The break-glass preflight line runs inside the chain's `doppler run` tf-var environment, without
+   which web-1's only route would fail at step one. T9 is narrowed to an exactly-one anchor, so the
+   line can clear the SEED seam (F7 re-ruling).
+5. The verdict wording lets an operator recover without a technical call: safe-to-leave-red, an exact
+   re-fire line, per-input compare results, and a two-reruns stop. `no-watermark` and
+   `watermark-unreadable` also reach the owner issue (R5), without contributor text.
+
+### New considerations discovered
+- Census correction: 16 `terraform apply` commands, 15 graded on `tfplan`, one un-graded.
+  `TEST_FLOOR` is a `>=` floor (425 against 429 actual), not an exact count.
+- `*.tfvars` is git-ignored in `apps/web-platform/infra/`, so a `git status` check cannot see a planted
+  `auto.tfvars`, and the glob refusal is required.
+- Residuals go to the follow-up issue: a `TF_VAR_*` value overridden by an earlier step, `~/.terraformrc`,
+  and an ungraded create/update of `hcloud_volume.workspaces_luks` (destroy is blocked by
+  `prevent_destroy`).
+- Live checks run on 2026-12-09:
+  - a watermark exists (`4b01b43…`), and its range to `main` touches no render input;
+  - every cited issue/PR state;
+  - the labels exist;
+  - `4a1230f244` (#9352) is on `main`.
+
 ## Overview
 
 One bundled PR under the zot epic #10205. The epic stays open: the PR body says `Ref #10205`, never
@@ -50,7 +90,7 @@ stays open, never with `Closes`/`Fixes`.
 | #13737 comment: "the script itself should still refuse [its test seams] outside tests" | `HOST_SCRIPTS_WANT_HASH` is not test-only. Both production jobs pass it explicitly (`HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD"`, pinned verbatim by T9's `PREFLIGHT_RUN`). | No hard refusal. Instead: print where each input came from, label the SEED seam as a test seam, and clear inherited seams in the break-glass line (Ruling F7). The ruled-out option is recorded on the follow-up issue. |
 | Item 4: "`workspaces-luks-provision.sh` has been baked in since v0.415.0 or earlier" | The Dockerfile COPY landed in `4a1230f244` (#9352, 2026-10-01). Release tags are `web-v0.x`. | Wording cites #9352, not a tag. |
 | #11488: arm 1 is "first run ever, 90-day retention, or the run-list API unreadable" | One branch folds a transient API error into the same `deliver=true` as "none exists": `BEFORE_SHA` is blanked before the branch reads it. | Split into two reasons, `watermark-unreadable` and `no-watermark` (Ruling F4). |
-| #11488: arm 2 covers "`diverged` or `behind`, or unreadable" | `main` has a `non_fast_forward` rule (CTO-verified with `gh api rules/branches/main`). So `behind` in practice means an OLD run was re-run, and the verdict text itself recommends `gh run rerun`. Delivering then would roll the host BACK. A re-run keeps its original `created_at` (run 48265291762, attempt 2: created 08:54:02Z, started 09:20:03Z), so a green stale re-run never becomes the newest watermark. | `behind` gets its own arm. `diverged` shares the blob compare. An unknown status fails closed (Rulings F1-F3). |
+| #11488: arm 2 covers "`diverged` or `behind`, or unreadable" | `main` has a `non_fast_forward` rule (CTO-verified with `gh api rules/branches/main`). So `behind` means the head is already contained in a newer watermark. That happens when an old run is re-run (the verdict text recommends `gh run rerun`) or when a push run is queued behind a newer manual run. Delivering then would roll the host BACK. A re-run keeps its original `created_at` (run 48265291762, attempt 2: created 08:54:02Z, started 09:20:03Z), so a green stale re-run never becomes the newest watermark. A rewound `main` is the case to refuse. | `behind` gets its own arm: a second `watermark...main` compare decides which case it is (R1). `diverged` shares the blob compare. An unknown status fails closed (Rulings F1-F3). |
 | #13737 is "four items" | The issue's comments add items 6, 7 and 8 plus a list of T7/T9 contract limits. Two test-header lines say "Tracked in #13737" (`tests/scripts/test-host-image-coherence-preflight.sh`, the T7 and T9 headers). | Before `Closes #13737` takes effect, file ONE follow-up issue carrying them verbatim and re-point both header lines to it (Ruling F8). |
 
 ## Research Insights
@@ -118,7 +158,7 @@ re-run the suite.
   `apps/web-platform/infra/registry-render-delta.test.sh` (the terraform render rows).
 - `scripts/registry-delivery-change.sh` (the `change` step helper). It already degrades a
   `diverged`/`behind` range to `unproven`, so attribution reads `(attribution unproven: compare status
-  diverged)`. The CTO's attribution risk (R1) is therefore already handled. The work phase verifies it
+  diverged)`. The CTO's attribution risk (risk 1) is therefore already handled. The work phase verifies it
   with the existing C5 row; it is not a code change.
 - `.github/workflows/apply-web-platform-infra.yml`:
   - step `Terraform plan (allow-list, non-SSH resources only)`, the graded main plan;
@@ -147,7 +187,7 @@ re-run the suite.
 - `2026-12-08-a-wiring-test-that-reads-text-is-beaten-by-every-spelling-the-parser-accepts.md`: the
   bridge guard parses the workflow as YAML and asserts CLOSED lists (allowed flags, allowed env keys).
   It never builds a denylist of spellings.
-- `2026-09-25-gh-stub-must-mirror-real-cli-flags.md`: the new stub routes (`compare/<watermark>...main`,
+- `2026-09-25-gh-stub-must-mirror-real-cli-flags.md`: the new stub routes (`compare/<watermark>...refs/heads/main`,
   run-list outputs) mirror the exact argv the gate sends, and everything else stays refused.
 - `2026-08-13-making-a-red-gate-green-arms-everything-it-was-silently-gating.md`: no downstream step
   newly arms. Every new arm either exits 1 (the deliver-gated steps skip; the `always()` verdict files)
@@ -184,7 +224,7 @@ Ruled by the CTO agent on 2026-12-09. Full rows are in
 `knowledge-base/project/specs/feat-one-shot-13737-11488-coherence-and-dispatch-gates/decision-challenges.md`.
 
 - **F1 `behind` (re-ruled at plan review as R1):** make a second compare,
-  `compare/<watermark>...main`, asking "is the watermark still in main's history?". `main` is `ahead`
+  `compare/<watermark>...refs/heads/main` (S2), asking "is the watermark still in main's history?". `main` is `ahead`
   or `identical` → the watermark contains the head and is current: `deliver=false`, exit 0, no blob
   reads. Any other status, or a failed read, → `unproven=ancestry`, exit 1. This replaces the earlier
   head≠tip read, which SpecFlow showed fails on a rewind followed by a push. The run-attempt
@@ -194,8 +234,9 @@ Ruled by the CTO agent on 2026-12-09. Full rows are in
   the head. Identical → `deliver=false`. Differing → the existing by-value / render / wiring arms
   decide. Unreadable → `unproven=ancestry`, exit 1. `blob_at` moves above both callers.
 - **F3 missing or unknown `status`:** `unproven=ancestry`, exit 1, with no blob reads.
-- **F4 no watermark:** `gh` rc≠0, or an answer that is neither empty/`null` nor 40-hex →
-  `unproven=watermark-unreadable`, exit 1 (a re-run recovers). rc 0 with an EMPTY (or `null`) answer →
+- **F4 no watermark:** `gh` rc≠0, or any answer other than the `NONE` sentinel or 40-hex (empty,
+  `null` and garbage included) → `unproven=watermark-unreadable`, exit 1 (a re-run recovers). rc 0 with
+  `NONE` →
   `unproven=no-watermark`, exit 1. Its verdict says the only way forward is a deliberate
   `workflow_dispatch` re-fire, which replaces the host behind the preflight and then becomes the
   watermark. No re-baseline input.
@@ -217,6 +258,22 @@ Ruled by the CTO agent on 2026-12-09. Full rows are in
 - **F8 closing #13737:** sound once one follow-up issue carries items 6/7/8 and every T7/T9 contract
   limit verbatim, with named owners, and both header lines point at it. Item 8 is not folded.
 
+Plan-review rulings, by the CTO agent on 2026-12-09. Full rows are in decision-challenges.md.
+
+- **R1:** `behind` is decided by a second compare, `watermark...main` (this supersedes F1's tip read and
+  the run-attempt refinement).
+- **R2:** keep both VS and the generic verdict arm.
+- **R3 + S1 (deepen):** the static `TF_CLI_ARGS` env scan is replaced by runtime refusals in the
+  bridge step: a closed `TF_*` allow-set (`TF_VAR_*` plus `TF_IN_AUTOMATION`) and Terraform's
+  auto-loaded file names. A static pin checks that both lines exist.
+- **S2 (deepen):** the second compare uses `refs/heads/main`, not the bare `main`, so a tag named
+  `main` cannot be resolved instead.
+- **R4:** a derived, closed list of the non-`terraform_data` resources the bridge closure reaches, each
+  with its bound asserted.
+- **R5:** `no-watermark` and `watermark-unreadable` also post to the owner issue.
+- **R6:** no `schedule` trigger.
+- **F7 re-ruling:** keep `-u HOST_SCRIPTS_SEED_DIR`, and narrow T9 to an exactly-one anchor.
+
 ## Design
 
 ### Part A item 1: the bridge-apply guard (static)
@@ -232,8 +289,8 @@ A new `describe("the un-graded bridge apply cannot reach past terraform_data (#1
    `doppler run … --` prefix. A `destroy` is always un-graded. Most of the 17 applies in the file are written
    `if ! terraform apply … tfplan …; then`, so a "first word" rule would miss them. Exclude `echo`/
    `printf` string content and comments. An apply whose positional argument is a saved plan file
-   (`tfplan`) is graded. Every other apply is un-graded. Census at plan time (2026-12-09): 17 applies,
-   16 graded, exactly one un-graded (the bridge step). The un-graded set must have exactly one member,
+   (`tfplan`) is graded. Every other apply is un-graded. Census at plan time (2026-12-09): 16 applies,
+   15 graded on `tfplan`, exactly one un-graded (the bridge step), no `terraform destroy`. The un-graded set must have exactly one member,
    and it must sit in the `apply` job after that job's graded `terraform apply … tfplan`. Find the
    member through its un-graded apply, NEVER through its `if:` text, because three steps of the
    `apply` job share that exact `if:` string.
@@ -245,15 +302,29 @@ A new `describe("the un-graded bridge apply cannot reach past terraform_data (#1
    `-target` naming an unknown resource, or a positional plan argument. The only suffix allowed is
    `2>&1 | tf_redact_random_ids`. A floor: at least 20 targets (measured 28; floor derived, not a
    round number).
-3. **No flag injection by environment (Ruling R3).** The bridge step gets a runtime first line,
-   placed before `doppler run`: `compgen -v TF_CLI_ARGS >/dev/null && { echo "::error::TF_CLI_ARGS* is set — refusing the un-graded apply"; exit 1; }`.
-   A static scan cannot see `$GITHUB_ENV` writes made by composite actions; the runtime check sees
-   every source. Doppler cannot inject one, because `--name-transformer tf-var` makes its secrets
-   `TF_VAR_*`. The static guard pins only that this line exists in the bridge step, ahead of the
-   apply.
+3. **No flag or config injection by environment or file (Rulings R3, S1).** The bridge step's first
+   lines, placed before `doppler run`, do two things:
+   - Refuse any exported `TF_*` name outside the closed allow-set `^TF_VAR_[A-Za-z0-9_]+$` plus exactly
+     `TF_IN_AUTOMATION`, printing the offending names:
+     `bad="$(compgen -e | grep '^TF_' | grep -vE '^(TF_VAR_[A-Za-z0-9_]+|TF_IN_AUTOMATION)$' || true)"; [[ -z "$bad" ]] || { echo "::error::non-TF_VAR TF_* exported — refusing the un-graded apply: ${bad//$'\n'/ }"; exit 1; }`.
+     This covers `TF_CLI_ARGS*`, `TF_CLI_CONFIG_FILE`, `TF_DATA_DIR`, `TF_WORKSPACE` and `TF_LOG*`.
+   - Refuse Terraform's auto-loaded files in `INFRA_DIR`: `terraform.tfvars`, `terraform.tfvars.json`,
+     `*.auto.tfvars`, `*.auto.tfvars.json`, `override.tf`, `override.tf.json`, `*_override.tf` and
+     `*_override.tf.json`. They are matched by glob, because `*.tfvars` is git-ignored
+     (`apps/web-platform/infra/.gitignore`), so `git status` cannot see them. Also require
+     `git status --porcelain -- .` to be empty apart from `tfplan`, for edits to tracked files.
+   The runtime check sees every exported `TF_` name; `TF_VAR_` VALUES are not checked. A static scan
+   cannot see `$GITHUB_ENV` writes made by composite actions. Doppler's `--name-transformer tf-var`
+   makes its secrets `TF_VAR_*`. Residuals recorded on the follow-up issue: an earlier step overriding
+   a `TF_VAR_*` value (because of `--preserve-env`), and `~/.terraformrc`. The static guard pins only
+   that both refusals exist in the bridge step, ahead of the apply. No non-`TF_VAR_` `TF_*` name is
+   exported in the `apply` job today (CTO grep over the workflow and `.github/actions`). The one
+   unverified case: if `hashicorp/setup-terraform` exports a `TF_` name, the post-merge bridge apply
+   goes red. That is loud and destroys nothing, and AC-PM2 catches it.
 4. **The bound the guard relies on (Ruling F6).**
    - (a) In the main plan step `Terraform plan (allow-list, non-SSH resources only)`, at least one
-     `-target` resolves to a resource whose `.tf` body references `hcloud_server.web`. That is how
+     `-target` resolves to a resource whose `.tf` body references `hcloud_server.web`. Today these are
+     `hcloud_firewall_attachment.web` (`server_ids`) and `cloudflare_record.app` (`dns.tf`). That is how
      hcloud_server.web changes reach the graded HALT.
    - (b) The bridge step's `if:` is exactly `steps.ssh_token_gate.outputs.ssh_apply_skip != 'true'`:
      no `always()`, `!cancelled()` or `failure()`.
@@ -262,7 +333,7 @@ A new `describe("the un-graded bridge apply cannot reach past terraform_data (#1
      from the `.tf` bodies of every bridge target, the set of non-`terraform_data` resource addresses
      they reference. It must EQUAL the literal `{hcloud_server.web, hcloud_volume.workspaces_luks}`,
      and each member asserts its bound. `hcloud_server.web`: (a) above, since the main plan reaches it
-     through `hcloud_firewall_attachment.web`'s `server_ids`. `hcloud_volume.workspaces_luks`: its
+     through `hcloud_firewall_attachment.web`'s `server_ids` and `cloudflare_record.app`. `hcloud_volume.workspaces_luks`: its
      `lifecycle` keeps `prevent_destroy = true`. Any new member is RED. Residual: the bridge closure
      can still CREATE or update the volume ungraded. It cannot destroy it. This is recorded on the
      follow-up issue.
@@ -303,6 +374,8 @@ In `host-image-coherence-preflight.sh`:
 
 - Record INFRA_DIR's source (`environment` vs `default`) BEFORE the line that fills in the default
   (`INFRA_DIR="${INFRA_DIR:-…}"`). Recording it after would report "from the environment" on every run.
+- Paths in provenance lines (INFRA_DIR, HOST_SCRIPTS_SEED_DIR) are printed with `printf '%q'`, so a
+  path containing a newline or `::` cannot forge a workflow annotation.
 - After WANT resolves, print exactly one provenance line:
   - `WANT source: HOST_SCRIPTS_WANT_HASH (injected by the caller's environment)`, or
   - `WANT source: terraform console local.host_scripts_content_hash in INFRA_DIR=<abs path> (INFRA_DIR <from the environment|default: the script's ../>)`.
@@ -374,7 +447,7 @@ After the compare call (its rc≠0 arm is unchanged: `gate-failed`), the status 
 | `status` | Arm | Outcome |
 |---|---|---|
 | `ahead`, `identical` | unchanged file-list path (`files` array check, the cap arm, downstream arms) | as today |
-| `behind` | a second compare, `gh api "repos/${GITHUB_REPOSITORY}/compare/${BEFORE_SHA}...main" --jq .status` (`out="$(…)" \|\| rc=$?` form) | `ahead`/`identical` → `deliver=false`, exit 0; the sentence names the newer watermark. Anything else, or a failed read → `unproven=ancestry`, exit 1 |
+| `behind` | a second compare, `gh api "repos/${GITHUB_REPOSITORY}/compare/${BEFORE_SHA}...refs/heads/main" --jq .status` (measured 2026-12-09: returns `ahead`) (`out="$(…)" \|\| rc=$?` form) | `ahead`/`identical` → `deliver=false`, exit 0; the sentence names the newer watermark. Anything else, or a failed read → `unproven=ancestry`, exit 1 |
 | `diverged` | shared blob compare (`changed_by_blob`) over the three inputs; skip the file list | unreadable → `unproven=ancestry`, exit 1. Otherwise `changed` = the differing inputs, which flow into the SAME `tpl_changed/tf_changed/vars_changed` downstream as the cap arm. None differ → `deliver=false` with an ancestry-specific sentence |
 | anything else, including missing | none | `unproven=ancestry`, exit 1, no blob reads |
 
@@ -382,7 +455,11 @@ After the compare call (its rc≠0 arm is unchanged: `gate-failed`), the status 
 `unproven=<reason>` + `::error::` + exit 1) move above both callers. The cap arm calls it with `cap`,
 keeping its `::error::` text byte-for-byte so K6-K6e stay green. The diverged arm calls it with
 `ancestry`, using an `::error::` that names the status and the non-replacing recovery. Every refusal
-writes `unproven=` BEFORE `exit 1`. `changed_by_blob` is ALWAYS called in the parent shell and
+writes `unproven=` BEFORE `exit 1`. **Closed tokens (deepen security review):** both compare statuses
+are validated against `^[a-z_]{1,32}$` before any echo or `$GITHUB_OUTPUT` write, and anything else
+maps to `malformed`, which falls to the ancestry refusal. The per-input results written for the verdict
+are the closed tokens `identical|differs|unreadable|not_compared`, and the verdict step re-validates
+them before printing. `changed_by_blob` is ALWAYS called in the parent shell and
 sets globals. Capturing it as `$( changed_by_blob … )` would turn its `exit 1` into a subshell exit:
 `unproven=` would be written, the step would continue to `deliver=false`, and the run would go GREEN.
 Move `INFRA`/`TF`/`VARS` (today defined after the status check) above the lookup, and create
@@ -413,7 +490,9 @@ step still attributes an unproven range to `github.sha`'s PR, and it clears `TAR
 `workflow_dispatch`. So without a change, a `no-watermark` verdict would become a comment on an
 already-merged PR. For `no-watermark` and `watermark-unreadable`, which are standing conditions not
 caused by the push, the verdict ALSO posts to the deduped `action-required` owner issue: it comments on
-the open one, or creates it (the V4 path). Row V21 covers this: a push with a derived PR and
+the open one, or creates it (the V4 path). For these two reasons the body OMITS `SUMMARY_MD` (the
+contributor commit subjects) on both the owner-issue post and the PR comment. "Delivering:" would be
+false, and `md_esc` does not neutralise `[x](url)` links or `#N` cross-references on a new surface. Row V21 covers this: a push with a derived PR and
 `unproven=no-watermark` → PR comment AND an owner-issue post.
 
 **Runbook and ADR:** `registry-host-replace-dispatch.md` replaces "The delivery paths that are not
@@ -425,12 +504,20 @@ refusal gains a `no-watermark` paragraph. ADR-169 gets a dated note (see the ADR
 
 - `.github/workflows/registry-host-replace-dispatch.yml`: gate step (lookup split, behind / diverged /
   unknown arms, shared `blob_at` + `changed_by_blob`) and verdict step (reason-keyed `gate-unproven`).
-- `plugins/soleur/test/registry-host-replace-dispatch-verdict.test.sh`: new RED rows (N*, A*, V17-V20,
+- `plugins/soleur/test/registry-host-replace-dispatch-verdict.test.sh`: new RED rows (N*, A*, V17-V21,
   the reason-set pin) and a floor bump.
-- `plugins/soleur/test/lib/registry-gate-gh-stub.sh`: the existing `STUB_WATERMARK` already answers
-  `run list`; setting it to `NONE`, empty, `null` or garbage covers N1/N1b/N3. New knobs: `STUB_RUNLIST_RC`,
+- `plugins/soleur/test/lib/registry-gate-gh-stub.sh`: the `run list` route stops echoing
+  `$STUB_WATERMARK` verbatim. It now runs the gate's OWN `--jq` program through real `jq` over
+  `STUB_RUNLIST_JSON` (default: `[{"headSha":"$STUB_WATERMARK","createdAt":"…"}]`, so existing rows and
+  `registry-render-delta.test.sh` are unchanged), and refuses any argv outside the modelled flags
+  (`--workflow`, `--branch main`, `--status success`, `--limit`, `--json`, `--jq`). N1 = `[]` (jq prints
+  `NONE`), N1b/N3b = entries with no `headSha`, N3 = a garbage `headSha`. Without this, the `NONE`
+  branch would never run under test (deepen test-design review). New knobs: `STUB_RUNLIST_RC`,
   `STUB_MAIN_STATUS` (unset → the route refuses; `FAIL` → rc 1), and an exact route for
-  `api repos/<r>/compare/<STUB_WATERMARK>...main` that answers `{"status": "$STUB_MAIN_STATUS"}`.
+  `api repos/<r>/compare/<STUB_WATERMARK>...refs/heads/main --jq .status`, evaluated through the same jq
+  mechanism, so it prints a bare `ahead` exactly as real `gh` does. The route is ordered BEFORE the
+  generic `*/compare/*` case, which refuses unexpected argv. A5 asserts that the stub log shows
+  `compare/W...refs/heads/main` exactly once.
   Every new knob is off by default, so `registry-render-delta.test.sh` is unaffected.
 - `knowledge-base/engineering/operations/runbooks/registry-host-replace-dispatch.md`
 - `knowledge-base/engineering/architecture/decisions/ADR-169-what-authorizes-destroying-the-sole-pull-path.md`:
@@ -438,7 +525,7 @@ refusal gains a `no-watermark` paragraph. ADR-169 gets a dated note (see the ADR
 - `.github/workflows/apply-web-platform-infra.yml`: the break-glass echo line (item 3), the
   `web_host_key`/`image_tag` comments + description, and two error strings (item 4).
 - `apps/web-platform/infra/scripts/host-image-coherence-preflight.sh`
-- `tests/scripts/test-host-image-coherence-preflight.sh`: T10-T15, the narrowed T9 anchor, and the case-count floor; re-point
+- `tests/scripts/test-host-image-coherence-preflight.sh`: T10-T16, the narrowed T9 anchor, and the case-count floor; re-point
   the two `Tracked in #13737` header lines to the follow-up issue.
 - `plugins/soleur/test/terraform-target-parity.test.ts`: the new describe and the floor constant.
 - `knowledge-base/engineering/operations/runbooks/fresh-host-bootstrap-recovery.md`
@@ -482,17 +569,22 @@ Run only the targeted suites below. The full battery is not run locally without 
 
 1. Extend the shared stub (knobs above). Re-run the unmutated verdict suite: still green.
 2. Add the rows below. They must be RED against today's gate:
-   - N1 empty answer, rc 0 → `no-watermark`; N1b the literal `null` → `no-watermark`
+   - N1 `NONE`, rc 0 → `no-watermark`; N1b an empty answer, rc 0 → `watermark-unreadable`;
+     N3b the literal `null` → `watermark-unreadable`
    - N2 rc 1 → `watermark-unreadable`
    - N3 garbage → `watermark-unreadable`
-   - N4 manual + empty answer → still `deliver=true` (control, must PASS before and after)
-   - A1-A4 diverged (identical → false / by-value deliver with `render_changed` / unreadable →
-     `ancestry` / template differs → render arm)
+   - N4 manual + `NONE` → still `deliver=true` (control, must PASS before and after)
+   - A1-A4 diverged (identical → false, asserting `blob_reads == 6` AND the ancestry-specific
+     sentence / by-value deliver with `render_changed` / unreadable → `ancestry` / template differs →
+     render arm)
    - A5 behind & watermark...main `ahead` → false, zero blob reads; A5b same with `identical` → false
    - A6 behind & watermark...main `behind` or `diverged` (rewound main) → `ancestry`
    - A7 the second compare fails (rc 1), and A7b answers a status outside the four → `ancestry`
    - A8/A9 missing or unknown status → `ancestry`, zero blob reads
-   - V17-V20 reason wording
+   - V17 `ancestry` (per-input results printed), V18 `watermark-unreadable` (the two-reruns stop
+     line), V19 `no-watermark` (safe-to-leave-red + the exact re-fire line, and the transient re-run
+     sentence ABSENT), V20 an unknown reason → generic text printing the raw value. Each row asserts its
+     own text is PRESENT, and absence checks are added only on top of that.
    - VS reason-set pin. Collect every `unproven=<lit>` the gate writes AND every
      `changed_by_blob <lit>` call argument. Assert that the helper holds the ONLY non-literal
      `unproven=` write, that the union equals the closed set, that each member has a verdict `case`
@@ -501,8 +593,14 @@ Run only the targeted suites below. The full battery is not run locally without 
 
    Run `bash plugins/soleur/test/registry-host-replace-dispatch-verdict.test.sh` and record the RED
    count in the commit message.
+   **Mutation runner (G1-G8, and P1-P8 in Phase 2):** apply each mutant to a throwaway copy made by
+   `scripts/soleur-sandbox.sh` (or a `mktemp -d` copy of the touched files). First run the pristine
+   copy as an instrument control, which must give rc 0. A mutant counts as caught only when rc is 1
+   AND the named row appears in the FAIL lines; rc ≥ 2 means the instrument broke. Record the table in
+   the PR body.
 3. Implement the gate and verdict changes. Then run:
-   - the verdict suite (green, floor raised to the new measured count);
+   - the verdict suite (green; `PASS -lt 64` raised to the new measured count), then
+     `bash scripts/guard-vacuity-floor.test.sh`, which builds that floor's mutant;
    - `bash apps/web-platform/infra/registry-render-delta.test.sh` (needs terraform; local terraform
      1.17.2 is present, but the suite pins its own expectations, so use `TF` per its header if it
      requires 1.10.5);
@@ -513,7 +611,8 @@ Run only the targeted suites below. The full battery is not run locally without 
 ### Phase 2: Part A item 3, RED first
 
 1. Add these rows, RED against today's script and workflow:
-   - T10: WANT = GOT = `e3b0…` (empty seed dir) → non-zero exit. Today it is COHERENT, exit 0.
+   - T10: WANT = GOT = `e3b0…` (empty seed dir) → non-zero exit AND the WANT empty-content `die`
+     text. Today it is COHERENT, exit 0.
    - T11: WANT = `e3b0…`, non-empty GOT → exit non-zero with the WANT empty-content `die` text. Today it
      fails as a generic mismatch, so the row asserts the TEXT.
    - T12: non-empty WANT, empty seed → the GOT empty-content `die` text.
@@ -528,15 +627,28 @@ Run only the targeted suites below. The full battery is not run locally without 
      then the existing `"HOST_SCRIPTS_SEED_DIR" not in raw` check runs on the rest.
    - The fixture constant `EMPTY=$(printf '' | sha256sum | cut -d' ' -f1)` is asserted equal to the
      literal.
+   - T16 cleanup: run the docker path with a stub `docker` (it logs argv and refuses anything other
+     than `create`/`cp`/`rm`) against an image holding no host-scripts, with `TMPDIR` set to a fresh
+     directory. Assert the empty-GOT refusal, that the argv log shows `create`, `cp` and `rm` (a positive
+     control that the temp dir was really made), and that `TMPDIR` is empty afterwards.
+   - The case-count floor is EXACT (`-ne`): raise `expected=9` to the measured number of `_report`
+     cases (9 + T10-T16 + the EMPTY constant check + the narrowed-T9 count), one `_report` per case.
 2. Implement the script and the echo line. Run `bash tests/scripts/test-host-image-coherence-preflight.sh`
    (green; T7/T8 untouched; T9 narrowed as above and otherwise unchanged) and `shellcheck` on the script.
 
 ### Phase 3: Part A item 1
 
-1. Write the new describe, plus a self-contained mutation battery (the matrix in the Guard Contract)
-   run through the same function on mutated workflow TEXT, the way the file's other batteries do.
-   Confirm the battery is RED-capable by applying each mutant.
-2. `bun test plugins/soleur/test/terraform-target-parity.test.ts`: green, floor exact.
+1. Write ONE pure function, `bridgeApplyViolations(parsedWorkflow, tfTexts)`, which returns a list
+   of named violations. The live tree must give `toEqual([])`. The mutation battery parses the workflow
+   ONCE, deep-clones per mutant, and applies each M-row to the cloned bridge step (or the cloned
+   `.tf` text map for M9/M10). That scopes each mutant to its target, because a text `replace` would
+   land on the first graded apply. Each mutant asserts `toEqual([<its own named violation>])`. Add an
+   extractor census row: the raw count of `terraform` … `apply` tokens outside echo/comment lines equals
+   the extractor's count, which catches `terraform -chdir=… apply` forms the extractor might miss.
+   Use plain `test(` calls, not `test.each`, because `TEST_FLOOR`'s `^\s*test\(` grep does not count
+   `test.each` cases.
+2. `bun test plugins/soleur/test/terraform-target-parity.test.ts`: green, with `TEST_FLOOR` equal to the
+   measured count.
 
 ### Phase 4: Part A items 2 and 4 (docs + wording)
 
@@ -585,9 +697,9 @@ also matched; this PR closes it.
 |-----------|-----------------------------------|---------|
 | registry gate + verdict edits | asks 5-7 | asked |
 | stub knobs | — | inferred — justification: the RED rows of ask 5 cannot be expressed through the refusing stub without them (learning 2026-09-25: stubs mirror real argv) |
-| runbook + ADR-169 note | ask 7 ("Update the runbook") | asked (ADR note: inferred — justification: ADR-169 records which arms may destroy the sole pull path, so a semantic change it does not record leaves the ADR false; plan Phase 2.10) |
-| bridge describe in parity suite | ask 1 | asked |
-| preflight script + T10-T15 | ask 3 | asked; the T15 / break-glass `env -u` line is inferred — justification: Ruling F7, which closes the shell-inheritance half of ask 3 on the one caller that does not pass WANT |
+| runbook + ADR-169 note | ask 7 ("Update the runbook") | asked (ADR note: inferred — justification: ADR-169 records which arms may destroy the sole pull path, so a semantic change it does not record leaves the ADR false; plan Phase 1 step 4) |
+| bridge describe in parity suite | ask 1 | asked (runtime TF_*/auto-load prelude: inferred — justification: Rulings R3/S1, a static flag pin is bypassable through exported TF_* names and auto-loaded files) |
+| preflight script + T10-T16 | ask 3 | asked; the T15 / break-glass `env -u` line is inferred — justification: Ruling F7, which closes the shell-inheritance half of ask 3 on the one caller that does not pass WANT |
 | recovery runbook | ask 2 | asked |
 | workflow wording, rationale, birth/replace runbooks | ask 4 | asked (`web-host-birth.md` / `web-host-replace.md`: inferred — justification: they carry the same stale "last known-good" / "web-1" image_tag sentences ask 4 names) |
 | follow-up issue + header re-points | ask 10 ("Closes #13737") | inferred — justification: closing #13737 would orphan the residuals its comments track and the two "Tracked in #13737" headers (`wg-when-deferring-a-capability-create-a`, Ruling F8) |
@@ -690,14 +802,14 @@ The ADR note lands in this PR, with the gate change it describes.
 
 **Property.** No `terraform apply` in `apply-web-platform-infra.yml` that skips a saved, graded plan can
 carry a flag outside {`-auto-approve`, `-input=false`, `-var="ssh_key_path=${CI_SSH_PUB}"`,
-`-target=terraform_data.<SSH-provisioned name>`}, or run with `TF_CLI_ARGS*` set (runtime refusal,
-pinned present). The non-`terraform_data` resources its dependency closure reaches form a closed,
+`-target=terraform_data.<SSH-provisioned name>`}, or run with an exported non-`TF_VAR_` `TF_*` name or a
+Terraform auto-loaded file in `INFRA_DIR` (runtime refusals, pinned present). The non-`terraform_data` resources its dependency closure reaches form a closed,
 derived list, and each member's bound stays wired: the graded main plan reaches `hcloud_server.web`,
 and `hcloud_volume.workspaces_luks` keeps `prevent_destroy`.
 
 **Assembly.** Every logical `run:` line, in every job and step of the parsed workflow, whose command is
 `terraform apply` (the chokepoint is the terraform CLI invocation, not a step name); the bridge
-step's runtime `TF_CLI_ARGS` refusal line; the derived `collectSshProvisioned()` set from
+step's runtime `TF_*`-name and auto-loaded-file refusal lines; the derived `collectSshProvisioned()` set from
 `apps/web-platform/infra/*.tf`; the bridge targets' `.tf` bodies (for the reached-resource list); the
 main plan step's `-target` set resolved to `.tf` bodies.
 
@@ -710,7 +822,9 @@ main plan step's `-target` set resolved to `.tf` bodies.
 | M3 | add `-destroy` | RED |
 | M4 | add `-target=terraform_data.not_declared_anywhere` | RED (not in the derived SSH set) |
 | M5 | add a second step in another job: `terraform apply -auto-approve -target=terraform_data.fail2ban_tuning` | RED (un-graded set has 2 members; the guard's own dispatch) |
-| M6 | delete the bridge step's `compgen -v TF_CLI_ARGS` refusal line, or move it after the apply | RED each |
+| M6 | delete the bridge step's `TF_*` allow-set refusal line, or move it after the apply | RED each |
+| M11 | runtime: run the bridge step's refusal prelude (extracted from the parsed step) under `bash -e` with `TF_CLI_CONFIG_FILE=/tmp/x` exported | exit 1 naming `TF_CLI_CONFIG_FILE`. Control: only `TF_VAR_a` and `TF_IN_AUTOMATION` exported → exit 0 |
+| M12 | runtime: run the same prelude in a temp INFRA_DIR containing `x.auto.tfvars` (then `y_override.tf`) | exit 1 each. Control: a temp dir holding only `main.tf` and `tfplan` → exit 0 |
 | M9 | add a reference to `hcloud_volume.workspaces_sibling` in a temp copy of a bridge target's `.tf` body | RED (the reached list grows) |
 | M10 | drop `prevent_destroy = true` from `hcloud_volume.workspaces_luks` in a temp `.tf` copy | RED (the member's bound) |
 | M7 | change the bridge `if:` to `always() && steps.ssh_token_gate.outputs.ssh_apply_skip != 'true'` | RED |
@@ -747,6 +861,7 @@ break-glass echo line). The two production callers are pinned by T9 and unchange
 | P5 | drop `-u HOST_SCRIPTS_WANT_HASH` from the break-glass line | T15 RED |
 | P6 | delete the `-u HOST_SCRIPTS_SEED_DIR` token | T15 RED (and T9's exactly-one count) |
 | P7 | add `HOST_SCRIPTS_SEED_DIR=x` anywhere else in the workflow (second mention, after a compliant first) | T9 RED |
+| P8 | record INFRA_DIR's source AFTER the default is filled in | T13's `default` arm RED |
 
 **Harness rows.** The fixture constant `EMPTY=$(printf '' | sha256sum | cut -d' ' -f1)` is asserted
 equal to the literal `e3b0c442…b855` (a drifted fixture → harness RED). Must-PASS: T1, a non-empty
@@ -775,9 +890,11 @@ may ask).
 | G6 | write `unproven=` AFTER `exit 1` (reorder) | N1/A3 RED (no unproven output read) |
 | G7 | add a new reason `unproven=foo` in the gate with no verdict arm | VS RED |
 | G8 | the verdict `case` loses the `no-watermark` arm (falls to generic) | V19 RED (re-fire wording) |
+| G9 | drop the `NONE` branch of the lookup's jq (back to `sort_by … \| last \| .headSha`) | N1 RED (an empty list prints nothing, so it becomes `watermark-unreadable`) |
+| G10 | drop `--status success` from the lookup | the stub refuses the argv, so every push row is RED |
 
 **Harness rows.** The stub's `$STUB_ERR` assertion after every gate run (an unexpected request → RED).
-The stub's `compare/<watermark>...main` route answers only when `STUB_MAIN_STATUS` is set, so any
+The stub's `compare/<watermark>...refs/heads/main` route answers only when `STUB_MAIN_STATUS` is set, so any
 non-`behind` row that asks it is refused (the second compare is reachable only from the behind arm). Must-PASS: N4 (manual dispatch still delivers), K1 (cap arm
 unchanged), and R0 (a rename of an unrelated file).
 
@@ -787,11 +904,11 @@ unchanged), and R0 (a rename of an unrelated file).
 
 - AC-A1: `bun test plugins/soleur/test/terraform-target-parity.test.ts` passes. `TEST_FLOOR` equals
   `grep -cE '^\s*test\(' plugins/soleur/test/terraform-target-parity.test.ts` after the change. Each of
-  M1-M10 drives the new describe RED, demonstrated in the suite's own mutation battery.
+  M1-M12 drives the new describe RED, demonstrated in the suite's own mutation battery.
 - AC-A2: `fresh-host-bootstrap-recovery.md` §Recover contains no bare `terraform apply` outside the
   break-glass chain's `-var image_name="$PINNED"` form. Step 3 names `web-host-replace`,
   `web-host-create` and the PINNED-IMAGE CHAIN, and cites #6712 for web-1.
-- AC-A3: `bash tests/scripts/test-host-image-coherence-preflight.sh` passes with T10-T15. T10 was RED
+- AC-A3: `bash tests/scripts/test-host-image-coherence-preflight.sh` passes with T10-T16. T10 was RED
   against the pre-change script: both sides `e3b0…` exited 0.
 - AC-A4: `git grep -n 'web-host-create ONLY\|last known-good released\|fresh-boot LUKS provisioner' -- .github/workflows/apply-web-platform-infra.yml knowledge-base/engineering/operations/runbooks/`
   prints nothing.
@@ -800,11 +917,11 @@ unchanged), and R0 (a rename of an unrelated file).
 - AC-A6: the two `Tracked in #13737` lines name the follow-up issue number, and that issue exists and
   quotes items 6/7/8 plus every contract limit.
 - AC-B1: `bash plugins/soleur/test/registry-host-replace-dispatch-verdict.test.sh` passes. The commit
-  that adds N1-N3, A1-A9, V17-V20 and VS records that they were RED on the pre-change gate.
+  that adds N1/N1b/N2/N3/N3b, A1-A9 (with A5b/A7b), V17-V21 and VS records that they were RED on the pre-change gate.
 - AC-B2: `bash apps/web-platform/infra/registry-render-delta.test.sh` passes (shared-stub compatibility).
 - AC-B3: the gate never writes `deliver=true` on a push when the watermark lookup returns rc≠0 or
-  an empty/`null` answer (N1/N1b/N2).
-- AC-B4: `behind` writes `deliver=false` with zero blob reads ONLY when `compare/<watermark>...main` is
+  an empty, `null`, garbage or `NONE` answer (N1/N1b/N2/N3/N3b).
+- AC-B4: `behind` writes `deliver=false` with zero blob reads ONLY when `compare/<watermark>...refs/heads/main` is
   `ahead`/`identical` (A5/A5b). Otherwise it writes `unproven=ancestry` (A6/A7/A7b).
 - AC-B5: every `unproven=` value the gate writes, literal or through a `changed_by_blob <lit>`
   argument, is in {cap, ancestry, watermark-unreadable, no-watermark}. Each has a verdict `case` arm,
@@ -847,7 +964,7 @@ unchanged), and R0 (a rename of an unrelated file).
 **Assessment:** CTO rulings F1-F8 (2026-12-09) shape the design. Static guard only for the bridge
 apply. Provenance over seam refusal in the preflight. Four-reason fail-closed gate, with `behind`
 resolved by a second `watermark...main` compare (plan-review rulings R1-R6). #13737 closes behind a
-verbatim follow-up. Residual risks R1-R4 are folded: attribution is already handled by the helper, issue dedup goes via the owner issue, the
+verbatim follow-up. CTO risks 1-4 are folded: attribution is already handled by the helper, issue dedup goes via the owner issue, the
 timeout comment is re-derived, and every new arm has a fixture row.
 
 No Product, Marketing, Legal, Finance, Sales, Operations or Support implications: an internal CI-gate

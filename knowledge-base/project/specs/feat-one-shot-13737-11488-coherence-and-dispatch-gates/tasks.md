@@ -7,27 +7,27 @@ Local tests: run ONLY the targeted suites named below. Ask the operator before s
 battery (for example, scripts/test-all.sh).
 
 ## Phase 0 - Follow-up issues (before any `Closes #13737` is written)
-- 0.1 File ONE follow-up issue that quotes #13737's items 6/7/8 and every T7/T9 contract limit VERBATIM. Owners: item 6 → plugins/soleur/test/cloud-init-user-data-size.test.ts; item 8 → plugins/soleur/test/web-host-escrow-preflight-census.test.ts (cross-ref #6712). Also record the R4 volume create/update residual and F7's ruled-out hard seam refusal. Milestone from knowledge-base/product/roadmap.md.
+- 0.1 File ONE follow-up issue that quotes #13737's items 6/7/8 and every T7/T9 contract limit VERBATIM. Owners: item 6 → plugins/soleur/test/cloud-init-user-data-size.test.ts; item 8 → plugins/soleur/test/web-host-escrow-preflight-census.test.ts (cross-ref #6712). Also record the R4 volume create/update residual, the S1 residuals (a TF_VAR_* value overridden by an earlier step under --preserve-env; ~/.terraformrc), and F7's ruled-out hard seam refusal. Milestone from knowledge-base/product/roadmap.md.
 - 0.2 Comment on #6712 with the post-PR remainder (the break-glass chain for a fresh web-1) and link 0.1.
 - 0.3 File the durable-watermark deferral issue. Include the rejected schedule-trigger option (R6) and the re-evaluation criterion. Ref #11488, #10205.
 
 ## Phase 1 - Part B: registry gate (RED first; its own commits)
-- 1.1 Stub: add STUB_RUNLIST_RC, plus STUB_MAIN_STATUS with an exact `compare/<watermark>...main` route. STUB_WATERMARK covers NONE/empty/null/garbage. Then re-run the verdict suite, which must stay green.
-- 1.2 Add rows N1/N1b/N2/N3/N3b/N4, A1-A9 (A5/A5b/A6/A7/A7b per R1), V17-V21, VS, and the diverged-without-files row. Every refusal row asserts rc=1, `unproven=` present and no `deliver=`. Run the verdict suite and record the RED count.
-- 1.3 Gate: NONE-sentinel lookup; `|| rc=$?` form for every gh call; hoist INFRA/TF/VARS above the lookup; `blob_at` + `changed_by_blob <reason>` in the parent shell; behind = second compare; diverged = blob compare; unknown status = ancestry; cap text byte-identical; re-derive the timeout comment.
-- 1.4 Verdict: arm on non-empty GATE_UNPROVEN, `case` on the reason, a reason-keyed REFIRE tail, per-input compare results for ancestry, the no-watermark text (safe-to-leave-red, exact re-fire line, plain-words risk), and the owner-issue post for no-watermark/watermark-unreadable (R5). Keep the generic arm.
-- 1.5 Run the verdict suite (raise the floor to the measured count), apps/web-platform/infra/registry-render-delta.test.sh, scripts/lint-workflow-issue-write-scope.test.sh, and actionlint.
+- 1.1 Stub: the `run list` route runs the gate's own --jq through real jq over STUB_RUNLIST_JSON (the default is derived from STUB_WATERMARK) and refuses unmodelled argv. Add STUB_RUNLIST_RC, plus STUB_MAIN_STATUS with an exact `compare/<watermark>...refs/heads/main --jq .status` route, ordered before the generic compare case. Then re-run the verdict suite and registry-render-delta: both must stay green.
+- 1.2 Add rows N1 (NONE→no-watermark), N1b/N3b (empty or null→watermark-unreadable), N2, N3, N4, A1-A9 (A1 asserts 6 blob reads; A5/A5b/A6/A7/A7b per R1), V17-V21 (each asserts its own text present), VS, and the diverged-without-files row. Every refusal row asserts rc=1, `unproven=` present and no `deliver=`. Run the verdict suite and record the RED count. Run mutants G1-G10 on a soleur-sandbox copy, after a pristine instrument control, and record the table for the PR body.
+- 1.3 Gate: NONE-sentinel lookup; compare statuses validated to closed tokens (`^[a-z_]{1,32}$`, else malformed→ancestry); `|| rc=$?` form for every gh call; hoist INFRA/TF/VARS above the lookup; `blob_at` + `changed_by_blob <reason>` in the parent shell; behind = second compare against refs/heads/main; diverged = blob compare; unknown status = ancestry; cap text byte-identical; re-derive the timeout comment.
+- 1.4 Verdict: arm on non-empty GATE_UNPROVEN, `case` on the reason, a reason-keyed REFIRE tail, per-input compare results for ancestry, the no-watermark text (safe-to-leave-red, exact re-fire line, plain-words risk), the owner-issue post for no-watermark/watermark-unreadable (R5), with SUMMARY_MD omitted for those two reasons; per-input tokens re-validated before printing. Keep the generic arm.
+- 1.5 Run the verdict suite (raise `PASS -lt 64` to the measured count) and scripts/guard-vacuity-floor.test.sh, apps/web-platform/infra/registry-render-delta.test.sh, scripts/lint-workflow-issue-write-scope.test.sh, and actionlint.
 - 1.6 Runbook registry-host-replace-dispatch.md and the ADR-169 dated note. Re-derive every sentence against the gate body.
 
 ## Phase 2 - Part A item 3: preflight (RED first)
-- 2.1 Add T10-T15, narrow T9 to the exactly-one `-u HOST_SCRIPTS_SEED_DIR` anchor, add the EMPTY fixture-literal assertion; see the new rows RED.
-- 2.2 Script: record the INFRA_DIR source before the default; WANT/GOT provenance lines; e3b0 refusals (GOT check after temp cleanup); the final line states its sources (and TEST SEAM under SEED); header inputs block.
+- 2.1 Add T10-T16 (each asserting its own `die`/provenance text, not only rc; T16 = docker-path temp cleanup with TMPDIR and a stub-docker positive control). Narrow T9 to the exactly-one `-u HOST_SCRIPTS_SEED_DIR` anchor and add the EMPTY fixture-literal assertion; see the new rows RED. Raise the exact `expected=9` floor to the measured case count. Run mutants P1-P8 on a sandbox copy.
+- 2.2 Script: record the INFRA_DIR source before the default; WANT/GOT provenance lines; e3b0 refusals (GOT check after temp cleanup); `printf '%q'` for paths; the final line states its sources (and TEST SEAM under SEED); header inputs block.
 - 2.3 Workflow: the break-glass echo line, `(cd … && doppler run … tf-var -- env -u HOST_SCRIPTS_WANT_HASH -u INFRA_DIR -u HOST_SCRIPTS_SEED_DIR … bash scripts/host-image-coherence-preflight.sh)`.
 - 2.4 Run tests/scripts/test-host-image-coherence-preflight.sh (T9 narrowed, green) and shellcheck.
 
 ## Phase 3 - Part A item 1: bridge apply guard
-- 3.1 Workflow: the runtime `compgen -v TF_CLI_ARGS` refusal as the bridge step's first line, and a one-line comment naming the new describe.
-- 3.2 terraform-target-parity.test.ts: a new describe covering the apply census (split on separators; `if !` prefixes; destroy verb), the closed flag set, the runtime-refusal pin, bounds (a)-(d), and a mutation battery M1-M10 with H1-H3.
+- 3.1 Workflow: put the runtime prelude first in the bridge step: refuse any exported TF_* name outside the allow-set (TF_VAR_* plus TF_IN_AUTOMATION), refuse Terraform's auto-loaded files in INFRA_DIR by glob, and require `git status --porcelain -- .` to be empty apart from tfplan. Add a one-line comment naming the new describe.
+- 3.2 terraform-target-parity.test.ts: write one pure `bridgeApplyViolations(parsedWorkflow, tfTexts)`. The describe covers the apply census (split on separators; `if !` prefixes; destroy verb; an extractor-census row), the closed flag set, the runtime-prelude pin, and bounds (a)-(d). Mutation battery: M1-M12 and H1-H3, parsed once, deep-cloned per mutant, each asserting its own named violation; M11/M12 run the extracted prelude under bash with controls. Use plain `test(` calls, not test.each.
 - 3.3 Raise TEST_FLOOR to the measured `grep -cE '^\s*test\('` count. Run `bun test plugins/soleur/test/terraform-target-parity.test.ts`.
 
 ## Phase 4 - Part A items 2 and 4: docs and wording
