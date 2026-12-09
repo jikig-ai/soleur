@@ -223,20 +223,19 @@ export async function forwardStepCall(
     });
     upstream.on("socket", (socket) => {
       const tlsSocket = socket as TLSSocket;
+      const onConnected = (): void => {
+        connected = true;
+        kexReporter.report(target.hostname, tlsSocket);
+        upstream.setTimeout(idleTimeoutMs);
+      };
       // Pooled keep-alive sockets from https.globalAgent are already connected, so
       // `secureConnect` never fires again: transition straight to idleTimeoutMs and
       // emit KEX telemetry without leaking per-request listeners on the shared socket.
       if (!tlsSocket.connecting) {
-        connected = true;
-        kexReporter.report(target.hostname, tlsSocket);
-        upstream.setTimeout(idleTimeoutMs);
+        onConnected();
         return;
       }
-      tlsSocket.once("secureConnect", () => {
-        connected = true;
-        kexReporter.report(target.hostname, tlsSocket);
-        upstream.setTimeout(idleTimeoutMs);
-      });
+      tlsSocket.once("secureConnect", onConnected);
     });
 
     // Upload the inbound body verbatim, streamed. No body → just end.

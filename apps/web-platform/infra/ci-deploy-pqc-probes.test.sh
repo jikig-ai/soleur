@@ -126,14 +126,18 @@ const s = https.createServer({
 s.on("upgrade", (_q, sk) => {
   sk.write("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n");
 });
-s.listen(0, "127.0.0.1", () => { process.stdout.write(String(s.address().port) + "\n"); });
+s.listen(0, "127.0.0.1", () => {
+  fs.writeFileSync(dir + "/tls12.port.tmp", String(s.address().port) + "\n");
+  fs.renameSync(dir + "/tls12.port.tmp", dir + "/tls12.port");
+});
 EOF
-  node "$WORK/tls12_srv.js" "$WORK" > "$WORK/tls12.port" 2>/dev/null &
+  node "$WORK/tls12_srv.js" "$WORK" > /dev/null 2> "$WORK/tls12.err" &
   SRV12_PID=$!
   BG_PIDS+=("$SRV12_PID")
   SRV12_PORT=""
-  for _ in $(seq 1 30); do
+  for _ in $(seq 1 100); do
     [[ -s "$WORK/tls12.port" ]] && { SRV12_PORT="$(cat "$WORK/tls12.port")"; break; }
+    kill -0 "$SRV12_PID" 2>/dev/null || break
     sleep 0.1
   done
   G3_REAL="$(RELAY_PROBE_PEER=127.0.0.1 RELAY_PROBE_PORT="$SRV12_PORT" PROXY_TLS_CERT="$CERT_PEM" RELAY_PROBE_TIMEOUT_MS=1500 timeout 10 node "$WORK/relay_probe.js" 2>/dev/null || true)"
@@ -142,7 +146,7 @@ EOF
   if [[ "$G3_REAL" == "tls" && "$G3_MUT" == "ok" ]]; then
     pass "C2: RELAY_PROBE_JS rejects TLS 1.2-only server (got tls) while mutant without minVersion connects (got ok)"
   else
-    fail "C2: RELAY_PROBE_JS TLS 1.3 discrimination failed (real='$G3_REAL' mut='$G3_MUT' port='$SRV12_PORT')"
+    fail "C2: RELAY_PROBE_JS TLS 1.3 discrimination failed (real='$G3_REAL' mut='$G3_MUT' port='$SRV12_PORT' err='$(cat "$WORK/tls12.err" 2>/dev/null || true)')"
   fi
 else
   fail "C2: RELAY_PROBE_JS missing or lacks minVersion:\"TLSv1.3\""
@@ -162,19 +166,21 @@ const s1 = tls.createServer(opts, (sk) => sk.on("end", () => sk.end()));
 const s2 = tls.createServer(opts, (sk) => sk.on("end", () => sk.end()));
 s1.listen(0, "127.0.0.1", () => {
   s2.listen(0, "127.0.0.1", () => {
-    process.stdout.write(s1.address().port + " " + s2.address().port + "\n");
+    fs.writeFileSync(dir + "/tls13.ports.tmp", s1.address().port + " " + s2.address().port + "\n");
+    fs.renameSync(dir + "/tls13.ports.tmp", dir + "/tls13.ports");
   });
 });
 EOF
-  node "$WORK/tls13_pair.js" "$WORK" > "$WORK/tls13.ports" 2>/dev/null &
+  node "$WORK/tls13_pair.js" "$WORK" > /dev/null 2> "$WORK/tls13.err" &
   SRV13_PID=$!
   BG_PIDS+=("$SRV13_PID")
   P1="" P2=""
-  for _ in $(seq 1 30); do
+  for _ in $(seq 1 100); do
     if [[ -s "$WORK/tls13.ports" ]]; then
       read -r P1 P2 < "$WORK/tls13.ports"
       break
     fi
+    kill -0 "$SRV13_PID" 2>/dev/null || break
     sleep 0.1
   done
   sed -e "s/probe(8443)/probe($P1)/" -e "s/probe(8445)/probe($P2)/" "$WORK/pqc_peer_kex.js" > "$WORK/pqc_peer_kex_ports.js"
