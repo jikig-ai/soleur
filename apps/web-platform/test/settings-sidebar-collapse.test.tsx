@@ -1,5 +1,6 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import ts from "typescript";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { render, screen, within, cleanup } from "@testing-library/react";
 import { RailSlotHarness } from "./helpers/rail-slot-harness";
@@ -147,9 +148,18 @@ describe("Settings sub-nav lifts into the single nav rail slot (ADR-047)", () =>
       path.join(__dirname, "..", "components/settings/settings-shell.tsx"),
       "utf8",
     );
-    const codeOnly = src
-      .replace(/\/\*[\s\S]*?\*\//g, "")
-      .replace(/(^|\s)\/\/.*$/gm, "");
+    const scanner = ts.createScanner(
+      ts.ScriptTarget.Latest,
+      true,
+      ts.LanguageVariant.JSX,
+      src,
+    );
+    const tokens: string[] = [];
+    while (scanner.scan() !== ts.SyntaxKind.EndOfFileToken) {
+      tokens.push(scanner.getTokenText());
+    }
+    const codeOnly = tokens.join(" ");
+    expect(codeOnly).toContain("SettingsShell");
     expect(codeOnly).not.toContain("/dashboard/settings/team");
   });
 

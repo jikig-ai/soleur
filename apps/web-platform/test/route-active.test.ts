@@ -114,9 +114,12 @@ describe("isRouteActive", () => {
     );
 
     it("handles pathological repeated-slash inputs in linear time without backtracking", () => {
-      const longSlashes = "/".repeat(50_000) + "a";
+      const internalSlashes = "/a" + "/".repeat(50_000) + "b";
+      const trailingSlashes = "/a" + "/".repeat(50_000);
       const start = performance.now();
-      expect(isRouteActive(longSlashes, "/a")).toBe(false);
+      expect(isRouteActive(internalSlashes, "/a")).toBe(true);
+      expect(isRouteActive(internalSlashes, "/b")).toBe(false);
+      expect(isRouteActive(trailingSlashes, "/a", { exact: true })).toBe(true);
       expect(performance.now() - start).toBeLessThan(100);
     });
   });
