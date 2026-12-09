@@ -112,9 +112,9 @@ the same on one line). Everything else reads as not blocking.
 | O6/P9 | P3 | missed P3s not on #13764 | commented on #13764 |
 
 
-## Fix round 3 2026-12-09 (test-design seat, reviewed at 6756f2c199, re-probed at 32bcab997d)
+## Fix round 2, late seat 2026-12-09 (test-design, reviewed at 6756f2c199, re-probed at 32bcab997d; fixed in 60a91fa078)
 
-The test-design seat reported after round 2 had landed. Each finding was re-probed at 32bcab997d before acting.
+The test-design seat is one of round 2's seats; it reported after round 2's fixes had landed, so these are round 2 findings, not a third round (the commit subject says "fix round 3"; this heading is the correct reading). Each finding was re-probed at 32bcab997d before acting.
 
 | # | Sev | Finding | Status |
 |---|-----|---------|--------|
