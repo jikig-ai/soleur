@@ -908,7 +908,7 @@ The expected rows are:
 
 **Property.** Outside the generator, `teardown.sh`, `scripts/lib/jump-dial.sh` and the arm's exact-count allow-list, no tracked file in the universe carries any of:
 - `-W 10.0.1.N:22`
-- `HostKeyAlias[= ](web-1|web-2|bastion|git-data)`
+- `HostKeyAlias[= ](../web-1|web-2|bastion|git-data)`
 - `ProxyJump` or `ProxyCommand`
 - `root@127.0.0.1`
 - a `--to-ports 22NN` NAT

@@ -578,7 +578,7 @@ comments 7338248949, 7360545736 and 7360579857; F1-F4 in its decision-challenges
 
 **Status: adopting until J-b merges.** At J-a's merge the holder is still web-1 and every gate below is armed. The
 bastion path goes live only with J-b's flip of the holder. Plan:
-`knowledge-base/project/plans/2026-12-07-feat-jump-holder-role-map-and-generator-j-a-plan.md` (rulings T1-T9 and R1-R12,
+`knowledge-base/project/plans/archive/20261209-175649-2026-12-07-feat-jump-holder-role-map-and-generator-j-a-plan.md` (rulings T1-T9 and R1-R12,
 Ruled by CTO agent, 2026-12-07, in its decision-challenges file). Acts are in `bastion-host.md`, "The jump holder".
 
 - **The split.** The jump PR is four PRs: J-log (#13671), J-a, J-b (the flip, and the ADR-220 D1a/D4 and ADR-114 I2

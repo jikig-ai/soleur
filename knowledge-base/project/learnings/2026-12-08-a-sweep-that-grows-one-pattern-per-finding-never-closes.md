@@ -117,5 +117,5 @@ violation, and test the exemptions as must-PASS rows against the real tree.
 
 - `plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md` (sibling-shapes bullet)
 - `knowledge-base/project/learnings/2026-09-04-every-fix-reintroduced-the-class-it-was-fixing.md`
-- `knowledge-base/project/specs/feat-one-shot-12867-jump-a/review-ledger.md` ("Fix round 2026-12-08")
+- `knowledge-base/project/specs/archive/20261209-175649-feat-one-shot-12867-jump-a/review-ledger.md` ("Fix round 2026-12-08")
 - #13764 (deferred P3s, including the module-move residual)
