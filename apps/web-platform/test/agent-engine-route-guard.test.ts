@@ -5,16 +5,24 @@ describe("legacy engine route guard", () => {
   it("accepts only the default Claude binding", () => {
     expect(() => assertLegacyEngineBinding({ engineId: "claude-code" })).not.toThrow();
     expect(() => assertLegacyEngineBinding({ engine_id: "claude-code" })).not.toThrow();
+    expect(() => assertLegacyEngineBinding({ id: "run-1", binding: { engineId: "claude-code" } })).not.toThrow();
   });
 
   it("fails closed for a persisted Codex binding instead of falling back", () => {
     expect(() => assertLegacyEngineBinding({ engineId: "codex" })).toThrowError(
       expect.objectContaining({ code: "engine_dispatch_required" }),
     );
+    expect(() => assertLegacyEngineBinding({
+      engine_id: "claude-code",
+      binding: { engineId: "codex" },
+    })).toThrowError(expect.objectContaining({ code: "engine_dispatch_required" }));
   });
 
   it("fails closed for malformed persisted state", () => {
     expect(() => assertLegacyEngineBinding(null)).toThrowError(
+      expect.objectContaining({ code: "engine_binding_invalid" }),
+    );
+    expect(() => assertLegacyEngineBinding({ engine_id: "claude-code", binding: null })).toThrowError(
       expect.objectContaining({ code: "engine_binding_invalid" }),
     );
   });

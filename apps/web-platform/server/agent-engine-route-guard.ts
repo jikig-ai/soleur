@@ -5,7 +5,10 @@ import { DEFAULT_AGENT_ENGINE_ID } from "./agent-engine-contract";
  * different reviewed engine must be routed through the engine dispatcher;
  * silently executing Claude here would violate engine stickiness.
  */
-export function assertLegacyEngineBinding(binding: unknown): void {
+export function assertLegacyEngineBinding(persisted: unknown): void {
+  const binding = persisted && typeof persisted === "object" && "binding" in persisted
+    ? persisted.binding
+    : persisted;
   if (!binding || typeof binding !== "object") {
     throw Object.assign(new Error("persisted engine binding is invalid"), {
       code: "engine_binding_invalid",
@@ -37,9 +40,5 @@ export async function assertLegacyConversationEngineBinding(
       code: "engine_binding_invalid",
     });
   }
-  assertLegacyEngineBinding(
-    persisted && typeof persisted === "object" && "binding" in persisted
-      ? (persisted as { binding: unknown }).binding
-      : persisted,
-  );
+  assertLegacyEngineBinding(persisted);
 }

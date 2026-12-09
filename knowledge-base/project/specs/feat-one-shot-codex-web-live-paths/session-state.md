@@ -5752,3 +5752,58 @@
 - Main at `d5897d4bb1de` still ends at migration 189. Issue #11170 remains
   open, and PR #9051 remains draft at `2cb8c6d98325` with auto-merge
   off. Keep the companion local and the shared apply and merge gates held.
+
+### Recovery continuation — 2026-12-09, verification and main compatibility
+
+- The seven remaining paired suites reported the same verdict for every
+  test name, with 337 passes and one skip on each revision. Four of those
+  suites needed their Git or Node fixture subprocesses enabled. The
+  separate approval-boundary comparison passed all 55 tests on each
+  revision at the default timeout. The slowest test took 6.5 seconds on
+  the pushed head and 8.4 seconds on the companion.
+- The December 1 full lint census measured 213 warnings and zero errors
+  on both revisions. Main at `ac626b2cdeb8` had 180 warnings. Local
+  commit `a7ac47a76a` corrected 33 branch warnings. The companion's
+  repeated census scanned 2,955 files and recorded 180 warnings with
+  zero errors. All 15 ESLint guard tests passed against the existing
+  limits. All 84 holder fixture tests and the 29 Codex adapter and
+  migration sentinel cases passed. The single-project TypeScript check
+  passed at the lint-only checkpoint on Node 22.23.4 with a fresh cache.
+- The full repository battery refused to start because two sibling
+  full-gate runs were active. The five known failing Vitest suites were
+  replayed with local fixture access. The pushed head reproduced the
+  same 34 failures. The engine persistence layer returns normalized runs
+  with a nested binding, which the legacy dispatch guard treated as
+  an unknown engine. The shared guard now reads the normalized shape and
+  preserves support for flat rows. New assertions prove refusal of a
+  nested Codex or invalid binding even when the outer object claims a
+  Claude binding. The WebSocket fixtures now represent a legacy approval
+  conversation and return the persisted engine row after a lease-test
+  bind. All 189 tests across the ten guard, persistence, support,
+  auto-sync, routine and WebSocket suites passed. The scoped GDPR gate
+  found no schema, retention, erasure, recipient or special-category
+  changes in the dispatch correction.
+- The full TypeScript rerun after the dispatch correction was killed
+  during host contention. The earlier full pass covers the lint-only
+  checkpoint. An argument-index error in the first targeted compiler
+  wrapper wrote its configuration to the first source argument. The
+  guard edit was restored from the tracked base and its patch. The
+  replacement wrapper creates its configuration in a fresh directory
+  using an exclusive open. Strict TypeScript passed for the five changed
+  paths and their import graph. Targeted ESLint and all eight guard
+  assertions passed after the restore.
+- Main at `fc914e24c8a8` ends at migration 199. The recovery tree retains
+  ordinal 190–194 proposals. A disposable Git merge calculation reported
+  17 conflicting paths, including the archive exporter, account erasure,
+  migration evidence and legal mirrors. Main's separate DSAR working-copy
+  correction changes the archive assembly and erasure integration baseline.
+  Reconcile against current main and requalify those lifecycle paths
+  before running an integrated replay. The authorized shared ledger
+  remains a separate check before any shared apply or merge.
+- The refreshed main records, issue and connected-source search provided
+  no new exact-target provider approval, verified contracting capacity
+  for the workspace, or original mailbox receipt linked to a preserved
+  receipt-time projection. The plan's November 30 source qualification
+  record still applies. Hosted archive, authenticated renewal and
+  integrated retention and resend admission remain held. PR #9051 is
+  draft at `2cb8c6d98325` with auto-merge off. Issue #11170 is open.

@@ -23,32 +23,29 @@ const mockSelectSingle = vi.fn().mockResolvedValue({
 // Lazy-evaluated `users.repo_url` lets individual tests simulate a
 // disconnected user (repo_url=null) to exercise the abort path.
 let mockUserRepoUrl: string | null = "https://github.com/acme/repo";
+let mockEngineRun: Record<string, unknown> | null = null;
 
 const { mockRpc, mockStartAgentSession, mockCaptureException, mockLogInfo, mockLogError } = vi.hoisted(() => ({
   mockStartAgentSession: vi.fn(),
   mockCaptureException: vi.fn(),
   mockLogInfo: vi.fn(),
   mockLogError: vi.fn(),
-  mockRpc: vi.fn((name: string, args?: Record<string, unknown>) => Promise.resolve(
-    name === "bind_agent_engine_run"
-      ? {
-          data: {
-            binding: {
-              workspaceId: String(args?.p_workspace_id ?? "ws-mock-workspace-1"),
-              execution: { kind: "conversation", conversationId: String(args?.p_conversation_id ?? "conv-1") },
-              engineId: "claude-code",
-              authMode: "managed",
-              adapterVersion: "claude-code-v1",
-              boundAt: new Date().toISOString(),
-            },
-          },
-          error: null,
-        }
-      : {
-          data: [{ status: "ok", active_count: 1, effective_cap: 2 }],
-          error: null,
-        },
-  )),
+  mockRpc: vi.fn(async (name: string, args?: Record<string, unknown>) => {
+    if (name !== "bind_agent_engine_run") {
+      return { data: [{ status: "ok", active_count: 1, effective_cap: 2 }], error: null };
+    }
+    mockEngineRun = {
+      id: "run-1",
+      workspace_id: args?.p_workspace_id,
+      execution_kind: "conversation",
+      conversation_id: args?.p_conversation_id,
+      engine_id: "claude-code",
+      auth_mode: "managed",
+      adapter_version: "claude-code-v1",
+      created_at: "2026-10-30T00:00:00Z",
+    };
+    return { data: mockEngineRun, error: null };
+  }),
 }));
 
 // Pin TC_VERSION so the mock row's tc_accepted_version stays in lockstep
@@ -154,6 +151,14 @@ vi.mock("@/lib/supabase/tenant", () => ({
             data: { current_workspace_id: null },
             error: null,
           })),
+        };
+        return chain;
+      }
+      if (table === "agent_engine_runs") {
+        const chain = {
+          select: vi.fn(() => chain),
+          eq: vi.fn(() => chain),
+          maybeSingle: vi.fn(async () => ({ data: mockEngineRun, error: null })),
         };
         return chain;
       }
@@ -267,6 +272,7 @@ describe("ws-handler startAgentSession catch — lease refusals (#11599)", () =>
     vi.clearAllMocks();
     sessions.clear();
     mockUserRepoUrl = "https://github.com/acme/repo";
+    mockEngineRun = null;
   });
 
   it.each(["auth_mode_unresolved", "auth_mode_unavailable"] as const)(

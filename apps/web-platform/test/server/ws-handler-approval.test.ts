@@ -65,21 +65,23 @@ vi.mock("@/lib/supabase/tenant", () => {
     repo_url: "https://github.com/acme/repo.git",
     workspace_id: "00000000-0000-4000-8000-000000000001",
     status: "active",
+    engine_binding_state: "legacy",
     current_workspace_id: "00000000-0000-4000-8000-000000000001",
     last_active: "2026-10-29T10:00:00Z",
   };
-  const single = async () => ({ data: conv, error: null });
-  // Any query chain: `single`/`maybeSingle` resolve the conversation row, awaiting the chain itself resolves an empty list.
-  const chain = (): unknown =>
+  // The attach fixture represents a conversation created before run bindings.
+  const chain = (table: string): unknown =>
     new Proxy(() => {}, {
       get: (_t, p) => {
-        if (p === "single" || p === "maybeSingle") return single;
+        if (p === "single" || p === "maybeSingle") {
+          return async () => ({ data: table === "agent_engine_runs" ? null : conv, error: null });
+        }
         if (p === "then") return (ok: (v: unknown) => unknown) => Promise.resolve({ data: [], error: null, count: 0 }).then(ok);
-        return () => chain();
+        return () => chain(table);
       },
     });
   const tenantClient = {
-    from: () => chain(),
+    from: chain,
     rpc: (...a: unknown[]) => h.tenantRpc(...a),
   };
   h.tenantClient.value = tenantClient;
