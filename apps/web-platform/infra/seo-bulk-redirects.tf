@@ -107,6 +107,7 @@ locals {
     "2026-11-19-first-we-made-green-mean-something"                 = "first-we-made-green-mean-something"
     "2026-12-03-alarm-passed-every-rehearsal-never-rings"           = "alarm-passed-every-rehearsal-never-rings"
     "2026-12-07-company-notes-disappear-when-you-rephrase"          = "company-notes-disappear-when-you-rephrase"
+    "2026-12-09-ai-team-remembers-company-decisions-by-meaning"     = "ai-team-remembers-company-decisions-by-meaning"
   }
 
   # Bulk Redirects match http.request.full_uri EXACTLY, so each slug needs
