@@ -231,16 +231,19 @@ _gd_apt_open_state() {
   local rc=0 _pf _d _f
   chmod 1777 "$1" || rc=$?
   for _pf in apt-bounded.sh mirrors.txt ubuntu.sources updated budget spent; do
-    [ ! -e "$1/$_pf" ] || chmod a+r,go-w "$1/$_pf" || rc=$?
+    if [ -e "$1/$_pf" ] && [ ! -L "$1/$_pf" ]; then
+      chmod a+r,go-w "$1/$_pf" || rc=$?
+    fi
   done
   for _d in "$1/lists" "$1/archives"; do
-    [ -d "$_d" ] || continue
+    [ -d "$_d" ] && [ ! -L "$_d" ] || continue
     chmod 1777 "$_d" || rc=$?
     for _f in "$_d"/* "$_d"/.[!.]* "$_d"/..?*; do
-      [ -e "$_f" ] || continue
+      [ -e "$_f" ] && [ ! -L "$_f" ] || continue
       if [ -d "$_f" ]; then
-        chmod -R a+rwX "$_f" || rc=$?
-      elif [ -f "$_f" ] && [ ! -L "$_f" ]; then
+        # find -P never follows command-line or nested symlinks (unlike chmod -R's -H default on coreutils <= 9.4).
+        find -P "$_f" ! -type l -exec chmod a+rwX -- {} + || rc=$?
+      elif [ -f "$_f" ]; then
         [ "$(id -u)" -ne 0 ] || chown root:root "$_f" || rc=$?
         chmod a+r,go-w "$_f" || rc=$?
       fi

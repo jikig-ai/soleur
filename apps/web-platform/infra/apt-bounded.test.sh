@@ -474,18 +474,22 @@ if [ "$RC" -eq 0 ] && grep -qE '^install -y -qq -o Dir::Etc::sourcelist=[^ ]+ -o
 else fail "G4-6: --no-install-recommends order" "rc=$RC install=[$_i] net=[$(tr '\n' '|' < "$NET")]"; fi
 
 # G4-7 — all 6 protected files (<state>/{apt-bounded.sh,mirrors.txt,ubuntu.sources,updated,budget,spent}) plus
-# cached files directly in lists/ and archives/ must be world-readable and not group/other-writable right after
-# the HOST arm and again after a run, and the host must still be able to remove the dir.
+# cached files directly in lists/ and archives/ must exist, be world-readable, and not group/other-writable right
+# after the HOST arm and again after a run (even if a symlink-to-state-dir is planted inside lists/), and host rm -rf removes the dir.
 row
 arm_state 60
 _lax_arm=""; _ro_arm=yes
 for _pf in "${PROTECTED_FILES[@]}"; do
+  [ -e "$W/state/$_pf" ] || { _ro_arm="missing:$_pf"; continue; }
   [ -n "$(find "$W/state/$_pf" ! -perm -004 2>/dev/null)" ] && _ro_arm="unreadable:$_pf"
   [ -n "$(find "$W/state/$_pf" -perm /022 2>/dev/null)" ] && _lax_arm="${_lax_arm} $_pf"
 done
+# Symlink-escape regression: a symlink in sticky 1777 lists/ pointing back to state dir must NOT be traversed by _gd_apt_open_state.
+ln -s "$W/state" "$W/state/lists/symlink-escape"
 KEEP_STATE=1 run_helper cache-perms 60 curl
 _lax_run=""; _ro_run=yes
 for _pf in "${PROTECTED_FILES[@]}"; do
+  [ -e "$W/state/$_pf" ] || { _ro_run="missing:$_pf"; continue; }
   [ -n "$(find "$W/state/$_pf" ! -perm -004 2>/dev/null)" ] && _ro_run="unreadable:$_pf"
   [ -n "$(find "$W/state/$_pf" -perm /022 2>/dev/null)" ] && _lax_run="${_lax_run} $_pf"
 done
@@ -496,8 +500,8 @@ for _cf in "$W/state/lists/InRelease" "$W/state/archives/curl.deb"; do
 done
 _rmrc=0; rm -rf "$W/state" 2>/dev/null || _rmrc=$?
 if [ -z "$_lax_arm" ] && [ "$_ro_arm" = yes ] && [ "$RC" -eq 0 ] && [ -z "$_lax_run" ] && [ "$_ro_run" = yes ] && [ "$_rmrc" -eq 0 ] && [ ! -e "$W/state" ]; then
-  pass "G4-7: all 6 protected files plus cached lists/InRelease and archives/curl.deb are world-readable and not g/o-writable right after arm and after a run, and the host removes the dir"
-else fail "G4-7: protected state or cache file left writable/unreadable" "after-arm=[${_lax_arm:-ok}] ro-arm=$_ro_arm run-rc=$RC after-run=[${_lax_run:-ok}] ro-run=$_ro_run rm-rc=$_rmrc"; fi
+  pass "G4-7: all 6 protected files plus cached lists/InRelease and archives/curl.deb exist, are world-readable and not g/o-writable right after arm and after a run (even with a lists/ symlink-escape), and the host removes the dir"
+else fail "G4-7: protected state or cache file left writable/unreadable/missing" "after-arm=[${_lax_arm:-ok}] ro-arm=$_ro_arm run-rc=$RC after-run=[${_lax_run:-ok}] ro-run=$_ro_run rm-rc=$_rmrc"; fi
 chmod -R u+rwX "$W/state" 2>/dev/null; rm -rf "$W/state"
 
 # G4-8 — the sticky bit. G4-7 clears go-w on the script, but the state dir is a+rwX (0777) so that the host user can remove a
@@ -650,7 +654,7 @@ if [ -n "$_ubase" ] && docker info >/dev/null 2>&1 && docker image inspect "$_ub
     su -s /bin/sh _apt -c "test -r /work/apt/mirrors.txt && test -r /work/apt/ubuntu.sources"
     apt-config "${opts[@]}" dump | grep -E "^(Dir::Etc::sourcelist|Dir::Etc::sourceparts|Acquire::http::Timeout|Acquire::https::Timeout|Acquire::Retries) "
     eval "$(apt-config "${opts[@]}" shell ALLOW_INSEC Acquire::AllowInsecureRepositories/b)"
-    echo "ALLOW_INSEC=${ALLOW_INSEC:-0}"
+    echo "ALLOW_INSEC=${ALLOW_INSEC:-false}"
     apt-get "${opts[@]}" update --print-uris
     apt-cache "${opts[@]}" policy >/dev/null
     echo G13_OK' 2>&1)"
@@ -664,7 +668,7 @@ if [ -n "$_ubase" ] && docker info >/dev/null 2>&1 && docker image inspect "$_ub
      && grep -qx 'ALLOW_INSEC=false' <<<"$_g13" \
      && grep -q "mirror+file:/work/apt/mirrors.txt/dists/noble/InRelease" <<<"$_g13" \
      && ! grep -qE "http://(archive|ports)\.ubuntu\.com" <<<"$_g13"; then
-    pass "G4-13: pinned UBUNTU_BASE (--network none, ro mount) parses staged ubuntu.sources + mirrors.txt cleanly via apt-config, apt-get update --print-uris, and apt-cache policy (keyring + _apt readable, AllowInsecureRepositories=0, zero stock URI leak)"
+    pass "G4-13: pinned UBUNTU_BASE (--network none, ro mount) parses staged ubuntu.sources + mirrors.txt cleanly via apt-config, apt-get update --print-uris, and apt-cache policy (keyring + _apt readable, AllowInsecureRepositories=false, zero stock URI leak)"
   else fail "G4-13: pinned container apt smoke" "rc=$_g13_rc out=[$(printf '%s' "$_g13" | tr '\n' '|' | head -c 400)]"; fi
   chmod -R u+rwX "$W/state" 2>/dev/null; rm -rf "$W/state"
 else
