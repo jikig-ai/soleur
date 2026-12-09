@@ -1,6 +1,6 @@
 // Guard 2 (ADR-341): the keyward deploy watcher. Every mutation row in the
 // plan's matrix is a case here; a green run must raise nothing.
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeEach, afterEach, describe, expect, it, vi } from "vitest";
 
@@ -40,7 +40,6 @@ vi.mock("@/server/observability", async () => {
 import { keywardModuleHash, KeywardHashInputError } from "@/server/inngest/_keyward-module-hash";
 import {
   CF_RETRY,
-  CHECK_ACCOUNT_SUBDOMAIN,
   cronKeywardDeployWatch,
   cronKeywardDeployWatchHandler,
   KEYWARD_EXPECTED,
@@ -235,43 +234,73 @@ describe("keywardModuleHash", () => {
   });
 });
 
-describe("watcher expectations match apps/keyward/infra (parity)", () => {
-  const infra = join(__dirname, "../../../../keyward/infra");
-  const workerTf = readFileSync(join(infra, "worker.tf"), "utf8");
-  const block = (src: string, type: string, label: string) => {
-    const start = src.indexOf(`resource "${type}" "${label}"`);
-    expect(start, `${type}.${label}`).toBeGreaterThanOrEqual(0);
-    const rest = src.slice(start);
-    return rest.slice(0, rest.search(/\n\}\n/) + 2);
-  };
+/**
+ * HCL with every comment removed (block comments, `#` and `//` line comments), string literals kept intact,
+ * so a commented-out copy of a block or attribute can neither satisfy nor trip an assertion.
+ */
+function stripHclComments(src: string): string {
+  let out = "";
+  let inStr = false;
+  for (let i = 0; i < src.length; i++) {
+    const c = src[i];
+    if (inStr) {
+      out += c;
+      if (c === "\\") out += src[++i] ?? "";
+      else if (c === '"') inStr = false;
+    } else if (c === '"') {
+      inStr = true;
+      out += c;
+    } else if (c === "/" && src[i + 1] === "*") {
+      const end = src.indexOf("*/", i + 2);
+      i = end < 0 ? src.length : end + 1;
+    } else if (c === "#" || (c === "/" && src[i + 1] === "/")) {
+      const nl = src.indexOf("\n", i);
+      i = nl < 0 ? src.length : nl - 1;
+    } else {
+      out += c;
+    }
+  }
+  return out;
+}
+
+/** The one `resource "T" "L" { ... }` block (comments stripped); undefined unless it occurs exactly once. */
+function hclResource(src: string, type: string, label: string): string | undefined {
+  const code = stripHclComments(src);
+  const starts = [...code.matchAll(new RegExp(`^[ \\t]*resource[ \\t]+"${type}"[ \\t]+"${label}"[ \\t]*\\{`, "gm"))];
+  if (starts.length !== 1) return undefined;
+  const rest = code.slice(starts[0].index);
+  const close = rest.search(/\n\}[ \t]*(\n|$)/);
+  return close < 0 ? undefined : rest.slice(0, close + 2);
+}
+
+// The workers.dev and custom-domain rows live in apps/keyward/worker/test/infra-parity.test.js. This file
+// owns only what pins the watcher's own constant (KEYWARD_EXPECTED.binding / .script) to worker.tf.
+describe("watcher expectations match apps/keyward/infra/worker.tf (parity)", () => {
+  const workerTf = readFileSync(join(__dirname, "../../../../keyward/infra/worker.tf"), "utf8");
 
   it("script name and the one binding", () => {
-    const script = block(workerTf, "cloudflare_workers_script", "keyward");
-    expect(/^\s*script_name\s*=\s*"([^"]+)"/m.exec(script)?.[1]).toBe(KEYWARD_EXPECTED.script);
-    const bindings = /bindings\s*=\s*\[([\s\S]*?)\n\s*\]/.exec(script)?.[1] ?? "";
+    const script = hclResource(workerTf, "cloudflare_workers_script", "keyward");
+    expect(script, "exactly one uncommented cloudflare_workers_script.keyward").toBeDefined();
+    expect(/^\s*script_name\s*=\s*"([^"]+)"/m.exec(script as string)?.[1]).toBe(KEYWARD_EXPECTED.script);
+    const bindings = /bindings\s*=\s*\[([\s\S]*?)\n\s*\]/.exec(script as string)?.[1] ?? "";
     const entries = bindings.split(/\},\s*\{/);
     expect(entries).toHaveLength(1);
-    const attr = (k: string) => new RegExp(`\\b${k}\\s*=\\s*"([^"]+)"`).exec(bindings)?.[1];
+    const attr = (k: string) => new RegExp(`^\\s*${k}\\s*=\\s*"([^"]+)"`, "m").exec(bindings)?.[1];
     expect({ name: attr("name"), type: attr("type"), class_name: attr("class_name") }).toEqual(KEYWARD_EXPECTED.binding);
     expect(bindings).not.toMatch(/script_name|namespace_id|environment/);
   });
 
-  // Guard 2: ORIGIN is reached through the account's workers.dev hostname, so the script's
-  // subdomain resource turns the route on and previews off. `^\s*enabled` is anchored to the
-  // line start so `previews_enabled` can never satisfy it.
-  it("workers.dev on, previews off", () => {
-    const sub = block(workerTf, "cloudflare_workers_script_subdomain", "keyward");
-    expect(sub).toMatch(/^\s*script_name\s*=\s*cloudflare_workers_script\.keyward\.script_name\s*$/m);
-    expect(/^\s*enabled\s*=\s*(\w+)/m.exec(sub)?.[1]).toBe("true");
-    expect(/^\s*previews_enabled\s*=\s*(\w+)/m.exec(sub)?.[1]).toBe("false");
-  });
-
-  it("no custom domain in any keyward .tf file (the watcher pages on any)", () => {
-    const tfs = readdirSync(infra).filter((f) => f.endsWith(".tf"));
-    expect(tfs).toContain("worker.tf");
-    for (const f of tfs) {
-      expect(readFileSync(join(infra, f), "utf8"), f).not.toMatch(/^\s*resource\s+"cloudflare_workers_custom_domain"/m);
-    }
+  it("the extractor ignores commented copies and refuses a duplicate (harness rows)", () => {
+    const real = `resource "cloudflare_workers_script" "keyward" {\n  script_name = "keyward"\n}\n`;
+    const evil = `resource "cloudflare_workers_script" "keyward" {\n  script_name = "evil"\n}\n`;
+    const commented = (b: string) => `${b.trimEnd().replace(/^/gm, "# ")}\n`;
+    expect(hclResource(`/*\n${evil}*/\n${real}`, "cloudflare_workers_script", "keyward")).toContain('"keyward"');
+    expect(hclResource(`${commented(evil)}${real}`, "cloudflare_workers_script", "keyward")).not.toContain("evil");
+    expect(hclResource(`// x\n${real}`, "cloudflare_workers_script", "keyward")).toContain('"keyward"');
+    expect(hclResource(`${real}${evil}`, "cloudflare_workers_script", "keyward")).toBeUndefined();
+    expect(hclResource(`/*\n${real}*/\n`, "cloudflare_workers_script", "keyward")).toBeUndefined();
+    // A `#` or `//` inside a string literal is not a comment.
+    expect(stripHclComments(`url = "https://a#b" # gone\n`)).toBe(`url = "https://a#b" \n`);
   });
 });
 
@@ -354,7 +383,7 @@ describe("cron-keyward-deploy-watch (Guard 2)", () => {
     expect(fetched.some((f) => f.includes("/zones/"))).toBe(false);
     expect(fetched).toContain(`/client/v4/accounts/${ACCOUNT}/workers/scripts/keyward/subdomain`);
     expect(fetched).toContain(`/client/v4/accounts/${ACCOUNT}/workers/domains?service=keyward`);
-    expect(fetched.includes(`/client/v4/accounts/${ACCOUNT}/workers/subdomain`)).toBe(CHECK_ACCOUNT_SUBDOMAIN);
+    expect(fetched).toContain(`/client/v4/accounts/${ACCOUNT}/workers/subdomain`);
     expect(fetched).toContain(`/client/v4/accounts/${ACCOUNT}/workers/scripts/keyward/deployments`);
     expect(fetched).toContain(`/client/v4/accounts/${ACCOUNT}/workers/scripts/chat/settings`);
     expect(fetched.some((f) => f.startsWith(`/client/v4/accounts/${ACCOUNT}/workers/durable_objects/namespaces?`))).toBe(true);
@@ -448,17 +477,13 @@ describe("cron-keyward-deploy-watch (Guard 2)", () => {
     ["6l another script's settings fail", (w) => (w.failCf = "/scripts/chat/settings"), "watch_blind", "cf_script_settings"],
     ["6m Pages list fails", (w) => (w.failCf = "/pages/projects"), "watch_blind", "cf_pages"],
     ["6n Pages project without deployment_configs", (w) => delete w.pages[0].deployment_configs, "watch_blind", "cf_pages"],
-    // Account subdomain (CTO F3): kept only while CHECK_ACCOUNT_SUBDOMAIN is on.
-    ...(CHECK_ACCOUNT_SUBDOMAIN
-      ? ([
-          ["11 account subdomain re-registered", (w) => (w.accountSubdomain.subdomain = "soleur-keyward-2"), "deploy_mismatch", "account_subdomain"],
-          ["11b account subdomain differs in case", (w) => (w.accountSubdomain.subdomain = "Soleur-Keyward"), "deploy_mismatch", "account_subdomain"],
-          ["11c account subdomain read fails", (w) => (w.failPathEnd = `/accounts/${ACCOUNT}/workers/subdomain`), "watch_blind", "cf_account_subdomain"],
-          ["11d account subdomain field missing", (w) => delete w.accountSubdomain.subdomain, "watch_blind", "cf_account_subdomain"],
-          ["11e account subdomain not a string", (w) => (w.accountSubdomain.subdomain = 7), "watch_blind", "cf_account_subdomain"],
-          ["11f account subdomain read refused (403, not retried)", (w) => (w.flaky = [{ match: `/accounts/${ACCOUNT}/workers/subdomain`, responses: [403] }]), "watch_blind", "cf_account_subdomain"],
-        ] as Array<[string, (w: World) => void, string, string]>)
-      : []),
+    // Account subdomain (CTO F3; the rehearsal measured 200 on this read, so it is always checked).
+    ["11 account subdomain re-registered", (w) => (w.accountSubdomain.subdomain = "soleur-keyward-2"), "deploy_mismatch", "account_subdomain"],
+    ["11b account subdomain differs in case", (w) => (w.accountSubdomain.subdomain = "Soleur-Keyward"), "deploy_mismatch", "account_subdomain"],
+    ["11c account subdomain read fails", (w) => (w.failPathEnd = `/accounts/${ACCOUNT}/workers/subdomain`), "watch_blind", "cf_account_subdomain"],
+    ["11d account subdomain field missing", (w) => delete w.accountSubdomain.subdomain, "watch_blind", "cf_account_subdomain"],
+    ["11e account subdomain not a string", (w) => (w.accountSubdomain.subdomain = 7), "watch_blind", "cf_account_subdomain"],
+    ["11f account subdomain read refused (403, not retried)", (w) => (w.flaky = [{ match: `/accounts/${ACCOUNT}/workers/subdomain`, responses: [403] }]), "watch_blind", "cf_account_subdomain"],
   ];
 
   it.each(rows)("row %s -> RED", async (_name, mutate, event, cause) => {
@@ -554,12 +579,64 @@ describe("cron-keyward-deploy-watch (Guard 2)", () => {
     for (const d of domains) expect(detail).toContain(d);
   });
 
-  it.skipIf(CHECK_ACCOUNT_SUBDOMAIN)("with CHECK_ACCOUNT_SUBDOMAIN off the account subdomain is never read", async () => {
-    const w = greenWorld();
-    w.accountSubdomain = {};
-    installWorld(w);
-    expect(await run()).toMatchObject({ ok: true });
-    expect(fetched).not.toContain(`/client/v4/accounts/${ACCOUNT}/workers/subdomain`);
+  describe("keyward_watch_verdict: one structured line on every run", () => {
+    const verdictLines = () => logger.info.mock.calls.filter((c) => c[1] === "keyward_watch_verdict").map((c) => c[0] as Obj);
+    const MAIN_SHA = "a".repeat(10);
+    const MANUAL = { name: "cron/keyward-deploy-watch.manual-trigger", data: {} };
+
+    beforeEach(() => logger.info.mockClear());
+
+    it("green", async () => {
+      installWorld(greenWorld());
+      await run(MANUAL);
+      expect(verdictLines()).toEqual([
+        { fn: "cron-keyward-deploy-watch", verdict: "green", trigger: MANUAL.name, main_sha: MAIN_SHA, events: [] },
+      ]);
+    });
+
+    it("green with deploy_seen (a fresh deploy that matches main)", async () => {
+      const w = greenWorld();
+      w.deployments.unshift({ id: "d3", created_on: hoursAgo(0.5), source: "terraform", versions: [{ version_id: "v3", percentage: 100 }] });
+      installWorld(w);
+      await run({ name: "inngest/scheduled.timer", ts: Date.now() });
+      expect(verdictLines()).toEqual([
+        expect.objectContaining({ verdict: "green", trigger: "inngest/scheduled.timer", main_sha: MAIN_SHA, events: ["deploy_seen:recent_deploy"] }),
+      ]);
+    });
+
+    it("drift", async () => {
+      const w = greenWorld();
+      w.deployed["index.js"] = "export default { evil: 1 }\n";
+      installWorld(w);
+      await run(MANUAL);
+      expect(verdictLines()).toEqual([expect.objectContaining({ verdict: "drift", main_sha: MAIN_SHA, events: ["deploy_mismatch:module_hash"] })]);
+    });
+
+    it("blind (main unreadable: no main_sha)", async () => {
+      const w = greenWorld();
+      w.failGithub = true;
+      installWorld(w);
+      await run(MANUAL);
+      expect(verdictLines()).toEqual([expect.objectContaining({ verdict: "blind", trigger: MANUAL.name, main_sha: null, events: ["watch_blind:github"] })]);
+    });
+
+    it("blind (no token, no event)", async () => {
+      delete process.env.KEYWARD_WATCH_CF_TOKEN;
+      installWorld(greenWorld());
+      await run();
+      expect(verdictLines()).toEqual([expect.objectContaining({ verdict: "blind", trigger: "unknown", main_sha: null, events: ["watch_blind:config"] })]);
+    });
+
+    it("a mismatch outranks a blind read (drift)", async () => {
+      const w = greenWorld();
+      w.domains = ["keyward.soleur.ai"];
+      w.failCf = "/pages/projects";
+      installWorld(w);
+      await run(MANUAL);
+      expect(verdictLines()).toEqual([
+        expect.objectContaining({ verdict: "drift", events: expect.arrayContaining(["deploy_mismatch:domains", "watch_blind:cf_pages"]) }),
+      ]);
+    });
   });
 
   it("a plain_text or secret binding whose value is 'keyward' is not a foreign binding", async () => {

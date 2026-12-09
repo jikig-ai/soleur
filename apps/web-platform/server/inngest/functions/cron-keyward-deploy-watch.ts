@@ -23,9 +23,9 @@
  *     off: ORIGIN (apps/keyward/worker/src/config.js) is the dedicated
  *     account's workers.dev hostname, and every signature binds it;
  *   - the script has no custom domain at all;
- *   - the account's workers.dev subdomain is still the committed one (while
- *     CHECK_ACCOUNT_SUBDOMAIN is on), so a re-registration elsewhere of the
- *     name ORIGIN uses, which Better Stack would see as a green /health, pages;
+ *   - the account's workers.dev subdomain is still the committed one, so a
+ *     re-registration elsewhere of the name ORIGIN uses, which Better Stack
+ *     would see as a green /health, pages;
  *   - invocation logs are off (request bodies are never logged).
  * No zone is read: keyward is reached on workers.dev only, a zone route on
  * another host cannot pass the ORIGIN signatures bind, and adding a zone to
@@ -44,11 +44,17 @@
  * (sentry_cron_monitor.cron_keyward_deploy_watch), so a watcher that stops
  * running is visible too. There is no cross-run state.
  *
+ * Every run also logs one `keyward_watch_verdict` line (pino, so Better Stack)
+ * with verdict=green|drift|blind, trigger=<event name>, main_sha and
+ * events=[event:cause, ...]. It is the positive signal a manual trigger is
+ * verified by: green means no deploy_mismatch and no watch_blind (deploy_seen
+ * alone is still green).
+ *
  * Credentials: KEYWARD_WATCH_CF_TOKEN only (account Workers Scripts Read and
  * Pages Read on the dedicated keyward account, no zone grant; minted by
  * apps/keyward/infra/tokens.tf) and a contents:read GitHub App installation
  * token. Neither can change keyward. The account id is not configuration:
- * KEYWARD_WATCH_CF_ACCOUNT_ID and KEYWARD_WATCH_CF_ZONE_ID are not read.
+ * no account or zone id is read from the environment.
  */
 import { inngest } from "@/server/inngest/client";
 import { keywardModuleHash, type KeywardModule } from "@/server/inngest/_keyward-module-hash";
@@ -73,16 +79,6 @@ export const KEYWARD_EXPECTED = {
 const ACCOUNT = KEYWARD_EXPECTED.account;
 const SCRIPT = KEYWARD_EXPECTED.script;
 const DO_CLASS = KEYWARD_EXPECTED.binding.class_name;
-
-/**
- * Compare the account's workers.dev subdomain with KEYWARD_EXPECTED.workersSubdomain
- * (GET /accounts/{id}/workers/subdomain; cause=account_subdomain, unreadable is
- * watch_blind cause=cf_account_subdomain). Conditional on plan F3: if the
- * Workers-Scripts-Read-only watch token gets 403 on that read in the Phase 3.5
- * rehearsal, this is set to false (the read is dropped; nothing is added to the
- * watch token). The tests follow the flag, so flipping it needs no test edit.
- */
-export const CHECK_ACCOUNT_SUBDOMAIN: boolean = true;
 
 const SRC_DIR = "apps/keyward/worker/src";
 const CF_API = "https://api.cloudflare.com/client/v4";
@@ -402,7 +398,13 @@ async function readAccount(token: string): Promise<Failure[]> {
   return out;
 }
 
-/** The account's workers.dev subdomain must still be the one ORIGIN names (CHECK_ACCOUNT_SUBDOMAIN). */
+/**
+ * The account's workers.dev subdomain must still be the one ORIGIN names
+ * (GET /accounts/{id}/workers/subdomain; cause=account_subdomain, an unreadable
+ * answer is watch_blind cause=cf_account_subdomain). Plan F3: the Phase 0
+ * rehearsal measured 200 on this read with the Workers-Scripts-Read-only token,
+ * so the check is unconditional.
+ */
 async function readAccountSubdomain(token: string): Promise<Failure[]> {
   try {
     const r = await cfObject(`/accounts/${ACCOUNT}/workers/subdomain`, token, "cf_account_subdomain");
@@ -412,7 +414,7 @@ async function readAccountSubdomain(token: string): Promise<Failure[]> {
     }
     return [];
   } catch (e) {
-    return [e instanceof Blind ? { event: "watch_blind", cause: e.cause, detail: e.message } : { event: "watch_blind", cause: "cf_account_subdomain", detail: short(e) }];
+    return [e instanceof Blind ? { event: "watch_blind", cause: e.cause, detail: e.message } : { event: "watch_blind", cause: "cf", detail: short(e) }];
   }
 }
 
@@ -456,9 +458,9 @@ export function compare(expected: Side<Expected>, deployed: Side<Deployed>): Fai
   return out;
 }
 
-async function watch({ event, step }: Pick<HandlerArgs, "event" | "step">): Promise<Failure[]> {
+async function watch({ event, step }: Pick<HandlerArgs, "event" | "step">): Promise<{ failures: Failure[]; mainSha?: string }> {
   const cfToken = process.env.KEYWARD_WATCH_CF_TOKEN ?? "";
-  if (!cfToken) return [{ event: "watch_blind", cause: "config", detail: "KEYWARD_WATCH_CF_TOKEN missing" }];
+  if (!cfToken) return { failures: [{ event: "watch_blind", cause: "config", detail: "KEYWARD_WATCH_CF_TOKEN missing" }] };
   // A mint that throws is a blind read like any other, tagged component=keyward so it pages.
   const gh = await step.run("mint-installation-token", async (): Promise<Side<{ token: string }>> => {
     try {
@@ -470,12 +472,24 @@ async function watch({ event, step }: Pick<HandlerArgs, "event" | "step">): Prom
   const expected: Side<Expected> = gh.ok ? await step.run("read-main", async () => readExpected(gh.token)) : gh;
   const deployed = await step.run("read-deployed", async () => readDeployed(cfToken, deploySince(event, Date.now())));
   const accountFindings = await step.run("read-account", async () => readAccount(cfToken));
-  const subdomainFindings = CHECK_ACCOUNT_SUBDOMAIN ? await step.run("read-account-subdomain", async () => readAccountSubdomain(cfToken)) : [];
-  return [...compare(expected, deployed), ...accountFindings, ...subdomainFindings];
+  const subdomainFindings = await step.run("read-account-subdomain", async () => readAccountSubdomain(cfToken));
+  return {
+    failures: [...compare(expected, deployed), ...accountFindings, ...subdomainFindings],
+    mainSha: expected.ok ? expected.sha.slice(0, 10) : undefined,
+  };
+}
+
+export type Verdict = "green" | "drift" | "blind";
+
+/** drift when anything mismatched (a seen mismatch outranks a blind read), else blind, else green; deploy_seen alone is green. */
+export function verdictOf(failures: readonly Failure[]): Verdict {
+  if (failures.some((f) => f.event === "deploy_mismatch")) return "drift";
+  if (failures.some((f) => f.event === "watch_blind")) return "blind";
+  return "green";
 }
 
 export async function cronKeywardDeployWatchHandler({ event, step, logger }: HandlerArgs): Promise<{ ok: boolean; failures: Failure[] }> {
-  const failures = await watch({ event, step });
+  const { failures, mainSha } = await watch({ event, step });
 
   // Inside a step so a replay does not raise twice.
   await step.run("report", async () => {
@@ -488,7 +502,17 @@ export async function cronKeywardDeployWatchHandler({ event, step, logger }: Han
         extra: { detail: f.detail ?? "" },
       });
     }
-    if (failures.length === 0) logger.info({ fn: FUNCTION_NAME }, "keyward deploy matches main");
+    // Always one line, green included: the agent-readable verdict for a manual trigger (no SSH, no Inngest UI).
+    logger.info(
+      {
+        fn: FUNCTION_NAME,
+        verdict: verdictOf(failures),
+        trigger: event?.name ?? "unknown",
+        main_sha: mainSha ?? null,
+        events: failures.map((f) => `${f.event}:${f.cause}`),
+      },
+      "keyward_watch_verdict",
+    );
   });
 
   // Liveness: the check-in is ok when the watcher could see everything. A blind read
