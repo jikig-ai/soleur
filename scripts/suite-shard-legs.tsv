@@ -774,6 +774,7 @@ tests/scripts/inngest-host-replace-gate	1
 tests/scripts/inngest-host-shape-gate	3
 tests/scripts/inngest-provision-plan-shape	8
 tests/scripts/kb-drift-walker	4
+tests/scripts/keyward-mint-browser	12
 tests/scripts/lint-ratchet	9
 tests/scripts/lint-rule-bodies	8
 tests/scripts/lint-rule-ids	4
