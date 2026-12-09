@@ -30,7 +30,7 @@ WHERE u.deleted_at IS NULL
 ORDER BY u.created_at ASC, 1 ASC;
 ```
 
-- **Population summary:** **23** non-deleted accounts in `auth.users` (identical population to `2026-12-02`; zero new accounts created since `2026-11`; zero accounts with `cohort_key = 'alpha'`):
+- **Population summary:** **23** non-deleted accounts in `auth.users` (identical 23-account population to `2026-12-02`; zero new accounts created since `2026-11`):
   - **3** `owner` accounts (`ed86d6d6`, `0b53517b`, `133b3805`)
   - **16** `owner's alias` accounts (`511fee92` plus the 15 owner-confirmed test accounts below)
   - **4** `team member` accounts (`aaedd895`, `27bb07d9`, `7bfce131`, `45323ff5`)

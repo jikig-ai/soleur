@@ -83,17 +83,31 @@ timeout 60 bash "$QUERY_SH" --since 24h --grep 'workspace_tree_orphan_sweep host
 (( query_rc == 0 )) || cannot "betterstack query failed (rc=${query_rc})"
 
 # Parse JSONL rows, strictly filtering to real web-platform Docker stdout rows (spoof-resistant).
-# Note: Vector may concatenate multiple stdout lines into one journald message, so split on
-# `workspace_tree_orphan_sweep ` boundaries and evaluate each token-clean sweep line in order.
+# Note: Vector may concatenate multiple stdout lines into one journald message (with or without newline),
+# so split lines starting with `workspace_tree_orphan_sweep ` on `\n` and directly after `hash_prefixes=...`,
+# and parse strictly whitespace-delimited tokens up to `hash_prefixes=` (first-key-wins).
 verdict_json=""
 jq_rc=0
 verdict_json="$(jq -sR '
   def parse_sweep_lines(msg):
     [
-      (msg | gsub("\r"; "\n") | gsub("workspace_tree_orphan_sweep "; "\nworkspace_tree_orphan_sweep ") | split("\n")[])
+      (msg | gsub("\r"; "\n") | split("\n")[])
       | select(startswith("workspace_tree_orphan_sweep "))
-      | [ match("([a-z_]+)=([^[:space:]]*)"; "g") | { key: .captures[0].string, value: .captures[1].string } ]
-      | from_entries
+      | gsub("(?<hp>hash_prefixes=(?:[0-9a-f,]*|pepper_unset))(?=workspace_tree_orphan_sweep )"; "\(.hp)\n")
+      | split("\n")[]
+      | select(startswith("workspace_tree_orphan_sweep "))
+      | (.[28:] | split(" ")) as $toks
+      | reduce $toks[] as $tok ({ obj: {}, done: false };
+          if .done then .
+          elif ($tok | test("^[a-z_]+=[^[:space:]]*$")) then
+            ($tok | capture("^(?<key>[a-z_]+)=(?<value>.*)$")) as $kv
+            | .obj = (if (.obj | has($kv.key)) then .obj else (.obj + { ($kv.key): $kv.value }) end)
+            | if $kv.key == "hash_prefixes" then .done = true else . end
+          else
+            .done = true
+          end
+        )
+      | .obj
     ];
 
   (split("\n") | map(select(length > 0))) as $lines
@@ -112,7 +126,7 @@ verdict_json="$(jq -sR '
               .rows += [
                 parse_sweep_lines($r.message)[]
                 | select((.host == "web-1" or .host == "web-2") and (.root == "workspaces" or .root == "worktree"))
-                | . + { dt: ($r.timestamp // $obj.dt // "") }
+                | . + { dt: (($obj.dt // $r.timestamp // "") | tostring) }
               ]
             else . end
         end
@@ -126,11 +140,12 @@ verdict_json="$(jq -sR '
         .[$item.host + ":" + $item.root] = $item
       )) as $latest
       | ($latest | to_entries | map(.value)) as $vals
+      | ($vals | map(select(.mode != "reap" and .mode != "report_only"))) as $unknown_mode
       | ($vals | map(select(.mode == "reap"))) as $reap_vals
       | ($vals | map(select(.mode == "report_only"))) as $ro_vals
       | ($reap_vals | map(select(
-          ((.errors // "1") | tonumber? // 1) > 0
-          or ((.reap_failed // "1") | tonumber? // 1) > 0
+          ((.errors // "1") | tonumber? // 1) != 0
+          or ((.reap_failed // "1") | tonumber? // 1) != 0
           or (.root_proof // "") != "ok"
           or (.paused // "1") != "0"
         ))) as $reap_bad
@@ -141,15 +156,22 @@ verdict_json="$(jq -sR '
           and (.paused // "1") == "0"
           and ((.owner_gone // "1") | tonumber? // 1) == 0
         ))) as $reap_clean
-      | {
-          status: "ok",
-          pairs_seen: ($vals | length),
-          reap_pairs: ($reap_vals | length),
-          report_only_pairs: ($ro_vals | length),
-          reap_bad: ($reap_bad | map("\(.host):\(.root)(errors=\(.errors // "?"),reap_failed=\(.reap_failed // "?"),root_proof=\(.root_proof // "?"),paused=\(.paused // "?"),reason=\(.reason // "none"))")),
-          reap_clean_keys: ($reap_clean | map("\(.host):\(.root)") | sort),
-          all_keys: ($latest | keys | sort)
-        }
+      | if ($unknown_mode | length) > 0 then
+          {
+            status: "unknown_mode",
+            unknown_mode: ($unknown_mode | map("\(.host):\(.root)(mode=\(.mode // "missing"))"))
+          }
+        else
+          {
+            status: "ok",
+            pairs_seen: ($vals | length),
+            reap_pairs: ($reap_vals | length),
+            report_only_pairs: ($ro_vals | length),
+            reap_bad: ($reap_bad | map("\(.host):\(.root)(errors=\(.errors // "?"),reap_failed=\(.reap_failed // "?"),root_proof=\(.root_proof // "?"),paused=\(.paused // "?"),reason=\(.reason // "none"))")),
+            reap_clean_keys: ($reap_clean | map("\(.host):\(.root)") | sort),
+            all_keys: ($latest | keys | sort)
+          }
+        end
     end
 ' "$raw_out" 2>/dev/null)" || jq_rc=$?
 (( jq_rc == 0 )) || cannot "failed to parse Better Stack JSONL output (jq rc=${jq_rc})"
@@ -161,6 +183,10 @@ case "$status" in
     ;;
   empty)
     cannot "zero web-platform container workspace_tree_orphan_sweep rows in the last 24h"
+    ;;
+  unknown_mode)
+    unk_summary="$(jq -r '.unknown_mode | join("; ")' <<<"$verdict_json")"
+    cannot "unrecognized or missing mode= on latest sweep row(s): ${unk_summary}"
     ;;
   ok) ;;
   *)

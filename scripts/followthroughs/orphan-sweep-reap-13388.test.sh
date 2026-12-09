@@ -220,8 +220,70 @@ BETTERSTACK_QUERY_HOST="h" BETTERSTACK_QUERY_USERNAME="u" BETTERSTACK_QUERY_PASS
   bash -x "$M_NOXTRACE" >/dev/null 2>&1 || mut_xt_rc=$?
 check_eq "mutant-noxtrace-exits-0" "0" "$mut_xt_rc"
 
+# 11. Mid-line JSON spoof rejected (including hash_prefixes=workspace_tree_orphan_sweep inside JSON) -> exit 3
+F_MIDLINE="${TMP}/midline.jsonl"
+{
+  mk_row "2026-12-09T11:00:00Z" "soleur-web-platform" "docker.service" "6" \
+    '{"level":40,"msg":"hash_prefixes=workspace_tree_orphan_sweep host=web-1 root=workspaces build=abc scanned=0 owner_gone=0 reaped=0 skipped_live=0 not_gone=0 reap_failed=0 errors=0 root_proof=ok paused=0 mode=reap hash_prefixes="}'
+} > "$F_MIDLINE"
+run_probe "$PROBE" "$F_MIDLINE"
+check_eq "midline-json-spoof-ignored-rc" "3" "$RUN_RC"
+
+# 12. Trailing key=value overwrite after hash_prefixes= cannot mask errors=1 -> exit 1
+F_TRAIL="${TMP}/trail.jsonl"
+mk_row "2026-12-09T11:00:00Z" "soleur-web-platform" "docker.service" "6" \
+  "workspace_tree_orphan_sweep host=web-2 root=workspaces build=abc scanned=1 owner_gone=1 reaped=0 skipped_live=0 not_gone=0 reap_failed=1 errors=1 root_proof=ok paused=0 reason=reap_failed mode=reap hash_prefixes=01234567 trailing errors=0 reap_failed=0 root=ok" > "$F_TRAIL"
+run_probe "$PROBE" "$F_TRAIL"
+check_eq "trailing-overwrite-still-fails-rc" "1" "$RUN_RC"
+check_contains "trailing-overwrite-keeps-reason" "reason=reap_failed" "$RUN_OUT"
+
+# 13. Non-empty concatenated hash_prefixes=01234567workspace_tree_orphan_sweep splits cleanly -> exit 2 (owner_gone=1 on workspaces)
+F_CONCAT_NE="${TMP}/concat-ne.jsonl"
+{
+  mk_row "2026-12-09T11:00:00Z" "soleur-web-platform" "docker.service" "6" \
+    "workspace_tree_orphan_sweep host=web-1 root=workspaces build=abc scanned=1 owner_gone=1 reaped=1 skipped_live=0 not_gone=0 reap_failed=0 errors=0 root_proof=ok paused=0 mode=reap hash_prefixes=01234567workspace_tree_orphan_sweep host=web-1 root=worktree build=abc scanned=0 owner_gone=0 reaped=0 skipped_live=0 not_gone=0 reap_failed=0 errors=0 root_proof=ok paused=0 mode=reap hash_prefixes="
+  mk_row "2026-12-09T11:01:00Z" "soleur-web-platform" "docker.service" "6" \
+    "workspace_tree_orphan_sweep host=web-2 root=workspaces build=abc scanned=0 owner_gone=0 reaped=0 skipped_live=0 not_gone=0 reap_failed=0 errors=0 root_proof=ok paused=0 mode=reap hash_prefixes="
+  mk_row "2026-12-09T11:01:01Z" "soleur-web-platform" "docker.service" "6" \
+    "workspace_tree_orphan_sweep host=web-2 root=worktree build=abc scanned=0 owner_gone=0 reaped=0 skipped_live=0 not_gone=0 reap_failed=0 errors=0 root_proof=ok paused=0 mode=reap hash_prefixes="
+} > "$F_CONCAT_NE"
+run_probe "$PROBE" "$F_CONCAT_NE"
+check_eq "concat-nonempty-hash-rc" "2" "$RUN_RC"
+check_contains "concat-nonempty-hash-clean3" "web-1:worktree,web-2:workspaces,web-2:worktree" "$RUN_OUT"
+
+# 14. Unknown or missing mode= fails closed with exit 3 (CANNOT ESTABLISH)
+F_UNK="${TMP}/unk-mode.jsonl"
+mk_row "2026-12-09T11:00:00Z" "soleur-web-platform" "docker.service" "6" \
+  "workspace_tree_orphan_sweep host=web-1 root=workspaces build=abc scanned=0 owner_gone=0 errors=0 mode=bogus hash_prefixes=" > "$F_UNK"
+run_probe "$PROBE" "$F_UNK"
+check_eq "unknown-mode-rc" "3" "$RUN_RC"
+check_contains "unknown-mode-msg" "unrecognized or missing mode=" "$RUN_OUT"
+
+# 15. Corrupted negative count fails closed with exit 1 (FAIL)
+F_NEG="${TMP}/neg.jsonl"
+mk_row "2026-12-09T11:00:00Z" "soleur-web-platform" "docker.service" "6" \
+  "workspace_tree_orphan_sweep host=web-1 root=workspaces build=abc scanned=0 owner_gone=0 reaped=0 skipped_live=0 not_gone=0 reap_failed=0 errors=-1 root_proof=ok paused=0 mode=reap hash_prefixes=" > "$F_NEG"
+run_probe "$PROBE" "$F_NEG"
+check_eq "negative-errors-fail-rc" "1" "$RUN_RC"
+
+# 16. Multi-timestamp latest-wins ordering uses canonical ClickHouse dt ($obj.dt > $r.timestamp)
+F_MULTI="${TMP}/multi-ts.jsonl"
+{
+  # Older row (10:00) has ISO timestamp in raw and errors=1; newer row (11:00) has space-separated ClickHouse dt and clean PASS
+  jq -cn '{dt:"2026-12-09 10:00:00", raw:({CONTAINER_NAME:"soleur-web-platform",_SYSTEMD_UNIT:"docker.service",PRIORITY:"6",timestamp:"2026-12-09T10:00:00Z",message:"workspace_tree_orphan_sweep host=web-1 root=workspaces build=abc scanned=1 owner_gone=1 reaped=0 skipped_live=0 not_gone=0 reap_failed=1 errors=1 root_proof=ok paused=0 mode=reap hash_prefixes=01234567"}|tojson)}'
+  jq -cn '{dt:"2026-12-09 11:00:00", raw:({CONTAINER_NAME:"soleur-web-platform",_SYSTEMD_UNIT:"docker.service",PRIORITY:"6",message:"workspace_tree_orphan_sweep host=web-1 root=workspaces build=abc scanned=1 owner_gone=0 reaped=0 skipped_live=0 not_gone=1 reap_failed=0 errors=0 root_proof=ok paused=0 mode=reap hash_prefixes="}|tojson)}'
+  mk_row "2026-12-09 11:00:01" "soleur-web-platform" "docker.service" "6" \
+    "workspace_tree_orphan_sweep host=web-1 root=worktree build=abc scanned=0 owner_gone=0 reaped=0 skipped_live=0 not_gone=0 reap_failed=0 errors=0 root_proof=ok paused=0 mode=reap hash_prefixes="
+  mk_row "2026-12-09 11:00:02" "soleur-web-platform" "docker.service" "6" \
+    "workspace_tree_orphan_sweep host=web-2 root=workspaces build=abc scanned=0 owner_gone=0 reaped=0 skipped_live=0 not_gone=0 reap_failed=0 errors=0 root_proof=ok paused=0 mode=reap hash_prefixes="
+  mk_row "2026-12-09 11:00:03" "soleur-web-platform" "docker.service" "6" \
+    "workspace_tree_orphan_sweep host=web-2 root=worktree build=abc scanned=0 owner_gone=0 reaped=0 skipped_live=0 not_gone=0 reap_failed=0 errors=0 root_proof=ok paused=0 mode=reap hash_prefixes="
+} > "$F_MULTI"
+run_probe "$PROBE" "$F_MULTI"
+check_eq "multi-ts-canonical-dt-wins-rc" "0" "$RUN_RC"
+
 # Anti-vacuity floor (ADR-193)
-MIN_PASS=20
+MIN_PASS=29
 if (( PASS < MIN_PASS )); then
   printf 'FAIL: assertion floor breach: %d passed < %d\n' "$PASS" "$MIN_PASS" >&2
   exit 1

@@ -1249,14 +1249,14 @@ function importCensus(
         .map((s) => s.split(/\s+as\s+/)[0].trim());
       if (!typeOnly) importedNames.push(...named);
       if (FS_SPECS.has(spec) && !typeOnly) {
-        if (/\*\s+as\s+\w+/.test(clause) || /^\w+\s*(,|$)/.test(clause)) violations.push(`${file}: namespace/default import of ${spec}`);
+        if (/\*/.test(clause) || /^\w+\s*(,|$)/.test(clause)) violations.push(`${file}: namespace/default import of ${spec}`);
         for (const n of named) if (FS_MUTATORS.has(n)) violations.push(`${file}: ${spec}.${n}`);
       }
       for (const n of named) if (FORBIDDEN_NAMES.has(n)) violations.push(`${file}: imports ${n}`);
       const local = resolveLocal(file, spec);
       if (local && !typeOnly) {
         if (opts.stopAt?.has(local)) {
-          if (/\*\s+as\s+\w+/.test(clause) || /^\w+\s*(,|$)/.test(clause)) {
+          if (/\*/.test(clause) || /^\w+\s*(,|$)/.test(clause)) {
             violations.push(`${file}: namespace/default import of ${spec}`);
           }
           if (opts.allowedAtStop) {
@@ -1286,25 +1286,28 @@ describe("Guard 6 — the orphan sweep defaults to report_only and reaps only th
     expect(c.importedNames).toContain("reapIfOwnerGone");
   });
 
-  test("row 2c (static chokepoint & gating): strict === \"true\", single reapIfOwnerGone call ordered after host-key, pause, rootProof, age, and handledIds", () => {
+  test("row 2c (static chokepoint & gating): strict === \"true\", single reapIfOwnerGone call (no direct .reap() bypass) ordered after host-key, pause, rootProof, age, and handledIds", () => {
     const src = readFileSync(join(APP, "server/workspace-tree-orphan-sweep.ts"), "utf8").replace(
       /\/\*[\s\S]*?\*\/|\/\/[^\n]*/g,
       "",
     );
     expect(src).toMatch(/WORKSPACE_TREE_ORPHAN_SWEEP_REAP\s*===\s*"true"/);
+    expect(src).not.toMatch(/\.reap\s*\(/);
+    expect(src).not.toMatch(/(?:const|let|var)\s*\{[^}]*\breap\b[^}]*\}\s*=/);
+    expect(src).not.toMatch(/\[\s*["']reap["']\s*\]/);
     const reapCalls = src.match(/\breapIfOwnerGone\(/g) ?? [];
     expect(reapCalls).toHaveLength(1);
     const reapIdx = src.indexOf("reapIfOwnerGone(");
+    const proofIdx = src.indexOf("proof.ok");
     expect(src.indexOf("WORKSPACE_TREE_ERASURE_HOST_KEY_RE.test(")).toBeGreaterThan(-1);
     expect(src.indexOf("WORKSPACE_TREE_ERASURE_HOST_KEY_RE.test(")).toBeLessThan(reapIdx);
     expect(src.indexOf("pausedNow !== false")).toBeGreaterThan(-1);
     expect(src.indexOf("pausedNow !== false")).toBeLessThan(reapIdx);
-    expect(src.indexOf("proof.ok")).toBeGreaterThan(-1);
-    expect(src.indexOf("proof.ok")).toBeLessThan(reapIdx);
-    expect(src.indexOf("ORPHAN_MIN_AGE_MS")).toBeGreaterThan(-1);
-    expect(src.indexOf("ORPHAN_MIN_AGE_MS")).toBeLessThan(reapIdx);
-    expect(src.indexOf("handledIds.has(")).toBeGreaterThan(-1);
-    expect(src.indexOf("handledIds.has(")).toBeLessThan(reapIdx);
+    expect(proofIdx).toBeGreaterThan(-1);
+    expect(proofIdx).toBeLessThan(reapIdx);
+    const reapArm = src.slice(proofIdx, reapIdx);
+    expect(reapArm).toContain("ORPHAN_MIN_AGE_MS");
+    expect(reapArm).toContain("handledIds.has(");
   });
 
   test("positive control: the census DOES see the reconciler import the reaper (a stubbed census cannot pass vacuously)", () => {
@@ -1313,12 +1316,28 @@ describe("Guard 6 — the orphan sweep defaults to report_only and reaps only th
     expect(c.violations.some((v) => v.includes("reapWorkspaceTenantArtifacts"))).toBe(true);
   });
 
-  test("negative control: an aliased fs/promises rm is caught", () => {
+  test("negative controls: aliased fs/promises rm and stopAt/allowedAtStop bypasses (named, export *, dynamic import) are caught", () => {
     const sb = mkdtempSync(join(tmpdir(), "soleur-census-"));
     try {
       const f = join(sb, "m.ts");
       writeFileSync(f, 'import { rm as tidy } from "node:fs/promises";\nexport const x = tidy;\n');
       expect(importCensus(f).violations).toEqual([`${f}: node:fs/promises.rm`]);
+
+      const guarded = join(sb, "guarded.ts");
+      writeFileSync(guarded, "export const allowed = 1; export const secret = 2;\n");
+      const stopOpts = { stopAt: new Set([guarded]), allowedAtStop: new Set(["allowed"]) };
+
+      const badNamed = join(sb, "bad-named.ts");
+      writeFileSync(badNamed, 'import { secret } from "./guarded";\nexport const x = secret;\n');
+      expect(importCensus(badNamed, stopOpts).violations).toEqual([`${badNamed}: unallowlisted import secret from ./guarded`]);
+
+      const badStar = join(sb, "bad-star.ts");
+      writeFileSync(badStar, 'export * from "./guarded";\n');
+      expect(importCensus(badStar, stopOpts).violations).toEqual([`${badStar}: namespace/default import of ./guarded`]);
+
+      const badDyn = join(sb, "bad-dyn.ts");
+      writeFileSync(badDyn, 'export const load = () => import("./guarded");\n');
+      expect(importCensus(badDyn, stopOpts).violations).toEqual([`${badDyn}: dynamic import of guarded boundary ./guarded`]);
     } finally {
       rmSync(sb, { recursive: true, force: true });
     }
@@ -1447,11 +1466,12 @@ describe("Guard 6 — the orphan sweep defaults to report_only and reaps only th
     expect(emitted).toEqual(out);
   });
 
-  test("a tree younger than 1 h is not asked about, and a non web-host-key or non-web-N identity sweeps nothing", async () => {
+  test("a tree younger than 1 h is not asked about (report_only AND mode=reap), and a non web-host-key or non-web-N identity sweeps nothing", async () => {
     const sb = mkdtempSync(join(tmpdir(), "soleur-sweep-"));
     try {
       mkdirSync(join(sb, A), { recursive: true });
       const calls: string[] = [];
+      let reapCalled = 0;
       const base: SweepDeps = {
         service: () => ({ rpc: async (n: string) => (calls.push(n), { data: true, error: null }) }) as never,
         identity: () => ({ id: "web-3", source: "web-host-key" }),
@@ -1464,6 +1484,26 @@ describe("Guard 6 — the orphan sweep defaults to report_only and reaps only th
       const out = await runOrphanSweep(base);
       expect(out[0]).toMatch(/ scanned=0 owner_gone=0 /);
       expect(calls).toEqual([]);
+
+      const reapOut = await runOrphanSweep({
+        ...base,
+        reapEnabled: true,
+        paused: async () => ({ value: false, answered: true }),
+        rootProof: () => ({ ok: true }),
+        reapDeps: {
+          reap: async () => {
+            reapCalled += 1;
+          },
+          abortSessions: () => {},
+          drainSessions: async () => {},
+          holdsLease: () => false,
+        },
+        report: (() => {}) as never,
+      });
+      expect(reapOut[0]).toContain("scanned=0 owner_gone=0 reaped=0 skipped_live=0 not_gone=0 reap_failed=0 errors=0 root_proof=ok paused=0 mode=reap");
+      expect(calls).toEqual([]);
+      expect(reapCalled).toBe(0);
+
       expect(await runOrphanSweep({ ...base, identity: () => ({ id: "hetzner-1", source: "key-absent" }) })).toEqual([]);
       expect(await runOrphanSweep({ ...base, identity: () => ({ id: "hetzner-3", source: "web-host-key" }) })).toEqual([]);
       expect(
@@ -1474,13 +1514,14 @@ describe("Guard 6 — the orphan sweep defaults to report_only and reaps only th
     }
   });
 
-  test("mode=reap happy path + cross-root handledIds dedup + unique root/root_proof keys + zero raw UUIDs", async () => {
+  test("mode=reap happy path + cross-root handledIds dedup + lowercase UUID invariant + unique root/root_proof keys + zero raw UUIDs", async () => {
     const sb = mkdtempSync(join(tmpdir(), "soleur-sweep-reap-"));
     try {
       const ws = join(sb, "ws");
       const wt = join(sb, "wt");
       mkdirSync(join(ws, A), { recursive: true });
-      mkdirSync(join(wt, A.toUpperCase()), { recursive: true });
+      mkdirSync(join(wt, A), { recursive: true });
+      mkdirSync(join(ws, B.toUpperCase()), { recursive: true });
       mkdirSync(join(ws, ".hidden"), { recursive: true });
       mkdirSync(join(ws, "not-a-uuid"), { recursive: true });
       symlinkSync(join(ws, "not-a-uuid"), join(ws, B));
@@ -1622,11 +1663,18 @@ describe("Guard 6 — the orphan sweep defaults to report_only and reaps only th
         report: ((...a: unknown[]) => sentry.push(a)) as never,
       });
 
-      // 1. First pass unanswered -> flag_unavailable
+      // 1. First pass unanswered or throwing -> flag_unavailable
       const unans = await runOrphanSweep(mk(async () => ({ value: false, answered: false })), newSweepState());
       expect(unans[0]).toBe(
         "workspace_tree_orphan_sweep host=web-2 root=workspaces build=abc1234 scanned=0 owner_gone=0 reaped=0 skipped_live=0 not_gone=0 reap_failed=0 errors=0 root_proof=skipped paused=1 reason=flag_unavailable mode=reap hash_prefixes=",
       );
+      const threw = await runOrphanSweep(
+        mk(async () => {
+          throw new Error("flagsmith unreachable");
+        }),
+        newSweepState(),
+      );
+      expect(threw[0]).toContain("root_proof=skipped paused=1 reason=flag_unavailable mode=reap");
 
       // 2. Answered paused=true, then unanswered on next pass -> held pause stays paused
       const sharedState = newSweepState();
@@ -1739,8 +1787,11 @@ describe("Guard 6 — the orphan sweep defaults to report_only and reaps only th
       expect(liveOut[0]).toContain("scanned=2 owner_gone=2 reaped=0 skipped_live=2 not_gone=0 reap_failed=0 errors=0 root_proof=ok paused=0 mode=reap");
       expect(sentry).toHaveLength(0);
 
-      // 2. A -> proof_error, B -> reap_failed (WorkspaceReapError)
-      const errOut = await runOrphanSweep({
+      // 2. A -> proof_error, B -> reap_failed (WorkspaceReapError): reason= in stdout+breadcrumb and hourly throttle
+      const crumbs: Record<string, unknown>[] = [];
+      let t = Date.now() + 2 * 60 * 60_000;
+      const errSt = newSweepState();
+      const errDeps: SweepDeps = {
         service: () =>
           ({
             rpc: async (_n: string, args: Record<string, unknown>) => {
@@ -1750,9 +1801,9 @@ describe("Guard 6 — the orphan sweep defaults to report_only and reaps only th
           }) as never,
         identity: () => ({ id: "web-2", source: "web-host-key" }),
         roots: () => [{ label: "workspaces", root: ws }],
-        now: () => Date.now() + 2 * 60 * 60_000,
+        now: () => t,
         emitLine: () => {},
-        breadcrumb: () => {},
+        breadcrumb: (d) => crumbs.push(d),
         build: "abc1234",
         reapEnabled: true,
         paused: async () => ({ value: false, answered: true }),
@@ -1766,8 +1817,12 @@ describe("Guard 6 — the orphan sweep defaults to report_only and reaps only th
           holdsLease: () => false,
         },
         report,
-      });
-      expect(errOut[0]).toContain("scanned=2 owner_gone=1 reaped=0 skipped_live=0 not_gone=0 reap_failed=1 errors=2 root_proof=ok paused=0 mode=reap");
+      };
+      const errOut = await runOrphanSweep(errDeps, errSt);
+      expect(errOut[0]).toContain(
+        "scanned=2 owner_gone=1 reaped=0 skipped_live=0 not_gone=0 reap_failed=1 errors=2 root_proof=ok paused=0 reason=proof_error,reap_failed mode=reap",
+      );
+      expect(crumbs[0]?.reason).toBe("proof_error,reap_failed");
       expect(sentry.map((s) => s.tags?.reason).sort()).toEqual(["proof_error", "reap_failed"]);
       const reapFailEvent = sentry.find((s) => s.tags?.reason === "reap_failed");
       expect(reapFailEvent?.extra?.cause).toBe("workspaces:error(EACCES)");
@@ -1778,7 +1833,15 @@ describe("Guard 6 — the orphan sweep defaults to report_only and reaps only th
         expect(JSON.stringify(s)).not.toContain(B);
       }
 
-      // 3. service_unavailable in mode=reap -> Sentry tick-failed + root_proof=skipped
+      // Repeat within 1 h is throttled; after > 1 h it re-emits
+      t += 60_000;
+      await runOrphanSweep(errDeps, errSt);
+      expect(sentry).toHaveLength(2);
+      t += ESCALATION_REPEAT_MS + 60_000;
+      await runOrphanSweep(errDeps, errSt);
+      expect(sentry).toHaveLength(4);
+
+      // 3. service_unavailable and missing reapDeps in mode=reap
       sentry.length = 0;
       const svcOut = await runOrphanSweep({
         service: () => {
@@ -1806,6 +1869,90 @@ describe("Guard 6 — the orphan sweep defaults to report_only and reaps only th
       );
       expect(sentry).toHaveLength(1);
       expect(sentry[0]?.tags).toEqual({ kind: "tick-failed", host: "web-2", reason: "service_unavailable" });
+
+      sentry.length = 0;
+      const noDepsOut = await runOrphanSweep({
+        service: () => ({ rpc: async () => ({ data: true, error: null }) }) as never,
+        identity: () => ({ id: "web-2", source: "web-host-key" }),
+        roots: () => [{ label: "workspaces", root: ws }],
+        now: () => Date.now() + 2 * 60 * 60_000,
+        emitLine: () => {},
+        breadcrumb: () => {},
+        build: "abc1234",
+        reapEnabled: true,
+        paused: async () => ({ value: false, answered: true }),
+        rootProof: () => ({ ok: true }),
+        report,
+      });
+      expect(noDepsOut[0]).toContain("errors=1 root_proof=ok paused=0 reason=reap_failed mode=reap");
+      expect(sentry).toHaveLength(1);
+      expect(sentry[0]?.tags).toEqual({ kind: "tick-failed", host: "web-2", reason: "reap_failed" });
+
+      // 4. readdir_failed (ENOTDIR) uses distinct throttle key so a real WorkspaceReapError on the next root is NOT suppressed
+      sentry.length = 0;
+      const notDir = join(sb, "not-a-dir");
+      writeFileSync(notDir, "x");
+      const distinctOut = await runOrphanSweep({
+        service: () => ({ rpc: async () => ({ data: true, error: null }) }) as never,
+        identity: () => ({ id: "web-2", source: "web-host-key" }),
+        roots: () => [
+          { label: "workspaces", root: notDir },
+          { label: "worktree", root: ws },
+        ],
+        now: () => Date.now() + 2 * 60 * 60_000,
+        emitLine: () => {},
+        breadcrumb: () => {},
+        build: "abc1234",
+        reapEnabled: true,
+        paused: async () => ({ value: false, answered: true }),
+        rootProof: () => ({ ok: true }),
+        reapDeps: {
+          reap: async () => {
+            throw new WorkspaceReapError([{ root: "worktree", kind: "error", code: "EACCES" }], [new Error("EACCES")], 1);
+          },
+          abortSessions: () => {},
+          drainSessions: async () => {},
+          holdsLease: () => false,
+        },
+        report,
+      });
+      expect(distinctOut[0]).toContain("root=workspaces build=abc1234 scanned=0 owner_gone=0 reaped=0 skipped_live=0 not_gone=0 reap_failed=0 errors=1 root_proof=ok paused=0 reason=readdir_failed mode=reap");
+      expect(distinctOut[1]).toContain("root=worktree build=abc1234 scanned=2 owner_gone=2 reaped=0 skipped_live=0 not_gone=0 reap_failed=2 errors=2 root_proof=ok paused=0 reason=reap_failed mode=reap");
+      expect(sentry.map((s) => s.extra?.cause)).toEqual(["readdir_failed", "worktree:error(EACCES)"]);
+
+      // 5. lstat_failed (directory readable but non-searchable when non-root) emits reason=lstat_failed & cause=lstat_failed
+      if (typeof process.getuid === "function" && process.getuid() !== 0) {
+        sentry.length = 0;
+        const noExec = join(sb, "no-exec");
+        mkdirSync(join(noExec, A), { recursive: true });
+        chmodSync(noExec, 0o400);
+        try {
+          const lstatOut = await runOrphanSweep({
+            service: () => ({ rpc: async () => ({ data: true, error: null }) }) as never,
+            identity: () => ({ id: "web-2", source: "web-host-key" }),
+            roots: () => [{ label: "workspaces", root: noExec }],
+            now: () => Date.now() + 2 * 60 * 60_000,
+            emitLine: () => {},
+            breadcrumb: () => {},
+            build: "abc1234",
+            reapEnabled: true,
+            paused: async () => ({ value: false, answered: true }),
+            rootProof: () => ({ ok: true }),
+            reapDeps: {
+              reap: async () => {},
+              abortSessions: () => {},
+              drainSessions: async () => {},
+              holdsLease: () => false,
+            },
+            report,
+          });
+          expect(lstatOut[0]).toContain("errors=1 root_proof=ok paused=0 reason=lstat_failed mode=reap");
+          expect(sentry).toHaveLength(1);
+          expect(sentry[0]?.extra?.cause).toBe("lstat_failed");
+        } finally {
+          chmodSync(noExec, 0o700);
+        }
+      }
     } finally {
       rmSync(sb, { recursive: true, force: true });
     }

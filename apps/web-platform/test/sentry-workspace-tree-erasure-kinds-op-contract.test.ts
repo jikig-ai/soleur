@@ -173,6 +173,8 @@ const reasonWords = (() => {
   for (const m of statusProbe.matchAll(/\$\{reasons:-([a-z0-9_]+)\}/g)) set.add(m[1]);
   for (const m of orphanSweep.matchAll(/\breason=([a-z0-9_]+)\b/g)) set.add(m[1]);
   for (const m of orphanSweep.matchAll(/\b(?:reason|pauseReason)\s*=\s*([^;\n]+)/g)) quoted(m[1]).forEach((w) => set.add(w));
+  for (const m of orphanSweep.matchAll(/reasons\.add\(\s*"([a-z0-9_]+)"\s*\)/g)) set.add(m[1]);
+  for (const m of orphanSweep.matchAll(/emitAbort\([^,]+,\s*[^,]+,\s*[^,]+,\s*"([a-z0-9_]+)"\)/g)) set.add(m[1]);
   return [...set].sort();
 })();
 

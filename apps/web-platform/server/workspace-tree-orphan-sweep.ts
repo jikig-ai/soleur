@@ -48,7 +48,9 @@ export const ORPHAN_MIN_AGE_MS = 60 * 60_000;
 export const ORPHAN_HASH_PREFIX_CAP = 50;
 
 const ORPHAN_SWEEP_FEATURE = "workspace-tree-orphan-sweep";
-const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+// Provisioned workspace/worktree dirs are always lowercase Postgres/crypto UUIDs; matching lowercase only avoids
+// false `reaped=1` counts on case-sensitive Linux ext4 if a stray uppercase UUID directory ever exists.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 export type SweepRootLabel = "workspaces" | "worktree";
 
@@ -220,8 +222,8 @@ export async function runOrphanSweep(deps: SweepDeps, st: SweepState = newSweepS
           const stat = lstatSync(join(root, name));
           if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
           if (deps.now() - stat.mtimeMs < ORPHAN_MIN_AGE_MS) continue;
-        } catch {
-          errors += 1;
+        } catch (err) {
+          if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") errors += 1;
           continue;
         }
         scanned += 1;
@@ -243,18 +245,12 @@ export async function runOrphanSweep(deps: SweepDeps, st: SweepState = newSweepS
   }
 
   // --- mode=reap (#13388): fail closed on pause, service, root proof, and single-chokepoint reapIfOwnerGone ---
-  let pauseRead: PauseRead | undefined;
-  try {
-    pauseRead = deps.paused ? await deps.paused() : undefined;
-  } catch {
-    pauseRead = { value: false, answered: false };
-  }
-  if (pauseRead?.answered) {
-    st.pausedLastKnown = pauseRead.value === true;
-  }
-  const pausedNow = pauseRead?.answered ? pauseRead.value === true : st.pausedLastKnown;
-  if (pausedNow !== false) {
-    const pauseReason = pausedNow === undefined ? "flag_unavailable" : "paused";
+  const emitAbort = (
+    rootProof: "ok" | "unverified" | "skipped",
+    paused: 0 | 1,
+    errors: number,
+    reason: string,
+  ): string[] => {
     for (const { label } of deps.roots()) {
       emit(
         label,
@@ -268,16 +264,31 @@ export async function runOrphanSweep(deps: SweepDeps, st: SweepState = newSweepS
           skipped_live: 0,
           not_gone: 0,
           reap_failed: 0,
-          errors: 0,
-          root_proof: "skipped",
-          paused: 1,
-          reason: pauseReason,
+          errors,
+          root_proof: rootProof,
+          paused,
+          reason,
           hash_prefixes: [],
         }),
-        { scanned: 0, owner_gone: 0, reaped: 0, errors: 0, root_proof: "skipped", paused: 1, reason: pauseReason },
+        { scanned: 0, owner_gone: 0, reaped: 0, errors, root_proof: rootProof, paused, reason },
       );
     }
     return lines;
+  };
+
+  let pauseRead: PauseRead | undefined;
+  try {
+    pauseRead = deps.paused ? await deps.paused() : undefined;
+  } catch {
+    pauseRead = { value: false, answered: false };
+  }
+  if (pauseRead?.answered) {
+    st.pausedLastKnown = pauseRead.value === true;
+  }
+  const pausedNow = pauseRead?.answered ? pauseRead.value === true : st.pausedLastKnown;
+  if (pausedNow !== false) {
+    const pauseReason = pausedNow === undefined ? "flag_unavailable" : "paused";
+    return emitAbort("skipped", 1, 0, pauseReason);
   }
 
   let service: Rpc;
@@ -293,29 +304,7 @@ export async function runOrphanSweep(deps: SweepDeps, st: SweepState = newSweepS
       { host, reason: "service_unavailable" },
       { cause: causeOf(err) },
     );
-    for (const { label } of deps.roots()) {
-      emit(
-        label,
-        formatReapLine({
-          host,
-          root: label,
-          build: deps.build,
-          scanned: 0,
-          owner_gone: 0,
-          reaped: 0,
-          skipped_live: 0,
-          not_gone: 0,
-          reap_failed: 0,
-          errors: 1,
-          root_proof: "skipped",
-          paused: 0,
-          reason: "service_unavailable",
-          hash_prefixes: [],
-        }),
-        { scanned: 0, owner_gone: 0, reaped: 0, errors: 1, root_proof: "skipped", paused: 0, reason: "service_unavailable" },
-      );
-    }
-    return lines;
+    return emitAbort("skipped", 0, 1, "service_unavailable");
   }
 
   let proof: RootProof;
@@ -333,29 +322,7 @@ export async function runOrphanSweep(deps: SweepDeps, st: SweepState = newSweepS
       "orphan sweep root proof failed; no directories scanned or reaped",
       { host, reason: proof.reason },
     );
-    for (const { label } of deps.roots()) {
-      emit(
-        label,
-        formatReapLine({
-          host,
-          root: label,
-          build: deps.build,
-          scanned: 0,
-          owner_gone: 0,
-          reaped: 0,
-          skipped_live: 0,
-          not_gone: 0,
-          reap_failed: 0,
-          errors: 0,
-          root_proof: "unverified",
-          paused: 0,
-          reason: proof.reason,
-          hash_prefixes: [],
-        }),
-        { scanned: 0, owner_gone: 0, reaped: 0, errors: 0, root_proof: "unverified", paused: 0, reason: proof.reason },
-      );
-    }
-    return lines;
+    return emitAbort("unverified", 0, 0, proof.reason);
   }
 
   const reapDeps = deps.reapDeps;
@@ -363,35 +330,13 @@ export async function runOrphanSweep(deps: SweepDeps, st: SweepState = newSweepS
     emitSweepSentry(
       deps,
       st,
-      "tick-failed:reap_failed",
+      "tick-failed:reap_deps_missing",
       "tick-failed",
       "orphan sweep reap deps missing",
       { host, reason: "reap_failed" },
       { cause: "reap_failed" },
     );
-    for (const { label } of deps.roots()) {
-      emit(
-        label,
-        formatReapLine({
-          host,
-          root: label,
-          build: deps.build,
-          scanned: 0,
-          owner_gone: 0,
-          reaped: 0,
-          skipped_live: 0,
-          not_gone: 0,
-          reap_failed: 0,
-          errors: 1,
-          root_proof: "ok",
-          paused: 0,
-          reason: "reap_failed",
-          hash_prefixes: [],
-        }),
-        { scanned: 0, owner_gone: 0, reaped: 0, errors: 1, root_proof: "ok", paused: 0, reason: "reap_failed" },
-      );
-    }
-    return lines;
+    return emitAbort("ok", 0, 1, "reap_failed");
   }
 
   const handledIds = new Set<string>();
@@ -407,6 +352,7 @@ export async function runOrphanSweep(deps: SweepDeps, st: SweepState = newSweepS
     let notGone = 0;
     let reapFailed = 0;
     let errors = 0;
+    const reasons = new Set<string>();
     const hashes: string[] = [];
     let names: string[] = [];
     try {
@@ -414,10 +360,11 @@ export async function runOrphanSweep(deps: SweepDeps, st: SweepState = newSweepS
     } catch (err) {
       if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
         errors += 1;
+        reasons.add("readdir_failed");
         emitSweepSentry(
           deps,
           st,
-          "tick-failed:reap_failed",
+          "tick-failed:readdir_failed",
           "tick-failed",
           "orphan sweep root readdir failed",
           { host, reason: "reap_failed" },
@@ -431,30 +378,33 @@ export async function runOrphanSweep(deps: SweepDeps, st: SweepState = newSweepS
         const stat = lstatSync(join(root, name));
         if (!stat.isDirectory() || stat.isSymbolicLink()) continue;
         if (deps.now() - stat.mtimeMs < ORPHAN_MIN_AGE_MS) continue;
-      } catch {
-        errors += 1;
-        emitSweepSentry(
-          deps,
-          st,
-          "tick-failed:reap_failed",
-          "tick-failed",
-          "orphan sweep entry lstat failed",
-          { host, reason: "reap_failed" },
-          { cause: "lstat_failed" },
-        );
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+          errors += 1;
+          reasons.add("lstat_failed");
+          emitSweepSentry(
+            deps,
+            st,
+            "tick-failed:lstat_failed",
+            "tick-failed",
+            "orphan sweep entry lstat failed",
+            { host, reason: "reap_failed" },
+            { cause: "lstat_failed" },
+          );
+        }
         continue;
       }
-      const normId = name.toLowerCase();
-      if (handledIds.has(normId)) continue;
-      handledIds.add(normId);
+      if (handledIds.has(name)) continue;
+      handledIds.add(name);
       scanned += 1;
-      const out = await reapIfOwnerGone(reapDeps, service, normId);
+      const out = await reapIfOwnerGone(reapDeps, service, name);
       switch (out.verdict) {
         case "not_gone":
           notGone += 1;
           break;
         case "proof_error":
           errors += 1;
+          reasons.add("proof_error");
           emitSweepSentry(
             deps,
             st,
@@ -468,18 +418,19 @@ export async function runOrphanSweep(deps: SweepDeps, st: SweepState = newSweepS
         case "reaped":
           ownerGone += 1;
           reaped += 1;
-          pushHash(hashes, normId);
+          pushHash(hashes, name);
           break;
         case "live":
           ownerGone += 1;
           skippedLive += 1;
-          pushHash(hashes, normId);
+          pushHash(hashes, name);
           break;
         case "reap_failed":
           ownerGone += 1;
           reapFailed += 1;
           errors += 1;
-          pushHash(hashes, normId);
+          reasons.add("reap_failed");
+          pushHash(hashes, name);
           emitSweepSentry(
             deps,
             st,
@@ -492,6 +443,7 @@ export async function runOrphanSweep(deps: SweepDeps, st: SweepState = newSweepS
           break;
       }
     }
+    const reason = reasons.size > 0 ? [...reasons].sort().join(",") : undefined;
     const line = formatReapLine({
       host,
       root: label,
@@ -505,6 +457,7 @@ export async function runOrphanSweep(deps: SweepDeps, st: SweepState = newSweepS
       errors,
       root_proof: "ok",
       paused: 0,
+      reason,
       hash_prefixes: hashes,
     });
     emit(label, line, {
@@ -517,6 +470,7 @@ export async function runOrphanSweep(deps: SweepDeps, st: SweepState = newSweepS
       errors,
       root_proof: "ok",
       paused: 0,
+      ...(reason ? { reason } : {}),
     });
   }
   return lines;
