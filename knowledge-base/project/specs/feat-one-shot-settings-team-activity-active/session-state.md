@@ -25,3 +25,20 @@ None
 ## Operator Constraints
 
 - constraint: none (silent brief)
+
+## Review Dedup Ledger
+
+Panel SHA: `971a7f0cae19afe4a97b20a7df1ac045836df938`
+`dedup: 10 raw → 7 unique pr-introduced (2 P2, 5 P3) + 1 pre-existing wontfix (P3)`
+`structural-cause roll-up: none`
+
+| raw finding | canonical defect key | reporting seat(s) | planned fix commit |
+|---|---|---|---|
+| Polynomial ReDoS in `.replace(/\/+$/, "")` (CWE-1333) | `security:redos-trailing-slash-strip:lib/route-active.ts` | `soleur:engineering:review:security-sentinel` | inline fix commit |
+| URL/path edge cases (`//`, `..`, `/?`, `/#`) + UI-only JSDoc disclaimer | `security:path-edge-hardening:lib/route-active.ts` | `soleur:engineering:review:security-sentinel` | inline fix commit |
+| Unreset `usePostFcpMock`/`usePathnameMock` `.mockReturnValueOnce` spies + `null as unknown as string` cast | `test-hygiene:mock-reset-and-typing:test/inbox-nav-badge.test.tsx` | `soleur:engineering:review:test-design-reviewer`, `soleur:engineering:review:code-quality-analyst` | inline fix commit |
+| Adversarial sibling test asserts 0 active links without asserting primary/footer links mounted | `test-vacuity:negative-mount-assertion:test/dashboard-layout-sidebar-settings.test.tsx` | `soleur:engineering:review:test-design-reviewer` | inline fix commit |
+| Redundant nested `beforeEach` and trailing `localStorage.removeItem` | `test-duplication:redundant-storage-reset:test/dashboard-layout-sidebar-settings.test.tsx` | `soleur:engineering:review:code-simplicity-reviewer`, `soleur:engineering:review:code-quality-analyst` | inline fix commit |
+| Duplicate `SettingsShell` team-tab render JSX + comment-sensitive AC-A check | `test-hygiene:team-tabs-helper-and-aca-strip:test/settings-sidebar-collapse.test.tsx` | `soleur:engineering:review:code-simplicity-reviewer`, `soleur:engineering:review:code-quality-analyst`, `soleur:engineering:review:test-design-reviewer` | inline fix commit |
+| Missing ancestor-path / exact trailing-slash href tests + plan-ID prefixes | `test-coverage:route-active-edge-cases:test/route-active.test.ts` | `soleur:engineering:review:test-design-reviewer` | inline fix commit |
+| Pre-existing `DashboardShell` collapsed links rely on `title` fallback instead of `aria-label` | `a11y:pre-existing-title-fallback:dashboard-shell.tsx` | `soleur:engineering:review:agent-native-reviewer` | wontfix (pre-existing untouched polish) |

@@ -46,20 +46,26 @@ describe("Settings sub-nav lifts into the single nav rail slot (ADR-047)", () =>
     ).toBeInTheDocument();
   });
 
-  it("includes the flag-gated Members + Team Activity tabs when provided", () => {
-    render(
-      <RailSlotHarness>
-        <SettingsShell
-          membersTab={{ href: "/dashboard/settings/team", label: "Members" }}
-          activityTab={{
-            href: "/dashboard/settings/team-activity",
-            label: "Team Activity",
-          }}
-        >
+  const TEAM_TABS = {
+    membersTab: { href: "/dashboard/settings/team", label: "Members" },
+    activityTab: {
+      href: "/dashboard/settings/team-activity",
+      label: "Team Activity",
+    },
+  } as const;
+
+  function renderWithTeamTabs(collapsed = false) {
+    return render(
+      <RailSlotHarness collapsed={collapsed}>
+        <SettingsShell {...TEAM_TABS}>
           <div>content</div>
         </SettingsShell>
       </RailSlotHarness>,
     );
+  }
+
+  it("includes the flag-gated Members + Team Activity tabs when provided", () => {
+    renderWithTeamTabs();
     expect(screen.getByRole("link", { name: "Members" })).toBeInTheDocument();
     expect(
       screen.getByRole("link", { name: "Team Activity" }),
@@ -73,19 +79,7 @@ describe("Settings sub-nav lifts into the single nav rail slot (ADR-047)", () =>
     "activates ONLY Team Activity (never co-activating Members) on /dashboard/settings/team-activity when collapsed=%s",
     (collapsed) => {
       mockPathname = "/dashboard/settings/team-activity";
-      render(
-        <RailSlotHarness collapsed={collapsed}>
-          <SettingsShell
-            membersTab={{ href: "/dashboard/settings/team", label: "Members" }}
-            activityTab={{
-              href: "/dashboard/settings/team-activity",
-              label: "Team Activity",
-            }}
-          >
-            <div>content</div>
-          </SettingsShell>
-        </RailSlotHarness>,
-      );
+      renderWithTeamTabs(collapsed);
 
       const nav = screen.getByRole("navigation", { name: "Settings" });
       const activeLinks = nav.querySelectorAll('[aria-current="page"]');
@@ -124,19 +118,7 @@ describe("Settings sub-nav lifts into the single nav rail slot (ADR-047)", () =>
     "marks exactly 1 active tab (%s -> %s) across all Settings routes",
     (pathname, expectedLabel) => {
       mockPathname = pathname;
-      render(
-        <RailSlotHarness>
-          <SettingsShell
-            membersTab={{ href: "/dashboard/settings/team", label: "Members" }}
-            activityTab={{
-              href: "/dashboard/settings/team-activity",
-              label: "Team Activity",
-            }}
-          >
-            <div>content</div>
-          </SettingsShell>
-        </RailSlotHarness>,
-      );
+      renderWithTeamTabs();
 
       const nav = screen.getByRole("navigation", { name: "Settings" });
       const activeLinks = nav.querySelectorAll('[aria-current="page"]');
@@ -151,19 +133,7 @@ describe("Settings sub-nav lifts into the single nav rail slot (ADR-047)", () =>
     "marks 0 active tabs on non-tabbed or unknown sibling route %s",
     (pathname) => {
       mockPathname = pathname;
-      render(
-        <RailSlotHarness>
-          <SettingsShell
-            membersTab={{ href: "/dashboard/settings/team", label: "Members" }}
-            activityTab={{
-              href: "/dashboard/settings/team-activity",
-              label: "Team Activity",
-            }}
-          >
-            <div>content</div>
-          </SettingsShell>
-        </RailSlotHarness>,
-      );
+      renderWithTeamTabs();
 
       const nav = screen.getByRole("navigation", { name: "Settings" });
       expect(nav.querySelectorAll('[aria-current="page"]')).toHaveLength(0);
@@ -177,7 +147,10 @@ describe("Settings sub-nav lifts into the single nav rail slot (ADR-047)", () =>
       path.join(__dirname, "..", "components/settings/settings-shell.tsx"),
       "utf8",
     );
-    expect(src).not.toContain("/dashboard/settings/team");
+    const codeOnly = src
+      .replace(/\/\*[\s\S]*?\*\//g, "")
+      .replace(/(^|\s)\/\/.*$/gm, "");
+    expect(codeOnly).not.toContain("/dashboard/settings/team");
   });
 
   it("marks the active tab via aria-current on the matching route", () => {

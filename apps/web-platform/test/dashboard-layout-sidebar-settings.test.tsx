@@ -177,15 +177,6 @@ describe("DashboardLayout — Settings sidebar relocation", () => {
 });
 
 describe("DashboardLayout — resizable rail mounts in all expanded drill states", () => {
-  beforeEach(() => {
-    // Expanded by default (no collapse seeded).
-    try {
-      localStorage.removeItem("soleur:sidebar.main.collapsed");
-    } catch {
-      // no-op
-    }
-  });
-
   it("mounts the resize grip on the NON-KB Dashboard rail, labeled generically (AC1, AC5)", async () => {
     setPathname("/dashboard");
     await renderDashboard();
@@ -233,11 +224,6 @@ describe("DashboardLayout — resizable rail mounts in all expanded drill states
     // The dedicated ▢ collapse button was removed; the slider must stay mounted
     // even when collapsed so the user can drag/double-click to expand again.
     expect(screen.getByTestId("kb-rail-resize-handle")).toBeInTheDocument();
-    try {
-      localStorage.removeItem("soleur:sidebar.main.collapsed");
-    } catch {
-      // no-op
-    }
   });
 
 });
@@ -272,6 +258,14 @@ describe("DashboardLayout — primary nav and Releases segment-boundary active s
       const { container } = await renderDashboard();
       const aside = container.querySelector("aside");
       expect(aside).not.toBeNull();
+      // Confirm primary nav and footer actually mounted (non-drilled) so a
+      // drill-matcher regression cannot satisfy length 0 vacuously.
+      expect(
+        within(aside!).getByRole("link", { name: /^inbox$/i }),
+      ).toBeInTheDocument();
+      expect(
+        within(aside!).getByRole("link", { name: /^releases$/i }),
+      ).toBeInTheDocument();
       expect(aside!.querySelectorAll('[aria-current="page"]')).toHaveLength(0);
     },
   );
