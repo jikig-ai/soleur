@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
-import { lexSql } from "../helpers/sql-lex";
+import { flat, lexSql } from "../helpers/sql-lex";
 import { APPROVAL_REQUIRED_TOOLS } from "@/server/approval/tools";
 
 // Shape test for 189_approval_request_credential_vend.sql, its down and its verify sentinel (#11637 PR-1, plan Guard 4, CTO
@@ -17,17 +17,6 @@ const read = (dir: string, f: string): string => readFileSync(path.join(dir, f),
 const up = read(MIG, "189_approval_request_credential_vend.sql");
 const down = read(MIG, "189_approval_request_credential_vend.down.sql");
 const verify = read(path.join(__dirname, "../../supabase/verify"), "189_approval_request_credential_vend.sql");
-
-/**
- * Comments removed; whitespace collapsed to one space OUTSIDE literals only (literals byte-for-byte).
- * Trade-off: because comments are stripped before matching, a statement that survives only inside a comment cannot satisfy
- * the frozen text; the cost is that comment content itself is never checked (a stale or misleading comment passes).
- */
-const flat = (sql: string): string =>
-  lexSql(sql)
-    .map((t) => (t.kind === "lit" ? t.text : t.text.replace(/\s+/g, " ")))
-    .join("")
-    .trim();
 
 /** The string literals of every `tool_name IN (...)` list in the executable SQL; a member that is not one is `<non-literal>`. */
 function toolNameInLists(sql: string): string[][] {

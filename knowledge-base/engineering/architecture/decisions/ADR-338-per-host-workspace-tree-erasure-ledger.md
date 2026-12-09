@@ -394,7 +394,7 @@ Operator procedures (status probe, emergency stop, Sentry kinds, rollback order)
   dispatch target, and the runbook's "Retiring a web host" section holds the ledger read and the
   roster change.
 - The orphan sweep cannot cure anything until #13388; trees left between 2026-11-08 and the merge stay
-  until the reap is authorized.
+  until the reap is authorized. **[Amended 2026-12-09 (item 32, #13388, PR #13821): opt-in reap arm landed, default OFF (`report_only`) until operator authorizes `WORKSPACE_TREE_ORPHAN_SWEEP_REAP=true` on production.]**
 - The DPD 10.3(b) qualification is reverted only in a later docs PR, after the CLO L2 evidence.
 - Session continuity across hosts is unaffected: transcripts are never copied between hosts (CTO Q5,
   #13389).
@@ -416,13 +416,39 @@ on hosts that already run; no new vendor.
 ## Principle Alignment
 
 - **AP-009 (Never delete user data):** deliberate, scoped exception. The reconciler deletes only data the
-  subject asked to erase, only after the owner-gone proof, and the sweep deletes nothing.
+  subject asked to erase, only after the owner-gone proof, and the sweep defaults to `report_only` and
+  deletes only when `WORKSPACE_TREE_ORPHAN_SWEEP_REAP === "true"` through the same `reapIfOwnerGone`
+  chokepoint (item 32).
 - **AP-002 (No SSH state mutation):** aligned; no host is reached over SSH, and the reap runs in the
   application on each host.
 - **AP-013 (Process-local state for runner sessions) / ADR-068:** aligned; the cross-host channel is the
   database, not process state.
-- **AP-024 (A verification surface does not actuate):** aligned for the sweep, which senses and reports
-  only.
+- **AP-024 (A verification surface does not actuate):** aligned in default `report_only` mode; in opt-in
+  `mode=reap` (item 32, `#13388`), actuation is explicitly authorized by `WORKSPACE_TREE_ORPHAN_SWEEP_REAP=true`,
+  gated by the shared emergency pause flag and root proof, and routed solely through `reapIfOwnerGone`.
+
+### Amendment 2026-12-09 (#13388, #13418, PR #13821)
+
+32. **Opt-in orphan-sweep reap arm (supersedes item 5's report-only-only boundary; CTO rulings TF-1 to TF-5, CLO LF-3/LF-4).**
+    `apps/web-platform/server/workspace-tree-orphan-sweep.ts` now supports an opt-in reap mode gated strictly on
+    `process.env.WORKSPACE_TREE_ORPHAN_SWEEP_REAP === "true"` (default `false` → `mode=report_only`, leaving all
+    existing report-only behavior and stdout format untouched).
+    - **Single chokepoint & `#13418` item 2:** `workspace-tree-erasure-reconciler.ts` exports `ReapDeps`,
+      `defaultReapDeps()`, and `readErasurePauseFlag()`, narrowing `reapIfOwnerGone` to `ReapDeps` while keeping
+      Guard 5 (`reapWorkspaceTenantArtifacts` importer census) completely unchanged. In `mode=reap`, the sweep
+      enforces `WORKSPACE_TREE_ERASURE_HOST_KEY_RE` (`^web-[0-9]+$`), the shared Flagsmith kill switch
+      `workspace-tree-erasure-reconciler-paused` (R2-4 held-pause fail-closed), `proveReapRoots()`,
+      `ORPHAN_MIN_AGE_MS` (1 h), per-pass lowercased cross-root `handledIds` deduplication, and routes every
+      deletion solely through `reapIfOwnerGone` (which checks migration 197 `workspace_tree_erasure_owner_gone`
+      — requiring both no `auth.users`/`public.users` row and no `workspace_members` row per `#13418` item 2 —
+      before and after session abort/drain, then `holdsWorktreeLeaseFor`).
+    - **Observability:** `mode=reap` stdout lines use distinct keys `root=<workspaces|worktree>` and
+      `root_proof=<ok|unverified|skipped>` alongside counts (`reaped`, `skipped_live`, `not_gone`, `reap_failed`,
+      `errors`, `paused`) and 8-hex peppered `hash_prefixes` only. Failures emit hourly-throttled Sentry events
+      under the existing op `workspace-tree-erasure` (`root-unverified`, `tick-failed` with closed `extra.cause`).
+    - **Activation boundary:** Production remains `mode=report_only` on merge; setting
+      `WORKSPACE_TREE_ORPHAN_SWEEP_REAP=true` in Doppler `prd` and redeploying remains operator-authorized on
+      `#13388`, verified read-only via `scripts/followthroughs/orphan-sweep-reap-13388.sh`.
 
 ## Diagram
 

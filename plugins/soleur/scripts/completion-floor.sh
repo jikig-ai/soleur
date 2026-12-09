@@ -65,21 +65,21 @@ BRANCH="$(git branch --show-current 2>/dev/null)" || BRANCH=""
 BASE_REF="origin/main"
 
 # Zero git remotes (ship's no-remote path, ship/references/no-remote-local-merge.md): there is no
-# origin/main, so the phases that diff against a base (plan, work, qa, ship) read the local default
-# branch that the ship script's `detect` resolves. Undecidable -> fail closed, never a fallback to
-# the nonexistent origin/main; review and postmerge read no base and are not blocked by it.
+# origin/main, so the phases that diff against a base (plan, work, review, qa, ship) read the local
+# default branch that the ship script's `detect` resolves. Undecidable -> fail closed, never a
+# fallback to the nonexistent origin/main; postmerge reads no base and is not blocked by it.
 NO_REMOTE=0
+base_missing=""
 if remotes="$(git remote 2>/dev/null)" && [[ -z "$remotes" ]]; then
   NO_REMOTE=1
   detect_line="$(bash "$NO_REMOTE_SH" detect 2>/dev/null)" || detect_line=""
-  base_missing=""
   case "$detect_line" in
     "SHIP_REMOTE=none base=unresolved") base_missing="base-unresolved" ;;
     "SHIP_REMOTE=none base="?*) BASE_REF="refs/heads/${detect_line#SHIP_REMOTE=none base=}" ;;
     *) base_missing="detect-failed" ;;
   esac
   case "$PHASE" in
-    plan | work | qa | ship)
+    plan | work | review | qa | ship)
       if [[ -n "$base_missing" ]]; then
         echo "SOLEUR_FLOOR_GATE phase=${PHASE} status=fail missing=${base_missing}"
         exit 2
@@ -169,10 +169,22 @@ check_review() {
       add_missing "no-open-code-review-issues"
     fi
   fi
-  # attestation-trailers
-  last_commit_msg="$(git log -1 --format='%B')"
-  if ! grep -qi 'Provenance:\|Reviewed-Coverage:\|Attestation:' <<< "$last_commit_msg" ; then
+  # attestation-trailers — parsed Reviewed-Coverage trailer in branch range (#13202)
+  local base_sha trailers_out trailers_rc
+  base_sha="$(git rev-parse --verify --quiet "${BASE_REF}^{commit}" 2>/dev/null)" || base_sha=""
+  if [[ -z "$base_sha" ]]; then
+    echo "completion-floor: attestation-trailers unresolvable reason=base-ref-missing base=${BASE_REF} — fetch or resolve ${BASE_REF}" >&2
     add_missing "attestation-trailers"
+  else
+    trailers_out="$(git log --first-parent --format='%(trailers:key=Reviewed-Coverage,valueonly)' "${base_sha}..HEAD" -- 2>/dev/null)"
+    trailers_rc=$?
+    if [[ "$trailers_rc" -ne 0 ]]; then
+      echo "completion-floor: attestation-trailers unresolvable reason=git-log-failed rc=${trailers_rc} range=${BASE_REF}..HEAD" >&2
+      add_missing "attestation-trailers"
+    elif ! grep -q '[^[:space:]]' <<< "$trailers_out"; then
+      echo "completion-floor: attestation-trailers missing reason=no-parsed-reviewed-coverage range=${BASE_REF}..HEAD — inspect git log --first-parent" >&2
+      add_missing "attestation-trailers"
+    fi
   fi
 }
 

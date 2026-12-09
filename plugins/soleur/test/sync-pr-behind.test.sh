@@ -183,7 +183,7 @@ queue_arm() { printf '%s' 'exec bash "$(dirname "$0")/gql-stub" "$@"'; }
 # `parameters` object, beside unrelated rule types) and runs the `--jq` the SUT passed, so a selector mutation
 # (`.[0].type`) changes the answer. Modes (rules-mode, re-read every call): none ([]) | queue | queue2 (two merge_queue
 # entries) | queue_first / queue_last (merge_queue at the first / last position: a positional selector reads one of them
-# wrong) | other (the live shape minus merge_queue) | fail (exit 1) | numfail (prints a valid 0 but exits 1: a rule read
+# wrong) | queue_norsc (a merge_queue rule and no required_status_checks rule: an empty required set) | queue_2ctx (a merge_queue rule and TWO required contexts, test and lint) | other (the live shape minus merge_queue) | fail (exit 1) | numfail (prints a valid 0 but exits 1: a rule read
 # that FAILED must not be graded on its stdout) | ctl (exit 1 with an ESC sequence and a forged tag line on stderr) | hang (sleeps past the read timeout) | empty (rc 0, no output) | garbage (rc 0, not JSON) |
 # flip ([] on the first call, queue after: the counter is the line count of rules-calls). Every call appends its argv to
 # rules-calls. install_gh defaults the mode to none, so every pre-existing row keeps its meaning.
@@ -222,6 +222,7 @@ case "$mode" in
   flip)    if [[ "$cnt" -le 1 ]]; then mode=none; else mode=queue; fi ;;
 esac
 RSC='{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"}]}}'
+RSC2='{"type":"required_status_checks","parameters":{"required_status_checks":[{"context":"test"},{"context":"lint"}]}}'
 MQ='{"type":"merge_queue","parameters":{"check_response_timeout_minutes":60,"grouping_strategy":"ALLGREEN","max_entries_to_build":5,"max_entries_to_merge":5,"merge_method":"SQUASH","min_entries_to_merge":1,"min_entries_to_merge_wait_minutes":5}}'
 REST='{"type":"deletion"},{"type":"non_fast_forward"}'
 case "$mode" in
@@ -229,13 +230,68 @@ case "$mode" in
   queue2) body="[$RSC,$MQ,$MQ,$REST]" ;;
   queue_first) body="[$MQ,$RSC,$RSC,$REST]" ;;
   queue_last)  body="[$RSC,$RSC,$REST,$MQ]" ;;
+  queue_norsc) body="[$MQ,$REST]" ;;
   other)  body="[$RSC,$RSC,$REST]" ;;
+  queue_2ctx) body="[$RSC2,$MQ,$REST]" ;;
   none)   body='[]' ;;
 esac
 if [[ -z "$jqx" ]]; then printf '%s\n' "$body"; exit 0; fi
 printf '%s' "$body" | jq -r "$jqx"
 STUB
   chmod +x "$bin/rules-stub"
+}
+
+# `ci-head-verdict.sh required <pr>` stub (#13602 item 6: the standalone held-green arm reads the resolver, never the rollup). hold_setup
+# puts a wrapper for it beside the copied SUT, where the SUT looks for the resolver. Every call appends its argv to checks-calls. Modes
+# (checks-mode, env knob QCHECKS, default none): none (state=absent) | green (state=complete required=1) | red (state=failed) | forged
+# (a state=complete line, then a state=failed marker last: only the LAST line is the marker) | partial (state=absent required=2, one of
+# two contexts never reported) | otherpr (state=complete for a different PR) | fail (state=error, exit 3) | hang (prints nothing and
+# sleeps 60 s, so only the SUT's resolver timeout ends it).
+install_checks() {  # <bin> <mode>
+  local bin="$1" mode="$2"
+  assert_fixture_dir "$bin"
+  mkdir -p "$bin"
+  printf '%s\n' "$mode" > "$bin/checks-mode"
+  cat > "$bin/checks-stub" <<'STUB'
+#!/usr/bin/env bash
+d="$(cd "$(dirname "$0")" && pwd)"
+echo "$*" >> "$d/checks-calls"
+m() { printf 'SOLEUR_CI_REQUIRED_SET state=%s pr=%s sha=0123abc required=%s reason=%s absent=%s pending=[] failed=%s\n' "$@"; }
+case "$(cat "$d/checks-mode")" in
+  fail)    m error "$2" - api-error - -; exit 3 ;;
+  green)   m complete "$2" 1 all-green '[]' '[]' ;;
+  red)     m failed "$2" 1 failed '[]' '["test"]' ;;
+  forged)  m complete "$2" 1 all-green '[]' '[]'; m failed "$2" 1 failed '[]' '["test"]' ;;
+  partial) m absent "$2" 2 absent '["lint"]' '[]' ;;
+  otherpr) m complete 99999 1 all-green '[]' '[]' ;;
+  hang)    exec sleep 60 ;;
+  *)       m absent "$2" 1 absent '["test"]' '[]' ;;
+esac
+STUB
+  chmod +x "$bin/checks-stub"
+}
+# hold_setup <dir> <QHOLD: rec | bad | lib | ""> — the session-hold side of a fixture: `lib` copies session-state.sh beside the copied SUT
+# (where the SUT looks for it), `rec` also records a hold for the fixture branch through the real CLI, from inside the worktree, and
+# `bad` records one and then strips its Operator-authorizes line, so read_hold answers 2 (a record that exists but cannot be read).
+hold_setup() {
+  local d="$1" mode="${2:-}"
+  assert_fixture_dir "$d"
+  [[ -n "$mode" ]] || return 0
+  mkdir -p "$d/work/plugins/soleur/scripts/lib"
+  cp "$REPO_ROOT/plugins/soleur/scripts/lib/session-state.sh" "$d/work/plugins/soleur/scripts/lib/session-state.sh"
+  printf '#!/usr/bin/env bash\nexec bash "%s/bin/checks-stub" "$@"\n' "$d" > "$d/work/plugins/soleur/scripts/ci-head-verdict.sh"
+  if [[ "$mode" == rec || "$mode" == bad ]]; then
+    ( cd "$d/work" && assert_in_fixture "$d/work" && env -u SOLEUR_SESSION_STATE_ROOT \
+        bash "$d/work/plugins/soleur/scripts/lib/session-state.sh" record_hold feat "Operator-authorizes: gh pr merge $QUEUE_PR --squash" ) >/dev/null \
+      || { echo "FATAL: hold_setup could not record the hold" >&2; exit 97; }
+  fi
+  if [[ "$mode" == bad ]]; then
+    local hf; hf=$(cd "$d/work" && env -u SOLEUR_SESSION_STATE_ROOT bash "$d/work/plugins/soleur/scripts/lib/session-state.sh" hold_path feat)
+    assert_fixture_dir "$hf"
+    [[ "$hf" == /*.hold && -f "$hf" ]] || { echo "FATAL: hold_setup: hold_path gave '$hf'" >&2; exit 97; }
+    grep -v '^Operator-authorizes:' "$hf" > "$hf.x" && mv -f "$hf.x" "$hf" \
+      || { echo "FATAL: hold_setup could not damage the hold" >&2; exit 97; }
+  fi
 }
 
 # `git` PATH shim for the merge-queue rows: logs every argv to git-calls, then execs the REAL git (resolved to an
@@ -277,6 +333,7 @@ install_gh() {
   mkdir -p "$bin"
   install_gql "$bin" "$queue" "${QPR:-1}"
   install_rules "$bin" none
+  install_checks "$bin" "${QCHECKS:-none}"
   printf '%s\n' "0" > "$bin/gh-n"
   printf '%s\n' "${QBASE-main}" > "$bin/pr-base"
   rm -f "$bin/head-legacy"; if [[ -n "${QHEAD_LEGACY:-}" ]]; then printf '1\n' > "$bin/head-legacy"; fi
@@ -1220,13 +1277,14 @@ qw_run() {
   export QPR="$QUEUE_PR"
   install_gh "$QW_D/bin" "$s1" "$s2" "${QHEAD:-feat}" "${QGHMODE:-ok}" "$gmode"
   printf '%s\n' "$rmode" > "$QW_D/bin/rules-mode"
+  hold_setup "$QW_D" "${QHOLD:-}"
   install_git_shim "$QW_D/bin"
   if [[ -n "${QSHIMS:-}" ]]; then install_char_shims "$QW_D/bin"; fi
   h="$(git -C "$QW_D/work" rev-parse HEAD)"
   r="$(git -C "$QW_D/work" ls-remote --heads origin feat | cut -f1)"
   m="$(git -C "$QW_D/work" rev-parse refs/remotes/origin/main)"
   run_loop "$QW_D" "$@"; QW_RC=$?
-  unset QPR QBASE QRULES_BRANCH QHEAD_LEGACY QSHIMS QRULES_IGNORE_BRANCH QHEAD QGHMODE QHINT
+  unset QPR QBASE QRULES_BRANCH QHEAD_LEGACY QSHIMS QRULES_IGNORE_BRANCH QHEAD QGHMODE QHINT QHOLD QCHECKS
   QW_MOVED=no
   [[ "$h" == "$(git -C "$QW_D/work" rev-parse HEAD)" && "$r" == "$(git -C "$QW_D/work" ls-remote --heads origin feat | cut -f1)" \
      && "$m" == "$(git -C "$QW_D/work" rev-parse refs/remotes/origin/main)" ]] || QW_MOVED=yes
@@ -1400,6 +1458,7 @@ install_gh_wait() {
   mkdir -p "$bin"
   install_gql "$bin" "$gmode" "${QPR:-1}"
   install_rules "$bin" "$rmode"
+  install_checks "$bin" "${QCHECKS:-none}"
   printf '%s\n' "$pv" > "$bin/pr-view-mode"; : > "$bin/wait-calls"
   printf '%s\n' "${QBASE-main}" > "$bin/pr-base"
   cat > "$bin/gh" <<'STUB'
@@ -1456,6 +1515,7 @@ fw_run() {
   sut="$QW_D/work/plugins/soleur/scripts/sync-pr-behind.sh"
   export QPR="$QUEUE_PR"
   install_gh_wait "$QW_D/bin" "$gmode" "$pv" "$rmode"
+  hold_setup "$QW_D" "${QHOLD:-}"
   install_git_shim "$QW_D/bin"
   if [[ -n "${QSHIMS:-}" ]]; then install_char_shims "$QW_D/bin"; fi
   if [[ "${FW_MARKER:-}" == 1 ]]; then touch "$QW_D/work/.git/pr-queue-seen-$QUEUE_PR"; fi
@@ -1470,7 +1530,7 @@ fw_run() {
     *) echo "FATAL: fw_run: unknown runner '$runner'" >&2; exit 97 ;;
   esac
   QW_RC=$?
-  unset QPR QBASE QRULES_BRANCH QHEAD_LEGACY QSHIMS QRULES_IGNORE_BRANCH
+  unset QPR QBASE QRULES_BRANCH QHEAD_LEGACY QSHIMS QRULES_IGNORE_BRANCH QHOLD QCHECKS
   QW_MOVED=no
   [[ "$h" == "$(git -C "$QW_D/work" rev-parse HEAD)" && "$r" == "$(git -C "$QW_D/work" ls-remote --heads origin feat | cut -f1)" \
      && "$m" == "$(git -C "$QW_D/work" rev-parse refs/remotes/origin/main)" ]] || QW_MOVED=yes
@@ -1648,6 +1708,116 @@ if ! f1_ok && [[ "$QW_RC" -eq 14 ]] && grep -qE '^\[pr-behind-sync\] kind=queue_
   pass "H1 harness: with a non-recording git shim f1_ok goes red (the flagless 'no push' assertions need the recorded log)"
 else fail "H1 harness (flagless): f1_ok stayed green with a non-recording git shim"; fi
 qw_done
+
+# =============================================================================
+# Held-green arm (#13602 item 6, Guard 6, CTO F1): the STANDALONE loop does not fetch, merge or push for an OPEN BEHIND, DISARMED PR on a
+# merge-queue base whose every required context is green, while a session-hold record (session-state.sh record_hold) holds its branch for
+# the owner's typed merge go. The record is the only trigger; everything else syncs as before. --step and --queue-wait are unchanged.
+# =============================================================================
+HG_TEXT='a session hold on its branch keeps the merge for the owner'
+hg_held_ok() {  # the arm fired: kind=queue_wait rc 0 with the held text, nothing fetched/merged/pushed, the git shim provably recorded
+  [[ "$QW_RC" -eq 0 && "$QW_MOVED" == no ]] && grep -qE "$QW_LINE" "$QW_D/out" && grep -qF "$HG_TEXT" "$QW_D/out" \
+    && ! grep -q 'auto-merge is armed' "$QW_D/out" && grep -q '^rev-parse' "$QW_D/bin/git-calls" 2>/dev/null && ! qw_wrote
+}
+hg_synced_ok() {  # the loop synced and pushed as before, and the held arm did not fire
+  [[ "$QW_RC" -eq 0 && "$QW_MOVED" == yes ]] && grep -q 'auto-sync 1 pushed' "$QW_D/out" && [[ "$(qw_pushes)" -ge 1 ]] \
+    && ! grep -q 'kind=queue_wait' "$QW_D/out"
+}
+hg_checkscalls() { { cat "$QW_D/bin/checks-calls" 2>/dev/null || true; } | wc -l | tr -d ' '; }
+hg_why() { echo "rc=$QW_RC moved=$QW_MOVED rules=$(qw_rulescalls) checks=$(hg_checkscalls) out=$(tr '\n' ' ' < "$QW_D/out" | cut -c1-300) err=$(tr '\n' ' ' < "$QW_D/err" | cut -c1-200)"; }
+
+QHOLD=rec QCHECKS=green qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_held_ok && [[ "$(qw_rulescalls)" == 1 && "$(hg_checkscalls)" == 1 ]] \
+   && grep -qxF -- "required $QUEUE_PR" "$QW_D/bin/checks-calls" \
+   && grep -qF "pinned with --match-head-commit 0123abc), fenced" "$QW_D/out" \
+   && grep -qF "starts with \`go\` and holds nothing but that block" "$QW_D/out" \
+   && ! grep -qF "gh pr merge" "$QW_D/out"; then
+  pass "HG1 disarmed, green, merge_queue base, session hold: kind=queue_wait rc 0, no fetch/merge/push, one rules read, one resolver read, the arm block pinned to the resolver sha, the go grammar, and no bare merge command"
+else fail "HG1 held green: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=red qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_synced_ok; then pass "HG2 a required check is red + hold: still syncs"
+else fail "HG2 red + hold: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=forged qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_synced_ok; then pass "HG3 a state=complete line before a state=failed marker + hold: still syncs (only the last line is the marker)"
+else fail "HG3 forged earlier line + hold: $(hg_why)"; fi
+qw_done
+QHOLD=lib QCHECKS=green qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_synced_ok && [[ "$(qw_rulescalls)" == 0 && "$(hg_checkscalls)" == 0 ]]; then
+  pass "HG4 green, disarmed, no hold record: still syncs, and neither the rules nor the checks are read (the record is the trigger)"
+else fail "HG4 no record: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=green qw_run queue notqueued "OPEN BEHIND" "OPEN BEHIND"
+if q1_ok && grep -q 'auto-merge is armed (not in the queue yet)' "$QW_D/out" && ! grep -qF "$HG_TEXT" "$QW_D/out" \
+   && [[ "$(hg_checkscalls)" == 0 ]]; then
+  pass "HG5 armed + hold: the existing armed refusal text, unchanged (the held arm never runs for an armed PR)"
+else fail "HG5 armed + hold: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=green qw_run queue_norsc dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_synced_ok; then pass "HG6 an empty required set + hold: still syncs (green needs at least one required check)"
+else fail "HG6 empty required set: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=green qw_run queue dequeued "OPEN DIRTY" "OPEN CLEAN"
+if hg_synced_ok; then pass "HG7 DIRTY + hold: still resolves and syncs (the arm is BEHIND-only)"
+else fail "HG7 DIRTY + hold: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=fail qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_synced_ok && [[ "$(hg_checkscalls)" -ge 1 ]]; then pass "HG8 the checks read fails + hold: still syncs (an unreadable input proceeds as before)"
+else fail "HG8 checks read fails: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=green fw_run bare dequeued "ok:OPEN BEHIND:disarmed" queue
+if fsync_ok && [[ "$(hg_checkscalls)" == 0 ]]; then pass "HG9 flagless --step, disarmed green PR with a hold: syncs as before (the arm is standalone-only)"
+else fail "HG9 --step with a hold: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=green fw_run wait_in dequeued "ok:OPEN BEHIND:disarmed" queue
+if [[ "$QW_RC" -eq 0 && "$(cat "$QW_D/out")" == proceed && "$(hg_checkscalls)" == 0 ]]; then
+  pass "HG10 --queue-wait, disarmed green PR with a hold: prints proceed as before"
+else fail "HG10 --queue-wait with a hold: $(hg_why)"; fi
+qw_done
+# #13709 review: each of these survived a mutation of the predicate it now pins.
+QHOLD=rec QCHECKS=green qw_run other dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_synced_ok; then pass "HG11 no merge_queue rule on the base + hold + green: still syncs (no queue would make it current)"
+else fail "HG11 no merge queue + hold: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=partial qw_run queue_2ctx dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_synced_ok; then pass "HG12 two required contexts, the resolver reports one absent + hold: still syncs (green is every required context)"
+else fail "HG12 two required, one absent: $(hg_why)"; fi
+qw_done
+QHOLD=rec QCHECKS=otherpr qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
+if hg_synced_ok; then pass "HG14 a state=complete marker for a different PR + hold: still syncs (the marker must name this PR)"
+else fail "HG14 marker for another PR: $(hg_why)"; fi
+qw_done
+# HG16: the resolver bound. A hung resolver is killed at HG_RESOLVER_TIMEOUT and the arm syncs as before. The test shortens the
+# bound to 2 s (SOLEUR_HG_RESOLVER_TIMEOUT_S); the stub would sleep 60 s, so dropping the timeout, or ignoring the knob (50 s),
+# reds the elapsed-time bound.
+hg16_t0=$SECONDS
+SOLEUR_HG_RESOLVER_TIMEOUT_S=2 QHOLD=rec QCHECKS=hang qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
+hg16_dt=$((SECONDS - hg16_t0))
+if hg_synced_ok && [[ "$(hg_checkscalls)" == 1 && "$hg16_dt" -lt 30 ]]; then
+  pass "HG16 a hung resolver + hold: killed at the (test-shortened) bound, then syncs as before (${hg16_dt}s)"
+else fail "HG16 hung resolver: dt=${hg16_dt}s $(hg_why)"; fi
+qw_done
+QHOLD=bad QCHECKS=green qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
+# rc 2 (CTO ruling W5): the text says a go cannot lift it and names the record to repair or remove, never "ask for a go".
+hg13_rec="$QW_D/work/.git/soleur-session-state/holds/feat.hold"
+if hg_held_ok && grep -qF "a go cannot lift this; the owner repairs or removes $hg13_rec by hand." "$QW_D/out" \
+   && ! grep -q 'holds nothing but that block' "$QW_D/out"; then
+  pass "HG13 an unreadable hold record (read_hold rc 2) counts as a hold: not synced, and the text says a go cannot lift it"
+else fail "HG13 unreadable record: $(hg_why)"; fi
+qw_done
+# HG15 (#13709 fix round 1): a draft cannot merge, so a held, green, BEHIND draft is synced as before. The stub answers the state
+# line verbatim; HG15b pins that the loop's real state read produces the ` draft` token from isDraft.
+QHOLD=rec QCHECKS=green qw_run queue dequeued "OPEN BEHIND draft" "OPEN CLEAN"
+if hg_synced_ok && [[ "$(hg_checkscalls)" == 0 ]]; then pass "HG15 a held, green, BEHIND draft: still syncs, and the resolver is not read"
+else fail "HG15 held draft: $(hg_why)"; fi
+qw_done
+hg15_jq="$(sed -n "s/^ *loop_read --json state,mergeStateStatus,isDraft --jq '\\(.*\\)'\$/\\1/p" "$SUT" | head -n 1)"
+hg15_d="$(jq -nr '{state:"OPEN",mergeStateStatus:"BEHIND",isDraft:true}' 2>/dev/null | jq -r "$hg15_jq" 2>/dev/null)"
+hg15_r="$(jq -nr '{state:"OPEN",mergeStateStatus:"BEHIND",isDraft:false}' 2>/dev/null | jq -r "$hg15_jq" 2>/dev/null)"
+if [[ -n "$hg15_jq" && "$hg15_d" == "OPEN BEHIND draft" && "$hg15_r" == "OPEN BEHIND" ]]; then
+  pass "HG15b the loop's state read appends ' draft' for a draft and nothing otherwise"
+else fail "HG15b loop state read: jq='$hg15_jq' draft='$hg15_d' ready='$hg15_r'"; fi
 
 # MUTATION ROWS (in-suite, permanent): each mutant of the SUT must turn its scenario red; the control is the real SUT. Each
 # mutation is asserted to differ from the SUT and to land inside queue_wait_gate, so a no-op replace cannot read as a catch.
@@ -2623,7 +2793,9 @@ echo "=== $PASS passed, $FAIL failed ==="
 # G8-1/2; 1 control) = 267, plus 5 mutants of the fix round (G3-9, G3-10, G6-7, G6-8, G9-1) = 272, plus the 4 armed-classification rows of #11789
 # (queued_null, entryonly_null, the not_queued disarmed control, noqueue_null) = 276, plus the 3 gh 2.106 hint rows (H-S1, H-S2, H-S3) = 279,
 # plus the per-read hint failure rows (H-S4 state read, H-S5 post-push read) = 281, plus the gql-stub position-gate row (#13543) = 282,
-# plus the non-numeric position row (#13578 review) = 283, plus its one-line string row (#13578 fix round 1) = 284.
+# plus the non-numeric position row (#13578 review) = 283, plus its one-line string row (#13578 fix round 1) = 284,
+# plus the 10 held-green rows of #13602 item 6 (HG1..HG10) = 294, plus HG11..HG14 of the #13709 review = 298,
+# plus HG15 and HG15b (held drafts) of the #13709 fix round = 300, plus HG16 (the resolver bound, hang mode) = 301.
 # Moved deliberately, in the change that adds or removes a row.
-[[ "$FAIL" -eq 0 && "$PASS" -eq 284 ]]
+[[ "$FAIL" -eq 0 && "$PASS" -eq 301 ]]
 exit $?
