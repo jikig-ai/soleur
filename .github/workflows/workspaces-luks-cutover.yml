@@ -255,18 +255,10 @@ jobs:
       - name: Tear down cloudflared SSH bridge
         if: always()
         shell: bash
-        run: |
-          set +e
-          if [[ -n "${SERVER_IP:-}" ]]; then
-            sudo iptables -t nat -D OUTPUT -d "$SERVER_IP" -p tcp --dport 22 \
-              -j REDIRECT --to-ports 2222 2>/dev/null || true
-          fi
-          if [[ -n "${CLOUDFLARED_PID:-}" ]]; then kill "$CLOUDFLARED_PID" 2>/dev/null || true; fi
-          if [[ -n "${CI_SSH_KEYFILE:-}" && -f "$CI_SSH_KEYFILE" ]]; then shred -u "$CI_SSH_KEYFILE" 2>/dev/null || true; fi
-          # The composite action's caller-side teardown contract ends with this tail. Without it a
-          # bridge flake on the probe path is undiagnosable: the probe reports rc but not WHY, and
-          # SSH is not an available recovery path (hr-no-ssh-fallback-in-runbooks).
-          if [[ -f /tmp/cloudflared.log ]]; then tail -n 200 /tmp/cloudflared.log || true; fi
+        # The bridge's own teardown.sh (T9, #12867 J-a): cloudflared, the CI keyfile, the generated
+        # ssh_config and its known_hosts (bash mode installs no NAT rule), then the tail of
+        # /tmp/cloudflared.log. It reads only what the bridge recorded and always exits 0.
+        run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh
 
   cutover:
     needs: preflight
@@ -393,10 +385,10 @@ jobs:
           cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
           cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}
           # server-ip == WEB_HOST (web-1 private IP, single-sourced from
-          # env.WEB_HOST_PRIVATE_IP): scopes the NAT redirect to the same address
-          # the Run step SSHes to, and enables the keyfile + WEB_HOST_SSH export
-          # the Run step consumes. No infra-state read here — the tunnel ingress
-          # (tunnel.tf) always lands on web-1.
+          # env.WEB_HOST_PRIVATE_IP): bash mode, which exports WEB_HOST_SSH =
+          # `ssh -F <the generated, pinned config>`; WEB_HOST resolves to its
+          # `Host jump` block while web-1 holds the jump (#12867 J-a). No NAT
+          # and no infra-state read here.
           server-ip: ${{ env.WEB_HOST_PRIVATE_IP }}
 
       - name: Run workspaces-luks cutover
@@ -495,7 +487,7 @@ jobs:
           # BLOCKER 3 — content-carrier: ship the script + siblings to a temp dir on the PERSISTENT
           # STATE_DIR (NOT tmpfs /tmp — a tmpfs .env makes the boot-token shred a no-op against the raw
           # device, the F7 anti-pattern the header backup already fixes) and run it AS A FILE. No sudo:
-          # WEB_HOST_SSH lands `-l root`, and sudo's env_reset would scrub HOME + the sourced .env.
+          # WEB_HOST_SSH logs in as root (the generated ssh_config's web-1 User), and sudo's env_reset would scrub HOME + the sourced .env.
           # shellcheck disable=SC2086
           REMOTE_DIR="$(${WEB_HOST_SSH} "$WEB_HOST" 'mkdir -p /var/lib/workspaces-luks && chmod 700 /var/lib/workspaces-luks && mktemp -d /var/lib/workspaces-luks/wl-cutover.XXXXXX')"
           # REMOTE_DIR is HOST output bound for $GITHUB_ENV, which every later step inherits: a second
@@ -565,19 +557,10 @@ jobs:
       - name: Tear down cloudflared SSH bridge
         if: always()
         shell: bash
-        run: |
-          set +e
-          if [[ -n "${SERVER_IP:-}" ]]; then
-            sudo iptables -t nat -D OUTPUT -d "$SERVER_IP" -p tcp --dport 22 \
-              -j REDIRECT --to-ports 2222 2>/dev/null || true
-          fi
-          if [[ -n "${CLOUDFLARED_PID:-}" ]]; then
-            kill "$CLOUDFLARED_PID" 2>/dev/null || true
-          fi
-          if [[ -n "${CI_SSH_KEYFILE:-}" && -f "$CI_SSH_KEYFILE" ]]; then
-            shred -u "$CI_SSH_KEYFILE" 2>/dev/null || true
-          fi
-          if [[ -f /tmp/cloudflared.log ]]; then tail -n 200 /tmp/cloudflared.log || true; fi
+        # The bridge's own teardown.sh (T9, #12867 J-a): cloudflared, the CI keyfile, the generated
+        # ssh_config and its known_hosts (bash mode installs no NAT rule), then the tail of
+        # /tmp/cloudflared.log. It reads only what the bridge recorded and always exits 0.
+        run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh
 
       - name: Cutover summary
         if: always()

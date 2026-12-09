@@ -16,6 +16,7 @@ apps/web-platform/infra/bastion-hostkey-proof-parity.test.sh	1
 apps/web-platform/infra/bastion-hostkey-proof.test.sh	1
 apps/web-platform/infra/bastion-jump-log.test.sh	1
 apps/web-platform/infra/bastion-kernel-marker.test.sh	1
+apps/web-platform/infra/bastion-ssh-host-key.test.sh	1
 apps/web-platform/infra/bastion.test.sh	1
 apps/web-platform/infra/betterstack-alert-structure.test.sh	2
 apps/web-platform/infra/bwrap-userns-sysctl.test.sh	3
@@ -169,6 +170,7 @@ apps/web-platform/infra/rule-audit-inngest-pin-workflow-guard.test.sh	2
 apps/web-platform/infra/run-registered-suites.test.sh	4
 apps/web-platform/infra/sandbox-canary-soak.test.sh	3
 apps/web-platform/infra/scripts/gen-github-egress-cidr.test.sh	3
+apps/web-platform/infra/scripts/jump-dial-probe.test.sh	1
 apps/web-platform/infra/scripts/sigpipe-triage-feasibility.test.sh	1
 apps/web-platform/infra/scripts/sync-ci-ssh-access-token.test.sh	1
 apps/web-platform/infra/seo-redirect-monitors.test.sh	3

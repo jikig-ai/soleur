@@ -28,6 +28,21 @@ resource "cloudflare_zero_trust_tunnel_cloudflared" "web" {
   }
 }
 
+# (#12867 J-a, F1) The jump role map: every web host's private address plus the bastion's, beside its only Terraform
+# reader (the ssh. ingress below). local.bastion_private_ip stays a literal in bastion.tf, so reading it here adds no
+# bastion resource to the per-merge -target set (ADR-327 "Roles"); web-hosts-generic.test.sh pins the literal.
+#
+# local.jump_holder is the ONE value that names the host CI's ssh. ingress lands on: a var.web_hosts key or "bastion".
+# A local, not a variable, so a committed edit of this line is the only way to move it: a local has no TF_VAR_ channel
+# (Ruled by CTO agent, 2026-12-08, D2). An unknown name fails the plan at the map index below. J-b's flip is a one-line
+# edit of it. scripts/lib/jump-holder.sh reads the same line for the bridge, DR-1 and C2: keep exactly one top-level
+# `  jump_holder = "<bastion|web-N>"` line in a locals block of this file (the `terraform fmt` shape).
+locals {
+  jump_holder            = "web-1"
+  jump_role_private_ips  = merge({ for k, h in var.web_hosts : k => h.private_ip }, { bastion = local.bastion_private_ip })
+  jump_holder_private_ip = local.jump_role_private_ips[local.jump_holder]
+}
+
 resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web" {
   account_id = var.cf_account_id
   tunnel_id  = cloudflare_zero_trust_tunnel_cloudflared.web.id
@@ -73,8 +88,9 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web" {
     # public SERVER_IP).
     ingress_rule {
       hostname = "ssh.${var.app_domain_base}"
-      # The jump host is the keyed `jump` field (exactly one, variables.tf; web-1 today).
-      service = "ssh://${one([for h in values(var.web_hosts) : h.private_ip if h.jump])}:22"
+      # The jump holder's address (#12867 J-a): local.jump_holder through local.jump_role_private_ips, so a web host key
+      # or the bastion. web-1 today, which renders the same ssh://<web-1 private ip>:22 as before J-a.
+      service = "ssh://${local.jump_holder_private_ip}:22"
     }
     # #6122 (ADR-096) — registry PUSH ingress. A web-host cloudflared connector proxies to
     # the private-net zot host, so the registry host needs NO cloudflared of its own. CI runs
@@ -214,8 +230,8 @@ resource "cloudflare_zero_trust_access_policy" "deploy_service_token" {
 # GitHub Actions runs `cloudflared access tcp --hostname ssh.${app_domain_base}`
 # carrying TUNNEL_SERVICE_TOKEN_ID + TUNNEL_SERVICE_TOKEN_SECRET. CF Access
 # validates the headers and bridges the raw TCP forward into the tunnel,
-# where the answering cloudflared connector delivers to the jump host's sshd (the
-# var.web_hosts key with `jump = true`, web-1 today) — origin-relative since #6594, so the
+# where the answering cloudflared connector delivers to the jump holder's sshd
+# (local.jump_holder, web-1 today) — origin-relative since #6594, so the
 # bridge lands on the jump host no matter which connector replica CF selects.
 
 resource "cloudflare_zero_trust_access_application" "ssh" {

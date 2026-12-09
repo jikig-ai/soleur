@@ -33,8 +33,8 @@
 # and git-data-cutover use. Creds are held here in GitHub secrets; nothing is held on the host.
 #
 # Host identity on that bridge (#7226, ADR-237): the composite verifies web-1 against the committed
-# ECDSA-P256 pin in apps/web-platform/infra/web-1-ssh-host-key.pub (strict host-key checking,
-# HostKeyAlias=web-1), so a CF-edge adversary without web-1's host private key can no longer return
+# ECDSA-P256 pin in apps/web-platform/infra/web-1-ssh-host-key.pub (strict host-key checking under the
+# web-1 alias of its generated ssh_config, #12867 J-a), so a CF-edge adversary without web-1's host private key can no longer return
 # a forged PASSED verdict. A pin mismatch fails this run closed — never loosen the bridge's options
 # to recover; re-capture the pin (runbook git-data-luks-cutover-5274.md, web-1 re-capture). Before
 # the pinned bridge merged, this verdict travelled over an unverified channel; see the counsel-audit
@@ -215,9 +215,10 @@ jobs:
           infra-dir: ${{ env.INFRA_DIR }}
           cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
           cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}
-          # server-ip == WEB_HOST (10.0.1.10): scopes the NAT redirect to the
-          # address the probe SSHes to + enables the WEB_HOST_SSH export. No
-          # infra-state read here. Single-sourced from env.WEB_HOST_PRIVATE_IP.
+          # server-ip == WEB_HOST (web-1's private address): bash mode, which exports
+          # WEB_HOST_SSH = `ssh -F <generated config>`; WEB_HOST is an alias of its
+          # `Host jump` block (#12867 J-a). No NAT and no infra-state read here.
+          # Single-sourced from env.WEB_HOST_PRIVATE_IP.
           server-ip: ${{ env.WEB_HOST_PRIVATE_IP }}
 
       - name: Re-assert /workspaces LUKS at-rest (read-only)
@@ -227,9 +228,9 @@ jobs:
         # rename fails loudly instead of quietly leaning on the fallback.
         id: reassert
         env:
-          # The bridge exports WEB_HOST_SSH as the exact ssh invocation (key -i <keyfile> + the
-          # iptables NAT redirect scoped to server-ip; no ProxyCommand — the Go/bash client dials
-          # 10.0.1.10:22 which the kernel redirects to the local cloudflared forward).
+          # The bridge exports WEB_HOST_SSH as the exact ssh invocation, `ssh -F <generated config>`
+          # (#12867 J-a): WEB_HOST is web-1's address, an alias of the config's `Host jump` block, which
+          # dials the local cloudflared listener under web-1's pin with the CI key. No NAT rule.
           WEB_HOST: ${{ env.WEB_HOST_PRIVATE_IP }}
           # prd_workspaces_luks-scoped boot token — luks-monitor.sh reads WORKSPACES_LUKS_KEY via
           # `doppler … --config prd_workspaces_luks`, so it needs this token. Delivered via a 0600
@@ -661,19 +662,10 @@ jobs:
       - name: Tear down cloudflared SSH bridge
         if: always()
         shell: bash
-        run: |
-          set +e
-          if [[ -n "${SERVER_IP:-}" ]]; then
-            sudo iptables -t nat -D OUTPUT -d "$SERVER_IP" -p tcp --dport 22 \
-              -j REDIRECT --to-ports 2222 2>/dev/null || true
-          fi
-          if [[ -n "${CLOUDFLARED_PID:-}" ]]; then
-            kill "$CLOUDFLARED_PID" 2>/dev/null || true
-          fi
-          if [[ -n "${CI_SSH_KEYFILE:-}" && -f "$CI_SSH_KEYFILE" ]]; then
-            shred -u "$CI_SSH_KEYFILE" 2>/dev/null || true
-          fi
-          if [[ -f /tmp/cloudflared.log ]]; then tail -n 200 /tmp/cloudflared.log || true; fi
+        # The bridge's own teardown.sh (T9, #12867 J-a): cloudflared, the CI keyfile, the generated
+        # ssh_config and its known_hosts (bash mode installs no NAT rule), then the tail of
+        # /tmp/cloudflared.log. It reads only what the bridge recorded and always exits 0.
+        run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh
 
       # The alarm steps run AFTER the bridge teardown above, so the CI SSH key is already shredded
       # before any `gh` call is made.

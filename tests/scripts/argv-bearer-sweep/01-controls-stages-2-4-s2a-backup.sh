@@ -676,6 +676,8 @@ case "${1:-}" in
   run)
     [[ "$*" == "run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform console" ]] || exit 64
     expr=""; IFS= read -r -d '' expr || true
+    # #12867 J-a: the ssh. origin (the jump holder's address) is its own one-expression read.
+    if [[ "$expr" == 'local.jump_holder_private_ip'$'\n' ]]; then printf '%s\n' '"10.0.1.12"'; exit 0; fi
     [[ "$expr" == 'jsonencode([var.web_hosts["'+([a-z0-9-])'"].private_ip, local.registry_endpoint])'$'\n' ]] || exit 1
     printf '%s\n' '"[\"10.0.1.12\",\"10.0.1.30:5000\"]"' ;;
   secrets)
@@ -765,8 +767,17 @@ for mode in env flag; do
 done
 # mutations: argv restored on the second call; guards removed. A mutated copy lives outside the infra
 # directory, so its $INFRA_DIR-relative call to the tf-var wrapper (#9294) would not resolve — redirect it
-# to the exact argv the wrapper runs; the tuple double refuses anything else.
-vt_lib_stub() { mutated_copy "$1" "$1" 'bash "$INFRA_DIR/../../../scripts/lib/doppler-read.sh" tf' 'dop''pler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform'; }
+# to the exact argv the wrapper runs; the tuple double refuses anything else. #12867 J-a: there are two such reads now
+# (the tuple and the jump holder's address), and the two sourced libs (the T5 tunnel-config read, the holder lexer)
+# are pinned to this checkout's copies by absolute path.
+vt_lib_stub() {
+  local i
+  for i in 1 2; do
+    mutated_copy "$1" "$1" 'bash "$INFRA_DIR/../../../scripts/lib/doppler-read.sh" tf' 'dop''pler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform'
+  done
+  mutated_copy "$1" "$1" 'source "$INFRA_DIR/../../../scripts/lib/tunnel-config-read.sh"' "source \"$REPO_ROOT/scripts/lib/tunnel-config-read.sh\""
+  mutated_copy "$1" "$1" 'source "$INFRA_DIR/../../../scripts/lib/jump-holder.sh"' "source \"$REPO_ROOT/scripts/lib/jump-holder.sh\""
+}
 mutated_copy "$VTIO" "$SYN/vtio-argv.sh" '< <(printf '"'"'header = "X-Signature-256: sha256=%s"\nheader = "CF-Access-Client-Id: %s"\nheader = "CF-Access-Client-Secret: %s"\n'"'"' \
           "$HMAC" "$CF_ACCESS_ID" "$CF_ACCESS_SECRET")' '-H "CF-Access-Client-Secret: ${CF_ACCESS_SECRET}"'
 vt_lib_stub "$SYN/vtio-argv.sh"

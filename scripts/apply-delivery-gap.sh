@@ -74,7 +74,7 @@ RUNBOOK='knowledge-base/engineering/operations/runbooks/apply-web-platform-infra
 INFRA_SSH_STEP='Terraform apply (SSH-provisioned resources, over the bridge)'
 
 # key|workflow file|display name (must equal the workflow `name:`)|kill-switch function|stale cap in minutes
-# (cap > the workflow's `apply` job timeout: deploy-fix 90 min + a web-1-swap queue, infra 53 min).
+# (cap > the workflow's `apply` job timeout: deploy-fix 90 min + a web-1-swap queue, infra 59 min since #12867 J-a).
 WATCHED=(
   "deploy-fix|apply-deploy-pipeline-fix.yml|Apply deploy-pipeline-fix|ks_deploy_fix|150"
   "infra|apply-web-platform-infra.yml|Apply web-platform infra (Doppler/Cloudflare/BetterStack/GitHub-App/Inngest/firewall)|ks_infra|120"
