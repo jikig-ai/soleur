@@ -1169,7 +1169,16 @@ Covered by the Guard Contract matrices (run as mutants inside the suites), the A
 
 **Tier:** advisory ([Updated 2026-12-09] PR-3b1 edits no UI surface; PR-3b2 carries AC-B16 — a distinct flag-off refusal, one copy-deck row with copywriter sign-off, Approve absent at landing-page render, frame 26 of `credential-vend-approval.pen` without Reload, so no new wireframe (CPO plan review, F87); its agent texts join PR-3a's reason→agent-text map and follow the copy deck)
 **Decision:** reviewed
-**Agents invoked:** cpo (2026-12-04 sign-off covers PR-3), copywriter (copy deck)
+**Agents invoked:** cpo (2026-12-04 sign-off covers PR-3; 2026-12-09 sign-off GRANTED for PR-3b1 with conditions below), copywriter (copy deck)
+
+**CPO PR-3b1 sign-off conditions (2026-12-09):**
+
+1. PR-3b1: add the `github_push_branch` fallback to the copy deck's `session-restart-required` row in the same commit as `vend-agent-text.ts`; a test asserts the agent text equals the deck string exactly. Copywriter sign-off stays with C4 (flag-on).
+2. PR-3b1: the hash-key move changes only import paths and `vi.mock` targets in existing approval-surface tests; any changed expected value, hash or rendered string voids this sign-off.
+3. PR-3b1: this record (done).
+4. PR-3b2: reconcile the copy deck's `chain-dead` row with this plan's `chain-dead` text before the emitter lands; copywriter signs off the winner.
+5. PR-3b2: AC-B16 merges with the vend-row creator per F87, not deferred further.
+6. Flag-on PR: C4 stands; the B-2 dogfood shows a push that works flag-off still works flag-on for an entitled session.
 **Skipped specialists:** ux-design-lead (no new screen in PR-3b1 or PR-3b2)
 **Pencil available:** yes
 
