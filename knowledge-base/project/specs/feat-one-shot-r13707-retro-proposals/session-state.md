@@ -31,3 +31,4 @@ run_health_dir: .soleur/runs/feat-one-shot-r13707-retro-proposals-20261209T09444
 ## Operator Constraints
 
 - constraint: Standing limits, no prod apply, no workflow dispatch and no credential change without the owners typed go. Never read secrets. Never open doppler.json.
+- ci-is-the-gate: operator asked on 2026-12-09 to rely on CI; the local battery escalates to a full run (this PR edits the test runner) and was refused behind a sibling full-gate run.
