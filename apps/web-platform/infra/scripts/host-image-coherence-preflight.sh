@@ -38,14 +38,27 @@
 #                              production workflows use this because they must
 #                              evaluate Terraform under the canonical Doppler
 #                              tf-var environment; it is also the test seam.
+#                              An operator shell must NOT carry it: the
+#                              break-glass line runs `env -u` on it, INFRA_DIR
+#                              and HOST_SCRIPTS_SEED_DIR (#13737).
 #   HOST_SCRIPTS_SEED_DIR    TEST ONLY. inject an already-extracted host-scripts
 #                              dir instead of `docker create` + `docker cp` from
 #                              $PINNED.
+#
+# Provenance (#13737 item 3): the run prints where WANT, INFRA_DIR and GOT came from, so a hash
+# left in the operator's shell from an earlier session cannot pass as one this tree computed. The
+# break-glass chain runs it with all three inputs unset (`env -u`). Under the HOST_SCRIPTS_SEED_DIR
+# seam the verdict line says so and does not license an apply.
+#
+# sha256 of empty content (e3b0c442…b855) is refused on either side: it is what the boot
+# recompute prints over an EMPTY host-scripts tree and what a hash over no files evaluates to, so
+# two empty sides agreeing proves nothing.
 #
 # Exit: 0 = coherent (safe to -replace); non-zero = ABORT (do NOT -replace).
 set -euo pipefail
 
 die() { echo "::error::host-image-coherence-preflight: $*" >&2; exit 1; }
+EMPTY_SHA256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 
 : "${PINNED:?PINNED (pinned @sha256 image ref) is required}"
 
@@ -63,15 +76,27 @@ fi
 #    console local.host_scripts_content_hash — do NOT re-implement the file list
 #    in bash, which would drift from server.tf's lockstep-with-Dockerfile list).
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-INFRA_DIR="${INFRA_DIR:-$(cd "$SCRIPT_DIR/.." && pwd)}"
+if [[ -n "${INFRA_DIR:-}" ]]; then
+  printf 'INFRA_DIR source: environment (%q)\n' "$INFRA_DIR"
+else
+  INFRA_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+  printf 'INFRA_DIR source: default (%q)\n' "$INFRA_DIR"
+fi
 if [[ -n "${HOST_SCRIPTS_WANT_HASH:-}" ]]; then
   WANT="$HOST_SCRIPTS_WANT_HASH"
+  WANT_FROM="environment (HOST_SCRIPTS_WANT_HASH)"
+  echo "WANT source: environment (HOST_SCRIPTS_WANT_HASH=${WANT})"
 else
   WANT="$(cd "$INFRA_DIR" && terraform console -input=false <<<'local.host_scripts_content_hash' | tr -d '"')" \
     || die "terraform console failed to resolve local.host_scripts_content_hash."
+  WANT_FROM="terraform console"
+  printf 'WANT source: terraform console local.host_scripts_content_hash in %q\n' "$INFRA_DIR"
 fi
 if [[ ! "$WANT" =~ ^[0-9a-f]{64}$ ]]; then
   die "applied hash WANT='${WANT}' is not ^[0-9a-f]{64}\$ (terraform console failure or unresolved vars)."
+fi
+if [[ "$WANT" == "$EMPTY_SHA256" ]]; then
+  die "applied hash WANT is the sha256 of empty content (${EMPTY_SHA256}): it was computed over no files, so it proves nothing about the host-scripts. Check the WANT source above. NOT proceeding."
 fi
 
 # 3. Extract the pinned image's baked host-scripts. In prod, docker-cp them out of
@@ -80,8 +105,12 @@ CLEANUP_DIR=""
 if [[ -n "${HOST_SCRIPTS_SEED_DIR:-}" ]]; then
   SEED="$HOST_SCRIPTS_SEED_DIR"
   [[ -d "$SEED" ]] || die "HOST_SCRIPTS_SEED_DIR='${SEED}' is not a directory."
+  GOT_FROM="TEST SEAM HOST_SCRIPTS_SEED_DIR"
+  printf 'GOT source: TEST SEAM HOST_SCRIPTS_SEED_DIR (%q)\n' "$SEED"
 else
   command -v docker >/dev/null 2>&1 || die "docker not available to extract baked host-scripts."
+  GOT_FROM="docker image"
+  echo "GOT source: docker image ${PINNED}"
   SEED="$(mktemp -d)"
   CLEANUP_DIR="$SEED"
   CNAME="host-image-coherence-preflight-seed-$$"
@@ -105,10 +134,18 @@ GOT="$(cd "$SEED" && find . -type f -exec sha256sum {} + | awk '{print $1}' | LC
 if [[ ! "$GOT" =~ ^[0-9a-f]{64}$ ]]; then
   die "recomputed hash GOT='${GOT}' is not ^[0-9a-f]{64}\$ (empty/garbage extraction)."
 fi
+if [[ "$GOT" == "$EMPTY_SHA256" ]]; then
+  die "recomputed hash GOT is the sha256 of empty content (${EMPTY_SHA256}): the pinned image ${DIGEST} holds no files under /opt/soleur/host-scripts (or the GOT source above is empty). A host booted on it would abort at cloud-init stage=verify. NOT proceeding."
+fi
 
 # 5. The load-bearing comparison.
 if [[ "$GOT" != "$WANT" ]]; then
   die "COHERENCE MISMATCH: the pinned digest ${DIGEST} bakes host-scripts hashing to ${GOT}, but the applied local.host_scripts_content_hash is ${WANT}. Creating or replacing a host on this image would RE-ABORT at cloud-init stage=verify, leaving it dark (runcmd is once-per-instance; no reboot repairs it). The checkout has drifted from the pinned image — either pin an older digest whose baked scripts match this tree, or wait for the image rebuild that matches this commit (web-platform-release.yml rebuilds on every merge to main). NOT proceeding."
 fi
 
-echo "host-image-coherence-preflight: COHERENT — pinned ${DIGEST} baked host-scripts hash == applied ${WANT}. Safe to -replace."
+if [[ "$GOT_FROM" == "TEST SEAM"* ]]; then
+  VERDICT_TAIL="This is a TEST SEAM result: do NOT apply on it."
+else
+  VERDICT_TAIL="Safe to -replace."
+fi
+echo "host-image-coherence-preflight: COHERENT — pinned ${DIGEST} baked host-scripts hash == applied ${WANT} (WANT from ${WANT_FROM}; GOT from ${GOT_FROM}). ${VERDICT_TAIL}"

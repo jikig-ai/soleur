@@ -50,7 +50,6 @@ MISMATCH_HASH="$(printf 'deadbeef%.0s' {1..8})"
 # local.host_scripts_content_hash.
 STUB_DIR="$(mktemp -d)"
 EMPTY_INFRA="$(mktemp -d)"
-trap 'rm -rf "$SEED" "$STUB_DIR" "$EMPTY_INFRA"' EXIT
 {
   printf '#!/usr/bin/env bash\n'
   printf 'HASH=%q\nLOG_DIR=%q\n' "$MATCH_HASH" "$STUB_DIR"
@@ -621,8 +620,13 @@ APPLY_LINE = "terraform apply -no-color -input=false tfplan 2>&1 | tf_redact_ran
 STAMP_LINE = "printf 'BOOT_TRAIL_SINCE=%s\\n' \"$(date -u +%s)\" >> \"$GITHUB_ENV\""
 PLAN_ONLY = ("inputs.plan_only != true", "${{ inputs.plan_only != true }}")
 
-check("HOST_SCRIPTS_SEED_DIR (the preflight's test seam) appears nowhere in the workflow",
-      "HOST_SCRIPTS_SEED_DIR" not in raw)
+# The break-glass echo line names the seam exactly once, to UNSET it (T15, #13737 item 3). Strip
+# that one token, counted, and the seam must then appear nowhere.
+UNSET_SEAM = "-u HOST_SCRIPTS_SEED_DIR"
+check(f"the workflow names {UNSET_SEAM!r} exactly once (the break-glass line), got {raw.count(UNSET_SEAM)}",
+      raw.count(UNSET_SEAM) == 1)
+check("HOST_SCRIPTS_SEED_DIR (the preflight's test seam) appears nowhere else in the workflow",
+      "HOST_SCRIPTS_SEED_DIR" not in raw.replace(UNSET_SEAM, "", 1))
 
 def lines(step):
     return [l.strip() for l in str(step.get("run") or "").splitlines()
@@ -724,6 +728,170 @@ PY
   fi
 }
 
+# --- #13737 item 3: provenance and the empty-content hash ---------------------------------------
+# sha256("") is what the boot pipeline prints over an EMPTY host-scripts tree, and what a hash over
+# an empty file list evaluates to. Both sides agreeing on it proves nothing: the preflight refuses it
+# on either side. The constant is derived here and pinned to the literal, so a typo in either is RED.
+EMPTY="$(printf '' | sha256sum | cut -d' ' -f1)"
+EMPTY_LIT=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+EMPTY_SEED="$(mktemp -d)"
+DOCKER_STUB_DIR="$(mktemp -d)"
+DOCKER_TMP="$(mktemp -d)"
+trap 'rm -rf "$SEED" "$STUB_DIR" "$EMPTY_INFRA" "$EMPTY_SEED" "$DOCKER_STUB_DIR" "$DOCKER_TMP"' EXIT
+
+t_empty_constant() {
+  if [[ "$EMPTY" == "$EMPTY_LIT" && "$(seed_hash "$EMPTY_SEED")" == "$EMPTY_LIT" ]]; then
+    _report "T10a the empty-content constant is sha256(\"\") and is what an empty seed recomputes to" ok
+  else
+    _report "T10a the empty-content constant is sha256(\"\") and is what an empty seed recomputes to" fail \
+      "EMPTY=$EMPTY empty-seed=$(seed_hash "$EMPTY_SEED")"
+  fi
+}
+
+# T10: WANT == GOT == sha256("") (an empty seed against an empty-list hash) used to read COHERENT.
+t_empty_both_refused() {
+  local rc=0 out
+  out=$(PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$EMPTY_SEED" HOST_SCRIPTS_WANT_HASH="$EMPTY" \
+    bash "$PREFLIGHT" 2>&1) || rc=$?
+  if [[ "$rc" -ne 0 ]] && grep -qF "applied hash WANT is the sha256 of empty content" <<<"$out" \
+     && ! grep -qF "COHERENT" <<<"$out"; then
+    _report "T10 WANT == GOT == sha256(\"\") is refused on the WANT side, never COHERENT" ok
+  else
+    _report "T10 WANT == GOT == sha256(\"\") is refused on the WANT side, never COHERENT" fail "rc=$rc out='$out'"
+  fi
+}
+
+# T11: an empty-content WANT against a real seed. It already failed as a generic mismatch, so the
+# row asserts the TEXT: the operator must learn WANT was computed over nothing.
+t_empty_want_refused() {
+  local rc=0 out
+  out=$(PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$SEED" HOST_SCRIPTS_WANT_HASH="$EMPTY" \
+    bash "$PREFLIGHT" 2>&1) || rc=$?
+  if [[ "$rc" -ne 0 ]] && grep -qF "applied hash WANT is the sha256 of empty content" <<<"$out" \
+     && ! grep -qF "COHERENCE MISMATCH" <<<"$out"; then
+    _report "T11 an empty-content WANT is named as such, not as a generic mismatch" ok
+  else
+    _report "T11 an empty-content WANT is named as such, not as a generic mismatch" fail "rc=$rc out='$out'"
+  fi
+}
+
+# T12: a real WANT against an empty seed (an image with no baked host-scripts).
+t_empty_got_refused() {
+  local rc=0 out
+  out=$(PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$EMPTY_SEED" HOST_SCRIPTS_WANT_HASH="$MATCH_HASH" \
+    bash "$PREFLIGHT" 2>&1) || rc=$?
+  if [[ "$rc" -ne 0 ]] && grep -qF "recomputed hash GOT is the sha256 of empty content" <<<"$out" \
+     && ! grep -qF "COHERENCE MISMATCH" <<<"$out"; then
+    _report "T12 an empty-content GOT is named as such, not as a generic mismatch" ok
+  else
+    _report "T12 an empty-content GOT is named as such, not as a generic mismatch" fail "rc=$rc out='$out'"
+  fi
+}
+
+# T13: WHERE WANT came from is printed. A hash left in the operator's shell from an earlier session
+# is indistinguishable from a fresh one unless the run says which source it read. Both arms, and
+# both INFRA_DIR sources (it decides which tree terraform console evaluates).
+t_want_provenance() {
+  local rc1=0 rc2=0 rc3=0 o1 o2 o3 infra_default
+  infra_default="$(cd "$(dirname "$PREFLIGHT")/.." && pwd)"
+  o1=$(env -u INFRA_DIR PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$SEED" HOST_SCRIPTS_WANT_HASH="$MATCH_HASH" \
+    bash "$PREFLIGHT" 2>&1) || rc1=$?
+  o2=$(env -u HOST_SCRIPTS_WANT_HASH PATH="$STUB_DIR:$PATH" PINNED="$VALID_PINNED" \
+    HOST_SCRIPTS_SEED_DIR="$SEED" INFRA_DIR="$EMPTY_INFRA" bash "$PREFLIGHT" 2>&1) || rc2=$?
+  o3=$(PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$SEED" HOST_SCRIPTS_WANT_HASH="$MATCH_HASH" \
+    INFRA_DIR="$EMPTY_INFRA" bash "$PREFLIGHT" 2>&1) || rc3=$?
+  if [[ "$rc1$rc2$rc3" == "000" ]] \
+     && grep -qxF "WANT source: environment (HOST_SCRIPTS_WANT_HASH=$MATCH_HASH)" <<<"$o1" \
+     && grep -qxF "INFRA_DIR source: default ($infra_default)" <<<"$o1" \
+     && grep -qxF "WANT source: terraform console local.host_scripts_content_hash in $EMPTY_INFRA" <<<"$o2" \
+     && grep -qxF "INFRA_DIR source: environment ($EMPTY_INFRA)" <<<"$o2" \
+     && grep -qxF "INFRA_DIR source: environment ($EMPTY_INFRA)" <<<"$o3" \
+     && ! grep -qF "terraform console" <<<"$o1"; then
+    _report "T13 the WANT and INFRA_DIR sources are printed for both arms" ok
+  else
+    _report "T13 the WANT and INFRA_DIR sources are printed for both arms" fail \
+      "rc=$rc1/$rc2/$rc3 o1='$o1' o2='$o2' o3='$o3'"
+  fi
+}
+
+# T14: WHERE GOT came from is printed, and the verdict line carries both sources. Under the SEED
+# seam it says it is a test seam and must not license an apply.
+t_got_provenance() {
+  local rc=0 out last
+  out=$(PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$SEED" HOST_SCRIPTS_WANT_HASH="$MATCH_HASH" \
+    bash "$PREFLIGHT" 2>&1) || rc=$?
+  last="$(tail -1 <<<"$out")"
+  if [[ "$rc" -eq 0 ]] && grep -qxF "GOT source: TEST SEAM HOST_SCRIPTS_SEED_DIR ($SEED)" <<<"$out" \
+     && [[ "$last" == *"COHERENT"* && "$last" == *"WANT from environment (HOST_SCRIPTS_WANT_HASH)"* \
+        && "$last" == *"GOT from TEST SEAM HOST_SCRIPTS_SEED_DIR"* && "$last" == *"do NOT apply"* ]]; then
+    _report "T14 the GOT source is printed and the verdict line names both sources (seam: do NOT apply)" ok
+  else
+    _report "T14 the GOT source is printed and the verdict line names both sources (seam: do NOT apply)" fail \
+      "rc=$rc out='$out'"
+  fi
+}
+
+# T15: the break-glass chain the per-PR apply HALT prints runs the preflight with the three inputs
+# UNSET, inside the canonical Doppler tf-var environment, from the infra root. A value left in the
+# operator's shell can then not stand in for the one this tree computes. Read from the PARSED
+# workflow, the `apply` job's own run lines.
+t_breakglass_line_unsets_inputs() {
+  local detail rc=0
+  detail=$(python3 -I - "$REPO_ROOT" 2>&1 <<'PY'
+import sys
+from pathlib import Path
+import yaml
+wf = yaml.safe_load((Path(sys.argv[1]) / ".github/workflows/apply-web-platform-infra.yml").read_text())
+want = ('(cd apps/web-platform/infra && doppler run -p soleur -c prd_terraform --name-transformer tf-var -- '
+        'env -u HOST_SCRIPTS_WANT_HASH -u INFRA_DIR -u HOST_SCRIPTS_SEED_DIR PINNED=\\"\\$PINNED\\" '
+        'bash scripts/host-image-coherence-preflight.sh)')
+hits = [l.strip() for st in wf["jobs"]["apply"]["steps"] for l in str(st.get("run") or "").splitlines()
+        if "host-image-coherence-preflight.sh" in l and l.strip().startswith('echo "::error::')]
+if len(hits) != 1:
+    print(f"want exactly one break-glass echo naming the preflight in the apply job, got {len(hits)}")
+    sys.exit(1)
+if want not in hits[0]:
+    print(f"break-glass line does not carry {want!r}: {hits[0][:300]!r}")
+    sys.exit(1)
+print("ok")
+PY
+) || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    _report "T15 the break-glass preflight line unsets WANT, INFRA_DIR and the seed seam inside doppler tf-var" ok
+  else
+    _report "T15 the break-glass preflight line unsets WANT, INFRA_DIR and the seed seam inside doppler tf-var" fail "$detail"
+  fi
+}
+
+# T16: the docker path, against an image that holds no host-scripts, refuses on the empty GOT AND
+# removes its scratch dir. A stub `docker` logs argv and refuses anything but create/cp/rm; `cp`
+# copies nothing (the empty image). TMPDIR is a fresh dir, so "empty afterwards" is the cleanup
+# proof, and the cp argv naming a dir under it is the positive control that one was really made.
+t_docker_path_empty_image_cleans_up() {
+  local rc=0 out argv
+  {
+    printf '#!/usr/bin/env bash\nLOG=%q\n' "$DOCKER_STUB_DIR/argv.log"
+    cat <<'STUB'
+printf '%s\n' "$*" >> "$LOG"
+case "${1:-}" in create|cp|rm) exit 0 ;; *) exit 64 ;; esac
+STUB
+  } > "$DOCKER_STUB_DIR/docker"
+  chmod +x "$DOCKER_STUB_DIR/docker"
+  out=$(env -u HOST_SCRIPTS_SEED_DIR PATH="$DOCKER_STUB_DIR:$PATH" TMPDIR="$DOCKER_TMP" \
+    PINNED="$VALID_PINNED" HOST_SCRIPTS_WANT_HASH="$MATCH_HASH" bash "$PREFLIGHT" 2>&1) || rc=$?
+  argv="$(cat "$DOCKER_STUB_DIR/argv.log" 2>/dev/null || true)"
+  if [[ "$rc" -ne 0 ]] && grep -qF "recomputed hash GOT is the sha256 of empty content" <<<"$out" \
+     && grep -q '^create ' <<<"$argv" && grep -qF "cp host-image-coherence-preflight-seed-" <<<"$argv" \
+     && grep -qF " $DOCKER_TMP/" <<<"$argv" && grep -q '^rm ' <<<"$argv" \
+     && grep -qxF "GOT source: docker image $VALID_PINNED" <<<"$out" \
+     && [[ -z "$(ls -A "$DOCKER_TMP")" ]]; then
+    _report "T16 an image with no host-scripts is refused on the empty GOT and leaves no scratch dir" ok
+  else
+    _report "T16 an image with no host-scripts is refused on the empty GOT and leaves no scratch dir" fail \
+      "rc=$rc argv='$argv' tmp='$(ls -A "$DOCKER_TMP")' out='$out'"
+  fi
+}
+
 # Instrument self-test (ADR-193): _report must move both counters, or "0 failed" means nothing.
 _report "instrument self-test (ok arm)" ok >/dev/null
 _report "instrument self-test (fail arm)" fail >/dev/null 2>&1
@@ -742,11 +910,19 @@ t_missing_pinned_aborts
 t_boot_hash_is_tree_hash
 t_preflight_asks_for_tree_hash
 t_dispatch_jobs_wire_preflight
+t_empty_constant
+t_empty_both_refused
+t_empty_want_refused
+t_empty_got_refused
+t_want_provenance
+t_got_provenance
+t_breakglass_line_unsets_inputs
+t_docker_path_empty_image_cleans_up
 
 echo "=== $pass passed, $fail failed ==="
 # Case-count floor: reported through printf + exit, never through _report, so a
 # deleted case call cannot pass as "0 failed" (a gutted _report is the self-test's).
-expected=9
+expected=17
 if [[ $((pass + fail)) -ne "$expected" ]]; then
   printf 'case-count floor: ran %s of %s\n' "$((pass + fail))" "$expected" >&2
   exit 1
