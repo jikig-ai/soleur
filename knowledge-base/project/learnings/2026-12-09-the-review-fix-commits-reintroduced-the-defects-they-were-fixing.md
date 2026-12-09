@@ -52,7 +52,7 @@ Treat a review fix commit as new code and review it on its own. A fix written fr
 17. **A commit was blocked with "staging could not be simulated (copy-failed)".** Recovery: `git add` as one call and the commit as a second, as the deny said. **Prevention:** already hook-guided. The cause was the tmpfs quota (item 16).
 18. **`review-scan-gate.sh` was given its paths on stdin** and reported `skip files=0`. Recovery: passed the paths as arguments. **Prevention:** filed on #13818. The gate should refuse an empty argument list when stdin is not a terminal.
 19. **My main-panel brief was made by `sed` from the design-pass brief and lost the finding-heading clause (AN-3).** Recovery: none needed this round, because seats used headings anyway. **Prevention:** #13818 tracks a script that emits the reply contract verbatim instead of hand copies.
-20. **A second ratchet-lane RED, `test-affected-kb-consumers` rows 2 and b1, appeared after the guard fix.** The new `plan-agent-steps.test.sh` names `knowledge-base/project/plans` only as a path under its temp-dir fixture root. Recovery: a baseline row (9d8c25ea98), the suite's documented route for a fixture-only path. **Prevention:** read every `member=… verdict=RED` line of a lane run, not only the first.
+20. **A second ratchet-lane RED, `test-affected-kb-consumers` rows 2 and b1, surfaced after the guard fix.** The new `plan-agent-steps.test.sh` names `knowledge-base/project/plans` only as a path under its temp-dir fixture root. Recovery: a baseline row (9d8c25ea98), the suite's documented route for a fixture-only path. **Prevention:** the aborted lane runs never reached that member, so they could not show it; after fixing a RED found in an aborted run, rerun the whole lane before calling it green.
 
 ## Tags
 
