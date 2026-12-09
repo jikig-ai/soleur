@@ -334,6 +334,8 @@ Treat any row with `new_sessions_paused=0` from the moment of the pre-flip read 
 
 > **Superseded 2026-11-01 (#8211, CTO ruling), as to "Treat any row with `new_sessions_paused=0` ... as an **abort**", for the first real flip only:** the criterion ends at RF6. Rows reading `new_sessions_paused=0` after RF6 are the expected state, and rows reading 1 after RF6 can be intermittent Flagsmith timeouts against the mirror baked at the last deploy (see RF6).
 
+> **Superseded 2026-12-02 (#12983, CTO ruling), as to the named causes of the second exception in the first 2026-11-01 note above:** the named causes include the #12983 load-balancer create window (`cf-lb-a-record-gaplessness-verify.md`, "Fresh create on the Soleur account"), which is a re-pause under that exception while `GIT_DATA_STORE_ENABLED` is true. When its step 6 release ran, the cause is cleared by the deploy criteria of that exception (green run, both hosts `enabled`, heartbeats alive, `deploy_in_flight` clear, zero data-integrity rows since the release start). When the create is abandoned before any release, the cause is cleared by a step 3 listing that shows no load balancer (or lists `app.soleur.ai` with `enabled=false`). When the window was opened for a `mode=drain` that re-enables a disabled load balancer (`web-host-replace.md`), the cause is cleared by exit item 8. A data-integrity row inside the window means `off` waits for a CTO ruling. This survives RF9. Surviving RF9 does not lift the RF7 rule "After RF6, before a rollback or any deploy while the flag is true": the step 6 release is such a deploy, so the fresh RF2 re-read and the owner's typed "deploy and accept the loss of N sessions" apply immediately before it. The exit paths are items 1 to 8 listed under step 6 of `cf-lb-a-record-gaplessness-verify.md` (items 1 to 7 of the ruling at <https://github.com/jikig-ai/soleur/issues/12983#issuecomment-7339646144>; item 8 added by CTO ruling 2026-12-02 on PR #13348).
+
 ### Flag-on rehearsal finding: the container egress rule (#8211, 2026-10-24)
 
 With `GIT_DATA_STORE_ENABLED=true` the app container's git fetch over `ssh://git@10.0.1.20/...` hung until its timeout (Better Stack `op=git-data-overlay`, `killed:true`, `signal:SIGTERM`, empty stderr). The CTO's diagnosis (2026-10-24, about 90% confidence, not yet measured): the container egress chain (`SOLEUR-EGRESS`, default drop) admitted nothing for the git-data host, while the host's own `web-git-data-probe` leaves through host OUTPUT, never that chain, and stayed green. The fix adds one accept (`ip daddr 10.0.1.20 tcp dport 22`) and bounds the app's connect (`ConnectTimeout=8`, `ServerAliveInterval=6`, `ServerAliveCountMax=2`), so a blackhole now reads `Connection timed out` inside the budget.
@@ -1550,6 +1552,7 @@ evidence.
    the query under [Store not empty](#store-not-empty-store_not_empty) (step 3), widening its period
    to the replace dispatch, reading `extra.gitDataRepoId`, counts only, plus host-key step 5.1's
    message-text sweep for any part of the window before PR #9096.
+   > **Superseded 2026-12-02 (#13173), as to "nothing was left behind, because the store is empty":** the store has held repositories since 2026-11-05T14:28:35Z, so a refused erasure leaves the repository in the store until the re-drive; record each such residue under the Art. 17 sweep and re-drive the erasure (ADR-239, Amendment 2026-12-02).
 3. **The fix is forward: PR, then rehearsal, then the evidence PR, then the replace.** That is hours
    to days. There is no shortcut, and the decision to hold or proceed is the operator's.
 4. **There is no revert to a pre-PR1 tag.** Any tag without PR #8564 must also postdate PR #8511
@@ -2518,8 +2521,11 @@ through.
 
 web-2 is cattle — replacement legitimately changes its host key, and unlike web-1 there is no
 replace gate to wait for. Its pin is `apps/web-platform/infra/web-2-ssh-host-key.pub`, same shape
-as web-1's (header lines + exactly one `ecdsa-sha2-nistp256` line), consumed ONLY by
-`terraform_data.deploy_pipeline_fix_web2` and `local.web_2_ssh_host_key`.
+as web-1's (header lines + exactly one `ecdsa-sha2-nistp256` line). Terraform reads it through
+`local.web_2_ssh_host_key`, which every `terraform_data.*_web2` provisioner that dials web-2 uses
+as its `host_key` (`git grep -n 'host_key *= *local.web_2_ssh_host_key' apps/web-platform/infra/`);
+only `deploy_pipeline_fix_web2` also hashes the file into `triggers_replace`. CI's bastion
+forward reads it through `.github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh`.
 
 1. From a machine whose egress IP is in `ADMIN_IPS`, run
    `scripts/capture-web-2-host-key.sh <web-2 public IPv4>` (web-2's public :22 — never through
@@ -2527,9 +2533,10 @@ as web-1's (header lines + exactly one `ecdsa-sha2-nistp256` line), consumed ONL
    rewrites the pin file atomically.
 2. Open a PR with the new file; the body names the capture vantage, UTC date, and fingerprint.
 3. After merge, the `web-2-ssh-host-key.pub` path entry in `apply-deploy-pipeline-fix.yml`
-   auto-fires the apply: the bastion forward + `deploy_pipeline_fix_web2` re-dial web-2 against
-   the new pin. A green run is the second observation; a host-key failure is a re-capture PR or
-   breach triage, never a loosened check (ADR-237).
+   auto-fires the apply (the `apps/web-platform/infra/**` glob also fires
+   `apply-web-platform-infra.yml`): the bastion forward + `deploy_pipeline_fix_web2` re-dial
+   web-2 against the new pin. A green run is the second observation; a host-key failure is a
+   re-capture PR or breach triage, never a loosened check (ADR-237).
 
 ## What users see
 

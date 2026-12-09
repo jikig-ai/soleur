@@ -85,6 +85,17 @@ Live standing alarms over this source:
   then per row check `.shipper`/`.stage` on the phone-home envelope and decode `.detail` for the field row —
   an empty `.detail` under that identity is itself a counted failure (position('')=0 never satisfies the field
   check, so the `detail=''` disjunct is what carries it), not a healthy skip.
+- **`logtail_exploration_alert.inngest_registry_empty`** (#10538, `higher_than 0` over 900 s, checked every 300 s,
+  missing data counts as zero, recovery 7200 s): `soleur-inngest-registry-empty-prd`. Pages (email and push) when a
+  dedicated Inngest host's hourly `SOLEUR_INNGEST_SERVER_PROBE` row is serving (`server_active=active`, `http_code=200`),
+  past the uptime floor (`uptime_s` above 900), and its `registry_fns` is NOT a positive integer (0, `__UNREADABLE__`, or
+  the field missing): the server answers but owns no functions, so nothing is planned. Leg B reads the same field row on the
+  vector-down phone-home envelope (`shipper='cloud-init-phone-home'`, `stage='inngest-server-probe-vector-down'`) from
+  `.detail`. A not-serving row is the probe heartbeat's (`betteruptime_heartbeat.inngest_server_probe`), not this alert's.
+  It does NOT see a stale non-zero registry (#12742). Defined in `apps/web-platform/infra/betterstack-logs-alerts.tf`; drift
+  guard `apps/web-platform/test/infra/inngest-registry-empty-alert.test.sh`. Runbook:
+  [`inngest-server.md`](./inngest-server.md) "Registry-empty alert (#10538)". Readback: `--grep SOLEUR_INNGEST_SERVER_PROBE`,
+  decode, keep `host_role=dedicated` rows, read `registry_fns=` / `uptime_s=` / `http_code=` per row.
 - **Anthropic spend, three alerts** (#8611 / ADR-243; drift guard
   `apps/web-platform/test/infra/inngest-step-524-alert.test.sh`). All three are aggregates only,
   so the email names the condition, never a row:
@@ -197,13 +208,26 @@ Live standing alarms over this source:
   `apps/web-platform/test/infra/bwrap-probe-rollback-alert.test.sh` (mutation rows). It auto-resolves
   after 10 quiet minutes, which does not mean the cause was found. Runbook and no-SSH decode:
   [`canary-probe-set.md`](./canary-probe-set.md#blocking-bwrap-sandbox-probe--reading-its-self-report-8016-pr-8026).
+- **`logtail_exploration_alert.sandbox_network_degraded`** (#12585, `higher_than 0` over 300 s, evaluated every 60 s,
+  missing data counts as zero): `soleur-sandbox-network-degraded-prd`. **What it matches:** one app-container row
+  (`CONTAINER_NAME = 'soleur-web-platform'`, no `host_name` conjunct) with `message.feature = 'cc-permissions'`,
+  `message.op = 'sandbox-network-denied'`, `message.granted` the JSON boolean `true` AND `message.reason IN
+  ('not-entitled', 'egress-not-running')`: a sandboxed command in a workspace with web access ON was denied because the
+  session's egress forwarder failed to spawn or died. Every other reason is expected volume (`gateway-unverified` is every
+  sandboxed request of an entitled session while the arm is deny-all). The row carries only `reason`, `granted`,
+  `matchedEntry` (a NO_PROXY list entry) and `subagent`, never the host. **First move (no SSH):** read the count and the
+  first timestamp, then the same window's `feature=cc-dispatcher op=web-egress-forwarder-spawn` and `feature=egress-forwarder`
+  rows: `doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1h --grep sandbox-network-denied`.
+  Defined in `apps/web-platform/infra/betterstack-logs-alerts.tf`; drift guard
+  `apps/web-platform/test/infra/sandbox-network-denied-alert.test.sh` (mutation rows). It auto-resolves after 10 quiet
+  minutes, which does not mean the cause was found.
 - **`logtail_exploration_alert.agent_sandbox_bash_denial`** (#10445, `higher_than 0` over 300 s, evaluated
   every 60 s, missing data counts as zero): `soleur-agent-sandbox-bash-denial-prd`. **What it matches:** one row
   from the app container (`CONTAINER_NAME = 'soleur-web-platform'`, no `host_name` conjunct: the name is the
   same on web-1 and web-2) with `message.feature = 'agent-sandbox'`, `message.op = 'bash-tool-result'` AND
   `message.sandboxErrorCode IN ('helper_userns_eperm', 'helper_step_eperm')`. That is the live-session mirror of a
   hosted agent's Bash `tool_result` whose line is exactly `apply-seccomp: <step>: Operation not permitted` (or the
-  `EPERM` spelling; line-anchored, nothing trailing) for one of the step strings (19 at SDK 0.3.311) of the SDK's command-side helper
+  `EPERM` spelling; line-anchored, nothing trailing) for one of the step strings (19 at SDK 0.3.311; re-read 2026-11-10 on 0.3.321, unchanged, #12514) of the SDK's command-side helper
   (exact allowlist read from the vendored binary, `HELPER_STEPS` in `server/sandbox-startup-classifier.ts`).
   `helper_userns_eperm` is the `unshare(CLONE_NEWUSER)` step (the helper could not create its user namespace, so EVERY
   Bash call in that session fails); `helper_step_eperm` is any other step (the #10455 e regression net: while
@@ -367,21 +391,40 @@ Live standing alarms over this source:
   web-2-class hosts. Runbook:
   [`web-nic-guard-unpinned-url-alert.md`](./web-nic-guard-unpinned-url-alert.md).
 
-- **`logtail_exploration_alert.inngest_cutover_flip_silent`** (#11820, `lower_than 1` over 900 s,
-  checked every 300 s, missing data counts as zero, email only): `soleur-inngest-cutover-flip-silent-prd`.
-  **PAUSED (`paused = true`) pending #11869**: its first evaluation opened an incident and it has read
-  `Current value: 0` ever since, while the query API shows the rows arriving every ~5 min; the same
-  stuck-at-0 showed on `egress_gw_probe_silent` (no `JSONType`) before #12180 inverted it, so the cause is not yet isolated and no
-  replacement predicate was validated. Do not re-arm it without a measured evaluator fix. Intended behaviour when armed:
-  Pages when NO row with `SYSLOG_IDENTIFIER='inngest-cutover-flip'`, `host_name='soleur-inngest-prd'`
-  and an OBJECT-typed `message` (`JSONType(raw,'message')='Object'`) arrives in the window. Every JSON
-  row the flip script emits is object-typed (the throttled `noop-*` heartbeat and the FSM transition
-  rows, including `unexpected-exit(...)`); the doppler error lines under the same tag carry a string
-  `message` and do not count. So it sees a unit that fails BEFORE the script's first emit (a revoked or
-  invalid flip token) and does not see a failure that reaches the script's `emit_state` (those still write JSON rows). It also
+- **`logtail_exploration_alert.inngest_cutover_flip_silent`** (#11820, inverted 2026-11-17 in #12726:
+  `higher_than 0` over 900 s, checked every 300 s, missing data counts as zero, email only):
+  `soleur-inngest-cutover-flip-silent-prd`. **ARMED**. The value is 1 when no row with
+  `SYSLOG_IDENTIFIER='inngest-cutover-flip'`, `host_name='soleur-inngest-prd'` and an OBJECT-typed
+  `message` (`JSONType(raw,'message')='Object'`) arrived in the last 15+ min, and 0 when one did: the
+  `egress_gw_probe_silent` missing-host count with a roster of one. Every JSON row the flip script emits
+  is object-typed (the throttled `noop-*` heartbeat and the FSM transition rows, including
+  `unexpected-exit(...)`); the doppler error lines under the same tag carry a string `message` and do not
+  count. So it sees a unit that fails BEFORE the script's first emit (a revoked or invalid flip token) and
+  does not see a failure that reaches the script's `emit_state` (those still write JSON rows). It also
   emails during an owner-authorized host replace (expected; it clears at the first row after boot).
-  A `lower_than` silence incident may stay open after the data returns. Open does not mean currently silent. Verify with `betterstack-query.sh`, and resolve manually.
-  Resolve only if an object-typed `inngest-cutover-flip` row from `soleur-inngest-prd` arrived in the last 15 minutes. None means the silence is real, so leave the incident open and follow the "Flip-token split" runbook, unless an owner-authorized host replace is under way (expected; it clears at the first row after boot).
+  The metric was inverted because the old `lower_than 1` shape read `Current value: 0` on healthy data
+  twice: incident 1045365287 (#11869, 2026-11-02) and incident 1051496324 (#12726, open from the
+  2026-11-13 re-arm while 2 to 3 object rows arrived in every window). **The zero-fill mechanism is an
+  INFERENCE**, as for `egress_gw_probe_silent`. A throwaway canary alert,
+  `soleur-inngest-cutover-flip-silent-canary-prd` (#12726), ran the same query against a host no machine
+  has. PR 12865 added it and run 44427650696 (push of PR 12704) first applied it: its Terraform apply step
+  succeeded 2026-11-19T00:17:32Z-00:17:37Z, and the run went red later, at the deploy-status probe. The
+  vendor alert `created_at` is 2026-11-19T00:17:34Z; incident 1054716397 `started_at` 2026-11-19T00:14:59Z
+  precedes it (cause unmeasured, consistent with window back-dating). The incident was still open,
+  `resolved_at` null, at the one read on 2026-11-30. That the evaluator delivered a non-zero value for this
+  predicate shape is an INFERENCE; the discriminating control is the production alert, inverted in the same
+  apply, which had opened no incident at the one read on 2026-11-30. One incident does not show
+  continued evaluation.
+  PR 13218 (tracker #12878) removed it from the config; its apply destroyed the pair on 2026-12-02 and
+  incident 1054716397 resolved on its own. The retirement record is in the silence-alert bullet of
+  [`inngest-server.md`](./inngest-server.md). No live positive control remains. An evaluator error also reads 0 (a quiet failure here; the residual and its compensating
+  controls are in the resource comment).
+  An open incident does not by itself mean the unit is silent; read the rows first. Object rows from
+  `soleur-inngest-prd` in the last 15 minutes mean a false positive: the response is the poller (#12190),
+  never a revert, and resolving the incident is a Better Stack write that needs the owner's explicit
+  per-command go-ahead. No object row means the silence is real, so leave the incident open and follow
+  the "Flip-token split" runbook, unless an owner-authorized host replace is under way (expected; it
+  clears at the first row after boot).
   To read the rows yourself use `scripts/betterstack-query.sh --since 1h --grep inngest-cutover-flip`
   with `--limit 500` (about 160 string rows per hour share the tag, so the default 100 can crowd the object rows out), as in the "Flip-token split" step 3 recipe, and count the rows whose `message` is a JSON object
   (those carry a `reason` key). Runbook: [`inngest-server.md`](./inngest-server.md) section
@@ -445,8 +488,11 @@ Three Terraform-managed alerts (`apps/web-platform/infra/betterstack-logs-alerts
   `message.msg`, with `message.proxyState` / `message.addr` / `message.port` alongside.
 - **The peer line.** `ci-deploy.sh` `relay_peer_probe` journals `relay_peer_probe peer=<10.0.1.x> result=<ok|refused|timeout|tls|denied>`
   (`SYSLOG_IDENTIFIER = 'ci-deploy'`) once per peer after this host's prod swap. `refused` is nothing listening or unreachable,
-  `tls` is a failed handshake or certificate pin, `timeout` is no answer in time, `denied` is a peer that closed right after the
-  upgrade (its allowlist does not carry this host). `skipped=no_bind|no_roster|no_peers|exec_failed` is "nothing to dial" or "the
+  `tls` is a failed handshake or certificate pin, or (since #12288, ADR-323) a source the peer's allowlist does not carry: the
+  peer resets it before the handshake, so the probe sees a reset before `secureConnect`. `timeout` is no answer in time, `denied`
+  is a peer that closed right after the upgrade, which can no longer happen for a missing allowlist entry (the pre-TLS check runs
+  first); the receiver-side bounded `createProxyServer.peer-deny` Sentry event is what separates an allowlist deny from a certificate
+  fault. `skipped=no_bind|no_roster|no_peers|exec_failed` is "nothing to dial" or "the
   probe could not run" and never pages. The serve-evidence reader (`scripts/lib/web2-relay-rows.sh` `wrr_peer_sql`) reads this row from the hot table
   UNION ALL the S3 archive, because it is written once per deploy and is usually older than the ~40-minute hot window.
 - **Reading a page (counts and enum words only, no secrets in these rows).** Per host, last hour, with the delivery control first:
@@ -476,13 +522,145 @@ Three Terraform-managed alerts (`apps/web-platform/infra/betterstack-logs-alerts
   `egress_gw_probe_silent` open question, #12190), not the fleet; verify with the query before acting.
 - **`relay_peer_probe_failed` fired.** Read `peer` and `result`. A `refused` or `timeout` seconds after the peer's own deploy can be
   its container mid-swap: re-read the peer's `relay_probe` line (it must say `listening`) and the next deploy's peer line before
-  treating it as a defect. A `denied` is an allowlist that lacks this host's source address; `tls` is the pinned certificate.
+  treating it as a defect. A `tls` is the pinned certificate OR an allowlist that lacks this host's source address (read the peer's
+  `createProxyServer.peer-deny` events to tell them apart); a `denied` is a peer that closed right after the upgrade.
 - **Verified when this shipped.** The nested `message.msg` row shape of the relay line and the plain-string peer row were
   live-probed 2026-11-07 (rows from both hosts, `CONTAINER_NAME` = `soleur-web-platform`).
 - **Not verified when this shipped (REQUIRED post-merge check).** That the evaluator delivers a value for the silence shape
   (`relay_probe_silent`, the `egress_gw_probe_silent` open question #12190) was not measured, and this change ships no canary for
   it. After the merge's apply, read the alert in Better Stack: with both hosts reporting its value must be 0 and it must not be
   open. If it is open while the query above shows rows from every host, the evaluator is the suspect (#12190), not the fleet.
+
+## Signed hello rollout (#12289, #12288, #12290; ADR-323)
+
+The owner's relay listener now admits a peer on the raw TCP stream (before TLS) and only accepts a signed hello. This section is what
+a reader needs to verify the rollout and to read a refusal, without SSH.
+
+- **Wire format and check order.** `{type, userId, workspaceId, ts, nonce, mac}`; `mac` = HMAC-SHA256 under `PROXY_HELLO_HMAC_KEY`
+  over `"soleur-proxy-hello-v1\n" + userId + "\n" + workspaceId + "\n" + ts + "\n" + nonce`. Order: allowlist (pre-TLS) -> 1 KiB cap ->
+  shape -> MAC -> ts within 30 s -> replay (about 61 s) -> AP-2 membership. Every verifier refusal closes with the single reason
+  `relay refused` (then the owner terminates the socket); the hello deadline and the pre-hello byte guard drop it without a close frame (1006, which the
+  sender maps to 4014), and a protocol error is terminated right after `ws` queues its own close frame (1002/1007/1009). The discriminator is the bounded Sentry event's `reason` enum, never the close text.
+- **Rolling deploy.** The container swap is sequential (the ingress host first, then the fan-out to the peer). New sender -> old
+  receiver works (the old parser ignores the extra hello keys). Old sender -> new receiver is refused with `reason=shape` for the
+  stagger, a few minutes; a user whose lease sits on the lagging host sees close code 4014 and the generic reconnect loop. Live users
+  are 0 today; the merge is itself the release trigger, so the release is named only after `agent_sessions_live=0` has been read on
+  both hosts (two reporter rows per host at least 90 s apart, newest under 2 minutes old). If it is not 0, the CTO is asked again
+  (ruling on #12289). Rolling back to a pre-PR image re-opens unsigned hellos until the roll-forward.
+- **Per-stage verification (read-only).** After the first host: `relay_probe proxy_state=listening` for that host (query above) and no
+  `createProxyServer.no-hello-key` issue in Sentry. After the second host: both hosts listening. Once a real proxied session exists, a
+  `relay_hello_window accepted=<n>` row with `n>0` on the OWNER host is the positive signed-round-trip signal; the serve-gate probe
+  (`relay_peer_probe`) sends no hello and cannot show it:
+
+  ```bash
+  doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
+    "SELECT JSONExtractString(raw,'host_name') AS host, JSONExtractString(raw,'message','msg') AS line, max(dt) AS last
+     FROM (SELECT dt, raw FROM remote(\$BS_TABLE)
+           UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1)
+     WHERE dt > now() - INTERVAL 1 HOUR
+       AND startsWith(JSONExtractString(raw,'message','msg'), 'relay_hello_window ')
+     GROUP BY host, line ORDER BY last DESC FORMAT JSONEachRow"
+  ```
+
+- **What a refusal looks like.** Sentry ops `createProxyServer.peer-deny` (reason `peer`, with the peer address),
+  `createProxyServer.hello-deny` (reason `hello_timeout|size|shape|mac|skew|replay|full|internal`; `hello_timeout` is an admitted peer that sent nothing for 10 s, `internal` a thrown error with its class in `errName`), `createProxyServer.ap2-deny` (reason `membership`, with the
+  authenticated id pair). At most 5 events per reason per 60 s window, then one `-summary` event with `{reason, denied, suppressed}`.
+  A sustained `reason=mac` stream after a deploy means the two hosts hold different keys; `reason=skew` means a clock problem (the
+  window needs NTP on both hosts); `reason=shape` right after a deploy is the old-sender stagger; `reason=full` means the 4096-entry replay cache
+  holds live entries and refuses new ones (it never evicts); entries are only inserted after a valid MAC and timestamp, so it is 4096
+  validly signed hellos inside about 61 s, never an attacker without the key. Read it as a reconnect storm or a key holder flooding.
+- **Reading the reporter events in Better Stack.** The Sentry-mirrored events also reach the shipped log as pino rows; filter on
+  `message.op` (for example `JSONExtractString(raw,'message','op') = 'createProxyServer.hello-deny'`) and read `message.reason` and
+  `message.peer` (extras are spread flat into the pino row, there is no `extra` object), a fixed enum; a row for an unauthenticated reason
+  never carries a hello-derived byte (the `ap2-deny` row carries the authenticated id pair). The `-summary` and `peer-deny`/`ap2-deny` ops
+  need their own `op` value in the filter.
+- **Key absent or malformed.** With relay TLS enabled and no usable `PROXY_HELLO_HMAC_KEY` the relay stays down: `relay_probe
+  proxy_state=error` (`relay_listener_down` after about 5 minutes), one `createProxyServer.no-hello-key` event on the first host that
+  starts, and the app keeps serving 80/443/3000. The release itself is blocked earlier by `verify-required-secrets.sh` in the
+  `verify-doppler-secrets` job (presence only; the shape is checked by the app startup guard).
+- **Bad port.** A `SOLEUR_PROXY_PORT` that is not 1-5 ASCII digits in 1..65535 stops only the relay (`createProxyServer.bad-port`,
+  `proxy_state=error`); the sender never dials with it (`proxyClientToOwner.bad-port`). Production pins the literal 8443.
+- **Rotation and leak response (#8211).** Neither is a runnable route until #12538 lands: the route, its rationale and the leak
+  requirements are ADR-323 Decision 9 (as amended 2026-11-10). A replace, update, delete or forget of the key pair is blocked by the
+  non-ackable `relay_hello_key_changes` HALT on the per-merge apply (see the apply job rationale runbook). Treat a suspected key leak
+  as an incident for the owner, and do NOT restore the previous value for a leak: that re-installs the leaked key.
+- **Key fingerprint line (#8211).** Each web host's relay listener prints one warn row per listener start (once per boot), right
+  after its key check: `relay_hello_key_fp current=<8hex> accept_also=<8hex|none>`. The values are domain-separated HMAC prefixes of
+  the keys (never key bytes); equal `current=` values mean the hosts hold the same key. The row proves the key state loaded, not a
+  serving relay (read `relay_probe proxy_state=listening` for that), and the canary prints none. Read each host's newest row over
+  30 days (the row is written once per boot, so a short window misses a host that has not restarted recently). The query can
+  also return a host that left the roster inside the window; ignore that row, and read the result for each roster host:
+
+  ```bash
+  doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
+    "SELECT JSONExtractString(raw,'host_name') AS host,
+            argMax(JSONExtractString(raw,'message','msg'), dt) AS line, max(dt) AS last
+     FROM (SELECT dt, raw FROM remote(\$BS_TABLE)
+           UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1)
+     WHERE dt > now() - INTERVAL 30 DAY
+       AND JSONExtractString(raw,'CONTAINER_NAME') = 'soleur-web-platform'
+       AND startsWith(JSONExtractString(raw,'message','msg'), 'relay_hello_key_fp ')
+     GROUP BY host ORDER BY host FORMAT JSONEachRow"
+  ```
+
+  For each roster host, the newest row must be newer than that host's deploy time, and the newest rows must all show the same
+  `current=` and `accept_also=none`. **The deploy time** is the host's newest `CRON_DRAIN: waited ... before prod stop` row.
+  `ci-deploy.sh` journals it on every web-platform swap, right before it stops the old container and starts the new one. A row
+  from the new boot is newer than it by a margin of seconds, not by construction: ci-deploy rows are timestamped per shipped
+  batch, so separate lines logged up to about 1.2 s apart can carry one identical `dt`, set a few tenths of a second after
+  the batch's last line (measured 2026-11-10 over three days of rows, read against each row's `_SOURCE_REALTIME_TIMESTAMP`:
+  the `SDK_BASH_SMOKE` and both `CRON_DRAIN` rows of one swap share a microsecond `dt`, and the first `relay_probe` row
+  after it came 4 to 5 s later). If the host's newest fingerprint row ties the deploy time, count it as newer: the old
+  container logged its fingerprint row once, when it booted at an earlier deploy, so only a restart of the old container in
+  the seconds before the swap could put a stale row at the deploy time:
+
+  ```bash
+  doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
+    "SELECT JSONExtractString(raw,'host_name') AS host, max(dt) AS deployed
+     FROM (SELECT dt, raw FROM remote(\$BS_TABLE)
+           UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1)
+     WHERE dt > now() - INTERVAL 30 DAY
+       AND JSONExtractString(raw,'SYSLOG_IDENTIFIER') = 'ci-deploy'
+       AND startsWith(JSONExtractString(raw,'message'), 'CRON_DRAIN: waited ')
+     GROUP BY host ORDER BY host FORMAT JSONEachRow"
+  ```
+
+  Do not take the deploy time from the release run or from the time of the read. The deploy-arm run's job logs say when
+  ci-deploy finished on a host, which comes after the new container has started, so a healthy host's row would read as older
+  than it.
+
+  **Reading rule:** `accept_also!=none` outside a recorded rotation is an alarm, because the slot sits outside Terraform and a
+  planted value causes no drift and no HALT. This is a manual read: no automated alert exists until #12538 requirement (e) adds one. The slot's
+  other signal is one warn-level `loadProxyHelloKeys.accept-also-active` event per boot. Failure branches:
+  - **Two `current=` values differ:** stop and file an issue referencing #8211. Do not roll back: a release that adds this line
+    does not change the key value, so the split is pre-existing drift (a sustained `reason=mac` stream is its other symptom).
+  - **A host has no row newer than its deploy time (or no row):** a newest row older than the host's deploy is a row from an
+    earlier boot, so read it as no row. Read the host's `relay_probe proxy_state=` line (query above), then:
+    - `listening` with no fingerprint row: the host runs an image older than this line.
+    - `disabled`, `no_bind`, `no_allowlist` or `error`: no fingerprint row is expected, because the line comes after those checks.
+      For `error`, look for `createProxyServer.no-hello-key` (the key check refused).
+    - No `relay_probe` row at all: the container is down or its log path is broken; see `relay_probe_silent` above.
+  - **`accept_also!=none` on any host:** a slot is set outside any rotation. Treat it as the alarm above and escalate on #12538.
+    `accept_also` equal to `current` is the same mistake made visible (one `loadProxyHelloKeys.accept-also-equals-current` event),
+    and a malformed slot reads `accept_also=none` with one `loadProxyHelloKeys.accept-also-ignored` event.
+- **The loader's slot events in Better Stack.** The three `loadProxyHelloKeys.accept-also-*` events are also pino rows (warn for
+  `active` and `equals-current`, error for `ignored`). Only the serving container's rows ship (Vector reads
+  `CONTAINER_NAME = soleur-web-platform`); the canary's copies reach Sentry only:
+
+  ```bash
+  doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh \
+    "SELECT JSONExtractString(raw,'host_name') AS host, JSONExtractString(raw,'message','op') AS op,
+            count() AS rows, max(dt) AS last
+     FROM (SELECT dt, raw FROM remote(\$BS_TABLE)
+           UNION ALL SELECT dt, raw FROM s3Cluster(primary, \$BS_TABLE_S3) WHERE _row_type = 1)
+     WHERE dt > now() - INTERVAL 30 DAY
+       AND JSONExtractString(raw,'CONTAINER_NAME') = 'soleur-web-platform'
+       AND startsWith(JSONExtractString(raw,'message','op'), 'loadProxyHelloKeys.accept-also-')
+     GROUP BY host, op ORDER BY host, last DESC FORMAT JSONEachRow"
+  ```
+
+- **Restart and clocks.** The replay cache is per process, so a container restart clears it for up to about 61 s (a hello captured before
+  the restart stays skew-valid). A backward clock step can re-admit a purged nonce.
 
 ## ⚠️ A "no creds" / TRANSIENT error is NOT "no access" (repeat misdiagnosis)
 
@@ -555,44 +733,88 @@ Basic-auth'd against a regional ClickHouse endpoint, separate from both tokens.
 > PASSED reported `TRANSIENT` twenty times. The control source kept querying fine throughout —
 > because it predated the connection — which made the failure look source-specific.
 >
-> **Rule: adding a Better Stack source is not complete until the SQL API connection is
-> re-provisioned.** Create the new connection FIRST and verify the new table reads, then rotate
+> **(#13157) Before applying the rule below, re-read for ~10 minutes.** A counter-measurement,
+> 2026-12-03: an existing connection answered `CLUSTER_DOESNT_EXIST` on a source seconds old and
+> read it a few minutes later (§"Connection details"). A failed read right after a mint can be a
+> delay, not a connection-scope gap; only a failure that persists calls for a new connection.
+>
+> **Rule: adding a Better Stack source is not complete until the SQL API connection reads it.** When a
+> read of the new table still fails after the ~10-minute re-read above, re-provision the connection: create the new connection FIRST and verify the new table reads, then rotate
 > the Doppler values — additively, so working queries never break (`POST /api/v1/connections`
 > is non-destructive; deleting the old one first is not).
 >
 > **Diagnostic that separates the two states in one call:** query the NEW table and a KNOWN-OLD
 > table through the same connection. If the old one answers and the new one raises
-> `CLUSTER_DOESNT_EXIST`, the connection is stale — not the source.
+> `CLUSTER_DOESNT_EXIST`, the connection is stale — not the source. **Unless the new source is minutes old:** then
+> the same answer is the read delay above (measured 2026-12-03), so re-read for ~10 minutes before creating a
+> connection. A connection created inside that window is an unused team-wide read credential (607388 was one).
 
 - Source: `soleur-inngest-vector-prd` — id **2457081**, team **520508**, table_name `soleur_inngest_vector_prd_3`, `data_region` `eu-central-1a`, **90-day log retention**.
   **(#7772) CORRECTED 2026-09-04 — this line read `region eu-fsn-3, 3-day log retention` and both halves were wrong.** The region is a vendor RENAME, not a move (see the naming note below). The retention was a FREE-TIER value that predates the 2026-08-16 move to a paid plan; measured twice on two endpoint shapes (`GET /api/v2/sources` and `GET /api/v2/sources/<id>`), this source reports `logs_retention=90` and `metrics_retention=90`. The stale figure had propagated into the Art. 30 register and both published legal documents, all corrected in the same change. `logs_retention` is a PER-SOURCE attribute, not a billing field — so read it here rather than inferring it from the account tier, which genuinely cannot be pulled (`/sources/<id>/usage`, `/usage`, `/billing` all 404).
 - Source: `soleur-git-data-prd` — id **2734275**, team **520508**, table_name `soleur_git_data_prd`, `data_region` `eu-central-1a`, **90-day log retention**, ingesting host `s2734275.eu-central-1a.betterstackdata.com`. git-data's OWN source since #7772. `remote()` identifier: `t520508_soleur_git_data_prd_logs`.
-- **Region naming, so nobody re-derives it:** `eu-fsn-3` and `eu-central-1a` are the SAME cluster — the former is the vendor's earlier name, CNAMEs to the latter, and both resolve to an identical five-address A set (`195.63.225.49/.50/.53/.70/.72`, measured 2026-09-04). Query creds are region-scoped, not source-scoped, so ONE connection reaches BOTH sources.
+- Source: `soleur-bastion-logs-prd` (#13157) — team **520508**, `data_region` `eu-central-1a`, **90-day log retention**, one writer (the bastion's kernel marker) plus one historical `SOLEUR_BOOTSTRAP_PROBE` row from the 2026-12-03 run; **(#12867 J-log) a second writer**, the bastion's jump login log (`SOLEUR_BASTION_JUMP v=1 role=bastion` lines, read with `scripts/bastion-jump-log-read.sh`), from the first replace that boots it. Minted out of band by the `mint` stage of the #13157 spec directory's `bootstrap.sh` (owner go); its id and `remote()` identifiers are the `BS_BASTION_*` constants in `scripts/lib/betterstack-sources.sh`, and its ingesting URL is the `bastion_betterstack_ingest_url` local in `apps/web-platform/infra/bastion.tf` (no script reads it elsewhere; the ingest-parity gate binds that host to the lib id), all filled from the mint's `SOLEUR_BKM_PINS` line on 2026-12-03 (source id 2868384). The existing connection reads it, after a short delay (the measurement is in the region-naming note below).
+- **Region naming, so nobody re-derives it:** `eu-fsn-3` and `eu-central-1a` are the SAME cluster — the former is the vendor's earlier name, CNAMEs to the latter, and both resolve to an identical five-address A set (`195.63.225.49/.50/.53/.70/.72`, measured 2026-09-04). Query creds are region-scoped, not source-scoped, so ONE connection reaches BOTH sources. **(#13157) CORRECTED 2026-12-03** — this note said a connection does not read a source created after it, so a new source needs a new connection. That was not observed on 2026-12-03, which is not proof it never happens: the multi-day gap in #7867 may have been the vendor fault it fixed. Measured 2026-12-03 on the bastion mint (source 2868384): a read through the connection Doppler `prd_terraform` holds, seconds after the mint, answered HTTP 500 `CLUSTER_DOESNT_EXIST`; the SAME connection read the bastion table a few minutes later. Every connection then listed (424104, 260227) predates the source; the third, 607388, was an orphan Doppler never received, deleted the same day (below). A new source becomes queryable only after a short delay, and a read in that window looks exactly like a connection that does not cover it.
 - Query host: `eu-central-1a-connect.betterstackdata.com` (region-scoped — creds fail against other clusters).
   **(#7898) CORRECTED 2026-09-09 — this line named the stale `eu-fsn-3` connect hostname, with an explicit `:443`.** (The dead string is not reproduced here: a grep for it is an acceptance criterion, and a corrective note that keeps the token alive defeats the check.) Pulled read-only from the config the workflows actually inject (`doppler secrets get BETTERSTACK_QUERY_HOST -p soleur -c prd_terraform --plain`), the live value is `eu-central-1a-connect.betterstackdata.com`, with no explicit `:443`. This is a stale NAME, not a wrong cluster — per the naming note above, `eu-fsn-3` and `eu-central-1a` are the same cluster and the old name still resolves. Both values share the `betterstackdata.com` apex, which is what `scripts/betterstack-query.sh`'s allowlist pins.
   **(#7867) The connection itself was re-provisioned the same day** (id `424104`, `client_type=clickhouse`, `team_ids=[520508]`) so it covers source `2734275`, and `BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}` in `soleur/prd_terraform` were rotated to it. The previous connection was left in place rather than deleted, so any consumer still holding the previous credentials keeps working against the sources it could already see.
+  **(#13157) No new connection for the bastion source.** The existing connection reads it (above), so `BETTERSTACK_QUERY_{HOST,USERNAME,PASSWORD}` were not rotated and the live connection is unchanged. The `connection` stage was removed from the bootstrap (CTO ruling, 2026-12-03); a future rotation follows §"Re-minting the query connection" (owner-gated), and the rotation tool is tracked in #13504. History: the stage's first run, before it waited out the read delay, created connection **607388** seconds after the mint, failed its probe the same way, and stopped before any rotation (`SOLEUR_BKM_CONNECTION_ORPHAN id=607388`). 607388 was unused and could read every team table; the `connection-orphan-delete` stage deleted it on the owner's go the same day (verify afterwards: connections 424104 and 260227, `connection ok`). That delete stage was removed in review round 3 (CTO ruling on the K1 amendment, 2026-12-03).
 - **Hot vs archive.** Rows age out of `remote(<table>)` into the S3 archive quickly — measured 2026-09-09, a row posted seconds earlier is in `remote()` within ~75 s, while rows five days old are readable ONLY via `s3Cluster(primary, <table>_s3)`. Any query over historical data must `UNION ALL` both arms; `git-data-rung2-evidence-capture.sh` already does.
 - `remote()` table identifier: **`t<TEAM_ID>_<table_name>_logs`** → `t520508_soleur_inngest_vector_prd_3_logs`. The docs' `t123456_...` placeholder is the **team id**, not the source id. (Suffixes: `_logs`, `_metrics`, `_spans`.)
 
 ## Re-minting the query connection (if creds are lost/rotated)
 
-Fully automated via the Telemetry API — **no dashboard click-path needed**:
+**Status: owner-gated, by hand, and untested.** #13504 tracks the rotation tool. Until it ships, this section is a
+list of constraints, not a procedure: it holds no command that writes, and nothing here has been run end to end. If a
+rotation is needed and #13504 has not shipped, the preferred path is to ship #13504 first. A hand rotation is for when
+the readers are already dead. Each write in it is a production write that needs the owner's approval in that session.
 
-```bash
-TOK=$(doppler secrets get BETTERSTACK_API_TOKEN -p soleur -c prd_terraform --plain)
-curl -sS -X POST -H "Authorization: Bearer $TOK" -H "Content-Type: application/json" \
-  --data '{"client_type":"clickhouse","team_ids":[520508]}' \
-  https://logs.betterstack.com/api/v1/connections
-# → 201 {data:{attributes:{host,port,username,password,data_region}}}
-```
+The credential is team-wide. 12 files under `.github` read the three repository secrets
+(`git grep -lE 'secrets\.BETTERSTACK_QUERY_(HOST|USERNAME|PASSWORD)' -- .github`). 6 more name the same values and read
+them from Doppler through `doppler run`: 5 workflows and the composite action `cf-tunnel-registry-bridge`
+(`git grep -lE 'BETTERSTACK_QUERY_' -- .github` lists 18 files in all; both counts measured 2026-12-04).
 
-Then store (never echo the password):
+**When.** Only one of these qualifies:
 
-```bash
-doppler secrets set BETTERSTACK_QUERY_HOST=<host>     -p soleur -c prd_terraform --no-interactive
-doppler secrets set BETTERSTACK_QUERY_USERNAME=<user> -p soleur -c prd_terraform --no-interactive
-printf '%s' "<password>" | doppler secrets set BETTERSTACK_QUERY_PASSWORD -p soleur -c prd_terraform --no-interactive
-```
+- `--stage verify` of the #13157 `bootstrap.sh` printed `state=not-covering-persistent`, and printed it again on the
+  re-runs its text asks for (after the read delay, ~10 minutes, §"Connection details", and once more later). One failed
+  read is not enough: a vendor fault, or a source younger than the read delay, looks the same.
+- `--stage verify` printed `state=read-failed` with `read_class=credentials-rejected`.
+
+Nothing else qualifies. `credentials-absent` (the reader got an empty value; the credential still exists at the
+vendor) is fixed by an owner-gated restore of the previous set from the Doppler `prd_terraform` config history, and the
+repository secrets are not involved. `reader-refusal` (a usage error, the xtrace refusal, the host pin or the
+credential-shape refusal) goes to the owner with the reader's own error line from a direct run, because verify discards
+the reader's stderr. A new credential fixes neither.
+
+**MUST rules.** They bind whoever composes the commands, and the owner checks them before approving each write:
+
+- **a.** The API token reaches curl only on stdin (`-K -`). No credential value goes on argv, in `--body`, in an echoed variable or in a log.
+- **b.** The create response (it holds the password) goes to a 0600 file, and that file is removed on every exit path: success, stop or failure. On any stop, note the new connection's id (never the password) for the owner.
+- **c.** Write nothing unless the create returned 201 and host, username and password are all non-empty strings.
+- **d.** Before any write, wait out the read delay, then read the bastion, control and git-data tables with the NEW values. The values go into the reader's environment from the file, never onto argv. Write nothing unless all three read. The wait is a floor, not a measurement: the ~10 minutes was measured for a new source on 2026-12-03, never for a new connection.
+- **e.** Doppler `prd_terraform` gets all three values in one upload, so it never holds a mixed set.
+- **f.** The repository secrets come from the verified Doppler values (one source of truth), and each value is checked non-empty immediately before its set. **A producer that can fail must never be piped into `gh secret set`: an empty stdin stores an empty secret.** The same rule applies to every restore in the rollback.
+- **g.** The whole act runs in one sitting. A new shell or a resumed attempt starts again from Doppler, never from variables or files left by an earlier attempt.
+- **h.** Delete no connection. Retiring the old one is a separate owner decision.
+
+**Half-done states.** Each is a named risk until #13504 ships:
+
+- Doppler is rotated and the repository secrets are not: the Doppler readers use the new set, the repository-secret
+  readers the old one.
+- A repository secret is EMPTY: every reader of it exits 3 (`credentials-absent`), and its alert reads stop.
+- A new connection exists and nothing uses it: an unused team-wide read credential (607388 was one). Its id goes to
+  the owner.
+
+**Proof.** verify's `SOLEUR_BKM_CONNECTION ok` proves the Doppler store only. The repository store is proven only by a
+workflow run that reads the secrets. A fresh update time in `gh secret list` is not a read proof.
+
+**Rollback.**
+
+- Trigger: the new set fails a read AFTER a write.
+- Remedy: restore the previous set from the Doppler `prd_terraform` config history, then the repository secrets from those values under rule f.
+- **Exception:** if the re-mint was for `credentials-rejected`, the previous set is dead. Do not roll back; take it to the owner.
+
+Outside that exception the restored set reads, because the old connection still exists (rule h).
 
 List existing connections: `GET https://logs.betterstack.com/api/v1/connections` (Bearer `BETTERSTACK_API_TOKEN`).
 
@@ -779,6 +1001,27 @@ outcomes by joining the marker's `run_id` to the Sentry tag `inngest.run_id`
 
 The marker is the deny-side half of that join; the Sentry event is the
 outcome-side half. Neither alone is the answer.
+
+### `cron-containment-new-rule-deny` — a #12757 containment rule refused a cron tool call
+
+Emitted by `_cron-claude-eval-substrate.ts` through `warnSilentFallback` (pino WARN plus a Sentry warning) once per
+rule per run, from the result event's `permission_denials[]` re-classified by the hook's `classifyNewRuleDeny`. Fields:
+`op` = `cron-containment-new-rule-deny`, `rule` (`git-gh-shape`, `protected-gitconfig`, `protected-xdg-git`,
+`protected-trust-root`), `cron`, `count`. No command or path text is ever carried. Skipped for the `no-file-tools`
+crons. It is an attribution metric: a `git -C dir status` that was never allowlisted now counts as `git-gh-shape`, so
+read the run before calling a non-zero count an over-deny.
+
+Sentry: search `op:cron-containment-new-rule-deny` and group by the `rule` tag (or `cron`). Better Stack (the pino row
+carries `rule`/`cron`/`count` as fields; tags are Sentry-only):
+
+```bash
+doppler run -p soleur -c prd_terraform -- \
+  bash scripts/betterstack-query.sh --since 7d --grep cron-containment-new-rule-deny \
+  | jq -R -r 'fromjson? | .raw | fromjson? | objects | .message | select(type == "object" and .op == "cron-containment-new-rule-deny") | [.cron, .rule, .count] | @tsv'
+```
+
+A sustained `git-gh-shape` count on `cron-bug-fixer` with no bot-fix PR is the over-deny signature (plan
+`## User-Brand Impact`); check for a `bot-fix/attempted` label on the issue and remove it after a revert.
 
 ### `SOLEUR_COMPOUND_PROMOTE_OUTCOME` — what the weekly self-improvement run DID
 
@@ -1639,3 +1882,121 @@ Table freshness and retention are checked without SSH by `bash scripts/egress-au
 With `EGRESS_AUDIT_EXPECT_COLLECTION=1` it also needs `EGRESS_AUDIT_CANARY_WORKSPACES` (comma-separated ids of the enabled canary workspaces) and
 the Better Stack query credential. It is not scheduled anywhere yet: until it is, it is a manual probe, and scheduling it is a precondition of
 enabling collection (ADR-288).
+
+## Querying `SOLEUR_HOST_KERNEL` (periodic host kernel marker, #12007, ADR-322 addendum 2026-11-08)
+
+Each running prod host reports its kernel every 6 hours and once per boot as one plain-text line. The marker feeds the
+`soleur:cve-exposure` host-state helper (`observed` / `stale` / `unknown`) and the per-host dead-man heartbeats
+`soleur-host-kernel-<role>-prd` (`<role>` is `web-1`, `web-2`, `inngest` or `registry`). It rides the log path each host already
+has: journald through Vector for the web hosts and the inngest host, all into the shared Logs source. The registry's direct post
+is future state: its emitter ships in a separate owner-approved follow-up PR (#12386, because that merge replaces the registry
+host), so until then the registry has no rows and reads `unknown`. Rollout is operator-held (#12386): until a host has been delivered it emits nothing and reads as `unknown`, which is the
+expected state and not a fault. How the marker reaches each host class (carrier, precondition, expected drift) is one table, the
+delivery matrix in the host-kernel section of `workspaces-luks-cutover-6604.md`; it is not restated here.
+
+**Interim state.** Until the arming change (#12386) no feeder verdict line and no page can exist for these hosts: the four
+targets are not in the feeder loop and the four heartbeats are paused. Interim: the only read is the credentialed query below or
+the credentialed helper (`host-state.sh`).
+
+```bash
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 12h --grep SOLEUR_HOST_KERNEL --limit 20
+```
+
+The reader needs the injected query credential and has no unauthenticated substitute (see the "no creds" section above).
+`--grep` is an unanchored literal `LIKE`, so one grep per term; issue and PR text that quotes the marker name also matches, which
+is why the identity rules below decide whether a row counts. A 12 hour window holds about two rows per host in steady state; widen
+to `--since 48h` to see the freshness boundary and `--since 7d` for the helper's own window.
+
+### Decoding a line
+
+`raw` is double-encoded JSON, so decode before reading fields (`jq -r '.raw | fromjson'`).
+
+```text
+journald host (web or inngest), decoded object:
+  host_name           = <Vector-stamped host name>
+  SYSLOG_IDENTIFIER   = host-kernel-marker
+  _SYSTEMD_UNIT       = host-kernel-marker.service
+  message             = SOLEUR_HOST_KERNEL v=1 role=<web|inngest> kernel=<uname -r> uptime_s=<n|unknown> reboot_required=<0|1|unknown> sec_updates=<n|unknown>
+
+registry row (future state once the follow-up PR delivers it; posted directly, no Vector stamp, so no host_name and an empty SYSLOG_IDENTIFIER):
+  message             = SOLEUR_HOST_KERNEL v=1 role=registry kernel=<uname -r> uptime_s=<n|unknown> reboot_required=<0|1|unknown> sec_updates=<n|unknown> host=<registry host id>
+```
+
+- `v=1` is the format version. A row with another or a missing version token is ignored, never attributed.
+- `kernel=` must match the anchored kernel shape (a release string such as `<major>.<minor>.<patch>-<abi>-<flavour>`); `unreadable` or
+  anything else does not qualify, so the host reads `unknown` and the heartbeat is withheld.
+- `reboot_required`, `sec_updates` and `uptime_s` are best-effort and print `unknown` when unmeasurable. They are display only and
+  never feed `kernel_state`.
+
+**The bastion (#13157)** posts to its OWN source, not the shared one, so the query above never shows it. Read its source by
+naming the table (the `BS_BASTION_TABLE` / `BS_BASTION_TABLE_S3` constants of `scripts/lib/betterstack-sources.sh`); the
+credential must be a connection that covers that source (see "Connection details"):
+
+```bash
+. scripts/lib/betterstack-sources.sh
+doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --table "$BS_BASTION_TABLE" --table-s3 "$BS_BASTION_TABLE_S3" \
+  --since 48h --grep SOLEUR_HOST_KERNEL --limit 20
+```
+
+A `CLUSTER_DOESNT_EXIST` answer (the helper's `read_class=source-not-in-connection`) means the connection cannot read
+the bastion table now, not that the source is gone. The source is 2026-12-03 and the connection Doppler holds reads it
+(§"Connection details"), so on a read today this is a vendor fault or a rotated connection: run the `verify` stage of the
+#13157 `bootstrap.sh`, follow the `next=` token it prints (its header lists them), and take `next=owner` to the owner
+before creating any connection (§"Re-minting the query connection"). The script is archived; find it with
+`git ls-files '*feat-one-shot-13157-bastion-kernel-marker/bootstrap.sh'`.
+
+### Identity rules (which row counts for which host)
+
+- **Journald hosts** (web-1, web-2, inngest): the identity is the Vector-stamped `host_name` plus the exact `SYSLOG_IDENTIFIER`
+  `host-kernel-marker` plus `_SYSTEMD_UNIT` equal to `host-kernel-marker.service` (a local process can forge the identifier with
+  `logger -t`, not the unit). There is no `_HOSTNAME` requirement, an accepted residual. `role=` is only a cross-check: if it
+  disagrees with the `host_name`, the row is dropped and the host stays `unknown`. A journald-path row whose message contains the
+  substring `host=` anywhere is rejected outright, in both readers.
+- **Registry** (future state; the readers already decode it, no row exists until the follow-up PR delivers the emitter): no Vector
+  stamp exists, so the identity is the in-message pair `role=registry` plus `host=<registry host id>`. Both must match; either one
+  alone does not qualify.
+- Both the helper and the feeder apply the same table, and a test pins the two copies together.
+- **Bastion** (#13157, helper only; it has no dead-man feeder target yet, tracked in #13401): the identity is the single-purpose source itself
+  plus `role=bastion` with no `host=`. Only a row read from the bastion source whose whole message matches the anchored grammar
+  counts; a `role=bastion` row in the shared source fails every rule above and stays unmapped. The helper reads the bastion
+  source in isolation, so its failure makes only the bastion `unknown` (`source-unreadable read_class=<token>`). The residual
+  is decision 5's: the holder of the bastion's ingest token can post a row that passes.
+- The residuals are the ones the ADR-322 addendum of 2026-11-08 (#12007 review) states. Journald path: with the unit pin a local
+  process cannot forge a row, so what remains is root on the host. Registry path: the identity is declared inside the message, so
+  the holder of the shared Logs ingest token can post a row that passes both checks. Freshness is measured on Better Stack
+  ingestion time (`dt`), not on a time the host wrote. A single valid row at most 48 hours old can ground `Affected=no` for the
+  kernel question; these residuals are what that costs.
+- The newest mapped periodic row of a host decides: if it is unreadable the host reads `stale` (the older valid row's kernel
+  and age stay visible), never `observed`.
+
+### Three empty-read states (do not collapse them)
+
+1. **The read itself failed.** A non-zero exit, a `TRANSIENT` classification or a credential refusal is not an answer about the
+   host. Fix the invocation (wrap it in `doppler run`) and read again; never report "no rows" from a failed read.
+2. **No row for a host at all.** Either the host has not been delivered yet (the expected rollout state, #12386), or its timer or
+   unit is dead, or the Vector allowlist drops the tag on that host. Treat it as a dark host only after the rollout for that host is
+   recorded as done; that record lives in the comments of the rollout issue (`gh issue view 12386 --comments`). A positive control from the SAME host and window (for example a `host_metrics` or journald row) proves the
+   window is covered; without one the answer is inconclusive, not zero.
+3. **Rows exist but none qualify.** The newest rows fail the identity rules, carry an unknown version, have an unreadable kernel
+   or are older than the window. The helper prints `stale` when a valid periodic row is older than 48 hours, and `unknown` when
+   there is no valid row.
+
+### The 36 hour window and how a page is read
+
+The heartbeat for a host is fed hourly by `scripts/deadman-heartbeat-feeder.sh` only while that host's own valid row exists inside
+a literal 36 hour window (hot table UNION archive). With period 3600 and grace 7200, the worst case from a host going dark to a
+page is about 40 hours, before the skill stops trusting a report at 48 hours. A native log alert cannot be used: its
+`query_period` is capped at 900 seconds, which is blind to a 6-hourly row.
+
+A page on `soleur-host-kernel-<role>-prd` means that host has had no qualifying row for about 36 hours. Read it in this order:
+
+1. Check the feeder first: the Sentry monitor `scheduled-deadman-heartbeat-feeder` and the workflow run list. A feeder fault
+   (`query_failed` or `beat_failed`) is distinct from the host being dark and is not a host problem.
+2. Read the feeder verdict for the target in the run log (`deadman-feeder: target=host-kernel-<role> verdict=...`).
+   `no_qualifying_row` names the dark host or source; `qualifying_row_heartbeat_paused` means the heartbeat is still unarmed.
+3. Run the query above and apply the three empty-read states to that host. A planned replace of the inngest or registry host goes
+   dark for up to the window on purpose, so its heartbeat is paused first (see the arming section of
+   `workspaces-luks-cutover-6604.md`).
+
+Remediation of a dark production host (restarting a unit, re-delivering the collector, a host replace) is operator-reserved and
+tracked in #12386; this section only reads.

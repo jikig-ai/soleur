@@ -397,6 +397,7 @@ ip daddr 10.0.1.40 tcp dport 8288 accept
 ip daddr 10.0.1.40 tcp dport 8443 accept
 ip daddr 10.0.1.20 tcp dport 22 accept
 ip daddr { 10.0.1.10, 10.0.1.11 } tcp dport 8443 accept
+ip daddr { 10.0.1.10, 10.0.1.11 } tcp dport 8445 accept
 ip daddr @soleur_egress_allow accept
 ip daddr @soleur_egress_allow_cidr accept
 ip daddr ${EGRESS_GW_IP} tcp dport 8443 accept
@@ -410,7 +411,7 @@ PIN
 )"
 gd_pins_ok() { [[ "$(gd_accept_set "$1")" == "$GD_ACCEPT_PIN" && "$(gd_early_verdicts "$1")" == "$GD_EARLY_PIN" ]]; }
 if gd_pins_ok "$LOADER"; then
-  PASS=$((PASS + 1)); echo "  PASS: the loader's whole accept set equals the reviewed pin (12 rules) and only the pinned drops precede the git-data accept"
+  PASS=$((PASS + 1)); echo "  PASS: the loader's whole accept set equals the reviewed pin (13 rules) and only the pinned drops precede the git-data accept"
 else
   FAIL=$((FAIL + 1)); echo "  FAIL: the loader's accept set or the verdicts ahead of the git-data accept drifted from the reviewed pin"
   diff <(gd_accept_set "$LOADER") <(printf '%s\n' "$GD_ACCEPT_PIN") | head -6; gd_early_verdicts "$LOADER" | head -6
@@ -432,27 +433,33 @@ fi
 # roster parity pinned here against variables.tf. The mutation block below proves each pin goes RED on the mistake it names.
 PIN_RELAY='ip daddr \{ 10\.0\.1\.10, 10\.0\.1\.11 \} tcp dport 8443 accept comment "soleur-egress: web peer session-proxy relay'
 assert_grep "web peer session-proxy relay :8443 accept (#12167)" "$PIN_RELAY" "$LOADER"
+# #9137: the exec-forward accept on the same peer set, one dedicated port (a sibling HTTPS receiver, never the :8443 wss relay).
+PIN_EXEC='ip daddr \{ 10\.0\.1\.10, 10\.0\.1\.11 \} tcp dport 8445 accept comment "soleur-egress: web peer exec-forward'
+assert_grep "web peer exec-forward :8445 accept (#9137)" "$PIN_EXEC" "$LOADER"
 relay_roster() { awk '/^variable "web_hosts"/ { v = 1 } v && /^[[:space:]]*default[[:space:]]*=[[:space:]]*\{/ { d = 1; next } d && /^[[:space:]]*\}/ { exit } d' "$SCRIPT_DIR/variables.tf" | sed -nE 's/^[[:space:]]*"web-[0-9]+"[[:space:]]*=[[:space:]]*\{.*private_ip[[:space:]]*=[[:space:]]*"([0-9.]+)".*/\1/p' | LC_ALL=C sort -V; }
 relay_loader_set() { grep -vE '^[[:space:]]*#' "$1" | sed -nE 's/.*add rule ip filter SOLEUR-EGRESS ip daddr \{ ([0-9., ]+) \} tcp dport 8443 accept.*/\1/p' | tr -d ' ' | tr ',' '\n' | LC_ALL=C sort -V; }
 relay_early_verdicts() { grep -E '^add rule ip filter SOLEUR-EGRESS ' "$1" | awk '/ tcp dport 8443 accept comment "soleur-egress: web peer/ { seen=1 } !seen { print }' | gd_norm | grep -E '(^| )(drop|reject|return|queue|(jump|goto) [^ ]+)$'; }
 relay_line() { grep -n -- 'tcp dport 8443 accept comment "soleur-egress: web peer' "$1" | sed -n '1p' | cut -d: -f1; }
+exec_line() { grep -n -- 'tcp dport 8445 accept comment "soleur-egress: web peer' "$1" | sed -n '1p' | cut -d: -f1; }
 relay_drop_line() { grep -n 'counter drop comment "soleur-egress: default drop"' "$1" | sed -n '1p' | cut -d: -f1; }
-# the whole relay contract of ONE loader file: the exact rule once, the peer set == var.web_hosts (2+ hosts), before the terminal drop, no other
-# non-comment line names a web-peer address, and the whole accept set + early verdicts still equal the reviewed pin (sibling/shadow rules)
+# the whole web-peer contract of ONE loader file: each exact rule once (:8443 relay, :8445 exec-forward), the :8443 peer set ==
+# var.web_hosts (2+ hosts), both before the terminal drop, the two rules are the ONLY non-comment lines naming a web-peer address,
+# and the whole accept set + early verdicts still equal the reviewed pin (sibling/shadow rules)
 relay_pins_ok() {
-  local f="$1" rl dl
+  local f="$1" rl xl dl
   [[ "$(grep -vE '^[[:space:]]*#' "$f" | grep -cE -- "$PIN_RELAY")" -eq 1 ]] || return 1
+  [[ "$(grep -vE '^[[:space:]]*#' "$f" | grep -cE -- "$PIN_EXEC")" -eq 1 ]] || return 1
   [[ "$(relay_roster | grep -c .)" -ge 2 && "$(relay_roster)" == "$(relay_loader_set "$f")" ]] || return 1
-  rl="$(relay_line "$f")"; dl="$(relay_drop_line "$f")"
-  [[ -n "$rl" && -n "$dl" && "$rl" -lt "$dl" ]] || return 1
-  [[ "$(grep -vE '^[[:space:]]*#' "$f" | grep -cE '10\.0\.1\.1[01]([^0-9]|$)')" -eq 1 ]] || return 1
+  rl="$(relay_line "$f")"; xl="$(exec_line "$f")"; dl="$(relay_drop_line "$f")"
+  [[ -n "$rl" && -n "$xl" && -n "$dl" && "$rl" -lt "$dl" && "$xl" -lt "$dl" ]] || return 1
+  [[ "$(grep -vE '^[[:space:]]*#' "$f" | grep -cE '10\.0\.1\.1[01]([^0-9]|$)')" -eq 2 ]] || return 1
   [[ "$(relay_early_verdicts "$f")" == "$GD_EARLY_PIN" ]] || return 1
   gd_pins_ok "$f"
 }
 if relay_pins_ok "$LOADER"; then
-  PASS=$((PASS + 1)); echo "  PASS: the relay accept is present once, its peer set equals var.web_hosts, it precedes the default drop and nothing else names a web peer"
+  PASS=$((PASS + 1)); echo "  PASS: the relay and exec-forward accepts are each present once, the peer set equals var.web_hosts, both precede the default drop and nothing else names a web peer"
 else
-  FAIL=$((FAIL + 1)); echo "  FAIL: the relay accept pins drifted (rule text, var.web_hosts parity, order, or sibling/shadow rules)"
+  FAIL=$((FAIL + 1)); echo "  FAIL: the web-peer accept pins drifted (rule text, var.web_hosts parity, order, or sibling/shadow rules)"
 fi
 RELAY_MUT_OK=1; relay_pins_ok "$LOADER" || RELAY_MUT_OK=0   # the unmutated loader must be green first, or a red mutant proves nothing
 RELAY_FULL='add rule ip filter SOLEUR-EGRESS ip daddr { 10.0.1.10, 10.0.1.11 } tcp dport 8443 accept comment "soleur-egress: web peer session-proxy relay (#12167)"'
@@ -473,8 +480,17 @@ relay_mut "shadowing drop before the relay rule" "/web peer session-proxy relay/
 # accept AFTER the terminal drop (dead rule): move the relay line to follow the default-drop line
 awk -v pat='web peer session-proxy relay' 'index($0, pat) { held = $0; next } { print } /counter drop comment "soleur-egress: default drop"/ { if (held != "") print held }' "$LOADER" > "$SUITE_SCRATCH/loader-relay-mut.sh"
 if cmp -s "$LOADER" "$SUITE_SCRATCH/loader-relay-mut.sh" || relay_pins_ok "$SUITE_SCRATCH/loader-relay-mut.sh"; then RELAY_MUT_OK=0; echo "        not caught: relay accept after the default drop"; fi
+# #9137: the same battery against the exec-forward rule — each pin (presence-once, the web-peer census, the accept set, the
+# before-the-drop position) must go red on the mistake it names.
+relay_mut "exec-forward rule missing" '/web peer exec-forward/d'
+relay_mut "exec-forward wrong port (relayed to 8443)" 's/(ip daddr \{ 10\.0\.1\.10, 10\.0\.1\.11 \} tcp dport )8445/\18443/'
+relay_mut "exec-forward set widened to 10.0.1.0/24" 's/ip daddr \{ 10\.0\.1\.10, 10\.0\.1\.11 \} tcp dport 8445/ip daddr 10.0.1.0\/24 tcp dport 8445/'
+relay_mut "exec-forward DROP rule" 's/(ip daddr \{ 10\.0\.1\.10, 10\.0\.1\.11 \} tcp dport 8445) accept/\1 drop/'
+# exec-forward accept AFTER the terminal drop (dead rule): move the exec line to follow the default-drop line
+awk -v pat='web peer exec-forward' 'index($0, pat) { held = $0; next } { print } /counter drop comment "soleur-egress: default drop"/ { if (held != "") print held }' "$LOADER" > "$SUITE_SCRATCH/loader-relay-mut.sh"
+if cmp -s "$LOADER" "$SUITE_SCRATCH/loader-relay-mut.sh" || relay_pins_ok "$SUITE_SCRATCH/loader-relay-mut.sh"; then RELAY_MUT_OK=0; echo "        not caught: exec-forward accept after the default drop"; fi
 if [[ "$RELAY_MUT_OK" -eq 1 ]]; then
-  PASS=$((PASS + 1)); echo "  PASS: mutation: missing / wrong-port / any-port / widened / wrong / short / long peer set / any-destination / sibling /24 / shadowing drop / after-the-drop relay accepts are all visible to the pins"
+  PASS=$((PASS + 1)); echo "  PASS: mutation: missing / wrong-port / any-port / widened / wrong / short / long peer set / any-destination / sibling /24 / shadowing drop / after-the-drop relay and exec-forward accepts are all visible to the pins"
 else
   FAIL=$((FAIL + 1)); echo "  FAIL: mutation: a relay-accept mutant (see 'not caught' above) is NOT visible to the pins (vacuous)"
 fi
@@ -1505,14 +1521,37 @@ fi
 
 # Census (plan Guard 3): nothing in a bridge container needs GHCR, so no sandbox domain list and no
 # by-name allowlist entry may name ghcr.io, *.pkg.github.com or *.githubusercontent.com, and the
-# server tree carries no such literal outside an explicit exemption list. ADVISORY evidence for P5
+# server tree carries no such literal outside an explicit exemption list and one permitted literal. ADVISORY evidence for P5
 # (a later change that makes a bridge container need GHCR trips a test, not an outage); the
 # runtime probe stays the control. Functions take their input as an argument so the self-tests below
 # can feed synthetic trees (a scanner that scans zero files must RED, not pass vacuously).
 GHCR_HOST_RE='ghcr\.io|pkg\.github\.com|githubusercontent'
 SERVER_CENSUS_RE='githubusercontent|codeload|objects\.github|release-assets|pkg\.github\.com|ghcr\.io'
-# Explicit exemptions (repo-relative to the scanned dir). Empty today (0 hits, 2026-10-01).
+# Explicit whole-file exemptions (relative to the scanned dir). None.
 SERVER_CENSUS_EXEMPT=()
+# One permitted literal (#13170, CTO ruling on #12931): the credential broker's inject list names codeload.github.com,
+# which is the GitHub archive host, not GHCR. In exactly this file the first double-quoted, lowercase spelling of it is read over;
+# any other census host there, and that host anywhere else, is still a HIT. Not a whole-file exemption; the GHCR deny is
+# unchanged.
+SERVER_CENSUS_PERMIT_FILE='credential-broker/inject-hosts.ts'
+SERVER_CENSUS_PERMIT_LITERAL='"codeload.github.com"'
+server_census_verdict() {   # server_census_verdict <dir> <file> -> 0 names no census host, 1 names one, >1 could not be read
+  local text rc
+  if [[ "$2" == "$1/$SERVER_CENSUS_PERMIT_FILE" ]]; then
+    text="$(cat -- "$2" 2>/dev/null)" || return 2
+    text="${text/"$SERVER_CENSUS_PERMIT_LITERAL"/\"\"}" # the first occurrence only: a second use is a HIT
+    # Matched by the shell itself (a pipe or a here-string that fails reads as "no match"), and again bytewise: in a UTF-8
+    # locale regexec can miss a plain host in text that also holds U+017F and a truncated character.
+    shopt -s nocasematch
+    [[ "$text" =~ $SERVER_CENSUS_RE ]] || { local LC_ALL=C; [[ "$text" =~ $SERVER_CENSUS_RE ]]; }
+    rc=$?
+    shopt -u nocasematch
+  else
+    grep -qiE "$SERVER_CENSUS_RE" "$2" 2>/dev/null
+    rc=$?
+  fi
+  case "$rc" in 0) return 1 ;; 1) return 0 ;; *) return "$rc" ;; esac
+}
 sandbox_domains() {   # sandbox_domains <ts-file> -> sorted literal entries under EITHER egress const, one per line
   awk '/(ENTITLED_EGRESS_DOMAINS|GITHUB_ACTIONS_LOG_ACCOUNTS) = Object\.freeze\(\[/ { grab = 1; next } grab && /\] as const/ { grab = 0 } grab' "$1" \
     | grep -oE '"[^"]+"' | tr -d '"' | sort
@@ -1536,7 +1575,8 @@ server_census_scan() {   # server_census_scan <dir> -> "SCANNED <n>" then one "H
     skip=0
     for ex in "${SERVER_CENSUS_EXEMPT[@]:-}"; do [[ -n "$ex" && "$f" == "$dir/$ex" ]] && skip=1; done
     [[ "$skip" -eq 1 ]] && continue
-    grep -qiE "$SERVER_CENSUS_RE" "$f" 2>/dev/null && echo "HIT $f"
+    # A file that cannot be read is a HIT too: its text is unknown, and an empty read would pass as clean.
+    server_census_verdict "$dir" "$f" || echo "HIT $f"
   done < <(find "$dir" -type f ! -name '*.test.*' 2>/dev/null | LC_ALL=C sort)
   echo "SCANNED $n"
 }
@@ -1567,7 +1607,7 @@ SERVER_HITS="$(echo "$SERVER_SCAN" | grep '^HIT ' || true)"
 if [[ -z "$SERVER_HITS" ]]; then
   PASS=$((PASS + 1)); echo "  PASS: census: no GHCR / Packages / githubusercontent literal under apps/web-platform/server (scanned $SERVER_SCANNED files)"
 else
-  FAIL=$((FAIL + 1)); echo "  FAIL: census: server tree names a GHCR/Packages/usercontent host (a bridge container must not need one): $SERVER_HITS"
+  FAIL=$((FAIL + 1)); echo "  FAIL: census: server tree names a census host (a bridge container must not need one), or a file could not be read: $SERVER_HITS"
 fi
 if [[ "${SERVER_SCANNED:-0}" -ge 100 ]]; then
   PASS=$((PASS + 1)); echo "  PASS: census scanned $SERVER_SCANNED server files (floor >= 100)"
@@ -1598,6 +1638,57 @@ if grep -qx 'SCANNED 0' <<<"$CEN_EMPTY"; then
   PASS=$((PASS + 1)); echo "  PASS: census self-test: an empty tree reports SCANNED 0 (the floor above turns that into a RED)"
 else
   FAIL=$((FAIL + 1)); echo "  FAIL: census self-test: empty tree did not report SCANNED 0 (got: $CEN_EMPTY)"
+fi
+# The one permitted literal (#13170): each row below is the same tree with one thing changed. The must-FAIL rows hold the
+# permit to one file, one literal and one spelling; the must-PASS rows are the real file's shape, and that file's real text.
+CEN_PF="$SERVER_CENSUS_PERMIT_FILE"
+census_permit_row() {   # census_permit_row <hit|clean> <repo-relative file> <content> -> appends a label to CEN_PERMIT_BAD on a wrong verdict
+  local want="$1" rel="$2" got=clean scan
+  rm -rf "$CEN_D/permit"; mkdir -p "$CEN_D/permit/$(dirname "$rel")"
+  printf '%s\n' "$3" > "$CEN_D/permit/$rel"
+  scan="$(server_census_scan "$CEN_D/permit")"
+  grep -qxF "HIT $CEN_D/permit/$rel" <<<"$scan" && got=hit
+  grep -qx 'SCANNED 1' <<<"$scan" || got=unscanned
+  CEN_PERMIT_N=$((CEN_PERMIT_N + 1))
+  [[ "$got" == "$want" ]] || CEN_PERMIT_BAD+="[row $CEN_PERMIT_N, $want, got $got: $rel: ${3:0:60}] "
+}
+CEN_PERMIT_N=0; CEN_PERMIT_BAD=""
+CEN_REAL="$(cat -- "$SERVER_DIR/$CEN_PF")"
+census_permit_row clean "$CEN_PF" '  "codeload.github.com",'
+census_permit_row clean "$CEN_PF" "$CEN_REAL"
+census_permit_row hit "$CEN_PF" '  "ghcr.io",'
+census_permit_row hit "$CEN_PF" '  "codeload.github.com", "ghcr.io",'
+census_permit_row hit "$CEN_PF" '  "codeload.github.com", fetch("https://" + "codeload.github.com" + "/x")'
+census_permit_row hit "$CEN_PF" $'  "codeload.github.com",\n  "codeload.github.com",'
+census_permit_row hit "$CEN_PF" "$CEN_REAL"$'\n  "ghcr.io",'
+for lit in raw.githubusercontent.com objects.github.com release-assets.github.com maven.pkg.github.com GHCR.IO; do
+  census_permit_row hit "$CEN_PF" "  \"codeload.github.com\", \"$lit\","
+done
+for lit in codeload.githubXcom codeload.github.com.evil.example x.codeload.github.com codeload.github.com/x codeload-github.com codeloadXgithub.com Codeload.GitHub.com codeload.example.invalid; do
+  census_permit_row hit "$CEN_PF" "  \"$lit\","
+done
+census_permit_row hit "$CEN_PF" "  'codeload.github.com',"
+census_permit_row hit "$CEN_PF" '  // codeload.github.com'
+LC_ALL=C.UTF-8 census_permit_row hit "$CEN_PF" $'// \305\277\nexport const A = ["ghcr.io"];\n// caf\303'
+for rel in inject-hosts.ts credential-broker/other.ts sub/credential-broker/inject-hosts.ts credential-broker/inject-hosts.ts.bak credential-broker/sub/inject-hosts.ts; do
+  census_permit_row hit "$rel" '  "codeload.github.com",'
+done
+if [[ -z "$CEN_PERMIT_BAD" && "$CEN_PERMIT_N" -eq 28 && "$CEN_REAL" == *"$SERVER_CENSUS_PERMIT_LITERAL"* ]]; then
+  PASS=$((PASS + 1)); echo "  PASS: census self-test: only the exact literal codeload.github.com is read over, only in $CEN_PF; ghcr.io there is a HIT ($CEN_PERMIT_N rows)"
+else
+  FAIL=$((FAIL + 1)); echo "  FAIL: census self-test: permitted literal ($CEN_PERMIT_N rows, expected 28; the real file must name the literal) wrong on: $CEN_PERMIT_BAD"
+fi
+# A file that cannot be read is not clean (root reads a mode-000 file, so the reader is a stub): the permitted file's cat,
+# then any other file's grep.
+mkdir -p "$CEN_D/unread/credential-broker"; echo ok > "$CEN_D/unread/$CEN_PF"; echo ok > "$CEN_D/unread/a.ts"
+CEN_UNREAD="$(cat() { return 4; }; server_census_verdict "$CEN_D/unread" "$CEN_D/unread/$CEN_PF"; echo "$?")"
+CEN_UNREAD+=" $(grep() { return 2; }; server_census_verdict "$CEN_D/unread" "$CEN_D/unread/a.ts"; echo "$?")"
+CEN_UNREAD+=" $(server_census_verdict "$CEN_D/unread" "$CEN_D/unread/a.ts"; echo "$?")"
+CEN_UNREAD+=" $(server_census_verdict() { return 2; }; server_census_scan "$CEN_D/unread" | awk '/^HIT /{n++} END{print n+0}')"
+if [[ "$CEN_UNREAD" == "2 2 0 2" ]]; then
+  PASS=$((PASS + 1)); echo "  PASS: census self-test: a file that cannot be read is a HIT, not a clean file"
+else
+  FAIL=$((FAIL + 1)); echo "  FAIL: census self-test: an unreadable file was reported clean (got '$CEN_UNREAD', expected '2 2 0 2')"
 fi
 printf 'export const ENTITLED_EGRESS_DOMAINS = Object.freeze([\n  "github.com",\n  "api.github.com",\n  "raw.githubusercontent.com",\n] as const);\n' > "$CEN_D/cfg-widened.ts"
 # The self-test drives the SAME sandbox_domains_ok() the live check uses: a weakened predicate (a
@@ -1978,19 +2069,28 @@ case "$*" in
       emit 'log prefix "egress-blocked: " ; egress-dns-exfil ; tcp dport 8288 accept ; ip daddr 10.0.1.40 tcp dport 8288 accept ; ip daddr 10.0.1.40 tcp dport 8443 accept ; ip daddr 10.0.1.21 tcp dport 22 accept ; ip daddr 10.0.1.20 tcp dport 2222 accept ; cidr allowlist ; counter drop comment "soleur-egress: default drop"'; exit 0
     fi
     # #12167 PR-F: the web-peer session-proxy relay accept (one anonymous set, one port). Each GA_RELAY* mode breaks exactly ONE aspect of
-    # it and keeps every other accept intact, so only the relay sentinel can see it.
+    # it and keeps every other accept intact (including the #9137 :8445 exec-forward accept), so only the relay sentinel can see it.
     RLY_BASE='log prefix "egress-blocked: " ; egress-dns-exfil ; tcp dport 8288 accept ; ip daddr 10.0.1.40 tcp dport 8288 accept ; ip daddr 10.0.1.40 tcp dport 8443 accept ; ip daddr 10.0.1.20 tcp dport 22 accept'
     RLY_ACC='ip daddr { 10.0.1.10, 10.0.1.11 } tcp dport 8443 accept comment "soleur-egress: web peer session-proxy relay (#12167)"'
+    XF_ACC='ip daddr { 10.0.1.10, 10.0.1.11 } tcp dport 8445 accept comment "soleur-egress: web peer exec-forward (#9137)"'
     RLY_TAIL='cidr allowlist ; counter drop comment "soleur-egress: default drop"'
-    if [[ -n "${GA_NORELAY:-}" ]]; then emit "$RLY_BASE ; ip daddr 10.9.9.9 tcp dport 8443 accept ; $RLY_TAIL"; exit 0; fi
-    if [[ -n "${GA_RELAYPORT:-}" ]]; then emit "$RLY_BASE ; ip daddr { 10.0.1.10, 10.0.1.11 } tcp dport 8444 accept ; $RLY_TAIL"; exit 0; fi
-    if [[ -n "${GA_RELAYWIDE:-}" ]]; then emit "$RLY_BASE ; ip daddr 10.0.1.0/24 tcp dport 8443 accept ; $RLY_TAIL"; exit 0; fi
-    if [[ -n "${GA_RELAYWIDESET:-}" ]]; then emit "$RLY_BASE ; ip daddr { 10.0.1.10, 10.0.1.11, 10.0.1.40 } tcp dport 8443 accept ; $RLY_TAIL"; exit 0; fi
-    if [[ -n "${GA_RELAYONE:-}" ]]; then emit "$RLY_BASE ; ip daddr 10.0.1.10 tcp dport 8443 accept ; $RLY_TAIL"; exit 0; fi
-    if [[ -n "${GA_RELAYDROP:-}" ]]; then emit "$RLY_BASE ; ip daddr { 10.0.1.10, 10.0.1.11 } tcp dport 8443 drop ; $RLY_TAIL"; exit 0; fi
-    if [[ -n "${GA_RELAYAFTER:-}" ]]; then emit "$RLY_BASE ; $RLY_TAIL ; $RLY_ACC"; exit 0; fi
-    if [[ -n "${GA_RELAYDECOY:-}" ]]; then emit "$RLY_BASE ; ip daddr 10.9.9.9 tcp dport 8443 accept comment \"note: ip daddr { 10.0.1.10, 10.0.1.11 } tcp dport 8443 accept\" ; $RLY_TAIL"; exit 0; fi
-    emit "$RLY_BASE ; $RLY_ACC ; $RLY_TAIL"; exit 0 ;;
+    if [[ -n "${GA_NORELAY:-}" ]]; then emit "$RLY_BASE ; ip daddr 10.9.9.9 tcp dport 8443 accept ; $XF_ACC ; $RLY_TAIL"; exit 0; fi
+    if [[ -n "${GA_RELAYPORT:-}" ]]; then emit "$RLY_BASE ; ip daddr { 10.0.1.10, 10.0.1.11 } tcp dport 8444 accept ; $XF_ACC ; $RLY_TAIL"; exit 0; fi
+    if [[ -n "${GA_RELAYWIDE:-}" ]]; then emit "$RLY_BASE ; ip daddr 10.0.1.0/24 tcp dport 8443 accept ; $XF_ACC ; $RLY_TAIL"; exit 0; fi
+    if [[ -n "${GA_RELAYWIDESET:-}" ]]; then emit "$RLY_BASE ; ip daddr { 10.0.1.10, 10.0.1.11, 10.0.1.40 } tcp dport 8443 accept ; $XF_ACC ; $RLY_TAIL"; exit 0; fi
+    if [[ -n "${GA_RELAYONE:-}" ]]; then emit "$RLY_BASE ; ip daddr 10.0.1.10 tcp dport 8443 accept ; $XF_ACC ; $RLY_TAIL"; exit 0; fi
+    if [[ -n "${GA_RELAYDROP:-}" ]]; then emit "$RLY_BASE ; ip daddr { 10.0.1.10, 10.0.1.11 } tcp dport 8443 drop ; $XF_ACC ; $RLY_TAIL"; exit 0; fi
+    if [[ -n "${GA_RELAYAFTER:-}" ]]; then emit "$RLY_BASE ; $XF_ACC ; $RLY_TAIL ; $RLY_ACC"; exit 0; fi
+    if [[ -n "${GA_RELAYDECOY:-}" ]]; then emit "$RLY_BASE ; ip daddr 10.9.9.9 tcp dport 8443 accept comment \"note: ip daddr { 10.0.1.10, 10.0.1.11 } tcp dport 8443 accept\" ; $XF_ACC ; $RLY_TAIL"; exit 0; fi
+    # #9137: the web-peer exec-forward accept. Each GA_XF* mode breaks exactly ONE aspect of it and keeps every other accept
+    # (including the :8443 relay) intact, so only the exec-forward sentinel can see it.
+    if [[ -n "${GA_NOXF:-}" ]]; then emit "$RLY_BASE ; $RLY_ACC ; ip daddr 10.9.9.9 tcp dport 8445 accept ; $RLY_TAIL"; exit 0; fi
+    if [[ -n "${GA_XFPORT:-}" ]]; then emit "$RLY_BASE ; $RLY_ACC ; ip daddr { 10.0.1.10, 10.0.1.11 } tcp dport 8446 accept ; $RLY_TAIL"; exit 0; fi
+    if [[ -n "${GA_XFWIDESET:-}" ]]; then emit "$RLY_BASE ; $RLY_ACC ; ip daddr { 10.0.1.10, 10.0.1.11, 10.0.1.40 } tcp dport 8445 accept ; $RLY_TAIL"; exit 0; fi
+    if [[ -n "${GA_XFDROP:-}" ]]; then emit "$RLY_BASE ; $RLY_ACC ; ip daddr { 10.0.1.10, 10.0.1.11 } tcp dport 8445 drop ; $RLY_TAIL"; exit 0; fi
+    if [[ -n "${GA_XFAFTER:-}" ]]; then emit "$RLY_BASE ; $RLY_ACC ; $RLY_TAIL ; $XF_ACC"; exit 0; fi
+    if [[ -n "${GA_XFDECOY:-}" ]]; then emit "$RLY_BASE ; $RLY_ACC ; ip daddr 10.9.9.9 tcp dport 8445 accept comment \"note: ip daddr { 10.0.1.10, 10.0.1.11 } tcp dport 8445 accept\" ; $RLY_TAIL"; exit 0; fi
+    emit "$RLY_BASE ; $RLY_ACC ; $XF_ACC ; $RLY_TAIL"; exit 0 ;;
   "list set ip filter soleur_egress_allow") echo "elements = { 104.18.24.159 }"; exit 0 ;;
   "list set ip filter soleur_egress_allow_cidr") echo "elements = { 140.82.112.0/22, 20.1.2.3, 4.5.6.7 }"; exit 0 ;;
 esac
@@ -2234,6 +2334,30 @@ ga_row "post-apply assert: the relay accept listed AFTER the default drop (dead 
 ga_relay_case RELAYDECOY
 ga_row "post-apply assert: the relay rule text only inside another rule's comment -> ASSERT-FAILED: web-peer-relay-8443-accept, non-zero exit" "$GA_OK"
 
+# Row B2h (#9137): the web-peer exec-forward accept. The same battery on the sibling rule: rule missing (a different host's
+# :8445 accept does not count), wrong port, a third host in the set, a DROP rule, accept listed AFTER the default drop (dead
+# rule), the text only inside another rule's comment. Each mode keeps the :8443 relay intact, so the relay sentinel passes
+# and only the exec-forward sentinel can see the break. The healthy fixture (row A) carries the exact rule and stays green.
+ga_xf_case() {   # ga_xf_case <GA_ mode> -> GA_OK=1 iff the assert exits non-zero naming the exec-forward sentinel
+  GA_D="$(ga_setup "xf-${1,,}")"; assert_fixture_dir "$GA_D"; ga_cidr_ok > "$GA_D/cidr.txt"; ga_set_of "$GA_D/cidr.txt" > "$GA_D/set.txt"
+  ga_run "$GA_D" "$GA_D/cidr.txt" "$GA_D/set.txt" "GA_$1=1"
+  GA_OK=1
+  [[ "$GA_RC" -ne 0 ]] || GA_OK=0
+  grep -q 'ASSERT-FAILED: web-peer-exec-forward-8445-accept' <<<"$GA_OUT" || GA_OK=0
+}
+ga_xf_case NOXF
+ga_row "post-apply assert: no web-peer exec-forward accept (another host's :8445 accept does not count) -> ASSERT-FAILED: web-peer-exec-forward-8445-accept, non-zero exit" "$GA_OK"
+ga_xf_case XFPORT
+ga_row "post-apply assert: exec-forward accept on the wrong port (8446) -> ASSERT-FAILED: web-peer-exec-forward-8445-accept, non-zero exit" "$GA_OK"
+ga_xf_case XFWIDESET
+ga_row "post-apply assert: exec-forward peer set with a third host (10.0.1.40) -> ASSERT-FAILED: web-peer-exec-forward-8445-accept, non-zero exit" "$GA_OK"
+ga_xf_case XFDROP
+ga_row "post-apply assert: a DROP rule for the web peers :8445 (no accept) -> ASSERT-FAILED: web-peer-exec-forward-8445-accept, non-zero exit" "$GA_OK"
+ga_xf_case XFAFTER
+ga_row "post-apply assert: the exec-forward accept listed AFTER the default drop (dead rule) -> ASSERT-FAILED: web-peer-exec-forward-8445-accept, non-zero exit" "$GA_OK"
+ga_xf_case XFDECOY
+ga_row "post-apply assert: the exec-forward rule text only inside another rule's comment -> ASSERT-FAILED: web-peer-exec-forward-8445-accept, non-zero exit" "$GA_OK"
+
 # Row B3: a jump to a similarly named chain is not our jump -> docker-user-jump sentinel (the target token is matched, not a prefix).
 GA_D="$(ga_setup jumpold)"; assert_fixture_dir "$GA_D"; ga_cidr_ok > "$GA_D/cidr.txt"; ga_set_of "$GA_D/cidr.txt" > "$GA_D/set.txt"
 ga_run "$GA_D" "$GA_D/cidr.txt" "$GA_D/set.txt" GA_JUMPOLD=1
@@ -2445,8 +2569,8 @@ echo "RESULT: $PASS passed, $FAIL failed"
 # Anti-vacuity floor (ADR-193, #7898): CI reads only the exit status, so a
 # deleted row would vanish green. Reported directly, never through the
 # PASS/FAIL accounting this backstops. Ratchet when adding rows.
-if [[ $((PASS + FAIL)) -lt 421 ]]; then
-  printf '\n[FATAL] anti-vacuity floor: only %d verdict(s) recorded, expected >= 421. A row was deleted.\n' "$((PASS + FAIL))" >&2
+if [[ $((PASS + FAIL)) -lt 430 ]]; then
+  printf '\n[FATAL] anti-vacuity floor: only %d verdict(s) recorded, expected >= 430. A row was deleted.\n' "$((PASS + FAIL))" >&2
   exit 1
 fi
 [[ "$FAIL" -eq 0 ]] || exit 1

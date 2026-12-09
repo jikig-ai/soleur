@@ -11,7 +11,7 @@
 # The /api/inngest boundary is HMAC signature-verify; the :8288/:8289 control API is
 # scoped by host-local nftables (below) to web hosts only (SEC-H2).
 #
-# A bare dollar-var ($n_total, $i) is left literal by terraform templatefile() — only a
+# A bare dollar-var ($attempt, $d) is left literal by terraform templatefile() — only a
 # dollar-brace interpolates. `$${VAR}` renders a literal shell dollar-brace VAR.
 package_update: true
 # docker.io runs the bootstrap OCI extract + login (arm64-native; RUN-only host). nftables scopes the
@@ -571,7 +571,10 @@ write_files:
       # upcasing it first (the hex-run pattern is lowercase-only, so an upcased digest
       # survives it) and restoring lowercase last. ONLY `sha256=` + exactly 64 hex
       # chars is exempted — the 32-hex-and-up backstop on unlabeled material is
-      # unchanged, so no credential class loses redaction.
+      # unchanged, so no credential class loses redaction. Residual (review P3, accepted at
+      # the 384 B headroom floor): a value-shaped NAME — a ≥40-char [A-Za-z0-9_+/-] run, e.g.
+      # an operator pasting a token into the name field — transits unmasked; Doppler's
+      # name charset bounds the shape, and the Sentry path charset-filters independently.
       detail="$(printf '%s' "$detail" | sed -E 's#sha256=[0-9a-f]{64}#\U&#g; s#(://[^:@/]+:)[^@]+(@)#\1REDACTED\2#g; s#dp\.[a-z0-9]+\.[A-Za-z0-9_.-]{10,}#REDACTED#g; s#[0-9a-f]{32,}#REDACTED#g; s#(signkey-[a-z]+-)[0-9a-f]*#\1REDACTED#g; s#SHA256=[0-9A-F]{64}#\L&#g' 2>/dev/null)"
       # Optional 3rd arg: marker override (#10382 — the cutover-flip noop dual-emit rides
       # SOLEUR_INNGEST_NOOP so ~288 daily liveness rows never crowd the BOOT_STAGE
@@ -998,7 +1001,7 @@ write_files:
       # its own: its off-host signature is provision-unit-armed for an iid followed by NO
       # provision-attempt-start, which the follow-through probe reads as FAIL. Copied from
       # inngest-bootstrap.sh's own refusal (#7797).
-      case "$-" in *x*) printf '[FATAL] soleur-inngest-provision refuses to run under xtrace: every attempt pipes the zot pull token to a registry login and this journal is persistent (#8562)\n' >&2; exit 78 ;; esac
+      case "$-" in *x*) printf '[FATAL] soleur-inngest-provision: xtrace refused (#8562)\n' >&2; exit 78 ;; esac
       STATE=/var/lib/soleur-inngest-provision
       LATCH="$STATE/done"
       attempt=0
@@ -1074,7 +1077,7 @@ write_files:
       [ -n "$${DOPPLER_TOKEN:-}" ] || _missing="$_missing.DOPPLER_TOKEN"
       [ -n "$${DOPPLER_CONFIG_DIR:-}" ] || _missing="$_missing.DOPPLER_CONFIG_DIR"
       if [ -n "$_missing" ]; then
-        echo "[inngest] FATAL: the unit environment lacks $_missing (EnvironmentFile=/etc/default/inngest-doppler or Environment= did not deliver it)" >&2
+        echo "[inngest] FATAL: missing env $_missing" >&2
         last_stage=provision-env-MISSING
         /usr/local/bin/inngest-boot-phone-home.sh provision-env-MISSING "keys=$_missing attempt=$attempt iid=$IID" || true
         exit 1
@@ -1128,7 +1131,7 @@ write_files:
             echo "[inngest] zot login ok"; /usr/local/bin/inngest-boot-phone-home.sh zot-login-ok "$ZOT_EP"
           else
             last_stage=zot-login-FAILED
-            echo "[inngest] zot login failed (the bootstrap pull will miss and end this attempt)"; /usr/local/bin/inngest-boot-phone-home.sh zot-login-FAILED "$ZOT_EP"
+            echo "[inngest] zot login failed"; /usr/local/bin/inngest-boot-phone-home.sh zot-login-FAILED "$ZOT_EP"
           fi
         else
           last_stage=zot-creds-EMPTY
@@ -1206,23 +1209,46 @@ write_files:
       # soleur-inngest/prd post-cutover FATALs the WHOLE bootstrap (not just Vector) — this is
       # desirable on a DARK host: a loud boot-brick beats a silent observability blind spot. The
       # check keys on the NAME, so value rotation is safe (the name persists across a rotate).
-      if doppler run --project soleur-inngest --config ${inngest_doppler_config} -- bash -s <<'CHKEOF'
+      # INNGEST_TRACE_RETENTION_(DAYS|BATCH|MAX_BATCHES|SIZE_BUDGET_BYTES) are the SIXTH
+      # instance of this class and the first measured end-to-end with per-attempt counted
+      # telemetry (#12695, RCA): the Nov-11 host FATAL'd this check 75+ times over ~17h —
+      # provision attempt 1 at 22:57:51Z through at least attempt 75 — because
+      # INNGEST_TRACE_RETENTION_MAX_BATCHES had been written into
+      # soleur-inngest/prd as a tuning knob (the RCA's candidate offender, inferred from
+      # add/remove timing — the name was never read off the wire; the .foreign= detail this
+      # check now emits exists to close exactly that gap). inngest-trace-retention.service's ExecStart is
+      # `doppler run --config prd -- inngest-trace-retention.sh` (inngest-bootstrap.sh), so the
+      # whole isolated config is injected into that unit's env and every env_int knob in the
+      # script is a name this host's runtime legitimately consumes — the check's own semantics
+      # admit it. The four env_int tuning knobs are admitted; the os.environ.get override seams
+      # (MARKER, SQLITE, PSQL) are deliberately NOT — a debug override in prd should still trip
+      # this check, same as a test seam would. Placement is inside the INNGEST_ group BEFORE
+      # HEARTBEAT_URL, for the anchor reason the note above states.
+      # THE DETAIL LINE (#12707): until #12695 the FATAL carried only counts, so the offender
+      # had to be reconstructed from a Doppler dismissal timestamp four minutes before the
+      # replacement host passed. The awk below does the whole check in ONE pass: prints ONE
+      # detail line — repeated .foreign=<name> fields first, then .n_total=<n>.n_inngest=<m>
+      # — and exits non-zero iff the set is non-isolated or under floor. The outer arm captures
+      # stdout with the check itself (d carries the detail line and nothing else — the
+      # pipeline's stdout is the script's only output) and appends it to last_stage, which
+      # rides BOTH emit channels: the Better Stack
+      # provision-attempt-exit detail and the Sentry provision_attempt_failed detail (capped at
+      # 120 chars; .foreign= is first so names survive the cap). No charset filter is duplicated
+      # — both sinks already sanitize (Sentry's A-Za-z0-9=.:_- + cap, phone-home's redaction).
+      # Names only — NEVER values: a secret's name is not sensitive; its value is. NO .foreign=
+      # field means the set matched the allowlist but failed the floor. A check that dies
+      # before printing yields an empty suffix — the pre-#12707 shape, never a stale verdict.
+      if d=$(doppler run --project soleur-inngest --config ${inngest_doppler_config} -- bash -s <<'CHKEOF'
       set -euo pipefail
-      names="$(doppler secrets --only-names --json | jq -r 'keys[]' | grep -v '^DOPPLER_' || true)"
-      n_total="$(printf '%s\n' "$names" | grep -c . || true)"
-      n_inngest="$(printf '%s\n' "$names" | grep -Ec '^(INNGEST_(SIGNING_KEY|EVENT_KEY|REDIS_PASSWORD|POSTGRES_URI|CUTOVER_FLIP|DIAGNOSTIC_BOOT|CONFIG_DIGEST|REDIS_LUKS_KEY|LUKS_CUTOVER|LUKS_ACTIVE_VOLUME_ID|TLS_KEY|TLS_CERT|HEARTBEAT_URL)|BETTERSTACK_LOGS_TOKEN)$' || true)"
-      if [ "$n_total" -ne "$n_inngest" ] || [ "$n_inngest" -lt 6 ]; then
-        echo "[inngest] FATAL: boot credential not isolated (sees $n_total non-DOPPLER, $n_inngest INNGEST_)"; exit 1
-      fi
-      echo "[inngest] boot credential isolated ($n_inngest INNGEST_ secrets, no foreign)"
+      doppler secrets --only-names --json | jq -r 'keys[]' | grep -v '^DOPPLER_' | awk -v re='^(INNGEST_((SIGNING|EVENT)_KEY|REDIS_(PASSWORD|LUKS_KEY)|POSTGRES_URI|CUTOVER_FLIP|DIAGNOSTIC_BOOT|CONFIG_DIGEST|LUKS_(CUTOVER|ACTIVE_VOLUME_ID)|TLS_(KEY|CERT)|TRACE_RETENTION_(DAYS|BATCH|MAX_BATCHES|SIZE_BUDGET_BYTES)|HEARTBEAT_URL)|BETTERSTACK_LOGS_TOKEN)$' '{m=$0~re;i+=m}!m{f=f".foreign="$0}END{print f".n_total="NR".n_inngest="i+0;exit(NR!=i||i<6)}'
       CHKEOF
-      then
+      ); then
         last_stage=isolation-check-passed
         /usr/local/bin/inngest-boot-phone-home.sh isolation-check-passed "attempt=$attempt iid=$IID" || true
       else
-        echo "[inngest] FATAL: doppler isolation self-check failed" >&2
-        last_stage=isolation-check-FAILED
-        /usr/local/bin/inngest-boot-phone-home.sh isolation-check-FAILED "attempt=$attempt iid=$IID" || true
+        echo "[inngest] FATAL: doppler isolation self-check failed$d" >&2
+        last_stage="isolation-check-FAILED$d"
+        /usr/local/bin/inngest-boot-phone-home.sh isolation-check-FAILED "attempt=$attempt$d iid=$IID" || true
         exit 1
       fi
       # --- Extract + run inngest-bootstrap.sh from the baked OCI image ---------------------
@@ -1302,7 +1328,7 @@ write_files:
       # guard reads the tag from it. Deleting it would break the bump bot and disarm the guard;
       # pulling it would be the retired GHCR leg. On a zot hit IREF is re-pointed at the zot ref,
       # and every consumer below follows IREF.
-      IREF=ghcr.io/jikig-ai/soleur-inngest-bootstrap:v1.1.69@sha256:5a9b50eda3bf0eb87cb77c463f71c47274325db88a809516af00716e8f51c85b
+      IREF=ghcr.io/jikig-ai/soleur-inngest-bootstrap:v1.1.76@sha256:eaf04fc1b91b9e7c63b3fec445580a5b1c43e2a036659d6e3755e032ca5ceaf0
       # --- #7462 (ADR-096): resolve the effective ref ONCE, from zot ----------------------------
       # THE DEFECT THIS CLOSED. Every other pull site in the fleet was flipped to prefer the
       # self-hosted zot registry in the ADR-096 Phase-3 dark launch; this one was missed. ADR-096
@@ -1352,7 +1378,7 @@ write_files:
       # mirror_only=true` is picked up by the NEXT attempt on the same host, without a replace.
       set +e
       if [ -n "$ZOT_EP" ]; then
-        ZIREF="$ZOT_EP/jikig-ai/soleur-inngest-bootstrap:v1.1.69@sha256:5a9b50eda3bf0eb87cb77c463f71c47274325db88a809516af00716e8f51c85b"
+        ZIREF="$ZOT_EP/jikig-ai/soleur-inngest-bootstrap:v1.1.76@sha256:eaf04fc1b91b9e7c63b3fec445580a5b1c43e2a036659d6e3755e032ca5ceaf0"
         last_stage=pre-zot-pull
         /usr/local/bin/inngest-boot-phone-home.sh pre-zot-pull "$ZIREF"
         install -m 600 /dev/null /var/log/inngest-zot-pull.log
@@ -1853,7 +1879,7 @@ write_files:
       # path while the traced `docker login` leak stayed open. Every attempt
       # pipes the token to a registry login and this journal is persistent
       # (soleur-inngest-provision's shape — unconditional for the same reason).
-      case "$-" in *x*) printf '[FATAL] inngest-config-refresh refuses to run under xtrace: the pull pipes the zot token to a registry login and this journal is persistent (#7797)\n' >&2; exit 78 ;; esac
+      case "$-" in *x*) printf '[FATAL] inngest-config-refresh: xtrace refused (#7797)\n' >&2; exit 78 ;; esac
 
       # --- SEAM GATE (#7761) -----------------------------------------------------------
       # A `doppler run` child inherits whatever the config injects; a REFRESH_* name in the
@@ -1888,7 +1914,7 @@ write_files:
       TRUSTED_ROOT="$${REFRESH_TRUSTED_ROOT:-/etc/soleur/cosign-trusted-root.json}"
       BUNDLE_REPO="$${REFRESH_BUNDLE_REPO:-jikig-ai/soleur-inngest-config}"
       # Provenance is pinned to the bundle producer's workflow on main — nothing else may sign.
-      IDENTITY_REGEXP="$${REFRESH_IDENTITY_REGEXP:-^https://github\\.com/jikig-ai/soleur/\\.github/workflows/build-inngest-config-bundle\\.yml@refs/heads/main$}"
+      IDENTITY_REGEXP="$${REFRESH_IDENTITY_REGEXP:-^https://github\\.com/(jikig-ai|soleur-ai)/soleur/\\.github/workflows/build-inngest-config-bundle\\.yml@refs/heads/main$}"
       OIDC_ISSUER="https://token.actions.githubusercontent.com"
       NOOP_THROTTLE_S="$${REFRESH_NOOP_THROTTLE_S:-300}"
       PULL_TIMEOUT_S="$${REFRESH_PULL_TIMEOUT_S:-180}"
@@ -1999,7 +2025,7 @@ write_files:
       # throttled on the same fail-open 300 s window — a persisting seam env emits
       # once per window, not ~1,440 rows/day. Bare logger, the registered shape.
       if [ "$${SEAM_REFUSED_COUNT:-0}" -gt 0 ] && emit_due "$SEAM_STAMP"; then
-        logger -t inngest-config-refresh "SOLEUR_INFRA_PULL_SEAM_REFUSED count=$SEAM_REFUSED_COUNT detail=REFRESH_* seam names present without --fixture-seams argv; unset and ignored (#7761)" 2>/dev/null || true
+        logger -t inngest-config-refresh "SOLEUR_INFRA_PULL_SEAM_REFUSED count=$SEAM_REFUSED_COUNT detail=REFRESH_* seams without --fixture-seams, unset (#7761)" 2>/dev/null || true
         touch "$SEAM_STAMP" 2>/dev/null || true
       fi
 
@@ -2340,19 +2366,19 @@ runcmd:
   # are derived from var.inngest_server_type (cax* → arm64, else amd64; same pin + values as
   # cloud-init-registry.yml). Egress (github release DL) is open.
   - |
+    # No chmod: the pinned archive's doppler entry is 0755 in both arches; re-check with tar tvzf on every pin bump.
+    # `&&`: runcmd has no errexit (#10431), so on its own line a failed checksum would not stop the
+    # extract, and a cut-off download would land a broken binary reported as installed.
     DOPPLER_VERSION="3.75.3"
     DOPPLER_SHA256="${doppler_sha256}"
-    curl -fsSL --retry 3 "https://github.com/DopplerHQ/cli/releases/download/$${DOPPLER_VERSION}/doppler_$${DOPPLER_VERSION}_linux_${doppler_arch}.tar.gz" -o /tmp/doppler.tar.gz
-    echo "$${DOPPLER_SHA256}  /tmp/doppler.tar.gz" | sha256sum -c -
-    tar xzf /tmp/doppler.tar.gz -C /usr/local/bin doppler
-    chmod +x /usr/local/bin/doppler
+    curl -fsSL -m 60 --retry 5 --retry-all-errors "https://github.com/DopplerHQ/cli/releases/download/$${DOPPLER_VERSION}/doppler_$${DOPPLER_VERSION}_linux_${doppler_arch}.tar.gz" -o /tmp/doppler.tar.gz
+    echo "$${DOPPLER_SHA256}  /tmp/doppler.tar.gz" | sha256sum -c - && tar xzf /tmp/doppler.tar.gz -C /usr/local/bin doppler
     # #6178: the inngest-server / flip-guard / vector / cutover-flip units hardcode
     # ExecStart=/usr/bin/doppler (inngest-bootstrap.sh:411/473/619, inngest-cutover-flip.service:19),
     # but cloud-init installs to /usr/local/bin — so every unit died with systemd status=203/EXEC and
     # inngest never bound :8288 (found via the post-boot-health probe). Web hosts have doppler at
     # /usr/bin; this host did not. Symlink so the hardcoded path resolves for all units.
     ln -sf /usr/local/bin/doppler /usr/bin/doppler
-    rm /tmp/doppler.tar.gz
     command -v doppler >/dev/null 2>&1 \
       && /usr/local/bin/inngest-boot-phone-home.sh doppler-cli-installed "$(doppler --version 2>/dev/null | head -1)" \
       || /usr/local/bin/inngest-boot-phone-home.sh doppler-cli-install-FAILED

@@ -29,6 +29,9 @@
 # re-fires because its `triggers_replace` hash changes; the new public
 # key is appended. The OLD public key remains in `authorized_keys` until
 # a follow-up cleanup runs (filed as deferral — out of scope here).
+# The bastion (#12867 PR B) bakes the same public half as its soleur-jump account's key (bastion.tf
+# jump_authorized_key), and its user_data is never re-applied, so a rotation also needs a
+# bastion-host-replace after this apply; until then the jump PR's callers hold a key the bastion refuses.
 #
 # Fresh-host parity: `cloud-init.yml` adds a top-level
 # `ssh_authorized_keys:` block carrying the same public key, so a

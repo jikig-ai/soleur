@@ -1,0 +1,222 @@
+// #11637, CLO B-3/B-4: what a vend line or event may carry. Canaries stand in for paths, queries, headers and bodies.
+import { readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+
+const h = vi.hoisted(() => {
+  const scope = { clear: vi.fn() };
+  const order: string[] = [];
+  scope.clear.mockImplementation(() => void order.push("clear"));
+  return {
+    order,
+    scope,
+    info: vi.fn(),
+    warn: vi.fn(),
+    captureMessage: vi.fn((..._a: unknown[]) => void order.push("capture")),
+    captureException: vi.fn(),
+    setUser: vi.fn(),
+    withScope: vi.fn((fn: (s: unknown) => void) => fn(scope)),
+  };
+});
+vi.mock("@sentry/nextjs", () => ({ withScope: h.withScope, captureMessage: h.captureMessage, captureException: h.captureException, setUser: h.setUser }));
+vi.mock("@/server/logger", () => ({ default: { info: h.info, warn: h.warn }, createChildLogger: vi.fn() }));
+
+import {
+  VEND_REFUSAL_REPORT_TTL_MS,
+  emitCredentialVendLine,
+  reportVendRefusal,
+  resetVendRefusalReports,
+} from "@/server/credential-broker/vend-audit";
+import { VEND_AUDIT_KEYS, VEND_AUDIT_TAGS, VEND_REASONS, VEND_REFUSED_MESSAGE, VEND_RPC_CODES, VEND_VENDED_MESSAGE, safeVendFields, type VendAuditFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
+import { stripComments } from "../approval/source-scan";
+
+const HASH = "ab".repeat(32);
+const UUID = "00000000-0000-4000-8000-000000000009";
+const FULL: Record<(typeof VEND_AUDIT_KEYS)[number], string> = {
+  session: UUID, request_id: UUID, source: "decision", host: "github.com", method: "POST", class: "git-push",
+  reason: "pending", subreason: "expired", outcome: "refused", approval_id: UUID, action_sha256: HASH,
+};
+const CANARIES = {
+  path: "/repos/canary-path", query: "?canary-query=1", header: "Bearer canary-header", body: "canary-body {}",
+  workspace_id: "canary-workspace", user_id: "canary-user", err: "canary-err", feature: "canary-feature",
+};
+const withCanaries = (f: object) => ({ ...f, ...CANARIES }) as unknown as VendAuditFields & { reason: VendReason };
+const emitted = () => JSON.stringify([h.info.mock.calls, h.warn.mock.calls, h.captureMessage.mock.calls]);
+
+beforeEach(() => {
+  vi.useRealTimers();
+  for (const m of [h.info, h.warn, h.captureMessage, h.captureException, h.setUser, h.withScope, h.scope.clear]) m.mockClear();
+  h.order.length = 0;
+  resetVendRefusalReports();
+});
+
+describe("the allowlist", () => {
+  it("is exactly the B-4 keys", () => {
+    expect([...VEND_AUDIT_KEYS]).toEqual(["session", "request_id", "source", "host", "method", "class", "reason", "subreason", "outcome", "approval_id", "action_sha256"]);
+    expect(Object.isFrozen(VEND_AUDIT_KEYS)).toBe(true);
+  });
+
+  it.each(VEND_REASONS)("refusal %s: one warn line and one Sentry event, allowlisted keys only, no canary", (reason) => {
+    const input = withCanaries({ ...FULL, reason });
+    expect(JSON.stringify(input)).toContain("canary-path");
+    reportVendRefusal(input);
+    expect(h.warn).toHaveBeenCalledTimes(1);
+    const [line, msg] = h.warn.mock.calls[0] as [Record<string, unknown>, string];
+    expect(msg).toBe(VEND_REFUSED_MESSAGE);
+    expect(Object.keys(line).sort()).toEqual([...VEND_AUDIT_KEYS].sort());
+    expect(line).toMatchObject({ reason, outcome: "refused", action_sha256: HASH.slice(0, 12) });
+    expect(h.captureMessage).toHaveBeenCalledTimes(1);
+    const [m, ctx] = h.captureMessage.mock.calls[0] as unknown as [string, Record<string, unknown>];
+    expect(m).toBe(VEND_REFUSED_MESSAGE);
+    expect(Object.keys(ctx).sort()).toEqual(["extra", "level", "tags"]);
+    expect(ctx.level).toBe("warning");
+    expect(ctx.tags).toEqual({ reason, subreason: "expired" });
+    expect(Object.keys(ctx.tags as object).sort()).toEqual([...VEND_AUDIT_TAGS].sort());
+    expect(Object.keys(ctx.extra as object).sort()).toEqual([...VEND_AUDIT_KEYS].sort());
+    expect(emitted()).not.toContain("canary");
+    expect(emitted()).not.toContain(HASH);
+    expect(h.info).not.toHaveBeenCalled();
+    expect(h.setUser).not.toHaveBeenCalled();
+    expect(h.captureException).not.toHaveBeenCalled();
+  });
+
+  it("vended: one info line with the approval id, no hash, no reason, and no Sentry event", () => {
+    emitCredentialVendLine(withCanaries(FULL));
+    expect(h.info).toHaveBeenCalledTimes(1);
+    const [line, msg] = h.info.mock.calls[0] as [Record<string, unknown>, string];
+    expect(msg).toBe(VEND_VENDED_MESSAGE);
+    expect(line).toEqual({ session: UUID, request_id: UUID, source: "decision", host: "github.com", method: "POST", class: "git-push", approval_id: UUID, outcome: "vended" });
+    expect(emitted()).not.toContain("canary");
+    expect(h.warn).not.toHaveBeenCalled();
+    expect(h.captureMessage).not.toHaveBeenCalled();
+  });
+
+  it("an allowlisted key cannot carry a path, a query, a header or free text; a foreign host is `other`", () => {
+    for (const bad of ["/repos/canary", "a?canary=1", "Bearer canary", "canary\nline", "canary@example.test", `canary${"x".repeat(64)}`]) {
+      reportVendRefusal(Object.fromEntries(VEND_AUDIT_KEYS.map((k) => [k, bad])) as never);
+      emitCredentialVendLine(Object.fromEntries(VEND_AUDIT_KEYS.map((k) => [k, bad])));
+    }
+    expect(emitted()).not.toContain("canary");
+    expect(emitted()).toContain('"host":"other"');
+  });
+
+  it.each([`ghs_${"a".repeat(36)}`, `ghp_${"A1".repeat(18)}`, "github_pat_11AAAA_bbbb", "eyJhbGciOi.eyJzdWIi.c2ln", "a".repeat(64), `x${UUID}`, `${UUID}x`])(
+    "a credential-shaped value (%s) reaches no line and no event, in any key but action_sha256",
+    (token) => {
+      const all = Object.fromEntries(VEND_AUDIT_KEYS.filter((k) => k !== "action_sha256").map((k) => [k, token]));
+      reportVendRefusal(all as never);
+      emitCredentialVendLine(all);
+      expect(h.warn).toHaveBeenCalledTimes(1);
+      expect(h.info).toHaveBeenCalledTimes(1);
+      expect(emitted()).not.toContain(token);
+      expect((h.warn.mock.calls[0] as [object])[0]).toEqual({ reason: "internal", subreason: "unknown", host: "other", method: "other", class: "unknown", outcome: "refused" });
+    },
+  );
+
+  it("every class and method of the closed sets is kept", () => {
+    const classes = ["git-push", "rest", "graphql", "read", "unknown"];
+    const methods = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "other"];
+    for (const c of classes) reportVendRefusal({ reason: "pending", class: c });
+    for (const m of methods) reportVendRefusal({ reason: "pending", method: m });
+    const lines = h.warn.mock.calls.map(([l]) => l as { class?: string; method?: string });
+    expect(lines.flatMap((l) => l.class ?? [])).toEqual(classes);
+    expect(lines.flatMap((l) => l.method ?? [])).toEqual(methods);
+  });
+
+  it("a subreason outside the closed set is `unknown`; a listed RPC code is kept", () => {
+    reportVendRefusal({ reason: "consume-failed", subreason: "rpc_error:XX000" });
+    for (const c of VEND_RPC_CODES) reportVendRefusal({ reason: "consume-failed", subreason: `rpc_error:${c}` });
+    expect(h.warn.mock.calls.map(([l]) => (l as { subreason: string }).subreason)).toEqual(["unknown", ...VEND_RPC_CODES.map((c) => `rpc_error:${c}`)]);
+  });
+
+  it("a non-string id is dropped; a non-string value of a closed set reads as its fallback", () => {
+    reportVendRefusal({ reason: "internal", session: { toString: () => "canary" } as unknown as string, host: 1 as unknown as string });
+    expect(emitted()).not.toContain("canary");
+    expect((h.warn.mock.calls[0] as [object])[0]).toEqual({ reason: "internal", host: "other", outcome: "refused" });
+  });
+});
+
+// #11637 PR-3a task 5.3 (plan item 9, AC-A13): the validator's outcome rule and the hash pattern's two anchors, each proven RED
+// against its mutant in test/approval-guard1-mutation.test.sh (rows G1-CV*).
+describe("safeVendFields: the outcome rule and the hash anchors", () => {
+  it("outcome keeps only vended and refused; any other value is dropped", () => {
+    expect(safeVendFields({ outcome: "vended" })).toEqual({ outcome: "vended" });
+    expect(safeVendFields({ outcome: "refused" })).toEqual({ outcome: "refused" });
+    for (const v of ["allowed", "denied", "pending", "Vended", "refused ", "", "canary"]) expect(safeVendFields({ outcome: v })).toEqual({});
+  });
+
+  it.each([
+    ["a prefix character", `x${HASH}`],
+    ["a suffix character", `${HASH}x`],
+    ["13 hex", "a".repeat(13)],
+    ["65 hex", "a".repeat(65)],
+  ])("action_sha256 with %s is dropped", (_n, value) => {
+    expect(safeVendFields({ action_sha256: value })).toEqual({});
+  });
+
+  it("must-pass: a 64-hex and a 12-hex action_sha256 are kept as their 12-hex prefix", () => {
+    expect(safeVendFields({ action_sha256: HASH })).toEqual({ action_sha256: HASH.slice(0, 12) });
+    expect(safeVendFields({ action_sha256: HASH.slice(0, 12) })).toEqual({ action_sha256: HASH.slice(0, 12) });
+  });
+});
+
+describe("the Sentry capture", () => {
+  it("runs in its own scope, cleared before the capture", () => {
+    reportVendRefusal({ ...FULL, reason: "pending" });
+    expect(h.withScope).toHaveBeenCalledTimes(1);
+    expect(h.order).toEqual(["clear", "capture"]);
+  });
+
+  it("is debounced per (reason, subreason); the pino line never is; a window later it reports again", () => {
+    vi.useFakeTimers();
+    const at = (reason: VendReason, subreason?: string) => reportVendRefusal({ reason, ...(subreason ? { subreason } : {}) });
+    at("flag-off", "off");
+    at("flag-off", "off");
+    expect(h.captureMessage).toHaveBeenCalledTimes(1);
+    at("flag-off", "read-failed");
+    at("pending");
+    expect(h.captureMessage).toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(VEND_REFUSAL_REPORT_TTL_MS - 1);
+    at("flag-off", "off");
+    expect(h.captureMessage).toHaveBeenCalledTimes(3);
+    vi.advanceTimersByTime(1);
+    at("flag-off", "off");
+    expect(h.captureMessage).toHaveBeenCalledTimes(4);
+    expect(h.warn).toHaveBeenCalledTimes(6);
+  });
+});
+
+describe("a capture that fails is tried again, not counted as reported", () => {
+  it("the next refusal of the same kind captures", () => {
+    h.captureMessage.mockImplementationOnce(() => { throw new Error("sentry down"); });
+    expect(() => reportVendRefusal({ reason: "pending" })).toThrow();
+    reportVendRefusal({ reason: "pending" });
+    expect(h.captureMessage).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("one emitter", () => {
+  const DIR = join(__dirname, "..", "..", "server", "credential-broker");
+  const emits = (src: string) => /\blogger\b|\bSentry\b|@sentry\/|console\.|observability/.test(stripComments(src));
+  it("no other file in server/credential-broker/ logs or captures", () => {
+    const files = readdirSync(DIR, { recursive: true }).map(String).filter((f) => f.endsWith(".ts"));
+    expect(files.sort()).toEqual([
+      "flag.ts",
+      "inject-hosts.ts",
+      "vend-agent-text.ts",
+      "vend-audit-keys.ts",
+      "vend-audit.ts",
+      "vend-create.ts",
+      "vend-decision.ts",
+      "vend-limits.ts",
+      "vend-rpc.ts",
+    ]);
+    expect(files.filter((f) => emits(readFileSync(join(DIR, f), "utf8")))).toEqual(["vend-audit.ts"]);
+    expect(emits('import logger from "@/server/logger";')).toBe(true);
+    expect(emits("// logger is not used here")).toBe(false);
+  });
+  it("each marker is declared once", () => {
+    const all = readdirSync(DIR).map((f) => readFileSync(join(DIR, f), "utf8")).join("\n");
+    for (const m of [VEND_REFUSED_MESSAGE, VEND_VENDED_MESSAGE]) expect(all.split(`"${m}"`)).toHaveLength(2);
+  });
+});

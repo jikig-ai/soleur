@@ -18,6 +18,7 @@ import { usePathname } from "next/navigation";
 import { fetchMergedInbox } from "@/components/inbox/inbox-surface";
 import { swrKeys } from "@/lib/swr-config";
 import { usePostFcp } from "@/hooks/use-post-fcp";
+import { isRouteActive } from "@/lib/route-active";
 import { NavCountBadge, NavDotBadge } from "@/components/dashboard/nav-count-badge";
 import { warnSilentFallback } from "@/lib/client-observability";
 import {
@@ -28,10 +29,21 @@ import {
 function hasUnreadFyi(items: MergedInboxItem[]): boolean {
   return items.some((m) => {
     if (m.severity === "action_required") return false;
-    // Native rows track read_at; email rows are "unread" while status is new.
-    return m.kind === "inbox"
-      ? m.inbox.read_at === null
-      : m.email.status === "new";
+    switch (m.kind) {
+      // Native rows track read_at.
+      case "inbox":
+        return m.inbox.read_at === null;
+      // Email rows are "unread" while status is new.
+      case "email":
+        return m.email.status === "new";
+      // A legal-text row has no read state to clear, so an answered one must never light the dot (Ref #12197).
+      case "legal":
+        return false;
+      default: {
+        const _exhaustive: never = m;
+        return _exhaustive;
+      }
+    }
   });
 }
 
@@ -41,7 +53,7 @@ export function InboxNavBadge({ collapsed }: { collapsed: boolean }) {
   // where the count is route-primary content (the list fetches the same key
   // anyway — dedup makes the gate a no-op there, but gating is pointless).
   const postFcp = usePostFcp();
-  const onInboxRoute = (usePathname() ?? "").startsWith("/dashboard/inbox");
+  const onInboxRoute = isRouteActive(usePathname(), "/dashboard/inbox");
   const { data } = useSWR<MergedInboxItem[]>(
     postFcp || onInboxRoute ? swrKeys.inbox("active") : null,
     fetchMergedInbox,

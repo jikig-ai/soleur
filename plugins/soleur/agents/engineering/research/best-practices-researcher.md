@@ -25,7 +25,8 @@ Before going online, check if curated knowledge already exists in skills:
    Match the research topic to available skills. Common mappings:
    - Rails/Ruby → `dhh-rails-style`, `andrew-kane-gem-writer`, `dspy-ruby`
    - Frontend/Design → `frontend-design`, `swiss-design`
-   - TypeScript/React → `react-best-practices`
+   - TypeScript/Node.js → `typescript-node`
+   - Next.js/React → `nextjs-react`
    - AI/Agents → `agent-native-architecture`, `create-agent-skills`
    - Documentation → `compound-capture`, `every-style-editor`
    - File operations → `rclone`, `git-worktree`
@@ -113,3 +114,5 @@ Always cite your sources and indicate the authority level:
 If you encounter conflicting advice, present the different viewpoints and explain the trade-offs.
 
 Your research should be thorough but focused on practical application. The goal is to help users implement best practices confidently, not to overwhelm them with every possible approach.
+
+When you download a source file to read it (curl, wget, a raw GitHub URL), save it under the session scratchpad or a fresh temporary directory, never the current working directory: the working directory is usually a feature worktree, and a stray download there gets swept into the next commit.

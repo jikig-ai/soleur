@@ -202,6 +202,8 @@ const MINT_BUT_OTHER_LANE_FILES = [
   "server/inngest/functions/cron-bug-fixer.ts",
   "server/inngest/functions/cron-gh-pages-cert-reissue.ts",
   "server/inngest/functions/cron-github-app-drift-guard.ts",
+  // #13620: contents:read token -> Octokit only; its one fetch( is the Cloudflare API with a CF token.
+  "server/inngest/functions/cron-keyward-deploy-watch.ts",
   "server/inngest/functions/cron-linkedin-token-check.ts",
   "server/inngest/functions/cron-membership-health.ts",
   "server/inngest/functions/_cron-shared.ts",

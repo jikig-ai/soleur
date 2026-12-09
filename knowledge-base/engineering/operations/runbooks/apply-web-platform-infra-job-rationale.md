@@ -486,6 +486,170 @@ create. After the swap web-1's password leaves the push-apply graph; its address
 > entry, every merge's per-merge apply halts until the owner repairs state (see ADR-282 and the runbook
 > `inngest-luks-cutover-6894.md` section 5c). The text above is kept as the dated record.
 
+**The relay hello-key HALT in `apply` (PR A of #8211 / #12167, CTO ruling F1).** A second, separate non-ackable counter,
+`relay_hello_key_changes` (same jq file), covers `random_bytes.proxy_hello_hmac` and
+`doppler_secret.proxy_hello_hmac_key`, the pair in `apps/web-platform/infra/proxy-hello-hmac.tf` that mints
+`PROXY_HELLO_HMAC_KEY`.
+
+- **What it stops.** A planned `update`, `delete`, `forget`, a state move off either address (`previous_address`, any verb) or an unreadable action list at either address, and a `create` of
+  `random_bytes.proxy_hello_hmac`. A lone `create` of the Doppler copy reads 0 (it restores the state-held value and a
+  missing copy must stay repairable), and the routine merge shape (both `no-op`) reads 0. Both addresses are
+  `[0]`-indexed in a real plan, so the match goes through `luks_passphrase_base`, like the LUKS lists.
+- **Why a dedicated counter and not two more LUKS rows.** The LUKS set protects data already encrypted under the old
+  value, and its HALT wording, the parity test's six-address grep form and the destroy-guard suite's exact floor are all
+  LUKS-worded. A change to this pair is a different failure: since the signed relay hello the key is read, and both web
+  hosts take it from Doppler at container start, so a replaced or edited value leaves the hosts disagreeing on the key
+  and every relayed session whose lease sits on the other host is refused. That is a **relay outage**, not data loss, and
+  the HALT text says so (no LUKS wording).
+- **Why non-ackable.** The counter is read before and outside the `destroy_count` sum, exactly like the LUKS HALT:
+  a replace also trips `resource_deletes`, and `[ack-destroy]` cannot tell it from an unrelated delete in the same merge.
+- **UNWEDGE.** `[skip-web-platform-apply]` on the merge commit is the only bypass. It skips the apply and performs
+  nothing. The HALT's "Intended rotation" remediation says escalate, not here: an intended rotation has no per-merge
+  route, so stop and escalate on #12538. The rotation route and its rationale are ADR-323 Decision 9 (as amended
+  2026-11-10).
+- **Retiring the relay.** Turning `host_proxy_tls_enabled` off plans a destroy of this pair, so that route is **closed on
+  the per-merge path** by this HALT (ADR-118 states it). Retiring the relay needs a separately reviewed route, and
+  `PROXY_HELLO_HMAC_KEY` must leave `apps/web-platform/scripts/verify-required-secrets.sh` (the release-time presence
+  gate) in the same change, or every deploy is blocked on a key that no longer exists.
+- **Reach.** The pair is `-target`ed by the `apply` job and by no other job or workflow file
+  (`terraform-target-parity.test.ts`); only `apply` carries the HALT.
+
+## MAIN plan step: the allow-list history (#7539)
+
+Relocated from the comment above the MAIN plan step (`Terraform plan (allow-list, non-SSH resources only)`) on 2026-11-17
+(#12726), to keep the workflow under the size gate (`workflow-file-size.test.ts`) when the flip-silence canary pair added
+two `-target` lines. The step comment keeps the GROUP BY TRANSPORT rule and the enforcement pointer. Verbatim, as it stood
+after that rule:
+
+```text
+This instruction already said so and did not hold: it landed 2026-05-20
+and `terraform_data.inngest_consumer_probe_install` was appended six
+lines beneath it on 2026-08-12, batched beside the other
+inngest-consumer resources by feature (#7539). Prose is not the
+enforcement -- Guard 1 in
+plugins/soleur/test/terraform-target-parity.test.ts is, and it fails
+the PR rather than the apply.
+
+`scheduled-terraform-drift.yml` is a 12h backstop for a FORGOTTEN
+resource; it did not surface #7539, because a MISPLACED resource is
+declared and targeted -- just on the stage that cannot provision it.
+```
+
+**The two `inngest_cutover_flip_silent_canary` `-target` lines outlived their pair by one apply (#12726, tracker #12878).**
+This note sits here because the MAIN plan command is one backslash-continued line, and a `#` among its `-target` lines
+would break the command. PR 13218 deleted the canary blocks and kept these two bare lines, with both addresses in the
+census `INTENDED_DESTROYS`, for its own destroying apply: a bare target on an address with no configuration is what plans
+the delete. It merged on 2026-12-02 with its standalone `[ack-destroy]` line, after the owner's typed go; its push apply
+(run 46827849223) destroyed exactly the two addresses, and the vendor reads on #12878 found them absent. The cleanup PR
+then removed the lines and both `INTENDED_DESTROYS` entries, as the egress canary's retirement did (#12268 kept its lines
+and added the entries, #12306 removed both). The pattern for the next retirement: never remove the lines or entries before
+the destroy is proven.
+
+## Comment prose relocated from the apply step
+
+The workflow file is held under the size gate (`workflow-file-size.test.ts`); prose that used to sit in the apply step's
+comments lives here. Verbatim, as it stood above the `host_creates` read (#6416):
+
+```text
+host_creates (#6416): a pure `+ create` of an hcloud_server
+(hcloud_volume dropped #6919/T55 — a for_each volume fan-out for a
+legitimate new web host is not a host birth). INVISIBLE to all three
+counters above (no delete, no
+nested-block shrinkage, not an ["update"]). This apply path must
+NEVER birth a host: `-target` is transitive at the RESOURCE level, so
+cloudflare_record.app (dns.tf) and hcloud_firewall_attachment.web
+(firewall.tf) each pull the whole hcloud_server.web for_each map —
+but the map's hcloud_server_network attachments are NOT
+target-reachable. That asymmetry is exactly how soleur-web-2 came up
+with no private-net IP, unable to reach zot at 10.0.1.30:5000, while
+still serving as a CF tunnel connector replica (ADR-114 I1). Such a host
+also boots with NO firewall (hcloud provider 1.63.0:
+hcloud_firewall_attachment does not attach before first boot, unlike
+hcloud_server.firewall_ids). Source of truth:
+tests/scripts/lib/destroy-guard-filter-web-platform.jq.
+```
+
+Verbatim, the comment above the numeric validation line (counters must all be listed there):
+
+```text
+Validate counters parsed correctly — empty values from a jq
+failure would silently evaluate false in the `-gt 0` test and
+let destructive plans slip past the guard.
+
+BOTH new counters are listed. This `if` is the one place two concurrent branches each
+added a counter, and a merge that keeps only one side's list leaves the other counter
+unvalidated — it would then read empty on a jq failure and evaluate false in its own
+`-gt 0` HALT, which is precisely the fail-open this validation exists to prevent.
+```
+
+Verbatim, the comment above the `plan_ok` read:
+
+```text
+plan_ok: false means the plan JSON carried no resource_changes ARRAY,
+so every counter above is 0 because nothing was read — not because
+there is nothing to do. Without this, an empty or error plan document
+passes every gate in this step.
+```
+
+Verbatim, the comment above the `undecidable_entries` read (#7695 review F1):
+
+```text
+undecidable_entries (#7695 review F1): any entry, at ANY address, whose actions array is
+empty or not an array. `[] | any(...)` is false and `[] | index("delete")` is null, so
+such an entry is invisible to every other counter in the filter — a destroy of the
+inngest AOF volume or of hcloud_volume.workspaces (every user's repo tree) reads as a
+clean plan with destroy_count 0, which never even demands [ack-destroy].
+```
+
+Verbatim, the comment above the `apex_move_orphans` read (#7640 PR4b, plan AC72):
+
+```text
+apex_move_orphans (#7640 PR4b, plan AC72): a `moved` block that no-opped
+against absent state. The ONLY counter here that is about STATE rather
+than about the text of dns.tf. Source of truth:
+tests/scripts/lib/destroy-guard-filter-web-platform.jq.
+```
+
+Verbatim, the comment above the `reboot_updates` read (#5911):
+
+```text
+reboot_updates (#5911): reboot-forcing in-place update on
+hcloud_server.* (placement_group_id / server_type change →
+power-off reboot of the running host, 0 destroys — invisible to
+the two counters above). Source of truth:
+tests/scripts/lib/destroy-guard-filter-web-platform.jq.
+```
+
+Verbatim, the comment above `set -euo pipefail` in the plan step's `run:` (relocated 2026-11-17, #12844, to keep
+the workflow under the size gate when `betteruptime_monitor.soleur_changelog_deep` joined the `-target` list):
+
+```text
+THIS COMMENT USED TO SAY "`-e` is intentionally omitted", AND THAT NEVER WORKED.
+GitHub invokes a bare `run:` as `bash -e {0}`; omitting -e from the `set` line
+cannot clear what the invocation already applied, so on a plan failure the step
+died AT the doppler line and both the `rc=$?` capture and the `::error::` branch
+below it were unreachable. The explicit `set +e` bracket is what delivers the
+property the comment claimed. The two sibling copies of the old comment (in
+apply-github-infra.yml and apply-sentry-infra.yml) were corrected under #7304,
+which also shipped scripts/lint-workflow-errexit-capture.py so the class cannot
+recur silently. The broader `set … pipefail`-without-`-e` audit remains #7098.
+```
+
+### Tunnel-create HALT text (relocated 2026-12-02, #13300, byte gate)
+
+The HALT (CTO ruling R2 on #13300; ADR-329 2026-12-02 amendment) prints one line. Its fuller first text, verbatim:
+
+```text
+A tunnel token reaches a host only through create-time user_data, so a new tunnel has no running connector, and its
+config moves deploy, ssh and registry onto it: the deploy webhook and CI SSH go dark.
+A planned create means state lost the tunnel entry (a restore of an older state, or the entry removed from state) or
+the account or zone ids moved. It is never a routine merge change.
+[ack-destroy] does NOT reach this HALT (a replace also trips resource_deletes, so acking an unrelated delete would ack
+the rebirth too).
+Remediation: do not apply. Compare terraform state list against tunnel.tf and escalate; a tunnel rebirth is a reviewed
+change that also delivers the new token to every host (ADR-329 Decision 5, ADR-304).
+```
+
 ## registry_luks_recut
 
 See also: knowledge-base/engineering/operations/runbooks/registry-luks-recut-6929.md
@@ -864,14 +1028,19 @@ the other.
 ## plan_only
 
 `plan_only` (boolean dispatch input, default false) is the incident-recovery REHEARSAL
-arm, honoured by `web_host_replace` and `git_data_host_replace`. It runs the credential
-load, `terraform init`, `terraform plan` and the path's own gate, then stops.
+arm, honoured by `web_host_replace`, `git_data_host_replace`, `bastion_host_replace` and
+`inngest_host_replace` (#13360). It runs the credential load, `terraform init`, `terraform plan` and
+the path's own gate, then stops. A rehearsal of `inngest-host-replace` still types
+`confirm=REPLACE-INNGEST-HOST` (the confirm step is unconditional) and prints the live id and the
+exact real-dispatch command; see `inngest-server.md`, "Pre-destroy interlocks and the rehearsal".
 
 Three properties make it safe to add to a destructive job, and the census asserts all
 three:
 
 1. It only ever SKIPS steps. Every mutating step from the boot-trail anchor onward carries
-   `inputs.plan_only != true`, so a true value can make the job do less and never more.
+   `inputs.plan_only != true`, so a true value can make the job do less and never more. On
+   `inngest-host-replace` it also lets an interlock REFUSAL (never an instrument fault) reach the
+   read-only report; no mutating step runs.
 2. The set of guarded steps is DERIVED from the mutating set, not hand-kept -- a newly
    added apply step with no guard is red.
 3. Input validation, the typo-guard and the environment gate are UNCONDITIONAL, so
@@ -1031,10 +1200,37 @@ LUKS alert drift guard — is NOT a required context, so a PR that reverts
 that guard's subject with the guard red is mergeable (#6480, open).
 
 Kill switch: include `[skip-web-platform-apply]` on its own line in the merge
-commit message to skip auto-apply for that merge.
+commit message to skip auto-apply for that merge. Any-commit reach (CTO-ruled
+2026-11-09): the token counts on its own line in ANY of the push's commit
+messages, not only the tip — a merge-queue coalesce cannot bury it. A
+wrongly-suppressed apply is recoverable via the `manual-rerun` dispatch (on
+dispatch `head_commit` is absent so the token cannot arm). Note the carrier is
+the whole message: a bare token line inside a code fence DOES fire (only
+`>`-quoted lines and mid-line text are protected by the own-line anchor).
 
 Destroy acknowledgement: include `[ack-destroy]` on its own line in the merge
-commit message to acknowledge planned destroys (otherwise apply halts).
+commit message to acknowledge planned destroys (otherwise apply halts). Same
+any-commit reach — parity with `deploy_policy_gate` (#12404). Bounded residual:
+an ack authored for one commit's destroys arms every destroy in the same
+coalesced push — merge-queue reviewers are the control for that, and the ack's
+own warning already scopes it to "the WHOLE intended change".
+
+Enqueue read for an `[ack-destroy]` PR: list EVERY merge-queue entry, not only the head
+(`gh api graphql` on `repository.mergeQueue(branch:"main").entries(first:100)` with `totalCount`
+and `pageInfo{hasNextPage}`; the list is complete only when `hasNextPage` is false and the nodes
+read equal `totalCount`), and for each one read its commit messages for either token on its own
+line and its files for the push paths. A page cap can cut either list short: treat an entry whose
+`files` or `commits` page reports `hasNextPage`, or whose nodes read fall short of `changedFiles`
+or `commits.totalCount`, as qualifying. A sibling carrying `[skip-web-platform-apply]` in the
+same group suppresses the whole apply, acked destroy included; one carrying its own deletes rides
+the ack. If any entry qualifies, dequeue yours (`dequeuePullRequest`) and
+re-arm after that entry lands. **Why:** #12878 — the read for #13218 checked one of three entries
+and missed #13208, which carried push paths and the skip token; caught only by a later re-read.
+
+Residual (both tokens): `event.commits` is capped at 20 entries, so a token
+older than the window in a giant coalesced push still misses — fail-OPEN for
+the skip (the apply runs), fail-CLOSED for the ack (the apply refuses; re-merge
+carrying the token inside the window, or run the supervised apply).
 
 Manual escape hatch: `workflow_dispatch` is kept for re-runs after a transient
 failure or for ad-hoc applies (still target-scoped to the allow-list below).
@@ -1291,3 +1487,142 @@ STEER (#6538 / AC-B5). The pre-#6538 text read: "Add a line containing exactly '
 
 The safe resolution is to skip THAT merge's apply and let the supervised operator-local full-scope apply complete the retirement. `[ack-destroy]` is still offered (it remains correct for an ordinary intentional delete) but never bare — it carries the partial warning. (Relocated from the workflow file's inline comment, 2026-11-06, per the 490,000-byte workflow-size gate.)
 <!-- lint-infra-ignore end -->
+
+## inngest_host_replace
+
+(Relocated from the workflow file's inline comments, 2026-11-13, per the 490,000-byte workflow-size gate.)
+
+**Why this job exists.** A cloud-init/bootstrap change (e.g. the arm64 Vector wiring, #6197) that force-replaces `hcloud_server.inngest` needs THIS scoped -replace path — the same gated, scoped -replace shape the registry-host-replace and git-data-host-replace jobs use. The sourced `inngest_host_replace_gate` permits EXACTLY the server + its 2 id-referencing dependents and PRESERVES the durable Redis AOF volume (`hcloud_volume.inngest_redis_luks`). ADR-100: this host is the SOLE scheduler post-cutover — gate this to the maintenance window.
+
+**`timeout-minutes: 40`, not 20.** The post-apply liveness gate polls up to 20min for the new host's first `SOLEUR_INNGEST_SERVER_PROBE` row (#12708) — the born-dark failure class (#12695) is exactly an apply that succeeded while the host never emitted, and the gate's window is what turns that class into a run failure instead of a silent dark host.
+
+**The `deploy-inngest-restart` concurrency group is a SHARED inngest mutex (#7695):** the group `cutover-inngest.yml`, `deploy-inngest-image.yml` and `restart-inngest-server.yml` serialize on. Why: ADR-100 (one singleton control plane, one writer at a time); pinned by the B9 row of terraform-target-parity.test.ts.
+
+**HCL evaluates `file()` at plan-time regardless of `-target=`** — the userdata render must parse even for scoped targets.
+
+**INHERITED-`done` PREFLIGHT (#8252, 2026-09-17).** A replace of this host strands the scheduler when `INNGEST_CUTOVER_FLIP` is `done` (the root-disk marker is destroyed, the Doppler flag is not). This step does not block that; it makes the recovery known BEFORE the outage. It does FAIL CLOSED when it cannot measure (empty token, blind instrument, failed read of a present key): a skipped guard is not a cleared one (#9927). Rationale, the rc-capture reasoning and the non-`done` stranding values live in runbook inngest-server.md, inherited-done section; the token is inngest-flip-read-token.tf.
+
+**Pre-destroy user_data size gate (CTO N9).** On the first replace after the flip-token split both token keys are unknown at plan time, so the user_data length precondition is deferred to APPLY (after the destroy). This offline step is the only pre-destroy size gate; see runbooks/inngest-server.md.
+
+**Warn if SENTRY_DSN is absent (#6500).** Advisory, and it degrades open, like the #7228 strand warning above. This job is also a RECOVERY route for the sole scheduler, and the boot does not need the DSN (the precondition in inngest-host.tf admits `""`), so a hard fail here would block restoring the sole scheduler over a missing observability value, or over a transient Doppler read. Decision T2 in #6500's decision-challenges.md. This host bakes SENTRY_DSN and its Sentry event is what `zot-soak-6122.sh` counts; an empty or unreadable value means the replacement reports nothing to the soak — the step says so BEFORE the plan and proceeds (the shape is the precondition's job). The value is never printed.
+
+**Scoped -replace of the inngest server + its 3 id-referencing dependents** (`hcloud_server_network.inngest` and `hcloud_volume_attachment.inngest_redis_luks`; both interpolate the NEW server id → ForceNew replace). `hcloud_volume.inngest_redis_luks` is NOT -targeted, so the durable volume is preserved by OMISSION (the retired plaintext pair is no longer declared or targeted here, #8285). The additive VOLUME joins `inngest-host` (it must be creatable) and never this one. Its ATTACHMENT must be here, though, because `inngest_host_replace_gate` interpolates the server id and a replace therefore forces the attachment into the plan; without admitting it the gate aborts `out_of_scope` and a routine dispatch becomes a dead end. The sourced `inngest_host_replace_gate` (no `[ack-destroy]` bypass) reads the STRUCTURED plan JSON and ABORTS unless the plan is EXACTLY the scoped recreate.
+
+**#6453 STOCK preflight — TRIPWIRE, not a routine gate** (posture matches :447). The guard above proves the plan's SHAPE; it cannot prove the create is FEASIBLE. A -replace DESTROYS first, so with no DC stock the destroy succeeds, the create fails `resource_unavailable`, and the fleet strands with no rollback (#6393 -> ~10h prod deploy freeze, #6400). The account CAP never engages — a -replace frees its own slot. Full rationale + the available-vs-supported trap: the gate lib's header. HCLOUD_TOKEN: this step's `env:` is DOPPLER_TOKEN only and the sourced gate runs OUTSIDE the `doppler run` wrapper above — without this read it fail-closes on EVERY dispatch (an outage, not a tripwire). Read-only; never echoed. Precedent: cutover-inngest.yml:359.
+
+**Doppler-fetched secrets are NOT auto-masked by Actions** (unlike `secrets.*`): the apply runs through `tf_redact_random_ids` so plan-time random ids cannot reach the log.
+
+**Apply the saved, guarded plan.** Post-apply: prove from the SAVED plan (the exact plan we applied) that the Redis AOF volume carries no delete action (backstop to the guard). Mid-replace failure: the destroy ran first, so name the fresh stock class before the operator acts — stock-caused vs config/contract/apply failures take different arms. `stock_recovery_report` is a diagnostic annotation only; it always returns 0 (#9510).
+
+**IID resolve arm.** The `::error::` echo sanitizes `IID` before it reaches the workflow-command parser: the non-digit arm fires precisely when IID is NOT digits, so raw bytes (a newline = a forged `::command::` line) must never reach it.
+
+**POST-REPLACE LIVENESS GATE (#12708, #12695).** Apply success means Hetzner created the server and cloud-init returned — it says nothing about whether the provision unit reached bootstrap. The Nov-11 host FATAL'd the credential isolation check on every attempt for ~17h while run 43115757996 read as a success. The proof that the whole chain ran (provision -> zot pull -> bootstrap -> vector -> probe timer) is the first `SOLEUR_INNGEST_SERVER_PROBE` row carrying THIS host's `instance_id`; the `--instance-id` pin keeps the destroyed host's rows inside the window from masking the replacement's silence. Exit classes: 0 = a row for this iid landed; 4 = query healthy, window empty (the host is not shipping — the gate's failure signal); 6 = the READ failed (a Better Stack/Doppler fault — never a host verdict, so it retries within the window rather than failing on an instrument blip; a window that ends on rc=6 reports INSTRUMENT, not dark). 20min bounded poll: bootstrap on a healthy replace lands its first probe row inside ~5min. One strictness to know: a host whose IMDS read failed emits `instance_id=unknown`, which can never satisfy the pin — the gate fails there too, and that is deliberate (an unidentified row is not a per-host liveness claim).
+
+**`set +e` in the gate step:** Actions runs a bare `run:` block as `bash -e {0}` (ADR-170), and errexit dies AT the doppler line on the first non-zero read — rc=4 is the EXPECTED state for the first minutes of every healthy replace, so the whole poll is unreachable without this. (Measured: lint-workflow-errexit-capture.py flags the bare form.)
+
+**`timeout 90` per read** keeps one stalled Doppler API call from eating the whole window — a timeout surfaces as rc=124 via doppler, counted as a non-verdict read. **`env -u` strips the reader's override seams:** `doppler run` injects EVERY key of prd_terraform into the env, and `INNGEST_STATE_QUERY` / `INNGEST_PROBE_ROW_LIB` / `INNGEST_STATE_SINCE` can substitute a fabricated row source for the real query — a green without a row. The gate's green must be exactly as trustworthy as the config it reads, so the seams cannot arrive through it.
+
+<!-- lint-infra-ignore start: describes the pre-existing OPERATOR_APPLIED_EXCLUSIONS break-glass (a local untargeted apply the HALT messages print); owner-reserved recovery, not a prescribed agent step -->
+**Strict-SSL preflight (#12742 item 1; CTO rulings 4, 6 and 10, 2026-11-17; review rulings R1 to R6, 2026-11-18).** The step immediately after `Load infra credentials (tiered)` and before `Terraform init`, with no `if:`, runs `tests/scripts/lib/inngest-public-sdk-url-preflight.sh`; the `inngest_host` (birth) job runs the same step in the same slot. It execs `plugins/soleur/scripts/cloudflare-readonly.sh config-entrypoint` under `doppler run` and judges the wrapper's per-rule projection; the pass predicate, the exact `doppler run` line and the residuals are written once, in that script's header. Every refusal prints one `::error::[<tag>]` line naming #12742 and never a token, ref or body (the remedy per tag is the refusal-tag table in `inngest-server.md`). The protected property: no terraform step runs unless the live read passed, and the step sits before `Extract backend credentials` adds more secret material (ruling 6). The old #10538 step sat before any credential loaded; a live read needs the credential, so that property is gone by design. The replace job refuses unless `inputs.confirm == REPLACE-INNGEST-HOST` (R5), in its own `Validate typed confirm (inngest-host-replace)` step placed before `Load infra credentials (tiered)`, so a typo loads no Tier-B secret: a typo-guard on the destructive target, not authorization, matching the other destroying targets; the birth takes no token, and the `confirm` input stays for the other targets (ruling 10). The preflight is not the authorization either: `infra-privileged` has no reviewers (main-only), so the owner's go before the dispatch is. Since #12737 the host's `--sdk-url` is the public serve URL (`https://app.soleur.ai/api/inngest`), and that value reaches a host through this replace, a fresh birth (the disaster-recovery row "server absent" in `inngest-server.md`), or a local untargeted `terraform apply` (the OPERATOR_APPLIED_EXCLUSIONS break-glass that the HALT messages print, for example the pinned-image chain or `luks_key_touched=1`): `hcloud_server.inngest` has no `ignore_changes = [user_data]`, so a full apply plans its replace. That third path has no gate: run the "Read it yourself first" pair in `inngest-server.md` before it and abort on a refusal, or add `-target`s that exclude `hcloud_server.inngest`. A replace still carries all three known risks: (1) a stale non-zero `registry_fns` hiding a failing poll; (2) the first sync after boot can double-fire functions (#7228); (3) a stale private-URL app row can keep being polled over plaintext. Since probe_schema=10, (1) and (3) are readable in the probe row (`sdk_sync`, and `sdk_app_url`'s per-app entries) once a schema-10 host serves; neither pages (deferred, #12742 ruling 3). Pinned by B10 in `plugins/soleur/test/terraform-target-parity.test.ts`, which also requires every copy-paste replace recipe to carry `-f confirm=REPLACE-INNGEST-HOST` and every birth recipe to carry no `confirm=`.
+<!-- lint-infra-ignore end -->
+
+**Pre-destroy interlocks, id-pin and the shared liveness gate (#10544, #13204, #13360, #13535, #13663; ADR-100 addendum 2026-12-08).** `Pre-destroy interlocks (#10544, #13204, #13535, #13663)` runs after the inherited-`done` step and before `Terraform init`, with no `if:` (census G5c), and calls `tests/scripts/lib/inngest-replace-preflight.sh all`; under `plan_only` its refusals print as warnings only when `INNGEST_PREFLIGHT_REHEARSAL` is exactly `true` on a `workflow_dispatch`, the git-data precedent. The plan step re-runs `scope --plan` (under `plan_only` it carries only a recorded `scope=refused:` verdict on to the report) and calls `inngest_replace_identity` before the apply; the apply step re-reads the live server with `inngest_replace_recheck` first. The two inline steps that resolved the new iid and polled for the first probe row now live in `tests/scripts/lib/inngest-first-probe-gate.sh`; the replace step keeps its name, and the `inngest_host` birth job calls the same script after its apply (so its timeout is 40, like this job's) and runs `scope` after its strict-SSL preflight. Refusal tags and remedies: `inngest-server.md`.
+
+## workspaces_luks_recut
+
+*(Relocated 2026-11-19 from the job's header comment, #12866, byte gate. The job is HARD-RETIRED by #6604 step 7: its first step exits 1 on every dispatch. This is its design as it stood.)*
+
+Selected by `-f apply_target=workspaces-luks-recut` (#6855, #6812). A scoped `terraform -replace=hcloud_volume.workspaces_luks` (+ its attachment) that DESTROYS the dead-man-orphaned LUKS volume (Hetzner id 106406962, already crypto_LUKS, holding the operator-ACCEPTED-discarded 2026-07-20 27-min window) and creates a genuinely RAW replacement with the SAME name — so the existing cutover resolves the new device by name (workspaces-luks-cutover.yml queries the Hetzner API `?name=soleur-web-platform-data-luks`), hits the raw→luksFormat arm, and copies from the then-serving plaintext /mnt/data. UNLIKE workspaces-luks-cutover (an ADDITIVE first provision, un-gated), THIS is DESTRUCTIVE on sole-copy data, so it carries an `environment:` reviewer gate — the sole human authorization (DP-11 F8) — plus a typed confirm token. The passphrase is REUSED (never re-minted); the sourced workspaces_luks_recut_gate ABORTS unless the plan is EXACTLY {volume REPLACE + attachment CREATE} with the then-serving plaintext volume/attachment + web-1 + passphrase all untouched. NO [ack-destroy] bypass. Zero downtime (then): /mnt/data served from the untouched /dev/sdb throughout; attach/detach is a hot Hetzner-API operation.
+
+## web_host_key
+
+*(Relocated 2026-11-28 from the `workflow_dispatch.inputs` comment block, #12879, byte gate; ADR-231 2026-11-28 addendum. The workflow keeps the first line and a pointer here.)*
+
+For apply_target=web-host-create ONLY (#6730). The var.web_hosts key of the host to
+birth. Ignored by every other target.
+
+UNTRUSTED BY POSTURE, not by threat model: only someone who can already dispatch this
+workflow can set it, but it is interpolated into `-target=` arguments and a shell
+environment, so it is validated against ^web-[0-9]{1,2}$ and routed exclusively through
+env: (never `${{ }}` inside a run: body). The regex is the injection guard; the
+var.web_hosts membership check downstream is the correctness guard; the sourced birth
+gate comparing the PLANNED create address to this key is the guard that actually
+protects production. Three layers because a typo here births the wrong host.
+
+## image_tag
+
+*(Relocated 2026-11-28 from the `workflow_dispatch.inputs` comment block, #12879, byte gate; ADR-231 2026-11-28 addendum. The workflow keeps the first line and a pointer here.)*
+
+For apply_target=web-host-create ONLY (#6730). Overrides the pin source when web-1's
+/health cannot be read — which is BY CONSTRUCTION the case when the host being
+birthed IS web-1. Not a safety weakening: the value still passes the strict-semver
+guard, still resolves to an immutable digest, and still faces the coherence
+preflight. Same env:-routed, shape-validated handling as web_host_key.
+
+## expected_luks_volume_id
+
+*(Relocated 2026-11-28 from the `workflow_dispatch.inputs` comment block, #12879, byte gate; ADR-231 2026-11-28 addendum. The workflow keeps the first line and a pointer here.)*
+
+For apply_target=workspaces-luks-recut ONLY. The Hetzner id of the ORPHANED LUKS volume the
+operator intends to destroy (read it from the incident / the latest terraform-drift run's
+`hcloud_volume.workspaces_luks: Refreshing state... [id=...]` line). The recut gate PINS the
+replaced volume's before.id to this value, so a state-corruption that mapped the
+workspaces_luks ADDRESS onto the LIVE volume's physical id cannot silently destroy live data
+(user-impact-reviewer P2, #6855). Ignored by every other target.
+
+## expected_registry_store_volume_id
+
+*(Relocated 2026-11-28 from the `workflow_dispatch.inputs` comment block, #12879, byte gate; ADR-231 2026-11-28 addendum. The workflow keeps the first line and a pointer here.)*
+
+For apply_target=registry-luks-recut ONLY (#6929). The Hetzner id of the CURRENT zot store
+volume the operator intends to destroy. Distinctly named from expected_luks_volume_id
+(which is the WORKSPACES volume) — sharing one id input across two targets would make the
+wrong-volume mis-dispatch a typo rather than an impossibility.
+
+PROVENANCE — read it from the Hetzner API, NOT from a drift run's log:
+
+```text
+  printf 'Authorization: Bearer %s' "$HCLOUD_TOKEN" | curl -s -H @- \
+    'https://api.hetzner.cloud/v1/volumes?name=soleur-registry-store' | jq -r '.volumes[0].id'
+```
+
+scheduled-terraform-drift.yml captures its plan into a command substitution, so the
+`Refreshing state... [id=...]` line NEVER reaches the step log; `gh run view` shows only
+the drift verdict. The API read is one bounded command and is independent of the
+terraform state the id-pin exists to guard.
+
+## manual-rerun
+
+*(Relocated 2026-11-28 from the `workflow_dispatch.inputs` comment block, #12879, byte gate; ADR-231 2026-11-28 addendum. The workflow keeps the first line and a pointer here.)*
+
+`manual-rerun` (default) preserves the historical escape-hatch behavior EXACTLY
+— the `apply` job's allow-list re-run. Every other value selects a dedicated,
+MUTUALLY-EXCLUSIVE dispatch job (see each job's `if:`), so a dispatch runs
+exactly one apply path. Post-merge trigger (menu ack, not a prod-write authored
+by a non-technical user — `hr-menu-option-ack-not-prod-write-auth`):
+
+```text
+  gh workflow run apply-web-platform-infra.yml -f apply_target=<target> -f reason='...'
+```
+
+The `warm-standby` and `web-2-recreate` targets were REMOVED 2026-07-20 (#6575)
+after web-2 was retired 2026-07-17 (#6538). Both hard-`-target`ed addresses that
+no longer exist, so neither could run to completion; the runbook surfaces that told
+operators to dispatch them were rewritten or superseded in the same change (the
+host_creates HALT below, scheduled-inngest-health.yml, the stock-preflight tine, and
+knowledge-base/engineering/operations/runbooks/ -- see web-host-birth.md). The web-host
+birth path those targets did NOT provide is `web-host-create` below (#6730, ADR-145):
+generic over var.web_hosts keys rather than hardcoded to web-2, and a purely additive
++create rather than a -replace of a host that must already exist.
+
+## apply_target field label
+
+*(Relocated 2026-11-28 from the `workflow_dispatch.inputs` comment block, #12879, byte gate; ADR-231 2026-11-28 addendum. The workflow keeps the first line and a pointer here.)*
+
+Rendered as the FIELD LABEL above the dropdown — the last thing a non-technical operator
+reads before firing a destructive apply. Kept as a short pointer at the runbooks: the
+previous form was 1574 characters on ONE physical line, which no one reads and whose
+every edit produced an unreviewable whole-line diff. (Evidence that it went unread: its
+registry-region-migrate clause carried the "re-fills from GHCR" wording corrected
+elsewhere in this very change.) Per-target detail now lives in each job's header
+comment and in knowledge-base/engineering/operations/runbooks/.

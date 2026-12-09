@@ -155,9 +155,25 @@ _scan_args=$(_merge_args "$SCAN")
 # quote-stripped $SCAN carries an argument token exactly `--help` or `-h`, exit 0 now — no sync, no push, no
 # review-evidence deny. Quoted text is blanked in $SCAN, so `--body "--help"` is not a help form; a single real
 # merge anywhere (`gh pr merge --help && gh pr merge 5`) keeps the hook running. No invocation parsed → no skip.
-# A trailing shell comment is cut first (`gh pr merge 5 # -h` is a real merge).
+# A trailing shell comment is cut first (`gh pr merge 5 # -h` is a real merge), and the token after a
+# value-taking flag (or a bundle ending in one, `-st`) or a bare redirection operator is its value, never a
+# help flag: `--squash --subject --help` and `-st --help` merge with subject "--help"; `> --help` is a file.
 if [[ -n "$_scan_args" ]] \
-   && awk '{ sub(/[[:space:]]#.*$/, "") } $0 !~ /(^|[[:space:]])(--help|-h)([[:space:]]|$)/ { bad = 1 } END { exit bad }' <<<"$_scan_args"; then
+   && awk '{ sub(/[[:space:]]#.*$/, ""); n = split($0, t, /[[:space:]]+/); h = 0; sk = 0
+            for (i = 1; i <= n; i++) { x = t[i]; if (x == "") continue
+              if (sk) { sk = 0; continue }
+              if (x ~ /^(--subject|--body|--body-file|--match-head-commit|--author-email|--repo)$/) { sk = 1; continue }
+              if (x ~ /^-[A-Za-z]*[tbFAR]$/) { sk = 1; continue }
+              if (x ~ /^[0-9]*(<|<<<|>|>>|>[|]|&>|&>>|<>)$/) { sk = 1; continue }
+              if (x == "--help" || x == "-h") h = 1 }
+            if (!h) bad = 1 } END { exit bad }' <<<"$_scan_args"; then
+  exit 0
+fi
+# Disarm pass-through (#13441): `gh pr merge <N> --disable-auto` merges nothing, and review-evidence-comment.md
+# requires it BEFORE a CI-fix push, so a dirty tree or a missing review must not refuse it. Judged on the RAW
+# $CMD (never $SCAN, whose blanked quotes would hide a quoted flag or `"$(...)"`), and only when the WHOLE
+# command is disarms (lib/incidents.sh merge_disarm_only); anything else keeps the hook running.
+if merge_disarm_only "$CMD"; then
   exit 0
 fi
 # Note: the `\s--\s` alternative catches the with_lock wrapped form
@@ -812,11 +828,12 @@ fi
 # --no-renames so a main-side rename of a PR-touched path lists its OLD name
 # (delete+add) instead of only the destination — a rename+modify would
 # otherwise read disjoint. --name-only reports post-image names under default
-# rename detection.
+# rename detection. --ignore-submodules=none so a gitlink hidden by a
+# .gitmodules `ignore = all` still lists (a shared submodule bump is an overlap).
 _PR_FILES=""
 _INCOMING_FILES=""
-if _PR_FILES=$(git -C "$WORK_DIR" diff --name-only --no-renames "$MERGE_BASE" HEAD 2>/dev/null) \
-   && _INCOMING_FILES=$(git -C "$WORK_DIR" diff --name-only --no-renames "$MERGE_BASE" "$REMOTE_MAIN" 2>/dev/null); then
+if _PR_FILES=$(git -C "$WORK_DIR" diff --name-only --no-renames --ignore-submodules=none "$MERGE_BASE" HEAD 2>/dev/null) \
+   && _INCOMING_FILES=$(git -C "$WORK_DIR" diff --name-only --no-renames --ignore-submodules=none "$MERGE_BASE" "$REMOTE_MAIN" 2>/dev/null); then
   # Fixed-string whole-line membership: no sorting, no locale hazard, -q
   # early-exit. rc is captured because ! alone conflates grep error (rc>=2 →
   # must fall through to the sync) with clean no-match (rc=1 → disjoint). A

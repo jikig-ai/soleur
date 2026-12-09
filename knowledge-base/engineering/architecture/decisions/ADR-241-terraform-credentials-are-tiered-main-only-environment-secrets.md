@@ -1105,6 +1105,16 @@ Single-sourced rationale and the PR sequence: `knowledge-base/project/plans/arch
 - Allow: scripts/key-rotate.sh CF_ACCESS_CLIENT_ID (max-expiry 2026-11-30; #11920 no-SSH vector restart lever; the script names the trio as deploy-status/webhook env keys, never values; the tier-a row is retired or re-homed by the G1 migration, planned and tracked by #9294). Ruled by CTO agent, 2026-11-05.
 - Allow: scripts/key-rotate.sh CF_ACCESS_CLIENT_SECRET (max-expiry 2026-11-30; #11920 no-SSH vector restart lever; the script names the trio as deploy-status/webhook env keys, never values; the tier-a row is retired or re-homed by the G1 migration, planned and tracked by #9294). Ruled by CTO agent, 2026-11-05.
 - Allow: scripts/key-rotate.sh WEBHOOK_DEPLOY_SECRET (max-expiry 2026-11-30; #11920 no-SSH vector restart lever; the script names the trio as deploy-status/webhook env keys, never values; the tier-a row is retired or re-homed by the G1 migration, planned and tracked by #9294). Ruled by CTO agent, 2026-11-05.
+- Allow: scripts/cutover-inngest.sh WEBHOOK_DEPLOY_SECRET (no expiry — the row lands as sink; #9294 PR-B consumer migration renames the script's WEBHOOK_SECRET env reads to the canonical trio name, making the (file, name) key new to the census; the key is spent by the consumer-migration diff on the PR-B branch, planned and tracked by #9294). Ruled by CTO agent, 2026-11-27.
+- Allow: apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh CF_ACCESS_CLIENT_ID (max-expiry 2026-11-30; #12931 zot-bridge migration; the operator-run mint writes the newly minted deploy Access client id under the canonical trio key in Doppler and GitHub, and the tier-a row is retired or re-homed by the G1 migration, planned and tracked by #9294). Ruled by CTO agent, 2026-11-28.
+- Allow: apps/web-platform/infra/scripts/cf-access-deploy-token-mint.sh CF_ACCESS_CLIENT_SECRET (max-expiry 2026-11-30; #12931 zot-bridge migration; the operator-run mint writes the newly minted deploy Access client secret under the canonical trio key in Doppler and GitHub, and the tier-a row is retired or re-homed by the G1 migration, planned and tracked by #9294). Ruled by CTO agent, 2026-11-28.
+- Allow: apps/web-platform/infra/cf-access-deploy-token-mint.test.sh CF_ACCESS_CLIENT_ID (max-expiry 2026-11-30; #12931 zot-bridge migration; the test asserts the mint script's canonical client-id writes, and the tier-a row is retired or re-homed by the G1 migration, planned and tracked by #9294). Ruled by CTO agent, 2026-11-28.
+- Allow: apps/web-platform/infra/cf-access-deploy-token-mint.test.sh CF_ACCESS_CLIENT_SECRET (max-expiry 2026-11-30; #12931 zot-bridge migration; the test asserts the mint script's canonical client-secret writes, and the tier-a row is retired or re-homed by the G1 migration, planned and tracked by #9294). Ruled by CTO agent, 2026-11-28.
+- Allow: tests/scripts/argv-bearer-sweep/02-s2a-hmac.sh CF_ACCESS_CLIENT_ID (max-expiry 2026-11-30; #13099 mechanical argv-bearer split; content naming this key moves byte-for-byte from tests/scripts/test-argv-bearer-sweep.sh into the sourced fragment, and the tier-a row is retired or re-homed by the G1 migration, planned and tracked by #9294). Ruled by CTO agent, 2026-11-28.
+- Allow: tests/scripts/argv-bearer-sweep/02-s2a-hmac.sh CF_ACCESS_CLIENT_SECRET (max-expiry 2026-11-30; #13099 mechanical argv-bearer split; content naming this key moves byte-for-byte from tests/scripts/test-argv-bearer-sweep.sh into the sourced fragment, and the tier-a row is retired or re-homed by the G1 migration, planned and tracked by #9294). Ruled by CTO agent, 2026-11-28.
+- Allow: tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh CF_ACCESS_CLIENT_ID (max-expiry 2026-11-30; #13099 mechanical argv-bearer split; content naming this key moves byte-for-byte from tests/scripts/test-argv-bearer-sweep.sh into the sourced fragment, and the tier-a row is retired or re-homed by the G1 migration, planned and tracked by #9294). Ruled by CTO agent, 2026-11-28.
+- Allow: tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh CF_ACCESS_CLIENT_SECRET (max-expiry 2026-11-30; #13099 mechanical argv-bearer split; content naming this key moves byte-for-byte from tests/scripts/test-argv-bearer-sweep.sh into the sourced fragment, and the tier-a row is retired or re-homed by the G1 migration, planned and tracked by #9294). Ruled by CTO agent, 2026-11-28.
+- Allow: tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh WEBHOOK_DEPLOY_SECRET (max-expiry 2026-11-30; #13099 mechanical argv-bearer split; content naming this key moves byte-for-byte from tests/scripts/test-argv-bearer-sweep.sh into the sourced fragment, and the tier-a row is retired or re-homed by the G1 migration, planned and tracked by #9294). Ruled by CTO agent, 2026-11-28.
 - **G1b: a branch-to-root chain D1 never classified.** `DEPLOY_SSH_PRIVATE_KEY` (`tls_private_key.ci_ssh`, also in Tier-A-readable state) and `CI_SSH_ACCESS_TOKEN_ID` / `_SECRET` (read by `.github/actions/cf-tunnel-ssh-bridge/action.yml`) are Tier A and appear nowhere in this ADR. They are a second path to root on web-1. Tracked as G1b under #9294, executed in a separate window from the webhook trio (the SSH bridge is the recovery path if a webhook rotation strands web-1), and it blocks #8609 (Ruled by CTO agent, 2026-10-12).
 - **An orphan repo secret.** `CF_TUNNEL_TOKEN` is a repo-level Actions secret with no non-doc consumer in `.github`, `scripts` or `apps` (0 files, 2026-10-15), nameable from any branch. It is deleted in the final G1 step.
 - **The narrow carrier (Ruled by CTO agent, 2026-10-15).** The Tier-B loader exports the whole selected Doppler project into every job bound to a Tier-B environment, so binding the unattended release, inngest and followthrough jobs to `infra-privileged` would hand them `HCLOUD_TOKEN` read/write to deliver a deploy-trigger credential. The non-Terraform consumers therefore read a narrow Tier-B project in the D11 shape: Doppler project `soleur-deploy-channel` holding only the trio, a main-only environment `deploy-channel` carrying its own read token `DOPPLER_TOKEN_DEPLOY_CHANNEL`, and a `doppler-project` loader input allowlisted to exactly two names whose narrow mode fails closed on an empty token. The Terraform-fed group keeps the trio in `soleur-infra-privileged` as the source of truth and the narrow project is a one-way copy. It is not folded into `soleur-infra-app`, whose App key has a different compromise meaning. The Access token ids live in a committed Terraform list variable, because the policy `include` is an authorization boundary that must change through a reviewed PR.
@@ -1215,6 +1225,14 @@ Appended; no status or earlier entry is edited. D2 stays `proposed`: residual R1
 - Plan: `knowledge-base/project/plans/2026-11-04-chore-ci-infra-hygiene-batch-plan.md`.
   Ref #8780, epic #10390.
 
+### 2026-11-13 (#12158, #9927 step D2-2): the inngest write path moves to an `inngest-cutover` environment secret
+
+No status change (D1 `adopting`, D2 `proposed`). Per CTO rulings D1/D1b/D1c of 2026-11-06 (arm-token-replacement-design-12158).
+
+- **A second read/write credential arrives in conforming form.** `doppler_service_token.inngest_cutover_write` (read/write on the isolated `soleur-inngest/prd`) is delivered to `cutover-inngest.yml`'s rollback and resume ops as the `inngest-cutover` **environment secret** `DOPPLER_TOKEN_INNGEST_CUTOVER_WRITE` — the D2 boundary (main-only deployment policy plus required-reviewer gate), not a repo secret. This removes the advisory-deviation class the repo-scoped arm secret carries for the write path; the arm secret itself stays until the step-4 revoke change. `inngest-cutover` is one of the four D2 environments, and the census gains an environment-scoped-name clause (G1k): the name may appear only in that workflow, only on rollback/resume-gated steps, and never in the shared Tier-B loader. D3 is not engaged (same reasoning as the ADR-282 addendum of 2026-11-05: the token is not a member of the privileged project).
+- **Carrier.** The Terraform GitHub App cannot write environment secrets (the 403 recorded in `inngest-arm-write-token.tf`), so a staged `soleur:operator-bootstrap` script relays the sensitive Terraform output over stdin to `gh secret set --env`; the workflow's first credential step refuses `write_token_stale` when the secret is unset or stale — a `-replace` mints a new key and strands it, so the runbook order is replace, then re-run the relay.
+- **Revisit.** The new token is a standing read/write credential on `soleur-inngest/prd` with the same per-config blast radius as the arm token (the gain is delivery, not scope); tracker #12738 and `scripts/followthroughs/inngest-write-token-revisit-12738.sh` carry its revisit coverage from 2027-01-08.
+
 ## References
 
 - Plan: `knowledge-base/project/plans/archive/20261013-051752-2026-09-22-feat-evict-privileged-terraform-credentials-plan.md`
@@ -1243,6 +1261,99 @@ No status change (D1 `adopting`, D2 `proposed`). Ruled by CTO agent, 2026-10-23.
 - **Two Doppler CLIs in one job.** The pre-loader reads use the unpinned `DopplerHQ/cli-action`; the loader installs the pinned 3.75.3 and prepends it to `PATH`, so the flag write, the Better Stack readback and the finalizer run the pinned one.
 - **The deploy Access token leaves Terraform state, forward-fix only.** `cloudflare_zero_trust_access_service_token.deploy` becomes `removed { destroy = false }`; the policy admits the committed constant `local.deploy_service_token_ids` (a `locals` value, not a variable, because a root variable is overridable through `TF_VAR_*` and the web-platform plan runs under `--name-transformer tf-var` against `prd_terraform`). The web-platform apply gains a deploy-policy gate OUTSIDE the `[ack-destroy]` sum (`tests/scripts/lib/deploy-policy-gate.sh`: an unsafe policy or a stray Access-token forget is refused, an in-place include change needs an own-line `[ack-deploy-policy]`). A targeted apply does not prune the two deleted root outputs, so their stored values may remain in state until an untargeted apply: the apply job warns when they do, and the old token is then treated as exposed and rotated first. Runbook: `cloudflare-service-token-rotation.md`.
 
+### 2026-11-27 (#9294 PR-B): the deploy-channel consumers migrate to the narrow carrier
+
+No status change (D1 stays `adopting`, D2 stays `proposed`). This is the consumer half of the 2026-10-15
+narrow-carrier decision; PR-A (#12810, squash `9cfcc7f47`) carried the carrier itself — the `deploy-channel`
+GitHub environment with its main-only deployment policy, the `soleur-deploy-channel/prd` Doppler project, the
+loader's two-name `doppler-project` allowlist arm and census rows G7c2/G7i. Single-sourced rationale and the
+CTO rulings: `knowledge-base/project/plans/2026-11-20-feat-deploy-trio-consumer-migration-prb-plan.md` and
+`knowledge-base/project/specs/feat-one-shot-9294-deploy-trio-prb/decision-challenges.md` (D-1 through D-8).
+
+- **Consumers migrated (measured on the PR head).** No workflow or composite action binds
+  `secrets.WEBHOOK_DEPLOY_SECRET`, `secrets.CF_ACCESS_CLIENT_ID` or `secrets.CF_ACCESS_CLIENT_SECRET` anywhere —
+  the Phase-9 sweep counts zero `secrets.<trio>` binds under `.github/`, and census row G1l pins that no job
+  names the trio without declaring a literal Tier-B `environment:`. The non-Terraform consumers — the release
+  chain (`web-platform-release.yml`, `canary-status.yml`), the inngest set (`deploy-inngest-image.yml`,
+  `restart-inngest-server.yml`, `scheduled-inngest-health.yml`), `cutover-inngest.yml` (every `op` arm now
+  binds a Tier-B environment: `inngest-cutover` for the reviewer-gated write ops, `deploy-channel` for the
+  rest), and the two key-rotation workflows — call `.github/actions/infra-credentials` with
+  `doppler-project: soleur-deploy-channel` behind `environment: deploy-channel` and read the three names as
+  ordinary environment variables (`WEBHOOK_DEPLOY_SECRET` for the HMAC key — the CI spelling, with
+  `WEBHOOK_SECRET` retained only by the host-side scripts `infra-config-verify.sh` and
+  `verify-tunnel-ingress-origin.sh`; `CF_ACCESS_CLIENT_{ID,SECRET}` for the Access pair). The narrow arm
+  fails closed on an empty token (`no_credential_source` before any Doppler call), never falls back to
+  `prd_terraform`, and the loader's case dispatch refuses any third project name.
+- **The Terraform-fed group reads the trio through `soleur-infra-privileged`**, per the 2026-10-15 decision
+  (the privileged project is the source of truth; `soleur-deploy-channel` is a one-way copy seeded by the
+  operator). `apply-deploy-pipeline-fix.yml` stays on `infra-privileged` and reads the trio as Terraform
+  variables through `scripts/lib/doppler-read.sh`, a generic Doppler helper that names no trio member.
+  `git-data-cutover.yml::cutover` keeps its `infra-privileged` loader call: the narrow mode now exists, but
+  moving a roughly 1,700-line reviewer-gated job on the certified flip path to a second carrier mid-arc was
+  out of this PR's scope, so the 2026-10-23 accepted residual (the whole-project export into that job's env)
+  stands and its "move the job to the narrow carrier" follow-up remains open.
+- **Census end-state.** `tests/scripts/trio-baseline.tsv` re-derives clean: 18 `tier-b` rows (the migrated
+  workflow consumers), 52 `sink` rows, and a **residual of 3 `tier-a` rows, all on
+  `tests/scripts/test-argv-bearer-sweep.sh`** (expiry 2026-11-30), with zero new `Allow:`/`Reclass:`/`Re-date:`
+  requirements — no trio name-reference moved to Tier A. The residual is structural, not a migration
+  remainder: that suite is the anti-bearer fixture monolith whose purpose is holding trio names and
+  `doppler` command shapes as byte-exact test fixtures (~170 sites), and the scanner is syntactic — it
+  cannot prove a fixture never executes against a real store. De-shaping it (split literals at every
+  fixture site, the technique the census suite uses on itself) was scoped out of this PR: each fixture is
+  byte-load-bearing to the mutation harness, the file is the one shellcheck cannot parse (#13098/#13099),
+  and the change belongs in a focused PR with its own review, tracked in #13102. Past the
+  2026-11-30 expiry the rows red hard on any diff touching the file, the baseline or this ADR — the fuse
+  this follow-up must defuse, by de-shape or by a ruled `Re-date:` in a baseline/ADR-only change. The
+  anti-vacuity floor ratchets to the realized count (619 assertions). The name census remains a where-the-names-are-written ratchet, not a
+  proof that no job can reach the values; that limb still closes with the deletions below.
+- **The wrapper-relay amplification of that residual, disclosed (review round, user-impact seat).**
+  `scripts/lib/doppler-read.sh` invocations are invisible to the census even inside files that DO
+  name the trio: the scanner's glued-suffix rule (`doppler` in `doppler-read.sh` is part of a
+  hyphenated name, never an invocation head) excludes them before classification. During the
+  residual window this is the accepted read limb — the wrapper reads `soleur/prd` and
+  `soleur/prd_terraform`, whose trio copies the operator tail deletes. But the wrapper is also the
+  permanent broker for the two SURVIVING carriers: a future `doppler-read.sh run soleur-deploy-channel prd`
+  or `... soleur-infra-privileged prd` in any file bulk-reads the trio post-deletion with zero
+  census visibility, and the deletion limb closes nothing there. Teaching the census to classify
+  wrapper invocations by their underlying shapes was evaluated in this PR and rejected as
+  mechanically impossible inside it: full visibility flips `web-platform-release.yml` rows
+  tier-b -> tier-a, a regression the ratchet has no lane for, and partial visibility (counting only
+  the two surviving carriers) is inconsistent with the literal-shape counting it mirrors. The ruled
+  disposition: post-deletion the pinned set shrinks to the two surviving carriers and the wrapper
+  gains visibility for exactly those pairs, in the same baseline/ADR-only change the operator tail
+  already requires — a new file bulk-reading a surviving carrier through the wrapper then produces
+  the same tier-a row the literal shape would. Until then the control is review discipline on the
+  wrapper's call sites plus the environment-gating of every job that runs one.
+- **D-2 scanner refinement, corrected after fix-round review.** `test-trio-baseline-census.sh` counts bulk
+  Doppler exposure shapes inside files that already name the trio without exempting literal non-carrier pairs:
+  branch-config inheritance can make a non-root `prd_*` config carry the root trio values, and Doppler cross-project
+  secret references make a non-carrier project/config data-dependent rather than a static proof that the trio cannot be read. `doppler run`,
+  `doppler secrets download`, value-bearing bare `doppler secrets` forms and `doppler secrets substitute` therefore
+  count regardless of pair flags; `doppler secrets --only-names` is not counted because it omits values. A targeted
+  `doppler secrets get` counts unless it uses `--raw` (suppressing recursive `${...}` reference resolution) and every
+  positional name is a bare literal outside the trio family and alias stems. That residual is a name-reference
+  threat-model ruling, not a claim about secret data copied under another name. Shell redirections are tokenized as
+  redirections rather than command terminators, and expansion-bearing redirection targets fail closed. Residual
+  `prd_terraform` bulk reads are resolved per file — targeted raw single-name reads where few names are needed,
+  canonical wrappers such as `scripts/dev.sh` and `doppler-read.sh`, per-file splits for generic helpers — never by
+  exempting `prd_terraform` wholesale.
+- **The `inngest-soak-6178` followthrough probes are retired** (3 files deleted; `test-all.sh` and
+  `grep-q-pipe-guard.test.sh` updated): their soak window closed with the cutover, and their trio reads
+  would have needed re-homing for no remaining purpose.
+- **Operator-reserved, post-merge** (the PR body carries the named tail slot): seeding `soleur-deploy-channel/prd`
+  with the trio on both environments and the `DOPPLER_TOKEN_DEPLOY_CHANNEL` environment secret; deleting the
+  Tier-A copies in `prd_terraform` and the repo-level secrets once canaries run green on
+  `source=tier_b_deploy_channel`; the trio rotation itself; rotation machinery and the stale-state
+  reconciliation (`terraform_data.deploy_pipeline_fix*` re-push after the copies go) remain owner steps —
+  nothing in this PR touches live state, because the carrier file declares containers only.
+- **G1b is untouched.** The `DEPLOY_SSH_PRIVATE_KEY` / `CI_SSH_ACCESS_TOKEN_*` chain tracked as G1b stays a
+  separate window (the SSH bridge is the recovery path if a webhook rotation strands web-1) and still blocks
+  #8609.
+- **Status.** D1 stays `adopting`: the name limb of AC12 is unchanged (the trio is still present in
+  `prd_terraform` — the deletions are the operator tail), and AC16's invalidation probes belong to the
+  rotation, not this migration. G1 closes with the rotation; D2 and D10 still flip together with residual
+  R1.
+
 - Issues: #8209, #6167, #8189, #8211, #8385, #8093
 - Cutover joins the Tier-B loader; deploy token leaves state (2026-10-23): #9294, #10300, #8211
 - D10 (2026-09-30): #8609, #9277, #9278, #6730, #6129, #7095, #9294 (G1), #9295 (G2), #8780
@@ -1256,3 +1367,138 @@ No status change (D1 `adopting`, D2 `proposed`). Ruled by CTO agent, 2026-10-23.
 - `git-data-cutover.yml::wipe` loader consumer (2026-10-14): #10138, #6897, #10300, #8044; ADR-239 (DL-2), ADR-280
 - G1 deploy-channel trio inventory, narrow carrier and census gap (2026-10-15): #9294, #8609, #10300, #9295; D11 (the narrow-project precedent)
 - Separated wipe inherits R1 (2026-10-15): #10138, #8609, #6897; ADR-239 Amendment 2026-10-15
+- Deploy-channel consumers migrate to the narrow carrier (2026-11-27): #9294 PR-B, #12810 (PR-A); D11 precedent
+- Deploy Access token to rotate through Cloudflare's native `/rotate` once #13756 merges; mint rows re-dated to 2027-01-31 (2026-12-09): #9294, #13756, #13805
+
+### 2026-12-01 (#13102): argv-bearer tier-a residual re-dated to 2026-12-15
+
+No status change. The seven expired `tier-a` rows — three on
+`tests/scripts/argv-bearer-sweep/06-s4-guard2-rows13-24.sh` and four on the
+`cf-access-deploy-token-mint` script/test pair — are re-dated from 2026-11-30 to 2026-12-15.
+The argv-bearer residual still lands as the focused #13102 de-shape PR; the token-mint rows
+remain rotation machinery rather than migration residue. This defers only the fuse; it does not
+retire any row.
+
+Re-date: 2026-12-15 all seven expired tier-a trio-baseline rows (three argv-bearer fixture rows plus four cf-access-deploy-token-mint rows) defer to the focused #13102 de-shape PR and the rotation tail. Ruled by deruelle.
+
+### 2026-12-02 (#9294): rotation-preparation render and census refinements
+
+No status change. Three review-governed refinements are recorded before the rotation tail:
+
+- **Empty-next webhook render.** The original PR-1 byte-compat expectation (empty-next renders the
+  pre-existing top-level `match`) is superseded. Measured webhook v2.8.2 behavior turns a top-level HMAC
+  mismatch into HTTP 500 even with `trigger-signature-soft-failures`; inside an `or`, the soft-failed arm
+  evaluates false and the configured mismatch response remains HTTP 403. Every hook therefore renders a
+  one-arm `or` in steady state and a primary-first two-arm `or` while `WEBHOOK_DEPLOY_SECRET_NEXT` is set.
+- **Fresh-host rotation freeze.** Fresh web-host creation remains forbidden during the rotation window.
+  The birth renderer therefore evaluates the empty-next shape only; `WEBHOOK_DEPLOY_SECRET_NEXT` is not
+  placed in birth-frozen cloud-init user-data. Existing hosts receive dual-secret renders through the
+  generation-triggered delivery paths.
+- **Census reservation spend.** A finite-expiry `@allow` may spend forward into an expiry-less
+  `tier-b`/`sink` row when the scanner-computed class has improved; expiry remains binding for a `tier-a`
+  spend. This is a class-rule refinement only, not permission to redate a `tier-a` row.
+
+Ruled by deruelle.
+
+### 2026-12-06 (#13199 P3): the two account-wide R2 tokens are withheld by default
+
+No status change. The infra-credentials loader stops handing `CF_API_TOKEN_R2_SOLEUR` and
+`CF_API_TOKEN_R2` (plain and `TF_VAR_`) to every Tier-B job. A job gets the real values only when its
+loader step sets `r2-account-tokens: true`, on the Tier-B arm, with both tokens present; every other
+job gets an inert stand-in that passes the variable validation and the provider's token-length check
+and authenticates as nobody. Three jobs opt in: `apply-web-platform-infra.yml::apply`,
+`apply-deploy-pipeline-fix.yml::apply`, and the `apps/web-platform/infra` leg of
+`scheduled-terraform-drift.yml::drift-check`. Census rows G8a and G8b pin that set and the one-loader-step
+rule. Operating detail (input, notice states, refusals, symptom map): runbook
+`infra-credential-tiers-8209.md` §R2 account tokens: withheld by default (#13199 P3).
+
+- **Reach, stated exactly.** This removes the R2 tokens' plaintext from the environment of every Tier-B
+  job except three. It narrows who *sees* them, not who can *read* them: `DOPPLER_TOKEN_INFRA_PRIVILEGED`
+  still reads the whole project, and any job holding `DOPPLER_TOKEN_TF` (every Tier-B job; a personal
+  token that reads every Doppler project) can still fetch them. This PR is therefore one part of the
+  #13199 P3 precondition, not all of it. The remaining parts block #13199: #13623 (move both tokens into
+  their own Doppler project, read only by the three jobs, after the D10/D11 precedent — necessary, not
+  sufficient), #13626 (`DOPPLER_TOKEN_TF` reach) and #13627 (startup variables `BASH_ENV`/`SHELLOPTS` at
+  the loader's shell launch).
+- **The 2026-10-23 accepted residual, superseded in part.** The #9294 PR-2 entry above lists
+  `CF_API_TOKEN_R2` among the names the loader exports into `git-data-cutover.yml::cutover`. From this
+  entry on, that job (not opted in) receives the stand-in for both R2 tokens; the rest of that residual
+  stands as written.
+- **Residual inside an opted-in job (accepted).** An opted-in job exposes both tokens to every later
+  step, every third-party action and every Terraform provider or plugin run under
+  `doppler run --preserve-env` through `$GITHUB_ENV` — the same residual as the App-runtime token (D10).
+- **The one quiet failure (CTO dissent, recorded).** A non-opted job whose plan refreshes an R2 bucket
+  fails with a 401 rather than a named refusal. The provider fails such a Read loudly, so every case is
+  an error, not a silent change; the quiet case is an *advisory* untargeted plan, and today both advisory
+  full-root plans of the web root (`apply-deploy-pipeline-fix`'s post-apply plan and the drift job's web
+  leg) are opted in. A census row for it was rejected as false-red-prone.
+- **Review hardening (CTO rulings D1-D5, 2026-12-06).** Both opt-in inputs are exactly `true` or `false`,
+  refused before any `$GITHUB_ENV` write; any other Tier-B key holding an R2 value is refused
+  (`r2_account_tokens_aliased`); key names are compared upper-cased, so a lower-case R2 or App-runtime
+  key never reaches the generic export.
+- **No revert after the cutover.** Once any object sits in a `*_soleur` bucket, a revert of this change
+  puts `CF_API_TOKEN_R2_SOLEUR` back into every Tier-B job; fix forward.
+- **Provider-version note.** The stand-in's safety rests on two facts measured on cloudflare provider
+  4.52.7: the R2 bucket Read turns any error into a diagnostic and never removes the resource from state,
+  and the provider's `api_token` check is `^[0-9A-Za-z_-]{40,80}$`. A provider bump must re-check both
+  (the loader suite's row r2.0 pins the second against the stand-in).
+
+Ruled by the CTO agent, 2026-12-06; rulings in
+`knowledge-base/project/specs/archive/20261206-183523-feat-one-shot-13199-p3-r2-token-withhold/decision-challenges.md`.
+
+### 2026-12-07 (#9294, #13587): the D1 absence check becomes a continuous control
+
+No status change. The one-time D1 absence check (no deploy-channel name left in `soleur/prd_terraform`) is now a
+continuous twice-daily control: the job `deploy-channel-absent-check` of `.github/workflows/scheduled-terraform-drift.yml`
+(#13587) lists that config's names only and files an `infra-drift` issue when a family name is present. It replaces
+the PR-plan signal that #13586 removed. Its input is the `@stems` record of `tests/scripts/trio-baseline.tsv`, read at
+run time, so neither the job nor its script spells a stem. Procedure: `cloudflare-service-token-rotation.md`, section
+"Names-only absence check".
+
+- **A new scheduled reader of the repository-level token.** The job is a new consumer of the repository-level
+  `DOPPLER_TOKEN`, run twice daily, and it reads names only. Its main-only job gate is hygiene, not a boundary: the
+  token's branch reachability is unchanged (any write-access branch can already reach it through the other steps of this
+  workflow that bind it), and this job neither widens nor narrows that reach.
+- **Reconciliation with the deferred scheduled check.** The 2026-10-04 (#9377) entry above deferred a scheduled or
+  Inngest-dispatched check ("Deferred, by decision, with its trigger"). That deferral concerned the escrow check and a
+  narrower names-read credential (#9461), which stay deferred. This job builds neither: it reads `soleur/prd_terraform`
+  with the same token the drift plan step of this workflow already uses, inside a workflow Inngest already dispatches.
+- **Expected first-run verdict: `clean`.** The #13587 plan measured zero family names in `soleur/prd_terraform` on
+  2026-12-06 (a names-only listing of 196 names). A first run that reports `present` is a re-plant, not a baseline.
+
+### 2026-12-07 (#13623-A): a third narrow D11 project is declared for the two R2 account tokens
+
+No status change. `apps/web-platform/infra/r2-account-tokens-project.tf` declares the third narrow D11 project,
+`soleur-r2-account-tokens`, and its `prd` environment (`doppler_project.r2_account_tokens`,
+`doppler_environment.r2_account_tokens_prd`), in the same carrier shape as `infra-app-project.tf`. It is the future
+home of `CF_API_TOKEN_R2_SOLEUR` and `CF_API_TOKEN_R2`, the two tokens the 2026-12-06 (#13199 P3) entry withholds by
+default.
+
+- **Nothing reads it yet.** The merge-triggered push apply creates the project empty, once that apply succeeds (both
+  addresses are in the `apply` job's `-target=` list; on the free Doppler plan the create needs a free project slot,
+  and until it succeeds every later push apply re-plans it and stops at `Terraform apply`). The owner copies the two
+  values in (R2-O3, runbook `infra-credential-tiers-8209.md`); the loader's READ path is unchanged here and still reads
+  them from `soleur-infra-privileged/prd`. The read path that repoints the loader lands in PR-B.
+- **No secret, token or data source in Terraform.** As for the other two narrow projects, the values are
+  operator-supplied and never in tfstate, and the read token is operator-minted.
+- **Guard 7 covers it.** The project joins `G7_PROJECTS` in `tests/scripts/test-infra-privileged-tier-census.sh`, so
+  G7c, G7c2, G7d and G7e apply to it. A new row, G7k, requires every G7 project to resolve at least one
+  `doppler_project` and one `doppler_environment`, each with `lifecycle { prevent_destroy = true }`. A pinned row in
+  `plugins/soleur/test/terraform-target-parity.test.ts` requires both addresses inside the push-triggered `apply` job.
+- **What this does not change.** Until PR-B merges and the tokens are removed from `soleur-infra-privileged/prd`, the
+  isolation this project is for does not exist; the residuals named in the 2026-12-06 entry stay open, except #13627,
+  which the same PR closes for the loader's own two steps (hardened launch shell). Its residuals, and the routes that
+  hardening does not reach (values the loader exports, held by later default-shell steps; the same Tier-B token held
+  by `mint-infra-app-token`), are listed in #13696, which now gates the #13199 cutover in #13627's place.
+
+### 2026-12-09 (#9294): the deploy Access token is to rotate through Cloudflare's native `/rotate`
+
+No status change. Once #13756 merges, the deploy Access service token (`github-actions-deploy`) rotates through
+Cloudflare's native `POST .../access/service_tokens/{id}/rotate`; until then the two-PR id swap in the
+`cloudflare-service-token-rotation` runbook is the procedure. `/rotate` keeps the token id and client id and changes
+only the client secret, so `local.deploy_service_token_ids` and the deploy Access policy do not change and no
+`[ack-deploy-policy]` PR is involved. The previous secret keeps working until the `previous_client_secret_expires_at`
+the caller sets; omitting that field revokes it at once, which is also how a leaked secret is cut off without a new
+token id. The two-PR id swap stays the fallback when a new token id is wanted.
+
+Re-date: 2027-01-31 the four cf-access-deploy-token-mint tier-a rows (the mint script's literal `doppler secrets get` readback of CF_ACCESS_CLIENT_ID/SECRET and its test stub) are rotation machinery, not migration residue; running the rotation does not retire them, so before this date they are retired by removing those read shapes or re-dated again (tracked in #13805); the three argv-bearer rows stay with #13102. Ruled by CTO agent, 2026-12-08.
