@@ -1023,8 +1023,8 @@ detached worktree of the merge commit (`git worktree add --detach <tmp> <merge-s
   queue path equals the brief's literal `--queue-dir`). `plan-agent-steps.sh` substitutes both; a
   manual run must substitute both too - left literal, bash reads `<N` as a redirect from a file named
   `N`.
-- Every line is self-contained (5.85 runs each line as its own `bash -c`; nothing carries between
-  lines), carries no `; & | $` backtick `< > ( )` after substitution (the rationales use commas, not
+- Every line is self-contained (5.85 runs each line as its own argv via `plan-agent-steps.sh --run`,
+  never `bash -c`, R-585; nothing carries between lines), carries no `; & | $` backtick `< > ( )` after substitution (the rationales use commas, not
   parentheses or semicolons), and reaches the queue through `<MAIN_ROOT>`, because the queue is
   gitignored and exists only in the main checkout, not in the detached worktree. `proposal-queue.sh`
   carries `# postmerge-safe` (Phase 6 step 3), so the classifier marks every line `run`.
@@ -1034,7 +1034,7 @@ bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue
 bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-merge-gate-refusal-names-bare-disarm --pr <N> --rationale "Merge-gate denies now name the bare disarm form, PR <N>" --queue-dir <MAIN_ROOT>/.soleur/retrospective-proposals
 bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-pgrep-f-arm-search-literal-hint --pr <N> --rationale "pkill/pgrep arm skips sink-owned heredoc bodies and gives the bracket hint, PR <N>" --queue-dir <MAIN_ROOT>/.soleur/retrospective-proposals
 bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-redaction-gate-names-cause-and-apply-prints --pr <N> --rationale "Redaction gate failures name their cause and apply prints its result line, PR <N>" --queue-dir <MAIN_ROOT>/.soleur/retrospective-proposals
-bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-test-queue-gate-cause-and-apply-stdout --pr <N> --rationale "AP1b and GQ1-GQ5 pin the gate cause and apply stdout, PR <N>" --queue-dir <MAIN_ROOT>/.soleur/retrospective-proposals
+bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-test-queue-gate-cause-and-apply-stdout --pr <N> --rationale "AP1b and GQ1-GQ6 pin the gate cause and apply stdout, PR <N>" --queue-dir <MAIN_ROOT>/.soleur/retrospective-proposals
 bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-shard-red-line-names-disarm-first --pr <N> --rationale "Phase 7 shard_red line tells the agent to disarm before any edit, PR <N>" --queue-dir <MAIN_ROOT>/.soleur/retrospective-proposals
 bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-seat-report-size-cap --pr <N> --rationale "Seat replies capped at 1,500 chars with findings in the run-dir seat file, PR <N>" --queue-dir <MAIN_ROOT>/.soleur/retrospective-proposals
 bash plugins/soleur/skills/session-retrospective-compound/scripts/proposal-queue.sh apply --id r13707-postmerge-runs-plan-agent-steps-before-handoff --pr <N> --rationale "postmerge Phase 5.85 runs the agent-run post-merge steps of a plan, PR <N>" --queue-dir <MAIN_ROOT>/.soleur/retrospective-proposals
