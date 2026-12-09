@@ -236,12 +236,13 @@ resource "cloudflare_record" "google_site_verification" {
 # apex (mail, SPF, or the site). DNS-only: a proxied CNAME hides google.com
 # and the ownership check fails.
 resource "cloudflare_record" "google_gws_recovery" {
-  zone_id = var.cf_zone_id
-  name    = "76624499"
-  content = "google.com"
-  type    = "CNAME"
-  proxied = false
-  ttl     = 3600
+  zone_id         = var.cf_zone_id
+  name            = "76624499"
+  content         = "google.com"
+  type            = "CNAME"
+  proxied         = false
+  ttl             = 3600
+  allow_overwrite = true
 }
 
 # ProtonMail domain ownership verification (apex TXT). Required to enable
