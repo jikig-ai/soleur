@@ -59,6 +59,8 @@ TOTAL=0
 
 command -v jq >/dev/null 2>&1 || { echo "UNRESOLVED: jq missing — this suite asserted nothing; install jq"; exit 3; }
 command -v git >/dev/null 2>&1 || { echo "UNRESOLVED: git missing — this suite asserted nothing; install git"; exit 3; }
+# The session-hold gate's run/mention split is its perl tokenizer (lib/sh-tok.pl); the perl-less rows build their own PATH.
+command -v perl >/dev/null 2>&1 || { echo "UNRESOLVED: perl missing — this suite asserted nothing; install perl"; exit 3; }
 
 # The hook's `gh` calls resolve the repository from the fixture's remotes (a local
 # bare path → "no GitHub remote" → fast, offline failure). GH_REPO/GH_HOST would
@@ -940,6 +942,12 @@ case "${1:-} ${2:-}" in
     # hang: a GitHub API that never answers (T-SH49). A child, not exec: the bound must stop the child too.
     if [[ "$mode" == "hang" ]]; then sleep 30; fi
     if [[ "$n" =~ ^[0-9]+$ && -f "$d/pr-$n.json" ]]; then cat "$d/pr-$n.json"; exit 0; fi
+    # A branch selector, as gh resolves it: the (first) PR whose head is that branch.
+    if [[ -n "$n" && ! "$n" =~ ^[0-9]+$ ]]; then
+      for f in "$d"/pr-*.json; do
+        [[ -f "$f" && "$(jq -r '.headRefName' "$f" 2>/dev/null)" == "$n" ]] && { cat "$f"; exit 0; }
+      done
+    fi
     echo "GraphQL: Could not resolve to a PullRequest with the number of $n. (repository.pullRequest)" >&2
     exit 1 ;;
   "issue list")
@@ -2996,9 +3004,14 @@ _sh_run() {
 }
 
 # _sh_held <label> <tmp> [cause] — refused by the session hold: deny, the prefix, the cause (default: no go), one incident row.
-# The default cause is the RESOLVED arm, so a row that passes only through the unresolved arm fails (T5).
+# The default cause is the RESOLVED arm, so a row that passes only through the unresolved arm fails (T5). Cause
+# EITHER accepts the resolved or the unresolved arm (a row whose head resolution is not what it tests).
 _sh_held() {
   local ok=1 cause="${3:-this command merges or readies a held PR}"
+  if [[ "$cause" == EITHER ]]; then
+    [[ "$PRF_REASON" == *"this command merges or readies a held PR"* || "$PRF_REASON" == *"cannot be resolved"* ]] || ok=0
+    cause=""
+  fi
   [[ "$PRF_RC" -eq 0 && "$(_prf_decision)" == "deny" && "$PRF_REASON" == "$SH_PFX"* && "$PRF_REASON" == *"$cause"* ]] || ok=0
   [[ "$(wc -l < "$2/incidents/.claude/.rule-incidents.jsonl" 2>/dev/null | tr -d ' ')" == "1" ]] || ok=0
   _verdict "$1" "$ok" "rc=$PRF_RC decision=$(_prf_decision) reason=${PRF_REASON:0:200}"
@@ -3026,6 +3039,11 @@ t_sh1_hold_no_go() {
   grep -qF 'starts with `go`' <<<"$PRF_REASON" || ok=0
   grep -qF 'not a go holding only this exact command' <<<"$PRF_REASON" || ok=0
   _verdict "T-SH1 the refusal names the record, the branch, the exact command and the go grammar" "$ok" "reason=${PRF_REASON:0:400}"
+  # The read_hold / clear_hold hints carry the CLI's absolute path: they work from any directory.
+  local ss; ss="$(cd "$SCRIPT_DIR/../../plugins/soleur/scripts/lib" && pwd -P)/session-state.sh"; ok=1
+  grep -qF "(inspect: bash $ss read_hold <branch>)" <<<"$PRF_REASON" || ok=0
+  grep -qF "is lifted by: bash $ss clear_hold <branch>." <<<"$PRF_REASON" || ok=0
+  _verdict "T-SH1 the read_hold and clear_hold hints use the absolute CLI path" "$ok" "ss=$ss reason=${PRF_REASON:0:600}"
   # N9/W4: the command is shown whole in a fenced block, pinned to the PR head, and the turn ends on the Paused line.
   local oid; oid=$(git -C "$tmp/wt-feat-x" rev-parse HEAD); ok=1
   grep -qF "cd $tmp/wt-feat-x && $SH_GO_CMD --match-head-commit $oid" <<<"$PRF_REASON" || ok=0
@@ -3063,7 +3081,8 @@ t_sh4_exact_go_allows() {
 t_sh5_go_only_in_non_human_records() {
   local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
   _sh_fixture "$tmp"
-  local go; go=$(jq -nc --arg t "go \`$SH_GO_CMD\`" '$t')
+  # The go names the exact command run, so only the record's shape can refuse it (each clause is tested).
+  local go; go=$(jq -nc --arg t "go \`cd $tmp/wt-feat-x && $SH_GO_CMD\`" '$t')
   local shape name
   while IFS='|' read -r name shape; do
     { _sh_human "hold on"; _sh_rec "$shape" "$go"; } > "$tmp/transcript.jsonl"
@@ -3071,8 +3090,8 @@ t_sh5_go_only_in_non_human_records() {
     _sh_run "$tmp" "$tmp/root" "cd $tmp/wt-feat-x && $SH_GO_CMD"
     _sh_held "T-SH5 hold + the go only in a $name record -> refused" "$tmp"
   done <<'SHAPES'
-isMeta|{"origin":null,"isMeta":true,"isSidechain":false}
-compaction-summary|{"origin":null,"isCompactSummary":true,"isSidechain":false}
+isMeta|{"origin":{"kind":"human"},"isMeta":true,"isSidechain":false}
+compaction-summary|{"origin":{"kind":"human"},"isCompactSummary":true,"isSidechain":false}
 task-notification|{"origin":{"kind":"task-notification","producer":"session-task"},"isSidechain":false}
 subagent-brief|{"origin":null,"isSidechain":true}
 peer-handback|{"origin":{"kind":"peer","handback":true},"isMeta":true,"isSidechain":false}
@@ -3333,6 +3352,7 @@ t_sh27_go_skips_the_sync() {
   local after; after=$(git -C "$tmp/wt-feat-x" ls-remote origin refs/heads/feat-x | cut -f1)
   local ok=1
   [[ "$(_prf_decision)" != "deny" && "$(_prf_context)" == *"carries the owner's go; skipped the origin/main sync"* ]] || ok=0
+  [[ "$(_prf_context)" == *"sync the branch, push, then show the owner the new command with the new --match-head-commit"* ]] || ok=0
   [[ -n "$after" && "$after" == "$before" ]] || ok=0
   _verdict "T-SH27 a go'd held merge skips the sync: no push, the approved head stays (R4)" "$ok" \
     "before=$before after=$after ctx=$(_prf_context | head -c 200) reason=${PRF_REASON:0:200}"
@@ -3379,7 +3399,8 @@ t_sh30_go_grammar_accepts() {
   local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
   _sh_fixture "$tmp"
   local m
-  for m in "go, \`$SH_GO_CMD\`" "Go. \`$SH_GO_CMD\`" "GO! \`$SH_GO_CMD\`." "go $SH_GO_CMD" $'go:\n```bash\n'"$SH_GO_CMD"$'\n```'; do
+  for m in "go, \`$SH_GO_CMD\`" "Go. \`$SH_GO_CMD\`" "GO! \`$SH_GO_CMD\`." "go $SH_GO_CMD" $'go:\n```bash\n'"$SH_GO_CMD"$'\n```' \
+           "go:\`$SH_GO_CMD\`" "go,\`$SH_GO_CMD\`"; do
     _sh_human "$m" > "$tmp/transcript.jsonl"
     _sh_run "$tmp" "$tmp/root" "$SH_GO_CMD"
     _sh_passes "T-SH30 '$m' is a go for the command (W3, N8) -> allowed"
@@ -3425,8 +3446,9 @@ t_sh31_mentions_pass() {
     _sh_run "$tmp" "$tmp/wt-feat-x" "$c"
     _sh_passes "T-SH31 a quoted mention in the held session: '$c' -> allowed (W2)"
   done
-  # Unquoted, the same words are a run: refused in the held session.
-  _sh_each "T-SH31 an unquoted mention is a run" "$tmp" "$tmp/wt-feat-x" "" 'echo gh pr merge 5'
+  # Unquoted, the same words are a run: refused in the held session (PR 5 is not feat-x's, so the cause names the
+  # session's held branch).
+  _sh_each "T-SH31 an unquoted mention is a run" "$tmp" "$tmp/wt-feat-x" "this session's branch feat-x is held" 'echo gh pr merge 5'
 }
 t_sh32_string_executors() {
   local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
@@ -3515,6 +3537,11 @@ t_sh39_unreadable_record() {
   _sh_held "T-SH39 read_hold rc 2 + an exact go -> refused (T2)" "$tmp" "cannot be read; a go cannot lift this; the owner repairs or removes"
   local ok=1; grep -qF "holds/feat-x.hold" <<<"$PRF_REASON" || ok=0
   _verdict "T-SH39 the rc 2 refusal names the record to repair (W5)" "$ok" "reason=${PRF_REASON:0:300}"
+  # It ends on the owner's repair, never on a go: no go lifts it, and after a repair or removal none is needed.
+  ok=1
+  [[ "$PRF_REASON" == *"Paused: session hold, waiting for the owner to repair or remove "*"/holds/feat-x.hold." ]] || ok=0
+  [[ "$PRF_REASON" != *"still needs their go"* && "$PRF_REASON" != *"waiting for your go"* ]] || ok=0
+  _verdict "T-SH39 the rc 2 refusal ends on 'Paused: ... waiting for the owner to repair or remove <record>.'" "$ok" "reason=${PRF_REASON: -300}"
 }
 t_sh40_monitor_matcher_registered() {
   local settings="$SCRIPT_DIR/../settings.json" ok=1
@@ -3522,16 +3549,19 @@ t_sh40_monitor_matcher_registered() {
     "$settings" >/dev/null 2>&1 || ok=0
   _verdict "T-SH40 .claude/settings.json registers pre-merge-rebase.sh for the Monitor tool (T3)" "$ok" "settings=$settings"
 }
+# _sh_ms — wall-clock milliseconds from EPOCHREALTIME (whole seconds where it is missing).
+_sh_ms() { if [[ -n "${EPOCHREALTIME:-}" ]]; then local u="${EPOCHREALTIME//[!0-9]/}"; echo $((10#$u / 1000)); else echo $(( $(date +%s) * 1000 )); fi; }
 t_sh41_backslash_command_is_linear() {
   local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
   _sh_fixture "$tmp"
   _sh_human "looks good" > "$tmp/transcript.jsonl"
-  local big t0 t1 ms ok=1
+  local big t0 ms ok=1
   big="printf '%s' $(head -c 102400 /dev/zero | tr '\0' '\\')"
-  t0=$(date +%s%N); _sh_run "$tmp" "$tmp/wt-feat-x" "$big"; t1=$(date +%s%N)
-  ms=$(( (t1 - t0) / 1000000 ))
-  [[ "$PRF_RC" -eq 0 && "$(_prf_decision)" != "deny" && "$ms" -lt 1000 ]] || ok=0
-  _verdict "T-SH41 a 100 KB backslash command returns in under 1 s (P1')" "$ok" "ms=$ms rc=$PRF_RC"
+  # EPOCHREALTIME (bash 5), not `date +%s%N` (BSD date prints a literal N). The hook alone takes ~0.2 s; a
+  # quadratic regression measured 10 s, so a few seconds of bound still catches it without flaking under load.
+  t0=$(_sh_ms); _sh_run "$tmp" "$tmp/wt-feat-x" "$big"; ms=$(( $(_sh_ms) - t0 ))
+  [[ "$PRF_RC" -eq 0 && "$(_prf_decision)" != "deny" && "$ms" -lt 3000 ]] || ok=0
+  _verdict "T-SH41 a 100 KB backslash command returns in under 3 s (P1')" "$ok" "ms=$ms rc=$PRF_RC"
 }
 t_sh42_budget_runs_out() {
   local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
@@ -3578,6 +3608,7 @@ t_sh45_long_command() {
   _sh_run "$tmp" "$tmp/root" "$SH_GO_CMD --body $(printf 'x%.0s' $(seq 1 4100))"
   _sh_held "T-SH45 a held merge longer than 4000 characters -> refused" "$tmp"
   local ok=1; grep -qF "too long to authorize; run the merge as its own command" <<<"$PRF_REASON" || ok=0
+  grep -qF 'move a long body into `--body-file <path>`' <<<"$PRF_REASON" || ok=0
   grep -qxF '```' <<<"$PRF_REASON" && ok=0
   _verdict "T-SH45 the refusal says the command is too long to authorize instead of fencing it (W4)" "$ok" "reason=${PRF_REASON:0:300}"
 }
@@ -3619,7 +3650,7 @@ t_sh47_executor_per_segment() {
   _sh_each "T-SH47 a pipe into a shell, or an executor segment" "$tmp" "$tmp/wt-feat-o" "" \
     'echo x; bash -c "gh pr merge 4242"' "echo 'gh pr merge 4242' | bash" "echo 'gh pr merge 4242' | sh" \
     "echo 'gh pr merge 4242' | zsh" "echo 'gh pr merge 4242' |& bash -s"
-  _sh_each "T-SH47 printf into bash (its format is relexed as code)" "$tmp" "$tmp/wt-feat-o" "cannot be resolved" \
+  _sh_each "T-SH47 printf into bash (its format is relexed as code)" "$tmp" "$tmp/wt-feat-o" EITHER \
     "printf 'gh pr merge 4242\\n' | bash"
 }
 # _sh_path_without <dir> <name>... — <dir> holds a link to every executable on PATH (the first one wins, as a
@@ -3702,9 +3733,11 @@ t_sh51_pipeline_is_one_unit() {
     "echo 'gh pr merge 4242' | python3 -c 'import sys,os; os.system(sys.stdin.read())'" \
     "echo 'gh pr merge 4242' | bash -o pipefail" "for i in 1; do echo 'gh pr merge 4242'; done | bash" \
     "echo 'gh pr merge 4242' | parallel" "echo 'gh pr merge 4242' | xargs -n 1 sh -c" \
-    "echo 'gh pr merge 4242' | bash -s x" "echo 'gh pr merge 4242' | python3 -" "echo 'gh pr merge 4242' | node"
-  # printf's format is relexed as shell text (`\0` reads as `0`), so the selector is not a PR number.
-  _sh_each "T-SH51 printf into xargs -0 bash -c" "$tmp" "$tmp/wt-feat-o" "cannot be resolved" \
+    "echo 'gh pr merge 4242' | bash -s x" "echo 'gh pr merge 4242' | python3 -" "echo 'gh pr merge 4242' | node" \
+    "echo 'gh pr merge 4242' | bash > /dev/null" "echo 'gh pr merge 4242' | bash 2> /dev/null"
+  # printf's format is relexed as shell text (`\0` reads as `0`): either refusal cause is right, a tokenizer that
+  # learns printf escapes resolves 4242 and refuses with the resolved one.
+  _sh_each "T-SH51 printf into xargs -0 bash -c" "$tmp" "$tmp/wt-feat-o" EITHER \
     "printf 'gh pr merge 4242\\0' | xargs -0 bash -c"
   local c
   for c in "echo 'gh pr merge 4242' | bash -c cat" "echo 'gh pr merge 4242' | bash script.sh" \
@@ -3730,6 +3763,253 @@ t_sh52_no_perl_review_sync_selector() {
   PATH="$tmp/nop" _sh_run "$tmp" "$tmp/root" "gh pr merge 4242 --squash"
   ok=1; [[ "$PRF_RC|$PRF_OUT" == "$first" ]] || ok=0
   _verdict "T-SH52 without perl and no hold, the same command reaches the same verdict" "$ok" "out=${PRF_OUT:0:300}"
+}
+
+# --- T-SH53..T-SH66: panel 3 of the #13709 review (fix agent G) -------------------------------------------
+t_sh53_pr_level_repo_flag() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_other "$tmp"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  # gh's pr-level -R/--repo may sit between `pr` and the verb; the repo is carried into the head lookup.
+  _sh_each "T-SH53 gh pr -R|--repo <o/r> merge|ready, from an unheld checkout" "$tmp" "$tmp/wt-feat-o" "" \
+    'gh pr -R o/r merge 4242 --squash' 'gh pr --repo o/r merge 4242 --squash' 'gh pr --repo=o/r merge 4242 --squash' \
+    'gh pr -Ro/r merge 4242 --squash' 'gh pr -R o/r ready 4242'
+  local ok=1; grep -q '^pr view 4242 -R o/r ' "$tmp/stub/gh.log" || ok=0
+  _verdict "T-SH53 the pr-level -R operand reaches the head lookup" "$ok" "log=$(tr '\n' ';' < "$tmp/stub/gh.log" | head -c 300)"
+}
+t_sh54_here_string_without_space() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  # The here-string operator sits in a variable (the floor census in guard-vacuity-floor.test.sh reads `<<`).
+  local hs='<<<'
+  _sh_fixture "$tmp"
+  _sh_other "$tmp"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  _sh_each "T-SH54 a here-string glued to its word is code for a shell" "$tmp" "$tmp/wt-feat-o" "" \
+    "bash $hs\"gh pr merge 4242 --squash\"" "sh $hs'gh pr merge 4242 --squash'" \
+    "cat $hs\"gh pr merge 4242 --squash\" | bash"
+  rm -f "$tmp/incidents/.claude/.rule-incidents.jsonl"
+  _sh_run "$tmp" "$tmp/wt-feat-x" "grep -c merge $hs\"gh pr merge 4242\""
+  _sh_passes "T-SH54 a glued here-string fed to grep in the held session -> allowed (mention)"
+}
+t_sh55_graphql_in_heredoc() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  local hd='<<'
+  _sh_fixture "$tmp"
+  _sh_other "$tmp"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  # shellcheck disable=SC2016  # literal commands under test
+  _sh_each "T-SH55 a GraphQL mutation in a gh api heredoc body" "$tmp" "$tmp/wt-feat-o" "cannot be resolved" \
+    "gh api graphql -F query=@- $hd'EOF'"$'\nmutation { mergePullRequest(input:{pullRequestId:"X"}) { clientMutationId } }\nEOF' \
+    "gh api graphql -f query=\"\$(cat $hd'EOF'"$'\nmutation { enablePullRequestAutoMerge(input:{pullRequestId:"X"}) { clientMutationId } }\nEOF\n)"'
+  rm -f "$tmp/incidents/.claude/.rule-incidents.jsonl"
+  _sh_run "$tmp" "$tmp/wt-feat-o" "cat $hd'EOF' > notes.md"$'\nmutation { mergePullRequest } is how the queue lands\nEOF'
+  _sh_passes "T-SH55 the same text in a heredoc fed to cat -> allowed (mention)"
+}
+t_sh56_quoted_url_rest_merge() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_other "$tmp"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  _sh_each "T-SH56 a quoted REST merge URL on a held PR" "$tmp" "$tmp/wt-feat-o" "" \
+    'curl -s -X PUT -H "Authorization: token x" "https://api.github.com/repos/o/r/pulls/4242/merge"' \
+    'gh api -X PUT "repos/o/r/pulls/4242/merge"'
+}
+t_sh57_pin_from_the_held_checkout() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  local oid ok; oid=$(git -C "$tmp/wt-feat-x" rev-parse HEAD)
+  # Held through the local branch: one bounded lookup still pins the single trailing merge (N9).
+  : > "$tmp/stub/gh.log"
+  _sh_run "$tmp" "$tmp/wt-feat-x" "$SH_GO_CMD"
+  _sh_held "T-SH57 a plain merge in the held checkout -> refused" "$tmp"
+  ok=1; [[ "$PRF_REASON" == *"waiting for your go on \`$SH_GO_CMD --match-head-commit $oid\`." ]] || ok=0
+  [[ "$(grep -c '^pr view 4242 ' "$tmp/stub/gh.log" || true)" == 1 ]] || ok=0
+  _verdict "T-SH57 the pin is shown, from exactly one gh pr view" "$ok" "log=$(tr '\n' ';' < "$tmp/stub/gh.log") reason=${PRF_REASON: -200}"
+  rm -f "$tmp/incidents/.claude/.rule-incidents.jsonl"
+  _sh_run "$tmp" "$tmp/wt-feat-x" "gh pr merge --squash"
+  ok=1; [[ "$PRF_REASON" == *"waiting for your go on \`gh pr merge --squash --match-head-commit $oid\`." ]] || ok=0
+  _verdict "T-SH57 a target-less merge is pinned through its branch's PR" "$ok" "reason=${PRF_REASON: -200}"
+  # A command that already carries a pin is shown as is: never a second --match-head-commit.
+  rm -f "$tmp/incidents/.claude/.rule-incidents.jsonl"
+  _sh_run "$tmp" "$tmp/wt-feat-x" "$SH_GO_CMD --match-head-commit $oid"
+  ok=1; [[ "$PRF_REASON" == *"waiting for your go on \`$SH_GO_CMD --match-head-commit $oid\`." ]] || ok=0
+  [[ "$(grep -o -- '--match-head-commit' <<<"$PRF_REASON" | wc -l | tr -d ' ')" == 2 ]] || ok=0
+  _verdict "T-SH57 a pinned merge keeps exactly one --match-head-commit (fence + Paused line)" "$ok" "reason=${PRF_REASON: -300}"
+  # The pin goes before a trailing comment, never into it.
+  rm -f "$tmp/incidents/.claude/.rule-incidents.jsonl"
+  _sh_run "$tmp" "$tmp/wt-feat-x" "$SH_GO_CMD # land it"
+  ok=1; [[ "$PRF_REASON" == *"waiting for your go on \`$SH_GO_CMD --match-head-commit $oid # land it\`." ]] || ok=0
+  _verdict "T-SH57 the pin is inserted before a trailing # comment" "$ok" "reason=${PRF_REASON: -200}"
+}
+t_sh58_unresolved_names_the_holds() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_other "$tmp"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  # shellcheck disable=SC2016  # literal command under test
+  _sh_run "$tmp" "$tmp/wt-feat-o" 'PR=4241; gh pr merge "$PR" --squash'
+  _sh_held "T-SH58 an unresolvable head from an unheld checkout -> refused" "$tmp" "cannot be resolved"
+  local ok=1
+  grep -qF "holds found: feat-x" <<<"$PRF_REASON" || ok=0
+  grep -qF 'Re-run with a literal PR number (`gh pr merge <N> …`), or a target-less merge from the PR'"'"'s own checkout; an unheld PR then passes with no go' <<<"$PRF_REASON" || ok=0
+  _verdict "T-SH58 the refusal lists the holds found and the self-serve re-run" "$ok" "reason=${PRF_REASON:0:500}"
+}
+# _sh_hook_copy <root> — the hook and its lib under <root>/.claude/hooks, with <root>/plugins linked to the real one.
+_sh_hook_copy() {
+  mkdir -p "$1/.claude/hooks"
+  cp "$HOOK" "$1/.claude/hooks/"
+  cp -R "$SCRIPT_DIR/lib" "$1/.claude/hooks/lib"
+  ln -s "$(cd "$SCRIPT_DIR/../../plugins" && pwd -P)" "$1/plugins"
+}
+t_sh59_no_perl_review_path_and_broken_tokenizer() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp" feat-x -
+  _sh_other "$tmp"
+  _sh_path_without "$tmp/nop" perl
+  local ok=1; PATH="$tmp/nop" command -v perl >/dev/null 2>&1 && ok=0
+  _verdict "T-SH59 precondition: the PATH has no perl" "$ok" "perl=$(PATH="$tmp/nop" command -v perl)"
+  # No hold, no perl: a help call from an unreviewed checkout still exits at the help pass-through (awk read).
+  PATH="$tmp/nop" _sh_run "$tmp" "$tmp/wt-feat-o" "gh pr merge --help"
+  ok=1; [[ "$PRF_RC" -eq 0 && -z "$PRF_OUT" ]] || ok=0
+  _verdict "T-SH59 no perl: 'gh pr merge --help' exits at the help pass-through" "$ok" "rc=$PRF_RC out=${PRF_OUT:0:200}"
+  # A broken tokenizer (perl present) is its own cause while a hold exists, with a stderr note.
+  _sh_hook_copy "$tmp/hk"
+  printf 'this is not perl {\n' > "$tmp/hk/.claude/hooks/lib/sh-tok.pl"
+  (cd "$tmp/wt-feat-x" && env -u SOLEUR_SESSION_STATE_ROOT bash "$SS_CLI" record_hold feat-x "Operator-authorizes: $SH_GO_CMD") >/dev/null
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  rm -f "$tmp/incidents/.claude/.rule-incidents.jsonl"
+  HOOK="$tmp/hk/.claude/hooks/pre-merge-rebase.sh" _sh_run "$tmp" "$tmp/wt-feat-o" "gh pr merge 4241 --squash"
+  _sh_held "T-SH59 a tokenizer that exits non-zero while a hold exists -> refused" "$tmp" "the gate's tokenizer failed"
+  ok=1; grep -qF "the gate's tokenizer failed" "$tmp/hook.err" || ok=0
+  _verdict "T-SH59 the tokenizer failure is also reported on stderr" "$ok" "err=$(head -c 300 "$tmp/hook.err")"
+  ok=1; perl -c "$SCRIPT_DIR/lib/sh-tok.pl" >/dev/null 2>&1 || ok=0
+  _verdict "T-SH59 lib/sh-tok.pl compiles (perl -c)" "$ok" "$(perl -c "$SCRIPT_DIR/lib/sh-tok.pl" 2>&1 | head -3)"
+}
+t_sh59b_no_perl_same_repo_flag() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _prf_setup "$tmp"
+  _prf_github_origin "$tmp" "https://github.com/acme/widgets"
+  _prf_wt "$tmp" feat-x; _prf_wt "$tmp" feat-a
+  _prf_commit "$tmp/wt-feat-x" "chore: reviewed" "Reviewed-By-Soleur: soleur:review"
+  git -C "$tmp/wt-feat-x" push -q origin feat-x
+  _prf_pr "$tmp" 4242 feat-x "$(git -C "$tmp/wt-feat-x" rev-parse HEAD)"
+  _sh_path_without "$tmp/nop" perl
+  : > "$tmp/transcript.jsonl"
+  local cmd ok
+  for cmd in "gh pr merge -R acme/widgets 4242 --squash" "gh pr merge --repo=acme/widgets 4242 --squash"; do
+    PATH="$tmp/nop" _sh_run "$tmp" "$tmp/wt-feat-a" "$cmd"
+    ok=1; [[ "$PRF_RC" -eq 0 && "$(_prf_decision)" != "deny" && "$(_prf_context)" == *"is not PR #4242's checkout"* ]] || ok=0
+    _verdict "T-SH59b no perl: same-repo '$cmd' is proved and resolves PR 4242 (state P)" "$ok" "out=${PRF_OUT:0:300}"
+  done
+}
+t_sh60_wrapper_option_values() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_other "$tmp"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  _sh_each "T-SH60 a wrapper option's value is not the command" "$tmp" "$tmp/wt-feat-o" "" \
+    'timeout -s KILL 600 bash -c "gh pr merge 4242 --squash"' 'env -u GH_DEBUG bash -c "gh pr merge 4242"' \
+    'sudo -u u bash -c "gh pr merge 4242"' 'nice -n 5 bash -c "gh pr merge 4242"' \
+    "echo 'gh pr merge 4242' | env -u X bash"
+}
+t_sh61_mentions_inside_executors() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  # xargs runs code only through a shell, an interpreter or gh; inner shell code reads its quoted text as a mention.
+  local c
+  for c in 'git ls-files | xargs grep -ln "gh pr merge"' 'find . -name "*.md" | xargs grep -n "gh pr ready"' \
+           "bash -c 'grep -n \"gh pr merge\" f'" "watch \"grep -c 'gh pr merge' log\""; do
+    rm -f "$tmp/incidents/.claude/.rule-incidents.jsonl"
+    _sh_run "$tmp" "$tmp/wt-feat-x" "$c"
+    _sh_passes "T-SH61 a mention inside the held session: '$c' -> allowed"
+  done
+  _sh_each "T-SH61 xargs running a shell still runs its quoted text" "$tmp" "$tmp/wt-feat-x" "this session's branch feat-x is held" \
+    'echo x | xargs sh -c "gh pr merge 4242 --squash"'
+}
+t_sh62_session_branch_cause() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_other "$tmp"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/wt-feat-x" "gh pr merge 4241 --squash"
+  _sh_held "T-SH62 an unheld PR merged from the held session -> refused, naming the session's branch" "$tmp" \
+    "this session's branch feat-x is held; any merge or ready run from it needs the go"
+}
+t_sh63_ready_undo_passes() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  local c ok
+  for c in "gh pr ready --undo 4242" "gh pr ready 4242 --undo"; do
+    _sh_run "$tmp" "$tmp/wt-feat-x" "$c"
+    ok=1; [[ "$PRF_RC" -eq 0 && -z "$PRF_OUT" ]] || ok=0
+    _verdict "T-SH63 '$c' (back to draft) in the held session -> passes" "$ok" "out=${PRF_OUT:0:200}"
+  done
+  _sh_each "T-SH63 an undo beside a ready is not the whole command" "$tmp" "$tmp/wt-feat-x" "this session's branch feat-x is held" \
+    "gh pr ready --undo 4242 && gh pr ready 4242"
+}
+t_sh64_multiline_paused_line() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_other "$tmp"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  _sh_run "$tmp" "$tmp/wt-feat-o" $'git fetch -q origin\ngh pr merge 4242 --squash'
+  _sh_held "T-SH64 a two-line command merging a held PR -> refused" "$tmp"
+  local ok=1
+  [[ "$PRF_REASON" == *"Paused: session hold, waiting for your go on the fenced command above."* ]] || ok=0
+  _verdict "T-SH64 a multi-line command's Paused line points at the fence" "$ok" "reason=${PRF_REASON: -200}"
+}
+t_sh65_unclosed_blocks_are_linear() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  local big t0 ms ok=1
+  big="$(for _ in $(seq 8000); do printf '{ echo a | cat; '; done)echo 'gh pr merge 4242'"
+  t0=$(_sh_ms); _sh_run "$tmp" "$tmp/wt-feat-x" "$big"; ms=$(( $(_sh_ms) - t0 ))
+  [[ "$PRF_RC" -eq 0 && "$ms" -lt 3000 ]] || ok=0
+  _verdict "T-SH65 128 KB of unclosed '{ echo a | cat; ' returns in under 3 s" "$ok" "ms=$ms rc=$PRF_RC bytes=${#big}"
+}
+t_sh66_gate_json_reused() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp" feat-x feat-z
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  : > "$tmp/stub/gh.log"
+  _sh_run "$tmp" "$tmp/root" "$SH_GO_CMD"
+  _sh_passes "T-SH66 an unheld PR while another branch is held -> allowed"
+  local ok=1; [[ "$(grep -c '^pr view 4242 ' "$tmp/stub/gh.log" || true)" == 1 ]] || ok=0
+  _verdict "T-SH66 the review gate reuses the gate's gh pr view answer (one call)" "$ok" "log=$(tr '\n' ';' < "$tmp/stub/gh.log")"
+}
+t_sh67_non_git_cwd_hook_repo() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_hook_copy "$tmp/root"
+  mkdir -p "$tmp/plain"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  # No `cd` in the command: only the fallback to the repository the hook belongs to can find the hold (N6).
+  HOOK="$tmp/root/.claude/hooks/pre-merge-rebase.sh" _sh_run "$tmp" "$tmp/plain" "$SH_GO_CMD"
+  _sh_held "T-SH67 from a non-git cwd, no cd: the hook's own repository holds PR 4242's branch -> refused" "$tmp"
+}
+
+t_sh68_tokenizer_inside_the_budget() {
+  local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
+  _sh_fixture "$tmp"
+  _sh_other "$tmp"
+  _sh_human "looks good" > "$tmp/transcript.jsonl"
+  # A perl that hangs on the tokenizer only (every other perl call is the real one): the gate's budget bounds it,
+  # and running out of it is an unparseable command, refused while a hold exists.
+  mkdir -p "$tmp/slowperl"
+  printf '#!/usr/bin/env bash\ncase "${1:-}" in *sh-tok.pl) exec sleep 20 ;; esac\nexec %q "$@"\n' "$(command -v perl)" > "$tmp/slowperl/perl"
+  chmod +x "$tmp/slowperl/perl"
+  local t0 ms ok
+  t0=$(_sh_ms)
+  PATH="$tmp/slowperl:$PATH" SOLEUR_HOLD_GATE_DEADLINE_S=2 _sh_run "$tmp" "$tmp/wt-feat-o" "$SH_GO_CMD"
+  ms=$(( $(_sh_ms) - t0 ))
+  _sh_held "T-SH68 a tokenizer that outruns the gate's budget -> refused as unparseable" "$tmp" "cannot be resolved"
+  ok=1; [[ "$ms" -lt 8000 ]] || ok=0
+  _verdict "T-SH68 the refusal comes at the budget" "$ok" "ms=$ms"
 }
 
 # --- Instrument self-test: _verdict must move PASS on 1 and FAIL on 0 -----------
@@ -3902,7 +4182,24 @@ for _case in \
   t_sh49_watchdog_without_timeout \
   t_sh50_selector_after_flag \
   t_sh51_pipeline_is_one_unit \
-  t_sh52_no_perl_review_sync_selector; do
+  t_sh52_no_perl_review_sync_selector \
+  t_sh53_pr_level_repo_flag \
+  t_sh54_here_string_without_space \
+  t_sh55_graphql_in_heredoc \
+  t_sh56_quoted_url_rest_merge \
+  t_sh57_pin_from_the_held_checkout \
+  t_sh58_unresolved_names_the_holds \
+  t_sh59_no_perl_review_path_and_broken_tokenizer \
+  t_sh59b_no_perl_same_repo_flag \
+  t_sh60_wrapper_option_values \
+  t_sh61_mentions_inside_executors \
+  t_sh62_session_branch_cause \
+  t_sh63_ready_undo_passes \
+  t_sh64_multiline_paused_line \
+  t_sh65_unclosed_blocks_are_linear \
+  t_sh66_gate_json_reused \
+  t_sh67_non_git_cwd_hook_repo \
+  t_sh68_tokenizer_inside_the_budget; do
   "$_case"
   CASES=$((CASES + 1))
   _CASES_RUN+=("$_case")
@@ -3922,7 +4219,7 @@ echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL CASES=$CASES"
 # Anti-vacuity floor (ADR-193): the bound is a literal directly above its `if`,
 # and the report is printf + exit, not a helper the floor exists to backstop.
-EXPECTED_CASES=135
+EXPECTED_CASES=152
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: anti-vacuity: %d case(s) executed, floor is %d. The suite ran but did not assert what it claims to.\n' \
     "$CASES" "$EXPECTED_CASES" >&2

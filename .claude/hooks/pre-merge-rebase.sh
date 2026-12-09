@@ -14,6 +14,8 @@
 #
 # A help invocation (`gh pr merge --help`/`-h`, every invocation, unquoted) merges nothing: exit 0 before the
 # review gate and the sync (#9454). The session-hold gate runs before that exit and lets a help invocation through.
+# The help bit, the selector and the -R proof come from the shared tokenizer (lib/sh-tok.pl) with perl; without
+# perl the pre-tokenizer awk reads apply, so the three agree with perl and the awk reads apply without it.
 #
 # Session-hold gate (ADR-342; see its block below): on every Bash and Monitor command, a `gh pr merge|ready` run,
 # a GraphQL merge/arm/enqueue/ready mutation or a `pulls/<n>/merge` call against a held PR is refused until the
@@ -151,25 +153,31 @@ SCAN=$(strip_command_bodies "$CMD")
 # only on their own typed go. The gate runs on EVERY Bash/Monitor command, ahead of the help and disarm
 # pass-throughs and the merge anchor below, because it must see the spellings that anchor misses.
 #  1. Prefilter: a linear `tr -d` of quotes, backslashes and backticks, then `merge|ready|enqueue` anywhere.
-#  2. `_sh_tok gate` (the ONE shell-word tokenizer, below): joins backslash-newline (a plain newline stays a
+#  2. `_sh_tok gate` (the ONE shell-word tokenizer, lib/sh-tok.pl): joins backslash-newline (a plain newline stays a
 #     command separator), finds candidates on the quote-stripped text, then reads the command as shell words.
-#     A run is `pr merge|ready` as two words, a `pulls/<n>/merge` path or a GraphQL mutation outside quotes,
-#     the same inside `$(...)`/backticks, or inside quoted text or a heredoc that a listed executor runs. The
-#     executor is judged per segment (`;` `&&` `||` `|` newline, subshell): only that segment's quoted text is
+#     A run is `pr merge|ready` as two words (gh's `-R/--repo <o/r>` may sit between them), a `pulls/<n>/merge`
+#     path or a GraphQL mutation outside quotes, the same inside `$(...)`/backticks, or inside quoted text or a
+#     heredoc that a listed executor runs. A gh api/curl call's quoted words and heredoc request body count too.
+#     The executor is judged per segment (`;` `&&` `||` `|` newline, subshell): only that segment's quoted text is
 #     code, plus every earlier stage of a pipeline (a group, subshell or block is one stage) whose later stage runs
 #     stdin as code: a shell or interpreter with no script operand, inline code that reads stdin and runs it, or
-#     xargs/parallel running a shell, an interpreter or gh (`... | tee f | bash`). Without perl there is no
+#     xargs/parallel running a shell, an interpreter or gh (`... | tee f | bash`). Shell code an executor runs is
+#     read like the top level (its own commands' quoted text is a mention); interpreter code is not shell, so
+#     every quoted string in it is code. The tokenizer runs inside the gate's budget; running out is unparseable,
+#     and a non-zero perl exit is its own cause ("the gate's tokenizer failed"). Without perl there is no
 #     tokenizer: a `pr merge|ready`, `pulls/<n>/merge` or `PullRequest` match while a hold exists is refused.
 #     A help invocation (`--help`/`-h` as a standalone unquoted word in operand position) runs nothing and is
-#     not a run. A word that cannot be parsed is a run with an unknown head. The one other exemption is a
-#     disarm-only command.
+#     not a run. A word that cannot be parsed is a run with an unknown head. The other exemptions are a
+#     disarm-only command and a whole-command `gh pr ready --undo [<N>]` (both de-escalate).
 #  3. Which holds apply: the session's current branch (whenever there is a run), a target-less merge's
 #     branch (the session's, or `git -C <dir> branch --show-current` after a literal `cd <dir>`), and every
 #     PR head `gh pr view` resolves (a literal number, `#N`, URL or branch). A head that cannot be resolved (a
 #     `$N`, xargs-fed, GraphQL, a merge after `git switch|checkout`, a gh failure) fires the gate whenever ANY
 #     hold exists. Lookups stop once the verdict is known, repeats are skipped, and the whole gate has one
-#     30 s budget (each lookup bounded by timeout, gtimeout, else a bash watchdog): running out of it refuses. From a cwd outside any repository, holds are looked up in the
-#     repository this hook belongs to, and in any literal `cd` target.
+#     30 s budget (each lookup bounded by timeout, gtimeout, else a bash watchdog): running out of it refuses.
+#     From a cwd outside any repository, holds are looked up in the repository this hook belongs to, and in any
+#     literal `cd` target. A refusal of one trailing merge shows it pinned with `--match-head-commit <oid>`
+#     (one bounded `gh pr view` when the held head was found locally); its JSON is reused by the review gate.
 #  4. Allowed only when the owner's LATEST message (a human `user` record or a human queued_command prompt
 #     typed mid-turn, never a sidechain, notification or subagent hand-back) is `go` (optionally followed by
 #     `,` `.` `!` or `:`) and then ONLY this exact command (trimmed): bare, as one backtick span, or as one
@@ -180,308 +188,55 @@ _SH_SUGGEST=""
 _SH_QRE="[\"'\\\\\`]"
 _SH_QCH="\"'\\\\\`"
 _SH_PRE='[Mm][Ee][Rr][Gg][Ee]|[Rr][Ee][Aa][Dd][Yy]|[Ee][Nn][Qq][Uu][Ee][Uu][Ee]'
-_SH_NOPERL_RE='pr[[:space:]]+(merge|ready)|pulls/[^/[:space:]]+/merge|PullRequest'
+_SH_NOPERL_RE='pr([[:space:]]+(-R|--repo)([[:space:]]+|=)[^[:space:]]+|[[:space:]]+-R[^[:space:]]+)*[[:space:]]+(merge|ready)|pulls/[^/[:space:]]+/merge|PullRequest'
 _SH_DEADLINE_MS=30000
 # Test seam: SOLEUR_HOLD_GATE_DEADLINE_S may only SHORTEN the budget (1-29 s), never lengthen or disable it.
 if [[ "${SOLEUR_HOLD_GATE_DEADLINE_S:-}" =~ ^[1-9]$|^[12][0-9]$ ]]; then _SH_DEADLINE_MS=$((SOLEUR_HOLD_GATE_DEADLINE_S * 1000)); fi
 _sh_now_ms() { if [[ -n "${EPOCHREALTIME:-}" ]]; then local u="${EPOCHREALTIME//[!0-9]/}"; echo $((10#$u / 1000)); else echo $((SECONDS * 1000)); fi; }
 
-# _sh_tok <mode> — the ONE gh-pr-merge/ready tokenizer (Q1). Shell words with quotes respected (a quoted
-# word resolves as its literal text); `#` starts a comment; one classifier for the arguments: the selector
+# _sh_tok <mode> — the ONE gh-pr-merge/ready tokenizer (Q1), lib/sh-tok.pl. Shell words with quotes respected (a
+# quoted word resolves as its literal text); `#` starts a comment; one classifier for the arguments: the selector
 # (first operand not a flag or a flag's value), the -R/--repo operand, and the help bit. Modes:
 #   gate  — the whole command (stdin) -> one record per run, fields split by \x1f (an empty field survives
-#           `read`): INV verb sel repo unresolved dir last mhc | API sel repo unresolved dir | GQL | BAD.
-#           Nothing is printed when the command has no candidate.
-#   args  — one argument residue per line -> "selector<TAB>repo<TAB>help" (the help pass-through).
+#           `read`): INV verb sel repo unresolved dir last mhc comment | API sel repo unresolved dir | GQL | BAD.
+#           Nothing is printed when the command has no candidate. `comment` is the trailing `# ...` of a last merge.
+#   args  — one argument residue per line -> "selector<TAB>repo<TAB>help" (the help pass-through and the
+#           review/sync selector).
 #   strip — each residue without its -R/--repo tokens (`_strip_repo_flags`).
 #   repos — "R<TAB><operand>" per -R/--repo sighting, "F" for one without an operand (`_repo_flag_operands`).
+# Without perl the callers use the pre-tokenizer awk reads; a non-zero exit WITH perl is reported, never silent.
+_SH_TOK_PL="$(cd "$(dirname "${BASH_SOURCE[0]}")/lib" 2>/dev/null && pwd -P)/sh-tok.pl" || _SH_TOK_PL=""
+_SH_PERL=0; command -v perl >/dev/null 2>&1 && _SH_PERL=1
 _sh_tok() {
-  local pl
-  IFS= read -r -d '' pl <<'PERL' || true
-use strict; use warnings;
-my $mode = shift(@ARGV) // "gate";
-my $s = do { local $/; <STDIN> } // "";
-my $CAND = qr/(?:^|[^[:alnum:]_-])pr\s+(?:merge|ready)(?:[^[:alnum:]_-]|$)|pulls\/[^\/\s]+\/merge(?:[^[:alnum:]_-]|$)|mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|markPullRequestReadyForReview/i;
-my $GQL = qr/mergePullRequest|enablePullRequestAutoMerge|enqueuePullRequest|markPullRequestReadyForReview/i;
-my ($BAD, $SEEN, @REC) = (0, 0);
-my %WRAP = map { $_ => 1 } qw(sudo env command exec nice nohup time timeout gtimeout rtk builtin stdbuf ionice then do else elif if while until ! { } --);
-my %SHELL = map { $_ => 1 } qw(bash sh zsh dash ksh);
-my %INTERP = map { $_ => 1 } qw(python python3 node perl ruby);
-# A pipe stage reading its stdin as code (fix round 3): each interpreter's inline-code switch, the words that
-# show inline code reads stdin, and the xargs/parallel options that take the next word as their value.
-my %ICODE = (python => qr/^-[A-Za-z]*c/, python3 => qr/^-[A-Za-z]*c/, node => qr/^-[A-Za-z]*[ep]$|^--(eval|print)$/,
-             perl => qr/^-[A-Za-z]*[eE]/, ruby => qr/^-[A-Za-z]*e/);
-my %IVAL = map { $_ => 1 } qw(-W -X -r -I --require);
-my $STDIN = qr/stdin|ARGF|\bgets\b|readFileSync\(\s*0|<>/i;
-my $RUN = qr/system|\bexec|popen|subprocess|spawn|child_process|\beval\b|\bqx|`/;
-my %XVAL = map { $_ => 1 } qw(-a -d -E -I -L -n -P -s -J -R -S --arg-file --delimiter --max-lines --max-args
-  --max-procs --max-chars --process-slot-var);
-my %PVAL = map { $_ => 1 } qw(-j -P -S -a -d -E -I -n -N -L -s -C --jobs --sshlogin --arg-file --delimiter
-  --colsep --max-args --max-lines --max-chars --joblog --results --tmpdir --workdir --env);
-my $REDIR = qr/^\d*(?:<|<<<|>|>>|>\||&>|&>>|<>|<&|>&)$/;
-my %ALWAYS = map { $_ => 1 } ("eval", "xargs", "watch");  # quoted keys: hook-input-contract A1 greps for a bare one
-sub strip { my $v = shift; $v =~ tr/"\x27\\`//d; $v =~ s/\$\(/ /g; return $v }
-sub rec { push @REC, [@_]; $SEEN++ }
-sub btick {  # text after an opening backtick -> (inner, index after the closing one)
-  my ($s, $i) = @_; my ($n, $x) = (length $s, "");
-  while ($i < $n) { my $c = substr($s, $i, 1);
-    if ($c eq "\\" && $i + 1 < $n) { my $d = substr($s, $i + 1, 1); $x .= ($d =~ /[`\\\$]/ ? $d : "\\$d"); $i += 2; next }
-    return ($x, $i + 1) if $c eq "`";
-    $x .= $c; $i++ }
-  $BAD = 1; return ($x, $n);
+  perl "$_SH_TOK_PL" "$1" 2>/dev/null
 }
-sub dq {  # double-quoted text (or an unquoted heredoc body when $open) -> (literal, index after, [substitutions])
-  my ($s, $i, $d, $open) = @_; my ($n, $x, @subs) = (length $s, "");
-  while ($i < $n) { my $c = substr($s, $i, 1);
-    return ($x, $i + 1, \@subs) if $c eq "\"" && !$open;
-    if ($c eq "\\" && $i + 1 < $n) { my $y = substr($s, $i + 1, 1);
-      $x .= ($y =~ /[\$`"\\]/ ? $y : ($y eq "\n" ? "" : "\\$y")); $i += 2; next }
-    if ($c eq "\$" && substr($s, $i + 1, 1) eq "(") { my ($t, $j) = lex($s, $i + 2, 1, $d + 1); push @subs, $t; $x .= "\$()"; $i = $j; next }
-    if ($c eq "`") { my ($in, $j) = btick($s, $i + 1); my ($t) = lex($in, 0, 0, $d + 1); push @subs, $t; $x .= "\$()"; $i = $j; next }
-    $x .= $c; $i++ }
-  $BAD = 1 unless $open; return ($x, $n, \@subs);
+# _sh_tok_warn <mode> <rc> — a tokenizer failure with perl present, reported to stderr / the headless log.
+_sh_tok_warn() {
+  headless_or_stderr "pre-merge-rebase" "the gate's tokenizer failed (perl $_SH_TOK_PL $1 exited $2)"
 }
-sub word {  # one shell word -> ({raw, lit, q, subs}, index after); q: a non-empty quoted part
-  my ($s, $i, $d) = @_; my ($n, $st) = (length $s, $i);
-  my $w = {raw => "", lit => "", q => 0, subs => []};
-  while ($i < $n) { my $c = substr($s, $i, 1);
-    last if $c =~ /[ \t\r\n;&|()<>]/;
-    if ($c eq "\\") { if ($i + 1 < $n) { my $y = substr($s, $i + 1, 1); $w->{lit} .= $y unless $y eq "\n" } $i += 2; next }
-    if ($c eq "\x27") { my $e = index($s, "\x27", $i + 1);
-      if ($e < 0) { $BAD = 1; $e = $n }
-      my $x = substr($s, $i + 1, $e - $i - 1); $w->{lit} .= $x; $w->{q} = 1 if length $x; $i = $e + 1; next }
-    if ($c eq "\$" && substr($s, $i + 1, 1) eq "\x27") { my ($j, $x) = ($i + 2, "");
-      while ($j < $n && substr($s, $j, 1) ne "\x27") {
-        if (substr($s, $j, 1) eq "\\" && $j + 1 < $n) { $x .= substr($s, $j + 1, 1); $j += 2 } else { $x .= substr($s, $j, 1); $j++ } }
-      $BAD = 1 if $j >= $n; $w->{lit} .= $x; $w->{q} = 1 if length $x; $i = $j + 1; next }
-    if ($c eq "\"") { my ($x, $j, $subs) = dq($s, $i + 1, $d, 0);
-      $w->{lit} .= $x; $w->{q} = 1 if length $x; push @{$w->{subs}}, @$subs; $i = $j; next }
-    if ($c eq "\$" && substr($s, $i + 1, 1) eq "(") { my ($t, $j) = lex($s, $i + 2, 1, $d + 1);
-      push @{$w->{subs}}, $t; $w->{lit} .= "\$()"; $i = $j; next }
-    if ($c eq "`") { my ($in, $j) = btick($s, $i + 1); my ($t) = lex($in, 0, 0, $d + 1);
-      push @{$w->{subs}}, $t; $w->{lit} .= "\$()"; $i = $j; next }
-    if ($c eq "\$" && substr($s, $i + 1, 1) eq "{") { my $e = index($s, "}", $i + 2);
-      if ($e < 0) { $BAD = 1; $e = $n - 1 }
-      $w->{lit} .= substr($s, $i, $e - $i + 1); $i = $e + 1; next }
-    $w->{lit} .= $c; $i++ }
-  $i = $n if $i > $n;
-  $w->{raw} = substr($s, $st, $i - $st);
-  return ($w, $i);
-}
-sub lex {  # tokens of shell text: {op} | word | {hd} (a heredoc, its body filled at the next newline)
-  my ($s, $i, $closer, $d) = @_; my (@t, @pend); my ($n, $par) = (length $s, 0);
-  if ($d > 8) { $BAD = 1; return (\@t, $n) }
-  while ($i < $n) { my $c = substr($s, $i, 1);
-    if ($c eq "\n") { push @t, {op => "\n"}; $i++;
-      for my $h (@pend) { my $body = "";
-        while ($i < $n) { my $e = index($s, "\n", $i);
-          my $line = $e < 0 ? substr($s, $i) : substr($s, $i, $e - $i); $i = $e < 0 ? $n : $e + 1;
-          my $cmp = $line; $cmp =~ s/^\t+// if $h->{strip};
-          last if $cmp eq $h->{delim};
-          $body .= "$line\n" }
-        $h->{body} = $body }
-      @pend = (); next }
-    if ($c eq " " || $c eq "\t" || $c eq "\r") { $i++; next }
-    if ($c eq "#") { my $e = index($s, "\n", $i); $i = $e < 0 ? $n : $e; next }
-    if ($c eq ")") { return (\@t, $i + 1) if $closer && $par == 0;
-      $par-- if $par > 0; push @t, {op => ")"}; $i++; next }
-    if ($c eq "(") { $par++; push @t, {op => "("}; $i++; next }
-    pos($s) = $i;
-    if ($s =~ /\G(\d*)(<<<|<<-|<<|<>|<&|>&|>>|>\||&>>|&>|<|>)/gc) { my ($fd, $op) = ($1, $2); $i = pos($s);
-      my $tok = {raw => "$fd$op", lit => "$fd$op", q => 0, subs => []};
-      if ($op eq "<<" || $op eq "<<-") {
-        $i++ while $i < $n && substr($s, $i, 1) =~ /[ \t]/;
-        my $w; ($w, $i) = word($s, $i, $d);
-        my $h = {hd => 1, delim => $w->{lit}, strip => $op eq "<<-", qd => ($w->{raw} =~ /["\x27\\]/ ? 1 : 0), body => ""};
-        push @t, $tok, $h; push @pend, $h; next }
-      if ($i < $n && substr($s, $i, 1) !~ /[\s;&|()<>]/) { my $w; ($w, $i) = word($s, $i, $d);
-        $tok->{raw} .= $w->{raw}; $tok->{lit} .= $w->{lit}; push @{$tok->{subs}}, @{$w->{subs}} }
-      push @t, $tok; next }
-    if ($s =~ /\G(&&|\|\||;;|\|&|;|\||&)/gc) { push @t, {op => $1}; $i = pos($s); next }
-    my $w; ($w, $i) = word($s, $i, $d); push @t, $w }
-  $BAD = 1 if $closer;
-  return (\@t, $i);
-}
-sub classify {  # gh pr merge|ready arguments -> (selector, repo, help, match-head-commit, [roles], -R without operand)
-  my ($w) = @_; my ($sk, $rp, $sel, $repo, $help, $mhc, @role) = (0, 0, "", "", 0, 0);
-  for my $i (0 .. $#$w) { my $x = $w->[$i]{lit}; my $r = "o";
-    if ($sk) { if ($rp) { $repo = $x; $r = "R" } else { $r = "v" } ($sk, $rp) = (0, 0); push @role, $r; next }
-    if ($x eq "-R" || $x eq "--repo" || $x =~ /^-[A-Za-z]*R$/) { ($sk, $rp, $r) = (1, 1, "r") }
-    elsif ($x =~ /^--repo=(.*)$/s) { ($repo, $r) = ($1, "R=") }
-    elsif ($x =~ /^-[A-Za-z]*R(.+)$/s) { ($repo, $r) = ($1, "R=") }
-    elsif ($x =~ /^--match-head-commit(=?)/) { $mhc = 1; $sk = 1 unless $1; $r = "f" }
-    elsif ($x =~ /^--(subject|body|body-file|author-email)$/ || $x =~ /^-[A-Za-z]*[tbFA]$/
-           || $x =~ /^\d*(<|<<<|>|>>|>\||&>|&>>|<>)$/) { ($sk, $r) = (1, "f") }
-    elsif (($x eq "--help" || $x eq "-h") && $w->[$i]{raw} eq $x) { ($help, $r) = (1, "h") }
-    elsif ($x =~ /^(\d*[<>]|&>|-)/) { $r = "f" }
-    elsif ($sel eq "") { ($sel, $r) = ($x, "s") }
-    push @role, $r }
-  return ($sel, $repo, $help, $mhc, \@role, $sk && $rp);
-}
-sub cmdidx { my ($w) = @_; my ($k, $wr) = (0, 0);
-  while ($k < @$w) { my $l = $w->[$k]{lit};
-    if ($l =~ /^[A-Za-z_][A-Za-z0-9_]*\+?=/ || $WRAP{$l}) { $wr = 1 if $WRAP{$l}; $k++; next }
-    if ($wr && ($l =~ /^-/ || $l =~ /^\d+(\.\d+)?[smhd]?$/)) { $k++; next }
-    last }
-  return $k }
-sub base { my $x = shift // ""; $x =~ s{.*/}{}; return $x }
-sub is_exec {  # this segment runs a string as shell or script code
-  my ($sg) = @_; my $w = $sg->{w}; my $k = cmdidx($w); return 0 if $k >= @$w;
-  my $c = base($w->[$k]{lit});
-  return 1 if $ALWAYS{$c};
-  my $fl = $SHELL{$c} ? qr/^-[A-Za-z]*[cs][A-Za-z]*$/ : $INTERP{$c} ? qr/^-[A-Za-z]*[ceEp][A-Za-z]*$|^-$/ : undef;
-  return 0 unless $fl;
-  my @a = @$w[$k + 1 .. $#$w];
-  return 1 if @{$sg->{hd}} || grep { $_->{lit} =~ /^\d*<<</ } @a;
-  return 1 if grep { $_->{lit} =~ $fl } @a;
-  return (grep { $_->{lit} !~ /^-/ && $_->{lit} !~ /^(\d*[<>]|&>)/ } @a) ? 0 : 1;
-}
-sub opnd {  # (words, value-taking options) -> index of the first operand; redirections and their targets skipped
-  my ($a, $V) = @_; my $i = 0;
-  while ($i < @$a) { my $l = $a->[$i]{lit};
-    if ($l =~ $REDIR) { $i += 2; next }
-    if ($l =~ /^(\d*[<>]|&>)/) { $i++; next }
-    if ($l eq "--") { $i++; last }
-    last if $l eq "-" || $l !~ /^[-+]./;
-    $i += $V->{$l} ? 2 : 1 }
-  while ($i < @$a) { my $l = $a->[$i]{lit}; last unless $l =~ /^(\d*[<>]|&>)/; $i += $l =~ $REDIR ? 2 : 1 }
-  return $i }
-sub stdin_code {  # a pipe stage that runs its stdin as code (fix round 3; R6 dissent: an executor found is added):
-  # a shell or interpreter with no script operand (`-o pipefail` is an option value, not a script), an
-  # interpreter whose inline code reads stdin and runs something, or xargs/parallel whose utility is a shell, an
-  # interpreter or gh (no utility: xargs runs echo, parallel runs each stdin line as a command).
-  my ($sg) = @_; my $w = $sg->{w}; my $k = cmdidx($w); return 0 if $k >= @$w;
-  my $c = base($w->[$k]{lit}); my @a = @$w[$k + 1 .. $#$w];
-  if ($c eq "xargs" || $c eq "parallel") {
-    my @u = @a[opnd(\@a, $c eq "xargs" ? \%XVAL : \%PVAL) .. $#a]; my $j = cmdidx(\@u);
-    return $c eq "parallel" ? 1 : 0 if $j >= @u;
-    my $uc = base($u[$j]{lit}); return ($SHELL{$uc} || $INTERP{$uc} || $uc eq "gh") ? 1 : 0 }
-  if ($SHELL{$c}) { my %v = ("--rcfile" => 1, "--init-file" => 1);
-    for my $x (@a) { $v{$x->{lit}} = 1 if $x->{lit} =~ /^[-+][A-Za-z]*[oO]$/ }
-    my $i = opnd(\@a, \%v);
-    return 1 if grep { $_->{lit} =~ /^-[A-Za-z]*s[A-Za-z]*$/ } @a[0 .. $i - 1];  # -c's string is an operand
-    return ($i < @a && $a[$i]{lit} ne "-") ? 0 : 1 }
-  return 0 unless $INTERP{$c};
-  my $i = opnd(\@a, \%IVAL);
-  if (grep { $_->{lit} =~ $ICODE{$c} } @a[0 .. $i - 1]) { return (grep { $_->{lit} =~ $STDIN && $_->{lit} =~ $RUN } @a) ? 1 : 0 }
-  return ($i < @a && $a[$i]{lit} ne "-") ? 0 : 1;
-}
-sub segs { my ($t) = @_; my @it; my $cur = {w => [], hd => []};
-  for my $k (@$t) {
-    if (exists $k->{op}) { $cur->{after} = $k->{op};
-      if (@{$cur->{w}} || @{$cur->{hd}}) { push @it, $cur }
-      elsif (@it && ($it[-1]{paren} // "") eq ")" && $k->{op} !~ /^[()]$/) { $it[-1]{after} = $k->{op} }  # `) | bash`
-      push @it, {paren => $k->{op}} if $k->{op} eq "(" || $k->{op} eq ")";
-      $cur = {w => [], hd => []}; next }
-    if ($k->{hd}) { push @{$cur->{hd}}, $k } else { push @{$cur->{w}}, $k } }
-  $cur->{after} = ""; push @it, $cur if @{$cur->{w}} || @{$cur->{hd}};
-  return @it }
-# pipes(@items) -> per item, 1 when a LATER stage of its pipeline runs stdin as code (fix round 3): a pipeline is
-# one unit, a `( )` subshell, `{ }` group or if/for/while/until/select/case block counting as one of its stages.
-my %OPEN = ("{" => "}", if => "fi", for => "done", while => "done", until => "done", select => "done", case => "esac");
-my %KEEP = map { $_ => 1 } qw(then do else elif ! time);
-sub pipes { my @it = @_; my @pex = (0) x @it; my @fr;
-  my $fin = sub { my $f = shift; my @g = @{$f->{st}}; my $j = 0;
-    for my $x (1 .. $#g) { $j = $x if grep { stdin_code($it[$_]) } @{$g[$x]} }
-    for my $x (0 .. $j - 1) { $pex[$_] = 1 for @{$g[$x]} }
-    $f->{st} = [[]] };
-  my $open = sub { push @fr, {close => shift, st => [[]]} };
-  my $close = sub { my $c = shift; return unless @fr && $fr[-1]{close} eq $c; $fin->($fr[-1]); pop @fr };
-  my $sep = sub { my $op = shift // ""; return unless @fr;
-    if ($op =~ /^\|&?$/) { push @{$fr[-1]{st}}, [] } elsif ($op ne "") { $fin->($fr[-1]) } };
-  $open->("");
-  for my $n (0 .. $#it) { my $x = $it[$n];
-    if (($x->{paren} // "") eq "(") { $open->(")"); next }
-    if (($x->{paren} // "") eq ")") { $close->(")"); $sep->($x->{after}); next }
-    for my $y (@{$x->{w}}) { last if $y->{q} || $y->{raw} ne $y->{lit}; my $l = $y->{lit};
-      if ($l =~ /^(\}|fi|done|esac)$/) { $close->($l); next }
-      if ($OPEN{$l}) { $open->($OPEN{$l}); next if $l eq "{"; last }
-      last unless $KEEP{$l} }
-    push @{$_->{st}[-1]}, $n for @fr;
-    $sep->($x->{after}) }
-  $fin->($_) for reverse @fr;
-  return @pex }
-sub relex {  # quoted text a string executor runs: analyze it as code; nothing recognisable is a BAD
-  my ($text, $d, $st) = @_; my $before = $SEEN;
-  my ($t) = lex($text, 0, 0, $d + 1); my $s2 = $$st; analyze($t, 1, $d + 1, 0, \$s2);
-  rec("BAD") if $SEEN == $before }
-sub analyze {  # (tokens, executor context inherited, depth, top level, \cd-state) -> records
-  my ($t, $ein, $d, $top, $st) = @_; my @it = segs($t); my @stack; my @pex = pipes(@it);
-  my ($last) = grep { !$_->{paren} } reverse @it;
-  for my $n (0 .. $#it) { my $it = $it[$n];
-    if ($it->{paren}) { if ($it->{paren} eq "(") { push @stack, $$st } elsif (@stack) { $$st = pop @stack } next }
-    # Executor context is judged per segment (R6: quoted text given to any other command is a mention): this
-    # segment is a listed executor, or a later stage of its pipeline runs stdin as code (`printf '...' | bash`).
-    my $ex = ($ein || is_exec($it) || $pex[$n]) ? 1 : 0;
-    my $w = $it->{w}; my $k = cmdidx($w); my $cw = $k < @$w ? base($w->[$k]{lit}) : "";
-    my $api = ($cw =~ /^(curl|wget|http|https|xh)$/ || grep { $_->{lit} eq "api" } @$w) ? 1 : 0;
-    for my $x (@$w) { for my $sub (@{$x->{subs}}) { my $s2 = $$st; analyze($sub, $ein, $d + 1, 0, \$s2) } }
-    for my $x (@$w) { relex($x->{lit}, $d, $st) if $x->{q} && $ex && strip($x->{lit}) =~ $CAND }
-    for my $h (@{$it->{hd}}) { next unless strip($h->{body}) =~ $CAND;
-      if ($ex) { relex($h->{body}, $d, $st) }
-      elsif (!$h->{qd}) { my (undef, undef, $subs) = dq($h->{body}, 0, $d, 1);
-        for my $sub (@$subs) { my $s2 = $$st; analyze($sub, $ein, $d + 1, 0, \$s2) } } }
-    for my $x (@$w) { next unless !$x->{q} || $ex || $api; my $l = $x->{lit};
-      while ($l =~ m{(?:repos/([^/\s]+/[^/\s]+)/)?pulls/([^/\s]+)/merge(?![[:alnum:]_-])}g) {
-        my ($rp, $sl) = ($1 // "", $2); rec("API", $sl, $rp, ($sl =~ /^\d+$/ ? 0 : 1), $$st) }
-      rec("GQL") if $l =~ $GQL }
-    for my $j (0 .. $#$w - 1) {
-      next unless $w->[$j]{lit} =~ /^pr$/i && $w->[$j + 1]{lit} =~ /^(merge|ready)$/i; my $verb = lc $1;
-      my ($sel, $repo, $help, $mhc, undef, $dangle) = classify([@$w[$j + 2 .. $#$w]]);
-      if ($repo eq "" && $j > $k + 1) { (undef, $repo) = classify([@$w[$k + 1 .. $j - 1]]) }
-      if ($help) { $SEEN++; last }
-      my $u = ($cw =~ /^(xargs|parallel)$/ || $sel =~ /[\$`{}\t\n]/ || $dangle
-               || ($sel eq "" && ($$st eq "?" || $repo ne ""))) ? 1 : 0;
-      my $lastf = ($top && $it == $last && ($it->{after} eq "" || $it->{after} eq "\n")) ? 1 : 0;
-      rec("INV", $verb, $sel, $repo, $u, $$st, $lastf, $mhc); last }
-    if ($cw eq "cd" || $cw eq "pushd") {
-      my ($tg) = grep { $_->{lit} !~ /^-[LPe@]+$/ } @$w[$k + 1 .. $#$w];
-      if (!$tg || $tg->{lit} !~ /\S/ || $tg->{lit} eq "-" || $tg->{lit} =~ /[\$`*?\[\t\n]|^~[^\/]/) { $$st = "?" }
-      else { my $p = $tg->{lit}; $p =~ s{^~(?=/|$)}{$ENV{HOME} // "~"}e;
-        if ($p =~ m{^/}) { $$st = $p } elsif ($$st eq "") { $$st = $p } elsif ($$st ne "?") { $$st = "$$st/$p" } } }
-    elsif ($cw eq "popd") { $$st = "?" }
-    elsif (($cw eq "git" || $cw eq "gh") && grep { $_->{lit} =~ /^(switch|checkout|worktree)$/ } @$w) { $$st = "?" }
-  }
-}
-if ($mode eq "gate") {
-  $s =~ s/\\\n//g;  # N1/N3: join backslash-newline once; a plain newline stays a command separator
-  exit 0 unless strip($s) =~ $CAND;
-  my ($t) = lex($s, 0, 0, 0); my $st = ""; analyze($t, 0, 0, 1, \$st);
-  rec("BAD") if $BAD;
-  for my $r (@REC) { print join("\x1f", map { my $v = $_ // ""; $v =~ s/[\x1f\n]/ /g; $v } @$r), "\n" }
-  exit 0;
-}
-my $b = $s; $b =~ s/\n\z//;
-for my $line ($s eq "" ? () : length($b) ? split(/\n/, $b, -1) : ("")) {
-  my ($t) = lex($line, 0, 0, 0); my @w = grep { exists $_->{raw} } @$t;
-  my ($sel, $repo, $help, undef, $role) = classify(\@w);
-  if ($mode eq "args") { print "$sel\t$repo\t$help\n" }
-  elsif ($mode eq "strip") { print join(" ", map { $w[$_]{raw} } grep { $role->[$_] !~ /^(r|R|R=)$/ } 0 .. $#w), "\n" }
-  elsif ($mode eq "repos") {
-    for my $i (0 .. $#w) { my $r = $role->[$i];
-      if ($r eq "r") { print(($i < $#w && $role->[$i + 1] eq "R") ? "R\t$w[$i + 1]{raw}\n" : "F\n") }
-      elsif ($r eq "R=") { my $x = $w[$i]{raw}; print "R\t", ($x =~ /^--repo=(.*)$/s ? $1 : substr($x, index($x, "R") + 1)), "\n" } } }
-}
-PERL
-  perl -e "$pl" "$1" 2>/dev/null
-}
+# The session-state CLI as an absolute path, for the hints in the refusal (the agent may be in any directory).
+_SH_SS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../plugins/soleur/scripts/lib" 2>/dev/null && pwd -P)/session-state.sh" \
+  || _SH_SS="plugins/soleur/scripts/lib/session-state.sh"
 
 _sh_deny() {  # <cause> <held-branches> <record> [nogo]
   local r c="${_SH_SUGGEST:-$_SH_CMDT}"
+  local clr=" A hold whose PR merged after the record, or closed after it with its branch deleted from the remote, is lifted by: bash $_SH_SS clear_hold <branch>."
   r="session hold: $1. Held branch(es): ${2:-none resolved}; record: ${3:-none}"
-  r+=" (inspect: bash plugins/soleur/scripts/lib/session-state.sh read_hold <branch>)."
-  if [[ "${#c}" -gt 4000 ]]; then
-    r+=" The command is too long to authorize; run the merge as its own command."
+  r+=" (inspect: bash $_SH_SS read_hold <branch>)."
+  if [[ -n "${4:-}" ]]; then
+    # rc 2: no go lifts an unreadable record, and once it is repaired or removed the command is judged afresh.
+    r+=" Show the owner this refusal. Then end your turn with exactly: Paused: session hold, waiting for the owner to repair or remove ${3:-the record}."
+  elif [[ "${#c}" -gt 4000 ]]; then
+    r+=" The command is too long to authorize; run the merge as its own command, and move a long body into \`--body-file <path>\`.$clr"
   else
-    if [[ -z "${4:-}" ]]; then
-      r+=" Show the owner this exact command and wait for their message that starts with \`go\` and holds nothing but the command (bare, in backticks, or in a fenced block):"
-    else
-      r+=" Show the owner this refusal; once the record is repaired or removed, the command still needs their go:"
-    fi
+    r+="$clr Show the owner this exact command and wait for their message that starts with \`go\` and holds nothing but the command (bare, in backticks, or in a fenced block):"
     r+=$'\n```\n'"$c"$'\n```\n'
-    r+="Then end your turn with exactly: Paused: session hold, waiting for your go on \`$c\`."
+    if [[ "$c" == *$'\n'* ]]; then
+      r+="Then end your turn with exactly: Paused: session hold, waiting for your go on the fenced command above."
+    else
+      r+="Then end your turn with exactly: Paused: session hold, waiting for your go on \`$c\`."
+    fi
   fi
-  r+=" A hold whose PR merged after the record, or closed after it with its branch deleted from the remote, is lifted by: bash plugins/soleur/scripts/lib/session-state.sh clear_hold <branch>."
   emit_incident "hr-menu-option-ack-not-prod-write-auth" deny "Destructive shared-prod writes" "$CMD"
   jq -n --arg r "$r" '{hookSpecificOutput: {hookEventName: "PreToolUse",
     permissionDecision: "deny", permissionDecisionReason: $r}}'
@@ -508,7 +263,8 @@ _sh_absdir() {
 }
 # _sh_bounded <seconds> <cmd...> — run <cmd>, killed after <seconds> (TERM, then KILL 2 s later), for a host with
 # neither timeout nor gtimeout. Its children are signalled first: a killed parent must not leave one holding the
-# caller's `$(...)` pipe open. A finished <cmd> stops the watchdog, whose trap also stops its own sleep.
+# caller's `$(...)` pipe open. A finished <cmd> stops the watchdog, whose trap also stops its own sleep. Called
+# at the end of a pipeline (the tokenizer), the background <cmd> keeps that pipe as its stdin.
 _sh_bounded() {
   local s="$1" p w rc=0; shift
   "$@" & p=$!
@@ -523,24 +279,46 @@ _sh_bounded() {
   kill "$w" >/dev/null 2>&1 || true
   return "$rc"
 }
+# _sh_left_s — what is left of the gate's budget as `<s>.<ms>` for timeout/_sh_bounded (at most 10 s per lookup when
+# capped); 1 when nothing is left.
+_sh_left_s() {
+  local left=$((_SH_DEADLINE_MS - ($(_sh_now_ms) - _SH_T0)))
+  [[ "$left" -gt 0 ]] || return 1
+  [[ -z "${1:-}" || "$left" -le "$1" ]] || left="$1"
+  printf '%s.%03d' $((left / 1000)) $((left % 1000))
+}
+_SH_UNDO_RE='^[[:space:]]*gh[[:space:]]+pr[[:space:]]+ready[[:space:]]+(--undo|--undo[[:space:]]+#?[0-9]+|#?[0-9]+[[:space:]]+--undo)[[:space:]]*$'
+_SH_PRJSON=""
+_SH_PRNUM=""
 _sh_gate() {
-  local view recs base="" cur="" rec="" why tp msg kind a b c d e f g x y json head left dur t0 dup
-  local -a heads=() held=() sels=() hdirs=() seen=() to=() tcmd=()
-  local unres=0 runs=0 merges=0 late=0 anyhold=0 noperl=0 oid="" one="" us=$'\x1f'
-  t0=$(_sh_now_ms)
+  local view recs base="" cur="" rec="" why tp msg kind a b c d e f g h x y z json head dur dup hb
+  local psel prepo pdir ocmt="" hnames="" hsrc="" phead=""
+  local -a heads=() held=() sels=() hdirs=() seen=() to=()
+  local unres=0 runs=0 merges=0 late=0 anyhold=0 noperl=0 tokfail=0 trc=0 tlcur=0 oid="" one="" us=$'\x1f'
+  _SH_T0=$(_sh_now_ms)
   # 1. Prefilter (every Bash/Monitor call pays only this): linear, and a fork only when a quote is present.
   if [[ "$CMD" =~ $_SH_QRE ]]; then view=$(printf '%s' "$CMD" | LC_ALL=C tr -d "$_SH_QCH"); else view="$CMD"; fi
   [[ "$view" =~ $_SH_PRE ]] || return 0
-  # 2. Runs. A tokenizer failure is an unparseable command: a run with an unknown head. Without perl there is no
-  # tokenizer: only a `pr merge|ready`, `pulls/<n>/merge` or `PullRequest` match on the normalised text is a run.
-  if ! command -v perl >/dev/null 2>&1; then
+  # The per-call bound: timeout, else gtimeout, else the bash watchdog _sh_bounded (stock macOS has neither).
+  if command -v timeout >/dev/null 2>&1; then to=(timeout -k 2); elif command -v gtimeout >/dev/null 2>&1; then to=(gtimeout -k 2)
+  else to=(_sh_bounded); fi
+  # 2. Runs, read by the tokenizer inside the gate's budget: running out of it is an unparseable command (BAD, a run
+  # with an unknown head); any other non-zero exit is its own cause, TOKFAIL. Without perl there is no tokenizer:
+  # only a `pr merge|ready`, `pulls/<n>/merge` or `PullRequest` match on the normalised text is a run.
+  if [[ "$_SH_PERL" != 1 ]]; then
     [[ "$view" =~ $_SH_NOPERL_RE ]] || return 0
     recs="NOPERL"
   else
-    recs=$(printf '%s' "$CMD" | _sh_tok gate) || recs="BAD"
+    dur=$(_sh_left_s) || dur="1.000"
+    recs=$(printf '%s' "$CMD" | "${to[@]}" "$dur" perl "$_SH_TOK_PL" gate 2>/dev/null) || trc=$?
+    if [[ "$trc" != 0 ]]; then
+      if _sh_left_s >/dev/null; then recs="TOKFAIL"; _sh_tok_warn gate "$trc"; else recs="BAD"; fi
+    fi
   fi
   [[ -n "$recs" ]] || return 0
+  # Two de-escalations pass: a disarm-only command, and `gh pr ready --undo [<N>]` as the whole command.
   merge_disarm_only "$CMD" && return 0
+  [[ ! "$CMD" =~ $_SH_UNDO_RE ]] || return 0
   declare -F read_hold >/dev/null 2>&1 && declare -F hold_path >/dev/null 2>&1 || return 0
   if [[ -n "$HOOK_CWD" && -d "$HOOK_CWD" ]] && git -C "$HOOK_CWD" rev-parse --git-dir >/dev/null 2>&1; then
     base="$HOOK_CWD"; cur=$(git -C "$HOOK_CWD" branch --show-current 2>/dev/null || true)
@@ -550,11 +328,11 @@ _sh_gate() {
     base=$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel 2>/dev/null || true)
   fi
   [[ -z "$base" ]] || hdirs+=("$base")
-  while IFS="$us" read -r kind a b c d e f g; do
+  while IFS="$us" read -r kind a b c d e f g h; do
     [[ -n "$kind" ]] || continue
     runs=$((runs + 1))
     case "$kind" in
-      INV) # verb sel repo unresolved dir last mhc
+      INV) # verb sel repo unresolved dir last mhc comment
            [[ "$a" != merge ]] || merges=$((merges + 1))
            x=$(_sh_absdir "$e") || x=""
            if [[ -n "$x" ]] && git -C "$x" rev-parse --git-dir >/dev/null 2>&1; then hdirs+=("$x"); else x=""; fi
@@ -562,7 +340,7 @@ _sh_gate() {
              unres=1
            elif [[ -z "$b" ]]; then
              # Target-less: the branch checked out where it runs (the session's cwd, or a literal `cd` target).
-             if [[ -z "$e" && -n "$cur" ]]; then :
+             if [[ -z "$e" && -n "$cur" ]]; then tlcur=1
              elif [[ -n "$x" ]] && head=$(git -C "$x" branch --show-current 2>/dev/null) && [[ -n "$head" ]]; then
                heads+=("$head"$'\t'"$x")
              else
@@ -572,29 +350,34 @@ _sh_gate() {
              [[ ! "$b" =~ /pull/([0-9]+) ]] || b="${BASH_REMATCH[1]}"
              sels+=("${b#\#}$us$c$us${x:-$base}")
            fi
-           [[ "$a" != merge || "$f" != 1 || "$g" == 1 ]] || one="${b#\#}$us${x:-$base}" ;;
+           [[ "$a" != merge || "$f" != 1 || "$g" == 1 ]] || { one="${b#\#}$us$c$us${x:-$base}"; ocmt="$h"; } ;;
       API) # sel repo unresolved dir
            x=$(_sh_absdir "$d") || x=""
            if [[ -n "$x" ]] && git -C "$x" rev-parse --git-dir >/dev/null 2>&1; then hdirs+=("$x"); else x=""; fi
            if [[ "$c" == 1 ]]; then unres=1; else sels+=("$a$us$b$us${x:-$base}"); fi ;;
       NOPERL) unres=1; noperl=1 ;;
+      TOKFAIL) unres=1; tokfail=1 ;;
       *)   unres=1 ;;
     esac
   done <<<"$recs"
-  # 3. No hold record in any repository this command can touch: nothing to gate, and no network call.
+  # 3. No hold record in any repository this command can touch: nothing to gate, and no network call. The
+  # records found are named in an unresolved refusal (each record's own `branch=` line).
   for x in ${hdirs[@]+"${hdirs[@]}"}; do
     y=$(cd "$x" && hold_path probe 2>/dev/null) || continue
-    if compgen -G "${y%/*}/*.hold" >/dev/null 2>&1; then anyhold=1; break; fi
+    for z in "${y%/*}"/*.hold; do
+      [[ -f "$z" ]] || continue
+      anyhold=1
+      hb=$(grep -m1 '^branch=' "$z" 2>/dev/null | cut -d= -f2- | LC_ALL=C tr -d '\000-\037\177') || hb=""
+      hb="${hb:-${z##*/}}"
+      [[ " $hnames " == *" $hb "* ]] || hnames+="${hnames:+, }$hb"
+    done
   done
   [[ "$anyhold" == 1 ]] || return 0
   _SH_CMDT="${CMD#"${CMD%%[![:space:]]*}"}"; _SH_CMDT="${_SH_CMDT%"${_SH_CMDT##*[![:space:]]}"}"
-  # The per-lookup bound: timeout, else gtimeout, else the bash watchdog _sh_bounded (stock macOS has neither).
-  if command -v timeout >/dev/null 2>&1; then to=(timeout -k 2); elif command -v gtimeout >/dev/null 2>&1; then to=(gtimeout -k 2)
-  else to=(_sh_bounded); fi
   # 4. Held heads. Local ones first (no network), then each distinct selector through gh, one at a time
   # inside the gate's budget; stop as soon as the verdict is known (P3').
   for x in ${heads[@]+"${heads[@]}"}; do
-    _sh_check "${x%%$'\t'*}" "${x#*$'\t'}" && break
+    if _sh_check "${x%%$'\t'*}" "${x#*$'\t'}"; then [[ -z "$cur" || "$x" != "$cur"$'\t'"$base" ]] || hsrc=cur; break; fi
   done
   if [[ "${#held[@]}" -eq 0 && "$unres" == 0 ]]; then
     for x in ${sels[@]+"${sels[@]}"}; do
@@ -603,35 +386,61 @@ _sh_gate() {
       seen+=("$x")
       IFS="$us" read -r a b d <<<"$x"
       [[ -n "$a" && "$a" != -* && -n "$d" ]] || { unres=1; break; }
-      left=$((_SH_DEADLINE_MS - ($(_sh_now_ms) - t0)))
-      [[ "$left" -gt 0 ]] || { late=1; break; }
-      [[ "$left" -le 10000 ]] || left=10000
-      dur="$((left / 1000)).$(printf '%03d' $((left % 1000)))"
-      tcmd=("${to[@]}" "$dur")
-      json=$(cd "$d" && "${tcmd[@]}" gh pr view "$a" ${b:+-R "$b"} \
+      dur=$(_sh_left_s 10000) || { late=1; break; }
+      json=$(cd "$d" && "${to[@]}" "$dur" gh pr view "$a" ${b:+-R "$b"} \
                --json headRefName,headRefOid,isCrossRepository,state 2>/dev/null) || json=""
       head=$(jq -r '.headRefName // "" | strings' <<<"$json" 2>/dev/null || true)
       if [[ -z "$head" ]]; then
-        if [[ $(($(_sh_now_ms) - t0)) -ge "$_SH_DEADLINE_MS" ]]; then late=1; else unres=1; fi
+        if _sh_left_s >/dev/null; then unres=1; else late=1; fi
         break
       fi
+      # The review gate below reads the same PR from the session cwd: it reuses this answer (one call, not two).
+      if [[ -z "$b" && "$d" == "$HOOK_CWD" && "$a" =~ ^[0-9]+$ ]]; then _SH_PRJSON="$json"; _SH_PRNUM="$a"; fi
       if _sh_check "$head" "$d"; then
-        [[ "$one" != "$a$us$d" ]] || oid=$(jq -r '.headRefOid // "" | strings' <<<"$json" 2>/dev/null || true)
+        [[ "$one" != "$x" ]] || { oid=$(jq -r '.headRefOid // "" | strings' <<<"$json" 2>/dev/null || true); phead="$head"; }
         break
       fi
     done
   fi
   [[ "${#held[@]}" -gt 0 || "$unres" == 1 || "$late" == 1 ]] || return 0
+  # N9 when the held head was found locally (no lookup yet): one bounded `gh pr view` of the single trailing merge's
+  # PR (its selector, or the branch a target-less merge runs on), for the pin and for the cause below.
+  if [[ "${#held[@]}" -gt 0 && -z "$oid" && "$runs" == 1 && "$merges" == 1 && -n "$one" ]]; then
+    IFS="$us" read -r psel prepo pdir <<<"$one"
+    [[ -n "$psel" ]] || psel=$(git -C "$pdir" branch --show-current 2>/dev/null || true)
+    if [[ -n "$psel" && "$psel" != -* ]] && dur=$(_sh_left_s 10000); then
+      json=$(cd "$pdir" && "${to[@]}" "$dur" gh pr view "$psel" ${prepo:+-R "$prepo"} \
+               --json headRefName,headRefOid,isCrossRepository,state 2>/dev/null) || json=""
+      oid=$(jq -r '.headRefOid // "" | strings' <<<"$json" 2>/dev/null || true)
+      phead=$(jq -r '.headRefName // "" | strings' <<<"$json" 2>/dev/null || true)
+      if [[ -n "$phead" && -z "$prepo" && "$pdir" == "$HOOK_CWD" && "$psel" =~ ^[0-9]+$ ]]; then
+        _SH_PRJSON="$json"; _SH_PRNUM="$psel"
+      fi
+    fi
+  fi
   why="this command merges or readies a held PR"
   if [[ "$noperl" == 1 ]]; then
     why="a hold exists in this repository and perl is not installed, so the gate cannot tell a run from a mention"
+  elif [[ "$tokfail" == 1 ]]; then
+    why="a hold exists in this repository and the gate's tokenizer failed (perl exited $trc), so it cannot tell a run from a mention; report it, the hook's lib/sh-tok.pl needs fixing"
   elif [[ "${#held[@]}" -eq 0 && "$late" == 1 ]]; then
     why="a hold exists in this repository and the gate's $((_SH_DEADLINE_MS / 1000)) s budget ran out before every PR head resolved"
   elif [[ "${#held[@]}" -eq 0 ]]; then
-    why="a hold exists in this repository and this command's PR head cannot be resolved"
+    why="a hold exists in this repository and this command's PR head cannot be resolved (holds found: ${hnames:-none}). Re-run with a literal PR number (\`gh pr merge <N> …\`), or a target-less merge from the PR's own checkout; an unheld PR then passes with no go"
+  elif [[ "$hsrc" == cur && "$tlcur" == 0 && "$phead" != "$cur" ]]; then
+    # Held through the session's own branch, while the command names another (or an unresolved) PR.
+    why="this session's branch $cur is held; any merge or ready run from it needs the go"
   fi
-  # N9: for one merge that ends the command, show it pinned to the head the owner is approving.
-  if [[ "$runs" == 1 && "$merges" == 1 && "$oid" =~ ^[0-9a-f]{40}$ ]]; then _SH_SUGGEST="$_SH_CMDT --match-head-commit $oid"; fi
+  # N9: for one merge that ends the command, show it pinned to the head the owner is approving; the pin goes
+  # before a trailing `# comment`, never into it.
+  if [[ "$runs" == 1 && "$merges" == 1 && "$oid" =~ ^[0-9a-f]{40}$ ]]; then
+    if [[ -z "$ocmt" ]]; then
+      _SH_SUGGEST="$_SH_CMDT --match-head-commit $oid"
+    elif [[ "$_SH_CMDT" == *"$ocmt" ]]; then
+      x="${_SH_CMDT%"$ocmt"}"; x="${x%"${x##*[![:space:]]}"}"
+      _SH_SUGGEST="$x --match-head-commit $oid $ocmt"
+    fi
+  fi
   tp=$(jq -r '.transcript_path // "" | strings' <<<"$__HI_RAW" 2>/dev/null || true)
   [[ -n "$tp" && -f "$tp" && -r "$tp" ]] || _sh_deny "$why, and no readable transcript_path to find the owner's go" "${held[*]}" "$rec"
   # The latest owner message. 4 MiB of tail holds many turns; the latest owner record is near the end.
@@ -650,12 +459,13 @@ _sh_gate() {
         else empty end
       | tojson' 2>/dev/null | tail -n 1 | jq -r '. // ""' 2>/dev/null) \
     || _sh_deny "$why, and the transcript could not be parsed" "${held[*]}" "$rec"
-  # N8/W3: `go` (optionally `,` `.` `!` `:`), then ONLY the command: bare, one backtick span, or one fenced block.
+  # N8/W3: `go` (optionally `,` `.` `!` `:`, which a backtick may follow directly: go:`cmd`), then ONLY the
+  # command: bare, one backtick span, or one fenced block.
   # shellcheck disable=SC2016  # jq program
   if jq -n -e --arg m "$msg" --arg c "$_SH_CMDT" '
        def trim: gsub("^\\s+|\\s+$"; "");
        ($m | sub("^\\s*[Gg][Oo][,.!:]?"; "") | trim) as $r
-       | ($m | test("^\\s*go[,.!:]?(\\s|$)"; "i"))
+       | ($m | test("^\\s*go([,.!:]?(\\s|$)|[,.!:]`)"; "i"))
          and (($r == $c)
            or ([$r | capture("^`(?<x>[^`\\n]+)`[.!]?$")] | map(.x | trim) | any(. == $c))
            or ([$r | capture("^```[^\\n]*\\n(?<x>[\\s\\S]*?)\\n?```[.!]?$")] | map(.x)
@@ -701,10 +511,25 @@ _scan_args=$(_merge_args "$SCAN")
 # trailing shell comment is cut first (`gh pr merge 5 # -h` is a real merge), and the token after a
 # value-taking flag (or a bundle ending in one, `-st`) or a bare redirection operator is its value, never a
 # help flag: `--squash --subject --help` and `-st --help` merge with subject "--help"; `> --help` is a file.
-# A tokenizer failure is "not help", so the hook keeps running.
-if [[ -n "$_scan_args" ]] && _help_rows=$(_sh_tok args <<<"$_scan_args") && [[ -n "$_help_rows" ]] \
-   && [[ "$(cut -f3 <<<"$_help_rows" | sort -u)" == "1" ]]; then
-  exit 0
+# A tokenizer failure is "not help" (reported, never silent), so the hook keeps running. Without perl the
+# pre-tokenizer awk read applies (the same rules on whitespace words), so a help call still exits here (#9454).
+if [[ -n "$_scan_args" && "$_SH_PERL" != 1 ]]; then
+  if awk '{ sub(/[[:space:]]#.*$/, ""); n = split($0, t, /[[:space:]]+/); h = 0; sk = 0
+            for (i = 1; i <= n; i++) { x = t[i]; if (x == "") continue
+              if (sk) { sk = 0; continue }
+              if (x ~ /^(--subject|--body|--body-file|--match-head-commit|--author-email|--repo)$/) { sk = 1; continue }
+              if (x ~ /^-[A-Za-z]*[tbFAR]$/) { sk = 1; continue }
+              if (x ~ /^[0-9]*(<|<<<|>|>>|>[|]|&>|&>>|<>)$/) { sk = 1; continue }
+              if (x == "--help" || x == "-h") h = 1 }
+            if (!h) bad = 1 } END { exit bad }' <<<"$_scan_args"; then
+    exit 0
+  fi
+elif [[ -n "$_scan_args" ]]; then
+  _hrc=0; _help_rows=$(_sh_tok args <<<"$_scan_args") || _hrc=$?
+  [[ "$_hrc" == 0 ]] || _sh_tok_warn args "$_hrc"
+  if [[ "$_hrc" == 0 && -n "$_help_rows" && "$(cut -f3 <<<"$_help_rows" | sort -u)" == "1" ]]; then
+    exit 0
+  fi
 fi
 # Disarm pass-through (#13441): `gh pr merge <N> --disable-auto` merges nothing, and review-evidence-comment.md
 # requires it BEFORE a CI-fix push, so a dirty tree or a missing review must not refuse it. Judged on the RAW
@@ -839,14 +664,30 @@ _repo_url_parts() {
 }
 
 # _repo_flag_operands — one "R<tab><operand>" line per -R/--repo sighting in a
-# `_merge_args` residue, "F" for a flag form that names no operand. It is the
-# shared tokenizer's `repos` view (`_sh_tok`, Q1): the same word split and flag
-# grammar as the session-hold gate and `_strip_repo_flags`, so the three cannot
-# drift. The sighting regex (the `_REPO_PTR` grep below) is the one other place
-# that names the -R grammar; drift there fails closed (an unproven form is
-# denied). A tokenizer failure prints nothing, which proves nothing → refused.
+# `_merge_args` residue, "F" for a flag form that names no operand. With perl it is
+# the shared tokenizer's `repos` view (`_sh_tok`, Q1): the same word split and flag
+# grammar as the session-hold gate and `_strip_repo_flags`, so they agree with perl;
+# without perl the pre-tokenizer awk read below applies. Other copies of the -R
+# grammar: the sighting regex (the `_REPO_PTR` grep below), lib/incidents.sh
+# merge_disarm_only, and the awk reads here; drift there fails closed (an unproven
+# form is denied). A tokenizer failure prints nothing, which proves nothing → refused.
 _repo_flag_operands() {
-  _sh_tok repos
+  local rc=0
+  if [[ "$_SH_PERL" == 1 ]]; then _sh_tok repos || { rc=$?; _sh_tok_warn repos "$rc"; return "$rc"; }; return 0; fi
+  awk '{
+    for (i = 1; i <= NF; i++) {
+      t = $i
+      if (t == "-R" || t == "--repo") {
+        if (i < NF) { print "R\t" $(i+1); i++ } else { print "F" }
+      } else if (t ~ /^--repo=/) {
+        print "R\t" substr(t, 8)   # empty operand parses to nothing → refuse
+      } else if (t ~ /^-[A-Za-z]*R$/) {            # bundled short form: -dR, -sR
+        if (i < NF) { print "R\t" $(i+1); i++ } else { print "F" }
+      } else if (t ~ /^-[A-Za-z]*R./) {            # attached operand: -Ro/r
+        print "R\t" substr(t, index(t, "R") + 1)
+      }
+    }
+  }'
 }
 
 # _repo_env_operands <text> — "R<tab><v>" per GH_REPO=, "H<tab><v>" per
@@ -913,16 +754,27 @@ _repo_pointers_same_repo() {
 # _strip_repo_flags — drop every -R/--repo token(+operand) from a `_merge_args`
 # residue. Runs ONLY after _repo_pointers_same_repo proved every operand
 # same-repo; a residue it cannot clean must never reach the checks below. The
-# shared tokenizer's `strip` view (`_sh_tok`, Q1); on a tokenizer failure the
-# caller replaces the residue with `-R`, which fails the bare-number check
-# (closed).
+# shared tokenizer's `strip` view (`_sh_tok`, Q1) with perl, else the pre-tokenizer
+# awk read; on a tokenizer failure the caller replaces the residue with `-R`, which
+# fails the bare-number check (closed).
 _strip_repo_flags() {
-  _sh_tok strip
+  local rc=0
+  if [[ "$_SH_PERL" == 1 ]]; then _sh_tok strip || { rc=$?; _sh_tok_warn strip "$rc"; return "$rc"; }; return 0; fi
+  awk '{
+    out = ""
+    for (i = 1; i <= NF; i++) {
+      t = $i
+      if (t == "-R" || t == "--repo" || t ~ /^-[A-Za-z]*R$/) { i++; continue }
+      if (t ~ /^--repo=/ || t ~ /^-[A-Za-z]*R./) continue
+      out = out (out == "" ? "" : " ") t
+    }
+    print out
+  }'
 }
 
 _REPO_PTR=0
 _REPO_SAME=0
-# Sighting regex — the one -R grammar copy outside the shared tokenizer (see _repo_flag_operands).
+# Sighting regex — a -R grammar copy outside the shared tokenizer (see _repo_flag_operands).
 if grep -qE '(^|[[:space:]])(--repo([[:space:]=]|$)|-[A-Za-z]*R)' <<<"$_scan_args
 $_cmd_args" \
    || grep -qE '(^|[^A-Za-z0-9_])GH_(REPO|HOST)=' <<<"$SCAN
@@ -940,7 +792,7 @@ fi
 # trailing `# ...` is a shell comment, so `gh pr merge #4242` names no selector (gh merges the cwd's branch: state
 # L). "-" marks none; a tokenizer failure leaves no line, which no check below accepts (state L). Without perl
 # there is no tokenizer: each residue's first word is the selector, as before the shared tokenizer (fix round 3).
-if command -v perl >/dev/null 2>&1; then
+if [[ "$_SH_PERL" == 1 ]]; then
   _tok_scan=$(_sh_tok args <<<"$_scan_args" | cut -f1 | sed 's/^$/-/' || true)
   _tok_cmd=$(_sh_tok args <<<"$_cmd_args" | cut -f1 | sed 's/^$/-/' || true)
 else
@@ -980,8 +832,13 @@ if [[ -z "$MERGE_TARGET_WHY" ]]; then
   elif command -v gtimeout >/dev/null 2>&1; then _to=(gtimeout -k 2 10); fi
   # From inside $WORK_DIR with no --repo: gh resolves the repository from the
   # checkout's own remotes (the pre-merge-auto-close-scan.sh precedent, #6775).
-  _pr_json=$(cd "$WORK_DIR" && ${_to[@]+"${_to[@]}"} gh pr view "$PR_HEAD_NUMBER" \
-               --json headRefName,headRefOid,isCrossRepository,state 2>/dev/null) || _pr_json=""
+  # The session-hold gate already read this PR from this cwd (same fields): reuse that answer, no second call.
+  if [[ -n "$_SH_PRJSON" && "$_SH_PRNUM" == "$PR_HEAD_NUMBER" ]]; then
+    _pr_json="$_SH_PRJSON"
+  else
+    _pr_json=$(cd "$WORK_DIR" && ${_to[@]+"${_to[@]}"} gh pr view "$PR_HEAD_NUMBER" \
+                 --json headRefName,headRefOid,isCrossRepository,state 2>/dev/null) || _pr_json=""
+  fi
   # One parse; "-" sentinels because tab is IFS whitespace and an empty field
   # would shift every later one left.
   IFS=$'\t' read -r _oid _ref _xrepo _state < <(jq -r \
@@ -1246,7 +1103,7 @@ fi
 # would push a new head, restart the required checks and fail a go'd `--match-head-commit <sha>`.
 if [[ "$_SH_PASSED" == "1" ]]; then
   jq -n '{hookSpecificOutput: {hookEventName: "PreToolUse",
-    additionalContext: "Pre-merge hook: this held merge carries the owner'"'"'s go; skipped the origin/main sync so the head they approved stays the head that merges. If GitHub rejects it as not up to date, show the owner a new command rather than syncing."}}'
+    additionalContext: "Pre-merge hook: this held merge carries the owner'"'"'s go; skipped the origin/main sync so the head they approved stays the head that merges. If GitHub rejects it as not up to date (a base with no merge queue), sync the branch, push, then show the owner the new command with the new --match-head-commit."}}'
   exit 0
 fi
 
