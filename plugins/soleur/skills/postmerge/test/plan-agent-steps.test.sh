@@ -106,6 +106,7 @@ step_line() { printf '%s\n' "$OUT" | awk -v k="step=$1" '$1 == k'; }
 run_lines() { printf '%s\n' "$OUT" | grep -c '^step=[0-9][0-9]* run ' || true; }
 
 R="$WORK/repo"
+assert_fixture_dir "$R"
 new_repo "$R"
 
 # ── PS1: this plan's own post-merge block shape, from a detached linked worktree of a --no-ff merge ──
@@ -131,6 +132,7 @@ commit_all "$R" "feat: ps1 plan"
 git -C "$R" checkout -q main && git -C "$R" merge -q --no-ff -m "Merge feat-ps1" feat-ps1 || { echo "FATAL: ps1 merge" >&2; exit 2; }
 PS1_SHA="$(head_sha "$R")" || exit 2
 WT="$WORK/wt-ps1"
+assert_fixture_dir "$WT"
 git -C "$R" worktree add -q --detach "$WT" "$PS1_SHA" || { echo "FATAL: worktree add" >&2; exit 2; }
 run_sut "$WT" --merge-sha "$PS1_SHA" --pr "$PR" --list
 Q="$R/.soleur/retrospective-proposals"
@@ -201,7 +203,7 @@ commit_all "$R" "docs: edit only"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
 assert_eq "0|no plan found" "$RC|$OUT" "PS5: a merge that only EDITS a plan has no added plan"
-git -C "$R" mv "$PLANS/2026-12-05-ps5-new-plan.md" "$PLANS/archive/20261205-000000-ps5-new-plan.md" || exit 2
+git -C "$R" mv "$R/$PLANS/2026-12-05-ps5-new-plan.md" "$R/$PLANS/archive/20261205-000000-ps5-new-plan.md" || exit 2
 commit_all "$R" "chore: archive"
 SHA="$(head_sha "$R")" || exit 2
 run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
@@ -363,6 +365,7 @@ run_sut "$R" --merge-sha "$SHA" --pr "$PR" --list
 assert_eq "nonzero|" "$([ "$RC" -ne 0 ] && echo nonzero || echo zero)|$OUT" "PS13: a continuation that runs into the closing fence exits non-zero with empty stdout"
 # A git that fails mid-classification (ls-tree) after a runnable step was already classified.
 SHIM="$WORK/shim"
+assert_fixture_dir "$SHIM"
 mkdir -p "$SHIM" || exit 2
 REAL_GIT="$(command -v git)" || exit 2
 export REAL_GIT
