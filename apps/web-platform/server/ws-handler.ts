@@ -108,7 +108,7 @@ import {
   dispatchSoleurGo,
   getCcStartSessionRateLimiter,
   handleInteractivePromptResponseCase,
-  hasActiveCcQuery,
+  hasWarmCcQuery,
   resolveCcBashGate,
   drainAutonomousDisclosureGates,
   markConversationAcked,
@@ -1368,7 +1368,7 @@ export async function dispatchSoleurGoForConversation(
   let documentArgs: Awaited<
     ReturnType<typeof resolveConciergeDocumentContext>
   > = {};
-  const warmCcQuery = hasActiveCcQuery(conversationId);
+  const warmCcQuery = hasWarmCcQuery(conversationId);
   // crm-lead is a mode flag. A client path (or the stamped sentinel) is not
   // a KB document — do not resolve it.
   const crmLeadTurn = context?.type === "crm-lead" || isCrmLeadModePath(context?.path);

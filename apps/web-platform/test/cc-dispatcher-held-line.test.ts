@@ -108,10 +108,10 @@ const {
   // installation-id the clone receives is inspectable — the load-bearing
   // assertion for the clone-consumes-self-healed-install fix.
   mockEnsureWorkspaceRepoCloned: vi.fn(async () => undefined),
-  // #9538 — named so a test can override the default `[]`: since the cc
-  // caller now passes `dropResumeOnEmptyHistory: true`, `[]` drops the
-  // resume id, so a test that wants resume to survive supplies a live
-  // user-terminated history instead.
+  // #13389 / #9544 — named so a test can override the default `[]`: since the cc
+  // caller passes `emptyHistoryMode: "caller-rebuild"`, `[]` drops the
+  // resume id and delegates to DB rebuild, so a test that wants resume to
+  // survive supplies a live user-terminated history instead.
   mockGetSessionMessages: vi.fn().mockResolvedValue([]),
 }));
 
@@ -119,8 +119,8 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   query: mockQuery,
   // Drift-guard for #3250: `realSdkQueryFactory` calls `getSessionMessages`
   // when `args.resumeSessionId` is set. `[]` exercises the guard's
-  // empty-history branch — which, since #9538 added the cc caller's
-  // `dropResumeOnEmptyHistory: true`, now DROPS the resume id; tests that
+  // empty-history branch — which, with `emptyHistoryMode: "caller-rebuild"`,
+  // drops the resume id and delegates rebuild to the factory; tests that
   // need resume to survive override with a user-terminated history.
   getSessionMessages: mockGetSessionMessages,
   // Return inspectable shapes so the soleur_platform always-build assertion
