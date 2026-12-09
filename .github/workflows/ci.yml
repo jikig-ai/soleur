@@ -991,12 +991,10 @@ jobs:
       - id: lockfile-sync-npm-pin
         if: ${{ !cancelled() }}
         name: Override bundled npm with npm@11
-        # `actions/setup-node@v4.4.0` ships npm 10.9.x with node-version 22 and
-        # has no `npm-version` input — `npm install -g npm@<exact>` is the only
-        # available pin mechanism. Operators on Node 23+ or post-`bun add`
-        # flows produce npm 11 lockfiles; pinning here keeps CI and the
-        # committed lockfile on the same major so the regenerate-and-diff
-        # check below is meaningful. The bundled npm 10.x is discarded
+        # `actions/setup-node@v4.4.0` has no `npm-version` input, so even with
+        # node-version 24 bundling npm 11.x, `npm install -g npm@<exact>` is the
+        # only pin mechanism that keeps CI and the committed lockfile on the
+        # exact same npm 11 patch so the regenerate-and-diff check is meaningful.
         # (the global install replaces it for the rest of this job only).
         run: npm install -g npm@11.21.1
       - id: lockfile-sync-regen-webplat
