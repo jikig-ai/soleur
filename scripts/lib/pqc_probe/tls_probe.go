@@ -4,6 +4,14 @@
 // Builds with CGO_ENABLED=0 GOWORK=off GOTOOLCHAIN=local GO111MODULE=off
 // without go.mod. Requires Go >= 1.25 for tls.ConnectionState.CurveID
 // (fails closed at compile time on older Go).
+//
+// Under GO111MODULE=off, Go's toolchain defaults GODEBUG to Go 1.20 compat
+// mode (tlsmlkem=0), which silently strips X25519MLKEM768 even from explicit
+// tls.Config.CurvePreferences in Go 1.25. Pin tlsmlkem=1 in DefaultGODEBUG so
+// both the compiled binary and `go test` always negotiate X25519MLKEM768.
+
+//go:debug tlsmlkem=1
+
 package main
 
 import (

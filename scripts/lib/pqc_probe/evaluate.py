@@ -19,6 +19,7 @@ import argparse
 import concurrent.futures
 import ipaddress
 import json
+import os
 import re
 import socket
 import struct
@@ -298,6 +299,9 @@ def probe_tls_go(host: str, port: int, timeout: int, go_bin: str) -> dict[str, A
     if err:
         return {"status": "error", "backend": "go", "cause": err, "error": err}
     cmd = [go_bin, "-host", host, "-port", str(port), "-timeout", str(timeout)]
+    env = os.environ.copy()
+    cur_godebug = env.get("GODEBUG", "").strip()
+    env["GODEBUG"] = f"{cur_godebug},tlsmlkem=1" if cur_godebug else "tlsmlkem=1"
     try:
         proc = subprocess.run(
             cmd,
@@ -306,6 +310,7 @@ def probe_tls_go(host: str, port: int, timeout: int, go_bin: str) -> dict[str, A
             text=True,
             encoding="utf-8",
             errors="replace",
+            env=env,
             timeout=timeout + 2,
             check=False,
         )

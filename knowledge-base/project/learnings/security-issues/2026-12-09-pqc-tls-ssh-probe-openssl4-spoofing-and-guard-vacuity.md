@@ -76,3 +76,6 @@ Multi-agent review (12 seats + Coverage Consult + CLO batched ruling + 2 fix rou
 10. **Fix-round `probe_ssh_kex` buffered banner loop exited before scanning the final chunk hitting byte 4,096.**
     - Recovery: Changed loop condition to `while lines_seen < 32:` and broke on `total_read >= 4096` only when `nl_idx == -1`; added 4,096-byte loopback regression test in `P28`.
     - **Prevention:** In bounded buffered socket scanners, drain buffered delimiters before checking the total-bytes exit condition.
+11. **CI `test-scripts (2/12)` `P23` caught Go 1.25 `GO111MODULE=off` silently defaulting `GODEBUG=tlsmlkem=0` (`remote error: tls: handshake failure` on `X25519MLKEM768`).**
+    - Recovery: Added `//go:debug tlsmlkem=1` before `package main` in `scripts/lib/pqc_probe/tls_probe.go`, appended `tlsmlkem=1` to `GODEBUG` in `probe_tls_go()`, and added static guard `P23a`.
+    - **Prevention:** Any zero-dependency Go binary compiled with `GO111MODULE=off` that relies on Go 1.24+ `GODEBUG` defaults (like `tlsmlkem=1`) must declare `//go:debug <key>=<val>` before `package main`, because GOPATH mode defaults `DefaultGODEBUG` to Go 1.20 compat mode and Go 1.25 `crypto/tls` strips `X25519MLKEM768` even from explicit `CurvePreferences` when `tlsmlkem=0`.

@@ -555,8 +555,16 @@ def mk_bin(name: str, body: str) -> str:
     p.chmod(p.stat().st_mode | stat.S_IEXEC)
     return str(p)
 
-b_ok = mk_bin("go-ok.sh", 'echo \'{"status":"ok","tls_version":"TLSv1.3","observed_group":"X25519MLKEM768","raw_group":"X25519MLKEM768"}\'')
-r1 = mod.probe_tls_go("api.example.test", 443, 5, b_ok)
+b_ok = mk_bin("go-ok.sh", '[[ "${GODEBUG:-}" == *"tlsmlkem=1" ]] || { echo "missing tlsmlkem=1 in GODEBUG=${GODEBUG:-}" >&2; exit 3; }\necho \'{"status":"ok","tls_version":"TLSv1.3","observed_group":"X25519MLKEM768","raw_group":"X25519MLKEM768"}\'')
+orig_godebug = os.environ.get("GODEBUG")
+try:
+    os.environ["GODEBUG"] = "tlsmlkem=0"
+    r1 = mod.probe_tls_go("api.example.test", 443, 5, b_ok)
+finally:
+    if orig_godebug is None:
+        os.environ.pop("GODEBUG", None)
+    else:
+        os.environ["GODEBUG"] = orig_godebug
 assert r1["status"] == "ok" and r1["observed_group"] == "X25519MLKEM768", r1
 
 b_unk = mk_bin("go-unk.sh", 'echo \'{"status":"ok","tls_version":"TLSv1.3","observed_group":"BogusGroup","raw_group":"0x9999"}\'')
@@ -906,6 +914,24 @@ else
     done < <(printf '%s\n' "${_go_cands[@]}" | sort -V)
   fi
 fi
+# P23a: tls_probe.go must pin //go:debug tlsmlkem=1 before `package main`
+# so GO111MODULE=off builds do not inherit Go 1.20 compat tlsmlkem=0.
+CASES=$((CASES + 1))
+godebug_err=""
+if godebug_err="$(python3 - "$REPO_ROOT/scripts/lib/pqc_probe/tls_probe.go" <<'PY' 2>&1
+import pathlib, sys
+lines = pathlib.Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+pkg_idx = next((i for i, l in enumerate(lines) if l.strip() == "package main"), -1)
+assert pkg_idx > 0, "package main not found"
+pre_pkg = [l.strip() for l in lines[:pkg_idx]]
+assert "//go:debug tlsmlkem=1" in pre_pkg, f"//go:debug tlsmlkem=1 missing before package main: {pre_pkg}"
+PY
+)"; then
+  pass "P23a tls_probe.go pins //go:debug tlsmlkem=1 before package main (GO111MODULE=off safety)"
+else
+  fail "P23a tls_probe.go //go:debug tlsmlkem=1 directive" "$godebug_err"
+fi
+
 if [[ -n "$GO_TEST_BIN" ]]; then
   CASES=$((CASES + 1))
   go_rc=0; go_out=""
@@ -923,7 +949,7 @@ else
 fi
 
 printf '\nPASS=%d FAIL=%d CASES=%d\n' "$PASS" "$FAIL" "$CASES"
-MIN_CASES=45
+MIN_CASES=46
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] assertion floor: only %d assertions ran (expected >= %d)\n' "$CASES" "$MIN_CASES" >&2
   exit 1
