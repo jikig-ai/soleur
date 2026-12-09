@@ -151,3 +151,39 @@ guard-vacuity-floor.test.sh resolved as unions).
 Mutant (lead's, not a substitute for seats): the three sweep fixes dropped together redden 19 rows, including
 C2-negdep and C2-backtick (dropping `own` alone makes the show's own redirect a write, so most must-PASS rows red too);
 the fixes were not mutated one at a time. test-jump-holder-gate 170/0.
+
+## Fix round 3, escalated panel 2026-12-09 (4 of 14 seats by the owner's choice: security, test-design, code-quality, pattern; range 1ec57879c9..6fcd2c6901)
+
+`Reviewed-Fix-Round: escalated`, coverage 4/14 (the owner chose the reduced panel; the other ten seats did not run).
+Scan gate: `ok engine=mixed files=29 rules=219 findings=509 scanned=28 unscannable=0`. The pattern seat stopped three
+times without a report and was re-spawned with a narrower brief (its report is the re-spawn's). CI at 6fcd2c6901: 63 pass,
+5 fail (the four known holds plus `deploy-script-tests (1/4)`, apt-mirror starvation in git-data-runcmd-rehearsal, #12549).
+
+| # | Sev | Finding [seat] | Disposition (fix round 4, owner's ruling: fix all, including run-time plan binding) |
+|---|-----|----------------|---------------------|
+| E1 | P2 | the V1 `own` mark is not tied to its show: a second show onto the same JSON passes (regression of 6fcd2c6901) [security, test-design] | closed by run-time binding: the gate runs show itself on the saved plan and records its sha256; `ci_key_rotation_bound` re-checks it on the line before the apply |
+| E2 | P2 | `&>` on the show line: a later cp is marked own [pattern] | closed by run-time binding |
+| E3 | P3 | plan writes by curl, tar, gh run download, or behind prefixes are unseen [security, pattern] | closed by run-time binding |
+| E4 | P2 | inverted dependency (`== false`, `!= true`, `format()`) exempts a skippable gate [pattern, test-design] | ruling 1: exempt only an exact top-level `&&` term |
+| E5 | P2 | `!success()`, `cancelled() == false`, `success() \|\| !success()` run past a refusing gate [security] | ruling 2: any status function other than a leading `success() &&` |
+| E6 | P2 | command-word spellings: `{ bash <<`, `time cp`, `echo … \| bash`, `"bash" -c`, `\bash -c`, `$SHELL -c` [pattern, test-design] | ruling 3: quoted or heredoc apply text is code unless a pure message |
+| E7 | P2 | `cd` leaking from `$( )`/`( )`, pushd/popd, absolute or glob -chdir hide an apply [security] | ruling 4: uncertain directory makes an apply a site |
+| E8 | P3 | a non-bash `shell:` step is read as bash [security] | ruling 5: violation |
+| E9 | P3 | the gate grades only tls_private_key.ci_ssh, not doppler_secret.deploy_ssh_private_key or terraform_data.root_authorized_keys [security] | key set widened |
+| E10 | P3 | RB1 accepts `gate \|\| true && \` [test-design] | lines pinned exactly |
+| E11 | P3 | no must-PASS for `!=`; stderrnull reverse order; empty-substring rows; V-cause-reader sanitizer and cut unguarded [test-design] | rows added or retired with the JSON modelling |
+| E12 | P3 | stale 53/59/65 figures (luks-cutover:463, job-rationale :697/:706/:1347, cloudflare-pages-cutover:268) [code-quality, pattern] | updated or marked superseded |
+| E13 | P3 | the 75-min watch bound treats queue and run as separate ceilings [code-quality] | postmerge: watch while queued, then ~70 min from the run's start |
+| E14 | P3 | bridge "about 330 s" underived; bounded terms sum to ~343 s, download unbounded [code-quality] | derivation appended; download `--max-time 45` |
+| E15 | P3 | red-run.md: "a dispatch holds the mutex up to 65 min" is only true of manual-rerun [code-quality] | reworded |
+| E16 | P3 | kr/kk sentence and the watch bound duplicated in 4 and 6 places [code-quality] | single-sourced with pointers |
+| E17 | P3 | unused `ln` field [pattern] | removed |
+
+Fix round 4 (lead's record of what landed): implemented by two agents in parallel (code; docs), committed together.
+Gate: `ci_key_rotation_gate <saved-plan>` runs `terraform show -json` itself with a sha256 check before and after, grades
+the widened key set, and records the sha256; `ci_key_rotation_bound <plan> || exit 1` is the code line before each of
+the 24 applies and the rotation recipe. Sweep: JSON/write modelling removed; rulings 1-5 in its header. Real tree:
+`FILES=114 SITES=24 DR1_SITES=1 MARKED=1 VIOLATIONS=0` (c2 and dr1). test-jump-holder-gate 242/0; 49 single mutants all
+caught (11 survived the first pass; 9 rows added). Local battery otherwise left to CI by the owner's choice. Open: the
+recipe's gate runs plain `terraform -chdir=… show` outside doppler-read.sh, which needs the caller's backend environment
+(not verifiable offline; a failure refuses as unreadable-plan).

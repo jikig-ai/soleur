@@ -231,13 +231,11 @@ jobs:
             grep -E 'will be destroyed|must be replaced|will be updated in-place|Plan:' tfplan.txt | head -30 >&2
             exit 1
           fi
-          # C2 (#12867 J-a, R4): a plan that deletes, creates or forgets tls_private_key.ci_ssh, or deletes or forgets part
-          # of the bastion, applies only while the jump holder is clear (committed a web host, every live ssh. rule its
-          # address); any other plan passes without a live read.
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
-          if ! ci_key_rotation_gate tfplan.json; then
-            echo "::error::bastion-host-create C2 ABORTED: the ABORT line above names the cause (a plan that changes tls_private_key.ci_ssh or deletes part of the bastion while the holder is not clear, or a plan C2 cannot read). Nothing was created."
+          if ! ci_key_rotation_gate tfplan; then
+            echo "::error::bastion-host-create C2 ABORTED: the ABORT line above names the cause (a plan that changes the jump key set or deletes part of the bastion while the holder is not clear, or a plan C2 cannot read or bind). Nothing was created."
             exit 1
           fi
           HCLOUD_TOKEN="${HCLOUD_TOKEN:-}"  # loader-exported (#8209)
@@ -328,6 +326,10 @@ jobs:
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           if ! doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false tfplan 2>&1 | tf_redact_random_ids; then
             # shellcheck source=tests/scripts/lib/stock-preflight-gate.sh

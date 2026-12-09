@@ -110,7 +110,7 @@ Nothing is destroyed by any refusal before the apply, but the closing words diff
 | The plan itself failed, or its JSON could not be read for masking | `Nothing was destroyed.` / `Fail-closed: nothing was destroyed.` |
 | The replace gate | The gate's ABORT line ends `NOTHING HAS BEEN DESTROYED — this gate runs before the apply. Next: dispatch with plan_only=true and read the summary's live-id and next-dispatch lines.`; the step's own line ends `NOTHING HAS BEEN DESTROYED.` |
 | The jump-holder refusal, DR-1 (`bastion_replace_jump_refusal: ABORT — <verdict>: ...`; "The jump holder" below) | The ABORT line ends like the replace gate's; the step's own line ends `NOTHING HAS BEEN DESTROYED.` |
-| The CI-key rotation gate, C2 (`::error::ci_key_rotation_gate: ABORT — <verdict>: ...`; "The jump holder" below) | The ABORT line ends with the verdict's remedy and `This apply has not run.` |
+| The CI-key rotation gate, C2 (`::error::ci_key_rotation_gate: ABORT — <verdict>: ...` or `::error::ci_key_rotation_bound: ABORT — unbound\|changed: ...`; "CI-key rotation (C2)" below) | The ABORT line ends with the verdict's remedy and `This apply has not run.` |
 | The stock preflight | `Nothing was destroyed. Read the ::error:: lines above before any re-dispatch.` |
 | The stock preflight could not read `HCLOUD_TOKEN` (`stock-preflight ABORT: cannot read HCLOUD_TOKEN — cannot PROVE stock.`) | `Fail-closed: an unreadable token is not evidence of availability.` |
 | The TOCTOU re-pin (the server or the firewall changed, or the re-read failed) | `Nothing applied.` |
@@ -481,36 +481,40 @@ Neither refusal has a bypass.
 ### CI-key rotation (C2)
 
 The bastion bakes the CI public key as `soleur-jump`'s authorized key and never re-renders it (ADR-327 addendum
-2026-12-05). Rotating `tls_private_key.ci_ssh` while the bastion holds the jump cuts every CI dial through it.
-`ci_key_rotation_gate` runs on the saved plan before every workflow apply of `apps/web-platform/infra` (the sweep in
-`tests/scripts/test-jump-holder-gate.sh` finds them). The applies in `scripts/inngest-key-rotate.sh` and
-`scripts/key-rotate.sh` are guarded by those scripts' own exact-table gates instead (`kr_gate` and `kk_gate`), which
-admit no change to the CI key or the bastion. A plan passes
-with no live read when it neither deletes, creates nor forgets `tls_private_key.ci_ssh`, and deletes or forgets no
-part of the bastion: no `hcloud_*.bastion` resource (server, network attachment, firewall, firewall attachment) and no
-address in `tests/scripts/lib/bastion-resources.txt` (the host key included), matched on the address or its
-`previous_address`. Any other plan passes only on `clear`: a plan that replaces or detaches the bastion cuts the jump
-as surely as a key rotation, wherever it is applied. A bastion create alone passes.
+2026-12-05). Rotating `tls_private_key.ci_ssh` while the bastion holds the jump cuts every CI dial through it. C2 is two
+calls on the SAVED plan (`tfplan`), never on its JSON. `ci_key_rotation_gate <plan>` runs `terraform show -json` on the
+plan itself, grades that JSON and, on a pass, records the plan's sha256. `ci_key_rotation_bound <plan>`, the code line
+just before each apply, refuses unless the file still has that sha256. So the plan that is graded is the plan that is
+applied. Which applies carry the two calls (and which are guarded by other gates instead), what the gate grades and
+every ABORT word are stated once, in the header of `tests/scripts/lib/jump-holder-gate.sh`; the design record is the
+ADR-327 addendum of 2026-12-09, "J-a fix round 4". What matters for a rotation: a plan that touches the CI key
+(`tls_private_key.ci_ssh` or `terraform_data.root_authorized_keys` deleted, created or forgotten, or
+`doppler_secret.deploy_ssh_private_key` changed in any way) or deletes or forgets any part of the bastion passes only on
+`clear`. A plan that does neither passes with no live read.
 
-The rotation recipe lives in one place, `apps/web-platform/infra/ci-ssh-key.tf`'s "Rotation" comment. It uses a saved
-plan scoped by `-target` to the key and the two resources that roll with it. It checks that the plan touches nothing
-else, gates it, and applies that same plan through `scripts/lib/doppler-read.sh tfapply`. The bastion is not in that
-plan: it rolls in step 3 below, through `bastion-host-replace.yml`.
+The rotation recipe lives in one place, `apps/web-platform/infra/ci-ssh-key.tf`'s "Rotation" comment. It saves a plan
+scoped by `-target` to the key and the two resources that roll with it, checks that the plan touches nothing else, gates
+and binds that saved plan (`JUMP_GATE_CHDIR=apps/web-platform/infra`, so the gate's own `show` reads that root), and
+applies the same file through `scripts/lib/doppler-read.sh tfapply`. The bastion is not in that plan: it rolls in step 3
+below, through `bastion-host-replace.yml`.
 
-The input contract: a plan document has `format_version`. Its `resource_changes`, when present, is a list. A real
-zero-change plan has no `resource_changes` key but does have `planned_values`. A `terraform show -json` of state
-(`format_version` only) and any other document are `unreadable-plan`.
+The input contract, for the JSON the gate's own `show` writes: a plan document has `format_version`. Its
+`resource_changes`, when present, is a list. A real zero-change plan has no `resource_changes` key but does have
+`planned_values`. A failed `show`, a `terraform show -json` of state (`format_version` only) and any other document are
+`unreadable-plan`. A JSON file passed as the argument is refused as `json-argument` before anything runs.
 
 The order is drain, rotate, replace, flip back:
 
 1. **Drain.** Move the holder off the bastion: merge the drain PR on the owner's typed go. Done when
    `jump_holder_verdict` prints `clear`. While the holder is web-1, this is already true.
-2. **Rotate.** The rotation in `ci-ssh-key.tf`'s "Rotation" comment. The gate passes.
+2. **Rotate.** The rotation in `ci-ssh-key.tf`'s "Rotation" comment. The gate and the bound pass.
 3. **Replace.** "Replacing the bastion" above, so the bastion bakes the new key.
 4. **Flip back.** The merge that sets the holder to `bastion` again, on the owner's typed go.
 
 An ABORT reads `::error::ci_key_rotation_gate: ABORT — <verdict>: ...`, then the verdict's remedy, and ends `This apply
-has not run.` The verdict words mean what they mean for DR-1 above.
+has not run.` The verdict words mean what they mean for DR-1 above. The binding's own words (`json-argument`,
+`changed-during-show`, `unrecorded`, and `ci_key_rotation_bound`'s `unbound` and `changed`) mean the call site or the
+plan file is wrong, not the holder: re-plan, then gate, bind and apply that same file in one run (one job in CI), and never write the record by hand.
 
 ### The jump-dial probe
 

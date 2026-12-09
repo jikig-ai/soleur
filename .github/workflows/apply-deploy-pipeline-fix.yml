@@ -387,11 +387,10 @@ jobs:
           # invocations could in principle disagree, and one of them decides whether a
           # production write is expected.
           terraform show -json tfplan > tfplan.json
-          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
-          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
-          ci_key_rotation_gate tfplan.json || exit 1
+          ci_key_rotation_gate tfplan || exit 1
           # Guarded capture: an unguarded `x=$(...)` under errexit dies AT THE ASSIGNMENT, so the
           # `::error::` below that exists to explain a filter failure would never print. Same
           # mute-abort class the stability capture in the verify step documents.
@@ -706,6 +705,10 @@ jobs:
           # Free safety improvement worth naming: with `use_lockfile = false`, a break-glass
           # apply run outside CI now fails closed with a stale-plan error instead of silently
           # last-writer-wins.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           bash "${GITHUB_WORKSPACE}/scripts/lib/doppler-read.sh" tf apply -auto-approve -input=false tfplan 2>&1 | tf_redact_random_ids
 
       - name: Tear down cloudflared SSH bridge
@@ -963,11 +966,10 @@ jobs:
             echo "::error::Could not serialize the re-push plan for grading. Refusing to apply an ungraded plan."
             exit 1
           }
-          # C2 (#12867 J-a, R4): a plan that changes tls_private_key.ci_ssh or deletes part of the bastion applies only while the jump
-          # holder is clear; no live read when neither is touched. NOTHING is applied on a refusal.
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
-          ci_key_rotation_gate tfplan-repush.json || exit 1
+          ci_key_rotation_gate tfplan-repush || exit 1
 
           # THE GRADE. Measured 2026-08-13 against live prd state: this plan replaces exactly
           # ONE managed resource, terraform_data.deploy_pipeline_fix (delete,create), with
@@ -1090,6 +1092,10 @@ jobs:
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
           rc=0
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan-repush is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan-repush || exit 1
           terraform apply -no-color -input=false -lock-timeout=120s tfplan-repush 2>&1 | tf_redact_random_ids || rc=$?
           rm -f tfplan-repush
           if [[ "$rc" -ne 0 ]]; then

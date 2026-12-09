@@ -657,3 +657,30 @@ This amends the 2026-12-08 entries "The generator" and "DR-1 and C2" above. Thos
 - **The sweep's contract.** A gate call blocks only in one of three whole-line shapes: `<gate> <arg> || exit 1`, a
   multi-line `if ! <gate> <arg>; then` that has only `echo` lines before `exit 1` and `fi`, or the same `if !` form on
   one line. Every other spelling is read as not blocking.
+
+### Addendum: 2026-12-09, J-a fix round 4 (#12867)
+
+This amends the fix-round-2 entries "C2's scope" and "The sweep's contract" above. Those entries are left as written.
+
+- **C2 grades the saved plan, and the apply is bound to it.** `ci_key_rotation_gate <saved-plan>` takes the saved plan
+  (`tfplan`) and refuses its JSON as an argument. It runs `terraform show -json` on the plan itself and takes the plan's
+  sha256 before and after the show; a difference is refused. On a pass it records that sha256 for the plan's path.
+  `ci_key_rotation_bound <saved-plan>`, the code line immediately before each apply's logical line and in the same step,
+  refuses unless that record exists and equals the file's current sha256. The call shapes, where the record lives, every
+  ABORT word, and which applies are guarded by other gates instead, are stated once, in the header of
+  `tests/scripts/lib/jump-holder-gate.sh`. Acts: `bastion-host.md`, "CI-key rotation (C2)".
+- **The key set is wider.** A plan touches the key when it deletes, creates or forgets `tls_private_key.ci_ssh` (as
+  before) or `terraform_data.root_authorized_keys` (replaced exactly when the key changes), or does anything but no-op or
+  read to `doppler_secret.deploy_ssh_private_key` (an update means the stored key changed). Each is matched on `.address`
+  or `.previous_address`, with any index, as before. The bastion family is unchanged.
+- **Why run time.** The round-3 review seats found many ways to make the static sweep grade one plan JSON while another
+  plan was applied: a second `show` onto the same JSON, `&>`, a write by `curl`, `tar` or `gh run download`, a write
+  command behind a prefix. Binding the graded bytes to the applied file at run time closes that whole family. The sweep
+  therefore no longer models JSON paths or file writes. It checks that every apply site has the gate and, on the line
+  before the apply, the bound.
+- **The sweep's class rulings.** (1) An apply step is exempt from a gate step that can be skipped only when its `if:`
+  requires the gate step's success as an exact top-level `&&` term. (2) In an `if:`, any status function other than a
+  leading `success() &&` lets the step run after a failure, so a failed gate does not stop it. (3) Quoted apply text is
+  code, unless the line is a pure `echo`, `printf` or assignment message; a heredoc body likewise, unless the heredoc is
+  opened by `cat`. (4) An apply whose working directory the sweep cannot settle is a site. (5) A step with a non-bash
+  `shell:` that mentions terraform is a violation.

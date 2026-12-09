@@ -22,22 +22,39 @@
 #     <repo-root>/apps/web-platform/infra (an initialised root with the state backend credentials in env). The loaded values
 #     ride only the one read call's environment: nothing is exported to the caller.
 #
-#   ci_key_rotation_gate <plan.json> [repo-root]      (C2, R4)
-#     PASS (0) when the plan neither deletes, creates nor forgets any instance of tls_private_key.ci_ssh and deletes or
-#     forgets no part of the bastion (an address in tests/scripts/lib/bastion-resources.txt, or any hcloud_*.bastion),
-#     matched on .address or .previous_address, WITHOUT a live read, so an ordinary merge gains no Cloudflare dependency.
-#     When it does, PASS only on the verdict `clear`. Anything else, an unreadable plan included, is an ABORT line and 1.
-#     Run on `terraform show -json <saved plan>` before every `terraform apply` of apps/web-platform/infra that a workflow
-#     runs (the sweep in tests/scripts/test-jump-holder-gate.sh states which; the applies in scripts/inngest-key-rotate.sh
-#     and scripts/key-rotate.sh are guarded by those scripts' own exact-table gates, kr_gate and kk_gate, instead):
-#       terraform show -json tfplan > "$RUNNER_TEMP/plan.json"
+#   ci_key_rotation_gate <saved-plan> [repo-root]      (C2, R4; run-time binding: fix round 4, 2026-12-09)
+#     The argument is the SAVED plan (tfplan), never its JSON: a file whose first non-space byte is `{` is refused
+#     (json-argument), and so is a path starting with `-`. The gate runs `terraform show -json <saved-plan>` itself (in the
+#     cwd; with JUMP_GATE_CHDIR set, `terraform -chdir="$JUMP_GATE_CHDIR" show -json <absolute plan path>`) into a mktemp
+#     file, with the plan's sha256 taken before and after the show (a difference is changed-during-show), so the JSON it
+#     grades is the applied file's.
+#     PASS (0) when the plan neither deletes, creates nor forgets any instance of tls_private_key.ci_ssh or
+#     terraform_data.root_authorized_keys (it is replaced exactly when the key changes), changes
+#     doppler_secret.deploy_ssh_private_key in no way (any action but no-op/read: an update means the stored key changed),
+#     and deletes or forgets no part of the bastion (an address in tests/scripts/lib/bastion-resources.txt, or any
+#     hcloud_*.bastion), matched on .address or .previous_address, WITHOUT a live read, so an ordinary merge gains no
+#     Cloudflare dependency. When it does, PASS only on the verdict `clear`. Anything else, an unreadable plan included, is
+#     an ABORT line and 1. On PASS it records the plan's sha256 under
+#     ${RUNNER_TEMP:-${TMPDIR:-/tmp}}/jump-gate-bind/<sha256 of the plan's absolute path> (an unwritable record is an ABORT).
+#
+#   ci_key_rotation_bound <saved-plan>
+#     PASS (0) when the gate's record for this path exists and equals the plan's current sha256; else ABORT `unbound` (no
+#     record: the gate did not pass on this path in this job) or `changed` (the bytes differ from what was graded) and 1.
+#
+#     Every `terraform apply` of apps/web-platform/infra that a workflow runs (the sweep in
+#     tests/scripts/test-jump-holder-gate.sh states which; the applies in scripts/inngest-key-rotate.sh and
+#     scripts/key-rotate.sh are guarded by those scripts' own exact-table gates, kr_gate and kk_gate, instead) is written:
 #       source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
-#       ci_key_rotation_gate "$RUNNER_TEMP/plan.json" || exit 1
+#       ci_key_rotation_gate tfplan || exit 1
+#       ...                                   # (the apply step sources the library again if it is another step)
+#       ci_key_rotation_bound tfplan || exit 1  # the code line IMMEDIATELY before the apply's logical line
+#       terraform apply ... tfplan
 #     The step needs DOPPLER_TOKEN in env only for the rare plan that touches the key (the loader above).
 #     Rotation order (bastion-host.md): drain (holder off the bastion), rotate, replace, flip back.
 #
 # [repo-root] defaults to the repository this file lives in (never the cwd). Every ABORT is a `::error::` annotation that
-# names its verdict (or `unreadable-plan` / `unevaluated`) and a per-verdict remedy.
+# names its verdict (or `json-argument`, `bad-argument`, `unreadable-plan`, `changed-during-show`, `unevaluated`,
+# `unrecorded`, `unbound`, `changed`) and a per-verdict remedy.
 # Sourced, never executed: it defines functions and the JUMP_GATE_* constants and changes no shell option.
 
 _JHG_LIB_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -49,6 +66,11 @@ source "${_JHG_REPO}/scripts/lib/tunnel-config-read.sh"
 
 JUMP_GATE_BASTION_SSH_SERVICE="ssh://10.0.1.70:22"
 JUMP_GATE_CI_KEY_ADDR="tls_private_key.ci_ssh"
+# The key set (fix round 4, security P3): the Doppler copy of the private half (any change but no-op/read means the stored
+# key changed) and the authorized_keys append (replaced exactly when the key changes) roll with the key.
+JUMP_GATE_CI_SECRET_ADDR="doppler_secret.deploy_ssh_private_key"
+JUMP_GATE_CI_AUTHKEYS_ADDR="terraform_data.root_authorized_keys"
+JUMP_GATE_KEY_DESC="tls_private_key.ci_ssh, doppler_secret.deploy_ssh_private_key or terraform_data.root_authorized_keys"
 # A plan that DELETES the bastion server (a replace: user_data, image and location are ForceNew) cuts the jump just as a
 # key rotation does, wherever it is applied, so C2 covers it too (review 2026-12-08, #21: the DR-1 sweep marks only a
 # literal -replace). So does deleting the bastion's network attachment (an ip change is ForceNew) or its firewall or
@@ -135,8 +157,97 @@ _jhg_remedy() {
   esac
 }
 
+# _jhg_sha256: the sha256 of stdin as 64 hex digits (sha256sum, or shasum -a 256 on a host without it), or rc 1.
+_jhg_sha256() {
+  local h
+  if command -v sha256sum >/dev/null 2>&1; then h="$(sha256sum)" || return 1; else h="$(shasum -a 256)" || return 1; fi
+  h="${h%% *}"
+  [[ "$h" =~ ^[0-9a-f]{64}$ ]] || return 1
+  printf '%s' "$h"
+}
+# _jhg_bindrec <plan>: the binding record's path for the plan's absolute path (its directory resolved with pwd -P).
+_jhg_bindrec() {
+  local d b k
+  d="$(dirname -- "$1")"; b="$(basename -- "$1")"
+  d="$(cd -- "$d" 2>/dev/null && pwd -P)" || return 1
+  k="$(printf '%s' "${d%/}/${b}" | _jhg_sha256)" || return 1
+  printf '%s/jump-gate-bind/%s' "${RUNNER_TEMP:-${TMPDIR:-/tmp}}" "$k"
+}
+
 ci_key_rotation_gate() {
-  local plan="${1:-}" root="${2:-$_JHG_REPO}" g=ci_key_rotation_gate touched bdel bnames v what
+  local plan="${1:-}" root="${2:-$_JHG_REPO}" g=ci_key_rotation_gate abs rec sum1 sum2 js rc=0
+  local tail="This apply has not run."
+  if [[ -z "$plan" || "$plan" == -* ]]; then
+    echo "::error::${g}: ABORT — bad-argument: the saved plan path is empty or starts with '-'. ${tail}"
+    return 1
+  fi
+  if [[ ! -f "$plan" ]]; then
+    echo "::error::${g}: ABORT — unreadable-plan: the saved plan ${plan} is missing or not a file; an unreadable plan is not a plan without the key. ${tail}"
+    return 1
+  fi
+  if [[ "$(LC_ALL=C tr -d ' \t\r\n\f\v\0' < "$plan" 2>/dev/null | head -c1)" == "{" ]]; then
+    echo "::error::${g}: ABORT — json-argument: pass the saved plan (tfplan), not its JSON; the gate runs terraform show itself so the graded JSON is the applied plan's. ${tail}"
+    return 1
+  fi
+  if ! abs="$(cd -- "$(dirname -- "$plan")" 2>/dev/null && pwd -P)" || ! rec="$(_jhg_bindrec "$plan")"; then
+    echo "::error::${g}: ABORT — unrecorded: the saved plan's absolute path or its binding record path could not be computed. ${tail}"
+    return 1
+  fi
+  abs="${abs%/}/$(basename -- "$plan")"
+  rm -f -- "$rec" 2>/dev/null   # a refusal below leaves no record of an earlier pass on this path
+  sum1="$(_jhg_sha256 < "$plan")" || sum1=""
+  # lint-trap-ownership: ok — every return path below rm -f's it, and a sourced library must not trap EXIT over its caller's (ADR-129 rule (c))
+  js="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/jhg-show.XXXXXXXX")" || {
+    echo "::error::${g}: ABORT — unreadable-plan: mktemp for the plan JSON failed. ${tail}"
+    return 1; }
+  if [[ -n "${JUMP_GATE_CHDIR:-}" ]]; then
+    terraform -chdir="$JUMP_GATE_CHDIR" show -json "$abs" > "$js" || rc=$?
+  else
+    terraform show -json "$plan" > "$js" || rc=$?
+  fi
+  sum2="$(_jhg_sha256 < "$plan")" || sum2=""
+  if [[ -z "$sum1" || "$sum1" != "$sum2" ]]; then
+    rm -f -- "$js"
+    echo "::error::${g}: ABORT — changed-during-show: the saved plan's sha256 before terraform show (${sum1:0:12}) differs from after it (${sum2:0:12}), or could not be taken; the JSON graded may not be the plan applied. ${tail}"
+    return 1
+  fi
+  if [[ "$rc" -ne 0 ]]; then
+    rm -f -- "$js"
+    echo "::error::${g}: ABORT — unreadable-plan: terraform show -json ${plan} exited ${rc}; an unreadable plan is not a plan without the key. ${tail}"
+    return 1
+  fi
+  rc=0
+  _jhg_grade "$js" "$root" || rc=$?
+  rm -f -- "$js"
+  [[ "$rc" -eq 0 ]] || return 1
+  if ! ( umask 077; mkdir -p -- "${rec%/*}" && chmod 700 -- "${rec%/*}" && printf '%s\n' "$sum1" > "$rec" ) 2>/dev/null; then
+    rm -f -- "$rec" 2>/dev/null
+    echo "::error::${g}: ABORT — unrecorded: the binding record ${rec} could not be written, so ci_key_rotation_bound cannot tell this plan from another. ${tail}"
+    return 1
+  fi
+  return 0
+}
+
+ci_key_rotation_bound() {
+  local plan="${1:-}" g=ci_key_rotation_bound rec want have
+  local tail="This apply has not run."
+  if [[ -z "$plan" || "$plan" == -* ]] || ! rec="$(_jhg_bindrec "$plan")" || [[ ! -f "$rec" ]]; then
+    echo "::error::${g}: ABORT — unbound: no ci_key_rotation_gate PASS is recorded for ${plan:-<empty>} in this job (it did not run, refused, or graded another path). ${tail}"
+    return 1
+  fi
+  want="$(head -c 64 -- "$rec" 2>/dev/null)" || want=""
+  have="$( [[ -f "$plan" ]] && _jhg_sha256 < "$plan")" || have=""
+  if [[ ! "$want" =~ ^[0-9a-f]{64}$ || "$have" != "$want" ]]; then
+    echo "::error::${g}: ABORT — changed: ${plan}'s sha256 (${have:0:12}) is not the one ci_key_rotation_gate graded (${want:0:12}); the file was rewritten after the gate. ${tail}"
+    return 1
+  fi
+  echo "${g}: PASS — ${plan} is the plan ci_key_rotation_gate graded (sha256 ${want:0:12})"
+  return 0
+}
+
+# _jhg_grade <plan.json> <repo-root>: the C2 verdict on one `terraform show -json` document (the gate's own show).
+_jhg_grade() {
+  local plan="${1:-}" root="${2:-$_JHG_REPO}" g=ci_key_rotation_gate touched tnames bdel bnames v what
   local tail="This apply has not run."
   # Input contract (fix round 2 of 2026-12-08). A plan document is an object with format_version. Its resource_changes,
   # when present, is a list. A real zero-change plan has NO resource_changes key (`terraform show -json` omits the empty
@@ -152,10 +263,17 @@ ci_key_rotation_gate() {
   btab="$(grep -vE '^[[:space:]]*(#|$)' "$JUMP_GATE_BASTION_TABLE" 2>/dev/null | jq -R . | jq -sc .)" || btab=""
   [[ "$btab" == \[\"* ]] || btab=""
   # Each address is matched as it is now and as it was (previous_address: a moved{} rename), with any [index].
-  local is_key='def is(a; $k): (a // "") as $x | ($x == $k or ($x | startswith($k + "["))); is(.address; $k) or is(.previous_address; $k)'
+  local is_key='def is(a; $k): (a // "") as $x | ($x == $k or ($x | startswith($k + "["))); def on($k): is(.address; $k) or is(.previous_address; $k)'
   local is_bas='def is(a; $k): (a // "") as $x | ($x == $k or ($x | startswith($k + "["))); def bas(a): (a // "") as $x | (($x | test($r)) or any($t[]; . as $k | is($x; $k))); bas(.address) or bas(.previous_address)'
-  touched="$(jq --arg k "$JUMP_GATE_CI_KEY_ADDR" "[(.resource_changes // [])[] | select(${is_key})
-      | select(.change.actions | any(. == \"delete\" or . == \"create\" or . == \"forget\"))] | length" < "$plan" 2>/dev/null)" || touched=""
+  # The key set: the key and the authorized_keys append when deleted, created or forgotten; the Doppler secret on any
+  # action but no-op/read (fix round 4).
+  local keysel='(((on($k) or on($a)) and (.change.actions | any(. == "delete" or . == "create" or . == "forget")))
+      or (on($s) and (.change.actions | any(. != "no-op" and . != "read"))))'
+  touched="$(jq --arg k "$JUMP_GATE_CI_KEY_ADDR" --arg a "$JUMP_GATE_CI_AUTHKEYS_ADDR" --arg s "$JUMP_GATE_CI_SECRET_ADDR" \
+      "${is_key}; [(.resource_changes // [])[] | select(${keysel})] | length" < "$plan" 2>/dev/null)" || touched=""
+  tnames="$(jq -r --arg k "$JUMP_GATE_CI_KEY_ADDR" --arg a "$JUMP_GATE_CI_AUTHKEYS_ADDR" --arg s "$JUMP_GATE_CI_SECRET_ADDR" \
+      "${is_key}; [(.resource_changes // [])[] | select(${keysel}) | .address] | unique | join(\",\")" < "$plan" 2>/dev/null \
+      | tr -cd 'a-z0-9_.,[]"-' | cut -c1-200)" || tnames=""
   if [[ -n "$btab" ]]; then
     bdel="$(jq --arg r "$JUMP_GATE_BASTION_RE" --argjson t "$btab" "[(.resource_changes // [])[] | select(${is_bas})
         | select(.change.actions | any(. == \"delete\" or . == \"forget\"))] | length" < "$plan" 2>/dev/null)" || bdel=""
@@ -166,22 +284,22 @@ ci_key_rotation_gate() {
     bdel=""   # an unreadable bastion table is an unevaluated plan, below
   fi
   if [[ ! "$touched" =~ ^[0-9]+$ || ! "$bdel" =~ ^[0-9]+$ ]]; then
-    echo "::error::${g}: ABORT — unevaluated: the plan's ${JUMP_GATE_CI_KEY_ADDR} or ${JUMP_GATE_BASTION_DESC} actions did not evaluate. ${tail}"
+    echo "::error::${g}: ABORT — unevaluated: the plan's ${JUMP_GATE_KEY_DESC} or ${JUMP_GATE_BASTION_DESC} actions did not evaluate. ${tail}"
     return 1
   fi
   if [[ "$touched" -eq 0 && "$bdel" -eq 0 ]]; then
-    echo "${g}: PASS — the plan neither deletes, creates nor forgets ${JUMP_GATE_CI_KEY_ADDR} and deletes or forgets no part of ${JUMP_GATE_BASTION_DESC} (no live read)."
+    echo "${g}: PASS — the plan neither deletes, creates nor forgets ${JUMP_GATE_CI_KEY_ADDR} or ${JUMP_GATE_CI_AUTHKEYS_ADDR}, changes no ${JUMP_GATE_CI_SECRET_ADDR}, and deletes or forgets no part of ${JUMP_GATE_BASTION_DESC} (no live read)."
     return 0
   fi
   v="$(jump_holder_verdict "$root")"   # its cause line (stderr) lands in the log above the ABORT
   if [[ "$v" == clear ]]; then
-    echo "${g}: PASS — the plan changes ${JUMP_GATE_CI_KEY_ADDR} (${touched}) or deletes ${bnames:-part of the bastion} (${bdel}) and the jump holder is clear: committed a web host, every live ssh. rule its address."
+    echo "${g}: PASS — the plan changes ${tnames:-the CI key set} (${touched}) or deletes ${bnames:-part of the bastion} (${bdel}) and the jump holder is clear: committed a web host, every live ssh. rule its address."
     return 0
   fi
   if [[ "$bdel" -gt 0 ]]; then
     what="the plan deletes ${bnames:-part of the bastion} (a replace or detach) while $(_jhg_why "$v"); destroying the host that may hold the jump cuts every CI jump."
   else
-    what="the plan deletes or creates ${JUMP_GATE_CI_KEY_ADDR} while $(_jhg_why "$v"). The bastion bakes this key as soleur-jump's and is never re-rendered, so rotating it while it may hold the jump cuts every CI jump."
+    what="the plan changes ${tnames:-the CI key set} (of ${JUMP_GATE_KEY_DESC}) while $(_jhg_why "$v"). The bastion bakes the CI key as soleur-jump's and is never re-rendered, so rotating it while it may hold the jump cuts every CI jump."
   fi
   echo "::error::${g}: ABORT — ${v:-<empty verdict>}: ${what} $(_jhg_remedy "$v") ${tail}"
   return 1

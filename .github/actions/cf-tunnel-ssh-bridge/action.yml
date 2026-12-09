@@ -151,7 +151,9 @@ runs:
         CLOUDFLARED_SHA256: ${{ inputs.cloudflared-sha256 }}
       run: |
         set -euo pipefail
-        curl -fsSL -o /tmp/cloudflared \
+        # --max-time 45, one attempt, no retries: the download is the one network term of the bridge's
+        # healthy worst case that had no bound (apply-web-platform-infra-job-rationale.md, 2026-12-09 addendum).
+        curl -fsSL --max-time 45 -o /tmp/cloudflared \
           "https://github.com/cloudflare/cloudflared/releases/download/${CLOUDFLARED_VERSION}/cloudflared-linux-amd64"
         echo "${CLOUDFLARED_SHA256}  /tmp/cloudflared" | sha256sum -c -
         sudo install -m 0755 /tmp/cloudflared /usr/local/bin/cloudflared
