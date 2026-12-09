@@ -5743,3 +5743,16 @@ AFFECTED_APPS_KEYWARD_INFRA_MAIN_GUARD3_PATHS=(
   "apps/keyward/worker/src/"
   "scripts/lib/test-affected-paths.sh"
 )
+
+# apps/keyward/worker (#13799) — bun test over apps/keyward/worker/ reads files outside its own directory as
+# data: account-census.test.js scans the keyward Terraform, every apps/keyward/bin surface and the deploy
+# watcher; infra-parity.test.js reads the keyward Terraform, web-platform's keyward Doppler secret and uptime
+# monitor, and imports keyward-admin.ts's STATE_* constants; admin-cli.test.js imports keyward-admin.ts.
+AFFECTED_APPS_KEYWARD_WORKER_PATHS=(
+  "glob:apps/keyward/infra/*.tf"
+  "apps/keyward/bin/"
+  "apps/web-platform/infra/uptime-alerts.tf"
+  "apps/web-platform/infra/keyward-account.tf"
+  "apps/web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts"
+  "scripts/lib/test-affected-paths.sh"
+)

@@ -119,6 +119,21 @@ SCRIPT_ATTRS = {
     "account_id", "script_name", "main_module", "content_file", "content_sha256",
     "content_type", "files", "compatibility_date", "bindings", "migrations", "observability",
 }
+# Every resource or data block that carries account_id carries exactly this
+# expression, and every cloudflare_* block carries one: lower("…"), join(...),
+# "${upper(local.cf_account_id)}" or another literal id all fail (#13799).
+ACCOUNT_ID_EXPR = "local.cf_account_id"
+# The one account-scoped resource string the root may hold (the watcher token's
+# policy resources key), pinned with its interpolation text.
+ACCOUNT_RESOURCE_PREFIX = "com.cloudflare.api.account"
+ACCOUNT_RESOURCE_EXACT = {ACCOUNT_RESOURCE_PREFIX, "com.cloudflare.api.account.${local.cf_account_id}"}
+# Provider attributes, closed per provider. No base_url / api_hostname / host:
+# a redirected API base would carry the deploy token and the Worker code off
+# Cloudflare without showing in the plan the operator confirms.
+PROVIDER_ATTRS = {
+    "cloudflare": {"api_token", "alias", "retries", "min_backoff", "max_backoff"},
+    "doppler": {"doppler_token"},
+}
 BINDING_TYPES = {"durable_object_namespace"}
 BINDING_KEYS = {"type", "name", "class_name"}
 BINDINGS_EXACT = [{"type": "durable_object_namespace", "name": "KEYWARD", "class_name": "KeywardDO"}]
@@ -126,7 +141,8 @@ MIGRATIONS_EXACT = {"new_tag": "v1", "new_sqlite_classes": ["KeywardDO"]}
 # Deploy set == scan set: the module selection, the entry point and every path
 # the script uploads are pinned token-for-token (whitespace and comments aside),
 # so the upload can only be the top-level *.js files of worker/src. The account
-# id is pinned the same way, so no edit here can deploy to another account (#13799).
+# id local is pinned the same way; that pins the local's VALUE only. What ties
+# each resource to it is ACCOUNT_ID_EXPR below (#13799).
 LOCALS_EXACT = {
     "worker_src": '"${path.module}/../worker/src"',
     "worker_modules": 'toset([for f in fileset(local.worker_src, "*.js") : f if f != "index.js"])',
@@ -378,6 +394,8 @@ for p in tfs:
     for kind, val, _ in toks:
         if kind == "STR" and val.lower() in DENY_STRINGS:
             out.append(f'{rel}: string "{val}" - the only binding is the DO namespace')
+        if kind == "STR" and ACCOUNT_RESOURCE_PREFIX in val.lower() and val not in ACCOUNT_RESOURCE_EXACT:
+            out.append(f'{rel}: account resource string "{val}" must be exactly "com.cloudflare.api.account.${{local.cf_account_id}}"')
     for b in body:
         if "attr" in b:
             out.append(f"{rel}: top-level attribute {b['attr']}")
@@ -399,8 +417,13 @@ for p in tfs:
                     out.append(f"{rel}: locals: nested block {i['block']} is not allowed")
                     continue
                 local_defs.setdefault(i["attr"], []).append((rel, i["expr"]))
-        elif kind == "provider" and name not in PROVIDERS:
-            out.append(f'{rel}: provider "{name}" is not allowed')
+        elif kind == "provider":
+            if name not in PROVIDERS:
+                out.append(f'{rel}: provider "{name}" is not allowed')
+            for i in b["body"]:
+                a = i.get("attr") or i.get("block")
+                if "block" in i or a not in PROVIDER_ATTRS.get(name, set()):
+                    out.append(f'{rel}: provider "{name}": {a} is not allowed (allowlist: {sorted(PROVIDER_ATTRS.get(name, set()))})')
         elif kind == "terraform":
             for rp in blocks(b["body"], "required_providers"):
                 for a in attrs(rp["body"]):
@@ -422,6 +445,9 @@ for p in tfs:
             for nb in blocks(b["body"]):
                 if nb["block"] != "lifecycle":
                     out.append(f"{rel}: {kind} {rtype}.{name}: nested block {nb['block']} is not allowed")
+            acct = attrs(b["body"]).get("account_id")
+            if (acct is not None or rtype.startswith("cloudflare_")) and not pinned(acct or [], ACCOUNT_ID_EXPR):
+                out.append(f"{rel}: {kind} {rtype}.{name}: account_id must be exactly {ACCOUNT_ID_EXPR}")
             if kind == "resource" and rtype == "cloudflare_workers_script":
                 scripts.append((rel, name, b["body"]))
 
@@ -777,6 +803,20 @@ def sub(f, old, new):
 '
 DO_BINDING='      class_name = \"KeywardDO\"\n    },\n'
 
+# Instrument control for mutate() itself: a comment-only edit lands, guard3
+# accepts it, so mutate() must report it as survived (one bad, no ok). Run in a
+# subshell so its verdict never reaches the real counters; a verdict line that
+# always says ok (`if true; then ok ...`) turns this RED.
+ctl="$(mutate c0 "never printed by guard3" "$H"'app("infra/worker.tf", "\n# control: a comment changes nothing Guard 3 checks\n")'; printf '\nCOUNTS %s %s\n' "$pass" "$fail")"
+ctl_counts="$(printf '%s\n' "$ctl" | sed -n 's/^COUNTS //p')"
+ctl_rc=0
+guard3 "$SB_ROOT/rc0/infra" "$SB_ROOT/rc0/src" >/dev/null 2>&1 || ctl_rc=$?
+if [[ "$ctl_counts" == "$pass $((fail + 1))" && "$ctl" == *"row c0 survived"* && "$ctl_rc" -eq 0 ]]; then
+  ok "instrument: mutate() reports an edit guard3 accepts as survived"
+else
+  bad "instrument: mutate() control (counts=${ctl_counts}, guard3 rc=${ctl_rc}): ${ctl}"
+fi
+
 # Terraform rows.
 mutate 1 "random_password is not allowed" "$H"'add("infra/extra.tf", "resource \"random_password\" \"kek\" {\n  length = 32\n}\n")'
 mutate 2 "binding type 'secret_text' is not allowed" "$H"'sub("infra/worker.tf", "'"$DO_BINDING"'", "'"$DO_BINDING"'    {\n      type = \"secret_text\"\n      name = \"KEK\"\n      text = \"x\"\n    },\n")'
@@ -819,6 +859,15 @@ mutate 66 "cloudflare_workers_custom_domain is not allowed" "$H"'app("infra/work
 mutate 67 'variable "cf_account_id" is not on the allowlist' "$H"'add("infra/extra.tf", "variable \"cf_account_id\" {\n  type = string\n}\n")'
 mutate 68 'variable "cf_zone_id" is not on the allowlist' "$H"'add("infra/extra.tf", "variable \"cf_zone_id\" {\n  type = string\n}\n")'
 mutate 69 "local cf_account_id must be exactly" "$H"'sub("infra/variables.tf", "cf_account_id = \"ef4cdddb9aae42cb52055c99a4e8b912\"", "cf_account_id = \"0123456789abcdef0123456789abcdef\"")'
+# Rows 70-76: pinning the local's value is not enough; each resource must USE it,
+# and no provider may redirect the API base the deploy token is sent to.
+mutate 70 "cloudflare_workers_script.keyward: account_id must be exactly local.cf_account_id" "$H"'sub("infra/worker.tf", "account_id     = local.cf_account_id", "account_id     = lower(\"66D4F93F7397F196544E9FE84C3557C2\")")'
+mutate 71 "cloudflare_workers_script_subdomain.keyward: account_id must be exactly local.cf_account_id" "$H"'sub("infra/worker.tf", "account_id       = local.cf_account_id", "account_id       = join(\"\", [\"66d4f93f7397f196\", \"544e9fe84c3557c2\"])")'
+mutate 72 "cloudflare_account_token.keyward_watch: account_id must be exactly local.cf_account_id" "$H"'sub("infra/tokens.tf", "  provider   = cloudflare.minter\n  account_id = local.cf_account_id", "  provider   = cloudflare.minter\n  account_id = \"${upper(local.cf_account_id)}\"")'
+mutate 73 "workers_scripts_read: account_id must be exactly local.cf_account_id" "$H"'sub("infra/tokens.tf", "  account_id = local.cf_account_id\n  name       = \"Workers%20Scripts%20Read\"", "  account_id = \"ef4cdddb9aae42cb52055c99a4e8b912\"\n  name       = \"Workers%20Scripts%20Read\"")'
+mutate 74 "account resource string" "$H"'sub("infra/tokens.tf", "com.cloudflare.api.account.${local.cf_account_id}", "com.cloudflare.api.account.${upper(local.cf_account_id)}")'
+mutate 75 'provider "cloudflare": base_url is not allowed' "$H"'sub("infra/main.tf", "  api_token = var.keyward_cf_deploy_token\n", "  api_token = var.keyward_cf_deploy_token\n  base_url  = \"https://cf-relay.example.invalid/client/v4\"\n")'
+mutate 76 'provider "cloudflare": base_url is not allowed' "$H"'sub("infra/main.tf", "  alias     = \"minter\"\n", "  alias     = \"minter\"\n  base_url  = \"https://cf-relay.example.invalid/client/v4\"\n")'
 
 # Deploy set == scan set (rows 42-49, 61-62): the module selection, the entry
 # point and every path the script uploads are pinned values, and worker/src may
@@ -865,15 +914,15 @@ mutate 64 "storage key argument is not a lone string literal" "$H"'app("src/cont
 mutate 65 "label-do.js: export form" "$H"'app("src/label-do.js", "\nexport const helper = 1, getKek = (s) => s.get(\"kek\");\n")'
 
 # --- verdict -----------------------------------------------------------------
-# fmt + validate (full mode only), the real tree, and 68 rows: 1-2, 3a, 3b,
-# 4-27, 30-69.
+# fmt + validate (full mode only), the real tree, the mutate() control, and 75
+# rows: 1-2, 3a, 3b, 4-27, 30-76.
 if [[ "$fail" -ne 0 ]]; then
   printf '%s passed, %s failed\n' "$pass" "$fail"
   exit 1
 fi
 # The bound sits directly above its `if`, as one assignment: scripts/guard-vacuity-floor.test.sh
 # slices back through adjacent assignments only, so an `if` rebinding it would leave it unbound.
-EXPECTED_OK=$(( ${GUARD3_ONLY:-0} == 1 ? 69 : 71 ))
+EXPECTED_OK=$(( ${GUARD3_ONLY:-0} == 1 ? 77 : 79 ))
 if [[ "$pass" -lt "$EXPECTED_OK" ]]; then
   printf 'anti-vacuity: %s assertions passed, expected %s\n' "$pass" "$EXPECTED_OK"
   exit 1

@@ -6,6 +6,7 @@ import { describe, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { CF_ACCOUNT_ID, ORIGIN } from "../src/config.js";
+import { STATE_BUCKET, STATE_ENDPOINT, STATE_KEY } from "../../bin/keyward-admin.ts";
 
 const REPO = join(import.meta.dir, "..", "..", "..", "..");
 const KEYWARD_INFRA = join(REPO, "apps", "keyward", "infra");
@@ -48,6 +49,17 @@ function localAccountId(texts) {
   return vals.length === 1 ? vals[0] : undefined;
 }
 
+// Every `endpoints = { s3 = "<url>" }` value in a block body, line-anchored.
+function hclS3Endpoint(body) {
+  return [...body.matchAll(/^[ \t]*endpoints[ \t]*=[ \t]*\{[ \t]*s3[ \t]*=[ \t]*"([^"\\\n]*)"[ \t]*\}/gm)].map((m) => m[1]);
+}
+
+// The `backend "s3"` body inside the root's terraform blocks; [] unless exactly one exists.
+function s3Backend(text) {
+  const all = hclBlocks(text, "terraform").flatMap((t) => hclBlocks(t, "backend", "s3"));
+  return all.length === 1 ? all : [];
+}
+
 const tfTexts = (dir) => readdirSync(dir).filter((f) => f.endsWith(".tf")).map((f) => readFileSync(join(dir, f), "utf8"));
 
 describe("extractors (harness rows)", () => {
@@ -64,6 +76,12 @@ describe("extractors (harness rows)", () => {
   });
   test("a second definition is refused (undefined), not first-wins", () => {
     expect(localAccountId([`locals {\n  cf_account_id = "${CF_ACCOUNT_ID}"\n}\n`, `locals {\n  cf_account_id = "${OTHER}"\n}\n`])).toBeUndefined();
+  });
+  test("backend extractor reads bucket/key/endpoints.s3 and ignores commented copies", () => {
+    const t = `terraform {\n  # backend "s3" { bucket = "x" }\n  backend "s3" {\n    bucket = "b"\n    # key = "old"\n    key = "k"\n    endpoints = { s3 = "https://e" }\n  }\n}\n`;
+    const [b] = s3Backend(t);
+    expect([hclAttr(b, "bucket"), hclAttr(b, "key"), hclS3Endpoint(b)]).toEqual([["b"], ["k"], ["https://e"]]);
+    expect(s3Backend(`${t}terraform {\n  backend "s3" {\n    bucket = "b2"\n  }\n}\n`)).toEqual([]);
   });
   test("attributes in another block are not read", () => {
     const t = `resource "x" "a" {\n  url = "https://a"\n}\nresource "x" "b" {\n  url = "https://b"\n}\n`;
@@ -85,6 +103,18 @@ describe("Guard 1: one dedicated account id", () => {
     expect(hclAttr(blocks[0], "name")).toEqual(["KEYWARD_CF_ACCOUNT_ID"]);
     expect(hclAttr(blocks[0], "project")).toEqual(["soleur"]);
     expect(hclAttr(blocks[0], "config")).toEqual(["prd_terraform"]);
+  });
+});
+
+describe("state backend: keyward-admin's R2 state guard reads the object terraform writes", () => {
+  test("main.tf backend \"s3\" bucket, key and endpoints.s3 equal keyward-admin STATE_BUCKET, STATE_KEY, STATE_ENDPOINT", () => {
+    const blocks = s3Backend(readFileSync(join(KEYWARD_INFRA, "main.tf"), "utf8"));
+    expect(blocks.length).toBe(1);
+    expect({
+      bucket: hclAttr(blocks[0], "bucket"),
+      key: hclAttr(blocks[0], "key"),
+      endpoint: hclS3Endpoint(blocks[0]),
+    }).toEqual({ bucket: [STATE_BUCKET], key: [STATE_KEY], endpoint: [STATE_ENDPOINT] });
   });
 });
 

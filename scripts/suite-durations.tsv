@@ -771,6 +771,7 @@ tests/scripts/inngest-host-replace-gate	2853	measured
 tests/scripts/inngest-host-shape-gate	3723	measured
 tests/scripts/inngest-provision-plan-shape	822	measured
 tests/scripts/kb-drift-walker	61	measured
+tests/scripts/keyward-mint-browser	13608	estimate
 tests/scripts/lint-ratchet	18777	measured
 tests/scripts/lint-rule-bodies	3573	measured
 tests/scripts/lint-rule-ids	921	measured

@@ -1209,7 +1209,7 @@ DEFERRED_DIRS='^(apps/web-platform/infra/|apps/web-platform/scripts/|apps/web-pl
 # (ADR-341): the keyward custody audit's battery and the keyward TF root's Guard 3 battery. `apps/keyward/`
 # is in neither scope, so both landed in NEITHER and broke the closure. PROMOTED as FILES, not deferred,
 # and not by raising MAX_DEFERRED (shrink-only). Each floor is `-lt` over `$pass` against a bound on the line
-# directly above its multi-line `if` (`EXPECTED=60`; `EXPECTED_OK=$(( … ? 69 : 71 ))`, 69 under `--guard3-only`), reported by `printf 'anti-vacuity: …'` +
+# directly above its multi-line `if` (`EXPECTED=60`; `EXPECTED_OK=$(( … ? 77 : 79 ))`, 77 under `--guard3-only`), reported by `printf 'anti-vacuity: …'` +
 # `exit 1` and never routed through the ok()/bad() or pass/fail counters it backstops (ADR-193).
 # `apps/web-platform/infra/bastion-jump-log.test.sh` added by #12867 J-log (#13671): the bastion jump login
 # log's battery, born floor-bearing in the deferred infra directory, which grew the ledger 47 -> 48 and
