@@ -57,9 +57,10 @@
 # credential>` on a logical line (backslash and trailing-`||` continuations joined) that names the trio.
 #
 # CLASSES (F-C). Every row carries a class the scanner COMPUTES and the baseline must agree with (T5c):
-#   tier-a  a file with a READ SHAPE: any `doppler run` or `doppler secrets get|download` COMMAND (only option flags
-#           may sit between `doppler` and the subcommand; prose such as "injected by doppler at plan time, the apply
-#           run reads it" is not one) in a file that names the trio (regardless of arguments), `${{ secrets.<NAME> }}`, `${!var}` indirection of a
+#   tier-a  a file with a READ SHAPE: any `doppler run`, `doppler secrets download|substitute`, or value-bearing bare
+#           `doppler secrets` COMMAND, plus every `doppler secrets get` except the narrow `--raw` literal-non-trio
+#           exemption documented below (only option flags may sit between `doppler` and the subcommand; prose such as
+#           "injected by doppler at plan time, the apply run reads it" is not one) in a file that names the trio, `${{ secrets.<NAME> }}`, `${!var}` indirection of a
 #           family name, `terraform output -raw access_service_token_client_*`; or a workflow naming the trio in
 #           a job without a literal Tier-B environment; or any composite action; FALLBACK:*, ALIAS:*.
 #           Expiry required; TERMINAL: the end state is zero tier-a rows.
@@ -92,7 +93,8 @@
 # and drift, not against a PR author who edits the suite itself.
 #
 # SEAMS. TRIO_REPO_ROOT (the tree the scan reads), TRIO_BASELINE, TRIO_BASE_REF (the ref merge-based against;
-# default refs/remotes/origin/main), TRIO_TODAY (default today, UTC), TRIO_ALLOW_NO_BASE=1 (local only, loud
+# default refs/remotes/origin/main; a merge_group run on refs/heads/gh-readonly-queue/* is judged against HEAD^1 instead, the entry's
+# own parent, #10540), TRIO_TODAY (default today, UTC), TRIO_ALLOW_NO_BASE=1 (local only, loud
 # banner), and the internal RF_* run knobs are test hooks. ALL of them are refused (FAIL SETUP) under
 # GITHUB_ACTIONS=true and the RF_* ones are scrubbed locally. That refusal is accident-proofing, not
 # authorization: a workflow step can unset GITHUB_ACTIONS. `--seams-check` also audits this file's own source,
@@ -222,7 +224,7 @@ REPO = a.repo
 
 # ── constants ────────────────────────────────────────────────────────────────────────────
 STEMS = ["WEBHOOK_DEPLOY_SECRET", "CF_ACCESS_CLIENT_ID", "CF_ACCESS_CLIENT_SECRET"]
-PENDING_ENVS = {"deploy-channel", "inngest-cutover"}
+PENDING_ENVS = {"inngest-cutover"}
 MAX_EXPIRY = datetime.date(2027, 3, 31)
 ROW_EXPIRY = "2026-11-30"
 WARN_DAYS = 21
@@ -306,19 +308,365 @@ CONT = re.compile(r"\\[ \t]*\n[ \t]*")          # backslash continuation, joined
 CONT_STRICT = re.compile(r"\\\r?\n")            # backslash continuation exactly as bash removes it (split names)
 ORJOIN = re.compile(r"\|\|[ \t]*\n[ \t]*")      # a line ending in `||` continues on the next line
 
-# direct-store read shapes (F-A2 / F-C). `doppler run` and `doppler secrets get|download` are read shapes REGARDLESS of
-# arguments, flags, pipes, variable names or split literals once the file names the family.
-# COMMAND SYNTAX only: between `doppler` and the subcommand may sit option flags (`-p soleur`, `--silent`, `-c "prd"`), never a
-# plain word, so prose ("injected by doppler at plan time, the apply run reads it") is not an invocation. The separator also
-# admits quotes and commas (a python argv list, a split literal).
-_SEP = r"""[ \t"',]+"""
-_TOK = r"""[^\s;|&)"',]"""
-_FLAGS = r"""(?:""" + _SEP + r"""-""" + _TOK + r"""+(?:""" + _SEP + r"""(?!-)""" + _TOK + r"""+)?)*"""
-R_DOP_RUN = re.compile(r"(?<![A-Za-z0-9_])doppler" + _FLAGS + _SEP + r"run(?![A-Za-z0-9_-])", re.I)
-R_DOP_SEC = re.compile(r"(?<![A-Za-z0-9_])doppler" + _FLAGS + _SEP + r"secrets" + _SEP + r"(?:get|download)(?![A-Za-z0-9_-])", re.I)
+# direct-store read shapes (F-A2 / F-C). COMMAND SYNTAX only: between `doppler` and the subcommand may sit option flags
+# (`-p soleur`, `--silent`, `-c "prd"`), never a plain word, so prose ("injected by doppler at plan time, the apply run
+# reads it") is not an invocation. The separator also admits quotes and commas (a python argv list, a split literal).
+#
+# D-2 post-review rule (#9294 PR-B, ADR-241 amendment): `doppler run`, `doppler secrets download`, bare
+# `doppler secrets`/`secrets --json`, and `doppler secrets substitute` count regardless of their project/config flags.
+# Service-token precedence can override the literal pair, and cross-project secret references make a non-carrier pair
+# data-dependent rather than a static non-readership proof. `doppler secrets get` likewise counts unless it is BOTH
+# `--raw` (which suppresses recursive `${...}` reference resolution) AND every positional name is a bare literal outside
+# the family and alias stems. That raw/literal exemption is a name-reference threat-model ruling, not a claim about
+# secret data a human may have copied under another name. Every variable, quoted, split, partial or otherwise
+# unparseable form fails closed — counted. Mutating `secrets set|delete|update|upload|notes` forms are outside this
+# census's read-shape property.
+_DOP_WORD = re.compile(r"(?<![A-Za-z0-9_])doppler\b")
+# HCL provider syntax, not CLI syntax: an exact whole-line `mock_provider "doppler"` block opener or empty block.
+# Anything extra outside a trailing HCL line comment fails closed through the ordinary invocation parser.
+_HCL_MOCK_PROVIDER = re.compile(r'^\s*mock_provider\s+"doppler"\s*\{\s*(?:\}\s*)?(?:(?:#|//).*)?$')
+_DOP_BADTOK = re.compile(r"""[$'"(){}\[\]#\\`]""")
+_DOP_IDENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
+# The value-taking GLOBAL flags of the real CLI (doppler --help, verified 2026-11-27): each swallows
+# the next token, so an unmodeled one reshapes the parse — the exploit the fail-closed inversion below
+# exists for. `--scope`/`-t`/`--token` predate the D-2 refinement; the rest were added with it.
+_DOP_VALFLAG = {"-p", "--project", "-c", "--config", "-t", "--token", "--name-transformer", "--format", "--mount",
+                "--mount-format", "--scope", "--timeout", "--api-host", "--attempts", "--config-dir",
+                "--dashboard-host", "--dns-resolver-address", "--dns-resolver-proto", "--dns-resolver-timeout"}
+# The boolean globals of the same CLI grammar: they consume no value, so skipping them cannot reshape
+# the parse. An unlisted flag before the subcommand is NOT tolerated — see the inversion below.
+_DOP_BOOLFLAG = {"--debug", "--enable-dns-resolver", "-h", "--help", "--json", "--no-check-version",
+                 "--no-read-env", "--no-timeout", "--no-verify-tls", "--print-config", "--silent",
+                 "-v", "--version", "--no-cache", "--no-fallback", "--forward-signals"}
+# A mutating `secrets` subcommand is outside this census's read-shape property. Every other `secrets`
+# shape counts: bare `secrets`/`secrets --json` exposes computed values, `get`/`download`/`substitute`
+# expose or copy them, and an unrecognised subcommand fails closed.
+_DOP_SEC_WRITE_SUBS = {"set", "delete", "update", "upload", "notes"}
+# Local boolean flags of `doppler secrets get` (doppler secrets get --help, verified 2026-11-27).
+# They do not affect whether a raw literal non-trio read can reach the trio, but modelling them keeps
+# cobra's freely-interspersed flag order parseable. `--raw` itself is handled explicitly.
+_DOP_GET_BOOLFLAG = {"--copy", "--no-exit-on-missing-secret", "--plain", "--type", "--visibility"}
 R_SECRETS = re.compile(r"secrets\s*(?:\.\s*|\[\s*['\"])(" + FAM_CORE + ")", re.I)
 R_INDIRECT = re.compile(r"\$\{!([A-Za-z_][A-Za-z0-9_]*)\}")
 R_TFOUT = re.compile(r"terraform\b[^\n]*?\boutput\b[^\n]*?-raw\s+[\"']?(?<![A-Za-z0-9_])access_service_token_client_(id|secret)(?![A-Za-z0-9_])", re.I)
+
+class _LazyTokens:
+    """Indexable one-pass view over a token iterable. The D-2 parser reads monotonically and needs at most one
+    lookahead; materializing every suffix for every `doppler` occurrence is the quadratic this class avoids."""
+    def __init__(self, iterable):
+        self._it = iter(iterable)
+        self._buf = []
+        self._done = False
+
+    def get(self, idx):
+        while len(self._buf) <= idx and not self._done:
+            try:
+                self._buf.append(next(self._it))
+            except StopIteration:
+                self._done = True
+        return self._buf[idx] if idx < len(self._buf) else None
+
+
+def _dop_classify_tokens(token_iter):
+    """True when the `doppler` invocation whose tail tokens are in `token_iter` is a counted read shape.
+
+    ADR-241's post-review rule is intentionally conservative: a `run`, a non-write `secrets` invocation, or any
+    unparseable prefix counts regardless of its project/config flags. Doppler service-token precedence can override
+    literal `-p`/`-c` operands, non-`--raw` reads recursively resolve `${...}` secret references, and cross-project
+    references make a non-carrier pair data-dependent rather than a static proof of non-readership. The single
+    residual exemption is narrow: `secrets get` with `--raw` and only bare literal names outside the trio/alias
+    stems. That is a deliberate name-reference threat-model ruling, not a data-flow proof."""
+    toks = _LazyTokens(token_iter)
+    if toks.get(0) is None:
+        return False
+    i = 0
+    while True:
+        t = toks.get(i)
+        if t is None:
+            break
+        if _DOP_BADTOK.search(t):
+            return True
+        if t == "--":
+            break
+        if t == "run":
+            return True
+        if t == "secrets":
+            nxt = toks.get(i + 1)
+            if nxt in _DOP_SEC_WRITE_SUBS:
+                return False
+            if nxt == "get":
+                return _dop_get_counts(toks, i + 2)
+            if nxt is not None and nxt.startswith("-"):
+                return _dop_bare_secrets_counts(toks, i + 1)
+            return True
+        if t.startswith("-") and t != "-":
+            flag = t.split("=", 1)[0]
+            if "=" in t:
+                if flag in _DOP_VALFLAG:
+                    i += 1
+                    continue
+                return True  # an unmodelled pre-subcommand flag can reshape the parse
+            if t in _DOP_VALFLAG:
+                v = toks.get(i + 1)
+                if v is None or _DOP_BADTOK.search(v) or v in ("secrets", "run", "get", "download"):
+                    return True  # the value is opaque or could hide a subcommand
+                i += 2
+                continue
+            if t in _DOP_BOOLFLAG:
+                i += 1
+                continue
+            # An UNRECOGNISED flag before the subcommand fails closed: it might be a value-flag
+            # the grammar does not model (a new CLI release, a typo), and treating it as boolean
+            # lets its value surface as a bare word that reads as "prose" — the `--timeout 10s`
+            # hole the test-design reviewer proved.
+            return True
+        return False  # a bare word before any subcommand: prose, not an invocation
+    return False
+
+
+def _dop_bare_secrets_counts(toks, i):
+    """Classify a bare `doppler secrets` invocation's flag tail.
+
+    `--only-names` omits every value, so it is not a secret-value read shape. Bare `secrets`, `--json` without the
+    names-only flag, and `--raw` still expose values (raw or computed), and an unmodelled flag fails closed."""
+    while True:
+        t = toks.get(i)
+        if t is None:
+            break
+        if _DOP_BADTOK.search(t):
+            return True
+        if t == "--":
+            return True
+        if t == "--only-names":
+            return False  # values are omitted no matter how opaque the remaining project/config operands are
+        if t in ("--raw", "--type", "--visibility") or t in _DOP_BOOLFLAG:
+            i += 1
+            continue
+        if t.startswith("-") and t != "-":
+            flag = t.split("=", 1)[0]
+            if "=" in t:
+                if flag in _DOP_VALFLAG:
+                    i += 1
+                    continue
+                return True
+            if t in _DOP_VALFLAG:
+                v = toks.get(i + 1)
+                if v is None or _DOP_BADTOK.search(v):
+                    return True
+                i += 2
+                continue
+            return True
+        return True
+    return True
+
+
+def _dop_get_counts(toks, i):
+    """Classify the tail of `doppler secrets get`.
+
+    The only residual exemption is a deliberate name-reference threat-model ruling, not a data-flow proof: `--raw`
+    suppresses Doppler's recursive `${...}` reference resolution, and every positional secret name must be a bare
+    literal outside the trio family and alias stems. Such a read can still expose a value a human copied into that
+    differently-named secret; the census does not claim to measure copied secret data. Without `--raw`, or with any
+    computed/quoted/partial name, the shape counts."""
+    raw = False
+    endopts = False
+    names = []
+    while True:
+        t = toks.get(i)
+        if t is None:
+            break
+        if _DOP_BADTOK.search(t):
+            return True
+        if not endopts and t == "--":
+            endopts = True
+            i += 1
+            continue
+        if not endopts and t.startswith("-") and t != "-":
+            if t == "--raw":
+                raw = True
+                i += 1
+                continue
+            if t in _DOP_GET_BOOLFLAG or t in _DOP_BOOLFLAG:
+                i += 1
+                continue
+            flag = t.split("=", 1)[0]
+            if "=" in t:
+                if flag in _DOP_VALFLAG:
+                    i += 1
+                    continue
+                return True
+            if t in _DOP_VALFLAG:
+                v = toks.get(i + 1)
+                if v is None or _DOP_BADTOK.search(v):
+                    return True
+                i += 2
+                continue
+            return True
+        names.append(t)
+        i += 1
+    if not raw or not names:
+        return True
+    for n in names:
+        if not _DOP_IDENT.fullmatch(n) or FAM_FULL.fullmatch(n) or ALIAS_A.fullmatch(n) or ALIAS_B.fullmatch(n):
+            return True
+    return False
+
+
+_DOP_STOP_CHARS = set(";|&`)")
+_DOP_REDIR_CHARS = set("<>")
+_DOP_TAIL_TOKEN_CAP = 128
+
+
+def _dop_skip_redir(ln, i):
+    """Return `(end, span)` for the shell redirection beginning at `ln[i]`, or None for process substitution.
+
+    This is a scanner-level shell tokenization rule, not a shell emulator: redirections may appear before or between
+    argv words and do not end the simple command. The operator and its target are removed so `doppler 2>/dev/null run ...`
+    still exposes `run` to the classifier. Expansion-bearing targets are not trusted; the caller re-inserts a bad token
+    so the invocation fails closed."""
+    n = len(ln)
+    if i + 1 < n and ln[i + 1] == "(":
+        return None
+    start = i
+    first = ln[i]
+    i += 1
+    while i < n and ln[i] == first and i - start < 3:
+        i += 1
+    if i < n and ln[i] in "<>" and ln[i] != first:
+        i += 1  # <>
+    if i < n and ln[i] == "&":
+        i += 1  # >& / <&; the fd or `-` target is consumed below
+    target_start = i
+    while i < n and not ln[i].isspace() and ln[i] not in ";|&`<>)":
+        i += 1
+    if i == target_start:
+        j = i
+        while j < n and ln[j].isspace():
+            j += 1
+        if j < n and ln[j] not in ";|&`<>)":
+            i = j
+            while i < n and not ln[i].isspace() and ln[i] not in ";|&`<>)":
+                i += 1
+    return i, ln[start:i]
+
+
+def _dop_line_tokens(ln):
+    """Tokenize one shell-ish line once for `_dop_read_counted`.
+
+    Whitespace separates argv-ish tokens. `;`, `|`, `&`, backtick and `)` end command segments. `<`/`>` redirections
+    do not: they are consumed with their target wherever they occur in the simple command, while process substitution
+    and expansion-bearing targets remain visible as bad tokens so the classifier fails closed rather than dropping a
+    possible nested invocation."""
+    tokens = []
+    stops = []
+    seg = 0
+    i = 0
+    n = len(ln)
+    while i < n:
+        ch = ln[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch in _DOP_STOP_CHARS:
+            stops.append(i)
+            seg += 1
+            i += 1
+            continue
+        if ch in _DOP_REDIR_CHARS and not (i + 1 < n and ln[i + 1] == "("):
+            redir_start = i
+            skipped = _dop_skip_redir(ln, i)
+            if skipped is None:
+                i += 1
+                continue
+            i, span = skipped
+            if _DOP_BADTOK.search(span):
+                tokens.append((redir_start, min(redir_start + 1, n), "$", seg))
+            continue
+        start = i
+        tok_seg = seg
+        while i < n:
+            ch = ln[i]
+            if ch.isspace() or ch in _DOP_STOP_CHARS:
+                break
+            if ch in _DOP_REDIR_CHARS and not (i + 1 < n and ln[i + 1] == "("):
+                break
+            i += 1
+        text = ln[start:i]
+        at_redir = i < n and ln[i] in _DOP_REDIR_CHARS and not (i + 1 < n and ln[i + 1] == "(")
+        if text and not (at_redir and text.isdigit()):
+            tokens.append((start, i, text, tok_seg))
+    return tokens, stops
+
+
+def _bisect_right(values, needle):
+    lo = 0
+    hi = len(values)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if needle < values[mid]:
+            hi = mid
+        else:
+            lo = mid + 1
+    return lo
+
+
+def _bisect_left(values, needle):
+    lo = 0
+    hi = len(values)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if values[mid] < needle:
+            lo = mid + 1
+        else:
+            hi = mid
+    return lo
+
+
+def _dop_tail_tokens(tokens, ends, seg, pos, first):
+    """Yield the exact whitespace-split tokens the old `_DOP_STOP.split(ln[pos:], 1)[0].split()` produced,
+    without copying the suffix string. `first` is the first token whose end is strictly after `pos`."""
+    ti = first
+    emitted = 0
+    if ti < len(tokens):
+        start, end, text, tok_seg = tokens[ti]
+        if tok_seg == seg and start < pos < end:
+            yield text[pos - start:]
+            emitted += 1
+            ti += 1
+    while ti < len(tokens) and tokens[ti][3] == seg:
+        if emitted >= _DOP_TAIL_TOKEN_CAP:
+            yield '"'
+            return
+        yield tokens[ti][2]
+        emitted += 1
+        ti += 1
+
+
+def _dop_read_counted(txt):
+    for ln in txt.split("\n"):
+        # A `doppler` glued to a hyphen/dot suffix (`soleur-doppler-token.conf`, `doppler.tar.gz`,
+        # `soleur-doppler-fetch`) is part of a hyphenated NAME, never an invocation head — a real
+        # invocation is `doppler <ws> <subcommand>`. The same holds for a path/name segment glued on
+        # BOTH sides (`/tmp/.doppler\n`, `cmd-doppler"x"`). A glued `"`/`'`/`,` after a bare `doppler`
+        # stays counted: `["doppler", "run", ...]` argv lists are real invocations.
+        tokens, stops = _dop_line_tokens(ln)
+        ends = [tok[1] for tok in tokens]
+        hcl_mock_provider = _HCL_MOCK_PROVIDER.match(ln) is not None
+        for m in _DOP_WORD.finditer(ln):
+            if hcl_mock_provider:
+                continue  # a Terraform mock_provider label is provider syntax, never a Doppler CLI invocation
+            nxt = ln[m.end()] if m.end() < len(ln) else ""
+            prv = ln[m.start() - 1] if m.start() > 0 else ""
+            if nxt in "-." or (prv in "/.-" and nxt and not nxt.isspace()):
+                continue
+            pos = m.end()
+            if pos < len(ln) and ln[pos] in _DOP_STOP_CHARS:
+                continue  # the tail begins at the segment terminator, so it is empty
+            seg = _bisect_left(stops, pos)
+            first = _bisect_right(ends, pos)
+            if _dop_classify_tokens(_dop_tail_tokens(tokens, ends, seg, pos, first)):
+                return True
+    return False
 
 JS_EXT = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs")
 # What a shell, a template engine or a workflow expands inside a comment-looking line: ${{ }}, ${ }, $( ), $NAME. An unclosed
@@ -397,7 +745,7 @@ def analyze1(rel, text):
     for m in R_SECRETS.finditer(joined):
         an["reads"].add(row_name(m.group(1)))
     named = bool(an["names"] or an["aliases"])
-    an["gen_read"] = named and bool(R_DOP_RUN.search(joined) or R_DOP_SEC.search(joined) or R_DOP_RUN.search(code) or R_DOP_SEC.search(code))
+    an["gen_read"] = named and _dop_read_counted(joined)
     if named:
         # `${!X}` is a read shape when X is itself a family name, or is given a family name on the same logical line
         # (`n=NAME; echo "${!n}"`, `for n in NAME; do ... ${!n}`). A flow-insensitive cross-line match is a blind spot.
@@ -433,7 +781,7 @@ def keys_of(rel, an, exempt):
     if not exempt:
         return {(rel, n) for n in an["names"]} | {(rel, n) for n in an["fallbacks"]} | {(rel, n) for n in an["aliases"]}
     if has_read(an):
-        return {(rel, n) for n in an["names"]} | {(rel, n) for n in an["alias_reads"]}
+        return {(rel, n) for n in an["names"]} | {(rel, n) for n in an["alias_reads"]} | {(rel, n) for n in an["fallbacks"]}
     return set()
 
 # ── the Tier-B environment set ───────────────────────────────────────────────────────────
@@ -734,10 +1082,10 @@ check("T6: the guard constants are pinned: the baseline records (stems, exempt c
       not pin_bad, "; ".join(pin_bad))
 
 if a.sibling:
-    extra = sorted((PENDING_ENVS - (SIB or set())) - {"deploy-channel"})
-    check("E1: the Tier-B environment set is single-sourced from %s (TIER_B_ENVIRONMENTS, %d names) plus only the pending name deploy-channel"
+    extra = sorted((PENDING_ENVS - (SIB or set())) - {"inngest-cutover"})
+    check("E1: the Tier-B environment set is single-sourced from %s (TIER_B_ENVIRONMENTS, %d names) plus only the pending name inngest-cutover"
           % (os.path.basename(a.sibling), len(SIB or ())), bool(SIB) and not extra,
-          "sibling set %s; pending names the sibling lacks beyond deploy-channel: %s" % (sorted(SIB or ()), extra))
+          "sibling set %s; pending names the sibling lacks beyond inngest-cutover: %s" % (sorted(SIB or ()), extra))
 else:
     check("E1: the Tier-B environment set is the fixture set (no sibling given)", True, "envs=%s" % sorted(ENVS))
 
@@ -842,7 +1190,11 @@ elif b_status == "ok" and base_rec is not None:
             if t != tg:
                 v.append("T4: row %s %s tag %s differs from its @allow tag %s" % (f, n, t, tg))
             md, ed = parse_iso(mx), parse_iso(e)
-            if (mx == "-" and e != "-") or (md is not None and (ed is None or ed > md)):
+            # Expiry is meaningful only on a tier-a row; tier-b/sink rows must carry '-'.
+            # A finite-expiry reservation may therefore spend forward into an expiry-less
+            # tier-b/sink row when the computed class improved, while a tier-a spend still
+            # cannot outlive the reservation.
+            if c == "tier-a" and ((mx == "-" and e != "-") or (md is not None and (ed is None or ed > md))):
                 v.append("T4: row %s %s expiry %s exceeds its @allow max-expiry %s" % (f, n, e, mx))
         elif k in added_allow:
             v.append("T4: @allow %s %s was added in the same diff that spends it" % k)
@@ -1004,14 +1356,20 @@ _rbg() {
   return 0
 }
 
-# resolve_base <repo> <dir> <ref>  — the FAIL-CLOSED base resolution (F-B). Writes into <dir>:
+# resolve_base <repo> <dir> <ref> [<event> <eventref>]  — the FAIL-CLOSED base resolution (F-B). Writes into <dir>:
 #   status (ok|introduction|unresolved|skipped), arm (merge-base|head1|introduction), ref, msg, shallow, stale,
 #   base.tsv (the base copy), changed.z/untracked.z (name-status -M90% -z vs the base, plus untracked paths),
 #   adr.diff (the ADR-241 diff vs the base), addhist.txt (every `@allow` line added to the baseline since the base).
 # Every git call is checked: a failing subcommand is `status=unresolved` with the label that failed, never an empty
 # change list (which would read as "touches nothing") and never the green introduction arm.
+# QUEUE ENTRY (CTO ruling, #10540): under GITHUB_EVENT_NAME=merge_group on a refs/heads/gh-readonly-queue/* ref the base is
+# HEAD^1, the entry's own parent. A queue candidate is main + every entry ahead + this PR (SQUASH: one commit on the previous
+# candidate or main), so the merge-base with main would charge this entry with the files of the entries ahead of it and fail
+# the baseline/ADR-only predicates of T4 for an allow-only PR. It takes the existing head1 arm and its fail-closed message; every
+# other event, and merge_group on any other ref, keeps the merge-base arm.
 resolve_base() {
-  local repo="$1" d="$2" ref="$3" head="" mb="" base="" arm="merge-base" status="ok" msg="" shallow=false stale=0 r
+  local repo="$1" d="$2" ref="$3" ev="${4-}" evref="${5-}" head="" mb="" base="" arm="merge-base" status="ok" msg="" shallow=false stale=0 r q=0
+  case "$ev:$evref" in merge_group:refs/heads/gh-readonly-queue/*) q=1 ;; esac
   assert_fixture_dir "$repo"
   assert_fixture_dir "$d"
   mkdir -p "$d"
@@ -1020,16 +1378,17 @@ resolve_base() {
   if [ "$status" = ok ] && ! GITQ -C "$repo" rev-parse --verify -q "$ref^{commit}" > "$d/ref.txt" 2> "$d/ref.err"; then
     status=unresolved; msg="ref $ref does not resolve to a commit"
   fi
-  if [ "$status" = ok ]; then
+  if [ "$status" = ok ] && [ "$q" != 1 ]; then
     GITQ -C "$repo" merge-base HEAD "$ref" > "$d/mb.txt" 2> "$d/mb.err"; r=$?
     if [ "$r" -eq 0 ]; then mb="$(cat "$d/mb.txt")"
     elif [ "$r" -eq 1 ]; then status=unresolved; msg="no merge-base of HEAD and $ref"
     else status=unresolved; msg="git merge-base failed (rc $r): $(head -c 160 "$d/mb.err" | tr -d '\000-\037')"; fi
   fi
   if [ "$status" = ok ]; then
-    if [ "$mb" = "$head" ]; then
+    if [ "$q" = 1 ] || [ "$mb" = "$head" ]; then
       arm=head1
       if _rbg "rev-parse HEAD^1" "$d/b1.txt" rev-parse --verify -q 'HEAD^1^{commit}'; then base="$(cat "$d/b1.txt")"
+      elif [ "$q" = 1 ]; then msg="HEAD is a merge-queue entry ($evref) and has no first parent ($msg)"
       else msg="HEAD is $ref and has no first parent ($msg)"; fi
     else
       base="$mb"
@@ -1082,7 +1441,7 @@ run_full() {
   assert_fixture_dir "$repo"
   assert_fixture_dir "$out"
   rm -rf "$out.bd"
-  resolve_base "$repo" "$out.bd" "${RF_REF-refs/remotes/origin/main}" 2> "$out.bd.err"
+  resolve_base "$repo" "$out.bd" "${RF_REF-refs/remotes/origin/main}" "${RF_EVENT-}" "${RF_EVENTREF-}" 2> "$out.bd.err"
   py3 "${RF_PY:-$T/trio.py}" --repo "$repo" --baseline "$bl" --base-dir "$out.bd" --today "${RF_TODAY-$FIXTODAY}" \
     --event-name "${RF_EVENT-}" --event-ref "${RF_EVENTREF-}" --envs "${RF_ENVS-$FIXENVS}" --sibling "${RF_SIB-}" --ann "$out.ann" \
     --scanned-list "$out.scan" ${GITQ_ISO:+--git-iso} > "$out" 2> "$out.err"
@@ -1468,6 +1827,43 @@ _c="$(cons_diff "$FX" "$T/ctl.tsv.scan" | head -c 300)"
 _u="$(dirs_unscanned "$FX" "$T/ctl.tsv.scan" "")"
 if [ -z "$_c" ] && [ -z "$_u" ]; then pass "B3: on the fixture the scanner population equals the independent enumeration and every second-level directory has a scanned file"
 else fail "B3: on the fixture the scanner population equals the independent enumeration" "diff: $_c unscanned: $_u"; fi
+
+# PERF1 (#9294 PR-B, performance-oracle P2): the D-2 read-shape scan must not pay a suffix copy/rescan for
+# every `doppler` occurrence on one long logical line. The probe is adversarial but input-shaped like the
+# measured regression: many occurrence heads, each followed by a long suffix. CPU time is asserted as well
+# as wall time so a loaded host does not make the linear implementation look quadratic.
+PERF="$T/perf-repo"
+mkdir -p "$PERF/scripts" || { printf 'FAIL SETUP: mkdir perf fixture\n' >&2; exit 1; }
+GITQ_ISO=1 GITQ init -q -b main "$PERF" || { printf 'FAIL SETUP: perf fixture git init\n' >&2; exit 1; }
+py3 - "$PERF/scripts/perf.sh" <<'PYPERFGEN'
+import sys
+occ = 6000
+line = ("doppler secrets get --raw NAME " * occ) + ("x" * 120) + " WEBHOOK_DEPLOY_SECRET"
+with open(sys.argv[1], "w", encoding="utf-8") as fh:
+    fh.write("#!/usr/bin/env bash\n" + line + "\n")
+PYPERFGEN
+cat > "$T/perf-probe.py" <<'PYPERFPROBE'
+import resource
+import subprocess
+import sys
+import time
+
+scanner, repo, baseline = sys.argv[1:4]
+ru0 = resource.getrusage(resource.RUSAGE_CHILDREN)
+t0 = time.monotonic()
+r = subprocess.run(
+    [sys.executable, scanner, "--repo", repo, "--baseline", baseline, "--today", "2026-10-15",
+     "--mode", "emit", "--envs", "infra-privileged,deploy-channel", "--git-iso"],
+    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+wall = time.monotonic() - t0
+ru1 = resource.getrusage(resource.RUSAGE_CHILDREN)
+cpu = (ru1.ru_utime + ru1.ru_stime) - (ru0.ru_utime + ru0.ru_stime)
+print("%.3f %.3f %d" % (wall, cpu, r.returncode))
+PYPERFPROBE
+read -r _perf_wall _perf_cpu _perf_rc < <(py3 "$T/perf-probe.py" "$T/trio.py" "$PERF" "$T/empty.tsv")
+if [ "$_perf_rc" = "0" ] && awk -v c="$_perf_cpu" -v w="$_perf_wall" 'BEGIN { exit !((c + 0) < 1.25 && (w + 0) < 2.00) }'; then
+  pass "PERF1: a 102KB single-line adversarial doppler occurrence scan stays linear (wall < 2.00s, CPU < 1.25s; the suffix-copy implementation measured > 3s CPU here)"
+else fail "PERF1: a 102KB single-line adversarial doppler occurrence scan stays linear" "wall=${_perf_wall}s cpu=${_perf_cpu}s rc=${_perf_rc}"; fi
 
 # Mutation machinery ----------------------------------------------------------------------------
 # prep <id>  — fresh git-init'd copy of the PRISTINE fixture at $D/fx; sets D (PREP_BASE overrides the parent directory)
@@ -1897,44 +2293,44 @@ prep m28b
 printf 'doppler run -p soleur -c prd_terraform -- true\n' >> "$D/fx/scripts/host-user.sh"
 bl_set scripts/host-user.sh WEBHOOK_DEPLOY_SECRET 3 tier-a
 bl_set scripts/host-user.sh WEBHOOK_DEPLOY_SECRET 4 2026-11-30
-commit_all; landed_dir; mutant m28b T4 "N1: class sink -> tier-a (an unrelated doppler call appended to a sink file) with no Reclass line is RED, and the message names the lane" "needs an ADR-241 line 'Reclass:"
+commit_all; landed_dir; mutant m28b T4 "N1: class sink -> tier-a (a trio-config doppler call appended to a sink file) with no Reclass line is RED, and the message names the lane" "needs an ADR-241 line 'Reclass:"
 prep c28g
-printf 'doppler run -p other -c prd -- true\n' >> "$D/fx/scripts/host-user.sh"
+printf 'doppler run -p soleur -c prd_terraform -- true\n' >> "$D/fx/scripts/host-user.sh"
 bl_set scripts/host-user.sh WEBHOOK_DEPLOY_SECRET 3 tier-a
 bl_set scripts/host-user.sh WEBHOOK_DEPLOY_SECRET 4 2026-11-30
-adr_add 'Reclass: scripts/host-user.sh WEBHOOK_DEPLOY_SECRET an unrelated doppler call joined a sink file. Ruled by CTO'
+adr_add 'Reclass: scripts/host-user.sh WEBHOOK_DEPLOY_SECRET a trio-config doppler call joined a sink file. Ruled by CTO'
 commit_all; landed_dir; green c28g "N1: the same sink -> tier-a move with its ADR-241 Reclass line, in a diff of the baseline, the ADR and the moved key's own file, is green"
 prep c28h
-printf 'doppler run -p other -c prd -- true\n' >> "$D/fx/scripts/host-user.sh"
-printf 'doppler secrets get OTHER --plain\n' >> "$D/fx/apps/web-platform/infra/variables.tf"
+printf 'doppler run -p soleur -c prd_terraform -- true\n' >> "$D/fx/scripts/host-user.sh"
+printf 'doppler secrets get WEBHOOK_DEPLOY_SECRET --plain\n' >> "$D/fx/apps/web-platform/infra/variables.tf"
 for _rk in scripts/host-user.sh apps/web-platform/infra/variables.tf; do bl_set "$_rk" WEBHOOK_DEPLOY_SECRET 3 tier-a; bl_set "$_rk" WEBHOOK_DEPLOY_SECRET 4 2026-11-30; done
-adr_add 'Reclass: scripts/host-user.sh WEBHOOK_DEPLOY_SECRET an unrelated doppler call joined a sink file. Ruled by CTO'
-adr_add 'Reclass: apps/web-platform/infra/variables.tf WEBHOOK_DEPLOY_SECRET a doppler call joined a sink file. Ruled by CTO'
+adr_add 'Reclass: scripts/host-user.sh WEBHOOK_DEPLOY_SECRET a trio-config doppler call joined a sink file. Ruled by CTO'
+adr_add 'Reclass: apps/web-platform/infra/variables.tf WEBHOOK_DEPLOY_SECRET a trio-config doppler call joined a sink file. Ruled by CTO'
 commit_all; landed_dir; green c28h "N1: two moved keys, each ruled in the ADR, are green"
 prep m28g
-printf 'doppler run -p other -c prd -- true\n' >> "$D/fx/scripts/host-user.sh"
+printf 'doppler run -p soleur -c prd_terraform -- true\n' >> "$D/fx/scripts/host-user.sh"
 bl_set scripts/host-user.sh WEBHOOK_DEPLOY_SECRET 3 tier-a
 bl_set scripts/host-user.sh WEBHOOK_DEPLOY_SECRET 4 2026-11-30
-adr_add 'Reclass: scripts/host-user.sh WEBHOOK_DEPLOY_SECRET an unrelated doppler call joined a sink file. Ruled by CTO'
+adr_add 'Reclass: scripts/host-user.sh WEBHOOK_DEPLOY_SECRET a trio-config doppler call joined a sink file. Ruled by CTO'
 printf 'unrelated\n' > "$D/fx/README.md"
 commit_all; landed_dir; mutant m28g T4 "N1: the Reclass line in a diff that also touches an unrelated file is RED (the lane is the baseline, the ADR and the moved key's own file)" "needs an ADR-241 line 'Reclass:"
 prep m28h
-printf 'doppler run -p other -c prd -- true\n' >> "$D/fx/scripts/host-user.sh"
+printf 'doppler run -p soleur -c prd_terraform -- true\n' >> "$D/fx/scripts/host-user.sh"
 bl_set scripts/host-user.sh WEBHOOK_DEPLOY_SECRET 3 tier-a
 bl_set scripts/host-user.sh WEBHOOK_DEPLOY_SECRET 4 2026-11-30
 adr_add 'Reclass: scripts/other.sh WEBHOOK_DEPLOY_SECRET a different file joined the lane. Ruled by CTO'
 commit_all; landed_dir; mutant m28h T4 "N1: a Reclass line for a DIFFERENT (file, name) does not authorize the move" "needs an ADR-241 line 'Reclass:"
 prep m28i
-printf 'doppler run -p other -c prd -- true\n' >> "$D/fx/scripts/host-user.sh"
+printf 'doppler run -p soleur -c prd_terraform -- true\n' >> "$D/fx/scripts/host-user.sh"
 bl_set scripts/host-user.sh WEBHOOK_DEPLOY_SECRET 3 tier-a
 bl_set scripts/host-user.sh WEBHOOK_DEPLOY_SECRET 4 2026-11-30
-adr_add 'Reclass: scripts/host-user.sh WEBHOOK_DEPLOY_SECRET an unrelated doppler call joined a sink file, no owner named.'
+adr_add 'Reclass: scripts/host-user.sh WEBHOOK_DEPLOY_SECRET a trio-config doppler call joined a sink file, no owner named.'
 commit_all; landed_dir; mutant m28i T4 "N1: a Reclass line without 'Ruled by <owner>' is not a ruling" "needs an ADR-241 line 'Reclass:"
 prep m28j
-printf 'doppler run -p other -c prd -- true\n' >> "$D/fx/scripts/host-user.sh"
-printf 'doppler secrets get OTHER --plain\n' >> "$D/fx/apps/web-platform/infra/variables.tf"
+printf 'doppler run -p soleur -c prd_terraform -- true\n' >> "$D/fx/scripts/host-user.sh"
+printf 'doppler secrets get WEBHOOK_DEPLOY_SECRET --plain\n' >> "$D/fx/apps/web-platform/infra/variables.tf"
 for _rk in scripts/host-user.sh apps/web-platform/infra/variables.tf; do bl_set "$_rk" WEBHOOK_DEPLOY_SECRET 3 tier-a; bl_set "$_rk" WEBHOOK_DEPLOY_SECRET 4 2026-11-30; done
-adr_add 'Reclass: scripts/host-user.sh WEBHOOK_DEPLOY_SECRET an unrelated doppler call joined a sink file. Ruled by CTO'
+adr_add 'Reclass: scripts/host-user.sh WEBHOOK_DEPLOY_SECRET a trio-config doppler call joined a sink file. Ruled by CTO'
 commit_all; landed_dir; mutant m28j T4 "N1: two moved keys with only one ruled (every moved key needs its own ruling)" "needs an ADR-241 line 'Reclass:"
 prep m28k
 bl_set .github/workflows/deploy-chan.yml WEBHOOK_DEPLOY_SECRET 3 tier-a
@@ -1956,7 +2352,8 @@ landed_dir; mutant m28f T5c "B3: a \${!var} indirection of a family name is a re
 prep c28
 printf 'for v in INTERVAL TIMEOUT; do echo "${!v}"; done\n' >> "$D/fx/scripts/host-user.sh"
 printf '#!/usr/bin/env bash\ndoppler secrets get SENTRY_DSN --plain\n' > "$D/fx/scripts/dop-only.sh"
-landed_dir; green c28 "B3: an indirection over non-family names, and a doppler call in a file that names no family name, stay green"
+printf 'run "x" {\n  variables = { secret = "cf_access_client_secret" }\n}\nmock_provider "doppler" {}\n' > "$D/fx/apps/web-platform/infra/z.tftest.hcl"
+landed_dir; green c28 "B3: an indirection over non-family names, a doppler call in a file that names no family name, and a Terraform mock_provider label in a family-naming tftest fixture stay green"
 
 # ── R10 (F-B): renames ────────────────────────────────────────────────────────────────────────────
 prep c30
@@ -2117,12 +2514,19 @@ bl_add apps/web-platform/infra/cloud-init.yml WEBHOOK_DEPLOY_SECRET_NEXT sink - 
 bl_allow_del apps/web-platform/infra/cloud-init.yml WEBHOOK_DEPLOY_SECRET_NEXT
 commit_all; landed_dir; green c36c "D2: the cloud-init.yml @allow member spends the same way"
 prep c36d
-printf '#!/usr/bin/env bash\necho "${WEBHOOK_DEPLOY_SECRET_NEXT:-}"\ndoppler secrets get SENTRY_DSN --plain\n' > "$D/fx/apps/web-platform/infra/soleur-host-bootstrap.sh"
+printf '#!/usr/bin/env bash\necho "${WEBHOOK_DEPLOY_SECRET_NEXT:-}"\ndoppler run -- true\n' > "$D/fx/apps/web-platform/infra/soleur-host-bootstrap.sh"
 bl_add apps/web-platform/infra/soleur-host-bootstrap.sh WEBHOOK_DEPLOY_SECRET_NEXT tier-a 2026-11-30 '#9294:PR-2'
 bl_allow_del apps/web-platform/infra/soleur-host-bootstrap.sh WEBHOOK_DEPLOY_SECRET_NEXT
-commit_all; landed_dir; green c36d "D2/E7: the soleur-host-bootstrap.sh @allow member (tier-a through an unrelated doppler call, as on the live tree) spends into a tier-a row at its max-expiry 2026-11-30"
+commit_all; landed_dir; green c36d "D2/E7: the soleur-host-bootstrap.sh @allow member (tier-a through a bare doppler run) spends into a tier-a row at its max-expiry 2026-11-30"
+prep c36f
+printf '#!/usr/bin/env bash
+echo "${WEBHOOK_DEPLOY_SECRET_NEXT:-}"
+' > "$D/fx/apps/web-platform/infra/soleur-host-bootstrap.sh"
+bl_add apps/web-platform/infra/soleur-host-bootstrap.sh WEBHOOK_DEPLOY_SECRET_NEXT sink - '#9294:PR-2'
+bl_allow_del apps/web-platform/infra/soleur-host-bootstrap.sh WEBHOOK_DEPLOY_SECRET_NEXT
+commit_all; landed_dir; green c36f "E7: a finite-expiry @allow spends forward into an expiry-less sink row when the file has no read shape"
 prep m36e
-printf '#!/usr/bin/env bash\necho "${WEBHOOK_DEPLOY_SECRET_NEXT:-}"\ndoppler secrets get SENTRY_DSN --plain\n' > "$D/fx/apps/web-platform/infra/soleur-host-bootstrap.sh"
+printf '#!/usr/bin/env bash\necho "${WEBHOOK_DEPLOY_SECRET_NEXT:-}"\ndoppler run -- true\n' > "$D/fx/apps/web-platform/infra/soleur-host-bootstrap.sh"
 bl_add apps/web-platform/infra/soleur-host-bootstrap.sh WEBHOOK_DEPLOY_SECRET_NEXT tier-a 2026-12-15 '#9294:PR-2'
 bl_allow_del apps/web-platform/infra/soleur-host-bootstrap.sh WEBHOOK_DEPLOY_SECRET_NEXT
 commit_all; landed_dir; mutant m36e T4 "D2/E7: the same spend with an expiry later than the allow's max-expiry 2026-11-30" "exceeds its @allow max-expiry"
@@ -2192,6 +2596,88 @@ prep m72e
 printf '@allow\tscripts/future.sh\tCF_ACCESS_CLIENT_ID\t-\t#9294:PR-2\n@allow\tscripts/future2.sh\tCF_ACCESS_CLIENT_SECRET\t-\t#9294:PR-2\n' >> "$BL"
 adr_add 'Allow: scripts/future.sh CF_ACCESS_CLIENT_ID reserved for the follow-on migration. Ruled by CTO'
 commit_all; landed_dir; mutant m72e T4 "D3: two new @allow lines with only one ruled (every new allow needs its own ruling)" "new @allow scripts/future2.sh CF_ACCESS_CLIENT_SECRET needs an ADR-241 line"
+
+# ── Q1-Q8 (#10540): a merge-queue entry is judged against its own parent (HEAD^1), not the merge-base with main ──────────
+# A queue candidate is main + every entry ahead + this PR. The fixture's earlier queue entry touches README.md; this entry adds an
+# ADR-ruled @allow. Against the merge-base the README change reads as THIS entry's, so the baseline/ADR-only predicate fails.
+QEV="RF_EVENT=merge_group RF_EVENTREF=refs/heads/gh-readonly-queue/main/pr-2-0123abcd"
+q_ahead() { printf 'landed by the entry ahead in the queue\n' > "$D/fx/README.md"; commit_all; }
+q_allow() {
+  printf '@allow\tscripts/future.sh\tCF_ACCESS_CLIENT_ID\t-\t#9294:PR-2\n' >> "$BL"
+  adr_add 'Allow: scripts/future.sh CF_ACCESS_CLIENT_ID reserved for the follow-on migration. Ruled by CTO'
+}
+# q_revert_hist  — a PR whose LAST commit reverts an earlier commit's change and adds the @allow: the merge-base sees baseline/ADR only, HEAD^1 does not
+q_revert_hist() {
+  printf '# neighbour\n' >> "$D/fx/scripts/host-user.sh"; commit_all
+  gc -C "$D/fx" revert --no-commit HEAD > /dev/null 2>&1
+  q_allow; commit_all
+}
+# rb_gate_mut <old> <new>  — redefine resolve_base in this row's knobs with one edit of its gate (exact-once; else the row reads "unchanged")
+rb_gate_mut() {
+  sed -n '/^resolve_base() {/,/^}/p' "$SUITE" > "$D/rb.sh"
+  if edit "$D/rb.sh" "$1" "$2"; then cat "$D/rb.sh" >> "$D/menv"; else rm -f "$D/rb.sh"; fi
+}
+prep c_q1
+q_ahead; q_allow; commit_all
+knobs $QEV
+landed_dir; green c_q1 "Q1: a queue entry (event merge_group, ref gh-readonly-queue/*) with an unrelated file landed by an earlier entry and its own ADR-ruled @allow is green (judged against HEAD^1)" "" head1
+prep m_q2
+q_ahead; q_allow; printf '# touched\n' >> "$D/fx/scripts/host-user.sh"; commit_all
+knobs $QEV
+landed_dir; mutant m_q2 T4 "Q2: a queue entry whose @allow change also touches a third file is RED even against HEAD^1" "new @allow scripts/future.sh CF_ACCESS_CLIENT_ID needs an ADR-241 line" head1
+prep m_q3
+q_ahead
+printf '@allow\tscripts/future.sh\tCF_ACCESS_CLIENT_ID\t-\t#9294:PR-2\n' >> "$BL"; commit_all
+knobs $QEV
+landed_dir; mutant m_q3 T4 "Q3: a queue entry adding an @allow with no ADR-241 Allow line is RED" "new @allow scripts/future.sh CF_ACCESS_CLIENT_ID needs an ADR-241 line" head1
+prep m_q4
+q_allow
+gc -C "$D/fx" checkout -q --orphan orphan-q && commit_all
+knobs $QEV
+landed_dir; mutant m_q4 T4 "Q4: a queue entry whose HEAD has no parent fails closed (base unresolved, never an empty change list)" "has no first parent" head1
+prep m_q5
+q_ahead; q_allow; commit_all
+knobs RF_EVENT=pull_request RF_EVENTREF=refs/heads/gh-readonly-queue/main/pr-2-0123abcd
+landed_dir; mutant m_q5 T4 "Q5: a pull_request event with the Q1 tree and a queue-shaped ref still uses the merge-base arm and is RED (the arm is gated on the event)" "new @allow scripts/future.sh CF_ACCESS_CLIENT_ID needs an ADR-241 line" merge-base
+prep m_q6
+q_ahead; q_allow; commit_all
+knobs RF_EVENT=merge_group RF_EVENTREF=refs/heads/feat-x
+landed_dir; mutant m_q6 T4 "Q6: merge_group on a non-queue ref uses the merge-base arm and is RED (the arm is gated on the ref)" "new @allow scripts/future.sh CF_ACCESS_CLIENT_ID needs an ADR-241 line" merge-base
+# the gate mutants: a revert-history PR is green on the merge-base arm (control), and RED once the event / ref gate is removed
+prep c_q7
+q_revert_hist
+knobs RF_EVENT=pull_request RF_EVENTREF=refs/heads/gh-readonly-queue/main/pr-2-0123abcd
+landed_dir; green c_q7 "Q7: a pull_request on a queue-shaped ref whose history reverts an intermediate change is green on the merge-base arm" "" merge-base
+prep m_q7
+q_revert_hist
+knobs RF_EVENT=pull_request RF_EVENTREF=refs/heads/gh-readonly-queue/main/pr-2-0123abcd
+rb_gate_mut 'merge_group:refs/heads/gh-readonly-queue/*)' '*:refs/heads/gh-readonly-queue/*)'
+landed_dir; [ -f "$D/rb.sh" ] || printf 'unchanged' > "$D/landed"
+mutant m_q7 T4 "Q7: with the EVENT gate removed from resolve_base the Q7 history is judged against HEAD^1 and goes RED" "new @allow scripts/future.sh CF_ACCESS_CLIENT_ID needs an ADR-241 line" head1
+prep c_q8
+q_revert_hist
+knobs RF_EVENT=merge_group RF_EVENTREF=refs/heads/feat-x
+landed_dir; green c_q8 "Q8: merge_group on a non-queue ref whose history reverts an intermediate change is green on the merge-base arm" "" merge-base
+prep m_q8
+q_revert_hist
+knobs RF_EVENT=merge_group RF_EVENTREF=refs/heads/feat-x
+rb_gate_mut 'merge_group:refs/heads/gh-readonly-queue/*)' 'merge_group:*)'
+landed_dir; [ -f "$D/rb.sh" ] || printf 'unchanged' > "$D/landed"
+mutant m_q8 T4 "Q8: with the REF gate removed from resolve_base the Q8 history is judged against HEAD^1 and goes RED" "new @allow scripts/future.sh CF_ACCESS_CLIENT_ID needs an ADR-241 line" head1
+
+# ── Q9 (#11678, grouped merging): under max_entries_to_merge=3 each queue position still builds
+# its own cumulative candidate, so a deeper member's HEAD^1 is the SHALLOWER member's candidate —
+# the deeper member is judged on its own delta only. The shallower member's own violation (an
+# un-ADR'd @allow committed as the entry ahead) does not bleed into the deeper member's run: it is
+# the shallower member's own run's job to catch it. Green here proves the judgment scopes to the
+# last member's delta, not the whole group.
+prep c_q9
+printf 'landed by the entry ahead in the queue\n' > "$D/fx/README.md"
+printf '@allow\tscripts/future.sh\tWEBHOOK_DEPLOY_SECRET\t-\t#9294:PR-2\n' >> "$BL"   # member-1's violation: no ADR line
+commit_all                                                                       # member-1's delta = HEAD^1
+q_allow; commit_all                                                              # member-2's own delta: ADR-ruled, clean
+knobs RF_EVENT=merge_group RF_EVENTREF=refs/heads/gh-readonly-queue/main/pr-3-0123abcd
+landed_dir; green c_q9 "Q9: a deeper group member is judged on its own delta (HEAD^1 = shallower member's candidate) — the shallower member's @allow violation does not red this run" "" head1
 
 # ── R14 (F-D): expiry formats and the boundary ────────────────────────────────────────────────────
 prep m39
@@ -2363,15 +2849,19 @@ prep m54e
 edit "$D/fx/.github/workflows/deploy-chan.yml" 'curl -H "X-Sig: $WEBHOOK_DEPLOY_SECRET" https://example.invalid' 'doppler secrets get WEBHOOK_DEPLOY_SECRET -c prd_terraform --plain'
 landed_dir; mutant m54e T5c "R18: a doppler secrets get on prd_terraform inside a Tier-B-environment job is tier-a whatever the environment" "deploy-chan.yml WEBHOOK_DEPLOY_SECRET (baseline tier-b, computed tier-a)"
 prep m54f
-edit "$D/fx/.github/workflows/deploy-chan.yml" 'curl -H "X-Sig: $WEBHOOK_DEPLOY_SECRET" https://example.invalid' 'doppler run -- ./deploy.sh "$WEBHOOK_DEPLOY_SECRET"'
-landed_dir; mutant m54f T5c "B3: a doppler run of any config inside a Tier-B-environment job is tier-a" "deploy-chan.yml WEBHOOK_DEPLOY_SECRET (baseline tier-b, computed tier-a)"
+edit "$D/fx/.github/workflows/deploy-chan.yml" 'curl -H "X-Sig: $WEBHOOK_DEPLOY_SECRET" https://example.invalid' 'doppler run -p soleur -c prd_terraform -- ./deploy.sh "$WEBHOOK_DEPLOY_SECRET"'
+landed_dir; mutant m54f T5c "B3: a doppler run of a trio-carrying config inside a Tier-B-environment job is tier-a" "deploy-chan.yml WEBHOOK_DEPLOY_SECRET (baseline tier-b, computed tier-a)"
+prep c54b
+edit "$D/fx/.github/workflows/deploy-chan.yml" 'curl -H "X-Sig: $WEBHOOK_DEPLOY_SECRET" https://example.invalid' 'doppler secrets get SENTRY_DSN -p soleur -c prd_terraform --plain --raw
+          curl -H "X-Sig: $WEBHOOK_DEPLOY_SECRET" https://example.invalid'
+landed_dir; green c54b "post-review D-2: a raw literal non-trio secrets get inside a Tier-B-environment job is exempt — the file stays tier-b"
 prep c54
 knobs RF_ENVS= RF_SIB="$ROOT/$SIBLING_REL"
 printf 'landed' > "$D/landed"
-green c54 "E1: with the environment set single-sourced from the sibling census (plus the pending deploy-channel) the fixture is all green" "E1: the Tier-B environment set is single-sourced from"
+green c54 "E1: with the environment set single-sourced from the sibling census (plus the pending inngest-cutover) the fixture is all green" "E1: the Tier-B environment set is single-sourced from"
 prep m54d
 cp "$T/trio.py" "$D/trio.py"
-edit "$D/trio.py" 'PENDING_ENVS = {"deploy-channel", "inngest-cutover"}' 'PENDING_ENVS = {"deploy-channel", "inngest-cutover", "not-a-real-environment"}'
+edit "$D/trio.py" 'PENDING_ENVS = {"inngest-cutover"}' 'PENDING_ENVS = {"inngest-cutover", "not-a-real-environment"}'
 knobs RF_PY="$D/trio.py" RF_ENVS= RF_SIB="$ROOT/$SIBLING_REL"
 landed_dir; mutant m54d E1 "R18: a pending environment name the sibling census does not hold is not accepted" "not-a-real-environment"
 
@@ -2688,8 +3178,8 @@ printf '#!/usr/bin/env bash\n# doppler run -c prd_terraform\necho WEBHOOK_DEPLOY
 pcase RT5 tests/scripts/lib/t5.sh WEBHOOK_DEPLOY_SECRET ABSENT "exempt twin: a doppler run named only in a comment"
 # non-exempt classification (B3)
 pr_mk scripts/n1.sh
-printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets get SENTRY_DSN --plain\n' > "$PT/scripts/n1.sh"
-pcase N1 scripts/n1.sh WEBHOOK_DEPLOY_SECRET tier-a "any doppler secrets get in a file naming the family"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets get SENTRY_DSN --plain --raw\n' > "$PT/scripts/n1.sh"
+pcase N1 scripts/n1.sh WEBHOOK_DEPLOY_SECRET sink "a raw literal non-trio secrets get is exempt (post-review D-2)"
 printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\n' > "$PT/scripts/n2.sh"
 pcase N2 scripts/n2.sh WEBHOOK_DEPLOY_SECRET sink "no read shape: sink"
 printf '#!/usr/bin/env bash\nfor v in WEBHOOK_DEPLOY_SECRET; do :; done\nfor w in INTERVAL; do echo "${!w}"; done\n' > "$PT/scripts/n3.sh"
@@ -2700,8 +3190,8 @@ printf '#!/usr/bin/env bash\ndoppler run -- app\necho "$WEBHOOK_DEPLOY_SECRET"\n
 pcase N5 scripts/n5.sh WEBHOOK_DEPLOY_SECRET tier-a "any doppler run in a file naming the family"
 printf '#!/usr/bin/env bash\ndoppler secrets download --no-file\necho "$WEBHOOK_DEPLOY_SECRET"\n' > "$PT/scripts/n6.sh"
 pcase N6 scripts/n6.sh WEBHOOK_DEPLOY_SECRET tier-a "any doppler secrets download in a file naming the family"
-printf '#!/usr/bin/env bash\ndoppler --silent -p soleur secrets get X\necho "$WEBHOOK_DEPLOY_SECRET"\n' > "$PT/scripts/n7.sh"
-pcase N7 scripts/n7.sh WEBHOOK_DEPLOY_SECRET tier-a "doppler flags before the subcommand"
+printf '#!/usr/bin/env bash\ndoppler --silent -p soleur secrets get WEBHOOK_DEPLOY_SECRET\necho "$WEBHOOK_DEPLOY_SECRET"\n' > "$PT/scripts/n7.sh"
+pcase N7 scripts/n7.sh WEBHOOK_DEPLOY_SECRET tier-a "doppler flags before the subcommand still reach the trio get"
 printf '#!/usr/bin/env bash\necho doppler is great\necho "$WEBHOOK_DEPLOY_SECRET"\n' > "$PT/scripts/n8.sh"
 pcase N8 scripts/n8.sh WEBHOOK_DEPLOY_SECRET sink "the word doppler alone is not an invocation"
 # comments (B4)
@@ -2737,6 +3227,17 @@ printf 'echo "$WEBHOOK_\\\nDEPLOY_SECRET"\n' > "$PT/scripts/tn4.sh"
 pcase TN4 scripts/tn4.sh WEBHOOK_DEPLOY_SECRET sink "a name split by a backslash continuation"
 printf 'cf_access_client_id=1\n' > "$PT/scripts/tn5.sh"
 pcase TN5 scripts/tn5.sh CF_ACCESS_CLIENT_ID sink "lower-case spelling"
+# HCL mock_provider labels (the main/PR-B merge interaction): provider syntax, never a Doppler CLI invocation.
+printf 'cf_access_client_secret = "synthetic"\nmock_provider "doppler" {}\n' > "$PT/scripts/hcl-mock-inline.hcl"
+pcase HCLM1 scripts/hcl-mock-inline.hcl CF_ACCESS_CLIENT_SECRET sink "HCL: an inline empty mock_provider label is provider syntax"
+printf 'cf_access_client_secret = "synthetic"\nmock_provider "doppler" {\n}\n' > "$PT/scripts/hcl-mock-block.hcl"
+pcase HCLM2 scripts/hcl-mock-block.hcl CF_ACCESS_CLIENT_SECRET sink "HCL: a multiline mock_provider opener is provider syntax"
+printf 'cf_access_client_secret = "synthetic"\nmock_provider "doppler" {} # doppler run -- x\n' > "$PT/scripts/hcl-mock-comment.hcl"
+pcase HCLM3 scripts/hcl-mock-comment.hcl CF_ACCESS_CLIENT_SECRET sink "HCL: a trailing comment on the exact mock_provider line is inert"
+printf 'cf_access_client_secret = "synthetic"\nmock_provider "doppler" {} extra\n' > "$PT/scripts/hcl-mock-extra.hcl"
+pcase HCLM4 scripts/hcl-mock-extra.hcl CF_ACCESS_CLIENT_SECRET tier-a "twin: trailing non-comment text is not the exact provider syntax"
+printf 'cf_access_client_secret = "synthetic"\nmock_provider "doppler" {}\ndoppler run -- x\n' > "$PT/scripts/hcl-mock-plus-run.hcl"
+pcase HCLM5 scripts/hcl-mock-plus-run.hcl CF_ACCESS_CLIENT_SECRET tier-a "twin: the provider-label exception does not hide a later doppler run"
 # ALIAS (B5)
 printf 'terraform output -raw ci_ssh_access_service_token_client_id\n' > "$PT/scripts/a1.sh"
 pcase A1 scripts/a1.sh ALIAS:ACCESS_SERVICE_TOKEN_CLIENT_ID ABSENT "the ci_ssh spelling is another credential"
@@ -2761,6 +3262,9 @@ printf '#!/usr/bin/env bash\nx=$(doppler secrets get CF_ACCESS_CLIENT_ID --plain
 pcase F2 scripts/f2.sh FALLBACK:SOME_OTHER_CRED tier-a "a backslash continuation joins the next line"
 printf '#!/usr/bin/env bash\nx=$(doppler secrets get CF_ACCESS_CLIENT_ID --plain || echo none)\n' > "$PT/scripts/f3.sh"
 pcase F3 scripts/f3.sh FALLBACK:NONE ABSENT "|| echo is not a credential fallback"
+printf '#!/usr/bin/env bash\nx=$(doppler secrets get CF_ACCESS_CLIENT_ID --plain ||\n  doppler secrets get SOME_OTHER_CRED --plain)\n' > "$PT/scripts/f4.test.sh"
+pcase F4 scripts/f4.test.sh CF_ACCESS_CLIENT_ID tier-a "a read-active exempt test file still keys its fallback pair"
+pcase F4b scripts/f4.test.sh FALLBACK:SOME_OTHER_CRED tier-a "twin: the fallback key is not dropped merely because the path is exempt"
 # workflows (C2): every branch of the Tier-B environment proof
 pr_mk .github/workflows/w.yml
 wf() { # <file> <body>
@@ -2828,6 +3332,86 @@ printf '#!/usr/bin/env bash\ndoppler -p soleur -c prd secrets download --no-file
 pcase N9 scripts/n9.sh WEBHOOK_DEPLOY_SECRET tier-a "flags with values before secrets download"
 printf 'import subprocess\nsubprocess.run(["doppler", "-p", "soleur", "run", "--", "x"])\nN = "WEBHOOK_DEPLOY_SECRET"\n' > "$PT/scripts/n10.py"
 pcase N10 scripts/n10.py WEBHOOK_DEPLOY_SECRET tier-a "a python argv list with flags before the subcommand"
+# D-2 (#9294 PR-B): the counted/exempt line runs through the per-invocation parse. After the fix-round ruling,
+# every `run`/`download`/bare-or-copying `secrets` shape counts regardless of pair flags; `secrets get` is exempt only
+# for a `--raw` read whose every positional name is a bare literal outside the family and alias stems. Anything else
+# fails closed.
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler run -p soleur-github-app -c prd -- true\n' > "$PT/scripts/n11.sh"
+pcase N11 scripts/n11.sh WEBHOOK_DEPLOY_SECRET tier-a "post-review: run counts even when pinned outside the trio set"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets download --project soleur-github-app --config prd --no-file\n' > "$PT/scripts/n12.sh"
+pcase N12 scripts/n12.sh WEBHOOK_DEPLOY_SECRET tier-a "post-review: download counts even when pinned outside the trio set"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler run --project=soleur-github-app --config=prd -- true\n' > "$PT/scripts/n13.sh"
+pcase N13 scripts/n13.sh WEBHOOK_DEPLOY_SECRET tier-a "post-review: --project=/--config= forms do not exempt a bulk read"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler run -p soleur -c prd_terraform -- true\n' > "$PT/scripts/n14.sh"
+pcase N14 scripts/n14.sh WEBHOOK_DEPLOY_SECRET tier-a "D-2b counted: run of the prd_terraform pair"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler run -p soleur-deploy-channel -c prd -- x\n' > "$PT/scripts/n15.sh"
+pcase N15 scripts/n15.sh WEBHOOK_DEPLOY_SECRET tier-a "D-2b counted: run of the deploy-channel pair (the new carrier is trio-carrying)"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler run -p soleur-infra-privileged -c prd -- x\n' > "$PT/scripts/n16.sh"
+pcase N16 scripts/n16.sh WEBHOOK_DEPLOY_SECRET tier-a "D-2b counted: run of the infra-privileged pair"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler run -p soleur -c dev -- x\n' > "$PT/scripts/n17.sh"
+pcase N17 scripts/n17.sh WEBHOOK_DEPLOY_SECRET tier-a "post-review: soleur/dev is data-dependent, not a static non-readership proof"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets download -p soleur -c prd_terraform --no-file\n' > "$PT/scripts/n18.sh"
+pcase N18 scripts/n18.sh WEBHOOK_DEPLOY_SECRET tier-a "D-2b counted: download of a trio-carrying pair"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets get SENTRY_DSN WEBHOOK_DEPLOY_SECRET --plain\n' > "$PT/scripts/n19.sh"
+pcase N19 scripts/n19.sh WEBHOOK_DEPLOY_SECRET tier-a "a trio name among the secrets-get positionals is counted"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets get access_service_token_client_id --plain\n' > "$PT/scripts/n20.sh"
+pcase N20 scripts/n20.sh WEBHOOK_DEPLOY_SECRET tier-a "an alias-stem secrets get is counted"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets get --plain\n' > "$PT/scripts/n21.sh"
+pcase N21 scripts/n21.sh WEBHOOK_DEPLOY_SECRET tier-a "secrets get with no literal name fails closed"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets get SENTRY_DSN -p soleur -c prd_terraform --plain\n' > "$PT/scripts/n22.sh"
+pcase N22 scripts/n22.sh WEBHOOK_DEPLOY_SECRET tier-a "post-review: a non-raw non-trio get resolves secret references and counts"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler run --preserve-env --name-transformer tf-var -- terraform plan\n' > "$PT/scripts/n23.sh"
+pcase N23 scripts/n23.sh WEBHOOK_DEPLOY_SECRET tier-a "a run with no literal pair is unparseable and counted"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler run -p soleur-github-app -c prd -- doppler run -p soleur -c prd_terraform -- x\n' > "$PT/scripts/n24.sh"
+pcase N24 scripts/n24.sh WEBHOOK_DEPLOY_SECRET tier-a "a nested counted invocation is not hidden by an exempt outer one"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler run -p "$PROJ" -c prd -- x\n' > "$PT/scripts/n25.sh"
+pcase N25 scripts/n25.sh WEBHOOK_DEPLOY_SECRET tier-a "a variable -p fails closed"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler --timeout 10s run -p soleur -c prd_terraform -- x\n' > "$PT/scripts/n26.sh"
+pcase N26 scripts/n26.sh WEBHOOK_DEPLOY_SECRET tier-a "a modeled value-flag before the subcommand: the pair still classifies (pinned -> counted)"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler --timeout 10s run -p soleur -c dev -- x\n' > "$PT/scripts/n27.sh"
+pcase N27 scripts/n27.sh WEBHOOK_DEPLOY_SECRET tier-a "twin: the same flag does not exempt a bulk read over an unpinned pair"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler --brand-new-flag x run -p soleur -c dev -- x\n' > "$PT/scripts/n28.sh"
+pcase N28 scripts/n28.sh WEBHOOK_DEPLOY_SECRET tier-a "an unmodeled pre-subcommand flag fails closed even over an unpinned pair"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler --no-cache secrets get SENTRY_DSN --plain\n' > "$PT/scripts/n29.sh"
+pcase N29 scripts/n29.sh WEBHOOK_DEPLOY_SECRET tier-a "a modeled boolean before the subcommand does not taint the parse, but the non-raw get still counts"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler --silent run -p soleur -c prd_terraform -- x\n' > "$PT/scripts/n30.sh"
+pcase N30 scripts/n30.sh WEBHOOK_DEPLOY_SECRET tier-a "a modeled boolean over a pinned pair still counts"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler run -p soleur -c prd_workspaces_luks_marker -- x\n' > "$PT/scripts/n31.sh"
+pcase N31 scripts/n31.sh WEBHOOK_DEPLOY_SECRET tier-a "a soleur/prd_* bulk run counts regardless of pair; branch inheritance independently makes that conservative outcome necessary"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets download -p soleur -c prd_cla --no-file\n' > "$PT/scripts/n32.sh"
+pcase N32 scripts/n32.sh WEBHOOK_DEPLOY_SECRET tier-a "a soleur/prd_* secrets download counts regardless of pair; branch inheritance independently makes that conservative outcome necessary"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler run -p soleur-deploy-channel -c prd_some_branch -- x\n' > "$PT/scripts/n33.sh"
+pcase N33 scripts/n33.sh WEBHOOK_DEPLOY_SECRET tier-a "a deploy-channel prd_* bulk run counts regardless of pair; branch inheritance independently makes that conservative outcome necessary"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler run -p soleur-infra-privileged -c prd_some_branch -- x\n' > "$PT/scripts/n34.sh"
+pcase N34 scripts/n34.sh WEBHOOK_DEPLOY_SECRET tier-a "an infra-privileged prd_* bulk run counts regardless of pair; branch inheritance independently makes that conservative outcome necessary"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets get SENTRY_DSN --plain --raw\n' > "$PT/scripts/n35.sh"
+pcase N35 scripts/n35.sh WEBHOOK_DEPLOY_SECRET sink "a raw literal non-trio get is the narrow documented exemption"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets get WEBHOOK_DEPLOY_SECRET --plain --raw\n' > "$PT/scripts/n36.sh"
+pcase N36 scripts/n36.sh WEBHOOK_DEPLOY_SECRET tier-a "a raw get of a trio name still counts"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets --json\n' > "$PT/scripts/n37.sh"
+pcase N37 scripts/n37.sh WEBHOOK_DEPLOY_SECRET tier-a "bare secrets --json exposes computed values and counts"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets\n' > "$PT/scripts/n38.sh"
+pcase N38 scripts/n38.sh WEBHOOK_DEPLOY_SECRET tier-a "bare doppler secrets exposes values and counts"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets --only-names\n' > "$PT/scripts/n47.sh"
+pcase N47 scripts/n47.sh WEBHOOK_DEPLOY_SECRET sink "secrets --only-names omits every value and is not a read shape"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets --json --only-names\n' > "$PT/scripts/n48.sh"
+pcase N48 scripts/n48.sh WEBHOOK_DEPLOY_SECRET sink "the names-only restriction still holds when json formatting is requested"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets substitute input.env\n' > "$PT/scripts/n39.sh"
+pcase N39 scripts/n39.sh WEBHOOK_DEPLOY_SECRET tier-a "secrets substitute copies secret values and counts"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets set WEBHOOK_DEPLOY_SECRET=x\n' > "$PT/scripts/n40.sh"
+pcase N40 scripts/n40.sh WEBHOOK_DEPLOY_SECRET sink "a mutating secrets set is outside the read-shape property"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler 2>/dev/null run -p soleur-github-app -c prd -- x\n' > "$PT/scripts/n41.sh"
+pcase N41 scripts/n41.sh WEBHOOK_DEPLOY_SECRET tier-a "a redirection before the subcommand does not terminate the doppler argv"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler 2> /tmp/doppler.err run -p soleur-github-app -c prd -- x\n' > "$PT/scripts/n42.sh"
+pcase N42 scripts/n42.sh WEBHOOK_DEPLOY_SECRET tier-a "a separated redirection target before the subcommand is still shell syntax"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler run 2>/dev/null -p soleur-github-app -c prd -- x\n' > "$PT/scripts/n43.sh"
+pcase N43 scripts/n43.sh WEBHOOK_DEPLOY_SECRET tier-a "a redirection inside the argv does not hide the run subcommand"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler 2>$(cat /tmp/redir-target) run -p soleur-github-app -c prd -- x\n' > "$PT/scripts/n44.sh"
+pcase N44 scripts/n44.sh WEBHOOK_DEPLOY_SECRET tier-a "an expansion-bearing redirection target fails closed"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets get SENTRY_DSN --plain --raw=false\n' > "$PT/scripts/n45.sh"
+pcase N45 scripts/n45.sh WEBHOOK_DEPLOY_SECRET tier-a "only an exact raw opt-in qualifies; raw=false counts"
+printf '#!/usr/bin/env bash\necho "$WEBHOOK_DEPLOY_SECRET"\ndoppler secrets get SENTRY_DSN --raw -p soleur -c prd --plain\n' > "$PT/scripts/n46.sh"
+pcase N46 scripts/n46.sh WEBHOOK_DEPLOY_SECRET sink "cobra-interspersed flags do not taint a raw literal non-trio get"
 # comment lines keep what they expand (N3)
 printf '#!/usr/bin/env bash\ncat <<EOF2\n#$WEBHOOK_DEPLOY_SECRET\nEOF2\n' > "$PT/scripts/k11.sh"
 pcase K11 scripts/k11.sh WEBHOOK_DEPLOY_SECRET sink "a heredoc line #\$NAME (no braces) expands"
@@ -2871,8 +3455,8 @@ cmut cm1 "the NUL branch: a NUL-bearing file is skipped as binary" '    if b"\0"
         continue
 ' scripts/nul1.sh WEBHOOK_DEPLOY_SECRET tier-a ABSENT
 cmut cm2 "the code-extension carve-out under knowledge-base/ and docs/: everything there is skipped" 'if rel in (SUITE_REL, BASELINE_REL) or kb_prose(rel, full):' 'if rel in (SUITE_REL, BASELINE_REL) or rel.startswith(EXCLUDED_PREFIXES):' docs/a.sh WEBHOOK_DEPLOY_SECRET tier-a ABSENT
-cmut cm3 "the doppler secrets get|download read shape is dropped" 'bool(R_DOP_RUN.search(joined) or R_DOP_SEC.search(joined) or R_DOP_RUN.search(code) or R_DOP_SEC.search(code))' 'bool(R_DOP_RUN.search(joined) or R_DOP_RUN.search(code))' scripts/n1.sh WEBHOOK_DEPLOY_SECRET tier-a sink
-cmut cm4 "the doppler run read shape is dropped" 'bool(R_DOP_RUN.search(joined) or R_DOP_SEC.search(joined) or R_DOP_RUN.search(code) or R_DOP_SEC.search(code))' 'bool(R_DOP_SEC.search(joined) or R_DOP_SEC.search(code))' scripts/n5.sh WEBHOOK_DEPLOY_SECRET tier-a sink
+cmut cm3 "the doppler secrets read dispatch is dropped" 'if nxt in _DOP_SEC_WRITE_SUBS:' 'if True or nxt in _DOP_SEC_WRITE_SUBS:' scripts/n6.sh WEBHOOK_DEPLOY_SECRET tier-a sink
+cmut cm4 "the doppler run read shape is dropped" 'if t == "run":' 'if False and t == "run":' scripts/n5.sh WEBHOOK_DEPLOY_SECRET tier-a sink
 cmut cm5 "the \${!var} indirection read shape is dropped" 'return bool(an["reads"] or an["gen_read"] or an["alias_reads"] or an["indirect"])' 'return bool(an["reads"] or an["gen_read"] or an["alias_reads"])' scripts/n4.sh CF_ACCESS_CLIENT_ID tier-a sink
 cmut cm6 "the terraform output -raw read shape is dropped" 'return bool(an["reads"] or an["gen_read"] or an["alias_reads"] or an["indirect"])' 'return bool(an["reads"] or an["gen_read"] or an["indirect"])' tests/scripts/lib/r5.sh ALIAS:ACCESS_SERVICE_TOKEN_CLIENT_SECRET tier-a ABSENT
 cmut cm7 "the secrets.NAME / secrets['NAME'] read shape is dropped" 'for m in R_SECRETS.finditer(joined):' 'for m in []:' tests/scripts/lib/r7.sh WEBHOOK_DEPLOY_SECRET tier-a ABSENT
@@ -2902,12 +3486,13 @@ cmut cm19 "composite actions fall through to sink" '    if ACTION.fullmatch(rel)
 ' '' .github/actions/c1/action.yml CF_ACCESS_CLIENT_ID tier-a sink
 cmut cm20 "the Tier-B set membership test is dropped" '        if e is None or e not in ENVS:' '        if e is None:' .github/workflows/w12.yml CF_ACCESS_CLIENT_ID tier-a tier-b
 cmut cm21 "an exempt read-shape file earns rows only for the Access-token alias, not for its names" '        return {(rel, n) for n in an["names"]} | {(rel, n) for n in an["alias_reads"]}' '        return {(rel, n) for n in an["alias_reads"]}' tests/scripts/lib/r1.sh WEBHOOK_DEPLOY_SECRET tier-a ABSENT
-cmut cm22 "the doppler command-syntax rule is replaced by the old 'up to six words between doppler and the subcommand' rule" '_FLAGS = r"""(?:""" + _SEP + r"""-""" + _TOK + r"""+(?:""" + _SEP + r"""(?!-)""" + _TOK + r"""+)?)*"""' '_FLAGS = r"""(?:""" + _SEP + _TOK + r"""+){0,6}?"""' scripts/pro1.sh WEBHOOK_DEPLOY_SECRET sink tier-a
+cmut cm22 "a bare word between doppler and the subcommand is no longer prose" '        return False  # a bare word before any subcommand: prose, not an invocation' '        return True  # a bare word before any subcommand: prose, not an invocation' scripts/pro1.sh WEBHOOK_DEPLOY_SECRET sink tier-a
 cmut cm23 "the unbraced \$NAME expansion is dropped from the comment rule" '|\$\([^\n]*|\$[A-Za-z_][A-Za-z0-9_]*")' '|\$\([^\n]*")' scripts/k11.sh WEBHOOK_DEPLOY_SECRET sink ABSENT
 cmut cm24 "the shebang sniff under the doc prefixes is dropped" '            return fh.read(2) != b"#!"' '            return True' docs/pull WEBHOOK_DEPLOY_SECRET tier-a ABSENT
 cmut cm25 "the Makefile basename is dropped from the code names under the doc prefixes" 'KB_CODE_NAMES = {"Makefile"}' 'KB_CODE_NAMES = set()' "$KBN/x/Makefile" WEBHOOK_DEPLOY_SECRET sink ABSENT
 cmut cm26 "a comment line holding an expansion is kept WHOLE (its inert text counts as code again)" 'keep.append(" ".join(frags))' 'keep.append(ln)' scripts/k16.sh WEBHOOK_DEPLOY_SECRET sink tier-a
-cmut cm27 "the option flags before the doppler subcommand are no longer recognised" '_FLAGS = r"""(?:""" + _SEP + r"""-""" + _TOK + r"""+(?:""" + _SEP + r"""(?!-)""" + _TOK + r"""+)?)*"""' '_FLAGS = r""""""' scripts/n9.sh WEBHOOK_DEPLOY_SECRET tier-a sink
+cmut cm27 "the option flags before the doppler subcommand are no longer recognised" $'            return True\n        if t.startswith("-") and t != "-":\n            flag = t.split("=", 1)[0]' $'            return True\n        if False and t.startswith("-") and t != "-":\n            flag = t.split("=", 1)[0]' scripts/n9.sh WEBHOOK_DEPLOY_SECRET tier-a sink
+cmut cm28 "the Terraform mock_provider label exclusion is dropped" '        hcl_mock_provider = _HCL_MOCK_PROVIDER.match(ln) is not None' '        hcl_mock_provider = False' scripts/hcl-mock-inline.hcl CF_ACCESS_CLIENT_SECRET sink tier-a
 flush_pending
 eval_live
 
@@ -3068,7 +3653,7 @@ if [ ! -e "$T/PWNED" ] && [ ! -e "$T/sp ace;touch PWNED/PWNED" ] && [ ! -e "$T/s
 if ! awk '/[\001-\010\013-\037\177]/ {bad = 1} END {exit bad ? 0 : 1}' "$T/mut/m82/out" 2>/dev/null; then pass "E6c: the T1 line for a file name with ESC and CR carries no control character"; else fail "E6c: the T1 line for a file name with ESC and CR carries no control character" "a control character reached the row output"; fi
 
 # Floors. MUTANT_FLOOR is exact.
-MUTANT_FLOOR=201
+MUTANT_FLOOR=209
 if [ "$MUTANTS_RUN" -lt "$MUTANT_FLOOR" ]; then
   printf 'FAIL MUTANT FLOOR: only %s mutants executed, floor is %s -- a matrix row did not land or was deleted.\n' "$MUTANTS_RUN" "$MUTANT_FLOOR" >&2
   exit 1
@@ -3079,7 +3664,7 @@ if [ "$MUTANTS_RUN" -gt "$MUTANT_FLOOR" ]; then
 fi
 # Assertion FLOOR (exact), equal to the number of assertions this suite makes.
 _ran=$((passes + fails))
-FLOOR=585
+FLOOR=653
 if [ "$_ran" -lt "$FLOOR" ]; then
   printf 'FAIL ANTI-VACUITY: only %s assertions ran, floor is %s -- cases were deleted or the suite exited early.\n' "$_ran" "$FLOOR" >&2
   exit 1

@@ -108,7 +108,7 @@ vi.mock("../server/domain-leaders", () => {
 });
 vi.mock("../server/domain-router", () => ({ routeMessage: vi.fn() }));
 vi.mock("../server/session-sync", () => ({
-  syncPull: vi.fn(),
+  syncPull: vi.fn(async () => ({ heldFiles: 0, onRecovered: 0, pullReason: null, checkedAt: null })),
   syncPush: vi.fn(),
 }));
 vi.mock("../server/github-api", () => ({
@@ -135,10 +135,16 @@ import {
 import {
   createSupabaseMockImpl,
   createQueryMock,
+  registeredPlatformTools,
 } from "./helpers/agent-runner-mocks";
 
 function setupSupabaseMock(userData: Record<string, unknown>) {
   createSupabaseMockImpl(mockFrom, { userData, mockRpc });
+  // The legacy no-verdict card is Owner-only (#12597); the shared rpc mock answers null for this RPC.
+  const base = mockRpc.getMockImplementation()!;
+  mockRpc.mockImplementation((fnName: string, ...rest: unknown[]) =>
+    fnName === "is_workspace_owner" ? Promise.resolve({ data: true, error: null }) : base(fnName, ...rest),
+  );
 }
 
 function setupQueryMockImmediate() {
@@ -177,9 +183,14 @@ describe("agent-runner kb_share_* tool wiring", () => {
     await startAgentSession("11111111-1111-4111-8111-111111111111", "conv-1", "cpo");
 
     const options = mockQuery.mock.calls[0][0].options;
-    expect(options.allowedTools).toContain("mcp__soleur_platform__kb_share_create");
+    // #11303: create/revoke are gated (user-visible side effects), so they are NOT pre-approved; list/preview are.
+    expect(options.allowedTools).not.toContain("mcp__soleur_platform__kb_share_create");
     expect(options.allowedTools).toContain("mcp__soleur_platform__kb_share_list");
-    expect(options.allowedTools).toContain("mcp__soleur_platform__kb_share_revoke");
+    expect(options.allowedTools).not.toContain("mcp__soleur_platform__kb_share_revoke");
+    // ...but all three are still REGISTERED (so the gate, not absence, is what guards them).
+    expect(registeredPlatformTools(options)).toEqual(
+      expect.arrayContaining(["kb_share_create", "kb_share_list", "kb_share_revoke"]),
+    );
   });
 
   // Applies learning 2026-04-10-service-tool-registration-scope-guard:
@@ -197,11 +208,14 @@ describe("agent-runner kb_share_* tool wiring", () => {
     expect(options.allowedTools).not.toContain(
       "mcp__soleur_platform__create_pull_request",
     );
-    expect(options.allowedTools).toContain("mcp__soleur_platform__kb_share_create");
+    expect(options.allowedTools).not.toContain("mcp__soleur_platform__kb_share_create");
     expect(options.allowedTools).toContain("mcp__soleur_platform__kb_share_list");
-    expect(options.allowedTools).toContain("mcp__soleur_platform__kb_share_revoke");
+    expect(options.allowedTools).not.toContain("mcp__soleur_platform__kb_share_revoke");
     // mcpServers built even without GitHub because KB share tools exist.
     expect(options.mcpServers?.soleur_platform).toBeDefined();
+    expect(registeredPlatformTools(options)).toEqual(
+      expect.arrayContaining(["kb_share_create", "kb_share_list", "kb_share_revoke"]),
+    );
   });
 
   test("canUseTool routes kb_share_list as auto-approve (read-only)", async () => {

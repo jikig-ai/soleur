@@ -75,7 +75,7 @@ ask it in your first reply, not on the post.
 
 **Profile / discussion DM (after genuine engagement with their work):**
 
-> Saw [specific repo / discussion — e.g., your `ops-automation` repo]. I'm running a 2-week trial cohort for Soleur, an AI organization that handles the non-engineering side of a solo company: 60+ agents and 60+ skills over a git-tracked markdown knowledge base — no vector DB, files you read and edit directly.
+> Saw [specific repo / discussion — e.g., your `ops-automation` repo]. I'm running a 2-week trial cohort for Soleur, an AI organization that handles the non-engineering side of a solo company: 60+ agents and 60+ skills over a git-tracked markdown knowledge base — no hosted vector DB, markdown stays canonical with a disposable local index, files you read and edit directly.
 >
 > Looking for 10 builders to onboard and use it unassisted for two weeks. No cost; you keep all output. If that overlaps with what you're building in [repo], want a seat? One quick check so I place you in the right cohort slot: do you currently use Claude Code or another AI coding CLI?
 

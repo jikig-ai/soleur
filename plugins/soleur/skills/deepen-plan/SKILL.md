@@ -261,21 +261,18 @@ If NOT relevant after deeper analysis:
 
 ### 4. Launch Per-Section Research Agents
 
-<thinking>
-For each major section in the plan, spawn dedicated sub-agents to research improvements. Use the Explore agent type for open-ended research.
-</thinking>
-
-**For each identified section, launch parallel research:**
+**For each section, launch parallel research** ([research-brief-coverage.md](../plan/references/research-brief-coverage.md)):
 
 ```
-Task Explore: "Research best practices, patterns, and real-world examples for: [section topic].
-Find:
-- Industry standards and conventions
-- Performance considerations
-- Common pitfalls and how to avoid them
-- Documentation and tutorials
-Return concrete, actionable recommendations."
+Task Explore: "RESEARCH GOAL: [what this section must decide]
+COVERAGE QUESTIONS (answer each, else "not found" + where you looked):
+1. [question]
+2. [question]
+OUTPUT: cited recommendations. No length target.
+BEFORE YOU FINISH: end with "## Coverage": per question, answered/not found + where."
 ```
+
+Check each Coverage list at §6 before §7 writes; not-found goes under **Open Questions:**.
 
 **Also use Context7 MCP for framework documentation:**
 
@@ -329,13 +326,13 @@ Tier advisory (ADR-053 / ADR-110): spawn both passes with semantic tier `standar
 
 If the plan's Overview, Problem Statement, or Hypotheses contain any of the trigger patterns `SSH`, `connection reset`, `kex`, `firewall`, `unreachable`, `timeout`, `502`, `503`, `504`, `handshake`, `EHOSTUNREACH`, `ECONNRESET` (case-insensitive), read `plugins/soleur/skills/plan/references/plan-network-outage-checklist.md` and spawn a dedicated "Network-Outage Deep-Dive" research agent in parallel with the other deepen agents.
 
-**Resource-shape trigger (implicit SSH dependency).** Also fire this gate when the plan drives `terraform apply` (with or without `-target=`) on any resource whose definition contains `provisioner "file"`, `provisioner "remote-exec"`, or a `connection { type = "ssh" ... }` block. The provisioner block makes SSH a hard apply-time dependency the prose-only keyword scan won't detect — the plan body need not mention SSH for apply to hit `connection reset by peer` on a drifted egress IP. **Why:** #3061 — plan body had zero SSH keywords; apply on `terraform_data.deploy_pipeline_fix` (file+remote-exec provisioners) still hit a handshake reset because Phase 4.5 didn't fire.
+**Resource-shape trigger (implicit SSH dependency).** Also fire this gate when the plan drives `terraform apply` (with or without `-target=`) on any resource whose definition contains `provisioner "file"`, `provisioner "remote-exec"`, or a `connection { type = "ssh" ... }` block. The provisioner block makes SSH a hard apply-time dependency the prose-only keyword scan won't detect — the plan body need not mention SSH for apply to hit `connection reset by peer` on a drifted egress IP. **Why:** #3061 — zero SSH keywords; apply on `terraform_data.deploy_pipeline_fix` (file+remote-exec provisioners) hit a handshake reset because Phase 4.5 didn't fire.
 
 The deep-dive agent's task:
 
 1. Read the checklist in full.
 2. For each of the four layers (L3 firewall allow-list, L3 DNS/routing, L7 TLS/proxy if HTTPS, L7 application), verify the plan's Hypotheses section cites a concrete verification artifact (CLI output, log excerpt, or explicit "not verified" note).
-3. Emit a "Network-Outage Deep-Dive" subsection in the plan with the layer-by-layer verification status and any gaps that need closing before implementation.
+3. Emit a "Network-Outage Deep-Dive" subsection: one line per layer, verified (artifact) or not verified (where looked), plus gaps to close before implementation; no length target.
 
 Per AGENTS.md `hr-ssh-diagnosis-verify-firewall`, plans addressing SSH/network-connectivity symptoms MUST verify the L3 firewall allow-list against current client egress IP BEFORE proposing service-layer fixes. The deep-dive is the deepen-plan enforcement layer.
 

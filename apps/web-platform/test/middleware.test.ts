@@ -90,6 +90,17 @@ describe("middleware path routing", () => {
       expect(isPublicPath("/api/internal")).toBe(false);
     });
 
+    test("/api/internal/home-census is public (Bearer-gated by route, not Supabase)", () => {
+      // Secret-gated, cookieless operator caller (same class as trigger-cron). Without
+      // PUBLIC_PATHS membership Supabase middleware 307s it to /login before the route's own
+      // gate runs. Exact entry only: a sibling or sub-path is not session-bypassed by prefix,
+      // and the bare /api/internal parent stays private.
+      expect(PUBLIC_PATHS).toContain("/api/internal/home-census");
+      expect(isPublicPath("/api/internal/home-census")).toBe(true);
+      expect(isPublicPath("/api/internal/home-census-x")).toBe(false);
+      expect(isPublicPath("/api/internal")).toBe(false);
+    });
+
     test("/api/internal/egress-audit-ingest is public (Bearer-gated by route, not Supabase)", () => {
       // Vector on the same host posts the egress rollup with no session cookie; without
       // PUBLIC_PATHS membership Supabase middleware would 307 it to /login before the
@@ -107,6 +118,16 @@ describe("middleware path routing", () => {
       // production while every route-level test stays green (#4017 class).
       expect(PUBLIC_PATHS).toContain("/api/internal/cohort");
       expect(isPublicPath("/api/internal/cohort")).toBe(true);
+      expect(isPublicPath("/api/internal")).toBe(false);
+    });
+
+    test("/api/internal/legal-acceptance/<key> is public and no sibling is (Bearer-gated by route, #12011 PR-D)", () => {
+      // The ship hold evaluator carries no session cookie. Without PUBLIC_PATHS membership the middleware 307s it to
+      // /login before the route's own token gate runs (learning 2026-06-01). A prefix entry (dynamic [key] segment); every
+      // handler under it must check the bearer first (verify-route-census.test.ts). A look-alike sibling is not covered.
+      expect(PUBLIC_PATHS).toContain("/api/internal/legal-acceptance");
+      expect(isPublicPath("/api/internal/legal-acceptance/terms-update")).toBe(true);
+      expect(isPublicPath("/api/internal/legal-acceptance-foo")).toBe(false);
       expect(isPublicPath("/api/internal")).toBe(false);
     });
 

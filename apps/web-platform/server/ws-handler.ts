@@ -23,6 +23,13 @@ import { getCurrentRepoUrl } from "@/server/current-repo-url";
 import type { DomainLeaderId } from "@/server/domain-leaders";
 import { TC_VERSION } from "@/lib/legal/tc-version";
 import { MAX_SELECTION_LENGTH } from "./review-gate";
+import { ApprovalVendUnshownError, decideApproval } from "./approval/decide";
+import { isVerifiedRequester } from "./approval/card-visibility";
+import { reemitLiveApprovals } from "./approval/reattach";
+import { createRequesterLabeler, type RequesterQueryClient } from "./approval/requester-label";
+import { logApprovalMarker, reportApprovalOp } from "./approval/ops";
+import { hasWaiter as hasApprovalWaiter, wakeWaiter as wakeApprovalWaiter } from "./approval/waiters";
+import type { ApprovalRpcClient } from "./approval/service";
 import { AgentEnginePersistenceRepository, type PersistenceClient } from "./agent-engine-persistence";
 import { assertLegacyConversationEngineBinding, assertLegacyEngineBinding } from "./agent-engine-route-guard";
 
@@ -33,9 +40,11 @@ import {
   resolveReviewGate,
   abortSession,
 } from "./agent-runner";
+import { authFailureFrameFromLeaseError, isLeaseRefusalReported, logSessionFailure } from "./agent-auth-user-message";
 import { updateConversationFor } from "./conversation-writer";
 import { WS_CAPABILITIES } from "@/lib/ws-capabilities";
-import { reportSilentFallback, warnSilentFallback } from "./observability";
+import { CONVERSATION_NOT_FOUND_MESSAGE } from "@/lib/ws-constants";
+import { hashUserId, reportSilentFallback, warnSilentFallback } from "./observability";
 import * as Sentry from "@sentry/nextjs";
 import { sanitizeErrorForClient } from "./error-sanitizer";
 import { ERR_ATTACHMENT_NOT_FOUND } from "./error-messages";
@@ -67,6 +76,7 @@ import {
   getDefaultWorkspaceForUser,
   getWorkspaceForUserInOrganization,
   readWorkspaceIdFromDb,
+  resolveCurrentWorkspaceId,
   workspacePathForWorkspaceId,
   isGitDataStoreEnabled,
 } from "./workspace-resolver";
@@ -98,7 +108,7 @@ import {
   dispatchSoleurGo,
   getCcStartSessionRateLimiter,
   handleInteractivePromptResponseCase,
-  hasActiveCcQuery,
+  hasWarmCcQuery,
   resolveCcBashGate,
   drainAutonomousDisclosureGates,
   markConversationAcked,
@@ -127,12 +137,14 @@ const log = createChildLogger("ws");
 type ServiceClient = ReturnType<typeof createServiceClient>;
 let _supabase: ServiceClient | null = null;
 // PR-C §2.10 (#3244): the module-level `supabase` Proxy is RETAINED —
-// it's PERMANENT, used only for the `supabase.auth.getUser(token)` HTTP
-// Bearer validation at the WS handshake (around `:1812`, after Phase 2.10).
-// That call must run BEFORE userId exists (auth-domain bootstrap,
-// structurally pre-tenant-JWT). The 13 tenant data sites in this file
-// migrate to per-call `getFreshTenantClient(userId)` via the
-// `tenantFor(userId)` helper below.
+// it's PERMANENT. Its original reason is the `supabase.auth.getUser(token)`
+// HTTP Bearer validation at the WS handshake (around `:1812`, after Phase 2.10),
+// which must run BEFORE userId exists (auth-domain bootstrap, structurally
+// pre-tenant-JWT). It ALSO serves the service-role-only
+// `list_live_approvals` read on session attach and the requester labeler's
+// cross-tenant reads (workspace_members and auth.admin.getUserById, #9601).
+// The 13 tenant data sites in this file migrate to per-call
+// `getFreshTenantClient(userId)` via the `tenantFor(userId)` helper below.
 const supabase = new Proxy({} as ServiceClient, {
   get(_target, prop) {
     _supabase ??= createServiceClient();
@@ -1356,7 +1368,7 @@ export async function dispatchSoleurGoForConversation(
   let documentArgs: Awaited<
     ReturnType<typeof resolveConciergeDocumentContext>
   > = {};
-  const warmCcQuery = hasActiveCcQuery(conversationId);
+  const warmCcQuery = hasWarmCcQuery(conversationId);
   // crm-lead is a mode flag. A client path (or the stamped sentinel) is not
   // a KB document — do not resolve it.
   const crmLeadTurn = context?.type === "crm-lead" || isCrmLeadModePath(context?.path);
@@ -1502,6 +1514,8 @@ const TC_RECHECK_MESSAGE_TYPES = new Set([
   "chat",
   "interactive_prompt_response",
   "review_gate_response",
+  // #4672 — the Owner's decision is a consent-bearing action like a review-gate answer.
+  "approval_decide",
 ]);
 
 /**
@@ -1724,6 +1738,9 @@ async function handleResumeStream(
       return;
     }
 
+    // #4672 — approval cards are not in the replay ring; re-send the live ones from the table.
+    reattachApprovals(userId, verifiedConvId, { tenant });
+
     const { frames, status } = streamReplayBuffer.replayFrom(verifiedConvId, ackSeq);
     if (status === "incomplete") {
       // Expected/informational (cap too low or buffer reclaimed) — warn, not error.
@@ -1782,6 +1799,48 @@ function replayBufferedDebugEvents(
       sendToClient(userId, { ...frame, replayed: true });
     }
   }
+}
+
+/**
+ * #4672 — re-send the conversation's live approval cards on attach (resume_session, context_path resume,
+ * resume_stream). Fire-and-forget: a failure is one Sentry op inside `reemitLiveApprovals` and must never delay or
+ * fail the attach. While the approval flag is off the only reads are the attaching session's workspace resolution (and
+ * the flag read itself); the `approval_request` table is not touched.
+ */
+function reattachApprovals(
+  userId: string,
+  conversationId: string,
+  /** The attaching session's workspace: given by the site that already knows it, else resolved with the site's tenant client. */
+  workspace: { workspaceId: string } | { tenant: Parameters<typeof resolveCurrentWorkspaceId>[1] },
+): void {
+  void (async () => {
+    const workspaceId = "workspaceId" in workspace ? workspace.workspaceId : await resolveCurrentWorkspaceId(userId, workspace.tenant);
+    return reemitLiveApprovals({
+      userId,
+      conversationId,
+      // The flag is read per workspace. Each row is checked again against its own workspace inside.
+      workspaceId,
+      send: sendToClient,
+      client: () => supabase as unknown as ApprovalRpcClient,
+      // One labeler per attach: its memo is never shared across attaches. Reads through the lazy service proxy above.
+      requesterLabel: createRequesterLabeler(() => supabase as unknown as RequesterQueryClient),
+      viewerRole: async (workspaceId) => {
+        const tenant = await tenantFor(userId, "approval-reattach");
+        // A null tenant (a denied principal) is a failed role read: it throws into the existing viewer-role-failed report
+        // inside reattach, which stays fail-closed (a non-requester gets no frame, the requester a read-only full card).
+        if (!tenant) throw new Error("viewer role read failed");
+        const { data, error } = await tenant.rpc("is_workspace_owner", { p_workspace_id: workspaceId, p_user_id: userId });
+        if (error) throw new Error("viewer role read failed"); // reported by reattach; the card shows the read-only view
+        // Only a boolean answer is a role: a null / undefined / garbage payload is a failed read, never a silent "member".
+        if (typeof data !== "boolean") throw new Error("viewer role read failed");
+        return data ? "owner" : "member";
+      },
+    });
+  })().catch((err) => {
+    // Only the workspace resolution can reject here (`reemitLiveApprovals` never throws): report it, never swallow it. The
+    // attach is unaffected and the inbox row remains the fallback surface for the card.
+    reportApprovalOp("reattachFailed", err, { conversationId, userId, extra: { stage: "resolve-workspace" } });
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -1971,6 +2030,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
             // leave-and-return rebind (buffered frames only; no-op when the
             // ring is gone).
             replayBufferedDebugEvents(userId, row.id);
+            reattachApprovals(userId, row.id, { tenant: tenantResume });
 
             log.info({ userId, conversationId: row.id }, "start_session resumed by context_path");
             break;
@@ -2172,7 +2232,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
         const { data: conv, error: convErr } = await convQuery.single();
 
         if (convErr || !conv) {
-          sendToClient(userId, { type: "error", message: "Conversation not found" });
+          sendToClient(userId, { type: "error", message: CONVERSATION_NOT_FOUND_MESSAGE });
           return;
         }
 
@@ -2181,7 +2241,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           // Could be cross-repo resume attempt OR a disconnected user. Keep
           // the response indistinguishable from "not found" so callers
           // can't probe for existence of cross-repo threads.
-          sendToClient(userId, { type: "error", message: "Conversation not found" });
+          sendToClient(userId, { type: "error", message: CONVERSATION_NOT_FOUND_MESSAGE });
           return;
         }
 
@@ -2343,6 +2403,7 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
         // leave-and-return rebind: emit the conversation's buffered debug
         // frames (marked `replayed`; no-op when the ring is gone).
         replayBufferedDebugEvents(userId, msg.conversationId);
+        reattachApprovals(userId, msg.conversationId, { workspaceId: resumeWorkspaceId });
       } catch (err) {
         Sentry.captureException(err);
         log.error({ userId, err }, "resume_session error");
@@ -2584,18 +2645,28 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           if (pendingLeader) {
             startAgentSession(userId, session.conversationId, pendingLeader, undefined, undefined, pendingContext).catch(
               (err) => {
-                Sentry.captureException(err);
-                log.error({ userId, err }, "startAgentSession error");
+                // #11086/#11599: the lease already reported this refusal; no duplicate raw capture.
+                if (!isLeaseRefusalReported(err)) Sentry.captureException(err);
+                logSessionFailure(log, err, { userId, conversationId: session.conversationId }, {
+                  refused: "startAgentSession refused: stored subscription credential is not usable",
+                  failed: "startAgentSession error",
+                });
                 const errorCode: WSErrorCode | undefined = err instanceof KeyInvalidError
                   ? "key_invalid"
                   : err instanceof ByokDelegationError
                     ? `delegation_${err.reason}` as WSErrorCode
                     : undefined;
-                sendToClient(userId, {
-                  type: "error",
-                  message: sanitizeErrorForClient(err),
-                  errorCode,
-                });
+                // #11086/#11599 — a lease refusal of an unusable stored credential or an unresolved authentication mode gets its
+                // typed frame, not the generic text.
+                const leaseFrame = authFailureFrameFromLeaseError(err);
+                sendToClient(
+                  userId,
+                  leaseFrame ?? {
+                    type: "error",
+                    message: sanitizeErrorForClient(err),
+                    errorCode,
+                  },
+                );
               },
             );
           }
@@ -2803,6 +2874,20 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
         return;
       }
 
+      // #4672 — cross-kind guard: a review-gate answer can NEVER resolve a durable approval. The approval waiter
+      // registry is its own namespace (keyed by approval id) and only a recorded Owner decision wakes it; refusing
+      // here (before any resolver is consulted) means an id that names an approval is never even looked up as a gate.
+      if (typeof msg.gateId === "string" && hasApprovalWaiter(msg.gateId)) {
+        const crossKindUidHash = hashUserId(userId);
+        log.warn({ sec: true, userIdHash: crossKindUidHash, decision: "approval-cross-kind-refused" }, "review_gate_response carried an approval id; refused");
+        sendToClient(userId, {
+          type: "error",
+          message: "This request is an approval and can only be answered from its approval card.",
+          gateId: msg.gateId,
+        });
+        break;
+      }
+
       try {
         // Layer 1: transport-level length guard (defense-in-depth)
         if (typeof msg.selection !== "string" || msg.selection.length > MAX_SELECTION_LENGTH) {
@@ -2851,6 +2936,72 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
           message: sanitizeErrorForClient(err),
           gateId: msg.gateId,
         });
+      }
+      break;
+    }
+
+    // ------------------------------------------------------------------
+    // approval_decide (#4672): the authenticated workspace Owner's decision on a durable approval request.
+    // `userId` is the verified socket user, NEVER a payload field (the strictObject schema has none); the actor inside
+    // the RPC is `auth.uid()` of the tenant client minted for that user, so a forged frame cannot decide as someone
+    // else, and the agent (which never holds this socket or a tenant client) cannot decide at all. This case touches
+    // only the approval decide path: it never resolves a review gate, and `review_gate_response` never reaches it.
+    // ------------------------------------------------------------------
+    case "approval_decide": {
+      if (!session.conversationId) {
+        sendToClient(userId, { type: "error", message: "No active session." });
+        return;
+      }
+      const tenantDecide = await tenantFor(userId, "approval-decide");
+      if (!tenantDecide) {
+        sendToClient(userId, { type: "error", message: "Auth probe failed — please retry." });
+        return;
+      }
+      try {
+        const result = await decideApproval(tenantDecide as unknown as ApprovalRpcClient, {
+          id: msg.approvalId,
+          decision: msg.decision,
+          shownActionSha256: msg.shownActionSha256,
+        });
+        const row = result.approval;
+        logApprovalMarker("SOLEUR_APPROVAL_DECIDED", {
+          approval_id: row.id,
+          tool: row.tool_name,
+          conversation_id: row.conversation_id,
+          decision: msg.decision,
+          outcome: result.outcome,
+          status: row.status,
+        });
+        // Wake the waiter on THIS host only as a hint, and only for a status the database holds. A decide that lands
+        // on another host is seen by the waiter's own poll within one interval.
+        if (row.status !== "pending") wakeApprovalWaiter(row.id, row.status);
+        const statusFrame = {
+          type: "approval_status" as const,
+          approvalId: row.id,
+          conversationId: row.conversation_id,
+          status: row.status,
+        };
+        sendToClient(userId, { ...statusFrame, outcome: result.outcome });
+        // The requester (possibly a different user than the deciding Owner) sees the card settle too.
+        if (row.requested_by_user_id && !isVerifiedRequester(userId, row.requested_by_user_id)) {
+          sendToClient(row.requested_by_user_id, statusFrame);
+        }
+      } catch (err) {
+        // AP409 (#11637, mig 198): the card did not show the current credential vend request. Nothing was recorded and
+        // the row is still pending: the card shows its out-of-date state ("stale") in place; no waiter is woken.
+        if (err instanceof ApprovalVendUnshownError) {
+          reportApprovalOp("vendUnshown", err, { approvalId: msg.approvalId, conversationId: session.conversationId, userId });
+          sendToClient(userId, {
+            type: "approval_status",
+            approvalId: msg.approvalId,
+            conversationId: session.conversationId,
+            status: "pending",
+            outcome: "stale",
+          });
+          break;
+        }
+        reportApprovalOp("decideFailed", err, { approvalId: msg.approvalId, conversationId: session.conversationId, userId });
+        sendToClient(userId, { type: "error", message: "Could not record your decision. Please try again." });
       }
       break;
     }
@@ -2983,6 +3134,8 @@ export async function handleMessage(userId: string, raw: string): Promise<void> 
     case "debug_event":
     case "review_gate":
     case "autonomous_disclosure":
+    case "approval_request": // #4672 — server→client only (cards are emitted by the gate and on attach)
+    case "approval_status":
     case "autonomous_posture":
     case "session_started":
     case "session_resumed":

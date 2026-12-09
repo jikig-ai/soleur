@@ -46,6 +46,8 @@ WF="${MHM_WORKFLOW:-$WF}"
 SENTRY_TF="${MHM_SENTRY_TF:-$REPO_ROOT/apps/web-platform/infra/sentry/cron-monitors.tf}"
 RUNNER_SH="$REPO_ROOT/scripts/test-all.sh"
 INFRA_VALIDATION="${MHM_INFRA_VALIDATION:-$REPO_ROOT/.github/workflows/infra-validation.yml}"
+# The (PAR) row's reference: the legs must install at least what ci.yml's same-named jobs install (#12990).
+CI_WORKFLOW="${MHM_CI_WORKFLOW:-$REPO_ROOT/.github/workflows/ci.yml}"
 
 PASS=0
 FAIL=0
@@ -74,10 +76,21 @@ if ! command -v python3 >/dev/null 2>&1; then
   exit 1
 fi
 
+# Checked here, not inside the heredoc: a failed import there surfaces only as a traceback under the
+# generic "guard script did not run cleanly" FAIL. Exit 1 is this file's pre-check convention (F1 as amended).
+if ! python3 -c 'import yaml' 2>/dev/null; then
+  echo "  [FAIL] PyYAML required for the (PAR) parity row (python3 -c 'import yaml' failed)" >&2
+  exit 1
+fi
+if [[ ! -f "$CI_WORKFLOW" ]]; then
+  echo "  [FAIL] ci.yml not found at $CI_WORKFLOW" >&2
+  exit 1
+fi
+
 RESULT_FILE="$(mktemp -t mhm-guards.XXXXXXXX)" || exit 1
 trap 'rm -f "$RESULT_FILE"' EXIT
 
-python3 - "$WF" "$RUNNER_SH" "$SENTRY_TF" "$INFRA_VALIDATION" >"$RESULT_FILE" 2>&1 <<'PY'
+python3 - "$WF" "$RUNNER_SH" "$SENTRY_TF" "$INFRA_VALIDATION" "$CI_WORKFLOW" >"$RESULT_FILE" 2>&1 <<'PY'
 import re, sys, math
 
 wf_path = sys.argv[1]
@@ -112,8 +125,9 @@ FILER   = "Create issue on failure"
 CLOSER  = "Close issue on success"
 BEAT    = "Sentry check-in (final)"
 
-# The five leg jobs. Order is display order; the report job `needs` all five.
-LEG_JOBS = ("test-webplat", "test-bun", "test-scripts", "test-scripts-heavy", "test-infra")
+# The six leg jobs (#12626 added test-webplat-mutations). Order is display
+# order; the report job `needs` all six.
+LEG_JOBS = ("test-webplat", "test-webplat-mutations", "test-bun", "test-scripts", "test-scripts-heavy", "test-infra")
 import os
 manifest_dir = os.path.dirname(runner_path)
 
@@ -129,19 +143,19 @@ elif "!cancelled()" not in f_if:
 else:
     ok("(1) filer if: carries !cancelled() (defeats the implicit success())")
 
-# ---- (2) filer fires on NOT-success, disjunctively over the five leg jobs ---
+# ---- (2) filer fires on NOT-success, disjunctively over the six leg jobs ----
 if f_if:
     has_or = "||" in f_if
     _needs_ne = [j for j in LEG_JOBS
                  if re.search(r"needs\." + j + r"\.result\s*!=\s*'success'", f_if)]
-    if has_or and len(_needs_ne) == 5:
+    if has_or and len(_needs_ne) == 6:
         ok("(2) filer fires on any leg result != success")
     else:
         bad("(2) filer fires on any leg result != success",
             f"matched={_needs_ne} -- a job/leg timeout is `cancelled` and a skipped leg is `skipped`; "
             "`== 'failure'` misses both, and && would need ALL to fail. if=" + f_if)
 
-# ---- (3) closer is strict AND on success, over the five leg jobs -----------
+# ---- (3) closer is strict AND on success, over the six leg jobs ------------
 c_if = step_if(CLOSER)
 if c_if is None:
     bad("(3) closer step and its if: exist", "step or if: not found")
@@ -149,10 +163,10 @@ else:
     has_and = "&&" in c_if
     _needs_eq = [j for j in LEG_JOBS
                  if re.search(r"needs\." + j + r"\.result\s*==\s*'success'", c_if)]
-    if has_and and len(_needs_eq) == 5:
-        ok("(3) closer requires all five leg results == success")
+    if has_and and len(_needs_eq) == 6:
+        ok("(3) closer requires all six leg results == success")
     else:
-        bad("(3) closer requires all five leg results == success",
+        bad("(3) closer requires all six leg results == success",
             f"matched={_needs_eq} -- a loosened closer auto-closes the tracker while main is red -- "
             "defect B's consequence. if=" + c_if)
     if "always()" in c_if:
@@ -180,7 +194,7 @@ if "github.event.inputs.dry_run" in stripped:
 else:
     ok("(4b) dry_run read via the typed `inputs` context, not github.event.inputs")
 
-# ---- (5) the five leg jobs are the report's needs, referenced in lockstep --
+# ---- (5) the six leg jobs are the report's needs, referenced in lockstep ---
 # A partial reference set means one leg's verdict is silently dropped from the
 # filer, closer or heartbeat. The report job's needs: list is also asserted:
 # a leg missing from it makes the report run BEFORE the leg finishes.
@@ -191,9 +205,9 @@ _needs_decl = re.search(r'^    needs:\s*\[(?P<l>[^\]]*)\]', _rep_body, re.M)
 _declared = [x.strip() for x in (_needs_decl.group("l").split(",") if _needs_decl else [])]
 _missing_decl = [j for j in LEG_JOBS if j not in _declared]
 if _rep and not _missing_decl:
-    ok("(5) report needs: lists all five leg jobs")
+    ok("(5) report needs: lists all six leg jobs")
 else:
-    bad("(5) report needs: lists all five leg jobs",
+    bad("(5) report needs: lists all six leg jobs",
         f"declared={_declared} missing={_missing_decl} -- a leg outside needs: "
         "lets the report run before the leg finishes and drops its result")
 if re.search(r'^    if:\s*always\(\)\s*$', _rep_body, re.M):
@@ -207,9 +221,9 @@ for _j in LEG_JOBS:
     _lockstep.append((tok, stripped.count(tok)))
 _counts = {c for _, c in _lockstep}
 if _counts and len(_counts) == 1 and _counts != {0}:
-    ok(f"(5c) the five needs.*.result tokens are referenced in lockstep ({_lockstep[0][1]} each)")
+    ok(f"(5c) the six needs.*.result tokens are referenced in lockstep ({_lockstep[0][1]} each)")
 else:
-    bad("(5c) the five needs.*.result tokens are referenced in lockstep",
+    bad("(5c) the six needs.*.result tokens are referenced in lockstep",
         repr(_lockstep) + " -- a partial reference set drops a leg's verdict")
 
 # ---- (6) ceiling arithmetic -------------------------------------------------
@@ -260,10 +274,12 @@ else:
 # Anything between the pipeline and the read makes rc always 0 -- a silent false
 # pass, strictly worse than the original bug.
 run_lines = [l.rstrip() for l in stripped.splitlines()]
+# Both invocation shapes: the test-all.sh legs and the test-webplat-mutations
+# leg's direct `bash apps/web-platform/test/<battery>.test.sh` pipeline (#12626).
 pipe_idx = [i for i, l in enumerate(run_lines)
-            if re.search(r'bash scripts/test-all\.sh .*\|\s*tee', l)]
+            if re.search(r'bash (scripts/test-all\.sh|"apps/web-platform/test/)[^\n]*\|\s*tee', l)]
 if not pipe_idx:
-    bad("(7) suite invocations pipe into tee", "no `test-all.sh ... | tee` found")
+    bad("(7) suite invocations pipe into tee", "no `... | tee` pipeline found")
 else:
     bad_sites = []
     for i in pipe_idx:
@@ -580,7 +596,7 @@ def _step_block(name):
     return m.group("b") if m else ""
 
 _kproblems = []
-for _sname in ("Run test suite", "Run infra suites"):
+for _sname in ("Run test suite", "Run infra suites", "Run mutation battery"):
     for _m in re.finditer(r'^      - name: ' + re.escape(_sname) + r'\s*$', stripped, re.M):
         _rest = stripped[_m.end():]
         _nxt = re.search(r'^      - (?:name|uses):', _rest, re.M)
@@ -594,15 +610,15 @@ for _sname in ("Run test suite", "Run infra suites"):
         if "t0=$SECONDS" not in _sb:
             _kproblems.append(f"a {_sname!r} step never starts its timer")
 _n_suite = len(re.findall(r'^        id: suite\s*$', stripped, re.M))
-if _n_suite != 5:
-    _kproblems.append(f"expected 5 `id: suite` leg suite steps, found {_n_suite}")
+if _n_suite != 6:
+    _kproblems.append(f"expected 6 `id: suite` leg suite steps, found {_n_suite}")
 _n_status = stripped.count("printf 'elapsed_s=%s\\n'")
-if _n_status != 5:
-    _kproblems.append(f"expected 5 status.env elapsed_s writes, found {_n_status}")
-if stripped.count("${LEG_ID}_elapsed_s") < 5:
-    _kproblems.append("fewer than 5 ${LEG_ID}_elapsed_s notice tokens")
-if stripped.count("^[0-9]+$") < 10:
-    _kproblems.append(f"numeric guards (^[[0-9]+$) found {stripped.count('^[0-9]+$')}, expected >= 10 (stage step x2 per leg)")
+if _n_status != 6:
+    _kproblems.append(f"expected 6 status.env elapsed_s writes, found {_n_status}")
+if stripped.count("${LEG_ID}_elapsed_s") < 6:
+    _kproblems.append("fewer than 6 ${LEG_ID}_elapsed_s notice tokens")
+if stripped.count("^[0-9]+$") < 12:
+    _kproblems.append(f"numeric guards (^[[0-9]+$) found {stripped.count('^[0-9]+$')}, expected >= 12 (stage step x2 per leg)")
 _rbb = _step_block("Record step outcomes")
 if 'mint=${{ steps.mintwatch.outputs.verdict }}' not in _rbb and "mint=" not in _rbb:
     _kproblems.append("the aggregate notice lacks mint=")
@@ -737,10 +753,10 @@ _iv_m = re.search(r'^  deploy-script-tests:\s*\n((?:.*\n)*?)(?=^  [A-Za-z0-9_-]+
 _iv_ro = re.search(r'^    runs-on:\s*(\S+)\s*$', _iv_m.group(1), re.M).group(1) if _iv_m else None
 _ro_map = {k: v for k, v in _job_runs_on_all(stripped).items() if k in LEG_JOBS + ("report",)}
 _bad_ro = {k: v for k, v in _ro_map.items() if v != _iv_ro or (v and "latest" in v)}
-if _iv_ro and not _bad_ro and len(_ro_map) == 6:
-    ok(f"(12c) all six jobs run on {_iv_ro}, the same pinned label as deploy-script-tests")
+if _iv_ro and not _bad_ro and len(_ro_map) == 7:
+    ok(f"(12c) all seven jobs run on {_iv_ro}, the same pinned label as deploy-script-tests")
 else:
-    bad("(12c) all six jobs run on the same pinned label as deploy-script-tests",
+    bad("(12c) all seven jobs run on the same pinned label as deploy-script-tests",
         f"iv={_iv_ro} monitor={_ro_map} bad={_bad_ro}")
 
 # ---- (S1) the matrices match the ADR-240 manifests' declared n --------------
@@ -760,9 +776,11 @@ def _job_matrix(job):
     _m = re.search(r'^        shard:\s*\[(?P<l>[^\]]*)\]', _b, re.M)
     return [x.strip().strip('"\'') for x in (_m.group("l").split(",") if _m else [])]
 _s1p = []
+_n_by_group = {}
 for _job, _mf in (("test-scripts", "suite-shard-legs.tsv"),
                   ("test-scripts-heavy", "suite-shard-legs-heavy.tsv")):
     _n = _manifest_n(manifest_dir + "/" + _mf)
+    _n_by_group[_job] = _n
     _sh = _job_matrix(_job)
     _want = [f"{i}/{_n}" for i in range(1, (_n or 0) + 1)]
     if _n is None:
@@ -774,7 +792,9 @@ if _job_matrix("test-webplat") != ["1/2", "2/2"]:
 if _s1p:
     bad("(S1) shard matrices match the ADR-240 manifests", "; ".join(_s1p))
 else:
-    ok("(S1) shard matrices match the ADR-240 manifests (light=8, heavy=3, webplat=2)")
+    ok(f"(S1) shard matrices match the ADR-240 manifests "
+       f"(light={_n_by_group['test-scripts']}, "
+       f"heavy={_n_by_group['test-scripts-heavy']}, webplat=2)")
 
 # ---- (S2) SCRIPTS_SHARD is bound to matrix.shard on the two scripts jobs ------
 _s2p = []
@@ -807,27 +827,79 @@ if "pattern: monitor-leg-*" not in stripped:
 if "path: /tmp/leg-reports" not in stripped:
     _s3p.append("leg reports are not downloaded to /tmp/leg-reports")
 _up = re.findall(r'name:\s*monitor-leg-([A-Za-z0-9_${{}}.\-]+)', stripped)
-if len(_up) != 5:
-    _s3p.append(f"expected 5 monitor-leg-* upload steps, found {len(_up)}: {_up}")
+if len(_up) != 6:
+    _s3p.append(f"expected 6 monitor-leg-* upload steps, found {len(_up)}: {_up}")
 if _s3p:
     bad("(S3) one monitor-leg-* artifact per leg job and a patterned download", "; ".join(_s3p))
 else:
     ok("(S3) one monitor-leg-* artifact per leg job and a patterned download")
 
-# EXPECTED_LEGS must equal the derived set: webplat x2 + bun + scripts x8 +
-# heavy x3 + infra = 15.
+# EXPECTED_LEGS must equal the derived set: webplat x2 + mut x3 + bun +
+# scripts xN + heavy xM + infra (#12626). The mut-* leg ids are derived
+# from the job's own matrix.battery literals and its LEG_ID prefix, so a stem
+# dropped from the matrix OR a LEG_ID rename reds here. The scripts/heavy
+# counts come from the committed manifests' `# n=` lines — restating them as
+# literals here is exactly the drift this guard exists to catch (a K bump that
+# updates the matrix but not EXPECTED_LEGS must go RED, and a restated
+# literal would silently agree with the stale yml).
+_light_n = _manifest_n(manifest_dir + "/suite-shard-legs.tsv") or 0
+_heavy_n = _manifest_n(manifest_dir + "/suite-shard-legs-heavy.tsv") or 0
+_mut_b = _jobs_blocks.get("test-webplat-mutations", "")
+_mut_list = re.search(r'^        battery:\s*\[(?P<l>[^\]]*)\]', _mut_b, re.M)
+_mut_bats = [x.strip().strip('"\'') for x in (_mut_list.group("l").split(",") if _mut_list else [])]
+_mut_pref = re.search(r'LEG_ID:\s*(?P<p>[A-Za-z0-9_-]+)\$\{\{\s*matrix\.battery\s*\}\}', _mut_b)
+_mut_pref = _mut_pref.group("p") if _mut_pref else ""
 _exp = re.search(r'^      EXPECTED_LEGS:\s*"([^"]+)"', stripped, re.M)
 _exp_legs = _exp.group(1).split() if _exp else []
 _derived = (["webplat-0", "webplat-1", "bun"] +
-            [f"scripts-{i}" for i in range(8)] +
-            [f"heavy-{i}" for i in range(3)] +
+            [f"{_mut_pref}{b}" for b in _mut_bats] +
+            [f"scripts-{i}" for i in range(_light_n)] +
+            [f"heavy-{i}" for i in range(_heavy_n)] +
             ["infra"])
-if sorted(_exp_legs) == sorted(_derived):
-    ok("(S4) EXPECTED_LEGS enumerates all 15 legs")
+if sorted(_exp_legs) == sorted(_derived) and _mut_bats and _mut_pref:
+    ok(f"(S4) EXPECTED_LEGS enumerates all {len(_derived)} legs")
 else:
-    bad("(S4) EXPECTED_LEGS enumerates all 15 legs",
+    bad(f"(S4) EXPECTED_LEGS enumerates all {len(_derived)} legs",
         f"expected={_derived} got={_exp_legs} -- a leg outside the list is invisible "
         "to the report's missing-leg accounting")
+
+# ---- (S7) the mutation legs carry the batteries the webplat leg declines (#12626) ----
+# The three web-platform mutation batteries are the coverage this job exists
+# for: scripts/test-all.sh skip_suite-declines their webplat registrations
+# under VITEST_SHARD, so a monitor that never runs them again is a silent
+# coverage hole no leg's verdict reports. Asserted here: a 3-stem
+# matrix.battery, a DIRECT battery invocation (never test-all.sh — its shard
+# gate would decline the registrations and a group run would re-run the whole
+# webplat suite set), and no VITEST_SHARD or TEST_GROUP env sneaking back in.
+_mut_p = []
+if _mut_bats != ["approval-guard1-mutation", "destroy-ask-mutation", "home-census-mutations"]:
+    _mut_p.append(f"matrix.battery={_mut_bats} != the three webplat battery stems")
+if "apps/web-platform/test/${{ matrix.battery }}.test.sh" not in _mut_b:
+    _mut_p.append("the leg does not invoke the battery script directly")
+if re.search(r'bash scripts/test-all\.sh', _mut_b):
+    _mut_p.append("the leg invokes test-all.sh — its VITEST_SHARD gate declines every battery registration")
+if "VITEST_SHARD" in _mut_b or "TEST_GROUP" in _mut_b:
+    _mut_p.append("VITEST_SHARD/TEST_GROUP set on the mutation leg — the batteries must run whole")
+if _mut_p:
+    bad("(S7) test-webplat-mutations carries the three battery stems via direct invocation", "; ".join(_mut_p))
+else:
+    ok("(S7) test-webplat-mutations carries the three battery stems via direct invocation")
+
+# ---- (S8) a completed-but-failing mut leg emits a `RED ` verdict (#12626 review) ----
+# The filer's cap_fail gate recognizes only the runner's own verdict tokens
+# (`^RED `, `^UNACCOUNTED `, a `=== N suites:` failed breakdown, or the
+# [FAIL]+short-terminal pairing). The batteries emit NONE of those, so a leg
+# that runs to completion and legitimately fails would title "did not
+# complete" — censored-leg semantics applied to a verdict-bearing capture.
+# The leg must emit `RED <path>` into the teed capture on non-zero exit; a
+# censored leg never reaches the emit, which preserves the complete-vs-timeout
+# split the filer relies on.
+if re.search(r'RED apps/web-platform/test/\$\{\{ matrix\.battery \}\}\.test\.sh', _mut_b):
+    ok("(S8) mut leg emits a `RED ` verdict into the capture on non-zero exit")
+else:
+    bad("(S8) mut leg emits a `RED ` verdict into the capture on non-zero exit",
+        "no `RED ` emit found — a completed-but-failing battery leg files as "
+        "'did not complete' instead of 'tests failing'")
 
 # ---- (S5) exactly one Sentry check-in owner -----------------------------------
 _n_beat = len(re.findall(r'uses:\s*\./\.github/actions/sentry-heartbeat', stripped))
@@ -840,7 +912,7 @@ else:
 
 # ---- (S6) every leg emits its own SOLEUR_MAIN_HEALTH notice -------------------
 _n_notice = len(re.findall(r'::notice title=main-health-outcomes::SOLEUR_MAIN_HEALTH \$\{LEG_ID\}=\$\{SUITE_OUTCOME\}', stripped))
-if _n_notice == 5:
+if _n_notice == 6:
     ok("(S6) every leg job emits its SOLEUR_MAIN_HEALTH per-leg notice")
 else:
     bad("(S6) every leg job emits its SOLEUR_MAIN_HEALTH per-leg notice",
@@ -902,6 +974,30 @@ if _mw_p:
 else:
     ok("(MW) mintwatch reads the newest mint run, reds on failure|startup_failure, fails open loud")
 
+# ---- (APT) the bubblewrap/socat install steps (#13512) ----------------------
+# Both legs install through .github/scripts/apt-install-retry.sh, whose own caps bound the step
+# (690 s worst case). The step carries NO timeout-minutes: check (6) reads the FIRST step ceiling in
+# the job as the suite's ceiling, so a timed apt step ahead of the suite would shadow it.
+# The job ceiling's room for the 690 s is pinned by W5 in .github/scripts/test/test-apt-install-retry.sh.
+_apt_name = "Install bubblewrap (C4 render sandbox) and socat (SDK sandbox startup check)"
+_apt_blocks = [m.group("b") for m in re.finditer(
+    r'^      - name: ' + re.escape(_apt_name) + r'\s*$(?P<b>(?:.*\n)*?)(?=^      - (?:name|uses):|\Z)',
+    stripped + "\n", re.M)]
+_apt_p = []
+if len(_apt_blocks) != 2:
+    _apt_p.append(f"expected 2 apt steps (one per webplat leg), found {len(_apt_blocks)}")
+for _i, _ab in enumerate(_apt_blocks, 1):
+    if not re.search(r'(?m)^\s*bash \.github/scripts/apt-install-retry\.sh bubblewrap socat\s*$', _ab):
+        _apt_p.append(f"apt step {_i} does not call the helper")
+    if "apt-get" in _ab:
+        _apt_p.append(f"apt step {_i} calls apt-get directly")
+    if "timeout-minutes:" in _ab:
+        _apt_p.append(f"apt step {_i} declares timeout-minutes — check (6) would read it as the suite's ceiling")
+if _apt_p:
+    bad("(APT) both apt steps call the bounded helper and carry no step ceiling", "; ".join(_apt_p))
+else:
+    ok("(APT) both apt steps call the bounded helper and carry no step ceiling")
+
 # The verdict's THREE consumers — computed but unread is the feature's vacuous form.
 _mw_w = []
 _f_if = step_if(FILER) or ""
@@ -932,6 +1028,413 @@ else:
     bad("(MWc) the filer has a mint-red arm that names the measured conclusion",
         "a mint-red-only run would fall into the setup-failure arm and file a body "
         "naming nothing this run measured")
+
+# ---- (PAR) the monitor's legs carry ci.yml's install steps verbatim (#12990) -------------------
+#
+# test-bun drifted: ci.yml added `npm ci` in plugins/soleur/lib/kb-semantic, the monitor did not,
+# and with CI=true the kb-semantic AT4 probe ran against a module that was never installed.
+# WHAT THIS CHECKS (and only this):
+#   1. the leg set: every ci.yml `test-*` job is a monitor leg, and every monitor leg except
+#      MONITOR_ONLY_LEGS is a ci.yml `test-*` job;
+#   2. every INSTALL STEP in a paired ci.yml job appears in the same-named monitor job with the
+#      same (effective working-directory, run text), or for a local action the same (uses, with).
+#      An install step is a run: holding an npm ci-family command (ci, clean-install, ic,
+#      install-clean, cit, install-ci-test; also `npm --prefix X ci`), a local npm install / i /
+#      add / it / install-test or abbreviation (not -g/--global/--location=global), a
+#      bun|pnpm|yarn install|i|add|ci, or a bare `yarn`; or any `uses: ./` step. Detection reads
+#      every line (backslash continuations joined) and every shell segment (&&, ||, ;, |, &).
+#      Over-detection only ever reds. A monitor step (or job) carrying `if:` or a truthy
+#      `continue-on-error` matches nothing. ci.yml is the reference; the monitor may install MORE;
+#   3. each matched monitor install step runs BEFORE the leg's suite step (the first step that
+#      runs scripts/test-all.sh), so an install moved after the tests reds;
+#   4. every monitor install step's working directory exists (with package-lock.json for npm ci)
+#      and every monitor setup-node cache-dependency-path entry resolves, so a stale monitor-only
+#      install reds in the PR that deletes the directory.
+# OUT OF SCOPE: installs run inside scripts (`bash scripts/x.sh`, make), container/services
+# images, matrix values (pinned by EXPECTED_LEGS), step or job env (npm_config_*, NODE_ENV), a
+# step's `shell:`, post-install steps, actions/cache steps, a setup-node `cache:` key, the
+# existence of a `--prefix`/`cd` target (only the step's working directory is checked), and the
+# apt / likec4 / `npm -g` classes (F1). Both files are parsed with PyYAML: ci.yml mentions
+# `npm ci` in comments, and key order varies.
+import copy, glob, json, posixpath
+import yaml
+
+ci_path = sys.argv[5]
+repo_root = os.path.dirname(manifest_dir)
+MONITOR_ONLY_LEGS = ("test-infra",)
+KB_DIR = "plugins/soleur/lib/kb-semantic"
+_MON = ".github/workflows/main-health-monitor.yml"
+_FIX = (f"copy the ci.yml step into {_MON}'s same-named job verbatim (same working-directory and run "
+        "text), before its suite step; if the ci.yml step also runs the tests, first move its install "
+        "into its own step in ci.yml")
+
+def _jobs(doc):
+    """A document that is not a mapping, or has no `jobs` mapping, is ZERO jobs (trips the
+    leg-set check through bad(), never a crash)."""
+    if not isinstance(doc, dict):
+        return {}
+    j = doc.get("jobs")
+    return j if isinstance(j, dict) else {}
+
+_NPM_CI = re.compile(r'\bnpm\b[^\n]*?\s(ci|clean-install|ic|install-clean|isntall-clean|cit|install-ci-test)(?![\w-])')
+_NPM_INSTALL = re.compile(r'\bnpm\b[^\n]*?\s(install|i|in|ins|inst|insta|instal|isnt|isnta|isntal|isntall|add|it|install-test)(?![\w-])')
+_NPM_GLOBAL = re.compile(r'(^|\s)(-g|--global|--location=global)(?![\w-])')
+_OTHER_PM = re.compile(r'\b(bun|pnpm|yarn)\s+(install|i|add|ci)(?![\w-])')
+_BARE_YARN = re.compile(r'^\s*\(?\s*yarn(\s+-\S+)*\s*\)?\s*$')
+_SEGMENT = re.compile(r'&&|\|\||;|\||&')
+
+def _run_installs(run):
+    """(is_install, uses_npm_ci) for one run: text, judged per shell segment after joining
+    backslash-newline continuations; blank and whole-line # comments are skipped."""
+    hit = npm_ci = False
+    for line in run.replace("\\\n", " ").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        for seg in _SEGMENT.split(line):
+            if _NPM_CI.search(seg):
+                hit = npm_ci = True
+            elif _OTHER_PM.search(seg) or _BARE_YARN.match(seg):
+                hit = True
+            elif _NPM_INSTALL.search(seg) and not _NPM_GLOBAL.search(seg):
+                hit = True
+    return hit, npm_ci
+
+def _gated(node):
+    return isinstance(node, dict) and ("if" in node or bool(node.get("continue-on-error")))
+
+def install_steps(doc, job_name, monitor=False):
+    """{key: (label, step index)} of the install steps in one job. key = ("run", normpath(effective
+    wd), stripped run) or ("uses", uses, canonical with). The effective working directory is step
+    -> job defaults.run -> workflow defaults.run -> `.`. With monitor=True, a gated step or job
+    contributes nothing."""
+    out = {}
+    job = _jobs(doc).get(job_name)
+    if not isinstance(job, dict) or (monitor and _gated(job)):
+        return out
+    wf_wd = ((doc.get("defaults") or {}).get("run") or {}).get("working-directory")
+    job_wd = ((job.get("defaults") or {}).get("run") or {}).get("working-directory")
+    for i, step in enumerate(job.get("steps") or []):
+        if not isinstance(step, dict) or (monitor and _gated(step)):
+            continue
+        label = step.get("name") or step.get("uses") or f"step#{i}"
+        uses, run = step.get("uses"), step.get("run")
+        if isinstance(uses, str) and uses.startswith("./"):
+            out[("uses", uses, json.dumps(step.get("with") or {}, sort_keys=True))] = (label, i)
+        elif isinstance(run, str) and _run_installs(run)[0]:
+            wd = posixpath.normpath(str(step.get("working-directory") or job_wd or wf_wd or "."))
+            out[("run", wd, run.strip())] = (label, i)
+    return out
+
+def _suite_idx(doc, job_name):
+    job = _jobs(doc).get(job_name)
+    for i, step in enumerate((job.get("steps") or []) if isinstance(job, dict) else []):
+        if isinstance(step, dict) and "scripts/test-all.sh" in str(step.get("run", "")):
+            return i
+    return None
+
+def stale_paths(mon_doc, root):
+    """Monitor install directories / lockfiles / setup-node cache entries that do not exist."""
+    out = []
+    for j in LEG_JOBS:
+        for key, (label, _i) in install_steps(mon_doc, j).items():
+            if key[0] != "run":
+                continue
+            d = os.path.join(root, key[1])
+            if not os.path.isdir(d):
+                out.append(("stale-dir", f"{_MON} {j}: step '{label}' runs in {key[1]}, which does not exist; delete the step or fix its working-directory"))
+            elif _run_installs(key[2])[1] and not os.path.isfile(os.path.join(d, "package-lock.json")):
+                out.append(("stale-lockfile", f"{_MON} {j}: step '{label}' runs npm ci in {key[1]}, which has no package-lock.json; delete the step or fix its working-directory"))
+        job = _jobs(mon_doc).get(j)
+        for step in (job.get("steps") or []) if isinstance(job, dict) else []:
+            if not isinstance(step, dict):
+                continue
+            w = step.get("with")
+            if not (str(step.get("uses", "")).startswith("actions/setup-node@") and isinstance(w, dict)):
+                continue
+            cdp = w.get("cache-dependency-path")
+            for entry in (cdp.splitlines() if isinstance(cdp, str) else []):
+                entry = entry.strip()
+                if entry and not glob.glob(os.path.join(root, entry)):
+                    out.append(("stale-cache", f"{_MON} {j}: setup-node cache-dependency-path entry {entry} does not exist; remove or fix it"))
+    return out
+
+def parity_violations(mon_doc, ci_doc, root=repo_root):
+    """Every violation, each tagged with its kind; plus the paired legs and the install count."""
+    out = []
+    mon_jobs, ci_jobs = _jobs(mon_doc), _jobs(ci_doc)
+    ci_legs = {j for j in ci_jobs if isinstance(j, str) and j.startswith("test-")}
+    want = set(LEG_JOBS) - set(MONITOR_ONLY_LEGS)
+    for j in sorted(ci_legs - want):
+        out.append(("leg-set", f"ci.yml job {j} has no monitor leg: add it to {_MON} and to LEG_JOBS in this suite"
+                    + (" (or drop it from MONITOR_ONLY_LEGS)" if j in MONITOR_ONLY_LEGS else "")))
+    for j in sorted(want - ci_legs):
+        out.append(("leg-set", f"monitor leg {j} has no ci.yml job of that name: rename the {_MON} job and its LEG_JOBS entry to match ci.yml, or remove both"))
+    for j in sorted(want - set(mon_jobs)):
+        out.append(("leg-set", f"monitor leg {j} is in LEG_JOBS but not in {_MON}: add the job or drop it from LEG_JOBS"))
+    pairs = sorted(ci_legs & want & set(mon_jobs))
+    with_installs = 0
+    for j in pairs:
+        ci_steps = install_steps(ci_doc, j)
+        m_steps = install_steps(mon_doc, j, monitor=True)
+        if ci_steps:
+            with_installs += 1
+        suite = _suite_idx(mon_doc, j)
+        for key in sorted(ci_steps):
+            label = ci_steps[key][0]
+            if key in m_steps:
+                if suite is not None and m_steps[key][1] > suite:
+                    out.append(("install-after-suite", f"{_MON} {j}: step '{m_steps[key][0]}' runs after the suite step; move it above 'Run test suite'"))
+                continue
+            near = [l for k, (l, _i) in m_steps.items() if k[0] == key[0] and k[1] == key[1]]
+            hint = (f"; monitor step '{near[0]}' in the same place differs from ci.yml, so edit it to match rather than adding a copy"
+                    if near else "; fix: " + _FIX)
+            out.append(("missing-install", f"{j}: ci.yml step '{label}' ({key[0]} in {key[1]}) has no verbatim, ungated copy in {_MON}{hint}"))
+    if len(pairs) < 5:
+        out.append(("pairs<5", f"only {len(pairs)} leg job(s) paired with ci.yml: {pairs}; unpaired: {sorted(want - set(pairs))} (defence in depth behind the leg-set row)"))
+    if with_installs < 3:
+        out.append(("installs<3", f"only {with_installs} paired job(s) carry an install step in ci.yml; the detector or ci.yml changed, so check the (PAR-DET) row"))
+    out.extend(stale_paths(mon_doc, root))
+    return out, pairs, with_installs
+
+def perm_violations(doc):
+    """The workflow default is read-only; every leg is read-only (no block, or only read/none);
+    `report` holds exactly {contents: read, issues: write}; no other job declares permissions."""
+    out = []
+    def _ro(p):
+        return p == "read-all" or (isinstance(p, dict) and all(v in ("read", "none") for v in p.values()))
+    if not _ro(doc.get("permissions") if isinstance(doc, dict) else None):
+        out.append(f"workflow-level permissions must be read-only, got {doc.get('permissions') if isinstance(doc, dict) else None!r}")
+    for j, d in _jobs(doc).items():
+        p = d.get("permissions") if isinstance(d, dict) else None
+        if j == "report":
+            if p != {"contents": "read", "issues": "write"}:
+                out.append(f"report must declare exactly {{contents: read, issues: write}}, got {p!r}")
+        elif p is not None and not _ro(p):
+            out.append(f"job {j} declares {p!r}; legs run third-party code and must stay read-only")
+    return out
+
+try:
+    _mon_doc = yaml.safe_load(raw)
+    _ci_doc = yaml.safe_load(open(ci_path).read())
+except Exception as e:  # a parse failure is a red, never a skipped row
+    _mon_doc, _ci_doc = None, None
+    bad("(PAR) both workflows parse as YAML", f"{type(e).__name__}: {e}")
+
+_viol, _pairs, _ninst = parity_violations(_mon_doc, _ci_doc)
+for _kinds, _row in ((("leg-set",), "(PAR) the monitor's legs are exactly ci.yml's test-* jobs (plus test-infra)"),
+                     (("missing-install",), "(PAR) the monitor's legs carry every ci.yml install step verbatim"),
+                     (("install-after-suite",), "(PAR) every matched monitor install step runs before the leg's suite step"),
+                     (("stale-dir", "stale-lockfile", "stale-cache"), "(PAR) every monitor install directory and cache path exists")):
+    _miss = [d for k, d in _viol if k in _kinds]
+    if _miss:
+        bad(_row, "; ".join(_miss))
+    else:
+        ok(_row)
+_floor = [d for k, d in _viol if k in ("pairs<5", "installs<3")]
+if _floor:
+    bad("(PAR) parity floors (>= 5 paired legs, >= 3 with installs)", "; ".join(_floor))
+else:
+    ok(f"(PAR) parity floors (>= 5 paired legs, >= 3 with installs): {len(_pairs)} paired, {_ninst} with installs")
+
+# Permissions (#12990 review): only `report` writes issues; the legs, which load third-party code
+# (the kb-semantic tree: onnxruntime, sharp), hold a read-only token.
+_pv = perm_violations(_mon_doc)
+if _pv:
+    bad("(PAR-PERM) the workflow and every leg are read-only; only report holds issues: write", "; ".join(_pv))
+else:
+    ok("(PAR-PERM) the workflow and every leg are read-only; only report holds issues: write")
+
+# The detector itself, table-driven: every install spelling is detected, and the excluded classes
+# (global installs, non-install commands) are not.
+_DET_YES = ["npm ci", "npm clean-install", "npm ic", "npm install-clean", "npm cit", "npm install-ci-test",
+            "npm it", "npm install-test", "npm i", "npm in", "npm install --no-save", "npm add x",
+            "npm --prefix x ci", "npm \\\nci", "CI=true npm ci", "pnpm install", "pnpm i", "yarn",
+            "yarn --frozen-lockfile", "yarn install", "bun install", "bun i", "bun add x", "bun ci",
+            "set -euo pipefail\nnpm ci", "npm i -g pnpm && npm install", "npm install a & npm install -g b"]
+_DET_NO = ["npm install -g likec4@1.60.0 --ignore-scripts   # literals", "npm i --global x",
+           "npm install --location=global x", "npm run test", "echo hi", "bash scripts/test-all.sh bun",
+           "# npm ci", "npm install --global-style -g x"]
+_det_bad = [f"missed: {r!r}" for r in _DET_YES if not _run_installs(r)[0]] + \
+           [f"false hit: {r!r}" for r in _DET_NO if _run_installs(r)[0]]
+if _det_bad:
+    bad("(PAR-DET) every install spelling is detected and global/non-install commands are not", "; ".join(_det_bad))
+else:
+    ok("(PAR-DET) every install spelling is detected and global/non-install commands are not")
+
+# Mutation rows: each edits DEEP COPIES, asserts the edit LANDED, then asserts the verdict
+# function reports its own kind. Clean rows assert a landed edit reports NOTHING.
+def _steps(doc, job):
+    return _jobs(doc)[job]["steps"]
+
+def _kb_idx(doc, job="test-bun"):
+    for i, s in enumerate(_steps(doc, job)):
+        if isinstance(s, dict) and posixpath.normpath(str(s.get("working-directory") or ".")) == KB_DIR:
+            return i
+    return None
+
+def _kb(doc):
+    i = _kb_idx(doc)
+    if i is None:
+        raise LookupError(f"no {KB_DIR} install step in test-bun; update KB_DIR in this suite")
+    return _steps(doc, "test-bun")[i]
+
+def _mutant_kinds(docs_fn):
+    """(landed, kinds, error) for one mutation; never raises."""
+    mon, ci = copy.deepcopy(_mon_doc), copy.deepcopy(_ci_doc)
+    try:
+        landed = docs_fn(mon, ci)
+        if not landed or (mon == _mon_doc and ci == _ci_doc):
+            return False, set(), "the edit did not change either document"
+        return True, {k for k, _ in parity_violations(mon, ci)[0]} | ({"perm"} if perm_violations(mon) else set()), ""
+    except Exception as e:
+        return False, set(), f"{type(e).__name__}: {e}"
+
+def _m_set(side, **kv):
+    def f(mon, ci):
+        s = _kb(mon if side == "mon" else ci)
+        for k, v in kv.items():
+            if v is None:
+                s.pop(k, None)
+            else:
+                s[k] = v
+        return True
+    return f
+def _m_append(job, step, side="ci"):
+    def f(mon, ci):
+        _steps(ci if side == "ci" else mon, job).append(copy.deepcopy(step)); return True
+    return f
+def _m_del_mon_kb(mon, ci):
+    del _steps(mon, "test-bun")[_steps(mon, "test-bun").index(_kb(mon))]; return True
+def _m_rename_ci(mon, ci):
+    _jobs(ci)["test-bun-renamed"] = _jobs(ci).pop("test-bun"); return True
+def _m_new_ci_leg(mon, ci):
+    _jobs(ci)["test-python"] = {"steps": [{"working-directory": "tools/py", "run": "npm ci"}]}; return True
+def _m_line2(mon, ci):
+    """A multi-line step whose FIRST line is not an install gains an install on a later line."""
+    for s in _steps(ci, "test-scripts"):
+        if isinstance(s, dict) and isinstance(s.get("run"), str) and "likec4" in s["run"]:
+            s["run"] = s["run"].rstrip("\n") + "\nnpm ci --prefix plugins/soleur/lib/kb-semantic\n"; return True
+    return False
+def _m_uses_with(mon, ci):
+    step = {"uses": "./.github/actions/install-deps", "with": {"dir": "a"}}
+    _steps(mon, "test-bun").insert(0, copy.deepcopy(step))
+    _steps(ci, "test-bun").append(dict(step, **{"with": {"dir": "b"}})); return True
+def _m_no_installs_webplat(mon, ci):
+    st = _steps(ci, "test-webplat")
+    keep = [s for s in st if not (isinstance(s, dict) and isinstance(s.get("run"), str) and _run_installs(s["run"])[0])]
+    landed = len(keep) < len(st)
+    st[:] = keep; return landed
+def _m_ci_empty(mon, ci):
+    ci.clear(); return True
+def _m_kb_dir(path):
+    def f(mon, ci):
+        _kb(mon)["working-directory"] = path; _kb(ci)["working-directory"] = path; return True
+    return f
+def _m_stale_cache(mon, ci):
+    for s in _steps(mon, "test-bun"):
+        w = s.get("with") if isinstance(s, dict) else None
+        if isinstance(w, dict) and isinstance(w.get("cache-dependency-path"), str):
+            w["cache-dependency-path"] = w["cache-dependency-path"].replace("kb-semantic/", "kb-semantic-gone/"); return True
+    return False
+def _m_after_suite(mon, ci):
+    st = _steps(mon, "test-bun"); s = _kb(mon); st.remove(s); st.append(s); return True
+def _move_wd(level, job_level_too=None):
+    """Move the kb-semantic working-directory to job or workflow defaults (other installs pinned to
+    `.`). NOTE: M8/M8b kill a broken resolver only because the kb and root installs share the run
+    text `npm ci --ignore-scripts`; the clean M8-job/M8-workflow rows pin the resolution itself."""
+    def f(mon, ci):
+        s = _kb(ci); wd = s.pop("working-directory")
+        target = _jobs(ci)["test-bun"] if level == "job" else ci
+        target.setdefault("defaults", {}).setdefault("run", {})["working-directory"] = wd
+        if job_level_too:
+            ci.setdefault("defaults", {}).setdefault("run", {})["working-directory"] = job_level_too
+        for st in _steps(ci, "test-bun"):
+            if st is not s and isinstance(st, dict) and isinstance(st.get("run"), str) and _run_installs(st["run"])[0]:
+                st["working-directory"] = "."
+        return True
+    return f
+def _then_del(fn):
+    return lambda mon, ci: fn(mon, ci) and _m_del_mon_kb(mon, ci)
+def _m_job_gate(mon, ci):
+    _jobs(mon)["test-bun"]["if"] = "${{ false }}"; return True
+def _m_perm(job, value, wf=False):
+    def f(mon, ci):
+        if wf:
+            mon["permissions"] = value
+        else:
+            _jobs(mon)[job]["permissions"] = value
+        return True
+    return f
+
+_ROWS = [
+    ("M1", "the monitor's kb-semantic install is deleted", _m_del_mon_kb, "missing-install"),
+    ("M2", "the monitor's install drops --ignore-scripts", _m_set("mon", run="npm ci"), "missing-install"),
+    ("M3", "ci.yml renames test-bun", _m_rename_ci, "leg-set"),
+    ("M4", "ci.yml adds an npm ci to another leg", _m_append("test-webplat-mutations", {"name": "spike deps", "working-directory": "spike", "run": "npm ci"}), "missing-install"),
+    ("M5", "ci.yml runs `cd X && npm ci`", _m_set("ci", **{"working-directory": None, "run": "cd plugins/soleur/lib/kb-semantic && npm ci --ignore-scripts"}), "missing-install"),
+    ("M5b", "ci.yml adds an install on a later line of a non-install step", _m_line2, "missing-install"),
+    ("M5c", "ci.yml adds `npm --prefix X ci`", _m_append("test-bun", {"name": "x", "run": "npm --prefix plugins/x ci"}), "missing-install"),
+    ("M5d", "ci.yml switches the kb install to bun install", _m_set("ci", run="bun install"), "missing-install"),
+    ("M5e", "ci.yml adds a local npm install", _m_append("test-bun", {"working-directory": "apps/x", "run": "npm install --no-save"}), "missing-install"),
+    ("M5f", "ci.yml adds a local composite action", _m_append("test-bun", {"uses": "./.github/actions/install-deps"}), "missing-install"),
+    ("M5g", "ci.yml adds an install split by a backslash continuation", _m_append("test-bun", {"run": "npm --prefix plugins/x \\\nci"}), "missing-install"),
+    ("M5h", "ci.yml adds `npm i -g X && npm install`", _m_append("test-bun", {"working-directory": "apps/x", "run": "npm i -g pnpm && npm install"}), "missing-install"),
+    ("M5j", "a shared local action's `with:` drifts", _m_uses_with, "missing-install"),
+    ("M6", "ci.yml is emptied", _m_ci_empty, "leg-set"),
+    ("M7", "the monitor's kb install gains `if: false`", _m_set("mon", **{"if": "${{ false }}"}), "missing-install"),
+    ("M7b", "the monitor's kb install gains continue-on-error", _m_set("mon", **{"continue-on-error": True}), "missing-install"),
+    ("M7c", "the monitor's test-bun JOB gains `if: false`", _m_job_gate, "missing-install"),
+    ("M8", "job-level working-directory resolves (then the monitor step is deleted)", _then_del(_move_wd("job")), "missing-install"),
+    ("M8b", "workflow-level working-directory resolves (then the monitor step is deleted)", _then_del(_move_wd("workflow")), "missing-install"),
+    ("M9", "ci.yml gains a test-* leg the monitor lacks", _m_new_ci_leg, "leg-set"),
+    ("M10", "ci.yml test-webplat loses its installs (installs floor)", _m_no_installs_webplat, "installs<3"),
+    ("M11", "the kb install directory is renamed in both files", _m_kb_dir("plugins/soleur/lib/kb-semantic-gone"), "stale-dir"),
+    ("M11b", "the kb install points at a directory with no lockfile in both files", _m_kb_dir("plugins/soleur/lib"), "stale-lockfile"),
+    ("M12", "the monitor's cache path names a removed lockfile", _m_stale_cache, "stale-cache"),
+    ("M13", "the monitor's kb install moves after the suite step", _m_after_suite, "install-after-suite"),
+    ("PERM-M1", "a leg gains permissions: write-all", _m_perm("test-bun", "write-all"), "perm"),
+    ("PERM-M2", "a leg gains contents: write", _m_perm("test-bun", {"contents": "write"}), "perm"),
+    ("PERM-M3", "the workflow default regains issues: write", _m_perm(None, {"contents": "read", "issues": "write"}, wf=True), "perm"),
+]
+_CLEAN = [
+    ("M8-job", "a job-level working-directory with the monitor intact is clean", _move_wd("job")),
+    ("M8-workflow", "a workflow-level working-directory with the monitor intact is clean", _move_wd("workflow")),
+    ("M8c", "the job-level working-directory wins over a different workflow-level one", _move_wd("job", job_level_too="plugins/soleur")),
+    ("CTL", "a harmless monitor edit reports no violation", _m_append("test-scripts", {"name": "echo", "run": "echo hi"}, side="mon")),
+    ("H2", "a monitor installing more than ci.yml passes", _m_append("test-scripts", {"name": "extra", "working-directory": "apps/web-platform", "run": "npm ci"}, side="mon")),
+    ("H3", "renaming the monitor's install step changes nothing", _m_set("mon", name="renamed install step")),
+    ("H4", "an `if:` on the ci.yml side is ignored", _m_set("ci", **{"if": "steps.detect.outputs.run_battery != 'false'"})),
+    ("H5", "continue-on-error: false on the monitor step is not a gate", _m_set("mon", **{"continue-on-error": False})),
+    ("H6", "`./X/` and a trailing newline normalise to the same key", _m_set("ci", **{"working-directory": "./" + KB_DIR + "/", "run": "npm ci --ignore-scripts\n\n"})),
+]
+
+if _mon_doc is None or _ci_doc is None or _viol or _pv:
+    # One red per row, so the assertion count holds and the floor does not also trip.
+    for _id, _what, *_ in _ROWS + _CLEAN + [("M6b", "a None ci.yml document reds as leg-set, not a crash")]:
+        bad(f"(PAR-{_id}) {_what}", "skipped: pristine parity is not clean, so no mutation row can discriminate")
+else:
+    for _id, _what, _fn, _kind in _ROWS:
+        _landed, _kinds, _err = _mutant_kinds(_fn)
+        _row = f"(PAR-{_id}) {_what} -> {_kind}"
+        if not _landed:
+            bad(_row, f"mutation did not land: {_err}")
+        elif _kind in _kinds:
+            ok(_row)
+        else:
+            bad(_row, f"mutant survived; kinds={sorted(_kinds)}")
+    for _id, _what, _fn in _CLEAN:
+        _landed, _kinds, _err = _mutant_kinds(_fn)
+        _row = f"(PAR-{_id}) {_what}"
+        if _landed and not _kinds:
+            ok(_row)
+        else:
+            bad(_row, f"landed={_landed} kinds={sorted(_kinds)} {_err}")
+    # M6b: the literal None that safe_load returns for an empty document reds, never crashes.
+    if "leg-set" in {k for k, _ in parity_violations(_mon_doc, None)[0]}:
+        ok("(PAR-M6b) a None ci.yml document reds as leg-set, not a crash")
+    else:
+        bad("(PAR-M6b) a None ci.yml document reds as leg-set, not a crash", "no leg-set violation")
 
 for status, msg, detail in results:
     print(f"{status}\t{msg}\t{detail}")
@@ -1348,12 +1851,19 @@ _leak_tail() { local i; for i in 1 2 3 4 5 6; do echo "SOLEUR| leaked per-suite 
 B_RC=0
 # The filer now reads leg artifact dirs, not two /tmp files: $1 (tests fixture)
 # becomes monitor-leg-scripts-0's capture and $4 (infra fixture) becomes
-# monitor-leg-infra's. The other 13 legs report outcome=success with no
+# monitor-leg-infra's. The other legs report outcome=success with no
 # capture, so their sections are skipped — the two-capture quantification the
 # B16/B23/B24 rows need is still exercised. `outcome=` empty in status.env is
 # the harness's "the step never ran" marker; an absent status.env would mean
 # "no leg report" instead (see the B26a row).
-EXPECTED_LEGS_FULL="webplat-0 webplat-1 bun scripts-0 scripts-1 scripts-2 scripts-3 scripts-4 scripts-5 scripts-6 scripts-7 heavy-0 heavy-1 heavy-2 infra"
+# The census comes from the workflow's own EXPECTED_LEGS literal — a restated
+# copy here would silently agree with a stale yml on the next K bump, the same
+# drift class S4 exists to catch (a guard cannot pin what it restates).
+EXPECTED_LEGS_FULL="$(sed -n 's/^      EXPECTED_LEGS: "\(.*\)"$/\1/p' "$WF")"
+if [[ -z "$EXPECTED_LEGS_FULL" ]]; then
+  echo "  [FATAL] EXPECTED_LEGS literal not extractable from $WF" >&2
+  exit 1
+fi
 _leg_dir() { # $1 leg id, $2 outcome, $3 elapsed-or-empty, $4 fixture-or-empty
   local d="$BEHAVE_DIR/run/leg-reports/monitor-leg-$1"
   mkdir -p "$d"
@@ -1372,7 +1882,9 @@ run_filer() {
   [[ "$_io" == "-" ]] && _io=""
   _leg_dir scripts-0 "$_to" "${B_TESTS_ELAPSED_S:-}" "$1"
   _leg_dir infra "$_io" "${B_INFRA_ELAPSED_S:-}" "${4:-}"
-  for _l in webplat-0 webplat-1 bun scripts-1 scripts-2 scripts-3 scripts-4 scripts-5 scripts-6 scripts-7 heavy-0 heavy-1 heavy-2; do
+  # shellcheck disable=SC2086
+  for _l in $EXPECTED_LEGS_FULL; do
+    [[ "$_l" == "scripts-0" || "$_l" == "infra" ]] && continue
     _leg_dir "$_l" success "" ""
   done
   # shellcheck disable=SC2086
@@ -1383,7 +1895,7 @@ run_filer() {
       RUN_URL="https://example.invalid/actions/runs/1" \
       COMMIT_SHA=deadbeefdeadbeef \
       EXPECTED_LEGS="$EXPECTED_LEGS_FULL" \
-      R_WEBPLAT=success R_BUN=success R_SCRIPTS="$_to" R_HEAVY=success R_INFRA="$_io" \
+      R_WEBPLAT=success R_MUT=success R_BUN=success R_SCRIPTS="$_to" R_HEAVY=success R_INFRA="$_io" \
       MINT_VERDICT="${B_MINT_VERDICT:-green}" MINT_RUN_ID= MINT_CONCLUSION= \
       bash --noprofile --norc $3 "$BEHAVE_DIR/filer.sh" \
       > "$BEHAVE_DIR/run/stdout.txt" 2>&1 || B_RC=$?
@@ -1799,20 +2311,22 @@ rec() { # $1 number of status.env legs to stage -> the ::notice line
     i=$((i + 1))
   done
   env EXPECTED_LEGS="$EXPECTED_LEGS_FULL" \
-      R_WEBPLAT=success R_BUN=success R_SCRIPTS=failure R_HEAVY=success R_INFRA=success \
+      R_WEBPLAT=success R_MUT=success R_BUN=success R_SCRIPTS=failure R_HEAVY=success R_INFRA=success \
       GITHUB_STEP_SUMMARY="$BEHAVE_DIR/summary.txt" \
       bash --noprofile --norc -e "$BEHAVE_DIR/record.sh" 2>&1 | grep -a '^::notice' | head -1
 }
-_N='::notice title=main-health-outcomes::SOLEUR_MAIN_HEALTH webplat=success bun=success scripts=failure heavy=success infra=success mint=green'
+_N='::notice title=main-health-outcomes::SOLEUR_MAIN_HEALTH webplat=success mut=success bun=success scripts=failure heavy=success infra=success mint=green'
+# shellcheck disable=SC2086
+_NLEGS=$(wc -w <<<"$EXPECTED_LEGS_FULL")
 CASES=$((CASES + 1))
-row "(R1) a full 15-leg report reaches the ::notice annotation" "got: $(rec 15)" \
-  "$([[ "$(rec 15)" == "$_N legs=15/15" ]]; echo $?)"
+row "(R1) a full ${_NLEGS}-leg report reaches the ::notice annotation" "got: $(rec "$_NLEGS")" \
+  "$([[ "$(rec "$_NLEGS")" == "$_N legs=${_NLEGS}/${_NLEGS}" ]]; echo $?)"
 CASES=$((CASES + 1))
 row "(R2) a partial report counts only staged legs" "got: $(rec 3)" \
-  "$([[ "$(rec 3)" == "$_N legs=3/15" ]]; echo $?)"
+  "$([[ "$(rec 3)" == "$_N legs=3/${_NLEGS}" ]]; echo $?)"
 CASES=$((CASES + 1))
-row "(R3) no leg reports still emits the annotation with legs=0/15" "got: $(rec 0)" \
-  "$([[ "$(rec 0)" == "$_N legs=0/15" ]]; echo $?)"
+row "(R3) no leg reports still emits the annotation with legs=0/${_NLEGS}" "got: $(rec 0)" \
+  "$([[ "$(rec 0)" == "$_N legs=0/${_NLEGS}" ]]; echo $?)"
 
 # ── (MWd) the mintwatch step body, EXECUTED (#9082) ────────────────────────────
 #
@@ -1970,9 +2484,15 @@ fi
 # from the `anti-vacuity: N assertions ran` line rather than carrying this literal forward.
 # Recalibrated to 155 for #9410 (the sharded-leg rewrite): the JOBS-pin mutation matrix and the
 # tests/infra two-step rows retired with the single-job shape; new shard guards (S1-S6, needs-lockstep,
-# per-leg elapsed) landed in their place. Set to the MEASURED count (the `anti-vacuity: N assertions ran`
-# line), not below it: slack here is budget for deleted rows to hide in.
-MIN_ASSERTIONS=155
+# per-leg elapsed) landed in their place. Recalibrated to 156 for #12626 (the test-webplat-mutations
+# leg: S7 plus the 18-leg census rows). Set to the MEASURED count (the `anti-vacuity: N assertions ran`
+# line), not below it: slack here is budget for deleted rows to hide in. Raised to 158 for #13512
+# (the (APT) pin; the floor had also lagged the measured count by one). Raised to 173 for #12990
+# (the (PAR) parity row). Raised to 189 in #12990's review, when (PAR) became a verbatim install-step comparison:
+# 4 property rows, PAR-PERM, 19 mutation rows (M1-M12 with lettered variants), M6b, M8-job/M8-workflow, CTL, H2-H4.
+# Raised to 203 in the fix round: 5 property rows, PAR-PERM, PAR-DET, 28 mutation rows (M1-M13 with lettered variants,
+# PERM-M1..M3), 9 clean rows (M8-job, M8-workflow, M8c, CTL, H2-H6), M6b = 45 (PAR) rows; a dirty pristine still emits 45.
+MIN_ASSERTIONS=203
 TOTAL=$((PASS + FAIL))
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \

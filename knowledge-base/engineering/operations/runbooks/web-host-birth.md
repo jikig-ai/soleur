@@ -198,7 +198,7 @@ files. Cloud-init recomputes that hash at boot and compares:
 
 That `exit 1` runs under `set -e` **before** the `set +e` region, so a mismatch aborts the entire
 `runcmd` at `stage=verify`: no cloudflared, no webhook, no monitors, no egress firewall. `runcmd`
-is once-per-instance, so **no reboot repairs it** — the host is dark until it is replaced. That is
+does not re-run on a later reboot (only the earlier kernel-settle reboot, ADR-326, re-runs it), so **no reboot repairs it** — the host is dark until it is replaced. That is
 why the preflight is mandatory and runs before anything is created.
 
 `hcloud_server.web` carries `lifecycle.ignore_changes = [user_data, ssh_keys, image,
@@ -230,6 +230,11 @@ key.
 
 - **Boot telemetry:** the run's own step summary carries the fresh-host Sentry trail. Expect
   `cloud_init_complete` as the last-reached stage; a `fatal` names where the boot died.
+- **First-deploy verification:** the standing `follow-through`-labeled tracker
+  (probe `scripts/followthroughs/web-first-deploy-10585.sh`, enrolled by #10585 — locate via
+  `gh issue list -l follow-through`) asserts this host's FIRST deploy lands a
+  Deploy-succeeded-class journald row within 2 days of this boot — a deploy that never lands
+  surfaces there as ACTION REQUIRED.
 - **Serving** (only for a host that is in the serving path):
   `curl -sS -o /dev/null -w '%{http_code}\n' https://app.soleur.ai/health` returns 200.
 - **No page is not proof of health.** `betteruptime_monitor.app` probes the `app.soleur.ai`

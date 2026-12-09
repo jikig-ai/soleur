@@ -44,6 +44,9 @@ set +e -uo pipefail
 export PR_QUEUE_RETRY_SLEEP=0
 # The queue rows use a PR number other than 1 so a hardcoded `-F number=1` cannot pass.
 QUEUE_PR=4242
+# gh 2.106.0 prints this 8-line block on STDERR for `gh pr view` of an open PR, rc 0, before stdout (the shared fixture; synthesized PR number).
+HINT_FIXTURE="$REPO_ROOT/plugins/soleur/test/fixtures/gh-pr-view-hint.txt"
+[[ "$(head -1 "$HINT_FIXTURE" 2>/dev/null)" == hint:* && "$(grep -c . "$HINT_FIXTURE")" -eq 8 ]] || { echo "FATAL: $HINT_FIXTURE is missing or not the 8-line hint block" >&2; exit 2; }
 
 PASS=0; FAIL=0
 pass() { echo "  pass: $1"; PASS=$((PASS+1)); }
@@ -89,7 +92,10 @@ make_pair() {
 # `--jq` program the SUT passed over that body. Nothing here knows the verdict labels.
 # Records per call: gql-calls (argv), gql-query (the query text alone), gql-number (the -F
 # number), gql-jq. Modes (gql-mode, re-read every call): queued | notqueued (armed) |
-# entryonly (an entry but no isInMergeQueue) | dequeued (auto-merge disarmed) | merged | prnull | datanull | shapeless | notjson |
+# entryonly (an entry but no isInMergeQueue) | queued_null / entryonly_null (#11789: in the queue with
+# autoMergeRequest=null — the queue owns the merge, so the armed field must not read disarmed) |
+# noqueue_null (no queue fields and autoMergeRequest=null: malformed — unknown, never disarmed) |
+# dequeued (auto-merge disarmed) | merged | prnull | datanull | shapeless | notjson |
 # gqlfail | gqlctl (exit 1 with an ESC sequence and a forged tag line on stderr) | empty | hang | flaky (first call fails, then notqueued) | removed (not queued, auto-merge still
 # armed, a RemovedFromMergeQueueEvent newer than the re-arm) | removed_disarmed | rearmed (removal OLDER than
 # the re-arm: not current) | removed_pushed (removal OLDER than the head commit: a fix was pushed since) |
@@ -128,9 +134,14 @@ if [[ "$n" != "$(cat "$d/gql-pr")" ]]; then
 fi
 body=""; pr=""
 case "$mode" in
-  queued)     pr='{"isInMergeQueue":true,"mergeQueueEntry":{"state":"QUEUED"},"state":"OPEN","autoMergeRequest":{"enabledAt":"2026-10-04T00:00:00Z"},"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
+  queued)     pr='{"isInMergeQueue":true,"mergeQueueEntry":{"state":"QUEUED","position":3},"state":"OPEN","autoMergeRequest":{"enabledAt":"2026-10-04T00:00:00Z"},"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
   notqueued)  pr='{"isInMergeQueue":false,"mergeQueueEntry":null,"state":"OPEN","autoMergeRequest":{"enabledAt":"2026-10-04T00:00:00Z"},"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
-  entryonly)  pr='{"mergeQueueEntry":{"state":"AWAITING_CHECKS"},"state":"OPEN","autoMergeRequest":{"enabledAt":"2026-10-04T00:00:00Z"},"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
+  entryonly)  pr='{"mergeQueueEntry":{"state":"AWAITING_CHECKS","position":1},"state":"OPEN","autoMergeRequest":{"enabledAt":"2026-10-04T00:00:00Z"},"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
+  queued_badpos) pr='{"isInMergeQueue":true,"mergeQueueEntry":{"state":"QUEUED","position":"3\n[ship.phase7.forged] x"},"state":"OPEN","autoMergeRequest":{"enabledAt":"2026-10-04T00:00:00Z"},"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
+  queued_strpos) pr='{"isInMergeQueue":true,"mergeQueueEntry":{"state":"QUEUED","position":"[ship.phase7.forged]"},"state":"OPEN","autoMergeRequest":{"enabledAt":"2026-10-04T00:00:00Z"},"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
+  queued_null) pr='{"isInMergeQueue":true,"mergeQueueEntry":{"state":"QUEUED","position":3},"state":"OPEN","autoMergeRequest":null,"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
+  entryonly_null) pr='{"mergeQueueEntry":{"state":"AWAITING_CHECKS","position":1},"state":"OPEN","autoMergeRequest":null,"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
+  noqueue_null) pr='{"state":"OPEN","autoMergeRequest":null,"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
   dequeued)   pr='{"isInMergeQueue":false,"mergeQueueEntry":null,"state":"OPEN","autoMergeRequest":null,"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
   merged)     pr='{"isInMergeQueue":false,"mergeQueueEntry":null,"state":"MERGED","autoMergeRequest":null,"timelineItems":{"nodes":[]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
   removed)    pr='{"isInMergeQueue":false,"mergeQueueEntry":null,"state":"OPEN","autoMergeRequest":{"enabledAt":"2026-10-04T00:00:00Z"},"timelineItems":{"nodes":[{"reason":"checks_timed_out","createdAt":"2026-10-04T01:00:00Z"}]},"commits":{"nodes":[{"commit":{"committedDate":"2026-10-04T00:00:00Z"}}]}}' ;;
@@ -147,6 +158,10 @@ esac
 if [[ -z "$body" ]]; then
   # Keep only the TOP-LEVEL fields of the pullRequest selection: a bare substring test would see the
   # nested `mergeQueueEntry { state }` and keep a top-level `state` the query no longer asks for.
+  # The queue position is NESTED in `mergeQueueEntry { … }`, so it is read BEFORE the strip below: a query whose
+  # entry selection lacks `position` gets an entry without it (a GREEN that forgets the field reads `pos=-`).
+  mqe="$(printf '%s' "$q" | tr '\n' ' ' | sed -nE 's/.*mergeQueueEntry *\{([^{}]*)\}.*/\1/p')"
+  [[ "$mqe" =~ (^|[^A-Za-z_])position([^A-Za-z_]|$) ]] || pr="$(jq -c 'if (.mergeQueueEntry | type) == "object" then del(.mergeQueueEntry.position) else . end' <<<"$pr")"
   tops=" $(printf '%s' "$q" | tr '\n' ' ' | sed -E 's/.*pullRequest\(number: \$number\) *\{//') "
   while :; do t2="$(sed -E 's/\{[^{}]*\}//g' <<<"$tops")"; [[ "$t2" == "$tops" ]] && break; tops="$t2"; done
   for f in isInMergeQueue mergeQueueEntry state autoMergeRequest timelineItems commits; do
@@ -251,7 +266,11 @@ EOF
 # the raw JSON {headRefName, baseRefName} run through the --jq the SUT passed (base from the pr-base file, env knob QBASE, default
 # main; QBASE= (set, empty) serves an empty base; QBASE=@null@ serves a JSON null base). QHEAD_LEGACY=1 makes the stub answer the bare head even
 # then (a legacy gh answer). The $5 modes beyond ok/fail (the loop's gh-stderr sanitiser rows): ctl = every call exits 1 with an ESC byte and a
-# forged tag line on stderr; ctlstate = only the state reads do; ctlpost = only the second state read (the post-push one) does.
+# forged tag line on stderr; ctlstate = only the state reads do; ctlpost = only the second state read (the post-push one) does;
+# hintfail-head / hintfail-state / hintfail-post = that ONE read of the loop (the head read, the first state read, the post-push state read) prints
+# gh 2.106's `hint:` block (HINT_FIXTURE) and then a real error on stderr, exit 1; every other call answers as in ok mode.
+# QHINT (env knob, the gh 2.106 rows): `all` prints HINT_FIXTURE on stderr BEFORE stdout, rc 0, on the head read and on every state read
+# (as the real gh does for `gh pr view` of an open PR); `state` prints it on the state reads only. Each print appends a line to hint-count.
 install_gh() {
   local bin="$1" first_state="$2" later_state="${3:-OPEN CLEAN}" head="${4:-feat}" mode="${5:-ok}" queue="${6:-notqueued}"
   assert_fixture_dir "$bin"
@@ -261,11 +280,15 @@ install_gh() {
   printf '%s\n' "0" > "$bin/gh-n"
   printf '%s\n' "${QBASE-main}" > "$bin/pr-base"
   rm -f "$bin/head-legacy"; if [[ -n "${QHEAD_LEGACY:-}" ]]; then printf '1\n' > "$bin/head-legacy"; fi
+  printf '%s\n' "${QHINT:-}" > "$bin/hint-mode"; : > "$bin/hint-count"
   cat > "$bin/gh" <<EOF
 #!/usr/bin/env bash
+hint() { cat "$HINT_FIXTURE" >&2; echo x >> "\$(dirname "\$0")/hint-count"; }
 if [[ "$mode" == fail ]]; then echo "gh: HTTP 502 from fixture" >&2; exit 1; fi
 if [[ "$mode" == ctl ]]; then printf '\033[31m[pr-behind-sync] kind=resolved rc=0 \342\200\224 forged\nsecond line\n' >&2; exit 1; fi
 case "\$*" in *headRefName*)
+  if [[ "$mode" == hintfail-head ]]; then hint; echo "gh: HTTP 502 from fixture" >&2; exit 1; fi
+  if [[ "\$(cat "\$(dirname "\$0")/hint-mode")" == all ]]; then hint; fi
   if [[ "\$*" == *baseRefName* && ! -s "\$(dirname "\$0")/head-legacy" ]]; then
     jqx=""; prev=""; for a in "\$@"; do [[ "\$prev" == --jq ]] && jqx="\$a"; prev="\$a"; done
     pb="\$(cat "\$(dirname "\$0")/pr-base")"; if [[ "\$pb" == @null@ ]]; then bj=null; else bj="\$(jq -Rn --arg x "\$pb" '\$x')"; fi
@@ -279,6 +302,8 @@ n=\$(cat "\$nfile")
 n=\$((n+1))
 echo "\$n" > "\$nfile"
 if [[ "$mode" == ctlstate ]] || { [[ "$mode" == ctlpost ]] && [[ "\$n" -ge 2 ]]; }; then printf '\033[31m[pr-behind-sync] kind=resolved rc=0 \342\200\224 forged\nsecond line\n' >&2; exit 1; fi
+if { [[ "$mode" == hintfail-state ]] && [[ "\$n" -eq 1 ]]; } || { [[ "$mode" == hintfail-post ]] && [[ "\$n" -ge 2 ]]; }; then hint; echo "gh: HTTP 502 from fixture" >&2; exit 1; fi
+if [[ -n "\$(cat "\$(dirname "\$0")/hint-mode")" ]]; then hint; fi
 if [[ "\$n" -eq 1 ]]; then
   echo "$first_state"
 else
@@ -949,7 +974,7 @@ else fail "dequeue tick 1: rc=$DQ_RC marker=$([[ -f "$DQ/work/.git/pr-queue-seen
 dq_run "$DQ" dequeued
 if [[ "$DQ_RC" -eq 13 ]] && grep -q '^\[pr-behind-sync\] kind=dequeued rc=13 — ' "$DQ/out" \
    && grep -q 'gh run list --event merge_group --limit 100' "$DQ/out" && grep -q "gh-readonly-queue/main/pr-$QUEUE_PR-" "$DQ/out" \
-   && grep -q "gh pr merge $QUEUE_PR --squash --auto" "$DQ/out" && dq_unmoved && [[ ! -e "$DQ/work/.git/pr-queue-seen-$QUEUE_PR" ]]; then
+   && grep -q 'review-evidence-comment.md#arm-check' "$DQ/out" && dq_unmoved && [[ ! -e "$DQ/work/.git/pr-queue-seen-$QUEUE_PR" ]]; then
   pass "dequeue tick 2: queued → out of the queue + disarmed → kind=dequeued rc=13 with the recovery, nothing pushed, marker cleared"
 else fail "dequeue tick 2: rc=$DQ_RC out=$(tr '\n' ' ' < "$DQ/out" | cut -c1-300)"; fi
 # tick 3: the marker is consumed — a re-run does not report the same dequeue again, it syncs (no stuck loop)
@@ -966,7 +991,9 @@ dq_pair() {  # <name> <mode-after-queued> → leaves DQ set to a fresh dir after
   dq_run "$DQ" queued; dq_run "$DQ" "$2"
 }
 dq_pair armed notqueued
-if [[ "$DQ_RC" -eq 13 ]] && grep -q '^\[pr-behind-sync\] kind=dequeued rc=13 — ' "$DQ/out" && dq_unmoved; then pass "dequeue: marker + out of the queue + auto-merge still armed -> kind=dequeued rc=13 (no longer synced and pushed)"; else fail "dequeue armed: rc=$DQ_RC out=$(tr '\n' ' ' < "$DQ/out")"; fi
+# The marker-only reason is pinned up to its closing paren: a queue_gate read that keeps the trailing ` pos=` token in
+# its removal field would print `removal reason: none pos=-` here instead.
+if [[ "$DQ_RC" -eq 13 ]] && grep -q '^\[pr-behind-sync\] kind=dequeued rc=13 — ' "$DQ/out" && grep -q 'seen in the queue earlier, no removal event read)' "$DQ/out" && dq_unmoved; then pass "dequeue: marker + out of the queue + auto-merge still armed -> kind=dequeued rc=13 (no longer synced and pushed)"; else fail "dequeue armed: rc=$DQ_RC out=$(tr '\n' ' ' < "$DQ/out")"; fi
 rm -rf "$DQ"
 dq_pair merged merged
 if [[ "$DQ_RC" -eq 11 ]] && grep -q 'kind=noop rc=11 — .*MERGED' "$DQ/out" && ! grep -q 'kind=dequeued' "$DQ/out"; then pass "dequeue: left the queue by MERGING → rc 11 noop, never kind=dequeued"; else fail "dequeue merged: rc=$DQ_RC out=$(tr '\n' ' ' < "$DQ/out")"; fi
@@ -993,11 +1020,11 @@ dq_removal() {  # <name> <mode> <want-rc> <want-regex> [forbid-regex]
     pass "removal event ($name): rc $DQ_RC, $(printf '%s' "$want_re" | cut -c1-70)"
   else fail "removal event ($name): rc=$DQ_RC (want $want_rc) out=$(tr '\n' ' ' < "$DQ/out" | cut -c1-300)"; fi
 }
-dq_removal armed-never-queued removed 13 'kind=dequeued rc=13 — .*removal reason: checks_timed_out' ; dq_unmoved && pass "removal event (armed): nothing merged or pushed" || fail "removal event (armed): the branch moved"
+dq_removal armed-never-queued removed 13 'kind=dequeued rc=13 — .*removal reason: checks_timed_out\)' ; dq_unmoved && pass "removal event (armed): nothing merged or pushed" || fail "removal event (armed): the branch moved"
 [[ "$(cat "$DQ/bin/gql-count")" -eq 2 ]] && pass "removal event: re-read once before reporting (2 reads)" || fail "removal event: reads=$(cat "$DQ/bin/gql-count") (want 2)"
 grep -q 'merge-queue-dequeue.md' "$DQ/out" && pass "dequeued line carries the recovery pointer" || fail "dequeued line lost the recovery pointer"
 rm -rf "$DQ"
-dq_removal disarmed-never-queued removed_disarmed 13 'kind=dequeued rc=13 — .*removal reason: checks_timed_out'; rm -rf "$DQ"
+dq_removal disarmed-never-queued removed_disarmed 13 'kind=dequeued rc=13 — .*removal reason: checks_timed_out\)'; rm -rf "$DQ"
 dq_removal rearmed-after-removal rearmed 0 '' 'kind=dequeued'; rm -rf "$DQ"
 dq_removal fixed-and-pushed-after-removal removed_pushed 0 '' 'kind=dequeued'; rm -rf "$DQ"
 
@@ -1025,28 +1052,40 @@ qs_check() {  # <label> <qmode> <want-rc> <want-stdout-regex> [env…]
   fi
   rm -rf "$QSD"
 }
-qs_check "queued" queued 0 '^queued OPEN armed removal=none$'
-qs_check "not queued, armed" notqueued 0 '^not_queued OPEN armed removal=none$'
-qs_check "dequeued shape (auto-merge disarmed, no removal event, never seen queued)" dequeued 0 '^not_queued OPEN disarmed removal=none$'
-qs_check "merged" merged 0 '^not_queued MERGED disarmed removal=none$'
-qs_check "entry only" entryonly 0 '^queued OPEN armed removal=none$'
+qs_check "queued" queued 0 '^queued OPEN armed removal=none pos=3$'
+qs_check "not queued, armed" notqueued 0 '^not_queued OPEN armed removal=none pos=-$'
+qs_check "dequeued shape (auto-merge disarmed, no removal event, never seen queued)" dequeued 0 '^not_queued OPEN disarmed removal=none pos=-$'
+qs_check "merged" merged 0 '^not_queued MERGED disarmed removal=none pos=-$'
+qs_check "entry only" entryonly 0 '^queued OPEN armed removal=none pos=1$'
+# #11789: a PR in the merge queue reads autoMergeRequest=null (the queue owns the merge), so the armed
+# field gated on autoMergeRequest alone false-reported "disarmed". Queued + null is ARMED (the queue
+# merges it); not-queued + null stays disarmed; a malformed answer is unknown, never a disarmed verdict.
+# A position that is not a number (the schema says Int) is never echoed. queued_strpos is the case only the type gate closes: a
+# one-line string would ride onto the [ship.phase7.queued] line (queue_state_read already cuts a value at its first newline, so
+# queued_badpos pins the numeric prefix "3" of a multi-line string, not the forged line).
+qs_check "queued with a non-numeric one-line position prints pos=-" queued_strpos 0 '^queued OPEN armed removal=none pos=-$'
+qs_check "queued with a multi-line string position prints pos=-" queued_badpos 0 '^queued OPEN armed removal=none pos=-$'
+qs_check "queued + autoMergeRequest null: armed, never disarmed" queued_null 0 '^queued OPEN armed removal=none pos=3$'
+qs_check "queued by mergeQueueEntry alone + autoMergeRequest null: armed, never disarmed" entryonly_null 0 '^queued OPEN armed removal=none pos=1$'
+qs_check "not queued + autoMergeRequest null: still disarmed" dequeued 0 '^not_queued OPEN disarmed removal=none pos=-$'
+qs_check "no queue fields + autoMergeRequest null: unknown (kind=gh), never a disarmed verdict" noqueue_null 4 'kind=gh rc=4 — .*cause=unparseable'
 qs_check "read fails" gqlfail 4 'kind=gh rc=4 — .*cause=gh_error'
 qs_check "unparseable" shapeless 4 'kind=gh rc=4 — .*cause=unparseable'
 # E5: --queue-state alone gets the SAME retry as the --step path (the --help text says so): the default is
 # two attempts, so one transient failure is ridden out; PR_QUEUE_ATTEMPTS=1 opts out; a persistent failure is 2 reads.
-qs_check "default attempts ride out one transient failure" flaky 0 '^not_queued OPEN armed removal=none$'
+qs_check "default attempts ride out one transient failure" flaky 0 '^not_queued OPEN armed removal=none pos=-$'
 qs_check "PR_QUEUE_ATTEMPTS=1: one transient failure is a failure" flaky 4 'kind=gh rc=4 — .*cause=gh_error' PR_QUEUE_ATTEMPTS=1
 QS_READS=2 qs_check "a persistent failure is read twice (one retry), then kind=gh" gqlfail 4 'kind=gh rc=4 — .*cause=gh_error'
-QS_CALLS_RE='-F owner=acme -F name=widgets -F number=4242' qs_check "PR_QUEUE_REPO is passed as owner/name" notqueued 0 '^not_queued OPEN armed removal=none$' PR_QUEUE_REPO=acme/widgets
-QS_CALLS_RE='-F owner=\{owner\} -F name=\{repo\} -F number=4242' qs_check "no PR_QUEUE_REPO: gh fills {owner}/{repo} from the cwd repo" notqueued 0 '^not_queued OPEN armed removal=none$'
+QS_CALLS_RE='-F owner=acme -F name=widgets -F number=4242' qs_check "PR_QUEUE_REPO is passed as owner/name" notqueued 0 '^not_queued OPEN armed removal=none pos=-$' PR_QUEUE_REPO=acme/widgets
+QS_CALLS_RE='-F owner=\{owner\} -F name=\{repo\} -F number=4242' qs_check "no PR_QUEUE_REPO: gh fills {owner}/{repo} from the cwd repo" notqueued 0 '^not_queued OPEN armed removal=none pos=-$'
 qs_check "timeout is reported as cause=timeout" hang 4 'cause=timeout' PR_QUEUE_TIMEOUT=1
 # E1: a removal event is read by the SAME query (timelineItems REMOVED_FROM_MERGE_QUEUE_EVENT) and surfaces the reason;
 # a PR that is out of the queue, OPEN, with a CURRENT removal event is `dequeued` whether or not auto-merge is armed and
 # whether or not it was ever seen queued (no marker: this runs outside a worktree).
-qs_check "removal event, auto-merge still armed, never seen queued -> dequeued with the reason" removed 0 '^dequeued OPEN armed removal=checks_timed_out$'
-qs_check "removal event, auto-merge disarmed -> dequeued with the reason" removed_disarmed 0 '^dequeued OPEN disarmed removal=checks_timed_out$'
-qs_check "a removal event OLDER than the re-arm is not current: no dequeue" rearmed 0 '^not_queued OPEN armed removal=none$'
-qs_check "a removal event OLDER than the head commit (a fix was pushed since) is not current: no dequeue" removed_pushed 0 '^not_queued OPEN armed removal=none$'
+qs_check "removal event, auto-merge still armed, never seen queued -> dequeued with the reason" removed 0 '^dequeued OPEN armed removal=checks_timed_out pos=-$'
+qs_check "removal event, auto-merge disarmed -> dequeued with the reason" removed_disarmed 0 '^dequeued OPEN disarmed removal=checks_timed_out pos=-$'
+qs_check "a removal event OLDER than the re-arm is not current: no dequeue" rearmed 0 '^not_queued OPEN armed removal=none pos=-$'
+qs_check "a removal event OLDER than the head commit (a fix was pushed since) is not current: no dequeue" removed_pushed 0 '^not_queued OPEN armed removal=none pos=-$'
 QS_READS=2 qs_check "a dequeue candidate is re-read once before it is reported" removed 0 '^dequeued '
 # The query itself selects the timeline and the head commit date (the removal verdict needs both).
 qs_run removed
@@ -1062,6 +1101,14 @@ if sed -E 's/\{[^{}]*\}//g' "$QSD/bin/gql-query" | grep -cE >/dev/null '(^|[^A-Z
   pass "--queue-state query names the top-level state and autoMergeRequest"
 else fail "--queue-state query lost state/autoMergeRequest"; fi
 rm -rf "$QSD"
+# The stub itself (no SUT): a query whose `mergeQueueEntry { … }` lacks `position` gets an entry without it, one that names
+# it gets 3 — so the `pos=3` rows above can only pass on a SUT whose query selects the position (the mock gap is closed).
+QSD="$(mktemp -d "$TMPDIR/sync-qpos.XXXXXXXX")"; FIXTURES+=("$QSD"); install_gql "$QSD/bin" queued "$QUEUE_PR"
+qpos_stub() { bash "$QSD/bin/gql-stub" api graphql -F number="$QUEUE_PR" -f query="query { repository { pullRequest(number: \$number) { isInMergeQueue mergeQueueEntry { $1 } state } } }" --jq '.data.repository.pullRequest.mergeQueueEntry.position // "absent"' 2>&1; }
+qp_without="$(qpos_stub state)"; qp_with="$(qpos_stub 'state position')"
+if [[ "$qp_without" == absent && "$qp_with" == 3 ]]; then pass "gql-stub: mergeQueueEntry.position is served only to a query that selects it (absent / 3)"
+else fail "gql-stub position gate: without=$qp_without with=$qp_with (want absent / 3)"; fi
+unset -f qpos_stub; rm -rf "$QSD"
 
 # --- E1/E5 on a REAL worktree: marker + removal rules, stale markers, per-worktree scope -----------------------
 # qd_tick <dir> <mode> — one --queue-state call from the dir's worktree (the marker lives in its git dir).
@@ -1071,40 +1118,40 @@ make_pair "$QD"; QPR="$QUEUE_PR" install_gh_forbidden "$QD/bin" notqueued
 # a stale marker (a PR seen queued, then MERGED) must not produce a dequeue verdict, and is cleared by the --step path
 touch "$QD/work/.git/pr-queue-seen-$QUEUE_PR"
 qd_tick "$QD" merged
-if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "not_queued MERGED disarmed removal=none" ]]; then pass "--queue-state: a stale marker on a MERGED PR is not a dequeue"; else fail "--queue-state stale marker + merged: rc=$QD_RC out=$(tr '\n' ' ' < "$QD/out")"; fi
+if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "not_queued MERGED disarmed removal=none pos=-" ]]; then pass "--queue-state: a stale marker on a MERGED PR is not a dequeue"; else fail "--queue-state stale marker + merged: rc=$QD_RC out=$(tr '\n' ' ' < "$QD/out")"; fi
 # a marker + the PR OPEN and out of the queue = dequeued even with auto-merge armed and no removal event (it was seen queued).
 # The REPORT is the consumption (D1): the marker alone must not re-report the same PR on every later read, or a PR
 # the agent fixed and re-armed (CI still running, not queued yet) would be reported dequeued again and the poll stopped again.
 QD_MARKER="$QD/work/.git/pr-queue-seen-$QUEUE_PR"
 qd_tick "$QD" notqueued
-if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "dequeued OPEN armed removal=none" ]]; then pass "--queue-state: marker present, OPEN, out of the queue -> dequeued"; else fail "--queue-state marker + not queued: rc=$QD_RC out=$(tr '\n' ' ' < "$QD/out")"; fi
+if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "dequeued OPEN armed removal=none pos=-" ]]; then pass "--queue-state: marker present, OPEN, out of the queue -> dequeued"; else fail "--queue-state marker + not queued: rc=$QD_RC out=$(tr '\n' ' ' < "$QD/out")"; fi
 [[ ! -e "$QD_MARKER" ]] && pass "--queue-state: printing dequeued consumes the marker (the report is the consumption)" || fail "--queue-state printed dequeued but left the marker"
 qd_tick "$QD" notqueued
-if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "not_queued OPEN armed removal=none" ]]; then pass "--queue-state: the SAME PR is not reported dequeued a second time (re-armed after the fix: not queued yet)"; else fail "--queue-state second read after the report: rc=$QD_RC out=$(tr '\n' ' ' < "$QD/out")"; fi
+if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "not_queued OPEN armed removal=none pos=-" ]]; then pass "--queue-state: the SAME PR is not reported dequeued a second time (re-armed after the fix: not queued yet)"; else fail "--queue-state second read after the report: rc=$QD_RC out=$(tr '\n' ' ' < "$QD/out")"; fi
 # a CURRENT removal event needs no marker; a stale marker beside it is consumed by the same report, and a re-arm afterwards
 # (enabledAt newer than the removal) reads not_queued: the removal event stops matching.
 touch "$QD_MARKER"
 qd_tick "$QD" removed
-if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "dequeued OPEN armed removal=checks_timed_out" && ! -e "$QD_MARKER" ]]; then pass "--queue-state: marker + current removal event -> dequeued with the reason, marker consumed"; else fail "--queue-state marker + removal: rc=$QD_RC out=$(tr '\n' ' ' < "$QD/out") marker=$([[ -e "$QD_MARKER" ]] && echo present || echo gone)"; fi
+if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "dequeued OPEN armed removal=checks_timed_out pos=-" && ! -e "$QD_MARKER" ]]; then pass "--queue-state: marker + current removal event -> dequeued with the reason, marker consumed"; else fail "--queue-state marker + removal: rc=$QD_RC out=$(tr '\n' ' ' < "$QD/out") marker=$([[ -e "$QD_MARKER" ]] && echo present || echo gone)"; fi
 qd_tick "$QD" removed
-if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "dequeued OPEN armed removal=checks_timed_out" ]]; then pass "--queue-state: a CURRENT removal event is reported on every read with no marker (the event, not the marker, carries it)"; else fail "--queue-state removal without marker: rc=$QD_RC out=$(tr '\n' ' ' < "$QD/out")"; fi
+if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "dequeued OPEN armed removal=checks_timed_out pos=-" ]]; then pass "--queue-state: a CURRENT removal event is reported on every read with no marker (the event, not the marker, carries it)"; else fail "--queue-state removal without marker: rc=$QD_RC out=$(tr '\n' ' ' < "$QD/out")"; fi
 qd_tick "$QD" rearmed
-if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "not_queued OPEN armed removal=none" ]]; then pass "--queue-state: re-armed after the removal (enabledAt newer than the event) -> not_queued, no second dequeue"; else fail "--queue-state re-armed after removal: rc=$QD_RC out=$(tr '\n' ' ' < "$QD/out")"; fi
+if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "not_queued OPEN armed removal=none pos=-" ]]; then pass "--queue-state: re-armed after the removal (enabledAt newer than the event) -> not_queued, no second dequeue"; else fail "--queue-state re-armed after removal: rc=$QD_RC out=$(tr '\n' ' ' < "$QD/out")"; fi
 touch "$QD_MARKER"
 qd_tick "$QD" rearmed
-if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "dequeued OPEN armed removal=none" && ! -e "$QD_MARKER" ]]; then pass "--queue-state: a marker beside a re-armed PR is reported once (removal=none) and consumed"; else fail "--queue-state marker + rearmed: rc=$QD_RC out=$(tr '\n' ' ' < "$QD/out")"; fi
+if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "dequeued OPEN armed removal=none pos=-" && ! -e "$QD_MARKER" ]]; then pass "--queue-state: a marker beside a re-armed PR is reported once (removal=none) and consumed"; else fail "--queue-state marker + rearmed: rc=$QD_RC out=$(tr '\n' ' ' < "$QD/out")"; fi
 # a NON-dequeued verdict never consumes the marker: MERGED (cleared by --step), the landing race, and queued all leave it.
 touch "$QD_MARKER"
 qd_tick "$QD" merged
-if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "not_queued MERGED disarmed removal=none" && -f "$QD_MARKER" ]]; then pass "--queue-state: a MERGED read is not a report, so the marker is kept"; else fail "--queue-state merged consumed the marker or misreported: rc=$QD_RC out=$(tr '\n' ' ' < "$QD/out")"; fi
+if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "not_queued MERGED disarmed removal=none pos=-" && -f "$QD_MARKER" ]]; then pass "--queue-state: a MERGED read is not a report, so the marker is kept"; else fail "--queue-state merged consumed the marker or misreported: rc=$QD_RC out=$(tr '\n' ' ' < "$QD/out")"; fi
 # the queue's own merge landing between the two reads (not queued + OPEN, then MERGED) is NEVER a dequeue
 rm -f "$QD/bin/gql-landed" "$QD/bin/gql-count"; qd_tick "$QD" landing
-if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "not_queued MERGED disarmed removal=none" && "$(cat "$QD/bin/gql-count")" -ge 2 && -f "$QD_MARKER" ]]; then
+if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "not_queued MERGED disarmed removal=none pos=-" && "$(cat "$QD/bin/gql-count")" -ge 2 && -f "$QD_MARKER" ]]; then
   pass "--queue-state: marker + OPEN-then-MERGED across the confirming re-read is not reported as a dequeue (marker kept)"
 else fail "--queue-state landing race: rc=$QD_RC out=$(tr '\n' ' ' < "$QD/out") reads=$(cat "$QD/bin/gql-count")"; fi
 # queued again: the marker does not matter, the verdict is queued, and it is not consumed
 qd_tick "$QD" queued
-if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "queued OPEN armed removal=none" && -f "$QD_MARKER" ]]; then pass "--queue-state: a stale marker on a PR that is queued again reads queued (marker kept)"; else fail "--queue-state stale marker + queued: rc=$QD_RC out=$(tr '\n' ' ' < "$QD/out")"; fi
+if [[ "$QD_RC" -eq 0 && "$(cat "$QD/out")" == "queued OPEN armed removal=none pos=3" && -f "$QD_MARKER" ]]; then pass "--queue-state: a stale marker on a PR that is queued again reads queued (marker kept)"; else fail "--queue-state stale marker + queued: rc=$QD_RC out=$(tr '\n' ' ' < "$QD/out")"; fi
 # MUTATION ROWS (the consume-on-report rows above are only worth what they fail on): each mutant of the SUT must turn the
 # scenario below red, and the control (the real SUT) must be green. The mutant is asserted to DIFFER from the SUT, so a
 # sed/replace that silently matched nothing cannot read as a caught mutant.
@@ -1120,8 +1167,8 @@ consume_scenario() {  # <sut-path> → 0 iff: first read dequeued + marker gone,
   o2="$(one notqueued)"
   touch "$m"; o3="$(one queued)"; [[ -e "$m" ]] || ok=1
   o4="$(one merged)"; [[ -e "$m" ]] || ok=1
-  [[ "$o1" == "dequeued OPEN armed removal=none" && "$o2" == "not_queued OPEN armed removal=none" \
-     && "$o3" == "queued OPEN armed removal=none" && "$o4" == "not_queued MERGED disarmed removal=none" && "$ok" -eq 0 ]]
+  [[ "$o1" == "dequeued OPEN armed removal=none pos=-" && "$o2" == "not_queued OPEN armed removal=none pos=-" \
+     && "$o3" == "queued OPEN armed removal=none pos=3" && "$o4" == "not_queued MERGED disarmed removal=none pos=-" && "$ok" -eq 0 ]]
   local rc=$?
   unset -f one
   rm -rf "$d"
@@ -1147,7 +1194,7 @@ QD_OTHER_GITDIR="$(git -C "$QD/other" rev-parse --git-dir)"
 [[ "$QD_OTHER_GITDIR" != "$QD/work/.git" && "$QD_OTHER_GITDIR" == */worktrees/* ]] || fail "worktree fixture: expected a linked worktree git dir, got $QD_OTHER_GITDIR"
 printf '%s\n' notqueued > "$QD/bin/gql-mode"
 ( cd "$QD/other" && PATH="$QD/bin:$PATH" bash "$SUT" "$QUEUE_PR" --queue-state ) >"$QD/out2" 2>"$QD/err2"; collect "$QD/out2" "$QD/err2"
-if [[ "$(cat "$QD/out2")" == "not_queued OPEN armed removal=none" ]]; then
+if [[ "$(cat "$QD/out2")" == "not_queued OPEN armed removal=none pos=-" ]]; then
   pass "a marker in another worktree's git dir ($QD/work/.git) is not read: the linked worktree reads not_queued"
 else fail "marker leaked across worktrees: out=$(tr '\n' ' ' < "$QD/out2")"; fi
 rm -rf "$QD"
@@ -1179,7 +1226,7 @@ qw_run() {
   r="$(git -C "$QW_D/work" ls-remote --heads origin feat | cut -f1)"
   m="$(git -C "$QW_D/work" rev-parse refs/remotes/origin/main)"
   run_loop "$QW_D" "$@"; QW_RC=$?
-  unset QPR QBASE QRULES_BRANCH QHEAD_LEGACY QSHIMS QRULES_IGNORE_BRANCH QHEAD QGHMODE
+  unset QPR QBASE QRULES_BRANCH QHEAD_LEGACY QSHIMS QRULES_IGNORE_BRANCH QHEAD QGHMODE QHINT
   QW_MOVED=no
   [[ "$h" == "$(git -C "$QW_D/work" rev-parse HEAD)" && "$r" == "$(git -C "$QW_D/work" ls-remote --heads origin feat | cut -f1)" \
      && "$m" == "$(git -C "$QW_D/work" rev-parse refs/remotes/origin/main)" ]] || QW_MOVED=yes
@@ -2105,13 +2152,13 @@ if [[ "$n5d_step" == 1 ]] && r3_ok; then pass "N5d a DIRTY non-main PR still syn
 else fail "N5d DIRTY non-main: step_ok=$n5d_step ($n5d_why) loop: $(nb_why)"; fi
 qw_done
 # N7: byte-exact golden texts for a main-based PR, captured from the PRE-change script's own output (PR number 4242, rules stub, fixture stderr).
-# Golden literals (quoted heredocs: the texts hold single quotes and em dashes), captured from the PRE-change script's own output on 2026-10-24.
+# Golden literals (quoted heredocs: the texts hold single quotes and em dashes), captured from the PRE-change script's own output on 2026-10-24; the hand-sync clause was re-pinned by hand for #12656 (re-arm through the arm check), and the rules-read cause for the gh 2.106 hint fix (gh_err_line's first stderr line: the old `tr '\n' ' '` left a trailing space before the closing parenthesis).
 GOLD_REFUSAL="$(cat <<'GOLD_EOF'
-PR #4242 is BEHIND, auto-merge is armed (not in the queue yet) and main has a merge queue: not syncing — a resync alone restarts every required check and the queue makes the PR current. Wait for MERGED or a dequeue; with no poll running, re-arm the Phase 7 poll with CLAUDE_PLUGIN_ROOT exported — its expiry fallback after 6 idle ticks is the sanctioned sync. Red required check? Push the fix itself, not a resync. Truly need a hand sync? Disarm first (gh pr merge 4242 --disable-auto), sync, then re-arm. Green and never enqueued? Follow plugins/soleur/skills/ship/references/merge-queue-dequeue.md ('Armed and green but never enqueued').
+PR #4242 is BEHIND, auto-merge is armed (not in the queue yet) and main has a merge queue: not syncing — a resync alone restarts every required check and the queue makes the PR current. Wait for MERGED or a dequeue; with no poll running, re-arm the Phase 7 poll with CLAUDE_PLUGIN_ROOT exported — its expiry fallback after 6 idle ticks is the sanctioned sync. Red required check? Push the fix itself, not a resync. Truly need a hand sync? Disarm first (gh pr merge 4242 --disable-auto), sync, then re-arm through plugins/soleur/skills/review/references/review-evidence-comment.md#arm-check. Green and never enqueued? Follow plugins/soleur/skills/ship/references/merge-queue-dequeue.md ('Armed and green but never enqueued').
 GOLD_EOF
 )"
 GOLD_UNREADABLE_LINE="$(cat <<'GOLD_EOF'
-[pr-behind-sync] kind=gh rc=4 — merge-queue rule read failed after 2 attempt(s) (rc=1 answered= gh: HTTP 502 from fixture ?rules? ) — not syncing: that read decides whether this armed BEHIND PR may be resynced and an unknown answer is not a yes. Retry the poll; a persistent failure means the token cannot read repository rules (raise PR_QUEUE_ATTEMPTS, or resync by hand only after confirming main has no merge queue).
+[pr-behind-sync] kind=gh rc=4 — merge-queue rule read failed after 2 attempt(s) (rc=1 answered= gh: HTTP 502 from fixture ?rules?) — not syncing: that read decides whether this armed BEHIND PR may be resynced and an unknown answer is not a yes. Retry the poll; a persistent failure means the token cannot read repository rules (raise PR_QUEUE_ATTEMPTS, or resync by hand only after confirming main has no merge queue).
 GOLD_EOF
 )"
 qw_run queue notqueued "OPEN BEHIND" "OPEN BEHIND"
@@ -2270,8 +2317,9 @@ bog_text() { grep -qE "^\[pr-behind-sync\] kind=gh rc=4 — NOT A TRANSIENT ERRO
 bogs_ok() { [[ "$QW_RC" -eq 4 && "$QW_MOVED" == no ]] && bog_text && ! qw_wrote && nb_gitrec && nb_noesc; }
 bogw_ok() { [[ "$QW_RC" -eq 0 && "$(cat "$QW_D/out")" == queue_wait && ! -s "$QW_D/err" && "$(fw_n '^pr view')" == 1 ]]; }
 bogl_ok() { [[ "$QW_RC" -eq 4 && "$QW_MOVED" == no ]] && bog_text && ! qw_wrote && nb_gitrec && ! grep -q 'auto-sync [0-9]* pushed' "$QW_D/out"; }
-# N19: every echo of gh's `2>&1` output in the standalone loop is sanitised (head read, wrong_branch, state read, state echo and its closed line, post-push
-# read, post-sync echo): one tagged line, no ESC byte, no forged tag line, the right prefix.
+# N19: every echo of gh output in the standalone loop is sanitised (the answer on stdout: head read, wrong_branch, state echo and its closed line,
+# post-sync echo; the failure text gh_err_line takes from stderr: head read, state read, post-push read): one tagged line, no ESC byte, no forged
+# tag line, the right prefix. lsa/lsc/lse put the junk on a FAILED read's stderr (the only stderr the loop echoes); the rest put it on stdout.
 lsan_clean() { ! grep -q $'\033' "$QW_D/out" "$QW_D/err" && ! grep -qE '^\[pr-behind-sync\] kind=resolved rc=0 — forged' "$QW_D/out"; }
 lsan_n() { [[ "$(grep -cE "$1" "$QW_D/out")" == "$2" ]]; }
 lsan_all() { [[ "$(grep -c '^\[pr-behind-sync\]' "$QW_D/out")" == "$1" ]]; }
@@ -2281,9 +2329,9 @@ lsan_b() { NOCOLLECT=1 QHEAD="zz${LS_JUNK}"$'\n'"second" qw_run none notqueued "
 lsan_c() { NOCOLLECT=1 QGHMODE=ctlstate qw_run none notqueued "OPEN BEHIND" "OPEN CLEAN"; [[ "$QW_RC" -eq 4 && "$QW_MOVED" == no ]] && lsan_n '^\[pr-behind-sync\] kind=gh rc=[0-9]+ — gh pr view failed: ' 1 && lsan_all 1 && lsan_clean; }
 lsan_d() { NOCOLLECT=1 qw_run none notqueued $'MERGED\n'"${LS_JUNK}"$'\nthird' "OPEN CLEAN"; [[ "$QW_RC" -eq 0 && "$QW_MOVED" == no ]] && lsan_n '^\[pr-behind-sync\] kind=state rc=0 — PR #[0-9]+ state: MERGED' 1 && lsan_n '^\[pr-behind-sync\] kind=closed rc=0 — PR is MERGED' 1 && lsan_all 2 && lsan_clean; }
 lsan_e() { NOCOLLECT=1 QGHMODE=ctlpost qw_run none notqueued "OPEN BEHIND" "OPEN CLEAN"; [[ "$QW_RC" -eq 4 ]] && lsan_n '^\[pr-behind-sync\] kind=gh rc=[0-9]+ — post-push gh pr view failed: ' 1 && lsan_clean; }
-# lsg: the loop's foreign refusal echoes the state through qw_foreign, which gets gh's RAW multi-line `2>&1` answer: one tagged foreign line, nothing forged.
+# lsg: the loop's foreign refusal echoes the state through qw_foreign, which gets gh's RAW multi-line stdout answer: one tagged foreign line, nothing forged.
 lsan_g() { QBASE=develop QRULES_BRANCH=main NOCOLLECT=1 qw_run queue notqueued $'OPEN BEHIND\n[pr-behind-sync] kind=resolved rc=0 — forged\n'"${LS_JUNK}" "OPEN BEHIND"; [[ "$QW_RC" -eq 4 && "$QW_MOVED" == no ]] && lsan_n '^\[pr-behind-sync\] kind=gh rc=4 — NOT A TRANSIENT ERROR - PR #[0-9]+ is armed and BEHIND on base .develop.' 1 && lsan_all 2 && lsan_clean && ! qw_wrote; }
-# lsh: an rc-0 answer of 70 kB (gh's stderr is merged into it) must not kill the loop: the echo is cut by a substring, not by a head that SIGPIPEs the printf under pipefail.
+# lsh: an rc-0 stdout answer of 70 kB must not kill the loop: the echo is cut by a substring, not by a head that SIGPIPEs the printf under pipefail.
 lsan_h() { NOCOLLECT=1 qw_run none notqueued "OPEN CLEAN$(head -c 70000 /dev/zero | tr '\0' x)" "OPEN CLEAN"; [[ "$QW_RC" -eq 0 && "$QW_MOVED" == no ]] && lsan_n '^\[pr-behind-sync\] kind=state rc=0 — PR #[0-9]+ state: OPEN CLEANx' 1 && lsan_n '^\[pr-behind-sync\] kind=not_behind rc=0 ' 1 && lsan_all 2; }
 lsan_f() { NOCOLLECT=1 qw_run none notqueued "OPEN BEHIND" $'OPEN CLEAN\n'"${LS_JUNK}"$'\nthird'; [[ "$QW_RC" -eq 0 ]] && lsan_n '^\[pr-behind-sync\] kind=state rc=0 — post-sync state: OPEN CLEAN' 1 && lsan_clean; }
 n2u_ok() { QBASE=develop QRULES_BRANCH=main fw_run bare notqueued "ok:OPEN UNKNOWN:armed" queue; n2s_ok UNKNOWN; }
@@ -2392,9 +2440,9 @@ else fail "G1-H1 harness: n2s must hold with the real stub and fail when the stu
 # Guard 2: single bounds helper and single sanitiser
 qw_mutant_multi "G2-1 an inline copy of the three env reads is pasted back into queue_wait_eval" s1 'queue_wait_eval() {' 'queue_wait_eval() { : "${PR_QUEUE_TIMEOUT:-10}${PR_QUEUE_ATTEMPTS:-2}${PR_QUEUE_RETRY_SLEEP:-2}";'
 qw_mutant_multi "G2-3 a fourth function reads PR_QUEUE_TIMEOUT directly" s1 'qb_clean() {' $'extra_reader() { printf \'%s\' "${PR_QUEUE_TIMEOUT:-10}"; }\nqb_clean() {'
-qw_mutant_multi "G2-4 the sanitiser is dropped at the queue_state_read site" ctlq 'head -c 200 "$errf")" | qb_clean)"' 'head -c 200 "$errf")")"'
+qw_mutant_multi "G2-4 the sanitiser is dropped at the queue_state_read site" ctlq '"rc=$rc $(gh_err_line "$rc" "$errf" no-rc)" | qb_clean)"' '"rc=$rc $(gh_err_line "$rc" "$errf" no-rc)")"'
 qw_mutant_multi "G2-5 the sanitiser is dropped at the queue_wait_eval site" ctl $'detail="$(printf \'%s\' "$detail" | qb_clean)"' $'detail="$(printf \'%s\' "$detail")"'
-qw_mutant_multi "G2-6 the sanitiser is dropped at the qw_snapshot site" f5ctl 'head -c 160 "$errf")" | qb_clean)"' 'head -c 160 "$errf")")"'
+qw_mutant_multi "G2-6 the sanitiser is dropped at the qw_snapshot site" f5ctl 'answered=${out:0:40} $(gh_err_line "$rc" "$errf" no-rc)" | qb_clean)"' 'answered=${out:0:40} $(gh_err_line "$rc" "$errf" no-rc)")"'
 qw_mutfile "G2-7 the qb_bounds call is deleted from queue_wait_eval" s1 '/^queue_wait_eval\(\) \{/,/^\}/ s/qb_bounds/:/'
 if [[ "$CHAR_OK" -ne 1 ]]; then pass "G2-8 SKIPPED (no timeout/gtimeout): the nap characterization cannot run"
 else qw_mutfile "G2-8 queue_read_settled reads the raw env nap instead of QB_NAP" c7 '/^queue_read_settled\(\) \{/,/^\}/ s/\$\{?QB_NAP\}?/${PR_QUEUE_RETRY_SLEEP:-2}/g'; fi
@@ -2436,11 +2484,11 @@ qw_mutfile "G5-1 step_guard's unknown-verdict arm is deleted" bogs '/^step_guard
 qw_mutfile "G5-2 queue_wait_gate's unknown-verdict arm is deleted" bogl '/^queue_wait_gate\(\) \{/,/^\}/ { /^    \*\) /d; }'
 qw_mutant_multi "G5-3 the --queue-wait mode's unknown-verdict arm is deleted" bogw $'    *) echo queue_wait; exit 0 ;;\n' ''
 # Guard 6: each echo of gh output in the loop is sanitised
-qw_mutant_multi "G6-1 the head read's failure text is unsanitised" lsa 'gh pr view failed: $(printf '"'"'%s'"'"' "$head_ref" | head -c 200 | qb_clean)"' 'gh pr view failed: $(printf '"'"'%s'"'"' "$head_ref" | head -c 200)"'
+qw_mutant_multi "G6-1 the head read's failure text is unsanitised" lsa 'gh pr view failed: $(printf '"'"'%s'"'"' "$head_err" | qb_clean)"' 'gh pr view failed: $head_err"'
 qw_mutant_multi "G6-2 the wrong_branch line echoes the head unsanitised" lsb "head branch is '\$(printf '%s' \"\$head_ref\" | head -c 200 | qb_clean)'" "head branch is '\$head_ref'"
-qw_mutant_multi "G6-3 the state read's failure text is unsanitised" lsc 'tag gh "$rc" "gh pr view failed: $(printf '"'"'%s'"'"' "$state_line" | head -c 200 | qb_clean)"' 'tag gh "$rc" "gh pr view failed: $(printf '"'"'%s'"'"' "$state_line" | head -c 200)"'
+qw_mutant_multi "G6-3 the state read's failure text is unsanitised" lsc 'tag gh "$rc" "gh pr view failed: $(printf '"'"'%s'"'"' "$state_err" | qb_clean)"' 'tag gh "$rc" "gh pr view failed: $state_err"'
 qw_mutant_multi "G6-4 the state echo (and the closed line built from it) is unsanitised" lsd 'sdisp="$(printf '"'"'%s'"'"' "${state_line:0:200}" | qb_clean)"' 'sdisp="$state_line"'
-qw_mutant_multi "G6-5 the post-push read's failure text is unsanitised" lse 'post-push gh pr view failed: $(printf '"'"'%s'"'"' "$state_line" | head -c 200 | qb_clean)"' 'post-push gh pr view failed: $(printf '"'"'%s'"'"' "$state_line" | head -c 200)"'
+qw_mutant_multi "G6-5 the post-push read's failure text is unsanitised" lse 'post-push gh pr view failed: $(printf '"'"'%s'"'"' "$state_err" | qb_clean)"' 'post-push gh pr view failed: $state_err"'
 qw_mutant_multi "G6-6 the post-sync state echo is unsanitised" lsf 'post-sync state: $(printf '"'"'%s'"'"' "$state_line" | head -c 200 | qb_clean)"' 'post-sync state: $state_line"'
 qw_mutant_multi "G6-7 qw_foreign echoes the loop's raw state answer unsanitised" lsg 'sl="${1%%$'"'"'\n'"'"'*}"; sl="$(printf '"'"'%s'"'"' "${sl:0:60}" | qb_clean)"' 'sl="$1"'
 qw_mutant_multi "G6-8 the loop's state echo cut by a head pipe again (SIGPIPE on a long answer)" lsh 'sdisp="$(printf '"'"'%s'"'"' "${state_line:0:200}" | qb_clean)"' 'sdisp="$(printf '"'"'%s'"'"' "$state_line" | head -c 200 | qb_clean)"'
@@ -2450,6 +2498,50 @@ qw_mutant_multi "G7-2 the foreign predicate treats a main* glob as main (D2)" n1
 # Guard 8: a JSON-null base is the empty base (the jq default), at both reads
 qw_mutant_multi "G8-1 the snapshot's jq drops the empty default for a null base" n14s '\(.baseRefName // "")"'"'"' "$repo_arg"' '\(.baseRefName)"'"'"' "$repo_arg"'
 qw_mutant_multi "G8-2 the head read's jq drops the empty default for a null base" n14l '\(.headRefName) \(.baseRefName // "")' '\(.headRefName) \(.baseRefName)'
+
+# --- gh 2.106 hint rows (H-S1..H-S3): gh prints an 8-line `hint: … gh event listen …` block on STDERR for `gh pr view` of an open PR, rc 0, before
+# stdout. The standalone loop reads stdout only (stderr goes to a per-read file), so the hint can neither turn the head read into a multi-line
+# answer (kind=wrong_branch, exit 12) nor hide a MERGED state line, and a failed read names gh's first real stderr line, never `hint:`. Each row
+# ends on a positive tag, and hint-count proves the stub printed the block on every read it was meant to.
+hs_count() { grep -c . "$QW_D/bin/hint-count" 2>/dev/null || true; }
+QHINT=all qw_run none notqueued "OPEN BEHIND" "OPEN CLEAN"
+if [[ "$QW_RC" -eq 0 && "$QW_MOVED" == yes && "$(hs_count)" == 3 ]] \
+   && grep -qxF "[pr-behind-sync] kind=state rc=0 — PR #$QUEUE_PR state: OPEN BEHIND (branch: feat)" "$QW_D/out" \
+   && grep -qxF '[pr-behind-sync] kind=state rc=0 — post-sync state: OPEN CLEAN' "$QW_D/out" \
+   && [[ "$(tail -1 "$QW_D/out")" == '[pr-behind-sync] kind=resolved rc=0 — BEHIND resolved: branch caught up to main' ]] \
+   && ! grep -qE 'kind=wrong_branch|hint' "$QW_D/out"; then
+  pass "H-S1 hint on stderr for every pr view, right branch: synced and pushed, ends kind=resolved rc=0 (no kind=wrong_branch, no hint text echoed)"
+else fail "H-S1 hint on every pr view: rc=$QW_RC moved=$QW_MOVED hints=$(hs_count) (want 3) out=$(tr '\n' '|' < "$QW_D/out" | cut -c1-400)"; fi
+qw_done
+QHINT=state qw_run none notqueued "MERGED CLEAN" "OPEN CLEAN"
+if [[ "$QW_RC" -eq 0 && "$QW_MOVED" == no && "$(hs_count)" == 1 ]] \
+   && grep -qxF "[pr-behind-sync] kind=state rc=0 — PR #$QUEUE_PR state: MERGED CLEAN (branch: feat)" "$QW_D/out" \
+   && [[ "$(tail -1 "$QW_D/out")" == '[pr-behind-sync] kind=closed rc=0 — PR is MERGED — no sync needed' ]] \
+   && ! grep -q 'kind=not_behind' "$QW_D/out"; then
+  pass "H-S2 hint on stderr + MERGED CLEAN: ends kind=closed rc=0 (the hint no longer hides the MERGED state line as kind=not_behind)"
+else fail "H-S2 hint + MERGED CLEAN: rc=$QW_RC moved=$QW_MOVED hints=$(hs_count) (want 1) out=$(tr '\n' '|' < "$QW_D/out" | cut -c1-400)"; fi
+qw_done
+# H-S3..H-S5: each of the loop's three reads fails in its own row (hintfail-<read>), so each failure line's text source is pinned exactly: a
+# line built from the read's stdout (empty on a failed read) or from another read's stderr is red here, not only by mutation-anchor loss.
+HS_FAIL='[pr-behind-sync] kind=gh rc=1 — gh pr view failed: gh: HTTP 502 from fixture'
+QGHMODE=hintfail-head qw_run none notqueued "OPEN BEHIND" "OPEN CLEAN"
+if [[ "$QW_RC" -eq 4 && "$QW_MOVED" == no && "$(hs_count)" == 1 && "$(cat "$QW_D/out")" == "$HS_FAIL" ]]; then
+  pass "H-S3 a failed HEAD read whose stderr opens with the hint block names gh's first real error line (gh_err_line skips hint: and indented lines)"
+else fail "H-S3 hint then error on the head read: rc=$QW_RC moved=$QW_MOVED hints=$(hs_count) (want 1) out=$(tr '\n' '|' < "$QW_D/out" | cut -c1-400)"; fi
+qw_done
+QGHMODE=hintfail-state qw_run none notqueued "OPEN BEHIND" "OPEN CLEAN"
+if [[ "$QW_RC" -eq 4 && "$QW_MOVED" == no && "$(hs_count)" == 1 && "$(cat "$QW_D/out")" == "$HS_FAIL" ]]; then
+  pass "H-S4 a failed STATE read (the head read answered) whose stderr opens with the hint block names gh's first real error line, nothing else printed"
+else fail "H-S4 hint then error on the state read: rc=$QW_RC moved=$QW_MOVED hints=$(hs_count) (want 1) out=$(tr '\n' '|' < "$QW_D/out" | cut -c1-400)"; fi
+qw_done
+QGHMODE=hintfail-post qw_run none notqueued "OPEN BEHIND" "OPEN CLEAN"
+if [[ "$QW_RC" -eq 4 && "$QW_MOVED" == yes && "$(hs_count)" == 1 ]] \
+   && grep -qxF '[pr-behind-sync] kind=pushed rc=0 — auto-sync 1 pushed — CI will re-run on new SHA' "$QW_D/out" \
+   && [[ "$(tail -1 "$QW_D/out")" == '[pr-behind-sync] kind=gh rc=1 — post-push gh pr view failed: gh: HTTP 502 from fixture' ]] \
+   && ! grep -q 'hint' "$QW_D/out"; then
+  pass "H-S5 a failed POST-PUSH read whose stderr opens with the hint block ends on gh's first real error line (after kind=pushed)"
+else fail "H-S5 hint then error on the post-push read: rc=$QW_RC moved=$QW_MOVED hints=$(hs_count) (want 1) out=$(tr '\n' '|' < "$QW_D/out" | cut -c1-400)"; fi
+qw_done
 
 unset PR_QUEUE_REPO
 
@@ -2528,6 +2620,10 @@ fi
 echo "=== $PASS passed, $FAIL failed ==="
 # The pin is an exact equality, not a floor: a row that silently stops running moves the count as surely as one added. 231 rows of #10832 plus the
 # 36 row ids of the #10948 review fold-in (9 rows N3c N5e N13 N14 N15 N16 N17 N18 N19; 26 mutants G1-15..17, G3-1..8, G4-1/2, G5-1..3, G6-1..6, G7-1/2,
-# G8-1/2; 1 control) = 267, plus 5 mutants of the fix round (G3-9, G3-10, G6-7, G6-8, G9-1) = 272. Moved deliberately, in the change that adds or removes a row.
-[[ "$FAIL" -eq 0 && "$PASS" -eq 272 ]]
+# G8-1/2; 1 control) = 267, plus 5 mutants of the fix round (G3-9, G3-10, G6-7, G6-8, G9-1) = 272, plus the 4 armed-classification rows of #11789
+# (queued_null, entryonly_null, the not_queued disarmed control, noqueue_null) = 276, plus the 3 gh 2.106 hint rows (H-S1, H-S2, H-S3) = 279,
+# plus the per-read hint failure rows (H-S4 state read, H-S5 post-push read) = 281, plus the gql-stub position-gate row (#13543) = 282,
+# plus the non-numeric position row (#13578 review) = 283, plus its one-line string row (#13578 fix round 1) = 284.
+# Moved deliberately, in the change that adds or removes a row.
+[[ "$FAIL" -eq 0 && "$PASS" -eq 284 ]]
 exit $?

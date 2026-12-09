@@ -32,12 +32,14 @@ import path from "node:path";
 
 import * as Sentry from "@sentry/nextjs";
 
+import { AGENT_DEFAULT_MODEL } from "./agent-model-defaults";
 import { buildAgentEnv, type AgentCredential } from "./agent-env";
 import { agentSessionTmpDir } from "./agent-session-tmp";
 import { makeSandboxedSpawn, outerWrapEnabled } from "./agent-outer-wrap";
 import { resolveWorkspaceMode, type WorkspaceMode } from "./workspace-mode";
 import { assertTrustedPluginPath, getPluginPath } from "./plugin-path";
 import { mirrorWarnWithDebounce, warnSilentFallback } from "./observability";
+import { isPreApprovable, parsePluginWildcard } from "./tool-tiers";
 import { buildAgentSandboxConfig } from "./agent-runner-sandbox-config";
 import {
   checkSeccompAgreement,
@@ -51,7 +53,7 @@ import {
 import { createSandboxHook } from "./sandbox-hook";
 import { createContextQueriesHook } from "./context-queries-hook";
 import { createPhaseSurfaceHook } from "./phase-surface-hook";
-import { createUntrustedContentHook } from "./untrusted-content";
+import { createGhBashFramingHook, createUntrustedContentHook } from "./untrusted-content";
 import { createGitLockMarkerHook } from "./git-lock-marker-telemetry";
 import { createChildLogger } from "./logger";
 
@@ -148,7 +150,7 @@ export interface AgentQueryOptionsArgs {
   /** SDK chain step 5 — the canUseTool callback. Required. */
   // biome-ignore lint/suspicious/noExplicitAny: SDK CanUseTool is a typed callable; helper accepts the SDK's type
   canUseTool: CanUseTool;
-  /** Defaults to "claude-sonnet-5-5" (matches both legacy + cc paths today). */
+  /** Defaults to `AGENT_DEFAULT_MODEL` (server/agent-model-defaults.ts; matches both legacy + cc paths today). */
   model?: string;
   /** Defaults to "default" (matches both paths). */
   permissionMode?: SDKOptions["permissionMode"];
@@ -165,7 +167,11 @@ export interface AgentQueryOptionsArgs {
   sessionId?: string;
   /** Per-call MCP server registration. Legacy: `{ soleur_platform: ... }` when platform tools register; cc: `{}`. */
   mcpServers?: Record<string, unknown>;
-  /** Per-call allowedTools list (legacy: platform tool names + plugin MCP wildcards; cc: omitted at V1). */
+  /**
+   * Per-call allowedTools list = the SDK PRE-APPROVAL list (legacy: `buildAllowedTools` output, i.e. auto-approve platform
+   * tool names + plugin MCP wildcards; cc: built-in auto-approve tools). The SDK approves a bare entry before it consults
+   * `canUseTool`, so `assertAllowedToolsPreApprovalSafe` rejects anything else that looks like an `mcp__` entry (#11303).
+   */
   allowedTools?: string[];
   /**
    * Per-call disallowedTools extension (#3338). Merged with the canonical
@@ -222,7 +228,8 @@ export interface AgentQueryOptionsArgs {
    * classifies fetched content with the heuristic scorer and ANNOTATES flagged results
    * (`additionalContext`). Resolved per session from the `untrusted-content-classify`
    * Flagsmith flag by the cc dispatcher; crons never pass `webEgress`, so they are
-   * untouched. Annotate-only: never blocks.
+   * untouched. Annotate-only: never blocks. The same flag (with web egress) also gates the
+   * static `gh` Bash framing note (#11076).
    */
   enableUntrustedContentClassify?: boolean;
   /**
@@ -230,10 +237,10 @@ export interface AgentQueryOptionsArgs {
    * it). When true the same hook also rewrites a FLAGGED WebFetch result into the
    * data-only envelope via `updatedToolOutput`. Resolved from the `untrusted-content-wrap`
    * flag. The single PostToolUse output rewriter (a second one would compete
-   * last-write-wins, ADR-287).
+   * last-write-wins, ADR-287); the Bash framing note is additive and never rewrites.
    */
   enableUntrustedContentWrap?: boolean;
-  /** Metadata-only telemetry context for the WebFetch hook (never content). */
+  /** Metadata-only telemetry context for the WebFetch and Bash framing hooks (never content). */
   untrustedContentTelemetry?: { workspaceId?: string; sessionId?: string };
   /**
    * TR3 tool-attempt telemetry (#5843, ADR-070 amendment). When set, this single
@@ -261,6 +268,56 @@ export interface AgentQueryOptionsArgs {
   skills?: string[];
 }
 
+/** The Bash family after trim + lower-casing: bare `bash`, or `bash(...)` with optional whitespace before the paren. */
+const BASH_FAMILY_RE = /^bash(\s*\(|$)/;
+
+/** An offending allowedTools entry is echoed in the error at most this many characters (it is a server-built string). */
+const ENTRY_ECHO_MAX = 120;
+
+/**
+ * #11303 — fail-closed second line of defence behind `buildAllowedTools`.
+ *
+ * The SDK auto-approves a bare `allowedTools` entry BEFORE it consults `canUseTool`, so a gated platform tool (or the bare
+ * server entry `mcp__soleur_platform`, or `mcp__*`, or a rule-content form such as `...email_send(*)`) in this list silently
+ * removes its review gate. Allowlist, not denylist: any entry that looks like an MCP entry after trimming and lower-casing
+ * must be (a) an exact FQN that passes the shared keep-rule `isPreApprovable` (looked up with no trimming or normalising), or
+ * (b) a valid plugin wildcard (`parsePluginWildcard`); everything else throws. The Bash family (`Bash`, `Bash(...)`, any
+ * case) throws too: a pre-approved Bash skips the Bash review gate. Entries that are not MCP or Bash entries (`Read`,
+ * `WebFetch`, ...) pass; a full non-MCP allowlist is a follow-up. `permissionMode` may only be undefined or `"default"`:
+ * `bypassPermissions`, `acceptEdits`, `dontAsk` and `plan` all decide before `canUseTool`. The message names the offending
+ * entry only (a server-controlled string), never a tool input.
+ */
+export function assertAllowedToolsPreApprovalSafe(args: {
+  allowedTools?: readonly string[];
+  permissionMode?: SDKOptions["permissionMode"];
+}): void {
+  if (args.permissionMode !== undefined && args.permissionMode !== "default") {
+    throw new Error(
+      `buildAgentQueryOptions: permissionMode ${JSON.stringify(String(args.permissionMode).slice(0, 40))} would pre-approve tools ahead of canUseTool; only "default" is allowed`,
+    );
+  }
+  for (const entry of args.allowedTools ?? []) {
+    const normalised = entry.trim().toLowerCase();
+    if (BASH_FAMILY_RE.test(normalised)) {
+      throw new Error(
+        `buildAgentQueryOptions: allowedTools entry would pre-approve Bash ahead of canUseTool: ${JSON.stringify(entry.slice(0, ENTRY_ECHO_MAX))}`,
+      );
+    }
+    // #12585 (CTO R6) — a SandboxNetworkAccess entry would pre-approve sandboxed hosts ahead of the deny-only arm.
+    if (normalised === "sandboxnetworkaccess" || normalised.startsWith("sandboxnetworkaccess(")) {
+      throw new Error(
+        `buildAgentQueryOptions: allowedTools entry would pre-approve SandboxNetworkAccess ahead of canUseTool: ${JSON.stringify(entry.slice(0, ENTRY_ECHO_MAX))}`,
+      );
+    }
+    if (!normalised.startsWith("mcp__")) continue;
+    if (!isPreApprovable(entry) && parsePluginWildcard(entry) === null) {
+      throw new Error(
+        `buildAgentQueryOptions: allowedTools entry would pre-approve a tool ahead of canUseTool: ${JSON.stringify(entry.slice(0, ENTRY_ECHO_MAX))}`,
+      );
+    }
+  }
+}
+
 /**
  * Build the canonical SDK Options object both consumers pass to
  * `query({ prompt, options })`. The returned object is structurally
@@ -273,6 +330,8 @@ export function buildAgentQueryOptions(
   args: AgentQueryOptionsArgs,
   // biome-ignore lint/suspicious/noExplicitAny: SDK Options has many optional fields not all present in our subset
 ): SDKOptions & Record<string, any> {
+  // #11303 — before any side effect (temp dirs, env): a pre-approval that would skip canUseTool fails the session start.
+  assertAllowedToolsPreApprovalSafe(args);
   const subagentOverride = args.subagentStartPayloadOverride;
   const sanitizeFn = subagentOverride?.sanitizer ?? defaultSubagentSanitize;
   const extraLogFields = subagentOverride?.extraLogFields ?? {};
@@ -343,7 +402,7 @@ export function buildAgentQueryOptions(
 
   const opts: any = {
     cwd: resolvedCwd,
-    model: args.model ?? "claude-sonnet-5-5",
+    model: args.model ?? AGENT_DEFAULT_MODEL,
     permissionMode: args.permissionMode ?? "default",
     // settingSources: [] — defense-in-depth alongside `patchWorkspacePermissions`.
     // Prevents the SDK from loading `.claude/settings.json` whose
@@ -470,6 +529,9 @@ export function buildAgentQueryOptions(
       //     server-side logger (→ Better Stack + Sentry breadcrumb), closing ADR-081's
       //     "blind sandbox stdout, not mirrored to any queryable sink" gap. Path-agnostic
       //     (a wedge can happen on any dispatch), so it is unconditional, not opt-in.
+      //   - Flag-gated (web egress AND the classify flag): a second matcher "Bash" entry that adds
+      //     the static github data-only note after read-style `gh` commands (#11076). Additive
+      //     `additionalContext` only; it never rewrites, so the single-rewriter rule below holds.
       //   - Per-caller opt-ins (matcher "Skill"), each additive `additionalContext`:
       //     the L3 phase-surface hint (#5772 lever 1, ADR-070) and the declarative
       //     context_queries injection (#6046, ADR-086). Both use matcher "Skill"; the SDK
@@ -477,6 +539,12 @@ export function buildAgentQueryOptions(
       //     Concierge router opts in.
       PostToolUse: [
         { matcher: "Bash", hooks: [createGitLockMarkerHook(args.workspacePath)] },
+        // #11076 / ADR-287 addendum — static data-only framing note after read-style `gh` commands
+        // run through Bash. A SEPARATE entry (the git-lock entry above is untouched), under the same
+        // predicate as the WebFetch hook below. Annotate-only: it never rewrites output.
+        ...(args.webEgress && args.enableUntrustedContentClassify
+          ? [{ matcher: "Bash", hooks: [createGhBashFramingHook({ ...args.untrustedContentTelemetry })] }]
+          : []),
         ...(args.enablePhaseSurfaceHint
           ? [{ matcher: "Skill", hooks: [createPhaseSurfaceHook()] }]
           : []),

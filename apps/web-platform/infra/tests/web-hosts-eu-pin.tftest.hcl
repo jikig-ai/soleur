@@ -50,6 +50,15 @@ mock_provider "hcloud" {
       architecture = "x86"
     }
   }
+
+  # #12866: bastion.tf carries the same x86 precondition, so it is the THIRD mocked STRING
+  # assertion. CI failed on it exactly as #7309 predicts ("Hetzner reports architecture=mg989s7r").
+  override_data {
+    target = data.hcloud_server_type.bastion
+    values = {
+      architecture = "x86"
+    }
+  }
 }
 mock_provider "random" {}
 mock_provider "doppler" {}
@@ -89,24 +98,16 @@ mock_provider "supabase" {
 variables {
   admin_ips = ["203.0.113.1"]
 
-  # Opt this credential-free test OUT of the seo_config_settings entrypoint
-  # adoption. `mock_provider` does NOT mock `import` blocks — Terraform performs
-  # the import read against the REAL provider even under `terraform test`, so
-  # leaving this at its production default (`true`) fails the whole file with
-  # `error reading ruleset ID ... Authentication error (10000)` before any
-  # var.web_hosts validation runs. That is a credential error in a job whose
-  # entire premise is running without credentials.
-  #
-  # The default stays `true` so production adopts rather than clobbers; only
-  # this test opts out. seo-config-rules.tf explains what the adoption is for,
-  # and test/seo-config-rules.test.ts pins that the default is `true` — because
-  # flipping it to `false` silently restores the whole-list clobber (#6767).
-  adopt_seo_config_entrypoint = false
-  betterstack_api_token       = "dummy"
+  # Pinned to the legacy account by variables.tf (CTO ruling D8): any other value fails every run.
+  cf_r2_account_id      = "4d5ba6f096b2686fbdd404167dd4e125"
+  betterstack_api_token = "dummy"
   # Length-bearing, not "dummy": modules/git-data-userdata/variables.tf validates this is a
   # real ingest token, because an empty or stub value renders `BETTERSTACK_LOGS_TOKEN=` and
   # darkens eight of the nine git-data boot stages on a HASH-VALID boot (#7460).
   betterstack_logs_token = "stub-NOT-A-REAL-TOKEN-000000000000"
+  # (#13157) the bastion's own source token: the same every-run-block resolution reason as
+  # git-data's directly below (a new no-default variable fails every run block).
+  bastion_betterstack_logs_token = "stub-NOT-A-REAL-BASTION-TOKEN-000"
   # (#7772) git-data's own source token. Same length-bearing rationale as the shared sibling
   # directly above — it feeds the SAME module validation. It needs a value here for a reason
   # `terraform validate` cannot surface: a run block resolves EVERY root variable before it
@@ -120,6 +121,7 @@ variables {
   cf_api_token_bot_management     = "0123456789012345678901234567890123456789"
   cf_api_token_dns_edit           = "0123456789012345678901234567890123456789"
   cf_api_token_r2                 = "0123456789012345678901234567890123456789"
+  cf_api_token_r2_soleur          = "0123456789012345678901234567890123456789"
   cf_api_token_pages              = "0123456789012345678901234567890123456789"
   cf_api_token_rulesets           = "0123456789012345678901234567890123456789"
   cf_api_token_zone_settings      = "0123456789012345678901234567890123456789"
@@ -135,7 +137,7 @@ variables {
   resend_receiving_api_key        = "dummy"
   supabase_access_token           = "dummy"
   anthropic_api_key_ci            = "sk-ant-test-ci-dummy" # #8505: must satisfy the sk-ant- validation
-  webhook_deploy_secret           = "dummy"
+  webhook_deploy_secret           = "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
   # command=plan evaluates file(var.ssh_key_path) (hcloud_ssh_key.default). The
   # default ~/.ssh/id_ed25519.pub does not exist in CI, so point at a committed
   # fixture (content is irrelevant — the hcloud provider is mocked). Path is
@@ -185,4 +187,117 @@ run "reject_non_sk_ant_ci_key" {
     anthropic_api_key_ci = "not-an-anthropic-key"
   }
   expect_failures = [var.anthropic_api_key_ci]
+}
+
+# #12931 / ADR-329 Guard 4: the OLD zone and account ids are refused before any refresh.
+run "reject_old_zone_id" {
+  command = plan
+  variables {
+    cf_zone_id = "5af02a2f394e9ba6e0ea23c381a26b67"
+  }
+  expect_failures = [var.cf_zone_id]
+}
+
+# Upper case fails the 32-lowercase-hex shape check, so an upper-case paste of the old id is still refused.
+run "reject_old_zone_id_upper_case" {
+  command = plan
+  variables {
+    cf_zone_id = "5AF02A2F394E9BA6E0EA23C381A26B67"
+  }
+  expect_failures = [var.cf_zone_id]
+}
+
+run "reject_old_account_id" {
+  command = plan
+  variables {
+    cf_account_id = "4d5ba6f096b2686fbdd404167dd4e125"
+  }
+  expect_failures = [var.cf_account_id]
+}
+
+run "reject_short_r2_account_id" {
+  command = plan
+  variables {
+    cf_r2_account_id = "4d5ba6f096b2686fbdd404167dd4e12"
+  }
+  expect_failures = [var.cf_r2_account_id]
+}
+
+run "reject_empty_r2_account_id" {
+  command = plan
+  variables {
+    cf_r2_account_id = ""
+  }
+  expect_failures = [var.cf_r2_account_id]
+}
+
+# A padded or otherwise malformed id is refused as malformed before any provider call
+# (#12931 review, security P3: Guard 4 is only as strong as this check).
+run "reject_padded_zone_id" {
+  command = plan
+  variables {
+    cf_zone_id = " 0123456789abcdef0123456789abcdef"
+  }
+  expect_failures = [var.cf_zone_id]
+}
+
+run "reject_padded_account_id" {
+  command = plan
+  variables {
+    cf_account_id = "0123456789abcdef0123456789abcdef "
+  }
+  expect_failures = [var.cf_account_id]
+}
+
+# CTO ruling D8: R2 stays on the legacy account. The Soleur account id (or any other) is refused.
+run "reject_new_account_as_r2_account" {
+  command = plan
+  variables {
+    cf_r2_account_id = "66d4f93f7397f196544e9fe84c3557c2"
+  }
+  expect_failures = [var.cf_r2_account_id]
+}
+
+# #12983: Load Balancing is on in the committed configuration. With NO variables given, a plan holds
+# the four LB resources and a pool whose web-2 member is drained: the create must not depend on a
+# dispatch remembering to pass a weight. The expected map comes from the primary role, which the
+# web_hosts validation holds to one key; web-hosts-generic.test.sh pins that key and the literal weights. The
+# origins compare through jsonencode: a map of computed numbers does not equal a literal map by type.
+run "lb_planned_with_web2_drained_by_default" {
+  command = plan
+  plan_options {
+    target = [cloudflare_load_balancer.app, cloudflare_notification_policy.web_lb_health]
+  }
+  assert {
+    condition = (
+      length(cloudflare_load_balancer_monitor.web) == 1
+      && length(cloudflare_load_balancer_pool.web_1) == 1
+      && length(cloudflare_load_balancer.app) == 1
+      && length(cloudflare_notification_policy.web_lb_health) == 1
+    )
+    error_message = "Each of the four Load Balancing resources must be planned exactly once by default (cf_load_balancing_enabled, #12983)."
+  }
+  assert {
+    condition     = jsonencode({ for o in cloudflare_load_balancer_pool.web_1[0].origins : o.name => o.weight }) == jsonencode({ for k, h in var.web_hosts : k => h.luks_monitor_profile == "primary" ? 1 : 0 })
+    error_message = "A plan that names no weight must create the pool with the luks-monitor primary (web-1) at 1 and every other host drained at 0 (#12983)."
+  }
+}
+
+# CTO ruling D9: the two remaining plan-tier gates are locked off. A Doppler TF_VAR cannot turn one on;
+# a reviewed PR deletes the validation. One run block per gate.
+
+run "reject_zone_plan_pro" {
+  command = plan
+  variables {
+    cf_zone_plan_pro = true
+  }
+  expect_failures = [var.cf_zone_plan_pro]
+}
+
+run "reject_zone_dnssec_enabled" {
+  command = plan
+  variables {
+    cf_zone_dnssec_enabled = true
+  }
+  expect_failures = [var.cf_zone_dnssec_enabled]
 }

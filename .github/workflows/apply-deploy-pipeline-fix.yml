@@ -18,7 +18,7 @@
 # transient failure or for ad-hoc applies.
 #
 # Doppler `prd_terraform` config provides:
-#   - HCLOUD_TOKEN          (via doppler run --name-transformer tf-var)
+#   - HCLOUD_TOKEN          (via the tf-var Doppler injection)
 #   - AWS_ACCESS_KEY_ID     (R2 backend)
 #   - AWS_SECRET_ACCESS_KEY (R2 backend)
 #
@@ -105,6 +105,8 @@ on:
       # TRIGGER_FILES by ship-deploy-pipeline-fix-gate.test.ts.
       - "apps/web-platform/infra/inngest-registry-probe.sh"
       - "apps/web-platform/infra/inngest-doublefire-probe.sh"
+      # #12742 — the guarded stale-app archive hook, same delivery + trigger registration.
+      - "apps/web-platform/infra/inngest-archive-stale-apps.sh"
       # #6780 — the four dedicated-host carriers (ADR-135 refresh-set members D3). Their real
       # channel is the dedicated host's signed bundle pull; on web hosts they are inert
       # /usr/local/bin files — but they ARE in FILE_MAP + push payload + the
@@ -216,8 +218,8 @@ env:
   # SHA-256 computed against the real released binary at the pinned version
   # (NEVER paste a checksum from documentation or AI output per the 2026-03-21
   # server-provisioning learning, Session Error #4; re-verified at /work time).
-  CLOUDFLARED_VERSION: "2026.5.0"
-  CLOUDFLARED_SHA256: "0095e46fdc88855d801c4d304cb1f5dd4bd656116c47ab94c2ad0ae7cda1c7ec"
+  CLOUDFLARED_VERSION: "2026.10.4"
+  CLOUDFLARED_SHA256: "ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42"
 
 jobs:
   preflight:
@@ -278,6 +280,9 @@ jobs:
           # #8609: this push delivers the web host's soleur-github-app read token to web-1
           # (one line of /etc/default/soleur-doppler-token); every other Tier-B job gets "".
           github-app-runtime-token: true
+          # #13199 P3: the post-apply full-root drift plan refreshes the R2 buckets, so this job
+          # gets the real account-wide R2 tokens (runbook 8209, "R2 account tokens").
+          r2-account-tokens: true
 
       - name: Verify DOPPLER_TOKEN
         env:
@@ -295,8 +300,8 @@ jobs:
           DOPPLER_CONFIG: prd_terraform
         run: |
           set -euo pipefail
-          KEY_ID="${AWS_ACCESS_KEY_ID:-$(doppler secrets get AWS_ACCESS_KEY_ID --plain)}"
-          SECRET="${AWS_SECRET_ACCESS_KEY:-$(doppler secrets get AWS_SECRET_ACCESS_KEY --plain)}"
+          KEY_ID="${AWS_ACCESS_KEY_ID:-$(doppler secrets get AWS_ACCESS_KEY_ID --plain --raw)}"
+          SECRET="${AWS_SECRET_ACCESS_KEY:-$(doppler secrets get AWS_SECRET_ACCESS_KEY --plain --raw)}"
           printf '::add-mask::%s\n' "$KEY_ID"
           printf '::add-mask::%s\n' "$SECRET"
           printf 'AWS_ACCESS_KEY_ID=%s\n' "$KEY_ID" >> "$GITHUB_ENV"
@@ -441,14 +446,15 @@ jobs:
           DOPPLER_CONFIG: prd_terraform
         run: |
           set -euo pipefail
-          doppler run --preserve-env --name-transformer tf-var -- \
-            terraform plan -target=terraform_data.deploy_pipeline_fix \
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          bash "${GITHUB_WORKSPACE}/scripts/lib/doppler-read.sh" tf plan -target=terraform_data.deploy_pipeline_fix \
             -target=terraform_data.infra_config_handler_bootstrap \
             -target=terraform_data.docker_seccomp_config \
             -target=terraform_data.apparmor_bwrap_profile \
             -target=terraform_data.deploy_pipeline_fix_web2 \
             -var="ssh_key_path=${CI_SSH_PUB}" \
-            -no-color -input=false -out=tfplan
+            -no-color -input=false -out=tfplan 2>&1 | tf_redact_random_ids
 
           # host_creates HALT (#6718). All five -targets reference
           # hcloud_server.web (server.tf: server_id / connection host — web-1 for
@@ -492,7 +498,7 @@ jobs:
           fi
           if [[ "$host_creates" -gt 0 ]]; then
             echo "::error::deploy-pipeline-fix plan would CREATE ${host_creates} hcloud_server resource(s). This path must never birth a host: it passes no -var image_name, so the host would boot against the mutable ':latest' tag and cloud-init's host_scripts_content_hash re-verify would abort the entire runcmd at stage=verify (no cloudflared, no webhook, no monitors, no egress firewall) — once per instance, unrepairable by reboot. (hcloud_volume creates are NOT counted since #6919/T55 — a for_each volume fan-out for a legitimate web host is routine, not a host birth.)"
-            echo "::error::ROUTING — do NOT re-run. A legitimate web-host birth needs an image pinned to a repo@sha256 digest, which THIS path does not perform: dispatch apply-web-platform-infra.yml with -f apply_target=web-host-create -f web_host_key=<key> -f confirm=BIRTH-<key> (#6730, ADR-145), which resolves a digest, runs the coherence preflight and grades the plan with an inverted birth gate. The operator-local full apply per the OPERATOR_APPLIED_EXCLUSIONS contract (ADR-096) with -var image_name=<pinned digest> remains the break-glass fallback."
+            echo "::error::ROUTING — do NOT re-run. A legitimate web-host birth needs an image pinned to a repo@sha256 digest, which THIS path does not perform: dispatch apply-web-platform-infra.yml with -f apply_target=web-host-create -f web_host_key=<key> -f confirm=BIRTH-<key> (#6730, ADR-145), which resolves a digest, runs the coherence preflight and grades the plan with an inverted birth gate. The operator-local full apply per the OPERATOR_APPLIED_EXCLUSIONS contract (ADR-096) with -var image_name=<pinned digest> remains the break-glass fallback; abort it if its plan touches the app.soleur.ai load balancer (cf-lb-a-record-gaplessness-verify.md, Pre-step for any local full-root run)."
             echo "::error::NO BYPASS on this path — there is no ack token here to type past."
             terraform show -no-color tfplan > tfplan.txt || true
             grep -E 'will be created|Plan:' tfplan.txt | head -20 >&2 || true
@@ -649,24 +655,29 @@ jobs:
           PRE_STATUS="error"
           PRE_TS=""
 
-          APP_DOMAIN_BASE=$(doppler secrets get APP_DOMAIN_BASE --plain 2>/dev/null || echo "soleur.ai")
-          WEBHOOK_SECRET=$(doppler secrets get WEBHOOK_DEPLOY_SECRET --plain 2>/dev/null)
+          # APP_DOMAIN_BASE is DERIVED from committed variables.tf, never read from a runtime
+          # store: a branch actor with write access to a Doppler config could otherwise plant it
+          # and redirect the credentialed deploy-webhook traffic below (HMAC + CF Access pair) to
+          # an attacker host (#13006 review, security-sentinel P1). No fallback: the source is a
+          # committed file in this checkout, so a derivation failure means the repo is broken and
+          # the step must red, not guess. Under `set -e` the failing substitution aborts the step.
+          APP_DOMAIN_BASE="$(bash "${GITHUB_WORKSPACE}/scripts/derive-app-domain-base.sh")"
+          WEBHOOK_SECRET="${WEBHOOK_DEPLOY_SECRET:-}"
           # Mask before any of these can reach a log line. This repo is PUBLIC and this same
           # workflow already does exactly this ~200 lines below for the same credential class;
           # the omission here was an inconsistency, not a considered exception.
           [[ -n "${WEBHOOK_SECRET:-}" ]] && echo "::add-mask::${WEBHOOK_SECRET}"
-          CF_ACCESS_ID=$(doppler secrets get CF_ACCESS_CLIENT_ID --plain 2>/dev/null || doppler secrets get CI_SSH_ACCESS_TOKEN_ID --plain 2>/dev/null)
-          CF_ACCESS_SECRET=$(doppler secrets get CF_ACCESS_CLIENT_SECRET --plain 2>/dev/null || doppler secrets get CI_SSH_ACCESS_TOKEN_SECRET --plain 2>/dev/null)
-          [[ -n "${CF_ACCESS_SECRET:-}" ]] && echo "::add-mask::${CF_ACCESS_SECRET}"
-          [[ -n "${CF_ACCESS_ID:-}" ]] && echo "::add-mask::${CF_ACCESS_ID}"
+          CF_ACCESS_ID="${CF_ACCESS_CLIENT_ID:-}"
+          CF_ACCESS_SECRET="${CF_ACCESS_CLIENT_SECRET:-}"
 
           if [[ -z "${WEBHOOK_SECRET:-}" ]]; then
             # Its OWN token, not the generic `error`. The step ran and measured a specific
             # cause; collapsing that into "no result recorded" would name a cause nobody
-            # measured (AP-021), and a prd credential read failing on the workflow that
-            # delivers /etc/default/soleur-doppler-token is its own incident.
+            # measured (AP-021). The trio is the Tier-B loader's env export (#9294), so the cause is
+            # "the loader step exported none": its source= line says whether the job lacked the Tier-B
+            # token (legacy) or soleur-infra-privileged/prd lacks the name (the owner-run copy).
             PRE_STATUS="secret_unavailable"
-            echo "::warning::Pre-apply frame capture could not read WEBHOOK_DEPLOY_SECRET from Doppler; recording pre_frame_status=secret_unavailable. The apply proceeds — this reading is corroborating evidence, not the verification."
+            echo "::warning::Pre-apply frame capture did not find WEBHOOK_DEPLOY_SECRET in the job env (the Tier-B loader step exported none: its source= line says whether this job lacked the Tier-B token or soleur-infra-privileged/prd lacks the name); recording pre_frame_status=secret_unavailable. The apply proceeds — this reading is corroborating evidence, not the verification."
           else
             # `|| HMAC=""`: an empty key or a missing python3 reaches the check below and lands in
             # the credential-unusable class, not a mute abort and not `unreachable`.
@@ -743,6 +754,8 @@ jobs:
           DOPPLER_CONFIG: prd_terraform
         run: |
           set -euo pipefail
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
           # #7220 AC20 — record when THIS apply began, for the verify step's start_ts freshness
           # pin. Without a reference point the verify asserts a PROXY: exit_code=0,
           # files_written=19/19 and a populated restarts[] are all satisfiable by a frame the
@@ -783,8 +796,7 @@ jobs:
           # Free safety improvement worth naming: with `use_lockfile = false`, a break-glass
           # apply run outside CI now fails closed with a stale-plan error instead of silently
           # last-writer-wins.
-          doppler run --preserve-env --name-transformer tf-var -- \
-            terraform apply -auto-approve -input=false tfplan
+          bash "${GITHUB_WORKSPACE}/scripts/lib/doppler-read.sh" tf apply -auto-approve -input=false tfplan 2>&1 | tf_redact_random_ids
 
       - name: Tear down cloudflared SSH bridge
         if: always()
@@ -845,13 +857,19 @@ jobs:
           # argument list (ADR-280). A refusal prints the marker and reads as HTTP 000 below (the
           # same red as any failed read, after 3 attempts), never a green.
           source "${GITHUB_WORKSPACE:?}/scripts/lib/bearer-curl.sh" || { echo "::error::scripts/lib/bearer-curl.sh could not be loaded from the job checkout."; exit 1; }
-          APP_DOMAIN_BASE=$(doppler secrets get APP_DOMAIN_BASE --plain 2>/dev/null || echo "soleur.ai")
+          # APP_DOMAIN_BASE is DERIVED from committed variables.tf, never read from a runtime
+          # store: a branch actor with write access to a Doppler config could otherwise plant it
+          # and redirect the credentialed deploy-webhook traffic below (HMAC + CF Access pair) to
+          # an attacker host (#13006 review, security-sentinel P1). No fallback: the source is a
+          # committed file in this checkout, so a derivation failure means the repo is broken and
+          # the step must red, not guess. Under `set -e` the failing substitution aborts the step.
+          APP_DOMAIN_BASE="$(bash "${GITHUB_WORKSPACE}/scripts/derive-app-domain-base.sh")"
           # shellcheck disable=SC2034  # read by NAME inside bc_curl / bc_hmac_sha256_hex (indirect expansion)
-          WEBHOOK_SECRET=$(doppler secrets get WEBHOOK_DEPLOY_SECRET --plain)
+          WEBHOOK_SECRET="${WEBHOOK_DEPLOY_SECRET?Tier-B loader exported no WEBHOOK_DEPLOY_SECRET - see the Load infra credentials step source= line}"
           # shellcheck disable=SC2034  # read by NAME inside bc_curl / bc_hmac_sha256_hex (indirect expansion)
-          CF_ACCESS_ID=$(doppler secrets get CF_ACCESS_CLIENT_ID --plain 2>/dev/null || doppler secrets get CI_SSH_ACCESS_TOKEN_ID --plain)
+          CF_ACCESS_ID="${CF_ACCESS_CLIENT_ID?Tier-B loader exported no CF_ACCESS_CLIENT_ID - see the Load infra credentials step source= line}"
           # shellcheck disable=SC2034  # read by NAME inside bc_curl / bc_hmac_sha256_hex (indirect expansion)
-          CF_ACCESS_SECRET=$(doppler secrets get CF_ACCESS_CLIENT_SECRET --plain 2>/dev/null || doppler secrets get CI_SSH_ACCESS_TOKEN_SECRET --plain)
+          CF_ACCESS_SECRET="${CF_ACCESS_CLIENT_SECRET?Tier-B loader exported no CF_ACCESS_CLIENT_SECRET - see the Load infra credentials step source= line}"
 
           for attempt in 1 2 3; do
             # shellcheck disable=SC2034  # read by NAME inside bc_curl (indirect expansion)
@@ -891,11 +909,15 @@ jobs:
           DOPPLER_CONFIG: prd_terraform
         run: |
           set -euo pipefail
-          export APP_DOMAIN_BASE WEBHOOK_DEPLOY_SECRET CF_ACCESS_CLIENT_ID CF_ACCESS_CLIENT_SECRET
-          APP_DOMAIN_BASE=$(doppler secrets get APP_DOMAIN_BASE --plain 2>/dev/null || echo "soleur.ai")
-          WEBHOOK_DEPLOY_SECRET=$(doppler secrets get WEBHOOK_DEPLOY_SECRET --plain)
-          CF_ACCESS_CLIENT_ID=$(doppler secrets get CF_ACCESS_CLIENT_ID --plain 2>/dev/null || doppler secrets get CI_SSH_ACCESS_TOKEN_ID --plain)
-          CF_ACCESS_CLIENT_SECRET=$(doppler secrets get CF_ACCESS_CLIENT_SECRET --plain 2>/dev/null || doppler secrets get CI_SSH_ACCESS_TOKEN_SECRET --plain)
+          export APP_DOMAIN_BASE
+          # APP_DOMAIN_BASE is DERIVED from committed variables.tf, never read from a runtime
+          # store: a branch actor with write access to a Doppler config could otherwise plant it
+          # and redirect the credentialed deploy-webhook traffic below (HMAC + CF Access pair) to
+          # an attacker host (#13006 review, security-sentinel P1). No fallback: the source is a
+          # committed file in this checkout, so a derivation failure means the repo is broken and
+          # the step must red, not guess. Under `set -e` the failing substitution aborts the step.
+          APP_DOMAIN_BASE="$(bash "${GITHUB_WORKSPACE}/scripts/derive-app-domain-base.sh")"
+          : "${WEBHOOK_DEPLOY_SECRET?Tier-B loader exported no WEBHOOK_DEPLOY_SECRET - see the Load infra credentials step source= line}" "${CF_ACCESS_CLIENT_ID?Tier-B loader exported no CF_ACCESS_CLIENT_ID - see the Load infra credentials step source= line}" "${CF_ACCESS_CLIENT_SECRET?Tier-B loader exported no CF_ACCESS_CLIENT_SECRET - see the Load infra credentials step source= line}"
           bash scripts/check-deploy-script-parity.sh --status-only
 
       - name: Export rendered credential digest (activates the gate's byte compare)
@@ -952,8 +974,7 @@ jobs:
           # So guard on CONTENT: require the decode to succeed AND to yield the template's
           # own marker line. sha256sum is reached only through that gate.
           b64=""; console_rc=0
-          b64="$(doppler run --preserve-env --name-transformer tf-var -- \
-            terraform console -var="ssh_key_path=${CI_SSH_PUB}" \
+          b64="$(bash "${GITHUB_WORKSPACE}/scripts/lib/doppler-read.sh" tf console -var="ssh_key_path=${CI_SSH_PUB}" \
             <<<'nonsensitive(base64encode(local.webhook_doppler_token_env))' 2>/dev/null)" || console_rc=$?
           b64="${b64//\"/}"
           # #7103 R4 — MASK IT. This repository is PUBLIC (verified: `gh repo view --json
@@ -999,7 +1020,13 @@ jobs:
           # manual workflow_dispatch ONLY for a documented first bootstrap.
           ALLOW_MISSING_STATUS: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_missing_status_endpoint }}
           VERIFY_PASS: "1"
-        run: bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/infra-config-verify.sh"
+        run: |
+          # APP_DOMAIN_BASE rides the env derived from committed variables.tf — never a
+          # runtime-store read (a planted value would redirect the credentialed webhook
+          # traffic the verifier sends; security-sentinel P1, #13006 review). The script
+          # itself stays a pure env consumer under its actuation sweep.
+          export APP_DOMAIN_BASE="$(bash "${GITHUB_WORKSPACE}/scripts/derive-app-domain-base.sh")"
+          bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/infra-config-verify.sh"
 
       # --- #7104 PR-B: the bounded re-push -------------------------------------------------
       #
@@ -1040,13 +1067,14 @@ jobs:
           # the whole graph, -target alone would plan a no-op (nothing changed since apply #1).
           # -lock-timeout so a cancelled re-push cannot leave the S3 backend lock held and
           # block every later apply on the sole no-SSH remediation path.
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
           rc=0
-          doppler run --preserve-env --name-transformer tf-var -- \
-            terraform plan \
+          bash "${GITHUB_WORKSPACE}/scripts/lib/doppler-read.sh" tf plan \
               -replace=terraform_data.deploy_pipeline_fix \
               -target=terraform_data.deploy_pipeline_fix \
               -var="ssh_key_path=${CI_SSH_PUB}" \
-              -no-color -input=false -lock-timeout=120s -out=tfplan-repush || rc=$?
+              -no-color -input=false -lock-timeout=120s -out=tfplan-repush 2>&1 | tf_redact_random_ids || rc=$?
           if [[ "$rc" -ne 0 ]]; then
             echo "::error::The re-push plan failed (rc=$rc). No production write was attempted."
             exit 1
@@ -1175,8 +1203,10 @@ jobs:
           # No doppler wrapper and no -target/-var here: `terraform apply <planfile>` rejects
           # both and takes every value from the graded plan file. That is the property the
           # split buys — what is applied is exactly what was graded.
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
           rc=0
-          terraform apply -no-color -input=false -lock-timeout=120s tfplan-repush || rc=$?
+          terraform apply -no-color -input=false -lock-timeout=120s tfplan-repush 2>&1 | tf_redact_random_ids || rc=$?
           rm -f tfplan-repush
           if [[ "$rc" -ne 0 ]]; then
             echo "::error::The bounded re-push apply FAILED (rc=$rc). The recovery is spent; pass 2 will render the terminal verdict."
@@ -1210,7 +1240,7 @@ jobs:
           # Two defects were measured here, and both fired the highest-severity remedy in the
           # whole feature on a HEALTHY host.
           #
-          #   (a) `X=$(doppler ... || doppler ...)` under `set -euo pipefail` ABORTS AT THE
+          #   (a) `X=$(doppler_cmd || doppler_cmd)` under `set -euo pipefail` ABORTS AT THE
           #       ASSIGNMENT when both reads fail. The step then dies with NO ::error:: at all --
           #       measured, it printed nothing and exited 1 -- and three consumers key on the raw
           #       step outcome. A Doppler blip therefore files a P1 issue stating that the sole
@@ -1229,17 +1259,18 @@ jobs:
           # allow-list what counts as alive. Both non-up states still red the job -- after writing
           # production, an unverifiable channel is not an all-clear -- but they are now
           # DISTINGUISHABLE, and the consumers can stop asserting a cause nobody measured.
-          APP_DOMAIN_BASE=$(doppler secrets get APP_DOMAIN_BASE --plain 2>/dev/null || echo "soleur.ai")
-          cf_rc=0
-          CF_ACCESS_ID=$(doppler secrets get CF_ACCESS_CLIENT_ID --plain 2>/dev/null \
-            || doppler secrets get CI_SSH_ACCESS_TOKEN_ID --plain 2>/dev/null) || cf_rc=$?
-          CF_ACCESS_SECRET=$(doppler secrets get CF_ACCESS_CLIENT_SECRET --plain 2>/dev/null \
-            || doppler secrets get CI_SSH_ACCESS_TOKEN_SECRET --plain 2>/dev/null) || cf_rc=$?
-          [[ -n "${CF_ACCESS_SECRET:-}" ]] && echo "::add-mask::${CF_ACCESS_SECRET}"
-          [[ -n "${CF_ACCESS_ID:-}" ]] && echo "::add-mask::${CF_ACCESS_ID}"
-          if [[ "$cf_rc" -ne 0 || -z "${CF_ACCESS_ID:-}" || -z "${CF_ACCESS_SECRET:-}" ]]; then
+          # APP_DOMAIN_BASE is DERIVED from committed variables.tf, never read from a runtime
+          # store: a branch actor with write access to a Doppler config could otherwise plant it
+          # and redirect the credentialed deploy-webhook traffic below (HMAC + CF Access pair) to
+          # an attacker host (#13006 review, security-sentinel P1). No fallback: the source is a
+          # committed file in this checkout, so a derivation failure means the repo is broken and
+          # the step must red, not guess. Under `set -e` the failing substitution aborts the step.
+          APP_DOMAIN_BASE="$(bash "${GITHUB_WORKSPACE}/scripts/derive-app-domain-base.sh")"
+          CF_ACCESS_ID="${CF_ACCESS_CLIENT_ID:-}"
+          CF_ACCESS_SECRET="${CF_ACCESS_CLIENT_SECRET:-}"
+          if [[ -z "${CF_ACCESS_ID:-}" || -z "${CF_ACCESS_SECRET:-}" ]]; then
             echo "listener_state=probe_error" >> "$GITHUB_OUTPUT"
-            echo "::error::The post-re-push liveness probe COULD NOT RUN: the CF Access credentials could not be read from Doppler (rc=$cf_rc). This says NOTHING about the webhook listener — do NOT read it as a bricked channel and do NOT run the handler-replace lever on this evidence. The re-push DID apply, so this run still has no delivery verdict. Re-run the workflow once Doppler is reachable; if it recurs, check CF_ACCESS_CLIENT_ID/SECRET in the prd_terraform config."
+            echo "::error::The post-re-push liveness probe COULD NOT RUN: the CF Access pair is absent from the job env (the Tier-B loader step exported none). This says NOTHING about the webhook listener — do NOT read it as a bricked channel and do NOT run the handler-replace lever on this evidence. The re-push DID apply, so this run still has no delivery verdict. Re-running cannot help: read the Load infra credentials step's source= line (legacy = this job lacks the Tier-B token; tier_b = soleur-infra-privileged/prd lacks the pair, which needs the owner-run copy)."
             exit 1
           fi
           # The Cloudflare Access pair reaches curl on its stdin config, never its argument list
@@ -1255,7 +1286,7 @@ jobs:
             if ! bc_ok_var "$_v"; then
               bc_refuse apply-deploy-pipeline-fix "$_v" || true
               echo "listener_state=probe_error" >> "$GITHUB_OUTPUT"
-              echo "::error::The post-re-push liveness probe COULD NOT RUN: a CF Access credential failed the request-header shape check (SOLEUR_CREDENTIAL_REFUSED above names the variable, never the value) and no request was made. This says NOTHING about the webhook listener — do NOT read it as a bricked channel and do NOT run the handler-replace lever on this evidence. The re-push DID apply, so this run still has no delivery verdict. Re-check CF_ACCESS_CLIENT_ID/SECRET in the prd_terraform config and re-run."
+              echo "::error::The post-re-push liveness probe COULD NOT RUN: a CF Access credential failed the request-header shape check (SOLEUR_CREDENTIAL_REFUSED above names the variable, never the value) and no request was made. This says NOTHING about the webhook listener — do NOT read it as a bricked channel and do NOT run the handler-replace lever on this evidence. The re-push DID apply, so this run still has no delivery verdict. The pair lives in soleur-infra-privileged/prd (Tier B): check it there, not in prd_terraform."
               exit 1
             fi
           done
@@ -1270,7 +1301,7 @@ jobs:
               ;;
             401|403)
               echo "listener_state=probe_error" >> "$GITHUB_OUTPUT"
-              echo "::error::The post-re-push liveness probe was REJECTED BY CF ACCESS (HTTP $code). That is our credential, not the host's health — do NOT read it as a bricked channel and do NOT run the handler-replace lever on this evidence. The re-push DID apply, so this run still has no delivery verdict. Rotate or re-check CF_ACCESS_CLIENT_ID/SECRET and re-run."
+              echo "::error::The post-re-push liveness probe was REJECTED BY CF ACCESS (HTTP $code). That is our credential, not the host's health — do NOT read it as a bricked channel and do NOT run the handler-replace lever on this evidence. The re-push DID apply, so this run still has no delivery verdict. Check the pair in soleur-infra-privileged/prd (Tier B) and the Access policy include, then re-run."
               exit 1
               ;;
             *)
@@ -1312,7 +1343,13 @@ jobs:
           # "DPF_REPLACED is '', not true/false". That mistake was made and caught here
           # while writing this step; it is the exact class Guard 1 pins, because actionlint
           # reports nothing for it.
-        run: bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/infra-config-verify.sh"
+        run: |
+          # APP_DOMAIN_BASE rides the env derived from committed variables.tf — never a
+          # runtime-store read (a planted value would redirect the credentialed webhook
+          # traffic the verifier sends; security-sentinel P1, #13006 review). The script
+          # itself stays a pure env consumer under its actuation sweep.
+          export APP_DOMAIN_BASE="$(bash "${GITHUB_WORKSPACE}/scripts/derive-app-domain-base.sh")"
+          bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/infra-config-verify.sh"
 
       # #7104 PR-B review — RECLAIM THE BINARY PLAN ON EVERY PATH, INCLUDING THE SKIPPED ONES.
       #
@@ -1373,6 +1410,7 @@ jobs:
           REPUSH_APPLY_OUTCOME: ${{ steps.repush_apply.outcome }}
           WEBHOOK_LIVENESS_OUTCOME: ${{ steps.webhook_liveness.outcome }}
           WEBHOOK_LISTENER_STATE: ${{ steps.webhook_liveness.outputs.listener_state }}
+          DRIFT_PLAN_EXIT_CODE: ${{ steps.drift_plan.outputs.exit_code }}
           # #7546 review: without this the backstop could not enumerate "pass 2 RAN and
           # failed" -- the EXPECTED red path of this whole feature -- so that state fell to
           # the catch-all below, whose text asserts a wiring bug that did not happen. The
@@ -1446,7 +1484,7 @@ jobs:
             exit 1
           fi
           if [[ "${WEBHOOK_LIVENESS_OUTCOME:-}" == "failure" ]]; then
-            echo "::error::NO TERMINAL VERDICT, and the config channel is DOWN. The bounded re-push applied and the post-re-push liveness probe then found the webhook listener not responding, which SKIPS pass 2 (it is skipped, not failed). Nothing was mis-keyed. This run wrote production and no verdict exists for it. Route back: (run from apps/web-platform/infra) doppler run --name-transformer tf-var -- terraform apply -replace=terraform_data.infra_config_handler_bootstrap -target=terraform_data.infra_config_handler_bootstrap -input=false -lock-timeout=120s . Do NOT run terraform apply -replace=hcloud_server.web -- that host cannot be re-provisioned (cx33, 0/6 stock)."
+            echo "::error::NO TERMINAL VERDICT, and the config channel is DOWN. The bounded re-push applied and the post-re-push liveness probe then found the webhook listener not responding, which SKIPS pass 2 (it is skipped, not failed). Nothing was mis-keyed. This run wrote production and no verdict exists for it. Route back: (run from the repo root) bash scripts/lib/doppler-read.sh tfapply apply -replace=terraform_data.infra_config_handler_bootstrap -target=terraform_data.infra_config_handler_bootstrap -input=true -lock-timeout=120s . Do NOT run terraform apply -replace=hcloud_server.web -- that host cannot be re-provisioned (cx33, 0/6 stock)."
             exit 1
           fi
           if [[ "${REPUSH_APPLY_OUTCOME:-}" == "failure" || "${REPUSH_PLAN_OUTCOME:-}" == "failure" ]]; then
@@ -1633,6 +1671,7 @@ jobs:
           # handling -- and losing one row is already this design's stated preference over
           # corrupting the tally.
           list_rc=0
+          # dedupe: fail-closed — deliberate list_rc: an unreadable list declines to act rather than risk a SECOND ledger under the same label (the row is lost; the tally is not).
           num=$(gh issue list --state all --label "$LEDGER_LABEL" --limit 1 --json number --jq '.[0].number // empty' 2>/dev/null) || list_rc=$?
           if [[ "$list_rc" -ne 0 ]]; then
             echo "::warning::Could not read the re-push ledger (gh issue list rc=$list_rc). Skipping this run's row rather than risking a SECOND ledger under the same label — an unreadable list is not evidence that no ledger exists. The row is lost; the tally is not."
@@ -1916,7 +1955,7 @@ jobs:
             exit 0
           fi
           if [[ "${WEBHOOK_LIVENESS_OUTCOME:-}" == "failure" ]]; then
-            infra_config_red_alert "The bounded re-push applied, and the post-re-push liveness probe then found the webhook listener DOWN. The recovery destroyed the sole no-SSH remediation channel on a host that cannot be re-provisioned (cx33, 0/6 stock). Pass 2 did not run — it is skipped, not failed — so no delivery verdict exists for this run and none should be inferred. The route back does not depend on the webhook being alive: (run from apps/web-platform/infra) doppler run --name-transformer tf-var -- terraform apply -replace=terraform_data.infra_config_handler_bootstrap -target=terraform_data.infra_config_handler_bootstrap -input=false -lock-timeout=120s , which reprovisions the handler over root SSH on the CF Tunnel. Do NOT run terraform apply -replace=hcloud_server.web ." "unreachable" || true
+            infra_config_red_alert "The bounded re-push applied, and the post-re-push liveness probe then found the webhook listener DOWN. The recovery destroyed the sole no-SSH remediation channel on a host that cannot be re-provisioned (cx33, 0/6 stock). Pass 2 did not run — it is skipped, not failed — so no delivery verdict exists for this run and none should be inferred. The route back does not depend on the webhook being alive: (run from the repo root) bash scripts/lib/doppler-read.sh tfapply apply -replace=terraform_data.infra_config_handler_bootstrap -target=terraform_data.infra_config_handler_bootstrap -input=true -lock-timeout=120s , which reprovisions the handler over root SSH on the CF Tunnel. Do NOT run terraform apply -replace=hcloud_server.web ." "unreachable" || true
             exit 0
           fi
 
@@ -1970,10 +2009,10 @@ jobs:
               LEVER="Nothing was written. Re-run the workflow; if it fails here again, the re-push plan's shape has drifted from the 2026-08-13 measurement and the recovery is correctly refusing to write."
             elif [[ "${REPUSH_APPLY_OUTCOME:-}" == "failure" ]]; then
               PHASE="applying the re-push (a production write was ATTEMPTED and did not complete)"
-              LEVER="Terraform state may hold a tainted terraform_data.deploy_pipeline_fix. There is no backend lock to clear. Run a plan first to see the current state, then the documented lever is: (run from apps/web-platform/infra) doppler run --name-transformer tf-var -- terraform apply -replace=terraform_data.infra_config_handler_bootstrap -target=terraform_data.infra_config_handler_bootstrap -input=false -lock-timeout=120s . Do NOT run terraform apply -replace=hcloud_server.web — that host cannot be re-provisioned (cx33, 0/6 stock)."
+              LEVER="Terraform state may hold a tainted terraform_data.deploy_pipeline_fix. There is no backend lock to clear. Run a plan first to see the current state, then the documented lever is: (run from the repo root) bash scripts/lib/doppler-read.sh tfapply apply -replace=terraform_data.infra_config_handler_bootstrap -target=terraform_data.infra_config_handler_bootstrap -input=true -lock-timeout=120s . Do NOT run terraform apply -replace=hcloud_server.web — that host cannot be re-provisioned (cx33, 0/6 stock)."
             else
               PHASE="re-verifying after the re-push (the write completed; the host still did not publish a new frame)"
-              LEVER="The bounded recovery is spent — it is one attempt by construction, so re-running will not retry it. The documented lever is: (run from apps/web-platform/infra) doppler run --name-transformer tf-var -- terraform apply -replace=terraform_data.infra_config_handler_bootstrap -target=terraform_data.infra_config_handler_bootstrap -input=false -lock-timeout=120s . Do NOT run terraform apply -replace=hcloud_server.web — that host cannot be re-provisioned (cx33, 0/6 stock)."
+              LEVER="The bounded recovery is spent — it is one attempt by construction, so re-running will not retry it. The documented lever is: (run from the repo root) bash scripts/lib/doppler-read.sh tfapply apply -replace=terraform_data.infra_config_handler_bootstrap -target=terraform_data.infra_config_handler_bootstrap -input=true -lock-timeout=120s . Do NOT run terraform apply -replace=hcloud_server.web — that host cannot be re-provisioned (cx33, 0/6 stock)."
             fi
             # `repush_failed`, not `reachable` (#7104 PR-B review). The reachable body opens "the
             # files themselves reached the server", which is FALSE on the plan-failure path where
@@ -2114,7 +2153,7 @@ jobs:
           # false and the issue written from it pointed at destroying an unreplaceable host. It
           # names the forbidden TARGET, not just the command: `-replace` on the handler bootstrap
           # is legitimate and is prescribed elsewhere in this very workflow.
-          infra_config_red_alert "${WHERE} What is still true: the files that landed are on the host, and app health is unaffected — this is an ACTIVATION failure, not a delivery one. Next: from the repo root, run: doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1h --grep SOLEUR_INFRA_CONFIG_FATAL. Do NOT run terraform apply -replace=hcloud_server.web — that host cannot be re-provisioned (cx33, 0/6 stock). Replacing terraform_data.infra_config_handler_bootstrap is a different and safe operation, but it is only the right lever when the status endpoint returns 000/502/503." "reachable" || true
+          infra_config_red_alert "${WHERE} What is still true: the files that landed are on the host, and app health is unaffected — this is an ACTIVATION failure, not a delivery one. Next: from the repo root, run: bash scripts/lib/doppler-read.sh bs bash scripts/betterstack-query.sh --since 1h --grep SOLEUR_INFRA_CONFIG_FATAL. Do NOT run terraform apply -replace=hcloud_server.web — that host cannot be re-provisioned (cx33, 0/6 stock). Replacing terraform_data.infra_config_handler_bootstrap is a different and safe operation, but it is only the right lever when the status endpoint returns 000/502/503." "reachable" || true
 
       # GATED ON THE VERDICT, NOT ON success() (#7104 PR-B review).
       #
@@ -2170,13 +2209,19 @@ jobs:
           # argument list (ADR-280). A refusal prints the marker and reads as HTTP 000, which the
           # existing red arms below already treat as a failed read or a rejected webhook.
           source "${GITHUB_WORKSPACE:?}/scripts/lib/bearer-curl.sh" || { echo "::error::scripts/lib/bearer-curl.sh could not be loaded from the job checkout."; exit 1; }
-          APP_DOMAIN_BASE=$(doppler secrets get APP_DOMAIN_BASE --plain 2>/dev/null || echo "soleur.ai")
+          # APP_DOMAIN_BASE is DERIVED from committed variables.tf, never read from a runtime
+          # store: a branch actor with write access to a Doppler config could otherwise plant it
+          # and redirect the credentialed deploy-webhook traffic below (HMAC + CF Access pair) to
+          # an attacker host (#13006 review, security-sentinel P1). No fallback: the source is a
+          # committed file in this checkout, so a derivation failure means the repo is broken and
+          # the step must red, not guess. Under `set -e` the failing substitution aborts the step.
+          APP_DOMAIN_BASE="$(bash "${GITHUB_WORKSPACE}/scripts/derive-app-domain-base.sh")"
           # shellcheck disable=SC2034  # read by NAME inside bc_curl / bc_hmac_sha256_hex (indirect expansion)
-          WEBHOOK_SECRET=$(doppler secrets get WEBHOOK_DEPLOY_SECRET --plain)
+          WEBHOOK_SECRET="${WEBHOOK_DEPLOY_SECRET?Tier-B loader exported no WEBHOOK_DEPLOY_SECRET - see the Load infra credentials step source= line}"
           # shellcheck disable=SC2034  # read by NAME inside bc_curl / bc_hmac_sha256_hex (indirect expansion)
-          CF_ACCESS_ID=$(doppler secrets get CF_ACCESS_CLIENT_ID --plain 2>/dev/null || doppler secrets get CI_SSH_ACCESS_TOKEN_ID --plain)
+          CF_ACCESS_ID="${CF_ACCESS_CLIENT_ID?Tier-B loader exported no CF_ACCESS_CLIENT_ID - see the Load infra credentials step source= line}"
           # shellcheck disable=SC2034  # read by NAME inside bc_curl / bc_hmac_sha256_hex (indirect expansion)
-          CF_ACCESS_SECRET=$(doppler secrets get CF_ACCESS_CLIENT_SECRET --plain 2>/dev/null || doppler secrets get CI_SSH_ACCESS_TOKEN_SECRET --plain)
+          CF_ACCESS_SECRET="${CF_ACCESS_CLIENT_SECRET?Tier-B loader exported no CF_ACCESS_CLIENT_SECRET - see the Load infra credentials step source= line}"
 
           # #6512 Fix 2a: source the actionable-alert emitter (fail-open) called at every terminal
           # failure below that leaves the running container's seccomp profile UNENFORCED.
@@ -2292,6 +2337,8 @@ jobs:
           # CF-Access (same one web-platform-release.yml curls for its health gate).
           HEALTH_URL="https://app.${APP_DOMAIN_BASE}/health"
           RUNNING_VERSION=$(curl -sf --max-time 15 "$HEALTH_URL" 2>/dev/null | jq -r '.version // ""' 2>/dev/null || echo "")
+          RAW_VERSION="$RUNNING_VERSION"
+          RUNNING_VERSION="${RUNNING_VERSION#v}" # canonicalize like the resolver — v-prefixed must not produce vv*
           TARGET_TAG="v${RUNNING_VERSION}"
 
           # Fail fast with the SAME semver shape ci-deploy.sh:713 enforces — never POST a
@@ -2299,7 +2346,7 @@ jobs:
           # perpetuating the wedge). A non-released image (BUILD_VERSION unset → "dev" →
           # "vdev") is caught here with a clear remediation instead of a tag_malformed loop.
           if [[ ! "$TARGET_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-            echo "::error::Cannot resolve a semver tag for the running container from ${HEALTH_URL} (.version='${RUNNING_VERSION}', state-file .tag='${CURRENT_TAG}'). The container is not reporting a released BUILD_VERSION. Trigger a normal web-platform release, then re-run this apply."
+            echo "::error::Cannot resolve a semver tag for the running container from ${HEALTH_URL} (.version='${RAW_VERSION}', state-file .tag='${CURRENT_TAG}'). The container is not reporting a released BUILD_VERSION. Trigger a normal web-platform release, then re-run this apply."
             exit 1
           fi
           echo "Redeploying running version as ${TARGET_TAG} (state-file .tag was '${CURRENT_TAG}')."
@@ -2433,6 +2480,8 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
+          # dedupe: benign — deliberate MISSING sentinel: a failed read produces a non-empty
+          # state the downstream branches on explicitly (a blind read skips the close-out).
           STATE=$(gh issue view 4804 --json state --jq '.state' 2>/dev/null || echo "MISSING")
           if [[ "$STATE" == "OPEN" ]]; then
             echo "open=true" >> "$GITHUB_OUTPUT"
@@ -2466,13 +2515,19 @@ jobs:
           # argument list (ADR-280). A refusal prints the marker on each attempt and ends in the
           # same terminal red as any other failed read.
           source "${GITHUB_WORKSPACE:?}/scripts/lib/bearer-curl.sh" || { echo "::error::scripts/lib/bearer-curl.sh could not be loaded from the job checkout."; exit 1; }
-          APP_DOMAIN_BASE=$(doppler secrets get APP_DOMAIN_BASE --plain 2>/dev/null || echo "soleur.ai")
+          # APP_DOMAIN_BASE is DERIVED from committed variables.tf, never read from a runtime
+          # store: a branch actor with write access to a Doppler config could otherwise plant it
+          # and redirect the credentialed deploy-webhook traffic below (HMAC + CF Access pair) to
+          # an attacker host (#13006 review, security-sentinel P1). No fallback: the source is a
+          # committed file in this checkout, so a derivation failure means the repo is broken and
+          # the step must red, not guess. Under `set -e` the failing substitution aborts the step.
+          APP_DOMAIN_BASE="$(bash "${GITHUB_WORKSPACE}/scripts/derive-app-domain-base.sh")"
           # shellcheck disable=SC2034  # read by NAME inside bc_curl / bc_hmac_sha256_hex (indirect expansion)
-          WEBHOOK_SECRET=$(doppler secrets get WEBHOOK_DEPLOY_SECRET --plain)
+          WEBHOOK_SECRET="${WEBHOOK_DEPLOY_SECRET?Tier-B loader exported no WEBHOOK_DEPLOY_SECRET - see the Load infra credentials step source= line}"
           # shellcheck disable=SC2034  # read by NAME inside bc_curl / bc_hmac_sha256_hex (indirect expansion)
-          CF_ACCESS_ID=$(doppler secrets get CF_ACCESS_CLIENT_ID --plain 2>/dev/null || doppler secrets get CI_SSH_ACCESS_TOKEN_ID --plain)
+          CF_ACCESS_ID="${CF_ACCESS_CLIENT_ID?Tier-B loader exported no CF_ACCESS_CLIENT_ID - see the Load infra credentials step source= line}"
           # shellcheck disable=SC2034  # read by NAME inside bc_curl / bc_hmac_sha256_hex (indirect expansion)
-          CF_ACCESS_SECRET=$(doppler secrets get CF_ACCESS_CLIENT_SECRET --plain 2>/dev/null || doppler secrets get CI_SSH_ACCESS_TOKEN_SECRET --plain)
+          CF_ACCESS_SECRET="${CF_ACCESS_CLIENT_SECRET?Tier-B loader exported no CF_ACCESS_CLIENT_SECRET - see the Load infra credentials step source= line}"
 
           PERSISTENT=""
           for attempt in 1 2 3; do
@@ -2523,6 +2578,8 @@ jobs:
           MERGE_SHA: ${{ github.sha }}
         run: |
           set -euo pipefail
+          # dedupe: benign — deliberate MISSING sentinel: a failed read produces a non-empty
+          # state the downstream branches on explicitly (a blind read skips the close).
           STATE=$(gh issue view 4804 --json state --jq '.state' 2>/dev/null || echo "MISSING")
           if [[ "$STATE" == "OPEN" ]]; then
             gh issue comment 4804 --body "Auto-closed by \`apply-deploy-pipeline-fix.yml\` after merge ${MERGE_SHA}: infra-config files landed (files_written == files_total, files_failed == 0) and \`/hooks/deploy-status\` confirms \`journald_storage.persistent == true\`. The deploy-pipeline-fix false-success freeze is resolved."
@@ -2549,9 +2606,69 @@ jobs:
       # when its newest recorded plan is readable, complete and shows no hcloud_server action, and
       # leaves everything else open with a ::notice::. The `if:` below is pinned verbatim by
       # apps/web-platform/infra/infra-config-gate.test.sh AC18: change it there too.
+      #
+      # THIRD GATE, THIRD EVIDENCE (#9061). Neither gate above re-measures the full root: the
+      # infra-config verdict adjudicates only the host's config files, and the issue's newest
+      # recorded plan was written by the drift cron before this run. Measured on #8754, an
+      # issue was closed while its whole standing tail still stood, and the next drift run
+      # filed a duplicate. This step mirrors the drift cron's web-platform leg AFTER the apply,
+      # and the close step below requires its exit code 0 —
+      # so a close now literally means "a full-root plan read no changes". `set +e` + captured
+      # EXIT_CODE mirror the cron's drift step; PLAN_OUTPUT stays in the variable (refresh lines
+      # print random_id key bytes — #11294) and only the `^Plan:` count line reaches the summary.
+      # A non-0/2 exit is `::error::` but does NOT fail the job: the apply already ran and was
+      # verified, and a failed diagnostic must not red a green apply — it fails closed instead.
+      - name: Post-apply full-root drift plan
+        id: drift_plan
+        timeout-minutes: 15  # the drift cron bounds the identical work at 15 per leg; a provider stall must not hold web-1-swap to the 90-min job ceiling
+        if: >-
+          success() && env.PLAN_HAS_CHANGES == 'true'
+          && (steps.infra_config_gate.outputs.verdict == 'verified'
+              || steps.infra_config_gate_pass2.outputs.verdict == 'verified')
+        working-directory: ${{ env.INFRA_DIR }}
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          DOPPLER_PROJECT: soleur
+          DOPPLER_CONFIG: prd_terraform
+        run: |
+          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          set +e
+          PLAN_OUTPUT=$(bash "${GITHUB_WORKSPACE}/scripts/lib/doppler-read.sh" tf plan -detailed-exitcode -no-color -input=false \
+            -out=drift.tfplan \
+            -var="ssh_key_path=${CI_SSH_PUB}" 2>&1)
+          EXIT_CODE=$?
+          set -e
+          PLAN_OUTPUT=$(printf '%s' "$PLAN_OUTPUT" | tf_redact_random_ids)
+          echo "exit_code=$EXIT_CODE" >> "$GITHUB_OUTPUT"
+          case "$EXIT_CODE" in
+            0) echo "::notice::Post-apply full-root plan is clean — the close step may run." ;;
+            2) echo "::notice::Post-apply full-root plan still shows changes — every drift issue stays open." ;;
+            *) echo "::error::Post-apply full-root plan FAILED (exit $EXIT_CODE) — not readable as clean; drift issues stay open and this run asserts nothing about drift." ;;
+          esac
+          # git-data wipe wedge (tests/scripts/test-git-data-wipe-wedge.sh): an
+          # untargeted plan reaches hcloud_server.git_data — an apply-capable
+          # reader must feed it a refusing gate. A refuse is advisory here
+          # (::error::, no job failure): the close step already requires
+          # exit_code == '0' and a wedged plan exits 2 either way.
+          if [[ -f drift.tfplan ]]; then
+            terraform show -json drift.tfplan > drift-plan.json
+            # shellcheck source=tests/scripts/lib/git-data-wedge-gate.sh
+            source "${GITHUB_WORKSPACE}/tests/scripts/lib/git-data-wedge-gate.sh"
+            if ! git_data_wedge_gate drift-plan.json; then
+              echo "::error::Post-apply full-root plan re-creates the retired git-data plaintext store — the wedge is open; drift issues stay open."
+            fi
+            # drift.tfplan/drift-plan.json hold cleartext secrets (same shape as
+            # the targeted tfplan.json above) — they never outlive this step.
+            rm -f drift.tfplan drift-plan.json
+          fi
+          printf '%s\n' "$PLAN_OUTPUT" | grep -E '^(Plan: [0-9]+ to |Error:)' \
+            >> "$GITHUB_STEP_SUMMARY" || true
+
       - name: Auto-close any open drift issues for this stack
         if: >-
           success() && env.PLAN_HAS_CHANGES == 'true'
+          && steps.drift_plan.outputs.exit_code == '0'
           && (steps.infra_config_gate.outputs.verdict == 'verified'
               || steps.infra_config_gate_pass2.outputs.verdict == 'verified')
         env:
@@ -2599,6 +2716,7 @@ jobs:
             # the one artifact the founder reads, on the two runs where it did not. The re-push
             # HAPPENING and the re-push WORKING are different facts; the summary now reports
             # whichever is true rather than the more comfortable one.
+            echo "**Post-apply drift plan exit:** ${DRIFT_PLAN_EXIT_CODE:-unset} (0=clean, 2=drift stands, unset=step skipped)"
             if [[ "${REPUSH_OUTCOME:-skipped}" != "skipped" ]]; then
               echo ""
               if [[ "${PASS2_VERDICT:-}" == "verified" ]]; then

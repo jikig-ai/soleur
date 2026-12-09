@@ -40,9 +40,10 @@ command -v jq >/dev/null 2>&1 || { echo "UNRESOLVED: jq missing — this suite a
 # Floor for the anti-vacuity gate at the bottom of this file. Derived from a
 # green run, and a FLOOR rather than an equality so adding an assertion does not
 # spuriously red. Raise it when the suite grows.
-MIN_ASSERTIONS=60
+MIN_ASSERTIONS=171
 
-PASS=0; FAIL=0
+PASS=0; FAIL=0; SKIPS=0
+unset POSIXLY_CORRECT   # it changes grep's own argument order
 
 # ADR-129 rule (c): ONE owning trap for every tempfile. /tmp is a machine-global
 # tmpfs shared with sibling worktrees, so a case dying mid-assertion must not leak.
@@ -122,7 +123,7 @@ want "control: without the prefix the shim wins (harness is live)" \
 # The expected prefix is written out IN FULL, not derived. This is the one
 # place a literal belongs: it is the drift guard. Any change to the hook's
 # injected flags or bypass arms must be a deliberate edit here too.
-EXPECTED_PREFIX='grep(){ local _soleur_grep_rw; for _soleur_grep_rw in "$@"; do case "$_soleur_grep_rw" in -*-filter*|-*-pager*|-*-view*|-*-format-open*|-*-config*|---*|-@*|-*-save-config*|-[Zz]*|-[!-]*[Zz]*|--null|--null-data) command grep "$@"; return;; esac; done; command grep -I --exclude-dir=.git --exclude-dir=.svn --exclude-dir=.hg --exclude-dir=.bzr --exclude-dir=.jj --exclude-dir=.sl --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.next --exclude=.env "$@"; }; '
+EXPECTED_PREFIX='grep(){ local _soleur_grep_rw _sgr_s= _sgr_i=; for _soleur_grep_rw in "$@"; do case "$_soleur_grep_rw" in -*-filter*|-*-pager*|-*-view*|-*-format-open*|-*-config*|---*|-@*|-*-save-config*|-[Zz]*|-[!-]*[Zz]*|--null|--null-data) command grep "$@"; return;; esac; case "$_sgr_s:$_soleur_grep_rw" in e:*) _sgr_s=;; :--|:--exclude|:--exclude=*|:--exclude-f*) _sgr_s=d;; :--inc*) _sgr_i=1;; :--*=*) ;; :--reg*|:--file|:--la*|:--exclude-d*|:--g*) _sgr_s=e;; :--*|:-*[ef]?*) ;; :-*[ef]) _sgr_s=e;; esac; done; command grep -I --exclude-dir=.git --exclude-dir=.svn --exclude-dir=.hg --exclude-dir=.bzr --exclude-dir=.jj --exclude-dir=.sl --exclude-dir=node_modules --exclude-dir=dist --exclude-dir=.next ${_sgr_i:+"--include=.env"} --exclude=.env "$@"; }; '
 want "AC1a prefix is byte-exact" "$EXPECTED_PREFIX" "$PREFIX"
 want "AC1a emitted command is prefix + ORIGINAL, byte-identical remainder" \
   "${EXPECTED_PREFIX}grep -rn 'a b|c' \"\$X\" # trailing" \
@@ -396,7 +397,7 @@ else bad "AC1b control: unprefixed command did not reach the shim — the marker
 if command -v /usr/bin/time >/dev/null 2>&1; then
   peak_kb="$( ( ulimit -v 2000000; /usr/bin/time -f '%M' timeout 20 bash --noprofile --norc "$SCRIPT2" ) 2>&1 >/dev/null | tail -1 )"
   case "$peak_kb" in
-    ''|*[!0-9]*) echo "SKIP: could not read peak RSS (got '${peak_kb:0:40}')" ;;
+    ''|*[!0-9]*) SKIPS=$((SKIPS+1)); echo "SKIP: could not read peak RSS (got '${peak_kb:0:40}')" ;;
     *) if [[ "$peak_kb" -lt 102400 ]]; then ok "AC1b peak RSS ${peak_kb} KB < 100 MB"
        else bad "AC1b peak RSS ${peak_kb} KB >= 100 MB"; fi ;;
   esac
@@ -506,6 +507,139 @@ want "LIMIT 4: only the exact name .env is excluded (.env.local reachable)" "0" 
   "$( cd "$evdir" && bash --noprofile --norc -c "${PREFIX}grep -rn SECRET .env.local >/dev/null 2>&1; echo \$?" )"
 
 # ===========================================================================
+# #13172 — a caller's --include restricts the file set
+# ===========================================================================
+# The rule under test is stated in the hook. These rows run the emitted function
+# against the real grep and compare the full sorted -l list (stderr included, so a grep
+# usage error is a visible mismatch rather than an empty list).
+twodir="$(mktemp -d -p "$ROOT")"
+printf 'x\n' > "$twodir/a.md"; printf 'x\n' > "$twodir/b.sh"
+listed() { # <dir> <grep command line> [shell...]  -> sorted, space-joined
+  local d="$1" c="$2"; shift 2
+  [[ $# -gt 0 ]] || set -- bash --noprofile --norc
+  ( cd "$d" && "$@" -c "${PREFIX}$c" 2>&1 ) | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $//'
+}
+want "--include: two files, --include for one, exactly one listed" "./b.sh" \
+  "$(listed "$twodir" "grep -rl --include='*.sh' x .")"
+want "--include control: without it the same tree lists both" "./a.md ./b.sh" \
+  "$(listed "$twodir" "grep -rl x .")"
+
+# Every file holds `x` and the literal `--include=foo`, so an argument misread
+# as a filter changes the list instead of matching nothing either way.
+fdir="$(mktemp -d -p "$ROOT")"; mkdir "$fdir/sub"
+for f in a.md b.sh c.txt .env sub/c.sh sub/.env; do printf 'x\n--include=foo\n--\n' > "$fdir/$f"; done
+printf 'x\n' > "$ROOT/pfile"; printf '*.md\n' > "$ROOT/exf"
+ALL="./a.md ./b.sh ./c.txt ./sub/c.sh"   # every file but .env
+SH="./b.sh ./sub/c.sh"
+row() { want "filter: grep $1" "$2" "$(listed "$fdir" "grep $1")"; }
+# A row must be able to fail: drive it with a partial list, then unwind.
+_p=$PASS _f=$FAIL; row "-rl x ." "./a.md" >/dev/null
+if [[ $PASS -ne $_p || $FAIL -ne $((_f + 1)) ]]; then
+  printf 'FAIL: row() accepted a partial file list; every filter row is vacuous\n'; exit 1
+fi
+FAIL=$_f
+row "-rl x ."                                         "$ALL"
+# The caller's include applies, in every position and spelling.
+row "-rl --include='*.sh' x ."                        "$SH"
+row "-rl --include '*.sh' x ."                        "$SH"
+row "-rl --inc='*.sh' x ."                            "$SH"
+row "-rl x . --include='*.sh'"                        "$SH"
+row "-rl --include='*.sh' -- x ."                     "$SH"
+row "-l --recursive --include='*.sh' x ."             "$SH"
+row "-rl --include='*.sh' --include='*.md' x ."       "./a.md $SH"
+row "-rl --include='*.sh' --exclude='b*' x ."         "./sub/c.sh"
+row "-rl --exclude-dir=sub --include='*.sh' x ."      "./b.sh"
+# Not an include: the argument is an operand (after --) or an option's value.
+row "-rl -- --include=foo ."                          "$ALL"
+row "-rl -e --include=foo ."                          "$ALL"
+row "-rle --include=foo ."                            "$ALL"
+row "-rl --regexp --include=foo ."                    "$ALL"
+row "-rl --reg --include=foo ."                       "$ALL"
+# A value is skipped exactly once, so the include after it still applies.
+row "-rl -e x --include='*.sh' ."                     "$SH"
+row "-rl -e x -e -- --include='*.sh' ."               "$SH"
+row "-rl --regexp=x --include='*.sh' ."               "$SH"
+row "-rl --reg=x --include='*.sh' ."                  "$SH"
+row "-rl -f../pfile --include='*.sh' ."               "$SH"
+row "-rl -e'x\|none' --include='*.sh' ."              "$SH"
+row "-rl --ignore --include='*.sh' x ."               "$SH"
+row "-rl -m 1 --include='*.sh' x ."                   "$SH"
+# Every other long option with a free-form separate value, and one abbreviation.
+for o in --label --la --exclude-dir --exclude-d --group-separator --g; do
+  row "-rl $o --include=foo x ."                      "$ALL"
+  row "-rl $o -- --include='*.sh' x ."                "$SH"
+  row "-rl $o -e --include='*.sh' x ."                "$SH"
+done
+# A flag that takes NO value must not swallow the include directly after it.
+for o in -E -F -P -G -i -w -x -s -h -H -n -o -c -r -R -a -b -T -U -nE \
+         --ignore-case --no-messages --line-number --count --word-regexp --with-filename; do
+  row "-rl $o --include='*.sh' x ."                   "$SH"
+done
+row "-l -r --include='*.sh' x ."                      "$SH"
+row "-r --files-with-matches --include='*.sh' x ."    "$SH"
+row "-rl -v --include='*.sh' nomatch ."               "$SH"
+row "-r -L --include='*.sh' nomatch ."                "$SH"
+# A long option sharing a first letter with --include is not an include.
+row "-rl --ignore-case x ."                           "$ALL"
+row "-rl --initial-tab x ."                           "$ALL"
+row "-rl --invert-match nomatch ."                    "$ALL"
+# One row per remaining spelling of a value-taking option.
+row "-rl --rege x --include='*.sh' ."                 "$SH"
+row "-rl --rege --include=foo ."                      "$ALL"
+row "-rl --label=L --include='*.sh' x ."              "$SH"
+row "-rlef --include='*.sh' ."                        "$SH"
+row "-rlex --include='*.sh' ."                        "$SH"
+row "-rl --exclude-f ../exf --include='*.sh' x ."     "./b.sh ./c.txt ./sub/c.sh"
+# The scan state does not outlive one call: two calls in one shell.
+row "-rl --include='*.sh' x . >/dev/null; grep -rl x ."                  "$ALL"
+row "-rl --include='*.sh' x . >/dev/null; grep -rl --include='*.sh' x ." "$SH"
+# Exclude first: unmatched files stay included, as native grep does.
+row "-rl --exclude='*.md' --include='*.sh' x ."       "./b.sh ./c.txt ./sub/c.sh"
+row "-rl --exclude '*.md' --include='*.sh' x ."       "./b.sh ./c.txt ./sub/c.sh"
+row "-rl -ex --exclude='*.md' --include='*.sh' ."     "./b.sh ./c.txt ./sub/c.sh"
+row "-rl --exclude-from=../exf --include='*.sh' x ."  "./b.sh ./c.txt ./sub/c.sh"
+row "-rl --exclude-from ../exf --include='*.sh' x ."  "./b.sh ./c.txt ./sub/c.sh"
+# A .env given as an operand stays excluded when the include does not match it.
+row "-l --include='*.sh' x .env"                      ""
+# `--` after an attached value that ends in an option letter: the operand is a
+# FILE whose name looks like a filter.
+odir="$(mktemp -d -p "$ROOT")"; printf 'x\n' > "$odir/--include=foo"
+want "filter: a file operand named --include=foo after --" "--include=foo" \
+  "$(listed "$odir" "grep -l -f../pfile -- --include=foo")"
+# -f / --file with a separate value (the pattern file is named like a filter).
+vdir="$(mktemp -d -p "$ROOT")"
+for f in --include=foo -- a.md b.sh; do printf 'x\n' > "$vdir/$f"; done
+want "filter: grep -rl -f --include=foo ." "./-- ./--include=foo ./a.md ./b.sh" \
+  "$(listed "$vdir" "grep -rl -f --include=foo .")"
+want "filter: grep -rl --file --include=foo ." "./-- ./--include=foo ./a.md ./b.sh" \
+  "$(listed "$vdir" "grep -rl --file --include=foo .")"
+want "filter: grep -rl --file -- --include='*.sh' ." "./b.sh" \
+  "$(listed "$vdir" "grep -rl --file -- --include='*.sh' .")"
+
+# A filter seen earlier must not stop the bypass arms from seeing a later option.
+for o in --include --exclude; do
+  want "argv: a bypass option after $o still bypasses" "ARGV: [-rn] [$o=*.sh] [x] [.] [-Z]" \
+    "$(runsh "$SHIMF" "${PREFIX}grep -rn $o='*.sh' x . -Z")"
+done
+
+# argv: the pair precedes the caller's arguments, which are unchanged.
+want "argv: --include gets --include=.env --exclude=.env, caller arguments unchanged" \
+  "ARGV: [-I] [--exclude-dir=.git] [--exclude-dir=.svn] [--exclude-dir=.hg] [--exclude-dir=.bzr] [--exclude-dir=.jj] [--exclude-dir=.sl] [--exclude-dir=node_modules] [--exclude-dir=dist] [--exclude-dir=.next] [--include=.env] [--exclude=.env] [-rn] [--include=*.sh] [--] [a  b] [.]" \
+  "$(runsh "$SHIMF" "${PREFIX}grep -rn --include='*.sh' -- 'a  b' .")"
+
+# The function must survive the shell state a caller may be in, in each shell
+# the prefix can meet. `IFS` carrying the injected option's own characters would
+# split an unquoted expansion of it.
+for sh in "bash --noprofile --norc" "bash --noprofile --norc --posix" dash; do
+  command -v "${sh%% *}" >/dev/null 2>&1 || { SKIPS=$((SKIPS+1)); echo "SKIP: ${sh%% *} not installed"; continue; }
+  # shellcheck disable=SC2086  # $sh is a command plus its flags
+  case "$sh" in *posix*) tag="bash posix" ;; dash) tag="notbash default" ;; *) tag="bash default" ;; esac
+  # The tag line proves the row ran in the shell it names.
+  want "shell '$sh': include applies under set -eu and a hostile IFS" "$SH $tag" \
+    "$(listed "$fdir" "case \":\${SHELLOPTS-}:\" in *:posix:*) m=posix;; *) m=default;; esac; b=notbash; [ -z \"\${BASH_VERSION-}\" ] || b=bash; echo \"\$b \$m\"; set -eu; IFS='.=-'; grep -rl --include='*.sh' x ." $sh)"
+done
+
+# ===========================================================================
 # Branches that had ZERO coverage until review found them
 # ===========================================================================
 # Each of the three below could be deleted or neutered with the whole suite
@@ -582,7 +716,7 @@ echo "=== grep-rewrite: ${PASS} passed, ${FAIL} failed ==="
 # ran ZERO assertions: neutering ok/bad/want to no-ops printed
 # "0 passed, 0 failed" and exited 0 (measured). Nothing above pins that the
 # assertions executed at all, so the floor is the only thing that can.
-if [[ "$PASS" -lt "$MIN_ASSERTIONS" ]]; then
+if [[ "$((PASS + SKIPS))" -lt "$MIN_ASSERTIONS" ]]; then
   echo "FAIL: only ${PASS} assertions ran (floor ${MIN_ASSERTIONS}) — the suite went vacuous."
   echo "      A suite that asserts nothing exits 0 on FAIL-count alone; this floor is what stops that."
   exit 1

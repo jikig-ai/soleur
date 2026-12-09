@@ -42,7 +42,7 @@ resolve_host_id() {
   fi
   local url="${SOLEUR_HOST_ID_METADATA_URL:-http://169.254.169.254/hetzner/v1/metadata/instance-id}"
   local id
-  id=$(curl -sf --max-time 3 "$url" 2>/dev/null || true)
+  id=$(curl --disable --noproxy '*' -sf --max-time 3 "$url" 2>/dev/null || true)
   if [[ "$id" =~ ^[0-9]+$ ]]; then
     printf 'hetzner-%s' "$id"
     return 0
@@ -787,7 +787,7 @@ VECTOR_STATUS="$(service_status vector.service)"
 VECTOR_JOURNAL_TAIL="$(service_journal_tail vector.service)"
 # #5159 follow-up 2: surface the inngest-server's OWN journal tail (its
 # sync/registration log) so a restart's re-register behavior is diagnosable with
-# no SSH — the decisive evidence the serveHost refutation left unseen.
+# no SSH — the decisive evidence the serveOrigin refutation left unseen.
 INNGEST_JOURNAL_TAIL="$(service_journal_tail inngest-server.service)"
 INNGEST_CRONS="$(inngest_crons_json)"
 JOURNALD_STORAGE="$(journald_storage_json)"

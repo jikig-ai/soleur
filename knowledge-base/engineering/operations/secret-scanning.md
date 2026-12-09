@@ -75,8 +75,9 @@ The gate **fails open**: a failed or partial file-list fetch, an empty list, an 
 differs from the event's `changed_files`, a list at the API's 3000-entry cap (`CHANGED_FILES >= 3000`),
 a failed head lookup, a PR head that moved since the event, a matcher error, or a failure of the job
 itself all leave the matrix running. To force the smoke matrix on a PR, touch a subject file. The
-five required contexts (`gitleaks scan`, `lint fixture content`, `allowlist-diff`, `rename-guard`,
-`waiver discipline`) have no `needs:` edge to the gate and run on every PR as before. `smoke` must
+`secret-guards` required umbrella context (#12089) — whose five member verdicts (`scan`,
+`lint-fixture-content`, `allowlist-diff`, `rename-guard`, `waiver-discipline`) cover the retired
+per-gate contexts — has no `needs:` edge to the gate and runs on every PR as before. `smoke` must
 never become a required context: a required rollup would make `skipped` read as green and turn this
 cost optimisation into a control (ADR-032; `scripts/secret-scan-smoke-gate.test.sh` asserts neither
 `scripts/required-checks.txt` nor the canonical ruleset JSON names a `smoke` context).
@@ -118,7 +119,7 @@ and the matrix posted one skipped row, `smoke (${{ matrix.case }})`; with the st
   a directory change followed by a bare name (`cd scripts && bash lint-workflows.sh`), a path composed
   from a variable, or a bare top-level directory word (`ls scripts`). A future smoke step that reads an
   input only in one of those forms would not be flagged, so a PR editing that input could skip the
-  matrix. The five required scanners still run on every PR, and review of the new step is the check.
+  matrix. The `secret-guards` member scanners still run on every PR, and review of the new step is the check.
   These forms are recorded as decisions (shape rows expecting zero operands) in
   `scripts/secret-scan-smoke-gate.test.sh`.
 
@@ -287,9 +288,11 @@ silent rc=0/rc=0 reads exactly like "no coupling".
 
 ## Rule pack
 
-`.gitleaks.toml` extends the upstream default pack and adds 13 project-specific
-rules covering token shapes that appear in our `prd` Doppler config. See the
-file for the full list; key categories:
+`.gitleaks.toml` extends the upstream default pack and carries 18 `[[rules]]` blocks:
+14 project-specific rules covering token shapes that appear in our `prd` Doppler config,
+3 allowlist-extended overrides of default-pack ids (`jwt`, `generic-api-key`, `private-key`),
+and 1 path-only rule (see "Path-only rules" below). See the file for the full list; key
+categories:
 
 - **Soleur BYOK** — `sk-soleur-` prefix.
 - **Doppler** — `dp.{pt,st,sa,ct}.` prefix (personal / service / service-account / CLI tokens).
@@ -298,6 +301,38 @@ file for the full list; key categories:
 - **Anthropic / Resend / Sentry / Cloudflare / Discord webhook**.
 - **Database URL** with embedded password.
 - **VAPID** web-push private key.
+- **Local Doppler CLI file** — path-only rule `doppler-cli-local-file` (`doppler.json` / `doppler.env`, any directory, any case).
+
+### Path-only rules
+
+`doppler-cli-local-file` flags any committed path whose basename is `doppler.json` or
+`doppler.env` (case-insensitive), regardless of contents. It carries no regex, keywords or
+rule-level allowlist. The root `.gitignore` also ignores both names in any directory. If it
+fires: `git rm --cached <path>` (lowercase names are git-ignored). If the commit was already pushed,
+remove the file from history and treat its contents as exposed.
+
+Known limits:
+
+- **Diff scans** (CI PR diff, merge queue, CI `push:main` ancestry, weekly history) miss a
+  rename-only change, a mode-only change, a 0-byte file and content git treats as binary
+  (`-diff`/`binary` attribute, NUL bytes).
+- **Local pre-push scan** runs with `--text`, so it does see binary-treated content.
+- **Full-tree scan** (`gitleaks dir .`) sees any such file at the tip except a 0-byte file and
+  a symlink.
+- **Added then removed within one PR**: the PR-diff scan still reports it (pinned by
+  `gitleaks-merge-commit.test.sh` T9b), unless the change also falls into a diff blind spot above.
+- **Inherited default allowlist**: the default pack's global allowlist still applies, so paths
+  under `node_modules/`, `bower_components/`, some `vendor/` subdirectories and similar are
+  exempt (pinned as a known-miss row in `gitleaks-rules.test.sh` T12).
+- **Archives**: CI does not open archives, so a member inside a committed archive is not matched.
+- **Case sensitivity**: the rule is case-insensitive, but the `.gitignore` entries match the
+  lowercase names only on a case-sensitive filesystem (Linux), so `Doppler.json` or
+  `DOPPLER.ENV` is not ignored there and only the scan catches it.
+- **Other names**: only these two basenames are covered. `doppler secrets download` writes to
+  any path it is given and supports other formats (`yaml`, `docker`, …), so a download saved
+  under another name is not matched. `doppler.yaml` is excluded on purpose: it is also the
+  repository setup file that `doppler setup` reads, and it can legitimately be committed.
+  To keep secrets off disk, use `--no-file`, or write outside the repository.
 
 ### Allowlist semantics — read this carefully
 
@@ -312,7 +347,7 @@ intentional. Examples:
   default pack's `aws-access-token` rule. AWS keys never belong in fixtures
   even synthesized — if you need one for a contract test, paste it through
   the official sandbox docs and document the source.
-- Our 12 custom rules each carry the same `paths` allowlist:
+- 17 of our 18 custom rules (all but the path-only `doppler-cli-local-file`) carry the same `paths` allowlist:
   - `__goldens__/.*` — golden snapshots from the A2 surface (#3121, #3143, #3144).
   - `(__snapshots__|__goldens__)/.*\.snap$` — anchored snapshot files.
   - `apps/web-platform/test/__synthesized__/.*` — fixtures with semi-sensitive
@@ -331,9 +366,11 @@ intentional. Examples:
     (e.g., `2026-05-16-supabase-mcp-oauth-fallback-to-doppler-database-url.md`,
     motivated by issue [#3874](https://github.com/jikig-ai/soleur/issues/3874),
     landed in PR [#3875](https://github.com/jikig-ai/soleur/pull/3875)).
-- Default-pack rules (AWS, Stripe, etc.) and the other 12 custom rules
-  (Doppler, Supabase JWT, Anthropic, Resend, Cloudflare, Sentry, Discord
-  webhook, VAPID, JWT, generic-API-key, Soleur BYOK, Stripe webhook secret)
+- Default-pack rules (AWS, Stripe, etc.) and the other 16 custom rules
+  (Doppler API token, Supabase service-role/anon JWT and access token,
+  Anthropic, Resend, Cloudflare, Sentry, Discord and Slack webhooks, VAPID,
+  JWT, generic-API-key, Soleur BYOK, Stripe webhook secret, and the path-only
+  local Doppler CLI file rule)
   remain LIVE on the learnings tree — only literal `BEGIN/END PRIVATE KEY`
   blocks and `postgres(ql)?://user:password@host` URLs are silenced.
 
@@ -456,7 +493,7 @@ apps/web-platform/test/__synthesized__/now-allowed.ts` followed by
 Mitigations in place:
 
 1. **`rename-guard` CI job** (added 2026-05-15, [#3160](https://github.com/jikig-ai/soleur/issues/3160))
-   — fails the PR check on any `git mv` whose destination matches a regex
+   — fails the PR check on any rename or copy git detects (status `R` or `C`) whose destination matches a regex
    in `.gitleaks.toml`'s allowlist surface **and whose source does not**.
    Override paths:
    - Apply the `secret-scan-allow-rename` label to the PR, OR
@@ -488,6 +525,18 @@ Mitigations in place:
    `scripts/rename-guard.test.sh` carries the exemption's fixtures plus a
    two-row mutation battery (deleting the source check reverts the archival case
    to a violation; widening the source set fails the guard open).
+
+   A red right after syncing `main` into a PR by merge can be the merge commit
+   carrying `main`'s changes that git's 5% detection reports as `R` or `C` (a
+   file `main` only added can read as a copy), because the guard scans each
+   commit's first-parent diff. Do not apply the override for that case: follow
+   `plugins/soleur/skills/ship/references/ci-run-diagnosis.md` (the rename-guard merge bullet), which proves each hit is `main`'s own and rebases.
+
+   **Accepted residual (2026-12-07, #13657):** an overwriting `git mv -f` onto an
+   existing allowlisted file is recorded as `M` + `D`, not as a rename, so the
+   guard does not see it. gitleaks treats it exactly like pasting into an
+   allowlisted file, which this guard has never covered; GitHub push protection
+   is the backstop for token-shaped secrets.
 2. **GitHub push protection** independently scans every committed line for
    well-known token shapes (Doppler, AWS, Stripe, etc.) and blocks the push
    regardless of allowlist scope. We confirmed this empirically when
@@ -941,6 +990,12 @@ When a new token shape lands in Doppler that the current pack misses:
    `gitleaks git --no-banner --exit-code 1 --redact -v` (with `-v`) to
    surface per-finding file/line/rule on stdout; `--redact` alone hides
    the metadata you need. See #3874 / #2026-05-16 learning.
+
+**Path-only rules** (`path` key, no `regex`) are the exception: they carry no regex, keywords
+or rule-level allowlist by design, and `gitleaks-rules.test.sh` T12b pins that key set with
+`tomllib`. Their smoke cases are `gitleaks-rules.test.sh` T12/T12c/T13 (scan, one
+gitleaks scan with the file planted in every tracked directory, and `.gitignore` probes) and `gitleaks-merge-commit.test.sh` T9/T9b (PR-diff log-opts). Their limits are listed
+under "Path-only rules" above.
 
 ## Upgrading gitleaks
 

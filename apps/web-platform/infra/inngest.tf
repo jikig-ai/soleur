@@ -29,20 +29,24 @@ locals {
   # detection is the `Detect inngest CLI pin drift` step in rule-audit.yml (1st/15th
   # poll — added by #7463 PR-B). Nothing auto-writes this pin — the
   # monitor files an issue and a human opens the CI-gated PR.
-  # Source: https://github.com/inngest/inngest/releases/tag/v1.45.1
-  inngest_cli_version = "v1.45.1"
-  inngest_cli_sha256  = "52c07d837088a6712acd15b8edd4191f961b69884541f468a3c1b9bb4348a4e5"
+  # Source: https://github.com/inngest/inngest/releases/tag/v1.53.0
+  inngest_cli_version = "v1.53.0"
+  inngest_cli_sha256  = "9d65fd6968d077ac7350da6260bd7e866b01fe11a5b5493f86d0a28aa79ab0f8"
   # #6178: the amd64 SHA above is the default (co-located web host + amd64 dedicated host).
   # The dedicated inngest host is DUAL-ARCH (local.inngest_arch, inngest-host.tf): on an arm64
   # (cax*) type it downloads the linux_arm64 tarball and verifies against the arm64 checksum
   # below (the amd64 SHA would fail that verify). Both from the same release-shipped
-  # checksums.txt v1.45.1 (a plain sha256sum manifest, not GPG-signed):
-  #   https://github.com/inngest/inngest/releases/download/v1.45.1/checksums.txt
-  inngest_cli_sha256_arm64 = "58db59dbe39afd7472c7c59bd7cc9f82f5da5810dabdac40b2bde3a8338aa7b5"
+  # checksums.txt v1.53.0 (a plain sha256sum manifest, not GPG-signed):
+  #   https://github.com/inngest/inngest/releases/download/v1.53.0/checksums.txt
+  inngest_cli_sha256_arm64 = "71107537849881dc460d526f0850c6fdc63505f4df71006e9c063cbccf97f4b6"
 }
 
 # ---------------- Inngest signing/event keys (random) ----------------
 
+# RETIRED, state-only (#10540): random_id.inngest_{signing,event}_key_prd no longer feed any value. The app (soleur/prd) copies
+# below DERIVE from random_id.inngest_{signing,event}_key_dedicated (inngest-host.tf), so there is one source for the shared
+# channel key. The two resources stay declared, unreferenced, so the per-merge `-target` list and the shape/parity gates stay
+# unchanged this PR; their removal (a `removed {}` block) is tracked in #11293. Do NOT taint or -replace them: it changes nothing.
 resource "random_id" "inngest_signing_key_prd" {
   byte_length = 32
 }
@@ -51,6 +55,7 @@ resource "random_id" "inngest_signing_key_dev" {
   byte_length = 32
 }
 
+# RETIRED, state-only: see random_id.inngest_signing_key_prd above (removal tracked in #11293).
 resource "random_id" "inngest_event_key_prd" {
   byte_length = 32
 }
@@ -71,27 +76,33 @@ resource "random_id" "inngest_manual_trigger_secret_dev" {
 
 # ---------------- Doppler secrets (per-env) ----------------
 
-# SHARED-CHANNEL CONTRACT (#6178 durability; ADR-100 §4 Amendment). INNGEST_EVENT_KEY +
+# SHARED-CHANNEL CONTRACT (#6178 durability; ADR-100 §4 Amendment; #10540). INNGEST_EVENT_KEY +
 # INNGEST_SIGNING_KEY here (soleur/prd) are the APP's copy of a SHARED app<->host channel
 # auth token — NOT an isolation-sensitive per-host secret. Post-cutover their VALUES MUST
 # EQUAL the dedicated host's keys (random_id.inngest_{event,signing}_key_dedicated →
 # doppler_secret.inngest_{event,signing}_key_dedicated on soleur-inngest/prd, inngest-host.tf),
 # or every app inngest.send() to 10.0.1.40:8288 is rejected (the #6178 op=rearm HTTP 502).
-# ignore_changes=[value] below means a naive `terraform apply` does NOT propagate a host-key
-# change here — reconcile out-of-band (the cutover workflow op=arm G3.5 parity gate refuses to
-# arm on divergence; copy the host value in via `doppler secrets set … -p soleur -c prd`, which
-# ignore_changes explicitly supports, then redeploy). See the runbook §2.4 (key-reconcile) +
-# ADR-100 §4 Amendment. The isolation-sensitive secrets that STAY separate per host are
-# INNGEST_POSTGRES_URI + SUPABASE_SERVICE_ROLE — never these channel keys.
+# Since #10540 the app values are DERIVED from random_id.inngest_{signing,event}_key_dedicated
+# (the same expressions the dedicated secrets use), so equality holds by construction and no
+# out-of-band copy step exists. ignore_changes=[value] below still means a plain `terraform apply`
+# does NOT move the app copy: a rotation is `-replace` on the dedicated random_id (phase 1,
+# which updates the dedicated secret in place) and then `-replace` on the app doppler_secret
+# (phase 2; ignore_changes applies to updates, not to create, so the replaced secret is created
+# with the new value), then a host restart and a fleet redeploy — the owner-authorised
+# .github/workflows/inngest-key-rotate.yml route, ADR-307. The cutover workflow op=arm G3.5 parity
+# gate still refuses to arm on divergence, and the copies legitimately differ between the two
+# phases. See the runbook §2.4 (key-reconcile) + ADR-100 §4 Amendment. The isolation-sensitive
+# secrets that STAY separate per host are INNGEST_POSTGRES_URI + SUPABASE_SERVICE_ROLE — never
+# these channel keys.
 resource "doppler_secret" "inngest_signing_key_prd" {
   project    = "soleur"
   config     = "prd"
   name       = "INNGEST_SIGNING_KEY"
-  value      = "signkey-prod-${random_id.inngest_signing_key_prd.hex}"
+  value      = "signkey-prod-${random_id.inngest_signing_key_dedicated.hex}"
   visibility = "masked"
 
   lifecycle {
-    ignore_changes = [value] # rotate out-of-band; do not churn on every apply.
+    ignore_changes = [value] # do not churn on every apply; rotate via the key-rotation route (-replace of this secret after the dedicated random_id).
   }
 }
 
@@ -111,11 +122,11 @@ resource "doppler_secret" "inngest_event_key_prd" {
   project    = "soleur"
   config     = "prd"
   name       = "INNGEST_EVENT_KEY"
-  value      = random_id.inngest_event_key_prd.hex
+  value      = random_id.inngest_event_key_dedicated.hex
   visibility = "masked"
 
   lifecycle {
-    ignore_changes = [value] # see signing_key_prd above — rotate via `terraform taint random_id.<name>`.
+    ignore_changes = [value] # see signing_key_prd above — derived from the dedicated random_id; rotate via the key-rotation route.
   }
 }
 
@@ -205,8 +216,9 @@ resource "doppler_secret" "inngest_redis_password_prd" {
 # and a doppler_secret would clobber the real value on first create (ignore_changes
 # only engages after the resource is in state). Rotation: rotate the project DB
 # password in the Supabase dashboard → re-set INNGEST_POSTGRES_URI in Doppler prd
-# (stdin, never argv). Live-verified: inngest v1.45.1 connects + migrates on :5432
-# (runbook § Durable backend, verdict 0.5).
+# (stdin, never argv). Live-verified on :5432 with earlier pins only (runbook § Durable
+# backend, verdict 0.5); the pinned binary was measured against a local Postgres 16
+# (inngest-cli-respike.md), and connects here first at the next host replace.
 #
 # SECURITY POSTURE — RLS lockdown (2026-06-29, ADR-030 I8). This project's public
 # tables (Inngest's own schema) have RLS enabled + anon/authenticated grants revoked,
@@ -313,14 +325,21 @@ resource "github_actions_secret" "supabase_access_token" {
   plaintext_value = var.supabase_access_token
 }
 
-# NOTE: All `doppler_secret` resources in this file carry `ignore_changes = [value]`.
-# This means out-of-band rotation via the Doppler UI is INVISIBLE to subsequent
-# `terraform plan` runs (the provider skips the value read-back when
-# ignore_changes is set). The ONLY supported rotation path is
-# `terraform taint random_id.<name> && terraform apply` — operators MUST NOT
-# rotate via the Doppler UI or the dashboard will desync from tfstate silently.
-# Runbook (knowledge-base/engineering/operations/runbooks/inngest-server.md) documents
-# the taint procedure.
+# NOTE: Every `doppler_secret` in this file carries `ignore_changes = [value]`, with one
+# consequence: out-of-band rotation via the Doppler UI is INVISIBLE to subsequent
+# `terraform plan` runs (the provider skips the value read-back when ignore_changes is set),
+# so operators MUST NOT rotate via the Doppler UI or the dashboard desyncs from tfstate
+# silently. Rotation by `terraform taint random_id.<name>` alone does NOT work for these
+# secrets: the regenerated value reaches tfstate and ignore_changes suppresses the Doppler
+# update. Replace the doppler_secret too (`-replace` on a create applies the new value).
+# Per secret:
+#   - INNGEST_SIGNING_KEY / INNGEST_EVENT_KEY (prd): derived from the DEDICATED random_id
+#     (inngest-host.tf). Rotate through .github/workflows/inngest-key-rotate.yml (ADR-307),
+#     never by hand: it replaces the dedicated pair, reboots the scheduler, then replaces
+#     these two secrets and redeploys the web fleet, in that order.
+#   - INNGEST_MANUAL_TRIGGER_SECRET, the _dev copies: replace the random_id and the
+#     doppler_secret together (`-replace=random_id.<name> -replace=doppler_secret.<name>`).
+# Runbook (knowledge-base/engineering/operations/runbooks/inngest-server.md) documents both.
 
 # ---------------- Better Stack heartbeat ----------------
 
@@ -469,10 +488,12 @@ resource "doppler_secret" "inngest_consumer_url" {
 # to Better Stack Logs, which has a first-class Vector integration.
 # Strategic consolidation question tracked in issue #4273.
 #
-# IaC gap: the `betterstackhq/better-uptime` Terraform provider (v0.20.17)
-# does NOT yet expose a `telemetry_logging_source` resource — the
-# Telemetry/Logs product is a separate product from Uptime and not yet
-# covered by the provider. Provisioned out-of-band 2026-05-21 via
+# IaC gap: the `betterstackhq/better-uptime` provider (locked 0.20.17;
+# re-checked at 0.21.14 by ADR-198) has no Logs-source resource, because
+# Telemetry/Logs is a separate product from Uptime. `BetterStackHQ/logtail`'s
+# `logtail_source` is declined for ingest tokens (ADR-198 addendum 2026-12-02,
+# #8124).
+# Provisioned out-of-band 2026-05-21 via
 # Playwright MCP automation against the Better Stack dashboard:
 #   source name: soleur-inngest-vector-prd
 #   source id:   2457081
@@ -482,6 +503,7 @@ resource "doppler_secret" "inngest_consumer_url" {
 # token was extracted via `browser_evaluate(filename: ...)` and piped to
 # `doppler secrets set --silent` — never entered the conversation
 # transcript. Validated via HTTP 202 against in.logs.betterstack.com.
-# Migration to proper IaC tracked alongside the consolidation decision in
-# issue #4273. Rotation procedure (until IaC catches up): regenerate via
+# Migration to IaC is gated on #13341 (logtail marks `token` Sensitive); the
+# provider-consolidation question stays at #4273. Rotation procedure (until
+# then): regenerate via
 # Better Stack dashboard → re-extract via Playwright → re-Doppler-set.

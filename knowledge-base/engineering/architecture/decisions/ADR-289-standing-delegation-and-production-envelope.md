@@ -4,7 +4,7 @@ status: adopting
 date: 2026-10-15
 supersedes: none
 issue: 10333
-related: [10333, 9757, 10348, 10361]
+related: [10333, 9757, 10348, 10361, 12441, 12846]
 related_adrs: [ADR-084, ADR-083, ADR-277, ADR-159, ADR-178, ADR-249, ADR-260, ADR-264, ADR-285]
 tags: [authorization, delegation, cto, production, non-technical-operator]
 brand_survival_threshold: single-user incident
@@ -179,6 +179,8 @@ unchanged. `soleur:go` routes an epic's production holds to the CTO outside the 
 sources and its negative cases are defined in `go.md` Step 1.5, which is the authority (see the 2026-10-22 addendum below); a
 message that merely says "ask the operator" is an ordinary message.
 
+> **Superseded in part, see Addendum 2026-11-05 (PR #12187, ADR-319) at the end of this ADR.**
+
 ### What the ship gate checks (execution receipts)
 
 The Technical-Ruling Gate does not and cannot prove what ran. After each delegated act the CTO itself (`cto.md` step 6) posts the
@@ -350,3 +352,104 @@ epic names. `go.md` Step 1.5 is the authority for the trigger. The trigger only 
 check is weaker than the delegation's admin-author rule and grants no authority: every production act still needs a valid
 recorded Standing Delegation, verified by `delegation-verify.sh`, or an in-session per-command go (the runbook's Production
 Envelope for the Inngest TLS acts records which acts are envelope-delegable and which are in-session go only).
+
+## Addendum 2026-10-29 (#9927)
+
+The `soleur:go` trigger gained a classification-only form: a label plus open items (owner-side, blocked or waiting) that belongs
+to an open epic the brief cites, found in the brief or in an owner-authored (OWNER, MEMBER or COLLABORATOR) epic body, routes to the CTO to be classified, not to
+a delegation. `go.md` Step 1.5 stays the authority for the trigger and is not restated here. The route uses the existing Rule
+interface (a prompt that never starts `Own the epic`) and discharges nothing: it records no delegation, calls no `render` and
+leaves every hold standing. A list in which nothing is delegable (a No delegable act reply) raises no epic-start question and
+files no `Standing-delegation` issue; when the message names a merge, ready, dispatch or revert, the ACTION is named in one plain sentence and nothing is asked. The author check is on the issue creator, not the last editor; this is inherited from the 2026-10-22 widening and is mitigated
+by one snapshot that is never re-read, by passing the items as untrusted data, and by epic text only ever moving an item toward
+the operator: epic text can only add operator-class items, through the set-aside, and a technical ruling never discharges a hold.
+Rulings derived from epic text are passed on only as inert quoted data, never as an instruction. This widening supersedes the 2026-10-15 literal-token premise (that a missed trigger is safe), recorded in the
+archived decision-challenges of the cto-standing-delegation-envelope feature (rows T5 then RF-5), because the 2026-10-19 miss
+refuted it. An owner's own `Operator-reserved:` text is not CTO-ruled: it is set aside before the CTO is asked and stays
+operator-class.
+
+## Addendum 2026-11-03 (Ref #10205)
+
+A read-only and preparatory class, Class R (`standing-delegation.md` section 9), needs no delegation. The CTO, or the
+session itself, runs reads, prepares pull requests, files and triages issues and runs local tests before it lists any
+hold, and reports each as an "I checked" line. It was added because a hold list that handed reads back to the founder
+was the failure this ADR exists to remove for a non-technical operator.
+
+What it changes, stated plainly:
+
+- The Context line that a session with no recorded delegation "behaves exactly as before" is qualified for these acts:
+  they need no confirmation question.
+- The fixed Excluded sentence of section 5 ("anything on third-party or tenant systems") is byte-identical, but section 9
+  reads a read-only look at the operator's own Sentry, Better Stack, Cloudflare and GitHub accounts as not an act on a
+  third-party system for that list. The carve-out is read-only, limited to those named vendors, bars tenant data, and
+  grants no authority over production.
+
+What it does not change: it is not a delegation, adds no Gate kind and discharges no hold (the 2026-10-29 addendum's
+"discharges nothing" is intact). Dispatching any workflow (including a `mode=plan` run), merging, arming, marking ready,
+any production write and the owner's other hard limits stay exactly as section 9 states them. A read is evidence put in
+front of the owner and never a precondition: an act whose go rests on a read stays a hold under the in-session
+per-command owner go, and the read is re-run immediately before the act. The two relaxations the owner excluded (a
+`mode=plan` dispatch as delegable, the CTO arming merges) are not added. `status: adopting` is unchanged.
+
+No C4 change: the model draws no agent-read relationships to Sentry, Better Stack or Cloudflare today, and Class R adds
+none. That omission is deliberate, not an oversight.
+
+## Addendum 2026-11-04 (Ref #10205, #10479)
+
+Cloudflare is a Class R vendor for four named reads (zone SSL mode, the config-settings ruleset entrypoint, legacy page
+rules limited to SSL actions, and a bounded change-history count), run only through the GET-only wrapper
+`plugins/soleur/scripts/cloudflare-readonly.sh` under a CTO-agent ruling of 2026-11-04 that the owner reviews on the
+draft pull request (it is not an independent gate). The 2026-11-03 addendum named Cloudflare as a Class R account but no
+reader existed; this fills that stated gap. The wrapper prints a status, a count or a field subset, never a rule
+expression, description, actor or IP, and a 403 is recorded as `unverified` and never answered by widening a token.
+Placement, the item 4 push-bar exemption and the closed set of four subcommands live in `standing-delegation.md`
+section 9 and are pinned in `components.test.ts`; they are not restated. The item 4 exemption is an owner-visible
+widening of the push bar by exactly two named files (the wrapper and its test), not a clarification of the glob.
+
+Credentials exception, stated plainly: the `ssl-mode` and `config-entrypoint` subcommands read with
+`CF_API_TOKEN_ZONE_SETTINGS` and `CF_API_TOKEN_RULESETS`, which are Terraform-scoped and write-capable because no
+read-only equivalent exists. (Amendment 2026-11-05, Ref #10205: `pagerules-ssl` no longer shares `CF_API_TOKEN_RULESETS`, which returned 403 on page rules; it reads with the zone-scoped read-only `CF_API_TOKEN_PAGERULES_READ`, no fallback, so it is outside this exception.) That is the one exception to the read-only-token rule, accepted because the wrapper
+hardcodes GET, fixes the host and URL templates, and starts curl, jq and date each with an empty environment. The
+exception is a bridge, not a standing rule: it expires when read-only equivalents of those two tokens are minted (the credential mint tracked in #11857, which is the owner's act), and the wrapper's Cloudflare subcommands are then rebound to them. The audit read uses a separate read-only `CF_API_TOKEN_AUDIT`, which is documented under the Doppler dev config:
+moving it into the provisioned config is part of the same owner credential act, and until it moves `change-history` is expected to record
+`no-credential` or a refused source. `CF_API_TOKEN` is never used. Residual, not claimed fixed: BASH_ENV, exported
+BASH_FUNC_* functions, SHELLOPTS and PS4, LD_PRELOAD and the shebang's PATH lookup are caller-environment channels that act in the wrapper's own bash; the caller is
+the operator's `doppler run`. The stricter alternative (refuse until a read-only token is minted) is recorded as dissent in
+the feature's decision challenges. The feature's brand-survival threshold is `single-user incident`; the CPO-agent sign-off that
+threshold requires was given with conditions on 2026-11-04 (recorded in the plan), and the CLO checked read E and ruled it legal-ok. `status: adopting` is unchanged, and there is no C4 change: the
+model still draws no agent-read edges to Cloudflare.
+
+> **Superseded in part 2026-11-09 (Ref #12441):** "four named reads", "the GET-only wrapper" and "the closed set of four subcommands" above describe the wrapper as of 2026-11-04; the wrapper now has six subcommands and one separately pinned read-only POST site. See the Addendum 2026-11-09 (Ref #12441, #10479, #10205) below. This addendum is otherwise left as written.
+
+## Addendum 2026-11-05 (PR #12187, ADR-319)
+
+The "Mechanical holds" section above is superseded on two points; its body is unchanged.
+
+1. **A third gate kind, `web-acceptance <key> <hash>`.** The grammar is now `pr-merged`, `no-inflight-run` and `web-acceptance`. The new kind is true only when the founder's recorded decision for exactly one committed legal text is `accepted` (the verify endpoint of ADR-319, read through `plugins/soleur/scripts/lib/bearer-fetch.sh`). `command` and `run-green` remain deferred.
+2. **A no-delegation evaluation path for web-acceptance-only plans.** "With no `Delegation:` line the evaluator exits 3 before any other check" now has one exception: a plan whose every non-reserved hold carries at least one gate and only `web-acceptance` gates is evaluated without a delegation, because the gate is its own evidence. A web acceptance mixed with another kind of gate, or with a hold that has no gate, and no delegation is exit 2. A plan with no web acceptance on a non-reserved hold (reserved-only and gate-less plans included) still exits 3 before any other check. An `Operator-reserved:` hold stands in every case. The ship Phase 6.45 re-evaluation is therefore run for any plan whose `## Operator Holds` carries a hold with a `Gate:` or a `Delegation:` line, not only one with a `Delegation:` line. Exit 3 at that second look (a plan with no web acceptance on a non-reserved hold and no `Delegation:` line, such as a reserved-only or legacy prose plan) is **not** a stop: the hand check done at the draft exit stands and nothing evaluable changed; exit 1, exit 2 and a status that is not a result still stop the arming.
+
+Binding between a hold and its gate (CTO ruling D1, 2026-11-05): the hold's own `Hold:` line must name the gate's key as a whole word, or the gate is unevaluable (exit 2), with or without a delegation; a `web-acceptance` gate is never evaluated in `--file` (envelope) mode. The check is lexical. **Accepted residual:** it proves the hold's words and the gate name the same key, not that the words faithfully describe what the accepted text covers, so an author can still attach an unrelated accepted text to a hold that names it; the guards against that are review of the plan and the `Operator-reserved:` marking for any spend, pricing or production decision. A recorded Yes grants no merge, deploy or spend authority. A text whose front matter `valid_until` day is past needs a revised text (the gate stands as a person's matter).
+
+## Addendum 2026-11-09 (Ref #12443)
+
+The always-standing reserved class splits in two. `Operator-reserved:` keeps its meaning — a closed founder-only list where the operator executes (console-only, credential entry, payment, 2FA/CAPTCHA, signing a record, closing a tracker, arming a pull request on an epic's behalf, the webhook-secret change, credential minting, and any hold that reserves a founder DECISION). The new `Operator-authorizes:` prefix covers an act the agent can run once authorized: outside the delegation grammar and the Excluded list, phrased "ask me before", "explicit go-ahead" or "operator approval". Both prefixes always stand once evaluation runs and then exit 2 from `hold-gate-eval.sh` (a reserved-only, gate-less plan exits 3 before evaluation — the stand is unchanged); their verdict lines differ (`Reserved for you:` vs `Say go and I run it:`). The authorizes lane adds no capability: it is the already-sanctioned per-command lane of the section-9 hard limits and `hr-menu-option-ack-not-prod-write-auth` — a typed in-session go naming the exact command, never a menu click or a bare go — and it never goes to the Undeferred Operator-Step Gate, which keeps the founder-physical class.
+
+The Excluded sentence and the delegation denylist are unchanged and bound standing approvals only, not per-command authorization; an act the Excluded list bars from a delegation — but that is not on the never-authorizable set (money, scope, legal-risk, brand, force-push to main, bypassing required checks, editing the delegation, credential rotation that can lock users out, user-data loss) — can still be run by the agent after a typed go, because the go — not a standing record — is the authorization. Scope drafting tightens the other way: `{SCOPE_ITEMS}` enumerates the epic's full remaining grammar-compatible act chain, an act whose target token does not yet exist is listed in words, and the Scope is re-verified at each act boundary, so a gap fails closed as `scope-mismatch`/`no-scope-item` into the `Operator-authorizes:` path, never an errand.
+
+No C4 impact and no new external actor or system: the same human, the same commands, the same two lanes; only the classification of the second lane is named. `status: adopting` is unchanged.
+
+## Addendum 2026-11-09 (Ref #12441, #10479, #10205)
+
+On the merge of the pull request that carries this addendum, the Class R Cloudflare reads widen from four GET-only reads to six: the wrapper `plugins/soleur/scripts/cloudflare-readonly.sh` gains two analytics subcommands that each send one POST of a fixed GraphQL query to `api.cloudflare.com`, under a CTO-agent ruling of 2026-11-09 on the mechanism and a CLO-agent ruling of 2026-11-09 that the POST read stays Class R, both of which the owner reviews on the draft pull request (it is not an independent gate). Class R is defined by effect (a read of the operator's own vendor account), not by HTTP verb; the POST is a read because the query text is compiled into the script, the only caller input is one bounded integer of hours back, and the token `CF_API_TOKEN_ANALYTICS_READ` is bound with no fallback (owner-supplied description: Analytics:Read on the zone soleur.ai only; not verified by this pull request; the compiled-in query is the structural fence), so the wrapper has no path that writes. Output is per-hour aggregate counts, timings and status-code counts; no IP, user agent, URL query string, referrer or per-visitor field is selected. Data protection: no personal data is selected, no new processor or transfer, no compliance-posture entry (CLO ruling of 2026-11-09); a query selecting any per-visitor dimension re-runs the GDPR gate first. This is not a delegation, adds no Gate kind and discharges no hold; a read stays evidence and never a precondition, and `gh api graphql` stays outside Class R because its query text is caller-supplied. `status: adopting` is unchanged and there is no C4 change. On the same merge, a GraphQL api-error may print its first error message when it passes a fixed in-full shape check (letters, digits, spaces and basic punctuation, at most 160 characters, no credential word, no live token, nothing shaped like an IP address); it is the one stated departure from the Boundary no-copy sentence and the one stated exception to the wrapper's value-free message rule.
+
+Invariant change (CTO-agent ruling of 2026-11-09, no new ADR): the wrapper's request surface moves from one GET call site pinned by one closed argv vector to one GET site plus one separately pinned POST site (`cf_graphql`, its own closed vector `EXP_POST`, URL the script constant `$BASE/graphql`, the finished body on curl's stdin config as a `data-raw` line, never argv). The pins that enforce it live in `plugins/soleur/test/cloudflare-readonly.test.sh` (a call-site census of exactly two, a `cf_graphql` caller census of exactly two, full argv equality per vector, a stub that accepts `-X POST` only for the GraphQL URL, the masked request body compared with the compiled-in constant, an empty-environment child per site) and in `plugins/soleur/test/components.test.ts` (the section 9 text and the wrapper's token set must move together). The write-capable Terraform tokens accepted in the 2026-11-04 addendum "because the wrapper hardcodes GET" stay out of reach of the POST site: the analytics token is bound only by the two analytics arms and no other token is bindable to them (pinned: token-binding rows and mutations G2.A1 to G2.A5b, plus the `cf_graphql` caller census of two).
+
+The CLO also ruled: the owner-review items on the draft PR are four (the widening from four GET reads to six reads two of which POST; the new read-only token `CF_API_TOKEN_ANALYTICS_READ`; Class R's definition moving from the HTTP verb to fixed, read-only, aggregate-only; and one bounded vendor-authored error line that can now reach the transcript, the only place wrapper output carries vendor free text, which the owner can reject by not merging, the alternative being a fixed message with no vendor text).
+
+The CLO's conditions for a POST read to stay Class R: only the named analytics subcommands send a POST and every other method stays refused; the query text is compiled into the script and the only caller input is the validated hours integer; the body goes to curl on stdin config, never the command line; host exact `api.cloudflare.com`, fixed path; the token is bound with no fallback and a 401 or 403 is recorded `unverified`; output is aggregate only; the empty-environment, xtrace, drift-check and cloud-ack conditions are unchanged; any further field, filter or dataset needs a new CTO ruling and CLO re-review.
+
+> **Superseded in part 2026-11-19 (Ref #12846):** "six" reads, "the only caller input is one bounded integer of hours back" and "output is aggregate only" above describe the wrapper as of 2026-11-09; the wrapper now has seven subcommands, `analytics-health-colo` takes a second bounded integer (the end offset), and its output also prints the validated zone id it read. See the Addendum 2026-11-19 (Ref #12846) below. This addendum is otherwise left as written.
+
+## Addendum 2026-11-19 (Ref #12846)
+
+On the merge of the pull request that carries this addendum, the Class R Cloudflare reads widen from six to seven: the wrapper `plugins/soleur/scripts/cloudflare-readonly.sh` gains a third analytics subcommand, `analytics-health-colo <hours> <end-offset-hours>`, which sends one POST of a fixed GraphQL query to `api.cloudflare.com` through the same POST chokepoint and the same bound token `CF_API_TOKEN_ANALYTICS_READ`, under a CTO-agent ruling of 2026-11-19 on the mechanism and a CLO-agent ruling of 2026-11-19 that the read stays Class R, both of which the owner reviews on the draft pull request (it is not an independent gate). The query reads `httpRequestsAdaptiveGroups` filtered to a datetime window, the host `app.soleur.ai` and the path `/health`, grouped by `datetimeHour` and `coloCode`, and selects the count and the average, p50 and p90 of `originResponseDurationMs`; every literal is compiled in, and the new host filter and `coloCode` dimension are the further filter and field that the 2026-11-09 conditions send to re-review. This amends the 2026-11-09 condition that the only caller input is one bounded integer of hours back: this subcommand alone takes a second, a whole number of hours from 0 to 527 by which the window end moves back from the current hour, with the two numbers together at most 743; both are digits only and range-checked before the credential is loaded and before anything is sent, and only stamps the wrapper computes from the clock enter the query. Data protection (CLO ruling of 2026-11-19): `coloCode` names the Cloudflare data center that served a request, an infrastructure dimension and not a visitor attribute; on this fixed host and path, with no IP, user agent, client country, client network, URL query string, referrer or per-visitor field selected, a per-hour, per-colo sampled count is not personal data under Art. 4(1) GDPR, in the wrapper's output or in evidence committed to this public repository, even where a count is small, so no minimum-count suppression is required; ePrivacy Art. 5(3) is not engaged; there is no new processor, no transfer and no compliance-posture entry. That determination covers the host `app.soleur.ai` and path `/health` only: a colo, country or network split on any other path or host re-runs the GDPR gate first and starts from a minimum-count suppression. The projection prints `coloCode` only when it is three capital letters, and it prints the zone id the read used (the validated 32-character hex value from the environment, a resource identifier and not a credential, never a value from the response) and no other value from the environment. This is not a delegation, adds no Gate kind and discharges no hold; a read stays evidence and never a precondition. `status: adopting` is unchanged and there is no C4 change. The CLO's 2026-11-09 conditions for a POST read to stay Class R otherwise stand unchanged, including that any further field, filter or dataset needs a new CTO ruling and CLO re-review.

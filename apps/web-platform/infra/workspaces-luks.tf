@@ -226,7 +226,8 @@ resource "terraform_data" "luks_monitor_token_install" {
 # The one probe start is `--no-block`: the apply never waits on or fails with the probe, so mount,
 # escrow or readyz faults still cannot redden a merge (ADR-119 2026-09-24). Delivery faults do: the
 # is-enabled / is-active asserts. The runtime proof that the timer fires is
-# logtail_exploration_alert.luks_monitor_host_timer_dark (betterstack-logs-alerts.tf).
+# betteruptime_heartbeat.luks_monitor_host_timer (uptime-alerts.tf), fed hourly from the Logs archive
+# by scripts/deadman-heartbeat-feeder.sh (#11631), which replaced the retired once-a-day logs alert.
 #
 # #9045 — the read-only forensic print, run as the installer's FIRST step (so a live cutover freeze,
 # which refuses the arm step with exit 17, cannot suppress it). It reads what systemd manager memory
@@ -841,7 +842,7 @@ resource "github_actions_secret" "workspaces_luks_boot_token" {
 #      web-2-recreate path.
 #   2. `moved` wants a singleton source.
 #   3. (ADR-263, superseding ADR-143 R3's DEFER and the old "web-2 slated for destruction #6538"
-#      rationale, both now FALSE.) web-2 is a PERMANENT out-of-band standby (var.web_hosts, ADR-143 D2)
+#      rationale, both now FALSE.) web-2 is a PERMANENT standby (var.web_hosts, ADR-143 D2; weight-0 pool member since 2026-12-02, #12983)
 #      and its volume is formatted LUKS by the guest provisioner at first boot (#9372; graded 2026-10-10), not "in HCL": the keyed
 #      hcloud_volume.workspaces["web-2"] is born RAW (no `format`) and the baked
 #      workspaces-luks-provision.sh formats it on first boot

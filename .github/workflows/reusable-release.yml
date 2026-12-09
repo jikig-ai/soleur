@@ -81,6 +81,22 @@ concurrency:
 jobs:
   release:
     runs-on: ubuntu-latest
+    # #8780 / ADR-241 D2 — publish admission. `release-publish` is a reviewer-less,
+    # secrets-free, main-only environment (release-publish-environment.tf): GitHub
+    # evaluates its deployment-branch policy BEFORE this job starts, so a
+    # workflow_dispatch of a caller from a non-`main` ref is refused before any
+    # publish step runs. The bound is narrower than "cannot weaken": this
+    # `environment:` line lives in the dispatched ref's own bytes, so a ref that
+    # omits it skips the check — the durable closure is the UNMODIFIED non-main
+    # dispatch (#8780's class), and the signed-artifact path stays main-pinned by
+    # the cosign identity regexp; the unsigned tag/release surface is residual R1.
+    # Placed HERE, in the called workflow, not on the caller's `uses:` job (which
+    # cannot set `environment:`), so it covers BOTH callers —
+    # `web-platform-release.yml` and `version-bump-and-release.yml` — at one
+    # chokepoint. Reviewer-less by design: the publish jobs are unattended and a
+    # human gate would deadlock them; secrets-free by design so the declaration
+    # grants this job nothing it did not already hold.
+    environment: release-publish
     # Runtime ceiling (#7160). Without this the job inherits GitHub's 360-minute default.
     #
     # WHY 60. Measured over the last 60 completed `release / release` runs of
@@ -234,6 +250,8 @@ jobs:
 
           [ -z "$PR_NUM" ] && give_up "No PR number found"
 
+          # dedupe: fail-closed — deliberate || give_up arm: an unreadable PR read warns
+          # and falls back to the commit-message title (degraded, loud).
           PR_JSON=$(gh pr view "$PR_NUM" --json number,title,labels,body 2>/dev/null) \
             || give_up "#$PR_NUM is not a PR"
 
@@ -791,6 +809,12 @@ jobs:
         id: docker_build
         if: steps.version.outputs.next != '' && inputs.docker_image != ''
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        # Artifact hygiene (#8211, CTO D1): fewer default uploads. No build-record artifact and no
+        # build summary from this step. The marker step below reads the runner-local build history,
+        # which these two do not change. Pinned by reusable-release-push-failed-marker.test.sh (S9a/S9b).
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+          DOCKER_BUILD_SUMMARY: "false"
         with:
           context: ${{ inputs.docker_context }}
           push: true
@@ -827,6 +851,76 @@ jobs:
             BUILD_VERSION=${{ steps.version.outputs.next }}
             BUILD_SHA=${{ github.sha }}
             NEXT_PUBLIC_AGENT_COUNT=${{ steps.plugin_stats.outputs.agent_count }}
+
+      # #8211: one closed-grammar SOLEUR_GHCR_PUSH_FAILED line on a failed image step. Diagnostics only (no retry,
+      # billing read, permission or secret); continue-on-error, timeout-minutes: 1, no ${{ }} inside run:. Classes:
+      # runbooks/web-platform-release-image-push-failed.md; pinned by plugins/soleur/test/reusable-release-push-failed-marker.test.sh.
+      # The parser depends on the runner's unpinned buildx output (measured on 0.38.1): a changed record shape reads as
+      # class=unknown, and a reworded error message reads as class=not_push. Neither class proves the push succeeded.
+      - name: Report a failed image push (GHCR)
+        id: push_failed_marker
+        if: failure() && steps.docker_build.outcome == 'failure'
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          IMAGE: ${{ inputs.docker_image }}
+          VERSION: ${{ steps.version.outputs.next }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}
+        run: |
+          runbook="knowledge-base/engineering/operations/runbooks/web-platform-release-image-push-failed.md"
+          # Every printed field is validated against a fixed shape; anything else prints as `invalid`.
+          attempt="invalid"
+          if [[ "${RUN_ATTEMPT:-}" =~ ^[1-9][0-9]{0,5}$ ]]; then attempt="${RUN_ATTEMPT}"; fi
+          image="invalid"
+          if [[ "${IMAGE:-}" =~ ^[a-z0-9][a-z0-9./_:-]{0,200}$ ]]; then image="${IMAGE}"; fi
+          version="invalid"
+          if [[ "${VERSION:-}" =~ ^[0-9]{1,6}\.[0-9]{1,6}\.[0-9]{1,6}$ ]]; then version="${VERSION}"; fi
+          run_url="invalid"
+          if [[ "${RUN_URL:-}" =~ ^https://[A-Za-z0-9./_-]{1,300}$ ]]; then run_url="${RUN_URL}"; fi
+
+          class="unknown"
+          denial="see-step-log"
+          # Measured on buildx 0.38.1: `history ls --format json` prints JSON lines, newest first; its
+          # `ref` is <builder>/<node>/<id>, and `history inspect` resolves only the trailing <id>. Only
+          # `.Error.Message` is read from the record; nothing else in it is ever printed.
+          records="$(timeout 10 docker buildx history ls --filter status=error --format json 2>/dev/null)" || records=""
+          newest="${records%%$'\n'*}"
+          ref="$(jq -r '.ref // empty' <<< "$newest" 2>/dev/null)" || ref=""
+          id="${ref##*/}"
+          message=""
+          if [[ "$id" =~ ^[a-z0-9]{1,64}$ ]]; then
+            message="$(timeout 10 docker buildx history inspect "$id" --format json 2>/dev/null | jq -r '.Error.Message // empty' 2>/dev/null)" || message=""
+          fi
+
+          # Classify the raw first line. Nothing is transformed into denial=: only a remainder that
+          # matches the allowlist shape (at most 300 characters) is copied (D2).
+          first="${message%%$'\n'*}"
+          push_re='^(ERROR: )?failed to push [^ ]+: (.*)$'
+          denial_re='^denied: [a-z_]+: [a-z_]+$'
+          if [[ -n "$first" ]]; then
+            if [[ "$first" =~ $push_re ]]; then
+              remainder="${BASH_REMATCH[2]}"
+              if [[ ${#remainder} -le 300 && "$remainder" =~ $denial_re ]]; then
+                class="push_denied"
+                denial="$remainder"
+              else
+                class="push_other"
+                denial="withheld"
+              fi
+            else
+              class="not_push"
+            fi
+          fi
+
+          line="SOLEUR_GHCR_PUSH_FAILED image=${image} version=${version} attempt=${attempt} run=${run_url} class=${class} denial=${denial} runbook=${runbook}"
+          printf '%s\n' "$line"
+          printf '::error::%s\n' "$line"
+          bt=$'\x60' # a backtick: the summary line sits in a code span, so a URL never renders as a link
+          printf '%s%s%s\n' "$bt" "$line" "$bt" >> "$GITHUB_STEP_SUMMARY" || true
+          # Only class (always one of the four literals above) and attempt leave this step; the failure email and
+          # the Slack BLOCKED step read them.
+          printf 'class=%s\nattempt=%s\n' "$class" "$attempt" >> "$GITHUB_OUTPUT"
 
       - name: Set docker_pushed output
         id: docker_pushed
@@ -877,6 +971,9 @@ jobs:
         id: zot_bridge
         if: steps.docker_build.outcome == 'success'
         continue-on-error: true
+        # Observed 5-8 s (n=12, 2026-11-16..18); the bound covers the cloudflared download's own retries (4 x 120 s).
+        # A timeout is a failure, so the mirror step below still reports it with a marker.
+        timeout-minutes: 12
         uses: ./.github/actions/cf-tunnel-registry-bridge
         with:
           # DOPPLER_TOKEN_PRD, NOT the generic DOPPLER_TOKEN (#6122 cutover fix): the bridge
@@ -886,8 +983,8 @@ jobs:
           # prd-scoped token the verify-doppler-secrets required check already uses (doppler run
           # -c prd). Available here via the caller's `secrets: inherit`.
           doppler-token: ${{ secrets.DOPPLER_TOKEN_PRD }}
-          cloudflared-version: "2026.5.0"
-          cloudflared-sha256: "0095e46fdc88855d801c4d304cb1f5dd4bd656116c47ab94c2ad0ae7cda1c7ec"
+          cloudflared-version: "2026.10.4"
+          cloudflared-sha256: "ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42"
           # The `|| 'unmeasured'` is LOAD-BEARING and is not made redundant by the
           # composite's own `default:`. A composite input default applies when the input is
           # OMITTED, not when it is passed as an explicitly-empty string — and
@@ -919,6 +1016,9 @@ jobs:
         # release that never intended to mirror anything. docker_build success is exactly
         # the precondition that guarantees IMAGE and DIGEST are populated.
         if: steps.docker_build.outcome == 'success'
+        # Observed 58-190 s (n=12, 2026-11-16..18). Each bridged call below carries its own
+        # `timeout`, so a hang reaches degraded(); this bound backstops the rest, inside the job's 60.
+        timeout-minutes: 20
         # ── WHY THIS STEP IS RELEASE-BLOCKING (four clauses; ADR-096 amended) ──────────
         #
         # (i) GHCR COUPLING — this gate is correct ONLY while GHCR is not a usable pull
@@ -934,11 +1034,10 @@ jobs:
         #
         # (ii) CF ACCESS COUPLING — the bridge is now effectively release-blocking, which
         #     promotes the registry_push CF Access service token to a release-blocking
-        #     credential. Its propagation after a rotation is DELIBERATELY only detected,
-        #     never automated: the doppler_secret resources carry
-        #     lifecycle { ignore_changes = [value] }, and removing that would trade a
-        #     silent-staleness bug for a refresh-churn bug already hit once. Detection
-        #     lives in scripts/check-cloudflare-token-drift.sh.
+        #     credential. Terraform writes its `prd` copy (doppler_secret
+        #     .registry_push_access_token_*, no ignore_changes), so a rotation is a
+        #     client_secret_version bump plus apply; copies in other configs are only
+        #     detected, by scripts/check-cloudflare-token-drift.sh.
         #
         # (iii) WHY THE GATE LIVES HERE AND NOT AT DEPLOY — the load-bearing sub-value is
         #     publish-ordering / version-space integrity, NOT availability. A release
@@ -1012,6 +1111,8 @@ jobs:
           # may still read the `mirror_status`/`mirror_reason` OUTPUTS for detail, but the
           # job result is now the load-bearing signal.
           set -uo pipefail
+          # Read only if this step is killed (its timeout-minutes) before degraded() or success overwrite it.
+          echo "mirror_reason=killed" >> "$GITHUB_OUTPUT"
 
           # Bounded retry to self-heal a transient mid-blob TCP reset over the
           # multi-hop CF-tunnel bridge (crane/cosign have no built-in retry). 3
@@ -1114,7 +1215,16 @@ jobs:
                 echo "Read-back evidence — this stage did not push; it read back what the copy left in zot. For 'unresolvable' the manifest never landed, so read the copy stage's own rows; for 'mismatch' zot holds DIFFERENT bits than this release built, which is a writer question, not a transport one. Run: doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 3h --grep PatchBlobUpload"
                 ;;
               bridge)
-                echo "Registry-host health (disk AND zot_restarts/exit_code, which is what an origin flap shows up in): see SOLEUR_ZOT_DISK / Better Stack registry_disk_prd. Run: doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 3h --grep SOLEUR_ZOT_DISK"
+                # An edge cause was answered by Cloudflare before any request reached the registry
+                # host, so host telemetry cannot explain it; the cause's own remedy can.
+                case "${TOKEN_CAUSE:-}" in
+                  host-nxdomain|tunnel-down|edge-error-1[0-9][0-9][0-9])
+                    echo "Edge evidence — the preflight measured cause '${TOKEN_CAUSE}' at the Cloudflare edge, before the registry host was reached, so registry-host telemetry does not apply. Run: bash -c 'source scripts/zot-mirror-diagnosis.sh && zot_mirror_cause_help ${TOKEN_CAUSE}'"
+                    ;;
+                  *)
+                    echo "Registry-host health (disk AND zot_restarts/exit_code, which is what an origin flap shows up in): see SOLEUR_ZOT_DISK / Better Stack registry_disk_prd. Run: doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 3h --grep SOLEUR_ZOT_DISK"
+                    ;;
+                esac
                 ;;
               crane_install)
                 # NOT grouped with `bridge`, though both precede any copy. This stage is a curl
@@ -1134,11 +1244,44 @@ jobs:
                 ;;
             esac
           }
+          # #12937. The SOLEUR_ZOT_BRIDGE marker for a failure ON THE BRIDGE: `bridge` (the
+          # action failed; its own stage/rc ride in ZOT_BRIDGE_STAGE/_RC from $GITHUB_ENV) and
+          # `copy_*` (crane's push over a bridge that came up, stage=push). Other stages are not
+          # bridge failures and print none. Rendered by the library's single emitter from the
+          # preflight's verdict and cause — no second probe — then RE-VALIDATED against the
+          # marker grammar before it leaves this step as `bridge_marker`, the only form in which
+          # it reaches the notify-ops email. An action failure that set no stage never reached
+          # the action's first step: that is `setup`, and its rc renders `invalid`. A verify
+          # `unresolvable` read crossed the bridge after the copy, so it is `push` too.
+          # A `sign` failure is `push` only when cosign's stderr shows a connection error to the
+          # bridge's 127.0.0.1:5000 (SIGN_BRIDGE_ERR); otherwise Fulcio/Rekor are as likely.
+          # BRIDGE_MARKER carries the validated line into degraded()'s ::error:: annotation.
+          BRIDGE_MARKER=""
+          emit_bridge_marker() {
+            local reason="$1" rc="$2" stage="" mrc="" marker=""
+            case "$reason" in
+              bridge) stage="${ZOT_BRIDGE_STAGE:-setup}"; mrc="${ZOT_BRIDGE_RC:-}" ;;
+              copy_*) stage="push"; mrc="$rc" ;;
+              verify) [[ "$rc" == unresolvable ]] || return 0; stage="push" ;;
+              sign) [[ "${SIGN_BRIDGE_ERR:-0}" == 1 ]] || return 0; stage="push"; mrc="$rc" ;;
+              *) return 0 ;;
+            esac
+            declare -F zot_bridge_marker >/dev/null 2>&1 || return 0
+            marker="$(zot_bridge_marker "$stage" "${TOKEN_VERDICT:-unmeasured}" "${TOKEN_CAUSE:-unknown}" "${ZOT_BRIDGE_HOST:-invalid}" "$mrc")"
+            if zot_bridge_marker_valid "$marker"; then
+              printf '%s\n' "$marker" >&2
+              printf '::notice title=SOLEUR_ZOT_BRIDGE::%s\n' "$marker"
+              printf 'bridge_marker=%s\n' "$marker" >> "$GITHUB_OUTPUT"
+              BRIDGE_MARKER="$marker"
+            fi
+            return 0
+          }
           degraded() {
             local reason="$1" rc="$2"
             local detail="${3:-zot did not receive this image; backfill via 'crane copy GHCR→zot && cosign sign --yes <zot>@<digest>', then re-run.}"
             echo "mirror_status=degraded" >> "$GITHUB_OUTPUT"
             echo "mirror_reason=${reason}" >> "$GITHUB_OUTPUT"
+            emit_bridge_marker "$reason" "$rc"
             # The telemetry pointer was gated behind "If disk-full:", which made it
             # unreachable for the failure it most needed to serve. SOLEUR_ZOT_DISK carries
             # `zot_restarts` — the field that settles an origin-flap — not just the disk
@@ -1157,7 +1300,7 @@ jobs:
             # cheap in a group and expensive in an annotation; this stops paying the
             # annotation cost for text the annotation cannot carry.
             local detail_head="${detail%%$'\n'*}"
-            echo "::error::zot mirror FAILED at stage '${reason}' for ${ZOT:-<image>} (rc=${rc}) — ${detail_head} This release is BLOCKED and will not deploy. Full diagnosis in the job summary and the 'zot mirror diagnosis' log group."
+            echo "::error::zot mirror FAILED at stage '${reason}' for ${ZOT:-<image>} (rc=${rc}) — ${detail_head} This release is BLOCKED and will not deploy. Full diagnosis in the job summary and the 'zot mirror diagnosis' log group.${BRIDGE_MARKER:+ ${BRIDGE_MARKER}}"
             # THE POINTER IS NOT GATED ON THE DETAIL'S SHAPE (#7555 review). It used to live inside
             # the `$detail != $detail_head` arm below, which renders ONLY for a multi-line detail —
             # and MEASURED, 8 of the 9 live degraded() call sites pass a SINGLE-LINE detail,
@@ -1239,6 +1382,14 @@ jobs:
           REPO="${IMAGE#ghcr.io/}"           # e.g. jikig-ai/soleur-web-platform
           ZOT="127.0.0.1:5000/${REPO}"
 
+          # GUARDED load of the diagnosis library for EVERY failure path (#12937): the copy_*
+          # arms print the SOLEUR_ZOT_BRIDGE marker through it, not only the bridge arm below.
+          # A missing library must degrade to "no marker", never abort before degraded() runs.
+          if [[ -n "${GITHUB_WORKSPACE:-}" && -r "${GITHUB_WORKSPACE}/scripts/zot-mirror-diagnosis.sh" ]]; then
+            # shellcheck source=/dev/null
+            source "${GITHUB_WORKSPACE}/scripts/zot-mirror-diagnosis.sh"
+          fi
+
           # (#6416) The bridge is what makes zot reachable at 127.0.0.1:5000. If it FAILED,
           # there is nothing to mirror into — report degraded through the SAME emitter (and
           # therefore the same output id the Slack line consumes) instead of being skipped
@@ -1285,18 +1436,8 @@ jobs:
             # now BRANCHES on a verdict this job actually computed, and it lives in
             # scripts/zot-mirror-diagnosis.sh so this site and the two in
             # .github/actions/cf-tunnel-registry-bridge/action.yml cannot drift apart.
-            # #7242 / ADR-166.
-            # The load is GUARDED, and the guard is load-bearing rather than defensive
-            # boilerplate. An unguarded `source` of a missing/unreadable path aborts this
-            # block under `set -u`, which would mean degraded() never runs — and a bridge
-            # failure that reports NOTHING is precisely the #6416 defect this branch was
-            # written to close. A diagnosis helper must never be able to silence the
-            # failure it exists to explain, so a load failure degrades to the short form.
+            # #7242 / ADR-166. The library was loaded (guarded) above, before this branch.
             DIAG=""
-            if [[ -n "${GITHUB_WORKSPACE:-}" && -r "${GITHUB_WORKSPACE}/scripts/zot-mirror-diagnosis.sh" ]]; then
-              # shellcheck source=/dev/null
-              source "${GITHUB_WORKSPACE}/scripts/zot-mirror-diagnosis.sh"
-            fi
 
             # Measure the ORIGIN hypothesis here, in-job, rather than telling the operator to
             # go look at a dashboard (hr-no-dashboard-eyeball-pull-data-yourself). This is an
@@ -1417,10 +1558,12 @@ jobs:
           # ever runs — without per-arm labels every one of those reads downstream as the
           # same undifferentiated "not ok", which is exactly how an earlier draft came to
           # advertise a Sigstore outage on a copy failure.
+          # Per-call bounds (copy 300 s, sign 120 s, read-back 60 s; the whole mirror measured 58-190 s):
+          # three hung attempts of any one call, 3 x (bound + 5) + 20 s backoff, end inside the step's 20 min.
           for TAG_SPEC in "v${VERSION}:copy_v" "${COMMIT_SHA}:copy_sha" "latest:copy_latest"; do
             TAG="${TAG_SPEC%:*}"
             COPY_REASON="${TAG_SPEC##*:}"
-            retry crane copy "${IMAGE}:${TAG}" "${ZOT}:${TAG}" \
+            retry timeout -k 5 300 crane copy "${IMAGE}:${TAG}" "${ZOT}:${TAG}" \
               || degraded "$COPY_REASON" "$?" "zot did not receive the '${TAG}' tag of this image, so the host has nothing to pull and GHCR is not a fallback. Backfill: 'crane copy ${IMAGE}:${TAG} ${ZOT}:${TAG} && cosign sign --yes ${ZOT}@${DIGEST}', then re-run. A bare 'crane copy' is NOT enough on its own — it does not write the signature the host verifies."
           done
           # Sign the zot digest (same digest; writes a sig referrer into zot so the host's
@@ -1432,12 +1575,27 @@ jobs:
           # fail). Pre-cutover (soak) ZOT_ACTIVE=0 made this latent. `degraded` here is where a
           # present-but-unsigned zot copy is caught. The remediation MUST re-sign, not just
           # re-copy — hence the distinct $2 detail.
-          # MEASURED-BY: $? from `retry cosign sign`, passed to `degraded` as its first
-          # argument. "The image IS in zot at the correct digest" is measured by the copy
-          # steps above; the Sigstore/Fulcio attribution is explicitly hedged ("this is the
-          # one failure mode where … is a PLAUSIBLE cause") rather than asserted.
-          retry cosign sign --yes "${ZOT}@${DIGEST}" \
-            || degraded sign "$?" "The image IS in zot at the correct digest — the copy succeeded. What is missing is its SIGNATURE, which the host verifies before it will run the image, so the boot would hard-fail. This is the one failure mode where a third-party outage is a plausible cause: if Sigstore/Fulcio is down, waiting and re-running is the fix. Otherwise re-sign directly: 'cosign sign --yes ${ZOT}@${DIGEST}'."
+          _sign_err="$(mktemp)"
+          cosign_sign() {
+            local rc=0
+            timeout -k 5 120 cosign sign --yes "${ZOT}@${DIGEST}" 2>"$_sign_err" || rc=$?
+            cat "$_sign_err" >&2
+            return "$rc"
+          }
+          SIGN_BRIDGE_ERR=0; _sign_rc=0
+          retry cosign_sign || _sign_rc=$?
+          if (( _sign_rc != 0 )); then
+            if grep -qE '127\.0\.0\.1:5000.*(connection refused|connection reset|broken pipe|EOF|i/o timeout)' "$_sign_err"; then
+              SIGN_BRIDGE_ERR=1
+              degraded sign "$_sign_rc" "The image IS in zot at the correct digest — the copy succeeded. Its SIGNATURE write failed: cosign's last attempt printed a connection error to 127.0.0.1:5000, the bridge, so the write over the bridge failed. The host verifies the signature before it runs the image, so the boot would hard-fail. Re-run; or re-sign directly: 'cosign sign --yes ${ZOT}@${DIGEST}'."
+            fi
+            # MEASURED-BY: the rc of `retry cosign_sign`, passed to `degraded` as its first
+            # argument. "The image IS in zot at the correct digest" is measured by the copy
+            # steps above; the Sigstore/Fulcio attribution is explicitly hedged ("this is the
+            # one failure mode where … is a PLAUSIBLE cause") rather than asserted.
+            degraded sign "$_sign_rc" "The image IS in zot at the correct digest — the copy succeeded. What is missing is its SIGNATURE, which the host verifies before it will run the image, so the boot would hard-fail. This is the one failure mode where a third-party outage is a plausible cause: if Sigstore/Fulcio is down, waiting and re-running is the fix. Otherwise re-sign directly: 'cosign sign --yes ${ZOT}@${DIGEST}'."
+          fi
+          rm -f "$_sign_err"
 
           # ── FR-A2: the positive post-copy assertion ────────────────────────────────
           # Everything above reports only that no COMMAND failed. That is not the same as
@@ -1482,7 +1640,7 @@ jobs:
           # Moving the notices off stdout instead would silently disable those annotations
           # for every other retried call in this step.
           _cd_out="$(mktemp)"; _cd_err="$(mktemp)"
-          zot_digest_read() { crane digest "${ZOT}:v${VERSION}" >"$_cd_out" 2>"$_cd_err"; }
+          zot_digest_read() { timeout -k 5 60 crane digest "${ZOT}:v${VERSION}" >"$_cd_out" 2>"$_cd_err"; }
           retry zot_digest_read || true
           ZOT_DIGEST="$(tr -d '[:space:]' < "$_cd_out" 2>/dev/null || true)"
           CD_ERR_TAIL="$(tail -c 400 "$_cd_err" 2>/dev/null | tr -d '\r' | tr '\n' '|' | tr -dc '[:print:]|' || true)"
@@ -1493,6 +1651,7 @@ jobs:
             degraded verify "mismatch" "zot holds a DIFFERENT image at v${VERSION} than this release built. zot has ${ZOT_DIGEST}; this build is ${DIGEST}. Deploying would ship bits that are not the ones in these release notes. Do NOT override this. Re-run the release; if it repeats, something else is writing to ${ZOT}:v${VERSION}."
           fi
 
+          echo "mirror_reason=" >> "$GITHUB_OUTPUT"
           echo "mirror_status=ok" >> "$GITHUB_OUTPUT"
           echo "mirror_verified=true" >> "$GITHUB_OUTPUT"
           echo "zot mirror ok: copied v${VERSION}, ${COMMIT_SHA}, latest to ${ZOT}, signed ${ZOT}@${DIGEST}, and VERIFIED that ${ZOT}:v${VERSION} resolves to ${ZOT_DIGEST}."
@@ -1615,7 +1774,7 @@ jobs:
           # the run actually delivers instead: what was measured, and what that rules out.
           # `verdict` rides in the body so the first touchpoint is triageable without
           # opening the run at all.
-          body: '<p><strong>The ${{ inputs.component_display }} release job failed, so no release was published and no deploy ran.</strong></p><p>zot mirror stage: <code>${{ steps.zot_mirror.outputs.mirror_reason || ''n/a — the job failed before or outside the mirror step'' }}</code><br>registry-push token verdict: <code>${{ steps.token_preflight.outputs.verdict || ''unmeasured — the preflight did not run'' }}</code></p><p>Nothing was half-shipped: no version was consumed, no git tag was created and no release notes were sent, so re-running this workflow is safe. <a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">Open the run</a> — the failing step reports what it MEASURED and what that rules in or out. Where it could not measure a cause it says so rather than naming one.</p>'
+          body: '<p><strong>The ${{ inputs.component_display }} release job failed, so no release was published and no deploy ran.</strong></p><p>zot mirror stage: <code>${{ (steps.zot_mirror.outputs.mirror_reason == ''killed'' || steps.zot_mirror.outcome == ''failure'' && steps.zot_mirror.outputs.mirror_reason == '''') && ''none recorded — the mirror step was killed by its timeout (or aborted) before it named a stage'' || steps.zot_mirror.outputs.mirror_reason || ''n/a — the job failed before or outside the mirror step'' }}</code><br>registry-push token verdict: <code>${{ steps.token_preflight.outputs.verdict || ''unmeasured — the preflight did not run'' }}</code></p>${{ steps.zot_mirror.outputs.bridge_marker != '''' && format(''<p>Bridge marker: <code>{0}</code></p>'', steps.zot_mirror.outputs.bridge_marker) || '''' }}${{ steps.docker_build.outcome == ''failure'' && format(''<p>Image step failed (class <code>{0}</code>, attempt <code>{1}</code>); see the runbook <code>web-platform-release-image-push-failed.md</code>. For <code>push_denied</code>, start at its section <code>First read, before anything else</code> (the read-only Packages budget and usage reads). <code>not_push</code> means the error was not classified as an image-push failure; if the step log shows <code>denied:</code>, follow the runbook anyway.</p>'', steps.push_failed_marker.outputs.class || ''unmeasured — the marker step did not report'', steps.push_failed_marker.outputs.attempt || ''unmeasured'') || '''' }}<p>Nothing was half-shipped: no version was consumed, no git tag was created and no release notes were sent, so re-running is safe: ''Re-run failed jobs'' on ${{ inputs.docker_image != '''' && github.event_name == ''push'' && ''this release run first, then, once it succeeds, on the deploy-arm (workflow_run) run for the same SHA'' || ''this run'' }}. A fresh ''Run workflow'' dispatch is not safe (it loses the semver label). <a href="${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}">Open the run</a> — the failing step reports what it MEASURED and what that rules in or out. Where it could not measure a cause it says so rather than naming one.</p>'
           resend-api-key: ${{ secrets.RESEND_API_KEY }}
 
       # Inline step required: GITHUB_TOKEN-created releases don't fire
@@ -1764,6 +1923,10 @@ jobs:
           MIRROR_REASON: ${{ steps.zot_mirror.outputs.mirror_reason }}
           TOKEN_VERDICT: ${{ steps.token_preflight.outputs.verdict }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          RERUN_SCOPE: ${{ inputs.docker_image != '' && github.event_name == 'push' && 'this release run first, then, once it succeeds, on the deploy-arm (workflow_run) run for the same SHA' || 'this run' }}
+          # Set only when the image step failed: the marker's class and attempt, as in the failure email.
+          IMAGE_CLASS: ${{ steps.docker_build.outcome == 'failure' && (steps.push_failed_marker.outputs.class || 'unmeasured') || '' }}
+          IMAGE_ATTEMPT: ${{ steps.docker_build.outcome == 'failure' && (steps.push_failed_marker.outputs.attempt || 'unmeasured') || '' }}
         run: |
           WEBHOOK="${SLACK_RELEASES_WEBHOOK_URL:-}"
           if [ -z "$WEBHOOK" ]; then
@@ -1791,8 +1954,13 @@ jobs:
               "$MESSAGE" "${REASON:-n/a (failed before or outside the mirror step)}" "${VERDICT:-unmeasured}")
           fi
 
-          MESSAGE=$(printf '%s\n\nRe-run failed jobs on this run to retry with the same version; a fresh "Run workflow" dispatch recomputes it.\n\nRun: %s' \
-            "$MESSAGE" "$RUN_URL")
+          if [ -n "${IMAGE_CLASS:-}" ]; then
+            MESSAGE=$(printf "%s\n\nImage step failed (class \`%s\`, attempt \`%s\`); see the runbook web-platform-release-image-push-failed.md." \
+              "$MESSAGE" "$(esc "$IMAGE_CLASS")" "$(esc "${IMAGE_ATTEMPT:-unmeasured}")")
+          fi
+
+          MESSAGE=$(printf '%s\n\nTo retry with the same version, use "Re-run failed jobs" on %s. A fresh "Run workflow" dispatch recomputes the version.\n\nRun: %s' \
+            "$MESSAGE" "$RERUN_SCOPE" "$RUN_URL")
 
           PAYLOAD=$(jq -n \
             --arg text "$MESSAGE" \

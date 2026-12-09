@@ -142,7 +142,7 @@ TEST_DIR=$(setup_test)
 create_state_file "$TEST_DIR" 2 0 "null" 2 3
 run_hook "$TEST_DIR" "$SUBSTANTIVE_RESPONSE"
 assert_file_exists "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" "state file still exists (loop continues)"
-STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//')
+STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//') || true
 assert_eq "0" "$STUCK_COUNT" "stuck_count reset to 0"
 cleanup_test "$TEST_DIR"
 echo ""
@@ -163,7 +163,7 @@ create_state_file "$TEST_DIR" 1 0 "null" 2 3
 # Exactly 150 alphanumeric chars (no spaces to strip)
 run_hook "$TEST_DIR" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 assert_file_exists "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" "state file still exists"
-STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//')
+STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//') || true
 assert_eq "0" "$STUCK_COUNT" "stuck_count reset (150 chars = substantive)"
 cleanup_test "$TEST_DIR"
 echo ""
@@ -175,7 +175,7 @@ create_state_file "$TEST_DIR" 1 0 "null" 0 3
 # Exactly 149 alphanumeric chars
 run_hook "$TEST_DIR" "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 assert_file_exists "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" "state file still exists"
-STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//')
+STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//') || true
 assert_eq "1" "$STUCK_COUNT" "stuck_count incremented to 1"
 cleanup_test "$TEST_DIR"
 echo ""
@@ -206,7 +206,7 @@ TEST_DIR=$(setup_test)
 create_state_file "$TEST_DIR" 1 0 "null" 0 3
 run_hook "$TEST_DIR" ""
 assert_file_exists "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" "state file still exists (only 1 empty, threshold is 3)"
-STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//')
+STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//') || true
 assert_eq "1" "$STUCK_COUNT" "stuck_count incremented for empty message"
 cleanup_test "$TEST_DIR"
 echo ""
@@ -260,7 +260,7 @@ Test prompt
 EOF
 run_hook "$TEST_DIR" "$SUBSTANTIVE_RESPONSE"
 assert_file_exists "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" "state file still exists (no crash on corrupted field)"
-STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//')
+STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//') || true
 assert_eq "0" "$STUCK_COUNT" "corrupted stuck_count reset to 0"
 cleanup_test "$TEST_DIR"
 echo ""
@@ -285,7 +285,7 @@ Use standard HTTP status codes.
 EOF
 run_hook "$TEST_DIR" "$SUBSTANTIVE_RESPONSE"
 assert_file_exists "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" "state file still exists"
-ITERATION=$(grep '^iteration:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | head -1 | sed 's/iteration: *//')
+ITERATION=$(grep '^iteration:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | head -1 | sed 's/iteration: *//') || true
 assert_eq "2" "$ITERATION" "iteration updated to 2"
 # Verify the raw state file preserves --- and text after it in the prompt body
 # (The awk prompt extractor on line 133 consumes bare --- lines -- that's pre-existing behavior.)
@@ -317,7 +317,7 @@ Check iteration: current status of deployment.
 EOF
 run_hook "$TEST_DIR" "$SUBSTANTIVE_RESPONSE"
 assert_file_exists "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" "state file still exists"
-ITERATION=$(grep '^iteration:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | head -1 | sed 's/iteration: *//')
+ITERATION=$(grep '^iteration:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | head -1 | sed 's/iteration: *//') || true
 assert_eq "2" "$ITERATION" "frontmatter iteration updated to 2"
 PROMPT_BODY=$(awk '/^---$/{i++; next} i>=2' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md")
 assert_contains "$PROMPT_BODY" "iteration: current status of deployment" "prompt iteration: text preserved"
@@ -342,7 +342,7 @@ Monitor stuck_count: should be zero.
 EOF
 run_hook "$TEST_DIR" "$SUBSTANTIVE_RESPONSE"
 assert_file_exists "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" "state file still exists"
-STUCK_COUNT_FM=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | head -1 | sed 's/stuck_count: *//')
+STUCK_COUNT_FM=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | head -1 | sed 's/stuck_count: *//') || true
 assert_eq "0" "$STUCK_COUNT_FM" "frontmatter stuck_count reset to 0"
 PROMPT_BODY=$(awk '/^---$/{i++; next} i>=2' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md")
 assert_contains "$PROMPT_BODY" "stuck_count: should be zero" "prompt stuck_count: text preserved"
@@ -354,8 +354,7 @@ echo "Test 16: Hook exits 0 from subdirectory when no state file"
 TEST_DIR=$(setup_test)
 mkdir -p "$TEST_DIR/sub/deep"
 # No state file created -- hook should exit 0 cleanly
-HOOK_OUTPUT=$(cd "$TEST_DIR/sub/deep" && echo '{}' | bash "$HOOK" 2>&1) || true
-EXIT_CODE=$?
+if HOOK_OUTPUT=$(cd "$TEST_DIR/sub/deep" && echo '{}' | bash "$HOOK" 2>&1); then EXIT_CODE=0; else EXIT_CODE=$?; fi
 assert_eq "0" "$EXIT_CODE" "hook exits 0 when no state file from subdirectory"
 assert_eq "" "$HOOK_OUTPUT" "no output when no state file"
 cleanup_test "$TEST_DIR"
@@ -369,7 +368,7 @@ mkdir -p "$TEST_DIR/sub/deep"
 # run_hook uses a subshell, so CWD isolation is automatic
 run_hook "$TEST_DIR/sub/deep" "This is a substantive response with plenty of content to exceed the threshold."
 assert_file_exists "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" "state file found and updated from subdirectory"
-ITERATION=$(grep '^iteration:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | head -1 | sed 's/iteration: *//')
+ITERATION=$(grep '^iteration:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | head -1 | sed 's/iteration: *//') || true
 assert_eq "2" "$ITERATION" "iteration updated from subdirectory"
 cleanup_test "$TEST_DIR"
 echo ""
@@ -435,7 +434,7 @@ TEST_DIR=$(setup_test)
 create_state_file "$TEST_DIR" 1 0 "null" 0 3
 run_hook "$TEST_DIR" "All slash commands are finished"
 assert_file_exists "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" "state file still exists (only 1 idle, threshold 3)"
-STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//')
+STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//') || true
 assert_eq "1" "$STUCK_COUNT" "stuck_count incremented for idle pattern"
 cleanup_test "$TEST_DIR"
 echo ""
@@ -446,7 +445,7 @@ TEST_DIR=$(setup_test)
 create_state_file "$TEST_DIR" 1 0 "null" 0 3
 run_hook "$TEST_DIR" "Nothing left to do"
 assert_file_exists "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" "state file still exists"
-STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//')
+STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//') || true
 assert_eq "1" "$STUCK_COUNT" "stuck_count incremented for idle pattern"
 cleanup_test "$TEST_DIR"
 echo ""
@@ -457,7 +456,7 @@ TEST_DIR=$(setup_test)
 create_state_file "$TEST_DIR" 1 0 "null" 0 3
 run_hook "$TEST_DIR" "Session already complete"
 assert_file_exists "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" "state file still exists"
-STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//')
+STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//') || true
 assert_eq "1" "$STUCK_COUNT" "stuck_count incremented for idle pattern"
 cleanup_test "$TEST_DIR"
 echo ""
@@ -477,7 +476,7 @@ TEST_DIR=$(setup_test)
 create_state_file "$TEST_DIR" 2 0 "null" 2 3
 run_hook "$TEST_DIR" "$SUBSTANTIVE_RESPONSE"
 assert_file_exists "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" "state file still exists"
-STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//')
+STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//') || true
 assert_eq "0" "$STUCK_COUNT" "stuck_count reset to 0 for substantive response"
 cleanup_test "$TEST_DIR"
 echo ""
@@ -490,7 +489,7 @@ create_state_file "$TEST_DIR" 1 0 "null" 2 3
 LONG_RESPONSE="I've updated all 5 files. The module is all done and tested. Here is a detailed summary of the changes: refactored the authentication layer, added rate limiting, improved error handling, updated the documentation, and added comprehensive integration tests."
 run_hook "$TEST_DIR" "$LONG_RESPONSE"
 assert_file_exists "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" "state file still exists (long response = substantive)"
-STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//')
+STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//') || true
 assert_eq "0" "$STUCK_COUNT" "stuck_count reset (length gate prevents idle detection)"
 cleanup_test "$TEST_DIR"
 echo ""
@@ -501,7 +500,7 @@ TEST_DIR=$(setup_test)
 create_state_file "$TEST_DIR" 1 0 "null" 0 3
 run_hook "$TEST_DIR" "All done. No active commands to run."
 assert_file_exists "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" "state file still exists (only 1 idle)"
-STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//')
+STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//') || true
 assert_eq "1" "$STUCK_COUNT" "stuck_count incremented for short idle response"
 cleanup_test "$TEST_DIR"
 echo ""
@@ -533,7 +532,7 @@ REPEATED_HASH=$(echo "$REPEATED_STRIPPED" | tr '[:upper:]' '[:lower:]' | md5sum 
 create_state_file "$TEST_DIR" 5 0 "null" 0 3 "$REPEATED_HASH" 1
 run_hook "$TEST_DIR" "$SUBSTANTIVE_RESPONSE"
 assert_file_exists "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" "state file still exists"
-REPEAT_COUNT=$(grep '^repeat_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/repeat_count: *//')
+REPEAT_COUNT=$(grep '^repeat_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/repeat_count: *//') || true
 assert_eq "0" "$REPEAT_COUNT" "repeat_count reset to 0 after different response"
 cleanup_test "$TEST_DIR"
 echo ""
@@ -569,7 +568,7 @@ create_state_file "$TEST_DIR" 1 0 "null" 2 3
 BOUNDARY_RESPONSE="All done with the feature implementation. Here are the changes I made to the authentication system, the rate limiter, the error handlers, the logging framework, and the monitoring dashboards updated successfully with the new metrics.."
 run_hook "$TEST_DIR" "$BOUNDARY_RESPONSE"
 assert_file_exists "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" "state file still exists (200 chars = substantive)"
-STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//')
+STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//') || true
 assert_eq "0" "$STUCK_COUNT" "stuck_count reset (200 chars hits length gate)"
 cleanup_test "$TEST_DIR"
 echo ""
@@ -645,8 +644,7 @@ started_at: "$NOW_TS"
 
 Foreign session prompt
 EOF
-HOOK_OUTPUT=$(cd "$TEST_DIR" && echo '{}' | bash "$HOOK" 2>&1) || true
-EXIT_CODE=$?
+if HOOK_OUTPUT=$(cd "$TEST_DIR" && echo '{}' | bash "$HOOK" 2>&1); then EXIT_CODE=0; else EXIT_CODE=$?; fi
 assert_eq "0" "$EXIT_CODE" "hook exits 0 when only foreign PID state file exists"
 assert_eq "" "$HOOK_OUTPUT" "no output for live foreign PID"
 # Foreign file still exists (live process, fresh timestamp)
@@ -759,7 +757,7 @@ create_state_file "$TEST_DIR" 3 0 "null" 0 3 "" 0 2 "$PREV_WORDS"
 # Completely different response (< 80% overlap with NATO alphabet)
 run_hook "$TEST_DIR" "$SUBSTANTIVE_RESPONSE"
 assert_file_exists "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" "state file still exists (dissimilar response)"
-SIMILARITY_COUNT=$(grep '^similarity_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/similarity_count: *//')
+SIMILARITY_COUNT=$(grep '^similarity_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/similarity_count: *//') || true
 assert_eq "0" "$SIMILARITY_COUNT" "similarity_count reset to 0 after dissimilar response"
 cleanup_test "$TEST_DIR"
 echo ""
@@ -808,7 +806,7 @@ create_state_file "$TEST_DIR" 1 0 "null" 0 3
 IDLE_LONG="All the slash commands are already done and complete. I have verified every single one of them and confirmed that nothing is pending or remaining to be executed in this entire session right now today."
 run_hook "$TEST_DIR" "$IDLE_LONG"
 assert_file_exists "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" "state file still exists (only 1 idle)"
-STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//')
+STUCK_COUNT=$(grep '^stuck_count:' "$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md" | sed 's/stuck_count: *//') || true
 assert_eq "1" "$STUCK_COUNT" "stuck_count incremented for idle pattern in 150-199 char range"
 cleanup_test "$TEST_DIR"
 echo ""
@@ -1076,6 +1074,292 @@ assert_contains "$HOOK_OUT" '"decision": "block"' "block emitted with no ledger 
 cleanup_test "$TEST_DIR"
 echo ""
 
+# Insert one exact line before the closing --- of the first frontmatter block.
+insert_before_close() {
+  local file="$1" line="$2" tmp
+  assert_fixture_dir "$file"
+  tmp=$(mktemp)
+  awk -v line="$line" '/^---$/{ c++; if (c==2) print line } { print }' "$file" > "$tmp"
+  mv "$tmp" "$file"
+}
+
+front_has_exact() {
+  local file="$1" line="$2" front
+  front=$(awk '/^---$/{c++; next} c==1' "$file" 2>/dev/null || true)
+  grep -qx "$line" <<<"$front"
+}
+
+# Test 56: capped + exact grant 1 -> one block, grant consumed, latch unchanged.
+echo "Test 56: capped exact grant emits one block and consumes it"
+TEST_DIR=$(setup_test)
+create_state_file "$TEST_DIR" 1 0 "null" 0 3
+STATE="$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md"
+insert_before_close "$STATE" "retry_budget_grant: 1"
+CF=$(tally_counter_file "$TEST_DIR")
+write_ledger "$CF" "ci_cycles"
+HOOK_OUT=""
+HOOK_RC=0
+HOOK_OUT=$(cd "$TEST_DIR" && echo '{}' | bash "$HOOK" 2>"$TEST_DIR/hook-stderr") || HOOK_RC=$?
+HOOK_ERR=$(cat "$TEST_DIR/hook-stderr" 2>/dev/null || true)
+assert_eq "0" "$HOOK_RC" "grant path exits 0"
+assert_contains "$HOOK_OUT" '"decision": "block"' "one keep-alive block after the grant is consumed"
+assert_contains "$HOOK_ERR" "SOLEUR_TALLY_CAPPED" "grant path still prints the capped marker"
+if front_has_exact "$STATE" "retry_budget_grant: 0"; then
+  echo "  PASS: read-back line is retry_budget_grant: 0"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: read-back line is retry_budget_grant: 0"
+  FAIL=$((FAIL + 1))
+fi
+if front_has_exact "$STATE" "retry_budget_consumed: 1"; then
+  echo "  PASS: consumed latch is set"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: consumed latch is set"
+  FAIL=$((FAIL + 1))
+fi
+assert_contains "$(cat "$CF")" "capped=ci_cycles" "capped= latch is unchanged"
+HOOK_OUT2=$(cd "$TEST_DIR" && echo '{}' | bash "$HOOK" 2>/dev/null) || true
+assert_eq "" "$HOOK_OUT2" "second stop emits no further block"
+cleanup_test "$TEST_DIR"
+echo ""
+
+# Test 58: consumed already set, grant 1 again -> no block.
+echo "Test 58: consumed grant does not emit another block"
+TEST_DIR=$(setup_test)
+create_state_file "$TEST_DIR" 1 0 "null" 0 3
+STATE="$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md"
+insert_before_close "$STATE" "retry_budget_grant: 1"
+insert_before_close "$STATE" "retry_budget_consumed: 1"
+CF=$(tally_counter_file "$TEST_DIR")
+write_ledger "$CF" "ci_cycles"
+HOOK_OUT=""
+HOOK_RC=0
+HOOK_OUT=$(cd "$TEST_DIR" && echo '{}' | bash "$HOOK" 2>"$TEST_DIR/hook-stderr") || HOOK_RC=$?
+assert_eq "0" "$HOOK_RC" "consumed grant exits 0"
+assert_eq "" "$HOOK_OUT" "consumed grant emits no block"
+if front_has_exact "$STATE" 'retry_budget_grant: 1'; then
+  echo "  PASS: a later grant 1 is not rewritten"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: a later grant 1 is not rewritten"
+  FAIL=$((FAIL + 1))
+fi
+if front_has_exact "$STATE" "retry_budget_consumed: 1"; then
+  echo "  PASS: consumed latch stays set"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: consumed latch stays set"
+  FAIL=$((FAIL + 1))
+fi
+cleanup_test "$TEST_DIR"
+echo ""
+
+# Test 59: not capped, grant 1 -> today's block, grant unchanged.
+echo "Test 59: uncapped stop does not consume the grant"
+TEST_DIR=$(setup_test)
+create_state_file "$TEST_DIR" 1 0 "null" 0 3
+STATE="$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md"
+insert_before_close "$STATE" "retry_budget_grant: 1"
+HOOK_OUT=$(cd "$TEST_DIR" && echo '{}' | bash "$HOOK" 2>/dev/null) || true
+assert_contains "$HOOK_OUT" '"decision": "block"' "uncapped stop still blocks"
+if front_has_exact "$STATE" 'retry_budget_grant: 1'; then
+  echo "  PASS: uncapped stop leaves the grant at 1"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: uncapped stop leaves the grant at 1"
+  FAIL=$((FAIL + 1))
+fi
+if front_has_exact "$STATE" "retry_budget_consumed: 1"; then
+  echo "  FAIL: uncapped stop does not set consumed"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: uncapped stop does not set consumed"
+  PASS=$((PASS + 1))
+fi
+cleanup_test "$TEST_DIR"
+echo ""
+
+# Test 60: quoted 1 is not a grant.
+echo "Test 60: quoted grant does not arm the hook"
+TEST_DIR=$(setup_test)
+create_state_file "$TEST_DIR" 1 0 "null" 0 3
+STATE="$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md"
+insert_before_close "$STATE" 'retry_budget_grant: "1"'
+CF=$(tally_counter_file "$TEST_DIR")
+write_ledger "$CF" "ci_cycles"
+HOOK_OUT=""
+HOOK_RC=0
+HOOK_OUT=$(cd "$TEST_DIR" && echo '{}' | bash "$HOOK" 2>/dev/null) || HOOK_RC=$?
+assert_eq "0" "$HOOK_RC" "quoted grant exits 0"
+assert_eq "" "$HOOK_OUT" "quoted grant emits no block"
+if front_has_exact "$STATE" 'retry_budget_grant: "1"'; then
+  echo "  PASS: quoted grant line is unchanged"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: quoted grant line is unchanged"
+  FAIL=$((FAIL + 1))
+fi
+cleanup_test "$TEST_DIR"
+echo ""
+
+# Test 61: grant line only in the prompt body does not arm the hook.
+echo "Test 61: grant outside the first frontmatter does not arm the hook"
+TEST_DIR=$(setup_test)
+create_state_file "$TEST_DIR" 1 0 "null" 0 3
+STATE="$TEST_DIR/.claude/ralph-loop.${TEST_PID}.local.md"
+assert_fixture_dir "$STATE"
+printf '\nretry_budget_grant: 1\n' >> "$STATE"
+CF=$(tally_counter_file "$TEST_DIR")
+write_ledger "$CF" "ci_cycles"
+HOOK_OUT=""
+HOOK_RC=0
+HOOK_OUT=$(cd "$TEST_DIR" && echo '{}' | bash "$HOOK" 2>/dev/null) || HOOK_RC=$?
+assert_eq "0" "$HOOK_RC" "body grant exits 0"
+assert_eq "" "$HOOK_OUT" "body grant emits no block"
+if front_has_exact "$STATE" "retry_budget_grant: 1"; then
+  echo "  FAIL: body grant is not in the first frontmatter"
+  FAIL=$((FAIL + 1))
+else
+  echo "  PASS: body grant is not in the first frontmatter"
+  PASS=$((PASS + 1))
+fi
+cleanup_test "$TEST_DIR"
+echo ""
+
+# Test 62: the sweep keeps the current session file even when its pid looks dead.
+echo "Test 62: sweep keeps the current session file and removes another dead owner"
+TEST_DIR=$(setup_test)
+SAVED_PID="$TEST_PID"
+TEST_PID="2999998"
+export RALPH_LOOP_PID="$TEST_PID"
+create_state_file "$TEST_DIR" 1 0 "null" 0 3
+SIBLING="$TEST_DIR/.claude/ralph-loop.2999999.local.md"
+assert_fixture_dir "$SIBLING"
+NOW_TS=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+cat > "$SIBLING" <<EOF
+---
+active: true
+iteration: 3
+max_iterations: 0
+completion_promise: null
+stuck_count: 0
+stuck_threshold: 3
+started_at: "$NOW_TS"
+---
+
+Dead sibling prompt
+EOF
+(cd "$TEST_DIR" && echo '{}' | bash "$HOOK" 2>/dev/null) || true
+assert_file_exists "$TEST_DIR/.claude/ralph-loop.2999998.local.md" "current dead-pid session file is kept"
+assert_file_not_exists "$SIBLING" "a different dead-pid sibling is removed"
+TEST_PID="$SAVED_PID"
+export RALPH_LOOP_PID="$TEST_PID"
+cleanup_test "$TEST_DIR"
+echo ""
+
+# --- RL-B3: the constant reminder in the model-visible `reason` (ADR-084 addendum, 2026-10-26; CTO ruling B3c) ---
+# Inside this loop every Stop after the first is unjudged by the closing gate, so the ralph block carries a constant reminder to route a
+# technical decision to the CTO before a turn ends with Blocked: or Paused:. The oracle is THIS literal, not the hook's own extraction;
+# the reminder goes in `reason` (the model reads it) after the unchanged stored prompt and never in `systemMessage` (user-visible only).
+RB3_PROMPT=$'Line one\n\nLine two ends here'
+RB3_REMINDER='Before ending a turn with Blocked: or Paused:, class every decision the reason leaves to the operator. Send the technical ones to soleur:engineering:cto first (legal ones to soleur:legal:clo) and name only the operator-only remainder. See section 8.1b of skills/brainstorm-techniques/references/technical-ruling-delegation.md in the Soleur plugin.'
+RB3_PROMPT_AWK='/^---$/{i++; next} i>=2'
+
+rb3_state() { # <dir> <iteration> <promise>: a state file whose stored prompt is RB3_PROMPT (no --- line inside it, no leading blank line)
+  local f="$1/.claude/ralph-loop.${TEST_PID}.local.md"
+  create_state_file "$1" "$2" 0 "$3" 0 3
+  assert_fixture_dir "$f"
+  awk '{ print } /^---$/ { c++ } c == 2 { exit }' "$f" > "$f.new" && printf '%s\n' "$RB3_PROMPT" >> "$f.new" && mv "$f.new" "$f"
+}
+rb3_banner() { # <next iteration> <promise literal as written to the state file>
+  if [[ "$2" == null ]]; then printf 'Ralph iteration %s | No completion promise set - loop runs infinitely' "$1"
+  else printf 'Ralph iteration %s | To stop: output <promise>%s</promise> (ONLY when statement is TRUE - do not lie to exit!)' "$1" "${2//\"/}"; fi
+}
+RB3_ERR=""; RB3_STORED_BEFORE=""; RB3_STORED_AFTER=""; RB3_STUCK=""
+rb3_check() { # <hook path> <iteration> <promise>: sets RB3_V = ok | nonblock | bad-reason | bad-banner, plus RB3_OUT/RB3_ERR and the stored-prompt/stuck observables (current shell, never a substitution)
+  local hook="$1" it="$2" pr="$3" d out dec reason sys state
+  d=$(setup_test); rb3_state "$d" "$it" "$pr"
+  state="$d/.claude/ralph-loop.${TEST_PID}.local.md"
+  RB3_STORED_BEFORE=$(awk "$RB3_PROMPT_AWK" "$state")
+  out=$( (cd "$d" && jq -n --arg msg "$SUBSTANTIVE_RESPONSE" '{"last_assistant_message": $msg}' | bash "$hook" 2>"$d/rb3.stderr") || true )
+  RB3_ERR=$(cat "$d/rb3.stderr" 2>/dev/null || true)
+  RB3_STORED_AFTER=$(awk "$RB3_PROMPT_AWK" "$state" 2>/dev/null || true)
+  RB3_STUCK=$(grep '^stuck_count:' "$state" 2>/dev/null | sed 's/stuck_count: *//' || true)
+  cleanup_test "$d"
+  dec=$(jq -r '.decision // "none"' <<<"${out:-{\}}" 2>/dev/null || echo none)
+  RB3_OUT="$out"
+  [[ "$dec" == "block" ]] || { RB3_V=nonblock; return 0; }
+  reason=$(jq -r '.reason' <<<"$out" 2>/dev/null || true); sys=$(jq -r '.systemMessage' <<<"$out" 2>/dev/null || true)
+  [[ "$reason" == "${RB3_PROMPT}"$'\n\n'"${RB3_REMINDER}" ]] || { RB3_V=bad-reason; return 0; }
+  [[ "$sys" == "$(rb3_banner $((it + 1)) "$pr")" ]] || { RB3_V=bad-banner; return 0; }
+  RB3_V=ok
+}
+RB3_OUT=""; RB3_V=""
+
+echo "Test RL-B3: the ralph block carries the constant reminder in the model-visible reason, after the unchanged prompt"
+for rb3_it in 1 7 40; do
+  for rb3_pr in null "\"DONE\""; do
+    rb3_check "$HOOK" "$rb3_it" "$rb3_pr"; rb3_v="$RB3_V"
+    # RL-B3a: the decision is asserted FIRST, so a hook that emits no block cannot pass by having nothing to compare.
+    assert_eq "block" "$(jq -r '.decision // "none"' <<<"${RB3_OUT:-{\}}" 2>/dev/null || echo none)" "RL-B3a iteration $rb3_it promise $rb3_pr: a block is emitted"
+    assert_eq "${RB3_PROMPT}"$'\n\n'"${RB3_REMINDER}" "$(jq -r '.reason' <<<"${RB3_OUT:-{\}}" 2>/dev/null || true)" "RL-B3a iteration $rb3_it promise $rb3_pr: reason is the stored prompt, two newlines, the literal reminder"
+    for rb3_n in 'soleur:engineering:cto' 'soleur:legal:clo' 'section 8.1b' 'Blocked:' 'Paused:' 'technical-ruling-delegation.md'; do
+      assert_contains "$(jq -r '.reason' <<<"${RB3_OUT:-{\}}" 2>/dev/null || true)" "$rb3_n" "RL-B3a iteration $rb3_it promise $rb3_pr: reason names $rb3_n"
+    done
+    # RL-B3b: systemMessage is the user-visible banner byte-for-byte and does not carry the reminder; the stored prompt and the counters are untouched.
+    assert_eq "$(rb3_banner $((rb3_it + 1)) "$rb3_pr")" "$(jq -r '.systemMessage' <<<"${RB3_OUT:-{\}}" 2>/dev/null || true)" "RL-B3b iteration $rb3_it promise $rb3_pr: systemMessage is the banner, no reminder"
+    assert_eq "$RB3_PROMPT" "$RB3_STORED_BEFORE" "RL-B3b iteration $rb3_it promise $rb3_pr: the fixture stores the literal prompt (precondition)"
+    assert_eq "$RB3_STORED_BEFORE" "$RB3_STORED_AFTER" "RL-B3b iteration $rb3_it promise $rb3_pr: the stored prompt block is unchanged by the run"
+    assert_eq "0" "$RB3_STUCK" "RL-B3b iteration $rb3_it promise $rb3_pr: stuck_count is unchanged (loop control untouched)"
+    assert_eq "ok" "$rb3_v" "RL-B3 iteration $rb3_it promise $rb3_pr: combined verdict"
+  done
+done
+echo ""
+
+# Mutation rows. Each builds a mutant tree that mirrors hooks/ and scripts/ (the hook sources ../scripts/resolve-git-root.sh, so a tree
+# without it exits at "not in a git repo" and every row would redden vacuously), requires the UNMUTATED control to block with the reminder
+# on both iterations, applies ONE first-occurrence mutation that must land and parse, and requires the mutant to differ.
+rb3_apply() { # <file> <old> <new>: 0 only if the anchor was present and the mutant still parses
+  local f="$1" old="$2" new="$3" c
+  c="$(cat "$f"; printf x)"; c="${c%x}"
+  [[ "$c" == *"$old"* ]] || return 1
+  assert_fixture_dir "$f"
+  printf '%s' "${c/"$old"/"$new"}" > "$f" || return 1
+  bash -n "$f" 2>/dev/null
+}
+rb3_tree() { # <id> -> RB3_MT, a mutant tree holding a copy of the hook and the real scripts directory
+  RB3_MT="$SUITE_TMP/rb3mut-$1"
+  assert_fixture_dir "$RB3_MT"
+  mkdir -p "$RB3_MT/hooks" && cp "$HOOK" "$RB3_MT/hooks/stop-hook.sh" && ln -s "$SCRIPT_DIR/../scripts" "$RB3_MT/scripts"
+}
+rb3_mut() { # <id> <expect: bad|second-member|nonblock> <old> <new> [<old2> <new2>]
+  local id="$1" expect="$2" old="$3" new="$4" old2="${5:-}" new2="${6:-}" ctl1 ctl7 m1 m7 landed=yes parsed=yes
+  rb3_tree "$id" || { echo "  FAIL: RL-B3 $id could not build the mutant tree"; FAIL=$((FAIL + 1)); return 0; }
+  rb3_check "$RB3_MT/hooks/stop-hook.sh" 1 null; ctl1="$RB3_V"; rb3_check "$RB3_MT/hooks/stop-hook.sh" 7 "\"DONE\""; ctl7="$RB3_V"
+  assert_eq "ok/ok" "$ctl1/$ctl7" "RL-B3 $id: the unmutated control blocks with the reminder on iteration 1 and 7"
+  rb3_apply "$RB3_MT/hooks/stop-hook.sh" "$old" "$new" || landed=no
+  if [[ -n "$old2" ]]; then rb3_apply "$RB3_MT/hooks/stop-hook.sh" "$old2" "$new2" || landed=no; fi
+  assert_eq "yes" "$landed" "RL-B3 $id: the mutation landed and the mutant parses"
+  cmp -s "$HOOK" "$RB3_MT/hooks/stop-hook.sh" && parsed=identical
+  assert_eq "yes" "$parsed" "RL-B3 $id: the mutant differs from the pristine hook"
+  rb3_check "$RB3_MT/hooks/stop-hook.sh" 1 null; m1="$RB3_V"; rb3_check "$RB3_MT/hooks/stop-hook.sh" 7 "\"DONE\""; m7="$RB3_V"
+  case "$expect" in
+    nonblock) assert_eq "nonblock/nonblock" "$m1/$m7" "RL-B3 $id: killed (no block is emitted at all)"
+              if grep -qE '(^|: )line [0-9]+: ' <<<"$RB3_ERR"; then echo "  FAIL: RL-B3 $id: the mutant crashed with a bash diagnostic, not a behavioural kill"; FAIL=$((FAIL + 1)); fi ;;
+    second-member) assert_eq "ok/bad-reason" "$m1/$m7" "RL-B3 $id: killed on iteration 7 only (iteration 1 alone would pass)" ;;
+    *) [[ "$m1" != "ok" && "$m7" != "ok" ]] && { echo "  PASS: RL-B3 $id: killed ($m1/$m7)"; PASS=$((PASS + 1)); } \
+         || { echo "  FAIL: RL-B3 $id: survived ($m1/$m7)"; FAIL=$((FAIL + 1)); } ;;
+  esac
+}
+rb3_mut delete-reminder bad '"reason": ($prompt + "\n\n" + $rem),' '"reason": $prompt,'
+rb3_mut exit-before-block nonblock '# Output JSON to block the stop and feed prompt back' 'exit 0'
+rb3_mut second-iteration-only second-member '--arg rem "$REMINDER" \' '--arg rem "$([[ "$NEXT_ITERATION" == 2 ]] && printf "%s" "$REMINDER")" \'
+rb3_mut system-message-only bad '"reason": ($prompt + "\n\n" + $rem),' '"reason": $prompt,' '"systemMessage": $msg' '"systemMessage": ($msg + "\n\n" + $rem)'
+rb3_mut prepend-not-append bad '"reason": ($prompt + "\n\n" + $rem),' '"reason": ($rem + "\n\n" + $prompt),'
+echo ""
+
 # --- Summary ---
 
-print_results
+# 210 = the green run after RL-B3 landed (PASS + FAIL + SKIPPED); deleting the RL-B3 block drops the count below it and trips the floor.
+print_results 210

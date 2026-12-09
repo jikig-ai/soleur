@@ -2,8 +2,8 @@
 
 Manages Sentry-hosted infrastructure for `app.soleur.ai`:
 
-- **48 `sentry_alert` rules** (48 alert rules total) — #7650 Phase 2, #7985 Phase 3.4, #8451, #8505, #8630, #8719, #8572, #6428, #9176, #8609, #6129, #9299, #6931, #9823, #8211, #10455, #10548. 46 are
-  fully Terraform-owned (45 in `issue-alerts.tf`, plus `cron-monitor-failure` in
+- **60 `sentry_alert` rules** (60 alert rules total) — #7650 Phase 2, #7985 Phase 3.4, #8451, #8505, #8630, #8719, #8572, #6428, #9176, #8609, #6129, #9299, #6931, #9823, #8211, #10455, #10548, #9545, #4672, #10914, #12011, #10479, #13366, #13620. 58 are
+  fully Terraform-owned (57 of the 59 `sentry_alert` blocks in `issue-alerts.tf`, the other two being the frozen pair below, plus `cron-monitor-failure` in
   `cron-monitor-alerts.tf`): `ignore_changes = [environment]` only, real
   `trigger_conditions` and `action_filters`, read through the non-deprecated
   `organizations/{org}/workflows/` endpoint. A new rule takes an UNUSED `frequency_minutes`
@@ -22,7 +22,7 @@ Manages Sentry-hosted infrastructure for `app.soleur.ai`:
   `scripts/sentry-issue-alert-create-tripwire.sh` refuses create/update/replace and
   `scripts/sentry-alert-live-fidelity.sh` pins their live content against the
   committed capture. **Editing these two blocks is inert** — Terraform owns their
-  existence only, until #7985's native conversion. No resource reads the legacy
+  existence only, until #7985's native conversion (2026-12-05, #13559: Sentry now refuses that native trigger on any write, so the pair's exit is the action-filter shape (#13563)). No resource reads the legacy
   endpoint, and `apply-sentry-infra.yml`'s brownout retry was deleted in #8451.
 
   `configure-sentry-alerts.sh` is NOT deleted, but it is not a repair path: its `rules/`
@@ -36,7 +36,7 @@ Manages Sentry-hosted infrastructure for `app.soleur.ai`:
   (#4656 item 1 — the only rule here using `"any"`). After every apply,
   `apply-sentry-infra.yml` runs a read-only `assert-byok-rules-exist.sh` liveness
   check asserting both BYOK rules still exist by name (#4656 item 5).
-- **67 cron monitors** — vendor-hosted heartbeat for the scheduled GitHub
+- **29 cron monitors** — vendor-hosted heartbeat for the scheduled GitHub
   Actions workflows that touch secrets (closes #3236). Auto-applied on
   push-to-main via `.github/workflows/apply-sentry-infra.yml`. A monitor for
   `scheduled-cf-token-expiry-check` is deferred until that workflow's
@@ -46,17 +46,89 @@ Manages Sentry-hosted infrastructure for `app.soleur.ai`:
   emails `issue_owners` → `ActiveMembers` at most once a day per monitor. A
   **muted** monitor environment creates no issue, so it sends nothing even though
   it is routed; mute cannot be set through the provider.
-- **4 uptime monitors** — vendor-hosted HTTP checks, auto-applied on the same
-  push-to-main path.
+- **1 uptime monitor** (the production app, declared new; the auto-detected 1422253 is deleted through the API; ADR-328) —
+  `sentry_uptime_monitor.app` in `uptime-monitors.tf` watches
+  `https://app.soleur.ai`, auto-applied on the same push-to-main path. Sentry
+  includes one uptime slot and bills each further monitor; marketing-site uptime
+  (soleur.ai) is Better Stack's (`../uptime-alerts.tf`).
+
+## Trigger conditions Sentry accepts (#13559)
+
+Since getsentry/sentry PR #129225 (2026-11-19), every workflow create and update rejects a trigger outside Sentry's
+WORKFLOW_TRIGGER group with HTTP 400. `event_frequency_count` is an action-filter condition, not a trigger: the
+`dsar-workspace-source-unavailable` create failed on `main` with exactly that 400.
+
+- **The rule.** Each element of `trigger_conditions` carries exactly one of `first_seen_event`, `reappeared_event`,
+  `regression_event` and `issue_resolved_trigger` (the WORKFLOW_TRIGGER group as provider 0.15.7 models it). Guard 5
+  in `scripts/sentry-issue-alert-create-tripwire.sh` refuses any other key, a typeless element, and a value unknown at
+  plan time, on every create, update and replace in both `plan_pr` and `apply`.
+- **Page on every event:** `trigger_conditions = []`. An empty trigger group always fires, so every event the action
+  filters match pages, throttled by `frequency_minutes` per issue. This is Sentry engine behaviour, not public docs:
+  `Workflow.evaluate_trigger_conditions` returns triggered for a group with no conditions, and Sentry's own
+  `test_create__validate_triggers_empty` accepts the empty group. It meets the first-event property in
+  `knowledge-base/project/learnings/2026-09-24-the-alarm-my-plan-relied-on-could-not-page-and-my-census-read-one-spelling.md`.
+  With no trigger narrowing it, the action filters are the rule's only scope, so a rule with empty filters pages on
+  everything (`knowledge-base/project/learnings/bug-fixes/2026-06-02-sentry-auth-alert-rules-drifted-to-empty-filters-not-a-red-herring.md`):
+  pin the filter in an op-contract test. Example: `dsar_workspace_source_unavailable` (declared in #13561; live once
+  `apply-sentry-infra.yml` has applied it on merge).
+- **Page past a threshold:** `trigger_conditions = []` plus `event_frequency_count { interval, value }` in
+  `action_filters[].conditions`. **Not usable yet:** the projection maps only `tagged_event` in `condition_kinds`
+  (`tests/scripts/lib/sentry-alert-projection.jq`), so this shape reds the reference gate until both projection sides
+  and a shape-parity row map it (#13563).
+- **Lifecycle triggers plus an action-filter frequency does NOT re-page.** Action filters run only after a trigger
+  fires, so an open issue swallows every later event.
+- **The 37 legacy rules (as of 2026-12-04).** They still carry `event_frequency_count` in `trigger_conditions` and still
+  fire: Sentry validates on write, not on evaluation. Read back 2026-12-05 (read-only GET of `/workflows/`):
+  `git-data-boot-warning` and `web-host-github-app-key-boot`, both frequency-only, last fired 2026-11-29, after #129225.
+  The 13 art17-shape rules also carry the three lifecycle triggers under `any-short`, so they page on those regardless.
+- **Guard 5 refused your edit to a legacy rule.** Any write re-sends the stored triggers and would be a 400.
+  - **You edited the block, or something shared with it:** revert the change to that rule's block, or migrate it in the
+    same PR (below).
+  - **Its block is untouched (the plan update comes from Sentry, or the rule was deleted there):** do not re-send the old
+    shape; Sentry's editor passes the same validator, so a live save already dropped the frequency trigger. Migrate the
+    block (below).
+
+  Migration, by shape:
+  1. art17 (three lifecycle triggers + `event_frequency_count {1h, 0}`, 13 rules) and frequency-only `{i, 0}` (18 rules) ->
+     `trigger_conditions = []`: same paging.
+     Frequency-only `{i, v>0}` (6 rules: the `auth_*_burst` trio, `haiku_no_text_block_rate`,
+     `legal_acceptance_failure_burst`, `web_private_nic_boot_gate`) -> the native threshold shape is blocked on the
+     projection (#13563). If one must be written before then, use `[]` and accept that it pages from the first event
+     (throttled by `frequency_minutes`) instead of past its threshold: over-paging is recoverable, a rule Guard 5 keeps
+     unwritable is not. Note the trade-off on #13563, and put a comment on the block that points to #13563 so its
+     threshold is restored there. The frozen pair -> the action-filter shape (#13563): the #7985 native trigger is refused too.
+  2. Regenerate that rule's `alert-reference.json` entry (`REGEN_CMD` in `scripts/sentry-alert-reference-gate.sh`, or
+     edit `triggerConditions`/`triggerLogicType` and let the PR-time gate prove them).
+  3. Update any op-contract test pinning the shape
+     (`grep -l event_frequency_count apps/web-platform/test/sentry-*op-contract*.test.ts`).
+
+  Guard 5 is never bypassed.
+- **Manual workflow writes.** The drift issue's PUT/POST remedies (`scheduled-sentry-alert-drift.yml`) and the
+  live-fidelity script's re-create recipes are not guarded. For a legacy rule, a PUT or POST that re-sends
+  `event_frequency_count` as a trigger now gets the same 400: send the migrated shape.
+- **The check loop.** Guard 5 needs a full-root plan, so the `plan_pr` job is the loop; it does not upload the plan
+  JSON. To check locally, build one per "Drift detection" below (`terraform show -json`, Doppler `prd_terraform`) and
+  run `bash scripts/sentry-issue-alert-create-tripwire.sh <plan.json>`.
+- **Provider bump.** Re-derive the provider's native trigger keys, then move `GUARD5_ALLOW` in the tripwire, the
+  suite's set-identity and provider-version pin (G5-11 in `tests/scripts/test-sentry-alert-adoption-guards.sh`), the
+  `every_event` RED row (G5-6) and `def lifecycle` in the projection together. Once a release models `every_event`,
+  switch `dsar_workspace_source_unavailable` to it (#13563 records both switch conditions).
 
 ## Diagnostic rule: `agent-auth-failure` (temporary, #10455 / #10548)
 
-`sentry_alert.agent_auth_failure` (`issue-alerts.tf`, `frequency_minutes = 40`) emails `issue_owners` →
-`ActiveMembers` when the server observes the Claude CLI's auth-failure reply (`Not logged in · Please run /login`)
-on either runner. The emit is `reportSilentFallback(null, { feature: "agent-auth", op: "cli-auth-failure", ... })`
-in `server/agent-auth-failure.ts`; the literal `null` first argument keeps it off the pino-mirror path (#8629).
-It carries ten closed-enum tags and nothing else (no key material, env value, message body, user or workspace id, path).
-Email only: nobody is paged until the ADR-260 Slack path is verified.
+`sentry_alert.agent_auth_failure` (`issue-alerts.tf`, `frequency_minutes = 40`) routes the event that
+`server/agent-auth-failure.ts` records when the Claude CLI's auth-failure reply (`Not logged in · Please run /login`) is seen
+on either runner; the Sentry issue and the pino line come from that emit, not from this rule. Once this change is applied
+(merge, then `apply-sentry-infra.yml`) the rule's one action is an `issue_owners` email with the `NoOne` fallthrough (the
+provider rejects a rule with no action), which resolves to no recipient while the project has no Sentry ownership rule
+(last measured 2026-09-06; a retry with the read-only token on 2026-10-29 got 403, so it has not been re-measured).
+That covers this rule only. Sentry's vendor-default workflow "Send a notification for high priority issues" (id 566201, not
+managed by Terraform; captured 2026-09-09 as an `issue_owners` email with the `ActiveMembers` fallthrough, triggered by a new
+high-priority issue or by an existing one that Sentry re-marks as high priority) can still email active members, and the
+agent-auth issue (WEB-PLATFORM-C8) was `level=error`, priority `high` when read on 2026-10-29. The emit is
+`reportSilentFallback(null, { feature: "agent-auth", op: "cli-auth-failure", ... })`; the literal `null` first argument keeps
+it off the pino-mirror path (#8629). It carries ten closed-enum tags and nothing else (no key material, env value, message
+body, user or workspace id, path). Read the events with the commands below; no scheduled check reads them.
 
 **Decode the event.** This README is the one copy of the decode table; `issue-alerts.tf` points here. Terms first:
 
@@ -87,13 +159,13 @@ Email only: nobody is paged until the ADR-260 Slack path is verified.
 | `seccomp_artifact`, `sandbox`, `has_egress` | Posture dimensions for comparing runs where the failure appears and where it does not (for example the `agent-sandbox-unix-deny` flag OFF vs ON). |
 | `match_kind` | `not_logged_in` (the CLI saw no credential); `invalid_api_key`, `oauth_token_revoked`, `session_expired` (a credential was presented and refused or lapsed); `structured` (the SDK's own `authentication_failed` code with no recognised text). |
 
-**When the email arrives (responder steps).**
+**When you read an event (responder steps).**
 
-1. Open the event in Sentry and read the ten tags with the table above. Do not look for a message body, user or path: none is sent.
-2. Record the tag tuple as a comment on #10455 (the first real tuple starts the lifecycle clock below).
+1. Open the event in Sentry (or run the read command below) and read the ten tags with the table above. Do not look for a message body, user or path: none is sent.
+2. Record a new tag tuple as a comment on #10455 (the lifecycle clock below runs from the first event, 2026-10-27T09:01Z).
 3. **Resolve the issue after recording the tuple; never archive or ignore it.** Every event shares one Sentry issue, and a
    benign one (a single tenant's own revoked key: `invalid_api_key` or `oauth_token_revoked`) groups with the real outage
-   signal, so an archived issue would also swallow the next real email.
+   signal, so an archived issue would also hide the next real event.
 4. The event is deduplicated, so its absence is not proof of health: at most one event per user and tuple per 5 minutes, at most
    10 per 5 minutes process-wide (a handful of accounts with a revoked key can fill that cap, because one account can hold
    several tuples), and the pdf chapter router and the scheduled Inngest agents are not observed. A cap-suppressed event
@@ -124,15 +196,26 @@ doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 1
 A fault inside the diagnostic itself is visible as one constant `logger.warn` line per probe, per tap or per process
 (`auth-failure probe:` observer error or construction failure, `auth-failure tap:` observer error or "not installed" (the
 diagnostic is blind for that Query, for example after an SDK change), `auth-failure matcher:` unreadable message); these are
-breadcrumbs and never Sentry events, so search Better Stack for them by text. A silent rule is therefore not proof of health
+breadcrumbs and never Sentry events, so search Better Stack for them by text. An empty read is therefore not proof of health
 until none of these lines is present.
 
-**Lifecycle.** This is a temporary diagnostic. Within 48 hours of the first recorded real event (its tag tuple is recorded on
-#10455) a PR drops the rule's email action and keeps the Sentry issue and the pino line. The rule, its
-`alert-reference.json` entry, these README lines, both guard tests, the wiring pins, the widened source-pin regex and the
-other items of the removal checklist in the header of `server/agent-auth-mode.ts` are removed when the root-cause fix merges
-or 30 days after the first event, whichever comes first (#11085 tracks both steps). If no real event has been recorded by
-2026-11-30, #11085 is reviewed on that date rather than waiting on the event-driven clock.
+**Lifecycle.** This is a temporary diagnostic, and its clock runs from the first real event, 2026-10-27T09:01Z (its tag tuple
+was recorded on #10455 on 2026-10-29). Step 1 (#11085) takes effect when this change is applied on merge: the rule's push is
+dropped by changing its single action's fallthrough to `NoOne`, and the Sentry issue and the pino line are kept. Step 2 removes
+the rule, its `alert-reference.json` entry, these README lines, both guard tests, the wiring pins, the widened source-pin regex
+and the other items of the removal checklist in the header of `server/agent-auth-mode.ts`, when the root-cause fix merges or on
+2026-11-26 (30 days after the first event), whichever comes first. #11085 is reviewed on 2026-11-30 at the latest, whether or
+not step 2 has happened.
+
+## Origin TLS paging: `origin-tls-event` (#10479, ADR-321)
+
+`sentry_alert.origin_tls_event` (`issue-alerts.tf`, `frequency_minutes = 47`) emails the issue owners (`ActiveMembers` fallthrough) on
+ANY event tagged `feature=origin_tls`, which `server/origin-tls.ts` is the only emitter of (`op=listen` incl. `phase=runtime` /
+`reason=unexpected-close`, `op=load`, `op=create`, `op=cert_expiry`, which fires only at a container start within 90 days of expiry). Its only filter is the feature tag, so a future op is paged by
+default; `test/sentry-origin-tls-alert-op-contract.test.ts` derives the literal from the emitter. The rule is DECLARED in the change
+that added it and takes effect only once `apply-sentry-infra.yml` has applied it on merge. A dead `:443` that raises no event (docker-proxy
+or iptables failure) is not covered: the Better Stack monitors remain the detectors for that. Resolve the Sentry issue after the cause is fixed,
+never archive it (an archived issue fires no trigger).
 
 ADR: [ADR-031 — Sentry alert and cron monitor configuration as IaC](../../../../knowledge-base/engineering/architecture/decisions/ADR-031-sentry-as-iac.md)
 
@@ -247,8 +330,8 @@ named after the latter.
 
 This section previously read "the 8 `sentry_cron_monitor` resources do not
 exist in Sentry yet" and described the first apply creating them. True at
-authoring, actively misleading now: the root declares **60** of them, all live
-once `apply-sentry-infra.yml` runs for the latest additions,
+authoring, actively misleading now: the root declares **29** of them (67 → 24 after the #6590 silence-doctrine prune — feat-observability-vendor-eval PR-B destroyed the 43 low-catch-value monitors; their emitters still void-post by design, registered in `apps/web-platform/test/server/inngest/pruned-monitor-slugs.ts`), all live
+once `apply-sentry-infra.yml` runs,
 and the audit's Class D machinery exists precisely *because* live monitors can
 outrun the `.tf` that declares them — a monitor Terraform never declared is
 spend no apply can reclaim.
@@ -308,8 +391,9 @@ red after a complete apply). So routing a new monitor takes two PRs:
 The routing-parity guard
 (`apps/web-platform/test/server/inngest/sentry-cron-monitor-routing-parity.test.ts`)
 fails any PR that leaves a declared monitor in neither list. Until PR 2 lands,
-the audit's Class A lists the pending monitor with a `::warning::` on each
-`apply-sentry-infra.yml` run (and each release's audit). That audit runs BEFORE
+the audit's Class A lists the pending monitor in its dated report (the
+`class_a_pending_labels` partition — report-visible but `::warning::`-silent)
+on each `apply-sentry-infra.yml` run. That audit runs BEFORE
 the apply, so on the run that merges a routing change it still reports the
 pre-apply state.
 
@@ -324,6 +408,34 @@ doppler run --project soleur --config prd --command '
 
 `lastTriggered` is the only evidence the route fires; nothing reads it on a
 schedule (decision DC-5 in the #8630 spec).
+
+### Founder legal-acceptance paging (#12011)
+
+Two rules in `issue-alerts.tf` email the web card's failure signals (`feature=legal-acceptance`):
+`legal-acceptance-failure-burst` (matches `decide_rejected` and `reauth_failed`, 3 events in one hour, `frequency_minutes = 45`,
+PROVISIONAL until the flag has run for 14 days) and `legal-acceptance-row-without-event` (`op=row_without_event`, re-pages on
+every event, `frequency_minutes = 46`). Neither matches the feature alone, so the per-row `op=accepted` liveness event never
+emails, and the `page_read_failed` op (a founder page could not read its rows) is a non-paged op that neither rule matches.
+The `row_without_event` rule is inert until the PR-D verify endpoint emits `row_without_event`: nothing emits it today. Both bind the project issue stream (detector already exists), so the rules and their `alert-reference.json` entries land
+in one PR; they are not live until `apply-sentry-infra.yml` has applied them. The op set is held equal to the server source by
+`test/sentry-legal-acceptance-alert-op-contract.test.ts`.
+
+### Git-data erasure re-drive paging (#10914)
+
+Two rules in `issue-alerts.tf` email the cron's Art. 17 signals: `git-data-erasure-redrive-escalation`
+(`feature=cron-git-data-erasure-redrive` AND `escalation` in `20d,28d`, `frequency_minutes = 360`) and
+`git-data-erasure-redrive-no-progress` (`reason=no_erasure_progress`, `frequency_minutes = 720`). Both bind the project
+issue stream, whose detector already exists, so the rules and their `alert-reference.json` entries land in ONE PR. What
+they cannot cover is a dead OR FAILING cron (a dead cron emits no event; a heartbeat `?status=error` and the stage-failure ERROR
+events match neither rule): that is the cron monitor's job, and its detector id does not exist
+until `sentry_cron_monitor.scheduled_git_data_erasure_redrive` has been applied, so routing it is the second PR of the rule
+above; that second PR (#10914) has moved `scheduled_git_data_erasure_redrive` from `cron_monitor_alert_unrouted` into
+`sentry_alert.cron_monitor_failure.monitor_ids` and regenerated `alert-reference.json` from the `plan_pr` artifact, after
+30 consecutive `ok` check-ins. The rules are not live until `apply-sentry-infra.yml` has applied them;
+the issue closes on `scripts/sentry-alert-live-fidelity.sh` PASS against the live org plus a forced test event.
+`sentry-alert-live-fidelity.sh` compares rule config only and fires nothing; the owner-gated no-SSH procedure that proves
+delivery (one synthetic event, the rule's `lastTriggered`, a named human confirming the email) is in the git-data runbook
+(`knowledge-base/engineering/operations/runbooks/git-data-luks-cutover-5274.md`, "Proving delivery with a forced event").
 
 ## Audit
 

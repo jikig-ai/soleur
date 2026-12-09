@@ -242,6 +242,15 @@ run_case "tagged sshd PRIORITY 4 (Failed publickey — was S1+S4 before)" \
 run_case "tagged webhook PRIORITY 6" \
   '{"_SYSTEMD_UNIT":"webhook.service","SYSLOG_IDENTIFIER":"webhook","PRIORITY":"6"}' \
   "host_scripts_journald"
+# #12007: the periodic SOLEUR_HOST_KERNEL marker (a plain 6-hourly oneshot's stdout, PRIORITY 6) ships through
+# Source 4 and nowhere else; both exclude mirrors keep Source 1's {3,4} arm and Source 2's {0,1,2} arm from also
+# admitting it, at any priority.
+run_case "tagged host-kernel-marker PRIORITY 6 (the periodic marker line)" \
+  '{"_SYSTEMD_UNIT":"host-kernel-marker.service","SYSLOG_IDENTIFIER":"host-kernel-marker","PRIORITY":"6"}' \
+  "host_scripts_journald"
+run_case "tagged host-kernel-marker PRIORITY 3 (a stderr fault line single-ships via Source 4, not the {3,4} arm)" \
+  '{"_SYSTEMD_UNIT":"host-kernel-marker.service","SYSLOG_IDENTIFIER":"host-kernel-marker","PRIORITY":"3"}' \
+  "host_scripts_journald"
 
 # Container rows: Docker's journald driver maps fd1 -> PRIORITY 6, fd2 -> 3.
 # Stderr used to double-ship via Source 1's {0..4} arm AND its container source.
@@ -335,11 +344,11 @@ emit("S1 include_matches.PRIORITY is exactly {3,4}",
 emit("S2 include_matches.PRIORITY is exactly {0,1,2}",
      s2.get("include", {}).get("PRIORITY") == ["0", "1", "2"],
      "got: %s" % s2.get("include", {}).get("PRIORITY"))
-TWO_UNITS = ["inngest-server.service", "soleur-inngest-tls.service"]
-emit("S1 include_units == [inngest-server.service, soleur-inngest-tls.service]",
+TWO_UNITS = ["inngest-server.service", "inngest-trace-retention.service", "soleur-inngest-tls.service"]
+emit("S1 include_units == [inngest-server.service, inngest-trace-retention.service, soleur-inngest-tls.service]",
      s1.get("include", {}).get("_SYSTEMD_UNIT") == TWO_UNITS,
      "got: %s" % s1.get("include", {}).get("_SYSTEMD_UNIT"))
-emit("S2 exclude_units == the same two units (vector.service's crit path stays with S2; the units move together)",
+emit("S2 exclude_units == the same units (vector.service's crit path stays with S2; the units move together)",
      s2.get("exclude", {}).get("_SYSTEMD_UNIT") == TWO_UNITS,
      "got: %s" % s2.get("exclude", {}).get("_SYSTEMD_UNIT"))
 emit("S1 include_units and S2 exclude_units are set-equal (a unit added to one list only double-ships or silences)",
@@ -404,6 +413,15 @@ for s in JOURNALD.values():
 emit("'systemd' is a member of NO SYSLOG_IDENTIFIER match array, include or exclude",
      "systemd" not in sysid, "members: %s" % sorted(sysid))
 
+HKM_TAG = "host-kernel-marker"
+emit("host-kernel-marker (#12007) is in Source 4's include AND in both exclude mirrors (the marker ships once; set-equality above covers the rest)",
+     HKM_TAG in (s4.get("include", {}).get("SYSLOG_IDENTIFIER") or [])
+     and HKM_TAG in (s1.get("exclude", {}).get("SYSLOG_IDENTIFIER") or [])
+     and HKM_TAG in (s2.get("exclude", {}).get("SYSLOG_IDENTIFIER") or []),
+     "S4-incl: %s S1-excl: %s S2-excl: %s" % (HKM_TAG in (s4.get("include", {}).get("SYSLOG_IDENTIFIER") or []),
+                                              HKM_TAG in (s1.get("exclude", {}).get("SYSLOG_IDENTIFIER") or []),
+                                              HKM_TAG in (s2.get("exclude", {}).get("SYSLOG_IDENTIFIER") or [])))
+
 emit("host_metrics is a non-journald source (metrics records never enter this evaluator)",
      S.get("host_metrics", {}).get("type") == "host_metrics",
      "type: %s" % S.get("host_metrics", {}).get("type"))
@@ -435,7 +453,7 @@ import re, sys
 
 mode, src_path, out_path = sys.argv[1], sys.argv[2], sys.argv[3]
 text = open(src_path, encoding="utf-8").read()
-BOTH = '["inngest-server.service", "soleur-inngest-tls.service"]'
+BOTH = '["inngest-server.service", "inngest-trace-retention.service", "soleur-inngest-tls.service"]'
 
 def swap(text, old, new, count=1):
     if old not in text:
@@ -451,11 +469,11 @@ elif mode == "drop_s2_unit":
     text = swap(text, "exclude_units = " + BOTH, 'exclude_units = ["inngest-server.service"]')
 elif mode == "third_unit_s1_only":
     text = swap(text, "include_units = " + BOTH,
-                'include_units = ["inngest-server.service", "soleur-inngest-tls.service", "zz-extra.service"]')
+                'include_units = ["inngest-server.service", "inngest-trace-retention.service", "soleur-inngest-tls.service", "zz-extra.service"]')
 elif mode == "rename_journald_types":
     text = swap(text, 'type = "journald"', 'type = "journaldx"', count=text.count('type = "journald"'))
 elif mode == "reverse_both_lists":
-    rev = '["soleur-inngest-tls.service", "inngest-server.service"]'
+    rev = '["soleur-inngest-tls.service", "inngest-trace-retention.service", "inngest-server.service"]'
     text = swap(text, "include_units = " + BOTH, "include_units = " + rev)
     text = swap(text, "exclude_units = " + BOTH, "exclude_units = " + rev)
 else:
@@ -562,12 +580,12 @@ fi
 # its own if, exiting inside the block — a stranded run must never report clean.
 # Ratchet this number in the same commit that adds a case; it is the measured
 # green count, zero headroom (the convention the sibling suites use). ---
-if [[ "$cases" -lt 58 ]]; then
-  printf '[FATAL] anti-vacuity floor: only %d verdicts recorded, floor is 58 — fixtures or pins were deleted\n' "$cases" >&2
+if [[ "$cases" -lt 61 ]]; then
+  printf '[FATAL] anti-vacuity floor: only %d verdicts recorded, floor is 61 — fixtures or pins were deleted\n' "$cases" >&2
   exit 1
 fi
 
-printf '\n=== %d ok, %d no (%d cases, floor 58) ===\n' "$ok_count" "$no_count" "$cases"
+printf '\n=== %d ok, %d no (%d cases, floor 61) ===\n' "$ok_count" "$no_count" "$cases"
 if (( no_count == 0 && ${#LEDGER[@]} == 0 )); then
   echo "PASSED"
   exit 0

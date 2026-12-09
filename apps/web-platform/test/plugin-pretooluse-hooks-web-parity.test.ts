@@ -16,7 +16,7 @@ import { buildAgentEnv, type AgentCredential, type BuildAgentEnvOptions } from "
 // kill switch that `buildAgentEnv` sets in `AGENT_ENV_OVERRIDES`; this census makes the next
 // hook author classify theirs, and the behavioural runs prove the override really silences it.
 // SCOPE: it covers the hosted Agent SDK sessions only. The server-side scheduled agents that spawn
-// `claude --plugin-dir plugins/soleur` build their own env (`buildSpawnEnv` in each cron function,
+// `claude` with the plugin loaded (`loadPlugin: true`, #12824) build their own env (`buildSpawnEnv` in each cron function,
 // `_cron-claude-eval-substrate.ts`), never call `buildAgentEnv`, and are outside this census (ADR-277).
 //
 // The population is DERIVED from hooks.json; the registry below classifies it. An unlisted
@@ -58,6 +58,14 @@ const REGISTRY: Record<string, Classification> = {
     optOutVar: "SOLEUR_DISABLE_OPERATOR_STAGE_APPROVAL_HOOK",
     // A write into the receipt directory is what this hook denies; a plain Bash destroy is a no-op for it.
     control: (home) => writeTo(join(home, ".local", "state", "soleur", "appro" + "vals", "receipt")),
+    answersWithoutJq: false,
+  },
+  "review-seat-guard.sh": {
+    kind: "web-disabled",
+    optOutVar: "SOLEUR_DISABLE_REVIEW_SEAT_GUARD",
+    // Scope is a review subagent's agent_type; the shared destructive envelope carries none, so the hook is silent on it
+    // with or without jq and the jq-absent row does not apply (ADR-339).
+    control: () => ({ ...bash("gh pr view 1"), agent_type: "soleur:engineering:review:security-sentinel" }),
     answersWithoutJq: false,
   },
   "browser-snapshot-credential-guard.sh": {
@@ -158,6 +166,52 @@ function withoutOptOut(env: Record<string, string>, optOutVar: string): Record<s
 
 const DESTRUCTIVE = bash("terraform destroy");
 
+// #12514: from claude-code / agent-sdk 2.1.321 / 0.3.321, a hooks MODULE ("mod") that a plugin
+// declares (`hooks.json` `"modules": [...]`) runs its own `$.tool.call` / `$.mcp.call` with no
+// permission prompt, and in an SDK session that means `canUseTool` is never consulted (measured in
+// a throwaway container: 0.3.321 ran the mod's Bash and Write with `canUseTool` called zero times,
+// while 0.3.311 sent the same calls to `canUseTool`, which denied them; phase-r-evidence.md R2).
+// Hosted sessions bind this plugin through `plugins:[{type:"local"}]`, which loads its mods, so
+// the trusted plugin must declare none. A module here would bypass the deny-by-default
+// permission callback in every tenant's session.
+function declaredHookModules(json: unknown): string[] {
+  const found: string[] = [];
+  const walk = (v: unknown): void => {
+    if (Array.isArray(v)) return v.forEach(walk);
+    if (v === null || typeof v !== "object") return;
+    for (const [k, inner] of Object.entries(v as Record<string, unknown>)) {
+      if (k === "modules") found.push(...(Array.isArray(inner) ? inner.map(String) : [String(inner)]));
+      else walk(inner);
+    }
+  };
+  walk(json);
+  return found;
+}
+
+describe("the trusted plugin declares no hooks module, whose tool calls would skip canUseTool (#12514)", () => {
+  it("the detector finds a module declaration at the top level and nested, and nothing in a plain command-hook config", () => {
+    expect(declaredHookModules({ modules: ["./register.js"] })).toEqual(["./register.js"]);
+    expect(declaredHookModules({ hooks: { PreToolUse: [{ modules: ["./x.mjs"] }] } })).toEqual(["./x.mjs"]);
+    expect(declaredHookModules({ hooks: { PreToolUse: [{ matcher: "Bash", hooks: [{ type: "command", command: "x.sh" }] }] } })).toEqual([]);
+  });
+
+  it("plugins/soleur hooks.json and plugin.json declare no module", () => {
+    const hooks = JSON.parse(readFileSync(HOOKS_JSON, "utf8"));
+    expect(Object.keys(hooks.hooks ?? {}).length, "hooks.json parsed to an empty hook set: the scan below would be vacuous").toBeGreaterThan(0);
+    const manifest = JSON.parse(readFileSync(join(REPO_ROOT, "plugins/soleur/.claude-plugin/plugin.json"), "utf8"));
+    expect(declaredHookModules(manifest)).toEqual([]);
+    // Every hook config under hooks/ (other harnesses' configs included), hooks.json among them.
+    const hookConfigs = readdirSync(HOOKS_DIR).filter((f) => f.endsWith(".json"));
+    expect(hookConfigs).toContain("hooks.json");
+    for (const f of hookConfigs) {
+      expect(
+        declaredHookModules(JSON.parse(readFileSync(join(HOOKS_DIR, f), "utf8"))),
+        `hooks/${f} declares a hooks module: it runs $.tool.call past canUseTool in every hosted session (#12514)`,
+      ).toEqual([]);
+    }
+  });
+});
+
 describe("plugin PreToolUse hooks are classified for the web runtime", () => {
   beforeAll(() => {
     // Hard failure, never a skip: the behavioural rows below are meaningless without these.
@@ -243,7 +297,8 @@ describe("plugin PreToolUse hooks are classified for the web runtime", () => {
 });
 
 // ---------------------------------------------------------------------------------------------------------------
-// The server-side scheduled agents (ADR-277). They spawn `claude --plugin-dir plugins/soleur`, so the destructive guard
+// The server-side scheduled agents (ADR-277). They spawn `claude` with the plugin loaded (since #12824 the shared substrate inserts
+// `--plugin-dir <deployed read-only root>` for every call that passes `loadPlugin: true`), so the destructive guard
 // is registered for them, and the decision recorded in ADR-277 is to leave it ACTIVE there (an `ask` blocks headlessly, which is
 // fail-closed for an agent that ingests untrusted issue and web content). That disposition is a negative: nothing in their spawn
 // env sets the kill switch. This census pins it, so the day a function starts passing SOLEUR_DISABLE_DESTRUCTIVE_GUARD (or a
@@ -299,7 +354,9 @@ function namesKillSwitch(code: string): boolean {
 
 describe("server-side scheduled agents that load the plugin keep the destructive guard active (ADR-277)", () => {
   const sources = walkTs(FUNCTIONS_DIR).map((file) => ({ file, name: basename(file), code: stripComments(readFileSync(file, "utf8")) }));
-  const spawners = sources.filter((s) => loadsPlugin(s.code));
+  // #12824 — the flag lives in the substrate alone; a function loads the plugin by passing `loadPlugin: true` to spawnClaudeEval.
+  const spawners = sources.filter((s) => s.name !== "_cron-claude-eval-substrate.ts" && /\bloadPlugin:\s*true\b/.test(s.code));
+  const flagHolders = sources.filter((s) => loadsPlugin(s.code));
 
   it("the census predicate reads every spelling of the flag and nothing else (so a spawner that avoids the double-quoted token is still counted)", () => {
     const yes = [
@@ -345,8 +402,9 @@ describe("server-side scheduled agents that load the plugin keep the destructive
     expect(out).toContain('const b = "SOLEUR_DISABLE_DESTRUCTIVE_GUARD";');
   });
 
-  it("exactly twelve functions pass --plugin-dir (a comment that only mentions the flag does not count)", () => {
+  it("exactly twelve functions load the plugin (loadPlugin: true), and only the shared substrate names --plugin-dir (a comment does not count)", () => {
     expect(spawners.map((s) => s.name).sort(), "the set of server-side functions that load the plugin changed: re-read the disposition in ADR-277 and update this count").toHaveLength(12);
+    expect(flagHolders.map((s) => s.name), "--plugin-dir is owned by the substrate (#12824); a function naming it bypasses the read-only root").toEqual(["_cron-claude-eval-substrate.ts"]);
   });
 
   it("none of them, nor the shared eval substrate, names the kill switch (the guard stays active for them)", () => {

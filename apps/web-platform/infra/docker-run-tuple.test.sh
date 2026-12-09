@@ -19,6 +19,12 @@
 # arm is itself vacuous. H2: passes + fails == rows executed, and the row count is an exact literal beside
 # its use, reported by printf + exit 1 (never through ok()/bad()).
 #
+# WHY NOT scripts/lib/mutation-harness.sh. That lib's caller contract is followthrough-specific (the FT_INNER / FT_SUT /
+# FT_REPO inner-run protocol, a `# [mut:NAME]` tagged probe, rc 1 + named `FAIL:` line crediting). This suite shares
+# apps/web-platform/infra/lib/mutation-scorer.sh instead, under its own exit-2 protocol, and keeps its own
+# instrument_selftest below. Unifying the scorer protocols is tracked in #11628 item B, to be re-evaluated when a third
+# suite needs the harness.
+#
 # Run: bash apps/web-platform/infra/docker-run-tuple.test.sh   (unprivileged, no docker, python3 only).
 
 set -uo pipefail
@@ -447,6 +453,7 @@ kill_row K24a-prod-no-workspaces-vol 'm_del prod "-v /mnt/data/workspaces:/works
 kill_row K24b-prod-no-plugin-vol     'm_del prod "/app/shared/plugins/soleur:ro"'         'MISSING_DECLARED: volume /mnt/data/plugins/soleur:/app/shared/plugins/soleur:ro missing from ci-deploy.sh prod' '!canary' '#1'
 kill_row K24c-prod-no-host-id-env    'm_del prod "-e SOLEUR_HOST_ID"'                     'MISSING_DECLARED: env SOLEUR_HOST_ID missing from ci-deploy.sh prod' '!canary' '#1'
 kill_row K24d-prod-no-second-port    'm_del prod "-p 0.0.0.0:3000:3000"'                  'MISSING_DECLARED: port 0.0.0.0:3000:3000 missing from ci-deploy.sh prod' '!canary' '#1'
+kill_row K24e-prod-no-tls-port       'm_del prod "-p 0.0.0.0:443:3443"'                   'MISSING_DECLARED: port 0.0.0.0:443:3443 missing from ci-deploy.sh prod' '!canary' '#1'
 kill_row K25a-prod-no-token-mount    'm_del prod "-v /var/lib/soleur/egress-tokens"'      'MISSING_DECLARED: volume /var/lib/soleur/egress-tokens:/var/lib/soleur/egress-tokens missing from ci-deploy.sh prod' '!canary' '!cloud-init.yml' '#1'
 kill_row K25b-prod-no-reaper-env     'm_del prod "-e SOLEUR_EGRESS_REAPER"'               'MISSING_DECLARED: env SOLEUR_EGRESS_REAPER missing from ci-deploy.sh prod' '!canary' '!cloud-init.yml' '#1'
 kill_row K25c-first-boot-no-token-mount 'm_del first-boot "-v /var/lib/soleur/egress-tokens"' 'MISSING_DECLARED: volume /var/lib/soleur/egress-tokens:/var/lib/soleur/egress-tokens missing from cloud-init.yml first-boot' '!ci-deploy.sh' '#1'
@@ -462,6 +469,7 @@ kill_row K27c-canary-no-host-id-env   'm_del canary "-e SOLEUR_HOST_ID"'        
 kill_row K27d-first-boot-no-reaper-env 'm_del first-boot "-e SOLEUR_EGRESS_REAPER"'         'MISSING_DECLARED: env SOLEUR_EGRESS_REAPER missing from cloud-init.yml first-boot' '!ci-deploy.sh' '#1'
 kill_row K27e-first-boot-no-inngest-env 'm_del first-boot "-e INNGEST_BASE_URL"'            'MISSING_DECLARED: env INNGEST_BASE_URL missing from cloud-init.yml first-boot' 'MISSING_REQUIRED: -e INNGEST_BASE_URL is required in every tuple' '!ci-deploy.sh' '#2'
 kill_row K27f-first-boot-no-port      'm_del first-boot "-p 0.0.0.0:3000:3000"'             'MISSING_DECLARED: port 0.0.0.0:3000:3000 missing from cloud-init.yml first-boot' '!ci-deploy.sh' '#1'
+kill_row K27i-first-boot-no-tls-port  'm_del first-boot "-p 0.0.0.0:443:3443"'              'MISSING_DECLARED: port 0.0.0.0:443:3443 missing from cloud-init.yml first-boot' '!ci-deploy.sh' '#1'
 kill_row K27g-prod-two-members-gone   'm_del prod "-v /mnt/data/workspaces:/workspaces"; m_del prod "-e SOLEUR_EGRESS_REAPER"' 'MISSING_DECLARED: volume /mnt/data/workspaces:/workspaces missing from ci-deploy.sh prod' 'MISSING_DECLARED: env SOLEUR_EGRESS_REAPER missing from ci-deploy.sh prod' '!canary' '#2'
 kill_row K27h-prod-unbalanced-quote   'm_repl prod "-e SOLEUR_HOST_ID=\"\$HOST_ID\"" "-e SOLEUR_HOST_ID=\"\$HOST_ID"' 'UNPARSEABLE_OPTION' 'ci-deploy.sh prod' '!MISSING_DECLARED'
 # --- scalar posture flags are REQUIRED too, per tuple (first-boot has no --memory/--memory-swap/--init by design): deleting
@@ -488,6 +496,74 @@ kill_row K29g-prod-no-add-host        'm_del prod "--add-host"'                 
 kill_row K29h-rogue-option-and-missing 'm_ins prod "--cap-add NET_ADMIN"; m_del prod "--env-file"' 'UNKNOWN_OPTION: --cap-add in ci-deploy.sh prod' 'MISSING_DECLARED: option --env-file missing from ci-deploy.sh prod' '#2'
 kill_row K20i-memory-zero-unlimited 'm_repl prod "--memory \"\$PROD_MEMORY_CAP\"" "--memory 0"' 'POSTURE_VALUE: --memory 0 in ci-deploy.sh prod'
 kill_row K20h-main-file-symlink   'm_symlink "$CI_DEPLOY_REL" /dev/zero'                 'TUPLE_COUNT: cannot read ci-deploy.sh' 'not a regular file'
+# --- #12167 PR-E: the session relay (8443) is PUBLISHED on the host's private IP and bound 0.0.0.0 INSIDE the bridge netns.
+# --- Prod only: `-p "${RELAY_PUBLISH_BIND:-127.0.0.1}:8443:8443"` (an empty PROXY_BIND falls back to a loopback publish: fail-closed, argv stays
+# --- unconditional), `-e SOLEUR_PROXY_BIND=0.0.0.0` (literal) and `-e SOLEUR_PROXY_PORT=8443`. The canary publishes no 8443 and carries a
+# --- literal empty SOLEUR_PROXY_BIND (no_bind, so no blue/green port collision). The first-boot tuple is unchanged.
+kill_row K31a-canary-relay-publish-var   'm_ins canary "-p \"\${RELAY_PUBLISH_BIND:-127.0.0.1}:8443:8443\""' 'UNPARSEABLE_OPTION: -p ${RELAY_PUBLISH_BIND:-127.0.0.1}:8443:8443 in ci-deploy.sh canary' '!prod' '!cloud-init.yml' '#1'
+kill_row K31b-canary-relay-publish-all   'm_ins canary "-p 0.0.0.0:8443:8443"'           'UNKNOWN_OPTION: -p 0.0.0.0:8443:8443 in ci-deploy.sh canary' '!prod' '!cloud-init.yml' '#1'
+kill_row K31c-prod-relay-publish-all-interfaces 'm_repl prod "-p \"\${RELAY_PUBLISH_BIND:-127.0.0.1}:8443:8443\"" "-p 0.0.0.0:8443:8443"' 'UNKNOWN_OPTION: -p 0.0.0.0:8443:8443 in ci-deploy.sh prod' 'MISSING_DECLARED: port ${RELAY_PUBLISH_BIND:-127.0.0.1}:8443:8443 missing from ci-deploy.sh prod' '!canary' '#2'
+kill_row K31d-prod-no-relay-publish      'm_del prod "8443:8443"'                         'MISSING_DECLARED: port ${RELAY_PUBLISH_BIND:-127.0.0.1}:8443:8443 missing from ci-deploy.sh prod' '!canary' '!cloud-init.yml' '#1'
+kill_row K31e-prod-relay-publish-fallback-open 'm_repl prod "\${RELAY_PUBLISH_BIND:-127.0.0.1}:8443:8443" "\${RELAY_PUBLISH_BIND:-0.0.0.0}:8443:8443"' 'UNPARSEABLE_OPTION: -p ${RELAY_PUBLISH_BIND:-0.0.0.0}:8443:8443 in ci-deploy.sh prod' '!canary' '!MISSING_DECLARED' '#1'
+kill_row K31f-prod-relay-publish-container-port 'm_repl prod "\${RELAY_PUBLISH_BIND:-127.0.0.1}:8443:8443" "\${RELAY_PUBLISH_BIND:-127.0.0.1}:8443:3000"' 'UNPARSEABLE_OPTION: -p ${RELAY_PUBLISH_BIND:-127.0.0.1}:8443:3000 in ci-deploy.sh prod' '!canary' '!MISSING_DECLARED' '#1'
+kill_row K31g-prod-bind-host-ip          'm_repl prod "-e SOLEUR_PROXY_BIND=0.0.0.0" "-e SOLEUR_PROXY_BIND=\"\$PROXY_BIND\""' 'UNPARSEABLE_OPTION: -e SOLEUR_PROXY_BIND=$PROXY_BIND in ci-deploy.sh prod' '!canary' '#1'
+kill_row K31h-prod-bind-other-literal    'm_repl prod "-e SOLEUR_PROXY_BIND=0.0.0.0" "-e SOLEUR_PROXY_BIND=10.0.1.20"' "ENV_NAME: SOLEUR_PROXY_BIND value '10.0.1.20' in ci-deploy.sh prod" '!canary' '#1'
+kill_row K31i-prod-bind-empty            'm_repl prod "-e SOLEUR_PROXY_BIND=0.0.0.0" "-e SOLEUR_PROXY_BIND="' "ENV_NAME: SOLEUR_PROXY_BIND value '' in ci-deploy.sh prod" '!canary' '#1'
+kill_row K31j-prod-no-bind-env           'm_del prod "-e SOLEUR_PROXY_BIND"'              'MISSING_DECLARED: env SOLEUR_PROXY_BIND missing from ci-deploy.sh prod' '!canary' '!cloud-init.yml' '#1'
+kill_row K31k-prod-no-port-env           'm_del prod "-e SOLEUR_PROXY_PORT"'              'MISSING_DECLARED: env SOLEUR_PROXY_PORT missing from ci-deploy.sh prod' '!canary' '!cloud-init.yml' '#1'
+kill_row K31l-prod-port-env-other        'm_repl prod "-e SOLEUR_PROXY_PORT=8443" "-e SOLEUR_PROXY_PORT=9443"' "ENV_NAME: SOLEUR_PROXY_PORT value '9443' in ci-deploy.sh prod" '!canary' '#1'
+kill_row K31m-canary-bind-not-empty      'm_repl canary "-e SOLEUR_PROXY_BIND=" "-e SOLEUR_PROXY_BIND=0.0.0.0"' "ENV_NAME: SOLEUR_PROXY_BIND value '0.0.0.0' in ci-deploy.sh canary" '!prod' '#1'
+kill_row K31n-canary-bind-host-ip        'm_repl canary "-e SOLEUR_PROXY_BIND=" "-e SOLEUR_PROXY_BIND=\"\$PROXY_BIND\""' 'UNPARSEABLE_OPTION: -e SOLEUR_PROXY_BIND=$PROXY_BIND in ci-deploy.sh canary' '!prod' '#1'
+kill_row K31o-canary-no-bind-env         'm_del canary "-e SOLEUR_PROXY_BIND"'            'MISSING_DECLARED: env SOLEUR_PROXY_BIND missing from ci-deploy.sh canary' '!prod' '!cloud-init.yml' '#1'
+kill_row K31p-canary-port-env            'm_ins canary "-e SOLEUR_PROXY_PORT=8443"'       'ENV_NAME: SOLEUR_PROXY_PORT in ci-deploy.sh canary' '!prod' '!cloud-init.yml' '#1'
+kill_row K31q-first-boot-relay-publish   'm_ins first-boot "-p 0.0.0.0:8443:8443"'        'UNKNOWN_OPTION: -p 0.0.0.0:8443:8443 in cloud-init.yml first-boot' '!ci-deploy.sh' '#1'
+# --- #9137 (CTO T2): the exec-forward receiver publishes :8445 exactly like :8443, and exec-host identity travels as
+# --- SOLEUR_HOST_PRIVATE_IP: $PROXY_BIND on prod (the RESOLVED host address — never a literal, never another var),
+# --- literal EMPTY on the canary (it serves no step traffic), ${private_ip} on first-boot (the Terraform-rendered
+# --- var.web_hosts private_ip the boot already waits on). The canary and first-boot publish no 8445.
+kill_row K32a-prod-no-private-ip-env   'm_del prod "-e SOLEUR_HOST_PRIVATE_IP"'           'MISSING_DECLARED: env SOLEUR_HOST_PRIVATE_IP missing from ci-deploy.sh prod' '!canary' '!cloud-init.yml' '#1'
+kill_row K32b-prod-private-ip-literal  'm_repl prod "-e SOLEUR_HOST_PRIVATE_IP=\"\$PROXY_BIND\"" "-e SOLEUR_HOST_PRIVATE_IP=10.0.1.10"' "ENV_NAME: SOLEUR_HOST_PRIVATE_IP value '10.0.1.10' in ci-deploy.sh prod" '!canary' '#1'
+kill_row K32c-prod-private-ip-empty    'm_repl prod "-e SOLEUR_HOST_PRIVATE_IP=\"\$PROXY_BIND\"" "-e SOLEUR_HOST_PRIVATE_IP="' "ENV_NAME: SOLEUR_HOST_PRIVATE_IP value '' in ci-deploy.sh prod" '!canary' '#1'
+kill_row K32d-prod-private-ip-wrong-var 'm_repl prod "-e SOLEUR_HOST_PRIVATE_IP=\"\$PROXY_BIND\"" "-e SOLEUR_HOST_PRIVATE_IP=\"\$RELAY_PUBLISH_BIND\""' 'UNPARSEABLE_OPTION: -e SOLEUR_HOST_PRIVATE_IP=$RELAY_PUBLISH_BIND in ci-deploy.sh prod' '!canary' '#1'
+kill_row K32e-canary-private-ip-set    'm_repl canary "-e SOLEUR_HOST_PRIVATE_IP=" "-e SOLEUR_HOST_PRIVATE_IP=0.0.0.0"' "ENV_NAME: SOLEUR_HOST_PRIVATE_IP value '0.0.0.0' in ci-deploy.sh canary" '!prod' '#1'
+kill_row K32f-canary-private-ip-var    'm_repl canary "-e SOLEUR_HOST_PRIVATE_IP=" "-e SOLEUR_HOST_PRIVATE_IP=\"\$PROXY_BIND\""' 'UNPARSEABLE_OPTION: -e SOLEUR_HOST_PRIVATE_IP=$PROXY_BIND in ci-deploy.sh canary' '!prod' '#1'
+kill_row K32g-canary-no-private-ip-env 'm_del canary "-e SOLEUR_HOST_PRIVATE_IP"'         'MISSING_DECLARED: env SOLEUR_HOST_PRIVATE_IP missing from ci-deploy.sh canary' '!prod' '!cloud-init.yml' '#1'
+kill_row K32h-prod-no-exec-publish     'm_del prod "8445:8445"'                           'MISSING_DECLARED: port ${RELAY_PUBLISH_BIND:-127.0.0.1}:8445:8445 missing from ci-deploy.sh prod' '!canary' '!cloud-init.yml' '#1'
+kill_row K32i-prod-exec-publish-all-interfaces 'm_repl prod "-p \"\${RELAY_PUBLISH_BIND:-127.0.0.1}:8445:8445\"" "-p 0.0.0.0:8445:8445"' 'UNKNOWN_OPTION: -p 0.0.0.0:8445:8445 in ci-deploy.sh prod' 'MISSING_DECLARED: port ${RELAY_PUBLISH_BIND:-127.0.0.1}:8445:8445 missing from ci-deploy.sh prod' '!canary' '#2'
+kill_row K32j-prod-exec-publish-fallback-open 'm_repl prod "\${RELAY_PUBLISH_BIND:-127.0.0.1}:8445:8445" "\${RELAY_PUBLISH_BIND:-0.0.0.0}:8445:8445"' 'UNPARSEABLE_OPTION: -p ${RELAY_PUBLISH_BIND:-0.0.0.0}:8445:8445 in ci-deploy.sh prod' '!canary' '!MISSING_DECLARED' '#1'
+kill_row K32k-canary-exec-publish      'm_ins canary "-p \"\${RELAY_PUBLISH_BIND:-127.0.0.1}:8445:8445\""' 'UNPARSEABLE_OPTION: -p ${RELAY_PUBLISH_BIND:-127.0.0.1}:8445:8445 in ci-deploy.sh canary' '!prod' '!cloud-init.yml' '#1'
+kill_row K32l-first-boot-exec-publish  'm_ins first-boot "-p 0.0.0.0:8445:8445"'          'UNKNOWN_OPTION: -p 0.0.0.0:8445:8445 in cloud-init.yml first-boot' '!ci-deploy.sh' '#1'
+kill_row K32m-first-boot-no-private-ip-env 'm_del first-boot "-e SOLEUR_HOST_PRIVATE_IP"' 'MISSING_DECLARED: env SOLEUR_HOST_PRIVATE_IP missing from cloud-init.yml first-boot' '!ci-deploy.sh' '#1'
+kill_row K32n-first-boot-private-ip-literal 'm_repl first-boot "-e SOLEUR_HOST_PRIVATE_IP=\${private_ip}" "-e SOLEUR_HOST_PRIVATE_IP=10.0.1.10"' "ENV_NAME: SOLEUR_HOST_PRIVATE_IP value '10.0.1.10' in cloud-init.yml first-boot" '!ci-deploy.sh' '#1'
+kill_row K32o-first-boot-private-ip-other-var 'm_repl first-boot "-e SOLEUR_HOST_PRIVATE_IP=\${private_ip}" "-e SOLEUR_HOST_PRIVATE_IP=\${other_ip}"' 'UNPARSEABLE_OPTION: -e SOLEUR_HOST_PRIVATE_IP=${other_ip} in cloud-init.yml first-boot' '!ci-deploy.sh' '#1'
+
+# --- #12910 (T10, round-2 Q3): SOLEUR_HOST_KEY is $HOST_KEY on prod and a literal EMPTY on the canary and on first-boot.
+kill_row K33a-prod-no-host-key-env     'm_del prod "-e SOLEUR_HOST_KEY"'                  'MISSING_DECLARED: env SOLEUR_HOST_KEY missing from ci-deploy.sh prod' '!canary' '!cloud-init.yml' '#1'
+kill_row K33b-prod-host-key-literal    'm_repl prod "-e SOLEUR_HOST_KEY=\"\$HOST_KEY\"" "-e SOLEUR_HOST_KEY=web-1"' "ENV_NAME: SOLEUR_HOST_KEY value 'web-1' in ci-deploy.sh prod" '!canary' '#1'
+kill_row K33c-canary-host-key-prod-var 'm_repl canary "-e SOLEUR_HOST_KEY=" "-e SOLEUR_HOST_KEY=\"\$HOST_KEY\""' 'UNPARSEABLE_OPTION: -e SOLEUR_HOST_KEY=$HOST_KEY in ci-deploy.sh canary' '!prod' '#1'
+kill_row K33d-canary-no-host-key-env   'm_del canary "-e SOLEUR_HOST_KEY"'                'MISSING_DECLARED: env SOLEUR_HOST_KEY missing from ci-deploy.sh canary' '!prod' '!cloud-init.yml' '#1'
+kill_row K33e-first-boot-host-key      'm_repl first-boot "-e SOLEUR_HOST_KEY=" "-e SOLEUR_HOST_KEY=web-1"' "ENV_NAME: SOLEUR_HOST_KEY value 'web-1' in cloud-init.yml first-boot" '!ci-deploy.sh' '#1'
+kill_row K33f-first-boot-no-host-key-env 'm_del first-boot "-e SOLEUR_HOST_KEY"'           'MISSING_DECLARED: env SOLEUR_HOST_KEY missing from cloud-init.yml first-boot' '!ci-deploy.sh' '#1'
+kill_row K33g-first-boot-host-key-templated 'm_repl first-boot "-e SOLEUR_HOST_KEY=" "-e SOLEUR_HOST_KEY=\${web_host_key}"' 'UNPARSEABLE_OPTION: -e SOLEUR_HOST_KEY=${web_host_key} in cloud-init.yml first-boot' '!ci-deploy.sh' '#1'
+
+# --- #13365 (PR-3a, R-PR3-CLAUDE-MOUNT): disjoint sibling per-generation LUKS worktrees & .claude binds on all 3
+# --- tuples, plus closed-world root helpers soleur-worktrees-prep and soleur-worktrees-reap.
+kill_row K34a-canary-no-worktrees-vol     'm_del canary ":/var/lib/soleur/worktrees"'     'MISSING_DECLARED: volume ${CANARY_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees missing from ci-deploy.sh canary' '!prod' '!cloud-init.yml' '#1'
+kill_row K34b-canary-no-claude-vol        'm_del canary ":/home/soleur/.claude"'          'MISSING_DECLARED: volume ${CANARY_WORKTREE_DIR}/claude:/home/soleur/.claude missing from ci-deploy.sh canary' '!prod' '!cloud-init.yml' '#1'
+kill_row K34c-prod-no-worktrees-vol       'm_del prod ":/var/lib/soleur/worktrees"'       'MISSING_DECLARED: volume ${PROD_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees missing from ci-deploy.sh prod' '!canary' '!cloud-init.yml' '#1'
+kill_row K34d-prod-no-claude-vol          'm_del prod ":/home/soleur/.claude"'            'MISSING_DECLARED: volume ${PROD_WORKTREE_DIR}/claude:/home/soleur/.claude missing from ci-deploy.sh prod' '!canary' '!cloud-init.yml' '#1'
+kill_row K34e-first-boot-no-worktrees-vol 'm_del first-boot ":/var/lib/soleur/worktrees"' 'MISSING_DECLARED: volume /mnt/data/worktrees/first-boot/worktrees:/var/lib/soleur/worktrees missing from cloud-init.yml first-boot' '!ci-deploy.sh' '#1'
+kill_row K34f-first-boot-no-claude-vol    'm_del first-boot ":/home/soleur/.claude"'      'MISSING_DECLARED: volume /mnt/data/worktrees/first-boot/claude:/home/soleur/.claude missing from cloud-init.yml first-boot' '!ci-deploy.sh' '#1'
+kill_row K34g-prod-wrong-worktree-var     'm_repl prod "\${PROD_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees" "\${CANARY_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees"' 'UNPARSEABLE_OPTION: -v ${CANARY_WORKTREE_DIR}/worktrees:/var/lib/soleur/worktrees in ci-deploy.sh prod' '!canary' '#1'
+kill_row K34h-first-boot-wrong-wt-path    'm_repl first-boot "/mnt/data/worktrees/first-boot/worktrees:/var/lib/soleur/worktrees" "/tmp/worktrees:/var/lib/soleur/worktrees"' 'UNKNOWN_OPTION: -v /tmp/worktrees:/var/lib/soleur/worktrees in cloud-init.yml first-boot' 'MISSING_DECLARED: volume /mnt/data/worktrees/first-boot/worktrees:/var/lib/soleur/worktrees missing from cloud-init.yml first-boot' '!ci-deploy.sh' '#2'
+kill_row K34i-prep-privileged             'm_append "$CI_DEPLOY_REL" "docker run --rm --name soleur-worktrees-prep --network=none --privileged -u 0 --entrypoint /bin/sh -v \"\$WORKTREE_HOST_ROOT\":/worktrees-root -e \"WORKTREE_GEN=\$gen\" \"\$VERIFIED_REF\" -c '\''true'\''"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'carries the option --privileged'
+kill_row K34j-prep-extra-vol              'm_append "$CI_DEPLOY_REL" "docker run --rm --name soleur-worktrees-prep --network=none -u 0 --entrypoint /bin/sh -v /:/host -e \"WORKTREE_GEN=\$gen\" \"\$VERIFIED_REF\" -c '\''true'\''"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'has an unexpected value for -v'
+kill_row K34k-reap-unallowlisted-env      'm_append "$CI_DEPLOY_REL" "docker run --rm --name soleur-worktrees-reap --network=none -u 0 --entrypoint /bin/sh -v \"\$WORKTREE_HOST_ROOT\":/worktrees-root -e LD_PRELOAD=/x \"\$VERIFIED_REF\" -c '\''true'\''"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'has an unexpected value for -e'
+kill_row K34l-reap-swapped-image          'm_append "$CI_DEPLOY_REL" "docker run --rm --name soleur-worktrees-reap --network=none -u 0 --entrypoint /bin/sh -v \"\$WORKTREE_HOST_ROOT\":/worktrees-root -e \"REAP_MODE=\$mode\" -e \"TARGET_GEN=\$target_gen\" evil/img -c '\''true'\''"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'starts a different image'
+kill_row K34m-prep-missing-network-none   'm_frepl "$CI_DEPLOY_REL" "--name soleur-worktrees-prep --network=none" "--name soleur-worktrees-prep"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'is missing required option --network none'
+kill_row K34n-prep-duplicate-site         'm_append "$CI_DEPLOY_REL" "docker run --rm --name soleur-worktrees-prep --network=none -u 0 --entrypoint /bin/sh -v \"\$WORKTREE_HOST_ROOT\":/worktrees-root -e \"WORKTREE_GEN=\$gen\" \"\$VERIFIED_REF\" -c '\''true'\''"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh expected exactly 1 exempt docker run for soleur-worktrees-prep, got 2'
+kill_row K34o-prep-bad-prefix             'm_append "$CI_DEPLOY_REL" "sudo docker run --rm --name soleur-worktrees-prep --network=none -u 0 --entrypoint /bin/sh -v \"\$WORKTREE_HOST_ROOT\":/worktrees-root -e \"WORKTREE_GEN=\$gen\" \"\$VERIFIED_REF\" -c '\''true'\''"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'unexpected command prefix'
+kill_row K34p-reap-dup-rm                 'm_append "$CI_DEPLOY_REL" "docker run --rm --rm --name soleur-worktrees-reap --network=none -u 0 --entrypoint /bin/sh -v \"\$WORKTREE_HOST_ROOT\":/worktrees-root -e \"REAP_MODE=\$mode\" -e \"TARGET_GEN=\$target_gen\" \"\$VERIFIED_REF\" -c '\''true'\''"' 'UNCLASSIFIED_DOCKER_RUN: ci-deploy.sh' 'carries duplicate option --rm'
 
 # --- must-PASS rows (non-canonical shapes of the SAME posture) ------------------------------------
 pass_row P1-reordered-equals      'm_secopts_last prod; m_repl prod "--restart unless-stopped" "--restart=unless-stopped"; m_repl prod "--log-driver journald" "--log-driver=journald"'
@@ -502,6 +578,7 @@ pass_row P10-if-then-canary       'm_repl canary "docker run -d" "if docker run 
 pass_row P11-arithmetic-shift-no-docker 'm_append_lines "$CI_DEPLOY_REL" "x=\$(( 1 <<3 ))" "echo done"'
 pass_row P12-token-mount-first-env-long 'm_del prod "-v /var/lib/soleur/egress-tokens"; m_ins_at prod "-v /mnt/data/workspaces:/workspaces" "-v /var/lib/soleur/egress-tokens:/var/lib/soleur/egress-tokens \\"; m_repl prod "-e SOLEUR_EGRESS_REAPER=1" "--env SOLEUR_EGRESS_REAPER=1"'
 pass_row P13-switch-named-in-comment 'm_append "$CI_DEPLOY_REL" "# NODE_TLS_REJECT_UNAUTHORIZED must stay unset everywhere"; m_append "$CLOUD_INIT_REL" "# NODE_TLS_REJECT_UNAUTHORIZED must stay unset"'
+pass_row P14-ci-deploy-fragment-is-test-bytes 'm_write apps/web-platform/infra/ci-deploy-test-99-synthetic.sh "docker run --name soleur-web-platform img"'
 pass_row P9-trailing-comment      'm_repl prod "; then" "; then # trailing note"'
 
 # ---------------------------------------------------------------------------------------
@@ -681,16 +758,24 @@ h1_stub classify check_options '[]' \
   K04a-prod-systempaths K04b-prod-systempaths-eq K07a-canary-env-path K07b-canary-env-ldpre \
   K08a-splat K10a-apparmor-unconfined K10b-seccomp-unconfined K10f-privileged K10r-volume-root K20i-memory-zero-unlimited \
   K26a-canary-reaper-env K26b-canary-token-mount \
-  K07h-canary-literal-https K07m-canary-no-link-env K07o-prod-no-extra-ca-env K10x-prod-no-ca-volume K07r-canary-reject-unauthorized
+  K07h-canary-literal-https K07m-canary-no-link-env K07o-prod-no-extra-ca-env K10x-prod-no-ca-volume K07r-canary-reject-unauthorized \
+  K31a-canary-relay-publish-var K31b-canary-relay-publish-all K31c-prod-relay-publish-all-interfaces K31g-prod-bind-host-ip K31h-prod-bind-other-literal K31m-canary-bind-not-empty K31p-canary-port-env K31q-first-boot-relay-publish \
+  K32b-prod-private-ip-literal K32c-prod-private-ip-empty K32d-prod-private-ip-wrong-var K32e-canary-private-ip-set K32f-canary-private-ip-var \
+  K32i-prod-exec-publish-all-interfaces K32j-prod-exec-publish-fallback-open K32k-canary-exec-publish K32l-first-boot-exec-publish \
+  K32n-first-boot-private-ip-literal K32o-first-boot-private-ip-other-var \
+  K34g-prod-wrong-worktree-var K34h-first-boot-wrong-wt-path
 h1_stub declared check_declared '[]' \
-  K24a-prod-no-workspaces-vol K24b-prod-no-plugin-vol K24c-prod-no-host-id-env K24d-prod-no-second-port \
+  K24a-prod-no-workspaces-vol K24b-prod-no-plugin-vol K24c-prod-no-host-id-env K24d-prod-no-second-port K24e-prod-no-tls-port \
   K25a-prod-no-token-mount K25b-prod-no-reaper-env K25c-first-boot-no-token-mount \
   K27a-canary-no-workspaces-vol K27b-canary-no-port K27c-canary-no-host-id-env K27d-first-boot-no-reaper-env \
-  K27e-first-boot-no-inngest-env K27f-first-boot-no-port K27g-prod-two-members-gone \
+  K27e-first-boot-no-inngest-env K27f-first-boot-no-port K27i-first-boot-no-tls-port K27g-prod-two-members-gone \
   K28a-prod-no-env-file K28b-prod-no-memory K28c-canary-no-restart K28d-first-boot-no-env-file K28e-first-boot-no-add-host \
   K28f-prod-no-init K28g-prod-not-detached K28h-canary-no-log-driver K28i-prod-no-memory-swap \
   K29a-canary-no-init K29b-canary-no-memory K29c-canary-no-memory-swap K29d-canary-no-env-file \
-  K29e-prod-no-restart K29f-prod-no-log-driver K29g-prod-no-add-host
+  K29e-prod-no-restart K29f-prod-no-log-driver K29g-prod-no-add-host \
+  K31d-prod-no-relay-publish K31j-prod-no-bind-env K31k-prod-no-port-env K31o-canary-no-bind-env \
+  K32a-prod-no-private-ip-env K32g-canary-no-private-ip-env K32h-prod-no-exec-publish K32m-first-boot-no-private-ip-env \
+  K34a-canary-no-worktrees-vol K34b-canary-no-claude-vol K34c-prod-no-worktrees-vol K34d-prod-no-claude-vol K34e-first-boot-no-worktrees-vol K34f-first-boot-no-claude-vol
 h1_stub census check_count '[]' \
   K05-prod-renamed K06-fourth-site-dup K11-heredoc-all K16-missing-cloud-init K20h-main-file-symlink
 h1_stub projection check_projection '[]' \
@@ -703,7 +788,9 @@ h1_stub unclassified check_census_extra '[]' \
   K21e-create-with-pid K21f-cosign-cap-add K21g-cosign-host-mount K21h-cosign-root-user K21i-cosign-other-network \
   K21j-cosign-image-swapped K21k-heredoc-single-quoted-opener K21l-heredoc-backslash-opener K21q-setsid-wrapped-docker \
   K22a-heredoc-in-multiline-quote K22b-heredoc-in-nested-quote K22c-wrapper-with-user-arg K22d-wrapper-flock \
-  K22e-wrapper-runuser K22f-create-other-image K22g-create-unlisted-variable-image K22h-create-subst-image K21r-case-paren-label K21s-eval-lower-docker-var
+  K22e-wrapper-runuser K22f-create-other-image K22g-create-unlisted-variable-image K22h-create-subst-image K21r-case-paren-label K21s-eval-lower-docker-var \
+  K34i-prep-privileged K34j-prep-extra-vol K34k-reap-unallowlisted-env K34l-reap-swapped-image \
+  K34m-prep-missing-network-none K34n-prep-duplicate-site K34o-prep-bad-prefix K34p-reap-dup-rm
 
 # ---------------------------------------------------------------------------------------
 # H2: the ledger. passes + fails must equal the rows executed (a verdict silently discarded would break it),
@@ -714,7 +801,7 @@ if [ "$((PASS + FAIL))" -ne "$ROWS" ]; then
   printf '[FATAL] accounting identity: passes(%s) + fails(%s) != rows(%s) - a verdict was discarded\n' "$PASS" "$FAIL" "$ROWS" >&2
   exit 1
 fi
-MIN_ROWS=296
+MIN_ROWS=399  # #13365 (PR-3a): +32 (16 kill rows K34a..K34p + 16 H1 stub rows)
 if [ "$ROWS" -lt "$MIN_ROWS" ]; then
   printf '[FATAL] anti-vacuity floor: only %s rows ran, floor is %s\n' "$ROWS" "$MIN_ROWS" >&2
   exit 1

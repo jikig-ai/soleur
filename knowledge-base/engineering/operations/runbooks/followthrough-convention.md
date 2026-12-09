@@ -19,6 +19,7 @@ verification passes — no human revisit required.
    - Exit 0 = PASS (close-criteria met → sweeper closes the issue)
    - Exit 1 = FAIL (criteria not met → sweeper comments, leaves open)
    - Any other exit = TRANSIENT (network failure, timeout → sweeper retries next sweep)
+   - **Per-probe wall-clock cap (#11215).** The sweeper runs every probe under `timeout -k 10 $FT_PROBE_TIMEOUT` (default **300 s**). A probe that outlives it is killed with its whole process group, logged as `<script> TIMED OUT after <N>s (rc 124 -> 3, CANNOT ESTABLISH)`, and rendered as CANNOT ESTABLISH (exit 3) on the tracker. A probe that routinely needs more than a few minutes is a defect in the probe (bound its own reads), not a reason to raise the cap; the job ceiling (`timeout-minutes` in `scheduled-followthrough-sweeper.yml`) must stay above the cap times the number of slow probes.
    - **Exit 78 = refused to run under shell tracing** (`EX_CONFIG`, #7797). It lands in the TRANSIENT bucket above, which is the fail-safe direction — never a false PASS — but it is a *configuration* signal, not a network one: the probe declined because tracing was on while a live credential was in scope. Re-run with the credential unset to trace safely. A probe stuck reporting 78 every sweep is a caller enabling `-x`, not a flaky dependency.
    - The script may print human-readable output to stdout/stderr; the sweeper captures the last 4 KB and posts it as a comment.
    - **A registered sub-vocabulary inside the TRANSIENT bucket, for NOTIFY-ONLY probes.** Some
@@ -30,7 +31,9 @@ verification passes — no human revisit required.
      daily state), **3 = CANNOT ESTABLISH** (the probe could not measure, and says why), and
      **5 = ACTION REQUIRED** (the condition fired; a human must act). `sweep-followthroughs.sh`
      maps these to words in the comment heading; anything else still reads TRANSIENT. First use:
-     `scripts/followthroughs/ccla-representative-icla-7922.sh`. A notify-only probe should say
+     `scripts/followthroughs/ccla-representative-icla-7922.sh`. A probe for a HUMAN-GATED step may pair the same 3 and 5
+     with 0: 0 once the step is done, 5 until then, never 1 (`inngest-flip-canary-retired-12878.sh`). A session is not an
+     executor: the soak gate voids an override that names one. A notify-only probe should say
      so in its header and assert the never-0/never-1 invariant in its own suite — an exit-code
      contract nothing drives is a comment. The operator ends such a tracker by closing it AND removing
      its `follow-through` label: the sweeper's closed-set pass keeps running the probe of a tracker
@@ -53,9 +56,12 @@ verification passes — no human revisit required.
      every hit in the plan.
    - The script must be deterministic in its exit semantics: do not exit 0 on partial success.
    - **A probe that greps `gh run view --log` for a marker must anchor on the EMITTED line, and prove "ran" from the jobs JSON.** GitHub echoes each step's `run:` source into the log, so a marker that a workflow prints with `echo "MARKER ..."` appears in the log of every healthy run as source text; an unanchored regex counts it and the probe reads success as failure. Match the timestamp-prefixed, end-anchored line (`<ISO-8601Z> MARKER ...$`), put a log fixture containing the echoed source in the probe's suite, and count a workflow as exercised only when the converted step's conclusion is `success` in `gh run view --json jobs` (a run can conclude `success` with that step skipped). **Why:** #9905 — the S4 first-runs probe would have false-FAILed on the merge's own release run (11 echoed marker literals in the release workflow's own source); see `knowledge-base/project/learnings/2026-10-10-a-log-scraping-probe-matched-the-script-it-echoed-and-the-inline-copies-dropped-the-trim-the-library-had.md`.
+   - **Correlate a measurement probe to the exact artifact its producer emitted, and keep the verifier outside the population it measures.** If a step log emits a durable artifact URL or id (for example an `#issuecomment-<id>` URL), parse and fetch that exact artifact; a time window is only a sanity bound, never identity. Before PASS, require positive evidence that the mechanism under test was reached — absence of the target failure is not success when a pre-gate failure produces the same absence. Before enrolling the tracker, compare its labels with the automation population being verified and exclude self-referential verification issues while open (for machinery-drain, `keep-open`). **Why:** #13124 — review caught indirect time-window comment correlation, missing post-gate liveness evidence, and a tracker that would have entered the drain population it existed to measure; see `knowledge-base/project/learnings/workflow-issues/indirect-evidence-made-followthrough-probe-nonbinding-20261128.md`.
+   - **A probe suite's stubs that fail on demand must drain their input before exiting, and the suite runs the probe with SIGPIPE ignored.** CI job steps run with SIGPIPE ignored. So a stub that exits without reading leaves its writer with EPIPE and a stderr line, which flakes an empty-stderr verdict. Judge the exit code AND the full stdout line and line count, never the exit code alone; match a prefix only where a must-pass row proves the rewording is allowed. A mutation control only appends a comment line. A mutant counts as killed only when a case fails on it, never when a row fails to apply its edit. **Why:** #13308 — the suite was red in 9 of 30 runs under ignored SIGPIPE; see `knowledge-base/project/learnings/test-failures/2026-12-01-my-failable-stubs-exited-without-reading-and-ci-ignores-sigpipe.md`.
    - **Never name the retired Sentry credential.** The sweeper's Sentry read is `SENTRY_ACTIONS_RO_TOKEN` (the org-level read-only `actions-read-prd` integration, ADR-031, repo secret only). The canonical vendor env-var name it replaced is banned anywhere under `scripts/followthroughs/` — any file at any depth, executable line or comment (one recursive literal grep; a superstring counts) — because a workstation `doppler run -c prd_terraform` binds a *personal*, human-account-scoped token under it (#7797, #7946). Enforced as **rule 2** of `scripts/lint-followthrough-varq-ban.sh` (the executable form of this census); rotation: `sentry-actions-ro-token-rotation.md`.
    - **Never gate the exit code on `: "${VAR:?msg}"`.** Under a non-interactive shell that word-expansion aborts with status **1** (= FAIL in this contract), so a trailing `|| { echo TRANSIENT; exit 2; }` is dead code and an unprovisioned/empty secret reports FAIL instead of TRANSIENT. Use `if [[ -z "${VAR:-}" ]]; then echo "TRANSIENT: ..." >&2; exit 2; fi`. **Enforced mechanically by `scripts/lint-followthrough-varq-ban.sh`** (registered in `scripts/test-all.sh`, merge-blocking `test-scripts` shard; #6757) — a banned form on any executable probe line reddens CI. Accept both `200` AND `201` from the Supabase Management query endpoint (`/database/query` returns 201). Verified in `scripts/followthroughs/autovacuum-thrash-6168.sh` (PR #6164) — see `knowledge-base/project/learnings/best-practices/2026-07-07-followthrough-and-shape-gate-silent-falseness.md`.
    - **Query a sink the signal is ACTUALLY written to, and fail-safe when the signal path is unproven.** A soak that greps a sink the target signal never reaches PASSes vacuously and auto-closes the tracker blind (#5934: queried Sentry for an in-sandbox line that this host's `vector.toml` never mirrors to Sentry — only Better Stack). Verify the emit→sink wiring before trusting a zero-count; require a positive liveness marker (proof the producer ran) before treating "zero bad events" as PASS, and exit **TRANSIENT** (not PASS) on any auth/query failure or missing-liveness — so the gate can never false-close.
+   - **Pin an ordering on every Sentry `/events/` coverage argument.** `sort` is an optional request param — `get_orderby` returns `None` when it is absent, so there is no ORDER BY guarantee and "newest-first" is observed behavior, not contract. A `statsPeriod=…&per_page=N` read that argues "the newest N rows provably cover the window" is unsound unless it pins `&sort=-timestamp` or bounds the window with `start=`/`end=` — and the bound must sit on the same logical line as the `/events/` literal (a bound on a separate statement is invisible to the lint). A `field=<name>()` aggregate select is exempt. Enforced as **rule 6** of `scripts/lint-followthrough-varq-ban.sh` — an unbound `/events/` call fails CI, so a dropped param reddens the harness. **Why:** CTO ruling on PR #11543; see `knowledge-base/project/learnings/2026-10-29-sentry-events-sort-optional-pin-it-for-coverage-arguments.md` (its census of unpinned sibling probes was closed by #11553).
 3. **Declare needed secrets** via the directive's `secrets=` clause. Only the named secrets get exported into the script's environment. Add the secret to `.github/workflows/scheduled-followthrough-sweeper.yml` `env:` block if it isn't already wired.
 4. **Add the directive** to the issue body:
 
@@ -314,11 +320,122 @@ merge timestamp; its directive declares `secrets=GH_TOKEN`).
   detector" for ~7 dormant weeks). When closing such a tracker, land the standing vehicle in the
   same or a linked PR and correct the probe header's enrollment claim.
 
+## Sharp edges for `gh run view --log` probes
+
+- **GitHub drops step-name attribution ~2-3 weeks after a job completes**: every
+  log line returns under field 2 `UNKNOWN STEP` while the content survives.
+  A probe anchoring on the step-name column (`index($2, step)`) reads a proven
+  trail as zero-line and takes its own tripwire on every aged job in its
+  window (#11600). The countermeasure — proven in
+  `git-data-boot-poll-8178.sh` (#8262) and adapted in
+  `web-first-deploy-10585.sh` (#11603), `web-fresh-boot-zot-8651.sh` and
+  `git-data-rehearsal-evidence.sh` (#11607): strip CR + the UTF-8 BOM globally
+  (`${log//.../}` or `sed 's/\xef\xbb\xbf//g'` — exact three-byte sequence, one
+  mark per section; NEVER `tr -d`, which deletes the bytes independently and
+  corrupts other UTF-8), then slice the step's output region on the runner's
+  `##[group]Run` headers, first header stamped at or after the step's
+  `started_at` from the jobs API, next header or EOF closing the region. Feed
+  the region through the same emitted-vs-echoed filter as the named path, and
+  evaluate any zero-parseable tripwire AFTER recovery — an empty region, no
+  `started_at`, or a region with no trail-pattern lines is the same CANNOT
+  ESTABLISH. Two spelling/scope variants to check before copying: `gh run view
+  --json jobs` embeds camelCase `startedAt` (the 10585 probe's REST
+  `gh api …/jobs` reads snake_case `started_at`), and a WHOLE-RUN log
+  (`gh run view <id> --log`, not `--job`) carries every job's sections in one
+  stream — `git-data-rehearsal-evidence.sh` pre-filters the slice by field-1
+  job name so a sibling job's `##[group]Run` header cannot open the wrong
+  region, and re-attributes each region line as `<job>\t<step>\t<ts>
+  <content>` so the SAME anchored awk re-reads it (one parse grammar, no
+  second copy).
+- **`awk -v` binds its operand by POSITION in `var=value` form — `-v name
+  "$val"` (two argv entries) is not `-v name="$val"`.** Split, the name trips
+  gawk's `var=value` validation while the value falls into the program-text
+  position and nothing is written; under `2>/dev/null` plus an output-emptiness
+  check the crash lands on the helper's DESIGNED "unrecoverable" code and is
+  indistinguishable from it (#11607 — `step_region` in
+  `git-data-rehearsal-evidence.sh`, caught only by a fixture whose expected
+  outcome was a SUCCESSFUL recovery). See
+  `knowledge-base/project/learnings/2026-11-01-a-two-word-awk-v-mapped-the-helpers-crash-onto-its-designed-failure-code.md`.
+
 ## What the sweeper does NOT cover
 
 - **One-shot scheduling**: every sweep checks every open follow-through. If you want a script to run exactly once at a specific timestamp, that's a regular scheduled workflow, not a follow-through.
 - **Inline scripts**: scripts must be committed. We considered allowing inline shell in directives and rejected it for security.
 - **Multi-step verification**: each script is one binary pass/fail. For verifications that span multiple days with different criteria, file multiple follow-through issues that block each other.
+
+## A probe that closes its tracker over a time window (#10972, 2026-10-26)
+
+A probe whose exit 0 closes the issue after a window of recurring check-ins must prove the property it names, not a count that usually implies it.
+
+- **Cover slots, not rows.** "One ok per 12-hour slot" is a claim about distinct slots: bucket each row by its own timestamp and require every bucket. A row count is satisfied by a duplicate or manual re-dispatch standing in for a slot that never ran.
+- **Allowlist statuses, never denylist.** An unrecognised status word is exit 3 (cannot establish), printed from a closed token set so response text never reaches the public comment.
+- **Pin the window and the clock in the probe.** The sweeper re-reads and honours an edited `earliest=`, so the probe refuses to judge before its own pinned window end. Validate the clock and bounds as `^[1-9][0-9]{0,15}$` (a leading zero is octal in bash arithmetic and falls through to PASS).
+- **Judge one JSON document** (`jq -s`, exactly one array), cap the reply (`--max-filesize` plus `--max-time`), and never echo the body.
+- Reference implementation and its mutation-proven suite: `scripts/followthroughs/git-data-rehearsal-evidence.test.sh` (the retired `orphan-sweeps-relook-10972` pair, deleted by the #6590 PR-B prune, was the prior reference — see git history for its curl-shim clock-injection pattern).
+
+## Sharp edges for mutation-grading harnesses (2026-11-16, #12698)
+
+A grading harness that defaults an expected value to a sentinel (`*) echo 9`,
+`-ge` slack floors) fabricates credit instead of flagging defects: any real
+exit code differs from the sentinel, so a forgotten or typo'd row id counts as
+"caught"/"red" toward a pass.
+
+- **One write site per expectation.** Record `want` where the row is declared
+  (e.g. `WANT[$name]=$want` inside `row()`) — never a second hand-maintained
+  lookup table the row can drift from.
+- **Fail loud on unregistered keys.** Consumers of the table check
+  `[ -z "${WANT[$r]+x}" ]` and fail, so a typo'd row id is a suite red, not a
+  free credit.
+- **Pin new guards both ways.** A fail-closed probe guard whose deletion
+  leaves the suite green is untested: add a fixture whose malformed input
+  yields a different verdict class without the guard, plus a mutant that
+  deletes the guard.
+- **`-eq` counters, never `-ge` floors.** Assertion floors, mutant counts, and
+  harness-row counts pinned at the actual number force a deliberate bump on
+  every row addition; a slack floor silently re-drifts.
+- **Grade the grader (#13579).** Helper self-tests and an exact count do not
+  prove `mutate()` can report a failure: in a subshell, run one mutant killed
+  for the wrong reason and one survivor, and require each exact `[FAIL] ...`
+  line. Output-filter mutants print the minimal string each clause must catch
+  and sit on the length threshold (counted in bytes). Measured: this catches a
+  `[ -n "$got" ]`, `[ -z "$got" ] || ...` or `[[ "$3" == *"$got"* ]]` grader and a
+  narrowed `^::` regex; a grader matching only the first word of the expected
+  reason still passes, so keep the comparison exact. Reference:
+  `scripts/followthroughs/r2-soleur-token-expiry-13505.test.sh`.
+
+Reference: `scripts/followthroughs/main-health-monitor-mutations-12626.test.sh`;
+learning `knowledge-base/project/learnings/workflow-issues/generated-tsv-conflicts-resolve-semantically-20261116.md`.
+
+## Relayed records (owner-knowledge acts, 2026-11-02)
+
+A marker probe whose act only the owner can complete (a knowledge claim, a risk acceptance) cannot tell an agent's post from the owner's:
+both come from the owner's login and `scripts/lib/trusted-verdict.sh` checks permission only. So the agent never writes the owner's DONE
+marker; it posts a sibling `<marker>-RELAYED:` record, in one unfenced comment, after the owner's one in-session reply
+(`technical-ruling-delegation.md`, section 9):
+
+```text
+<MARKER>-RELAYED: <UTC time ending in Z>
+relayed-by: agent
+owner-words: «the owner's sentence, verbatim»
+owner-reply-at: <UTC time ending in Z>
+run=<id>
+```
+
+The parser is `scripts/lib/relayed-verdict.sh` (`relayed_verdict_state <marker> <text> <verifier> <now_epoch>`), fed the text from
+`trusted_verdict_bodies`; its header is the one description of the format. In short: the lines after the marker are read up to the next
+marker line or 8 non-blank lines; each label may occur once (a repeat makes the block malformed, never last-wins); the quote is in
+`« »` or straight double quotes and not empty; `owner-reply-at` is a real time, not later than the post and not in the future; the marker is
+case-sensitive; the first well-formed block wins. `run=` is required only when the probe passes a verifier, a function the probe keeps (the
+artifact check is the probe's, not the lib's): it is called with the id and the reply epoch, and returns 0 qualifies, 1 refused, 2 read failed.
+A failed or empty read is CANNOT ESTABLISH (exit 3), never a malformed record and never an ask. A probe that accepts a relayed record
+names a malformed one in the ask that waits for it (as for a malformed DONE line), lets the trusted-verdict lib drop a fenced or
+HTML-commented one, and says in its output that the act was recorded by relay. The probe checks shape and artifact, never the truth of the
+owner's words. It cannot tell who typed a DONE line either, so "an agent-posted DONE line does not count" rests on agents never writing
+one; the asks say so.
+
+Worked example: `scripts/followthroughs/inngest-a5-a6-owner-ask-10136.sh` and its suite. Its verifier reads the run with `gh run view` and
+accepts a completed, successful `workflow_dispatch` run of the Inngest Key Rotate workflow on `main`, titled as a rotate or converge of
+the signing key (`keys` signing or both), that finished no later than `owner-reply-at`.
 
 ## Retiring a probe
 
@@ -351,3 +468,5 @@ even on a healthy run).
 **And when the probe cannot resolve the ambiguity, exit TRANSIENT.** `PASS` is an auto-close;
 spending it on "I could not tell" converts an unverified channel into a closed issue. Ask of every
 PASS branch: *what would this report if the change were never deployed?*
+
+- **Fixture keys must be the API's wire fields, not the convenient CLI's.** `gh api repos/…/actions/runs` returns `id`; `databaseId` only exists in `gh run list --json` (GraphQL). A fixture keyed on the wrong field makes suite and probe agree with each other and disagree with the wire — a null projection collapses the TSV into permanent CANNOT-ESTABLISH or false NOT-YET. Verify once against the real endpoint (`gh api <path> --jq '.[0] | keys'`) before keying fixtures. And `jq`'s `//` swallows `false` — when absent/null/false carry different verdicts, write `== null`, never `// []`. **Why:** #11994 fix-round — see `knowledge-base/project/learnings/2026-11-03-fixture-fields-must-match-the-wire-shape-and-jq-coalesce-swallows-false.md`.

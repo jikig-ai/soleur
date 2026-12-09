@@ -37,7 +37,15 @@ export async function cronMachineryDrainHandler({
   const installationToken = await step.run(
     "mint-installation-token",
     async () =>
-      mintInstallationToken({ tokenMinLifetimeMs: TOKEN_MIN_LIFETIME_MS }),
+      mintInstallationToken({
+        tokenMinLifetimeMs: TOKEN_MIN_LIFETIME_MS,
+        // Least-privilege: the only call is the workflow_dispatch POST, which
+        // needs actions:write and nothing else (hr-github-app-auth-not-pat +
+        // the #5046 narrowed-token precedent). repositories pins the token to
+        // this repo so a leaked token cannot be replayed elsewhere.
+        permissions: { actions: "write" },
+        repositories: [REPO_NAME],
+      }),
   );
 
   try {
@@ -83,13 +91,11 @@ export const cronMachineryDrain = inngest.createFunction(
       { scope: "account", key: '"cron-platform"', limit: 1 },
     ],
     retries: 1,
+    triggers: [
+      // Mondays 09:00 UTC — the measurement lands before the operator's week.
+      { cron: "0 9 * * 1" },
+      { event: "cron/machinery-drain.manual-trigger" },
+    ],
   },
-  [
-    // Mondays 09:00 UTC — the measurement lands before the operator's week.
-    { cron: "0 9 * * 1" },
-    { event: "cron/machinery-drain.manual-trigger" },
-  ],
-  cronMachineryDrainHandler as unknown as Parameters<
-    typeof inngest.createFunction
-  >[2],
+  cronMachineryDrainHandler as unknown as Parameters<typeof inngest.createFunction>[1],
 );

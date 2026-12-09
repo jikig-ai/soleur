@@ -79,58 +79,15 @@ export LC_ALL=C
 # Ported from plugins/soleur/test/scripts-shard-totality-mutations.sh's DECLARED_TOTAL
 # contract, with the split site adapted: that battery is split by a ci.yml matrix, this one by
 # the two `run_suite … --rows A-B` registrations in scripts/test-all.sh (see ROWS-SPLIT above).
-# One deliberate divergence from the copied loop: a REPEATED --rows exits 2 rather than letting
-# the last flag win — the tiling extractor would then assert a coverage the battery ignores.
-DECLARED_TOTAL=35   # the gated mutation rows M1..M35; C0/R1/R1b are unconditional
-ROWS_LO=1; ROWS_HI=0   # ROWS_HI=0 = unset = all declared rows
-_seen_rows_flag=0
-while (( $# )); do
-  case "$1" in
-    --rows)
-      shift
-      if [[ ! "${1:-}" =~ ^[0123456789]{1,9}-[0123456789]{1,9}$ ]]; then
-        echo "ERROR: --rows requires a decimal range A-B (got '${1:-<missing>}')" >&2
-        exit 2
-      fi
-      if (( _seen_rows_flag == 1 )); then
-        echo "ERROR: --rows given twice — a range must be stated once" >&2
-        exit 2
-      fi
-      _seen_rows_flag=1
-      ROWS_LO=$((10#${1%-*})); ROWS_HI=$((10#${1#*-}))
-      ;;
-    *)
-      echo "ERROR: unknown argument '$1'" >&2
-      exit 2
-      ;;
-  esac
-  shift
-done
-# Unconditional bounds: 1 <= A <= B <= DECLARED_TOTAL. Only runs when a flag was given —
-# the no-flag state ROWS_HI=0 is unreachable as a flag value because HI >= LO >= 1, so a
-# passed "0-0"/"N-0" can never silently decode into "all rows".
-if (( _seen_rows_flag == 1 )) && ! (( 1 <= ROWS_LO && ROWS_LO <= ROWS_HI && ROWS_HI <= DECLARED_TOTAL )); then
-  echo "ERROR: --rows ${ROWS_LO}-${ROWS_HI} is out of bounds: need 1 <= A <= B <= ${DECLARED_TOTAL} declared rows." >&2
-  exit 2
-fi
-
-# in_range <M-ordinal>: called once per gated row site, in ROW_IDS order. _site_seq counts
-# gated sites (never C0/R1/R1b); the ordinal argument must equal it, so a duplicated or
-# reordered M-id FATALs instead of silently re-mapping the ranges. EXECUTED counts dispatched.
-_site_seq=0; EXECUTED=0
-in_range() {
-  local _ord="$1"
-  _site_seq=$(( _site_seq + 1 ))
-  if (( _ord != _site_seq )); then
-    echo "FATAL(harness): row M${_ord} reached the range gate as site ${_site_seq} — a duplicated or reordered ROW_IDS entry would silently re-map the registered ranges" >&2
-    exit 2
-  fi
-  if (( ROWS_HI == 0 )) || (( ROWS_LO <= _site_seq && _site_seq <= ROWS_HI )); then
-    EXECUTED=$(( EXECUTED + 1 ))
-    return 0
-  fi
-  return 1
-}
+# The shared preamble/gate now lives in scripts/lib/rows-range.sh, which keeps this battery's
+# two deliberate hardenings: a REPEATED --rows exits 2 rather than letting the last flag win —
+# the tiling extractor would then assert a coverage the battery ignores — and in_range takes an
+# optional ordinal argument that FATALs when it drifts from _site_seq.
+DECLARED_TOTAL=40   # the gated mutation rows M1..M40; C0/R1/R1b are unconditional
+ROWS_UNIT=rows
+# shellcheck source=scripts/lib/rows-range.sh
+source "$REPO_ROOT/scripts/lib/rows-range.sh"
+rows_parse_args "$@"
 
 PASS=0; FAIL=0; ROWS=0
 TMP="$(mktemp -d)" || exit 2
@@ -243,13 +200,39 @@ build_pristine() {
   cp "$REPO_ROOT/apps/web-platform/infra/run-registered-suites.sh" "$PRISTINE/apps/web-platform/infra/" || return 1
   cp "$REPO_ROOT"/.github/workflows/*.yml "$PRISTINE/.github/workflows/" || return 1
   # ADR-262 Guard 2 reads each --pr-gated battery's OWN text for `$REPO_ROOT/<path>` operands, so the
-  # five battery files must be the real bytes, not the empty placeholders materialised above.
+  # battery files must be the real bytes, not the empty placeholders materialised above. The set is
+  # DERIVED from the SUT's own RELEVANCE_ARRAYS table (the battery column of each row) — the
+  # previous hand list covered six batteries and silently stopped covering the rest the day #9340
+  # widened admission, which surfaced here as no-operand closures and stale-allowlist errors that
+  # the real tree never had.
   local _bf
-  for _bf in tests/scripts/test-registry-gate-mutation-battery.sh scripts/cf-tunnel-liveness-gate-mutations.test.sh \
-             scripts/lint-orphan-test-suites.test.sh scripts/battery-tag-authorship-mutations.test.sh \
-             scripts/test-all-affected.test.sh; do
+  while IFS= read -r _bf; do
+    [[ -n "$_bf" && -f "$REPO_ROOT/$_bf" ]] || continue
     cp "$REPO_ROOT/$_bf" "$PRISTINE/$_bf" || return 1
-  done
+  done < <(sed -nE 's/^[[:space:]]*"[A-Z0-9_]+_PATHS\|([^"|]+)\|[0-9]+".*/\1/p' "$SUT")
+
+  # The committed consumed-workflows enumeration is a linter INPUT (#9340), same class as the
+  # workflow copies above: materialise() created it empty via the relevance-array walk, and an
+  # empty file trips the completeness arm's `! -s` guard for a reason unrelated to any row.
+  if [[ -f "$REPO_ROOT/scripts/lint-orphan-consumed-workflows.txt" ]]; then
+    cp "$REPO_ROOT/scripts/lint-orphan-consumed-workflows.txt" "$PRISTINE/scripts/" || return 1
+  fi
+
+  # (4b) Every path-shaped operand of a SUITE_COMMAND record that exists in the
+  #     real tree. Surface 7's dead-target arm resolves each registration's file
+  #     operand and requires it to exist, so a sandbox missing the non-*.test.sh
+  #     targets (lint-*.sh, *.py, .mjs) reds every row for a reason unrelated to
+  #     any mutation — the C0/row-REJECTED class this battery measured red on
+  #     #11665. A token that is not a real repo path fails `-e` and is skipped,
+  #     so no argv0 resolver is duplicated here; a live-dead registration stays
+  #     dead in the sandbox (the live suite reports it).
+  while IFS= read -r _t; do
+    if [[ -n "$_t" && "$_t" != /* && "$_t" != ../* && "$_t" != */../* && -e "$REPO_ROOT/$_t" ]]; then
+      printf '%s\n' "$_t"
+    fi
+  done < <(bash "$REPO_ROOT/scripts/test-all.sh" --enumerate-commands 2>/dev/null \
+           | awk -F'\t' '$1=="SUITE_COMMAND"{for(i=3;i<=NF;i++) print $i}' \
+           | LC_ALL=C sort -u) | materialise || return 1
 
   git -C "$PRISTINE" init -q -b main >/dev/null 2>&1 || return 1
   git -C "$PRISTINE" add -A >/dev/null 2>&1 || return 1
@@ -659,7 +642,7 @@ require_single_surface "$SB" "$LOOPBACK_SUITE" "M13"
 # line empties the surface exactly as deleting the block would, and a single-line anchor cannot
 # be broken by a reflow of the continuation lines around it.
 mutate_or_die "$SB/scripts/lint-orphan-test-suites.sh" \
-  '^[[:space:]]*(sudo[[:space:]]+)?bash[[:space:]]+[A-Za-z0-9._/-]+\.test\.sh' \
+  '^[[:space:]]*(exec[[:space:]]+)?(sudo[[:space:]]+)?bash[[:space:]]+[A-Za-z0-9._/-]+\.test\.sh' \
   'ZZZ_SURFACE_6_REMOVED_NEVER_MATCHES'
 run_lint "$SB"; rc=$?
 assert_red "M13" "$rc"
@@ -1090,6 +1073,99 @@ assert_lacks "M35 — lib/ helper not named" "tests/scripts/lib/helper-gate.sh i
 assert_lacks "M35 — fixture .sh (no test- basename) not named" "tests/scripts/fixtures/testdata.sh is never run"
 }
 
+# =============================================================================================
+# M36-M40 — the consumed-workflows completeness arm (#9340, ADR-262 addendum; strict-equality
+# direction added 2026-11-13). The arm binds THREE copies — the live `grep -lE '\.test\.sh'`
+# derivation, the committed .txt, and the LINT_ORPHAN_BATTERY_PATHS enumeration block — and each
+# copy can drift in a direction no other check sees. M36/M37 cover live ⊆ .txt; M38/M39 cover
+# .txt == array in both directions; M40 covers the derivation going vacuous.
+# =============================================================================================
+run_M36() {
+EXPECTED_ASSERTIONS=2   # declared floor — aggregated per-row at .rc replay; a hollowed row FATALs
+row M36 "completeness arm: a new workflow naming .test.sh missing from the .txt reds"
+new_sandbox m36
+# The derivation greps the workflow DIRECTORY (never the index), so an on-disk file is the
+# honest fixture — same convention as the M9/M10 workflow edits.
+cat > "$SB/.github/workflows/m36-added.yml" <<'YML' || harness_die "M36 workflow write"
+name: m36-added
+on: [push]
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - run: bash scripts/m36-added.test.sh
+YML
+run_lint "$SB"; rc=$?
+assert_red "M36" "$rc"
+assert_has "M36 — the missing-member ERROR names the new workflow" \
+  ".github/workflows/m36-added.yml names .test.sh (it can feed surfaces 5/6) but is missing from scripts/lint-orphan-consumed-workflows.txt"
+}
+
+run_M37() {
+EXPECTED_ASSERTIONS=3   # declared floor — aggregated per-row at .rc replay; a hollowed row FATALs
+row M37 "completeness arm: dropping a live member from the .txt reds"
+new_sandbox m37
+# validate-vector-config.yml is live (it carries the S5 `run: bash …` step M10 mutates), so
+# dropping it exercises the live ⊆ .txt direction — and the strict-equality direction too, since
+# the array still lists it; the asserted kill is attributable to the named ERROR either way.
+_before=$(grep -c '^\.github/workflows/validate-vector-config\.yml$' "$SB/scripts/lint-orphan-consumed-workflows.txt")
+sed -i '/^\.github\/workflows\/validate-vector-config\.yml$/d' "$SB/scripts/lint-orphan-consumed-workflows.txt" || harness_die "M37 sed"
+_after=$(grep -c '^\.github/workflows/validate-vector-config\.yml$' "$SB/scripts/lint-orphan-consumed-workflows.txt")
+[[ "$_before" == 1 && "$_after" == 0 ]] || harness_die "M37: the mutation did not land (before=${_before} after=${_after})"
+pass "M37 precondition: the member was present exactly once and is gone"
+run_lint "$SB"; rc=$?
+assert_red "M37" "$rc"
+assert_has "M37 — the missing-member ERROR names the dropped member" \
+  ".github/workflows/validate-vector-config.yml names .test.sh (it can feed surfaces 5/6) but is missing from scripts/lint-orphan-consumed-workflows.txt"
+}
+
+run_M38() {
+EXPECTED_ASSERTIONS=3   # declared floor — aggregated per-row at .rc replay; a hollowed row FATALs
+row M38 "strict equality: a .github/workflows/* element dropped from LINT_ORPHAN_BATTERY_PATHS reds"
+new_sandbox m38
+# The .txt still lists the member, so only the array→.txt direction of the strict-equality arm
+# can name this — ci.yml would NOT work here (it also arrives via PR_GATE_MACHINERY_PATHS).
+_before=$(grep -c '^  "\.github/workflows/validate-vector-config\.yml"$' "$SB/scripts/lib/test-relevance-paths.sh")
+sed -i '/^  "\.github\/workflows\/validate-vector-config\.yml"$/d' "$SB/scripts/lib/test-relevance-paths.sh" || harness_die "M38 sed"
+_after=$(grep -c '^  "\.github/workflows/validate-vector-config\.yml"$' "$SB/scripts/lib/test-relevance-paths.sh")
+[[ "$_before" == 1 && "$_after" == 0 ]] || harness_die "M38: the mutation did not land (before=${_before} after=${_after})"
+pass "M38 precondition: the array element was present exactly once and is gone"
+run_lint "$SB"; rc=$?
+assert_red "M38" "$rc"
+assert_has "M38 — the strict-equality ERROR names the .txt-only member and both files" \
+  ".github/workflows/validate-vector-config.yml is listed in scripts/lint-orphan-consumed-workflows.txt but is NOT an element of LINT_ORPHAN_BATTERY_PATHS"
+}
+
+run_M39() {
+EXPECTED_ASSERTIONS=2   # declared floor — aggregated per-row at .rc replay; a hollowed row FATALs
+row M39 "strict equality: a .txt member no array element matches reds"
+new_sandbox m39
+# 'zzzz-' sorts after every real member (last is workspaces-luks-verify.yml), so the append
+# keeps the file sorted — the red is attributable to strict equality, not the sort guard.
+printf '%s\n' '.github/workflows/zzzz-m39-only-in-txt.yml' >> "$SB/scripts/lint-orphan-consumed-workflows.txt" || harness_die "M39 append"
+LC_ALL=C sort -c "$SB/scripts/lint-orphan-consumed-workflows.txt" \
+  || harness_die "M39: the appended member left the enumeration unsorted — the kill would be attributable to the sort guard, not strict equality"
+run_lint "$SB"; rc=$?
+assert_red "M39" "$rc"
+assert_has "M39 — the strict-equality ERROR names the .txt-only member and both files" \
+  ".github/workflows/zzzz-m39-only-in-txt.yml is listed in scripts/lint-orphan-consumed-workflows.txt but is NOT an element of LINT_ORPHAN_BATTERY_PATHS"
+}
+
+run_M40() {
+EXPECTED_ASSERTIONS=2   # declared floor — aggregated per-row at .rc replay; a hollowed row FATALs
+row M40 "completeness arm: the derivation narrowed to empty is a named vacuity ERROR"
+new_sandbox m40
+# Narrow the glob to a directory that does not exist — nullglob leaves an empty operand list,
+# the derivation writes an empty live set, and only the floor separates that from a clean pass.
+mutate_or_die "$SB/scripts/lint-orphan-test-suites.sh" \
+  '_consumed_workflows=( "$WORKFLOW_DIR"/*.yml "$WORKFLOW_DIR"/*.yaml )' \
+  '_consumed_workflows=( "$WORKFLOW_DIR"/zzz-no-such-dir/*.yml )'
+run_lint "$SB"; rc=$?
+assert_red "M40" "$rc"
+assert_has "M40 — the vacuity floor names the narrowed derivation" \
+  "enumerated 0 workflow(s) naming .test.sh, below the tripwire of 20"
+}
+
 # --- Row dispatch: bounded-parallel -----------------------------------------------------------
 # Every row builds its own sandbox from PRISTINE (read-only once the harness is built) and
 # asserts against its own .lint-out — the matrix is order-free by construction. Serial cost was
@@ -1107,7 +1183,7 @@ assert_lacks "M35 — fixture .sh (no test- basename) not named" "tests/scripts/
 #   * PASS/FAIL/ROWS live in the worker's subshell; each row writes its counters
 #     to $TMP/rows/<id>.rc (PASS FAIL DECLARED ELAPSED) and the parent aggregates them during
 #     the ordered replay below, so the floors and the summary see exactly the serial numbers.
-ROW_IDS="C0 M1 M2 M3 M4 M5 M6 M7 M8 M9 M10 M11 M12 M13 M14 M15 M16 M17 M18 M19 M20 M21 M22 M23 M24 M25 M26 M27 M28 M29 M30 M31 M32 M33 M34 M35"
+ROW_IDS="C0 M1 M2 M3 M4 M5 M6 M7 M8 M9 M10 M11 M12 M13 M14 M15 M16 M17 M18 M19 M20 M21 M22 M23 M24 M25 M26 M27 M28 M29 M30 M31 M32 M33 M34 M35 M36 M37 M38 M39 M40"
 JOBS="${SOLEUR_ORPHAN_MUT_JOBS:-8}"
 # JOBS feeds arithmetic in the pool gate — an unsettable-to-0 or non-numeric value would spin
 # the `running >= JOBS` wait forever, and the arithmetic context must never see a non-digit
@@ -1129,7 +1205,7 @@ mkdir -p "$TMP/rows" || harness_die "row-dispatch mkdir"
 # EXEC_IDS is the dispatched set, recorded PARENT-SIDE (worker subshells cannot tick parent
 # state) at the moment each worker spawns. Replay and aggregation iterate it — never
 # re-derived, because `in_range` is stateful (a second pass doubles _site_seq) and a substring
-# membership test is wrong (M1 is a prefix of M10..M16). C0 dispatches ahead of the range
+# membership test is wrong (M1 is a prefix of M10..M35). C0 dispatches ahead of the range
 # gate: it is the unconditional control, not a gated site. `in_range` stays a standalone
 # statement — as the left operand of `&&` before `&`, bash binds the AND-list into the
 # backgrounded subshell and the parent's counters would read zero.
@@ -1188,15 +1264,15 @@ for _id in "${EXEC_IDS[@]}"; do
   fi
   if [[ ! "${_d:-}" =~ ^[0123456789]+$ ]]; then
     echo "FATAL: row $_id wrote no declared assertion count (3rd .rc field) — a row without an expectation is a floor this battery refuses to estimate" >&2
-    exit 1
+    exit 2
   fi
   if (( _d < 1 )); then
     echo "FATAL: row $_id declared a ZERO assertion floor — under-declaring is the silent direction; every mutation row must assert something" >&2
-    exit 1
+    exit 2
   fi
   if (( _p + _f < _d )); then
     echo "FATAL: row $_id ran $((_p + _f)) assertions, expected >= ${_d} — the row was hollowed out; an over-delivering sibling cannot subsidize it" >&2
-    exit 1
+    exit 2
   fi
   echo "    row $_id: $((_p + _f))/${_d} assertions, ${_t:-?}s"
   PASS=$((PASS + _p)); FAIL=$((FAIL + _f)); ROWS=$((ROWS + 1))
@@ -1208,13 +1284,15 @@ done
 # WHY THIS IS A ROW AND NOT A COMMENT. The linter's fail-closed path for an unanswered
 # `--print-suite-globs` is "the flag reads as an unknown TEST_GROUP, so the runner exits 2".
 # That holds ONLY when TEST_GROUP is unset. This suite runs as a registered suite inside
-# `test-all.sh`, which exports `TEST_GROUP=<shard>` — so the child inherits a VALID group, never
+# `test-all.sh`; whenever the caller exported `TEST_GROUP=<shard>` the child inherits a VALID group, never
 # reaches the unknown-group branch, and runs the whole shard instead. The shard contains this
-# suite. It mutates and re-invokes. Unbounded recursion.
+# suite. It mutates and re-invokes. Unbounded recursion. (Since #11939 the runner drops the
+# export attribute of TEST_GROUP, so a runner-spawned copy no longer inherits it; the scrub stays as defence for
+# direct runs and for callers that export it, which is what this row pins.)
 #
 # Measured 2026-08-13: TEST_GROUP unset -> 65 passed in 10 s; TEST_GROUP=scripts -> still running
-# at 120 s with three nested copies alive. It reproduces in CI (which sets TEST_GROUP per shard)
-# and in the documented local exit gate, and it did NOT reproduce standalone — which is precisely
+# at 120 s with three nested copies alive. It reproduced under a caller that exported the group (the
+# monitor's step env) and in the documented local exit gate, and it did NOT reproduce standalone — which is precisely
 # why a green run of this very suite could not see it.
 #
 # Asserted structurally, on the invocation construct rather than a bare token: a comment
@@ -1224,7 +1302,7 @@ _r1_line=$(grep -nE '^[[:space:]]*env -u TEST_GROUP .*bash "\$RUNNER" --print-su
 if [[ -n "$_r1_line" ]]; then
   pass "R1 — the runner query clears TEST_GROUP (no shard inheritance, no recursion)"
 else
-  fail "R1 — scripts/lint-orphan-test-suites.sh queries the runner WITHOUT 'env -u TEST_GROUP'. Inside test-all.sh the child inherits a valid shard name, the unknown-group fail-closed branch is unreachable, and an unanswered --print-suite-globs runs the whole shard recursively."
+  fail "R1 — scripts/lint-orphan-test-suites.sh queries the runner WITHOUT 'env -u TEST_GROUP'. Whenever the caller exported TEST_GROUP the child inherits a valid shard name, the unknown-group fail-closed branch is unreachable, and an unanswered --print-suite-globs runs the whole shard recursively."
 fi
 ROWS=$(( ROWS + 1 ))
 
@@ -1294,27 +1372,19 @@ else
 fi
 
 # FLOORS — equality, not thresholds, so a deleted site can never read as a smaller green.
-# _site_seq counts every gated call site (M1..M16): a removed row FATALs here even when the
+# _site_seq counts every gated call site (M1..M40): a removed row FATALs here even when the
 # range it fell in still produces a green half. (The old MIN_ROWS=18 was a floor over 19 sites
 # — deleting R1 or R1b stayed green. Equality removes that slack; conservation below pins the
 # unconditional sites.)
 echo ""
-if (( _site_seq != DECLARED_TOTAL )); then
-  echo "FATAL: ${_site_seq} gated row sites reached the range gate, expected ${DECLARED_TOTAL} — a declared row was deleted or reordered, so the registered --rows ranges no longer name the real matrix." >&2
-  exit 1
-fi
-_EXPECTED_EXECUTED=$(( ROWS_HI == 0 ? DECLARED_TOTAL : ROWS_HI - ROWS_LO + 1 ))
-if (( EXECUTED != _EXPECTED_EXECUTED )); then
-  echo "FATAL: ${EXECUTED} rows dispatched, expected ${_EXPECTED_EXECUTED} for --rows ${ROWS_LO}-${ROWS_HI} — the gate mis-selected." >&2
-  exit 1
-fi
+rows_gate_floor   # shared lib: _site_seq == declared total, EXECUTED == in-range count, >= 1
 # Conservation over UNCONDITIONAL sites: ROWS counts C0 + executed gated rows + R1 + R1b + R2. A
 # deleted R1/R1b/R2/C0 drops ROWS below EXECUTED+4 — the check that makes removing an
 # unconditional row loud.
 _UNCONDITIONAL_SITES=4
 if (( ROWS != EXECUTED + _UNCONDITIONAL_SITES )); then
   echo "FATAL: ${ROWS} rows ran but EXECUTED+${_UNCONDITIONAL_SITES} = $((EXECUTED + _UNCONDITIONAL_SITES)) — an unconditional site (C0, R1, R1b, R2) was deleted or double-counted." >&2
-  exit 1
+  exit 2
 fi
 # Parent-side assertion floor: assertions that live OUTSIDE workers — the enumeration pass,
 # the normalisation pass, R1, R1b, and the positive control's net +1 — so a hollowed
@@ -1323,7 +1393,7 @@ fi
 MIN_PARENT_ASSERTIONS=5
 if (( PASS + FAIL - WORKER_ASSERTS < MIN_PARENT_ASSERTIONS )); then
   echo "FATAL: only $((PASS + FAIL - WORKER_ASSERTS)) unconditional assertions ran, expected >= ${MIN_PARENT_ASSERTIONS} — an unconditional site (harness enumeration/normalise, R1, R1b, positive control) was hollowed or deleted." >&2
-  exit 1
+  exit 2
 fi
 
 echo "lint-orphan-test-suites.test.sh: ${ROWS} rows (${EXECUTED} gated of ${DECLARED_TOTAL}), $PASS passed, $FAIL failed"

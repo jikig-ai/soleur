@@ -55,6 +55,8 @@
 #   - cloud-init-inngest-provision-unit.test.sh  Tier B: systemd 255 as PID 1 in a
 #                                       privileged ubuntu:24.04 container (#8562); Tier A
 #                                       and the static rows need no docker
+#   (+ bastion-runcmd-rehearsal.test.sh, DEDICATED below: real cloud-init boots in privileged
+#    ubuntu:24.04 containers, ~5 min; CI runs it only in the bastion-boot-rehearsal job, #12941)
 #
 # On a non-CI host all six exit 0 when docker is missing or unreachable — the
 # first two skip the suite outright; the other four print a SKIP verdict and
@@ -189,8 +191,9 @@
 # orphan scan) is testable in under a second — a runner whose correctness could
 # only be checked by a 25-minute full run would not, in practice, be checked.
 # `--enumerate` prints `SUITE_REGISTRATION<TAB><path>` rows for the EXECUTE set
-# (privileged excluded) — it is shard-insensitive by design: the manifest
-# generator consumes the full set for its ⊆ lint.
+# (privileged and dedicated excluded — no leg times either) — it is
+# shard-insensitive by design: the manifest generator consumes the full set for
+# its ⊆ lint.
 #
 # EXIT CONTRACT — THE SHAPE OF THE NON-ZERO IS LOAD-BEARING (#7429).
 #
@@ -335,7 +338,7 @@ SOLEUR_INFRA_DIR="${SOLEUR_INFRA_DIR:-apps/web-platform/infra}"
 
 # Derivation is the FILESYSTEM GLOB, not a workflow `run: bash` scrape (ADR-252):
 # presence under SOLEUR_INFRA_DIR IS registration — a suite on disk is in the
-# execute set unless it carries a justified PRIVILEGED exclusion below. The scrape
+# execute set unless it carries a justified PRIVILEGED or DEDICATED exclusion below. The scrape
 # this replaced could not see subdirectory suites (its basename class excluded `/`)
 # and made registration a second thing to remember — the #7076 blind spot, nine
 # suites (6 subdir + 3 sudo) that CI ran but this runner never derived.
@@ -378,10 +381,11 @@ done
 
 # Two name-space invariants the machinery depends on, asserted once at derive
 # time rather than degenerating per-suite:
-#  (a) BASENAMES must be unique — PRIVILEGED_WHY is basename-keyed, so a second
-#      `workspaces-luks-loopback.test.sh` in a subdirectory would inherit the
-#      exclusion and run NOWHERE while the gate's sudo grep stayed satisfied by
-#      the original's step.
+#  (a) BASENAMES must be unique — PRIVILEGED_WHY and DEDICATED_JOB_WHY are both
+#      basename-keyed, so a second `workspaces-luks-loopback.test.sh` (or
+#      `bastion-runcmd-rehearsal.test.sh`) in a subdirectory would inherit the
+#      exclusion and run NOWHERE while the gate's invocation check stayed satisfied
+#      by the original's step.
 #  (b) LOG KEYS must be unique — the shim munges a path to `a_b.test.sh` for its
 #      .log/.meta/.trow files, so `infra/a/b.test.sh` and `infra/a_b.test.sh`
 #      share one key: interleaved capture, a lost kill-rc, a dropped timing row.
@@ -389,7 +393,7 @@ done
   _dup="$(printf '%s\n' "${ALL_SUITES[@]##*/}" | LC_ALL=C sort | uniq -d | head -1)"
   [[ -z "$_dup" ]] || {
     echo "FATAL: duplicate suite basename '$_dup' — basenames must be unique across" >&2
-    echo "       ${SOLEUR_INFRA_DIR} (PRIVILEGED_WHY and the registration gate key on them)." >&2
+    echo "       ${SOLEUR_INFRA_DIR} (PRIVILEGED_WHY, DEDICATED_JOB_WHY and the registration gate key on them)." >&2
     exit 2
   }
   _dup="$(printf '%s\n' "${ALL_SUITES[@]//\//_}" | LC_ALL=C sort | uniq -d | head -1)"
@@ -432,14 +436,57 @@ for _s in "${ALL_SUITES[@]}"; do
   fi
 done
 unset _s
-_EXECUTABLE_N=${#SUITES[@]}
+
+# DEDICATED — derived, never executed by this runner in any mode (sharded or
+# unsharded), exactly like PRIVILEGED (#12941, CTO rulings Q6/Q25). CI runs it in
+# the job its value names; locally, run it directly (`bash <path>`). A suite
+# lands here when it cannot ride a ship battery: the bastion rehearsal boots real
+# cloud-init 9 times in privileged systemd containers (~5 min). It is DERIVED
+# (presence = registration, ADR-252, so it stays counted and visible: `--list`
+# and every run print one `SKIP dedicated:` line naming the owning job and the
+# direct invocation) and omitted from `--enumerate`, so the shard manifest never
+# tables a row no leg can time. The value names the owning job as
+# `runs in the <job> job`; the registration gate
+# (.github/scripts/test/test-infra-suite-registration.sh) reads that name and
+# requires an unmasked `bash <path>` step in that job of infra-validation.yml —
+# the exclusion waives the legs, never the invocation.
+declare -A DEDICATED_JOB_WHY=(
+  [bastion-runcmd-rehearsal.test.sh]="real cloud-init boots, ~5 min; runs in the bastion-boot-rehearsal job (#12941)"
+)
+_dedicated_job() {  # $1 = basename -> the owning job named in its DEDICATED_JOB_WHY value
+  local _w="${DEDICATED_JOB_WHY[$1]-}"
+  if [[ "$_w" =~ runs\ in\ the\ ([A-Za-z0-9_-]+)\ job ]]; then
+    printf '%s' "${BASH_REMATCH[1]}"
+  else
+    printf '%s' "<no job named>"
+  fi
+}
+DED_SUITES=()
+ENUM_SUITES=()
+for _s in "${SUITES[@]}"; do
+  if [[ -n "${DEDICATED_JOB_WHY[${_s##*/}]+x}" ]]; then
+    DED_SUITES+=("$_s")
+  else
+    ENUM_SUITES+=("$_s")
+  fi
+done
+unset _s
+SUITES=("${ENUM_SUITES[@]}")
+_ded_skip_lines() {  # one `SKIP dedicated:` line per DEDICATED suite (--list and every run)
+  local _s
+  for _s in "${DED_SUITES[@]}"; do
+    printf '  SKIP dedicated: %s — owner: %s — %s; run locally: bash %s\n' "$_s" \
+      "$(_dedicated_job "${_s##*/}")" "${DEDICATED_JOB_WHY[${_s##*/}]}" "$_s"
+  done
+}
 
 # SUITE_REGISTRATION enumerate — the machine-readable form the shard-manifest
 # generator (`regenerate-shard-manifest.py --group infra`) consumes for its ⊆
-# lint. Emits the EXECUTE set only: privileged suites are never timed by this
-# runner, so tabling them would red the lint on a row no leg can produce.
+# lint. Emits the LEG execute set only: privileged suites are never timed by this
+# runner, and dedicated suites are never timed by a leg, so tabling either would
+# red the lint on a row no leg can produce.
 if [[ "${1:-}" == "--enumerate" ]]; then
-  printf 'SUITE_REGISTRATION\t%s\n' "${SUITES[@]}"
+  printf 'SUITE_REGISTRATION\t%s\n' "${ENUM_SUITES[@]}"
   exit 0
 fi
 
@@ -472,6 +519,8 @@ if [[ -n "${SOLEUR_INFRA_SHARD+x}" ]]; then
   fi
   echo "[shard] SOLEUR_INFRA_SHARD resolved k/N = ${_SHARD_K}/${_SHARD_N}"
 fi
+
+_EXECUTABLE_N=${#SUITES[@]}
 
 # Shard-assignment manifest (ADR-240 pattern): the committed
 # apps/web-platform/infra/suite-shard-legs.tsv maps suite path -> leg from
@@ -556,6 +605,7 @@ if (( _SHARD_N > 0 )); then
       echo "[shard] manifest assignment active: ${_shard_mcount} suite(s) from ${_shard_mfile}" >&2
     fi
   fi
+  _dur_file="${_shard_mfile%/*}/suite-durations.tsv"  # heavy-first dispatch reads the table beside the manifest
   unset _shard_mfile _shard_mn _mline _mlbl _mleg _mrest _mdup _shard_mcount _shard_mval
 
   # Apply the partition. Manifest rows hit by label; an untabled suite (added
@@ -582,6 +632,28 @@ if (( _SHARD_N > 0 )); then
   done
   SUITES=("${_assigned[@]}")
   unset _assigned _ord _s _leg _mi
+
+  # Heavy-first dispatch (#11568). xargs hands suites out in list order, and that order is the
+  # path-sorted one, so a long suite whose name sorts late (workspaces-boot-unlock, ~690 s at
+  # -P 4) started ~210 s into leg 4/4 and the leg ran past its 15-minute ceiling (run
+  # 40964559289) although the suites summed to only ~1900 s over four slots. Longest-first
+  # puts the critical path at the front, so leg wall ~ max(longest suite, sum/JOBS) instead of
+  # start-offset + longest. Order only: the set, the accounting and every verdict are
+  # unchanged. Unmeasured suites rank as the table default (4000 ms); no table -> sorted order.
+  if (( _shard_manifest_active == 1 )) && [[ -f "$_dur_file" ]]; then
+    declare -A _dur_ms=()
+    while IFS=$'\t' read -r _dl _dm _dr; do
+      case "$_dl" in "" | "#"*) continue ;; esac
+      [[ "$_dm" =~ ^[0123456789]{1,9}$ ]] && _dur_ms["$_dl"]=$(( 10#$_dm ))
+    done < "$_dur_file"
+    mapfile -t SUITES < <(
+      for _s in "${SUITES[@]}"; do
+        printf '%s\t%s\n' "${_dur_ms[$_s]:-4000}" "$_s"
+      done | LC_ALL=C sort -t$'\t' -k1,1nr -k2,2 | cut -f2
+    )
+    unset _dur_ms _dl _dm _dr _s
+  fi
+  unset _dur_file
 
   # Zero-assignment is a REFUSAL, not an empty green leg: a leg that owns
   # nothing would report "0 failed" and read as coverage.
@@ -649,8 +721,11 @@ _SUITE_BOUNDS=(
   "apps/web-platform/infra/git-data-ownership.test.sh=300"
   # #8609: the Guard 7 mutation rows took the suite from ~360 to 485 assertions. At 180 s it was
   # bound-killed mid-run (rc=124 at 180 s, run 36730312987) while green; measured 385 s serial on a
-  # contended local host. 540 s matches the other mutation-heavy suites below and fits the 15-min leg.
-  "apps/web-platform/infra/ci-deploy.test.sh=540"
+  # contended local host. 540 s matched the other mutation-heavy suites at the time.
+  # #11568: at 735 assertions the suite now measures ~350 s serial locally and >540 s on a contended
+  # hosted leg (rc=124 at 540 s, run 40951090093 leg 2/4, twice) while green. 900 s is ≥1.5x that
+  # worst observed and still fits the leg ceiling.
+  "apps/web-platform/infra/ci-deploy.test.sh=900"
   "apps/web-platform/infra/cloud-init-plugin-seed.test.sh=60"
   "apps/web-platform/infra/cloud-init-web-zot-seed.test.sh=300"
   "apps/web-platform/infra/registry-userdata-budget.test.sh=120"
@@ -711,6 +786,23 @@ _SUITE_BOUNDS=(
   # block's >=1.5x-worst-observed rule and the sibling entries' same basis — a slow day renders as
   # this suite's RED, not a step-ceiling kill.
   "apps/web-platform/infra/git-data-wipe-assert.test.sh=720"
+  # #11388 (review of PR 11483): the family-wide alert structure suite runs its mutation battery as ~85 inner
+  # runs (6 at a time), each a 10-12 s lexer pass, so about 7 runnable processes compete for 4 vCPUs. Measured
+  # ~124 s wall idle and 495 s at 6-way load on the dev host (faster than a 4-core CI runner; CI width is 4)
+  # against the 360 s default. Pin at 720 (git-data-wipe-assert precedent; ~1.5x the 495 s loaded figure)
+  # so a starved leg renders as this suite's own RED rather than a leg timeout.
+  "apps/web-platform/infra/betterstack-alert-structure.test.sh=720"
+  # #11669: ~141-150 s serial, but bound-killed at the 360 s default (rc=124, every visible row ok) on leg 2/4
+  # beside ci-deploy and betterstack-alert-structure. Pin at 720 (~2x the kill point); a real hang still renders
+  # as this suite's own RED before the leg's 15-minute ceiling.
+  "apps/web-platform/infra/cron-egress-nftables.test.sh=720"
+  # #11294 (key-rotate-workflow.test.sh): ~240 s serial on a quiet dev host, ~420-450 s measured on a loaded one (~590 assertions: ~480
+  # behavioural scenarios plus ~165 mutation rows, each a run of the script under env -i), so the 360 s default would bound-kill it
+  # on a starved -P 4 leg while green. Pin at 840 (about 1.9x the loaded figure): a bound EQUAL to the leg's 15-minute
+  # ceiling (900 s, which also covers ~60 s of leg setup) would cancel the whole leg anonymously on a hang instead of failing this suite by name.
+  # The weight row (suite-durations.tsv) is an ESTIMATE, never measured on CI: the first CI wall time of this suite's leg must be recorded
+  # (ADR-317, the runbook residuals), and the suite moves to a lighter leg if the leg exceeds ~700 s.
+  "apps/web-platform/infra/key-rotate-workflow.test.sh=840"
 )
 export SOLEUR_SUITE_TIMEOUTS="${_SUITE_BOUNDS[*]}"
 export SOLEUR_SUITE_TIMEOUT_DEFAULT
@@ -768,6 +860,12 @@ if (( LIST_ONLY )); then
     for _s in "${PRIV_SUITES[@]}"; do
       printf '  SKIP privileged: %s — %s\n' "$_s" "${PRIVILEGED_WHY[${_s##*/}]}"
     done
+  fi
+  if (( ${#DED_SUITES[@]} > 0 )); then
+    echo ""
+    echo "Dedicated — derived but NOT executed here, sharded or unsharded (${#DED_SUITES[@]}; CI runs"
+    echo "each in the job named below):"
+    _ded_skip_lines
   fi
   if (( _SHARD_N > 0 )); then
     echo ""
@@ -894,6 +992,11 @@ if (( ${#PRIV_SUITES[@]} > 0 )); then
   echo "(${#PRIV_SUITES[@]} privileged suite(s) derived but not executed — CI runs them"
   echo " via 'sudo bash' in deploy-script-tests-fixed.)"
 fi
+if (( ${#DED_SUITES[@]} > 0 )); then
+  echo "(${#DED_SUITES[@]} dedicated suite(s) derived but not executed — CI runs each in its own job:"
+  _ded_skip_lines
+  echo ")"
+fi
 
 # The child still emits `PASS <path>` / `RED  <path>` FIRST and in the same byte shape — every
 # downstream consumer anchors on it.
@@ -922,9 +1025,9 @@ fi
 # An EMPTY execute set must not reach xargs: `printf '%s\n' "${SUITES[@]}"` on an
 # empty array emits one newline, and `-I{}` would run the shim once with s=""
 # — a phantom suite with an empty log key. Reachable in fixtures where every
-# derived basename is privileged.
+# derived basename is privileged or dedicated.
 (( ${#SUITES[@]} > 0 )) || {
-  echo "FATAL: the execute set is empty — every derived suite is privileged." >&2
+  echo "FATAL: the execute set is empty — every derived suite is privileged (PRIVILEGED_WHY) or dedicated (DEDICATED_JOB_WHY)." >&2
   echo "       Dispatching would fabricate a phantom suite; refusing." >&2
   exit 2
 }
@@ -1267,7 +1370,7 @@ emit_unaccounted_names() {
 # each child's own `.trow` file, concatenated single-threaded strictly after
 # xargs — never appended by the children (a shared open file description is not
 # PIPE_BUF-atomic). UNACCOUNTED suites (shim killed, no .meta/.trow) and the
-# privileged set get explicit `skip=` rows so the feed names the gap rather than
+# privileged and dedicated sets get explicit `skip=` rows so the feed names the gap rather than
 # omitting it; the generator's skip=/FAIL exclusions drop them from the balance.
 # BEFORE the logdir reap below — the .trow files live under it.
 if [[ -n "${_TIMINGS_OUT:-}" ]]; then
@@ -1281,6 +1384,9 @@ if [[ -n "${_TIMINGS_OUT:-}" ]]; then
     fi
     if (( ${#PRIV_SUITES[@]} > 0 )); then
       for _s in "${PRIV_SUITES[@]}"; do printf '%s\t0\tskip=privileged\n' "$_s"; done
+    fi
+    if (( ${#DED_SUITES[@]} > 0 )); then
+      for _s in "${DED_SUITES[@]}"; do printf '%s\t0\tskip=dedicated\n' "$_s"; done
     fi
   } > "${_TIMINGS_OUT}" || \
     echo "WARNING: could not write timings feed to ${_TIMINGS_OUT}" >&2

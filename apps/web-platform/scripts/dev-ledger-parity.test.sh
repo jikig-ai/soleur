@@ -2913,7 +2913,7 @@ first_line() { grep -n -m1 -- "$1" "$CALLLOG" | cut -d: -f1 || true; }
 last_line() { grep -n -- "$1" "$CALLLOG" | tail -n 1 | cut -d: -f1 || true; }
 units() { grep -c '^psql -f' "$CALLLOG" || true; }
 zero_writes() { [[ "$(units)" == "0" && ! -s "$PAYLOAD" && ! -s "$BREACH" ]]; }
-one_unit() { [[ "$(units)" == "1" && ! -s "$BREACH" ]] && [[ "$(grep -c '^=== unit argv:' "$PAYLOAD" || true)" == "1" ]]; }
+one_unit() { [[ "$(units)" == "1" && ! -s "$BREACH" && "$(grep -c '^=== unit argv:' "$PAYLOAD" || true)" == "1" ]]; }
 cas_of() { printf "DELETE FROM public._schema_migrations WHERE filename = '%s' AND content_sha = '%s';" "$1" "$2"; }
 payload_line() { grep -nF -m1 -- "$1" "$PAYLOAD" | cut -d: -f1 || true; }
 
@@ -4112,6 +4112,12 @@ PIN_LATER=$(tr '\n' ' ' <<'LIST'
 160_dsar_export_audit_pii_cascade_null_carveout.down.sql
 161_audit_github_token_use_cascade_null_carveout.down.sql
 162_action_sends_message_id_cascade_null_carveout.down.sql
+176_users_restrictive_policy_subqueries.down.sql
+181_messages_owner_draft_update.down.sql
+188_workspace_kb_sync_pull_blocked.down.sql
+196_workspace_tree_erasure_retained_and_paging.down.sql
+197_workspace_tree_erasure_hosts_and_late_members.down.sql
+198_approval_request_vend_surfaces.down.sql
 LIST
 )
 if [[ "$scan_rc" == "0" && "${#DOWNS[@]}" -ge 95 && "$(grep -c . <<<"$scan")" == "${#DOWNS[@]}" \

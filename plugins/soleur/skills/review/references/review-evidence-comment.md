@@ -1,7 +1,7 @@
 # Review-Evidence comment and the agent-review merge gate
 
-Loaded by `soleur:review` step 3 (after `emit-review-trailer.sh` succeeds) and linked from the arm steps of
-`soleur:ship` and `soleur:merge-pr`. This is the one copy of the gate text; the skills link here.
+Loaded by `soleur:review` step 3 (after `emit-review-trailer.sh` succeeds) and linked from every arm site listed
+in `## Arm check`. This is the one copy of the gate text; the skills link here.
 
 ## The gate
 
@@ -15,22 +15,165 @@ Domain surfaces additionally need a binding ruling from the owning agent before 
 ruling route in [technical-ruling-delegation.md](../../brainstorm-techniques/references/technical-ruling-delegation.md),
 and recorded in the comment's `domain-ruling` field:
 
-- legal text, the Art. 30 register, privacy, terms or DPA: `soleur:legal:clo`;
+- legal text, the Art. 30 register, privacy, terms or DPA, and a legal duty or obligation stated in an ops file
+  (script message, workflow description): `soleur:legal:clo`;
 - `infra/`, terraform, migrations, production writes, destructive operations or `.github/workflows`:
   `soleur:engineering:cto`, plus the review panel's infra and data seats;
 - auth, secrets and URL or input-validation code: `soleur:engineering:review:security-sentinel` is in the panel;
 - the `single-user incident` and `aggregate pattern` tiers add `soleur:engineering:review:user-impact-reviewer`.
 
+A CLO read bound to a set of legal paths does not cover duty prose in an ops file outside that set, whenever it was
+written. Check with `git diff origin/main...HEAD -- scripts/ infra/ .github/workflows/ apps/*/infra/` for obligation-shaped
+wording, then make each hit a pointer to the legal record or add its file to the read's scope (PR #13531, where a
+verdict line restated a duty the CLO never read).
+
+## Stacked branch after a squash-merged base
+
+On a stacked branch whose base PR was squash-merged, the base's own `Reviewed-By-Soleur` trailers sit in `origin/main..HEAD`, so `emit-review-trailer.sh` skips as "already carries a trailer". Supersede by hand: an empty commit whose body names the inherited trailer commits and why, final paragraph trailers only, verified with `git interpret-trailers --parse`. **Why:** #13500 — #13376's round-3 trailers blocked this PR's own. See `knowledge-base/project/learnings/2026-12-04-a-stacked-branch-after-its-base-squash-merges-needs-the-replay-tree-not-a-merge.md`.
+
 ## The comment
 
 A commit trailer is invisible to a reader of `gh pr merge`, so post one PR comment after the trailer. A comment is
 not a push, so it is also safe on a PR already in the merge queue. State what actually ran, never more, and fill
-every placeholder from the review you ran (do not post the template as written):
+every placeholder from the review you ran, deriving each value with a command in the same call that posts it (`git rev-parse HEAD` for the head, full 40 hex: the archive-commit route refuses a short one, which can name a prefix-colliding commit; a sha typed from memory shipped wrong on #12307) — and `seats=`, the one value no command prints, from this session's own spawn records: an agent seat by the `subagent_type` of a call that returned substantive output, a skill-level or deterministic seat (the no-agent-id seats in `fix-round-seats.sh`) by its seat name, never from the planned roster; seats that returned nothing go in `missing=`, and the count must equal the `--agents-ran` passed to `emit-review-trailer.sh` (#13017 named three seats that never ran) (do not post the template as written):
 
 ```bash
-gh pr comment <number> --body "Review-Evidence: head=<short sha reviewed>; soleur:review ran; coverage=<full|degraded|partial-by-ruling>; tier=<resolved tier>; seats=<agents that returned>; missing=<names or none>; domain-ruling=<none|CLO|CTO>; unresolved-P1-P2=<n>; merge gate = agent review + green CI; no human approval required for non-production-mutating changes"
+gh pr comment <number> --body "Review-Evidence: head=<full sha reviewed>; soleur:review ran; coverage=<full|degraded|partial-by-ruling>; tier=<resolved tier>; seats=<agents that returned>; missing=<names or none>; domain-ruling=<none|CLO|CTO>; unresolved-P1-P2=<n>; merge gate = agent review + green CI; no human approval required for non-production-mutating changes"
 ```
 
+Then check the posted comment's format. `gh pr comment` prints the new comment's URL: replace `POSTED_URL` with it
+and run this block from the same checkout, before any new commit. It reads that comment by its id, never the latest
+comment (another poster may have commented since), reads it once more when the first read comes back empty or fails,
+requires the comment to sit on this checkout's PR (`gh pr view`, the same way the block takes the head from the
+checkout), and checks the first line only: `head=` is the full 40-hex reviewed head (`git rev-parse HEAD`), and
+`coverage=` and `unresolved-P1-P2=` each appear exactly once. It does not run the arm check below: the trailer commit
+is not pushed yet, so the arm check would refuse an honest comment here; the arm check still runs at every arm site.
+A degraded `coverage` or a nonzero `unresolved-P1-P2` passes this block, because an honest comment is well-formed.
+
+<!-- review-evidence-format-parse:start -->
+```bash
+CID=$(printf '%s\n' 'POSTED_URL' | sed -n 's/.*#issuecomment-\([0-9][0-9]*\)$/\1/p'); RH=$(git rev-parse HEAD); PR=$(gh pr view --json number --jq .number) || PR=
+[ -n "$CID" ] && [ -n "$PR" ] || { echo "EVIDENCE_FORMAT unread: comment-id=${CID:-none}; pr=${PR:-none}; substitute POSTED_URL or retry, then run this block again; do not post again"; exit 2; }
+Q='.issue_url + "\n" + .body'; R=$(gh api "repos/{owner}/{repo}/issues/comments/$CID" --jq "$Q") || R=; [ -n "$R" ] || R=$(gh api "repos/{owner}/{repo}/issues/comments/$CID" --jq "$Q") || R=
+IU=$(printf '%s\n' "$R" | head -n 1); B=$(printf '%s\n' "$R" | tail -n +2); [ -n "$B" ] || { echo "EVIDENCE_FORMAT unread: comment ${CID} read empty or failed twice; run this block again; do not post again"; exit 2; }
+case "$IU" in */issues/"$PR") ;; *) echo "EVIDENCE_FORMAT bad: comment-not-on-pr; comment=${CID}; issue_url=${IU:-none}; pr=${PR}"; exit 1 ;; esac
+L=$(printf '%s\n' "$B" | head -n 1 | tr -d '\r'); EH=$(printf '%s\n' "$L" | sed -n 's/^Review-Evidence: head=\([0-9a-f]\{40\}\); .*/\1/p')
+[ -n "$EH" ] && [ "$EH" = "$RH" ] && [ "$(printf '%s\n' "$L" | grep -o 'coverage=' | wc -l)" -eq 1 ] && [ "$(printf '%s\n' "$L" | grep -o 'unresolved-P1-P2=' | wc -l)" -eq 1 ] && echo "EVIDENCE_FORMAT ok: comment ${CID}" \
+  || { echo "EVIDENCE_FORMAT bad: comment=${CID}; reviewed=${RH:-none}; first-line=${L:-empty}"; exit 1; }
+```
+<!-- review-evidence-format-parse:end -->
+
+On `EVIDENCE_FORMAT unread` (exit 2) the block could not read the comment or the PR: no comment id in the URL (an
+unsubstituted `POSTED_URL`), a failed `gh pr view`, or two empty or failed reads. The comment may well exist, so
+substitute the URL or retry the block; never post again on `unread`, or the PR carries a duplicate. A second
+`unread` after substituting the URL ends the check: report the URL and the line, and stop; the arm check still gates. On
+`EVIDENCE_FORMAT bad` (exit 1), post the comment again from the template, once, and run the block on the new URL;
+`bad: comment-not-on-pr` means the comment landed on another PR (or the URL names one), so post it with this PR's
+number. A second `EVIDENCE_FORMAT bad` stops: report both URLs and the printed first lines, and post no third
+comment. **Why:** CTO rulings D11, F10 and R1, 2026-12-08: the arm check reads the remote head, which does not hold
+the unpushed trailer commit yet, so only the format is checked at post time.
+
+archive-kb's `## Evidence route after the archive commit` posts its line without this block and is exempt by
+construction: its `head=` and `carried-from=` are `sed` captures that admit only 40 hex characters, and every other
+first-line field (`archive-commit route`, `coverage=full`, `unresolved-P1-P2=0`) is fixed text, each field once.
+
 This is a self-attestation by the reviewing agent, not tamper-proof: anyone with comment access can post the same
-text and it survives later pushes. Read it against the head it names; a head that differs from the PR head, a
-`coverage` other than `full`, or a nonzero `unresolved-P1-P2` is not a pass.
+text and it survives later pushes. A `coverage` other than `full`, a nonzero `unresolved-P1-P2`, or a fix commit
+after the head it names is not a pass; the arm check below enforces all three.
+
+Under a merge queue, the head the comment covers must be the head that enters the queue: a fix commit pushed after
+the comment and left unreviewed rides the queue, and this repo's queue builds one entry at a time
+(`max_entries_to_build = 1`), so pulling the PR out and re-entering puts it at the back. Re-review the new commits
+and post a fresh comment before arming or re-arming auto-merge; when auto-merge is already armed,
+run `gh pr merge <number> --disable-auto` before editing for a fix, while the tree is clean and nothing is
+unpushed: some merge gates still refuse a disarm once an unpushed fix commit exists (#13490), and a red check does not
+cancel auto-merge (see
+`knowledge-base/project/learnings/workflow-issues/merge-queue-ejections-two-causes-and-fix-pr-guard-survivors-20261005.md`).
+**Why:** #12518 — four CI-guard fix commits entered
+the queue past the evidence head, and their P3 findings had to be fixed forward in #12633.
+
+## Arm check
+
+A delegated `gh pr merge ... --auto` (standing-delegation envelope) requires this check's first statement in its
+`Verification` section; see `standing-delegation.md` §"Review-Evidence arm check for delegated auto-merge".
+
+Ship's arm and CI-fix re-arm, merge-pr's merge gate, drain-prs §4's arm, product-roadmap's locked arm,
+merge-queue-dequeue.md's step 3 re-arm and settle-then-admin-merge.md's step 2 run this one check, and the
+re-arm instructions printed by sync-pr-behind.sh and merge-queue-jump.sh point here; it is the only copy. Never
+assign `H` or `EV` by hand: only the statement sets them.
+
+Not covered: first-party bots arm or merge their own PRs with no evidence check:
+`.github/scripts/bump-inngest-bootstrap-pin.sh` (`gh pr merge … --auto`, `enqueuePullRequest`),
+`.github/actions/bot-pr-with-synthetic-checks/action.yml` (`gh_app pr merge … --auto`),
+`apps/web-platform/server/inngest/functions/_cron-safe-commit.ts` (`enablePullRequestAutoMerge`, and a direct
+merge through the REST merge endpoint), `apps/web-platform/server/inngest/functions/cron-bug-fixer.ts` (`enableAutoMergeSquash`)
+and workflows generated by `soleur:schedule` (`gh pr merge --squash --auto`). Nor is the enqueue in
+`scripts/merge-queue-jump.sh`, which pins the head it reads, not the head evidence covers. Tracked in #12739.
+
+The check takes the
+latest `Review-Evidence:` comment, requires its first line to say `coverage=full` and `unresolved-P1-P2=0` (each
+field exactly once), requires its `head=` to be an ancestor of the PR head, and requires that no non-merge commit
+sits on the branch's first-parent line between the two. The first statement is the check and exits 1 on refusal;
+the second is the arm. Replace every `PR_NUMBER` token with the PR number before running either:
+
+```bash
+EV=$(gh pr view PR_NUMBER --json comments --jq '[.comments[].body|select(test("^\\s*review-evidence:";"i"))]|last // ""|split("\n")[0]|select(test("; coverage=full[; ]") and test("; unresolved-P1-P2=0([; ]|$)") and ([scan("coverage=")]|length==1) and ([scan("unresolved-P1-P2=")]|length==1))|capture("^Review-Evidence: head=(?<h>[0-9a-f]{7,40})[; ]").h') \
+  && H=$(gh pr view PR_NUMBER --json headRefOid --jq .headRefOid) \
+  && git merge-base --is-ancestor "$EV" "$H" \
+  && R=$(git rev-list --first-parent --no-merges "$EV..$H") && [ -z "$R" ] \
+  || { echo "ARM_CHECK refused: no passing evidence covers the PR head; evidence=${EV:-none}; unreviewed=$(echo ${R:-none})"; exit 1; }
+gh pr merge PR_NUMBER --squash --auto --match-head-commit "${H:?run the arm check in this call}"
+```
+
+Run the call from the checkout's cwd. Put nothing before the check except the lines the calling site prescribes, and
+never a `cd`, `pushd` or `popd`: in this repository `.claude/hooks/ship-kb-archive-gate.sh` refuses a `cd` or `pushd`
+before the check, a literal absolute path included, because the check's own `$(…)` puts a `)` between it and the
+merge, and it refuses a `popd` anywhere before the merge. Set the cwd in an earlier call.
+
+Where a skill wraps the merge in the merge-main lock, run the first statement and then the lock block in place of
+the second, all in one Bash call: the `exit 1` stops the call before the lock block, and the lock block's
+`${H:?…}` aborts if it runs without the check. End the lock block's first `gh pr merge` line at its
+`--match-head-commit` operand: the hook refuses text after it there (`; echo ...`, `2>&1`). A hook refusal is fixed by
+editing the call. On an `ARM_CHECK refused` line, first try the archive-commit bullet below; otherwise run
+`soleur:review`, which posts fresh evidence, then run the check again; never arm around it. If it refuses again after that review, stop and report the PR unarmed
+with the `evidence=` and `unreviewed=` values its refusal line prints: shell state does not survive the call, so
+that line is the only record of them. `unreviewed=` lists `git rev-list --first-parent --no-merges "$EV..$H"`, the
+commits after the evidence head; `evidence=none` means no passing comment (or the first `gh pr view` read failed), and `unreviewed=none` beside a real
+`evidence=` head means the check stopped before it could list commits: the evidence head is not an ancestor of the
+PR head (a rebase or force-push), a head is missing from the local object store, or the `gh` read of the PR head (`headRefOid`) or a `git` call failed.
+A `fatal:` or `gh` line above the refusal names a missing object or a failed call; no line above it means the evidence head is not an ancestor (`merge-base --is-ancestor` exits 1 silently). Run one check per Bash call: the statement assigns `R` only
+when it reaches `git rev-list`, so a shell that already holds `R` from another PR's check reports that PR's commits.
+
+- A main-sync merge (`git merge origin/main`, or GitHub's update-branch) passes: `--first-parent` keeps main's
+  commits, which arrive through the merge's second parent, out of the range. Without it every synced PR refuses.
+- Ship Phase 6.45's archive commit lands after the evidence head, so the check refuses it. Invoke
+  `soleur:archive-kb` and, in the next call, run only its `## Evidence route after the archive commit` block (the
+  skill loader fills in the plugin root there; it never arms). It runs
+  [archive-commit-check.sh](../../archive-kb/scripts/archive-commit-check.sh), which reads the evidence head from
+  the evidence line itself and prints `ARCHIVE_COMMIT_PURE=1` only when the one first-parent non-merge commit after
+  it is a pure archive-kb move (same modes, content equal to the source or to archive-kb's own link rewrite, no
+  moved path read by code). It uses the latest evidence comment, the one this check reads, only when its author is
+  `OWNER` or `MEMBER`, then posts a new line rebuilt from the checked fields (`head=` the full archive commit,
+  `carried-from=` the head the evidence named) plus the checker's line, and prints `ARCHIVE_ROUTE posted`: re-run the arm
+  check after it. Every other outcome prints an `ARCHIVE_ROUTE` line naming its next step. Same "Not covered" limit as the
+  main-sync bullet: a merge, and any conflict resolution inside it, passes unchecked; so does a path the census
+  cannot see (built at runtime, a glob) and a moved script's own relative reads.
+- No qualifying comment leaves `EV` empty and `merge-base` errors, so the check fails closed. So do a rebase or
+  force-push that drops the reviewed commit and a PR head missing from the local object store (`git fetch` first).
+- Only the latest comment counts: a re-review that finds P1s, or one that ran degraded, refuses until a later
+  `coverage=full` comment with `unresolved-P1-P2=0` replaces it. An older passing comment never re-qualifies.
+- `--match-head-commit "$H"` (gh: "Commit SHA that the pull request head must match to allow merge") ties the arm
+  to the head the check read. It is not a substitute for `--disable-auto` before a later fix (merge-queue
+  paragraph above).
+- Not covered: a merge of any branch, not only main, passes, because `--no-merges` drops the merge commit and
+  `--first-parent` drops what its second parent brought; so does code changed while resolving a conflict inside a
+  merge commit. Review both before arming.
+- The check proves which commits the evidence covers, not who wrote it (see the self-attestation note above).
+- It depends on the comment's wording: `head=` first, then `; coverage=full` and `; unresolved-P1-P2=0`. Whoever
+  edits the template above updates this check in the same change, or every arm refuses.
+
+**Why:** #12619 merged at 7d20e7c1a6, a P1 review-fix commit pushed after its only evidence comment
+(`head=0127b5dc45`); the old check only counted `Review-Evidence:` comments. Dry run of this check (without the
+merge): #12619 refuses naming 7d20e7c1a6, and #12518 arms (evidence 1af1ec063d is its head). On #12518's
+main-sync merge 829f5c6777, `4778bd5058..829f5c6777` lists one main commit without `--first-parent` and none with
+it. CTO ruling, 2026-11-11.

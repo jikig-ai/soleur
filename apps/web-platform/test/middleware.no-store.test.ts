@@ -109,6 +109,19 @@ describe("middleware GAP G — no-store on authenticated documents", () => {
     expect(res.headers.get("cache-control")).toMatch(/no-store/);
   });
 
+  // Regression pin for the `?decision=` query form only. no-store here is PATH-INDEPENDENT (every authenticated
+  // document navigation gets it, as the case above shows); this is not evidence of a route-specific control on
+  // the egress audit page, and the page's own protection is the RPC's membership gate plus `force-dynamic`.
+  test("egress audit page document navigation with a ?decision= filter → Cache-Control: no-store (#9545)", async () => {
+    const res = await middleware(
+      makeRequest("/dashboard/settings/scope-grants/egress-audit?decision=denied", {
+        "sec-fetch-dest": "document",
+      }),
+    );
+    expect(res.status).not.toBe(302);
+    expect(res.headers.get("cache-control")).toMatch(/no-store/);
+  });
+
   test("authenticated SW-proxied navigation (Sec-Fetch-Dest: empty, Sec-Fetch-Mode: navigate) → no-store (#8969)", async () => {
     // sw.js forwards navigations via respondWith(fetch(event.request)): dest
     // degrades to `empty` but mode stays `navigate`. The dest-only gate skipped
@@ -152,5 +165,24 @@ describe("middleware GAP G — no-store on authenticated documents", () => {
     );
     // Public paths short-circuit before the GAP G branch.
     expect(res.headers.get("cache-control") ?? "").not.toMatch(/no-store/);
+  });
+});
+
+// #9601: the away-user approval landing page now carries the requester's email for an Owner. It must never be restorable
+// from a browser cache: the middleware's document no-store (path-independent) plus the page's `force-dynamic`.
+describe("approval landing page carries the requester label (#9601)", () => {
+  test("a document navigation to /dashboard/approvals/<uuid> → Cache-Control: no-store", async () => {
+    const res = await middleware(
+      makeRequest("/dashboard/approvals/00000000-0000-4000-8000-000000000006", { "sec-fetch-dest": "document" }),
+    );
+    expect(res.status).not.toBe(302);
+    expect(res.headers.get("cache-control")).toMatch(/no-store/);
+  });
+
+  test("the page exports dynamic = force-dynamic (a whitespace-tolerant source match, without importing the page)", async () => {
+    const { readFileSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    const src = readFileSync(join(__dirname, "..", "app/(dashboard)/dashboard/approvals/[id]/page.tsx"), "utf8");
+    expect(src).toMatch(/export\s+const\s+dynamic\s*=\s*["']force-dynamic["']\s*;/);
   });
 });

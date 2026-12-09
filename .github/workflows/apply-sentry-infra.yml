@@ -159,12 +159,26 @@ jobs:
       - id: kill_switch
         env:
           HEAD_MSG: ${{ github.event.head_commit.message }}
+          EVENT_MSGS_JSON: ${{ toJSON(github.event.commits.*.message) }}
         # Anchor `[skip-sentry-apply]` to its own line so it cannot
         # fire from a quoted block, code fence, or trailer that happens
         # to carry the literal substring. Symmetric posture with the
-        # `[ack-destroy]` gate in the apply job.
+        # `[ack-destroy]` gate in the apply job. The token can sit below
+        # the tip when the merge queue coalesces (#12501): the squash
+        # carrying it is in event.commits, not head_commit, so the read
+        # is over HEAD_MSG + every push commit's message. event.commits
+        # caps at 20 entries — a token older than the window in a giant
+        # coalesced push still misses (fail-open for the skip), a
+        # documented residual, not engineered around.
+        # Widened attribution: ANY commit in a coalesced push can supply
+        # `[ack-destroy]`/`[skip-*]` to release or veto the batch — the
+        # same trust class (land-on-main actors) as the head_commit read,
+        # widened in scope within the push.
         run: |
-          if [[ "$HEAD_MSG" =~ (^|$'\n')\[skip-sentry-apply\]($|$'\n') ]]; then
+          POLICY_MSGS="$HEAD_MSG"
+          more_msgs="$(jq -r 'join("\n")' <<<"${EVENT_MSGS_JSON:-null}" 2>/dev/null || true)"
+          [[ -n "$more_msgs" && "$more_msgs" != "null" ]] && POLICY_MSGS="${POLICY_MSGS}"$'\n'"${more_msgs}"
+          if [[ "$POLICY_MSGS" =~ (^|$'\n')\[skip-sentry-apply\]($|$'\n') ]]; then
             echo "skip=true" >> "$GITHUB_OUTPUT"
             echo "Kill switch detected in commit message — skipping apply."
           else
@@ -202,7 +216,7 @@ jobs:
           # A git/checkout error must FAIL the job — never silently emit
           # sentry=false. The aggregator treats a detect-changes failure as
           # fail-closed, so this cannot degrade to a green.
-          if ! CHANGED=$(git diff --name-only "origin/${BASE_REF}...HEAD"); then
+          if ! CHANGED=$(set -o pipefail; git diff -z --no-renames --ignore-submodules=none --name-only "origin/${BASE_REF}...HEAD" | tr '\0' '\n'); then
             echo "::error::git diff against origin/${BASE_REF} failed; failing detect-changes closed." >&2
             exit 1
           fi
@@ -380,7 +394,7 @@ jobs:
           # — do not repoint this argument at alert-reference.json (#8050).
           bash "${GITHUB_WORKSPACE}/scripts/sentry-adoption-plan-assert.sh" \
             /tmp/sentry-pr-plan.json 2 \
-            "${GITHUB_WORKSPACE}/knowledge-base/project/specs/fix-7650-sentry-alert-migration/phase34-live-workflows-capture-2026-09-09.json"
+            "${GITHUB_WORKSPACE}/knowledge-base/project/specs/archive/20261013-051752-fix-7650-sentry-alert-migration/phase34-live-workflows-capture-2026-09-09.json"
 
           # ── REFERENCE gate (#8050) — ONE call site, here. ─────────────────
           # The daily drift probe has no Terraform access and reads the
@@ -800,6 +814,7 @@ jobs:
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_IAC_AUTH_TOKEN }}
           HEAD_MSG: ${{ github.event.head_commit.message }}
+          EVENT_MSGS_JSON: ${{ toJSON(github.event.commits.*.message) }}
           GH_TOKEN: ${{ github.token }}   # scripts/sentry-last-applied-sha.sh (#8451)
         run: |
           # We capture terraform plan's exit code in $rc so a legitimate failure surfaces
@@ -918,7 +933,8 @@ jobs:
           # otherwise pass green while all 27 paging rules go dark.
           bash "${GITHUB_WORKSPACE}/scripts/sentry-monitor-binding-gate.sh" /tmp/sentry-apply-plan.json
 
-          # Guard A(ii) — no run ever creates a sentry_issue_alert again.
+          # Guards A(ii), 2 and 5 — no sentry_issue_alert create, no legacy-trigger
+          # write, no trigger Sentry refuses (guard map in the script header).
           bash "${GITHUB_WORKSPACE}/scripts/sentry-issue-alert-create-tripwire.sh" /tmp/sentry-apply-plan.json
 
           # AC2/AC10 — the adoption is EXACTLY an adoption: 2 forgets, 2
@@ -931,7 +947,7 @@ jobs:
           # reference — do not repoint this argument at alert-reference.json (#8050).
           bash "${GITHUB_WORKSPACE}/scripts/sentry-adoption-plan-assert.sh" \
             /tmp/sentry-apply-plan.json 2 \
-            "${GITHUB_WORKSPACE}/knowledge-base/project/specs/fix-7650-sentry-alert-migration/phase34-live-workflows-capture-2026-09-09.json"
+            "${GITHUB_WORKSPACE}/knowledge-base/project/specs/archive/20261013-051752-fix-7650-sentry-alert-migration/phase34-live-workflows-capture-2026-09-09.json"
 
           counts=$(bash "${GITHUB_WORKSPACE}/scripts/sentry-destroy-counts.sh" /tmp/sentry-apply-plan.json) || {
             echo "::error::sentry destroy counters could not be computed for the apply plan; refusing to apply."
@@ -970,8 +986,21 @@ jobs:
           # preceded by newline; followed by newline OR end-of-string) so
           # the token cannot fire from a quoted block, code fence, or
           # `Co-Authored-By:` trailer carrying that literal substring.
+          # The ack can sit below the tip when the merge queue coalesces
+          # (#12501): the squash carrying it is in event.commits, not
+          # head_commit, so the read is over HEAD_MSG + every push commit's
+          # message. event.commits caps at 20 entries — an older token
+          # still misses (fail-closed for the ack), a documented residual,
+          # not engineered around.
+          # Widened attribution: ANY commit in a coalesced push can supply
+          # `[ack-destroy]`/`[skip-*]` to release or veto the batch — the
+          # same trust class (land-on-main actors) as the head_commit read,
+          # widened in scope within the push.
+          POLICY_MSGS="$HEAD_MSG"
+          more_msgs="$(jq -r 'join("\n")' <<<"${EVENT_MSGS_JSON:-null}" 2>/dev/null || true)"
+          [[ -n "$more_msgs" && "$more_msgs" != "null" ]] && POLICY_MSGS="${POLICY_MSGS}"$'\n'"${more_msgs}"
           ack_destroy=false
-          if [[ "$HEAD_MSG" =~ (^|$'\n')\[ack-destroy\]($|$'\n') ]]; then
+          if [[ "$POLICY_MSGS" =~ (^|$'\n')\[ack-destroy\]($|$'\n') ]]; then
             ack_destroy=true
           fi
           if [[ "$destroy_count" -gt 0 ]] && [[ "$ack_destroy" != "true" ]]; then
@@ -1187,8 +1216,10 @@ jobs:
         # the failure issue named it as such — while `terraform state list` needs
         # the R2 backend credentials and `SENTRY_IAC_AUTH_TOKEN` that only this
         # job holds, and the same issue body tells the operator NOT to
-        # `workflow_dispatch` (a dispatch carries no `head_commit.message`, so it
-        # cannot supply an `[ack-destroy]`). So the documented emergency check had
+        # `workflow_dispatch` (a dispatch carries neither `head_commit` nor
+        # `event.commits`, so it cannot supply an `[ack-destroy]` on any
+        # commit's line — #12501 widened the read to every push commit, but
+        # there is still nothing to read on a dispatch). So the documented emergency check had
         # no keyboard route at all. It runs here instead, and the counts go into
         # the run summary so the answer is READ rather than reproduced.
         #
@@ -1299,7 +1330,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
           echo "AC17: state holds ${n_alert} sentry_alert and ${n_issue} sentry_issue_alert address(es); the .tf declares ${exp_alert} and ${exp_issue}"
           if [[ -n "$missing" || -n "$orphan" ]]; then
-            echo "::error::AC17 FAILED: state and config name different addresses, which after an apply means the apply did not fully land. DECLARED BUT ABSENT FROM STATE: ${missing:-<none>}. IN STATE BUT NOT DECLARED (orphan): ${orphan:-<none>}. Re-run THIS job (not a workflow_dispatch — it carries no head_commit.message and so cannot supply the [ack-destroy]); the adoption assert will report how many pairs remain."
+            echo "::error::AC17 FAILED: state and config name different addresses, which after an apply means the apply did not fully land. DECLARED BUT ABSENT FROM STATE: ${missing:-<none>}. IN STATE BUT NOT DECLARED (orphan): ${orphan:-<none>}. Re-run THIS job (a re-run replays the original push's head_commit AND event.commits, so an [ack-destroy] on any commit's line still resolves — a workflow_dispatch carries neither and can never supply one); the adoption assert will report how many pairs remain."
             exit 1
           fi
 
@@ -1339,10 +1370,13 @@ jobs:
           SENTRY_ORG: ${{ secrets.SENTRY_ORG }}
           SENTRY_REFERENCE_FILE: ${{ runner.temp }}/sentry-alert-reference.json
           # Pinned empty, as the drift job pins it: the probe's fixture mode is a
-          # self-comparison that exits 0, and this step branches on rc only, so
-          # a future `$GITHUB_ENV` write of this name would turn the one
+          # self-comparison that exits 0, and this step reds on the script's rc
+          # (and on a non-clean uptime marker), so a future `$GITHUB_ENV` write of this name would turn the one
           # post-apply probe into a green no-op with a log warning nobody reads.
           SENTRY_FIXTURE_RULES: ""
+          # Same for the uptime section's fixture seam (#6606): an unmanaged
+          # uptime monitor reds this step (set -e), and a fixture must not mask it.
+          SENTRY_FIXTURE_UPTIME: ""
           # Pinned empty (#8451): the frozen-rule pin reads the committed capture
           # unless overridden; a later $GITHUB_ENV write must not repoint it.
           SENTRY_FROZEN_CAPTURE_FILE: ""
@@ -1351,7 +1385,14 @@ jobs:
           SENTRY_VENDOR_DEFAULTS_FILE: ""
         run: |
           set -euo pipefail
-          bash scripts/sentry-alert-live-fidelity.sh
+          bash scripts/sentry-alert-live-fidelity.sh | tee "${RUNNER_TEMP}/post-apply-probe.txt"
+          # An UNAVAILABLE uptime check does not move the script's exit code, so
+          # rc alone would green this step on a run that checked no uptime monitor.
+          uv=$(grep -m1 -oE '^SENTRY_UPTIME uptime_verdict=[^ ]+' "${RUNNER_TEMP}/post-apply-probe.txt" | sed 's/^SENTRY_UPTIME uptime_verdict=//' || true)
+          if [[ "$uv" != "clean" ]]; then
+            echo "::error::post-apply uptime check read uptime_verdict=${uv:-<no marker>}, not clean: the SENTRY_UPTIME section above says why. An unavailable check is a red, not a pass (#6606)."
+            exit 1
+          fi
 
       - name: Upload state forensics (pre + post)
         # `failure()`, NOT `always()`, and placed AFTER the post-apply probes.
@@ -1442,10 +1483,12 @@ jobs:
             printf -- '- Apply `failure`: assume a partial write. Terraform state and live Sentry may now disagree per-resource.\n'
             printf -- '- Apply `success`, post-apply probe `failure`: the apply is COMPLETE (AC17 says whether state matches the .tf). The probe compared live Sentry against the reference projected from THIS plan, so its findings are live state Terraform does not own (DISABLED, MONITOR UNBIND, LOGICTYPE FLIP, UNMANAGED, and the excluded-type classes FROZEN */UNMANAGED-FROZEN/MANAGED RULE GAINED EXCLUDED TRIGGER/UNRECONCILED HAND-OFF) or evidence the apply did not do what it reported — not a stale reference file.\n\n'
             printf '### Recovery is ROLL-FORWARD (#7650)\n\n'
-            printf -- '1. **Re-run the failed job on THIS run.** It is the only gesture that works, because it is the only one that carries the original `head_commit.message` — and therefore any `[ack-destroy]` the merge needed.\n'
-            printf -- '2. **Do NOT `workflow_dispatch`.** A dispatch has no `head_commit.message`, so it can never supply the ack, and a plan needing one will red again for a different reason.\n'
+            printf -- '1. **Re-run the failed job on THIS run.** It is the gesture that works without a new commit, because it replays the original push — the ack resolves from `head_commit.message` OR any `event.commits` message (#12501), so a token on any commit'"'"'s own line counts (event.commits caps at 20; an ack older than that window in a giant coalesced push still misses). A fresh push carrying the token on a commit'"'"'s own line supplies it the same way.\n'
+            printf -- '2. **Do NOT `workflow_dispatch`.** A dispatch has neither `head_commit` nor `event.commits`, so it can never supply the ack, and a plan needing one will red again for a different reason.\n'
             printf -- '3. **Do NOT revert.** A revert re-adds the `sentry_issue_alert` blocks for addresses that are no longer in state and removes the `sentry_alert` blocks for addresses that now are, which plans as a destroy of live paging rules.\n'
             printf -- '4. **Do NOT restore state from a backup.** The forensics artifacts on this run are for reading, not for writing back; a state restore re-asserts management over addresses whose live objects have already moved.\n\n'
+            printf '### If the post-apply probe failed on uptime (#6606)\n\n'
+            printf 'Its `::error::` line reads `uptime_verdict=` something other than `clean`. **Re-running does not fix `drift`**: a live uptime monitor Terraform does not manage stays live. The `UPTIME UNMANAGED` line in the log names it and gives the GET, DELETE and GET-expecting-404 URLs on `https://jikigai-eu.sentry.io/api/0/organizations/jikigai-eu/detectors/<id>/`; keep the monitor whose id this run'"'"'s `sentry_uptime_monitor.<name>: Refreshing state... [id=<n>]` line (or `Creation complete after ... [id=<n>]` on the creating run) shows. For `unavailable`, the `ERROR: sentry uptime: UNAVAILABLE` line gives the reason; fewer live monitors than declared means this apply did not create the declared one, so fix that and re-run the job.\n\n'
             printf '### If the failure was a Sentry 410\n\n'
             printf 'The plan step runs `terraform plan` once and does not retry. Its `::error::` line names each address Sentry answered with HTTP 410. A 410 that persists across runs means the endpoint was removed (as the legacy alert-rule API was, #8451): move the named resource off it. One that clears on a re-run was a brownout.\n\n'
             printf '### The check that decides whether this is an emergency\n\n'
@@ -1457,7 +1500,7 @@ jobs:
           # every re-run of a failing apply.
           EXISTING=$(gh issue list --repo "$GH_REPO" --label "ci/apply-sentry-infra" --state open \
             --limit 100 --json number,title \
-            --jq "map(select(.title == \"${TITLE}\")) | .[0].number // empty")
+            --jq "map(select(.title == \"${TITLE}\")) | .[0].number // empty") || { echo "::error::apply-sentry-infra: dedupe query failed — filing without dedupe; a duplicate is the deliberate trade against filing nothing."; EXISTING=""; }
 
           if [[ -n "$EXISTING" ]]; then
             gh issue comment "$EXISTING" --repo "$GH_REPO" \
@@ -1513,7 +1556,7 @@ jobs:
           } > "$BODY_FILE"
           EXISTING=$(gh issue list --repo "$GH_REPO" --label "ci/apply-sentry-infra" --state open \
             --limit 100 --json number,title \
-            --jq "map(select(.title == \"${TITLE}\")) | .[0].number // empty")
+            --jq "map(select(.title == \"${TITLE}\")) | .[0].number // empty") || { echo "::error::sentry-state-secret: dedupe query failed — filing without dedupe; a duplicate is the deliberate trade against filing nothing."; EXISTING=""; }
           if [[ -n "$EXISTING" ]]; then
             gh issue comment "$EXISTING" --repo "$GH_REPO" \
               --body "Still matching at ${NOW}. Run: ${RUN_URL}"
@@ -1542,6 +1585,7 @@ jobs:
         run: |
           set -euo pipefail
           NOW=$(date -u '+%Y-%m-%d %H:%M UTC')
+          # dedupe: benign — close-path read: a gh fault leaves the apply-failure issue open, which keeps the alarm visible.
           STALE=$(gh issue list --repo "$GH_REPO" --label "ci/apply-sentry-infra" --state open \
             --limit 100 --json number,title \
             --jq 'map(select(.title == "[ci/apply-sentry-infra] apply failed on main")) | .[0].number // empty')

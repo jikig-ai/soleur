@@ -4,7 +4,7 @@
 # The #5849 P0 shipped GREEN because a routine @anthropic-ai/claude-agent-sdk bump
 # (0.2.85→0.3.197) split bwrap's unshare() and nothing FORCED a human to look. This
 # gate closes that class deterministically (no model turn, no creds — ADR-079
-# option (b)): it runs BLOCKING in ci.yml's `lockfile-sync` job (a branch-protection
+# option (b)): it runs BLOCKING in ci.yml's `lockfile-sync` member step of `guards-ruleset` (a branch-protection
 # required check) on every PR.
 #
 # Two assertions:
@@ -33,6 +33,8 @@
 #      the ack is a REQUIRED maintainer attestation that the committed profile was
 #      validated against the new SDK by hand. A silent skip is forbidden (it would
 #      re-create #5849's silent-green).
+#      Beside the ack, a bump of @anthropic-ai/claude-agent-sdk itself prints one advisory line naming the allow-cache
+#      re-measure command (#12906); it never changes the gate's result.
 #
 # Env overrides (for apps/web-platform/scripts/sdk-bump-sandbox-gate.test.sh — the
 # gate is otherwise zero-config against the real repo):
@@ -54,7 +56,6 @@ esac
 PKG_LOCK="${SDK_GATE_PKG_LOCK:-apps/web-platform/package-lock.json}"
 BASE_REF="${SDK_GATE_BASE_REF:-origin/main}"
 ACK_TOKEN="sdk-bump-verified"
-FOLLOWUP="the ADR-079 deferral-B follow-up (creds-gated real-argv capture)"
 
 SDK_PACKAGES=("@anthropic-ai/claude-agent-sdk" "@anthropic-ai/claude-code")
 
@@ -116,6 +117,7 @@ if [[ -n "$BASE_CONTENT" ]]; then
 fi
 
 bumped_pkgs=()
+agent_sdk_new=""
 if [[ -n "$BASE_TMP" ]]; then
   for pkg in "${SDK_PACKAGES[@]}"; do
     head_v="$(pkglock_version "$PKG_LOCK" "$pkg")"
@@ -123,8 +125,17 @@ if [[ -n "$BASE_TMP" ]]; then
     if [[ -n "$base_v" && -n "$head_v" && "$head_v" != "$base_v" ]]; then
       echo "sdk-bump-gate: DETECTED bump — ${pkg}: ${base_v} → ${head_v}"
       bumped_pkgs+=("$pkg")
+      [[ "$pkg" == "@anthropic-ai/claude-agent-sdk" ]] && agent_sdk_new="$head_v"
     fi
   done
+  if [[ -n "$agent_sdk_new" ]]; then
+    # #12906: printed once per run, only when the Agent SDK itself moved (the script takes an Agent SDK version and
+    # measures its bundled CLI; a claude-code-only bump has nothing to pass it), whether or not the ack trailer is
+    # present. ADR-278 records why. The version comes from the PR's lockfile: anything but a semver prints as a placeholder.
+    remeasure_v="<new-version>"
+    if [[ "$agent_sdk_new" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then remeasure_v="$agent_sdk_new"; fi
+    echo "sdk-bump-gate: re-measure the SandboxNetworkAccess allow cache on the new SDK before adopting it (ADR-278, #12906): mkdir -p /var/tmp/remeasure-sdk-${remeasure_v} && bash apps/web-platform/scripts/remeasure-sdk-sandbox-network-cache.sh ${remeasure_v} --out /var/tmp/remeasure-sdk-${remeasure_v}/verdict.json --markdown /var/tmp/remeasure-sdk-${remeasure_v}"
+  fi
   rm -f "$BASE_TMP"
 else
   echo "::warning::sdk-bump-gate: could not resolve the base package-lock.json (ref='${BASE_REF}'); skipping bump-vs-base detection. Presence is still enforced above. (In CI, ensure origin/main is fetched.)"
@@ -149,7 +160,7 @@ fi
 # --- 3. CAPTURE GATE (ADR-079 deferral B / #5913) --------------------------------
 # Only runs where explicitly enabled (SANDBOX_CANARY_GATE_ENABLED=1) — a dedicated
 # creds-bearing CI job (bun + npm ci + ANTHROPIC_API_KEY). The always-run
-# `lockfile-sync` gate leaves this OFF so sections 1+2 (presence + bump-ack) run on
+# `lockfile-sync` member leaves this OFF so sections 1+2 (presence + bump-ack) run on
 # every PR (incl. forks) WITHOUT the paid capture turn, and a routine edit to the
 # canary script never trips a false ack-fallback. Fork PRs get no secrets → the
 # capture job is skipped. TRUST-BOUNDARY NOTE (security review #5913 L1): a fork's
@@ -159,7 +170,7 @@ fi
 # executes post-merge, in bwrap, in the canary container). This is acceptable
 # while the capture gate is dark-launch; if it is promoted to a required check,
 # add a fork-safe fixture-integrity path (e.g. a maintainer re-verify on the base
-# ref). See ci.yml `sandbox-canary-capture-gate`.
+# ref). See ci.yml `sandbox-canary-capture-gate` member step of `guards-advisory`.
 if [[ "${SANDBOX_CANARY_GATE_ENABLED:-0}" == "1" ]]; then
 # Re-capture + byte-diff the committed CANONICAL fixture when the diff touches a
 # capture input. Block ONLY on `argv_drift` (deterministic once captured). Every
@@ -172,9 +183,22 @@ if [[ "${SANDBOX_CANARY_GATE_ENABLED:-0}" == "1" ]]; then
 # bump-ack (a soft-degraded capture must never REMOVE the ack requirement).
 # No colon in the default: an explicitly-empty SDK_GATE_CHANGED_FILES means "no
 # relevant changes" (test injection); only an UNSET var falls back to the diff.
-CHANGED="${SDK_GATE_CHANGED_FILES-$(git diff --name-only "${BASE_REF}...HEAD" 2>/dev/null || true)}"
+# The git arm is a SELECT reader: -z keeps a C-quoted name exact, --no-renames lists a rename's OLD path (moving a
+# gated file away is a change to it), --ignore-submodules=none lists a hidden gitlink, and the pipefail scope makes a
+# git failure the capture's status. A FAILED diff must not read as "no relevant changes" (the old `|| true` did):
+# it sets git_failed, OR-ed into capture_trigger below (a separate flag: the `capture_trigger=0` line after this
+# would clobber an assignment made here). A subshell inside `${VAR-...}` could not set a flag, hence the if/elif.
+git_failed=0
+if [[ -n "${SDK_GATE_CHANGED_FILES+x}" ]]; then
+  CHANGED="$SDK_GATE_CHANGED_FILES"
+elif ! CHANGED="$(set -o pipefail; git diff -z --no-renames --ignore-submodules=none --name-only "${BASE_REF}...HEAD" | tr '\0' '\n')"; then
+  CHANGED=""
+  git_failed=1
+  echo "::warning::sdk-bump-gate: could not read the changed-file list (git diff ${BASE_REF}...HEAD failed); treating the capture gate as triggered."
+fi
 capture_trigger=0
 [[ "${#bumped_pkgs[@]}" -gt 0 ]] && capture_trigger=1
+[[ "$git_failed" -eq 1 ]] && capture_trigger=1
 # Fixture-only edits are IN the trigger set: a hand-edit to sandbox-canary-argv.json
 # is a command-injection sink into the prod canary container (ci-deploy.sh replay),
 # so on a SAME-REPO PR (creds present) force a re-verify, else fail closed to the

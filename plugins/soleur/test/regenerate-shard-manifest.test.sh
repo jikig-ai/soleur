@@ -20,6 +20,12 @@ GEN="$REPO_ROOT/scripts/regenerate-shard-manifest.py"
 CI_YML="$REPO_ROOT/.github/workflows/ci.yml"
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/regen-shard-manifest.XXXXXX")"
 trap 'rm -rf "$WORK"' EXIT
+# Fixture GA2 runs real `git` in a throwaway repo. Sourcing the shared shell
+# builder arms the #7833 git-location tripwire (an inherited GIT_DIR/
+# GIT_INDEX_FILE aborts rc 97 before anything is written) and provides
+# `git_fixture_env`, which GA2 calls inside its own subshell.
+# shellcheck source=plugins/soleur/test/lib/git-fixture-env.sh
+source "$SCRIPT_DIR/lib/git-fixture-env.sh"
 
 # Canonical fixture-dir refusal (byte-equal to test-helpers.sh — the
 # fixture-relative-assert ratchet keys on this body). NOTE: it is NOT applied
@@ -122,7 +128,7 @@ for banned in __run_boundary declined-suite failed-suite killed-suite tripped-su
 done
 check pass "boundary/skip/FAIL/KILLED/TRIPWIRE/unregistered rows all excluded"
 
-if grep -q 'dropping timed-but-unregistered' "$WORK/A-err.txt"; then
+if grep -q 'dropping priced-but-unregistered' "$WORK/A-err.txt"; then
   check pass "unregistered label drop is warned, not silent"
 else
   check fail "unregistered label was dropped WITHOUT a WARN — silent filtering hides fixture leaks"
@@ -283,7 +289,7 @@ if [[ "$(grep -cv '^#' "$WORK/H-manifest.tsv" 2>/dev/null || true)" == "3" ]] \
 else
   check fail "fixture H: wrong-group labels leaked into the heavy manifest"
 fi
-if grep -q 'dropping timed-but-unregistered' "$WORK/H-err.txt"; then
+if grep -q 'dropping priced-but-unregistered' "$WORK/H-err.txt"; then
   check pass "fixture H: wrong-group drop is warned, not silent"
 else
   check fail "fixture H: light-group labels dropped WITHOUT a WARN"
@@ -304,7 +310,7 @@ else
   check fail "fixture I: all-floor degrade refused: $(tail -2 "$WORK/I-err.txt")"
 fi
 if grep -qF $'light-only-1\t60000\tfloor' "$WORK/I-dur.tsv" 2>/dev/null \
-   && grep -q 'dropping timed-but-unregistered' "$WORK/I-err.txt"; then
+   && grep -q 'dropping priced-but-unregistered' "$WORK/I-err.txt"; then
   check pass "fixture I: untimed registered labels floor-table; dropped timings still warn"
 else
   check fail "fixture I: floor tabling or the unregistered-drop WARN is missing"
@@ -441,6 +447,112 @@ if grep -qF $'n-a\t60000\tfloor' "$WORK/N-durations.tsv" 2>/dev/null \
   check pass "fixture N: floor rows re-derive as floor — never re-read as measured"
 else
   check fail "fixture N: a src=floor row laundered into measured: $(cat "$WORK/N-durations.tsv" 2>/dev/null)"
+fi
+
+# === Fixture EST: src=estimate provenance tier (#11647) =====================================
+# An estimate is a DECLARED seeded price: it supplies weight to the packing like
+# a measurement, but it must re-emit src=estimate (never launder to measured),
+# and it must stay OUT of the floor median — a seeded arm price is not a
+# measurement, so it can never anchor the median new labels floor at.
+FE1="$WORK/EST1"; mkdir -p "$FE1"; assert_fixture_dir "$FE1"
+printf 'e-a\ne-b\ne-c\n' > "$FE1/registered.txt"
+printf 'e-a\t1000\tmeasured\ne-b\t90000\testimate\n' > "$FE1/in-durations.tsv"
+if python3 "$GEN" --durations "$FE1/in-durations.tsv" \
+     --registered-file "$FE1/registered.txt" --manifest "$FE1/manifest.tsv" \
+     --durations-out "$FE1/durations.tsv" --write \
+     > "$FE1/out.txt" 2> "$FE1/err.txt"; then
+  check pass "fixture EST1: mixed measured+estimate --durations input exits 0"
+else
+  check fail "fixture EST1: refused: $(tail -2 "$FE1/err.txt")"
+fi
+# Weight supply: e-b's declared 90000ms prices its leg — if the estimate had
+# been dropped or floored at 1000, no leg would sum to 90000.
+if grep -qE 'leg [0-9]+/[0-9]+: 90000ms' "$FE1/out.txt"; then
+  check pass "fixture EST1: the estimate row supplies its weight to the packing"
+else
+  check fail "fixture EST1: estimate weight did not reach the packing: $(grep 'leg ' "$FE1/out.txt")"
+fi
+if grep -qF $'e-b\t90000\testimate' "$FE1/durations.tsv" 2>/dev/null \
+   && ! grep -qF $'e-b\t90000\tmeasured' "$FE1/durations.tsv" 2>/dev/null; then
+  check pass "fixture EST1: estimate re-emits src=estimate — never launders to measured"
+else
+  check fail "fixture EST1: estimate provenance lost: $(grep 'e-b' "$FE1/durations.tsv" 2>/dev/null)"
+fi
+# Floor-median exclusion: the measured set is {e-a: 1000} — e-c must floor at
+# 1000, NOT at median(1000, 90000) = 45500 (the blended median an
+# est-anchored pool would produce).
+if grep -qF $'e-c\t1000\tfloor' "$FE1/durations.tsv" 2>/dev/null; then
+  check pass "fixture EST1: untimed label floors at the MEASURED-only median — estimate excluded"
+else
+  check fail "fixture EST1: the estimate anchored the floor median: $(grep 'e-c' "$FE1/durations.tsv" 2>/dev/null)"
+fi
+
+# EST2: an estimates-ONLY --durations input empties the measured pool — floor
+# falls back to DEFAULT_SUITE_MS (60000) WITH a WARN, mirroring the
+# incremental path's no-measured-rows degrade.
+FE2="$WORK/EST2"; mkdir -p "$FE2"; assert_fixture_dir "$FE2"
+printf 'f-a\nf-b\nf-c\n' > "$FE2/registered.txt"
+printf 'f-a\t7000\testimate\nf-b\t8000\testimate\n' > "$FE2/in-durations.tsv"
+if python3 "$GEN" --durations "$FE2/in-durations.tsv" \
+     --registered-file "$FE2/registered.txt" --manifest "$FE2/manifest.tsv" \
+     --durations-out "$FE2/durations.tsv" --write \
+     > "$FE2/out.txt" 2> "$FE2/err.txt"; then
+  check pass "fixture EST2: estimates-only --durations input still packs (exit 0)"
+else
+  check fail "fixture EST2: refused: $(tail -2 "$FE2/err.txt")"
+fi
+if grep -qF $'f-a\t7000\testimate' "$FE2/durations.tsv" 2>/dev/null \
+   && grep -qF $'f-c\t60000\tfloor' "$FE2/durations.tsv" 2>/dev/null; then
+  check pass "fixture EST2: est rows keep weight+provenance; untimed label floors at DEFAULT_SUITE_MS"
+else
+  check fail "fixture EST2: wrong rows: $(grep -v '^#' "$FE2/durations.tsv" 2>/dev/null)"
+fi
+if grep -q 'no measured rows' "$FE2/err.txt"; then
+  check pass "fixture EST2: the empty measured pool warns (DEFAULT_SUITE_MS fallback is audible)"
+else
+  check fail "fixture EST2: est-only input produced no no-measured-rows WARN: $(cat "$FE2/err.txt")"
+fi
+
+# EST3: estimate→measured is a NAMED drift-gate note — an estimate that finally
+# measures is the drift event the gate exists to name. Baseline: g-a estimate
+# + a 100s measured anchor so the +5000 growth stays under the 10% total cap.
+FE3="$WORK/EST3"; mkdir -p "$FE3"; assert_fixture_dir "$FE3"
+printf 'g-a\ng-anchor\n' > "$FE3/registered.txt"
+printf 'g-a\t3000\testimate\ng-anchor\t100000\tmeasured\n' > "$FE3/baseline.tsv"
+printf 'g-a\t5000\ng-anchor\t100000\n' > "$FE3/timings.tsv"
+if gen "$FE3" "$FE3/registered.txt" "$FE3/manifest.tsv" \
+     --durations-out "$FE3/durations.tsv" \
+     --baseline-durations "$FE3/baseline.tsv" --write \
+     > "$FE3/out.txt" 2> "$FE3/err.txt"; then
+  check pass "fixture EST3: estimate→measured write greens (exempt per-suite)"
+else
+  check fail "fixture EST3: refused: $(tail -2 "$FE3/err.txt")"
+fi
+if grep -q "estimate→measured 'g-a'" "$FE3/out.txt"; then
+  check pass "fixture EST3: estimate→measured emits its named note"
+else
+  check fail "fixture EST3: est→measured went unnamed: $(grep 'drift gate' "$FE3/out.txt" "$FE3/err.txt" 2>/dev/null)"
+fi
+
+# EST4: measured→estimate is a NAMED downgrade note — the inverse laundering
+# direction. Baseline h-a measured; the --durations input restamps it estimate.
+FE4="$WORK/EST4"; mkdir -p "$FE4"; assert_fixture_dir "$FE4"
+printf 'h-a\nh-anchor\n' > "$FE4/registered.txt"
+printf 'h-a\t5000\tmeasured\nh-anchor\t100000\tmeasured\n' > "$FE4/baseline.tsv"
+printf 'h-a\t3000\testimate\nh-anchor\t100000\tmeasured\n' > "$FE4/in-durations.tsv"
+if python3 "$GEN" --durations "$FE4/in-durations.tsv" \
+     --registered-file "$FE4/registered.txt" --manifest "$FE4/manifest.tsv" \
+     --durations-out "$FE4/durations.tsv" \
+     --baseline-durations "$FE4/baseline.tsv" --write \
+     > "$FE4/out.txt" 2> "$FE4/err.txt"; then
+  check pass "fixture EST4: measured→estimate write greens (a note, not a gate)"
+else
+  check fail "fixture EST4: refused: $(tail -2 "$FE4/err.txt")"
+fi
+if grep -q "measured→estimate 'h-a'" "$FE4/out.txt"; then
+  check pass "fixture EST4: measured→estimate emits its named downgrade note"
+else
+  check fail "fixture EST4: measured→est went unnamed: $(grep 'drift gate' "$FE4/out.txt" "$FE4/err.txt" 2>/dev/null)"
 fi
 
 # === Fixture O: zero usable timing rows → all-floor WARN-degrade =============================
@@ -695,6 +807,230 @@ else
   check fail "fixture R: durations delta is not the single floor row: $DIFF_RD"
 fi
 
+# === Fixture GA: incremental regen keeps both `# generated-at=` lines =========
+# An incremental run measures nothing, so the last measured stamp is the honest
+# one: --incremental --write must leave the manifest's AND the durations
+# table's `# generated-at=` line byte-identical, while a full regen restamps.
+# The stamp churn was the line every suite-adding PR rewrote — the only
+# conflict in both tables on #13467 and #13216. The base pair comes from a
+# FULL regen: write_durations_delta() only rewrites header lines that already
+# exist, so only render_durations() can give the table its header. Each file
+# then carries its OWN sentinel, so a mutant that copies one file's stamp into
+# the other is caught. No row here depends on two runs stamping different
+# seconds (the stamp has one-second resolution).
+# Helpers first: the fixture scanners bound a guard's reach at the nearest
+# function head above a write, so every write below sits after its guard.
+ga_stamps() { grep '^# generated-at=' "$1" || true; }
+# ga_sentinel <manifest> <durations>: stamp each file with its own sentinel.
+ga_sentinel() {
+  sed -i "s|^# generated-at=.*|$GA_M_SENT|" "$1"
+  sed -i "s|^# generated-at=.*|$GA_D_SENT|" "$2"
+}
+# ga2_branch <branch> <new-label>: (GA2 subshell only) branch off main,
+# register one label, run --incremental --write, commit.
+ga2_branch() {
+  assert_fixture_dir "$r"; assert_fixture_dir "$FGA2"
+  git -C "$r" checkout -q -b "$1" main || exit 2
+  { cat "$FGA/registered.base"; printf '%s\n' "$2"; } > "$FGA2/reg-$1.txt"
+  inc "$FGA2/reg-$1.txt" "$r/manifest.tsv" "$r/manifest.tsv.durations.tsv" --write \
+    > /dev/null 2>&1 || exit 2
+  git -C "$r" commit -qam "add $2" || exit 2
+}
+# ga2_control <branch> <stamp>: (GA2 subshell only) a copy of <branch> with
+# both tables' `# generated-at=` line set to <stamp>, committed.
+ga2_control() {
+  assert_fixture_dir "$r"; assert_fixture_dir "$FGA2"
+  git -C "$r" checkout -q -b "$1-ctl" "$1" || exit 2
+  sed -i "s|^# generated-at=.*|$2|" "$r/manifest.tsv" "$r/manifest.tsv.durations.tsv"
+  git -C "$r" commit -qam "control stamp $2" || exit 2
+  git -C "$r" show "$1-ctl:manifest.tsv" | grep '^# generated-at=' > "$FGA2/$1-ctl.stamp" || exit 2
+}
+FGA="$WORK/GA"; mkdir -p "$FGA/timings"; assert_fixture_dir "$FGA"
+GA_M="$FGA/manifest.tsv"; GA_D="$FGA/manifest.tsv.durations.tsv"
+GA_FM="$FGA/full-manifest.tsv"; GA_FD="$FGA/full-manifest.tsv.durations.tsv"
+GA_NM="$FGA/nostamp-manifest.tsv"; GA_ND="$FGA/nostamp-durations.tsv"
+assert_fixture_dir "$GA_M"; assert_fixture_dir "$GA_D"; assert_fixture_dir "$GA_FM"
+assert_fixture_dir "$GA_FD"; assert_fixture_dir "$GA_NM"; assert_fixture_dir "$GA_ND"
+GA_RE='^# generated-at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$'
+GA_M_SENT='# generated-at=2001-01-01T00:00:00Z'
+GA_D_SENT='# generated-at=2002-02-02T00:00:00Z'
+: > "$FGA/registered.base"
+for l in ga-b ga-c ga-d ga-e ga-f ga-g; do
+  printf '%s\n' "$l" >> "$FGA/registered.base"
+  printf '%s\t1000\n' "$l" >> "$FGA/timings/timings.tsv"
+done
+if gen "$FGA/timings" "$FGA/registered.base" "$GA_M" --write \
+     > "$FGA/base-out.txt" 2> "$FGA/base-err.txt" && [[ -f "$GA_D" ]]; then
+  check pass "fixture GA: full regen builds the base manifest + durations pair"
+else
+  check fail "fixture GA: full regen base failed: $(tail -2 "$FGA/base-err.txt")"
+fi
+ga_sentinel "$GA_M" "$GA_D"
+
+# T1a: one incremental add keeps each file's own sentinel byte for byte.
+if [[ "$(ga_stamps "$GA_M")" == "$GA_M_SENT" && "$(ga_stamps "$GA_D")" == "$GA_D_SENT" ]]; then
+  check pass "T1a precondition: each file carries exactly its own sentinel before the run"
+else
+  check fail "T1a precondition: sentinels missing — manifest=[$(ga_stamps "$GA_M")] durations=[$(ga_stamps "$GA_D")]"
+fi
+{ cat "$FGA/registered.base"; printf 'ga-m1\n'; } > "$FGA/registered.txt"
+inc "$FGA/registered.txt" "$GA_M" "$GA_D" --write > "$FGA/t1a-out.txt" 2> "$FGA/t1a-err.txt" || true
+if [[ "$(ga_stamps "$GA_M")" == "$GA_M_SENT" ]]; then
+  check pass "T1a: --incremental --write keeps the manifest's # generated-at= line byte for byte"
+else
+  check fail "T1a: the manifest's stamp changed under --incremental: [$(ga_stamps "$GA_M")] (want $GA_M_SENT)"
+fi
+if [[ "$(ga_stamps "$GA_D")" == "$GA_D_SENT" ]]; then
+  check pass "T1a: --incremental --write keeps the durations table's # generated-at= line byte for byte"
+else
+  check fail "T1a: the durations stamp changed under --incremental: [$(ga_stamps "$GA_D")] (want $GA_D_SENT)"
+fi
+if grep -qE $'^ga-m1\t[0-9]+$' "$GA_M" && grep -qE $'^ga-m1\t[0-9]+\tfloor$' "$GA_D"; then
+  check pass "T1a: the run did write — ga-m1 is tabled in both files"
+else
+  check fail "T1a: ga-m1 missing from a table — the run wrote nothing: $(tail -2 "$FGA/t1a-err.txt")"
+fi
+
+# T1b: a SECOND incremental add still keeps both sentinels.
+printf 'ga-m2\n' >> "$FGA/registered.txt"
+inc "$FGA/registered.txt" "$GA_M" "$GA_D" --write > /dev/null 2> "$FGA/t1b-err.txt" || true
+if [[ "$(ga_stamps "$GA_M")" == "$GA_M_SENT" && "$(ga_stamps "$GA_D")" == "$GA_D_SENT" ]] \
+   && grep -qE $'^ga-m2\t' "$GA_M"; then
+  check pass "T1b: a second incremental add still keeps both # generated-at= lines"
+else
+  check fail "T1b: second add restamped — manifest=[$(ga_stamps "$GA_M")] durations=[$(ga_stamps "$GA_D")]"
+fi
+
+# T1e: no delta → both files byte-identical. Re-sentinel first (a no-op when
+# T1b held) so the verdict never rests on two runs landing in one second.
+ga_sentinel "$GA_M" "$GA_D"
+cp "$GA_M" "$FGA/t1e-manifest.before"; cp "$GA_D" "$FGA/t1e-durations.before"
+inc "$FGA/registered.txt" "$GA_M" "$GA_D" --write > /dev/null 2> "$FGA/t1e-err.txt" || true
+if cmp -s "$FGA/t1e-manifest.before" "$GA_M" && cmp -s "$FGA/t1e-durations.before" "$GA_D"; then
+  check pass "T1e: a no-delta --incremental --write leaves both files byte-identical"
+else
+  check fail "T1e: a no-delta run changed bytes: $(diff "$FGA/t1e-manifest.before" "$GA_M" | head -4) $(diff "$FGA/t1e-durations.before" "$GA_D" | head -4)"
+fi
+
+# T1c: a FULL regen over a sentinel-stamped pair still restamps both files.
+cp "$GA_M" "$GA_FM"; cp "$GA_D" "$GA_FD"; ga_sentinel "$GA_FM" "$GA_FD"
+gen "$FGA/timings" "$FGA/registered.base" "$GA_FM" --write > /dev/null 2> "$FGA/t1c-err.txt" || true
+GA_FM_S="$(ga_stamps "$GA_FM")"; GA_FD_S="$(ga_stamps "$GA_FD")"
+if [[ "$GA_FM_S" != "$GA_M_SENT" && "$GA_FD_S" != "$GA_D_SENT" ]] \
+   && grep -qE "$GA_RE" <<<"$GA_FM_S" && grep -qE "$GA_RE" <<<"$GA_FD_S" \
+   && [[ "$(printf '%s\n' "$GA_FM_S" | wc -l)" -eq 1 && "$(printf '%s\n' "$GA_FD_S" | wc -l)" -eq 1 ]]; then
+  check pass "T1c: a full --timings-dir regen restamps both # generated-at= lines"
+else
+  check fail "T1c: full regen kept a stale stamp — manifest=[$GA_FM_S] durations=[$GA_FD_S]: $(tail -2 "$FGA/t1c-err.txt")"
+fi
+
+# T1d (must-PASS, non-canonical): an incumbent with NO # generated-at= line
+# gets exactly one well-formed stamp (a kept `None` would read
+# `# generated-at=None` and fail the regex).
+grep -v '^# generated-at=' "$GA_M" > "$GA_NM" || true
+cp "$GA_D" "$GA_ND"
+{ cat "$FGA/registered.txt"; printf 'ga-m3\n'; } > "$FGA/registered-nostamp.txt"
+if inc "$FGA/registered-nostamp.txt" "$GA_NM" "$GA_ND" --write \
+     > /dev/null 2> "$FGA/t1d-err.txt"; then
+  check pass "T1d: --incremental --write over a stampless incumbent exits 0"
+else
+  check fail "T1d: a stampless incumbent was refused: $(tail -2 "$FGA/t1d-err.txt")"
+fi
+GA_NM_S="$(ga_stamps "$GA_NM")"
+if [[ -n "$GA_NM_S" && "$(printf '%s\n' "$GA_NM_S" | wc -l)" -eq 1 ]] \
+   && grep -qE "$GA_RE" <<<"$GA_NM_S"; then
+  check pass "T1d: a stampless incumbent gets exactly one well-formed # generated-at= line"
+else
+  check fail "T1d: stampless incumbent's stamp is wrong: [$GA_NM_S]"
+fi
+
+# T1f (must-PASS, non-canonical): a damaged stamp (two values, as a hand-merged
+# header leaves it) is replaced by one well-formed stamp, not kept forever.
+GA_BM="$FGA/badstamp-manifest.tsv"; GA_BD="$FGA/badstamp-durations.tsv"
+sed 's/^# generated-at=.*/# generated-at=2026-12-04T02:10:59Z 2026-12-05T00:00:00Z/' "$GA_M" > "$FGA/badstamp-manifest.tsv"
+cp "$GA_D" "$FGA/badstamp-durations.tsv"
+{ cat "$FGA/registered.txt"; printf 'ga-m4\n'; } > "$FGA/registered-badstamp.txt"
+inc "$FGA/registered-badstamp.txt" "$GA_BM" "$GA_BD" --write > /dev/null 2> "$FGA/t1f-err.txt" || true
+GA_BM_S="$(ga_stamps "$GA_BM")"
+if [[ "$(printf '%s\n' "$GA_BM_S" | wc -l)" -eq 1 ]] \
+   && grep -qE "$GA_RE" <<<"$GA_BM_S"; then
+  check pass "T1f: a damaged # generated-at= value is restamped well-formed"
+else
+  check fail "T1f: damaged stamp kept or duplicated: [$GA_BM_S] $(tail -2 "$FGA/t1f-err.txt")"
+fi
+
+# === Fixture GA2: two incremental adds from one base merge clean ==============
+# T2: a throwaway repo whose base commit holds a full-regen pair. Branch A
+# registers ga-d5 (sorts after ga-b/ga-c/ga-d); branch B registers ga-z (sorts
+# last), so the added rows are non-adjacent in both tables. Each runs
+# --incremental --write and commits; `git merge-tree --write-tree A B` must
+# exit 0 with no CONFLICT. The control proves the instrument sees header
+# divergence: a ONE-sided stamp change merges clean, so both sides change it,
+# to distinct literals, and the merge must exit 1 naming each table. Exit 2+
+# is a broken instrument and fails the row. Verdicts leave the subshell as
+# files — the counters do not survive it. Every git call runs under
+# git_fixture_env (prefix sweep of inherited GIT_*, discovery ceiling, pinned
+# identity, commit.gpgsign=false), so nothing can land in the real repository.
+FGA2="$WORK/GA2"; mkdir -p "$FGA2"; assert_fixture_dir "$FGA2"
+GA2_REPO="$FGA2/repo"
+GA2_SETUP_RC=0
+(
+  git_fixture_env "$FGA2" || exit 2
+  r="$GA2_REPO"
+  assert_fixture_dir "$r"
+  git init -q -b main "$r" || exit 2
+  gen "$FGA/timings" "$FGA/registered.base" "$r/manifest.tsv" --write > /dev/null 2>&1 || exit 2
+  git -C "$r" add manifest.tsv manifest.tsv.durations.tsv || exit 2
+  git -C "$r" commit -qm base || exit 2
+  git -C "$r" show main:manifest.tsv | grep '^# generated-at=' > "$FGA2/base.stamp" || exit 2
+  ga2_branch A ga-d5
+  ga2_branch B ga-z
+  if git -C "$r" merge-tree --write-tree A B > "$FGA2/main.out" 2>&1; then
+    echo 0 > "$FGA2/main.rc"
+    git -C "$r" show "$(head -n 1 "$FGA2/main.out"):manifest.tsv" > "$FGA2/merged-manifest.tsv" || exit 2
+    git -C "$r" show "$(head -n 1 "$FGA2/main.out"):manifest.tsv.durations.tsv" > "$FGA2/merged-durations.tsv" || exit 2
+  else
+    echo "$?" > "$FGA2/main.rc"
+  fi
+  ga2_control A '# generated-at=2004-04-04T00:00:00Z'
+  ga2_control B '# generated-at=2005-05-05T00:00:00Z'
+  if git -C "$r" merge-tree --write-tree A-ctl B-ctl > "$FGA2/ctl.out" 2>&1; then
+    echo 0 > "$FGA2/ctl.rc"
+  else
+    echo "$?" > "$FGA2/ctl.rc"
+  fi
+) > "$FGA2/setup.log" 2>&1 || GA2_SETUP_RC=$?
+if (( GA2_SETUP_RC == 0 )); then
+  check pass "T2: throwaway repo built under git_fixture_env (base, A, B, both controls)"
+else
+  check fail "T2: fixture setup aborted rc=$GA2_SETUP_RC: $(tail -3 "$FGA2/setup.log")"
+fi
+GA2_MAIN_RC="$(cat "$FGA2/main.rc" 2>/dev/null || echo missing)"
+if [[ "$GA2_MAIN_RC" == "0" ]] && ! grep -q 'CONFLICT' "$FGA2/main.out" \
+   && grep -qE $'^ga-d5\t' "$FGA2/merged-manifest.tsv" && grep -qE $'^ga-z\t' "$FGA2/merged-manifest.tsv" \
+   && grep -qE $'^ga-d5\t' "$FGA2/merged-durations.tsv" && grep -qE $'^ga-z\t' "$FGA2/merged-durations.tsv"; then
+  check pass "T2: two incremental adds from one base merge clean (merge-tree rc 0, both rows in both tables)"
+else
+  check fail "T2: incremental adds do not merge clean (merge-tree rc=$GA2_MAIN_RC): $(grep 'CONFLICT' "$FGA2/main.out" 2>/dev/null | head -3)"
+fi
+GA2_BASE_S="$(cat "$FGA2/base.stamp" 2>/dev/null || true)"
+GA2_A_S="$(cat "$FGA2/A-ctl.stamp" 2>/dev/null || true)"
+GA2_B_S="$(cat "$FGA2/B-ctl.stamp" 2>/dev/null || true)"
+if [[ -n "$GA2_BASE_S" && -n "$GA2_A_S" && -n "$GA2_B_S" \
+      && "$GA2_A_S" != "$GA2_BASE_S" && "$GA2_B_S" != "$GA2_BASE_S" && "$GA2_A_S" != "$GA2_B_S" ]]; then
+  check pass "T2 control precondition: both control stamps differ from the base and from each other"
+else
+  check fail "T2 control precondition: stamps not distinct — base=[$GA2_BASE_S] A=[$GA2_A_S] B=[$GA2_B_S]"
+fi
+GA2_CTL_RC="$(cat "$FGA2/ctl.rc" 2>/dev/null || echo missing)"
+if [[ "$GA2_CTL_RC" == "1" ]] \
+   && grep -qE 'CONFLICT .*Merge conflict in manifest\.tsv$' "$FGA2/ctl.out" \
+   && grep -qE 'CONFLICT .*Merge conflict in manifest\.tsv\.durations\.tsv$' "$FGA2/ctl.out"; then
+  check pass "T2 control: a two-sided stamp change conflicts in both tables (merge-tree rc 1)"
+else
+  check fail "T2 control: the merge fixture is blind to header divergence (merge-tree rc=$GA2_CTL_RC; rc>=2 is a broken instrument): $(head -5 "$FGA2/ctl.out" 2>/dev/null)"
+fi
+
 # === Fixture S: empty incumbent → WARN + full-assignment fallback =============
 # The first-ever manifest has no incumbent rows — incremental degenerates to
 # full floor assignment with a WARN rather than dying.
@@ -857,6 +1193,771 @@ else
   check fail "fixture Y: refused but stderr does not explain: $(tail -1 "$FY/err.txt")"
 fi
 
+# === Fixture Z1: --drift-report read-only drift probe (#11564) ==========# A second read-only reporting mode: given per-run --timings-dir dirs it compares
+# fresh cross-run medians against the COMMITTED durations/manifest pricing and
+# emits machine rows — DRIFT_ROW (a src=floor row that finally measured),
+# LEG_PREDICTED / LEG_OBSERVED / BOUND_PERFECT (leg-balance, light only), and
+# FLOOR_UNMEASURED (floor rows absent from every sample). It writes nothing and
+# exits 0 on findings; 2 on bad input. The --durations/--manifest overrides are
+# the comparison-base seam these fixtures feed.
+FZ="$WORK/Z1"; mkdir -p "$FZ"; assert_fixture_dir "$FZ"
+# Committed-base fixture: two floors, one measured, one never-timed floor.
+printf 'z-floor-a\t1222\tfloor\nz-floor-b\t1222\tfloor\nz-meas-c\t5000\tmeasured\nz-unmeas-d\t1222\tfloor\n' \
+  > "$FZ/durations.tsv"
+{ printf '# fixture incumbent\n# n=2\n'
+  printf 'z-floor-a\t1\nz-floor-b\t2\nz-meas-c\t1\nz-unmeas-d\t2\n'; } > "$FZ/manifest.tsv"
+# Three sampled run dirs in ci-artifact layout. z-floor-a times 1500000/500000/
+# 1000000 -> median 1000000 over 3/3; z-floor-b times once -> 1/3; z-unmeas-d's
+# only row is skip-excluded -> never timed; a FAIL row on z-meas-c is excluded;
+# a HEAVY-named artifact dir must not enter the light group.
+mkdir -p "$FZ/run1/suite-timings-scripts-0" "$FZ/run2/suite-timings-scripts-1" \
+         "$FZ/run3/suite-timings-scripts-0" "$FZ/run3/suite-timings-scripts-heavy-0"
+assert_fixture_dir "$FZ/run1"; assert_fixture_dir "$FZ/run2"; assert_fixture_dir "$FZ/run3"
+printf 'z-floor-a\t1500000\nz-meas-c\t5000\n' > "$FZ/run1/suite-timings-scripts-0/suite-timings.tsv"
+printf 'z-floor-a\t500000\nz-floor-b\t90000\nz-meas-c\t9000000\tFAIL\n' \
+  > "$FZ/run2/suite-timings-scripts-1/suite-timings.tsv"
+printf 'z-floor-a\t1000000\nz-meas-c\t4000\nz-unmeas-d\t1234\tskip=not relevant\n' \
+  > "$FZ/run3/suite-timings-scripts-0/suite-timings.tsv"
+printf 'z-floor-a\t800000\n' > "$FZ/run3/suite-timings-scripts-heavy-0/suite-timings.tsv"
+SUM_Z_MAN="$(cksum "$FZ/manifest.tsv")"; SUM_Z_DUR="$(cksum "$FZ/durations.tsv")"
+
+if python3 "$GEN" --drift-report --group light --manifest "$FZ/manifest.tsv" \
+     --durations "$FZ/durations.tsv" \
+     --timings-dir "$FZ/run1" --timings-dir "$FZ/run2" --timings-dir "$FZ/run3" \
+     > "$FZ/out.txt" 2> "$FZ/err.txt"; then
+  check pass "Z: --drift-report exits 0 (findings are data, not a failure)"
+else
+  check fail "Z: --drift-report refused valid input: $(tail -2 "$FZ/err.txt")"
+fi
+if grep -qxF 'DRIFT_ROW light z-floor-a 1222 1000000 3/3' "$FZ/out.txt"; then
+  check pass "Z: DRIFT_ROW carries group/label/committed_ms/fresh_median/timed/sampled"
+else
+  check fail "Z: DRIFT_ROW for z-floor-a missing or wrong: $(grep z-floor-a "$FZ/out.txt")"
+fi
+if grep -qxF 'DRIFT_ROW light z-floor-b 1222 90000 1/3' "$FZ/out.txt"; then
+  check pass "Z: a floor row timed in one of three runs reports 1/3"
+else
+  check fail "Z: z-floor-b DRIFT_ROW missing or wrong: $(grep z-floor-b "$FZ/out.txt")"
+fi
+if ! grep -q 'DRIFT_ROW.*z-meas-c' "$FZ/out.txt" \
+   && ! grep -q 'DRIFT_ROW.*z-unmeas-d' "$FZ/out.txt"; then
+  check pass "Z: measured rows and never-timed floor rows emit no DRIFT_ROW"
+else
+  check fail "Z: floor-vs-measured discrimination failed: $(grep DRIFT_ROW "$FZ/out.txt")"
+fi
+if grep -qxF 'FLOOR_UNMEASURED light 1' "$FZ/out.txt"; then
+  check pass "Z: the skip-excluded floor row counts as unmeasured (count=1)"
+else
+  check fail "Z: FLOOR_UNMEASURED wrong: $(grep FLOOR_UNMEASURED "$FZ/out.txt")"
+fi
+if grep -qxF 'LEG_PREDICTED light 1 6222' "$FZ/out.txt" \
+   && grep -qxF 'LEG_PREDICTED light 2 2444' "$FZ/out.txt"; then
+  check pass "Z: LEG_PREDICTED sums committed durations through the incumbent manifest"
+else
+  check fail "Z: LEG_PREDICTED wrong: $(grep LEG_PREDICTED "$FZ/out.txt")"
+fi
+if grep -qxF 'LEG_OBSERVED light 1 1004500' "$FZ/out.txt" \
+   && grep -qxF 'LEG_OBSERVED light 2 90000' "$FZ/out.txt"; then
+  check pass "Z: LEG_OBSERVED sums fresh medians through incumbent legs"
+else
+  check fail "Z: LEG_OBSERVED wrong: $(grep LEG_OBSERVED "$FZ/out.txt")"
+fi
+if grep -qxF 'BOUND_PERFECT light 547250' "$FZ/out.txt"; then
+  check pass "Z: BOUND_PERFECT = observed total / legs"
+else
+  check fail "Z: BOUND_PERFECT wrong: $(grep BOUND_PERFECT "$FZ/out.txt")"
+fi
+if [[ "$(cksum "$FZ/manifest.tsv")" == "$SUM_Z_MAN" \
+   && "$(cksum "$FZ/durations.tsv")" == "$SUM_Z_DUR" \
+   && ! -f "$FZ/manifest.tsv.durations.tsv" ]]; then
+  check pass "Z: report mode writes nothing — committed-base fixtures byte-identical"
+else
+  check fail "Z: report mode left a write — read-only contract broken"
+fi
+
+# === Fixture Z2: heavy-group drift rows; leg-balance is light-only (T7) =======
+FZ2="$WORK/Z2"; mkdir -p "$FZ2/run1/suite-timings-scripts-heavy-0"; assert_fixture_dir "$FZ2"
+printf 'h-floor-x\t379182\tfloor\nh-meas-y\t10000\tmeasured\n' > "$FZ2/durations.tsv"
+{ printf '# fixture incumbent\n# n=2\n'
+  printf 'h-floor-x\t1\nh-meas-y\t2\n'; } > "$FZ2/manifest.tsv"
+printf 'h-floor-x\t800000\nh-meas-y\t9000\n' \
+  > "$FZ2/run1/suite-timings-scripts-heavy-0/suite-timings.tsv"
+if python3 "$GEN" --drift-report --group heavy --manifest "$FZ2/manifest.tsv" \
+     --durations "$FZ2/durations.tsv" --timings-dir "$FZ2/run1" \
+     > "$FZ2/out.txt" 2> "$FZ2/err.txt"; then
+  check pass "Z2: --drift-report --group heavy exits 0"
+else
+  check fail "Z2: heavy drift-report refused: $(tail -2 "$FZ2/err.txt")"
+fi
+if grep -qxF 'DRIFT_ROW heavy h-floor-x 379182 800000 1/1' "$FZ2/out.txt" \
+   && grep -qxF 'FLOOR_UNMEASURED heavy 0' "$FZ2/out.txt" \
+   && grep -qxF 'LEG_PREDICTED heavy 1 379182' "$FZ2/out.txt" \
+   && grep -qxF 'LEG_PREDICTED heavy 2 10000' "$FZ2/out.txt"; then
+  check pass "Z2: heavy group emits DRIFT_ROW/FLOOR_UNMEASURED/LEG_PREDICTED"
+else
+  check fail "Z2: heavy rows wrong: $(cat "$FZ2/out.txt")"
+fi
+if ! grep -qE 'LEG_OBSERVED|BOUND_PERFECT' "$FZ2/out.txt"; then
+  check pass "Z2: leg-balance rows are light-only (T7 — atomic heavy floors have no packing lever)"
+else
+  check fail "Z2: heavy emitted leg-balance rows: $(grep -E 'LEG_OBSERVED|BOUND_PERFECT' "$FZ2/out.txt")"
+fi
+
+# === Fixture Z3: default (no --group/--durations/--manifest) loops light+heavy ==
+# against the COMMITTED tables — heavy comes free from the same artifact dirs.
+FZ3="$WORK/Z3"; mkdir -p "$FZ3/run1/suite-timings-scripts-0"; assert_fixture_dir "$FZ3"
+# Time one REAL committed floor label so a DRIFT_ROW lands on the default
+# path. When the committed table is fully measured (a fresh complete reprice
+# leaves zero floor rows — a legitimate state, not a broken precondition), the
+# arm falls back to a committed measured label timed at its committed price:
+# within every bound, so the pinned shape becomes "the default loop emits no
+# row for it" plus FLOOR_UNMEASURED light 0.
+Z3_LABEL="$(awk -F'\t' '$3=="floor" {print $1; exit}' "$REPO_ROOT/scripts/suite-durations.tsv")"
+Z3_KIND=floor
+if [[ -z "$Z3_LABEL" ]]; then
+  Z3_LABEL="$(awk -F'\t' '$3=="measured" {print $1; exit}' "$REPO_ROOT/scripts/suite-durations.tsv")"
+  Z3_KIND=measured
+fi
+[[ -n "$Z3_LABEL" ]] || { echo "FATAL: committed durations has no row to fixture" >&2; exit 2; }
+Z3_MS="$(awk -F'\t' -v l="$Z3_LABEL" '$1==l {print $2; exit}' "$REPO_ROOT/scripts/suite-durations.tsv")"
+[[ -n "$Z3_MS" ]] || { echo "FATAL: committed ms for $Z3_LABEL not found" >&2; exit 2; }
+# FLOOR_UNMEASURED counts floor AND estimate rows (the generator's --drift-report contract).
+Z3_FLOORS="$(awk -F'\t' '$3=="floor"||$3=="estimate"' "$REPO_ROOT/scripts/suite-durations.tsv" | wc -l)"
+case "$Z3_KIND" in
+  floor)    Z3_TIME=700000 ;;
+  measured) Z3_TIME="$Z3_MS" ;;
+esac
+printf '%s\t%s\n' "$Z3_LABEL" "$Z3_TIME" > "$FZ3/run1/suite-timings-scripts-0/suite-timings.tsv"
+if python3 "$GEN" --drift-report --timings-dir "$FZ3/run1" \
+     > "$FZ3/out.txt" 2> "$FZ3/err.txt"; then
+  check pass "Z3: default drift-report exits 0 on the committed tables"
+else
+  check fail "Z3: default drift-report refused: $(tail -2 "$FZ3/err.txt")"
+fi
+if [[ "$Z3_KIND" == floor ]]; then
+  if grep -qxF "DRIFT_ROW light $Z3_LABEL $Z3_MS 700000 1/1" "$FZ3/out.txt"; then
+    check pass "Z3: default loop reports committed floor rows that measured"
+  else
+    check fail "Z3: DRIFT_ROW for the committed floor label missing: $(grep DRIFT_ROW "$FZ3/out.txt")"
+  fi
+  Z3_EXPECT_UNMEASURED=$(( Z3_FLOORS - 1 ))
+else
+  if ! grep -q "DRIFT_ROW light $Z3_LABEL" "$FZ3/out.txt" \
+     && ! grep -q "PRICE_DRIFT_ROW light $Z3_LABEL" "$FZ3/out.txt"; then
+    check pass "Z3: fully-measured committed table — a within-bounds measured label emits no row"
+  else
+    check fail "Z3: a measured label timed at its committed price emitted a row: $(grep "$Z3_LABEL" "$FZ3/out.txt")"
+  fi
+  Z3_EXPECT_UNMEASURED=$Z3_FLOORS
+fi
+if grep -qxF "FLOOR_UNMEASURED light $Z3_EXPECT_UNMEASURED" "$FZ3/out.txt" \
+   && grep -qxF 'FLOOR_UNMEASURED heavy 0' "$FZ3/out.txt" \
+   && ! grep -q 'DRIFT_ROW heavy' "$FZ3/out.txt"; then
+  check pass "Z3: group loop covers light + heavy (heavy floor set is empty by construction)"
+else
+  check fail "Z3: group coverage wrong: $(grep -E 'FLOOR_UNMEASURED|DRIFT_ROW' "$FZ3/out.txt")"
+fi
+if grep -qE '^LEG_PREDICTED heavy [0-9]+ [0-9]+$' "$FZ3/out.txt"; then
+  check pass "Z3: LEG_PREDICTED emitted for the heavy group from committed tables"
+else
+  check fail "Z3: no heavy LEG_PREDICTED on the default path"
+fi
+
+# === Fixture Z4: --drift-report refusal arms ==================================
+# Report mode never writes, fetches nothing, and requires --timings-dir.
+if python3 "$GEN" --drift-report --group light --manifest "$FZ/manifest.tsv" \
+     --durations "$FZ/durations.tsv" > /dev/null 2> "$FZ/e1.txt"; then
+  check fail "Z4a: --drift-report without --timings-dir accepted"
+elif grep -qi 'timings-dir' "$FZ/e1.txt"; then
+  check pass "Z4a: missing --timings-dir refuses and names it"
+else
+  check fail "Z4a: refused but stderr does not explain: $(tail -1 "$FZ/e1.txt")"
+fi
+for targs in "--write" "--incremental" "--legs 3" "--run 4242" "--runs 2" \
+             "--durations-out $WORK/z4-do.tsv" "--registered-file $WORK/z4-rf.txt"; do
+  if python3 "$GEN" --drift-report --group light --manifest "$FZ/manifest.tsv" \
+       --durations "$FZ/durations.tsv" --timings-dir "$FZ/run1" $targs \
+       > /dev/null 2> "$FZ/e2.txt"; then
+    check fail "Z4b: --drift-report $targs accepted — report mode must refuse it"
+  elif grep -qi 'drift-report' "$FZ/e2.txt"; then
+    check pass "Z4b: --drift-report $targs refuses and names the mode"
+  else
+    check fail "Z4b: --drift-report $targs refused but stderr does not explain: $(tail -1 "$FZ/e2.txt")"
+  fi
+done
+if python3 "$GEN" --drift-report --timings-dir "$FZ/no-such-dir" \
+     > /dev/null 2> "$FZ/e3.txt"; then
+  check fail "Z4c: a missing timings dir accepted"
+else
+  check pass "Z4c: a timings dir with no suite-timings.tsv refuses (exit 2)"
+fi
+
+# === Fixture Z5: a foreign-group-only artifact dir is a zero-row sample =======
+# The arbitrary-name fallback in fetch_timings_from_dir exists for local dirs
+# (leg1/, leg2/) — a run dir that IS a CI-artifact layout but carries only
+# OTHER groups' artifacts must NOT launder those rows into this group's sample
+# (timed_n counts only matching dirs).
+FZ5="$WORK/Z5"; mkdir -p "$FZ5/run1/suite-timings-scripts-heavy-0" \
+  "$FZ5/run2/suite-timings-scripts-0" "$FZ5/run2/suite-timings-infra-0"
+assert_fixture_dir "$FZ5"
+printf 'z5-floor\t1222\tfloor\nz5-meas\t5000\tmeasured\n' > "$FZ5/durations.tsv"
+{ printf '# fixture incumbent\n# n=1\n'
+  printf 'z5-floor\t1\nz5-meas\t1\n'; } > "$FZ5/manifest.tsv"
+# run1: heavy artifact only — its z5-floor row must not reach the light sample.
+# run2: a matching light dir + a same-run infra dir — light counts run2 only.
+printf 'z5-floor\t900000\nz5-meas\t6000\n' \
+  > "$FZ5/run1/suite-timings-scripts-heavy-0/suite-timings.tsv"
+printf 'z5-floor\t700000\nz5-meas\t4000\n' \
+  > "$FZ5/run2/suite-timings-scripts-0/suite-timings.tsv"
+printf 'z5-floor\t999999\n' \
+  > "$FZ5/run2/suite-timings-infra-0/suite-timings.tsv"
+if python3 "$GEN" --drift-report --group light --manifest "$FZ5/manifest.tsv" \
+     --durations "$FZ5/durations.tsv" \
+     --timings-dir "$FZ5/run1" --timings-dir "$FZ5/run2" \
+     > "$FZ5/out.txt" 2> "$FZ5/err.txt"; then
+  check pass "Z5: a foreign-group-only run dir still exits 0 (a legit zero-row sample)"
+else
+  check fail "Z5: drift-report refused a foreign-only artifact dir: $(tail -2 "$FZ5/err.txt")"
+fi
+if grep -qxF 'DRIFT_ROW light z5-floor 1222 700000 1/2' "$FZ5/out.txt"; then
+  check pass "Z5: heavy/infra rows cannot inflate the light sample (timed 1/2, median 700000)"
+else
+  check fail "Z5: foreign-group rows leaked into the light sample: $(grep -E 'DRIFT_ROW|FLOOR_UNMEASURED' "$FZ5/out.txt")"
+fi
+
+# === Fixture Z6: a loose flat *timings*.tsv inside an artifact-layout dir =====
+# is skipped WITH A WARN — never silently merged, never silently dropped. A
+# mixed dir (nested CI-artifact layout + a stray flat file) merges only the
+# artifacts; the flat file's rows must not reach the sample and the skip must
+# be audible on stderr — a dropped input is indistinguishable from a
+# measurement that never ran.
+FZ6="$WORK/Z6"; mkdir -p "$FZ6/run1/suite-timings-scripts-0"; assert_fixture_dir "$FZ6"
+printf 'z6-floor\t1222\tfloor\nz6-ghost\t1222\tfloor\n' > "$FZ6/durations.tsv"
+{ printf '# fixture incumbent\n# n=1\n'
+  printf 'z6-floor\t1\nz6-ghost\t1\n'; } > "$FZ6/manifest.tsv"
+printf 'z6-floor\t700000\n' > "$FZ6/run1/suite-timings-scripts-0/suite-timings.tsv"
+printf 'z6-ghost\t900000\n' > "$FZ6/run1/loose-suite-timings.tsv"
+if python3 "$GEN" --drift-report --group light --manifest "$FZ6/manifest.tsv" \
+     --durations "$FZ6/durations.tsv" --timings-dir "$FZ6/run1" \
+     > "$FZ6/out.txt" 2> "$FZ6/err.txt"; then
+  check pass "Z6: mixed artifact-layout + loose flat timings file exits 0"
+else
+  check fail "Z6: drift-report refused a mixed layout: $(tail -2 "$FZ6/err.txt")"
+fi
+if grep -qE 'WARN.*(loose|skipp)' "$FZ6/err.txt"; then
+  check pass "Z6: the loose flat file inside an artifact-layout dir is skipped WITH a WARN"
+else
+  check fail "Z6: flat file inside an artifact-layout dir dropped SILENTLY: $(cat "$FZ6/err.txt")"
+fi
+if grep -q 'DRIFT_ROW light z6-ghost' "$FZ6/out.txt"; then
+  check fail "Z6: the skipped flat file leaked z6-ghost into the sample"
+elif grep -qxF 'DRIFT_ROW light z6-floor 1222 700000 1/1' "$FZ6/out.txt" \
+     && grep -qxF 'FLOOR_UNMEASURED light 1' "$FZ6/out.txt"; then
+  check pass "Z6: only the artifact dir's rows merge — the flat file contributes nothing"
+else
+  check fail "Z6: unexpected sample: $(grep -E 'DRIFT_ROW|FLOOR_UNMEASURED' "$FZ6/out.txt")"
+fi
+
+# === Fixture Z7: a foreign-only --timings-dir warns on the non-drift path ======
+# The same dropped-input invisibility on the regen path: a dir carrying only
+# OTHER groups' artifacts contributes an empty sample. The all-floor degrade
+# is legitimate, but the zero contribution itself must be warned, not silent.
+FZ7="$WORK/Z7"; mkdir -p "$FZ7/run/suite-timings-scripts-heavy-0"; assert_fixture_dir "$FZ7"
+printf 'z7-a\n' > "$FZ7/registered.txt"
+printf 'z7-a\t800\n' > "$FZ7/run/suite-timings-scripts-heavy-0/suite-timings.tsv"
+if gen "$FZ7/run" "$FZ7/registered.txt" "$WORK/Z7-manifest.tsv" \
+     --durations-out "$WORK/Z7-durations.tsv" --write \
+     > "$WORK/Z7-out.txt" 2> "$WORK/Z7-err.txt"; then
+  check pass "Z7: foreign-only --timings-dir exits 0 (all-floor degrade)"
+else
+  check fail "Z7: refused: $(tail -2 "$WORK/Z7-err.txt")"
+fi
+if grep -qF 'contributed no timings' "$WORK/Z7-err.txt"; then
+  check pass "Z7: the foreign-only dir's zero contribution is warned, not silent"
+else
+  check fail "Z7: foreign-only dir contributed nothing SILENTLY: $(cat "$WORK/Z7-err.txt")"
+fi
+if grep -qF $'z7-a\t60000\tfloor' "$WORK/Z7-durations.tsv" 2>/dev/null \
+   && ! grep -q 'measured' "$WORK/Z7-durations.tsv"; then
+  check pass "Z7: foreign rows never merged — z7-a floored at DEFAULT_SUITE_MS, not 800"
+else
+  check fail "Z7: foreign rows leaked into the sample: $(cat "$WORK/Z7-durations.tsv" 2>/dev/null)"
+fi
+# === Fixture Z: committed-weight drift gate (#11662, G1) =====================
+# The --write path refuses measured-weight drift vs a baseline durations table
+# (--baseline-durations is the fixture seam for what the merge-base blob is in
+# production). Thresholds: per-suite >1.5x AND >10000ms delta; total >10%.
+FZ="$WORK/Z"; mkdir -p "$FZ"; assert_fixture_dir "$FZ"
+# Shared registered/manifest pair — the drift arms vary only the durations
+# tables, so one manifest/registered set serves all of them.
+printf 'z-keep\n' > "$FZ/registered.txt"
+for i in $(seq 1 20); do printf 'z-pad-%02d\n' "$i" >> "$FZ/registered.txt"; done
+{ printf '# fixture incumbent\n# n=%s\n' "$N"
+  awk -v n="$N" '{print $1 "\t" ((NR - 1) % n + 1)}' "$FZ/registered.txt"; } > "$FZ/manifest.tsv"
+# Baseline: z-keep 10000ms + 20 pads at 10000ms — total 210000ms.
+{ printf 'z-keep\t10000\tmeasured\n'
+  for i in $(seq 1 20); do printf 'z-pad-%02d\t10000\tmeasured\n' "$i"; done
+} > "$FZ/baseline.tsv"
+# M1: z-keep doubled to 25000ms — per-suite conjunctive (>1.5x AND >10000ms
+# delta) fires; total +15000ms < 10% of 210000ms isolates the per-suite arm.
+cp "$FZ/baseline.tsv" "$FZ/dur-m1.tsv"
+sed -i 's/^z-keep\t10000\tmeasured/z-keep\t25000\tmeasured/' "$FZ/dur-m1.tsv"
+if inc "$FZ/registered.txt" "$FZ/manifest.tsv" "$FZ/dur-m1.tsv" \
+     --baseline-durations "$FZ/baseline.tsv" --write > /dev/null 2> "$FZ/m1-err.txt"; then
+  check fail "M1: a >1.5x+10s measured drift wrote the table — the drift gate did not refuse"
+elif grep -q 'weight drift refusal' "$FZ/m1-err.txt"; then
+  check pass "M1: per-suite drift refusal fires (exit 2, names the cause)"
+else
+  check fail "M1: refused but not by the drift gate: $(tail -1 "$FZ/m1-err.txt")"
+fi
+# M2: every row +15% — each delta <10000ms (no per-suite fire); total +15% > 10%.
+{ for i in $(seq 1 20); do printf 'z-pad-%02d\t11500\tmeasured\n' "$i"; done
+  printf 'z-keep\t11500\tmeasured\n'; } > "$FZ/dur-m2.tsv"
+if inc "$FZ/registered.txt" "$FZ/manifest.tsv" "$FZ/dur-m2.tsv" \
+     --baseline-durations "$FZ/baseline.tsv" --write > /dev/null 2> "$FZ/m2-err.txt"; then
+  check fail "M2: +15% total measured growth wrote the table — total cap did not refuse"
+elif grep -q 'total measured weight' "$FZ/m2-err.txt"; then
+  check pass "M2: total-pct drift refusal fires and names the total predicate"
+else
+  check fail "M2: refused but stderr does not name the total: $(tail -1 "$FZ/m2-err.txt")"
+fi
+# M3: M1's drift WITH --allow-growth — writes, stamps # growth-acked=, and a
+# repeat run without the flag does not re-fire (the recorded ack).
+cp "$FZ/dur-m1.tsv" "$FZ/dur-m3.tsv"
+if inc "$FZ/registered.txt" "$FZ/manifest.tsv" "$FZ/dur-m3.tsv" \
+     --baseline-durations "$FZ/baseline.tsv" --allow-growth --write \
+     > /dev/null 2> "$FZ/m3-err.txt"; then
+  check pass "M3: --allow-growth writes despite the drift"
+else
+  check fail "M3: --allow-growth still refused: $(tail -1 "$FZ/m3-err.txt")"
+fi
+if grep -q '^# growth-acked=' "$FZ/dur-m3.tsv" 2>/dev/null; then
+  check pass "M3: the ack is recorded as a # growth-acked= header stamp"
+else
+  check fail "M3: no growth-acked stamp in the emitted table"
+fi
+if inc "$FZ/registered.txt" "$FZ/manifest.tsv" "$FZ/dur-m3.tsv" \
+     --baseline-durations "$FZ/baseline.tsv" --write > /dev/null 2> "$FZ/m3b-err.txt"; then
+  check pass "M3: recorded ack suppresses the repeat-regen re-fire"
+else
+  check fail "M3: repeat regen re-fired despite the recorded ack: $(tail -1 "$FZ/m3b-err.txt")"
+fi
+# M4 (must-pass): floor rows grown 5x — floors are excluded from BOTH
+# predicates, so the write greens.
+printf 'z-f1\t1000\tfloor\nz-keep\t5000\tmeasured\n' > "$FZ/baseline-f.tsv"
+printf 'z-f1\t5000\tfloor\nz-keep\t5000\tmeasured\n' > "$FZ/dur-m4.tsv"
+printf 'z-f1\nz-keep\n' > "$FZ/reg-f.txt"
+printf '# f\n# n=%s\nz-f1\t1\nz-keep\t1\n' "$N" > "$FZ/man-f.tsv"
+if inc "$FZ/reg-f.txt" "$FZ/man-f.tsv" "$FZ/dur-m4.tsv" \
+     --baseline-durations "$FZ/baseline-f.tsv" --write > /dev/null 2> "$FZ/m4-err.txt"; then
+  check pass "M4 (must-pass): floor-row growth is not gated"
+else
+  check fail "M4: floor growth refused — floors must be excluded: $(tail -1 "$FZ/m4-err.txt")"
+fi
+# M5 (must-pass): 50 NEW registrations at floor — count growth is reported,
+# never gated.
+: > "$FZ/reg-m5.txt"
+for i in $(seq 1 52); do printf 'z5-%02d\n' "$i" >> "$FZ/reg-m5.txt"; done
+{ printf 'z5-01\t5000\tmeasured\nz5-02\t5000\tmeasured\n'; } > "$FZ/dur-m5.tsv"
+cp "$FZ/dur-m5.tsv" "$FZ/baseline-m5.tsv"
+{ printf '# m5\n# n=%s\nz5-01\t1\nz5-02\t2\n'; } > "$FZ/man-m5.tsv"
+if inc "$FZ/reg-m5.txt" "$FZ/man-m5.tsv" "$FZ/dur-m5.tsv" \
+     --baseline-durations "$FZ/baseline-m5.tsv" --write \
+     > "$FZ/m5-out.txt" 2> "$FZ/m5-err.txt"; then
+  check pass "M5 (must-pass): 50 new registrations do not gate"
+else
+  check fail "M5: count growth refused — it is a report, not a gate: $(tail -1 "$FZ/m5-err.txt")"
+fi
+if grep -q 'count growth' "$FZ/m5-out.txt" 2>/dev/null; then
+  check pass "M5: count growth is reported in the drift-gate output"
+else
+  check fail "M5: count growth went unreported"
+fi
+# M6 (own-dispatch): neuter the per-suite comparison in a COPY of the
+# generator — the M1 fixture must stop refusing. If the neuter cannot change
+# the verdict, the arms exercise nothing (vacuity, the #7275 class). The copy
+# runs from a sandbox mirroring scripts/ + .github/workflows/ because the
+# generator resolves CI_YML relative to __file__.
+SB="$FZ/sb"; mkdir -p "$SB/scripts" "$SB/.github/workflows"
+cp "$REPO_ROOT/.github/workflows/ci.yml" "$SB/.github/workflows/ci.yml"
+cp "$GEN" "$SB/scripts/gen-n.py"
+sed -i 's/if n > DRIFT_SUITE_FACTOR \* b and n - b > DRIFT_ABS_MS:/if False:/' \
+  "$SB/scripts/gen-n.py"
+grep -q 'if False:' "$SB/scripts/gen-n.py" || check fail "M6: neuter sed did not land"
+cp "$FZ/baseline.tsv" "$FZ/dur-m6.tsv"
+sed -i 's/^z-keep\t10000\tmeasured/z-keep\t25000\tmeasured/' "$FZ/dur-m6.tsv"
+cp "$FZ/manifest.tsv" "$FZ/man-m6.tsv"
+if python3 "$SB/scripts/gen-n.py" --incremental --registered-file "$FZ/registered.txt" \
+     --manifest "$FZ/man-m6.tsv" --durations "$FZ/dur-m6.tsv" \
+     --baseline-durations "$FZ/baseline.tsv" --write > /dev/null 2> "$FZ/m6-err.txt"; then
+  check pass "M6: neutered comparison greens the drift fixture — the arms exercise the real predicate"
+else
+  check fail "M6: drift fixture still refused under a neutered comparison — arms are vacuous: $(tail -2 "$FZ/m6-err.txt")"
+fi
+# Source pins: a stub-the-comparison or drop-the-threshold edit breaks the pin.
+for tok in 'DRIFT_SUITE_FACTOR = 1.5' 'DRIFT_ABS_MS = 10000' 'DRIFT_TOTAL_PCT = 0.10' 'GROWTH_ACK_PREFIX'; do
+  grep -qF "$tok" "$GEN" \
+    && check pass "pin: $tok present in the generator" \
+    || check fail "pin: $tok missing — a threshold or ack edit silently demoted the gate"
+done
+
+# === Fixture Z8: PRICE_DRIFT_ROW — stale src=measured rows (#12016) ===========
+# The drift hole this arm closes: DRIFT_ROW reports floor/estimate rows that
+# finally measured, but a committed `measured` price gone stale is invisible —
+# a wrong-but-present price looks authoritative and corrupts the balance math.
+# The arm emits PRICE_DRIFT_ROW for a measured row whose fresh median diverges
+# past the bound: ratio >=4x in EITHER direction, |delta| >= 120000 ms, timed
+# in >=3 sampled runs.
+FZ8="$WORK/Z8"; mkdir -p "$FZ8"; assert_fixture_dir "$FZ8"
+printf 'm-under-a\t3000\tmeasured\nm-over-b\t400000\tmeasured\nm-under-c\t7000\tmeasured\nm-band-d\t100000\tmeasured\nm-thin-e\t5000\tmeasured\nm-stable-f\t2000\tmeasured\nm-small-g\t30000\tmeasured\nm-zero-h\t297100\tmeasured\nm-bound-i\t40000\tmeasured\n' \
+  > "$FZ8/durations.tsv"
+{ printf '# fixture incumbent\n# n=2\n'
+  printf 'm-under-a\t1\nm-over-b\t2\nm-under-c\t1\nm-band-d\t2\nm-thin-e\t1\nm-stable-f\t2\nm-small-g\t1\nm-zero-h\t2\nm-bound-i\t1\n'; } \
+  > "$FZ8/manifest.tsv"
+for i in 1 2 3 4 5; do
+  mkdir -p "$FZ8/run$i/suite-timings-scripts-$i"; assert_fixture_dir "$FZ8/run$i"
+done
+# m-under-a drifts 3000->350000 (~117x, |d|=347000) — emits.
+# m-small-g drifts exactly 4.0x (30000->120000) but |d|=90000 <120000 — the
+# delta conjunct must suppress it. m-zero-h times 0 in every run (base==0,
+# |d|=297100) — the unbounded-ratio case the divisor guard must emit, never
+# crash on. m-bound-i sits exactly on both inclusive bounds (4.0x, |d|=120000)
+# — must emit.
+printf 'm-under-a\t350000\nm-over-b\t90000\nm-under-c\t350000\nm-band-d\t260000\nm-thin-e\t300000\nm-stable-f\t2000\nm-small-g\t120000\nm-zero-h\t0\nm-bound-i\t160000\n' \
+  > "$FZ8/run1/suite-timings-scripts-1/suite-timings.tsv"
+printf 'm-under-a\t340000\nm-over-b\t90000\nm-under-c\t350000\nm-band-d\t260000\nm-thin-e\t300000\nm-stable-f\t2000\nm-small-g\t120000\nm-zero-h\t0\nm-bound-i\t160000\n' \
+  > "$FZ8/run2/suite-timings-scripts-2/suite-timings.tsv"
+printf 'm-under-a\t360000\nm-over-b\t90000\nm-under-c\t350000\nm-band-d\t260000\nm-stable-f\t2000\nm-small-g\t120000\nm-zero-h\t0\nm-bound-i\t160000\n' \
+  > "$FZ8/run3/suite-timings-scripts-3/suite-timings.tsv"
+printf 'm-under-a\t350000\nm-over-b\t90000\nm-under-c\t350000\nm-band-d\t260000\nm-stable-f\t2000\nm-small-g\t120000\nm-zero-h\t0\nm-bound-i\t160000\n' \
+  > "$FZ8/run4/suite-timings-scripts-4/suite-timings.tsv"
+printf 'm-under-a\t355000\nm-over-b\t90000\nm-under-c\t350000\nm-band-d\t260000\nm-stable-f\t2000\nm-small-g\t120000\nm-zero-h\t0\nm-bound-i\t160000\n' \
+  > "$FZ8/run5/suite-timings-scripts-5/suite-timings.tsv"
+if python3 "$GEN" --drift-report --group light --manifest "$FZ8/manifest.tsv" \
+     --durations "$FZ8/durations.tsv" \
+     --timings-dir "$FZ8/run1" --timings-dir "$FZ8/run2" --timings-dir "$FZ8/run3" \
+     --timings-dir "$FZ8/run4" --timings-dir "$FZ8/run5" \
+     > "$FZ8/out.txt" 2> "$FZ8/err.txt"; then
+  check pass "Z8: --drift-report exits 0 with measured-price fixtures"
+else
+  check fail "Z8: drift-report refused measured-price fixtures: $(tail -2 "$FZ8/err.txt")"
+fi
+if grep -qxF 'PRICE_DRIFT_ROW light m-under-a 3000 350000 5/5' "$FZ8/out.txt"; then
+  check pass "Z8: under-priced measured row emits PRICE_DRIFT_ROW (~117x)"
+else
+  check fail "Z8: m-under-a PRICE_DRIFT_ROW missing or wrong: $(grep m-under-a "$FZ8/out.txt")"
+fi
+if grep -qxF 'PRICE_DRIFT_ROW light m-over-b 400000 90000 5/5' "$FZ8/out.txt"; then
+  check pass "Z8: over-priced measured row emits PRICE_DRIFT_ROW (staleness is symmetric)"
+else
+  check fail "Z8: m-over-b PRICE_DRIFT_ROW missing or wrong: $(grep m-over-b "$FZ8/out.txt")"
+fi
+if grep -qxF 'PRICE_DRIFT_ROW light m-under-c 7000 350000 5/5' "$FZ8/out.txt"; then
+  check pass "Z8: every qualifying member emits (no break-after-first)"
+else
+  check fail "Z8: m-under-c PRICE_DRIFT_ROW missing — a break-after-first emits only the first member: $(grep PRICE_DRIFT_ROW "$FZ8/out.txt")"
+fi
+if grep -qxF 'PRICE_DRIFT_ROW light m-zero-h 297100 0 5/5' "$FZ8/out.txt"; then
+  check pass "Z8: zero fresh median emits (unbounded ratio, no div-by-zero)"
+else
+  check fail "Z8: m-zero-h PRICE_DRIFT_ROW missing — base==0 must emit, not crash: $(grep m-zero-h "$FZ8/out.txt")"
+fi
+if grep -qxF 'PRICE_DRIFT_ROW light m-bound-i 40000 160000 5/5' "$FZ8/out.txt"; then
+  check pass "Z8: exactly 4.0x and exactly |d|=120000 emits (both bounds inclusive)"
+else
+  check fail "Z8: m-bound-i boundary case missing or wrong: $(grep m-bound-i "$FZ8/out.txt")"
+fi
+if ! grep -q 'PRICE_DRIFT_ROW.*m-small-g' "$FZ8/out.txt"; then
+  check pass "Z8: 4.0x ratio with |d|=90s <120s emits nothing (delta conjunct binds)"
+else
+  check fail "Z8: m-small-g emitted — ratio-only pass must not fire without the delta"
+fi
+if ! grep -q 'PRICE_DRIFT_ROW.*m-band-d' "$FZ8/out.txt" \
+   && ! grep -q 'PRICE_DRIFT_ROW.*m-thin-e' "$FZ8/out.txt" \
+   && ! grep -q 'PRICE_DRIFT_ROW.*m-stable-f' "$FZ8/out.txt"; then
+  check pass "Z8: under-bound (2.6x), under-sampled (2/5) and stable rows emit nothing"
+else
+  check fail "Z8: bound/timed discrimination failed: $(grep PRICE_DRIFT_ROW "$FZ8/out.txt")"
+fi
+
+# === Fixture EV: --event selects the gh run population --runs samples ========
+# Push runs on main carry no suite-timings-* artifacts (the battery is
+# selection-reduced there) — a --runs sample drawn from the legacy
+# `--branch main` population re-prices off battery-less runs and the zero-
+# measured rows collapse to an all-floor table. The ci.yml groups therefore
+# sample merge_group by default; --event {auto,push,merge_group} exposes the
+# choice explicitly. The stub gh logs argv so the call SHAPE is asserted, not
+# just the output — a dropped --branch on the merge_group arm would filter
+# queue runs to nothing while reading as a successful sample.
+FEV="$WORK/EV"; mkdir -p "$FEV/bin"; assert_fixture_dir "$FEV"
+printf 'ev-a\nev-b\n' > "$FEV/registered.txt"
+: > "$FEV/calls.log"
+python3 - "$FEV" <<'PYEOF'
+import sys, zipfile
+zipfile.ZipFile(f"{sys.argv[1]}/art-9001.zip", "w").writestr(
+    "suite-timings.tsv", "ev-a\t100\nev-b\t200\n")
+PYEOF
+printf '{"total_count":1,"artifacts":[{"id":9001,"name":"suite-timings-scripts-0"}]}' \
+  > "$FEV/arts.json"
+cat > "$FEV/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' "$*" >> "$FIXTURE_DIR/calls.log"
+# `gh run list ...` — the population query; its argv shape is the assertion.
+if [[ "$*" == 'run list'* ]]; then printf '4242\n4243\n'; exit 0; fi
+url="${2:-}"   # argv shape: gh api <url>
+case "$url" in
+  *'/artifacts?'*) cat "$FIXTURE_DIR/arts.json" ;;
+  *'/artifacts/'*'/zip') cat "$FIXTURE_DIR/art-9001.zip" ;;
+  *) echo "STUB-UNEXPECTED: $*" >> "$FIXTURE_DIR/calls.log"; exit 64 ;;
+esac
+STUB
+chmod +x "$FEV/bin/gh"
+# ev_run <tag> [args...] — run under the stub, redirected emission, log reset.
+ev_run() {
+  local tag=$1; shift
+  : > "$FEV/calls.log"
+  FIXTURE_DIR="$FEV" PATH="$FEV/bin:$PATH" python3 "$GEN" "$@" \
+    --registered-file "$FEV/registered.txt" \
+    --manifest "$FEV/$tag-manifest.tsv" --durations-out "$FEV/$tag-durations.tsv" \
+    --write > "$FEV/$tag-out.txt" 2> "$FEV/$tag-err.txt"
+}
+# A ci.yml group defaults --runs to merge_group — and must NOT pass --branch
+# (queue runs carry headBranch gh-readonly-queue/..., a --branch main filter
+# would empty the sample while still "succeeding").
+if ev_run auto --runs 2; then
+  check pass "EV: --runs against the stub exits 0"
+else
+  check fail "EV: --runs refused: $(tail -2 "$FEV/auto-err.txt")"
+fi
+if grep -q 'run list.*--event merge_group' "$FEV/calls.log" \
+   && ! grep -q -- '--branch' < <(grep 'run list' "$FEV/calls.log"); then
+  check pass "EV: a light group's default --runs samples merge_group (no --branch filter)"
+else
+  check fail "EV: default run-list argv did not select merge_group: $(grep 'run list' "$FEV/calls.log")"
+fi
+# --event push: main-branch push runs (the legacy population, narrowed to
+# push events only).
+ev_run push --event push --runs 2 || true
+if grep -q -- '--event push' < <(grep 'run list' "$FEV/calls.log") \
+   && grep -q -- '--branch main' < <(grep 'run list' "$FEV/calls.log"); then
+  check pass "EV: --event push scopes the sample to main-branch push runs"
+else
+  check fail "EV: --event push argv wrong or the flag is missing: $(grep 'run list' "$FEV/calls.log")"
+fi
+ev_run mq --event merge_group --runs 2 || true
+if grep -q -- '--event merge_group' < <(grep 'run list' "$FEV/calls.log") \
+   && ! grep -q -- '--branch' < <(grep 'run list' "$FEV/calls.log"); then
+  check pass "EV: --event merge_group samples queue runs without a branch filter"
+else
+  check fail "EV: --event merge_group argv wrong or the flag is missing: $(grep 'run list' "$FEV/calls.log")"
+fi
+# auto resolves per group: heavy also prices off merge_group; infra keeps the
+# legacy all-events main-branch population (its workflow never runs queue).
+ev_run heavy --group heavy --runs 2 || true
+if grep -q -- '--event merge_group' < <(grep 'run list' "$FEV/calls.log") \
+   && ! grep -q -- '--branch' < <(grep 'run list' "$FEV/calls.log"); then
+  check pass "EV: heavy group auto-resolves to merge_group too"
+else
+  check fail "EV: heavy group did not auto-resolve to merge_group: $(grep 'run list' "$FEV/calls.log")"
+fi
+ev_run infra --group infra --runs 2 || true
+if grep -q -- '--branch main' < <(grep 'run list' "$FEV/calls.log") \
+   && ! grep -q -- '--event' < <(grep 'run list' "$FEV/calls.log"); then
+  check pass "EV: infra group keeps the main-branch population under auto"
+else
+  check fail "EV: infra group auto-resolution wrong: $(grep 'run list' "$FEV/calls.log")"
+fi
+if ev_run bogus --event bogus --runs 2; then
+  check fail "EV: an out-of-domain --event value was accepted"
+elif grep -qi 'invalid choice\|bogus' "$FEV/bogus-err.txt"; then
+  check pass "EV: --event bogus refuses at argument validation"
+else
+  check fail "EV: --event bogus refused but not by validation: $(tail -1 "$FEV/bogus-err.txt")"
+fi
+# --event is meaningless when the source is local — warn, never silently drop.
+mkdir -p "$FEV/dir/suite-timings-scripts-0"; assert_fixture_dir "$FEV/dir"
+printf 'ev-a\t100\nev-b\t200\n' > "$FEV/dir/suite-timings-scripts-0/suite-timings.tsv"
+if ev_run warn --event merge_group --timings-dir "$FEV/dir"; then
+  check pass "EV: --event + --timings-dir still emits (local source wins)"
+else
+  check fail "EV: --event + --timings-dir refused: $(tail -2 "$FEV/warn-err.txt")"
+fi
+if grep -qiE 'event.{0,60}(no effect|ignored)' "$FEV/warn-err.txt"; then
+  check pass "EV: the ignored --event under a local source is warned, not silent"
+else
+  check fail "EV: --event silently ignored with --timings-dir: $(cat "$FEV/warn-err.txt")"
+fi
+# Same warn under --durations — the condition covers every local source, not
+# just --timings-dir.
+printf 'ev-a\t100\tmeasured\nev-b\t200\tmeasured\n' > "$FEV/d.tsv"
+ev_run dwarn --event merge_group --durations "$FEV/d.tsv" || true
+if grep -qiE 'event.{0,60}(no effect|ignored)' "$FEV/dwarn-err.txt"; then
+  check pass "EV: the ignored --event under --durations is warned, not silent"
+else
+  check fail "EV: --event silently ignored with --durations: $(cat "$FEV/dwarn-err.txt")"
+fi
+# Mode refusals: --event only shapes a gh fetch — the no-fetch modes refuse it.
+if python3 "$GEN" --incremental --event merge_group \
+     --manifest "$FEV/inc-manifest.tsv" --durations "$FEV/inc-durations.tsv" \
+     --registered-file "$FEV/registered.txt" > /dev/null 2> "$FEV/inc-err.txt"; then
+  check fail "EV: --incremental accepted --event — a fetch-population flag on a no-fetch mode"
+elif grep -qiE 'refus.{0,40}event|event.{0,40}refus' "$FEV/inc-err.txt"; then
+  check pass "EV: --incremental --event refuses and names the flag"
+else
+  check fail "EV: --incremental --event refused but did not name it: $(tail -1 "$FEV/inc-err.txt")"
+fi
+if python3 "$GEN" --drift-report --group light --manifest "$FEV/dr-manifest.tsv" \
+     --durations "$FEV/dr-durations.tsv" --timings-dir "$FEV/dir" \
+     --event push > /dev/null 2> "$FEV/dr-err.txt"; then
+  check fail "EV: --drift-report accepted --event"
+elif grep -qiE 'refus.{0,40}event|event.{0,40}refus' "$FEV/dr-err.txt"; then
+  check pass "EV: --drift-report --event refuses and names the flag"
+else
+  check fail "EV: --drift-report --event refused but did not name it: $(tail -1 "$FEV/dr-err.txt")"
+fi
+
+# === Fixture Z9: zero-measured committed --write refuses =====================
+# The footgun the --event selector closes only half of: whatever the source,
+# a committed --write whose sample contains ZERO measured rows replaces the
+# committed prices with an all-floor count-balanced table — a WARN alone is
+# invisible in an operator transcript. The committed paths resolve from the
+# script's own directory, so a fixture-repo copy of the generator exercises a
+# REAL committed write: scripts/ + .github/workflows/ci.yml under $FZ9/repo.
+FZ9="$WORK/Z9"; mkdir -p "$FZ9/repo/scripts" "$FZ9/repo/.github/workflows" \
+  "$FZ9/run/suite-timings-scripts-0" "$FZ9/run-meas/suite-timings-scripts-0"
+assert_fixture_dir "$FZ9"
+cp "$GEN" "$FZ9/repo/scripts/regenerate-shard-manifest.py"
+cat > "$FZ9/repo/.github/workflows/ci.yml" <<'YML'
+jobs:
+  test-scripts:
+    strategy:
+      matrix:
+        shard: ["1/1"]
+YML
+printf 'z9-a\t500\tmeasured\n' > "$FZ9/repo/scripts/suite-durations.tsv"
+{ printf '# fixture incumbent\n# n=1\n'; printf 'z9-a\t1\n'; } \
+  > "$FZ9/repo/scripts/suite-shard-legs.tsv"
+printf 'z9-a\n' > "$FZ9/registered.txt"
+# Foreign-only artifact dir: the only timed label is unregistered → the sample
+# contributes zero measured rows after the unregistered drop.
+printf 'z9-foreign\t800\n' > "$FZ9/run/suite-timings-scripts-0/suite-timings.tsv"
+printf 'z9-a\t500\n' > "$FZ9/run-meas/suite-timings-scripts-0/suite-timings.tsv"
+sha256sum "$FZ9/repo/scripts/suite-shard-legs.tsv" \
+  "$FZ9/repo/scripts/suite-durations.tsv" > "$FZ9/before.sha"
+if python3 "$FZ9/repo/scripts/regenerate-shard-manifest.py" \
+     --timings-dir "$FZ9/run" --registered-file "$FZ9/registered.txt" \
+     --write > "$FZ9/a-out.txt" 2> "$FZ9/a-err.txt"; then
+  check fail "Z9a: a zero-measured committed --write was accepted — an all-floor table replaced the prices"
+elif grep -qiE 'refus.{0,80}zero measured|zero measured.{0,80}refus' "$FZ9/a-err.txt"; then
+  check pass "Z9a: zero-measured committed --write refuses (exit 2, names the cause)"
+else
+  check fail "Z9a: refused but not by the zero-measured guard: $(tail -1 "$FZ9/a-err.txt")"
+fi
+if sha256sum -c "$FZ9/before.sha" > /dev/null 2>&1; then
+  check pass "Z9a: the refusal fires BEFORE the opens — both committed files untouched"
+else
+  check fail "Z9a: committed files were modified despite the refusal"
+fi
+# --allow-all-floor is the explicit acknowledgement: the same sample writes.
+printf 'z9-a\t60000\tfloor\n' > "$FZ9/baseline.tsv"
+if python3 "$FZ9/repo/scripts/regenerate-shard-manifest.py" \
+     --timings-dir "$FZ9/run" --registered-file "$FZ9/registered.txt" \
+     --baseline-durations "$FZ9/baseline.tsv" --allow-all-floor \
+     --write > "$FZ9/b-out.txt" 2> "$FZ9/b-err.txt"; then
+  check pass "Z9b: --allow-all-floor acknowledges and writes the all-floor table"
+else
+  check fail "Z9b: --allow-all-floor still refused: $(tail -2 "$FZ9/b-err.txt")"
+fi
+if grep -qF $'z9-a\t60000\tfloor' "$FZ9/repo/scripts/suite-durations.tsv"; then
+  check pass "Z9b: the acknowledged write emits src=floor rows, not phantom measurements"
+else
+  check fail "Z9b: wrote but the floor row is wrong: $(cat "$FZ9/repo/scripts/suite-durations.tsv")"
+fi
+# The refusal is measured-count-scoped, not unconditional: a sample carrying a
+# measured row still writes. Restore the measured committed table first.
+printf 'z9-a\t500\tmeasured\n' > "$FZ9/repo/scripts/suite-durations.tsv"
+printf 'z9-a\t500\tmeasured\n' > "$FZ9/baseline-meas.tsv"
+if python3 "$FZ9/repo/scripts/regenerate-shard-manifest.py" \
+     --timings-dir "$FZ9/run-meas" --registered-file "$FZ9/registered.txt" \
+     --baseline-durations "$FZ9/baseline-meas.tsv" \
+     --write > "$FZ9/c-out.txt" 2> "$FZ9/c-err.txt"; then
+  check pass "Z9c: a measured sample still writes the committed table"
+else
+  check fail "Z9c: a measured committed --write refused: $(tail -2 "$FZ9/c-err.txt")"
+fi
+if grep -qF $'z9-a\t500\tmeasured' "$FZ9/repo/scripts/suite-durations.tsv"; then
+  check pass "Z9c: the committed table carries the measured row content"
+else
+  check fail "Z9c: wrote but the measured row is wrong: $(cat "$FZ9/repo/scripts/suite-durations.tsv")"
+fi
+# --incremental fetches no timings — the zero-measured refusal must NOT arm
+# its write path at all.
+printf 'z9-a\t500\tmeasured\n' > "$FZ9/repo/scripts/suite-durations.tsv"
+if python3 "$FZ9/repo/scripts/regenerate-shard-manifest.py" --incremental \
+     --registered-file "$FZ9/registered.txt" \
+     --baseline-durations "$FZ9/baseline-meas.tsv" \
+     --write > "$FZ9/d-out.txt" 2> "$FZ9/d-err.txt"; then
+  check pass "Z9d: --incremental --write is outside the refusal's scope"
+else
+  check fail "Z9d: --incremental --write refused: $(tail -2 "$FZ9/d-err.txt")"
+fi
+# The --durations input variant: an all-floor committed table re-fed as the
+# repricing input is also zero measured rows.
+printf 'z9-a\t60000\tfloor\n' > "$FZ9/allfloor.tsv"
+if python3 "$FZ9/repo/scripts/regenerate-shard-manifest.py" \
+     --durations "$FZ9/allfloor.tsv" --registered-file "$FZ9/registered.txt" \
+     --write > "$FZ9/e-out.txt" 2> "$FZ9/e-err.txt"; then
+  check fail "Z9e: an all-floor --durations input wrote the committed table"
+elif grep -qiE 'refus.{0,80}zero measured|zero measured.{0,80}refus' "$FZ9/e-err.txt"; then
+  check pass "Z9e: the refusal binds src=measured provenance, not row count"
+else
+  check fail "Z9e: refused but not by the zero-measured guard: $(tail -1 "$FZ9/e-err.txt")"
+fi
+# --durations-out redirects the prices while the committed MANIFEST still
+# takes the same all-floor packing: the refusal covers either committed
+# artifact, not just the durations target.
+printf 'z9-a\t500\tmeasured\n' > "$FZ9/repo/scripts/suite-durations.tsv"
+sha256sum "$FZ9/repo/scripts/suite-shard-legs.tsv" > "$FZ9/f-before.sha"
+if python3 "$FZ9/repo/scripts/regenerate-shard-manifest.py" \
+     --timings-dir "$FZ9/run" --registered-file "$FZ9/registered.txt" \
+     --durations-out "$FZ9/redirected-durations.tsv" \
+     --write > "$FZ9/f-out.txt" 2> "$FZ9/f-err.txt"; then
+  check fail "Z9f: a zero-measured write with redirected --durations-out still touched the committed manifest"
+elif grep -qiE 'refus.{0,80}zero measured|zero measured.{0,80}refus' "$FZ9/f-err.txt"; then
+  check pass "Z9f: the refusal covers the committed manifest under --durations-out redirect"
+else
+  check fail "Z9f: refused but not by the zero-measured guard: $(tail -1 "$FZ9/f-err.txt")"
+fi
+if sha256sum -c "$FZ9/f-before.sha" > /dev/null 2>&1; then
+  check pass "Z9f: the committed manifest stayed byte-identical"
+else
+  check fail "Z9f: committed manifest modified despite the refusal"
+fi
+# --event is inert under --run too (the explicit run id bypasses the
+# population query): the ignored-event WARN must name that source as well.
+# rc is ignored — the WARN precedes the gh fetch, which has no stub here.
+python3 "$FZ9/repo/scripts/regenerate-shard-manifest.py" \
+  --run 1 --event push --registered-file "$FZ9/registered.txt" \
+  > "$FZ9/g-out.txt" 2> "$FZ9/g-err.txt" || true
+if grep -qiE 'no effect.{0,60}--run' "$FZ9/g-err.txt"; then
+  check pass "Z9g: --event under --run warns it has no effect"
+else
+  check fail "Z9g: no ignored-event warn under --run: $(tail -1 "$FZ9/g-err.txt")"
+fi
+# src=estimate rows carry weights but are not measurements: an est-only
+# committed input is zero measured rows and refuses identically.
+printf 'z9-a\t500\testimate\n' > "$FZ9/estonly.tsv"
+if python3 "$FZ9/repo/scripts/regenerate-shard-manifest.py" \
+     --durations "$FZ9/estonly.tsv" --registered-file "$FZ9/registered.txt" \
+     --write > "$FZ9/h-out.txt" 2> "$FZ9/h-err.txt"; then
+  check fail "Z9h: an est-only committed --write was accepted"
+elif grep -qiE 'refus.{0,80}zero measured|zero measured.{0,80}refus' "$FZ9/h-err.txt"; then
+  check pass "Z9h: the refusal counts only src=measured, not src=estimate"
+else
+  check fail "Z9h: refused but not by the zero-measured guard: $(tail -1 "$FZ9/h-err.txt")"
+fi
+
 # --- Accounting conservation (ADR-193) -----------------------------------------------------
 # Ordered BEFORE the floor — a neutered helper deflates the verdict counters, and this
 # reports "a verdict was discarded" rather than the misleading "rows were deleted".
@@ -870,7 +1971,7 @@ fi
 # --- ASSERTION FLOOR (ADR-193) -------------------------------------------------------------
 # printf + exit, NEVER through fail(). MIN_CASES sits on the line directly above its
 # `if` so guard-vacuity-floor's backward slice-widening binds it.
-MIN_CASES=40
+MIN_CASES=184
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] anti-vacuity floor: only %d check(s) ran, expected >= %d. The suite did not run to completion.\n' "$cases" "$MIN_CASES" >&2
   exit 1
