@@ -658,11 +658,14 @@ rather than left implicit in a passing gate.
 > contains the head, so delivering would roll the host back, and the creation-time order keeps a
 > skip from moving the watermark back to an older head. Every other `behind`, a `diverged`
 > watermark, and any other compare status refuse with `ancestry`, with no blob compare; only the
-> cap arm reads blobs. `no-watermark`, `watermark-unreadable` and `ancestry` recur on every push
-> until resolved, so their verdicts also go to the owner issue; `cap` goes to the PR only. The
+> cap arm reads blobs. `no-watermark`, `watermark-unreadable` and `ancestry` are not caused by the
+> push, so the PR comment alone can miss them and their verdicts also go to the (deduplicated)
+> owner issue; `no-watermark`, `diverged` and a watermark off `main` recur until a re-fire, the
+> transient cases leave one comment. `cap` goes to the PR only. The
 > manual re-fire arm is unchanged. It is the only route forward from `no-watermark`, from
 > `diverged`, and from a watermark missing from `main`. This narrows the authorization above; it
-> adds none. Operator detail: `registry-host-replace-dispatch.md` § gate-unproven.
+> adds none. Operator detail: `registry-host-replace-dispatch.md` § Reading a verdict (the
+> `gate-unproven` row).
 
 ## Amendment 2026-09-28 — the boot-image asset is a replace precondition (P6, #8714 step 5.3b-iii)
 

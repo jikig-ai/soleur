@@ -413,6 +413,7 @@ the race applies only to a plain unpinned apply, which this runbook no longer pr
 stage table's `unpinned` row as the explanation. Remove "Digest-pinning … tracked in #5933" as the
 fix (#5933 stays open for its other items).
 
+<!-- lint-infra-ignore start: review record of runbook wording changes; it quotes the runbook, it does not prescribe an infra step -->
 > **Superseded 2026-12-09 (review, #13737; AN-3, AN-7, history F1):** three points above changed in
 > the runbook. (1) The `image_tag` rule is "a released version whose baked host-scripts match the
 > commit you are applying (the preflight refuses one whose do not); during an outage prefer the last
@@ -422,6 +423,7 @@ fix (#5933 stays open for its other items).
 > #9421 instead of running the break-glass chain for web-1. The chain stays the operator-local route
 > for a non-web-1 host. (3) "Never a plain `terraform apply`" reads "never an unpinned or
 > unpreflighted apply", and both dispatch bullets carry the required `-f reason='<why>'`.
+<!-- lint-infra-ignore end -->
 
 ### Part A item 3: the preflight
 
@@ -808,9 +810,11 @@ also matched; this PR closes it.
   - **A bridge refusal** (the un-graded bridge apply's runtime `TF_*` / auto-load / dirty-tree /
     hidden-flag / workspace checks). Per ruling E1 these refusals run first in the main
     `Terraform apply` step, before the graded apply, so a refusal applies nothing; the bridge step
-    keeps a copy as a recheck. Until it clears it holds back the bridge deliveries: the LUKS unlock
-    token install, the cosign trusted root, the registry config and web-host hardening. It is loud
-    (a red apply job) and non-destructive. A bridge failure for other reasons (SSH, the tunnel) can
+    keeps a copy as a recheck. Until it clears it holds back the merge's WHOLE apply: every graded
+    target (Cloudflare/DNS, Doppler service tokens, hcloud) and the bridge deliveries (the LUKS
+    unlock token install, the cosign trusted root, the registry config, web-host hardening). A stray
+    `TF_*` Doppler key therefore reds every merge's apply until it is removed, so an urgent DNS fix
+    merged meanwhile waits. The failing step is `Terraform apply`. It is loud and non-destructive. A bridge failure for other reasons (SSH, the tunnel) can
     still leave a rotation half-applied, as it could before this PR.
 
 ## Observability

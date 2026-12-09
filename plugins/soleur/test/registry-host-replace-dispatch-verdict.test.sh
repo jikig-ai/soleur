@@ -293,6 +293,14 @@ reset_gate_trees; GCOMPARE="$(gcompare 300)"; run_gate STUB_SHA_GARBAGE="$TF_REL
 [[ "$RC" -eq 1 && "$(gout unproven)" == "cap" && -z "$(gout deliver)" ]] && grep -q '::error::.*zot-registry\.tf' "$TMP/glog" && [[ "$(reads_of "$TF_REL" "$H")" -eq 3 ]] && pass "K6e: a non-sha answer -> unprovable after 3 attempts" || fail "K6e: rc=$RC unproven=$(gout unproven) attempts=$(reads_of "$TF_REL" "$H")"
 # The recovery text must not steer to the host-replacing re-fire as the first move.
 grep -q 'gh run rerun' "$TMP/glog" && pass "K6e: the ::error:: offers the non-replacing recovery (gh run rerun)" || fail "K6e: no rerun advice"
+# K6f (test-design G3): one input DIFFERS and a later one is unreadable. The only row whose
+# blob_results carries `differs`; V17c feeds it to the verdict, so a `differs` written as
+# `identical` cannot tell the operator a changed input is unchanged.
+reset_gate_trees
+gmutate "$GBF/$CFG_REL" "s.replace('#cloud-config\\n', '#cloud-config\\n# rationale-only line (K6f)\\n', 1)"
+GCOMPARE="$(gcompare 300)"; run_gate STUB_SHA_FAIL="$VARS_REL@$H"
+K6F_BLOB="$(gout blob_results)"
+[[ "$RC" -eq 1 && "$(gout unproven)" == "cap" && -z "$(gout deliver)" && "$K6F_BLOB" == "differs,identical,unreadable" ]] && pass "K6f: a differing input then an unreadable one -> rc 1, unproven=cap, blob_results=differs,identical,unreadable" || fail "K6f: rc=$RC unproven=$(gout unproven) deliver=$(gout deliver) blob_results=$K6F_BLOB"
 
 # K9b: TWO inputs differ (template edit + an unrelated variables.tf block): both must reach the
 # downstream arms; a `changed` that kept only the last differing input would skip the render.
@@ -436,6 +444,12 @@ for _ms in behind diverged; do
   [[ "$(blob_reads)" -eq 0 ]] && pass "A6($_ms): no blob reads" || fail "A6($_ms): blob reads=$(blob_reads)"
   grep -qF 'is then the only thing that moves the watermark' "$TMP/glog" && grep -qF -- "-f reason='<why>'" "$TMP/glog" && pass "A6($_ms): a watermark missing from main -> two re-runs, then the re-fire" || fail "A6($_ms): $(grep '::error::' "$TMP/glog" | head -c 250)"
 done
+# A6b (data FR2-D2): the watermark is off main AND this run's creation time cannot be read. The
+# rewound-main arm must win: the timestamp arm would say "No re-fire is needed", yet the next push
+# compares `diverged` (A1) and only a re-fire moves the watermark.
+reset_gate_trees; GCOMPARE='{"status":"behind","total_commits":0,"files":[]}'; run_gate STUB_MAIN_STATUS=diverged STUB_RUN_CREATED=FAIL
+refused_with A6b ancestry
+grep -qF 'is then the only thing that moves the watermark' "$TMP/glog" && grep -qF -- "-f reason='<why>'" "$TMP/glog" && ! grep -qF 'No re-fire is needed' "$TMP/glog" && pass "A6b: off main + unreadable creation time -> the re-fire advice, never 'No re-fire is needed'" || fail "A6b: $(grep '::error::' "$TMP/glog" | head -c 250)"
 # A7: the second compare fails, A7b: it answers a status outside the four -> ancestry.
 reset_gate_trees; GCOMPARE='{"status":"behind","total_commits":0,"files":[]}'; run_gate STUB_MAIN_STATUS=FAIL STUB_RUN_CREATED="$RUN_OLDER"
 refused_with A7 ancestry
@@ -492,6 +506,9 @@ run_verdict "${UNP[@]}" GATE_UNPROVEN=cap BLOB_RESULTS="$K6_BLOB" TARGETS= PRS= 
 if [[ "$RC" -eq 0 ]] && grep -q 'kind=gate-unproven' "$GH_LOG" && grep -qF 'file list was truncated' "$GH_LOG" && grep -qF 'cloud-init-registry.yml: identical, zot-registry.tf: identical, variables.tf: unreadable' "$GH_LOG"; then pass "V17: cap -> gate-unproven, the gate's per-input compare results printed"; else fail "V17: rc=$RC $(body | head -c 300)"; fi
 grep -qF 'two re-runs' "$GH_LOG" && ! grep -q 'NOT live' "$GH_LOG" && ! grep -qF 'not an ancestor' "$GH_LOG" && pass "V17: the two-reruns stop; no NOT-live claim; not the ancestry text" || fail "V17: wording"
 grep -qF 'deleted, renamed or turned into a symlink' "$GH_LOG" && pass "V17: a persistent unreadable input names a deleted/renamed/symlinked input, not only an unreachable commit" || fail "V17: persistent-unreadable cause"
+# V17c (test-design G3): the gate's own K6f output, the one carrying `differs`.
+run_verdict "${UNP[@]}" GATE_UNPROVEN=cap BLOB_RESULTS="$K6F_BLOB" TARGETS= PRS= COMMITS=
+grep -qF 'cloud-init-registry.yml: differs, zot-registry.tf: identical, variables.tf: unreadable' "$GH_LOG" && pass "V17c: cap with a differing input -> the verdict prints 'differs' for it" || fail "V17c: $(body | head -c 300)"
 # V22 (AN-5/PR-5): what a CURRENT gate produces for ancestry: nothing was compared. The body must
 # still name a way out: re-run and stop, the diverged and newer-run cases, then a deliberate
 # re-fire (with the required -f reason=) and escalation on the owner issue.
@@ -505,6 +522,12 @@ run_verdict "${UNP[@]}" GATE_UNPROVEN=cap BLOB_RESULTS="$K6C_BLOB" TARGETS= PRS=
 grep -qF 'cloud-init-registry.yml: unreadable, zot-registry.tf: not compared, variables.tf: not compared' "$GH_LOG" && pass "V17b: cap with the first input unreadable -> the later inputs print 'not compared'" || fail "V17b: $(body | head -c 300)"
 run_verdict "${UNP[@]}" GATE_UNPROVEN=cap BLOB_RESULTS='identical,x<y>,identical' TARGETS= PRS= COMMITS=
 grep -qF 'not reported in a readable form' "$GH_LOG" && ! grep -qF 'x<y>' "$GH_LOG" && ! grep -qF 'cloud-init-registry.yml: identical' "$GH_LOG" && pass "V17b: blob_results outside the closed tokens -> never echoed" || fail "V17b: injection"
+# (test-design G4) Three valid tokens with a payload glued to either END: only the regex's ^ and $
+# anchors refuse these, so each one separates an anchored regex from an unanchored one.
+for _br in 'identical,identical,identical<b>' '<b>identical,identical,identical'; do
+  run_verdict "${UNP[@]}" GATE_UNPROVEN=cap BLOB_RESULTS="$_br" TARGETS= PRS= COMMITS=
+  grep -qF 'not reported in a readable form' "$GH_LOG" && ! grep -qF '<b>' "$GH_LOG" && pass "V17b($_br): a payload at either end -> not echoed raw" || fail "V17b($_br): $(body | head -c 300)"
+done
 run_verdict "${UNP[@]}" GATE_UNPROVEN=watermark-unreadable TARGETS= PRS= COMMITS=
 grep -q 'kind=gate-unproven' "$GH_LOG" && grep -qF 'could not be read' "$GH_LOG" && grep -qF 'two re-runs' "$GH_LOG" && grep -qF 'gh run rerun' "$GH_LOG" && grep -qF 'escalate on the owner issue' "$GH_LOG" && pass "V18: watermark-unreadable -> rerun, stop after two re-runs, then escalate" || fail "V18: $(grep -o 'kind=[a-z-]*' "$GH_LOG" | head -1)"
 run_verdict "${UNP[@]}" GATE_UNPROVEN=no-watermark TARGETS= PRS= COMMITS=
@@ -512,8 +535,10 @@ grep -q 'kind=gate-unproven' "$GH_LOG" && grep -qF 'Leaving this red is safe' "$
 ! grep -qF 'For a transient cause, re-run' "$GH_LOG" && ! grep -qF 'to deliver again' "$GH_LOG" && pass "V19: no 're-run' advice (re-running cannot help)" || fail "V19: contradicting re-run advice present"
 run_verdict "${UNP[@]}" GATE_UNPROVEN='future<b>' TARGETS= PRS= COMMITS=
 grep -q 'kind=gate-unproven' "$GH_LOG" && ! grep -q 'kind=gate-failed' "$GH_LOG" && grep -qF 'future&lt;b&gt;' "$GH_LOG" && ! grep -qF 'future<b>' "$GH_LOG" && pass "V20: an unknown reason -> generic gate-unproven text printing the escaped raw value" || fail "V20: $(grep -o 'kind=[a-z-]*' "$GH_LOG" | head -1)"
-# V21 (Rulings R5 and E2): a standing condition recurs on every push until it is resolved, so it ALSO
-# reaches the owner issue, and no contributor text (the commit subjects) is published on either surface.
+# V21 (Rulings R5 and E2): a standing condition is not caused by this push, so the PR comment alone
+# can miss it and it ALSO reaches the owner issue (no-watermark, diverged and a watermark off main
+# recur until a re-fire; a transient case leaves one comment on the deduplicated issue). No
+# contributor text (the commit subjects) is published on either surface.
 for _r in no-watermark watermark-unreadable ancestry; do
   run_verdict "${UNP[@]}" GATE_UNPROVEN="$_r"
   if grep -q 'issues/8272/comments' "$GH_LOG" && grep -q 'issue list' "$GH_LOG" && grep -q 'issue create' "$GH_LOG"; then pass "V21($_r): PR comment AND the owner issue"; else fail "V21($_r): $(grep -c 'comments' "$GH_LOG") comments, $(grep -c 'issue create' "$GH_LOG") creates"; fi
@@ -521,6 +546,13 @@ for _r in no-watermark watermark-unreadable ancestry; do
 done
 run_verdict "${UNP[@]}" GATE_UNPROVEN=cap
 grep -q 'issues/8272/comments' "$GH_LOG" && ! grep -q 'issue create' "$GH_LOG" && pass "V21: cap is push-caused -> the PR only" || fail "V21: cap targeting"
+! grep -qF 'Close this issue once' "$GH_LOG" && pass "V21b: a PR-only verdict carries no owner-issue close instruction" || fail "V21b: close instruction on a PR comment"
+# V21b (agent-native FR2-AN-2): no workflow step closes the owner issue, so its body names the exit.
+# One standing run writes the PR comment AND creates the issue; only the issue carries the line.
+run_verdict "${UNP[@]}" GATE_UNPROVEN=ancestry
+[[ "$(grep -cF 'Close this issue once a later run of this workflow on main is green' "$GH_LOG")" -eq 1 ]] && grep -qF 'issue create' "$GH_LOG" && pass "V21b: the owner issue body (only) says to close it once a later run on main is green" || fail "V21b: close-line count=$(grep -cF 'Close this issue once' "$GH_LOG")"
+GH_OWNER=4100 run_verdict "${UNP[@]}" GATE_UNPROVEN=no-watermark TARGETS= PRS= COMMITS=
+grep -q 'issues/4100/comments' "$GH_LOG" && grep -qF 'Close this issue once' "$GH_LOG" && pass "V21b: a comment on the open owner issue carries the close line too" || fail "V21b: owner comment lacks the close line"
 # V23 (AN-6/PR-2/CQ-4): a STANDING verdict that posted to its PR and then could not create the owner
 # issue must not claim "no PR or tracker could be derived ... this run is the only record".
 GH_CREATE_RC=1 run_verdict "${UNP[@]}" GATE_UNPROVEN=no-watermark
@@ -562,12 +594,12 @@ if [[ "$PASS" -ne $((_cp+1)) || "$FAIL" -ne $((_cf+1)) || "${#FAILURES[@]}" -ne 
   printf '  FATAL: the assertion helpers are not counting — every verdict above is void.\n' >&2; exit 2
 fi
 FAIL=$((FAIL-1)); unset 'FAILURES[-1]'
-# 149 = main's 64 + the 85 #11488 rows (N, A, K6/K6c blob_results, V17-V24, VS, after the review's
-# D1/D2/E2 rulings and the round-2 fixes), counted from a green run.
+# 158 = main's 64 + the 94 #11488 rows (N, A, K6/K6c/K6f blob_results, V17-V24, VS, after the
+# review's D1/D2/E2 rulings and the round-2 and round-3 fixes), counted from a green run.
 # A literal bound adjacent to the test, reported by a direct printf + exit 1 (never through the
 # helpers it backstops), so scripts/guard-vacuity-floor.test.sh can construct its mutant.
-if [[ "$PASS" -lt 149 ]]; then
-  printf '  FATAL: anti-vacuity: only %s passes; the floor is 149 (fix the dispatch, do not lower it).\n' "$PASS" >&2
+if [[ "$PASS" -lt 158 ]]; then
+  printf '  FATAL: anti-vacuity: only %s passes; the floor is 158 (fix the dispatch, do not lower it).\n' "$PASS" >&2
   exit 1
 fi
 echo "=== Results: $PASS/$((PASS+FAIL)) passed, $FAIL failed ==="

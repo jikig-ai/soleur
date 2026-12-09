@@ -69,10 +69,10 @@ EMPTY_SHA256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
 #    any use (spec-flow P1-2): a moved/garbage tag can never slip through.
 DIGEST="${PINNED##*@}"
 if [[ "$DIGEST" == "$PINNED" ]]; then
-  die "PINNED must be an immutable digest ref (repo@sha256:<64hex>), got '${PINNED}' (no @digest)."
+  die "$(printf 'PINNED must be an immutable digest ref (repo@sha256:<64hex>), got %q (no @digest).' "$PINNED")"
 fi
 if [[ ! "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-  die "PINNED digest '${DIGEST}' is not ^sha256:[0-9a-f]{64}\$ — refusing to proceed."
+  die "$(printf 'PINNED digest %q is not ^sha256:[0-9a-f]{64}$ — refusing to proceed.' "$DIGEST")"
 fi
 
 # 2. WANT = the applied combined content-hash (single source of truth: terraform
@@ -98,7 +98,7 @@ fi
 # A malformed value is printed through %q only: a raw one could carry a newline, and the text after
 # it would reach the runner as a second workflow command line (an injected annotation).
 if [[ ! "$WANT" =~ ^[0-9a-f]{64}$ ]]; then
-  die "$(printf 'applied hash WANT=%q is not ^[0-9a-f]{64}$ (WANT from %s: terraform console failure or unresolved vars).' "$WANT" "$WANT_FROM")"
+  die "$(printf 'applied hash WANT=%q is not ^[0-9a-f]{64}$ (WANT from %s).' "$WANT" "$WANT_FROM")"
 fi
 if [[ "$WANT" == "$EMPTY_SHA256" ]]; then
   die "applied hash WANT is the sha256 of empty content (${EMPTY_SHA256}): it was computed over no files, so it proves nothing about the host-scripts (WANT from ${WANT_FROM}). NOT proceeding."
@@ -111,7 +111,7 @@ SEAM=0
 if [[ -n "${HOST_SCRIPTS_SEED_DIR:-}" ]]; then
   SEAM=1
   SEED="$HOST_SCRIPTS_SEED_DIR"
-  [[ -d "$SEED" ]] || die "HOST_SCRIPTS_SEED_DIR='${SEED}' is not a directory."
+  [[ -d "$SEED" ]] || die "$(printf 'HOST_SCRIPTS_SEED_DIR=%q is not a directory.' "$SEED")"
   GOT_FROM="TEST SEAM HOST_SCRIPTS_SEED_DIR"
   printf 'GOT source: TEST SEAM HOST_SCRIPTS_SEED_DIR (%q)\n' "$SEED"
 else
@@ -123,11 +123,11 @@ else
   CNAME="host-image-coherence-preflight-seed-$$"
   docker rm -f "$CNAME" >/dev/null 2>&1 || true
   docker create --name "$CNAME" "$PINNED" >/dev/null \
-    || { rm -rf "$CLEANUP_DIR"; die "docker create from '${PINNED}' failed."; }
+    || { rm -rf "$CLEANUP_DIR"; die "$(printf 'docker create from %q failed.' "$PINNED")"; }
   if ! docker cp "$CNAME:/opt/soleur/host-scripts/." "$SEED/"; then
     docker rm -f "$CNAME" >/dev/null 2>&1 || true
     rm -rf "$CLEANUP_DIR"
-    die "docker cp of /opt/soleur/host-scripts from '${PINNED}' failed."
+    die "$(printf 'docker cp of /opt/soleur/host-scripts from %q failed.' "$PINNED")"
   fi
   docker rm -f "$CNAME" >/dev/null 2>&1 || true
 fi

@@ -1110,18 +1110,24 @@ jobs:
           # only `run=`/`kind=`, so none of them changes.
           MARKER="<!-- registry-delivery run=${GITHUB_RUN_ID} kind=${KIND} attempt=${RUN_ATTEMPT:-1} reason=${UNPROVEN_ARM:-none} -->"
           # (#11488, Rulings R5 and E2) `no-watermark`, `watermark-unreadable` and `ancestry` are
-          # STANDING conditions: each recurs on every push until it is resolved, so the verdict also
-          # reaches the owner issue below (R5; E2 adds `ancestry`). `cap` is push-caused and stays
-          # on the PR only. The contributor commit subjects stay off both surfaces: "Delivering:"
+          # STANDING conditions: none is caused by this push, so the PR comment alone can miss them,
+          # and the verdict also reaches the owner issue below (R5; E2 adds `ancestry`). Not all of
+          # them recur: `no-watermark`, a `diverged` watermark and one off main recur on every push
+          # until a re-fire, while a transient read (or a watermark still in main) clears on a later
+          # push. The owner issue is deduplicated, so a transient case leaves one comment there; its
+          # body says when to close it. `cap` is push-caused and stays on the PR only. The contributor commit subjects stay off both surfaces: "Delivering:"
           # would be false, and md_esc does not neutralise a `[x](url)` link or a `#N`
           # cross-reference on a new surface.
           STANDING=0
           case "$UNPROVEN_ARM" in no-watermark|watermark-unreadable|ancestry) STANDING=1 ;; esac
           DELIVERING=""
           [[ "$STANDING" -eq 1 ]] || DELIVERING="Delivering: ${SUMMARY_MD}."$'\n\n'
-          BODY="$(printf '%s\n\n%s%s\n\n%s\n' \
-            "${WHAT} for \`${MERGE_SHA}\`. ${WHY} ${STATE} Verdict and cause: ${RUN_URL}" \
-            "${DELIVERING}" "${REFIRE}" "${MARKER}")"
+          LEAD="${WHAT} for \`${MERGE_SHA}\`. ${WHY} ${STATE} Verdict and cause: ${RUN_URL}"
+          BODY="$(printf '%s\n\n%s%s\n\n%s\n' "${LEAD}" "${DELIVERING}" "${REFIRE}" "${MARKER}")"
+          # The owner issue has no workflow close step: its body names the exit, ahead of the
+          # marker (which stays the LAST line). Only a green run moves the watermark.
+          OWNER_CLOSE="Close this issue once a later run of this workflow on main is green (a qualifying push or a re-fire): that run becomes the delivery watermark."
+          OWNER_BODY="$(printf '%s\n\n%s%s\n\n%s\n\n%s\n' "${LEAD}" "${DELIVERING}" "${REFIRE}" "${OWNER_CLOSE}" "${MARKER}")"
           # The red run on the Actions tab is the other place the operator lands.
           { echo "### ${WHAT}"; echo ""; echo "${REFIRE}"; echo ""; echo "${MARKER}"; } >> "$GITHUB_STEP_SUMMARY"
           echo "verdict kind=${KIND} targets='${VALID}' ${MARKER}"
@@ -1164,7 +1170,7 @@ jobs:
               OWNER_RECORD="this run is the only record"
             fi
             if [[ -n "$OWNER" ]]; then
-              if gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${OWNER}/comments" -f body="$BODY" >/dev/null; then
+              if gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${OWNER}/comments" -f body="$OWNER_BODY" >/dev/null; then
                 echo "Posted the delivery verdict to the open owner issue #${OWNER}."
               else
                 echo "::error::${OWNER_CTX} AND the verdict could not be posted to the open owner issue #${OWNER} — ${OWNER_RECORD}. Verdict and cause: ${RUN_URL}"
@@ -1178,7 +1184,7 @@ jobs:
               url=""
               if ! url="$(gh issue create --repo "${GITHUB_REPOSITORY}" \
                   --title "registry-host-replace delivery at ${MERGE_SHA:0:7} needs an owner: ${WHAT}" \
-                  --body "$BODY" --label action-required)"; then
+                  --body "$OWNER_BODY" --label action-required)"; then
                 echo "::error::${OWNER_CTX} AND the owner issue could not be created — ${OWNER_RECORD}. Verdict and cause: ${RUN_URL}"
                 exit 1
               fi
