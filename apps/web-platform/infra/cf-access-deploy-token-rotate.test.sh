@@ -234,7 +234,13 @@ sigrun() {
   set +m
 }
 # delivered: the stub signalled the SUT and kill itself reported success (an undelivered signal fails the row).
-delivered() { [[ -f "$D/sig.sent" && "$(cat "$D/sig.kill" 2>/dev/null)" == 0 ]]; }
+# A SUT the signal kills is reaped before the stub writes sig.kill (kill returns, then printf), so once sig.sent exists
+# wait up to 5 s for a non-empty sig.kill; with no sig.sent there is nothing to wait for (CI raced this on #13756).
+delivered() {
+  [[ -f "$D/sig.sent" ]] || return 1
+  for _ in $(seq 1 100); do [[ -s "$D/sig.kill" ]] && break; sleep 0.05; done
+  [[ "$(cat "$D/sig.kill" 2>/dev/null)" == 0 ]]
+}
 # post_sets <project>: doppler set attempts on that holder after the rotate POST (the probe is before it).
 post_sets() { awk -v h="$1" '/^curl .*\/rotate/ {f=1; next} f && /^dp secrets set / && index($0, "-p " h " ") {n++} END {print n+0}' "$D/argv.log"; }
 # cfget <jq program>: replace the target GET reply (the program may use $id, the holders' client id).
@@ -579,7 +585,9 @@ MINT="$MINT0"
 piperun() { # <script> <fixture name>
   local -a e=(); mapfile -d '' e < <(STUB_ENV)
   : >"$D/slow.new"
-  env -u GH_TOKEN -u GITHUB_TOKEN -u CF_API_TOKEN "${e[@]}" bash "$1" --rotate-secret --expires-at "$RUN_EXP" --apply 2>&1 \
+  # perl resets PIPE to the default before exec: a harness that starts the suite with SIGPIPE ignored (the Actions runner
+  # does) passes the ignore on, bash cannot undo an inherited ignore, and the nopipe mutant would then survive.
+  env -u GH_TOKEN -u GITHUB_TOKEN -u CF_API_TOKEN "${e[@]}" perl -e '$SIG{PIPE} = "DEFAULT"; exec @ARGV' bash "$1" --rotate-secret --expires-at "$RUN_EXP" --apply 2>&1 \
     | sed -n -e p -e '/probe=ok holder=soleur-deploy-channel/q' >"$D/out"
   RC="${PIPESTATUS[0]}"
 }
