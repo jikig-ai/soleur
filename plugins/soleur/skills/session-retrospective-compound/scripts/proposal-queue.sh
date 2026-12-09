@@ -266,7 +266,7 @@ def scrub_file(in_path: str, mode: str) -> str:
             err_text = proc.stderr.decode("utf-8", errors="replace")
             lines = [GATE_LINE_CTRL_RE.sub(" ", ln).strip() for ln in err_text.split("\n")]
             lines = [ln for ln in lines if ln]
-            reason = "unavailable (rc=2)" + (f": {lines[-1][:300]}" if lines else "")
+            reason = "refused (rc=2)" + (f": {lines[-1][:300]}" if lines else "")
         elif rc == 0:
             reason = "unavailable (rc=0): no output written"
         else:

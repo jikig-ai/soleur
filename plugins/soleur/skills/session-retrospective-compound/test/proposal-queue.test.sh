@@ -683,7 +683,7 @@ if ap_queue GQ1 gq-ok=approved; then
   cp "$AQ/gq-ok.md" "$TMP/gq1-before.md"
   SOLEUR_REDACT_ENGINE_PATH="$TMP/gq1-no-such-engine.py" bash "$QUEUE_SUT" apply --queue-dir "$AQ" --id gq-ok \
     --pr 4242 --rationale "Shipped in PR 4242" >"$TMP/gq1.out" 2>"$TMP/gq1.err"; rc=$?
-  if [[ "$rc" -eq 1 ]] && grep -qF 'redaction gate unavailable (rc=2)' "$TMP/gq1.err" \
+  if [[ "$rc" -eq 1 ]] && grep -qF 'redaction gate refused (rc=2)' "$TMP/gq1.err" \
     && grep -qF 'redact-engine.py' "$TMP/gq1.err" && grep -qF "$TMP/gq1-no-such-engine.py" "$TMP/gq1.err" \
     && cmp -s "$TMP/gq1-before.md" "$AQ/gq-ok.md" && [[ -z "$(ap_audit gq-ok)" && ! -s "$TMP/gq1.out" ]]; then
     pass "GQ1 apply with a missing redact engine names the engine path and writes nothing"
@@ -726,7 +726,7 @@ with open(sys.argv[2], "w", encoding="utf-8") as fh:
 ' "$TMP/gq4.payload" "$TMP/gq4.expected"
 gq_stub gq4 2
 gq_enqueue gq4
-GQ4_WANT="proposal-queue: redaction gate unavailable (rc=2): $(cat "$TMP/gq4.expected")"
+GQ4_WANT="proposal-queue: redaction gate refused (rc=2): $(cat "$TMP/gq4.expected")"
 if [[ "$GQ_RC" -eq 1 && "$(cat "$GQ_ERR")" == "$GQ4_WANT" && ! -e "$GQ_Q/gq-gq4.md" ]] \
   && ! grep -qF 'GQ4-CANARY' "$GQ_ERR" \
   && python3 -I -c '
@@ -753,7 +753,7 @@ fi
 printf 'bad \377\376 bytes\n' > "$TMP/gq6.payload"
 gq_stub gq6 2
 gq_enqueue gq6
-if [[ "$GQ_RC" -eq 1 && "$(cat "$GQ_ERR")" == "proposal-queue: redaction gate unavailable (rc=2): bad "$'\xef\xbf\xbd\xef\xbf\xbd'" bytes" ]] \
+if [[ "$GQ_RC" -eq 1 && "$(cat "$GQ_ERR")" == "proposal-queue: redaction gate refused (rc=2): bad "$'\xef\xbf\xbd\xef\xbf\xbd'" bytes" ]] \
   && ! grep -qF 'Traceback' "$GQ_ERR" && [[ ! -e "$GQ_Q/gq-gq6.md" ]]; then
   pass "GQ6 rc 2 with non-UTF-8 stderr forwards a replaced line without a traceback"
 else
