@@ -30,3 +30,4 @@ soleur:plan, soleur:deepen-plan, learnings-researcher, cto (4 consults), code-si
 - HOLD (Operator-authorizes): every `gh pr merge` (including --auto arming) and `gh pr ready` on this PR needs the operator's own typed go naming the exact command. Stop and show the exact command; never run it before that go.
 - Operator go 2026-12-08: "go on the 13 proposals as amended in the same PR as 13602".
 - Proposal resume-brief-reacquires-worktree-lease approval is recorded only with an eval verdict JSON carrying "accept": true.
+- ci-is-the-gate: ok, rely on CI

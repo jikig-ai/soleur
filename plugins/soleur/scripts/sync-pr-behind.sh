@@ -694,7 +694,7 @@ held_green_gate() {  # <state_line>
   else
     # The sha is the resolver's own head (the marker's sha=); anything but hex prints a placeholder rather than a forged value.
     [[ "$sha" =~ ^[0-9a-f]{7,40}$ ]] || sha="<head sha>"
-    next="The merge command is \`gh pr merge $PR --squash --auto --match-head-commit $sha\`. Show the owner the exact command that will run (when a skill arms inside its arm block, that whole block, fenced) and wait for their message that starts with \`go\` and holds nothing but that command (bare, in backticks, or in a fenced block)."
+    next="The head to pin is $sha. Show the owner the whole arm block the skill runs (its arm check and the armed merge pinned with --match-head-commit $sha), fenced, and wait for their message that starts with \`go\` and holds nothing but that block. Never show or run the bare merge: the arm check is part of what the owner approves."
   fi
   tag queue_wait 0 "PR #$PR is BEHIND, auto-merge is not armed, every required check ($n_req) is green, and a session hold on its branch keeps the merge for the owner's typed go: not syncing — a resync push restarts every required check, and the merge queue makes the PR current once the owner's merge enqueues it. $next Red required check? Push the fix itself, not a resync."
   exit 0

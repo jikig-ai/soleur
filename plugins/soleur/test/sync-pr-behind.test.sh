@@ -1727,9 +1727,10 @@ hg_why() { echo "rc=$QW_RC moved=$QW_MOVED rules=$(qw_rulescalls) checks=$(hg_ch
 QHOLD=rec QCHECKS=green qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
 if hg_held_ok && [[ "$(qw_rulescalls)" == 1 && "$(hg_checkscalls)" == 1 ]] \
    && grep -qxF -- "required $QUEUE_PR" "$QW_D/bin/checks-calls" \
-   && grep -qF "\`gh pr merge $QUEUE_PR --squash --auto --match-head-commit 0123abc\`" "$QW_D/out" \
-   && grep -qF "starts with \`go\` and holds nothing but that command" "$QW_D/out"; then
-  pass "HG1 disarmed, green, merge_queue base, session hold: kind=queue_wait rc 0, no fetch/merge/push, one rules read, one resolver read, the exact merge command (resolver sha) and the go grammar"
+   && grep -qF "pinned with --match-head-commit 0123abc), fenced" "$QW_D/out" \
+   && grep -qF "starts with \`go\` and holds nothing but that block" "$QW_D/out" \
+   && ! grep -qF "gh pr merge" "$QW_D/out"; then
+  pass "HG1 disarmed, green, merge_queue base, session hold: kind=queue_wait rc 0, no fetch/merge/push, one rules read, one resolver read, the arm block pinned to the resolver sha, the go grammar, and no bare merge command"
 else fail "HG1 held green: $(hg_why)"; fi
 qw_done
 QHOLD=rec QCHECKS=red qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
@@ -1799,7 +1800,7 @@ QHOLD=bad QCHECKS=green qw_run queue dequeued "OPEN BEHIND" "OPEN CLEAN"
 # rc 2 (CTO ruling W5): the text says a go cannot lift it and names the record to repair or remove, never "ask for a go".
 hg13_rec="$QW_D/work/.git/soleur-session-state/holds/feat.hold"
 if hg_held_ok && grep -qF "a go cannot lift this; the owner repairs or removes $hg13_rec by hand." "$QW_D/out" \
-   && ! grep -q 'holds nothing but that command' "$QW_D/out"; then
+   && ! grep -q 'holds nothing but that block' "$QW_D/out"; then
   pass "HG13 an unreadable hold record (read_hold rc 2) counts as a hold: not synced, and the text says a go cannot lift it"
 else fail "HG13 unreadable record: $(hg_why)"; fi
 qw_done
