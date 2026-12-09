@@ -212,8 +212,12 @@ case "$args" in
     [[ -z "${DP_R2+set}" ]] || echo "DP_R2 inherited by the broad download" >> "${STUB_CALLS}.inherit"
     # (#13627 F1) A failing download writes STUB_DOWNLOAD_STDERR to stderr first, the way a
     # Doppler auth error can quote the token prefix; the loader must keep it out of the log.
+    # (review round 3 ERRFILES) It records WHERE its stderr went and WHAT that file held, through
+    # its own fd 2 while the file still exists: the loader's EXIT trap deletes it (row F1).
     if [[ "${STUB_DOWNLOAD_RC:-0}" != "0" ]]; then
       [[ -z "${STUB_DOWNLOAD_STDERR:-}" ]] || printf '%s\n' "$STUB_DOWNLOAD_STDERR" >&2
+      readlink "/proc/$$/fd/2" > "${STUB_CALLS}.broaderr-target" 2>/dev/null || true
+      cat "/proc/$$/fd/2" > "${STUB_CALLS}.broaderr-snapshot" 2>/dev/null || true
       exit "${STUB_DOWNLOAD_RC}"
     fi
     cat "${STUB_PAYLOAD:?}"
@@ -226,6 +230,7 @@ case "$args" in
   "secrets download --no-file --format json -p soleur-deploy-channel -c prd")
     if [[ "${DOPPLER_TOKEN:-}" != "${STUB_EXPECT_DEPLOY_TOKEN:-dp.st.DEPLOY-FIXTURE}" ]]; then
       echo "Doppler Error: Invalid Auth token (unauthorized)" >&2
+      readlink "/proc/$$/fd/2" > "${STUB_CALLS}.dcerr-target" 2>/dev/null || true
       exit 1
     fi
     if [[ "${STUB_DOWNLOAD_RC:-0}" != "0" ]]; then exit "${STUB_DOWNLOAD_RC}"; fi
@@ -1470,10 +1475,21 @@ p_f1() {
   run_loader "dp.st.TIERB-FIXTURE" "" "" "$E_PAYLOAD" 1
   EXTRA_ENV=()
   P_DEAD="" P_WHY=""
+  # (review round 3 ERRFILES) The contract is now: a FRESH mktemp file RUNNER_TEMP/infra-privileged-err.XXXXXX
+  # held the stderr while the step ran (read by the stub through its own fd 2), and the one EXIT trap
+  # removed it. A fixed name (a link an earlier step planted could redirect it) or a file that outlives
+  # the step reds here.
+  local want_target got_target
+  want_target="$(cd "$LOADER_DIR" && pwd -P)/infra-privileged-err."
+  got_target="$(cat "$LOADER_DIR/calls.broaderr-target" 2>/dev/null)"
   if ! said "verdict=privileged_read_failed"; then P_DEAD="no verdict=privileged_read_failed (rc=$LOADER_RC)"
   elif leaked "$F1_FIX"; then P_WHY="the Tier-B download's stderr reached the log"
-  elif ! grep -qF -- "$F1_FIX" "$LOADER_DIR/infra-privileged-download.err" 2>/dev/null; then
-    P_WHY="RUNNER_TEMP/infra-privileged-download.err does not hold the stub's stderr (the redirect, not the stub, must be what hid it)"
+  elif [[ "$got_target" != "$want_target"?????? || ! "${got_target#"$want_target"}" =~ ^[A-Za-z0-9]{6}$ ]]; then
+    P_WHY="the Tier-B download's stderr went to [$got_target], not a fresh RUNNER_TEMP/infra-privileged-err.XXXXXX"
+  elif ! grep -qF -- "$F1_FIX" "$LOADER_DIR/calls.broaderr-snapshot" 2>/dev/null; then
+    P_WHY="RUNNER_TEMP/infra-privileged-err.XXXXXX did not hold the stub's stderr while the step ran (the redirect, not the stub, must be what hid it)"
+  elif [[ -e "$got_target" ]] || compgen -G "$LOADER_DIR/infra-privileged-*" >/dev/null; then
+    P_WHY="the Tier-B stderr file outlived the step (no EXIT cleanup)"
   fi
   _e_verdict
 }
@@ -1724,7 +1740,7 @@ for _id in H2 H3 H3b H4 H5 H6 F1; do
       H4)  pass "H4: a planted TMOUT does not cut the mask loops short (unset TMOUT)" ;;
       H5)  pass "H5: the private HOME is removed when the step exits" ;;
       H6)  pass "H6: the Tier-B download passes --no-fallback (no encrypted copy on disk)" ;;
-      F1)  pass "F1: the failing Tier-B download's stderr is in RUNNER_TEMP/infra-privileged-download.err, not the log" ;;
+      F1)  pass "F1: the failing Tier-B download's stderr went to a fresh RUNNER_TEMP/infra-privileged-err.XXXXXX, not the log, and the file is gone after the step" ;;
     esac
   fi
 done
@@ -1735,13 +1751,13 @@ for _n in "${H_S1_NAMES[@]}"; do
 done
 _s="$(p_i1 "$ACTION_YML")"
 [[ "$_s" == OK ]] && pass "I1: the install step unsets TAR_OPTIONS on the line before tar xzf" || fail_id I1 "I1: $_s"
-# Guard 3 Must-PASS: a successful download leaves the stderr file empty (or, before the
-# redirect exists, absent), so F1's file check cannot be satisfied by an unconditional write.
+# Guard 3 Must-PASS: a successful download leaves no stderr file behind (review round 3: every
+# Doppler stderr file is a mktemp name the one EXIT trap removes), so nothing outlives the step.
 e_run
-if [[ -z "$P_DEAD" && ! -s "$LOADER_DIR/infra-privileged-download.err" ]]; then
-  pass "F2: a successful Tier-B download leaves no stderr behind"
+if [[ -z "$P_DEAD" ]] && ! compgen -G "$LOADER_DIR/infra-privileged-*" >/dev/null && ! compgen -G "$LOADER_DIR/*download.err" >/dev/null; then
+  pass "F2: a successful Tier-B download leaves no stderr file behind"
 else
-  fail_id F2 "F2: a successful Tier-B run left a non-empty download.err or was not live (${P_DEAD:-non-empty stderr file})"
+  fail_id F2 "F2: a successful Tier-B run left a stderr file in RUNNER_TEMP or was not live (${P_DEAD:-$(cd "$LOADER_DIR" && compgen -G '*err*' | paste -sd, -)})"
 fi
 
 # ---- harness self-tests (Guard 1/2 Must-RED/Must-PASS on the instrument itself) ----
@@ -1900,7 +1916,7 @@ body_mutant G2.2g 'infra-credentials-home.XXXXXX")" \' 'infra-credentials-home.X
         : \' p_h3
 # (#13627 review) 2h-2j: the TMOUT clear, the HOME removal and --no-fallback.
 body_mutant G2.2h 'unset TMOUT LANGUAGE' 'unset LANGUAGE' p_h4
-body_mutant G2.2i "trap 'rm -rf -- \"\$loader_home\"' EXIT" "trap ':' EXIT" p_h5
+body_mutant G2.2i "trap 'rm -rf -- \"\$loader_home\"; rm -f -- \"\${loader_tmp[@]}\"' EXIT" "trap 'rm -f -- \"\${loader_tmp[@]}\"' EXIT" p_h5
 body_mutant G2.2j ' --no-fallback --format json -p soleur-infra-privileged' ' --format json -p soleur-infra-privileged' p_h6
 # 2f. TAR_OPTIONS (static, install body): the unset deleted, or moved after tar xzf.
 static_mutant G2.2f.deleted "$ACTION_YML" $'        unset TAR_OPTIONS\n' '' 1 p_i1
@@ -1908,10 +1924,13 @@ static_mutant G2.2f.moved "$ACTION_YML" $'        unset TAR_OPTIONS\n        tar
   $'        tar xzf "$d/doppler.tar.gz" -C "$d" doppler\n        unset TAR_OPTIONS\n' 1 p_i1
 
 # Guard 3 mutants (F1).
-body_mutant G3.1 $'-c prd \\\n          2>"${RUNNER_TEMP:-/tmp}/infra-privileged-download.err")" || rc=$?' '-c prd)" || rc=$?' p_f1
+body_mutant G3.1 $'-c prd \\\n          2>"$ERR_FILE")" || rc=$?' '-c prd)" || rc=$?' p_f1
 body_mutant G3.2 $'          # ADR-168: a service token errors LOUDLY on a project/config mismatch, so an\n' \
-  $'          cat "${RUNNER_TEMP:-/tmp}/infra-privileged-download.err" >&2\n          # ADR-168: a service token errors LOUDLY on a project/config mismatch, so an\n' p_f1
-body_mutant G3.3 '2>"${RUNNER_TEMP:-/tmp}/infra-privileged-download.err")"' '2>/dev/null)"' p_f1
+  $'          cat "$ERR_FILE" >&2\n          # ADR-168: a service token errors LOUDLY on a project/config mismatch, so an\n' p_f1
+body_mutant G3.3 $'-c prd \\\n          2>"$ERR_FILE")"' $'-c prd \\\n          2>/dev/null)"' p_f1
+# (review round 3 ERRFILES) the pre-fix fixed name back, and the trap's stderr-file cleanup dropped.
+body_mutant G3.f $'-c prd \\\n          2>"$ERR_FILE")"' $'-c prd \\\n          2>"${RUNNER_TEMP:-/tmp}/infra-privileged-download.err")"' p_f1
+body_mutant G3.t "trap 'rm -rf -- \"\$loader_home\"; rm -f -- \"\${loader_tmp[@]}\"' EXIT" "trap 'rm -rf -- \"\$loader_home\"' EXIT" p_f1
 
 # Guard 1 structural mutants.
 static_mutant G1.1 "$ACTION_YML" $'      id: load\n'"$_ld_shell" $'      id: load\n      shell: bash' 1 p_s1
@@ -2611,10 +2630,12 @@ r2_run True "$(full_payload)"
 { said "r2_account_tokens=refused" && said "$R2_RUNBOOK_TITLE"; } \
   && pass "r2.8: r2_account_tokens_input_invalid carries r2_account_tokens=refused and the runbook section" \
   || fail "r2.8: r2_account_tokens_input_invalid message lacks the refused field or the runbook section"
-if awk '/verdict=r2_account_/ { l = $0; gsub(/\$\{(r2_missing|r2_aliased|r2_unexpected|rc)\}/, "", l); if (l ~ /\$[A-Za-z_{(]/) bad = 1 } END { exit bad ? 0 : 1 }' "$ACTION_YML"; then
-  fail "r2.8: an r2 refusal annotation expands something other than the key names or the download rc"
+# (review round 3 CAUSE/CLASS) Also allowed: the closed-set cause label, the static SHAPE_FIX, and
+# cause_fix's remedy for that label with a LITERAL token argument (cause_fix prints static text).
+if awk '/verdict=r2_account_/ { l = $0; gsub(/\$\(cause_fix "\$r2_cause" "[^"$]*"\)/, "", l); gsub(/\$\{(r2_missing|r2_aliased|r2_unexpected|rc|r2_cause|SHAPE_FIX)\}/, "", l); if (l ~ /\$[A-Za-z_{(]/) bad = 1 } END { exit bad ? 0 : 1 }' "$ACTION_YML"; then
+  fail "r2.8: an r2 refusal annotation expands something other than the key names, the download rc or the closed-set cause and its remedy"
 else
-  grep -q 'verdict=r2_account_' "$ACTION_YML" && pass "r2.8: the r2 refusal annotations are static apart from the key NAMES and the download rc" \
+  grep -q 'verdict=r2_account_' "$ACTION_YML" && pass "r2.8: the r2 refusal annotations are static apart from the key NAMES, the download rc and the closed-set cause and its remedy" \
     || fail "r2.8: no r2 refusal annotation found (the static check would be vacuous)"
 fi
 
@@ -2761,6 +2782,7 @@ p_r2i_3() { # the isolated read fails (rc 1; a wrong token): read_failed, stderr
     [[ ! -e "$got_target" ]] && ! compgen -G "$LOADER_DIR/r2-err.*" >/dev/null \
       || { R2_WHY="[$mode] the .err file outlived the step (no EXIT cleanup)"; return 1; }
     said "cause=unknown " || { R2_WHY="[$mode] an unclassified stderr is not cause=unknown"; return 1; }
+    said "$CAUSE_UNKNOWN_FIX" || { R2_WHY="[$mode] cause=unknown lacks its remedy (re-run; re-mint only if Doppler's status page is green)"; return 1; }
     r2i_presplit_only || { R2_WHY="[$mode] $R2_WHY"; return 1; }
   done
 }
@@ -2848,9 +2870,13 @@ p_r2i_10() { # Guard 1 Must-PASS: reverse key order, a META key, a multi-line va
   [[ "$(env_last CF_API_TOKEN_R2)" == "$ml" && "$(env_last TF_VAR_cf_api_token_r2)" == "$ml" ]] \
     || { R2_WHY="the multi-line value was not delivered whole"; return 1; }
 }
+# (review round 3 SHAPE-REMEDY) every shape=invalid refusal names its action.
+SHAPE_FIX_TEXT="Fix: re-run once; if it repeats, the Doppler CLI or API output changed: pin or upgrade the CLI."
 r2i_shape_refused() { # <fixture needle> — read_failed shape=invalid, no fixture byte anywhere
   r2i_refused r2_account_tokens_read_failed || return 1
   said "shape=invalid" || { R2_WHY="no shape=invalid"; return 1; }
+  said "shape=invalid — soleur-r2-account-tokens/prd did not return a JSON object of string values. Nothing was printed or delivered. $SHAPE_FIX_TEXT" \
+    || { R2_WHY="the shape=invalid refusal does not name its remedy"; return 1; }
   ! leaked "$1" || { R2_WHY="a byte of the malformed payload reached the log (jq echoed its input)"; return 1; }
   r2_no_fixture "$1" || return 1
   r2i_presplit_only || return 1
@@ -2887,18 +2913,33 @@ p_r2i_13() { # opted in with a token: no child process of the load body inherits
   ! grep -q ' SET$' "$INHERIT_LOG" || { R2_WHY="DP_R2 reached $(grep ' SET$' "$INHERIT_LOG" | head -1 | cut -d' ' -f1)"; return 1; }
   [[ ! -s "$LOADER_DIR/calls.inherit" ]] || { R2_WHY="$(head -1 "$LOADER_DIR/calls.inherit")"; return 1; }
 }
-p_r2i_14() { # SEC2: a 2-document stream (a string, then a valid object) is refused whole; nothing exported.
+p_r2i_14() { # SEC2: a 2-document stream is refused whole, in either order; nothing exported.
   r2i_run "\"r2iso-twodoc-string-fixture\" $(r2_iso_payload)"
-  r2i_shape_refused r2iso-twodoc-string-fixture
+  r2i_shape_refused r2iso-twodoc-string-fixture || { R2_WHY="[string first] $R2_WHY"; return 1; }
+  # (review round 3 TD-A) object first: `.[0]` alone would judge only the valid object, so this leg
+  # is what the `length == 1` clause is for.
+  r2i_run "$(r2_iso_payload) \"r2iso-twodoc-trailing-fixture\""
+  r2i_shape_refused r2iso-twodoc-trailing-fixture || { R2_WHY="[object first] $R2_WHY"; return 1; }
 }
-p_r2i_15() { # OBS-P2/Q2: read_failed carries a MEASURED cause= and its own remedy; the stderr is never printed.
+CAUSE_AUTH_FIX="Fix: re-mint DOPPLER_TOKEN_R2_ACCOUNT_TOKENS (the read token gha-r2-account-tokens) and update the environment secret."
+CAUSE_NETWORK_FIX="Fix: re-run the job once before re-minting anything; if it repeats, check Doppler's status page."
+CAUSE_UNKNOWN_FIX="Fix: re-run once; if it repeats and Doppler's status page is green, re-mint DOPPLER_TOKEN_R2_ACCOUNT_TOKENS (the read token gha-r2-account-tokens)."
+p_r2i_15() { # OBS-P2/Q2: read_failed carries an INFERRED cause= and its own remedy; the stderr is never printed.
   local spec want err fix
-  for spec in "auth|Doppler Error: Invalid Auth token ${R2_STDERR_FIX}|Fix: re-mint the read token gha-r2-account-tokens" \
-              "network|Doppler Error: dial tcp 127.0.0.1:9: connect: connection refused ${R2_STDERR_FIX}|Fix: re-run the job once before re-minting anything"; do
+  # (review round 3 CAUSE) a status code is a whole number in the CLI's `HTTP <code>` form: an IPv6
+  # group (4401) or a port (:40130) inside a network error is NOT auth; 500, 504 and 429 are network.
+  for spec in "auth|Doppler Error: Invalid Auth token ${R2_STDERR_FIX}|$CAUSE_AUTH_FIX" \
+              "auth|Doppler Error: Request failed with HTTP 401 ${R2_STDERR_FIX}|$CAUSE_AUTH_FIX" \
+              "network|Doppler Error: dial tcp 127.0.0.1:9: connect: connection refused ${R2_STDERR_FIX}|$CAUSE_NETWORK_FIX" \
+              "network|Doppler Error: dial tcp [2606:4700:4401::ac40:9b29]:443: connect: network is unreachable ${R2_STDERR_FIX}|$CAUSE_NETWORK_FIX" \
+              "network|Doppler Error: read tcp 10.1.0.4:40130->104.18.0.1:443: read: connection reset by peer ${R2_STDERR_FIX}|$CAUSE_NETWORK_FIX" \
+              "network|Doppler Error: Request failed with HTTP 500 ${R2_STDERR_FIX}|$CAUSE_NETWORK_FIX" \
+              "network|Doppler Error: Request failed with HTTP 504 ${R2_STDERR_FIX}|$CAUSE_NETWORK_FIX" \
+              "network|Doppler Error: Rate limit exceeded ${R2_STDERR_FIX}|$CAUSE_NETWORK_FIX"; do
     want="${spec%%|*}"; err="${spec#*|}"; fix="${err#*|}"; err="${err%%|*}"
     STUB_R2_RC=1 STUB_R2_STDERR="$err" r2i_run "$(r2_iso_payload)"
     r2i_refused r2_account_tokens_read_failed || { R2_WHY="[$want] $R2_WHY"; return 1; }
-    said "rc=1 cause=${want} " || { R2_WHY="[$want] no rc=1 cause=${want}"; return 1; }
+    said "rc=1 cause=${want} " || { R2_WHY="[$want] no rc=1 cause=${want} for [${err%% "$R2_STDERR_FIX"}]"; return 1; }
     said "$fix" || { R2_WHY="[$want] the remedy is not the ${want} one"; return 1; }
     ! leaked "$R2_STDERR_FIX" || { R2_WHY="[$want] the download's stderr reached the log"; return 1; }
     r2i_presplit_only || { R2_WHY="[$want] $R2_WHY"; return 1; }
@@ -2941,6 +2982,7 @@ p_sh_1() {
   run_loader "dp.st.TIERB-FIXTURE" "" "" '"shp-broad-string-fixture"'
   [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="rc 0"; return 1; }
   said "verdict=privileged_read_failed shape=invalid " || { R2_WHY="no privileged_read_failed shape=invalid"; return 1; }
+  said "Nothing was printed or exported. $SHAPE_FIX_TEXT" || { R2_WHY="the shape=invalid refusal does not name its remedy"; return 1; }
   ! leaked shp-broad-string-fixture || { R2_WHY="the payload value reached the step output"; return 1; }
   r2i_presplit_only || return 1
 }
@@ -2948,6 +2990,7 @@ p_sh_2() {
   STUB_DEPLOY_PAYLOAD="" run_loader "" "" "" '"shp-narrow-string-fixture"' 0 false soleur-deploy-channel dp.st.DEPLOY-FIXTURE
   [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="rc 0"; return 1; }
   said "verdict=deploy_channel_read_failed shape=invalid " || { R2_WHY="no deploy_channel_read_failed shape=invalid"; return 1; }
+  said "Nothing was printed or exported. $SHAPE_FIX_TEXT" || { R2_WHY="the shape=invalid refusal does not name its remedy"; return 1; }
   ! leaked shp-narrow-string-fixture || { R2_WHY="the payload value reached the step output"; return 1; }
   r2i_presplit_only || return 1
 }
@@ -2969,6 +3012,54 @@ p_an_5() {
   [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[narrow] rc=$LOADER_RC"; return 1; }
   ! said "$AN5_NOTICE" || { R2_WHY="[narrow] the notice names [$(an5_list)]"; return 1; }
 }
+# cl.1 (review round 3 CLASS / ERRFILES): the broad and narrow read failures carry the same inferred
+# cause= as the R2 read (one read_cause), with that cause's remedy naming THEIR token; each arm's stderr
+# went to a fresh RUNNER_TEMP/<arm>-err.XXXXXX that is gone after the step; the stderr is never printed.
+p_cl_1() {
+  local want_target got_target
+  EXTRA_ENV=("STUB_DOWNLOAD_STDERR=Doppler Error: dial tcp [2606:4700:4401::ac40:9b29]:443: connect: network is unreachable $F1_FIX")
+  run_loader "dp.st.TIERB-FIXTURE" "" "" "$(full_payload)" 1
+  EXTRA_ENV=()
+  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[broad] rc 0"; return 1; }
+  said "verdict=privileged_read_failed rc=1 cause=network — " || { R2_WHY="[broad] no privileged_read_failed rc=1 cause=network"; return 1; }
+  said "Fix: re-run the job once before re-minting anything" || { R2_WHY="[broad] cause=network lacks its remedy"; return 1; }
+  ! leaked "$F1_FIX" || { R2_WHY="[broad] the download's stderr reached the log"; return 1; }
+  EXTRA_ENV=("STUB_DOWNLOAD_STDERR=Doppler Error: Invalid Auth token $F1_FIX")
+  run_loader "dp.st.TIERB-FIXTURE" "" "" "$(full_payload)" 1
+  EXTRA_ENV=()
+  said "verdict=privileged_read_failed rc=1 cause=auth — " || { R2_WHY="[broad] no privileged_read_failed rc=1 cause=auth"; return 1; }
+  said "Fix: re-mint DOPPLER_TOKEN_INFRA_PRIVILEGED and update the environment secret." || { R2_WHY="[broad] cause=auth does not name DOPPLER_TOKEN_INFRA_PRIVILEGED"; return 1; }
+  STUB_EXPECT_DEPLOY_TOKEN=dp.st.OTHER-DEPLOY-FIXTURE run_loader "" "" "" "$(dc_payload)" 0 false soleur-deploy-channel dp.st.DEPLOY-FIXTURE
+  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[narrow] rc 0"; return 1; }
+  said "verdict=deploy_channel_read_failed rc=1 cause=auth — " || { R2_WHY="[narrow] no deploy_channel_read_failed rc=1 cause=auth"; return 1; }
+  said "Fix: re-mint DOPPLER_TOKEN_DEPLOY_CHANNEL and update the environment secret." || { R2_WHY="[narrow] cause=auth does not name DOPPLER_TOKEN_DEPLOY_CHANNEL"; return 1; }
+  ! leaked "Invalid Auth token (unauthorized)" || { R2_WHY="[narrow] the download's stderr reached the log"; return 1; }
+  want_target="$(cd "$LOADER_DIR" && pwd -P)/deploy-channel-err."
+  got_target="$(cat "$LOADER_DIR/calls.dcerr-target" 2>/dev/null)"
+  [[ "$got_target" == "$want_target"?????? && "${got_target#"$want_target"}" =~ ^[A-Za-z0-9]{6}$ ]] \
+    || { R2_WHY="[narrow] the download's stderr went to [$got_target], not a fresh RUNNER_TEMP/deploy-channel-err.XXXXXX"; return 1; }
+  [[ ! -e "$got_target" ]] && ! compgen -G "$LOADER_DIR/deploy-channel-*" >/dev/null \
+    || { R2_WHY="[narrow] the stderr file outlived the step"; return 1; }
+}
+# an.6 (review round 3 QUAL): a failing staleness probe is a NAMED verdict, not a bare `set -e` exit. A jq
+# shim fails only the probe's program (the one called with `--arg dtf`) and runs every other jq call.
+PROBEFAIL_BIN="$WORK/probefailbin"
+assert_fixture_dir "$WORK"
+mkdir -p "$PROBEFAIL_BIN"
+printf '#!%s -p\nfor a in "$@"; do [[ "$a" != dtf ]] || exit 5; done\nexec %q "$@"\n' "$_stub_bash" "$REAL_JQ" > "$PROBEFAIL_BIN/jq"
+chmod +x "$PROBEFAIL_BIN/jq"
+p_an_6() {
+  local o
+  LOADER_PATH="$PROBEFAIL_BIN:$LOADER_PATH" run_loader "dp.st.TIERB-FIXTURE" "" "" "$(full_payload)"
+  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[broad] rc 0 with a failing probe"; return 1; }
+  said "verdict=doppler_key_probe_failed — the DOPPLER_-prefixed key probe (unknown_doppler_keys) failed on soleur-infra-privileged/prd" \
+    || { R2_WHY="[broad] no doppler_key_probe_failed verdict naming soleur-infra-privileged (rc=$LOADER_RC)"; return 1; }
+  r2i_presplit_only || { R2_WHY="[broad] $R2_WHY"; return 1; }
+  STUB_DEPLOY_PAYLOAD="" LOADER_PATH="$PROBEFAIL_BIN:$LOADER_PATH" run_loader "" "" "" "$(dc_payload)" 0 false soleur-deploy-channel dp.st.DEPLOY-FIXTURE
+  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[narrow] rc 0 with a failing probe"; return 1; }
+  said "verdict=doppler_key_probe_failed — the DOPPLER_-prefixed key probe (unknown_doppler_keys) failed on soleur-deploy-channel/prd" \
+    || { R2_WHY="[narrow] no doppler_key_probe_failed verdict naming soleur-deploy-channel (rc=$LOADER_RC)"; return 1; }
+}
 
 r2_row p_r2i_1  "r2i.1: opted in, both names in soleur-r2-account-tokens -> all four names carry the ISOLATED values, no broad copy anywhere, masked, exact argv + token, DP_R2 not inherited, notice delivered"
 r2_row p_r2i_2  "r2i.2: opted in, DP_R2 empty -> r2_account_tokens_token_missing, no isolated read, only stand-ins in \$GITHUB_ENV"
@@ -2983,13 +3074,15 @@ r2_row p_r2i_10 "r2i.10: reverse key order + META + a multi-line isolated value 
 r2_row p_r2i_11 "r2i.11: a top-level JSON string isolated payload -> r2_account_tokens_read_failed shape=invalid, no fixture byte anywhere"
 r2_row p_r2i_12 "r2i.12: a nested-object isolated value -> r2_account_tokens_read_failed shape=invalid, no fixture byte anywhere"
 r2_row p_r2i_13 "r2i.13: DP_R2 is out of the environment before the first child: no mktemp, jq, openssl or doppler call inherits it"
-r2_row p_r2i_14 "r2i.14: a 2-document isolated payload (a string, then a valid object) -> shape=invalid, the string never printed, nothing exported"
-r2_row p_r2i_15 "r2i.15: read_failed names a measured cause= (auth, network, empty) with that cause's remedy, the stderr never printed"
+r2_row p_r2i_14 "r2i.14: a 2-document isolated payload (string then object, object then string) -> shape=invalid, the string never printed, nothing exported"
+r2_row p_r2i_15 "r2i.15: read_failed names an inferred cause= (auth incl. HTTP 401; network incl. an IPv6 4401 group, a :40130 port, HTTP 500/504, rate limit; empty) with that cause's remedy, the stderr never printed"
 r2_row p_r2i_16 "r2i.16: opted in + R2 token on the legacy arm -> r2_account_tokens_legacy_arm with its remedy, not token_unrequested"
 r2_row p_r2i_17 "r2i.17: r2-account-tokens + R2 token + doppler-token-tf -> one notice with r2_account_tokens=delivered r2_broad_copies=present doppler_token_tf=delivered, all three real values exported and masked"
 r2_row p_sh_1   "sh.1: a JSON-string broad payload -> privileged_read_failed shape=invalid before any jq call, the value never printed"
 r2_row p_sh_2   "sh.2: a JSON-string narrow payload -> deploy_channel_read_failed shape=invalid before any jq call, the value never printed"
 r2_row p_an_5   "an.5: the DOPPLER_-prefixed SECRETS notice names a new config key and never DOPPLER_TOKEN_TF (Tier-B either opt-in, narrow)"
+r2_row p_an_6   "an.6: a failing DOPPLER_-prefixed key probe is the named doppler_key_probe_failed refusal (broad, narrow), nothing exported"
+r2_row p_cl_1   "cl.1: broad and narrow read failures carry the shared inferred cause= with their own token's remedy; each stderr went to a fresh mktemp file, gone after the step"
 
 # HX.r2-row (review round 2 TD-F1): r2_row decides every r2/r2i/dtf row, so it must be able to fail.
 # Driven in a subshell on a predicate that returns 1, so its fail() cannot touch the real ledger:
@@ -3221,12 +3314,16 @@ r2_block_mutant "(m7) isolated read moved after the generic export" p_r2i_5
 # ---- review round 2 mutants: each must turn its NAMED new row red.
 dtf_mutant "(G3.2n) narrow DOPPLER_TOKEN_TF skip case-sensitive" narrow 's/"\$\{k\^\^\}" == "\$DTF_NAME"/"\$k" == "\$DTF_NAME"/' p_dtf_8
 dtf_mutant "(row4.meta) DOPPLER_TOKEN_TF added to META_NAMES" meta 's/"DOPPLER_VERIFY_TLS"\x27/"DOPPLER_VERIFY_TLS","DOPPLER_TOKEN_TF"\x27/' p_row4_dtf
+r2_mutant "(sh.l) shape check drops length == 1"      presplit 's/jq -se .length == 1 and \(/jq -se \x27(/' p_r2i_14
 r2_mutant "(sh.s) shape check judges one document"   presplit 's/jq -se .length == 1 and \(\.\[0\] \| (type == "object" and all\(\.\[\]; type == "string"\))\)./jq -e \x27$1\x27/' p_r2i_14
 r2_mutant "(sh.b) broad shape check disarmed"        tierb    's/^(\s*)if ! payload_shape_ok "\$payload"; then$/$1if false; then/' p_sh_1
 r2_mutant "(sh.n) narrow shape check disarmed"       narrow   's/^(\s*)if ! payload_shape_ok "\$payload"; then$/$1if false; then/' p_sh_2
-r2_mutant "(c.a) auth cause never matched"           r2iso    's/^(\s*)elif grep -qiF -e .Invalid Auth token.*$/$1elif false; then/' p_r2i_15
+r2_mutant "(c.a) auth cause never matched"           presplit 's/^(\s*)elif grep -qiE -e .invalid auth token\|unauthorized. .*then echo auth$/$1elif false; then echo auth/' p_r2i_15
+r2_mutant "(c.d) auth back on bare 401/403 digits"   presplit 's/-e .HTTP 40\[13\]\(\[\^0-9\]\|\$\). --/-e \x2740[13]\x27 --/' p_r2i_15
+r2_mutant "(cl.b) broad read drops the classifier"   tierb    's/^(\s*)cause="\$\(read_cause "\$rc" "\$ERR_FILE"\)"$/$1cause=unknown/' p_cl_1
+r2_mutant "(an6) broad probe failure unnamed"        tierb    's/ \|\| probe_failed soleur-infra-privileged$//' p_an_6
 r2_mutant "(q1) legacy opt-in refused as unrequested" inputs  's/ \|\| "\$PROJECT" == "soleur-deploy-channel" \]\]; then r2_refuse_unrequested; fi$/ || "\$PROJECT" == "soleur-deploy-channel" || -z "\$\{DP_INFRA:-\}" ]]; then r2_refuse_unrequested; fi/' p_r2i_16
-r2_mutant "(an5) notice lists DOPPLER_TOKEN_TF again" presplit 's/^(\s*)\| select\(ascii_upcase \| IN\(\\\$special\[\]\) \| not\)" 2>\/dev\/null \| paste -sd, -$/$1" 2>\/dev\/null | paste -sd, -/' p_an_5
+r2_mutant "(an5) notice lists DOPPLER_TOKEN_TF again" presplit 's/^(\s*)\| select\(ascii_upcase != \\\$dtf\)" 2>\/dev\/null \| paste -sd, -$/$1" 2>\/dev\/null | paste -sd, -/' p_an_5
 # (sec1) the R2 token capture moved back BELOW the HOME mktemp (the pre-fix order): r2i.13 must red.
 r2_lines_mutant() { # <id> <predicate>
   local mut="$WORK/action.r2lines.yml" msh="$WORK/loader.r2lines.sh" out
@@ -3253,6 +3350,12 @@ PY
   else pass "r2 mutant $1: caught by $2 (${R2_WHY})"; fi
 }
 r2_lines_mutant "(sec1) DP_R2 unset after the HOME mktemp" p_r2i_13
+# HX.r2-lines-dispatch (review round 3 TD-H): r2_lines_mutant owns the sec1 verdict, so its own guard is
+# driven too, in a subshell so its fail() cannot touch the real ledger.
+_hx_r2l="$(r2_lines_mutant "(hx)" p_r2_no_such_predicate)"
+[[ "$_hx_r2l" == *"HARNESS-BLIND: r2 mutant (hx): predicate p_r2_no_such_predicate is not a defined function"* ]] \
+  && pass "HX.r2-lines-dispatch: r2_lines_mutant refuses an undefined predicate instead of scoring it caught" \
+  || fail "HARNESS-BLIND: HX.r2-lines-dispatch: r2_lines_mutant gave [${_hx_r2l:0:160}] for an undefined predicate"
 
 # ---- Verdict --------------------------------------------------------------
 #
@@ -3355,8 +3458,11 @@ fi
 # 384 -> 402 (2026-12-09, #13623-B/#13626 review round 2): r2i.13-r2i.17 (5), sh.1, sh.2, an.5 (3),
 # HX.r2-row (1), mutants G3.2n, row4.meta, sh.s, sh.b, sh.n, c.a, q1, an5, sec1 (9). row4 is reshaped
 # (net 0). Measured: 402 ran, rows 8.8 and 9 skipped.
+# 402 -> 411 (2026-12-09, #13623-B/#13626 review round 3): an.6, cl.1 (2), mutants G3.f, G3.t, sh.l, c.d,
+# cl.b, an6 (6), HX.r2-lines-dispatch (1). r2i.14/r2i.15/F1/F2/sh.1/sh.2 widened in place (net 0).
+# Measured: 411 ran, rows 8.8 and 9 skipped.
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=402
+MIN_ASSERTIONS=411
 REAL=$((PASSES - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s real assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$MIN_ASSERTIONS" >&2

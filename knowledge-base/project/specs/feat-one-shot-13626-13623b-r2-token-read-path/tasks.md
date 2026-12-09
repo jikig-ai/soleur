@@ -47,7 +47,7 @@ lane: cross-domain
 - [x] 3.5 Tier-B: generic skip by `${k^^}`; `doppler_token_tf_aliased`; `doppler_token_tf_absent` checked BEFORE the generic loop; delivered / withheld / absent; notice field
 - [x] 3.6 Record `exported=` drops by 1 (runbook)
 - [x] 3.7 Add `doppler-token-tf: true` to the 34 jobs (13 workflow files); drift job gets `${{ matrix.directory == 'apps/web-platform/infra' }}`; re-measure apply-web-platform-infra.yml vs 490,000 bytes
-- [x] 3.8 Mandatory named stand-in refusal in all five env-first readers (web-probes verifier FETCH_RC=92, inngest-key-rotate.sh, key-rotate.sh, mint-origin-ca-cert.sh, web-host-escrow-preflight.sh), one test row each
+- [x] 3.8 Mandatory named stand-in refusal in all five env-first readers (a sixth, the `inngest-provision-rehearsal.yml` teardown `run:` body, was added in review) (web-probes verifier FETCH_RC=92, inngest-key-rotate.sh, key-rotate.sh, mint-origin-ca-cert.sh, web-host-escrow-preflight.sh), one test row each
 - [x] 3.9 Update exact-`with:` suites (web-host-escrow-diagnose S5/m4a, bastion-host-replace, cf-lb-overlay-gate) and any other suite the full battery reds on
 
 ## Phase 4: R2 jobs name the secret (`feat(infra): …`)
@@ -83,7 +83,7 @@ lane: cross-domain
 - [x] P.4 Owner: R2-O3 (copy both names)
 - [x] P.4b Runbook R2-O1+O2 row: hardened pipe (`dp.st.` guard, throwaway HOME, stderr discarded) + orphan-token recovery; R2-O4 preconditions gain the names-only R2-value alias sweep
 - [ ] P.4c PR body: hand-check table for the 13 not-needs jobs; stays draft until P.5 passes
-- [ ] P.5 The runbook's five exit-code checks (§"The merging session's checks, before PR-B merges": secret listed, exactly one read token, exactly the two names, exact-byte `equal` per R2 name (not `doppler-read.sh hash`, which strips trailing newlines), `dtf-aliases: none`) in the same step as the merge command; the block must end `pre-merge checks: PASS`; terminal halt on `HALT`
+- [ ] P.5 The runbook's five exit-code checks (§"The merging session's checks, before PR-B merges": secret listed, exactly one read token, exactly the two names besides the loader's exact Doppler metadata names, exact-byte `equal` per R2 name read raw and computed so a stored reference reads `reference` (not `doppler-read.sh hash`, which strips trailing newlines), `dtf-aliases: none`), run as `r2_premerge_checks && gh pr merge 13788 --squash` in one step; the function prints `pre-merge checks: PASS` or `HALT` and returns 1 on `HALT`, so the chained merge cannot run; terminal halt on `HALT`
 - [ ] P.6 Stop at ready-for-merge; name `gh pr merge 13788 --squash` (owner's typed go; never auto-merge)
 
 ## Post-merge
@@ -106,5 +106,5 @@ lane: cross-domain
 - [ ] M.3 `apply-github-infra.yml::apply`'s first run after the merge passes the runbook criterion with `doppler_token_tf=withheld`, read from its annotations with the anchored query (runbook §R2 account tokens, "Reading the loader's notice"), never from a bare log grep: `r=$(first_run apply-github-infra.yml apply) && check_job "${r#* }" withheld` (helpers in runbook §"First post-merge run checks (#13626)")
 - [ ] M.4 #13626 closed; #13623 open with a comment naming R2-O4
 - [ ] M.5 #13199 comment + PR body name #13790 and #13696 as reach residuals; owner rules gate vs accepted risk (decision-challenges row)
-- [ ] M.6 Each multi-apply OPTED-IN owner job (runbook §"First post-merge run checks (#13626)", group (b): host replaces, LUKS jobs, key rotations) prints `PASS` from that section's loop with `delivered`: first run after the merge concluded success, its `infra-privileged` notice carries `doppler_token_tf=delivered`, and no step shows a Doppler 401, `credential_absent`, `no_provider_token` or `doppler_token_tf_*` verdict
-- [ ] M.7 Follow-through issue listing group (a) of the same section (the 13 WITHHELD jobs, rarely-run ones first); each closes when that loop prints `PASS` with `withheld` under the same criterion. "Passes its credential step" is not a criterion: a withheld job always passes the loader step
+- [ ] M.6 Each multi-apply OPTED-IN owner job (runbook §"First post-merge run checks (#13626)", group (b): host replaces, LUKS jobs, key rotations) prints `PASS` from that section's loop with `delivered`: first run after the merge in which the job ran (a refused loader counts, as a FAIL) concluded success with no failed step (this is what catches a Doppler 401 from Terraform), its `infra-privileged` notice carries `doppler_token_tf=delivered`, and no annotation or `##[error]` line shows `credential_absent`, `no_provider_token`, a `doppler_token_tf_*` verdict or the stand-in text; the loop's `group (b):` summary line reads `FAIL=0 WAITING=0`
+- [ ] M.7 Follow-through issue listing group (a) of the same section (the 13 WITHHELD jobs, rarely-run ones first); each closes when that loop prints `PASS` with `withheld` under the same criterion, and the issue closes when the `group (a):` summary line reads `FAIL=0 WAITING=0`. "Passes its credential step" is not a criterion: a withheld job always passes the loader step

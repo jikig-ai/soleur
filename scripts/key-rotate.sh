@@ -74,9 +74,10 @@ for _kk_s in "${KK_SYMBOL_SCALARS[@]}"; do
   [[ "$(declare -p "$_kk_s" 2>/dev/null)" == "declare -- "* ]] || { printf '[FAIL SETUP] sourced %s is not a scalar (verdict=internal_error)\n' "$_kk_s" >&2; exit 78; }
 done
 # The DOPPLER_TOKEN_TF stand-in refusal (#13626) is SOURCED: kr_tf_prepare refuses the infra-credentials loader's withheld
-# stand-in by name before every read below that uses DOPPLER_TOKEN_TF, and each such read (kk_copy_state,
-# kk_egress_previous_feed) also refuses it locally through the sourced kr_dtf_standin, mirroring inngest-key-rotate.sh's kr_hash,
-# so a future call path that skips kr_tf_prepare still names the stand-in instead of dying on a Doppler 401.
+# stand-in by name before every read below that uses DOPPLER_TOKEN_TF. Both readers also refuse it locally through the sourced
+# kr_dtf_standin, before any Doppler call: kk_egress_previous_feed names it (credential_absent), and kk_copy_state returns
+# `unknown:dtf_standin`. Only the pre-state check (kk_pre_state) turns that class into the named verdict; the post-state, PREVIOUS
+# and clear-verify reads treat it as a generic unknown. All of them run after kr_tf_prepare today.
 # Pin the sourced literal here, so a drifted copy fails setup instead of letting the stand-in reach Doppler.
 [[ "$KR_DTF_STANDIN" == 'dp.pt.tierAplaceholderNotARealToken0000000000' ]] \
   || { printf '[FAIL SETUP] the sourced DOPPLER_TOKEN_TF stand-in literal drifted (verdict=internal_error)\n' >&2; exit 78; }

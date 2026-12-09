@@ -766,22 +766,47 @@ the legacy notice does not.
 - `r2_account_tokens_token_missing` — opted in, but the `doppler-token-r2-account-tokens` input is
   empty. The environment secret `DOPPLER_TOKEN_R2_ACCOUNT_TOKENS` is missing or misnamed, or the job
   does not pass it. Nothing was exported. Fix: owner step R2-O1+O2, or add the secret line to the job.
-- `r2_account_tokens_read_failed rc=<n> cause=<auth|network|empty|unknown>` (or `shape=`) — the
-  download from `soleur-r2-account-tokens/prd` failed or returned something other than a flat object
-  of strings. The CLI's stderr goes to a `mktemp` file `$RUNNER_TEMP/r2-err.XXXXXX`, is never echoed
-  (only matched against fixed substrings to pick `cause=`), and is deleted when the step exits. Act on
-  `cause=`:
-  - `auth` — Doppler rejected the read token: revoked, mistyped, or bound to another project or
-    config. Re-mint it (R2-O1+O2 and its recovery).
-  - `network` — the read did not reach Doppler (network error, timeout, a Doppler 5xx); the token was
-    not judged. Re-run the job once before re-minting anything; if it repeats, check Doppler's status.
+- `r2_account_tokens_read_failed rc=<n> cause=<auth|network|empty|unknown|runner_temp>` — the read of
+  `soleur-r2-account-tokens/prd` failed. The other two reads print the same `cause=` set with the
+  same meanings: `deploy_channel_read_failed rc=<n> cause=...` (`soleur-deploy-channel/prd`, token
+  `DOPPLER_TOKEN_DEPLOY_CHANNEL`) and `privileged_read_failed rc=<n> cause=...`
+  (`soleur-infra-privileged/prd`, token `DOPPLER_TOKEN_INFRA_PRIVILEGED`); for those, `auth` means
+  re-mint that token. The CLI's stderr goes to a fresh `mktemp`-named file under
+  `$RUNNER_TEMP`, is never echoed (only matched against fixed substrings to pick `cause=`), and is
+  deleted when the step exits. The CLI exits 1 for a refused token and an outage alike, so `cause=` is
+  inferred from those substrings; only the label set is closed. A status code counts only as a whole
+  number (so an IPv6 group or a port in a dial error is never read as one). Act on `cause=`:
+  - `auth` — the stderr says `Invalid Auth token` or `Unauthorized`, or carries the CLI's `HTTP 401` or
+    `HTTP 403`. Doppler rejected the read token: it is revoked or mistyped. Re-mint it (R2-O1+O2 and
+    its recovery).
+  - `network` — a dial error (`dial tcp`, `no such host`, connection refused or reset), a timeout
+    (`timeout`, `timed out`, `deadline exceeded`), a rate limit (`rate limit` or `429`) or a Doppler
+    5xx (`500` to `509`). The read did not reach Doppler, or Doppler failed it; the token was not
+    judged. Re-run the job once before re-minting anything; if it repeats, check Doppler's status
+    page.
   - `empty` — the read exited 0 with an empty payload. Re-run once; if it repeats, check that the
     project's `prd` config exists and holds both names.
-  - `unknown` — an error the loader does not classify (also printed when the stderr file could not be
-    created). Re-run once; if it repeats, re-mint the read token.
+  - `unknown` — anything else. A token bound to another project or config usually lands here: Doppler
+    answers with its own message, not a status code. Re-run once; if it repeats and Doppler's status
+    page is green, re-mint the read token.
+  - `runner_temp` — the stderr file could not be created, so nothing reached Doppler. Re-run once.
+- `<arm>_read_failed shape=invalid`, for each of the three reads: `deploy_channel_read_failed`
+  (`soleur-deploy-channel/prd`), `privileged_read_failed` (`soleur-infra-privileged/prd`) and
+  `r2_account_tokens_read_failed` (`soleur-r2-account-tokens/prd`) — the download exited 0 but did not
+  return one JSON object of string values. Nothing was printed or exported. Fix: re-run once; if it
+  repeats, the Doppler CLI or API output changed: pin or upgrade the CLI (`DOPPLER_CLI_VERSION` in
+  the loader's `Install Doppler CLI (pinned)` step, `.github/actions/infra-credentials/action.yml`).
 - `r2_account_tokens_unexpected_keys keys=<names>` — the isolated project holds a key other than the
-  two R2 names (Doppler's own `DOPPLER_*` names aside). Fix: delete the stray key from
+  two R2 names, apart from the loader's exact metadata names (`META_NAMES`: `DOPPLER_PROJECT`,
+  `DOPPLER_CONFIG`, `DOPPLER_ENVIRONMENT`, `DOPPLER_TOKEN`, `DOPPLER_API_HOST`,
+  `DOPPLER_DASHBOARD_HOST`, `DOPPLER_VERIFY_TLS`; a prefix is not dropped, so a `DOPPLER_TOKEN_TF` copy
+  is refused). Fix: delete the stray key from
   `soleur-r2-account-tokens/prd`.
+- `doppler_key_probe_failed` — the loader's check for unknown `DOPPLER_`-prefixed keys (the
+  staleness probe) failed on a payload that had already passed the shape check, on the deploy-channel
+  or the broad read. Nothing was exported. The probe's own `jq` program failed, not Doppler; the usual
+  cause is an edit to `META_NAMES` or the probe. Fix: run
+  `.github/actions/infra-credentials/infra-credentials.test.sh` (row an.6) and repair the program.
 - `r2_account_tokens_token_unrequested` — a job passes the read token but does not opt in, or runs
   on the deploy-channel or legacy arm. The loader refuses it before any Doppler call. Fix: remove the
   secret line, or add the opt-in.
@@ -844,8 +869,8 @@ query above.
   copy too or the job warns `r2_broad_copy_differs`.
 - the job failed on the loader step with `verdict=r2_account_tokens_token_missing` → the environment
   secret is missing or misnamed (R2-O1+O2 not done, or the job lacks the secret line);
-  `verdict=r2_account_tokens_read_failed` → act on its `cause=` (above): `auth` is the read token,
-  `network` and `empty` are a re-run first.
+  `verdict=r2_account_tokens_read_failed` → act on its `cause=` or `shape=` (above): `auth` is the
+  read token; `network`, `empty`, `unknown`, `runner_temp` and `shape=invalid` are a re-run first.
 - no `r2_account_tokens=` field → the run used a loader from before #13615.
 
 **Adding a job.** In one PR: the `r2-account-tokens:` line on the job's loader step; since #13623-B,
@@ -858,16 +883,29 @@ real value. No other action may wrap or copy the loader (also G8b).
 
 **The operator lever `scripts/lib/doppler-read.sh tfapply`.** It nests three `doppler run
 --preserve-env` layers, outermost `soleur-r2-account-tokens/prd`, so the outermost layer that sets a
-name wins. Before it reads any value it lists the R2 project's names (names only) and refuses unless
-they are exactly `CF_API_TOKEN_R2` and `CF_API_TOKEN_R2_SOLEUR` besides Doppler's `DOPPLER_*`
-metadata, mirroring the loader's `r2_account_tokens_absent` and `r2_account_tokens_unexpected_keys`.
-A missing name would otherwise fall through to the broad copy (until R2-O4) and an extra one would
-shadow the inner layers. Its refusals print `tfapply refused (r2_names_unreadable)` (the listing
-failed or was not a JSON object; also when `jq` is missing) or `tfapply refused (r2_names_mismatch)`
-with the names it found; nothing was read or run. Fix: copy the missing token in (R2-O3's command)
-or delete the extra name. `doppler-read.sh run` refuses `soleur-infra-privileged` and
-`soleur-r2-account-tokens` outright: it has no `--preserve-env`, so it would replace the loader's
-stand-ins with real values.
+name wins. Before any layer runs it lists the R2 project's names with `doppler secrets --only-names`
+(no value is printed, stored or exported; the CLI may still fetch values internally, so Doppler's
+access log can record a secrets read) and refuses unless they are exactly `CF_API_TOKEN_R2` and
+`CF_API_TOKEN_R2_SOLEUR`, besides the three metadata names Doppler generates in every config
+(`DOPPLER_PROJECT`, `DOPPLER_CONFIG`, `DOPPLER_ENVIRONMENT`; exact names, not a prefix). Any other
+`DOPPLER_*` name is an extra name: a `DOPPLER_TOKEN_TF` copy would shadow the real provider token, and
+a CLI setting such as `DOPPLER_API_HOST` would reconfigure the inner layers. This mirrors the loader's
+`r2_account_tokens_absent` and `r2_account_tokens_unexpected_keys`. A missing name would otherwise
+fall through to the broad copy (until R2-O4) and an extra one would shadow the inner layers. Its
+refusals:
+
+- `tfapply refused (r2_names_unreadable)` — the listing failed, was not a JSON object, or `jq` is
+  missing. Doppler's own reason is discarded, so a lost login, no access to the project and a network
+  failure look the same. Fix: run `doppler secrets --only-names -p soleur-r2-account-tokens -c prd`
+  yourself to see Doppler's reason (it prints names only), or install `jq`.
+- `tfapply refused (r2_names_mismatch)` with the names it found. Fix: copy the missing token in
+  (R2-O3's command) or delete the extra name.
+
+Either way nothing ran. `doppler-read.sh run` serves only the projects its callers use, `soleur` and
+`soleur-deploy-channel` (exact strings), and refuses any other with `run refused (privileged_project)`
+before a Doppler call: it has no `--preserve-env`, so pointed at `soleur-infra-privileged` or
+`soleur-r2-account-tokens` it would replace the loader's stand-ins with real values. `get` and `hash`
+still accept those projects.
 
 **Retiring a token.** The PR that retires `CF_API_TOKEN_R2` (removing `variable "cf_api_token_r2"`
 and the `cloudflare.r2` alias) also drops the name from `R2_NAMES` in
@@ -894,7 +932,8 @@ and the `cloudflare.r2` alias) also drops the name from `R2_NAMES` in
   `DOPPLER_PASSPHRASE` and the proxy and `SSL_CERT_*` names (naming the one set), moves `HOME` to a
   fresh directory it removes on exit, and the Tier-B download passes `--no-fallback` (the deploy-channel
   download does not: its fallback copy is token-keyed and removed with the directory); the install step unsets `TAR_OPTIONS`,
-  and the Tier-B download's stderr goes to `$RUNNER_TEMP/infra-privileged-download.err`. Pinned by
+  and each Doppler download's stderr (deploy-channel, Tier-B and R2) goes to a fresh `mktemp`-named
+  file under `$RUNNER_TEMP`, removed by the step's exit trap. Pinned by
   `infra-credentials.test.sh` (rows S.1-S.4, E1-E7, E9, H1-H6, I1, F1 and their mutants) and proven on
   a real runner by `shell-launch-smoke.yml` (its own advisory, secretless workflow: `infra-validation.yml`'s
   guard seam bans the env names it must plant).
@@ -933,18 +972,21 @@ without the opt-in.
 **What a job that does not opt in gets.** Both names set to the inert stand-in
 `dp.pt.tierAplaceholderNotARealToken0000000000`. It is not empty, because the provider would read an
 empty token as unset. It is not a secret and is not masked. It matches `^dp\.pt\.` on purpose, so a
-shape-only check accepts it. Every script that reads the token therefore refuses it by name, with
-`DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf`,
-ending `Fix: add \`doppler-token-tf: true\` to this job's infra-credentials step.` (census row G8g).
-The text is the same in all five readers; the verdict token is each script's own:
+shape-only check accepts it. Each of the six current readers refuses it by comparing against that
+literal. Census row G8g checks that the literal is present in every script or `run:` body that reads
+the token (or in a file it sources); it does not prove a refusal before each read. Every refusal text
+contains `DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to
+doppler-token-tf` and ends `Fix: add \`doppler-token-tf: true\` to this job's infra-credentials
+step.`; what sits between, and the verdict token, are each reader's own:
 
 | Reader | How the stand-in refusal surfaces |
 |---|---|
-| `scripts/inngest-key-rotate.sh` | `verdict=credential_absent` (before a write), or a `kr_post_write_failure` with `credential_absent` at phase 2 |
+| `scripts/inngest-key-rotate.sh` | `verdict=credential_absent` before a write (`Nothing was run.`), or a `kr_post_write_failure` with `credential_absent` after phase 1's apply or at phase 2 |
 | `scripts/key-rotate.sh` | `verdict=credential_absent` (the sourced refusal) |
-| `scripts/mint-origin-ca-cert.sh` | `verdict=no_provider_token` |
+| `scripts/mint-origin-ca-cert.sh` | `verdict=no_provider_token`; its text adds `; nothing was written` before `Fix:` |
 | `scripts/web-host-escrow-preflight.sh` | a bare `::error::escrow preflight: ...`; the birth aborts before any change |
-| `apps/web-platform/infra/scripts/web-probes-token-rotation-verify.sh` | an inconclusive verdict (`refused=standin`), not a pass |
+| `apps/web-platform/infra/scripts/web-probes-token-rotation-verify.sh` | `UNAVAILABLE: soleur/<config> (src=...): could not read the token listing (DOPPLER_TOKEN_TF is the loader's withheld stand-in; ...); inconclusive`, exit 2: not a pass |
+| `.github/workflows/inngest-provision-rehearsal.yml`, teardown step | a bare `::error::` that adds `, so the scratch-environment check has no verdict`, before any Doppler call |
 
 So a `credential_absent` or `no_provider_token` whose text names the stand-in is a missing opt-in,
 not a missing secret. Fix: add `doppler-token-tf: true` to the job's loader step and its G8c entry. Because the name left the generic export, the Tier-B notice's `exported=` count is
@@ -982,7 +1024,8 @@ query in §R2 account tokens, "Reading the loader's notice".
 
 **Adding a job.** In one PR: the `doppler-token-tf: true` line on the job's loader step and the job's
 entry in census row G8c's map in `tests/scripts/test-infra-privileged-tier-census.sh`. The job must have exactly one loader step (census G8b). A script the job runs that
-reads the token must refuse the stand-in (census G8g).
+reads the token must refuse the stand-in before its first read (census G8g checks only that the
+literal is present; the refusal itself is reviewed).
 
 **Who holds the broad token.** Any holder of `DOPPLER_TOKEN_INFRA_PRIVILEGED` can read the real
 `DOPPLER_TOKEN_TF` (and, until R2-O4, the broad R2 copies) from `soleur-infra-privileged/prd`
@@ -1005,32 +1048,39 @@ of jobs are checked once, on the first run of each after #13788's merge. A withh
 passes its loader step (it gets the stand-in), so "the credential step passed" proves nothing; a
 misclassified job fails later, inside its own steps. Hence the criterion.
 
-**Pass criterion, per job.** On the first run after the merge in which the job ran its loader: the
-job concluded `success` with no failed step, AND its `infra-privileged` notice carries the expected
-`doppler_token_tf=` state, AND none of its non-notice annotations or `##[error]` log lines shows a
-Doppler 401, `credential_absent`, `no_provider_token`, a `doppler_token_tf_*` verdict or the stand-in
-refusal text. Read-only; no typed go. Define the two helpers once per shell:
+**Pass criterion, per job.** On the first run after the merge in which the job ran at all (any
+conclusion but `skipped`; a run whose loader refused counts, and FAILs): the job concluded `success`
+with no failed step, AND its `infra-privileged` notice carries the expected `doppler_token_tf=` state,
+AND none of its non-notice annotations or `##[error]` log lines shows `credential_absent`,
+`no_provider_token`, a `doppler_token_tf_*` verdict or the stand-in refusal text. The first clause
+is what catches a Doppler 401 from Terraform: Terraform writes its error unprefixed to stderr, so it
+is not an `##[error]` line, but it fails the step and the job. The pattern clause catches the
+scripts' own `::error` refusals. Read-only; no typed go. Define the two helpers once per shell:
 
 ```bash
 MERGED_AT=$(gh pr view 13788 --repo jikig-ai/soleur --json mergedAt -q .mergedAt)
-# first_run <workflow file> <job name>: "<run> <job id>" of the first run after the merge whose job ran the loader
+# first_run <workflow file> <job name>: "<run> <job id>" of the first run after the merge in which the job ran
 first_run() {
-  local run jid
-  for run in $(gh run list --repo jikig-ai/soleur --workflow "$1" --branch main --created ">=$MERGED_AT" \
-      --limit 200 --json databaseId,createdAt -q 'sort_by(.createdAt)[].databaseId'); do
+  local ids n run jid
+  # Every run created since the merge, bounded by date, oldest first. The run listing API returns at
+  # most 1000 runs for a filtered query; a full window is reported rather than read as "first".
+  ids=$(gh run list --repo jikig-ai/soleur --workflow "$1" --branch main --created ">=$MERGED_AT" \
+        --limit 1000 --json databaseId,createdAt -q 'sort_by(.createdAt)[].databaseId')
+  n=$(printf '%s\n' "$ids" | grep -c .)
+  [ "$n" -lt 1000 ] || { echo "window-full $1::$2 (narrow --created to a range ending soon after the merge)"; return 1; }
+  for run in $ids; do
     jid=$(gh run view "$run" --repo jikig-ai/soleur --json jobs \
       -q ".jobs[]|select(.name==\"$2\" and .conclusion!=\"skipped\")|.databaseId")
-    [ -n "$jid" ] || continue
-    gh api "repos/jikig-ai/soleur/check-runs/$jid/annotations" \
-      --jq '.[]|select(.title=="infra-privileged")|.message|select(startswith("source="))' | grep -q . \
-      && { echo "$run $jid"; return 0; }
+    [ -n "$jid" ] && { echo "$run $jid"; return 0; }
   done
   echo "not-yet-run $1::$2"; return 1
 }
-# check_job <job id> <delivered|withheld>: PASS only if every clause of the criterion holds
+# check_job <job id> <delivered|withheld>: PASS only if every clause of the criterion holds;
+# WAITING (return 2) while the job is still running
 check_job() {
   local c bad st hits
   c=$(gh api "repos/jikig-ai/soleur/actions/jobs/$1" --jq .conclusion)
+  if [ -z "$c" ] || [ "$c" = null ]; then echo "WAITING $1 (in progress)"; return 2; fi
   bad=$(gh api "repos/jikig-ai/soleur/actions/jobs/$1" \
         --jq '[.steps[]|select(.conclusion!="success" and .conclusion!="skipped")]|length')
   st=$(gh api "repos/jikig-ai/soleur/check-runs/$1/annotations" \
@@ -1038,23 +1088,33 @@ check_job() {
        | grep -oE 'doppler_token_tf=[a-z]+')
   hits=$( { gh api "repos/jikig-ai/soleur/check-runs/$1/annotations" --jq '.[]|select(.annotation_level!="notice")|.message'
             gh run view --repo jikig-ai/soleur --job "$1" --log | grep -F '##[error]'; } \
-          | grep -cE "Doppler Error|[^0-9]401[^0-9]|credential_absent|no_provider_token|doppler_token_tf_[a-z_]+|withheld stand-in")
+          | grep -cE "credential_absent|no_provider_token|doppler_token_tf_[a-z_]+|withheld stand-in")
   if [ "$c" = success ] && [ "$bad" = 0 ] && [ "$st" = "doppler_token_tf=$2" ] && [ "$hits" = 0 ]; then
     echo "PASS $1"
   else
-    echo "FAIL $1 conclusion=${c:-none} failed_steps=$bad state=${st:-none} verdict_hits=$hits"; return 1
+    echo "FAIL $1 conclusion=$c failed_steps=$bad state=${st:-none} verdict_hits=$hits"; return 1
   fi
 }
 ```
 
 The log grep is anchored on `##[error]` because a bare grep also matches the echoed script text of
-each step. A run still in progress reports `conclusion=none`: re-check it when it finishes. Then run
-the two groups (`not-yet-run` lines stay open on the follow-through issue until they pass):
+each step. A job whose loader refused has no `source=` notice, so it FAILs with `state=none`; read the
+refusal from its annotations. Then run the two groups; the loop ends with one summary line per
+group, `group (a): PASS=<n> FAIL=<n> WAITING=<n>` and the same for group (b), where `WAITING` counts
+`not-yet-run`, `window-full` and in-progress jobs. A group is done when its `FAIL` and `WAITING` are
+both 0; until then its open lines stay on the follow-through issue:
 
 ```bash
+i=0; declare -A tally=()
 while IFS='|' read -r wf job want; do
-  r=$(first_run "$wf" "$job" </dev/null) || { echo "$r"; continue; }
-  printf '%s::%s run=%s ' "$wf" "$job" "${r%% *}"; check_job "${r#* }" "$want" </dev/null
+  i=$((i + 1)); g=a; [ "$i" -gt 13 ] && g=b
+  if r=$(first_run "$wf" "$job" </dev/null); then
+    printf '%s::%s run=%s ' "$wf" "$job" "${r%% *}"; out=$(check_job "${r#* }" "$want" </dev/null); echo "$out"
+    v=${out%% *}
+  else
+    echo "$r"; v=WAITING
+  fi
+  tally[$g.$v]=$(( ${tally[$g.$v]:-0} + 1 ))
 done <<'EOF'
 apply-github-infra.yml|apply|withheld
 apply-rundevoo-infra.yml|apply|withheld
@@ -1083,6 +1143,9 @@ inngest-key-rotate.yml|apply2|delivered
 key-rotate.yml|apply|delivered
 key-rotate.yml|clear|delivered
 EOF
+for g in a b; do
+  echo "group ($g): PASS=${tally[$g.PASS]:-0} FAIL=${tally[$g.FAIL]:-0} WAITING=${tally[$g.WAITING]:-0}"
+done
 ```
 
 - **(a) Withheld (`withheld`), the first 13 lines.** Exactly the 13 broad-arm loader jobs not in
@@ -1435,7 +1498,7 @@ checks names and sha256 digests only and never prints a value.
 | R2-O0 | Before PR-A merged: free one Doppler project slot (the free plan lists 10). A names-only `doppler projects --json \| jq -r '.[].name'` had to show 9 or fewer names, include `soleur`, `soleur-cla-evidence` and `soleur-infra-privileged`, and NOT include `soleur-r2-account-tokens`. Before deleting a project, check its integrations tab: deleting a project deletes its integrations. | **Done 2026-12-08**, before PR-A (#13690, `4b01b43de3`) merged that day; the merge's push apply then created `soleur-r2-account-tokens`. Kept as the record, and for the recovery below if a later project create hits the cap. |
 | R2-O1 + R2-O2 | **Before PR-B (#13788) merges, after its review.** The merge's own push apply is the first opted-in run, so the secret must exist first. Mint the read service token `gha-r2-account-tokens` (access `read`) for `soleur-r2-account-tokens/prd`, prove it reads that project, and store it as the environment secret `DOPPLER_TOKEN_R2_ACCOUNT_TOKENS` on `infra-privileged`, in one pipe so the value is never printed. The exact pipe and its recovery are in §R2-O1+O2: the pre-merge pipe, below. *Amended 2026-12-08 (#13623-B): this replaces the earlier post-merge wording and its `<SECRET>`/`<ENV>` placeholders.* | The pipe prints `R2-O1+O2 stored`, and the pre-merge checks below pass. |
 | R2-O3 | Copy `CF_API_TOKEN_R2` and `CF_API_TOKEN_R2_SOLEUR` into `soleur-r2-account-tokens/prd`, one name at a time, without printing: `doppler secrets get <NAME> -p soleur-infra-privileged -c prd --plain \| doppler secrets set <NAME> -p soleur-r2-account-tokens -c prd --silent >/dev/null` (a bare `doppler secrets set` prints the config's values). Delete nothing yet. | The names exist in both projects and their sha256 digests match. **Done 2026-12-08**, on the owner's typed go: both names copied, both digests match the source, nothing deleted (#13623 comment 7531854906). The per-name sha256 check is re-run before the merge (below). |
-| R2-O4 | Irreversible. Only after PR-B's three opted-in jobs are green AND every other reader of the old copies is repointed: the operator lever `scripts/lib/doppler-read.sh tfapply` (it injects `soleur-infra-privileged/prd` into a break-glass apply, and neither variable has a default), the re-mint instructions in `scripts/followthroughs/r2-soleur-token-expiry-13505.sh` and in the `cf_api_token_r2_soleur` description in `variables.tf`, and the old-login census in `cloudflare-old-login-token-remint.md` (its script requires `soleur-infra-privileged/prd/CF_API_TOKEN_R2` to answer as `bb4a334a:active` and stops on `CF_API_TOKEN_R2 is $r2` otherwise, with `$r2` empty once the name is gone: repoint it to `soleur-r2-account-tokens/prd`, or record it retired, before the delete). *Amended 2026-12-08 (#13623-B): PR-B repoints the first three readers; the census script is the fourth, and stays open. The rest of the precondition is PR-B's three opted-in jobs green and the one-off names-only sweep (§R2-O4: the alias sweep). After R2-O4 a job that does not opt in has no isolated value to compare against (ADR-241, 2026-12-08).* The steps, each a separate typed go: (1) dispatch `gh workflow run apply-deploy-pipeline-fix.yml --ref main` and watch it (#13788's merge does not trigger it: its push `paths:` do not match); (2) the precondition check in §R2-O4: before the delete; (3) the alias sweep; (4) `doppler secrets delete CF_API_TOKEN_R2 CF_API_TOKEN_R2_SOLEUR -p soleur-infra-privileged -c prd --yes > /dev/null` (the redirect is required: on success the CLI prints every remaining value of the config). **Its follow-up change** deletes what only R2-O4's window needed: the loader's `r2_broad_copies` notice field, the `r2_broad_copy_differs` warning, their loader test rows, and this runbook's paragraphs on both. | Both: (a) `doppler secrets --only-names -p soleur-infra-privileged -c prd --json \| jq -r 'keys[]' \| grep -cx -e CF_API_TOKEN_R2 -e CF_API_TOKEN_R2_SOLEUR` prints `0`; (b) the next push apply's `apply` notice, read with §R2 account tokens, "Reading the loader's notice", carries `r2_broad_copies=absent`. Then #13623 closes. |
+| R2-O4 | Irreversible. Only after PR-B's three opted-in jobs are green AND every other reader of the old copies is repointed: the operator lever `scripts/lib/doppler-read.sh tfapply` (it injects `soleur-infra-privileged/prd` into a break-glass apply, and neither variable has a default), the re-mint instructions in `scripts/followthroughs/r2-soleur-token-expiry-13505.sh`, the broad-copy note in the comment block above `variable "cf_api_token_r2"` in `apps/web-platform/infra/variables.tf` (stale, not broken, once the copy is gone), and the old-login census in `cloudflare-old-login-token-remint.md` (its script initialises `r2=absent`, sets it only when it lists `soleur-infra-privileged/prd/CF_API_TOKEN_R2`, requires `bb4a334a:active`, and so stops on `CF_API_TOKEN_R2 is absent` once the name is gone: repoint it to `soleur-r2-account-tokens/prd`, or retire that check, before the delete). *Amended 2026-12-08 (#13623-B): PR-B repoints the first three readers; the census script is the fourth, and stays open. The rest of the precondition is PR-B's three opted-in jobs green and the one-off names-only sweep (§R2-O4: the alias sweep). After R2-O4 a job that does not opt in has no isolated value to compare against (ADR-241, 2026-12-08).* The steps, each a separate typed go: (1) dispatch `gh workflow run apply-deploy-pipeline-fix.yml --ref main` and watch it (#13788's merge does not trigger it: its push `paths:` do not match); (2) the precondition check in §R2-O4: before the delete, which also checks that the census script on `origin/main` no longer reads `soleur-infra-privileged/prd/CF_API_TOKEN_R2`; (3) the alias sweep; (4) `doppler secrets delete CF_API_TOKEN_R2 CF_API_TOKEN_R2_SOLEUR -p soleur-infra-privileged -c prd --yes > /dev/null` (the redirect is required: on success the CLI prints every remaining value of the config). **Its follow-up change** deletes what only R2-O4's window needed: the loader's `r2_broad_copies` notice field, the `r2_broad_copy_differs` warning, their loader test rows, and this runbook's paragraphs on both. | Both: (a) `doppler secrets --only-names -p soleur-infra-privileged -c prd --json \| jq -r 'keys[]' \| grep -cx -e CF_API_TOKEN_R2 -e CF_API_TOKEN_R2_SOLEUR` prints `0`; (b) the next push apply's `apply` notice, read with §R2 account tokens, "Reading the loader's notice", carries `r2_broad_copies=absent`. Then #13623 closes. |
 
 **If the push apply fails on the project.**
 
@@ -1484,64 +1547,91 @@ halts.
 
 ### The merging session's checks, before PR-B merges
 
-Names and `equal`/`differ` verdicts only; no value is printed. Run the block in the same step as the
-merge command, so it cannot go stale, and without `set -x`. Every check is an exit-code predicate,
-and the block's last line is the one to read:
+Names and per-name verdicts only; no value is printed. The block defines one function,
+`r2_premerge_checks`. Every check in it is an exit-code predicate; the function's last line is
+`pre-merge checks: PASS` or `pre-merge checks: HALT`, and it returns non-zero on `HALT`. Run it in
+the same step as the merge command, chained with `&&`, so a `HALT` cannot reach the merge and the
+checks cannot go stale; and without `set -x`:
 
 ```bash
-ok=1
-# 1. the environment secret exists (name only)
-gh secret list --env infra-privileged --repo jikig-ai/soleur --json name --jq '.[].name' \
-  | grep -qx DOPPLER_TOKEN_R2_ACCOUNT_TOKENS || { echo "check 1 failed: DOPPLER_TOKEN_R2_ACCOUNT_TOKENS not listed"; ok=0; }
-# 2. the isolated config has exactly one service token, gha-r2-account-tokens, access read
-[ "$(doppler configs tokens -p soleur-r2-account-tokens -c prd --json 2>/dev/null \
-      | jq -r '(. // [])[] | "\(.name) \(.access)"')" = "gha-r2-account-tokens read" ] \
-  || { echo "check 2 failed: the token list is not exactly 'gha-r2-account-tokens read'"; ok=0; }
-# 3. the isolated config holds exactly the two R2 names (DOPPLER_* metadata aside); diff prints names only
-diff <(doppler secrets --only-names -p soleur-r2-account-tokens -c prd --json 2>/dev/null \
-         | jq -r 'keys[]' | grep -v '^DOPPLER_' | LC_ALL=C sort) \
-     <(printf '%s\n' CF_API_TOKEN_R2 CF_API_TOKEN_R2_SOLEUR) \
-  || { echo "check 3 failed: the name set differs (lines above)"; ok=0; }
-# 4. each R2 value is byte-identical in both projects; prints only <name> equal|differ|absent|read-failed
-python3 -c '
+r2_premerge_checks() {
+  local ok=1
+  # 1. the environment secret exists (name only)
+  gh secret list --env infra-privileged --repo jikig-ai/soleur --json name --jq '.[].name' \
+    | grep -qx DOPPLER_TOKEN_R2_ACCOUNT_TOKENS || { echo "check 1 failed: DOPPLER_TOKEN_R2_ACCOUNT_TOKENS not listed"; ok=0; }
+  # 2. the isolated config has exactly one service token, gha-r2-account-tokens, access read
+  [ "$(doppler configs tokens -p soleur-r2-account-tokens -c prd --json 2>/dev/null \
+        | jq -r '(. // [])[] | "\(.name) \(.access)"')" = "gha-r2-account-tokens read" ] \
+    || { echo "check 2 failed: the token list is not exactly 'gha-r2-account-tokens read'"; ok=0; }
+  # 3. the isolated config holds exactly the two R2 names, besides Doppler's three generated metadata
+  #    names (exact, as tfapply drops them); any other DOPPLER_* name counts as extra. diff prints names only
+  diff <(doppler secrets --only-names -p soleur-r2-account-tokens -c prd --json 2>/dev/null \
+           | jq -r 'keys[]' \
+           | grep -vx -e DOPPLER_PROJECT -e DOPPLER_CONFIG -e DOPPLER_ENVIRONMENT | LC_ALL=C sort) \
+       <(printf '%s\n' CF_API_TOKEN_R2 CF_API_TOKEN_R2_SOLEUR) \
+    || { echo "check 3 failed: the name set differs (lines above)"; ok=0; }
+  # 4. each R2 value is byte-identical in both projects and stored as a literal, not a reference;
+  #    prints only <name> equal|differ|reference|absent|read-failed
+  python3 -c '
 import json, subprocess, sys
-def dl(p):
-    r = subprocess.run(["doppler", "secrets", "download", "--no-file", "--format", "json", "-p", p, "-c", "prd"], capture_output=True, text=True)
+N = ("CF_API_TOKEN_R2", "CF_API_TOKEN_R2_SOLEUR")
+def get(p):
+    r = subprocess.run(["doppler", "secrets", "get", *N, "--json", "--raw", "--no-exit-on-missing-secret",
+                        "-p", p, "-c", "prd"], capture_output=True, text=True)
     try:
         d = json.loads(r.stdout) if r.returncode == 0 else None
     except ValueError:
         d = None
     return d if isinstance(d, dict) else None
-b = dl("soleur-infra-privileged"); i = dl("soleur-r2-account-tokens"); bad = 0
-for n in ("CF_API_TOKEN_R2", "CF_API_TOKEN_R2_SOLEUR"):
+def entry(d, n):
+    e = d.get(n)
+    ok = isinstance(e, dict) and isinstance(e.get("computed"), str) and isinstance(e.get("raw"), str)
+    return e if ok else None
+b = get("soleur-infra-privileged"); i = get("soleur-r2-account-tokens"); bad = 0
+for n in N:
     if b is None or i is None: v = "read-failed"
-    elif not isinstance(b.get(n), str) or not isinstance(i.get(n), str): v = "absent"
-    else: v = "equal" if b[n] == i[n] else "differ"
+    else:
+        eb, ei = entry(b, n), entry(i, n)
+        if eb is None or ei is None: v = "absent"
+        elif eb["raw"] != eb["computed"] or ei["raw"] != ei["computed"]: v = "reference"
+        else: v = "equal" if eb["computed"] == ei["computed"] else "differ"
     print(n, v); bad |= v != "equal"
 sys.exit(bad)' || { echo "check 4 failed: see the per-name verdicts above"; ok=0; }
-# 5. no other broad key aliases DOPPLER_TOKEN_TF (names only); must print "dtf-aliases: none"
-doppler secrets download --no-file --format json -p soleur-infra-privileged -c prd 2>/dev/null \
-  | python3 -c 'import json,sys; d=json.load(sys.stdin); t=d.get("DOPPLER_TOKEN_TF",""); m=sorted(k for k,v in d.items() if k!="DOPPLER_TOKEN_TF" and t and v==t); print("dtf-aliases:", " ".join(m) or "none"); sys.exit(1 if (m or not t) else 0)' \
-  || { echo "check 5 failed: a DOPPLER_TOKEN_TF alias, or the key or the download is missing"; ok=0; }
-[ "$ok" = 1 ] && echo "pre-merge checks: PASS" || echo "pre-merge checks: HALT"
+  # 5. no other broad key aliases DOPPLER_TOKEN_TF (names only); must print "dtf-aliases: none"
+  doppler secrets download --no-file --format json -p soleur-infra-privileged -c prd 2>/dev/null \
+    | python3 -c 'import json,sys; d=json.load(sys.stdin); t=d.get("DOPPLER_TOKEN_TF",""); m=sorted(k for k,v in d.items() if k!="DOPPLER_TOKEN_TF" and t and v==t); print("dtf-aliases:", " ".join(m) or "none"); sys.exit(1 if (m or not t) else 0)' \
+    || { echo "check 5 failed: a DOPPLER_TOKEN_TF alias, or the key or the download is missing"; ok=0; }
+  if [ "$ok" = 1 ]; then echo "pre-merge checks: PASS"; else echo "pre-merge checks: HALT"; return 1; fi
+}
 ```
+
+The merge step is then exactly `r2_premerge_checks && gh pr merge 13788 --squash` (never `;` or a
+new line between them).
 
 Why each one:
 
 - Check 2 also catches the orphan a half-failed R2-O1+O2 pipe leaves (two entries).
+- Check 3 drops only the three exact metadata names `tfapply` drops, so a stray `DOPPLER_TOKEN_TF` or
+  `DOPPLER_TOKEN_INFRA_PRIVILEGED` copy in the isolated project fails it, as it fails the loader
+  (`r2_account_tokens_unexpected_keys`) and `tfapply` (`r2_names_mismatch`).
 - Check 4 compares the stored strings exactly. Do not use `scripts/lib/doppler-read.sh hash` for these
   two names: it reads the value through `$( )`, which strips trailing newlines, so two values that
-  differ only by a trailing newline hash equal. `read-failed` (a download failed or was not a JSON
-  object) is a Doppler or credential problem, not a value mismatch; `absent` means R2-O3 is
-  incomplete in one project; `differ` means a rotation updated one copy only.
+  differ only by a trailing newline hash equal. It reads with `secrets get --json --raw`, which returns
+  both the raw and the computed value of each name (`secrets download` has no `--raw` and returns
+  computed values only). `reference` means a copy is stored as a Doppler reference (for example the
+  isolated copy as `${soleur-infra-privileged.prd.CF_API_TOKEN_R2}`): it would compare `equal`, and
+  R2-O4's delete would then break the isolated copy, the one the loader delivers. Re-store it as a
+  literal (R2-O3's command). `read-failed` (a read failed or was not a JSON object) is a Doppler or
+  credential problem, not a value mismatch; `absent` means R2-O3 is incomplete in one project;
+  `differ` means a rotation updated one copy only.
 - Check 5: a `DOPPLER_TOKEN_TF` alias makes `doppler_token_tf_aliased` stop all 48 broad jobs,
   starting with the merge's push apply.
 
-**Terminal halt** if the block prints `HALT`. The session stops, and neither merges nor retries
-without a fresh typed go.
+**Terminal halt** if the function prints `HALT` (it then returns 1, and the chained merge does not
+run). The session stops, and neither merges nor retries without a fresh typed go.
 
-The merge is `gh pr merge 13788 --squash`, which enqueues on the merge queue. It needs the owner's typed
-go naming that command. Never arm auto-merge.
+The merge, `gh pr merge 13788 --squash`, enqueues on the merge queue. It needs the owner's typed go
+naming that command. Never arm auto-merge.
 
 ### R2-O4: the alias sweep
 
@@ -1566,30 +1656,54 @@ print("r2-aliases:", " ".join(m) or "none"); sys.exit(1 if (m or len(vals) != 2)
 ### R2-O4: before the delete
 
 Read-only; run it after the `apply-deploy-pipeline-fix.yml` dispatch (R2-O4 step 1) has finished. For
-each of the three R2 jobs, the latest successful run on `main` must have run that job and carry
-`r2_account_tokens=delivered`. It prints one line per job and ends `R2-O4 precondition: PASS` or
-`NOT READY`:
+each of the three R2 jobs it takes the latest completed run on `main` created at or after #13788's
+merge (so a pre-merge green run can never answer), and requires that run's job to have concluded
+`success` with a notice carrying both `r2_account_tokens=delivered` and `r2_broad_copies=present`.
+Only the #13788 loader prints `r2_broad_copies=`, so the pair proves the isolated read ran; a loader
+from before the merge printed `delivered` too. It also requires that the old-login census script on
+`origin/main` no longer reads `soleur-infra-privileged/prd/CF_API_TOKEN_R2` (repointed or retired).
+It prints one line per check and ends `R2-O4 precondition: PASS` or `NOT READY`, returning non-zero
+on `NOT READY`:
 
 ```bash
-ok=1
-for spec in 'apply-web-platform-infra.yml|apply' 'apply-deploy-pipeline-fix.yml|apply' \
-            'scheduled-terraform-drift.yml|drift-check (apps/web-platform/infra)'; do
-  wf=${spec%%|*}; job=${spec#*|}
-  run=$(gh run list --repo jikig-ai/soleur --workflow "$wf" --branch main --status success --limit 1 \
-        --json databaseId -q '.[0].databaseId')
-  jid=$(gh run view "$run" --repo jikig-ai/soleur --json jobs \
-        -q ".jobs[]|select(.name==\"$job\" and .conclusion==\"success\")|.databaseId" 2>/dev/null)
-  st=$(gh api "repos/jikig-ai/soleur/check-runs/$jid/annotations" \
-        --jq '.[]|select(.title=="infra-privileged")|.message|select(startswith("source="))' 2>/dev/null \
-       | grep -oE 'r2_account_tokens=[a-z]+')
-  if [ -n "$jid" ] && [ "$st" = r2_account_tokens=delivered ]; then echo "$wf::$job ok run=$run"
-  else echo "$wf::$job NOT READY run=${run:-none} job=${jid:-not-run} state=${st:-none}"; ok=0; fi
-done
-[ "$ok" = 1 ] && echo "R2-O4 precondition: PASS" || echo "R2-O4 precondition: NOT READY"
+r2_o4_precondition() {
+  local ok=1 merged spec wf job run jid c st
+  merged=$(gh pr view 13788 --repo jikig-ai/soleur --json mergedAt -q .mergedAt)
+  [ -n "$merged" ] && [ "$merged" != null ] || { echo "R2-O4 precondition: NOT READY (no merge time)"; return 1; }
+  for spec in 'apply-web-platform-infra.yml|apply' 'apply-deploy-pipeline-fix.yml|apply' \
+              'scheduled-terraform-drift.yml|drift-check (apps/web-platform/infra)'; do
+    wf=${spec%%|*}; job=${spec#*|}
+    run=$(gh run list --repo jikig-ai/soleur --workflow "$wf" --branch main --status completed \
+          --created ">=$merged" --limit 1 --json databaseId -q '.[0].databaseId // empty')
+    jid=""; c=""; st=""
+    [ -n "$run" ] && jid=$(gh run view "$run" --repo jikig-ai/soleur --json jobs \
+          -q ".jobs[]|select(.name==\"$job\")|.databaseId" 2>/dev/null)
+    [ -n "$jid" ] && c=$(gh api "repos/jikig-ai/soleur/actions/jobs/$jid" --jq .conclusion 2>/dev/null)
+    [ -n "$jid" ] && st=$(gh api "repos/jikig-ai/soleur/check-runs/$jid/annotations" \
+          --jq '.[]|select(.title=="infra-privileged")|.message|select(startswith("source="))' 2>/dev/null \
+         | grep -oE '(r2_account_tokens|r2_broad_copies)=[a-z]+' | LC_ALL=C sort | paste -sd' ' -)
+    if [ "$c" = success ] && [ "$st" = "r2_account_tokens=delivered r2_broad_copies=present" ]; then
+      echo "$wf::$job ok run=$run"
+    else
+      echo "$wf::$job NOT READY run=${run:-none} job=${jid:-not-run} conclusion=${c:-none} state=${st:-none}"; ok=0
+    fi
+  done
+  git fetch -q origin main || { echo "census check: NOT READY (git fetch failed)"; ok=0; }
+  if git grep -qF 'soleur-infra-privileged/prd/CF_API_TOKEN_R2)' origin/main -- \
+       knowledge-base/engineering/operations/runbooks/cloudflare-old-login-token-remint.md; then
+    echo "census check: NOT READY (cloudflare-old-login-token-remint.md still reads the broad CF_API_TOKEN_R2)"; ok=0
+  else
+    echo "census check: ok"
+  fi
+  if [ "$ok" = 1 ]; then echo "R2-O4 precondition: PASS"; else echo "R2-O4 precondition: NOT READY"; return 1; fi
+}
+r2_o4_precondition
 ```
 
-`job=not-run` means the latest green run of that workflow did not run that job (for example a
-dispatch with another `apply_target`): wait for, or dispatch, a run that does, on its own typed go.
+`job=not-run` means the latest completed post-merge run of that workflow did not run that job (for
+example a dispatch with another `apply_target`, or a skipped job): wait for, or dispatch, a run that
+does, on its own typed go. A `conclusion=` other than `success` is read from that job's annotations
+first (§R2 account tokens, "Reading the loader's notice"); do not look past it to an older run.
 
 ## Rollback
 

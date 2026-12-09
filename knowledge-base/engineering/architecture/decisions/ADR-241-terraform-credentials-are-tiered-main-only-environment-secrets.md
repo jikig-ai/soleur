@@ -1542,16 +1542,19 @@ Operating detail (inputs, notice states, refusals, symptom maps, owner steps): r
   or refresh on any of the five roots with a `doppler` provider, whatever its `-target` list, or if a run step or a
   script it calls reads either name. `terraform output`, `state`, `init`, `validate` and `fmt` do not count. An
   untraced reader counts as needs. Census row G8c pins the exact opt-in map; G8d derives the needs set from the tree
-  and reds on any job that needs the token without the opt-in (its unseen-instance mutant is G8f); G8g requires every
-  script that reads the token to refuse the stand-in by name.
+  and reds on any job that needs the token without the opt-in (its unseen-instance mutant is G8f); G8g requires the
+  stand-in literal to be present in every script or `run:` body that reads the token (or a file it sources). It checks
+  presence, not a refusal before each read; each reader's refusal is reviewed.
 - **Why withhold, not replace (CTO ruling D1).** A non-personal Doppler identity needs a paid plan: service accounts
-  are Team or Enterprise only. Nor is it shown that one would narrow reach. ADR-168 measured two things, and only
-  two: a service account with a `viewer` project membership and no workplace permission could neither list nor
-  read its project (workplace-level visibility was a precondition for that shape), and the one workplace listing
-  permission it weighed, `all_enclave_projects`, reaches every project in the workplace. Whether a narrower
+  are Team or Enterprise only. Nor is it shown that one would narrow reach. ADR-168 measured one thing: a service
+  account with a `viewer` project membership and no workplace permission could neither list nor read its project
+  (workplace-level visibility was a precondition for that shape). It also states, without a probe of its own, that
+  the one workplace listing permission it weighed, `all_enclave_projects`, reaches every project in the workplace,
+  and that whether any workplace permission would have worked was unmeasured. Whether a narrower
   workplace permission, another project role, or per-project membership could let the provider manage
   `soleur-r2-account-tokens` (and the other managed projects) without reading every project was not measured.
-  Moving the token into its own project needs a free project slot (10 of 10 are used). Both are deferred to
+  Moving the token into its own project needed a free project slot, and on 2026-12-08, when this was decided, 10 of
+  10 were used. Both are deferred to
   #13790, whose first step is that measurement.
 - **Reach, stated exactly (after this change and owner acts R2-O1 to R2-O3).**
   - **The R2 tokens** are readable by:

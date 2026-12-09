@@ -287,8 +287,11 @@ runs:
         export HOME
         # Removed on every exit: nothing after this step reads it, and it is where the CLI
         # writes its config and any fallback copy (row H5). The trap names the directory mktemp
-        # returned, never $HOME, so nothing a job plants can choose what is removed.
-        trap 'rm -rf -- "$loader_home"' EXIT
+        # returned, never $HOME, so nothing a job plants can choose what is removed. The ONE exit
+        # trap: loader_tmp collects every Doppler stderr file (new_err_file, below), so each read's
+        # file goes with the step too (review round 3 ERRFILES).
+        loader_tmp=()
+        trap 'rm -rf -- "$loader_home"; rm -f -- "${loader_tmp[@]}"' EXIT
 
         # ---- #9294 / ADR-241: the project allowlist ----------------------------
         #
@@ -441,18 +444,60 @@ runs:
         # so a jq call that met a top-level string would print it unmasked before any mask loop ran;
         # the mask loops mask strings only, so a nested value would be exported unmasked; and the
         # stream is judged whole (`-s`), so a second document beside a valid object cannot slip past.
-        # jq's stderr is discarded; the callers print a verdict, never the payload.
-        payload_shape_ok() { jq -se 'length == 1 and (.[0] | type == "object" and all(.[]; type == "string"))' >/dev/null 2>&1 <<<"$1"; }
-        # The staleness probe both arms run: DOPPLER_-prefixed keys that are neither CLI config
-        # (META_NAMES) nor a name this loader special-cases (DOPPLER_TOKEN_TF, the App-runtime token,
-        # the two R2 tokens: each is withheld or delivered by its own rule above, never by the generic
-        # export, so naming one as "exported" would contradict its own notice field). Case-folded like
-        # the export loops' `${k^^}` skips. Names only; call it on a payload that passed the shape check.
+        # jq's stderr is discarded; the callers print a verdict, never the payload. Fed by a printf
+        # pipe, not a here-string: bash spools a here-string over the 64 KiB pipe buffer to a temp
+        # file, which would put the payload's values on runner disk (review round 3 PERF).
+        payload_shape_ok() { printf '%s' "$1" | jq -se 'length == 1 and (.[0] | type == "object" and all(.[]; type == "string"))' >/dev/null 2>&1; }
+        # The remedy every shape=invalid refusal carries: the payload's format is the CLI's and the API's.
+        readonly SHAPE_FIX="Fix: re-run once; if it repeats, the Doppler CLI or API output changed: pin or upgrade the CLI."
+        # The staleness probe both arms run: DOPPLER_-prefixed keys that are not CLI config
+        # (META_NAMES). The one special-cased name that also carries the DOPPLER_ prefix is $DTF_NAME
+        # (withheld or delivered by its own rule above, never by the generic export, so naming it as
+        # "exported" would contradict its own notice field); every other special-cased name fails the
+        # prefix filter first. Case-folded like the export loops' `${k^^}` skips. Names only; call it on
+        # a payload that passed the shape check. jq's stderr is discarded, and a jq failure is not
+        # silent: the caller's `|| probe_failed` turns it into a named verdict.
         unknown_doppler_keys() { # <payload>
-          printf '%s' "$1" | jq -r --argjson special "$(printf '%s\n' "$DTF_NAME" "$GAR_NAME" "${R2_NAMES[@]}" | jq -Rsc 'split("\n")[:-1]')" "
+          printf '%s' "$1" | jq -r --arg dtf "$DTF_NAME" "
             keys[] | select(startswith(\"DOPPLER_\"))
                    | select(IN(${META_NAMES}) | not)
-                   | select(ascii_upcase | IN(\$special[]) | not)" 2>/dev/null | paste -sd, -
+                   | select(ascii_upcase != \$dtf)" 2>/dev/null | paste -sd, -
+        }
+        probe_failed() { # <project> — the staleness probe's jq failed on a payload that passed the shape check
+          echo "::error title=infra-privileged::verdict=doppler_key_probe_failed — the DOPPLER_-prefixed key probe (unknown_doppler_keys) failed on $1/prd, a payload that passed the shape check, so the probe's jq program itself is broken (a META_NAMES edit?). Nothing was exported. Fix: run .github/actions/infra-credentials/infra-credentials.test.sh and repair the program."
+          exit 1
+        }
+        # Every Doppler read sends its stderr to a FRESH mktemp file (SEC5; review round 3 ERRFILES): a
+        # fixed name in RUNNER_TEMP lets a link an earlier step planted redirect the stream, and would
+        # outlive the step. A Doppler auth error can quote the token prefix, so the file is never
+        # echoed, only grepped by read_cause. Each is added to loader_tmp, which the ONE exit trap
+        # removes. A failed mktemp is its own cause, runner_temp: nothing reached Doppler.
+        new_err_file() { # <stem> <verdict and fields> <project> — sets ERR_FILE, or prints the refusal and returns 1
+          if ERR_FILE="$(mktemp "${RUNNER_TEMP:?}/$1.XXXXXX")"; then loader_tmp+=("$ERR_FILE"); return 0; fi
+          echo "::error title=infra-privileged::verdict=$2 cause=runner_temp — could not create a stderr file under RUNNER_TEMP, so $3/prd was not read: nothing reached Doppler. Nothing was exported. Fix: re-run once; if it repeats, the runner's RUNNER_TEMP is full or not writable."
+          return 1
+        }
+        # cause= for a failed Doppler read, on all three reads (narrow, broad, R2). The CLI exits 1
+        # for an auth refusal and an outage alike, so the cause is INFERRED from fixed substrings of
+        # its stderr, not measured; only the label set is closed: empty, auth, network, unknown. A
+        # status code matches only as a whole number, and auth only in the CLI's `HTTP 401`/`HTTP 403`
+        # form, so an IPv6 group (`4401`) or a port (`:40130`) in a dial error is never read as auth.
+        # Auth is tried first: it is the one cause whose fix is a new token. A misbound token prints
+        # the server's own message and usually lands on unknown. The file is grepped, never printed.
+        read_cause() { # <rc> <stderr file> -> empty|auth|network|unknown
+          if [[ "$1" -eq 0 ]]; then echo empty
+          elif grep -qiE -e 'invalid auth token|unauthorized' -e 'HTTP 40[13]([^0-9]|$)' -- "$2" 2>/dev/null; then echo auth
+          elif grep -qiE -e 'dial tcp|no such host|refused|connection reset|timeout|timed out|deadline exceeded|rate limit' \
+                         -e '(^|[^0-9])(429|50[0-9])([^0-9]|$)' -- "$2" 2>/dev/null; then echo network
+          else echo unknown; fi
+        }
+        cause_fix() { # <cause> <token> — what read_cause's label means for <token>, and its remedy
+          case "$1" in
+            auth)    echo "Doppler rejected $2: it is revoked or mistyped. Fix: re-mint $2 and update the environment secret." ;;
+            network) echo "the read did not reach Doppler (network error, timeout, rate limit or a Doppler 5xx); $2 itself was not judged. Fix: re-run the job once before re-minting anything; if it repeats, check Doppler's status page." ;;
+            empty)   echo "the read exited 0 with an empty payload. Fix: re-run the job once; if it repeats, check that the project's prd config exists and holds its secrets." ;;
+            *)       echo "the read failed with an error this loader does not classify (a misbound token lands here). Fix: re-run once; if it repeats and Doppler's status page is green, re-mint $2." ;;
+          esac
         }
 
         # ---- Arm N: the narrow deploy-channel project (#9294 / ADR-241) --------
@@ -488,26 +533,28 @@ runs:
           # The explicit -p/-c pair is the ADR-168 property again: a service token
           # errors LOUDLY on a project/config mismatch, so a mis-bound token becomes
           # the named failure below instead of a silent read of a config it can reach.
-          # stderr goes to a file, never the log -- a Doppler auth error can quote the
-          # token prefix (the legacy arm's err-file precedent).
+          # stderr goes to a fresh mktemp file, never the log -- a Doppler auth error can quote
+          # the token prefix (new_err_file; the legacy arm's err-file precedent).
+          new_err_file deploy-channel-err deploy_channel_read_failed soleur-deploy-channel || exit 1
           rc=0
           payload="$(DOPPLER_TOKEN="$DP_DEPLOY_CHANNEL" doppler secrets download \
             --no-file --format json -p soleur-deploy-channel -c prd \
-            2>"${RUNNER_TEMP:-/tmp}/deploy-channel-download.err")" || rc=$?
+            2>"$ERR_FILE")" || rc=$?
           if [[ "$rc" -ne 0 || -z "$payload" ]]; then
-            echo "::error title=infra-privileged::verdict=deploy_channel_read_failed rc=${rc} — the deploy-channel token could not read soleur-deploy-channel/prd. The token is bound to a project and config; a mismatch fails closed here rather than serving another config."
+            cause="$(read_cause "$rc" "$ERR_FILE")"
+            echo "::error title=infra-privileged::verdict=deploy_channel_read_failed rc=${rc} cause=${cause} — the deploy-channel token could not read soleur-deploy-channel/prd: $(cause_fix "$cause" DOPPLER_TOKEN_DEPLOY_CHANNEL) Nothing was exported. The token is bound to a project and config; a mismatch fails closed here rather than serving another config."
             exit 1
           fi
 
           if ! payload_shape_ok "$payload"; then
-            echo "::error title=infra-privileged::verdict=deploy_channel_read_failed shape=invalid — soleur-deploy-channel/prd did not return one JSON object of string values. Nothing was printed or exported."
+            echo "::error title=infra-privileged::verdict=deploy_channel_read_failed shape=invalid — soleur-deploy-channel/prd did not return one JSON object of string values. Nothing was printed or exported. ${SHAPE_FIX}"
             exit 1
           fi
 
           # The same staleness probe and the same filter as the broad arm: a name list
           # is a claim about the vendor, so an unknown DOPPLER_-prefixed key says so
           # rather than being exported quietly.
-          unknown="$(unknown_doppler_keys "$payload")"
+          unknown="$(unknown_doppler_keys "$payload")" || probe_failed soleur-deploy-channel
           if [[ -n "$unknown" ]]; then
             echo "::notice title=infra-privileged::exporting DOPPLER_-prefixed keys as SECRETS (not CLI config): ${unknown}. If Doppler has added a new CLI configuration variable, add it to META_FILTER in .github/actions/infra-credentials/action.yml."
           fi
@@ -686,22 +733,24 @@ runs:
         # `--no-file --format json` writes the payload to stdout. `--no-fallback`: without it the
         # CLI also writes an encrypted copy of the whole config under $HOME/.doppler/fallback
         # (#13627 review), which would hold the very values the opt-ins withhold.
+        # stderr goes to a fresh mktemp file, never the log (#13627, D8): a Doppler auth error can
+        # quote the token prefix. Never echoed, only grepped by read_cause (new_err_file).
+        new_err_file infra-privileged-err privileged_read_failed soleur-infra-privileged || exit 1
         rc=0
-        # stderr goes to a file, never the log (#13627, D8): a Doppler auth error can quote the
-        # token prefix. Never read or echoed; the narrow arm's deploy-channel-download.err twin.
         payload="$(DOPPLER_TOKEN="$DP_INFRA" doppler secrets download \
           --no-file --no-fallback --format json -p soleur-infra-privileged -c prd \
-          2>"${RUNNER_TEMP:-/tmp}/infra-privileged-download.err")" || rc=$?
+          2>"$ERR_FILE")" || rc=$?
         if [[ "$rc" -ne 0 || -z "$payload" ]]; then
           # ADR-168: a service token errors LOUDLY on a project/config mismatch, so an
           # explicit -p/-c is what turns a mis-bound token into this message instead of
           # a silent read of the wrong config.
-          echo "::error title=infra-privileged::verdict=privileged_read_failed rc=${rc} — DOPPLER_TOKEN_INFRA_PRIVILEGED could not read soleur-infra-privileged/prd. The token is bound to a project and config; a mismatch fails closed here rather than serving another config."
+          cause="$(read_cause "$rc" "$ERR_FILE")"
+          echo "::error title=infra-privileged::verdict=privileged_read_failed rc=${rc} cause=${cause} — DOPPLER_TOKEN_INFRA_PRIVILEGED could not read soleur-infra-privileged/prd: $(cause_fix "$cause" DOPPLER_TOKEN_INFRA_PRIVILEGED) Nothing was exported. The token is bound to a project and config; a mismatch fails closed here rather than serving another config."
           exit 1
         fi
         # Before ANY jq call on the payload (review round 2 SEC3; see payload_shape_ok).
         if ! payload_shape_ok "$payload"; then
-          echo "::error title=infra-privileged::verdict=privileged_read_failed shape=invalid — soleur-infra-privileged/prd did not return one JSON object of string values. Nothing was printed or exported."
+          echo "::error title=infra-privileged::verdict=privileged_read_failed shape=invalid — soleur-infra-privileged/prd did not return one JSON object of string values. Nothing was printed or exported. ${SHAPE_FIX}"
           exit 1
         fi
 
@@ -754,7 +803,7 @@ runs:
         # broke production, this one at worst repoints a later `doppler run`, loudly.
         # The probe runs only on a payload that passed the shape check (payload_shape_ok, defined
         # above the arm split), so its jq cannot meet, and print, a non-object.
-        unknown="$(unknown_doppler_keys "$payload")"
+        unknown="$(unknown_doppler_keys "$payload")" || probe_failed soleur-infra-privileged
         if [[ -n "$unknown" ]]; then
           echo "::notice title=infra-privileged::exporting DOPPLER_-prefixed keys as SECRETS (not CLI config): ${unknown}. If Doppler has added a new CLI configuration variable, add it to META_FILTER in .github/actions/infra-credentials/action.yml."
         fi
@@ -779,14 +828,13 @@ runs:
             emit source "tier_b"; emit git_data_root_state_bucket ""
             exit 1
           }
-          # stderr goes to a file, never the log: a Doppler auth error can quote the token prefix.
-          # Its CONTENTS are never echoed (only matched against fixed substrings for cause=, below),
-          # and the EXIT trap removes it when the step ends, so no later step, third-party action or
-          # `if: always()` step can read it (security review finding 7). A fresh mktemp name, never
-          # a fixed one, so a link an earlier step planted cannot redirect the stream (SEC5).
-          r2_err_file="$(mktemp "${RUNNER_TEMP:?}/r2-err.XXXXXX")" \
-            || { echo "::error title=infra-privileged::verdict=r2_account_tokens_read_failed r2_account_tokens=refused cause=unknown — could not create the stderr file under RUNNER_TEMP, so soleur-r2-account-tokens/prd was not read. Nothing was delivered. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."; emit source "tier_b"; emit git_data_root_state_bucket ""; exit 1; }
-          trap 'rm -rf -- "$loader_home"; rm -f -- "$r2_err_file"' EXIT
+          # stderr goes to a fresh mktemp file, never the log: a Doppler auth error can quote the token
+          # prefix. Its CONTENTS are never echoed (only grepped by read_cause, below), and the one
+          # EXIT trap removes it when the step ends, so no later step, third-party action or
+          # `if: always()` step can read it (security review finding 7; SEC5; new_err_file).
+          new_err_file r2-err "r2_account_tokens_read_failed r2_account_tokens=refused" soleur-r2-account-tokens \
+            || { emit source "tier_b"; emit git_data_root_state_bucket ""; exit 1; }
+          r2_err_file="$ERR_FILE"
           # The explicit -p/-c pair is the ADR-168 property: a token bound to another project or
           # config fails loudly here instead of serving it. --no-fallback: no on-disk copy.
           r2_download() { DOPPLER_TOKEN="$r2_tok" doppler secrets download --no-file --no-fallback --format json -p soleur-r2-account-tokens -c prd 2>"$r2_err_file"; }
@@ -794,26 +842,9 @@ runs:
           rc=0
           r2_payload="$(r2_download)" || rc=$?
           if [[ "$rc" -ne 0 || -z "$r2_payload" ]]; then
-            # cause= is MEASURED, from a closed set (observability review P2): the CLI exits 1 for an
-            # auth refusal and for an outage alike, and only its stderr tells them apart. The file is
-            # matched against FIXED substrings and its contents are never printed. Auth is tried
-            # first: an auth error is the one that needs a new token.
-            if [[ "$rc" -eq 0 ]]; then
-              r2_cause=empty
-            elif grep -qiF -e 'Invalid Auth token' -e 'Unauthorized' -e '403' -e '401' -- "$r2_err_file" 2>/dev/null; then
-              r2_cause=auth
-            elif grep -qiF -e 'dial tcp' -e 'no such host' -e 'timeout' -e 'refused' -e '503' -e '502' -- "$r2_err_file" 2>/dev/null; then
-              r2_cause=network
-            else
-              r2_cause=unknown
-            fi
-            # One static line per cause, so no annotation expands anything but the download rc.
-            case "$r2_cause" in
-              auth) echo "::error title=infra-privileged::verdict=r2_account_tokens_read_failed r2_account_tokens=refused rc=${rc} cause=auth — Doppler rejected DOPPLER_TOKEN_R2_ACCOUNT_TOKENS reading soleur-r2-account-tokens/prd: the token is revoked or mistyped, or bound to another project or config. Nothing was delivered. Fix: re-mint the read token gha-r2-account-tokens for soleur-r2-account-tokens/prd and update the environment secret. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"." ;;
-              network) echo "::error title=infra-privileged::verdict=r2_account_tokens_read_failed r2_account_tokens=refused rc=${rc} cause=network — the read of soleur-r2-account-tokens/prd did not reach Doppler (network error, timeout or a Doppler 5xx); the token itself was not judged. Nothing was delivered. Fix: re-run the job once before re-minting anything; if it repeats, check Doppler's status. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"." ;;
-              empty) echo "::error title=infra-privileged::verdict=r2_account_tokens_read_failed r2_account_tokens=refused rc=${rc} cause=empty — the read of soleur-r2-account-tokens/prd exited 0 with an empty payload. Nothing was delivered. Fix: re-run the job once; if it repeats, check that the project's prd config exists and holds CF_API_TOKEN_R2_SOLEUR and CF_API_TOKEN_R2. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"." ;;
-              *) echo "::error title=infra-privileged::verdict=r2_account_tokens_read_failed r2_account_tokens=refused rc=${rc} cause=unknown — the read of soleur-r2-account-tokens/prd failed with an error this loader does not classify; causes include a revoked or misbound token and Doppler being unreachable. Nothing was delivered. Fix: re-run the job once; if it repeats, re-mint the read token gha-r2-account-tokens. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"." ;;
-            esac
+            # cause= is INFERRED by read_cause (observability review P2; review round 3 CAUSE).
+            r2_cause="$(read_cause "$rc" "$r2_err_file")"
+            echo "::error title=infra-privileged::verdict=r2_account_tokens_read_failed r2_account_tokens=refused rc=${rc} cause=${r2_cause} — the read of soleur-r2-account-tokens/prd failed: $(cause_fix "$r2_cause" "DOPPLER_TOKEN_R2_ACCOUNT_TOKENS (the read token gha-r2-account-tokens)") Nothing was delivered. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
             emit source "tier_b"; emit git_data_root_state_bucket ""
             exit 1
           fi
@@ -822,7 +853,7 @@ runs:
           # beside a valid object is refused too (review round 2 SEC2). Every jq call on the payload
           # before the mask discards its stderr.
           if ! payload_shape_ok "$r2_payload"; then
-            echo "::error title=infra-privileged::verdict=r2_account_tokens_read_failed r2_account_tokens=refused shape=invalid — soleur-r2-account-tokens/prd did not return a JSON object of string values. Nothing was printed or delivered. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
+            echo "::error title=infra-privileged::verdict=r2_account_tokens_read_failed r2_account_tokens=refused shape=invalid — soleur-r2-account-tokens/prd did not return a JSON object of string values. Nothing was printed or delivered. ${SHAPE_FIX} See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
             emit source "tier_b"; emit git_data_root_state_bucket ""
             exit 1
           fi

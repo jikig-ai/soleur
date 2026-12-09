@@ -46,6 +46,10 @@ cat > "$BIN/doppler" <<'SHIM'
 #!/usr/bin/env bash
 printf '%s\n' "$*" >> "$DOPPLER_LOG"
 if [[ "$*" == "secrets --only-names --json -p soleur-r2-account-tokens -c prd" ]]; then
+  if [[ -n "${R2_NAMES_FAIL-}" ]]; then
+    printf 'Doppler Error: synthetic listing failure\n' >&2
+    exit 1
+  fi
   printf '%s\n' "${R2_NAMES_JSON-}"
   exit 0
 fi
@@ -154,6 +158,36 @@ r2_refusal_row "a third name in soleur-r2-account-tokens/prd" \
 r2_refusal_row "a name missing from soleur-r2-account-tokens/prd" \
   '{"CF_API_TOKEN_R2_SOLEUR":"","DOPPLER_CONFIG":""}' \
   "CF_API_TOKEN_R2_SOLEUR"
+# Only the three exact metadata names are dropped, never the DOPPLER_ prefix: an extra Terraform provider token there would sit
+# in the outermost --preserve-env layer and shadow the real one, and a stored DOPPLER_API_HOST would repoint the inner CLIs.
+# The name is concatenated so this suite does not carry it as one literal.
+_r2_dtf="DOPPLER_TOKEN""_TF"
+r2_refusal_row "an extra $_r2_dtf in soleur-r2-account-tokens/prd" \
+  '{"CF_API_TOKEN_R2":"","CF_API_TOKEN_R2_SOLEUR":"","'"$_r2_dtf"'":"","DOPPLER_CONFIG":"","DOPPLER_ENVIRONMENT":"","DOPPLER_PROJECT":""}' \
+  "CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR,$_r2_dtf"
+r2_refusal_row "an extra DOPPLER_API_HOST in soleur-r2-account-tokens/prd" \
+  '{"CF_API_TOKEN_R2":"","CF_API_TOKEN_R2_SOLEUR":"","DOPPLER_API_HOST":"","DOPPLER_PROJECT":""}' \
+  "CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR,DOPPLER_API_HOST"
+
+# An unreadable listing (a failed `doppler secrets --only-names`, or a payload that is not an object) is r2_names_unreadable,
+# names the command that shows Doppler's own reason, and stops before any value read or terraform run. Doppler's stderr is
+# not echoed.
+r2_unreadable_row() {  # <label> <env assignment for the stub>
+  : > "$DOPPLER_LOG"; : > "$TERRAFORM_LOG"
+  local rc=0
+  env "$2" bash "$SUT" tfapply apply -input=false >"$TMPD/r2u.out" 2>"$TMPD/r2u.err" || rc=$?
+  local err; err="$(cat "$TMPD/r2u.err" 2>/dev/null)"
+  if [[ "$rc" == 1 && "$err" == *"tfapply refused (r2_names_unreadable)"* \
+        && "$err" == *'Run `doppler secrets --only-names -p soleur-r2-account-tokens -c prd` to see Doppler'"'"'s reason'* \
+        && "$err" != *"synthetic listing failure"* \
+        && ! -s "$TERRAFORM_LOG" && "$(grep -c '^secrets get\|^run ' "$DOPPLER_LOG" 2>/dev/null)" == 0 ]]; then
+    pass "tfapply refuses $1 as r2_names_unreadable with the remedy, before any value read or terraform run"
+  else
+    fail "tfapply refuses $1 as r2_names_unreadable with the remedy, before any value read or terraform run" "rc=$rc err=$(head -c 300 "$TMPD/r2u.err") log=$(tr '\n' '|' < "$DOPPLER_LOG")"
+  fi
+}
+r2_unreadable_row "a failed names listing" R2_NAMES_FAIL=1
+r2_unreadable_row "a names listing that is not a JSON object" 'R2_NAMES_JSON=["CF_API_TOKEN_R2","CF_API_TOKEN_R2_SOLEUR"]'
 
 # TF: the read-only Terraform mode deliberately remains caller-preserving because key-rotate
 # uses a TF_VAR shadow as part of its rotation contract.
@@ -183,27 +217,39 @@ else
   fail "generic run argv carries no blanket preserve-env" "$(cat "$DOPPLER_LOG" 2>/dev/null)"
 fi
 
-# RUN refuses the Tier-B projects: with no --preserve-env it would REPLACE the infra-credentials loader's withheld
-# DOPPLER_TOKEN_TF stand-in (or deliver the R2 tokens) in a job that never opted in (#13626 review, structural map 1 row 4).
-for _proj in soleur-infra-privileged soleur-r2-account-tokens; do
+# RUN serves an ALLOWLIST (soleur, soleur-deploy-channel): with no --preserve-env, pointed at a Tier-B project it would
+# REPLACE the infra-credentials loader's withheld stand-in (or deliver the R2 tokens) in a job that never opted in (#13626
+# review). Exact strings, so a case variant and a trailing slash are refused like the Tier-B slugs themselves.
+for _proj in soleur-infra-privileged soleur-r2-account-tokens Soleur-Infra-Privileged soleur-infra-privileged/; do
   : > "$RUN_CAPTURE"; : > "$DOPPLER_LOG"
   rc=0
   bash "$SUT" run "$_proj" prd capture-env >"$TMPD/runp.out" 2>"$TMPD/runp.err" || rc=$?
   if [[ "$rc" == 2 && ! -s "$DOPPLER_LOG" && ! -s "$RUN_CAPTURE" \
-        && "$(cat "$TMPD/runp.err" 2>/dev/null)" == *"run refused (privileged_project): $_proj holds Tier-B tokens"* ]]; then
-    pass "generic run refuses $_proj by name before any doppler call"
+        && "$(cat "$TMPD/runp.err" 2>/dev/null)" == *"run refused (privileged_project): $_proj is not a project run serves"* ]]; then
+    pass "generic run refuses '$_proj' by name before any doppler call"
   else
-    fail "generic run refuses $_proj by name before any doppler call" "rc=$rc err=$(head -c 200 "$TMPD/runp.err") log=$(cat "$DOPPLER_LOG" 2>/dev/null)"
+    fail "generic run refuses '$_proj' by name before any doppler call" "rc=$rc err=$(head -c 200 "$TMPD/runp.err") log=$(cat "$DOPPLER_LOG" 2>/dev/null)"
   fi
 done
+# The second allowlisted project (apps/web-platform/scripts/github-app-key-status.sh's documented caller) still runs.
+: > "$RUN_CAPTURE"; : > "$DOPPLER_LOG"
+rc=0
+bash "$SUT" run soleur-deploy-channel prd capture-env >"$TMPD/rund.out" 2>"$TMPD/rund.err" || rc=$?
+if [[ "$rc" == 0 && -s "$RUN_CAPTURE" && "$(grep -c '^run -p soleur-deploy-channel -c prd -- capture-env$' "$DOPPLER_LOG" 2>/dev/null)" == 1 ]]; then
+  pass "generic run serves soleur-deploy-channel"
+else
+  fail "generic run serves soleur-deploy-channel" "rc=$rc err=$(head -c 200 "$TMPD/rund.err") log=$(cat "$DOPPLER_LOG" 2>/dev/null)"
+fi
 
+# Row floor = the measured count (19: self-test + xtrace + 3 tfapply + 4 r2-gate + 2 r2-unreadable + tf + 2 run
+# + 4 run-refusal + 1 run-allowlist), so a row that silently stops executing reds instead of shrinking the denominator.
+# TOTAL and MIN_ROWS are bound on the lines directly above the `if` (no printf between) so the vacuity-floor guard's
+# mutant slice binds both (scripts/guard-vacuity-floor.test.sh, build_mutant).
 TOTAL=$((PASS + FAIL))
-printf '== %d/%d rows passed ==\n' "$PASS" "$TOTAL"
-# Row floor = the measured count (12: self-test + xtrace + 3 tfapply + 2 r2-gate + tf + 2 run + 2 run-refusal),
-# so a row that silently stops executing reds instead of shrinking the denominator.
-MIN_ROWS=12
+MIN_ROWS=19
 if [[ "$TOTAL" -lt "$MIN_ROWS" ]]; then
   printf '[FATAL] only %d rows executed, floor is %d\n' "$TOTAL" "$MIN_ROWS" >&2
   exit 1
 fi
+printf '== %d/%d rows passed ==\n' "$PASS" "$TOTAL"
 [[ "$FAIL" -eq 0 ]]

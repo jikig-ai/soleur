@@ -1474,7 +1474,9 @@ moves to mint time (R2-O1+O2's in-pipe read check) and to the names and digests 
   the suites and take measured values; never sum by hand. Do not touch #13751.
 - **Misclassified opt-in.** A job that needs `DOPPLER_TOKEN_TF` but is withheld fails with a
   Doppler 401, possibly during an owner-dispatched host replace. G8d derives the set. The residual
-  is a reader G8d cannot see: a script run through `eval`, a heredoc or a path built at run time.
+  is a reader G8d cannot see: a script run through `eval`, a heredoc or a path built at run time; a
+  script run (not sourced) by a called script, beyond the followed depth; and non-`.sh` readers (a
+  `.py`, `.ts` or `.js` script that reads either name; the census residual comment in `tests/scripts/test-infra-privileged-tier-census.sh` lists them).
   The CTO rule "untraced = needs" applies. The work phase reviews each of the 13 not-needs jobs'
   run bodies by hand once, and records the result in the PR body as a table: job, reader forms
   checked, verdict (user-impact F7).
