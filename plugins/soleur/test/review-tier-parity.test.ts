@@ -234,3 +234,103 @@ describe("review-tier parity (ADR-267)", () => {
     expect(comp[0]).toContain("risk tier");
   });
 });
+
+// ---------------------------------------------------------------------------
+// The five D5 pins (ADR-267 addendum 2026-12-08, CI-red reduced round): the only
+// things that can drift between scripts/ci-red-reduced-eligible.sh, item 4 of the
+// reference, review.workflow.js and fix-round-seats.sh.
+// ---------------------------------------------------------------------------
+
+const ELIGIBLE = read("skills/review/scripts/ci-red-reduced-eligible.sh");
+
+// Item 4 of `## Fix-commit targeted round`, from its numbered opener to item 5's.
+function item4(src: string): string {
+  const start = src.search(/^4\. \*\*Cap two targeted rounds\.\*\*/m);
+  expect(start, "reference carries item 4 (Cap two targeted rounds)").toBeGreaterThanOrEqual(0);
+  const rest = src.slice(start);
+  const end = rest.search(/^5\. /m);
+  expect(end, "reference carries item 5 after item 4").toBeGreaterThan(0);
+  return rest.slice(0, end);
+}
+
+function eligibleVar(name: string): string {
+  const all = [...ELIGIBLE.matchAll(new RegExp(`^${name}='([^']+)'$`, "gm"))];
+  expect(all.length, `ci-red-reduced-eligible.sh assigns ${name} exactly once`).toBe(1);
+  return all[0][1];
+}
+
+// The ruled A3 list (CTO amendment A3, inflected forms added by ruling RV1;
+// decision-challenges.md).
+const A3_PROHIBITION_WORDS =
+  "never not no nor none nothing neither only must unless except always without " +
+  "refuse refuses refused refusing deny denies denied denying block blocks blocked blocking " +
+  "forbid forbids forbade forbidden forbidding cannot";
+
+describe("CI-red reduced round parity (D5)", () => {
+  test("pin 1: review.workflow.js still refuses --fix-round / --since", () => {
+    // Execute the refusal block (not its text): a commented-out `if` cannot pass.
+    const code = WORKFLOW.split("\n").filter((l) => !/^\s*\/\//.test(l)).join("\n");
+    const a = code.indexOf("if (/--fix-round");
+    const b = code.indexOf("const target =", a);
+    expect(a, "workflow carries the --fix-round refusal").toBeGreaterThanOrEqual(0);
+    expect(b, "the refusal precedes target resolution").toBeGreaterThan(a);
+    const refuse = new Function("args", "log", `${code.slice(a, b)}\nreturn null;`) as (
+      args: unknown,
+      log: (s: string) => void,
+    ) => { fixRound?: boolean; error?: string } | null;
+    const log = () => {};
+    for (const args of ["123 --fix-round --since abc", "--since abc", "--fix-round"]) {
+      const r = refuse(args, log);
+      expect(r, `refuses '${args}'`).not.toBeNull();
+      expect(r!.fixRound).toBe(true);
+    }
+    expect(refuse("123", log), "a bare target is not refused").toBeNull();
+  });
+
+  test("pin 2: the script's SENSITIVE_PATH_RE is byte-identical to fix-round-seats.sh's", () => {
+    const canonical = shellVar("SENSITIVE_PATH_RE");
+    const copy = eligibleVar("SENSITIVE_PATH_RE");
+    expect(
+      copy,
+      "SENSITIVE_PATH_RE drift. All five copies must be byte-identical: " +
+        "plugins/soleur/skills/preflight/SKILL.md (Check 6 Step 6.1 AND Check 10 Step 10.1), " +
+        "plugins/soleur/skills/deepen-plan/SKILL.md (Phase 4.6 Step 2), " +
+        "plugins/soleur/skills/review/scripts/fix-round-seats.sh, " +
+        "plugins/soleur/skills/review/scripts/ci-red-reduced-eligible.sh. " +
+        `Copy this line: SENSITIVE_PATH_RE='${canonical}'`,
+    ).toBe(canonical);
+  });
+
+  // Ruling RV2: item 4 no longer restates the ordered list; every reason it does name
+  // must be one the script can print (a subset, not an equality).
+  test("pin 3: every ineligible:<reason> item 4 names is one of the script's 16 REASONS", () => {
+    const reasons = eligibleVar("REASONS").split(/\s+/);
+    expect(reasons.length).toBe(16);
+    expect(new Set(reasons).size, "REASONS has no duplicate").toBe(16);
+    const item = item4(REF);
+    const written = [...item.matchAll(/ineligible:([a-z][a-z-]*)/g)].map((m) => m[1]);
+    expect(written.length, "item 4 names at least one reason").toBeGreaterThan(0);
+    const unknown = written.filter((r) => !reasons.includes(r));
+    expect(unknown, "item 4 names a reason the script cannot print").toEqual([]);
+  });
+
+  test("pin 4: the prohibition list equals item 4's A3 list", () => {
+    const script = eligibleVar("PROHIBITION_WORDS").split(/\s+/);
+    const m = item4(REF).match(/prohibition word \(`([^`]+)`\)/);
+    expect(m, "item 4 lists the prohibition words in backticks").not.toBeNull();
+    const prose = m![1].split(/\s+/);
+    expect(script).toEqual(prose);
+    expect(script).toEqual(A3_PROHIBITION_WORDS.split(" "));
+  });
+
+  test("pin 5: item 4 links the script relatively, with no plugin-root or gate-or-skip text", () => {
+    const item = item4(REF);
+    expect(item).toContain("](../scripts/ci-red-reduced-eligible.sh)");
+    // The link resolves from the reference's own directory to the real script.
+    expect(
+      readFileSync(resolve(PLUGIN_ROOT, "skills/review/references", "../scripts/ci-red-reduced-eligible.sh"), "utf8"),
+    ).toBe(ELIGIBLE);
+    expect(item).not.toContain("${CLAUDE_PLUGIN_ROOT}/");
+    expect(item).not.toContain("gate-or-skip");
+  });
+});

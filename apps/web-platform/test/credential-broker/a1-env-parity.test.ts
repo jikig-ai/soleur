@@ -98,9 +98,15 @@ vi.mock("@anthropic-ai/claude-agent-sdk", () => ({
   createSdkMcpServer: vi.fn(),
 }));
 
-vi.mock("@/server/agent-prefill-guard", () => ({
-  applyPrefillGuard: mockApplyPrefillGuard,
-}));
+vi.mock("@/server/agent-prefill-guard", async () => {
+  const actual = await vi.importActual<
+    typeof import("@/server/agent-prefill-guard")
+  >("@/server/agent-prefill-guard");
+  return {
+    ...actual,
+    applyPrefillGuard: mockApplyPrefillGuard,
+  };
+});
 
 vi.mock("@/server/agent-runner", () => ({
   getUserApiKey: mockGetUserApiKey,

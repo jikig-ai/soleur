@@ -243,6 +243,7 @@
 2	apps/web-platform/infra/inngest-cutover-flip.test.sh
 6	apps/web-platform/infra/inngest-cutover-latch.test.sh
 2	apps/web-platform/infra/inngest-doublefire-probe.sh
+1	apps/web-platform/infra/inngest-host-replace-liveness-gate.test.sh
 5	apps/web-platform/infra/inngest-inventory.sh
 1	apps/web-platform/infra/inngest-inventory.test.sh
 128	apps/web-platform/infra/inngest-key-rotate-workflow.test.sh
@@ -251,6 +252,7 @@
 2	apps/web-platform/infra/inngest-provision-rehearsal.test.sh
 2	apps/web-platform/infra/inngest-rearm-reminders.sh
 9	apps/web-platform/infra/inngest-rearm-reminders.test.sh
+4	apps/web-platform/infra/inngest-replace-preflight.test.sh
 1	apps/web-platform/infra/inngest.test.sh
 1	apps/web-platform/infra/inngest-userdata-budget.sh
 1	apps/web-platform/infra/inngest-wiped-volume-verify.sh
@@ -643,6 +645,7 @@
 7	tests/scripts/argv-bearer-sweep/10-s8-s9.sh
 3	tests/scripts/lib/gate-suite-harness.sh
 2	tests/scripts/lib/inngest-host-dark-gate.sh
+3	tests/scripts/lib/inngest-replace-preflight.sh
 5	tests/scripts/test-audit-bot-codeql-coverage.sh
 23	tests/scripts/test-audit-ruleset-bypass.sh
 7	tests/scripts/test-bastion-host-replace-workflow.sh
