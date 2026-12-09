@@ -247,7 +247,9 @@ function censusViolations(doc: Doc, readAction: ReadAction): string[] {
 // `terraform plan|apply|destroy` step, unconditionally. Kept beside censusViolations, not inside it, so the escrow rows'
 // synthetic fixtures keep testing the escrow rule alone. The step's own `terraform console` is not a plan/apply.
 // #6712's remainder (the operator break-glass chain for a fresh web-1) is prose in a HALT, which no workflow census sees.
-const COHERENCE_RE = /(?:^|\s)bash\s+"?[^\s"]*\/host-image-coherence-preflight\.sh"?(?:\s|$)/m;
+// The call must be the WHOLE logical line (only NAME=value assignments ahead of it, nothing after it): `… || true`,
+// `… &` or `true || …` would disarm it while still naming the script.
+const COHERENCE_RE = /^\s*(?:[A-Za-z_]\w*=\S+\s+)*bash\s+"?[^\s"]*\/host-image-coherence-preflight\.sh"?\s*$/m;
 const TF_PLAN_APPLY_RE = new RegExp(String.raw`(?:^|[\s;&|(])${TF_BIN}\s+(?:-[^\s]+\s+)*(?:plan|apply|destroy)\b`, "m");
 const execText = (s: any): string =>
   joinCont(stripShellComments(typeof s?.run === "string" ? s.run : "")).split("\n").filter((l) => !/^\s*(?:echo|printf)\b/.test(l)).join("\n");
@@ -762,6 +764,15 @@ describe("Guard 3: mutation matrix (each row mutates a copy of the parsed real w
       const cond = clone(WEB);
       cond.jobs![jobId].steps[stepIdx(cond.jobs![jobId], isCoherenceStep)].if = "always()";
       expect(coherenceViolations(cond, realReadAction)).toEqual([`${jobId}: the coherence preflight step carries 'if:'`]);
+      // Disarmed in the shell rather than in YAML: the script is still named, but its failure no longer fails the step.
+      for (const [from, to] of [["preflight.sh\"", "preflight.sh\" || true"], ["preflight.sh\"", "preflight.sh\" &"], ["HOST_SCRIPTS_WANT_HASH=\"$WANT\"", "true || HOST_SCRIPTS_WANT_HASH=\"$WANT\""]]) {
+        const dis = clone(WEB);
+        const st = dis.jobs![jobId].steps[stepIdx(dis.jobs![jobId], isCoherenceStep)];
+        const run = String(st.run);
+        expect(run.split(from).length - 1, from).toBe(1);
+        st.run = run.replace(from, to);
+        expect(coherenceViolations(dis, realReadAction), to).toEqual([`${jobId}: no step runs host-image-coherence-preflight.sh`]);
+      }
     });
   }
 
@@ -807,9 +818,12 @@ describe("this suite itself cannot be silently narrowed", () => {
   const selfText = readFileSync(resolve(import.meta.dir, "web-host-escrow-preflight-census.test.ts"), "utf8");
 
   test("no test or describe is skipped, focused, or stubbed out", () => {
-    for (const bad of [".skip(", ".only(", ".todo(", ".failing("]) {
-      const hits = selfText.split("\n").filter((l) => l.includes(`test${bad}`) || l.includes(`describe${bad}`));
-      expect(hits).toEqual([]);
+    // Comment-stripped and spacing-tolerant (`describe .skip (` runs nothing either), and the conditional forms too.
+    // Built from parts so this line does not name a modifier itself.
+    const bad = new RegExp(String.raw`\b(?:describe|test|it)\s*\.\s*(?:` + ["skip", "only", "todo", "failing", "if"].join("|") + String.raw`)(?:If)?\b`);
+    for (const f of ["web-host-escrow-preflight-census.test.ts"]) {
+      const code = readFileSync(resolve(import.meta.dir, f), "utf8").split("\n").filter((l) => !/^\s*\/\//.test(l));
+      expect(code.filter((l) => bad.test(l)), f).toEqual([]);
     }
   });
 

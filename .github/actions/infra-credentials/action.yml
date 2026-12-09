@@ -662,6 +662,11 @@ runs:
         # TF_VAR_ form (`--name-transformer tf-var` lowercases and prefixes). Doing it
         # here rather than through `doppler run` is what lets `--preserve-env` in the
         # job give these values precedence over prd_terraform.
+        # Consumer (#13737): a Doppler key named TF_* is exported here under its own name, and
+        # the bridge apply in apply-web-platform-infra.yml refuses every TF_* name outside its
+        # allow-set, so such a key turns every merge's bridge apply red. Add it to that
+        # allow-set (and its pin in terraform-target-parity.test.ts) only if Terraform never
+        # reads the name. The narrow arm's loop above exports the same way.
         n=0
         while IFS= read -r k; do
           [[ -n "$k" ]] || continue

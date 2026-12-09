@@ -144,7 +144,9 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 425 -> 450 (#13737 item 1, 2026-12-09, +21): main declared 429 against this floor of 425 (4 rows of slack, absorbed here so
 // it is exact again) and the un-graded bridge apply describe adds 21 (live, census, M1-M12 incl. M6a-c and two runtime
 // controls, H1-H3). Exact: grep -cE '^\s*test\(' = 450.
-const TEST_FLOOR = 450;
+// 450 -> 461 (#13737 review fixes, 2026-12-09, +11): the bridge describe adds M6d-f, M9b-c, M11b, M13a-d and M14.
+// Exact: grep -cE '^\s*test\(' = 461.
+const TEST_FLOOR = 461;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -11959,9 +11961,12 @@ describe("this suite itself cannot be silently narrowed", () => {
 
   test("no test or describe is skipped, focused, or stubbed out", () => {
     expectNonEmptyDispatch(selfText.length, 1);
-    for (const bad of [".skip(", ".only(", ".todo(", ".failing("]) {
-      const hits = selfText.split("\n").filter((l) => l.includes(`test${bad}`) || l.includes(`describe${bad}`));
-      expect(hits).toEqual([]);
+    // Comment-stripped and spacing-tolerant (`describe .skip (` runs nothing either), and the conditional forms too.
+    // Built from parts so this line does not name a modifier itself.
+    const bad = new RegExp(String.raw`\b(?:describe|test|it)\s*\.\s*(?:` + ["skip", "only", "todo", "failing", "if"].join("|") + String.raw`)(?:If)?\b`);
+    for (const f of ["terraform-target-parity.test.ts", "web-host-escrow-preflight-census.test.ts"]) {
+      const code = readFileSync(resolve(import.meta.dir, f), "utf8").split("\n").filter((l) => !/^\s*\/\//.test(l));
+      expect(code.filter((l) => bad.test(l)), f).toEqual([]);
     }
   });
 
@@ -12573,20 +12578,30 @@ describe("bastion-host-replace wiring (Guard 2, #12879)", () => {
 
 // #13737 item 1: the SSH-stage bridge step runs `terraform apply -auto-approve` OUTSIDE the graded tfplan. This
 // describe pins what that un-graded apply may carry (a closed flag set, -targets drawn only from the DERIVED
-// collectSshProvisioned() universe, one fixed suffix), that its step refuses Terraform config injected by an exported
-// non-TF_VAR_ TF_* name or an auto-loaded file (Rulings R3, S1: runtime refusals, pinned present here), and the bound the
-// guard leans on (Ruling F6): the graded main plan still reaches hcloud_server.web, the bridge `if:` is implicit-success,
-// nothing before it is continue-on-error, and the non-terraform_data resources the bridge targets reference form a CLOSED,
-// derived list whose every member keeps its own bound (Ruling R4).
+// collectSshProvisioned() universe, one fixed suffix) and the step's WHOLE script ahead of it, not just that its refusals
+// are spelled right (Rulings R3, S1): the comment-stripped logical lines before the apply line must equal BRIDGE_PRELUDE
+// exactly, so a later line cannot undo a refusal (`export TF_CLI_ARGS_apply=…` after the TF_* check), and the apply
+// command's own words ahead of `apply` must equal BRIDGE_DOPPLER + `terraform` (no inline NAME=, no `env`, no global
+// option such as -chdir, no dropped --name-transformer). It also pins the bound the guard leans on (Ruling F6): the graded
+// main plan still reaches hcloud_server.web, the bridge `if:` is implicit-success, nothing before it is continue-on-error,
+// and the non-terraform_data resources the bridge targets reference (directly, through terraform_data, or through
+// local.NAME, resolved transitively against the locals {} blocks) form a CLOSED, derived list whose every member keeps its
+// own bound (Ruling R4). A module.NAME reference reached from a bridge target is a violation: the walk cannot see inside.
 // NOT guarded here, on purpose (recorded on the #13737 follow-up issue):
 //   - Terraform's -target DEPENDENCY closure: every bridge target pulls hcloud_server.web in through its `connection`
 //     block, so the closure is bounded by the reached-list check (d), not by the flag closure;
 //   - a deliberately split string (`terraform ap""ply`, `$T apply`) or a PATH shim named `terraform`;
 //   - a TF_VAR_ VALUE overridden by an earlier step (`doppler run --preserve-env` keeps the exported value);
-//   - `~/.terraformrc` (the CLI config file at its default path, which no TF_* name points at).
+//   - `~/.terraformrc` (the CLI config file at its default path, which no TF_* name points at);
+//   - the CONTENTS of the sourced tests/scripts/lib/tf-redact-random-ids.sh (its source line is pinned, its body is not);
+//   - an apply inside a script, a composite action or a reusable-workflow job: the extractor reads only inline
+//     `jobs.*.steps[].run` text, so such an apply is invisible to it and to the raw census;
+//   - "graded" means only "the planfile is named tfplan", not "a grader (HALT, destroy-guard) ran between plan and apply".
 // TF_STATE_AWS_ACCESS_KEY_ID / TF_STATE_AWS_SECRET_ACCESS_KEY are in the allow-set because the infra-credentials loader
 // exports every Tier-B key under its own name (#8209 O5b) and Terraform reads neither name; refusing them would red
-// every merge's bridge apply. hashicorp/setup-terraform (the pinned v4.0.0) exports TERRAFORM_CLI_PATH only.
+// every merge's bridge apply. hashicorp/setup-terraform (the pinned v4.0.0) exports TERRAFORM_CLI_PATH only. The refused
+// set is TF_* plus TERRAFORM_CONFIG, Terraform's legacy alias of TF_CLI_CONFIG_FILE (a CLI config can swap the provider
+// binary through dev_overrides).
 const BRIDGE_IF = "steps.ssh_token_gate.outputs.ssh_apply_skip != 'true'";
 const BRIDGE_MAIN_PLAN = "Terraform plan (allow-list, non-SSH resources only)";
 // The measured size of the bridge -target list on 2026-12-09 (28). Exact rather than a round number below it: a silent
@@ -12594,8 +12609,21 @@ const BRIDGE_MAIN_PLAN = "Terraform plan (allow-list, non-SSH resources only)";
 const BRIDGE_TARGET_FLOOR = 28;
 const BRIDGE_FLAGS = new Set(["-auto-approve", "-input=false", '-var="ssh_key_path=${CI_SSH_PUB}"']);
 const BRIDGE_TF_ALLOWSET =
-  `bad="$(compgen -e | grep '^TF_' | grep -vE '^(TF_VAR_[A-Za-z0-9_]+|TF_IN_AUTOMATION|TF_STATE_AWS_ACCESS_KEY_ID|TF_STATE_AWS_SECRET_ACCESS_KEY)$' || true)"; [[ -z "$bad" ]] || {`;
+  `bad="$(compgen -e | grep -E '^(TF_|TERRAFORM_CONFIG$)' | grep -vE '^(TF_VAR_[A-Za-z0-9_]+|TF_IN_AUTOMATION|TF_STATE_AWS_ACCESS_KEY_ID|TF_STATE_AWS_SECRET_ACCESS_KEY)$' || true)"; [[ -z "$bad" ]] || {`;
 const BRIDGE_AUTOLOAD = ["terraform.tfvars", "terraform.tfvars.json", "'*.auto.tfvars'", "'*.auto.tfvars.json'", "override.tf", "override.tf.json", "'*_override.tf'", "'*_override.tf.json'"];
+/** The apply command's words ahead of `terraform apply`, exactly. */
+const BRIDGE_DOPPLER = "doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var --";
+/** The bridge step's whole script ahead of its apply line (comment-stripped logical lines, in order), each with the role a
+ *  missing copy is reported as. `\${` is a literal `${` here. */
+const BRIDGE_PRELUDE: ReadonlyArray<readonly [string, string]> = [
+  ["set -euo pipefail", "set -euo pipefail"],
+  [`${BRIDGE_TF_ALLOWSET} echo "::error::a Terraform-read name outside the allow-set is exported, refusing the un-graded apply: \${bad//$'\\n'/ }"; exit 1; }`, "the TF_* allow-set refusal"],
+  [`for g in ${BRIDGE_AUTOLOAD.join(" ")}; do compgen -G "$g" >/dev/null || continue; echo "::error::Terraform auto-loads $g here, refusing the un-graded apply"; exit 1; done`, "the auto-loaded-file refusal"],
+  [`st="$(git status --porcelain --no-renames -- .)"; [[ -z "$st" ]] || { echo "::error::infra dir has local changes, refusing the un-graded apply: \${st//$'\\n'/ }"; exit 1; }`, "the local-changes (git status) refusal"],
+  [`hid="$(git ls-files -v -- . | grep '^[a-zS]' || true)"; [[ -z "$hid" ]] || { echo "::error::tracked files flagged assume-unchanged or skip-worktree, refusing the un-graded apply: \${hid//$'\\n'/ }"; exit 1; }`, "the assume-unchanged/skip-worktree refusal"],
+  [`[[ "$(terraform workspace show)" == default ]] || { echo "::error::the Terraform workspace is not default, refusing the un-graded apply"; exit 1; }`, "the default-workspace refusal"],
+  [`source "\${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"`, "the redaction source line"],
+];
 // R4: the closed list of non-terraform_data resources the bridge targets' .tf bodies reference, each with its bound.
 // The plan named two members; the derivation measured four. The two Doppler tokens are bounded by being -targeted
 // DIRECTLY by the graded main plan, which runs (and HALTs) first.
@@ -12663,7 +12691,9 @@ function stripCmdPrefix(words: string[]): string[] {
   }
   return words.slice(i);
 }
-type TfApply = { job: string; step: number; name: string; verb: string; args: string[]; op: string | undefined; rest: ShCmd[]; graded: boolean };
+/** `pre`: the words stripCmdPrefix removed ahead of `terraform`; `globals`: the options between `terraform` and the verb;
+ *  `k`: the command's index on its logical line. Kept so a guard can refuse what the extractor itself looks past. */
+type TfApply = { job: string; step: number; name: string; verb: string; args: string[]; op: string | undefined; rest: ShCmd[]; graded: boolean; pre: string[]; globals: string[]; k: number };
 const unquote = (s: string) => s.replace(/^(['"])(.*)\1$/, "$2");
 /** Every `terraform [global opts] apply|destroy` command in every job and step. Graded = an apply whose only positional
  *  argument is the saved plan `tfplan`; a destroy is never graded. Found by the CLI invocation, never by a step name. */
@@ -12684,7 +12714,8 @@ function tfApplyInvocations(doc: Record<string, any>): TfApply[] {
           const args = words.slice(j + 1);
           const positional = args.filter((a) => !a.startsWith("-") && !/^\d*[<>]/.test(a)).map(unquote);
           const graded = verb === "apply" && positional.length === 1 && positional[0] === "tfplan";
-          out.push({ job, step, name: String(st.name ?? st.id ?? ""), verb, args, op: cmd.op, rest: cmds.slice(k + 1), graded });
+          const pre = cmd.words.slice(0, cmd.words.length - words.length);
+          out.push({ job, step, name: String(st.name ?? st.id ?? ""), verb, args, op: cmd.op, rest: cmds.slice(k + 1), graded, pre, globals: words.slice(1, j), k });
         });
       }
     });
@@ -12701,11 +12732,12 @@ function rawTfApplyCount(doc: Record<string, any>): number {
           if (!/^\s*(echo|printf)\b/.test(l)) n += (l.match(/\bterraform\b(?:\s+-\S+)*\s+(?:apply|destroy)\b/g) ?? []).length;
   return n;
 }
-/** The bridge step's run lines ahead of its `doppler run` / `terraform apply` line: where the refusals must sit. */
-function bridgePrelude(run: string): string {
-  const lines = run.split("\n");
-  const at = lines.findIndex((l) => !/^\s*#/.test(l) && /\bdoppler\s+run\b|\bterraform\s+apply\b/.test(l));
-  return lines.slice(0, at === -1 ? lines.length : at).join("\n");
+/** The bridge step's script ahead of its apply line: comment-stripped, continuation-joined, trimmed, non-blank logical lines.
+ *  The apply line is found by the extractor itself, so an earlier `doppler run` line cannot end the prelude early. */
+function bridgePrelude(run: string): string[] {
+  const lines = logicalRunLines(run);
+  const at = lines.findIndex((l) => tfApplyInvocations({ jobs: { j: { steps: [{ run: l }] } } }).some((i) => i.verb === "apply"));
+  return lines.slice(0, at === -1 ? lines.length : at).map((l) => l.trim()).filter(Boolean);
 }
 /** Brace-matched body of `resource "TYPE" "NAME"` in already comment-stripped HCL texts, or null. */
 function tfResourceBody(stripped: string[], addr: string): string | null {
@@ -12720,6 +12752,32 @@ function tfResourceBody(stripped: string[], addr: string): string | null {
     }
   }
   return null;
+}
+/** `local.NAME` → its expression text, from every `locals {` … `}` block of already comment-stripped HCL. Nesting is
+ *  counted outside quoted strings (a quoted shell `case x)` is not HCL) and heredoc bodies, so a nested key or a heredoc
+ *  line never starts a new local and a string brace never ends the block. A mis-split could only drop references, so a
+ *  referenced local with no parsed definition is a violation upstream. */
+function localExprs(stripped: string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const t of stripped) {
+    let open = false;
+    let name = "";
+    let hd = "";
+    let nest = 0;
+    for (const line of t.split("\n")) {
+      if (!open) { if (/^\s*locals\s*\{\s*$/.test(line)) { open = true; name = ""; nest = 0; } continue; }
+      if (hd) { out.set(name, `${out.get(name) ?? ""}\n${line}`); if (line.trim() === hd) hd = ""; continue; }
+      const code = line.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+      const delta = (code.match(/[[({]/g) ?? []).length - (code.match(/[\])}]/g) ?? []).length;
+      if (nest + delta < 0) { open = false; continue; }
+      const a = nest === 0 ? /^\s*([A-Za-z_][\w-]*)\s*=(?!=)/.exec(line) : null;
+      if (a) name = a[1];
+      if (name) out.set(name, `${a ? "" : out.get(name) ?? ""}\n${line}`);
+      hd = /<<-?\s*([A-Za-z_]\w*)\s*$/.exec(line)?.[1] ?? "";
+      nest += delta;
+    }
+  }
+  return out;
 }
 /** Named violations of the un-graded bridge apply contract; [] on a compliant tree. Pure over (parsed workflow, .tf texts). */
 function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string, string>): string[] {
@@ -12751,16 +12809,38 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
     else targets.push(t[2]);
   }
   if (targets.length < BRIDGE_TARGET_FLOOR) v.push(`bridge targets ${targets.length} < floor ${BRIDGE_TARGET_FLOOR}`);
+  // The apply command's own words: exactly BRIDGE_DOPPLER, then `terraform apply`. stripCmdPrefix and the global-option
+  // skip look past these positions, and each is where Terraform takes behaviour-changing input.
+  const di = b.pre.indexOf("doppler");
+  const dd = di === -1 ? -1 : b.pre.indexOf("--", di);
+  if (b.k !== 0) v.push("apply line: a command ahead of the apply on its line");
+  const ahead = di === -1 ? b.pre : b.pre.slice(0, di);
+  if (ahead.length) v.push(`apply line: "${ahead.join(" ")}" ahead of doppler run`);
+  const wrapper = di === -1 || dd === -1 ? "" : b.pre.slice(di, dd + 1).join(" ");
+  if (wrapper !== BRIDGE_DOPPLER) v.push(`apply line: the doppler wrapper is "${wrapper}", want "${BRIDGE_DOPPLER}"`);
+  if (dd !== -1 && dd < b.pre.length - 1) v.push(`apply line: "${b.pre.slice(dd + 1).join(" ")}" between doppler's -- and terraform`);
+  if (b.globals.length) v.push(`apply line: "${b.globals.join(" ")}" between terraform and apply`);
+  // The whole script ahead of the apply line is pinned (BRIDGE_PRELUDE), so nothing after a refusal can undo it. The
+  // three named checks below restate the load-bearing refusals by meaning; they report under the same role message.
   const bridge = (doc.jobs?.[b.job]?.steps ?? [])[b.step] ?? {};
-  const pre = bridgePrelude(String(bridge.run ?? "")).split("\n").map((l) => l.trim());
-  if (!pre.some((l) => l.startsWith(BRIDGE_TF_ALLOWSET) && /\bexit 1; }$/.test(l))) v.push("prelude: the TF_* allow-set refusal is not ahead of doppler run");
-  const autoload = pre.some((l) => l.includes("compgen -G") && BRIDGE_AUTOLOAD.every((g) => l.includes(` ${g}`)) && l.includes("exit 1"));
-  if (!autoload || !pre.some((l) => l.includes("git status --porcelain -- .") && l.includes("exit 1"))) v.push("prelude: the auto-loaded-file refusal is not ahead of doppler run");
+  const pre = bridgePrelude(String(bridge.run ?? ""));
+  const pinned = BRIDGE_PRELUDE.map(([l]) => l);
+  const missing = (role: string) => `prelude: ${role} is not ahead of doppler run`;
+  for (const [line, role] of BRIDGE_PRELUDE) if (!pre.includes(line)) v.push(missing(role));
+  for (const l of pre) if (!pinned.includes(l)) v.push(`prelude: a line outside the pinned script: ${l}`);
+  if (pre.filter((l) => pinned.includes(l)).join("\n") !== pinned.filter((l) => pre.includes(l)).join("\n")) v.push("prelude: the pinned lines are out of order");
+  if (!pre.some((l) => l.startsWith(BRIDGE_TF_ALLOWSET) && l.endsWith("exit 1; }"))) v.push(missing("the TF_* allow-set refusal"));
+  const loop = /^for g in (.+?); do compgen -G "\$g" >\/dev\/null \|\| continue; .*\bexit 1; done$/.exec(pre.find((l) => l.startsWith("for g in ")) ?? "");
+  const globs = loop ? loop[1].split(/\s+/) : [];
+  if (globs.length !== BRIDGE_AUTOLOAD.length || [...globs].sort().join(" ") !== [...BRIDGE_AUTOLOAD].sort().join(" ")) v.push(missing("the auto-loaded-file refusal"));
+  if (!pre.some((l) => l.startsWith(`st="$(git status --porcelain --no-renames -- .)";`) && l.endsWith("exit 1; }"))) v.push(missing("the local-changes (git status) refusal"));
   if (bridge.if !== BRIDGE_IF) v.push(`bound(b): the bridge if: is ${JSON.stringify(bridge.if ?? null)}`);
   steps.slice(0, b.step).forEach((st) => { if ("continue-on-error" in st) v.push(`bound(c): continue-on-error on apply/${String(st.name ?? st.id ?? "")}`); });
   const main = steps.find((st) => st.name === BRIDGE_MAIN_PLAN);
   const mainTargets = new Set([...String(main?.run ?? "").matchAll(/-target=['"]?([a-z0-9_]+\.[A-Za-z0-9_]+)/g)].map((m) => m[1]));
   if (![...mainTargets].some((a) => /\bhcloud_server\.web\b/.test(tfResourceBody(stripped, a) ?? ""))) v.push(`bound(a): no -target of "${BRIDGE_MAIN_PLAN}" reaches hcloud_server.web`);
+  // Walk terraform_data bodies and local.NAME expressions (transitively); stop at, and record, any other resource.
+  const locals = localExprs(stripped);
   const reached = new Set<string>();
   const seen = new Set<string>();
   const stack = targets.map((n) => `terraform_data.${n}`);
@@ -12768,7 +12848,11 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
     const addr = stack.pop() as string;
     if (seen.has(addr)) continue;
     seen.add(addr);
-    for (const m of (tfResourceBody(stripped, addr) ?? "").matchAll(/\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\.([A-Za-z0-9_]+)\b/g)) {
+    const body = addr.startsWith("local.") ? locals.get(addr.slice("local.".length)) : tfResourceBody(stripped, addr) ?? "";
+    if (body === undefined) { v.push(`reach(d): ${addr} is referenced but no locals {} block defines it`); continue; }
+    for (const m of body.matchAll(/\bmodule\.([A-Za-z0-9_]+)/g)) v.push(`reach(d): ${addr} references module.${m[1]}, which the walk cannot follow`);
+    for (const m of body.matchAll(/\blocal\.([A-Za-z0-9_]+)/g)) stack.push(`local.${m[1]}`);
+    for (const m of body.matchAll(/\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\.([A-Za-z0-9_]+)\b/g)) {
       const ref = `${m[1]}.${m[2]}`;
       if (!declared.has(ref)) continue;
       if (ref.startsWith("terraform_data.")) stack.push(ref);
@@ -12783,7 +12867,7 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
     if (kind === "prevent-destroy" && !/lifecycle\s*\{[^}]*\bprevent_destroy\s*=\s*true\b/.test(tfResourceBody(stripped, addr) ?? "")) v.push(`bound(${addr}): lifecycle prevent_destroy = true missing`);
     if (kind === "main-plan-targets" && !mainTargets.has(addr)) v.push(`bound(${addr}): not -targeted by "${BRIDGE_MAIN_PLAN}"`);
   }
-  return v;
+  return [...new Set(v)];
 }
 
 describe("the un-graded bridge apply cannot reach past terraform_data (#13737)", () => {
@@ -12792,6 +12876,9 @@ describe("the un-graded bridge apply cannot reach past terraform_data (#13737)",
   const tfLive: Record<string, string> = Object.fromEntries(listInfraTfFiles().map((f) => [f, readFileSync(f, "utf8")]));
   const bridgeAt = (wfDoc.jobs.apply.steps as Array<Record<string, unknown>>).findIndex((s) => s.name === BRIDGE_NAME);
   const liveRun = String(wfDoc.jobs.apply.steps[bridgeAt]?.run ?? "");
+  const liveV = bridgeApplyViolations(wfDoc, tfLive);
+  /** What a mutant adds beyond the live tree's own violations: one live drift reds the live row once, not every M row. */
+  const added = (d: Record<string, any>, tf: Record<string, string> = tfLive) => bridgeApplyViolations(d, tf).filter((x) => !liveV.includes(x));
   const once = (s: string, from: string | RegExp, to: string) => {
     const n = typeof from === "string" ? s.split(from).length - 1 : (s.match(new RegExp(from.source, "g")) ?? []).length;
     expect(n).toBeGreaterThanOrEqual(1);
@@ -12807,26 +12894,42 @@ describe("the un-graded bridge apply cannot reach past terraform_data (#13737)",
     return d;
   };
   const FIRST_TARGET = /(-target=terraform_data\.\w+)( \\\n)/;
-  const runPrelude = (cwd: string, env: Record<string, string>) =>
-    spawnSync("bash", ["-e", "-c", bridgePrelude(liveRun)], {
-      cwd,
-      env: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: cwd, GITHUB_WORKSPACE: REPO_ROOT, ...env },
-      encoding: "utf8",
-    });
-  /** A temp INFRA_DIR stand-in: a git repo with main.tf committed and an untracked tfplan (the clean CI shape). */
+  const LOOP = `for g in ${BRIDGE_AUTOLOAD.join(" ")};`;
+  /** Runs the live prelude with a `terraform` stub on PATH that answers only `workspace show` (with `workspace`). */
+  const runPrelude = (cwd: string, env: Record<string, string>, workspace = "default") => {
+    const bin = mkdtempSync(join(tmpdir(), "bridge-tf-stub-"));
+    try {
+      writeFileSync(join(bin, "terraform"), `#!/bin/sh\n[ "$1 $2" = "workspace show" ] && { echo ${workspace}; exit 0; }\necho "stub terraform: $*" >&2; exit 97\n`, { mode: 0o755 });
+      return spawnSync("bash", ["-e", "-c", bridgePrelude(liveRun).join("\n")], {
+        cwd,
+        env: { PATH: `${bin}:${process.env.PATH ?? "/usr/bin:/bin"}`, HOME: cwd, GITHUB_WORKSPACE: REPO_ROOT, ...env },
+        encoding: "utf8",
+      });
+    } finally { rmSync(bin, { recursive: true, force: true }); }
+  };
+  const git = (dir: string, ...a: string[]) =>
+    expect(spawnSync("git", a, { cwd: dir, env: gitCleanEnv({ HOME: dir }), encoding: "utf8" }).status).toBe(0);
+  /** A temp INFRA_DIR stand-in, the clean CI shape: a git repo with main.tf and a .gitignore listing tfplan committed (the
+   *  real infra .gitignore lists tfplan), plus the ignored tfplan an earlier step writes. */
   const cleanInfraDir = () => {
     const dir = mkdtempSync(join(tmpdir(), "bridge-prelude-"));
     writeFileSync(join(dir, "main.tf"), "# synthesized\n");
-    const env = gitCleanEnv({ HOME: dir });
-    for (const a of [["init", "-q"], ["add", "main.tf"], ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "x"]])
-      expect(spawnSync("git", a, { cwd: dir, env, encoding: "utf8" }).status).toBe(0);
+    writeFileSync(join(dir, ".gitignore"), "tfplan\n");
+    git(dir, "init", "-q");
+    git(dir, "add", "main.tf", ".gitignore");
+    git(dir, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-qm", "x");
     writeFileSync(join(dir, "tfplan"), "synthesized");
     return dir;
+  };
+  const inFixture = (fn: (dir: string) => void) => {
+    const dir = cleanInfraDir();
+    try { fn(dir); } finally { rmSync(dir, { recursive: true, force: true }); }
   };
 
   test("the live tree satisfies the contract (the step is found by its un-graded apply, not its name)", () => {
     expect(bridgeAt).toBeGreaterThan(-1);
-    expect(bridgeApplyViolations(wfDoc, tfLive)).toEqual([]);
+    expect(liveV).toEqual([]);
+    expect(bridgePrelude(liveRun)).toEqual(BRIDGE_PRELUDE.map(([l]) => l));
   });
 
   test("extractor census: raw `terraform … apply|destroy` tokens outside echo/comment lines equal the extractor's count", () => {
@@ -12838,22 +12941,22 @@ describe("the un-graded bridge apply cannot reach past terraform_data (#13737)",
 
   test("M1: a -replace on the bridge apply is RED", () => {
     const d = withBridgeRun((r) => once(r, "-input=false \\\n", `-input=false -replace='hcloud_server.web["web-2"]' \\\n`));
-    expect(bridgeApplyViolations(d, tfLive)).toEqual([`flag outside the closed set: -replace='hcloud_server.web["web-2"]'`]);
+    expect(added(d)).toEqual([`flag outside the closed set: -replace='hcloud_server.web["web-2"]'`]);
   });
 
   test("M2: -target=hcloud_server.web after a compliant -target is RED", () => {
     const d = withBridgeRun((r) => once(r, FIRST_TARGET, "$1 -target=hcloud_server.web$2"));
-    expect(bridgeApplyViolations(d, tfLive)).toEqual(["flag outside the closed set: -target=hcloud_server.web"]);
+    expect(added(d)).toEqual(["flag outside the closed set: -target=hcloud_server.web"]);
   });
 
   test("M3: -destroy on the bridge apply is RED", () => {
     const d = withBridgeRun((r) => once(r, "-input=false \\\n", "-input=false -destroy \\\n"));
-    expect(bridgeApplyViolations(d, tfLive)).toEqual(["flag outside the closed set: -destroy"]);
+    expect(added(d)).toEqual(["flag outside the closed set: -destroy"]);
   });
 
   test("M4: a terraform_data -target outside the derived SSH set is RED", () => {
     const d = withBridgeRun((r) => once(r, FIRST_TARGET, "$1 -target=terraform_data.not_declared_anywhere$2"));
-    expect(bridgeApplyViolations(d, tfLive)).toEqual(["target not an SSH-provisioned terraform_data: terraform_data.not_declared_anywhere"]);
+    expect(added(d)).toEqual(["target not an SSH-provisioned terraform_data: terraform_data.not_declared_anywhere"]);
   });
 
   test("M5: a second un-graded apply in another job is RED", () => {
@@ -12861,13 +12964,13 @@ describe("the un-graded bridge apply cannot reach past terraform_data (#13737)",
     const jobs = Object.keys(d.jobs);
     const other = jobs.slice(jobs.indexOf("apply") + 1).find((j) => Array.isArray(d.jobs[j].steps)) as string;
     d.jobs[other].steps.push({ name: "m5", run: "terraform apply -auto-approve -target=terraform_data.fail2ban_tuning" });
-    expect(bridgeApplyViolations(d, tfLive)).toEqual([`un-graded apply count 2, want exactly 1: apply/${BRIDGE_NAME}, ${other}/m5`]);
+    expect(added(d)).toEqual([`un-graded apply count 2, want exactly 1: apply/${BRIDGE_NAME}, ${other}/m5`]);
   });
 
   test("M6a: deleting the TF_* allow-set refusal is RED", () => {
     const d = withBridgeRun((r) => r.split("\n").filter((l) => !l.trim().startsWith(BRIDGE_TF_ALLOWSET)).join("\n"));
     expect(d.jobs.apply.steps[bridgeAt].run).not.toBe(liveRun);
-    expect(bridgeApplyViolations(d, tfLive)).toEqual(["prelude: the TF_* allow-set refusal is not ahead of doppler run"]);
+    expect(added(d)).toEqual(["prelude: the TF_* allow-set refusal is not ahead of doppler run"]);
   });
 
   test("M6b: moving the TF_* allow-set refusal after the apply is RED", () => {
@@ -12877,19 +12980,43 @@ describe("the un-graded bridge apply cannot reach past terraform_data (#13737)",
       expect(line).toBeDefined();
       return [...lines.filter((l) => l !== line), line].join("\n");
     });
-    expect(bridgeApplyViolations(d, tfLive)).toEqual(["prelude: the TF_* allow-set refusal is not ahead of doppler run"]);
+    expect(added(d)).toEqual(["prelude: the TF_* allow-set refusal is not ahead of doppler run"]);
   });
 
   test("M6c: deleting the auto-loaded-file refusal is RED", () => {
     const d = withBridgeRun((r) => r.split("\n").filter((l) => !l.includes("compgen -G")).join("\n"));
     expect(d.jobs.apply.steps[bridgeAt].run).not.toBe(liveRun);
-    expect(bridgeApplyViolations(d, tfLive)).toEqual(["prelude: the auto-loaded-file refusal is not ahead of doppler run"]);
+    expect(added(d)).toEqual(["prelude: the auto-loaded-file refusal is not ahead of doppler run"]);
+  });
+
+  test("M6d: deleting the local-changes (git status) refusal is RED under its own name", () => {
+    const d = withBridgeRun((r) => r.split("\n").filter((l) => !l.includes("git status --porcelain")).join("\n"));
+    expect(d.jobs.apply.steps[bridgeAt].run).not.toBe(liveRun);
+    expect(added(d)).toEqual(["prelude: the local-changes (git status) refusal is not ahead of doppler run"]);
+  });
+
+  test("M6e: dropping terraform.tfvars from the auto-load loop is RED (` terraform.tfvars` is a substring of ` terraform.tfvars.json`)", () => {
+    const d = withBridgeRun((r) => once(r, LOOP, LOOP.replace(" terraform.tfvars ", " ")));
+    const weak = bridgePrelude(d.jobs.apply.steps[bridgeAt].run).find((l) => l.startsWith("for g in ")) as string;
+    expect(weak).not.toContain("in terraform.tfvars ");
+    expect(added(d)).toEqual(["prelude: the auto-loaded-file refusal is not ahead of doppler run", `prelude: a line outside the pinned script: ${weak}`]);
+  });
+
+  test("M6f: a `# was: <old loop>` comment above a loop that dropped override.tf is RED (comments are not code)", () => {
+    const d = withBridgeRun((r) => {
+      const line = r.split("\n").find((l) => l.startsWith(LOOP)) as string;
+      expect(line).toBeDefined();
+      return once(r, line, `# was: ${line}\n${line.replace(" override.tf ", " ")}`);
+    });
+    const weak = bridgePrelude(d.jobs.apply.steps[bridgeAt].run).find((l) => l.startsWith("for g in ")) as string;
+    expect(weak).not.toContain(" override.tf ");
+    expect(added(d)).toEqual(["prelude: the auto-loaded-file refusal is not ahead of doppler run", `prelude: a line outside the pinned script: ${weak}`]);
   });
 
   test("M7: an always() on the bridge if: is RED", () => {
     const d = structuredClone(wfDoc);
     d.jobs.apply.steps[bridgeAt].if = `always() && ${BRIDGE_IF}`;
-    expect(bridgeApplyViolations(d, tfLive)).toEqual([`bound(b): the bridge if: is ${JSON.stringify(`always() && ${BRIDGE_IF}`)}`]);
+    expect(added(d)).toEqual([`bound(b): the bridge if: is ${JSON.stringify(`always() && ${BRIDGE_IF}`)}`]);
   });
 
   test("M8: deleting every main-plan -target that reaches hcloud_server.web is RED", () => {
@@ -12903,19 +13030,36 @@ describe("the un-graded bridge apply cannot reach past terraform_data (#13737)",
     });
     expect(lines.length - kept.length).toBeGreaterThanOrEqual(1);
     main.run = kept.join("\n");
-    expect(bridgeApplyViolations(d, tfLive)).toEqual([`bound(a): no -target of "${BRIDGE_MAIN_PLAN}" reaches hcloud_server.web`]);
+    expect(added(d)).toEqual([`bound(a): no -target of "${BRIDGE_MAIN_PLAN}" reaches hcloud_server.web`]);
   });
 
-  test("M9: a bridge target that references a new non-terraform_data resource is RED (the reached list grows)", () => {
+  /** fail2ban_tuning's file with `line` inserted at the top of its body, plus `extra` appended to that file. */
+  const withFail2ban = (line: string, extra: string) => {
     const tf = { ...tfLive };
     const file = Object.keys(tf).find((f) => /resource\s+"terraform_data"\s+"fail2ban_tuning"\s*\{/.test(tf[f])) as string;
     expect(file).toBeDefined();
-    tf[file] = once(tf[file], /(resource\s+"terraform_data"\s+"fail2ban_tuning"\s*\{)/, `$1\n  input = hcloud_volume.workspaces_sibling.id\n`) +
-      `\nresource "hcloud_volume" "workspaces_sibling" {\n  name = "synthesized"\n}\n`;
+    tf[file] = once(tf[file], /(resource\s+"terraform_data"\s+"fail2ban_tuning"\s*\{)/, `$1\n  ${line}\n`) + extra;
+    return tf;
+  };
+  const SIBLING = `\nresource "hcloud_volume" "workspaces_sibling" {\n  name = "synthesized"\n}\n`;
+  const grown = () => {
     const want = [...Object.keys(BRIDGE_REACHED), "hcloud_volume.workspaces_sibling"].sort();
-    expect(bridgeApplyViolations(wfDoc, tf)).toEqual([
-      `reach(d): the bridge targets reach ${want.join(",")}; the closed list is ${Object.keys(BRIDGE_REACHED).sort().join(",")}`,
-    ]);
+    return [`reach(d): the bridge targets reach ${want.join(",")}; the closed list is ${Object.keys(BRIDGE_REACHED).sort().join(",")}`];
+  };
+
+  test("M9: a bridge target that references a new non-terraform_data resource is RED (the reached list grows)", () => {
+    expect(added(wfDoc, withFail2ban("input = hcloud_volume.workspaces_sibling.id", SIBLING))).toEqual(grown());
+  });
+
+  test("M9b: the same reference made through two locals is followed (RED), and a dangling local is RED", () => {
+    const viaLocals = `\nlocals {\n  bridge_m9b_outer = local.bridge_m9b_inner\n  bridge_m9b_inner = {\n    id = hcloud_volume.workspaces_sibling.id\n  }\n}\n`;
+    expect(added(wfDoc, withFail2ban("input = local.bridge_m9b_outer", SIBLING + viaLocals))).toEqual(grown());
+    expect(added(wfDoc, withFail2ban("input = local.bridge_m9b_nowhere", ""))).toEqual(["reach(d): local.bridge_m9b_nowhere is referenced but no locals {} block defines it"]);
+  });
+
+  test("M9c: a module reference reached from a bridge target is RED", () => {
+    const tf = withFail2ban("input = local.bridge_m9c", `\nlocals {\n  bridge_m9c = module.git_data_userdata.rendered\n}\n`);
+    expect(added(wfDoc, tf)).toEqual(["reach(d): local.bridge_m9c references module.git_data_userdata, which the walk cannot follow"]);
   });
 
   test("M10: dropping prevent_destroy from hcloud_volume.workspaces_luks is RED", () => {
@@ -12923,50 +13067,105 @@ describe("the un-graded bridge apply cannot reach past terraform_data (#13737)",
     const file = Object.keys(tf).find((f) => /resource\s+"hcloud_volume"\s+"workspaces_luks"\s*\{/.test(tf[f])) as string;
     expect(file).toBeDefined();
     tf[file] = once(tf[file], /(resource\s+"hcloud_volume"\s+"workspaces_luks"\s*\{[^]*?)prevent_destroy\s*=\s*true/, "$1prevent_destroy = false");
-    expect(bridgeApplyViolations(wfDoc, tf)).toEqual(["bound(hcloud_volume.workspaces_luks): lifecycle prevent_destroy = true missing"]);
+    expect(added(wfDoc, tf)).toEqual(["bound(hcloud_volume.workspaces_luks): lifecycle prevent_destroy = true missing"]);
+  });
+
+  test("M13a: an inline TF_CLI_ARGS_apply= ahead of doppler run, or `env TF_CLI_ARGS_apply=` after its --, is RED", () => {
+    const inline = withBridgeRun((r) => once(r, "doppler run --preserve-env", "TF_CLI_ARGS_apply=-destroy doppler run --preserve-env"));
+    expect(added(inline)).toEqual([`apply line: "TF_CLI_ARGS_apply=-destroy" ahead of doppler run`]);
+    const viaEnv = withBridgeRun((r) => once(r, "terraform apply -auto-approve", "env TF_CLI_ARGS_apply=-destroy terraform apply -auto-approve"));
+    expect(added(viaEnv)).toEqual([`apply line: "env TF_CLI_ARGS_apply=-destroy" between doppler's -- and terraform`]);
+  });
+
+  test("M13b: an `export TF_CLI_ARGS_apply=` placed after the refusals is RED", () => {
+    const d = withBridgeRun((r) => once(r, "# shellcheck source=", "export TF_CLI_ARGS_apply=-destroy\n# shellcheck source="));
+    expect(added(d)).toEqual(["prelude: a line outside the pinned script: export TF_CLI_ARGS_apply=-destroy"]);
+  });
+
+  test("M13c: a global option between terraform and apply (-chdir=x) is RED", () => {
+    const d = withBridgeRun((r) => once(r, "terraform apply -auto-approve", "terraform -chdir=x apply -auto-approve"));
+    expect(added(d)).toEqual([`apply line: "-chdir=x" between terraform and apply`]);
+  });
+
+  test("M13d: dropping --name-transformer tf-var from the doppler wrapper is RED", () => {
+    const d = withBridgeRun((r) => once(r, " --name-transformer tf-var --", " --"));
+    expect(added(d)).toEqual([`apply line: the doppler wrapper is "doppler run --preserve-env -p soleur -c prd_terraform --", want "${BRIDGE_DOPPLER}"`]);
   });
 
   test("M11: the executed prelude refuses an exported TF_CLI_CONFIG_FILE, naming it", () => {
-    const dir = cleanInfraDir();
-    try {
+    inFixture((dir) => {
       const r = runPrelude(dir, { TF_CLI_CONFIG_FILE: "/tmp/x" });
       expect(r.status).toBe(1);
       expect(r.stdout + r.stderr).toContain("TF_CLI_CONFIG_FILE");
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
+  });
+
+  test("M11b: the executed prelude refuses an exported TERRAFORM_CONFIG (the legacy CLI-config alias), naming it", () => {
+    inFixture((dir) => {
+      const r = runPrelude(dir, { TERRAFORM_CONFIG: "/tmp/x" });
+      expect(r.status).toBe(1);
+      expect(r.stdout + r.stderr).toContain("exported, refusing the un-graded apply: TERRAFORM_CONFIG");
+    });
   });
 
   test("M11 control: TF_VAR_*, TF_IN_AUTOMATION and the loader's TF_STATE_AWS_* pair pass the executed prelude", () => {
-    const dir = cleanInfraDir();
-    try {
+    inFixture((dir) => {
       const r = runPrelude(dir, { TF_VAR_a: "1", TF_IN_AUTOMATION: "1", TF_STATE_AWS_ACCESS_KEY_ID: "s", TF_STATE_AWS_SECRET_ACCESS_KEY: "s" });
       expect(`${r.status} ${r.stdout}${r.stderr}`).toBe("0 ");
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
   });
 
   test("M12: the executed prelude refuses x.auto.tfvars, then y_override.tf, then an edited tracked file", () => {
-    for (const [file, named] of [["x.auto.tfvars", "*.auto.tfvars"], ["y_override.tf", "*_override.tf"], ["main.tf", "main.tf"]]) {
-      const dir = cleanInfraDir();
-      try {
+    for (const [file, named] of [["x.auto.tfvars", "*.auto.tfvars"], ["y_override.tf", "*_override.tf"]]) {
+      inFixture((dir) => {
         writeFileSync(join(dir, file), "synthesized = 1\n");
         const r = runPrelude(dir, {});
         expect(r.status).toBe(1);
         expect(r.stdout + r.stderr).toContain(named);
-      } finally { rmSync(dir, { recursive: true, force: true }); }
+      });
     }
+    inFixture((dir) => {
+      writeFileSync(join(dir, "main.tf"), "synthesized = 1\n");
+      const r = runPrelude(dir, {});
+      expect(r.status).toBe(1);
+      const refusal = (r.stdout + r.stderr).split("\n").find((l) => l.includes("infra dir has local changes")) ?? "";
+      expect(refusal.endsWith(" M main.tf")).toBe(true);
+      expect(refusal).not.toContain("tfplan");
+    });
   });
 
-  test("M12 control: a temp INFRA_DIR holding only main.tf and tfplan passes the executed prelude", () => {
-    const dir = cleanInfraDir();
-    try {
+  test("M14: the executed prelude refuses a tracked file renamed onto tfplan, an assume-unchanged edit, and a non-default workspace", () => {
+    inFixture((dir) => {
+      git(dir, "mv", "-f", "main.tf", "tfplan");
+      const r = runPrelude(dir, {});
+      expect(r.status).toBe(1);
+      expect(r.stdout + r.stderr).toContain("refusing the un-graded apply: D  main.tf");
+    });
+    inFixture((dir) => {
+      git(dir, "update-index", "--assume-unchanged", "main.tf");
+      writeFileSync(join(dir, "main.tf"), "synthesized = 1\n");
+      const r = runPrelude(dir, {});
+      expect(r.status).toBe(1);
+      expect(r.stdout + r.stderr).toContain("skip-worktree, refusing the un-graded apply: h main.tf");
+    });
+    inFixture((dir) => {
+      const r = runPrelude(dir, {}, "other");
+      expect(r.status).toBe(1);
+      expect(r.stdout + r.stderr).toContain("the Terraform workspace is not default");
+    });
+  });
+
+  test("M12 control: a temp INFRA_DIR holding only main.tf, .gitignore and the ignored tfplan passes the executed prelude", () => {
+    inFixture((dir) => {
       const r = runPrelude(dir, {});
       expect(`${r.status} ${r.stdout}${r.stderr}`).toBe("0 ");
-    } finally { rmSync(dir, { recursive: true, force: true }); }
+    });
   });
 
   test("H1: an extraction that finds zero un-graded applies is RED twice (count and floor), never a vacuous pass", () => {
     const d = structuredClone(wfDoc);
     d.jobs.apply.steps.splice(bridgeAt, 1);
-    expect(bridgeApplyViolations(d, tfLive)).toEqual([`un-graded apply count 0, want exactly 1: (none)`, `bridge targets 0 < floor ${BRIDGE_TARGET_FLOOR}`]);
+    expect(added(d)).toEqual([`un-graded apply count 0, want exactly 1: (none)`, `bridge targets 0 < floor ${BRIDGE_TARGET_FLOOR}`]);
   });
 
   test("H2 (must-PASS): the bridge -targets reordered and quoted stay green", () => {
@@ -12975,7 +13174,7 @@ describe("the un-graded bridge apply cannot reach past terraform_data (#13737)",
       let k = 0;
       return r.replace(/-target=terraform_data\.\w+/g, () => `-target='terraform_data.${names[k++]}'`);
     });
-    expect(bridgeApplyViolations(d, tfLive)).toEqual([]);
+    expect(added(d)).toEqual([]);
   });
 
   test("H3 (must-PASS): a synthetic new SSH-provisioned terraform_data, declared and targeted, stays green", () => {
@@ -12984,6 +13183,6 @@ describe("the un-graded bridge apply cannot reach past terraform_data (#13737)",
       "synthetic-h3.tf": `resource "terraform_data" "synthetic_h3_install" {\n  connection {\n    type = "ssh"\n    host = hcloud_server.web["web-1"].ipv4_address\n  }\n  provisioner "remote-exec" {\n    inline = ["true"]\n  }\n}\n`,
     };
     const d = withBridgeRun((r) => once(r, FIRST_TARGET, "$1 -target=terraform_data.synthetic_h3_install$2"));
-    expect(bridgeApplyViolations(d, tf)).toEqual([]);
+    expect(added(d, tf)).toEqual([]);
   });
 });
