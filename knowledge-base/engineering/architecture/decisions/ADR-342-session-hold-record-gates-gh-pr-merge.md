@@ -10,8 +10,8 @@ related_adrs: [ADR-249, ADR-289]
 
 # ADR-342: A session-hold record gates `gh pr merge` and `ready` in the pre-merge hook
 
-Plan: `knowledge-base/project/plans/2026-12-08-chore-merge-pr-phase7-paragraph-line-split-plan.md`.
-Spec: `knowledge-base/project/specs/feat-one-shot-13602-merge-pr-phase7-line-split/`.
+Plan: `knowledge-base/project/plans/archive/20261209-105413-2026-12-08-chore-merge-pr-phase7-paragraph-line-split-plan.md`.
+Spec: `knowledge-base/project/specs/archive/20261209-105413-feat-one-shot-13602-merge-pr-phase7-line-split/`.
 Source: the approved #13614 retrospective proposals `retro-13659-session-hold-hook` and `retro-13659-planless-hold`.
 
 ## Context
