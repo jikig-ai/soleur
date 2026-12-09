@@ -262,7 +262,11 @@ function setupSupabaseMock() {
         select: () => {
           const chain: Record<string, unknown> = {
             eq: () => chain,
-            order: () => Promise.resolve({ data: [], error: null }),
+            neq: () => chain,
+            is: () => chain,
+            in: () => chain,
+            order: () => chain,
+            limit: () => Promise.resolve({ data: [], error: null }),
             then: (resolve: (v: unknown) => void) => resolve({ data: [], error: null }),
           };
           return chain;
