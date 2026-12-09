@@ -17,6 +17,12 @@ name: Terraform Drift Detection
 
 on:
   workflow_dispatch:
+    inputs:
+      force_pqc_probe:
+        description: "Force the weekly PQC provider and Soleur TLS/SSH probe outside the Monday UTC window"
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: terraform-drift
@@ -3541,6 +3547,458 @@ jobs:
             clean) echo "deploy-channel-absent-check gate verdict=clean" ;;
             *)
               echo "::error::deploy-channel-absent-check gate verdict=${VERDICT:-none}"
+              exit 1 ;;
+          esac
+
+  # ── (#13768 / ADR-343) WEEKLY PQC PROVIDER & SOLEUR TLS/SSH PROBE ────────────────────
+  # Unprivileged, zero-secret sidecar riding this Inngest-dispatched workflow (ADR-033,
+  # $0 Sentry seats, no environment:, no secrets.*). Runs on Monday morning UTC
+  # (<12:00 UTC) or on demand via `workflow_dispatch` input `force_pqc_probe=true`.
+  # Enforces a monotonic ratchet over scripts/encryption-posture-ledger.json:
+  #   - regression / probe-error -> action-required P1 issue + red job
+  #   - provider upgrade / newly-live endpoint -> type/chore engineering issue + green job
+  #   - clean / upgrade -> auto-close standing bot-authored regression issue
+  pqc-provider-probe:
+    runs-on: ubuntu-24.04
+    # Strictly above step-timeout sum (1 + 2 + 3 + 1 + 7 + 2 + 2 + 2 + 1 = 21): job cap must never fire before a step's own.
+    timeout-minutes: 25
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check weekly PQC probe cadence window
+        id: pqc_window
+        timeout-minutes: 1
+        env:
+          FORCE_PQC_PROBE: ${{ inputs.force_pqc_probe }}
+        run: |
+          set -euo pipefail
+          dow="$(date -u +%u)"
+          hour="$((10#$(date -u +%H)))"
+          if [[ "${FORCE_PQC_PROBE:-false}" == "true" ]] || [[ "$dow" -eq 1 && "$hour" -lt 12 ]]; then
+            echo "should_run=true" >> "$GITHUB_OUTPUT"
+            echo "pqc-provider-probe window: active (dow=${dow} hour_utc=${hour} force=${FORCE_PQC_PROBE:-false})"
+          else
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
+            echo "pqc-provider-probe verdict: skipped-window (dow=${dow} hour_utc=${hour})"
+          fi
+
+      - name: Checkout repository for PQC probe
+        id: pqc_checkout
+        if: steps.pqc_window.outputs.should_run == 'true'
+        timeout-minutes: 2
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go 1.25 for TLS 1.3 X25519MLKEM768 backend
+        id: pqc_setup_go
+        if: steps.pqc_window.outputs.should_run == 'true'
+        timeout-minutes: 3
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: '1.25'
+          cache: false
+
+      - name: Ensure PQC probe alert labels exist
+        id: pqc_labels
+        if: steps.pqc_window.outputs.should_run == 'true' && steps.pqc_checkout.outcome == 'success'
+        timeout-minutes: 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -uo pipefail
+          gh label create "infra-drift" --color "D93F0B" --description "Infrastructure drift detected" 2>/dev/null || true
+          gh label create "action-required" --color "B60205" --description "Requires operator action" 2>/dev/null || true
+          gh label create "priority/p1-high" --color "D93F0B" --description "High priority" 2>/dev/null || true
+          gh label create "type/chore" --color "FEF2C0" --description "Maintenance chore" 2>/dev/null || true
+          gh label create "domain/engineering" --color "0E8A16" --description "Engineering domain" 2>/dev/null || true
+
+      - name: Run zero-secret PQC TLS/SSH compliance probe
+        id: pqc_probe
+        if: ${{ !cancelled() && steps.pqc_window.outputs.should_run == 'true' && steps.pqc_checkout.outcome == 'success' && steps.pqc_setup_go.outcome == 'success' }}
+        timeout-minutes: 7
+        run: |
+          set -uo pipefail
+          set +e
+          OUT_JSON="${RUNNER_TEMP:?}/pqc-probe.json"
+          rm -f "$OUT_JSON"
+          probe_rc=0
+          timeout -k 10 360 bash scripts/probe-pqc-compliance.sh --json-out "$OUT_JSON" || probe_rc=$?
+          # Parse into closed-vocabulary / integer outputs only (fail-closed on missing or corrupt JSON).
+          parsed="$(python3 - "$OUT_JSON" "$probe_rc" <<'PY'
+          import json, pathlib, sys
+          p = pathlib.Path(sys.argv[1])
+          rc = int(sys.argv[2])
+          verdict = "probe-error"
+          has_upgrade = "false"
+          counts = {
+              "targets_probed": 0,
+              "regression_count": 0,
+              "probe_error_count": 1,
+              "upgrade_count": 0,
+              "newly_live_count": 0,
+          }
+          if p.is_file():
+              try:
+                  d = json.loads(p.read_text(encoding="utf-8"))
+                  if isinstance(d, dict) and d.get("verdict") in {"clean", "upgrade", "regression", "probe-error"}:
+                      verdict = d["verdict"]
+                      has_upgrade = "true" if d.get("has_upgrade") is True else "false"
+                      for k in counts:
+                          v = d.get(k, 0)
+                          counts[k] = int(v) if isinstance(v, int) and not isinstance(v, bool) and v >= 0 else 0
+              except (OSError, ValueError, TypeError):
+                  verdict = "probe-error"
+                  has_upgrade = "false"
+          if rc == 124 or (rc != 0 and verdict in {"clean", "upgrade"}) or (
+              verdict in {"clean", "upgrade"} and counts["targets_probed"] == 0
+          ):
+              verdict = "probe-error"
+              has_upgrade = "false"
+          print(f"verdict={verdict}")
+          print(f"has_upgrade={has_upgrade}")
+          for k, v in counts.items():
+              print(f"{k}={v}")
+          PY
+          )"
+          parse_rc=$?
+          if (( parse_rc != 0 )) || [[ -z "$parsed" ]]; then
+            echo "verdict=probe-error" >> "$GITHUB_OUTPUT"
+            echo "has_upgrade=false" >> "$GITHUB_OUTPUT"
+            echo "targets_probed=0" >> "$GITHUB_OUTPUT"
+            echo "regression_count=0" >> "$GITHUB_OUTPUT"
+            echo "probe_error_count=1" >> "$GITHUB_OUTPUT"
+            echo "upgrade_count=0" >> "$GITHUB_OUTPUT"
+            echo "newly_live_count=0" >> "$GITHUB_OUTPUT"
+            echo "::error::pqc_probe_json_parse_failed — probe_rc=${probe_rc} parse_rc=${parse_rc}"
+            exit 0
+          fi
+          printf '%s\n' "$parsed" >> "$GITHUB_OUTPUT"
+          echo "pqc-provider-probe probe_rc=${probe_rc}"
+          exit 0
+
+      - name: File or update standing issue on PQC regression or probe failure
+        id: pqc_file_regression
+        timeout-minutes: 2
+        if: >-
+          always()
+          && (steps.pqc_window.outcome != 'success'
+              || (steps.pqc_window.outputs.should_run == 'true'
+                  && (steps.pqc_probe.outcome != 'success'
+                      || (steps.pqc_probe.outputs.verdict != 'clean'
+                          && steps.pqc_probe.outputs.verdict != 'upgrade'))))
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          WINDOW_OUTCOME: ${{ steps.pqc_window.outcome }}
+          CHECKOUT_OUTCOME: ${{ steps.pqc_checkout.outcome }}
+          GO_OUTCOME: ${{ steps.pqc_setup_go.outcome }}
+          PROBE_OUTCOME: ${{ steps.pqc_probe.outcome }}
+          VERDICT: ${{ steps.pqc_probe.outputs.verdict }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          set +e
+          RUN_URL="${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID}"
+          TITLE="pqc-provider-probe: TLS/SSH post-quantum posture regression or probe failure"
+          case "${VERDICT:-}" in
+            clean|upgrade|regression|probe-error) ;;
+            *) VERDICT="none" ;;
+          esac
+          SUMMARY_MD="${RUNNER_TEMP:?}/pqc-regression-body.md"
+          rm -f "$SUMMARY_MD"
+          python3 - "${RUNNER_TEMP:?}/pqc-probe.json" "$SUMMARY_MD" "$RUN_URL" "$VERDICT" \
+            "$WINDOW_OUTCOME" "$CHECKOUT_OUTCOME" "$GO_OUTCOME" "$PROBE_OUTCOME" <<'PY'
+          import json, pathlib, sys
+          jpath = pathlib.Path(sys.argv[1])
+          out_md = pathlib.Path(sys.argv[2])
+          run_url, verdict, win_o, co_o, go_o, pr_o = sys.argv[3:9]
+          lines = [
+              "Weekly zero-secret post-quantum TLS/SSH compliance probe reported a regression or probe failure.",
+              "",
+              f"- Verdict: `{verdict}`",
+              f"- Run: {run_url}",
+              f"- Step outcomes: window=`{win_o}` checkout=`{co_o}` setup_go=`{go_o}` probe=`{pr_o}`",
+              "",
+          ]
+          if jpath.is_file():
+              try:
+                  d = json.loads(jpath.read_text(encoding="utf-8"))
+                  if not isinstance(d, dict):
+                      raise TypeError("probe JSON root is not an object")
+                  lines.append(
+                      f"- Totals: targets={d.get('targets_probed', 0)} "
+                      f"regressions={d.get('regression_count', 0)} "
+                      f"probe_errors={d.get('probe_error_count', 0)} "
+                      f"backend=`{d.get('backend', 'unknown')}`"
+                  )
+                  if d.get("reason"):
+                      safe_reason = str(d.get("reason")).replace("`", "'")
+                      lines.append(f"- Reason: `{safe_reason}`")
+                  if d.get("error"):
+                      safe_err = str(d.get("error")).replace("`", "'")
+                      lines.append(f"- Error: `{safe_err}`")
+                  results = d.get("results") if isinstance(d.get("results"), list) else []
+                  bad = [
+                      r for r in results
+                      if isinstance(r, dict) and r.get("outcome") in {"regression", "probe-error"}
+                  ]
+                  if bad:
+                      lines.append("")
+                      lines.append("### Affected endpoints")
+                      for r in bad[:25]:
+                          safe_rerr = str(r.get("error") or "").replace("`", "'")
+                          err_tail = f" — `{safe_rerr}`" if safe_rerr else ""
+                          lines.append(
+                              f"- `{r.get('outcome')}` **{r.get('provider')}** "
+                              f"`{r.get('protocol')}://{r.get('host')}:{r.get('port')}` — "
+                              f"expected `{r.get('expected_kex_group')}`, observed `{r.get('observed_group') or '-'}` "
+                              f"(cause: `{r.get('cause') or '-'}`){err_tail}"
+                          )
+                      if len(bad) > 25:
+                          lines.append(f"- _+{len(bad) - 25} more affected endpoint(s); see run log._")
+              except (OSError, ValueError, TypeError, AttributeError):
+                  lines.append("- Probe JSON report was unreadable or corrupted.")
+          else:
+              lines.append("- Probe JSON report was absent (an earlier setup or probe step failed before writing output).")
+          lines.extend([
+              "",
+              "Re-run on demand via `gh workflow run scheduled-terraform-drift.yml -f force_pqc_probe=true`.",
+              "This job holds zero secrets and makes read-only TLS/SSH handshakes only. A subsequent clean or upgrade run closes this issue automatically.",
+              "",
+              f"_Auto-created by `pqc-provider-probe` in the [terraform-drift workflow]({run_url})._",
+          ])
+          out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+          body_rc=$?
+          if (( body_rc != 0 )) || [[ ! -s "$SUMMARY_MD" ]]; then
+            echo "::error::pqc_probe_regression_body_failed — failed to render regression issue body (rc=${body_rc})."
+            rm -f "$SUMMARY_MD"
+            exit 1
+          fi
+          # dedupe: fail-closed — decline duplicate on API error
+          list_status=0
+          OPEN="$(gh issue list --label infra-drift --state open --limit 100 --json number,title,author)" || list_status=$?
+          if (( list_status != 0 )); then
+            echo "::error::pqc_probe_regression_list_failed — gh issue list exit ${list_status}; declining to create a possible duplicate."
+            rm -f "$SUMMARY_MD"
+            exit 1
+          fi
+          EXISTING="$(jq -r --arg t "$TITLE" '[.[] | select(.title == $t and (.author.login == "github-actions" or .author.login == "app/github-actions" or .author.login == "github-actions[bot]")) | .number] | .[0] // empty' <<<"$OPEN")" \
+            || { echo "::error::pqc_probe_regression_list_unreadable — invalid JSON from gh issue list."; rm -f "$SUMMARY_MD"; exit 1; }
+          if [[ -n "$EXISTING" ]]; then
+            gh issue edit "$EXISTING" --add-label action-required --add-label priority/p1-high >/dev/null 2>&1 || true
+            if gh issue comment "$EXISTING" --body-file "$SUMMARY_MD"; then
+              echo "Commented on standing PQC regression issue #${EXISTING}."
+              rm -f "$SUMMARY_MD"
+              exit 0
+            fi
+            echo "::error::pqc_probe_regression_comment_failed — could not comment on #${EXISTING}."
+            rm -f "$SUMMARY_MD"
+            exit 1
+          fi
+          create_status=0
+          CREATED="$(gh issue create --title "$TITLE" --label infra-drift --label action-required --label priority/p1-high \
+            --milestone "Post-MVP / Later" --body-file "$SUMMARY_MD" 2>&1)" || create_status=$?
+          if (( create_status != 0 )) && grep -qi 'milestone' <<<"$CREATED"; then
+            echo "::warning::milestone rejected; filing PQC regression issue without milestone."
+            create_status=0
+            CREATED="$(gh issue create --title "$TITLE" --label infra-drift --label action-required --label priority/p1-high \
+              --body-file "$SUMMARY_MD" 2>&1)" || create_status=$?
+          fi
+          echo "$CREATED"
+          rm -f "$SUMMARY_MD"
+          if (( create_status != 0 )); then
+            echo "::error::pqc_probe_regression_create_failed — gh issue create failed."
+            exit 1
+          fi
+
+      - name: File or update chore issue for newly PQC-capable endpoints
+        id: pqc_file_upgrade
+        timeout-minutes: 2
+        if: >-
+          always()
+          && steps.pqc_window.outputs.should_run == 'true'
+          && steps.pqc_probe.outcome == 'success'
+          && steps.pqc_probe.outputs.has_upgrade == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          set +e
+          RUN_URL="${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID}"
+          TITLE="chore(pqc): ratchet encryption-posture ledger for newly PQC-capable endpoints"
+          UPGRADE_MD="${RUNNER_TEMP:?}/pqc-upgrade-body.md"
+          rm -f "$UPGRADE_MD"
+          python3 - "${RUNNER_TEMP:?}/pqc-probe.json" "$UPGRADE_MD" "$RUN_URL" <<'PY'
+          import json, pathlib, sys
+          jpath = pathlib.Path(sys.argv[1])
+          out_md = pathlib.Path(sys.argv[2])
+          run_url = sys.argv[3]
+          lines = [
+              "Weekly zero-secret PQC probe detected one or more endpoints that upgraded to hybrid post-quantum KEX or became newly live.",
+              "",
+              f"- Run: {run_url}",
+              "",
+              "### Upgraded / newly live endpoints",
+          ]
+          if jpath.is_file():
+              try:
+                  d = json.loads(jpath.read_text(encoding="utf-8"))
+                  if not isinstance(d, dict):
+                      raise TypeError("probe JSON root is not an object")
+                  results = d.get("results") if isinstance(d.get("results"), list) else []
+                  for r in results:
+                      if isinstance(r, dict) and r.get("outcome") in {"upgrade", "newly-live"}:
+                          lines.append(
+                              f"- `{r.get('outcome')}` **{r.get('provider')}** ({r.get('source', 'provider')}, "
+                              f"probe_status=`{r.get('probe_status', 'active')}`) "
+                              f"`{r.get('protocol')}://{r.get('host')}:{r.get('port')}` — "
+                              f"ledger expected `{r.get('expected_kex_group')}`, observed `{r.get('observed_group')}`"
+                          )
+              except (OSError, ValueError, TypeError, AttributeError):
+                  lines.append("- Probe JSON report was unreadable; inspect the workflow run log.")
+          lines.extend([
+              "",
+              "Ratchet endpoint `expected_kex_group` (plus provider-level `expected_kex_group` per Layer A MB-P8, or `probe_status: active` for newly live `soleur_endpoints[]`) in `scripts/encryption-posture-ledger.json` via PR.",
+              "",
+              f"_Auto-created by `pqc-provider-probe` in the [terraform-drift workflow]({run_url})._",
+          ])
+          out_md.write_text("\n".join(lines) + "\n", encoding="utf-8")
+          PY
+          body_rc=$?
+          if (( body_rc != 0 )) || [[ ! -s "$UPGRADE_MD" ]]; then
+            echo "::error::pqc_probe_upgrade_body_failed — failed to render upgrade chore body (rc=${body_rc})."
+            rm -f "$UPGRADE_MD"
+            exit 1
+          fi
+          # dedupe: fail-closed — decline duplicate on API error
+          list_status=0
+          OPEN="$(gh issue list --label type/chore --label domain/engineering --author "app/github-actions" --state open --search "in:title \"${TITLE}\"" --limit 100 --json number,title,author)" || list_status=$?
+          if (( list_status != 0 )); then
+            echo "::error::pqc_probe_upgrade_list_failed — gh issue list exit ${list_status}; declining to create a possible duplicate."
+            rm -f "$UPGRADE_MD"
+            exit 1
+          fi
+          EXISTING="$(jq -r --arg t "$TITLE" '[.[] | select(.title == $t and (.author.login == "github-actions" or .author.login == "app/github-actions" or .author.login == "github-actions[bot]")) | .number] | .[0] // empty' <<<"$OPEN")" \
+            || { echo "::error::pqc_probe_upgrade_list_unreadable — invalid JSON from gh issue list."; rm -f "$UPGRADE_MD"; exit 1; }
+          if [[ -n "$EXISTING" ]]; then
+            if gh issue comment "$EXISTING" --body-file "$UPGRADE_MD"; then
+              echo "Commented on standing PQC upgrade chore #${EXISTING}."
+              rm -f "$UPGRADE_MD"
+              exit 0
+            fi
+            echo "::error::pqc_probe_upgrade_comment_failed — could not comment on #${EXISTING}."
+            rm -f "$UPGRADE_MD"
+            exit 1
+          fi
+          create_status=0
+          CREATED="$(gh issue create --title "$TITLE" --label type/chore --label domain/engineering \
+            --milestone "Post-MVP / Later" --body-file "$UPGRADE_MD" 2>&1)" || create_status=$?
+          if (( create_status != 0 )) && grep -qi 'milestone' <<<"$CREATED"; then
+            echo "::warning::milestone rejected; filing PQC upgrade chore without milestone."
+            create_status=0
+            CREATED="$(gh issue create --title "$TITLE" --label type/chore --label domain/engineering \
+              --body-file "$UPGRADE_MD" 2>&1)" || create_status=$?
+          fi
+          echo "$CREATED"
+          rm -f "$UPGRADE_MD"
+          if (( create_status != 0 )); then
+            echo "::error::pqc_probe_upgrade_create_failed — gh issue create failed."
+            exit 1
+          fi
+
+      - name: Clear standing PQC regression issue on clean or upgrade run
+        id: pqc_clear
+        timeout-minutes: 2
+        if: >-
+          always()
+          && steps.pqc_window.outputs.should_run == 'true'
+          && steps.pqc_probe.outcome == 'success'
+          && (steps.pqc_probe.outputs.verdict == 'clean'
+              || steps.pqc_probe.outputs.verdict == 'upgrade')
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERDICT: ${{ steps.pqc_probe.outputs.verdict }}
+          SERVER_URL: ${{ github.server_url }}
+          REPOSITORY: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          set +e
+          RUN_URL="${SERVER_URL}/${REPOSITORY}/actions/runs/${RUN_ID}"
+          TITLE="pqc-provider-probe: TLS/SSH post-quantum posture regression or probe failure"
+          # dedupe: fail-closed — abort clear on API error
+          list_status=0
+          OPEN="$(gh issue list --label infra-drift --state open --limit 100 --json number,title,author)" || list_status=$?
+          if (( list_status != 0 )); then
+            echo "::error::pqc_probe_clear_list_failed — gh issue list exit ${list_status}; nothing cleared."
+            exit 1
+          fi
+          TARGETS="$(jq -r --arg t "$TITLE" '.[] | select(.title == $t and (.author.login == "github-actions" or .author.login == "app/github-actions" or .author.login == "github-actions[bot]")) | .number' <<<"$OPEN")" \
+            || { echo "::error::pqc_probe_clear_list_unreadable — invalid JSON from gh issue list."; exit 1; }
+          NON_BOT="$(jq -r --arg t "$TITLE" '.[] | select(.title == $t and (.author.login != "github-actions" and .author.login != "app/github-actions" and .author.login != "github-actions[bot]")) | .number' <<<"$OPEN")" || true
+          for H in $NON_BOT; do
+            echo "::notice::pqc_clear: skipping non-bot issue #${H} sharing standing title."
+          done
+          failed=0
+          for N in $TARGETS; do
+            if ! gh issue comment "$N" --body "Cleared in run ${RUN_URL}: verdict \`${VERDICT}\` (0 regressions, 0 probe errors)."; then
+              failed=1; continue
+            fi
+            if ! gh issue close "$N"; then
+              failed=1
+            fi
+          done
+          if (( failed == 1 )); then
+            echo "::error::pqc_probe_clear_incomplete — failed to close standing PQC issue."
+            exit 1
+          fi
+
+      - name: Gate PQC provider probe job verdict
+        id: pqc_gate
+        timeout-minutes: 1
+        if: always()
+        env:
+          WINDOW_OUTCOME: ${{ steps.pqc_window.outcome }}
+          SHOULD_RUN: ${{ steps.pqc_window.outputs.should_run }}
+          PROBE_OUTCOME: ${{ steps.pqc_probe.outcome }}
+          VERDICT: ${{ steps.pqc_probe.outputs.verdict }}
+          REG_FILER_OUTCOME: ${{ steps.pqc_file_regression.outcome }}
+          UPG_FILER_OUTCOME: ${{ steps.pqc_file_upgrade.outcome }}
+          CLEAR_OUTCOME: ${{ steps.pqc_clear.outcome }}
+        run: |
+          set -uo pipefail
+          if [[ "${WINDOW_OUTCOME:-}" == "success" && "${SHOULD_RUN:-}" == "false" ]]; then
+            echo "pqc-provider-probe gate verdict=skipped-window"
+            exit 0
+          fi
+          if [[ "${WINDOW_OUTCOME:-}" != "success" || "${SHOULD_RUN:-}" != "true" || "${PROBE_OUTCOME:-}" != "success" ]]; then
+            echo "::error::pqc-provider-probe gate fail-closed: window=${WINDOW_OUTCOME:-none} should_run=${SHOULD_RUN:-none} probe=${PROBE_OUTCOME:-none}"
+            exit 1
+          fi
+          case "${VERDICT:-}" in
+            clean|upgrade)
+              for step_o in "${REG_FILER_OUTCOME:-none}" "${UPG_FILER_OUTCOME:-none}" "${CLEAR_OUTCOME:-none}"; do
+                if [[ "$step_o" != "success" && "$step_o" != "skipped" ]]; then
+                  echo "::error::pqc-provider-probe gate failed: filer/clear step did not succeed (reg=${REG_FILER_OUTCOME:-none} upg=${UPG_FILER_OUTCOME:-none} clear=${CLEAR_OUTCOME:-none})"
+                  exit 1
+                fi
+              done
+              echo "pqc-provider-probe gate verdict=${VERDICT}"
+              exit 0 ;;
+            *)
+              echo "::error::pqc-provider-probe gate verdict=${VERDICT:-none}"
               exit 1 ;;
           esac
 

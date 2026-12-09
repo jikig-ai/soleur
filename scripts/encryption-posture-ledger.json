@@ -1044,126 +1044,527 @@
    "disclosed_as": "not-publicly-claimed",
    "tracking_issue": "#12982",
    "notes": "Accurately recorded as disabled (count = 0 in apps/web-platform/infra/dns.tf via cf_zone_dnssec_enabled = false in apps/web-platform/infra/variables.tf); re-enable tracked #12982. Note: separate non-production zone infra/rundevoo-run/zone.tf has DNSSEC enabled unconditionally."
+  },
+  {
+   "primitive": "resend.dkim_rsa1024",
+   "class": "class-c-signature-pki",
+   "algorithm": "RSA-1024 DKIM TXT signing keys (3 selectors: soleur.ai, send.soleur.ai, inbound.soleur.ai)",
+   "pqc_status": "vendor-blocked",
+   "enforced_at": "apps/web-platform/infra/dns.tf (dkim_resend, dkim_resend_send, dkim_resend_inbound)",
+   "does_not_defend": "offline factoring of 1024-bit RSA DKIM keys by a well-resourced classical attacker or a future CRQC; Resend issues 1024-bit DKIM keys on the current domain setup and upgrade to RSA-2048+/PQC is vendor-managed",
+   "disclosed_as": "not-publicly-claimed",
+   "tracking_issue": "#13768",
+   "notes": "Tracked vendor-upgradable finding (#13768): three 1024-bit RSA DKIM public keys provisioned in apps/web-platform/infra/dns.tf (dkim_resend, dkim_resend_send, dkim_resend_inbound)."
   }
  ],
  "providers": [
   {
    "provider": "Hetzner",
    "tier": "tier-1",
+   "procurement_status": "active",
    "compliance_posture_key": "Hetzner Online GmbH",
    "dpa_status": "signed",
-   "retrieved_on": "2026-12-08",
+   "tls_endpoints": [
+    { "host": "api.hetzner.cloud", "port": 443, "expected_kex_group": "X25519MLKEM768" }
+   ],
+   "expected_kex_group": "X25519MLKEM768",
+   "at_rest_pqc_status": "unverified",
+   "signing_pqc_status": "n/a-no-signing",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
    "tracking_issue": "#13768",
-   "notes": "EU hosting infrastructure (hel1/fsn1); guest-side LUKS and SSH/TLS PQC owned by Soleur."
+   "notes": "EU hosting infrastructure (hel1/fsn1); guest-side LUKS and SSH/TLS PQC owned by Soleur. Soleur Hetzner TCP/22 ports are restricted to var.admin_ips (firewall.tf) and verified host-side in #13771."
   },
   {
    "provider": "Supabase",
    "tier": "tier-1",
+   "procurement_status": "active",
    "compliance_posture_key": "Supabase Inc",
    "dpa_status": "signed",
-   "retrieved_on": "2026-12-08",
-   "tracking_issue": "#13768",
-   "notes": "EU-hosted managed Postgres (AES-256 at rest); TLS KEX probing tracked in Wave 1 (#13768)."
+   "tls_endpoints": [
+    { "host": "api.supabase.com", "port": 443, "expected_kex_group": "X25519MLKEM768" }
+   ],
+   "expected_kex_group": "X25519MLKEM768",
+   "at_rest_pqc_status": "symmetric-256-grover-safe",
+   "signing_pqc_status": "classical-only",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
+   "tracking_issue": "#7670",
+   "notes": "EU-hosted managed Postgres (AES-256 at rest); open entity/transfer review tracked #7670."
   },
   {
    "provider": "Stripe",
    "tier": "tier-1",
+   "procurement_status": "active",
    "compliance_posture_key": "Stripe Inc",
    "dpa_status": "auto",
-   "retrieved_on": "2026-12-08",
+   "tls_endpoints": [
+    { "host": "api.stripe.com", "port": 443, "expected_kex_group": "classical" }
+   ],
+   "expected_kex_group": "classical",
+   "at_rest_pqc_status": "unverified",
+   "signing_pqc_status": "n/a-no-signing",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
    "tracking_issue": "#13768",
-   "notes": "Payment processing (expenses.md status test-mode); TLS KEX probing tracked in Wave 1 (#13768)."
+   "notes": "Payment processing (expenses.md status test-mode); webhooks use HMAC-SHA256 (Class A Grover-safe); api.stripe.com currently negotiates classical X25519 TLS 1.3; at-rest encryption unverified pending stores[] attestation."
   },
   {
    "provider": "Cloudflare",
    "tier": "tier-1",
+   "procurement_status": "active",
    "compliance_posture_key": "Cloudflare Inc",
    "dpa_status": "auto",
-   "retrieved_on": "2026-12-08",
+   "tls_endpoints": [
+    { "host": "api.cloudflare.com", "port": 443, "expected_kex_group": "X25519MLKEM768" }
+   ],
+   "expected_kex_group": "X25519MLKEM768",
+   "at_rest_pqc_status": "symmetric-256-grover-safe",
+   "signing_pqc_status": "classical-only",
+   "roadmap_url": "https://blog.cloudflare.com/post-quantum-to-the-origin/",
+   "target_date": "2027",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
+   "contract_renewal_date": "2028-02-16",
    "tracking_issue": "#13770",
-   "notes": "CDN, Tunnel, R2, Workers/DO, Load Balancing; edge/origin X25519MLKEM768 verification tracked #13770."
+   "notes": "CDN, Tunnel, R2, Workers/DO, Load Balancing; edge/origin X25519MLKEM768 and tunnel PQ hardening tracked #13770; soleur.ai 2-year domain renewal 2028-02-16."
   },
   {
    "provider": "Resend",
    "tier": "tier-1",
+   "procurement_status": "active",
    "compliance_posture_key": "Resend Inc",
    "dpa_status": "auto",
-   "retrieved_on": "2026-12-08",
+   "tls_endpoints": [
+    { "host": "api.resend.com", "port": 443, "expected_kex_group": "X25519MLKEM768" },
+    { "host": "api.svix.com", "port": 443, "expected_kex_group": "X25519MLKEM768" }
+   ],
+   "expected_kex_group": "X25519MLKEM768",
+   "at_rest_pqc_status": "unverified",
+   "signing_pqc_status": "rsa-1024-upgrade-tracked",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
    "tracking_issue": "#13768",
-   "notes": "Transactional/inbound/outbound email API; TLS KEX probing tracked in Wave 1 (#13768)."
+   "notes": "Transactional/inbound/outbound email API + Svix webhook delivery (api.svix.com); RSA-1024 DKIM keys tracked in asymmetric_primitives[] as resend.dkim_rsa1024."
   },
   {
    "provider": "Doppler",
    "tier": "tier-1",
+   "procurement_status": "active",
    "compliance_posture_key": "Doppler Inc",
    "dpa_status": "auto-verification-pending",
-   "retrieved_on": "2026-12-08",
+   "tls_endpoints": [
+    { "host": "api.doppler.com", "port": 443, "expected_kex_group": "X25519MLKEM768" }
+   ],
+   "expected_kex_group": "X25519MLKEM768",
+   "at_rest_pqc_status": "symmetric-256-grover-safe",
+   "signing_pqc_status": "n/a-no-signing",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
    "tracking_issue": "#13768",
    "notes": "Secrets manager (expenses.md free-tier); open Art. 28(3) DPA verification #1/5."
   },
   {
    "provider": "Anthropic",
    "tier": "tier-1",
+   "procurement_status": "active",
    "compliance_posture_key": "Anthropic PBC",
    "dpa_status": "auto",
-   "retrieved_on": "2026-12-08",
+   "tls_endpoints": [
+    { "host": "api.anthropic.com", "port": 443, "expected_kex_group": "X25519MLKEM768" }
+   ],
+   "expected_kex_group": "X25519MLKEM768",
+   "at_rest_pqc_status": "unverified",
+   "signing_pqc_status": "n/a-no-signing",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
    "tracking_issue": "#13768",
-   "notes": "LLM API provider; TLS KEX probing tracked in Wave 1 (#13768)."
+   "notes": "LLM API provider; api.anthropic.com negotiates X25519MLKEM768; no standalone vendor PQC roadmap URL verified/pinned; at-rest encryption unverified pending stores[] attestation."
+  },
+  {
+   "provider": "OpenAI",
+   "tier": "tier-1",
+   "procurement_status": "blocked",
+   "compliance_posture_key": "not-in-dpa-table",
+   "dpa_status": "not-in-dpa-table",
+   "expenses_provider": "not-in-expenses",
+   "tls_endpoints": [
+    { "host": "api.openai.com", "port": 443, "expected_kex_group": "X25519MLKEM768" }
+   ],
+   "expected_kex_group": "X25519MLKEM768",
+   "at_rest_pqc_status": "unverified",
+   "signing_pqc_status": "n/a-no-signing",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
+   "tracking_issue": "#13768",
+   "notes": "Blocked from customer-content execution pending DPA/transfer/CLO qualification (compliance-posture.md); probed informational-only (no P1 action-required paging; presence here neither establishes nor negates a processor relationship); no standalone vendor PQC roadmap URL verified/pinned."
   },
   {
    "provider": "GitHub",
    "tier": "tier-1",
+   "procurement_status": "active",
    "compliance_posture_key": "GitHub Inc",
    "dpa_status": "pending",
-   "retrieved_on": "2026-12-08",
+   "tls_endpoints": [
+    { "host": "api.github.com", "port": 443, "expected_kex_group": "classical" },
+    { "host": "ghcr.io", "port": 443, "expected_kex_group": "classical" }
+   ],
+   "ssh_endpoints": [
+    { "host": "github.com", "port": 22, "expected_kex_group": "mlkem768x25519-sha256" }
+   ],
+   "expected_kex_group": "classical",
+   "at_rest_pqc_status": "unverified",
+   "signing_pqc_status": "vendor-blocked",
+   "roadmap_url": "https://github.blog/security/cryptography/",
+   "target_date": "2027",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
    "tracking_issue": "#13768",
-   "notes": "Source hosting, Actions, GitHub App (RS256); open Art. 28(3) DPA #2/5."
+   "notes": "Source hosting, Actions, GHCR (ghcr.io folded here under one legal entity), SSH git (github.com:22 advertises mlkem768x25519-sha256), GitHub App (RS256); open Art. 28(3) DPA #2/5; at-rest encryption unverified pending stores[] attestation."
   },
   {
    "provider": "Flagsmith",
    "tier": "tier-1",
+   "procurement_status": "active",
    "compliance_posture_key": "Bullet Train Limited (Flagsmith)",
    "dpa_status": "auto",
-   "retrieved_on": "2026-12-08",
+   "tls_endpoints": [
+    { "host": "edge.api.flagsmith.com", "port": 443, "expected_kex_group": "classical" }
+   ],
+   "expected_kex_group": "classical",
+   "at_rest_pqc_status": "unverified",
+   "signing_pqc_status": "n/a-no-signing",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
    "tracking_issue": "#13768",
-   "notes": "Runtime feature flags; TLS KEX probing tracked in Wave 1 (#13768)."
+   "notes": "Runtime feature flags (monthly plan); edge.api.flagsmith.com currently negotiates classical X25519 TLS 1.3."
   },
   {
    "provider": "Better Stack",
    "tier": "tier-1",
+   "procurement_status": "active",
    "compliance_posture_key": "Better Stack s.r.o.",
    "dpa_status": "not-executed",
-   "retrieved_on": "2026-12-08",
+   "tls_endpoints": [
+    { "host": "in.logs.betterstack.com", "port": 443, "expected_kex_group": "X25519MLKEM768" },
+    { "host": "uptime.betterstack.com", "port": 443, "expected_kex_group": "X25519MLKEM768" }
+   ],
+   "expected_kex_group": "X25519MLKEM768",
+   "at_rest_pqc_status": "unverified",
+   "signing_pqc_status": "n/a-no-signing",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
    "tracking_issue": "#7529",
-   "notes": "Uptime/heartbeats and EU Logs; open Art. 28(3) DPA #3/5 (#7529 / #7825)."
+   "notes": "Uptime/heartbeats and EU Logs; open Art. 28(3) DPA #3/5 (#7529 / #7825); at-rest encryption cipher/attestation tracked as unverified in stores[].betterstack.logs (#6911)."
   },
   {
    "provider": "Proton AG",
    "tier": "tier-1",
+   "procurement_status": "active",
    "compliance_posture_key": "Proton AG",
    "dpa_status": "not-executed",
-   "retrieved_on": "2026-12-08",
    "expenses_provider": "Proton",
+   "tls_endpoints": [
+    { "host": "mail.proton.me", "port": 443, "expected_kex_group": "X25519MLKEM768" }
+   ],
+   "expected_kex_group": "X25519MLKEM768",
+   "at_rest_pqc_status": "unverified",
+   "signing_pqc_status": "classical-only",
+   "roadmap_url": "https://proton.me/blog/post-quantum-encryption",
+   "target_date": "2027",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
+   "contract_renewal_date": "2027-04-28",
    "tracking_issue": "#7845",
-   "notes": "Corporate email custody (legal@jikigai.com, ops@soleur.ai); open Art. 28(3) DPA #4/5 (#7845)."
+   "notes": "Corporate email custody (legal@jikigai.com, ops@soleur.ai); annual renewal 2027-04-28; open Art. 28(3) DPA #4/5 (#7845); tenant mailbox PQ OpenPGP key status unverified (re-verify alongside #7845)."
   },
   {
    "provider": "Sentry",
    "tier": "tier-1",
+   "procurement_status": "active",
    "compliance_posture_key": "not-in-dpa-table",
    "dpa_status": "not-in-dpa-table",
-   "retrieved_on": "2026-12-08",
+   "tls_endpoints": [
+    { "host": "sentry.io", "port": 443, "expected_kex_group": "X25519MLKEM768" },
+    { "host": "eu.sentry.io", "port": 443, "expected_kex_group": "X25519MLKEM768" },
+    { "host": "o450.ingest.de.sentry.io", "port": 443, "expected_kex_group": "X25519MLKEM768" }
+   ],
+   "expected_kex_group": "X25519MLKEM768",
+   "at_rest_pqc_status": "unverified",
+   "signing_pqc_status": "n/a-no-signing",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
    "tracking_issue": "#13768",
-   "notes": "EU error tracking and cron monitors (eu.sentry.io); not currently listed in compliance-posture.md Vendor DPA Status table."
+   "notes": "EU error tracking and cron monitors (eu.sentry.io); disclosed GDPR Art. 28 processor (docs/legal/privacy-policy.md §5.10, docs/legal/gdpr-policy.md §3.7/§10 item 14); pre-existing omission from compliance-posture.md Vendor DPA Status table; at-rest encryption unverified pending stores[] attestation."
   },
   {
    "provider": "Plausible",
    "tier": "tier-2",
+   "procurement_status": "probe-only",
    "compliance_posture_key": "Plausible Analytics (Plausible Insights OÜ)",
    "dpa_status": "pending",
-   "retrieved_on": "2026-12-08",
+   "tls_endpoints": [
+    { "host": "plausible.io", "port": 443, "expected_kex_group": "X25519MLKEM768" }
+   ],
+   "expected_kex_group": "X25519MLKEM768",
+   "at_rest_pqc_status": "unverified",
+   "signing_pqc_status": "n/a-no-signing",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
+   "contract_renewal_date": "2027-03-28",
    "tracking_issue": "#13768",
-   "notes": "Privacy-first analytics (EU); open Art. 28(3) DPA #5/5."
+   "notes": "Privacy-first analytics (EU); annual renewal 2027-03-28; open Art. 28(3) DPA #5/5."
+  },
+  {
+   "provider": "Google (osv.dev)",
+   "tier": "tier-2",
+   "procurement_status": "probe-only",
+   "compliance_posture_key": "Google LLC (osv.dev)",
+   "dpa_status": "auto",
+   "tls_endpoints": [
+    { "host": "api.osv.dev", "port": 443, "expected_kex_group": "X25519MLKEM768" }
+   ],
+   "expected_kex_group": "X25519MLKEM768",
+   "at_rest_pqc_status": "n/a-no-stored-data",
+   "signing_pqc_status": "n/a-no-signing",
+   "roadmap_url": "https://cloud.google.com/blog/products/identity-security/post-quantum-cryptography",
+   "target_date": "2027",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
+   "tracking_issue": "#13768",
+   "notes": "OSV.dev advisory API queried by skill-security-scan (package metadata only); completes 13/13 Vendor DPA Status table parity."
+  },
+  {
+   "provider": "xAI",
+   "tier": "tier-2",
+   "procurement_status": "probe-only",
+   "compliance_posture_key": "not-in-dpa-table",
+   "dpa_status": "not-in-dpa-table",
+   "tls_endpoints": [
+    { "host": "api.x.ai", "port": 443, "expected_kex_group": "X25519MLKEM768" }
+   ],
+   "expected_kex_group": "X25519MLKEM768",
+   "at_rest_pqc_status": "unverified",
+   "signing_pqc_status": "n/a-no-signing",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
+   "tracking_issue": "#13768",
+   "notes": "Operator dogfood LLM API (Grok); Tier-2 TLS probe only."
+  },
+  {
+   "provider": "Cognition",
+   "tier": "tier-2",
+   "procurement_status": "probe-only",
+   "compliance_posture_key": "not-in-dpa-table",
+   "dpa_status": "not-in-dpa-table",
+   "tls_endpoints": [
+    { "host": "api.devin.ai", "port": 443, "expected_kex_group": "X25519MLKEM768" }
+   ],
+   "expected_kex_group": "X25519MLKEM768",
+   "at_rest_pqc_status": "unverified",
+   "signing_pqc_status": "n/a-no-signing",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
+   "tracking_issue": "#13768",
+   "notes": "Devin CLI dev tooling; Tier-2 TLS probe only."
+  },
+  {
+   "provider": "Buttondown",
+   "tier": "tier-2",
+   "procurement_status": "probe-only",
+   "compliance_posture_key": "not-in-dpa-table",
+   "dpa_status": "not-in-dpa-table",
+   "tls_endpoints": [
+    { "host": "api.buttondown.com", "port": 443, "expected_kex_group": "X25519MLKEM768" }
+   ],
+   "expected_kex_group": "X25519MLKEM768",
+   "at_rest_pqc_status": "unverified",
+   "signing_pqc_status": "n/a-no-signing",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
+   "tracking_issue": "#13768",
+   "notes": "Newsletter and waitlist platform (free tier); disclosed GDPR Art. 28 processor (docs/legal/privacy-policy.md §5.3, docs/legal/gdpr-policy.md §3.6/§6/§10 item 6, Art. 30 PA-6); pre-existing omission from compliance-posture.md Vendor DPA Status table tracked under 2026-10-counsel-review-9579.md C5; tier-2 operational probe."
+  },
+  {
+   "provider": "Squarespace",
+   "tier": "tier-2",
+   "procurement_status": "probe-only",
+   "compliance_posture_key": "not-in-dpa-table",
+   "dpa_status": "not-in-dpa-table",
+   "expenses_provider": "Squarespace Domains II LLC",
+   "tls_endpoints": [
+    { "host": "domains.squarespace.com", "port": 443, "expected_kex_group": "X25519MLKEM768" }
+   ],
+   "expected_kex_group": "X25519MLKEM768",
+   "at_rest_pqc_status": "n/a-no-stored-data",
+   "signing_pqc_status": "n/a-no-signing",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
+   "contract_renewal_date": "2027-08-22",
+   "tracking_issue": "#7995",
+   "notes": "Domain registrar for jikigai.com (RDAP expiry 2027-08-22). jikigai.com currently returns NXDOMAIN (#7995), so probe targets registrar control plane domains.squarespace.com."
+  },
+  {
+   "provider": "FreeTSA",
+   "tier": "tier-2",
+   "procurement_status": "probe-only",
+   "compliance_posture_key": "not-in-dpa-table",
+   "dpa_status": "not-in-dpa-table",
+   "tls_endpoints": [
+    { "host": "freetsa.org", "port": 443, "expected_kex_group": "classical" }
+   ],
+   "expected_kex_group": "classical",
+   "at_rest_pqc_status": "n/a-no-stored-data",
+   "signing_pqc_status": "vendor-blocked",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
+   "tracking_issue": "#13779",
+   "notes": "RFC 3161 TSA for 10+ year CLA archival timestamps; archival PQ re-timestamping planned in Wave 4 (#13779)."
+  },
+  {
+   "provider": "Sigstore",
+   "tier": "tier-2",
+   "procurement_status": "probe-only",
+   "compliance_posture_key": "not-in-dpa-table",
+   "dpa_status": "not-in-dpa-table",
+   "tls_endpoints": [
+    { "host": "fulcio.sigstore.dev", "port": 443, "expected_kex_group": "X25519MLKEM768" },
+    { "host": "rekor.sigstore.dev", "port": 443, "expected_kex_group": "X25519MLKEM768" }
+   ],
+   "expected_kex_group": "X25519MLKEM768",
+   "at_rest_pqc_status": "n/a-no-stored-data",
+   "signing_pqc_status": "vendor-blocked",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
+   "tracking_issue": "#13768",
+   "notes": "Keyless OCI image signing (Fulcio/Rekor); transport negotiates X25519MLKEM768 while upstream cosign/Fulcio signing remains classical ECDSA/Ed25519."
+  },
+  {
+   "provider": "npm",
+   "tier": "tier-2",
+   "procurement_status": "probe-only",
+   "compliance_posture_key": "not-in-dpa-table",
+   "dpa_status": "not-in-dpa-table",
+   "tls_endpoints": [
+    { "host": "registry.npmjs.org", "port": 443, "expected_kex_group": "X25519MLKEM768" }
+   ],
+   "expected_kex_group": "X25519MLKEM768",
+   "at_rest_pqc_status": "n/a-no-stored-data",
+   "signing_pqc_status": "classical-only",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
+   "tracking_issue": "#13768",
+   "notes": "JavaScript package registry; Tier-2 TLS probe only."
+  },
+  {
+   "provider": "Docker Hub",
+   "tier": "tier-2",
+   "procurement_status": "probe-only",
+   "compliance_posture_key": "not-in-dpa-table",
+   "dpa_status": "not-in-dpa-table",
+   "tls_endpoints": [
+    { "host": "registry-1.docker.io", "port": 443, "expected_kex_group": "X25519MLKEM768" }
+   ],
+   "expected_kex_group": "X25519MLKEM768",
+   "at_rest_pqc_status": "n/a-no-stored-data",
+   "signing_pqc_status": "n/a-no-signing",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
+   "tracking_issue": "#13768",
+   "notes": "Base container image registry; Tier-2 TLS probe only."
+  },
+  {
+   "provider": "Canonical",
+   "tier": "tier-2",
+   "procurement_status": "probe-only",
+   "compliance_posture_key": "not-in-dpa-table",
+   "dpa_status": "not-in-dpa-table",
+   "tls_endpoints": [
+    { "host": "archive.ubuntu.com", "port": 443, "expected_kex_group": "classical" },
+    { "host": "security.ubuntu.com", "port": 443, "expected_kex_group": "classical" }
+   ],
+   "expected_kex_group": "classical",
+   "at_rest_pqc_status": "n/a-no-stored-data",
+   "signing_pqc_status": "classical-only",
+   "roadmap_url": "none-published",
+   "target_date": "unannounced",
+   "retrieved_on": "2026-12-09",
+   "verify_by": "2027-06-07",
+   "tracking_issue": "#13777",
+   "notes": "Ubuntu LTS OS packages (ubuntu-24.04 -> ubuntu-26.04 fleet upgrade tracked #13777); Tier-2 TLS probe only."
+  }
+ ],
+ "soleur_endpoints": [
+  {
+   "host": "soleur.ai",
+   "port": 443,
+   "protocol": "tls",
+   "expected_kex_group": "X25519MLKEM768",
+   "probe_status": "active",
+   "notes": "Public marketing and docs edge (Cloudflare proxy); measured X25519MLKEM768."
+  },
+  {
+   "host": "app.soleur.ai",
+   "port": 443,
+   "protocol": "tls",
+   "expected_kex_group": "X25519MLKEM768",
+   "probe_status": "active",
+   "notes": "Web platform production edge (Cloudflare proxy); measured X25519MLKEM768. Soleur Hetzner host TCP/22 ports are var.admin_ips-firewalled (firewall.tf) and verified host-side in #13771."
+  },
+  {
+   "host": "api.soleur.ai",
+   "port": 443,
+   "protocol": "tls",
+   "expected_kex_group": "X25519MLKEM768",
+   "probe_status": "active",
+   "notes": "Unproxied customer auth, OAuth callback, and PostgREST API edge (DNS-only CNAME to Supabase custom domain, dns.tf); live-measured X25519MLKEM768."
+  },
+  {
+   "host": "keyward.soleur.ai",
+   "port": 443,
+   "protocol": "tls",
+   "expected_kex_group": "X25519MLKEM768",
+   "probe_status": "not-yet-deployed",
+   "tracking_issue": "#13620",
+   "notes": "Keyward LUKS key-release Worker route (expenses.md approved-not-billing, #13620/#13762); currently NXDOMAIN, probe emits upgrade notice once DNS resolves."
   }
  ]
 }

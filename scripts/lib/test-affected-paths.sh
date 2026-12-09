@@ -5398,6 +5398,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_TOKEN_DRIFT_WORKFLOW_CAUSES_TEST_SH_PATHS=(
 # (byok.ts; Guard 3). Fixture trees are writes.
 AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "scripts/lint-encryption-posture.py"
+  "scripts/lib/encryption_posture/"
   "scripts/lint-encryption-posture.test.sh"
   "scripts/encryption-posture-ledger.json"
   "scripts/encryption-posture-ledger.schema.json"
@@ -5766,5 +5767,18 @@ AFFECTED_APPS_KEYWARD_WORKER_PATHS=(
   "apps/web-platform/infra/uptime-alerts.tf"
   "apps/web-platform/infra/keyward-account.tf"
   "apps/web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# plugins/soleur/test/pqc-provider-probe.test.sh (#13768 / ADR-343) — exercises
+# scripts/probe-pqc-compliance.sh, scripts/lib/pqc_probe/{tls_probe.go,evaluate.py},
+# and .github/workflows/scheduled-terraform-drift.yml job pqc-provider-probe.
+AFFECTED_PLUGINS_SOLEUR_TEST_PQC_PROVIDER_PROBE_TEST_SH_PATHS=(
+  "plugins/soleur/test/pqc-provider-probe.test.sh"
+  "scripts/probe-pqc-compliance.sh"
+  "scripts/lib/pqc_probe/"
+  "scripts/encryption-posture-ledger.json"
+  "scripts/encryption-posture-ledger.schema.json"
+  ".github/workflows/scheduled-terraform-drift.yml"
   "scripts/lib/test-affected-paths.sh"
 )

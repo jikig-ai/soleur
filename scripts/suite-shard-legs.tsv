@@ -315,6 +315,7 @@ plugins/soleur/test/pencil-setup-skill-cli-form.test.sh	6
 plugins/soleur/test/playwright-host-runner-pin.test.sh	2
 plugins/soleur/test/plugin-version.test.sh	10
 plugins/soleur/test/postmerge-inngest-family.test.sh	2
+plugins/soleur/test/pqc-provider-probe.test.sh	2
 plugins/soleur/test/pr-fanout-ledger.test.sh	2
 plugins/soleur/test/pr-overlap-preflight.test.sh	5
 plugins/soleur/test/preflight-check10-suite-integrity.test.sh	7
