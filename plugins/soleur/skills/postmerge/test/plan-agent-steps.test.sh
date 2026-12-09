@@ -667,8 +667,8 @@ assert_eq "0|0" "$(printf '%s\n' "$P585_FENCE" | grep -c -e '--list' -e 'eval')|
   "PS20: the fence has no --list or eval, and the whole SKILL.md has no 'bash -c'"
 CD_LN="$(printf '%s\n' "$P585_FENCE" | grep -nxE '[[:space:]]*cd "\$wt" \|\| exit 1' | head -1 | cut -d: -f1)"
 CALL_LN="$(printf '%s\n' "$P585_FENCE" | grep -nF 'plan-agent-steps.sh' | head -1 | cut -d: -f1)"
-assert_eq "yes" "$([[ -n "$CD_LN" && -n "$CALL_LN" && "$CD_LN" -lt "$CALL_LN" ]] && echo yes || echo no)" \
-  "PS20: the fence cd's into the merge-tree worktree (\`cd \"\$wt\" || exit 1\`) before the call, so the classifier reads that tree"
+assert_eq "yes" "$([[ -n "$CD_LN" && -n "$CALL_LN" && "$CALL_LN" -eq $((CD_LN + 1)) ]] && echo yes || echo no)" \
+  "PS20: the call is the line right after \`cd \"\$wt\" || exit 1\`, so the classifier reads the merge tree (no cd between them)"
 assert_eq "yes|yes" "$(case "$P585_FENCE" in *"git worktree add --detach"*) echo yes ;; *) echo no ;; esac)|$(case "$P585_FENCE" in *classifier-error*) echo yes ;; *) echo no ;; esac)" \
   "PS20: the fence makes a detached worktree and reports classifier-error on failure"
 
