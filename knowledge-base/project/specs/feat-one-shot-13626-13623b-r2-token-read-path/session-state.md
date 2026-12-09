@@ -48,3 +48,4 @@ dedup: ~62 raw -> 44 unique; P1 0, P2 7 (all fixed), rest P3. Seat reports: /var
 | docs: tense, R2-O0, remint reader, symptom rows, ledger two-hop, headroom 488k, table->pointer | git-history-analyzer, observability, data-integrity-guardian, performance-oracle, code-simplicity-reviewer, pattern-recognition-specialist | 8e45111dd9 |
 | declined (taste/ruling) | code-simplicity-reviewer, code-quality-analyst | decision-challenges.md rows "Review (2026-12-09)" |
 | drift email wrong stage (pre-existing) | observability | #13815 |
+cto_spawns=2 (plan phase 1, ship technical-ruling gate 1)
