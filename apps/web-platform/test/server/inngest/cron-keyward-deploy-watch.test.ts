@@ -19,6 +19,20 @@ const h = vi.hoisted(() => {
   };
 });
 
+// The verdict line's carrier is the watcher's module-scope pino at WARN (cert-reissue-marker.ts
+// H-T1/H-T2): real pino serialization into a capture buffer, so the tests read the emitted level
+// and msg exactly as Vector would, not a vi.fn() call record.
+const pinoLines = vi.hoisted(() => [] as string[]);
+vi.mock("pino", async (importOriginal) => {
+  const actual = (await importOriginal()) as Record<string, unknown>;
+  const realPino = actual.default as (o: unknown, d: unknown) => unknown;
+  return {
+    ...actual,
+    // Object.assign keeps pino's statics (pino.levels, pino.stdSerializers) that server/logger.ts reads.
+    default: Object.assign((opts: unknown) => realPino(opts, { write: (s: string) => void pinoLines.push(s) }), realPino),
+  };
+});
+
 vi.mock("@octokit/core", () => ({
   Octokit: class {
     request = h.requestSpy;
@@ -580,13 +594,37 @@ describe("cron-keyward-deploy-watch (Guard 2)", () => {
   });
 
   describe("keyward_watch_verdict: one structured line on every run", () => {
-    const verdictCalls = () => logger.info.mock.calls.filter((c) => String(c[1]).startsWith("keyward_watch_verdict "));
-    const verdictLines = () => verdictCalls().map((c) => c[0] as Obj);
-    const verdictMessages = () => verdictCalls().map((c) => c[1] as string);
+    const verdictRows = () =>
+      pinoLines
+        .flatMap((l) => l.split("\n").filter(Boolean))
+        .map((l) => JSON.parse(l) as Obj)
+        .filter((r) => String(r.msg).startsWith("keyward_watch_verdict "));
+    const FIELDS = ["fn", "verdict", "trigger", "main_sha", "event_id", "events"] as const;
+    const verdictLines = () => verdictRows().map((r) => Object.fromEntries(FIELDS.map((k) => [k, r[k]])) as Obj);
+    const verdictMessages = () => verdictRows().map((r) => r.msg as string);
+    const ctxLoggerVerdictCalls = () =>
+      [logger.info, logger.warn, logger.error].flatMap((fn) => fn.mock.calls).filter((c) => c.some((a) => String(a).includes("keyward_watch_verdict")));
     const MAIN_SHA = "a".repeat(10);
     const MANUAL = { name: "cron/keyward-deploy-watch.manual-trigger", data: {} };
 
-    beforeEach(() => logger.info.mockClear());
+    beforeEach(() => {
+      pinoLines.length = 0;
+      logger.info.mockClear();
+      logger.warn.mockClear();
+      logger.error.mockClear();
+    });
+
+    it("carrier: module pino at WARN (level 40, so Vector's warn filter ships it), never the ctx logger", async () => {
+      installWorld(greenWorld());
+      await run(MANUAL);
+      const rows = verdictRows();
+      expect(rows).toHaveLength(1);
+      expect(rows[0].level).toBe(40);
+      expect(rows[0].component).toBe("keyward");
+      // pii_scrub_drop_userdata deletes a top-level `message`; the k=v text rides pino's `msg`.
+      expect(rows[0]).not.toHaveProperty("message");
+      expect(ctxLoggerVerdictCalls()).toEqual([]);
+    });
 
     it("green", async () => {
       installWorld(greenWorld());

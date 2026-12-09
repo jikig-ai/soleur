@@ -44,13 +44,21 @@
  * (sentry_cron_monitor.cron_keyward_deploy_watch), so a watcher that stops
  * running is visible too. There is no cross-run state.
  *
- * Every run also logs one `keyward_watch_verdict` line (pino, so Better Stack)
- * with verdict=green|drift|blind, trigger=<event name>, main_sha, event_id and
- * events=[event:cause, ...]. It is the positive signal a manual trigger is
- * verified by: green means no deploy_mismatch and no watch_blind (deploy_seen
- * alone is still green). The same fields are in the MESSAGE text as k=v pairs
- * because Better Stack rows are double-encoded JSON: a substring grep matches
- * `verdict=green` in the message but never the escaped structured field. Read:
+ * Every run also logs one `keyward_watch_verdict` line with verdict=green|drift|blind,
+ * trigger=<event name>, main_sha, event_id and events=[event:cause, ...]. It is
+ * the positive signal a manual trigger is verified by: green means no
+ * deploy_mismatch and no watch_blind (deploy_seen alone is still green). It goes
+ * through this module's own pino instance at WARN (verdictLog), never the Inngest
+ * ctx logger: the client passes no `logger:`, so ctx.logger is a ConsoleLogger
+ * behind a ProxyLogger muted on memoization passes, and Vector's
+ * `[transforms.app_container_warn_filter]` ships pino only at level >= 40 (see
+ * server/cert-reissue-marker.ts H-T1/H-T2, server/compound-promote-marker.ts).
+ * Path: pino WARN -> container stdout -> journald (CONTAINER_NAME=soleur-web-platform)
+ * -> Vector app_container_journald -> app_container_warn_filter -> pii_scrub_*
+ * -> sinks.betterstack -> Better Stack source soleur-inngest-vector-prd. The same
+ * fields are in the MESSAGE text (pino `msg`) as k=v pairs because Better Stack
+ * rows are double-encoded JSON: a substring grep matches `verdict=green` in the
+ * message but never the escaped structured field. Read:
  *   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep keyward_watch_verdict
  *
  * Credentials: KEYWARD_WATCH_CF_TOKEN only (account Workers Scripts Read and
@@ -59,6 +67,7 @@
  * token. Neither can change keyward. The account id is not configuration:
  * no account or zone id is read from the environment.
  */
+import pino from "pino";
 import { inngest } from "@/server/inngest/client";
 import { keywardModuleHash, type KeywardModule } from "@/server/inngest/_keyward-module-hash";
 import { reportSilentFallback } from "@/server/observability";
@@ -66,6 +75,11 @@ import { type HandlerArgs, mintInstallationToken, postSentryHeartbeat, REPO_NAME
 
 const FUNCTION_NAME = "cron-keyward-deploy-watch";
 const SENTRY_MONITOR_SLUG = "cron-keyward-deploy-watch";
+
+// Dedicated module-scope pino for the verdict line, the cert-reissue-marker.ts form: WARN so
+// Vector ships it, no hook/formatter/redact, so it carries infrastructure facts only (verdict,
+// event name, a commit sha, ids, event:cause pairs), never a user id or secret.
+const verdictLog = pino({ base: { component: "keyward" } });
 
 /**
  * What apps/keyward/infra/worker.tf and apps/keyward/worker/src/config.js declare
@@ -523,10 +537,15 @@ export async function cronKeywardDeployWatchHandler({ event, step, logger, runId
       event_id: eventIdOf(event, runId),
       events: failures.map((f) => `${f.event}:${f.cause}`),
     };
-    logger.info(
-      line,
-      `keyward_watch_verdict verdict=${line.verdict} trigger=${line.trigger} main_sha=${line.main_sha ?? "none"} event_id=${line.event_id} events=${line.events.join(",") || "none"}`,
-    );
+    // Module pino at WARN, never the ctx logger (see the header): fail-open, a log failure must not red the cron.
+    try {
+      verdictLog.warn(
+        line,
+        `keyward_watch_verdict verdict=${line.verdict} trigger=${line.trigger} main_sha=${line.main_sha ?? "none"} event_id=${line.event_id} events=${line.events.join(",") || "none"}`,
+      );
+    } catch {
+      // fail-open, as emitCertReissueMarker.
+    }
   });
 
   // Liveness: the check-in is ok when the watcher could see everything. A blind read
