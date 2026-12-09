@@ -5406,6 +5406,10 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   ".github/actions/cf-tunnel-registry-bridge/action.yml"
   ".github/actions/cf-tunnel-ssh-bridge/action.yml"
   ".github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh"
+  ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh"
+  ".github/actions/cf-tunnel-ssh-bridge/teardown.sh"
+  "scripts/lib/jump-dial.sh"
+  "scripts/lib/jump-holder.sh"
   ".github/workflows/build-inngest-bootstrap-image.yml"
   ".github/workflows/build-inngest-config-bundle.yml"
   ".github/workflows/cla-evidence-timestamp.yml"
@@ -5592,6 +5596,21 @@ AFFECTED_APPS_WEB_PLATFORM_INFRA_BASTION_HOSTKEY_PROOF_PATHS=(
   "apps/web-platform/infra/bastion-hostkey-proof.sh"
   "apps/web-platform/infra/bastion-hostkey-proof.test.sh"
   "apps/web-platform/infra/fixtures/bastion-hostkey-proof/"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
+# scripts/capture-bastion-host-key (#12867 J-a, T2) — one hop into bastion-ssh-host-key.test.sh, which reads the
+# archived bastion plans (`git grep` for the published fingerprint) and the committed pin.
+AFFECTED_SCRIPTS_CAPTURE_BASTION_HOST_KEY_PATHS=(
+  "apps/web-platform/infra/bastion-ssh-host-key.test.sh"
+  "apps/web-platform/infra/bastion-ssh-host-key.pub"
+  "knowledge-base/project/plans/archive"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
+# tests/scripts/jump-holder-gate (#12867 J-a) — reads the bastion runbook's J-a sections as text.
+AFFECTED_TESTS_SCRIPTS_JUMP_HOLDER_GATE_PATHS=(
+  "knowledge-base/engineering/operations/runbooks/bastion-host.md"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 

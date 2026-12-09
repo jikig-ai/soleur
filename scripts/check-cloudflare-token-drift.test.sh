@@ -1961,7 +1961,19 @@ fi
 # gate step left the suite fully green. That is the exact class this file's preamble
 # claims to avoid, committed by the assertions immediately below it.
 echo "W3: a DEAD verdict fails the bridge with the terminal reason ci_ssh_access_denied"
-if grep -qE '^\s*echo "::error::ci_ssh_access_denied' "$BRIDGE_ACTION"; then
+# Scoped to the GATE step (the step holding the scoped --json-file invocation, as W6 finds it). Since J-a
+# (#12867) the jump up-check step emits the same enum, so a file-wide grep stayed green with the gate step
+# deleted and the M1 mutant was caught only by other rows.
+W3_GATE_LINE=$(scoped_gate_lines "$BRIDGE_ACTION" | grep -E -- '--json-file' | head -1 | cut -d: -f1)
+W3_EMITS=0
+if [[ -n "$W3_GATE_LINE" ]]; then
+  W3_EMITS=$(awk -v g="$W3_GATE_LINE" '
+    /^    - (name|uses|shell|run|id|if|with|env):/ { if (NR <= g) s = NR; else if (!e) e = NR }
+    { line[NR] = $0 }
+    END { if (!e) e = NR + 1; for (i = s; i < e; i++) if (line[i] ~ /^[[:space:]]*echo "::error::ci_ssh_access_denied/) n++; print n + 0 }
+  ' "$BRIDGE_ACTION")
+fi
+if [[ "$W3_EMITS" -gt 0 ]]; then
   pass "dead credential emits a named terminal reason"
 else
   fail "the gate must EMIT ci_ssh_access_denied (echo \"::error::…\") — a header comment naming the enum is not the gate"

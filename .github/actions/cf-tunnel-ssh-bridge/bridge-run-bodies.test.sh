@@ -178,7 +178,8 @@ if [[ "$fwd" == 1 ]]; then
 fi
 # An authenticated login (`<alias> true` with no -v; jump_dial_check always passes -v) reads its alias's mode from the
 # `<alias> <mode>` lines of $SB/login.mode (default ok).
-if [[ "${args[-1]}" == true ]] && ! printf '%s\n' "${args[@]}" | grep -qx -- -v; then
+has_v=false; for a in "${args[@]}"; do [[ "$a" == -v ]] && has_v=true; done
+if [[ "${args[-1]}" == true && "$has_v" == false ]]; then
   case "$(awk -v a="${args[-2]}" '$1 == a { print $2; f = 1; exit } END { if (!f) print "ok" }' "$SB/login.mode" 2>/dev/null || echo ok)" in
     ok) exit 0 ;;
     denied) echo "root@10.0.1.11: Permission denied (publickey)." >&2; exit 255 ;;
