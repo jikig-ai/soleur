@@ -32,7 +32,6 @@ import { logApprovalMarker, reportApprovalOp } from "@/server/approval/ops";
 
 export const dynamic = "force-dynamic";
 
-
 async function decideHandler(req: Request, user: VerifiedUser): Promise<Response> {
   // Path shape: /api/approvals/<id>/decide (withUserRateLimit does not thread Next's dynamic params).
   const id = new URL(req.url).pathname.split("/").filter(Boolean).at(-2) ?? "";

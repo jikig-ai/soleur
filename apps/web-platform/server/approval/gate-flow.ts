@@ -144,7 +144,6 @@ async function boundedByAbort(fn: () => Promise<void>, signal: AbortSignal, dead
   }
 }
 
-
 /**
  * Every DEFINED value in the snapshot must appear, equal, in the canonical fields: an argument the canonical object
  * does not carry is an argument the Owner was never shown and the hash does not bind. (Zod strips unknown keys when

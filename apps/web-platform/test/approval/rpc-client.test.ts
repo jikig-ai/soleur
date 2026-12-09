@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { toApprovalRpcClient } from "@/server/approval/rpc-client";
 import type { RpcResult } from "@/server/approval/service";
 
-// AC-A16 / AC11 (#11534, task 8.1 of #11637): the one approval RPC adapter. It narrows a Supabase client to the
+// AC-A16 / AC11 (#11534, task 8.1 of #11637): the approval RPC adapter. It narrows a Supabase client to the
 // `rpc` slice at run time (CTO H7) without changing how the call is made: the method is called ON the client (supabase-js
 // reads `this`), a rejection propagates, and the name, the arguments and the result pass through unchanged.
 
@@ -36,5 +36,12 @@ describe("toApprovalRpcClient", () => {
     expect(await client.rpc("decide_approval", args)).toBe(result);
     expect(calls).toEqual([["decide_approval", args]]);
     expect(calls[0][1]).toBe(args);
+  });
+
+  it("returns a fresh object whose only key is rpc, never the client itself (the run-time narrowing)", () => {
+    const client = { rpc: () => Promise.resolve<RpcResult>({ data: null, error: null }), from: () => "table", auth: {} };
+    const w = toApprovalRpcClient(client);
+    expect(w).not.toBe(client);
+    expect(Object.keys(w)).toEqual(["rpc"]);
   });
 });

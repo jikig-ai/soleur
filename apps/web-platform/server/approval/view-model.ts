@@ -53,7 +53,6 @@ export type ApprovalRead =
   | { kind: "removed" }
   | { kind: "unverifiable"; cause: UnverifiableCause };
 
-
 /** A name with a card: the eight tool-call names and the credential vend. */
 const hasCard = (t: unknown): boolean => typeof t === "string" && (isToolCallApprovalTool(t) || t === CREDENTIAL_VEND_TOOL);
 
