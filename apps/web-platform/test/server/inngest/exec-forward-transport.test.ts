@@ -451,7 +451,9 @@ describe("startInngestExecReceiver", () => {
           });
           sock.once("error", reject);
         }),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({
+        code: expect.stringMatching(/ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION|ERR_SSL_UNSUPPORTED_PROTOCOL|ECONNRESET/),
+      });
     } finally {
       await closeAll(receiver, app);
     }
@@ -533,6 +535,45 @@ describe("startInngestExecReceiver", () => {
       expect(kexCallsAfterReset).toHaveLength(2);
     } finally {
       await closeAll(upstreamA, upstreamB);
+    }
+  });
+
+  it("forwardStepCall emits exec_forward_kex even on reused keep-alive sockets after reset without leaking socket timeout listeners (#13769)", async () => {
+    const keepAliveUpstream = createHttpsServer(
+      { key: tls.KEY, cert: tls.CERT, minVersion: "TLSv1.3" },
+      (_req, res) => {
+        res.writeHead(200, { "content-type": "application/json", connection: "keep-alive" });
+        res.end('{"keepAlive":true}');
+      },
+    );
+    await new Promise<void>((r) => keepAliveUpstream.listen(0, "127.0.0.1", r));
+    const port = (keepAliveUpstream.address() as AddressInfo).port;
+
+    try {
+      const callOnce = async () => {
+        const res = await forwardStepCall(
+          new Request("https://app.soleur.ai/api/inngest?fnId=ka", { method: "POST", body: "{}" }),
+          { ca: tls.CERT, target: `https://127.0.0.1:${port}/api/inngest` },
+        );
+        expect(res.status).toBe(200);
+        await res.text();
+      };
+
+      await callOnce();
+      __resetExecForwardKexLogForTests();
+      await callOnce();
+      const kexCalls = mockLogWarn.mock.calls.filter(
+        (c) => typeof c[0] === "object" && (c[0] as Record<string, unknown>)?.event === "exec_forward_kex",
+      );
+      expect(kexCalls).toHaveLength(2);
+      expect(kexCalls[1][0]).toEqual({
+        event: "exec_forward_kex",
+        peer: "127.0.0.1",
+        tlsProtocol: "TLSv1.3",
+        kexGroup: "X25519MLKEM768",
+      });
+    } finally {
+      await closeAll(keepAliveUpstream);
     }
   });
 });

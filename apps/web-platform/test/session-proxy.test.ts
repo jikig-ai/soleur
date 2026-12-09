@@ -381,7 +381,27 @@ describe("session-proxy TLS 1.3 enforcement & KEX telemetry (#13769)", () => {
           });
           sock.once("error", reject);
         }),
-      ).rejects.toThrow();
+      ).rejects.toMatchObject({
+        code: expect.stringMatching(/ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION|ERR_SSL_UNSUPPORTED_PROTOCOL|ECONNRESET/),
+      });
+
+      // Positive control: a TLS 1.3 client handshakes cleanly against the same server.
+      const proto = await new Promise<string | null>((resolve, reject) => {
+        const sock = tlsConnect({
+          host: "127.0.0.1",
+          port,
+          ca: proxyTls.CERT,
+          rejectUnauthorized: true,
+          minVersion: "TLSv1.3",
+        });
+        sock.once("secureConnect", () => {
+          const p = sock.getProtocol();
+          sock.end();
+          resolve(p);
+        });
+        sock.once("error", reject);
+      });
+      expect(proto).toBe("TLSv1.3");
     } finally {
       server!.closeAllConnections?.();
       await new Promise<void>((r) => server!.close(() => r()));
@@ -455,14 +475,14 @@ describe("session-proxy TLS 1.3 enforcement & KEX telemetry (#13769)", () => {
       const client = new FakeWs();
       await new Promise<void>((resolve, reject) => {
         const timer = setTimeout(() => reject(new Error("timed out waiting for upgrade")), 5000);
-        // Wait for server to accept and proxy_ready to be processed by sending a client frame after upgrade
+        // Wait for server to accept and send proxy_ready, then close deterministically (no sleep).
         wss.once("connection", (srvWs) => {
           srvWs.once("message", () => {
-            clearTimeout(timer);
-            setTimeout(() => {
-              client.emit("close", 1000, Buffer.from("done"));
+            srvWs.once("close", () => {
+              clearTimeout(timer);
               resolve();
-            }, 30);
+            });
+            queueMicrotask(() => client.emit("close", 1000, Buffer.from("done")));
           });
         });
         void proxyClientToOwner({

@@ -66,16 +66,39 @@ export type OriginTlsKexCapState =
   | (string & {});
 
 let originTlsKexCap: OriginTlsKexCapState = "inactive";
+let activeGeneration = 0;
 
 export function getOriginTlsKexCapability(): OriginTlsKexCapState {
   return originTlsKexCap;
 }
 
-export function setOriginTlsKexCapability(state: OriginTlsKexCapState): void {
+/**
+ * Claim a fresh monotonic generation for a starting origin-TLS listener and
+ * immediately transition the capability state to `"pending"` so loopback
+ * `/internal/metrics` polls during startup retry instead of breaking on `"inactive"`.
+ */
+export function claimOriginTlsKexGeneration(): number {
+  activeGeneration += 1;
+  originTlsKexCap = "pending";
+  return activeGeneration;
+}
+
+export function setOriginTlsKexCapability(
+  state: OriginTlsKexCapState,
+  generation?: number,
+): void {
+  if (generation !== undefined && generation !== activeGeneration) return;
   originTlsKexCap = state;
 }
 
-/** Test seam: restore the default "inactive" state between test cases. */
+/** Reset capability state to `"inactive"` only if `generation` is still the active owner. */
+export function clearOriginTlsKexCapability(generation: number): void {
+  if (generation !== activeGeneration) return;
+  originTlsKexCap = "inactive";
+}
+
+/** Test seam: invalidate any prior generation and restore the default "inactive" state. */
 export function __resetOriginTlsKexCapabilityForTests(): void {
+  activeGeneration += 1;
   originTlsKexCap = "inactive";
 }

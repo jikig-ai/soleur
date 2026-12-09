@@ -63,6 +63,8 @@ import { reportSilentFallback, warnSilentFallback } from "./observability";
 import { formatTlsKexSummary } from "./proxy-tls";
 import {
   CLOUDFLARE_ORIGIN_CA_ROOTS,
+  claimOriginTlsKexGeneration,
+  clearOriginTlsKexCapability,
   setOriginTlsKexCapability,
 } from "./origin-tls-kex-state";
 
@@ -275,12 +277,14 @@ export function startOriginTlsListener(params: {
   /** 0 asks the OS for a free port (tests). */
   port?: number;
   onListening?: (port: number) => void;
+  /** Optional test hook fired synchronously after the loopback TLS probe socket is created. */
+  onKexProbeStart?: () => void;
   /** Optional callback fired when the non-fatal loopback TLS 1.3 capability probe settles. */
   onKexProbeDone?: (result: { tlsProtocol: string; kexGroup: string }) => void;
   /** Injected in tests; defaults to a Sentry flush (bounded) then process.exit. Only called in REQUIRED mode. */
   exit?: (code: number) => void;
 }): OriginTlsListener | null {
-  setOriginTlsKexCapability("inactive");
+  clearOriginTlsKexCapability(claimOriginTlsKexGeneration());
   const env = params.env ?? process.env;
   const required = env[ORIGIN_TLS_REQUIRED_ENV] === "1";
   // The default exit first stops the plain :80 server accepting (the flush below can take up to 2.25 s, and a dying REQUIRED
@@ -411,8 +415,12 @@ export function startOriginTlsListener(params: {
   let probeCancelled = false;
   let probeSocket: TLSSocket | null = null;
   let probeTimer: NodeJS.Timeout | null = null;
+  // Claim a fresh generation and mark capability "pending" BEFORE httpsServer.listen()
+  // so a fast /internal/metrics poll during startup retries instead of breaking on "inactive".
+  const probeGen = claimOriginTlsKexGeneration();
   const cancelProbe = (): void => {
     probeCancelled = true;
+    clearOriginTlsKexCapability(probeGen);
     if (probeTimer) {
       clearTimeout(probeTimer);
       probeTimer = null;
@@ -448,6 +456,7 @@ export function startOriginTlsListener(params: {
       });
       return;
     }
+    clearOriginTlsKexCapability(probeGen);
     reportSilentFallback(null, {
       feature: "origin_tls",
       op: "listen",
@@ -501,17 +510,16 @@ export function startOriginTlsListener(params: {
     // certificate verification (`rejectUnauthorized: true`, leaf + bundled Cloudflare Origin
     // CA roots) and leaf `fingerprint256` equality. Bounded, unref'd, and strictly non-fatal
     // (never exits even under ORIGIN_TLS_REQUIRED=1, never reports to Sentry).
-    if (probeCancelled || closing || !httpsServer.listening) return;
-    setOriginTlsKexCapability("pending");
+    if (probeCancelled || !httpsServer.listening) return;
     let probeSettled = false;
     const settleProbe = (tlsProtocol: string, kexGroup: string): void => {
-      if (probeSettled || probeCancelled || closing || !httpsServer.listening) return;
+      if (probeSettled || probeCancelled || !httpsServer.listening) return;
       probeSettled = true;
       if (probeTimer) {
         clearTimeout(probeTimer);
         probeTimer = null;
       }
-      setOriginTlsKexCapability(kexGroup);
+      setOriginTlsKexCapability(kexGroup, probeGen);
       log.warn(
         { port: boundPort, tlsProtocol, kexGroup, openssl: process.versions.openssl },
         "origin-tls: loopback KEX capability probe",
@@ -541,7 +549,7 @@ export function startOriginTlsListener(params: {
       probeTimer.unref();
       sock.once("secureConnect", () => {
         if (probeSocket === sock) probeSocket = null;
-        if (probeSettled || probeCancelled || closing || !httpsServer.listening) {
+        if (probeSettled || probeCancelled || !httpsServer.listening) {
           try {
             sock.end();
           } catch {
@@ -568,6 +576,7 @@ export function startOriginTlsListener(params: {
         if (probeSocket === sock) probeSocket = null;
         settleProbe("unknown", "probe_error");
       });
+      params.onKexProbeStart?.();
     } catch {
       settleProbe("unknown", "probe_error");
     }

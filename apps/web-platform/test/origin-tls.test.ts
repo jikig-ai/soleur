@@ -961,7 +961,7 @@ describe("loopback TLS 1.3 KEX capability self-probe (#13769, CTO T2)", () => {
     }
   });
 
-  test("fast close(), direct server.close(), and closeAllConnections() cancel loopback probe without leaking probe_error logs", async () => {
+  test("fast close(), direct server.close(), and closeAllConnections() cancel an in-flight loopback probe and reset state to inactive", async () => {
     const scenarios: Array<(l: OriginTlsListener) => void> = [
       (l) => l.close(),
       (l) => l.server.close(),
@@ -975,23 +975,70 @@ describe("loopback TLS 1.3 KEX capability self-probe (#13769, CTO T2)", () => {
       const http = createHttpServer((_req, res) => res.end("ok"));
       const onKexProbeDone = vi.fn();
       let listener: OriginTlsListener | null = null;
+      let stateBeforeListening: string | null = null;
       await new Promise<void>((resolve) => {
         listener = startOriginTlsListener({
           httpServer: http,
           env: envOf(good),
           port: 0,
-          onListening: () => {
+          onKexProbeStart: () => {
+            // Probe socket is now live and in-flight — shutdown must invoke cancelProbe().
+            listener!.server.once("close", () => resolve());
             shutdown(listener!);
-            resolve();
           },
           onKexProbeDone,
         });
+        // Immediately after startOriginTlsListener() returns (before listen callback),
+        // capability must already be "pending" so /internal/metrics polls retry.
+        stateBeforeListening = getOriginTlsKexCapability();
       });
-      await new Promise((r) => setTimeout(r, 40));
       http.close();
+      expect(stateBeforeListening).toBe("pending");
+      expect(getOriginTlsKexCapability()).toBe("inactive");
       const probeLogs = logged.filter((a) => a[1] === "origin-tls: loopback KEX capability probe");
       expect(probeLogs).toEqual([]);
       expect(onKexProbeDone).not.toHaveBeenCalled();
+    }
+  });
+
+  test("overlapping startOriginTlsListener generations prevent a stale listener from clobbering a newer listener's capability state", async () => {
+    const http1 = createHttpServer((_req, res) => res.end("ok"));
+    const http2 = createHttpServer((_req, res) => res.end("ok"));
+    let listener1: OriginTlsListener | null = null;
+    let listener2: OriginTlsListener | null = null;
+    try {
+      let resolve2!: (r: { tlsProtocol: string; kexGroup: string }) => void;
+      const done2 = new Promise<{ tlsProtocol: string; kexGroup: string }>((r) => {
+        resolve2 = r;
+      });
+      listener1 = startOriginTlsListener({
+        httpServer: http1,
+        env: envOf(good),
+        port: 0,
+      });
+      listener2 = startOriginTlsListener({
+        httpServer: http2,
+        env: envOf(good),
+        port: 0,
+        onKexProbeDone: resolve2,
+      });
+      await done2;
+      expect(getOriginTlsKexCapability()).toBe("X25519MLKEM768");
+      // Closing the older listener1 must NOT clear listener2's active state.
+      listener1?.closeAllConnections();
+      listener1?.close();
+      expect(getOriginTlsKexCapability()).toBe("X25519MLKEM768");
+      // Closing the active listener2 resets state to "inactive".
+      listener2?.closeAllConnections();
+      listener2?.close();
+      expect(getOriginTlsKexCapability()).toBe("inactive");
+    } finally {
+      listener1?.closeAllConnections();
+      listener1?.close();
+      listener2?.closeAllConnections();
+      listener2?.close();
+      http1.close();
+      http2.close();
     }
   });
 });

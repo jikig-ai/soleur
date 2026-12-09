@@ -66,9 +66,10 @@ export function createTlsKexReporter(
   const seen = new Set<string>();
   return {
     report(peer: string, socket: TLSSocket | null | undefined): void {
+      if (seen.size >= maxEntries) return;
       const { tlsProtocol, kexGroup } = formatTlsKexSummary(socket);
       const key = `${peer}|${tlsProtocol}|${kexGroup}`;
-      if (seen.has(key) || seen.size >= maxEntries) return;
+      if (seen.has(key)) return;
       seen.add(key);
       targetLog.warn({ event, peer, tlsProtocol, kexGroup }, `${event}: negotiated TLS KEX`);
     },

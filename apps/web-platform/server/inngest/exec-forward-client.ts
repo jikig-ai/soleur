@@ -214,18 +214,28 @@ export async function forwardStepCall(
     // failure is always the distinct placement.forward_failed.
     let connected = false;
     upstream.setTimeout(connectTimeoutMs);
+    upstream.on("timeout", () => {
+      upstream.destroy(
+        new PlacementForwardError(
+          `placement.forward_failed: ${connected ? "idle" : "connect"} timeout after ${connected ? idleTimeoutMs : connectTimeoutMs}ms`,
+        ),
+      );
+    });
     upstream.on("socket", (socket) => {
-      socket.on("timeout", () => {
-        upstream.destroy(
-          new PlacementForwardError(
-            `placement.forward_failed: ${connected ? "idle" : "connect"} timeout after ${connected ? idleTimeoutMs : connectTimeoutMs}ms`,
-          ),
-        );
-      });
-      socket.once("secureConnect", () => {
+      const tlsSocket = socket as TLSSocket;
+      // Pooled keep-alive sockets from https.globalAgent are already connected, so
+      // `secureConnect` never fires again: transition straight to idleTimeoutMs and
+      // emit KEX telemetry without leaking per-request listeners on the shared socket.
+      if (!tlsSocket.connecting) {
         connected = true;
-        kexReporter.report(target.hostname, socket as TLSSocket);
-        socket.setTimeout(idleTimeoutMs);
+        kexReporter.report(target.hostname, tlsSocket);
+        upstream.setTimeout(idleTimeoutMs);
+        return;
+      }
+      tlsSocket.once("secureConnect", () => {
+        connected = true;
+        kexReporter.report(target.hostname, tlsSocket);
+        upstream.setTimeout(idleTimeoutMs);
       });
     });
 
