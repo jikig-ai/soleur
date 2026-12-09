@@ -1,5 +1,7 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, within, cleanup } from "@testing-library/react";
 import { RailSlotHarness } from "./helpers/rail-slot-harness";
 
 let mockPathname = "/dashboard/settings";
@@ -21,6 +23,7 @@ describe("Settings sub-nav lifts into the single nav rail slot (ADR-047)", () =>
     localStorage.clear();
   });
   afterEach(() => {
+    cleanup();
     localStorage.clear();
   });
 
@@ -47,7 +50,7 @@ describe("Settings sub-nav lifts into the single nav rail slot (ADR-047)", () =>
     render(
       <RailSlotHarness>
         <SettingsShell
-          membersTab={{ href: "/dashboard/settings/members", label: "Members" }}
+          membersTab={{ href: "/dashboard/settings/team", label: "Members" }}
           activityTab={{
             href: "/dashboard/settings/team-activity",
             label: "Team Activity",
@@ -61,6 +64,120 @@ describe("Settings sub-nav lifts into the single nav rail slot (ADR-047)", () =>
     expect(
       screen.getByRole("link", { name: "Team Activity" }),
     ).toBeInTheDocument();
+  });
+
+  // Regression: /dashboard/settings/team-activity shares a string prefix with
+  // /dashboard/settings/team (Members). Only Team Activity may activate in both
+  // expanded and collapsed rail states.
+  it.each([false, true])(
+    "activates ONLY Team Activity (never co-activating Members) on /dashboard/settings/team-activity when collapsed=%s",
+    (collapsed) => {
+      mockPathname = "/dashboard/settings/team-activity";
+      render(
+        <RailSlotHarness collapsed={collapsed}>
+          <SettingsShell
+            membersTab={{ href: "/dashboard/settings/team", label: "Members" }}
+            activityTab={{
+              href: "/dashboard/settings/team-activity",
+              label: "Team Activity",
+            }}
+          >
+            <div>content</div>
+          </SettingsShell>
+        </RailSlotHarness>,
+      );
+
+      const nav = screen.getByRole("navigation", { name: "Settings" });
+      const activeLinks = nav.querySelectorAll('[aria-current="page"]');
+      expect(activeLinks).toHaveLength(1);
+
+      const teamActivityLink = within(nav).getByRole("link", {
+        name: "Team Activity",
+      });
+      const membersLink = within(nav).getByRole("link", { name: "Members" });
+
+      expect(activeLinks[0]).toBe(teamActivityLink);
+      expect(teamActivityLink).toHaveAttribute("aria-current", "page");
+      expect(teamActivityLink.className).toContain("bg-soleur-accent-gold-fill/10");
+      expect(teamActivityLink.className).toContain("text-soleur-accent-gold-text");
+      expect(teamActivityLink.querySelector('span[aria-hidden="true"]')).not.toBeNull();
+
+      expect(membersLink).not.toHaveAttribute("aria-current");
+      expect(membersLink.className).not.toContain("bg-soleur-accent-gold-fill/10");
+      expect(membersLink.className).not.toContain("text-soleur-accent-gold-text");
+      expect(membersLink.querySelector('span[aria-hidden="true"]')).toBeNull();
+    },
+  );
+
+  it.each([
+    ["/dashboard/settings", "General"],
+    ["/dashboard/settings/", "General"],
+    ["/dashboard/settings/conversation-names", "Domain Leaders"],
+    ["/dashboard/settings/services", "Integrations"],
+    ["/dashboard/settings/scope-grants", "Scope Grants"],
+    ["/dashboard/settings/scope-grants/egress-audit", "Scope Grants"],
+    ["/dashboard/settings/billing", "Billing"],
+    ["/dashboard/settings/team", "Members"],
+    ["/dashboard/settings/team/invite", "Members"],
+    ["/dashboard/settings/team-activity", "Team Activity"],
+  ] as const)(
+    "marks exactly 1 active tab (%s -> %s) across all Settings routes",
+    (pathname, expectedLabel) => {
+      mockPathname = pathname;
+      render(
+        <RailSlotHarness>
+          <SettingsShell
+            membersTab={{ href: "/dashboard/settings/team", label: "Members" }}
+            activityTab={{
+              href: "/dashboard/settings/team-activity",
+              label: "Team Activity",
+            }}
+          >
+            <div>content</div>
+          </SettingsShell>
+        </RailSlotHarness>,
+      );
+
+      const nav = screen.getByRole("navigation", { name: "Settings" });
+      const activeLinks = nav.querySelectorAll('[aria-current="page"]');
+      expect(activeLinks).toHaveLength(1);
+      expect(activeLinks[0]).toBe(
+        within(nav).getByRole("link", { name: expectedLabel }),
+      );
+    },
+  );
+
+  it.each(["/dashboard/settings/privacy", "/dashboard/settings/team2"])(
+    "marks 0 active tabs on non-tabbed or unknown sibling route %s",
+    (pathname) => {
+      mockPathname = pathname;
+      render(
+        <RailSlotHarness>
+          <SettingsShell
+            membersTab={{ href: "/dashboard/settings/team", label: "Members" }}
+            activityTab={{
+              href: "/dashboard/settings/team-activity",
+              label: "Team Activity",
+            }}
+          >
+            <div>content</div>
+          </SettingsShell>
+        </RailSlotHarness>,
+      );
+
+      const nav = screen.getByRole("navigation", { name: "Settings" });
+      expect(nav.querySelectorAll('[aria-current="page"]')).toHaveLength(0);
+    },
+  );
+
+  // AC-A (server/members-tab.ts): SettingsShell must never hard-code the
+  // Members route literal so the server flag gate remains the sole supplier.
+  it("contains zero literal '/dashboard/settings/team' strings in settings-shell.tsx (AC-A)", () => {
+    const src = readFileSync(
+      path.join(__dirname, "..", "components/settings/settings-shell.tsx"),
+      "utf8",
+    );
+    expect(src).not.toContain("/dashboard/settings/team");
   });
 
   it("marks the active tab via aria-current on the matching route", () => {

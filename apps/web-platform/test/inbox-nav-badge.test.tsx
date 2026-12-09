@@ -116,6 +116,31 @@ describe("InboxNavBadge (outstanding action_required)", () => {
     expect(useSWRMock.mock.calls[0]![0]).toEqual(swrKeys.inbox("active"));
   });
 
+  it("pre-FCP on a nested inbox child route still keys (segment boundary)", async () => {
+    usePostFcpMock.mockReturnValueOnce(false);
+    usePathnameMock.mockReturnValueOnce("/dashboard/inbox/email/123");
+    useSWRMock.mockReturnValue({ data: action(1), error: undefined });
+    await renderBadge();
+    const { swrKeys } = await import("@/lib/swr-config");
+    expect(useSWRMock.mock.calls[0]![0]).toEqual(swrKeys.inbox("active"));
+  });
+
+  it("pre-FCP on a sibling prefix route (/dashboard/inbox-archive) stays deferred", async () => {
+    usePostFcpMock.mockReturnValueOnce(false);
+    usePathnameMock.mockReturnValueOnce("/dashboard/inbox-archive");
+    useSWRMock.mockReturnValue({ data: action(1), error: undefined });
+    await renderBadge();
+    expect(useSWRMock.mock.calls[0]![0]).toBeNull();
+  });
+
+  it("pre-FCP with a null pathname stays deferred", async () => {
+    usePostFcpMock.mockReturnValueOnce(false);
+    usePathnameMock.mockReturnValueOnce(null as unknown as string);
+    useSWRMock.mockReturnValue({ data: action(1), error: undefined });
+    await renderBadge();
+    expect(useSWRMock.mock.calls[0]![0]).toBeNull();
+  });
+
   it("counts outstanding action_required only, with a decision-framed a11y name", async () => {
     useSWRMock.mockReturnValue({ data: [...action(3), ...fyi(4)], error: undefined });
     await renderBadge();
