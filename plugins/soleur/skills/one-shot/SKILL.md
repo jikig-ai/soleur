@@ -75,6 +75,16 @@ If the script exits non-zero and its output contains `NO_GIT_REPOSITORY`, the wo
 
 Then `cd` into the worktree path printed by the script. Parallel agents on the same repo cause silent merge conflicts when both work on main.
 
+**Session hold.** When the brief carries an `Operator-authorizes:` merge hold, record it right after that `cd`, keyed on the branch that now exists (never at pipeline start, before the branch exists). In this repository `.claude/hooks/pre-merge-rebase.sh` then refuses a merge or ready of that branch until the owner's latest message starts with `go` and holds nothing but the exact command (for an arm or ready, the whole block ship runs, shown fenced); elsewhere the record is advisory (ADR-342). A non-zero exit is shown and the merge stays held; postmerge clears the record once the PR reads MERGED. Pass the line through a quoted heredoc, never inside double quotes: hold lines quote commands in backticks, which bash would run:
+
+```bash
+HOLD_LINE=$(cat <<'HOLD'
+Operator-authorizes: <the brief's line, verbatim>
+HOLD
+)
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/lib/session-state.sh" record_hold "$(git branch --show-current)" "$HOLD_LINE"
+```
+
 The `SOLEUR_SKILL_NAME` + `SOLEUR_EXPECTED_DURATION_MIN` env wire a lease on this worktree (see `<plugin-root>/scripts/lib/session-state.sh`). A sibling session's `cleanup-merged` invocation refuses to reap any worktree with an active lease. Release on clean exit:
 
 ```bash
@@ -236,7 +246,7 @@ terminal and files the issue instead. A re-invocation is a step *within* an arm,
 
 **Tally:** before steps 3, 4, 5.5, 7: `bash "${CLAUDE_PLUGIN_ROOT}/scripts/pipeline-tally.sh" show` + `gate agent_rounds`; `incr agent_rounds` per child; `grep -q budget-capped` its session-state.md. Read [retry-budget-ruling.md](${CLAUDE_PLUGIN_ROOT}/skills/one-shot/references/retry-budget-ruling.md).
 
-3. **Claude:** Skill tool `skill: soleur:work`. **Grok:** Read `plugins/soleur/skills/work/SKILL.md` in this process (`soleur:work`), args: "<plan_file_path>". Work handles implementation only (Phases 0-3). It does NOT invoke ship -- one-shot controls the full lifecycle below.
+3. **Claude:** Skill tool `skill: soleur:work`. **Grok:** Read `plugins/soleur/skills/work/SKILL.md` in this process (`soleur:work`), args: "<plan_file_path>". Work handles implementation only (Phases 0-3). It does NOT invoke ship -- one-shot controls the full lifecycle below. Every implementation or fix agent this run spawns carries, verbatim in its brief, the foreground clause of the "Fix agents obey the same rule as seats: finish in the foreground." bullet in [risk-tier-and-fix-rounds.md](${CLAUDE_PLUGIN_ROOT}/skills/review/references/risk-tier-and-fix-rounds.md).
 
 > **CONTINUATION GATE**: When work outputs `## Work Phase Complete`, that is your signal to continue. Do NOT end your turn. Do NOT treat "Implementation complete" or similar phrases as a stopping point. Immediately proceed to step 4 in the same response.
 

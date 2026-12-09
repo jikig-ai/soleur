@@ -50,6 +50,17 @@ STOPPED: PR #<number> is not merged (state: <state>). Run soleur:merge-pr first.
 
 Record the merge commit SHA for later verification.
 
+Then lease the merged branch's worktree for the rest of this run, so a sibling session's `cleanup-merged` does not reap it mid-verification.
+The key is the branch with every `/` made `-` (the key `cleanup-merged` checks).
+`acquire_lease` returns 0 and writes nothing when the layer is disabled, so check the file:
+
+```bash
+BRANCH="<branch>"; LEASE_KEY="${BRANCH//\//-}"
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/lib/session-state.sh" acquire_lease "$LEASE_KEY" postmerge 240
+[ -f "${SOLEUR_SESSION_STATE_ROOT:-$(git rev-parse --git-common-dir)/soleur-session-state}/leases/${LEASE_KEY}.lease" ] \
+  || echo "SOLEUR_WORKTREE_LEASE_ACQUIRE_FAILED key=${LEASE_KEY} site=postmerge reason=file-absent"
+```
+
 ## Phase 2: Wait for CI on Main
 
 Check the latest CI run on main triggered by the merge:
@@ -557,6 +568,15 @@ Verification artifact: <absolute-path> (status=<pass/fail>)
 Feature-tweet draft: <path + "flip publish_date + status: scheduled to publish" / CATCH-UP: run soleur:feature-tweet #N / NONE — ineligible>
 ```
 
+Last, release the Phase 1 lease on the same key and clear the branch's session-hold record (the hold ends with the merge).
+Both fail open: an unreleased lease expires on its own window, and `clear_hold` refuses unless the PR merged after the record, or closed after it with its head branch deleted from the remote.
+
+```bash
+BRANCH="<branch>"; LEASE_KEY="${BRANCH//\//-}"
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/lib/session-state.sh" release_lease "$LEASE_KEY" || true
+bash "${CLAUDE_PLUGIN_ROOT}/scripts/lib/session-state.sh" clear_hold "$BRANCH" || true
+```
+
 ## Graceful Degradation
 
 When a prerequisite is missing, read
@@ -568,6 +588,8 @@ per-prerequisite behaviour (skip / warn / poll).
 - Always read merged files out of git by **merge commit SHA** (`git show <merge-sha>:<path>`), never the local `main` ref — and `git fetch origin main` FIRST (the merge object may be absent locally, and git's `exists on disk, but not in <sha>` wording reads like a file verdict). See Phase 4 for the full doctrine.
 - MCP tools resolve paths from the repo root. Use absolute paths when in a worktree.
 - This skill is designed to run after `soleur:merge-pr` completes. It can also be invoked standalone with a PR number.
+- **Sharp edge:** once the PR is MERGED its worktree is reapable, so run every Monitor and every `gh`/`git` command from the repo root (the parent of `git rev-parse --git-common-dir`), never `cd` into the worktree.
+  On `CAUSE=gh_failed` or a vanished cwd, run `git worktree list` before treating the failure as transient.
 
 ## Production Debugging
 
