@@ -605,9 +605,12 @@ Revert recipe (to be executed once in a scratch detached worktree before this PR
 
 ## Non-Goals
 
-- Running the rotation (an operator go; see Operator Holds). Revoking the old secret early, staging the scoped API token.
+- Running the rotation (an operator go; see Operator Holds). Staging the scoped API token.
 - A converge/resume mode, a PUT-based overlap-edit mode, or any new script surface beyond `--rotate-secret` (scope; the
   runbook may name the Cloudflare update call as an owner-named step).
+  > **Amended 2026-12-09 (PR #13756 follow-up 2, decision-challenges F4b/R1b):** `--rotate-secret --revoke-previous-now`
+  > is added as the one exception, for a leaked secret (immediate revocation, empty rotate body). The R1 wording that a
+  > leaked token "is not a case for this script" is superseded.
 - Changing `local.deploy_service_token_ids`, the Access policy, or any Terraform resource.
 - Re-dating the three argv-bearer tier-a rows (#13102) or retiring any tier-a row.
 - Rotating the webhook HMAC secret (separate, three-generation procedure already in the runbook).
