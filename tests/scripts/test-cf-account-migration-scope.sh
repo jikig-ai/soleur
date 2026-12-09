@@ -451,11 +451,14 @@ action = yaml.load(open(action_path).read(), Loader=Loader)
 steps = action["runs"]["steps"]
 # The reviewed shape: install, then load. This drive runs the load body itself, so an `if:`, another
 # shell or an extra step in the action would change a real run and not this one. The install body is
-# not read.
+# not read. (#13627) The load step's shell is exactly the ruled launch string, and the body runs under
+# that string, split on whitespace with {0} replaced, as infra-credentials.test.sh's shell_argv does.
+RULED_SHELL = "env -u BASH_ENV -u SHELLOPTS -u BASH_XTRACEFD -u ENV -u BASHOPTS -u PS4 bash --noprofile --norc -p -eo pipefail {0}"
 if not (len(steps) == 2 and set(steps[0]) == {"name", "shell", "env", "run"} and steps[1].get("id") == "load"
-        and set(steps[1]) == {"name", "id", "shell", "env", "run"} and steps[1]["shell"] == "bash"):
+        and set(steps[1]) == {"name", "id", "shell", "env", "run"} and steps[1]["shell"] == RULED_SHELL):
     fatal("action.yml is not the reviewed install, load shape: review the change, then update this check")
 load = steps[1]
+LOAD_ARGV = load["shell"].split()
 DEFAULTS = {k: str((v or {}).get("default", "")) for k, v in action["inputs"].items()}
 
 def scalar(v): return {True: "true", False: "false", None: ""}.get(v, str(v)) if isinstance(v, (bool, type(None))) else str(v)
@@ -512,7 +515,7 @@ def parse_kv(path):
 def bash(body, env, n):
     f = os.path.join(work, n + ".sh")
     with open(f, "w") as fh: fh.write(body)
-    r = subprocess.run(["/bin/bash", "--noprofile", "--norc", "-eo", "pipefail", f], env=env,
+    r = subprocess.run([f if t == "{0}" else t for t in LOAD_ARGV], env=env,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=60, cwd=work)
     return r.returncode, r.stdout
 
@@ -604,8 +607,9 @@ fi
 PASS=$_pc_p; FAIL=$_pc_f; CASES=$_pc_c
 # An expression the driver cannot render is FATAL, never an empty string that reads as benign.
 drive_row "an unknown action expression" 's#^        DP_PROJECT: .*$#&\n        DP_EXTRA: ${{ github.actor }}#' '^CRASH .*unknown expression form'
-drive_row "another shell on the action's load step" '/^      id: load$/,/shell: /s#shell: bash#shell: sh#' '^CRASH .*not the reviewed install, load shape'
-drive_row "a condition on the action's install step" '0,/^      shell: bash$/s##      if: false\n&#' '^CRASH .*not the reviewed install, load shape'
+drive_row "another shell on the action's load step" '/^      id: load$/,/shell: /s#shell: env -u .*#shell: sh#' '^CRASH .*not the reviewed install, load shape'
+drive_row "the load step back on the builtin bash" '/^      id: load$/,/shell: /s#shell: env -u .*#shell: bash#' '^CRASH .*not the reviewed install, load shape'
+drive_row "a condition on the action's install step" '0,/^      shell: env -u .*$/s##      if: false\n&#' '^CRASH .*not the reviewed install, load shape'
 drive_row "an if on the action's load step" 's#^      id: load$#&\n      if: ${{ inputs.doppler-project == '"''"' }}#' '^CRASH .*not the reviewed install, load shape'
 drive_row "an extra step in the action" 's#^    - name: Install Doppler CLI \(pinned\)$#    - name: extra\n      shell: bash\n      run: "true"\n&#' '^CRASH .*not the reviewed install, load shape'
 drive_row "the project binding is a literal" 's#^        DP_PROJECT: .*#        DP_PROJECT: soleur-infra-privileged#' '^RED A11-narrow-call '
@@ -743,7 +747,8 @@ if (( PASS + FAIL != CASES )); then
 fi
 # 82 rows ran when measured (2026-12-02): the 74 of the #12931 Phase 5 trim, plus the PR #13300 review
 # rows (four on the mixed cutover job, one unused MIXED_OK extra, three A11 conjunct drive rows).
-MIN_ASSERTIONS=82
+# 82 -> 83 (2026-12-07, #13627): the load step back on the builtin bash is refused. Measured: 83 ran.
+MIN_ASSERTIONS=83
 TOTAL=$((PASS + FAIL))
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s assertions ran, floor is %s\n' "$TOTAL" "$MIN_ASSERTIONS" >&2

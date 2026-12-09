@@ -320,7 +320,7 @@ describe("routing", () => {
 
   test("an oversize body is 413 before any DO is touched", async () => {
     const env = makeEnv();
-    const r = await call(env, new Request("https://keyward.soleur.ai/v1/release", { method: "POST", body: "x".repeat(5000) }));
+    const r = await call(env, new Request("https://keyward.soleur.ai/v1/release", { method: "POST", body: "x".repeat(9000) }));
     expect(r.status).toBe(413);
     expect(env.__calls.jurisdiction.length).toBe(0);
   });

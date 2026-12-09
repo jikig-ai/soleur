@@ -3209,7 +3209,13 @@ describe("#7393 G — credentials_required corpus baseline", () => {
   // `discoverability_test:` sub-block, value on one line. TRUTH: the probe (`bash scripts/followthroughs/zot-fill-rate-probe.sh`)
   // reads the SOLEUR_ZOT_DISK stream through Better Stack's authenticated query API. NO SUBSTITUTE: the store's fill
   // level is emitted only into that telemetry, which has no unauthenticated read. Genuine.
-  const BASELINE_DECLARED_PROBES = 111;
+  // 111 -> 112 on 2026-12-08 (#13706, PR #13738; measured at merge base 672a4fcef4: Expected 111, Received 112): the new
+  // entry is `2026-12-08-fix-live-verify-runner-ubuntu-2604-playwright-plan.md`. PLACEMENT: a correctly-indented child of
+  // its `discoverability_test:` sub-block, value on one line. TRUTH: the probe
+  // (`bash scripts/followthroughs/live-verify-runner-pin-13706.sh`) reads the live-verify job's harness-step log through
+  // the authenticated Actions job-log endpoint with GH_TOKEN. NO SUBSTITUTE: the `RESULT:` line exists only inside that
+  // log, and the job-log endpoint requires authentication even on this public repository. Genuine.
+  const BASELINE_DECLARED_PROBES = 112;
 
   test("G1 the number of plans declaring credentials_required equals the baseline", () => {
     const plansDir = join(import.meta.dir, "..", "..", "..", "knowledge-base", "project", "plans");

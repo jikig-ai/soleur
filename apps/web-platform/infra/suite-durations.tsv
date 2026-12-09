@@ -120,6 +120,7 @@ apps/web-platform/infra/inngest-rearm-reminders.test.sh	4500	measured
 apps/web-platform/infra/inngest-redis-luks-import-rehearsal.test.sh	87500	measured
 apps/web-platform/infra/inngest-redis-luks.test.sh	3000	measured
 apps/web-platform/infra/inngest-registry-probe.test.sh	3500	measured
+apps/web-platform/infra/inngest-replace-preflight.test.sh	4000	floor
 apps/web-platform/infra/inngest-rls/apply-inngest-rls-workflow.test.sh	1000	measured
 apps/web-platform/infra/inngest-rls/inngest-rls.test.sh	0	measured
 apps/web-platform/infra/inngest-server-flip-guard.test.sh	1000	measured

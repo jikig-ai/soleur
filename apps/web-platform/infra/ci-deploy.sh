@@ -4073,8 +4073,9 @@ prepare_worktrees_gen_dir() {
 }
 
 # worktrees_luks_canary_check <gen>: probes loopback /internal/readyz inside the canary container.
-# Evaluates the 4 worktree/transcript booleans directly so web-2 (HTTP 503 with workspaces_populated=false)
-# passes when all 4 LUKS checks are true, while any false/unreachable/malformed check aborts promotion.
+# Evaluates .checks.workspaces_writable == true alongside the 4 worktree/transcript booleans directly
+# so web-2 (HTTP 503 with workspaces_populated=false and workspaces_writable=true) passes when all 5
+# checks are strict boolean true, while any false/non-boolean/unreachable/malformed check aborts promotion.
 # Pre-PR-3b images (valid readyz JSON lacking worktrees_on_luks) pass as probe_absent ONLY when
 # .checks.workspaces_writable == true (otherwise fail closed).
 worktrees_luks_canary_check() {
@@ -4106,9 +4107,9 @@ worktrees_luks_canary_check() {
     CANARY_FAIL_REASON="canary_worktrees_luks_failed"
     return 1
   fi
+  ws_wr="$(printf '%s' "$body" | jq -r '.checks.workspaces_writable == true' 2>/dev/null || echo "false")"
   has_check="$(printf '%s' "$body" | jq -r '.checks | has("worktrees_on_luks")' 2>/dev/null || echo "false")"
   if [[ "$has_check" != "true" ]]; then
-    ws_wr="$(printf '%s' "$body" | jq -r '.checks.workspaces_writable // false' 2>/dev/null || echo "false")"
     if [[ "$ws_wr" != "true" ]]; then
       logger -t "$LOG_TAG" "DEPLOY_ROLLBACK: worktrees_luks_canary_failed reason=probe_absent_workspaces_unwritable http=${http_code} workspaces_writable=${ws_wr} gen=${gen}" || true
       worktrees_luks_emit "worktrees_luks_canary_failed" "error" "reason=probe_absent_workspaces_unwritable http=${http_code} workspaces_writable=${ws_wr} gen=${gen}"
@@ -4118,16 +4119,16 @@ worktrees_luks_canary_check() {
     logger -t "$LOG_TAG" -p user.warning "WORKTREES_LUKS_CANARY: probe_absent http=${http_code} workspaces_writable=true gen=${gen}" || true
     return 0
   fi
-  wt_luks="$(printf '%s' "$body" | jq -r '.checks.worktrees_on_luks // false' 2>/dev/null || echo "false")"
-  wt_wr="$(printf '%s' "$body" | jq -r '.checks.worktrees_writable // false' 2>/dev/null || echo "false")"
-  tr_luks="$(printf '%s' "$body" | jq -r '.checks.transcripts_on_luks // false' 2>/dev/null || echo "false")"
-  tr_wr="$(printf '%s' "$body" | jq -r '.checks.transcripts_writable // false' 2>/dev/null || echo "false")"
-  if [[ "$wt_luks" == "true" && "$wt_wr" == "true" && "$tr_luks" == "true" && "$tr_wr" == "true" ]]; then
-    logger -t "$LOG_TAG" "WORKTREES_LUKS_CANARY: ok http=${http_code} worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true gen=${gen}" || true
+  wt_luks="$(printf '%s' "$body" | jq -r '.checks.worktrees_on_luks == true' 2>/dev/null || echo "false")"
+  wt_wr="$(printf '%s' "$body" | jq -r '.checks.worktrees_writable == true' 2>/dev/null || echo "false")"
+  tr_luks="$(printf '%s' "$body" | jq -r '.checks.transcripts_on_luks == true' 2>/dev/null || echo "false")"
+  tr_wr="$(printf '%s' "$body" | jq -r '.checks.transcripts_writable == true' 2>/dev/null || echo "false")"
+  if [[ "$ws_wr" == "true" && "$wt_luks" == "true" && "$wt_wr" == "true" && "$tr_luks" == "true" && "$tr_wr" == "true" ]]; then
+    logger -t "$LOG_TAG" "WORKTREES_LUKS_CANARY: ok http=${http_code} workspaces_writable=true worktrees_on_luks=true worktrees_writable=true transcripts_on_luks=true transcripts_writable=true gen=${gen}" || true
     return 0
   fi
-  logger -t "$LOG_TAG" "DEPLOY_ROLLBACK: worktrees_luks_canary_failed http=${http_code} worktrees_on_luks=${wt_luks} worktrees_writable=${wt_wr} transcripts_on_luks=${tr_luks} transcripts_writable=${tr_wr} gen=${gen}" || true
-  worktrees_luks_emit "worktrees_luks_canary_failed" "error" "http=${http_code} worktrees_on_luks=${wt_luks} worktrees_writable=${wt_wr} transcripts_on_luks=${tr_luks} transcripts_writable=${tr_wr} gen=${gen}"
+  logger -t "$LOG_TAG" "DEPLOY_ROLLBACK: worktrees_luks_canary_failed http=${http_code} workspaces_writable=${ws_wr} worktrees_on_luks=${wt_luks} worktrees_writable=${wt_wr} transcripts_on_luks=${tr_luks} transcripts_writable=${tr_wr} gen=${gen}" || true
+  worktrees_luks_emit "worktrees_luks_canary_failed" "error" "http=${http_code} workspaces_writable=${ws_wr} worktrees_on_luks=${wt_luks} worktrees_writable=${wt_wr} transcripts_on_luks=${tr_luks} transcripts_writable=${tr_wr} gen=${gen}"
   CANARY_FAIL_REASON="canary_worktrees_luks_failed"
   return 1
 }
