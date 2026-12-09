@@ -23,9 +23,11 @@
 // 67d960eb4bbfe73165019f89fbdf0c4ca39b89dcca7333821954fa28d9cbe94a:
 //   S=knowledge-base/project/specs/archive/20261127-221105-feat-one-shot-12931-phase5-token-remint/p5-sink.py
 //   [ "$(sha256sum "$S" | cut -d' ' -f1)" = 67d960eb4bbfe73165019f89fbdf0c4ca39b89dcca7333821954fa28d9cbe94a ] \
-//     && (umask 077; python3 -I "$S" --out "$HOME/.config/keyward/<role>-token" --timeout 900)
+//     && (umask 077; mkdir -p "$XDG_RUNTIME_DIR/keyward" && python3 -I "$S" --out "$XDG_RUNTIME_DIR/keyward/<role>-token" --timeout 900)
 // It prints `SOLEUR_P5_SINK url=http://127.0.0.1:<port>/<nonce>#<answer>`; pass that url verbatim as `sink_url`.
 // --out must be absolute, must not exist and must sit outside every git work tree; the file is written 0600.
+// The runtime tmpfs is used because the sink refuses a path inside a git work tree, and an operator's home can be
+// one (measured 2026-12-09); deploy reads the deploy token from KEYWARD_DEPLOY_TOKEN_FILE.
 //
 // ARGS (any missing, malformed or unknown field refuses before any request):
 //   owner           required: "account" (the only owner: the token belongs to the dedicated account)

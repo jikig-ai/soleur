@@ -30,3 +30,11 @@ Ten user tokens; every one is scoped to the main account or to one zone. None ha
 ## 0.4 Custodians
 
 `~/.config/keyward/custodians` already lists `jean@soleur.ai`; unchanged.
+
+## 3.5 Rehearsal (2026-12-09)
+
+- `keyward-mint.js` (pinned) minted `keyward-rehearsal-20261209` (Workers Scripts Read, expiring 2026-12-10T08:41:23Z) through `browser_run_code_unsafe`; the tool result was `{"status":200,"contentType":"application/json","success":true,"id8":"68a4a2cb"}` and nothing else. The sink wrote the value 0600.
+- The sink first refused `~/.config/keyward/rehearsal-token` with `out-in-git`: the operator's home directory is a git work tree. Per-deploy tokens therefore go to `$XDG_RUNTIME_DIR/keyward/` (tmpfs, 0700), and `deploy` reads the deploy token from `KEYWARD_DEPLOY_TOKEN_FILE`.
+- `tokens/verify` on the dedicated account: id8 `68a4a2cb`, active.
+- F3: with Workers Scripts Read only, `GET /accounts/{id}/workers/subdomain` answered 200 `success:true`, so the watcher's `account_subdomain` check stays (`CHECK_ACCOUNT_SUBDOMAIN = true`). `workers/scripts` 200; `pages/projects` 403 (expected: no Pages Read on this token).
+- `keyward-revoke.js` deleted it: `{"status":200,"success":true,"remaining":[]}`. `tokens/verify` then answered 401, and the file was removed with `shred -u`.

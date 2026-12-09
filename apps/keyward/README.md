@@ -30,8 +30,6 @@ Everything lives in `$KEYWARD_HOME` (default `~/.config/keyward`, mode 0700). Th
 | `admin-full.key` | `keygen` | password manager |
 | `admin-lock.key` | `keygen` | password manager. It can only `lock`, so it can sit on a second device. |
 | `age-identity.txt` | `keygen` (post-quantum ML-KEM-768 + X25519; needs age 1.3+) | **offline**, kept apart from the admin keys. Delete the local copy after backing it up. `ack-recovery` reads it from stdin. |
-| `deploy-token` | `keyward-mint.js`, per deploy (1 day) | none: revoked and shredded after the attempt |
-| `minter-token` | `keyward-mint.js`, per deploy (1 day) | none: revoked and shredded after the attempt |
 | `state.etag` | `deploy`, after every apply | none: a lost pin needs `--accept-state-etag <etag>` |
 | `custodians` | the operator | none |
 
@@ -47,7 +45,7 @@ The deploy token and the minter are **account-owned** tokens on the dedicated ac
 An agent mints them through the founder's Playwright dashboard session, and the value never enters the page, a tool result or the transcript:
 
 1. `sha256sum -c apps/keyward/bin/keyward-mint.sha256`, and check that the archived sink `knowledge-base/project/specs/archive/20261127-221105-feat-one-shot-12931-phase5-token-remint/p5-sink.py` hashes to `67d960eb4bbfe73165019f89fbdf0c4ca39b89dcca7333821954fa28d9cbe94a`.
-2. `umask 077; python3 -I <sink> --out ~/.config/keyward/deploy-token` (or `minter-token`); it prints the one-shot `url=`.
+2. `umask 077; mkdir -p "$XDG_RUNTIME_DIR/keyward"; python3 -I <sink> --out "$XDG_RUNTIME_DIR/keyward/deploy-token"` (or `minter-token`); it prints the one-shot `url=`. The tokens live on the runtime tmpfs, never in `$KEYWARD_HOME`: the sink refuses any path inside a git work tree, and a home directory can be one. `deploy` reads the deploy token from `KEYWARD_DEPLOY_TOKEN_FILE="$XDG_RUNTIME_DIR/keyward/deploy-token"` and the minter from `--minter-token-file`.
 3. Run `apps/keyward/bin/keyward-mint.js` through `browser_run_code_unsafe` with the name, its exact account group set, the expiry and that URL. It refuses any other account, name, grant set or expiry, posts from Node, reads the policy back and hands the value to the sink; on any failure it deletes what it created. It returns only an id prefix and a status.
 4. After the attempt, `keyward-revoke.js` deletes each token by its exact id and re-lists, and the files are removed with `shred -u`.
 
