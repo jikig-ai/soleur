@@ -436,8 +436,8 @@ chmod +x "$T/mut/m-last1.sh"
 VERIFIER_UNDER_TEST="$T/mut/m-last1.sh"
 assert_attestation "mutant A (revert range to -1) turns fix-round row red" "$ATT_FIXROUND" missing
 # Mutant B: revert native trailer parser to legacy %B + grep -qi 'Reviewed-Coverage:' -> ATT_PROSE falsely passes while ATT_PROV still fails
-sed -e "s|%(trailers:key=Reviewed-Coverage,valueonly)|%B|" \
-    -e "s|grep -q '\[\^\[:space:\]\]'|grep -qi 'Reviewed-Coverage:'|" "$VERIFIER" > "$T/mut/m-body.sh"
+sed -e "s#%(trailers:key=Reviewed-Coverage,valueonly)#%B#" \
+    -e "s#grep -q '\[\^\[:space:\]\]'#grep -qi 'Reviewed-Coverage:'#" "$VERIFIER" > "$T/mut/m-body.sh"
 ! cmp -s "$VERIFIER" "$T/mut/m-body.sh" || { echo "FATAL: Mutant B sed did not land" >&2; exit 2; }
 chmod +x "$T/mut/m-body.sh"
 VERIFIER_UNDER_TEST="$T/mut/m-body.sh"
