@@ -563,6 +563,7 @@ jobs:
               -target=betteruptime_monitor.soleur_changelog_deep \
               -target=betteruptime_monitor.soleur_legal_terms \
               -target=betteruptime_monitor.keyward_health \
+              -target=doppler_secret.keyward_cf_account_id \
               -target=random_id.inngest_signing_key_prd \
               -target=random_id.inngest_signing_key_dev \
               -target=random_id.inngest_event_key_prd \

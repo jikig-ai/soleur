@@ -1,21 +1,9 @@
-variable "cf_account_id" {
-  description = "Cloudflare account that hosts keyward and the soleur.ai zone (the Soleur account since #12931)."
-  type        = string
-
-  validation {
-    condition     = can(regex("^[0-9a-f]{32}$", var.cf_account_id))
-    error_message = "cf_account_id must be a 32-character lowercase hex Cloudflare account id."
-  }
-}
-
-variable "cf_zone_id" {
-  description = "Zone id of soleur.ai, which carries the keyward.soleur.ai custom domain."
-  type        = string
-
-  validation {
-    condition     = can(regex("^[0-9a-f]{32}$", var.cf_zone_id))
-    error_message = "cf_zone_id must be a 32-character lowercase hex Cloudflare zone id."
-  }
+# The dedicated "Soleur Keyward" Cloudflare account (#13799, ADR-341 amendment
+# 2026-12-09). A local, not a variable, so no caller can point an apply at
+# another account (T4); apps/keyward/worker/src/config.js CF_ACCOUNT_ID holds the
+# same id and a parity test keeps the two equal.
+locals {
+  cf_account_id = "ef4cdddb9aae42cb52055c99a4e8b912"
 }
 
 # Operator-minted on purpose (hr-tf-variable-no-operator-mint-default

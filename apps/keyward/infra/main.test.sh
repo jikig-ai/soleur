@@ -104,14 +104,11 @@ PROVIDERS = {"cloudflare", "doppler"}
 RESOURCE_TYPES = {
     "cloudflare_workers_script",
     "cloudflare_workers_script_subdomain",
-    "cloudflare_workers_custom_domain",
     "cloudflare_account_token",
     "doppler_secret",
 }
 DATA_TYPES = {"cloudflare_account_api_token_permission_groups_list"}
 VARIABLES = {
-    "cf_account_id",
-    "cf_zone_id",
     "keyward_cf_deploy_token",
     "keyward_cf_minter_token",
     "doppler_token_tf",
@@ -128,10 +125,12 @@ BINDINGS_EXACT = [{"type": "durable_object_namespace", "name": "KEYWARD", "class
 MIGRATIONS_EXACT = {"new_tag": "v1", "new_sqlite_classes": ["KeywardDO"]}
 # Deploy set == scan set: the module selection, the entry point and every path
 # the script uploads are pinned token-for-token (whitespace and comments aside),
-# so the upload can only be the top-level *.js files of worker/src.
+# so the upload can only be the top-level *.js files of worker/src. The account
+# id is pinned the same way, so no edit here can deploy to another account (#13799).
 LOCALS_EXACT = {
     "worker_src": '"${path.module}/../worker/src"',
     "worker_modules": 'toset([for f in fileset(local.worker_src, "*.js") : f if f != "index.js"])',
+    "cf_account_id": '"ef4cdddb9aae42cb52055c99a4e8b912"',
 }
 SCRIPT_PINNED = {
     "main_module": '"index.js"',
@@ -800,20 +799,26 @@ mutate 10 "tls_private_key is not allowed" "$H"'add("infra/extra.tf", "resource 
 mutate 11 "bindings must be a literal list" "$H"'sub("infra/worker.tf", "type       = \"durable_object_namespace\"", "type       = lower(\"SECRET_TEXT\")")'
 mutate 12 "binding type 'secret_text' is not allowed" "$H"'sub("infra/worker.tf", "'"$DO_BINDING"'", "'"$DO_BINDING"'    { name = \"K #\", type = \"secret_text\", text = \"x\" },\n")'
 mutate 13 "migrations key transferred_classes is not allowed" "$H"'sub("infra/worker.tf", "new_sqlite_classes = [\"KeywardDO\"]\n", "new_sqlite_classes = [\"KeywardDO\"]\n    transferred_classes = [{ from = \"KeywardDO\", from_script = \"keyward\", to = \"X\" }]\n")'
-mutate 14 "exactly one cloudflare_workers_script must exist, found 2" "$H"'add("infra/side.tf", "resource \"cloudflare_workers_script\" \"side\" {\n  account_id  = var.cf_account_id\n  script_name = \"side\"\n  bindings = [{ type = \"durable_object_namespace\", name = \"K\", class_name = \"KeywardDO\", script_name = \"keyward\" }]\n}\n")'
-mutate 15 "data type http is not allowed" "$H"'add("infra/extra.tf", "data \"http\" \"k\" {\n  url = \"https://keyward.soleur.ai/release\"\n}\n")'
+mutate 14 "exactly one cloudflare_workers_script must exist, found 2" "$H"'add("infra/side.tf", "resource \"cloudflare_workers_script\" \"side\" {\n  account_id  = local.cf_account_id\n  script_name = \"side\"\n  bindings = [{ type = \"durable_object_namespace\", name = \"K\", class_name = \"KeywardDO\", script_name = \"keyward\" }]\n}\n")'
+mutate 15 "data type http is not allowed" "$H"'add("infra/extra.tf", "data \"http\" \"k\" {\n  url = \"https://example.invalid/release\"\n}\n")'
 mutate 16 "cloudflare_workers_secret is not allowed" "$H"'add("infra/extra.tf", "resource \"cloudflare_workers_secret\" \"kek\" {\n  secret_text = var.seed\n}\n")'
 mutate 17 "migrations key deleted_classes is not allowed" "$H"'sub("infra/worker.tf", "new_sqlite_classes = [\"KeywardDO\"]\n", "new_sqlite_classes = [\"KeywardDO\"]\n    deleted_classes = [\"KeywardDO\"]\n")'
 mutate 18 "migrations must be exactly" "$H"'sub("infra/worker.tf", "new_tag            = \"v1\"", "new_tag            = \"v2\"")'
 mutate 19 "prevent_destroy = true } is required" "$H"'sub("infra/worker.tf", "prevent_destroy = true", "prevent_destroy = false")'
 mutate 20 "is outside apps/keyward/infra" "$H"'add("infra/extra.tf", "module \"m\" {\n  source = \"../../web-platform/infra/sentry\"\n}\n")'
 mutate 21 "block kind ephemeral is not allowed" "$H"'add("infra/extra.tf", "ephemeral \"random_password\" \"k\" {\n  length = 32\n}\n")'
-mutate 22 "nested block provisioner is not allowed" "$H"'sub("infra/tokens.tf", "  name    = \"KEYWARD_WATCH_CF_ACCOUNT_ID\"\n", "  name    = \"KEYWARD_WATCH_CF_ACCOUNT_ID\"\n  provisioner \"local-exec\" {\n    command = \"true\"\n  }\n")'
+mutate 22 "nested block provisioner is not allowed" "$H"'sub("infra/tokens.tf", "  name    = \"KEYWARD_WATCH_CF_TOKEN\"\n", "  name    = \"KEYWARD_WATCH_CF_TOKEN\"\n  provisioner \"local-exec\" {\n    command = \"true\"\n  }\n")'
 mutate 23 "attribute keep_bindings is not allowed" "$H"'sub("infra/worker.tf", "compatibility_date = \"2026-11-01\"\n", "compatibility_date = \"2026-11-01\"\n  keep_bindings      = [\"secret_text\"]\n")'
 mutate 24 'variable "seed" is not on the allowlist' "$H"'add("infra/extra.tf", "variable \"seed\" {\n  type      = string\n  sensitive = true\n}\n")'
 mutate 25 "terraform_data is not allowed" "$H"'add("infra/extra.tf", "resource \"terraform_data\" \"k\" {\n  input = \"x\"\n}\n")'
-mutate 26 "block kind check is not allowed" "$H"'add("infra/extra.tf", "check \"k\" {\n  data \"http\" \"k\" {\n    url = \"https://keyward.soleur.ai\"\n  }\n  assert {\n    condition     = true\n    error_message = \"x\"\n  }\n}\n")'
+mutate 26 "block kind check is not allowed" "$H"'add("infra/extra.tf", "check \"k\" {\n  data \"http\" \"k\" {\n    url = \"https://example.invalid\"\n  }\n  assert {\n    condition     = true\n    error_message = \"x\"\n  }\n}\n")'
 mutate 27 "null_resource is not allowed" "$H"'add("infra/extra.tf", "resource null_resource k {}\n")'
+# Dedicated account (#13799, rows 66-69): workers.dev is the only way in and the
+# account id is a pinned local, so each removal stays removed.
+mutate 66 "cloudflare_workers_custom_domain is not allowed" "$H"'app("infra/worker.tf", "\nresource \"cloudflare_workers_custom_domain\" \"keyward\" {\n  account_id = local.cf_account_id\n  hostname   = \"keyward.example.invalid\"\n  service    = \"keyward\"\n}\n")'
+mutate 67 'variable "cf_account_id" is not on the allowlist' "$H"'add("infra/extra.tf", "variable \"cf_account_id\" {\n  type = string\n}\n")'
+mutate 68 'variable "cf_zone_id" is not on the allowlist' "$H"'add("infra/extra.tf", "variable \"cf_zone_id\" {\n  type = string\n}\n")'
+mutate 69 "local cf_account_id must be exactly" "$H"'sub("infra/variables.tf", "cf_account_id = \"ef4cdddb9aae42cb52055c99a4e8b912\"", "cf_account_id = \"0123456789abcdef0123456789abcdef\"")'
 
 # Deploy set == scan set (rows 42-49, 61-62): the module selection, the entry
 # point and every path the script uploads are pinned values, and worker/src may
@@ -860,15 +865,15 @@ mutate 64 "storage key argument is not a lone string literal" "$H"'app("src/cont
 mutate 65 "label-do.js: export form" "$H"'app("src/label-do.js", "\nexport const helper = 1, getKek = (s) => s.get(\"kek\");\n")'
 
 # --- verdict -----------------------------------------------------------------
-# fmt + validate (full mode only), the real tree, and 64 rows: 1-2, 3a, 3b,
-# 4-27, 30-65.
+# fmt + validate (full mode only), the real tree, and 68 rows: 1-2, 3a, 3b,
+# 4-27, 30-69.
 if [[ "$fail" -ne 0 ]]; then
   printf '%s passed, %s failed\n' "$pass" "$fail"
   exit 1
 fi
 # The bound sits directly above its `if`, as one assignment: scripts/guard-vacuity-floor.test.sh
 # slices back through adjacent assignments only, so an `if` rebinding it would leave it unbound.
-EXPECTED_OK=$(( ${GUARD3_ONLY:-0} == 1 ? 65 : 67 ))
+EXPECTED_OK=$(( ${GUARD3_ONLY:-0} == 1 ? 69 : 71 ))
 if [[ "$pass" -lt "$EXPECTED_OK" ]]; then
   printf 'anti-vacuity: %s assertions passed, expected %s\n' "$pass" "$EXPECTED_OK"
   exit 1

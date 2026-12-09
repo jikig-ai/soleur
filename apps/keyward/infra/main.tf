@@ -7,6 +7,8 @@
 # Doppler or GitHub. The KEK is never a Terraform input, output or state
 # attribute (Guard 3, main.test.sh).
 
+# State stays on the legacy R2 endpoint below, outside both the main and the
+# keyward Cloudflare accounts, until #13199 P4 moves it without an apply (T3).
 terraform {
   backend "s3" {
     bucket                      = "soleur-terraform-state"
@@ -37,9 +39,9 @@ terraform {
   required_version = ">= 1.7"
 }
 
-# The attended deploy token (Workers Scripts:Edit, zone Workers Routes:Edit,
-# Account API Tokens:Read). Read from ~/.config/keyward/deploy-token by
-# keyward-admin; never from Doppler.
+# The attended deploy token, on the dedicated keyward account only (Workers
+# Scripts:Edit, Account API Tokens:Read, Account Settings:Read; no zone grant).
+# Read from ~/.config/keyward/deploy-token by keyward-admin; never from Doppler.
 provider "cloudflare" {
   api_token = var.keyward_cf_deploy_token
 
