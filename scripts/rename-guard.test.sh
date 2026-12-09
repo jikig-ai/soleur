@@ -571,7 +571,11 @@ printf '%s%s\n' "$hdr24" "$(for i in $(seq 1 20); do printf '\nMeeting note %s: 
   > "$R24/knowledge-base/project/plans/notes-24.md"
 git -C "$R24" add -A >/dev/null 2>&1
 git -C "$R24" commit -q -m "replace a util with unrelated notes"
-if git -C "$R24" diff --name-status -M HEAD~1 HEAD | grep -q '^R'; then
+# Captured first, never `git diff | grep -q` (#9217): grep -q exits at the first match and a SIGPIPE'd git reads as a
+# miss under pipefail. The capture keeps git's own status, so a failed diff is a named failure, not "no pair".
+if ! ns24=$(git -C "$R24" diff --name-status -M HEAD~1 HEAD); then
+  fail "TS-24 fixture sanity" "git diff --name-status -M HEAD~1 HEAD failed in the fixture"
+elif grep -q '^R' <<<"$ns24"; then
   fail "TS-24 fixture sanity" "the two files pair at git's default threshold, so they are not a 5%-only false positive"
 fi
 sync_rc "$SUT" "$R24" "$(git -C "$R24" rev-list --max-parents=0 HEAD)" "$(git -C "$R24" rev-parse HEAD)"

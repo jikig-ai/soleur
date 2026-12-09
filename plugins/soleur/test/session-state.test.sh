@@ -1286,19 +1286,21 @@ fi
 # T30d: hold_path names the record path; outside a repository record_hold refuses (rc 2) rather than
 # writing to the orphan root no hook reads. The orphan holds dir is snapshotted before and after (listing
 # plus a -newer marker), so a file an earlier run or another checkout left there cannot red or green it.
+# Files only: loading the library outside a repository mkdir -p's the empty orphan holds dir (on a fresh
+# CI runner it does not exist yet), and that dir is not a record.
 out=$(hcli hold_path feat/x 2>&1); rc=$?
 HNOREPO=$(mktemp -d); ROOTS+=("$HNOREPO")
 HORPH="$(sed -n 's/^readonly _SOLEUR_ORPHAN_ROOT=//p' "$HELPER")/holds"
-orph_snap() { find "$HORPH" 2>/dev/null | LC_ALL=C sort; }
+orph_snap() { find "$HORPH" -type f 2>/dev/null | LC_ALL=C sort; }
 t30d_before=$(orph_snap); touch "$HNOREPO/.t30d-marker"
 out2=$(cd "$HNOREPO" && env -u SOLEUR_SESSION_STATE_ROOT -u GIT_DIR -u GIT_INDEX_FILE -u GIT_WORK_TREE -u GIT_COMMON_DIR \
          GIT_CEILING_DIRECTORIES="$(dirname "$HNOREPO")" bash "$HELPER" record_hold feat/o "Operator-authorizes: x" 2>&1); rc2=$?
 if [[ "$rc" == 0 && "$out" == "$HROOT/holds/feat-x.hold" && "$rc2" == 2 && "$out2" == *"not in a git repository"* \
       && "$HORPH" == /*/holds && "$(orph_snap)" == "$t30d_before" \
-      && -z "$(find "$HORPH" -newer "$HNOREPO/.t30d-marker" 2>/dev/null)" ]]; then
+      && -z "$(find "$HORPH" -type f -newer "$HNOREPO/.t30d-marker" 2>/dev/null)" ]]; then
   pass "T30d: hold_path prints the path; record_hold outside a repository refuses with rc 2"
 else
-  fail "T30d: hold_path rc=$rc ($out); no-repo rc=$rc2 ($out2); orphan dir $HORPH changed: $(find "$HORPH" -newer "$HNOREPO/.t30d-marker" 2>/dev/null)"
+  fail "T30d: hold_path rc=$rc ($out); no-repo rc=$rc2 ($out2); orphan dir $HORPH changed: $(find "$HORPH" -type f -newer "$HNOREPO/.t30d-marker" 2>/dev/null)"
 fi
 
 # T31: production path: with no SOLEUR_SESSION_STATE_ROOT the record lands in
