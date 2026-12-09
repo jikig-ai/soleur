@@ -731,7 +731,7 @@
   },
   {
    "connection": "GitHub Actions runner -> web-1 sshd (bash callers of the CF tunnel SSH bridge, via cloudflared access tcp)",
-   "enforced_at": ".github/actions/cf-tunnel-ssh-bridge/action.yml step 'Decode CI SSH private key (TF_VAR + optional keyfile/WEB_HOST_SSH export)' (WEB_HOST_SSH: StrictHostKeyChecking=yes, HostKeyAlias=web-1, HostKeyAlgorithms=ecdsa-sha2-nistp256) + .github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh; pin: apps/web-platform/infra/web-1-ssh-host-key.pub (ADR-237)",
+   "enforced_at": ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh, the bridge's only ssh_config writer (#12867 J-a): its Host jump is the jump holder (web-1 today: tunnel.tf's local.jump_holder, read by scripts/lib/jump-holder.sh) with StrictHostKeyChecking yes and the holder's own HostKeyAlias, HostKeyAlgorithms (ECDSA P-256 for web-1) and pin, and web-1's private address is an alias of Host jump, so there is no self-hop; WEB_HOST_SSH is ssh -F <the generated config>, with no NAT in bash mode; the bridge's up-check (scripts/lib/jump-dial.sh jump_dial_check) proves the holder's pin before any caller dials; every pin goes through .github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh; pin: apps/web-platform/infra/web-1-ssh-host-key.pub (ADR-237); .github/actions/cf-tunnel-ssh-bridge/teardown.sh shreds the key, the generated config and its known_hosts on every exit",
    "in_transit": {
     "tls": "SSH-2 inside a Cloudflare-verified TLS tunnel (runner<->CF edge<->origin connector); web-1 authenticated by its committed ECDSA-P256 host key",
     "cert_verification": "on",
@@ -750,7 +750,7 @@
   },
   {
    "connection": "GitHub Actions runner / operator -> web-1 sshd (Terraform connection blocks through the same bridge)",
-   "enforced_at": "apps/web-platform/infra/server.tf locals web_1_ssh_host_key + host_key in every connection block (server.tf, ci-ssh-key.tf); terraform_data.web_1_host_key_probe re-runs on a pin or terraform_version change",
+   "enforced_at": "apps/web-platform/infra/server.tf locals web_1_ssh_host_key + host_key in every connection block (server.tf, ci-ssh-key.tf); terraform_data.web_1_host_key_probe re-runs on a pin or terraform_version change. Route (#12867 J-a): in Terraform mode .github/actions/cf-tunnel-ssh-bridge/action.yml NATs the holder's public IP :22 (web-1 today) to the jump listener and each non-holder web host's public IP :22 to a local -L forward through Host jump of the config that .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh generates; the forwards add no trust, because Terraform's host_key check still authenticates each host end to end; .github/actions/cf-tunnel-ssh-bridge/teardown.sh removes the recorded NAT rules and kills the forward on every exit",
    "in_transit": {
     "tls": "SSH-2 (Terraform's Go crypto/ssh client), web-1 authenticated by its committed ECDSA-P256 host key",
     "cert_verification": "on",
@@ -763,7 +763,7 @@
   },
   {
    "connection": "GitHub Actions runner -> git-data sshd (direct-tcpip through web-1, git-data-cutover.yml)",
-   "enforced_at": ".github/workflows/git-data-cutover.yml step 'Write git-data ssh_config' (Host 10.0.1.10 and Host 10.0.1.20: StrictHostKeyChecking yes, HostKeyAlias web-1 / git-data) + apps/web-platform/infra/git-data-flag-precheck.sh (GIT_DATA_SSH_HOST_KEY read, fails closed when absent)",
+   "enforced_at": ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh, fed by the bridge's git-data-key and git-data-pin inputs (#12867 J-a, R8): the git-data block has its own HostKeyAlias, ED25519 algorithm and pin and reaches git-data by ProxyJump through Host jump, which is the jump holder (web-1 today) under its own pin; GIT_DATA_SSH is ssh -F <the generated config>, the same file as WEB_HOST_SSH; pins go through .github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh; .github/actions/cf-tunnel-ssh-bridge/teardown.sh shreds the key, the generated config and its known_hosts on every exit; apps/web-platform/infra/git-data-flag-precheck.sh (GIT_DATA_SSH_HOST_KEY read, fails closed when absent)",
    "in_transit": {
     "tls": "SSH-2 end to end runner<->git-data (ED25519 host key, Terraform-minted and rotated on every replace), nested inside the pinned web-1 session",
     "cert_verification": "on",

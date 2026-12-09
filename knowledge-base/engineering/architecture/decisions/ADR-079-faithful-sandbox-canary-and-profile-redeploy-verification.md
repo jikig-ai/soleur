@@ -806,7 +806,8 @@ page): the dead-man beat reports a dead DETECTOR, the `/fail` ping reports a bro
 **Arming budget.** Each `arm_one` deadline of `period + grace − 40` would be 2660 s per host. The two literal calls use 300 s (the first run starts
 within about 90 s of an install, and 300 s is far inside the 2700 s before a first absence alert), with the same soft landing as `inngest_consumer`:
 the first merge can precede the image that carries the resolver, and the unit then correctly sends nothing. The ARM-gate ladder is re-derived
-`2020 < 2100 < 2460` to `2790 < 2820 < 3180` seconds and the fleet-wide apply mutex from 47 to 59 minutes (worst case only; a healthy arm returns in
+`2020 < 2100 < 2460` to `2790 < 2820 < 3180` seconds and the fleet-wide apply mutex from 47 to 59 minutes (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum of
+`apply-web-platform-infra-job-rationale.md`) (worst case only; a healthy arm returns in
 seconds). ARMING IS PROBABILISTIC: the cadence is 900 s (start-based, plus `RandomizedDelaySec` jitter, about 93 runs a day) against a 300 s
 window, so a healthy synthetic lands a beat inside one apply's window with p ~ 1/3 per host per apply, and the first run after an install usually
 precedes the ARM step. A soft landing therefore CAN leave a beat paused for several applies. No `soleur:postmerge` check watches it (none exists; an
@@ -842,7 +843,8 @@ heartbeats = 19 objects; this adds two heartbeats (one per host), so 21. The dec
 blocks (and by cloud-init + `soleur-host-bootstrap.sh` on a fresh host). The two workflows are independent, with no ordering between them. From the moment
 a new `ci-deploy.sh` is live until the SSH stage installs the lib, every deploy's SDK Bash smoke takes the lib-absent branch and returns
 `smoke_infra_error reason=verdict_lib_absent` (non-blocking: no rollback, the soak counters HOLD); after three consecutive such results
-`sdk_bash_smoke_stale` goes to Sentry ("the deploy-time Bash check is blind"). The window is the mutex wait plus the apply (up to 59 minutes) and does not close
+`sdk_bash_smoke_stale` goes to Sentry ("the deploy-time Bash check is blind"). The window is the mutex wait plus the apply (up to 59 minutes; superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum of
+`apply-web-platform-infra-job-rationale.md`) and does not close
 if the SSH stage is skipped green or fails. ACCEPTED rather than fixed here: delivering the lib through the `deploy_pipeline_fix` channel (a FILE_MAP entry,
 the `push-infra-config.sh` payload, both `deploy_pipeline_fix[_web2]` `triggers_replace`, the workflow `paths:` list and its TRIGGER_FILES parity test) is a
 cross-workflow delivery change that does not belong in this PR (#10777). RE-EVALUATE when the lib is delivered through the same channel as `ci-deploy.sh` (#10777), when the first merge after this lands shows `verdict_lib_absent` in the

@@ -1050,10 +1050,19 @@ source "${{GITHUB_WORKSPACE}}/tests/scripts/lib/cf-lb-overlay-gate.sh"
   terraform show -no-color tfplan | grep -E 'will be|Plan:' | head -30 >&2 || true
   exit 1
 }}
+# C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+# This step carries no Doppler token, so a key-rotating plan refuses as live-unreadable: rotate through ci-ssh-key.tf's Rotation recipe.
+# shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+source "${{GITHUB_WORKSPACE}}/tests/scripts/lib/jump-holder-gate.sh"
+ci_key_rotation_gate tfplan || exit 1
 """,
       WRITE[0]: """set -euo pipefail
 # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
 source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+# shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+# C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+ci_key_rotation_bound tfplan || exit 1
 doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \\
   terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
 """}
@@ -1225,6 +1234,8 @@ for gj in ga_overlay ga_monitor_fix ga_monitor_https ga_pool_update; do
   ga_job_row "the grader call masked" "$gj" 'b.replace("-plan.json\" || {", "-plan.json\" || true || {").replace("MODE}\" || {", "MODE}\" || true || {")' "run differs from the reviewed literal"
   ga_job_row "the gate handler exits 0" "$gj" 're.sub(r"(head -30 >&2 \|\| true\n\s+)exit 1", r"\1exit 0", b)' "run differs from the reviewed literal"
   ga_job_row "the write step uses no saved plan" "$gj" 'b.replace("-auto-approve tfplan", "-auto-approve")' "run differs from the reviewed literal"
+  ga_job_row "the C2 rotation gate masked (#12867)" "$gj" 'b.replace("ci_key_rotation_gate tfplan || exit 1", "ci_key_rotation_gate tfplan || true", 1)' "run differs from the reviewed literal"
+  ga_job_row "the C2 bound masked (#12867 fix round 4)" "$gj" 'b.replace("ci_key_rotation_bound tfplan || exit 1", "ci_key_rotation_bound tfplan || true", 1)' "run differs from the reviewed literal"
   ga_job_row "if: false on the gate" "$gj" 're.sub(r"(      - name: Plan gate[^\n]*\n)", r"\1        if: false\n", b)' "steps differ from the reviewed list"
   ga_job_row "continue-on-error on the gate" "$gj" 're.sub(r"(      - name: Plan gate[^\n]*\n)", r"\1        continue-on-error: true\n", b)' "steps differ from the reviewed list"
   ga_job_row "shell on the write step" "$gj" 'b.replace("(the graded tfplan)\n", "(the graded tfplan)\n        shell: bash\n")' "steps differ from the reviewed list"

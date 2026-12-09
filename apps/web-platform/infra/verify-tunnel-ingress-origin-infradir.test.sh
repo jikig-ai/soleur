@@ -18,6 +18,17 @@
 # on a path that does not exist. Hermetic: no network, no doppler, no prod.
 
 set -euo pipefail
+# Canonical copy of plugins/soleur/test/test-helpers.sh assert_fixture_dir (byte-identical, #7652).
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
 
 echo "verify-tunnel-ingress-origin-infradir.test.sh"
 
@@ -122,16 +133,19 @@ case "$1" in
     # As the real binary does (#13149): evaluate every stdin line, print only the LAST result, and answer nothing with
     # rc 1 on any line it does not know. The host key is a glob: web-hosts-generic.test.sh only lets the web-1 literals
     # shrink, and row R1 pins the key through the real binary.
-    ans=""
+    ans=""; last=""
     while IFS= read -r line || [[ -n "$line" ]]; do
       case "$line" in
-        'var.web_hosts["'*'"].private_ip') ans="\"$STUB_WEB1_IP\"" ;;
-        'local.registry_endpoint') ans="\"$STUB_REG_EP\"" ;;
-        'jsonencode([var.web_hosts["'*'"].private_ip, local.registry_endpoint])') ans="\"[\\\"$STUB_WEB1_IP\\\",\\\"$STUB_REG_EP\\\"]\"" ;;
+        'var.web_hosts["'*'"].private_ip') ans="\"$STUB_WEB1_IP\""; last=tuple ;;
+        'local.registry_endpoint') ans="\"$STUB_REG_EP\""; last=tuple ;;
+        'jsonencode([var.web_hosts["'*'"].private_ip, local.registry_endpoint])') ans="\"[\\\"$STUB_WEB1_IP\\\",\\\"$STUB_REG_EP\\\"]\""; last=tuple ;;
+        # (#12867 J-a) the ssh. row's origin, the jump holder's address: its own read, one expression.
+        'local.jump_holder_private_ip') ans="\"$STUB_JUMP_IP\""; last=jump ;;
         *) exit 1 ;;
       esac
     done
-    # STUB_CONSOLE_RAW, when SET (an empty value counts), replaces the answer.
+    # STUB_CONSOLE_RAW / STUB_JUMP_RAW, when SET (an empty value counts), replace the answer of their own read.
+    if [[ "$last" == jump ]]; then printf '%s\n' "${STUB_JUMP_RAW-$ans}"; exit "${STUB_JUMP_RC:-0}"; fi
     printf '%s\n' "${STUB_CONSOLE_RAW-$ans}"
     exit "${STUB_CONSOLE_RC:-0}" ;;
   output) val="$(printenv "STUB_TFOUT_$3")" && [[ -n "$val" ]] || exit 1; printf '%s' "$val" ;;
@@ -151,7 +165,7 @@ for a in "$@"; do
 done
 printf '%s\n' "$url" >>"$STUB_CURL_LOG"
 case "$url" in
-  */configurations) cat "$STUB_CFG_FILE" ;;
+  */configurations) cat "$STUB_CFG_FILE"; exit "${STUB_CFG_RC:-0}" ;;
   */connections)
     [[ "$url" == "https://api.cloudflare.com/client/v4/${STUB_CONN_PATH}" ]] || { printf '%s\n' "$url" >>"$STUB_REFUSED_LOG"; exit 64; }
     cat "$STUB_CONN_FILE"; printf '\n%s' "$STUB_CONN_CODE" ;;
@@ -165,11 +179,12 @@ chmod +x "$G3/bin/"*
 
 NEW_ACCT="66d4f93f7397f196544e9fe84c3557c2"; OLD_ACCT="0123456789abcdef0123456789abcdef"
 NEW_TUN="11111111-2222-4333-8444-555555555555"; OLD_TUN="99999999-8888-4777-8666-555555555555"
-# cfg <registry-service> [extra-rule-json] [deploy/ssh IP] -> a synthesized /configurations body
+# cfg <registry-service> [extra-rule-json] [deploy/ssh IP] [ssh IP] -> a synthesized /configurations body (the ssh. rule
+# rides the deploy IP unless a fourth argument gives the jump holder's own address)
 cfg() {
-  jq -nc --arg reg "$1" --argjson extra "${2:-[]}" --arg ip "${3:-10.0.1.12}" '{success: true, result: {config: {ingress: ([
+  jq -nc --arg reg "$1" --argjson extra "${2:-[]}" --arg ip "${3:-10.0.1.12}" --arg sship "${4:-${3:-10.0.1.12}}" '{success: true, result: {config: {ingress: ([
     {hostname: "deploy.soleur.ai", service: "http://\($ip):9000"},
-    {hostname: "ssh.soleur.ai", service: "ssh://\($ip):22"},
+    {hostname: "ssh.soleur.ai", service: "ssh://\($sship):22"},
     {hostname: "registry.soleur.ai", service: $reg}] + $extra + [{service: "http_status:404"}])}}}' >"$G3/cfg.json"
 }
 conns() { jq -nc --argjson n "$1" '{success: true, result: ([range($n)] | map({id: "c\(.)aaaaaaaa", conns: [{colo_name: "hel01", client_version: "2026.10.4"}]}))}' >"$G3/conns.json"; }
@@ -181,6 +196,8 @@ g3run() {
       STUB_CONN_FILE="$G3/conns.json" STUB_CONN_CODE="${G3_CONN_CODE:-200}" STUB_DEPLOY_CODE="${G3_DEPLOY_CODE:-200}" \
       STUB_DEPLOY_HDR="${G3_DEPLOY_HDR:-}" STUB_DEPLOY_BODY="${G3_DEPLOY_BODY:-}" \
       ${G3_CONSOLE_RAW+"STUB_CONSOLE_RAW=$G3_CONSOLE_RAW"} STUB_CONSOLE_RC="${G3_CONSOLE_RC:-0}" \
+      ${G3_JUMP_RAW+"STUB_JUMP_RAW=$G3_JUMP_RAW"} STUB_JUMP_RC="${G3_JUMP_RC:-0}" STUB_JUMP_IP="${G3_JUMP_IP:-10.0.1.12}" \
+      STUB_CFG_RC="${G3_CFG_RC:-0}" \
       STUB_REAL_TF="${G3_REAL_TF:-}" STUB_TFROOT="$G3/tfroot" \
       STUB_WEB1_IP="10.0.1.12" STUB_REG_EP="10.0.1.30:5000" STUB_STATE_TUNNEL_ID="$OLD_TUN" \
       STUB_TFOUT_cf_tunnel_id="${G3_TFOUT_TUN-$NEW_TUN}" STUB_TFOUT_cf_tunnel_account_id="${G3_TFOUT_ACCT-$NEW_ACCT}" \
@@ -324,11 +341,54 @@ g3row "T3b: ... says nothing was measured, never blames the origin, gives a cens
   'grep -qF "neither the connector nor the origin was measured" "$G3/out" && grep -qF "gh workflow run scheduled-inngest-health.yml" "$G3/out" && ! grep -qF "management plane is down" "$G3/out" && one_marker'
 conns 1
 
+# ─── #12867 J-a (J-8): the ssh. row expects the JUMP HOLDER's address, read by its own console expression ────────
+# Holder web-1 is the default stub (the jump read answers web-1's address, 10.0.1.12 here); holder bastion answers the
+# bastion's 10.0.1.70 (bastion.tf local.bastion_private_ip, cross-checked by row J0). Only the ssh. row moves.
+p_jump_stop() {
+  if [[ "$G3RC" -ne 0 ]] && grep -qF "could not resolve local.jump_holder_private_ip" "$G3/out" && ! grep -q . "$G3/curl.log"; then return 0; fi
+  return 1
+}
+g3row "J0: the bastion address these rows use is bastion.tf's literal, and tunnel.tf declares the local the stub answers" \
+  'grep -qxE "[[:space:]]*bastion_private_ip[[:space:]]*=[[:space:]]*\"10\.0\.1\.70\"" "$INFRA_ABS/bastion.tf" && grep -qE "^[[:space:]]+jump_holder_private_ip[[:space:]]*=" "$INFRA_ABS/tunnel.tf"'
+cfg "tcp://10.0.1.30:5000"; g3run
+g3row "J1: holder web-1 (the default): the ssh. row is checked against web-1's address and verifies green" \
+  'p_reads_soleur_tunnel && grep -qxF "ok: live ssh. ingress service == ssh://10.0.1.12:22" "$G3/out"'
+cfg "tcp://10.0.1.30:5000" "[]" "10.0.1.12" "10.0.1.70"; G3_JUMP_IP=10.0.1.70 g3run
+g3row "J2: holder bastion: ssh. at the bastion's address verifies green, deploy. still at web-1's" \
+  'p_reads_soleur_tunnel && grep -qxF "ok: live ssh. ingress service == ssh://10.0.1.70:22" "$G3/out" && grep -qxF "ok: live deploy. ingress service == http://10.0.1.12:9000" "$G3/out"'
+cfg "tcp://10.0.1.30:5000"; G3_JUMP_IP=10.0.1.70 g3run
+g3row "J3: holder bastion while the edge still serves ssh. at web-1: red, the ssh. row names the holder and its address" \
+  '[[ "$G3RC" -ne 0 ]] && grep -qF "::error::live ssh. ingress service is '"'"'ssh://10.0.1.12:22'"'"', expected '"'"'ssh://10.0.1.70:22'"'"' (the jump holder web-1" "$G3/out" && grep -qxF "ok: live deploy. ingress service == http://10.0.1.12:9000" "$G3/out"'
+cfg "tcp://10.0.1.30:5000" "[]" "10.0.1.12" "10.0.1.70"; g3run
+g3row "J4: holder web-1 while the edge serves ssh. at the bastion: red on the ssh. row" \
+  '[[ "$G3RC" -ne 0 ]] && grep -qF "::error::live ssh. ingress service is '"'"'ssh://10.0.1.70:22'"'"', expected '"'"'ssh://10.0.1.12:22'"'"'" "$G3/out"'
+cfg "tcp://10.0.1.30:5000"
+G3_JUMP_RC=1 g3run
+g3row "J5: a failing jump-holder read stops before any network call, with its own annotation and rc" 'p_jump_stop && grep -qF "(console rc=1," "$G3/out"'
+G3_JUMP_RAW='"x10.0.1.70"' g3run
+g3row "J6: a prefixed holder address stops before any network call (the shape is anchored)" 'p_jump_stop && grep -qF "(got '"'"'x10.0.1.70'"'"')" "$G3/out"'
+G3_JUMP_RAW="" g3run
+g3row "J7: an empty holder answer stops before any network call" 'p_jump_stop && grep -qF "(got '"'"''"'"')" "$G3/out"'
+G3_JUMP_RAW=$'"10.0.1.70"\n"10.0.1.71"' g3run
+g3row "J8: two holder answers (not one encoding) stop before any network call" 'p_jump_stop'
+G3_JUMP_RAW='"10.0.1.70\n::warning::INJ"' g3run
+g3row "J9: a newline inside the holder answer cannot start a workflow command" 'p_jump_stop && ! grep -q "^::warning::" "$G3/out"'
+# T5: the Cloudflare read now runs in scripts/lib/tunnel-config-read.sh; the verifier's messages and exit codes are unchanged.
+jq -nc '{success: false, errors: [{code: 10000, message: "Authentication error"}]}' >"$G3/cfg.json"; g3run
+g3row "T5a: a success:false configurations body is red with the unchanged annotation, the API errors on stderr, no deploy-status call" \
+  '[[ "$G3RC" -eq 1 ]] && grep -qxF "::error::CF API configurations read failed — cannot verify the live ingress." "$G3/out" && grep -qF "Authentication error" "$G3/out" && ! grep -q "hooks/deploy-status" "$G3/curl.log"'
+cfg "tcp://10.0.1.30:5000"; G3_CFG_RC=7 g3run
+g3row "T5b: a failed configurations transfer exits with curl's own code (7), as before the extraction" '[[ "$G3RC" -eq 7 ]] && ! grep -q "hooks/deploy-status" "$G3/curl.log"'
+cfg "tcp://10.0.1.30:5000"
+
 # Mutation proof: each Guard 3 row reds when its guard is removed. The mutant runs from a mirror of the repo layout
 # (the script resolves its infra dir from its own location and sources ../../../scripts/ on the failure path).
+assert_fixture_dir "$G3"
 mkdir -p "$G3/tree/apps/web-platform/infra/scripts" "$G3/tree/scripts/lib"
 cp "$REPO_ROOT/scripts/tunnel-connector-census.sh" "$G3/tree/scripts/"
 cp "$REPO_ROOT/scripts/lib/doppler-read.sh" "$G3/tree/scripts/lib/"
+cp "$REPO_ROOT/scripts/lib/tunnel-config-read.sh" "$G3/tree/scripts/lib/"
+cp "$REPO_ROOT/scripts/lib/jump-holder.sh" "$G3/tree/scripts/lib/"
 cp "$REPO_ROOT/scripts/derive-app-domain-base.sh" "$G3/tree/scripts/"
 cp "$INFRA_ABS/variables.tf" "$G3/tree/apps/web-platform/infra/"
 g3mut() { # <name> <python-snippet editing s> -> $G3/tree/apps/web-platform/infra/scripts/<name>.sh
@@ -360,9 +420,12 @@ conns 0; G3_DEPLOY_CODE=530 g3run "$MUT/m_oldconn.sh"
 g3row "MG3-T1c: a census read pointed at the old account fails T1's predicate (the stub refuses it)" '! p_t1 && grep -qF "$OLD_ACCT" "$G3/refused.log"'
 conns 1
 # An unknown census verdict must read as unmeasured. A census lib whose classifier answers a verdict the script does not know:
+assert_fixture_dir "$G3"
 mkdir -p "$G3/fv/apps/web-platform/infra/scripts" "$G3/fv/scripts/lib"
 printf 'classify_connector_census() { echo "future_verdict 2"; }\n' >"$G3/fv/scripts/tunnel-connector-census.sh"
 cp "$REPO_ROOT/scripts/lib/doppler-read.sh" "$G3/fv/scripts/lib/"
+cp "$REPO_ROOT/scripts/lib/tunnel-config-read.sh" "$G3/fv/scripts/lib/"
+cp "$REPO_ROOT/scripts/lib/jump-holder.sh" "$G3/fv/scripts/lib/"
 cp "$REPO_ROOT/scripts/derive-app-domain-base.sh" "$G3/fv/scripts/"
 cp "$INFRA_ABS/variables.tf" "$G3/fv/apps/web-platform/infra/"
 cp "$TARGET" "$G3/fv/apps/web-platform/infra/scripts/v.sh"
@@ -435,6 +498,34 @@ g3row "M10: without the block's exit, F6 prints the annotation, stays red and st
 g3mut m_rawecho 's = s.replace("${WEB1_IP//[[:cntrl:]]/?}", "${WEB1_IP}", 1)' || fails=1
 G3_CONSOLE_RAW="$RAW_INJECT" g3run "$MUT/m_rawecho.sh"
 g3row "M11: an unsanitized echo lets F11's value start a workflow command" 'grep -q "^::warning::INJECTED" "$G3/out"'
+# #12867 J-a mutants: each J row reds when its guard is removed.
+g3mut m_sshweb1 's = s.replace("\"ssh|ssh://${JUMP_IP}:22\"", "\"ssh|ssh://${WEB1_IP}:22\"", 1)' || fails=1
+cfg "tcp://10.0.1.30:5000" "[]" "10.0.1.12" "10.0.1.70"; G3_JUMP_IP=10.0.1.70 g3run "$MUT/m_sshweb1.sh"
+g3row "MJ1: an ssh. row pinned to web-1's address again turns J2 (holder bastion, edge at the bastion) red" '[[ "$G3RC" -ne 0 ]] && grep -qF "::error::live ssh. ingress service is" "$G3/out"'
+cfg "tcp://10.0.1.30:5000"
+g3mut m_nojumpshape 's = s.replace("! \"$JUMP_IP\" =~ ^10\\.0\\.1\\.[0-9]{1,3}$ || ", "", 1)' || fails=1
+G3_JUMP_RAW='"x10.0.1.70"' g3run "$MUT/m_nojumpshape.sh"
+g3row "MJ2: without the holder-address shape check, J6's prefixed address reaches the network" '! p_jump_stop && grep -qF "$CFG_URL" "$G3/curl.log"'
+g3mut m_nojumpexit 's = s.replace("Refusing to verify the ssh. row against an unknown origin.\"\n  exit 1", "Refusing to verify the ssh. row against an unknown origin.\"", 1)' || fails=1
+G3_JUMP_RC=1 g3run "$MUT/m_nojumpexit.sh"
+g3row "MJ3: without the jump read's exit, J5 reaches the network" '! p_jump_stop && grep -qF "$CFG_URL" "$G3/curl.log"'
+g3mut m_nojumpcanon 's = s.replace(" || \"$JUMP_OUT\" != \"$JUMP_CANONICAL\"", "", 1)' || fails=1
+G3_JUMP_RAW=$'"10.0.1.70"\n"10.0.1.71"' g3run "$MUT/m_nojumpcanon.sh"
+g3row "MJ4: without the one-encoding check, J8's two answers reach the network" '! p_jump_stop && grep -qF "$CFG_URL" "$G3/curl.log"'
+# The helper's own success check, mutated in the mirrored tree.
+cp "$G3/tree/scripts/lib/tunnel-config-read.sh" "$G3/tcr.bak"
+python3 - "$G3/tree/scripts/lib/tunnel-config-read.sh" <<'PY2' || fails=1
+import sys
+p = sys.argv[1]; s = open(p).read(); old = s
+s = s.replace('== "true" ]] || return 120', '== "true" ]] || return 0', 1)
+assert s != old, "helper mutation did not land"
+open(p, "w").write(s)
+PY2
+cp "$TARGET" "$MUT/m_tcr.sh"
+jq -nc '{success: false, errors: []}' >"$G3/cfg.json"; g3run "$MUT/m_tcr.sh"
+cp "$G3/tcr.bak" "$G3/tree/scripts/lib/tunnel-config-read.sh"
+g3row "MT5: a helper whose success check is gone lets T5a's success:false body through (no annotation)" '! grep -qF "CF API configurations read failed" "$G3/out"'
+cfg "tcp://10.0.1.30:5000"
 
 # The real binary, on a synthesized provider-free root whose values all differ from the stub's, so a row whose real arm
 # is not wired cannot stay green. Absent terraform is a FAIL under CI (the job pins it), a printed skip elsewhere.
@@ -445,13 +536,14 @@ variable "web_hosts" {
   default = { web-1 = { private_ip = "10.0.1.77" }, web-2 = { private_ip = "10.0.1.78" } }
 }
 locals {
-  registry_endpoint = "10.0.1.88:5999"
+  registry_endpoint      = "10.0.1.88:5999"
+  jump_holder_private_ip = "10.0.1.79"
 }
 TF
-  cfg "tcp://10.0.1.88:5999" "[]" "10.0.1.77"
+  cfg "tcp://10.0.1.88:5999" "[]" "10.0.1.77" "10.0.1.79"
   G3_REAL_TF="$REAL_TF" g3run
   g3row "R1: the script's expression through the REAL terraform console resolves both values and verifies green" \
-    'p_reads_soleur_tunnel && grep -qxF "ok: live deploy. ingress service == http://10.0.1.77:9000" "$G3/out" && grep -qxF "ok: live registry. ingress service == tcp://10.0.1.88:5999" "$G3/out"'
+    'p_reads_soleur_tunnel && grep -qxF "ok: live deploy. ingress service == http://10.0.1.77:9000" "$G3/out" && grep -qxF "ok: live ssh. ingress service == ssh://10.0.1.79:22" "$G3/out" && grep -qxF "ok: live registry. ingress service == tcp://10.0.1.88:5999" "$G3/out"'
   G3_REAL_TF="$REAL_TF" g3run "$MUT/m_two.sh"
   g3row "R2: the pre-#13149 two-expression read through the REAL binary gets only the last answer (got '10.0.1.88:5999')" \
     'p_joint_stop && grep -qF "private_ip (got '"'"'10.0.1.88:5999'"'"')" "$G3/out"'
@@ -474,7 +566,7 @@ fi
 # Floor, exiting directly (not through g3fail): rows that silently stop running must not read as green.
 # 4 of these are the real-binary rows, waived only on a local run without terraform. Decided here, outside the block that
 # holds them, so deleting that block cannot lower the floor too.
-G3_FLOOR=66
+G3_FLOOR=83  # #12867 J-a: +17 (J0-J9, T5a/T5b, MJ1-MJ4, MT5); was 66
 [[ -z "$REAL_TF" && -z "${CI:-}" ]] && G3_FLOOR=$((G3_FLOOR - 4))
 [[ "$g3rows" -ge "$G3_FLOOR" ]] || { printf 'FAIL: only %s Guard 3 rows ran (floor %s)\n' "$g3rows" "$G3_FLOOR"; exit 1; }
 [[ "$fails" -eq 0 ]] || exit 1

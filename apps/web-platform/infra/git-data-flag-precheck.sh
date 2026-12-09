@@ -48,7 +48,7 @@
 #               leaves flag==true + freeze held, and unfreeze is exactly that recovery —
 #               so unfreeze never refuses on flag==true (reads like proof, prints the value).
 #
-# PIN_ONLY (review of #10352). snapshot_clear evaluates no wipe predicate but its ssh_config step needs $RUNNER_TEMP/git-data.pin, which only
+# PIN_ONLY (review of #10352). snapshot_clear evaluates no wipe predicate but its bridge step's git-data-pin input needs $RUNNER_TEMP/git-data.pin, which only
 #   this script writes. pin_only runs the same scope check and the same pin read/validate/write as every other mode, refuses nothing on the
 #   flag's value, prints no wipe_variant line, and ends with `git_data_pin=present fp=...` like the others.
 #
@@ -138,7 +138,7 @@
 # GIT-DATA HOST-KEY PIN (#7226, plan D3). The same step, with the same `prd` token, reads
 # GIT_DATA_SSH_HOST_KEY (published by Terraform when git-data is born or replaced) with the same
 # --no-exit-on-missing-secret semantics, validates its shape, and writes it to
-# $RUNNER_TEMP/git-data.pin for the workflow's "Write git-data ssh_config" step. The raw value is
+# $RUNNER_TEMP/git-data.pin for the bridge's git-data-pin input (its generator pins git-data). The raw value is
 # never printed: only its SHA256 fingerprint, computed after validation.
 #   the read exits non-zero  -> verdict=git_data_host_key_unavailable reason=<word> rc=<n> exit 5
 #        <word>: the same classification as the flag read (auth_invalid | forbidden |
