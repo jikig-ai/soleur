@@ -19,8 +19,9 @@
 # A stalled attempt is killed at GD_APT_ATTEMPT_CAP (default 90 s) and retried, up to 3 attempts, all
 # inside the shared budget. Measured: about one apt cycle in three stalled for the full allotted time and a
 # fresh attempt succeeded in about 15 s. Acquire::http::Timeout=15, Acquire::https::Timeout=15 and
-# Acquire::Retries=1 (matching .github/scripts/apt-install-retry.sh) fail over a dead or stalled mirror
-# inside a single 90 s attempt instead of burning the whole cap on one hung connection.
+# Acquire::Retries=1 (matching .github/scripts/apt-install-retry.sh, #13577) bound idle-socket failover on a
+# dead or unresponsive mirror to ~31 s inside a single 90 s attempt while GD_APT_ATTEMPT_CAP=90 remains the
+# hard bound on a mirror that answers and stalls.
 #
 # HOST-DERIVED MIRRORLIST + SHARED LISTS/ARCHIVES + WARM-LISTS SKIP (#10781, #12549). Every container of one
 # suite shares `-o Dir::State::lists=<state>/lists -o Dir::Cache::archives=<state>/archives` inside the host-owned
@@ -41,25 +42,26 @@
 # TWO HALVES.
 #   host      gd_apt_state_arm <state-dir> <budget-seconds>   idempotent ON DISK (a second call, even from a
 #             subshell, finds `budget` and changes nothing); creates the state dir, copies this file into it,
-#             writes budget/spent and the cache dirs lists/partial + archives/partial (apt exits 100 without
-#             them); exports GD_APT_STATE. Returns non-zero on a bad budget or an unwritable
-#             dir, which callers must treat as a harness defect. Call it immediately before each apt-bearing
-#             `docker run`, which then mounts `-v "$GD_APT_STATE:/work/apt"` (read-write: the container
-#             appends to `spent`).
+#             stages `mirrors.txt`/`ubuntu.sources`, pre-creates empty `updated`/`spent` and cache dirs
+#             lists/partial + archives/partial (apt exits 100 without them), sets sticky 1777 + go-w permissions,
+#             and writes `budget` LAST as the atomic armed sentinel; exports GD_APT_STATE. Returns non-zero on a
+#             bad budget or an unwritable dir, which callers must treat as a harness defect. Call it immediately
+#             before each apt-bearing `docker run`, which then mounts `-v "$GD_APT_STATE:/work/apt"` (read-write:
+#             the container appends to `spent` and updates `updated`).
 #             gd_apt_state_summary                            one `GD_APT: spent=..` line for the log
 #   container . /work/apt/apt-bounded.sh || exit 97
 #             gd_apt_install_bounded <pkg>... || exit $?
-#             On EVERY RETURN path (success, decline, apt rc, the 98 unarmed case) it ends with a container-side `chmod -R a+rwX` of
-#             the state dir: container root creates the cache files, and apt chowns lists/partial and archives/partial
-#             to its download user (`_apt`) with mode 0700 or stricter, so without it the host user could not remove the
-#             state dir. It then protects `<state>/apt-bounded.sh`, which the next container sources as root, in TWO ways
-#             (the host `rm -rf` needs DIRECTORY permissions, not that file's): group/other write is cleared on the file
-#             (so it cannot be edited in place), AND the state dir carries the sticky bit (chmod +t, after the recursive
-#             chmod, which would otherwise leave a 0777 dir that any uid can rename over). With the sticky bit only the
-#             file's owner, the dir's owner or root can rename or remove an entry, so the download user `_apt` (uid 42), which
-#             runs inside the same container and can write the dir, cannot `mv` a replacement over the script or `rm` it. It
-#             can still create its own files in the dir, and the host user (the owner) can still `rm -rf` the whole tree.
-#             Two paths do NOT reach the chmod, by construction and not changed here:
+#             On EVERY RETURN path (success, decline, apt rc, the 98 unarmed case) it runs `_gd_apt_open_state`:
+#             the state dir, `lists/`, and `archives/` stay host-owned sticky 1777 (host `rm -rf` unlinks even
+#             root-owned 0644 entries inside a sticky dir it owns), all six top-level state files
+#             (`apt-bounded.sh`, `mirrors.txt`, `ubuntu.sources`, `updated`, `budget`, `spent`) and cached regular
+#             files directly under `lists/` and `archives/` (`*_Packages`, `*_InRelease`, `*.deb`) are kept
+#             `a+r,go-w` (and `chown root:root` when running as root) without ever opening a transient `0666`
+#             window via recursive chmod over the root dir, so `_apt` (uid 42) cannot overwrite, rename, or remove
+#             them or poison warm-skipped lists/packages. Only scratch subdirectories (`lists/partial`,
+#             `archives/partial`, etc.) receive `chmod -R a+rwX` so the host user can remove `_apt`-owned 0500/0700
+#             partial dirs.
+#             Two paths do NOT reach `_gd_apt_open_state`, by construction and not changed here:
 #               - `assert_fixture_dir`'s `exit 2` (an empty/relative/synthetic state or log path ends the shell before
 #                 any state exists to open);
 #               - a container killed from OUTSIDE (for example by the suite's host-side `timeout`, or a docker rm -f).
@@ -107,65 +109,57 @@ assert_fixture_dir() {
 
 _GD_APT_LIB_SELF="${BASH_SOURCE[0]}"
 
-# Sum of the `spent` ledger. awk, not bash arithmetic: a garbled line counts as 0 instead of aborting the shell.
-_gd_apt_spent() { awk '{s += $1} END {print s + 0}' "$1/spent" 2>/dev/null; }
+# Sum of the `spent` ledger. Only non-negative integer lines count (awk rejects negative/NaN/scientific values).
+_gd_apt_spent() { awk '/^[0-9]+$/ {s += $1} END {printf "%.0f\n", s + 0}' "$1/spent" 2>/dev/null; }
 
 # Stage sanitized http://-only mirrorlist and deb822 ubuntu.sources inside the state dir (#12549).
 # Accepts ONLY http:// URIs (pinned stock ubuntu:24.04 ships no /etc/ssl/certs/ca-certificates.crt);
 # GPG authenticity comes from Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg (never Trusted:).
 # Explicit `\tpriority:<n>` on every line prevents apt methods/mirror.cc from random-shuffling unprioritized entries.
 _gd_apt_write_sources() {
-  local dir="$1" mount="${GD_APT_MIRROR_MOUNT:-/work/apt}" host_file="${GD_APT_HOST_MIRRORS_FILE:-/etc/apt/apt-mirrors.txt}"
+  local LC_ALL=C
+  local dir="$1" host_file="${GD_APT_HOST_MIRRORS_FILE:-/etc/apt/apt-mirrors.txt}"
   assert_fixture_dir "$dir"
-  assert_fixture_dir "$mount"
-  case "$mount" in *[[:space:][:cntrl:]]*) echo "GD_APT: invalid GD_APT_MIRROR_MOUNT" >&2; return 2 ;; esac
-  local -a uris=() prios=()
-  local max_prio=0 line line_notab uri prio _tok _i _pnum _dup _u _port_part _host_part _rest
+  local -a uris=() prios=() toks=()
+  local max_prio=0 line="" line_notab uri prio _tok _i _pnum _port_part _host_part _rest seen=$'\n'
   local _http_re='^http://([A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)*)(:([0-9]{1,5}))?(/[A-Za-z0-9._/-]*)?$'
-  if [ -r "$host_file" ]; then
+  if [ -f "$host_file" ] && [ -r "$host_file" ]; then
     while IFS= read -r line || [ -n "$line" ]; do
-      line="${line//$'\r'/}"
+      line="${line%$'\r'}"   # strip trailing CRLF only; embedded CR stays a control char and is rejected below
       line_notab="${line//$'\t'/ }"
       case "$line_notab" in *[[:cntrl:]]*) continue ;; esac
       line="${line%%#*}"
-      # trim leading/trailing spaces and tabs
-      line="${line#"${line%%[! $'\t']*}"}"
-      line="${line%"${line##*[! $'\t']}"}"
-      [ -n "$line" ] || continue
-      local -a toks=()
-      read -r -a toks <<< "$line"
+      IFS=$' \t' read -r -a toks <<< "$line"
       [ "${#toks[@]}" -gt 0 ] || continue
       uri="${toks[0]}"
       # Reject control chars, @, .. path segments, non-http schemes, empty host/port under LC_ALL=C.
-      if ! LC_ALL=C bash -c '[[ "$1" =~ $2 ]]' _ "$uri" "$_http_re"; then continue; fi
+      [[ "$uri" =~ $_http_re ]] || continue
       case "$uri" in */..|*/../*) continue ;; esac
-      # Validate port range 1..65535 when explicit port is present.
+      # Validate port range 1..65535 when explicit port is present (_http_re already enforces 1..5 ASCII digits).
       _rest="${uri#http://}"
       _host_part="${_rest%%/*}"
       case "$_host_part" in
         *:*)
           _port_part="${_host_part#*:}"
-          case "$_port_part" in ''|*[!0-9]*) continue ;; esac
           _pnum=$(( 10#$_port_part ))
           if [ "$_pnum" -lt 1 ] || [ "$_pnum" -gt 65535 ]; then continue; fi ;;
       esac
       while [[ "$uri" == */ ]]; do uri="${uri%/}"; done
       uri="${uri}/"
+      # Dedup BEFORE priority scanning so a duplicate URI cannot inflate max_prio.
+      case "$seen" in *$'\n'"$uri"$'\n'*) continue ;; esac
+      seen="${seen}${uri}"$'\n'
       prio=""
       for (( _i=1; _i<${#toks[@]}; _i++ )); do
         _tok="${toks[$_i]}"
-        if LC_ALL=C bash -c '[[ "$1" =~ ^priority:[1-9][0-9]{0,5}$ ]]' _ "$_tok"; then
+        # Cap explicit priority at 6 digits (1..999999) to prevent bash integer overflow on untrusted lines.
+        if [[ "$_tok" =~ ^priority:[1-9][0-9]{0,5}$ ]]; then
           prio="${_tok#priority:}"
           _pnum=$(( 10#$prio ))
           [ "$_pnum" -gt "$max_prio" ] && max_prio="$_pnum"
           break
         fi
       done
-      _dup=0
-      for _u in "${uris[@]+"${uris[@]}"}"; do
-        if [ "$_u" = "$uri" ]; then _dup=1; break; fi
-      done
-      [ "$_dup" -eq 0 ] || continue
       uris+=("$uri")
       prios+=("$prio")
     done < "$host_file"
@@ -176,29 +170,20 @@ _gd_apt_write_sources() {
   else
     local fb
     for fb in "http://archive.ubuntu.com/ubuntu/" "http://security.ubuntu.com/ubuntu/"; do
-      _dup=0
-      for _u in "${uris[@]}"; do
-        if [ "$_u" = "$fb" ]; then _dup=1; break; fi
-      done
-      if [ "$_dup" -eq 0 ]; then
-        uris+=("$fb")
-        prios+=("")
-      fi
+      case "$seen" in *$'\n'"$fb"$'\n'*) continue ;; esac
+      seen="${seen}${fb}"$'\n'
+      uris+=("$fb")
+      prios+=("")
     done
-    local next_prio="$max_prio"
-    : > "$dir/mirrors.txt" || return 2
+    local next_prio="$max_prio" _p
     for (( _i=0; _i<${#uris[@]}; _i++ )); do
-      if [ -n "${prios[$_i]}" ]; then
-        printf '%s\tpriority:%s\n' "${uris[$_i]}" "${prios[$_i]}" >> "$dir/mirrors.txt" || return 2
-      else
-        next_prio=$(( next_prio + 1 ))
-        printf '%s\tpriority:%s\n' "${uris[$_i]}" "$next_prio" >> "$dir/mirrors.txt" || return 2
-      fi
-    done
+      if [ -n "${prios[$_i]}" ]; then _p="${prios[$_i]}"; else next_prio=$(( next_prio + 1 )); _p="$next_prio"; fi
+      printf '%s\tpriority:%s\n' "${uris[$_i]}" "$_p"
+    done > "$dir/mirrors.txt" || return 2
   fi
-  cat > "$dir/ubuntu.sources" <<EOF || return 2
+  cat > "$dir/ubuntu.sources" <<'EOF' || return 2
 Types: deb
-URIs: mirror+file:${mount}/mirrors.txt
+URIs: mirror+file:/work/apt/mirrors.txt
 Suites: noble noble-updates noble-backports noble-security
 Components: main universe restricted multiverse
 Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
@@ -216,8 +201,9 @@ gd_apt_state_arm() {
   _gd_apt_write_sources "$dir" || return 2
   : > "$dir/updated" || return 2   # pre-create owned by host dir->i_uid so root's > avoids fs.protected_regular=2 EACCES
   : > "$dir/spent" || return 2
-  printf '%s\n' "$budget" > "$dir/budget" || return 2   # atomic armed sentinel: written last
-  _gd_apt_open_state "$dir"
+  _gd_apt_open_state "$dir" || return 2
+  printf '%s\n' "$budget" > "$dir/budget" || return 2   # atomic armed sentinel: written last after dir/files are hardened
+  chmod a+r,go-w "$dir/budget" || return 2
   GD_APT_STATE="$dir"; export GD_APT_STATE
   echo "GD_APT: armed budget=${budget}s of apt time, shared across every apt-bearing container" >&2
 }
@@ -232,18 +218,33 @@ gd_apt_state_summary() {
 # excerpt (gd_apt_out_tail) never shows more than this many lines of it. Plain assignment, so sourcing twice is harmless.
 GD_APT_TAIL_LINES=20
 
-# Make the state dir removable by the host user whatever uid container root and `_apt` left files under, WITHOUT leaving the
-# script the next container sources as root replaceable by anyone else. Two separate holes, two separate fixes:
-#   - edit in place: chmod -R a+rwX gives the file 0666, so clear go-w on it;
-#   - rename/remove over it: the dir is a+rwX (0777), where any uid with write on the DIR can `mv new apt-bounded.sh` over a file it
-#     cannot write, so set the sticky bit on the dir AFTER the recursive chmod (a recursive a+rwX preserves an existing t, but this
-#     order does not depend on that). Only the file's owner, the dir's owner or root can then rename or remove entries.
+# Make the state dir removable by the host user whatever uid container root and `_apt` left files under, WITHOUT
+# leaving protected state files or warm-cached lists/archives writable or replaceable by `_apt` (uid 42):
+#   - Top-level "$1", "$1/lists", and "$1/archives" are host-owned sticky 1777 dirs (host rm -rf can unlink
+#     even root-owned 0644 entries inside a sticky dir it owns, while `_apt` cannot rename/remove them).
+#   - All six top-level state files (`apt-bounded.sh`, `mirrors.txt`, `ubuntu.sources`, `updated`, `budget`, `spent`)
+#     and regular files directly under `lists/` and `archives/` are set `a+r,go-w` directly (never `chmod -R a+rwX "$1"`
+#     first, avoiding a transient 0666 TOCTOU window); as root, cached files in `lists/`/`archives/` are chowned
+#     `root:root` so `_apt` cannot poison warm-skipped `Packages` or `.deb` files across serial containers.
+#   - Only scratch subdirectories under `lists/` and `archives/` (`partial/`, `auxfiles/`) receive `chmod -R a+rwX`.
 _gd_apt_open_state() {
-  local rc=0 _pf
-  chmod -R a+rwX "$1" || rc=$?
-  chmod +t "$1" || rc=$?   # also when the recursive chmod only partly succeeded
-  for _pf in apt-bounded.sh mirrors.txt ubuntu.sources updated; do
-    [ ! -e "$1/$_pf" ] || chmod go-w "$1/$_pf" 2>/dev/null || true
+  local rc=0 _pf _d _f
+  chmod 1777 "$1" || rc=$?
+  for _pf in apt-bounded.sh mirrors.txt ubuntu.sources updated budget spent; do
+    [ ! -e "$1/$_pf" ] || chmod a+r,go-w "$1/$_pf" || rc=$?
+  done
+  for _d in "$1/lists" "$1/archives"; do
+    [ -d "$_d" ] || continue
+    chmod 1777 "$_d" || rc=$?
+    for _f in "$_d"/* "$_d"/.[!.]* "$_d"/..?*; do
+      [ -e "$_f" ] || continue
+      if [ -d "$_f" ]; then
+        chmod -R a+rwX "$_f" || rc=$?
+      elif [ -f "$_f" ] && [ ! -L "$_f" ]; then
+        [ "$(id -u)" -ne 0 ] || chown root:root "$_f" || rc=$?
+        chmod a+r,go-w "$_f" || rc=$?
+      fi
+    done
   done
   return "$rc"
 }
@@ -330,8 +331,8 @@ _gd_apt_install_bounded_cycle() {
   assert_fixture_dir "$dir"; assert_fixture_dir "$log"
   # Read container OS/arch as plain data (never sourced) so ubuntu.sources activates ONLY for Ubuntu noble x86
   # with APT_CONFIG unset (preserving bastion HTTPS APT_CONFIG, Debian bookworm containers, and local arm64).
-  local _os_file="${GD_APT_OS_RELEASE:-/etc/os-release}" _os_id="unknown" _os_code="unknown" _os_line _arch
-  if [ -r "$_os_file" ]; then
+  local _os_file="${GD_APT_OS_RELEASE:-/etc/os-release}" _os_id="unknown" _os_code="unknown" _os_line="" _arch
+  if [ -f "$_os_file" ] && [ -r "$_os_file" ]; then
     while IFS= read -r _os_line || [ -n "$_os_line" ]; do
       case "$_os_line" in
         ID=*) _os_id="${_os_line#ID=}"; _os_id="${_os_id#\"}"; _os_id="${_os_id%\"}"; _os_id="${_os_id#\'}"; _os_id="${_os_id%\'}" ;;
@@ -346,12 +347,14 @@ _gd_apt_install_bounded_cycle() {
       x86_64|i686|i386) use_src=1 ;;
     esac
   fi
-  if [ "$use_src" -eq 1 ] && [ ! -r "$dir/ubuntu.sources" ]; then
-    echo "GD_APT: ${dir}/ubuntu.sources is missing — the state dir is half-armed" >&2
-    return 98
+  if [ "$use_src" -eq 1 ]; then
+    [ -f "$dir/ubuntu.sources" ] && [ -r "$dir/ubuntu.sources" ] \
+      || { echo "GD_APT: ${dir}/ubuntu.sources is missing — the state dir is half-armed" >&2; return 98; }
+    [ -f "$dir/mirrors.txt" ] && [ -r "$dir/mirrors.txt" ] \
+      || { echo "GD_APT: ${dir}/mirrors.txt is missing — the state dir is half-armed" >&2; return 98; }
   fi
   local cfg_key="${APT_CONFIG:-__default__}:${_os_id}:${_os_code}:${_arch}" _mk="" warm=0
-  local -a backoffs; read -r -a backoffs <<< "${GD_APT_BACKOFFS:-10 30}"
+  local -a backoffs; IFS=$' \t' read -r -a backoffs <<< "${GD_APT_BACKOFFS:-10 30}"
   # PER-ATTEMPT CAP: an integer >= 1 (`timeout 0` means NO timeout, which would silently defeat the bound).
   local cap="${GD_APT_ATTEMPT_CAP:-90}"
   case "$cap" in ''|*[!0-9]*|0|0*) cap=90 ;; esac
@@ -363,14 +366,13 @@ _gd_apt_install_bounded_cycle() {
     if [ "$left" -le 0 ]; then cause=timeout; rc=124; stage=none; break; fi
     allot="$left"; [ "$cap" -lt "$allot" ] && allot="$cap"
     warm=0
-    if [ "$try" -eq 1 ] && [ -r "$dir/updated" ]; then
+    if [ "$try" -eq 1 ] && [ -f "$dir/updated" ] && [ ! -L "$dir/updated" ] && [ -r "$dir/updated" ]; then
       _mk=""
       IFS= read -r _mk < "$dir/updated" || true
       [ "$_mk" = "$cfg_key" ] && warm=1
     fi
     started=$(date +%s); rc=0
-    # ONE timeout per attempt around the whole pair: the `&&` is the final status inside bash -c,
-    # so there is no per-call cap to clamp and no AND-OR errexit hazard.
+    # ONE timeout per attempt around the whole pair: no per-call cap to clamp and no AND-OR errexit hazard.
     # shellcheck disable=SC2016  # the script is deliberately single-quoted: it expands inside bash -c
     # The shared options come from the SAME $dir (GD_APT_STATE_DIR) as the budget, not a second literal.
     timeout -k 5 "$allot" bash -c '
@@ -385,23 +387,25 @@ _gd_apt_install_bounded_cycle() {
       # Run it BEFORE the retry, inside this attempt timeout, so a wedged repair burns its own
       # allotment and stays charged to spent by the outer dt measurement.
       [ "$t" -le 1 ] || { echo GD_APT_STAGE=repair; dpkg --configure -a || true; }
-      if [ "$warm" -eq 1 ]; then
-        echo GD_APT_STAGE=install
-        apt-get install -y -qq "${opts[@]}" "$@"
-      else
+      if [ "$warm" -ne 1 ]; then
         echo GD_APT_STAGE=update
-        apt-get update -qq "${opts[@]}" \
-          && { echo GD_APT_STAGE=install; apt-get install -y -qq "${opts[@]}" "$@"; }
+        apt-get update -qq "${opts[@]}" || exit $?
       fi
+      echo GD_APT_STAGE=install
+      apt-get install -y -qq "${opts[@]}" "$@"
     ' _ "$dir" "$try" "$use_src" "$warm" "$@" >> "$log" 2>&1 || rc=$?
     dt=$(( $(date +%s) - started )); [ "$dt" -lt 0 ] && dt=0   # a backward clock step must not refund budget
     printf '%s\n' "$dt" >> "$dir/spent"   # charge the attempt whatever its outcome
     if [ "$rc" -eq 0 ]; then
-      printf '%s\n' "$cfg_key" > "$dir/updated" 2>/dev/null || true
+      if [ ! -L "$dir/updated" ] && [ ! -d "$dir/updated" ]; then
+        printf '%s\n' "$cfg_key" > "$dir/updated" 2>/dev/null || true
+      fi
       return 0
     fi
     # Truncate (never rm -f) on any non-zero rc so try >= 2 refreshes lists while keeping the host-owned inode.
-    : > "$dir/updated" 2>/dev/null || true
+    if [ ! -L "$dir/updated" ] && [ ! -d "$dir/updated" ]; then
+      : > "$dir/updated" 2>/dev/null || true
+    fi
     stage="$(grep -ao 'GD_APT_STAGE=[a-z]*' "$log" | tail -n 1 | cut -d= -f2 || true)"
     [ -n "$stage" ] || { [ "$warm" -eq 1 ] && stage=install || stage=update; }
     sl=0

@@ -535,10 +535,17 @@ STUB
 assert_fixture_dir "$RPLUG"
 cat > "$RPLUG/scripts/affected-tests.sh" <<STUB
 #!/usr/bin/env bash
-# scripted battery: records argv, marks itself running for 0.3 s, prints a log, exits with \$REC/aff.rc (default 4)
+# scripted battery: records argv, marks itself running, prints a log, exits with \$REC/aff.rc (default 4).
+# When REC_HOLD_LAUNCH2=1 (R11), launch >= 2 holds on \$REC/wait.done (with a 2s safety cap) so wait #2 can never
+# lose a CPU-starvation race against a fixed wall-clock sleep and finishes within 50ms once wait #2 returns.
 echo "\$*" >> "\$REC/aff.argv"
 : > "\$REC/aff.running"
-"$REAL_SLEEP" 0.3
+if [[ "\${REC_HOLD_LAUNCH2:-0}" == 1 ]] && [[ "\$(wc -l < "\$REC/aff.argv" | tr -d ' ')" -ge 2 ]]; then
+  _i=0
+  while [[ ! -e "\$REC/wait.done" && \$_i -lt 40 ]]; do "$REAL_SLEEP" 0.05; _i=\$((_i + 1)); done
+else
+  "$REAL_SLEEP" 0.3
+fi
 rm -f "\$REC/aff.running"
 echo "stub battery log \$(wc -l < "\$REC/aff.argv" | tr -d ' ')"
 exit "\$(cat "\$REC/aff.rc" 2>/dev/null || echo 4)"
@@ -565,6 +572,7 @@ echo "epoch-$n" > "$state"
 code="$(head -n 1 "$REC/wait.codes" 2>/dev/null)"; [[ -n "$code" ]] || code=11
 tail -n +2 "$REC/wait.codes" > "$REC/wait.codes.new" 2>/dev/null; mv -f "$REC/wait.codes.new" "$REC/wait.codes" 2>/dev/null
 echo "BATTERY_REFUSAL_WAIT verdict=STUB code=$code"
+if [[ "$n" -ge 2 ]]; then : > "$REC/wait.done"; fi
 exit "$code"
 STUB
 chmod +x "$RSTUB/sleep" "$RPLUG/scripts/affected-tests.sh" "$RPLUG/skills/ship/scripts/battery-refusal-wait.sh"
@@ -578,6 +586,7 @@ run_recipe() { # <recipe-text> <FULL_BATTERY> <battery-rc> <wait codes...> ; set
   assert_fixture_dir "$REC"
   if (( $# )); then printf '%s\n' "$@" > "$REC/wait.codes"; else : > "$REC/wait.codes"; fi
   REC_OUT="$( cd "$RWORK" && TMPDIR="$RECROOT/tmp" PATH="$RSTUB:$PATH" CLAUDE_PLUGIN_ROOT="$RPLUG" FULL_BATTERY="$fb" timeout 60 bash -c "$recipe" 2>&1 )"
+  : > "$REC/wait.done"
 }
 rec_res() { # a compact result: markers, battery launches, whether --full reached each script
   local m
@@ -833,7 +842,7 @@ recipe_mutant R7 'FULL=""; [ "${FULL_BATTERY:-}" = true ] && FULL=--full' 'FULL=
 recipe_mutant R8 '--log "$LOG" --state' '--log "$RCF" --state' && mrow_recipe R8 "the wait script must get the battery log" "$REAL_R1" false 4 42
 recipe_mutant R9 '--state "$STATE" ${FULL' '--state "$d/other" ${FULL' && mrow_recipe R9 "the wait script must get the episode state file" "$REAL_R1" false 4 42
 recipe_mutant R10 "$STATE_INIT" 'STATE="$d/state"' && mrow_recipe R10 "the state file must exist before the wait script runs" "$REAL_R1" false 4 42
-recipe_mutant R11 'launch() { rm -f "$RCF"; ' 'launch() { ' && mrow_recipe R11 "a relaunch must clear the previous rc file" "$REAL_R2" false 4 10 42
+recipe_mutant R11 'launch() { rm -f "$RCF"; ' 'launch() { ' && REC_HOLD_LAUNCH2=1 mrow_recipe R11 "a relaunch must clear the previous rc file" "$REAL_R2" false 4 10 42
 recipe_mutant R12 '> "$2" 2>&1; echo $? > "$3"' '> /dev/null 2>&1; echo $? > "$3"' && mrow_recipe R12 "the battery output must reach the log" "$REAL_R1" false 4 42
 recipe_mutant R13 "$STATE_INIT" 'STATE="$d/state"' 'launch() { rm -f "$RCF"; ' "launch() { : $(printf '>') \"\$STATE\"; rm -f \"\$RCF\"; " && mrow_recipe R13 "the state (budget) must survive a relaunch" "$REAL_R2" false 4 10 42
 restore

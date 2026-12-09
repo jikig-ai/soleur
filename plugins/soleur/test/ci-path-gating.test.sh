@@ -63,9 +63,15 @@ if grep -q "github/workflows/" "$DEP" && ! grep -q "github/workflows/dependency-
   fail "A5: dependency-review must trigger on ALL .github/workflows/ edits"; fi
 
 # A6 — fail-open: exit-status capture (a `|| true` capture lets a failed page
-# leave a truncated list → false-skip) plus the empty-list arm.
-fetch_line=$(awk '/pulls\/\$PR_NUMBER\/files/ {print NR ":" $0; exit}' "$DEP")
-if grep -q 'if ! files=$(gh api --paginate' "$DEP" && grep -q 'deps=true' "$DEP" \
+# leave a truncated list → false-skip) plus the empty-list arm, scoped to the
+# `dependency-review` job block (joining `\` continuations so `|| true` on the
+# next line cannot slip past) rather than matching `jobs.detect` earlier in the file.
+DEP_BLK=$(awk -v j="  dependency-review:" 'BEGIN{f=0} $0==j{f=1} f&&/^  [a-z]/&&$0!=j{exit} f' "$DEP" \
+  | sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ba' -e '}')
+fetch_line=$(awk '/pulls\/\$PR_NUMBER\/files/ {print NR ":" $0; exit}' <<< "$DEP_BLK")
+if [ -n "$fetch_line" ] \
+   && printf '%s\n' "$DEP_BLK" | grep -c >/dev/null 'if ! files=$(gh api --paginate' \
+   && printf '%s\n' "$DEP_BLK" | grep -c >/dev/null 'deps=true' \
    && ! printf '%s' "$fetch_line" | grep -c >/dev/null '|| true'; then
   pass
 else
@@ -92,42 +98,64 @@ declare -A GATE=( [settings-json-integrity]=settings_json [stray-worktree-marker
 ADV=$(awk -v j="  quality-advisory:" 'BEGIN{f=0} $0==j{f=1} f&&/^  [a-z]/&&$0!=j{exit} f' "$PQG")
 if printf '%s' "$ADV" | grep -c >/dev/null 'needs: detect'; then pass; else
   fail "B2: quality-advisory missing needs: detect"; fi
-# Per-member slice: the member's `- id:` line up to the next `- id:`. A
-# block-wide grep would pass a member whose outputs.<flag> condition drifted
-# onto a sibling step's `if:` — the binding must be step-local.
+# Per-member slice: the member's `- id:` line up to the next step header
+# (`- id:`, `- name:`, `- uses:`, or `- run:`). A block-wide grep would pass a
+# member whose outputs.<flag> condition drifted onto a sibling step's `if:` —
+# the binding must be step-local.
 member_slice() {
   awk -v id="      - id: $1" '
     !done && $0 == id {f=1; print; next}
-    f && /^[[:space:]]+- id:/ {f=0; done=1; next}
+    f && /^[[:space:]]+- (id|name|uses|run):/ {f=0; done=1; next}
     f {print}' <<< "$ADV"
 }
 for job in "${!GATE[@]}"; do
   out="${GATE[$job]}"
-  if member_slice "$job" | grep -c >/dev/null "outputs.$out"; then pass; else
+  if member_slice "$job" | grep -E '^[[:space:]]+if:' | grep -c >/dev/null "needs\.detect\.outputs\.$out"; then pass; else
     fail "B2: $job member step if: missing its own outputs.$out condition"; fi
 done
 
 # B3 — the required umbrella carries no `needs: detect` edge (required contexts
-# must not depend on an advisory probe job). Anchored to the 4-space YAML key
-# (job-attribute indent); the 2-space comments mention it as prose.
+# must not depend on an advisory probe job). Catches scalar (`needs: detect`),
+# flow-list (`needs: [detect]`), and block-list (`needs:\n  - detect`) forms
+# while ignoring 2-space comment lines.
 block=$(awk -v j="  quality-guards:" 'BEGIN{f=0} $0==j{f=1} f&&/^  [a-z]/&&$0!=j{exit} f' "$PQG")
-if printf '%s' "$block" | grep -c >/dev/null '^    needs: detect'; then
+if awk '
+  /^[[:space:]]*#/ {next}
+  /^    needs:[[:space:]]*.*detect/ {found=1}
+  /^    needs:[[:space:]]*$/ {in_needs=1; next}
+  in_needs && /^      -[[:space:]]+detect([[:space:]]|$)/ {found=1}
+  in_needs && !/^      -/ {in_needs=0}
+  END {exit (found ? 0 : 1)}' <<< "$block"; then
   fail "B3: required job quality-guards reads needs: detect"; else pass; fi
 
 # B4a — gated members run even when detect FAILS (needs.detect.result escape)
-# — skip on proof, never on uncertainty. Bound per member step slice: each
-# member's own `if:` must pair its flag with the result-escape disjunct.
+# — skip on proof, never on uncertainty. Bound per member step's `if:` line
+# with the `||` disjunction (flipping `||` to `&&` or moving tokens into a
+# comment/run body fails), AND every step in quality-advisory whose `if:` reads
+# `needs.detect.outputs.` (including opt-out helpers) must carry the escape.
 for job in "${!GATE[@]}"; do
   out="${GATE[$job]}"
-  if member_slice "$job" | grep -c >/dev/null "needs.detect.result != 'success'" \
-     && member_slice "$job" | grep -c >/dev/null "outputs.$out"; then pass; else
-    fail "B4a: $job member step if: lacks detect-failure escape + outputs.$out"; fi
+  _if_line=$(member_slice "$job" | grep -E '^[[:space:]]+if:' || true)
+  if printf '%s\n' "$_if_line" | grep -cE "needs\.detect\.result != 'success'[[:space:]]*\|\|[[:space:]]*needs\.detect\.outputs\.${out}|needs\.detect\.outputs\.${out}[^|]*\|\|[[:space:]]*needs\.detect\.result != 'success'" >/dev/null; then
+    pass
+  else
+    fail "B4a: $job member step if: lacks detect-failure escape || outputs.$out"
+  fi
 done
-if printf '%s' "$ADV" | grep -c >/dev/null 'always()' \
-   && printf '%s' "$ADV" | grep -c >/dev/null "needs.detect.result != 'success'"; then pass; else
+_unescaped_gated=$(printf '%s\n' "$ADV" | grep -E '^[[:space:]]+if:.*needs\.detect\.outputs\.' \
+  | grep -vE "needs\.detect\.result != 'success'[[:space:]]*\|\|" || true)
+if [ -z "$_unescaped_gated" ]; then pass; else
+  fail "B4a: quality-advisory step if: reads needs.detect.outputs without detect-failure escape"; fi
+if printf '%s\n' "$ADV" | grep -E '^    if:' | grep -c >/dev/null 'always()' \
+   && printf '%s\n' "$ADV" | grep -E '^[[:space:]]+if:' | grep -c >/dev/null "needs.detect.result != 'success'"; then pass; else
   fail "B4a: quality-advisory lacks the detect-failure escape (always() + result != success)"; fi
-# B4b — same exit-status-capture rule for the detect job's file list.
-if grep -q 'if ! files=$(gh api --paginate' "$PQG"; then pass; else
+# B4b — same exit-status-capture rule scoped to the `detect` job's file list.
+DET_BLK=$(awk -v j="  detect:" 'BEGIN{f=0} $0==j{f=1} f&&/^  [a-z]/&&$0!=j{exit} f' "$PQG" \
+  | sed -e ':a' -e '/\\$/{N;s/\\\n/ /;ba' -e '}')
+det_fetch_line=$(awk '/pulls\/\$PR_NUMBER\/files/ {print NR ":" $0; exit}' <<< "$DET_BLK")
+if [ -n "$det_fetch_line" ] \
+   && printf '%s\n' "$DET_BLK" | grep -c >/dev/null 'if ! files=$(gh api --paginate' \
+   && ! printf '%s' "$det_fetch_line" | grep -c >/dev/null '|| true'; then pass; else
   fail "B4b: detect job must gate on gh api EXIT STATUS"; fi
 # B4c — the sweep glob-char guard must include backslash (\| would swallow
 # the next alternation → permanently dead trigger).
