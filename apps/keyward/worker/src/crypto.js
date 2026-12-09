@@ -3,15 +3,23 @@
 // canonical() is THE definition of what gets signed. keyward-admin.ts imports
 // it, and the slice B shell client mirrors it against test/fixtures/canonical.json.
 
-const enc = new TextEncoder();
-const PREFIX = "keyward/v1";
+import { ORIGIN } from "./config.js";
 
+const enc = new TextEncoder();
+// Signing domain. v2 (#13799) binds the fixed suite name and the committed ORIGIN, so
+// a request captured against one hostname or account cannot be replayed on another.
+// The passphrase domain below keeps v1 (D6 unchanged).
+const SIGN_PREFIX = "keyward/v2";
+const SUITE = "ed25519";
+const PASSPHRASE_PREFIX = "keyward/v1";
+
+// ORIGIN and SUITE come from this module, never from the request or the caller.
 export function canonical({ method, path, label, counterOrNonce, bodySha256 }) {
   const fields = [method, path, label ?? "", String(counterOrNonce), bodySha256];
   for (const f of fields) {
     if (typeof f !== "string" || /[\n\r]/.test(f)) throw new Error("canonical: field must be a single-line string");
   }
-  return [PREFIX, ...fields].join("\n");
+  return [SIGN_PREFIX, ORIGIN, SUITE, ...fields].join("\n");
 }
 
 const toBytes = (d) => (typeof d === "string" ? enc.encode(d) : d);
@@ -55,7 +63,7 @@ export async function adminRole(keys, sigB64, message) {
 // D6: passphrase = HMAC-SHA256(KEK, "keyward/v1/passphrase|<label>|<kek_version>"), hex.
 export async function derivePassphrase(kekBytes, label, kekVersion) {
   const key = await crypto.subtle.importKey("raw", kekBytes, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  return hex(await crypto.subtle.sign("HMAC", key, enc.encode(`${PREFIX}/passphrase|${label}|${kekVersion}`)));
+  return hex(await crypto.subtle.sign("HMAC", key, enc.encode(`${PASSPHRASE_PREFIX}/passphrase|${label}|${kekVersion}`)));
 }
 
 export function newKeyMaterial() {

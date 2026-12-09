@@ -1,37 +1,68 @@
 // keyward-admin builds the exact envelopes the DO verifies: round-trip them
 // through the in-memory Worker rather than re-deriving the canonical bytes.
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir, userInfo } from "node:os";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
+import { EventEmitter } from "node:events";
 import {
   AGE_RECIPIENT_RE,
+  APPLY_NOHUP,
   AdminError,
   AdminRefusal,
+  CF_TOKEN_RE,
   FIRST_MIGRATIONS,
   HELP,
+  PQ_REFUSED_ENV,
+  STATE_BUCKET,
+  STATE_KEY,
+  SpawnFailed,
   WATCH_TRIGGER_EVENT,
+  WORKSPACE_STATE_RE,
+  Unmeasured,
   UsageError,
   ackRecoveryCore,
   adminKeysCommitted,
   adminRequest,
+  applyWithRepin,
   assertHttps,
+  assertOriginPinned,
+  baseUrl,
+  deployCore,
   exitCodeFor,
   gitEnv,
   loadPrivateKey,
+  main,
   newKeyPair,
   parseArgs,
   pastedRMatches,
   planRefusal,
+  pqCurlArgs,
+  pqPostApply,
+  pqPreflight,
+  preflightCore,
+  r2StateStore,
+  readPin,
   readResponse,
   readSecretFile,
+  realDeps,
+  recheckState,
   recoveryRToBase64,
+  refuseInterceptionEnv,
+  resolveDeployAccount,
+  run as runCommand,
+  smokeCore,
+  stateGuard,
   sweepKeygenTemps,
   tfvarsFiles,
+  toolEnv,
   ttyLine,
   windowBody,
+  withSignalCleanup,
+  writePin,
 } from "../../bin/keyward-admin.ts";
-import { ADMIN_KEYS } from "../src/config.js";
+import { ADMIN_KEYS, CF_ACCOUNT_ID, ORIGIN } from "../src/config.js";
 import { b64, sha256Hex } from "../src/crypto.js";
 import { call, captureFetch, enroll, genKey, makeEnv } from "./helpers.js";
 
@@ -62,7 +93,7 @@ async function cliKeys() {
   return { full: await loadPrivateKey(fp), lock: await loadPrivateKey(lp) };
 }
 
-const BASE = "https://keyward.soleur.ai";
+const BASE = ORIGIN;
 const IP = "203.0.113.7";
 
 describe("keyward-admin envelopes", () => {
@@ -235,6 +266,33 @@ describe("keyward-admin safety", () => {
     expect(assertHttps("https://keyward.soleur.ai/x")).toBe("https://keyward.soleur.ai");
   });
 
+  test("a refused URL is echoed as scheme and host only, never user:pass (preflight prints reasons to stdout)", () => {
+    for (const [url, shown] of [
+      ["http://u:secret@keyward.invalid/p?q=secret", "http://keyward.invalid"],
+      ["ftp://u:secret@keyward.invalid:2121/", "ftp://keyward.invalid:2121"],
+    ]) {
+      let err;
+      try {
+        assertHttps(url);
+      } catch (e) {
+        err = e;
+      }
+      expect(err.message).toBe(`refusing non-https URL ${shown}`);
+      expect(err.message).not.toContain("secret");
+    }
+    expect(() => assertHttps("//u:secret@keyward.invalid")).toThrow("not a URL (the value is not shown)");
+    for (const env of [{ KEYWARD_URL: "http://u:secret@keyward.invalid" }, { KEYWARD_URL: "//u:secret@keyward.invalid" }]) {
+      let err;
+      try {
+        assertOriginPinned(env);
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(AdminError);
+      expect(err.message).not.toContain("secret");
+    }
+  });
+
   test("refuses key files readable by group or others, and symlinks", () => {
     const p = join(dir, "k");
     writeFileSync(p, "secret", { mode: 0o600 });
@@ -326,7 +384,7 @@ describe("keyward-admin exit codes", () => {
   });
 
   test("--help documents exit codes, the agent-safe command and the attended gates", () => {
-    for (const s of ["0   done", "1   error", "3   keyward refused", "64  bad command line", "Agent-safe: only lock --lock-key", '"arm"', "--discard-unacked-recovery", "base64"]) {
+    for (const s of ["0   done", "1   error", "2   preflight only: could not measure", "3   keyward refused", "64  bad command line", "Agent-safe: lock --lock-key", "and preflight (it reads no keyward key or token file;", '"arm"', "--discard-unacked-recovery", "base64"]) {
       expect(HELP).toContain(s);
     }
   });
@@ -441,5 +499,1598 @@ describe("keyward-admin deploy checks", () => {
 
   test("gitEnv drops inherited GIT_* redirections", () => {
     expect(gitEnv({ PATH: "/bin", HOME: "/h", GIT_DIR: "/evil", GIT_WORK_TREE: "/evil", GIT_INDEX_FILE: "/i", X: undefined })).toEqual({ PATH: "/bin", HOME: "/h" });
+  });
+});
+
+
+// --- dedicated account, PQ key exchange and state guards (#13799, #13809) ----------
+// Synthetic ids, ETags and tokens only (no real account, object or credential is named here).
+const OTHER_ACCOUNT = "0123456789abcdef0123456789abcdef";
+const HOST = new URL(ORIGIN).host;
+const TRACE_OK = ["fl=123abc", `h=${HOST}`, "ip=203.0.113.9", "ts=1765300000.000", "visit_scheme=https", "http=http/2", "tls=TLSv1.3", "kex=X25519MLKEM768", "sni=plaintext", "warp=off", ""].join("\n");
+const traceWith = (key, value) => TRACE_OK.split("\n").map((l) => (l.startsWith(`${key}=`) ? `${key}=${value}` : l)).join("\n");
+const EXPECTED_CURL = ["--disable", "--noproxy", "*", "--proto", "=https", "--curves", "X25519MLKEM768", "--max-time", "10", "-sS", "-o", "/dev/null", "-w", "%{http_code}", `${ORIGIN}/health`];
+// The names the #13809 review required by name. PQ_REFUSED_ENV may grow; it may never lose one of these.
+const MUST_REFUSE = [
+  "HTTPS_PROXY",
+  "HTTP_PROXY",
+  "ALL_PROXY",
+  "NODE_EXTRA_CA_CERTS",
+  "SSL_CERT_FILE",
+  "SSL_CERT_DIR",
+  "CURL_CA_BUNDLE",
+  "BUN_CONFIG_VERBOSE_FETCH",
+  "NODE_TLS_REJECT_UNAUTHORIZED",
+  "NODE_USE_SYSTEM_CA",
+  "SSLKEYLOGFILE",
+  "CURL_SSL_BACKEND",
+  "OPENSSL_CONF",
+  "BUN_OPTIONS",
+  "BUN_INSPECT",
+  "BUN_INSPECT_CONNECT_TO",
+  "BUN_INSPECT_PRELOAD",
+  "DOPPLER_TOKEN",
+  "DOPPLER_API_HOST",
+  "DOPPLER_CONFIG_DIR",
+];
+
+function fakeFetch(body, status = 200) {
+  const urls = [];
+  const fn = async (url) => {
+    urls.push(String(url));
+    if (body instanceof Error) throw body;
+    return new Response(body, { status });
+  };
+  return { fn, urls };
+}
+
+// Each call returns the next scripted result; the argv of every call is kept, so a
+// stub that ignored its argv could not pass the exact-argv assertions.
+function fakeRun(results) {
+  const calls = [];
+  const fn = (cmd, args) => {
+    calls.push([cmd, ...args]);
+    const r = results[Math.min(calls.length - 1, results.length - 1)];
+    return { status: r[0], stdout: r[1] ?? "" };
+  };
+  return { fn, calls };
+}
+
+// Sets process.env names for the duration of fn (undefined deletes), then restores them.
+async function withProcessEnv(vars, fn) {
+  const before = Object.fromEntries(Object.keys(vars).map((k) => [k, process.env[k]]));
+  for (const [k, v] of Object.entries(vars)) {
+    if (v === undefined) delete process.env[k];
+    else process.env[k] = v;
+  }
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of Object.entries(before)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+}
+
+describe("keyward-admin ORIGIN (Guard 4, every command)", () => {
+  test("the CLI's base URL is the committed ORIGIN", async () => {
+    expect(ORIGIN).toBe("https://keyward.soleur-keyward.workers.dev");
+    await withProcessEnv({ KEYWARD_URL: undefined }, () => expect(baseUrl()).toBe(ORIGIN));
+  });
+
+  test("a KEYWARD_URL that differs from ORIGIN is refused (injected env)", () => {
+    expect(() => assertOriginPinned({})).not.toThrow();
+    expect(() => assertOriginPinned({ KEYWARD_URL: `${ORIGIN}/` })).not.toThrow();
+    for (const u of ["https://keyward.soleur.ai", "https://keyward.other.workers.dev", `${ORIGIN}.evil.example`, "https://example.invalid"]) {
+      expect(() => assertOriginPinned({ KEYWARD_URL: u })).toThrow(/differs from the committed ORIGIN/);
+      expect(() => baseUrl({ KEYWARD_URL: u })).toThrow(AdminError);
+    }
+    expect(() => assertOriginPinned({ KEYWARD_URL: "http://keyward.soleur-keyward.workers.dev" })).toThrow(/non-https/);
+    let err;
+    try {
+      assertOriginPinned({ KEYWARD_URL: "https://u:s3cret@evil.example" });
+    } catch (e) {
+      err = e;
+    }
+    expect(err.message).not.toContain("s3cret");
+  });
+
+  test("the default argument reads process.env.KEYWARD_URL", async () => {
+    await withProcessEnv({ KEYWARD_URL: "https://keyward.soleur.ai" }, () => {
+      expect(() => assertOriginPinned()).toThrow(/differs from the committed ORIGIN/);
+      expect(() => baseUrl()).toThrow(/differs from the committed ORIGIN/);
+    });
+  });
+
+  test("a signed command with KEYWARD_URL=https://example.invalid throws before signing or reading a key", async () => {
+    await withProcessEnv({ KEYWARD_URL: "https://example.invalid", KEYWARD_HOME: join(dir, "no-keys") }, async () => {
+      // {} is not a CryptoKey: reaching the signature would throw a TypeError, not this AdminError.
+      let err;
+      await adminRequest("status", {}, {}).catch((e) => (err = e));
+      expect(err).toBeInstanceOf(AdminError);
+      expect(err.message).toMatch(/differs from the committed ORIGIN/);
+      for (const argv of [["status"], ["lock", "--lock-key"], ["arm"], ["window", "--label", "rehearsal", "--no-pin"]]) {
+        await expect(main(argv)).rejects.toThrow(/differs from the committed ORIGIN/); // not "missing: <key>"
+      }
+    });
+  });
+});
+
+describe("keyward-admin resolveDeployAccount (Guard 1)", () => {
+  test("returns the pinned account when Doppler's KEYWARD_CF_ACCOUNT_ID equals it", () => {
+    const calls = [];
+    const got = resolveDeployAccount((...a) => (calls.push(a), CF_ACCOUNT_ID));
+    expect(got).toBe(CF_ACCOUNT_ID);
+    expect(calls).toEqual([["soleur", "prd_terraform", "KEYWARD_CF_ACCOUNT_ID"]]);
+  });
+
+  test("refuses any other account id, and an unreadable one", () => {
+    for (const v of [OTHER_ACCOUNT, CF_ACCOUNT_ID.toUpperCase(), `${CF_ACCOUNT_ID}0`, ""]) {
+      expect(() => resolveDeployAccount(() => v)).toThrow(/KEYWARD_CF_ACCOUNT_ID .*is not the committed dedicated account/);
+      expect(() => resolveDeployAccount(() => v)).toThrow(AdminError);
+    }
+    expect(() =>
+      resolveDeployAccount(() => {
+        throw new AdminError("doppler: cannot read KEYWARD_CF_ACCOUNT_ID from soleur/prd_terraform");
+      }),
+    ).toThrow(/cannot read KEYWARD_CF_ACCOUNT_ID/);
+  });
+});
+
+describe("keyward-admin interception environment (checked first)", () => {
+  test("PQ_REFUSED_ENV keeps every name the review required", () => {
+    for (const n of MUST_REFUSE) expect(PQ_REFUSED_ENV).toContain(n);
+  });
+
+  test("every refused name, either case, refuses without printing its value", () => {
+    for (const name of [...PQ_REFUSED_ENV, ...PQ_REFUSED_ENV.map((n) => n.toLowerCase())]) {
+      let err;
+      try {
+        refuseInterceptionEnv({ [name]: "http://user:s3cret@proxy.invalid:3128" });
+      } catch (e) {
+        err = e;
+      }
+      expect(err).toBeInstanceOf(AdminError);
+      expect(err.message).toContain(name);
+      expect(err.message).not.toContain("s3cret");
+    }
+    expect(() => refuseInterceptionEnv({ PATH: "/bin", NO_PROXY: "*" })).not.toThrow();
+  });
+
+  test("bun started with a debugger or preloaded code refuses; --no-env-file is fine", () => {
+    for (const argv of [["--inspect"], ["--inspect=127.0.0.1:9229"], ["--inspect-brk"], ["--inspect-wait=x"], ["--preload", "./x.ts"], ["--preload=./x.ts"], ["-r", "./x.ts"], ["--require", "./x.ts"], ["--require=./x.ts"]]) {
+      expect(() => refuseInterceptionEnv({ PATH: "/bin" }, ["--no-env-file", ...argv])).toThrow(/bun was started with --(inspect|preload|require)|bun was started with -r/);
+    }
+    expect(() => refuseInterceptionEnv({ PATH: "/bin" }, ["--no-env-file"])).not.toThrow();
+    expect(() => refuseInterceptionEnv({ PATH: "/bin" }, [])).not.toThrow();
+  });
+
+  test("doppler and curl get a minimal environment: PATH, HOME and the keyring transport only", () => {
+    const src = {
+      PATH: "/usr/bin",
+      HOME: "/home/op",
+      DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+      XDG_RUNTIME_DIR: "/run/user/1000",
+      DOPPLER_TOKEN: "dp.st.synthetic",
+      AWS_SECRET_ACCESS_KEY: "synthetic",
+      KEYWARD_DEPLOY_TOKEN_FILE: "/run/user/1000/keyward/deploy-token",
+      LD_PRELOAD: "/tmp/x.so",
+    };
+    // HOME is the passwd entry's home, never the caller's $HOME (which picks ~/.doppler).
+    expect(toolEnv(src)).toEqual({ PATH: "/usr/bin", HOME: userInfo().homedir, DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus", XDG_RUNTIME_DIR: "/run/user/1000" });
+    expect(toolEnv({ PATH: "/bin" })).toEqual({ PATH: "/bin", HOME: userInfo().homedir });
+    expect(toolEnv({ PATH: "/bin", HOME: "/tmp/elsewhere-synthetic" }).HOME).toBe(userInfo().homedir);
+  });
+
+  test("pqPreflight refuses first, with zero fetch and run calls (injected env)", async () => {
+    for (const name of PQ_REFUSED_ENV) {
+      const f = fakeFetch(TRACE_OK);
+      const r = fakeRun([[0, "200"]]);
+      await expect(pqPreflight(f.fn, r.fn, { [name]: "1" })).rejects.toThrow(name);
+      expect(f.urls).toEqual([]);
+      expect(r.calls).toEqual([]);
+    }
+  });
+
+  test("the default argument reads process.env: HTTPS_PROXY refuses with zero fetch and run calls", async () => {
+    await withProcessEnv({ HTTPS_PROXY: "http://proxy.invalid:3128" }, async () => {
+      const f = fakeFetch(TRACE_OK);
+      const r = fakeRun([[0, "200"]]);
+      await expect(pqPreflight(f.fn, r.fn)).rejects.toThrow(/HTTPS_PROXY/);
+      expect(() => refuseInterceptionEnv()).toThrow(/HTTPS_PROXY/);
+      expect(f.urls).toEqual([]);
+      expect(r.calls).toEqual([]);
+    });
+  });
+});
+
+describe("keyward-admin pqPreflight (Guard 4)", () => {
+  test("the handshake probe is exactly this curl argv", () => {
+    expect(pqCurlArgs()).toEqual(EXPECTED_CURL);
+  });
+
+  test("passes on a PQ trace and a completed handshake (any HTTP code); extra trace lines are fine", async () => {
+    const f = fakeFetch(TRACE_OK);
+    const r = fakeRun([[0, "404"]]);
+    await pqPreflight(f.fn, r.fn, {});
+    expect(f.urls).toEqual([`${ORIGIN}/cdn-cgi/trace`]);
+    expect(r.calls).toEqual([["curl", ...EXPECTED_CURL]]);
+  });
+
+  test.each([
+    ["kex=X25519", traceWith("kex", "X25519"), /kex=X25519MLKEM768/],
+    ["kex with a suffix", traceWith("kex", "X25519MLKEM768x"), /kex=X25519MLKEM768/],
+    ["kex only as a substring", TRACE_OK.replace("kex=X25519MLKEM768", "xkex=X25519MLKEM768"), /kex=X25519MLKEM768/],
+    ["no kex line", TRACE_OK.replace("kex=X25519MLKEM768\n", ""), /kex=X25519MLKEM768/],
+    ["TLS 1.2", traceWith("tls", "TLSv1.2"), /tls=TLSv1.3/],
+    ["another host", traceWith("h", "keyward.soleur.ai"), /h= is not/],
+    ["no h line", TRACE_OK.replace(`h=${HOST}\n`, ""), /h= is not/],
+  ])("refuses a trace with %s before any handshake probe", async (_, body, re) => {
+    const f = fakeFetch(body);
+    const r = fakeRun([[0, "200"]]);
+    let err;
+    await pqPreflight(f.fn, r.fn, {}).catch((e) => (err = e));
+    expect(err.message).toMatch(re);
+    expect(err).toBeInstanceOf(AdminError);
+    expect(err).not.toBeInstanceOf(Unmeasured);
+    expect(r.calls).toEqual([]);
+  });
+
+  test("an unreachable or non-200 trace could not be measured", async () => {
+    const r = fakeRun([[0, "200"]]);
+    for (const [f, re] of [
+      [fakeFetch(new TypeError("fetch failed")), /cdn-cgi\/trace unreachable/],
+      [fakeFetch(TRACE_OK, 403), /cdn-cgi\/trace -> 403/],
+    ]) {
+      let err;
+      await pqPreflight(f.fn, r.fn, {}).catch((e) => (err = e));
+      expect(err.message).toMatch(re);
+      expect(err).toBeInstanceOf(Unmeasured);
+    }
+    expect(r.calls).toEqual([]);
+  });
+
+  test("curl exit 35 or 59 is a refused handshake; any other exit could not be measured", async () => {
+    for (const code of [35, 59]) {
+      let err;
+      await pqPreflight(fakeFetch(TRACE_OK).fn, fakeRun([[code, "000"]]).fn, {}).catch((e) => (err = e));
+      expect(err.message).toContain(`no X25519MLKEM768 handshake (curl_exit=${code})`);
+      expect(err).not.toBeInstanceOf(Unmeasured);
+    }
+    for (const code of [6, 7, 28, 1]) {
+      const r = fakeRun([[code, "000"]]);
+      let err;
+      await pqPreflight(fakeFetch(TRACE_OK).fn, r.fn, {}).catch((e) => (err = e));
+      expect(err.message).toContain(`could not measure the X25519MLKEM768 handshake with ${ORIGIN} (curl_exit=${code})`);
+      expect(err).toBeInstanceOf(Unmeasured);
+      expect(r.calls).toEqual([["curl", ...EXPECTED_CURL]]);
+    }
+  });
+});
+
+describe("keyward-admin pqPostApply (Guard 4)", () => {
+  const sleeper = () => {
+    const slept = [];
+    return { fn: async (ms) => void slept.push(ms), slept };
+  };
+
+  test("retries only while the route is not up (404, 52x, curl 6/7/28), 5 s apart, until a 200", async () => {
+    const r = fakeRun([[0, "404"], [7, "000"], [0, "522"], [28, "000"], [6, ""], [0, "200"]]);
+    const s = sleeper();
+    await pqPostApply(r.fn, s.fn);
+    expect(r.calls).toEqual([0, 1, 2, 3, 4, 5].map(() => ["curl", ...EXPECTED_CURL]));
+    expect(s.slept).toEqual([5000, 5000, 5000, 5000, 5000]);
+  });
+
+  test("a 200 on the first try does not sleep", async () => {
+    const r = fakeRun([[0, "200"]]);
+    const s = sleeper();
+    await pqPostApply(r.fn, s.fn);
+    expect(r.calls.length).toBe(1);
+    expect(s.slept).toEqual([]);
+  });
+
+  test.each([
+    ["a refused handshake (35)", [35, "000"], /^applied, but no X25519MLKEM768 handshake \(curl_exit=35\)/],
+    ["a refused handshake (59)", [59, "000"], /^applied, but no X25519MLKEM768 handshake \(curl_exit=59\)/],
+    ["a 200 body with exit 35", [35, "200"], /^applied, but no X25519MLKEM768 handshake \(curl_exit=35\)/],
+    ["a 500", [0, "500"], /^applied, smoke failed \(\/health answered 500\)/],
+    ["curl exit 1", [1, ""], /^applied, smoke failed \(curl_exit=1\)/],
+  ])("%s fails at once", async (_, result, re) => {
+    const r = fakeRun([result]);
+    const s = sleeper();
+    await expect(pqPostApply(r.fn, s.fn)).rejects.toThrow(re);
+    expect(r.calls.length).toBe(1);
+    expect(s.slept).toEqual([]);
+  });
+
+  test("a route still not up after 12 tries: applied, smoke failed", async () => {
+    const r = fakeRun([[0, "404"]]);
+    const s = sleeper();
+    await expect(pqPostApply(r.fn, s.fn)).rejects.toThrow(/^applied, smoke failed \(.*not up after 12 tries 5 s apart; last \/health answered 404\): re-run keyward-admin smoke$/);
+    expect(r.calls.length).toBe(12);
+    expect(s.slept.length).toBe(11);
+  });
+
+  test("every try timing out (curl 28) says the PQ handshake may be blocked, not just 'not up'", async () => {
+    const r = fakeRun([[28, "000"]]);
+    const s = sleeper();
+    await expect(pqPostApply(r.fn, s.fn)).rejects.toThrow(/^applied, smoke failed \(.*every try timed out \(curl_exit=28\): the X25519MLKEM768 handshake may be blocked on this network path\)/);
+    expect(r.calls.length).toBe(12);
+    const mixed = fakeRun([[7, "000"], [28, "000"]]);
+    await expect(pqPostApply(mixed.fn, sleeper().fn)).rejects.toThrow(/last curl_exit=28\): re-run/);
+  });
+});
+
+// A fake state store. head(key) answers {etag, lastModified}, null when absent, or throws;
+// count(prefix, match) counts the given keys under prefix that match (or throws).
+function fakeStore({ head = null, keys = [] } = {}) {
+  const calls = [];
+  const answer = (v) => {
+    const x = typeof v === "function" ? v() : v;
+    if (x instanceof Error) throw x;
+    return x;
+  };
+  return {
+    calls,
+    store: {
+      count: async (prefix, match) => {
+        calls.push(`count:${prefix}`);
+        return answer(keys).filter((k) => k.startsWith(prefix) && match.test(k)).length;
+      },
+      head: async (key) => {
+        calls.push(`head:${key}`);
+        return answer(head);
+      },
+    },
+  };
+}
+
+const LM = "2026-12-09T10:00:00.000Z";
+const H = (etag, lastModified = LM) => ({ etag, lastModified });
+const LIVE = '"aaaabbbbccccddddeeeeffff00001111"';
+const PIN = "aaaabbbbccccddddeeeeffff00001111";
+const OTHER = "99998888777766665555444433332222";
+const NEW = "1234123412341234abcdabcdabcdabcd";
+
+describe("keyward-admin stateGuard (Guard 6)", () => {
+  test("no pin: the state key absent and no keyward workspace passes", async () => {
+    const s = fakeStore({ keys: ["env:/other/x", "env:/staging/other-root/terraform.tfstate", "env:/prd/keyward/terraform.tfstate.backup"] });
+    expect(await stateGuard(s.store, null)).toEqual({ pin: null, live: null });
+    expect(s.calls).toEqual([`head:${STATE_KEY}`, "count:env:/"]);
+  });
+
+  test("no pin and a keyward workspace state (env:/<ws>/keyward/terraform.tfstate) refuses", async () => {
+    const s = fakeStore({ keys: ["env:/other/x", "env:/prd/keyward/terraform.tfstate"] });
+    await expect(stateGuard(s.store, null)).rejects.toThrow(/keyward state exists in 1 workspace\(s\) .* but this machine has no pin/);
+  });
+
+  test("no pin and the state object present refuses, printing its ETag and last-modified time", async () => {
+    const s = fakeStore({ head: H(LIVE) });
+    let err;
+    await stateGuard(s.store, null).catch((e) => (err = e));
+    expect(err.message).toMatch(/exists \(ETag aaaabbbbccccddddeeeeffff00001111, last modified 2026-12-09T10:00:00.000Z\) but this machine has no pin/);
+    expect(s.calls).toEqual([`head:${STATE_KEY}`]);
+  });
+
+  test("a failed list or head could not be measured, never read as empty", async () => {
+    for (const world of [{ keys: new Error("403 AccessDenied") }, { head: new Error("timeout") }]) {
+      let err;
+      await stateGuard(fakeStore(world).store, null).catch((e) => (err = e));
+      expect(err).toBeInstanceOf(Unmeasured);
+      expect(err.message).toMatch(/never read as empty|cannot read the ETag/);
+    }
+  });
+
+  test("a pin equal to the live ETag passes (quotes ignored)", async () => {
+    const s = fakeStore({ head: H(LIVE) });
+    expect(await stateGuard(s.store, PIN)).toEqual({ pin: PIN, live: H(PIN) });
+    expect(await stateGuard(s.store, `"${PIN}"`)).toEqual({ pin: PIN, live: H(PIN) });
+    expect(s.calls).toEqual([`head:${STATE_KEY}`, `head:${STATE_KEY}`]);
+    expect(STATE_KEY).toBe("keyward/terraform.tfstate");
+  });
+
+  test("a pin that differs from the live ETag refuses and prints both", async () => {
+    let err;
+    await stateGuard(fakeStore({ head: H(`"${OTHER}"`) }).store, PIN).catch((e) => (err = e));
+    expect(err).toBeInstanceOf(AdminError);
+    expect(err.message).toMatch(/does not match this machine's pin .*: someone else wrote the state/);
+    expect(err.message).toContain(`ETag ${OTHER}, last modified ${LM}`);
+    expect(err.message).toContain(`pin (ETag ${PIN})`);
+  });
+
+  test("the pin-mismatch refusal names the one recovery: compare off-machine, rm the pin and pending, accept", async () => {
+    const pinFile = join(dir, "home", "state.etag");
+    let err;
+    await stateGuard(fakeStore({ head: H(OTHER) }).store, PIN, undefined, null, pinFile).catch((e) => (err = e));
+    expect(err.message).toContain("To recover: compare the live ETag with your off-machine record");
+    expect(err.message).toContain(`rm -f ${pinFile} ${pinFile}.pending and deploy again with --accept-state-etag <live ETag>`);
+  });
+
+  test("a pending ETag with an unreadable live state could not be measured (never printed as absent)", async () => {
+    let err;
+    await stateGuard(fakeStore({ head: new Error("503 SlowDown") }).store, PIN, undefined, OTHER).catch((e) => (err = e));
+    expect(err).toBeInstanceOf(Unmeasured);
+    expect(err.message).toMatch(/holds ETag 99998888777766665555444433332222, and the live state could not be read \(.*503 SlowDown.*\): refusing/);
+    expect(err.message).not.toContain("absent");
+  });
+
+  test("the workspace pattern is built from STATE_KEY: exact key under one workspace only", () => {
+    expect(WORKSPACE_STATE_RE.test(`env:/prd/${STATE_KEY}`)).toBe(true);
+    for (const k of [`env:/prd/${STATE_KEY}.backup`, `env:/a/b/${STATE_KEY}`, "env:/prd/keyward/terraformXtfstate", `env://${STATE_KEY}`, `xenv:/prd/${STATE_KEY}`]) expect(WORKSPACE_STATE_RE.test(k)).toBe(false);
+  });
+
+  test("a pin with no state object, or an unreadable ETag, refuses", async () => {
+    await expect(stateGuard(fakeStore({ head: null }).store, PIN)).rejects.toThrow(`${STATE_KEY} is pinned (ETag ${PIN}) but ${STATE_KEY} is absent`);
+    await expect(stateGuard(fakeStore({ head: new Error("503") }).store, PIN)).rejects.toThrow(/cannot read the ETag/);
+    await expect(stateGuard(fakeStore({ head: H("") }).store, PIN)).rejects.toThrow(/cannot read the ETag/);
+  });
+
+  test("--accept-state-etag recovers a lost pin only when it equals the live ETag", async () => {
+    const ok = fakeStore({ head: H(LIVE) });
+    expect(await stateGuard(ok.store, null, PIN)).toEqual({ pin: PIN, live: H(PIN), accepted: true });
+    expect(ok.calls).toEqual([`head:${STATE_KEY}`]);
+    let err;
+    await stateGuard(fakeStore({ head: H(`"${OTHER}"`) }).store, null, PIN).catch((e) => (err = e));
+    expect(err.message).toMatch(/--accept-state-etag .* does not match the live state/);
+    expect(err.message).toContain(`ETag ${OTHER}`);
+    await expect(stateGuard(fakeStore({ head: null }).store, null, PIN)).rejects.toThrow(/nothing to accept/);
+    await expect(stateGuard(fakeStore({ head: H(LIVE) }).store, PIN, PIN)).rejects.toThrow(/only for a lost pin or a pending ETag/);
+  });
+
+  test("a pending ETag refuses until --accept-state-etag names it and it is live", async () => {
+    const s = fakeStore({ head: H(OTHER) });
+    let err;
+    await stateGuard(s.store, PIN, undefined, OTHER).catch((e) => (err = e));
+    expect(err.message).toMatch(/a failed apply changed the state: .* holds ETag 99998888777766665555444433332222/);
+    expect(await stateGuard(s.store, PIN, OTHER, OTHER)).toEqual({ pin: OTHER, live: H(OTHER), accepted: true });
+    let notPending;
+    await stateGuard(s.store, PIN, PIN, OTHER, join(dir, "state.etag")).catch((e) => (notPending = e));
+    expect(notPending.message).toMatch(/is not the pending ETag/);
+    expect(notPending.message).toMatch(RECOVERY);
+    await expect(stateGuard(fakeStore({ head: H(NEW) }).store, PIN, OTHER, OTHER)).rejects.toThrow(/does not match the live state/);
+  });
+
+  test("recheckState passes only when the state is still the one the guard saw", async () => {
+    await recheckState(fakeStore({ head: H(LIVE) }).store, PIN);
+    await recheckState(fakeStore({ head: null }).store, null);
+    await expect(recheckState(fakeStore({ head: H(OTHER) }).store, PIN)).rejects.toThrow(/the state changed after the guard .*now ETag 9999.*: refusing; nothing applied/);
+    await expect(recheckState(fakeStore({ head: H(OTHER) }).store, null)).rejects.toThrow(/guard saw no state/);
+    await expect(recheckState(fakeStore({ head: null }).store, PIN)).rejects.toThrow(/now absent/);
+  });
+
+  test("the pin file is 0600, read back exactly, fsynced via a fresh temp file, and refused when loose or a symlink", () => {
+    const p = join(dir, "state.etag");
+    expect(readPin(p)).toBeNull();
+    writePin(p, LIVE);
+    expect(statSync(p).mode & 0o777).toBe(0o600);
+    expect(readPin(p)).toBe(PIN);
+    writePin(p, `"${OTHER}"`);
+    expect(readPin(p)).toBe(OTHER);
+    expect(readdirSync(dir).filter((n) => n.includes(".tmp-"))).toEqual([]);
+    // The temp name is random: a stale file left at a pid-only name (a crashed earlier
+    // run with the same pid) neither blocks the write nor is written through or removed.
+    const tmp = `${p}.tmp-${process.pid}`;
+    writeFileSync(tmp, "planted", { mode: 0o600 });
+    writePin(p, NEW);
+    expect(readPin(p)).toBe(NEW);
+    expect(readFileSync(tmp, "utf8")).toBe("planted");
+    expect(readdirSync(dir).filter((n) => n.includes(".tmp-"))).toEqual([`state.etag.tmp-${process.pid}`]);
+    rmSync(tmp);
+    // A pin write that cannot complete is an error, never a silent success.
+    expect(() => writePin(join(dir, "no-such-dir", "state.etag"), NEW)).toThrow(/cannot write/);
+    chmodSync(p, 0o644);
+    expect(() => readPin(p)).toThrow(/readable by group or others/);
+    const link = join(dir, "link.etag");
+    symlinkSync(p, link);
+    expect(() => readPin(link)).toThrow(/symlink/);
+  });
+});
+
+// Collects console.error lines for the duration of fn (the CLI's progress and ETag records).
+async function captureStderr(fn) {
+  const lines = [];
+  const orig = console.error;
+  console.error = (...a) => lines.push(a.join(" "));
+  try {
+    return { result: await fn().then((v) => ({ v }), (e) => ({ e })), lines };
+  } finally {
+    console.error = orig;
+  }
+}
+
+const RECOVERY = /To recover: compare the live ETag with your off-machine record \(only the ETag this machine printed at "== applied; the state is now \.\.\." or its re-pin, or a preflight line taken before the change with state\.status pass and state\.pinned true; never a preflight whose state step refused, whose liveEtag is the ETag in question\); only if this change is yours, run rm -f \S+state\.etag \S+state\.etag\.pending and deploy again with --accept-state-etag <live ETag>/;
+
+describe("keyward-admin applyWithRepin (Guard 6, CTO D1/D2, E1)", () => {
+  const paths = () => {
+    const p = join(dir, "state.etag");
+    return { p, pending: `${p}.pending` };
+  };
+  const nap = () => {
+    const slept = [];
+    return { sleep: async (ms) => void slept.push(ms), slept };
+  };
+
+  test("a successful apply prints the new ETag, then pins it", async () => {
+    const { p, pending } = paths();
+    const { result, lines } = await captureStderr(() => applyWithRepin(() => 0, fakeStore({ head: H(`"${NEW}"`) }).store, p, null, dir, nap()));
+    expect(result.v).toEqual(H(NEW));
+    expect(readPin(p)).toBe(NEW);
+    expect(existsSync(pending)).toBe(false);
+    expect(lines[0]).toContain(`the state is now ETag ${NEW}, last modified ${LM}`);
+  });
+
+  test("after a successful apply, an absent state is its own 'applied, ' error and the pin is unchanged", async () => {
+    const { p } = paths();
+    writePin(p, PIN);
+    await expect(applyWithRepin(() => 0, fakeStore({ head: null }).store, p, PIN, dir, nap())).rejects.toThrow(`applied, but ${STATE_KEY} is absent`);
+    expect(readPin(p)).toBe(PIN);
+  });
+
+  test("after a successful apply the state is re-read 3 times with backoff; 3 failures say 'applied, ' and name the recovery", async () => {
+    const { p } = paths();
+    writePin(p, PIN);
+    const s = fakeStore({ head: new Error("503 SlowDown") });
+    const n = nap();
+    const { result, lines } = await captureStderr(() => applyWithRepin(() => 0, s.store, p, PIN, dir, n));
+    const err = result.e;
+    // Each retry (not the first read) says it is reading and that a held signal waits.
+    expect(lines.filter((l) => l.startsWith("== reading the state ETag"))).toEqual([
+      "== reading the state ETag (try 2/3); a held signal waits for this",
+      "== reading the state ETag (try 3/3); a held signal waits for this",
+    ]);
+    expect(err.message).toMatch(/^applied, but the state ETag could not be read after 3 tries \(.*503 SlowDown.*\): the pin is unchanged/);
+    expect(err.message).toMatch(RECOVERY);
+    expect(s.calls).toEqual([`head:${STATE_KEY}`, `head:${STATE_KEY}`, `head:${STATE_KEY}`]);
+    expect(n.slept).toEqual([1000, 2000]);
+    expect(readPin(p)).toBe(PIN);
+  });
+
+  test("a re-read that fails twice and then answers pins the new ETag", async () => {
+    const { p } = paths();
+    let tries = 0;
+    const s = fakeStore({ head: () => (++tries < 3 ? new Error("timeout") : H(NEW)) });
+    expect(await applyWithRepin(() => 0, s.store, p, PIN, dir, nap())).toEqual(H(NEW));
+    expect(readPin(p)).toBe(NEW);
+  });
+
+  test("the ETag is printed before the pin write: a failed write still shows it, says 'applied, ' and names the recovery", async () => {
+    const p = join(dir, "no-such-dir", "state.etag");
+    const { result, lines } = await captureStderr(() => applyWithRepin(() => 0, fakeStore({ head: H(NEW) }).store, p, null, dir, nap()));
+    expect(lines.join("\n")).toContain(`ETag ${NEW}`);
+    expect(result.e.message).toMatch(/^applied, but the pin could not be written \(cannot write .*\); the live state is ETag 1234/);
+    expect(result.e.message).toMatch(RECOVERY);
+  });
+
+  test("a failed apply that left the state unchanged keeps the pin and writes no pending", async () => {
+    const { p, pending } = paths();
+    writePin(p, PIN);
+    await expect(applyWithRepin(() => 1, fakeStore({ head: H(LIVE) }).store, p, PIN, dir)).rejects.toThrow(/terraform apply failed \(exit 1\); the state is unchanged .*the pin is kept/);
+    await expect(applyWithRepin(() => 1, fakeStore({ head: null }).store, join(dir, "first.etag"), null, dir)).rejects.toThrow(/state is unchanged \(absent\)/);
+    expect(readPin(p)).toBe(PIN);
+    expect(existsSync(pending)).toBe(false);
+    expect(existsSync(join(dir, "first.etag"))).toBe(false);
+  });
+
+  test("the ETag changes between the guard and a failed apply: pending written, pin kept, the next guard refuses", async () => {
+    const { p, pending } = paths();
+    writePin(p, PIN);
+    const world = { etag: LIVE };
+    const s = fakeStore({ head: () => H(world.etag) });
+    const g = await stateGuard(s.store, readPin(p), undefined, readPin(pending));
+    expect(g.pin).toBe(PIN);
+    world.etag = OTHER; // a foreign write, then terraform fails (stale plan)
+    let err;
+    await applyWithRepin(() => 1, s.store, p, g.pin, dir).catch((e) => (err = e));
+    expect(err.message).toMatch(/terraform apply failed \(exit 1\) and the state changed \(ETag 9999.*\): recorded in .*state\.etag\.pending, pin kept/);
+    expect(readPin(p)).toBe(PIN);
+    expect(readPin(pending)).toBe(OTHER);
+    expect(statSync(pending).mode & 0o777).toBe(0o600);
+    await expect(stateGuard(s.store, readPin(p), undefined, readPin(pending))).rejects.toThrow(/a failed apply changed the state/);
+  });
+
+  test("terraform never started (spawn failure): no pin, no pending, no state read", async () => {
+    const { p, pending } = paths();
+    const s = fakeStore({ head: H(LIVE) });
+    await expect(
+      applyWithRepin(
+        () => {
+          throw new AdminError("terraform: spawn terraform ENOENT");
+        },
+        s.store,
+        p,
+        null,
+        dir,
+      ),
+    ).rejects.toThrow(/spawn terraform ENOENT/);
+    expect(existsSync(p)).toBe(false);
+    expect(existsSync(pending)).toBe(false);
+    expect(s.calls).toEqual([]);
+  });
+
+  test("a failed apply whose state ETag cannot be read keeps the pin and names the recovery", async () => {
+    const { p } = paths();
+    writePin(p, PIN);
+    let err;
+    await applyWithRepin(() => 1, fakeStore({ head: new Error("503") }).store, p, PIN, dir, nap()).catch((e) => (err = e));
+    expect(err.message).toMatch(/terraform apply failed \(exit 1\), and the state ETag could not be read after 3 tries/);
+    expect(err.message).toMatch(RECOVERY);
+    expect(readPin(p)).toBe(PIN);
+  });
+
+  test("infra is a required argument: without it nothing is applied", async () => {
+    const { p } = paths();
+    let applied = 0;
+    for (const infra of [undefined, null, ""]) {
+      await expect(applyWithRepin(() => (applied++, 1), fakeStore({ head: H(LIVE) }).store, p, PIN, infra, nap())).rejects.toThrow(/infra \(the Terraform root\) is required/);
+    }
+    expect(applied).toBe(0);
+  });
+
+  test("a failed apply that left infra/errored.tfstate prints how to push it, remove it and accept", async () => {
+    const { p } = paths();
+    writePin(p, PIN);
+    const infra = mkdtempSync(join(dir, "infra-"));
+    let err;
+    await applyWithRepin(() => 1, fakeStore({ head: H(LIVE) }).store, p, PIN, infra, nap()).catch((e) => (err = e));
+    expect(err.message).not.toContain("errored.tfstate");
+    writeFileSync(join(infra, "errored.tfstate"), "{}", { mode: 0o600 });
+    for (const head of [H(LIVE), H(OTHER), new Error("503")]) {
+      await applyWithRepin(() => 1, fakeStore({ head }).store, p, PIN, infra, nap()).catch((e) => (err = e));
+      expect(err.message).toMatch(/^terraform apply failed \(exit 1\)/);
+      expect(err.message).toContain(`${join(infra, "errored.tfstate")} exists: terraform could not upload the state it wrote, and that file holds secret values`);
+      expect(err.message).toMatch(/Push it first \(terraform state push errored\.tfstate in .*\), then shred -u it, then compare the live ETag/);
+      expect(err.message).toContain("--accept-state-etag <live ETag>");
+    }
+  });
+});
+
+describe("keyward-admin signal deferral around apply + re-pin", () => {
+  const exitTo = (codes) => (code) => {
+    codes.push(code);
+    throw new Error(`exit ${code}`);
+  };
+
+  test("SIGINT during apply (injected signal source): the re-pin still runs, then exit 130", async () => {
+    const p = join(dir, "state.etag");
+    writePin(p, PIN);
+    const em = new EventEmitter();
+    const codes = [];
+    let cleaned = 0;
+    const s = fakeStore({ head: H(NEW) });
+    const run = withSignalCleanup(
+      () => cleaned++,
+      "plan removed",
+      (defer) =>
+        defer(
+          () =>
+            applyWithRepin(
+              () => {
+                em.emit("SIGINT", "SIGINT"); // terraform got the same Ctrl-C and stopped cleanly
+                return 0;
+              },
+              s.store,
+              p,
+              PIN,
+              dir,
+            ),
+          "re-pinned before exiting",
+        ),
+      { signals: em, exit: exitTo(codes) },
+    );
+    await expect(run).rejects.toThrow("exit 130");
+    expect(codes).toEqual([130]);
+    expect(readPin(p)).toBe(NEW);
+    expect(s.calls).toEqual([`head:${STATE_KEY}`]);
+    expect(cleaned).toBeGreaterThan(0);
+    expect(em.listenerCount("SIGINT")).toBe(0);
+  });
+
+  test("SIGTERM during a failed apply that changed the state: pending recorded, then exit 143", async () => {
+    const p = join(dir, "state.etag");
+    writePin(p, PIN);
+    const em = new EventEmitter();
+    const codes = [];
+    const s = fakeStore({ head: H(OTHER) });
+    const apply = () => {
+      em.emit("SIGTERM", "SIGTERM");
+      return 1;
+    };
+    await expect(withSignalCleanup(() => {}, "x", (defer) => defer(() => applyWithRepin(apply, s.store, p, PIN, dir), "y"), { signals: em, exit: exitTo(codes) })).rejects.toThrow("exit 143");
+    expect(codes).toEqual([143]);
+    expect(readPin(p)).toBe(PIN);
+    expect(readPin(`${p}.pending`)).toBe(OTHER);
+  });
+
+  test("a held signal with a failing re-pin exits with the real error, never 're-pinned'", async () => {
+    const p = join(dir, "state.etag");
+    writePin(p, PIN);
+    const em = new EventEmitter();
+    const codes = [];
+    const apply = () => {
+      em.emit("SIGINT", "SIGINT");
+      return 0;
+    };
+    const { result, lines } = await captureStderr(() =>
+      withSignalCleanup(
+        () => {},
+        "nothing applied",
+        (defer) => defer(() => applyWithRepin(apply, fakeStore({ head: new Error("503 SlowDown") }).store, p, PIN, dir, { sleep: async () => {} }), "re-pinned before exiting"),
+        { signals: em, exit: exitTo(codes) },
+      ),
+    );
+    expect(result.e.message).toBe("exit 130");
+    expect(codes).toEqual([130]);
+    const exitLine = lines.find((l) => l.includes("keyward-admin: SIGINT"));
+    expect(exitLine).toMatch(/SIGINT; applied, but the state ETag could not be read after 3 tries \(.*503 SlowDown/);
+    expect(exitLine).toContain("To recover:");
+    expect(lines.join("\n")).not.toContain("re-pinned before exiting");
+    expect(readPin(p)).toBe(PIN);
+  });
+
+  test("a held signal after a successful re-pin exits with the success message", async () => {
+    const p = join(dir, "state.etag");
+    const em = new EventEmitter();
+    const codes = [];
+    const apply = () => {
+      em.emit("SIGTERM", "SIGTERM");
+      return 0;
+    };
+    const { lines } = await captureStderr(() =>
+      withSignalCleanup(() => {}, "x", (defer) => defer(() => applyWithRepin(apply, fakeStore({ head: H(NEW) }).store, p, null, dir, { sleep: async () => {} }), "re-pinned before exiting"), {
+        signals: em,
+        exit: exitTo(codes),
+      }),
+    );
+    expect(codes).toEqual([143]);
+    expect(lines.find((l) => l.includes("keyward-admin: SIGTERM"))).toContain("SIGTERM; re-pinned before exiting");
+  });
+
+  test("a real self-sent SIGINT during apply is deferred until the re-pin is written", async () => {
+    const p = join(dir, "state.etag");
+    const codes = [];
+    // A macrotask in head() gives the process signal time to be delivered mid-deferral.
+    const store = { count: async () => 0, head: () => new Promise((ok) => setTimeout(() => ok(H(NEW)), 100)) };
+    const run = withSignalCleanup(
+      () => {},
+      "plan removed",
+      (defer) =>
+        defer(
+          () =>
+            applyWithRepin(
+              () => {
+                process.kill(process.pid, "SIGINT");
+                return 0;
+              },
+              store,
+              p,
+              null,
+              dir,
+            ),
+          "re-pinned before exiting",
+        ),
+      { exit: exitTo(codes) },
+    );
+    await expect(run).rejects.toThrow("exit 130");
+    expect(codes).toEqual([130]);
+    expect(readPin(p)).toBe(NEW);
+  });
+
+  test("a signal outside a deferral cleans up and exits at once", async () => {
+    const em = new EventEmitter();
+    const codes = [];
+    let cleaned = 0;
+    await expect(
+      withSignalCleanup(
+        () => cleaned++,
+        "nothing applied",
+        async () => {
+          em.emit("SIGHUP", "SIGHUP");
+          return "unreached";
+        },
+        { signals: em, exit: exitTo(codes) },
+      ),
+    ).rejects.toThrow("exit 129");
+    expect(codes).toEqual([129]);
+    expect(cleaned).toBeGreaterThan(0);
+  });
+});
+
+describe("keyward-admin r2StateStore (against a local fake S3)", () => {
+  // Serves HEAD /<bucket>/<key> and ListObjectsV2 from a scripted map; nothing leaves localhost.
+  function fakeS3(routes) {
+    const seen = [];
+    const srv = Bun.serve({
+      port: 0,
+      async fetch(req) {
+        const u = new URL(req.url);
+        seen.push(`${req.method} ${u.pathname}${u.search}`);
+        const r = routes(req.method, decodeURIComponent(u.pathname), u.searchParams);
+        return r instanceof Promise ? r : r;
+      },
+    });
+    return { srv, seen, url: `http://localhost:${srv.port}` };
+  }
+  const listXml = ({ keys, keyCount = keys.length, truncated = false, next }) =>
+    `<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><Name>${STATE_BUCKET}</Name>${keyCount === null ? "" : `<KeyCount>${keyCount}</KeyCount>`}<MaxKeys>1000</MaxKeys><IsTruncated>${truncated}</IsTruncated>${next ? `<NextContinuationToken>${next}</NextContinuationToken>` : ""}${keys.map((k) => `<Contents><Key>${k}</Key><Size>1</Size></Contents>`).join("")}</ListBucketResult>`;
+  const xml = (body) => new Response(body, { headers: { "content-type": "application/xml" } });
+
+  test("head: one stat; 200 gives the ETag and last-modified time, 404 gives null, any other status throws", async () => {
+    const s3 = fakeS3((method, path) => {
+      if (path.endsWith("/present")) return new Response(null, { status: 200, headers: { etag: LIVE, "last-modified": "Wed, 09 Dec 2026 10:00:00 GMT", "content-length": "1" } });
+      if (path.endsWith("/absent")) return new Response(null, { status: 404 });
+      return new Response(null, { status: 403 });
+    });
+    try {
+      const st = r2StateStore("AKSYNTHETIC", "SKSYNTHETIC", s3.url);
+      const h = await st.head("present");
+      expect(h.etag.replace(/"/g, "")).toBe(PIN);
+      expect(h.lastModified).toBe(LM);
+      expect(await st.head("absent")).toBeNull();
+      await expect(st.head("forbidden")).rejects.toThrow();
+      expect(s3.seen.filter((x) => x.startsWith("HEAD")).length).toBe(3); // one round trip each
+    } finally {
+      s3.srv.stop(true);
+    }
+  });
+
+  test("count: follows continuation tokens and counts matching keys only", async () => {
+    const s3 = fakeS3((method, path, q) =>
+      q.get("continuation-token") === "page2"
+        ? xml(listXml({ keys: ["env:/prd/keyward/terraform.tfstate"] }))
+        : xml(listXml({ keys: ["env:/other/x", "env:/qa/keyward/terraform.tfstate"], truncated: true, next: "page2" })),
+    );
+    try {
+      expect(await r2StateStore("A", "S", s3.url).count("env:/", /^env:\/[^/]+\/keyward\/terraform\.tfstate$/)).toBe(2);
+    } finally {
+      s3.srv.stop(true);
+    }
+  });
+
+  test("count: a 2xx listing without KeyCount or IsTruncated, or with a KeyCount that disagrees, throws (never read as empty)", async () => {
+    for (const [body, re] of [
+      [listXml({ keys: [], keyCount: null }), /the answer has no KeyCount/],
+      [listXml({ keys: [], keyCount: 3 }), /KeyCount 3 but 0 keys/],
+      [listXml({ keys: ["env:/prd/x"] }).replace(/<IsTruncated>false<\/IsTruncated>/, ""), /the answer has no IsTruncated/],
+    ]) {
+      const s3 = fakeS3(() => xml(body));
+      try {
+        await expect(r2StateStore("A", "S", s3.url).count("env:/", /./)).rejects.toThrow(re);
+        await expect(stateGuard(r2StateStore("A", "S", s3.url), null)).rejects.toThrow(/never read as empty|cannot read the ETag/);
+      } finally {
+        s3.srv.stop(true);
+      }
+    }
+  });
+
+  test("a stalled R2 times out instead of hanging", async () => {
+    const s3 = fakeS3(() => new Promise(() => {}));
+    try {
+      const st = r2StateStore("A", "S", s3.url, 50);
+      await expect(st.head(STATE_KEY)).rejects.toThrow(/timed out after 50 ms/);
+      await expect(st.count("env:/", /./)).rejects.toThrow(/timed out after 50 ms/);
+    } finally {
+      s3.srv.stop(true);
+    }
+  });
+
+  test("count: one deadline bounds the whole listing, not just each page", async () => {
+    // Every page answers (truncated) after ~30 ms, inside the 50 ms per-request bound;
+    // only a deadline shared by all pages (80 ms) stops the listing before 10 pages.
+    let page = 0;
+    const s3 = fakeS3(() => Bun.sleep(30).then(() => xml(listXml({ keys: ["env:/x"], truncated: true, next: `p${++page}` }))));
+    try {
+      let err;
+      await r2StateStore("A", "S", s3.url, 50, 80).count("env:/", /./).catch((e) => (err = e));
+      expect(err?.message).toMatch(/timed out after \d+ ms/);
+      const ms = Number(err.message.match(/timed out after (\d+) ms/)[1]);
+      expect(ms).toBeLessThanOrEqual(80);
+      expect(s3.seen.length).toBeLessThan(10);
+    } finally {
+      s3.srv.stop(true);
+    }
+  });
+
+  test("count: more than 10 pages throws", async () => {
+    let page = 0;
+    const s3 = fakeS3(() => xml(listXml({ keys: ["env:/x"], truncated: true, next: `p${++page}` })));
+    try {
+      await expect(r2StateStore("A", "S", s3.url).count("env:/", /./)).rejects.toThrow(/more than 10 pages/);
+      expect(page).toBe(10);
+    } finally {
+      s3.srv.stop(true);
+    }
+  });
+});
+
+// --- deployCore / preflightCore / smokeCore driven with fakes (Guards 1, 4, 6; D6-D8) ---
+const CREATE_PLAN = {
+  resource_changes: [
+    { address: "cloudflare_workers_script.keyward", type: "cloudflare_workers_script", change: { actions: ["create"], before: null, after: { migrations: FIRST_MIGRATIONS }, after_unknown: {} } },
+  ],
+};
+
+// Synthetic values shaped like a Cloudflare API token (40+ of [A-Za-z0-9_-]).
+const SYN_DEPLOY_TOKEN = "SYNTHETIC_DEPLOY_TOKEN_".padEnd(40, "0");
+const SYN_MINTER_TOKEN = "SYNTHETIC_MINTER_TOKEN_".padEnd(40, "0");
+const DELETE_PLAN = {
+  resource_changes: [{ address: "cloudflare_workers_script.keyward", type: "cloudflare_workers_script", change: { actions: ["delete"], before: { migrations: FIRST_MIGRATIONS }, after: null, after_unknown: {} } }],
+};
+
+// One fake world: every dependency records an event; files live under the test's dir.
+function deployWorld(opts = {}) {
+  ADMIN_KEYS.full = "synthetic-full";
+  ADMIN_KEYS.lock = "synthetic-lock";
+  const events = [];
+  const base = mkdtempSync(join(dir, "world-"));
+  const repo = join(base, "repo");
+  const infra = join(repo, "apps", "keyward", "infra");
+  mkdirSync(join(infra, ".terraform"), { recursive: true });
+  const home = join(base, "home");
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  // $XDG_RUNTIME_DIR/keyward/{deploy,minter}-token: the only token paths deploy accepts.
+  const xdg = join(base, "xdg");
+  const rt = join(xdg, "keyward");
+  mkdirSync(rt, { recursive: true, mode: 0o700 });
+  const deployFile = join(rt, "deploy-token");
+  const minterFile = join(rt, "minter-token");
+  writeFileSync(deployFile, SYN_DEPLOY_TOKEN, { mode: 0o600 });
+  writeFileSync(minterFile, SYN_MINTER_TOKEN, { mode: 0o600 });
+  if (opts.pin) writePin(join(home, "state.etag"), opts.pin);
+  const state = { etag: opts.etag ?? null };
+  const tfEnvs = [];
+  const curlEnvs = [];
+  const audits = [];
+  const gitArgs = [];
+  const shArgs = [];
+  const signals = new EventEmitter();
+  const exitCodes = [];
+  const overrides = opts.run ?? {};
+  let verifies = 0;
+  const d = {
+    env: { PATH: "/usr/bin:/bin", XDG_RUNTIME_DIR: xdg, KEYWARD_DEPLOY_TOKEN_FILE: deployFile, ...(opts.env ?? {}) },
+    repo,
+    infra,
+    home,
+    cwd: () => opts.cwd ?? repo,
+    need: (c) => events.push(`need:${c}`),
+    run: (cmd0, args0, o = {}) => {
+      // The apply runs as sh -c 'trap "" HUP; exec terraform "$@"' sh apply ...: it is a terraform event.
+      let cmd = cmd0;
+      let args = args0;
+      if (cmd0 === "sh") {
+        shArgs.push(args0);
+        cmd = "terraform";
+        args = args0.slice(3);
+      }
+      if (cmd === "git") gitArgs.push(args);
+      const sub = cmd === "terraform" ? args[0] : cmd === "git" ? args[4] : "";
+      const key = sub ? `${cmd} ${sub}` : cmd;
+      events.push(`run:${key}`);
+      if (cmd === "terraform") tfEnvs.push(o.env);
+      if (cmd === "curl") curlEnvs.push(o.env);
+      if (cmd === "bash") {
+        const h = o.env?.HOME;
+        audits.push({ env: o.env, mode: h && existsSync(h) ? statSync(h).mode & 0o777 : null, entries: h && existsSync(h) ? readdirSync(h) : null });
+      }
+      if (overrides[key]) return overrides[key](args, { state, signals });
+      if (cmd === "git") return { status: 0, stdout: sub === "rev-parse" ? "abc123" : "" };
+      if (cmd === "curl") return { status: 0, stdout: events.includes("run:terraform apply") ? "200" : "404" };
+      if (key === "terraform plan") return { status: 2, stdout: "" };
+      if (key === "terraform show" && args[1] === "-json") return { status: 0, stdout: JSON.stringify(CREATE_PLAN) };
+      if (key === "terraform apply") {
+        state.etag = NEW;
+        return { status: 0, stdout: "" };
+      }
+      return { status: 0, stdout: "" };
+    },
+    fetch: async (url) => {
+      const u = String(url);
+      if (u.endsWith("/tokens/verify")) {
+        events.push("fetch:verify");
+        return Response.json({ result: { status: opts.verifyStatus ?? "active", id: `tok${++verifies}` } });
+      }
+      if (u.endsWith("/cdn-cgi/trace")) {
+        events.push("fetch:trace");
+        return new Response(opts.trace ?? TRACE_OK, { status: opts.traceStatus ?? 200 });
+      }
+      events.push(`fetch:${u}`);
+      return new Response("unexpected", { status: 500 });
+    },
+    dopplerGet: (project, config, name) => {
+      events.push(`doppler:${name}`);
+      if (opts.dopplerError) throw opts.dopplerError;
+      if (name === "KEYWARD_CF_ACCOUNT_ID") return opts.account ?? CF_ACCOUNT_ID;
+      return `SYNTHETIC-${name}`;
+    },
+    store: () => ({
+      count: async (prefix, match) => {
+        events.push("store:count");
+        if (opts.listError) throw new Error("403 AccessDenied");
+        return (opts.keys ?? []).filter((k) => k.startsWith(prefix) && match.test(k)).length;
+      },
+      head: async () => {
+        events.push("store:head");
+        return state.etag ? H(`"${state.etag}"`) : null;
+      },
+    }),
+    ttyLine: async () => {
+      events.push("tty");
+      if (opts.onConfirm) opts.onConfirm(state);
+      return opts.answer ?? "deploy keyward";
+    },
+    sleep: async () => events.push("sleep"),
+    statusJson: async () => {
+      events.push("status");
+      return {};
+    },
+    smoke: async (o) => {
+      events.push(`smoke:pq=${o.pq}`);
+      if (opts.smokeError) throw opts.smokeError;
+    },
+    signals,
+    exit: (code) => {
+      exitCodes.push(code);
+      events.push(`exit:${code}`);
+      throw new Error(`exit ${code}`);
+    },
+  };
+  return { d, events, state, tfEnvs, curlEnvs, audits, gitArgs, shArgs, deployFile, minterFile, home, infra, repo, xdg, exitCodes, signals };
+}
+
+const KEY_EVENT = /^(doppler:KEYWARD_CF_ACCOUNT_ID|fetch:.*|run:bash|run:curl|store:.*|run:terraform (init|plan|show|apply)|tty|smoke:.*|exit:.*)$/;
+const keyEvents = (events) => events.filter((e) => KEY_EVENT.test(e));
+const anyTerraform = (events) => events.some((e) => e.startsWith("run:terraform"));
+
+describe("keyward-admin deployCore wiring (Guards 1, 4, 6)", () => {
+  test("first deploy: the guards run in order, then init, plan, confirm, re-check, apply, re-pin, post-apply PQ, smoke", async () => {
+    const w = deployWorld();
+    await deployCore({ "minter-token-file": w.minterFile }, w.d);
+    expect(keyEvents(w.events)).toEqual([
+      "doppler:KEYWARD_CF_ACCOUNT_ID",
+      "fetch:verify",
+      "fetch:verify",
+      "run:bash",
+      "fetch:trace",
+      "run:curl",
+      "store:head",
+      "store:count",
+      "run:terraform init",
+      "run:terraform plan",
+      "run:terraform show",
+      "run:terraform show",
+      "tty",
+      "store:head",
+      "run:terraform apply",
+      "store:head",
+      "run:curl",
+      "smoke:pq=false",
+    ]);
+    // The tool checks come after the environment checks and before anything else.
+    expect(w.events.slice(0, 6)).toEqual(["need:terraform", "need:doppler", "need:git", "need:bash", "need:jq", "need:curl"]);
+    expect(readPin(join(w.home, "state.etag"))).toBe(NEW);
+    expect(existsSync(join(w.infra, ".terraform"))).toBe(false);
+  });
+
+  test("a pinned redeploy checks the pin with one head and no listing", async () => {
+    const w = deployWorld({ pin: PIN, etag: PIN });
+    await deployCore({}, w.d);
+    expect(keyEvents(w.events).filter((e) => e.startsWith("store:"))).toEqual(["store:head", "store:head", "store:head"]);
+    expect(readPin(join(w.home, "state.etag"))).toBe(NEW);
+  });
+
+  test("terraform gets exactly the minimal environment: no account or zone variable, no ~/.aws, HOME is the plan dir", async () => {
+    const w = deployWorld();
+    await deployCore({ "minter-token-file": w.minterFile }, w.d);
+    expect(w.tfEnvs.length).toBe(5); // init, plan, show -json, show, apply
+    for (const env of w.tfEnvs) {
+      expect(Object.keys(env).sort()).toEqual([
+        "AWS_ACCESS_KEY_ID",
+        "AWS_CONFIG_FILE",
+        "AWS_SECRET_ACCESS_KEY",
+        "AWS_SHARED_CREDENTIALS_FILE",
+        "HOME",
+        "PATH",
+        "TF_CLI_CONFIG_FILE",
+        "TF_INPUT",
+        "TF_IN_AUTOMATION",
+        "TF_VAR_doppler_token_tf",
+        "TF_VAR_keyward_cf_deploy_token",
+        "TF_VAR_keyward_cf_minter_token",
+      ]);
+      expect([env.TF_CLI_CONFIG_FILE, env.AWS_CONFIG_FILE, env.AWS_SHARED_CREDENTIALS_FILE]).toEqual(["/dev/null", "/dev/null", "/dev/null"]);
+      expect(env.HOME).not.toBe(homedir());
+      expect(env.HOME.startsWith(join(tmpdir(), "keyward-plan-"))).toBe(true);
+      expect(env.HOME).toBe(w.tfEnvs[0].HOME);
+    }
+    expect(existsSync(w.tfEnvs[0].HOME)).toBe(false); // removed on exit
+  });
+
+  test("apply runs with SIGHUP ignored: exactly sh -c 'trap \"\" HUP; exec terraform \"$@\"' sh apply -input=false <plan>", async () => {
+    const w = deployWorld();
+    await deployCore({}, w.d);
+    expect(w.shArgs.length).toBe(1);
+    const [a] = w.shArgs;
+    expect(a.slice(0, 6)).toEqual(["-c", 'trap "" HUP; exec terraform "$@"', "sh", "apply", "-input=false", join(w.tfEnvs[0].HOME, "tfplan")]);
+    expect(a.length).toBe(6);
+    expect(APPLY_NOHUP).toEqual(["-c", 'trap "" HUP; exec terraform "$@"', "sh"]);
+    // The mechanism itself: a SIGHUP sent to the exec'd program is ignored.
+    const r = spawnSync("sh", [APPLY_NOHUP[0], APPLY_NOHUP[1].replace("exec terraform", "exec sh"), "sh", "-c", 'kill -HUP $$; echo alive'], { encoding: "utf8" });
+    expect(r.stdout.trim()).toBe("alive");
+  });
+
+  test("curl gets a minimal environment, never the deploy's tokens or the caller's whole env", async () => {
+    const w = deployWorld({ env: { AWS_SECRET_ACCESS_KEY: "synthetic", SOME_SECRET: "x" } });
+    await deployCore({}, w.d);
+    expect(w.curlEnvs.length).toBe(2);
+    for (const env of w.curlEnvs) expect(Object.keys(env).sort()).toEqual(["HOME", "PATH", "XDG_RUNTIME_DIR"]);
+  });
+
+  test("the plan is checked before it is shown or confirmed: a delete is refused with no terminal and no apply", async () => {
+    const w = deployWorld({ run: { "terraform show": (a) => ({ status: 0, stdout: a[1] === "-json" ? JSON.stringify(DELETE_PLAN) : "" }) } });
+    await expect(deployCore({}, w.d)).rejects.toThrow(/^refusing this plan: the plan would delete cloudflare_workers_script\.keyward/);
+    expect(w.events.filter((e) => e === "run:terraform show")).toEqual(["run:terraform show"]);
+    expect(w.events).not.toContain("tty");
+    expect(w.events).not.toContain("run:terraform apply");
+  });
+
+  test.each([
+    [1, /custody audit exit 1: it flagged holders/],
+    [78, /custody audit exit 78: it refused to run with shell tracing on/],
+    [2, /custody audit exit 2: it could not measure custody/],
+  ])("a custody audit exiting %d refuses before the PQ check and any terraform argv", async (code, re) => {
+    const w = deployWorld({ run: { bash: () => ({ status: code, stdout: "" }) } });
+    await expect(deployCore({}, w.d)).rejects.toThrow(re);
+    expect(keyEvents(w.events).at(-1)).toBe("run:bash");
+    expect(w.events).not.toContain("fetch:trace");
+    expect(anyTerraform(w.events)).toBe(false);
+  });
+
+  test("the custody audit runs with a fresh, empty 0700 HOME (no ~/.jq), removed afterwards", async () => {
+    const w = deployWorld();
+    await deployCore({}, w.d);
+    expect(w.audits.length).toBe(1);
+    const { env, mode, entries } = w.audits[0];
+    expect(env.HOME).not.toBe(homedir());
+    expect(env.HOME.startsWith(join(tmpdir(), "keyward-audit-"))).toBe(true);
+    expect([mode, entries]).toEqual([0o700, []]);
+    expect(env.HOME).not.toBe(w.tfEnvs[0].HOME);
+    expect(existsSync(env.HOME)).toBe(false);
+  });
+
+  test("a failed deploy apply that left infra/errored.tfstate names the file and the push, shred, accept recovery", async () => {
+    let infra;
+    const w = deployWorld({
+      pin: PIN,
+      etag: PIN,
+      run: {
+        "terraform apply": (a, { state }) => {
+          writeFileSync(join(infra, "errored.tfstate"), "{}", { mode: 0o600 });
+          state.etag = OTHER;
+          return { status: 1, stdout: "" };
+        },
+      },
+    });
+    infra = w.infra;
+    let err;
+    await deployCore({}, w.d).catch((e) => (err = e));
+    expect(err?.message).toMatch(/^terraform apply failed \(exit 1\) and the state changed/);
+    expect(err.message).toContain(`${join(w.infra, "errored.tfstate")} exists: terraform could not upload the state it wrote, and that file holds secret values`);
+    expect(err.message).toMatch(/Push it first \(terraform state push errored\.tfstate in .*\), then shred -u it, then compare the live ETag/);
+    expect(err.message).toContain("--accept-state-etag <live ETag>");
+    expect(readPin(join(w.home, "state.etag"))).toBe(PIN);
+    expect(readPin(join(w.home, "state.etag.pending"))).toBe(OTHER);
+  });
+
+  test("a token that verifies as not active refuses before the custody audit", async () => {
+    const w = deployWorld({ verifyStatus: "disabled" });
+    await expect(deployCore({}, w.d)).rejects.toThrow(/token verify failed \(HTTP 200, token status "disabled"\): refusing/);
+    expect(w.events).not.toContain("run:bash");
+    expect(anyTerraform(w.events)).toBe(false);
+  });
+
+  test.each([
+    ["HTTPS_PROXY (injected env)", { env: { HTTPS_PROXY: "http://proxy.invalid:3128" } }, /HTTPS_PROXY/],
+    ["BUN_CONFIG_VERBOSE_FETCH", { env: { BUN_CONFIG_VERBOSE_FETCH: "curl" } }, /BUN_CONFIG_VERBOSE_FETCH/],
+    ["a KEYWARD_URL other than ORIGIN", { env: { KEYWARD_URL: "https://example.invalid" } }, /differs from the committed ORIGIN/],
+  ])("the environment check runs first: %s refuses before any tool, token, Doppler or network call", async (_, opts, re) => {
+    const w = deployWorld(opts);
+    await expect(deployCore({}, w.d)).rejects.toThrow(re);
+    expect(w.events).toEqual([]);
+    expect(existsSync(w.deployFile)).toBe(true);
+  });
+
+  test("the default process.env is what deployCore's caller passes: HTTPS_PROXY there refuses with zero calls", async () => {
+    await withProcessEnv({ HTTPS_PROXY: "http://proxy.invalid:3128" }, async () => {
+      const w = deployWorld();
+      w.d.env = process.env;
+      await expect(deployCore({}, w.d)).rejects.toThrow(/HTTPS_PROXY/);
+      expect(w.events).toEqual([]);
+    });
+  });
+
+  test("realDeps hands deploy, preflight and smoke the process environment itself, unfiltered", () => {
+    expect(realDeps().env).toBe(process.env);
+  });
+
+  test.each([
+    ["the Doppler account tripwire", { account: OTHER_ACCOUNT }, /is not the committed dedicated account/, "doppler:KEYWARD_CF_ACCOUNT_ID"],
+    ["the PQ trace", { trace: traceWith("kex", "X25519") }, /not post-quantum/, "fetch:trace"],
+    ["the PQ handshake", { run: { curl: () => ({ status: 35, stdout: "000" }) } }, /curl_exit=35/, "run:curl"],
+    ["the state guard (pin mismatch)", { pin: PIN, etag: OTHER }, /someone else wrote the state/, "store:head"],
+    ["the state guard (failed list)", { listError: true }, /never read as empty/, "store:count"],
+  ])("a refusing %s stops before any terraform argv and removes the token files", async (_, opts, re, last) => {
+    const w = deployWorld(opts);
+    await expect(deployCore({ "minter-token-file": w.minterFile }, w.d)).rejects.toThrow(re);
+    expect(anyTerraform(w.events)).toBe(false);
+    expect(keyEvents(w.events).at(-1)).toBe(last);
+    expect(existsSync(w.deployFile)).toBe(false);
+    expect(existsSync(w.minterFile)).toBe(false);
+  });
+
+  test("the state changes between the guard and the typed confirm: refused before apply", async () => {
+    const w = deployWorld({ pin: PIN, etag: PIN, onConfirm: (s) => (s.etag = OTHER) });
+    await expect(deployCore({}, w.d)).rejects.toThrow(/the state changed after the guard/);
+    expect(w.events).toContain("run:terraform plan");
+    expect(w.events).not.toContain("run:terraform apply");
+    expect(readPin(join(w.home, "state.etag"))).toBe(PIN);
+  });
+
+  test("a declined confirm applies nothing", async () => {
+    const w = deployWorld({ answer: "no" });
+    await expect(deployCore({}, w.d)).rejects.toThrow(/not confirmed; nothing applied/);
+    expect(w.events).not.toContain("run:terraform apply");
+  });
+
+  test("no changes: no confirm, no apply, smoke with its own PQ check", async () => {
+    const w = deployWorld({ run: { "terraform plan": () => ({ status: 0, stdout: "" }) } });
+    await deployCore({}, w.d);
+    expect(keyEvents(w.events).slice(-3)).toEqual(["run:terraform init", "run:terraform plan", "smoke:pq=true"]);
+  });
+
+  test("anything failing after a successful apply says 'applied, ' (exit 1, also for a keyward refusal)", async () => {
+    for (const smokeError of [new AdminError("/health: {}"), new AdminRefusal(401, "signature"), new TypeError("fetch failed")]) {
+      const w = deployWorld({ smokeError });
+      let err;
+      await deployCore({}, w.d).catch((e) => (err = e));
+      expect(err.message).toMatch(/^applied, but the post-apply check failed \(.+\): the Worker is live; re-run keyward-admin smoke, not deploy$/);
+      expect(exitCodeFor(err)).toBe(1);
+    }
+    const w = deployWorld({ run: { curl: (a, { state }) => (state.etag === NEW ? { status: 59, stdout: "000" } : { status: 0, stdout: "404" }) } });
+    await expect(deployCore({}, w.d)).rejects.toThrow(/^applied, but no X25519MLKEM768 handshake \(curl_exit=59\)/);
+  });
+
+  test("SIGINT during apply: the re-pin is written, then exit 130; smoke never runs; token files removed", async () => {
+    const w = deployWorld({
+      run: {
+        "terraform apply": (a, { state, signals }) => {
+          signals.emit("SIGINT", "SIGINT");
+          state.etag = NEW;
+          return { status: 0, stdout: "" };
+        },
+      },
+    });
+    await expect(deployCore({ "minter-token-file": w.minterFile }, w.d)).rejects.toThrow("exit 130");
+    expect(w.exitCodes).toEqual([130]);
+    expect(readPin(join(w.home, "state.etag"))).toBe(NEW);
+    expect(w.events.filter((e) => e.startsWith("smoke"))).toEqual([]);
+    expect(existsSync(w.deployFile)).toBe(false);
+    expect(existsSync(w.minterFile)).toBe(false);
+  });
+
+  test("--accept-state-etag with a pending ETag re-pins it and removes the pending file", async () => {
+    const w = deployWorld({ pin: PIN, etag: OTHER });
+    writePin(join(w.home, "state.etag.pending"), OTHER);
+    await deployCore({ "accept-state-etag": OTHER }, w.d);
+    expect(existsSync(join(w.home, "state.etag.pending"))).toBe(false);
+    expect(readPin(join(w.home, "state.etag"))).toBe(NEW);
+  });
+});
+
+describe("keyward-admin deploy tokens (CTO D6)", () => {
+  test("KEYWARD_DEPLOY_TOKEN_FILE is required: no default path, and the refusal names the runtime path", async () => {
+    const w = deployWorld({ env: { KEYWARD_DEPLOY_TOKEN_FILE: undefined } });
+    delete w.d.env.KEYWARD_DEPLOY_TOKEN_FILE;
+    writeFileSync(join(w.home, "deploy-token"), "SYNTHETIC-OLD-TOKEN", { mode: 0o600 });
+    await expect(deployCore({}, w.d)).rejects.toThrow('KEYWARD_DEPLOY_TOKEN_FILE is not set: point it at the per-deploy token the mint wrote, "$XDG_RUNTIME_DIR/keyward/deploy-token"');
+    expect(w.events.filter((e) => !e.startsWith("need:"))).toEqual([]);
+    expect(existsSync(join(w.home, "deploy-token"))).toBe(true);
+  });
+
+  test("the token files it read are removed after a successful deploy", async () => {
+    const w = deployWorld();
+    await deployCore({ "minter-token-file": w.minterFile }, w.d);
+    expect(existsSync(w.deployFile)).toBe(false);
+    expect(existsSync(w.minterFile)).toBe(false);
+  });
+
+  test("a refusal before the token read leaves the token files in place", async () => {
+    const w = deployWorld({ run: { "git rev-parse": (a) => ({ status: 0, stdout: a.at(-1) === "HEAD" ? "abc123" : "def456" }) } });
+    await expect(deployCore({ "minter-token-file": w.minterFile }, w.d)).rejects.toThrow(/is not origin\/main/);
+    expect(existsSync(w.deployFile)).toBe(true);
+    expect(existsSync(w.minterFile)).toBe(true);
+    expect(w.events).not.toContain("fetch:verify");
+  });
+
+  test("a token path other than $XDG_RUNTIME_DIR/keyward/deploy-token (an admin-full.key-like file) is refused before any read", async () => {
+    const w = deployWorld();
+    // Synthetic stand-in, mode 0644: a read would fail differently, so the message proves no read happened.
+    const key = join(w.home, "admin-full.key");
+    writeFileSync(key, "SYNTHETIC_NOT_A_REAL_KEY_".padEnd(48, "x"), { mode: 0o644 });
+    w.d.env.KEYWARD_DEPLOY_TOKEN_FILE = key;
+    await expect(deployCore({}, w.d)).rejects.toThrow(/^refusing .*admin-full\.key: the deploy-token must be \$XDG_RUNTIME_DIR\/keyward\/deploy-token .*nothing was read$/);
+    expect(existsSync(key)).toBe(true);
+    expect(w.events.filter((e) => !e.startsWith("need:"))).toEqual([]);
+  });
+
+  test("--minter-token-file must be exactly $XDG_RUNTIME_DIR/keyward/minter-token; a symlink there to another file is refused too", async () => {
+    const w = deployWorld();
+    const key = join(w.home, "admin-full.key");
+    writeFileSync(key, "SYNTHETIC_NOT_A_REAL_KEY_".padEnd(48, "x"), { mode: 0o600 });
+    await expect(deployCore({ "minter-token-file": key }, w.d)).rejects.toThrow(/the minter-token must be \$XDG_RUNTIME_DIR\/keyward\/minter-token/);
+    await expect(deployCore({ "minter-token-file": w.deployFile }, w.d)).rejects.toThrow(/the minter-token must be/);
+    rmSync(w.minterFile);
+    symlinkSync(key, w.minterFile);
+    await expect(deployCore({ "minter-token-file": w.minterFile }, w.d)).rejects.toThrow(/the minter-token must be/);
+    expect(existsSync(key)).toBe(true);
+    expect(existsSync(w.deployFile)).toBe(true);
+    expect(w.events.filter((e) => !e.startsWith("need:"))).toEqual([]);
+  });
+
+  test("XDG_RUNTIME_DIR unset refuses: there is no fallback token location", async () => {
+    const w = deployWorld();
+    delete w.d.env.XDG_RUNTIME_DIR;
+    await expect(deployCore({}, w.d)).rejects.toThrow(/XDG_RUNTIME_DIR is not set: the deploy-token must be \$XDG_RUNTIME_DIR\/keyward\/deploy-token/);
+    expect(existsSync(w.deployFile)).toBe(true);
+  });
+
+  test("a value not shaped like a Cloudflare API token is refused before anything is sent, and never echoed", async () => {
+    expect(CF_TOKEN_RE.test(SYN_DEPLOY_TOKEN)).toBe(true);
+    for (const bad of ["short", "has space in it but is long enough to pass 40", "-----BEGIN PRIVATE KEY-----MC4CAQAwBQYDK2VwBCIEI"]) {
+      const w = deployWorld();
+      writeFileSync(w.deployFile, bad, { mode: 0o600 });
+      let err;
+      await deployCore({}, w.d).catch((e) => (err = e));
+      expect(err.message).toMatch(/does not hold a Cloudflare API token .*: refusing to send it/);
+      expect(err.message).not.toContain(bad);
+      expect(w.events.some((e) => e.startsWith("fetch:") || e.startsWith("doppler:"))).toBe(false);
+    }
+  });
+
+  test("only a token file that was read is removed: an unreadable minter file stays", async () => {
+    const w = deployWorld();
+    chmodSync(w.minterFile, 0o644);
+    await expect(deployCore({ "minter-token-file": w.minterFile }, w.d)).rejects.toThrow(/readable by group or others/);
+    expect(existsSync(w.minterFile)).toBe(true);
+    expect(existsSync(w.deployFile)).toBe(false); // read, so removed
+  });
+});
+
+describe("keyward-admin checkout checks (CTO D8)", () => {
+  test.each([
+    ["a working directory other than the repository root", { cwd: "/" }, /run from the repository root/],
+    ["a changed tracked file anywhere in the checkout", { run: { "git status": (a) => ({ status: 0, stdout: a.includes("--untracked-files=no") ? " M bunfig.toml" : "" }) } }, /local changes to tracked files[^]*bunfig\.toml/],
+    ["an ignored file under apps/keyward", { run: { "git status": (a) => ({ status: 0, stdout: a.includes("--ignored") ? "!! apps/keyward/infra/tfplan" : "" }) } }, /apps\/keyward has local changes or ignored files/],
+  ])("deploy refuses %s before reading a token", async (_, opts, re) => {
+    const w = deployWorld(opts);
+    await expect(deployCore({}, w.d)).rejects.toThrow(re);
+    expect(existsSync(w.deployFile)).toBe(true);
+    expect(w.events.some((e) => e.startsWith("doppler:") || e.startsWith("fetch:"))).toBe(false);
+  });
+
+  test("deploy refuses any .env* at the repository root", async () => {
+    for (const name of [".env", ".env.local", ".envrc"]) {
+      const w = deployWorld();
+      writeFileSync(join(w.repo, name), "KEYWARD_HOME=/tmp/x\n");
+      await expect(deployCore({}, w.d)).rejects.toThrow(new RegExp(`refusing: ${name.replace(".", "\\.")} at the repository root`));
+      expect(w.events.some((e) => e.startsWith("run:git"))).toBe(false);
+      rmSync(join(w.repo, name));
+    }
+  });
+
+  test("the whole-repo status reads tracked files only; the ignored-files check stays scoped to apps/keyward", async () => {
+    const seen = [];
+    const w = deployWorld({ run: { "git status": (a) => (seen.push(a.slice(4)), { status: 0, stdout: "" }) } });
+    await deployCore({}, w.d);
+    expect(seen).toEqual([
+      ["status", "--porcelain", "--untracked-files=no"],
+      ["status", "--porcelain", "--ignored", "--", "apps/keyward"],
+    ]);
+  });
+
+  test("every git call runs with core.fsmonitor off, against the repository root; ls-files -v is read", async () => {
+    const w = deployWorld();
+    await deployCore({}, w.d);
+    expect(w.gitArgs.length).toBe(6);
+    for (const a of w.gitArgs) expect(a.slice(0, 4)).toEqual(["-c", "core.fsmonitor=false", "-C", w.repo]);
+    expect(w.gitArgs.map((a) => a.slice(4))).toContainEqual(["ls-files", "-v"]);
+  });
+
+  test.each([
+    ["skip-worktree (S)", "S apps/keyward/worker/src/index.js"],
+    ["assume-unchanged (h)", "h bunfig.toml"],
+    ["unmerged (M)", "M package.json"],
+  ])("a tracked file whose index bits hide edits refuses: %s", async (_, line) => {
+    const w = deployWorld({ run: { "git ls-files": () => ({ status: 0, stdout: `H a.txt\n${line}\nH b.txt\n` }) } });
+    await expect(deployCore({}, w.d)).rejects.toThrow(new RegExp(`index bits that hide local edits[^]*${line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    expect(existsSync(w.deployFile)).toBe(true);
+  });
+});
+
+describe("keyward-admin preflight (CTO D7)", () => {
+  const pre = (w) => {
+    delete w.d.env.KEYWARD_DEPLOY_TOKEN_FILE;
+    return preflightCore(w.d);
+  };
+
+  test("pass: exit 0, one JSON line; no terminal, token or verify call; token files untouched", async () => {
+    const w = deployWorld({ pin: PIN, etag: PIN });
+    const { code, report } = await pre(w);
+    expect(code).toBe(0);
+    expect(report).toEqual({
+      preflight: "pass",
+      env: { status: "pass" },
+      git: { status: "pass" },
+      account: { status: "pass", id: CF_ACCOUNT_ID },
+      pq: { status: "pass", kex: "X25519MLKEM768" },
+      state: { status: "pass", pinned: true, etag: PIN, lastModified: LM },
+    });
+    expect(JSON.stringify(report)).not.toContain("\n");
+    expect(w.events).not.toContain("tty");
+    expect(w.events).not.toContain("fetch:verify");
+    expect(anyTerraform(w.events)).toBe(false);
+    expect(existsSync(w.deployFile)).toBe(true);
+    // preflight deletes nothing: deploy's init cache stays (a deploy may be waiting at its confirm).
+    expect(existsSync(join(w.infra, ".terraform"))).toBe(true);
+  });
+
+  test("preflight tolerates exactly the init-cache line in the ignored listing; deploy does not need to", async () => {
+    const listing = (extra) => ({ run: { "git status": (a) => ({ status: 0, stdout: a.includes("--ignored") ? ["!! apps/keyward/infra/.terraform/", ...extra].join("\n") : "" }) } });
+    const ok = await pre(deployWorld(listing([])));
+    expect(ok.code).toBe(0);
+    for (const extra of ["!! apps/keyward/infra/tfplan", "!! apps/keyward/infra/.terraform/x", "!! apps/keyward/infra/errored.tfstate"]) {
+      const { code, report } = await pre(deployWorld(listing([extra])));
+      expect(code).toBe(1);
+      expect(report.git.reason).toContain(extra);
+      expect(report.git.reason.split("\n")).not.toContain("!! apps/keyward/infra/.terraform/");
+    }
+    // deploy removes the cache first, so the same listing refuses there.
+    await expect(deployCore({}, deployWorld(listing([])).d)).rejects.toThrow(/apps\/keyward has local changes or ignored files/);
+  });
+
+  test("pass with no pin and no state", async () => {
+    const { code, report } = await pre(deployWorld());
+    expect(code).toBe(0);
+    expect(report.state).toEqual({ status: "pass", pinned: false, etag: null, lastModified: null });
+  });
+
+  test.each([
+    ["an interception variable", { env: { SSL_CERT_FILE: "/tmp/ca.pem" } }, "env", /SSL_CERT_FILE/],
+    ["a foreign KEYWARD_URL", { env: { KEYWARD_URL: "https://example.invalid" } }, "env", /differs from the committed ORIGIN/],
+    ["a .env at the root", { dotenv: true }, "git", /\.env at the repository root/],
+    ["the Doppler account tripwire", { account: OTHER_ACCOUNT }, "account", /not the committed dedicated account/],
+    ["a classical key exchange", { trace: traceWith("kex", "X25519") }, "pq", /not post-quantum/],
+    ["a refused handshake", { run: { curl: () => ({ status: 35, stdout: "000" }) } }, "pq", /curl_exit=35/],
+    ["a pin mismatch", { pin: PIN, etag: OTHER }, "state", /someone else wrote the state/],
+  ])("refused (exit 1): %s", async (_, opts, key, re) => {
+    const w = deployWorld(opts);
+    if (opts.dotenv) writeFileSync(join(w.repo, ".env"), "X=1\n");
+    const { code, report } = await pre(w);
+    expect(code).toBe(1);
+    expect(report.preflight).toBe("refused");
+    expect(report[key].status).toBe("refused");
+    expect(report[key].reason).toMatch(re);
+    // A refused state step is never a record: the live ETag is liveEtag, etag stays null.
+    if (key === "state") expect(report.state).toEqual({ status: "refused", reason: report.state.reason, etag: null, lastModified: null, liveEtag: OTHER, liveLastModified: LM });
+    if (key === "env") {
+      expect(w.events).toEqual([]);
+      expect([report.git.status, report.pq.status, report.state.status]).toEqual(["skipped", "skipped", "skipped"]);
+    }
+  });
+
+  test.each([
+    ["a trace answering 503", { traceStatus: 503 }, "pq"],
+    ["a curl timeout", { run: { curl: () => ({ status: 28, stdout: "000" }) } }, "pq"],
+    ["a failed state listing", { listError: true }, "state"],
+    ["a failed git fetch", { run: { "git fetch": () => ({ status: 128, stdout: "" }) } }, "git"],
+    ["curl not installed (spawn ENOENT)", { run: { curl: () => { throw new SpawnFailed("curl: spawn curl ENOENT"); } } }, "pq"],
+    ["git not installed (spawn ENOENT)", { run: { "git fetch": () => { throw new SpawnFailed("git: spawn git ENOENT"); } } }, "git"],
+    ["doppler not installed (spawn ENOENT)", { dopplerError: new SpawnFailed("doppler: spawn doppler ENOENT") }, "account"],
+  ])("could not measure (exit 2): %s", async (_, opts, key) => {
+    const { code, report } = await pre(deployWorld(opts));
+    expect(code).toBe(2);
+    expect(report.preflight).toBe("unmeasured");
+    expect(report[key].status).toBe("unmeasured");
+  });
+
+  test("the state step always runs: a checkout behind main still reports the live ETag", async () => {
+    const w = deployWorld({ pin: PIN, etag: PIN, run: { "git rev-parse": (a) => ({ status: 0, stdout: a.at(-1) === "HEAD" ? "abc123" : "def456" }) } });
+    const { code, report } = await pre(w);
+    expect(code).toBe(1);
+    expect(report.git.status).toBe("refused");
+    expect([report.account.status, report.pq.status]).toEqual(["skipped", "skipped"]);
+    expect(report.state).toEqual({ status: "pass", pinned: true, etag: PIN, lastModified: LM });
+  });
+
+  test.each([
+    ["git refused, state unmeasured", { dotenv: true, listError: true }, 1, "refused"],
+    ["git unmeasured, state refused", { pin: PIN, etag: OTHER, run: { "git fetch": () => ({ status: 128, stdout: "" }) } }, 1, "refused"],
+    ["pq unmeasured, state pass", { pin: PIN, etag: PIN, traceStatus: 503 }, 2, "unmeasured"],
+  ])("the worst verdict wins (refused > unmeasured > pass): %s", async (_, opts, code, verdict) => {
+    const w = deployWorld(opts);
+    if (opts.dotenv) writeFileSync(join(w.repo, ".env"), "X=1\n");
+    const r = await pre(w);
+    expect([r.code, r.report.preflight]).toEqual([code, verdict]);
+    expect(r.report.state.status).not.toBe("skipped");
+  });
+
+  test("a missing tool is SpawnFailed, which is 'could not measure'", () => {
+    let err;
+    try {
+      runCommand("keyward-no-such-tool-synthetic", [], { capture: true });
+    } catch (e) {
+      err = e;
+    }
+    expect(err).toBeInstanceOf(SpawnFailed);
+    expect(err).toBeInstanceOf(Unmeasured);
+    expect(err.message).toMatch(/^keyward-no-such-tool-synthetic: /);
+  });
+
+  test("preflight takes no flags; --help lists it as agent-safe and says it reads the R2 keys", () => {
+    expect(parseArgs(["preflight"])).toEqual({ cmd: "preflight", flags: {} });
+    expect(() => parseArgs(["preflight", "--accept-state-etag", PIN])).toThrow(/unknown flag/);
+    expect(HELP).toMatch(/and preflight \(it reads no keyward key or token file; it does read the\s+write-capable state-backend R2 keys from Doppler as the caller\)/);
+    expect(HELP).toContain("{preflight,env,git,account,pq,state}");
+    expect(HELP).not.toMatch(/preflight[^]{0,80}read-only/);
+  });
+});
+
+describe("keyward-admin smokeCore", () => {
+  const smokeWorld = (env = {}) => {
+    const events = [];
+    const d = {
+      env: { PATH: "/bin", ...env },
+      need: (c) => events.push(`need:${c}`),
+      run: (cmd) => (events.push(`run:${cmd}`), { status: 0, stdout: "200" }),
+      fetch: async (url, init) => {
+        const u = String(url);
+        events.push(`fetch:${new URL(u).pathname}`);
+        if (u.endsWith("/cdn-cgi/trace")) return new Response(TRACE_OK);
+        if (u.endsWith("/health")) return Response.json({ status: "ok" });
+        return new Response('{"error":"refused"}', { status: 401 });
+      },
+      sleep: async () => events.push("sleep"),
+      statusJson: async () => (events.push("status"), { telemetry_failures: { count: 0 }, labels: [] }),
+    };
+    return { d, events };
+  };
+
+  test("environment first, then the PQ check, then /health, status, the unsigned probe", async () => {
+    const w = smokeWorld();
+    await smokeCore(w.d);
+    expect(w.events).toEqual(["need:curl", "fetch:/cdn-cgi/trace", "run:curl", "fetch:/health", "status", "fetch:/v1/admin/status", "sleep", "status"]);
+  });
+
+  test("after deploy's post-apply PQ check, smoke does not measure it again", async () => {
+    const w = smokeWorld();
+    await smokeCore(w.d, { pq: false });
+    expect(w.events.slice(0, 2)).toEqual(["need:curl", "fetch:/health"]);
+  });
+
+  test("an interception variable or a foreign KEYWARD_URL refuses with zero calls", async () => {
+    for (const env of [{ NODE_TLS_REJECT_UNAUTHORIZED: "0" }, { KEYWARD_URL: "https://example.invalid" }]) {
+      const w = smokeWorld(env);
+      await expect(smokeCore(w.d)).rejects.toThrow(AdminError);
+      expect(w.events).toEqual([]);
+    }
+  });
+});
+
+describe("keyward-admin --help", () => {
+  test("--help documents --accept-state-etag, preflight, the token path and no zone grant; deploy takes the flag", () => {
+    for (const s of ["--accept-state-etag", "preflight", "bun --no-env-file apps/keyward/bin/keyward-admin.ts deploy", '"$XDG_RUNTIME_DIR/keyward/deploy-token"', "Every command refuses a KEYWARD_URL other than ORIGIN"]) expect(HELP).toContain(s);
+    expect(HELP).not.toMatch(/zone/i);
+    expect(parseArgs(["deploy", "--accept-state-etag", PIN]).flags).toEqual({ "accept-state-etag": PIN });
   });
 });
