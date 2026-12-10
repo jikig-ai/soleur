@@ -3199,7 +3199,7 @@ r2_row p_r2i_4  "r2i.4: one/other/neither name in the isolated project -> r2_acc
 r2_row p_r2i_5  "r2i.5: extra key(s) in the isolated project -> r2_account_tokens_unexpected_keys keys=<exact names>, no value printed, nothing but stand-ins written"
 r2_row p_r2i_6  "r2i.6: a non-empty DP_R2 without a usable opt-in (Tier-B false, legacy false, narrow either way) -> r2_account_tokens_token_unrequested before any Doppler call or env write"
 r2_row p_r2i_7  "r2i.7: a broad key equal to an isolated value -> r2_account_tokens_aliased, no warning; a broad R2 copy (one-equal, equal, lower-case equal, CF_API_TOKEN_R2_OLD equal) -> rc 0, isolated values delivered, exactly one r2_broad_copy_present warning, the copy never exported, never r2_broad_copy_differs; no broad copy -> no warning"
-r2_row p_r2i_8  "r2i.8: not opted in -> r2_account_tokens=withheld, no r2_broad_copies= field, r2_broad_copy_present names exactly the non-empty keys whose upper-cased name contains CF_API_TOKEN_R2, sorted (present, partial, lower, renamed, tfvar, mixed), never exported, and nothing else (absent with a stemless key, empty), isolated project never read"
+r2_row p_r2i_8  "r2i.8: not opted in -> r2_account_tokens=withheld, no r2_broad_copies= field, r2_broad_copy_present names exactly the non-empty keys whose upper-cased name contains CF_API_TOKEN_R2, sorted (present, partial, lower, renamed, tfvar, mixed), never exported, and nothing else (absent: two stemless keys, CF_API_TOKEN_RW_NEARMISS among them, exported plain and TF_VAR_ and never named; empty, with an unrelated empty key not aliased), isolated project never read"
 r2_row p_r2i_9  "r2i.9: DOPPLER_PROJECT/CONFIG/ENVIRONMENT in the isolated payload are filtered, never unexpected, never exported"
 r2_row p_r2i_10 "r2i.10: reverse key order + META + a multi-line isolated value -> masked per line, delivered whole"
 r2_row p_r2i_11 "r2i.11: a top-level JSON string isolated payload -> r2_account_tokens_read_failed shape=invalid, no fixture byte anywhere"
@@ -3638,8 +3638,11 @@ fi
 # CF_API_TOKEN_R2 is an R2 copy): r2.13, r2i.18 (2), mutants w8, w10-w13 (5); w1 deleted (w4 covers it)
 # and r2.6d folded into one predicate row (-2); r2.10, r2.8, r2i.7, r2i.8 and mutants a, e, k, l, w2, w5,
 # w6, w9 reshaped in place (net 0). Measured: 424 ran, rows 8.8 and 9 skipped.
+# 424 -> 430 (2026-12-10, #13623 review round 2: the stem's boundary, its narrow-arm skip and its self-check
+# pinned): r2.14 (1), mutants w10n, w14, w15, sd1, w16 (5); r2.5, r2.13, r2i.8 widened in place and m7/w8
+# moved onto one r2_move_mutant helper (net 0). Measured: 430 ran, rows 8.8 and 9 skipped.
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=424
+MIN_ASSERTIONS=430
 REAL=$((PASSES - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s real assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$MIN_ASSERTIONS" >&2
