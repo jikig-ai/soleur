@@ -176,10 +176,11 @@ The test was red before the change (4 rows and the differential test failed) and
 
 ## Record: escalated review changes to the refusal (2026-12-10, coordinator)
 
-The escalated review of PR #13848 made three changes to `isMethodOverrideQuery` and its input. Each only refuses more, or leaves the refusal set unchanged, so under condition 5 none reopens the re-screen:
+The escalated review of PR #13848 made four changes to classification: three to `isMethodOverrideQuery` and its input, and one to the upload-pack route. Each only refuses more, or leaves the refusal set unchanged, so under condition 5 none reopens the re-screen:
 
 - A request-target longer than `MAX_REQUEST_TARGET_CHARS` (16 KiB, `egress-policy.ts`) is refused as `request-target`. This bounds the floor's per-run decoding on agent bytes (performance P2).
 - A query key named after an override header (`x-http-method-override`, `x-http-method`, `x-method-override`, compared as header names) is refused as `method-override` (structural map row 4).
 - The three readings now run in order and stop at the first that shows an override. The refusal set is the same union.
+- The upload-pack POST (`classifyRequest`, `case "upload-pack"`) needs exactly one `Content-Type: application/x-git-upload-pack-request`; any other or none is refused as `content-type` (structural map row 6: a form body, which a Rack-style server reads for `_method` on a POST, never reaches a credential). The real-git test checks that git's own upload-pack POST still classifies as a read.
 
-The `decodePercentRunsLegacy` floor is unchanged. The differential test gained a `%` prefix (the cross-round case), shape rows for the steps all three readings share (the `;`/`&` split, NFKC, 4 to 8 nested escapes), and a count of queries only the floor refuses.
+The `decodePercentRunsLegacy` floor is unchanged. The differential test gained a `%` prefix (the cross-round case) and a count of queries only the floor refuses; the `"%j is an override"` rows gained one row per step all three readings share (the `;`/`&` split, NFKC, 4 to 8 nested escapes) and the header-named keys.

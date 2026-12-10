@@ -12,6 +12,8 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import { classifyRequest } from "@/server/credential-broker/classify";
+import { GITHUB_HOST } from "@/server/credential-broker/egress-policy";
 import { createInterceptor, type BrokerReply, type InterceptDeps } from "@/server/credential-broker/intercept";
 import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
 import type { VendCreateOutcome } from "@/server/credential-broker/vend-create";
@@ -35,6 +37,8 @@ const git = (args: string[], cwd = ROOT): string => execFileSync("git", args, { 
 type Flag = { on: true } | { on: false; subreason: "off" };
 let flag: Flag = { on: true };
 let lastReply: BrokerReply | null = null;
+/** Every upload-pack POST real git sent, as the broker would read it (escalated review of #13848, verification P3-2). */
+const uploadPackPosts: Array<{ url: string; headers: Array<readonly [string, string]>; body: Uint8Array }> = [];
 let server: http.Server;
 let base = "";
 
@@ -102,6 +106,7 @@ beforeAll(async () => {
         headers.push([name, name.toLowerCase() === "host" ? "github.com" : req.rawHeaders[i + 1]]);
       }
       const body = new Uint8Array(Buffer.concat(chunks));
+      if (url.endsWith("/git-upload-pack")) uploadPackPosts.push({ url, headers, body });
       createInterceptor(deps(), SESSION, { connect: false, sni: false, duplicateHeaders: false })
         .decide({ method: "POST", host: "github.com", connectTarget: null, sni: null, requestTarget: url, headers, body: async () => ({ bytes: body, complete: true }) })
         .then((v) => {
@@ -176,5 +181,16 @@ describe("real git reads the core's git-protocol replies (CTO R1)", () => {
     expect(shown[0]).toBe(`fatal: remote error: ${text}`);
     expect(lastReply).toMatchObject({ status: 200, contentType: "application/x-git-upload-pack-result" });
     expect(shown.slice(0, decodedLast().length)).toEqual(decodedLast());
+    // The flag is off, so the gate refused before classification. The upload-pack POST real git sent must still classify as a
+    // read: its own Content-Type is exactly the one the upload-pack route requires.
+    expect(uploadPackPosts.length).toBeGreaterThan(0);
+    for (const p of uploadPackPosts) {
+      const ct = p.headers.filter(([n]) => n.toLowerCase() === "content-type").map(([, v]) => v);
+      expect(ct).toEqual(["application/x-git-upload-pack-request"]);
+      expect(classifyRequest({ method: "POST", host: GITHUB_HOST, requestTarget: p.url, headers: p.headers, body: p.body }, ["acme/widgets"])).toMatchObject({
+        outcome: "inject",
+        class: "read",
+      });
+    }
   }, 30_000);
 });
