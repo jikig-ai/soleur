@@ -23,7 +23,10 @@
 # fails --check. A count is `0` or 1 to 6 digits with no leading zero (`08` is refused, never
 # read as octal). The extra names accepted are the closed lens-only set LENS in this file
 # (nextjs-react, observability-coverage-reviewer, legal-compliance-auditor): each counts
-# toward --agents-ran and prints after the registry leaves, in that fixed order.
+# toward --agents-ran and prints after the registry leaves, in that fixed order. Only
+# nextjs-react is a seat of review.workflow.js (lens-only); the other two are conditional
+# agents named in review/SKILL.md and spawned outside the workflow. The real skill id
+# `soleur:nextjs-react` is accepted as nextjs-react; any other prefix is refused.
 #
 # CHECK (the post-time validator; stdout, one line):
 #   ok count=<k>            exit 0
@@ -38,8 +41,8 @@
 #     seat-in-missing:<seat>  only with --missing: <seat> of either list is also named missing
 #                           (stderr: a seat that returned belongs in seats= only: drop it from missing=;
 #                           a seat that did not return belongs in missing= only: drop it from seats=;
-#                           expected= is HEAD's Reviewed-Coverage N; if a seat moves between fields,
-#                           re-emit with --supersede so N matches)
+#                           expected= is HEAD's Reviewed-Coverage N; a smaller count after the move then
+#                           differs from it: see the second-pass sentence in review-evidence-comment.md)
 #     count=<k> expected=<n>  only with --expect-count: the main list is not n seats long
 # Value grammar (strict): seats separated by exactly `, `; the only other forms are `none` and
 # a single ` + fix rounds (<list>)` suffix. The check does not alias-normalize registry seats
@@ -74,8 +77,6 @@ san() {
   if (( ${#v} > 40 )); then v="${v:0:14}...${v: -23}"; fi
   printf '%s' "$v"
 }
-FIXHINT='run fix-round-seats.sh --print-registry for valid names, plus the lens seats nextjs-react, observability-coverage-reviewer, legal-compliance-auditor (registry agent ids resolve via --resolve-seat; lens seats by agent id or bare name)'
-
 [[ -r "$MAP" ]] || die "registry owner not readable: fix-round-seats.sh"
 REG="$(bash "$MAP" --print-registry)" || die "could not read the seat registry"
 [[ -n "$REG" ]] || die "the seat registry is empty"
@@ -83,6 +84,10 @@ REG=$'\n'"$REG"$'\n'
 # Seats of review.workflow.js that are not SEAT_REGISTRY leaves (closed list, fixed print
 # order): accepted here, never added to the registry; #13919 registers them as leaves.
 LENS=(nextjs-react observability-coverage-reviewer legal-compliance-auditor)
+# The hint names the lens seats from LENS (never retyped) and the sibling script by its plugin-root path.
+_lens_txt=""; for _l in "${LENS[@]}"; do _lens_txt="${_lens_txt:+$_lens_txt, }$_l"; done
+# shellcheck disable=SC2016  # ${CLAUDE_PLUGIN_ROOT} is printed literally for the agent to run
+FIXHINT='run bash "${CLAUDE_PLUGIN_ROOT}"/skills/review/scripts/fix-round-seats.sh --print-registry for valid names, plus the lens seats '"$_lens_txt"' (registry agent ids resolve via --resolve-seat; lens seats by agent id or bare name)'
 is_lens() { local l; for l in "${LENS[@]}"; do [[ "$1" == "$l" ]] && return 0; done; return 1; }
 
 # norm_lens <tok>: sets NORM to the lens name when <tok> is a `soleur:...:<lens>` agent id, else to <tok>.
@@ -90,6 +95,7 @@ NORM=""
 norm_lens() {
   NORM="$1"
   if [[ "$1" == soleur:*:* ]] && is_lens "${1##*:}"; then NORM="${1##*:}"; fi
+  if [[ "$1" == soleur:nextjs-react ]]; then NORM=nextjs-react; fi
 }
 
 in_reg() { is_lens "$1" && return 0; case "$REG" in *$'\n'"$1"$'\n'*) return 0 ;; *) return 1 ;; esac; }
@@ -167,11 +173,13 @@ check_value() {
   # so it is cut into words over [A-Za-z0-9._:-] (no glob character survives the cut), each word is
   # split on every `:`, each segment is trimmed of leading/trailing `.-(),` and compared, and an empty
   # segment never matches.
-  if [[ -n "$missing" && "${missing,,}" != none ]]; then
+  # (bash-3.2-safe: lowercase through tr, never `${var,,}`.)
+  local mlow
+  mlow=$(printf '%s' "$missing" | tr '[:upper:]' '[:lower:]')
+  if [[ -n "$missing" && "$mlow" != none ]]; then
     local w s
     local -a segs
-    for w in ${missing//[^A-Za-z0-9._:-]/ }; do
-      w="${w,,}"
+    for w in ${mlow//[^A-Za-z0-9._:-]/ }; do
       IFS=: read -ra segs <<<"$w" || true
       for s in "${segs[@]}"; do
         while [[ "$s" == [.\(\),-]* ]]; do s="${s#?}"; done
@@ -218,7 +226,7 @@ if [[ "$MODE" == check ]]; then
   if check_value "$CHECK_VALUE" "$EXPECT" "$MISSING"; then printf '%s\n' "$CHK"; exit 0; fi
   printf '%s\n' "$CHK"
   [[ "$CHK" != "bad: unknown-seat:"* ]] || printf 'review-seats-token: %s\n' "$FIXHINT" >&2
-  [[ "$CHK" != "bad: seat-in-missing:"* ]] || printf 'review-seats-token: %s is in seats= and in missing=: a seat that returned belongs in seats= only: drop it from missing=; a seat that did not return belongs in missing= only: drop it from seats=. expected= is HEAD'"'"'s Reviewed-Coverage N; if a seat moves between fields, re-emit with --supersede so N matches\n' "${CHK#bad: seat-in-missing:}" >&2
+  [[ "$CHK" != "bad: seat-in-missing:"* ]] || printf 'review-seats-token: %s is in seats= and in missing=: a seat that returned belongs in seats= only: drop it from missing=; a seat that did not return belongs in missing= only: drop it from seats=. expected= is HEAD'"'"'s Reviewed-Coverage N; a smaller count after the move then differs from it (see the second-pass sentence in review-evidence-comment.md)\n' "${CHK#bad: seat-in-missing:}" >&2
   exit 1
 fi
 

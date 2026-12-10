@@ -24,8 +24,8 @@
 #     DELETES a suite-shaped path (`deleted-suite:<path>`: a join row naming it
 #     goes stale, a guaranteed guard red), or a MODIFIED suite gains a line that
 #     DEFINES a doppler/ssh/gh/terraform stub (function opener, a
-#     heredoc/redirect writing a path ending /<verb>, or a `*stub <verb>` helper
-#     call at any position). Comment lines and removed lines never fire. Every
+#     heredoc/redirect writing a path ending /<verb>, or a `*stub <verb>` or
+#     `stub_cmd <verb>` helper call at any position). Comment lines and removed lines never fire. Every
 #     added-line read is `--text --no-ext-diff --no-textconv` (a NUL byte or a
 #     `-diff` attribute must not blind it) and literal-pathspec.
 #     Blind spots, by design (the lane does not claim the sweep verdict; CI runs
@@ -36,8 +36,8 @@
 #     `| grep -q` added anywhere (G1-5) changes the sweep verdict without minting
 #     a producer-join pair; `ci-deploy-test-NN-*.sh` fragments and one-hop sourced
 #     libs (the guard's own second split-suite layout) are not admitted; neither are
-#     `lib/test-*.sh` / `lib/test_*.sh` (the guard's TESTSHAPE reads them as test
-#     files, suite_shaped rejects them under lib/), a stub defined in a `/test/` or
+#     `lib/test-*.sh` (the guard's TESTSHAPE, hyphen `test-` only, reads them as test
+#     files; suite_shaped rejects them under lib/), a stub defined in a `/test/` or
 #     `/tests/` helper whose name is not suite-shaped (`gh-stub.sh`), and an owner token
 #     added to a suite that already stubs the verb. The
 #     trigger scope is settled by CTO ruling (#13916 plan, review-panel rows);
@@ -505,10 +505,13 @@ suite_shaped() {
 # attribute makes git print `Binary files differ` with no `+` lines),
 # --no-ext-diff/--no-textconv (no configured driver rewrites the text), and
 # --literal-pathspecs (a branch-controlled name is a path, never pathspec magic);
-# every grep over a diff is `-a` for the same NUL reason.
+# every grep over a diff is `-a` for the same NUL reason, and every pattern grep is
+# `LC_ALL=C` (an invalid byte on a stub line must not defeat a `[^...]` class). A read
+# that fails (the write of the added-lines file, or a grep that exits 2) fires
+# `stub-diff-error:<path>`, never "no trigger".
 pipe_guard_reason() {
   if [[ -z "$BASE" ]]; then printf 'no-merge-base'; return 0; fi
-  local bf V pat_fn pat_fn2 pat_path pat_help pat_unhelp
+  local bf V pat_fn pat_fn2 pat_path pat_help pat_unhelp pg_rc
   assert_fixture_dir "$PARENT"
   # (1) every ADDED path, NUL-safe and rename-free. A new suite can mint a
   # producer-join pair; the shape condition is suite_shaped with the plain
@@ -557,7 +560,7 @@ pipe_guard_reason() {
   # `stub` (mk_stub, my_stub) at any position in the line (`cond && stub V`); the
   # anchored pat_help above does not. Over-firing is the safe direction: it also fires on prose
   # (`echo "no stub gh needed"`, a trailing comment, `unstub gh`); that is accepted, fail toward coverage.
-  pat_unhelp="(^|[^A-Za-z0-9_])[A-Za-z0-9_]*stub[[:space:]]+\"?${V}\"?([^A-Za-z0-9_.-]|\$)"
+  pat_unhelp="(^|[^A-Za-z0-9_])([A-Za-z0-9_]*stub|stub_cmd)[[:space:]]+\"?${V}\"?([^A-Za-z0-9_.-]|\$)"
   while IFS= read -r bf; do
     [[ -n "$bf" ]] || continue
     suite_shaped "$bf" plain || continue
@@ -565,11 +568,18 @@ pipe_guard_reason() {
     if ! git --literal-pathspecs -C "$REPO_ROOT" diff -U0 --text --no-ext-diff --no-textconv "$BASE" HEAD -- "$bf" > "$PARENT/pdiff.txt"; then
       printf 'stub-diff-error:%s' "$bf"; return 0
     fi
-    { grep -a '^+' "$PARENT/pdiff.txt" || true; } \
-      | { grep -aE -v '^\+[[:space:]]*#' || true; } > "$PARENT/pg-added-lines.txt"
-    if grep -aqE -e "$pat_fn" -e "$pat_fn2" -e "$pat_path" -e "$pat_help" -e "$pat_unhelp" "$PARENT/pg-added-lines.txt"; then
-      printf 'stubbed-verb:%s' "$bf"; return 0
+    # grep rc 1 is "no match"; rc >= 2 (unreadable file, bad write) is an error, never "no trigger".
+    if ! { { LC_ALL=C grep -a '^+' "$PARENT/pdiff.txt" || [[ $? -eq 1 ]]; } \
+      | { LC_ALL=C grep -aE -v '^\+[[:space:]]*#' || [[ $? -eq 1 ]]; } > "$PARENT/pg-added-lines.txt"; }; then
+      printf 'stub-diff-error:%s' "$bf"; return 0
     fi
+    pg_rc=0
+    LC_ALL=C grep -aqE -e "$pat_fn" -e "$pat_fn2" -e "$pat_path" -e "$pat_help" -e "$pat_unhelp" "$PARENT/pg-added-lines.txt" || pg_rc=$?
+    case "$pg_rc" in
+      0) printf 'stubbed-verb:%s' "$bf"; return 0 ;;
+      1) ;;
+      *) printf 'stub-diff-error:%s' "$bf"; return 0 ;;
+    esac
   done < "$BRANCH_ALL"
   return 1
 }
@@ -605,7 +615,7 @@ conditional_reason() {
   # No merge base: this trigger stays narrower than pipe-guard's (ruling), but the
   # skip carries its cause: rc 1 with `no-merge-base` on stdout, which the dispatch block prints.
   if [[ -z "$BASE" ]]; then printf 'no-merge-base'; return 1; fi
-  local f bf
+  local f bf kb_rc
   assert_fixture_dir "$PARENT"
   for f in "${KB_CONSUMERS_INPUTS[@]}"; do
     # `knowledge-base/` moved in 102 of 109 main commits (UTC days
@@ -635,11 +645,17 @@ conditional_reason() {
     if ! git --literal-pathspecs -C "$REPO_ROOT" diff -U0 --text --no-ext-diff --no-textconv "$BASE" HEAD -- "$bf" > "$PARENT/bdiff.txt"; then
       printf 'kb-diff-error:%s' "$bf"; return 0
     fi
-    { grep -a '^+' "$PARENT/bdiff.txt" || true; } \
-      | { grep -a -v '^+++' || true; } > "$PARENT/added-lines.txt"
-    if grep -aqF 'knowledge-base/' "$PARENT/added-lines.txt"; then
-      printf 'kb-reading-suite:%s' "$bf"; return 0
+    if ! { { LC_ALL=C grep -a '^+' "$PARENT/bdiff.txt" || [[ $? -eq 1 ]]; } \
+      | { LC_ALL=C grep -a -v '^+++' || [[ $? -eq 1 ]]; } > "$PARENT/added-lines.txt"; }; then
+      printf 'kb-diff-error:%s' "$bf"; return 0
     fi
+    kb_rc=0
+    LC_ALL=C grep -aqF 'knowledge-base/' "$PARENT/added-lines.txt" || kb_rc=$?
+    case "$kb_rc" in
+      0) printf 'kb-reading-suite:%s' "$bf"; return 0 ;;
+      1) ;;
+      *) printf 'kb-diff-error:%s' "$bf"; return 0 ;;
+    esac
   done < "$BRANCH_ALL"
   # (c) a new scripts/*.baseline.txt in the merge delta (either side). A diff
   # failure cannot certify "no new baseline" — fail TOWARD coverage and fire.

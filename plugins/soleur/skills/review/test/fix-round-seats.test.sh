@@ -327,7 +327,7 @@ rung g4 --seats 'security-sentinel,made-up-reviewer' --agents-ran 2
 assert "G4: an unknown seat is exit 2 naming it, with no seats= line on stdout" \
   '[[ "$RC" -eq 2 && -z "$OUT" ]] && grep -qF "made-up-reviewer" <<<"$ERR"' "rc=$RC out=$OUT err=$ERR"
 assert "G4: the unknown-seat message names the fix (--print-registry, --resolve-seat)" \
-  'grep -qF "run fix-round-seats.sh --print-registry for valid names, plus the lens seats" <<<"$ERR" && grep -qF "registry agent ids resolve via --resolve-seat" <<<"$ERR"' "err=$ERR"
+  'grep -qF "run bash \"\${CLAUDE_PLUGIN_ROOT}\"/skills/review/scripts/fix-round-seats.sh --print-registry for valid names, plus the lens seats" <<<"$ERR" && grep -qF "registry agent ids resolve via --resolve-seat" <<<"$ERR"' "err=$ERR"
 rung g4d --seats 'security-sentinel,soleur:review:not-a-seat' --agents-ran 2
 assert "G4: an unknown agent id keeps its colons, so the offending input is recognisable" \
   '[[ "$RC" -eq 2 ]] && grep -qF "soleur:review:not-a-seat" <<<"$ERR"' "rc=$RC err=$ERR"
@@ -336,7 +336,7 @@ assert "G4: an over-long unknown name is capped but its tail stays visible" \
   '[[ "$RC" -eq 2 ]] && grep -qF -- "-TAILMARK" <<<"$ERR" && ! grep -qF "$(printf "x%.0s" {1..41})" <<<"$ERR"' "rc=$RC err=$ERR"
 rung g4b --seats $'security-sentinel,evil\nseats=BUG-INJECTED;x $(touch /x)' --agents-ran 2
 assert "G4: a forged seat name is not echoed raw (one stderr line, no metacharacters before the fixed hint, nothing on stdout)" \
-  '[[ "$RC" -eq 2 && -z "$OUT" && "$(wc -l <<<"$ERR")" -eq 1 ]] && ! grep -qE "[;\$()]" <<<"${ERR%%: run fix-round-seats.sh*}"' "rc=$RC out=$OUT err=$ERR"
+  '[[ "$RC" -eq 2 && -z "$OUT" && "$(wc -l <<<"$ERR")" -eq 1 ]] && ! grep -qE "[;\$()]" <<<"${ERR%%: run bash *}"' "rc=$RC out=$OUT err=$ERR"
 rung g4c --fix-round-seats 'performance-oracle,not-a-seat' --seats security-sentinel --agents-ran 1
 assert "G4: an unknown fix-round seat is exit 2 too" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
 
@@ -458,8 +458,8 @@ chk 'security-sentinel, code-quality-analyst' --missing 'code-quality-analyst'
 assert "G11: a main-list seat that is also missing is bad: seat-in-missing, naming the seat" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-missing:code-quality-analyst" ]]' "rc=$RC out=$OUT"
 assert "G11: the refusal says which field to drop it from, on stderr" \
   'grep -qF "code-quality-analyst is in seats= and in missing=: a seat that returned belongs in seats= only: drop it from missing=; a seat that did not return belongs in missing= only: drop it from seats=" <<<"$ERR"' "err=$ERR"
-assert "G11: the refusal names the supersede cure for a stale expected= count, on stderr" \
-  'grep -qF "expected= is HEAD'"'"'s Reviewed-Coverage N; if a seat moves between fields, re-emit with --supersede so N matches" <<<"$ERR"' "err=$ERR"
+assert "G11: the refusal points a stale expected= count at the second-pass sentence, on stderr" \
+  'grep -qF "expected= is HEAD'"'"'s Reviewed-Coverage N; a smaller count after the move then differs from it (see the second-pass sentence in review-evidence-comment.md)" <<<"$ERR"' "err=$ERR"
 chk 'security-sentinel + fix rounds (performance-oracle)' --missing 'git-history-analyzer, performance-oracle'
 assert "G11: a fix-round clause seat that is also missing is bad: seat-in-missing" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-missing:performance-oracle" ]]' "rc=$RC out=$OUT"
 chk 'security-sentinel, code-quality-analyst' --missing 'git-history-analyzer, performance-oracle' --expect-count 2
@@ -543,8 +543,35 @@ assert "G10: a lens name and its agent id are the same seat (duplicate-seat)" '[
 chk 'security-sentinel, soleur:legal:made-up-reviewer'
 assert "G10: a soleur id whose last segment is not a lens is still unknown" '[[ "$RC" -eq 1 && "$OUT" == "bad: unknown-seat:soleur:legal:made-up-reviewer" ]]' "rc=$RC out=$OUT"
 rung g10h --seats 'made-up-reviewer' --agents-ran 1
-assert "G10: the unknown-seat hint lists the three lens names" \
-  'grep -qF "nextjs-react, observability-coverage-reviewer, legal-compliance-auditor" <<<"$ERR"' "err=$ERR"
+# The hint is derived from the script's own LENS array (pattern E2), never a retyped name list: read the array from the script.
+LENS_ARR=$(sed -n 's/^LENS=(\(.*\))$/\1/p' "$GEN")
+# shellcheck disable=SC2034  # LENS_TXT is consumed via `eval "$condition"` in assert()
+LENS_TXT="${LENS_ARR// /, }"
+assert "G10: the unknown-seat hint lists exactly the script's LENS array, in its order" \
+  '[[ -n "$LENS_ARR" ]] && grep -qF "plus the lens seats ${LENS_TXT} (registry agent ids" <<<"$ERR"' "lens=$LENS_ARR err=$ERR"
+assert "G10: this suite's lens loop names exactly the script's LENS array (a new lens cannot skip the rows)" \
+  '[[ "$LENS_ARR" == "nextjs-react observability-coverage-reviewer legal-compliance-auditor" ]]' "lens=$LENS_ARR"
+# The real skill id of the one workflow lens seat (E3); a non-soleur prefix stays refused (TD-6).
+rung g10s --seats 'security-sentinel,soleur:nextjs-react' --agents-ran 2
+assert "G10: the real skill id soleur:nextjs-react is accepted in generate mode and prints nextjs-react" \
+  '[[ "$RC" -eq 0 && "$OUT" == "seats=security-sentinel, nextjs-react" ]]' "rc=$RC out=$OUT err=$ERR"
+chk 'security-sentinel, soleur:nextjs-react' --expect-count 2
+assert "G10: soleur:nextjs-react is accepted by --check and counted" '[[ "$RC" -eq 0 && "$OUT" == "ok count=2" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel, evil:x:nextjs-react'
+assert "G10: a non-soleur prefix on a lens id is unknown-seat (the prefix requirement holds)" '[[ "$RC" -eq 1 && "$OUT" == "bad: unknown-seat:evil:x:nextjs-react" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel, bogus:nextjs-react'
+assert "G10: bogus:nextjs-react is unknown-seat, the same as any non-soleur prefix" '[[ "$RC" -eq 1 && "$OUT" == "bad: unknown-seat:bogus:nextjs-react" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel + fix rounds (soleur:legal:legal-compliance-auditor)'
+assert "G10: a lens agent id in the fix-rounds clause is accepted (the clause is normalized like the main list)" '[[ "$RC" -eq 0 && "$OUT" == "ok count=1" ]]' "rc=$RC out=$OUT"
+chk 'nextjs-react + fix rounds (soleur:x:nextjs-react)'
+assert "G10: a bare lens name and its agent id in the clause are one seat (seat-in-both)" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-both" ]]' "rc=$RC out=$OUT"
+chk 'none' --expect-count 999999
+assert "G7: --expect-count 999999 (6 digits) is accepted, so narrowing the cap reds here" '[[ "$RC" -eq 1 && "$OUT" == "bad: count=0 expected=999999" ]]' "rc=$RC out=$OUT"
+# Pattern Q4: no bash-4-only construct on the fence path (the fence runs on the operator's shell; macOS ships bash 3.2).
+# Comment-stripped, so a comment naming a construct does not count.
+# shellcheck disable=SC2034  # consumed via `eval "$condition"` in assert()
+_b4=$(grep -vE '^[[:space:]]*#' "$GEN" "$SUT" "$(dirname "$GEN")/emit-review-trailer.sh" | grep -E '\$\{[A-Za-z_0-9]+(,,|\^\^|,|\^)\}|declare -A|local -A|mapfile|readarray|;;&|;&|\|&' || true)
+assert "Q4: the fence-path scripts hold no bash-4-only construct (\${x,,}, \${x^^}, declare -A, mapfile, readarray, ;&, |&)" '[[ -z "$_b4" ]]' "found=$_b4"
 run g10d --print-registry
 assert "G10: no allow-listed seat is in --print-registry" \
   '! grep -qxE "nextjs-react|observability-coverage-reviewer|legal-compliance-auditor" <<<"$OUT"' "out=$OUT"
@@ -560,8 +587,9 @@ fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ───────────
 # 38 on main + 25 ARM 15 (TypeScript) rows + 105 ARM 16/17 (registry accessors, seats generator and --check) rows
-# + 2 G11 stderr hints (field to drop it from; the --supersede cure) + 4 G11 colon/dot/dash --missing forms + 8 G11 --missing forms + 1 G7 7-digit --expect-count + 7 G10 lens-id rows (2 x 2, duplicate, non-lens id, hint).
-FIXSEATS_MIN_ASSERTIONS=190
+# + 2 G11 stderr hints (field to drop it from; the second-pass pointer) + 4 G11 colon/dot/dash --missing forms + 8 G11 --missing forms + 1 G7 7-digit --expect-count + 7 G10 lens-id rows (2 x 2, duplicate, non-lens id, hint)
+# + 9 escalation rows (LENS parity, soleur:nextjs-react x2, two non-soleur prefixes, clause id ok / seat-in-both, 6-digit --expect-count, Q4 bash-4 sweep) = 199.
+FIXSEATS_MIN_ASSERTIONS=199
 if (( CASES < FIXSEATS_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$FIXSEATS_MIN_ASSERTIONS" >&2

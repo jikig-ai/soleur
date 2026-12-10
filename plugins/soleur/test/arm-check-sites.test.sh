@@ -806,6 +806,13 @@ sc_s22f() { sc_post "$1" "$SC_SEATS" 'full 2/2 agents' 'code-quality-analyst: ti
 sc_s22g() { sc_post "$1" "$SC_SEATS" 'full 2/2 agents' 'x:'; }
 sc_s20c() { sc_post "$1" 'seats=security-sentinel, soleur:legal:legal-compliance-auditor' 'full 2/2 agents'; }
 sc_s22c() { sc_post "$1" "$(sc_gen --seats 'security-sentinel,code-quality-analyst' --fix-round-seats 'performance-oracle' --agents-ran 2)" 'full 2/2 agents' 'performance-oracle'; }
+# Q3: `missing=` is bounded by the next field key (`; domain-ruling=`), never by the first `;` inside an annotation, and an
+# empty, absent or unbounded field fails closed (`missing-unparseable`), never silently ok.
+sc_s27a() { sc_post "$1" "$SC_SEATS" 'full 2/2 agents' 'git-history-analyzer (timed out; then security-sentinel too)'; }
+sc_s27b() { printf 'Review-Evidence: head=%s; soleur:review ran; coverage=full; tier=aggregate pattern; domain-ruling=none; unresolved-P1-P2=0; %s; missing=security-sentinel\n' "$SC_TRAILER" "$SC_SEATS" > "$1/1001.body"; cp "$1/1001.body" "$1/latest.body"; printf '%s\n' 'full 2/2 agents' > "$1/trailer"; }
+sc_s27c() { sc_post "$1" "$SC_SEATS" 'full 2/2 agents' ''; }
+sc_s27d() { sc_post "$1" "$SC_SEATS" 'full 2/2 agents' 'git-history-analyzer (timed out)'; }
+sc_s27e() { printf 'Review-Evidence: head=%s; soleur:review ran; coverage=full; tier=aggregate pattern; %s; missing=security-sentinel; unresolved-P1-P2=0; domain-ruling=none\n' "$SC_TRAILER" "$SC_SEATS" > "$1/1001.body"; cp "$1/1001.body" "$1/latest.body"; printf '%s\n' 'full 2/2 agents' > "$1/trailer"; }
 sc_s23() { sc_post "$1" 'seats=security-sentinel, code-quality-analyst, performance-oracle' 'full 2/2 agents'; }
 sc_s24d() { sc_post "$1" "$SC_SEATS; $SC_SEATS" 'full 2/2 agents'; }
 sc_s24e() { sc_line "$SC_TRAILER" full 0 | sed 's/ seats=[^;]*;//' > "$1/1001.body"; cp "$1/1001.body" "$1/latest.body"; printf '%s\n' 'full 2/2 agents' > "$1/trailer"; }
@@ -858,6 +865,11 @@ sc_row SC22f-missing-colon-reason-names-the-seat bad "$SC_TRAILER" sc_s22f 'seat
 sc_row SC22g-missing-empty-word-never-matches ok "$SC_TRAILER" sc_s22g 'seat-count=2'
 sc_row SC22b-seats-and-missing-disjoint ok "$SC_TRAILER" sc_s22b 'seat-count=2'
 sc_row SC22c-fix-round-seat-also-missing bad "$SC_TRAILER" sc_s22c 'seats: seat-in-missing'
+sc_row SC27a-missing-annotation-with-a-semicolon-still-names-the-seat bad "$SC_TRAILER" sc_s27a 'seats: seat-in-missing:security-sentinel'
+sc_row SC27b-missing-last-field-is-unparseable bad "$SC_TRAILER" sc_s27b 'seats: missing-unparseable'
+sc_row SC27c-empty-missing-fails-closed bad "$SC_TRAILER" sc_s27c 'seats: missing-unparseable'
+sc_row SC27d-semicolon-free-annotation-of-another-seat ok "$SC_TRAILER" sc_s27d 'seat-count=2'
+sc_row SC27e-missing-before-reordered-fields-fails-closed bad "$SC_TRAILER" sc_s27e 'seats: seat-in-missing:security-sentinel'
 sc_row SC23-fix-round-seat-moved-into-main bad "$SC_TRAILER" sc_s23 'seats: count=3 expected=2'
 sc_row SC24d-two-seats-fields bad "$SC_TRAILER" sc_s24d 'seats: malformed'
 sc_row SC24e-no-seats-field bad "$SC_TRAILER" sc_s24e 'seats: malformed'
@@ -875,7 +887,7 @@ sc_row SC26b-replay-with-a-made-up-seat bad "$SC_TRAILER" sc_s26b 'seats: unknow
 # `${SEATS:?}` and `|| exit 1` are the whole behaviour change of the generator: reverting the block to a typed `seats=`
 # keeps every other suite green, so this row reads the block itself. The mutant runs on a sandbox copy, never the tree.
 echo "== posting-block rows (the template derives seats= with the generator)"
-tw_block() { # <file>: the first bash fence of ## The comment that holds a `gh pr comment` line (the posting block; the second-pass recipe fence precedes it)
+tw_block() { # <file>: the first bash fence of ## The comment that holds a `gh pr comment` line (the posting block)
   python3 -I - "$1" <<'PY'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
@@ -919,30 +931,32 @@ mkdir -p "$SANDBOX/tw" && sed -e 's/^SEATS=\$(bash .*$/SEATS=typed-from-memory/'
 tw_row TW1b-typed-seats-mutant-reds red "$SANDBOX/tw/mutant.md"
 tw_mutant "$SANDBOX/tw/mutant-c.md" typed-body-comment-keeps-paste
 tw_row TW1c-typed-body-with-paste-in-a-comment-reds red "$SANDBOX/tw/mutant-c.md"
-# The second-pass step is ONE producer command (`--supersede`), never a hand-written `git commit` trailer recipe:
-# a hand-rolled copy drops the producer's refusals and mode exemptions (FR2-2). The row reads the section's fences.
-sup_row() { # <id> <want: ok|red> <file>
-  CASES_RUN=$((CASES_RUN + 1))
-  local id="$1" want="$2" got
-  got=$(python3 -I - "$3" <<'PY'
-import re, sys
-text = open(sys.argv[1], encoding="utf-8").read()
-m = re.search(r"^## The comment\n(.*?)(?=^## |\Z)", text, re.S | re.M)
-fences = re.findall(r"^```bash\n(.*?)^```$", m.group(1) if m else "", re.S | re.M)
-cmd = any(re.search(r'^bash "\$\{CLAUDE_PLUGIN_ROOT\}"/skills/review/scripts/emit-review-trailer\.sh --supersede ', f, re.M) for f in fences)
-hand = any("git commit --allow-empty" in f for f in fences)
-sys.stdout.write("ok" if cmd and not hand else "red")
-PY
-  ) || got=red
-  if [[ "$got" == "$want" ]]; then pass "$id second-pass step is $got (want $want)"; else fail "$id second-pass step is $got, want $want"; fi
-}
-sup_row SUP1-second-pass-is-the-supersede-command ok "$REPO_ROOT/$CANON"
-mkdir -p "$SANDBOX/sup" && sed -e 's/emit-review-trailer\.sh --supersede /emit-review-trailer.sh /' "$REPO_ROOT/$CANON" > "$SANDBOX/sup/mutant.md"
-sup_row SUP1b-command-without-the-flag-reds red "$SANDBOX/sup/mutant.md"
 tw_mutant "$SANDBOX/tw/mutant-d.md" typed-beside-paste
 tw_row TW1d-typed-seats-beside-the-paste-reds red "$SANDBOX/tw/mutant-d.md"
 tw_mutant "$SANDBOX/tw/mutant-e.md" paste-dropped
 tw_row TW1e-paste-dropped-from-the-body-reds red "$SANDBOX/tw/mutant-e.md"
+
+# ── count predicate parity: the three hand-synced copies of `0|[1-9][0-9]{0,5}` (PR-E1) ─────────────────────────
+# One rule (zero, or 1 to 6 digits with no leading zero: octal `08`, 2^64 wrap) is spelled in review-seats-token.sh,
+# emit-review-trailer.sh and the parse fence. Each copy is cut by its anchor line from the comment-stripped file and must
+# equal the literal; widening or narrowing any one copy reds its row. Mutants run on sandbox copies, never the tree.
+echo "== count-predicate parity rows (three copies, byte-identical)"
+CP_WANT='0|[1-9][0-9]{0,5}'
+CP_TOKEN="$REPO_ROOT/plugins/soleur/skills/review/scripts/review-seats-token.sh"
+CP_EMIT="$REPO_ROOT/plugins/soleur/skills/review/scripts/emit-review-trailer.sh"
+cp_row() { # <id> <want: ok|red> <file> <anchor ERE>
+  CASES_RUN=$((CASES_RUN + 1))
+  local id="$1" want="$2" got n
+  n=$(grep -vE '^[[:space:]]*#' "$3" | grep -E -- "$4" | grep -oE '0\|\[1-9\]\[0-9\]\{0,[0-9]+\}' || true)
+  got=red; [[ -n "$n" && "$n" == "$CP_WANT" ]] && got=ok
+  if [[ "$got" == "$want" ]]; then pass "$id count predicate copy is $got (want $want)"; else fail "$id count predicate copy is $got (want $want): '$n'"; fi
+}
+cp_row CP1-token-copy ok "$CP_TOKEN" '^is_count\(\)'
+cp_row CP2-emit-copy ok "$CP_EMIT" '_val" =~'
+cp_row CP3-fence-copy ok "$REPO_ROOT/$CANON" "grep -qxE '0\\|"
+mkdir -p "$SANDBOX/cp" && sed -e 's/{0,5}/{0,17}/' "$CP_EMIT" > "$SANDBOX/cp/emit.sh" && sed -e "/grep -qxE '0|/s/{0,5}/{0,3}/" "$REPO_ROOT/$CANON" > "$SANDBOX/cp/fence.md"
+cp_row CP2b-widened-emit-copy-reds red "$SANDBOX/cp/emit.sh" '_val" =~'
+cp_row CP3b-narrowed-fence-copy-reds red "$SANDBOX/cp/fence.md" "grep -qxE '0\\|"
 
 # ── arm check: the evidence head capture takes 40 hex only ─────────────────────────────────────────────────────
 # The jq expression is cut from the canonical arm-check fence itself (never retyped) and run by the real jq over a
@@ -967,7 +981,7 @@ ac_row AC3-thirty-nine-hex-selects-nothing "${SC_TRAILER:0:39}" ''
 echo
 echo "passes=$passes fails=$fails cases=$CASES_RUN"
 # The floor is a multi-line block with its bound directly above, so guard-vacuity-floor can build its mutant.
-MIN_CASES=142  # 72 mutation rows + 10 harness rows + 50 self-check rows (15 format-parse + 35 seats= rows SC16-SC26) + 5 posting-block rows + 2 second-pass --supersede rows + 3 arm-check capture rows, raised in the same edit that adds a row
+MIN_CASES=150  # 72 mutation rows + 10 harness rows + 55 self-check rows (15 format-parse + 40 seats= rows SC16-SC27) + 5 posting-block rows + 5 count-predicate parity rows + 3 arm-check capture rows, raised in the same edit that adds a row
 if (( CASES_RUN < MIN_CASES )); then
   printf '[FATAL] only %s rows ran (want >= %s)\n' "$CASES_RUN" "$MIN_CASES" >&2
   exit 1

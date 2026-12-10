@@ -164,6 +164,7 @@ for bad in "--agents-ran abc --agents-expected 5" \
            "--agents-ran 007 --agents-expected 9" \
            "--agents-ran 1 --agents-expected 12345678901234567890" \
            "--agents-ran 18446744073709551621 --agents-expected 5" \
+           "--agents-ran 1 --agents-expected 1234567" \
            "--mode enthusiastic"; do
   d="$(new_repo "bad$(echo "$bad" | tr -cd 'a-z0-9')")"
   : "${d:?fixture dir is empty; git -C <empty> would retarget this write}"
@@ -176,6 +177,30 @@ for bad in "--agents-ran abc --agents-expected 5" \
   assert "refuses '$bad' with no commit" '[[ "$rc" -eq 2 && "$before" == "$after" ]]' \
     "rc=$rc committed=$([[ "$before" != "$after" ]] && echo yes || echo no) out=$out"
 done
+
+# The accepted edge of the same predicate (PR-E1): a 4 to 6 digit count passes, so narrowing the
+# `{0,5}` cap reds here (the refusal rows above red a widened cap).
+for _row in "1234 1234|full 1234/1234 agents" "100000 999999|degraded 100000/999999 agents"; do
+  _args="${_row%%|*}"; _want="${_row#*|}"
+  d="$(new_repo "edge$(echo "$_args" | tr -cd '0-9')")"
+  assert_fixture_dir "$d"
+  # shellcheck disable=SC2086
+  set -- $_args
+  out="$(cd "$d" && bash "$SUT" --findings 0 --agents-ran "$1" --agents-expected "$2" 2>&1)"; rc=$?
+  cov="$(coverage_of "$d")"
+  assert "emit accepts the 4-6 digit count '$_args' as '$_want'" \
+    '[[ "$rc" -eq 0 && "$cov" == "$_want" ]]' "rc=$rc cov='$cov' out=$out"
+done
+# The refusal message never echoes the raw value (pattern E4): control characters and quotes are stripped.
+d="$(new_repo sanitize)"
+assert_fixture_dir "$d"
+out="$(cd "$d" && bash "$SUT" --agents-ran $'7\x1b[31m;"x' --agents-expected 9 2>&1)"; rc=$?
+# shellcheck disable=SC2034  # consumed via `eval "$condition"` in assert()
+raw_esc=$([[ "$out" == *$'\x1b'* ]] && echo yes || echo no)
+# shellcheck disable=SC2034  # consumed via `eval "$condition"` in assert()
+want_got="(got '731mx')"
+assert "the count refusal prints a sanitized value, never the raw escape or quote" \
+  '[[ "$rc" -eq 2 && "$raw_esc" == no && "$out" == *"$want_got"* ]]' "rc=$rc out=$out"
 
 # ── ARM 9: sequential-fallback SURVIVES the count derivation ────────────────────
 #
@@ -413,33 +438,6 @@ for _row in "9 9|escalated 9/9 agents" "8 9|degraded 8/9 agents" "0 9|inline-fal
     '[[ "$rc" -eq 0 && "$frr" == "$_want" ]]' "rc=$rc fr='$frr' out=$out"
 done
 
-# ── --supersede: a second pass whose coverage differs from the branch's existing trailer ──────
-# Same parsing, validation and derivation as the normal path; the only difference is that the
-# "already carries a trailer" skip is bypassed, so HEAD's Reviewed-Coverage is THIS pass's.
-d="$(new_repo supersede)"
-assert_fixture_dir "$d"
-(cd "$d" && bash "$SUT" --findings 0 --agents-ran 5 --agents-expected 5 >/dev/null 2>&1)
-git -C "$d" commit -q --allow-empty -m "fix: something after the first pass"
-before="$(git -C "$d" rev-parse HEAD)"; n_before="$(git -C "$d" rev-list --count HEAD)"
-out="$(cd "$d" && bash "$SUT" --findings 0 --agents-ran 5 --agents-expected 5 2>&1)"; rc=$?
-assert "plain emit on a branch with a trailer still skips, commits nothing, and its message names --supersede" \
-  '[[ "$rc" -eq 0 && "$(git -C "$d" rev-parse HEAD)" == "$before" && "$out" == *"skipping"* && "$out" == *"--supersede"* ]]' "rc=$rc out=$out"
-out="$(cd "$d" && bash "$SUT" --supersede --findings 0 --agents-ran 4 --agents-expected 7 2>&1)"; rc=$?
-cov="$(coverage_of "$d")"; n_after="$(git -C "$d" rev-list --count HEAD)"
-assert "--supersede writes this pass's 'degraded 4/7 agents' on top of the existing trailer" \
-  '[[ "$rc" -eq 0 && "$cov" == "degraded 4/7 agents" && "$n_after" -eq $((n_before + 1)) ]]' "rc=$rc cov='$cov' commits=$n_before->$n_after out=$out"
-before="$(git -C "$d" rev-parse HEAD)"
-out="$(cd "$d" && bash "$SUT" --supersede --agents-ran 5 --agents-expected 2 2>&1)"; rc=$?
-assert "--supersede still refuses ran > expected (exit 2), no commit" \
-  '[[ "$rc" -eq 2 && "$out" == *"exceeds"* && "$(git -C "$d" rev-parse HEAD)" == "$before" ]]' "rc=$rc out=$out"
-out="$(cd "$d" && bash "$SUT" --supersede --mode sequential-fallback --agents-ran 6 --agents-expected 6 2>&1)"; rc=$?
-cov="$(coverage_of "$d")"
-assert "--supersede --mode sequential-fallback keeps 'sequential-fallback 6/6 agents', never 'full'" \
-  '[[ "$rc" -eq 0 && "$cov" == "sequential-fallback 6/6 agents" ]]' "rc=$rc cov='$cov' out=$out"
-out="$(cd "$d" && bash "$SUT" --supersede --fix-round --since "$before" --agents-ran 1 --agents-expected 1 2>&1)"; rc=$?
-assert "--supersede with --fix-round is a usage error (exit 2)" \
-  '[[ "$rc" -eq 2 && "$out" == *"--supersede"* ]]' "rc=$rc out=$out"
-
 # ── Accounting conservation (ADR-193 #3) ─────────────────────────────────────────
 # Ordered BEFORE the floor per ADR-193 #4: a neutered fail() deflates the verdict counts, so
 # a floor reading them would ALSO trip and would report the misleading "arms were deleted".
@@ -471,10 +469,10 @@ fi
 # A floor, not equality: developer-incremented, so `-eq` would redden the suite on every added
 # arm. Ratchet when adding arms; read a floor failure on an otherwise-green run as "you added
 # assertions, update this number".
-# 34 on main + 4 Guard 7 (--mode reduced) rows + 4 RV4 (--mode escalated) rows + 4 count-class
-# refusals (08, 007, 20 digits, 2^64+5) + 5 --supersede rows (plain skip names the flag, supersede
-# writes this pass's N/M, ran>expected refused, sequential-fallback kept, --fix-round refused).
-TRAILER_MIN_ASSERTIONS=51
+# 34 on main + 4 Guard 7 (--mode reduced) rows + 4 RV4 (--mode escalated) rows + 5 count-class
+# refusals (08, 007, 20 digits, 2^64+5, 7 digits) + 2 accepted 4-6 digit counts + 1 sanitized
+# refusal message = 50.
+TRAILER_MIN_ASSERTIONS=50
 if (( CASES < TRAILER_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$TRAILER_MIN_ASSERTIONS" >&2

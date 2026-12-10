@@ -1673,6 +1673,7 @@ declare -A A26_LINE=(
   [MKSTUB]="mk_stub ${_VD} x"
   [MYSTUB]="my_stub ${_VG} x"
   [CONDSTUB]="true && stub ${_VD} x"
+  [CONDSTUBCMD]="true && stub_cmd ${_VD} x"
   # near misses: a longer identifier must not read as the verb (TD-5)
   [GHOST]='ghost() { :; }'
   [GHOSTPATH]='true || printf x > "$d/ghost"'
@@ -1755,11 +1756,21 @@ a26_build() {
       del)
         sed -i '/^doppler() { :; }$/d' "$F/scripts/$f"
         paths+=("scripts/$f") ;;
+      *)
+        # an unknown variant word would be silently skipped and leave an EMPTY branch, on which every
+        # miss row passes for the wrong reason (TD-4): fail the suite instead.
+        fail "arm 26 fixture $n: unknown variant word '$w' (a26_build builds nothing for it)" ;;
     esac
   done
   if (( ${#paths[@]} > 0 )); then
     g "$F" add -- "${paths[@]}"
     g "$F" commit -qm a26-variant
+    # every path the variant names must be in the branch diff, or a miss row proves nothing.
+    local _names _p
+    _names="$(g "$F" diff --name-only main HEAD)"
+    for _p in "${paths[@]}"; do
+      grep -qxF -- "$_p" <<<"$_names" || fail "arm 26 fixture $n: variant path '$_p' is not in the branch diff (git diff --name-only main HEAD)"
+    done
   fi
 }
 # a26_members — the default stub table: a passing fast member plus both conditional members,
@@ -1808,7 +1819,7 @@ done 3<<'TABLE'
 l1|fire|add:scripts/brand-new.test.sh|new-test-suite:scripts/brand-new\.test\.sh|-|L1 added suite
 l0|miss|-|-|l1|L0 baseline branch (no variant commit: only the fixture's non-suite branch-file.txt differs)
 l1b|fire|add:scripts/lib/lib-new.test.sh|new-test-suite:scripts/lib/lib-new\.test\.sh|-|L1b added *.test.sh under a lib/ dir
-l2|fire|app:mod.test.sh:FN|stubbed-verb:scripts/mod\.test\.sh|-|L2 modified suite adds a function-opener stub
+l2|fire|app:mod.test.sh:FN adds:scripts/lib/stub-bins.sh:FN|stubbed-verb:scripts/mod\.test\.sh|-|L2 modified suite adds a function-opener stub
 l3|fire|app:mod.test.sh:FN2|stubbed-verb:scripts/mod\.test\.sh|-|L3 modified suite adds a function-keyword stub
 l4|fire|app:mod.test.sh:HELP|stubbed-verb:scripts/mod\.test\.sh|-|L4 modified suite adds a stub-helper call on a .../terraform path
 l4b|fire|app:mod.test.sh:PATHLIT|stubbed-verb:scripts/mod\.test\.sh|-|L4b modified suite adds a redirect writing .../doppler
@@ -1828,6 +1839,7 @@ l17b|fire|rm:scripts/lib/x.test.sh|deleted-suite:scripts/lib/x\.test\.sh|-|L17b 
 l18|fire|app:mod.test.sh:MKSTUB|stubbed-verb:scripts/mod\.test\.sh|-|L18 a prefixed helper (mk_ plus stub) taking the verb as its first argument
 l18b|fire|app:mod.test.sh:MYSTUB|stubbed-verb:scripts/mod\.test\.sh|-|L18b another prefixed helper taking the verb first
 l18c|fire|app:mod.test.sh:CONDSTUB|stubbed-verb:scripts/mod\.test\.sh|-|L18c a helper call that follows a conditional on the same line
+l18d|fire|app:mod.test.sh:CONDSTUBCMD|stubbed-verb:scripts/mod\.test\.sh|-|L18d a stub_cmd helper call that follows a conditional on the same line (the guard's HELPRE is unanchored)
 l18m|miss|app:mod.test.sh:GHOST|-|l2|L18 near miss: a function whose name only starts with a verb
 l18n|miss|app:mod.test.sh:GHOSTPATH|-|l4b|L18 near miss: a redirect target whose name only starts with a verb
 l18o|miss|app:mod.test.sh:GHWRAP|-|l4|L18 near miss: a helper path whose basename is the verb plus a dash suffix
@@ -1979,6 +1991,52 @@ else
 fi
 ASSERTED=$((ASSERTED + 1))
 
+# L27 (TD-3, ESC-6): the diff-read hardening is pinned by reading the shipped script, comment-stripped: every
+# `git ... diff -U0` read of added lines carries --literal-pathspecs --text --no-ext-diff --no-textconv, every grep
+# over diff text is `grep -a` under LC_ALL=C, and the read-error arms exist. Dropping any one reds its row.
+LANE_RAW="$(sed -n '/^pipe_guard_reason() {/,/^# __MERGE_BLOCK_BEGIN__$/p' "$SUT" | grep -vE '^[[:space:]]*#' || true)"
+LANE_DIFFS="$(grep -E 'diff -U0' <<<"$LANE_RAW" || true)"
+LANE_ND="$(grep -c . <<<"$LANE_DIFFS" || true)"
+LANE_GREPS="$(grep -E '(^|[^A-Za-z0-9_])grep ' <<<"$LANE_RAW" | grep -v 'baselines\.txt' || true)"
+LANE_NG="$(grep -c . <<<"$LANE_GREPS" || true)"
+for _fl in --literal-pathspecs --text --no-ext-diff --no-textconv; do
+  _nf="$(grep -cF -- "$_fl" <<<"$LANE_DIFFS" || true)"
+  if [[ "$LANE_ND" -eq 2 && "$_nf" -eq 2 ]]; then
+    pass "arm 26 L27: both added-line diff reads (pipe-guard modified loop, kb arm) carry $_fl"
+  else
+    fail "arm 26 L27: expected 2 diff -U0 reads each carrying $_fl; reads=$LANE_ND with the flag=$_nf"
+  fi
+  ASSERTED=$((ASSERTED + 1))
+done
+if [[ "$LANE_ND" -eq 2 && "$LANE_NG" -eq 6 ]]; then
+  pass "arm 26 L27: exactly two added-line diff reads and six greps over their text (a new read must be added to these pins)"
+else
+  fail "arm 26 L27: diff reads=$LANE_ND (want 2), greps over diff text=$LANE_NG (want 6)"
+fi
+ASSERTED=$((ASSERTED + 1))
+_na="$(grep -cE 'grep -a' <<<"$LANE_GREPS" || true)"
+if [[ "$LANE_NG" -eq 6 && "$_na" -eq 6 ]]; then
+  pass "arm 26 L27: every grep over diff text is grep -a (a NUL byte must not blind it)"
+else
+  fail "arm 26 L27: $_na of $LANE_NG greps over diff text carry -a"
+fi
+ASSERTED=$((ASSERTED + 1))
+_nc="$(grep -cF 'LC_ALL=C grep' <<<"$LANE_GREPS" || true)"
+if [[ "$LANE_NG" -eq 6 && "$_nc" -eq 6 ]]; then
+  pass "arm 26 L27: every grep over diff text runs under LC_ALL=C (an invalid byte must not defeat a negated class)"
+else
+  fail "arm 26 L27: $_nc of $LANE_NG greps over diff text run under LC_ALL=C"
+fi
+ASSERTED=$((ASSERTED + 1))
+_ne1="$(grep -cF "stub-diff-error:" <<<"$LANE_RAW" || true)"
+_ne2="$(grep -cF "kb-diff-error:" <<<"$LANE_RAW" || true)"
+if [[ "$_ne1" -ge 3 && "$_ne2" -ge 3 ]]; then
+  pass "arm 26 L27: each added-line read fires on a failed diff, a failed write and a grep error (stub-diff-error x$_ne1, kb-diff-error x$_ne2)"
+else
+  fail "arm 26 L27: read-error arms dropped: stub-diff-error x$_ne1 (want >= 3), kb-diff-error x$_ne2 (want >= 3)"
+fi
+ASSERTED=$((ASSERTED + 1))
+
 # L11 all three together: one run, three members red at once. The added suite sits under lib/ so the
 # branch tier reports it as not-a-suite and the member count stays the table's three.
 a26_build a26l11 'add:scripts/lib/lib-new.test.sh'
@@ -2082,10 +2140,12 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
 # counts ASSERTED (call-site increments), not pass/fail, so a verdict-helper
 # mutation cannot satisfy it.
-# 166 = the exact dynamic count of ASSERTED increments: 82 straight-line call sites + 3 x 16 (the three
-# member-table parity loops, one per shipped member row) + 2 (the arm 25 argv pair loop) + 34 (Arm 26
-# table rows). Recount when a row, loop or the shipped member count changes.
-MIN_ASSERTED=166
+# 175 = the exact dynamic count of ASSERTED increments: 82 straight-line call sites + 3 x 16 (the three
+# member-table parity loops, one per shipped member row) + 2 (the arm 25 argv pair loop) + 8 (the L27 static
+# pins: one loop site run over 4 flags, plus the read count, the grep -a pin, the LC_ALL=C pin and the
+# read-error-arm pin) + 35 (Arm 26 table rows: the 34 before L18d plus l18d). Recount when a row, loop or
+# the shipped member count changes.
+MIN_ASSERTED=175
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2
