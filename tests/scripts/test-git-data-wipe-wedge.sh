@@ -98,7 +98,7 @@ FW_UPDATE="$(rc_obj 'hcloud_firewall_attachment.git_data' '"update"')"
 HK_SET="$(rc_obj 'tls_private_key.git_data_host_ssh' '"delete","create"'),$(rc_obj 'doppler_secret.git_data_ssh_host_key' '"update"')"
 PASS_SET="${SERVER_REPLACE},${NET_REPLACE},${VA_LUKS_REPLACE},${FW_UPDATE},${HK_SET}"
 
-write_plan() { printf '{"prior_state":%s,"resource_changes":[%s]}' "$PRIOR_STATE" "$1" > "$2"; }
+write_plan() { printf '{"format_version":"1.2","prior_state":%s,"resource_changes":[%s]}' "$PRIOR_STATE" "$1" > "$2"; }
 
 FX="${TMP}/fx"
 mkdir -p "$FX"
@@ -112,7 +112,7 @@ write_plan "${PASS_SET},$(rc_obj 'hcloud_volume.git_data' '"no-op"')" "${FX}/f1-
 # F2: the detached-not-deleted state: the attachment is gone, the plan would re-create it.
 write_plan "$(rc_obj 'hcloud_volume_attachment.git_data' '"create"')" "${FX}/f2.json"
 # An emptied fixture loader's output.
-printf '{"prior_state":%s,"resource_changes":[]}' "$PRIOR_STATE" > "${FX}/empty.json"
+printf '{"format_version":"1.2","prior_state":%s,"resource_changes":[]}' "$PRIOR_STATE" > "${FX}/empty.json"
 
 # fixture_live <plan-file> <f1|f2|ctl> — the loader's postcondition. The wedge content must actually be
 # IN the plan, or every refusal below is a refusal of nothing.

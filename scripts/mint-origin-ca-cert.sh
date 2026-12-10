@@ -249,6 +249,13 @@ mc_run() {
   for t in openssl jq curl doppler base64 sha256sum shred timeout; do command -v "$t" >/dev/null 2>&1 || { mc_refuse tool_missing "a required tool is missing on the runner; nothing was written"; return 1; }; done
   MC_DT="${DOPPLER_TOKEN_TF:-${TF_VAR_doppler_token_tf:-}}"
   [[ -n "$MC_DT" ]] || { mc_refuse no_provider_token "the Tier-B loader exported no Doppler provider token; nothing was written"; return 1; }
+  # The infra-credentials loader hands a job that did not opt in to doppler-token-tf this inert stand-in (#13626). It has the
+  # dp.pt. shape on purpose, so it is refused by name here, before any use, rather than dying on an opaque Doppler 401.
+  if [[ "$MC_DT" == 'dp.pt.tierAplaceholderNotARealToken0000000000' ]]; then
+    MC_DT=""
+    mc_refuse no_provider_token "DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf; nothing was written. Fix: add \`doppler-token-tf: true\` to this job's infra-credentials step."
+    return 1
+  fi
   mc_mask "$MC_DT"
   now="$(mc_now)"
   if [[ "$mode" == "apply" ]]; then

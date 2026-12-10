@@ -66,6 +66,9 @@
 .claude/hooks/skill-invocation-logger.test.sh	744	measured
 .claude/hooks/skill-security-scan-write.test.sh	119	measured
 .claude/hooks/stub-argv-fidelity.test.sh	168	measured
+actions/cf-tunnel-ssh-bridge/bridge-run-bodies	1532	floor
+actions/cf-tunnel-ssh-bridge/teardown	1532	floor
+actions/cf-tunnel-ssh-bridge/write-ssh-config	1532	floor
 apps/cla-evidence/scripts/_cf-admin-token.test.sh	76	measured
 apps/cla-evidence/scripts/_r2-endpoint.test.sh	38	measured
 apps/cla-evidence/scripts/_r2-sigv4-curl.test.sh	788	measured
@@ -170,6 +173,7 @@ plugins/soleur/skills/mastra/test/detect-mastra.test.sh	1539	floor
 plugins/soleur/skills/mastra/test/no-egress.test.sh	1539	floor
 plugins/soleur/skills/mastra/test/privacy-check.test.sh	1539	floor
 plugins/soleur/skills/nextjs-react/test/detect-nextjs-react.test.sh	1539	floor
+plugins/soleur/skills/postmerge/test/plan-agent-steps.test.sh	1539	floor
 plugins/soleur/skills/provision-hetzner/test/provision-hetzner-characterization.test.sh	83	measured
 plugins/soleur/skills/registry-breakglass-mirror/test/mirror-ghcr-to-zot.test.sh	298	measured
 plugins/soleur/skills/review/test/ci-red-reduced-eligible.test.sh	7994	estimate
@@ -417,6 +421,7 @@ scripts/betterstack-emitter-read-live	1049	measured
 scripts/betterstack-incident-mirror	3341	measured
 scripts/betterstack-ingest-parity	129	measured
 scripts/board/set-board-status	527	measured
+scripts/capture-bastion-host-key	1532	floor
 scripts/capture-web-1-host-key	452	measured
 scripts/capture-web-2-host-key	470	measured
 scripts/cf-lb-predispatch-audit-check	1535	floor
@@ -542,6 +547,7 @@ scripts/lib/git-data-store-dirty-scan.test.sh	9365	measured
 scripts/lib/git-data-wipe-runs.test.sh	1264	measured
 scripts/lib/incidents-roots.test.sh	142	measured
 scripts/lib/inngest-probe-row.test.sh	14762	measured
+scripts/lib/jump-holder.test.sh	1532	floor
 scripts/lib/legal-base-ref.test.sh	440	measured
 scripts/lib/legal-normalise-property.test.sh	3665	measured
 scripts/lib/legal-normalise.test.sh	260	measured
@@ -772,7 +778,9 @@ tests/scripts/inngest-host-dark-gate	6217	measured
 tests/scripts/inngest-host-replace-gate	2853	measured
 tests/scripts/inngest-host-shape-gate	3723	measured
 tests/scripts/inngest-provision-plan-shape	822	measured
+tests/scripts/jump-holder-gate	1532	floor
 tests/scripts/kb-drift-walker	61	measured
+tests/scripts/keyward-mint-browser	13608	estimate
 tests/scripts/lint-ratchet	18777	measured
 tests/scripts/lint-rule-bodies	3573	measured
 tests/scripts/lint-rule-ids	921	measured

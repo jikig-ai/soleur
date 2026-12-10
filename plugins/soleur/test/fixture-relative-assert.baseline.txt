@@ -273,6 +273,7 @@
 5	apps/web-platform/infra/run-registered-suites.sh
 1	apps/web-platform/infra/run-registered-suites.test.sh
 2	apps/web-platform/infra/scripts/gen-github-egress-cidr.sh
+1	apps/web-platform/infra/scripts/jump-dial-probe.sh
 1	apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh
 1	apps/web-platform/infra/ssl-full-mitigation-mutation.test.sh
 1	apps/web-platform/infra/test-fixtures/curl-w-profiles.sh
@@ -647,9 +648,10 @@
 3	tests/scripts/lib/gate-suite-harness.sh
 2	tests/scripts/lib/inngest-host-dark-gate.sh
 3	tests/scripts/lib/inngest-replace-preflight.sh
+3	tests/scripts/lib/jump-holder-gate.sh
 5	tests/scripts/test-audit-bot-codeql-coverage.sh
 23	tests/scripts/test-audit-ruleset-bypass.sh
-7	tests/scripts/test-bastion-host-replace-workflow.sh
+9	tests/scripts/test-bastion-host-replace-workflow.sh
 4	tests/scripts/test-bastion-logs-bootstrap.sh
 1	tests/scripts/test-cf-account-migration-runbook.sh
 9	tests/scripts/test-cf-account-migration-scope.sh

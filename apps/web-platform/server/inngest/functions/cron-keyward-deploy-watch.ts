@@ -19,10 +19,21 @@
  *     every deployment created since 65 minutes before this run's scheduled
  *     tick raises deploy_seen (see deploySince: consecutive windows overlap
  *     however late a run starts);
- *   - no zone route on soleur.ai covers keyward.soleur.ai or runs keyward;
- *   - workers.dev and preview URLs are off;
- *   - the only custom domain is keyward.soleur.ai;
+ *   - the keyward script's workers.dev route is on and its preview URLs are
+ *     off: ORIGIN (apps/keyward/worker/src/config.js) is the dedicated
+ *     account's workers.dev hostname, and every signature binds it;
+ *   - the script has no custom domain at all;
+ *   - the account's workers.dev subdomain is still the committed one, so a
+ *     re-registration elsewhere of the name ORIGIN uses, which Better Stack
+ *     would see as a green /health, pages;
  *   - invocation logs are off (request bodies are never logged).
+ * No zone is read: keyward is reached on workers.dev only, a zone route on
+ * another host cannot pass the ORIGIN signatures bind, and adding a zone to
+ * the dedicated account needs account write, which the custody audit lists.
+ *
+ * Every Cloudflare read is scoped to KEYWARD_EXPECTED.account, the committed
+ * dedicated account id (#13799; Guard 1), never to an env value. A watch
+ * token scoped to any other account gets 403 there and lands in watch_blind.
  *
  * Each finding raises one Sentry error tagged component=keyward,
  * event=deploy_mismatch|watch_blind|deploy_seen, cause=<check>, grouped per
@@ -33,11 +44,30 @@
  * (sentry_cron_monitor.cron_keyward_deploy_watch), so a watcher that stops
  * running is visible too. There is no cross-run state.
  *
- * Credentials: KEYWARD_WATCH_CF_TOKEN (account Workers Scripts Read and
- * Pages Read, zone Workers Routes Read on soleur.ai; minted by
+ * Every run also logs one `keyward_watch_verdict` line with verdict=green|drift|blind,
+ * trigger=<event name>, main_sha, event_id and events=[event:cause, ...]. It is
+ * the positive signal a manual trigger is verified by: green means no
+ * deploy_mismatch and no watch_blind (deploy_seen alone is still green). It goes
+ * through this module's own pino instance at WARN (verdictLog), not the Inngest
+ * ctx logger, so the carrier test can pin one structured row at level 40.
+ * Vector's `[transforms.app_container_warn_filter]` drops JSON pino lines below
+ * level 40 and keeps non-JSON lines such as the ctx logger's console text (see
+ * server/cert-reissue-marker.ts H-T1/H-T2, server/compound-promote-marker.ts).
+ * Path: pino WARN -> container stdout -> journald (CONTAINER_NAME=soleur-web-platform)
+ * -> Vector app_container_journald -> app_container_warn_filter -> pii_scrub_*
+ * -> sinks.betterstack -> Better Stack source soleur-inngest-vector-prd. The same
+ * fields are in the MESSAGE text (pino `msg`) as k=v pairs because Better Stack
+ * rows are double-encoded JSON: a substring grep matches `verdict=green` in the
+ * message but never the escaped structured field. Read:
+ *   doppler run -p soleur -c prd_terraform -- scripts/betterstack-query.sh --since 2h --grep keyward_watch_verdict
+ *
+ * Credentials: KEYWARD_WATCH_CF_TOKEN only (account Workers Scripts Read and
+ * Pages Read on the dedicated keyward account, no zone grant; minted by
  * apps/keyward/infra/tokens.tf) and a contents:read GitHub App installation
- * token. Neither can change keyward.
+ * token. Neither can change keyward. The account id is not configuration:
+ * no account or zone id is read from the environment.
  */
+import pino from "pino";
 import { inngest } from "@/server/inngest/client";
 import { keywardModuleHash, type KeywardModule } from "@/server/inngest/_keyward-module-hash";
 import { reportSilentFallback } from "@/server/observability";
@@ -46,14 +76,25 @@ import { type HandlerArgs, mintInstallationToken, postSentryHeartbeat, REPO_NAME
 const FUNCTION_NAME = "cron-keyward-deploy-watch";
 const SENTRY_MONITOR_SLUG = "cron-keyward-deploy-watch";
 
-/** What apps/keyward/infra/worker.tf declares. Pinned to that file by the watcher's parity test. */
+// Dedicated module-scope pino for the verdict line, the cert-reissue-marker.ts form: WARN so
+// Vector ships it, no hook/formatter/redact, so it carries infrastructure facts only (verdict,
+// event name, a commit sha, ids, event:cause pairs), never a user id or secret.
+const verdictLog = pino({ base: { component: "keyward" } });
+
+/**
+ * What apps/keyward/infra/worker.tf and apps/keyward/worker/src/config.js declare
+ * (CF_ACCOUNT_ID, WORKERS_SUBDOMAIN, ORIGIN = https://<hostname>). Pinned to both
+ * files by the watcher's parity tests.
+ */
 export const KEYWARD_EXPECTED = {
+  account: "ef4cdddb9aae42cb52055c99a4e8b912",
+  workersSubdomain: "soleur-keyward",
   script: "keyward",
-  hostname: "keyward.soleur.ai",
+  hostname: "keyward.soleur-keyward.workers.dev",
   binding: { name: "KEYWARD", type: "durable_object_namespace", class_name: "KeywardDO" },
 } as const;
+const ACCOUNT = KEYWARD_EXPECTED.account;
 const SCRIPT = KEYWARD_EXPECTED.script;
-const HOSTNAME = KEYWARD_EXPECTED.hostname;
 const DO_CLASS = KEYWARD_EXPECTED.binding.class_name;
 
 const SRC_DIR = "apps/keyward/worker/src";
@@ -68,7 +109,6 @@ const MAX_PAGES = 100;
 const SETTINGS_CONCURRENCY = 5;
 /** Backoff before the one retry of a Cloudflare read. Mutable only so tests need not wait. */
 export const CF_RETRY = { delayMs: 2_000 };
-const HEX32 = /^[0-9a-f]{32}$/;
 
 type Event = "deploy_mismatch" | "watch_blind" | "deploy_seen";
 export interface Failure {
@@ -174,14 +214,6 @@ async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) 
   return out;
 }
 
-/** Does a Workers route pattern's host cover `host`? `*` is a wildcard, as in Cloudflare route patterns. */
-export function routeCoversHost(pattern: string, host: string): boolean {
-  const h = pattern.replace(/^https?:\/\//i, "").split("/")[0].split(":")[0].toLowerCase();
-  if (!h) return false;
-  const re = new RegExp(`^${h.split("*").map((s) => s.replace(/[.+?^${}()|[\]\\]/g, "\\$&")).join(".*")}$`);
-  return re.test(host.toLowerCase());
-}
-
 async function readExpected(token: string): Promise<Side<Expected>> {
   try {
     const { Octokit } = await import("@octokit/core");
@@ -258,8 +290,8 @@ async function cfPaged(path: string, perPage: number, token: string, cause: stri
   throw new Blind(cause, `more than ${MAX_PAGES} pages`);
 }
 
-async function readDeployed(token: string, account: string, since: number): Promise<Side<Deployed>> {
-  const base = `/accounts/${account}/workers`;
+async function readDeployed(token: string, since: number): Promise<Side<Deployed>> {
+  const base = `/accounts/${ACCOUNT}/workers`;
   try {
     const content = await cf(`${base}/scripts/${SCRIPT}/content/v2`, token, "cf_content");
     let form: FormData;
@@ -304,8 +336,9 @@ async function readDeployed(token: string, account: string, since: number): Prom
       hash: keywardModuleHash(modules),
       names: modules.map((m) => m.name).sort(),
       bindings: settings.bindings,
-      // Anything other than an explicit false counts as exposed.
-      subdomainEnabled: sub.enabled !== false,
+      // ORIGIN needs the route on: only an explicit true counts as on, so a missing or
+      // non-boolean field is a mismatch. Previews: anything but an explicit false is exposed.
+      subdomainEnabled: sub.enabled === true,
       previewsEnabled: sub.previews_enabled !== false,
       domains: domains.map((d) => String(d.hostname)).sort(),
       invocationLogs: isObj(obs?.logs) ? obs.logs.invocation_logs : undefined,
@@ -322,10 +355,10 @@ async function readDeployed(token: string, account: string, since: number): Prom
  * Account-wide reads: who owns the KeywardDO namespace, and whether any other
  * Worker script or Pages project binds it, its namespace, or keyward itself.
  */
-async function readAccount(token: string, account: string): Promise<Failure[]> {
+async function readAccount(token: string): Promise<Failure[]> {
   const out: Failure[] = [];
   try {
-    const namespaces = await cfPaged(`/accounts/${account}/workers/durable_objects/namespaces`, 1000, token, "cf_namespaces");
+    const namespaces = await cfPaged(`/accounts/${ACCOUNT}/workers/durable_objects/namespaces`, 1000, token, "cf_namespaces");
     const ours = namespaces.filter((n) => n.class === DO_CLASS || n.script === SCRIPT);
     const owned = ours.length === 1 && ours[0].class === DO_CLASS && ours[0].script === SCRIPT && typeof ours[0].id === "string";
     if (!owned) {
@@ -337,14 +370,14 @@ async function readAccount(token: string, account: string): Promise<Failure[]> {
     }
     const needles = new Set<string>([SCRIPT, DO_CLASS, ...ours.map((n) => n.id).filter((id): id is string => typeof id === "string")]);
 
-    const scripts = await cfList(`/accounts/${account}/workers/scripts`, token, "cf_scripts");
+    const scripts = await cfList(`/accounts/${ACCOUNT}/workers/scripts`, token, "cf_scripts");
     const names = scripts.map((s) => s.id);
     if (!names.every((n) => typeof n === "string" && n !== "")) throw new Blind("cf_scripts", "script without id");
-    // Anti-vacuity: a token scoped to the wrong account would list no keyward.
+    // Anti-vacuity: a script list without keyward is not keyward's account (or not all of it).
     if (!names.includes(SCRIPT)) throw new Blind("cf_scripts", "keyward is not in the script list");
     const others = (names as string[]).filter((n) => n !== SCRIPT);
     const settings = await mapLimit(others, SETTINGS_CONCURRENCY, async (name) => {
-      const s = await cfObject(`/accounts/${account}/workers/scripts/${encodeURIComponent(name)}/settings`, token, "cf_script_settings");
+      const s = await cfObject(`/accounts/${ACCOUNT}/workers/scripts/${encodeURIComponent(name)}/settings`, token, "cf_script_settings");
       if (!Array.isArray(s.bindings)) throw new Blind("cf_script_settings", `${name}: bindings is not a list`);
       return { name, bindings: s.bindings as unknown[] };
     });
@@ -356,7 +389,7 @@ async function readAccount(token: string, account: string): Promise<Failure[]> {
       }
     }
 
-    const projects = await cfPaged(`/accounts/${account}/pages/projects`, 10, token, "cf_pages");
+    const projects = await cfPaged(`/accounts/${ACCOUNT}/pages/projects`, 10, token, "cf_pages");
     for (const p of projects) {
       const configs = p.deployment_configs;
       if (!isObj(configs)) throw new Blind("cf_pages", `${String(p.name)}: no deployment_configs`);
@@ -382,18 +415,21 @@ async function readAccount(token: string, account: string): Promise<Failure[]> {
   return out;
 }
 
-/** Zone routes on soleur.ai: none may cover keyward.soleur.ai, and none may run keyward. */
-async function readZone(token: string, zone: string): Promise<Failure[]> {
+/**
+ * The account's workers.dev subdomain must still be the one ORIGIN names
+ * (GET /accounts/{id}/workers/subdomain; cause=account_subdomain, an unreadable
+ * answer is watch_blind cause=cf_account_subdomain). Plan F3: the Phase 0
+ * rehearsal measured 200 on this read with the Workers-Scripts-Read-only token,
+ * so the check is unconditional.
+ */
+async function readAccountSubdomain(token: string): Promise<Failure[]> {
   try {
-    const routes = await cfList(`/zones/${zone}/workers/routes`, token, "cf_routes");
-    const out: Failure[] = [];
-    for (const r of routes) {
-      if (typeof r.pattern !== "string") throw new Blind("cf_routes", "route without pattern");
-      if (r.script === SCRIPT || routeCoversHost(r.pattern, HOSTNAME)) {
-        out.push({ event: "deploy_mismatch", cause: "zone_route", detail: `${r.pattern} -> ${String(r.script ?? "(none)")}` });
-      }
+    const r = await cfObject(`/accounts/${ACCOUNT}/workers/subdomain`, token, "cf_account_subdomain");
+    if (typeof r.subdomain !== "string") throw new Blind("cf_account_subdomain", "result.subdomain is not a string");
+    if (r.subdomain !== KEYWARD_EXPECTED.workersSubdomain) {
+      return [{ event: "deploy_mismatch", cause: "account_subdomain", detail: `${r.subdomain} != ${KEYWARD_EXPECTED.workersSubdomain}` }];
     }
-    return out;
+    return [];
   } catch (e) {
     return [e instanceof Blind ? { event: "watch_blind", cause: e.cause, detail: e.message } : { event: "watch_blind", cause: "cf", detail: short(e) }];
   }
@@ -416,10 +452,11 @@ export function compare(expected: Side<Expected>, deployed: Side<Deployed>): Fai
     if (deployed.bindings.length !== 1 || !bindingIsExpected(deployed.bindings[0])) {
       out.push({ event: "deploy_mismatch", cause: "bindings", detail: JSON.stringify(deployed.bindings).slice(0, 500) });
     }
-    if (deployed.subdomainEnabled || deployed.previewsEnabled) {
+    if (!deployed.subdomainEnabled || deployed.previewsEnabled) {
       out.push({ event: "deploy_mismatch", cause: "workers_dev", detail: `enabled=${deployed.subdomainEnabled} previews=${deployed.previewsEnabled}` });
     }
-    if (deployed.domains.join(",") !== HOSTNAME) out.push({ event: "deploy_mismatch", cause: "domains", detail: deployed.domains.join(",") });
+    // ORIGIN is the workers.dev hostname: keyward has no custom domain, so any entry is drift.
+    if (deployed.domains.length !== 0) out.push({ event: "deploy_mismatch", cause: "domains", detail: deployed.domains.join(",") });
     if (deployed.invocationLogs !== false) out.push({ event: "deploy_mismatch", cause: "invocation_logs", detail: String(deployed.invocationLogs) });
     if (deployed.activeVersions.length !== 1 || deployed.activeVersions[0].percentage !== 100) {
       out.push({ event: "deploy_mismatch", cause: "version_split", detail: JSON.stringify(deployed.activeVersions).slice(0, 500) });
@@ -438,13 +475,9 @@ export function compare(expected: Side<Expected>, deployed: Side<Deployed>): Fai
   return out;
 }
 
-async function watch({ event, step }: Pick<HandlerArgs, "event" | "step">): Promise<Failure[]> {
+async function watch({ event, step }: Pick<HandlerArgs, "event" | "step">): Promise<{ failures: Failure[]; mainSha?: string }> {
   const cfToken = process.env.KEYWARD_WATCH_CF_TOKEN ?? "";
-  const account = process.env.KEYWARD_WATCH_CF_ACCOUNT_ID ?? "";
-  const zone = process.env.KEYWARD_WATCH_CF_ZONE_ID ?? "";
-  if (!cfToken || !HEX32.test(account) || !HEX32.test(zone)) {
-    return [{ event: "watch_blind", cause: "config", detail: "KEYWARD_WATCH_CF_TOKEN, KEYWARD_WATCH_CF_ACCOUNT_ID or KEYWARD_WATCH_CF_ZONE_ID missing" }];
-  }
+  if (!cfToken) return { failures: [{ event: "watch_blind", cause: "config", detail: "KEYWARD_WATCH_CF_TOKEN missing" }] };
   // A mint that throws is a blind read like any other, tagged component=keyward so it pages.
   const gh = await step.run("mint-installation-token", async (): Promise<Side<{ token: string }>> => {
     try {
@@ -454,14 +487,33 @@ async function watch({ event, step }: Pick<HandlerArgs, "event" | "step">): Prom
     }
   });
   const expected: Side<Expected> = gh.ok ? await step.run("read-main", async () => readExpected(gh.token)) : gh;
-  const deployed = await step.run("read-deployed", async () => readDeployed(cfToken, account, deploySince(event, Date.now())));
-  const accountFindings = await step.run("read-account", async () => readAccount(cfToken, account));
-  const zoneFindings = await step.run("read-zone", async () => readZone(cfToken, zone));
-  return [...compare(expected, deployed), ...accountFindings, ...zoneFindings];
+  const deployed = await step.run("read-deployed", async () => readDeployed(cfToken, deploySince(event, Date.now())));
+  const accountFindings = await step.run("read-account", async () => readAccount(cfToken));
+  const subdomainFindings = await step.run("read-account-subdomain", async () => readAccountSubdomain(cfToken));
+  return {
+    failures: [...compare(expected, deployed), ...accountFindings, ...subdomainFindings],
+    mainSha: expected.ok ? expected.sha.slice(0, 10) : undefined,
+  };
 }
 
-export async function cronKeywardDeployWatchHandler({ event, step, logger }: HandlerArgs): Promise<{ ok: boolean; failures: Failure[] }> {
-  const failures = await watch({ event, step });
+export type Verdict = "green" | "drift" | "blind";
+
+/** drift when anything mismatched (a seen mismatch outranks a blind read), else blind, else green; deploy_seen alone is green. */
+export function verdictOf(failures: readonly Failure[]): Verdict {
+  if (failures.some((f) => f.event === "deploy_mismatch")) return "drift";
+  if (failures.some((f) => f.event === "watch_blind")) return "blind";
+  return "green";
+}
+
+/** The Inngest event id (set on every sent and scheduled event), else the run id, else "unknown": what ties a manual trigger to its verdict line. */
+export function eventIdOf(event: HandlerArgs["event"], runId: string | undefined): string {
+  const id = (event as { id?: unknown } | undefined)?.id;
+  if (typeof id === "string" && id) return id;
+  return runId || "unknown";
+}
+
+export async function cronKeywardDeployWatchHandler({ event, step, logger, runId }: HandlerArgs): Promise<{ ok: boolean; failures: Failure[] }> {
+  const { failures, mainSha } = await watch({ event, step });
 
   // Inside a step so a replay does not raise twice.
   await step.run("report", async () => {
@@ -474,7 +526,26 @@ export async function cronKeywardDeployWatchHandler({ event, step, logger }: Han
         extra: { detail: f.detail ?? "" },
       });
     }
-    if (failures.length === 0) logger.info({ fn: FUNCTION_NAME }, "keyward deploy matches main");
+    // Always one line, green included: the agent-readable verdict for a manual trigger (no SSH, no Inngest UI).
+    // The message repeats the fields as k=v text: Better Stack rows are double-encoded, so only plain
+    // message text survives a substring grep (`--grep 'verdict=green'`).
+    const line = {
+      fn: FUNCTION_NAME,
+      verdict: verdictOf(failures),
+      trigger: event?.name ?? "unknown",
+      main_sha: mainSha ?? null,
+      event_id: eventIdOf(event, runId),
+      events: failures.map((f) => `${f.event}:${f.cause}`),
+    };
+    // Module pino at WARN, never the ctx logger (see the header): fail-open, a log failure must not red the cron.
+    try {
+      verdictLog.warn(
+        line,
+        `keyward_watch_verdict verdict=${line.verdict} trigger=${line.trigger} main_sha=${line.main_sha ?? "none"} event_id=${line.event_id} events=${line.events.join(",") || "none"}`,
+      );
+    } catch {
+      // fail-open, as emitCertReissueMarker.
+    }
   });
 
   // Liveness: the check-in is ok when the watcher could see everything. A blind read

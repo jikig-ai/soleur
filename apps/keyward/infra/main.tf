@@ -7,6 +7,8 @@
 # Doppler or GitHub. The KEK is never a Terraform input, output or state
 # attribute (Guard 3, main.test.sh).
 
+# State stays on the legacy R2 endpoint below, outside both the main and the
+# keyward Cloudflare accounts, until #13199 P4 moves it without an apply (T3).
 terraform {
   backend "s3" {
     bucket                      = "soleur-terraform-state"
@@ -37,9 +39,11 @@ terraform {
   required_version = ">= 1.7"
 }
 
-# The attended deploy token (Workers Scripts:Edit, zone Workers Routes:Edit,
-# Account API Tokens:Read). Read from ~/.config/keyward/deploy-token by
-# keyward-admin; never from Doppler.
+# The attended per-deploy token, owned by the dedicated keyward account only
+# (keyward-mint.js grants Workers Scripts Write, Account API Tokens Read and
+# Account Settings Read; no zone grant; expires after one day). keyward-admin
+# reads it from $XDG_RUNTIME_DIR/keyward/deploy-token via
+# KEYWARD_DEPLOY_TOKEN_FILE (runtime tmpfs); never from Doppler.
 provider "cloudflare" {
   api_token = var.keyward_cf_deploy_token
 
@@ -51,7 +55,7 @@ provider "cloudflare" {
 }
 
 # Creates or rotates the watcher's read-only token only. A short-lived token
-# with Account API Tokens:Edit is minted for that apply and revoked after it,
+# with Account API Tokens Write is minted for that apply and revoked after it,
 # so the long-lived deploy token is not a token minter (D1). On every other
 # apply the deploy token stands in here; its API Tokens:Read is enough to
 # refresh the watcher token, and an accidental rotation fails 403.

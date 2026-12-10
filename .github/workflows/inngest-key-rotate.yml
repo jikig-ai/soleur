@@ -228,6 +228,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       # KR_APPLY_STEP_S / 60. Phase 1 (mode=plan: Gate A and Gate B only, no apply).
       - name: Phase 1 - dedicated copy (or plan rehearsal)
@@ -273,6 +274,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       # Read-only re-admission, AFTER the environment approval (which can wait for hours) and BEFORE the POST: the link flag is
       # still 1, no related run is in flight, the same single server, and a FRESH pre-reboot boot_id (a guard-time boot_id is stale
@@ -374,6 +376,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       # KR_APPLY_STEP_S / 60. Phase 2: the app secrets only; it never mints a key.
       - name: Phase 2 - app copy

@@ -85,7 +85,7 @@ case "$MODE" in
 esac
 
 if [[ ! -f "$REDACT_ENGINE" || ! -r "$REDACT_ENGINE" ]]; then
-  echo "retrospective-redact: ADR-095 redact-engine.py not found or unreadable" >&2
+  echo "retrospective-redact: ADR-095 redact-engine.py not found or unreadable at $REDACT_ENGINE (set SOLEUR_REDACT_ENGINE_PATH, or run from a full checkout)" >&2
   exit 2
 fi
 

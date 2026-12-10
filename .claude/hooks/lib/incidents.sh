@@ -518,3 +518,21 @@ merge_disarm_only() {
       } }
     END { exit (bad || !seen) }' <<<"$raw"
 }
+
+# --- merge_disarm_hint <raw-command> -----------------------------------------
+# The one copy of the sentence a merge gate appends when it REFUSES a command that
+# carries `--disable-auto` (merge_disarm_only returned 1): a piped, chained or
+# `$PR` disarm. Without it the deny reads "commit/push before merging" and an agent
+# commits and pushes with auto-merge still armed (r13707 P1). Prints the sentence
+# with a leading space, or nothing. The raw token, never a parsed PR number (the
+# literal `<N>`); a herestring `grep -qF`, never a pipe or a `*…*` glob (quadratic
+# here). Callers: the `_deny_json` helper of pre-merge-rebase.sh and of
+# ship-unpushed-commits-gate.sh, the one place each hook builds a deny, as
+# `--arg disarm_hint "$(merge_disarm_hint "$CMD" 2>/dev/null || true)"`, so a failure
+# here costs the hint, never the deny it decorates. Placed below merge_disarm_only so
+# nothing above detect_bypass moves (the boundary-prefix census counts lines).
+merge_disarm_hint() {
+  grep -qF -- '--disable-auto' <<<"${1-}" 2>/dev/null || return 0
+  # shellcheck disable=SC2016  # the backticks and `$` are literal text in the message
+  printf '%s' ' A disarm passes this gate only as a command of its own: `gh pr merge <N> --disable-auto` with a literal PR number (no `$`), optionally `-R owner/repo`, `>/dev/null`, `2>&1`. No pipe, no quotes, no other command on the line. Run that alone first; do not commit or push to get past this.'
+}
