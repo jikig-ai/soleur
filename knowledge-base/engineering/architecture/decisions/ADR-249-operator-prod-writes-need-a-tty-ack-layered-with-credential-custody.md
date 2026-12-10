@@ -98,6 +98,14 @@ Layered (brainstorm D1): step 1 now stops the accidental agent; step 2 stops the
    error. It is registered for the `Bash` and `Monitor` tools. It skips the two-week dry-run
    expansion gate: after step 1 no correct agent run of these scripts writes, so a false-positive
    defer costs nothing. The existing three rules' whole-command read-only escape is #8662.
+   **Amended 2026-12-10:** a matched call whose envelope carries a non-empty `agent_id` (a
+   subagent) is denied with a reason instead of deferred, because a subagent cannot approve a
+   defer and a defer there silently ends it. The reason tells the subagent to hand the command to
+   the lead and stop. The operator path still defers, and the subagent check runs before the
+   session bypass. This is a liveness fix, not containment: a script written with the Write tool
+   and then run is invisible to a text gate, and `git push` to `main` is held by the server-side
+   rulesets. The hook ships in this repository's `.claude/hooks/` only, so this holds for this
+   repository's sessions, not customers'.
 6. **Approval evidence** (D6). Migration 140 adds `flag_flip_audit.approval_method` (`'tty-ack'`
    or NULL). `soleur_op_ack_or_die` sets the plain, non-exported `SOLEUR_OP_ACKED=tty-ack` after a
    typed `yes`, and the library clears it at load. `plugins/soleur/scripts/audit-flag-flip.sh`
@@ -129,6 +137,9 @@ the audit row. That widens the `approval_method` CHECK beyond `'tty-ack'`. Named
 
 ## Consequences
 
+- **Rejected 2026-12-10: keying the subagent deny on `agent_type`.** A main session started with
+  `--agent` also sends `agent_type`, so that key would deny the operator's own session. The deny
+  keys on `agent_id`, which only a subagent's envelope carries.
 - An agent can no longer complete a flag, role or Sentry-rule write by piping `yes` or passing a
   flag. It gets exit `64` before any credential is fetched. The only route left in Claude Code is a
   PTY wrapper, and the defer gate stops that **for the four scripts under their documented paths and
