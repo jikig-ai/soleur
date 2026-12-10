@@ -6,6 +6,16 @@
 #
 # Usage:
 #   fix-round-seats.sh --files <newline-or-comma file list> [--finding-seats <seat,...>]
+#   fix-round-seats.sh --print-registry
+#   fix-round-seats.sh --resolve-seat <token>
+#
+# The two read-only accessors are how review-seats-token.sh (the Review-Evidence
+# `seats=` generator and post-time check) reads the registry: one source of truth,
+# no copied seat list. `--print-registry` prints one leaf per line in registry order
+# (exit 0). `--resolve-seat` normalizes a token (a `soleur:...:leaf` id, a workflow
+# dimension key, or the artifact-file stems `simplicity` and `structural`) and prints
+# the registry leaf with exit 0; for any other token it prints NOTHING and exits 1 — a
+# model-emitted token is never echoed. Exit 2 when --resolve-seat has no value.
 #
 # stdout: one seat leaf-name per line, deduped, deterministic order (the
 # never-shed safety floor seats emit first).
@@ -42,6 +52,11 @@ fix never resolves empty — unmatched source files emit the code-quality-analys
 floor. An empty --files list emits nothing plus a `note: empty fix diff` stderr
 line (a zero-change round legitimately spawns zero seats).
 
+Read-only accessors (no --files needed):
+  --print-registry       print every registry leaf, one per line, in registry order
+  --resolve-seat <tok>   print the leaf <tok> normalizes to and exit 0; print nothing and exit 1
+                         when it is not a registry leaf
+
 Exit 0 on valid input; exit 2 on usage error.
 EOF
 }
@@ -68,6 +83,8 @@ dim_to_leaf() {
     data-migration)        echo data-migration-expert ;;
     deploy-verify)         echo deployment-verification-agent ;;
     code-simplicity)       echo code-simplicity-reviewer ;;
+    simplicity)            echo code-simplicity-reviewer ;;  # review artifact file stem
+    structural)            echo structural-enumeration ;;    # review artifact file stem
     rails-kieran)          echo kieran-rails-reviewer ;;
     rails-dhh)             echo dhh-rails-reviewer ;;
     typescript)            echo typescript-reviewer ;;
@@ -111,6 +128,18 @@ while [[ $# -gt 0 ]]; do
     --finding-seats)
       [[ $# -ge 2 ]] || { echo "fix-round-seats: --finding-seats needs a value" >&2; exit 2; }
       FINDING_SEATS="$2"; shift 2 ;;
+    --print-registry)
+      for _s in $SEAT_REGISTRY; do printf '%s\n' "$_s"; done
+      exit 0 ;;
+    --resolve-seat)
+      [[ $# -ge 2 ]] || { echo "fix-round-seats: --resolve-seat needs a value" >&2; exit 2; }
+      # Same normalization as --finding-seats below. Silent on a miss: the token is
+      # model-emitted text and must never reach stdout or stderr.
+      _tok="$(dim_to_leaf "${2##*:}")"
+      for _s in $SEAT_REGISTRY; do
+        if [[ "$_tok" == "$_s" ]]; then printf '%s\n' "$_s"; exit 0; fi
+      done
+      exit 1 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "fix-round-seats: unknown argument '$1'" >&2; exit 2 ;;
   esac

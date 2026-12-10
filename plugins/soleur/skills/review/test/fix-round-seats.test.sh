@@ -3,9 +3,10 @@
 # Tests for fix-round-seats.sh — the single path→seat map consumed by both the
 # `none`-tier panel gating and the post-panel fix-commit targeted round (ADR-267).
 #
-# The suite needs NO filesystem fixtures — the SUT is a pure argv→stdout
-# function, so every arm is an invocation plus a stdout/stderr assertion. That
-# also means there is deliberately no mktemp/assert_fixture_dir machinery.
+# The suite needs NO filesystem fixtures for the path→seat map — the SUT is a
+# pure argv→stdout function, so every arm is an invocation plus a stdout/stderr
+# assertion. The one exception is the generator's --artifact-dir rows (G3), which
+# build a throwaway directory of empty seat files under a mktemp -d root.
 #
 # Mutation axes covered (Guard 1 of the 9399 plan): per-arm membership, the
 # code-quality floor on unmatched source, multi-area unions, registry
@@ -17,6 +18,7 @@ export TMPDIR="${TMPDIR:-/var/tmp}"
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SUT="$(cd "${DIR}/../scripts" && pwd)/fix-round-seats.sh"
 WORKFLOW="$(cd "${DIR}/../workflows" && pwd)/review.workflow.js"
+GEN="$(cd "${DIR}/../scripts" && pwd)/review-seats-token.sh"
 
 passes=0
 fails=0
@@ -67,7 +69,16 @@ run() { # $1=label; rest=args — captures stdout, stderr, rc without a subshell
   ERR="$(cat "$TMPERR")"
 }
 TMPERR="$(mktemp -t fixseats-err.XXXXXXXX)"
-trap 'rm -f "$TMPERR"' EXIT
+ADIR_ROOT="$(mktemp -d -t fixseats-art.XXXXXXXX)"
+case "$ADIR_ROOT" in /*/*) ;; *) printf '[FATAL] bad artifact root %s\n' "$ADIR_ROOT" >&2; exit 2 ;; esac
+trap 'rm -f "$TMPERR"; rm -rf "$ADIR_ROOT"' EXIT
+
+# rung: run the generator (review-seats-token.sh) the way run() runs the map.
+rung() { # $1=label; rest=args
+  local label; label="$1"; : "$label"; shift
+  OUT="$(bash "$GEN" "$@" 2>"$TMPERR")"; RC=$?
+  ERR="$(cat "$TMPERR")"
+}
 
 # ── ARM 1: migration path → data-integrity + data-migration (+ deploy-verify) ──
 run mig --files 'apps/web-platform/supabase/migrations/20990101000000_x.sql'
@@ -270,6 +281,175 @@ run tsfindid --files 'docs/guide.md' --finding-seats 'soleur:engineering:review:
 assert "canonical id normalizes to typescript-reviewer" \
   'grep -qx "typescript-reviewer" <<<"$OUT" && ! grep -q "unknown-seat" <<<"$ERR"' "out=$OUT err=$ERR"
 
+# ── ARM 16 (R1-R4): the registry accessors the seats generator reads ──────────
+# `--print-registry` and `--resolve-seat` are read-only and need no --files: the
+# generator and the post-time check read the registry here, never a copied list.
+_lit="$(sed -n "s/^SEAT_REGISTRY='\(.*\)'\$/\1/p" "$SUT")"
+run pr --print-registry
+assert "R1: --print-registry exits 0 and prints one leaf per line, equal to the SEAT_REGISTRY literal" \
+  '[[ "$RC" -eq 0 && -n "$_lit" && "$(tr "\n" " " <<<"$OUT")" == "$_lit " ]]' "rc=$RC out=$OUT lit=$_lit"
+assert "R1: --print-registry holds no duplicate and every leaf is in the workflow-derived registry" \
+  '[[ -z "$(sort <<<"$OUT" | uniq -d)" && -z "$(comm -23 <(sort -u <<<"$OUT") <(registry | sort -u))" ]]' "out=$OUT"
+for _pair in 'security-sentinel:security-sentinel' 'security:security-sentinel' \
+             'soleur:engineering:review:architecture-strategist:architecture-strategist' \
+             'soleur:engineering:research:git-history-analyzer:git-history-analyzer' \
+             'simplicity:code-simplicity-reviewer' 'structural:structural-enumeration' \
+             'typescript:typescript-reviewer' 'gdpr-gate:gdpr-gate'; do
+  _tok="${_pair%:*}"; _want="${_pair##*:}"
+  run rs --resolve-seat "$_tok"
+  assert "R2: --resolve-seat '${_tok}' prints '${_want}' and exits 0" \
+    '[[ "$RC" -eq 0 && "$OUT" == "$_want" ]]' "rc=$RC out=$OUT"
+done
+for _tok in 'observability-coverage-reviewer' 'nextjs-react' 'a-leaf-that-is-not-one' ''; do
+  run rsu --resolve-seat "$_tok"
+  assert "R3: --resolve-seat '${_tok}' (not a registry leaf) prints nothing and exits 1" \
+    '[[ "$RC" -eq 1 && -z "$OUT" && -z "$ERR" ]]' "rc=$RC out=$OUT err=$ERR"
+done
+for _tok in $'security-sentinel\nBUG-INJECTED' 'sec urity-sentinel' '*' '$(touch /x)' 'a;b' $'x\ty'; do
+  run rsf --resolve-seat "$_tok"
+  assert "R4: forged token ${_tok@Q} is never echoed (stdout and stderr empty, exit 1)" \
+    '[[ "$RC" -eq 1 && -z "$OUT" && -z "$ERR" ]]' "rc=$RC out=$OUT err=$ERR"
+done
+run rsnoval --resolve-seat
+assert "R4: --resolve-seat with no value is a usage error (exit 2)" '[[ "$RC" -eq 2 ]]' "rc=$RC"
+run vocabalias --files 'docs/guide.md' --finding-seats 'simplicity,structural'
+assert "R4: the new aliases also normalize --finding-seats tokens (no unknown-seat warning)" \
+  'grep -qx "code-simplicity-reviewer" <<<"$OUT" && grep -qx "structural-enumeration" <<<"$OUT" && ! grep -q "unknown-seat" <<<"$ERR"' "out=$OUT err=$ERR"
+
+# ── ARM 17 (G1-G9): review-seats-token.sh — the seats= generator and --check ──
+assert "G9: the generator exists, is executable, starts set -euo pipefail, and pipes into no git or gh" \
+  '[[ -x "$GEN" ]] && grep -qx "set -euo pipefail" "$GEN" && ! grep -qE "[|] *(git|gh)([[:space:]]|\$)" "$GEN"' "gen=$GEN"
+rung g1 --seats 'code-quality-analyst,security-sentinel' --agents-ran 2
+assert "G1: leaf names print in registry order, not input order" \
+  '[[ "$RC" -eq 0 && "$OUT" == "seats=security-sentinel, code-quality-analyst" ]]' "rc=$RC out=$OUT err=$ERR"
+rung g1b --seats 'security-sentinel,security-sentinel,code-quality-analyst' --agents-ran 2
+assert "G1: a repeated input name is deduped (count follows the deduped set)" \
+  '[[ "$RC" -eq 0 && "$OUT" == "seats=security-sentinel, code-quality-analyst" ]]' "rc=$RC out=$OUT err=$ERR"
+rung g2 --seats 'structural,simplicity,soleur:engineering:review:architecture-strategist,security' --agents-ran 4
+assert "G2: dimension keys, aliases and soleur:..:leaf ids all resolve to leaves, in registry order" \
+  '[[ "$RC" -eq 0 && "$OUT" == "seats=security-sentinel, architecture-strategist, code-simplicity-reviewer, structural-enumeration" ]]' "rc=$RC out=$OUT err=$ERR"
+
+# G3: --artifact-dir — one seat per returned seat file, stems are dimension keys.
+_ad="$ADIR_ROOT/art"; mkdir -p "$_ad"
+for _stem in security architecture simplicity structural git-history; do : > "$_ad/${_stem}.md"; done
+rung g3 --artifact-dir "$_ad" --agents-ran 5
+assert "G3: artifact-dir file stems (dimension keys) print as registry leaves" \
+  '[[ "$RC" -eq 0 && "$OUT" == "seats=security-sentinel, git-history-analyzer, architecture-strategist, code-simplicity-reviewer, structural-enumeration" ]]' "rc=$RC out=$OUT err=$ERR"
+rung g3b --artifact-dir "$_ad" --seats 'structural-enumeration,git-history,simplicity,architecture-strategist,security-sentinel' --agents-ran 5
+assert "G3: --seats and --artifact-dir that name the same set print the same line" \
+  '[[ "$RC" -eq 0 && "$OUT" == "$(bash "$GEN" --artifact-dir "$_ad" --agents-ran 5)" ]]' "rc=$RC out=$OUT err=$ERR"
+rung g3c --artifact-dir "$_ad" --seats 'security,architecture,simplicity,structural' --agents-ran 4
+assert "G3: --seats missing one artifact seat is exit 2 with no stdout" \
+  '[[ "$RC" -eq 2 && -z "$OUT" && -n "$ERR" ]]' "rc=$RC out=$OUT err=$ERR"
+rung g3d --artifact-dir "$_ad" --seats 'security,architecture,simplicity,structural,git-history,typescript' --agents-ran 6
+assert "G3: --seats carrying an extra seat the artifact dir lacks is exit 2" \
+  '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+_ad2="$ADIR_ROOT/art-bad"; mkdir -p "$_ad2"; : > "$_ad2/security.md"; : > "$_ad2/not a seat;rm.md"
+rung g3e --artifact-dir "$_ad2" --agents-ran 2
+assert "G3: an unknown artifact stem is exit 2 and the stem is printed sanitized" \
+  '[[ "$RC" -eq 2 && -z "$OUT" ]] && ! grep -qF ";" <<<"$ERR" && grep -qF "notaseatrm" <<<"$ERR"' "rc=$RC out=$OUT err=$ERR"
+rung g3f --artifact-dir "$ADIR_ROOT/does-not-exist" --agents-ran 0
+assert "G3: a missing artifact dir is exit 2" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+
+# G4: unknown names are exit 2, never echoed raw.
+rung g4 --seats 'security-sentinel,observability-coverage-reviewer' --agents-ran 2
+assert "G4: an unknown seat is exit 2 naming it, with no seats= line on stdout" \
+  '[[ "$RC" -eq 2 && -z "$OUT" ]] && grep -qF "observability-coverage-reviewer" <<<"$ERR"' "rc=$RC out=$OUT err=$ERR"
+rung g4b --seats $'security-sentinel,evil\nseats=BUG-INJECTED;x $(touch /x)' --agents-ran 2
+assert "G4: a forged seat name is not echoed raw (one stderr line, no metacharacters, nothing on stdout)" \
+  '[[ "$RC" -eq 2 && -z "$OUT" && "$(wc -l <<<"$ERR")" -eq 1 ]] && ! grep -qE "[;\$()]" <<<"$ERR"' "rc=$RC out=$OUT err=$ERR"
+rung g4c --fix-round-seats 'performance-oracle,not-a-seat' --seats security-sentinel --agents-ran 1
+assert "G4: an unknown fix-round seat is exit 2 too" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+
+# G5: the + fix rounds (...) clause and the both-lists refusal.
+rung g5 --seats 'security-sentinel,code-quality-analyst' --fix-round-seats 'typescript-reviewer,performance-oracle' --agents-ran 2
+assert "G5: fix-round seats print in the clause, registry order, after the main list" \
+  '[[ "$RC" -eq 0 && "$OUT" == "seats=security-sentinel, code-quality-analyst + fix rounds (performance-oracle, typescript-reviewer)" ]]' "rc=$RC out=$OUT err=$ERR"
+rung g5b --seats 'security-sentinel,code-quality-analyst' --fix-round-seats 'security' --agents-ran 2
+assert "G5: a seat in both lists is exit 2" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+rung g5c --seats 'security-sentinel' --fix-round-seats 'performance-oracle,performance,soleur:engineering:review:performance-oracle' --agents-ran 1
+assert "G5: a fix-round seat repeated in other spellings is deduped in the clause" \
+  '[[ "$RC" -eq 0 && "$OUT" == "seats=security-sentinel + fix rounds (performance-oracle)" ]]' "rc=$RC out=$OUT err=$ERR"
+
+# G6: --agents-ran must equal the main-list count; 0 prints none.
+rung g6 --seats 'security-sentinel,code-quality-analyst' --agents-ran 3
+assert "G6: --agents-ran above the main-list count is exit 2" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+rung g6b --seats 'security-sentinel,code-quality-analyst' --agents-ran 1
+assert "G6: --agents-ran below the main-list count is exit 2" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+rung g6c --seats '' --agents-ran 0
+assert "G6: no seats with --agents-ran 0 prints seats=none" '[[ "$RC" -eq 0 && "$OUT" == "seats=none" ]]' "rc=$RC out=$OUT err=$ERR"
+rung g6d --seats '' --agents-ran 2
+assert "G6: no seats with --agents-ran 2 is exit 2" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+rung g6e --seats 'security-sentinel' --agents-ran two
+assert "G6: a non-numeric --agents-ran is exit 2" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+rung g6f --seats 'security-sentinel,,code-quality-analyst' --agents-ran 2
+assert "G6: an empty element inside the csv is exit 2" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+rung g6g --agents-ran 0
+assert "G6: neither --seats nor --artifact-dir is a usage error (exit 2)" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+rung g6h --bogus
+assert "G6: an unknown flag is a usage error (exit 2)" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+
+# G7: --check reasons. `chk` prints stdout and returns the script's rc via RC.
+chk() { rung chk --check "$@"; }
+chk 'security-sentinel, code-quality-analyst'
+assert "G7: --check ok prints ok count=<k> and exits 0" '[[ "$RC" -eq 0 && "$OUT" == "ok count=2" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel, code-quality-analyst' --expect-count 2
+assert "G7: --check with a matching --expect-count is ok" '[[ "$RC" -eq 0 && "$OUT" == "ok count=2" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel, code-quality-analyst + fix rounds (performance-oracle, typescript-reviewer)' --expect-count 2
+assert "G7: the + fix rounds clause is not counted toward N" '[[ "$RC" -eq 0 && "$OUT" == "ok count=2" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel, code-quality-analyst, performance-oracle' --expect-count 2
+assert "G7: a fix-round seat moved into the main list reds on count" '[[ "$RC" -eq 1 && "$OUT" == "bad: count=3 expected=2" ]]' "rc=$RC out=$OUT"
+chk 'none' --expect-count 0
+assert "G7: none with --expect-count 0 is ok count=0" '[[ "$RC" -eq 0 && "$OUT" == "ok count=0" ]]' "rc=$RC out=$OUT"
+chk 'none' --expect-count 2
+assert "G7: none with --expect-count 2 reds on count" '[[ "$RC" -eq 1 && "$OUT" == "bad: count=0 expected=2" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel, observability-coverage-reviewer'
+assert "G7: an unknown token in the main list is bad: unknown-seat:<token>" \
+  '[[ "$RC" -eq 1 && "$OUT" == "bad: unknown-seat:observability-coverage-reviewer" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel + fix rounds (performance-oracle, observability-coverage-reviewer)'
+assert "G7: an unknown token only in the clause is bad too (the check covers the clause)" \
+  '[[ "$RC" -eq 1 && "$OUT" == "bad: unknown-seat:observability-coverage-reviewer" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel, code-quality-analyst, observability-coverage-reviewer'
+assert "G7: a valid first token followed by an unknown LAST token is bad (no stop at the first member)" \
+  '[[ "$RC" -eq 1 && "$OUT" == "bad: unknown-seat:observability-coverage-reviewer" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel, security-sentinel'
+assert "G7: a seat twice in one list is bad: duplicate-seat" '[[ "$RC" -eq 1 && "$OUT" == "bad: duplicate-seat" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel + fix rounds (performance-oracle, performance-oracle)'
+assert "G7: a seat twice in the clause is bad: duplicate-seat" '[[ "$RC" -eq 1 && "$OUT" == "bad: duplicate-seat" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel, code-quality-analyst + fix rounds (security-sentinel)'
+assert "G7: a seat in both lists is bad: seat-in-both" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-both" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel,code-quality-analyst'
+assert "G7: a bare comma without the space is bad: malformed" '[[ "$RC" -eq 1 && "$OUT" == "bad: malformed" ]]' "rc=$RC out=$OUT"
+for _mal in '' 'security-sentinel,' 'security-sentinel, ' ', security-sentinel' 'security-sentinel + fix rounds ()' \
+            'security-sentinel + fix rounds (performance-oracle' 'security-sentinel + fix rounds (a) + fix rounds (b)' \
+            'security-sentinel + fix rounds (performance-oracle) tail' $'security-sentinel\ncode-quality-analyst'; do
+  chk "$_mal"
+  assert "G7: malformed value ${_mal@Q} is bad: malformed" '[[ "$RC" -eq 1 && "$OUT" == "bad: malformed" ]]' "rc=$RC out=$OUT"
+done
+chk 'security-sentinel, none'
+assert "G7: none inside a list is an unknown token, not a free pass" '[[ "$RC" -eq 1 && "$OUT" == "bad: unknown-seat:none" ]]' "rc=$RC out=$OUT"
+chk 'simplicity, security-sentinel'
+assert "G7: --check does not alias-normalize (an alias stem in the posted value is unknown)" \
+  '[[ "$RC" -eq 1 && "$OUT" == "bad: unknown-seat:simplicity" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel, evil;$(touch /x)'
+assert "G7: a forged token in --check is printed sanitized, never raw" \
+  '[[ "$RC" -eq 1 && "$OUT" == "bad: unknown-seat:eviltouchx" ]]' "rc=$RC out=$OUT"
+rung chkn --check 'security-sentinel' --expect-count x
+assert "G7: a non-numeric --expect-count is a usage error (exit 2)" '[[ "$RC" -eq 2 ]]' "rc=$RC out=$OUT err=$ERR"
+rung chkm --check
+assert "G7: --check with no value is a usage error (exit 2)" '[[ "$RC" -eq 2 ]]' "rc=$RC out=$OUT err=$ERR"
+
+# G8: the generator's output round-trips through --check, and a hand-typed variant of it fails.
+rung g8 --seats 'security-sentinel,code-quality-analyst,test-design-reviewer' --fix-round-seats 'performance-oracle' --agents-ran 3
+_gen_line="$OUT"; _gen_val="${_gen_line#seats=}"
+chk "$_gen_val" --expect-count 3
+assert "G8: a generated seats= value passes --check with the same N" '[[ "$RC" -eq 0 && "$OUT" == "ok count=3" ]]' "rc=$RC out=$OUT gen=$_gen_line"
+chk "${_gen_val/test-design-reviewer/observability-coverage-reviewer}" --expect-count 3
+assert "G8: the same value with one seat swapped for an unregistered one reds" '[[ "$RC" -eq 1 && "$OUT" == "bad: unknown-seat:observability-coverage-reviewer" ]]' "rc=$RC out=$OUT"
+rung g8b --seats '' --agents-ran 0
+chk "${OUT#seats=}" --expect-count 0
+assert "G8: the generated seats=none value passes --check with N=0" '[[ "$RC" -eq 0 && "$OUT" == "ok count=0" ]]' "rc=$RC out=$OUT"
+
 # ── Accounting conservation (ADR-193 #3) — reported directly, never via verdict helpers ──
 if [[ $((passes + fails)) -ne "$CASES" ]]; then
   printf '\n[FATAL] accounting: passes+fails (%d) != CASES (%d).\n' \
@@ -280,8 +460,8 @@ if [[ $((passes + fails)) -ne "$CASES" ]]; then
 fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ───────────
-# 38 on main + 25 ARM 15 (TypeScript) rows.
-FIXSEATS_MIN_ASSERTIONS=63
+# 38 on main + 25 ARM 15 (TypeScript) rows + 76 ARM 16/17 (registry accessors, seats generator and --check) rows.
+FIXSEATS_MIN_ASSERTIONS=139
 if (( CASES < FIXSEATS_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$FIXSEATS_MIN_ASSERTIONS" >&2

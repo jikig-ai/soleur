@@ -61,7 +61,7 @@ NOH_RE='(^|[^A-Za-z0-9_-])H(\+?=|\[[^]]*\]=)|\$\{H:?=|(read|declare|typeset|expo
 CANON_REFUSE='|| { echo "ARM_CHECK refused: no passing evidence covers the PR head; evidence=${EV:-none}; unreviewed=$(echo ${R:-none})"; exit 1; }'
 # A3/A7 whole-block pins: the fence's lines with indent stripped, compared line for line.
 CANON_FENCE=$(cat <<'EOF'
-EV=$(gh pr view PR_NUMBER --json comments --jq '[.comments[].body|select(test("^\\s*review-evidence:";"i"))]|last // ""|split("\n")[0]|select(test("; coverage=full[; ]") and test("; unresolved-P1-P2=0([; ]|$)") and ([scan("coverage=")]|length==1) and ([scan("unresolved-P1-P2=")]|length==1))|capture("^Review-Evidence: head=(?<h>[0-9a-f]{7,40})[; ]").h') \
+EV=$(gh pr view PR_NUMBER --json comments --jq '[.comments[].body|select(test("^\\s*review-evidence:";"i"))]|last // ""|split("\n")[0]|select(test("; coverage=full[; ]") and test("; unresolved-P1-P2=0([; ]|$)") and ([scan("coverage=")]|length==1) and ([scan("unresolved-P1-P2=")]|length==1))|capture("^Review-Evidence: head=(?<h>[0-9a-f]{40})[; ]").h') \
 && H=$(gh pr view PR_NUMBER --json headRefOid --jq .headRefOid) \
 && git merge-base --is-ancestor "$EV" "$H" \
 && R=$(git rev-list --first-parent --no-merges "$EV..$H") && [ -z "$R" ] \
@@ -91,7 +91,7 @@ SETTLE_FENCE_2=$(printf '%s\n%s' "$SETTLE_HEAD" "$SETTLE_TAIL_2")
 CANON_ARM='--match-head-commit "${H:?run the arm check in this call}"'
 # A3: the check's load-bearing fragments, each a literal that must appear in the canonical file.
 CANON_BODY=(
-  'EV=$(gh pr view PR_NUMBER --json comments --jq '"'"'[.comments[].body|select(test("^\\s*review-evidence:";"i"))]|last // ""|split("\n")[0]|select(test("; coverage=full[; ]") and test("; unresolved-P1-P2=0([; ]|$)") and ([scan("coverage=")]|length==1) and ([scan("unresolved-P1-P2=")]|length==1))|capture("^Review-Evidence: head=(?<h>[0-9a-f]{7,40})[; ]").h'"'"') \'
+  'EV=$(gh pr view PR_NUMBER --json comments --jq '"'"'[.comments[].body|select(test("^\\s*review-evidence:";"i"))]|last // ""|split("\n")[0]|select(test("; coverage=full[; ]") and test("; unresolved-P1-P2=0([; ]|$)") and ([scan("coverage=")]|length==1) and ([scan("unresolved-P1-P2=")]|length==1))|capture("^Review-Evidence: head=(?<h>[0-9a-f]{40})[; ]").h'"'"') \'
   '&& git merge-base --is-ancestor "$EV" "$H" \'
   '&& R=$(git rev-list --first-parent --no-merges "$EV..$H") && [ -z "$R" ] \'
 )
@@ -536,6 +536,7 @@ m22b() { edit "$1/$CANON" '  && R=$(git rev-list --first-parent --no-merges "$EV
 m22c() { edit "$1/$CANON" '|last // ""|' '|first // ""|'; }
 m22d() { edit "$1/$CANON" ' and ([scan("coverage=")]|length==1) and ([scan("unresolved-P1-P2=")]|length==1)' ''; }
 m22e() { edit "$1/$CANON" 'capture("^Review-Evidence: head=' 'capture("head='; }
+m22f() { edit "$1/$CANON" '(?<h>[0-9a-f]{40})' '(?<h>[0-9a-f]+)'; }
 m23()  { edit "$1/$MON" "only through $SETTLE_PATH" 'only through ship/references/settle-then-admin-merge.md'; }
 m24a() { edit "$1/plugins/soleur/skills/product-roadmap/SKILL.md" "$SS_LINE" 'gh pr merge `echo <number>` --squash --auto && \'$'\n'"$SS_LINE"; }
 m24b() { edit "$1/plugins/soleur/skills/ship/SKILL.md" "$SHIP_ANCHOR" "$SHIP_ANCHOR"$'\n\n''```bash'$'\n''gh pr merge `echo 7` --squash --auto'$'\n''```'; }
@@ -621,6 +622,7 @@ row M22b A3 m22b 'rev-list --first-parent'
 row M22c A3 m22c '|last // ""'
 row M22d A3 m22d 'length==1'
 row M22e A3 m22e '^Review-Evidence: head='
+row M22f A3 m22f 'canonical check fragment missing'
 row M23 A5 m23 'monitor-pr-checks.sh not-armed line does not name plugins/soleur/skills/ship'
 row M24a A1 m24a 'product-roadmap/SKILL.md:'
 row M24b A1 m24b 'ship/SKILL.md:'
@@ -713,11 +715,14 @@ else
   printf 'gh %s\n' "$*" >> "$SC_DIR/refused"; echo "gh stub: unexpected call: $*" >&2; exit 64
 fi
 STUBEOF
-# Stub git: `rev-parse HEAD` prints the local (trailer) head; `merge-base --is-ancestor A B` holds only for A = B.
+# Stub git: `rev-parse HEAD` prints the local (trailer) head; `merge-base --is-ancestor A B` holds only for A = B;
+# `log -1 --format=%(trailers:key=Reviewed-Coverage,valueonly)` (the fence's one trailer read) prints the REAL captured
+# shape: no trailer -> a single empty line; a trailer -> its value line(s) from $SC_DIR/trailer plus a blank terminator.
 cat > "$SC/bin/git" <<'STUBEOF'
 #!/usr/bin/env bash
 printf 'git %s\n' "$*" >> "$SC_DIR/calls"
 if [[ "$*" == "rev-parse HEAD" ]]; then printf '%s\n' "$SC_LOCAL_HEAD"
+elif [[ "$*" == "log -1 --format=%(trailers:key=Reviewed-Coverage,valueonly)" ]]; then { [[ -f "$SC_DIR/trailer" ]] && cat "$SC_DIR/trailer"; echo; }
 elif [[ "$1 $2" == "merge-base --is-ancestor" ]]; then [[ "$3" == "$4" ]]
 else printf 'git %s\n' "$*" >> "$SC_DIR/refused"; echo "git stub: unexpected call: $*" >&2; exit 64; fi
 STUBEOF
@@ -726,9 +731,15 @@ SC_TRAILER=$(printf 'a%.0s' {1..40})    # the reviewed head: the local trailer c
 SC_PARENT=$(printf 'b%.0s' {1..40})     # the PR head on the remote, the trailer's parent
 SC_OTHER=$(printf 'c%.0s' {1..40})
 SC_JQ='.issue_url + "\n" + .body'     # the exact --jq expression the fence passes; any other argv is refused
+# The harness exports the REAL plugin root: the fence resolves its checker through it. `seats=` values are never typed
+# for an honest comment: they are the real generator's output over real registry leaves.
+SC_PLUGIN_ROOT="$REPO_ROOT/plugins/soleur"
+SC_GEN="$SC_PLUGIN_ROOT/skills/review/scripts/review-seats-token.sh"
+sc_gen() { bash "$SC_GEN" "$@"; }
+SC_SEATS=$(sc_gen --seats 'security-sentinel,code-quality-analyst' --agents-ran 2) || { echo "[FATAL] the real seats generator failed: $SC_GEN" >&2; exit 2; }
 SC_URL='https://github.com/example-org/example-repo/pull/7#issuecomment-1001'
-sc_line() { # <head> <coverage> <n> : the template's first line
-  printf 'Review-Evidence: head=%s; soleur:review ran; coverage=%s; tier=aggregate pattern; seats=a,b; missing=none; domain-ruling=none; unresolved-P1-P2=%s; merge gate = agent review + green CI; no human approval required for non-production-mutating changes\n' "$1" "$2" "$3"
+sc_line() { # <head> <coverage> <n> [seats field, default the generator's two-seat line] : the template's first line
+  printf 'Review-Evidence: head=%s; soleur:review ran; coverage=%s; tier=aggregate pattern; %s; missing=none; domain-ruling=none; unresolved-P1-P2=%s; merge gate = agent review + green CI; no human approval required for non-production-mutating changes\n' "$1" "$2" "${4-$SC_SEATS}" "$3"
 }
 # sc_row <id> <want: ok|bad|unread> <remote head> <setup fn> [reason substring] [posted URL]
 # The posted comment is id 1001 on PR 7; setup writes the bodies. ok exits 0, bad exits 1, unread exits 2.
@@ -740,7 +751,11 @@ sc_row() {
   : > "$d/calls"; : > "$d/refused"
   "$setup" "$d"
   printf '%s' "${SC_FENCE//POSTED_URL/$url}" > "$d/fence.sh"
-  out=$(cd "$SC/work" && SC_DIR="$d" SC_JQ="$SC_JQ" SC_LOCAL_HEAD="$SC_TRAILER" SC_REMOTE_HEAD="$remote" PATH="$SC/bin:$PATH" bash "$d/fence.sh" 2>&1); rc=$?
+  # The plugin root is the real one unless a row's setup writes $d/root: a path, or UNSET to drop the variable.
+  local root="$SC_PLUGIN_ROOT" rootenv
+  [[ -f "$d/root" ]] && root=$(<"$d/root")
+  if [[ "$root" == UNSET ]]; then rootenv=(-u CLAUDE_PLUGIN_ROOT); else rootenv=("CLAUDE_PLUGIN_ROOT=$root"); fi
+  out=$(cd "$SC/work" && env "${rootenv[@]}" SC_DIR="$d" SC_JQ="$SC_JQ" SC_LOCAL_HEAD="$SC_TRAILER" SC_REMOTE_HEAD="$remote" PATH="$SC/bin:$PATH" bash "$d/fence.sh" 2>&1); rc=$?
   case "$want" in ok) wrc=0 ;; bad) wrc=1 ;; *) wrc=2 ;; esac
   if [[ -s "$d/refused" ]]; then fail "$id the fence made a call the stubs refuse: $(tr '\n' '|' < "$d/refused")"
   elif (( rc == wrc )) && grep -q "^EVIDENCE_FORMAT $want" <<<"$out" && grep -qF -- "$why" <<<"$out"; then
@@ -761,6 +776,39 @@ sc_nocov()    { sc_line "$SC_TRAILER" full 0 | sed 's/ coverage=full;//' > "$1/1
 sc_noread()   { :; }   # no 1001.body: both reads 404
 sc_otherpr()  { sc_valid "$1"; echo 'https://api.github.com/repos/example-org/example-repo/issues/17' > "$1/1001.issue"; }
 sc_prfail()   { sc_valid "$1"; : > "$1/pr-fail"; }
+# --- seats= rows (SC16-SC27): the value is validated against the registry and, when HEAD carries one, the trailer's N ---
+# sc_post <dir> <seats field> [trailer value line(s)]: a full, unresolved-0 comment with the given seats field.
+sc_post() { sc_line "$SC_TRAILER" full 0 "$2" > "$1/1001.body"; cp "$1/1001.body" "$1/latest.body"; if [[ -n "${3-}" ]]; then printf '%s\n' "$3" > "$1/trailer"; fi; return 0; }
+sc_s16() { sc_post "$1" "$SC_SEATS" 'full 2/2 agents'; }
+sc_s17() { sc_post "$1" "$(sc_gen --seats 'security-sentinel,code-quality-analyst' --fix-round-seats 'performance-oracle,typescript-reviewer' --agents-ran 2)" 'full 2/2 agents'; }
+sc_s18() { sc_post "$1" "$(sc_gen --seats '' --agents-ran 0)" 'inline-fallback 0/11 agents'; }
+sc_s16b() { sc_post "$1" "$(sc_gen --seats 'test-design-reviewer,agent-native-reviewer,user-impact-reviewer' --agents-ran 3)" 'degraded 3/11 agents (missing: a, b)'; }
+sc_s16c() { mkdir -p "$1/art"; local s; for s in security architecture simplicity structural git-history; do : > "$1/art/$s.md"; done
+  sc_post "$1" "$(sc_gen --artifact-dir "$1/art" --agents-ran 5)" 'full 5/5 agents'; }
+sc_s19a() { sc_post "$1" "$SC_SEATS"; }
+sc_s19b() { sc_post "$1" "$SC_SEATS" 'unknown'; }
+sc_s19c() { sc_post "$1" "$SC_SEATS" $'full 2/2 agents\ndegraded 1/2 agents'; }
+sc_s19d() { sc_post "$1" "$SC_SEATS" 'sequential-fallback 5/5 agents'; }
+sc_s19e() { sc_post "$1" "$SC_SEATS" 'reduced 9/11 agents'; }
+sc_s19f() { sc_post "$1" "$SC_SEATS" 'full 3/3 agents'; }
+sc_s20() { sc_post "$1" 'seats=security-sentinel, observability-coverage-reviewer' 'full 2/2 agents'; }
+sc_s21() { sc_post "$1" 'seats=security-sentinel, code-quality-analyst + fix rounds (observability-coverage-reviewer)' 'full 2/2 agents'; }
+sc_s22() { sc_post "$1" 'seats=security-sentinel, code-quality-analyst, nextjs-react' 'full 3/3 agents'; }
+sc_s23() { sc_post "$1" 'seats=security-sentinel, code-quality-analyst, performance-oracle' 'full 2/2 agents'; }
+sc_s24() { sc_post "$1" 'seats=security-sentinel, code-quality-analyst + fix rounds (security-sentinel)' 'full 2/2 agents'; }
+sc_s24b() { sc_post "$1" 'seats=security-sentinel, security-sentinel' 'full 2/2 agents'; }
+sc_s24c() { sc_post "$1" 'seats=security-sentinel,code-quality-analyst' 'full 2/2 agents'; }
+sc_s24d() { sc_post "$1" "$SC_SEATS; $SC_SEATS" 'full 2/2 agents'; }
+sc_s24e() { sc_line "$SC_TRAILER" full 0 | sed 's/ seats=[^;]*;//' > "$1/1001.body"; cp "$1/1001.body" "$1/latest.body"; printf '%s\n' 'full 2/2 agents' > "$1/trailer"; }
+sc_s24f() { sc_post "$1" 'seats=' 'full 2/2 agents'; }
+sc_s25a() { sc_s16 "$1"; printf '%s' UNSET > "$1/root"; }
+sc_s25b() { sc_s16 "$1"; mkdir -p "$1/emptyroot" && printf '%s' "$1/emptyroot" > "$1/root"; }
+sc_s25c() { sc_s16 "$1"; mkdir -p "$1/silentroot/skills/review/scripts" && : > "$1/silentroot/skills/review/scripts/review-seats-token.sh" && printf '%s' "$1/silentroot" > "$1/root"; }
+sc_s25d() { sc_s16 "$1"; mkdir -p "$1/junkroot/skills/review/scripts" && printf '#!/usr/bin/env bash\necho fine\n' > "$1/junkroot/skills/review/scripts/review-seats-token.sh" && printf '%s' "$1/junkroot" > "$1/root"; }
+# The 11413 first comment's seat line (eleven names, the count matched; two were never main-panel seats and one is no registry leaf).
+SC_REPLAY='seats=architecture-strategist, security-sentinel, code-quality-analyst, test-design-reviewer, pattern-recognition-specialist, code-simplicity-reviewer, data-integrity-guardian, performance-oracle, agent-native-reviewer, observability-coverage-reviewer, user-impact-reviewer'
+sc_s26() { sc_post "$1" "$SC_REPLAY" 'full 11/11 agents'; }
+sc_s27() { sc_line "${SC_TRAILER:0:7}" full 0 > "$1/1001.body"; cp "$1/1001.body" "$1/latest.body"; printf '%s\n' 'full 2/2 agents' > "$1/trailer"; }
 sc_row SC1-valid-full ok "$SC_TRAILER" sc_valid
 sc_row SC2-degraded-honest ok "$SC_TRAILER" sc_degraded
 sc_row SC3-unpushed-trailer-head ok "$SC_PARENT" sc_valid
@@ -776,11 +824,58 @@ sc_row SC12-unsubstituted-url unread "$SC_TRAILER" sc_valid 'comment-id=none' 'P
 sc_row SC13-both-reads-fail unread "$SC_TRAILER" sc_noread 'read empty or failed twice'
 sc_row SC14-comment-not-on-pr bad "$SC_TRAILER" sc_otherpr 'comment-not-on-pr'
 sc_row SC15-pr-number-read-fails unread "$SC_TRAILER" sc_prfail 'pr=none'
+sc_row SC16-generated-ok-count-equal ok "$SC_TRAILER" sc_s16 'seat-count=2'
+sc_row SC16b-generated-other-leaves-degraded-trailer ok "$SC_TRAILER" sc_s16b 'seat-count=3'
+sc_row SC16c-generated-from-artifact-dir-stems ok "$SC_TRAILER" sc_s16c 'seat-count=5'
+sc_row SC17-generated-with-fix-rounds-clause ok "$SC_TRAILER" sc_s17 'seat-count=2'
+sc_row SC18-none-count-zero ok "$SC_TRAILER" sc_s18 'seat-count=0'
+sc_row SC19-no-trailer-unchecked ok "$SC_TRAILER" sc_s19a 'seat-count=unchecked'
+sc_row SC19b-trailer-unknown-unchecked ok "$SC_TRAILER" sc_s19b 'seat-count=unchecked'
+sc_row SC19c-trailer-multi-value-unchecked ok "$SC_TRAILER" sc_s19c 'seat-count=unchecked'
+sc_row SC19d-trailer-sequential-fallback-unchecked ok "$SC_TRAILER" sc_s19d 'seat-count=unchecked'
+sc_row SC19e-trailer-reduced-unchecked ok "$SC_TRAILER" sc_s19e 'seat-count=unchecked'
+sc_row SC19f-trailer-count-differs bad "$SC_TRAILER" sc_s19f 'seats: count=2 expected=3'
+sc_row SC20-unknown-token-main bad "$SC_TRAILER" sc_s20 'seats: unknown-seat:observability-coverage-reviewer'
+sc_row SC21-unknown-token-clause-only bad "$SC_TRAILER" sc_s21 'seats: unknown-seat:observability-coverage-reviewer'
+sc_row SC22-valid-first-unknown-last bad "$SC_TRAILER" sc_s22 'seats: unknown-seat:nextjs-react'
+sc_row SC23-fix-round-seat-moved-into-main bad "$SC_TRAILER" sc_s23 'seats: count=3 expected=2'
+sc_row SC24-seat-in-both-lists bad "$SC_TRAILER" sc_s24 'seats: seat-in-both'
+sc_row SC24b-seat-twice bad "$SC_TRAILER" sc_s24b 'seats: duplicate-seat'
+sc_row SC24c-bare-comma-malformed bad "$SC_TRAILER" sc_s24c 'seats: malformed'
+sc_row SC24d-two-seats-fields bad "$SC_TRAILER" sc_s24d 'seats: malformed'
+sc_row SC24e-no-seats-field bad "$SC_TRAILER" sc_s24e 'seats: malformed'
+sc_row SC24f-empty-seats-field bad "$SC_TRAILER" sc_s24f 'seats: malformed'
+sc_row SC25a-plugin-root-unset unread "$SC_TRAILER" sc_s25a 'Base directory'
+sc_row SC25b-checker-script-absent unread "$SC_TRAILER" sc_s25b 'Base directory'
+sc_row SC25c-checker-prints-nothing unread "$SC_TRAILER" sc_s25c 'Base directory'
+sc_row SC25d-checker-prints-no-verdict unread "$SC_TRAILER" sc_s25d 'Base directory'
+sc_row SC26-replay-11413-seat-line bad "$SC_TRAILER" sc_s26 'seats: unknown-seat:observability-coverage-reviewer'
+sc_row SC27-seven-hex-head bad "$SC_TRAILER" sc_s27 'first-line=Review-Evidence'
+
+# ── arm check: the evidence head capture takes 40 hex only ─────────────────────────────────────────────────────
+# The jq expression is cut from the canonical arm-check fence itself (never retyped) and run by the real jq over a
+# synthesized `gh pr view --json comments` payload. A 7- or 39-hex head selects nothing (-> `evidence=none`); a
+# 40-hex head selects itself, so the filter is not simply broken.
+echo "== arm-check capture rows (a short evidence head selects no head)"
+AC_LINE=$(grep -m1 -F 'EV=$(gh pr view PR_NUMBER --json comments --jq ' "$REPO_ROOT/$CANON")
+AC_EXPR="${AC_LINE#*--jq \'}"; AC_EXPR="${AC_EXPR%\') \\}"
+ac_row() { # <id> <head> <want: the head printed, or empty for "selects nothing">
+  CASES_RUN=$((CASES_RUN + 1))
+  local id="$1" head="$2" want="$3" body got
+  if [[ -z "$AC_EXPR" || "$AC_EXPR" == "$AC_LINE" ]] || ! command -v jq >/dev/null; then fail "$id could not cut the capture expression from $CANON or jq is missing"; return; fi
+  body=$(sc_line "$head" full 0)
+  got=$(jq -n --arg b "$body" '{comments:[{body:$b}]}' | jq -r "$AC_EXPR" 2>&1) || true
+  if [[ "$got" == "$want" ]]; then pass "$id arm-check capture of a ${#head}-hex head: ${want:-selects nothing}"
+  else fail "$id want '${want}' from a ${#head}-hex head, got '$got'"; fi
+}
+ac_row AC1-forty-hex-selected "$SC_TRAILER" "$SC_TRAILER"
+ac_row AC2-seven-hex-selects-nothing "${SC_TRAILER:0:7}" ''
+ac_row AC3-thirty-nine-hex-selects-nothing "${SC_TRAILER:0:39}" ''
 
 echo
 echo "passes=$passes fails=$fails cases=$CASES_RUN"
 # The floor is a multi-line block with its bound directly above, so guard-vacuity-floor can build its mutant.
-MIN_CASES=96  # 71 mutation rows + 10 harness rows + 15 self-check rows, raised in the same edit that adds a row
+MIN_CASES=127  # 72 mutation rows + 10 harness rows + 42 self-check rows (15 format-parse + 27 seats= rows SC16-SC27) + 3 arm-check capture rows, raised in the same edit that adds a row
 if (( CASES_RUN < MIN_CASES )); then
   printf '[FATAL] only %s rows ran (want >= %s)\n' "$CASES_RUN" "$MIN_CASES" >&2
   exit 1
