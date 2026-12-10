@@ -17,19 +17,19 @@ Plan: `knowledge-base/project/plans/2026-12-10-feat-fix-round-cap-and-shared-hcl
 
 ## 2. Half B — parity suite readers (#13917), in ruling-G8 slice order
 
-- [ ] 2.1 Slice 1: write `equivalence-sweep.ts`; pure move of the lexer core to `plugins/soleur/test/lib/hcl-text.ts`; sweep = 0 diffs; record in `equivalence-sweep.md`.
-- [ ] 2.2 Slice 2: rename (82 sites → `stripHclComments` / `stripYamlViaHclRules`); per-kind table; sweep = 0.
-- [ ] 2.3 Slice 3: Guard 4 RED rows; `hclBlockEnd`; route `extractTerraformDataResources`, `tfResourceBody`; sweep.
-- [ ] 2.4 Slice 4: RED row; `function shellLogicalLines`; route `g2Code`; sweep.
-- [ ] 2.5 Slice 6: Guard 5 RED rows; blank-text reads in `isSshProvisioned` + bridge `prevent_destroy`; reword PARSER ASSUMPTIONS (3); sweep.
-- [ ] 2.6 Slice 7: null-body RED row.
-- [ ] 2.7 Slice 8: Guard 6 RED rows; memo budget; record cache peaks; sweep.
-- [ ] 2.8 Bump `TEST_FLOOR` in each slice that adds rows (AC9 equality).
+- [x] 2.1 Slice 1: write `equivalence-sweep.ts`; pure move of the lexer core to `plugins/soleur/test/lib/hcl-text.ts`; sweep = 0 diffs; record in `equivalence-sweep.md`.
+- [x] 2.2 Slice 2: rename (82 sites → `stripHclComments` / `stripYamlViaHclRules`); per-kind table; sweep = 0.
+- [x] 2.3 Slice 3: Guard 4 RED rows; `hclBlockEnd`; route `extractTerraformDataResources`, `tfResourceBody`; sweep.
+- [x] 2.4 Slice 4: RED row; `function shellLogicalLines`; route `g2Code`; sweep.
+- [x] 2.5 Slice 6: Guard 5 RED rows; blank-text reads in `isSshProvisioned` + bridge `prevent_destroy`; reword PARSER ASSUMPTIONS (3); sweep.
+- [x] 2.6 Slice 7: null-body RED row.
+- [x] 2.7 Slice 8: Guard 6 RED rows; memo budget; record cache peaks; sweep.
+- [x] 2.8 Bump `TEST_FLOOR` in each slice that adds rows (AC9 equality).
 
 ## 3. Half C — wording and rows (slice 9)
 
 - [x] 3.1 `ship-battery-refusal-wait.test.sh` F loop over three literals + `print_results` floor; `battery-refusal-wait.md` three triggers; `ship-battery-owed.test.sh` T11 comment.
-- [ ] 3.2 Row for `hclLexText` passing `hclText = true`; the `word.` heredoc probe (row + fix, or recorded probe).
+- [x] 3.2 Row for `hclLexText` passing `hclText = true`; the `word.` heredoc probe (row + fix, or recorded probe).
 
 ## 4. Verification
 
