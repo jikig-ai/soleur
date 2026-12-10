@@ -1,0 +1,36 @@
+# Tasks — feat-one-shot-13922-13917-fix-round-cap-hcl-lexer
+
+Plan: `knowledge-base/project/plans/2026-12-10-feat-fix-round-cap-and-shared-hcl-lexer-plan.md` (the single source; tasks below only order the work). Closes #13922, #13917; descoped items tracked in #13940.
+
+## 1. Half A — escalation cap (#13922)
+
+- [ ] 1.1 RED: Guard 2 rows in `plugins/soleur/scripts/pipeline-tally.test.sh` (rows 1-9, H1-H2, incl. `write-budget-marker.sh escalations` refusal).
+- [ ] 1.2 `pipeline-tally.sh`: `_TALLY_CAP_ONLY`, `--max-escalations`, ratchet, dim refusal, `capped=escalations` cleared on load; `write-budget-marker.sh` refusal; stop-hook comment.
+- [ ] 1.3 RED: `emit-review-trailer.test.sh` rows (`--mode capped`; `Reviewed-Fix-Panel: escalated` iff `--agents-ran` ≥ 1).
+- [ ] 1.4 `emit-review-trailer.sh` changes.
+- [ ] 1.5 RED: `plugins/soleur/skills/review/test/fix-round-cap.test.sh` (Guard 1 rows 1-5, 7-13, H1-H3, exact `print_results` floor).
+- [ ] 1.6 `plugins/soleur/skills/review/scripts/fix-round-cap.sh`.
+- [ ] 1.7 RED: Guard 3 test in `review-tier-parity.test.ts` ("CI-red reduced round parity (D5)" describe).
+- [ ] 1.8 Prose: `risk-tier-and-fix-rounds.md` items 4-5; `ship/references/ci-run-diagnosis.md`; `one-shot/SKILL.md` (Tally, Step 0d, Step 5); `one-shot/references/retry-budget-ruling.md`; `ship/references/pipeline-tally-render.md`. Do NOT edit `review/SKILL.md`.
+- [ ] 1.9 ADR-267 addendum 2026-12-10 (`soleur:architecture`); `plan-sharp-edges.md` oracle entry; plan SKILL.md Phase 0.6b clause (≤ 300 bytes); `lint-skill-body-budget.py --base origin/main`.
+
+## 2. Half B — parity suite readers (#13917), in ruling-G8 slice order
+
+- [ ] 2.1 Slice 1: write `equivalence-sweep.ts`; pure move of the lexer core to `plugins/soleur/test/lib/hcl-text.ts`; sweep = 0 diffs; record in `equivalence-sweep.md`.
+- [ ] 2.2 Slice 2: rename (82 sites → `stripHclComments` / `stripYamlViaHclRules`); per-kind table; sweep = 0.
+- [ ] 2.3 Slice 3: Guard 4 RED rows; `hclBlockEnd`; route `extractTerraformDataResources`, `tfResourceBody`; sweep.
+- [ ] 2.4 Slice 4: RED row; `function shellLogicalLines`; route `g2Code`; sweep.
+- [ ] 2.5 Slice 6: Guard 5 RED rows; blank-text reads in `isSshProvisioned` + bridge `prevent_destroy`; reword PARSER ASSUMPTIONS (3); sweep.
+- [ ] 2.6 Slice 7: null-body RED row.
+- [ ] 2.7 Slice 8: Guard 6 RED rows; memo budget; record cache peaks; sweep.
+- [ ] 2.8 Bump `TEST_FLOOR` in each slice that adds rows (AC9 equality).
+
+## 3. Half C — wording and rows (slice 9)
+
+- [ ] 3.1 `ship-battery-refusal-wait.test.sh` F loop over three literals + `print_results` floor; `battery-refusal-wait.md` three triggers; `ship-battery-owed.test.sh` T11 comment.
+- [ ] 3.2 Row for `hclLexText` passing `hclText = true`; the `word.` heredoc probe (row + fix, or recorded probe).
+
+## 4. Verification
+
+- [ ] 4.1 All Test Scenarios suites green; revert checks recorded; `c4-count-parity.test.sh` 13/0.
+- [ ] 4.2 AC1-AC13 checked.
