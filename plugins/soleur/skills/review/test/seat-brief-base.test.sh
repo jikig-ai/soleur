@@ -1,0 +1,191 @@
+#!/usr/bin/env bash
+#
+# Pins the fixed safety lines of references/seat-brief-base.md, the template every review seat and
+# fix-agent brief copies whole (ja-sk-01, ja-te-04 part B). Guard 3 of
+# knowledge-base/project/plans/2026-12-10-chore-ja-retro-proposals-bundle-plan.md, plus the Guard 2
+# whole-line pin of the review SKILL.md sentence that orders the canary probe before the panel.
+#
+# A pin is WHOLE-LINE and EXACTLY-ONCE: lines are compared after stripping leading indent and
+# trailing whitespace, every line that starts with the pin's anchor is counted, and the count must
+# be 1 and that line must equal the pin. So a commented-out line (`<!-- … -->`), a line folded into
+# a code span inside prose, and an edited duplicate each fail; trailing whitespace does not.
+#
+# Mutation matrix (Guard 3) -> red row:
+#   comment out the canary line                         B-canary
+#   duplicate the prefix rule line with an edited copy  B-prefix (anchor count 2)
+#   delete item 4 (output bound)                        B-items + B-output
+#   indent-neuter the abort reply into a code span      B-abort
+# Harness rows: the same checker on an EMPTY file fails every pin (not a vacuous pass), and on the
+# template with trailing whitespace added to every pinned line passes every pin.
+#
+# Assertions are single-quoted `eval` bodies, expanded at assert time on purpose.
+# shellcheck disable=SC2016
+set -uo pipefail
+export TMPDIR="${TMPDIR:-/var/tmp}"
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+case "$DIR" in
+  /?*) : ;;
+  *) printf '[FATAL] suite dir is not absolute: %s\n' "$DIR" >&2; exit 2 ;;
+esac
+TEMPLATE="$(cd "${DIR}/../references" && pwd)/seat-brief-base.md"
+SKILL_MD="$(cd "${DIR}/.." && pwd)/SKILL.md"
+
+passes=0
+fails=0
+# INDEPENDENT case counter (ADR-193): moves in assert(), never in the verdict helpers.
+CASES=0
+
+pass() { passes=$((passes + 1)); printf '  ok   %s\n' "$1"; }
+fail() {
+  fails=$((fails + 1))
+  printf '  FAIL %s\n' "$1"
+  [[ -n "${2:-}" ]] && printf '       %s\n' "$2"
+  return 0
+}
+assert() {
+  CASES=$((CASES + 1))
+  if eval "$2"; then
+    pass "$1"
+  else
+    fail "$1" "${3:-$2}"
+  fi
+}
+
+printf '\n=== seat-brief-base ===\n\n'
+
+[[ -f "$TEMPLATE" ]] || { printf '\n[FATAL] template missing at %s\n' "$TEMPLATE" >&2; exit 1; }
+[[ -f "$SKILL_MD" ]] || { printf '\n[FATAL] review SKILL.md missing at %s\n' "$SKILL_MD" >&2; exit 1; }
+
+T="$(mktemp -d -t seatbrief.XXXXXXXX)" || { printf '[FATAL] mktemp failed\n' >&2; exit 2; }
+case "$T" in
+  /?*) : ;;
+  *) printf '[FATAL] scratch dir not absolute: %s\n' "$T" >&2; exit 2 ;;
+esac
+trap 'rm -rf "$T"' EXIT
+
+# id|anchor|whole line. The anchor is the line's opening words: every stripped line that starts
+# with it is counted.
+PINS=(
+  'canary|The first Bash call is exactly|The first Bash call is exactly `echo SEAT_GUARD_CANARY`.'
+  'noprefix|Run it with NO prefix|Run it with NO prefix: it is the one exception to item 2.'
+  'abort|SEAT <name> verdict=aborted|SEAT <name> verdict=aborted reason=seat-guard-inactive'
+  'prefix|Every Bash call after the canary|Every Bash call after the canary starts with the exact prefix the `RS-PREFIX` deny quotes; no Bash call runs `gh`, `doppler` or `ssh`.'
+  'prodwrite|Never put a prod-write verb|Never put a prod-write verb in Bash text; a test fixture whose body needs one is written with the Write tool.'
+  'denysub|A `deny_subagent` deny means|A `deny_subagent` deny means stop: return the exact command to the lead and never re-spell it.'
+  'output|Never print a whole file|Never print a whole file: read ranges of at most 60 lines, tails only, and about 25 tool calls in all.'
+)
+NUM_ITEMS=5
+
+stripped() { sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//' "$1"; }
+
+# pin_check <file> -> one "ok <id>" or "bad <id> <why>" line per pin, plus the item-cardinality pin.
+pin_check() {
+  local f="$1" spec id rest anchor line n hit body
+  body="$(stripped "$f")"
+  for spec in "${PINS[@]}"; do
+    id="${spec%%|*}"; rest="${spec#*|}"
+    anchor="${rest%%|*}"; line="${rest#*|}"
+    n="$(awk -v a="$anchor" 'index($0, a) == 1 { c++ } END { print c + 0 }' <<<"$body")"
+    hit="$(awk -v a="$anchor" 'index($0, a) == 1 { print; exit }' <<<"$body")"
+    if [[ "$n" -eq 1 && "$hit" == "$line" ]]; then
+      printf 'ok %s\n' "$id"
+    else
+      printf 'bad %s anchor-count=%s\n' "$id" "$n"
+    fi
+  done
+  # Item cardinality: exactly NUM_ITEMS numbered bold items, numbered 1..NUM_ITEMS in order.
+  local nums want
+  nums="$(grep -oE '^[0-9]+\. \*\*' <<<"$body" | grep -oE '^[0-9]+' | tr '\n' ' ')"
+  want="$(seq 1 "$NUM_ITEMS" | tr '\n' ' ')"
+  if [[ "$nums" == "$want" ]]; then printf 'ok items\n'; else printf 'bad items got=[%s]\n' "$nums"; fi
+}
+
+TOTAL_PINS=$(( ${#PINS[@]} + 1 ))
+
+# ── B: the real template ────────────────────────────────────────────────────────────────────────
+REAL="$(pin_check "$TEMPLATE")"
+for id in canary noprefix abort prefix prodwrite denysub output items; do
+  assert "B-$id pinned whole and exactly once" 'grep -qx "ok $id" <<<"$REAL"' "$(grep -E "^bad $id( |$)" <<<"$REAL")"
+done
+
+# The canary line sits inside item 1 and before item 2 (the exception clause names item 2).
+CANARY_LN="$(stripped "$TEMPLATE" | grep -nxF 'The first Bash call is exactly `echo SEAT_GUARD_CANARY`.' | cut -d: -f1)"
+ITEM1_LN="$(stripped "$TEMPLATE" | grep -nE '^1\. \*\*Canary\*\*' | cut -d: -f1)"
+ITEM2_LN="$(stripped "$TEMPLATE" | grep -nE '^2\. \*\*' | cut -d: -f1)"
+assert "B-order canary line lies between item 1 and item 2" \
+  '[[ -n "$CANARY_LN" && -n "$ITEM1_LN" && -n "$ITEM2_LN" && "$ITEM1_LN" -lt "$CANARY_LN" && "$CANARY_LN" -lt "$ITEM2_LN" ]]' \
+  "item1=$ITEM1_LN canary=$CANARY_LN item2=$ITEM2_LN"
+
+# The bracketed fields the plan names are present (the lead fills these and nothing else).
+for field in '[worktree]' '[head]' '[range]' '[path list]' '[ledger]' '[scan receipt]' \
+             '[contract/residual summary]' '[guard-scope: yes|no]' '[guard: active|disabled'; do
+  assert "B-field $field present" 'grep -qF -- "$field" "$TEMPLATE"'
+done
+
+# ── Guard 2 wiring pin: review SKILL.md orders the probe before the panel ───────────────────────
+SKILL_N="$(stripped "$SKILL_MD" | grep -cxF 'Only `CANARY denied` lets the panel spawn.')"
+assert "G2-skill review SKILL.md carries the probe-gate sentence as a whole line, exactly once" \
+  '[[ "$SKILL_N" -eq 1 ]]' "count=$SKILL_N"
+
+# ── Harness: an empty file fails EVERY pin ──────────────────────────────────────────────────────
+: > "$T/empty.md"
+EMPTY="$(pin_check "$T/empty.md")"
+EMPTY_BAD="$(grep -c '^bad ' <<<"$EMPTY")"
+assert "H-empty every pin fails on an empty file ($TOTAL_PINS pins)" \
+  '[[ "$EMPTY_BAD" -eq "$TOTAL_PINS" ]]' "bad=$EMPTY_BAD of $TOTAL_PINS: $EMPTY"
+
+# ── Harness: trailing whitespace on every pinned line still passes ──────────────────────────────
+sed -E 's/^([[:space:]]*)(The first Bash call is exactly|Run it with NO prefix|SEAT <name> verdict=aborted|Every Bash call after the canary|Never put a prod-write verb|A `deny_subagent` deny means|Never print a whole file)(.*)$/\1\2\3   \t/' \
+  "$TEMPLATE" > "$T/trailing.md"
+TRAIL_CHANGED="$(diff "$TEMPLATE" "$T/trailing.md" | grep -c '^>')"
+TRAIL="$(pin_check "$T/trailing.md")"
+assert "H-trailing the variant really added trailing whitespace to all 7 pinned lines" \
+  '[[ "$TRAIL_CHANGED" -eq 7 ]]' "changed=$TRAIL_CHANGED"
+assert "H-trailing every pin passes with trailing whitespace" \
+  '[[ "$(grep -c "^ok " <<<"$TRAIL")" -eq "$TOTAL_PINS" ]]' "$TRAIL"
+
+# ── Harness: each Guard 3 mutation, applied to a copy, reds its row through the same checker ────
+mutant() { # <name> -> path of the mutated copy under $T
+  printf '%s/%s.md' "$T" "$1"
+}
+M="$(mutant comment)"
+sed -E 's/^([[:space:]]*)(The first Bash call is exactly.*)$/\1<!-- \2 -->/' "$TEMPLATE" > "$M"
+MOUT="$(pin_check "$M")"
+assert "M-canary commenting out the canary line reds the canary pin" \
+  'grep -qE "^bad canary " <<<"$MOUT"' "$(grep -E "^(ok|bad) canary( |$)" <<<"$MOUT")"
+M="$(mutant dup)"
+awk '{ print } index($0, "Every Bash call after the canary") { sub(/no Bash call runs/, "a Bash call may run"); print }' "$TEMPLATE" > "$M"
+MOUT="$(pin_check "$M")"
+assert "M-prefix an edited duplicate of the prefix line reds the prefix pin" \
+  'grep -qE "^bad prefix anchor-count=2" <<<"$MOUT"' "$(grep -E "^(ok|bad) prefix( |$)" <<<"$MOUT")"
+M="$(mutant noitem4)"
+awk '/^4\. \*\*Output bounds/ { skip = 1; next } skip && /^5\. \*\*/ { skip = 0 } !skip { print }' "$TEMPLATE" > "$M"
+MOUT="$(pin_check "$M")"
+assert "M-item4 deleting item 4 reds the item cardinality" \
+  'grep -qE "^bad items " <<<"$MOUT"' "$(grep -E "^(ok|bad) items( |$)" <<<"$MOUT")"
+MOUT="$(pin_check "$M")"
+assert "M-item4 deleting item 4 reds the output-bound pin" \
+  'grep -qE "^bad output " <<<"$MOUT"' "$(grep -E "^(ok|bad) output( |$)" <<<"$MOUT")"
+M="$(mutant codespan)"
+sed -E 's/^([[:space:]]*)(SEAT <name> verdict=aborted reason=seat-guard-inactive)$/\1reply with `\2`/' "$TEMPLATE" > "$M"
+MOUT="$(pin_check "$M")"
+assert "M-abort folding the abort reply into a code span reds the abort pin" \
+  'grep -qE "^bad abort " <<<"$MOUT"' "$(grep -E "^(ok|bad) abort( |$)" <<<"$MOUT")"
+
+# ── Accounting conservation (ADR-193 #3) — reported directly, never via verdict helpers ──────────
+if [[ $((passes + fails)) -ne "$CASES" ]]; then
+  printf '\n[FATAL] accounting: passes+fails (%d) != CASES (%d).\n' "$((passes + fails))" "$CASES" >&2
+  exit 1
+fi
+
+# ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ──────────────────────────────
+SEATBRIEF_MIN_ASSERTIONS=27
+if (( CASES < SEATBRIEF_MIN_ASSERTIONS )); then
+  printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
+    "$CASES" "$SEATBRIEF_MIN_ASSERTIONS" >&2
+  exit 1
+fi
+
+printf '\n=== seat-brief-base: %d passed, %d failed (%d assertions) ===\n\n' "$passes" "$fails" "$CASES"
+[[ "$fails" -eq 0 ]]
