@@ -1,0 +1,161 @@
+# Egress chain measurement (PR-3b2 of #11637; CTO G11, R15, R17; plan
+# knowledge-base/project/plans/2026-12-10-feat-credential-broker-pr3b2-iron-proxy-carrier-plan.md, Phases 1, 1.5, 10).
+#
+# An on-demand recorded measurement, never a required lane (CTO G11): the green run on the reviewed head is cited in
+# the PR body. This is the Phase 1 slice; later phases add the premise probe and the session rows.
+#
+# Jobs:
+#   runner-build             fetches the pinned injector binary in the fetch script's TEST mode (Docker Hub by the
+#                            same digest, anonymous, no cosign, the same sha256 check, so the bytes are identical to
+#                            the release's), then builds the Dockerfile's `runner` target with no push and checks
+#                            /app/bin/egress-injector in it. ci.yml builds only `builder` and `cli-tools`, so nothing
+#                            else builds the runner before main (R15). No credential: contents: read, no login.
+#   release-fetch-preflight  AC-R17-preflight (CTO 2026-12-10): runs the fetch script in RELEASE mode (private GHCR
+#                            mirror, cosign verify --offline, committed sha256) on the PR head, so a release-mode
+#                            failure surfaces before merge instead of blocking every web-platform release. Same-repo
+#                            heads (and dispatch) only, with packages: read; `pull_request`, never
+#                            `pull_request_target`, so a fork's code never runs with a token.
+#
+# Neither job names the digest or the sha256: both run the one fetch script (iron-proxy-image-pin.test.ts Guard 5).
+name: Egress chain measure
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/egress-chain-measure.yml"
+      - "apps/web-platform/Dockerfile"
+      - "apps/web-platform/.dockerignore"
+      - "apps/web-platform/infra/fetch-iron-proxy-binary.sh"
+      - "apps/web-platform/infra/iron-proxy-cosign.env"
+      - "apps/web-platform/infra/iron-proxy-image.provenance.md"
+      - "apps/web-platform/infra/cosign-trusted-root.json"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+env:
+  # go-containerregistry crane, release v0.20.2, linux x86_64 tarball (the mirror and release workflows' pin).
+  CRANE_VERSION: v0.20.2
+  CRANE_SHA256: c14340087103ba9dadf61d45acd20675490fd0ccbd56ac7901fc1b502137f44b
+
+jobs:
+  runner-build:
+    runs-on: ubuntu-24.04
+    # The runner stage installs apt packages, the gh CLI and Playwright's Chromium cold (no cache): the release's
+    # cold build peaked at 21.72 min (reusable-release.yml), so 45 leaves headroom.
+    timeout-minutes: 45
+    concurrency:
+      group: egress-chain-measure-runner-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+
+      - name: Install crane (pinned, sha256-checked)
+        run: |
+          set -euo pipefail
+          url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+          curl --proto '=https' -fsSL --retry 3 --retry-all-errors -m 120 -o "$RUNNER_TEMP/crane.tgz" "$url"
+          echo "${CRANE_SHA256}  $RUNNER_TEMP/crane.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch the injector binary (test mode, Docker Hub by digest)
+        id: iron_proxy_fetch
+        run: |
+          set -euo pipefail
+          bash apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode test --out "$RUNNER_TEMP/egress-injector"
+          printf 'dir=%s\n' "$RUNNER_TEMP/egress-injector" >> "$GITHUB_OUTPUT"
+
+      # The release's "Vendor plugin into build context" (the runner stage COPYs _plugin-vendored), as ci.yml mirrors it.
+      - name: Vendor plugin into build context (as the release does)
+        run: |
+          set -euo pipefail
+          DEST="apps/web-platform/_plugin-vendored"
+          rm -rf "$DEST"
+          cp -a --no-dereference plugins/soleur "$DEST"
+          rm -f "$DEST/.mcp.json"
+          DEST_ABS="$(readlink -f "$DEST")"
+          while IFS= read -r link; do
+            target="$(readlink -f "$link" || true)"
+            if [[ -z "$target" ]] || [[ "$target" != "$DEST_ABS"* ]]; then
+              echo "::error::vendor_plugin: symlink escapes vendor tree: $link -> $target"
+              exit 1
+            fi
+          done < <(find "$DEST" -type l)
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      # No push, no registry login, no cache export; placeholder NEXT_PUBLIC_ args as ci.yml's builder check.
+      - name: Build the runner stage with the fetched injector
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
+          DOCKER_BUILD_SUMMARY: "false"
+        with:
+          context: apps/web-platform
+          target: runner
+          push: false
+          load: true
+          tags: egress-chain-measure:runner
+          build-contexts: |
+            egress-injector=${{ steps.iron_proxy_fetch.outputs.dir }}
+          build-args: |
+            NEXT_PUBLIC_SUPABASE_URL=https://placeholder.supabase.co
+            NEXT_PUBLIC_SUPABASE_ANON_KEY=placeholder
+
+      # The baked binary is the fetched bytes, root-owned 0755 at the constant spawn path, alone in /app/bin.
+      - name: Check /app/bin/egress-injector in the runner image
+        run: |
+          set -euo pipefail
+          want="$(sha256sum "$RUNNER_TEMP/egress-injector/iron-proxy" | cut -d' ' -f1)"
+          got="$(docker run --rm --entrypoint /bin/sh egress-chain-measure:runner -c 'sha256sum /app/bin/egress-injector | cut -d" " -f1; stat -c "%u:%g %a" /app/bin/egress-injector; ls -A /app/bin')"
+          expected="$(printf '%s\n%s\n%s' "$want" "0:0 755" "egress-injector")"
+          if [[ "$got" != "$expected" ]]; then
+            echo "::error::EGRESS_CHAIN_MEASURE_FAIL row=runner-bake expected the fetched binary root-owned 0755 alone in /app/bin; got: ${got//$'\n'/ | }"
+            exit 1
+          fi
+          echo "EGRESS_CHAIN_MEASURE row=runner-bake sha256=${want} owner=0:0 mode=755"
+
+  release-fetch-preflight:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      # Reads the private GHCR mirror of the pinned image, as the release does.
+      packages: read
+    steps:
+      # The PR head itself (the AC names the head, not the merge ref); the job's if: admits same-repo heads only.
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+
+      - name: Install crane (pinned, sha256-checked)
+        run: |
+          set -euo pipefail
+          url="https://github.com/google/go-containerregistry/releases/download/${CRANE_VERSION}/go-containerregistry_Linux_x86_64.tar.gz"
+          curl --proto '=https' -fsSL --retry 3 --retry-all-errors -m 120 -o "$RUNNER_TEMP/crane.tgz" "$url"
+          echo "${CRANE_SHA256}  $RUNNER_TEMP/crane.tgz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/bin"
+          tar -xzf "$RUNNER_TEMP/crane.tgz" -C "$RUNNER_TEMP/bin" crane
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
+      - name: Install cosign (pinned; the same installer SHA and cosign version as reusable-release.yml)
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          cosign-release: v3.1.1
+
+      - name: Fetch the injector binary in release mode (AC-R17-preflight)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          bash apps/web-platform/infra/fetch-iron-proxy-binary.sh --mode release --out "$RUNNER_TEMP/egress-injector"
+          echo "EGRESS_CHAIN_MEASURE row=release-fetch-preflight head=${HEAD_SHA}" | tee -a "$GITHUB_STEP_SUMMARY"

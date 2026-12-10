@@ -45,6 +45,25 @@ RUN ./node_modules/.bin/esbuild next.config.ts --bundle --format=esm --platform=
 # it is `no_ping reason=probe_absent`, never a `fail`. test/resolve-sandbox-selector.test.ts builds it with THIS line and runs it.
 RUN ./node_modules/.bin/esbuild server/resolve-sandbox-selector-cli.ts --bundle --format=esm --platform=node --target=node24 --packages=external --outfile=infra/lib/resolve-sandbox-selector.mjs
 
+# Egress credential injector bake (PR-3b2 of #11637, CTO R17, CLO L13; ADR-325). Two stages, then ONE COPY into
+# `runner` at the constant spawn path /app/bin/egress-injector (root-owned, 0755: the uid-1001 app cannot replace it).
+#
+# `egress-injector` is an empty placeholder. The release (reusable-release.yml) and the measure workflow
+# (egress-chain-measure.yml) build with the named context `egress-injector=<dir>`, which REPLACES this stage: <dir>
+# holds only `iron-proxy`, fetched by digest and checked by infra/fetch-iron-proxy-binary.sh (release: private
+# GHCR mirror, cosign verify --offline, committed sha256). A build without that context fails at the COPY below
+# (lstat /iron-proxy: no such file), with no registry fallback. The `builder` and `cli-tools` targets ci.yml
+# builds never reach these stages, so they need no context.
+#
+# `egress-injector-verified` re-checks the sha256 inside the build (the same constant as the fetch script; Guard 5
+# in test/infra/iron-proxy-image-pin.test.ts pins both). Only the binary crosses into `runner`, never the image's
+# Alpine userland (CLO L2). Image structure: test/c4-likec4-version-pin.test.ts.
+FROM scratch AS egress-injector
+
+FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS egress-injector-verified
+COPY --from=egress-injector /iron-proxy /out/egress-injector
+RUN echo "ffc438b55c104b896a918dca74fb8b016d0b5e84bf12349586d50e07ea5c9b1f  /out/egress-injector" | sha256sum -c - && chmod 0755 /out/egress-injector
+
 # Stage 3: Global CLI tools (the three `npm install -g` layers the runner needs).
 # A stage of their own, FROM the pinned base image (never from `builder`, whose build ARGs
 # declare SENTRY_AUTH_TOKEN), so that CI can build exactly this stage on every pull request
@@ -315,6 +334,10 @@ COPY --from=builder /app/infra/sandbox-canary-argv.json ./infra/sandbox-canary-a
 # without this line an entitled session's spawn hits ENOENT and degrades to
 # zero egress (fail-closed, silent).
 COPY --from=builder /app/infra/egress-forwarder.mjs ./infra/egress-forwarder.mjs
+
+# The egress credential injector binary (PR-3b2 of #11637, CTO R17), sha256-checked twice (the fetch script before
+# the build, the egress-injector-verified stage inside it). The hook spawns it by this absolute constant only.
+COPY --from=egress-injector-verified --chown=0:0 --chmod=0755 /out/egress-injector /app/bin/egress-injector
 
 # Cross-workspace isolation canary payload (#2640). Three exact files — the
 # deterministic direct-bwrap tier of test/sandbox-isolation.test.ts runs inside

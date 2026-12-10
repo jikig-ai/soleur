@@ -196,7 +196,10 @@ RUNNER_FROM="$(stage_ref runner)"
 BASE="$(stage_ref cli-tools)"
 [[ "$BASE" =~ ^[A-Za-z0-9._/-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$ ]] \
   || die "BASE_LINEAGE: cli-tools is FROM '$BASE', not a digest-pinned image reference"
+# The one exception: `egress-injector` FROM scratch, the placeholder the release replaces with a BuildKit named
+# context (PR-3b2 of #11637, CTO R17). scratch pulls no image; it is admitted under that exact name only.
 for i in "${!STAGE_NAMES[@]}"; do
+  [[ "${STAGE_NAMES[i]}" == "egress-injector" && "${STAGE_REFS[i]}" == "scratch" ]] && continue
   if ! is_stage "${STAGE_REFS[i]}" && [[ "${STAGE_REFS[i]}" != "$BASE" ]]; then
     die "BASE_LINEAGE: stage ${STAGE_NAMES[i]} is FROM ${STAGE_REFS[i]} but the runner lineage base is $BASE"
   fi

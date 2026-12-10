@@ -10,6 +10,8 @@ brand_survival_threshold: single-user incident
 
 # Credential broker PR-3b2 and PR-3c — chain plan
 
+> **Superseded for PR-3b2 by `knowledge-base/project/plans/2026-12-10-feat-credential-broker-pr3b2-iron-proxy-carrier-plan.md`; PR-3c moved to `knowledge-base/project/plans/2026-12-10-feat-credential-broker-pr3c-plan.md` on branch `feat-credential-broker-pr3c-11637` (draft PR #13948).** (2026-12-10, PR-3b2 Phase 0.)
+
 These sections were planned together with PR-3b1 (the transport-neutral vend core, the iron-proxy adapter in process, and the
 shared conformance table; PR #13848) and are committed here, on their own branch, so they are not archived when PR-3b1 ships
 (CTO F93). PR-3b1's plan, rulings (`decision-challenges.md`, F1–F104) and ADR-325 amendment are the reference; the rulings

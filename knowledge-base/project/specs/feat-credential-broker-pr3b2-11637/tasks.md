@@ -7,25 +7,25 @@ battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pus
 
 ## Phase 0: Preconditions
 
-- [ ] 0.1 Move the chain plan's PR-3c section to its own plan on branch `feat-credential-broker-pr3c-11637`, cut from main,
+- [x] 0.1 Move the chain plan's PR-3c section to its own plan on branch `feat-credential-broker-pr3c-11637`, cut from main,
   with a draft PR whose body says `Ref #11637`.
-- [ ] 0.2 Add the supersession note to `2026-12-09-feat-credential-broker-pr3b2-chain-plan.md`.
-- [ ] 0.3 Update #13946 (filed before plan review) so it holds obligations 9 and 11, G1(b) with path scoping (R13), the G2 LFS rule, the P-h regression, the
+- [x] 0.2 Add the supersession note to `2026-12-09-feat-credential-broker-pr3b2-chain-plan.md`.
+- [x] 0.3 Update #13946 (filed before plan review) so it holds obligations 9 and 11, G1(b) with path scoping (R13), the G2 LFS rule, the P-h regression, the
   `chain-refused` mint/spawn rule, the spike retirement, and FR-S2 if it moves.
 
 ## Phase 1: Bake, pin, A-5 record (R17)
 
-- [ ] 1.1 Tests: `iron-proxy-image-pin.test.ts` parses `iron-proxy-cosign.env`; rows for `fetch-iron-proxy-binary.sh`
+- [x] 1.1 Tests: `iron-proxy-image-pin.test.ts` parses `iron-proxy-cosign.env`; rows for `fetch-iron-proxy-binary.sh`
   (digest pull, offline cosign, sha256, no tag, no docker.io in release mode); the Dockerfile `sha256sum -c` stage; the
   release workflow cannot select the test mode; Guard 5 rows; Guard 3 admits exact paths (AC-L16).
-- [ ] 1.2 Code: `apps/web-platform/infra/iron-proxy-cosign.env`, `apps/web-platform/infra/fetch-iron-proxy-binary.sh`,
+- [x] 1.2 Code: `apps/web-platform/infra/iron-proxy-cosign.env`, `apps/web-platform/infra/fetch-iron-proxy-binary.sh`,
   the `reusable-release.yml` step before the build (step `id`, pinned `crane` installed in the step, `cosign-installer`
   moved ahead and re-gated, `build-contexts`, `SOLEUR_IRON_PROXY_FETCH_FAILED stage=...` named in the failure email and
   Slack; R22), the Dockerfile `egress-injector` stage.
-- [ ] 1.3 Provenance file: runs 47706845678, 47725888587 and 47901194358 with the CLO L4 fields, plus how the sha256 was
+- [x] 1.3 Provenance file: runs 47706845678, 47725888587 and 47901194358 with the CLO L4 fields, plus how the sha256 was
   derived (CLO L13).
-- [ ] 1.4 Dependency-review addenda under obligations 2 (CLO L13 text), 9, 10 and 11.
-- [ ] 1.5 Restore-refuses-unsigned test (AC-L8); spawn-path and no-`warn` tests (AC-L9).
+- [x] 1.4 Dependency-review addenda under obligations 2 (CLO L13 text), 9, 10 and 11.
+- [x] 1.5 Restore-refuses-unsigned test (AC-L8); spawn-path and no-`warn` tests (AC-L9).
 - [ ] 1.6 First slice of `egress-chain-measure.yml`: test-mode fetch, `docker build --target runner` with no push; ledger
   row in `scripts/pr-fanout-ledger.txt`.
 - [ ] 1.7 AC-R17-preflight (CTO 2026-12-10): a same-repo `pull_request` job with `packages: read` runs

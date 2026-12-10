@@ -386,8 +386,8 @@ LFS download rule; FR-S2 if no dev credential; the CPO P-h public-clone regressi
   orgs/jikig-ai/packages/container/iron-proxy`) - a visibility check only; that a workflow `github.token` can read it is proven by verify run 47901194358 (`IRON_PROXY_VISIBILITY ... visibility=private`, `IRON_PROXY_MIRROR_SIGNED target=ghcr.io/jikig-ai/iron-proxy@sha256:727da0cc...`, read through `ghcr_login` in `scripts/iron-proxy-image-mirror.sh`), and the release-mode blob path runs pre-merge under AC-R17-preflight; the Dockerfile stage; `iron-proxy-cosign.env`; `iron-proxy-image.provenance.md` records runs
   47706845678, 47725888587 and 47901194358 in the fields the CLO names (L4). `ci-deploy.sh`'s `COSIGN_IDENTITY_REGEXP` (a
   different signer) is unchanged.
-- Also: the restore-refuses-unsigned test with the restore pin set named, the restore path sourcing the env file (AC-L8,
-  obligation 7); the spawn-path and no-`warn`-config tests (AC-L9); the dependency-review addenda for obligations 2, 9, 10
+- Also: the restore-refuses-unsigned test with the restore pin set named, the restore path (the release fetch, per the
+  CTO's AC-L8 ruling) reading the env file (AC-L8, obligation 7); the spawn-path and no-`warn`-config tests (AC-L9); the dependency-review addenda for obligations 2, 9, 10
   and 11 (`knowledge-base/engineering/audits/2026-12-01-iron-proxy-dependency-review.md`, CLO L2/L7/L13); the image-pin
   test's Guard 3 admits exactly the new files (AC-L16).
 - The first slice of `.github/workflows/egress-chain-measure.yml` lands here: it runs `fetch-iron-proxy-binary.sh` in test
@@ -1340,7 +1340,12 @@ the series. "CI row" means a row of `egress-chain-measure.yml` (G11).
 - [ ] AC-L7 (session-token clause) "The token must be the session token" means the scoped token minted for this session's
   chain (CLO L3); measured with AC-L15 and B-9.
 - [ ] AC-L8 The provenance record meets AC-B8; restore refuses an unsigned or wrongly signed index (test; obligation 7, with
-  the restore pin set named).
+  the restore pin set named). Amended 2026-12-10 (CTO ruling, decision-challenges.md "AC-L8 restore path"): the injector's
+  restore path is the release fetch, `fetch-iron-proxy-binary.sh --mode release`, which refuses an unsigned or wrongly
+  signed index with the `iron-proxy-cosign.env` identities (tested); the restore pin set named is `REQUIRED_PINS` in
+  `scripts/registry-pull-path-health.sh`, which holds `soleur-web-platform` (carrying the binary) and not the iron-proxy
+  image (FLOOR stays 4); a premise-guard test fails if a host path starts pulling the image. CLO confirms the obligation 7
+  addendum at the L-i re-screen.
 - [ ] AC-L9 The spawn path cannot be overridden (test). The obligation-10 addendum in
   `knowledge-base/engineering/audits/2026-12-01-iron-proxy-dependency-review.md` and ADR-325 name the bake, the build-time
   cosign and digest check, `IMAGE_VERIFY_MODE` default `enforce`, the constant spawn path and the `warn` residual; a test
