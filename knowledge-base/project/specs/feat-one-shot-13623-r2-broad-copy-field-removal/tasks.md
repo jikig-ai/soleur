@@ -23,23 +23,23 @@ command. TMPDIR=/var/tmp. CI is the gate on this contended host.
 
 - [ ] 1.1 r2.6: withheld + `doppler_token_tf=` neighbour; `! said "r2_broad_copies="`; no present-warning.
 - [ ] 1.2 p_r2i_1: `r2_account_tokens=delivered doppler_token_tf=`; `! said "r2_broad_copies="`.
-- [ ] 1.3 p_r2i_7: in `[one-equal]`, pin the full `::warning` line once (`grep -cF` == 1) and assert no `verdict=r2_broad_copy_differs`. `[equal]` is the control. Add a `[clean]` world (broad copies deleted, opted in, no warning) and a `[lower-equal]` world (`aliased` refusal).
+- [ ] 1.3 p_r2i_7: in `[one-equal]`, pin the full `::warning` line once (`grep -cF` == 1) and assert no `verdict=r2_broad_copy_differs`. `[equal]` is the control. Add a `[clean]` world (broad copies deleted, opted in, no warning) and a `[lower-equal]` world (exit code 0, isolated values delivered, a warning naming `cf_api_token_r2`, no `aliased`).
 - [ ] 1.4 p_r2i_8: five worlds (present, partial, absent plus the near-miss key `CF_API_TOKEN_R2_OLD`, lower plus `r2_no_fixture`, empty), with exact `names=` lists and a trailing-space anchor.
 - [ ] 1.4c r2.6d: assert the warning is printed before `privileged_empty`.
 - [ ] 1.4b Rewrite the comments the change makes false (r2.6 comment, p_r2i_7 header and `# Control` line, p_r2i_8 header).
 - [ ] 1.5 p_r2i_17: field loop without `r2_broad_copies`; absence check.
 - [ ] 1.6 Rewrite the `r2_row` descriptions for r2i.7, r2i.8 and r2i.17.
-- [ ] 1.7 Add mutants w1 to w7 (plan Phase 2). Register them in the post-r2i block next to `(G2.5)`, not with (a)-(m). Each must change exactly one line; w5 uses the literal `\x27` regex with its trailing-backslash anchor.
+- [ ] 1.7 Add mutants w1 to w7 and w9 (plan Phase 2). Register them in the post-r2i block next to `(G2.5)`, not with (a)-(m). Each must change exactly one line; w5 uses the literal `\x27` regex with its trailing-backslash anchor.
 - [ ] 1.8 Run the loader suite in the foreground and confirm the new assertions are RED.
 
 ## Phase 2 — Loader (GREEN)
 
 - [ ] 2.1 Delete the `r2_differs` block.
-- [ ] 2.2 Reword the alias-check comment: the by-name exclusion stays, and the trailing "differs ... is a warning" clause is removed.
+- [ ] 2.2 Reword the alias-check comment and remove the trailing "differs ... is a warning" clause. Make the by-name exclusion case-insensitive (`.key | ascii_upcase | IN($names[])`, CTO Q6). `r2_unexpected` stays case-sensitive.
 - [ ] 2.3 Delete the `r2_broad` computation and the whole opt-in `if` wrapper of `r2_differs`. Add the `r2_broad_present` warning in the slot of the deleted `r2_differs` block, right after the `r2_aliased` refusal (plan Phase 1.4).
 - [ ] 2.4 Drop ` r2_broad_copies=${r2_broad}` from the final notice.
-- [ ] 2.5 Raise `MIN_ASSERTIONS` from 411 to the measured value (expected 418). Write the history line after the measured run.
-- [ ] 2.6 Run the loader suite in the foreground, with no short timeout: GREEN, and w1 to w7 caught. Once, by hand: move the warning below `privileged_empty` and check that r2.6d goes RED.
+- [ ] 2.5 Raise `MIN_ASSERTIONS` from 411 to the measured value (expected 419). Write the history line after the measured run.
+- [ ] 2.6 Run the loader suite in the foreground, with no short timeout: GREEN, and w1 to w7 and w9 caught. Once, by hand: move the warning below `privileged_empty` and check that r2.6d goes RED.
 
 ## Phase 3 — Runbook
 

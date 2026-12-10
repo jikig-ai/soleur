@@ -23,7 +23,7 @@ brand_survival_threshold: none
 
 ### Key Improvements
 1. The warning moved to the slot of the deleted `r2_differs` block (before the `dtf_aliased` / `doppler_token_tf_absent` / `privileged_empty` refusals), with an r2.6d placement pin and a reorder row.
-2. Mutation battery grew from 3 to 7 registered mutants (w1-w7), with unique one-line anchors, registered after `p_r2i_8` is defined; worlds added for the production state (`[clean]`), empty values, a near-miss key, and the lower-case equal alias.
+2. Mutation battery grew from 3 to 8 registered mutants (w1-w7, w9), with unique one-line anchors, registered after `p_r2i_8` is defined; worlds added for the production state (`[clean]`), empty values, a near-miss key, and the lower-case equal alias.
 3. The (b) checker paginates annotations and has a stop condition; the merge can never wait forever silently.
 4. The runbook alias sweep reports re-added broad copies as `equal`/`differs` (rotate when `equal`), and no longer writes a fallback copy of both configs to disk (`--no-fallback`, `python3 -I`).
 5. AC11 now fences `plugins/soleur/**` (push-deploy trigger of `web-platform-release.yml`), not only `apps/web-platform/infra/**`.
@@ -148,7 +148,10 @@ alias refusal).
 grep): the by-name exclusion stays; "while their copies remain (until R2-O4)" becomes "a re-added
 broad copy is never exported and is named by the `r2_broad_copy_present` warning below (#13623,
 after R2-O4)", and the trailing clause "; a broad copy that differs from the isolated one is a
-warning." is deleted.
+warning." is deleted. The by-name exclusion itself becomes case-insensitive, matching the export
+skip (`${k^^}`) and the `DOPPLER_TOKEN_TF` alias check: `(.key | IN($names[]) | not)` →
+`(.key | ascii_upcase | IN($names[]) | not)` (CTO Q6). `r2_unexpected` in the isolated read stays
+case-sensitive.
 
 1.4 Delete the `r2_broad=` computation and its delivery-block comment sentence ("r2_broad_copies
 reports the broad copies R2-O4 deletes: ..."). Put the warning in the slot of the deleted
@@ -188,7 +191,7 @@ Keep every row and its other assertions (CTO Q2). Per row:
 
 - **r2.6** (not opted in, both absent): `said "r2_account_tokens=withheld doppler_token_tf="`, `! said "r2_broad_copies="`, `! said "verdict=r2_broad_copy_present"`, `r2_standin`. Update the comment above it and the pass label.
 - **p_r2i_1**: last line → `said "r2_account_tokens=delivered doppler_token_tf="` and `! said "r2_broad_copies="`.
-- **p_r2i_7**: alias half unchanged. `[differs]` becomes `[one-equal]`: rc 0, isolated values delivered, exactly one `::warning title=infra-privileged::verdict=r2_broad_copy_present names=CF_API_TOKEN_R2_SOLEUR,CF_API_TOKEN_R2 ` line (`grep -cF` == 1, full prefix pinned), `! said "verdict=r2_broad_copy_differs"` (the only world where that absence check can fail). `[equal]` control: rc 0, isolated delivered, warning present (labelled a control; no differs assertion there). New `[clean]` world — the real post-R2-O4 opted-in state, absent from every row today because `r2i_run` defaults to `full_payload`: `r2i_run "$(r2_iso_payload)" "$(r2_payload 'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2)')"` → rc 0, isolated values delivered, `! said "verdict=r2_broad_copy_present"`. New `[lower-equal]` world: broad `cf_api_token_r2` equal to `ISO_R2` on an opted-in run → `r2_account_tokens_aliased` refusal naming `cf_api_token_r2` (the by-name alias exclusion is case-sensitive while the warning and the export skip are not; fail-closed is the intended outcome, pinned here and named in the 1.3 comment).
+- **p_r2i_7**: alias half unchanged. `[differs]` becomes `[one-equal]`: rc 0, isolated values delivered, exactly one `::warning title=infra-privileged::verdict=r2_broad_copy_present names=CF_API_TOKEN_R2_SOLEUR,CF_API_TOKEN_R2 ` line (`grep -cF` == 1, full prefix pinned), `! said "verdict=r2_broad_copy_differs"` (the only world where that absence check can fail). `[equal]` control: rc 0, isolated delivered, warning present (labelled a control; no differs assertion there). New `[clean]` world — the real post-R2-O4 opted-in state, absent from every row today because `r2i_run` defaults to `full_payload`: `r2i_run "$(r2_iso_payload)" "$(r2_payload 'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2)')"` → rc 0, isolated values delivered, `! said "verdict=r2_broad_copy_present"`. New `[lower-equal]` world: broad `cf_api_token_r2` equal to `ISO_R2` on an opted-in run → rc 0, isolated values delivered, `r2_broad_copy_present` naming `cf_api_token_r2`, no `verdict=r2_account_tokens_aliased` (CTO Q6: the exclusion folds case like the export skip; a lower-case copy is never exported, so a refusal would stop three production jobs to protect nothing).
 - **p_r2i_8**: worlds `present` (both names), `partial` (only `CF_API_TOKEN_R2_SOLEUR`, exactly), `absent` (both deleted plus a near-miss key `CF_API_TOKEN_R2_OLD` with a fresh value → `! said "verdict=r2_broad_copy_present"`), `lower` (both upper-case names deleted, `cf_api_token_r2` added with a fresh fixture value → warning names exactly `cf_api_token_r2`, and `r2_no_fixture <that value>`: it is not exported), and `empty` (`CF_API_TOKEN_R2_SOLEUR` deleted, `CF_API_TOKEN_R2: ""` → no warning; the old field counted an empty value as absent). Every world: rc 0, `r2_account_tokens=withheld doppler_token_tf=`, `! said "r2_broad_copies="`, isolated project never read, stand-ins.
 - **r2.6d** (its first payload holds only the two R2 names and ends in `privileged_empty`): add `said "verdict=r2_broad_copy_present names=CF_API_TOKEN_R2_SOLEUR,CF_API_TOKEN_R2 "` — pins the placement before the `privileged_empty` refusal.
 - **p_r2i_17**: field loop over `r2_account_tokens=delivered doppler_token_tf=delivered`; add `! said "r2_broad_copies="`.
@@ -201,11 +204,12 @@ Keep every row and its other assertions (CTO Q2). Per row:
   - `(w4) broad-copy warning only on opt-in` — `[[ -z "$r2_broad_present" ]] ||` → `[[ -z "$r2_broad_present" || "$r2_opted" != true ]] ||` → `p_r2i_8` (non-opted worlds).
   - `(w5) broad-copy warning prints the value` — literal regex with the trailing-backslash anchor (without it, `| .key'` also matches a comment and the `r2_aliased`/`dtf_aliased` lines): `'s/\| \.key\x27 \\$/| .value\x27 \\/'` → `p_r2i_8` (names assertion).
   - `(w7) broad-copy warning always on opt-in` — `[[ -z "$r2_broad_present" ]] ||` → `[[ -z "$r2_broad_present" && "$r2_opted" != true ]] ||` → `p_r2i_7` (`[clean]`).
+  - `(w9) alias exclusion case-sensitive again` — `(.key | ascii_upcase | IN($names[]) | not)` → `(.key | IN($names[]) | not)` on the `r2_aliased` jq line → `p_r2i_7` (`[lower-equal]`).
   - `(w8) broad-copy warning moved below privileged_empty` cannot be a one-line mutant; r2.6d's placement assertion is its guard (run once by hand during RED: move the block, see r2.6d go red).
   - `(w6) broad-copy warning counts an empty value` — drop ` and .value != ""` → `p_r2i_8` (`empty`).
   - Each mutant's regex is unique in the `tierb` range; if `r2_mutant` reports "changed N lines, want exactly 1", re-anchor, never loosen the helper.
-- `MIN_ASSERTIONS` 411 → 418 expected (+7 mutants: w1-w7; the new worlds and r2.6d's clause are in-row, net 0), with a dated history line written AFTER a measured run:
-  `# 411 -> <measured> (2026-12-10, #13623 R2-O4 follow-up): mutants w1-w7 (7); r2.6, r2.6d, r2i.1, r2i.7, r2i.8, r2i.17 reshaped in place (net 0). Measured: <N> ran, rows 8.8 and 9 skipped.`
+- `MIN_ASSERTIONS` 411 → 419 expected (+8 mutants: w1-w7 and w9; the new worlds and r2.6d's clause are in-row, net 0), with a dated history line written AFTER a measured run:
+  `# 411 -> <measured> (2026-12-10, #13623 R2-O4 follow-up): mutants w1-w7, w9 (8); r2.6, r2.6d, r2i.1, r2i.7, r2i.8, r2i.17 reshaped in place (net 0). Measured: <N> ran, rows 8.8 and 9 skipped.`
   Never lower the floor.
 
 ### Phase 3 — Runbook (`infra-credential-tiers-8209.md`)
@@ -334,6 +338,7 @@ None. (Open `code-review` issues were searched for each path above; no body name
 | 5 | `(w5)` the value is printed instead of the key (`\| .key'` → `\| .value'`) | RED (`p_r2i_8` names assertion) |
 | 6 | `(w6)` an empty value counts as a copy (drop ` and .value != ""`) | RED (`p_r2i_8` empty) |
 | 7 | `(w7)` the warning fires on every opted-in run (`&& "$r2_opted" != true` added to the `[[ -z ]]` test) — must-stay-silent input | RED (`p_r2i_7` `[clean]`) |
+| 9 | `(w9)` the alias by-name exclusion is case-sensitive again (a second spelling of an excluded member) | RED (`p_r2i_7` `[lower-equal]`) |
 | 8 | (by hand, RED phase) the warning block moved below the `privileged_empty` refusal — an ORDER property, so a reorder row, not a delete row | RED (r2.6d) |
 
 **Harness rows** (one-time checks during the RED phase, not registered rows; the generic `declare -F` refusal `HX.r2-dispatch` already covers an undefined predicate):
@@ -343,7 +348,7 @@ None. (Open `code-review` issues were searched for each path above; no body name
 | H1 | `p_r2i_8`'s `absent` world temporarily asserts the warning IS present | RED on the real loader (proves the world can fail) |
 | H2 | must-PASS non-canonical inputs: the `lower`, `partial` and `empty` worlds | GREEN on the real loader |
 
-**Anchor.** `MIN_ASSERTIONS` moves 411 → 418 (measured) in the same diff as the seven mutants; a merge-base diff of the history comment shows the ratchet. The floor is absolute and only rises.
+**Anchor.** `MIN_ASSERTIONS` moves 411 → 419 (measured) in the same diff as the eight mutants; a merge-base diff of the history comment shows the ratchet. The floor is absolute and only rises.
 
 ## User-Brand Impact
 
@@ -373,7 +378,7 @@ failure_modes:
     detection: existing ::error verdict=r2_account_tokens_aliased on every opted-in run (non-opted runs cannot compare and export it until then; accepted residual, ADR-241 2026-12-08, #13912)
     alert_route: failed job on main
   - mode: the warning is silently disarmed by a later edit
-    detection: loader suite mutants w1-w7 and the MIN_ASSERTIONS floor in CI
+    detection: loader suite mutants w1-w7, w9 and the MIN_ASSERTIONS floor in CI
     alert_route: red required CI check
 logs:
   where: GitHub Actions run logs and check-run annotations
@@ -453,7 +458,7 @@ No cross-domain implications detected — infrastructure/tooling change (CI cred
 - [ ] AC1. `git grep -n -E 'r2_broad_copies|r2_broad_copy_differs|r2_differs' -- .github scripts` returns only absence assertions in `infra-credentials.test.sh` and nothing in `action.yml` (excluding this plan, its tasks file and archived specs).
 - [ ] AC2. The final Tier-B notice line in `action.yml` ends `r2_account_tokens=${r2_state} doppler_token_tf=${dtf_state}"`.
 - [ ] AC3. The Observability `discoverability_test` prints `1`; the warning sits right after the `r2_aliased` refusal, outside any opt-in `if`, and its jq selects `.key`, never `.value`.
-- [ ] AC4. The loader suite exits 0 locally and in CI with `MIN_ASSERTIONS=418` (or the measured, higher value) and mutants w1-w7 each `caught`.
+- [ ] AC4. The loader suite exits 0 locally and in CI with `MIN_ASSERTIONS=419` (or the measured, higher value) and mutants w1-w7 and w9 each `caught`.
 - [ ] AC5. Rows r2.6, r2i.1, r2i.7, r2i.8, r2i.17 still exist; r2i.8 runs five worlds (present, partial, absent with a near-miss key, lower, empty); r2i.7 adds `[clean]` and `[lower-equal]`; r2.6d pins the warning before `privileged_empty`; the warning line is pinned with its full `::warning title=infra-privileged::` prefix and a count of 1; every absence check names a full token (`r2_broad_copies=`, `verdict=r2_broad_copy_differs`, `verdict=r2_broad_copy_present`).
 - [ ] AC6. The runbook contains no `r2_o4_precondition()` or `r2_premerge_checks()` definition; each retired section has a dated note with `git show 2b999e179dd2:knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md`.
 - [ ] AC7. The runbook's R2 alias sweep prints `r2-broad-copies:` (non-empty `k.upper() in names`, tagged `equal`/`differs`) and `r2-aliases:` lists, passes `--no-fallback`, runs under `python3 -I`, and its heading no longer starts `R2-O4:`.
@@ -481,10 +486,10 @@ No cross-domain implications detected — infrastructure/tooling change (CI cred
 5. Opted in, broad copies differ from isolated → rc 0, isolated values delivered, warning names both, no `r2_broad_copy_differs`.
 6. Opted in, broad copies equal isolated → rc 0 (by-name alias exclusion holds), isolated delivered, warning present.
 6b. Opted in, broad copies absent (production today) → rc 0, isolated delivered, no warning.
-6c. Opted in, lower-case `cf_api_token_r2` equal to the isolated value → `r2_account_tokens_aliased` refusal (intended fail-closed).
+6c. Opted in, lower-case `cf_api_token_r2` equal to the isolated value → rc 0, isolated delivered, warning names `cf_api_token_r2`, no `aliased` refusal (CTO Q6).
 6d. Not opted in, payload of only the two R2 names → warning printed, then `privileged_empty`.
 7. Opted in, another broad key equals an isolated value → `r2_account_tokens_aliased` refusal (unchanged).
-8. Mutants w1-w7 → each caught.
+8. Mutants w1-w7 and w9 → each caught.
 9. Follow-through probe prints the new bullet, exits 5, stderr empty.
 
 ## Sharp Edges
