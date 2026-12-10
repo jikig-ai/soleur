@@ -1597,6 +1597,7 @@ echo ""
 cat > "$TMP/wallclock-required-bounds-parity.py" <<'PY'
 import re
 import sys
+import unicodedata
 
 req_path, bounds_path = sys.argv[1], sys.argv[2]
 errors = []
@@ -1604,6 +1605,12 @@ ascii_ws = " \t\r\n\v\f"
 
 def trim(value):
     return value.strip(ascii_ws)
+
+def display(value):
+    return "".join(
+        " " if unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"} else ch
+        for ch in value
+    )
 
 def logical_lines(text):
     lines = text.split("\n")
@@ -1633,10 +1640,10 @@ def parse_required(path):
             errors.append("malformed normalized required line %d: empty row" % lineno)
             continue
         if "\t" in name:
-            errors.append("malformed normalized required line %d: tab in check name: %s" % (lineno, name))
+            errors.append("malformed normalized required line %d: tab in check name: %s" % (lineno, display(name)))
             continue
         if name in seen:
-            errors.append("duplicate required-check row: %s" % name)
+            errors.append("duplicate required-check row: %s" % display(name))
             continue
         seen.add(name)
         rows.append(name)
@@ -1663,17 +1670,17 @@ def parse_bounds(path):
             errors.append("malformed bounds line %d: empty check_name" % lineno)
             continue
         if name in seen:
-            errors.append("duplicate bounds check_name: %s" % name)
+            errors.append("duplicate bounds check_name: %s" % display(name))
             continue
         valid = True
         if not number.match(pr_bound) or not number.match(mq_bound) or not margin_re.match(margin):
-            errors.append("malformed bounds line %d: unparsable number for %s" % (lineno, name))
+            errors.append("malformed bounds line %d: unparsable number for %s" % (lineno, display(name)))
             valid = False
         elif int(pr_bound) == 0 or int(mq_bound) == 0:
-            errors.append("malformed bounds line %d: bound must be > 0 for %s" % (lineno, name))
+            errors.append("malformed bounds line %d: bound must be > 0 for %s" % (lineno, display(name)))
             valid = False
         elif float(margin) >= 2:
-            errors.append("malformed bounds line %d: margin >= 2 for %s" % (lineno, name))
+            errors.append("malformed bounds line %d: margin >= 2 for %s" % (lineno, display(name)))
             valid = False
         if valid:
             seen.add(name)
@@ -1693,9 +1700,9 @@ if errors:
 required_set = set(required)
 bounds_set = set(bounds)
 for name in sorted(required_set - bounds_set):
-    print("PARITY_ERROR required-only: " + name)
+    print("PARITY_ERROR required-only: " + display(name))
 for name in sorted(bounds_set - required_set):
-    print("PARITY_ERROR bounds-only: " + name)
+    print("PARITY_ERROR bounds-only: " + display(name))
 if required_set != bounds_set:
     sys.exit(1)
 print("PARITY_OK required=%d bounds=%d" % (len(required_set), len(bounds_set)))
@@ -1890,6 +1897,28 @@ printf 'bad\tname\n' > "$TMP/wreq-tabbed.txt"
 assert_parity_red "(13al) tab-bearing required name exits red" "$TMP/wreq-tabbed.txt" "$TMP/wbnd-base.tsv"
 assert_contains "$PARITY_OUT" "tab in check name" "(13am) tab-bearing required name is diagnosed"
 
+# Comparator diagnostics are CI-log output too: offender names must not carry
+# line-separator, bidi, or terminal-control bytes into that log merely because
+# the parity guard is doing its job and failing red.
+python3 - "$TMP" <<'PY'
+import sys
+root = sys.argv[1]
+name = "z" + chr(0x2028) + chr(0x1b) + "unbound"
+open(root + "/wreq-hostile.txt", "w", encoding="utf-8").write("alpha check\n" + name + "\n")
+PY
+assert_parity_red "(13an) hostile required-only offender exits red" "$TMP/wreq-hostile.txt" "$TMP/wbnd-base.tsv"
+hostile_raw=0
+[[ "$PARITY_OUT" == *$'\xe2\x80\xa8'* ]] && hostile_raw=1
+[[ "$PARITY_OUT" == *$'\x1b'* ]] && hostile_raw=1
+if [[ "$hostile_raw" -eq 0 ]]; then
+  echo "  PASS: (13ao) hostile separator/control bytes are absent from comparator output"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (13ao) raw hostile bytes survived comparator output"
+  FAIL=$((FAIL + 1))
+fi
+assert_contains "$PARITY_OUT" "required-only: z  unbound" "(13ap) sanitized hostile offender remains readable"
+
 echo ""
 
-print_results 191
+print_results 194
