@@ -1,6 +1,8 @@
 /**
  * The git-receive-pack request body, parsed from its exact bytes (#11637 PR-3b1, plan item 1 step 5 and item 5; table rows
- * 9, 22, 44). Pure and import-free (Guard 8): the caller decodes any `Content-Encoding` first and passes the decoded bytes.
+ * 9, 22, 44). Pure (Guard 8): the caller decodes any `Content-Encoding` first and passes the decoded bytes. Its one import is
+ * canonical.ts, for the oid shape and the push bounds the canonical push action enforces (review of #13848, pattern F-p1,
+ * F-p9), so a body this parser accepts is never one the action refuses for a ref, an oid or an option.
  *
  * Shape (git's send-pack over smart HTTP, protocol v0/v1):
  *
@@ -14,11 +16,14 @@
  * Stricter than git (the plan's "stricter than git requires; real clients send lowercase"): the pkt-line length is exactly four
  * LOWERCASE hex digits; `0001`-`0004` (v2 delimiters and an empty line) are refused; a `push-cert` section is refused (a
  * signed push is out of scope, and its commands would live inside the certificate); every command field, option and
- * capability is printable ASCII; nothing may follow a delete-only command list. A bare `0000` is a valid request with zero
+ * capability is printable ASCII (no space); a ref is at most `VEND_REF_MAX_BYTES`, and there are at most
+ * `VEND_PUSH_MAX_OPTIONS` options of at most `VEND_PUSH_OPTION_MAX_BYTES` each; nothing may follow a delete-only command list. A bare `0000` is a valid request with zero
  * updates (the AC-L7 discovery probe shape); deciding what it means is the classifier's. The pack is checked only for its
  * header here; `fast-forward.ts` reads its objects. Push options are returned as sent: this module does not interpret any
  * of them (an agent-supplied `fast_forward` option is never read, F86).
  */
+
+import { COMMIT_SHA_RE, isZeroCommitSha, VEND_PUSH_MAX_OPTIONS, VEND_PUSH_OPTION_MAX_BYTES, VEND_REF_MAX_BYTES } from "@/server/approval/canonical";
 
 export type ObjectFormat = "sha1" | "sha256";
 
@@ -49,7 +54,7 @@ export type ReceivePackError =
   | "push-cert" // a signed-push certificate section
   | "command" // a malformed shallow line, command or capability list, or a shallow-only list
   | "object-format" // an object format other than sha1 / sha256, or two of them
-  | "push-options" // a push option that is not printable ASCII
+  | "push-options" // a push option that is not printable ASCII (a space included), over the length bound, or past the count
   | "pack-missing" // an update that needs a pack, and no bytes after the list
   | "pack-header" // bytes after the list that do not start with a v2 or v3 pack header
   | "trailing-bytes"; // bytes after a bare flush or a delete-only list
@@ -88,9 +93,9 @@ function chomp(bytes: Uint8Array): string {
 }
 
 const PRINTABLE = /^[\x21-\x7e]+$/;
-const OID_ANY = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const OID_ANY = COMMIT_SHA_RE;
 const OID_LEN: Record<ObjectFormat, number> = { sha1: 40, sha256: 64 };
-const isZero = (oid: string): boolean => /^0+$/.test(oid);
+const isZero = isZeroCommitSha;
 
 function objectFormatOf(capabilities: readonly string[]): ObjectFormat | null {
   const formats = capabilities.filter((c) => c.startsWith("object-format="));
@@ -134,7 +139,7 @@ export function parseReceivePackRequest(body: Uint8Array): ReceivePackParse {
     const parts = line.split(" ");
     if (parts.length !== 3) return fail("command");
     const [old, neu, ref] = parts;
-    if (!OID_ANY.test(old) || !OID_ANY.test(neu) || !ref.startsWith("refs/") || ref.length <= 5 || !PRINTABLE.test(ref)) return fail("command");
+    if (!OID_ANY.test(old) || !OID_ANY.test(neu) || !ref.startsWith("refs/") || ref.length <= 5 || ref.length > VEND_REF_MAX_BYTES || !PRINTABLE.test(ref)) return fail("command");
     raw.push({ old, new: neu, ref });
   }
 
@@ -158,7 +163,7 @@ export function parseReceivePackRequest(body: Uint8Array): ReceivePackParse {
       off = r.next;
       if (r.line.kind === "flush") break;
       const opt = chomp(r.line.payload);
-      if (!/^[\x20-\x7e]+$/.test(opt)) return fail("push-options");
+      if (pushOptions.length === VEND_PUSH_MAX_OPTIONS || opt.length > VEND_PUSH_OPTION_MAX_BYTES || !PRINTABLE.test(opt)) return fail("push-options");
       pushOptions.push(opt);
     }
   }

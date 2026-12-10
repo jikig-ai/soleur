@@ -6,7 +6,16 @@ import { join } from "node:path";
 import { deflateSync } from "node:zlib";
 import { describe, expect, it } from "vitest";
 
-import { computeFastForward, FF_MAX_WALK_COMMITS, indexPackCommits, packFastForward } from "@/server/credential-broker/fast-forward";
+import { COMMIT_SHA_RE, isZeroCommitSha } from "@/server/approval/canonical";
+import {
+  computeFastForward,
+  FF_MAX_PACK_OBJECTS,
+  FF_MAX_WALK_COMMITS,
+  FF_MAX_WALK_EDGES,
+  indexPackCommits,
+  packFastForward,
+  walkBudget,
+} from "@/server/credential-broker/fast-forward";
 import { buildPack, chain, commit, objectOid, type PackEntry } from "./git-pack-fixture";
 
 const OLD = "1".repeat(40); // the tip the server already has: never in the pack
@@ -195,5 +204,95 @@ describe("source guarantees (F86, Guard 8)", () => {
   });
   it("never reads an agent-supplied fast_forward (no push option is an input)", () => {
     expect(src).not.toMatch(/push_?options|pushOptions/i);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Review of #13848 (perf P1/P2, security S1, pattern F-p1): work budgets proportional to legitimate traffic, and the oid
+// predicates agreeing with canonical.ts.
+// ---------------------------------------------------------------------------------------------------------------------------
+
+describe("the per-request parent-edge budget, shared across every walk of one push", () => {
+  it("is 100k edges by default", () => {
+    expect(FF_MAX_WALK_EDGES).toBe(100_000);
+    expect(walkBudget()).toEqual({ edges: FF_MAX_WALK_EDGES });
+  });
+
+  it("a walk that needs more edges than the budget holds is unknown", () => {
+    const { oids, objects } = chain(OLD, 6);
+    const index = indexPackCommits(buildPack(objects), "sha1");
+    expect(packFastForward(index, OLD, oids[5], {}, { edges: 6 })).toBe("yes");
+    expect(packFastForward(index, OLD, oids[5], {}, { edges: 5 })).toBe("unknown");
+  });
+
+  it("one budget is spent across walks: once it is gone, every later walk of the request is unknown", () => {
+    const { oids, objects } = chain(OLD, 6);
+    const index = indexPackCommits(buildPack(objects), "sha1");
+    const budget = { edges: 10 };
+    expect(packFastForward(index, OLD, oids[5], {}, budget)).toBe("yes"); // 6 edges
+    expect(packFastForward(index, OLD, oids[5], {}, budget)).toBe("unknown"); // 4 left
+    expect(packFastForward(index, oids[4], oids[5], {}, budget)).toBe("unknown"); // nothing left
+    // A fresh budget answers the same walk.
+    expect(packFastForward(index, oids[4], oids[5], {}, walkBudget())).toBe("yes");
+  });
+
+  it("counts parent edges, not visited commits: an octopus commit's parents all count", () => {
+    const parents = Array.from({ length: 50 }, (_, i) => objectOid("blob", Buffer.from(`p${i}`)));
+    const octopus = commit([...parents, OLD]);
+    const index = indexPackCommits(buildPack([{ type: "commit", content: octopus.content }]), "sha1");
+    expect(packFastForward(index, OLD, octopus.oid, {}, { edges: 51 })).toBe("yes");
+    expect(packFastForward(index, OLD, octopus.oid, {}, { edges: 50 })).toBe("unknown");
+  });
+});
+
+describe("the pack object-count bound (perf P2, security S1)", () => {
+  it("is 50k objects by default", () => {
+    expect(FF_MAX_PACK_OBJECTS).toBe(50_000);
+  });
+
+  it("a pack holding more objects than maxPackObjects indexes to null (unknown); exactly the bound is read", () => {
+    const { oids, objects } = chain(OLD, 1);
+    const blobs: PackEntry[] = [0, 1, 2].map((i) => ({ type: "blob", content: Buffer.from(`b${i}`) }));
+    const pack = buildPack([...blobs, ...objects]);
+    expect(indexPackCommits(pack, "sha1", { maxPackObjects: 4 })).not.toBeNull();
+    expect(indexPackCommits(pack, "sha1", { maxPackObjects: 3 })).toBeNull();
+    expect(yesOrUnknown(OLD, oids[0], pack, { maxPackObjects: 3 })).toBe("unknown");
+  });
+
+  it("the default bound applies: 50,001 objects (50,000 empty blobs and the pushed commit) is unknown, and fast", () => {
+    const { oids, objects } = chain(OLD, 1);
+    const blobs: PackEntry[] = Array.from({ length: FF_MAX_PACK_OBJECTS }, () => ({ type: "blob" as const, content: Buffer.alloc(0) }));
+    const pack = buildPack([...blobs, ...objects]);
+    const t0 = performance.now();
+    expect(indexPackCommits(pack, "sha1")).toBeNull();
+    expect(performance.now() - t0).toBeLessThan(500);
+    expect(yesOrUnknown(OLD, oids[0], pack)).toBe("unknown");
+  }, 30_000);
+});
+
+describe("the oid predicates agree with canonical.ts (pattern F-p1)", () => {
+  const { oids, objects } = chain(OLD, 1);
+  const sha1Index = indexPackCommits(buildPack(objects), "sha1");
+  const sha256Index = indexPackCommits(buildPack([], { algo: "sha256" }), "sha256");
+  const CANDIDATES = [
+    "0".repeat(40),
+    "0".repeat(64),
+    "0".repeat(39),
+    `00a${"0".repeat(37)}`,
+    `1${"0".repeat(39)}`,
+    `1${"0".repeat(63)}`,
+    "a".repeat(40),
+    "A".repeat(40),
+    "a".repeat(64),
+    `${"a".repeat(39)}g`,
+    "",
+  ];
+
+  it.each(CANDIDATES)("%j walks (old == new is yes) iff COMMIT_SHA_RE accepts it at the format's length and isZeroCommitSha does not", (oid) => {
+    for (const [index, len] of [[sha1Index, 40], [sha256Index, 64]] as const) {
+      const valid = COMMIT_SHA_RE.test(oid) && oid.length === len && !isZeroCommitSha(oid);
+      expect(packFastForward(index, oid, oid), `${len}`).toBe(valid ? "yes" : "unknown");
+    }
+    void oids;
   });
 });

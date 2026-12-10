@@ -35,13 +35,56 @@ function strictName(raw: string): string | null {
   return DNS_NAME.test(h) ? h : null;
 }
 
-/** Percent-decode every valid `%XX` run as UTF-8, leaving an invalid escape as it is, so decoding never stops early. Never throws. */
+const UTF8 = new TextDecoder("utf-8", { ignoreBOM: true });
+
+/** The value of one ASCII hex digit byte, or -1. */
+function hexValue(b: number): number {
+  if (b >= 0x30 && b <= 0x39) return b - 0x30;
+  if (b >= 0x41 && b <= 0x46) return b - 0x37;
+  if (b >= 0x61 && b <= 0x66) return b - 0x57;
+  return -1;
+}
+
+/**
+ * Percent-decode every valid `%XX` escape and read the bytes as UTF-8, leaving an invalid escape as it is, so decoding never
+ * stops early. Never throws. One byte-level pass with no per-run allocation (review of #13848, perf P2, security S1): the
+ * text's UTF-8 bytes, each escape replaced by its byte, decoded once. The bytes around an escape run are whole characters, so
+ * a sequence a run leaves incomplete reads as U+FFFD exactly as when each run was decoded on its own. A decoded byte-order mark
+ * is kept as U+FEFF, and a lone surrogate (never in a request's bytes) reads as U+FFFD. A text with no `%` is returned as is.
+ */
 export function decodePercent(s: string): string {
-  return s.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
-    const bytes = new Uint8Array(run.length / 3);
-    for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(run.slice(i * 3 + 1, i * 3 + 3), 16);
-    return new TextDecoder("utf-8").decode(bytes);
-  });
+  if (!s.includes("%")) return s;
+  const src = Buffer.from(s, "utf8");
+  const out = new Uint8Array(src.length);
+  let n = 0;
+  for (let i = 0; i < src.length; i++) {
+    if (src[i] === 0x25 && i + 2 < src.length) {
+      const hi = hexValue(src[i + 1]);
+      const lo = hexValue(src[i + 2]);
+      if (hi !== -1 && lo !== -1) {
+        out[n++] = hi * 16 + lo;
+        i += 2;
+        continue;
+      }
+    }
+    out[n++] = src[i];
+  }
+  return UTF8.decode(out.subarray(0, n));
+}
+
+/** Over this many characters a name is no host a client sends (a DNS name is at most 253, a port 5): `host-spelling`, unread. */
+export const MAX_HOST_CHARS = 1024;
+
+/** Cut a port suffix: the trailing run of `[0-9:]`, from its first `:` (a linear scan; the regex it replaces was quadratic). */
+function stripPortSuffix(h: string): string {
+  let i = h.length;
+  while (i > 0) {
+    const c = h.charCodeAt(i - 1);
+    if (c !== 0x3a && (c < 0x30 || c > 0x39)) break;
+    i--;
+  }
+  const colon = h.indexOf(":", i);
+  return colon === -1 ? h : h.slice(0, colon);
 }
 
 /**
@@ -55,22 +98,24 @@ function looseName(raw: string): string {
   h = h
     .normalize("NFKC")
     .toLowerCase()
-    .replace(/[。．｡]/g, ".")
+    .replace(/[\u3002\uff0e\uff61]/g, ".")
     // eslint-disable-next-line no-control-regex
-    .replace(/[\x00-\x20\x7f­​-‏⁠﻿]/g, "");
+    .replace(/[\x00-\x20\x7f\u00ad\u200b-\u200f\u2060\ufeff]/g, "");
   const at = h.lastIndexOf("@");
   if (at !== -1) h = h.slice(at + 1);
-  h = h.replace(/(?::[0-9]*)+$/, "").replace(/^\[|\]$/g, "");
+  h = stripPortSuffix(h).replace(/^\[|\]$/g, "");
   return h.replace(/\.{2,}/g, ".").replace(/^\.+|\.+$/g, "");
 }
 
 /**
  * The one host normalizer (F90): lowercase, strip one trailing dot, strip `:443`. An inject host reached through any other
  * spelling (`:8443`, `:0443`, `.:443`, `..`, userinfo, fullwidth or NFKC forms, percent escapes) is `host-spelling`.
- * `null` and `undefined` (a name the carrier did not supply) are `other`.
+ * `null` and `undefined` (a name the carrier did not supply) are `other`. A name over 1,024 characters is `host-spelling`
+ * without being read (review of #13848, perf P1): it fails closed, and no long spelling of an inject host passes through.
  */
 export function normalizeHost(raw: string | null | undefined): NormalizedHost {
   if (typeof raw !== "string" || raw === "") return { kind: "other" };
+  if (raw.length > MAX_HOST_CHARS) return { kind: "host-spelling" };
   const strict = strictName(raw);
   if (strict !== null && isGithubInjectHost(strict)) return { kind: "inject", host: strict };
   return isGithubInjectHost(looseName(raw)) ? { kind: "host-spelling" } : { kind: "other" };
@@ -164,7 +209,10 @@ export interface PolicyRule {
 
 const rule = (r: PolicyRule): PolicyRule => Object.freeze({ ...r, methods: Object.freeze([...r.methods]) });
 
-/** Reads: inject with no approval when the repository is on the session allowlist. github.com is smart-HTTP upload-pack only. */
+/**
+ * Reads: inject with no approval when the repository is on the session allowlist. github.com is smart-HTTP upload-pack only.
+ * A `rest-read` compare whose head names another repository of the fork network is `cross-repository` instead (`matchPolicy`).
+ */
 export const READ_RULES: readonly PolicyRule[] = Object.freeze([
   rule({ route: "rest-read", host: API_HOST, methods: ["GET", "HEAD"], tail: "any", query: "any" }),
   rule({ route: "codeload-read", host: CODELOAD_HOST, methods: ["GET", "HEAD"], tail: "nonempty", query: "any" }),
@@ -202,10 +250,20 @@ function queryMatches(want: PolicyRule["query"], query: string | null): boolean 
  * The policy's answer for one request on an inject host (method byte-exact, target from `parseRequestTarget`):
  * - `graphql`: the API host's `/graphql`, any method, query, case or trailing slash. Checked first: no repository needed.
  * - `unresolved`: no `{owner}/{repo}` in the exact bytes (deny `not-allowlisted` / `outside-allowlist`, L-j).
- * - a `PolicyRoute`, or `unmatched` (deny `unclassified`), with the resolved lowercase repository. The caller checks the
- *   session allowlist; this function never sees it.
+ * - a `PolicyRoute`, `unmatched` (deny `unclassified`) or `cross-repository` (a compare naming another repository: deny
+ *   `not-allowlisted` / `outside-allowlist`), with the resolved lowercase repository. The caller checks the session
+ *   allowlist; this function never sees it.
  */
-export type PolicyMatch = { route: "graphql" } | { route: "unresolved" } | { route: PolicyRoute | "unmatched"; repository: string };
+export type PolicyMatch = { route: "graphql" } | { route: "unresolved" } | { route: PolicyRoute | "unmatched" | "cross-repository"; repository: string };
+
+/**
+ * A compare (`/repos/{o}/{r}/compare/{basehead}`) whose head or base names another repository with `owner:` (in any percent
+ * spelling or case of `compare`): GitHub resolves it across the fork network, so it reads a repository the allowlist never
+ * named (review of #13848, security S3). Only the compare route: a `:` elsewhere in a read path is a ref or a file name.
+ */
+function isCrossRepositoryCompare(rest: readonly string[]): boolean {
+  return decodePercent(rest[0] ?? "").toLowerCase() === "compare" && rest.slice(1).some((seg) => decodePercent(seg).includes(":"));
+}
 
 export function matchPolicy(host: GithubInjectHost, method: string, target: RequestTarget): PolicyMatch {
   if (host === API_HOST && target.segments[0]?.toLowerCase() === "graphql") return { route: "graphql" };
@@ -214,6 +272,7 @@ export function matchPolicy(host: GithubInjectHost, method: string, target: Requ
   const rest = target.segments.slice(REPO_PREFIX[host].length + 2);
   for (const r of [...READ_RULES, ...RECEIVE_PACK_RULES]) {
     if (r.host === host && r.methods.includes(method) && tailMatches(r.tail, rest) && queryMatches(r.query, target.query)) {
+      if (r.route === "rest-read" && isCrossRepositoryCompare(rest)) return { route: "cross-repository", repository };
       return { route: r.route, repository };
     }
   }

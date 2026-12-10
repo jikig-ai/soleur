@@ -8,6 +8,7 @@ import { isVendRestEndpoint, VEND_REST_ENDPOINTS } from "@/server/approval/canon
 import {
   API_HOST,
   CODELOAD_HOST,
+  decodePercent,
   GITHUB_HOST,
   matchPolicy,
   normalizeHost,
@@ -271,4 +272,134 @@ describe("matchPolicy", () => {
     expect(route(UPLOADS_HOST, "POST", "/upload")).toEqual({ route: "unresolved" });
     expect(route(GITHUB_HOST, "GET", "/")).toEqual({ route: "unresolved" });
   });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Review of #13848 (perf P1, security S1, structural B16, quality P1-c): CPU budgets and the invisible-character class.
+// ---------------------------------------------------------------------------------------------------------------------------
+
+describe("the host normalizer's CPU budget (review #13848 perf P1)", () => {
+  it.each([
+    ["a colon run", ":".repeat(100_000) + "x"],
+    ["`:1` repeated", ":1".repeat(50_000) + "x"],
+    ["a long userinfo before an inject host", "x".repeat(100_000) + "@api.github.com"],
+  ])("a 100k-char host (%s) normalizes in under 50 ms, and fails closed as host-spelling", (_name, raw) => {
+    const t0 = performance.now();
+    const n = normalizeHost(raw);
+    expect(performance.now() - t0).toBeLessThan(50);
+    expect(n).toEqual({ kind: "host-spelling" });
+  });
+
+  it("a raw name over 1,024 chars is host-spelling, never passthrough; up to 1,024 is read as before", () => {
+    expect(normalizeHost("a".repeat(1025))).toEqual({ kind: "host-spelling" });
+    expect(normalizeHost(`${"x".repeat(1011)}@api.github.com`)).toEqual({ kind: "host-spelling" }); // 1,026 chars
+    expect(normalizeHost("a".repeat(1024))).toEqual({ kind: "other" });
+    expect(normalizeHost(`${"x".repeat(1009)}@api.github.com`)).toEqual({ kind: "host-spelling" }); // 1,024 chars, via the fold
+  });
+
+  it.each([
+    ["api.github.com:1:2:3", "host-spelling"],
+    ["api.github.com:", "host-spelling"],
+    ["api.github.com::", "host-spelling"],
+    ["api.github.com:443:", "host-spelling"],
+    ["api.github.com:x:1", "other"],
+    ["api.github.com1:2", "other"],
+    ["api.github.com12", "other"],
+  ] as const)("the port strip cuts every trailing [0-9:] run at its first colon: %j is %s", (raw, kind) => {
+    expect(normalizeHost(raw)).toEqual({ kind });
+  });
+});
+
+describe("egress-policy.ts source (quality P1-c, cq-regex-unicode-separators-escape-only)", () => {
+  it("holds no raw invisible or separator code point: the fold's character class is written with escapes", () => {
+    const src = readFileSync(join(SERVER, "egress-policy.ts"), "utf8");
+    expect(src.match(/[\u00ad\u200b-\u200f\u2028\u2029\u2060\ufeff]/g) ?? []).toEqual([]);
+  });
+
+  it.each([
+    ["a soft hyphen", "api.git\u00adhub.com"],
+    ["a zero-width space", "api.git\u200bhub.com"],
+    ["a right-to-left mark", "api.git\u200fhub.com"],
+    ["a word joiner", "api.git\u2060hub.com"],
+    ["a byte-order mark", "\ufeffapi.github.com"],
+  ])("the fold still removes %s: an inject host spelled with one is host-spelling", (_name, raw) => {
+    expect(normalizeHost(raw)).toEqual({ kind: "host-spelling" });
+  });
+});
+
+/** The pre-review decoder (one regex callback and one TextDecoder per run), kept as the equivalence oracle. */
+function decodePercentReference(s: string): string {
+  return s.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
+    const bytes = new Uint8Array(run.length / 3);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(run.slice(i * 3 + 1, i * 3 + 3), 16);
+    return new TextDecoder("utf-8").decode(bytes);
+  });
+}
+
+describe("decodePercent: one byte-level pass (review #13848 perf P2, security S1)", () => {
+  it.each([
+    "",
+    "plain text, no escapes",
+    "%41%42%43",
+    "a%2Fb%2fc",
+    "%25252541",
+    "%zz%4%%41%",
+    "%C3%A9t%C3%A9",
+    "%E2%82%AC and %F0%9F%98%80",
+    "%C3",
+    "%C3x",
+    "%E2%82",
+    "%E2%82%C2%AC",
+    "%80%81%FF",
+    "caf\u00e9 %C3%A9",
+    "\u00ff\u00fe%41",
+    "x".repeat(50) + "%41".repeat(50),
+    "%ED%A0%80",
+    "%C0%AF",
+  ])("decodes %j exactly as the pre-review decoder did", (s) => {
+    expect(decodePercent(s)).toBe(decodePercentReference(s));
+  });
+
+  it("a decoded byte-order mark is kept as U+FEFF (the old decoder dropped one at the start of each run)", () => {
+    expect(decodePercent("%EF%BB%BFx")).toBe("\ufeffx");
+    expect(decodePercent("a%EF%BB%BF%EF%BB%BFb")).toBe("a\ufeff\ufeffb");
+  });
+
+  it("a text with no `%` is returned as it is (the same string)", () => {
+    const s = "no escapes here +++";
+    expect(decodePercent(s)).toBe(s);
+  });
+
+  it("3 MiB of `%41a` decodes in one pass in under 400 ms (the regex-callback decoder took about 2 s)", () => {
+    const s = "%41a".repeat((3 * 1024 * 1024) / 4);
+    const t0 = performance.now();
+    const out = decodePercent(s);
+    expect(performance.now() - t0).toBeLessThan(400);
+    expect(out.length).toBe(s.length / 2);
+    expect(out.slice(0, 6)).toBe("AaAaAa");
+  });
+});
+
+describe("compare across the fork network (review #13848 security S3)", () => {
+  const route = (method: string, raw: string) => matchPolicy(API_HOST, method, target(raw));
+
+  it.each([
+    "/repos/acme/widgets/compare/main...evil:other:main",
+    "/repos/acme/widgets/compare/main...evil:main",
+    "/repos/acme/widgets/compare/evil:main...main",
+    "/repos/acme/widgets/compare/main...evil%3Amain",
+    "/repos/acme/widgets/compare/main...evil%3amain",
+    "/repos/acme/widgets/Compare/main...evil:main",
+    "/repos/acme/widgets/%63ompare/main...evil:main",
+  ])("GET %s names a head in another repository: cross-repository, never rest-read", (raw) => {
+    expect(route("GET", raw)).toEqual({ route: "cross-repository", repository: "acme/widgets" });
+    expect(route("HEAD", raw)).toEqual({ route: "cross-repository", repository: "acme/widgets" });
+  });
+
+  it.each(["/repos/acme/widgets/compare/main...feature", "/repos/acme/widgets/compare/v1.0...v2.0?per_page=1", "/repos/acme/widgets/contents/a:b", "/repos/acme/widgets/git/ref/heads/a:b"])(
+    "must-pass: GET %s is still a rest-read (only a compare head may name another repository)",
+    (raw) => {
+      expect(route("GET", raw)).toEqual({ route: "rest-read", repository: "acme/widgets" });
+    },
+  );
 });

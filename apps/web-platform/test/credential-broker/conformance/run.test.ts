@@ -146,6 +146,11 @@ function uncovered(emitted: Emitted, rows: readonly ConformanceRow[]): string[] 
   ].sort();
 }
 
+/** Named residual: `body-shape` (a carrier whose body() answers a non-body) cannot be a row, since every harness hands the
+ * core bytes; intercept.test.ts "body() answers a non-body" pins it. */
+const CORE_ONLY = ["subreason body-shape"];
+const tableUncovered = (emitted: Emitted, rows: readonly ConformanceRow[]): string[] => uncovered(emitted, rows).filter((u) => !CORE_ONLY.includes(u));
+
 const applies = (row: ConformanceRow, h: Harness): boolean => row.requires.every((c) => h.capabilities[c]) && (row.adapterOnly !== true || h.kind === "adapter");
 /** A harness gets a deep copy of the input and nothing else of the row. */
 const inputOf = (row: ConformanceRow): RowInput => structuredClone(row.input);
@@ -256,17 +261,18 @@ describe("the table and its registry (Guard 9)", () => {
     // Anti-vacuity: the scan found the emitters (one per family it must see).
     for (const r of ["session-restart-required", "flag-off", "graphql-refused", "unclassified", "no-approval"]) expect(emitted.reasons, r).toContain(r);
     for (const r of ["placeholder-position", "framing", "encoding", "host-spelling", "request-target"]) expect(emitted.subreasons, r).toContain(r);
-    expect(uncovered(emitted, CASES)).toEqual([]);
+    expect(uncovered(emitted, CASES)).toEqual(CORE_ONLY);
+    expect(diskReader("test/credential-broker/intercept.test.ts") ?? "").toMatch(/\[\s*"body\(\) answers a non-body",[^\n]*"body-shape"\s*\]/);
   });
 
   it("the reason census reds when a row family goes (rows 39a-39k hold placeholder-position alone)", () => {
     const without = CASES.filter((r) => !/^39[a-k]$/.test(r.id));
     expect(CASES.length - without.length).toBe(11);
-    expect(uncovered(coreEmitted(diskReader), without)).toEqual(["subreason placeholder-position"]);
+    expect(tableUncovered(coreEmitted(diskReader), without)).toEqual(["subreason placeholder-position"]);
     // ...and when the core grows a literal no row expects.
     const file = "server/credential-broker/classify.ts";
     const grown = overlay({ [file]: `${diskReader(file)}\nexport const zz = (c: AuditClass) => deny(c, "invalid-action", "zz-new-subreason");\n` });
-    expect(uncovered(coreEmitted(grown), CASES)).toEqual(["subreason zz-new-subreason"]);
+    expect(tableUncovered(coreEmitted(grown), CASES)).toEqual(["subreason zz-new-subreason"]);
   });
 
   it("control: a constant-deny interceptor fails at least 30 rows (the table discriminates)", async () => {

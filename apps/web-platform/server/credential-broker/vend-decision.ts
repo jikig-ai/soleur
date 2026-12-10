@@ -64,7 +64,8 @@ const _consumeReasons: [ConsumeRejectReason] extends [(typeof VEND_CONSUME_SUBRE
 void _consumeReasons;
 
 const CONSUME = new Set<string>(VEND_CONSUME_SUBREASONS);
-const bindingValid = (b: VendBinding): boolean => [b.sessionId, b.workspaceId, b.conversationId, b.requesterUserId].every(isUuid);
+/** The one binding check: all four ids whole UUIDs (the interceptor's gate imports it; review of #13848, pattern F-p7). */
+export const isValidVendBinding = (b: VendBinding): boolean => [b.sessionId, b.workspaceId, b.conversationId, b.requesterUserId].every(isUuid);
 
 /** The request line must be the approved action's: the REST method it names, and POST for a push. */
 function methodBound(action: VendCanonicalAction, method: string): boolean {
@@ -109,7 +110,7 @@ export async function decideVend(deps: VendDeps, binding: VendBinding, request: 
     }
     if (flag.on !== true) return refuse("flag-off", flag.subreason);
     // 1-3. Binding, host, kind.
-    if (!bindingValid(b)) return refuse("binding-invalid");
+    if (!isValidVendBinding(b)) return refuse("binding-invalid");
     if (!isGithubInjectHost(host)) return refuse("not-allowlisted");
     if (kind === "graphql") return refuse("graphql-refused");
     if (kind === "read") return refuse("read-not-supported");

@@ -14,7 +14,7 @@ import { ApprovalServiceError, type ApprovalRow, type ConsumeResult, type LiveAp
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import type { BrokerFlag } from "@/server/credential-broker/flag";
 import { safeVendFields, VEND_CONSUME_SUBREASONS, VEND_REASONS, VEND_RPC_CODES, type VendReason } from "@/server/credential-broker/vend-audit-keys";
-import { type VendBinding, type VendDeps, type VendRequest, decideVend } from "@/server/credential-broker/vend-decision";
+import { type VendBinding, type VendDeps, type VendRequest, decideVend, isValidVendBinding } from "@/server/credential-broker/vend-decision";
 import { VEND_BODY_CAP_BYTES, VEND_CONSUME_DEADLINE_MS, VEND_LIST_DEADLINE_MS } from "@/server/credential-broker/vend-limits";
 import { vendAgentText } from "@/server/credential-broker/vend-agent-text";
 
@@ -221,6 +221,12 @@ describe("refused before any approval read", () => {
   });
   it("a binding id is matched whole", async () => {
     await expectRefused(harness([row()]), { ...BINDING, sessionId: `${id(1)}x` }, REQUEST, { reason: "binding-invalid" });
+  });
+  it("isValidVendBinding is the one binding check (the interceptor imports it, review #13848 pattern F-p7): four whole UUIDs", () => {
+    expect(isValidVendBinding(BINDING)).toBe(true);
+    for (const over of [{ sessionId: "" }, { workspaceId: "not-a-uuid" }, { conversationId: undefined }, { requesterUserId: null }, { sessionId: `${id(1)}x` }]) {
+      expect(isValidVendBinding({ ...BINDING, ...over } as unknown as VendBinding), JSON.stringify(over)).toBe(false);
+    }
   });
   it.each([
     ["flag before binding", { sessionId: "x" }, {}, "flag-off"],

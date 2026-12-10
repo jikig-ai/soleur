@@ -9,8 +9,9 @@ import { hasPackHeader, type ObjectFormat } from "./receive-pack";
  * Walk commit parents inside the pack, starting at `new`. A walk that reaches `old` exactly is `"yes"`. Anything else is
  * `"unknown"` (the approval card shows it as a force-push): a diverged history, a commit on the path missing from the pack,
  * a deltified commit (its type and parents are not read: OFS_DELTA and REF_DELTA objects are skipped, so a path through
- * one ends), a malformed, truncated or corrupt pack (the trailer checksum is verified), an inflate error, or a walk or
- * inflation past its bound. `"no"` is never returned: proving a force-push needs history the pack does not carry, and the
+ * one ends), a malformed, truncated or corrupt pack (the trailer checksum is verified), an inflate error, a pack of more
+ * objects than `FF_MAX_PACK_OBJECTS`, or a walk or inflation past its bound. The parent edges one request's walks may follow
+ * are bounded together (`WalkBudget`, review of #13848 perf P1): up to 100 updates each walking the same pack share it. `"no"` is never returned: proving a force-push needs history the pack does not carry, and the
  * ruling forbids reading it (F86 dropped `compareCommits`: no network read, no repository read, no fs).
  *
  * The oids are computed here (node:crypto, `<type> <size>\0<content>`), never taken from the pack, so a commit the walk
@@ -26,12 +27,33 @@ export interface FastForwardLimits {
   maxWalkCommits?: number;
   /** Total bytes all objects of the pack may inflate to; more is a malformed pack. */
   maxInflatedBytes?: number;
+  /** Objects the pack header may declare; more is not indexed (null: every update `unknown`). */
+  maxPackObjects?: number;
+}
+
+/**
+ * The parent edges the walks of ONE request may still follow (review of #13848, perf P1: 100 updates walking one pack each
+ * up to `FF_MAX_WALK_COMMITS` commits, with octopus merges, cost hundreds of thousands of edges). Every walk of the request
+ * spends from the same object; once it is spent, every later walk is `unknown`.
+ */
+export interface WalkBudget {
+  edges: number;
 }
 
 /** A pack under the 3 MiB body cap holds well under this many commits; a longer history is `unknown`. */
 export const FF_MAX_WALK_COMMITS = 10_000;
 /** Inflation budget for one pack (a 3 MiB pack of ordinary source inflates far below this; a zip bomb does not). */
 export const FF_MAX_INFLATED_BYTES = 64 * 1024 * 1024;
+/** Parent edges all walks of one request may follow together. */
+export const FF_MAX_WALK_EDGES = 100_000;
+/**
+ * Objects one pack may declare (review of #13848, perf P2): a 3 MiB pack of empty objects declares hundreds of thousands, each
+ * one an inflate and a hash; an ordinary push is far below this.
+ */
+export const FF_MAX_PACK_OBJECTS = 50_000;
+
+/** A fresh budget for one request's walks. */
+export const walkBudget = (): WalkBudget => ({ edges: FF_MAX_WALK_EDGES });
 
 /** The commits of one pack, by their computed oid. Build once per push with `indexPackCommits`, then ask per update. */
 export interface PackCommitIndex {
@@ -74,13 +96,13 @@ function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
  */
 export function indexPackCommits(pack: Uint8Array | null, objectFormat: ObjectFormat, limits: FastForwardLimits = {}): PackCommitIndex | null {
   try {
-    return indexPack(pack, objectFormat, limits.maxInflatedBytes ?? FF_MAX_INFLATED_BYTES);
+    return indexPack(pack, objectFormat, limits.maxInflatedBytes ?? FF_MAX_INFLATED_BYTES, limits.maxPackObjects ?? FF_MAX_PACK_OBJECTS);
   } catch {
     return null;
   }
 }
 
-function indexPack(pack: Uint8Array | null, format: ObjectFormat, budget: number): PackCommitIndex | null {
+function indexPack(pack: Uint8Array | null, format: ObjectFormat, budget: number, maxObjects: number): PackCommitIndex | null {
   const hashLen = HASH_BYTES[format];
   if (pack === null || pack.length < 12 + hashLen || !hasPackHeader(pack)) return null;
   const end = pack.length - hashLen;
@@ -88,6 +110,7 @@ function indexPack(pack: Uint8Array | null, format: ObjectFormat, budget: number
   if (!equalBytes(trailer, pack.subarray(end))) return null;
 
   const count = ((pack[8] << 24) | (pack[9] << 16) | (pack[10] << 8) | pack[11]) >>> 0;
+  if (count > maxObjects) return null;
   const parents = new Map<string, readonly string[]>();
   const starts = new Set<number>();
   let off = 12;
@@ -140,8 +163,17 @@ function indexPack(pack: Uint8Array | null, format: ObjectFormat, budget: number
   return { objectFormat: format, parents };
 }
 
-/** `fast_forward` of one update (`old` and `new` both non-zero) against an indexed pack. Never throws. */
-export function packFastForward(index: PackCommitIndex | null, old: string, neu: string, limits: FastForwardLimits = {}): ServerFastForward {
+/**
+ * `fast_forward` of one update (`old` and `new` both non-zero) against an indexed pack. Never throws. `budget` is the
+ * request's shared edge budget (each parent edge followed spends one); by default a fresh one for this walk alone.
+ */
+export function packFastForward(
+  index: PackCommitIndex | null,
+  old: string,
+  neu: string,
+  limits: FastForwardLimits = {},
+  budget: WalkBudget = walkBudget(),
+): ServerFastForward {
   if (index === null) return "unknown";
   const re = OID_RE[index.objectFormat];
   if (!re.test(old) || !re.test(neu) || /^0+$/.test(old) || /^0+$/.test(neu)) return "unknown";
@@ -155,6 +187,7 @@ export function packFastForward(index: PackCommitIndex | null, old: string, neu:
     if (ps === undefined) continue; // not a commit of this pack: a dead end, not a failure (a merge's other parent)
     if (++visited > max) return "unknown";
     for (const p of ps) {
+      if (--budget.edges < 0) return "unknown";
       if (p === old) return "yes";
       if (!seen.has(p)) {
         seen.add(p);

@@ -1,6 +1,15 @@
 // #11637 PR-3b1 (plan item 5; table rows 9, 22, 44): the pure receive-pack request parser. Synthesized bodies only.
 import { describe, expect, it } from "vitest";
 
+import {
+  canonicalizeVendAction,
+  COMMIT_SHA_RE,
+  isZeroCommitSha,
+  VEND_PUSH_MAX_OPTIONS,
+  VEND_PUSH_MAX_UPDATES,
+  VEND_PUSH_OPTION_MAX_BYTES,
+  VEND_REF_MAX_BYTES,
+} from "@/server/approval/canonical";
 import { parseReceivePackRequest, readPktLine } from "@/server/credential-broker/receive-pack";
 import { buildPack, chain, DEFAULT_CAPS, FLUSH, pkt, receivePackBody, ZERO } from "./git-pack-fixture";
 
@@ -186,5 +195,85 @@ describe("parseReceivePackRequest: cases moved from classify.test.ts (F101)", ()
     expect(r.ok).toBe(true);
     expect(r.ok && r.request.updates).toEqual([{ ref: "refs/heads/x", old: SHA("a"), new: SHA("0") }]);
     expect(r.ok && r.request.pack).toBeNull();
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Review of #13848 (pattern F-p9, F-p1): the push-option and ref limits are canonical.ts's, and the oid predicates agree with
+// canonical.ts's `COMMIT_SHA_RE` and `isZeroCommitSha` (the shapes the action hash is built from).
+// ---------------------------------------------------------------------------------------------------------------------------
+
+describe("push options and refs are bounded exactly as canonical.ts bounds them (F-p9)", () => {
+  const withOptions = (pushOptions: string[]) =>
+    receivePackBody({ updates: [{ old: A, new: B, ref: "refs/heads/main" }], capabilities: ["report-status", "push-options"], pushOptions, pack: EMPTY_PACK });
+
+  it("the limits are canonical.ts's, and canonical.ts's push schema enforces exactly them", () => {
+    expect([VEND_PUSH_MAX_UPDATES, VEND_PUSH_MAX_OPTIONS, VEND_PUSH_OPTION_MAX_BYTES, VEND_REF_MAX_BYTES]).toEqual([100, 16, 256, 255]);
+    const action = (o: { updates?: number; options?: string[]; ref?: string }) => () =>
+      canonicalizeVendAction("git-push", "github.com", {
+        repository: "acme/widgets",
+        updates: Array.from({ length: o.updates ?? 1 }, (_, i) => ({ ref: o.ref ?? `refs/heads/b${i}`, old: A, new: B, fast_forward: "yes" })),
+        capabilities: ["report-status"],
+        push_options: o.options ?? [],
+      });
+    const refOf = (n: number) => `refs/heads/${"r".repeat(n - "refs/heads/".length)}`;
+    expect(action({ updates: VEND_PUSH_MAX_UPDATES })).not.toThrow();
+    expect(action({ updates: VEND_PUSH_MAX_UPDATES + 1 })).toThrow();
+    expect(action({ options: Array.from({ length: VEND_PUSH_MAX_OPTIONS }, (_, i) => `o${i}`) })).not.toThrow();
+    expect(action({ options: Array.from({ length: VEND_PUSH_MAX_OPTIONS + 1 }, (_, i) => `o${i}`) })).toThrow();
+    expect(action({ options: ["o".repeat(VEND_PUSH_OPTION_MAX_BYTES)] })).not.toThrow();
+    expect(action({ options: ["o".repeat(VEND_PUSH_OPTION_MAX_BYTES + 1)] })).toThrow();
+    expect(action({ ref: refOf(VEND_REF_MAX_BYTES) })).not.toThrow();
+    expect(action({ ref: refOf(VEND_REF_MAX_BYTES + 1) })).toThrow();
+  });
+
+  it("a push option with a space is refused (printable means no space)", () => {
+    expect(errorOf(withOptions(["note with space"]))).toBe("push-options");
+    expect(errorOf(withOptions([" ci.skip"]))).toBe("push-options");
+  });
+
+  it(`at most ${16} push options; ${17} is refused`, () => {
+    const opts = (n: number) => Array.from({ length: n }, (_, i) => `o${i}`);
+    expect(parseReceivePackRequest(withOptions(opts(VEND_PUSH_MAX_OPTIONS))).ok).toBe(true);
+    expect(errorOf(withOptions(opts(VEND_PUSH_MAX_OPTIONS + 1)))).toBe("push-options");
+  });
+
+  it("a push option of the canonical maximum length parses; one byte more is refused", () => {
+    expect(parseReceivePackRequest(withOptions(["o".repeat(VEND_PUSH_OPTION_MAX_BYTES)])).ok).toBe(true);
+    expect(errorOf(withOptions(["o".repeat(VEND_PUSH_OPTION_MAX_BYTES + 1)]))).toBe("push-options");
+  });
+
+  it("a ref of the canonical maximum length parses; one byte more is refused", () => {
+    const ref = (n: number) => `refs/heads/${"r".repeat(n - "refs/heads/".length)}`;
+    const body = (r: string) => receivePackBody({ updates: [{ old: A, new: B, ref: r }], pack: EMPTY_PACK });
+    expect(parseReceivePackRequest(body(ref(VEND_REF_MAX_BYTES))).ok).toBe(true);
+    expect(errorOf(body(ref(VEND_REF_MAX_BYTES + 1)))).toBe("command");
+  });
+});
+
+describe("the oid predicates agree with canonical.ts (F-p1)", () => {
+  const CANDIDATES = [
+    "0".repeat(40),
+    "0".repeat(64),
+    "0".repeat(39),
+    "0".repeat(41),
+    "0".repeat(63),
+    `00a${"0".repeat(37)}`,
+    `1${"0".repeat(39)}`,
+    "a".repeat(40),
+    "A".repeat(40),
+    "a".repeat(64),
+    `${"a".repeat(39)}g`,
+    "",
+  ];
+
+  it.each(CANDIDATES)("an update's old oid %j parses iff COMMIT_SHA_RE accepts it (sha1 format: 40 hex)", (oid) => {
+    const body = receivePackBody({ updates: [{ old: oid, new: B, ref: "refs/heads/main" }], pack: EMPTY_PACK });
+    expect(parseReceivePackRequest(body).ok).toBe(COMMIT_SHA_RE.test(oid) && oid.length === 40);
+  });
+
+  it.each(CANDIDATES.filter((c) => COMMIT_SHA_RE.test(c) && c.length === 40))("a new oid %j needs no pack iff isZeroCommitSha (a delete)", (oid) => {
+    const noPack = receivePackBody({ updates: [{ old: A, new: oid, ref: "refs/heads/main" }] });
+    expect(parseReceivePackRequest(noPack).ok).toBe(isZeroCommitSha(oid));
   });
 });

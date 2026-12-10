@@ -11,13 +11,16 @@
  *                                  (F97, F104), AC-L7 discovery, the receive-pack body through `receive-pack.ts` (F101) and the
  *                                  `fast_forward` push-option refusal (F100)
  *
- * A read is a method byte-equal to `GET` or `HEAD` matching a read template; every other method takes the write path. Every
- * refusal's reason is a `VEND_REASONS` member and its subreason a `VEND_INTERCEPT_SUBREASONS` one.
+ * A read is a request matching a read template: a `GET` or `HEAD` one, or the upload-pack `POST` of a fetch. A request matching
+ * a write template (a REST write, or a receive-pack `POST` carrying ref updates) takes the write path; any other request is
+ * refused (`unclassified`), never written. Every refusal's reason is a `VEND_REASONS` member and its subreason a
+ * `VEND_INTERCEPT_SUBREASONS` one.
  */
 import { createHash } from "node:crypto";
 import { crc32, inflateRawSync } from "node:zlib";
 import type { CarrierCapabilities, InterceptedRequest } from "./intercept-contract";
 import { decodePercent, matchPolicy, normalizeHost, parseRequestTarget, type PolicyRoute, type RequestTarget } from "./egress-policy";
+import { VEND_PUSH_MAX_UPDATES } from "@/server/approval/canonical";
 import { parseReceivePackRequest, type ReceivePackRequest } from "./receive-pack";
 import type { GithubInjectHost } from "./inject-hosts";
 import type { VEND_INTERCEPT_SUBREASONS, VendReason } from "./vend-audit-keys";
@@ -157,15 +160,17 @@ export function decodeGzipMember(body: Uint8Array, limit: number): { ok: true; b
 }
 
 /**
- * Whether a push option is named `fast_forward` (F100): the name is the text before the first `=` (the whole option when
- * bare), trimmed, compared case-insensitively with `-` read as `_`. Any value, or none. `fast_forward` is computed by the
- * server from the pack (`fast-forward.ts`, F86) and shown on the card; an agent-supplied option of that name would put a
- * second, agent-chosen fast-forward claim on the card, so the push is refused rather than hashed or stripped.
+ * Whether a push option names `fast_forward` (F100): the name is the text before the first `=` (the whole option when bare),
+ * with every character but an ASCII letter or digit removed and lowercased; any name containing `fastforward` is refused
+ * (`fast_forward:yes`, `fast.forward`, `server-fast-forward`, `fast_forward_verified`: review of #13848, security S2). Any
+ * value, or none. `fast_forward` is computed by the server from the pack (`fast-forward.ts`, F86) and shown on the card; an
+ * agent-supplied option spelled like it would put a second, agent-chosen fast-forward claim on the card, so the push is
+ * refused rather than hashed or stripped.
  */
 export function isFastForwardPushOption(option: string): boolean {
   const eq = option.indexOf("=");
-  const name = (eq === -1 ? option : option.slice(0, eq)).trim().toLowerCase().replace(/-/g, "_");
-  return name === "fast_forward";
+  const name = (eq === -1 ? option : option.slice(0, eq)).replace(/[^A-Za-z0-9]/g, "").toLowerCase();
+  return name.includes("fastforward");
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -270,6 +275,8 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
   const match = matchPolicy(input.host, input.method, target);
   if (match.route === "graphql") return deny("graphql", "graphql-refused");
   if (match.route === "unresolved") return deny("unknown", "not-allowlisted", "outside-allowlist");
+  // A compare naming another repository of the fork network reads outside the allowlist (review of #13848, security S3).
+  if (match.route === "cross-repository") return deny("read", "not-allowlisted", "outside-allowlist");
   const { repository } = match;
   const cls: AuditClass = match.route === "unmatched" ? "unknown" : ROUTE_CLASS[match.route];
   if (!onAllowlist(repository, repositories)) return deny(cls, "not-allowlisted", "outside-allowlist");
@@ -291,7 +298,8 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
       return input.body.length === 0 ? { outcome: "inject", class: "push-discovery", repository } : deny(cls, "unclassified");
     case "receive-pack": {
       if (encoding === "invalid") return deny(cls, "invalid-action", "encoding");
-      // Discovery is the identity body `0000` only: a gzipped `0000` is a write (row 45).
+      // Discovery is the identity body `0000` only: a gzipped `0000` is no discovery, and with no ref update it is refused as
+      // invalid-action below (row 45), never a write.
       if (encoding === "identity" && isFlushOnly(input.body)) return { outcome: "inject", class: "push-discovery", repository };
       let decoded = input.body;
       if (encoding === "gzip") {
@@ -299,9 +307,10 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
         if (!d.ok) return gzipFailure(d.tooLarge, cls);
         decoded = d.bytes;
       }
-      // The one parser (F101): any parse failure, or a body with no ref update (a gzipped `0000`), is invalid-action.
+      // The one parser (F101): any parse failure, a body with no ref update (a gzipped `0000`), or more ref updates than the
+      // canonical push action admits (review of #13848, perf P1: before any walk or approval read) is invalid-action.
       const parsed = parseReceivePackRequest(decoded);
-      if (!parsed.ok || parsed.request.updates.length === 0) return deny(cls, "invalid-action");
+      if (!parsed.ok || parsed.request.updates.length === 0 || parsed.request.updates.length > VEND_PUSH_MAX_UPDATES) return deny(cls, "invalid-action");
       // F100: an agent-supplied fast_forward push option is refused, never hashed as sent, dropped or stripped.
       if (parsed.request.pushOptions.some(isFastForwardPushOption)) return deny(cls, "invalid-action");
       return { outcome: "write", class: "git-push", repository, push: parsed.request };

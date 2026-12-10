@@ -27,7 +27,7 @@ import {
   reportVendRefusal,
   resetVendRefusalReports,
 } from "@/server/credential-broker/vend-audit";
-import { VEND_AUDIT_KEYS, VEND_AUDIT_TAGS, VEND_INTERCEPT_SUBREASONS, VEND_REASONS, VEND_REFUSED_MESSAGE, VEND_RPC_CODES, VEND_VENDED_MESSAGE, safeVendFields, type VendAuditFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
+import { VEND_AUDIT_KEYS, VEND_AUDIT_TAGS, VEND_INTERCEPT_SUBREASONS, VEND_REASONS, VEND_REFUSED_MESSAGE, VEND_RPC_CODES, VEND_VENDED_MESSAGE, safeVendFields, vendSubreason, type VendAuditFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
 import { stripComments } from "../approval/source-scan";
 
 const HASH = "ab".repeat(32);
@@ -141,6 +141,8 @@ describe("the PR-3b1 widening of the closed sets", () => {
   const INTERCEPT_SUBREASONS = [
     "host-mismatch", "host-spelling", "method-override", "content-type", "encoding", "outside-allowlist",
     "flag-off", "web-off", "placeholder-position", "framing", "request-target", "web-read-failed",
+    // Review of #13848 (obs P2-4): the core's four `internal` sites, told apart.
+    "body-shape", "pending-no-id", "create-outcome", "exception",
   ];
 
   it("exports exactly the interceptor's subreasons", () => {
@@ -151,6 +153,20 @@ describe("the PR-3b1 widening of the closed sets", () => {
     reportVendRefusal({ reason: "invalid-action", subreason });
     expect((h.warn.mock.calls[0] as [object])[0]).toEqual({ reason: "invalid-action", subreason, outcome: "refused" });
     expect(h.captureMessage.mock.calls[0]?.[1]).toMatchObject({ tags: { reason: "invalid-action", subreason } });
+  });
+
+  it("the vend create's bare bad_payload (CTO F54: the create answered a row for another action) is kept, not `unknown` (review #13848 obs P2-3)", () => {
+    expect(safeVendFields({ subreason: "bad_payload" })).toEqual({ subreason: "bad_payload" });
+    reportVendRefusal({ reason: "approval-unavailable", subreason: "bad_payload" });
+    expect(h.captureMessage.mock.calls[0]?.[1]).toMatchObject({ tags: { reason: "approval-unavailable", subreason: "bad_payload" } });
+  });
+
+  it("vendSubreason is the audit's own filter: a kept value passes as it is, anything else is `unknown`", () => {
+    for (const v of ["bad_payload", "rpc_error:PGRST000", "list-failed", "create-refused:22023", "exception", "off", "already_consumed"]) {
+      expect(vendSubreason(v), v).toBe(v);
+      expect(safeVendFields({ subreason: v }), v).toEqual({ subreason: v });
+    }
+    for (const v of ["PGRST116-not-listed", "rpc_error:XX000", "/private/path", "", 7, null, undefined]) expect(vendSubreason(v), String(v)).toBe("unknown");
   });
 
   it("class push-discovery is kept; an unlisted class is still unknown", () => {

@@ -40,7 +40,7 @@ import {
   type Interceptor,
   type InterceptSession,
 } from "@/server/credential-broker/intercept";
-import { createVendApprovalRequest } from "@/server/credential-broker/vend-create";
+import { createVendApprovalRequest, type VendCreateOutcome } from "@/server/credential-broker/vend-create";
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Synthesized constants
@@ -106,7 +106,8 @@ export interface RequestSpec {
   secondBody?: Uint8Array;
 }
 
-export type FlagAnswer = { on: true } | { on: false; subreason: "off" | "read-failed" | "fell-back" | "no-workspace" } | "throw" | { defer: string };
+/** `throw-on-read`: the read answers an object that throws when the core reads it (an exception inside the core, row 31b). */
+export type FlagAnswer = { on: true } | { on: false; subreason: "off" | "read-failed" | "fell-back" | "no-workspace" } | "throw" | "throw-on-read" | { defer: string };
 export type WebAnswer = boolean | "throw" | { defer: string };
 
 /** A row seeded in the store before the first request. */
@@ -121,6 +122,8 @@ export interface SeedRow {
   decidedAgoMs?: number;
   /** This many copies (each its own id and unrelated hash). Default 1. */
   count?: number;
+  /** `not-a-string`: the store answers this row with a numeric id (row 14b: a pending row the core cannot name). */
+  id?: "not-a-string";
 }
 
 export interface WorldSpec {
@@ -137,8 +140,14 @@ export interface WorldSpec {
   /** `hang`: the first call never settles (rows 27, 28). */
   listLive?: "hang";
   consume?: "hang";
-  /** `throw`: the dep itself rejects (a broken socketpair), before any RPC (row 29). */
-  createVend?: "throw";
+  /**
+   * `throw`: the dep itself rejects (a broken socketpair), before any RPC (row 29). `mismatched-row`: the store answers the
+   * create with a row bound to another action (CTO F54, row 32d). `garbage`: the dep answers an outcome no create produces,
+   * without an RPC (row 32e).
+   */
+  createVend?: "throw" | "mismatched-row" | "garbage";
+  /** The first call of each named dep waits until the step `release-deferred` names it (the latch rows 41d, 41e). */
+  deferDep?: { listLive?: string; createVend?: string };
   actionHashKey?: "throw";
   /** Row 31 (adapter harnesses): the first `decide()` the adapter makes rejects (`withDecideFault`). */
   decideFault?: "reject-once";
@@ -164,7 +173,9 @@ export type Step =
   | { do: "advance"; ms: number; unsettled: string[] }
   /** Wait until the deferred answer `name` has been asked for. */
   | { do: "await-deferred"; name: string }
-  | { do: "resolve-deferred"; name: string; value: BrokerFlag | boolean };
+  | { do: "resolve-deferred"; name: string; value: BrokerFlag | boolean }
+  /** Let a deferred dep call (`deferDep`) go on to its ordinary answer. */
+  | { do: "release-deferred"; name: string };
 
 export interface RowInput {
   world?: WorldSpec;
@@ -204,6 +215,11 @@ export interface HarnessObservation {
   rpc: { flag: number; web: number; list: number; consume: number; create: number };
   /** `refused:<source>:<reason>[/<subreason>]` and `vended:<source>`, in order. */
   audits: string[];
+  /**
+   * The `approval_id` of each audit line that carries one (string ids only), in line order: a vended line names the approval
+   * it spent, and a refusal after a consume names the spent approval (review of #13848, obs P2-1).
+   */
+  auditApprovalIds: string[];
   reply: BrokerReply | null;
   /** Request header names (lowercase, `_` as `-`) the client sent that the upstream did not receive. Sorted. */
   stripped: string[];
@@ -292,6 +308,9 @@ interface RequestRecord {
   rowsCreated: number;
   rowsConsumed: number;
   audits: string[];
+  auditApprovalIds: string[];
+  /** The `request_id` of every audit line, in order (each line must carry one, and one request has one: review of #13848, obs P2-2). */
+  auditRequestIds: Array<string | undefined>;
   actionHash: string | null;
   bodyRead: number;
   upstream: UpstreamRecord | null;
@@ -308,6 +327,8 @@ const newRecord = (): RequestRecord => ({
   rowsCreated: 0,
   rowsConsumed: 0,
   audits: [],
+  auditApprovalIds: [],
+  auditRequestIds: [],
   actionHash: null,
   bodyRead: 0,
   upstream: null,
@@ -349,6 +370,7 @@ class WorldImpl implements World {
   private nextRequest = 0;
   private flagCalls = 0;
   private webCalls = 0;
+  private readonly depCalls = { listLive: 0, createVend: 0 };
   readonly deferreds = new Map<string, Deferred<BrokerFlag | boolean>>();
   readonly hangs = { listLive: 0, consume: 0 };
   private barrierArrivals = 0;
@@ -382,6 +404,7 @@ class WorldImpl implements World {
       listLive: async (conversationId) => {
         current().rpc.list++;
         if (spec.listLive === "hang" && this.hangs.listLive++ === 0) return never();
+        await this.held("listLive");
         if (spec.barrier) {
           if (++this.barrierArrivals >= spec.barrier.listLive) this.barrierGate.resolve();
           await this.barrierGate.promise;
@@ -403,10 +426,14 @@ class WorldImpl implements World {
       },
       audit: {
         vended: (f) => {
-          current().audits.push(`vended:${f.source ?? "?"}`);
+          const rec = current();
+          rec.audits.push(`vended:${f.source ?? "?"}`);
+          this.auditIds(rec, f);
         },
         refused: (f) => {
-          current().audits.push(`refused:${f.source ?? "?"}:${f.reason}${f.subreason ? `/${f.subreason}` : ""}`);
+          const rec = current();
+          rec.audits.push(`refused:${f.source ?? "?"}:${f.reason}${f.subreason ? `/${f.subreason}` : ""}`);
+          this.auditIds(rec, f);
         },
       },
       randomId: () => requestId(++this.nextRequest),
@@ -417,14 +444,35 @@ class WorldImpl implements World {
       createVend: async (p) => {
         current().rpc.create++;
         if (spec.createVend === "throw") throw new Error("conformance: socketpair closed");
+        if (spec.createVend === "garbage") return { ok: false, reason: "conformance-unknown" } as unknown as VendCreateOutcome;
+        await this.held("createVend");
         return createVendApprovalRequest(client, createBinding, p);
       },
     };
   }
 
+  /** The first call of a `deferDep` dep waits for its release. */
+  private async held(dep: "listLive" | "createVend"): Promise<void> {
+    const name = this.spec.deferDep?.[dep];
+    if (name === undefined || this.depCalls[dep]++ !== 0) return;
+    const d = deferred<BrokerFlag | boolean>();
+    this.deferreds.set(name, d);
+    await d.promise;
+  }
+
+  private auditIds(rec: RequestRecord, f: { request_id?: unknown; approval_id?: unknown }): void {
+    rec.auditRequestIds.push(typeof f.request_id === "string" ? f.request_id : undefined);
+    if (typeof f.approval_id === "string") rec.auditApprovalIds.push(f.approval_id);
+  }
+
   private answer(script: ReadonlyArray<FlagAnswer | WebAnswer>, i: number): Promise<BrokerFlag | boolean> {
     const a = script[Math.min(i, script.length - 1)];
     if (a === "throw") return Promise.reject(new Error("conformance: read failed"));
+    if (a === "throw-on-read") {
+      const poisoned = {};
+      Object.defineProperty(poisoned, "on", { get: () => { throw new Error("conformance: /private/flag answer"); } });
+      return Promise.resolve(poisoned as BrokerFlag);
+    }
     if (typeof a === "object" && a !== null && "defer" in a) {
       const d = deferred<BrokerFlag | boolean>();
       this.deferreds.set(a.defer, d);
@@ -443,12 +491,19 @@ class WorldImpl implements World {
     const hash = s.action ? actionHashOf(s.action, conversationId) : sha256Hex(`conformance-unrelated-${n}`);
     const action = s.action ? canonicalizeVendAction(s.action.kind, s.action.host, s.action.fields) : null;
     const decided = s.decidedAgoMs !== undefined ? this.iso(this.now - s.decidedAgoMs) : s.status === "pending" ? null : this.iso(this.now - 60_000);
-    this.insert(conversationId, REQUESTER_ID, hash, action, s.status, this.now + (s.expiresInMs ?? 24 * 3_600_000), decided);
+    const row = this.insert(conversationId, REQUESTER_ID, hash, action, s.status, this.now + (s.expiresInMs ?? 24 * 3_600_000), decided);
+    if (s.id === "not-a-string") row.id = 42 as unknown as string;
   }
 
   private insert(conversationId: string, requester: string, hash: string, action: unknown, status: ApprovalStatus, expiresAt: number, decidedAt: string | null): ApprovalRow {
-    const row: ApprovalRow = {
-      id: approvalId(++this.nextApproval),
+    const row = this.build(approvalId(++this.nextApproval), conversationId, requester, hash, action, status, expiresAt, decidedAt);
+    this.rows.push(row);
+    return row;
+  }
+
+  private build(id: string, conversationId: string, requester: string, hash: string, action: unknown, status: ApprovalStatus, expiresAt: number, decidedAt: string | null): ApprovalRow {
+    return {
+      id,
       workspace_id: WORKSPACE_ID,
       conversation_id: conversationId,
       requested_by_user_id: requester,
@@ -468,8 +523,6 @@ class WorldImpl implements World {
       shown_action_sha256: status === "pending" ? null : hash,
       notify_sent_at: null,
     };
-    this.rows.push(row);
-    return row;
   }
 
   private requestCount(conversationId: string, hash: string): number {
@@ -497,6 +550,11 @@ class WorldImpl implements World {
     const conversationId = args.p_conversation_id as string;
     const hash = args.p_action_sha256 as string;
     rec.actionHash = hash;
+    if (this.spec.createVend === "mismatched-row") {
+      // A row of another action, never stored (CTO F54): the create must refuse it, not report it as this request's.
+      const other = this.build(approvalId(99), conversationId, args.p_requested_by as string, sha256Hex("conformance-another-action"), null, "pending", this.now + 3_600_000, null);
+      return { data: { approval: other, created: true, request_count: 1, notify: true, expires_at: other.expires_at, previous_status: null }, error: null };
+    }
     const same = (r: ApprovalRow) => r.conversation_id === conversationId && r.action_sha256 === hash;
     const live = this.rows.find((r) => same(r) && (r.status === "pending" || r.status === "approved") && Date.parse(r.expires_at) > this.now);
     if (live) {
@@ -644,6 +702,12 @@ export async function runScript(input: RowInput, open: (world: World) => Carrier
           d.resolve(step.value);
           break;
         }
+        case "release-deferred": {
+          const d = world.deferreds.get(step.name);
+          if (!d) throw new Error(`conformance: ${step.name} was never asked for`);
+          d.resolve(true);
+          break;
+        }
       }
     }
     for (const [id, entry] of started) if (!entry.done) throw new Error(`conformance: ${id} was started and never finished`);
@@ -655,6 +719,9 @@ export async function runScript(input: RowInput, open: (world: World) => Carrier
 }
 
 function observe(req: RequestSpec, r: CarrierResult, rec: RequestRecord): HarnessObservation {
+  // One decide() draws one request_id, and every audit line of the request carries it (review of #13848, obs P2-2).
+  const ids = new Set(rec.auditRequestIds);
+  if (ids.has(undefined) || ids.size > 1) throw new Error(`conformance: one request's ${rec.audits.length} audit lines carry request_ids ${JSON.stringify([...ids])}`);
   const up = rec.upstream;
   const sent = new Set(req.headers.map(([n]) => headerKey(n)));
   return {
@@ -673,6 +740,7 @@ function observe(req: RequestSpec, r: CarrierResult, rec: RequestRecord): Harnes
     rowsConsumed: rec.rowsConsumed,
     rpc: { ...rec.rpc },
     audits: [...rec.audits],
+    auditApprovalIds: [...rec.auditApprovalIds],
     reply: r.reply,
     stripped: up === null ? [] : [...sent].filter((k) => !up.headerKeys.has(k)).sort(),
   };

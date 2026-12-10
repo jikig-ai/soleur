@@ -19,6 +19,7 @@ import {
 } from "@/server/credential-broker/classify";
 import { API_HOST, CODELOAD_HOST, GITHUB_HOST, UPLOADS_HOST } from "@/server/credential-broker/egress-policy";
 import type { CarrierCapabilities } from "@/server/credential-broker/intercept-contract";
+import { VEND_PUSH_MAX_UPDATES } from "@/server/approval/canonical";
 import { VEND_REASONS } from "@/server/credential-broker/vend-audit-keys";
 import { VEND_BODY_CAP_BYTES } from "@/server/credential-broker/vend-limits";
 
@@ -231,6 +232,20 @@ describe("classifyRequest: GraphQL and the allowlist (B-6, L-j, rows 5, 10, 17, 
     expect(classify({ requestTarget: "/repos/ACME/Widgets" }, ["Acme/widgets"])).toEqual({ outcome: "inject", class: "read", repository: "acme/widgets" });
   });
 
+  it("a session with two repositories reads either one (review #13848 testdesign: `some`, never a first-element or `every` test)", () => {
+    const two = ["acme/widgets", "acme/other"];
+    expect(classify({ requestTarget: "/repos/acme/other/issues" }, two)).toEqual({ outcome: "inject", class: "read", repository: "acme/other" });
+    expect(classify({ requestTarget: "/repos/acme/widgets/issues" }, two)).toEqual({ outcome: "inject", class: "read", repository: "acme/widgets" });
+    expect(classify({ requestTarget: "/repos/acme/third/issues" }, two)).toMatchObject(deny("not-allowlisted", "outside-allowlist"));
+  });
+
+  it("a compare whose head names another repository is not-allowlisted / outside-allowlist, class read (review #13848 security S3)", () => {
+    for (const requestTarget of ["/repos/acme/widgets/compare/main...evil:other:main", "/repos/acme/widgets/compare/main...evil%3Amain"]) {
+      expect(classify({ requestTarget }), requestTarget).toEqual({ ...deny("not-allowlisted", "outside-allowlist"), class: "read" });
+    }
+    expect(classify({ requestTarget: "/repos/acme/widgets/compare/main...feature" })).toEqual({ outcome: "inject", class: "read", repository: "acme/widgets" });
+  });
+
   it("an empty allowlist refuses everything", () => {
     expect(classify({}, [])).toMatchObject(deny("not-allowlisted", "outside-allowlist"));
   });
@@ -430,7 +445,7 @@ describe("classifyRequest: push discovery (AC-L7, rows 8, 9, 45)", () => {
     expect(classify({ host: GITHUB_HOST, method: "POST", requestTarget: "/acme/widgets.git/git-receive-pack?x=1", body: enc("0000") })).toMatchObject(deny("unclassified"));
   });
 
-  it("a gzipped 0000 is a write, never push-discovery: no ref update is invalid-action", () => {
+  it("a gzipped 0000 is never push-discovery and never a write: no ref update is invalid-action", () => {
     expect(post(new Uint8Array(gzipSync(Buffer.from("0000"))), { headers: [["Content-Encoding", "gzip"]] })).toEqual({ ...deny("invalid-action"), class: "git-push" });
   });
 
@@ -471,23 +486,67 @@ describe("classifyRequest: git push (rows 9, 20, 22, 44)", () => {
   });
 
   it("push options are read when negotiated and reported as sent", () => {
-    const r = post(enc(pushBody({ caps: "report-status push-options", options: ["ci.skip", "fast_forwarded=yes", "x=fast_forward"] })));
+    const r = post(enc(pushBody({ caps: "report-status push-options", options: ["ci.skip", "forward=yes", "x=fast_forward"] })));
     expect(r).toMatchObject({
       class: "git-push",
-      push: { pushOptions: ["ci.skip", "fast_forwarded=yes", "x=fast_forward"], capabilities: ["report-status", "push-options"], pack: enc(PACK) },
+      push: { pushOptions: ["ci.skip", "forward=yes", "x=fast_forward"], capabilities: ["report-status", "push-options"], pack: enc(PACK) },
     });
   });
 
-  it.each([["fast_forward=yes"], ["fast_forward=no"], ["FAST-FORWARD=yes"], ["fast_forward"], ["Fast-Forward="], [" fast_forward =yes"]])(
+  it.each([
+    ["fast_forward=yes"],
+    ["fast_forward=no"],
+    ["FAST-FORWARD=yes"],
+    ["fast_forward"],
+    ["Fast-Forward="],
+    [" fast_forward =yes"],
+    // Review of #13848 (security S2): near-miss spellings of the name carry the same agent-chosen claim.
+    ["fast_forward:yes"],
+    ["fastforward=yes"],
+    ["fast.forward=yes"],
+    ["fast_forward_verified=yes"],
+    ["server-fast-forward=yes"],
+    ["Fast Forward=yes"],
+  ])(
     "a push carrying the push option %j is invalid-action (F100)",
     (opt) => {
       expect(post(enc(pushBody({ caps: "report-status push-options", options: ["ci.skip", opt] })))).toEqual({ ...deny("invalid-action"), class: "git-push" });
     },
   );
 
-  it("isFastForwardPushOption reads the name before `=`, case-insensitively, `-` as `_` (F100)", () => {
-    for (const o of ["fast_forward", "fast_forward=yes", "FAST_FORWARD=unknown", "fast-forward=no", "Fast-Forward"]) expect(isFastForwardPushOption(o), o).toBe(true);
-    for (const o of ["fast_forwarded", "fastforward=yes", "ci.skip", "x=fast_forward", "fast_forward.x=1"]) expect(isFastForwardPushOption(o), o).toBe(false);
+  it("isFastForwardPushOption reads the name before `=` with every non-alphanumeric removed, lowercased, and refuses any name containing `fastforward` (F100, review #13848 S2)", () => {
+    for (const o of [
+      "fast_forward",
+      "fast_forward=yes",
+      "FAST_FORWARD=unknown",
+      "fast-forward=no",
+      "Fast-Forward",
+      "fast_forward:yes",
+      "fastforward=yes",
+      "fast.forward=yes",
+      "fast_forwarded",
+      "fast_forward.x=1",
+      "fast_forward_verified=yes",
+      "server-fast-forward=yes",
+      "x.fast/forward",
+    ]) {
+      expect(isFastForwardPushOption(o), o).toBe(true);
+    }
+    for (const o of ["ci.skip", "x=fast_forward", "ff=yes", "forward=yes", "fast=forward", "merge_request.create"]) expect(isFastForwardPushOption(o), o).toBe(false);
+  });
+
+  it("more than 100 ref updates is invalid-action, before any walk; exactly 100 is a write (review #13848 perf P1)", () => {
+    const many = (n: number) => {
+      let s = "";
+      for (let i = 0; i < n; i++) {
+        const line = `${SHA("a")} ${SHA("b")} refs/heads/feat-${i}`;
+        s += pkt(i === 0 ? `${line}\0report-status\n` : `${line}\n`);
+      }
+      return enc(`${s}0000${PACK}`);
+    };
+    expect(post(many(101))).toEqual({ ...deny("invalid-action"), class: "git-push" });
+    expect(post(many(100))).toMatchObject({ outcome: "write", class: "git-push" });
+    expect(VEND_PUSH_MAX_UPDATES).toBe(100);
   });
 
   it("several updates are all parsed", () => {

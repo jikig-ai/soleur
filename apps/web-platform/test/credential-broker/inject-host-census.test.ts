@@ -13,7 +13,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { normalizeHost } from "@/server/credential-broker/egress-policy";
+import { MAX_HOST_CHARS, normalizeHost } from "@/server/credential-broker/egress-policy";
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
 
 import { codeTree, stringLiterals } from "../approval/source-scan";
@@ -64,7 +64,7 @@ function census(files: Iterable<readonly [string, string]>): Record<string, stri
     if (!/github/i.test(src)) continue;
     const hosts = stringLiterals(src, file)
       .map((l) => l.text)
-      .filter((t) => normalizeHost(t).kind !== "other")
+      .filter((t) => t.length <= MAX_HOST_CHARS && normalizeHost(t).kind !== "other")
       .sort();
     if (hosts.length > 0) out[file] = hosts;
   }

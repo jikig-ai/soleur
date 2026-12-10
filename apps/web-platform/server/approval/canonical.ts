@@ -305,8 +305,20 @@ export const isZeroCommitSha = (sha: string): boolean => /^0+$/.test(sha);
  * (PR-3b). Required when old and new are both non-zero; forbidden on a create or a delete, which have no history to keep.
  */
 export const VEND_FAST_FORWARD = ["yes", "no", "unknown"] as const;
+
+/**
+ * The bounds of a push action, exported so the receive-pack parser and the classifier refuse what this schema would refuse,
+ * before any walk or approval read (review of #13848, perf P1 and pattern F-p9). The push-option bounds are restated on the
+ * `push_options` line below, which test/approval-guard1-mutation.test.sh anchors on (row G1-CV1);
+ * test/credential-broker/receive-pack.test.ts pins that this schema enforces exactly these four values.
+ */
+export const VEND_PUSH_MAX_UPDATES = 100;
+export const VEND_PUSH_MAX_OPTIONS = 16;
+export const VEND_PUSH_OPTION_MAX_BYTES = 256;
+export const VEND_REF_MAX_BYTES = 255;
+
 const vendUpdate = z
-  .strictObject({ ref: printable(255).startsWith("refs/"), old: vendSha, new: vendSha, fast_forward: z.enum(VEND_FAST_FORWARD).optional() })
+  .strictObject({ ref: printable(VEND_REF_MAX_BYTES).startsWith("refs/"), old: vendSha, new: vendSha, fast_forward: z.enum(VEND_FAST_FORWARD).optional() })
   // An explicit `fast_forward: undefined` is refused here as `invalid_input`, never left for `sortValue` to throw on.
   .refine((u) => (Object.hasOwn(u, "fast_forward") ? u.fast_forward !== undefined : true))
   .refine((u) => (u.fast_forward !== undefined) === (!isZeroCommitSha(u.old) && !isZeroCommitSha(u.new)));
@@ -316,7 +328,7 @@ const VEND_SCHEMA = z.discriminatedUnion("kind", [
     kind: z.literal("git-push"),
     host: z.literal("github.com"),
     repository: vendRepository,
-    updates: z.array(vendUpdate).min(1).max(100),
+    updates: z.array(vendUpdate).min(1).max(VEND_PUSH_MAX_UPDATES),
     capabilities: capabilitySet,
     push_options: z.array(printable(256)).max(16),
   }),

@@ -17,20 +17,36 @@
  *      unchanged ("the only allow is a consumed approval"); `no-approval` becomes `deps.createVend` and `pending`.
  *
  * The latch (F85, F96): only an observed off latches (the gate's flag read, `decideVend`'s `flag-off` / `off`, or web access
- * off); a read failure denies without latching. After every await the latch is re-checked before `decideVend`, before
- * `createVend` and before an `inject` is returned: a latch set while a write was consuming returns deny, and the approval
- * stays spent (F21).
+ * off); a read failure denies without latching. After every await the latch is re-checked: after the gate's flag and
+ * web-access reads (conformance rows 40, 41c), after `decideVend` (before `createVend`, row 41d, and before a write's
+ * `inject`: a latch set while a write was consuming returns deny, the approval stays spent and the refusal names it, F21,
+ * row 41a) and after `createVend` (row 41e). No await lies between the gate and a read's `inject`, or between the gate and
+ * `decideVend`, so neither needs a check of its own.
+ *
+ * One `decide()` draws at most one `request_id` (`deps.randomId`, lazily: a passthrough draws none), shared with `decideVend`,
+ * so every audit line of one request carries the same id. A refusal's subreason is filtered once (`vendSubreason`) and the
+ * same value goes in the verdict and on the audit line.
  *
  * No verdict carries a token, a header value to inject or a modified body. Every refusal the core makes is audited exactly
  * once through `deps.audit` with `source: "intercept"`; a refusal `decideVend` made is passed on unchanged (it audited it).
  * The core logs nothing else. Pure apart from its deps: no environment, no I/O, no transport type (Guard 8). It does not
  * import `hash-key.ts`: the action-hash key is the `actionHashKey()` dep.
  */
-import { isUuid } from "@/lib/is-uuid";
+import { canonicalizeVendAction, isZeroCommitSha } from "@/server/approval/canonical";
 
-import { bindHost, classifyRequest, decodeGzipMember, headerValues, normalizeHeaderName, STRIPPED_HEADERS, structuralRefusal, type Classification } from "./classify";
+import {
+  type AuditClass,
+  bindHost,
+  classifyRequest,
+  decodeGzipMember,
+  headerValues,
+  normalizeHeaderName,
+  STRIPPED_HEADERS,
+  structuralRefusal,
+  type Classification,
+} from "./classify";
 import { API_HOST, decodePercent, normalizeHost, UPLOADS_HOST } from "./egress-policy";
-import { indexPackCommits, packFastForward, type PackCommitIndex, type ServerFastForward } from "./fast-forward";
+import { indexPackCommits, packFastForward, walkBudget, type PackCommitIndex, type ServerFastForward } from "./fast-forward";
 import type { GithubInjectHost } from "./inject-hosts";
 import type {
   BrokerDenyReason,
@@ -45,9 +61,9 @@ import type {
 } from "./intercept-contract";
 import type { ReceivePackRequest } from "./receive-pack";
 import { vendAgentText, type VendAgentTextContext } from "./vend-agent-text";
-import { safeVendFields, VEND_FLAG_SUBREASONS, type VendReason } from "./vend-audit-keys";
+import { safeVendFields, VEND_FLAG_SUBREASONS, vendSubreason, type VendReason } from "./vend-audit-keys";
 import type { VendCreateOutcome, VendCreateRequest } from "./vend-create";
-import { decideVend, type VendRequest } from "./vend-decision";
+import { decideVend, isValidVendBinding, type VendRequest } from "./vend-decision";
 import { VEND_BODY_CAP_BYTES } from "./vend-limits";
 
 export type {
@@ -134,8 +150,9 @@ function base64Needles(standIn: string): string[] {
   return out;
 }
 
-/** Percent-decoded until stable (at most 4 rounds), so a double encoding is found too. */
+/** Percent-decoded until stable (at most 4 rounds), so a double encoding is found too. A text with no `%` and no `+` is its only form. */
 function percentForms(s: string): string[] {
+  if (!s.includes("%") && !s.includes("+")) return [s];
   const forms = [s];
   let cur = s;
   for (let i = 0; i < 4; i++) {
@@ -181,22 +198,18 @@ function standInMisplaced(req: InterceptedRequest, body: Uint8Array, standIn: st
 // ---------------------------------------------------------------------------------------------------------------------------
 
 type Latch = "flag-off" | "web-off";
-type AuditClass = "read" | "push-discovery" | "git-push" | "rest" | "graphql" | "unknown";
 
 /** Server-side fast_forward results kept for a retry (AC-B21); bounded so one session cannot grow it without end. */
 const FF_CACHE_MAX = 4096;
 const FLAG_SUBREASONS = new Set<string>(VEND_FLAG_SUBREASONS);
-const isZeroOid = (oid: string): boolean => /^0+$/.test(oid);
-const bindingValid = (s: InterceptSession): boolean => {
-  const b = s.binding;
-  return [b.sessionId, b.workspaceId, b.conversationId, b.requesterUserId].every(isUuid);
-};
 
 /** What one `decide()` knows about its request so far: for the reply, the agent text and the audit line. */
 interface RequestState {
   method: string;
   replyHost: GithubInjectHost | null;
   cls: AuditClass;
+  /** The request's one `request_id`, drawn the first time an audit line needs it (review of #13848, obs P2-2). */
+  requestId: () => string;
 }
 
 export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, session: InterceptSession, carrier: CarrierCapabilities) => {
@@ -213,32 +226,38 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     ...extra,
   });
 
-  /** The core's own refusal: audited exactly once (source `intercept`), with its rendered reply. */
-  const refuse = (st: RequestState, reason: BrokerDenyReason, subreason?: string, extra?: VendAgentTextContext): BrokerVerdict => {
+  /**
+   * The core's own refusal: audited exactly once (source `intercept`), with its rendered reply. The subreason is filtered once
+   * and that one value goes in the verdict and on the line (review of #13848, obs P2-3). `approvalId` names an approval this
+   * request already spent (the latch after a consume, F21).
+   */
+  const refuse = (st: RequestState, reason: BrokerDenyReason, subreason?: string, extra?: VendAgentTextContext, approvalId?: string): BrokerVerdict => {
+    const sub = subreason ? vendSubreason(subreason) : undefined;
     try {
       const fields = safeVendFields({
         session: session.binding.sessionId,
-        request_id: deps.randomId(),
+        request_id: st.requestId(),
         source: "intercept",
         host: st.replyHost ?? "other",
         method: st.method,
         class: st.cls,
-        ...(subreason ? { subreason } : {}),
+        ...(sub ? { subreason: sub } : {}),
+        ...(approvalId ? { approval_id: approvalId } : {}),
       });
       deps.audit.refused({ ...fields, reason });
     } catch {
       // A failing sink must not change the answer.
     }
-    return { outcome: "deny", reason, ...(subreason ? { subreason } : {}), reply: renderReply(st.replyHost, reason, textCtx(st, extra)) };
+    return { outcome: "deny", reason, ...(sub ? { subreason: sub } : {}), reply: renderReply(st.replyHost, reason, textCtx(st, extra)) };
   };
-  /** A refusal `decideVend` made and audited: passed on unchanged, with its reply. */
+  /** A refusal `decideVend` made and audited: passed on with the subreason its audit line kept, and its reply. */
   const passOn = (st: RequestState, reason: BrokerDenyReason, subreason?: string): BrokerVerdict => ({
     outcome: "deny",
     reason,
-    ...(subreason ? { subreason } : {}),
+    ...(subreason ? { subreason: vendSubreason(subreason) } : {}),
     reply: renderReply(st.replyHost, reason, textCtx(st)),
   });
-  const latched = (st: RequestState, l: Latch): BrokerVerdict => refuse(st, "session-restart-required", l);
+  const latched = (st: RequestState, l: Latch, approvalId?: string): BrokerVerdict => refuse(st, "session-restart-required", l, undefined, approvalId);
   const pending = (st: RequestState, reason: "no-approval" | "pending", approvalId: string, extra?: VendAgentTextContext): BrokerVerdict => ({
     outcome: "pending",
     reason,
@@ -278,42 +297,55 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
       return latched(st, latch);
     }
     if (web !== true) return refuse(st, "approval-unavailable", "web-read-failed");
-    if (!bindingValid(session)) return refuse(st, "binding-invalid");
+    if (!isValidVendBinding(session.binding)) return refuse(st, "binding-invalid");
     return null;
   }
 
-  /** The canonical fields of a push: the parsed command section, with `fast_forward` computed from the pack (F86). */
-  function pushFields(repository: string, push: ReceivePackRequest): Record<string, unknown> {
+  /**
+   * The canonical fields of a push: the parsed command section, with `fast_forward` computed from the pack (F86). Every walk
+   * of the push spends one parent-edge budget (review of #13848, perf P1). A computed value is cached (AC-B21) only once the
+   * push is a canonical action: a push `decideVend` will refuse as invalid pins nothing (userimpact F-UI-4).
+   */
+  function pushFields(host: GithubInjectHost, repository: string, push: ReceivePackRequest): Record<string, unknown> {
     let index: PackCommitIndex | null | undefined;
+    const budget = walkBudget();
+    const computed: Array<[string, ServerFastForward]> = [];
     const updates = push.updates.map((u) => {
-      if (isZeroOid(u.old) || isZeroOid(u.new)) return { ref: u.ref, old: u.old, new: u.new };
+      if (isZeroCommitSha(u.old) || isZeroCommitSha(u.new)) return { ref: u.ref, old: u.old, new: u.new };
       const key = `${repository}\0${u.old}\0${u.new}`;
       let ff = ffCache.get(key);
       if (ff === undefined) {
         if (index === undefined) index = indexPackCommits(push.pack, push.objectFormat);
-        ff = packFastForward(index, u.old, u.new);
-        if (ffCache.size < FF_CACHE_MAX) ffCache.set(key, ff);
+        ff = packFastForward(index, u.old, u.new, {}, budget);
+        computed.push([key, ff]);
       }
       return { ref: u.ref, old: u.old, new: u.new, fast_forward: ff };
     });
-    return { repository, updates, capabilities: [...push.capabilities], push_options: [...push.pushOptions] };
+    const fields = { repository, updates, capabilities: [...push.capabilities], push_options: [...push.pushOptions] };
+    try {
+      canonicalizeVendAction("git-push", host, fields);
+      for (const [key, ff] of computed) if (ffCache.size < FF_CACHE_MAX) ffCache.set(key, ff);
+    } catch {
+      // Not a canonical push: decideVend refuses it, and nothing is pinned.
+    }
+    return fields;
   }
 
   /** Step 5 for a write: `decideVend` unchanged, then the create or the pending row. */
   async function write(st: RequestState, host: GithubInjectHost, c: Extract<Classification, { outcome: "write" }>): Promise<BrokerVerdict> {
-    const fields = c.class === "rest" ? { ...c.fields } : pushFields(c.repository, c.push);
+    const fields = c.class === "rest" ? { ...c.fields } : pushFields(host, c.repository, c.push);
     const request: VendRequest = { host, method: st.method, kind: c.class, fields };
     const create: VendCreateRequest = c.class === "rest" ? { kind: "rest", host, fields, bodyBytes: c.bodyBytes } : { kind: "git-push", host, fields };
-    if (latch) return latched(st, latch);
-    const d = await decideVend(deps, session.binding, request);
+    // No await since the gate's last latch check: decideVend starts on the gate's answer. Its lines carry this request's id.
+    const d = await decideVend({ ...deps, randomId: st.requestId }, session.binding, request);
     if (d.allow) {
-      // F96, F21: a latch set while this write was consuming refuses it; the approval stays spent.
-      if (latch) return latched(st, latch);
+      // F96, F21: a latch set while this write was consuming refuses it; the approval stays spent, and the refusal names it.
+      if (latch) return latched(st, latch, d.approvalId);
       return inject(c.class, d.approvalId);
     }
     if (d.reason === "flag-off" && d.subreason === "off") latch ??= "flag-off";
     if (d.reason === "pending") {
-      if (typeof d.approvalId !== "string") return refuse(st, "internal");
+      if (typeof d.approvalId !== "string") return refuse(st, "internal", "pending-no-id");
       return pending(st, "pending", d.approvalId);
     }
     if (d.reason !== "no-approval") return passOn(st, d.reason, d.subreason);
@@ -325,7 +357,10 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
       return refuse(st, "approval-unavailable", "rpc_error");
     }
     if (latch) return latched(st, latch);
-    if (out?.ok === true) return pending(st, "no-approval", out.approvalId, { afterUsedApproval: out.afterUsedApproval === true });
+    if (out?.ok === true) {
+      if (typeof out.approvalId !== "string") return refuse(st, "internal", "create-outcome");
+      return pending(st, "no-approval", out.approvalId, { afterUsedApproval: out.afterUsedApproval === true });
+    }
     switch (out?.reason) {
       case "cap":
         return refuse(st, "cap", undefined, { capScope: out.capScope });
@@ -337,7 +372,7 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
       case "approval-unavailable":
         return refuse(st, out.reason, out.subreason);
       default:
-        return refuse(st, "internal");
+        return refuse(st, "internal", "create-outcome");
     }
   }
 
@@ -354,7 +389,7 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
 
     // Step 3: the one body() call (memoized by the adapter, F98), then the structural refusals. Zero RPCs.
     const body = await req.body();
-    if (!(body?.bytes instanceof Uint8Array) || typeof body.complete !== "boolean") return refuse(st, "internal");
+    if (!(body?.bytes instanceof Uint8Array) || typeof body.complete !== "boolean") return refuse(st, "internal", "body-shape");
     if (body.complete !== true || body.bytes.length > VEND_BODY_CAP_BYTES) return refuse(st, "body-too-large");
     const bytes = new Uint8Array(body.bytes);
     if (framingFault(req.headers, bytes.length)) return refuse(st, "invalid-action", "framing");
@@ -370,21 +405,25 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     const c = classifyRequest({ method: st.method, host, requestTarget: req.requestTarget, headers: req.headers, body: bytes }, repositories);
     st.cls = c.class;
     if (c.outcome === "deny") return refuse(st, c.reason, c.subreason);
-    if (c.outcome === "inject") {
-      if (latch) return latched(st, latch);
-      return inject(c.class, null);
-    }
+    // No await since the gate's last latch check: a read or push discovery injects on the gate's answer.
+    if (c.outcome === "inject") return inject(c.class, null);
     return write(st, host, c);
   }
 
   return {
     async decide(req: InterceptedRequest): Promise<BrokerVerdict> {
-      const st: RequestState = { method: typeof req?.method === "string" ? req.method : "", replyHost: null, cls: "unknown" };
+      let requestId: string | undefined;
+      const st: RequestState = {
+        method: typeof req?.method === "string" ? req.method : "",
+        replyHost: null,
+        cls: "unknown",
+        requestId: () => (requestId ??= deps.randomId()),
+      };
       try {
         return await run(req, st);
       } catch {
         // Anything unexpected refuses; the error's text (a path, a header) never leaves.
-        return refuse(st, "internal");
+        return refuse(st, "internal", "exception");
       }
     },
   };

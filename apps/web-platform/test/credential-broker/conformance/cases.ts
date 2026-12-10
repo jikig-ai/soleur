@@ -136,6 +136,19 @@ const pushAction = (options?: string[]): VendActionSpec => ({
     push_options: options ?? [],
   },
 });
+/** A push of two refs from one pack (row 9e): `feature` and `main`, both OLD -> PUSHED. */
+const TWO_REFS = [PUSH_REF, "refs/heads/main"] as const;
+const twoRefPushBody = (): Uint8Array =>
+  new Uint8Array(receivePackBody({ updates: TWO_REFS.map((ref) => ({ old: OLD, new: PUSHED.oid, ref })), capabilities: DEFAULT_CAPS, pack: PUSH_PACK }));
+const twoRefPushAction = (): VendActionSpec => ({
+  kind: "git-push",
+  host: GH,
+  fields: { repository: REPO, updates: TWO_REFS.map((ref) => ({ ref, old: OLD, new: PUSHED.oid, fast_forward: "yes" })), capabilities: DEFAULT_CAPS, push_options: [] },
+});
+/** Row 9d: one more ref update than canonical.ts admits (VEND_PUSH_MAX_UPDATES = 100). */
+const OVER_UPDATES_PUSH = new Uint8Array(
+  receivePackBody({ updates: Array.from({ length: 101 }, (_, i) => ({ old: OLD, new: PUSHED.oid, ref: `refs/heads/b${i}` })), capabilities: DEFAULT_CAPS, pack: PUSH_PACK }),
+);
 const RP_CT: [string, string] = ["Content-Type", "application/x-git-receive-pack-request"];
 const pushReq = (body: Uint8Array, o: Partial<ReqOpts> = {}): RequestSpec =>
   req({ method: "POST", host: GH, target: `/${REPO}.git/git-receive-pack`, body, ...o, headers: [RP_CT, ...(o.headers ?? [])] });
@@ -146,6 +159,11 @@ const GZIP_CE: [string, string] = ["Content-Encoding", "gzip"];
  * (an option dropped, added or reordered; the server-side fast_forward) turns the row red.
  */
 export const PINNED_PLAIN_PUSH_HASH = "567b34177bf6d8c936e1c4927cc1fd03d752d47883b6d56c5e95034a6ceee50a";
+/**
+ * Row 9e's two-ref push (review of #13848, testdesign P2): pending with this hash, which covers BOTH ref updates. Pinned as a
+ * literal so hashing only the first update (or dropping one) turns the row red even where the approved one-ref row is absent.
+ */
+export const PINNED_TWO_REF_PUSH_HASH = "deecd3423e30bae2ec590884717974d9bda962df610be22a5f5853ddfca599a2";
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Expected observations
@@ -168,6 +186,7 @@ export function baseline(outcome: Obs["outcome"]): Obs {
     rowsCreated: 0,
     rowsConsumed: 0,
     audits: [],
+    auditApprovalIds: [],
     reply: null,
     stripped: [],
   };
@@ -203,6 +222,9 @@ interface RefusalOpts {
   bodyRead?: number;
   actionHash?: string | null;
   rowsConsumed?: number;
+  rowsCreated?: number;
+  /** The approval ids the audit lines name (a refusal after a list found a row, or after a consume). */
+  auditApprovalIds?: string[];
 }
 /** A deny: by default the interceptor's own refusal, audited once with source `intercept`. */
 function deny(reason: Exclude<VendReason, "pending" | "no-approval">, sub: string | null, o: RefusalOpts = {}): Obs {
@@ -217,6 +239,8 @@ function deny(reason: Exclude<VendReason, "pending" | "no-approval">, sub: strin
     ...(o.bodyRead !== undefined ? { bodyRead: o.bodyRead } : {}),
     ...(o.actionHash !== undefined ? { actionHash: o.actionHash } : {}),
     ...(o.rowsConsumed !== undefined ? { rowsConsumed: o.rowsConsumed } : {}),
+    ...(o.rowsCreated !== undefined ? { rowsCreated: o.rowsCreated } : {}),
+    ...(o.auditApprovalIds !== undefined ? { auditApprovalIds: o.auditApprovalIds } : {}),
   };
 }
 /** A refusal `decideVend` made and audited itself (source `decision`); the interceptor passes it on unchanged. */
@@ -247,6 +271,7 @@ const consumedInject = (n: number, action: VendActionSpec, body: Uint8Array, cls
   rowsConsumed: 1,
   rpc: rpc({ flag: 2, web: 1, list: 1, consume: 1 }),
   audits: ["vended:decision"],
+  auditApprovalIds: [approvalId(n)],
   upstreamBodySha256: sha256Hex(body),
 });
 
@@ -309,6 +334,12 @@ const ROWS: ConformanceRow[] = [
   row("9a", "receive-pack POST with body 0000", [], one(pushReq(latin1("0000"))), [readInject({ class: "push-discovery", upstreamBodySha256: sha256Hex("0000") })]),
   row("9b", "receive-pack POST with 0000 plus one byte", [], one(pushReq(latin1("0000P"))), [deny("invalid-action", null, { host: GH, kind: "git-push", rpc: GATE })]),
   row("9c", "receive-pack POST with a well-formed one-update pack", [], one(pushReq(pushBody())), [createdPending(1, pushAction(), { host: GH, kind: "git-push" })]),
+  // [Review of #13848, perf P1] Over canonical.ts's 100-update bound: refused in classification, before any walk or approval read.
+  row("9d", "receive-pack POST with 101 ref updates", [], one(pushReq(OVER_UPDATES_PUSH)), [deny("invalid-action", null, { host: GH, kind: "git-push", rpc: GATE })]),
+  // [Review of #13848, testdesign P2] Every ref is hashed: an approval for `feature` alone never releases a push of `feature` and `main`.
+  row("9e", "a two-ref push with only the one-ref push approved", [], one(pushReq(twoRefPushBody()), { rows: [{ status: "approved", action: pushAction() }] }), [
+    createdPending(2, twoRefPushAction(), { host: GH, kind: "git-push", actionHash: PINNED_TWO_REF_PUSH_HASH }),
+  ]),
 
   // --- Outside the allowlist (CLO L-j) --------------------------------------------------------------------------------------
   ...(
@@ -322,6 +353,12 @@ const ROWS: ConformanceRow[] = [
   ).map(([id, what, r, host, kind]) =>
     row(id, `outside the allowlist: ${what}`, [], one(r), [deny("not-allowlisted", "outside-allowlist", { host, kind, rpc: GATE })]),
   ),
+  // [Review of #13848, security S3] A compare head naming another repository of the fork network reads that repository.
+  row("10f", "outside the allowlist: a compare whose head names another repository", [], one(apiRead({ target: `/repos/${REPO}/compare/main...evil:other:main` })), [
+    deny("not-allowlisted", "outside-allowlist", { rpc: GATE }),
+  ]),
+  // [Review of #13848, testdesign P3] A session with two repositories reads the second (the allowlist is a set, not its first entry).
+  row("10g", "a session allowlisting two repositories reads the second", [], one(apiRead({ target: "/repos/acme/other/issues" }), { repositories: [REPO, "acme/other"] }), [ROW_1]),
 
   // --- Method override (AC-A8) -----------------------------------------------------------------------------------------------
   ...(
@@ -359,8 +396,16 @@ const ROWS: ConformanceRow[] = [
       approvalId: approvalId(1),
       rpc: rpc({ flag: 2, web: 1, list: 1 }),
       audits: [auditOf("decision", "pending")],
+      auditApprovalIds: [approvalId(1)],
       reply: reply(API, "pending", { kind: "rest" }, approvalId(1)),
     },
+  ]),
+  // [Review of #13848, obs P2-4] A pending row the core cannot name: internal, told apart from the other internal sites.
+  row("14b", "a pending row whose id is not a string", [], one(restWrite(), { rows: [{ status: "pending", action: restAction(), id: "not-a-string" }] }), [
+    deny("internal", "pending-no-id", {
+      rpc: rpc({ flag: 2, web: 1, list: 1 }),
+      audits: [auditOf("decision", "pending"), auditOf("intercept", "internal", "pending-no-id")],
+    }),
   ]),
   row("15", "flag off on a non-inject host", [], one(req({ host: "example.com", target: "/" }), { flag: [FLAG_OFF] }), [baseline("passthrough")]),
   row("16a", "latch: flag on, off, on", [], sends([apiRead(), apiRead(), apiRead()], { flag: [ON, FLAG_OFF, ON] }), [
@@ -412,8 +457,26 @@ const ROWS: ConformanceRow[] = [
   row("22e", "the same push without a fast_forward option: other options hashed as sent", [], one(pushReq(pushBody({ options: ["ci.skip"] }))), [
     createdPending(1, pushAction(["ci.skip"]), { host: GH, kind: "git-push", actionHash: PINNED_PLAIN_PUSH_HASH }),
   ]),
+  // [Review of #13848, security S2] Near-miss spellings of the name: non-alphanumerics removed and lowercased, it contains `fastforward`.
+  ...(
+    [
+      ["22f", "fast_forward:yes"],
+      ["22g", "server-fast-forward=yes"],
+    ] as const
+  ).map(([id, opt]) =>
+    row(id, `push carrying the near-miss push option ${opt} (F100)`, [], one(pushReq(pushBody({ options: ["ci.skip", opt] }))), [
+      deny("invalid-action", null, { host: GH, kind: "git-push", rpc: GATE }),
+    ]),
+  ),
+  // [Review of #13848, pattern F-p9] The parser's push-option shape is canonical.ts's: printable means no space.
+  row("22h", "push carrying a push option with a space", [], one(pushReq(pushBody({ options: ["note with space"] }))), [
+    deny("invalid-action", null, { host: GH, kind: "git-push", rpc: GATE }),
+  ]),
 
   row("23", "inject read carrying Idempotency-Key", [], one(apiRead({ headers: [["Idempotency-Key", "conformance-key-1"]] })), [readInject({ stripped: ["idempotency-key"] })]),
+  // [Review of #13848, pattern F-p3] Obligation 4 strips by the folded name (trimmed, lowercased, `_` as `-`), as row 11 reads overrides.
+  row("23b", "inject read carrying idempotency_key", [], one(apiRead({ headers: [["idempotency_key", "conformance-key-1"]] })), [readInject({ stripped: ["idempotency-key"] })]),
+  row("23c", "inject read carrying a padded Idempotency-Key name", [], one(apiRead({ headers: [[" Idempotency-Key ", "conformance-key-1"]] })), [readInject({ stripped: ["idempotency-key"] })]),
 
   // --- Upload-pack reads ------------------------------------------------------------------------------------------------------
   ...(() => {
@@ -475,7 +538,7 @@ const ROWS: ConformanceRow[] = [
         { do: "send", req: apiRead() },
       ],
     },
-    [decisionDeny("approval-unavailable", "consume-timeout", { rpc: rpc({ flag: 2, web: 1, list: 1, consume: 1 }), actionHash: actionHashOf(restAction()) }), ROW_1],
+    [decisionDeny("approval-unavailable", "consume-timeout", { rpc: rpc({ flag: 2, web: 1, list: 1, consume: 1 }), actionHash: actionHashOf(restAction()), auditApprovalIds: [approvalId(1)] }), ROW_1],
   ),
   row("29", "createVend throws", [], sends([restWrite(), apiRead()], { createVend: "throw" }), [
     deny("approval-unavailable", "rpc_error", {
@@ -495,6 +558,8 @@ const ROWS: ConformanceRow[] = [
     ]),
     adapterOnly: true,
   },
+  // [Review of #13848, obs P2-4] An exception inside the core (a dep answer that throws when read): internal/exception, audited.
+  row("31b", "an exception inside the core", [], one(apiRead(), { flag: ["throw-on-read"] }), [deny("internal", "exception", { rpc: rpc({ flag: 1 }) })]),
 
   // --- Create refusals ---------------------------------------------------------------------------------------------------------
   row("32a", "createVend refuses cap (conversation)", [], one(restWrite(), { rows: [{ status: "pending", count: 5 }] }), [
@@ -522,12 +587,29 @@ const ROWS: ConformanceRow[] = [
     }),
   ]),
 
+  // [Review of #13848, obs P2-3, pattern F-p2] The create answered a row of another action (CTO F54): the verdict and the audit
+  // line carry the same kept subreason, never `unknown`.
+  row("32d", "createVend answers a row bound to another action", [], one(restWrite(), { createVend: "mismatched-row" }), [
+    deny("approval-unavailable", "bad_payload", {
+      rpc: rpc({ flag: 2, web: 1, list: 1, create: 1 }),
+      audits: [auditOf("decision", "no-approval"), auditOf("intercept", "approval-unavailable", "bad_payload")],
+      actionHash: actionHashOf(restAction()),
+    }),
+  ]),
+  // [Review of #13848, obs P2-4] An outcome no create produces: internal/create-outcome.
+  row("32e", "createVend answers an unknown outcome", [], one(restWrite(), { createVend: "garbage" }), [
+    deny("internal", "create-outcome", {
+      rpc: rpc({ flag: 2, web: 1, list: 1, create: 1 }),
+      audits: [auditOf("decision", "no-approval"), auditOf("intercept", "internal", "create-outcome")],
+    }),
+  ]),
+
   row("33", "pending, then approved in the world, then retry", [], { steps: [{ do: "send", req: restWrite() }, { do: "approve-created" }, { do: "send", req: restWrite() }] }, [
     createdPending(1, restAction()),
     consumedInject(1, restAction(), PR_BODY),
   ]),
   row("34", "approved row expires between list and consume", [], one(restWrite(), { rows: [{ status: "approved", action: restAction(), expiresInMs: 30_000 }], afterList: { advanceClockMs: 60_000 } }), [
-    decisionDeny("consume-failed", "expired", { rpc: rpc({ flag: 2, web: 1, list: 1, consume: 1 }), actionHash: actionHashOf(restAction()) }),
+    decisionDeny("consume-failed", "expired", { rpc: rpc({ flag: 2, web: 1, list: 1, consume: 1 }), actionHash: actionHashOf(restAction()), auditApprovalIds: [approvalId(1)] }),
   ]),
   row(
     "35",
@@ -546,7 +628,7 @@ const ROWS: ConformanceRow[] = [
     // either consumes). B's agent text sends a retry to row 13 (a new card with the afterUsedApproval copy), never a re-list.
     [
       consumedInject(1, restAction(), PR_BODY),
-      decisionDeny("consume-failed", "already_consumed", { rpc: rpc({ flag: 2, web: 1, list: 1, consume: 1 }), actionHash: actionHashOf(restAction()) }),
+      decisionDeny("consume-failed", "already_consumed", { rpc: rpc({ flag: 2, web: 1, list: 1, consume: 1 }), actionHash: actionHashOf(restAction()), auditApprovalIds: [approvalId(1)] }),
     ],
   ),
   row("36", "two live rows match", [], one(restWrite(), { rows: [{ status: "approved", action: restAction(), count: 2 }] }), [decisionDeny("ambiguous-approval", null)]),
@@ -627,6 +709,8 @@ const ROWS: ConformanceRow[] = [
       deny("session-restart-required", "flag-off", {
         rpc: rpc({ flag: 2, web: 1, list: 1, consume: 1 }),
         audits: ["vended:decision", auditOf("intercept", "session-restart-required", "flag-off")],
+        // [Review of #13848, obs P2-1] The refusal names the approval it left spent, not only the vended line.
+        auditApprovalIds: [approvalId(1), approvalId(1)],
         actionHash: actionHashOf(restAction()),
         rowsConsumed: 1,
       }),
@@ -648,6 +732,71 @@ const ROWS: ConformanceRow[] = [
       ],
     },
     [deny("session-restart-required", "flag-off", { rpc: rpc({ flag: 1 }) }), deny("flag-off", "off", { rpc: rpc({ flag: 1 }) })],
+  ),
+  // [Review of #13848, quality P2-a, structural P2] F96 "after every await": one row per remaining await of the core.
+  row(
+    "41c",
+    "latch race: a read held at the gate's web-access read; another request latches; the read resumes",
+    [],
+    {
+      world: { flag: [ON, FLAG_OFF], web: [{ defer: "A-gate-web" }, true] },
+      steps: [
+        { do: "start", id: "A", req: apiRead() },
+        { do: "await-deferred", name: "A-gate-web" },
+        { do: "send", req: apiRead() },
+        { do: "resolve-deferred", name: "A-gate-web", value: true },
+        { do: "finish", id: "A" },
+      ],
+    },
+    [deny("session-restart-required", "flag-off", { rpc: GATE }), deny("session-restart-required", "flag-off", { rpc: rpc({ flag: 1 }) })],
+  ),
+  row(
+    "41d",
+    "latch race: a write held inside decideVend's list; another request latches; the list answers no row",
+    [],
+    {
+      world: { flag: [ON, ON, FLAG_OFF], deferDep: { listLive: "A-list" } },
+      steps: [
+        { do: "start", id: "A", req: restWrite() },
+        { do: "await-deferred", name: "A-list" },
+        { do: "send", req: apiRead() },
+        { do: "release-deferred", name: "A-list" },
+        { do: "finish", id: "A" },
+      ],
+    },
+    [
+      // No create: the latch is re-checked before createVend, so no card reaches the Owner.
+      deny("session-restart-required", "flag-off", {
+        rpc: rpc({ flag: 2, web: 1, list: 1 }),
+        audits: [auditOf("decision", "no-approval"), auditOf("intercept", "session-restart-required", "flag-off")],
+      }),
+      deny("session-restart-required", "flag-off", { rpc: rpc({ flag: 1 }) }),
+    ],
+  ),
+  row(
+    "41e",
+    "latch race: a write held inside createVend; another request latches; the create answers",
+    [],
+    {
+      world: { flag: [ON, ON, FLAG_OFF], deferDep: { createVend: "A-create" } },
+      steps: [
+        { do: "start", id: "A", req: restWrite() },
+        { do: "await-deferred", name: "A-create" },
+        { do: "send", req: apiRead() },
+        { do: "release-deferred", name: "A-create" },
+        { do: "finish", id: "A" },
+      ],
+    },
+    [
+      // The create already in flight files its row (the core cannot recall it); the answer is the latch, never `pending`.
+      deny("session-restart-required", "flag-off", {
+        rpc: rpc({ flag: 2, web: 1, list: 1, create: 1 }),
+        audits: [auditOf("decision", "no-approval"), auditOf("intercept", "session-restart-required", "flag-off")],
+        actionHash: actionHashOf(restAction()),
+        rowsCreated: 1,
+      }),
+      deny("session-restart-required", "flag-off", { rpc: rpc({ flag: 1 }) }),
+    ],
   ),
 
   // --- Request-target forms --------------------------------------------------------------------------------------------------

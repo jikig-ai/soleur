@@ -1,8 +1,14 @@
 // #11637 PR-3b1 P4: the interceptor's edges the conformance table does not cover. The table (conformance/run.test.ts) is the
 // spec for the decision order; these pin the AC-B21 fast_forward cache, the adapter-facing exports and the never-reject rule.
 // Synthesized fixtures only.
+import { createHash } from "node:crypto";
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
 
+import { canonicalizeVendAction, computeActionHashWithKey } from "@/server/approval/canonical";
+import type { LiveApproval } from "@/server/approval/service";
+import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import {
   createInterceptor,
   internalReply,
@@ -12,9 +18,11 @@ import {
   type InterceptDeps,
   type InterceptedRequest,
 } from "@/server/credential-broker/intercept";
+import type { VendCreateOutcome, VendCreateRequest } from "@/server/credential-broker/vend-create";
+import { stripComments } from "../approval/source-scan";
 import { coreHarness } from "./conformance/harness-core";
 import { approvalId, STAND_IN, type RequestSpec } from "./conformance/world";
-import { buildPack, commit, DEFAULT_CAPS, receivePackBody } from "./git-pack-fixture";
+import { buildPack, chain, commit, DEFAULT_CAPS, receivePackBody } from "./git-pack-fixture";
 
 const OLD = "0123456789abcdef0123456789abcdef01234567";
 const PUSHED = commit([OLD], { message: "intercept.test: synthesized push" });
@@ -108,16 +116,24 @@ describe("decide() never rejects", () => {
   });
 
   it.each([
-    ["body() rejects", () => Promise.reject(new Error("/private/path?token=x"))],
-    ["body() answers a non-body", () => Promise.resolve({ bytes: "not bytes", complete: true } as never)],
-  ])("%s: deny internal, audited once, no flag read, no error text", async (_n, body) => {
+    ["body() rejects", () => Promise.reject(new Error("/private/path?token=x")), "exception"],
+    ["body() answers a non-body", () => Promise.resolve({ bytes: "not bytes", complete: true } as never), "body-shape"],
+  ])("%s: deny internal/%s, audited once with that subreason, no flag read, no error text", async (_n, body, subreason) => {
     const d = deps();
     const v = await createInterceptor(d, session, { connect: false, sni: false, duplicateHeaders: false }).decide(request(body));
-    expect(v).toMatchObject({ outcome: "deny", reason: "internal" });
+    expect(v).toMatchObject({ outcome: "deny", reason: "internal", subreason });
     expect(JSON.stringify(v)).not.toContain("private");
     expect(d.refused).toHaveBeenCalledTimes(1);
-    expect(d.refused.mock.calls[0][0]).toMatchObject({ source: "intercept", reason: "internal", host: "api.github.com" });
+    expect(d.refused.mock.calls[0][0]).toMatchObject({ source: "intercept", reason: "internal", subreason, host: "api.github.com" });
     expect(d.readFlag).not.toHaveBeenCalled();
+  });
+
+  it("an exception inside the core (a malformed header list) is internal/exception, audited once", async () => {
+    const d = deps();
+    const v = await createInterceptor(d, session, { connect: false, sni: false, duplicateHeaders: false }).decide({ ...request(async () => ({ bytes: new Uint8Array(0), complete: true })), headers: null as never });
+    expect(v).toMatchObject({ outcome: "deny", reason: "internal", subreason: "exception" });
+    expect(d.refused).toHaveBeenCalledTimes(1);
+    expect(d.refused.mock.calls[0][0]).toMatchObject({ source: "intercept", reason: "internal", subreason: "exception" });
   });
 
   it("a failing audit sink changes nothing", async () => {
@@ -129,5 +145,211 @@ describe("decide() never rejects", () => {
       request(() => Promise.resolve({ bytes: new Uint8Array(VEND_BODY_CAP_BYTES + 1), complete: true })),
     );
     expect(v).toMatchObject({ outcome: "deny", reason: "body-too-large" });
+  });
+});
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Review of #13848: the write path's budgets, the fast_forward cache key and when it is written, the audit vocabulary, and
+// one request_id per decide().
+// ---------------------------------------------------------------------------------------------------------------------------
+
+const BINDING = {
+  sessionId: "44444444-4444-4444-8444-444444444444",
+  workspaceId: "11111111-1111-4111-8111-111111111111",
+  conversationId: "22222222-2222-4222-8222-222222222222",
+  requesterUserId: "33333333-3333-4333-8333-333333333333",
+};
+const SESSION = { binding: BINDING, repositories: ["acme/widgets"] };
+const CAPS = { connect: false, sni: false, duplicateHeaders: false };
+const KEY = Buffer.alloc(32, 1);
+
+/** Deps whose create records every request it is given; the list is empty unless `rows` is set. */
+function writeDeps(o: { rows?: LiveApproval[]; create?: (p: VendCreateRequest) => unknown } = {}) {
+  const created: VendCreateRequest[] = [];
+  const refused = vi.fn();
+  const vended = vi.fn();
+  let n = 0;
+  const randomId = vi.fn(() => `bbbbbbbb-0000-4000-8000-${String(++n).padStart(12, "0")}`);
+  const d: InterceptDeps = {
+    readFlag: async () => ({ on: true as const }),
+    readWebAccess: async () => true,
+    listLive: async () => o.rows ?? [],
+    consume: async () => ({ consumed: true as const }),
+    audit: { vended, refused },
+    randomId,
+    actionHashKey: () => KEY,
+    createVend: async (p) => {
+      created.push(p);
+      return (o.create ? o.create(p) : { ok: true, approvalId: "aaaaaaaa-0000-4000-8000-000000000001", created: true, notify: true, expiresAt: "", requestCount: 1, afterUsedApproval: false }) as VendCreateOutcome;
+    },
+  };
+  return { d, created, refused, vended, randomId };
+}
+
+const asRequest = (spec: RequestSpec): InterceptedRequest => ({
+  method: spec.method,
+  host: spec.host,
+  connectTarget: spec.connectTarget,
+  sni: spec.sni,
+  requestTarget: spec.requestTarget,
+  headers: spec.headers,
+  body: async () => ({ bytes: new Uint8Array(spec.body), complete: spec.complete }),
+});
+
+function pushOf(updates: Array<{ old: string; new: string; ref: string }>, pack: Buffer, capabilities: readonly string[] = DEFAULT_CAPS): RequestSpec {
+  const body = new Uint8Array(receivePackBody({ updates, capabilities, pack }));
+  return { ...push(pack), body, headers: [["Host", "github.com"], ["Content-Type", "application/x-git-receive-pack-request"], ["Content-Length", String(body.length)]] };
+}
+
+const ffOf = (p: VendCreateRequest): unknown[] => (p.fields as { updates: Array<{ fast_forward?: unknown }> }).updates.map((u) => u.fast_forward);
+
+describe("one push's walks share one parent-edge budget (review #13848 perf P1)", () => {
+  it("100 updates whose walks need ~195k edges in all: the first walks answer, the ones past the budget are unknown", async () => {
+    const { oids, objects } = chain(OLD, 2000);
+    const tip = oids[1999];
+    const updates = oids.slice(0, 100).map((old, i) => ({ old, new: tip, ref: `refs/heads/b${i}` }));
+    const { d, created } = writeDeps();
+    const v = await createInterceptor(d, SESSION, CAPS).decide(asRequest(pushOf(updates, buildPack(objects))));
+    expect(v).toMatchObject({ outcome: "pending", reason: "no-approval" });
+    const ff = ffOf(created[0]);
+    expect(ff[0]).toBe("yes");
+    expect(ff[99]).toBe("unknown");
+    // Each walk costs 1,999 - i edges; 100k is spent part way through the list.
+    const yes = ff.filter((f) => f === "yes").length;
+    expect(yes).toBeGreaterThan(40);
+    expect(yes).toBeLessThan(60);
+  }, 30_000);
+});
+
+describe("the fast_forward cache (AC-B21; review #13848 userimpact F-UI-4, perf P3, data P3)", () => {
+  it("the key holds `old`: (O1, N) proved yes does not answer (O2, N)", async () => {
+    const o1 = OLD;
+    const o2 = "fedcba9876543210fedcba9876543210fedcba98";
+    const n = commit([o1], { message: "intercept.test: key holds old" });
+    const { d, created } = writeDeps();
+    const i = createInterceptor(d, SESSION, CAPS);
+    await i.decide(asRequest(pushOf([{ old: o1, new: n.oid, ref: "refs/heads/a" }], buildPack([{ type: "commit", content: n.content }]))));
+    await i.decide(asRequest(pushOf([{ old: o2, new: n.oid, ref: "refs/heads/a" }], EMPTY)));
+    expect(created.map(ffOf)).toEqual([["yes"], ["unknown"]]);
+  });
+
+  it("the key holds `new`: (O, N1) proved yes does not answer (O, N2)", async () => {
+    const n1 = commit([OLD], { message: "intercept.test: key holds new 1" });
+    const n2 = commit([OLD], { message: "intercept.test: key holds new 2" });
+    const { d, created } = writeDeps();
+    const i = createInterceptor(d, SESSION, CAPS);
+    await i.decide(asRequest(pushOf([{ old: OLD, new: n1.oid, ref: "refs/heads/a" }], buildPack([{ type: "commit", content: n1.content }]))));
+    await i.decide(asRequest(pushOf([{ old: OLD, new: n2.oid, ref: "refs/heads/a" }], EMPTY)));
+    expect(created.map(ffOf)).toEqual([["yes"], ["unknown"]]);
+  });
+
+  it("a push the canonical action refuses (a duplicated capability) pins nothing: the next push of the same update is computed afresh", async () => {
+    const { d, created, refused } = writeDeps();
+    const i = createInterceptor(d, SESSION, CAPS);
+    const update = [{ old: OLD, new: PUSHED.oid, ref: "refs/heads/feature" }];
+    const refusedPush = await i.decide(asRequest(pushOf(update, FULL, ["report-status", "report-status"])));
+    expect(refusedPush).toMatchObject({ outcome: "deny", reason: "invalid-action" });
+    expect(refused.mock.calls.map((c) => c[0])).toMatchObject([{ source: "decision", reason: "invalid-action" }]);
+    await i.decide(asRequest(pushOf(update, EMPTY)));
+    expect(created.map(ffOf)).toEqual([["unknown"]]);
+  });
+});
+
+describe("the create's answers and the core's internal refusals are told apart (review #13848 obs P2-3, P2-4; pattern F-p2)", () => {
+  const PR_BODY = new Uint8Array(Buffer.from('{"title":"Synthesized"}'));
+  const restWrite: RequestSpec = {
+    method: "POST",
+    host: "api.github.com",
+    connectTarget: null,
+    sni: null,
+    requestTarget: "/repos/acme/widgets/pulls",
+    headers: [["Host", "api.github.com"], ["Content-Type", "application/json"], ["Content-Length", String(PR_BODY.length)]],
+    body: PR_BODY,
+    complete: true,
+  };
+  const intercepted = (deps: InterceptDeps) => createInterceptor(deps, SESSION, CAPS).decide(asRequest(restWrite));
+
+  it.each([
+    ["an unknown refusal", { ok: false, reason: "novel" }],
+    ["no answer", null],
+    ["ok with no approval id", { ok: true, approvalId: 7 }],
+  ])("a create answering %s is internal/create-outcome", async (_n, answer) => {
+    const { d, refused } = writeDeps({ create: () => answer });
+    expect(await intercepted(d)).toMatchObject({ outcome: "deny", reason: "internal", subreason: "create-outcome" });
+    expect(refused.mock.calls.at(-1)?.[0]).toMatchObject({ source: "intercept", reason: "internal", subreason: "create-outcome" });
+  });
+
+  it("a pending row with no string id is internal/pending-no-id", async () => {
+    const action = canonicalizeVendAction("rest", "api.github.com", {
+      method: "POST",
+      repository: "acme/widgets",
+      path: "/repos/acme/widgets/pulls",
+      query: "",
+      body_sha256: createHash("sha256").update(PR_BODY).digest("hex"),
+    });
+    const hash = computeActionHashWithKey({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: BINDING.workspaceId, conversationId: BINDING.conversationId, action }, KEY);
+    const row = {
+      id: 42,
+      workspace_id: BINDING.workspaceId,
+      conversation_id: BINDING.conversationId,
+      requested_by_user_id: BINDING.requesterUserId,
+      tool_name: CREDENTIAL_VEND_TOOL,
+      action_sha256: hash,
+      status: "pending",
+    };
+    const { d, refused } = writeDeps({ rows: [{ approval: row as never, requestCount: 1 }] });
+    expect(await intercepted(d)).toMatchObject({ outcome: "deny", reason: "internal", subreason: "pending-no-id" });
+    expect(refused.mock.calls.at(-1)?.[0]).toMatchObject({ source: "intercept", reason: "internal", subreason: "pending-no-id" });
+  });
+
+  it.each([
+    ["bad_payload", "bad_payload"],
+    ["rpc_error:PGRST000", "rpc_error:PGRST000"],
+    ["PGRST116-not-listed", "unknown"],
+    ["/private/path", "unknown"],
+  ])("a create subreason %j reaches the verdict and the audit line as the same filtered value %j", async (sent, kept) => {
+    const { d, refused } = writeDeps({ create: () => ({ ok: false, reason: "approval-unavailable", subreason: sent }) });
+    const v = await intercepted(d);
+    expect(v).toMatchObject({ outcome: "deny", reason: "approval-unavailable", subreason: kept });
+    expect(refused.mock.calls.at(-1)?.[0]).toMatchObject({ source: "intercept", reason: "approval-unavailable", subreason: kept });
+  });
+
+  it("one decide() draws one request_id: the decision's line and the interceptor's line of one request carry it", async () => {
+    const { d, refused, randomId } = writeDeps({ create: () => ({ ok: false, reason: "cap", capScope: "conversation" }) });
+    expect(await intercepted(d)).toMatchObject({ outcome: "deny", reason: "cap" });
+    const lines = refused.mock.calls.map((c) => c[0] as { source: string; request_id: string });
+    expect(lines.map((l) => l.source)).toEqual(["decision", "intercept"]);
+    expect(new Set(lines.map((l) => l.request_id)).size).toBe(1);
+    expect(randomId).toHaveBeenCalledTimes(1);
+    // The next request draws its own.
+    await intercepted(d);
+    expect(new Set(refused.mock.calls.map((c) => (c[0] as { request_id: string }).request_id)).size).toBe(2);
+  });
+
+  it("a passthrough draws no request_id", async () => {
+    const { d, randomId } = writeDeps();
+    const v = await createInterceptor(d, SESSION, CAPS).decide({ ...asRequest(restWrite), host: "example.com", headers: [["Host", "example.com"]] });
+    expect(v).toEqual({ outcome: "passthrough" });
+    expect(randomId).not.toHaveBeenCalled();
+  });
+});
+
+describe("single-sourced predicates (review #13848 pattern F-p1, F-p7; design-simplicity F-a1)", () => {
+  const read = (f: string) => readFileSync(join(__dirname, "../../server/credential-broker", f), "utf8");
+  const code = (f: string) => stripComments(read(f), f);
+
+  it("intercept.ts takes the zero-sha test from canonical.ts and the binding check from vend-decision.ts, and defines neither", () => {
+    const src = code("intercept.ts");
+    expect(src.match(/^import \{[^}]*\bisZeroCommitSha\b[^}]*\} from "@\/server\/approval\/canonical";$/gm)).toHaveLength(1);
+    expect(src.match(/^import \{[^}]*\bisValidVendBinding\b[^}]*\} from "\.\/vend-decision";$/gm)).toHaveLength(1);
+    expect(src).not.toMatch(/\/\^0\+\$\//);
+    expect(src).not.toMatch(/\bisUuid\b/);
+  });
+
+  it("AuditClass is declared once, in classify.ts", () => {
+    const declared = readdirSync(join(__dirname, "../../server/credential-broker"))
+      .filter((f) => f.endsWith(".ts"))
+      .filter((f) => /\btype AuditClass\s*=/.test(code(f)));
+    expect(declared).toEqual(["classify.ts"]);
   });
 });

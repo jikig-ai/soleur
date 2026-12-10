@@ -61,8 +61,10 @@ export const VEND_RPC_CODES = [
 /**
  * The interceptor's structural and gate subreasons (#11637 PR-3b1, F84, F85, F90, F95-F97): host binding and spelling, the
  * override header, content type and encoding, a repository outside the session allowlist, the latch's `flag-off` / `web-off`,
- * the credential stand-in outside the Authorization header, framing and a non-canonical request-target; and a web-access read
- * that failed (`approval-unavailable` / `web-read-failed`: denied without latching, F85; conformance row 26).
+ * the credential stand-in outside the Authorization header, framing and a non-canonical request-target; a web-access read
+ * that failed (`approval-unavailable` / `web-read-failed`: denied without latching, F85; conformance row 26); and the four
+ * `internal` sites told apart (review of #13848, obs P2-4): a body the carrier answered in the wrong shape, a pending row
+ * with no id, a create outcome no create produces, and an exception inside the core.
  */
 export const VEND_INTERCEPT_SUBREASONS = [
   "host-mismatch",
@@ -77,6 +79,10 @@ export const VEND_INTERCEPT_SUBREASONS = [
   "framing",
   "request-target",
   "web-read-failed",
+  "body-shape",
+  "pending-no-id",
+  "create-outcome",
+  "exception",
 ] as const;
 /** The vend create's refusals that mean the call itself was wrong, never the store: `binding-invalid` / `create-refused:<code>` (CTO F58). */
 export const VEND_CREATE_REFUSED_CODES = ["22023", "42501", "P0001"] as const;
@@ -102,9 +108,8 @@ export type VendAuditFields = Partial<Record<VendAuditKey, string>>;
 export const VEND_AUDIT_TAGS = Object.freeze(["reason", "subreason"] as const);
 
 const REASONS = new Set<string>(VEND_REASONS);
-const SUBREASONS = new Set<string>([
-  ...VEND_FLAG_SUBREASONS,
-  ...VEND_CONSUME_SUBREASONS,
+/** The decision's and the create's own subreasons (the flag, consume, interceptor and RPC-code ones are listed above). */
+const VEND_OTHER_SUBREASONS = [
   "key-unavailable",
   "method-mismatch",
   "list-failed",
@@ -114,6 +119,27 @@ const SUBREASONS = new Set<string>([
   // #11637 PR-3a (CTO F54, F58, F60): the vend create's own subreasons.
   "create-timeout",
   "requester-mismatch",
+  // The create answered a row bound to another action, or a payload that did not parse (CTO F54; review of #13848 obs P2-3).
+  "bad_payload",
+] as const;
+
+/**
+ * Every subreason an audit line keeps, and `unknown` (what any other value becomes). Closed: a refusal's verdict and its audit
+ * line carry a value of this type, filtered once by `vendSubreason` (review of #13848, obs P2-3, pattern F-p2).
+ */
+export type VendSubreason =
+  | (typeof VEND_FLAG_SUBREASONS)[number]
+  | (typeof VEND_CONSUME_SUBREASONS)[number]
+  | (typeof VEND_OTHER_SUBREASONS)[number]
+  | (typeof VEND_INTERCEPT_SUBREASONS)[number]
+  | `create-refused:${(typeof VEND_CREATE_REFUSED_CODES)[number]}`
+  | `list-failed:${(typeof VEND_RPC_CODES)[number]}`
+  | `rpc_error:${(typeof VEND_RPC_CODES)[number]}`;
+
+const SUBREASONS = new Set<string>([
+  ...VEND_FLAG_SUBREASONS,
+  ...VEND_CONSUME_SUBREASONS,
+  ...VEND_OTHER_SUBREASONS,
   ...VEND_CREATE_REFUSED_CODES.map((c) => `create-refused:${c}`),
   ...VEND_INTERCEPT_SUBREASONS,
   ...VEND_RPC_CODES.flatMap((c) => [`list-failed:${c}`, `rpc_error:${c}`]),
@@ -142,6 +168,11 @@ const RULE: Record<VendAuditKey, (v: string) => string | undefined> = {
   outcome: (v) => (v === "vended" || v === "refused" ? v : undefined),
   action_sha256: (v) => (HASH.test(v) ? v.slice(0, 12) : undefined),
 };
+
+/** The audit's own subreason filter (the `subreason` rule of `safeVendFields`), for a caller that must show the same value. */
+export function vendSubreason(v: unknown): VendSubreason {
+  return RULE.subreason(typeof v === "string" ? v : "") as VendSubreason;
+}
 
 /** Rebuilds the fields through the allowlist: an unknown key is dropped, and so is every value outside its key's rule. */
 export function safeVendFields(fields: unknown): VendAuditFields {
