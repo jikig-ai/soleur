@@ -40,7 +40,7 @@ than a full agent fan-out.
 
 - `ci.yml`'s draft-light gate (`CI_DRAFT_LIGHT=on`) skips the heavy suites only on a draft `pull_request` run. A
   `workflow_dispatch` run gets the full battery, which supports R15.
-- The GHCR package `jikig-ai/iron-proxy` is private and linked to `jikig-ai/soleur`, so the release token can read it.
+- The GHCR package `jikig-ai/iron-proxy` is private and linked to `jikig-ai/soleur` (visibility check only). Token readability is proven by verify run 47901194358 (main, 2026-12-07, `packages: read`, `github.token`): its log shows `IRON_PROXY_VISIBILITY ... visibility=private` and `IRON_PROXY_MIRROR_SIGNED target=ghcr.io/jikig-ai/iron-proxy@sha256:727da0cc...` (CTO, 2026-12-10). The release-mode path still runs once pre-merge (AC-R17-preflight).
 - Still to be measured in Phase 1.5: whether iron-proxy v0.56.0 accepts a unix-socket `tunnel_listen` (fallback: TCP
   loopback), and whether bwrap sees `/dev/shm` (AC-L6).
 
@@ -383,7 +383,7 @@ LFS download rule; FR-S2 if no dev credential; the CPO P-h public-clone regressi
   stage=login|pull|verify|extract|sha256`, which the failure email and Slack steps name, a `verify` failure labelled a
   possible tamper (R22); it passes `build-contexts: egress-injector=<dir>`. Precondition, read 2026-12-10: the GHCR package
   `jikig-ai/iron-proxy` is `private` and linked to repository `jikig-ai/soleur` (`gh api
-  orgs/jikig-ai/packages/container/iron-proxy`), so the workflow's `github.token` can read it; the Dockerfile stage; `iron-proxy-cosign.env`; `iron-proxy-image.provenance.md` records runs
+  orgs/jikig-ai/packages/container/iron-proxy`) - a visibility check only; that a workflow `github.token` can read it is proven by verify run 47901194358 (`IRON_PROXY_VISIBILITY ... visibility=private`, `IRON_PROXY_MIRROR_SIGNED target=ghcr.io/jikig-ai/iron-proxy@sha256:727da0cc...`, read through `ghcr_login` in `scripts/iron-proxy-image-mirror.sh`), and the release-mode blob path runs pre-merge under AC-R17-preflight; the Dockerfile stage; `iron-proxy-cosign.env`; `iron-proxy-image.provenance.md` records runs
   47706845678, 47725888587 and 47901194358 in the fields the CLO names (L4). `ci-deploy.sh`'s `COSIGN_IDENTITY_REGEXP` (a
   different signer) is unchanged.
 - Also: the restore-refuses-unsigned test with the restore pin set named, the restore path sourcing the env file (AC-L8,
@@ -595,7 +595,7 @@ Phases 3-5 start only after this probe is green or its fallback is applied.
   on the reviewed head is cited in the PR body.
 - FR-S2 once against the dev GitHub App installation with a real scoped token (CLO L9 conditions), recorded in the PR body.
   GitHub cannot dispatch a workflow that is not yet on the default branch, so pre-merge FR-S2 runs only in a `pull_request`
-  job gated on a same-repo head and a named environment; `workflow_dispatch` re-entry is post-merge only. If neither is
+  job (never `pull_request_target`, so it can never run a fork's code; CTO 2026-12-10) gated on a same-repo head and a named environment; `workflow_dispatch` re-entry is post-merge only. If neither is
   feasible, FR-S2 moves to #13946.
 
 **Phase 11 - ADR, C4, memo, legal record, ready.**
@@ -1384,6 +1384,9 @@ the series. "CI row" means a row of `egress-chain-measure.yml` (G11).
 - [ ] AC-M A green `egress-chain-measure.yml` run on the reviewed head is cited in the PR body, with FR-S2 recorded or moved.
 - [ ] AC-L-i The CLO's diff re-screen is written to `knowledge-base/legal/audits/2026-12-counsel-review-11637-pr3b2.md` on
   the reviewed head before the merge block is shown (scope in Operator Holds).
+- [ ] AC-R17-preflight (CTO, 2026-12-10) Before ready, one CI run on the PR head runs `fetch-iron-proxy-binary.sh` in release
+  mode (private GHCR, `cosign verify --offline`, sha256 against the committed constant) in a same-repo `pull_request` job with
+  `packages: read`; the PR body cites its URL. The docker.io test-mode run in `egress-chain-measure.yml` does not count.
 - [ ] AC-Dark `FLAG_CREDENTIAL_BROKER` reads 0 in dev and prd (read, not assumed); no public wording changed, and the only
   legal edits are memo sections 14-15, its frontmatter, the dependency-review addenda and the new counsel review.
 
