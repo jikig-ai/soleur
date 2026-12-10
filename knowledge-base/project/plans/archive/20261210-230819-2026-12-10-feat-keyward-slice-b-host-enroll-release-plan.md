@@ -23,8 +23,8 @@ This PR is **B-1a**, the first of four increments (B-1b #13889, B-2 #13890, B-3 
 ## Enhancement Summary
 
 **Deepened on:** 2026-12-10, after a six-seat plan review (DHH, Kieran, code-simplicity, architecture-strategist, spec-flow, CTO devex) whose forks the CTO ruled as R1-R5.
-**Sections enhanced:** Proposed Solution (transport, state, enroll, verify workflow), Guard Contract (Guards 1-5), Observability, Acceptance Criteria, Test Scenarios, Dependencies & Risks; new network-failure deep-dive and Downtime & Cutover sections.
-**Agents used:** framework-docs-researcher (Context7, pkg.go.dev, go.dev, setup-go, cryptsetup man pages), security-sentinel, test-design-reviewer, observability-coverage-reviewer, learnings-researcher (with the network-failure checklist), a verify-the-negative and post-edit self-audit pass, and the CTO for rulings D1-D5. The deepen fan-out was bounded to these seats because the six-seat review panel had just run on the same plan.
+**Sections enhanced:** Proposed Solution (transport, state, enroll, verify workflow), Guard Contract (Guards 1-5), Observability, Acceptance Criteria, Test Scenarios, Dependencies & Risks; new deep-dive (deepen-plan §4.5) and Downtime & Cutover sections.
+**Agents used:** framework-docs-researcher (Context7, pkg.go.dev, go.dev, setup-go, cryptsetup man pages), security-sentinel, test-design-reviewer, observability-coverage-reviewer, learnings-researcher (with the deepen-plan §4.5 network checklist), a verify-the-negative and post-edit self-audit pass, and the CTO for rulings D1-D5. The deepen fan-out was bounded to these seats because the six-seat review panel had just run on the same plan.
 
 ### Key Improvements
 
