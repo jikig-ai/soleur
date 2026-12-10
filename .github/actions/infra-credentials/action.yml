@@ -891,11 +891,12 @@ runs:
         # value is never printed. Exact equality only: a value that merely CONTAINS a token is a
         # recorded residual (runbook), as is an alias in soleur-deploy-channel. (#13623-B) The
         # values compared are the broad copies AND, on opt-in, the isolated ones (`{}` otherwise),
-        # fed on stdin, never argv. The broad R2 names themselves are excluded by name while their
-        # copies remain (until R2-O4); a broad copy that differs from the isolated one is a warning.
+        # fed on stdin, never argv. The broad R2 names themselves are excluded by name, upper-cased
+        # like the export skip: a re-added broad copy is never exported and is named by the
+        # r2_broad_copy_present warning below (#13623, after R2-O4).
         r2_aliased="$(printf '%s\n%s' "$payload" "$r2_payload" | jq -s -r --argjson names "$R2_NAMES_JSON" '
           .[0] as $p | ([$names[] | $p[.] // "" | select(type == "string" and . != "")] + [.[1][]]) as $vals
-          | $p | to_entries[] | select((.key | IN($names[]) | not) and (.value as $v | any($vals[]; . == $v)))
+          | $p | to_entries[] | select((.key | ascii_upcase | IN($names[]) | not) and (.value as $v | any($vals[]; . == $v)))
           | .key' | tr -c 'A-Za-z0-9_\n' '?' | paste -sd, -)"
         if [[ -n "$r2_aliased" ]]; then
           echo "::error title=infra-privileged::verdict=r2_account_tokens_aliased r2_account_tokens=refused aliased=${r2_aliased} — these key(s) in soleur-infra-privileged/prd hold the same value as an R2 account token, so the generic export would hand that token to every Tier-B job. Nothing was exported. Fix: delete the alias key(s) from that Doppler config. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
@@ -903,11 +904,15 @@ runs:
           emit git_data_root_state_bucket ""
           exit 1
         fi
-        if [[ "$r2_opted" == true ]]; then
-          r2_differs="$(printf '%s\n%s' "$payload" "$r2_payload" | jq -s -r --argjson names "$R2_NAMES_JSON" '
-            .[0] as $p | .[1] as $i | $names[] | select(($p[.] // "") != "" and $p[.] != $i[.])' | paste -sd, -)"
-          [[ -z "$r2_differs" ]] || echo "::warning title=infra-privileged::verdict=r2_broad_copy_differs names=${r2_differs} — the soleur-infra-privileged copy of these R2 token(s) differs from soleur-r2-account-tokens/prd. The isolated value was delivered; the broad copy is never delivered and is deleted at owner step R2-O4. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
-        fi
+        # (#13623, after R2-O4 on 2026-12-10) Neither R2 name belongs in soleur-infra-privileged/prd. A copy
+        # found here is never exported (the skip in the generic loop is permanent); this names it, by the
+        # same upper-cased match the skip uses, so a re-added copy is seen. Names only, never a value.
+        # Order: R2_NAMES order (CF_API_TOKEN_R2_SOLEUR first), then key order within one name.
+        r2_broad_present="$(printf '%s' "$payload" | jq -r --argjson names "$R2_NAMES_JSON" '
+          . as $p | $names[] as $n | $p | to_entries[]
+          | select((.key | ascii_upcase) == $n and .value != "") | .key' \
+          | tr -c 'A-Za-z0-9_\n' '?' | paste -sd, -)"
+        [[ -z "$r2_broad_present" ]] || echo "::warning title=infra-privileged::verdict=r2_broad_copy_present names=${r2_broad_present} — soleur-infra-privileged/prd holds a copy of an R2 account token. It was not exported. The only copy belongs in soleur-r2-account-tokens/prd (R2-O4 deleted the broad ones). Fix: delete the named key(s) from soleur-infra-privileged/prd. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
         # (#13626) The same alias rule for DOPPLER_TOKEN_TF, whatever the opt-in: any other key
         # holding its value would reach every Tier-B job through the generic export.
         dtf_aliased="$(printf '%s' "$payload" | jq -r --arg k "$DTF_NAME" '
@@ -989,17 +994,13 @@ runs:
         # Every check ran in the isolated read block above, before the generic export; this only
         # writes. The values come from the isolated project (r2_read) and are masked there. A
         # non-opted job is `withheld` UNCONDITIONALLY: it never reads the isolated project, so it
-        # cannot know whether the tokens exist. r2_broad_copies reports the broad copies R2-O4
-        # deletes: present (both), partial (one), absent (neither).
+        # cannot know whether the tokens exist.
         if [[ "$r2_opted" == true ]]; then
           for r2n in "${R2_NAMES[@]}"; do export_pair "$r2n" "$(r2_read "$r2n")"; done
           r2_state="delivered"
         else
           r2_state="withheld"
         fi
-        r2_broad="$(printf '%s' "$payload" | jq -r --argjson names "$R2_NAMES_JSON" '
-          [$names[] as $n | .[$n] // "" | select(. != "")] | length as $c
-          | if $c == ($names | length) then "present" elif $c > 0 then "partial" else "absent" end')"
 
         # ---- #13626: DOPPLER_TOKEN_TF, delivered only on opt-in ----------------
         #
@@ -1078,6 +1079,6 @@ runs:
           exit 1
         fi
 
-        echo "::notice title=infra-privileged::source=tier_b exported=${n} git_data_root_state=$([[ "$bucket" == "$PRIV_BUCKET" ]] && echo privileged || echo legacy) github_app_runtime_token=${gar_state} r2_account_tokens=${r2_state} r2_broad_copies=${r2_broad} doppler_token_tf=${dtf_state}"
+        echo "::notice title=infra-privileged::source=tier_b exported=${n} git_data_root_state=$([[ "$bucket" == "$PRIV_BUCKET" ]] && echo privileged || echo legacy) github_app_runtime_token=${gar_state} r2_account_tokens=${r2_state} doppler_token_tf=${dtf_state}"
         emit source "tier_b"
         emit git_data_root_state_bucket "$bucket"
