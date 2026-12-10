@@ -19,13 +19,13 @@ Ref #12867, never Closes. No merge, dispatch, apply or replace without the owner
 - [x] 1.1 Guard 1 rows in `write-ssh-config.test.sh` (`ssh -G` resolved values per hop; rehearsal-off golden; mutation rows).
 - [x] 1.2 Census row in `tests/scripts/test-no-tofu-ssh.sh`: only `jump-dial-probe.yml` passes `--rehearsal-via`.
 - [x] 1.3 Probe rows: each `SOLEUR_JUMP_REHEARSAL` terminal state; `holder_not_web_1` refusal; `config_refused`; `hops=3 targets=3`; the nine reason words (U2); `SOLEUR_JUMP_DIAL` lines byte-unchanged.
-- [ ] 1.4 `scripts/jump-flip-preflight.test.sh` rows per act over fixtures; unreadable is `unverified`; the F7 set derived and pinned at 12 (U4).
+- [x] 1.4 `scripts/jump-flip-preflight.test.sh` rows per act over fixtures; unreadable is `unverified`; the F7 set derived and pinned at 12 (U4).
 
 ## 2. J-b1 GREEN
 
 - [x] 2.1 Generator `--rehearsal-via web-2` (only with `--holder bastion`; `jump` via `via-web-2` and `via-entry`); `teardown.sh` siblings (U2).
 - [x] 2.2 Probe `arm` input and the `via-web-2` arm writing `$BRIDGE_SSH_CONFIG.rehearsal`; header text updated.
-- [ ] 2.3 `scripts/jump-flip-preflight.sh`, registered by `run_suite` in `scripts/test-all.sh` (U3).
+- [x] 2.3 `scripts/jump-flip-preflight.sh`, registered by `run_suite` in `scripts/test-all.sh` (U3).
 - [x] 2.4 Docs: ledger rehearsal row and `/13` fix; C4 `hetzner -> bastion` edge (regenerate `model.likec4.json`); one ADR-327 line; `bastion-host.md` and `breach-access-log-investigation.md` (rehearsal windows; "merge J-c" line).
 - [ ] 2.5 Full battery, run detached; read the exit-code files.
 
