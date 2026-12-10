@@ -3691,8 +3691,11 @@ fi
 # moved onto one r2_move_mutant helper (net 0). Measured: 430 ran, rows 8.8 and 9 skipped.
 # 430 -> 432 (2026-12-10, #13623 review round 3: both R2_NAMES indices and the stem's front pinned):
 # mutants sd2, w14l (2); r2.14 and r2i.8 widened in place (net 0). Measured: 432 ran, rows 8.8 and 9 skipped.
+# 432 -> 438 (2026-12-10, #13623 review round 4: trailing newlines in the alias checks, the warning's name
+# sanitiser): r2i.19 (1), mutants nl1-nl4, w17 (5); dtf.7, r2i.8, r2i.18, r2.14 widened in place, w16 re-aimed
+# and the w1 tombstone deleted (net 0). Measured: 438 ran, rows 8.8 and 9 skipped.
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=432
+MIN_ASSERTIONS=438
 REAL=$((PASSES - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s real assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$MIN_ASSERTIONS" >&2
