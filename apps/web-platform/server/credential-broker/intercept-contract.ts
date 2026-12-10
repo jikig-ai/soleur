@@ -72,7 +72,7 @@ export type InjectClass = "read" | "push-discovery" | "git-push" | "rest";
 
 /**
  * Rendered by the core; the adapter sends it as it is (status, `content-type`, body). JSON `{message, reason, approval_id?}` for
- * gh on the API hosts; `text/plain` for git's GET legs and archives on github.com and codeload. On the two git POST legs on
+ * gh on the API hosts; `text/plain` for git's GET legs and archives on github.com and the archive host. On the two git POST legs on
  * github.com (`/<repo>.git/git-receive-pack`, `/git-upload-pack`) a git-protocol reply, so git shows the agent the text (review
  * of #13848, CTO R1): `200 application/x-git-receive-pack-result` (side-band text, then `ng <ref> <reason>` per parsed ref) or
  * `200 application/x-git-upload-pack-result` (`ERR <text>`). Its body is bytes (pkt-lines). A 200 here is never a forwarded

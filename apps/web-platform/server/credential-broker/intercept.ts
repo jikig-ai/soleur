@@ -23,7 +23,7 @@
  *      becomes `deps.createVend` and `pending`, unless the create's conflict answers an APPROVED row (the lookup and the
  *      create hashed differently): `approval-unavailable` / `hash-divergence` (CTO R4).
  *
- * The reply: JSON for the API hosts, text for github.com's GET legs and codeload, and a git-protocol reply on the two git POST
+ * The reply: JSON for the API hosts, text for github.com's GET legs and the archive host, and a git-protocol reply on the two git POST
  * legs (`git-reply.ts`, CTO R1). Which leg a request is on is one function (`gitLegOf`), shared by `decide()` and
  * `internalReply` (CTO T3), so an adapter's fault reply on a git POST leg is the git-protocol reply too. A request refused
  * before classification still reads as a push when its route is one (CPO P1's provisional kind). The text is picked by
@@ -106,7 +106,7 @@ export { VEND_BODY_CAP_BYTES } from "./vend-limits";
 /** Every refusal and pending reply's HTTP status: the request was not forwarded. */
 const REPLY_STATUS = 403;
 
-/** gh talks to the API hosts and reads JSON; git and archive downloads on github.com / codeload read text. */
+/** gh talks to the API hosts and reads JSON; git and archive downloads on github.com and the archive host read text. */
 const isJsonHost = (host: GithubInjectHost | null): boolean => host === API_HOST || host === UPLOADS_HOST;
 
 /** Which git POST leg a request is on (github.com, by route), for the git-protocol reply; null on every other request. */

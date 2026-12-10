@@ -17,7 +17,7 @@ import {
   STRIPPED_HEADERS,
   structuralRefusal,
 } from "@/server/credential-broker/classify";
-import { API_HOST, CODELOAD_HOST, GITHUB_HOST, UPLOADS_HOST } from "@/server/credential-broker/egress-policy";
+import { API_HOST, ARCHIVE_HOST, GITHUB_HOST, UPLOADS_HOST } from "@/server/credential-broker/egress-policy";
 import type { CarrierCapabilities } from "@/server/credential-broker/intercept-contract";
 import { VEND_PUSH_MAX_UPDATES } from "@/server/approval/canonical";
 import { VEND_REASONS } from "@/server/credential-broker/vend-audit-keys";
@@ -221,7 +221,7 @@ describe("classifyRequest: GraphQL and the allowlist (B-6, L-j, rows 5, 10, 17, 
     [GITHUB_HOST, "GET", "/victim/r.git/info/refs?service=git-upload-pack"],
     [GITHUB_HOST, "GET", "/victim/r.git/info/refs?service=git-receive-pack"],
     [GITHUB_HOST, "POST", "/victim/r.git/git-receive-pack"],
-    [CODELOAD_HOST, "GET", "/victim/r/tar.gz/main"],
+    [ARCHIVE_HOST, "GET", "/victim/r/tar.gz/main"],
     // Unresolvable from the exact bytes.
     [API_HOST, "GET", "/user"],
     [API_HOST, "GET", "/repos/acme%20x/widgets"],
@@ -271,8 +271,8 @@ describe("classifyRequest: reads (rows 1, 24, 37, 43)", () => {
     [API_HOST, "GET", "/repos/acme/widgets"],
     [API_HOST, "HEAD", "/repos/acme/widgets/pulls/3"],
     [API_HOST, "GET", "/repos/acme/widgets/issues?state=open"],
-    [CODELOAD_HOST, "GET", "/acme/widgets/tar.gz/refs/heads/main"],
-    [CODELOAD_HOST, "HEAD", "/acme/widgets/zip/main"],
+    [ARCHIVE_HOST, "GET", "/acme/widgets/tar.gz/refs/heads/main"],
+    [ARCHIVE_HOST, "HEAD", "/acme/widgets/zip/main"],
     [GITHUB_HOST, "GET", "/acme/widgets.git/info/refs?service=git-upload-pack"],
     [GITHUB_HOST, "GET", "/acme/widgets/info/refs?service=git-upload-pack"],
   ] as const)("%s %s %s is an inject read", (host, method, requestTarget) => {
@@ -321,7 +321,7 @@ describe("classifyRequest: reads (rows 1, 24, 37, 43)", () => {
   it.each([
     [API_HOST, "GET", "/repos/acme/widgets"],
     [API_HOST, "HEAD", "/repos/acme/widgets/pulls/3"],
-    [CODELOAD_HOST, "GET", "/acme/widgets/tar.gz/refs/heads/main"],
+    [ARCHIVE_HOST, "GET", "/acme/widgets/tar.gz/refs/heads/main"],
     [GITHUB_HOST, "GET", "/acme/widgets.git/info/refs?service=git-upload-pack"],
   ] as const)("a GET/HEAD read on %s %s %s is identity only (F104)", (host, method, requestTarget) => {
     for (const ce of ["gzip", "br", "deflate", "x-gzip", "GZIP", "gzip, identity"]) {
@@ -349,7 +349,7 @@ describe("classifyRequest: reads (rows 1, 24, 37, 43)", () => {
     expect(classify({ host: GITHUB_HOST, requestTarget: "/acme/widgets/blob/main/README.md" })).toMatchObject(deny("unclassified"));
     expect(classify({ host: UPLOADS_HOST, method: "POST", requestTarget: "/repos/acme/widgets/releases/1/assets", body: enc("x") })).toMatchObject(deny("unclassified"));
     expect(classify({ host: UPLOADS_HOST, requestTarget: "/repos/acme/widgets/releases/1/assets" })).toMatchObject(deny("unclassified"));
-    expect(classify({ host: CODELOAD_HOST, requestTarget: "/acme/widgets" })).toMatchObject(deny("unclassified"));
+    expect(classify({ host: ARCHIVE_HOST, requestTarget: "/acme/widgets" })).toMatchObject(deny("unclassified"));
   });
 });
 

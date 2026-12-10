@@ -7,7 +7,7 @@ import { describe, expect, it, vi } from "vitest";
 import { isVendRestEndpoint, VEND_REST_ENDPOINTS } from "@/server/approval/canonical";
 import {
   API_HOST,
-  CODELOAD_HOST,
+  ARCHIVE_HOST,
   decodePercent,
   GITHUB_HOST,
   matchPolicy,
@@ -30,11 +30,11 @@ const target = (raw: string) => {
 
 describe("host names", () => {
   it("are the inject-host tuple's entries, by name", () => {
-    expect([GITHUB_HOST, API_HOST, UPLOADS_HOST, CODELOAD_HOST]).toEqual([...GITHUB_INJECT_HOSTS]);
+    expect([GITHUB_HOST, API_HOST, UPLOADS_HOST, ARCHIVE_HOST]).toEqual([...GITHUB_INJECT_HOSTS]);
     expect(GITHUB_HOST).toBe("github.com");
     expect(API_HOST).toBe("api.github.com");
     expect(UPLOADS_HOST).toBe("uploads.github.com");
-    expect(CODELOAD_HOST).toBe("codeload.github.com");
+    expect(ARCHIVE_HOST).toBe("codeload.github.com");
   });
 
   it.each(["egress-policy.ts", "classify.ts", "intercept-contract.ts"])("%s holds no whole-literal inject host (AC-B12a)", (f) => {
@@ -150,7 +150,7 @@ describe("resolveRepository (L-j)", () => {
     [GITHUB_HOST, "/acme/widgets/git-upload-pack", "acme/widgets"],
     [GITHUB_HOST, "/acme/widgets.wiki.git/info/refs", "acme/widgets.wiki"],
     [GITHUB_HOST, "/acme/widgets.wiki/info/refs", "acme/widgets.wiki"],
-    [CODELOAD_HOST, "/acme/widgets/tar.gz/refs/heads/main", "acme/widgets"],
+    [ARCHIVE_HOST, "/acme/widgets/tar.gz/refs/heads/main", "acme/widgets"],
   ] as const)("%s %s is %s", (host, raw, repo) => {
     expect(resolveRepository(host, target(raw).segments)).toBe(repo);
   });
@@ -164,7 +164,7 @@ describe("resolveRepository (L-j)", () => {
     [API_HOST, "/repos/acme/a%20b"],
     [GITHUB_HOST, "/acme"],
     [GITHUB_HOST, "/acme/.git/info/refs"],
-    [CODELOAD_HOST, "/acme"],
+    [ARCHIVE_HOST, "/acme"],
     [UPLOADS_HOST, "/acme/widgets"],
   ] as const)("%s %s cannot be resolved", (host, raw) => {
     expect(resolveRepository(host, target(raw).segments)).toBeNull();
@@ -207,7 +207,7 @@ describe("read rules", () => {
   it("are positive per-host templates", () => {
     expect(READ_RULES.map((r) => [r.route, r.host, [...r.methods]])).toEqual([
       ["rest-read", API_HOST, ["GET", "HEAD"]],
-      ["codeload-read", CODELOAD_HOST, ["GET", "HEAD"]],
+      ["archive-read", ARCHIVE_HOST, ["GET", "HEAD"]],
       ["upload-pack-advert", GITHUB_HOST, ["GET"]],
       ["upload-pack", GITHUB_HOST, ["POST"]],
     ]);
@@ -222,8 +222,8 @@ describe("matchPolicy", () => {
     [API_HOST, "GET", "/repos/acme/widgets", "rest-read"],
     [API_HOST, "HEAD", "/repos/acme/widgets/pulls/1", "rest-read"],
     [API_HOST, "GET", "/repos/acme/widgets/issues?state=open&per_page=100", "rest-read"],
-    [CODELOAD_HOST, "GET", "/acme/widgets/tar.gz/refs/heads/main", "codeload-read"],
-    [CODELOAD_HOST, "GET", "/acme/widgets", "unmatched"],
+    [ARCHIVE_HOST, "GET", "/acme/widgets/tar.gz/refs/heads/main", "archive-read"],
+    [ARCHIVE_HOST, "GET", "/acme/widgets", "unmatched"],
     [GITHUB_HOST, "GET", "/acme/widgets.git/info/refs?service=git-upload-pack", "upload-pack-advert"],
     [GITHUB_HOST, "POST", "/acme/widgets.git/git-upload-pack", "upload-pack"],
     [GITHUB_HOST, "GET", "/acme/widgets.git/info/refs?service=git-receive-pack", "receive-pack-advert"],

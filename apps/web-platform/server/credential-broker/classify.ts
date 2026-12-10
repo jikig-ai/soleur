@@ -234,7 +234,7 @@ const deny = (cls: AuditClass, reason: Deny["reason"], subreason?: Deny["subreas
 
 const ROUTE_CLASS: Readonly<Record<PolicyRoute, AuditClass>> = Object.freeze({
   "rest-read": "read",
-  "codeload-read": "read",
+  "archive-read": "read",
   "upload-pack-advert": "read",
   "upload-pack": "read",
   "receive-pack-advert": "push-discovery",
@@ -291,7 +291,7 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
   const encoding = contentEncoding(input.headers);
   switch (match.route) {
     case "rest-read":
-    case "codeload-read":
+    case "archive-read":
     case "upload-pack-advert":
       // F104: a GET/HEAD read is identity only.
       return encoding === "identity" ? { outcome: "inject", class: "read", repository } : deny(cls, "invalid-action", "encoding");

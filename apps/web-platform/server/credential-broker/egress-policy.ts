@@ -12,7 +12,7 @@ import { isVendRestEndpoint, VEND_REST_ENDPOINTS } from "@/server/approval/canon
 import { GITHUB_INJECT_HOSTS, isGithubInjectHost, type GithubInjectHost } from "./inject-hosts";
 
 // By position in the tuple, whose order test/credential-broker/inject-hosts-consistency.test.ts pins; the literal types follow.
-export const [GITHUB_HOST, API_HOST, UPLOADS_HOST, CODELOAD_HOST] = GITHUB_INJECT_HOSTS;
+export const [GITHUB_HOST, API_HOST, UPLOADS_HOST, ARCHIVE_HOST] = GITHUB_INJECT_HOSTS;
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // Host names (F90, conformance row 38)
@@ -173,7 +173,7 @@ const REPO_PREFIX: Readonly<Record<GithubInjectHost, readonly string[]>> = Objec
   [GITHUB_HOST]: [],
   [API_HOST]: ["repos"],
   [UPLOADS_HOST]: ["repos"],
-  [CODELOAD_HOST]: [],
+  [ARCHIVE_HOST]: [],
 });
 
 /**
@@ -197,7 +197,7 @@ export function resolveRepository(host: GithubInjectHost, segments: readonly str
 /** A route the policy knows. `graphql` is refused; the others are classified by `classify.ts`. */
 export type PolicyRoute =
   | "rest-read"
-  | "codeload-read"
+  | "archive-read"
   | "upload-pack-advert"
   | "upload-pack"
   | "receive-pack-advert"
@@ -226,7 +226,7 @@ const rule = (r: PolicyRule): PolicyRule => Object.freeze({ ...r, methods: Objec
  */
 export const READ_RULES: readonly PolicyRule[] = Object.freeze([
   rule({ route: "rest-read", host: API_HOST, methods: ["GET", "HEAD"], tail: "any", query: "any" }),
-  rule({ route: "codeload-read", host: CODELOAD_HOST, methods: ["GET", "HEAD"], tail: "nonempty", query: "any" }),
+  rule({ route: "archive-read", host: ARCHIVE_HOST, methods: ["GET", "HEAD"], tail: "nonempty", query: "any" }),
   rule({ route: "upload-pack-advert", host: GITHUB_HOST, methods: ["GET"], tail: ["info", "refs"], query: { exact: "service=git-upload-pack" } }),
   rule({ route: "upload-pack", host: GITHUB_HOST, methods: ["POST"], tail: ["git-upload-pack"], query: "none" }),
 ]);
