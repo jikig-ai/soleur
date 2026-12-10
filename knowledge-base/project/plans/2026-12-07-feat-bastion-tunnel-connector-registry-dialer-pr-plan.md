@@ -144,6 +144,12 @@ re-ruled them the same day (R1 to R14), and the text below is the re-ruled form.
     `%{ endif ~}`, and no existing script's bytes change. A standing test proves the connector-off render equals the
     template with those blocks stripped. C-a's PR body carries a one-time base-versus-head diff of the off render, which
     is empty. C-a then qualifies for ADR-327's "No re-read" exemption and needs no replace (R4).
+  - **Prose blocks (Ruled by CTO agent, 2026-12-10).** The only other template edit is prose blocks: whole runs of
+    comment lines outside the connector blocks, never line 1 and never on a line beside a raw-script slot, each between
+    column-0 `%{ if !bastion_tunnel_connector ~}` and `%{ endif ~}`. The off render keeps them and the on render drops
+    them. The standing test strips the connector blocks and deletes only the prose directive lines. The off-render diff
+    against main stays empty. A follow-up after C-b's after-read moves the prose into a sidecar doc (an off-render-only
+    change, no replace).
 - **F2 Token location.** The bastion uses the same tunnel token, rendered into its user_data the way the web hosts
   get it; there is no second tunnel (ADR-114).
   - On the host it lives in a root-owned file, mode 0640, group `cloudflared`, written with `defer: true` because
@@ -208,7 +214,9 @@ re-ruled them the same day (R1 to R14), and the text below is the re-ruled form.
 - **F11 Sole path (R5).** Holders are exactly one `var.web_hosts` key plus an optional `"bastion"`.
   `bastion_ssh_source_ip` becomes `one([for k in holders : k if k != "bastion"])`'s address and stays a single address.
 - **F12 user_data budget.** Re-base the model bracket on the corrected numbers. The stored-bytes cap precondition
-  stays the gate.
+  stays the gate. The connector-on render fits the cap because the prose blocks drop out of it (measured 33,848 B
+  stored before them, 1,080 B over). `bastion.test.sh`'s BUDGET section gains a FAIL row: connector-on stored bytes
+  <= 32,768. J-b is bound by the smaller off-render headroom (about 1,350 B).
 - **F13 ADR form.** A new ADR-327 addendum, "2026-12-07 (#12867 connector PR)", adopting until C-b's activation
   replace passes its after-read. It carries only the amendments that change ADR text:
   - the identity clause (F5);
@@ -388,16 +396,21 @@ dispatched one at a time on main. A `deploy.` run passes only if it concludes `s
 agent, 2026-12-10: a `target=deploy` input would need the deploy-channel credentials, a second job and new baseline
 rows, all duplicating `canary-status.yml`).
 
-**Rehearsal** (`bastion-runcmd-rehearsal.test.sh`, stub-only and labelled so): a connector-on render with a stub token,
-a stub cloudflared serving `/diag/tunnel`, and stub origins on the fixture network. It asserts:
+**Rehearsal** (`bastion-runcmd-rehearsal.test.sh`, row `C1` in wave 3; Ruled by CTO agent, 2026-12-10): the stored
+connector-on render on the minimal image, with `github.com` pointed at an unroutable address so the release fetch
+fails, a shell stub at `/usr/bin/cloudflared` (a labelled divergence), and no origin reachable. It asserts:
 
-- the stage order;
-- a stopped origin leaving the unit stopped with a warning and the boot ready;
-- the id sender on start;
-- an egress swap keeping the 7844 and origin rows;
-- the token absent from every emitted line and argv;
-- the token file readable by `cloudflared` after user creation (`defer: true`);
-- a loopback self-dial to 10.0.1.70:22 passing `from=`.
+- the stages in order: the `tunnel_connector_install` warning, `egress_load` passed, the `tunnel_origin_probe` warning,
+  `fresh_boot_ready` exactly once;
+- `soleur-cloudflared.service` inactive and not enabled;
+- after an egress swap, the uid-`cloudflared` 7844 and origin rows still present;
+- the token file `root:cloudflared` 0640 and readable as the `cloudflared` uid (`defer: true`);
+- the stub token in no Sentry stub body, no Logs stub body and no journal line;
+- a loopback ssh as `soleur-jump` to 10.0.1.70:22 accepted from 10.0.1.70 (`from=`).
+
+Not proven in rehearsal (stubs would test only a stub): a real cloudflared start, the id sender on a real start, the
+`/diag` id. These are proven by C-b's after-read (census `ok 2` with the bastion's sent id) and by
+`bastion-connector.test.sh`'s fake-command rows.
 
 ### C-b: the flip
 
@@ -456,7 +469,10 @@ Each act is the owner's typed go.
      skip;
    - the static row in `bastion.test.sh`: the `bastion_connector_origins` assignment names no `jump_holder`;
    - the `.deb` parity row in `cloudflared-pin-staleness.test.sh`;
-   - the rehearsal's connector-on rows.
+   - rehearsal row `C1` (RED once against a render with the second `from=` removed);
+   - the connector-on BUDGET row (RED at 33,848 B before the prose blocks); `no_directive` admits the prose opener only
+     around comment-only runs, with mutants for a non-comment line inside, line 1 inside, nesting, and a directive
+     beside a raw slot.
 2. GREEN: the Terraform, template, `bastion-connector.sh`, lint, locks, census, workflow text, guard and dial changes.
 3. Sweep the single-holder consumers listed in `## Research Insights` to the set shape.
 4. `run-registered-suites.sh` in full, run detached, with its exit-code file read. Measure the connector-on stored
@@ -807,10 +823,9 @@ ADR-327's Owner-only clause makes each production act below a typed go naming it
 
 - Unverified: `/diag/tunnel`'s id equals the connections API `.id` on cloudflared 2026.10.4 — read-only source check in
   Phase 0; proven at the after-read.
-- Unverified: a loopback self-dial to 10.0.1.70:22 passes the jump account's `from=` — the rehearsal row (F16).
-- Unverified: the connector-on stored user_data bytes — measured in C-a step 4.
-- Unverified: `write_files` with `defer: true` makes the token file readable by `cloudflared` on this image — the
-  rehearsal row.
+- Checked by rehearsal row C1 (C-a): a loopback self-dial to 10.0.1.70:22 passes the jump account's `from=` (F16).
+- Checked: connector-on stored bytes 33,848 B (RED) before the prose blocks; the after value is in C-a's PR body.
+- Checked by rehearsal row C1 (C-a): `write_files` with `defer: true` makes the token file readable by `cloudflared`.
 - Unverified: a destroy honours `shutdown_before_deletion` from prior state, and the ACPI wait — the first drain
   replace.
 - Unverified: J-a's final function, map and dial-workflow names — Phase 0.
@@ -860,10 +875,12 @@ ADR-327's Owner-only clause makes each production act below a typed go naming it
 
 - [ ] Guards 1 to 4: each mutation row seen red once, recorded in the PR body.
 - [ ] `bash scripts/tunnel-connector-census.test.sh`, `bash apps/web-platform/infra/bastion-connector.test.sh` and
-  `bash apps/web-platform/infra/bastion.test.sh` print PASS. The rehearsal's connector-on rows pass.
+  `bash apps/web-platform/infra/bastion.test.sh` print PASS. Rehearsal row C1 passes; the job's wall time is in the PR
+  body.
 - [ ] `run-registered-suites.sh` exits 0, run detached, with its exit-code file read.
 - [ ] The push-apply plan on the PR shows no resource change. The one-time off-render diff is empty.
-- [ ] The connector-on stored user_data bytes are below 32,768, with headroom stated in the PR body.
+- [ ] The connector-on stored user_data bytes are below 32,768, with headroom stated in the PR body. The connector-on
+  BUDGET row passes; it was RED once at 33,848 B, recorded in the PR body.
 - [ ] The ADR-327 addendum, ADR-114 amendments and runbooks are in the diff. C4 tests and `c4-count-parity` pass.
 
 ### C-b activation (owner-gated)
@@ -881,10 +898,12 @@ ADR-327's Owner-only clause makes each production act below a typed go naming it
   both F15 preconditions (F15).
 - The census returns `ok 1` today; `under_expected 1` with expected 2 between C-b's merge and its activation;
   `ok 2` after it; `multi_connector 3` with expected 2.
-- The boot probe with one origin stopped leaves the unit stopped, sends one warning, and the boot is ready.
+- The boot probe with one origin stopped leaves the unit stopped, sends one warning, and the boot is ready (C1: every
+  origin absent).
 - An egress swap in the rehearsal keeps the 7844 and origin rows.
-- No token in any emitted line or argv, in the unit test and the rehearsal.
-- A loopback self-dial to 10.0.1.70:22 as the jump account passes `from=`.
+- No token in any emitted line or argv in the unit test; no token in any emitted line in the rehearsal (argv is covered
+  by the unit test and the static ExecStart row).
+- A loopback self-dial to 10.0.1.70:22 as the jump account passes `from=` (C1).
 - The F8 guard refuses a web-2 replace when the bastion's id is known but not live and web-2 is the sole live
   connector; refuses on an unreadable census; passes at zero live; passes a recovery.
 

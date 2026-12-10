@@ -32,7 +32,8 @@ Implementation is gated on J-a (the jump PR's role map and gate library) reachin
 - [ ] 1.5 RED: tftest rows (F11 holders validation and preconditions, origins-lock row for the committed holder,
   holders-lock row); `bastion-origins-holder-swap.test.sh` (holder rewritten to `bastion` and `web-2`); the holder-free
   static row in `bastion.test.sh`.
-- [ ] 1.6 RED: `.deb` parity row in `cloudflared-pin-staleness.test.sh`; rehearsal connector-on rows.
+- [ ] 1.6 RED: `.deb` parity row in `cloudflared-pin-staleness.test.sh`; rehearsal row C1; the connector-on BUDGET
+  row and the prose-block `no_directive` mutants (CTO rulings 2026-12-10).
 - [ ] 2.1 GREEN: `variables.tf`, `server.tf`, `tunnel.tf` (with the F11/F15 preconditions), `bastion.tf`.
 - [ ] 2.2 GREEN: `bastion-cloud-init.yml` connector blocks; `bastion-connector.sh` (+ test); both locks.
 - [ ] 2.3 GREEN: `bastion-lint.py`; census script, workflow count, title and remediation texts; verifier arm.
