@@ -87,10 +87,11 @@ omits the expiry revokes the previous secret at once.
    ```
 
    Then wait for a `verdict=` line in that log (short repeated checks or the harness's Monitor; the run is detached, so a tool timeout
-   cannot kill it) and read the filtered view:
+   cannot kill it) and read the filtered view (`::error` keeps the script's `::error title=...::` lines, which carry the
+   recovery step after a failed write):
 
    ```bash
-   grep -E 'verdict=|cause=|occurred=|warn=|note=|hazard=|token_expires_at=' "$d/apply.log"
+   grep -E 'verdict=|cause=|occurred=|warn=|note=|hazard=|token_expires_at=|::error' "$d/apply.log"
    ```
 
    Worst case to a verdict is about 14 minutes (810 s): two names listings and four pair reads at the 60 s bound (360 s), two probe
