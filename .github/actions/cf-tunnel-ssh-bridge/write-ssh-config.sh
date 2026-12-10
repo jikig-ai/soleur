@@ -15,7 +15,8 @@
 # the bastion hop before J-b2 flips it. Only jump-dial-probe.yml passes the flag (census: test-no-tofu-ssh.sh), into
 # a second file; the bridge's own config never carries it. Without the flag the output is J-a's golden, byte for byte.
 #
-# Its only caller is the bridge's "Generate the jump ssh_config" step (R8); Guard 2
+# Its callers are the bridge's "Generate the jump ssh_config" step (R8) and jump-dial-probe.yml (--print-web-targets,
+# and the rehearsal config above); Guard 2
 # (tests/scripts/test-no-tofu-ssh.sh) keeps every other site from writing a raw dial.
 #
 # WHAT IT EMITS, in this order (ssh_config is first-match, so the order is the contract):

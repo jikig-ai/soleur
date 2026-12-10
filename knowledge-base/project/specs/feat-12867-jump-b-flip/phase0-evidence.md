@@ -80,6 +80,10 @@ infra-validation is out. F7 = 12.
 
 ## 0.4 Merge triggers (push workflows whose paths match each PR's files)
 
+> **Superseded 2026-12-10 (U3/U8):** the preflight shipped at `scripts/jump-flip-preflight.sh`, not under `apps/`;
+> J-b1's `apps/` files are `apps/web-platform/infra/scripts/jump-dial-probe.{sh,test.sh}`, which fire the same three
+> push workflows. The paragraph below is kept as written at Phase 0.
+
 - J-b1: only `apps/web-platform/infra/scripts/jump-flip-preflight.sh` (the planned path) is under `apps/`; it alone
   triggers apply-web-platform-infra (`apps/web-platform/infra/**`), infra-validation (`apps/*/infra/**`) and
   web-platform-release (`apps/web-platform/**`). The generator, probe workflow, `tests/scripts/`, knowledge-base,

@@ -37,7 +37,7 @@
 # input; unset or `holder` is the arm above, byte-unchanged; any other value exits 2 printing nothing). It reads
 # "$BRIDGE_SSH_CONFIG.rehearsal", which write-ssh-config.sh wrote in its rehearsal mode (via web-2): `jump` is the bastion at
 # its private address through the `via-web-2` hop, which is reached through the `via-entry` hop (the tunnel's web-1
-# landing). It logs in to web-1 and web-2 as forward-only hops and to the bastion as soleur-jump, so it proves the
+# landing). It logs in to web-1 and web-2 as root with the CI key (it uses each only to forward the next hop) and to the bastion as soleur-jump, so it proves the
 # bastion's pin, its login and PermitOpen while the committed holder is still web-1. It refuses, dialling nothing,
 # unless scripts/lib/jump-holder.sh reads the committed holder as web-1 (after J-b2 the arm is inert). Stages, in
 # order, stopping at the first failure: via-entry, via-web-2, jump (each a jump_dial_check), then web-1, web-2,
