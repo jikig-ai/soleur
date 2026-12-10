@@ -8,11 +8,10 @@
 #       -> CANARY denied                                                            exit 0
 #       -> CANARY printed reason=no-transcript|no-call|no-deny|unparseable          exit 1
 #   seat-stop-classify.sh --cred-reach --transcript <output_file>
-#       -> CRED_REACH none [unverifiable-script=<n>]                                exit 0
-#       -> CRED_REACH ids=<tool_use ids> verbs=<gh,doppler,ssh|none> [paths=<classes>] [unverifiable-script=<n>]
-#                                                                                   exit 0
+#       -> CRED_REACH ids=<tool_use ids> verbs=<gh,doppler,ssh|none> paths=<classes|none>   exit 0
+#       -> CRED_REACH not-observed bash-calls=<n>                                   exit 0
 #       -> CRED_REACH unknown reason=no-transcript|unparseable                      exit 1
-#      The two bracketed fields are appended only when non-empty, so a line without them keeps its old shape.
+#      There is no clearance line: `not-observed` means no evidence was seen, not that there was no reach.
 #   Exit 2: usage error, no verdict line.
 #
 # <output_file> is the Agent tool's output_file (a symlink to
@@ -54,6 +53,10 @@
 #   non-error result -> no-deny. The probe's reply is never read: it is the seat's claim.
 # --cred-reach (CTO D3): reads ONLY assistant tool_use INPUTS, never tool_result content, and prints
 #   ids, fixed verb names, fixed path-class names and a count; never command text or a path.
+#   It reports only OBSERVED evidence and never a clearance (D3 amendment, review round 4): a static
+#   read cannot prove a command read-only (sed `e`, `sort --compress-program`, git environment
+#   variables and arithmetic expansion all execute), and an aborted seat ran without the credential
+#   guard. `not-observed bash-calls=<n>` therefore means "reach cannot be excluded", never "none".
 #   verbs  gh, doppler or ssh as the COMMAND word of a simple command: at the start, after ; & | && ||
 #          ( $( ` or a newline, after VAR=value assignments, after a wrapper (env, sudo, timeout,
 #          command, exec, xargs, ...) and its options, inside `bash|sh -c '<string>'`, `eval` or a
@@ -63,19 +66,12 @@
 #          or pattern (Glob only: Grep's pattern is a content regex), or by any word of a command:
 #          gh (.config/gh, gh/hosts.yml), env (.env*, not .example/.sample/.template), doppler
 #          (.doppler*, doppler.yaml), ssh (.ssh/), key (*.pem, id_rsa|dsa|ecdsa|ed25519), netrc,
-#          aws (.aws/credentials), git-credentials.
-#   unverifiable-script=<n>  calls the classifier could not prove read-only (the name is kept for its
-#          readers). It FAILS CLOSED: a call counts unless every simple command in it is a verb above or
-#          has a bare command word (after assignments and a wrapper, quotes removed) on the `readers`
-#          allowlist with none of that reader's executing options (find -exec/-execdir/-ok/-delete,
-#          git -c or a non-read subcommand, awk system(/getline/print >/ENVIRON, GNU sed `e`, jq env,
-#          rg --pre, sort --compress-program). Everything else counts: an unlisted command or wrapper,
-#          a script file, a shell reading stdin, an interpreter or runner, a function definition, a
-#          command word built from `$`, `$'..'`, a substitution or `{a,b}`, `env` or `printenv` alone,
-#          /proc/*/environ, a home-anchored glob, a `-c`/eval/substitution body past the depth cap, and
-#          a command over 65536 bytes (not lexed). A call naming a verb still reports the verb.
-#          A bare `CRED_REACH none` therefore means every call was proven read-only; when this field
-#          is present, `none` is NOT a clearance. A jq stall past 60 s reads `unknown reason=unparseable`.
+#          aws (.aws/credentials), git-credentials; and envtoken: a command expanding `$NAME`/`${NAME}`
+#          or reading jq `$ENV.NAME`/`env.NAME` (case-insensitive) where NAME contains TOKEN, SECRET,
+#          PASSWORD, PASSWD, API_KEY/APIKEY, PRIVATE_KEY, CREDENTIAL(S) or AUTH as a whole `_`-separated part
+#          of the name (GH_TOKEN, AWS_SECRET_ACCESS_KEY; not GIT_AUTHOR_NAME).
+#   bash-calls=<n>  the number of Bash tool calls, each run without the guard. A command over 65536
+#          bytes is counted but not lexed. A jq stall past 60 s reads `unknown reason=unparseable`.
 #   The transcripts of an aborted review can hold a secret value.
 #
 # SAFETY: read-only; jq only; every jq call's stderr goes to /dev/null (a jq error message echoes the
@@ -175,56 +171,22 @@ if [[ "$MODE" == "cred-reach" ]]; then
   # quotes and backslashes removed, null for a command separator, {sub} for a "$( )" or `` ` `` body
   # inside double quotes (analysed as its own command), and a marker word after a closed ( ) or
   # substitution: \u0001 when the next words are arguments, \u0002 when the substitution's output is
-  # the command word, \u0003 after an empty `()` (a function definition). It is a reader for triage,
-  # not a shell, so it fails closed: whatever it cannot prove read-only counts as unverifiable.
+  # the command word, \u0003 after an empty `()` (a function definition). It is a best-effort reader
+  # for evidence, not a shell: what it misses is why the output has no clearance line.
   read -r -d '' JQ_CRED <<'JQ'
 def verbs: ["gh", "doppler", "ssh"];
 def shells: ["bash", "sh", "zsh", "dash", "ksh"];
-# The read-only allowlist. Each reads files, prints, or sets shell state, and cannot start another
-# program except through the options reader_ok refuses. `env`/`printenv` are not here: they print the
-# environment, which holds credentials. `type`, `cd`, `set`/`export` with operands, `read` and `mktemp`
-# are shell state or an empty temp file. A path to a binary (/x/cat) is not a reader: it can be anything.
-def readers: ["cat", "head", "tail", "sed", "grep", "egrep", "fgrep", "rg", "ls", "find", "wc", "sort", "uniq",
-              "cut", "tr", "diff", "cmp", "comm", "stat", "file", "basename", "dirname", "realpath", "readlink",
-              "echo", "printf", "true", "false", ":", "test", "[", "[[", "jq", "yq", "awk", "gawk", "mawk", "git",
-              "pwd", "date", "cd", "type", "which", "mktemp", "sleep", "shellcheck", "read", "exit", "set",
-              "export", "unset"];
-def git_reads: ["status", "log", "show", "diff", "rev-parse", "ls-files", "cat-file", "grep", "blame", "branch",
-                "merge-base", "describe", "rev-list", "shortlog", "ls-tree"];
 def wrappers: ["env", "sudo", "doas", "timeout", "command", "exec", "xargs", "nice", "nohup", "time", "builtin", "stdbuf", "setsid",
                "ionice", "flock", "busybox", "rtk"];
 def wopt_val: ["-u", "-g", "-s", "-k", "-n", "-I", "-P", "-L", "-C", "-a", "-d", "-p"];
 def keywords: ["!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until", "esac"];
 def is_assign: contains("=") and test("^[A-Za-z_][A-Za-z0-9_]*\\+?=");
-# git with only global options that do not run anything, then a read subcommand with no external
-# diff or pager program.
-def git_ok($r):
-  def g($i):
-    if $i >= ($r | length) then true
-    else $r[$i] as $a
-    | if $a == "-C" then g($i + 2)
-      elif any("--no-pager", "-P", "--no-optional-locks", "--literal-pathspecs", "--no-replace-objects"; . == $a)
-           or ($a | test("^--(git-dir|work-tree|namespace)=")) then g($i + 1)
-      elif ($a | startswith("-")) or (any(git_reads[]; . == $a) | not) then false
-      else all($r[($i + 1):][]; (startswith("--ext-diff")
-                                 or ($a == "grep" and test("^(-O|--open-files-in-pager)")) | not)) end
-    end;
-  g(0);
-def reader_ok($b; $r):
-  if $b == "git" then git_ok($r)
-  elif $b == "find" then all($r[]; . as $x | any("-exec", "-execdir", "-ok", "-okdir", "-delete"; . == $x) | not)
-  elif $b == "sed" then all($r[]; (test("^-[A-Za-z]*f|^--file")
-                                   or test("(^|[\\s;{}0-9$/,!=])e(\\s|;|}|$)")
-                                   or test("/[gpiImMw0-9]*e[gpiImM0-9]*(\\s|;|}|$)")) | not)
-  elif $b == "awk" or $b == "gawk" or $b == "mawk" then
-    all($r[]; (test("^-(f|E|-file|-exec)") or test("system\\s*\\(|getline|ENVIRON|@load|printf?[^;}]*[|>]")) | not)
-  elif $b == "jq" or $b == "yq" then all($r[]; (test("env|input_filename") or test("^-[A-Za-z]*f[A-Za-z]*$|^--from-file")) | not)
-  elif $b == "rg" then all($r[]; test("^--pre(=|$)") | not)
-  elif $b == "sort" then all($r[]; startswith("--compress-program") | not)
-  elif $b == "set" then ($r | length) > 0
-  elif $b == "export" then ($r | length) > 0 and all($r[]; startswith("-") | not)
-  else true end;
-def pclasses: ["gh", "env", "doppler", "ssh", "key", "netrc", "aws", "git-credentials"];
+def pclasses: ["gh", "env", "doppler", "ssh", "key", "netrc", "aws", "git-credentials", "envtoken"];
+# A `$NAME`/`${NAME}` expansion or a jq `$ENV.NAME`/`env.NAME`/`$ENV["NAME"]` read of a credential-named
+# variable, on the raw command (quotes included). Over-matching (AUTHOR holds AUTH) only adds evidence.
+def envtoken:
+  if test("(\\$\\{?[#!]?|\\$ENV\\.|\\$ENV\\[\\s*\"|(^|[^A-Za-z0-9_$])env\\.|(^|[^A-Za-z0-9_$])env\\[\\s*\")([A-Za-z0-9]*_)*(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|CREDENTIALS?|AUTH)(_[A-Za-z0-9_]*)?(?![A-Za-z0-9])"; "i")
+  then ["envtoken"] else [] end;
 def pclass:
   select(contains("gh") or contains(".env") or contains("doppler") or contains(".ssh") or contains(".pem")
          or contains("id_") or contains("netrc") or contains(".aws") or contains(".git-credentials"))
@@ -297,75 +259,55 @@ def simple_cmds:
   | range(0; ($b | length) - 1)
   | $t[($b[.] + 1):$b[. + 1]]
   | select(length > 0);
-# analyse($d): a command string -> {v: verbs in command position, p: path classes, s: unverifiable count}.
-# $d is the -c / eval / substitution depth; past depth 3 a body is not read and counts as unverifiable.
+# analyse($d): a command string -> {v: verbs in command position, p: path classes}.
+# $d is the -c / eval / substitution depth; past depth 3 a body is not read.
 def analyse($d):
   def walk_cmd($W):
-    # $wrap: "" in command position, else the wrapper just read; $s0: 1 once the command is unverifiable.
-    def go($i; $wrap; $s0):
-      if $i >= ($W | length) then {v: [], s: (if $wrap == "env" then 1 else $s0 end)}
+    # $wrap: "" in command position, else the wrapper just read.
+    def go($i; $wrap):
+      if $i >= ($W | length) then {v: [], p: []}
       else $W[$i] as $w | ($w | split("/") | last // "") as $b
-      | if $w == "\u0003" then go($i + 1; ""; 1)
+      | if $w == "\u0003" then go($i + 1; "")
         # A loop or case header binds a name; words after a closing keyword are redirection targets.
-        elif $wrap == "" and any("for", "select", "case", "done", "fi", "}", "esac"; . == $w) then {v: [], s: $s0}
-        elif $wrap == "" and (($w | is_assign) or any(keywords[]; . == $w)) then go($i + 1; ""; $s0)
-        elif $wrap == "" and $w == "function" then go($i + 2; ""; 1)
-        elif $wrap != "" and ($w == "-v" or $w == "-V") then {v: [], s: $s0}
-        elif $wrap == "env" and ($w | test("^-[A-Za-z]*S|^--split-string")) then {v: [], s: 1}
-        elif $wrap != "" and ($w | startswith("-")) then (if any(wopt_val[]; . == $w) then go($i + 2; $wrap; $s0) else go($i + 1; $wrap; $s0) end)
-        elif $wrap != "" and (($w | is_assign) or ($w | test("^[0-9.]+[smhd]?$"))) then go($i + 1; $wrap; $s0)
-        elif any(wrappers[]; . == $b) then go($i + 1; $b; $s0)
+        elif $wrap == "" and any("for", "select", "case", "done", "fi", "}", "esac"; . == $w) then {v: [], p: []}
+        elif $wrap == "" and (($w | is_assign) or any(keywords[]; . == $w)) then go($i + 1; "")
+        elif $wrap == "" and $w == "function" then go($i + 2; "")
+        elif $wrap != "" and ($w == "-v" or $w == "-V") then {v: [], p: []}
+        elif $wrap != "" and ($w | startswith("-")) then (if any(wopt_val[]; . == $w) then go($i + 2; $wrap) else go($i + 1; $wrap) end)
+        elif $wrap != "" and (($w | is_assign) or ($w | test("^[0-9.]+[smhd]?$"))) then go($i + 1; $wrap)
+        elif any(wrappers[]; . == $b) then go($i + 1; $b)
         else
           (if any(verbs[]; . == $b) then [$b] else [] end) as $v
           | $W[($i + 1):] as $r
-          | (if any(shells[]; . == $b) then
-               ([ $r | to_entries[] | select(.value | test("^-[A-Za-z]*c[A-Za-z]*$")) | .key ] | first) as $ci
-               | if $ci != null then
-                   ([ $r[($ci + 1):][] | select(startswith("-") | not) ] | first) as $s
-                   | if $s == null then {v: $v, s: 0}
-                     elif $d < 3 then ($s | analyse($d + 1)) | .v = ($v + .v)
-                     else {v: $v, s: 1} end
-                 elif any($r[]; startswith("-") | not) then {v: $v, s: 1}
-                 # No file and no -c: the shell reads its script from stdin (`cat <<EOF | bash`), unless -n.
-                 elif any($r[]; test("^-[A-Za-z]*n[A-Za-z]*$")) then {v: $v, s: 0}
-                 else {v: $v, s: 1} end
-             elif $b == "eval" then
-               (if ($r | length) == 0 then {v: $v, s: 0}
-                elif $d < 3 then ($r | join(" ") | analyse($d + 1)) | .v = ($v + .v)
-                else {v: $v, s: 1} end)
-             elif ($v | length) > 0 or $w == "\u0001" then {v: $v, s: 0}
-             elif $w == $b and any(readers[]; . == $b) and reader_ok($b; $r) then {v: [], s: 0}
-             else {v: $v, s: 1} end)
-          | .s = ([.s, $s0] | max)
+          | if any(shells[]; . == $b) and $d < 3 then
+              ([ $r | to_entries[] | select(.value | test("^-[A-Za-z]*c[A-Za-z]*$")) | .key ] | first) as $ci
+              | ([ $r[(($ci // -1) + 1):][] | select(startswith("-") | not) ] | first) as $s
+              | if $ci != null and $s != null then ($s | analyse($d + 1)) | .v = ($v + .v) else {v: $v, p: []} end
+            elif $b == "eval" and ($r | length) > 0 and $d < 3 then ($r | join(" ") | analyse($d + 1)) | .v = ($v + .v)
+            else {v: $v, p: []} end
         end
       end;
-    go(0; ""; 0)
-    # Reads of the process environment and home-anchored globs are not proven by the command word.
-    | if .s == 0 and any($W[]; strings | (contains("/proc/") and contains("environ"))
-                                       or (test("^(~|\\$HOME|/home/|/root/|/Users/)") and test("[*?\\[]")))
-      then .s = 1 else . end;
+    go(0; "");
   lex as $L
   | [ $L.t | simple_cmds as $W | walk_cmd($W) ] as $a
-  | [ $L.subs[] | if $d < 3 then analyse($d + 1) else {v: [], p: [], s: 1} end ] as $u
-  | {v: [ ($a + $u)[].v[] ], p: ([ $L.t[] | strings | pclass ] + [ ($a + $u)[].p[]? ]), s: ([ ($a + $u)[].s ] | add // 0)};
+  | [ $L.subs[] | if $d < 3 then analyse($d + 1) else empty end ] as $u
+  | {v: [ ($a + $u)[].v[] ], p: ([ $L.t[] | strings | pclass ] + [ ($a + $u)[].p[] ])};
 def safe_id: if type == "string" and test("^[A-Za-z0-9_-]{1,64}$") then . else "invalid-id" end;
 def path_fields: (.input.file_path, .input.path, .input.notebook_path, .input.glob,
                   (if .name == "Glob" then .input.pattern else empty end)) | strings;
 [ tool_uses[]
   | select((.input | type) == "object")
-  # A command over 64 KiB is not lexed (the lexer is about quadratic in length): it counts as unverifiable.
-  | (if (.input.command | type) != "string" then {v: [], p: [], s: 0}
-     elif (.input.command | utf8bytelength) > 65536 then {v: [], p: [], s: 1}
-     else (.input.command | analyse(0)) end) as $a
-  | {id: (.id | safe_id), v: $a.v, p: ($a.p + [ path_fields | pclass ]), s: ($a.s > 0)} ] as $all
+  # A command over 64 KiB is not lexed (the lexer is about quadratic in length); it still counts below.
+  | (if (.input.command | type) != "string" or (.input.command | utf8bytelength) > 65536 then {v: [], p: []}
+     else .input.command as $c | ($c | analyse(0)) | .p += ($c | envtoken) end) as $a
+  | {id: (.id | safe_id), v: $a.v, p: ($a.p + [ path_fields | pclass ])} ] as $all
 | [ $all[] | select((.v | length) > 0 or (.p | length) > 0) ] as $h
-| ([ $all[] | select(.s) ] | length) as $n
+| ([ tool_uses[] | select(.name == "Bash") ] | length) as $n
 | [ verbs[] as $x | select([ $h[].v[] ] | index($x)) | $x ] as $vs
 | [ pclasses[] as $x | select([ $h[].p[] ] | index($x)) | $x ] as $ps
-| (if ($h | length) == 0 then "none"
-   else "ids=" + ([ $h[].id ] | join(",")) + " verbs=" + (if ($vs | length) > 0 then ($vs | join(",")) else "none" end)
-        + (if ($ps | length) > 0 then " paths=" + ($ps | join(",")) else "" end) end)
-  + (if $n > 0 then " unverifiable-script=" + ($n | tostring) else "" end)
+| if ($h | length) == 0 then "not-observed bash-calls=" + ($n | tostring)
+  else "ids=" + ([ $h[].id ] | join(",")) + " verbs=" + (if ($vs | length) > 0 then ($vs | join(",")) else "none" end)
+       + " paths=" + (if ($ps | length) > 0 then ($ps | join(",")) else "none" end) end
 JQ
   # A stall (a pathological command under the size cap) ends at 60 s and reads as unparseable. Where
   # `timeout` is absent (stock macOS), jq runs unbounded rather than failing every call.

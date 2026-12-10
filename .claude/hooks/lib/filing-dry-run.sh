@@ -142,10 +142,12 @@ if [[ -f "$W_INC/.claude/.rule-incidents.jsonl" ]]; then
 fi
 [[ -n "$RULE" ]] || RULE="unknown"
 # One line: control bytes (newlines included) and the Unicode line/paragraph
-# separators U+2028/U+2029 (UTF-8 E2 80 A8 / E2 80 A9, written as byte escapes,
-# cq-regex-unicode-separators-escape-only) become spaces, then cut to 300.
+# separators U+2028/U+2029 (UTF-8 E2 80 A8 / E2 80 A9) and NEL U+0085 (UTF-8
+# C2 85), all written as byte escapes (cq-regex-unicode-separators-escape-only),
+# become spaces, then cut to 300.
 W_REASON="${W_REASON//$'\xe2\x80\xa8'/ }"
 W_REASON="${W_REASON//$'\xe2\x80\xa9'/ }"
+W_REASON="${W_REASON//$'\xc2\x85'/ }"
 W_REASON="$(printf '%s' "$W_REASON" | LC_ALL=C tr '\000-\037\177' ' ')"
 printf 'FILING_DRYRUN verdict=%s hook=%s rule=%s reason=%s\n' "$WORST" "$W_HOOK" "$RULE" "${W_REASON:0:300}"
 [[ "$WORST" == "deny" ]] && exit 1

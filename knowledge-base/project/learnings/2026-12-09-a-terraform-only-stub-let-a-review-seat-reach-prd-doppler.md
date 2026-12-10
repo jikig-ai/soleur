@@ -56,7 +56,9 @@ session start, the kill switch, or a harness that sends no `agent_type`):
 - On either signal the review aborts with `REVIEW verdict=aborted reason=seat-guard-inactive` and tells the operator to
   run `/reload-plugins`.
 - After an abort, seat transcripts are read only through `seat-stop-classify.sh --cred-reach`, which prints tool-use
-  ids, verbs, path classes and an unverifiable-script count, never command text or results: a transcript like this one can hold the secret value.
+  ids, verbs and path classes it observed, or `not-observed bash-calls=<n>` when it saw none, never command text or
+  results: a transcript like this one can hold the secret value. It never prints a clearance: a static read cannot prove
+  a command read-only, so `not-observed` means reach cannot be excluded.
 
 Honest scope: nothing in this PR protects a session whose loaded plugin root is OLDER than this PR, because that root
 has neither the preflight nor the skill text that runs it. Detection starts at this commit.

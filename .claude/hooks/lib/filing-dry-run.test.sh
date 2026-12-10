@@ -253,15 +253,16 @@ dr -- --hooks-dir "$FX_CRASH" issue create --title t
 if [[ "$DR_RC" == 2 && "$DR_OUT" == "FILING_DRYRUN verdict=error reason=hook-crashed:follow-through-directive-gate.sh:rc=1" ]]; then r=0; else r=1; fi
 ok "D-crash: a hook exiting 1 with no decision -> rc 2 verdict=error, not allow" "$r"
 
-# D-sep: the reason line strips U+2028/U+2029 too (SS-06). The fixture's JSON
-# carries them as \u escapes (cq-regex-unicode-separators-escape-only).
+# D-sep: the reason line strips U+2028/U+2029 and NEL U+0085 too (SS-06,
+# SS-E6). The fixture's JSON carries them as \u escapes
+# (cq-regex-unicode-separators-escape-only).
 FX_SEP="$SB/fx-sep/.claude/hooks"
-mkfix "$FX_SEP" guardrails.sh allow 'printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"TEST-FIXTURE-NOT-REAL a\\u2028b\\u2029c\"}}"; exit 0'
+mkfix "$FX_SEP" guardrails.sh allow 'printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"TEST-FIXTURE-NOT-REAL a\\u2028b\\u2029c\\u0085d\"}}"; exit 0'
 mkfix "$FX_SEP" follow-through-directive-gate.sh allow
 mkfix "$FX_SEP" background-poll-prefer-monitor.sh allow
 dr -- --hooks-dir "$FX_SEP" issue create --title t
-if [[ "$DR_RC" == 1 && "$DR_OUT" == "FILING_DRYRUN verdict=deny hook=guardrails.sh rule=unknown reason=TEST-FIXTURE-NOT-REAL a b c" ]]; then r=0; else r=1; fi
-ok "D-sep: U+2028/U+2029 in a reason become spaces" "$r"
+if [[ "$DR_RC" == 1 && "$DR_OUT" == "FILING_DRYRUN verdict=deny hook=guardrails.sh rule=unknown reason=TEST-FIXTURE-NOT-REAL a b c d" ]]; then r=0; else r=1; fi
+ok "D-sep: U+2028/U+2029/U+0085 in a reason become spaces" "$r"
 
 # D-ledger: a hook that writes an incident row. The dry-run must point
 # INCIDENTS_REPO_ROOT at its own temp dir: the fixture root's ledger stays absent,

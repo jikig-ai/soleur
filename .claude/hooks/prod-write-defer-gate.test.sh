@@ -790,6 +790,10 @@ if [[ "$SA_KEYS" == "$SA_LEGACY_KEYS" ]]; then sa_ok "S5b --agent main-session r
 sa_run enforce "$(sa_payload "terraform apply" '42')"
 if [[ "$SA_DEC" == deny && "$SA_KIND" == deny_subagent ]]; then sa_ok "S6 agent_id a number -> deny" 0; else sa_ok "S6 agent_id a number -> deny" 1; fi
 if [[ "$SA_AID" == invalid ]]; then sa_ok "S6 a non-string agent_id is recorded as agent_id=invalid" 0; else sa_ok "S6 a non-string agent_id is recorded as agent_id=invalid" 1; fi
+# S6g (SV-3) — a non-string agent_id with a real agent_type: the fields must
+# not shift (agent_type must not land in the agent_id slot).
+sa_run enforce "$(sa_payload "terraform apply" '7' | jq -c '. + {agent_type: "soleur:x"}')"
+if [[ "$SA_DEC" == deny && "$SA_AID" == invalid && "$SA_ATY" == "soleur:x" ]]; then sa_ok "S6g non-string agent_id + agent_type -> agent_id=invalid, agent_type=soleur:x (no field shift)" 0; else sa_ok "S6g non-string agent_id + agent_type -> agent_id=invalid, agent_type=soleur:x (no field shift)" 1; fi
 sa_run enforce "$(sa_payload "terraform apply" '{"id":"TEST-FIXTURE-NOT-REAL"}')"
 if [[ "$SA_DEC" == deny && "$SA_KIND" == deny_subagent ]]; then sa_ok "S6 agent_id an object -> deny" 0; else sa_ok "S6 agent_id an object -> deny" 1; fi
 
@@ -869,9 +873,10 @@ rm -rf "$SA_SB"
 # never through the counters it backstops. 257 = the 222 rows before ja-wf-02
 # + 14 Tier W widened-spelling rows + 21 Tier S subagent rows (C16/C23 flipped
 # in place) + 9 AN-01/AN-05 rows (S4b-S4e, S5b, S6 id, S6c id, S6f, S7b).
+# + S6g (SV-3 field shift) = 267.
 # Bump it in the same commit that adds rows.
-if [[ "$TOTAL" -lt 266 ]]; then
-  printf 'FAIL: anti-vacuity floor: only %s assertions ran, floor is 266\n' "$TOTAL"
+if [[ "$TOTAL" -lt 267 ]]; then
+  printf 'FAIL: anti-vacuity floor: only %s assertions ran, floor is 267\n' "$TOTAL"
   exit 1
 fi
 

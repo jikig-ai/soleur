@@ -432,8 +432,11 @@ if [[ "$IS_SUBAGENT" == 1 ]]; then
   # deny from the same agent by machine (AN-01). Telemetry only: the decision
   # above is already made. Each value is charset-checked; anything else
   # (a failed read, a non-string, an odd byte) is recorded as "invalid".
+  # Each field carries a leading "_" sentinel: tab is IFS whitespace, so `read`
+  # would drop an empty first field and shift agent_type into SA_ID (SV-3).
   SA_ID="" SA_TYPE=""
-  IFS=$'\t' read -r SA_ID SA_TYPE < <(printf '%s' "$INPUT" | jq -r '[(.agent_id | if type == "string" then . else "" end), (.agent_type // "" | if type == "string" then . else "" end)] | @tsv' 2>/dev/null) || true
+  IFS=$'\t' read -r SA_ID SA_TYPE < <(printf '%s' "$INPUT" | jq -r '[("_" + (.agent_id | if type == "string" then . else "" end)), ("_" + (.agent_type // "" | if type == "string" then . else "" end))] | @tsv' 2>/dev/null) || true
+  SA_ID="${SA_ID#_}" SA_TYPE="${SA_TYPE#_}"
   [[ "$SA_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || SA_ID="invalid"
   if [[ -z "$SA_TYPE" ]]; then SA_TYPE="none"; elif [[ ! "$SA_TYPE" =~ ^[A-Za-z0-9_:-]{1,64}$ ]]; then SA_TYPE="invalid"; fi
   emit_incident "$MATCHED_RULE" "deny" \
