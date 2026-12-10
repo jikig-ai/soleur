@@ -482,7 +482,7 @@ _bhrg_cg_bastion_sid() {
   local target="${1:-}" pin="${2-}" doc why n id rc=0 m="bastion_connector_guard_live: the soleur-bastion server read failed"
   if [[ "$target" == bastion ]]; then echo "$pin"; return 0; fi
   if ! declare -F _bbv_servers_doc >/dev/null && ! source "$_BHRG_BBV" >/dev/null 2>&1; then echo "${m} cause=boot_verify_unloaded" >&2; echo unread; return 1; fi
-  doc="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bhrg-servers.XXXXXXXX")" || { echo "${m} cause=mktemp_failed" >&2; echo unread; return 1; }
+  doc="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bhrg-servers.XXXXXXXX")" || { echo "${m} cause=mktemp_failed" >&2; echo unread; return 1; }  # lint-trap-ownership: ok sourced lib (a trap would clobber the caller's); rm -f on every return path; RUNNER_TEMP is wiped at job end
   why="$(_bbv_servers_doc "$doc")" || rc=$?
   if [[ "$rc" -ne 0 ]]; then rm -f -- "$doc"; echo "${m} ${why#*FAILED } cause=hetzner_read" >&2; echo unread; return 1; fi
   n="$(jq '.servers | length' < "$doc" 2>/dev/null)" || n=""
@@ -500,7 +500,7 @@ _bhrg_cg_sent_id() {
   if [[ -z "${SENTRY_ACTIONS_RO_TOKEN:-}" ]]; then echo "${m} cause=SENTRY_ACTIONS_RO_TOKEN_unbound" >&2; echo unread; return 1; fi
   if ! (LC_ALL=C; [[ "$sid" =~ ^[1-9][0-9]{0,11}$ ]]); then echo "${m} cause=server_id_malformed" >&2; echo unread; return 1; fi
   if ! declare -F bc_curl >/dev/null && ! source "$_BHRG_BC" >/dev/null 2>&1; then echo "${m} cause=bearer_curl_unloaded" >&2; echo unread; return 1; fi
-  tmp="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bhrg-sentry.XXXXXXXX")" || { echo "${m} cause=mktemp_failed" >&2; echo unread; return 1; }
+  tmp="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bhrg-sentry.XXXXXXXX")" || { echo "${m} cause=mktemp_failed" >&2; echo unread; return 1; }  # lint-trap-ownership: ok sourced lib (a trap would clobber the caller's); rm -f on every return path; RUNNER_TEMP is wiped at job end
   enc="$(printf '%s' "project:web-platform stage:tunnel_connector host_name:soleur-bastion host_id:${sid}" | jq -sRr @uri)"
   code="$(bc_curl bastion-connector-guard 'Authorization:Bearer :SENTRY_ACTIONS_RO_TOKEN' -- -sS --max-time 20 -o "$tmp" -w '%{http_code}' \
     "https://de.sentry.io/api/0/organizations/jikigai-eu/events/?query=${enc}&statsPeriod=48h&per_page=100&sort=-timestamp&field=timestamp&field=stage&field=host_name&field=host_id&field=detail" 2>/dev/null)" || true
@@ -522,7 +522,7 @@ bastion_connector_guard_live() {
     bastion_connector_guard "$target" "$pin" "" "" none   # a malformed argument refuses; recovery passes: no read either way
     return
   fi
-  body="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bhrg-census.XXXXXXXX")" || { _bhrg_cg_abort "$g" "mktemp failed, so nothing was read."; return 1; }
+  body="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bhrg-census.XXXXXXXX")" || { _bhrg_cg_abort "$g" "mktemp failed, so nothing was read."; return 1; }  # lint-trap-ownership: ok sourced lib (a trap would clobber the caller's); rm -f on every return path; RUNNER_TEMP is wiped at job end
   code="$(_bhrg_cg_census "$body")" || code=000
   sid="$(_bhrg_cg_bastion_sid "$target" "$pin")" || rc=$?
   if [[ "$rc" -ne 0 ]]; then bid=unread

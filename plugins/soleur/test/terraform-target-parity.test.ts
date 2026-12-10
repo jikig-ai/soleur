@@ -12114,6 +12114,8 @@ const BASTION_TPL_KEYS = [
   "bastion_egress_sh", "bastion_heartbeat_env_b64", "bastion_heartbeat_sh", "bastion_kernel_marker_sh", "bastion_kernel_marker_env_b64",
   "bastion_betterstack_ingest_host", "bastion_jump_log_sh", "bastion_hostkey_proof_sh", "bastion_permitopen", "bastion_jump_set", "ssh_source_ip",
   "jump_authorized_key",
+  // (#12867 C-a) The connector's four inputs: the flag, the gated token line, the raw script and the origin elements.
+  "bastion_tunnel_connector", "bastion_tunnel_token_env_b64", "bastion_connector_sh", "bastion_connector_origin_elems",
 ];
 /** Exact values of the monitor block; an attribute missing or written twice is RED too. */
 const BASTION_HB_PINS: Record<string, string> = {
@@ -12224,7 +12226,7 @@ function bastionHeartbeatViolations(t: BastionHbTree): string[] {
   // The egress script that writes its stamp is pinned the same way: bastion.test.sh builds its own map.
   // (#13414) Raw text: the value is file(...) itself; a base64encode(file(...)) in an indent() slot would
   // install base64 text as the script.
-  for (const s of ["heartbeat", "egress"]) {
+  for (const s of ["heartbeat", "egress", "connector"]) {
     const keys = (map.match(new RegExp(`\\bbastion_${s}_sh\\b`, "g")) ?? []).length;
     const script = [...map.matchAll(new RegExp(`^\\s*bastion_${s}_sh\\s*=\\s*file\\("\\$\\{path\\.module\\}/bastion-${s}\\.sh"\\)\\s*$`, "gm"))].length;
     if (keys !== 1 || script !== 1) v.push(`user_data ships bastion-${s}.sh ${script} times over ${keys} keys, want 1 over 1`);
@@ -12255,7 +12257,8 @@ function bastionHeartbeatViolations(t: BastionHbTree): string[] {
     ["the proof script", /^\s*bastion_hostkey_proof_sh\s*=\s*file\("\$\{path\.module\}\/bastion-hostkey-proof\.sh"\)\s*$/gm, /\bbastion_hostkey_proof_sh\b/g],
     ["the PermitOpen list", /^\s*bastion_permitopen\s*=\s*join\(" ", \[for ip in local\.bastion_jump_targets : "\$\{ip\}:22"\]\)\s*$/gm, /\bbastion_permitopen\b/g],
     ["the jump set", /^\s*bastion_jump_set\s*=\s*join\(", ", local\.bastion_jump_targets\)\s*$/gm, /\bbastion_jump_set\b/g],
-    ["the ssh source", /^\s*ssh_source_ip\s*=\s*local\.bastion_ssh_source_ip\s*$/gm, /\bssh_source_ip\s*=/g],
+    // (#12867 C-a) Null-guarded: "" only when the holders' web host is not a var.web_hosts key, which F11 refuses.
+    ["the ssh source", /^\s*ssh_source_ip\s*=\s*local\.bastion_ssh_source_ip != null \? local\.bastion_ssh_source_ip : ""\s*$/gm, /\bssh_source_ip\s*=/g],
     ["the jump key", /^\s*jump_authorized_key\s*=\s*local\.ci_ssh_pubkey\s*$/gm, /\bjump_authorized_key\b/g],
   ] as [string, RegExp, RegExp][]) {
     const n = [...map.matchAll(rx)].length;

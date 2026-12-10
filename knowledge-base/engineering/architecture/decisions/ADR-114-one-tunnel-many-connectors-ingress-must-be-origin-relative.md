@@ -569,11 +569,11 @@ item's registration-timing reasoning is unchanged.
 The connector set becomes `var.tunnel_connector_holders`, one web host plus, after C-b, the bastion. The rationale is in
 ADR-327's addendum "2026-12-07 (#12867 connector PR)"; this records only what changes here.
 
-- **I1.** The connectors are the holders in `tunnel_connector_holders`, and every one reaches all three origins
++ **I1.** The connectors are the holders in `tunnel_connector_holders`, and every one reaches all three origins
   (`deploy.`, `ssh.`, `registry.`). I2 is unchanged: every host-specific rule stays origin-relative, which is what makes
   two connectors safe.
-- **The 2026-09-29 line "web-2 still runs no connector"** is stale: web-2 has been the connector since the eMudhra move,
++ **The 2026-09-29 line "web-2 still runs no connector"** is stale: web-2 has been the connector since the eMudhra move,
   and the bastion joins it after C-b's activation.
-- **Standing enforcement.** The census alarms whenever the live connector count leaves the committed holders count
++ **Standing enforcement.** The census alarms whenever the live connector count leaves the committed holders count
   (`apps/web-platform/infra/tunnel-connector-holders.lock`), not whenever it leaves 1. A count below the holders is
   `under_expected` and pages, like `multi_connector` and `zero_connectors`.
