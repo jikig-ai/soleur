@@ -272,7 +272,7 @@ fi
 # mutation batteries moved to their own matrix job so the sharded webplat legs stop
 # paying the ~25-minute approval-guard1 table twice. It is an ordinary aggregator leg:
 # red ALONE fails `test` and names itself, skipped ALONE is not success, and as a
-# 3-way battery-name matrix its failure arm uses the matrix wording (a K=3 rollup
+# 5-child battery/rows matrix its failure arm uses the matrix wording (a K=5 rollup
 # has no single "job log").
 run_body "$BODY" success success success push success success success "" "" "" "" 1 success "" "" "" failure
 if [ "$RC" -eq 1 ] && grep -qF -- "test-webplat-mutations: FAILED" "$OUT"; then pass; else
