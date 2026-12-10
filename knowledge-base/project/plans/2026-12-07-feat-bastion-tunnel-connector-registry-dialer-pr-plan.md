@@ -207,8 +207,8 @@ re-ruled them the same day (R1 to R14), and the text below is the re-ruled form.
   - It reads the census plus the bastion's latest sent id (48 h lookback, current server only), with the
     `SENTRY_ACTIONS_RO_TOKEN` both routes already hold.
   - **Id source (#13894 review, ruling A, plumbing b).** The id is sent to an infra-only Sentry project,
-    `bastion-identity`, never to the web-platform project. `apps/web-platform/infra/sentry/bastion-identity.tf` creates
-    the project and its key, applied by `apply-sentry-infra.yml`, and outputs the DSN as `sensitive`. The main root reads
+    `bastion-identity`, never to the web-platform project. `apps/web-platform/infra/sentry/connector-identity.tf`
+    creates the project and its key, applied by `apply-sentry-infra.yml`, and outputs the DSN as `sensitive`. The main root reads
     it through a `terraform_remote_state` counted on `"bastion"` being a holder; it is never `nonsensitive()`-ed and is
     used only inside the connector block. A precondition on `hcloud_server.bastion` refuses an absent DSN, the
     web-platform DSN, or a DSN on another host. The connector's warnings still go to the web-platform DSN.

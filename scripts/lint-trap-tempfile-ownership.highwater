@@ -1,4 +1,4 @@
-37  # class-b accept (ADR-129): tracked *.sh calling mktemp with ZERO trap...EXIT.
+38  # class-b accept (ADR-129): tracked *.sh calling mktemp with ZERO trap...EXIT.
 # 35 -> 36 (2026-11-03, #11910 / PR #11949): plugins/soleur/skills/launch-check/scripts/lib/issues.sh joins the
 # population. `issues --preview` saves the plan directory with `mktemp -d` and that directory IS the
 # deliverable: `issues --create --plan <dir>` reads it later, and a resumed run reads created.tsv from it, so an
@@ -86,3 +86,11 @@
 # replace and apply workflows source it), so a `trap ... EXIT` would replace the
 # caller's own trap. Every return path rm -f's the file, and the site is
 # annotated `lint-trap-ownership: ok`; the residual leak is a hard kill.
+#
+# +1 (37 -> 38) at #12867 C-a (#13894): tests/scripts/lib/bastion-host-replace-gate.sh.
+# The F8 connector guard's reads (Hetzner servers, Sentry events, census body, the
+# saved plan's JSON) each use one mktemp file. It is a sourced library (both replace
+# routes and every saved-plan apply step source or run it), so a `trap ... EXIT` would
+# replace the caller's own trap. Every return path rm -f's the file, each site is
+# annotated `lint-trap-ownership: ok`, and RUNNER_TEMP is wiped at job end; the
+# residual leak is a hard kill.

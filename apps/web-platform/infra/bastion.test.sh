@@ -2294,17 +2294,20 @@ cn_row "guard 3 mutant 2: 10.0.1.20:22 added as an extra origin row" RED "$ORIGI
 cn_row "guard 3 mutant 3: 7844 bound to root" RED "$R7844" 'meta skuid root ip daddr { 198.41.192.0/24, 198.41.200.0/24 } tcp dport 7844 accept' "7844 row"
 cn_row "guard 3 mutant 4: a 7844 /24 widened to a /16" RED "$R7844" 'meta skuid cloudflared ip daddr { 198.41.0.0/16, 198.41.200.0/24 } tcp dport 7844 accept' "7844 row"
 cn_row "guard 3 mutant 5: a compliant origin row, then a duplicate with a wider port range" RED "$ORIGIN_ROW" "$ORIGIN_ROW"' comment "soleur-egress: soleur-cloudflared.service"
-      add rule inet soleur_bastion output meta skuid cloudflared ip daddr . tcp dport { 10.0.1.10 . 22-9000 } accept' "not exactly bastion-connector-origins.lock"
+      add rule inet soleur_bastion output meta skuid cloudflared ip daddr . tcp dport { 10.0.1.12 . 22-9000 } accept' "not exactly bastion-connector-origins.lock"
 cn_row "the udp 7844 row removed" RED 'meta skuid cloudflared ip daddr { 198.41.192.0/24, 198.41.200.0/24 } udp dport 7844 accept' 'meta skuid cloudflared ip daddr { 198.41.192.0/24, 198.41.200.0/24 } tcp dport 7844 accept' "7844 row"
 # Must-PASS (Guard 3 harness row): web-1 absent from var.web_hosts, the lock and the rows both drop its two rows.
 grep -E '^\s*#' "$ORIGINS_LOCK" > "$WORK/noweb1.lock"; grep -vE '^\s*(#|$)' "$ORIGINS_LOCK" | grep -v '^10\.0\.1\.10:' >> "$WORK/noweb1.lock"
 JI1="$WORK/noweb1"; mkdir -p "$JI1"; cp "$DIR/git-data.tf" "$JI1/"
 WEB1_LINE="$(grep -E '^    "web-1" = \{' "$DIR/variables.tf")"
+# web-1's address, read from its var.web_hosts entry rather than written here (the web-hosts-generic ratchet).
+WEB1_IP="$(printf '%s\n' "$WEB1_LINE" | sed -nE 's/.*private_ip = "([0-9.]+)".*/\1/p')"
+[[ -n "$WEB1_IP" ]] || { printf 'FATAL: web-1 private_ip not read from variables.tf\n' >&2; exit 1; }
 if mutate "$DIR/variables.tf" "$JI1/variables.tf" "$WEB1_LINE
 " '' > "$WORK/nw.out"; then
   (
     # shellcheck disable=SC2086  # a space-separated address list, split on purpose
-    JUMP_TARGETS="$(printf '%s\n' $JUMP_TARGETS | grep -vx 10.0.1.10 | paste -sd' ' -)"
+    JUMP_TARGETS="$(printf '%s\n' $JUMP_TARGETS | grep -vxF "$WEB1_IP" | paste -sd' ' -)"
     JUMP_PERMITOPEN="$(for t in $JUMP_TARGETS; do printf '%s:22 ' "$t"; done)"; JUMP_PERMITOPEN="${JUMP_PERMITOPEN% }"
     JUMP_SET="$(printf '%s' "$JUMP_TARGETS" | sed 's/ /, /g')"
     ORIGIN_ELEMS="$(grep -vE '^\s*(#|$)' "$WORK/noweb1.lock" | sed 's/:/ . /' | paste -sd, - | sed 's/,/, /g')"

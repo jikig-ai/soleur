@@ -1651,3 +1651,19 @@ every edit produced an unreviewable whole-line diff. (Evidence that it went unre
 registry-region-migrate clause carried the "re-fills from GHCR" wording corrected
 elsewhere in this very change.) Per-target detail now lives in each job's header
 comment and in knowledge-base/engineering/operations/runbooks/.
+
+## F8 connector guards
+
+*(Written 2026-12-10 for #12867 C-a, #13894 review ruling E; byte gate, ADR-231 2026-11-28 addendum. The workflow carries one header pointer here instead of a comment on each guarded apply.)*
+
+Every saved-plan apply step in this workflow runs
+`bash tests/scripts/lib/bastion-host-replace-gate.sh connector-guard-plan <plan> || exit 1` before
+`terraform apply`. The guard refuses a plan that deletes the host of the only live tunnel connector, and
+reads nothing unless the plan deletes a bastion or web server. Its sent-id read (`conns[].client_id`
+matched against the infra-only `bastion-identity` Sentry project) needs `SENTRY_ACTIONS_RO_TOKEN`, so
+the steps that run it carry that secret; a step without it fails closed when a delete is planned while
+exactly one connector is live.
+
+The web-host replace job also runs Guard 4 (`connector-guard "${WEB_HOST_KEY}" -`) as a command, not
+sourced: see the library's `bastion_connector_guard_live` header (`HCLOUD_TOKEN` is exported in that
+step).

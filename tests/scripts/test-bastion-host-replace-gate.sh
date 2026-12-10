@@ -1043,7 +1043,7 @@ root = sys.argv[1]
 def rd(p): return open(os.path.join(root, p)).read()
 def strip(t): return "\n".join(l for l in t.splitlines() if not l.lstrip().startswith("#"))
 lib = strip(rd("tests/scripts/lib/bastion-host-replace-gate.sh"))
-sen = strip(rd("apps/web-platform/infra/sentry/bastion-identity.tf"))
+sen = strip(rd("apps/web-platform/infra/sentry/connector-identity.tf"))
 lit = re.findall(r'(?m)^_BHRG_ID_PROJECT=([a-z0-9-]+)$', lib)
 blk = re.search(r'(?ms)^resource "sentry_project" "bastion_identity" \{\n(.*?)^\}', sen)
 slug = re.findall(r'(?m)^\s*slug\s*=\s*"([a-z0-9-]+)"\s*$', blk.group(1)) if blk else []
@@ -1052,7 +1052,7 @@ out = re.search(r'(?ms)^output "bastion_identity_dsn" \{\n(.*?)^\}', sen)
 ok2 = bool(out) and re.search(r'(?m)^\s*sensitive\s*=\s*true\s*$', out.group(1)) and re.search(r'(?m)^\s*value\s*=\s*sentry_key\.bastion_identity\.dsn\["public"\]\s*$', out.group(1))
 print("ok I2 output" if ok2 else "BAD I2 output: not a sensitive output of sentry_key.bastion_identity's public DSN")
 files = subprocess.run(["git", "-C", root, "ls-files", "-z"], capture_output=True, check=True).stdout.decode().split("\0")
-allow = {"apps/web-platform/infra/sentry/bastion-identity.tf", "apps/web-platform/infra/bastion-identity.tf",
+allow = {"apps/web-platform/infra/sentry/connector-identity.tf", "apps/web-platform/infra/bastion-identity.tf",
          "apps/web-platform/infra/bastion.tf", "apps/web-platform/infra/bastion-cloud-init.yml",
          "apps/web-platform/infra/tests/bastion-jump-locals.tftest.hcl", "tests/scripts/test-bastion-host-replace-gate.sh",
          # the suites that render the template (synthesized DSNs) or pin its key list
@@ -1105,14 +1105,14 @@ PY
   if grep -q "^BAD $5" <<<"$o"; then pass "identity mutation caught: $1"; else fail "identity mutation SURVIVED: $1" "$o"; fi
 }
 IDN=0
-ID_FILES=(tests/scripts/lib/bastion-host-replace-gate.sh apps/web-platform/infra/sentry/bastion-identity.tf
+ID_FILES=(tests/scripts/lib/bastion-host-replace-gate.sh apps/web-platform/infra/sentry/connector-identity.tf
   apps/web-platform/infra/bastion.tf apps/web-platform/infra/bastion-identity.tf apps/web-platform/infra/bastion-cloud-init.yml)
 cases=$((cases + 1)); o="$(id_rows "$ROOT" 2>&1)"
 mkdir -p "$IDM/0"; (cd "$ROOT" && cp --parents -t "$IDM/0" "${ID_FILES[@]}") && git -C "$IDM/0" init -q && git -C "$IDM/0" add -A
 if [[ "$(id_rows "$IDM/0" 2>&1 | grep -c '^ok ')" -eq 5 ]]; then pass "identity control: the five-file scratch tree is all ok"; else fail "identity control" "$(id_rows "$IDM/0" 2>&1)"; fi
 id_mut "the guard's project literal changed" tests/scripts/lib/bastion-host-replace-gate.sh "_BHRG_ID_PROJECT=bastion-identity" "_BHRG_ID_PROJECT=web-platform" "I1"
-id_mut "the Sentry project's slug changed" apps/web-platform/infra/sentry/bastion-identity.tf '  slug         = "bastion-identity"' '  slug         = "bastion-ident"' "I1"
-id_mut "the output no longer sensitive" apps/web-platform/infra/sentry/bastion-identity.tf "  sensitive   = true" "  sensitive   = false" "I2"
+id_mut "the Sentry project's slug changed" apps/web-platform/infra/sentry/connector-identity.tf '  slug         = "bastion-identity"' '  slug         = "bastion-ident"' "I1"
+id_mut "the output no longer sensitive" apps/web-platform/infra/sentry/connector-identity.tf "  sensitive   = true" "  sensitive   = false" "I2"
 id_mut "a workflow names the identity DSN" "NEW:.github/workflows/leak.yml" - "env: { SENTRY_ID_DSN: x }" "I3"
 id_mut "a NEXT_PUBLIC env names it" "NEW:apps/web-platform/.env.example" - "NEXT_PUBLIC_BASTION_IDENTITY_DSN=" "I3"
 id_mut "nonsensitive() unwraps it" apps/web-platform/infra/bastion.tf "bastion_identity_dsn = local.bastion_tunnel_connector ? local.bastion_identity_dsn" "bastion_identity_dsn = local.bastion_tunnel_connector ? nonsensitive(local.bastion_identity_dsn)" "I4"

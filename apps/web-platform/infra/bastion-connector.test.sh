@@ -50,9 +50,9 @@ BIN="$WORK/bin"; mkdir -p "$BIN" "$WORK/tmp"
 printf 'SENTRY_DSN=https://pubkey123@o1.ingest.de.sentry.io/4242\nSENTRY_ID_DSN=https://idkey456@o1.ingest.de.sentry.io/5151\n' > "$WORK/conn.env"
 printf 'i-fixture-42\n' > "$WORK/iid"
 cat > "$WORK/nft.conf" <<'NFT'
-add rule inet soleur_bastion output meta skuid soleur-jump ip daddr { 10.0.1.10, 10.0.1.11, 10.0.1.20 } tcp dport 22 accept comment "soleur-egress: ssh.service"
+add rule inet soleur_bastion output meta skuid soleur-jump ip daddr { 10.0.1.12, 10.0.1.11, 10.0.1.20 } tcp dport 22 accept comment "soleur-egress: ssh.service"
 add rule inet soleur_bastion output meta skuid cloudflared ip daddr { 198.41.192.0/24, 198.41.200.0/24 } tcp dport 7844 accept comment "soleur-egress: soleur-cloudflared.service"
-add rule inet soleur_bastion output meta skuid cloudflared ip daddr . tcp dport { 10.0.1.10 . 22, 10.0.1.10 . 9000, 10.0.1.30 . 5000 } accept comment "soleur-egress: soleur-cloudflared.service"
+add rule inet soleur_bastion output meta skuid cloudflared ip daddr . tcp dport { 10.0.1.12 . 22, 10.0.1.12 . 9000, 10.0.1.30 . 5000 } accept comment "soleur-egress: soleur-cloudflared.service"
 NFT
 grep -v 'ip daddr \. tcp dport' "$WORK/nft.conf" > "$WORK/nft-norow.conf"
 
@@ -112,12 +112,12 @@ row "install: a short sha256 is rc 64 with no fetch" eval '[[ $RC -eq 64 && $(ca
 
 echo "PROBE"
 run "$SUT" probe
-row "probe: all three origins dialled as cloudflared, ok, rc 0" eval '[[ $RC -eq 0 && "$OUT" == ok ]] && no_unexpected && [[ "$(paste -sd, "$FAKE_DIALS")" == "10.0.1.10:22,10.0.1.10:9000,10.0.1.30:5000" ]]'
+row "probe: all three origins dialled as cloudflared, ok, rc 0" eval '[[ $RC -eq 0 && "$OUT" == ok ]] && no_unexpected && [[ "$(paste -sd, "$FAKE_DIALS")" == "10.0.1.12:22,10.0.1.12:9000,10.0.1.30:5000" ]]'
 row "probe: the token reaches no argv, environment or output" token_absent
 FAKE_DOWN="10.0.1.30:5000" run "$SUT" probe
 row "probe: a stopped origin is named (why=unreachable 10.0.1.30:5000), rc 1, every origin still dialled" eval '[[ $RC -eq 1 && "$OUT" == "why=unreachable 10.0.1.30:5000" && $(wc -l < "$FAKE_DIALS") -eq 3 ]]'
-FAKE_DOWN="10.0.1.10:22 10.0.1.10:9000" run "$SUT" probe
-row "probe: two stopped origins are both named" eval '[[ $RC -eq 1 && "$OUT" == "why=unreachable 10.0.1.10:22 10.0.1.10:9000" ]]'
+FAKE_DOWN="10.0.1.12:22 10.0.1.12:9000" run "$SUT" probe
+row "probe: two stopped origins are both named" eval '[[ $RC -eq 1 && "$OUT" == "why=unreachable 10.0.1.12:22 10.0.1.12:9000" ]]'
 NFT_FILE="$WORK/nft-norow.conf" run "$SUT" probe
 row "probe: a baseline with no origin row is why=no_origins, never ok" eval '[[ $RC -eq 1 && "$OUT" == why=no_origins && ! -s "$FAKE_DIALS" ]]'
 mv "$BIN/cloudflared" "$WORK/cloudflared.off"
