@@ -2544,7 +2544,7 @@ p_r2_14() { # (#13623 review rounds 2-3) the R2_NAMES / R2_NAME_STEM self-check.
       || { R2_WHY="[index $idx] the stemless R2_NAMES edit did not land exactly once in $src"; return 1; }
     LOADER_SH="$cp" r2_run false "$(full_payload)"
     [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[index $idx] rc 0 with a stemless R2_NAMES entry"; return 1; }
-    said "verdict=r2_name_stem_drift r2_account_tokens=refused " || { R2_WHY="[index $idx] no verdict=r2_name_stem_drift r2_account_tokens=refused"; return 1; }
+    said "::error title=infra-privileged::verdict=r2_name_stem_drift r2_account_tokens=refused " || { R2_WHY="[index $idx] no ::error title=infra-privileged::verdict=r2_name_stem_drift r2_account_tokens=refused"; return 1; }
     said "$R2_RUNBOOK_TITLE" || { R2_WHY="[index $idx] r2_name_stem_drift lacks the runbook section"; return 1; }
     r2_no_secrets_call || { R2_WHY="[index $idx] a Doppler call ran before the refusal"; return 1; }
     [[ ! -s "$LOADER_DIR/github_env" ]] || { R2_WHY="[index $idx] \$GITHUB_ENV was written before the refusal"; return 1; }
@@ -2570,8 +2570,8 @@ r2_row p_r2_9 "r2.9: r2-account-tokens True/TRUE/1/yes/truex/' true'/'true '/'' 
 r2_row p_gar_1 "gar.1: github-app-runtime-token ture/True/yes/'' -> github_app_runtime_token_input_invalid before any Doppler call or env write"
 r2_row p_r2_10 "r2.10: an upper-case alias and a lower-case non-R2 key holding the R2 values -> r2_account_tokens_aliased naming both keys and not the TF_VAR_cf_api_token_r2 copy, no value exported"
 r2_row p_r2_11 "r2.11: lower-case R2 and App-runtime keys never reach \$GITHUB_ENV, Tier-B and narrow arms"
-r2_row p_r2_14 "r2.14: R2_NAMES[0], then R2_NAMES[1], without R2_NAME_STEM -> each r2_name_stem_drift (refused, runbook section) before any Doppler call or \$GITHUB_ENV write"
 r2_row p_r2_13 "r2.13: not opted in, cf_api_token_r2 + R2_LC_ALIAS (one value) -> aliased=R2_LC_ALIAS; CF_API_TOKEN_R2_OLD + CF_R2 (one value) -> aliased=CF_R2; TF_VAR_cf_api_token_r2 + R2_TF_ALIAS -> aliased=R2_TF_ALIAS; the copy is never named, no value exported"
+r2_row p_r2_14 "r2.14: R2_NAMES[0], then R2_NAMES[1], without R2_NAME_STEM -> each ::error r2_name_stem_drift (refused, runbook section) before any Doppler call or \$GITHUB_ENV write"
 
 # r2.0 (R3) -- the WRITTEN stand-in satisfies BOTH real constraints, each tested on its own with
 # Python re.fullmatch (bash =~ is ERE, which reads `\-_` as a range). (i) is READ from
@@ -2945,9 +2945,10 @@ p_r2i_8() { # not opted in: always withheld, never reads the isolated project; a
   # (TF_VAR_) are copies, never exported; absent carries three keys WITHOUT the stem (the recorded residual:
   # exported, and with want empty, no warning), which pin both ends of the stem: CF_API_TOKEN_RW_NEARMISS
   # holds the stem minus its last character (mutant w14 truncates the stem to that), XF_API_TOKEN_R2_NEARMISS
-  # the stem minus its first (mutant w14l). Both R2_NAMES indices are pinned by r2.14. empty holds an empty-valued copy
+  # the stem minus its first (mutant w14l). empty holds an empty-valued copy
   # (not named) and an unrelated empty-valued key (mutant w16: an empty value in the compared set would
-  # alias it); mixed names exactly the non-empty copies.
+  # alias it); mixed names exactly the non-empty copies. (#13909) dot is a stem key whose name holds a
+  # character outside [A-Za-z0-9_]: the warning names it sanitised to `?` (mutant w17).
   local spec filter world want fix must kv ek ev
   for spec in \
     '.|present|CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR|' \
@@ -2957,7 +2958,8 @@ p_r2i_8() { # not opted in: always withheld, never reads the isolated project; a
     'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {CF_API_TOKEN_R2_OLD: "r2-renamed-fixture"}|renamed|CF_API_TOKEN_R2_OLD|r2-renamed-fixture' \
     'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {TF_VAR_cf_api_token_r2: "r2-tfvar-fixture"}|tfvar|TF_VAR_cf_api_token_r2|r2-tfvar-fixture' \
     '. + {CF_API_TOKEN_R2: "", cf_api_token_r2: "r2-lower-fixture"}|mixed|CF_API_TOKEN_R2_SOLEUR,cf_api_token_r2|r2-lower-fixture' \
-    'del(.CF_API_TOKEN_R2_SOLEUR) + {CF_API_TOKEN_R2: "", UNRELATED_EMPTY_FIXTURE: ""}|empty||'; do
+    'del(.CF_API_TOKEN_R2_SOLEUR) + {CF_API_TOKEN_R2: "", UNRELATED_EMPTY_FIXTURE: ""}|empty||' \
+    'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {"CF_API_TOKEN_R2.X": "r2-dot-fixture"}|dot|CF_API_TOKEN_R2?X|r2-dot-fixture'; do
     IFS='|' read -r filter world want fix must <<<"$spec"
     r2_run false "$(r2_payload "$filter")"
     [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[$world] rc=$LOADER_RC"; return 1; }
@@ -3087,6 +3089,30 @@ p_r2i_18() { # (#13623 Q7, test-design F3) the warning prints before the DOPPLER
   said "verdict=doppler_token_tf_absent" || { R2_WHY="no doppler_token_tf_absent verdict"; return 1; }
   [[ "$(grep -cF -- "${R2_BROAD_WARN}CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR " "$LOADER_DIR/stdout" || true)" == 1 ]] \
     || { R2_WHY="want exactly one r2_broad_copy_present warning naming CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR"; return 1; }
+  # [dtf-aliased] (#13909) the run stops at doppler_token_tf_aliased: the warning still prints, once.
+  r2i_run "$(r2_iso_payload)" "$(r2_payload '. + {DTF_ALIAS_FIXTURE: .DOPPLER_TOKEN_TF}')" "$R2_TOK_FIX" true
+  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[dtf-aliased] rc 0, want doppler_token_tf_aliased"; return 1; }
+  said "verdict=doppler_token_tf_aliased" || { R2_WHY="[dtf-aliased] no doppler_token_tf_aliased verdict"; return 1; }
+  [[ "$(grep -cF -- "${R2_BROAD_WARN}CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR " "$LOADER_DIR/stdout" || true)" == 1 ]] \
+    || { R2_WHY="[dtf-aliased] want exactly one r2_broad_copy_present warning naming CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR"; return 1; }
+}
+p_r2i_19() { # (#13909) a trailing newline on either side: the export's `$(...)` strips it, so the alias
+  # check compares without it. [alias-nl] a stemless broad key holds the isolated value plus "\n" (mutant
+  # nl1: the candidate kept raw); [iso-nl] the isolated value carries the "\n" and the stemless key does not
+  # (mutant nl2: the compared set kept raw). Each is refused by NAME, nothing but pre-split lines written.
+  local w iso broad
+  for w in alias-nl iso-nl; do
+    if [[ "$w" == alias-nl ]]; then
+      iso="$(r2_iso_payload)"; broad="$(r2_payload ". + {R2ISO_NL_ALIAS_FIXTURE: \"$ISO_R2\\n\"}")"
+    else
+      iso="$(r2_iso '.CF_API_TOKEN_R2 += "\n"')"; broad="$(r2_payload ". + {R2ISO_NL_ALIAS_FIXTURE: \"$ISO_R2\"}")"
+    fi
+    r2i_run "$iso" "$broad"
+    [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[$w] rc 0"; return 1; }
+    said "verdict=r2_account_tokens_aliased" || { R2_WHY="[$w] no verdict"; return 1; }
+    said "aliased=R2ISO_NL_ALIAS_FIXTURE " || { R2_WHY="[$w] did not name exactly aliased=R2ISO_NL_ALIAS_FIXTURE"; return 1; }
+    r2i_presplit_only || { R2_WHY="[$w] $R2_WHY"; return 1; }
+  done
 }
 p_r2i_17() { # AN-F8: R2 opt-in + R2 token + doppler-token-tf true: everything delivered, one notice says so.
   r2i_run "$(r2_iso_payload)" "$(full_payload | "$REAL_JQ" -c --arg t "$DTF_FIX" '.DOPPLER_TOKEN_TF = $t')" "$R2_TOK_FIX" true
@@ -3201,7 +3227,7 @@ r2_row p_r2i_4  "r2i.4: one/other/neither name in the isolated project -> r2_acc
 r2_row p_r2i_5  "r2i.5: extra key(s) in the isolated project -> r2_account_tokens_unexpected_keys keys=<exact names>, no value printed, nothing but stand-ins written"
 r2_row p_r2i_6  "r2i.6: a non-empty DP_R2 without a usable opt-in (Tier-B false, legacy false, narrow either way) -> r2_account_tokens_token_unrequested before any Doppler call or env write"
 r2_row p_r2i_7  "r2i.7: a broad key equal to an isolated value -> r2_account_tokens_aliased, no warning; a broad R2 copy (one-equal, equal, lower-case equal, CF_API_TOKEN_R2_OLD equal) -> rc 0, isolated values delivered, exactly one r2_broad_copy_present warning, the copy never exported, never r2_broad_copy_differs; no broad copy -> no warning"
-r2_row p_r2i_8  "r2i.8: not opted in -> r2_account_tokens=withheld, no r2_broad_copies= field, r2_broad_copy_present names exactly the non-empty keys whose upper-cased name contains CF_API_TOKEN_R2, sorted (present, partial, lower, renamed, tfvar, mixed), never exported, and nothing else (absent: three stemless keys, CF_API_TOKEN_RW_NEARMISS and XF_API_TOKEN_R2_NEARMISS among them, exported plain and TF_VAR_, no warning; empty, with an unrelated empty key not aliased), isolated project never read"
+r2_row p_r2i_8  "r2i.8: not opted in -> r2_account_tokens=withheld, no r2_broad_copies= field, r2_broad_copy_present names exactly the non-empty keys whose upper-cased name contains CF_API_TOKEN_R2, sorted (present, partial, lower, renamed, tfvar, mixed; dot names CF_API_TOKEN_R2.X as CF_API_TOKEN_R2?X), never exported, and nothing else (absent: three stemless keys, CF_API_TOKEN_RW_NEARMISS and XF_API_TOKEN_R2_NEARMISS among them, exported plain and TF_VAR_, no warning; empty, with an unrelated empty key not aliased), isolated project never read"
 r2_row p_r2i_9  "r2i.9: DOPPLER_PROJECT/CONFIG/ENVIRONMENT in the isolated payload are filtered, never unexpected, never exported"
 r2_row p_r2i_10 "r2i.10: reverse key order + META + a multi-line isolated value -> masked per line, delivered whole"
 r2_row p_r2i_11 "r2i.11: a top-level JSON string isolated payload -> r2_account_tokens_read_failed shape=invalid, no fixture byte anywhere"
@@ -3211,7 +3237,8 @@ r2_row p_r2i_14 "r2i.14: a 2-document isolated payload (string then object, obje
 r2_row p_r2i_15 "r2i.15: read_failed names an inferred cause= (auth incl. HTTP 401; network incl. an IPv6 4401 group, a :40130 port, HTTP 500/504, rate limit; empty) with that cause's remedy, the stderr never printed"
 r2_row p_r2i_16 "r2i.16: opted in + R2 token on the legacy arm -> r2_account_tokens_legacy_arm with its remedy, not token_unrequested"
 r2_row p_r2i_17 "r2i.17: r2-account-tokens + R2 token + doppler-token-tf -> one notice with r2_account_tokens=delivered doppler_token_tf=delivered and no r2_broad_copies=, all three real values exported and masked"
-r2_row p_r2i_18 "r2i.18: r2 + doppler-token-tf opted in, broad payload without DOPPLER_TOKEN_TF -> doppler_token_tf_absent, and one r2_broad_copy_present warning (printed before that refusal) naming CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR"
+r2_row p_r2i_18 "r2i.18: r2 + doppler-token-tf opted in, broad payload without DOPPLER_TOKEN_TF -> doppler_token_tf_absent; with a DOPPLER_TOKEN_TF alias -> doppler_token_tf_aliased; each with one r2_broad_copy_present warning (printed before that refusal) naming CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR"
+r2_row p_r2i_19 "r2i.19: opted in, a trailing newline on the stemless broad key, or on the isolated value -> r2_account_tokens_aliased naming the key, nothing but pre-split lines written"
 r2_row p_sh_1   "sh.1: a JSON-string broad payload -> privileged_read_failed shape=invalid before any jq call, the value never printed"
 r2_row p_sh_2   "sh.2: a JSON-string narrow payload -> deploy_channel_read_failed shape=invalid before any jq call, the value never printed"
 r2_row p_an_5   "an.5: the DOPPLER_-prefixed SECRETS notice names a new config key and never DOPPLER_TOKEN_TF (Tier-B either opt-in, narrow)"
@@ -3358,6 +3385,17 @@ p_dtf_7() { # another broad key equal to DOPPLER_TOKEN_TF's value: aliased, by n
     said "aliased=DTF_ALIAS_FIXTURE " || { R2_WHY="[opt-in=$o] did not name exactly aliased=DTF_ALIAS_FIXTURE"; return 1; }
     r2i_presplit_only || { R2_WHY="[opt-in=$o] $R2_WHY"; return 1; }
   done
+  # (#13909) A trailing newline on either side, which the export's `$(...)` strips: [alias-nl] the alias
+  # holds the token plus "\n" (mutant nl4), [token-nl] the token carries it (mutant nl3).
+  local w f
+  for w in alias-nl token-nl; do
+    f='. + {DTF_NL_ALIAS_FIXTURE: ($t + "\n")}'
+    [[ "$w" == token-nl ]] && f='.DOPPLER_TOKEN_TF += "\n" | . + {DTF_NL_ALIAS_FIXTURE: $t}'
+    dtf_run false "$(dtf_payload "$f")"
+    dtf_refused doppler_token_tf_aliased || { R2_WHY="[$w] $R2_WHY"; return 1; }
+    said "aliased=DTF_NL_ALIAS_FIXTURE " || { R2_WHY="[$w] did not name exactly aliased=DTF_NL_ALIAS_FIXTURE"; return 1; }
+    r2i_presplit_only || { R2_WHY="[$w] $R2_WHY"; return 1; }
+  done
 }
 p_dtf_8() { # lower-/mixed-case keys (distinct values) never reach the generic export, either opt-in (Guard 3 Must-PASS).
   local o
@@ -3387,7 +3425,7 @@ r2_row p_dtf_3 "dtf.3: absent from the broad project -> opted: doppler_token_tf_
 r2_row p_dtf_4 "dtf.4: doppler-token-tf True/TRUE/1/yes/' true'/'true '/'' -> doppler_token_tf_input_invalid before any Doppler call or env write; default is the string false"
 r2_row p_dtf_5 "dtf.5: legacy arm -> opted: doppler_token_tf_legacy_arm before any read; not opted: stand-in wins over a prd_terraform plant"
 r2_row p_dtf_6 "dtf.6: narrow arm -> opted: doppler_token_tf_deploy_channel_arm before any read; not opted: stand-in, a project copy never delivered"
-r2_row p_dtf_7 "dtf.7: another broad key equal to DOPPLER_TOKEN_TF's value -> doppler_token_tf_aliased naming it, nothing but stand-ins written"
+r2_row p_dtf_7 "dtf.7: another broad key equal to DOPPLER_TOKEN_TF's value (also with a trailing newline on either side) -> doppler_token_tf_aliased naming it, nothing but stand-ins written"
 r2_row p_dtf_8 "dtf.8: lower-/mixed-case doppler_token_tf keys never reach the generic export (Tier-B loop, either opt-in) nor the narrow loop"
 
 # Guard 3 harness row: the fixture equal to the stand-in, dtf.1 must refuse to pass.
@@ -3413,7 +3451,6 @@ r2_mutant "(G2.3) isolated download stderr to the log"  r2iso    's/ 2>"\$r2_err
 r2_mutant "(G2.5) unexpected_keys names only the first" r2iso    's/^(\s*r2_unexpected=.*) \| paste -sd, -\)"$/$1 | head -1)"/' p_r2i_5
 # (#13623, after R2-O4) Guard 1 of the broad-copy follow-up: the names-only r2_broad_copy_present warning.
 # Registered here, after p_r2i_7 and p_r2i_8 are defined (r2_mutant refuses an undefined predicate).
-# (w1, the warning disarmed, is deleted: w4 disarms it on every non-opted run, the run p_r2i_8 drives.)
 r2_mutant "(w2) broad-copy match case-sensitive"        tierb    's/select\(\(ascii_upcase \| contains\(\$stem\)\) and/select(contains(\$stem) and/' p_r2i_8
 r2_mutant "(w3) broad-copy warning names only the first" tierb   's/^(\s*\| tr -c .*) \| paste -sd, -\)"$/$1 | head -1)"/' p_r2i_8
 r2_mutant "(w4) broad-copy warning only on opt-in"      tierb    's/^(\s*)\[\[ -z "\$r2_broad_present" \]\] \|\|/$1\[\[ -z "\$r2_broad_present" || "\$r2_opted" != true \]\] ||/' p_r2i_8
@@ -3435,7 +3472,13 @@ r2_mutant "(sd1) stem self-check deleted"               inputs   's/^(\s*)for r2
 # (#13623 review round 3) The self-check over R2_NAMES[0] only; the stem's first character dropped.
 r2_mutant "(sd2) stem self-check reads only R2_NAMES[0]" inputs  's/^(\s*for r2n in ")\$\{R2_NAMES\[@\]\}("; do \[\[ "\$r2n" == \*"\$R2_NAME_STEM"\* \]\] \|\| r2_refuse_stem_drift; done)$/$1\${R2_NAMES[0]}$2/' p_r2_14
 r2_mutant "(w14l) stem front truncated to F_API_TOKEN_R2" inputs 's/^(\s*readonly R2_NAME_STEM=)CF_API_TOKEN_R2$/$1F_API_TOKEN_R2/' p_r2i_8
-r2_mutant "(w16) compared set keeps empty values"       tierb    's/\| select\(type == "string" and \. != ""\)\]/| select(type == "string")]/' p_r2i_8
+r2_mutant "(w16) compared set keeps empty values"       tierb    's/ \| select\(\. != ""\)(\)\) as \$vals)$/$1/' p_r2i_8
+r2_mutant "(w17) warning names left unsanitised"        tierb    's/^(\s*)\| tr -c .A-Za-z0-9_\\n. .\?. (\| paste -sd, -\)"$)/$1$2/' p_r2i_8
+# (#13909) one mutant per trailing-newline normalisation: nl1/nl2 in r2_aliased, nl3/nl4 in dtf_aliased.
+r2_mutant "(nl1) alias candidate compared raw"          tierb    's/and \(\(\.value \| sub\("\\n\+\$"; ""\)\) as \$v/and (.value as \$v/' p_r2i_19
+r2_mutant "(nl2) R2 compared set kept raw"              tierb    's/\| map\(sub\("\\n\+\$"; ""\) \| select/| map(select/' p_r2i_19
+dtf_mutant "(nl3) DOPPLER_TOKEN_TF compared raw"        tierb    's/\(\.\[\$k\] \/\/ "" \| sub\("\\n\+\$"; ""\)\) as \$t/(.[\$k] \/\/ "") as \$t/' p_dtf_7
+dtf_mutant "(nl4) DOPPLER_TOKEN_TF alias candidate compared raw" tierb 's/\(\.value \| sub\("\\n\+\$"; ""\)\) == \$t/.value == \$t/' p_dtf_7
 # Guard 3 #2, #3, #4, #6.
 dtf_mutant "(G3.2) DOPPLER_TOKEN_TF skip case-sensitive" tierb   's/"\$\{k\^\^\}" == "\$DTF_NAME"/"\$k" == "\$DTF_NAME"/' p_dtf_8
 dtf_mutant "(G3.3) pre-split stand-in export deleted"    presplit 's/^(\s*)export_pair "\$DTF_NAME" "\$DTF_STANDIN"$/$1:/' p_dtf_5

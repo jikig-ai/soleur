@@ -907,12 +907,14 @@ runs:
         # values compared are the broad copies AND, on opt-in, the isolated ones (`{}` otherwise),
         # fed on stdin, never argv. (#13623 Q7) A broad key whose upper-cased name contains the stem
         # is an R2 copy: its value joins the compared set and it is never refused as an alias.
+        # (#13909) Both sides drop trailing newlines first, as the `$(...)` that reads each exported
+        # value does, so `tok` and `tok\n` compare equal; an empty value is dropped after that.
         r2_aliased="$(printf '%s\n%s' "$payload" "$r2_payload" | jq -s -r --arg stem "$R2_NAME_STEM" '
-          .[0] as $p | ([$p | to_entries[] | select(.key | ascii_upcase | contains($stem)) | .value | select(type == "string" and . != "")] + [.[1][]]) as $vals
-          | $p | to_entries[] | select((.key | ascii_upcase | contains($stem) | not) and (.value as $v | any($vals[]; . == $v)))
+          .[0] as $p | ([$p | to_entries[] | select(.key | ascii_upcase | contains($stem)) | .value | select(type == "string")] + [.[1][]] | map(sub("\n+$"; "") | select(. != ""))) as $vals
+          | $p | to_entries[] | select((.key | ascii_upcase | contains($stem) | not) and ((.value | sub("\n+$"; "")) as $v | any($vals[]; . == $v)))
           | .key' | tr -c 'A-Za-z0-9_\n' '?' | paste -sd, -)"
         if [[ -n "$r2_aliased" ]]; then
-          echo "::error title=infra-privileged::verdict=r2_account_tokens_aliased r2_account_tokens=refused aliased=${r2_aliased} — these key(s) in soleur-infra-privileged/prd hold the same value as an R2 account token, so the generic export would hand that token to every Tier-B job. Nothing was exported. Fix: delete the alias key(s) from that Doppler config; if a key named like CF_API_TOKEN_R2 is not an R2 token, rename that key instead (the \"R2 alias sweep (names-only)\" shows which stem key). See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
+          echo "::error title=infra-privileged::verdict=r2_account_tokens_aliased r2_account_tokens=refused aliased=${r2_aliased} — these key(s) in soleur-infra-privileged/prd hold the same value as an R2 account token, or as a key named like one, so the generic export would hand that value to every Tier-B job. Nothing was exported. Fix: run the \"R2 alias sweep (names-only)\" in infra-credential-tiers-8209.md first (it shows which stem key holds the value), then delete the alias key(s) from that Doppler config; if a stem key (upper-cased name contains CF_API_TOKEN_R2) is not an R2 token, rename that key instead. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
           emit source "tier_b"
           emit git_data_root_state_bucket ""
           exit 1
@@ -927,9 +929,10 @@ runs:
           | tr -c 'A-Za-z0-9_\n' '?' | paste -sd, -)"
         [[ -z "$r2_broad_present" ]] || echo "::warning title=infra-privileged::verdict=r2_broad_copy_present names=${r2_broad_present} — soleur-infra-privileged/prd holds a key named like an R2 account token (upper-cased name contains CF_API_TOKEN_R2). It was not exported. The only copy belongs in soleur-r2-account-tokens/prd. Fix: run the \"R2 alias sweep (names-only)\" in infra-credential-tiers-8209.md first (an equal copy also needs a rotation), then delete the named key(s) from soleur-infra-privileged/prd, or rename one that is not an R2 token. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
         # (#13626) The same alias rule for DOPPLER_TOKEN_TF, whatever the opt-in: any other key
-        # holding its value would reach every Tier-B job through the generic export.
+        # holding its value would reach every Tier-B job through the generic export. (#13909) Trailing
+        # newlines dropped on both sides, as for r2_aliased.
         dtf_aliased="$(printf '%s' "$payload" | jq -r --arg k "$DTF_NAME" '
-          (.[$k] // "") as $t | select($t != "") | to_entries[] | select(.key != $k and .value == $t)
+          (.[$k] // "" | sub("\n+$"; "")) as $t | select($t != "") | to_entries[] | select(.key != $k and (.value | sub("\n+$"; "")) == $t)
           | .key' | tr -c 'A-Za-z0-9_\n' '?' | paste -sd, -)"
         if [[ -n "$dtf_aliased" ]]; then
           echo "::error title=infra-privileged::verdict=doppler_token_tf_aliased doppler_token_tf=refused aliased=${dtf_aliased} — these key(s) in soleur-infra-privileged/prd hold the same value as DOPPLER_TOKEN_TF, so the generic export would hand that token to every Tier-B job. Nothing was exported. Fix: delete the alias key(s) from that Doppler config. See infra-credential-tiers-8209.md section \"DOPPLER_TOKEN_TF: withheld by default (#13626)\"."
