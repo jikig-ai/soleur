@@ -5807,6 +5807,8 @@ AFFECTED_APPS_KEYWARD_WORKER_PATHS=(
 AFFECTED_APPS_KEYWARD_HOST_PATHS=(
   "apps/keyward/host/"
   "apps/keyward/worker/src/"
+  "apps/keyward/worker/package.json"
+  "apps/keyward/worker/bunfig.toml"
   "apps/keyward/worker/test/fixtures/canonical.json"
   "scripts/lib/test-affected-paths.sh"
 )

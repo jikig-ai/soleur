@@ -3,10 +3,12 @@
 // Commands: info, enroll, unlock. Exit codes: 0 done, 2 usage or environment
 // refused, 10 pq_refused, 11 tls_cert, 12 network, 13 upstream, 14 terminal,
 // 15 enroll no_window, 16 cryptsetup, 17 recipient slot empty or malformed,
-// 18 host state damaged or unreadable, 19 not enrolled locally. Every stderr
-// line is keyward-host: class=<class> reason=<reason> status=<http|0> op=<op>;
-// class=warn lines may precede it, and the outcome is always the last line.
-// op is the command (info, enroll, unlock, or none).
+// 18 host state damaged or unreadable, 19 not enrolled locally. Every class line
+// is keyward-host: class=<class> reason=<reason> status=<http|0> op=<op>, op the
+// command (info, enroll, unlock, or none). The exit code decides: on a non-zero
+// exit the outcome is the last stderr line; on exit 0 it is on stdout (unlock's
+// class=ok line, enroll's keyward_enroll line), and stderr may still carry
+// class=warn lines. Exit 2 with no class line is a Go runtime crash.
 //
 // tlsmlkem is on by default from Go 1.24; the directive, the GODEBUG refusal and
 // the negotiated-CurveID check keep X25519MLKEM768 from being stripped silently.
@@ -41,10 +43,12 @@ const version = "0.1.0"
 
 // Defaults pinned by tests: unlock must leave the Doppler fallback room inside
 // the reopen unit's TimeoutStartSec=300 (deadline + unlock.OpenGrace = 240 s);
-// enroll ends inside the 1,800 s window.
+// enroll ends inside the 1,800 s window, and --deadline may not exceed it (R-10:
+// every resend in one run then reaches keyward inside isEnrollRetry's bound).
 const (
 	defaultUnlockDeadline = 180 * time.Second
 	defaultEnrollDeadline = 1500 * time.Second
+	maxEnrollDeadline     = 1800 * time.Second
 )
 
 // Seams. Production values only; tests change them from export_test.go, and the
@@ -135,7 +139,10 @@ func readHostState() hostState {
 		case err == nil || errors.Is(err, fs.ErrNotExist):
 		case errors.Is(err, state.ErrDamaged):
 			hs.StateError = "damaged"
-		case hs.StateError == "":
+		case hs.StateError != "":
+		case errors.Is(err, fs.ErrPermission):
+			hs.StateError = "permission" // info runs as root; the state is root-only
+		default:
 			hs.StateError = "io"
 		}
 	}
@@ -175,7 +182,7 @@ type common struct {
 	deadline      time.Duration
 }
 
-func parse(op string, args []string, deadline time.Duration, extra func(*flag.FlagSet)) (*common, bool) {
+func parse(op string, args []string, deadline, maxDeadline time.Duration, extra func(*flag.FlagSet)) (*common, bool) {
 	fs := flag.NewFlagSet(op, flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
 	c := &common{}
@@ -186,17 +193,49 @@ func parse(op string, args []string, deadline time.Duration, extra func(*flag.Fl
 		extra(fs)
 	}
 	if fs.Parse(args) != nil || fs.NArg() != 0 || !hostLabels[c.label] ||
-		!filepath.IsAbs(c.device) || filepath.Clean(c.device) != c.device || c.deadline <= 0 {
+		!filepath.IsAbs(c.device) || filepath.Clean(c.device) != c.device || c.deadline <= 0 || (maxDeadline > 0 && c.deadline > maxDeadline) {
 		return nil, false
 	}
 	return c, true
 }
 
-// swapListed reports whether /proc/swaps lists any swap area. An unreadable
-// file counts as swap: enroll cannot prove R stays out of it.
-func swapListed() bool {
+// swapAreas reports whether /proc/swaps lists any swap area (a header line, then
+// one line per area).
+func swapAreas() (listed bool, err error) {
 	raw, err := os.ReadFile(swapsPath)
-	return err != nil || len(strings.Split(strings.TrimSpace(string(raw)), "\n")) > 1
+	return err == nil && len(strings.Split(strings.TrimSpace(string(raw)), "\n")) > 1, err
+}
+
+// refuseSwap is R-1 as amended by R-9: enroll refuses with swap listed or the
+// list unreadable (it cannot prove R stays out of swap). A pending R that has
+// never reached a keyslot (phase=posted, or an unreadable file) is deleted; a
+// phase=enrolled one may already be in a keyslot and is kept so the next run
+// converges on it. Each outcome is a warn line before the swap line.
+func refuseSwap(stderr io.Writer) int {
+	phase, perr := enroll.PendingPhase(runDir)
+	switch {
+	case phase == enroll.PhaseEnrolled:
+		line(stderr, wire.ClassWarn, "pending_kept", wire.OpEnroll)
+	case phase == enroll.PhasePosted || errors.Is(perr, state.ErrDamaged):
+		reason := "pending_kept"
+		if discardPendingLocked() {
+			reason = "pending_discarded"
+		}
+		line(stderr, wire.ClassWarn, reason, wire.OpEnroll)
+	}
+	line(stderr, wire.ClassUsage, "swap", wire.OpEnroll)
+	return wire.ExitUsage
+}
+
+// discardPendingLocked deletes the pending file under the state lock (a running
+// enroll holds it), and only from a run directory PrivateDir accepts.
+func discardPendingLocked() bool {
+	unlockFn, err := (state.Store{Dir: stateDir}).Lock(time.Now().Add(2 * time.Second))
+	if err != nil {
+		return false
+	}
+	defer unlockFn()
+	return state.PrivateDir(runDir) == nil && enroll.DiscardPending(runDir) == nil
 }
 
 func cmdEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -204,34 +243,30 @@ func cmdEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// empty or test recipient exits 17 even where hardening is not possible.
 	ri := inspectRecipient(recipientSlot)
 	if ri.problem != "" {
-		line(stderr, wire.ClassRecipient, ri.problem, "enroll")
+		line(stderr, wire.ClassRecipient, ri.problem, wire.OpEnroll)
 		return wire.ExitRecipient
 	}
-	// R-1: R and the existing key must never reach swap. With swap listed (or
-	// the list unreadable) enroll refuses before any secret exists, and a
-	// pending R from an earlier run is deleted.
-	if swapListed() {
-		enroll.DiscardPending(runDir)
-		line(stderr, wire.ClassUsage, "swap", "enroll")
-		return wire.ExitUsage
+	// R and the existing key must never reach swap: refuse before any secret exists.
+	if listed, err := swapAreas(); listed || err != nil {
+		return refuseSwap(stderr)
 	}
 	if err := harden(); err != nil {
-		line(stderr, wire.ClassUsage, "harden", "enroll")
+		line(stderr, wire.ClassUsage, "harden", wire.OpEnroll)
 		return wire.ExitUsage
 	}
-	c, ok := parse("enroll", args, defaultEnrollDeadline, nil)
+	c, ok := parse(wire.OpEnroll, args, defaultEnrollDeadline, maxEnrollDeadline, nil)
 	if !ok {
-		line(stderr, wire.ClassUsage, "args", "enroll")
+		line(stderr, wire.ClassUsage, "args", wire.OpEnroll)
 		return wire.ExitUsage
 	}
 	existing, err := readKey(stdin)
 	if err != nil {
-		line(stderr, wire.ClassUsage, "stdin", "enroll")
+		line(stderr, wire.ClassUsage, "stdin", wire.OpEnroll)
 		return wire.ExitUsage
 	}
 	defer clear(existing)
 	client := newClient(c.deadline)
-	client.Warn, client.WarnOp = stderr, "enroll"
+	client.Warn, client.WarnOp = stderr, wire.OpEnroll
 	e := enroll.Enroll{
 		Store:     state.Store{Dir: stateDir},
 		Client:    client,
@@ -270,7 +305,7 @@ func readKey(stdin io.Reader) ([]byte, error) {
 }
 
 func warnSwap(stderr io.Writer, op string) {
-	if raw, err := os.ReadFile(swapsPath); err == nil && len(strings.Split(strings.TrimSpace(string(raw)), "\n")) > 1 {
+	if listed, _ := swapAreas(); listed {
 		line(stderr, wire.ClassWarn, "swap_present", op)
 	}
 }
@@ -279,7 +314,7 @@ func warnSwap(stderr io.Writer, op string) {
 // release, and cryptsetup open killed OpenGrace after it (R-8).
 func newUnlock(c *common, name string, stderr io.Writer) unlock.Unlock {
 	client := newClient(c.deadline)
-	client.Warn, client.WarnOp = stderr, "unlock"
+	client.Warn, client.WarnOp = stderr, unlock.OpUnlock
 	return unlock.Unlock{
 		Release: unlock.Release{
 			Store:  state.Store{Dir: stateDir},
@@ -299,18 +334,18 @@ func newUnlock(c *common, name string, stderr io.Writer) unlock.Unlock {
 
 func cmdUnlock(args []string, stdout, stderr io.Writer) int {
 	if err := harden(); err != nil {
-		line(stderr, wire.ClassUsage, "harden", "unlock")
+		line(stderr, wire.ClassUsage, "harden", unlock.OpUnlock)
 		return wire.ExitUsage
 	}
 	var name string
-	c, ok := parse("unlock", args, defaultUnlockDeadline, func(fs *flag.FlagSet) {
+	c, ok := parse(unlock.OpUnlock, args, defaultUnlockDeadline, 0, func(fs *flag.FlagSet) {
 		fs.StringVar(&name, "name", "git-data", "")
 	})
 	if !ok || !nameRE.MatchString(name) {
-		line(stderr, wire.ClassUsage, "args", "unlock")
+		line(stderr, wire.ClassUsage, "args", unlock.OpUnlock)
 		return wire.ExitUsage
 	}
-	warnSwap(stderr, "unlock")
+	warnSwap(stderr, unlock.OpUnlock)
 	res, werr := newUnlock(c, name, stderr).Run()
 	if werr != nil {
 		fmt.Fprintln(stderr, werr.Line())

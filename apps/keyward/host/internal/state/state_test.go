@@ -223,6 +223,56 @@ func TestSymlinkedDirRefused(t *testing.T) {
 	}
 }
 
+// A group- or world-writable state directory is refused, not chmodded: a planted
+// host.key or state.lock symlink may already be inside. The must-pass twin: an
+// existing 0755 directory (readable, not writable by others) is accepted.
+func TestWritableDirRefused(t *testing.T) {
+	for _, mode := range []os.FileMode{0o777, 0o770, 0o1777, 0o722} {
+		d := filepath.Join(t.TempDir(), "keyward")
+		os.Mkdir(d, 0o700)
+		if err := os.Chmod(d, mode); err != nil {
+			t.Fatal(err)
+		}
+		if err := PrivateDir(d); !errors.Is(err, ErrUnsafeDir) {
+			t.Errorf("mode %o: %v, want ErrUnsafeDir", mode, err)
+		}
+	}
+	d := filepath.Join(t.TempDir(), "keyward")
+	os.Mkdir(d, 0o700)
+	os.Chmod(d, 0o755)
+	if err := PrivateDir(d); err != nil {
+		t.Fatalf("mode 755: %v", err)
+	}
+	if fi, _ := os.Stat(d); fi.Mode().Perm() != 0o700 {
+		t.Fatalf("mode after PrivateDir: %o, want 700", fi.Mode().Perm())
+	}
+}
+
+// A crash between atomicWrite's temp file and its link or rename leaves a
+// .<name>.<rand> file (for host.key, a private key); taking the lock removes it.
+func TestLockRemovesStaleTemps(t *testing.T) {
+	s := Store{Dir: t.TempDir()}
+	stale := []string{".host.key.0011223344556677", ".state.json.8899aabbccddeeff", ".enrolled.json.0102030405060708"}
+	for _, n := range stale {
+		os.WriteFile(filepath.Join(s.Dir, n), []byte("x"), 0o600)
+	}
+	keep := filepath.Join(s.Dir, "host.key")
+	os.WriteFile(keep, []byte("k"), 0o600)
+	unlock, err := s.Lock(time.Now().Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	for _, n := range stale {
+		if _, err := os.Stat(filepath.Join(s.Dir, n)); !errors.Is(err, fs.ErrNotExist) {
+			t.Errorf("%s survived the lock: %v", n, err)
+		}
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Errorf("host.key removed: %v", err)
+	}
+}
+
 // Guard 3 M4: a second holder waits until the first releases the flock.
 func TestLockSerializes(t *testing.T) {
 	dir := t.TempDir()

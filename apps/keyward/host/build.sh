@@ -9,9 +9,13 @@
 # skips the other architecture. --verified-toolchain requires GOROOT to be exactly
 # $GOMODCACHE/golang.org/toolchain@v0.0.1-<go.mod version>.<hostos>-<hostarch>,
 # the module GOTOOLCHAIN=go1.N.P downloads, never a preinstalled copy, with GOSUMDB
-# and GOPROXY at their sum.golang.org / proxy.golang.org defaults. That proves
-# where the toolchain came from; it was checked against sum.golang.org only if the
-# module cache was empty when it was downloaded (CI's repro job: setup-go cache off).
+# and GOPROXY at their sum.golang.org / proxy.golang.org defaults. That checks the
+# running toolchain sits where GOTOOLCHAIN downloads it; the path is under the
+# caller's GOMODCACHE, so it is a setup check, not a proof of origin. The download
+# was checked against sum.golang.org only if the module cache was empty at the time
+# (CI's repro job: setup-go cache off). A verified build also uses a fresh GOCACHE.
+# Only git-tracked files are built: untracked .go, go.work or default.pgo files in
+# the tree never reach the compiler.
 # After building, the host-arch binary's own `info` must agree with the mode
 # (recipient_present, check_build, recipient_sha256) before anything is written.
 # Output goes only to a temp dir or --out, never under apps/keyward/ (keyward-admin
@@ -50,7 +54,7 @@ tmp_base=$(realpath -m "${RUNNER_TEMP:-${TMPDIR:-/tmp}}")
 
 # printenv, not ${!v}: an indirect expansion reads as a credential binding to
 # lint-shell-trace-credential-refusal, and nothing here is a credential.
-for v in GONOSUMDB GONOPROXY GOINSECURE GOPRIVATE GOEXPERIMENT GOFLAGS GOWORK; do
+for v in GONOSUMDB GONOPROXY GOINSECURE GOPRIVATE GOEXPERIMENT GOFLAGS GOWORK GOFIPS140 GOCACHEPROG; do
   [[ -z "$(printenv "$v" || true)" ]] || die "refusing to build with $v set (unverified modules or a non-reproducible build)"
 done
 [[ "${GOSUMDB:-}" != "off" ]] || die "refusing to build with GOSUMDB=off"
@@ -95,7 +99,7 @@ fi
 # GOENV=off: no user go.env (GOFLAGS, GOEXPERIMENT, GOPROXY, ...)
 # reaches any go call below. GOROOT unset: go finds its own root, so the
 # --verified-toolchain comparison reads the toolchain actually running.
-export GOENV=off
+export GOENV=off GOWORK=off
 unset GOROOT
 export GOTOOLCHAIN="${GOTOOLCHAIN:-local}" \
   GOPROXY="${GOPROXY:-https://proxy.golang.org}" GOSUMDB="${GOSUMDB:-sum.golang.org}"
@@ -122,19 +126,22 @@ esac
 arches=(amd64 arm64)
 if ((host_only)); then arches=("$hostarch"); fi
 
-# Build from a copy so the tracked slot is never touched; -trimpath makes the
-# copy's location irrelevant to the bytes.
+# Build from a copy of the tracked files so the tracked slot is never touched;
+# -trimpath makes the copy's location irrelevant to the bytes.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+git -C "$HERE" rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "build from a git checkout (only tracked files are built)"
 work=$(mktemp -d "$tmp_base/keyward-host-build.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/src" "$work/bin"
-tar -C "$HERE" --exclude='./testdata/census-bypass' -cf - . | tar -C "$work/src" -xf -
+git -C "$HERE" ls-files -z -- . ':!:testdata/census-bypass' | tar -C "$HERE" --null -T - -cf - | tar -C "$work/src" -xf -
 cp "$slot_src" "$work/src/recipient.txt"
+if ((verified)); then export GOCACHE="$work/cache"; fi
 
 cd "$work/src"
 export CGO_ENABLED=0 GOOS=linux GOAMD64=v1 GOARM64=v8.0
 go mod verify >&2
 for arch in "${arches[@]}"; do
-  GOARCH=$arch GOFLAGS="-mod=readonly -trimpath -buildvcs=false" \
+  GOARCH=$arch GOFLAGS="-mod=readonly -trimpath -buildvcs=false -pgo=off" \
     go build -ldflags "-s -w -buildid=" -o "$work/bin/keyward-host-linux-$arch" .
 done
 

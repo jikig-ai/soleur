@@ -1,8 +1,10 @@
 package wire_test
 
 import (
+	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/hex"
 	"encoding/pem"
 	"io"
 	"net/http"
@@ -111,6 +113,26 @@ func TestClassicalOnlyServerIsPQRefused(t *testing.T) {
 	}
 	if len(fc.Sleeps) != 0 {
 		t.Fatal("pq_refused was retried")
+	}
+}
+
+// R-10: Error.Sent tells enroll whether keyward may have the bytes. A handshake
+// refusal on the only attempt sent nothing; any attempt that reached the request
+// write (here a refusal answered after it) sets it for the whole Do call.
+func TestErrorSentFlag(t *testing.T) {
+	p := testkw.DefaultPKI(t)
+	s := testkw.StartRaw(t, p, classical)
+	target(t, s.Addr, p.Pool)
+	c, _ := client(time.Now(), time.Minute)
+	if _, e := c.Do(wire.OpEnroll, "/v1/enroll", []byte(relBody), "sig"); e == nil || e.Class != wire.ClassPQRefused || e.Sent {
+		t.Fatalf("pq_refused: %+v, want Sent=false", e)
+	}
+	s2 := testkw.StartHTTP(t, p, hybrid, scripted(&recorder{},
+		answer{503, `{"error":"unavailable"}`}, answer{401, `{"error":"refused","reason":"signature"}`}))
+	target(t, s2.Addr, p.Pool)
+	c2, _ := client(time.Now(), time.Minute)
+	if _, e := c2.Do(wire.OpEnroll, "/v1/enroll", []byte(relBody), "sig"); e == nil || e.Reason != "signature" || !e.Sent {
+		t.Fatalf("refusal after a write: %+v, want Sent=true", e)
 	}
 }
 
@@ -431,37 +453,59 @@ func TestDefaultTargetIsOriginOverIPv4(t *testing.T) {
 	}
 }
 
+// rootFingerprints pins roots.pem block by block: SHA-256 of each certificate's
+// DER, in file order. A same-name impostor CA changes the hash. YE and YR are the
+// R-2 ruling's values (letsencrypt.org/certs/gen-y); the others match the Mozilla
+// root store entries of the same name.
+var rootFingerprints = [][2]string{
+	{"GTS Root R1", "d947432abde7b7fa90fc2e6b59101b1280e0e1c7e4e40fa3c6887fff57a7f4cf"},
+	{"GTS Root R3", "34d8a73ee208d9bcdb0d956520934b4e40e69482596e8b6f73c8426b010a6f48"},
+	{"GTS Root R4", "349dfa4058c5e263123b398ae795573c4e1313c83fe68f93556cd5e8031b3c7d"},
+	{"ISRG Root X1", "96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6"},
+	{"ISRG Root X2", "69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470"},
+	{"Root YE", "e14ffcad5b0025731006caa43a121a22d8e9700f4fb9cf852f02a708aa5d5666"},
+	{"Root YR", "e57b7e6f150c419102e8d5c055729ff967b9d1a829bf00cec89ca604ebf4a86f"},
+	{"SSL.com Root Certification Authority ECC", "3417bb06cc6007da1b961c920b8ab4ce3fad820e4aa30b9acbc4a74ebdcebc65"},
+	{"SSL.com Root Certification Authority RSA", "85666a562ee0be5ce925c1d8890a6f76a87ec16d4d7d5f29ea7419cf20123b69"},
+	{"SSL.com TLS ECC Root CA 2022", "c32ffd9f46f936d16c3673990959434b9ad60aafbb9e7cf33654f144cc1ba143"},
+	{"SSL.com TLS RSA Root CA 2022", "8faf7d2e2cb4709bb8e0b33666bf75a5dd45b5de480f8ea8d4bfe6bebc17f2ed"},
+}
+
 // W11: the pool dial uses is the embedded one, and roots.pem holds exactly the
-// D2 set (R-2 adds ISRG Root YE and YR, self-signed).
+// D2 set (R-2 adds ISRG Root YE and YR, self-signed), pinned by DER SHA-256; each
+// block's "# sha256" comment matches it too.
 func TestTrustPoolIsTheEmbeddedSet(t *testing.T) {
-	if !wire.Roots().Equal(wire.EmbeddedRoots()) {
-		t.Fatal("the transport's pool is not the embedded roots")
-	}
-	var got []string
-	rest := wire.RootsPEM()
-	for {
-		var b *pem.Block
-		b, rest = pem.Decode(rest)
-		if b == nil {
-			break
+	var got [][2]string
+	for _, b := range strings.Split(string(wire.RootsPEM()), "-----END CERTIFICATE-----") {
+		blk, _ := pem.Decode([]byte(b + "-----END CERTIFICATE-----"))
+		if blk == nil {
+			continue
 		}
-		c, err := x509.ParseCertificate(b.Bytes)
+		c, err := x509.ParseCertificate(blk.Bytes)
 		if err != nil {
 			t.Fatal(err)
 		}
+		sum := sha256.Sum256(blk.Bytes)
+		fp := hex.EncodeToString(sum[:])
 		if !c.IsCA || c.Subject.String() != c.Issuer.String() {
 			t.Fatalf("%s is not a self-signed CA", c.Subject)
 		}
-		got = append(got, c.Subject.CommonName)
+		got = append(got, [2]string{c.Subject.CommonName, fp})
+		var comment string
+		for _, l := range strings.Split(b, "\n") {
+			if strings.HasPrefix(l, "# sha256 ") {
+				comment = strings.ToLower(strings.ReplaceAll(strings.TrimPrefix(l, "# sha256 "), ":", ""))
+			}
+		}
+		if comment != fp {
+			t.Errorf("%s: # sha256 comment %q does not match the block %s", c.Subject.CommonName, comment, fp)
+		}
 	}
-	want := []string{
-		"GTS Root R1", "GTS Root R3", "GTS Root R4", "ISRG Root X1", "ISRG Root X2",
-		"Root YE", "Root YR",
-		"SSL.com Root Certification Authority ECC", "SSL.com Root Certification Authority RSA",
-		"SSL.com TLS ECC Root CA 2022", "SSL.com TLS RSA Root CA 2022",
+	if !reflect.DeepEqual(got, rootFingerprints) {
+		t.Fatalf("roots.pem blocks %q, want %q", got, rootFingerprints)
 	}
-	if !reflect.DeepEqual(got, want) {
-		t.Fatalf("roots.pem subjects %q, want %q", got, want)
+	if !wire.Roots().Equal(wire.EmbeddedRoots()) {
+		t.Fatal("the transport's pool is not the embedded roots")
 	}
 }
 

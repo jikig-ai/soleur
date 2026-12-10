@@ -4,9 +4,10 @@ package main
 // module with go/types, so an aliased import still resolves to its real package,
 // and holds the module to: one TLS dial site, no HTTP client or transport, no
 // trust or verification override, exec only inside internal/luks with the three
-// reviewed cryptsetup argv forms and the Runner's own path, no escape hatch
-// (reflect, unsafe, cgo, assembly, go:linkname, raw process or socket
-// syscalls), and seams written only by tests.
+// reviewed cryptsetup argv forms and the Runner's own path, imports only from
+// allowedImports, no escape hatch (reflect, unsafe, cgo, assembly, go:linkname,
+// any raw syscall but harden's prctl), no file that only one of the two linux
+// targets builds, and seams written only by tests.
 
 import (
 	"go/ast"
@@ -67,6 +68,18 @@ var trustWriters = set("AppendCertsFromPEM", "AddCert", "AddCertWithConstraint")
 // network protocols the module never speaks. Only a direct import counts.
 var deniedImports = set("C", "reflect", "unsafe", "plugin", "log/syslog", "net/smtp", "net/rpc", "net/textproto")
 
+// allowedImports is every package production code may import, and nothing more:
+// a package that runs a process or opens a socket itself (net/http/cgi, go/build,
+// golang.org/x/sys/unix, filippo.io/age/plugin) or a testdata package is outside
+// it, so the symbol rules above cannot be routed around by a new import path.
+// TestCensus fails on an entry production no longer imports.
+var allowedImports = set("bufio", "bytes", "context", "crypto/ed25519", "crypto/rand", "crypto/sha256",
+	"crypto/tls", "crypto/x509", "embed", "encoding/base64", "encoding/hex", "encoding/json", "encoding/pem",
+	"errors", "filippo.io/age", "filippo.io/age/armor", "flag", "fmt", "io", "io/fs", "net", "net/http", "os",
+	"os/exec", "path/filepath", "regexp", "runtime", "strconv", "strings", "syscall", "time",
+	modulePath+"/internal/enroll", modulePath+"/internal/luks", modulePath+"/internal/state",
+	modulePath+"/internal/unlock", modulePath+"/internal/wire")
+
 // nonGoSource is any file the go tool would compile or link besides Go source.
 var nonGoSource = set(".s", ".S", ".sx", ".syso", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".m", ".f", ".F", ".for", ".f90", ".swig", ".swigcxx")
 
@@ -99,6 +112,15 @@ var builds = func() []build.Context {
 	return []build.Context{linux, other}
 }()
 
+// linuxArm64 is the second shipped target. The census audits the linux/amd64
+// file set, so a file whose linux/arm64 membership differs (an _arm64.go file,
+// a GOARCH build tag) would ship code the census never read: it is refused.
+var linuxArm64 = func() build.Context {
+	c := build.Default
+	c.GOOS, c.GOARCH, c.CgoEnabled = "linux", "arm64", false
+	return c
+}()
+
 func set(xs ...string) map[string]bool {
 	m := map[string]bool{}
 	for _, x := range xs {
@@ -113,6 +135,7 @@ type result struct {
 	execSites  []string
 	argv       []string
 	used       map[string]bool // "pkg.Name" of allowlisted symbols in use
+	imports    map[string]bool // allowlisted import paths in use
 	seen       map[string]bool
 }
 
@@ -146,7 +169,7 @@ func (c *checker) check(t *testing.T, dir, path string, res *result) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if res.seen == nil {
-		res.seen = map[string]bool{}
+		res.seen = map[string]bool{} // shared with the other builds' results below
 	}
 	ents, err := os.ReadDir(dir)
 	if err != nil {
@@ -154,6 +177,15 @@ func (c *checker) check(t *testing.T, dir, path string, res *result) {
 	}
 	matched := map[string]bool{}
 	var goFiles []string
+	defer func() {
+		for _, n := range goFiles {
+			a, err1 := builds[0].MatchFile(dir, n)
+			b, err2 := linuxArm64.MatchFile(dir, n)
+			if err1 == nil && err2 == nil && a != b {
+				res.bad(path + " " + n + ": linux/amd64 and linux/arm64 builds differ on this file")
+			}
+		}
+	}()
 	for _, e := range ents {
 		n := e.Name()
 		if e.IsDir() {
@@ -311,6 +343,13 @@ func (c *checker) audit(path string, files []*ast.File, info *types.Info, res *r
 			}
 			if deniedImports[p] {
 				bad(im, "denied import "+p)
+			} else if !allowedImports[p] && p != modulePath+"/internal/testkw" {
+				bad(im, "unreviewed import "+p)
+			} else {
+				if res.imports == nil {
+					res.imports = map[string]bool{}
+				}
+				res.imports[p] = true
 			}
 		}
 		// Every identifier used as the function of a call.
@@ -381,22 +420,52 @@ func (c *checker) auditExecPath(path string, call *ast.CallExpr, info *types.Inf
 		if !ok {
 			bad(call, "cryptsetup path is not Runner.path")
 		}
-	case fn.Pkg().Path() == modulePath+"/internal/luks" && fn.Name() == "New" && path != modulePath+"/internal/luks":
+	case fn.Pkg().Path() == modulePath+"/internal/luks" && fn.Name() == "New" && path == modulePath+"/internal/luks":
+		bad(call, "luks.New called inside internal/luks (a wrapper would take any path)")
+	case fn.Pkg().Path() == modulePath+"/internal/luks" && fn.Name() == "New":
 		ok := false
 		if len(call.Args) == 1 {
 			switch a := call.Args[0].(type) {
 			case *ast.Ident:
 				obj := info.Uses[a]
 				_, seam := seamVars[path][a.Name]
-				ok = seam && obj != nil && obj.Parent() == obj.Pkg().Scope()
+				ok = a.Name == "cryptsetupPath" && seam && obj != nil && obj.Parent() == obj.Pkg().Scope()
 			case *ast.SelectorExpr:
 				ok = a.Sel.Name == "DefaultPath" && info.Uses[a.Sel] != nil && info.Uses[a.Sel].Pkg().Path() == modulePath+"/internal/luks"
 			}
 		}
 		if !ok {
-			bad(call, "luks.New with a path other than luks.DefaultPath or a seam")
+			bad(call, "luks.New with a path other than luks.DefaultPath or the cryptsetupPath seam")
 		}
 	}
+}
+
+// isDumpablePrctl reports whether the RawSyscall identifier at stack's top is
+// the function of syscall.RawSyscall(syscall.SYS_PRCTL, syscall.PR_SET_DUMPABLE, 0, 0)
+// in the root package's harden_linux.go.
+func isDumpablePrctl(path, file string, x *ast.Ident, stack []ast.Node, info *types.Info) bool {
+	if path != modulePath || file != "harden_linux.go" || len(stack) < 3 {
+		return false
+	}
+	sel, ok := stack[len(stack)-2].(*ast.SelectorExpr)
+	if !ok || sel.Sel != x {
+		return false
+	}
+	call, ok := stack[len(stack)-3].(*ast.CallExpr)
+	if !ok || call.Fun != sel || len(call.Args) != 4 {
+		return false
+	}
+	isSyscall := func(e ast.Expr, name string) bool {
+		s, ok := e.(*ast.SelectorExpr)
+		return ok && s.Sel.Name == name && info.Uses[s.Sel] != nil && info.Uses[s.Sel].Pkg() != nil &&
+			info.Uses[s.Sel].Pkg().Path() == "syscall"
+	}
+	isZero := func(e ast.Expr) bool {
+		l, ok := e.(*ast.BasicLit)
+		return ok && l.Kind == token.INT && l.Value == "0"
+	}
+	return isSyscall(call.Args[0], "SYS_PRCTL") && isSyscall(call.Args[1], "PR_SET_DUMPABLE") &&
+		isZero(call.Args[2]) && isZero(call.Args[3])
 }
 
 func derefType(t types.Type) types.Type {
@@ -441,10 +510,15 @@ func (c *checker) auditIdent(path, file string, f *ast.File, x *ast.Ident, stack
 	if p == "crypto/x509" && trustWriters[name] && !(path == modulePath+"/internal/wire" && file == "roots.go") {
 		bad(x, "trust pool changed outside internal/wire/roots.go: "+name)
 	}
-	if (p == "crypto/tls" && name == "DialWithDialer") || (p == "os/exec" && (name == "CommandContext" || name == "Command")) {
+	if (p == "crypto/tls" && name == "DialWithDialer") || (p == "os/exec" && (name == "CommandContext" || name == "Command")) ||
+		(p == modulePath+"/internal/luks" && name == "New") {
 		if !callFun[x] {
 			bad(x, "function value of "+p+"."+name)
 		}
+	}
+	// RawSyscall is allowlisted for one call: prctl(PR_SET_DUMPABLE, 0) in harden_linux.go.
+	if p == "syscall" && name == "RawSyscall" && !isDumpablePrctl(path, file, x, stack, info) {
+		bad(x, "syscall.RawSyscall other than prctl(PR_SET_DUMPABLE, 0) in harden_linux.go")
 	}
 	if p == "crypto/tls" && name == "DialWithDialer" {
 		res.tlsDials = append(res.tlsDials, path+":"+enclosingFunc(f, x))
@@ -568,6 +642,11 @@ func TestCensus(t *testing.T) {
 		t.Error(v)
 	}
 	// The allowlists are exact: no entry outlives its last use.
+	for p := range allowedImports {
+		if !res.imports[p] {
+			t.Errorf("allowedImports entry %s is unused by production code: remove it", p)
+		}
+	}
 	for p, names := range allowed {
 		for name := range names {
 			if !res.used[p+"."+name] {
@@ -656,8 +735,8 @@ func TestCensusCatchesBypassShapes(t *testing.T) {
 			"luks.go:37: cryptsetup path is not Runner.path",
 		}},
 		{"census-bypass/mainpkg", modulePath, []string{
-			"main.go:11: luks.New with a path other than luks.DefaultPath or a seam",
-			"main.go:12: luks.New with a path other than luks.DefaultPath or a seam",
+			"main.go:11: luks.New with a path other than luks.DefaultPath or the cryptsetupPath seam",
+			"main.go:12: luks.New with a path other than luks.DefaultPath or the cryptsetupPath seam",
 			"main.go:14: seam cryptsetupPath written outside tests (assigned)",
 		}},
 	} {

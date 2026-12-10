@@ -73,7 +73,9 @@ const lockPoll = 100 * time.Millisecond
 func (s Store) path(n string) string { return filepath.Join(s.Dir, n) }
 
 // PrivateDir creates dir (0700) if needed and requires it to be a real
-// directory, not a symlink, owned by root when running as root.
+// directory, not a symlink, owned by root when running as root, and writable by
+// its owner only: a group- or world-writable directory may already hold a
+// planted host.key or a state.lock symlink, so it is refused, not repaired.
 func PrivateDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
@@ -90,6 +92,9 @@ func PrivateDir(dir string) error {
 		if !ok || st.Uid != 0 {
 			return ErrUnsafeDir
 		}
+	}
+	if fi.Mode().Perm()&0o022 != 0 {
+		return ErrUnsafeDir
 	}
 	return os.Chmod(dir, 0o700)
 }
@@ -122,10 +127,23 @@ func (s Store) Lock(deadline time.Time) (unlock func(), err error) {
 		}
 		time.Sleep(lockPoll)
 	}
+	s.removeStaleTemps()
 	return func() {
 		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		f.Close()
 	}, nil
+}
+
+// removeStaleTemps deletes atomicWrite temp files a crash left behind (a
+// .host.key.<rand> holds a private key). Every atomicWrite runs under the lock,
+// so a temp present when the lock is taken belongs to no live writer.
+func (s Store) removeStaleTemps() {
+	for _, n := range []string{"state.json", "host.key", "enrolled.json"} {
+		stale, _ := filepath.Glob(s.path("." + n + ".*"))
+		for _, p := range stale {
+			os.Remove(p)
+		}
+	}
 }
 
 // readFile reads one state file: absent → fs.ErrNotExist, other failures as is.

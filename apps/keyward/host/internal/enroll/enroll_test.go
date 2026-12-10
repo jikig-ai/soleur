@@ -500,8 +500,9 @@ func TestSaveFailureAfterEscrowKeepsPending(t *testing.T) {
 	}
 }
 
-// Test Scenario 7 + U1: no_window until the deadline → exit 15, R discarded
-// (with any stale temp file), nothing added.
+// Test Scenario 7 + R-10: no_window until the deadline → exit 15, nothing
+// added, and the pending R kept (a commit whose answer was lost looks the same;
+// the rerun resends these bytes). A stale temp file is replaced.
 func TestNoWindowUntilDeadline(t *testing.T) {
 	v := setup(t)
 	v.worker.Window = false
@@ -511,8 +512,8 @@ func TestNoWindowUntilDeadline(t *testing.T) {
 	if err == nil || err.Line() != "keyward-host: class=no_window reason=no_window status=409 op=enroll" {
 		t.Fatalf("got %v, want exit 15", err)
 	}
-	if ents, _ := os.ReadDir(v.e.RunDir); len(ents) != 0 {
-		t.Fatalf("run dir not emptied after a failure before escrow: %v", ents)
+	if ents, _ := os.ReadDir(v.e.RunDir); len(ents) != 1 || ents[0].Name() != pendingName {
+		t.Fatalf("run dir after no_window: %v, want only %s", ents, pendingName)
 	}
 	if n := v.worker.Count("/v1/enroll"); n < 5 {
 		t.Fatalf("only %d attempts", n)
@@ -522,7 +523,8 @@ func TestNoWindowUntilDeadline(t *testing.T) {
 	}
 }
 
-// U1: a terminal answer to the enroll bytes proves no commit: R is discarded.
+// R-10: a refusal decided by the bytes alone (signature) is permanent and proves
+// no commit: R is discarded, with a warn line.
 func TestTerminalEnrollDiscardsPending(t *testing.T) {
 	v := setup(t)
 	v.worker.SetHook(func(w *testkw.Worker, path string, n int) (int, string, bool) {
@@ -534,6 +536,167 @@ func TestTerminalEnrollDiscardsPending(t *testing.T) {
 	}
 	if v.pendingExists() {
 		t.Fatal("pending kept after a terminal answer")
+	}
+	if v.warn.String() != "keyward-host: class=warn reason=pending_discarded status=0 op=enroll\n" {
+		t.Fatalf("warn %q", v.warn.String())
+	}
+}
+
+// R-10: every other Worker answer keeps R, including a 200 whose body does not
+// parse (keyward committed) and a refusal that depends on keyward's state.
+func TestOtherAnswersKeepPending(t *testing.T) {
+	for name, a := range map[string]struct {
+		status int
+		body   string
+		line   string
+	}{
+		"kek_exists": {409, `{"error":"refused","reason":"kek_exists"}`, "class=terminal reason=kek_exists status=409"},
+		"malformed":  {200, `{"enrolled":true,"kek_version":0}`, "class=terminal reason=malformed status=200"},
+		"unknown":    {429, `<html>error code: 1027</html>`, "class=terminal reason=unknown status=429"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := setup(t)
+			v.worker.SetHook(func(w *testkw.Worker, path string, n int) (int, string, bool) {
+				return a.status, a.body, true
+			})
+			err := v.e.Run()
+			if err == nil || err.Line() != "keyward-host: "+a.line+" op=enroll" {
+				t.Fatalf("got %v", err)
+			}
+			if !v.pendingExists() || v.warn.Len() != 0 {
+				t.Fatalf("pending %v, warn %q", v.pendingExists(), v.warn.String())
+			}
+		})
+	}
+}
+
+// R-10: a failure before the pending file is read (here a mistyped existing key)
+// never deletes an earlier run's escrowed R.
+func TestEarlyFailureKeepsEscrowedPending(t *testing.T) {
+	v := setup(t)
+	v.stub.SetAddNoop(t)
+	if err := v.e.Run(); err == nil || err.Reason != "verify" {
+		t.Fatalf("first run: %v", err)
+	}
+	if p, err := v.e.loadPending(); err != nil || p.Phase != PhaseEnrolled {
+		t.Fatalf("pending after verify failure: %v %v", p, err)
+	}
+	v.e.Existing = append(append([]byte{}, existing...), '\n')
+	if err := v.e.Run(); err == nil || err.Reason != "existing_key" {
+		t.Fatalf("second run: %v", err)
+	}
+	if p, err := v.e.loadPending(); err != nil || p.Phase != PhaseEnrolled {
+		t.Fatalf("escrowed pending lost on an early failure: %v %v", p, err)
+	}
+}
+
+// R-10: a handshake refusal on a pending this run created (no attempt reached
+// the request write) proves keyward never saw the bytes: R is discarded.
+func TestHandshakeFailureDiscardsFreshPending(t *testing.T) {
+	v := setup(t)
+	p := testkw.DefaultPKI(t)
+	s := testkw.StartRaw(t, p, []tls.CurveID{tls.X25519})
+	t.Cleanup(wire.SetTestTarget(s.Addr, p.Pool, 2*time.Second))
+	err := v.e.Run()
+	if err == nil || err.Class != wire.ClassPQRefused {
+		t.Fatalf("got %v", err)
+	}
+	if v.pendingExists() {
+		t.Fatal("pending kept after a handshake refusal that sent nothing")
+	}
+	// A resumed pending's bytes may have reached keyward in an earlier run: kept.
+	v2 := setup(t)
+	key, _ := v2.e.Store.HostKeyOrCreate()
+	if _, werr := v2.e.newPending(key, key.Public().(ed25519.PublicKey)); werr != nil {
+		t.Fatal(werr)
+	}
+	t.Cleanup(wire.SetTestTarget(s.Addr, p.Pool, 2*time.Second))
+	if err := v2.e.Run(); err == nil || err.Class != wire.ClassPQRefused {
+		t.Fatalf("resumed: got %v", err)
+	}
+	if !v2.pendingExists() {
+		t.Fatal("a resumed pending was deleted on a handshake refusal")
+	}
+}
+
+// R-10: a pending for another label is refused and kept (it may hold that
+// label's escrowed R); nothing is sent.
+func TestPendingForOtherLabelRefused(t *testing.T) {
+	v := setup(t)
+	key, _ := v.e.Store.HostKeyOrCreate()
+	v.e.Label = "rehearsal"
+	if _, werr := v.e.newPending(key, key.Public().(ed25519.PublicKey)); werr != nil {
+		t.Fatal(werr)
+	}
+	v.e.Label = "prd"
+	err := v.e.Run()
+	if err == nil || err.Line() != "keyward-host: class=usage reason=pending_label status=0 op=enroll" {
+		t.Fatalf("got %v", err)
+	}
+	if !v.pendingExists() || len(v.worker.Requests()) != 0 {
+		t.Fatal("pending deleted or a request sent")
+	}
+}
+
+// R-10: a pending signed for a host key this host no longer holds: at
+// phase=posted it is discarded and a fresh R is enrolled; at phase=enrolled it
+// may be in a keyslot, so enroll refuses and keeps it.
+func TestPendingForOtherHostKey(t *testing.T) {
+	_, other, _ := ed25519.GenerateKey(rand.Reader)
+	t.Run("posted", func(t *testing.T) {
+		v := setup(t)
+		old, werr := v.e.newPending(other, other.Public().(ed25519.PublicKey))
+		if werr != nil {
+			t.Fatal(werr)
+		}
+		if err := v.e.Run(); err != nil {
+			t.Fatal(err)
+		}
+		bodies := enrollBodies(v.worker)
+		if len(bodies) != 1 || bodies[0] == old.Body {
+			t.Fatal("the stale body was sent")
+		}
+		if v.warn.String() != "keyward-host: class=warn reason=pending_discarded status=0 op=enroll\n" {
+			t.Fatalf("warn %q", v.warn.String())
+		}
+	})
+	t.Run("enrolled", func(t *testing.T) {
+		v := setup(t)
+		old, werr := v.e.newPending(other, other.Public().(ed25519.PublicKey))
+		if werr != nil {
+			t.Fatal(werr)
+		}
+		old.Phase = PhaseEnrolled
+		if err := v.e.savePending(old); err != nil {
+			t.Fatal(err)
+		}
+		err := v.e.Run()
+		if err == nil || err.Line() != "keyward-host: class=state reason=pending_host_key status=0 op=enroll" {
+			t.Fatalf("got %v", err)
+		}
+		if p, perr := v.e.loadPending(); perr != nil || p.Phase != PhaseEnrolled || len(v.worker.Requests()) != 0 {
+			t.Fatal("pending lost or a request sent")
+		}
+	})
+}
+
+// PendingPhase reads only the leading bytes: a file whose phase is not first
+// (or absent) is damaged, and R is never read.
+func TestPendingPhasePrefix(t *testing.T) {
+	v := setup(t)
+	key, _ := v.e.Store.HostKeyOrCreate()
+	if _, werr := v.e.newPending(key, key.Public().(ed25519.PublicKey)); werr != nil {
+		t.Fatal(werr)
+	}
+	if ph, err := PendingPhase(v.e.RunDir); err != nil || ph != PhasePosted {
+		t.Fatalf("phase %q %v", ph, err)
+	}
+	os.WriteFile(filepath.Join(v.e.RunDir, pendingName), []byte(`{"label":"prd","phase":"posted"}`), 0o600)
+	if _, err := PendingPhase(v.e.RunDir); err != state.ErrDamaged {
+		t.Fatalf("reordered file: %v, want ErrDamaged", err)
+	}
+	if _, err := PendingPhase(t.TempDir()); err != fs.ErrNotExist {
+		t.Fatalf("absent: %v", err)
 	}
 }
 

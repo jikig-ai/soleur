@@ -23,6 +23,10 @@ type hardenReport struct {
 	CoreMax  uint64 `json:"core_max"`
 	VmLckKB  int    `json:"vmlck_kb"`
 	Euid     int    `json:"euid"`
+	// A mapping created after hardening: found in /proc/self/smaps, and whether
+	// the kernel marked it locked (VmFlags "lo"), which only MCL_FUTURE does.
+	NewMapFound  bool `json:"new_map_found"`
+	NewMapLocked bool `json:"new_map_locked"`
 }
 
 const hardenMarker = "KW_HARDEN_REPORT "
@@ -80,9 +84,47 @@ func TestHardenProcessChild(t *testing.T) {
 		}
 		f.Close()
 	}
+	r.NewMapFound, r.NewMapLocked = newMappingLocked()
 	raw, _ := json.Marshal(r)
 	fmt.Println(hardenMarker + string(raw))
 	os.Exit(0)
+}
+
+// newMappingLocked maps a fresh anonymous page and reports whether smaps lists
+// it and with VM_LOCKED: a secret allocated after hardening (P, R) lands in such
+// a mapping, so MCL_CURRENT alone would leave it swappable.
+func newMappingLocked() (found, locked bool) {
+	m, err := syscall.Mmap(-1, 0, 1<<20, syscall.PROT_READ|syscall.PROT_WRITE, syscall.MAP_ANON|syscall.MAP_PRIVATE)
+	if err != nil {
+		return false, false
+	}
+	defer syscall.Munmap(m)
+	m[0] = 1
+	addr, err := strconv.ParseUint(strings.TrimPrefix(fmt.Sprintf("%p", &m[0]), "0x"), 16, 64)
+	if err != nil {
+		return false, false
+	}
+	raw, err := os.ReadFile("/proc/self/smaps")
+	if err != nil {
+		return false, false
+	}
+	in := false
+	for _, l := range strings.Split(string(raw), "\n") {
+		if f := strings.Fields(l); len(f) > 0 && strings.Contains(f[0], "-") && !strings.HasSuffix(f[0], ":") {
+			lo, hi, _ := strings.Cut(f[0], "-")
+			a, e1 := strconv.ParseUint(lo, 16, 64)
+			b, e2 := strconv.ParseUint(hi, 16, 64)
+			in = e1 == nil && e2 == nil && a <= addr && addr < b
+			found = found || in
+			continue
+		}
+		if in {
+			if flags, ok := strings.CutPrefix(l, "VmFlags:"); ok {
+				locked = strings.Contains(" "+flags+" ", " lo ")
+			}
+		}
+	}
+	return found, locked
 }
 
 // U18 (D4): hardenProcess really leaves the process non-dumpable with a zero
@@ -98,6 +140,12 @@ func TestHardenProcess(t *testing.T) {
 	}
 	if r.VmLckKB == 0 && r.Err == "" {
 		t.Fatalf("mlockall reported success but VmLck is 0 kB (%+v)", r)
+	}
+	if !r.NewMapFound {
+		t.Fatalf("the child could not find its post-hardening mapping in smaps (%+v)", r)
+	}
+	if r.Err == "" && !r.NewMapLocked {
+		t.Fatalf("mlockall succeeded but a later mapping is not locked: MCL_FUTURE missing (%+v)", r)
 	}
 	t.Logf("euid %d, VmLck %d kB, err %q", r.Euid, r.VmLckKB, r.Err)
 }

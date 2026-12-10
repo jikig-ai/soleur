@@ -14,7 +14,8 @@ if ! command -v go >/dev/null 2>&1; then
 fi
 REPO=$(cd "$HERE/../../.." && pwd)
 # The caller's Go settings must not decide a row: each row sets what it tests.
-unset GOFLAGS GOEXPERIMENT GONOSUMDB GONOPROXY GOINSECURE GOPRIVATE GOWORK GOSUMDB GOPROXY GOROOT GOENV RUNNER_TEMP
+unset GOFLAGS GOEXPERIMENT GONOSUMDB GONOPROXY GOINSECURE GOPRIVATE GOWORK GOSUMDB GOPROXY GOROOT GOENV RUNNER_TEMP \
+  GOFIPS140 GOCACHEPROG GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY GIT_PREFIX
 export GOTOOLCHAIN=local
 
 pass=0 fail=0
@@ -79,7 +80,8 @@ expect_refusal "release build implies --verified-toolchain (local toolchain refu
   "build.sh: --verified-toolchain (implied by a release build): GOROOT" GOTOOLCHAIN=local -- --out "$out"
 : >"$mod/recipient.txt"
 
-for kv in GONOSUMDB=x GONOPROXY=x GOINSECURE=x GOPRIVATE=x GOEXPERIMENT=jsonv2 GOFLAGS=-x GOWORK=/tmp/go.work; do
+for kv in GONOSUMDB=x GONOPROXY=x GOINSECURE=x GOPRIVATE=x GOEXPERIMENT=jsonv2 GOFLAGS=-x GOWORK=/tmp/go.work \
+  GOFIPS140=latest GOCACHEPROG=/bin/true; do
   expect_refusal "refuses $kv" "build.sh: refusing to build with ${kv%%=*} set (unverified modules or a non-reproducible build)" "$kv" -- --check --out "$out"
 done
 expect_refusal "refuses GOSUMDB=off" "build.sh: refusing to build with GOSUMDB=off" GOSUMDB=off -- --check --out "$out"
@@ -91,6 +93,11 @@ expect_refusal "--verified-toolchain refuses another GOPROXY" \
   GOPROXY=https://proxy.golang.org,direct -- --check --verified-toolchain --out "$out"
 expect_refusal "--verified-toolchain refuses a local GOROOT" "build.sh: --verified-toolchain: GOROOT" \
   GOTOOLCHAIN=local -- --check --verified-toolchain --out "$out"
+# Must-pass twin: the documented defaults get past both checks (the refusal names GOROOT).
+expect_refusal "--verified-toolchain accepts GOSUMDB/GOPROXY at their defaults" "build.sh: --verified-toolchain: GOROOT" \
+  GOTOOLCHAIN=local GOSUMDB=sum.golang.org GOPROXY=https://proxy.golang.org -- --check --verified-toolchain --out "$out"
+expect_refusal "refuses to build outside a git checkout" "build.sh: build from a git checkout (only tracked files are built)" \
+  GIT_CEILING_DIRECTORIES="$tmp" -- --check --host-arch-only --out "$out"
 expect_refusal "--host-arch-only refused for a release" \
   "build.sh: --host-arch-only is a --check option (a release builds every architecture)" -- --host-arch-only --out "$out"
 expect_refusal "refuses --out under apps/keyward" "build.sh: refusing to write under apps/keyward/ ($mod/.kh-out)" \
@@ -114,6 +121,20 @@ fi
 if ! after=$(git -C "$REPO" status --porcelain --ignored -- apps/keyward); then ko "git status after the build failed"
 elif [[ "$before" == "$after" ]]; then ok "--check leaves apps/keyward untouched"
 else ko "--check changed apps/keyward"; fi
+
+# B-5: a binary whose own info disagrees with the mode is refused. The module copy
+# becomes a git checkout whose main.go inverts check_build.
+gitc() { env GIT_CEILING_DIRECTORIES="$tmp" git -C "$mod" -c user.name=t -c user.email=t@example.invalid "$@"; }
+cp "$test_slot" "$mod/recipient.txt"
+sed -i 's/ri.present, ri.checkOnly, readHostState()/ri.present, !ri.checkOnly, readHostState()/' "$mod/main.go"
+if grep -q '!ri.checkOnly' "$mod/main.go" && gitc init -q && gitc add -A; then
+  out_main=$out out="$outbase/out-b5"
+  expect_refusal "a binary whose info disagrees with the mode is refused" \
+    "build.sh: the built binary's info does not report \"check_build\":true" -- --check --host-arch-only --out "$out"
+  out=$out_main
+else
+  ko "could not prepare the B-5 info-gate row"
+fi
 
 hostarch=$(go env GOHOSTARCH)
 bin="$out/keyward-host-linux-$hostarch"

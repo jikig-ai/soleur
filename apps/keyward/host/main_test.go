@@ -22,6 +22,7 @@ import (
 	"filippo.io/age"
 	"filippo.io/age/armor"
 
+	"soleur/keyward-host/internal/enroll"
 	"soleur/keyward-host/internal/testkw"
 	"soleur/keyward-host/internal/unlock"
 	"soleur/keyward-host/internal/wire"
@@ -254,7 +255,7 @@ func TestInfoHostState(t *testing.T) {
 	// A pending tmpfs file (it holds R) is reported by phase only.
 	R := bytes.Repeat([]byte{0xA5}, 32)
 	runDir := filepath.Join(h.root, "run-keyward")
-	pend, _ := json.Marshal(map[string]any{"phase": "posted", "label": "prd", "r_b64": base64.StdEncoding.EncodeToString(R)})
+	pend, _ := json.Marshal(enroll.Pending{Phase: enroll.PhasePosted, Label: "prd", R: R})
 	os.WriteFile(filepath.Join(runDir, "enroll-pending.json"), pend, 0o600)
 	rc, out, _ := h.run(nil, "info")
 	if rc != 0 || !strings.Contains(out, `"enroll_pending_phase":"posted"`) ||
@@ -270,6 +271,16 @@ func TestInfoHostState(t *testing.T) {
 	os.Mkdir(stateJSON, 0o700) // read error that is not "absent" or "unparseable"
 	if got := h.info(); got.StateError != "io" {
 		t.Fatalf("unreadable state.json: %+v", got)
+	}
+	os.Remove(stateJSON)
+	if os.Geteuid() != 0 { // root reads through any mode
+		dir := filepath.Join(h.root, "var-lib-keyward")
+		os.Chmod(dir, 0)
+		got := h.info()
+		os.Chmod(dir, 0o700)
+		if got.StateError != "permission" || got.Enrolled != nil {
+			t.Fatalf("state dir not readable: %+v", got)
+		}
 	}
 }
 
@@ -312,34 +323,52 @@ func TestEnrollRefusesUnusableSlot(t *testing.T) {
 	}
 }
 
-// R-1: enroll refuses with any swap listed, or /proc/swaps unreadable: exit 2
-// reason=swap, before harden and stdin, and the tmpfs pending file is deleted.
+// R-1 as amended by R-9: enroll refuses with any swap listed, or /proc/swaps
+// unreadable: exit 2 reason=swap, before harden and stdin. A phase=posted or
+// damaged pending R is deleted (pending_discarded); a phase=enrolled one may be
+// in a keyslot and is kept (pending_kept).
 func TestEnrollRefusesWithSwap(t *testing.T) {
-	for name, swaps := range map[string]*string{
-		"swap listed": ptr("Filename Type Size Used Priority\n/swapfile file 1048572 0 -2\n"),
-		"unreadable":  nil,
+	R := bytes.Repeat([]byte{0x5A}, 32)
+	posted, _ := json.Marshal(enroll.Pending{Phase: enroll.PhasePosted, Label: "prd", R: R})
+	enrolled, _ := json.Marshal(enroll.Pending{Phase: enroll.PhaseEnrolled, Label: "prd", R: R})
+	swapLine := "keyward-host: class=usage reason=swap status=0 op=enroll\n"
+	for name, tc := range map[string]struct {
+		swaps   *string
+		pending []byte
+		warn    string
+		kept    bool
+	}{
+		"swap listed, no pending": {ptr("Filename Type Size Used Priority\n/swapfile file 1048572 0 -2\n"), nil, "", false},
+		"unreadable, posted":      {nil, posted, "pending_discarded", false},
+		"swap listed, damaged":    {ptr("Filename Type Size Used Priority\n/dev/zram0 partition 8 0 100\n"), []byte("{"), "pending_discarded", false},
+		"swap listed, enrolled":   {ptr("Filename Type Size Used Priority\n/swapfile file 1048572 0 -2\n"), enrolled, "pending_kept", true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t, hybridRecipient(t))
-			if swaps == nil {
+			if tc.swaps == nil {
 				os.Remove(filepath.Join(h.root, "swaps"))
 			} else {
-				h.setSwaps(*swaps)
+				h.setSwaps(*tc.swaps)
 			}
 			runDir := filepath.Join(h.root, "run-keyward")
 			os.MkdirAll(runDir, 0o700)
-			for _, n := range []string{"enroll-pending.json", "enroll-pending.json.tmp"} {
-				os.WriteFile(filepath.Join(runDir, n), []byte(`{"phase":"enrolled"}`), 0o600)
+			if tc.pending != nil {
+				os.WriteFile(filepath.Join(runDir, "enroll-pending.json"), tc.pending, 0o600)
+			}
+			want := swapLine
+			if tc.warn != "" {
+				want = "keyward-host: class=warn reason=" + tc.warn + " status=0 op=enroll\n" + swapLine
 			}
 			rc, out, errb := h.run(existingKey, enrollArgs...)
-			if rc != 2 || out != "" || errb != "keyward-host: class=usage reason=swap status=0 op=enroll\n" {
+			if rc != 2 || out != "" || errb != want {
 				t.Fatalf("rc=%d out=%q err=%q", rc, out, errb)
 			}
 			if len(h.order) != 0 || len(h.worker.Requests()) != 0 || len(h.stub.Calls()) != 0 {
 				t.Fatalf("work done before the swap refusal: order %v", h.order)
 			}
-			if ents, _ := os.ReadDir(runDir); len(ents) != 0 {
-				t.Fatalf("pending files not deleted: %v", ents)
+			_, err := os.Stat(filepath.Join(runDir, "enroll-pending.json"))
+			if (err == nil) != tc.kept {
+				t.Fatalf("pending present=%v, want %v", err == nil, tc.kept)
 			}
 		})
 	}
@@ -466,6 +495,7 @@ func TestUsageErrors(t *testing.T) {
 		{"enroll", "--label", "prd", "--device", "dev/x"}, {"enroll", "--label", "prd", "--device", "/dev/../x"},
 		{"unlock", "--label", "prd", "--device", "/dev/x", "--name", "a/b"}, {"unlock", "--label", "prd", "--device", "/dev/x", "extra"},
 		{"unlock", "--label", "dev", "--device", "/dev/x"},
+		{"enroll", "--label", "prd", "--device", "/dev/x", "--deadline", "1801s"}, // R-10: at most windowMaxS
 	} {
 		rc, out, errb := h.run(existingKey, args...)
 		if rc != 2 || out != "" || errb != "keyward-host: class=usage reason=args status=0 op="+args[0]+"\n" {

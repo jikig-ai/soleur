@@ -78,42 +78,51 @@ func workerAnswers(t *testing.T) []workerAnswer {
 			}
 		}
 		for _, body := range bodies {
-			for _, at := range callAt.FindAllStringIndex(body, -1) {
-				if at[0] > 0 && body[at[0]-1] == '.' {
-					continue // res.json(): a method, not the Worker's json() helper
-				}
-				call := body[at[0]:]
-				where := file + ": " + strings.SplitN(call, "\n", 2)[0]
-				if m := refusedLit.FindStringSubmatch(call); m != nil {
-					st, _ := strconv.Atoi(m[1])
-					out = append(out, workerAnswer{where, st, `{"error":"refused","reason":"` + m[2] + `"}`, m[2]})
-					continue
-				}
-				if m := jsonErrLit.FindStringSubmatch(call); m != nil {
-					st, _ := strconv.Atoi(m[1])
-					out = append(out, workerAnswer{where, st, `{"error":"` + m[2] + `"}`, m[2]})
-					continue
-				}
-				if delegated.MatchString(call) {
-					continue
-				}
-				if viaVariable.MatchString(call) {
-					c := reasonConst.FindStringSubmatch(body)
-					if c == nil {
-						t.Errorf("%s: refused(..., reason) without a const reason of literals", where)
-						continue
-					}
-					for _, l := range strLit.FindAllStringSubmatch(c[1], -1) {
-						out = append(out, workerAnswer{where, 500, `{"error":"refused","reason":"` + l[1] + `"}`, l[1]})
-					}
-					continue
-				}
-				if jsonSuccess.MatchString(call) {
-					continue // a 2xx answer, not an error
-				}
-				t.Errorf("unresolved reason expression: %s", where)
-			}
+			out = append(out, extractAnswers(file, body, func(m string) { t.Error(m) })...)
 		}
+	}
+	return out
+}
+
+// extractAnswers reads one scanned body. It reports, through bad, every call
+// whose reason is neither a literal, a delegation to the scanned policy
+// functions, nor a `const reason` of literals.
+func extractAnswers(file, body string, bad func(string)) []workerAnswer {
+	var out []workerAnswer
+	for _, at := range callAt.FindAllStringIndex(body, -1) {
+		if at[0] > 0 && body[at[0]-1] == '.' {
+			continue // res.json(): a method, not the Worker's json() helper
+		}
+		call := body[at[0]:]
+		where := file + ": " + strings.SplitN(call, "\n", 2)[0]
+		if m := refusedLit.FindStringSubmatch(call); m != nil {
+			st, _ := strconv.Atoi(m[1])
+			out = append(out, workerAnswer{where, st, `{"error":"refused","reason":"` + m[2] + `"}`, m[2]})
+			continue
+		}
+		if m := jsonErrLit.FindStringSubmatch(call); m != nil {
+			st, _ := strconv.Atoi(m[1])
+			out = append(out, workerAnswer{where, st, `{"error":"` + m[2] + `"}`, m[2]})
+			continue
+		}
+		if delegated.MatchString(call) {
+			continue
+		}
+		if viaVariable.MatchString(call) {
+			c := reasonConst.FindStringSubmatch(body)
+			if c == nil {
+				bad(where + ": refused(..., reason) without a const reason of literals")
+				continue
+			}
+			for _, l := range strLit.FindAllStringSubmatch(c[1], -1) {
+				out = append(out, workerAnswer{where, 500, `{"error":"refused","reason":"` + l[1] + `"}`, l[1]})
+			}
+			continue
+		}
+		if jsonSuccess.MatchString(call) {
+			continue // a 2xx answer, not an error
+		}
+		bad("unresolved reason expression: " + where)
 	}
 	return out
 }
@@ -154,18 +163,9 @@ func TestWorkerReasonExtractionRefusesUnresolvedCalls(t *testing.T) {
 }
 `)
 	body := funcBody(t, src, "x.js", "handleRelease")
-	var lit, unresolved int
-	for _, at := range callAt.FindAllStringIndex(body, -1) {
-		call := body[at[0]:]
-		switch {
-		case refusedLit.MatchString(call):
-			lit++
-		case delegated.MatchString(call), viaVariable.MatchString(call):
-		default:
-			unresolved++
-		}
-	}
-	if lit != 1 || unresolved != 1 {
-		t.Fatalf("literal %d unresolved %d, want 1 and 1 (comment stripped)", lit, unresolved)
+	var bad []string
+	got := extractAnswers("x.js", body, func(m string) { bad = append(bad, m) })
+	if len(got) != 1 || got[0].want != "body" || len(bad) != 1 || !strings.Contains(bad[0], "unresolved reason expression") {
+		t.Fatalf("answers %+v, refusals %q: want the literal body and one unresolved call (comment stripped)", got, bad)
 	}
 }

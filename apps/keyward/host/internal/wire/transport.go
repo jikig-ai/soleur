@@ -112,6 +112,10 @@ type Error struct {
 	Reason string
 	Status int
 	Op     string
+	// Sent: this attempt or an earlier one in the same Do call got past the
+	// handshake to the request write, so keyward may have received the bytes.
+	// enroll keeps a pending R whenever it is set (R-10). Never printed.
+	Sent bool
 }
 
 func (e *Error) Error() string { return e.Line() }
@@ -197,12 +201,14 @@ func (c *Client) Do(op, path string, body []byte, sig string) (*Reply, *Error) {
 	if op == OpRelease {
 		ceiling = releaseBackoffCap
 	}
-	warned := ""
+	warned, sent := "", false
 	for {
 		rep, e := c.attempt(op, path, body, sig)
 		if e == nil {
 			return rep, nil
 		}
+		sent = sent || e.Sent
+		e.Sent = sent
 		retry := e.Class == ClassNetwork || e.Class == ClassUpstream || (e.Class == ClassNoWindow && op == OpEnroll)
 		if !retry {
 			return nil, e
@@ -234,7 +240,7 @@ func (c *Client) warn(op string, e *Error) {
 // maxResponse bounds the status line, headers and body read from one answer.
 const maxResponse = 64 << 10
 
-func (c *Client) attempt(op, path string, body []byte, sig string) (*Reply, *Error) {
+func (c *Client) attempt(op, path string, body []byte, sig string) (rep *Reply, e *Error) {
 	remaining := c.Deadline.Sub(c.Now())
 	if remaining <= 0 {
 		return nil, &Error{Class: ClassNetwork, Reason: "deadline", Op: op}
@@ -248,6 +254,11 @@ func (c *Client) attempt(op, path string, body []byte, sig string) (*Reply, *Err
 		return nil, e
 	}
 	defer conn.Close()
+	defer func() {
+		if e != nil {
+			e.Sent = true
+		}
+	}()
 
 	req, err := http.NewRequest(http.MethodPost, Origin+path, bytes.NewReader(body))
 	if err != nil {

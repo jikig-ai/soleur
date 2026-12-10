@@ -5,7 +5,7 @@
 - Plan file: knowledge-base/project/plans/2026-12-10-feat-keyward-slice-b-host-enroll-release-plan.md
 - Status: complete
 - run_health_dir: .soleur/runs/feat-one-shot-keyward-slice-b-host-enroll-13762-20261210T103040Z
-- cto_spawns=1 (review dissents D2/D4/D5/B1/AC3/exit codes/B4-B11/unlock bound, 2026-12-10; earlier: ruling gate fixed in main context: row reshape, mechanical rows moved out of the table)
+- cto_spawns=2 (fix-round 1: R-1 swap-deletion dissent + pending-retention rule U1, 2026-12-10; earlier: review dissents D2/D4/D5/B1/AC3/exit codes/B4-B11/unlock bound, 2026-12-10; earlier: ruling gate fixed in main context: row reshape, mechanical rows moved out of the table)
 
 ### Errors
 
