@@ -75,7 +75,7 @@ import { tmpdir } from "os";
 import { spawnSync } from "child_process";
 import { gitCleanEnv } from "./lib/git-clean-env";
 import { INFRA_DIR_VALUE, envKeySetViolation, jobContractViolations, keySetViolation, pinnedStepViolations } from "./lib/pinned-step";
-import { hclBlankText, hclExprText, hclLexText, heredocOpen, memoText, stripCommentsBlankHeredoc, stripCommentsKeepHeredoc, stripHclComments, stripLineComment, stripYamlViaHclRules } from "./lib/hcl-text";
+import { hclBlankText, hclBlockEnd, hclExprText, hclLexText, heredocOpen, memoText, stripCommentsBlankHeredoc, stripCommentsKeepHeredoc, stripHclComments, stripLineComment, stripYamlViaHclRules } from "./lib/hcl-text";
 
 // plugins/soleur/test/ → ../../.. is the worktree (repo) root
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -179,7 +179,8 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // closing line of a multi-line `${…}`; only the graded -out=tfplan plan's targets count; an odd `"` in heredoc text; a `.` split inside `${…}`; a mention after a multi-line `${…}`). Exact: 546.
 // 546 -> 548 (#13826 panel 7, +2): P5p-P5q (a `.` split inside a heredoc interpolation; a comment inside `${…}`).
 // Exact: 548. 548 -> 549 (verification seat, +1): P5r (a heredoc comment ending in `word.`). Exact: grep -cE '^\s*test\(' = 549.
-const TEST_FLOOR = 549;
+// 549 -> 555 (#13917 slice 3, +6): Guard 4 rows G4-1..G4-5 and G4-H1 (hclBlockEnd, the one block-end reader). Exact: grep -cE '^\s*test\(' = 555.
+const TEST_FLOOR = 555;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -249,20 +250,9 @@ function extractTerraformDataResources(
   while ((m = header.exec(stripped)) !== null) {
     const name = m[1];
     const openBrace = header.lastIndex - 1; // index of the `{`
-    // Braces counted outside quoted strings (#13826 panel 4): `["}", x]` is text, not the body's end.
-    const sb = hclBlankText(stripped);
-    let depth = 0;
-    let end = -1;
-    for (let i = openBrace; i < stripped.length; i++) {
-      if (sb[i] === "{") depth++;
-      else if (sb[i] === "}") {
-        depth--;
-        if (depth === 0) {
-          end = i;
-          break;
-        }
-      }
-    }
+    // Braces counted outside quoted strings (#13826 panel 4): `["}", x]` is text, not the body's end. One reader, hclBlockEnd
+    // (#13917 Guard 4); its -1 (never closes) is this function's throw.
+    const end = hclBlockEnd(hclBlankText(stripped), openBrace);
     if (end === -1) {
       throw new Error(`Unbalanced braces for terraform_data.${name}`);
     }
@@ -13017,17 +13007,13 @@ function tfResourceBody(stripped: string[], addr: string, raw?: string[]): strin
   for (const [k, t] of stripped.entries()) {
     const m = new RegExp(`(?:^|\\n)\\s*resource\\s+"${type}"\\s+"${name}"\\s*\\{`).exec(t);
     if (!m) continue;
-    // Braces are counted outside quoted strings (hclLine's blank, same length): `"}"` is text, not the body's end.
-    const sb = hclBlankText(t);
-    let depth = 0;
-    for (let i = m.index + m[0].length - 1; i < t.length; i++) {
-      if (sb[i] === "{") depth++;
-      else if (sb[i] === "}" && --depth === 0) {
-        if (!raw) return t.slice(m.index + m[0].length, i);
-        const lineOf = (x: number) => t.slice(0, x).split("\n").length - 1;
-        return raw[k].split("\n").slice(lineOf(m.index + m[0].length), lineOf(i) + 1).join("\n");
-      }
-    }
+    // Braces are counted outside quoted strings (hclLine's blank, same length): `"}"` is text, not the body's end. One
+    // reader, hclBlockEnd (#13917 Guard 4); a block that never closes (-1) is not this text's body.
+    const i = hclBlockEnd(hclBlankText(t), m.index + m[0].length - 1);
+    if (i === -1) continue;
+    if (!raw) return t.slice(m.index + m[0].length, i);
+    const lineOf = (x: number) => t.slice(0, x).split("\n").length - 1;
+    return raw[k].split("\n").slice(lineOf(m.index + m[0].length), lineOf(i) + 1).join("\n");
   }
   return null;
 }
@@ -14485,5 +14471,88 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
     };
     const d = withBridgeRun((r) => once(r, FIRST_TARGET, "$1 -target=terraform_data.synthetic_h3_install$2"));
     expect(added(d, tf)).toEqual([]);
+  });
+});
+
+// #13917 Guard 4: ONE block-end reader, hclBlockEnd (./lib/hcl-text.ts), for the two routed HCL brace loops
+// (extractTerraformDataResources, tfResourceBody). A `{` or `}` inside a quoted string or a `${…}` template never opens or
+// closes a block, and a block that never closes takes the caller's existing fail-closed arm (a throw, or null). The other
+// brace loops are not routed by ruling G1/G2 (#13940).
+describe("hclBlockEnd: one block-end reader for the routed HCL loops (#13917 Guard 4)", () => {
+  /** One terraform_data body through BOTH routed callers: the extractor's body (braces kept) and tfResourceBody's (inside). */
+  const bothBodies = (hcl: string): [string | undefined, string | null] => {
+    const s = stripCommentsBlankHeredoc(hcl);
+    return [extractTerraformDataResources(s)[0]?.body, tfResourceBody([s], "terraform_data.g4")];
+  };
+  const NEXT = `resource "terraform_data" "g4_next" {\n  input = 2\n}\n`;
+
+  test("G4-1: a `}` inside a quoted string in a terraform_data body does not end the body, in either caller", () => {
+    const hcl = `resource "terraform_data" "g4" {\n  input = ["}", "x"]\n  provisioner "local-exec" { command = "echo }" }\n}\n${NEXT}`;
+    const [ext, tf] = bothBodies(hcl);
+    let checked = 0;
+    for (const body of [ext, tf]) {
+      expect(body).toContain('provisioner "local-exec"');
+      expect(body).not.toContain("g4_next");
+      checked++;
+    }
+    expect(ext).toBe(`{${tf}}`);
+    expectNonEmptyDispatch(checked, 2);
+  });
+
+  test("G4-2: a block that never closes is the caller's fail-closed arm: tfResourceBody returns null, the extractor throws", () => {
+    const hcl = `resource "terraform_data" "g4" {\n  input = 1\n  provisioner "local-exec" { command = "true" }\n`;
+    expect(tfResourceBody([stripCommentsBlankHeredoc(hcl)], "terraform_data.g4")).toBeNull();
+    expect(() => extractTerraformDataResources(stripCommentsBlankHeredoc(hcl))).toThrow("Unbalanced braces for terraform_data.g4");
+  });
+
+  test("G4-3: both routed callers count through hclBlockEnd and keep no brace loop of their own", () => {
+    const src = readFileSync(resolve(import.meta.dir, "terraform-target-parity.test.ts"), "utf8");
+    let checked = 0;
+    for (const name of ["extractTerraformDataResources", "tfResourceBody"]) {
+      const body = new RegExp(`^function ${name}\\([\\s\\S]*?\\n}\\n`, "m").exec(src)?.[0] ?? "";
+      expect(body, `${name} not found at column 0`).not.toBe("");
+      expect(body, name).toContain("hclBlockEnd(");
+      expect(body, name).not.toContain('sb[i] === "{"');
+      expect(body, name).not.toMatch(/depth\s*(?:\+\+|--|[+-]=)/);
+      checked++;
+    }
+    expectNonEmptyDispatch(checked, 2);
+  });
+
+  test("G4-4: a nested block (connection { … }) closes at its own depth and does not end the body", () => {
+    const hcl = `resource "terraform_data" "g4" {\n  connection {\n    type = "ssh"\n    host = "h"\n  }\n  provisioner "remote-exec" { inline = ["true"] }\n}\n${NEXT}`;
+    const [ext, tf] = bothBodies(hcl);
+    let checked = 0;
+    for (const body of [ext, tf]) {
+      expect(body).toContain('provisioner "remote-exec"');
+      expect(body).not.toContain("g4_next");
+      checked++;
+    }
+    expectNonEmptyDispatch(checked, 2);
+  });
+
+  test("G4-5: hclBlockEnd returns -1 unless the index holds a `{`, and the matching `}` index when it does", () => {
+    const text = 'a { b = "}" { c } }\nd';
+    const blank = hclBlankText(text);
+    expect(hclBlockEnd(blank, 0)).toBe(-1);
+    expect(hclBlockEnd(blank, 1)).toBe(-1);
+    expect(hclBlockEnd(blank, -1)).toBe(-1);
+    expect(hclBlockEnd(blank, text.length)).toBe(-1);
+    expect(hclBlockEnd(blank, 2)).toBe(text.lastIndexOf("}"));
+    expect(hclBlockEnd(blank, text.indexOf("{ c"))).toBe(text.indexOf("c }") + 2);
+    expect(hclBlockEnd(hclBlankText("x {\n  y {\n"), 2)).toBe(-1);
+  });
+
+  test("G4-H1 (must-PASS): a template whose string holds a brace, ${jsonencode({a = \"}\"})}, reads as one block", () => {
+    const hcl = `resource "terraform_data" "g4" {\n  input = "\${jsonencode({a = "}"})}"\n  provisioner "local-exec" { command = "true" }\n}\n${NEXT}`;
+    const [ext, tf] = bothBodies(hcl);
+    let checked = 0;
+    for (const body of [ext, tf]) {
+      expect(body).toContain("jsonencode");
+      expect(body).toContain('provisioner "local-exec"');
+      expect(body).not.toContain("g4_next");
+      checked++;
+    }
+    expectNonEmptyDispatch(checked, 2);
   });
 });

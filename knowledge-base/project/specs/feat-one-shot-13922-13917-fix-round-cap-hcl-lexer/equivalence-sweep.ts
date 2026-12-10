@@ -20,7 +20,7 @@
 // Exit 0 = no difference; 1 = differences (each printed); 2 = usage or harness error. Nothing is committed from a run:
 // the capture and both copies live in .sweep-tmp/ and are deleted unless --keep.
 import { spawnSync } from "child_process";
-import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "fs";
+import { closeSync, cpSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, writeFileSync } from "fs";
 import { join, resolve } from "path";
 import { parse as parseYaml } from "yaml";
 
@@ -246,20 +246,55 @@ ${readers.map((r) => `function ${r.old}(...a: any[]): any { __swRec(${JSON.strin
   if (run.status !== 0) die(`the instrumented base suite did not pass; its captures are not a complete record (log: ${join(TMP, "capture-run.log")})`);
 }
 
-function loadCaptures(name: string): Args[] {
+/** Captured tuples, one JSON line each, read lazily (a capture can be gigabytes). */
+function* captureLines(name: string): Generator<Args> {
   const f = join(capDir, `${name}.jsonl`);
-  if (!existsSync(f)) return [];
+  if (!existsSync(f)) return;
   const revive = (_k: string, v: any) => (v && typeof v === "object" && !Array.isArray(v) && v.__swU === 1 && Object.keys(v).length === 1 ? undefined : v);
-  return readFileSync(f, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l, revive) as Args);
+  const fd = openSync(f, "r");
+  const buf = Buffer.alloc(1 << 24);
+  let rest = "";
+  try {
+    for (;;) {
+      const n = readSync(fd, buf, 0, buf.length, null);
+      if (n === 0) break;
+      const chunk = rest + buf.toString("utf8", 0, n);
+      const lines = chunk.split("\n");
+      rest = lines.pop() ?? "";
+      for (const l of lines) if (l) yield JSON.parse(l, revive) as Args;
+    }
+    if (rest) yield JSON.parse(rest, revive) as Args;
+  } finally {
+    closeSync(fd);
+  }
+}
+function countLines(name: string): number {
+  let n = 0;
+  for (const _ of captureLines(name)) n++;
+  return n;
 }
 
 // ---- replay ----
 const replacer = (_k: string, v: unknown) => (v instanceof Map ? { __map: [...v] } : v instanceof Set ? { __set: [...v] } : v);
-function outcome(fn: (...a: any[]) => unknown, args: Args): string {
-  const a = structuredClone(args);
+/** Characters of string data in `v`, stopping once past `cap` (a cheap size probe, no serialisation). */
+function sizeOver(v: unknown, cap: number): boolean {
+  let n = 0;
+  const walk = (x: unknown): boolean => {
+    if (typeof x === "string") n += x.length;
+    else if (Array.isArray(x)) { for (const y of x) if (walk(y)) return true; }
+    else if (x && typeof x === "object") { for (const y of Object.values(x)) if (walk(y)) return true; }
+    return n > cap;
+  };
+  return walk(v);
+}
+/** One reader call's observable outcome: its return value and its arguments afterwards (an in-place mutation, as
+ *  hclLine's `st`), or the thrown message. Arguments over 256K characters are not cloned or re-serialised: none of the
+ *  readers mutates a text or a text array, and copying megabyte tuples twice per call made a replay take minutes. */
+function outcome(fn: (...a: any[]) => unknown, args: Args, large: boolean): string {
+  const a = large ? args : structuredClone(args);
   try {
     const r = fn(...a);
-    return JSON.stringify({ r, a }, replacer);
+    return JSON.stringify(large ? { r } : { r, a }, replacer);
   } catch (e) {
     return JSON.stringify({ err: String((e as Error)?.message ?? e) });
   }
@@ -277,26 +312,29 @@ async function main(): Promise<void> {
     for (const { old, news } of readers) {
       const oldFn = oldMod[old];
       if (typeof oldFn !== "function") die(`base has no top-level reader ${old}`);
-      const caps = capture || useCaptures ? loadCaptures(old) : [];
-      if (useCaptures && caps.length === 0) console.log(`  note: no captured calls for ${old}`);
+      const capN = capture || useCaptures ? countLines(old) : 0;
+      if (useCaptures && capN === 0) console.log(`  note: no captured calls for ${old}`);
       const real = realInputs(old, oldMod);
       for (const nn of news) {
         const newFn = newMod[nn];
         if (typeof newFn !== "function") die(`head has no top-level reader ${nn}`);
         let n = 0;
         let d = 0;
-        for (const [kind, set] of [["captured", caps], ["real", real]] as const) {
+        const t0 = Date.now();
+        const sets: [string, Iterable<Args>][] = [["captured", capN ? captureLines(old) : []], ["real", real]];
+        for (const [kind, set] of sets) {
           for (const args of set) {
             n++;
-            const o = outcome(oldFn, args);
-            const w = outcome(newFn, args);
+            const large = sizeOver(args, 256 * 1024);
+            const o = outcome(oldFn, args, large);
+            const w = outcome(newFn, args, large);
             if (o !== w) {
               d++;
               if (d <= 10) console.log(`  DIFF ${old} -> ${nn} (${kind}): args=${preview(JSON.stringify(args))}\n    old=${preview(o)}\n    new=${preview(w)}`);
             }
           }
         }
-        console.log(`reader ${old} -> ${nn}: captured=${caps.length} real=${real.length} compared=${n} differing=${d}`);
+        console.log(`reader ${old} -> ${nn}: captured=${capN} real=${real.length} compared=${n} differing=${d} (${Math.round((Date.now() - t0) / 1000)}s)`);
         diffs += d;
       }
     }

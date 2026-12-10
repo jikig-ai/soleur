@@ -66,3 +66,37 @@ bun equivalence-sweep.ts --base 6a18b5b24f --use-captures --reader 'stripComment
 | stripComments -> stripYamlViaHclRules | 1704 | 205 | 0 |
 
 Result: **0 differences** (inputs: tf=91, yml=114). Capture run 595 pass / 0 fail. Suite 595 pass, 0 fail; `TEST_FLOOR` unchanged (549).
+
+## Slice 3 — `hclBlockEnd`, routed through `extractTerraformDataResources` and `tfResourceBody`
+
+RED first: the six Guard 4 rows with a throwing `hclBlockEnd` stub: G4-3 (both callers call `hclBlockEnd(`, no inline loop) and G4-5 (the reader's own contract) failed; G4-1, G4-2, G4-4 and G4-H1 passed, as the plan expects (both loops already counted on blank text). GREEN after the reader and the routing.
+
+Invocation (base = slice 2, `185210fb97`):
+
+```text
+bun equivalence-sweep.ts --base 185210fb97 --capture-only --reader extractTerraformDataResources --reader tfResourceBody
+bun equivalence-sweep.ts --base 185210fb97 --use-captures --reader extractTerraformDataResources --reader tfResourceBody
+```
+
+| Reader | Captured | Real | Differing |
+|---|---:|---:|---:|
+| extractTerraformDataResources | 123 | 182 (each `.tf`, through both strippers) | 0 |
+| tfResourceBody | 6208 | 1980 (every declared address per file, with and without `raw`, plus the 68 top-level files together) | 0 |
+
+Result: **0 differences** (inputs: tf=91, yml=114). Capture run 595 pass / 0 fail. Suite 601 pass, 0 fail; `TEST_FLOOR` 549 -> 555 (+6 declarations).
+
+Sweep tool change in this slice: replay reads captures lazily and does not clone or re-serialise an argument tuple over 256K characters (the 6208 `tfResourceBody` tuples are 2.9 GB of JSON; the first replay hit the 600 s timeout). None of the readers mutates a text or a text array; small tuples (such as `hclLine`'s `st`) are still compared after the call.
+
+### Revert checks (slice 3)
+
+Each on a pristine copy of the suite and `lib/` under `.revert-tmp/` (deleted after), running the Guard 4 describe:
+
+| Change applied to the copy | Rows that went RED |
+|---|---|
+| `tfResourceBody` keeps its own inline brace loop (the revert of its routing; Guard 4 row 3) | G4-3 |
+| Mutation 1: both callers pass the raw text to `hclBlockEnd` (braces counted on raw text) | G4-1, G4-H1 |
+| Mutation 2: `hclBlockEnd` returns the last index scanned instead of -1 | G4-2, G4-5 |
+| Mutation 4: `hclBlockEnd` stops at the first `}` at any depth | G4-2, G4-4, G4-5 |
+| Mutation 5: `hclBlockEnd` counts when `blank[open]` is not `{` | G4-5 |
+
+Every mutation turned at least one row RED; the working tree was never edited for these checks.

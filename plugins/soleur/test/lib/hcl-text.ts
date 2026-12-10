@@ -140,3 +140,16 @@ export function heredocAware(text: string, keepBody: boolean): string {
     })
     .join("\n");
 }
+/** The index of the `}` that closes the block whose `{` sits at `open` in `blank`, an hclBlankText output (quoted string
+ *  and `${…}` template text already spaces, so only structural braces count; nesting is counted). Returns -1 when
+ *  `blank[open]` is not `{` (an out-of-range index included) or the block never closes, so each caller maps -1 to its
+ *  own fail-closed arm. Never throws. */
+export function hclBlockEnd(blank: string, open: number): number {
+  if (blank[open] !== "{") return -1;
+  let depth = 0;
+  for (let i = open; i < blank.length; i++) {
+    if (blank[i] === "{") depth++;
+    else if (blank[i] === "}" && --depth === 0) return i;
+  }
+  return -1;
+}
