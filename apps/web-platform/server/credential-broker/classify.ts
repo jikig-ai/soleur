@@ -83,24 +83,35 @@ export function bindHost(req: Pick<InterceptedRequest, "host" | "connectTarget" 
 // ---------------------------------------------------------------------------------------------------------------------------
 
 /**
- * Whether a raw query carries a `_method` override in any spelling (AC-A8): percent-decoded until stable (at most 8 rounds),
- * NFKC-normalized and lowercased, it contains `_method` anywhere (bracketed, a key suffix or prefix, a value), or a key that
- * is `method` after one or more non-alphanumeric characters (canonical.ts's CTO F53 rule). Both checks read the text as it is
- * and again with the invisible characters the host fold removes taken out (CLO C2: a decoded byte-order mark or zero-width
- * space splitting the name must not hide it; reading both forms means the removal only ever refuses more). A plain
- * `method=` key passes.
+ * Whether a raw query carries a method override in any spelling (AC-A8). The query is read three ways, and it is an override
+ * when any reading shows one; adding a reading only ever refuses more:
+ * 1. percent-decoded until stable (at most 8 rounds), NFKC-normalized and lowercased;
+ * 2. that text with the invisible characters the host fold removes taken out (CLO C2: a decoded byte-order mark or zero-width
+ *    space splitting the name must not hide it);
+ * 3. the same pipeline over `decodePercentRunsLegacy`, the floor (CLO counsel condition C1): whatever the pre-review decoder
+ *    refused stays refused (`%E2%80%8Bme%EF%BB%BFthod` is a prefixed `method` only once a run's opening mark is dropped).
+ * A reading shows an override when it contains `_method` anywhere (bracketed, a key suffix or prefix, a value), has a key
+ * that is `method` after one or more non-alphanumeric characters (canonical.ts's CTO F53 rule), or has a key named after an
+ * override header (escalated review of #13848). A plain `method=` key passes. The readings run cheapest first, and the
+ * request-target is capped at MAX_REQUEST_TARGET_CHARS, which bounds the floor's per-run decoding.
  */
 export function isMethodOverrideQuery(query: string): boolean {
   const s = readQuery(query, decodePercent);
-  // Three forms, so each only ever refuses more: as decoded; with the invisible characters removed (`\u200bmethod` is still a
-  // prefixed `method`); and as the e3e5bfe310 decoder read it (CLO counsel review of #13848, C1), which drops a byte-order mark
-  // opening each escape run, so `%E2%80%8Bme%EF%BB%BFthod` stays a prefixed `method`. The refusal set never shrinks below it.
-  return [s, s.replace(INVISIBLE_CHARS, ""), readQuery(query, decodePercentRunsLegacy)].some(
-    (form) => form.includes("_method") || form.split(/[&;]/).some((part) => /^[^a-z0-9]+method(?![a-z0-9_])/.test(part.split("=")[0] ?? "")),
-  );
+  return showsOverride(s) || showsOverride(s.replace(INVISIBLE_CHARS, "")) || showsOverride(readQuery(query, decodePercentRunsLegacy));
 }
 
-/** `+` as a space, percent-decoded until stable, NFKC-normalized and lowercased. */
+const OVERRIDE_QUERY_KEYS: ReadonlySet<string> = new Set(METHOD_OVERRIDE_HEADERS);
+
+/** The override test over one reading of a query (see `isMethodOverrideQuery`). */
+function showsOverride(form: string): boolean {
+  if (form.includes("_method")) return true;
+  return form.split(/[&;]/).some((part) => {
+    const key = part.split("=")[0] ?? "";
+    return /^[^a-z0-9]+method(?![a-z0-9_])/.test(key) || OVERRIDE_QUERY_KEYS.has(normalizeHeaderName(key));
+  });
+}
+
+/** `+` as a space, percent-decoded until stable (at most 8 rounds), NFKC-normalized and lowercased. */
 function readQuery(query: string, decode: (s: string) => string): string {
   let s = query.replace(/\+/g, " ");
   // 8 rounds: a nested encoding deeper than any client or proxy produces still decodes; past it the query is read as it is.
@@ -113,8 +124,10 @@ function readQuery(query: string, decode: (s: string) => string): string {
 }
 
 /**
- * The e3e5bfe310 `decodePercent`, kept word for word as the floor of the override refusal (CLO C1): one `TextDecoder` per
- * escape run, so a byte-order mark at the start of a run is dropped. Used only by `isMethodOverrideQuery`.
+ * The pre-review `decodePercent`, kept word for word as the floor of the override refusal (CLO counsel condition C1, recorded in
+ * knowledge-base/legal/audits/2026-12-counsel-review-11637-pr3b1.md; commit e3e5bfe310 on the PR #13848 branch): one
+ * `TextDecoder` per escape run, so a byte-order mark at the start of a run is dropped. Do not optimize or merge it: it is the
+ * floor because it is unchanged. Used only by `isMethodOverrideQuery`.
  */
 function decodePercentRunsLegacy(s: string): string {
   return s.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
@@ -275,6 +288,11 @@ function isJsonContentType(headers: Headers): boolean {
   return values.length === 1 && /^application\/json(?:\s*;\s*charset="?utf-8"?)?$/.test(values[0].trim().toLowerCase());
 }
 
+function isUploadPackContentType(headers: Headers): boolean {
+  const values = headerValues(headers, "content-type");
+  return values.length === 1 && values[0].trim().toLowerCase() === "application/x-git-upload-pack-request";
+}
+
 const FLUSH = [0x30, 0x30, 0x30, 0x30]; // "0000"
 const isFlushOnly = (b: Uint8Array): boolean => b.length === 4 && FLUSH.every((c, i) => b[i] === c);
 
@@ -317,6 +335,9 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
     case "upload-pack": {
       // F104: decoded as a push's body is (same decoder, same limit); the decoded bytes go to the stand-in check (CTO R6).
       if (encoding === "invalid") return deny(cls, "invalid-action", "encoding");
+      // Escalated review of #13848 (structural map row 6): git's own request type, exactly once, so no form body (which a
+      // Rack-style server reads for `_method` on a POST) reaches a credential. Only refuses more.
+      if (!isUploadPackContentType(input.headers)) return deny(cls, "invalid-action", "content-type");
       if (encoding === "identity") return { outcome: "inject", class: "read", repository };
       const d = decodeGzipMember(input.body, VEND_BODY_CAP_BYTES);
       return d.ok ? { outcome: "inject", class: "read", repository, decoded: d.bytes } : gzipFailure(d.tooLarge, cls);

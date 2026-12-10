@@ -245,7 +245,7 @@ describe("every agent text is printable ASCII (CPO P7)", () => {
   it("the source holds no non-ASCII escape or character in a text (the P7 ellipsis is three dots)", () => {
     const file = resolve(__dirname, "../../server/credential-broker/vend-agent-text.ts");
     const code = stripComments(readFileSync(file, "utf8"), file);
-    // eslint-disable-next-line no-control-regex -- intentional: \x00-\x7e is the printable-ASCII complement under test
+    // eslint-disable-next-line no-control-regex -- intentional: the class flags any character above 0x7e (DEL and non-ASCII)
     expect(code.match(/\\u[0-9a-fA-F]{4}|\\u\{[0-9a-fA-F]+\}|\\x[89a-fA-F][0-9a-fA-F]|[^\x00-\x7e]/g) ?? []).toEqual([]);
   });
 });

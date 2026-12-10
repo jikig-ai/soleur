@@ -172,4 +172,14 @@ C1 is implemented as the audit prescribes. In `apps/web-platform/server/credenti
 
 `apps/web-platform/test/credential-broker/classify.test.ts` adds the four queries above to the "is an override" rows. It also adds a differential test that copies the e3e5bfe310 reading word for word as its fixture and asserts that HEAD refuses every query that reading refuses, over the targeted corpus. That corpus has more than 1,000 refused queries, the test asserts that floor, and none is lost.
 
-The test was red before the change (4 rows and the differential test failed) and is green after it. The broker and adapter suites pass: 27 files, 1,375 tests. N1 is applied: ADR-325's 2026-12-09 amendment now carries a "Superseded in part" pointer to item 1 of the 2026-12-10 amendment. Per the disposition, CI checks C1 from here; no re-attestation is owed.
+The test was red before the change (4 rows and the differential test failed) and is green after it. The broker and adapter suites pass: 27 files, 1,375 tests. N1 is applied: a reader's note directly after ADR-325's 2026-12-09 amendment (outside the quoted text, which is unchanged) points to item 1 of the 2026-12-10 amendment. Per the disposition, CI checks C1 from here; no re-attestation is owed.
+
+## Record: escalated review changes to the refusal (2026-12-10, coordinator)
+
+The escalated review of PR #13848 made three changes to `isMethodOverrideQuery` and its input. Each only refuses more, or leaves the refusal set unchanged, so under condition 5 none reopens the re-screen:
+
+- A request-target longer than `MAX_REQUEST_TARGET_CHARS` (16 KiB, `egress-policy.ts`) is refused as `request-target`. This bounds the floor's per-run decoding on agent bytes (performance P2).
+- A query key named after an override header (`x-http-method-override`, `x-http-method`, `x-method-override`, compared as header names) is refused as `method-override` (structural map row 4).
+- The three readings now run in order and stop at the first that shows an override. The refusal set is the same union.
+
+The `decodePercentRunsLegacy` floor is unchanged. The differential test gained a `%` prefix (the cross-round case), shape rows for the steps all three readings share (the `;`/`&` split, NFKC, 4 to 8 nested escapes), and a count of queries only the floor refuses.

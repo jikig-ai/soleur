@@ -11,6 +11,7 @@ import {
   decodePercent,
   GITHUB_HOST,
   matchPolicy,
+  MAX_REQUEST_TARGET_CHARS,
   normalizeHost,
   parseRequestTarget,
   READ_RULES,
@@ -20,6 +21,7 @@ import {
 } from "@/server/credential-broker/egress-policy";
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
 import { stringLiteralSites } from "../approval/source-scan";
+import { legacyDecodePercent } from "./legacy-decode-percent";
 
 const SERVER = join(__dirname, "..", "..", "server", "credential-broker");
 const target = (raw: string) => {
@@ -96,6 +98,16 @@ describe("normalizeHost (F90, row 38)", () => {
 });
 
 describe("parseRequestTarget (row 42)", () => {
+  // Escalated review of #13848 (perf P2): the cap bounds the per-run decoding of the `_method` floor on agent bytes. It only
+  // refuses more (a target over it is `request-target`), so it does not reopen the CLO 8.1 re-screen.
+  it("refuses a target over MAX_REQUEST_TARGET_CHARS and admits one at the cap", () => {
+    const at = "/repos/acme/widgets/issues?q=" + "a".repeat(MAX_REQUEST_TARGET_CHARS - "/repos/acme/widgets/issues?q=".length);
+    expect(at.length).toBe(MAX_REQUEST_TARGET_CHARS);
+    expect(parseRequestTarget(at)).not.toBeNull();
+    expect(parseRequestTarget(at + "a")).toBeNull();
+    expect(parseRequestTarget("/" + "%41a".repeat(MAX_REQUEST_TARGET_CHARS))).toBeNull();
+  });
+
   it("splits path, segments and query on the exact bytes", () => {
     expect(parseRequestTarget("/repos/acme/widgets/pulls")).toEqual({
       path: "/repos/acme/widgets/pulls",
@@ -339,13 +351,7 @@ describe("egress-policy.ts source (quality P1-c, cq-regex-unicode-separators-esc
 });
 
 /** The pre-review decoder (one regex callback and one TextDecoder per run), kept as the equivalence oracle. */
-function decodePercentReference(s: string): string {
-  return s.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
-    const bytes = new Uint8Array(run.length / 3);
-    for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(run.slice(i * 3 + 1, i * 3 + 3), 16);
-    return new TextDecoder("utf-8").decode(bytes);
-  });
-}
+const decodePercentReference = legacyDecodePercent;
 
 describe("decodePercent: one byte-level pass (review #13848 perf P2, security S1)", () => {
   it.each([

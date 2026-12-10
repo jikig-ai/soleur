@@ -17,7 +17,8 @@ import {
   STRIPPED_HEADERS,
   structuralRefusal,
 } from "@/server/credential-broker/classify";
-import { API_HOST, ARCHIVE_HOST, GITHUB_HOST, UPLOADS_HOST } from "@/server/credential-broker/egress-policy";
+import { API_HOST, ARCHIVE_HOST, decodePercent, GITHUB_HOST, INVISIBLE_CHARS, UPLOADS_HOST } from "@/server/credential-broker/egress-policy";
+import { legacyDecodePercent } from "./legacy-decode-percent";
 import type { CarrierCapabilities } from "@/server/credential-broker/intercept-contract";
 import { VEND_PUSH_MAX_UPDATES } from "@/server/approval/canonical";
 import { VEND_REASONS } from "@/server/credential-broker/vend-audit-keys";
@@ -162,6 +163,19 @@ describe("isMethodOverrideQuery (AC-A8)", () => {
     "%C2%ADm%EF%BB%BFethod=x",
     "-me%EF%BB%BFthod%EF%BB%BF%EF%BB%BFx=1",
     "%E2%80%8Bme%25EF%25BB%25BFthod=x",
+    // Escalated review of #13848 (test-design F1): shapes the BOM corpus never reached, one per shared step all three readings
+    // use. A later segment after `;` or `&` (the split), a fullwidth `m` (NFKC), and `_` nested 4, 6 and 8 deep (the 8 rounds).
+    "a=1;-method=PUT",
+    "a=1&-method=PUT",
+    "-%EF%BD%8Dethod=x",
+    "%2525255Fmethod=x",
+    "%25252525255Fmethod=x",
+    "%252525252525255Fmethod=x",
+    // Escalated review of #13848 (structural map row 4): a query key named after an override header, in any case or with `_`.
+    "x-http-method-override=DELETE",
+    "X-Http-Method-Override=post",
+    "a=1&x-method-override=PATCH",
+    "x-http-method=PUT",
   ])("%j is an override", (q) => {
     expect(isMethodOverrideQuery(q)).toBe(true);
   });
@@ -176,28 +190,37 @@ describe("isMethodOverrideQuery (AC-A8)", () => {
   // CLO counsel review of #13848 (C1): the refusal set may only grow. A word-for-word copy of the e3e5bfe310 reading (one
   // TextDecoder per escape run, which drops a byte-order mark opening the run) is the floor: whatever it refuses, HEAD refuses.
   it("refuses every query the e3e5bfe310 version refused (differential, targeted corpus)", () => {
-    const legacyDecode = (s: string): string =>
-      s.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
-        const bytes = new Uint8Array(run.length / 3);
-        for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(run.slice(i * 3 + 1, i * 3 + 3), 16);
-        return new TextDecoder("utf-8").decode(bytes);
-      });
     const legacyRefuses = (q: string): boolean => {
       let s = q.replace(/\+/g, " ");
       for (let i = 0; i < 8; i++) {
-        const d = legacyDecode(s);
+        const d = legacyDecodePercent(s);
         if (d === s) break;
         s = d;
       }
       s = s.normalize("NFKC").toLowerCase();
       return s.includes("_method") || s.split(/[&;]/).some((part) => /^[^a-z0-9]+method(?![a-z0-9_])/.test(part.split("=")[0] ?? ""));
     };
-    const prefixes = ["", "%E2%80%8B", "%C2%AD", "%E2%81%A0", "%E2%80%8F", "-", "_", "%EF%BB%BF"];
+    // The two newer readings, copied here so the corpus can show it reaches what only the legacy reading refuses.
+    const newerRefuses = (q: string): boolean => {
+      let s = q.replace(/\+/g, " ");
+      for (let i = 0; i < 8; i++) {
+        const d = decodePercent(s);
+        if (d === s) break;
+        s = d;
+      }
+      s = s.normalize("NFKC").toLowerCase();
+      return [s, s.replace(INVISIBLE_CHARS, "")].some(
+        (f) => f.includes("_method") || f.split(/[&;]/).some((part) => /^[^a-z0-9]+method(?![a-z0-9_])/.test(part.split("=")[0] ?? "")),
+      );
+    };
+    // `%` alone as a prefix splices across rounds: `%%EF%BB%BF5Fmethod` is `_method` only once the mark is dropped.
+    const prefixes = ["", "%", "%E2%80%8B", "%C2%AD", "%E2%81%A0", "%E2%80%8F", "-", "_", "%EF%BB%BF"];
     const inserts = ["", "%EF%BB%BF", "%EF%BB%BF%EF%BB%BF", "%25EF%25BB%25BF", "%41%EF%BB%BF", "%E2%80%8B"];
     const tails = ["", "x", "=1", "%EF%BB%BF%EF%BB%BFx", "_", "&a=1"];
     const word = "method";
     const lost: string[] = [];
     let legacyRefused = 0;
+    let legacyOnly = 0;
     for (const p1 of prefixes)
       for (const p2 of prefixes)
         for (let cut = 0; cut <= word.length; cut++)
@@ -206,9 +229,12 @@ describe("isMethodOverrideQuery (AC-A8)", () => {
               const q = p1 + p2 + word.slice(0, cut) + ins + word.slice(cut) + t;
               if (!legacyRefuses(q)) continue;
               legacyRefused++;
+              if (!newerRefuses(q)) legacyOnly++;
               if (!isMethodOverrideQuery(q)) lost.push(q);
             }
     expect(legacyRefused).toBeGreaterThan(1000); // the corpus exercises the floor, not an empty set
+    // ... and reaches queries ONLY the legacy reading refuses, so deleting that reading from classify.ts reds this test.
+    expect(legacyOnly).toBeGreaterThan(100);
     expect(lost.slice(0, 5)).toEqual([]);
   });
 });
@@ -324,10 +350,11 @@ describe("classifyRequest: reads (rows 1, 24, 37, 43)", () => {
     expect(classify({ host, method, requestTarget })).toEqual({ outcome: "inject", class: "read", repository: "acme/widgets" });
   });
 
+  const UP_CT: [string, string] = ["Content-Type", "application/x-git-upload-pack-request"];
   it.each([
-    [[] as Headers, enc("0032want " + SHA("c") + "\n00000009done\n")],
-    [[["Content-Encoding", "gzip"]] as Headers, new Uint8Array(gzipSync(Buffer.from("0009done\n")))],
-    [[["Content-Encoding", "identity"]] as Headers, enc("0009done\n")],
+    [[UP_CT] as Headers, enc("0032want " + SHA("c") + "\n00000009done\n")],
+    [[UP_CT, ["Content-Encoding", "gzip"]] as Headers, new Uint8Array(gzipSync(Buffer.from("0009done\n")))],
+    [[UP_CT, ["Content-Encoding", "identity"]] as Headers, enc("0009done\n")],
   ])("the upload-pack POST is an inject read (%#)", (headers, body) => {
     const gzip = headers.some(([, v]) => v === "gzip");
     // A gzip body comes back decoded, once, for the interceptor's stand-in check (CTO R6).
@@ -342,7 +369,20 @@ describe("classifyRequest: reads (rows 1, 24, 37, 43)", () => {
   // F104 (as amended by CTO R6): the upload-pack POST decodes gzip with the git-push decoder and limit, once, and returns the
   // decoded bytes for the interceptor's stand-in check after the gate; GET/HEAD reads are identity only.
   const uploadPost = (headers: Headers, body: Uint8Array) =>
-    classify({ host: GITHUB_HOST, method: "POST", requestTarget: "/acme/widgets.git/git-upload-pack", headers, body });
+    classify({ host: GITHUB_HOST, method: "POST", requestTarget: "/acme/widgets.git/git-upload-pack", headers: [UP_CT, ...headers], body });
+
+  // Escalated review of #13848 (structural map row 6): git's own request type, exactly once; a form body never reaches a
+  // credential on the one POST route that is not a REST write.
+  it.each([
+    ["no Content-Type", [] as Headers],
+    ["a form Content-Type", [["Content-Type", "application/x-www-form-urlencoded"]] as Headers],
+    ["two Content-Types", [UP_CT, UP_CT] as Headers],
+    ["a receive-pack Content-Type", [["Content-Type", "application/x-git-receive-pack-request"]] as Headers],
+  ])("the upload-pack POST with %s is content-type", (_n, headers) => {
+    expect(
+      classify({ host: GITHUB_HOST, method: "POST", requestTarget: "/acme/widgets.git/git-upload-pack", headers, body: enc("0009done\n") }),
+    ).toEqual({ ...deny("invalid-action", "content-type"), class: "read" });
+  });
 
   it("the upload-pack POST gzip body decoding past the cap is body-too-large; exactly the cap is a read (F104)", () => {
     const over = Buffer.alloc(VEND_BODY_CAP_BYTES + 1, 0x41);

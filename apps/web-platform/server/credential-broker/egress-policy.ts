@@ -108,7 +108,7 @@ function looseName(raw: string): string {
     .normalize("NFKC")
     .toLowerCase()
     .replace(/[\u3002\uff0e\uff61]/g, ".")
-    // eslint-disable-next-line no-control-regex
+    // eslint-disable-next-line no-control-regex -- intentional: the loose reading drops controls, space and DEL
     .replace(/[\x00-\x20\x7f]/g, "")
     .replace(INVISIBLE_CHARS, "");
   const at = h.lastIndexOf("@");
@@ -143,13 +143,20 @@ export interface RequestTarget {
 }
 
 /**
- * Splits a canonical origin-form request-target, or returns null (deny `invalid-action` / `request-target`). Refused: not
- * starting with `/` (absolute-form, authority-form, `*`), any byte outside printable ASCII, `#`, `\`, `;`, a malformed `%`
+ * The longest request-target the core reads (escalated review of #13848, perf P2). It bounds the per-run decoding that the
+ * `_method` floor in classify.ts does on agent bytes; a GitHub request-target is far shorter. Over it the target is refused,
+ * which only refuses more.
+ */
+export const MAX_REQUEST_TARGET_CHARS = 16 * 1024;
+
+/**
+ * Splits a canonical origin-form request-target, or returns null (deny `invalid-action` / `request-target`). Refused: longer
+ * than MAX_REQUEST_TARGET_CHARS, not starting with `/` (absolute-form, authority-form, `*`), any byte outside printable ASCII, `#`, `\`, `;`, a malformed `%`
  * escape anywhere; and in the path `//`, a `.` or `..` segment, `%2e`, `%2f`, `%5c`, `%25` or `%00` in any case. A single
  * trailing slash is kept as an empty last segment (so it matches no exact template).
  */
 export function parseRequestTarget(raw: string): RequestTarget | null {
-  if (typeof raw !== "string" || !raw.startsWith("/")) return null;
+  if (typeof raw !== "string" || raw.length > MAX_REQUEST_TARGET_CHARS || !raw.startsWith("/")) return null;
   if (!/^[\x21-\x7e]+$/.test(raw) || /[#\\;]/.test(raw) || /%(?![0-9a-fA-F]{2})/.test(raw)) return null;
   const q = raw.indexOf("?");
   const path = q === -1 ? raw : raw.slice(0, q);

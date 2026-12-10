@@ -27,7 +27,6 @@ const WORK = join(ROOT, "work");
 const ENV = {
   ...gitFixtureEnv(ROOT),
   HOME: ROOT,
-  GIT_TERMINAL_PROMPT: "0",
   LANG: "C",
   LC_ALL: "C",
 };

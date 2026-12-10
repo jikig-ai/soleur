@@ -1275,7 +1275,7 @@ declare -A FLOOR=(
   ["test/approval/legacy-push-owner-fallback.test.ts"]=138  # #12597: 1 precondition + 15 per-tool cases x 8 tools + 16 exempt-tool cases + 1 cap race (review added the 3 answer-time cases, then the hung-read abort and the answer-time session end)
   ["test/approval/gate-flow-resolver-snapshot.test.ts"]=3
   ["test/approval/canonical.test.ts"]=81
-  ["test/approval/hash-key.test.ts"]=34  # #11637 PR-3b1: row G1-K9 (the injected key's 32-byte check)
+  ["test/approval/hash-key.test.ts"]=34  # #11637 PR-3b1: rows G1-K9 (the injected key's 32-byte check) and G1-K10 (the all-zero key)
   ["test/approval/waiters.test.ts"]=19
   ["test/approval/service.test.ts"]=26
   ["test/approval/migration-180-approval-request.test.ts"]=92
@@ -1500,7 +1500,8 @@ else
 fi
 
 # Anti-vacuity: the floor is a literal directly above its `if`, and reported by printf + exit, never through ok/bad.
-# 922 = 488 checks before the mutant loop (the unconditional harness/control base) + 432 mutants + 2 after the loop
+# 925 = 491 checks before the mutant loop (19 harness + 45 control files + 426 rows with a named detector + harness row b;
+# a rows arm prints it as unconditional-check-base=491) + 432 mutants + 2 after the loop
 # (tracked-status, harness row c). Rows arms enforce the same base floor and then exact range accounting below.
 # Keep MIN_CHECKS directly above a standalone `if` inside the unflagged branch: guard-vacuity-floor slices
 # that pair into an executable mutant, while an `elif` or separated threshold is unconstructible.
@@ -1512,7 +1513,7 @@ if [ "$_seen_rows_flag" = 1 ]; then
     exit 1
   fi
 else
-  MIN_CHECKS=922
+  MIN_CHECKS=925
   if [ "$CHECKED" -lt "$MIN_CHECKS" ]; then
     printf '[FATAL] assertion floor: only %s assertions ran, floor %s: the battery is vacuous\n' "$CHECKED" "$MIN_CHECKS" >&2
     exit 1

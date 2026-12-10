@@ -90,7 +90,7 @@ function concat(parts: readonly Uint8Array[]): Uint8Array {
  * Every C0 and C1 control, DEL and the Unicode line and paragraph separators (security FR-S5): git and a terminal would
  * read each as a line break or an escape, so one text could show as a second `remote:` line.
  */
-// eslint-disable-next-line no-control-regex
+// eslint-disable-next-line no-control-regex -- intentional: these are the characters a reply must not carry
 const LINE_BREAKING = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g;
 
 /** The text as one line of UTF-8 bytes, cut to `MAX_TEXT_BYTES`. */

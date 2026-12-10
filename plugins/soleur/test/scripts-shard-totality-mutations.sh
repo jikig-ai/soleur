@@ -480,6 +480,14 @@ if in_range; then
     'DECLARED_TOTAL=375' \
     RED "approval DECLARED_TOTAL drifts without a rows-matrix re-split" \
     'approval rows entries do not tile'
+  # The TAIL gap, the opposite direction (escalated review of #13848, test-design F3): a battery row added without
+  # growing the last arm. The overshoot row above and the gap rows below never reach the tile check's tail branch,
+  # so this row pins that branch by its own words.
+  extra_row "ROWS-APPROVAL-TAIL-GAP" "$APPROVAL_BATTERY" \
+    'DECLARED_TOTAL=432' \
+    'DECLARED_TOTAL=433' \
+    RED "approval DECLARED_TOTAL grows past the last arm" \
+    'execute in no leg'
 fi
 
 # --- Row 5b: the HEAVY job's leg count disagrees with N ----------------------------------------
