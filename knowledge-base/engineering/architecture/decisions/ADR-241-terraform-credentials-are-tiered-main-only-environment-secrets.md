@@ -1379,6 +1379,7 @@ CTO rulings: `knowledge-base/project/plans/2026-11-20-feat-deploy-trio-consumer-
 - Separated wipe inherits R1 (2026-10-15): #10138, #8609, #6897; ADR-239 Amendment 2026-10-15
 - Deploy-channel consumers migrate to the narrow carrier (2026-11-27): #9294 PR-B, #12810 (PR-A); D11 precedent
 - Deploy Access token to rotate through Cloudflare's native `/rotate` once #13756 merges; mint rows re-dated to 2027-01-31 (2026-12-09): #9294, #13756, #13805
+- Native `/rotate` is the routine path; the id swap is the new-id fallback (2026-12-10): #13824, #9294, #13756, #13805
 
 ### 2026-12-01 (#13102): argv-bearer tier-a residual re-dated to 2026-12-15
 
@@ -1598,3 +1599,19 @@ the caller sets; omitting that field revokes it at once, which is also how a lea
 token id. The two-PR id swap stays the fallback when a new token id is wanted.
 
 Re-date: 2027-01-31 the four cf-access-deploy-token-mint tier-a rows (the mint script's literal `doppler secrets get` readback of CF_ACCESS_CLIENT_ID/SECRET and its test stub) are rotation machinery, not migration residue; running the rotation does not retire them, so before this date they are retired by removing those read shapes or re-dated again (tracked in #13805); the three argv-bearer rows stay with #13102. Ruled by CTO agent, 2026-12-08.
+
+### 2026-12-10 (#13824, #9294): native `/rotate` merged; it is the routine rotation path
+
+No status change. #13756 merged to `main` on 2026-12-10 as commit `990e3745df`, so the condition the 2026-12-09
+entry set ("once #13756 merges") is met. From here:
+
+- Routine rotation of the deploy Access service token: `cf-access-deploy-token-mint.sh --rotate-secret --expires-at
+  <RFC3339Z>` (dry run, then `--apply`). The previous secret keeps working until that time.
+- A leaked secret: `cf-access-deploy-token-mint.sh --rotate-secret --revoke-previous-now`, which revokes the previous
+  secret at once and keeps the token id.
+- The two-PR id swap in the `cloudflare-service-token-rotation` runbook is the fallback only when a new token id is
+  wanted.
+
+Running a rotation does not retire the four cf-access-deploy-token-mint tier-a census rows. They retire only when the
+script's literal readback shapes (and their test stub) leave the files, before the 2027-01-31 fuse the 2026-12-09
+entry set; tracked in #13805.
