@@ -12849,9 +12849,17 @@ const BRIDGE_APPLY_ARGS = ["-auto-approve", "-input=false", BRIDGE_PLANFILE, "2>
 const JUMP_GATE_SOURCE: readonly [string, string] = [`source "\${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"`, "the jump-holder-gate source line"];
 /** The bridge step's logical lines strictly between its plan and its apply, exactly (#12867 J-a, C2). C2's placement and
  *  blocking grammar is owned by tests/scripts/test-jump-holder-gate.sh: a J-a call-line change edits both suites. */
+/** The F8 connector plan guard on a saved plan (#12867 C-a, ruling E): it sits after C2's grade and before C2's bound, so
+ *  the bound stays the line right before the apply. Its placement and refusal grammar are owned by
+ *  tests/scripts/test-bastion-host-replace-gate.sh. */
+const connectorPlanGuard = (planfile: string): readonly [string, string] => [
+  `bash "\${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh" connector-guard-plan ${planfile} || exit 1`,
+  `the F8 connector plan guard on ${planfile}`,
+];
 const BRIDGE_GATE: ReadonlyArray<readonly [string, string]> = [
   JUMP_GATE_SOURCE,
   [`ci_key_rotation_gate ${BRIDGE_PLANFILE} || exit 1`, `the C2 grade of ${BRIDGE_PLANFILE}`],
+  connectorPlanGuard(BRIDGE_PLANFILE),
   [`ci_key_rotation_bound ${BRIDGE_PLANFILE} || exit 1`, `the C2 bound on ${BRIDGE_PLANFILE}`],
 ];
 /** The line right before EVERY graded apply (`apply … tfplan`), in every job: J-a's C2 bound on tfplan. */
@@ -12906,7 +12914,7 @@ const APPLY_CALL: readonly [string, string] = [`source "\${GITHUB_WORKSPACE}/${A
 const STEP_HEAD: ReadonlyArray<readonly [string, string]> = [["set -euo pipefail", "set -euo pipefail"], APPLY_CALL];
 /** The main `Terraform apply` step's lines after STEP_HEAD and before its apply, exactly (#12867 J-a, C2; owned by
  *  tests/scripts/test-jump-holder-gate.sh, frozen in-step here). */
-const MAIN_GATE_TAIL: ReadonlyArray<readonly [string, string]> = [JUMP_GATE_SOURCE, [GRADED_BOUND, "the C2 bound on tfplan"]];
+const MAIN_GATE_TAIL: ReadonlyArray<readonly [string, string]> = [JUMP_GATE_SOURCE, connectorPlanGuard("tfplan"), [GRADED_BOUND, "the C2 bound on tfplan"]];
 /** Both apply steps: their env: keys, exactly. */
 const STEP_ENV_KEYS = ["DOPPLER_TOKEN"];
 const APPLY_WD = "${{ env.INFRA_DIR }}";
@@ -14109,8 +14117,8 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
 
   // #12867 J-a: the bridge is a plan, the C2 gate, then an apply of exactly that saved plan.
   const BRIDGE_APPLY_WANT = `bridge apply line: want exactly "terraform apply ${BRIDGE_APPLY_ARGS.join(" ")} | ${REDACT_FN}"`;
-  const [, [GATE_LINE, GATE_ROLE], [BOUND_LINE, BOUND_ROLE]] = BRIDGE_GATE;
-  const [MAIN_BOUND, MAIN_BOUND_ROLE] = MAIN_GATE_TAIL[1];
+  const [, [GATE_LINE, GATE_ROLE], , [BOUND_LINE, BOUND_ROLE]] = BRIDGE_GATE;
+  const [MAIN_BOUND, MAIN_BOUND_ROLE] = MAIN_GATE_TAIL[2];
   const gateMissing = (line: string, role: string) => `bridge gate: ${role} is not between the plan and the apply (want exactly: ${line})`;
   const tailMissing = (line: string, role: string) => `main prelude: ${role} is not ahead of the main apply (want exactly: ${line})`;
   const MAIN_GRADED = `graded(apply/${MAIN_APPLY_STEP})`;
@@ -14203,7 +14211,7 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
   });
 
   test("M19d5: the C2 bound dropped from the main step's tail is RED (and the graded apply loses its bound)", () => {
-    expect(added(withMainRun((r) => dropLine(r, MAIN_BOUND)))).toEqual([prevIs(JUMP_GATE_SOURCE[0]), tailMissing(MAIN_BOUND, MAIN_BOUND_ROLE)]);
+    expect(added(withMainRun((r) => dropLine(r, MAIN_BOUND)))).toEqual([prevIs(connectorPlanGuard("tfplan")[0]), tailMissing(MAIN_BOUND, MAIN_BOUND_ROLE)]);
   });
 
   test("M19d6: the jump-holder-gate source dropped from the main step's tail is RED", () => {
@@ -14271,6 +14279,7 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
       "main prelude: set -euo pipefail is not ahead of the main apply (want exactly: set -euo pipefail)",
       `main prelude: the apply-refusals source line is not ahead of the main apply (want exactly: ${APPLY_CALL[0]})`,
       'main prelude: the jump-holder-gate source line is not ahead of the main apply (want exactly: source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh")',
+      `main prelude: ${connectorPlanGuard("tfplan")[1]} is not ahead of the main apply (want exactly: ${connectorPlanGuard("tfplan")[0]})`,
       `main prelude: the C2 bound on tfplan is not ahead of the main apply (want exactly: ${GRADED_BOUND})`,
       "step(main): env keys are (none), want exactly DOPPLER_TOKEN",
       "step(main): working-directory is null, want ${{ env.INFRA_DIR }}",
