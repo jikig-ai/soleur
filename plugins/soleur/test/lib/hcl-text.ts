@@ -91,13 +91,20 @@ export function stripLineComment(line: string): string {
 }
 
 const STRIP_COMMENTS = new Map<string, string>();
-/** Every line of `text` through stripLineComment: HCL `#` and `//` line comments cut, line for line. */
-export function stripComments(text: string): string {
+/** Every line of an HCL `text` through stripLineComment: `#` and `//` line comments cut, line for line. */
+export function stripHclComments(text: string): string {
   return memoText(STRIP_COMMENTS, text, (t) => t.split("\n").map(stripLineComment).join("\n"));
 }
-/** stripComments, except that a heredoc body (`<<EOT` / `<<-EOT` to its terminator) is kept verbatim: Terraform
+/** stripHclComments, byte for byte, for a caller that reads YAML or shell text (or a mix). The name records a known
+ *  mismatch rather than fixing it: HCL comment rules are applied to non-HCL text, so a `//` in a URL or a shell
+ *  `${v//x/y}` outside a quoted string is cut as a comment, and YAML's own quoting is not read. A YAML-correct reader
+ *  is #13940. Same body and memo as stripHclComments, so the two agree on every input. */
+export function stripYamlViaHclRules(text: string): string {
+  return memoText(STRIP_COMMENTS, text, (t) => t.split("\n").map(stripLineComment).join("\n"));
+}
+/** stripHclComments, except that a heredoc body (`<<EOT` / `<<-EOT` to its terminator) is kept verbatim: Terraform
  *  interpolates `${…}` there, so a `#` or `//` inside it (a shell comment, a URL) is text, not an HCL comment. Line for
- *  line with stripComments, so a body located in one can be read from the other. */
+ *  line with stripHclComments, so a body located in one can be read from the other. */
 const HD_KEEP = new Map<string, string>();
 const HD_BLANK = new Map<string, string>();
 export function stripCommentsKeepHeredoc(text: string): string {
@@ -107,8 +114,8 @@ export function stripCommentsKeepHeredoc(text: string): string {
 export function heredocOpen(code: string): string {
   return /<<-?\s*([A-Za-z_][\w-]*)\s*$/.exec(code)?.[1] ?? "";
 }
-/** stripComments for STRUCTURE: a heredoc body line is blank (its opener and terminator lines kept), so a brace, a
- *  `locals {` or a `resource` word in heredoc text is not HCL structure. Line for line with stripComments; references
+/** stripHclComments for STRUCTURE: a heredoc body line is blank (its opener and terminator lines kept), so a brace, a
+ *  `locals {` or a `resource` word in heredoc text is not HCL structure. Line for line with stripHclComments; references
  *  are read from stripCommentsKeepHeredoc's text. */
 export function stripCommentsBlankHeredoc(text: string): string {
   return memoText(HD_BLANK, text, (t) => heredocAware(t, false));

@@ -75,7 +75,7 @@ import { tmpdir } from "os";
 import { spawnSync } from "child_process";
 import { gitCleanEnv } from "./lib/git-clean-env";
 import { INFRA_DIR_VALUE, envKeySetViolation, jobContractViolations, keySetViolation, pinnedStepViolations } from "./lib/pinned-step";
-import { hclBlankText, hclExprText, hclLexText, heredocOpen, memoText, stripComments, stripCommentsBlankHeredoc, stripCommentsKeepHeredoc, stripLineComment } from "./lib/hcl-text";
+import { hclBlankText, hclExprText, hclLexText, heredocOpen, memoText, stripCommentsBlankHeredoc, stripCommentsKeepHeredoc, stripHclComments, stripLineComment, stripYamlViaHclRules } from "./lib/hcl-text";
 
 // plugins/soleur/test/ → ../../.. is the worktree (repo) root
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -527,7 +527,7 @@ function bridgelessRangeForJob(
  */
 function terraformDataTargets(text: string): string[] {
   const out: string[] = [];
-  for (const m of stripComments(text).matchAll(
+  for (const m of stripYamlViaHclRules(text).matchAll(
     /-(?:target|replace)=['"]?(?:module\.[A-Za-z0-9_]+\.)*terraform_data\.([A-Za-z0-9_]+)/g,
   )) {
     out.push(m[1]);
@@ -537,7 +537,7 @@ function terraformDataTargets(text: string): string[] {
 
 /** Every `-target=`/`-replace=` of any type — the dispatch floor's input. */
 function countTargets(text: string): number {
-  return [...stripComments(text).matchAll(/-(?:target|replace)=/g)].length;
+  return [...stripYamlViaHclRules(text).matchAll(/-(?:target|replace)=/g)].length;
 }
 
 /**
@@ -579,7 +579,7 @@ function resourceTypesWithProvisioners(
   const types = new Set<string>();
   for (const f of files) {
     let current: string | null = null;
-    for (const line of stripComments(readFileSync(f, "utf8")).split("\n")) {
+    for (const line of stripHclComments(readFileSync(f, "utf8")).split("\n")) {
       const h = line.match(/^resource\s+"([A-Za-z0-9_]+)"\s+"[A-Za-z0-9_]+"\s*\{/);
       if (h) {
         current = h[1];
@@ -1091,7 +1091,7 @@ describe("Guard 1 mutation battery (#7539)", () => {
   });
 
   test("H1: comment-stripping is live (now load-bearing — the matcher is unanchored)", () => {
-    // With an unanchored matcher, stripComments is what keeps a DOCUMENTED
+    // With an unanchored matcher, stripYamlViaHclRules is what keeps a DOCUMENTED
     // target from reading as an applied one. The first draft anchored on
     // `^\s*-target=`, which made this strip a measured no-op.
     const mutant = synth({
@@ -1139,7 +1139,7 @@ describe("comment-strip is load-bearing (SpecFlow 2c non-vacuity)", () => {
     // The comment literal exists in the raw source…
     expect(raw).toContain('connection{type="ssh"}');
     // …and is gone after stripping, so it cannot be mis-parsed.
-    expect(stripComments(raw)).not.toContain('connection{type="ssh"}');
+    expect(stripHclComments(raw)).not.toContain('connection{type="ssh"}');
   });
 
   test("a comment-only resource header does NOT create a phantom resource", () => {
@@ -1149,7 +1149,7 @@ describe("comment-strip is load-bearing (SpecFlow 2c non-vacuity)", () => {
       '#   provisioner "remote-exec" { inline = ["true"] }',
       "# }",
     ].join("\n");
-    const found = extractTerraformDataResources(stripComments(synthetic));
+    const found = extractTerraformDataResources(stripHclComments(synthetic));
     expect(found).toEqual([]);
   });
 });
@@ -1177,7 +1177,7 @@ resource "terraform_data" "synthetic_untargeted_ssh" {
 `;
 
   test("the synthetic resource parses as SSH-provisioned", () => {
-    const parsed = extractTerraformDataResources(stripComments(SYNTHETIC));
+    const parsed = extractTerraformDataResources(stripHclComments(SYNTHETIC));
     expect(parsed).toHaveLength(1);
     expect(parsed[0].name).toBe("synthetic_untargeted_ssh");
     expect(isSshProvisioned(parsed[0].body)).toBe(true);
@@ -1245,7 +1245,7 @@ function extractAllTargets(workflowText: string): Set<string> {
   // line captures identically (no change to prior results). Making quoted targets
   // visible here is what makes the `stripJob` job-aware boundary below LOAD-BEARING
   // rather than an accident of quoting.
-  for (const m of stripComments(workflowText).matchAll(
+  for (const m of stripYamlViaHclRules(workflowText).matchAll(
     /-target=['"]?([a-z0-9_]+\.[A-Za-z0-9_]+)/g,
   )) {
     set.add(m[1]);
@@ -1417,7 +1417,7 @@ function extractJobBlock(workflowText: string, jobId: string): string {
  */
 function extractTargetsWithKeys(text: string): string[] {
   const out: string[] = [];
-  for (const m of stripComments(text).matchAll(
+  for (const m of stripYamlViaHclRules(text).matchAll(
     /-target=(?:'([^']+)'|"([^"]+)"|(\S+))/g,
   )) {
     out.push((m[1] ?? m[2] ?? m[3]).replace(/\\$/, ""));
@@ -1789,7 +1789,7 @@ const AUDIT_PENDING_UNCOVERED = new Set<string>([
 ]);
 
 describe("inngest key rotation derivation (#10540)", () => {
-  const read = (f: string) => stripComments(readFileSync(resolve(INFRA_DIR, f), "utf8"));
+  const read = (f: string) => stripHclComments(readFileSync(resolve(INFRA_DIR, f), "utf8"));
   const APP = ["doppler_secret.inngest_signing_key_prd", "doppler_secret.inngest_event_key_prd"];
   const DEDICATED_IDS = ["random_id.inngest_signing_key_dedicated", "random_id.inngest_event_key_dedicated"];
 
@@ -1808,7 +1808,7 @@ describe("inngest key rotation derivation (#10540)", () => {
 
   /** Transitive resource-reference closure of `roots` over every infra .tf file (config references only). */
   function closure(roots: string[]): Set<string> {
-    const texts = listInfraTfFiles().map((f) => stripComments(readFileSync(f, "utf8")));
+    const texts = listInfraTfFiles().map((f) => stripHclComments(readFileSync(f, "utf8")));
     const declared = new Set(texts.flatMap((t) => extractAllResources(t)));
     const seen = new Set<string>();
     const stack = [...roots];
@@ -1978,7 +1978,7 @@ function rootLeaks(dir: string, seen = new Set<string>()): string[] | null {
   if (tf.length === 0) return null;
   const leaks: string[] = [];
   for (const f of tf) {
-    const text = stripComments(readFileSync(join(abs, f), "utf8"));
+    const text = stripHclComments(readFileSync(join(abs, f), "utf8"));
     for (const m of text.matchAll(LEAKING_RANDOM_DECL)) leaks.push(`${m[1]}.${m[2]}`);
     // A module can hide a declaration: follow LOCAL sources (any other source is unresolvable, so never "clean").
     for (const mod of text.matchAll(/^\s*module\s+"[^"]+"\s*\{[\s\S]*?\bsource\s*=\s*"([^"]+)"/gm)) {
@@ -1993,7 +1993,7 @@ function rootLeaks(dir: string, seen = new Set<string>()): string[] | null {
 }
 /** Resource-reference closure of `roots` over the web-platform infra HCL (what a -target refresh pulls in). */
 function refClosure(roots: string[]): Set<string> {
-  const texts = listInfraTfFiles().map((f) => stripComments(readFileSync(f, "utf8")));
+  const texts = listInfraTfFiles().map((f) => stripHclComments(readFileSync(f, "utf8")));
   const declared = new Set(texts.flatMap((t) => extractAllResources(t)));
   const bodyOf = (addr: string): string => {
     const [type, name] = addr.split(".");
@@ -2226,7 +2226,7 @@ describe("terraform -target parity — ALL managed resources are reachable (non-
 
   beforeAll(() => {
     allResources = listInfraTfFiles().flatMap((f) =>
-      extractAllResources(stripComments(readFileSync(f, "utf8"))),
+      extractAllResources(stripHclComments(readFileSync(f, "utf8"))),
     );
     allTargets = new Set<string>([
       // JOB-AWARE: exclude the dispatch-only jobs
@@ -2317,7 +2317,7 @@ describe("terraform -target parity — ALL managed resources are reachable (non-
     // another job turns this row red.
     const wfText = readFileSync(WEB_PLATFORM_WORKFLOW, "utf8");
     const applyJob = extractJobBlock(wfText, "apply");
-    expect(stripComments(applyJob), "the `apply` job must carry the push clause in its if:").toContain(
+    expect(stripYamlViaHclRules(applyJob), "the `apply` job must carry the push clause in its if:").toContain(
       "github.event_name == 'push'",
     );
     const applyTargets = extractAllTargets(applyJob);
@@ -2397,7 +2397,7 @@ resource "github_actions_secret" "synthetic_forgotten_secret" {
   plaintext_value = var.x
 }
 `;
-    const parsed = extractAllResources(stripComments(synthetic));
+    const parsed = extractAllResources(stripHclComments(synthetic));
     expect(parsed).toEqual(["github_actions_secret.synthetic_forgotten_secret"]);
     const uncovered = parsed.filter(
       (a) =>
@@ -2839,7 +2839,7 @@ describe("terraform `moved`/-target parity — pending moves are accounted for (
 
   beforeAll(() => {
     movedBases = listInfraTfFiles().flatMap((f) =>
-      extractMovedBases(stripComments(readFileSync(f, "utf8"))),
+      extractMovedBases(stripHclComments(readFileSync(f, "utf8"))),
     );
     allTargets = new Set<string>([
       // JOB-AWARE (P0.4 + CTO must-fix 2): the warm_standby job `-target`s
@@ -2884,7 +2884,7 @@ moved {
   to   = hcloud_foo.bar["k"]
 }
 `;
-    const parsed = extractMovedBases(stripComments(synthetic));
+    const parsed = extractMovedBases(stripHclComments(synthetic));
     expect(parsed).toEqual(["hcloud_foo.bar"]); // base extracted, index stripped
     const uncovered = parsed.filter(
       (a) => !allTargets.has(a) && !MOVED_OPERATOR_CONSUMED.has(a),
@@ -2913,7 +2913,7 @@ describe("hcloud_server.web reboot deferral — placement_group_id stays in igno
   // removes this entry ON PURPOSE to take the reboot on a drained host (blue-green);
   // until then it must stay. This static guard fails if a future edit drops it.
   function hcloudServerWebBody(): string {
-    const stripped = stripComments(
+    const stripped = stripHclComments(
       readFileSync(resolve(INFRA_DIR, "server.tf"), "utf8"),
     );
     const header = /resource\s+"hcloud_server"\s+"web"\s*\{/g;
@@ -2957,7 +2957,7 @@ describe("hcloud_server.web reboot deferral — placement_group_id stays in igno
  */
 function extractReplaceAddrs(text: string): string[] {
   const out: string[] = [];
-  for (const m of stripComments(text).matchAll(
+  for (const m of stripYamlViaHclRules(text).matchAll(
     /-replace=(?:'([^']+)'|"([^"]+)"|(\S+))/g,
   )) {
     out.push((m[1] ?? m[2] ?? m[3]).replace(/\\$/, ""));
@@ -3215,7 +3215,7 @@ describe("git-data-host-replace dispatch -target/-replace set (scoped; LUKS volu
     // step documents all of them) must not satisfy a pin.
     const raw = extractStep(gitDataJobBlock, /Terraform apply \(git-data-host -replace\)/);
     expect(raw, "apply step not found in git_data_host_replace").not.toBeNull();
-    const step = stripComments(raw!);
+    const step = stripYamlViaHclRules(raw!);
     // Step shape the flip gate / poll / summary key on, and nothing that tolerates a refusal.
     expect(step).toMatch(/^\s*id: apply$/m);
     expect(step).toMatch(/^\s*if: inputs\.plan_only != true$/m);
@@ -3255,7 +3255,7 @@ describe("git-data-host-replace dispatch -target/-replace set (scoped; LUKS volu
   test("the plan step publishes the mode its gate accepted, once, directly after the gate block (#10137)", () => {
     const raw = extractStep(gitDataJobBlock, /Terraform plan \(scoped git-data-host -replace\)/);
     expect(raw, "plan step not found in git_data_host_replace").not.toBeNull();
-    const step = stripComments(raw!);
+    const step = stripYamlViaHclRules(raw!);
     const publish = "printf 'gate_mode=%s\\n' \"$GATE_MODE\" >> \"$GITHUB_OUTPUT\"";
     expect(step.split(publish).length - 1, "the plan step must publish gate_mode exactly once").toBe(1);
     const gateCall = step.indexOf('if ! git_data_host_replace_gate tfplan.json "$GATE_MODE"; then');
@@ -3380,7 +3380,7 @@ const IL_REPLACE_BODY =
 
 /** The wiring predicate shared by the real-tree pin and its mutants. Returns the failed clauses. */
 function interlockStepProblems(stepRaw: string, opts: { replaceJob: boolean }): string[] {
-  const step = stripComments(stepRaw);
+  const step = stripYamlViaHclRules(stepRaw);
   const bad: string[] = [];
   if (!IL_SOURCE_LINE.test(step)) bad.push("source line");
   const call = step.match(IL_CALL);
@@ -3564,7 +3564,7 @@ describe("host-key pinning: per-PR list, merge-time probe, pin redeploy (#7226)"
 
   for (const job of ["git_data_host_create", "git_data_host_replace"]) {
     test(`${job}: prints ONLY a regex-validated SHA256 fingerprint to the summary after apply`, () => {
-      const block = stripComments(extractJobBlock(wf, job));
+      const block = stripYamlViaHclRules(extractJobBlock(wf, job));
       expect(block).toContain("terraform output -raw git_data_ssh_host_key_fingerprint");
       expect(block).toMatch(/\[\[ "\$fp" =~ \^SHA256:\[A-Za-z0-9\+\/\]\{43\}\$ \]\]; then echo "git-data host key fingerprint: \$fp" >> "\$GITHUB_STEP_SUMMARY"; echo "::notice title=git-data-pin::git-data host key fingerprint: \$fp"; else/);
     });
@@ -3577,7 +3577,7 @@ describe("host-key pinning: per-PR list, merge-time probe, pin redeploy (#7226)"
     // barred is a redeploy JOB or the release-dispatch machinery (gh workflow run /
     // workflow_run polling), which is the 70-minute shape that forced the follower split.
     expect(jobs.filter((j) => /redeploy/.test(j))).toEqual([]);
-    const stripped = stripComments(wf);
+    const stripped = stripYamlViaHclRules(wf);
     expect(stripped).not.toContain("source-run-gate.sh");
     expect(stripped).not.toContain("gh workflow run web-platform-release");
   });
@@ -3631,7 +3631,7 @@ describe("host-key pinning: per-PR list, merge-time probe, pin redeploy (#7226)"
     expect(isWriter("env:\n  INFRA_DIR: apps/web-platform/infra\n        run: terraform plan -out=tfplan")).toBe(false);
     const writers = readdirSync(dir)
       .filter((f) => f.endsWith(".yml"))
-      .filter((f) => isWriter(stripComments(readFileSync(join(dir, f), "utf8"))));
+      .filter((f) => isWriter(stripYamlViaHclRules(readFileSync(join(dir, f), "utf8"))));
     expect(writers).toEqual([]);
   });
 
@@ -3649,7 +3649,7 @@ describe("host-key pinning: per-PR list, merge-time probe, pin redeploy (#7226)"
     const found = readdirSync(dir)
       .filter((f) => f.endsWith(".yml"))
       .filter((f) => {
-        const t = stripComments(readFileSync(join(dir, f), "utf8"));
+        const t = stripYamlViaHclRules(readFileSync(join(dir, f), "utf8"));
         const plans = /terraform\s+(-chdir=\S+\s+)?(plan|apply)\b/.test(t);
         return plans && MAIN_ROOT_FORMS.some((re) => re.test(t));
       })
@@ -3730,12 +3730,12 @@ describe("host-key pinning: per-PR list, merge-time probe, pin redeploy (#7226)"
     // The ONE script-planner predicate: the real-tree loop and the fixture rows below both call it.
     // readScript(rel) returns the script's text, or null when no such file exists.
     const isScriptPlanner = (workflowText: string, readScript: (rel: string) => string | null): boolean => {
-      const t = stripComments(workflowText);
+      const t = stripYamlViaHclRules(workflowText);
       const rootInWorkflow = MAIN_ROOT_FORMS.some((re) => re.test(t));
       return scriptCalls(t).some((rel) => {
         const raw = readScript(rel);
         if (raw === null) return false;
-        const st = stripComments(raw);
+        const st = stripYamlViaHclRules(raw);
         // The root may be named by the workflow (INFRA_DIR), the script, or the script's own home.
         const namesRoot = rootInWorkflow || rel.startsWith("apps/web-platform/infra/")
           || /apps\/web-platform\/infra(?![\w\/-])/.test(st);
@@ -3937,7 +3937,7 @@ const WEB_HOST_BIRTH_PER_MERGE_COVERED = [
  */
 function extractEscapedQuotedTargets(text: string): string[] {
   const out: string[] = [];
-  for (const m of stripComments(text).matchAll(/-target="((?:[^"\\]|\\.)*)"/g)) {
+  for (const m of stripYamlViaHclRules(text).matchAll(/-target="((?:[^"\\]|\\.)*)"/g)) {
     // Unescape so the result reads like the address terraform receives.
     out.push(m[1].replace(/\\"/g, '"'));
   }
@@ -4153,7 +4153,7 @@ describe("web-host-create dispatch -target set + birth-gate pairing (#6730)", ()
   // twin is bound to its workflow copy; this one had no binding at all, so renaming web-1 in var.web_hosts /
   // the attachment would leave the refusal pointing at a stale string and reopen the #6964 stranding.
   const luksAttachmentKey = (tf: string): string => {
-    const code = stripComments(tf);
+    const code = stripHclComments(tf);
     const start = code.indexOf('resource "hcloud_volume_attachment" "workspaces_luks"');
     if (start === -1) throw new Error("hcloud_volume_attachment.workspaces_luks not found");
     const body = code.slice(start, code.indexOf("\n}\n", start));
@@ -4244,7 +4244,7 @@ const WEB_HOST_REPLACE_PRESERVED = [
  */
 function extractEscapedQuotedReplaceAddrs(text: string): string[] {
   const out: string[] = [];
-  for (const m of stripComments(text).matchAll(/-replace="((?:[^"\\]|\\.)*)"/g)) {
+  for (const m of stripYamlViaHclRules(text).matchAll(/-replace="((?:[^"\\]|\\.)*)"/g)) {
     out.push(m[1].replace(/\\"/g, '"'));
   }
   return out;
@@ -4533,7 +4533,7 @@ describe("github_repository_environment declares a non-empty reviewers.users (DP
     const re =
       /resource\s+"github_repository_environment_deployment_policy"\s+"[A-Za-z0-9_]+"\s*\{([\s\S]*?)\n\}/g;
     for (const file of files) {
-      const stripped = stripComments(readFileSync(file, "utf8"));
+      const stripped = stripHclComments(readFileSync(file, "utf8"));
       let m: RegExpExecArray | null;
       re.lastIndex = 0;
       while ((m = re.exec(stripped)) !== null) {
@@ -4617,7 +4617,7 @@ describe("github_repository_environment declares a non-empty reviewers.users (DP
       /resource\s+"github_repository_environment"\s+"([A-Za-z0-9_]+)"\s*\{/g;
     const envs: { name: string; users: string; body: string }[] = [];
     for (const file of listInfraTfFiles()) {
-      const stripped = stripComments(readFileSync(file, "utf8"));
+      const stripped = stripHclComments(readFileSync(file, "utf8"));
       let m: RegExpExecArray | null;
       while ((m = header.exec(stripped)) !== null) {
         const name = m[1];
@@ -4775,7 +4775,7 @@ describe("github_repository_environment declares a non-empty reviewers.users (DP
     const re =
       /resource\s+"github_actions_environment_(?:secret|variable)"\s+"([A-Za-z0-9_]+)"\s*\{([\s\S]*?)\n\}/g;
     for (const file of listInfraTfFiles()) {
-      const stripped = stripComments(readFileSync(file, "utf8"));
+      const stripped = stripHclComments(readFileSync(file, "utf8"));
       re.lastIndex = 0;
       let m: RegExpExecArray | null;
       while ((m = re.exec(stripped)) !== null) {
@@ -4970,7 +4970,7 @@ describe("publish-path jobs declare a main-only admission environment (#8780)", 
 describe("key-rotate-approval env + egress PREVIOUS secret are per-merge -targeted (#11923, #11920)", () => {
   const wf = readFileSync(WEB_PLATFORM_WORKFLOW, "utf8");
   const savedPlan = commandIn(
-    stripComments(extractJobBlock(wf, "apply")),
+    stripYamlViaHclRules(extractJobBlock(wf, "apply")),
     /^\s*terraform plan\b.*-out=tfplan/,
   );
   const planTargets = extractAllTargets(savedPlan);
@@ -5106,7 +5106,7 @@ describe("registry-luks-recut dispatch -target/-replace set (#6929)", () => {
 // per-merge view), stripShellLineComments and joinContinuations (comment strip, continuation fold).
 //
 // Comment policy: ONLY whole-line `#` comments are removed. A trailing `# ...` is KEPT: shell has `$#`, `${#a[@]}`
-// and `"a #b"`, so a quote-unaware trailing-comment strip (stripComments) would let `echo "$#"; terraform ... -replace=X`
+// and `"a #b"`, so a quote-unaware trailing-comment strip (stripYamlViaHclRules) would let `echo "$#"; terraform ... -replace=X`
 // hide its own flag. The cost is a conservative false RED on a trailing comment that spells a flag, which is fixable
 // in review; the alternative is a fail-open scan.
 const SOLE_COPY_ADDRS = [
@@ -5409,7 +5409,7 @@ describe("inngest dispatch surfaces after the backstop retirement (#8285 PR B)",
     expect(workflows.length).toBeGreaterThan(10); // non-vacuity: the directory scan reached the workflows
     for (const f of workflows) {
       const text = readFileSync(resolve(dir, f), "utf8");
-      const code = stripComments(text);
+      const code = stripYamlViaHclRules(text);
       expect(JOB.test(text), `${f}: retired job key`).toBe(false);
       expect(OPTION.test(text), `${f}: retired apply_target option`).toBe(false);
       // `phase` is a generic word: only the retired job's workflow could have carried it, so it is scoped to the
@@ -5437,7 +5437,7 @@ describe("inngest dispatch surfaces after the backstop retirement (#8285 PR B)",
     // Non-vacuity: the check resolves a path that DOES exist, so an always-false existsSync would not pass it.
     expect(existsSync(resolve(REPO_ROOT, "apps/web-platform/infra/inngest-redis-luks.tf"))).toBe(true);
     for (const rel of GONE) expect(existsSync(resolve(REPO_ROOT, rel)), `${rel} was deleted by #8285 PR B`).toBe(false);
-    const vars = stripComments(readFileSync(resolve(INFRA_DIR, "variables.tf"), "utf8"));
+    const vars = stripHclComments(readFileSync(resolve(INFRA_DIR, "variables.tf"), "utf8"));
     expect(vars).toMatch(/variable "inngest_redis_volume_size"/); // non-vacuity: a live sibling variable is found
     expect(vars).not.toMatch(/variable\s+"inngest_backstop_/);
   });
@@ -6773,7 +6773,7 @@ describe("cf-lb-overlay arms: -target ⊆ gate allow-set, invocation + ordering 
   test("ga_monitor_https is dispatch-only, reviewer-gated, and grades the saved plan with the https grader BEFORE the apply", () => {
     const raw = job("ga_monitor_https");
     expect(raw, "ga_monitor_https job must exist").not.toEqual("");
-    const block = stripComments(raw);
+    const block = stripYamlViaHclRules(raw);
     expect(block).toContain("github.event_name == 'workflow_dispatch' && inputs.arm == 'ga-monitor-https'");
     expect(block).toMatch(/^\s*environment: web-platform-infra-apply\s*$/m);
     expect(block).toContain("MOVE-GA-LB-MONITOR-HTTPS");
@@ -6801,7 +6801,7 @@ describe("cf-lb-overlay arms: -target ⊆ gate allow-set, invocation + ordering 
   });
 
   test("ga_monitor_https requires BOTH origins healthy after the apply (a one-origin read is not a verdict)", () => {
-    const block = stripComments(job("ga_monitor_https"));
+    const block = stripYamlViaHclRules(job("ga_monitor_https"));
     expect(block).toContain('if [[ "$ORIGINS" -ge 2 && "$HEALTH" == "true" ]]; then');
     expect(block).toContain('if [[ "$ORIGINS" -lt 2 ]]; then');
   });
@@ -6827,7 +6827,7 @@ describe("cf-lb-overlay arms: -target ⊆ gate allow-set, invocation + ordering 
   });
 
   test("ga_pool_update invokes the grader with the dispatch mode, BEFORE the apply", () => {
-    const block = stripComments(job("ga_pool_update"));
+    const block = stripYamlViaHclRules(job("ga_pool_update"));
     // A dropped mode argument would grade every serve plan with the drain pin —
     // fail-closed by accident, not by contract. The call must carry the mode env.
     const CALL = /cf_lb_gate_ga_pool_update "\$RUNNER_TEMP\/ga-pool-update-plan\.json" "\$\{POOL_UPDATE_MODE\}"/;
@@ -6895,7 +6895,7 @@ describe("cf-lb-overlay arms: -target ⊆ gate allow-set, invocation + ordering 
  */
 describe("inngest_host dispatch: shape gate wired and allow-set === -target set (#6894)", () => {
   const wf = readFileSync(WEB_PLATFORM_WORKFLOW, "utf8");
-  const jobBlock = stripComments(extractJobBlock(wf, "inngest_host"));
+  const jobBlock = stripYamlViaHclRules(extractJobBlock(wf, "inngest_host"));
   const CALL = /^\s*if ! inngest_host_shape_gate tfplan\.json; then$/m;
 
   test("sources and CALLS inngest_host_shape_gate, with no ack-destroy bypass", () => {
@@ -6980,7 +6980,7 @@ describe("flip-token split: gate lockstep and the pre-destroy size gate", () => 
   });
 
   test("the final -target line still carries the redaction pipe, and only that line (the command ends there)", () => {
-    const job = stripComments(extractJobBlock(wf, "inngest_host"));
+    const job = stripYamlViaHclRules(extractJobBlock(wf, "inngest_host"));
     const cmd = commandIn(job, /^\s*terraform plan\b.*-out=tfplan/);
     const lines = cmd.split("\n");
     expect(lines[lines.length - 1]).toMatch(/-target='doppler_service_token\.inngest' 2>&1 \| tf_redact_random_ids$/);
@@ -7005,7 +7005,7 @@ describe("flip-token split: gate lockstep and the pre-destroy size gate", () => 
   /** The budget step out of a (raw or mutated) workflow text: comment-stripped, from its `- name:` line
    *  to the next sibling step. Throws unless exactly one such step exists. */
   function budgetStepOf(workflowText: string): { job: string; step: string } {
-    const job = stripComments(extractJobBlock(workflowText, "inngest_host_replace"));
+    const job = stripYamlViaHclRules(extractJobBlock(workflowText, "inngest_host_replace"));
     const lines = job.split("\n");
     const starts = lines.map((l, i) => (l.trim() === BUDGET_STEP_TITLE ? i : -1)).filter((i) => i >= 0);
     if (starts.length !== 1) throw new Error(`budgetStepOf: ${starts.length} budget steps, expected 1`);
@@ -7084,7 +7084,7 @@ describe("flip-token split: gate lockstep and the pre-destroy size gate", () => 
   });
 
   test("the mid-replace recovery error points at the runbook matrix and names the owner go; it does not route by server presence", () => {
-    const job = stripComments(extractJobBlock(wf, "inngest_host_replace"));
+    const job = stripYamlViaHclRules(extractJobBlock(wf, "inngest_host_replace"));
     const line = job.split("\n").find((l) => l.includes("failed mid-replace")) ?? "";
     expect(line).not.toBe("");
     expect(line).toContain("Recover per the runbook recovery matrix");
@@ -7125,7 +7125,7 @@ function commandIn(jobBlock: string, start: RegExp): string {
  */
 describe("#8754 inngest firewall attachment forget rides the per-merge saved plan", () => {
   const ADDR = "hcloud_firewall_attachment.inngest";
-  const applyJob = stripComments(extractJobBlock(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8"), "apply"));
+  const applyJob = stripYamlViaHclRules(extractJobBlock(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8"), "apply"));
   const savedPlan = commandIn(applyJob, /^\s*terraform plan\b.*-out=tfplan/);
   const postBridge = commandIn(applyJob, /^\s*terraform plan -input=false -out=ssh-stage\.tfplan \\$/);
 
@@ -7215,7 +7215,7 @@ describe("betteruptime_team_member.ops is forgotten, never destroyed (FIX B hand
   });
 
   test("(c) the forget's exact -target rides the saved plan, not the post-bridge apply", () => {
-    const applyJob = stripComments(extractJobBlock(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8"), "apply"));
+    const applyJob = stripYamlViaHclRules(extractJobBlock(readFileSync(WEB_PLATFORM_WORKFLOW, "utf8"), "apply"));
     const savedPlan = commandIn(applyJob, /^\s*terraform plan\b.*-out=tfplan/);
     const postBridge = commandIn(applyJob, /^\s*terraform plan -input=false -out=ssh-stage\.tfplan \\$/);
     expect(extractAllTargets(savedPlan).has("hcloud_firewall_attachment.web")).toBe(true); // non-vacuity
@@ -7234,18 +7234,18 @@ describe("betteruptime_team_member.ops is forgotten, never destroyed (FIX B hand
  */
 describe("#8754 PR-B standing tail converges on the per-merge saved plan", () => {
   const wf = readFileSync(WEB_PLATFORM_WORKFLOW, "utf8");
-  const savedPlan = commandIn(stripComments(extractJobBlock(wf, "apply")), /^\s*terraform plan\b.*-out=tfplan/);
+  const savedPlan = commandIn(stripYamlViaHclRules(extractJobBlock(wf, "apply")), /^\s*terraform plan\b.*-out=tfplan/);
   const planTargets = extractAllTargets(savedPlan);
   // Every workflow that runs terraform against this root, comment-stripped.
   const writeSurface = [WEB_PLATFORM_WORKFLOW, DEPLOY_PIPELINE_FIX_WORKFLOW]
-    .map((p) => stripComments(readFileSync(p, "utf8")))
+    .map((p) => stripYamlViaHclRules(readFileSync(p, "utf8")))
     .join("\n");
   // Terraform accepts `-target=ADDR` and `-target ADDR`; extractAllTargets sees only the first.
   // The leading `[a-z]` skips `--target 127.0.0.1:5000`-style flags of other tools.
   const anyFormTargets = new Set(
     [...writeSurface.matchAll(/(?<![\w-])--?target(?:=|\s+)['"]?([a-z][a-z0-9_]*\.[A-Za-z0-9_]+)/g)].map((m) => m[1]),
   );
-  const tf = (name: string): string => stripComments(readFileSync(join(INFRA_DIR, name), "utf8"));
+  const tf = (name: string): string => stripHclComments(readFileSync(join(INFRA_DIR, name), "utf8"));
   // The body of the first top-level block whose header matches, brace-matched. "" when absent, so
   // a renamed or deleted block reds the row that reads it instead of passing on nothing.
   const block = (text: string, header: RegExp): string => {
@@ -7258,7 +7258,7 @@ describe("#8754 PR-B standing tail converges on the per-merge saved plan", () =>
     }
     return "";
   };
-  const allTf = listInfraTfFiles().map((f) => stripComments(readFileSync(f, "utf8"))).join("\n");
+  const allTf = listInfraTfFiles().map((f) => stripHclComments(readFileSync(f, "utf8"))).join("\n");
   const missingFrom = (addrs: string[], set: Set<string>): string[] => addrs.filter((a) => !set.has(a));
   const presentIn = (addrs: string[], set: Set<string>): string[] => addrs.filter((a) => set.has(a));
 
@@ -7309,7 +7309,7 @@ describe("#8754 PR-B standing tail converges on the per-merge saved plan", () =>
   test("token_drift is ordered after every inventory-named doppler_config that is a per-merge target, and never after an operator-applied exclusion (#11857)", () => {
     // The pure check, so the same code runs on the real tree and on the synthetic mutants below.
     const orderingProblems = (hcl: string, inventory: string[], targets: Set<string>, excl: Set<string>) => {
-      const src = stripComments(hcl);
+      const src = stripHclComments(hcl);
       const tok = block(src, /^resource\s+"doppler_service_token"\s+"token_drift"\s*\{/m);
       const dm = /^\s*depends_on\s*=\s*\[([^\]]*)\]/m.exec(tok);
       const deps = new Set(dm ? [...dm[1].matchAll(/\b[a-z][a-z0-9_]*\.[A-Za-z0-9_]+\b/g)].map((m) => m[0]) : []);
@@ -7550,7 +7550,7 @@ describe("#8754 PR-B standing tail converges on the per-merge saved plan", () =>
     expect(hmacShapeProblems(tf("proxy-hello-hmac.tf"))).toEqual([]);
     // Nothing outside proxy-hello-hmac.tf may reference the pair: an `output` (or a local, or another resource's
     // attribute) in a sibling file would print or forward the key without tripping the one-file shape pin above.
-    expect(strayHelloReferences(listInfraTfFiles().filter((f) => !f.endsWith("/proxy-hello-hmac.tf")).map((f) => [f, stripComments(readFileSync(f, "utf8"))]))).toEqual([]);
+    expect(strayHelloReferences(listInfraTfFiles().filter((f) => !f.endsWith("/proxy-hello-hmac.tf")).map((f) => [f, stripHclComments(readFileSync(f, "utf8"))]))).toEqual([]);
   });
 
   test("mutation battery over the hello-pair predicates: every clause and both pair members turn the guard red, and each mutation landed", () => {
@@ -7625,9 +7625,9 @@ describe("#8754 PR-B standing tail converges on the per-merge saved plan", () =>
  */
 describe("#8714 5.4 GHCR minter retirement: bare -targets destroy the four Doppler objects", () => {
   const wf = readFileSync(WEB_PLATFORM_WORKFLOW, "utf8");
-  const savedPlan = commandIn(stripComments(extractJobBlock(wf, "apply")), /^\s*terraform plan\b.*-out=tfplan/);
+  const savedPlan = commandIn(stripYamlViaHclRules(extractJobBlock(wf, "apply")), /^\s*terraform plan\b.*-out=tfplan/);
   const planTargets = extractAllTargets(savedPlan);
-  const allTf = listInfraTfFiles().map((f) => stripComments(readFileSync(f, "utf8"))).join("\n");
+  const allTf = listInfraTfFiles().map((f) => stripHclComments(readFileSync(f, "utf8"))).join("\n");
   const RETIRED: Array<[string, string]> = [
     ["doppler_secret", "ghcr_read_user"],
     ["doppler_secret", "ghcr_read_token"],
@@ -7674,7 +7674,7 @@ describe("#8714 5.4 GHCR minter retirement: bare -targets destroy the four Doppl
     expect(files.some((f) => f.endsWith("/sentry/cron-monitors.tf"))).toBe(true); // the walk recursed
     // The regex matches the retirement note in inngest-host.tf before comment-stripping (non-vacuity).
     expect(TOKEN.test(readFileSync(resolve(INFRA_DIR, "inngest-host.tf"), "utf8"))).toBe(true);
-    const hits = files.filter((f) => TOKEN.test(stripComments(readFileSync(f, "utf8"))));
+    const hits = files.filter((f) => TOKEN.test(stripHclComments(readFileSync(f, "utf8"))));
     expect(hits.map((f) => f.slice(INFRA_DIR.length + 1))).toEqual([]);
   });
 
@@ -9491,7 +9491,7 @@ function armOneCalls(scriptText: string): Array<{ addr: string; deadline: number
 function heartbeatWindows(): Record<string, number> {
   const out: Record<string, number> = {};
   for (const f of listInfraTfFiles()) {
-    const text = stripComments(readFileSync(f, "utf8"));
+    const text = stripHclComments(readFileSync(f, "utf8"));
     for (const m of text.matchAll(/resource\s+"betteruptime_heartbeat"\s+"([a-z0-9_]+)"\s*\{([\s\S]*?)\n\}/g)) {
       const period = /^\s*period\s*=\s*(\d+)/m.exec(m[2]);
       const grace = /^\s*grace\s*=\s*(\d+)/m.exec(m[2]);
@@ -9678,7 +9678,7 @@ describe("the ARM gate's deadlines fit its job", () => {
     // testdesign 8 / 7: the ARM test only asserts `deadline <= window - reserve`, which holds for ANY grace >= 0 and any email flag, so
     // `email = false` (with `policy_id = null` on the free tier nobody is told the detector died), `grace = 60` or `period = 3600`
     // all stayed green. And a renamed `doppler_secret` leaves the env files naming a key that no secret carries.
-    const tf = stripComments(readFileSync(join(INFRA_DIR, "web-probe.tf"), "utf8"));
+    const tf = stripHclComments(readFileSync(join(INFRA_DIR, "web-probe.tf"), "utf8"));
     const block = (type: string, name: string): string => {
       const m = new RegExp(`resource\\s+"${type}"\\s+"${name}"\\s*\\{([\\s\\S]*?)\\n\\}`).exec(tf);
       if (!m) throw new Error(`web-probe.tf has no resource ${type}.${name}`);
@@ -9704,7 +9704,7 @@ describe("the ARM gate's deadlines fit its job", () => {
     const envwrite = readFileSync(join(INFRA_DIR, "web-probe-envwrite.sh"), "utf8");
     expect(envwrite).toContain('"WEB_BASH_SYNTHETIC_URL_${HOST_UPPER}"');
     expect(envwrite).toMatch(/^HOST_UPPER="\$\(printf '%s' "\$SOLEUR_HOST_KEY" \| tr 'a-z-' 'A-Z_'\)"$/m);
-    const server = stripComments(readFileSync(join(INFRA_DIR, "server.tf"), "utf8"));
+    const server = stripHclComments(readFileSync(join(INFRA_DIR, "server.tf"), "utf8"));
     for (const host of ["web-1", "web-2"]) {
       expect(server).toContain(`'WEB_BASH_SYNTHETIC_URL_\${upper(replace("${host}", "-", "_"))}'`);
     }
@@ -10027,7 +10027,7 @@ describe("Guard 2 mutation battery (#7587)", () => {
 const LUKS_FILTER = resolve(REPO_ROOT, "tests/scripts/lib/destroy-guard-filter-web-platform.jq");
 const WEB_PASSPHRASE_PAIR = ["random_password.workspaces_luks_web", "doppler_secret.workspaces_luks_web_key"];
 const escRe = (a: string) => a.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
-/** Whole-line `#` comments out. (stripComments is HCL-flavoured and also eats `//`, which shell lines may contain.) */
+/** Whole-line `#` comments out. (stripYamlViaHclRules applies HCL comment rules and also eats `//`, which shell lines may contain.) */
 // Blanks are space and tab only, as bash reads them: `\s` would also take U+00A0, so `<U+00A0># x || terraform state rm
 // …` would read as a comment while bash runs the state rm (#13826 panel 4, the same fix as logicalRunLines).
 const stripShellLineComments = (t: string) =>
@@ -10290,7 +10290,7 @@ describe("the web-class passphrase pair is reachable only from the apply job, wh
       const text = extractJobBlock(wf, id);
       expect(text, `job ${id} must extract non-empty`).not.toEqual("");
       // Scan the JOINED logical lines: a `\`-continuation between the flag and its value must not evade the scan.
-      const code = joinContinuations(stripComments(text));
+      const code = joinContinuations(stripYamlViaHclRules(text));
       const targets = new Set(extractTargetsWithKeys(code).map(baseOf));
       for (const a of WEB_PASSPHRASE_PAIR) {
         expect(targets.has(a), `job ${id} must not -target ${a}`).toBe(false);
@@ -10309,7 +10309,7 @@ describe("the web-class passphrase pair is reachable only from the apply job, wh
     expect(files.length).toBeGreaterThan(10);
     for (const f of files) {
       const text = readFileSync(join(dir, f), "utf8");
-      const code = joinContinuations(stripComments(text));
+      const code = joinContinuations(stripYamlViaHclRules(text));
       const targets = new Set(extractTargetsWithKeys(code).map(baseOf));
       for (const a of WEB_PASSPHRASE_PAIR) {
         expect(targets.has(a), `${f} must not -target ${a}`).toBe(false);
@@ -10321,7 +10321,7 @@ describe("the web-class passphrase pair is reachable only from the apply job, wh
   test("the reach scan sees a flag and its value split by a line continuation (instrument rows)", () => {
     const a = "random_password.workspaces_luks_web";
     const scan = (t: string) => {
-      const code = joinContinuations(stripComments(t));
+      const code = joinContinuations(stripYamlViaHclRules(t));
       return reachesByFlag(code, a) || extractTargetsWithKeys(code).map(baseOf).includes(a);
     };
     expect(scan("terraform apply \\\n  -replace=random_password.workspaces_luks_web tfplan")).toBe(true);
@@ -10330,7 +10330,7 @@ describe("the web-class passphrase pair is reachable only from the apply job, wh
     expect(scan("terraform apply \\\n  -target=random_password.workspaces_luks_web_x tfplan")).toBe(false);
     expect(scan("terraform apply \\\n  -target=hcloud_server.web tfplan")).toBe(false);
     // Without the join the continuation forms evade (the defect this row closes).
-    expect(reachesByFlag(stripComments("terraform apply \\\n  -target \\\n  random_password.workspaces_luks_web tfplan"), a)).toBe(false);
+    expect(reachesByFlag(stripYamlViaHclRules("terraform apply \\\n  -target \\\n  random_password.workspaces_luks_web tfplan"), a)).toBe(false);
   });
 
   test("the apply job carries the rotation HALT, parsed, validated and BEFORE the destroy_count sum", () => {
@@ -10674,7 +10674,7 @@ describe("the relay hello-key pair is counted by a DEDICATED non-ackable HALT in
     for (const id of jobIds.filter((j) => j !== "apply")) {
       const text = extractJobBlock(wf, id);
       expect(text, `job ${id} must extract non-empty`).not.toEqual("");
-      const code = joinContinuations(stripComments(text));
+      const code = joinContinuations(stripYamlViaHclRules(text));
       const targets = new Set(extractTargetsWithKeys(code).map(baseOf));
       for (const a of RELAY_HELLO_PAIR) {
         expect(targets.has(a), `job ${id} must not -target ${a}`).toBe(false);
@@ -10689,7 +10689,7 @@ describe("the relay hello-key pair is counted by a DEDICATED non-ackable HALT in
     expect(files, "the scan must cover the sibling main-root planners").toContain("apply-deploy-pipeline-fix.yml");
     expect(files.length).toBeGreaterThan(10);
     for (const f of files) {
-      const code = joinContinuations(stripComments(readFileSync(join(dir, f), "utf8")));
+      const code = joinContinuations(stripYamlViaHclRules(readFileSync(join(dir, f), "utf8")));
       const targets = new Set(extractTargetsWithKeys(code).map(baseOf));
       for (const a of RELAY_HELLO_PAIR) {
         expect(targets.has(a), `${f} must not -target ${a}`).toBe(false);
@@ -10702,7 +10702,7 @@ describe("the relay hello-key pair is counted by a DEDICATED non-ackable HALT in
     const evil = `${wf}\n  evil_job:\n    runs-on: ubuntu-latest\n    steps:\n      - run: |\n          terraform plan \\\n            -target=random_bytes.proxy_hello_hmac \\\n            -out=tfplan\n`;
     const text = extractJobBlock(evil, "evil_job");
     expect(text).not.toEqual("");
-    const code = joinContinuations(stripComments(text));
+    const code = joinContinuations(stripYamlViaHclRules(text));
     expect(extractTargetsWithKeys(code).map(baseOf)).toContain("random_bytes.proxy_hello_hmac");
     expect(reachesByFlag(code, "random_bytes.proxy_hello_hmac")).toBe(true);
   });
@@ -10863,12 +10863,12 @@ function checkRotateMarkerWiring(applyText: string, cutoverText: string, libText
   // P-e/P-f: the gate. Pins run on the comment-stripped flip_preconditions step.
   const rawGate = extractStepById(cutoverText, "flip_preconditions");
   if (rawGate === null) return [...v, "the flip_preconditions step was not found in git-data-cutover.yml"];
-  const gate = stripComments(rawGate);
+  const gate = stripYamlViaHclRules(rawGate);
   if (!/^ {10}source "\$\{GITHUB_WORKSPACE:\?\}\/scripts\/lib\/git-data-rotate-stamp\.sh" \|\| fail d6_run_unreadable /m.test(gate)) v.push("the gate does not source the stamp lib with a fail-closed || fail");
   if ((gate.match(/git_data_d6_scan/g) ?? []).length !== 1) v.push("the gate must call git_data_d6_scan exactly once");
   if (!/^ {12}\*\) fail d6_run_unreadable /m.test(gate)) v.push("the gate's case has no fail-closed *) arm");
   // P-f: the gate no longer reads the confirm-token step or inlines a step-selection jq.
-  const cutoverStripped = stripComments(cutoverText);
+  const cutoverStripped = stripYamlViaHclRules(cutoverText);
   if (/rotate confirm token/i.test(cutoverStripped)) v.push("git-data-cutover.yml still reads the 'rotate confirm token' step");
   if (/select\(\.name \| test\(/.test(cutoverStripped)) v.push("git-data-cutover.yml still has an inline step-selection jq");
   if (/\bjobs_json=/.test(cutoverStripped)) v.push("git-data-cutover.yml still captures jobs_json inline");
@@ -11089,7 +11089,7 @@ function checkStoreNeverWrittenWiring(applyText: string, cutoverText: string, li
     if (JSON.stringify(Object.keys(env).sort()) !== JSON.stringify(["GITHUB_REPOSITORY", "GH_TOKEN"].sort())) v.push(`its env is ${JSON.stringify(Object.keys(env))}, not exactly GH_TOKEN + GITHUB_REPOSITORY`);
     if (env.GH_TOKEN !== "${{ secrets.GITHUB_TOKEN }}") v.push("GH_TOKEN is not bound to secrets.GITHUB_TOKEN alone");
     const run = String(st.run ?? "");
-    const runStripped = stripComments(run);
+    const runStripped = stripYamlViaHclRules(run);
     if (/\binputs\./.test(runStripped) || /\$\{\{\s*inputs\./.test(runStripped)) v.push("the step's script reads a dispatch input (a bypass)");
     if (/secrets\.(?!GITHUB_TOKEN)/.test(JSON.stringify(st))) v.push("the step binds a secret other than GITHUB_TOKEN");
     if ((runStripped.match(/git_data_store_dirty_scan/g) ?? []).length !== 1) v.push("the step must call git_data_store_dirty_scan exactly once");
@@ -11107,7 +11107,7 @@ function checkStoreNeverWrittenWiring(applyText: string, cutoverText: string, li
 /** Files (repo-relative) that set GIT_DATA_STORE_ENABLED through doppler, other than the allowed writers. */
 function otherFlagWriters(files: Array<[string, string]>): string[] {
   return files
-    .filter(([path, text]) => !FLAG_WRITERS_ALLOWED.includes(path) && /doppler\s+secrets\s+set[^\n]*GIT_DATA_STORE_ENABLED|GIT_DATA_STORE_ENABLED[^\n]*doppler\s+secrets\s+set/.test(stripComments(text)))
+    .filter(([path, text]) => !FLAG_WRITERS_ALLOWED.includes(path) && /doppler\s+secrets\s+set[^\n]*GIT_DATA_STORE_ENABLED|GIT_DATA_STORE_ENABLED[^\n]*doppler\s+secrets\s+set/.test(stripYamlViaHclRules(text)))
     .map(([path]) => path);
 }
 
@@ -11420,10 +11420,10 @@ function tlsDependencyClosure(files: Record<string, string>, roots: string[]): S
 }
 
 describe("#10136 inngest link TLS: key material, merge targets, flag actuator", () => {
-  const infraFile = (n: string): string => stripComments(readFileSync(join(INFRA_DIR, n), "utf8"));
+  const infraFile = (n: string): string => stripHclComments(readFileSync(join(INFRA_DIR, n), "utf8"));
   const tlsTf = infraFile("inngest-tls.tf");
   const allInfra = (): Record<string, string> =>
-    Object.fromEntries(listInfraTfFiles().map((f) => [f, stripComments(readFileSync(f, "utf8"))]));
+    Object.fromEntries(listInfraTfFiles().map((f) => [f, stripHclComments(readFileSync(f, "utf8"))]));
   const wfText = readFileSync(WEB_PLATFORM_WORKFLOW, "utf8");
   const res = (type: string, name: string): string =>
     tlsBlock(tlsTf, new RegExp(`^\\s*resource\\s+"${type}"\\s+"${name}"\\s*\\{`, "m"));
@@ -11470,7 +11470,7 @@ describe("#10136 inngest link TLS: key material, merge targets, flag actuator", 
   });
 
   test("the merge apply creates the five key-material addresses, between the last inngest target and supabase_project.prd, and NOT the flag", () => {
-    const saved = commandIn(stripComments(extractJobBlock(wfText, "apply")), /^\s*terraform plan\b.*-out=tfplan/);
+    const saved = commandIn(stripYamlViaHclRules(extractJobBlock(wfText, "apply")), /^\s*terraform plan\b.*-out=tfplan/);
     const order = [...saved.matchAll(/-target=(\S+)/g)].map((m) => m[1].replace(/\\$/, ""));
     for (const a of TLS_FIVE) expect(order, `${a} not in the saved-plan command`).toContain(a);
     const iLast = order.indexOf("doppler_secret.inngest_redis_luks_key");
@@ -11720,7 +11720,7 @@ function keyRotateViolations(rows: KrRow[], copies: KrCopy[], sibling: KrRow[], 
 }
 
 describe("key-rotate route: the gate table versus the HCL (Guard 5, #11294)", () => {
-  const hclTexts = (): string[] => listInfraTfFiles().map((f) => stripComments(readFileSync(f, "utf8")));
+  const hclTexts = (): string[] => listInfraTfFiles().map((f) => stripHclComments(readFileSync(f, "utf8")));
   const real = krTables(KEY_ROTATE_SCRIPT);
 
   test("the real table, copies and HCL are conformant (closure over every referencing block, flags follow ignore_changes, every random_id has a disposition)", () => {
@@ -11743,19 +11743,19 @@ describe("key-rotate route: the gate table versus the HCL (Guard 5, #11294)", ()
   });
 
   test("a must-PASS fixture with extra unrelated resources and a prose mention of a table address (comment-stripped) is not a reference", () => {
-    const extra = stripComments(`# rotate with random_id.kb_drift_ingest_signing_key.hex in the runbook\nresource "null_resource" "unrelated" {\n  triggers = { a = "terraform apply -replace=random_id.kb_drift_ingest_signing_key" }\n}\n`);
+    const extra = stripHclComments(`# rotate with random_id.kb_drift_ingest_signing_key.hex in the runbook\nresource "null_resource" "unrelated" {\n  triggers = { a = "terraform apply -replace=random_id.kb_drift_ingest_signing_key" }\n}\n`);
     expect(keyRotateViolations(real.rows, real.copies, real.sibling, [...hclTexts(), extra])).toEqual([]);
   });
 
   test("mutation 1: a third doppler_secret referencing random_id.kb_drift_ingest_signing_key turns the closure red", () => {
-    const third = stripComments(`resource "doppler_secret" "kb_drift_third" {\n  project = "soleur"\n  config = "prd"\n  name = "X"\n  value = random_id.kb_drift_ingest_signing_key.hex\n}\n`);
+    const third = stripHclComments(`resource "doppler_secret" "kb_drift_third" {\n  project = "soleur"\n  config = "prd"\n  name = "X"\n  value = random_id.kb_drift_ingest_signing_key.hex\n}\n`);
     expect(keyRotateViolations(real.rows, real.copies, real.sibling, [...hclTexts(), third]).some((x) => x.startsWith("closure:kb_drift_ingest_signing_key"))).toBe(true);
-    const out = stripComments(`output "leak" {\n  value = random_id.github_webhook_secret.b64_url\n}\n`);
+    const out = stripHclComments(`output "leak" {\n  value = random_id.github_webhook_secret.b64_url\n}\n`);
     expect(keyRotateViolations(real.rows, real.copies, real.sibling, [...hclTexts(), out]).some((x) => x.startsWith("closure:github_webhook_secret"))).toBe(true);
   });
 
   test("mutation 2: a new random_id that is in neither tables nor the out-of-scope list has no disposition", () => {
-    const fresh = stripComments(`resource "random_id" "brand_new_secret" {\n  byte_length = 16\n}\n`);
+    const fresh = stripHclComments(`resource "random_id" "brand_new_secret" {\n  byte_length = 16\n}\n`);
     expect(keyRotateViolations(real.rows, real.copies, real.sibling, [...hclTexts(), fresh])).toContain("undisposed-random_id:brand_new_secret");
   });
 
@@ -12054,7 +12054,7 @@ describe("bastion: one resource list, pinned to the birth job and the exclusions
     test(`${route.job}: the caller job dispatches the reusable body with its inputs and every declared secret, the environment-only one included`, () => {
       expect(caller.length).toBeGreaterThan(0);
       expect(bwfText.length).toBeGreaterThan(0);
-      const c = stripComments(caller);
+      const c = stripYamlViaHclRules(caller);
       expect(c).toMatch(new RegExp(`^\\s*if: github\\.event_name == 'workflow_dispatch' && inputs\\.apply_target == '${route.target}'\\s*$`, "m"));
       expect(c).toMatch(new RegExp(`^\\s*uses: \\./\\.github/workflows/${escapeRe(route.file)}\\s*$`, "m"));
       for (const k of route.inputs) expect(c).toMatch(new RegExp(`^\\s*${k}: \\$\\{\\{ inputs\\.${k} \\}\\}\\s*$`, "m"));
@@ -12094,7 +12094,7 @@ describe("bastion: one resource list, pinned to the birth job and the exclusions
       // (the R2 backend has no state lock).
       expect(c).not.toMatch(/^\s*concurrency:/m);
       expect((parseYaml(wf) as { concurrency?: { group?: string } }).concurrency?.group).toBe("terraform-apply-web-platform-host");
-      expect(stripComments(job)).toMatch(/^\s*environment: web-platform-infra-apply\s*$/m);
+      expect(stripYamlViaHclRules(job)).toMatch(/^\s*environment: web-platform-infra-apply\s*$/m);
     });
 
     test(`${route.job}: the reusable body redeclares the caller's Terraform env (workflow env is not propagated)`, () => {
@@ -12116,7 +12116,7 @@ describe("bastion: one resource list, pinned to the birth job and the exclusions
   });
 
   test("bastion.tf declares exactly the listed resources (a resource missing from the list is never born)", () => {
-    const tf = stripComments(readFileSync(resolve(INFRA_DIR, "bastion.tf"), "utf8"));
+    const tf = stripHclComments(readFileSync(resolve(INFRA_DIR, "bastion.tf"), "utf8"));
     const declared = [...tf.matchAll(/^resource\s+"(\w+)"\s+"(\w+)"/gm)].map((m) => `${m[1]}.${m[2]}`);
     expect(declared.length).toBeGreaterThanOrEqual(5);
     expect([...declared].sort()).toEqual([...list].sort());
@@ -12179,7 +12179,7 @@ function bastionHeartbeatViolations(t: BastionHbTree): string[] {
   const shellCode = (text: string) => text.split("\n").map((l) => l.replace(/(^|\s)#.*$/, "")).join("\n");
 
   // Created by the per-merge saved plan, and by nothing else.
-  const saved = extractTargetsWithKeys(commandIn(stripComments(extractJobBlock(t.wf, "apply")), /^\s*terraform plan\b.*-out=tfplan/));
+  const saved = extractTargetsWithKeys(commandIn(stripYamlViaHclRules(extractJobBlock(t.wf, "apply")), /^\s*terraform plan\b.*-out=tfplan/));
   const n = saved.filter((a) => a === BASTION_HB).length;
   if (n !== 1) v.push(`saved plan targets it ${n} times, want 1`);
   const everywhere = (shellCode(t.wf).match(/-target[= ]['"]?betteruptime_heartbeat\.bastion(?![A-Za-z0-9_-])/g) ?? []).length;
@@ -13534,7 +13534,7 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
   test("M8: deleting every main-plan -target that reaches hcloud_server.web is RED", () => {
     const d = structuredClone(wfDoc);
     const main = (d.jobs.apply.steps as Array<Record<string, any>>).find((s) => s.name === BRIDGE_MAIN_PLAN) as Record<string, any>;
-    const stripped = Object.values(tfLive).map(stripComments);
+    const stripped = Object.values(tfLive).map(stripHclComments);
     const lines = String(main.run).split("\n");
     const kept = lines.filter((l) => {
       const m = /^\s*-target=['"]?([a-z0-9_]+\.[A-Za-z0-9_]+)/.exec(l);
