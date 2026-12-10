@@ -803,6 +803,10 @@ _SUITE_BOUNDS=(
   # The weight row (suite-durations.tsv) is an ESTIMATE, never measured on CI: the first CI wall time of this suite's leg must be recorded
   # (ADR-317, the runbook residuals), and the suite moves to a lighter leg if the leg exceeds ~700 s.
   "apps/web-platform/infra/key-rotate-workflow.test.sh=840"
+  # #9294 (PR #13756): the --rotate-secret suite runs ~110 s serial on a quiet dev host (about 150 cases, each a script run under PATH
+  # stubs, plus signal and mutation rows) and hit a 280 s kill under 4-way local load while green. The 360 s default is under 3.3x the
+  # quiet figure, so pin at 600 (about 5x quiet, 2x the loaded figure): a starved leg renders as this suite's own RED, not a leg timeout.
+  "apps/web-platform/infra/cf-access-deploy-token-rotate.test.sh=600"
 )
 export SOLEUR_SUITE_TIMEOUTS="${_SUITE_BOUNDS[*]}"
 export SOLEUR_SUITE_TIMEOUT_DEFAULT
