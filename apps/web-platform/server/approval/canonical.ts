@@ -28,13 +28,18 @@
  * a fallback to an unkeyed hash. The pepper must be stable for the life of a live row (at most 48 h); a rotation makes
  * live approvals fail closed as `hash_mismatch` ("needs a new approval").
  *
+ * Key seam (#11637 PR-3b1, F76/F81): this module keeps the canonical text and the HMAC construction and takes the key as
+ * an argument (`computeActionHashWithKey`, exactly 32 bytes). It reads no environment and holds no key derivation: the
+ * pepper read, the HKDF derivation (`deriveApprovalHashKey`), the env-default `hmacActionText` and `computeActionHash`
+ * live in the dispatcher-side `./hash-key.ts`, so the credential-broker core can hash with an injected subkey.
+ *
  * The credential broker's vend name (#11637) is not a tool call: `canonicalizeAction` and `handlerArgsKey` refuse it, and
  * its action is built only by `canonicalizeVendAction` (strict per-kind schemas, below), and hashed only in that shape. It
  * has no tool schema, so its caps and shapes live here; they refuse, never truncate. Hash outputs of the eight tool-call
  * names are unchanged.
  */
 
-import { createHmac, hkdfSync } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { z } from "zod/v4";
 import { isUuid } from "@/lib/is-uuid";
 // The one sanctioned import of the credential broker from server/approval/ (#11637): the import-free inject-host tuple.
@@ -283,8 +288,8 @@ export const VEND_REST_ENDPOINTS = [
 
 const escapeRegExp = (s: string): string => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-/** Whether `method path` is one template of VEND_REST_ENDPOINTS, instantiated with this repository exactly (CTO F52). */
-function isVendRestEndpoint(method: string, path: string, repository: string): boolean {
+/** Whether `method path` is one template of VEND_REST_ENDPOINTS, instantiated with this repository exactly (CTO F52). Exported for the PR-3b1 egress policy (F92). */
+export function isVendRestEndpoint(method: string, path: string, repository: string): boolean {
   return VEND_REST_ENDPOINTS.some((e) => {
     const parts = e.path.split(/(\{repo\}|\{n\})/).map((p) => (p === "{repo}" ? escapeRegExp(repository) : p === "{n}" ? "[1-9][0-9]{0,9}" : escapeRegExp(p)));
     return e.method === method && new RegExp(`^${parts.join("")}$`).test(path);
@@ -300,8 +305,20 @@ export const isZeroCommitSha = (sha: string): boolean => /^0+$/.test(sha);
  * (PR-3b). Required when old and new are both non-zero; forbidden on a create or a delete, which have no history to keep.
  */
 export const VEND_FAST_FORWARD = ["yes", "no", "unknown"] as const;
+
+/**
+ * The bounds of a push action, exported so the receive-pack parser and the classifier refuse what this schema would refuse,
+ * before any walk or approval read (review of #13848, perf P1 and pattern F-p9). The push-option bounds are restated on the
+ * `push_options` line below, which test/approval-guard1-mutation.test.sh anchors on (row G1-CV1);
+ * test/credential-broker/receive-pack.test.ts pins that this schema enforces exactly these four values.
+ */
+export const VEND_PUSH_MAX_UPDATES = 100;
+export const VEND_PUSH_MAX_OPTIONS = 16;
+export const VEND_PUSH_OPTION_MAX_BYTES = 256;
+export const VEND_REF_MAX_BYTES = 255;
+
 const vendUpdate = z
-  .strictObject({ ref: printable(255).startsWith("refs/"), old: vendSha, new: vendSha, fast_forward: z.enum(VEND_FAST_FORWARD).optional() })
+  .strictObject({ ref: printable(VEND_REF_MAX_BYTES).startsWith("refs/"), old: vendSha, new: vendSha, fast_forward: z.enum(VEND_FAST_FORWARD).optional() })
   // An explicit `fast_forward: undefined` is refused here as `invalid_input`, never left for `sortValue` to throw on.
   .refine((u) => (Object.hasOwn(u, "fast_forward") ? u.fast_forward !== undefined : true))
   .refine((u) => (u.fast_forward !== undefined) === (!isZeroCommitSha(u.old) && !isZeroCommitSha(u.new)));
@@ -311,7 +328,7 @@ const VEND_SCHEMA = z.discriminatedUnion("kind", [
     kind: z.literal("git-push"),
     host: z.literal("github.com"),
     repository: vendRepository,
-    updates: z.array(vendUpdate).min(1).max(100),
+    updates: z.array(vendUpdate).min(1).max(VEND_PUSH_MAX_UPDATES),
     capabilities: capabilitySet,
     push_options: z.array(printable(256)).max(16),
   }),
@@ -361,17 +378,17 @@ function isHashableAction(action: CanonicalAction | VendCanonicalAction): boolea
   return parsed.success && canonicalJson(parsed.data) === canonicalJson(action);
 }
 
-const HASH_KEY_INFO = "soleur:approval-request:action-sha256:v1";
+/** The HMAC key length: HKDF-SHA256's 32-byte output (`hash-key.ts`). Any other length is not a derived key. */
+export const ACTION_HASH_KEY_BYTES = 32;
 
-/** Domain-separated HMAC key: HKDF-SHA256 over the pepper with the purpose label as `info`. Read at call time; unset/empty fails closed. */
-export function deriveApprovalHashKey(pepper: string | undefined = process.env.SENTRY_USERID_PEPPER): Buffer {
-  if (!pepper) throw new ApprovalCanonicalError("key_unavailable");
-  return Buffer.from(hkdfSync("sha256", Buffer.from(pepper, "utf8"), Buffer.alloc(0), HASH_KEY_INFO, 32));
-}
-
-/** HMAC-SHA256 hex of the canonical text under the derived key (exported for the known-answer test). */
-export function hmacActionText(text: string, pepper?: string): string {
-  return createHmac("sha256", deriveApprovalHashKey(pepper)).update(text, "utf8").digest("hex");
+/**
+ * HMAC-SHA256 hex of the canonical text under `key`. A key that is not a 32-byte Buffer fails closed (`key_unavailable`), and
+ * so does an all-zero one (review of #13848, CTO R4): no HKDF output is all zero, but a zero-filled buffer handed over before the
+ * real key arrived is.
+ */
+export function hmacActionTextWithKey(text: string, key: Buffer): string {
+  if (!Buffer.isBuffer(key) || key.length !== ACTION_HASH_KEY_BYTES || key.every((b) => b === 0)) throw new ApprovalCanonicalError("key_unavailable");
+  return createHmac("sha256", key).update(text, "utf8").digest("hex");
 }
 
 export interface ActionHashInput {
@@ -381,18 +398,31 @@ export interface ActionHashInput {
   action: CanonicalAction | VendCanonicalAction;
 }
 
-export function computeActionHash(input: ActionHashInput): string {
+/**
+ * The exact text `action_sha256` is the HMAC of, after the input checks (UUID-shaped ids; the tool name is the action's;
+ * a vend action is builder-shaped). Throws `bad_hash_input` before any key is read or derived, so an invalid input is
+ * refused the same way whichever entry point hashes it.
+ */
+export function actionHashText(input: ActionHashInput): string {
   if (!isUuid(input.workspaceId) || !isUuid(input.conversationId)) {
     throw new ApprovalCanonicalError("bad_hash_input");
   }
   if (input.toolName !== input.action.tool || !isHashableAction(input.action)) {
     throw new ApprovalCanonicalError("bad_hash_input");
   }
-  const text = canonicalJson({
+  return canonicalJson({
     tool_name: input.toolName,
     workspace_id: input.workspaceId,
     conversation_id: input.conversationId,
     action: input.action,
   });
-  return hmacActionText(text);
+}
+
+/**
+ * `action_sha256` of a canonical action under an injected key (F76): the dispatcher's `computeActionHash` (`hash-key.ts`)
+ * uses `deriveApprovalHashKey()`, the credential-broker core its `actionHashKey()` dep. A key that is not exactly 32 bytes
+ * throws `key_unavailable`, never an unkeyed or short-keyed hash.
+ */
+export function computeActionHashWithKey(input: ActionHashInput, key: Buffer): string {
+  return hmacActionTextWithKey(actionHashText(input), key);
 }

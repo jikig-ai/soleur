@@ -31,6 +31,7 @@
 .claude/hooks/incidents.test.sh	195	measured
 .claude/hooks/kb-domain-allowlist-guard.test.sh	772	measured
 .claude/hooks/lib/context-sanitize.test.sh	104	measured
+.claude/hooks/lib/filing-dry-run.test.sh	1658	floor
 .claude/hooks/lib/filing-shape.test.sh	7614	measured
 .claude/hooks/lib/freeze-lock.test.sh	100	measured
 .claude/hooks/log-rotation.test.sh	1164	measured
@@ -181,6 +182,9 @@ plugins/soleur/skills/review/test/emit-review-trailer.test.sh	5286	measured
 plugins/soleur/skills/review/test/ensure-semgrep.test.sh	219	measured
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	870	measured
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	32284	measured
+plugins/soleur/skills/review/test/seat-brief-base.test.sh	1658	floor
+plugins/soleur/skills/review/test/seat-guard-preflight.test.sh	1658	floor
+plugins/soleur/skills/review/test/seat-stop-classify.test.sh	1658	floor
 plugins/soleur/skills/review/test/semgrep-custom-rules.test.sh	1658	floor
 plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh	25615	measured
 plugins/soleur/skills/session-retrospective-compound/test/retrospective-redact.test.sh	1384	measured

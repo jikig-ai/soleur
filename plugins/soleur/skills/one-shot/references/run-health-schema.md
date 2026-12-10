@@ -11,13 +11,24 @@
 - `sealed` — true only after `--seal` with a terminal status
 - `completed_at` — set in the same write as `sealed`
 - `phases` — phase rows. `--seal` without `--phase` does not append one.
-- `errors` — error rows
+- `errors` — error rows. Each row holds:
+  - `at` — the write's timestamp.
+  - `msg` — the `--error` text, redacted and capped at 512 characters. A post-seal `failed` or `budget-capped` write without `--error` stores `resume ended <status>`. Not every `--error` is recorded: a row is appended only by (a) a write with `--phase` and `--error`, before or after the seal, or (b) a post-seal `failed` or `budget-capped` write. An `--error` on a write without `--phase` (a `--seal` write) is dropped unless it is case (b), and a write with neither `--phase` nor `--seal` records nothing at all (the script prints `--run-dir, --phase, --status required` on stderr and exits 0). Pass `--phase` with every `--error` you need kept.
+  - `phase` — the `--phase` of the write. Absent when the write named no phase.
+  - `resume` — present only on a row written after the seal: the index into `resumes` of the entry the write landed in.
+  - `status` — present only on a post-seal `failed` or `budget-capped` row: that token. Every post-seal write with either token appends a row (with or without `--error`, and with `--seal`, `--phase` or both; a write with neither is rejected by the argument check and records nothing), because the top-level `status` keeps the first seal's value. `triage-session.sh` counts any `errors` row as non-clean.
 - `goto_count` — at `--seal`, the count of full lines `verb: goto` in the session-state file passed with `--session-state`. A prose mention of `verb=goto` does not count. A missing file prints `run-health-emit:` on stderr, yields `0`, and the helper still exits 0. A later `--seal` does not replace `goto_count` or `tally_show`.
 - `tally_show` — at `--seal` with `--import-tally`, the full stdout of `pipeline-tally.sh show`. One measured shape is `tally: seats=0 ci_cycles=0 fix_rounds=0 agent_rounds=1 ci_wall_s=unmeasured`.
+- `unclosed_phases` — written at the first seal: the names of the phase rows whose status was not terminal then (an empty list when none).
+- `resumes` — present only after a post-seal `--phase` write or a post-seal `failed` / `budget-capped` write. A write when no entry is open opens a new one. No seal state is stored: a reader treats a last entry without `resealed_at` as sealed-then-resumed. Each entry holds:
+  - `opened_at` — the timestamp of the write that opened it.
+  - `phases` — the post-seal phase rows. The sealed `phases` never changes.
+  - `resealed_at` — set when a later terminal `--seal` closes the entry.
+  - `status` — set in the same write as `resealed_at`: the terminal `--status` of that reseal.
 
 ## Seal rule
 
-Pass `--seal` with `--run-dir` and a terminal `--status`. That sets `sealed`, `completed_at`, and ledger `status` to that token. `--seal` with `started`, or with any other token, does not set `sealed`. A phase name such as `8`, `exit`, or `ship` does not seal by itself. A later phase upsert does not clear `sealed`, `completed_at`, or the terminal `status`.
+Pass `--seal` with `--run-dir` and a terminal `--status`. That sets `sealed`, `completed_at`, and ledger `status` to that token. `--seal` with `started`, or with any other token, does not set `sealed`. A phase name such as `8`, `exit`, or `ship` does not seal by itself. A later phase upsert does not clear `sealed`, `completed_at`, or the terminal `status`. If work resumes in the same session after the seal, start it with a `--phase <x> --status started` write (it opens a resume entry) and seal again at the new end. After the first seal, `sealed`, `completed_at`, `status`, `goto_count`, `tally_show`, `unclosed_phases` and `phases` keep their first-seal values. Four fields still change: `reviewed_coverage` (on `--reviewed-coverage`, and when the seat summary derives `degraded`), `seats_summary` (recomputed on every write), `errors` (post-seal rows, above) and `resumes` (entries opened, given phase rows, and resealed, above).
 
 ## One-shot calls
 

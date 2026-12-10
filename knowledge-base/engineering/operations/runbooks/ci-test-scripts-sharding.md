@@ -888,7 +888,23 @@ cannot execute.
    anchors if the argv lines moved; add declared edges in
    `scripts/lib/test-affected-paths.sh` for every newly flagged (suite, path)
    pair (the accept-table path retired with S4, 2026-11-09).
-6. **Seeding prices**: a hand-seeded arm price stamps `src=estimate` in
+6. **Adding a row to a `ci.yml` `rows:` matrix battery** (no re-split, the
+   last arm only grows) still touches every literal mirror of the arm list.
+   For `approval-guard1-mutation` (PR #13848 bumped 430 to 432): in the
+   battery, `DECLARED_TOTAL`, `MIN_MUTANTS`, the must-kill census check and
+   `MIN_KILLED` (when the row is must-kill), and `MIN_CHECKS` with its
+   comment (a new control file or named-detector row also moves the base;
+   a rows arm prints it as `unconditional-check-base=`); the last arm in
+   `.github/workflows/ci.yml` and in `.github/workflows/main-health-monitor.yml`
+   (both `rows:` and the `EXPECTED_LEGS` leg name); and the literal arm lists
+   in `plugins/soleur/test/ci-webplat-mutations-skip.test.sh` (including its
+   out-of-bounds `--rows 1-<total+1>` probe),
+   `plugins/soleur/test/main-health-monitor-workflow.test.sh`,
+   `scripts/test-all-webplat-gate.test.sh`, and the mutation anchors in
+   `plugins/soleur/test/scripts-shard-totality-mutations.sh`. CI never runs
+   the battery without `--rows`, so `MIN_KILLED` and `MIN_CHECKS` are checked
+   only by a local full run.
+7. **Seeding prices**: a hand-seeded arm price stamps `src=estimate` in
    `scripts/suite-durations.tsv` — never `measured`. An estimate supplies
    weight but stays out of the floor median and the measured-only drift
    accounting; it upgrades to `measured` only when a `--runs`/`--timings-dir`

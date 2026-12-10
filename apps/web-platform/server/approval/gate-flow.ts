@@ -26,10 +26,10 @@ import { REQUESTER_SELF } from "@/lib/approval-copy";
 import {
   ApprovalCanonicalError,
   canonicalizeAction,
-  computeActionHash,
   type CanonicalAction,
   type CanonicalValue,
 } from "./canonical";
+import { computeActionHash } from "./hash-key";
 import { isVerifiedRequester } from "./card-visibility";
 import type { ApprovalGateDeps } from "./gate-types";
 import { putGrant } from "./grants";

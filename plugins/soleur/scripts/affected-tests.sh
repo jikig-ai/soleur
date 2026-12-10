@@ -38,7 +38,9 @@
 #   4  AFFECTED_GATE_REFUSED — no-stack, bad-config key=<k>,
 #      vacuous-test-command, no-base-ref, not-a-repo (--self-check outside a
 #      repository), toolchain-missing, runner-refused,
-#      foreign-runner (a foreign scripts/test-all.sh AND no adapter resolves)
+#      foreign-runner (a foreign scripts/test-all.sh AND no adapter resolves),
+#      unmerged-index (`git ls-files -u` lists an entry),
+#      unmerged-index-unreadable (that read failed)
 #   6  AFFECTED_GATE_BUDGET_DEFERRED — budget expired AND a CI test workflow was
 #      detected AND no red was seen before the kill; CI stays the authoritative gate
 #   7  no test suite detected at all — disclosed note, never labelled passed
@@ -200,6 +202,17 @@ if [[ -z "$REPO_ROOT" ]]; then
   finish 4 none no-base-ref - none - - -
 fi
 cd "$REPO_ROOT" || finish 4 none no-base-ref - none - - -
+
+# --- unmerged index (J-a, ja-te-03) ----------------------------------------------
+# A half-finished merge is not a tree anyone will commit: any unmerged entry
+# (stages 1/2/3 — UU, AA, UD/DU alike) refuses before an arm runs. A failing read
+# refuses too: it is never "nothing unmerged". MERGE_HEAD with everything staged
+# runs normally. Placed after argument parsing so --help still answers.
+if ! AFFECTED_UNMERGED="$(git -C "$REPO_ROOT" ls-files -u 2>/dev/null)"; then
+  finish 4 none unmerged-index-unreadable - none - - -
+fi
+[[ -z "$AFFECTED_UNMERGED" ]] || finish 4 none unmerged-index - none - - -
+unset AFFECTED_UNMERGED
 
 # --- CI detection (needed early: it arms the budget and fills ci=) ----------------
 CI_NAME=none

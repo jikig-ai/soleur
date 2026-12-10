@@ -899,7 +899,7 @@ _gate_one_filing() {
         rel=" Pass an absolute path: a relative path resolves against the hook's working directory, not yours."
       fi
       _fg_deny "wg-defer-only-after-inline-triage" "--body-file unreadable at ${bodyfile}" \
-        "BLOCKED: --body-file names ${bodyfile}, which this gate cannot read, so the filing justification cannot be verified. Write the body file first (a separate step), then run gh issue create. Reading from stdin (-F -) is not supported here for the same reason.${rel}${sfx}"
+        "BLOCKED: --body-file names ${bodyfile}, which this gate cannot read, so the filing justification cannot be verified. Write the body file first (a separate step), then run gh issue create. Reading from stdin (-F -) is not supported here for the same reason.${rel} Write the body with the Write tool under the worktree (for example .soleur/runs/<run>/issue-body.md) and pass its literal absolute path.${sfx}"
     fi
   fi
 
