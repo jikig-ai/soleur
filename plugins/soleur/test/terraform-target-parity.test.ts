@@ -75,6 +75,7 @@ import { tmpdir } from "os";
 import { spawnSync } from "child_process";
 import { gitCleanEnv } from "./lib/git-clean-env";
 import { INFRA_DIR_VALUE, envKeySetViolation, jobContractViolations, keySetViolation, pinnedStepViolations } from "./lib/pinned-step";
+import { hclBlankText, hclExprText, hclLexText, heredocOpen, memoText, stripComments, stripCommentsBlankHeredoc, stripCommentsKeepHeredoc, stripLineComment } from "./lib/hcl-text";
 
 // plugins/soleur/test/ → ../../.. is the worktree (repo) root
 const REPO_ROOT = resolve(import.meta.dir, "../../..");
@@ -231,126 +232,6 @@ const EXCLUSION_ALLOWLIST = new Set<string>(["root_authorized_keys", ...HOST_KER
 // #12007: raised 24 -> 26 for terraform_data.host_kernel_marker_install and terraform_data.host_kernel_marker_install_web2 (server.tf).
 // #13311: raised 26 -> 27 for terraform_data.disk_monitor_install_web2 (server.tf).
 const MIN_SSH_PROVISIONED = 27;
-
-/** One HCL line, lexed. `code` is the line up to its `#` or `//` comment; `blank` is the whole line with its comment and
- *  every quoted string's contents turned to spaces (same length as the line, quotes kept), for structure that string text must not feed (braces, keywords,
- *  a `/*`). A string's `${…}` / `%{…}` is tracked to its matching `}`, so a quote inside it does not end the string:
- *  in `"${replace(x, "//", "/")}"` the `//` is text, not a comment (#13826 panel 4). `$${` and `%%{` are literals. */
-function hclLine(line: string, st: ("s" | "t")[] = [], hclText = false): { code: string; blank: string; expr: string } {
-  // `st` is the lexer state at the line's start; a text-level caller (hclLexText) passes the previous line's end state,
-  // since a `${…}` may span lines inside a quoted string (#13826 panel 5). It is updated in place.
-  if (st.length === 0 && !/["#/]/.test(line)) return { code: line, blank: line, expr: line };
-  const blank = line.split("");
-  const expr = line.split("");
-  for (let i = 0; i < line.length; i++) {
-    const c = line[i];
-    const top = st[st.length - 1];
-    if (top === "s") {
-      if (c !== '"') blank[i] = expr[i] = " ";
-      if (c === "\\") { if (i + 1 < line.length) blank[i + 1] = expr[i + 1] = " "; i++; continue; }
-      if (c === '"') { st.pop(); continue; }
-      if ((c === "$" || c === "%") && line[i + 1] === "{" && line[i - 1] !== c) { st.push("t"); blank[i + 1] = expr[i + 1] = " "; i++; }
-      continue;
-    }
-    if (top === "t") {
-      // In HCL text a comment inside an interpolation runs to the end of the line, as at the top level (#13826 panel 7):
-      // its `}` or `"` is not structure. Not for the per-line callers, which also read shell and YAML, where `${v//x/y}`
-      // and `${#arr[@]}` are expressions.
-      if (hclText && (c === "#" || (c === "/" && line[i + 1] === "/"))) {
-        const pad = " ".repeat(line.length - i);
-        return { code: line.slice(0, i), blank: blank.slice(0, i).join("") + pad, expr: expr.slice(0, i).join("") + pad };
-      }
-      blank[i] = " ";
-      if (c === '"') st.push("s");
-      else if (c === "{") st.push("t");
-      else if (c === "}") st.pop();
-      continue;
-    }
-    if (c === '"') { st.push("s"); continue; }
-    // The comment is cut from `code` but SPACED in `blank`/`expr`, which keep the line's length: a text lexed by a
-    // reader whose state differs on this line cannot shift every later offset (#13826 panel 6).
-    if (c === "#" || (c === "/" && line[i + 1] === "/")) {
-      const pad = " ".repeat(line.length - i);
-      return { code: line.slice(0, i), blank: blank.slice(0, i).join("") + pad, expr: expr.slice(0, i).join("") + pad };
-    }
-  }
-  return { code: line, blank: blank.join(""), expr: expr.join("") };
-}
-/** Per-text memo for the HCL passes below: a mutant changes one .tf file, so the other files' passes are reused. */
-function memoText<T>(cache: Map<string, T>, text: string, f: (t: string) => T): T {
-  let r = cache.get(text);
-  if (r === undefined) {
-    if (cache.size > 400) cache.clear();
-    r = f(text);
-    cache.set(text, r);
-  }
-  return r;
-}
-/** A comment-stripped HCL text lexed line by line with the state CARRIED across lines, so a quoted string whose `${…}`
- *  spans lines (`"v1-${sha256(jsonencode({` … `}))}"`) is still one string. The comment stripper (heredocAware) keeps the
- *  same state, so the two never disagree on a line's `#` or `//`. An unterminated string flips the quote phase until the
- *  next `"`; one still open at the end of the text is RED (hclUnreadable). */
-const HCL_LEX = new Map<string, { blank: string; expr: string; open: boolean }>();
-const hclLexText = (t: string) =>
-  memoText(HCL_LEX, t, (x) => {
-    const st: ("s" | "t")[] = [];
-    const blank: string[] = [];
-    const expr: string[] = [];
-    for (const [j, l] of x.split("\n").entries()) {
-      const r = hclLine(l, st, true);
-      // Offsets into `x` index these texts (tfResourceBody, extractTerraformDataResources): they must stay aligned.
-      if (r.blank.length !== l.length || r.expr.length !== l.length) throw new Error(`hclLexText: line ${j + 1} changed length`);
-      blank.push(r.blank);
-      expr.push(r.expr);
-    }
-    return { blank: blank.join("\n"), expr: expr.join("\n"), open: st.length > 0 };
-  });
-/** A comment-stripped text with quoted string contents blanked (template-aware, same length): structure only. */
-const hclBlankText = (t: string) => hclLexText(t).blank;
-/** A comment-stripped text with literal string text blanked but `${…}` interiors kept: expressions only. */
-const hclExprText = (t: string) => hclLexText(t).expr;
-function stripLineComment(line: string): string {
-  return hclLine(line).code;
-}
-
-const STRIP_COMMENTS = new Map<string, string>();
-function stripComments(text: string): string {
-  return memoText(STRIP_COMMENTS, text, (t) => t.split("\n").map(stripLineComment).join("\n"));
-}
-/** stripComments, except that a heredoc body (`<<EOT` / `<<-EOT` to its terminator) is kept verbatim: Terraform
- *  interpolates `${…}` there, so a `#` or `//` inside it (a shell comment, a URL) is text, not an HCL comment. Line for
- *  line with stripComments, so a body located in one can be read from the other. */
-const HD_KEEP = new Map<string, string>();
-const HD_BLANK = new Map<string, string>();
-function stripCommentsKeepHeredoc(text: string): string {
-  return memoText(HD_KEEP, text, (t) => heredocAware(t, true));
-}
-/** A heredoc opener's delimiter (Terraform's identifier grammar, hyphens included: `<<EO-T` is a heredoc), or "". */
-const heredocOpen = (code: string) => /<<-?\s*([A-Za-z_][\w-]*)\s*$/.exec(code)?.[1] ?? "";
-/** stripComments for STRUCTURE: a heredoc body line is blank (its opener and terminator lines kept), so a brace, a
- *  `locals {` or a `resource` word in heredoc text is not HCL structure. Line for line with stripComments; references
- *  are read from stripCommentsKeepHeredoc's text. */
-function stripCommentsBlankHeredoc(text: string): string {
-  return memoText(HD_BLANK, text, (t) => heredocAware(t, false));
-}
-function heredocAware(text: string, keepBody: boolean): string {
-  // One lexer state across the text, as hclLexText keeps it: a `#` or `//` on the closing line of a quoted string whose
-  // `${…}` spans lines is read the same way here and there (#13826 panel 6). A heredoc opens only outside a string.
-  const st: ("s" | "t")[] = [];
-  let hd = "";
-  return text
-    .split("\n")
-    .map((line) => {
-      if (hd) {
-        if (line.trim() === hd) { hd = ""; return line; }
-        return keepBody ? line : "";
-      }
-      const code = hclLine(line, st, true).code;
-      hd = st.length === 0 ? heredocOpen(code) : "";
-      return code;
-    })
-    .join("\n");
-}
 
 interface TerraformDataResource {
   name: string;
