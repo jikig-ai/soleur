@@ -5301,6 +5301,17 @@ AFFECTED_SCRIPTS_FOLLOWTHROUGHS_PARKED_GREEN_SYNTHESIS_11362_PATHS=(
   "knowledge-base/marketing/distribution-content/2026-11-19-first-we-made-green-mean-something.md"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
+AFFECTED_SCRIPTS_FOLLOWTHROUGHS_WEB_PLATFORM_NODE24_PQC_13769_PATHS=(
+  "scripts/followthroughs/web-platform-node24-pqc-13769.sh"
+  "scripts/followthroughs/web-platform-node24-pqc-13769.test.sh"
+  "scripts/betterstack-query.sh"
+  "scripts/lib/betterstack-sources.sh"
+  "knowledge-base/engineering/operations/runbooks/betterstack-log-query.md"
+  "apps/web-platform/infra/ci-deploy.sh"
+  "apps/web-platform/infra/lib/apt-bounded.sh"
+  "apps/web-platform/infra/variables.tf"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
 
 # --- #11648 fast-tier demotions: declared scopes for the eight suites withdrawn from
 # ALWAYS_ON_SUITES on the fresh 5-run merge_group medians (each > LOCAL_FAST_CAP_MS=10000;
@@ -5462,9 +5473,13 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "apps/web-platform/server/git-data-replication.ts"
   "apps/web-platform/server/github-app.ts"
   "apps/web-platform/server/github/app-client.ts"
+  "apps/web-platform/server/inngest-exec-receiver.ts"
+  "apps/web-platform/server/inngest/exec-forward-client.ts"
   "apps/web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts"
   "apps/web-platform/server/notifications.ts"
   "apps/web-platform/server/origin-tls.ts"
+  "apps/web-platform/server/proxy-tls.ts"
+  "apps/web-platform/server/session-proxy.ts"
   "apps/web-platform/test/seo-config-rules.test.ts"
   "scripts/inngest-host-state.sh"
   "scripts/zot-inventory.sh"

@@ -30,17 +30,31 @@ import { WebSocket, WebSocketServer } from "ws";
 import { createServer, type Server as HttpsServer } from "node:https";
 import { isIP, isIPv4, type Socket } from "node:net";
 import type { IncomingMessage } from "node:http";
+import type { TLSSocket } from "node:tls";
 import { WS_CLOSE_CODES } from "@/lib/types";
 import { createServiceClient } from "@/lib/supabase/service";
 import { createChildLogger } from "./logger";
 import { reportSilentFallback } from "./observability";
-import { loadProxyHelloKeys, loadProxyTlsClientCa, loadProxyTlsServerOptions, type ProxyHelloKeys } from "./proxy-tls";
+import {
+  INTERNAL_TLS_MIN_VERSION,
+  createTlsKexReporter,
+  loadProxyHelloKeys,
+  loadProxyTlsClientCa,
+  loadProxyTlsServerOptions,
+  type ProxyHelloKeys,
+} from "./proxy-tls";
 import { createReplayCache, helloKeyFingerprint, isCanonicalUuid, signProxyHello, verifyProxyHello, type HelloVerifyKeys } from "./proxy-hello";
 import { verifyProxiedSessionMembership } from "./session-router";
 import { recordProxyNotStarted, recordProxyServer } from "./proxy-listener-status";
 import { denyReporter } from "./proxy-deny-report";
 
 const log = createChildLogger("session-proxy");
+const kexReporter = createTlsKexReporter(log, "session_proxy_kex");
+
+/** Test seam: reset the deduplicated KEX log set between cases. */
+export function __resetSessionProxyKexLogForTests(): void {
+  kexReporter.reset();
+}
 
 /** Default private-net TLS port the owner's proxy listener binds (distinct from the public app port);
  *  prod pins it to the literal 8443 in ci-deploy.sh. The proxying host dials
@@ -117,7 +131,10 @@ export async function proxyClientToOwner(params: {
   userId: string;
   workspaceId: string;
   port?: number;
-  dial?: (url: string, opts: { ca: string; rejectUnauthorized: true }) => WebSocket;
+  dial?: (
+    url: string,
+    opts: { ca: string; rejectUnauthorized: true; minVersion: typeof INTERNAL_TLS_MIN_VERSION },
+  ) => WebSocket;
 }): Promise<void> {
   const { clientWs, ownerAddress, userId, workspaceId } = params;
   const ca = loadProxyTlsClientCa();
@@ -152,10 +169,13 @@ export async function proxyClientToOwner(params: {
   }
 
   const url = `wss://${ownerAddress}:${port}/ws-proxy`;
-  // Pinned CA + rejectUnauthorized TRUE — never disable verification.
-  const owner = params.dial
-    ? params.dial(url, { ca, rejectUnauthorized: true })
-    : new WebSocket(url, { ca, rejectUnauthorized: true });
+  // Pinned CA + rejectUnauthorized TRUE + TLS 1.3 floor — never disable verification.
+  const dialOpts = { ca, rejectUnauthorized: true as const, minVersion: INTERNAL_TLS_MIN_VERSION };
+  const owner = params.dial ? params.dial(url, dialOpts) : new WebSocket(url, dialOpts);
+
+  owner.on("upgrade", (res?: IncomingMessage) => {
+    kexReporter.report(ownerAddress, res?.socket as TLSSocket | undefined);
+  });
 
   let ready = false;
 
@@ -396,7 +416,7 @@ export function createProxyServer(params: {
   let httpsServer: HttpsServer;
   let wss: WebSocketServer;
   try {
-    httpsServer = createServer({ key: tls.key, cert: tls.cert });
+    httpsServer = createServer({ key: tls.key, cert: tls.cert, minVersion: INTERNAL_TLS_MIN_VERSION });
     try {
       // perMessageDeflate off and allowSynchronousEvents on are load-bearing for the pre-hello byte guard
       // (see `cutOff` below): pinned explicitly so a `ws` default change cannot move them.

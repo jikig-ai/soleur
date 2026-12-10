@@ -4,11 +4,11 @@ The Soleur Command Center — a Next.js 16 web app that hosts the chat router (`
 
 ## Requirements
 
-- **Node.js ≥ 22.3** (`engines.node` in `package.json`). The PDF text extractor lazy-imports `pdfjs-dist@5`, which calls `process.getBuiltinModule()` during module init — that API was added in Node 22.3 / 20.16. The production Dockerfile uses `node:22-slim`, so the floor is 22.3 to keep contributor and runtime matrices aligned (`engines.node` is a pdfjs compatibility floor, not a security floor; the deployed image pins a patched Node by digest). Node 21.x will fail with `process.getBuiltinModule is not a function` on any code path that exercises the in-process PDF extractor. Run `nvm use` (or `fnm use` / `asdf install`) from `apps/web-platform/` to land on the deployed Node line — this directory's `.nvmrc` pins `22.23.4`.
+- **Node.js ≥ 24.5** (`engines.node` in `package.json`). The production Dockerfile uses `node:24-trixie-slim` (Node `24.23.0`), so the floor keeps contributor and runtime matrices aligned (the deployed image pins a patched Node by digest). Run `nvm use` (or `fnm use` / `asdf install`) from `apps/web-platform/` to land on the deployed Node line — this directory's `.nvmrc` pins `24.23.0`.
 
 ## Running locally
 
-From `apps/web-platform`, with Node ≥ 22.3 active and Doppler available:
+From `apps/web-platform`, with Node ≥ 24.5 active and Doppler available:
 
 ```bash
 doppler run -p soleur -c dev -- npm run dev
