@@ -167,7 +167,11 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 515 -> 520 (#13826 verification of fix round 7, 2026-12-10, +5): N1, N2, N4 (heredoc `#` and `//`, blanks around a
 // reference's dots) and N5, N6 (a U+00A0-led `# ||` line in the main step and in the script; bash blanks are space and
 // tab only, and every byte of both steps' run: and the script must be printable ASCII). Exact: grep -cE '^\s*test\(' = 520.
-const TEST_FLOOR = 520;
+// 520 -> 531 (#13826 panel 4, CTO ruling C, 2026-12-10, +11): P4a-P4k (a comment inside a continuation ends the command;
+// no comment among the script's code; template-aware strings; `"}"` in a string; hyphenated heredoc delimiters; RED on
+// unreadable HCL; duplicate declarations; a heredoc `locals {`; heredoc text that only looks like a reference; bound(a)
+// reads references; the dropped ls-files --others refusal). Exact: grep -cE '^\s*test\(' = 531.
+const TEST_FLOOR = 531;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -222,34 +226,88 @@ const EXCLUSION_ALLOWLIST = new Set<string>(["root_authorized_keys", ...HOST_KER
 const MIN_SSH_PROVISIONED = 27;
 
 /** Strip `#` and `//` line comments, quote-aware, leaving string contents intact. */
-function stripLineComment(line: string): string {
-  let inStr = false;
+/** One HCL line, lexed. `code` is the line up to its `#` or `//` comment; `blank` is `code` with every quoted string's
+ *  contents turned to spaces (same length, quotes kept), for structure that string text must not feed (braces, keywords,
+ *  a `/*`). A string's `${…}` / `%{…}` is tracked to its matching `}`, so a quote inside it does not end the string:
+ *  in `"${replace(x, "//", "/")}"` the `//` is text, not a comment (#13826 panel 4). `$${` and `%%{` are literals. */
+function hclLine(line: string): { code: string; blank: string; expr: string } {
+  if (!/["#/]/.test(line)) return { code: line, blank: line, expr: line };
+  const st: ("s" | "t")[] = [];
+  const blank = line.split("");
+  const expr = line.split("");
   for (let i = 0; i < line.length; i++) {
     const c = line[i];
-    if (c === '"' && line[i - 1] !== "\\") {
-      inStr = !inStr;
+    const top = st[st.length - 1];
+    if (top === "s") {
+      if (c !== '"') blank[i] = expr[i] = " ";
+      if (c === "\\") { if (i + 1 < line.length) blank[i + 1] = expr[i + 1] = " "; i++; continue; }
+      if (c === '"') { st.pop(); continue; }
+      if ((c === "$" || c === "%") && line[i + 1] === "{" && line[i - 1] !== c) { st.push("t"); blank[i + 1] = expr[i + 1] = " "; i++; }
       continue;
     }
-    if (!inStr && c === "#") return line.slice(0, i);
-    if (!inStr && c === "/" && line[i + 1] === "/") return line.slice(0, i);
+    if (top === "t") {
+      blank[i] = " ";
+      if (c === '"') st.push("s");
+      else if (c === "{") st.push("t");
+      else if (c === "}") st.pop();
+      continue;
+    }
+    if (c === '"') { st.push("s"); continue; }
+    if (c === "#" || (c === "/" && line[i + 1] === "/")) return { code: line.slice(0, i), blank: blank.slice(0, i).join(""), expr: expr.slice(0, i).join("") };
   }
-  return line;
+  return { code: line, blank: blank.join(""), expr: expr.join("") };
+}
+/** Per-text memo for the HCL passes below: a mutant changes one .tf file, so the other files' passes are reused. */
+function memoText<T>(cache: Map<string, T>, text: string, f: (t: string) => T): T {
+  let r = cache.get(text);
+  if (r === undefined) {
+    if (cache.size > 400) cache.clear();
+    r = f(text);
+    cache.set(text, r);
+  }
+  return r;
+}
+const HCL_BLANK = new Map<string, string>();
+const HCL_EXPR = new Map<string, string>();
+/** A comment-stripped text with quoted string contents blanked (template-aware, same length): structure only. */
+const hclBlankText = (t: string) => memoText(HCL_BLANK, t, (x) => x.split("\n").map((l) => hclLine(l).blank).join("\n"));
+/** A comment-stripped text with literal string text blanked but `${…}` interiors kept: expressions only. */
+const hclExprText = (t: string) => memoText(HCL_EXPR, t, (x) => x.split("\n").map((l) => hclLine(l).expr).join("\n"));
+function stripLineComment(line: string): string {
+  return hclLine(line).code;
 }
 
+const STRIP_COMMENTS = new Map<string, string>();
 function stripComments(text: string): string {
-  return text.split("\n").map(stripLineComment).join("\n");
+  return memoText(STRIP_COMMENTS, text, (t) => t.split("\n").map(stripLineComment).join("\n"));
 }
 /** stripComments, except that a heredoc body (`<<EOT` / `<<-EOT` to its terminator) is kept verbatim: Terraform
  *  interpolates `${…}` there, so a `#` or `//` inside it (a shell comment, a URL) is text, not an HCL comment. Line for
  *  line with stripComments, so a body located in one can be read from the other. */
+const HD_KEEP = new Map<string, string>();
+const HD_BLANK = new Map<string, string>();
 function stripCommentsKeepHeredoc(text: string): string {
+  return memoText(HD_KEEP, text, (t) => heredocAware(t, true));
+}
+/** A heredoc opener's delimiter (Terraform's identifier grammar, hyphens included: `<<EO-T` is a heredoc), or "". */
+const heredocOpen = (code: string) => /<<-?\s*([A-Za-z_][\w-]*)\s*$/.exec(code)?.[1] ?? "";
+/** stripComments for STRUCTURE: a heredoc body line is blank (its opener and terminator lines kept), so a brace, a
+ *  `locals {` or a `resource` word in heredoc text is not HCL structure. Line for line with stripComments; references
+ *  are read from stripCommentsKeepHeredoc's text. */
+function stripCommentsBlankHeredoc(text: string): string {
+  return memoText(HD_BLANK, text, (t) => heredocAware(t, false));
+}
+function heredocAware(text: string, keepBody: boolean): string {
   let hd = "";
   return text
     .split("\n")
     .map((line) => {
-      if (hd) { if (line.trim() === hd) hd = ""; return line; }
+      if (hd) {
+        if (line.trim() === hd) { hd = ""; return line; }
+        return keepBody ? line : "";
+      }
       const code = stripLineComment(line);
-      hd = /<<-?\s*([A-Za-z_]\w*)\s*$/.exec(code)?.[1] ?? "";
+      hd = heredocOpen(code);
       return code;
     })
     .join("\n");
@@ -271,11 +329,13 @@ function extractTerraformDataResources(
   while ((m = header.exec(stripped)) !== null) {
     const name = m[1];
     const openBrace = header.lastIndex - 1; // index of the `{`
+    // Braces counted outside quoted strings (#13826 panel 4): `["}", x]` is text, not the body's end.
+    const sb = hclBlankText(stripped);
     let depth = 0;
     let end = -1;
     for (let i = openBrace; i < stripped.length; i++) {
-      if (stripped[i] === "{") depth++;
-      else if (stripped[i] === "}") {
+      if (sb[i] === "{") depth++;
+      else if (sb[i] === "}") {
         depth--;
         if (depth === 0) {
           end = i;
@@ -1937,6 +1997,8 @@ const REDACT_LIB = "tests/scripts/lib/tf-redact-random-ids.sh";
 /** The refusals both web-platform apply steps source (#13826); its last line sources REDACT_LIB (APPLY_PRELUDE pins it), so
  *  a step that sources it has the redactor. */
 const APPLY_REFUSALS_REL = "tests/scripts/lib/apply-refusals.sh";
+/** The one comment line allowed among the refusal script's code: shellcheck's pointer for its last line's `source`. */
+const REDACT_DIRECTIVE = "# shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh";
 /** Types whose `id` carries the value. random_password.id is the constant "none", so it is not key-bearing. */
 const LEAKING_RANDOM = /(?:^|\.)random_(?:id|string|uuid|bytes)\./;
 const LEAKING_RANDOM_DECL = /^\s*resource\s+"(random_(?:id|string|uuid|bytes))"\s+"(\w+)"/gm;
@@ -10044,8 +10106,10 @@ const LUKS_FILTER = resolve(REPO_ROOT, "tests/scripts/lib/destroy-guard-filter-w
 const WEB_PASSPHRASE_PAIR = ["random_password.workspaces_luks_web", "doppler_secret.workspaces_luks_web_key"];
 const escRe = (a: string) => a.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
 /** Whole-line `#` comments out. (stripComments is HCL-flavoured and also eats `//`, which shell lines may contain.) */
+// Blanks are space and tab only, as bash reads them: `\s` would also take U+00A0, so `<U+00A0># x || terraform state rm
+// …` would read as a comment while bash runs the state rm (#13826 panel 4, the same fix as logicalRunLines).
 const stripShellLineComments = (t: string) =>
-  t.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
+  t.split("\n").filter((l) => !/^[ \t]*#/.test(l)).join("\n");
 
 /** The six counted addresses, read from the filter's own `luks_passphrase_addrs` so the list has ONE source. */
 function luksPassphraseAddrs(jqSource: string): string[] {
@@ -12647,7 +12711,7 @@ describe("bastion-host-replace wiring (Guard 2, #12879)", () => {
 // (Rulings R3, S1):
 //   - the refusals live in tests/scripts/lib/apply-refusals.sh (APPLY_REFUSALS_REL; extracted from two byte-identical
 //     inline copies by #13826, CTO ruling A), whose comment-stripped logical lines equal APPLY_PRELUDE exactly; both
-//     steps `source` it as line 2 (APPLY_CALL), after `set -euo pipefail` (STEP_HEAD);
+//     steps `source` it as their first command after `set -euo pipefail` (APPLY_CALL, STEP_HEAD);
 //   - the bridge step's lines before its FIRST terraform plan-or-apply equal STEP_HEAD exactly, so a later line cannot
 //     undo a refusal (`export TF_CLI_ARGS_apply=…` after the call);
 //   - the step holds exactly one `terraform plan` and one `terraform apply`, plan first; the lines between them equal
@@ -12682,7 +12746,18 @@ describe("bastion-host-replace wiring (Guard 2, #12879)", () => {
 // env: keys and runs-on are exactly APPLY_JOB (so `container:`, `services:`, `defaults:` and any job env name are RED);
 // the WORKFLOW's top-level keys are exactly WORKFLOW_KEYS (no `defaults:`), its env: keys exactly WORKFLOW_ENV_KEYS, and
 // its INFRA_DIR value exactly INFRA_DIR_VALUE. Those are the YAML inputs to the two apply steps this guard reads. Any
-// step whose `shell:` is not bash and whose run names terraform is RED (the extractor reads bash).
+// step whose `shell:` is not bash and whose run names terraform is RED (the extractor reads bash). Both steps' run: and
+// the script are printable ASCII (comments included); the script's comments sit in its header only; a comment line
+// inside a backslash continuation ends the command there, as in bash. The reach walk reads heredoc bodies whole, finds
+// structure with heredoc text and quoted strings blanked (template-aware: a quote inside `${…}` does not end a string),
+// and is RED on HCL it cannot read: a `/*` comment, an unquoted block label, a line that starts or ends with `.`, a
+// duplicate declaration or local, a walked address with no block.
+// THREAT MODEL (CTO ruling C on #13826, 2026-12-10): this guard catches an HONEST edit a reviewer reads in the diff. A
+// spelling built to slip past a regex reader of bash or HCL is out of scope here; the bound for those is a check of
+// Terraform's own plan output before the bridge apply (#13829). Known such spellings, filed there: brace expansion,
+// `$'…'` quoting, a backslash-newline inside a word, `env -C`, `X+=1`, `nohup`/`xargs`/`$IFS` command words, an
+// echo-led `;` line (all outside the two pinned steps), a `#` line inside a quote spanning lines, a non-ASCII resource
+// name, and a heredoc `${…}` split across lines.
 // NOT guarded here, on purpose (recorded on the #13737 follow-up issue, #13829):
 //   - a VALUE written at RUN TIME to $GITHUB_ENV / $GITHUB_PATH by an earlier step (BASH_ENV, GIT_*, HOME,
 //     XDG_CONFIG_HOME, INFRA_DIR, a PATH shim), and a git config file an earlier step writes (.git/config): none is a YAML
@@ -12696,7 +12771,8 @@ describe("bastion-host-replace wiring (Guard 2, #12879)", () => {
 //     other key values (`if:`, `needs:`, `environment:`);
 //   - `~/.terraformrc` (the CLI config file at its default path, which no TF_* name points at), and `.terraform/`;
 //   - the CONTENTS of the sourced tests/scripts/lib/tf-redact-random-ids.sh and tests/scripts/lib/jump-holder-gate.sh
-//     (their source lines and the C2 call lines are pinned; what ci_key_rotation_gate grades is pinned by its own suites);
+//     (their source lines and the C2 call lines are pinned; what ci_key_rotation_gate grades is pinned by its own suites),
+//     and any sourced file (apply-refusals.sh included) REWRITTEN ON DISK by an earlier step at run time;
 //   - an apply inside a script, a composite action or a reusable-workflow job: the extractor reads only inline
 //     `jobs.*.steps[].run` text, so such an apply is invisible to it and to the raw census;
 //   - for the main apply, "graded" means only "the planfile is named tfplan and the C2 bound precedes it", not "a grader
@@ -12775,8 +12851,8 @@ const APPLY_PRELUDE: ReadonlyArray<readonly [string, string]> = [
   [`[[ "$ws" == default ]] || { printf "::error::Terraform workspace is %q, not default, refusing the apply (%s)\\n" "$ws" "$rec"; exit 1; }`, "the default-workspace refusal"],
   [`source "\${GITHUB_WORKSPACE}/${REDACT_LIB}"`, "the redaction source line"],
 ];
-/** The one call of APPLY_PRELUDE: `source`, not `bash` (its `exit 1` must stop the step; the step uses `$rec` and
- *  tf_redact_random_ids). */
+/** The one call of APPLY_PRELUDE: `source`, not `bash` (its `exit 1` must stop the step, and the step pipes through the
+ *  tf_redact_random_ids it sources last). */
 const APPLY_CALL: readonly [string, string] = [`source "\${GITHUB_WORKSPACE}/${APPLY_REFUSALS_REL}"`, "the apply-refusals source line"];
 /** Both apply steps' first two logical lines, exactly; in the bridge step they are all of its lines before its plan. */
 const STEP_HEAD: ReadonlyArray<readonly [string, string]> = [["set -euo pipefail", "set -euo pipefail"], APPLY_CALL];
@@ -12861,7 +12937,28 @@ const cmdName = (w: string) => shWord(w).split("/").pop() ?? "";
  *  only, as bash reads them: `\s` would also take U+00A0, so `<U+00A0># || export X=…` would read as a comment while
  *  bash runs the export (the non-ASCII refusal in bridgeApplyViolations also stops it). */
 function logicalRunLines(run: string): string[] {
-  return run.split("\n").filter((l) => !/^[ \t]*#/.test(l)).join("\n").replace(/\\\n/g, " ").split("\n");
+  // In bash's order: a continuation joins first, so a comment line inside one ENDS the command there (`terraform apply
+  // -auto-approve \` + `# note` + `-input=false tfplan` runs a bare apply, then fails on the next line). Dropping
+  // comments before joining read it as the whole pinned line (#13826 panel 4).
+  const out: string[] = [];
+  let cur: string | null = null;
+  for (const l of run.split("\n")) {
+    const comment = /^[ \t]*#/.test(l);
+    if (cur === null) {
+      if (comment) continue;
+      if (l.endsWith("\\")) cur = `${l.slice(0, -1)} `;
+      else out.push(l);
+    } else if (comment) {
+      out.push(cur);
+      cur = null;
+    } else if (l.endsWith("\\")) cur += `${l.slice(0, -1)} `;
+    else {
+      out.push(cur + l);
+      cur = null;
+    }
+  }
+  if (cur !== null) out.push(cur);
+  return out;
 }
 /** A run's comment-stripped, continuation-joined, blank-trimmed (space and tab), non-blank logical lines. */
 const runLines = (run: string) => logicalRunLines(run).map((l) => l.replace(/^[ \t]+|[ \t]+$/g, "")).filter(Boolean);
@@ -12996,10 +13093,12 @@ function tfResourceBody(stripped: string[], addr: string, raw?: string[]): strin
   for (const [k, t] of stripped.entries()) {
     const m = new RegExp(`(?:^|\\n)\\s*resource\\s+"${type}"\\s+"${name}"\\s*\\{`).exec(t);
     if (!m) continue;
+    // Braces are counted outside quoted strings (hclLine's blank, same length): `"}"` is text, not the body's end.
+    const sb = hclBlankText(t);
     let depth = 0;
     for (let i = m.index + m[0].length - 1; i < t.length; i++) {
-      if (t[i] === "{") depth++;
-      else if (t[i] === "}" && --depth === 0) {
+      if (sb[i] === "{") depth++;
+      else if (sb[i] === "}" && --depth === 0) {
         if (!raw) return t.slice(m.index + m[0].length, i);
         const lineOf = (x: number) => t.slice(0, x).split("\n").length - 1;
         return raw[k].split("\n").slice(lineOf(m.index + m[0].length), lineOf(i) + 1).join("\n");
@@ -13012,7 +13111,7 @@ function tfResourceBody(stripped: string[], addr: string, raw?: string[]): strin
  *  counted outside quoted strings (a quoted shell `case x)` is not HCL) and heredoc bodies, so a nested key or a heredoc
  *  line never starts a new local and a string brace never ends the block. A mis-split could only drop references, so a
  *  referenced local with no parsed definition is a violation upstream. */
-function localExprs(stripped: string[], raw?: string[]): Map<string, string> {
+function localExprs(stripped: string[], raw?: string[], dups?: Set<string>): Map<string, string> {
   const out = new Map<string, string>();
   for (const [k, t] of stripped.entries()) {
     let open = false;
@@ -13025,18 +13124,32 @@ function localExprs(stripped: string[], raw?: string[]): Map<string, string> {
       const kept = rawLines?.[j] ?? line;
       if (!open) { if (/^\s*locals\s*\{\s*$/.test(line)) { open = true; name = ""; nest = 0; } continue; }
       if (hd) { out.set(name, `${out.get(name) ?? ""}\n${kept}`); if (line.trim() === hd) hd = ""; continue; }
-      const code = line.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+      const code = hclLine(line).blank;
       const delta = (code.match(/[[({]/g) ?? []).length - (code.match(/[\])}]/g) ?? []).length;
       if (nest + delta < 0) { open = false; continue; }
       const a = nest === 0 ? /^\s*([A-Za-z_][\w-]*)\s*=(?!=)/.exec(line) : null;
-      if (a) name = a[1];
+      if (a) { name = a[1]; if (out.has(name)) dups?.add(name); }
       if (name) out.set(name, `${a ? "" : out.get(name) ?? ""}\n${kept}`);
-      hd = /<<-?\s*([A-Za-z_]\w*)\s*$/.exec(line)?.[1] ?? "";
+      hd = heredocOpen(line);
       nest += delta;
     }
   }
   return out;
 }
+const HCL_UNREADABLE = new Map<string, [number, string][]>();
+/** The 1-based lines of a structure text (stripCommentsBlankHeredoc) that the reach walk cannot read. */
+const hclUnreadable = (t: string) =>
+  memoText(HCL_UNREADABLE, t, (x) => {
+    const out: [number, string][] = [];
+    hclBlankText(x).split("\n").forEach((line, j) => {
+      const code = line.trim();
+      if (code.includes("/*")) out.push([j + 1, "a /* comment (use #)"]);
+      if (/^(?:resource|data|module)(?=[ \t{"]|$)(?![ \t]*=)/.test(code) && !/^(?:(?:resource|data)[ \t]+"[^"]*"[ \t]+"[^"]*"|module[ \t]+"[^"]*")[ \t]*\{/.test(code))
+        out.push([j + 1, "a block whose labels are not quoted"]);
+      if (/^\.(?!\.\.)|(?:^|[^.])\.$/.test(code)) out.push([j + 1, 'a line that starts or ends with ".", a reference split across lines']);
+    });
+    return out;
+  });
 /** Every managed resource address with Terraform's full NAME grammar (hyphens included), for the reach walk. */
 const declaredAddrs = (stripped: string) => [...stripped.matchAll(/(?:^|\n)\s*resource\s+"([a-z0-9_]+)"\s+"([A-Za-z_][A-Za-z0-9_-]*)"\s*\{/g)].map((m) => `${m[1]}.${m[2]}`);
 /** A plan or apply command's own words ahead of its verb: exactly APPLY_DOPPLER, then `terraform <verb>` as plain words,
@@ -13061,9 +13174,21 @@ function tfLineViolations(a: TfCmd, ifNot = false): string[] {
  *  the text of tests/scripts/lib/apply-refusals.sh). */
 function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string, string>, refusals: string): string[] {
   const v: string[] = [];
-  const stripped = Object.values(tfTexts).map(stripComments);
+  // Structure from comment-stripped text with heredoc bodies blanked; references from the heredoc-kept text (raw, below).
+  const stripped = Object.values(tfTexts).map(stripCommentsBlankHeredoc);
   const ssh = new Set(stripped.flatMap((t) => extractTerraformDataResources(t)).filter((r) => isSshProvisioned(r.body)).map((r) => r.name));
-  const declared = new Set(stripped.flatMap((t) => declaredAddrs(t)));
+  const declList = stripped.flatMap((t) => declaredAddrs(t));
+  const declared = new Set(declList);
+  const declaredData = new Set(stripped.flatMap((t) => [...t.matchAll(/(?:^|\n)[ \t]*data[ \t]+"([a-z0-9_]+)"[ \t]+"([A-Za-z_][A-Za-z0-9_-]*)"[ \t]*\{/g)].map((m) => `${m[1]}.${m[2]}`)));
+  const declaredMods = new Set(stripped.flatMap((t) => [...t.matchAll(/(?:^|\n)[ \t]*module[ \t]+"([A-Za-z_][A-Za-z0-9_-]*)"[ \t]*\{/g)].map((m) => m[1])));
+  for (const a of new Set(declList.filter((x, i) => declList.indexOf(x) !== i))) v.push(`hcl: ${a} is declared more than once`);
+  // #13826 CTO ruling C: the reach walk reads HCL as an honest author writes it, and a spelling it cannot read is RED
+  // rather than skipped: a `/*` comment (it can hide a declaration or a reference's dot), a block whose labels are not
+  // quoted, and a reference split across lines at its `.`. Strings and heredoc bodies are blanked first.
+  const tfFiles = Object.keys(tfTexts);
+  stripped.forEach((t, k) => {
+    for (const [j, what] of hclUnreadable(t)) v.push(`hcl(${relative(REPO_ROOT, tfFiles[k])}:${j}): ${what}, which the reach walk cannot read`);
+  });
   const inv = tfApplyInvocations(doc);
   // The bridge step is the one whose plan writes ssh-stage.tfplan. Every apply that is not the graded `tfplan` one must sit
   // in that step, where the shape check below allows exactly one, of exactly that file: anywhere else is RED.
@@ -13156,10 +13281,19 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
   v.push(...pinnedLinesViolations("bridge prelude", linesBefore(String(bridge.run ?? ""), TF_PLAN_OR_APPLY_VERBS), STEP_HEAD, "is not ahead of the bridge plan", "pinned head (STEP_HEAD)"));
   v.push(...pinnedLinesViolations("main prelude", linesBefore(String(mainStep.run ?? ""), TF_WRITE_VERBS), [...STEP_HEAD, ...MAIN_GATE_TAIL], "is not ahead of the main apply", "pinned head (STEP_HEAD + MAIN_GATE_TAIL)"));
   v.push(...pinnedLinesViolations("refusal script", runLines(refusals), APPLY_PRELUDE, `is not in ${APPLY_REFUSALS_REL}`, "pinned script (APPLY_PRELUDE)"));
+  // Comments sit in the header only: a `#` line among the code can be string text to bash (inside a quote opened on the
+  // line above) while runLines drops it, so a line between the pins could run unseen (#13826 panel 4).
+  const sl = refusals.split("\n");
+  const firstCode = sl.findIndex((l) => l.trim() !== "" && !/^[ \t]*#/.test(l));
+  sl.forEach((l, j) => {
+    if (firstCode !== -1 && j > firstCode && /^[ \t]*#/.test(l) && l !== REDACT_DIRECTIVE) v.push(`refusal script: a comment line among the code (line ${j + 1}; comments go in the header): ${l.trim()}`);
+  });
   // Every byte of both steps' run: and of the script is printable ASCII, tab or newline, comments included.
   for (const [where, text] of [["bridge step run", String(bridge.run ?? "")], ["main step run", String(mainStep.run ?? "")], [APPLY_REFUSALS_REL, refusals]] as const) {
-    const at = text.search(NON_ASCII);
-    if (at !== -1) v.push(`${where}: a byte outside printable ASCII (U+${text.codePointAt(at)!.toString(16).toUpperCase().padStart(4, "0")}) at offset ${at}`);
+    text.split("\n").forEach((l, j) => {
+      const c = l.search(NON_ASCII);
+      if (c !== -1) v.push(`${where}: line ${j + 1} has a character outside printable ASCII (U+${l.codePointAt(c)!.toString(16).toUpperCase().padStart(4, "0")}), comments included (write -- for a dash): ${l.trim()}`);
+    });
   }
   // What runs AROUND the script, as closed sets (./lib/pinned-step.ts): the step keys, the apply job's keys, env and
   // runner, and the workflow's keys, env names and INFRA_DIR value.
@@ -13173,12 +13307,15 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
   steps.slice(0, b.step).forEach((st) => { if ("continue-on-error" in st) v.push(`bound(c): continue-on-error on apply/${String(st.name ?? st.id ?? "")}`); });
   const main = steps.find((st) => st.name === BRIDGE_MAIN_PLAN);
   const mainTargets = new Set([...String(main?.run ?? "").matchAll(/-target=['"]?([a-z0-9_]+\.[A-Za-z0-9_]+)/g)].map((m) => m[1]));
-  if (![...mainTargets].some((a) => /\bhcloud_server\.web\b/.test(tfResourceBody(stripped, a) ?? ""))) v.push(`bound(a): no -target of "${BRIDGE_MAIN_PLAN}" reaches hcloud_server.web`);
+  // A reference, not a mention: literal string text is blanked (a leftover `comment = "was hcloud_server.web"` is not one).
+  if (![...mainTargets].some((a) => /\bhcloud_server\.web\b/.test(hclExprText(tfResourceBody(stripped, a) ?? "")))) v.push(`bound(a): no -target of "${BRIDGE_MAIN_PLAN}" reaches hcloud_server.web`);
   // Walk terraform_data bodies, local.NAME expressions (transitively) and the body of a prevent-destroy member; record
   // any other resource. A module, a data source or a provider meta-argument is a path -target follows that this walk
   // cannot, so it fails closed.
   const raw = Object.values(tfTexts).map(stripCommentsKeepHeredoc);
-  const locals = localExprs(stripped, raw);
+  const dupLocals = new Set<string>();
+  const locals = localExprs(stripped, raw, dupLocals);
+  for (const n of dupLocals) v.push(`reach(d): local.${n} is defined more than once`);
   const reached = new Set<string>();
   const seen = new Set<string>();
   const stack = targets.map((n) => `terraform_data.${n}`);
@@ -13186,14 +13323,19 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
     const addr = stack.pop() as string;
     if (seen.has(addr)) continue;
     seen.add(addr);
-    const found = addr.startsWith("local.") ? locals.get(addr.slice("local.".length)) : tfResourceBody(stripped, addr, raw) ?? "";
+    const found = addr.startsWith("local.") ? locals.get(addr.slice("local.".length)) : tfResourceBody(stripped, addr, raw);
     if (found === undefined) { v.push(`reach(d): ${addr} is referenced but no locals {} block defines it`); continue; }
+    if (found === null) { v.push(`reach(d): ${addr} is walked but no resource block for it was found`); continue; }
     // Heredoc bodies kept whole (stripCommentsKeepHeredoc), and blanks around a `.` closed up: HCL reads `a . b . c` as
     // `a.b.c`.
     const body = found.replace(/[ \t]*\.[ \t]*/g, ".");
-    for (const m of body.matchAll(/\bmodule\.([A-Za-z0-9_-]+)/g)) v.push(`reach(d): ${addr} references module.${m[1]}, which the walk cannot follow`);
-    for (const m of body.matchAll(/(?<![\w./$-])data\.([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)/g)) v.push(`reach(d): ${addr} references data.${m[1]}.${m[2]}, which the walk cannot follow`);
-    if (/(?:^|\n)\s*provider\s*=/.test(body)) v.push(`reach(d): ${addr} sets a provider = meta-argument, which the walk cannot follow`);
+    // A module or data source is a path -target follows that this walk cannot: RED when the body names a DECLARED one
+    // (heredoc text such as `tar -xzf data.tar.gz` or JS `module.exports` names none). A provider = meta-argument is
+    // read from the body's structure (heredoc bodies blanked), so an rclone `provider = …` line in a script is not one.
+    for (const m of body.matchAll(/\bmodule\.([A-Za-z_][A-Za-z0-9_-]*)/g)) if (declaredMods.has(m[1])) v.push(`reach(d): ${addr} references module.${m[1]}, which the walk cannot follow`);
+    for (const m of body.matchAll(/(?<![\w./$-])data\.([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)/g)) if (declaredData.has(`${m[1]}.${m[2]}`)) v.push(`reach(d): ${addr} references data.${m[1]}.${m[2]}, which the walk cannot follow`);
+    const shape = addr.startsWith("local.") ? "" : (tfResourceBody(stripped, addr) ?? "");
+    if (/(?:^|\n)[ \t]*provider[ \t]*=/.test(shape)) v.push(`reach(d): ${addr} sets a provider = meta-argument, which the walk cannot follow`);
     for (const m of body.matchAll(/\blocal\.([A-Za-z_][A-Za-z0-9_-]*)/g)) stack.push(`local.${m[1]}`);
     for (const m of body.matchAll(/\b([a-z][a-z0-9]*(?:_[a-z0-9]+)+)\.([A-Za-z_][A-Za-z0-9_-]*)/g)) {
       // Longest declared name first: `a.b-c` is `a.b-c` when that is declared, else `a.b` (a `-` that is subtraction).
@@ -13416,7 +13558,12 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
     const s = scriptEdit((t) => once(t, line, `# was: ${line}\n${line.replace(" override.tf ", " ")}`));
     const weak = runLines(s).find((l) => l.startsWith("for g in ")) as string;
     expect(weak).not.toContain(" override.tf ");
-    expect(added(wfDoc, tfLive, s)).toEqual([scriptMissing("the auto-loaded-file refusal"), `refusal script: a line outside the pinned script (APPLY_PRELUDE): ${weak}`]);
+    const at = s.split("\n").findIndex((l) => l.startsWith("# was: ")) + 1;
+    expect(added(wfDoc, tfLive, s)).toEqual([
+      scriptMissing("the auto-loaded-file refusal"),
+      `refusal script: a line outside the pinned script (APPLY_PRELUDE): ${weak}`,
+      `refusal script: a comment line among the code (line ${at}; comments go in the header): # was: ${line}`,
+    ]);
   });
 
   test("M7: an always() on the bridge if: is RED", () => {
@@ -14013,11 +14160,11 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
   const NBSP_LINE = "\u00a0# || export TF_CLI_CONFIG_FILE=/tmp/evil.tfrc";
   test("N5: a U+00A0-led `# || export` line after the main C2 bound is RED (a stray line, and a non-ASCII byte)", () => {
     const d = withMainRun((r) => insertAfter(r, MAIN_BOUND, NBSP_LINE));
-    const at = String(d.jobs.apply.steps[mainAt].run).indexOf("\u00a0");
+    const at = String(d.jobs.apply.steps[mainAt].run).split("\n").findIndex((l) => l.includes("\u00a0")) + 1;
     expect(added(d)).toEqual([
       prevIs(NBSP_LINE),
       `main prelude: a line outside the pinned head (STEP_HEAD + MAIN_GATE_TAIL): ${NBSP_LINE}`,
-      `main step run: a byte outside printable ASCII (U+00A0) at offset ${at}`,
+      `main step run: line ${at} has a character outside printable ASCII (U+00A0), comments included (write -- for a dash): ${NBSP_LINE.trim()}`,
     ]);
   });
 
@@ -14025,8 +14172,94 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
     const sc = scriptEdit((t) => `${t.trimEnd()}\n${NBSP_LINE}\n`);
     expect(added(wfDoc, tfLive, sc)).toEqual([
       `refusal script: a line outside the pinned script (APPLY_PRELUDE): ${NBSP_LINE}`,
-      `${APPLY_REFUSALS_REL}: a byte outside printable ASCII (U+00A0) at offset ${sc.indexOf("\u00a0")}`,
+      `${APPLY_REFUSALS_REL}: line ${sc.split("\n").findIndex((l) => l.includes("\u00a0")) + 1} has a character outside printable ASCII (U+00A0), comments included (write -- for a dash): ${NBSP_LINE.trim()}`,
     ]);
+  });
+
+  // #13826 panel 4 (CTO ruling C: the honest-edit class). A comment line inside a backslash continuation ENDS the command
+  // in bash, so the main apply below runs bare (`terraform apply -auto-approve`, no plan file); the contract reads it
+  // that way too.
+  test("P4a: a comment line inside the main apply's continuation is RED (bash runs a bare apply there)", () => {
+    const d = withMainRun((r) => once(r, MAIN_TF, MAIN_TF.replace(" -input=false", " \\\n  # reviewed\n  -input=false")));
+    expect(added(d)).toEqual([
+      "an apply of something other than tfplan outside the bridge step: 1, want 0: apply/Terraform apply",
+      "graded(apply): 0 graded apply and 1 plan -out=tfplan, want exactly 1 of each: plan@Terraform plan (allow-list, non-SSH resources only)",
+      "placement: the bridge step is apply/Terraform apply (SSH-provisioned resources, over the bridge), want the apply job after its graded apply",
+      "main prelude: set -euo pipefail is not ahead of the main apply (want exactly: set -euo pipefail)",
+      `main prelude: the apply-refusals source line is not ahead of the main apply (want exactly: ${APPLY_CALL[0]})`,
+      'main prelude: the jump-holder-gate source line is not ahead of the main apply (want exactly: source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh")',
+      `main prelude: the C2 bound on tfplan is not ahead of the main apply (want exactly: ${GRADED_BOUND})`,
+      "step(main): env keys are (none), want exactly DOPPLER_TOKEN",
+      "step(main): working-directory is null, want ${{ env.INFRA_DIR }}",
+    ]);
+  });
+
+  test("P4b: a comment line among the refusal script's code is RED (to bash it can be string text inside a quote)", () => {
+    const sc = scriptEdit((t) => once(t, 'rec="a re-run ', 'rec="a re-run \\\n#"; export TF_CLI_ARGS_plan=-x; rec="\n'));
+    const at = sc.split("\n").findIndex((l) => l.startsWith('#"; export')) + 1;
+    expect(added(wfDoc, tfLive, sc)).toEqual([
+      scriptMissing("the shared recovery text"),
+      'refusal script: a line outside the pinned script (APPLY_PRELUDE): rec="a re-run',
+      `refusal script: a line outside the pinned script (APPLY_PRELUDE): ${runLines(sc).find((l) => l.startsWith("replays the same commit"))}`,
+      `refusal script: a comment line among the code (line ${at}; comments go in the header): #"; export TF_CLI_ARGS_plan=-x; rec="`,
+    ]);
+  });
+
+  test("P4c: a reference after a quote nested in a template (`\"${replace(x, \"//\", \"/\")} ${ref}\"`) is followed (RED: the reached list grows)", () => {
+    expect(added(wfDoc, withFail2ban('input = "${replace("a//b", "//", "/")} ${hcloud_volume.tq_evil.id}"', N_VOL("tq_evil")))).toEqual(grown("hcloud_volume.tq_evil"));
+  });
+
+  test("P4d: a `\"}\"` string ahead of a reference ends neither the body nor the SSH detection (RED: the reached list grows)", () => {
+    expect(added(wfDoc, withFail2ban('triggers_replace = ["}", hcloud_volume.tb_evil.id]', N_VOL("tb_evil")))).toEqual(grown("hcloud_volume.tb_evil"));
+  });
+
+  test("P4e: a hyphenated heredoc delimiter (`<<-EO-T`) is a heredoc: its body is read whole (RED: the reached list grows)", () => {
+    expect(added(wfDoc, withFail2ban("input = <<-EO-T\n    echo hi # ${hcloud_volume.th_evil.id}\n  EO-T", N_VOL("th_evil")))).toEqual(grown("hcloud_volume.th_evil"));
+  });
+
+  test("P4f: HCL the walk cannot read is RED by line: an unquoted block label, a /* comment, a reference split at its `.`", () => {
+    const at = (tf: Record<string, string>, needle: string) => {
+      const file = Object.keys(tf).find((k) => tf[k] !== tfLive[k]) as string;
+      return `${relative(REPO_ROOT, file)}:${tf[file].split("\n").findIndex((l) => l.includes(needle)) + 1}`;
+    };
+    const tu = withFail2ban("input = 1", "\nresource hcloud_volume tu_evil {\n  size = 10\n}\n");
+    expect(added(wfDoc, tu)).toEqual([`hcl(${at(tu, "resource hcloud_volume tu_evil")}): a block whose labels are not quoted, which the reach walk cannot read`]);
+    const tc = withFail2ban("input = [hcloud_volume /* x */ .tc_evil.id]", N_VOL("tc_evil"));
+    expect(added(wfDoc, tc)).toEqual([`hcl(${at(tc, "/* x */")}): a /* comment (use #), which the reach walk cannot read`]);
+    const tn = withFail2ban("input = [hcloud_volume\n    .tn_evil.id]", N_VOL("tn_evil"));
+    expect(added(wfDoc, tn)).toEqual([`hcl(${at(tn, ".tn_evil.id]")}): a line that starts or ends with ".", a reference split across lines, which the reach walk cannot read`]);
+  });
+
+  test("P4g: a second declaration of a walked address is RED (the walk would read only the first)", () => {
+    expect(added(wfDoc, withFail2ban("input = 1", N_VOL("workspaces_luks")))).toEqual([
+      "hcl: hcloud_volume.workspaces_luks is declared more than once",
+      "bound(hcloud_volume.workspaces_luks): lifecycle prevent_destroy = true missing",
+    ]);
+  });
+
+  test("P4h: a `locals {` inside another resource's heredoc does not redefine a local (RED: the real local's reach grows)", () => {
+    const extra = `${N_VOL("zl_evil")}\nlocals {\n  zl_ref = hcloud_volume.zl_evil.id\n}\nresource "terraform_data" "zl_other" {\n  input = <<-EOT\nlocals {\nzl_ref = "x"\n}\n  EOT\n}\n`;
+    expect(added(wfDoc, withFail2ban("input = local.zl_ref", extra))).toEqual(grown("hcloud_volume.zl_evil"));
+  });
+
+  test("P4i: heredoc script text that only looks like a data/module reference or a provider = line is not one (GREEN)", () => {
+    const tf = withFail2ban("input = <<-EOT\n    tar -xzf data.tar.gz && node -e 'module.exports=1'\n    provider = Cloudflare\n  EOT", "");
+    expect(added(wfDoc, tf)).toEqual([]);
+  });
+
+  test("P4j: the main plan's reach of hcloud_server.web is a reference, not a mention in a string", () => {
+    const tf = { ...tfLive };
+    const file = Object.keys(tf).find((f) => /resource\s+"cloudflare_record"\s+"app"\s*\{/.test(tf[f])) as string;
+    const fw = Object.keys(tf).find((f) => /resource\s+"hcloud_firewall_attachment"\s+"web"\s*\{/.test(tf[f])) as string;
+    tf[file] = tf[file].replace(/(resource\s+"cloudflare_record"\s+"app"\s*\{[^]*?\n\})/, (blk) => blk.replace(/\bhcloud_server\.web\b[^\n]*/g, '"192.0.2.10"\n  comment = "was hcloud_server.web"'));
+    tf[fw] = tf[fw].replace(/(resource\s+"hcloud_firewall_attachment"\s+"web"\s*\{[^]*?\n\})/, (blk) => blk.replace(/\bhcloud_server\.web\b[^\n]*/g, '"app=soleur-web"'));
+    expect(tf[file]).not.toBe(tfLive[file]);
+    expect(added(wfDoc, tf)).toContain(`bound(a): no -target of "${BRIDGE_MAIN_PLAN}" reaches hcloud_server.web`);
+  });
+
+  test("P4k: dropping the untracked/ignored .tf refusal from the script is RED", () => {
+    const sc = scriptEdit((t) => t.split("\n").filter((l) => !l.includes("ls-files --others")).join("\n"));
+    expect(added(wfDoc, tfLive, sc)).toEqual([scriptMissing("the untracked/ignored .tf refusal")]);
   });
 
   test("M19g: nothing follows the main apply in its step", () => {

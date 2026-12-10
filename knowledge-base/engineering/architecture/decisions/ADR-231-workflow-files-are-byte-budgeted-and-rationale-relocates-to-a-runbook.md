@@ -132,8 +132,10 @@ committed file, so there is no render step to strip at.
 - **What moved.** The refusal lines #13737 (ruling E1) put byte-identical in two steps of
   `apply-web-platform-infra.yml` (the main `Terraform apply` and the bridge step) now live once in
   `tests/scripts/lib/apply-refusals.sh`. Each step keeps `set -euo pipefail` as line 1 and calls the script with one
-  `source` line as line 2, byte-identical in both. `source`, not `bash`: the script's `exit 1` must stop the step, and
-  the step uses `$rec` and the `tf_redact_random_ids` function the script sources last.
+  `source` line as its first command after it (behind a `# shellcheck source=` line), byte-identical in both.
+  `source`, not `bash`: the script's `exit 1` must stop the step, and the step pipes through the `tf_redact_random_ids`
+  function the script sources last. The script is not in the workflow's `on.push.paths`, so it was added there: an edit
+  to it alone still runs the push-apply that exercises it.
 - **This is not relocation.** Relocation (§2) moves comment prose out and leaves the code. Here the code itself moved:
   the duplicated logic became one sourced script, which `terraform-target-parity.test.ts` pins line for line
   (APPLY_PRELUDE) and runs through the call line. The PR's own new comments (the prelude comment block, the copy

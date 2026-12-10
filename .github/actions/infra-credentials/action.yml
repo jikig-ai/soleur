@@ -933,9 +933,9 @@ runs:
         # job give these values precedence over prd_terraform.
         # Consumer (#13737): a Doppler key named TF_* or TERRAFORM_CONFIG is exported here under its own
         # name, and the graded and bridge applies in apply-web-platform-infra.yml refuse every TF_* name
-        # outside their shared allow-set, and TERRAFORM_CONFIG (APPLY_PRELUDE), so such a key turns every
-        # merge's apply red. Add a TF_* name to that allow-set (and its pin in
-        # terraform-target-parity.test.ts) only if Terraform never reads the name. The narrow
+        # outside their shared allow-set, and TERRAFORM_CONFIG, so such a key turns every merge's apply red.
+        # The allow-set is the first code line of tests/scripts/lib/apply-refusals.sh. Add a TF_* name to it
+        # (and to APPLY_TF_ALLOWSET in terraform-target-parity.test.ts) only if Terraform never reads the name. The narrow
         # arm's loop above exports the same way.
         n=0
         while IFS= read -r k; do

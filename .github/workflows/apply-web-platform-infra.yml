@@ -35,6 +35,7 @@ on:
       # the destroy-guard filter without touching infra still runs the
       # apply step against `main`'s captured baseline (#4419).
       - "tests/scripts/lib/destroy-guard-filter-web-platform.jq"
+      - "tests/scripts/lib/apply-refusals.sh"
   workflow_dispatch:
     inputs:
       reason:
@@ -61,7 +62,7 @@ on:
       # For apply_target=web-host-create and -replace (#6730, #6969). Overrides the pin source
       # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §image_tag
       image_tag:
-        description: "For apply_target=web-host-create and web-host-replace: pin the image to this released tag (e.g. v1.2.3) instead of reading web-1's /health. Required when that read fails (fleet down) or the host must boot a release other than the running one. Name a released version whose baked host-scripts match the applied commit (the coherence preflight refuses a mismatch); in an outage prefer the last known-good release. Both jobs refuse web-1."
+        description: "For apply_target=web-host-create and web-host-replace: pin the image to this released tag (e.g. v1.2.3) instead of reading web-1's /health. Required when that read fails (fleet down) or the host must boot a release other than the running one. Name a released version whose baked host-scripts match the commit being applied (this dispatch's ref; the coherence preflight refuses a mismatch); in an outage prefer the last known-good release. Both jobs refuse web-1."
         required: false
         type: string
       # For apply_target=workspaces-luks-recut ONLY. The Hetzner id of the ORPHANED LUKS volume the
@@ -4805,7 +4806,7 @@ jobs:
           # image its siblings are already serving, not on whatever last built.
           # resolve-web1-known-good-tag.sh is the pure, fixture-tested validator: it exits
           # non-zero on a non-released / prerelease / `latest` version.
-          # Fleet down: `image_tag` overrides the read, and is not a weakening (runbook ## image_tag).
+          # Fleet down: `image_tag` overrides the read, and is not a weakening (job-rationale runbook ## image_tag).
           if [[ -n "${IMAGE_TAG_INPUT:-}" ]]; then
             RUNNING_VERSION="$IMAGE_TAG_INPUT"
             echo "pin source: operator-supplied image_tag=${IMAGE_TAG_INPUT} (bypasses the /health read; the semver guard, digest resolve and coherence preflight all still apply)"
@@ -4820,7 +4821,7 @@ jobs:
               sleep 10
             done
             if [[ -z "$RUNNING_VERSION" ]]; then
-              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a birth on an unvetted image is the ADR-080 stale-image trap and the host cannot be repaired by a reboot if it aborts at stage=verify. If the fleet is down, or this host's image must carry files the RUNNING version does not, this read is wrong by construction: re-dispatch with -f image_tag=<vX.Y.Z>, naming a released version whose baked host-scripts match the applied commit (the coherence preflight refuses a mismatch); in an outage prefer the last known-good release. It is still digest-pinned. (web-host-create refuses web-1 by name.)"
+              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a birth on an unvetted image is the ADR-080 stale-image trap and the host cannot be repaired by a reboot if it aborts at stage=verify. If the fleet is down, or this host's image must carry files the RUNNING version does not, this read is wrong by construction: re-dispatch with -f image_tag=<vX.Y.Z>, naming a released version whose baked host-scripts match the commit being applied (this dispatch's ref; the coherence preflight refuses a mismatch); in an outage prefer the last known-good release. It is still digest-pinned. (web-host-create refuses web-1 by name.)"
               exit 1
             fi
             echo "pin source: web-1 live /health (${HEALTH_URL})"
@@ -5246,7 +5247,7 @@ jobs:
               sleep 10
             done
             if [[ -z "$RUNNING_VERSION" ]]; then
-              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a replace onto an unvetted image is the ADR-080 stale-image trap, and the host being replaced is destroyed BEFORE the new one is created, so there is nothing to fall back to. Re-dispatch with -f image_tag=<vX.Y.Z> naming a released version whose baked host-scripts match the applied commit (the coherence preflight refuses a mismatch); in an outage prefer the last known-good release. It is still digest-pinned."
+              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a replace onto an unvetted image is the ADR-080 stale-image trap, and the host being replaced is destroyed BEFORE the new one is created, so there is nothing to fall back to. Re-dispatch with -f image_tag=<vX.Y.Z> naming a released version whose baked host-scripts match the commit being applied (this dispatch's ref; the coherence preflight refuses a mismatch); in an outage prefer the last known-good release. It is still digest-pinned."
               exit 1
             fi
             echo "pin source: web-1 live /health (${HEALTH_URL})"

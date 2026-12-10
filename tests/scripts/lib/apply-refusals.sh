@@ -2,10 +2,10 @@
 # apply-refusals.sh -- the refusals both Terraform apply steps of apply-web-platform-infra.yml run before any
 # terraform plan or apply (#13737 ruling E1; extracted from two byte-identical inline copies, CTO ruling A on PR #13826).
 #
-# CALLED WITH `source`, never `bash`: line 2 of the main `Terraform apply` step and of the bridge step (`Terraform apply
-# (SSH-provisioned resources, over the bridge)`), right after `set -euo pipefail`. Sourcing matters three ways: each
-# `exit 1` below must stop the step's shell, the step uses the `tf_redact_random_ids` function this file sources last,
-# and `$rec` is the shared recovery text. Runs nothing that writes, and no Terraform except the read-only
+# CALLED WITH `source`, never `bash`: the first command of the main `Terraform apply` step and of the bridge step
+# (`Terraform apply (SSH-provisioned resources, over the bridge)`) after `set -euo pipefail`. Sourcing matters two ways:
+# each `exit 1` below must stop the step's shell, and the step pipes through the `tf_redact_random_ids` function this
+# file sources last (a deliberate coupling). Runs nothing that writes, and no Terraform except the read-only
 # `terraform workspace show`.
 #
 # REFUSES Terraform config injected by an exported TF_* name outside the allow-set (or TERRAFORM_CONFIG, the legacy
