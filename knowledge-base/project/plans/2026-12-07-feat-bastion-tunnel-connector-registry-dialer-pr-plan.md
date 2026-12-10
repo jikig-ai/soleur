@@ -230,7 +230,7 @@ re-ruled them the same day (R1 to R14), and the text below is the re-ruled form.
     Sentry read failure refuses. Recovery (`expected_bastion_server_id=none`) is exempt.
   - Residual: an unknown id counts the bastion as having no connector, which fails open only on a double fault. After
     ruling A's identity project and the staleness refusal, it narrows to a bastion connector live and silent for 48 h.
-- **F9 Drain (R2).** No watchdog. A shared-origin outage hits both connectors, so stopping one helps nobody, and after
+- **F9 Drain (R2).** No watchdog. A shared-origin failure hits both connectors, so stopping one helps nobody, and after
   F3 the bastion's rows never change after boot. The drain is a revert of C-b plus a bastion replace.
 - **F10 `deploy.` origin.** C-a moves the three origins into named locals in `tunnel.tf` with the tunnel config
   unchanged, and the plan shows the before and after. Per-web-host `deploy-<key>.` hostnames (ADR-327 Decision) are out
@@ -334,7 +334,7 @@ C-b changes `tunnel_connector_holders`, so it needs the "Jump PR, and connector 
 
 - the base check;
 - executions on at least 7 distinct UTC days covering all seven weekdays;
-- one archive-outage episode in the window that ended within 4 h.
+- one archive episode in the window that ended within 4 h (ADR-327 2026-12-07 amendment, Base check: every red logs "with the archive probe failing").
 
 As of 2026-12-07 (issuecomment-7485584232), the window holds 417 concluded executions with 8 gate-red, and no Tuesday.
 A revert of C-b is a reversal and needs the base check only.
@@ -860,7 +860,7 @@ ADR-327's Owner-only clause makes each production act below a typed go naming it
 - Hold: each merge only after main's latest push-apply and web-platform deploy are green with the SSH stage, and `paused=false status=up`
 - Hold: Operator-authorizes: the merge of C-a (one typed go naming `gh pr merge <C-a PR> --squash`)
 - Hold: C-b's activation runs only after J-b2 (CTO ruling R10)
-- Hold: C-b merges only with `## Measurement` holding (base check, seven weekdays, archive-outage episode)
+- Hold: C-b merges only with `## Measurement` holding (base check, seven weekdays, archive episode)
 - Hold: Operator-authorizes: the merge of C-b (one typed go naming that exact command)
 - Hold: Operator-authorizes: if the bastion holds the jump, the J-c merge before activation (one typed go)
 - Hold: Operator-authorizes: the activation `plan_only` bastion replace, then the real one (one typed go each, naming the exact command)

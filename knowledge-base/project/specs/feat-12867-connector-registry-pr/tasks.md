@@ -98,6 +98,15 @@ Panel: 2 design seats + 9 seats + structural map. CI reds fixed in `308b758ce6`.
   `knowledge-base/project/learnings/2026-12-10-every-new-kind-of-construct-i-added-entered-a-census-i-never-ran.md`;
   filed #13927 (context-reviewed-gate merge exemption); luks-monitor-install bound timeouts are #13796, not this PR.
 
+- [x] R12 Incident-PIR gate (scan fired on design nouns only): Ruled by CTO agent, 2026-12-10: reword the
+  failure-mode and measurement nouns in the plan and PR body (F9 "shared-origin failure"; the ADR-327 "archive
+  episode" criterion) and author no PIR. No live event took place; the 2026-12-06 archive episode was a third-party
+  package archive refusing a CI rehearsal build (ADR-188 SKIP). Gate defect context added to #7800.
+- [ ] R13 KB archive: Ruled by CTO agent, 2026-12-10: after 4.1, archive this plan and this spec dir at ship Phase
+  6.45 inside #13894, repoint ADR-327's plan link to the archive path in the same commit, and update the PR body's plan
+  link. C-b's branch creates its own plan (`governing_plan:` the archived C-a plan) with C-b's holds copied verbatim
+  and its own tasks.md carrying 7.1-7.3 and ruling G.
+
 ## C-b (flip, after C-a merges)
 
 - [ ] 7.1 Flip, lock line, ledger rows, C4 edges, ADR status, model bracket.
