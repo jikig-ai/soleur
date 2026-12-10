@@ -1452,6 +1452,7 @@ rule. Operating detail (input, notice states, refusals, symptom map): runbook
   refused before any `$GITHUB_ENV` write; any other Tier-B key holding an R2 value is refused
   (`r2_account_tokens_aliased`); key names are compared upper-cased, so a lower-case R2 or App-runtime
   key never reaches the generic export.
+  > **Amended 2026-12-10 (#13909):** see the 2026-12-10 (#13623 R2-O4) entry.
 - **No revert after the cutover.** Once any object sits in a `*_soleur` bucket, a revert of this change
   puts `CF_API_TOKEN_R2_SOLEUR` back into every Tier-B job; fix forward.
 - **Provider-version note.** The stand-in's safety rests on two facts measured on cloudflare provider
@@ -1581,11 +1582,13 @@ Operating detail (inputs, notice states, refusals, symptom maps, owner steps): r
   the broad copies are gone, its alias check has nothing to compare against, so it cannot catch a broad key that
   holds an R2 token value. R2-O4's precondition is a one-off names-only sweep that no broad key other than the two R2
   names holds an R2 value. After it, this residual is accepted.
+  > **Amended 2026-12-10 (#13909):** see the 2026-12-10 (#13623 R2-O4) entry.
 - **Owner acts.** R2-O3 is done: on 2026-12-08, on the owner's typed go, both values were copied into
   `soleur-r2-account-tokens/prd`, their sha256 digests match the source, and nothing was deleted (#13623 comment
   7531854906). R2-O1+O2 (mint and store the read token) is a pre-merge step, because the merge's own push-apply is
   the first opted-in run. R2-O4 (delete the broad copies) follows in its own step; #13623 stays open until then.
   #13626 closes with this change; its residual is #13790.
+  > **Amended 2026-12-10 (#13909):** see the 2026-12-10 (#13623 R2-O4) entry.
 
 Ruled by the CTO agent, 2026-12-08; rulings in
 `knowledge-base/project/specs/archive/20261209-170032-feat-one-shot-13626-13623b-r2-token-read-path/decision-challenges.md`.
@@ -1633,15 +1636,20 @@ only in `soleur-r2-account-tokens/prd`. The first push apply after the delete (r
   holds a non-empty value under any key whose upper-cased name contains `CF_API_TOKEN_R2` prints a names-only
   `r2_broad_copy_present` warning, unless the run is refused earlier (alias, isolated-read refusals). It is not a
   refusal: the generic export skips every such key and the alias refusal excludes them the same way, so the loader
-  never exports such a key, and it never stops a job by itself; a key merely named like an R2 token can cause an
-  aliased refusal of a legitimate key (rename it). The runbook's names-only sweep tags each copy `equal:<NAME>` or
-  `differs`.
+  never exports such a key, and it never stops a job by itself; a stem key (one whose upper-cased name contains
+  `CF_API_TOKEN_R2`) that is not an R2 token can cause an
+  aliased refusal of a legitimate key (rename it). The runbook's names-only sweep tags each copy `=equal:<NAME>` or
+  `=differs`.
 - **Residual now in force.** From #13909's merge, no Tier-B job is handed an R2 value from the broad
   project under a key whose upper-cased name contains `CF_API_TOKEN_R2` (`TF_VAR_`, `_OLD` and `_NEW` spellings
   included): the export skips it and `r2_broad_copy_present` names it. (Run 48568379728, on the previous loader,
   showed the two exact names absent after R2-O4.) A copy under a name without that stem (say `CF_R2`) is still
-  exported to every job that does not opt in, which never reads the isolated value and so cannot compare. The
-  detection bound in force: the twice-daily `scheduled-terraform-drift.yml` web leg detects, by value, such a copy
-  of a live isolated value; it does not end the exposure, and routing its refusal to an issue is #13912 (mechanics:
-  the runbook's `r2_account_tokens_aliased` entry). The remaining
-  Doppler-level route is two-hop: `DOPPLER_TOKEN_TF`, still delivered to 35 jobs, can read every project (#13790).
+  exported to every job that does not opt in, which never reads the isolated value and so cannot compare, unless a
+  stem key with that value is in the payload. The detection bound in force: the twice-daily
+  `scheduled-terraform-drift.yml` web leg detects, by value, such a copy of a live isolated value; it does not end the
+  exposure, and routing its refusal to an issue is #13912 (mechanics: the runbook's `r2_account_tokens_aliased`
+  entry). An R2 S3 key pair derived from an account-wide R2 token matches no name and no value check, so the state
+  pair must be bucket-scoped. Re-spelled copies of `GITHUB_APP_RUNTIME_DOPPLER_TOKEN` and `DOPPLER_TOKEN_TF` are
+  #13921. While no copy is re-added, the remaining Doppler-level route is two-hop: `DOPPLER_TOKEN_TF`, still
+  delivered to 35 jobs, can read every project (#13790); a re-added copy is directly readable by every
+  `DOPPLER_TOKEN_INFRA_PRIVILEGED` holder.

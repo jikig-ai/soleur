@@ -1424,17 +1424,6 @@
 }
 },
 "relations": {
-"1087ti087tw8z": {
-"technology": "doppler CLI (project-scoped read service token, delivered as a main-only GitHub environment secret)",
-"source": {
-"model": "github"
-},
-"target": {
-"model": "doppler"
-},
-"id": "1087ti087tw8z",
-"title": "R2 account tokens (#13623-B, ADR-241 D11): the three jobs that set r2-account-tokens: true (apply-web-platform-infra.yml::apply, apply-deploy-pipeline-fix.yml::apply, and the apps/web-platform/infra leg of scheduled-terraform-drift.yml::drift-check) read CF_API_TOKEN_R2_SOLEUR and CF_API_TOKEN_R2 from the isolated soleur-r2-account-tokens/prd project, with the read service token gha-r2-account-tokens held as the environment secret DOPPLER_TOKEN_R2_ACCOUNT_TOKENS on infra-privileged. Only those three jobs name the secret, only on the loader step (census row G8e). There is no fallback to the broad copies in soleur-infra-privileged/prd, deleted at owner step R2-O4 (2026-12-10); a re-added copy is never exported and draws the loader's names-only broad-copy warning; every failure is a named refusal before anything is exported. The three-job holding is least privilege by reference under the main-only policy, not a boundary against a change merged to main. Reach, including DOPPLER_TOKEN_TF's route to this project: ADR-241 amendment 2026-12-08"
-},
 "11l15c18hxs15": {
 "technology": "HTTPS (unauthenticated GET /health)",
 "source": {
@@ -2433,6 +2422,17 @@
 },
 "id": "2co2lyrsn39u8",
 "title": "Phase 0.5 assessment"
+},
+"2coouk0f262yj": {
+"technology": "doppler CLI (project-scoped read service token, delivered as a main-only GitHub environment secret)",
+"source": {
+"model": "github"
+},
+"target": {
+"model": "doppler"
+},
+"id": "2coouk0f262yj",
+"title": "R2 account tokens (#13623-B, ADR-241 D11): the three jobs that set r2-account-tokens: true (apply-web-platform-infra.yml::apply, apply-deploy-pipeline-fix.yml::apply, and the apps/web-platform/infra leg of scheduled-terraform-drift.yml::drift-check) read CF_API_TOKEN_R2_SOLEUR and CF_API_TOKEN_R2 from the isolated soleur-r2-account-tokens/prd project, with the read service token gha-r2-account-tokens held as the environment secret DOPPLER_TOKEN_R2_ACCOUNT_TOKENS on infra-privileged. Only those three jobs name the secret, only on the loader step (census row G8e). There is no fallback to the broad copies in soleur-infra-privileged/prd, deleted at owner step R2-O4 (2026-12-10); a re-added copy under a name containing CF_API_TOKEN_R2 is never exported and draws the names-only broad-copy warning; a stemless copy is the residual in ADR-241 (2026-12-10); every failure is a named refusal before anything is exported. The three-job holding is least privilege by reference under the main-only policy, not a boundary against a change merged to main. Reach, including DOPPLER_TOKEN_TF's route to this project: ADR-241 amendment 2026-12-08"
 },
 "2czt7iupzg7mb": {
 "technology": "PostgreSQL (service-role RPC)",
@@ -9458,8 +9458,8 @@
 },
 "parent": null,
 "relations": [
-"1087ti087tw8z",
 "18v8sk1eaj2ak",
+"2coouk0f262yj",
 "32q0mefae0wq7",
 "34d7zguvzk8er",
 "3j05altb1wez",
@@ -15365,8 +15365,8 @@
 },
 "parent": null,
 "relations": [
-"1087ti087tw8z",
 "18v8sk1eaj2ak",
+"2coouk0f262yj",
 "32q0mefae0wq7",
 "34d7zguvzk8er",
 "3j05altb1wez",
@@ -25105,8 +25105,8 @@
 },
 "parent": null,
 "relations": [
-"1087ti087tw8z",
 "18v8sk1eaj2ak",
+"2coouk0f262yj",
 "32q0mefae0wq7",
 "34d7zguvzk8er",
 "3j05altb1wez",

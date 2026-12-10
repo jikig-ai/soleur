@@ -573,7 +573,7 @@ the old value is still valid.
 | # | Credential | Where the new value lands | Canary | The old value's negative probe (AC16) |
 |---|---|---|---|---|
 | 1 | Hetzner read/write token | `HCLOUD_TOKEN` in `soleur-infra-privileged/prd` | O4 | `GET /v1/servers` with the old token returns `401` |
-| 2 | `CF_API_TOKEN_R2` | `soleur-r2-account-tokens/prd` only. *Dated note, 2026-12-10 (#13873): since R2-O3 (#13623) the copy the loader delivers is the one in `soleur-r2-account-tokens/prd`; set the new value there, and until R2-O4 also here (check 4 of `r2_premerge_checks` must then print `equal`); after R2-O4 set it only there and never re-create this copy.* *Update 2026-12-10: R2-O4 done (#13909); `r2_premerge_checks` is retired.* *Dated note, 2026-12-10 (#13909): in the #13873 note above, "here" means `soleur-infra-privileged/prd`.* | O4 | the old token fails `GET /user/tokens/verify` |
+| 2 | `CF_API_TOKEN_R2` | `soleur-r2-account-tokens/prd` only. *Dated note, 2026-12-10 (#13873): since R2-O3 (#13623) the copy the loader delivers is the one in `soleur-r2-account-tokens/prd`; set the new value there, and until R2-O4 also here (check 4 of `r2_premerge_checks` must then print `equal`); after R2-O4 set it only there and never re-create this copy.* *Update 2026-12-10 (#13909): R2-O4 done; `r2_premerge_checks` is retired; "here" in the #13873 note above means `soleur-infra-privileged/prd`.* | O4 | the old token fails `GET /user/tokens/verify` |
 | 3 | `DOPPLER_TOKEN_TF` (a new **personal** token, then revoke the old one) | `DOPPLER_TOKEN_TF` in `soleur-infra-privileged/prd` | O4 | `doppler me` with the old token returns `401` |
 | 4 | the read/write R2 state key (`TF_STATE_AWS_*`) | `TF_STATE_AWS_*` in `soleur-infra-privileged/prd` | O4, whose apply writes state | the old pair's `PutObject` to a scratch key returns `403` |
 | 5 | **the `soleur-ai` App key that `prd_terraform` held** — deleted in the App's settings | nowhere; it is a delete, not a rotation | O4 must already be green | a JWT signed with the old Terraform key returns `401` from `GET /app` |
@@ -750,15 +750,17 @@ warning); an input refusal stops before it:
 | (no field) | the loader step predates #13615, or the job never ran the loader |
 
 **The `r2_broad_copy_present` warning (#13623, after R2-O4).** No R2 copy belongs in
-`soleur-infra-privileged/prd` any more. The loader treats as a copy any key whose upper-cased name
-contains `CF_API_TOKEN_R2` (`cf_api_token_r2`, `TF_VAR_cf_api_token_r2`, `CF_API_TOKEN_R2_OLD`, ...).
-When that payload holds one with a non-empty value, every Tier-B run not refused before the warning
+`soleur-infra-privileged/prd` any more. The loader treats as a copy any stem key: a broad key whose
+ASCII-upper-cased name contains `CF_API_TOKEN_R2` (`cf_api_token_r2`, `TF_VAR_cf_api_token_r2`,
+`CF_API_TOKEN_R2_OLD`, ...). When that payload holds one with a non-empty value, every Tier-B run not refused before the warning
 (the aliased and isolated-read refusals stop a run first) prints
 `::warning title=infra-privileged::verdict=r2_broad_copy_present names=<keys>` (names only, sorted,
-never a value). The rule reads the NAME only, so a key merely named like an R2 token draws it too. It
+never a value). The rule reads the NAME only, so a stem key that is not an R2 token draws it too. It
 is not a refusal: the generic export skips every such key, so the loader never exports it, and it is
 never refused as an alias. Nothing pages on this warning; an issue-filing check is
-#13912. Fix: run §R2 alias sweep (names-only) and act on each line it prints. *Removed 2026-12-10
+#13912. Fix: run §R2 alias sweep (names-only) and act on each line it prints.
+*Since #13909 (2026-12-10) the deploy-channel arm skips any stem key, silently: that arm has no
+`r2_broad_copy_present` warning.* *Removed 2026-12-10
 (#13909): the `r2_broad_copies=` field and the `r2_broad_copy_differs` warning (a differing copy is a
 present copy); a loader from before that change still prints them. Recovery ref:
 `git show 2b999e179dd2:knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md`.*
@@ -833,29 +835,29 @@ present copy); a loader from before that change still prints them. Recovery ref:
   known and accepted (review 2026-12-09, quality Q9; the CTO ruling covers `DOPPLER_TOKEN_TF` only).
   If a deploy-channel job ever needs the R2 tokens, its first plan fails with `Authentication error
   (10000)` and the symptom map below applies (`r2_account_tokens=withheld`).
-- `::warning` `r2_broad_copy_present names=<keys>` — not a refusal: a key named like an R2 token
-  (upper-cased name contains `CF_API_TOKEN_R2`) is back in `soleur-infra-privileged/prd` (the
-  paragraph above). Fix: as in that paragraph.
+- `::warning` `r2_broad_copy_present names=<keys>` — not a refusal: a stem key (upper-cased name
+  contains `CF_API_TOKEN_R2`) is back in `soleur-infra-privileged/prd` (the paragraph above). Fix: as in that paragraph.
 - `r2_account_tokens_legacy_arm` — opted in, but the job ran on the legacy arm, where the tokens are
   never delivered. That arm runs when `DOPPLER_TOKEN_INFRA_PRIVILEGED` is empty in the job: either the
   job has no Tier-B `environment:` (or ran outside `main`), or that environment's secret is missing.
   Fix whichever applies.
 - `r2_account_tokens_aliased aliased=<keys>` — another key in `soleur-infra-privileged/prd` holds
-  exactly the value of an R2 token (an alias, upper- or lower-case), which the generic export would
+  exactly the value of an R2 token, or of a stem key (an alias, upper- or lower-case; since #13909
+  trailing newlines are ignored on both sides, as the export drops them), which the generic export would
   hand to every Tier-B job. Nothing was exported. Since #13623-B an opted-in job also compares the
   broad keys against the isolated values. Since #13909 a key whose upper-cased name contains
   `CF_API_TOKEN_R2` is an R2 copy, as for the export skip: it is never refused as an alias, its
   non-empty value joins the compared values, and it draws `r2_broad_copy_present`.
-  Fix: delete the alias key(s); if a key named like `CF_API_TOKEN_R2` is not an R2 token, rename that
-  key instead (the §R2 alias sweep (names-only) shows which stem key). Residuals this check does not catch: a value that merely *contains* a token (a prefix plus the token), and an alias in
+  Fix: run §R2 alias sweep (names-only) first (it shows which stem key holds the value), then delete
+  the alias key(s); if a stem key is not an R2 token, rename that key instead. Residuals this check does not catch: a value that merely *contains* a token (a prefix plus the token), and an alias in
   `soleur-deploy-channel` (that arm never reads the R2 values, so it cannot compare them; it does
   skip a lower-case R2 or App-runtime key name), and a copy under a name that does not contain
-  `CF_API_TOKEN_R2` (say `CF_R2`) while no stem copy with its value is in the payload: a job that does
+  `CF_API_TOKEN_R2` (say `CF_R2`) while no stem key with its value is in the payload: a job that does
   not opt in has no value to compare it with, so it exports it. The detection bound in force: the
   `apps/web-platform/infra` leg of `scheduled-terraform-drift.yml` opts in and runs twice daily, so
   within about 12 hours (sooner if an opted-in push apply runs first) it refuses as
-  `r2_account_tokens_aliased` a stemless key whose value equals a live isolated value, or a stem copy
-  in the same payload. A stemless key holding a superseded but unrevoked token matches nothing, and
+  `r2_account_tokens_aliased` a stemless copy of a live isolated value; a stemless key equal to a stem
+  key's value in the payload is refused by every Tier-B run (row r2.13). A stemless key holding a superseded but unrevoked token matches nothing, and
   no check compares it (#13912). Refusing stops only that leg: every job that does not opt in keeps
   exporting the copy until someone deletes the key, and while it stays the leg's plan and token-drift
   scan do not run. That refusal files no issue: the drift job's issue filer (`Create or update drift
@@ -864,8 +866,6 @@ present copy); a loader from before that change still prints them. Recovery ref:
   email (`Email notification (drift/error)`; it does not name the verdict), which is the persistent
   channel, and a Sentry check-in `status=error` on a monitor slug the sibling legs share, so a
   sibling's `ok` can clear it (#13538). Routing it to an issue is #13912.
-  *Since #13909 (2026-12-10) the deploy-channel arm skips any key whose upper-cased name contains
-  `CF_API_TOKEN_R2`, silently: that arm has no `r2_broad_copy_present` warning.*
 
 **Reading the loader's notice (the one query every check in this runbook uses).** The loader's
 final Tier-B notice is a space-separated `key=value` line starting `source=`, posted as a check-run
@@ -947,7 +947,8 @@ still accept those projects.
 **Retiring a token.** The PR that retires `CF_API_TOKEN_R2` (removing `variable "cf_api_token_r2"`
 and the `cloudflare.r2` alias) also drops the name from `R2_NAMES` in
 `.github/actions/infra-credentials/action.yml`. Otherwise every opted-in job stops at
-`r2_account_tokens_absent`.
+`r2_account_tokens_absent`. *Dated note, 2026-12-10 (#13909): keep `R2_NAME_STEM` unchanged
+(`CF_API_TOKEN_R2`); narrowing it would re-expose copies of the retired token.*
 
 **Residuals, each with its gating issue** (each blocks #13199):
 
@@ -961,6 +962,9 @@ and the `cloudflare.r2` alias) also drops the name from `R2_NAMES` in
   *Update 2026-12-10 (R2-O4):* the broad copies are deleted (#13623 comment 7589411468); #13623 closes after
   #13909 lands. The remaining Doppler-level route to the R2 tokens is the two-hop `DOPPLER_TOKEN_TF` route,
   #13790. A check that files an issue when a broad copy comes back is #13912.
+  *Dated note, 2026-12-10 (#13909):* an R2 S3 key pair derived from an account-wide R2 token matches no
+  name and no value check of the loader, so the state pair (`TF_STATE_AWS_*`,
+  `GIT_DATA_ROOT_STATE_AWS_*`) must be bucket-scoped.
 - #13626 — `DOPPLER_TOKEN_TF` is delivered to every Tier-B job, and it is a personal token that can
   read every Doppler project, the R2 tokens' included.
   *Update 2026-12-08:* closes with PR-B's (#13788) withhold, from its merge (§DOPPLER_TOKEN_TF: withheld by default). 35 jobs still get the token; replacing it, or moving it
@@ -1080,7 +1084,8 @@ path. A new shape is a reviewed edit to G8h, not a workaround.
 
 **Residual.** 35 jobs still get the token, and it still sits in `soleur-infra-privileged/prd`, where
 any holder of `DOPPLER_TOKEN_INFRA_PRIVILEGED` can read it. Replacing it, or moving it to its own
-project, is #13790.
+project, is #13790. *Dated note, 2026-12-10 (#13909): a copy of `DOPPLER_TOKEN_TF` or
+`GITHUB_APP_RUNTIME_DOPPLER_TOKEN` under a re-spelled name is not caught by name; that is #13921.*
 
 ### First post-merge run checks (#13626)
 
@@ -1541,7 +1546,7 @@ checks names and sha256 digests only and never prints a value.
 | R2-O0 | Before PR-A merged: free one Doppler project slot (the free plan lists 10). A names-only `doppler projects --json \| jq -r '.[].name'` had to show 9 or fewer names, include `soleur`, `soleur-cla-evidence` and `soleur-infra-privileged`, and NOT include `soleur-r2-account-tokens`. Before deleting a project, check its integrations tab: deleting a project deletes its integrations. | **Done 2026-12-08**, before PR-A (#13690, `4b01b43de3`) merged that day; the merge's push apply then created `soleur-r2-account-tokens`. Kept as the record, and for the recovery below if a later project create hits the cap. |
 | R2-O1 + R2-O2 | **Before PR-B (#13788) merges, after its review.** The merge's own push apply is the first opted-in run, so the secret must exist first. Mint the read service token `gha-r2-account-tokens` (access `read`) for `soleur-r2-account-tokens/prd`, prove it reads that project, and store it as the environment secret `DOPPLER_TOKEN_R2_ACCOUNT_TOKENS` on `infra-privileged`, in one pipe so the value is never printed. The exact pipe and its recovery are in §R2-O1+O2: the pre-merge pipe, below. *Amended 2026-12-08 (#13623-B): this replaces the earlier post-merge wording and its `<SECRET>`/`<ENV>` placeholders.* | The pipe prints `R2-O1+O2 stored`, and the pre-merge checks below pass. *Both done before #13788 landed (2026-12-09T22:59Z); recorded in #13623 comment 7572018519 on 2026-12-10. The pre-merge checks are retired; see the R2-O4 row's Done note.* |
 | R2-O3 | Copy `CF_API_TOKEN_R2` and `CF_API_TOKEN_R2_SOLEUR` into `soleur-r2-account-tokens/prd`, one name at a time, without printing: `doppler secrets get <NAME> -p soleur-infra-privileged -c prd --plain \| doppler secrets set <NAME> -p soleur-r2-account-tokens -c prd --silent >/dev/null` (a bare `doppler secrets set` prints the config's values). Delete nothing yet. | The names exist in both projects and their sha256 digests match. **Done 2026-12-08**, on the owner's typed go: both names copied, both digests match the source, nothing deleted (#13623 comment 7531854906). The per-name sha256 check is re-run before the merge (below). *That re-run was check 4 of `r2_premerge_checks`, retired 2026-12-10; recovery ref in the R2-O4 row's Done note.* |
-| R2-O4 | Irreversible. Only after PR-B's three opted-in jobs are green AND every other reader of the old copies is repointed: the operator lever `scripts/lib/doppler-read.sh tfapply` (it injects `soleur-infra-privileged/prd` into a break-glass apply, and neither variable has a default), the re-mint instructions in `scripts/followthroughs/r2-soleur-token-expiry-13505.sh`, the broad-copy note in the comment block above `variable "cf_api_token_r2"` in `apps/web-platform/infra/variables.tf` (stale, not broken, once the copy is gone), and the old-login census in `cloudflare-old-login-token-remint.md` (its script initialises `r2=absent`, sets it only when it lists `soleur-infra-privileged/prd/CF_API_TOKEN_R2`, requires `bb4a334a:active`, and so stops on `CF_API_TOKEN_R2 is absent` once the name is gone: repoint it to `soleur-r2-account-tokens/prd`, or retire that check, before the delete). *Amended 2026-12-08 (#13623-B): PR-B repoints the first three readers; the census script is the fourth, and stays open. The rest of the precondition is PR-B's three opted-in jobs green and the one-off names-only sweep (§R2-O4: the alias sweep) (now §R2 alias sweep (names-only)). After R2-O4 a job that does not opt in has no isolated value to compare against (ADR-241, 2026-12-08).* *Amended 2026-12-10 (#13873, CTO rulings): the census script now reads `CF_API_TOKEN_R2` from `soleur-r2-account-tokens/prd`, so the fourth reader is closed and step (2)'s census check passes once that is on `origin/main`. Step (4) is chained to `r2_premerge_checks` (§The merging session's checks, before PR-B merges; define its block in the same shell first): its check 4 is the only comparison of the two copies in R2-O4, and a rotation that updated one copy only would otherwise go unnoticed before an irreversible delete. Checks 1, 2, 3 and 5 still hold after PR-B, so a `HALT` on any of them also stops the delete.* *Done 2026-12-10; the follow-up is #13909: see the R2-O4 row's Done note.* *Dated note, 2026-12-10 (#13909): one more reader of the broad copies is still open, `apps/web-platform/scripts/bootstrap-live-verify.sh` (its nested loader reads `soleur-infra-privileged/prd`; §Local Terraform invocation); its repoint is tracked in #13912.* | Both: (a) `doppler secrets --only-names -p soleur-infra-privileged -c prd --json \| jq -r 'keys[]' \| grep -cx -e CF_API_TOKEN_R2 -e CF_API_TOKEN_R2_SOLEUR` prints `0`; (b) the next push apply's `apply` notice, read with §R2 account tokens, "Reading the loader's notice", carries `r2_broad_copies=absent`. Then #13623 closes. **Done 2026-12-10**, each step on the owner's typed go (#13623 comment 7589411468): (a) the names-only check found neither name in `soleur-infra-privileged/prd`, and both in `soleur-r2-account-tokens/prd`; (b) run 48568379728 (`apply-web-platform-infra.yml`, job `apply` 149230167864, event `push`, conclusion `success`) printed `r2_account_tokens=delivered r2_broad_copies=absent`, read from its annotations. The follow-up change is #13909. Recovery ref for the retired procedure (steps (1)-(4), `r2_premerge_checks`, `r2_o4_precondition`): `git show 2b999e179dd2:knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md`. Of `r2_premerge_checks`, checks 1, 3 and 5 run on every opted-in job as loader refusals (`r2_account_tokens_token_missing`, `r2_account_tokens_unexpected_keys`, `doppler_token_tf_aliased`); check 2 (exactly one read token, `gha-r2-account-tokens`) has no on-demand form any more; check 4 compared the two copies R2-O4 deleted. |
+| R2-O4 | Irreversible. Only after PR-B's three opted-in jobs are green AND every other reader of the old copies is repointed: the operator lever `scripts/lib/doppler-read.sh tfapply` (it injects `soleur-infra-privileged/prd` into a break-glass apply, and neither variable has a default), the re-mint instructions in `scripts/followthroughs/r2-soleur-token-expiry-13505.sh`, the broad-copy note in the comment block above `variable "cf_api_token_r2"` in `apps/web-platform/infra/variables.tf` (stale, not broken, once the copy is gone), and the old-login census in `cloudflare-old-login-token-remint.md` (its script initialises `r2=absent`, sets it only when it lists `soleur-infra-privileged/prd/CF_API_TOKEN_R2`, requires `bb4a334a:active`, and so stops on `CF_API_TOKEN_R2 is absent` once the name is gone: repoint it to `soleur-r2-account-tokens/prd`, or retire that check, before the delete). *Amended 2026-12-08 (#13623-B): PR-B repoints the first three readers; the census script is the fourth, and stays open. The rest of the precondition is PR-B's three opted-in jobs green and the one-off names-only sweep (§R2-O4: the alias sweep). After R2-O4 a job that does not opt in has no isolated value to compare against (ADR-241, 2026-12-08).* *Amended 2026-12-10 (#13873, CTO rulings): the census script now reads `CF_API_TOKEN_R2` from `soleur-r2-account-tokens/prd`, so the fourth reader is closed and step (2)'s census check passes once that is on `origin/main`. Step (4) is chained to `r2_premerge_checks` (§The merging session's checks, before PR-B merges; define its block in the same shell first): its check 4 is the only comparison of the two copies in R2-O4, and a rotation that updated one copy only would otherwise go unnoticed before an irreversible delete. Checks 1, 2, 3 and 5 still hold after PR-B, so a `HALT` on any of them also stops the delete.* *Done 2026-12-10; the follow-up is #13909: see the R2-O4 row's Done note.* *Dated note, 2026-12-10 (#13909): "§R2-O4: the alias sweep" above is now §R2 alias sweep (names-only); the steps (1)–(4), the census check and the `r2_premerge_checks` block that the notes above cite are retired (recovery ref in this row's Done note); one more reader of the broad copies is still open, `apps/web-platform/scripts/bootstrap-live-verify.sh` (its nested loader reads `soleur-infra-privileged/prd`; §Local Terraform invocation); its repoint is tracked in #13912.* | Both: (a) `doppler secrets --only-names -p soleur-infra-privileged -c prd --json \| jq -r 'keys[]' \| grep -cx -e CF_API_TOKEN_R2 -e CF_API_TOKEN_R2_SOLEUR` prints `0`; (b) the next push apply's `apply` notice, read with §R2 account tokens, "Reading the loader's notice", carries `r2_broad_copies=absent`. Then #13623 closes. **Done 2026-12-10**, each step on the owner's typed go (#13623 comment 7589411468): (a) the names-only check found neither name in `soleur-infra-privileged/prd`, and both in `soleur-r2-account-tokens/prd`; (b) run 48568379728 (`apply-web-platform-infra.yml`, job `apply` 149230167864, event `push`, conclusion `success`) printed `r2_account_tokens=delivered r2_broad_copies=absent`, read from its annotations. The follow-up change is #13909. Recovery ref for the retired procedure (steps (1)-(4), `r2_premerge_checks`, `r2_o4_precondition`): `git show 2b999e179dd2:knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md`. Of `r2_premerge_checks`, checks 1, 3 and 5 run on every opted-in job as loader refusals (`r2_account_tokens_token_missing`, `r2_account_tokens_unexpected_keys`, `doppler_token_tf_aliased`); check 2 (exactly one read token, `gha-r2-account-tokens`) has no on-demand form any more; check 4 compared the two copies R2-O4 deleted. |
 
 **If the push apply fails on the project.**
 
@@ -1601,30 +1606,34 @@ Run it on demand, and after any `r2_broad_copy_present` warning. It downloads bo
 (`--no-fallback`, so no on-disk copy of either; `python3 -I`, so a stray `json.py` in the working
 directory cannot load into a process holding both tokens) and prints names and tags only:
 
-- `r2-broad-copies:` every broad key whose upper-cased name contains `CF_API_TOKEN_R2` and whose
-  value is non-empty (the loader warning's rule; only ASCII letters are upper-cased, as jq's
-  `ascii_upcase`), tagged `=equal:<NAME>` with the name of the live isolated token it equals, else
+- `r2-broad-copies:` every broad stem key whose value is non-empty (the loader warning's rule; only
+  ASCII letters are upper-cased, as jq's `ascii_upcase`; values are compared with trailing newlines
+  removed, as the loader compares them), tagged `=equal:<NAME>` with the name of the live isolated token it equals, else
   `=differs` (names only either way). Then delete the key, after:
   - `=equal:<NAME>`: rotate that token in `soleur-r2-account-tokens/prd` (`CF_API_TOKEN_R2`: §Rotation
     row 2; `CF_API_TOKEN_R2_SOLEUR`: the RE-MINT block in
     `scripts/followthroughs/r2-soleur-token-expiry-13505.sh`). Every holder of the broad project's read
     token could read the live value.
   - `=differs`: confirm first that the token is an R2 account token (its policies:
-    `GET /user/tokens/{id}` or the account-tokens equivalent, the id from the verify recipe below): a
-    key merely named like `CF_API_TOKEN_R2` may hold something else. If it is not an R2 token, rename
-    that stem-named key and keep it; stop. Otherwise the copy may still be a working account token (an
-    unrevoked `_OLD`, a staged `_NEW`): revoke the token if the verify recipe prints `status=active`.
+    `GET /accounts/<account_id>/tokens/{id}`, or `GET /user/tokens/{id}` for a user-owned token, the id
+    from the verify recipe below): a stem key may hold something else. If it is not an R2 token, rename
+    that stem key and keep it; stop. Otherwise the copy may still be a working account token (an
+    unrevoked `_OLD`, a staged `_NEW`). Run the verify recipe on the copy and on each live isolated
+    token. Revoke the copy's token only when the recipe prints `success=true status=active` for it AND
+    its `id=` differs from every live isolated token's `id=`. Equal ids mean it is the live token
+    itself, stored with different bytes: delete the key, do not revoke. Any other output is UNKNOWN,
+    never dead: stop.
 - `r2-aliases:` every broad key whose upper-cased name does NOT contain the stem and whose value is in
   the loader's comparison set: the two isolated values plus the non-empty values of the broad stem
   keys. A broad stem key is never itself reported as an alias. An opted-in job refuses such a key as
-  `r2_account_tokens_aliased`, and so does a job that does not opt in when a stem copy with that value
+  `r2_account_tokens_aliased`, and so does a job that does not opt in when a stem key with that value
   is in the payload. Each is tagged, names only: `=equal:<NAME>` when it holds a live isolated value,
-  else `=as:<COPY>[,<COPY>...]` naming the broad stem copies that hold the same value. Then delete it,
+  else `=as:<COPY>[,<COPY>...]` naming the broad stem keys that hold the same value. Then delete it,
   after:
   - `=equal:<NAME>`: rotate that token, as for an `=equal:<NAME>` copy.
   - `=as:<COPY>`: confirm first, as for `=differs`, that the `<COPY>` token is an R2 account token: a
-    key merely named like `CF_API_TOKEN_R2` may hold something else. If it is not an R2 token, rename
-    that stem-named key and keep the alias; stop. Otherwise follow that copy's own tag on the
+    stem key may hold something else. If it is not an R2 token, rename that stem key and keep the
+    alias; stop. Otherwise follow that copy's own tag on the
     `r2-broad-copies:` line.
 
 A clean pair prints `r2-broad-copies: none` and `r2-aliases: none`, and exits 0. If the isolated
@@ -1642,33 +1651,38 @@ b = dl("soleur-infra-privileged"); i = dl("soleur-r2-account-tokens")
 UP = str.maketrans("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 up = lambda k: k.translate(UP)
 stem = "CF_API_TOKEN_R2"
-iso = {n: i[n] for n in ("CF_API_TOKEN_R2", "CF_API_TOKEN_R2_SOLEUR") if i.get(n)}
+nl = lambda v: v.rstrip("\n")
+iso = {n: nl(i[n]) for n in ("CF_API_TOKEN_R2", "CF_API_TOKEN_R2_SOLEUR") if nl(i.get(n, ""))}
 vals = set(iso.values())
-copies = {k: v for k, v in b.items() if stem in up(k) and v}
+copies = {k: nl(v) for k, v in b.items() if stem in up(k) and v}
 tag = lambda v: "=equal:" + ",".join(sorted(n for n, x in iso.items() if x == v)) if v in vals else "=differs"
 c = sorted(k + tag(v) for k, v in copies.items())
-cmp = vals | set(copies.values())
+cmp = vals | {v for v in copies.values() if v}
 atag = lambda v: tag(v) if v in vals else "=as:" + ",".join(sorted(k for k, x in copies.items() if x == v))
-m = sorted(k + atag(v) for k, v in b.items() if stem not in up(k) and v in cmp)
+m = sorted(k + atag(nl(v)) for k, v in b.items() if stem not in up(k) and nl(v) in cmp)
 print("r2-broad-copies:", " ".join(c) or "none"); print("r2-aliases:", " ".join(m) or "none")
 if len(vals) != 2: print("isolated: want 2 distinct non-empty values, got", len(vals))
 sys.exit(1 if (c or m or len(vals) != 2) else 0)'
 ```
 
-**The verify recipe (a `=differs` copy, without printing it).** For a key `<KEY>` in
-`soleur-infra-privileged/prd`, the header is fed on stdin (`--header @-`, as in
-`cloudflare-account-migration.md` §Revoke recipe), so the value never reaches argv or the output:
+**The verify recipe (a `=differs` copy, without printing it).** For a key `<KEY>` in `<PROJECT>`
+(`soleur-infra-privileged` for the copy, `soleur-r2-account-tokens` for a live isolated token), ask the
+account endpoint first, then the user endpoint (`<account_id>`: the Cloudflare account the token was
+minted in), as `cloudflare-old-login-token-remint.md` does. The value is shape-checked before it
+reaches a header, and the header is fed on stdin (`--header @-`, as in `cloudflare-account-migration.md`
+§Revoke recipe), so the value never reaches argv or the output:
 
 ```bash
-doppler run -p soleur-infra-privileged -c prd --no-fallback --only-secrets <KEY> -- bash -c 'printf "Authorization: Bearer %s\n" "$<KEY>" \
-  | curl --disable --noproxy "*" -sS --max-time 30 --header @- https://api.cloudflare.com/client/v4/user/tokens/verify' \
-  | jq -r '"status=\(.result.status // "inactive") id=\(.result.id // "none")"'
+set -o pipefail; doppler run -p <PROJECT> -c prd --no-fallback --only-secrets <KEY> -- bash -c 'v="$<KEY>"; (LC_ALL=C; case "$v" in ""|*[!A-Za-z0-9._~+/=-]*) exit 1;; esac) || { echo "refused: bad shape" >&2; exit 1; }; printf "Authorization: Bearer %s\n" "$v" | curl --disable --noproxy "*" -sS --max-time 30 --header @- https://api.cloudflare.com/client/v4/accounts/<account_id>/tokens/verify' | jq -er '"success=\(.success) status=\(.result.status // "unknown") id=\(.result.id // "none")"' || echo verdict=no-read
+set -o pipefail; doppler run -p <PROJECT> -c prd --no-fallback --only-secrets <KEY> -- bash -c 'v="$<KEY>"; (LC_ALL=C; case "$v" in ""|*[!A-Za-z0-9._~+/=-]*) exit 1;; esac) || { echo "refused: bad shape" >&2; exit 1; }; printf "Authorization: Bearer %s\n" "$v" | curl --disable --noproxy "*" -sS --max-time 30 --header @- https://api.cloudflare.com/client/v4/user/tokens/verify' | jq -er '"success=\(.success) status=\(.result.status // "unknown") id=\(.result.id // "none")"' || echo verdict=no-read
 ```
 
-It prints the status and the token id (an identifier, not a credential), never the value. `verify`
-proves only that the token is live, not what it may do: the policies (`GET /user/tokens/{id}`) say
-whether it is an R2 token. An account-owned token is verified at
-`/accounts/<account_id>/tokens/verify` instead (its policies: `GET /accounts/<account_id>/tokens/{id}`).
+Each line prints `success=<bool> status=<status> id=<id>` (the id is an identifier, not a credential),
+never the value. Only `success=true status=active`, on either endpoint, means live. `success=false`,
+`verdict=no-read`, `refused: bad shape` or no line means UNKNOWN: never conclude the token is dead. An
+account-owned token is unknown to `/user/tokens/verify`; never read that alone as dead. `verify`
+proves only that the token is live, not what it may do: the policies
+(`GET /accounts/<account_id>/tokens/{id}`, or `GET /user/tokens/{id}`) say whether it is an R2 token.
 
 ### R2-O4: before the delete
 
