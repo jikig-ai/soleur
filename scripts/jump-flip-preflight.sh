@@ -98,6 +98,14 @@
 # in the clone is unverified (git fetch origin main). Executed readers still run from this checkout.
 # TEST SEAM (JFP_TEST=1 only): JFP_ROOT (repo root), JFP_NOW (epoch seconds).
 set -uo pipefail
+case "$-" in
+  *x*)
+    if [ -n "${BETTERSTACK_QUERY_PASSWORD:+x}${BS_TOKEN:+x}${BETTERSTACK_API_TOKEN_READONLY:+x}" ]; then
+      printf '[FATAL] jump-flip-preflight: refusing to trace with a live credential set (see #7797)\n' >&2
+      exit 78
+    fi
+    ;;
+esac
 shopt -s extglob
 export LC_ALL=C
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"

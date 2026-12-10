@@ -1204,6 +1204,17 @@ eq "D5 c2_refusal_cited reads main's tip, not the working tree (the call is gone
 eq "D5 staleness_tuple reads the lock at main's tip, not the working tree's edit" "$(res staleness_tuple)" "ok"
 unset -f sync_root; eval "$SYNC_DEF"
 
+# #7797: under xtrace, a live Better Stack credential in the environment is refused before anything runs (exit 78)
+XT_ERR="$WORK/xtrace.err"
+for xt_var in BETTERSTACK_QUERY_PASSWORD BS_TOKEN BETTERSTACK_API_TOKEN_READONLY; do
+  env -u BETTERSTACK_QUERY_PASSWORD -u BS_TOKEN -u BETTERSTACK_API_TOKEN_READONLY "$xt_var=synthetic-not-a-secret" \
+    bash -x "$SUT" --act jb1-merge > /dev/null 2> "$XT_ERR"; xt_rc=$?
+  eq "#7797 xtrace with $xt_var set is refused (exit 78)" "$xt_rc" "78"
+  ok "#7797 ... and the refusal is the first thing traced: no value reaches stderr" "$(grep -q 'synthetic-not-a-secret' "$XT_ERR"; [[ $? -ne 0 ]]; echo $?)"
+done
+env -u BETTERSTACK_QUERY_PASSWORD -u BS_TOKEN -u BETTERSTACK_API_TOKEN_READONLY bash -x "$SUT" > /dev/null 2> "$XT_ERR"; xt_rc=$?
+eq "#7797 xtrace with no credential set is not refused (usage error, exit 2)" "$xt_rc" "2"
+
 echo
 MIN_CASES=383
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
