@@ -26,21 +26,28 @@ if [[ ! -f "$PREFLIGHT" ]]; then
   exit 1
 fi
 
-# A synthesized "baked host-scripts" seed dir + its BOOT-IDENTICAL recomputed hash
-# (same pipeline as the `GOT=$(cd "$SEED"` line in cloud-init.yml and the script
-# under test).
-make_seed() {
-  local d; d="$(mktemp -d)"
-  printf 'ci-deploy stub\n' > "$d/ci-deploy.sh"
-  printf 'bootstrap stub\n' > "$d/soleur-host-bootstrap.sh"
-  printf 'hooks tmpl stub\n' > "$d/hooks.json.tmpl"
-  echo "$d"
-}
+# The BOOT-IDENTICAL recomputed hash of a seed dir (same pipeline as the `GOT=$(cd "$SEED"` line in
+# cloud-init.yml and the script under test).
 seed_hash() {
   ( cd "$1" && find . -type f -exec sha256sum {} + | awk '{print $1}' | LC_ALL=C sort | tr -d '\n' | sha256sum | awk '{print $1}' )
 }
 
-SEED="$(make_seed)"
+# Every scratch dir is created under ONE root whose cleanup trap is armed right after that root's
+# mktemp, so an abort anywhere below (set -euo pipefail) leaks nothing.
+SCRATCH="$(mktemp -d)"
+trap 'rm -rf "$SCRATCH"' EXIT
+# The synthesized "baked host-scripts" seed dir.
+SEED="$(mktemp -d -p "$SCRATCH")"
+printf 'ci-deploy stub\n' > "$SEED/ci-deploy.sh"
+printf 'bootstrap stub\n' > "$SEED/soleur-host-bootstrap.sh"
+printf 'hooks tmpl stub\n' > "$SEED/hooks.json.tmpl"
+STUB_DIR="$(mktemp -d -p "$SCRATCH")"
+EMPTY_INFRA="$(mktemp -d -p "$SCRATCH")"
+EMPTY_SEED="$(mktemp -d -p "$SCRATCH")"
+DOCKER_STUB_DIR="$(mktemp -d -p "$SCRATCH")"
+DOCKER_TMP="$(mktemp -d -p "$SCRATCH")"
+COH_STUB_DIR="$(mktemp -d -p "$SCRATCH")"
+COH_TMP="$(mktemp -d -p "$SCRATCH")"
 MATCH_HASH="$(seed_hash "$SEED")"
 # A different-but-well-formed 64-hex hash (drift/mismatch).
 MISMATCH_HASH="$(printf 'deadbeef%.0s' {1..8})"
@@ -48,9 +55,6 @@ MISMATCH_HASH="$(printf 'deadbeef%.0s' {1..8})"
 # process, so the hash and log paths are baked into its body here; it logs argv, stdin
 # and $PWD, and exits 64 unless asked exactly `console -input=false` for
 # local.host_scripts_content_hash.
-STUB_DIR="$(mktemp -d)"
-EMPTY_INFRA="$(mktemp -d)"
-trap 'rm -rf "$SEED" "$STUB_DIR" "$EMPTY_INFRA"' EXIT
 {
   printf '#!/usr/bin/env bash\n'
   printf 'HASH=%q\nLOG_DIR=%q\n' "$MATCH_HASH" "$STUB_DIR"
@@ -84,7 +88,9 @@ t_mismatch_aborts() {
   local rc=0 err
   err=$(PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$SEED" HOST_SCRIPTS_WANT_HASH="$MISMATCH_HASH" \
     bash "$PREFLIGHT" 2>&1 >/dev/null) || rc=$?
-  if [[ "$rc" -ne 0 && "$err" == *"COHERENCE MISMATCH"* ]]; then
+  # The refusal carries its own provenance (review AN-8): an annotation reader never sees the log lines.
+  if [[ "$rc" -ne 0 && "$err" == *"COHERENCE MISMATCH"* \
+        && "$err" == *"(WANT from environment (HOST_SCRIPTS_WANT_HASH); GOT from TEST SEAM HOST_SCRIPTS_SEED_DIR)"* ]]; then
     _report "T2 hash mismatch aborts on COHERENCE MISMATCH (the durable :latest fix, pre-destruction)" ok
   else
     _report "T2 hash mismatch aborts on COHERENCE MISMATCH" fail "rc=$rc err='$err'"
@@ -127,6 +133,45 @@ t_bad_want_aborts() {
   fi
 }
 
+# T5b (review F2): a WANT carrying a newline must not inject a second workflow command. The runner
+# reads `::error::` only at a line start, so a raw value printed inside the refusal would emit the
+# text after its newline as an annotation of its own. The refusal prints the value through %q and
+# names the WANT source.
+t_newline_want_no_injection() {
+  local rc=0 err n
+  err=$(PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$SEED" \
+    HOST_SCRIPTS_WANT_HASH=$'deadbeef\n::error::injected annotation' bash "$PREFLIGHT" 2>&1 >/dev/null) || rc=$?
+  n="$(grep -c '^::error::' <<<"$err" || true)"
+  if [[ "$rc" -ne 0 && "$n" -eq 1 ]] && grep -qF "applied hash WANT=" <<<"$err" \
+     && grep -qF "(WANT from environment (HOST_SCRIPTS_WANT_HASH))" <<<"$err" \
+     && ! grep -q '^::error::injected' <<<"$err"; then
+    _report "T5b a newline in WANT emits exactly one annotation line and names the WANT source" ok
+  else
+    _report "T5b a newline in WANT emits exactly one annotation line and names the WANT source" fail \
+      "rc=$rc annotation-lines=$n err='$err'"
+  fi
+}
+
+# T5c (escalated review E-1/E2): a newline in the REPO part of PINNED (only the digest after the last `@` is
+# validated) must not forge a workflow command on stdout, which the runner parses too. The docker path prints the
+# GOT source line, then a stub docker refuses `create`; stdout and stderr are merged, and the only `::` line allowed
+# is the script's own %q'd refusal.
+t_newline_pinned_no_injection() {
+  local rc=0 out forged
+  mkdir -p "$DOCKER_STUB_DIR/fail"
+  printf '#!/usr/bin/env bash\nexit 64\n' > "$DOCKER_STUB_DIR/fail/docker"
+  chmod +x "$DOCKER_STUB_DIR/fail/docker"
+  out=$(env -u HOST_SCRIPTS_SEED_DIR PATH="$DOCKER_STUB_DIR/fail:$PATH" TMPDIR="$DOCKER_STUB_DIR/fail" \
+    PINNED=$'ghcr.io/x\n::warning::forged@'"$VALID_DIGEST" HOST_SCRIPTS_WANT_HASH="$MATCH_HASH" bash "$PREFLIGHT" 2>&1) || rc=$?
+  forged="$(grep '^::' <<<"$out" | grep -v '^::error::host-image-coherence-preflight: ' || true)"
+  if [[ "$rc" -ne 0 && -z "$forged" ]] && grep -qF "GOT source: docker image \$'ghcr.io/x\\n::warning::forged@${VALID_DIGEST}'" <<<"$out" \
+     && grep -q '^::error::host-image-coherence-preflight: docker create from ' <<<"$out"; then
+    _report "T5c a newline in PINNED's repo part forges no workflow command on stdout or stderr" ok
+  else
+    _report "T5c a newline in PINNED's repo part forges no workflow command on stdout or stderr" fail "rc=$rc forged='$forged' out='$out'"
+  fi
+}
+
 # T6: missing PINNED → non-zero (required input), on the ':?' required-var reason.
 t_missing_pinned_aborts() {
   local rc=0 err
@@ -140,8 +185,9 @@ t_missing_pinned_aborts() {
 }
 
 # T7: every image boots against the tree hash. Line-exact, not substring (review of #13708).
-#  - server.tf: user_data renders cloud-init.yml through one fixed templatefile() call whose
-#    argument is exactly `host_scripts_content_hash = local.host_scripts_content_hash`; the local
+#  - server.tf: user_data renders cloud-init.yml through one fixed templatefile() call, one of
+#    whose arguments (the pinned one, not the only one) is exactly
+#    `host_scripts_content_hash = local.host_scripts_content_hash`; the local
 #    is exactly the three-line tree hash; the file list it hashes is string literals only; no
 #    image-keyed exception identifiers remain.
 #  - cloud-init.yml (cloud_init_failures, read the way templatefile(), YAML and sh read it): lines
@@ -161,8 +207,8 @@ t_missing_pinned_aborts() {
 #    (one item per line under a bare-identifier key, no `\`, no `<<`, no comment, no bracket in a
 #    string but `${name.attr}`, balanced code brackets), then `}))`; `user_data =` appears on one
 #    code line only.
-# Contract limits (not guarded here): another .tf file that renders cloud-init.yml or defines the
-# hash local; the values server.tf passes for the block's other template variables; if-valuations
+# Contract limits (not guarded here; another .tf rendering cloud-init.yml or defining the hash
+# local is T17's): the values server.tf passes for the block's other template variables; if-valuations
 # other than all-true and all-false; shell that rebinds SEED or GOT other than by `NAME=` (`read`,
 # `for`, `printf -v`); shell control flow (`if false; then` ... `fi`, an early `exit 0`) around
 # the verify lines, inside the block or wrapped around it from outside (the block's own shell has
@@ -170,7 +216,7 @@ t_missing_pinned_aborts() {
 # beyond these line pins (which resource and for_each hold user_data, `lifecycle` ignore_changes,
 # a construct Terraform accepts that the subset above does not model). server.tf is read line by
 # line, not as HCL; the `terraform plan` in apply-web-platform-infra.yml is its HCL judge.
-# Tracked in #13737.
+# Tracked in #13829.
 t_boot_hash_is_tree_hash() {
   local detail rc=0
   detail=$(python3 -I - "$REPO_ROOT" 2>&1 <<'PY'
@@ -315,9 +361,11 @@ GOT_LINE = "GOT=$(cd \"$SEED\" && find . -type f -exec sha256sum {} + | awk '{pr
 BEGIN_PREFIX = "# BEGIN host-script extraction (#5921)"
 END_LINE = "# END host-script extraction (#5921)"
 # The block's template variables: names server.tf's pinned templatefile() call passes (UD_ARGS),
-# and exactly BLOCK_VAR_COUNT distinct ones. Adding a new `${name}` to the block changes the count
-# (review it, then update the count); replacing one with an unused arg does not, and only changes
-# a value, which is the "values server.tf passes" limit above. (Derived, not listed: a literal
+# and exactly BLOCK_VAR_COUNT distinct ones. Adding a `${name}` the block does not already use
+# changes the count (review it, then update the count). Replacing one with an arg the block does
+# not already use does not: it changes only a value, which is the header's "the values server.tf
+# passes for the block's other template variables" limit. Swapping one for a name already in use
+# drops the count, and the check catches that. (Derived, not listed: a literal
 # list would name a deploy-channel credential in a file that also pins a `doppler run` line,
 # which the deploy-channel trio census reads as a new consumer needing a baseline row.)
 BLOCK_VARS = UD_ARGS
@@ -566,12 +614,13 @@ t_preflight_asks_for_tree_hash() {
 #    plan_only; the apply runs the saved `tfplan`;
 #  - every run line naming PINNED is on an allowlist (set once in the pin step, handed to the
 #    preflight, passed to the plan as -var image_name); the only GITHUB_ENV write after the pin
-#    is the boot-trail stamp; HOST_SCRIPTS_SEED_DIR (the script's test seam) appears nowhere and no
-#    workflow, job or step sets BASH_ENV; the job's only terraform plan/apply lines are the plan's and the apply's.
+#    is the boot-trail stamp; HOST_SCRIPTS_SEED_DIR (the script's test seam) appears only unset and no
+#    step sets BASH_ENV or names PINNED/HOST_SCRIPTS_*/TF_VAR_image_name in its env (the workflow and job env are closed
+#    sets in the census and parity suites); the job's only terraform plan/apply lines are the plan's and the apply's.
 # The preflight script's own console call is T8's, by execution.
 # Contract limits (not guarded here): a third job that creates web hosts (the census suite owns
-# job discovery), edits outside these two jobs, and deliberate obfuscation (a split string
-# literal, a PATH shim). Tracked in #13737.
+# job discovery, and requires this preflight in every job it finds), edits outside these two jobs,
+# and deliberate obfuscation (a split string literal, a PATH shim). Tracked in #13829.
 t_dispatch_jobs_wire_preflight() {
   local detail rc=0
   detail=$(python3 -I - "$REPO_ROOT" 2>&1 <<'PY'
@@ -606,7 +655,7 @@ PREFLIGHT_RUN = [
     'echo "::error::terraform console returned an empty local.host_scripts_content_hash — the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."',
     "exit 1",
     "fi",
-    'HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" \\',
+    'env -u HOST_SCRIPTS_SEED_DIR HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" \\',
     'bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"',
 ]
 PIN_LINES = [
@@ -621,8 +670,14 @@ APPLY_LINE = "terraform apply -no-color -input=false tfplan 2>&1 | tf_redact_ran
 STAMP_LINE = "printf 'BOOT_TRAIL_SINCE=%s\\n' \"$(date -u +%s)\" >> \"$GITHUB_ENV\""
 PLAN_ONLY = ("inputs.plan_only != true", "${{ inputs.plan_only != true }}")
 
-check("HOST_SCRIPTS_SEED_DIR (the preflight's test seam) appears nowhere in the workflow",
-      "HOST_SCRIPTS_SEED_DIR" not in raw)
+# The seam is named only to UNSET it: once on the break-glass echo line (T15, #13737 item 3) and once
+# on each job's pinned preflight call (PREFLIGHT_RUN), so step, job or $GITHUB_ENV env cannot reach
+# it. Strip those three tokens, counted, and the seam must then appear nowhere.
+UNSET_SEAM = "-u HOST_SCRIPTS_SEED_DIR"
+check(f"the workflow names {UNSET_SEAM!r} exactly 3 times (break-glass line + two preflight calls), got {raw.count(UNSET_SEAM)}",
+      raw.count(UNSET_SEAM) == 3)
+check("HOST_SCRIPTS_SEED_DIR (the preflight's test seam) appears nowhere else in the workflow",
+      "HOST_SCRIPTS_SEED_DIR" not in raw.replace(UNSET_SEAM, ""))
 
 def lines(step):
     return [l.strip() for l in str(step.get("run") or "").splitlines()
@@ -639,10 +694,9 @@ def joined(step):
     return out + ([buf] if buf else [])
 
 jobs = wf.get("jobs") or {}
-for level, env in [("workflow", wf.get("env"))] + [(j, (jobs.get(j) or {}).get("env"))
-                                                  for j in ("web_host_create", "web_host_replace")]:
-    bad = [k for k in (env or {}) if re.fullmatch(r"PINNED|HOST_SCRIPTS_.*|TF_VAR_image_name|BASH_ENV", str(k))]
-    check(f"{level} env sets {bad}", not bad)
+# The workflow- and job-level env of these two jobs are CLOSED sets elsewhere, not a deny-list here: the census suite
+# (web-host-escrow-preflight-census.test.ts, COHERENCE_JOB: job keys, env keys exactly IMAGE_REPO, runs-on) and the
+# parity suite (terraform-target-parity.test.ts: workflow keys, WORKFLOW_ENV_KEYS, the INFRA_DIR value).
 
 for job in ("web_host_create", "web_host_replace"):
     steps = (jobs.get(job) or {}).get("steps") or []
@@ -724,6 +778,270 @@ PY
   fi
 }
 
+# --- #13737 item 3: provenance and the empty-content hash ---------------------------------------
+# sha256("") is what the boot pipeline prints over an EMPTY host-scripts tree, and what a hash over
+# an empty file list evaluates to. Both sides agreeing on it proves nothing: the preflight refuses it
+# on either side. The constant is derived here and pinned to the literal, so a typo in either is RED.
+EMPTY="$(printf '' | sha256sum | cut -d' ' -f1)"
+EMPTY_LIT=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+t_empty_constant() {
+  if [[ "$EMPTY" == "$EMPTY_LIT" && "$(seed_hash "$EMPTY_SEED")" == "$EMPTY_LIT" ]]; then
+    _report "T10a the empty-content constant is sha256(\"\") and is what an empty seed recomputes to" ok
+  else
+    _report "T10a the empty-content constant is sha256(\"\") and is what an empty seed recomputes to" fail \
+      "EMPTY=$EMPTY empty-seed=$(seed_hash "$EMPTY_SEED")"
+  fi
+}
+
+# T10: WANT == GOT == sha256("") (an empty seed against an empty-list hash) used to read COHERENT.
+t_empty_both_refused() {
+  local rc=0 out
+  out=$(PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$EMPTY_SEED" HOST_SCRIPTS_WANT_HASH="$EMPTY" \
+    bash "$PREFLIGHT" 2>&1) || rc=$?
+  if [[ "$rc" -ne 0 ]] && grep -qF "applied hash WANT is the sha256 of empty content" <<<"$out" \
+     && ! grep -qF "COHERENT" <<<"$out"; then
+    _report "T10 WANT == GOT == sha256(\"\") is refused on the WANT side, never COHERENT" ok
+  else
+    _report "T10 WANT == GOT == sha256(\"\") is refused on the WANT side, never COHERENT" fail "rc=$rc out='$out'"
+  fi
+}
+
+# T11: an empty-content WANT against a real seed. It already failed as a generic mismatch, so the
+# row asserts the TEXT: the operator must learn WANT was computed over nothing.
+t_empty_want_refused() {
+  local rc=0 out
+  out=$(PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$SEED" HOST_SCRIPTS_WANT_HASH="$EMPTY" \
+    bash "$PREFLIGHT" 2>&1) || rc=$?
+  if [[ "$rc" -ne 0 ]] && grep -qF "applied hash WANT is the sha256 of empty content" <<<"$out" \
+     && grep -qF "(WANT from environment (HOST_SCRIPTS_WANT_HASH))" <<<"$out" \
+     && ! grep -qF "COHERENCE MISMATCH" <<<"$out"; then
+    _report "T11 an empty-content WANT is named as such, not as a generic mismatch" ok
+  else
+    _report "T11 an empty-content WANT is named as such, not as a generic mismatch" fail "rc=$rc out='$out'"
+  fi
+}
+
+# T12: a real WANT against an empty seed (an image with no baked host-scripts).
+t_empty_got_refused() {
+  local rc=0 out
+  out=$(PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$EMPTY_SEED" HOST_SCRIPTS_WANT_HASH="$MATCH_HASH" \
+    bash "$PREFLIGHT" 2>&1) || rc=$?
+  # Under the seed seam the refusal must not blame the pinned image, which was never read (review PR-7):
+  # one message serves both sources, and only GOT_FROM says which was read. The digest appears nowhere.
+  if [[ "$rc" -ne 0 ]] && grep -qF "recomputed hash GOT is the sha256 of empty content" <<<"$out" \
+     && grep -qF "holds no files (GOT from TEST SEAM HOST_SCRIPTS_SEED_DIR)" <<<"$out" \
+     && ! grep -qF "${VALID_DIGEST#sha256:}" <<<"$out" \
+     && ! grep -qF "COHERENCE MISMATCH" <<<"$out"; then
+    _report "T12 an empty-content GOT is named as such, not as a generic mismatch" ok
+  else
+    _report "T12 an empty-content GOT is named as such, not as a generic mismatch" fail "rc=$rc out='$out'"
+  fi
+}
+
+# T13: WHERE WANT came from is printed. A hash left in the operator's shell from an earlier session
+# is indistinguishable from a fresh one unless the run says which source it read. Both arms, and
+# both INFRA_DIR sources (it decides which tree terraform console evaluates).
+t_want_provenance() {
+  local rc1=0 rc2=0 rc3=0 o1 o2 o3 infra_default
+  infra_default="$(cd "$(dirname "$PREFLIGHT")/.." && pwd)"
+  o1=$(env -u INFRA_DIR PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$SEED" HOST_SCRIPTS_WANT_HASH="$MATCH_HASH" \
+    bash "$PREFLIGHT" 2>&1) || rc1=$?
+  o2=$(env -u HOST_SCRIPTS_WANT_HASH PATH="$STUB_DIR:$PATH" PINNED="$VALID_PINNED" \
+    HOST_SCRIPTS_SEED_DIR="$SEED" INFRA_DIR="$EMPTY_INFRA" bash "$PREFLIGHT" 2>&1) || rc2=$?
+  o3=$(PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$SEED" HOST_SCRIPTS_WANT_HASH="$MATCH_HASH" \
+    INFRA_DIR="$EMPTY_INFRA" bash "$PREFLIGHT" 2>&1) || rc3=$?
+  if [[ "$rc1$rc2$rc3" == "000" ]] \
+     && grep -qxF "WANT source: environment (HOST_SCRIPTS_WANT_HASH=$MATCH_HASH)" <<<"$o1" \
+     && grep -qxF "INFRA_DIR source: default ($infra_default)" <<<"$o1" \
+     && grep -qxF "WANT source: terraform console local.host_scripts_content_hash in $EMPTY_INFRA" <<<"$o2" \
+     && grep -qxF "INFRA_DIR source: environment ($EMPTY_INFRA)" <<<"$o2" \
+     && grep -qxF "INFRA_DIR source: environment ($EMPTY_INFRA)" <<<"$o3" \
+     && ! grep -qF "terraform console" <<<"$o1"; then
+    _report "T13 the WANT and INFRA_DIR sources are printed for both arms" ok
+  else
+    _report "T13 the WANT and INFRA_DIR sources are printed for both arms" fail \
+      "rc=$rc1/$rc2/$rc3 o1='$o1' o2='$o2' o3='$o3'"
+  fi
+}
+
+# T14: WHERE GOT came from is printed, and the verdict line carries both sources. Under the SEED
+# seam it says it is a test seam and must not license an apply.
+t_got_provenance() {
+  local rc=0 out last
+  out=$(PINNED="$VALID_PINNED" HOST_SCRIPTS_SEED_DIR="$SEED" HOST_SCRIPTS_WANT_HASH="$MATCH_HASH" \
+    bash "$PREFLIGHT" 2>&1) || rc=$?
+  last="$(tail -1 <<<"$out")"
+  if [[ "$rc" -eq 0 ]] && grep -qxF "GOT source: TEST SEAM HOST_SCRIPTS_SEED_DIR ($SEED)" <<<"$out" \
+     && [[ "$last" == *"COHERENT"* && "$last" == *"WANT from environment (HOST_SCRIPTS_WANT_HASH)"* \
+        && "$last" == *"GOT from TEST SEAM HOST_SCRIPTS_SEED_DIR"* && "$last" == *"do NOT apply"* ]]; then
+    _report "T14 the GOT source is printed and the verdict line names both sources (seam: do NOT apply)" ok
+  else
+    _report "T14 the GOT source is printed and the verdict line names both sources (seam: do NOT apply)" fail \
+      "rc=$rc out='$out'"
+  fi
+}
+
+# T15: the break-glass chain the per-PR apply HALT prints runs the preflight with the three inputs
+# UNSET, inside the canonical Doppler tf-var environment, from the repo root. A value left in the
+# operator's shell can then not stand in for the one this tree computes. Read from the PARSED
+# workflow, the `apply` job's own run lines. The runbook's mandatory coherence check (web-host-birth.md
+# § "2. Verify image/apply coherence") must carry the SAME command, byte for byte once the echo's
+# escapes are undone, as the only command line of its fenced block (escalated review E3/E-7).
+t_breakglass_line_unsets_inputs() {
+  local detail rc=0
+  detail=$(python3 -I - "$REPO_ROOT" 2>&1 <<'PY'
+import sys
+from pathlib import Path
+import yaml
+wf = yaml.safe_load((Path(sys.argv[1]) / ".github/workflows/apply-web-platform-infra.yml").read_text())
+want = ('doppler run -p soleur -c prd_terraform --name-transformer tf-var -- '
+        'env -u HOST_SCRIPTS_WANT_HASH -u INFRA_DIR -u HOST_SCRIPTS_SEED_DIR PINNED=\\"\\$PINNED\\" '
+        'bash apps/web-platform/infra/scripts/host-image-coherence-preflight.sh')
+hits = [l.strip() for st in wf["jobs"]["apply"]["steps"] for l in str(st.get("run") or "").splitlines()
+        if "host-image-coherence-preflight.sh" in l and l.strip().startswith('echo "::error::')]
+if len(hits) != 1:
+    print(f"want exactly one break-glass echo naming the preflight in the apply job, got {len(hits)}")
+    sys.exit(1)
+if want not in hits[0]:
+    print(f"break-glass line does not carry {want!r}: {hits[0][:300]!r}")
+    sys.exit(1)
+cmd = want.replace('\\"', '"').replace('\\$', '$')
+rb = (Path(sys.argv[1]) / "knowledge-base/engineering/operations/runbooks/web-host-birth.md").read_text()
+sec = rb.split("### 2. Verify image/apply coherence", 1)
+if len(sec) != 2:
+    print("web-host-birth.md: no '### 2. Verify image/apply coherence' section")
+    sys.exit(1)
+body = sec[1].split("\n### ", 1)[0]
+blocks = body.split("```bash\n")
+code = [l for l in (blocks[1].split("```", 1)[0].splitlines() if len(blocks) > 1 else []) if l.strip() and not l.lstrip().startswith("#")]
+if code != [cmd]:
+    print(f"web-host-birth.md § 2 coherence block is {code!r}, want exactly [{cmd!r}] (the workflow's break-glass line)")
+    sys.exit(1)
+if "WANT source:" not in body or "GOT source:" not in body or "TEST SEAM" not in body:
+    print("web-host-birth.md § 2 must tell the operator to read the WANT source: / GOT source: lines and that a TEST SEAM verdict is not safe")
+    sys.exit(1)
+print("ok")
+PY
+) || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    _report "T15 the break-glass preflight line (workflow HALT and runbook) unsets WANT, INFRA_DIR and the seed seam inside doppler tf-var" ok
+  else
+    _report "T15 the break-glass preflight line (workflow HALT and runbook) unsets WANT, INFRA_DIR and the seed seam inside doppler tf-var" fail "$detail"
+  fi
+}
+
+# T16: the docker path, against an image that holds no host-scripts, refuses on the empty GOT AND
+# removes its scratch dir. A stub `docker` logs argv and refuses anything but create/cp/rm; `cp`
+# copies nothing (the empty image). TMPDIR is a fresh dir, so "empty afterwards" is the cleanup
+# proof, and the cp argv naming a dir under it is the positive control that one was really made.
+t_docker_path_empty_image_cleans_up() {
+  local rc=0 out argv
+  {
+    printf '#!/usr/bin/env bash\nLOG=%q\n' "$DOCKER_STUB_DIR/argv.log"
+    cat <<'STUB'
+printf '%s\n' "$*" >> "$LOG"
+case "${1:-}" in create|cp|rm) exit 0 ;; *) exit 64 ;; esac
+STUB
+  } > "$DOCKER_STUB_DIR/docker"
+  chmod +x "$DOCKER_STUB_DIR/docker"
+  out=$(env -u HOST_SCRIPTS_SEED_DIR PATH="$DOCKER_STUB_DIR:$PATH" TMPDIR="$DOCKER_TMP" \
+    PINNED="$VALID_PINNED" HOST_SCRIPTS_WANT_HASH="$MATCH_HASH" bash "$PREFLIGHT" 2>&1) || rc=$?
+  argv="$(cat "$DOCKER_STUB_DIR/argv.log" 2>/dev/null || true)"
+  if [[ "$rc" -ne 0 ]] && grep -qF "recomputed hash GOT is the sha256 of empty content" <<<"$out" \
+     && grep -qF "holds no files (GOT from docker image)" <<<"$out" \
+     && grep -q '^create ' <<<"$argv" && grep -qF "cp host-image-coherence-preflight-seed-" <<<"$argv" \
+     && grep -qF " $DOCKER_TMP/" <<<"$argv" && grep -q '^rm ' <<<"$argv" \
+     && grep -qxF "GOT source: docker image $VALID_PINNED" <<<"$out" \
+     && [[ -z "$(ls -A "$DOCKER_TMP")" ]]; then
+    _report "T16 an image with no host-scripts is refused on the empty GOT and leaves no scratch dir" ok
+  else
+    _report "T16 an image with no host-scripts is refused on the empty GOT and leaves no scratch dir" fail \
+      "rc=$rc argv='$argv' tmp='$(ls -A "$DOCKER_TMP")' out='$out'"
+  fi
+}
+
+# T16b (review TD-F9): a COHERENT result through the docker path. Every other COHERENT row runs under
+# the seed seam, so nothing pinned the non-seam verdict tail: a tail reading "do NOT apply" on every
+# production run survived. This stub's `cp` copies the synthesized seed into the destination dir.
+t_docker_path_coherent_licenses_apply() {
+  local rc=0 out last
+  {
+    printf '#!/usr/bin/env bash\nSRC=%q\n' "$SEED"
+    cat <<'STUB'
+case "${1:-}" in
+  create|rm) exit 0 ;;
+  cp) [[ "$#" -eq 3 && "$2" == *":/opt/soleur/host-scripts/." ]] || exit 64; cp -R "$SRC/." "$3" ;;
+  *) exit 64 ;;
+esac
+STUB
+  } > "$COH_STUB_DIR/docker"
+  chmod +x "$COH_STUB_DIR/docker"
+  out=$(env -u HOST_SCRIPTS_SEED_DIR PATH="$COH_STUB_DIR:$PATH" TMPDIR="$COH_TMP" \
+    PINNED="$VALID_PINNED" HOST_SCRIPTS_WANT_HASH="$MATCH_HASH" bash "$PREFLIGHT" 2>&1) || rc=$?
+  last="$(tail -1 <<<"$out")"
+  if [[ "$rc" -eq 0 && "$last" == *"COHERENT"* && "$last" == *"GOT from docker image)"* \
+        && "$last" == *". Safe to -replace." && "$last" != *"do NOT apply"* ]] \
+     && [[ -z "$(ls -A "$COH_TMP")" ]]; then
+    _report "T16b a COHERENT docker-path result ends 'Safe to -replace.' and leaves no scratch dir" ok
+  else
+    _report "T16b a COHERENT docker-path result ends 'Safe to -replace.' and leaves no scratch dir" fail \
+      "rc=$rc tmp='$(ls -A "$COH_TMP")' out='$out'"
+  fi
+}
+
+# T17 (#13737 item 6, from T7's contract limits): T7 pins the render site in server.tf only. Across
+# EVERY .tf under the infra root (recursive, .terraform excluded) there must be exactly one
+# templatefile path ending in `/cloud-init.yml"`, exactly one `host_scripts_content_hash =`
+# definition, and exactly one `= local.host_scripts_content_hash` argument. A second .tf that renders
+# cloud-init.yml with its own hash argument is RED. Self-tested against a synthesized second render.
+# Contract limit: a path built from a variable (`"${local.p}"`) is not resolved.
+t_single_render_site_tree_wide() {
+  local detail rc=0
+  detail=$(python3 -I - "$REPO_ROOT/apps/web-platform/infra" 2>&1 <<'PY2'
+import re
+import sys
+from pathlib import Path
+
+infra = Path(sys.argv[1])
+RENDER = re.compile(r'["/]cloud-init\.yml"')
+ARG = re.compile(r'^\s*host_scripts_content_hash\s*=\s*local\.host_scripts_content_hash\s*$')
+DEF = re.compile(r'^\s*host_scripts_content_hash\s*=')
+
+def violations(texts):
+    out = []
+    renders = [n for n, t in texts.items() for l in t.splitlines() if RENDER.search(l)]
+    args = [n for n, t in texts.items() for l in t.splitlines() if ARG.match(l)]
+    defs = [n for n, t in texts.items() for l in t.splitlines() if DEF.match(l) and not ARG.match(l)]
+    for what, got in (("cloud-init.yml render sites", renders), ("hash arguments", args),
+                      ("hash definitions", defs)):
+        if len(got) != 1:
+            out.append(f"{what}: {len(got)} in {sorted(set(got))} (want exactly 1)")
+    return out
+
+texts = {str(p.relative_to(infra)): p.read_text() for p in sorted(infra.rglob("*.tf"))
+         if ".terraform" not in p.parts}
+probe = dict(texts)
+probe["second-render.tf"] = ('locals {\n  x = templatefile("${path.module}/cloud-init.yml", {\n'
+                             '    host_scripts_content_hash = local.host_scripts_content_hash\n  })\n'
+                             '  host_scripts_content_hash = "0"\n}\n')
+if len(violations(probe)) != 3:
+    print(f"self-test: a synthesized second render gave {violations(probe)} (want 3 violations)")
+    sys.exit(2)
+v = violations(texts)
+if v:
+    print("; ".join(v))
+    sys.exit(1)
+print(f"ok ({len(texts)} .tf files)")
+PY2
+) || rc=$?
+  if [[ "$rc" -eq 0 ]]; then
+    _report "T17 one cloud-init.yml render site and one hash definition across every infra .tf" ok
+  else
+    _report "T17 one cloud-init.yml render site and one hash definition across every infra .tf" fail "$detail"
+  fi
+}
+
 # Instrument self-test (ADR-193): _report must move both counters, or "0 failed" means nothing.
 _report "instrument self-test (ok arm)" ok >/dev/null
 _report "instrument self-test (fail arm)" fail >/dev/null 2>&1
@@ -738,15 +1056,27 @@ t_mismatch_aborts
 t_bare_tag_aborts
 t_bad_digest_hex_aborts
 t_bad_want_aborts
+t_newline_want_no_injection
+t_newline_pinned_no_injection
 t_missing_pinned_aborts
 t_boot_hash_is_tree_hash
 t_preflight_asks_for_tree_hash
 t_dispatch_jobs_wire_preflight
+t_empty_constant
+t_empty_both_refused
+t_empty_want_refused
+t_empty_got_refused
+t_want_provenance
+t_got_provenance
+t_breakglass_line_unsets_inputs
+t_docker_path_empty_image_cleans_up
+t_docker_path_coherent_licenses_apply
+t_single_render_site_tree_wide
 
 echo "=== $pass passed, $fail failed ==="
 # Case-count floor: reported through printf + exit, never through _report, so a
 # deleted case call cannot pass as "0 failed" (a gutted _report is the self-test's).
-expected=9
+expected=21
 if [[ $((pass + fail)) -ne "$expected" ]]; then
   printf 'case-count floor: ran %s of %s\n' "$((pass + fail))" "$expected" >&2
   exit 1
