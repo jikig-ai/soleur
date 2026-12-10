@@ -1620,8 +1620,8 @@ directory cannot load into a process holding both tokens) and prints names and t
   - `=differs`: the copy may still be a working account token (an unrevoked `_OLD`, a staged `_NEW`),
     and a stem key may hold something that is not an R2 token. With the verify recipe below, in order:
     1. Run it on each isolated token (`CF_API_TOKEN_R2`, `CF_API_TOKEN_R2_SOLEUR` in
-       `soleur-r2-account-tokens/prd`). If either does not print `success=true status=active` with an
-       id: STOP. The loader's own source is not live: repair it first (§Rotation row 2 / the RE-MINT
+       `soleur-r2-account-tokens/prd`). If either token gets no `success=true status=active` line with
+       an id on either endpoint: STOP. The loader's own source is not live: repair it first (§Rotation row 2 / the RE-MINT
        block), then rerun the sweep. Revoke nothing.
     2. Run it on the copy (in `soleur-infra-privileged/prd`):
        - `success=true`, id equal to a live isolated id: the copy is a working credential of that token,
@@ -1633,7 +1633,8 @@ directory cannot load into a process holding both tokens) and prints names and t
          rename that stem key and keep it; stop. Otherwise revoke that token id (§Revoke recipe in
          `cloudflare-account-migration.md`), then delete the key.
        - `success=false` on both endpoints: the value authenticates nowhere and there is no id to
-         revoke. Delete the key.
+         revoke. Delete the key, or rename it and keep it if its owner says it holds something other
+         than a Cloudflare token.
        - `verdict=no-read` or `refused: bad shape` on either endpoint: the check did not run. Stop and
          rerun; never conclude dead.
 - `r2-aliases:` every broad key whose upper-cased name does NOT contain the stem and whose value is in
@@ -1687,7 +1688,7 @@ reaches a header, and the header is fed on stdin (`--header @-`, as in `cloudfla
 
 ```bash
 set -o pipefail; doppler run -p <PROJECT> -c prd --no-fallback --only-secrets <KEY> -- bash -c 'v="$(printf "%s" "$<KEY>")"; (LC_ALL=C; case "$v" in ""|*[!A-Za-z0-9._~+/=-]*) exit 1;; esac) || { echo "refused: bad shape" >&2; exit 1; }; printf "Authorization: Bearer %s\n" "$v" | curl --disable --noproxy "*" -sS --max-time 30 --header @- https://api.cloudflare.com/client/v4/accounts/<account_id>/tokens/verify' | jq -er '"success=\(.success) status=\(.result.status // "unknown") id=\(.result.id // "none")"' || echo verdict=no-read
-doppler run -p <PROJECT> -c prd --no-fallback --only-secrets <KEY> -- bash -c 'v="$(printf "%s" "$<KEY>")"; (LC_ALL=C; case "$v" in ""|*[!A-Za-z0-9._~+/=-]*) exit 1;; esac) || { echo "refused: bad shape" >&2; exit 1; }; printf "Authorization: Bearer %s\n" "$v" | curl --disable --noproxy "*" -sS --max-time 30 --header @- https://api.cloudflare.com/client/v4/user/tokens/verify' | jq -er '"success=\(.success) status=\(.result.status // "unknown") id=\(.result.id // "none")"' || echo verdict=no-read
+set -o pipefail; doppler run -p <PROJECT> -c prd --no-fallback --only-secrets <KEY> -- bash -c 'v="$(printf "%s" "$<KEY>")"; (LC_ALL=C; case "$v" in ""|*[!A-Za-z0-9._~+/=-]*) exit 1;; esac) || { echo "refused: bad shape" >&2; exit 1; }; printf "Authorization: Bearer %s\n" "$v" | curl --disable --noproxy "*" -sS --max-time 30 --header @- https://api.cloudflare.com/client/v4/user/tokens/verify' | jq -er '"success=\(.success) status=\(.result.status // "unknown") id=\(.result.id // "none")"' || echo verdict=no-read
 ```
 
 Each line prints `success=<bool> status=<status> id=<id>` (the id is an identifier, not a credential),
