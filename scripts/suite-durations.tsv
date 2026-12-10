@@ -496,6 +496,7 @@ scripts/followthroughs/sdk-bash-smoke-verdict-10548	1459	measured
 scripts/followthroughs/soleur-repo-owner-13473	94	measured
 scripts/followthroughs/t5-skip-persistence-bound-7510	38613	measured
 scripts/followthroughs/tty-ack-migration-9387	3096	measured
+scripts/followthroughs/web-platform-node24-pqc-13769	1658	floor
 scripts/ga-lb-pool-soak-6027	4765	measured
 scripts/generate-kb-index-live	2357	measured
 scripts/gh-org-transfer-snapshot	4419	measured

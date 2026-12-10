@@ -910,7 +910,7 @@ describe("Guard 4 — pin-target drift", () => {
     );
     expect(src.match(/\.setTimeout\(/g)).toHaveLength(2);
     expect(src).toContain("upstream.setTimeout(connectTimeoutMs)");
-    expect(src).toContain("socket.setTimeout(idleTimeoutMs)");
+    expect(src).toContain("upstream.setTimeout(idleTimeoutMs)");
     for (const banned of [
       "AbortSignal",
       "headersTimeout",

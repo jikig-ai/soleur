@@ -1,7 +1,7 @@
 # suite-shard-legs.tsv — duration-aware shard assignment (ADR-240)
 # n=12
-# generated-from-run=local:48516153316,48463435357,48450637398,48444516876,48436820413
-# generated-from-runs=local:48516153316,48463435357,48450637398,48444516876,48436820413
+# generated-from-run=incremental
+# generated-from-runs=incremental
 # default-weight-ms=1658
 # generated-at=2026-12-10T13:26:16Z
 # generator=regenerate-shard-manifest.py v3
@@ -498,6 +498,7 @@ scripts/followthroughs/sdk-bash-smoke-verdict-10548	1
 scripts/followthroughs/soleur-repo-owner-13473	9
 scripts/followthroughs/t5-skip-persistence-bound-7510	5
 scripts/followthroughs/tty-ack-migration-9387	7
+scripts/followthroughs/web-platform-node24-pqc-13769	2
 scripts/ga-lb-pool-soak-6027	12
 scripts/generate-kb-index-live	9
 scripts/gh-org-transfer-snapshot	7

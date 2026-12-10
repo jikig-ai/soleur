@@ -6,14 +6,13 @@
 // throws and every assertion in the suite resolves to `lazy_import_failed`,
 // masking the real contract.
 //
-// Effective floor: `>=22.3.0 OR (>=20.16.0 AND <21)`. The `apps/web-platform/
-// package.json` `engines.node` field is `">=20.16.0 || >=22.3.0"`, which
-// npm-semver evaluates as "matches if either clause matches" — that admits
-// Node 21.x as a side-effect of the 20.16+ clause. The runtime floor enforced
-// here is narrower (rejects 21.x) because Node 21 reached EOL before
-// `process.getBuiltinModule` was back-ported. `apps/web-platform/.nvmrc`
-// pins the deployed Node line (`22.23.4`), which keeps contributor
-// workstations on the upper line.
+// Effective pdfjs-dist floor: `>=22.3.0 OR (>=20.16.0 AND <21)`. `apps/web-platform/
+// package.json` now enforces `engines.node: ">=24.5.0"` (historically
+// `">=20.16.0 || >=22.3.0"`, which admitted Node 21.x via npm-semver OR
+// semantics). The runtime floor enforced here remains narrower (rejects 21.x)
+// because Node 21 reached EOL before `process.getBuiltinModule` was
+// back-ported. `apps/web-platform/.nvmrc` pins the deployed Node line
+// (`24.23.0`), which keeps contributor workstations on the upper line.
 //
 // Use a regex match over `process.versions.node` (NOT `split(".").map(Number)`
 // which returns NaN on prerelease tags like `22.3.0-nightly...`).
