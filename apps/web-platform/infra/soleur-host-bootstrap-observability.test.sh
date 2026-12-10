@@ -1446,7 +1446,7 @@ rm -rf "$F5_D"
 
 # (#13770, Guard 2) cloudflared PostQuantumStrict drop-in authoring (STAGE=cloudflared_pq),
 # fail-closed STAGE=assert_baked checks, and JWT-scrubbed soleur-wait-ready timeout diagnostics.
-PQ_D="$(mktemp -d "${TMPDIR:-/var/tmp}/soleur-pq-boot.XXXXXXXX")"
+PQ_D="$(mktemp -d)"
 
 pq_gak_ln="$(awk '!/^[[:space:]]*#/ && /chmod 0755 \/usr\/local\/bin\/soleur-github-app-key-check/{print NR; exit}' "$BOOT")"
 pq_stage_ln="$(awk '!/^[[:space:]]*#/ && /^STAGE=cloudflared_pq/{print NR; exit}' "$BOOT")"

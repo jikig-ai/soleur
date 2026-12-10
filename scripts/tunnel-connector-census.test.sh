@@ -386,7 +386,7 @@ else
 fi
 
 # Negative mutation controls (cmp-verified landing + expected error reason)
-MUT_D="$(mktemp -d "${TMPDIR:-/var/tmp}/census-wf-mut.XXXXXXXX")"
+MUT_D="$(mktemp -d)"
 assert_fixture_dir "$MUT_D"
 cleanup_mut() {
   assert_fixture_dir "$MUT_D"

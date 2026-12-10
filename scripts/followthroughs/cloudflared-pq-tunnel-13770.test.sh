@@ -13,7 +13,7 @@ source "$APT_LIB"
 # shellcheck disable=SC1091
 source "$ROOT/scripts/tunnel-connector-census.sh"
 
-WORK="$(mktemp -d "${TMPDIR:-/var/tmp}/cloudflared-pq-ft-13770.XXXXXXXX")"
+WORK="$(mktemp -d)"
 assert_fixture_dir "$WORK"
 cleanup() {
   assert_fixture_dir "$WORK"
@@ -133,6 +133,7 @@ GLOBAL_REFUSE_LOG="$WORK/fake-gh.refused"
 run_probe() {
   local fixdir="$1" earliest="$2"
   shift 2
+  assert_fixture_dir "$fixdir"
   local call_log="$fixdir/gh.calls"
   : > "$call_log"
   PROBE_RC=0
@@ -156,6 +157,7 @@ mk_fix() {
 
 write_valid_replace() {
   local d="$1" run_id="$2" job_id="$3" ready_ts="$4"
+  assert_fixture_dir "$d"
   cat > "$d/infra-runs.json" <<EOF
 {"total_count":1,"workflow_runs":[{"id":${run_id},"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_dispatch","created_at":"2026-12-10T15:00:00Z"}]}
 EOF

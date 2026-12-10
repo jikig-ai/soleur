@@ -24,7 +24,7 @@ APT_LIB="$ROOT/apps/web-platform/infra/lib/apt-bounded.sh"
 # shellcheck disable=SC1091
 source "$APT_LIB"
 
-WORK="$(mktemp -d "${TMPDIR:-/var/tmp}/cloudflare-pqc-guard.XXXXXXXX")"
+WORK="$(mktemp -d)"
 assert_fixture_dir "$WORK"
 cleanup() {
   assert_fixture_dir "$WORK"
