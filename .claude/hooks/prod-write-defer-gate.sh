@@ -6,8 +6,11 @@
 # Four inline rules (the first three telemetry-driven; the fourth, #8486, is
 # exempt from the dry-run expansion gate — see its block below):
 #   prod-write-defer-git-push-main           — git push origin {main,master,HEAD:main,HEAD:master}
-#   prod-write-defer-terraform-apply         — terraform / tofu apply
-#   prod-write-defer-doppler-secrets-stdout  — doppler secrets {set|delete} ... --config {prd|prd_terraform|prd_orchestration|dev|ci}
+#   prod-write-defer-terraform-apply         — terraform / tofu [-option ...] apply
+#                                              (options before `apply`, e.g. `-chdir=infra`, added by CTO ruling D7)
+#   prod-write-defer-doppler-secrets-stdout  — doppler secrets {set|delete|upload} ... --config {prd|prd_terraform|prd_orchestration|dev|ci}
+#                                              (also `--config=<cfg>` and a `DOPPLER_CONFIG=<cfg>` prefix with no flag,
+#                                              and the `upload` verb: CTO ruling D7, ja-wf-02)
 #                                              (widened from the original `set`-only / `prd[_terraform]`-only shape
 #                                              after issue #4029 — `delete` renders the post-deletion surviving-secrets
 #                                              table to stdout, leaking value chunks from sibling secrets;
@@ -23,6 +26,20 @@
 #                                              leftmost), a read-only escape is scoped to that
 #                                              call's own argument tail, and the rule fails CLOSED
 #                                              on its own error (EXIT trap -> deny envelope).
+#
+# Subagent arm (ja-wf-02, ADR-249 amendment; checked FIRST after a match, before
+# the bypass — CTO ruling D6): an envelope with a non-empty `agent_id` (or one
+# that is not a string, or one whose read fails) is a subagent, which cannot
+# approve a defer — a defer there silently ends its run. Empty or absent
+# `agent_id` is the top-level case (a `--agent` main session also sends
+# `agent_type`, so that key is not the marker).
+#   enforce — emit event_type=deny kind=deny_subagent, no approvals.jsonl row,
+#             DENY with a reason that names no other spelling (fixture advice
+#             lives in the pre-spawn brief, never here).
+#   dry-run — emit kind=would_deny_subagent, allow (output "{}").
+#   CLAUDE_HOOK_BYPASS=1 does NOT exempt a subagent: it is set once per session.
+#   A liveness fix, not containment: a script the agent writes and then runs is
+#   invisible to any text gate.
 #
 # Mode (controlled by SOLEUR_DEFER_DRYRUN, default 0):
 #   1 (dry-run)          — emit kind=would_defer, allow (output "{}").
@@ -186,13 +203,13 @@ opack_exit_guard() {
 
 declare -a DEFAULT_TARGETS=(
   "prod-write-defer-git-push-main|hr-menu-option-ack-not-prod-write-auth|(^|&&|\\|\\||;|\\(|[[:space:]]--[[:space:]])[[:space:]]*(${SOLEUR_BOUNDARY_PFX:-}[[:space:]]+)*git[[:space:]]+push([[:space:]]+(-f|--force(-with-lease)?))?[[:space:]]+origin[[:space:]]+(main|master|HEAD:main|HEAD:master)([[:space:]]|;|\\)|&|$)"
-  "prod-write-defer-terraform-apply|hr-all-infrastructure-provisioning-servers|(^|&&|\\|\\||;|\\(|[[:space:]]--[[:space:]])[[:space:]]*(${SOLEUR_BOUNDARY_PFX:-}[[:space:]]+)*(terraform|tofu)[[:space:]]+apply([[:space:]]|;|\\)|&|$)"
+  "prod-write-defer-terraform-apply|hr-all-infrastructure-provisioning-servers|(^|&&|\\|\\||;|\\(|[[:space:]]--[[:space:]])[[:space:]]*(${SOLEUR_BOUNDARY_PFX:-}[[:space:]]+)*(terraform|tofu)([[:space:]]+-[^[:space:]]+)*[[:space:]]+apply([[:space:]]|;|\\)|&|$)"
   "${OPACK_RULE}|hr-menu-option-ack-not-prod-write-auth|${OPACK_CALL_RE}"
   # The doppler row's :- fallback is the VERBATIM pre-#10248 env-asn literal —
   # narrower than the canonical atom (no digits in names, no punctuation in
   # values, no launchers). Intentional: the degraded path must reproduce this
   # file's exact prior matching, not the new grammar.
-  "prod-write-defer-doppler-secrets-stdout|hr-menu-option-ack-not-prod-write-auth|(^|&&|\\|\\||;|\\(|[[:space:]]--[[:space:]])[[:space:]]*(${SOLEUR_BOUNDARY_PFX:-[A-Za-z_]+=[A-Za-z0-9_]+}[[:space:]]+)*doppler[[:space:]]+secrets[[:space:]]+(set|delete)([[:space:]]+[^[:space:]]+)*[[:space:]]+(--config|-c)[[:space:]]+(prd|prd_terraform|prd_orchestration|dev|ci)([[:space:]]|;|\\)|&|$)"
+  "prod-write-defer-doppler-secrets-stdout|hr-menu-option-ack-not-prod-write-auth|(^|&&|\\|\\||;|\\(|[[:space:]]--[[:space:]])[[:space:]]*(${SOLEUR_BOUNDARY_PFX:-[A-Za-z_]+=[A-Za-z0-9_]+}[[:space:]]+)*(DOPPLER_CONFIG=(prd|prd_terraform|prd_orchestration|dev|ci)[[:space:]]+(${SOLEUR_BOUNDARY_PFX:-[A-Za-z_]+=[A-Za-z0-9_]+}[[:space:]]+)*doppler[[:space:]]+secrets[[:space:]]+(set|delete|upload)([[:space:]]|;|\\)|&|$)|doppler[[:space:]]+secrets[[:space:]]+(set|delete|upload)([[:space:]]+[^[:space:]]+)*[[:space:]]+(--config|-c)([[:space:]]+|=)(prd|prd_terraform|prd_orchestration|dev|ci)([[:space:]]|;|\\)|&|$))"
 )
 
 # Post-match read-only escape: a few command classes are matched by the
@@ -387,6 +404,42 @@ done
 if [[ -z "$MATCHED_RULE" ]]; then
   OPACK_DECIDED=1
   echo '{}'
+  exit 0
+fi
+
+# --- Subagent arm (ja-wf-02; BEFORE the bypass, CTO ruling D6) -------------
+# One local jq read, on the matched path only (the shared hook-input.sh parses
+# no agent field). The raw-text skip is sound: a JSON key spelled `agent_id`
+# appears either literally or through a \u escape, so input holding neither
+# cannot carry the key. Anything but a clean "top" answer is a subagent: a
+# failed read, a non-string value and a non-empty string all deny (ADR-156).
+IS_SUBAGENT=0
+if [[ "$INPUT" == *agent_id* || "$INPUT" == *'\u'* ]]; then
+  AGENT_MARK=""
+  AGENT_MARK="$(printf '%s' "$INPUT" | jq -r 'if (.agent_id == null or .agent_id == "") then "top" else "subagent" end' 2>/dev/null)" || AGENT_MARK=""
+  [[ "$AGENT_MARK" == "top" ]] || IS_SUBAGENT=1
+fi
+if [[ "$IS_SUBAGENT" == 1 ]]; then
+  OPACK_DECIDED=1
+  if [[ "$SOLEUR_DEFER_DRYRUN" == "1" ]]; then
+    emit_incident "$MATCHED_RULE" "applied" \
+      "F2 defer-gate dry-run would deny a subagent: $MATCHED_RULE_PROSE" \
+      "$CMD_SNIPPET" "PreToolUse" "would_deny_subagent"
+    echo '{}'
+    exit 0
+  fi
+  emit_incident "$MATCHED_RULE" "deny" \
+    "F2 defer-gate subagent deny: $MATCHED_RULE_PROSE" \
+    "$CMD_SNIPPET" "PreToolUse" "deny_subagent"
+  SUBAGENT_REASON="$MATCHED_RULE: a subagent cannot run or approve a production write. Do not retry this command in any form. Return the exact command to the lead and stop."
+  jq -n --arg r "$SUBAGENT_REASON" '{
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: $r
+    }
+  }' 2>/dev/null \
+    || printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"prod-write-defer-gate: a subagent cannot run or approve a production write. Do not retry this command in any form. Return the exact command to the lead and stop."}}'
   exit 0
 fi
 

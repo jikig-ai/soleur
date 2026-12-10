@@ -185,7 +185,9 @@ _emit_drop_sentinel() {
 #
 # kind (slot 6) — additive-optional discriminator added 2026-05-15 for F2
 # prod-write-defer-gate.sh (would_defer, defer_requested, bypass,
-# hook_self_fault). Defaults to "rule_event" so existing 3-5-arg callers
+# hook_self_fault, and for a subagent caller deny_subagent with
+# event_type=deny / would_deny_subagent with event_type=applied — ja-wf-02).
+# Defaults to "rule_event" so existing 3-5-arg callers
 # stay shape-compatible. NOT a SCHEMA_VERSION bump — v1 readers ignore
 # unknown fields; aggregators using `(.kind // "rule_event")` see legacy
 # rows correctly. The Python sibling
