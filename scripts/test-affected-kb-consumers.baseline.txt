@@ -151,6 +151,7 @@ plugins/soleur/test/cloudflare-readonly.test.sh	knowledge-base/legal/article-30-
 plugins/soleur/test/cloudflare-readonly.test.sh	knowledge-base/legal/data-processing-agreement-template.md
 plugins/soleur/test/compaction-state-hook.test.sh	knowledge-base/project/plans
 plugins/soleur/test/compaction-state-hook.test.sh	knowledge-base/project/specs
+plugins/soleur/test/debug-probe-residue.test.sh	knowledge-base
 plugins/soleur/test/domain-model-headless-append.test.sh	knowledge-base/engineering/architecture/domain-model.md
 plugins/soleur/test/domain-model-init.test.sh	knowledge-base/engineering/architecture
 plugins/soleur/test/domain-model-init.test.sh	knowledge-base/engineering/architecture/domain-model.md
@@ -339,6 +340,10 @@ scripts/pre-push-ratchet-lane	knowledge-base
 scripts/pre-push-ratchet-lane	knowledge-base/legal
 scripts/pre-push-ratchet-lane	knowledge-base/project
 scripts/registry-htpasswd-stdin-10119	knowledge-base/engineering/operations/runbooks/registry-host-replace-dispatch.md
+scripts/rename-guard	knowledge-base
+scripts/rename-guard	knowledge-base/project/learnings
+scripts/rename-guard	knowledge-base/project/plans
+scripts/rename-guard	knowledge-base/project/plans/archive
 scripts/rules-loader-stamp-probe	knowledge-base/project/plans/archive/20261013-041741-2026-07-28-chore-collapse-agents-change-class-sidecars-plan.md
 scripts/secret-scan-smoke-gate	knowledge-base
 scripts/secret-scan-smoke-gate	knowledge-base/engineering/operations

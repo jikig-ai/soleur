@@ -357,20 +357,20 @@ build_fx "$TMP/e1" 25 40 0 0 "" none; expect "missing suite-timings artifact evi
 build_fx "$TMP/m11" 25 40 0 0 "" full 15
                                     expect "15 suite-timings artifacts per run (the real shape at K=12+3, 16 reads/run): 20 fully evidenced under the 320 cap — the old 60 cap starved this to ~5" 0 "qualifying_runs=25 evidenced_runs=20" "$TMP/m11"
 out="$(env FX="$TMP/m11" PATH="$TMP/bin:$PATH" GH_TOKEN=x bash "$PROBE" 2>&1)"; rc=$?
-if [[ "$rc" == 0 && "$out" == *"realized_saving_min=62.4"* && "$out" == *"unpriced=apps/web-platform [unit]"* ]]; then
-  pass "15-artifact fixture: cross-artifact dedupe holds (62.4 suite-min, not ~670) and the unpriced gated label is named on the status line"
+if [[ "$rc" == 0 && "$out" == *"realized_saving_min=71.4"* && "$out" == *"unpriced=apps/web-platform [unit]"* ]]; then
+  pass "15-artifact fixture: cross-artifact dedupe holds (71.4 suite-min, not ~770) and the unpriced gated label is named on the status line"
 else fail "multi-artifact dedupe/unpriced: rc=$rc: $(printf '%s' "$out" | head -3 | tr '\n' '|')"; fi
 build_fx "$TMP/dx" 25 40 0 0 "" full 2
 mkdir -p "$TMP/dx/zd1" "$TMP/dx/zd2"
 # one gated label priced twice in a run — once inside a single artifact and once across two artifacts: dedupe must
-# count it once either way (b+b+c / c+d unions to b+c+d = 32.1 suite-min; without dedupe it reads 42.9 or 52.6)
+# count it once either way (b+b+c / c+d unions to b+c+d = 27.2 suite-min; without dedupe it reads 36.8 or 45.2)
 printf 'scripts/test-all-affected-b\t0\tskip=relevance\nscripts/test-all-affected-b\t0\tskip=relevance\nscripts/test-all-affected-c\t0\tskip=relevance\n' > "$TMP/dx/zd1/suite-timings.tsv"
 printf 'scripts/test-all-affected-c\t0\tskip=relevance\nscripts/test-all-affected-d\t0\tskip=relevance\n' > "$TMP/dx/zd2/suite-timings.tsv"
 for i in $(seq 1 25); do
   ( cd "$TMP/dx/zd1" && zip -q "$TMP/dx/art-$((5000 + i * 100 + 1)).zip" suite-timings.tsv )
   ( cd "$TMP/dx/zd2" && zip -q "$TMP/dx/art-$((5000 + i * 100 + 2)).zip" suite-timings.tsv )
 done
-expect "a skip=relevance row priced in two of a run's artifacts (or twice in one) counts once" 0 "realized_saving_min=24.6" "$TMP/dx"
+expect "a skip=relevance row priced in two of a run's artifacts (or twice in one) counts once" 0 "realized_saving_min=27.2" "$TMP/dx"
 build_fx "$TMP/t1" 25 40; rm -f "$TMP/t1/arts-1.json"
                                     expect "a failed artifact LISTING is CANNOT ESTABLISH, never folded into evidence_absent" 3 "CANNOT ESTABLISH" "$TMP/t1"
 build_fx "$TMP/n1" 25 40; for i in $(seq 1 25); do printf '{"artifacts":[{"id":%s,"name":"suite-timings-ts"}]}' "$((5000 + i))" > "$TMP/n1/arts-$i.json"; done

@@ -225,10 +225,10 @@ ALWAYS_ON_SUITES=(
   "plugins/soleur/test/lint-bot-synthetic-completeness.test.sh"
   "plugins/soleur/test/lint-bot-synthetic-statuses.test.sh"
   "plugins/soleur/test/lint-distribution-content.test.sh"
-  # debug-probe-residue scans the whole tracked tree for DEBUG-hex4 residue —
-  # a diff adding a probe anywhere must re-run it (same discovered-corpus shape
-  # as operator-script.test.sh below).
-  "plugins/soleur/test/debug-probe-residue.test.sh"
+  # plugins/soleur/test/debug-probe-residue.test.sh is NOT here: (#13849, CTO ruling
+  # 2026-12-10) demoted to edge-selection due to bimodal ~54.5s slow-VM spikes and
+  # 9,449 ms median (94.5% of LOCAL_FAST_CAP_MS=10000) — see the withdrawn-to-edge-selection
+  # index below.
   # operator-script's property is discovered, not enumerated: it greps the whole
   # tree for `lib/operator-script.sh` sourcers and asserts the no-secret-leak
   # property over each. #9763 demoted all three operator suites below to
@@ -263,7 +263,10 @@ ALWAYS_ON_SUITES=(
   # #8563's Tier-B credential census — a repo-global property census over every
   # workflow + Terraform tier declaration; no diff-scoped edge can reach it.
   "scripts/cron-artifact-age"
-  "scripts/rename-guard"
+  # scripts/rename-guard is NOT here: (#13849, CTO ruling 2026-12-10) the 5-run
+  # merge_group re-price put its measured median at 13,568 ms (>10s on 5/5 runs),
+  # over the fast-tier cap; demoted to edge-selection — see the
+  # withdrawn-to-edge-selection index below.
   "scripts/allowlist-diff"
   "scripts/assert-dependabot-drain-unit"
   "scripts/expenses-verify-by-check"
@@ -368,6 +371,8 @@ ALWAYS_ON_SUITES=(
   #   plugins/soleur/test/gitleaks-merge-commit.test.sh      -> AFFECTED_PLUGINS_SOLEUR_TEST_GITLEAKS_MERGE_COMMIT_TEST_SH_PATHS
   #   scripts/lint-gh-argv-arg-live                          -> AFFECTED_SCRIPTS_LINT_GH_ARGV_ARG_LIVE_PATHS
   #   scripts/image-cve-public-claim-guard                   -> AFFECTED_SCRIPTS_IMAGE_CVE_PUBLIC_CLAIM_GUARD_PATHS
+  #   plugins/soleur/test/debug-probe-residue.test.sh        -> AFFECTED_PLUGINS_SOLEUR_TEST_DEBUG_PROBE_RESIDUE_TEST_SH_PATHS
+  #   scripts/rename-guard                                   -> AFFECTED_SCRIPTS_RENAME_GUARD_PATHS
   #
   # #11648 withdrew all eight: fresh 5-run merge_group medians (receipts/medians-11648.txt
   # under knowledge-base/project/specs/feat-one-shot-11648-fast-tier-demotion/) put each
@@ -386,6 +391,12 @@ ALWAYS_ON_SUITES=(
   # from the Lever-A re-price put it at 11,494 ms measured. Its edge set is the
   # guard's own SURFACES list, declared verbatim in
   # AFFECTED_SCRIPTS_IMAGE_CVE_PUBLIC_CLAIM_GUARD_PATHS.
+  #
+  # #13849 (CTO ruling 2026-12-10) added two more: scripts/rename-guard (re-priced
+  # to 13,568 ms measured, >10s on 5/5 runs) and plugins/soleur/test/debug-probe-residue.test.sh
+  # (bimodal ~54.5s slow-VM spikes and 9,449 ms median at 94.5% of the 10s cap).
+  # Their declared edge sets live in AFFECTED_SCRIPTS_RENAME_GUARD_PATHS and
+  # AFFECTED_PLUGINS_SOLEUR_TEST_DEBUG_PROBE_RESIDUE_TEST_SH_PATHS.
 )
 
 # CONSUMED EDGE SETS. These labels already carry their edge declarations in
@@ -5571,6 +5582,68 @@ AFFECTED_SCRIPTS_IMAGE_CVE_PUBLIC_CLAIM_GUARD_PATHS=(
   "knowledge-base/marketing/"
   "scripts/image-cve-public-claim-guard.test.sh"
   "scripts/lib/test-affected-paths.sh"
+)
+
+# plugins/soleur/test/debug-probe-residue.test.sh (#13849 demotion, CTO ruling 2026-12-10) —
+# bimodal ~54.5s slow-VM spikes and 9,449 ms median (94.5% of LOCAL_FAST_CAP_MS=10000);
+# scans the tracked tree for [DEBUG-<hex4>] residue. Declared edges cover all 20 tracked
+# non-KB top-level directories, non-.md code/config files under knowledge-base/, and
+# root-level files via compact "glob:*.*" + "LICENSE" (1 root-anchored loop covering all
+# 28 dotted root files without matching --name-status tokens). Narrow local-only gaps
+# (non-code .txt/.tsv/.pen/.png under knowledge-base/ and any newly added dotless root
+# file such as Makefile/Dockerfile) remain covered on ready-PR and merge_group CI until
+# re-promotion after P2/P1 prefiltering optimization.
+AFFECTED_PLUGINS_SOLEUR_TEST_DEBUG_PROBE_RESIDUE_TEST_SH_PATHS=(
+  ".agents/"
+  ".claude-plugin/"
+  ".claude/"
+  ".codex/"
+  ".cursor-plugin/"
+  ".devin/"
+  ".github/"
+  ".grok/"
+  "LICENSES/"
+  "apps/"
+  "bin/"
+  "docs/"
+  "infra/"
+  "packages/"
+  "plugins/"
+  "scripts/"
+  "spike/"
+  "test/"
+  "tests/"
+  "todos/"
+  "glob:knowledge-base/**.sh"
+  "glob:knowledge-base/**.bash"
+  "glob:knowledge-base/**.py"
+  "glob:knowledge-base/**.mjs"
+  "glob:knowledge-base/**.js"
+  "glob:knowledge-base/**.ts"
+  "glob:knowledge-base/**.tsx"
+  "glob:knowledge-base/**.cjs"
+  "glob:knowledge-base/**.awk"
+  "glob:knowledge-base/**.jq"
+  "glob:knowledge-base/**.yml"
+  "glob:knowledge-base/**.yaml"
+  "glob:knowledge-base/**.json"
+  "glob:knowledge-base/**.toml"
+  "glob:*.*"
+  "LICENSE"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
+# scripts/rename-guard (#13849 demotion, re-priced median 13,568 ms, >10s on 5/5 runs) —
+# live rename-laundering gate still runs unconditionally on every PR in secret-scan.yml;
+# locally this unit suite selects whenever the guard, parser, allowlist config, or test
+# fixture harness changes.
+AFFECTED_SCRIPTS_RENAME_GUARD_PATHS=(
+  "scripts/rename-guard.test.sh"
+  "apps/web-platform/scripts/rename-guard.sh"
+  "apps/web-platform/scripts/parse-gitleaks-allowlists.mjs"
+  ".gitleaks.toml"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
 # scripts/lint-gh-dedupe-shape — the suite `cp -r`s the whole real .github tree into a scratch repo and

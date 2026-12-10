@@ -57,7 +57,7 @@ plugins/soleur/test/boundary-prefix.test.sh	always-on class: corpus linters: who
 plugins/soleur/test/lint-bot-synthetic-completeness.test.sh	always-on class: corpus linters: verdict spans a file class scanned wholesale
 plugins/soleur/test/lint-bot-synthetic-statuses.test.sh	always-on class: corpus linters: verdict spans a file class scanned wholesale
 plugins/soleur/test/lint-distribution-content.test.sh	always-on class: corpus linters: verdict spans a file class scanned wholesale
-plugins/soleur/test/debug-probe-residue.test.sh	debug-probe-residue scans the whole tracked tree for DEBUG-hex4 residue — a diff adding a probe anywhere must re-run it (same discovered-corpus shape as operator-script.test.sh below).
+# plugins/soleur/test/debug-probe-residue.test.sh WITHDRAWN (#13849, CTO ruling 2026-12-10): demoted to edge-selection (bimodal ~54.5s slow-VM spikes, 9,449 ms median); declared edges in AFFECTED_PLUGINS_SOLEUR_TEST_DEBUG_PROBE_RESIDUE_TEST_SH_PATHS.
 apps/web-platform/scripts/lib/no-cross-context-import.test.sh	operator-script's property is discovered, not enumerated: it greps the whole tree for `lib/operator-script.sh` sourcers and asserts the no-secret-leak property over each. #9763 demoted all three operator suites below to edge-selection with…
 scripts/ensure-kb-index	always-on class: whole-corpus guards, drift checks, parity and census gates
 plugins/soleur/test/kb-caches-untracked.test.sh	always-on class: whole-corpus guards, drift checks, parity and census gates
@@ -72,7 +72,7 @@ scripts/betterstack-ingest-parity	always-on class: whole-corpus guards, drift ch
 scripts/rule-metrics-aggregate	always-on class: whole-corpus guards, drift checks, parity and census gates
 scripts/skill-freshness-aggregate	always-on class: whole-corpus guards, drift checks, parity and census gates
 scripts/cron-artifact-age	#8563's Tier-B credential census — a repo-global property census over every workflow + Terraform tier declaration; no diff-scoped edge can reach it.
-scripts/rename-guard	always-on class: whole-corpus guards, drift checks, parity and census gates
+# scripts/rename-guard WITHDRAWN (#13849, CTO ruling 2026-12-10): demoted to edge-selection when the K=12 5-run re-price put its measured median (13,568 ms, >10s on 5/5 runs) over LOCAL_FAST_CAP_MS=10000; declared edges in AFFECTED_SCRIPTS_RENAME_GUARD_PATHS.
 scripts/allowlist-diff	always-on class: whole-corpus guards, drift checks, parity and census gates
 scripts/assert-dependabot-drain-unit	always-on class: whole-corpus guards, drift checks, parity and census gates
 scripts/expenses-verify-by-check	always-on class: whole-corpus guards, drift checks, parity and census gates

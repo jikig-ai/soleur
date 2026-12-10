@@ -1,9 +1,9 @@
 # suite-shard-legs-heavy.tsv — duration-aware shard assignment (ADR-240)
 # n=3
-# generated-from-run=46053704017
-# generated-from-runs=46053704017,45978011373,45964231859,45868797899,45843152864
-# default-weight-ms=460785
-# generated-at=2026-11-27T20:07:43Z
+# generated-from-run=local:48516153316,48463435357,48450637398,48444516876,48436820413
+# generated-from-runs=local:48516153316,48463435357,48450637398,48444516876,48436820413
+# default-weight-ms=512902
+# generated-at=2026-12-10T13:26:17Z
 # generator=regenerate-shard-manifest.py v3
 # regen: python3 scripts/regenerate-shard-manifest.py --group heavy --incremental --write   # suite added/removed; --group heavy --runs 5 --write rebalances
 # runner: scripts/test-all.sh `_shard_selects` (untabled labels hash-fallback)

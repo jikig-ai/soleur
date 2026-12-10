@@ -703,6 +703,65 @@ span to the NEXT registered mark.
   synchronize, reopened and ready_for_review alike) and does not reduce the
   merge-queue measurement above.
 
+- **2026-12-10 K=12 full rebalance & dual-group re-price (#13849, epic
+  #11556):** re-priced `scripts/suite-durations.tsv` (835/835 measured, `0`
+  at floor `1657 ms`, total `16,205,131 ms`) and
+  `scripts/suite-durations-heavy.tsv` (3/3 measured, `0` at floor
+  `512902 ms`, total `1,615,774 ms`, `0 moved`) from the five newest
+  artifact-bearing green `merge_group` `ci.yml` runs — `48516153316`,
+  `48463435357`, `48450637398`, `48444516876`, `48436820413`
+  (`local:48516153316,48463435357,48450637398,48444516876,48436820413`).
+  Baseline incumbent `LEG_OBSERVED` ranged `1,051.6 s` (leg `6/12`) to
+  `2,224.2 s` (leg `11/12`, `1.647x` `BOUND_PERFECT = 1,350.4 s`), spread
+  `1,172.6 s` (`19.5 min`). Sticky-LPT moved 59 light suites, packing all 12
+  legs to `1,330.2–1,397.8 s` (predicted spread `67.5 s`, `1.035x`
+  `BOUND_PERFECT`); leg `11/12` dropped `2,224.2 s -> 1,362.6 s` (`-861.5 s`
+  predicted; replayed 5-run actuals `1,019.1–1,374.3 s`). Replaying the five
+  runs against the new packing flags `leg 2/12` (`1,400.6 s` med /
+  `1,946.3 s` slow-VM max) and `leg 3/12` (`1,334.5 s` med / `1,906.8 s`
+  max, hosting `tests/scripts/no-tofu-ssh-mutation`) as the widest post-merge
+  slow-VM tails to watch (`leg 9/12` sits at `1,347.7 s` med / `1,546.2 s`
+  max). Heavy medians: `registry-gate-mutation-battery` `838,762 ms` (within
+  `[739,242..961,014] ms`), `battery-tag-authorship-mutations` `512,902 ms`,
+  `.github/scripts/test/run-all.sh` `264,110 ms`. Light `--allow-growth`
+  acknowledged 21 G1 drift-gate violations (`# growth-acked=`): total
+  measured `13,442,189 -> 16,205,131 ms` (`+20.6%`) plus 20 per-suite drifts:
+  `.claude/hooks/pre-merge-auto-close-scan.test.sh` (`9799 -> 44051 ms`),
+  `.claude/hooks/ship-kb-archive-gate.test.sh` (`22444 -> 62273 ms`),
+  `.claude/hooks/ship-unpushed-commits-gate.test.sh` (`2509 -> 50743 ms`),
+  `plugins/soleur/skills/cve-exposure/test/host-state.test.sh`
+  (`24608 -> 54170 ms`),
+  `plugins/soleur/skills/review/test/review-scan-gate.test.sh`
+  (`874 -> 32284 ms`), `plugins/soleur/test/cloudflare-readonly.test.sh`
+  (`304104 -> 470538 ms`),
+  `plugins/soleur/test/destructive-command-guard-hook.test.sh`
+  (`101692 -> 154741 ms`), `plugins/soleur/test/gitleaks-rules.test.sh`
+  (`11205 -> 26124 ms`), `scripts/infra-credentials-loader`
+  (`2232 -> 62327 ms`), `scripts/learning-retrieval-bench`
+  (`1116 -> 27997 ms`), `scripts/lint-encryption-posture`
+  (`11471 -> 24400 ms`), `scripts/lint-orphan-test-suites-mutations-b`
+  (`257480 -> 523755 ms`), `scripts/pre-push-ratchet-lane`
+  (`10803 -> 22168 ms`), `scripts/test-affected-kb-consumers`
+  (`200070 -> 358060 ms`), `tests/scripts/argv-bearer-sweep`
+  (`122589 -> 266939 ms`), `tests/scripts/cf-lb-overlay-gate`
+  (`4568 -> 34325 ms`), `tests/scripts/deploy-access-token-forget`
+  (`1250 -> 12765 ms`), `tests/scripts/infra-privileged-tier-census`
+  (`23942 -> 43205 ms`), `tests/scripts/no-tofu-ssh-mutation`
+  (`62740 -> 361931 ms`, `PRICE_DRIFT_ROW`), and `tests/scripts/scratch-residue`
+  (`40600 -> 141908 ms`). Downstream reconciliations: deleted
+  `scripts/test-all-infra-coverage-notice` (`542,140 ms <= 600,000 ms`) from
+  `scripts/suite-weight-exemptions.tsv`; per CTO ruling (2026-12-10), demoted
+  `scripts/rename-guard` (`13,568 ms`, `>10 s` on 5/5 runs) and
+  `plugins/soleur/test/debug-probe-residue.test.sh` (bimodal `8.3–9.4 s` fast
+  / `54.3–54.6 s` slow, `9,449 ms` median) from `ALWAYS_ON_SUITES` to
+  `edge:declared` (`_MIN_ALWAYS_ON_DECLARED` `114 -> 112`, `f1` `112`, `tg6`
+  `9 -> 10`, `test-affected-kb-consumers.baseline.txt` regenerated); updated
+  `pr-battery-gate-saving-9323.test.sh` `realized_saving_min=` literals
+  (`62.4 -> 71.4`, `24.6 -> 27.2`). Follow-up issues filed: #13881
+  (`tests/scripts/no-tofu-ssh-mutation`, `<= 180 s` median / `< 300 s` max)
+  and #13882 (`plugins/soleur/test/debug-probe-residue.test.sh`, `<= 10 s`
+  prefilter + re-promotion checklist).
+
 ## Runner-availability data (why extra legs are not free)
 
 Measured 2026-09-09 over 29 consecutive `main` push CI runs. "Group
