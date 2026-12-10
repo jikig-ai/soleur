@@ -2,7 +2,7 @@
 #
 # Pins the fixed safety lines of references/seat-brief-base.md, the template every review seat and
 # fix-agent brief copies whole (ja-sk-01, ja-te-04 part B). Guard 3 of
-# knowledge-base/project/plans/2026-12-10-chore-ja-retro-proposals-bundle-plan.md, plus the Guard 2
+# knowledge-base/project/plans/archive/20261210-191120-2026-12-10-chore-ja-retro-proposals-bundle-plan.md, plus the Guard 2
 # whole-line pin of the review SKILL.md sentence that orders the canary probe before the panel.
 #
 # A pin is WHOLE-LINE and EXACTLY-ONCE: lines are compared after stripping leading indent and

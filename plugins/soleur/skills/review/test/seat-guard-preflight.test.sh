@@ -2,7 +2,7 @@
 #
 # Tests for seat-guard-preflight.sh, the lead-side check that the session's loaded plugin root
 # registers the ADR-339 review-seat guard (ja-lc-02, CTO rulings T1/D2/D5). Guard 2 of
-# knowledge-base/project/plans/2026-12-10-chore-ja-retro-proposals-bundle-plan.md.
+# knowledge-base/project/plans/archive/20261210-191120-2026-12-10-chore-ja-retro-proposals-bundle-plan.md.
 #
 # Every row builds its OWN fixtures under one mktemp root: a git repo laid out as
 # <repo>/plugins/soleur/hooks/hooks.json whose refs/remotes/origin/main names a reference commit,
