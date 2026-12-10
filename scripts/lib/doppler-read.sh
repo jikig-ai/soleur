@@ -166,9 +166,10 @@ case "$_mode" in
     [ -n "$_aws_id" ] && [ -n "$_aws_secret" ] || {
       printf 'doppler-read.sh: AWS state pair read empty\n' >&2; exit 1; }
     # Layer order is load-bearing: under --preserve-env the FIRST layer to set a name wins,
-    # so the isolated R2 project is outermost and its TF_VAR_cf_api_token_r2* beat the
-    # broad copies still held in soleur-infra-privileged/prd until R2-O4 (#13623) deletes
-    # them. scripts/lib/doppler-read.test.sh reads this order off the exec line.
+    # so the isolated R2 project is outermost and its TF_VAR_cf_api_token_r2* beat any copy
+    # in soleur-infra-privileged/prd. R2-O4 (#13623) deleted the broad copies on 2026-12-10;
+    # the order still guards against a re-added one. scripts/lib/doppler-read.test.sh reads
+    # this order off the exec line.
     AWS_ACCESS_KEY_ID="$_aws_id" AWS_SECRET_ACCESS_KEY="$_aws_secret" \
       exec doppler run --preserve-env -p soleur-r2-account-tokens -c prd --name-transformer tf-var -- \
         doppler run --preserve-env -p soleur-infra-privileged -c prd --name-transformer tf-var -- \
