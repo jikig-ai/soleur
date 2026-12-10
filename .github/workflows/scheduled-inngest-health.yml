@@ -2133,7 +2133,8 @@ jobs:
 
           # Every title starts "census != expected" and names its verdict, with no count: a title must be stable
           # across a 2->3 transition, or the dedupe re-collides and files a second issue for the same condition.
-          T="[ci/tunnel-connector-drift] Tunnel connector census != expected"
+          # Each title is a literal (no $T prefix): watchdog-workflow-idempotence.test.ts (#8495) reads the dedupe title
+          # from the nearest literal ISSUE_TITLE above the lookup.
           # The identity read every connector verdict starts from (#12867 F5/F7). The census only counts.
           ID_TXT='**Committed holders:** `'"${HOLDERS:-unread}"'` (`var.tunnel_connector_holders` in apps/web-platform/infra/variables.tf; its count `'"${EXPECTED:-?}"'` is apps/web-platform/infra/tunnel-connector-holders.lock). **Attribute each live connector by id, never by colo** (web-1, web-2 and the bastion all sit in hel1): the bastion, while it is a holder, sends its connector id as Sentry stage `tunnel_connector` (detail `connector_id=<id>`, host_name `soleur-bastion`, the current server'"'"'s host_id; read the latest within 48 h). The live connector whose `client_id` equals it is the bastion'"'"'s; the web holder'"'"'s is the one that is not (by elimination); any further connector is a stray.'
           {
@@ -2147,7 +2148,7 @@ jobs:
           case "$VERDICT" in
             multi_connector)
               LEGACY="[ci/tunnel-connector-drift] Tunnel has MORE THAN ONE connector"
-              ISSUE_TITLE="$T: MORE live connectors than committed holders — ingress origin is non-deterministic"
+              ISSUE_TITLE="[ci/tunnel-connector-drift] Tunnel connector census != expected: MORE live connectors than committed holders — ingress origin is non-deterministic"
               {
                 printf '## More connectors are live on the tunnel than the committed holders account for\n\n'
                 cat "$BODY_FILE.head"
@@ -2156,7 +2157,7 @@ jobs:
                 printf '### Remediation\n\n1. **Identify the extra connector by id** (above): compare every live `client_id` with the bastion'"'"'s latest sent `connector_id=<id>` and the committed holders. The one no holder accounts for is the stray: a leftover `cloudflared`, a container, an off-fleet machine holding the token, or web-1'"'"'s legacy `cloudflared`.\n2. **Evict it, no-SSH:** DELETE the stray `client_id` under `accounts/$CF_ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/connections` (the endpoint this check reads), then read the next census.\n3. **Only if the same stray re-registers after the DELETE** is its credential in someone else'"'"'s hands: then rotate the tunnel token and re-birth every holder with the new one (`apply_target=web-host-replace` for the web holder, `apply_target=bastion-host-replace` for the bastion while it is a holder). A rotation is never the first step: it takes every holder'"'"'s connector down until each is re-born.\n4. **If the predicate regressed** (a host outside the holders runs `cloudflared`): fix `var.tunnel_connector_holders` / `web_tunnel_connector = contains(var.tunnel_connector_holders, each.key)` in server.tf on the normal merge path. `web-host-replace` refuses web-1 by name (LUKS-pinned).\n   `apply_target=web-host-create` (#6730, ADR-145) BIRTHS a declared-but-absent host; it is additive-only and its gate refuses any plan that destroys or replaces, so it is NOT a recreate. `apply_target=web-host-replace` (#6969, ADR-148) IS a real recreate.\n5. Do **not** add a per-hostname ingress rule — ADR-114 records that as a normative anti-pattern: a per-hostname rule does not pin a connector.\n6. Re-pooling a host is NOT a weight flip and is blocked on #6466 (host-addressability).\n\nRefs #6425, #12867 (F7), ADR-114 (I1/I2), ADR-068.\n'
               } > "$BODY_FILE" ;;
             under_expected)
-              ISSUE_TITLE="$T: FEWER live connectors than committed holders"
+              ISSUE_TITLE="[ci/tunnel-connector-drift] Tunnel connector census != expected: FEWER live connectors than committed holders"
               {
                 printf '## A committed holder'"'"'s connector is not live\n\n'
                 cat "$BODY_FILE.head"
@@ -2165,7 +2166,7 @@ jobs:
                 printf '### Remediation\n\n1. **Find the missing holder by id:** if the bastion'"'"'s latest sent `connector_id` is live, the web holder'"'"'s connector is the missing one; if it is not live (or no id was sent within 48 h), the bastion'"'"'s is.\n2. **The bastion'"'"'s is missing:** if its activation replace has not run, run it (`apply_target=bastion-host-replace`, `plan_only=true` first). If it ran, read that boot'"'"'s `tunnel_connector_*` warnings in Sentry: a failed origin probe leaves the unit stopped by design (F6). Fix the cause, then replace again.\n3. **The web holder'"'"'s is missing:** `apply_target=web-host-replace -f web_host_key=<holder>` (stock preflight is mandatory; the replace guard refuses it if that would take down the only live connector).\n4. Do **not** rotate the tunnel token: nothing here says the credential leaked, and a rotation takes every live connector down too.\n\nRefs #12867 (F7), ADR-114 (I1), ADR-327.\n'
               } > "$BODY_FILE" ;;
             expected_invalid)
-              ISSUE_TITLE="$T: the expected count is unreadable — the census did not run"
+              ISSUE_TITLE="[ci/tunnel-connector-drift] Tunnel connector census != expected: the expected count is unreadable — the census did not run"
               {
                 printf '## The connector census could not read its expected count\n\n'
                 cat "$BODY_FILE.head"
@@ -2173,7 +2174,7 @@ jobs:
               } > "$BODY_FILE" ;;
             *)
               LEGACY="[ci/tunnel-connector-drift] Tunnel has ZERO live connectors"
-              ISSUE_TITLE="$T: ZERO live connectors — every tunnel-routed surface is dark"
+              ISSUE_TITLE="[ci/tunnel-connector-drift] Tunnel connector census != expected: ZERO live connectors — every tunnel-routed surface is dark"
               {
                 printf '## The tunnel has no live connectors\n\n'
                 cat "$BODY_FILE.head"
@@ -2186,7 +2187,7 @@ jobs:
           # issues carrying it. The sibling ci/inngest-* labels this workflow files are NOT
           # harvested — so without this label the alert would be detected and then discarded
           # into a log nobody reads until the next 16h investigation.
-          EXISTING=$(gh issue list --repo "$GH_REPO" --state open --label "$(sed -E 's/^\[([^]]+)\].*/\1/' <<<"$ISSUE_TITLE")" --limit 100 --json number,title | jq -r --arg t "$ISSUE_TITLE" --arg l "$LEGACY" '[.[] | select((.title | contains($t)) or ($l != "" and (.title | contains($l))))][0].number // empty') || { echo "::error::tunnel-connector-drift: dedupe query failed — filing without dedupe; a duplicate is the deliberate trade against filing nothing."; EXISTING=""; }
+          EXISTING=$(gh issue list --repo "$GH_REPO" --state open --label "$(sed -E 's/^\[([^]]+)\].*/\1/' <<<"$ISSUE_TITLE")" --limit 100 --json number,title | jq -r --arg t "$ISSUE_TITLE" --arg l "$LEGACY" '[.[] | select(.title | contains($t) or ($l != "" and contains($l)))][0].number // empty') || { echo "::error::tunnel-connector-drift: dedupe query failed — filing without dedupe; a duplicate is the deliberate trade against filing nothing."; EXISTING=""; }
           if [[ -n "$EXISTING" ]]; then
             gh issue comment "$EXISTING" --repo "$GH_REPO" \
               --body "Still \`${VERDICT}\` (connectors=${COUNT}) at ${NOW}. Run: ${RUN_URL}"
