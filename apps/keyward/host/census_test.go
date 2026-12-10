@@ -13,6 +13,7 @@ package main
 // their reviewed values and are written only by tests.
 
 import (
+	"fmt"
 	"go/ast"
 	"go/build"
 	"go/importer"
@@ -22,11 +23,13 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"unicode"
 )
 
 const modulePath = "soleur/keyward-host"
@@ -138,11 +141,18 @@ var linuxAmd64, linuxArm64 = target("linux", "amd64"), target("linux", "arm64")
 // other OS so a file excluded from linux (harden_other.go) is audited too.
 var builds = []build.Context{linuxAmd64, target("darwin", "arm64")}
 
-// seamInit is the reviewed starting value of each root-package seam, as source
-// text: a seam that starts elsewhere ("/tmp/cs", "/dev/null") passes every use check.
-var seamInit = map[string]string{
-	"cryptsetupPath": "luks.DefaultPath", "swapsPath": `"/proc/swaps"`, "stateDir": "state.DefaultDir",
-	"runDir": "enroll.DefaultRunDir", "mapperDir": "unlock.MapperDir", "bootID": "unlock.ReadBootID",
+// seamInit is the reviewed starting value of every seam in seamVars, as its
+// whitespace-normalised source text: a seam that starts elsewhere ("/tmp/cs",
+// a no-op harden or fsync) passes every use check. TestCensus requires the same
+// keys as seamVars and every entry declared exactly once.
+var seamInit = map[string]map[string]string{
+	modulePath: {"recipientSlot": "embeddedRecipient", "harden": "hardenProcess", "newClient": "wire.NewClient",
+		"cryptsetupPath": "luks.DefaultPath", "swapsPath": `"/proc/swaps"`, "stateDir": "state.DefaultDir",
+		"runDir": "enroll.DefaultRunDir", "mapperDir": "unlock.MapperDir", "bootID": "unlock.ReadBootID"},
+	modulePath + "/internal/state": {"syncFile": "func(f *os.File) error { return f.Sync() }",
+		"syncDir": "func(d *os.File) error { return d.Sync() }"},
+	modulePath + "/internal/wire": {"curves": "[]tls.CurveID{tls.X25519MLKEM768}", "roots": "embeddedRoots()",
+		"dialAddr": `""`, "dialTimeout": "10 * time.Second", "attemptTimeout": "30 * time.Second"},
 }
 
 func set(xs ...string) map[string]bool {
@@ -160,6 +170,7 @@ type result struct {
 	argv       []string
 	used       map[string]bool // "pkg.Name" of allowlisted symbols in use
 	imports    map[string]bool // allowlisted import paths in use
+	seams      map[string]int  // "pkg.name" of seams declared
 	seen       map[string]bool
 }
 
@@ -421,14 +432,22 @@ func (c *checker) audit(path string, files []*ast.File, info *types.Info, res *r
 		if path == modulePath+"/internal/luks" {
 			res.argv = append(res.argv, argvOf(f, func(n ast.Node, m string) { bad(n, m) })...)
 		}
-		if path == modulePath {
-			auditSeamInit(f, bad)
+		if _, ok := seamInit[path]; ok {
+			c.auditSeamInit(path, f, res, bad)
 		}
 	}
 }
 
-// auditSeamInit holds each root-package seam to its reviewed starting value.
-func auditSeamInit(f *ast.File, bad func(ast.Node, string)) {
+// auditSeamInit holds each seam of path to its reviewed starting value.
+func (c *checker) auditSeamInit(path string, f *ast.File, res *result, bad func(ast.Node, string)) {
+	src, err := os.ReadFile(c.fset.Position(f.Pos()).Filename)
+	if err != nil {
+		bad(f, "unreadable source: "+err.Error())
+		return
+	}
+	text := func(n ast.Node) string {
+		return strings.Join(strings.Fields(string(src[c.fset.Position(n.Pos()).Offset:c.fset.Position(n.End()).Offset])), " ")
+	}
 	for _, d := range f.Decls {
 		g, ok := d.(*ast.GenDecl)
 		if !ok || g.Tok != token.VAR {
@@ -437,13 +456,17 @@ func auditSeamInit(f *ast.File, bad func(ast.Node, string)) {
 		for _, sp := range g.Specs {
 			vs := sp.(*ast.ValueSpec)
 			for i, n := range vs.Names {
-				want, ok := seamInit[n.Name]
+				want, ok := seamInit[path][n.Name]
 				if !ok {
 					continue
 				}
+				if res.seams == nil {
+					res.seams = map[string]int{}
+				}
+				res.seams[path+"."+n.Name]++
 				got := "(none)"
 				if len(vs.Values) == len(vs.Names) {
-					got = types.ExprString(vs.Values[i])
+					got = text(vs.Values[i])
 				}
 				if got != want {
 					bad(n, "seam "+n.Name+" starts as "+got+", want "+want)
@@ -739,9 +762,25 @@ func TestCensus(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i, l := range strings.Split(string(mod), "\n") {
-		if f := strings.Fields(l); len(f) > 0 && (f[0] == "replace" || f[0] == "godebug" || f[0] == "toolchain") {
-			t.Errorf("go.mod:%d: %s directive", i+1, f[0])
+	for _, v := range goModDirectives(mod) {
+		t.Error(v)
+	}
+	// Every seam starts at a reviewed value, declared once, and seamInit covers seamVars.
+	for p, names := range seamVars {
+		for name := range names {
+			if _, ok := seamInit[p][name]; !ok {
+				t.Errorf("seam %s.%s has no reviewed starting value in seamInit", p, name)
+			}
+		}
+	}
+	for p, names := range seamInit {
+		for name := range names {
+			if _, ok := seamVars[p][name]; !ok {
+				t.Errorf("seamInit %s.%s is not a seam in seamVars", p, name)
+			}
+			if n := res.seams[p+"."+name]; n != 1 {
+				t.Errorf("seam %s.%s declared %d times, want 1", p, name, n)
+			}
 		}
 	}
 	for _, v := range res.violations {
@@ -775,6 +814,28 @@ func TestCensus(t *testing.T) {
 	sort.Strings(want)
 	if strings.Join(got, "|") != strings.Join(want, "|") {
 		t.Errorf("argv forms %v, want %v", got, want)
+	}
+}
+
+// goModDirectives reports every go.mod directive that redirects a module or
+// changes a runtime default, in its single-line and block forms ("replace(").
+func goModDirectives(mod []byte) []string {
+	var out []string
+	for i, l := range strings.Split(string(mod), "\n") {
+		f := strings.FieldsFunc(l, func(r rune) bool { return unicode.IsSpace(r) || r == '(' })
+		if len(f) > 0 && (f[0] == "replace" || f[0] == "godebug" || f[0] == "toolchain") {
+			out = append(out, fmt.Sprintf("go.mod:%d: %s directive", i+1, f[0]))
+		}
+	}
+	return out
+}
+
+func TestGoModDirectives(t *testing.T) {
+	mod := "module m\n\ngo 1.27.5\nreplace a => b v1\nreplace(\n\ta => b v1\n)\ngodebug(\n\ttlsmlkem=0\n)\ngodebug tlsmlkem=0\ntoolchain go1.27.5\nrequire x v1\n"
+	want := []string{"go.mod:4: replace directive", "go.mod:5: replace directive", "go.mod:8: godebug directive",
+		"go.mod:11: godebug directive", "go.mod:12: toolchain directive"}
+	if got := goModDirectives([]byte(mod)); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
 	}
 }
 
@@ -840,6 +901,9 @@ func TestCensusCatchesBypassShapes(t *testing.T) {
 			"seams.go:28: seam roots written outside tests (method value AppendCertsFromPEM)",
 			"seams.go:24: trust pool changed outside internal/wire/roots.go: AddCert",
 			"seams.go:28: trust pool changed outside internal/wire/roots.go: AppendCertsFromPEM",
+			"seams.go:11: seam roots starts as x509.NewCertPool(), want embeddedRoots()",
+			"seams.go:13: seam attemptTimeout starts as time.Second, want 30 * time.Second",
+			"seams.go:14: seam dialTimeout starts as time.Second, want 10 * time.Second",
 		}},
 		{"census-bypass/luks", modulePath + "/internal/luks", []string{
 			"luks.go:20: not allowlisted in " + modulePath + "/internal/luks: os.WriteFile",
@@ -860,6 +924,7 @@ func TestCensusCatchesBypassShapes(t *testing.T) {
 			`main.go:5: seam cryptsetupPath starts as "/tmp/cs", want luks.DefaultPath`,
 			`main.go:6: seam swapsPath starts as "/dev/null", want "/proc/swaps"`,
 			"main.go:7: seam stateDir starts as (none), want state.DefaultDir",
+			"main.go:8: seam harden starts as func() error { return nil }, want hardenProcess",
 		}},
 		{"census-bypass/mainpkg", modulePath, []string{
 			"main.go:11: luks.New with a path other than luks.DefaultPath or the cryptsetupPath seam",

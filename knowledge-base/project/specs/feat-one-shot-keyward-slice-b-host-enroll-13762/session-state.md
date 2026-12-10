@@ -31,3 +31,4 @@ run_health_dir: .soleur/runs/feat-one-shot-keyward-slice-b-host-enroll-13762-202
 - constraint: No secrets via bang prefix or chat.
 - constraint: deploy, window, arm and ack-recovery are typed by the operator.
 - constraint: The first window --label prd --pin-ipv4 git-data IPv4 goes with slice B first git-data replace.
+- ci-is-the-gate: resume brief: "test-all.sh --affected killed for low memory; rely on CI" (transcribed 2026-12-10)

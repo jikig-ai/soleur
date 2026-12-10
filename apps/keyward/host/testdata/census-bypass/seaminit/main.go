@@ -5,6 +5,7 @@ var (
 	cryptsetupPath = "/tmp/cs"
 	swapsPath      = "/dev/null"
 	stateDir       string
+	harden         = func() error { return nil }
 )
 
-func main() { _, _, _ = cryptsetupPath, swapsPath, stateDir }
+func main() { _, _, _, _ = cryptsetupPath, swapsPath, stateDir, harden }
