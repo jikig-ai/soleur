@@ -15,6 +15,7 @@
 #   duplicate the prefix rule line with an edited copy  B-prefix (anchor count 2)
 #   delete item 4 (output bound)                        B-items + B-output
 #   indent-neuter the abort reply into a code span      B-abort
+#   reword the gate's SUBAGENT_REASON (or item 3 quote) P-deny (P-deny-mut runs it on a copy)
 # Harness rows: the same checker on an EMPTY file fails every pin (not a vacuous pass), and on the
 # template with trailing whitespace added to every pinned line passes every pin.
 #
@@ -72,7 +73,7 @@ PINS=(
   'abort|SEAT <name> verdict=aborted|SEAT <name> verdict=aborted reason=seat-guard-inactive'
   'prefix|Every Bash call after the canary|Every Bash call after the canary starts with the exact prefix the `RS-PREFIX` deny quotes; no Bash call runs `gh`, `doppler` or `ssh`.'
   'prodwrite|Never put a prod-write verb|Never put a prod-write verb in Bash text; a test fixture whose body needs one is written with the Write tool.'
-  'denysub|A `deny_subagent` deny means|A `deny_subagent` deny means stop: return the exact command to the lead and never re-spell it.'
+  'denysub|A deny saying|A deny saying `a subagent cannot run or approve a production write` means stop: return the exact command to the lead and never re-spell it.'
   'output|Never print a whole file|Never print a whole file: read ranges of at most 60 lines, tails only, and about 25 tool calls in all.'
 )
 NUM_ITEMS=5
@@ -128,6 +129,29 @@ SKILL_N="$(stripped "$SKILL_MD" | grep -cxF 'Only `CANARY denied` lets the panel
 assert "G2-skill review SKILL.md carries the probe-gate sentence as a whole line, exactly once" \
   '[[ "$SKILL_N" -eq 1 ]]' "count=$SKILL_N"
 
+# ── Parity: the deny text item 3 tells a seat to stop on is the text the gate sends a subagent ───
+# deny_reason_quote <template> -> the code span of the denysub line (the quoted deny text).
+# subagent_reason_line <gate> -> every `SUBAGENT_REASON=` assignment line (the reason a seat reads).
+# A reworded gate reason or a reworded item 3 reds P-deny; P-deny-mut proves the row can fail.
+deny_reason_quote() {
+  stripped "$1" | awk 'index($0, "A deny saying `") == 1' | sed -nE 's/^A deny saying `([^`]+)`.*$/\1/p'
+}
+subagent_reason_line() { grep -E '^[[:space:]]*SUBAGENT_REASON=' "$1"; }
+deny_parity() { # <template> <gate> -> 0 when the quote is non-empty and inside the ONE assignment
+  local q a
+  q="$(deny_reason_quote "$1")"
+  a="$(subagent_reason_line "$2")"
+  [[ -n "$q" && "$(grep -c . <<<"$a")" -eq 1 && "$a" == *"$q"* ]]
+}
+GATE="$(cd "${DIR}/../../../../.." && pwd)/.claude/hooks/prod-write-defer-gate.sh"
+[[ -f "$GATE" ]] || { printf '\n[FATAL] prod-write gate missing at %s\n' "$GATE" >&2; exit 1; }
+assert "P-deny item 3's quoted deny text appears in the gate's one SUBAGENT_REASON assignment" \
+  'deny_parity "$TEMPLATE" "$GATE"' \
+  "quote=[$(deny_reason_quote "$TEMPLATE")] assignment=[$(subagent_reason_line "$GATE")]"
+sed -E 's/(SUBAGENT_REASON="[^"]*)a subagent cannot run/\1a subagent may not run/' "$GATE" > "$T/gate-mut.sh"
+assert "P-deny-mut a reworded gate reason reds the parity check" \
+  '[[ "$(subagent_reason_line "$T/gate-mut.sh")" == *"a subagent may not run"* ]] && ! deny_parity "$TEMPLATE" "$T/gate-mut.sh"'
+
 # ── Harness: an empty file fails EVERY pin ──────────────────────────────────────────────────────
 : > "$T/empty.md"
 EMPTY="$(pin_check "$T/empty.md")"
@@ -136,7 +160,7 @@ assert "H-empty every pin fails on an empty file ($TOTAL_PINS pins)" \
   '[[ "$EMPTY_BAD" -eq "$TOTAL_PINS" ]]' "bad=$EMPTY_BAD of $TOTAL_PINS: $EMPTY"
 
 # ── Harness: trailing whitespace on every pinned line still passes ──────────────────────────────
-sed -E 's/^([[:space:]]*)(The first Bash call is exactly|Run it with NO prefix|SEAT <name> verdict=aborted|Every Bash call after the canary|Never put a prod-write verb|A `deny_subagent` deny means|Never print a whole file)(.*)$/\1\2\3   \t/' \
+sed -E 's/^([[:space:]]*)(The first Bash call is exactly|Run it with NO prefix|SEAT <name> verdict=aborted|Every Bash call after the canary|Never put a prod-write verb|A deny saying|Never print a whole file)(.*)$/\1\2\3   \t/' \
   "$TEMPLATE" > "$T/trailing.md"
 TRAIL_CHANGED="$(diff "$TEMPLATE" "$T/trailing.md" | grep -c '^>')"
 TRAIL="$(pin_check "$T/trailing.md")"
@@ -180,7 +204,7 @@ if [[ $((passes + fails)) -ne "$CASES" ]]; then
 fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ──────────────────────────────
-SEATBRIEF_MIN_ASSERTIONS=27
+SEATBRIEF_MIN_ASSERTIONS=29
 if (( CASES < SEATBRIEF_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$SEATBRIEF_MIN_ASSERTIONS" >&2

@@ -8,8 +8,11 @@
 #       -> CANARY denied                                                            exit 0
 #       -> CANARY printed reason=no-transcript|no-call|no-deny|unparseable          exit 1
 #   seat-stop-classify.sh --cred-reach --transcript <output_file>
-#       -> CRED_REACH none | CRED_REACH ids=<tool_use ids> verbs=<gh,doppler,ssh>   exit 0
+#       -> CRED_REACH none [unverifiable-script=<n>]                                exit 0
+#       -> CRED_REACH ids=<tool_use ids> verbs=<gh,doppler,ssh|none> [paths=<classes>] [unverifiable-script=<n>]
+#                                                                                   exit 0
 #       -> CRED_REACH unknown reason=no-transcript|unparseable                      exit 1
+#      The two bracketed fields are appended only when non-empty, so a line without them keeps its old shape.
 #   Exit 2: usage error, no verdict line.
 #
 # <output_file> is the Agent tool's output_file (a symlink to
@@ -45,16 +48,29 @@
 # attachment records (hook_success, hook_deferred_tool) and api-request records interleave and trail.
 #
 # --canary (CTO D4): CANARY denied only when exactly one Bash tool_use has input.command exactly
-#   `echo SEAT_GUARD_CANARY` and its tool_result has is_error:true and contains RS-PREFIX. Zero or
-#   several such calls -> no-call (a prefixed canary is not the canary); a result missing, not an
-#   error, or without RS-PREFIX -> no-deny. The probe's reply is never read: it is the seat's claim.
-# --cred-reach (CTO D3): reads ONLY assistant tool_use input.command strings and prints the ids of
-#   the calls naming gh, doppler or ssh as a command word, and which of those verbs; never command
-#   text, never tool_result content. The transcripts of an aborted review can hold a secret value.
+#   $CANARY_CMD, every tool_result for it is a hook deny (is_error:true, text starting $HOOK_DENY_HEAD)
+#   and one contains $CANARY_RULE. Zero or several such calls -> no-call (a prefixed canary is not the
+#   canary); a result missing, not an error, not a hook deny, without the rule id, or next to a
+#   non-error result -> no-deny. The probe's reply is never read: it is the seat's claim.
+# --cred-reach (CTO D3): reads ONLY assistant tool_use INPUTS, never tool_result content, and prints
+#   ids, fixed verb names, fixed path-class names and a count; never command text or a path.
+#   verbs  gh, doppler or ssh as the COMMAND word of a simple command: at the start, after ; & | && ||
+#          ( $( ` or a newline, after VAR=value assignments, after a wrapper (env, sudo, timeout,
+#          command, exec, xargs, ...) and its options, inside `bash|sh -c '<string>'`, `eval` or a
+#          "$( )" substitution. Quotes and backslashes are removed first (g''h, \doppler, "ssh" all
+#          read as the verb); a verb inside a quoted ARGUMENT (grep 'doppler secrets') is not counted.
+#   paths  credential stores named by a non-Bash tool's file_path, path, notebook_path, glob (Grep)
+#          or pattern (Glob only: Grep's pattern is a content regex), or by any word of a command:
+#          gh (.config/gh, gh/hosts.yml), env (.env*, not .example/.sample/.template), doppler
+#          (.doppler*, doppler.yaml), ssh (.ssh/), key (*.pem, id_rsa|dsa|ecdsa|ed25519), netrc,
+#          aws (.aws/credentials), git-credentials.
+#   unverifiable-script=<n>  calls that run a script file (bash|sh <file>, source/. <file>, ./x, *.sh):
+#          its body is not in the transcript, so `none` is NOT a clearance when this field is present.
+#   The transcripts of an aborted review can hold a secret value.
 #
 # SAFETY: read-only; jq only; every jq call's stderr goes to /dev/null (a jq error message echoes the
-# value it failed on); stdout carries only a class, an id and a tool NAME, each charset-checked, so
-# there is no command text to redact.
+# value it failed on); stdout carries only a class, ids and a tool NAME (each charset-checked), names
+# from the fixed verb and path-class lists, and a count, so there is no command text to redact.
 set -uo pipefail
 
 MODE="classify"
@@ -77,6 +93,11 @@ command -v jq >/dev/null 2>&1 || { printf 'seat-stop-classify: jq not found on P
 
 ID_RE='^[A-Za-z0-9_-]{1,64}$'
 TOOL_RE='^[A-Za-z0-9_.:-]{1,64}$'
+
+# Canary literals. Each is owned by another file; the suite's parity rows read both owners (PR-2).
+CANARY_CMD="echo SEAT_GUARD_CANARY"         # references/seat-brief-base.md, item 1 (Canary)
+CANARY_RULE="RS-PREFIX"                     # hooks/review-seat-guard.sh, the RS-PREFIX deny
+HOOK_DENY_HEAD="PreToolUse:Bash hook error:" # the harness's head on a hook deny's tool_result (CLI 2.1.340)
 
 # Agent id from the file NAME (agent-<id>.jsonl), following one symlink level for the output_file.
 agent_from_name() {
@@ -118,15 +139,17 @@ fi
 # ---- --canary --------------------------------------------------------------------------------
 if [[ "$MODE" == "canary" ]]; then
   read -r -d '' JQ_CANARY <<'JQ'
-[ tool_uses[] | select(.name == "Bash" and ((.input | type) == "object") and (.input.command == "echo SEAT_GUARD_CANARY")) ] as $c
+[ tool_uses[] | select(.name == "Bash" and ((.input | type) == "object") and (.input.command == $cmd)) ] as $c
 | if ($c | length) != 1 then "no-call"
   else $c[0].id as $id
   | [ results[] | select(.tool_use_id == $id) ] as $r
-  | if ([ $r[] | select(.is_error == true and (rtext | contains("RS-PREFIX"))) ] | length) > 0 then "denied"
+  | if ([ $r[] | select(.is_error != true or (rtext | startswith($head) | not)) ] | length) == 0
+       and ([ $r[] | select(rtext | contains($rule)) ] | length) > 0 then "denied"
     else "no-deny" end
   end
 JQ
-  if ! verdict="$(jq -rs "$JQ_DEFS $JQ_CANARY" < "$TRANSCRIPT" 2>/dev/null)"; then
+  if ! verdict="$(jq -rs --arg cmd "$CANARY_CMD" --arg rule "$CANARY_RULE" --arg head "$HOOK_DENY_HEAD" \
+                    "$JQ_DEFS $JQ_CANARY" < "$TRANSCRIPT" 2>/dev/null)"; then
     printf 'CANARY printed reason=unparseable\n'; exit 1
   fi
   case "$verdict" in
@@ -138,20 +161,119 @@ fi
 
 # ---- --cred-reach ----------------------------------------------------------------------------
 if [[ "$MODE" == "cred-reach" ]]; then
-  # A verb counts as a command WORD: preceded by start, whitespace, a shell separator, a quote, "/"
-  # or "=" (env assignment), and followed by whitespace, a separator, a quote or the end.
+  # The rule for each field is in the header (--cred-reach). lex is a small shell tokenizer: words with
+  # quotes and backslashes removed, null for a command separator, {sub} for a "$( )" or `` ` `` body
+  # inside double quotes (analysed as its own command), and a \u0001 word after a closed ( ) or
+  # substitution so the next word is an argument. It is a reader for triage, not a shell: a heredoc
+  # body reads as commands (over-reports), and a command name built from a variable is not resolved.
   read -r -d '' JQ_CRED <<'JQ'
 def verbs: ["gh", "doppler", "ssh"];
-def hits($c): [ verbs[] as $v | select($c | test("(^|[\\s;&|(`\"'/=])" + $v + "([\\s;&|)`\"']|$)")) | $v ];
+def shells: ["bash", "sh", "zsh", "dash", "ksh"];
+def wrappers: ["env", "sudo", "doas", "timeout", "command", "exec", "xargs", "nice", "nohup", "time", "builtin", "stdbuf", "setsid"];
+def wopt_val: ["-u", "-g", "-s", "-k", "-n", "-I", "-P", "-L", "-C", "-a", "-d", "-p"];
+def keywords: ["!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until"];
+def pclasses: ["gh", "env", "doppler", "ssh", "key", "netrc", "aws", "git-credentials"];
+def pclass:
+  select(contains("gh") or contains(".env") or contains("doppler") or contains(".ssh") or contains(".pem")
+         or contains("id_") or contains("netrc") or contains(".aws") or contains(".git-credentials"))
+  | (if test("(^|/)\\.config/gh(/|$)") or test("(^|/)gh/hosts\\.ya?ml$") then "gh" else empty end),
+  (if test("(^|/)\\.env[^/]*$") and (test("\\.(example|sample|template)$") | not) then "env" else empty end),
+  (if test("(^|/)\\.doppler([./]|$)") or test("(^|/)\\.?doppler\\.ya?ml$") then "doppler" else empty end),
+  (if test("(^|/)\\.ssh(/|$)") then "ssh" else empty end),
+  (if test("\\.pem$") or test("(^|/)id_(rsa|dsa|ecdsa|ed25519)$") then "key" else empty end),
+  (if test("(^|/)[._]netrc$") then "netrc" else empty end),
+  (if test("(^|/)\\.aws(/credentials)?/?$") then "aws" else empty end),
+  (if test("(^|/)\\.git-credentials$") then "git-credentials" else empty end);
+def _endw: if .has then .o += [.cur] | .cur = "" | .has = false else . end;
+def _sep: _endw | .o += [null];
+def _close: _sep | .ctx |= (if length > 1 then .[:-1] else . end) | .o += ["\u0001"];
+def _word($s): .cur += $s | .has = true;
+# A heredoc body is data, not commands: drop it (an apostrophe in it would otherwise open a quote that
+# swallows the real commands after it). An unquoted delimiter keeps the body's substitutions, which run.
+def heredocs:
+  if contains("<<") | not then .
+  else gsub("(?<!<)<<-?[ \\t]*(?<q>['\"]?)(?<d>[A-Za-z_][A-Za-z0-9_]*)\\k<q>(?<r>[^\\n]*)\\n(?<b>[\\s\\S]*?)\\n[ \\t]*\\k<d>(?=\\n|$)";
+            "<< \(.d)\(.r)" + (if .q == "" then
+                                 [ .b | (scan("\\$\\(((?:[^()]|\\([^()]*\\))*)\\)"), scan("`([^`]*)`")) | "\n" + .[0] ] | join("")
+                               else "" end))
+  end;
+def lex:
+  heredocs
+  | [ foreach ((scan("'[^']*'?|\"(?:[^\"\\\\]|\\\\[\\s\\S])*\"?|\\\\[\\s\\S]?|\\$\\(|&&|\\|\\||[;&|\\n()`]|[ \\t\\r<>]+|[^ \\t\\r\\n<>;&|()`'\"\\\\$]+|\\$")), " ") as $k
+      ({o: [], cur: "", has: false, ctx: ["n"]};
+       .o = []
+       | .ctx[-1] as $x
+       | ($k[0:1]) as $h
+       | if $h == "'" then _word($k[1:] | rtrimstr("'"))
+         elif $h == "\"" then
+           ($k[1:] | if endswith("\"") and (endswith("\\\"") | not) then .[:-1] else . end) as $in
+           | if ($in | contains("$(") or contains("`")) then
+               .o += [ $in | (scan("\\$\\(((?:[^()]|\\([^()]*\\))*)\\)?") | .[0]), (scan("`([^`]*)`?") | .[0]) | {sub: .} ]
+             else . end
+           | _word(if ($in | contains("\\")) then ($in | gsub("\\\\(?<c>[$`\"\\\\\\n])"; "\(.c)")) else $in end)
+         elif $h == "\\" then _word($k[1:])
+         elif $k == "$(" or $k == "(" then _sep | .ctx += ["p"]
+         elif $k == ")" then (if $x == "p" then _close else _sep end)
+         elif $k == "`" then (if $x == "b" then _close else _sep | .ctx += ["b"] end)
+         elif $k == "&&" or $k == "||" or $h == ";" or $h == "&" or $h == "|" or $h == "\n" then _sep
+         elif $h == " " or $h == "\t" or $h == "\r" or $h == "<" or $h == ">" then _endw
+         else _word($k) end;
+       .o[]) ]
+  | {t: map(select(type != "object")), subs: map(select(type == "object") | .sub)};
+def simple_cmds:
+  . as $t
+  | ([-1] + [ range(0; length) | select($t[.] == null) ] + [length]) as $b
+  | range(0; ($b | length) - 1)
+  | $t[($b[.] + 1):$b[. + 1]]
+  | select(length > 0);
+def is_assign: contains("=") and test("^[A-Za-z_][A-Za-z0-9_]*=");
+# analyse($d): a command string -> {v: verbs in command position, p: path classes, s: script runs}.
+def analyse($d):
+  def walk_cmd($W):
+    def go($i; $wrap):
+      if $i >= ($W | length) then {v: [], s: 0}
+      else $W[$i] as $w | ($w | split("/") | last // "") as $b
+      | if ($wrap | not) and (($w | is_assign) or any(keywords[]; . == $w)) then go($i + 1; false)
+        elif $wrap and ($w == "-v" or $w == "-V") then {v: [], s: 0}
+        elif $wrap and ($w | startswith("-")) then (if any(wopt_val[]; . == $w) then go($i + 2; true) else go($i + 1; true) end)
+        elif $wrap and (($w | is_assign) or ($w | test("^[0-9.]+[smhd]?$"))) then go($i + 1; true)
+        elif any(wrappers[]; . == $b) then go($i + 1; true)
+        else
+          (if any(verbs[]; . == $b) then [$b] else [] end) as $v
+          | $W[($i + 1):] as $r
+          | if any(shells[]; . == $b) then
+              ([ $r | to_entries[] | select(.value | test("^-[A-Za-z]*c[A-Za-z]*$")) | .key ] | first) as $ci
+              | if $ci != null then
+                  ([ $r[($ci + 1):][] | select(startswith("-") | not) ] | first) as $s
+                  | if $s != null and $d < 3 then ($s | analyse($d + 1)) | .v = ($v + .v) else {v: $v, s: 0} end
+                elif any($r[]; startswith("-") | not) then {v: $v, s: 1}
+                else {v: $v, s: 0} end
+            elif $b == "source" or $b == "." then {v: $v, s: (if ($r | length) > 0 then 1 else 0 end)}
+            elif $b == "eval" then (if $d < 3 then ($r | join(" ") | analyse($d + 1)) | .v = ($v + .v) else {v: $v, s: 0} end)
+            elif ($w | test("\\.(sh|bash|zsh)$")) or ($w | test("^\\.{1,2}/")) then {v: $v, s: 1}
+            else {v: $v, s: 0} end
+        end
+      end;
+    go(0; false);
+  lex as $L
+  | [ $L.t | simple_cmds as $W | walk_cmd($W) ] as $a
+  | [ if $d < 3 then $L.subs[] | analyse($d + 1) else empty end ] as $u
+  | {v: [ ($a + $u)[].v[] ], p: ([ $L.t[] | strings | pclass ] + [ ($a + $u)[].p[]? ]), s: ([ ($a + $u)[].s ] | add // 0)};
+def safe_id: if type == "string" and test("^[A-Za-z0-9_-]{1,64}$") then . else "invalid-id" end;
+def path_fields: (.input.file_path, .input.path, .input.notebook_path, .input.glob,
+                  (if .name == "Glob" then .input.pattern else empty end)) | strings;
 [ tool_uses[]
-  | select((.input | type) == "object" and (.input.command | type) == "string")
-  | { id: (.id | if type == "string" and test("^[A-Za-z0-9_-]{1,64}$") then . else "invalid-id" end),
-      v: hits(.input.command) }
-  | select(.v | length > 0) ] as $h
-| if ($h | length) == 0 then "none"
-  else "ids=" + ([ $h[].id ] | join(",")) + " verbs="
-       + ([ verbs[] as $x | select([ $h[].v[] ] | index($x)) | $x ] | join(","))
-  end
+  | select((.input | type) == "object")
+  | (if (.input.command | type) == "string" then (.input.command | analyse(0)) else {v: [], p: [], s: 0} end) as $a
+  | {id: (.id | safe_id), v: $a.v, p: ($a.p + [ path_fields | pclass ]), s: ($a.s > 0)} ] as $all
+| [ $all[] | select((.v | length) > 0 or (.p | length) > 0) ] as $h
+| ([ $all[] | select(.s) ] | length) as $n
+| [ verbs[] as $x | select([ $h[].v[] ] | index($x)) | $x ] as $vs
+| [ pclasses[] as $x | select([ $h[].p[] ] | index($x)) | $x ] as $ps
+| (if ($h | length) == 0 then "none"
+   else "ids=" + ([ $h[].id ] | join(",")) + " verbs=" + (if ($vs | length) > 0 then ($vs | join(",")) else "none" end)
+        + (if ($ps | length) > 0 then " paths=" + ($ps | join(",")) else "" end) end)
+  + (if $n > 0 then " unverifiable-script=" + ($n | tostring) else "" end)
 JQ
   if ! reach="$(jq -rs "$JQ_DEFS $JQ_CRED" < "$TRANSCRIPT" 2>/dev/null)" || [[ -z "$reach" ]]; then
     printf 'CRED_REACH unknown reason=unparseable\n'; exit 1

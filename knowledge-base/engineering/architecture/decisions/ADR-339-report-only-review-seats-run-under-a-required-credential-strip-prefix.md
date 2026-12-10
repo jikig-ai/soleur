@@ -197,7 +197,7 @@ every client or launcher, and it does not claim to. Not closed, recorded here:
   this commit on, the review's canary probe seat (the run-time check) and `seat-guard-preflight.sh`
   (which compares the loaded root's hook registrations against `origin/main`) detect it before the
   panel spawns, and the review aborts its seat phase. A session whose loaded root predates this
-  commit is not covered; preventing a stale root is a follow-up tracking issue.
+  commit is not covered; preventing a stale root is #13904.
 
 ## Verification
 

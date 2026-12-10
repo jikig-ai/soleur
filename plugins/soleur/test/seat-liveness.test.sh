@@ -248,4 +248,36 @@ bash "$HEALTH_CLI" --run-dir "$SC_DIR" --phase "review" --status "completed"
 sc_summary="$(python3 -c "import json,sys; s=json.load(open(sys.argv[1])).get('seats_summary',{}); print(f'completed={s.get(\"completed\")}')" "$SC_DIR/run_health.json" 2>/dev/null)"
 assert_eq "completed=2" "$sc_summary" "seats_summary counts the completed-class seats as completed, not active"
 
-print_results 65
+echo "=== T9: --stop-class completed still runs the exit/artifact/floor checks and never lifts an escalated row (DIG-1, DIG-6) ==="
+set_seat_field() { # <run-dir> <seat> <field> <json-value>
+  python3 -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d[sys.argv[2]]=json.loads(sys.argv[3]); json.dump(d, open(p,'w'))" "$1/seats/$2.json" "$3" "$4"
+}
+bash "$SEAT_CLI" init --run-dir "$SC_DIR" --seat "seat-sc-noart" --harness claude --artifact-path "$SC_DIR/missing-findings.md" --now-ms 1000000 >/dev/null
+out="$(bash "$SEAT_CLI" sweep --run-dir "$SC_DIR" --seat "seat-sc-noart" --stop-class completed --now-ms 1010000 2>&1)" || true
+assert_contains "$out" "seat=seat-sc-noart status=truncated action=sweep" "completed with a missing findings file classifies as truncated"
+assert_eq "running" "$(seat_field "$SC_DIR" seat-sc-noart status)" "completed with a missing findings file leaves the row active"
+assert_eq "<absent>" "$(seat_field "$SC_DIR" seat-sc-noart reviewed_coverage)" "completed with a missing findings file never records full coverage"
+
+bash "$SEAT_CLI" init --run-dir "$SC_DIR" --seat "seat-sc-exit1" --harness claude --now-ms 1000000 >/dev/null
+out="$(bash "$SEAT_CLI" sweep --run-dir "$SC_DIR" --seat "seat-sc-exit1" --stop-class completed --exit-code 1 --now-ms 1010000 2>&1)" || true
+assert_contains "$out" "seat=seat-sc-exit1 status=crash action=sweep" "completed with exit code 1 classifies as crash"
+assert_eq "running" "$(seat_field "$SC_DIR" seat-sc-exit1 status)" "completed with exit code 1 leaves the row active"
+assert_eq "<absent>" "$(seat_field "$SC_DIR" seat-sc-exit1 reviewed_coverage)" "completed with exit code 1 never records full coverage"
+
+bash "$SEAT_CLI" init --run-dir "$SC_DIR" --seat "seat-sc-esc" --harness claude --now-ms 1000000 >/dev/null
+set_seat_field "$SC_DIR" seat-sc-esc status '"escalated"'
+set_seat_field "$SC_DIR" seat-sc-esc reviewed_coverage '"degraded"'
+bash "$SEAT_CLI" sweep --run-dir "$SC_DIR" --seat "seat-sc-esc" --stop-class completed --now-ms 1010000 >/dev/null 2>&1 || true
+assert_eq "escalated" "$(seat_field "$SC_DIR" seat-sc-esc status)" "completed never lifts an escalated row"
+assert_eq "degraded" "$(seat_field "$SC_DIR" seat-sc-esc reviewed_coverage)" "completed keeps an escalated row's degraded coverage"
+
+bash "$SEAT_CLI" init --run-dir "$SC_DIR" --seat "seat-sc-corrupt" --harness claude --now-ms 1000000 >/dev/null
+set_seat_field "$SC_DIR" seat-sc-corrupt stop_class '"end-turn-empty"'
+set_seat_field "$SC_DIR" seat-sc-corrupt stop_class_count '"not-a-number"'
+rc=0
+out="$(bash "$SEAT_CLI" sweep --run-dir "$SC_DIR" --seat "seat-sc-corrupt" --stop-class end-turn-empty --now-ms 1010000 2>&1)" || rc=$?
+assert_eq "0" "$rc" "a corrupt stop_class_count does not crash the sweep"
+assert_contains "$out" "stop_class=end-turn-empty stop_class_count=1" "a corrupt stop_class_count is treated as 0"
+assert_contains "$out" "corrupt stop_class_count" "a corrupt stop_class_count is noted on stderr"
+
+print_results 76

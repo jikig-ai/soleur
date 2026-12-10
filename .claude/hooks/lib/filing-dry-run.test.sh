@@ -6,7 +6,8 @@
 # D-noexit, D-follow), the valid exit shapes (allow), parity with piping the
 # same envelope to each hook directly, the one-statement and scope refusals,
 # the worst-wins fold over allow/ask (D-ask, via --hooks-dir stubs), the stub
-# PATH (D-net), the temp incidents ledger (D-ledger), printf %q quoting
+# PATH (D-net), a crashing hook as error not allow (D-crash), the U+2028/U+2029
+# strip (D-sep), the temp incidents ledger (D-ledger), printf %q quoting
 # (D-space), and a drift test on the three-name hook list.
 #
 # Every row runs with a `gh` stub FIRST on PATH that writes a sentinel; the
@@ -32,10 +33,12 @@ command -v jq >/dev/null 2>&1 || { echo "UNRESOLVED: jq missing — this suite a
 SB="$(mktemp -d)"
 trap 'rm -rf "$SB"; _soleur_inc_sb_cleanup' EXIT
 
-# --- the gh / curl sentinel stubs (first on PATH for every row) ---------------
+# --- the gh / curl / doppler / ssh sentinel stubs (first on PATH for every row) -
+# All four of the dry-run's own stubs are mirrored here, so dropping any one of
+# them from the dry-run lets a D-net hook reach this sentinel (TD-3).
 SENT="$SB/sentinel"
 mkdir -p "$SB/bin"
-for b in gh curl; do
+for b in gh curl doppler ssh; do
   cat > "$SB/bin/$b" <<STUB
 #!/usr/bin/env bash
 printf '%s %s\n' "$b" "\$*" >> "$SENT"
@@ -69,7 +72,7 @@ dr() {
   if [[ ! -e "$SENT" ]]; then
     PASS=$((PASS + 1))
   else
-    echo "FAIL: gh/curl sentinel written by: $* -> $(head -c 200 "$SENT")"; FAIL=$((FAIL + 1))
+    echo "FAIL: network sentinel written by: $* -> $(head -c 200 "$SENT")"; FAIL=$((FAIL + 1))
   fi
 }
 
@@ -226,15 +229,39 @@ dr -- --hooks-dir "$FX_DENY" issue create --title t
 if [[ "$DR_RC" == 1 && "$DR_OUT" == "FILING_DRYRUN verdict=deny hook=follow-through-directive-gate.sh"* ]]; then r=0; else r=1; fi
 ok "worst wins: ask, deny, ask -> deny" "$r"
 
-# D-net: a hook that reaches for gh and curl must hit the dry-run's stubs, never
-# the sentinel stubs this suite puts first on PATH (dr() asserts the sentinel).
+# D-net: a hook that reaches for gh, curl, doppler and ssh must hit the dry-run's
+# stubs (exit 97), never the sentinel stubs this suite puts first on PATH (dr()
+# asserts the sentinel). Each of the four is asserted by name: a dropped stub
+# gives deny reason=stub-missing:<name> (TD-3).
 FX_NET="$SB/fx-net/.claude/hooks"
-mkfix "$FX_NET" guardrails.sh allow 'gh api user >/dev/null 2>&1; curl -s https://example.invalid >/dev/null 2>&1; [[ -z "${GH_TOKEN-x}${GITHUB_TOKEN-x}" ]] || { printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"token-visible\"}}"; exit 0; }'
+mkfix "$FX_NET" guardrails.sh allow 'dn() { printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"$1\"}}"; exit 0; }
+for b in gh curl doppler ssh; do "$b" TEST-FIXTURE-NOT-REAL >/dev/null 2>&1; brc=$?; [[ "$brc" == 97 ]] || dn "stub-missing:$b:rc=$brc"; done
+[[ -z "${GH_TOKEN-x}${GITHUB_TOKEN-x}" ]] || dn token-visible'
 mkfix "$FX_NET" follow-through-directive-gate.sh allow
 mkfix "$FX_NET" background-poll-prefer-monitor.sh allow
 dr GH_TOKEN=TEST-FIXTURE-NOT-REAL-token GITHUB_TOKEN=TEST-FIXTURE-NOT-REAL-token -- --hooks-dir "$FX_NET" issue create --title t
 if [[ "$DR_RC" == 0 && "$DR_OUT" == "FILING_DRYRUN verdict=allow" ]]; then r=0; else r=1; fi
-ok "D-net: a hook calling gh/curl reaches only the stubs, and sees empty tokens" "$r"
+ok "D-net: a hook calling gh/curl/doppler/ssh reaches only the dry-run's four stubs, and sees empty tokens" "$r"
+
+# D-crash: a hook that exits non-zero (not 2) with no decision is the dry-run's
+# own error, never a silent allow (TD-1).
+FX_CRASH="$SB/fx-crash/.claude/hooks"
+mkfix "$FX_CRASH" guardrails.sh allow
+mkfix "$FX_CRASH" follow-through-directive-gate.sh allow 'exit 1'
+mkfix "$FX_CRASH" background-poll-prefer-monitor.sh allow
+dr -- --hooks-dir "$FX_CRASH" issue create --title t
+if [[ "$DR_RC" == 2 && "$DR_OUT" == "FILING_DRYRUN verdict=error reason=hook-crashed:follow-through-directive-gate.sh:rc=1" ]]; then r=0; else r=1; fi
+ok "D-crash: a hook exiting 1 with no decision -> rc 2 verdict=error, not allow" "$r"
+
+# D-sep: the reason line strips U+2028/U+2029 too (SS-06). The fixture's JSON
+# carries them as \u escapes (cq-regex-unicode-separators-escape-only).
+FX_SEP="$SB/fx-sep/.claude/hooks"
+mkfix "$FX_SEP" guardrails.sh allow 'printf "%s\n" "{\"hookSpecificOutput\":{\"hookEventName\":\"PreToolUse\",\"permissionDecision\":\"deny\",\"permissionDecisionReason\":\"TEST-FIXTURE-NOT-REAL a\\u2028b\\u2029c\"}}"; exit 0'
+mkfix "$FX_SEP" follow-through-directive-gate.sh allow
+mkfix "$FX_SEP" background-poll-prefer-monitor.sh allow
+dr -- --hooks-dir "$FX_SEP" issue create --title t
+if [[ "$DR_RC" == 1 && "$DR_OUT" == "FILING_DRYRUN verdict=deny hook=guardrails.sh rule=unknown reason=TEST-FIXTURE-NOT-REAL a b c" ]]; then r=0; else r=1; fi
+ok "D-sep: U+2028/U+2029 in a reason become spaces" "$r"
 
 # D-ledger: a hook that writes an incident row. The dry-run must point
 # INCIDENTS_REPO_ROOT at its own temp dir: the fixture root's ledger stays absent,
@@ -270,8 +297,45 @@ if [[ "$DR_RC" == 1 && "$DR_OUT" == *"hook=follow-through-directive-gate.sh"* ]]
 echo "--- drift ---"
 DRIFT_EXTRA="background-poll-prefer-monitor.sh"
 LISTED="$(bash "$DRY" --list-hooks | sort)"
-REGISTERED="$(jq -r '.hooks.PreToolUse[] | select(.matcher == "Bash") | .hooks[].command' "$REPO_ROOT/.claude/settings.json" \
-  | sed -nE 's#^"\$CLAUDE_PROJECT_DIR"/\.claude/hooks/([^/"]+\.sh)$#\1#p' | sort -u)"
+# registered_bash_hooks SETTINGS — hook basenames under every PreToolUse entry
+# whose matcher ADMITS Bash, not only `"Bash"` (TD-4). Matcher semantics copied
+# from plugins/soleur/skills/review/scripts/seat-guard-preflight.sh (not sourced):
+# empty or "*" matches every tool; only word characters and "|" is an exact-name
+# list; anything else is a regex; an invalid regex admits nothing.
+# shellcheck disable=SC2016  # jq program, not shell
+registered_bash_hooks() {
+  jq -r '
+    def admits_bash:
+      (.matcher // "") as $m
+      | if ($m | type) != "string" then false
+        elif $m == "" or $m == "*" then true
+        elif ($m | test("^[A-Za-z0-9_|]+$")) then ($m | split("|") | index("Bash")) != null
+        else (try ("Bash" | test($m)) catch false)
+        end;
+    (.hooks.PreToolUse // [])[]? | select(type == "object" and admits_bash) | (.hooks // [])[]? | .command // empty' "$1" \
+    | sed -nE 's#^"\$CLAUDE_PROJECT_DIR"/\.claude/hooks/([^/"]+\.sh)$#\1#p' | sort -u
+}
+REGISTERED="$(registered_bash_hooks "$REPO_ROOT/.claude/settings.json")"
+# Self-test on a synthesized settings file: `Bash|Edit`, `*`, empty and a regex
+# admitting Bash count; `Edit`, `Write|Edit` and a non-matching regex do not.
+FX_SET="$SB/fx-settings.json"
+jq -n '{hooks:{PreToolUse:[
+  {matcher:"Bash|Edit", hooks:[{type:"command", command:"\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/fx-pipe.sh"}]},
+  {matcher:"*",         hooks:[{type:"command", command:"\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/fx-star.sh"}]},
+  {matcher:"",          hooks:[{type:"command", command:"\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/fx-empty.sh"}]},
+  {matcher:"^Ba.h$",    hooks:[{type:"command", command:"\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/fx-regex.sh"}]},
+  {matcher:"Bash",      hooks:[{type:"command", command:"\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/fx-exact.sh"}]},
+  {matcher:"Edit",      hooks:[{type:"command", command:"\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/fx-edit.sh"}]},
+  {matcher:"Write|Edit", hooks:[{type:"command", command:"\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/fx-write.sh"}]},
+  {matcher:"^write$",   hooks:[{type:"command", command:"\"$CLAUDE_PROJECT_DIR\"/.claude/hooks/fx-noregex.sh"}]}
+]}}' > "$FX_SET"
+FX_REG="$(registered_bash_hooks "$FX_SET" | tr '\n' ' ')"
+TOTAL=$((TOTAL + 1))
+if [[ "$FX_REG" == "fx-empty.sh fx-exact.sh fx-pipe.sh fx-regex.sh fx-star.sh " ]]; then
+  echo "PASS: drift self-test: a Bash|Edit, *, empty or regex matcher counts as Bash-registered"; PASS=$((PASS + 1))
+else
+  echo "FAIL: drift self-test: matcher derivation gave [$FX_REG]"; FAIL=$((FAIL + 1))
+fi
 GATING="$(while IFS= read -r h; do
     [[ "$h" == *.test.sh || ! -f "$HOOKS_DIR/$h" ]] && continue
     # A count, never `grep -q`: under pipefail an early -q exit SIGPIPEs the
@@ -303,7 +367,7 @@ fi
 
 # Anti-vacuity floor: reports directly (printf + exit), never through the
 # counters it backstops.
-MIN_ASSERTIONS=54
+MIN_ASSERTIONS=59
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FAIL: anti-vacuity floor: only %s assertions ran, floor is %s\n' "$TOTAL" "$MIN_ASSERTIONS"
   exit 1

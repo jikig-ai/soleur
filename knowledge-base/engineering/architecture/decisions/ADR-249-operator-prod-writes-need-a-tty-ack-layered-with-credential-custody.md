@@ -104,8 +104,13 @@ Layered (brainstorm D1): step 1 now stops the accidental agent; step 2 stops the
    the lead and stop. The operator path still defers, and the subagent check runs before the
    session bypass. This is a liveness fix, not containment: a script written with the Write tool
    and then run is invisible to a text gate, and `git push` to `main` is held by the server-side
-   rulesets. The hook ships in this repository's `.claude/hooks/` only, so this holds for this
-   repository's sessions, not customers'.
+   rulesets (both residuals: #13907). The deny covers only commands the gate's matcher
+   recognises (canonical spellings after `^`, `&&`, `||`, `;`, `(` or ` -- `); spellings after a
+   single pipe or a newline, `bash -c`, other wrappers, absolute paths and unlisted doppler
+   shapes are not matched (#13907), and the older rules' `--help`/`--version` escape is #8662.
+   The hook ships in this repository's `.claude/hooks/` only, so this holds for this
+   repository's sessions, not customers'; the customer-shipped `operator-stage-approval.sh`
+   still defers a headless subagent (#13906).
 6. **Approval evidence** (D6). Migration 140 adds `flag_flip_audit.approval_method` (`'tty-ack'`
    or NULL). `soleur_op_ack_or_die` sets the plain, non-exported `SOLEUR_OP_ACKED=tty-ack` after a
    typed `yes`, and the library clears it at load. `plugins/soleur/scripts/audit-flag-flip.sh`

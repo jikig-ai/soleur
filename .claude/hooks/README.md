@@ -822,7 +822,7 @@ Regex engine: bash ERE with POSIX `[[:space:]]`. Anchor
 
 ### Modes
 
-A matched call whose envelope carries a non-empty (or non-string, or unreadable) `agent_id` is a subagent and is DENIED with `kind: "deny_subagent"` (dry-run: `would_deny_subagent`, allow) before the bypass and modes below apply, because a subagent cannot approve a defer and a defer silently ends its run (ja-wf-02, ADR-249 §Decision item 5): a liveness fix, not containment.
+A matched call whose envelope carries a non-empty (or non-string, or unreadable) `agent_id` is a subagent and is DENIED with `kind: "deny_subagent"` (dry-run: `would_deny_subagent`, allow) before the bypass and modes below apply, because a subagent cannot approve a defer and a defer silently ends its run (ja-wf-02, ADR-249 §Decision item 5): a liveness fix, not containment. The deny covers only commands the matcher above recognises (canonical spellings after `^`, `&&`, `||`, `;`, `(` or ` -- `); spellings after a single pipe or a newline, `bash -c`, other wrappers, absolute paths and unlisted doppler shapes are not matched (#13907), and a `--help`/`-h` (terraform also `--version`/`-v`) word anywhere in the command escapes the three older rules (#8662).
 
 - **`SOLEUR_DEFER_DRYRUN=1`** (dry-run; introduced in PR #3787, demoted from default to opt-in in PR #3800). Match → emit
   `kind: "would_defer"`, return `{}` (allow). Collects telemetry without

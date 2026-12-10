@@ -9,9 +9,11 @@
 #                     [--prompt-file <path>] [--error <msg>] [--reviewed-coverage <v>] [--seal]
 # Idempotent: re-invoking with the same phase updates the existing entry rather than duplicating.
 # --seal sets sealed only with a terminal status. A phase name never seals by itself.
-# After the seal, the first seal's fields never change: a --phase write goes into the open
-# resumes[-1].phases (opening an entry when none is open) and a later terminal --seal sets that
-# entry's resealed_at. The first seal also records unclosed_phases (non-terminal phase names).
+# After the seal, sealed, completed_at, status, goto_count, tally_show, unclosed_phases and
+# phases[] keep the first seal's values: a --phase write goes into the open resumes[-1].phases
+# (opening an entry when none is open), a later terminal --seal sets that entry's resealed_at
+# and status, and a post-seal failed/budget-capped emit also appends an errors[] row tagged
+# with resume and status. The first seal records unclosed_phases (non-terminal phase names).
 # Storage is under .soleur/runs/<run-id>/ (gitignored). Emission failures are non-fatal: the
 # script exits 0 on best-effort write errors after printing a warning to stderr.
 set -u
@@ -207,12 +209,8 @@ data.setdefault("sealed", False)
 if rcov:
     data["reviewed_coverage"] = rcov
 
-# After the seal, a --phase write never touches the sealed phases[]: it lands in the
-# open resume entry (resumes[-1] without resealed_at), opening one when none is open.
-# The reader computes sealed-then-resumed from these entries; no seal state is stored.
-phase_rows = data["phases"]
-resume_index = None
-if phase and was_sealed:
+# The reader computes sealed-then-resumed from the resume entries; no seal state is stored.
+def open_resume():
     resumes = data.get("resumes")
     if not isinstance(resumes, list):
         resumes = []
@@ -221,8 +219,19 @@ if phase and was_sealed:
         resumes.append({"opened_at": now, "phases": []})
     if not isinstance(resumes[-1].get("phases"), list):
         resumes[-1]["phases"] = []
-    phase_rows = resumes[-1]["phases"]
-    resume_index = len(resumes) - 1
+    return len(resumes) - 1
+
+phase_rows = data["phases"]
+resume_index = None
+if phase and was_sealed:
+    resume_index = open_resume()
+    phase_rows = data["resumes"][resume_index]["phases"]
+
+clean_err = ""
+if err:
+    clean_err = SECRET_RE.sub("[REDACTED]", err)
+    clean_err = re.sub(r"[\x00-\x1f\x7f  ]", " ", clean_err)[:512]
+top_err = None
 
 if phase:
     entry = None
@@ -241,8 +250,6 @@ if phase:
         if "started_at" not in entry:
             entry["started_at"] = now
     if err:
-        clean_err = SECRET_RE.sub("[REDACTED]", err)
-        clean_err = re.sub(r"[\x00-\x1f\x7f\u2028\u2029]", " ", clean_err)[:512]
         entry.setdefault("errors", []).append({"at": now, "msg": clean_err})
         top_err = {"phase": phase, "at": now, "msg": clean_err}
         if resume_index is not None:
@@ -291,10 +298,23 @@ if (not was_sealed) and seal and status in terminal:
         for p in data["phases"]
         if isinstance(p, dict) and p.get("status") not in terminal
     ]
+# A post-seal failed/budget-capped emit (with or without --seal, with or without --phase)
+# must reach the readers: the top-level status keeps the first seal's value, so the failure
+# lands in errors[] (which triage-session counts) tagged with its resume index and status.
+if was_sealed and status in ("failed", "budget-capped"):
+    if resume_index is None:
+        resume_index = open_resume()
+    if top_err is None:
+        top_err = {"at": now, "msg": clean_err or ("resume ended %s" % status), "resume": resume_index}
+        if phase:
+            top_err["phase"] = phase
+        data["errors"].append(top_err)
+    top_err["status"] = status
 if was_sealed and seal and status in terminal:
     resumes = data.get("resumes")
     if isinstance(resumes, list) and resumes and isinstance(resumes[-1], dict) and "resealed_at" not in resumes[-1]:
         resumes[-1]["resealed_at"] = now
+        resumes[-1]["status"] = status
 if was_sealed:
     data["sealed"] = True
     if saved_completed is not None:

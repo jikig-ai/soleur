@@ -30,7 +30,7 @@ Copy everything under **Brief** below WHOLE into every review seat brief and eve
    A suite that reaches a credentialed library runs only with stand-ins for every client it calls (`terraform`, `doppler`, `curl`).
 3. **Prod-write verbs.**
    Never put a prod-write verb in Bash text; a test fixture whose body needs one is written with the Write tool.
-   A `deny_subagent` deny means stop: return the exact command to the lead and never re-spell it.
+   A deny saying `a subagent cannot run or approve a production write` means stop: return the exact command to the lead and never re-spell it.
 4. **Output bounds.**
    Never print a whole file: read ranges of at most 60 lines, tails only, and about 25 tool calls in all.
 5. **Report.**

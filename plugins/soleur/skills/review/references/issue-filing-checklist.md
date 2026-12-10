@@ -17,7 +17,8 @@ four attempts.
 5. **Choose exactly one filing exit up front:**
    - `--label meta/machinery`: a finding about Soleur's own verification machinery (a guard, gate, ledger or probe).
    - Two body lines: `User-Impact: <...>` naming something a user receives with a taxonomy word (a route, page,
-     component, CLI command, email or document), and `Fix-Size: <N> lines / <M> files` in bare measured integers
+     component, CLI command, email or document) from `.claude/hooks/lib/user-surface-taxonomy.txt`, as a WHOLE
+     singular word ("routes" or "documents" fails the word boundary, #11715), and `Fix-Size: <N> lines / <M> files` in bare measured integers
      (`Fix-Size: 40 lines / 3 files`, never `~40` or `a few`). A size inside the inline threshold (at most 100
      lines and 4 files, ADR-131) is refused: fix it inline in the PR instead.
    - A whole-line `Mandated-By: <rule-id>` in the body (an `hr-` or `wg-` id), on its own line, when a rule

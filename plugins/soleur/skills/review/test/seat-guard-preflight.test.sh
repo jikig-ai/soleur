@@ -25,6 +25,11 @@
 #   short-circuit before any check (always ACTIVE)                       P1
 #   treat a failed `git show` as a stale root                            P8, P13, P13b, P16
 #   accept an empty --loaded-root                                        P9, P9b
+#   replace admits_bash's regex branch with `true`                       P11c, P11d
+#   count the first .sh word instead of the executed word                P19.1-P19.3
+#   check the guard script with -f instead of -s                         P20
+#   document the bare `git show origin/main:… | bash -s` pipe            D1 (D1-control shows why)
+#   drop the `git cat-file -e` branch so an empty copy reads ABSENT      D3
 #
 # Assertions are single-quoted `eval` bodies, expanded at assert time on purpose.
 # shellcheck disable=SC2016
@@ -280,7 +285,14 @@ L="$(make_loaded p10-loaded "$(hooks_json "${BASE[0]}" "${BASE[2]}" "PostToolUse
 run "$R" --loaded-root "$L"
 assert "P10 guard registered only under PostToolUse -> INACTIVE reason=unregistered" \
   '[[ "$OUT" == "SEAT_GUARD_INACTIVE reason=unregistered loaded=$L" && "$RC" -eq 1 ]]' "rc=$RC out=$OUT err=$ERR"
-L="$(make_loaded p11-loaded "$(hooks_json "${BASE[0]}" "${BASE[2]}" "PreToolUse|Write|Edit|$(cmd_of review-seat-guard.sh)")")"
+# with_matcher <matcher> -> BASE[0] + BASE[2] + the guard under that PreToolUse matcher. Built with
+# jq because hooks_json splits its spec on "|", which a matcher like Write|Edit contains.
+with_matcher() {
+  jq --arg m "$1" --arg c "$(cmd_of review-seat-guard.sh)" \
+    '.hooks.PreToolUse += [{matcher: $m, hooks: [{type: "command", command: $c}]}]' \
+    <<<"$(hooks_json "${BASE[0]}" "${BASE[2]}")"
+}
+L="$(make_loaded p11-loaded "$(with_matcher 'Write|Edit')")"
 run "$R" --loaded-root "$L"
 assert "P11 guard under PreToolUse with a Write|Edit matcher -> INACTIVE reason=unregistered" \
   '[[ "$OUT" == "SEAT_GUARD_INACTIVE reason=unregistered loaded=$L" && "$RC" -eq 1 ]]' "rc=$RC out=$OUT err=$ERR"
@@ -288,6 +300,39 @@ L="$(make_loaded p11b-loaded "$(hooks_json "${BASE[0]}" "${BASE[2]}" "PreToolUse
 run "$R" --loaded-root "$L"
 assert "P11b guard under PreToolUse with no matcher (all tools) -> ACTIVE" \
   '[[ "$OUT" == "SEAT_GUARD_ACTIVE loaded=$L reference=origin-main" && "$RC" -eq 0 ]]' "rc=$RC out=$OUT err=$ERR"
+
+# P11c-e: the REGEX branch of admits_bash (TD-2). A matcher with anchors or parens is a regex.
+L="$(make_loaded p11c-loaded "$(with_matcher '^(Write|Edit)$')")"
+run "$R" --loaded-root "$L"
+assert "P11c guard under a regex matcher that excludes Bash -> INACTIVE reason=unregistered" \
+  '[[ "$OUT" == "SEAT_GUARD_INACTIVE reason=unregistered loaded=$L" && "$RC" -eq 1 ]]' "rc=$RC out=$OUT err=$ERR"
+L="$(make_loaded p11d-loaded "$(with_matcher '(Bash')")"
+run "$R" --loaded-root "$L"
+assert "P11d guard under an invalid regex matcher -> INACTIVE reason=unregistered" \
+  '[[ "$OUT" == "SEAT_GUARD_INACTIVE reason=unregistered loaded=$L" && "$RC" -eq 1 ]]' "rc=$RC out=$OUT err=$ERR"
+L="$(make_loaded p11e-loaded "$(with_matcher '^(Bash|exec)$')")"
+run "$R" --loaded-root "$L"
+assert "P11e guard under a regex alternation that admits Bash -> ACTIVE" \
+  '[[ "$OUT" == "SEAT_GUARD_ACTIVE loaded=$L reference=origin-main" && "$RC" -eq 0 ]]' "rc=$RC out=$OUT err=$ERR"
+
+# ── P19: the guard named only as text in the command, never executed (SS-03) ────────────────────
+P19_I=0
+for p19_cmd in 'true # ${CLAUDE_PLUGIN_ROOT}/hooks/review-seat-guard.sh' \
+               'echo review-seat-guard.sh' \
+               'bash -c "exit 0" ${CLAUDE_PLUGIN_ROOT}/hooks/review-seat-guard.sh'; do
+  P19_I=$((P19_I + 1))
+  L="$(make_loaded "p19-$P19_I-loaded" "$(hooks_json "${BASE[0]}" "${BASE[2]}" "PreToolUse|^Bash\$|$p19_cmd")")"
+  run "$R" --loaded-root "$L"
+  assert "P19.$P19_I command that only names the guard ($p19_cmd) -> INACTIVE reason=unregistered" \
+    '[[ "$OUT" == "SEAT_GUARD_INACTIVE reason=unregistered loaded=$L" && "$RC" -eq 1 ]]' "rc=$RC out=$OUT err=$ERR"
+done
+
+# ── P20: registered, but the guard script is zero bytes (runs and allows everything) ─────────────
+L="$(make_loaded p20-loaded "$REF_BASE")"
+: > "$L/hooks/review-seat-guard.sh"
+run "$R" --loaded-root "$L"
+assert "P20 zero-byte guard script -> INACTIVE reason=missing-script" \
+  '[[ "$OUT" == "SEAT_GUARD_INACTIVE reason=missing-script loaded=$L" && "$RC" -eq 1 ]]' "rc=$RC out=$OUT err=$ERR"
 
 # ── P12: kill switch ─────────────────────────────────────────────────────────────────────────────
 L="$(make_loaded p12-loaded @NONE)"
@@ -343,6 +388,48 @@ L="$(make_loaded p18-loaded "$REF_BASE")"
 run "$R" --loaded-root "$L"
 assert "P18 a verdict is exactly one stdout line" '[[ "$(grep -c . <<<"$OUT")" -eq 1 ]]' "out=$OUT"
 
+# ── D: the EXACT step-(1) command risk-tier-and-fix-rounds.md documents (UI-01/AS-01/CQA-4) ──────
+# Extracted by content (the one code span carrying both `git cat-file -e` and the
+# SEAT_GUARD_PREFLIGHT_ABSENT marker), never by line number, and run with bash -c in a fixture repo
+# whose origin/main lacks, holds, or holds an empty copy of the preflight.
+DOC="$(cd "${DIR}/../references" && pwd)/risk-tier-and-fix-rounds.md"
+DOC_SPANS="$(grep -oE '`[^`]*git cat-file -e[^`]*SEAT_GUARD_PREFLIGHT_ABSENT[^`]*`' "$DOC")"
+assert "D0 the doc carries exactly one step-(1) command span" \
+  '[[ -n "$DOC_SPANS" && "$(grep -c . <<<"$DOC_SPANS")" -eq 1 ]]' "spans=$DOC_SPANS"
+DOC_CMD="${DOC_SPANS#\`}"; DOC_CMD="${DOC_CMD%\`}"
+PF_REL="plugins/soleur/skills/review/scripts/seat-guard-preflight.sh"
+# put_on_main <repo> <src file>: commit <src> as $PF_REL and point origin/main at that commit.
+put_on_main() {
+  mkdir -p "$1/$(dirname "$PF_REL")"
+  cp "$2" "$1/$PF_REL"
+  git -C "$1" add -A >/dev/null
+  git -C "$1" commit -q -m preflight >/dev/null
+  git -C "$1" update-ref refs/remotes/origin/main HEAD
+}
+run_doc() { # <cwd> <loaded root> <command>
+  OUT="$(cd "$1" && CLAUDE_PLUGIN_ROOT="$2" bash -c "$3" 2>"$ERRF")"; RC=$?
+  ERR="$(cat "$ERRF")"
+}
+L="$(make_loaded d-loaded "$REF_BASE")"
+R="$(make_repo d-absent "$REF_BASE")"
+run_doc "$R" "$L" "$DOC_CMD"
+assert "D1 preflight absent on origin/main -> SEAT_GUARD_PREFLIGHT_ABSENT reference=none, rc 0" \
+  '[[ "$OUT" == "SEAT_GUARD_PREFLIGHT_ABSENT reference=none" && "$RC" -eq 0 ]]' "rc=$RC out=$OUT err=$ERR"
+run_doc "$R" "$L" 'git show origin/main:'"$PF_REL"' | bash -s -- --loaded-root "${CLAUDE_PLUGIN_ROOT}"'
+assert "D1-control the old bare pipe prints nothing there (what D1 guards against)" \
+  '[[ -z "$OUT" ]]' "rc=$RC out=$OUT"
+R="$(make_repo d-present "$REF_BASE")"
+put_on_main "$R" "$SUT"
+run_doc "$R" "$L" "$DOC_CMD"
+assert "D2 preflight present on origin/main -> its verdict line (ACTIVE reference=origin-main)" \
+  '[[ "$OUT" == "SEAT_GUARD_ACTIVE loaded=$L reference=origin-main" && "$RC" -eq 0 ]]' "rc=$RC out=$OUT err=$ERR"
+R="$(make_repo d-empty "$REF_BASE")"
+: > "$T/empty-preflight.sh"
+put_on_main "$R" "$T/empty-preflight.sh"
+run_doc "$R" "$L" "$DOC_CMD"
+assert "D3 an EMPTY copy on origin/main prints nothing (INACTIVE per the doc), never the ABSENT line" \
+  '[[ -z "$OUT" ]]' "rc=$RC out=$OUT"
+
 # ── S1 (smoke, reads the tracked tree): this checkout's plugins/soleur registers the guard ───────
 run "$NOREPO" --loaded-root "$REPO_ROOT/plugins/soleur"
 assert "S1 the tracked plugins/soleur/hooks/hooks.json reads ACTIVE" \
@@ -355,7 +442,7 @@ if [[ $((passes + fails)) -ne "$CASES" ]]; then
 fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ──────────────────────────────
-PREFLIGHT_MIN_ASSERTIONS=37
+PREFLIGHT_MIN_ASSERTIONS=49
 if (( CASES < PREFLIGHT_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$PREFLIGHT_MIN_ASSERTIONS" >&2

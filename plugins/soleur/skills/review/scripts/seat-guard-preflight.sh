@@ -29,8 +29,10 @@
 #     without jq has no working guard either.
 #   - <loaded-root>/hooks/hooks.json missing or not valid JSON -> unreadable-hooks-json.
 #   - No PreToolUse command whose script basename is review-seat-guard.sh under a matcher that admits
-#     Bash -> unregistered. A PostToolUse-only or a Write|Edit registration does not count.
-#   - Registered, but <loaded-root>/hooks/review-seat-guard.sh is absent -> missing-script.
+#     Bash -> unregistered. A PostToolUse-only or a Write|Edit registration does not count, nor a
+#     command that names the guard only as text (the executed word is something else: `echo …`,
+#     `true # …`, `bash -c "…" …`).
+#   - Registered, but <loaded-root>/hooks/review-seat-guard.sh is absent or zero-byte -> missing-script.
 #   - Reference = `git show origin/main:plugins/soleur/hooks/hooks.json` from the current directory
 #     (origin/main, never the worktree file, so a branch that adds a hook does not fail its own
 #     review). Any (event, script basename) pair the reference registers and the loaded root lacks
@@ -115,6 +117,13 @@ GUARD_JQ='
       // ( [ $w[] | select(test("^(bash|sh|env|python3?|node|bun)$") | not) ] | first )
       // ""
     | split("/") | last;
+  # The word the command EXECUTES: the first word that is neither an interpreter nor an option.
+  # So `echo review-seat-guard.sh`, `true # …/review-seat-guard.sh` and
+  # `bash -c "exit 0" review-seat-guard.sh` name the guard as text only and do not count (SS-03).
+  def exec_base:
+    [ splits("[[:space:]]+") | gsub("[\"\\x27]"; "") | select(length > 0) ] as $w
+    | ( [ $w[] | select(test("^(bash|sh|env|python3?|node|bun)$|^-") | not) ] | first ) // ""
+    | split("/") | last;
   def admits_bash:
     (.matcher // "") as $m
     | if ($m | type) != "string" then false
@@ -126,7 +135,7 @@ GUARD_JQ='
     | select(type == "object" and admits_bash)
     | (.hooks // [])[]?
     | select(type == "object" and (.command | type) == "string")
-    | .command | script_base
+    | .command | exec_base
     | select(. == "review-seat-guard.sh") ]
   | length > 0
 '
@@ -139,7 +148,8 @@ if ! REGISTERED="$(jq -r "$GUARD_JQ" < "$HOOKS_JSON" 2>/dev/null)"; then
   inactive "reason=unreadable-hooks-json"
 fi
 [[ "$REGISTERED" == "true" ]] || inactive "reason=unregistered"
-[[ -f "$LOADED_ROOT/hooks/review-seat-guard.sh" ]] || inactive "reason=missing-script"
+# -s, not -f: a zero-byte guard script runs and allows everything.
+[[ -s "$LOADED_ROOT/hooks/review-seat-guard.sh" ]] || inactive "reason=missing-script"
 
 # Reference: origin/main's hooks.json, read from the current directory. Any failure -> none.
 REFERENCE="none"

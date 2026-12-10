@@ -19,8 +19,9 @@
 # --stop-class (sweep only, with --seat): the class skills/review/scripts/seat-stop-classify.sh printed for
 # that seat. An ENUM, never free text, so the metadata-only boundary holds. The seat row records
 # stop_class and stop_class_count (incremented while the same class repeats, reset to 1 when it changes:
-# the "second empty return" counter); `completed` marks the row terminal so seats_summary stops reading
-# the seat as active. The class->action list lives in the review skill's risk-tier-and-fix-rounds.md.
+# the "second empty return" counter). `completed` sweeps the seat as exited, so the row turns terminal
+# (and seats_summary stops reading it as active) only when the exit code, artifact and floor checks pass
+# before the deadline; an escalated row is never lifted. The class->action list lives in the review skill's risk-tier-and-fix-rounds.md.
 
 set -euo pipefail
 
@@ -374,7 +375,11 @@ elif subcmd == "sweep":
             art_ok = (not os.path.islink(art)) and os.path.isfile(art) and os.path.getsize(art) > 0
         floor_ok = True if floor_passed_s == "" else (floor_passed_s.lower() == "true")
 
-        clean_done = exited and exit_code == 0 and art_ok and floor_ok
+        # A `completed` stop class means the seat returned, so it is classified as an exit and
+        # earns completed/full only through the same exit-code, artifact, floor and deadline
+        # checks; it never overrides them.
+        seat_exited = exited or stop_class == "completed"
+        clean_done = seat_exited and exit_code == 0 and art_ok and floor_ok
         attempt = int(rec.get("attempt", 0))
 
         if hook_deferred:
@@ -383,15 +388,17 @@ elif subcmd == "sweep":
             cls = "rate_limit"
         elif now_ms >= int(rec["deadline_at"]) and not clean_done:
             cls = "crash"
-        elif exited:
+        elif seat_exited:
             if exit_code != 0:
                 cls = "crash"
             elif not art_ok or not floor_ok:
                 cls = "truncated"
             else:
                 cls = "alive"
-                rec["status"] = "recovered" if attempt > 0 else "completed"
-                rec["reviewed_coverage"] = "full"
+                # An explicit --seat sweep reaches terminal rows; never lift an escalated one.
+                if rec.get("status") != "escalated":
+                    rec["status"] = "recovered" if attempt > 0 else "completed"
+                    rec["reviewed_coverage"] = "full"
         else:
             idle_elapsed = now_ms - int(rec["last_progress_at"])
             total_elapsed = now_ms - int(rec["started_at"])
@@ -406,14 +413,14 @@ elif subcmd == "sweep":
 
         stop_suffix = ""
         if stop_class:
-            prev_count = int(rec.get("stop_class_count", 0) or 0)
+            try:
+                prev_count = int(rec.get("stop_class_count", 0) or 0)
+            except (TypeError, ValueError):
+                sys.stderr.write(f"seat-liveness sweep: corrupt stop_class_count on '{sid}', treating as 0\n")
+                prev_count = 0
             count = prev_count + 1 if rec.get("stop_class") == stop_class else 1
             rec["stop_class"] = stop_class
             rec["stop_class_count"] = count
-            if stop_class == "completed":
-                cls = "alive"
-                rec["status"] = "recovered" if attempt > 0 else "completed"
-                rec["reviewed_coverage"] = "full"
             stop_suffix = f" stop_class={stop_class} stop_class_count={count}"
 
         rec["classification"] = cls

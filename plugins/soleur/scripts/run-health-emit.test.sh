@@ -374,7 +374,7 @@ fi
 # Cases 28-33: work that resumes after the seal (ja-wf-03, ja-te-02, CTO ruling T3).
 # A post-seal --phase write goes into resumes[-1].phases, never the sealed phases[];
 # a later --seal closes the open entry with resealed_at; unclosed_phases records the
-# phases left non-terminal at the FIRST seal; the first seal's fields never change.
+# phases left non-terminal at the FIRST seal; the first-seal fields (first_seal_fields) never change.
 first_seal_fields() { # <ledger> -> one JSON line of the first-seal fields
   python3 -c 'import json,sys
 d=json.load(open(sys.argv[1]))
@@ -456,10 +456,47 @@ if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if 'r
 else
   fail "an unsealed ledger never gains resumes" "$(head -c 600 "$R33/run_health.json")"
 fi
+# Case 34 (DIG-2): a resume that reseals failed is not lost. The top-level status keeps
+# the first seal's value, so the failure lands in errors[] tagged with its resume index
+# and status (the row triage-session counts) and in the resume entry's own status.
+TRIAGE="$DIR/../skills/session-retrospective-compound/scripts/triage-session.sh"
+R34="$TMP/run-resume-failed"
+bash "$SUT" --run-dir "$R34" --phase work --status completed 2>/dev/null
+bash "$SUT" --run-dir "$R34" --status completed --seal 2>/dev/null
+bash "$SUT" --run-dir "$R34" --phase fix --status started 2>/dev/null
+bash "$SUT" --run-dir "$R34" --status failed --error "fix round crashed" --seal 2>/dev/null
+if python3 -c "import json,sys
+d=json.load(open(sys.argv[1])); r=d.get('resumes') or [{}]; e=d.get('errors') or []
+ok = (d.get('status')=='completed' and r[-1].get('status')=='failed' and r[-1].get('resealed_at')
+      and e==[{'at': e[0].get('at'), 'msg': 'fix round crashed', 'resume': 0, 'status': 'failed'}])
+sys.exit(0 if ok else 1)" "$R34/run_health.json" 2>/dev/null; then
+  pass "a reseal with --status failed is recorded in errors[] and the resume entry"
+else
+  fail "a reseal with --status failed is recorded in errors[] and the resume entry" "$(head -c 800 "$R34/run_health.json")"
+fi
+triage_out="$(bash "$TRIAGE" --run-dir "$R34" 2>&1)"
+if grep -q '^SIGNALS_MATCHED: .*run_health_non_clean' <<<"$triage_out"; then
+  pass "triage-session reports a resume that resealed failed as non-clean"
+else
+  fail "triage-session reports a resume that resealed failed as non-clean" "$(head -c 400 <<<"$triage_out")"
+fi
+# Case 35: a post-seal failed phase write without --error or --seal is still visible.
+R35="$TMP/run-resume-failed-phase"
+bash "$SUT" --run-dir "$R35" --status completed --seal 2>/dev/null
+bash "$SUT" --run-dir "$R35" --phase fix --status failed 2>/dev/null
+if python3 -c "import json,sys
+d=json.load(open(sys.argv[1])); e=d.get('errors') or [{}]
+ok = (len(e)==1 and e[0].get('phase')=='fix' and e[0].get('resume')==0 and e[0].get('status')=='failed'
+      and e[0].get('msg')=='resume ended failed' and d.get('status')=='completed')
+sys.exit(0 if ok else 1)" "$R35/run_health.json" 2>/dev/null; then
+  pass "a post-seal failed phase write without --error appends a resume errors[] row"
+else
+  fail "a post-seal failed phase write without --error appends a resume errors[] row" "$(head -c 800 "$R35/run_health.json")"
+fi
 
 echo "passes=$passes fails=$fails"
-# 44 is every pass() that remains after instrument_self_test restores its
-# counters: 6 refuse_phase labels plus 38 other sites (cases 28-33 add 8).
-# Deleting a site fails.
-[[ "$passes" -eq 44 ]]
+# 47 is every pass() that remains after instrument_self_test restores its
+# counters: 6 refuse_phase labels plus 41 other sites (cases 28-33 add 8,
+# cases 34-35 add 3). Deleting a site fails.
+[[ "$passes" -eq 47 ]]
 [[ "$fails" -eq 0 ]]
