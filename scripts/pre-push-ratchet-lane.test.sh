@@ -1488,12 +1488,12 @@ printf '== arm 17: scrub-list parity\n'
 # SSH_ASKPASS. Derive the source of truth from the TS lib — the same derivation
 # git-env-list-parity.test.sh performs.
 TS_LIST="$(sed -n '/^export const GIT_LOCATION_VARS = \[/,/^\] as const;/p' \
-  "$REPO_ROOT/plugins/soleur/test/lib/git-fixture-env.ts" | grep -oE '"GIT_[A-Z_]+"' | tr -d '"' | sort || true)"
+  "$REPO_ROOT/plugins/soleur/test/lib/git-fixture-env.ts" | grep -oE '"GIT_[A-Z_]+"' | tr -d '"' | LC_ALL=C sort || true)"
 if [[ -z "$TS_LIST" ]]; then
   printf 'FATAL: could not derive GIT_LOCATION_VARS from the TS source\n' >&2; exit 2
 fi
-LANE_UNSET="$(grep -E '^unset GIT_DIR' "$SUT" | tr ' ' '\n' | grep -E '^[A-Z_]+$' | sort -u || true)"
-missing_scrub="$(comm -23 <(printf '%s\n' "$TS_LIST"; printf 'SSH_ASKPASS\n') <(printf '%s\n' "$LANE_UNSET") | tr '\n' ' ')"
+LANE_UNSET="$(grep -E '^unset GIT_DIR' "$SUT" | tr ' ' '\n' | grep -E '^[A-Z_]+$' | LC_ALL=C sort -u || true)"
+missing_scrub="$(LC_ALL=C comm -23 <(printf '%s\n' "$TS_LIST"; printf 'SSH_ASKPASS\n') <(printf '%s\n' "$LANE_UNSET") | tr '\n' ' ')"
 if [[ -z "${missing_scrub// }" ]]; then
   pass "the lane's scrub covers the whole GIT_LOCATION_VARS set plus SSH_ASKPASS"
 else
