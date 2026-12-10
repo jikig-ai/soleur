@@ -400,6 +400,7 @@ DOC_CMD="${DOC_SPANS#\`}"; DOC_CMD="${DOC_CMD%\`}"
 PF_REL="plugins/soleur/skills/review/scripts/seat-guard-preflight.sh"
 # put_on_main <repo> <src file>: commit <src> as $PF_REL and point origin/main at that commit.
 put_on_main() {
+  : "${1:?put_on_main: empty repo dir, see #7652}"
   mkdir -p "$1/$(dirname "$PF_REL")"
   cp "$2" "$1/$PF_REL"
   git -C "$1" add -A >/dev/null
