@@ -195,8 +195,20 @@ if [[ "$DR_RC" == 2 ]]; then r=0; else r=1; fi; ok "D-scope: no argv -> rc 2" "$
 # Worst-wins fold and verdict parser over --hooks-dir fixtures (D-ask, D-net, D-ledger)
 # =============================================================================
 echo "--- fold, containment and ledger (--hooks-dir fixtures) ---"
+# assert_fixture_dir: the byte-identical copy every fixture suite carries (fixture-scan.py P1b).
+assert_fixture_dir() {
+  case "${1-}" in
+    "") printf 'FATAL: fixture dir is EMPTY; git -C "" would operate on %s\n' "$PWD" >&2; exit 2 ;;
+    */../*|*/..) printf 'FATAL: fixture dir %s contains ..; refusing\n' "$1" >&2; exit 2 ;;
+    /proc/*|/sys/*|/dev/*) printf 'FATAL: fixture dir %s is a synthetic-fs path; refusing\n' "$1" >&2; exit 2 ;;
+    /|//|/.) printf 'FATAL: fixture dir resolves to the filesystem root; refusing\n' >&2; exit 2 ;;
+    /*) : ;;
+    *)  printf 'FATAL: fixture dir %s is RELATIVE; refusing\n' "$1" >&2; exit 2 ;;
+  esac
+}
 mkfix() { # DIR NAME DECISION [extra shell lines] — a stub hook printing DECISION
   local dir="$1" name="$2" dec="$3" extra="${4:-}"
+  assert_fixture_dir "$dir"
   mkdir -p "$dir"
   {
     printf '#!/usr/bin/env bash\ncat >/dev/null\n%s\n' "$extra"
@@ -269,6 +281,8 @@ ok "D-sep: U+2028/U+2029/U+0085 in a reason become spaces" "$r"
 # and rule= is read from the temp ledger.
 FX_LED_ROOT="$SB/fx-ledger"
 FX_LED="$FX_LED_ROOT/.claude/hooks"
+assert_fixture_dir "$FX_LED"
+assert_fixture_dir "$HOOKS_DIR"
 mkdir -p "$FX_LED/lib"
 cp "$HOOKS_DIR/lib/incidents.sh" "$HOOKS_DIR/lib/log-rotation.sh" "$FX_LED/lib/"
 mkfix "$FX_LED" guardrails.sh deny '. "$(dirname "$0")/lib/incidents.sh" 2>/dev/null; emit_incident TEST-FIXTURE-NOT-REAL-rule deny "fixture" "gh issue create"'
