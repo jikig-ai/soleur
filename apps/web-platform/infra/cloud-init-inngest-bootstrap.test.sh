@@ -840,7 +840,7 @@ PY
   assert "server.tf reads the connector predicate from var.tunnel_connector_holders" \
     "grep -qE '^[[:space:]]*web_tunnel_connector[[:space:]]*=[[:space:]]*contains\(var\.tunnel_connector_holders, each\.key\)[[:space:]]*\$' '$SCRIPT_DIR/server.tf'"
   assert "var.tunnel_connector_holders gives the connector to web-2" \
-    "awk '/^variable \"tunnel_connector_holders\" \{/{f=1} f&&/^\}/{exit} f' '$SCRIPT_DIR/variables.tf' | grep -qE '^[[:space:]]*default[[:space:]]*=[[:space:]]*\[\"web-2\"\][[:space:]]*\$'"
+    "grep -qE '^[[:space:]]*default[[:space:]]*=[[:space:]]*\[\"web-2\"\][[:space:]]*\$' <<<\"\$(awk '/^variable \"tunnel_connector_holders\" \{/{f=1} f&&/^\}/{exit} f' '$SCRIPT_DIR/variables.tf')\""
 
   rm -rf "$RENDER_SCRATCH"
 else

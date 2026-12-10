@@ -3935,7 +3935,7 @@ assert "#6921 D5 whole-file: no 'LB-routed / LB-reachable / LOAD BALANCER' wordi
 # (#12867 C-a) The deploy. rule now reads local.tunnel_origin_deploy; the fact holds when that rule
 # names the local AND the local's one definition is web-1's address. Both halves are checked.
 assert "#6921 D5 the tunnel fact the wording rests on still holds: tunnel.tf pins deploy. to web-1" \
-  "grep -A2 -F 'hostname = \"deploy.\${var.app_domain_base}\"' '$REPO_ROOT/apps/web-platform/infra/tunnel.tf' | grep -qE 'service[[:space:]]*=[[:space:]]*local\.tunnel_origin_deploy\$' && [[ \$(grep -cE '^[[:space:]]*tunnel_origin_deploy[[:space:]]*=' '$REPO_ROOT/apps/web-platform/infra/tunnel.tf') -eq 1 ]] && grep -E '^[[:space:]]*tunnel_origin_deploy[[:space:]]*=' '$REPO_ROOT/apps/web-platform/infra/tunnel.tf' | grep -qF 'var.web_hosts[\"web-1\"].private_ip'"
+  "grep -qE 'service[[:space:]]*=[[:space:]]*local\.tunnel_origin_deploy\$' <<<\"\$(grep -A2 -F 'hostname = \"deploy.\${var.app_domain_base}\"' '$REPO_ROOT/apps/web-platform/infra/tunnel.tf')\" && [[ \$(grep -cE '^[[:space:]]*tunnel_origin_deploy[[:space:]]*=' '$REPO_ROOT/apps/web-platform/infra/tunnel.tf') -eq 1 ]] && grep -qF 'var.web_hosts[\"web-1\"].private_ip' <<<\"\$(grep -E '^[[:space:]]*tunnel_origin_deploy[[:space:]]*=' '$REPO_ROOT/apps/web-platform/infra/tunnel.tf')\""
 
 # =====================================================================================
 # #6939 — op=verify missed-tick candidates: OFF by default, never command-shaped.

@@ -1095,6 +1095,12 @@ for k in "I1 slug" "I2 output" "I3 confined" "I4 never unmarked" "I5 rendered on
 done
 # The checker sees each breach: a scratch tree with one edit per row must turn exactly that row BAD.
 IDM="$WORK/idmut"
+# The identity trees are git repositories: build them under the shared fixture git environment (GIT_* location
+# variables swept, a ceiling at the tree root), so an inherited GIT_DIR cannot aim these writes at the caller's repo.
+mkdir -p "$IDM" || harness "mkdir $IDM failed"
+# shellcheck source=plugins/soleur/test/lib/git-fixture-env.sh
+source "${ROOT}/plugins/soleur/test/lib/git-fixture-env.sh"
+git_fixture_env "$IDM" || harness "git_fixture_env refused $IDM"
 id_mut() { # <label> <file> <from> <to> <want-BAD-key>
   local d="$IDM/$((++IDN))" o; cases=$((cases + 1))
   mkdir -p "$d"; (cd "$ROOT" && cp --parents -t "$d" "${ID_FILES[@]}") || { fail "identity mutation tree: $1"; return; }

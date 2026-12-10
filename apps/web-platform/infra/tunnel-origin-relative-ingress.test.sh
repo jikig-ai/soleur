@@ -358,21 +358,21 @@ for want in deploy ssh registry; do
     fail "AC6: local.tunnel_origin_$want must be assigned exactly once to ${WANT_ORIGIN[$want]} (found: ${defs:-none})"
   fi
 done
-if ! cut -f2 <<<"$rules_by_res" | cut -d'|' -f2- | grep -qE '^(local|var)\.'; then
+if ! grep -qE '^(local|var)\.' <<<"$(cut -f2 <<<"$rules_by_res" | cut -d'|' -f2-)"; then
   pass "AC6: every service resolves to a string (no bare local./var. reference left for AC1 to miss)"
 else
   fail "AC6: a service is a bare reference the resolver could not expand: $(cut -f2 <<<"$rules_by_res" | grep -E '\|(local|var)\.' | paste -sd' ' -)"
 fi
 # Mutation: the deploy. local turned connector-relative must still reach AC1 through the resolver.
 sed -E 's#^([[:space:]]*tunnel_origin_deploy[[:space:]]*=[[:space:]]*)".*"#\1"http://localhost:9000"#' "$TF" >"$P_TMP/tunnel-mut-local.tf"
-if ! cmp -s "$TF" "$P_TMP/tunnel-mut-local.tf" && cut -f2 <<<"$(extract_rules "$P_TMP/tunnel-mut-local.tf")" | grep -qxF 'deploy.${var.app_domain_base}|http://localhost:9000'; then
+if ! cmp -s "$TF" "$P_TMP/tunnel-mut-local.tf" && grep -qxF 'deploy.${var.app_domain_base}|http://localhost:9000' <<<"$(cut -f2 <<<"$(extract_rules "$P_TMP/tunnel-mut-local.tf")")"; then
   pass "AC6 mutation: a connector-relative tunnel_origin_deploy reaches AC1 through the resolver"
 else
   fail "AC6 local mutation did not land or the resolver hid it from AC1"
 fi
 # Mutation: a second assignment of the ssh. local leaves its reference unresolved, and the bare-reference row reds.
 awk '{ print } /^[[:space:]]*tunnel_origin_ssh[[:space:]]*=/ { print "  tunnel_origin_ssh = \"ssh://localhost:22\"" }' "$TF" >"$P_TMP/tunnel-mut-dup.tf"
-if ! cmp -s "$TF" "$P_TMP/tunnel-mut-dup.tf" && cut -f2 <<<"$(extract_rules "$P_TMP/tunnel-mut-dup.tf")" | grep -qxF 'ssh.${var.app_domain_base}|local.tunnel_origin_ssh'; then
+if ! cmp -s "$TF" "$P_TMP/tunnel-mut-dup.tf" && grep -qxF 'ssh.${var.app_domain_base}|local.tunnel_origin_ssh' <<<"$(cut -f2 <<<"$(extract_rules "$P_TMP/tunnel-mut-dup.tf")")"; then
   pass "AC6 mutation: a doubly assigned tunnel_origin_ssh stays unresolved (and so reds the bare-reference row)"
 else
   fail "AC6 duplicate-local mutation did not land or was resolved anyway"
