@@ -20,6 +20,32 @@ Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
 
 This PR is **B-1a**, the first of four increments (B-1b #13889, B-2 #13890, B-3 #13891). It ships the host client dark: no cloud-init wiring, no Worker change, no operator act.
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-10, after a six-seat plan review (DHH, Kieran, code-simplicity, architecture-strategist, spec-flow, CTO devex) whose forks the CTO ruled as R1-R5.
+**Sections enhanced:** Proposed Solution (transport, state, enroll, verify workflow), Guard Contract (Guards 1-5), Observability, Acceptance Criteria, Test Scenarios, Dependencies & Risks; new Network-Outage Deep-Dive and Downtime & Cutover sections.
+**Agents used:** framework-docs-researcher (Context7, pkg.go.dev, go.dev, setup-go, cryptsetup man pages), security-sentinel, test-design-reviewer, observability-coverage-reviewer, learnings-researcher (with the network-outage checklist), a verify-the-negative and post-edit self-audit pass, and the CTO for rulings D1-D5. The deepen fan-out was bounded to these seats because the six-seat review panel had just run on the same plan.
+
+### Key Improvements
+
+1. Bind is add-only (R1); keyslot removal, its OOM-prone probe loop and the break-glass defect it carried are gone from B-1a.
+2. Every routine git-data replace and binary bump is a window-paired re-enroll (R2, D1), and break-glass splits into KEK-intact and KEK-lost (#13895) to match the live Worker (R3).
+3. Merging B-1a can no longer fire the production infra apply (R4), and B-1a publishes nothing (R5).
+4. Transport trusts only an embedded root set (D2), bounds every attempt, and prints only allowlisted reasons. The process locks its memory, refuses `GOTRACEBACK` and disables core dumps (D4).
+5. State is one atomic file following the repo's `writePin` precedent. Terminal refusals are sticky (never a new counter), enroll resumes by phase, and a re-run reads `enrolled.json` only (D3).
+6. Release-path builds use a sum.golang.org-verified toolchain and modules with no cache (D5). Tests keep a cache with `go mod verify`.
+7. The Guard 1-5 mutation rows were rebuilt so each actually turns RED: a `curves` seam, recorded `SupportedCurves`, a `go/types` allowlist census, literal cryptsetup argv forms, a different `boot_id` on resume, a deterministic flock pause, `policy.js` as the Bun oracle, and an injected clock.
+
+### New Considerations Discovered
+
+- `GET /v1/window-open` returns only a boolean (C7), so window settings are checked by the `window` verb through admin `status` (D1, B-1b #13889).
+- The unlock deadline must fit `git-data-luks-reopen.service`'s `TimeoutStartSec=300` (default now 180 s).
+- `git-data-emit` strips quotes and truncates to 180 bytes, so B-2 passes enroll fields as tags.
+- `age_r_too_large` is 413, and `enroll_write`/`audit_write` are transient 500s.
+- filippo.io/age v1.4.0 is the latest release (PQ by default), and `ConnectionState.CurveID` needs Go 1.25.
+- `tlsmlkem` is on by default from Go 1.24. `luksAddKey` takes its options first.
+- Ubuntu 24.04's curl cannot run the discoverability probe.
+
 ## Overview
 
 Slice B of the keyward design (parent #13620, ADR-341): the git-data host creates its own Ed25519 key, enrolls with the live keyward Worker inside an operator-opened window, escrows a recovery secret R encrypted to the operator's post-quantum age recipient, and at every boot fetches its LUKS passphrase from keyward over a TLS handshake that offers only the hybrid post-quantum group, with the Doppler path kept as a phase-1 fallback. The plan carries the seven requirements recorded in #13762.
@@ -154,12 +180,19 @@ Full text, with rationale and dissent, in `knowledge-base/project/specs/feat-one
 | B10 | B-1 split into B-1a / B-1b; bump watcher in B-2, one green scheduled run before the rehearsal. |
 | B11 | Phase 1: every terminal refusal falls back to Doppler and pages; `locked` never blocks the Doppler path; any terminal refusal restarts slice C's 14-day clock. After slice C: all block, `locked` waits for the operator, the rest retry. |
 | R1 | (plan review) `keyward-host` never removes a keyslot; bind is add-only with presence checks; a `retire` verb lands with break-glass in slice C, after ack, records ownership in LUKS2 token metadata, and ships before the 32-slot cap can be reached. |
-| R2 | (plan review) Every git-data replace, including a binary bump, is paired with an operator `window --expect-kek --pin-ipv4` and a re-enroll; B-2's dispatch refuses without that open window; a paired replace does not reset slice C's clock; the bump watcher batches. |
+| R2 | (plan review; amended by D1) Every git-data replace, including a binary bump, is paired with an operator `window --expect-kek --pin-ipv4` and a re-enroll; B-2's dispatch refuses unless `window-open` is true, and the `window` verb checks the settings through admin `status`; a paired replace does not reset slice C's clock; the bump watcher batches. |
 | R3 | (plan review) Break-glass splits into KEK intact (`--expect-kek --discard-unacked-recovery`, P unchanged) and KEK lost (#13895, a slice C gate). |
 | R4 | (plan review) Guard 6, the overlay and any `apps/web-platform/infra/**` file leave B-1a (a push there fires the prd apply); B-2 adds `--min-headroom 512` on the real render. |
 | R5 | (plan review) B-1a keeps only the verify workflow (pinned govulncheck, two runner images, real-cryptsetup loop job, `contents: read`); publish, pin, filled-slot mode and the zot release contract move to B-2. |
+| D1 | (deepen) B-2's dispatch checks only `window-open` = true; the `window` verb reads admin `status` and exits non-zero unless `expect_kek`/`pinned_ipv4` match its flags (B-1b). |
+| D2 | (deepen) Embedded root pool (ISRG X1/X2/YE/YR plus the GTS and SSL.com roots Cloudflare uses, measured in Phase 0) and a daily chain probe that pages when the live chain leaves the set. |
+| D3 | (deepen) Enroll re-run reads `enrolled.json` only; repair is a host replace, no `--reenroll`. |
+| D4 | (deepen) `mlockall` (exit 2 on failure), swap present → warn and page, `GOTRACEBACK` refused, `PR_SET_DUMPABLE=0`, `RLIMIT_CORE=0`. |
+| D5 | (deepen) Required tests keep `setup-go` cache + `go mod verify`; repro, luks and release jobs use no cache, explicit `GOPROXY`/`GOSUMDB`, a sum.golang.org-verified `GOTOOLCHAIN`, and `build.sh` checks GOROOT and refuses sumdb-weakening env. |
 
+<!-- lint-infra-ignore start: records the CPO sign-off conditions (B-3 before the operator-authorized prd window), not an infra step this PR prescribes -->
 CPO plan-time sign-off (2026-12-10): approved with conditions — C1 this plan's `## User-Brand Impact` lists what a user sees per failure class (done below); C2 phase-1 terminal refusals fall back (ruled B11); C3 slice C's 14-day gate is a data query on `unlock_path`/`reason` (recorded under Slice C gates); C4 B-3 before B-2's prd window (operator schedule decision, row CPO-C4, commented on #13890).
+<!-- lint-infra-ignore end -->
 
 ## Problem Statement
 
@@ -206,9 +239,9 @@ B-1a and B-1b are independent and can merge in either order. B-2 is blocked by b
 
 **Transport (Guard 1).**
 
-- One function opens every connection: `tls.Dial("tcp4", ...)` to the host of `ORIGIN` on 443 (IPv4 only, because the prd window pins an IPv4 and an IPv6 source would be refused as `ip` and paged as clone evidence); `ServerName` from `ORIGIN`; roots loaded from the fixed path `/etc/ssl/certs/ca-certificates.crt`, never from `SSL_CERT_FILE`/`SSL_CERT_DIR`; `MinVersion` TLS 1.3; `CurvePreferences` from the unexported package variable `curves` = `[X25519MLKEM768]` (tests may widen it to reach the post-handshake check). HTTP is spoken over that one connection with `req.Write(conn)` and `http.ReadResponse`: no `http.Client` or `http.Transport` exists in the module, so there is no proxy setting to get wrong.
+- One function opens every connection: `tls.Dial("tcp4", ...)` to the host of `ORIGIN` on 443 (IPv4 only, because the prd window pins an IPv4 and an IPv6 source would be refused as `ip` and paged as clone evidence); `ServerName` from `ORIGIN`; roots are an **embedded** pool (`internal/wire/roots.pem`, D2): the ISRG roots (X1, X2, YE, YR) that the live chain ends in today (leaf → Let's Encrypt YE1 → ISRG Root YE, cross-signed by X2 → X1, `openssl s_client` 2026-12-10), plus the Google Trust Services and SSL.com roots Cloudflare also issues Universal SSL from (exact set measured in Phase 0; marked unverified until then); never the system bundle, `SSL_CERT_FILE` or `SSL_CERT_DIR`; a chain outside the set is `tls_cert` (exit 11); `MinVersion` TLS 1.3; `CurvePreferences` from the unexported package variable `curves` = `[X25519MLKEM768]` (tests may widen it to reach the post-handshake check). HTTP is spoken over that one connection with `req.Write(conn)` and `http.ReadResponse`: no `http.Client` or `http.Transport` exists in the module, so there is no proxy setting to get wrong.
 - After `Handshake()` and before any request byte: `ConnectionState().CurveID == tls.X25519MLKEM768` and `Version == tls.VersionTLS13`, else close and classify `pq_refused`.
-- Refuses to start (exit 2) when any of `GODEBUG`, `SSLKEYLOGFILE`, `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR` (any case) is set: the keyward-admin `PQ_REFUSED_ENV` discipline, plus `GODEBUG` because `tlsmlkem=0` there would strip the group.
+- Refuses to start (exit 2) when any of `GODEBUG`, `GOTRACEBACK`, `SSLKEYLOGFILE`, `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`, `SSL_CERT_FILE`, `SSL_CERT_DIR` (any case) is set: the keyward-admin `PQ_REFUSED_ENV` discipline, plus `GODEBUG` because `tlsmlkem=0` there would strip the group. Go's `crypto/tls` reads neither `SSLKEYLOGFILE` nor the proxy variables and the module has no `http.Transport`, so those refusals are belt-and-braces; `GODEBUG` and `GOTRACEBACK` are the load-bearing ones. `tlsmlkem` is on by default from Go 1.24, so `//go:debug tlsmlkem=1` is also belt-and-braces; the real guard is the explicit `curves` list, the `CurveID` check, and a test that `go version -m` on the built binary shows no `tlsmlkem=0` in its default GODEBUG.
 - Classification, in this order, each row pinned by a test:
 
   | # | Condition | Class | Exit |
@@ -216,13 +249,18 @@ B-1a and B-1b are independent and can merge in either order. B-2 is blocked by b
   | 1 | handshake alert, no shared group, or negotiated group/version other than X25519MLKEM768/TLS 1.3 | `pq_refused` | 10 |
   | 2 | x509 verification error | `tls_cert` | 11 |
   | 3 | DNS, connect, reset or timeout before a response | `network` | 12 after the deadline |
-  | 4 | refusal body `{"error":"refused","reason":R}` (`control-do.js` `refused()`) with R in `locked` (423), `not_enrolled` (401), `signature` (401), `ip` (403), `counter` (release 409, enroll 400), `expect_kek`/`kek_exists`/`recovery_unacked` (409), `body` (400), `age_r_too_large` (400), or `kek_missing` (500, permanent) | `terminal` | 14 |
+  | 4 | refusal body `{"error":"refused","reason":R}` (`control-do.js` `refused()`) with R in `locked` (423), `not_enrolled` (401), `signature` (401), `ip` (403), `counter` (release 409, enroll 400), `expect_kek`/`kek_exists`/`recovery_unacked` (409), `body` (400), `age_r_too_large` (413), or `kek_missing` (500, permanent) | `terminal` | 14 |
   | 5 | enroll R = `no_window` (409) | retried until the deadline | 15 |
-  | 6 | R = `control_unreachable` or `conflict`, `{"error":"unavailable"}`, or any other 5xx (including a non-JSON edge error page) | `upstream` | 13 after the deadline |
+  | 6 | R = `control_unreachable`, `conflict`, `enroll_write` or `audit_write` (the Worker's transient write failures, `label-do.js`), `{"error":"unavailable"}`, or any other 5xx (including a non-JSON edge error page) | `upstream` | 13 after the deadline |
   | 7 | anything else: an unknown reason, `{"error":"internal"|"label"|"too_large"|"not_found"}`, a 200 whose passphrase is not 64 lowercase hex, an unparseable non-5xx body | `terminal` | 14 |
 
   Known terminal reasons are matched before the 5xx rule (row 4 before row 6), so `kek_missing` is never retried; the status is a cross-check only (B11: an unrecognised answer is never retried and never success).
-- Retry: `network` and `upstream` retry with capped exponential backoff (1 s → 60 s) until `--deadline` (default 600 s for unlock; 1,500 s for enroll, inside the Worker's 1,800 s window and `isEnrollRetry` age); `pq_refused`, `tls_cert`, `terminal` never retry. The retry resends the **same signed bytes** (Guard 3).
+- Retry: `network` and `upstream` retry with capped exponential backoff (1 s → 60 s) until `--deadline` (default 180 s for unlock, so the Doppler fallback still fits inside the reopen unit's `TimeoutStartSec=300`; B-2 passes it explicitly and pins it with a test; 1,500 s for enroll, inside the Worker's 1,800 s window and `isEnrollRetry` age); `pq_refused`, `tls_cert`, `terminal` never retry. The retry resends the **same signed bytes** (Guard 3).
+- Per-attempt bounds: `net.Dialer{Timeout: 10 s}`, `conn.SetDeadline(min(now+30 s, overall deadline))` covering handshake, write and read, and the response body read through `io.LimitReader` at 4 KiB; a listener that accepts and hangs costs one attempt, not the whole deadline (a test row).
+- Clock seam: `now` and `sleep` are injected so deadline and backoff tests (1 s doubling to 60 s) run in milliseconds; certificate-expiry tests set `tls.Config.Time`.
+- Stderr is built only from fixed tokens: `reason` is printed only when it is in the known-reason allowlist (the classification table), otherwise `reason=unknown`; no wrapped Go error, response body or parse error text is ever formatted, because B-2 forwards the line to Sentry.
+
+**Process hardening** (first statements of `main`, before any secret exists; D4): `mlockall(MCL_CURRENT|MCL_FUTURE)` (exit 2 if it fails, so no secret page can reach swap), `prctl(PR_SET_DUMPABLE, 0)` (no core file, no non-root ptrace or `/proc/<pid>/mem`), `setrlimit(RLIMIT_CORE, 0)`; `GOTRACEBACK` (any case) joins the refused environment variables, because `GOTRACEBACK=crash` turns a panic into a core file holding P, R and the existing key; P and R are held as `[]byte` (decoded from JSON into a byte slice, never a `string`) and zeroed after the cryptsetup write, as best effort under Go's GC. If `/proc/swaps` lists any swap, the binary prints `keyward-host: class=warn reason=swap_present` and continues (B-2 pages it; the host is built with no swap, `cloud-init-git-data.yml`). Root ptrace on the running host remains a residual (ADR-341: root on the host is out of scope).
 
 **Signing.** `canonical()` mirror: `keyward/v2\n<ORIGIN>\ned25519\n<METHOD>\n<PATH>\n<label>\n<counter>\n<sha256_hex(body)>`, the same single-line field check as `crypto.js`; `ORIGIN` and the suite are compiled constants. The body is the exact byte string sent (no re-serialization between hashing and sending). Ed25519 via stdlib; `host_pub` is base64 SPKI DER (60 characters, verified against `crypto.js` in the interop measurement above).
 
@@ -233,33 +271,37 @@ B-1a and B-1b are independent and can merge in either order. B-2 is blocked by b
 - `flock` on `/var/lib/keyward/state.lock` serializes every release and enroll.
 - Release order: lock → if `pending` is set, resend it unchanged → else set `counter+1` and `pending` in one write **before** the first send → send → on success clear `pending` and `sticky`; on a terminal answer keep `pending`, set `sticky`, and never sign a new counter while `sticky` is set. Later attempts resend only those bytes. Only a completed enroll clears `sticky` (B11: the client never raises its own counter past a refusal). A resend of the last answered counter with the same body is a replay the Worker serves and pages (`policy.js`, `label-do.js`); after a crash between send and persist-of-answer, that page is expected, not clone evidence, and the README says so. A resent `pending` after a reboot carries the previous boot's `boot_id`.
 - `/run/keyward/` (tmpfs, 0700): `enroll-pending.json` holds `{phase, r_b64, age_r, r_sha256}` with `phase` = `posted` before the enroll POST and `enrolled` after its 200. A resume in the same boot with `phase=enrolled` skips the POST (the Worker deleted the window and `isEnrollRetry` only holds while `last_counter` is 0) and continues at the release. With `phase=posted` it re-POSTs, which the Worker answers `already_enrolled` within `isEnrollRetry`'s bounds. A reboot mid-enroll loses R and needs a new window with `--discard-unacked-recovery`; the README says so.
-- `keyward-host enroll` with `enrolled.json` present for the label and P and R both opening a slot exits 0 with no request and reprints the emission from `enrolled.json`, so a lost emission can be read again.
+- `keyward-host enroll` with `enrolled.json` present for the label (written only after a verified bind) exits 0 with no request and reprints the emission from it, so a lost emission can be read again (D3). There is no `--reenroll`: repairing an `ip`/`signature` sticky state or an IPv4 change is a host replace with a new window (R2), which wipes the root disk and its host key.
 
 **Enroll and bind order (Guard 4).**
 
 1. Refuse unless the embedded recipient matches `^age1pq1[02-9ac-hj-np-z]{1952}$` (exit 17).
-2. Create `host.key` if absent.
+2. Create `host.key` if absent; check that the existing key from stdin opens the volume (presence check, rc 0 required; anything else exits 16 before any request, so a wrong or newline-suffixed Doppler key never spends a window, a counter or an escrow).
 3. R = 32 bytes from `crypto/rand`; `age_r` = age armor of R encrypted to the embedded recipient; `r_sha256`; persist to `/run/keyward/enroll-pending.json`.
 4. POST `/v1/enroll` `{label, host_pub, counter: 0, age_r, r_sha256, boot_id}` (boot_id from `/proc/sys/kernel/random/boot_id`), retrying `no_window` until the deadline.
 5. Release (counter ≥ 1) to obtain P.
 6. Presence checks: `cryptsetup open --test-passphrase --key-file=- <device>` (no `--key-slot`, secret on stdin) once for P and once for R, rc classified exactly: 0 opens, 2 does not open (cryptsetup's "no key available"), anything else **aborts the bind** before any `luksAddKey`.
-7. Add P only if P does not open, then R only if R does not open, each with `cryptsetup luksAddKey <device> /dev/fd/4 --key-file=/dev/fd/3`, existing key on fd 3 and new key on fd 4 (pipes, never a path on disk). The exact form is checked against real cryptsetup 2.7 by the CI loop-device job.
+7. Add P only if P does not open, then R only if R does not open, each with `cryptsetup luksAddKey --key-file=/dev/fd/3 <device> /dev/fd/4` (options first, per the cryptsetup 2.7 man page synopsis `luksAddKey <device> [<key file with new key>]`), existing key on fd 3 and new key on fd 4 (pipes, never a path on disk). The exact form is checked against real cryptsetup 2.7 by the CI loop-device job.
 8. Verify P and R each open; write `enrolled.json`; print the enroll emission; delete the tmpfs pending file.
+
+On every non-zero exit of `enroll`, the tmpfs `enroll-pending.json` (which holds R in plaintext) is deleted unless its `phase` is `enrolled` (then R is escrowed and the resume needs it).
 
 **No keyslot is ever removed by `keyward-host` in B-1a (R1).** The Doppler slot stays for phase 1, and an operator's hand-added slot is never touched. Old R slots accumulate, one per enrollment, so B-2's boot verify prints the active-slot count. A separate `retire` verb ships with break-glass in slice C, runs only after `ack-recovery`, records slot ownership in the LUKS2 header token metadata (not on the root disk, which every replace wipes), never removes a slot it did not record, and must ship before the count can reach LUKS2's 32-slot cap.
 
 `age_r` reaches keyward (step 4) before R enters a keyslot (step 7), so R is never in a slot without an escrowed copy.
 
-**Recipient slot.** `apps/keyward/host/recipient.txt` is committed **empty** in B-1a and embedded with `//go:embed`. `build.sh` refuses to produce a release artifact while it is empty or malformed; the binary also refuses at run time (exit 17). Tests never touch the slot: they inject a recipient generated per run with `age.GenerateHybridIdentity()` through an internal constructor that the `main` package cannot reach.
+**Recipient slot.** `apps/keyward/host/recipient.txt` is committed **empty** in B-1a and embedded with `//go:embed`. The sha256 of `testdata/recipient-test.txt` is compiled into a deny list, so a binary carrying the test recipient exits 17 at run time, and `info` reports `check_build: true` for it. `build.sh` refuses to produce a release artifact while it is empty or malformed; the binary also refuses at run time (exit 17). Tests never touch the slot: they inject a recipient generated per run with `age.GenerateHybridIdentity()` (filippo.io/age ≥ v1.3.0) through `enroll.WithRecipient`, reachable from tests only via `export_test.go`; the census asserts non-test code never calls it and never assigns the `curves`, roots or dial-address seams.
 
 **Verify workflow (`.github/workflows/keyward-host.yml`; R5).** No `contents: write`; no publish in B-1a.
 
 - Triggers: `pull_request` and `push` to `main` with paths `apps/keyward/host/**` and the workflow itself.
-- `vuln`: `govulncheck` at a pinned version (`go run golang.org/x/vuln/cmd/govulncheck@<pinned tag>`) over `./...`.
-- `repro`: two jobs, one on `ubuntu-24.04` with an empty `GOCACHE` and one on `ubuntu-22.04`, each building linux/amd64 and linux/arm64 with `build.sh --check` (the synthetic recipient from `testdata/`); a third step downloads both jobs' artifacts and requires byte equality per arch.
-- `luks`: on `ubuntu-24.04`, `sudo` creates a loop file formatted with LUKS2 and a cheap KDF (`--pbkdf pbkdf2 --pbkdf-force-iterations 1000`), then runs the `internal/luks` integration test against real cryptsetup 2.7: the presence-check rc values, `luksAddKey` with `/dev/fd/3` and `/dev/fd/4`, and `open --key-file=-`. This anchors the stub the unit tests use.
+- `vuln`: `go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...` (latest tag on 2026-12-10, re-checked in Phase 0).
+- Workflow hygiene: `pull_request` (never `pull_request_target`) and `push`, GitHub-hosted runners only, `permissions: contents: read`, no secrets; `actions/checkout`, `actions/upload-artifact` and `actions/download-artifact` SHA-pinned like `setup-go`; `timeout-minutes` per job sized from the first measured run with stated headroom.
+- `repro`: two jobs, one on `ubuntu-24.04` with an empty `GOCACHE` and one on `ubuntu-22.04`, each building linux/amd64 and linux/arm64 with `build.sh --check` (the synthetic recipient from `testdata/`); a third step downloads both jobs' artifacts, asserts both exist and are larger than 1 MiB, and requires byte equality per arch.
+- Toolchain and modules in `repro` and `luks` (D5): `cache: false`; `GOPROXY=https://proxy.golang.org` and `GOSUMDB=sum.golang.org` set explicitly; the toolchain comes from `GOTOOLCHAIN=go1.25.N` (downloaded as the `golang.org/toolchain` module and verified against sum.golang.org) with the runner's Go only as bootstrap and no `setup-go` of the same version; `build.sh` asserts `go env GOROOT` sits under the `golang.org/toolchain@` module path (otherwise a local copy was reused unverified), runs `go mod verify`, and refuses `GOSUMDB=off`, `GONOSUMDB`, `GONOSUMCHECK`, `GOINSECURE`, `GOPRIVATE`, `GOEXPERIMENT` and any inherited `GOFLAGS`. The required `test-bun` job keeps `setup-go` with `cache: true` keyed on `go.sum`, `GOTOOLCHAIN=local`, and runs `go mod verify` after the restore.
+- `luks`: on `ubuntu-24.04`, `sudo` creates a loop file formatted with LUKS2 and a cheap KDF (`--pbkdf pbkdf2 --pbkdf-force-iterations 1000`), then runs the `internal/luks` integration test against real cryptsetup 2.7 (`sudo` only for `losetup` and `cryptsetup`; `go test` runs as the runner user; the job asserts `cryptsetup --version` is 2.7.x and names the loop device it attached, and dumps `cryptsetup luksDump` on failure): the presence-check rc values, `luksAddKey` with `/dev/fd/3` and `/dev/fd/4`, and `open --key-file=-`. This anchors the stub the unit tests use.
 - `go vet` and `go test` are not repeated here; `test.sh` runs them under the required `test` check.
-- `build.sh`: `GOTOOLCHAIN=local` (toolchain from `actions/setup-go` with `go-version-file: apps/keyward/host/go.mod`, where `go.mod` names the full patch version), `CGO_ENABLED=0`, `GOFLAGS=-mod=readonly -trimpath -buildvcs=false`, `-ldflags "-s -w -buildid="`, `GOOS=linux`; outputs only to `mktemp -d` or `$RUNNER_TEMP`, never under `apps/keyward/` (`keyward-admin deploy` refuses a dirty or ignored path there); refuses an empty or malformed slot, and a slot equal to `testdata/recipient-test.txt`, except under `--check`.
+- `build.sh`: `GOTOOLCHAIN=local` (toolchain from `actions/setup-go` with `go-version-file: apps/keyward/host/go.mod`, where `go.mod` names the full patch version), `CGO_ENABLED=0`, `GOFLAGS=-mod=readonly -trimpath -buildvcs=false`, `-ldflags "-s -w -buildid="`, `GOOS=linux`, `GOAMD64=v1` and `GOARM64=v8.0` set explicitly; outputs only to `mktemp -d` or `$RUNNER_TEMP`, never under `apps/keyward/` (`keyward-admin deploy` refuses a dirty or ignored path there); refuses an empty or malformed slot, and a slot equal to `testdata/recipient-test.txt`, except under `--check`.
 - B-2 adds the publish job (draft, upload, then publish as `--prerelease --latest=false` per `zot-image-mirror.yml`, deleting a stale draft first, because this repo's releases are immutable and `plugins/soleur/docs/_data/github.js` takes the newest non-prerelease release as the docs version), the per-arch pin file, and a filled-slot PR mode that prints per-arch sha256 and `recipient_sha256` and compares them with the pin.
 
 ### Operator handover (B-2; exact commands, typed by the operator)
@@ -273,7 +315,7 @@ Nothing in B-1a, B-1b or B-3 needs an operator act. B-2's acts, in order, each `
 4. First prd enrollment, together with slice B's first git-data replace: `bun apps/keyward/bin/keyward-admin.ts window --label prd --minutes 30 --pin-ipv4 <git-data IPv4>` (no `--expect-kek`: the label has no KEK yet), then the `git-data-host-replace` dispatch. `Gate:` the `git-data host -> keyward` ledger row carries no `[prod-unmeasured]` tag (B9).
 5. Verification reboot through the existing reboot route.
 6. `pass show keyward/age-identity | bun apps/keyward/bin/keyward-admin.ts ack-recovery --label prd --expect-r-sha256 <r_sha256> --expect-age-r-sha256 <age_r_sha256>`, with the two values copied from the boot-verify output of step 4 (needs B-1b).
-7. Every later git-data replace, including a `keyward-host` bump (R2: the binary's sha256 sits in `user_data`, and `hcloud_server.git_data` ignores only `ssh_keys`, so every bump is a replace): `bun apps/keyward/bin/keyward-admin.ts window --label prd --minutes 30 --expect-kek --pin-ipv4 <git-data IPv4>` (add `--discard-unacked-recovery` only if the previous R was never acked), then the `git-data-host-replace` dispatch, then step 6 with the new host's values. P is unchanged (the Worker keeps the KEK under `expect_kek`); a new R is escrowed each time. B-2's dispatch refuses unless `GET /v1/window-open?label=prd` shows an open window with `expect_kek` and the pinned IPv4, so a window-paired replace does not reset slice C's clock while an unpaired one still pages and resets it (B11). The bump watcher batches bumps to keep replaces rare.
+7. Every later git-data replace, including a `keyward-host` bump (R2: the binary's sha256 sits in `user_data`, and `hcloud_server.git_data` ignores only `ssh_keys`, so every bump is a replace): `bun apps/keyward/bin/keyward-admin.ts window --label prd --minutes 30 --expect-kek --pin-ipv4 <git-data IPv4>` (add `--discard-unacked-recovery` only if the previous R was never acked), then the `git-data-host-replace` dispatch, then step 6 with the new host's values. P is unchanged (the Worker keeps the KEK under `expect_kek`); a new R is escrowed each time. B-2's dispatch refuses unless the public `GET /v1/window-open?label=prd` returns `{"open":true}` (it returns only that boolean, by design C7); the window's settings are checked by the `window` verb itself, which ends by reading admin-signed `status` and exits non-zero unless `expect_kek` and `pinned_ipv4` match its own flags (D1, built in B-1b #13889). A window with wrong settings still fails closed (enroll refused `kek_exists` or `ip`, paged). So a window-paired replace does not reset slice C's clock while an unpaired one still pages and resets it (B11). The bump watcher batches bumps to keep replaces rare.
 <!-- lint-infra-ignore end -->
 
 ### Break-glass and R re-escrow (recorded in the ADR-341 amendment and README; R3)
@@ -295,16 +337,36 @@ After slice C, a host that cannot release opens only through R: R from the passw
 <!-- lint-infra-ignore start: records CTO ruling B11's repair path (a keyward-admin window typed by the operator per the binding brief), not an infra step this PR prescribes -->
 - **Phase-1 terminal refusals (B11, CPO C2).** In phase 1 every terminal reason (`locked`, `counter`, `ip`, `signature`, `not_enrolled`, and any reason the client does not recognise) makes `keyward-host` exit 14 with the reason on stderr; B-2's reopen falls back to Doppler at once and pages `unlock_path=doppler reason=<reason>` as a distinct Sentry error. `locked` stops keyward releases only, never the Doppler path. The client never raises its own counter past a `counter` refusal. Repair is always a new operator window (re-pinned when the IPv4 changed) and a re-enroll. Any terminal refusal on the real host restarts slice C's 14-day clock. After slice C all five block unlock and page; `locked` waits for the operator, the other four retry with capped backoff; break-glass is last.
 <!-- lint-infra-ignore end -->
-- **Go toolchain pin.** `go.mod` names the full patch version (`go 1.25.N`, plus a `toolchain` line if `setup-go` reads it); otherwise each Go patch release changes the binary's bytes and breaks B-2's pin. `actions/setup-go` uses the SHA already pinned in `scheduled-terraform-drift.yml` (`924ae3a1…`, v6.5.0) with `cache: true` and `cache-dependency-path: apps/keyward/host/go.sum` and a step timeout, and is added both to the `test-bun` job in `ci.yml` and to the bun leg of `main-health-monitor.yml` (otherwise main's health monitor goes red, because `test.sh` fails closed under `CI` without `go`); `test.sh` sets `GOTOOLCHAIN=local` so an older preinstalled Go fails loudly instead of downloading one. The existing Go precedent is `scripts/lib/pqc_probe/tls_probe.go`; the README points at it so there is one Go convention.
+- **Go toolchain pin.** `go.mod` names the full patch version (`go 1.25.N`, plus a `toolchain` line if `setup-go` reads it); otherwise each Go patch release changes the binary's bytes and breaks B-2's pin. `actions/setup-go` uses the SHA already pinned in `scheduled-terraform-drift.yml` and `diagnose-inngest-verify.yml` (`924ae3a1cded613372ab5595356fb5720e22ba16`, 40 chars, v6.5.0; v7 exists upstream, a repo-wide bump is out of scope) with `cache: true`, `cache-dependency-path: apps/keyward/host/go.sum`, `go mod verify` after restore, and a step timeout sized from a measured run, and is added both to the `test-bun` job in `ci.yml` and to the bun leg of `main-health-monitor.yml` (otherwise main's health monitor goes red, because `test.sh` fails closed under `CI` without `go`); `test.sh` sets `GOTOOLCHAIN=local` so an older preinstalled Go fails loudly instead of downloading one. The existing Go precedent is `scripts/lib/pqc_probe/tls_probe.go`; the README points at it so there is one Go convention.
 - **Ubuntu 26.04 is not required.** The binary carries its own TLS and age code; OS upgrades stay #13771's Wave 3.
+
+## Network-Outage Deep-Dive (deepen-plan §4.5)
+
+The plan's subject is a TLS client with handshake, timeout and 503 paths, so the checklist (`plugins/soleur/skills/plan/references/plan-network-outage-checklist.md`) applies layer by layer:
+
+| Layer | B-1a status | B-2 must verify |
+|---|---|---|
+| L3 firewall / egress | not applicable (no host change); `hcloud_firewall.git_data` (`git-data.tf`) has no inbound rules and no egress rules, so outbound 443 to Cloudflare and GitHub is unrestricted today | the window's `--pin-ipv4` equals `hcloud_primary_ip.git_data_v4`'s address (verification artifact in the rehearsal) |
+| L3 DNS / routing | `tcp4` only; Test Scenario: an IPv6-only network → `network`, never an IPv6 request | a resolution and route capture taken from the git-data host's network during the rehearsal |
+| L7 TLS | verified from the operator network: `tls=TLSv1.3 kex=X25519MLKEM768` (2026-12-10); chain YE1 → ISRG Root YE; `pq_refused` tested against a local X25519-only server; embedded roots (D2) | the same probe from the git-data host's egress; the daily chain probe (D2) |
+| L7 handshake timeouts | per-attempt dial 10 s and connection deadline 30 s, bounded by the overall deadline; an accept-and-hang listener costs one attempt (AC11c) | the unlock deadline fits `TimeoutStartSec=300` with the fallback |
+| L7 application (5xx, refusals) | every Worker status and reason mapped in the classification table, checked against `policy.js`/`label-do.js` | the Worker-side log confirms the request arrived (keyward Sentry/telemetry) during the rehearsal |
+
+## Downtime & Cutover (deepen-plan §4.55)
+
+- **B-1a:** no downtime-inducing operation. No host, volume, database or deploy path changes; merging it alone mutates no production system.
+<!-- lint-infra-ignore start: records B-2's operator-authorized replace (binding brief: production host replace is operator-authorized) and the zero-downtime evaluation, not a step this PR runs -->
+- **B-2:** the offline-inducing operation is `terraform apply -replace` of `hcloud_server.git_data` through the existing `git-data-host-replace` dispatch, and every later binary bump is also a replace (R2). A zero-downtime path was evaluated: git-data is a single host attached to one LUKS volume, which cannot be attached to two servers at once, so blue-green would need a second volume and a data copy, a separate design. B-2 therefore accepts the existing replace window, bounded by the dispatch's own timeouts. Each replace is attended: the operator opens the window and authorizes the dispatch. The Doppler path stays as phase-1 fallback, so an enroll failure does not extend the outage. The bump watcher batches bumps to keep replaces rare. B-3 (#13891) shows users a "temporarily unavailable" state during the window.
+<!-- lint-infra-ignore end -->
 
 ## Implementation Phases (B-1a)
 
 ### Phase 0 — measurements (recorded where the code reads them)
 
-1. Go: the toolchain version `actions/setup-go` resolves for `go-version-file` and whether it reads the `go` or the `toolchain` line; `filippo.io/age` latest tag ≥ v1.3.0 and its hybrid recipient API (Context7 or pkg.go.dev); `go mod verify` against sum.golang.org; whether repository-level Dependabot security updates already cover `gomod` (input for B-2's bump watcher).
+1. Go: the toolchain version `actions/setup-go` resolves for `go-version-file` (it reads the `toolchain` directive if present, else `go`); the full `go 1.25.N` patch to pin; that `GOTOOLCHAIN=go1.25.N` puts GOROOT under the `golang.org/toolchain@` module path on a runner; `filippo.io/age` v1.4.0 (latest, 2026-12-01, "post-quantum by default"; read its release notes for default-behaviour changes before pinning) and its hybrid API (`GenerateHybridIdentity`, `ParseHybridRecipient`, `Encrypt`; the `armor` package and the `age1pq1` prefix still to confirm); `go mod verify` against sum.golang.org; whether repository-level Dependabot security updates already cover `gomod` (input for B-2's bump watcher).
 2. cryptsetup 2.7 rc values and `luksAddKey` forms: written as comments beside the stub constants in `internal/luks`, and re-checked on every PR by the `luks` CI job.
-3. The user_data baseline (1,968 B headroom) and the live PQ probe (`kex=X25519MLKEM768`) are already recorded in this plan (2026-12-10); no separate file.
+3. The root set Cloudflare issues `workers.dev` certificates from (ISRG seen live; GTS and SSL.com roots to confirm), written into `roots.pem` with each root's source.
+4. The user_data baseline (1,968 B headroom) and the live PQ probe (`kex=X25519MLKEM768`) are already recorded in this plan (2026-12-10); no separate file.
 
 ### Phase 1 — RED
 
@@ -318,11 +380,11 @@ Write the Guard Contract mutation rows and the Test Scenarios as failing Go test
 
 `build.sh`, `test.sh`, `.github/workflows/keyward-host.yml` (vuln, repro, luks jobs), `scripts/test-all.sh` registration of `apps/keyward/host/test.sh` next to `run_suite "apps/keyward/worker"` in the `want_bun` block, and `actions/setup-go` in `ci.yml`'s `test-bun` job and in `main-health-monitor.yml`'s bun leg; `test.sh` fails closed under `CI` when `go` is missing (the `git-data-userdata-budget.sh` pattern).
 
-### Phase 5 — records
+### Phase 4 — records
 
 ADR-341 `## Amendment 2026-12-10: slice B host client (#13762)`; `apps/keyward/README.md` "Host client (slice B)" section (commands, exit-code and class table, phase-1 and post-slice-C behavior, the expected replay page after a crashed boot, the replace-equals-window rule (R2), break-glass split (R3), add-only bind and `retire` (R1), provenance and CVE owner, what B-2 will wire). The class table lives in the README; the ADR links to it.
 
-### Phase 6 — verification
+### Phase 5 — verification
 
 Every Acceptance Criterion command below; `bash scripts/test-all.sh` for the touched shard; `python3 scripts/lint-infra-no-human-steps.py <plan>`; `python3 scripts/lint-guard-contract.py <plan>`.
 
@@ -352,22 +414,26 @@ Every Acceptance Criterion command below; `bash scripts/test-all.sh` for the tou
 
 | Artifact | Vector |
 |---|---|
-| `keyward-client` release call | passphrase over a classical group if the client could downgrade (P2) |
+| `keyward-host` release call | passphrase over a classical group if the client could downgrade (P2) |
 | Recipient delivered to the host | R encrypted to an attacker's recipient (P6) |
-| Pinned age and TLS client binaries | CVE in code that handles P and R in plaintext (P4) |
+| The pinned `keyward-host` binary (TLS and age in one) | CVE in code that handles P and R in plaintext (P4) |
 | `ack-recovery` | operator saves an R' that does not open the volume (P8) |
-| Host counter file and signed-body cache | clone evidence and a refused boot after a crash (P10) |
-| `hcloud_server.git_data.user_data` | over-cap render fails the replace; a recipient swap there is caught at `ack-recovery` |
+| `state.json` (counter and pending signed request) | clone evidence and a refused boot after a crash (P10) |
+| `hcloud_server.git_data.user_data` (B-2) | over-cap render fails the replace; a recipient swap there is caught at `ack-recovery` |
+
+<!-- lint-infra-ignore start: user-visible outcome per failure class (CPO C1) after B-2 wiring; operator acts named here are reserved to the operator by the binding brief -->
 
 What a user sees per failure class once B-2 wires the client (CPO C1; phase 1 = Doppler path still present, after slice C = Doppler removed):
 
 | Class | Phase 1 (B-2 until slice C) | After slice C |
 |---|---|---|
 | success (`unlock_path=keyward`) | nothing; sessions work | nothing |
-| `network` / `upstream` (transient) | a boot delay of up to 600 s (the unlock deadline), during which git-data sessions are unavailable, then the Doppler fallback opens the volume; B-2 may shorten the deadline at birth if the rehearsal shows the delay matters | sessions fail closed with the B-3 "temporarily unavailable" message until keyward answers |
+| `network` / `upstream` (transient) | a boot delay of up to 180 s (the unlock deadline, sized to fit inside `git-data-luks-reopen.service`'s `TimeoutStartSec=300` together with the Doppler fallback, device wait and mount), during which git-data sessions are unavailable, then the Doppler fallback opens the volume | sessions fail closed with the B-3 "temporarily unavailable" message until keyward answers |
 | `pq_refused` / `tls_cert` | Doppler fallback at once; operator paged at high severity; no user-visible outage | B-3 message until the operator acts (edge or interception investigated; break-glass if persistent) |
 | terminal (`locked`, `counter`, `ip`, `signature`, `not_enrolled`, `kek_missing`, unknown) | Doppler fallback at once; paged; no user-visible outage (B11) | B-3 message; `locked` until the operator arms, others until a new window and re-enroll |
 | B-1a (this PR) | none: nothing reaches the host | none |
+
+<!-- lint-infra-ignore end -->
 
 Sign-off: `requires_cpo_signoff: true`; CPO approved with conditions on 2026-12-10 (see CTO Rulings section). `soleur:engineering:review:user-impact-reviewer` runs at review time.
 
@@ -385,29 +451,36 @@ error_reporting:
 failure_modes:
   - mode: "client offers or accepts a classical group (fail-open TLS)"
     detection: "Guard 1 rows: local TLS 1.3 server restricted to X25519 must yield exit 10; negotiated CurveID asserted before the first request byte; GODEBUG set refuses with exit 2"
-    alert_route: "required `test` check red"
+    alert_route: "layer 6 (workflow-run log): the required `test` check goes red on the PR and blocks the merge"
   - mode: "canonical bytes drift from crypto.js (every release refused as `signature`)"
     detection: "Guard 2: Go canonical() reproduces every apps/keyward/worker/test/fixtures/canonical.json case and the Go ORIGIN equals config.js ORIGIN"
-    alert_route: "required `test` check red"
+    alert_route: "layer 6 (workflow-run log): the required `test` check goes red on the PR and blocks the merge"
   - mode: "counter reuse or re-signed retry (clone evidence, refused boot)"
     detection: "Guard 3 crash-point tests (kill between fsync and send, lost response, concurrent flock)"
-    alert_route: "required `test` check red; at runtime the Worker pages clone_evidence (existing keyward Sentry rules)"
+    alert_route: "layer 6 (workflow-run log): required `test` check red; at runtime the Worker pages clone_evidence through the existing keyward Sentry rules"
   - mode: "R in a keyslot without an escrowed copy, or a slot removed on an unclassified cryptsetup rc"
     detection: "Guard 4 ordering tests against the cryptsetup stub (REORDER row), the add-only census, and the keyward-host.yml luks job against real cryptsetup"
-    alert_route: "required `test` check red; runtime: exit 16 forwarded by B-2 as a fatal git-data-emit stage"
+    alert_route: "layer 6 (workflow-run log): required `test` check red, plus the keyward-host.yml luks job; runtime (B-2): exit 16 forwarded through git-data-emit to the git-data Sentry rule"
   - mode: "passphrase or R reaches a file path or argv"
     detection: "Guard 5 secret-channel census over every exec.Cmd in the module"
-    alert_route: "required `test` check red"
+    alert_route: "layer 6 (workflow-run log): the required `test` check goes red on the PR and blocks the merge"
   - mode: "the build is not reproducible, so B-2's pin could not be re-derived from the reviewed source"
     detection: "keyward-host.yml repro jobs (ubuntu-24.04 with empty GOCACHE vs ubuntu-22.04) compare bytes per arch; build.sh refuses an empty, malformed or test recipient outside --check"
-    alert_route: "red keyward-host.yml run on the PR or on main (advisory after merge; B-2 makes the pin comparison part of the publish path)"
+    alert_route: "layer 6 (workflow-run log): red keyward-host.yml run on the PR (advisory, not a required check); B-2 makes a green verify run on the same commit a precondition of publishing, so a red run on main blocks the release"
 logs:
   where: "GitHub Actions run logs (B-1a); B-2: host journald for keyward-enroll.service and git-data-luks-reopen.service, forwarded rows in Better Stack and Sentry (no secrets: the stderr contract carries class, reason, status, op only)"
   retention: "GitHub Actions default 90 days; Better Stack and Sentry per their existing git-data retention"
+  - mode: "B-2 runtime classes (exits 10-19, signal deaths, timeouts)"
+    detection: "B-2 forwards each through /usr/local/bin/git-data-emit with class, reason, status, op and rc as tag arguments and the class in the message text (one message per class, so Sentry groups them apart)"
+    alert_route: "the git-data host emitter /usr/local/bin/git-data-emit (direct Sentry envelope plus Better Stack; the git-data analogue of layers 1-3, already used by every git-data stage) to the git-data Sentry project rules in apps/web-platform/infra/sentry/issue-alerts.tf (B-2 adds the fallback stage at error level and its rule)"
 discoverability_test:
   command: "curl -sS --curves X25519MLKEM768 --max-time 10 https://keyward.soleur-keyward.workers.dev/cdn-cgi/trace"
   expected_output: "kex=X25519MLKEM768"
 ```
+
+The discoverability probe checks the edge's post-quantum precondition, not code B-1a ships (B-1a has no runtime surface); it needs a curl built on OpenSSL 3.5 or later, because Ubuntu 24.04's curl rejects `--curves X25519MLKEM768`, and that error looks like the edge dropping the group. B-2 replaces it with a query for the real `unlock_path` row.
+
+**B-2 observability requirements (from the deepen pass, recorded on #13890):** a fallback stage at error level with its own Sentry rule (today a Doppler unlock emits only `luks_reopen_ok` at info, and the script deletes its log); class in the message text with one message per class (Sentry groups by message), added to `sentry-git-data-warning-stages-op-contract.test.ts`; enroll fields (`host_key_fp`, `r_sha256`, `age_r_sha256`, `kek_version`) passed as tag arguments, because `git-data-emit`'s `_clean` strips `"` and keeps the last 180 bytes, and re-emitted from `enrolled.json` on every boot until `ack-recovery`; `class=signal` when rc ≥ 128; an info row for exit 19 so slice C's query has one `unlock_path` row per boot; `keyward-enroll.service` with an `OnFailure=` reporter and a `TimeoutStartSec` above the 1,500 s enroll deadline; the unlock `--deadline` passed explicitly and pinned to fit `git-data-luks-reopen.service`'s `TimeoutStartSec=300`; `swap_present` warnings paged.
 
 ## Encryption Posture
 
@@ -461,7 +534,7 @@ tasks:
 
 **Property.** No byte of any keyward request leaves the host unless the TLS 1.3 session to `ORIGIN` negotiated `X25519MLKEM768`, and the client never offers another group.
 
-**Assembly.** The single dial chokepoint `wire.dial()` in `apps/keyward/host/internal/wire/transport.go`; every request (`enroll`, `release`) goes through `wire.Do()`, which calls `dial()`, checks `ConnectionState()` and only then calls `req.Write(conn)`. One AST census in `apps/keyward/host/census_test.go` walks every non-test `.go` file of the module and requires exactly one `tls.Dial` (inside `dial()`) and zero `net.Dial`, `tls.Client`, `http.Client`, `http.Transport` and `http.DefaultClient` references.
+**Assembly.** The single dial chokepoint `wire.dial()` in `apps/keyward/host/internal/wire/transport.go`; every request (`enroll`, `release`) goes through `wire.Do()`, which calls `dial()`, checks `ConnectionState()` and only then calls `req.Write(conn)`. One census in `apps/keyward/host/census_test.go` type-checks every non-test package of the module with `go/types` (so an aliased import such as `nethttp "net/http"` resolves to its real package) and compares every used symbol from `net`, `net/http`, `crypto/tls` and `os/exec` against an allowlist: exactly one `tls.Dial` call (inside `dial()`), `http.ReadResponse`, `(*http.Request).Write`, `net.Dialer`; anything else (`http.Get`, `http.Post`, `http.Client`, `http.Transport`, `tls.Dialer`, `tls.Client`, `net.DialTCP`, `InsecureSkipVerify`, `VerifyPeerCertificate`, `x509.SystemCertPool`) is RED.
 
 **Mutation matrix.**
 
@@ -473,6 +546,7 @@ tasks:
 | M4 | add an `http.Client` in `enroll.go` (second member after a compliant first) | the census (zero `http.Client` allowed) |
 | M5 | drop the `GODEBUG` refusal | `main` test with `GODEBUG=tlsmlkem=0` → exit 2 |
 | M6 | census walker finds 0 `tls.Dial` sites (dispatch) | census asserts the count is exactly 1, so 0 is RED |
+| M7 | `http.Get(Origin)` through an aliased `net/http` import (bypass shape) | census control row: a fixture package containing each bypass shape must be RED |
 
 **Harness rows.** H1: give the test server only `X25519MLKEM768` and run M1's test with the real `curves` — it must PASS (the suite can tell good from bad). H2: a must-PASS input that is not the canonical: a server offering both groups with X25519 preferred still negotiates `X25519MLKEM768`, because the client offers only that.
 
@@ -490,9 +564,9 @@ tasks:
 |---|---|---|
 | M1 | `keyward/v1` prefix | every fixture case |
 | M2 | `Origin` constant with a trailing slash | ORIGIN parity |
-| M3 | enroll body hashed with counter as the string `"0"` (second member: the enroll path after a compliant release path) | the new enroll fixture case |
+| M3 | enroll body builder emits counter as the string `"0"` (second member: the enroll path after a compliant release path) | the production body builder, fed the fixture's fixed `host_pub`, `age_r`, `r_sha256` and `boot_id`, must produce bytes equal to the fixture body |
 | M4 | fixture loader returns zero cases (dispatch) | asserts the case count equals the `canonical` array length and is ≥ 3 |
-| M5 | body re-marshalled between hashing and sending | test comparing the sent bytes' sha256 with the signed field |
+| M5 | body changed between hashing and sending | the test server verifies the Ed25519 signature over the canonical of the bytes it actually received, with the host's public key |
 
 **Harness rows.** H1: corrupt one `expected` string in a temp copy of the fixture → the suite must RED (it reads the fixture, not a constant). H2: must-PASS on random labels and counters cross-checked against `crypto.js` run under Bun; under `CI` a missing `bun` fails the test (the suite runs in the `test-bun` job, where Bun is installed), and the same cross-check covers AC8's `fingerprint()`.
 
@@ -502,35 +576,35 @@ tasks:
 
 **Property.** No two distinct request bodies are ever sent with the same counter, a retry of an unanswered request resends exactly the bytes first persisted, and no new counter is signed after a terminal refusal until a re-enroll.
 
-**Assembly.** `state.Next()` (lock, read `state.json`, one atomic write of `counter` and `pending`, fsync file and directory) and `wire.Do()`'s retry loop; `state` is the only writer of `state.json`.
+**Assembly.** `state.Next()` (lock, read `state.json`, one atomic write of `counter` and `pending`) and `wire.Do()`'s retry loop; `state` is the only writer of `state.json`. The write follows the repo's `writePin` precedent in `apps/keyward/bin/keyward-admin.ts`: a randomly named temp file in the same directory opened `O_EXCL` 0600, write, fsync, close, rename, fsync the directory, remove the temp on error. `boot_id` comes from an injected source (tests never read `/proc`), and every test uses `t.TempDir()` as the state root.
 
 **Mutation matrix.**
 
 | # | Edit | Must turn RED |
 |---|---|---|
-| M1 | move the persist after the first send (REORDER) | crash test: the fault hook fires after send and before persist; the next run must not reuse the counter with a different body (observed inside the window through the hook, not after return) |
-| M2 | re-sign on retry (new `boot_id` in the body) | lost-response test: the server records two different bodies for one counter |
-| M3 | drop the directory fsync | the fsync seam counts calls per persist (expects file + dir) |
-| M4 | remove the flock | concurrent test: two processes race; counters must be distinct |
+| M1 | move the persist after the first send (REORDER) | crash test: the test re-executes the binary as a child; the test server SIGKILLs it when the request arrives; the resume run gets a **different** `boot_id`; the server must never see one counter with two bodies |
+| M2 | re-sign on retry | lost-response test with a different `boot_id` on the retry: the server records the same body twice, and the signer seam counts one `Sign()` per counter |
+| M3 | drop the directory fsync, or fsync after the rename instead of before | the filesystem seam records the call sequence and asserts `write, fsync(file), rename, fsync(dir)` in that order |
+| M4 | remove the flock | deterministic: child A pauses inside the critical section after its read (a test hook); child B starts; B reaching its post-lock marker is RED, B shown as a blocked waiter in `/proc/locks` is PASS |
 | M5 | clear `pending` on a terminal answer and sign `counter+1` next time | sticky test: after a 409 `counter`, the next attempt sends the same bytes, never a new counter |
 
 **Harness rows.** H1: the fault-injection hook is asserted to fire (hit count > 0), so a test that never reaches the window is RED. H2: must-PASS a gap (counter 5 → 9 after skipped sends), which the Worker allows.
 
-**Anchor.** The Worker's `decideRelease` (deployed, watched) refuses a lower or equal-different counter as clone evidence; the client tests replay against an in-process copy of that rule, and a live violation pages.
+**Anchor.** The Worker's `decideRelease` (deployed, watched) refuses a lower or equal-different counter as clone evidence. The client tests use `policy.js` itself as the oracle (run under Bun, required under `CI`), not a Go copy of the rule, so the oracle cannot drift from the deployed Worker; a live violation pages.
 
 ### Guard 4 — escrow before keyslot, add-only bind, no step on an unclassified probe
 
 **Property.** R is added to a keyslot only after `/v1/enroll` returned success, no `luksAddKey` runs after a probe rc other than 0 or 2, and `keyward-host` never removes a keyslot (R1).
 
-**Assembly.** `enroll.Run()` sequence and `luks.Present()`/`luks.AddKey()`, the only functions that run slot-related cryptsetup verbs; the census (`census_test.go`) rejects the strings `luksKillSlot`, `luksRemoveKey`, `erase` and `luksFormat` anywhere in non-test module code; the cryptsetup stub records call order.
+**Assembly.** `enroll.Run()` sequence and `luks.Present()`/`luks.AddKey()`, the only functions that run slot-related cryptsetup verbs; the census requires every cryptsetup argv in the module to be a literal slice equal to one of four reviewed forms (presence `open --test-passphrase --key-file=- <dev>`, `luksAddKey --key-file=/dev/fd/3 <dev> /dev/fd/4`, `open --key-file=- <dev> <name>`, `--version`), so no removal verb, `luksChangeKey`, `reencrypt` or `token remove` can be built, even by string concatenation. The cryptsetup path is injected (never resolved from `PATH`); the stub exits 64 on any argv it does not model and writes a refusal log the suite asserts is empty; the test HTTP server and the stub append to one shared sequence log.
 
 **Mutation matrix.**
 
 | # | Edit | Must turn RED |
 |---|---|---|
-| M1 | move `AddKey(R)` before the enroll POST (REORDER) | stub call-order test (enroll response observed before the add) |
+| M1 | move `AddKey(R)` before the enroll POST (REORDER) | the shared sequence log shows the enroll 200 before the `luksAddKey` carrying R |
 | M2 | treat presence rc 1 as "does not open" | rc-1 stub → no `luksAddKey` call and exit 16 |
-| M3 | add a `luksKillSlot` call after verification (second member: a destructive verb next to the compliant adds) | census rejects the verb string |
+| M3 | add a `luksKillSlot` call after verification, or build it as `"luks"+"KillSlot"` (second member: a destructive verb next to the compliant adds) | census: argv is not one of the four literal forms |
 | M4 | skip the post-add verification of R | stub where R's add returns 0 but R does not open: exit 16, no emission, no `enrolled.json` |
 | M5 | stub never invoked (dispatch) | test asserts the stub log is non-empty |
 
@@ -549,9 +623,9 @@ tasks:
 | # | Edit | Must turn RED |
 |---|---|---|
 | M1 | pass P as `--key-file=/var/lib/keyward/p` | census: no `--key-file` argument other than `-` or `/dev/fd/N` |
-| M2 | put R in `cmd.Env` | stub asserts its environment carries no 64-hex or 44-base64 value |
+| M2 | put R in `cmd.Env`, or `os.Setenv` it | the test knows P, R and the existing key and searches for those exact bytes in every child's argv and environment, every file under the state root, and the binary's stdout and stderr |
 | M3 | second `exec.Command` in `internal/enroll/enroll.go` with the secret in argv (second member) | census: exec sites outside `internal/luks` are RED |
-| M4 | census finds 0 exec sites (dispatch) | asserts ≥ 3 sites (probe, add, open) |
+| M4 | census finds no cryptsetup argv (dispatch) | asserts all four reviewed argv forms are present (a single `run()` helper is fine; the count is of argv forms, not call sites) |
 | M5 | move the enroll pending file to `/var/lib/keyward` | path assertion |
 
 **Harness rows.** H1: a stub that dumps its argv/env/stdin proves it sees P on stdin (must-PASS on the canonical path). H2: introduce a secret-shaped test string into argv in a scratch test command → the scanner must flag it (the scanner is not vacuous).
@@ -584,7 +658,7 @@ GitHub release assets on a public repo carry no cost or quota relevant here. The
 
 ### ADR
 
-Amend ADR-341 (`knowledge-base/engineering/architecture/decisions/ADR-341-off-provider-authenticated-key-release-for-git-data-luks.md`) with `## Amendment 2026-12-10: slice B host client (#13762)` in B-1a: the four-PR split; the Go client and why (B2); the recipient-in-binary channel and the 512 B floor enforced by B-2 (B3, R4); the failure classes, phase-1 fallback (B4, B11) and post-slice-C never-downgrade, linking to the README's class table; add-only bind and the slice C `retire` verb (R1); every replace paired with an `expect_kek` window (R2); the break-glass split, KEK intact vs KEK lost (#13895) (R3); the expected replay page after a crashed boot; the enroll emission field names (`host_key_fp`, `r_sha256`, `age_r_sha256`) that B-1b and B-2 cite (B6); Ed25519 host key (B7); placement and secret channel (B8); ledger and C4 timing (B9); provenance and CVE owner; residuals (Hetzner holds the Better Stack ingest token, so a forged emission alone fails closed and passing ack needs Hetzner plus a keyward deployer; GitHub availability at birth; a reboot mid-enroll needs a new window). Frontmatter `amended_by` gains the entry.
+Amend ADR-341 (`knowledge-base/engineering/architecture/decisions/ADR-341-off-provider-authenticated-key-release-for-git-data-luks.md`) with `## Amendment 2026-12-10: slice B host client (#13762)` in B-1a: the four-PR split; the Go client and why (B2); the recipient-in-binary channel and the 512 B floor enforced by B-2 (B3, R4); the failure classes, phase-1 fallback (B4, B11) and post-slice-C never-downgrade, linking to the README's class table; add-only bind and the slice C `retire` verb (R1); every replace paired with an `expect_kek` window (R2); the break-glass split, KEK intact vs KEK lost (#13895) (R3); the expected replay page after a crashed boot; embedded roots and the daily chain probe (D2); memory locking and core-dump refusal (D4); verified release toolchain (D5); the phase-1 caveat that an injected TLS alert or reset falls back to Doppler over classical TLS, so P2 holds without exception only after slice C, and injected-alert fallbacks count against slice C's 14-day query; the enroll emission field names (`host_key_fp`, `r_sha256`, `age_r_sha256`) that B-1b and B-2 cite (B6); Ed25519 host key (B7); placement and secret channel (B8); ledger and C4 timing (B9); provenance and CVE owner; residuals (Hetzner holds the Better Stack ingest token, so a forged emission alone fails closed and passing ack needs Hetzner plus a keyward deployer; GitHub availability at birth; a reboot mid-enroll needs a new window). Frontmatter `amended_by` gains the entry.
 
 ### C4 views
 
@@ -602,7 +676,9 @@ The ADR amendment is written now (status stays `active`; the amendment states wh
 - `apps/keyward/host/recipient.go` — `//go:embed recipient.txt`, shape check, `recipient_sha256`.
 - `apps/keyward/host/recipient.txt` — empty slot (B-2 fills it).
 - `apps/keyward/host/internal/wire/canonical.go` — `Origin`, `Suite`, `Canonical()`, `Sign()`.
-- `apps/keyward/host/internal/wire/transport.go` — `curves`, `dial()`, `Do()` over `req.Write`/`http.ReadResponse`, classification table, retry.
+- `apps/keyward/host/internal/wire/transport.go` — `curves`, `dial()`, `Do()` over `req.Write`/`http.ReadResponse`, per-attempt bounds, classification table, retry, injected clock.
+- `apps/keyward/host/internal/wire/roots.go`, `roots.pem` — the embedded root pool (D2).
+- `apps/keyward/host/internal/wire/testdata/chain-2026-12-10.pem` — the public chain served for `keyward.soleur-keyward.workers.dev` on 2026-12-10, so a test proves the embedded pool verifies it (with `tls.Config.Time` fixed) and that the same chain fails against an empty pool.
 - `apps/keyward/host/internal/state/state.go` — `host.key`, `state.json` (counter, pending, sticky), `enrolled.json`, flock, fsync.
 - `apps/keyward/host/internal/enroll/enroll.go` — enroll phases, add-only bind, emission.
 - `apps/keyward/host/internal/unlock/unlock.go` — mapper-open and local-enrollment prechecks, release, `cryptsetup open`.
@@ -616,7 +692,9 @@ The ADR amendment is written now (status stays `active`; the amendment states wh
 - `apps/keyward/host/main_test.go` — exit codes, env refusal, empty-slot refusal.
 - `apps/keyward/host/testdata/recipient-test.txt` — synthetic public recipient (identity discarded at generation) used only by `build.sh --check`.
 - `apps/keyward/host/build.sh` — reproducible build to a temp dir; refuses an empty, malformed or test slot except under `--check`.
-- `apps/keyward/host/test.sh` — `GOTOOLCHAIN=local go vet` + `go test ./...`; fails closed under `CI` without `go`.
+- `apps/keyward/host/test.sh` — `GOTOOLCHAIN=local go vet`, `go mod verify`, `go test ./...`, then `build.test.sh`; fails closed under `CI` without `go` or `bun`.
+- `apps/keyward/host/build.test.sh` — the `build.sh` refusals (empty, malformed and test slot; refused Go env vars) on a copy of the module in a temp dir, and a before/after snapshot showing `--check` writes nothing under `apps/keyward/`.
+- `apps/keyward/host/export_test.go` — exposes `enroll.WithRecipient` and the seams to tests only.
 - `.github/workflows/keyward-host.yml` — `vuln`, `repro` (two runner images), `luks` jobs; `contents: read`.
 
 ## Files to Edit (B-1a)
@@ -626,7 +704,8 @@ The ADR amendment is written now (status stays `active`; the amendment states wh
 - `apps/keyward/worker/test/fixtures/canonical.json` — one new `canonical` case for `POST /v1/enroll` with counter 0, values computed with `sha256sum`/`printf` (a test fixture, not a deployed file; the Worker suite reads it too).
 - `scripts/test-all.sh` — `run_suite "apps/keyward/host" bash apps/keyward/host/test.sh` next to `run_suite "apps/keyward/worker"` inside `if want_bun`.
 - `.github/workflows/ci.yml` — `actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0` (`go-version-file: apps/keyward/host/go.mod`, `cache: true`, `cache-dependency-path: apps/keyward/host/go.sum`, step `timeout-minutes`) in the `test-bun` job.
-- `.github/workflows/main-health-monitor.yml` — the same `setup-go` step in the bun leg, so the monitor does not go red on main.
+- `.github/workflows/main-health-monitor.yml` — the same `setup-go` step in the bun leg, so the monitor does not go red on main; its verdict lines are unchanged (checked against a run before and after).
+- `scripts/suite-durations.tsv` — a floor row for `apps/keyward/host` (setup-go, module download, compile), measured on the PR.
 
 ## Open Code-Review Overlap
 
@@ -668,7 +747,7 @@ At least 14 days on the dual path, measured as a data query over the host's `unl
 ### Split Assessment
 
 - Subsystems touched: 4 — `apps/keyward`, `.github`, `scripts`, `knowledge-base` (no `apps/web-platform` file after R4)
-- Planned files: 30 | Estimated changed lines: ~3,000
+- Planned files: 36 | Estimated changed lines: ~3,300
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: split — already applied: slice B is four PRs (B-1a, B-1b #13889, B-2 #13890, B-3 #13891), and plan review moved the publish job, pin, overlay and budget gate into B-2 (R4, R5). B-1a itself stays over the thresholds by CTO ruling B10: the client is one custody-critical unit whose crash, refusal and TLS behaviour can only be reviewed and tested end to end. About 60% of B-1a's lines are tests.
 
@@ -682,10 +761,12 @@ At least 14 days on the dual path, measured as a data query over the host's `unl
 - [ ] AC4 — Crash tests: fault after persist/before send, lost response, concurrent invocations — no counter is ever sent with two different bodies; a retry's bytes equal the persisted bytes; after a terminal answer the next attempt resends the same bytes and never signs a new counter (Guard 3).
 - [ ] AC5 — Enroll ordering: the cryptsetup stub log shows the enroll POST answered before any `luksAddKey` carrying R; a presence rc other than 0/2 yields exit 16 and no `luksAddKey`; no slot-removal verb exists in the module (Guard 4).
 - [ ] AC6 — The census finds exactly one `tls.Dial`, zero `http.Client`/`http.Transport`, every `exec.Command` inside `internal/luks` (≥ 3 sites), and none passes P, R or the existing key in argv, env or a persistent path (Guards 1, 5).
-- [ ] AC7 — With `recipient.txt` empty, `bash apps/keyward/host/build.sh` exits non-zero naming the empty slot; with the slot set to the test recipient it also exits non-zero; `build.sh --check` builds with `testdata/recipient-test.txt` into a temp dir and leaves `git status --porcelain --ignored -- apps/keyward` empty; `keyward-host enroll` exits 17.
-- [ ] AC8 — On success, `keyward-host enroll` prints exactly one JSON line with keys `event`, `label`, `host_key_fp`, `r_sha256`, `age_r_sha256`, `kek_version`; `host_key_fp` equals `crypto.js` `fingerprint()` of the same SPKI (Bun cross-check, required under `CI`); R decrypts with the per-run test identity and hashes to `r_sha256`; a second run with `enrolled.json` present sends no request and prints the same line.
+- [ ] AC7 — `bash apps/keyward/host/build.test.sh` passes: on a temp copy of the module, an empty slot and a slot holding the test recipient each make `build.sh` exit non-zero naming the cause; `build.sh --check` builds with `testdata/recipient-test.txt` into a temp dir, and a snapshot of `git status --porcelain --ignored -- apps/keyward` taken before equals the one taken after; a binary carrying the test recipient exits 17 from `enroll` and reports `check_build: true` from `info`.
+- [ ] AC8 — On success, `keyward-host enroll` prints exactly one JSON line with keys `event`, `label`, `host_key_fp`, `r_sha256`, `age_r_sha256`, `kek_version`; `host_key_fp` equals `crypto.js` `fingerprint()` of the same SPKI (Bun cross-check, required under `CI`); R decrypts with the per-run test identity and hashes to `r_sha256`; a second run with `enrolled.json` present sends no request, runs no cryptsetup verb, and prints the same line.
 - [ ] AC9 — Enroll resume: with `phase=enrolled` in the tmpfs pending file, the run sends no enroll POST and continues at the release; with `phase=posted`, it re-POSTs and accepts `already_enrolled` from a stub that models `isEnrollRetry` exactly.
 - [ ] AC10 — `.github/workflows/keyward-host.yml` is green on this PR: pinned `govulncheck ./...` with no finding, byte equality per arch between the `ubuntu-24.04` (empty `GOCACHE`) and `ubuntu-22.04` builds, and the `luks` job against real cryptsetup; the workflow declares `contents: read` and has no publish step.
+- [ ] AC11b — `go test ./internal/wire -run Roots` passes: the embedded pool verifies `testdata/chain-2026-12-10.pem` at its recorded time, an empty pool rejects it, and the census rejects `x509.SystemCertPool` and `InsecureSkipVerify`.
+- [ ] AC11c — A listener that accepts and never answers costs one attempt (≤ 30 s of injected clock), not the whole deadline; `GOTRACEBACK=crash` makes `info` exit 2; the binary calls `mlockall` and `prctl(PR_SET_DUMPABLE, 0)` before reading stdin (seam-observed); stderr never carries a reason outside the allowlist (`reason=unknown`).
 - [ ] AC11 — Every row of the classification table has a test, including `kek_missing` (500) → exit 14 without retry and a non-JSON 502 → `upstream`; `unlock` exits 0 without a request when the mapper is open and 19 without a request when `enrolled.json` is absent.
 
 ### Non-Functional
@@ -736,7 +817,7 @@ CPO sign-off approved with conditions C1–C4 (see the CTO Rulings section). Leg
 7. Enroll `no_window` until the deadline (1,500 s) → exit 15; `no_window` then success → bind proceeds; enroll `counter` arrives as 400.
 8. Crash points (Guard 3) and concurrent unlocks.
 9. Bind: fresh volume with only the existing key → adds P then R; P already present → adds only R; presence rc 1 → exit 16, no `luksAddKey`; no removal in any case (Guard 4).
-10. Re-run of a completed enroll (`enrolled.json` present, P and R open) → exit 0, no request, same emission line; resume with `phase=enrolled` → no POST; with `phase=posted` → re-POST answered `already_enrolled`.
+10. Re-run of a completed enroll (`enrolled.json` present) → exit 0, no request, no cryptsetup call, same emission line; resume with `phase=enrolled` → no POST; with `phase=posted` → re-POST answered `already_enrolled`.
 11. Census and stub dumps (Guards 1, 5).
 12. Empty, malformed and test-recipient slots at build and at run time (AC7).
 13. `unlock` prechecks: mapper already open → exit 0, no request; `enrolled.json` absent → exit 19, no request.
