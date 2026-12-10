@@ -153,10 +153,10 @@ No cross-domain implications detected — documentation correction.
 
 ## Acceptance Criteria
 
-- [ ] ADR-327 carries one sentence, after the "CI dial change" bullet, stating the CI SSH key
+- [x] ADR-327 carries one sentence, after the "CI dial change" bullet, stating the CI SSH key
       target moves with `local.jump_holder` (J-b2), no separate CI-key PR exists, and web-1's
       remaining CI destinations leave in step 7 (#12871).
-- [ ] `model.c4` `github -> tunnel` reads "29 server.tf terraform_data SSH provisioners (28 plus the
+- [x] `model.c4` `github -> tunnel` reads "29 server.tf terraform_data SSH provisioners (28 plus the
       read-only web_1_host_key_probe" and names `disk_monitor_install_web2`; the DRIFT note gains a
       dated resolution line and is otherwise unchanged.
 - [ ] C4 syntax, render and count-parity suites pass.
@@ -169,3 +169,5 @@ No cross-domain implications detected — documentation correction.
 - `bun test apps/web-platform/test/c4-code-syntax.test.ts apps/web-platform/test/c4-render.test.ts`
   passes.
 - `bash plugins/soleur/test/c4-count-parity.test.sh` passes.
+- `bash plugins/soleur/test/c4-model-freshness.test.sh` passes (`model.likec4.json` regenerated with
+  `plugins/soleur/scripts/render-c4-model.sh`; the edge description is a model input).

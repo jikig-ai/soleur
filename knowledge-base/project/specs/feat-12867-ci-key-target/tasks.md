@@ -4,8 +4,8 @@ Plan: knowledge-base/project/plans/2026-12-10-docs-ci-key-moves-with-jump-flip-p
 
 ## 1. Edits
 
-- [ ] 1.1 ADR-327: one sentence after the "CI dial change" bullet (CTO ruling A/B wording).
-- [ ] 1.2 model.c4: `github -> tunnel` count 28 -> 29, name `disk_monitor_install_web2`; append a dated
+- [x] 1.1 ADR-327: one sentence after the "CI dial change" bullet (CTO ruling A/B wording).
+- [x] 1.2 model.c4: `github -> tunnel` count 28 -> 29, name `disk_monitor_install_web2`; append a dated
       resolution line to the 2026-12-06 DRIFT note.
 
 ## 2. Checks
