@@ -5,7 +5,7 @@ Issues: closes #13839, #13824 (Ref #9294)
 
 ## Phase 1 - RED
 - [ ] 1.1 Update the R3 pin and its label in the `[runbook prose]` block of apps/web-platform/infra/cf-access-deploy-token-rotate.test.sh to the new full filter (`...|token_expires_at=|::error'`)
-- [ ] 1.2 Add row R3b after R3: extract the pattern from the section text, fail on an empty pattern, run it over a sample log and require the `::error title=` line to be printed (no `printf | grep -q`)
+- [ ] 1.2 Add row R3b after R3: extract the pattern from the section text (recipe proven in the plan's Deepen verification), fail on an empty pattern, run it over a sample log and require the `::error title=` line to be printed (no `printf | grep -q`)
 - [ ] 1.3 Run the suite; confirm only R3 and R3b are red; keep the output for the PR body
 
 ## Phase 2 - GREEN
