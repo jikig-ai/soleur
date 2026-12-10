@@ -1372,15 +1372,19 @@ files, a dirty infra dir, a `*.tf` not in the commit (untracked or git-ignored),
 workspace) live in `tests/scripts/lib/apply-refusals.sh` (extracted 2026-12-10 from two byte-identical inline copies, #13826
 byte budget; CTO ruling A). Both steps `source` it as their first command after `set -euo pipefail`: sourced, not run with
 `bash`, so its `exit 1` stops the step and the step gets the `tf_redact_random_ids` it sources last. If the step fails on
-the `source` line itself (`No such file or directory`), nothing was written: restore the file in a PR to main. Its merge
-starts a fresh apply by itself (the script is in the workflow's `on.push.paths`). Do not press Re-run, which replays the
-broken commit; then follow `apply-web-platform-infra-red-run.md` § Re-running. It runs no
+the `source` line itself (`No such file or directory`), nothing was written: follow `apply-web-platform-infra-red-run.md`
+§ Re-running before merging anything. The restore PR is its one fix PR, and that PR's merge, under the owner's typed go,
+is what starts the apply (the script is in the workflow's `on.push.paths`). Do not press Re-run, which replays the broken
+commit. The same error printed from inside `apply-refusals.sh` names the file it sources last,
+`tests/scripts/lib/tf-redact-random-ids.sh`, which is NOT in `on.push.paths`: its restore starts no apply, so § Re-running
+is the only route. It runs no
 Terraform except the read-only `terraform workspace show` and writes nothing. The first call, at the top of the main
 `Terraform apply` step before its C2 bound and the graded apply, is the one that prevents a half-apply (nothing rotates when it
 refuses; ruling E1: refuse before any apply writes); the bridge step's call is a recheck ahead of its plan. A C2 ABORT in the
 bridge step comes after the main apply has written: a half-apply, recovered by its own `::error::` remedy
 (`tests/scripts/lib/jump-holder-gate.sh`), not this paragraph's. A failed git or terraform READ in
-the script refuses with its own "re-run" message: the read failed, so the check it feeds did not run. Every other file-class refusal says the same
+the script refuses with its own message pointing to the Re-running section of `apply-web-platform-infra-red-run.md`: the
+read failed, so the check it feeds did not run. Every other file-class refusal says the same
 commit replays on a re-run, so the fix is a PR; until it merges, each PR merged before it carries `[skip-web-platform-apply]` as a
 body line of one of its commits (the fix PR does not), which skips that merge's apply and does not perform it. Deliveries wait for
 the fix PR's merge. `terraform-target-parity.test.ts` pins the script line for line (APPLY_PRELUDE) and the call line in both

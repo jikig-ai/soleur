@@ -428,7 +428,7 @@ AFFECTED_CONSUMED_EDGES=(
 )
 
 # The infra runner's edges — the same predicates _infra_in_diff checks
-# (test-all.sh:1213-1220). Declared so the classifier sees the infra
+# (test-all.sh, the block after `_infra_in_diff=0`). Declared so the classifier sees the infra
 # registration as positively edge-derived, never accidentally always-on: an
 # explicit `TEST_GROUP=infra` ask must still EXECUTE it (group rung), and an
 # infra diff must select it without depending on the group ask.
