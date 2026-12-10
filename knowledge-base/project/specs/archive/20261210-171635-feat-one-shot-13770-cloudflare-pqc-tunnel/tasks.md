@@ -1,6 +1,6 @@
 # Tasks — #13770 Cloudflare TLS 1.3 Pinning & Hybrid Post-Quantum `cloudflared` Tunnel
 
-Plan: [2026-12-10-feat-cloudflare-pqc-tls-and-tunnel-plan.md](../../plans/2026-12-10-feat-cloudflare-pqc-tls-and-tunnel-plan.md)
+Plan: [2026-12-10-feat-cloudflare-pqc-tls-and-tunnel-plan.md](../../../plans/2026-12-10-feat-cloudflare-pqc-tls-and-tunnel-plan.md)
 Decisions: [decision-challenges.md](./decision-challenges.md)
 
 ## 1. Terraform Edge TLS Pinning (`soleur.ai`)
