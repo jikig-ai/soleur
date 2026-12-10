@@ -8,9 +8,12 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { VEND_REASONS, VEND_RPC_CODES, safeVendFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
-import { VEND_AGENT_TEXT, vendAgentText, vendCreateRefusalReason } from "@/server/credential-broker/vend-agent-text";
+import { VEND_AGENT_TEXT, vendAgentText, vendCreateRefusalReason, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
+import { stripComments } from "../approval/source-scan";
 
-const OUTCOME_WORDS = /\b(sent|executed|delivered|pushed|succeeded)\b|\bran\b(?! nothing\b)/i;
+// "can't be pushed from here" (CPO P1's push body-too-large row) states that nothing happens, not an outcome.
+const OUTCOME_WORDS = /\b(sent|executed|delivered|succeeded)\b|(?<!can't be )\bpushed\b|\bran\b(?! nothing\b)/i;
+const DECK_PATH = resolve(__dirname, "../../../../knowledge-base/product/design/approvals/credential-vend-copy-deck.md");
 
 describe("VEND_REASONS widening (AC-A20)", () => {
   it("gains cap, denied-recently and body-too-large, not the producer-less denied/expired (CTO F57); PR-3b1 adds only session-restart-required", () => {
@@ -63,7 +66,7 @@ describe("agent text map (AC-A6 exhaustiveness)", () => {
   });
 
   it("every wait or repeat reason ends the loop (CTO F58)", () => {
-    for (const c of [{}, { requesterIsMember: true }]) expect(vendAgentText("pending", c)).toMatch(/Tell the user and stop; do not retry in a loop\./);
+    expect(vendAgentText("pending", {})).toMatch(/Tell the user and stop; do not retry in a loop\./);
     expect(vendAgentText("no-approval", {})).toMatch(/stop; do not retry in a loop\./);
     expect(vendAgentText("no-approval", { afterUsedApproval: true })).toMatch(/If GitHub rejected the first attempt, do not retry it/);
     expect(vendAgentText("consume-failed", {})).toMatch(/If it fails again for the same command, stop and tell the user\.$/);
@@ -72,9 +75,6 @@ describe("agent text map (AC-A6 exhaustiveness)", () => {
   it("copy deck rows, verbatim", () => {
     expect(vendAgentText("pending", {})).toBe(
       "An approval for this exact request is still waiting for the workspace Owner. Tell the user and stop; do not retry in a loop. Retry the same command unchanged only after they decide. Do not amend, rebase or add commits: a new commit changes the request and needs a new approval.",
-    );
-    expect(vendAgentText("pending", { requesterIsMember: true })).toBe(
-      "This is waiting for a workspace Owner. Only an Owner can approve it. Tell the user and stop; do not retry in a loop. Retry the same command unchanged only after they decide.",
     );
     expect(vendAgentText("no-approval", {})).toMatch(/^This needs the workspace Owner's approval to use their GitHub access\./);
     expect(vendAgentText("no-approval", { afterUsedApproval: true })).toMatch(/^The Owner's approval for this exact request was already used once\./);
@@ -85,7 +85,7 @@ describe("agent text map (AC-A6 exhaustiveness)", () => {
   });
 
   it("session-restart-required equals the copy deck's Agent row exactly, for a push and a request (F79, CPO)", () => {
-    const deck = readFileSync(resolve(__dirname, "../../../../knowledge-base/product/design/approvals/credential-vend-copy-deck.md"), "utf8");
+    const deck = readFileSync(DECK_PATH, "utf8");
     const rows = deck.split("\n").filter((l) => l.startsWith("| Agent | session-restart-required |"));
     expect(rows).toHaveLength(1);
     const cell = rows[0].replace(/^\| Agent \| session-restart-required \| /, "").replace(/ \|$/, "");
@@ -103,6 +103,93 @@ describe("agent text map (AC-A6 exhaustiveness)", () => {
 
   it("denied-recently without a time still reads as a sentence", () => {
     expect(vendAgentText("denied-recently", {})).toContain("You can ask again in an hour at most.");
+  });
+});
+
+// CPO P1 (review of #13848, 2026-12-10): every Agent row of the copy deck that has a producer equals the code's text byte for
+// byte, for a push and a request; the rows with no producer are named. The text is chosen by reason, subreason and session
+// history; the reasons themselves are F85's.
+describe("the copy deck's Agent rows, byte for byte (CPO P1)", () => {
+  const deck = readFileSync(DECK_PATH, "utf8");
+  const agentRows = new Map(
+    deck
+      .split("\n")
+      .filter((l) => l.startsWith("| Agent | "))
+      .map((l) => {
+        const m = /^\| Agent \| (.+?) \| (.+) \|$/.exec(l);
+        if (!m) throw new Error(`unparsed deck row: ${l}`);
+        return [m[1], m[2]] as const;
+      }),
+  );
+  /** [deck label, reason, context, which kinds the row covers]. */
+  const PRODUCED: ReadonlyArray<[string, VendReason, VendAgentTextContext, ReadonlyArray<"push" | "request">]> = [
+    ["no-approval", "no-approval", {}, ["push", "request"]],
+    ["no-approval, after a used approval", "no-approval", { afterUsedApproval: true }, ["push", "request"]],
+    ["pending", "pending", {}, ["push", "request"]],
+    ["denied-recently", "denied-recently", { liftsAt: "{time}" }, ["push", "request"]],
+    ["cap", "cap", { capScope: "workspace" }, ["push", "request"]],
+    ["cap, conversation limit (AP429)", "cap", { capScope: "conversation" }, ["push", "request"]],
+    ["approval-unavailable", "approval-unavailable", {}, ["push", "request"]],
+    ["flag-off", "flag-off", { subreason: "off" }, ["push", "request"]],
+    ["flag-off", "flag-off", { subreason: "no-workspace" }, ["push", "request"]],
+    ["session-restart-required", "session-restart-required", { subreason: "flag-off" }, ["push", "request"]],
+    ["session-restart-required", "session-restart-required", { subreason: "web-off" }, ["push", "request"]],
+    ["session-restart-required", "session-restart-required", { subreason: "web-off", webAccessSeenOn: true }, ["push", "request"]],
+    ["graphql-refused", "graphql-refused", {}, ["push", "request"]],
+    ["body-too-large", "body-too-large", {}, ["request"]],
+    ["internal", "internal", {}, ["push", "request"]],
+    ["not-allowlisted, outside-allowlist", "not-allowlisted", { subreason: "outside-allowlist" }, ["push", "request"]],
+    ["not-allowlisted, host-spelling", "not-allowlisted", { subreason: "host-spelling" }, ["push", "request"]],
+    [
+      "session-restart-required, web-off, web access never seen on in this session",
+      "session-restart-required",
+      { subreason: "web-off", webAccessSeenOn: false },
+      ["push", "request"],
+    ],
+    ...(
+      [
+        ["flag-off", "read-failed"],
+        ["flag-off", "fell-back"],
+        ["approval-unavailable", "web-read-failed"],
+      ] as const
+    ).map(
+      ([reason, subreason]): [string, VendReason, VendAgentTextContext, ReadonlyArray<"push" | "request">] => [
+        "settings read failed (flag-off/read-failed, flag-off/fell-back, approval-unavailable/web-read-failed)",
+        reason,
+        { subreason },
+        ["push", "request"],
+      ],
+    ),
+    ["body-too-large, push", "body-too-large", {}, ["push"]],
+  ];
+  /** Agent rows no producer answers (superseded or deferred), named so a new deck row cannot go unchecked. */
+  const NOT_PRODUCED = [
+    "pending, requester is a member",
+    "denied",
+    "expired",
+    "cap, per-requester limit (AP432; deferred migration, PR-4 precondition)",
+    "chain-dead",
+  ];
+
+  it.each(PRODUCED.flatMap(([label, reason, ctx, kinds]) => kinds.map((what) => [label, reason, ctx, what] as const)))(
+    "%s (%s, %j) for a %s",
+    (label, reason, ctx, what) => {
+      const cell = agentRows.get(label);
+      expect(cell, label).toBeDefined();
+      const want = (cell as string).replaceAll("{push / request}", what);
+      expect(vendAgentText(reason, { ...ctx, kind: what === "push" ? "git-push" : "rest" })).toBe(want);
+    },
+  );
+
+  it("every Agent row of the deck is produced or named as having no producer", () => {
+    expect([...agentRows.keys()].filter((l) => !NOT_PRODUCED.includes(l)).sort()).toEqual([...new Set(PRODUCED.map(([l]) => l))].sort());
+    for (const l of NOT_PRODUCED) expect(agentRows.has(l), l).toBe(true);
+  });
+
+  it("the member row is superseded in place, and the code has no requester-is-member branch or field", () => {
+    expect(agentRows.get("pending, requester is a member")).toMatch(/ Superseded \(CPO P1, 2026-12-10\): no producer; the pending row already names the Owner as the decider\.$/);
+    const file = resolve(__dirname, "../../server/credential-broker/vend-agent-text.ts");
+    expect(stripComments(readFileSync(file, "utf8"), file)).not.toMatch(/requesterIsMember/);
   });
 });
 

@@ -83,6 +83,11 @@ export const VEND_INTERCEPT_SUBREASONS = [
   "pending-no-id",
   "create-outcome",
   "exception",
+  // Review of #13848 (CTO R4): after a `no-approval`, the create's conflict answered an APPROVED row, so the lookup's hash and
+  // the row's disagree (a hook key that differs from the dispatcher's). Refused, never pending, never consumed.
+  "hash-divergence",
+  // Review of #13848 (CTO R6): the session's credential stand-in is not printable ASCII, so the byte-level scan cannot vouch for it.
+  "stand-in",
 ] as const;
 /** The vend create's refusals that mean the call itself was wrong, never the store: `binding-invalid` / `create-refused:<code>` (CTO F58). */
 export const VEND_CREATE_REFUSED_CODES = ["22023", "42501", "P0001"] as const;
@@ -119,8 +124,10 @@ const VEND_OTHER_SUBREASONS = [
   // #11637 PR-3a (CTO F54, F58, F60): the vend create's own subreasons.
   "create-timeout",
   "requester-mismatch",
-  // The create answered a row bound to another action, or a payload that did not parse (CTO F54; review of #13848 obs P2-3).
+  // A create payload that did not parse (review of #13848 obs P2-3).
   "bad_payload",
+  // The create answered a row bound to another action, conversation or class (CTO F54), told apart from `bad_payload` (CTO R4).
+  "create-mismatch",
 ] as const;
 
 /**

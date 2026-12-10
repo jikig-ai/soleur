@@ -20,6 +20,7 @@ import {
   canonicalizeAction,
   canonicalizeVendAction,
   computeActionHashWithKey,
+  hmacActionTextWithKey,
   isVendRestEndpoint,
   type ActionHashInput,
 } from "@/server/approval/canonical";
@@ -121,6 +122,15 @@ describe("computeActionHashWithKey: the key is exactly 32 bytes (F76)", () => {
 
   it.each([0, 1, 31, 33, 64])("a %i-byte key throws key_unavailable", (n) => {
     expectCode(() => computeActionHashWithKey(input(), Buffer.alloc(n, 7)), "key_unavailable");
+  });
+
+  // Review of #13848 (data P2, CTO R4): an all-zero buffer is no derived key (a zero-filled buffer before the subkey arrived).
+  it("an all-zero 32-byte key throws key_unavailable; one non-zero byte hashes", () => {
+    expectCode(() => computeActionHashWithKey(input(), Buffer.alloc(32, 0)), "key_unavailable");
+    expectCode(() => hmacActionTextWithKey('{"a":1}', Buffer.alloc(32, 0)), "key_unavailable");
+    const one = Buffer.alloc(32, 0);
+    one[31] = 1;
+    expect(computeActionHashWithKey(input(), one)).toMatch(/^[0-9a-f]{64}$/);
   });
 
   it("a non-Buffer key throws key_unavailable", () => {

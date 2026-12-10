@@ -199,22 +199,27 @@ export interface RestFields {
 }
 
 export type Classification =
-  /** Inject with no approval row: an allowlisted read, or the AC-L7 push discovery shapes. */
-  | { outcome: "inject"; class: "read" | "push-discovery"; repository: string }
+  /**
+   * Inject with no approval row: an allowlisted read, or the AC-L7 push discovery shapes. `decoded`: the bytes of a gzip
+   * upload-pack body, decoded once here; the interceptor's stand-in check reads them before it injects (CTO R6).
+   */
+  | { outcome: "inject"; class: "read" | "push-discovery"; repository: string; decoded?: Uint8Array }
   /** A REST write for `decideVend` / `createVend`: kind `rest`, these fields, `bodyBytes` for the create's cap check. */
   | { outcome: "write"; class: "rest"; repository: string; fields: RestFields; bodyBytes: number }
   /**
    * A git push for `decideVend` / `createVend` (method POST, kind `git-push`), parsed by `receive-pack.ts`'s
    * `parseReceivePackRequest`, the one parser (F101), with at least one update and no `fast_forward` push option (F100). The
    * interceptor builds the fields from `push` and `fast-forward.ts` (F86): `{repository, updates (+ fast_forward),
-   * capabilities, push_options}`.
+   * capabilities, push_options}`. `decoded`: a gzip body's decoded bytes (CTO R6, as for an upload-pack read).
    */
-  | { outcome: "write"; class: "git-push"; repository: string; push: ReceivePackRequest }
+  | { outcome: "write"; class: "git-push"; repository: string; push: ReceivePackRequest; decoded?: Uint8Array }
   | {
       outcome: "deny";
       class: AuditClass;
       reason: Extract<VendReason, "graphql-refused" | "not-allowlisted" | "unclassified" | "invalid-action" | "body-too-large">;
       subreason?: Extract<InterceptSubreason, "outside-allowlist" | "content-type" | "encoding" | "request-target">;
+      /** A receive-pack body that parsed and is refused anyway: its ref names go in the git reply's `ng` lines (CTO R1). */
+      push?: ReceivePackRequest;
     };
 
 type Deny = Extract<Classification, { outcome: "deny" }>;
@@ -255,19 +260,16 @@ function onAllowlist(repository: string, repositories: readonly string[]): boole
 /** A gzip body that did not decode within the cap (F104: one rule for the upload-pack POST and a push). */
 const gzipFailure = (tooLarge: boolean, cls: AuditClass): Deny => (tooLarge ? deny(cls, "body-too-large") : deny(cls, "invalid-action", "encoding"));
 
-/** The refusal for a gzip body that does not decode as one member within `VEND_BODY_CAP_BYTES`, else null. */
-function gzipRefusal(body: Uint8Array, cls: AuditClass): Deny | null {
-  const d = decodeGzipMember(body, VEND_BODY_CAP_BYTES);
-  return d.ok ? null : gzipFailure(d.tooLarge, cls);
-}
 
 /**
  * Classifies one request on a bound inject host against the session allowlist (`InterceptSession.repositories`). Order:
  * request-target; GraphQL (`graphql-refused`, B-6); the repository (unresolvable or off the allowlist:
  * `not-allowlisted` / `outside-allowlist`, before any approval read, L-j); the route and its body and header checks.
  * Encoding is checked per class (F97, F104): identity only for every GET/HEAD read, REST writes and push discovery; for the
- * upload-pack POST and a push, identity or one single-member `gzip` decoded within `VEND_BODY_CAP_BYTES` by the same
- * `decodeGzipMember` call step 3's stand-in check makes, so every body that injects as gzip is one that check decoded.
+ * upload-pack POST and a push, identity or one single-member `gzip` decoded within `VEND_BODY_CAP_BYTES`, once, here. The
+ * decoded bytes are returned (`decoded`) and the interceptor's stand-in check reads them after the gate and before any
+ * approval read or inject (review of #13848, CTO R6), so no body is inflated twice and every gzip body that injects or is
+ * written is one that check read. No other encoding reaches an inject or a write.
  */
 export function classifyRequest(input: ClassifyInput, repositories: readonly string[]): Classification {
   const target: RequestTarget | null = parseRequestTarget(input.requestTarget);
@@ -288,10 +290,11 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
       // F104: a GET/HEAD read is identity only.
       return encoding === "identity" ? { outcome: "inject", class: "read", repository } : deny(cls, "invalid-action", "encoding");
     case "upload-pack": {
-      // F104: decoded as a push's body is (same decoder, same limit); the decoded bytes are not otherwise read.
+      // F104: decoded as a push's body is (same decoder, same limit); the decoded bytes go to the stand-in check (CTO R6).
       if (encoding === "invalid") return deny(cls, "invalid-action", "encoding");
-      const refused = encoding === "gzip" ? gzipRefusal(input.body, cls) : null;
-      return refused ?? { outcome: "inject", class: "read", repository };
+      if (encoding === "identity") return { outcome: "inject", class: "read", repository };
+      const d = decodeGzipMember(input.body, VEND_BODY_CAP_BYTES);
+      return d.ok ? { outcome: "inject", class: "read", repository, decoded: d.bytes } : gzipFailure(d.tooLarge, cls);
     }
     case "receive-pack-advert":
       if (encoding !== "identity") return deny(cls, "invalid-action", "encoding");
@@ -301,19 +304,22 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
       // Discovery is the identity body `0000` only: a gzipped `0000` is no discovery, and with no ref update it is refused as
       // invalid-action below (row 45), never a write.
       if (encoding === "identity" && isFlushOnly(input.body)) return { outcome: "inject", class: "push-discovery", repository };
-      let decoded = input.body;
+      let decoded: Uint8Array | undefined;
       if (encoding === "gzip") {
         const d = decodeGzipMember(input.body, VEND_BODY_CAP_BYTES);
         if (!d.ok) return gzipFailure(d.tooLarge, cls);
         decoded = d.bytes;
       }
       // The one parser (F101): any parse failure, a body with no ref update (a gzipped `0000`), or more ref updates than the
-      // canonical push action admits (review of #13848, perf P1: before any walk or approval read) is invalid-action.
-      const parsed = parseReceivePackRequest(decoded);
-      if (!parsed.ok || parsed.request.updates.length === 0 || parsed.request.updates.length > VEND_PUSH_MAX_UPDATES) return deny(cls, "invalid-action");
+      // canonical push action admits (review of #13848, perf P1: before any walk or approval read) is invalid-action. A body
+      // that parsed carries its request on the refusal, for the git reply's ref lines (CTO R1).
+      const parsed = parseReceivePackRequest(decoded ?? input.body);
+      if (!parsed.ok) return deny(cls, "invalid-action");
+      const refused: Deny = { ...deny(cls, "invalid-action"), push: parsed.request };
+      if (parsed.request.updates.length === 0 || parsed.request.updates.length > VEND_PUSH_MAX_UPDATES) return refused;
       // F100: an agent-supplied fast_forward push option is refused, never hashed as sent, dropped or stripped.
-      if (parsed.request.pushOptions.some(isFastForwardPushOption)) return deny(cls, "invalid-action");
-      return { outcome: "write", class: "git-push", repository, push: parsed.request };
+      if (parsed.request.pushOptions.some(isFastForwardPushOption)) return refused;
+      return { outcome: "write", class: "git-push", repository, push: parsed.request, ...(decoded ? { decoded } : {}) };
     }
     case "rest-write": {
       if (!isJsonContentType(input.headers)) return deny(cls, "invalid-action", "content-type");
@@ -323,7 +329,8 @@ export function classifyRequest(input: ClassifyInput, repositories: readonly str
         outcome: "write",
         class: "rest",
         repository,
-        fields: { method: input.method, repository, path: target.path, query: "", body_sha256 },
+        // CTO R5: the path as matched, owner and repo segments lowercased; the forwarded request-target is untouched.
+        fields: { method: input.method, repository, path: match.path, query: "", body_sha256 },
         bodyBytes: input.body.length,
       };
     }

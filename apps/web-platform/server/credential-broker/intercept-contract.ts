@@ -22,7 +22,7 @@
  */
 import type { VendCreateOutcome, VendCreateRequest } from "./vend-create";
 import type { VendBinding, VendDeps } from "./vend-decision";
-import type { VendReason } from "./vend-audit-keys";
+import type { VendReason, VendSubreason } from "./vend-audit-keys";
 
 /** What the carrier can vouch for, declared once per adapter at `createInterceptor` (F84). */
 export interface CarrierCapabilities {
@@ -70,8 +70,17 @@ export interface InterceptSession {
 /** What an `inject` is for: an allowlisted read, the push discovery shapes (AC-L7), or a write spent from a consumed approval. */
 export type InjectClass = "read" | "push-discovery" | "git-push" | "rest";
 
-/** Rendered by the core: `text/plain` for git on github.com, JSON `{message, reason, approval_id?}` for the API host. */
-export type BrokerReply = { status: number; contentType: "text/plain" | "application/json"; body: string };
+/**
+ * Rendered by the core; the adapter sends it as it is (status, `content-type`, body). JSON `{message, reason, approval_id?}` for
+ * gh on the API hosts; `text/plain` for git's GET legs and archives on github.com and codeload. On the two git POST legs on
+ * github.com (`/<repo>.git/git-receive-pack`, `/git-upload-pack`) a git-protocol reply, so git shows the agent the text (review
+ * of #13848, CTO R1): `200 application/x-git-receive-pack-result` (side-band text, then `ng <ref> <reason>` per parsed ref) or
+ * `200 application/x-git-upload-pack-result` (`ERR <text>`). Its body is bytes (pkt-lines). A 200 here is never a forwarded
+ * request: whatever counts outcomes reads the verdict's `outcome`, never the status.
+ */
+export type BrokerReply =
+  | { status: number; contentType: "text/plain" | "application/json"; body: string }
+  | { status: number; contentType: "application/x-git-receive-pack-result" | "application/x-git-upload-pack-result"; body: Uint8Array };
 
 /** A refusal's reason: any vend reason but the two that mean "an approval is (or will be) waiting" (F92). */
 export type BrokerDenyReason = Exclude<VendReason, "pending" | "no-approval">;
@@ -79,7 +88,7 @@ export type BrokerDenyReason = Exclude<VendReason, "pending" | "no-approval">;
 export type BrokerVerdict =
   | { outcome: "passthrough" }
   | { outcome: "inject"; class: InjectClass; approvalId: string | null; stripHeaders: readonly string[] }
-  | { outcome: "deny"; reason: BrokerDenyReason; subreason?: string; reply: BrokerReply }
+  | { outcome: "deny"; reason: BrokerDenyReason; subreason?: VendSubreason; reply: BrokerReply }
   | { outcome: "pending"; reason: "no-approval" | "pending"; approvalId: string; reply: BrokerReply };
 
 /** The core's dependencies: the vend decision's (flag, list, consume, audit, ids, hash key) plus web access and the create. */

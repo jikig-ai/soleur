@@ -265,9 +265,9 @@ describe("the table and its registry (Guard 9)", () => {
     expect(diskReader("test/credential-broker/intercept.test.ts") ?? "").toMatch(/\[\s*"body\(\) answers a non-body",[^\n]*"body-shape"\s*\]/);
   });
 
-  it("the reason census reds when a row family goes (rows 39a-39k hold placeholder-position alone)", () => {
-    const without = CASES.filter((r) => !/^39[a-k]$/.test(r.id));
-    expect(CASES.length - without.length).toBe(11);
+  it("the reason census reds when a row family goes (rows 39a-39l hold placeholder-position alone)", () => {
+    const without = CASES.filter((r) => !/^39[a-l]$/.test(r.id));
+    expect(CASES.length - without.length).toBe(12);
     expect(tableUncovered(coreEmitted(diskReader), without)).toEqual(["subreason placeholder-position"]);
     // ...and when the core grows a literal no row expects.
     const file = "server/credential-broker/classify.ts";

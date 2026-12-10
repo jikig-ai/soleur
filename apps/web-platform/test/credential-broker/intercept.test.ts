@@ -74,8 +74,11 @@ describe("what an adapter imports from intercept.ts (F83)", () => {
   it("internalReply renders `internal` as the core renders every reply: JSON on the API hosts, text elsewhere", () => {
     const api = internalReply("api.github.com:443");
     expect(api).toMatchObject({ status: 403, contentType: "application/json" });
-    expect(JSON.parse(api.body)).toMatchObject({ reason: "internal" });
-    expect(Object.keys(JSON.parse(api.body))).toEqual(["message", "reason"]);
+    // Never a git-protocol reply: internalReply has no request-target, so no git leg (CTO R1).
+    expect(typeof api.body).toBe("string");
+    const body = typeof api.body === "string" ? api.body : "";
+    expect(JSON.parse(body)).toMatchObject({ reason: "internal" });
+    expect(Object.keys(JSON.parse(body))).toEqual(["message", "reason"]);
     expect(internalReply("github.com")).toMatchObject({ status: 403, contentType: "text/plain" });
     expect(internalReply("example.com").contentType).toBe("text/plain");
   });

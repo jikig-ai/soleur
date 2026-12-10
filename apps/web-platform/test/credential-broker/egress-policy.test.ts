@@ -233,7 +233,8 @@ describe("matchPolicy", () => {
     [API_HOST, "POST", "/repos/acme/widgets/issues/12/comments", "rest-write"],
   ] as const)("%s %s %s is %s", (host, method, raw, want) => {
     const m = route(host, method, raw);
-    expect(m).toEqual({ route: want, repository: "acme/widgets" });
+    // A rest-write also carries the path it was matched and is hashed on (CTO R5).
+    expect(m).toEqual({ route: want, repository: "acme/widgets", ...(want === "rest-write" ? { path: raw } : {}) });
   });
 
   it.each([
@@ -254,11 +255,22 @@ describe("matchPolicy", () => {
     [API_HOST, "POST", "/repos/acme/widgets/pulls?"],
     [API_HOST, "Post", "/repos/acme/widgets/pulls"],
     [API_HOST, "DELETE", "/repos/acme/widgets"],
-    [API_HOST, "POST", "/repos/Acme/Widgets/pulls"],
+    [API_HOST, "POST", "/repos/acme/widgets/Pulls"],
+    [API_HOST, "POST", "/repos/Acme/Widgets/Pulls"],
     [UPLOADS_HOST, "POST", "/repos/acme/widgets/releases/1/assets"],
     [UPLOADS_HOST, "GET", "/repos/acme/widgets/releases/1/assets"],
   ] as const)("%s %s %s is unmatched", (host, method, raw) => {
     expect(route(host, method, raw)).toEqual({ route: "unmatched", repository: "acme/widgets" });
+  });
+
+  // Review of #13848 (quality P2-b, CTO R5): `gh` builds the path from the remote's case. Only the owner and repo segments are
+  // lowercased, for matching and for the hashed path; every other segment stays byte-exact.
+  it.each([
+    ["/repos/Acme/Widgets/pulls", "/repos/acme/widgets/pulls"],
+    ["/repos/ACME/widgets/issues/7/comments", "/repos/acme/widgets/issues/7/comments"],
+    ["/repos/acme/widgets/pulls", "/repos/acme/widgets/pulls"],
+  ] as const)("POST %s is a rest-write whose path is %s", (raw, path) => {
+    expect(route(API_HOST, "POST", raw)).toEqual({ route: "rest-write", repository: "acme/widgets", path });
   });
 
   it("GraphQL on the API host is its own route, whatever the method, query or case (B-6)", () => {

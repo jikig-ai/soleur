@@ -4,8 +4,9 @@
  * One world per row: an in-memory approval store with a real exactly-once consume, `listLive`, and a create that runs the REAL
  * `createVendApprovalRequest` over an in-memory RPC client (the store emulates `create_vend_approval_request`: dedupe on a live
  * row, the AP429 / AP430 caps, the AP431 recent-deny block). The action-hash key is `deriveApprovalHashKey(TEST_PEPPER)`, a
- * synthesized pepper, and the same pepper is stubbed into the env for the create (which hashes with the dispatcher-side
- * `computeActionHash`), so the row the create writes is the row the interceptor's `decideVend` looks up.
+ * synthesized pepper, injected into both the interceptor's `actionHashKey()` and the create (CTO R4: the create hashes with the
+ * key it is given), so the row the create writes is the row the interceptor's `decideVend` looks up. `createKey: "divergent"`
+ * hands the create another key (row 33b: the hook's key and the dispatcher's disagree).
  *
  * The world also scripts the flag and web-access answers (including a deferred answer, for the latch race), dep failures
  * (throws, and never-settling promises for the timeout rows), a barrier on `listLive` and a clock advanced inside the list
@@ -42,6 +43,8 @@ import {
 } from "@/server/credential-broker/intercept";
 import { createVendApprovalRequest, type VendCreateOutcome } from "@/server/credential-broker/vend-create";
 
+import { gitShows, isGitResultType, type GitResultType } from "../git-client-decode";
+
 // ---------------------------------------------------------------------------------------------------------------------------
 // Synthesized constants
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -69,6 +72,11 @@ export const sha256Hex = (b: Uint8Array | string): string => createHash("sha256"
 
 /** The action-hash key every world's `actionHashKey()` returns. */
 export const testHashKey = (): Buffer => deriveApprovalHashKey(TEST_PEPPER);
+/** Row 33b: the key a divergent create hashes with (another synthesized pepper). */
+const DIVERGENT_PEPPER = "conformance-" + "divergent-pepper-" + "not-a-secret";
+const divergentHashKey = (): Buffer => deriveApprovalHashKey(DIVERGENT_PEPPER);
+/** A non-ASCII stand-in (row 21b): the core refuses a session whose stand-in is not printable ASCII. */
+export const NON_ASCII_STAND_IN = "soleur-stand-in-" + "plac\u00e9holder";
 
 /** A vend action as the classifier would build it: the kind, the bound host and the canonical fields. */
 export interface VendActionSpec {
@@ -78,12 +86,15 @@ export interface VendActionSpec {
 }
 
 /** `action_sha256` of an action in this world's conversation (the hash the store and the interceptor agree on). */
-export function actionHashOf(a: VendActionSpec, conversationId: string = CONVERSATION_ID): string {
+export function actionHashOf(a: VendActionSpec, conversationId: string = CONVERSATION_ID, key: Buffer = testHashKey()): string {
   return computeActionHashWithKey(
     { toolName: CREDENTIAL_VEND_TOOL, workspaceId: WORKSPACE_ID, conversationId, action: canonicalizeVendAction(a.kind, a.host, a.fields) },
-    testHashKey(),
+    key,
   );
 }
+
+/** Row 33b: the hash a divergent create files the action under. */
+export const divergentActionHashOf = (a: VendActionSpec): string => actionHashOf(a, CONVERSATION_ID, divergentHashKey());
 
 // ---------------------------------------------------------------------------------------------------------------------------
 // The row input (all data: no function, so the runner can clone it and a harness cannot reach the row's expectation)
@@ -134,8 +145,8 @@ export interface WorldSpec {
   repositories?: string[];
   /** `invalid`: the requester id is not a UUID (row 21). */
   binding?: "valid" | "invalid";
-  /** Default true: the session has a credential stand-in. */
-  standIn?: boolean;
+  /** Default true: the session has a credential stand-in. `non-ascii`: one that is not printable ASCII (row 21b). */
+  standIn?: boolean | "non-ascii";
   rows?: SeedRow[];
   /** `hang`: the first call never settles (rows 27, 28). */
   listLive?: "hang";
@@ -146,6 +157,8 @@ export interface WorldSpec {
    * without an RPC (row 32e).
    */
   createVend?: "throw" | "mismatched-row" | "garbage";
+  /** `divergent`: the create hashes with another key than the interceptor's (row 33b, CTO R4). */
+  createKey?: "divergent";
   /** The first call of each named dep waits until the step `release-deferred` names it (the latch rows 41d, 41e). */
   deferDep?: { listLive?: string; createVend?: string };
   actionHashKey?: "throw";
@@ -220,13 +233,34 @@ export interface HarnessObservation {
    * it spent, and a refusal after a consume names the spent approval (review of #13848, obs P2-1).
    */
   auditApprovalIds: string[];
-  reply: BrokerReply | null;
+  /**
+   * The reply as the client shows it: a text or JSON reply as sent, and a git-protocol reply (CTO R1) as the lines git prints
+   * for it (`../git-client-decode.ts`), never its raw bytes.
+   */
+  reply: ObservedReply | null;
   /** Request header names (lowercase, `_` as `-`) the client sent that the upstream did not receive. Sorted. */
   stripped: string[];
+  /** The upstream received another request-target than the client sent (CTO R5: the core never rewrites it). */
+  upstreamTargetChanged: boolean;
 }
 
-/** The verdict-shaped part of an observation: what a harness reads back from its own wire. */
-export type CarrierResult = Pick<HarnessObservation, "outcome" | "reason" | "subreason" | "class" | "approvalId" | "reply">;
+/** A reply as the client shows it. */
+export type ObservedReply =
+  | { status: number; contentType: "text/plain" | "application/json"; body: string }
+  | { status: number; contentType: GitResultType; shows: string[] };
+
+/** The verdict-shaped part of an observation: what a harness reads back from its own wire (the reply raw, as the wire carries it). */
+export type CarrierResult = Pick<HarnessObservation, "outcome" | "reason" | "subreason" | "class" | "approvalId"> & { reply: BrokerReply | null };
+
+/** How the client shows a reply (the rows' view of it). */
+export function observedReply(r: BrokerReply): ObservedReply {
+  if (isGitResultType(r.contentType)) {
+    if (typeof r.body === "string") throw new Error("conformance: a git-protocol reply whose body is not bytes");
+    return { status: r.status, contentType: r.contentType, shows: gitShows(r.contentType, r.body) };
+  }
+  if (typeof r.body !== "string") throw new Error("conformance: a text reply whose body is not a string");
+  return { status: r.status, contentType: r.contentType, body: r.body };
+}
 
 /** The common reading of a core verdict. A harness whose wire loses a field must still report the same values. */
 export function summarize(v: BrokerVerdict): CarrierResult {
@@ -286,6 +320,7 @@ interface UpstreamRecord {
   locations: string[];
   sha: string;
   headerKeys: Set<string>;
+  target: string;
 }
 
 /** The fake upstream: records where the decoy arrived and what body arrived, for the request in progress. */
@@ -296,7 +331,7 @@ export function fakeUpstream(req: ForwardedRequest): void {
   for (const [n, v] of req.headers) if (v.includes(DECOY) || n.includes(DECOY)) locations.add(n.trim().toLowerCase());
   if (req.requestTarget.includes(DECOY)) locations.add("request-target");
   if (Buffer.from(req.body).toString("latin1").includes(DECOY)) locations.add("body");
-  rec.upstream = { locations: [...locations].sort(), sha: sha256Hex(req.body), headerKeys: new Set(req.headers.map(([n]) => headerKey(n))) };
+  rec.upstream = { locations: [...locations].sort(), sha: sha256Hex(req.body), headerKeys: new Set(req.headers.map(([n]) => headerKey(n))), target: req.requestTarget };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------------
@@ -388,7 +423,7 @@ class WorldImpl implements World {
     this.session = {
       binding,
       repositories: [...(spec.repositories ?? DEFAULT_REPOSITORIES)],
-      ...(spec.standIn === false ? {} : { credentialStandIn: STAND_IN }),
+      ...(spec.standIn === false ? {} : { credentialStandIn: spec.standIn === "non-ascii" ? NON_ASCII_STAND_IN : STAND_IN }),
     };
     const client: ApprovalRpcClient = { rpc: async (fn, args) => this.rpc(fn, args ?? {}) };
     const createBinding = { workspaceId: WORKSPACE_ID, conversationId: CONVERSATION_ID, requesterUserId: binding.requesterUserId };
@@ -446,7 +481,7 @@ class WorldImpl implements World {
         if (spec.createVend === "throw") throw new Error("conformance: socketpair closed");
         if (spec.createVend === "garbage") return { ok: false, reason: "conformance-unknown" } as unknown as VendCreateOutcome;
         await this.held("createVend");
-        return createVendApprovalRequest(client, createBinding, p);
+        return createVendApprovalRequest(client, createBinding, p, spec.createKey === "divergent" ? divergentHashKey : testHashKey);
       },
     };
   }
@@ -647,6 +682,7 @@ async function until(cond: () => boolean, what: string): Promise<void> {
  */
 export async function runScript(input: RowInput, open: (world: World) => Carrier): Promise<HarnessObservation[]> {
   const spec = input.world ?? {};
+  // The env pepper is no key source any more (the create is handed its key); stubbed so nothing reads a real one.
   vi.stubEnv("SENTRY_USERID_PEPPER", TEST_PEPPER);
   if (spec.fakeTimers) vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   try {
@@ -741,7 +777,8 @@ function observe(req: RequestSpec, r: CarrierResult, rec: RequestRecord): Harnes
     rpc: { ...rec.rpc },
     audits: [...rec.audits],
     auditApprovalIds: [...rec.auditApprovalIds],
-    reply: r.reply,
+    reply: r.reply === null ? null : observedReply(r.reply),
     stripped: up === null ? [] : [...sent].filter((k) => !up.headerKeys.has(k)).sort(),
+    upstreamTargetChanged: up !== null && up.target !== req.requestTarget,
   };
 }

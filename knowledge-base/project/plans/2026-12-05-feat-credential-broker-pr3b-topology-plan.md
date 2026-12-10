@@ -223,13 +223,23 @@ F81-F92 revised F74's placement of AC-B16 and `approval-vend-unshown`, F77's com
       duplicates, F84); and, when the session has a `credentialStandIn`, the stand-in anywhere but the single
       `Authorization` header — another header value (a second `Authorization` included), the request-target raw and
       percent-decoded, the body raw and decoded, base64 of the stand-in at all three alignments and its Basic form —
-      is `invalid-action` / `placeholder-position` (F95).
+      is `invalid-action` / `placeholder-position` (F95). [Amended 2026-12-10, CTO R6 (amends F104)] Step 3 scans the
+      headers, the request-target and the body's raw bytes only, on bytes (ASCII case fold, a byte-level percent decode
+      repeated until stable, at most 4 rounds); a stand-in that is not printable ASCII is refused `internal` / `stand-in`
+      before `body()`. The decoded gzip body (upload-pack POST and push) is scanned after the gate and after
+      classification, on the bytes `classifyRequest` decoded (inflated once), before any list, consume or create and
+      before any inject; a `Content-Encoding` other than identity that classify did not decode is refused
+      `invalid-action` / `encoding` there. A flag-off session's gzip body is therefore never inflated, and a stand-in
+      inside it is reported `flag-off` (rows 16f, 16g; dissent recorded in the ruling).
    4. **Gate (F85):** the latch first — a latched session is refused `session-restart-required` (subreason `flag-off`
       or `web-off`) with zero flag or web reads; then flag (`deps.readFlag`): an observed off latches (and is
       `flag-off` / `off` if the flag was never seen on in this session, else `session-restart-required` / `flag-off`);
       `read-failed`, `fell-back`, `no-workspace` deny `flag-off` with that subreason and do not latch; then web access
       (`deps.readWebAccess`): off latches and is `session-restart-required` / `web-off`; a read failure denies without
       latching; then binding validity. A `flag-off` / `off` returned by `decideVend`'s own flag read also latches.
+      [Amended 2026-12-10, CTO R7] and is answered `session-restart-required` / `flag-off` (the gate saw the flag on),
+      audited once by `decideVend` as `flag-off` / `off` (row 16d); its `read-failed` and `fell-back` do not latch
+      (rows 16h, 16i).
       After every await the latch is re-checked synchronously before calling `decideVend`, before `createVend` and
       before returning `inject`; a latch set after a consume returns deny and the approval stays spent (F96, F21).
    5. **Classification** (`classify.ts` over `egress-policy.ts`): a read is a method byte-equal to `GET` or `HEAD` on a

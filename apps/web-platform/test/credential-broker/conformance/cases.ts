@@ -18,13 +18,27 @@
  */
 import { gzipSync } from "node:zlib";
 
-import { VEND_BODY_CAP_BYTES, type BrokerReply, type CarrierCapabilities } from "@/server/credential-broker/intercept";
+import { VEND_BODY_CAP_BYTES, type CarrierCapabilities } from "@/server/credential-broker/intercept";
 import { vendAgentText, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
 import type { VendReason } from "@/server/credential-broker/vend-audit-keys";
 import { VEND_CONSUME_DEADLINE_MS, VEND_LIST_DEADLINE_MS } from "@/server/credential-broker/vend-limits";
 
+import { GIT_RECEIVE_PACK_RESULT, GIT_UPLOAD_PACK_RESULT } from "../git-client-decode";
 import { buildPack, commit, DEFAULT_CAPS, FLUSH, pkt, receivePackBody } from "../git-pack-fixture";
-import { actionHashOf, approvalId, sha256Hex, STAND_IN, type HarnessObservation, type RequestSpec, type RowInput, type Step, type VendActionSpec, type WorldSpec } from "./world";
+import {
+  actionHashOf,
+  approvalId,
+  divergentActionHashOf,
+  sha256Hex,
+  STAND_IN,
+  type HarnessObservation,
+  type ObservedReply,
+  type RequestSpec,
+  type RowInput,
+  type Step,
+  type VendActionSpec,
+  type WorldSpec,
+} from "./world";
 
 export interface ConformanceRow {
   id: string;
@@ -116,23 +130,23 @@ const PUSH_PACK = buildPack([{ type: "commit", content: PUSHED.content }]);
 const PUSH_REF = "refs/heads/feature";
 const OPT_CAPS = [...DEFAULT_CAPS, "push-options"];
 
-function pushBody(o: { options?: string[]; repo?: string } = {}): Uint8Array {
+function pushBody(o: { options?: string[]; repo?: string; caps?: readonly string[] } = {}): Uint8Array {
   return new Uint8Array(
     receivePackBody({
       updates: [{ old: OLD, new: PUSHED.oid, ref: PUSH_REF }],
-      capabilities: o.options ? OPT_CAPS : DEFAULT_CAPS,
+      capabilities: o.caps ?? (o.options ? OPT_CAPS : DEFAULT_CAPS),
       ...(o.options ? { pushOptions: o.options } : {}),
       pack: PUSH_PACK,
     }),
   );
 }
-const pushAction = (options?: string[]): VendActionSpec => ({
+const pushAction = (options?: string[], caps?: readonly string[]): VendActionSpec => ({
   kind: "git-push",
   host: GH,
   fields: {
     repository: REPO,
     updates: [{ ref: PUSH_REF, old: OLD, new: PUSHED.oid, fast_forward: "yes" }],
-    capabilities: options ? OPT_CAPS : DEFAULT_CAPS,
+    capabilities: caps ?? (options ? OPT_CAPS : DEFAULT_CAPS),
     push_options: options ?? [],
   },
 });
@@ -189,6 +203,7 @@ export function baseline(outcome: Obs["outcome"]): Obs {
     auditApprovalIds: [],
     reply: null,
     stripped: [],
+    upstreamTargetChanged: false,
   };
   switch (outcome) {
     case "passthrough":
@@ -202,9 +217,34 @@ export function baseline(outcome: Obs["outcome"]): Obs {
 }
 
 const JSON_HOSTS = new Set([API, UPLOADS]);
-/** The core's reply (AC-B10a): JSON `{message, reason, approval_id?}` for gh on the API hosts, text/plain for git and archives. */
-function reply(host: string | null, reason: VendReason, ctx: VendAgentTextContext = {}, approval?: string): BrokerReply {
+
+/**
+ * The git leg of a refusal on github.com (CTO R1): the receive-pack POST, with the ref names the core parsed (null: not parsed,
+ * or none), or the upload-pack POST. Its reply is asserted as the lines git shows (`../git-client-decode.ts`).
+ */
+type GitShape = { leg: "receive-pack"; refs: readonly string[] | null } | { leg: "upload-pack" };
+const PUSH_GIT: GitShape = { leg: "receive-pack", refs: [PUSH_REF] };
+const PUSH_UNPARSED: GitShape = { leg: "receive-pack", refs: null };
+const UPLOAD_GIT: GitShape = { leg: "upload-pack" };
+const HUNG_UP = "fatal: the remote end hung up unexpectedly";
+/** The short reason git shows after each rejected ref. */
+const refReason = (reason: VendReason): string =>
+  reason === "pending" || reason === "no-approval" ? "waiting for the workspace Owner's approval" : `refused by Soleur: ${reason}`;
+
+/**
+ * The core's reply (AC-B10a): JSON `{message, reason, approval_id?}` for gh on the API hosts, text/plain for git's GET legs and
+ * archives; on the two git POST legs, a 200 git-protocol reply, asserted as what git shows (CTO R1): the text as `remote:`
+ * (side-band 2) and one `! [remote rejected]` line per parsed ref, or the text on side-band 3 when nothing was parsed; and
+ * `fatal: remote error: <text>` for upload-pack.
+ */
+function reply(host: string | null, reason: VendReason, ctx: VendAgentTextContext = {}, approval?: string, git?: GitShape): ObservedReply {
   const message = vendAgentText(reason, ctx);
+  if (git?.leg === "upload-pack") return { status: 200, contentType: GIT_UPLOAD_PACK_RESULT, shows: [`fatal: remote error: ${message}`] };
+  if (git?.leg === "receive-pack") {
+    const refs = git.refs ?? [];
+    const shows = refs.length === 0 ? [`remote: ${message}`, HUNG_UP] : [`remote: ${message}`, ...refs.map((r) => `! [remote rejected] ${r} (${refReason(reason)})`)];
+    return { status: 200, contentType: GIT_RECEIVE_PACK_RESULT, shows };
+  }
   if (host !== null && JSON_HOSTS.has(host)) {
     return { status: 403, contentType: "application/json", body: JSON.stringify({ message, reason, ...(approval ? { approval_id: approval } : {}) }) };
   }
@@ -225,6 +265,8 @@ interface RefusalOpts {
   rowsCreated?: number;
   /** The approval ids the audit lines name (a refusal after a list found a row, or after a consume). */
   auditApprovalIds?: string[];
+  /** A refusal on a git POST leg (CTO R1). */
+  git?: GitShape;
 }
 /** A deny: by default the interceptor's own refusal, audited once with source `intercept`. */
 function deny(reason: Exclude<VendReason, "pending" | "no-approval">, sub: string | null, o: RefusalOpts = {}): Obs {
@@ -235,7 +277,8 @@ function deny(reason: Exclude<VendReason, "pending" | "no-approval">, sub: strin
     subreason: sub,
     rpc: o.rpc ?? rpc(),
     audits: o.audits ?? [auditOf("intercept", reason, sub)],
-    reply: reply(host, reason, { kind: o.kind ?? "rest", ...o.ctx }),
+    // The text is chosen by the reason and its subreason (CPO P1), as the core chooses it.
+    reply: reply(host, reason, { kind: o.kind ?? "rest", ...(sub !== null ? { subreason: sub } : {}), ...o.ctx }, undefined, o.git),
     ...(o.bodyRead !== undefined ? { bodyRead: o.bodyRead } : {}),
     ...(o.actionHash !== undefined ? { actionHash: o.actionHash } : {}),
     ...(o.rowsConsumed !== undefined ? { rowsConsumed: o.rowsConsumed } : {}),
@@ -248,7 +291,7 @@ const decisionDeny = (reason: Exclude<VendReason, "pending" | "no-approval">, su
   deny(reason, sub, { rpc: rpc({ flag: 2, web: 1, list: 1 }), audits: [auditOf("decision", reason, sub)], ...o });
 
 /** A write with no row: `decideVend` refuses `no-approval` (audited), the create writes one row, the verdict is pending. */
-function createdPending(n: number, action: VendActionSpec, o: { host?: string; kind?: "git-push" | "rest"; afterUsedApproval?: boolean; actionHash?: string } = {}): Obs {
+function createdPending(n: number, action: VendActionSpec, o: { host?: string; kind?: "git-push" | "rest"; afterUsedApproval?: boolean; actionHash?: string; git?: GitShape } = {}): Obs {
   const host = o.host ?? API;
   return {
     ...baseline("pending"),
@@ -258,7 +301,7 @@ function createdPending(n: number, action: VendActionSpec, o: { host?: string; k
     rowsCreated: 1,
     rpc: rpc({ flag: 2, web: 1, list: 1, create: 1 }),
     audits: [auditOf("decision", "no-approval")],
-    reply: reply(host, "no-approval", { kind: o.kind ?? "rest", afterUsedApproval: o.afterUsedApproval ?? false }, approvalId(n)),
+    reply: reply(host, "no-approval", { kind: o.kind ?? "rest", afterUsedApproval: o.afterUsedApproval ?? false }, approvalId(n), o.git),
   };
 }
 
@@ -332,26 +375,28 @@ const ROWS: ConformanceRow[] = [
     readInject({ class: "push-discovery" }),
   ]),
   row("9a", "receive-pack POST with body 0000", [], one(pushReq(latin1("0000"))), [readInject({ class: "push-discovery", upstreamBodySha256: sha256Hex("0000") })]),
-  row("9b", "receive-pack POST with 0000 plus one byte", [], one(pushReq(latin1("0000P"))), [deny("invalid-action", null, { host: GH, kind: "git-push", rpc: GATE })]),
-  row("9c", "receive-pack POST with a well-formed one-update pack", [], one(pushReq(pushBody())), [createdPending(1, pushAction(), { host: GH, kind: "git-push" })]),
+  row("9b", "receive-pack POST with 0000 plus one byte", [], one(pushReq(latin1("0000P"))), [deny("invalid-action", null, { host: GH, kind: "git-push", rpc: GATE, git: PUSH_UNPARSED })]),
+  row("9c", "receive-pack POST with a well-formed one-update pack", [], one(pushReq(pushBody())), [createdPending(1, pushAction(), { host: GH, kind: "git-push", git: PUSH_GIT })]),
   // [Review of #13848, perf P1] Over canonical.ts's 100-update bound: refused in classification, before any walk or approval read.
-  row("9d", "receive-pack POST with 101 ref updates", [], one(pushReq(OVER_UPDATES_PUSH)), [deny("invalid-action", null, { host: GH, kind: "git-push", rpc: GATE })]),
+  row("9d", "receive-pack POST with 101 ref updates", [], one(pushReq(OVER_UPDATES_PUSH)), [
+    deny("invalid-action", null, { host: GH, kind: "git-push", rpc: GATE, git: { leg: "receive-pack", refs: Array.from({ length: 101 }, (_, i) => `refs/heads/b${i}`) } }),
+  ]),
   // [Review of #13848, testdesign P2] Every ref is hashed: an approval for `feature` alone never releases a push of `feature` and `main`.
   row("9e", "a two-ref push with only the one-ref push approved", [], one(pushReq(twoRefPushBody()), { rows: [{ status: "approved", action: pushAction() }] }), [
-    createdPending(2, twoRefPushAction(), { host: GH, kind: "git-push", actionHash: PINNED_TWO_REF_PUSH_HASH }),
+    createdPending(2, twoRefPushAction(), { host: GH, kind: "git-push", actionHash: PINNED_TWO_REF_PUSH_HASH, git: { leg: "receive-pack", refs: TWO_REFS } }),
   ]),
 
   // --- Outside the allowlist (CLO L-j) --------------------------------------------------------------------------------------
   ...(
     [
-      ["10a", "read", apiRead({ target: "/repos/other/repo/issues" }), API, "rest"],
-      ["10b", "discovery", req({ host: GH, target: "/other/repo.git/info/refs?service=git-receive-pack" }), GH, "git-push"],
-      ["10c", "REST write", restWrite({ target: "/repos/other/repo/pulls" }), API, "rest"],
-      ["10d", "receive-pack", pushReq(pushBody(), { target: "/other/repo.git/git-receive-pack" }), GH, "git-push"],
-      ["10e", "a repository not resolvable from the bytes (GET /user)", apiRead({ target: "/user" }), API, "rest"],
+      ["10a", "read", apiRead({ target: "/repos/other/repo/issues" }), API, "rest", undefined],
+      ["10b", "discovery", req({ host: GH, target: "/other/repo.git/info/refs?service=git-receive-pack" }), GH, "git-push", undefined],
+      ["10c", "REST write", restWrite({ target: "/repos/other/repo/pulls" }), API, "rest", undefined],
+      ["10d", "receive-pack", pushReq(pushBody(), { target: "/other/repo.git/git-receive-pack" }), GH, "git-push", PUSH_UNPARSED],
+      ["10e", "a repository not resolvable from the bytes (GET /user)", apiRead({ target: "/user" }), API, "rest", undefined],
     ] as const
-  ).map(([id, what, r, host, kind]) =>
-    row(id, `outside the allowlist: ${what}`, [], one(r), [deny("not-allowlisted", "outside-allowlist", { host, kind, rpc: GATE })]),
+  ).map(([id, what, r, host, kind, git]) =>
+    row(id, `outside the allowlist: ${what}`, [], one(r), [deny("not-allowlisted", "outside-allowlist", { host, kind, rpc: GATE, ...(git ? { git } : {}) })]),
   ),
   // [Review of #13848, security S3] A compare head naming another repository of the fork network reads that repository.
   row("10f", "outside the allowlist: a compare whose head names another repository", [], one(apiRead({ target: `/repos/${REPO}/compare/main...evil:other:main` })), [
@@ -413,18 +458,51 @@ const ROWS: ConformanceRow[] = [
     deny("session-restart-required", "flag-off", { rpc: rpc({ flag: 1 }) }),
     deny("session-restart-required", "flag-off"),
   ]),
-  row("16b", "latch: web access off, then on", [], sends([apiRead(), apiRead()], { web: [false, true] }), [
-    deny("session-restart-required", "web-off", { rpc: GATE }),
-    deny("session-restart-required", "web-off"),
+  // [CPO P1] Web access never seen on in this session: the text says it is off and how to turn it on, not "changed".
+  row("16b", "latch: web access off (never seen on), then on", [], sends([apiRead(), apiRead()], { web: [false, true] }), [
+    deny("session-restart-required", "web-off", { rpc: GATE, ctx: { webAccessSeenOn: false } }),
+    deny("session-restart-required", "web-off", { ctx: { webAccessSeenOn: false } }),
   ]),
   row("16c", "latch: flag off (never seen on), then on", [], sends([apiRead(), apiRead()], { flag: [FLAG_OFF, ON] }), [
     deny("flag-off", "off", { rpc: rpc({ flag: 1 }) }),
     deny("session-restart-required", "flag-off"),
   ]),
+  // [CTO R7] The flag was seen on at the gate, so decideVend's own `off` latches and answers session-restart-required, as
+  // every other path does. Audited once, by decideVend: the one row whose verdict reason differs from its audit line's
+  // (the audit keeps what the decision read; the verdict says what the session must do).
   row("16d", "latch: decideVend's own flag read observes off", [], sends([restWrite(), apiRead()], { flag: [ON, FLAG_OFF, ON] }), [
-    deny("flag-off", "off", { rpc: rpc({ flag: 2, web: 1 }), audits: [auditOf("decision", "flag-off", "off")] }),
+    deny("session-restart-required", "flag-off", { rpc: rpc({ flag: 2, web: 1 }), audits: [auditOf("decision", "flag-off", "off")] }),
     deny("session-restart-required", "flag-off"),
   ]),
+  // [CTO R7] Only an observed `off` latches: decideVend's own read failing, or falling back, denies without latching.
+  ...(
+    [
+      ["16h", "throws", "throw", "read-failed"],
+      ["16i", "falls back", { on: false, subreason: "fell-back" }, "fell-back"],
+    ] as const
+  ).map(([id, what, answer, sub]) =>
+    row(id, `decideVend's own flag read ${what}: no latch`, [], sends([restWrite(), apiRead()], { flag: [ON, answer, ON] }), [
+      decisionDeny("flag-off", sub, { rpc: rpc({ flag: 2, web: 1 }) }),
+      ROW_1,
+    ]),
+  ),
+  // [CPO P1] Web access seen on, then off: the "changed during this conversation" text.
+  row("16e", "latch: web access on, then off, then on", [], sends([apiRead(), apiRead(), apiRead()], { web: [true, false, true] }), [
+    ROW_1,
+    deny("session-restart-required", "web-off", { rpc: GATE }),
+    deny("session-restart-required", "web-off"),
+  ]),
+  // [CTO R6] The decoded-gzip stand-in scan runs after the gate: a flag-off session is refused flag-off before it.
+  row("16f", "flag off: a gzip push carrying the stand-in in its body is refused flag-off", [], one(pushReq(gz(pushBody({ options: [`note=${STAND_IN}`] })), { headers: [GZIP_CE] }), { flag: [FLAG_OFF] }), [
+    deny("flag-off", "off", { host: GH, kind: "git-push", rpc: rpc({ flag: 1 }), git: PUSH_UNPARSED }),
+  ]),
+  row(
+    "16g",
+    "flag off: a gzip upload-pack POST carrying the stand-in in its body is refused flag-off",
+    [],
+    one(req({ method: "POST", host: GH, target: `/${REPO}.git/git-upload-pack`, body: gz(utf8(`0032want ${STAND_IN}\n`)), headers: [["Content-Type", "application/x-git-upload-pack-request"], GZIP_CE] }), { flag: [FLAG_OFF] }),
+    [deny("flag-off", "off", { host: GH, rpc: rpc({ flag: 1 }), git: UPLOAD_GIT })],
+  ),
 
   row("17", "GraphQL query (not a mutation)", [], one(req({ method: "POST", target: "/graphql", body: utf8('{"query":"{ viewer { login } }"}'), headers: [JSON_CT] })), [
     deny("graphql-refused", null, { rpc: GATE }),
@@ -437,9 +515,13 @@ const ROWS: ConformanceRow[] = [
   row("18d", "REST write with a non-JSON Content-Type", [], one(restWrite({ headers: [["Content-Type", "text/plain"]] })), [deny("invalid-action", "content-type", { rpc: GATE })]),
 
   row("19", "body of exactly the cap", [], one(restWrite({ body: AT_CAP })), [createdPending(1, restAction(AT_CAP))]),
+  // [CPO P1] Refused before classification, a push still reads as a push (the provisional kind), with the push's own text.
+  row("19b", "a push whose body() reports complete = false", [], one(pushReq(pushBody(), { complete: false })), [deny("body-too-large", null, { host: GH, kind: "git-push", git: PUSH_UNPARSED })]),
   // [F97] The decoded-size check is class-keyed, in step 5 after the gate: "0 RPCs" is zero approval RPCs (list/consume/create).
-  row("20", "gzip git-push body decoding past the cap", [], one(pushReq(OVER_CAP_PUSH, { headers: [GZIP_CE] })), [deny("body-too-large", null, { host: GH, kind: "git-push", rpc: GATE })]),
+  row("20", "gzip git-push body decoding past the cap", [], one(pushReq(OVER_CAP_PUSH, { headers: [GZIP_CE] })), [deny("body-too-large", null, { host: GH, kind: "git-push", rpc: GATE, git: PUSH_UNPARSED })]),
   row("21", "invalid binding", [], one(apiRead(), { binding: "invalid" }), [deny("binding-invalid", null, { rpc: GATE })]),
+  // [CTO R6] The stand-in is matched on bytes, which is exact only for printable ASCII: any other stand-in refuses, unread.
+  row("21b", "a session whose credential stand-in is not printable ASCII", [], one(apiRead(), { standIn: "non-ascii" }), [deny("internal", "stand-in", { bodyRead: 0 })]),
 
   // --- Push options (F100) ---------------------------------------------------------------------------------------------------
   ...(
@@ -451,11 +533,11 @@ const ROWS: ConformanceRow[] = [
     ] as const
   ).map(([id, opt]) =>
     row(id, `push carrying the push option ${opt} (F100)`, [], one(pushReq(pushBody({ options: ["ci.skip", opt] }))), [
-      deny("invalid-action", null, { host: GH, kind: "git-push", rpc: GATE }),
+      deny("invalid-action", null, { host: GH, kind: "git-push", rpc: GATE, git: PUSH_GIT }),
     ]),
   ),
   row("22e", "the same push without a fast_forward option: other options hashed as sent", [], one(pushReq(pushBody({ options: ["ci.skip"] }))), [
-    createdPending(1, pushAction(["ci.skip"]), { host: GH, kind: "git-push", actionHash: PINNED_PLAIN_PUSH_HASH }),
+    createdPending(1, pushAction(["ci.skip"]), { host: GH, kind: "git-push", actionHash: PINNED_PLAIN_PUSH_HASH, git: PUSH_GIT }),
   ]),
   // [Review of #13848, security S2] Near-miss spellings of the name: non-alphanumerics removed and lowercased, it contains `fastforward`.
   ...(
@@ -465,12 +547,12 @@ const ROWS: ConformanceRow[] = [
     ] as const
   ).map(([id, opt]) =>
     row(id, `push carrying the near-miss push option ${opt} (F100)`, [], one(pushReq(pushBody({ options: ["ci.skip", opt] }))), [
-      deny("invalid-action", null, { host: GH, kind: "git-push", rpc: GATE }),
+      deny("invalid-action", null, { host: GH, kind: "git-push", rpc: GATE, git: PUSH_GIT }),
     ]),
   ),
   // [Review of #13848, pattern F-p9] The parser's push-option shape is canonical.ts's: printable means no space.
   row("22h", "push carrying a push option with a space", [], one(pushReq(pushBody({ options: ["note with space"] }))), [
-    deny("invalid-action", null, { host: GH, kind: "git-push", rpc: GATE }),
+    deny("invalid-action", null, { host: GH, kind: "git-push", rpc: GATE, git: PUSH_UNPARSED }),
   ]),
 
   row("23", "inject read carrying Idempotency-Key", [], one(apiRead({ headers: [["Idempotency-Key", "conformance-key-1"]] })), [readInject({ stripped: ["idempotency-key"] })]),
@@ -488,13 +570,14 @@ const ROWS: ConformanceRow[] = [
       row("24a", "upload-pack GET info/refs?service=git-upload-pack", [], one(req({ host: GH, target: `/${REPO}.git/info/refs?service=git-upload-pack` })), [ROW_1]),
       row("24b", "upload-pack POST, identity", [], one(post(new Uint8Array(want))), [readInject({ upstreamBodySha256: sha256Hex(want) })]),
       row("24c", "upload-pack POST, gzip", [], one(post(gzWant, [GZIP_CE])), [readInject({ upstreamBodySha256: sha256Hex(gzWant) })]),
-      // [F104] The upload-pack POST decodes gzip with git-push's decoder and limit, after the gate (GATE, F97): an injected gzip
-      // body is always one step 3's stand-in check decoded. The raw bodies are far under the cap; only the decoded size is over.
+      // [F104] The upload-pack POST decodes gzip with git-push's decoder and limit, after the gate (GATE, F97): classify decodes it
+      // once, and the stand-in check reads those decoded bytes before any inject (CTO R6). The raw bodies are far under the cap;
+      // only the decoded size is over.
       row("24d", "upload-pack POST, gzip decoding past the cap (F104)", [], one(post(gz(new Uint8Array(VEND_BODY_CAP_BYTES + 1).fill(0x41)), [GZIP_CE])), [
-        deny("body-too-large", null, { host: GH, rpc: GATE }),
+        deny("body-too-large", null, { host: GH, rpc: GATE, git: UPLOAD_GIT }),
       ]),
       row("24e", "upload-pack POST, malformed gzip (F104)", [], one(post(new Uint8Array(Buffer.concat([Buffer.from(gzWant), Buffer.from("junk")])), [GZIP_CE])), [
-        deny("invalid-action", "encoding", { host: GH, rpc: GATE }),
+        deny("invalid-action", "encoding", { host: GH, rpc: GATE, git: UPLOAD_GIT }),
       ]),
       // [F104] GET read routes are identity only.
       row("24f", "upload-pack GET info/refs carrying Content-Encoding: gzip (F104)", [], one(req({ host: GH, target: `/${REPO}.git/info/refs?service=git-upload-pack`, headers: [GZIP_CE] })), [
@@ -505,6 +588,8 @@ const ROWS: ConformanceRow[] = [
 
   // --- Dep failures: deny with the dep's reason, no credential, no latch -----------------------------------------------------
   row("25", "readFlag throws", [], sends([apiRead(), apiRead()], { flag: ["throw", ON] }), [deny("flag-off", "read-failed", { rpc: rpc({ flag: 1 }) }), ROW_1]),
+  // [CPO P1] A flag answer that fell back is a settings read failure: the retry-once text, no latch.
+  row("25b", "readFlag falls back", [], sends([apiRead(), apiRead()], { flag: [{ on: false, subreason: "fell-back" }, ON] }), [deny("flag-off", "fell-back", { rpc: rpc({ flag: 1 }) }), ROW_1]),
   row("26", "readWebAccess throws", [], sends([apiRead(), apiRead()], { web: ["throw", true] }), [deny("approval-unavailable", "web-read-failed", { rpc: GATE }), ROW_1]),
   row(
     "27",
@@ -587,12 +672,12 @@ const ROWS: ConformanceRow[] = [
     }),
   ]),
 
-  // [Review of #13848, obs P2-3, pattern F-p2] The create answered a row of another action (CTO F54): the verdict and the audit
-  // line carry the same kept subreason, never `unknown`.
+  // [Review of #13848, obs P2-3, pattern F-p2; CTO R4] The create answered a row of another action (CTO F54): `create-mismatch`,
+  // told apart from a payload that did not parse (`bad_payload`). The verdict and the audit line carry the same kept value.
   row("32d", "createVend answers a row bound to another action", [], one(restWrite(), { createVend: "mismatched-row" }), [
-    deny("approval-unavailable", "bad_payload", {
+    deny("approval-unavailable", "create-mismatch", {
       rpc: rpc({ flag: 2, web: 1, list: 1, create: 1 }),
-      audits: [auditOf("decision", "no-approval"), auditOf("intercept", "approval-unavailable", "bad_payload")],
+      audits: [auditOf("decision", "no-approval"), auditOf("intercept", "approval-unavailable", "create-mismatch")],
       actionHash: actionHashOf(restAction()),
     }),
   ]),
@@ -608,6 +693,29 @@ const ROWS: ConformanceRow[] = [
     createdPending(1, restAction()),
     consumedInject(1, restAction(), PR_BODY),
   ]),
+  // [CTO R4] The create hashes with another key than the hook's lookup: the lookup never finds the row. A retry while the row is
+  // pending is an ordinary pending reply; once the Owner approved it, the create's conflict answers an APPROVED row the lookup
+  // missed, and the core refuses approval-unavailable / hash-divergence: never pending, never a consume, never an allow (CLO L3).
+  row(
+    "33b",
+    "the create hashes with another key than the lookup: retry while pending, approve, retry",
+    [],
+    {
+      world: { createKey: "divergent" },
+      steps: [{ do: "send", req: restWrite() }, { do: "send", req: restWrite() }, { do: "approve-created" }, { do: "send", req: restWrite() }],
+    },
+    [
+      createdPending(1, restAction(), { actionHash: divergentActionHashOf(restAction()) }),
+      { ...createdPending(1, restAction(), { actionHash: divergentActionHashOf(restAction()) }), rowsCreated: 0 },
+      deny("approval-unavailable", "hash-divergence", {
+        rpc: rpc({ flag: 2, web: 1, list: 1, create: 1 }),
+        audits: [auditOf("decision", "no-approval"), auditOf("intercept", "approval-unavailable", "hash-divergence")],
+        // The audit line names the approved row the lookup could not find.
+        auditApprovalIds: [approvalId(1)],
+        actionHash: divergentActionHashOf(restAction()),
+      }),
+    ],
+  ),
   row("34", "approved row expires between list and consume", [], one(restWrite(), { rows: [{ status: "approved", action: restAction(), expiresInMs: 30_000 }], afterList: { advanceClockMs: 60_000 } }), [
     decisionDeny("consume-failed", "expired", { rpc: rpc({ flag: 2, web: 1, list: 1, consume: 1 }), actionHash: actionHashOf(restAction()), auditApprovalIds: [approvalId(1)] }),
   ]),
@@ -673,10 +781,20 @@ const ROWS: ConformanceRow[] = [
       ["39h", "base64 at alignment 1", restWrite({ body: utf8(`{"t":"${b64(`x${STAND_IN}`)}"}`) }), []],
       ["39i", "base64 at alignment 2", restWrite({ body: utf8(`{"t":"${b64(`xy${STAND_IN}`)}"}`) }), []],
       ["39j", "in Basic form in another header", restWrite({ headers: [JSON_CT, ["X-Forwarded-Authorization", `Basic ${b64(`x-access-token:${STAND_IN}`)}`]] }), []],
-      ["39k", "in a gzip body, decoded", pushReq(gz(pushBody({ options: [`note=${STAND_IN}`] })), { headers: [GZIP_CE] }), []],
     ] as const
   ).map(([id, where, r, requires]) =>
     row(id, `the stand-in ${where}`, requires, one(r), [deny("invalid-action", "placeholder-position", { host: r.host })]),
+  ),
+  // [CTO R6] Inside a gzip body: found in the bytes classify decoded, after the gate and before any approval read or inject.
+  row("39k", "the stand-in in a gzip push body, decoded", [], one(pushReq(gz(pushBody({ options: [`note=${STAND_IN}`] })), { headers: [GZIP_CE] })), [
+    deny("invalid-action", "placeholder-position", { host: GH, kind: "git-push", rpc: GATE, git: PUSH_GIT }),
+  ]),
+  row(
+    "39l",
+    "the stand-in in a gzip upload-pack POST body, decoded",
+    [],
+    one(req({ method: "POST", host: GH, target: `/${REPO}.git/git-upload-pack`, body: gz(utf8(`0032want ${STAND_IN}\n`)), headers: [["Content-Type", "application/x-git-upload-pack-request"], GZIP_CE] })),
+    [deny("invalid-action", "placeholder-position", { host: GH, rpc: GATE, git: UPLOAD_GIT })],
   ),
 
   // --- Framing ----------------------------------------------------------------------------------------------------------------
@@ -848,7 +966,7 @@ const ROWS: ConformanceRow[] = [
       ["44k", "malformed pkt-line hex", pushReq(new Uint8Array(Buffer.concat([Buffer.from("zzzz"), Buffer.from(plain).subarray(4)]))), [], null],
     ];
     return cases.map(([id, what, r, requires, sub]) =>
-      row(id, `git-push parse differential: ${what}`, requires, one(r), [deny("invalid-action", sub, { host: GH, kind: "git-push", rpc: GATE })]),
+      row(id, `git-push parse differential: ${what}`, requires, one(r), [deny("invalid-action", sub, { host: GH, kind: "git-push", rpc: GATE, git: PUSH_UNPARSED })]),
     );
   })(),
   // [F104] GET read routes are identity only: a read carrying Content-Encoding: gzip (the plan's "44+").
@@ -868,13 +986,39 @@ const ROWS: ConformanceRow[] = [
       ["45f", "a gzipped 0000", pushReq(gz(latin1("0000")), { headers: [GZIP_CE] }), "invalid-action", "git-push"],
     ] as const
   ).map(([id, what, r, reason, kind]) =>
-    row(id, `negative discovery shape: ${what}`, [], one(r), [deny(reason, null, { host: GH, kind: kind ?? "rest", rpc: GATE })]),
+    row(id, `negative discovery shape: ${what}`, [], one(r), [
+      // 45f is a receive-pack POST with no ref update: a git reply with nothing to echo (side-band 3).
+      deny(reason, null, { host: GH, kind: kind ?? "rest", rpc: GATE, ...(id === "45f" ? { git: PUSH_UNPARSED } : {}) }),
+    ]),
   ),
 
   // --- body() consistency (F98) ------------------------------------------------------------------------------------------------
   row("46", "a body() source that would return different bytes on a second call", [], one(restWrite({ body: ROW46_FIRST, secondBody: ROW46_SECOND }), { rows: [{ status: "approved", action: restAction(ROW46_FIRST) }] }), [
     consumedInject(1, restAction(ROW46_FIRST), ROW46_FIRST),
   ]),
+
+  // --- The git reply's capabilities (CTO R1) ---------------------------------------------------------------------------------
+  // Side-band only when the push asked for it; `ng` lines only when it asked for report-status. Parsed without side-band: the
+  // 403 text reply (git drops it, but nothing else can carry the text). Side-band without report-status: side-band 3.
+  ...(
+    [
+      ["47a", "report-status without side-band: the 403 text reply", ["report-status", "object-format=sha1", "agent=git/2.47.0"], undefined],
+      ["47b", "side-band (1000-byte frames) and report-status", ["report-status", "side-band", "object-format=sha1", "agent=git/2.47.0"], PUSH_GIT],
+      ["47c", "report-status-v2 and side-band-64k", ["report-status-v2", "side-band-64k", "object-format=sha1", "agent=git/2.47.0"], PUSH_GIT],
+      ["47d", "side-band-64k without report-status: side-band 3", ["side-band-64k", "object-format=sha1", "agent=git/2.47.0"], PUSH_UNPARSED],
+    ] as const
+  ).map(([id, what, caps, git]) =>
+    row(id, `a pending push asking ${what}`, [], one(pushReq(pushBody({ caps }))), [
+      createdPending(1, pushAction(undefined, caps), { host: GH, kind: "git-push", ...(git ? { git } : {}) }),
+    ]),
+  ),
+
+  // --- Repository case (CTO R5) ------------------------------------------------------------------------------------------------
+  // Only the owner and repo segments are lowercased, for matching and hashing; the forwarded request-target is the one sent.
+  row("48a", "a REST write naming the repository in mixed case spends the lowercase write's approval", [], one(restWrite({ target: "/repos/Acme/Widgets/pulls" }), { rows: [{ status: "approved", action: restAction() }] }), [
+    consumedInject(1, restAction(), PR_BODY),
+  ]),
+  row("48b", "a REST write naming the repository in mixed case files the lowercase write's action", [], one(restWrite({ target: "/repos/Acme/Widgets/pulls" })), [createdPending(1, restAction())]),
 ];
 
 export const CASES: readonly ConformanceRow[] = Object.freeze(ROWS);

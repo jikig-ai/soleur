@@ -273,26 +273,29 @@ describe("classifyRequest: reads (rows 1, 24, 37, 43)", () => {
     [[["Content-Encoding", "gzip"]] as Headers, new Uint8Array(gzipSync(Buffer.from("0009done\n")))],
     [[["Content-Encoding", "identity"]] as Headers, enc("0009done\n")],
   ])("the upload-pack POST is an inject read (%#)", (headers, body) => {
+    const gzip = headers.some(([, v]) => v === "gzip");
+    // A gzip body comes back decoded, once, for the interceptor's stand-in check (CTO R6).
     expect(classify({ host: GITHUB_HOST, method: "POST", requestTarget: "/acme/widgets.git/git-upload-pack", headers, body })).toEqual({
       outcome: "inject",
       class: "read",
       repository: "acme/widgets",
+      ...(gzip ? { decoded: enc("0009done\n") } : {}),
     });
   });
 
-  // F104: the upload-pack POST decodes gzip with the git-push decoder and limit, so an injected gzip body is one step 3's
-  // stand-in check decoded; GET/HEAD reads are identity only.
+  // F104 (as amended by CTO R6): the upload-pack POST decodes gzip with the git-push decoder and limit, once, and returns the
+  // decoded bytes for the interceptor's stand-in check after the gate; GET/HEAD reads are identity only.
   const uploadPost = (headers: Headers, body: Uint8Array) =>
     classify({ host: GITHUB_HOST, method: "POST", requestTarget: "/acme/widgets.git/git-upload-pack", headers, body });
 
   it("the upload-pack POST gzip body decoding past the cap is body-too-large; exactly the cap is a read (F104)", () => {
     const over = Buffer.alloc(VEND_BODY_CAP_BYTES + 1, 0x41);
     expect(uploadPost([["Content-Encoding", "gzip"]], new Uint8Array(gzipSync(over)))).toEqual({ ...deny("body-too-large"), class: "read" });
-    expect(uploadPost([["Content-Encoding", "gzip"]], new Uint8Array(gzipSync(over.subarray(0, VEND_BODY_CAP_BYTES))))).toEqual({
-      outcome: "inject",
-      class: "read",
-      repository: "acme/widgets",
-    });
+    const atCap = uploadPost([["Content-Encoding", "gzip"]], new Uint8Array(gzipSync(over.subarray(0, VEND_BODY_CAP_BYTES))));
+    expect(atCap).toMatchObject({ outcome: "inject", class: "read", repository: "acme/widgets" });
+    // The decoded bytes, compared as bytes (a deep compare of 3 MiB is too slow).
+    const decoded = atCap.outcome === "inject" ? atCap.decoded : undefined;
+    expect(decoded !== undefined && Buffer.from(decoded).equals(over.subarray(0, VEND_BODY_CAP_BYTES))).toBe(true);
   });
 
   it.each([
@@ -395,10 +398,18 @@ describe("classifyRequest: REST writes (AC-B14, rows 2, 18, 37)", () => {
     ["PUT", "/repos/acme/widgets/pulls/1/merge"],
     ["POST", "/repos/acme/widgets/pulls?draft=true"],
     ["POST", "/repos/acme/widgets/issues/0/comments"],
-    ["POST", "/repos/Acme/Widgets/pulls"],
+    ["POST", "/repos/Acme/Widgets/Pulls"],
     ["Post", "/repos/acme/widgets/pulls"],
   ])("%s %s is unclassified", (method, requestTarget) => {
     expect(write({ method, requestTarget })).toMatchObject(deny("unclassified"));
+  });
+
+  // Review of #13848 (quality P2-b, CTO R5): the owner and repo segments are matched and hashed lowercased; the repository field
+  // and the empty query are unchanged. (The forwarded request-target is the carrier's, never rewritten: conformance row 48a.)
+  it("a mixed-case owner/repo write is a write whose hashed path lowercases only those two segments", () => {
+    const out = write({ requestTarget: "/repos/Acme/Widgets/issues/7/comments" });
+    expect(out).toMatchObject({ outcome: "write", class: "rest", repository: "acme/widgets" });
+    expect(out.outcome === "write" && out.class === "rest" ? out.fields : null).toMatchObject({ path: "/repos/acme/widgets/issues/7/comments", query: "", repository: "acme/widgets" });
   });
 });
 
@@ -446,7 +457,9 @@ describe("classifyRequest: push discovery (AC-L7, rows 8, 9, 45)", () => {
   });
 
   it("a gzipped 0000 is never push-discovery and never a write: no ref update is invalid-action", () => {
-    expect(post(new Uint8Array(gzipSync(Buffer.from("0000"))), { headers: [["Content-Encoding", "gzip"]] })).toEqual({ ...deny("invalid-action"), class: "git-push" });
+    // It parsed (no update, no capability list), so the refusal carries it for the git reply (CTO R1).
+    const out = post(new Uint8Array(gzipSync(Buffer.from("0000"))), { headers: [["Content-Encoding", "gzip"]] });
+    expect(out).toMatchObject({ ...deny("invalid-action"), class: "git-push", push: { updates: [], capabilities: [] } });
   });
 
   it("0000 plus one byte has no parsed update: invalid-action", () => {
@@ -482,7 +495,8 @@ describe("classifyRequest: git push (rows 9, 20, 22, 44)", () => {
   it("an identical gzip body decodes to the same push", () => {
     const plain = post(enc(pushBody()));
     const gz = post(new Uint8Array(gzipSync(Buffer.from(pushBody(), "latin1"))), [["Content-Encoding", "gzip"]]);
-    expect(gz).toEqual(plain);
+    // The same push; the gzip one also returns its decoded bytes (CTO R6).
+    expect(gz).toEqual({ ...plain, decoded: enc(pushBody()) });
   });
 
   it("push options are read when negotiated and reported as sent", () => {
@@ -510,7 +524,11 @@ describe("classifyRequest: git push (rows 9, 20, 22, 44)", () => {
   ])(
     "a push carrying the push option %j is invalid-action (F100)",
     (opt) => {
-      expect(post(enc(pushBody({ caps: "report-status push-options", options: ["ci.skip", opt] })))).toEqual({ ...deny("invalid-action"), class: "git-push" });
+      // A push that parsed carries itself on the refusal, for the git reply's ref lines (CTO R1); an option with a space
+      // fails the parser (push options are printable ASCII with no space), so that one carries none.
+      const out = post(enc(pushBody({ caps: "report-status push-options", options: ["ci.skip", opt] })));
+      expect(out).toMatchObject({ ...deny("invalid-action"), class: "git-push" });
+      expect(out.outcome === "deny" ? out.push?.pushOptions : null).toEqual(opt.includes(" ") ? undefined : ["ci.skip", opt]);
     },
   );
 
@@ -544,7 +562,9 @@ describe("classifyRequest: git push (rows 9, 20, 22, 44)", () => {
       }
       return enc(`${s}0000${PACK}`);
     };
-    expect(post(many(101))).toEqual({ ...deny("invalid-action"), class: "git-push" });
+    const refused = post(many(101));
+    expect(refused).toMatchObject({ ...deny("invalid-action"), class: "git-push" });
+    expect(refused.outcome === "deny" ? refused.push?.updates.length : null).toBe(101);
     expect(post(many(100))).toMatchObject({ outcome: "write", class: "git-push" });
     expect(VEND_PUSH_MAX_UPDATES).toBe(100);
   });

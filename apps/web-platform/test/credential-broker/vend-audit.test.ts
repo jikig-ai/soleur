@@ -143,6 +143,8 @@ describe("the PR-3b1 widening of the closed sets", () => {
     "flag-off", "web-off", "placeholder-position", "framing", "request-target", "web-read-failed",
     // Review of #13848 (obs P2-4): the core's four `internal` sites, told apart.
     "body-shape", "pending-no-id", "create-outcome", "exception",
+    // Review of #13848 (CTO R4, R6): the create's conflict answered an approved row the lookup missed; a stand-in that is not ASCII.
+    "hash-divergence", "stand-in",
   ];
 
   it("exports exactly the interceptor's subreasons", () => {
@@ -159,6 +161,12 @@ describe("the PR-3b1 widening of the closed sets", () => {
     expect(safeVendFields({ subreason: "bad_payload" })).toEqual({ subreason: "bad_payload" });
     reportVendRefusal({ reason: "approval-unavailable", subreason: "bad_payload" });
     expect(h.captureMessage.mock.calls[0]?.[1]).toMatchObject({ tags: { reason: "approval-unavailable", subreason: "bad_payload" } });
+  });
+
+  it("every subreason the vend create can answer is kept: create-mismatch (CTO R4) told apart from bad_payload", () => {
+    for (const v of ["create-mismatch", "bad_payload", "key-unavailable", "create-timeout", "rpc_error", "requester-mismatch", "create-refused:22023"]) {
+      expect(safeVendFields({ subreason: v }), v).toEqual({ subreason: v });
+    }
   });
 
   it("vendSubreason is the audit's own filter: a kept value passes as it is, anything else is `unknown`", () => {
@@ -258,6 +266,8 @@ describe("one emitter", () => {
       "egress-policy.ts",
       "fast-forward.ts",
       "flag.ts",
+      // Review of #13848 (CTO R1): the git-protocol reply encoder, a pure leaf.
+      "git-reply.ts",
       "inject-hosts.ts",
       "intercept-contract.ts",
       "intercept.ts",

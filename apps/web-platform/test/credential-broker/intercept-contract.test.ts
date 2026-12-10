@@ -18,7 +18,7 @@ import type {
 } from "@/server/credential-broker/intercept-contract";
 import type { VendCreateOutcome, VendCreateRequest } from "@/server/credential-broker/vend-create";
 import type { VendBinding, VendDeps } from "@/server/credential-broker/vend-decision";
-import type { VendReason } from "@/server/credential-broker/vend-audit-keys";
+import type { VendReason, VendSubreason } from "@/server/credential-broker/vend-audit-keys";
 import { parseSource } from "../approval/source-scan";
 import ts from "typescript";
 
@@ -76,7 +76,16 @@ describe("contract shapes (type tests)", () => {
     expectTypeOf<InjectClass>().toEqualTypeOf<"read" | "push-discovery" | "git-push" | "rest">();
     expectTypeOf<Variant<"inject">["stripHeaders"]>().toEqualTypeOf<readonly string[]>();
     expectTypeOf<keyof BrokerReply>().toEqualTypeOf<"status" | "contentType" | "body">();
-    expectTypeOf<BrokerReply["contentType"]>().toEqualTypeOf<"text/plain" | "application/json">();
+    // CTO R1: a text or JSON reply is a string; a git-protocol reply on the two git POST legs is bytes.
+    expectTypeOf<BrokerReply["contentType"]>().toEqualTypeOf<
+      "text/plain" | "application/json" | "application/x-git-receive-pack-result" | "application/x-git-upload-pack-result"
+    >();
+    expectTypeOf<Extract<BrokerReply, { body: string }>["contentType"]>().toEqualTypeOf<"text/plain" | "application/json">();
+    expectTypeOf<Extract<BrokerReply, { body: Uint8Array }>["contentType"]>().toEqualTypeOf<
+      "application/x-git-receive-pack-result" | "application/x-git-upload-pack-result"
+    >();
+    // CTO R4: a refusal's subreason is the audit's closed set.
+    expectTypeOf<Variant<"deny">["subreason"]>().toEqualTypeOf<VendSubreason | undefined>();
   });
 
   it("deny never carries pending or no-approval; pending carries only those (F92); pending has no notify", () => {

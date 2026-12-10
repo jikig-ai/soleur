@@ -381,9 +381,13 @@ function isHashableAction(action: CanonicalAction | VendCanonicalAction): boolea
 /** The HMAC key length: HKDF-SHA256's 32-byte output (`hash-key.ts`). Any other length is not a derived key. */
 export const ACTION_HASH_KEY_BYTES = 32;
 
-/** HMAC-SHA256 hex of the canonical text under `key`. A key that is not a 32-byte Buffer fails closed (`key_unavailable`). */
+/**
+ * HMAC-SHA256 hex of the canonical text under `key`. A key that is not a 32-byte Buffer fails closed (`key_unavailable`), and
+ * so does an all-zero one (review of #13848, CTO R4): no HKDF output is all zero, but a zero-filled buffer handed over before the
+ * real key arrived is.
+ */
 export function hmacActionTextWithKey(text: string, key: Buffer): string {
-  if (!Buffer.isBuffer(key) || key.length !== ACTION_HASH_KEY_BYTES) throw new ApprovalCanonicalError("key_unavailable");
+  if (!Buffer.isBuffer(key) || key.length !== ACTION_HASH_KEY_BYTES || key.every((b) => b === 0)) throw new ApprovalCanonicalError("key_unavailable");
   return createHmac("sha256", key).update(text, "utf8").digest("hex");
 }
 

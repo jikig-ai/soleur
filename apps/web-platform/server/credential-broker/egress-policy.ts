@@ -200,7 +200,8 @@ export type PolicyRoute =
  * The method is compared byte for byte.
  */
 export interface PolicyRule {
-  readonly route: PolicyRoute;
+  /** Never `rest-write`: REST writes are `REST_WRITE_RULES`, matched on the repository-case path (CTO R5). */
+  readonly route: Exclude<PolicyRoute, "rest-write">;
   readonly host: GithubInjectHost;
   readonly methods: readonly string[];
   readonly tail: "any" | "nonempty" | readonly string[];
@@ -254,7 +255,16 @@ function queryMatches(want: PolicyRule["query"], query: string | null): boolean 
  *   `not-allowlisted` / `outside-allowlist`), with the resolved lowercase repository. The caller checks the session
  *   allowlist; this function never sees it.
  */
-export type PolicyMatch = { route: "graphql" } | { route: "unresolved" } | { route: PolicyRoute | "unmatched" | "cross-repository"; repository: string };
+export type PolicyMatch =
+  | { route: "graphql" }
+  | { route: "unresolved" }
+  | { route: Exclude<PolicyRoute, "rest-write"> | "unmatched" | "cross-repository"; repository: string }
+  /**
+   * `path`: the request path with ONLY its owner and repo segments lowercased (review of #13848, quality P2-b, CTO R5). It is
+   * what the write is matched against and what its action hashes, so a mixed-case `gh` path hashes as the lowercase one. It is
+   * never forwarded: the carrier forwards the request-target exactly as sent.
+   */
+  | { route: "rest-write"; repository: string; path: string };
 
 /**
  * A compare (`/repos/{o}/{r}/compare/{basehead}`) whose head or base names another repository with `owner:` (in any percent
@@ -263,6 +273,12 @@ export type PolicyMatch = { route: "graphql" } | { route: "unresolved" } | { rou
  */
 function isCrossRepositoryCompare(rest: readonly string[]): boolean {
   return decodePercent(rest[0] ?? "").toLowerCase() === "compare" && rest.slice(1).some((seg) => decodePercent(seg).includes(":"));
+}
+
+/** The path with only the owner and repo segments lowercased; every other segment byte for byte. */
+function repositoryCasePath(host: GithubInjectHost, segments: readonly string[]): string {
+  const at = REPO_PREFIX[host].length;
+  return `/${segments.map((seg, i) => (i === at || i === at + 1 ? seg.toLowerCase() : seg)).join("/")}`;
 }
 
 export function matchPolicy(host: GithubInjectHost, method: string, target: RequestTarget): PolicyMatch {
@@ -276,8 +292,9 @@ export function matchPolicy(host: GithubInjectHost, method: string, target: Requ
       return { route: r.route, repository };
     }
   }
-  if (REST_WRITE_RULES.some((r) => r.host === host) && target.query === null && isVendRestEndpoint(method, target.path, repository)) {
-    return { route: "rest-write", repository };
+  if (REST_WRITE_RULES.some((r) => r.host === host) && target.query === null) {
+    const path = repositoryCasePath(host, target.segments);
+    if (isVendRestEndpoint(method, path, repository)) return { route: "rest-write", repository, path };
   }
   return { route: "unmatched", repository };
 }
