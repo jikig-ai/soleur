@@ -180,6 +180,16 @@ resource "cloudflare_zero_trust_tunnel_cloudflared_config" "web" {
       condition     = !contains(var.tunnel_connector_holders, "bastion") || contains(["web-1", "bastion"], local.jump_holder)
       error_message = "While var.tunnel_connector_holders holds bastion, local.jump_holder must be web-1 or bastion (#12867 F15): the bastion connector's rows reach only web-1's tcp/22 and its own sshd."
     }
+    # (#12867 C-a, F10/F15, #13894 review ruling H) While the bastion holds a connector, the deploy. and registry.
+    # origins are rows its nft admits (local.bastion_connector_origins): a PR that moves either drops bastion from the
+    # holders first (the revert-and-drain path), never leaves the bastion's share answering 502. Here only, not twinned
+    # on hcloud_server.bastion: the per-merge apply plans this resource on every merge against both files, and a
+    # bastion reference to local.tunnel_origin_deploy would fail every bastion plan once web-1 leaves var.web_hosts
+    # (try() cannot catch another local's evaluation error; measured on jump_locals_follow_a_third_web_host).
+    precondition {
+      condition     = !contains(var.tunnel_connector_holders, "bastion") || try(contains(local.bastion_connector_origins, trimprefix(local.tunnel_origin_deploy, "http://")) && contains(local.bastion_connector_origins, trimprefix(local.tunnel_origin_registry, "tcp://")), false)
+      error_message = "While var.tunnel_connector_holders holds bastion, the tunnel's deploy. and registry. origins must be in local.bastion_connector_origins (#12867 F10/F15): drop bastion from the holder set before moving an origin."
+    }
   }
 }
 

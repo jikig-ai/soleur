@@ -530,6 +530,8 @@ write_files:
       TimeoutStopSec=45
       Restart=on-failure
       RestartSec=10
+      RestartSteps=5
+      RestartMaxDelaySec=10min
       NoNewPrivileges=yes
       ProtectSystem=strict
       ProtectHome=yes

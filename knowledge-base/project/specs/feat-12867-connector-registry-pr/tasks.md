@@ -65,8 +65,27 @@ Panel: 2 design seats + 9 seats + structural map. CI reds fixed in `308b758ce6`.
 - [ ] R6 (A) Identity over an infra-only Sentry project: `sentry_project` + `sentry_key` in `infra/sentry/`, the DSN
   into Doppler `prd_terraform` only, `var.bastion_identity_dsn` rendered only in the connector block, `send()` to it,
   the guard queries that project; precondition: while holders has bastion the DSN parses and its project differs.
+  CTO plumbing sub-ruling (b), superseding "Doppler": the Sentry root outputs the key's DSN `sensitive = true`; the
+  main root reads it with `data "terraform_remote_state"` (same R2 bucket, key web-platform/sentry/terraform.tfstate)
+  under `count = contains(var.tunnel_connector_holders, "bastion") ? 1 : 0`, as
+  `try(data.terraform_remote_state.sentry[0].outputs.bastion_identity_dsn, "")`; never nonsensitive(); only inside
+  the connector block; an empty value fails the precondition while bastion is a holder. The guard's project slug is a
+  committed literal (`bastion-identity`) pinned by a test against the Sentry root's project. Project + key ship in
+  C-a (applied by apply-sentry-infra.yml at merge). Rejected: Doppler write (DOPPLER_TOKEN_TF to a new workflow), the
+  sentry provider in the main root (SENTRY_AUTH_TOKEN in every per-merge apply).
 - [ ] R7 (E) Web route's F8 step executed under stubs (args pinned, refusal exits, `|| true` refused); plan-based
   guard: every CI route applying a saved web-platform plan runs the guard once per deleted bastion/web server.
+  CTO sub-ruling (option 1, wire ALL web-platform-root saved-plan applies in C-a; ~18 in apply-web-platform-infra.yml
+  plus bastion-host-create/replace, deploy-pipeline-fix, git-data-root-key; cf-lb-overlay if it is this root):
+  `bash tests/scripts/lib/bastion-host-replace-gate.sh connector-guard-plan <planfile>` runs `terraform show -json`.
+  1 any failure (show fails, no resource_changes array) refuses; 2 the exact plan file the apply uses, guard first,
+  same job; 3 a delete is any actions containing "delete" on hcloud_server.bastion / hcloud_server.web["web-<n>"]
+  (module-prefixed too), another web key refuses; 4 bastion pin = change.before.id, never `none` for a delete;
+  5 census read once, every host judged, any refusal refuses; 6 sweep refuses an apply in this root without the guard
+  before it, an apply without a saved plan file, `|| true`, continue-on-error, `if: always()` on the guard step;
+  7 composite actions scanned, other roots excluded by working-directory via an explicit list (unknown root fails);
+  8 executed row for the per-merge job: no delete passes with zero reads and no CF_API_TOKEN; a stubbed web-2
+  delete with a refusing guard exits non-zero before the apply. `[ack-destroy]` does not bypass it.
 - [ ] R8 Census suite: instrument self-test + `MIN_CASES` outside `assert_eq` (test-design P2).
 - [ ] R9 P3 batch: runbook/issue-body remedies (agent-native F1-F7), title dedupe + close-all (history F2, DI P3),
   restored create-vs-replace text, ADR-327 citations/amendments (arch 3-6, history F1), R10 step 0, id-unit rows,

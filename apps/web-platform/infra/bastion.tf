@@ -154,11 +154,9 @@ resource "hcloud_server" "bastion" {
 
   user_data = local.bastion_user_data
 
-  # (#12867 C-a, F17) A replace or destroy first asks the guest to shut down (ACPI), so systemd stops the connector unit
-  # and cloudflared drains its in-flight streams within its 30 s grace; new requests go to the web host's connector.
-  # Not verified until the first drain replace: that a destroy honours the prior state's value, and how long Hetzner
-  # waits for the shutdown.
-  shutdown_before_deletion = true
+  # (#12867 F17) shutdown_before_deletion lands with C-b, not here: no per-merge apply targets this server, so the
+  # in-place diff would hold scheduled-terraform-drift.yml red from C-a's merge to C-b's activation replace, and the
+  # flag protects nothing while the bastion holds no connector (#13894 review, CTO ruling G).
 
   lifecycle {
     # (#12867 J-a, F5, Guard 3) No plan of the bastion passes unless the committed pin equals the Terraform key. A plan
