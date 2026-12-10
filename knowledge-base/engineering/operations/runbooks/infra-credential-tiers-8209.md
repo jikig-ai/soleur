@@ -852,14 +852,19 @@ present copy); a loader from before that change still prints them. Recovery ref:
   `soleur-deploy-channel` (that arm never reads the R2 values, so it cannot compare them; it does
   skip a lower-case R2 or App-runtime key name), and a copy under a name that does not contain
   `CF_API_TOKEN_R2` (say `CF_R2`) while no stem copy with its value is in the payload: a job that does
-  not opt in has no value to compare it with, so it exports it. The bound in force: the
-  `apps/web-platform/infra` leg of `scheduled-terraform-drift.yml` opts in and runs twice daily
-  (Inngest dispatches it at 06:00 and 18:00 UTC), so it refuses such a copy by value as
-  `r2_account_tokens_aliased` within about 12 hours, sooner if an opted-in push apply runs first. That
-  refusal files no issue: the drift job's issue filer (`Create or update drift issue`) keys on the plan
-  step's exit code, and a loader refusal stops the leg before the plan runs (the loader step has no
-  `id:`). It reaches only the leg's error email (`Email notification (drift/error)`) and the Sentry
-  check-in's `status=error`. Routing it to an issue is #13912.
+  not opt in has no value to compare it with, so it exports it. The detection bound in force: the
+  `apps/web-platform/infra` leg of `scheduled-terraform-drift.yml` opts in and runs twice daily, so
+  within about 12 hours (sooner if an opted-in push apply runs first) it refuses as
+  `r2_account_tokens_aliased` a stemless key whose value equals a live isolated value, or a stem copy
+  in the same payload. A stemless key holding a superseded but unrevoked token matches nothing, and
+  no check compares it (#13912). Refusing stops only that leg: every job that does not opt in keeps
+  exporting the copy until someone deletes the key, and while it stays the leg's plan and token-drift
+  scan do not run. That refusal files no issue: the drift job's issue filer (`Create or update drift
+  issue`) keys on the plan step's exit code, and a loader refusal stops the leg before the plan runs
+  (the loader step has no `id:`). Its signals are the leg's generic `[ERROR] Terraform init failed`
+  email (`Email notification (drift/error)`; it does not name the verdict), which is the persistent
+  channel, and a Sentry check-in `status=error` on a monitor slug the sibling legs share, so a
+  sibling's `ok` can clear it (#13538). Routing it to an issue is #13912.
   *Since #13909 (2026-12-10) the deploy-channel arm skips any key whose upper-cased name contains
   `CF_API_TOKEN_R2`, silently: that arm has no `r2_broad_copy_present` warning.*
 

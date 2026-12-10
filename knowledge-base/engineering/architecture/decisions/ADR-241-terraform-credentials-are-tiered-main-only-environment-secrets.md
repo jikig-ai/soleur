@@ -1641,7 +1641,7 @@ only in `soleur-r2-account-tokens/prd`. The first push apply after the delete (r
   included): the export skips it and `r2_broad_copy_present` names it. (Run 48568379728, on the previous loader,
   showed the two exact names absent after R2-O4.) A copy under a name without that stem (say `CF_R2`) is still
   exported to every job that does not opt in, which never reads the isolated value and so cannot compare. The
-  twice-daily `scheduled-terraform-drift.yml` web leg opts in and already refuses such a copy by value
-  (`r2_account_tokens_aliased`); that refusal reaches the leg's error email and Sentry check-in but files no issue,
-  because the drift issue filer keys on the plan step. Routing it to an issue is #13912. The remaining
+  detection bound in force: the twice-daily `scheduled-terraform-drift.yml` web leg detects, by value, such a copy
+  of a live isolated value; it does not end the exposure, and routing its refusal to an issue is #13912 (mechanics:
+  the runbook's `r2_account_tokens_aliased` entry). The remaining
   Doppler-level route is two-hop: `DOPPLER_TOKEN_TF`, still delivered to 35 jobs, can read every project (#13790).
