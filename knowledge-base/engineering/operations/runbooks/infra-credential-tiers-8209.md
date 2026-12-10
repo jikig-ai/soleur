@@ -1612,8 +1612,11 @@ directory cannot load into a process holding both tokens) and prints names and t
   the loader's comparison set: the two isolated values plus the non-empty values of the broad stem
   keys. A broad stem key is never itself reported as an alias. An opted-in job refuses such a key as
   `r2_account_tokens_aliased`, and so does a job that does not opt in when a stem copy with that value
-  is in the payload. Delete each, after the same rotate or verify-and-revoke step as the value it
-  holds.
+  is in the payload. Each is tagged, names only: `=equal:<NAME>` when it holds a live isolated value,
+  else `=as:<COPY>[,<COPY>...]` naming the broad stem copies that hold the same value. Then delete it,
+  after:
+  - `=equal:<NAME>`: rotate that token, as for an `=equal:<NAME>` copy.
+  - `=as:<COPY>`: follow that copy's own tag on the `r2-broad-copies:` line.
 
 A clean pair prints `r2-broad-copies: none` and `r2-aliases: none`, and exits 0. If the isolated
 project does not hold two distinct non-empty values, it also prints `isolated: want 2 distinct
@@ -1636,7 +1639,8 @@ copies = {k: v for k, v in b.items() if stem in up(k) and v}
 tag = lambda v: "=equal:" + ",".join(sorted(n for n, x in iso.items() if x == v)) if v in vals else "=differs"
 c = sorted(k + tag(v) for k, v in copies.items())
 cmp = vals | set(copies.values())
-m = sorted(k for k, v in b.items() if stem not in up(k) and v in cmp)
+atag = lambda v: tag(v) if v in vals else "=as:" + ",".join(sorted(k for k, x in copies.items() if x == v))
+m = sorted(k + atag(v) for k, v in b.items() if stem not in up(k) and v in cmp)
 print("r2-broad-copies:", " ".join(c) or "none"); print("r2-aliases:", " ".join(m) or "none")
 if len(vals) != 2: print("isolated: want 2 distinct non-empty values, got", len(vals))
 sys.exit(1 if (c or m or len(vals) != 2) else 0)'
