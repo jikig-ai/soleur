@@ -1,6 +1,6 @@
 # Tasks: Rebalance K=12 test-scripts shards (#13849)
 
-Plan: [2026-12-10-ci-rebalance-k12-test-scripts-shards-plan.md](../../plans/2026-12-10-ci-rebalance-k12-test-scripts-shards-plan.md)
+Plan: [2026-12-10-ci-rebalance-k12-test-scripts-shards-plan.md](../../../plans/2026-12-10-ci-rebalance-k12-test-scripts-shards-plan.md)
 Decisions: [decision-challenges.md](./decision-challenges.md)
 
 ## Phase 1: Fresh Timing Capture & Dual-Group Regeneration
