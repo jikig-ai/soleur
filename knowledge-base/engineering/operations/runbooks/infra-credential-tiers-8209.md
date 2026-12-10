@@ -573,7 +573,7 @@ the old value is still valid.
 | # | Credential | Where the new value lands | Canary | The old value's negative probe (AC16) |
 |---|---|---|---|---|
 | 1 | Hetzner read/write token | `HCLOUD_TOKEN` in `soleur-infra-privileged/prd` | O4 | `GET /v1/servers` with the old token returns `401` |
-| 2 | `CF_API_TOKEN_R2` | `soleur-r2-account-tokens/prd` only. *Dated note, 2026-12-10 (#13873): since R2-O3 (#13623) the copy the loader delivers is the one in `soleur-r2-account-tokens/prd`; set the new value there, and until R2-O4 also here [here = `soleur-infra-privileged/prd`] (check 4 of `r2_premerge_checks` must then print `equal`); after R2-O4 set it only there and never re-create this copy.* *Update 2026-12-10: R2-O4 done (#13909); `r2_premerge_checks` is retired.* | O4 | the old token fails `GET /user/tokens/verify` |
+| 2 | `CF_API_TOKEN_R2` | `soleur-r2-account-tokens/prd` only. *Dated note, 2026-12-10 (#13873): since R2-O3 (#13623) the copy the loader delivers is the one in `soleur-r2-account-tokens/prd`; set the new value there, and until R2-O4 also here (check 4 of `r2_premerge_checks` must then print `equal`); after R2-O4 set it only there and never re-create this copy.* *Update 2026-12-10: R2-O4 done (#13909); `r2_premerge_checks` is retired.* *Dated note, 2026-12-10 (#13909): in the #13873 note above, "here" means `soleur-infra-privileged/prd`.* | O4 | the old token fails `GET /user/tokens/verify` |
 | 3 | `DOPPLER_TOKEN_TF` (a new **personal** token, then revoke the old one) | `DOPPLER_TOKEN_TF` in `soleur-infra-privileged/prd` | O4 | `doppler me` with the old token returns `401` |
 | 4 | the read/write R2 state key (`TF_STATE_AWS_*`) | `TF_STATE_AWS_*` in `soleur-infra-privileged/prd` | O4, whose apply writes state | the old pair's `PutObject` to a scratch key returns `403` |
 | 5 | **the `soleur-ai` App key that `prd_terraform` held** — deleted in the App's settings | nowhere; it is a delete, not a rotation | O4 must already be green | a JWT signed with the old Terraform key returns `401` from `GET /app` |
@@ -772,8 +772,7 @@ present copy); a loader from before that change still prints them. Recovery ref:
   contain `R2_NAME_STEM` (`CF_API_TOKEN_R2`), so the export skip, the alias exclusion and the
   `r2_broad_copy_present` warning would all miss that name. Checked before any Doppler call and
   before anything is written to `$GITHUB_ENV`; no Doppler or secret change can cause it. Fix: correct
-  the constants `R2_NAMES` or `R2_NAME_STEM` in `.github/actions/infra-credentials/action.yml`
-  (loader row r2.14 pins the check).
+  the constants `R2_NAMES` or `R2_NAME_STEM` in `.github/actions/infra-credentials/action.yml`.
 - `r2_account_tokens_absent project=<p> missing=<names>` — opted in, but the named token(s) are not in
   that project's `prd` config (since #13623-B, `soleur-r2-account-tokens`). Nothing was delivered. Fix:
   re-mint the missing token into that project, under its own go-ahead (`CF_API_TOKEN_R2`: §Rotation
