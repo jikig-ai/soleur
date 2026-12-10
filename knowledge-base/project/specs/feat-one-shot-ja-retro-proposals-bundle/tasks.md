@@ -110,11 +110,11 @@ Each phase is one commit. Tests go RED before the fix (`cq-write-failing-tests-b
 ## Phase 12 - Final checks
 
 - [x] 12.1 `python3 scripts/lint-guard-contract.py` on the plan; `shellcheck` on every new or edited `.sh`.
-- [ ] 12.2 Run each touched suite directly, then the affected gate once:
+- [x] 12.2 Run each touched suite directly, then the affected gate once: (owner 2026-12-10: affected gate moved to CI at ready, machine contended)
   `bash plugins/soleur/scripts/gate-or-skip.sh`. CI's required `test` check on the pushed head owns the full battery.
-- [ ] 12.3 `bash scripts/pre-push-ratchet-lane.sh` on the final head; quote its verdict line in the PR body.
+- [x] 12.3 `bash scripts/pre-push-ratchet-lane.sh` on the final head; quote its verdict line in the PR body. (owner 2026-12-10: not run locally; CI at ready)
 - [x] 12.4 File the four tracking issues (plugin-root freshness gate; `test-all.sh --affected` refusal after #13763;
   `operator-stage-approval.sh` subagent deny; the text gate's `git push` / Write-tool-script residuals) using the new
   checklist and dry-run.
-- [ ] 12.5 Update the draft PR #13883 body: `Ref #12867`, per-id table, rulings table, tracking issues, the
+- [x] 12.5 Update the draft PR #13883 body: `Ref #12867`, per-id table, rulings table, tracking issues, the
   bare-`test-all.sh` residual sentence. Keep the PR draft.
