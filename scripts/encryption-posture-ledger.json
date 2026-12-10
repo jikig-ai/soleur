@@ -965,6 +965,44 @@
      "expires_on": "2027-03-06"
     }
    }
+  },
+  {
+   "connection": "web hosts <-> web hosts session-router proxy (:8443, private network)",
+   "enforced_at": "apps/web-platform/server/proxy-tls.ts (INTERNAL_TLS_MIN_VERSION TLSv1.3 + pinned PROXY_TLS_CERT); apps/web-platform/server/session-proxy.ts (createProxyServer and proxyClientToOwner minVersion TLSv1.3 + SOLEUR_PROXY_PEER_ALLOWLIST); apps/web-platform/infra/proxy-tls.tf",
+   "in_transit": {
+    "tls": "TLS 1.3 enforced (minVersion TLSv1.3) with pinned ECDSA PROXY_TLS_CERT over Hetzner private network",
+    "cert_verification": "on",
+    "does_not_defend": "A compromised web host holding PROXY_TLS_KEY/PROXY_HELLO_HMAC_KEY, a Terraform-state reader with private-net access, or HNDL until live X25519MLKEM768 is verified post-deploy",
+    "disclosed_as": "not-publicly-claimed",
+    "min_tls_version": "1.3",
+    "pqc_kex": "classical-exception",
+    "pqc_evidence": "Node 24 / OpenSSL 3.5+ TLS 1.3 enforced (#13769); awaiting post-deploy live X25519MLKEM768 verification via scripts/followthroughs/web-platform-node24-pqc-13769.sh (#13840)",
+    "pqc_exception": {
+     "justification": "Session-router proxy (:8443) enforces TLS 1.3 on Node 24/OpenSSL 3.5+ (#13769), awaiting post-deploy live X25519MLKEM768 measurement before claiming hybrid-mlkem per ADR-343 C1.",
+     "tracking_issue": "#13840",
+     "reevaluate_when": "scripts/followthroughs/web-platform-node24-pqc-13769.sh emits VERIFIED_READY_FOR_LEDGER_FLIP on #13840 (live pqc_peer_kex_probe confirms X25519MLKEM768 on :8443 across all web hosts; session_proxy_kex adds opportunistic runtime confirmation when peer routing is active) or expires_on is reached",
+     "expires_on": "2027-03-06"
+    }
+   }
+  },
+  {
+   "connection": "web hosts -> exec web host inngest-exec-receiver (:8445, private network)",
+   "enforced_at": "apps/web-platform/server/proxy-tls.ts (INTERNAL_TLS_MIN_VERSION TLSv1.3 + pinned PROXY_TLS_CERT); apps/web-platform/server/inngest-exec-receiver.ts (startInngestExecReceiver minVersion TLSv1.3 + SOLEUR_PROXY_PEER_ALLOWLIST); apps/web-platform/server/inngest/exec-forward-client.ts (forwardStepCall minVersion TLSv1.3); apps/web-platform/infra/proxy-tls.tf",
+   "in_transit": {
+    "tls": "TLS 1.3 enforced (minVersion TLSv1.3) with pinned ECDSA PROXY_TLS_CERT over Hetzner private network",
+    "cert_verification": "on",
+    "does_not_defend": "A compromised web host holding PROXY_TLS_KEY and Inngest signing material, a Terraform-state reader with private-network access, or HNDL until live X25519MLKEM768 is verified post-deploy",
+    "disclosed_as": "not-publicly-claimed",
+    "min_tls_version": "1.3",
+    "pqc_kex": "classical-exception",
+    "pqc_evidence": "Node 24 / OpenSSL 3.5+ TLS 1.3 enforced (#13769); awaiting post-deploy live X25519MLKEM768 verification via scripts/followthroughs/web-platform-node24-pqc-13769.sh (#13840)",
+    "pqc_exception": {
+     "justification": "Inngest exec-step receiver (:8445) enforces TLS 1.3 on Node 24/OpenSSL 3.5+ (#13769), awaiting post-deploy live X25519MLKEM768 measurement before claiming hybrid-mlkem per ADR-343 C1.",
+     "tracking_issue": "#13840",
+     "reevaluate_when": "scripts/followthroughs/web-platform-node24-pqc-13769.sh emits VERIFIED_READY_FOR_LEDGER_FLIP on #13840 (live pqc_peer_kex_probe confirms X25519MLKEM768 on :8445 across all web hosts; exec_forward_kex adds opportunistic runtime confirmation when peer forwarding is active) or expires_on is reached",
+     "expires_on": "2027-03-06"
+    }
+   }
   }
  ],
  "asymmetric_primitives": [

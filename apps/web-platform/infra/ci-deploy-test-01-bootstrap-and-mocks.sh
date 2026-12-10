@@ -694,6 +694,26 @@ if [[ "${1:-}" == "exec" && "$*" == *"RELAY_PROBE_PEER="* ]]; then
   printf '%s' "${MOCK_RELAY_PROBE_OUT:-}"
   exit "${MOCK_RELAY_PROBE_RC:-0}"
 fi
+# #13769 PQC post-swap probes: intercepted ahead of MOCK_EXEC_ALL_LOG and MOCK_DOCKER_MODE
+# so existing deploy trace/seq/exec-log assertions stay untouched.
+if [[ "${1:-}" == "exec" && "$*" == *"PQC_RUNTIME_PROBE=1"* ]]; then
+  printf '%s\n' "$*" | tr '\n' ' ' | sed 's/ $//' >> "${MOCK_PQC_RUNTIME_LOG:-/dev/null}"
+  if [[ -n "${MOCK_PQC_RUNTIME_OUT+x}" ]]; then
+    printf '%s' "$MOCK_PQC_RUNTIME_OUT"
+  else
+    printf 'v24.23.0 3.5.9\nOpenSSH_10.0p2 Debian-7, OpenSSL 3.5.9\nyes\n'
+  fi
+  exit "${MOCK_PQC_RUNTIME_RC:-0}"
+fi
+if [[ "${1:-}" == "exec" && "$*" == *"PQC_PEER_KEX_PEER="* ]]; then
+  printf '%s\n' "$*" | tr '\n' ' ' | sed 's/ $//' >> "${MOCK_PQC_PEER_KEX_LOG:-/dev/null}"
+  if [[ -n "${MOCK_PQC_PEER_KEX_OUT+x}" ]]; then
+    printf '%s' "$MOCK_PQC_PEER_KEX_OUT"
+  else
+    printf '8443 TLSv1.3 X25519MLKEM768 ok\n8445 TLSv1.3 X25519MLKEM768 ok\n'
+  fi
+  exit "${MOCK_PQC_PEER_KEX_RC:-0}"
+fi
 
 # #9871 canary DIAG bundle. The bundle is ONE `docker exec ... /bin/sh -c <script> soleur-canary-diag`;
 # the trailing literal is `$0` inside the script and is the token this arm keys on. It sits BEFORE the
@@ -1675,6 +1695,20 @@ case "$URL" in
     source "${CURL_W_PROFILES_FILE:-$CURLW_FIXTURE}" || exit 98
     curlw_print "${MOCK_IL_SELFGATE_PROFILE:-ok200}" "$WFMT"
     exit $?
+    ;;
+  *"/internal/metrics"*)
+    # #13769: loopback /internal/metrics read by pqc_runtime_probe. Default returns
+    # settled X25519MLKEM768 on attempt 1 so normal deploy tests incur zero sleep calls.
+    if [[ -n "${MOCK_CURL_INTERNAL_METRICS_RC:-}" && "${MOCK_CURL_INTERNAL_METRICS_RC}" != "0" ]]; then
+      exit "${MOCK_CURL_INTERNAL_METRICS_RC}"
+    fi
+    if [[ -n "${MOCK_CURL_INTERNAL_METRICS_OUT+x}" ]]; then
+      write_body "$MOCK_CURL_INTERNAL_METRICS_OUT"
+    else
+      write_body '{"openssl":"3.5.9","origin_tls_kex_cap":"X25519MLKEM768"}'
+    fi
+    if [[ "$WANT_HTTP_CODE" == "1" ]]; then echo "200"; fi
+    exit 0
     ;;
   *"/health"*)
     write_body "OK"

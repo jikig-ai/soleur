@@ -39,7 +39,7 @@ beforeAll(() => {
   );
   mkdirSync(path.join(root, "app/dist/server"), { recursive: true });
   bundle = path.join(root, "app/dist/server/index.cjs");
-  const b = spawnSync(ESBUILD, [probe, "--bundle", "--platform=node", "--target=node22", `--outfile=${bundle}`, "--log-level=error"], {
+  const b = spawnSync(ESBUILD, [probe, "--bundle", "--platform=node", "--target=node24", `--outfile=${bundle}`, "--log-level=error"], {
     encoding: "utf8",
   });
   if (b.status !== 0) throw new Error(`esbuild failed: ${b.stderr.slice(0, 500)}`);
