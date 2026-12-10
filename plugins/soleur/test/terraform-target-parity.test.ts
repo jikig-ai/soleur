@@ -177,8 +177,8 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 540 -> 546 (#13826 panel 6, +6): P5j-P5o (one lexer state for the stripper and the lexer: a comment or a URL on the
 // closing line of a multi-line `${…}`; only the graded -out=tfplan plan's targets count; an odd `"` in heredoc text; a `.` split inside `${…}`; a mention after a multi-line `${…}`). Exact: 546.
 // 546 -> 548 (#13826 panel 7, +2): P5p-P5q (a `.` split inside a heredoc interpolation; a comment inside `${…}`).
-// Exact: grep -cE '^\s*test\(' = 548.
-const TEST_FLOOR = 548;
+// Exact: 548. 548 -> 549 (verification seat, +1): P5r (a heredoc comment ending in `word.`). Exact: grep -cE '^\s*test\(' = 549.
+const TEST_FLOOR = 549;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -13399,16 +13399,19 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
     if (found === null) { v.push(`reach(d): ${addr} is walked but no resource block for it was found`); continue; }
     // Heredoc bodies kept whole (stripCommentsKeepHeredoc), and blanks around a `.` closed up: HCL reads `a . b . c` as
     // `a.b.c`.
-    // Across newlines too: a reference split at its `.` inside a heredoc interpolation is still one (#13826 panel 7);
-    // joining can only add matches.
-    const body = found.replace(/\s*\.\s*/g, ".");
+    // Across newlines too: a reference split at its `.` inside a heredoc interpolation is still one (#13826 panel 7).
+    // Read BOTH joins: the cross-line one alone could fuse a heredoc comment's final `word.` with the next line's
+    // reference and lose it, so the same-line text is kept alongside and joining can only add matches.
+    const body = `${found.replace(/[ \t]*\.[ \t]*/g, ".")}\n${found.replace(/\s*\.\s*/g, ".")}`;
+    const once = new Set<string>();
+    const red = (msg: string) => { if (!once.has(msg)) { once.add(msg); v.push(msg); } };
     // A module or data source is a path -target follows that this walk cannot: RED when the body names a DECLARED one
     // (heredoc text such as `tar -xzf data.tar.gz` or JS `module.exports` names none). A provider = meta-argument is
     // read from the body's structure (heredoc bodies blanked), so an rclone `provider = …` line in a script is not one.
-    for (const m of body.matchAll(/\bmodule\.([A-Za-z_][A-Za-z0-9_-]*)/g)) if (declaredMods.has(m[1])) v.push(`reach(d): ${addr} references module.${m[1]}, which the walk cannot follow`);
-    for (const m of body.matchAll(/(?<![\w./$-])data\.([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)/g)) if (declaredData.has(`${m[1]}.${m[2]}`)) v.push(`reach(d): ${addr} references data.${m[1]}.${m[2]}, which the walk cannot follow`);
+    for (const m of body.matchAll(/\bmodule\.([A-Za-z_][A-Za-z0-9_-]*)/g)) if (declaredMods.has(m[1])) red(`reach(d): ${addr} references module.${m[1]}, which the walk cannot follow`);
+    for (const m of body.matchAll(/(?<![\w./$-])data\.([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)/g)) if (declaredData.has(`${m[1]}.${m[2]}`)) red(`reach(d): ${addr} references data.${m[1]}.${m[2]}, which the walk cannot follow`);
     // An ephemeral block (Terraform 1.10+) is a dependency path too: its body and depends_on are not walked here.
-    for (const m of body.matchAll(/(?<![\w./$-])ephemeral\.([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)/g)) if (declaredEph.has(`${m[1]}.${m[2]}`)) v.push(`reach(d): ${addr} references ephemeral.${m[1]}.${m[2]}, which the walk cannot follow`);
+    for (const m of body.matchAll(/(?<![\w./$-])ephemeral\.([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)/g)) if (declaredEph.has(`${m[1]}.${m[2]}`)) red(`reach(d): ${addr} references ephemeral.${m[1]}.${m[2]}, which the walk cannot follow`);
     const shape = addr.startsWith("local.") ? "" : (tfResourceBody(stripped, addr) ?? "");
     if (/(?:^|\n)[ \t]*provider[ \t]*=/.test(shape)) v.push(`reach(d): ${addr} sets a provider = meta-argument, which the walk cannot follow`);
     for (const m of body.matchAll(/\blocal\.([A-Za-z_][A-Za-z0-9_-]*)/g)) stack.push(`local.${m[1]}`);
@@ -14468,6 +14471,14 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
   test("P5q: a comment inside a multi-line `${…}` is a comment: its `}` does not move the state (RED: the reached list grows)", () => {
     const line = 'input = "${format("%s %s", jsonencode({\n    # keys sorted; see the } note in README\n    a = 1\n  }), "https://h/${hcloud_volume.pr16_evil.id}")}"';
     expect(added(wfDoc, withFail2ban(line, N_VOL("pr16_evil")))).toEqual(grown("hcloud_volume.pr16_evil"));
+  });
+
+  test("P5r: a heredoc comment ending in `word.` does not swallow the next line's reference (RED either way)", () => {
+    const h = 'input = <<-EOT\n    ${join(",", [\n      # the volume for web_probes.\n      hcloud_volume.pqh_evil.id,\n    ])}\n  EOT';
+    expect(added(wfDoc, withFail2ban(h, N_VOL("pqh_evil")))).toEqual(grown("hcloud_volume.pqh_evil"));
+    const dataDecl = '\ndata "hcloud_image" "pqi" {\n  name = "x"\n}\n';
+    const i = 'input = <<-EOT\n    ${join(",", [\n      # pin the image.\n      data.hcloud_image.pqi.id,\n    ])}\n  EOT';
+    expect(added(wfDoc, withFail2ban(i, dataDecl))).toEqual(["reach(d): terraform_data.fail2ban_tuning references data.hcloud_image.pqi, which the walk cannot follow"]);
   });
 
   test("P5g: a local defined twice is RED (the walk would read only one definition)", () => {
