@@ -181,6 +181,7 @@ plugins/soleur/skills/review/test/emit-review-trailer.test.sh	5286	measured
 plugins/soleur/skills/review/test/ensure-semgrep.test.sh	219	measured
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	870	measured
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	32284	measured
+plugins/soleur/skills/review/test/semgrep-custom-rules.test.sh	1658	floor
 plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh	25615	measured
 plugins/soleur/skills/session-retrospective-compound/test/retrospective-redact.test.sh	1384	measured
 plugins/soleur/skills/skill-security-scan/test/argv-ceiling.test.sh	459	measured
@@ -220,6 +221,7 @@ plugins/soleur/test/ci-test-aggregator-diagnosis.test.sh	2282	measured
 plugins/soleur/test/ci-webplat-mutations-skip.test.sh	7771	measured
 plugins/soleur/test/claude-code-action-auth.test.sh	792	measured
 plugins/soleur/test/cloud-init-strip-helpers-mutation.test.sh	4734	measured
+plugins/soleur/test/cloudflare-pqc-guard.test.sh	1658	floor
 plugins/soleur/test/cloudflare-readonly.test.sh	470538	measured
 plugins/soleur/test/codeql-main-alert-gate-workflow-wiring.test.sh	5739	measured
 plugins/soleur/test/codeql-main-alert-gate.test.sh	30761	measured
@@ -477,6 +479,7 @@ scripts/followthrough-varq-ban	58320	measured
 scripts/followthrough-varq-ban-live	2657	measured
 scripts/followthroughs/archive-kb-staged-rename-9136	1237	measured
 scripts/followthroughs/ci-push-dedupe-soak-9512	63315	measured
+scripts/followthroughs/cloudflared-pq-tunnel-13770	1658	floor
 scripts/followthroughs/discord-blog-webhook-fallback	352	measured
 scripts/followthroughs/dispatch-recovery-sweeper-11211	61860	measured
 scripts/followthroughs/inngest-bs-token-restage-7596	11817	measured

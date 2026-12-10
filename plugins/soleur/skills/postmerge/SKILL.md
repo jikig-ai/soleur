@@ -373,8 +373,9 @@ reap-next-run.
 
 ## Phase 5.6: Registry-host delivery verdict (path-triggered, REPORT-ONLY)
 
-When the merged diff touched `apps/web-platform/infra/cloud-init-registry.yml` or
-`.github/workflows/registry-host-replace-dispatch.yml`, the merge fired the
+When the merged diff touched any of the dispatcher's watched paths (its `on.push.paths`):
+`apps/web-platform/infra/cloud-init-registry.yml`, `apps/web-platform/infra/zot-registry.tf`,
+`apps/web-platform/infra/variables.tf` or `.github/workflows/registry-host-replace-dispatch.yml`, the merge fired the
 registry-host-replace dispatcher (#7555, #8279), and its verdict is the delivery's
 own record — read it rather than inferring delivery from a green merge:
 
