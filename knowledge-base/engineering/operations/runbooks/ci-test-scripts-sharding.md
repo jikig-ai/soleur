@@ -704,8 +704,8 @@ span to the NEXT registered mark.
   merge-queue measurement above.
 
 - **2026-12-10 K=12 full rebalance & dual-group re-price (#13849, epic
-  #11556):** re-priced `scripts/suite-durations.tsv` (835/835 measured, `0`
-  at floor `1657 ms`, total `16,205,131 ms`) and
+  #11556):** re-priced `scripts/suite-durations.tsv` (834/834 measured, `0`
+  at floor `1658 ms`, total `16,204,602 ms`) and
   `scripts/suite-durations-heavy.tsv` (3/3 measured, `0` at floor
   `512902 ms`, total `1,615,774 ms`, `0 moved`) from the five newest
   artifact-bearing green `merge_group` `ci.yml` runs — `48516153316`,
@@ -725,7 +725,7 @@ span to the NEXT registered mark.
   `[739,242..961,014] ms`), `battery-tag-authorship-mutations` `512,902 ms`,
   `.github/scripts/test/run-all.sh` `264,110 ms`. Light `--allow-growth`
   acknowledged 21 G1 drift-gate violations (`# growth-acked=`): total
-  measured `13,442,189 -> 16,205,131 ms` (`+20.6%`) plus 20 per-suite drifts:
+  measured `13,442,189 -> 16,204,602 ms` (`+20.6%`) plus 20 per-suite drifts:
   `.claude/hooks/pre-merge-auto-close-scan.test.sh` (`9799 -> 44051 ms`),
   `.claude/hooks/ship-kb-archive-gate.test.sh` (`22444 -> 62273 ms`),
   `.claude/hooks/ship-unpushed-commits-gate.test.sh` (`2509 -> 50743 ms`),
