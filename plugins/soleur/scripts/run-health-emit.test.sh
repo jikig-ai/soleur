@@ -371,8 +371,95 @@ else
   fail "failed tally show is reported" "rc=$rc"
 fi
 
+# Cases 28-33: work that resumes after the seal (ja-wf-03, ja-te-02, CTO ruling T3).
+# A post-seal --phase write goes into resumes[-1].phases, never the sealed phases[];
+# a later --seal closes the open entry with resealed_at; unclosed_phases records the
+# phases left non-terminal at the FIRST seal; the first seal's fields never change.
+first_seal_fields() { # <ledger> -> one JSON line of the first-seal fields
+  python3 -c 'import json,sys
+d=json.load(open(sys.argv[1]))
+keys=("sealed","completed_at","status","goto_count","tally_show","unclosed_phases","phases")
+print(json.dumps({k: d.get(k, "<absent>") for k in keys}, sort_keys=True))' "$1"
+}
+R28="$TMP/run-resume"
+bash "$SUT" --run-dir "$R28" --phase work --status started 2>/dev/null
+bash "$SUT" --run-dir "$R28" --phase review --status completed 2>/dev/null
+PATH="$BIN:$PATH" bash "$SUT" --run-dir "$R28" --status completed --seal --session-state "$TMP/session-state.md" --import-tally 2>/dev/null
+first_seal_fields "$R28/run_health.json" > "$TMP/r28.sealed"
+# Case 30: the phase left started at the first seal is named; the completed one is not.
+if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get('unclosed_phases')==['work'] and 'resumes' not in d else 1)" "$R28/run_health.json" 2>/dev/null; then
+  pass "first seal records unclosed_phases"
+else
+  fail "first seal records unclosed_phases" "$(cat "$TMP/r28.sealed")"
+fi
+# Case 28: a post-seal --phase write opens a resume entry; the sealed phases[] is untouched
+# (the old in-place upsert would reopen the sealed completed review row and drop its ended_at).
+bash "$SUT" --run-dir "$R28" --phase review --status started 2>/dev/null
+if python3 -c "import json,sys
+d=json.load(open(sys.argv[1])); r=d.get('resumes')
+ok = (isinstance(r, list) and len(r)==1 and r[0].get('opened_at')
+      and [p.get('phase') for p in r[0].get('phases', [])]==['review']
+      and r[0]['phases'][0].get('status')=='started' and 'resealed_at' not in r[0])
+sys.exit(0 if ok else 1)" "$R28/run_health.json" 2>/dev/null; then
+  pass "post-seal phase write opens a resume entry"
+else
+  fail "post-seal phase write opens a resume entry" "$(head -c 600 "$R28/run_health.json")"
+fi
+if [[ "$(first_seal_fields "$R28/run_health.json")" == "$(cat "$TMP/r28.sealed")" ]]; then
+  pass "post-seal phase write leaves the sealed phases untouched"
+else
+  fail "post-seal phase write leaves the sealed phases untouched" "$(first_seal_fields "$R28/run_health.json")"
+fi
+# Case 29: a second seal closes the open entry. One-second timestamps: >= not >.
+bash "$SUT" --run-dir "$R28" --status completed --seal 2>/dev/null
+if python3 -c "import json,sys
+d=json.load(open(sys.argv[1])); r=d.get('resumes') or [{}]
+ra=r[-1].get('resealed_at'); ca=d.get('completed_at')
+sys.exit(0 if len(r)==1 and isinstance(ra,str) and isinstance(ca,str) and ra>=ca else 1)" "$R28/run_health.json" 2>/dev/null; then
+  pass "reseal sets resealed_at on the open resume"
+else
+  fail "reseal sets resealed_at on the open resume" "$(head -c 600 "$R28/run_health.json")"
+fi
+# Case 31: the first seal's fields survive the resume and the reseal, and a further
+# --seal --import-tally (with a different tally) changes nothing at all.
+if [[ "$(first_seal_fields "$R28/run_health.json")" == "$(cat "$TMP/r28.sealed")" ]]; then
+  pass "first-seal fields are unchanged by resume and reseal"
+else
+  fail "first-seal fields are unchanged by resume and reseal" "$(first_seal_fields "$R28/run_health.json")"
+fi
+cp "$R28/run_health.json" "$TMP/r28.resealed"
+PATH="$BIN2:/usr/bin:/bin" bash "$SUT" --run-dir "$R28" --status completed --seal --import-tally >/dev/null 2>&1
+if cmp -s "$TMP/r28.resealed" "$R28/run_health.json"; then
+  pass "a repeated seal with --import-tally changes nothing"
+else
+  fail "a repeated seal with --import-tally changes nothing"
+fi
+# Case 32: a write after the reseal opens a second entry.
+bash "$SUT" --run-dir "$R28" --phase ship --status started 2>/dev/null
+if python3 -c "import json,sys
+d=json.load(open(sys.argv[1])); r=d.get('resumes') or []
+ok = (len(r)==2 and r[0].get('resealed_at') and 'resealed_at' not in r[1]
+      and [p.get('phase') for p in r[1].get('phases', [])]==['ship']
+      and [p.get('phase') for p in r[0].get('phases', [])]==['review'])
+sys.exit(0 if ok else 1)" "$R28/run_health.json" 2>/dev/null; then
+  pass "a write after a reseal opens a second resume entry"
+else
+  fail "a write after a reseal opens a second resume entry" "$(head -c 800 "$R28/run_health.json")"
+fi
+# Case 33: an unsealed ledger never gains resumes, however often a phase is rewritten.
+R33="$TMP/run-noresume"
+bash "$SUT" --run-dir "$R33" --phase work --status completed 2>/dev/null
+bash "$SUT" --run-dir "$R33" --phase work --status started 2>/dev/null
+bash "$SUT" --run-dir "$R33" --phase review --status started --seal 2>/dev/null
+if python3 -c "import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if 'resumes' not in d and 'unclosed_phases' not in d and d.get('sealed') is False and len(d['phases'])==2 else 1)" "$R33/run_health.json" 2>/dev/null; then
+  pass "an unsealed ledger never gains resumes"
+else
+  fail "an unsealed ledger never gains resumes" "$(head -c 600 "$R33/run_health.json")"
+fi
+
 echo "passes=$passes fails=$fails"
-# 36 is every pass() that remains after instrument_self_test restores its
-# counters: 6 refuse_phase labels plus 30 other sites. Deleting a site fails.
-[[ "$passes" -eq 36 ]]
+# 44 is every pass() that remains after instrument_self_test restores its
+# counters: 6 refuse_phase labels plus 38 other sites (cases 28-33 add 8).
+# Deleting a site fails.
+[[ "$passes" -eq 44 ]]
 [[ "$fails" -eq 0 ]]

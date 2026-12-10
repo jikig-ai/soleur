@@ -2099,6 +2099,46 @@ tri "$TMP/r2a.jsonl" 3 RETROSPECTIVE_DURATION_THRESHOLD_SEC=0
 { [[ "$TR_RC" -eq 0 ]] && has_sig tool_failure && ! grep -q 'duration threshold' "$TMP/r2a.jsonl.err"; }
 verdict "R7i a duration threshold of 0 is accepted" $?
 
+# RS1-RS3 (ja-wf-03, CTO ruling T3): work resumed after the seal. The ledger stores no
+# seal state; triage computes it. A sealed ledger whose last resume entry has no
+# resealed_at ends before the run did -> run_health_resumed_after_seal. A closed last
+# entry is a detail only. The ledgers come from the REAL writer.
+RS_RUN="$TMP/rs-run"
+for ph in 0d 1-2 3 8; do
+  bash "$RH_EMIT" --run-dir "$RS_RUN" --run-id fixture-rs --branch feat-fixture --harness fixture \
+    --phase "$ph" --status completed >/dev/null 2>"$TMP/rs-emit.err"
+done
+bash "$RH_EMIT" --run-dir "$RS_RUN" --status completed --seal >/dev/null 2>>"$TMP/rs-emit.err"
+bash "$RH_EMIT" --run-dir "$RS_RUN" --phase review --status started >/dev/null 2>>"$TMP/rs-emit.err"
+rs_shape=0
+python3 - "$RS_RUN/run_health.json" <<'PY' && rs_shape=1
+import json, sys
+d = json.load(open(sys.argv[1]))
+r = d.get("resumes") or []
+sys.exit(0 if d.get("sealed") is True and len(r) == 1 and "resealed_at" not in r[0] else 1)
+PY
+TR_OUT="$(bash "$TRIAGE_SUT" --run-dir "$RS_RUN" 2>"$TMP/rs1.err")"; TR_RC=$?
+if [[ "$rs_shape" -eq 1 && "$TR_RC" -eq 0 ]] && has_sig run_health_resumed_after_seal && warrants_true; then
+  pass "RS1 a sealed ledger with an open resume entry fires run_health_resumed_after_seal"
+else
+  fail "RS1 a sealed ledger with an open resume entry fires run_health_resumed_after_seal" "shape=$rs_shape rc=$TR_RC out=$TR_OUT"
+fi
+# RS3: mid-session (--live-run) an open resume is in flight, like an unsealed ledger.
+TR_OUT="$(bash "$TRIAGE_SUT" --run-dir "$RS_RUN" --live-run 2>"$TMP/rs3.err")"; TR_RC=$?
+if [[ "$rs_shape" -eq 1 && "$TR_RC" -eq 0 ]] && warrants_false && no_signals; then
+  pass "RS3 --live-run suppresses run_health_resumed_after_seal on an in-flight resume"
+else
+  fail "RS3 --live-run suppresses run_health_resumed_after_seal on an in-flight resume" "shape=$rs_shape rc=$TR_RC out=$TR_OUT"
+fi
+bash "$RH_EMIT" --run-dir "$RS_RUN" --status completed --seal >/dev/null 2>>"$TMP/rs-emit.err"
+TR_OUT="$(bash "$TRIAGE_SUT" --run-dir "$RS_RUN" 2>"$TMP/rs2.err")"; TR_RC=$?
+if [[ "$TR_RC" -eq 0 ]] && warrants_false && no_signals && rationale_has 'resealed=1'; then
+  pass "RS2 a resealed ledger fires no signal and names resealed=1"
+else
+  fail "RS2 a resealed ledger fires no signal and names resealed=1" "rc=$TR_RC out=$TR_OUT"
+fi
+
 echo "passes=$passes fails=$fails"
 # Without set -e a bare pin line never gates: only the last command sets the exit status.
-[[ "$passes" -eq 176 && "$fails" -eq 0 ]]
+# 179 = 176 + RS1-RS3 (resume after seal).
+[[ "$passes" -eq 179 && "$fails" -eq 0 ]]

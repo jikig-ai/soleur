@@ -9,6 +9,9 @@
 #                     [--prompt-file <path>] [--error <msg>] [--reviewed-coverage <v>] [--seal]
 # Idempotent: re-invoking with the same phase updates the existing entry rather than duplicating.
 # --seal sets sealed only with a terminal status. A phase name never seals by itself.
+# After the seal, the first seal's fields never change: a --phase write goes into the open
+# resumes[-1].phases (opening an entry when none is open) and a later terminal --seal sets that
+# entry's resealed_at. The first seal also records unclosed_phases (non-terminal phase names).
 # Storage is under .soleur/runs/<run-id>/ (gitignored). Emission failures are non-fatal: the
 # script exits 0 on best-effort write errors after printing a warning to stderr.
 set -u
@@ -204,15 +207,32 @@ data.setdefault("sealed", False)
 if rcov:
     data["reviewed_coverage"] = rcov
 
+# After the seal, a --phase write never touches the sealed phases[]: it lands in the
+# open resume entry (resumes[-1] without resealed_at), opening one when none is open.
+# The reader computes sealed-then-resumed from these entries; no seal state is stored.
+phase_rows = data["phases"]
+resume_index = None
+if phase and was_sealed:
+    resumes = data.get("resumes")
+    if not isinstance(resumes, list):
+        resumes = []
+        data["resumes"] = resumes
+    if not resumes or not isinstance(resumes[-1], dict) or "resealed_at" in resumes[-1]:
+        resumes.append({"opened_at": now, "phases": []})
+    if not isinstance(resumes[-1].get("phases"), list):
+        resumes[-1]["phases"] = []
+    phase_rows = resumes[-1]["phases"]
+    resume_index = len(resumes) - 1
+
 if phase:
     entry = None
-    for p in data["phases"]:
-        if p.get("phase") == phase:
+    for p in phase_rows:
+        if isinstance(p, dict) and p.get("phase") == phase:
             entry = p
             break
     if entry is None:
         entry = {"phase": phase, "started_at": now}
-        data["phases"].append(entry)
+        phase_rows.append(entry)
     entry["status"] = status
     if status in terminal:
         entry["ended_at"] = now
@@ -224,7 +244,10 @@ if phase:
         clean_err = SECRET_RE.sub("[REDACTED]", err)
         clean_err = re.sub(r"[\x00-\x1f\x7f\u2028\u2029]", " ", clean_err)[:512]
         entry.setdefault("errors", []).append({"at": now, "msg": clean_err})
-        data["errors"].append({"phase": phase, "at": now, "msg": clean_err})
+        top_err = {"phase": phase, "at": now, "msg": clean_err}
+        if resume_index is not None:
+            top_err["resume"] = resume_index
+        data["errors"].append(top_err)
     if prompt_file and os.path.isfile(prompt_file) and not os.path.islink(prompt_file):
         pp_dir = os.path.join(run_dir, "phase_prompts")
         os.makedirs(pp_dir, exist_ok=True)
@@ -263,6 +286,15 @@ if (not was_sealed) and seal and status in terminal:
     data["goto_count"] = goto_count(session_state)
     if import_tally:
         data["tally_show"] = tally_show
+    data["unclosed_phases"] = [
+        p.get("phase")
+        for p in data["phases"]
+        if isinstance(p, dict) and p.get("status") not in terminal
+    ]
+if was_sealed and seal and status in terminal:
+    resumes = data.get("resumes")
+    if isinstance(resumes, list) and resumes and isinstance(resumes[-1], dict) and "resealed_at" not in resumes[-1]:
+        resumes[-1]["resealed_at"] = now
 if was_sealed:
     data["sealed"] = True
     if saved_completed is not None:

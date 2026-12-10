@@ -14,10 +14,12 @@
 - `errors` — error rows
 - `goto_count` — at `--seal`, the count of full lines `verb: goto` in the session-state file passed with `--session-state`. A prose mention of `verb=goto` does not count. A missing file prints `run-health-emit:` on stderr, yields `0`, and the helper still exits 0. A later `--seal` does not replace `goto_count` or `tally_show`.
 - `tally_show` — at `--seal` with `--import-tally`, the full stdout of `pipeline-tally.sh show`. One measured shape is `tally: seats=0 ci_cycles=0 fix_rounds=0 agent_rounds=1 ci_wall_s=unmeasured`.
+- `unclosed_phases` — written at the first seal: the names of the phase rows whose status was not terminal then (an empty list when none).
+- `resumes` — present only after a post-seal `--phase` write. Each entry holds `opened_at`, `phases` (the post-seal phase rows; the sealed `phases` never changes) and, once a later terminal `--seal` closes it, `resealed_at`. A write when no entry is open opens a new one. No seal state is stored: a reader treats a last entry without `resealed_at` as sealed-then-resumed.
 
 ## Seal rule
 
-Pass `--seal` with `--run-dir` and a terminal `--status`. That sets `sealed`, `completed_at`, and ledger `status` to that token. `--seal` with `started`, or with any other token, does not set `sealed`. A phase name such as `8`, `exit`, or `ship` does not seal by itself. A later phase upsert does not clear `sealed`, `completed_at`, or the terminal `status`.
+Pass `--seal` with `--run-dir` and a terminal `--status`. That sets `sealed`, `completed_at`, and ledger `status` to that token. `--seal` with `started`, or with any other token, does not set `sealed`. A phase name such as `8`, `exit`, or `ship` does not seal by itself. A later phase upsert does not clear `sealed`, `completed_at`, or the terminal `status`. If work resumes in the same session after the seal, start it with a `--phase <x> --status started` write (it opens a resume entry) and seal again at the new end; the first seal's fields never change.
 
 ## One-shot calls
 
