@@ -100,7 +100,7 @@ var localReasons = map[string]bool{
 	// local classes
 	"args": true, "env": true, "harden": true, "boot_id": true, "rc": true, "existing_key": true,
 	"verify": true, "absent": true, "test_recipient": true, "damaged": true, "io": true,
-	"label_mismatch": true, "enrolled_json": true, "stdin": true, "rand": true, "encrypt": true,
+	"label_mismatch": true, "swap_present": true, "enrolled_json": true, "stdin": true, "rand": true, "encrypt": true,
 }
 
 // KnownReason reports whether r may be printed on stderr.
