@@ -4,10 +4,13 @@ package main
 // module with go/types, so an aliased import still resolves to its real package,
 // and holds the module to: one TLS dial site, no HTTP client or transport, no
 // trust or verification override, exec only inside internal/luks with the three
-// reviewed cryptsetup argv forms and the Runner's own path, imports only from
-// allowedImports, no escape hatch (reflect, unsafe, cgo, assembly, go:linkname,
-// any raw syscall but harden's prctl), no file that only one of the two linux
-// targets builds, and seams written only by tests.
+// reviewed cryptsetup argv forms, the Runner's own path and run's args passed
+// whole, a raw net.Dialer only in wire.dial, imports only from allowedImports,
+// no escape hatch (reflect, unsafe, cgo, assembly, go:linkname, go:debug, a
+// go.mod replace or godebug line, any raw syscall but harden's prctl, a symlink
+// in the module tree), no file whose membership differs between the linux/amd64
+// and linux/arm64 builds (each with its own tool tags), and seams that start at
+// their reviewed values and are written only by tests.
 
 import (
 	"go/ast"
@@ -16,6 +19,7 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -103,23 +107,43 @@ var argvForms = []string{
 	"open --key-file=- <dev> <name>",
 }
 
+// target is a build context for goos/goarch with that target's own tool tags
+// (build.sh pins GOAMD64=v1 and GOARM64=v8.0), not the host's: a file tagged
+// arm64.v8.0 must be in the arm64 set even when the census runs on amd64.
+func target(goos, goarch string) build.Context {
+	c := build.Default
+	c.GOOS, c.GOARCH, c.CgoEnabled = goos, goarch, false
+	c.ToolTags = nil
+	for _, tag := range build.Default.ToolTags {
+		if strings.HasPrefix(tag, "goexperiment.") {
+			c.ToolTags = append(c.ToolTags, tag)
+		}
+	}
+	switch goarch {
+	case "amd64":
+		c.ToolTags = append(c.ToolTags, "amd64.v1")
+	case "arm64":
+		c.ToolTags = append(c.ToolTags, "arm64.v8.0")
+	}
+	return c
+}
+
+// linuxAmd64 and linuxArm64 are the shipped targets. The census audits the
+// linux/amd64 file set, so a file whose linux/arm64 membership differs (an
+// _arm64.go file, a GOARCH or arm64.v8.0 build tag) would ship code the census
+// never read: it is refused.
+var linuxAmd64, linuxArm64 = target("linux", "amd64"), target("linux", "arm64")
+
 // builds are the file sets the census type-checks: the linux target, and any
 // other OS so a file excluded from linux (harden_other.go) is audited too.
-var builds = func() []build.Context {
-	linux, other := build.Default, build.Default
-	linux.GOOS, linux.GOARCH, linux.CgoEnabled = "linux", "amd64", false
-	other.GOOS, other.GOARCH, other.CgoEnabled = "darwin", "arm64", false
-	return []build.Context{linux, other}
-}()
+var builds = []build.Context{linuxAmd64, target("darwin", "arm64")}
 
-// linuxArm64 is the second shipped target. The census audits the linux/amd64
-// file set, so a file whose linux/arm64 membership differs (an _arm64.go file,
-// a GOARCH build tag) would ship code the census never read: it is refused.
-var linuxArm64 = func() build.Context {
-	c := build.Default
-	c.GOOS, c.GOARCH, c.CgoEnabled = "linux", "arm64", false
-	return c
-}()
+// seamInit is the reviewed starting value of each root-package seam, as source
+// text: a seam that starts elsewhere ("/tmp/cs", "/dev/null") passes every use check.
+var seamInit = map[string]string{
+	"cryptsetupPath": "luks.DefaultPath", "swapsPath": `"/proc/swaps"`, "stateDir": "state.DefaultDir",
+	"runDir": "enroll.DefaultRunDir", "mapperDir": "unlock.MapperDir", "bootID": "unlock.ReadBootID",
+}
 
 func set(xs ...string) map[string]bool {
 	m := map[string]bool{}
@@ -179,9 +203,11 @@ func (c *checker) check(t *testing.T, dir, path string, res *result) {
 	var goFiles []string
 	defer func() {
 		for _, n := range goFiles {
-			a, err1 := builds[0].MatchFile(dir, n)
+			a, err1 := linuxAmd64.MatchFile(dir, n)
 			b, err2 := linuxArm64.MatchFile(dir, n)
-			if err1 == nil && err2 == nil && a != b {
+			if err1 != nil || err2 != nil {
+				t.Errorf("%s %s: build constraints: %v %v", path, n, err1, err2)
+			} else if a != b {
 				res.bad(path + " " + n + ": linux/amd64 and linux/arm64 builds differ on this file")
 			}
 		}
@@ -331,6 +357,9 @@ func (c *checker) audit(path string, files []*ast.File, info *types.Info, res *r
 				if strings.HasPrefix(cm.Text, "//go:linkname") {
 					bad(cm, "go:linkname directive")
 				}
+				if strings.HasPrefix(cm.Text, "//go:debug") && !(path == modulePath && file == "main.go" && cm.Text == "//go:debug tlsmlkem=1") {
+					bad(cm, "go:debug directive")
+				}
 			}
 		}
 		for _, im := range f.Imports {
@@ -343,7 +372,7 @@ func (c *checker) audit(path string, files []*ast.File, info *types.Info, res *r
 			}
 			if deniedImports[p] {
 				bad(im, "denied import "+p)
-			} else if !allowedImports[p] && p != modulePath+"/internal/testkw" {
+			} else if !allowedImports[p] {
 				bad(im, "unreviewed import "+p)
 			} else {
 				if res.imports == nil {
@@ -385,14 +414,53 @@ func (c *checker) audit(path string, files []*ast.File, info *types.Info, res *r
 					bad(x, "Runner literal sets fields outside New")
 				}
 			case *ast.CallExpr:
-				c.auditExecPath(path, x, info, bad)
+				c.auditExecPath(path, f, x, info, bad)
 			}
 			return true
 		})
 		if path == modulePath+"/internal/luks" {
 			res.argv = append(res.argv, argvOf(f, func(n ast.Node, m string) { bad(n, m) })...)
 		}
+		if path == modulePath {
+			auditSeamInit(f, bad)
+		}
 	}
+}
+
+// auditSeamInit holds each root-package seam to its reviewed starting value.
+func auditSeamInit(f *ast.File, bad func(ast.Node, string)) {
+	for _, d := range f.Decls {
+		g, ok := d.(*ast.GenDecl)
+		if !ok || g.Tok != token.VAR {
+			continue
+		}
+		for _, sp := range g.Specs {
+			vs := sp.(*ast.ValueSpec)
+			for i, n := range vs.Names {
+				want, ok := seamInit[n.Name]
+				if !ok {
+					continue
+				}
+				got := "(none)"
+				if len(vs.Values) == len(vs.Names) {
+					got = types.ExprString(vs.Values[i])
+				}
+				if got != want {
+					bad(n, "seam "+n.Name+" starts as "+got+", want "+want)
+				}
+			}
+		}
+	}
+}
+
+// enclosingFuncDecl is the top-level function declaration holding n.
+func enclosingFuncDecl(f *ast.File, n ast.Node) *ast.FuncDecl {
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Pos() <= n.Pos() && n.End() <= fd.End() {
+			return fd
+		}
+	}
+	return nil
 }
 
 func isRunner(t types.Type) bool {
@@ -402,7 +470,7 @@ func isRunner(t types.Type) bool {
 
 // auditExecPath requires the program cryptsetup runs to be the Runner's own
 // path field (C5): set only by luks.New, whose callers pass a constant or a seam.
-func (c *checker) auditExecPath(path string, call *ast.CallExpr, info *types.Info, bad func(ast.Node, string)) {
+func (c *checker) auditExecPath(path string, f *ast.File, call *ast.CallExpr, info *types.Info, bad func(ast.Node, string)) {
 	fn := typeutilCallee(info, call)
 	if fn == nil || fn.Pkg() == nil {
 		return
@@ -419,6 +487,26 @@ func (c *checker) auditExecPath(path string, call *ast.CallExpr, info *types.Inf
 		}
 		if !ok {
 			bad(call, "cryptsetup path is not Runner.path")
+		}
+		// The argv is run's first parameter, passed whole and used nowhere else
+		// in run, so the forms argvOf checks at run's callers are what executes.
+		argOK := false
+		if id, isID := ast.Unparen(call.Args[len(call.Args)-1]).(*ast.Ident); len(call.Args) == 3 && call.Ellipsis.IsValid() && isID {
+			obj := info.Uses[id]
+			fd := enclosingFuncDecl(f, call)
+			if obj != nil && fd != nil && fd.Name.Name == "run" && fd.Recv != nil && len(fd.Type.Params.List) > 0 &&
+				len(fd.Type.Params.List[0].Names) > 0 && info.Defs[fd.Type.Params.List[0].Names[0]] == obj {
+				uses := 0
+				for _, o := range info.Uses {
+					if o == obj {
+						uses++
+					}
+				}
+				argOK = uses == 1
+			}
+		}
+		if !argOK {
+			bad(call, "cryptsetup argv is not Runner.run's args parameter, passed whole")
 		}
 	case fn.Pkg().Path() == modulePath+"/internal/luks" && fn.Name() == "New" && path == modulePath+"/internal/luks":
 		bad(call, "luks.New called inside internal/luks (a wrapper would take any path)")
@@ -506,6 +594,9 @@ func (c *checker) auditIdent(path, file string, f *ast.File, x *ast.Ident, stack
 	}
 	if pa, ok := perPackage[path][p]; ok && !pa[name] {
 		bad(x, "not allowlisted in "+path+": "+p+"."+name)
+	}
+	if p == "net" && name == "Dialer" && !(path == modulePath+"/internal/wire" && enclosingFunc(f, x) == "dial") {
+		bad(x, "net.Dialer outside internal/wire dial")
 	}
 	if p == "crypto/x509" && trustWriters[name] && !(path == modulePath+"/internal/wire" && file == "roots.go") {
 		bad(x, "trust pool changed outside internal/wire/roots.go: "+name)
@@ -606,6 +697,11 @@ func modulePackages(t *testing.T) map[string]string {
 		if err != nil {
 			return err
 		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			// A symlinked directory is built but WalkDir does not enter it.
+			t.Errorf("symlink in the module tree: %s", p)
+			return nil
+		}
 		if d.IsDir() && (d.Name() == "testdata" || strings.HasPrefix(d.Name(), ".")) && p != "." {
 			return filepath.SkipDir
 		}
@@ -637,6 +733,16 @@ func TestCensus(t *testing.T) {
 	}
 	if n < 6 {
 		t.Fatalf("census checked %d packages, want >= 6", n)
+	}
+	// go.mod may not redirect a module or change a runtime default.
+	mod, err := os.ReadFile("go.mod")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, l := range strings.Split(string(mod), "\n") {
+		if f := strings.Fields(l); len(f) > 0 && (f[0] == "replace" || f[0] == "godebug" || f[0] == "toolchain") {
+			t.Errorf("go.mod:%d: %s directive", i+1, f[0])
+		}
 	}
 	for _, v := range res.violations {
 		t.Error(v)
@@ -709,6 +815,12 @@ func TestCensusCatchesBypassShapes(t *testing.T) {
 			"escape stub.s: non-Go source file",
 			"escape stub.syso: non-Go source file",
 			"escape ignored.go: excluded from every audited build",
+			"hatch.go:4: unreviewed import go/build",
+			"hatch.go:5: unreviewed import net/http/cgi",
+			"hatch.go:12: syscall.RawSyscall other than prctl(PR_SET_DUMPABLE, 0) in harden_linux.go",
+			"hatch.go:13: syscall.RawSyscall other than prctl(PR_SET_DUMPABLE, 0) in harden_linux.go",
+			"dialvia.go:1: go:debug directive",
+			"dialvia.go:19: net.Dialer outside internal/wire dial",
 		}},
 		{"census-bypass/values", "values", []string{
 			"values.go:12: function value of crypto/tls.DialWithDialer",
@@ -726,6 +838,8 @@ func TestCensusCatchesBypassShapes(t *testing.T) {
 			"seams.go:25: seam curves written outside tests (passed to copy)",
 			"seams.go:26: seam dialTimeout written outside tests (address taken)",
 			"seams.go:28: seam roots written outside tests (method value AppendCertsFromPEM)",
+			"seams.go:24: trust pool changed outside internal/wire/roots.go: AddCert",
+			"seams.go:28: trust pool changed outside internal/wire/roots.go: AppendCertsFromPEM",
 		}},
 		{"census-bypass/luks", modulePath + "/internal/luks", []string{
 			"luks.go:20: not allowlisted in " + modulePath + "/internal/luks: os.WriteFile",
@@ -733,20 +847,49 @@ func TestCensusCatchesBypassShapes(t *testing.T) {
 			"luks.go:26: Runner.path written (assigned); only luks.New sets it",
 			"luks.go:32: method value of run (only a direct call is reviewed)",
 			"luks.go:37: cryptsetup path is not Runner.path",
+			"luks.go:37: cryptsetup argv is not Runner.run's args parameter, passed whole",
+			"wrap.go:3: luks.New called inside internal/luks (a wrapper would take any path)",
+			"wipe_arm64.go: linux/amd64 and linux/arm64 builds differ on this file",
+			"tagged.go: linux/amd64 and linux/arm64 builds differ on this file",
+		}},
+		{"census-bypass/luksargv", modulePath + "/internal/luks", []string{
+			"luks.go:15: cryptsetup argv is not Runner.run's args parameter, passed whole",
+			"luks.go:19: cryptsetup argv is not Runner.run's args parameter, passed whole",
+		}},
+		{"census-bypass/seaminit", modulePath, []string{
+			`main.go:5: seam cryptsetupPath starts as "/tmp/cs", want luks.DefaultPath`,
+			`main.go:6: seam swapsPath starts as "/dev/null", want "/proc/swaps"`,
+			"main.go:7: seam stateDir starts as (none), want state.DefaultDir",
 		}},
 		{"census-bypass/mainpkg", modulePath, []string{
 			"main.go:11: luks.New with a path other than luks.DefaultPath or the cryptsetupPath seam",
 			"main.go:12: luks.New with a path other than luks.DefaultPath or the cryptsetupPath seam",
 			"main.go:14: seam cryptsetupPath written outside tests (assigned)",
+			"more.go:7: function value of soleur/keyward-host/internal/luks.New",
+			"more.go:8: luks.New with a path other than luks.DefaultPath or the cryptsetupPath seam",
 		}},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
 			res := &result{}
 			c.check(t, filepath.Join("testdata", tc.dir), tc.path, res)
-			all := "\n" + strings.Join(res.violations, "\n") + "\n"
-			for _, want := range tc.want {
-				if !strings.Contains(all, " "+want+"\n") && !strings.Contains(all, "\n"+want+"\n") {
-					t.Errorf("census missed %q; got:%s", want, all)
+			// Exact: every fixture line is listed, so a rule that stops firing reds
+			// its row and an unlisted violation reds too.
+			got := map[string]bool{}
+			for _, v := range res.violations {
+				got[strings.TrimPrefix(v, tc.path+" ")] = true
+			}
+			want := map[string]bool{}
+			for _, w := range tc.want {
+				want[strings.TrimPrefix(w, tc.path+" ")] = true
+			}
+			for w := range want {
+				if !got[w] {
+					t.Errorf("census missed %q", w)
+				}
+			}
+			for g := range got {
+				if !want[g] {
+					t.Errorf("unlisted violation %q", g)
 				}
 			}
 		})

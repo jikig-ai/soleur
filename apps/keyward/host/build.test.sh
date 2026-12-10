@@ -136,6 +136,18 @@ else
   ko "could not prepare the B-5 info-gate row"
 fi
 
+# Only tracked files reach the compiler, and no profile does: an untracked .go
+# file that does not compile and an untracked default.pgo leave the build green.
+sed -i 's/ri.present, !ri.checkOnly, readHostState()/ri.present, ri.checkOnly, readHostState()/' "$mod/main.go"
+printf 'package main\n\nfunc broken( {\n' >"$mod/zz_untracked.go"
+printf 'not a profile\n' >"$mod/default.pgo"
+if gitc add -u && TAR_OPTIONS=--exclude=main.go bash "$mod/build.sh" --check --host-arch-only --out "$outbase/out-untracked" >"$log" 2>&1; then
+  ok "untracked files, default.pgo and TAR_OPTIONS never reach the compiler"
+else
+  ko "untracked files reached the build ($(tail -3 "$log"))"
+fi
+rm -f "$mod/zz_untracked.go" "$mod/default.pgo"
+
 hostarch=$(go env GOHOSTARCH)
 bin="$out/keyward-host-linux-$hostarch"
 other=amd64

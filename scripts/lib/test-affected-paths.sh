@@ -5803,7 +5803,7 @@ AFFECTED_APPS_KEYWARD_WORKER_PATHS=(
 
 # apps/keyward/host (#13762) — test.sh runs go vet/test over the whole Go module, and the Go tests read the
 # keyward Worker as data: canonical parity against apps/keyward/worker/src/crypto.js and the
-# canonical.json fixture, the policy.js oracle through bun, ORIGIN from config.js, label-do.js's reasons.
+# canonical.json fixture, the policy.js oracle through bun, ORIGIN from config.js, label-do.js's reasons; the bun oracle also reads the worker's package.json and bunfig.toml.
 AFFECTED_APPS_KEYWARD_HOST_PATHS=(
   "apps/keyward/host/"
   "apps/keyward/worker/src/"

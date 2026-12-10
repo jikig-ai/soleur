@@ -128,7 +128,7 @@ if ((host_only)); then arches=("$hostarch"); fi
 
 # Build from a copy of the tracked files so the tracked slot is never touched;
 # -trimpath makes the copy's location irrelevant to the bytes.
-unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR GIT_OBJECT_DIRECTORY TAR_OPTIONS # tar reads TAR_OPTIONS
 git -C "$HERE" rev-parse --is-inside-work-tree >/dev/null 2>&1 || die "build from a git checkout (only tracked files are built)"
 work=$(mktemp -d "$tmp_base/keyward-host-build.XXXXXX")
 trap 'rm -rf "$work"' EXIT

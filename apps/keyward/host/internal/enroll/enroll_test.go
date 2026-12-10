@@ -353,8 +353,16 @@ func TestRerunReprintsWithoutRequest(t *testing.T) {
 	lines := strings.Split(strings.TrimSpace(v.out.String()), "\n")
 	reqs, calls := len(v.worker.Requests()), len(v.stub.Calls())
 	v.out.Reset()
+	// R-10(2): a pending left by a crash after enrolled.json is deleted.
+	key, _ := v.e.Store.HostKeyOrCreate()
+	if _, werr := v.e.newPending(key, key.Public().(ed25519.PublicKey)); werr != nil {
+		t.Fatal(werr)
+	}
 	if err := v.e.Run(); err != nil {
 		t.Fatal(err)
+	}
+	if v.pendingExists() {
+		t.Fatal("D3 rerun left the pending R in tmpfs")
 	}
 	if v.out.String() != lines[len(lines)-1]+"\n" || len(v.worker.Requests()) != reqs || len(v.stub.Calls()) != calls {
 		t.Fatalf("re-run was not idempotent: %q", v.out.String())
@@ -523,22 +531,30 @@ func TestNoWindowUntilDeadline(t *testing.T) {
 	}
 }
 
-// R-10: a refusal decided by the bytes alone (signature) is permanent and proves
-// no commit: R is discarded, with a warn line.
+// R-10: a refusal decided by the bytes alone is permanent and proves no
+// commit: R is discarded, with a warn line. Statuses are the Worker's
+// (label-do.js, policy.js decideEnroll).
 func TestTerminalEnrollDiscardsPending(t *testing.T) {
-	v := setup(t)
-	v.worker.SetHook(func(w *testkw.Worker, path string, n int) (int, string, bool) {
-		return 401, `{"error":"refused","reason":"signature"}`, true
-	})
-	err := v.e.Run()
-	if err == nil || err.Line() != "keyward-host: class=terminal reason=signature status=401 op=enroll" {
-		t.Fatalf("got %v", err)
-	}
-	if v.pendingExists() {
-		t.Fatal("pending kept after a terminal answer")
-	}
-	if v.warn.String() != "keyward-host: class=warn reason=pending_discarded status=0 op=enroll\n" {
-		t.Fatalf("warn %q", v.warn.String())
+	for _, a := range []struct {
+		status int
+		reason string
+	}{{400, "body"}, {413, "age_r_too_large"}, {401, "signature"}, {400, "counter"}} {
+		t.Run(a.reason, func(t *testing.T) {
+			v := setup(t)
+			v.worker.SetHook(func(w *testkw.Worker, path string, n int) (int, string, bool) {
+				return a.status, `{"error":"refused","reason":"` + a.reason + `"}`, true
+			})
+			err := v.e.Run()
+			if err == nil || err.Reason != a.reason || err.Class != wire.ClassTerminal {
+				t.Fatalf("got %v", err)
+			}
+			if v.pendingExists() {
+				t.Fatal("pending kept after a terminal answer")
+			}
+			if v.warn.String() != "keyward-host: class=warn reason=pending_discarded status=0 op=enroll\n" {
+				t.Fatalf("warn %q", v.warn.String())
+			}
+		})
 	}
 }
 
@@ -550,9 +566,10 @@ func TestOtherAnswersKeepPending(t *testing.T) {
 		body   string
 		line   string
 	}{
-		"kek_exists": {409, `{"error":"refused","reason":"kek_exists"}`, "class=terminal reason=kek_exists status=409"},
-		"malformed":  {200, `{"enrolled":true,"kek_version":0}`, "class=terminal reason=malformed status=200"},
-		"unknown":    {429, `<html>error code: 1027</html>`, "class=terminal reason=unknown status=429"},
+		"kek_exists":  {409, `{"error":"refused","reason":"kek_exists"}`, "class=terminal reason=kek_exists status=409"},
+		"200 refusal": {200, `{"error":"refused","reason":"signature"}`, "class=terminal reason=signature status=200"}, // not bytes-decided: a 200 may follow a commit
+		"malformed":   {200, `{"enrolled":true,"kek_version":0}`, "class=terminal reason=malformed status=200"},
+		"unknown":     {429, `<html>error code: 1027</html>`, "class=terminal reason=unknown status=429"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			v := setup(t)
@@ -593,30 +610,58 @@ func TestEarlyFailureKeepsEscrowedPending(t *testing.T) {
 // R-10: a handshake refusal on a pending this run created (no attempt reached
 // the request write) proves keyward never saw the bytes: R is discarded.
 func TestHandshakeFailureDiscardsFreshPending(t *testing.T) {
-	v := setup(t)
 	p := testkw.DefaultPKI(t)
-	s := testkw.StartRaw(t, p, []tls.CurveID{tls.X25519})
-	t.Cleanup(wire.SetTestTarget(s.Addr, p.Pool, 2*time.Second))
-	err := v.e.Run()
-	if err == nil || err.Class != wire.ClassPQRefused {
-		t.Fatalf("got %v", err)
-	}
-	if v.pendingExists() {
-		t.Fatal("pending kept after a handshake refusal that sent nothing")
+	classicalOnly := testkw.StartRaw(t, p, []tls.CurveID{tls.X25519})
+	hybridOther := testkw.StartRaw(t, testkw.DefaultPKI(t), []tls.CurveID{tls.X25519MLKEM768})
+	for name, srv := range map[string]struct {
+		addr  string
+		class string
+	}{"pq_refused": {classicalOnly.Addr, wire.ClassPQRefused}, "tls_cert": {hybridOther.Addr, wire.ClassTLSCert}} {
+		t.Run(name, func(t *testing.T) {
+			v := setup(t)
+			t.Cleanup(wire.SetTestTarget(srv.addr, p.Pool, 2*time.Second))
+			if err := v.e.Run(); err == nil || err.Class != srv.class {
+				t.Fatalf("got %v", err)
+			}
+			if v.pendingExists() || v.warn.Len() != 0 {
+				t.Fatalf("fresh pending kept (%v) or warned %q after a handshake refusal that sent nothing", v.pendingExists(), v.warn.String())
+			}
+		})
 	}
 	// A resumed pending's bytes may have reached keyward in an earlier run: kept.
-	v2 := setup(t)
-	key, _ := v2.e.Store.HostKeyOrCreate()
-	if _, werr := v2.e.newPending(key, key.Public().(ed25519.PublicKey)); werr != nil {
-		t.Fatal(werr)
-	}
-	t.Cleanup(wire.SetTestTarget(s.Addr, p.Pool, 2*time.Second))
-	if err := v2.e.Run(); err == nil || err.Class != wire.ClassPQRefused {
-		t.Fatalf("resumed: got %v", err)
-	}
-	if !v2.pendingExists() {
-		t.Fatal("a resumed pending was deleted on a handshake refusal")
-	}
+	t.Run("resumed", func(t *testing.T) {
+		v := setup(t)
+		key, _ := v.e.Store.HostKeyOrCreate()
+		if _, werr := v.e.newPending(key, key.Public().(ed25519.PublicKey)); werr != nil {
+			t.Fatal(werr)
+		}
+		t.Cleanup(wire.SetTestTarget(classicalOnly.Addr, p.Pool, 2*time.Second))
+		if err := v.e.Run(); err == nil || err.Class != wire.ClassPQRefused {
+			t.Fatalf("got %v", err)
+		}
+		if !v.pendingExists() {
+			t.Fatal("a resumed pending was deleted on a handshake refusal")
+		}
+	})
+	// This run's first attempt reached the write (503) before the handshake
+	// refusal: keyward may hold the bytes, so the fresh pending is kept.
+	t.Run("after a written attempt", func(t *testing.T) {
+		v := setup(t)
+		v.worker.SetHook(func(w *testkw.Worker, path string, n int) (int, string, bool) {
+			return 503, `{"error":"unavailable"}`, true
+		})
+		sleep := v.e.Client.Sleep
+		v.e.Client.Sleep = func(d time.Duration) {
+			sleep(d)
+			t.Cleanup(wire.SetTestTarget(classicalOnly.Addr, p.Pool, 2*time.Second))
+		}
+		if err := v.e.Run(); err == nil || err.Class != wire.ClassPQRefused || !err.Sent {
+			t.Fatalf("got %+v", err)
+		}
+		if !v.pendingExists() {
+			t.Fatal("a fresh pending whose bytes may have reached keyward was deleted")
+		}
+	})
 }
 
 // R-10: a pending for another label is refused and kept (it may hold that
@@ -695,6 +740,10 @@ func TestPendingPhasePrefix(t *testing.T) {
 	if _, err := PendingPhase(v.e.RunDir); err != state.ErrDamaged {
 		t.Fatalf("reordered file: %v, want ErrDamaged", err)
 	}
+	os.WriteFile(filepath.Join(v.e.RunDir, pendingName), nil, 0o600)
+	if _, err := PendingPhase(v.e.RunDir); err != state.ErrDamaged {
+		t.Fatalf("empty file: %v, want ErrDamaged", err)
+	}
 	if _, err := PendingPhase(t.TempDir()); err != fs.ErrNotExist {
 		t.Fatalf("absent: %v", err)
 	}
@@ -706,6 +755,27 @@ func TestDamagedPendingIsReplaced(t *testing.T) {
 	os.WriteFile(filepath.Join(v.e.RunDir, pendingName), []byte("{"), 0o600)
 	if err := v.e.Run(); err != nil {
 		t.Fatal(err)
+	}
+	if !strings.HasPrefix(v.warn.String(), "keyward-host: class=warn reason=pending_discarded status=0 op=enroll\n") {
+		t.Fatalf("warn %q", v.warn.String())
+	}
+	// A phase=enrolled pending whose body does not parse is damaged too, not
+	// another host's (pending_host_key would name the wrong remedy).
+	v2 := setup(t)
+	key, _ := v2.e.Store.HostKeyOrCreate()
+	pend, werr := v2.e.newPending(key, key.Public().(ed25519.PublicKey))
+	if werr != nil {
+		t.Fatal(werr)
+	}
+	pend.Phase, pend.Body = PhaseEnrolled, "x"
+	if err := v2.e.savePending(pend); err != nil {
+		t.Fatal(err)
+	}
+	if err := v2.e.Run(); err != nil {
+		t.Fatalf("corrupt body: %v", err)
+	}
+	if !strings.HasPrefix(v2.warn.String(), "keyward-host: class=warn reason=pending_discarded status=0 op=enroll\n") {
+		t.Fatalf("corrupt body warn %q", v2.warn.String())
 	}
 }
 

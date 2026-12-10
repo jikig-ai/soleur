@@ -23,6 +23,7 @@ import (
 	"filippo.io/age/armor"
 
 	"soleur/keyward-host/internal/enroll"
+	"soleur/keyward-host/internal/state"
 	"soleur/keyward-host/internal/testkw"
 	"soleur/keyward-host/internal/unlock"
 	"soleur/keyward-host/internal/wire"
@@ -332,16 +333,32 @@ func TestEnrollRefusesWithSwap(t *testing.T) {
 	posted, _ := json.Marshal(enroll.Pending{Phase: enroll.PhasePosted, Label: "prd", R: R})
 	enrolled, _ := json.Marshal(enroll.Pending{Phase: enroll.PhaseEnrolled, Label: "prd", R: R})
 	swapLine := "keyward-host: class=usage reason=swap status=0 op=enroll\n"
+	listed := ptr("Filename Type Size Used Priority\n/swapfile file 1048572 0 -2\n")
 	for name, tc := range map[string]struct {
 		swaps   *string
 		pending []byte
 		warn    string
 		kept    bool
+		before  func(t *testing.T, h *harness, runDir string)
 	}{
-		"swap listed, no pending": {ptr("Filename Type Size Used Priority\n/swapfile file 1048572 0 -2\n"), nil, "", false},
-		"unreadable, posted":      {nil, posted, "pending_discarded", false},
-		"swap listed, damaged":    {ptr("Filename Type Size Used Priority\n/dev/zram0 partition 8 0 100\n"), []byte("{"), "pending_discarded", false},
-		"swap listed, enrolled":   {ptr("Filename Type Size Used Priority\n/swapfile file 1048572 0 -2\n"), enrolled, "pending_kept", true},
+		// The phase is read under the state lock: a running enroll may move it.
+		"lock busy, posted": {listed, posted, "pending_kept", true, func(t *testing.T, h *harness, _ string) {
+			un, err := (state.Store{Dir: filepath.Join(h.root, "var-lib-keyward")}).Lock(time.Now().Add(time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(un)
+		}},
+		"run dir refused, posted": {listed, posted, "pending_kept", true, func(t *testing.T, h *harness, runDir string) {
+			os.Chmod(runDir, 0o770) // group-writable: PrivateDir refuses it
+		}},
+		"stale temp only": {listed, nil, "", false, func(t *testing.T, h *harness, runDir string) {
+			os.WriteFile(filepath.Join(runDir, "enroll-pending.json.tmp"), posted, 0o600)
+		}},
+		"swap listed, no pending": {ptr("Filename Type Size Used Priority\n/swapfile file 1048572 0 -2\n"), nil, "", false, nil},
+		"unreadable, posted":      {nil, posted, "pending_discarded", false, nil},
+		"swap listed, damaged":    {ptr("Filename Type Size Used Priority\n/dev/zram0 partition 8 0 100\n"), []byte("{"), "pending_discarded", false, nil},
+		"swap listed, enrolled":   {ptr("Filename Type Size Used Priority\n/swapfile file 1048572 0 -2\n"), enrolled, "pending_kept", true, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t, hybridRecipient(t))
@@ -354,6 +371,9 @@ func TestEnrollRefusesWithSwap(t *testing.T) {
 			os.MkdirAll(runDir, 0o700)
 			if tc.pending != nil {
 				os.WriteFile(filepath.Join(runDir, "enroll-pending.json"), tc.pending, 0o600)
+			}
+			if tc.before != nil {
+				tc.before(t, h, runDir)
 			}
 			want := swapLine
 			if tc.warn != "" {
@@ -370,11 +390,23 @@ func TestEnrollRefusesWithSwap(t *testing.T) {
 			if (err == nil) != tc.kept {
 				t.Fatalf("pending present=%v, want %v", err == nil, tc.kept)
 			}
+			if _, err := os.Stat(filepath.Join(runDir, "enroll-pending.json.tmp")); err == nil && !tc.kept {
+				t.Fatal("the pending temp file (R) was left")
+			}
 		})
 	}
 }
 
 func ptr(s string) *string { return &s }
+
+// R-10: the cap is inclusive; --deadline 1800s enrolls.
+func TestEnrollDeadlineCapAccepts(t *testing.T) {
+	h := newHarness(t, hybridRecipient(t))
+	rc, _, errb := h.run(existingKey, append(append([]string(nil), enrollArgs...), "--deadline", "1800s")...)
+	if rc != 0 || h.deadline != 1800*time.Second {
+		t.Fatalf("rc=%d deadline=%v stderr=%q", rc, h.deadline, errb)
+	}
+}
 
 // Swap on unlock is a warning only, printed before the outcome line.
 func TestSwapWarning(t *testing.T) {
@@ -495,7 +527,7 @@ func TestUsageErrors(t *testing.T) {
 		{"enroll", "--label", "prd", "--device", "dev/x"}, {"enroll", "--label", "prd", "--device", "/dev/../x"},
 		{"unlock", "--label", "prd", "--device", "/dev/x", "--name", "a/b"}, {"unlock", "--label", "prd", "--device", "/dev/x", "extra"},
 		{"unlock", "--label", "dev", "--device", "/dev/x"},
-		{"enroll", "--label", "prd", "--device", "/dev/x", "--deadline", "1801s"}, // R-10: at most windowMaxS
+		{"enroll", "--label", "prd", "--device", "/dev/x", "--deadline", "1801s"}, // R-10: at most windowMaxS (1800s itself: TestEnrollDeadlineCapAccepts)
 	} {
 		rc, out, errb := h.run(existingKey, args...)
 		if rc != 2 || out != "" || errb != "keyward-host: class=usage reason=args status=0 op="+args[0]+"\n" {

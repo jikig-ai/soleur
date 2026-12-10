@@ -41,6 +41,9 @@ import (
 
 const version = "0.1.0"
 
+// opInfo is the read-only command; enroll and unlock use wire.OpEnroll and unlock.OpUnlock.
+const opInfo = "info"
+
 // Defaults pinned by tests: unlock must leave the Doppler fallback room inside
 // the reopen unit's TimeoutStartSec=300 (deadline + unlock.OpenGrace = 240 s);
 // enroll ends inside the 1,800 s window, and --deadline may not exceed it (R-10:
@@ -97,7 +100,7 @@ func run(args, environ []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		op = args[0]
 	}
 	switch op {
-	case "info", "enroll", "unlock":
+	case opInfo, wire.OpEnroll, unlock.OpUnlock:
 	default:
 		op = "none"
 	}
@@ -111,11 +114,11 @@ func run(args, environ []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		}
 	}
 	switch op {
-	case "info":
+	case opInfo:
 		return info(stdout)
-	case "enroll":
+	case wire.OpEnroll:
 		return cmdEnroll(args[1:], stdin, stdout, stderr)
-	case "unlock":
+	case unlock.OpUnlock:
 		return cmdUnlock(args[1:], stdout, stderr)
 	}
 	fmt.Fprintln(stdout, usage)
@@ -207,35 +210,54 @@ func swapAreas() (listed bool, err error) {
 }
 
 // refuseSwap is R-1 as amended by R-9: enroll refuses with swap listed or the
-// list unreadable (it cannot prove R stays out of swap). A pending R that has
-// never reached a keyslot (phase=posted, or an unreadable file) is deleted; a
-// phase=enrolled one may already be in a keyslot and is kept so the next run
-// converges on it. Each outcome is a warn line before the swap line.
+// list unreadable (it cannot prove R stays out of swap). Under the state lock
+// (a running enroll holds it) the pending phase is read: a pending R that has
+// never reached a keyslot (phase=posted, or a file that does not parse) is
+// deleted (pending_discarded); a phase=enrolled one may already be in a keyslot
+// and is kept so the next run converges on it (pending_kept). A file that cannot
+// be read is kept with no extra line; one that cannot be reached because the
+// lock is busy or the run directory is refused is kept (pending_kept).
 func refuseSwap(stderr io.Writer) int {
-	phase, perr := enroll.PendingPhase(runDir)
-	switch {
-	case phase == enroll.PhaseEnrolled:
-		line(stderr, wire.ClassWarn, "pending_kept", wire.OpEnroll)
-	case phase == enroll.PhasePosted || errors.Is(perr, state.ErrDamaged):
-		reason := "pending_kept"
-		if discardPendingLocked() {
-			reason = "pending_discarded"
-		}
+	if reason := pendingUnderSwap(); reason != "" {
 		line(stderr, wire.ClassWarn, reason, wire.OpEnroll)
 	}
 	line(stderr, wire.ClassUsage, "swap", wire.OpEnroll)
 	return wire.ExitUsage
 }
 
-// discardPendingLocked deletes the pending file under the state lock (a running
-// enroll holds it), and only from a run directory PrivateDir accepts.
-func discardPendingLocked() bool {
+// pendingUnderSwap applies R-9 to the pending file and names the warn line ("" for none).
+func pendingUnderSwap() string {
+	present := func() bool {
+		_, err := enroll.PendingPhase(runDir)
+		return err == nil || errors.Is(err, state.ErrDamaged)
+	}
 	unlockFn, err := (state.Store{Dir: stateDir}).Lock(time.Now().Add(2 * time.Second))
 	if err != nil {
-		return false
+		if present() {
+			return "pending_kept"
+		}
+		return ""
 	}
 	defer unlockFn()
-	return state.PrivateDir(runDir) == nil && enroll.DiscardPending(runDir) == nil
+	if state.PrivateDir(runDir) != nil {
+		if present() {
+			return "pending_kept"
+		}
+		return ""
+	}
+	phase, perr := enroll.PendingPhase(runDir)
+	switch {
+	case phase == enroll.PhaseEnrolled:
+		return "pending_kept"
+	case phase == enroll.PhasePosted || errors.Is(perr, state.ErrDamaged):
+		if enroll.DiscardPending(runDir) != nil {
+			return "pending_kept"
+		}
+		return "pending_discarded"
+	case errors.Is(perr, fs.ErrNotExist):
+		enroll.DiscardPending(runDir) // a temp left by a crash before the first rename: R never sent
+	}
+	return ""
 }
 
 func cmdEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {

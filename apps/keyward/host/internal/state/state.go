@@ -127,23 +127,43 @@ func (s Store) Lock(deadline time.Time) (unlock func(), err error) {
 		}
 		time.Sleep(lockPoll)
 	}
-	s.removeStaleTemps()
-	return func() {
+	release := func() {
 		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		f.Close()
-	}, nil
+	}
+	if err := s.removeStaleTemps(); err != nil {
+		release()
+		return nil, err
+	}
+	return release, nil
 }
+
+// The files atomicWrite writes; removeStaleTemps cleans up after each.
+const (
+	stateFile    = "state.json"
+	hostKeyFile  = "host.key"
+	enrolledFile = "enrolled.json"
+)
+
+var atomicFiles = []string{stateFile, hostKeyFile, enrolledFile}
 
 // removeStaleTemps deletes atomicWrite temp files a crash left behind (a
 // .host.key.<rand> holds a private key). Every atomicWrite runs under the lock,
-// so a temp present when the lock is taken belongs to no live writer.
-func (s Store) removeStaleTemps() {
-	for _, n := range []string{"state.json", "host.key", "enrolled.json"} {
-		stale, _ := filepath.Glob(s.path("." + n + ".*"))
+// so a temp present when the lock is taken belongs to no live writer. A temp
+// that cannot be removed fails the lock: the caller reports io.
+func (s Store) removeStaleTemps() error {
+	for _, n := range atomicFiles {
+		stale, err := filepath.Glob(s.path("." + n + ".*"))
+		if err != nil {
+			return err
+		}
 		for _, p := range stale {
-			os.Remove(p)
+			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+				return err
+			}
 		}
 	}
+	return nil
 }
 
 // readFile reads one state file: absent → fs.ErrNotExist, other failures as is.
@@ -158,7 +178,7 @@ func (s Store) readFile(n string) ([]byte, error) {
 // Load reads state.json. Absent → fs.ErrNotExist; unparseable → ErrDamaged.
 func (s Store) Load() (State, error) {
 	var st State
-	raw, err := s.readFile("state.json")
+	raw, err := s.readFile(stateFile)
 	if err != nil {
 		return st, err
 	}
@@ -178,7 +198,7 @@ func (s Store) Save(st State) error {
 	if err != nil {
 		return err
 	}
-	return s.atomicWrite("state.json", raw, false)
+	return s.atomicWrite(stateFile, raw, false)
 }
 
 // atomicWrite writes raw to a fresh temp file, fsyncs it, then either renames it
@@ -234,7 +254,7 @@ func (s Store) syncDir() error {
 
 // HostKey reads host.key. Absent → fs.ErrNotExist; unparseable → ErrDamaged.
 func (s Store) HostKey() (ed25519.PrivateKey, error) {
-	raw, err := s.readFile("host.key")
+	raw, err := s.readFile(hostKeyFile)
 	if err != nil {
 		return nil, err
 	}
@@ -274,7 +294,7 @@ func (s Store) HostKeyOrCreate() (ed25519.PrivateKey, error) {
 	}
 	raw := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
 	clear(der)
-	err = s.atomicWrite("host.key", raw, true)
+	err = s.atomicWrite(hostKeyFile, raw, true)
 	clear(raw)
 	if errors.Is(err, fs.ErrExist) {
 		// Another writer won the race: its key stands, ours is discarded.
@@ -290,7 +310,7 @@ func (s Store) HostKeyOrCreate() (ed25519.PrivateKey, error) {
 
 // LoadEnrolled reads enrolled.json. Absent → fs.ErrNotExist; unparseable → ErrDamaged.
 func (s Store) LoadEnrolled() (*Enrolled, error) {
-	raw, err := s.readFile("enrolled.json")
+	raw, err := s.readFile(enrolledFile)
 	if err != nil {
 		return nil, err
 	}
@@ -307,7 +327,7 @@ func (s Store) SaveEnrolled(e Enrolled) error {
 	if err != nil {
 		return err
 	}
-	return s.atomicWrite("enrolled.json", raw, false)
+	return s.atomicWrite(enrolledFile, raw, false)
 }
 
 // Emission is the one stdout line printed on a successful (or repeated) enroll.

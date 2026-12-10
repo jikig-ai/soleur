@@ -438,7 +438,8 @@ What a user sees per failure class once B-2 wires the client (CPO C1; phase 1 = 
 | `cryptsetup` exit 16 (`no_key`, `rc_<n>`, `timeout`) | Doppler fallback at once; paged. `timeout` means `cryptsetup open` was killed at the deadline plus `OpenGrace` (240 s by default), which leaves the Doppler fallback about 60 s of `TimeoutStartSec=300` | B-3 message; `no_key` means P opens no keyslot: re-enroll via a host replace |
 | `recipient` exit 17 (enroll only) | none at unlock; the enroll does not happen and is paged | none at unlock |
 | `usage` exit 2, enroll only (`swap`: swap listed or `/proc/swaps` unreadable; `stdin`) | none at unlock; the enroll does not happen and is paged | none at unlock |
-| `state` exit 18 (`damaged`, `io`) | Doppler fallback at once; paged | `io` (full or read-only root disk): B-3 message until disk space is freed; `damaged`: host replace |
+| `state` exit 18 on unlock (`damaged`, `io`, `unsafe_dir`) | Doppler fallback at once; paged | `io` (full or read-only root disk): B-3 message until disk space is freed; `damaged`: host replace; `unsafe_dir` (a state directory that is a symlink, not root-owned, or group- or world-writable): B-3 until provisioning is fixed |
+| enroll-only refusals `pending_label` (exit 2), `pending_host_key` (exit 18) | no fallback involved (enroll runs at provisioning, never at boot) | the pending R is kept; remedy in the README exit table |
 | `unenrolled` exit 19 | Doppler path, unpaged (expected before the first enroll) | B-3 message until a window and enroll |
 | B-1a (this PR) | none: nothing reaches the host | none |
 
@@ -446,6 +447,7 @@ Handoff requirements from this table:
 
 - **Slice C (and every Worker change before it):** a new Worker refusal reason ships in the pinned host binary (`terminalReasons` or `upstreamReasons` in `internal/wire/transport.go`) and reaches the host through a replace **before** the Worker sends it. An unknown reason is terminal at any status (RV-3), and a pending release is resent and gets the same answer on every boot.
 - **B-2, budget:** the unlock worst case is `--deadline` + 60 s (`OpenGrace`), so B-2's pinned `--deadline` must leave room for `DEVICE_WAIT` (30 s default, `git-data-luks-reopen.sh`), the Doppler fetch, the fallback `cryptsetup open` and the mount inside `git-data-luks-reopen.service`'s `TimeoutStartSec=300`.
+- **B-2, state directories:** create `/var/lib/keyward` and `/run/keyward` root-owned, mode 0700, never group- or world-writable (no `StateDirectoryMode=`/`RuntimeDirectoryMode=` wider than 0700): keyward-host refuses a writable one with `unsafe_dir` (exit 18) instead of repairing it.
 - **B-2, fallback after `timeout`:** a killed `cryptsetup open` may leave a mapping behind, so after `reason=timeout` the Doppler fallback re-checks `/dev/mapper/<name>` before it opens.
 
 <!-- lint-infra-ignore end -->

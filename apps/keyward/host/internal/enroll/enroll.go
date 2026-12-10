@@ -106,10 +106,14 @@ func bodyHostPub(body string) string {
 	return b.HostPub
 }
 
-// discard deletes the pending file and says so on stderr.
+// discard deletes the pending file and says what happened on stderr:
+// pending_discarded, or pending_kept when the delete failed.
 func (e Enroll) discard() {
-	DiscardPending(e.RunDir)
-	e.warn(&wire.Error{Class: wire.ClassWarn, Reason: "pending_discarded"})
+	reason := "pending_discarded"
+	if DiscardPending(e.RunDir) != nil {
+		reason = "pending_kept"
+	}
+	e.warn(&wire.Error{Class: wire.ClassWarn, Reason: reason})
 }
 
 // DiscardPending removes the pending file and its temp from runDir. main calls
@@ -126,7 +130,7 @@ func DiscardPending(runDir string) error {
 
 // PendingPhase reports the phase of runDir's pending file for `info` and the
 // swap refusal: "" and fs.ErrNotExist when absent, state.ErrDamaged when it
-// does not start with a known phase. It reads only the first bytes, which hold
+// does not start with a known phase (an empty file included). It reads only the first bytes, which hold
 // `{"phase":"..."` (json.Marshal writes Pending's fields in order), never R.
 func PendingPhase(runDir string) (string, error) {
 	f, err := os.Open(filepath.Join(runDir, pendingName))
@@ -139,7 +143,7 @@ func PendingPhase(runDir string) (string, error) {
 	defer f.Close()
 	head := make([]byte, len(`{"phase":"enrolled",`))
 	n, err := io.ReadFull(f, head)
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) {
+	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
 		return "", err
 	}
 	for _, ph := range []string{PhasePosted, PhaseEnrolled} {
@@ -207,12 +211,13 @@ func (e Enroll) warn(w *wire.Error) {
 //
 // The tmpfs pending file (R) is kept by default: a rerun resends the same bytes
 // and converges (keyward answers a retry 200, or a new window accepts the same
-// R). It is deleted only (R-10) on success; when enrolled.json already exists
-// for this label (D3); when it is unreadable (damaged); for a phase=posted file
-// whose POST keyward refused for a reason fixed by the bytes alone (body,
-// age_r_too_large, signature, counter), or whose body names another host key;
-// and for a file this run created whose POST failed at the handshake
-// (pq_refused, tls_cert) before any attempt reached the request write. A
+// R). Besides success, it is deleted only (R-10) when enrolled.json already
+// exists for this label (D3); when it does not parse, its body included
+// (damaged, warn pending_discarded); for a phase=posted file whose POST keyward
+// refused for a reason fixed by the bytes alone (body, age_r_too_large,
+// signature, counter), or whose body names another host key (warn
+// pending_discarded); and for a file this run created whose POST failed at the
+// handshake (pq_refused, tls_cert) with no attempt past the request write. A
 // pending for another label, or a phase=enrolled one for another host key, is
 // refused and kept.
 func (e Enroll) Run() (err *wire.Error) {
@@ -227,11 +232,7 @@ func (e Enroll) Run() (err *wire.Error) {
 	}
 	defer unlockFn()
 	var pend *Pending
-	keep := true
 	defer func() {
-		if err != nil && !keep {
-			DiscardPending(e.RunDir)
-		}
 		if pend != nil {
 			clear(pend.R)
 		}
@@ -274,6 +275,9 @@ func (e Enroll) Run() (err *wire.Error) {
 	case lerr2 == nil && p.Label != e.Label:
 		clear(p.R)
 		return fail(wire.ClassUsage, "pending_label")
+	case lerr2 == nil && bodyHostPub(p.Body) == "":
+		clear(p.R) // the body does not parse: damaged
+		e.discard()
 	case lerr2 == nil && bodyHostPub(p.Body) != wire.HostPub(pub):
 		if p.Phase == PhaseEnrolled {
 			clear(p.R)
@@ -284,7 +288,7 @@ func (e Enroll) Run() (err *wire.Error) {
 	case lerr2 == nil:
 		pend = p
 	case errors.Is(lerr2, state.ErrDamaged):
-		DiscardPending(e.RunDir)
+		e.discard()
 	case !errors.Is(lerr2, fs.ErrNotExist):
 		return fail(wire.ClassState, "io")
 	}
@@ -300,31 +304,33 @@ func (e Enroll) Run() (err *wire.Error) {
 	hostFP := wire.Fingerprint(pub)
 	ageRSHA := wire.SHA256Hex([]byte(pend.AgeR))
 	// Step 4: escrow first. A resumed phase=enrolled skips the POST.
-	if pend.Phase == PhasePosted {
+	posted := pend.Phase == PhasePosted
+	if posted {
 		rep, werr := e.Client.Do(wire.OpEnroll, "/v1/enroll", []byte(pend.Body), pend.Sig)
 		if werr != nil {
 			switch {
 			case werr.Class == wire.ClassTerminal && werr.Status != 200 && bytesRefusal[werr.Reason]:
-				keep = false
-				e.warn(&wire.Error{Class: wire.ClassWarn, Reason: "pending_discarded"})
+				e.discard()
 			case fresh && !werr.Sent && (werr.Class == wire.ClassPQRefused || werr.Class == wire.ClassTLSCert):
-				keep = false
+				DiscardPending(e.RunDir) // created this run, never sent: nothing to report
 			}
 			return werr
 		}
-		// R is escrowed from here on: the hashes leave the host before anything
-		// local can fail. A failed write below leaves phase=posted, and the next
-		// run's POST of the same bytes is answered 200 as a retry.
-		fmt.Fprintln(e.Out, state.Enrolled{Label: e.Label, HostKeyFP: hostFP, RSHA256: pend.RSHA256, AgeRSHA256: ageRSHA, KekVersion: rep.KekVersion}.Event("keyward_escrow"))
+		pend.KekVersion = rep.KekVersion
+	}
+	// R is escrowed from here on: the hashes leave the host before anything local
+	// can fail. A failed write below leaves phase=posted; the next run resends the
+	// same bytes, which keyward answers 200 as a retry within its 1,800 s bound
+	// from the same pinned address (past it: README, "Reboot or deadline").
+	fmt.Fprintln(e.Out, state.Enrolled{Label: e.Label, HostKeyFP: hostFP, RSHA256: pend.RSHA256, AgeRSHA256: ageRSHA, KekVersion: pend.KekVersion}.Event("keyward_escrow"))
+	if posted {
 		if err := e.Store.Save(state.State{}); err != nil {
 			return unlock.StateError(err, wire.OpEnroll)
 		}
-		pend.Phase, pend.KekVersion = PhaseEnrolled, rep.KekVersion
+		pend.Phase = PhaseEnrolled
 		if err := e.savePending(pend); err != nil {
 			return unlock.StateError(err, wire.OpEnroll)
 		}
-	} else {
-		fmt.Fprintln(e.Out, state.Enrolled{Label: e.Label, HostKeyFP: hostFP, RSHA256: pend.RSHA256, AgeRSHA256: ageRSHA, KekVersion: pend.KekVersion}.Event("keyward_escrow"))
 	}
 
 	// Step 5: release P with the new enrollment.

@@ -113,8 +113,9 @@ type Error struct {
 	Status int
 	Op     string
 	// Sent: this attempt or an earlier one in the same Do call got past the
-	// handshake to the request write, so keyward may have received the bytes.
-	// enroll keeps a pending R whenever it is set (R-10). Never printed.
+	// handshake, so keyward may have received the bytes. enroll deletes a
+	// pending it created this run on a handshake class only when Sent is unset
+	// (R-10). Never printed.
 	Sent bool
 }
 

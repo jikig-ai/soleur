@@ -1,6 +1,7 @@
 package wire_test
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"crypto/tls"
 	"crypto/x509"
@@ -133,6 +134,15 @@ func TestErrorSentFlag(t *testing.T) {
 	c2, _ := client(time.Now(), time.Minute)
 	if _, e := c2.Do(wire.OpEnroll, "/v1/enroll", []byte(relBody), "sig"); e == nil || e.Reason != "signature" || !e.Sent {
 		t.Fatalf("refusal after a write: %+v, want Sent=true", e)
+	}
+	// The flag is carried: attempt 1 reaches the write (503), attempt 2 fails the
+	// handshake. Keyward may hold the bytes, so the final error says Sent.
+	s3 := testkw.StartHTTP(t, p, hybrid, scripted(&recorder{}, answer{503, `{"error":"unavailable"}`}))
+	target(t, s3.Addr, p.Pool)
+	c3, fc := client(time.Now(), time.Minute)
+	c3.Sleep = func(d time.Duration) { fc.Sleep(d); target(t, s.Addr, p.Pool) }
+	if _, e := c3.Do(wire.OpEnroll, "/v1/enroll", []byte(relBody), "sig"); e == nil || e.Class != wire.ClassPQRefused || !e.Sent {
+		t.Fatalf("handshake refusal after a written attempt: %+v, want pq_refused with Sent=true", e)
 	}
 }
 
@@ -476,10 +486,23 @@ var rootFingerprints = [][2]string{
 // block's "# sha256" comment matches it too.
 func TestTrustPoolIsTheEmbeddedSet(t *testing.T) {
 	var got [][2]string
-	for _, b := range strings.Split(string(wire.RootsPEM()), "-----END CERTIFICATE-----") {
-		blk, _ := pem.Decode([]byte(b + "-----END CERTIFICATE-----"))
-		if blk == nil {
-			continue
+	pinned := x509.NewCertPool()
+	rest := wire.RootsPEM()
+	for {
+		i := bytes.Index(rest, []byte("-----BEGIN "))
+		if i < 0 {
+			if len(bytes.TrimSpace(rest)) != 0 && !bytes.HasPrefix(bytes.TrimSpace(rest), []byte("#")) {
+				t.Fatalf("roots.pem ends with non-comment text %q", rest)
+			}
+			break
+		}
+		pre := rest[:i]
+		var blk *pem.Block
+		blk, rest = pem.Decode(rest)
+		// Every block is a plain CERTIFICATE: the pool's loader skips any other
+		// type, so a retyped decoy would let the next block go unpinned.
+		if blk == nil || blk.Type != "CERTIFICATE" || len(blk.Headers) != 0 {
+			t.Fatalf("roots.pem block after %q is not a plain CERTIFICATE block", pre[max(0, len(pre)-80):])
 		}
 		c, err := x509.ParseCertificate(blk.Bytes)
 		if err != nil {
@@ -491,8 +514,9 @@ func TestTrustPoolIsTheEmbeddedSet(t *testing.T) {
 			t.Fatalf("%s is not a self-signed CA", c.Subject)
 		}
 		got = append(got, [2]string{c.Subject.CommonName, fp})
+		pinned.AddCert(c)
 		var comment string
-		for _, l := range strings.Split(b, "\n") {
+		for _, l := range strings.Split(string(pre), "\n") {
 			if strings.HasPrefix(l, "# sha256 ") {
 				comment = strings.ToLower(strings.ReplaceAll(strings.TrimPrefix(l, "# sha256 "), ":", ""))
 			}
@@ -504,8 +528,10 @@ func TestTrustPoolIsTheEmbeddedSet(t *testing.T) {
 	if !reflect.DeepEqual(got, rootFingerprints) {
 		t.Fatalf("roots.pem blocks %q, want %q", got, rootFingerprints)
 	}
-	if !wire.Roots().Equal(wire.EmbeddedRoots()) {
-		t.Fatal("the transport's pool is not the embedded roots")
+	// The pools dial uses are exactly the pinned certificates, however the
+	// loader reads the file.
+	if !wire.Roots().Equal(pinned) || !wire.EmbeddedRoots().Equal(pinned) {
+		t.Fatal("the transport's pool is not the pinned roots")
 	}
 }
 
