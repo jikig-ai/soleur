@@ -159,7 +159,9 @@ re-ruled them the same day (R1 to R14), and the text below is the re-ruled form.
   - The ledger row `bastion.baked_credentials_on_host` gains the token.
 - **F3 cloudflared identity and rows (R1).** A repo-owned unit `soleur-cloudflared.service` replaces `cloudflared
   service install`. It runs `User=cloudflared` with `--no-autoupdate`, `--grace-period 30s`, `TimeoutStopSec=45`,
-  `Restart=on-failure`, `RestartSec=10`, `StartLimitIntervalSec=0`, and no update timer.
+  `Restart=on-failure`, `RestartSec=10`, `StartLimitIntervalSec=0`, and no update timer. Restarts back off
+  (`RestartSteps=`, `RestartMaxDelaySec=`), so a connector that cannot register does not retry every 10 s for ever
+  (#13894 review, ruling D).
   - The output rows are static lines in the baseline `bastion-nftables.conf`, inside the connector block, so every
     5-minute egress swap carries them: `meta skuid cloudflared ip daddr { 198.41.192.0/24, 198.41.200.0/24 } tcp dport
     7844 accept`, the same for udp, and the origin rows (F10, F15). There is no resolver, no set and no refresh.
@@ -180,6 +182,8 @@ re-ruled them the same day (R1 to R14), and the text below is the re-ruled form.
   - The web host's connector is identified by elimination.
   - Phase 0 checks, read-only, that the pinned tag's `/diag/tunnel` field is the same id the connections API returns
     as `.id` (R9). The after-read row "bastion id live" is the real proof.
+    > **Superseded 2026-12-10 (F5 client_id ruling, #12867):** the field Phase 0 compares is `conns[].client_id`, the
+    > field the census and the F8 guard match on.
 - **F6 Isolation, stated as a decomposition (R2).** One tunnel has no traffic steering, so the check has three parts:
   1. Before the unit is enabled, the boot probes each origin under the `cloudflared` uid. A failure sends warning
      `tunnel_connector_<stage>` and leaves `soleur-cloudflared` stopped and disabled. It never makes the boot
@@ -202,15 +206,38 @@ re-ruled them the same day (R1 to R14), and the text below is the re-ruled form.
   that replaces the bastion inherits it, and the web-host replace job of `apply-web-platform-infra.yml` calls it too.
   - It reads the census plus the bastion's latest sent id (48 h lookback, current server only), with the
     `SENTRY_ACTIONS_RO_TOKEN` both routes already hold.
+  - **Id source (#13894 review, ruling A, plumbing b).** The id is sent to an infra-only Sentry project,
+    `bastion-identity`, never to the web-platform project. `apps/web-platform/infra/sentry/bastion-identity.tf` creates
+    the project and its key, applied by `apply-sentry-infra.yml`, and outputs the DSN as `sensitive`. The main root reads
+    it through a `terraform_remote_state` counted on `"bastion"` being a holder; it is never `nonsensitive()`-ed and is
+    used only inside the connector block. A precondition on `hcloud_server.bastion` refuses an absent DSN, the
+    web-platform DSN, or a DSN on another host. The connector's warnings still go to the web-platform DSN.
+  - **Event time and staleness.** The guard judges the live connector's `run_at` against the send's event time: a
+    bastion target whose sent id is not live passes only when the live connector started before that send; otherwise
+    IDENTITY STALE refuses. A full events page reads as unread and refuses.
+  - **Inert only at lock 1.** The guard is inert only while the holders lock reads 1 and no bastion id is known.
+  - **Every saved-plan apply (ruling E).** `bastion_connector_guard_plan <saved-plan>` runs on the code line directly
+    before each `ci_key_rotation_bound` of every saved-plan apply in the web-platform root: the per-merge applies, the
+    web-host and bastion replaces, bastion create, `cf-lb-overlay.yml` and `apply-deploy-pipeline-fix.yml`. It runs
+    `terraform show -json` on the exact plan applied, reads nothing when no bastion or web server is deleted, reads the
+    census once otherwise, and judges each deleted host. A plan deleting two or more holder candidates while any
+    connector is live refuses (MULTIPLE HOLDER DELETES). This is stricter than the ruling, which asked only that each
+    host be judged. `[ack-destroy]` does not bypass it. The C2 sweep in `test-jump-holder-gate.sh` refuses an apply
+    without the guard.
+  - **Not covered, filed.** An operator-local apply (#13914) and the bastion-boot-verify poweroff (#13915).
   - It is active only when the bastion's id is known or 2 or more connectors are live.
   - It refuses only when the target's connector is the sole live connector. Zero live connectors passes. A census or
     Sentry read failure refuses. Recovery (`expected_bastion_server_id=none`) is exempt.
-  - Residual: an unknown id counts the bastion as having no connector, which fails open only on a double fault.
+  - Residual: an unknown id counts the bastion as having no connector, which fails open only on a double fault. After
+    ruling A's identity project and the staleness refusal, it narrows to a bastion connector live and silent for 48 h.
 - **F9 Drain (R2).** No watchdog. A shared-origin outage hits both connectors, so stopping one helps nobody, and after
   F3 the bastion's rows never change after boot. The drain is a revert of C-b plus a bastion replace.
 - **F10 `deploy.` origin.** C-a moves the three origins into named locals in `tunnel.tf` with the tunnel config
   unchanged, and the plan shows the before and after. Per-web-host `deploy-<key>.` hostnames (ADR-327 Decision) are out
   of scope. The rows derive from the locals, except `ssh.`, which is the web-1 drain target (F15).
+  - A precondition on `cloudflare_zero_trust_tunnel_cloudflared_config.web` refuses a `deploy.` or `registry.` origin
+    that moves while `"bastion"` is a holder (#13894 review, ruling H). It sits on the tunnel config only: a bastion-side
+    twin reads `local.tunnel_origin_deploy`, which fails once web-1 leaves `var.web_hosts`.
 - **F11 Sole path (R5).** Holders are exactly one `var.web_hosts` key plus an optional `"bastion"`.
   `bastion_ssh_source_ip` becomes `one([for k in holders : k if k != "bastion"])`'s address and stays a single address.
 - **F12 user_data budget.** Re-base the model bracket on the corrected numbers. The stored-bytes cap precondition
@@ -247,7 +274,8 @@ re-ruled them the same day (R1 to R14), and the text below is the re-ruled form.
     `jump_holder` line to `bastion` and to `web-2` (each read back through `jump_holder_committed`), and runs
     `terraform test` there with the fixture rows under `tests/fixtures/holder-swap/`.
   - The holder rule is a `precondition` on both `cloudflare_zero_trust_tunnel_cloudflared_config.web` (what a jump move
-    applies) and `hcloud_server.bastion` (what the activation replace applies):
+    applies) and `hcloud_server.bastion` (what the activation replace applies). The origins precondition (F10) is on the
+    tunnel config only:
     `!contains(var.tunnel_connector_holders, "bastion") || contains(["web-1", "bastion"], local.jump_holder)`.
     It is not a variable validation: on Terraform 1.10.5 a validation does not fire under a `-target` that does not
     reach the variable, and both routes are targeted plans. No validation references another object, so
@@ -261,6 +289,8 @@ re-ruled them the same day (R1 to R14), and the text below is the re-ruled form.
   30 s grace, in-flight streams on the bastion's connector end within 30 s on a replace, and new requests go to web-2's
   connector. Not verified: that a destroy honours the prior state's value, and how long Hetzner waits for the ACPI
   shutdown. The first drain replace shows both.
+  > **Superseded 2026-12-10 (#13894 review, ruling G):** `shutdown_before_deletion` moves to C-b's plan. C-a does not
+  > set it; the destroy-honours-prior-state question is C-b's to verify.
 
 ## Review-input lines (#12867 comment 7314752658)
 
@@ -429,6 +459,9 @@ the activation, the census reads `under_expected 1` and keeps one deduplicated i
 
 Each act is the owner's typed go.
 
+0. J-b2 has run (CTO ruling R10, coordinator session "Web-1 retirement step 3"): C-b's activation never runs before it.
+   The `bastion-identity` Sentry project and key exist (`apply-sentry-infra.yml` on `main` after C-a), so the main
+   root's remote-state read returns a DSN; without one, the `hcloud_server.bastion` precondition refuses the plan.
 1. If J-b is live (the bastion holds the jump), merge J-c and confirm the live tunnel config names web-1 for `ssh.`.
 2. Run a `plan_only` bastion replace from `main`, then the real one.
 3. Boot-verify READY, and stages `tunnel_origin_probe` and `tunnel_connector` passed. A connector warning here means a
@@ -556,6 +589,9 @@ connector, which delays deploys until the replaced host is back.
 **If this leaks, the user's data is exposed via:** the tunnel token on a second host. Anyone holding it can run a
 connector that receives a share of `deploy.`, `ssh.` and `registry.` requests, including the CI key's SSH sessions to
 the jump and image pushes or pulls. The token is already on web-2; the bastion doubles the hosts that hold it.
+A stray connector does not always page: while the bastion's connector is dead, a stray plus web-2's reads `ok 2`,
+because the census counts only (the F7 residual). The after-read and the F8 guard match by id; the census does not
+(#13894 review, user-impact Finding 4).
 
 **Brand-survival threshold:** single-user incident.
 
@@ -584,7 +620,8 @@ failure_modes:
     detection: census under_expected (live 1, expected 2)
     alert_route: the census paging route
   - mode: a stray connector run with a leaked token
-    detection: census multi_connector, or at the after-read an id that is neither the bastion's nor the web host's
+    detection: census multi_connector, or at the after-read an id that is neither the bastion's nor the web host's;
+      not while the bastion's connector is dead, when the census reads ok 2 (F7 residual)
     alert_route: the census paging route
 logs:
   where: Sentry host events (soleur-bastion) and the census workflow log
@@ -732,7 +769,8 @@ output is today's two fields.
 `bastion-connector-origins.lock`, or an existing B jump row. Every 7844 row binds to uid `cloudflared` and the two /24s.
 
 **Assembly.** `lib/bastion-lint.py egress` over the connector-on render, the single parser of the nft block;
-`bastion.test.sh` runs it on both renders.
+`bastion.test.sh` runs it on both renders. A rule form the lint does not parse (`insert rule`, block syntax, named
+sets) passes unread today; #13913 makes it refuse (#13894 review, ruling F).
 
 **Mutation matrix.**
 
@@ -753,8 +791,15 @@ web-1 rows.
 **Property.** No route destroys a host whose connector is the sole live connector, recovery excepted. Zero live
 connectors passes; an unreadable census or Sentry read refuses.
 
-**Assembly.** The function in `tests/scripts/lib/bastion-host-replace-gate.sh`, called by both replace routes. A sweep
-test requires every workflow that replaces `hcloud_server.bastion` or a `var.web_hosts` server to call it.
+**Assembly.** `tests/scripts/lib/bastion-host-replace-gate.sh`: `bastion_connector_guard_live` in the plan step of both
+replace routes, and `bastion_connector_guard_plan` on the exact saved plan before every apply in the web-platform root
+(#13894 review, ruling E). A plan deleting two or more holder candidates while any connector is live refuses (MULTIPLE
+HOLDER DELETES). Sweeps: the route sweep in `test-bastion-host-replace-gate.sh` requires the live call in every job
+that replaces `hcloud_server.bastion` or a web host; the C2 sweep in `test-jump-holder-gate.sh` requires the plan guard
+on the code line before each `ci_key_rotation_bound`, and refuses an apply without a saved plan, `|| true`,
+`continue-on-error` and `if: always()`. Composite actions are scanned; other roots are excluded by an explicit list, and
+an unknown root fails. Executed rows run the per-merge job's guard line (no delete: zero reads, no `CF_API_TOKEN`) and
+the web-host replace block with a stubbed web-2 delete (exits non-zero before the apply).
 
 **Mutation matrix.**
 
@@ -765,6 +810,8 @@ test requires every workflow that replaces `hcloud_server.bastion` or a `var.web
 | 3 | refuse at zero live | the zero-live fixture |
 | 4 | a new workflow that replaces a web host without the call | the sweep |
 | 5 | exempt any `expected_bastion_server_id` value | the recovery-only exemption row |
+| 6 | drop the plan guard before one saved-plan apply | the C2 sweep (`C2-real-noguard`) |
+| 7 | judge each deleted host alone, with no multiple-delete refusal | the two-delete fixture (`F8-P`) |
 
 **Harness rows.** Must-PASS: today's shape (one live connector, no bastion id), where the guard is inert.
 
@@ -812,6 +859,7 @@ ADR-327's Owner-only clause makes each production act below a typed go naming it
 - Hold: C-a merges only after J-a is on `main` and Phase 0 has re-read its names
 - Hold: each merge only after main's latest push-apply and web-platform deploy are green with the SSH stage, and `paused=false status=up`
 - Hold: Operator-authorizes: the merge of C-a (one typed go naming `gh pr merge <C-a PR> --squash`)
+- Hold: C-b's activation runs only after J-b2 (CTO ruling R10)
 - Hold: C-b merges only with `## Measurement` holding (base check, seven weekdays, archive-outage episode)
 - Hold: Operator-authorizes: the merge of C-b (one typed go naming that exact command)
 - Hold: Operator-authorizes: if the bastion holds the jump, the J-c merge before activation (one typed go)

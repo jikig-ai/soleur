@@ -2131,15 +2131,19 @@ jobs:
             printf -- '- **Detected at:** %s\n' "$NOW"
             printf -- '- **Run log:** %s\n\n' "$RUN_URL"
           } > "$BODY_FILE.head"
+          # LEGACY: the same verdict's title before #12867 C-a, so an issue still open under it is commented on, not
+          # duplicated (#13894 review, history F2). Empty for the verdicts that did not exist then.
+          LEGACY=""
           case "$VERDICT" in
             multi_connector)
+              LEGACY="[ci/tunnel-connector-drift] Tunnel has MORE THAN ONE connector"
               ISSUE_TITLE="$T: MORE live connectors than committed holders — ingress origin is non-deterministic"
               {
                 printf '## More connectors are live on the tunnel than the committed holders account for\n\n'
                 cat "$BODY_FILE.head"
                 printf '### What this means\n\nCloudflare binds ingress to a **tunnel**, then picks a connector **per edge colo**. A connector no committed holder accounts for serves a share of every tunnel-routed request: `deploy.`, `ssh.` and `registry.` reach whatever that connector can reach, or fail. This is the #6425 regression class. Users are not directly affected (`app.soleur.ai` is a direct A record to web-1, never through the tunnel).\n\n'
                 printf '### Live connectors\n\n```\n%s\n```\n\n%s\n\n' "$EVIDENCE" "$ID_TXT"
-                printf '### Remediation\n\n1. **Identify the extra connector by id** (above): compare every live `client_id` with the bastion'"'"'s latest sent `connector_id=<id>` and the committed holders. The one no holder accounts for is the stray: a leftover `cloudflared`, a container, an off-fleet machine holding the token, or web-1'"'"'s legacy `cloudflared`.\n2. **Evict it, no-SSH:** DELETE the stray `client_id` under `accounts/$CF_ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/connections` (the endpoint this check reads), then read the next census.\n3. **Only if the same stray re-registers after the DELETE** is its credential in someone else'"'"'s hands: then rotate the tunnel token and re-birth every holder with the new one (`apply_target=web-host-replace` for the web holder, `apply_target=bastion-host-replace` for the bastion while it is a holder). A rotation is never the first step: it takes every holder'"'"'s connector down until each is re-born.\n4. **If the predicate regressed** (a host outside the holders runs `cloudflared`): fix `var.tunnel_connector_holders` / `web_tunnel_connector = contains(var.tunnel_connector_holders, each.key)` in server.tf on the normal merge path. `web-host-replace` refuses web-1 by name (LUKS-pinned).\n5. Do **not** add a per-hostname ingress rule — ADR-114 records that as a normative anti-pattern: a per-hostname rule does not pin a connector.\n\nRefs #6425, #12867 (F7), ADR-114 (I1/I2), ADR-068.\n'
+                printf '### Remediation\n\n1. **Identify the extra connector by id** (above): compare every live `client_id` with the bastion'"'"'s latest sent `connector_id=<id>` and the committed holders. The one no holder accounts for is the stray: a leftover `cloudflared`, a container, an off-fleet machine holding the token, or web-1'"'"'s legacy `cloudflared`.\n2. **Evict it, no-SSH:** DELETE the stray `client_id` under `accounts/$CF_ACCOUNT_ID/cfd_tunnel/$TUNNEL_ID/connections` (the endpoint this check reads), then read the next census.\n3. **Only if the same stray re-registers after the DELETE** is its credential in someone else'"'"'s hands: then rotate the tunnel token and re-birth every holder with the new one (`apply_target=web-host-replace` for the web holder, `apply_target=bastion-host-replace` for the bastion while it is a holder). A rotation is never the first step: it takes every holder'"'"'s connector down until each is re-born.\n4. **If the predicate regressed** (a host outside the holders runs `cloudflared`): fix `var.tunnel_connector_holders` / `web_tunnel_connector = contains(var.tunnel_connector_holders, each.key)` in server.tf on the normal merge path. `web-host-replace` refuses web-1 by name (LUKS-pinned).\n   `apply_target=web-host-create` (#6730, ADR-145) BIRTHS a declared-but-absent host; it is additive-only and its gate refuses any plan that destroys or replaces, so it is NOT a recreate. `apply_target=web-host-replace` (#6969, ADR-148) IS a real recreate.\n5. Do **not** add a per-hostname ingress rule — ADR-114 records that as a normative anti-pattern: a per-hostname rule does not pin a connector.\n6. Re-pooling a host is NOT a weight flip and is blocked on #6466 (host-addressability).\n\nRefs #6425, #12867 (F7), ADR-114 (I1/I2), ADR-068.\n'
               } > "$BODY_FILE" ;;
             under_expected)
               ISSUE_TITLE="$T: FEWER live connectors than committed holders"
@@ -2158,12 +2162,13 @@ jobs:
                 printf '`apps/web-platform/infra/tunnel-connector-holders.lock` holds no single valid `tunnel_connector_holders <n>` line, so the census did not count: a lost or extra connector goes unreported until it is fixed. Fix the lock on the normal merge path (n = `length(var.tunnel_connector_holders)`; its tftest row holds the two equal).\n\nRefs #12867 (F7).\n'
               } > "$BODY_FILE" ;;
             *)
+              LEGACY="[ci/tunnel-connector-drift] Tunnel has ZERO live connectors"
               ISSUE_TITLE="$T: ZERO live connectors — every tunnel-routed surface is dark"
               {
                 printf '## The tunnel has no live connectors\n\n'
                 cat "$BODY_FILE.head"
                 printf '### What this means\n\nCloudflare answered and reported **no** live connectors — this is a well-formed census, not a failed read. Every tunnel-routed surface is dark: `deploy.soleur.ai` (the deploy pipeline), `ssh.soleur.ai` (the SSH bridge), `registry.soleur.ai`.\n\n**`app.soleur.ai` is unaffected** — it is a direct CF-proxied A record to web-1 and never traverses the tunnel. So users are still served; what is lost is the ability to deploy to and remediate the host serving them.\n\n%s\n\n' "$ID_TXT"
-                printf '### Remediation\n\n1. **Check each committed holder.** The web holder'"'"'s `cloudflared` is `restart-on-failure` under systemd, so a total absence points at the host: `apply_target=web-host-replace -f web_host_key=<holder>` re-births it (the dispatch refuses web-1 by name). The bastion'"'"'s (while it is a holder) is `soleur-cloudflared`; read its latest `tunnel_connector*` events in Sentry, and `apply_target=bastion-host-replace` re-births it.\n2. `app.soleur.ai` still resolves directly, so user-facing checks will look green — do not read that as "the tunnel is fine".\n3. Do **not** rotate the tunnel token first: a rotation cannot bring a dead connector back, and it strands every holder until each is re-born.\n4. With one holder there is no second connector to absorb this, a trade ADR-068 records (a silent-wrong-answer mode for a loud-total-outage mode). With two holders, zero means both are down: read the bastion'"'"'s events before replacing anything.\n\nRefs #6425, #12867 (F7), ADR-114 (I1), ADR-068.\n'
+                printf '### Remediation\n\n1. **Check each committed holder.** The web holder'"'"'s `cloudflared` is `restart-on-failure` under systemd, so a total absence points at the host: `apply_target=web-host-replace -f web_host_key=<holder>` re-births it (the dispatch refuses web-1 by name); `apply_target=web-host-create` (#6730, ADR-145) only births an absent host and is NOT a recreate. The bastion'"'"'s (while it is a holder) is `soleur-cloudflared`; read its latest `tunnel_connector*` events in Sentry, and `apply_target=bastion-host-replace` re-births it.\n2. `app.soleur.ai` still resolves directly, so user-facing checks will look green — do not read that as "the tunnel is fine".\n3. Do **not** rotate the tunnel token first: a rotation cannot bring a dead connector back, and it strands every holder until each is re-born.\n4. With one holder there is no second connector to absorb this, a trade ADR-068 records (a silent-wrong-answer mode for a loud-total-outage mode). With two holders, zero means both are down: read the bastion'"'"'s events before replacing anything.\n\nRefs #6425, #12867 (F7), ADR-114 (I1), ADR-068.\n'
               } > "$BODY_FILE" ;;
           esac
 
@@ -2171,7 +2176,7 @@ jobs:
           # issues carrying it. The sibling ci/inngest-* labels this workflow files are NOT
           # harvested — so without this label the alert would be detected and then discarded
           # into a log nobody reads until the next 16h investigation.
-          EXISTING=$(gh issue list --repo "$GH_REPO" --state open --label "$(sed -E 's/^\[([^]]+)\].*/\1/' <<<"$ISSUE_TITLE")" --limit 100 --json number,title | jq -r --arg t "$ISSUE_TITLE" '[.[] | select(.title | contains($t))][0].number // empty') || { echo "::error::tunnel-connector-drift: dedupe query failed — filing without dedupe; a duplicate is the deliberate trade against filing nothing."; EXISTING=""; }
+          EXISTING=$(gh issue list --repo "$GH_REPO" --state open --label "$(sed -E 's/^\[([^]]+)\].*/\1/' <<<"$ISSUE_TITLE")" --limit 100 --json number,title | jq -r --arg t "$ISSUE_TITLE" --arg l "$LEGACY" '[.[] | select((.title | contains($t)) or ($l != "" and (.title | contains($l))))][0].number // empty') || { echo "::error::tunnel-connector-drift: dedupe query failed — filing without dedupe; a duplicate is the deliberate trade against filing nothing."; EXISTING=""; }
           if [[ -n "$EXISTING" ]]; then
             gh issue comment "$EXISTING" --repo "$GH_REPO" \
               --body "Still \`${VERDICT}\` (connectors=${COUNT}) at ${NOW}. Run: ${RUN_URL}"
@@ -2237,13 +2242,14 @@ jobs:
           set -euo pipefail
           # Self-closing, mirroring the sibling inngest-down issue's recovery comment. An
           # action-required issue that outlives its cause trains the operator to ignore the label.
+          # Every match, not only the first (#13894 review, history F2): a pre-#12867 title and a new one can both be open.
           # dedupe: benign — deliberate || true inside: a gh fault yields empty EXISTING; the drift issue stays open = alarm persists.
           EXISTING=$(gh issue list --repo "$GH_REPO" --state open --search 'in:title "[ci/tunnel-connector-drift]"' \
-            --json number --jq '.[0].number // empty' 2>/dev/null || true)
-          if [[ -n "$EXISTING" ]]; then
-            gh issue close "$EXISTING" --repo "$GH_REPO" \
+            --limit 100 --json number --jq '.[].number' 2>/dev/null || true)
+          for n in $EXISTING; do
+            gh issue close "$n" --repo "$GH_REPO" \
               --comment "Connector census restored (live == expected == ${EXPECTED}, the committed holders count) at $(date -u +'%Y-%m-%d %H:%M UTC'). Run: ${RUN_URL}"
-          fi
+          done
 
       - name: Auto-resolve the version issue once every live conn is at/above the floor
         # versions_ok is the quiet state. version_unreadable does NOT resolve — an unreadable

@@ -53,16 +53,16 @@ Panel: 2 design seats + 9 seats + structural map. CI reds fixed in `308b758ce6`.
 (ruling 1: F8 reads the census first, n != 1 passes with no Hetzner/Sentry read; ruling 2: dispositions A-H).
 
 - [x] R0 CI reds: trap-ownership annotations, ADR-114 MD004, parity-test keys, size model evaluates the blocks.
-- [ ] R1 Gate lib: `$(set +o)` save/restore turns errexit OFF in every caller (code-quality P2); save `$-`/pipefail
+- [x] R1 Gate lib: `$(set +o)` save/restore turns errexit OFF in every caller (code-quality P2); save `$-`/pipefail
   without a subshell; row: source under `set -euo pipefail`, assert `$-` and pipefail unchanged.
-- [ ] R2 (G) Remove `shutdown_before_deletion = true` from `hcloud_server.bastion`; C-b carries it (drift alarm).
-- [ ] R3 (D) `RestartSteps=5`, `RestartMaxDelaySec=10min` on `soleur-cloudflared.service`; pinned by a row.
-- [ ] R4 (H) Precondition on the tunnel config and `hcloud_server.bastion`: holders has bastion => deploy and registry
+- [x] R2 (G) Remove `shutdown_before_deletion = true` from `hcloud_server.bastion`; C-b carries it (drift alarm).
+- [x] R3 (D) `RestartSteps=5`, `RestartMaxDelaySec=10min` on `soleur-cloudflared.service`; pinned by a row.
+- [x] R4 (H) Precondition on the tunnel config and `hcloud_server.bastion`: holders has bastion => deploy and registry
   origins are in `local.bastion_connector_origins`; tftest row with a moved origin RED.
-- [ ] R5 F8 restructure: ruling 1 table + (B) `expected` from the holders lock (inert only at lock 1; lock >= 2, one
-  live, no id: web target refuses IDENTITY UNKNOWN) + (C) sent id carries its time, census `run_at`; IDENTITY STALE
-  + (A) a full page reads `unread`. Rows per the two rulings (F8-13/15/18/23 flips, F8-26..30, L7/L9/L10, mutants).
-- [ ] R6 (A) Identity over an infra-only Sentry project: `sentry_project` + `sentry_key` in `infra/sentry/`, the DSN
+- [x] R5 F8 restructure: ruling 1 table + (B) `expected` from the holders lock (inert only at lock 1; lock >= 2, one
+  live, no id: web target refuses IDENTITY UNKNOWN) + (C) sent id carries its time, census `run_at`; IDENTITY STALE;
+  and (A) a full page reads `unread`. Rows per the two rulings (F8-13/15/18/23 flips, F8-26..30, L7/L9/L10, mutants).
+- [x] R6 (A) Identity over an infra-only Sentry project: `sentry_project` + `sentry_key` in `infra/sentry/`, the DSN
   into Doppler `prd_terraform` only, `var.bastion_identity_dsn` rendered only in the connector block, `send()` to it,
   the guard queries that project; precondition: while holders has bastion the DSN parses and its project differs.
   CTO plumbing sub-ruling (b), superseding "Doppler": the Sentry root outputs the key's DSN `sensitive = true`; the
@@ -73,7 +73,7 @@ Panel: 2 design seats + 9 seats + structural map. CI reds fixed in `308b758ce6`.
   committed literal (`bastion-identity`) pinned by a test against the Sentry root's project. Project + key ship in
   C-a (applied by apply-sentry-infra.yml at merge). Rejected: Doppler write (DOPPLER_TOKEN_TF to a new workflow), the
   sentry provider in the main root (SENTRY_AUTH_TOKEN in every per-merge apply).
-- [ ] R7 (E) Web route's F8 step executed under stubs (args pinned, refusal exits, `|| true` refused); plan-based
+- [x] R7 (E) Web route's F8 step executed under stubs (args pinned, refusal exits, `|| true` refused); plan-based
   guard: every CI route applying a saved web-platform plan runs the guard once per deleted bastion/web server.
   CTO sub-ruling (option 1, wire ALL web-platform-root saved-plan applies in C-a; ~18 in apply-web-platform-infra.yml
   plus bastion-host-create/replace, deploy-pipeline-fix, git-data-root-key; cf-lb-overlay if it is this root):
@@ -86,11 +86,11 @@ Panel: 2 design seats + 9 seats + structural map. CI reds fixed in `308b758ce6`.
   7 composite actions scanned, other roots excluded by working-directory via an explicit list (unknown root fails);
   8 executed row for the per-merge job: no delete passes with zero reads and no CF_API_TOKEN; a stubbed web-2
   delete with a refusing guard exits non-zero before the apply. `[ack-destroy]` does not bypass it.
-- [ ] R8 Census suite: instrument self-test + `MIN_CASES` outside `assert_eq` (test-design P2).
-- [ ] R9 P3 batch: runbook/issue-body remedies (agent-native F1-F7), title dedupe + close-all (history F2, DI P3),
+- [x] R8 Census suite: instrument self-test + `MIN_CASES` outside `assert_eq` (test-design P2).
+- [x] R9 P3 batch (plan/ADR/runbook text, census alert dedupe + close-all + restored text, `dport 7844`; the test-hardening rest is #13918, for C-b): runbook/issue-body remedies (agent-native F1-F7), title dedupe + close-all (history F2, DI P3),
   restored create-vs-replace text, ADR-327 citations/amendments (arch 3-6, history F1), R10 step 0, id-unit rows,
   sender/reader parity, port 20241 parity, tftest lock regex, unit hardening, `dport 7844` anchor, guard 3 text.
-- [ ] R10 File: (F) egress lint refuses unparsed statement forms; (E) the operator-local apply and boot-verify
+- [x] R10 File (#13913 egress lint; #13914 operator-local apply; #13915 boot-verify poweroff): (F) egress lint refuses unparsed statement forms; (E) the operator-local apply and boot-verify
   poweroff routes the guard cannot cover.
 
 ## C-b (flip, after C-a merges)
