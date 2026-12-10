@@ -1620,7 +1620,7 @@ Running a rotation does not retire the four cf-access-deploy-token-mint tier-a c
 script's literal readback shapes (and their test stub) leave the files, before the 2027-01-31 fuse the 2026-12-09
 entry set; tracked in #13805.
 
-### 2026-12-10 (#13623 R2-O4): the broad R2 copies are deleted; a re-added one is reported
+### 2026-12-10 (#13623 R2-O4): the broad R2 copies are deleted; a re-added one draws a run warning
 
 No status change. Owner step R2-O4 ran on 2026-12-10, each step on the owner's typed go (#13623 comment
 7589411468): `CF_API_TOKEN_R2` and `CF_API_TOKEN_R2_SOLEUR` are deleted from `soleur-infra-privileged/prd` and live
@@ -1628,14 +1628,17 @@ only in `soleur-r2-account-tokens/prd`. The first push apply after the delete (r
 `r2_account_tokens=delivered r2_broad_copies=absent`.
 
 - **Retired by #13909.** The Tier-B notice's `r2_broad_copies=` field and the `r2_broad_copy_differs` warning
-  (2026-12-08 entry) described the window before the delete; both are gone. The runbook's one-off procedures for that
-  window (`r2_premerge_checks`, `r2_o4_precondition`) are retired, with a recovery ref in its R2-O4 row.
-- **What replaces them (CTO ruling).** Any Tier-B run whose broad payload holds a non-empty value under either R2
-  name, in any letter case, prints a names-only `r2_broad_copy_present` warning. It is not a refusal: the generic
-  export already skips both names, upper-cased, and the alias refusal now excludes them the same way (CTO ruling), so
-  a lower-case copy is never exported and never stops a job. The runbook's names-only sweep tags each copy `equal` or
-  `differs`; an `equal` copy also means rotating that token.
-- **Residual now in force.** No Tier-B job's Doppler token can read either R2 value from the broad project any more.
-  The remaining Doppler-level route is two-hop: `DOPPLER_TOKEN_TF`, still delivered to 35 jobs, can read every
-  project (#13790). A check that files an issue when a broad copy comes back, rather than a warning a person must
-  notice, is #13912.
+  (2026-12-08 entry) described the window before the delete; both are gone.
+- **What replaces them (CTO ruling; widened by ruling Q7 in #13909's review).** A Tier-B run whose broad payload
+  holds a non-empty value under any key whose upper-cased name contains `CF_API_TOKEN_R2` prints a names-only
+  `r2_broad_copy_present` warning. It is not a refusal: the generic export skips every such key, and the alias
+  refusal excludes them the same way, so such a copy is never exported and never stops a job. The runbook's
+  names-only sweep tags each copy `equal` or `differs`.
+- **Residual now in force.** As of 2026-12-10 (evidence: run 48568379728), no Tier-B job is handed an R2 value from
+  the broad project under a key whose upper-cased name contains `CF_API_TOKEN_R2` (this covers `TF_VAR_`, `_OLD` and
+  `_NEW` spellings): the export skips it and `r2_broad_copy_present` names it. A copy under a name without that stem
+  (say `CF_R2`) is still exported to every job that does not opt in, which never reads the isolated value and so
+  cannot compare. The next opted-in run refuses it by value as `r2_account_tokens_aliased`. #13912 should bound that
+  window with a scheduled opted-in value sweep. The remaining Doppler-level route is two-hop: `DOPPLER_TOKEN_TF`,
+  still delivered to 35 jobs, can read every project (#13790). A check that files an issue when a broad copy comes
+  back, rather than a warning a person must notice, is #13912.
