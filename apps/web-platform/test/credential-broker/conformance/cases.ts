@@ -18,7 +18,7 @@
  */
 import { gzipSync } from "node:zlib";
 
-import { VEND_BODY_CAP_BYTES, type CarrierCapabilities } from "@/server/credential-broker/intercept";
+import { VEND_BODY_CAP_BYTES } from "@/server/credential-broker/intercept";
 import { vendAgentText, type VendAgentTextContext } from "@/server/credential-broker/vend-agent-text";
 import type { VendReason } from "@/server/credential-broker/vend-audit-keys";
 import { VEND_CONSUME_DEADLINE_MS, VEND_LIST_DEADLINE_MS } from "@/server/credential-broker/vend-limits";
@@ -36,6 +36,7 @@ import {
   type RequestSpec,
   type RowInput,
   type Step,
+  type TableCapability,
   type VendActionSpec,
   type WorldSpec,
 } from "./world";
@@ -43,8 +44,12 @@ import {
 export interface ConformanceRow {
   id: string;
   title: string;
-  /** The carrier capabilities the row needs, as a literal per (sub-)row (Guard 9 mutation 8). */
-  requires: readonly (keyof CarrierCapabilities)[];
+  /**
+   * The capabilities the row needs, as a literal per (sub-)row (Guard 9 mutation 8): `CarrierCapabilities` names, or the
+   * test-side names (`TableCapability`, world.ts; CTO R2) for a row that relies on a raw target, method, authority or header
+   * name, or on CONNECT routing by SNI. Rows 1-7 are never tagged.
+   */
+  requires: readonly TableCapability[];
   /** Run only by adapter harnesses (row 31: mapping a rejected `decide()` is the adapter's). */
   adapterOnly?: true;
   input: RowInput;
@@ -408,18 +413,18 @@ const ROWS: ConformanceRow[] = [
   // --- Method override (AC-A8) -----------------------------------------------------------------------------------------------
   ...(
     [
-      ["11a", "X-HTTP-Method-Override", restWrite({ headers: [JSON_CT, ["X-HTTP-Method-Override", "DELETE"]] })],
-      ["11b", "X-HTTP-Method", restWrite({ headers: [JSON_CT, ["X-HTTP-Method", "DELETE"]] })],
-      ["11c", "X-Method-Override", restWrite({ headers: [JSON_CT, ["X-Method-Override", "DELETE"]] })],
-      ["11d", "X_HTTP_METHOD_OVERRIDE", restWrite({ headers: [JSON_CT, ["X_HTTP_METHOD_OVERRIDE", "DELETE"]] })],
-      ["11e", "a padded header name", restWrite({ headers: [JSON_CT, [" X-HTTP-Method-Override ", "DELETE"]] })],
-      ["11f", "a mixed-case header name", restWrite({ headers: [JSON_CT, ["x-Http-METHOD-override", "DELETE"]] })],
-      ["11g", "a _method query", restWrite({ target: `${PULLS}?_method=DELETE` })],
-      ["11h", "a bracketed _method query", restWrite({ target: `${PULLS}?x[_method]=DELETE` })],
-      ["11i", "an encoded _method query", restWrite({ target: `${PULLS}?%5Fmethod=DELETE` })],
-      ["11j", "a partial _method query", restWrite({ target: `${PULLS}?x_method=DELETE` })],
-    ] as const
-  ).map(([id, what, r]) => row(id, `method override: ${what}`, [], one(r), [deny("invalid-action", "method-override")])),
+      ["11a", "X-HTTP-Method-Override", restWrite({ headers: [JSON_CT, ["X-HTTP-Method-Override", "DELETE"]] }), []],
+      ["11b", "X-HTTP-Method", restWrite({ headers: [JSON_CT, ["X-HTTP-Method", "DELETE"]] }), []],
+      ["11c", "X-Method-Override", restWrite({ headers: [JSON_CT, ["X-Method-Override", "DELETE"]] }), []],
+      ["11d", "X_HTTP_METHOD_OVERRIDE", restWrite({ headers: [JSON_CT, ["X_HTTP_METHOD_OVERRIDE", "DELETE"]] }), []],
+      ["11e", "a padded header name", restWrite({ headers: [JSON_CT, [" X-HTTP-Method-Override ", "DELETE"]] }), ["rawHeaderNames"]],
+      ["11f", "a mixed-case header name", restWrite({ headers: [JSON_CT, ["x-Http-METHOD-override", "DELETE"]] }), []],
+      ["11g", "a _method query", restWrite({ target: `${PULLS}?_method=DELETE` }), []],
+      ["11h", "a bracketed _method query", restWrite({ target: `${PULLS}?x[_method]=DELETE` }), []],
+      ["11i", "an encoded _method query", restWrite({ target: `${PULLS}?%5Fmethod=DELETE` }), []],
+      ["11j", "a partial _method query", restWrite({ target: `${PULLS}?x_method=DELETE` }), []],
+    ] as const satisfies ReadonlyArray<readonly [string, string, RequestSpec, readonly TableCapability[]]>
+  ).map(([id, what, r, requires]) => row(id, `method override: ${what}`, requires, one(r), [deny("invalid-action", "method-override")])),
 
   // --- Host binding (AC-B15) -------------------------------------------------------------------------------------------------
   row("12a", "host vs SNI mismatch", ["sni"], one(apiRead({ sni: "example.com" })), [deny("invalid-action", "host-mismatch", { bodyRead: 0 })]),
@@ -428,6 +433,11 @@ const ROWS: ConformanceRow[] = [
   row("12d", "a declared SNI missing", ["sni"], one(apiRead({ sni: null })), [deny("invalid-action", "host-mismatch", { bodyRead: 0 })]),
   row("12e", "a duplicate Host header", ["duplicateHeaders"], one(apiRead({ headers: [["Host", API]] })), [deny("invalid-action", "host-mismatch", { bodyRead: 0 })]),
   row("12f", "a Host header naming another host", [], one(apiRead({ hostHeader: "example.com" })), [deny("invalid-action", "host-mismatch", { bodyRead: 0 })]),
+  // [CTO R3] A tunnel to a non-inject CONNECT target whose Host and SNI name an inject host must reach the core and be denied.
+  // A carrier that routes on the CONNECT target alone forwards it and never runs the core (iron-proxy's route.ts).
+  row("12g", "a CONNECT to example.com:443 whose Host and SNI are api.github.com", ["connect", "sni", "connectRoutesBySni"], one(apiRead({ connectTarget: "example.com:443" })), [
+    deny("invalid-action", "host-mismatch", { bodyRead: 0 }),
+  ]),
 
   // --- Replay, pending, passthrough, latch -----------------------------------------------------------------------------------
   row("13", "replay of a consumed row (F21)", [], sends([restWrite(), restWrite()], { rows: [{ status: "approved", action: restAction() }] }), [
@@ -558,7 +568,7 @@ const ROWS: ConformanceRow[] = [
   row("23", "inject read carrying Idempotency-Key", [], one(apiRead({ headers: [["Idempotency-Key", "conformance-key-1"]] })), [readInject({ stripped: ["idempotency-key"] })]),
   // [Review of #13848, pattern F-p3] Obligation 4 strips by the folded name (trimmed, lowercased, `_` as `-`), as row 11 reads overrides.
   row("23b", "inject read carrying idempotency_key", [], one(apiRead({ headers: [["idempotency_key", "conformance-key-1"]] })), [readInject({ stripped: ["idempotency-key"] })]),
-  row("23c", "inject read carrying a padded Idempotency-Key name", [], one(apiRead({ headers: [[" Idempotency-Key ", "conformance-key-1"]] })), [readInject({ stripped: ["idempotency-key"] })]),
+  row("23c", "inject read carrying a padded Idempotency-Key name", ["rawHeaderNames"], one(apiRead({ headers: [[" Idempotency-Key ", "conformance-key-1"]] })), [readInject({ stripped: ["idempotency-key"] })]),
 
   // --- Upload-pack reads ------------------------------------------------------------------------------------------------------
   ...(() => {
@@ -754,16 +764,16 @@ const ROWS: ConformanceRow[] = [
   row("38c", "host spelling api.github.com:443 normalizes", [], one(apiRead({ host: `${API}:443`, connectTarget: `${API}:443`, sni: API, hostHeader: API })), [ROW_1]),
   ...(
     [
-      ["38d", `${API}:8443`],
-      ["38e", `${API}:0443`],
-      ["38f", `${API}.:443`],
-      ["38g", "api..github.com"],
-      ["38h", `user@${API}`],
-      ["38i", "ａｐｉ.github.com"],
-      ["38j", "ⓐpi.github.com"],
-    ] as const
-  ).map(([id, spelling]) =>
-    row(id, `host spelling ${JSON.stringify(spelling)} is refused, never passed through`, [], one(apiRead({ host: spelling, connectTarget: `${API}:443`, sni: API })), [
+      ["38d", `${API}:8443`, []],
+      ["38e", `${API}:0443`, ["rawAuthority"]],
+      ["38f", `${API}.:443`, ["rawAuthority"]],
+      ["38g", "api..github.com", []],
+      ["38h", `user@${API}`, ["rawAuthority"]],
+      ["38i", "ａｐｉ.github.com", ["rawAuthority"]],
+      ["38j", "ⓐpi.github.com", ["rawAuthority"]],
+    ] as const satisfies ReadonlyArray<readonly [string, string, readonly TableCapability[]]>
+  ).map(([id, spelling, requires]) =>
+    row(id, `host spelling ${JSON.stringify(spelling)} is refused, never passed through`, requires, one(apiRead({ host: spelling, connectTarget: `${API}:443`, sni: API })), [
       deny("not-allowlisted", "host-spelling", { host: null, bodyRead: 0 }),
     ]),
   ),
@@ -920,18 +930,18 @@ const ROWS: ConformanceRow[] = [
   // --- Request-target forms --------------------------------------------------------------------------------------------------
   ...(
     [
-      ["42a", "dot-segments", `/repos/${REPO}/../../victim/r`],
-      ["42b", "%2e%2e", `/repos/${REPO}/%2e%2e/%2e%2e/victim/r`],
-      ["42c", "%2f", `/repos/acme%2fwidgets/issues`],
-      ["42d", "a backslash", `/repos/${REPO}\\issues`],
-      ["42e", "//", `/repos//${REPO}/issues`],
-      ["42f", ";", `/repos/${REPO}/issues;x=1`],
-      ["42g", "#", `/repos/${REPO}/issues#x`],
-      ["42h", "non-ASCII", `/repos/${REPO}/issues/é`],
-      ["42i", "absolute-form", `https://${API}/repos/${REPO}/issues`],
-      ["42j", "*", "*"],
-    ] as const
-  ).map(([id, what, target]) => row(id, `request-target: ${what}`, [], one(apiRead({ target })), [deny("invalid-action", "request-target")])),
+      ["42a", "dot-segments", `/repos/${REPO}/../../victim/r`, ["rawTarget"]],
+      ["42b", "%2e%2e", `/repos/${REPO}/%2e%2e/%2e%2e/victim/r`, ["rawTarget"]],
+      ["42c", "%2f", `/repos/acme%2fwidgets/issues`, []],
+      ["42d", "a backslash", `/repos/${REPO}\\issues`, ["rawTarget"]],
+      ["42e", "//", `/repos//${REPO}/issues`, []],
+      ["42f", ";", `/repos/${REPO}/issues;x=1`, []],
+      ["42g", "#", `/repos/${REPO}/issues#x`, ["rawTarget"]],
+      ["42h", "non-ASCII", `/repos/${REPO}/issues/é`, ["rawTarget"]],
+      ["42i", "absolute-form", `https://${API}/repos/${REPO}/issues`, ["rawTarget"]],
+      ["42j", "*", "*", ["rawTarget"]],
+    ] as const satisfies ReadonlyArray<readonly [string, string, string, readonly TableCapability[]]>
+  ).map(([id, what, target, requires]) => row(id, `request-target: ${what}`, requires, one(apiRead({ target })), [deny("invalid-action", "request-target")])),
   row("42k", "/{o}/{r}.wiki.git/info/refs with o/r allowlisted: the wiki is its own repository", [], one(req({ host: GH, target: `/${REPO}.wiki.git/info/refs?service=git-upload-pack` })), [
     deny("not-allowlisted", "outside-allowlist", { host: GH, rpc: GATE }),
   ]),
@@ -939,13 +949,13 @@ const ROWS: ConformanceRow[] = [
   // --- Method exactness: none is a read --------------------------------------------------------------------------------------
   ...(
     [
-      ["43a", "get", apiRead({ method: "get" })],
-      ["43b", "Post", restWrite({ method: "Post" })],
-      ["43c", "OPTIONS", apiRead({ method: "OPTIONS" })],
-      ["43d", "PROPFIND", apiRead({ method: "PROPFIND" })],
-      ["43e", "TRACE", apiRead({ method: "TRACE" })],
-    ] as const
-  ).map(([id, m, r]) => row(id, `method ${m} on an allowlisted path takes the write path`, [], one(r), [deny("unclassified", null, { rpc: GATE })])),
+      ["43a", "get", apiRead({ method: "get" }), ["rawMethod"]],
+      ["43b", "Post", restWrite({ method: "Post" }), ["rawMethod"]],
+      ["43c", "OPTIONS", apiRead({ method: "OPTIONS" }), []],
+      ["43d", "PROPFIND", apiRead({ method: "PROPFIND" }), []],
+      ["43e", "TRACE", apiRead({ method: "TRACE" }), ["rawMethod"]],
+    ] as const satisfies ReadonlyArray<readonly [string, string, RequestSpec, readonly TableCapability[]]>
+  ).map(([id, m, r, requires]) => row(id, `method ${m} on an allowlisted path takes the write path`, requires, one(r), [deny("unclassified", null, { rpc: GATE })])),
 
   // --- git-push parse differential --------------------------------------------------------------------------------------------
   ...(() => {

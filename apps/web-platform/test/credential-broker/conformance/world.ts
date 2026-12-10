@@ -280,10 +280,41 @@ export interface Carrier {
   send(req: RequestSpec): Promise<CarrierResult>;
 }
 
+/**
+ * The table's capability vocabulary (CTO R2, review of #13848): what a row's `requires` may name. The `CarrierCapabilities`
+ * the core reads, plus test-side names for what a carrier's wire can express that the core never reads. The test-side names
+ * live here, never in `intercept-contract.ts`:
+ *   - `rawTarget`: the request-target as sent (dot segments, `%2e%2e`, `\`, `#`, non-ASCII, absolute-form, `*`). A Fetch
+ *     `Request` resolves, re-encodes or drops these, or cannot carry them.
+ *   - `rawMethod`: the method token as sent (`get`, `Post`, `TRACE`). Fetch normalizes the case of the common methods and
+ *     refuses `TRACE`.
+ *   - `rawAuthority`: the host as sent (`:0443`, `.:443`, userinfo, a non-Latin-1 name). Fetch canonicalizes the URL's host
+ *     or refuses the request.
+ *   - `rawHeaderNames`: a header name as sent, including one that is not an HTTP token (a padded name). Fetch refuses it.
+ *   - `connectRoutesBySni` (CTO R3): a tunnel to a non-inject CONNECT target whose `Host` and SNI name an inject host
+ *     reaches the core (row 12g). A carrier that routes on the CONNECT target alone forwards that tunnel and never runs the core.
+ */
+export type TableCapability = keyof CarrierCapabilities | "rawTarget" | "rawMethod" | "rawAuthority" | "rawHeaderNames" | "connectRoutesBySni";
+/** The test-side names: `TableCapability` minus the core's own. */
+export type TableOnlyCapability = Exclude<TableCapability, keyof CarrierCapabilities>;
+/** Every test-side name, once (the record's type makes the list complete). */
+export const TABLE_ONLY_CAPABILITIES = Object.keys({
+  rawTarget: true,
+  rawMethod: true,
+  rawAuthority: true,
+  rawHeaderNames: true,
+  connectRoutesBySni: true,
+} satisfies Record<TableOnlyCapability, true>) as readonly TableOnlyCapability[];
+
 export interface Harness {
   name: string;
   /** Declared once, as the adapter declares it to `createInterceptor` (F84). */
   capabilities: CarrierCapabilities;
+  /**
+   * The test-side names (CTO R2): every one declared, true when the carrier's wire expresses it. A row a name excludes must
+   * really fail on the harness that declares it false (run.test.ts checks it), so an adapter declares what it really passes.
+   */
+  expresses: Readonly<Record<TableOnlyCapability, boolean>>;
   /** `adapter`: a carrier adapter (also runs the adapter-only rows, e.g. a rejected `decide()`). */
   kind: "core" | "adapter";
   run(input: RowInput): Promise<HarnessObservation[]>;

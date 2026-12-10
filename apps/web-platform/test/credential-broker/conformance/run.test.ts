@@ -1,19 +1,24 @@
 /**
- * The conformance runner (#11637 PR-3b1; CTO F69, F84, F90, F99; plan item 4, Guard 9, AC-B18).
+ * The conformance runner (#11637 PR-3b1; CTO F69, F84, F90, F99, R2, R3; plan item 4, Guard 9, AC-B18).
  *
  * HOW TO ADD A HARNESS (a new carrier adapter):
  *   1. Create `harness-<carrier>.ts` in this directory. Export `harness: Harness` (`./world.ts`) with:
  *      - `capabilities`: exactly the `CarrierCapabilities` your adapter passes to `createInterceptor` (import the adapter's
  *        constant, do not restate it);
+ *      - `expresses`: every test-side name of `TableCapability` (`./world.ts`, CTO R2), true when your carrier's wire carries
+ *        it as sent. A name you declare false excludes its rows, and those rows must really fail through your harness;
  *      - `kind: "adapter"` (adapter-only rows, e.g. a rejected `decide()`, then apply to it);
  *      - `run(input)`: `runScript(input, (world) => carrier)`, where `carrier.send(req)` encodes the `RequestSpec` into your
  *        carrier's wire, runs your adapter over `createInterceptor(world.deps, world.session, capabilities)` (wrapped with
  *        `withDecideFault`), and when your carrier forwards, passes the forwarded request through `fakeSecrets` (only on a
  *        CONTINUEd inject) and then `fakeUpstream`. Report the verdict-shaped fields from your wire.
  *   2. Add it to `HARNESSES` below (the runner fails while the list and the `harness-*.ts` files differ).
- *   3. Do not touch `cases.ts`, `world.ts` or `server/credential-broker/**`: a harness never sees a row's expected value (it is
- *      handed `row.input` only), and it may add its own assertions only after the shared observation.
- *   Every row whose `requires` your capabilities cover runs through it; the run fails unless the executed ids equal those ids.
+ *   3. Do not touch `server/credential-broker/**`. In `cases.ts` and `world.ts` the one allowed change is a tag: a row your
+ *      carrier cannot express gets a test-side name in its `requires` (a new name goes into `TableCapability`, never into
+ *      `intercept-contract.ts`); never a row's input or expected value, and never rows 1-7. A harness never sees a row's
+ *      expected value (it is handed `row.input` only), and it may add its own assertions only after the shared observation.
+ *   Every row whose `requires` your capabilities and test-side names cover runs through it; the run fails unless the executed
+ *   ids equal those ids. A row excluded only by a test-side name you declare false runs too, and must fail (Guard 9).
  *
  * Rules this file enforces: `toEqual` on complete observations (never a partial match), through the one `assertRow` that the
  * rows AND the constant-deny control share (so deleting or weakening it reds the control); one world per row; rows in a seeded
@@ -21,7 +26,8 @@
  * harness reaches `cases.ts` through any resolved import edge; the operator's rows 1-7 always present and always required; a
  * constant-deny interceptor must fail at least 30 rows (the table discriminates); every reason and subreason literal the core's
  * `refuse(` / `pending(` (intercept.ts) and `deny(` (classify.ts) call sites and `{ reason, subreason }` literals can emit is
- * expected by at least one row (the reason census); executed ids equal applicable ids per harness (F69).
+ * expected by at least one row (the reason census); executed ids equal applicable ids per harness (F69); every harness declares
+ * every test-side name, and a row one it declares false excludes really fails through it (CTO R2, R3).
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
@@ -35,7 +41,7 @@ import { importClosure, parseSource, type SourceReader } from "../../approval/so
 import { CASES, OPERATOR_ROW_IDS, type ConformanceRow } from "./cases";
 import { coreHarness, harness as coreHarnessInstance } from "./harness-core";
 import { harness as ironProxyHarness } from "./harness-iron-proxy";
-import type { Harness, HarnessObservation, RowInput } from "./world";
+import { TABLE_ONLY_CAPABILITIES, type Harness, type HarnessObservation, type RowInput, type TableCapability } from "./world";
 
 /** Every registered harness, by file. Asserted equal to the `harness-*.ts` files on disk. */
 const HARNESSES: ReadonlyArray<{ file: string; harness: Harness }> = [
@@ -151,7 +157,15 @@ function uncovered(emitted: Emitted, rows: readonly ConformanceRow[]): string[] 
 const CORE_ONLY = ["subreason body-shape"];
 const tableUncovered = (emitted: Emitted, rows: readonly ConformanceRow[]): string[] => uncovered(emitted, rows).filter((u) => !CORE_ONLY.includes(u));
 
-const applies = (row: ConformanceRow, h: Harness): boolean => row.requires.every((c) => h.capabilities[c]) && (row.adapterOnly !== true || h.kind === "adapter");
+/** What a harness declares, by table name. The carrier names come from `capabilities` (the adapter's own constant) last, so
+ * `expresses` can never set one. */
+const declared = (h: Harness): Readonly<Record<TableCapability, boolean>> => ({ ...h.expresses, ...h.capabilities });
+const isCarrierName = (c: TableCapability): boolean => !(TABLE_ONLY_CAPABILITIES as readonly string[]).includes(c);
+const kindFits = (row: ConformanceRow, h: Harness): boolean => row.adapterOnly !== true || h.kind === "adapter";
+const applies = (row: ConformanceRow, h: Harness): boolean => row.requires.every((c) => declared(h)[c] === true) && kindFits(row, h);
+/** Rows the harness's carrier capabilities admit that a test-side name it declares false excludes: they must fail on it. */
+const excludedByTestSideName = (h: Harness): ConformanceRow[] =>
+  CASES.filter((r) => kindFits(r, h) && r.requires.every((c) => !isCarrierName(c) || declared(h)[c] === true) && !applies(r, h));
 /** A harness gets a deep copy of the input and nothing else of the row. */
 const inputOf = (row: ConformanceRow): RowInput => structuredClone(row.input);
 
@@ -273,6 +287,39 @@ describe("the table and its registry (Guard 9)", () => {
     const file = "server/credential-broker/classify.ts";
     const grown = overlay({ [file]: `${diskReader(file)}\nexport const zz = (c: AuditClass) => deny(c, "invalid-action", "zz-new-subreason");\n` });
     expect(tableUncovered(coreEmitted(grown), CASES)).toEqual(["subreason zz-new-subreason"]);
+  });
+
+  it("every harness declares every test-side name and only those, as booleans; each name tags some row (rows 1-7 never: see above)", () => {
+    expect([...TABLE_ONLY_CAPABILITIES].sort()).toEqual(["connectRoutesBySni", "rawAuthority", "rawHeaderNames", "rawMethod", "rawTarget"]);
+    for (const { harness: h } of HARNESSES) {
+      expect(Object.keys(h.expresses).sort(), h.name).toEqual([...TABLE_ONLY_CAPABILITIES].sort());
+      for (const c of TABLE_ONLY_CAPABILITIES) expect(typeof h.expresses[c], `${h.name} ${c}`).toBe("boolean");
+    }
+    for (const c of TABLE_ONLY_CAPABILITIES) expect(CASES.some((r) => r.requires.includes(c)), c).toBe(true);
+    // CTO R2/R3: the core and iron-proxy harnesses declare every test-side name but iron-proxy's `connectRoutesBySni`.
+    expect(coreHarnessInstance.expresses).toEqual({ rawTarget: true, rawMethod: true, rawAuthority: true, rawHeaderNames: true, connectRoutesBySni: true });
+    expect(ironProxyHarness.expresses).toEqual({ rawTarget: true, rawMethod: true, rawAuthority: true, rawHeaderNames: true, connectRoutesBySni: false });
+    expect(CASES.find((r) => r.id === "12g")?.requires).toEqual(["connect", "sni", "connectRoutesBySni"]);
+  });
+
+  // Guard 9: a harness declares what its adapter really passes. A test-side name declared false must not hide a row the
+  // harness passes, so each row it excludes (and only it) runs here and must fail through the shared assertion.
+  it("a row a harness's false test-side name excludes really fails through that harness (iron-proxy: row 12g)", async () => {
+    const checked: string[] = [];
+    for (const { harness: h } of HARNESSES) {
+      for (const row of excludedByTestSideName(h)) {
+        let passed = false;
+        try {
+          assertRow(await h.run(inputOf(row)), row);
+          passed = true;
+        } catch {
+          passed = false;
+        }
+        expect(passed, `${h.name} declares a test-side name false yet passes row ${row.id}`).toBe(false);
+        checked.push(`${h.name}:${row.id}`);
+      }
+    }
+    expect(checked).toContain("iron-proxy:12g"); // anti-vacuity: the check ran on the row R3 names
   });
 
   it("control: a constant-deny interceptor fails at least 30 rows (the table discriminates)", async () => {

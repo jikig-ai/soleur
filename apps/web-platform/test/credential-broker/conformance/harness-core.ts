@@ -1,9 +1,9 @@
 /**
- * The core harness of the conformance table (#11637 PR-3b1; CTO F69, F84, F98): calls `createInterceptor` directly, as an
- * adapter would, with every capability declared. It is the reference carrier: it builds the `InterceptedRequest` straight
- * from the row's request, forwards an `inject` with `stripHeaders` removed and exactly the bytes the core's `body()` call
- * returned (F98), passes a passthrough to the forwarder untouched, and forwards nothing else. Its `body()` is the world's raw
- * body source, NOT memoized, so a core that read the body twice is seen (row 46: `bodyRead`).
+ * The core harness of the conformance table (#11637 PR-3b1; CTO F69, F84, F98, R2): calls `createInterceptor` directly, as
+ * an adapter would, with every capability and every test-side name declared. It is the reference carrier: it builds the
+ * `InterceptedRequest` straight from the row's request, forwards an `inject` with `stripHeaders` removed and exactly the bytes
+ * the core's `body()` call returned (F98), passes a passthrough to the forwarder untouched, and forwards nothing else. Its
+ * `body()` is the world's raw body source, NOT memoized, so a core that read the body twice is seen (row 46: `bodyRead`).
  *
  * It imports no row expectation: only the world and the core.
  */
@@ -12,6 +12,8 @@ import { createInterceptor, type CarrierCapabilities, type CreateInterceptor, ty
 import { fakeSecrets, fakeUpstream, runScript, summarize, type Carrier, type Harness, type RequestSpec, type World } from "./world";
 
 export const CORE_CAPABILITIES: CarrierCapabilities = Object.freeze({ connect: true, sni: true, duplicateHeaders: true });
+/** The reference carrier hands the core the row's request as written, so it expresses every test-side name (CTO R2). */
+const CORE_EXPRESSES: Harness["expresses"] = Object.freeze({ rawTarget: true, rawMethod: true, rawAuthority: true, rawHeaderNames: true, connectRoutesBySni: true });
 
 const headerKey = (name: string): string => name.trim().toLowerCase().replace(/_/g, "-");
 
@@ -50,7 +52,7 @@ function coreCarrier(world: World, create: CreateInterceptor): Carrier {
 
 /** The core harness over `create`; the runner's constant-deny control passes a stand-in interceptor here. */
 export function coreHarness(create: CreateInterceptor = createInterceptor, name = "core"): Harness {
-  return { name, capabilities: CORE_CAPABILITIES, kind: "core", run: (input) => runScript(input, (world) => coreCarrier(world, create)) };
+  return { name, capabilities: CORE_CAPABILITIES, expresses: CORE_EXPRESSES, kind: "core", run: (input) => runScript(input, (world) => coreCarrier(world, create)) };
 }
 
 export const harness: Harness = coreHarness();

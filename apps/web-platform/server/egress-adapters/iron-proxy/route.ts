@@ -8,6 +8,11 @@
  * REJECTs (F88). The PR-3b2 router refuses a head with no parseable target before calling this. Every other named host goes
  * to the forwarder (row 6).
  *
+ * The router routes on the CONNECT target alone (CTO R3, review of #13848). A carrier that routes on the CONNECT target alone
+ * cannot enforce F84 on the tunnels it forwards. That tunnel carries no credential, only the agent's own stand-in. So a
+ * tunnel to `example.com:443` whose Host and SNI name `api.github.com` goes to the forwarder and the core never sees it
+ * (conformance row 12g, tagged `connectRoutesBySni`, which iron-proxy does not declare; pinned in route.test.ts).
+ *
  * The normalizer is the core's own (`normalizeHost`), never a local copy, so the router and the core cannot disagree on what
  * an inject host is. Pure. The router-credential check on a CONNECT is PR-3b2's (F88).
  */

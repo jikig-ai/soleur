@@ -176,6 +176,11 @@ function ironProxyCarrier(world: World): Carrier {
 export const harness: Harness = {
   name: "iron-proxy",
   capabilities: IRON_PROXY_CAPABILITIES,
+  // The wire carries method, url, host and header names as strings as sent, so the raw names are declared (CTO R2). The
+  // router routes on the CONNECT target alone (route.ts, CTO R3): a tunnel to a non-inject target goes to the forwarder
+  // whatever its Host and SNI say, so `connectRoutesBySni` is false and row 12g does not run here. run.test.ts checks
+  // that 12g really fails through this harness.
+  expresses: { rawTarget: true, rawMethod: true, rawAuthority: true, rawHeaderNames: true, connectRoutesBySni: false },
   kind: "adapter",
   run: (input) => runScript(input, (world) => ironProxyCarrier(world)),
 };
