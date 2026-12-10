@@ -33,14 +33,16 @@ if [[ $((PASS - _st_p)) -ne 1 || $((FAIL - _st_f)) -ne 1 ]]; then
   exit 1
 fi
 PASS=$_st_p; FAIL=$_st_f
-MIN_CASES=86  # measured 2026-12-10 (#13894 review): 86 assertions
+# The floor's bindings sit directly above its `if`, and the exit status is a global, so
+# guard-vacuity-floor.test.sh can cut the block out and build its neutered-counter mutant.
 _census_floor() {
-  if [[ "$1" -eq 0 && $((PASS + FAIL)) -lt "$MIN_CASES" ]]; then
+  MIN_CASES=86  # measured 2026-12-10 (#13894 review): 86 assertions
+  if [[ "${_census_rc:-0}" -eq 0 && $((PASS + FAIL)) -lt "$MIN_CASES" ]]; then
     printf 'tunnel-connector-census.test: FAIL (only %d assertions ran; floor %d)\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
     exit 1
   fi
 }
-trap '_census_floor $?' EXIT
+trap '_census_rc=$?; _census_floor' EXIT
 
 # A connector entry with N live conns. Colos are the real ones observed on the live tunnel.
 conn_entry() {  # $1=id $2=colo-prefix $3=n-conns
