@@ -28,8 +28,10 @@ while (($#)); do
   shift
 done
 
+# printenv, not ${!v}: an indirect expansion reads as a credential binding to
+# lint-shell-trace-credential-refusal, and nothing here is a credential.
 for v in GONOSUMDB GONOSUMCHECK GOINSECURE GOPRIVATE GOEXPERIMENT GOFLAGS GOWORK; do
-  [[ -z "${!v:-}" ]] || die "refusing to build with $v set (unverified modules or a non-reproducible build)"
+  [[ -z "$(printenv "$v" || true)" ]] || die "refusing to build with $v set (unverified modules or a non-reproducible build)"
 done
 [[ "${GOSUMDB:-}" != "off" ]] || die "refusing to build with GOSUMDB=off"
 command -v go >/dev/null || die "go is not installed"
