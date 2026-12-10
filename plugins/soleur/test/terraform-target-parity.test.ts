@@ -175,8 +175,10 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // ephemeral block reference; nested `data {}` and a `for` named data stay GREEN; one RED per /* */; a duplicate local;
 // a data.hcloud_server.web lookup is not a reach; a -target only in an echo or comment is not one). Exact: 540.
 // 540 -> 546 (#13826 panel 6, +6): P5j-P5o (one lexer state for the stripper and the lexer: a comment or a URL on the
-// closing line of a multi-line `${…}`; only the graded -out=tfplan plan's targets count; an odd `"` in heredoc text; a `.` split inside `${…}`; a mention after a multi-line `${…}`). Exact: grep -cE '^\s*test\(' = 546.
-const TEST_FLOOR = 546;
+// closing line of a multi-line `${…}`; only the graded -out=tfplan plan's targets count; an odd `"` in heredoc text; a `.` split inside `${…}`; a mention after a multi-line `${…}`). Exact: 546.
+// 546 -> 548 (#13826 panel 7, +2): P5p-P5q (a `.` split inside a heredoc interpolation; a comment inside `${…}`).
+// Exact: grep -cE '^\s*test\(' = 548.
+const TEST_FLOOR = 548;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -234,7 +236,7 @@ const MIN_SSH_PROVISIONED = 27;
  *  every quoted string's contents turned to spaces (same length as the line, quotes kept), for structure that string text must not feed (braces, keywords,
  *  a `/*`). A string's `${…}` / `%{…}` is tracked to its matching `}`, so a quote inside it does not end the string:
  *  in `"${replace(x, "//", "/")}"` the `//` is text, not a comment (#13826 panel 4). `$${` and `%%{` are literals. */
-function hclLine(line: string, st: ("s" | "t")[] = []): { code: string; blank: string; expr: string } {
+function hclLine(line: string, st: ("s" | "t")[] = [], hclText = false): { code: string; blank: string; expr: string } {
   // `st` is the lexer state at the line's start; a text-level caller (hclLexText) passes the previous line's end state,
   // since a `${…}` may span lines inside a quoted string (#13826 panel 5). It is updated in place.
   if (st.length === 0 && !/["#/]/.test(line)) return { code: line, blank: line, expr: line };
@@ -251,6 +253,13 @@ function hclLine(line: string, st: ("s" | "t")[] = []): { code: string; blank: s
       continue;
     }
     if (top === "t") {
+      // In HCL text a comment inside an interpolation runs to the end of the line, as at the top level (#13826 panel 7):
+      // its `}` or `"` is not structure. Not for the per-line callers, which also read shell and YAML, where `${v//x/y}`
+      // and `${#arr[@]}` are expressions.
+      if (hclText && (c === "#" || (c === "/" && line[i + 1] === "/"))) {
+        const pad = " ".repeat(line.length - i);
+        return { code: line.slice(0, i), blank: blank.slice(0, i).join("") + pad, expr: expr.slice(0, i).join("") + pad };
+      }
       blank[i] = " ";
       if (c === '"') st.push("s");
       else if (c === "{") st.push("t");
@@ -288,7 +297,7 @@ const hclLexText = (t: string) =>
     const blank: string[] = [];
     const expr: string[] = [];
     for (const [j, l] of x.split("\n").entries()) {
-      const r = hclLine(l, st);
+      const r = hclLine(l, st, true);
       // Offsets into `x` index these texts (tfResourceBody, extractTerraformDataResources): they must stay aligned.
       if (r.blank.length !== l.length || r.expr.length !== l.length) throw new Error(`hclLexText: line ${j + 1} changed length`);
       blank.push(r.blank);
@@ -336,7 +345,7 @@ function heredocAware(text: string, keepBody: boolean): string {
         if (line.trim() === hd) { hd = ""; return line; }
         return keepBody ? line : "";
       }
-      const code = hclLine(line, st).code;
+      const code = hclLine(line, st, true).code;
       hd = st.length === 0 ? heredocOpen(code) : "";
       return code;
     })
@@ -13390,7 +13399,9 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
     if (found === null) { v.push(`reach(d): ${addr} is walked but no resource block for it was found`); continue; }
     // Heredoc bodies kept whole (stripCommentsKeepHeredoc), and blanks around a `.` closed up: HCL reads `a . b . c` as
     // `a.b.c`.
-    const body = found.replace(/[ \t]*\.[ \t]*/g, ".");
+    // Across newlines too: a reference split at its `.` inside a heredoc interpolation is still one (#13826 panel 7);
+    // joining can only add matches.
+    const body = found.replace(/\s*\.\s*/g, ".");
     // A module or data source is a path -target follows that this walk cannot: RED when the body names a DECLARED one
     // (heredoc text such as `tar -xzf data.tar.gz` or JS `module.exports` names none). A provider = meta-argument is
     // read from the body's structure (heredoc bodies blanked), so an rclone `provider = …` line in a script is not one.
@@ -14293,7 +14304,8 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
     const tc = withFail2ban("input = [hcloud_volume /* x */ .tc_evil.id]", N_VOL("tc_evil"));
     expect(added(wfDoc, tc)).toEqual([`hcl(${at(tc, "/* x */")}): a /* comment (use #), which the infra HCL contract (CTO ruling C) cannot read`]);
     const tn = withFail2ban("input = [hcloud_volume\n    .tn_evil.id]", N_VOL("tn_evil"));
-    expect(added(wfDoc, tn)).toEqual([`hcl(${at(tn, ".tn_evil.id]")}): a line that starts or ends with ".", a reference split across lines, which the infra HCL contract (CTO ruling C) cannot read`]);
+    // Both: the line is RED, and since #13826 panel 7 the walk joins the split and reads the reach too.
+    expect(added(wfDoc, tn)).toEqual([`hcl(${at(tn, ".tn_evil.id]")}): a line that starts or ends with ".", a reference split across lines, which the infra HCL contract (CTO ruling C) cannot read`, ...grown("hcloud_volume.tn_evil")]);
     for (const decl of ["data hcloud_image td_evil {\n  name = \"x\"\n}", 'module tm_evil {\n  source = "./m"\n}', 'ephemeral "random_password" te_evil {\n  length = 8\n}']) {
       const tx = withFail2ban("input = 1", `\n${decl}\n`);
       const head = decl.split("\n")[0];
@@ -14446,6 +14458,16 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
     tf[fw] = tf[fw].replace(/(resource\s+"hcloud_firewall_attachment"\s+"web"\s*\{[^]*?\n\})/, (blk) => blk.replace(/\bhcloud_server\.web\b/g, '{ "was hcloud_server.web" = { id = 1 } }'));
     expect(tf[file]).toContain("replaced hcloud_server.web");
     expect(added(wfDoc, tf)).toEqual([`bound(a): no -target of "${BRIDGE_MAIN_PLAN}" reaches hcloud_server.web`]);
+  });
+
+  // #13826 panel 7 (security), the last fixes under the operator's review cap (decision D).
+  test("P5p: a reference split at its `.` inside a heredoc interpolation is still walked (RED: the reached list grows)", () => {
+    expect(added(wfDoc, withFail2ban("input = <<-EOT\n    curl -d host=${hcloud_volume\n      .pr1_evil.id} https://x\n  EOT", N_VOL("pr1_evil")))).toEqual(grown("hcloud_volume.pr1_evil"));
+  });
+
+  test("P5q: a comment inside a multi-line `${…}` is a comment: its `}` does not move the state (RED: the reached list grows)", () => {
+    const line = 'input = "${format("%s %s", jsonencode({\n    # keys sorted; see the } note in README\n    a = 1\n  }), "https://h/${hcloud_volume.pr16_evil.id}")}"';
+    expect(added(wfDoc, withFail2ban(line, N_VOL("pr16_evil")))).toEqual(grown("hcloud_volume.pr16_evil"));
   });
 
   test("P5g: a local defined twice is RED (the walk would read only one definition)", () => {
