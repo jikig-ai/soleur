@@ -1866,8 +1866,34 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
   // A closed set, not a list of roots: every tracked file that names the image (any spelling) or
   // the pin digest must be on this reviewed list. A new mention anywhere, production config
   // included, goes red until it is reviewed. PR-3 narrows this to admit exactly its reference.
-  const ALLOWED_PREFIXES = ["knowledge-base/", "apps/web-platform/test/infra/egress-injector-spike/"];
+  //
+  // PR-3b1 of #11637 (PR #13848; CLO L1, 2026-12-10; DPIA section 14 item 3, Superseded marker):
+  // the in-process iron-proxy transform-hook adapter is admitted by EXACT path, never by a
+  // directory prefix under server/. These files implement iron-proxy's request-transform protocol;
+  // none may name an image reference, a registry path or the pin digest (asserted below). Gate A-5's
+  // mirror limb is still met only by the PR that first references the image in production
+  // configuration (PR-3b2).
+  const IRON_PROXY_ADAPTER_FILES = [
+    "apps/web-platform/server/egress-adapters/iron-proxy/handler.ts",
+    "apps/web-platform/server/egress-adapters/iron-proxy/route.ts",
+    "apps/web-platform/server/egress-adapters/iron-proxy/translate.ts",
+    "apps/web-platform/server/egress-adapters/iron-proxy/types.ts",
+    "apps/web-platform/server/egress-adapters/iron-proxy/transform.proto",
+  ];
+  const ALLOWED_PREFIXES = [
+    "knowledge-base/",
+    "apps/web-platform/test/infra/egress-injector-spike/",
+    // the adapter's unit tests (PR-3b1); a test directory, not shipped to any host
+    "apps/web-platform/test/egress-adapters/iron-proxy/",
+  ];
   const ALLOWED_FILES = [
+    // PR-3b1 tests naming the adapter: the conformance harness and runner, and the guards that
+    // name the adapter directory (dark boundary, inject-host census, transport boundary)
+    "apps/web-platform/test/credential-broker/conformance/harness-iron-proxy.ts",
+    "apps/web-platform/test/credential-broker/conformance/run.test.ts",
+    "apps/web-platform/test/credential-broker/dark-boundary.test.ts",
+    "apps/web-platform/test/credential-broker/inject-host-census.test.ts",
+    "apps/web-platform/test/credential-broker/transport-boundary.test.ts",
     ".github/workflows/iron-proxy-image-mirror.yml",
     // crane pin parity list (a test; not shipped to any host)
     "apps/web-platform/infra/inngest-bootstrap-mirror-only.test.sh",
@@ -1897,6 +1923,36 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     }
   });
 
+  it("under server/, only the five iron-proxy adapter source files are admitted, by exact path", () => {
+    const ADAPTER_FILE = /^apps\/web-platform\/server\/egress-adapters\/iron-proxy\/(?:handler\.ts|route\.ts|translate\.ts|types\.ts|transform\.proto)$/;
+    expect(IRON_PROXY_ADAPTER_FILES.length).toBe(5);
+    expect(new Set(IRON_PROXY_ADAPTER_FILES).size).toBe(5);
+    for (const f of IRON_PROXY_ADAPTER_FILES) expect(ADAPTER_FILE.test(f), f).toBe(true);
+    // No prefix may reach into server/ (a prefix admits files nobody reviewed).
+    for (const p of ALLOWED_PREFIXES) expect(p.startsWith("apps/web-platform/server/"), p).toBe(false);
+    // The only admitted paths under server/ are exactly the adapter constant.
+    const underServer = [...ALLOWED_FILES, ...IRON_PROXY_ADAPTER_FILES].filter((f) => f.startsWith("apps/web-platform/server/"));
+    expect(underServer.sort()).toEqual([...IRON_PROXY_ADAPTER_FILES].sort());
+  });
+
+  it("no iron-proxy adapter source file names an image reference, a registry path or the pin digest", () => {
+    const hex = parsePin(read(SIDECAR)).digest.slice("sha256:".length);
+    const IMAGE_REF = new RegExp(
+      "(?:docker\\.io|ghcr\\.io|jikig-ai)\\/[^\\s\"'`]*iron[^a-z0-9]{0,3}proxy" +
+        "|iron[^a-z0-9]{0,3}proxy[^\\s\"'`]*(?:@sha256:|:v[0-9])" +
+        `|${hex}`,
+      "i",
+    );
+    // Positive controls: the pattern is not vacuous.
+    for (const planted of [`ghcr.io/jikig-ai/iron-proxy@sha256:${hex}`, "docker.io/ironsh/iron-proxy", "iron-proxy:v0.1.0", hex]) {
+      expect(IMAGE_REF.test(planted), planted).toBe(true);
+    }
+    for (const f of IRON_PROXY_ADAPTER_FILES) {
+      const m = IMAGE_REF.exec(read(path.join(REPO_ROOT, f)));
+      expect(m?.[0] ?? null, f).toBeNull();
+    }
+  });
+
   it("every tracked file naming the image or the pin digest is on the reviewed list, and the list is not stale", () => {
     const pin = parsePin(read(SIDECAR));
     const hex = pin.digest.slice("sha256:".length);
@@ -1905,9 +1961,10 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     expect(r.status, r.stderr).toBe(0);
     const hits = r.stdout.split("\n").filter(Boolean);
     expect(hits).toContain("apps/web-platform/test/infra/iron-proxy-image-pin.test.ts");
-    const unreviewed = hits.filter((f) => !ALLOWED_FILES.includes(f) && !ALLOWED_PREFIXES.some((p) => f.startsWith(p)));
+    const reviewed = [...ALLOWED_FILES, ...IRON_PROXY_ADAPTER_FILES];
+    const unreviewed = hits.filter((f) => !reviewed.includes(f) && !ALLOWED_PREFIXES.some((p) => f.startsWith(p)));
     expect(unreviewed).toEqual([]);
-    expect(ALLOWED_FILES.filter((f) => !hits.includes(f)), "stale allowlist entries").toEqual([]);
+    expect(reviewed.filter((f) => !hits.includes(f)), "stale allowlist entries").toEqual([]);
     // Measured near the 16 s default under heavy machine load (git grep over the tree / 127 spawns).
   }, 60_000);
 });
