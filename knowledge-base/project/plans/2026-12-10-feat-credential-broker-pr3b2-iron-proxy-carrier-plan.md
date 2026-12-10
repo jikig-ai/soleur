@@ -13,6 +13,37 @@ brand_survival_threshold: single-user incident
 requires_cpo_signoff: true
 ---
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-10
+**Sections enhanced:** Proposed Solution, Phases 1, 1.5, 3, 4, 5, 6, Encryption Posture, Task Design, Guards 5, 6, 7, 11,
+12, Scope Check, Acceptance Criteria (AC-B28, AC-B30, AC-B32, AC-L17, AC-L20), memo item 11, the Cloudflare list.
+**Agents used:** a verify-the-negative and stale-reference sweep (general-purpose, standard tier per ADR-053),
+`soleur:engineering:review:architecture-strategist`, the CTO agent (rulings R18-R22) and the CLO agent (ruling L19). The
+plan had already been through a seven-reviewer panel, so the pass targeted only the post-review topology (R1-R17) rather
+than a full agent fan-out.
+
+### Key Improvements
+
+1. The injector's own upstream CONNECT no longer loops back into the inject route. A per-chain upstream-only credential
+   always routes to the gateway (R18).
+2. The spawn order is linear. The forwarder starts as today and is armed by one stdin line once the chain is up. The
+   credentials never enter argv or env. The pre-clean cannot dispose a chain that was just spawned (R19, CLO L19).
+3. The chain registry is a `globalThis` symbol, so web-off from the separate Next route bundle disposes the chain (R20).
+4. Dispose kills the injector even after the hook (the group leader) died. The latch fires on any connect error to a
+   unix-socket `tunnel_listen` (R21).
+5. Guard 11 now matches the existing code's identity-guarded deletes. The release fetch step is observable through
+   `SOLEUR_IRON_PROXY_FETCH_FAILED` (R22).
+6. The Scope Check was rewritten into the gate schema (verbatim asks, provenance, split assessment).
+
+### New Considerations Discovered
+
+- `ci.yml`'s draft-light gate (`CI_DRAFT_LIGHT=on`) skips the heavy suites only on a draft `pull_request` run. A
+  `workflow_dispatch` run gets the full battery, which supports R15.
+- The GHCR package `jikig-ai/iron-proxy` is private and linked to `jikig-ai/soleur`, so the release token can read it.
+- Still to be measured in Phase 1.5: whether iron-proxy v0.56.0 accepts a unix-socket `tunnel_listen` (fallback: TCP
+  loopback), and whether bwrap sees `/dev/shm` (AC-L6).
+
 ## Overview
 
 PR-3b2 of the credential broker (#11637, epic #9842, ADR-325 Decision 1) builds the carrier that makes the sandboxed
@@ -83,7 +114,7 @@ installation token delivered only to the injector. It ships dark: the `credentia
 - A new emitter for `credential-vend-refused`: `reportVendRefusal` exists (tags `reason`, `subreason`, 10 min debounce).
 - A new env golden test: `a1-env-parity.test.ts` exists; it is extended with the flag-on row.
 - ~~Extending `egress-injector-spike.yml`~~ (superseded by CTO G11): the spike tests spike code that F79c superseded. A new
-  `egress-chain-measure.yml` drives the production bundles and reuses the spike's `lib/` by path; no new pull credential.
+  `egress-chain-measure.yml` drives the production hook bundle and reuses the spike's `lib/` by path; no new pull credential.
 - A new watchdog design: the ppid watchdog in `infra/egress-forwarder.mjs` (5 s `setInterval`) is ported, not reinvented.
 - Already moot, not rebuilt: the `push-not-vended` fallback (AC-L7 admitted discovery), the `compareCommits` fast-forward
   fallback (F86), GraphQL read/write rules (F73: all GraphQL is `graphql-refused`).
@@ -130,6 +161,8 @@ installation token delivered only to the injector. It ships dark: the `credentia
   `reusable-release.yml`; `IMAGE_VERIFY_MODE` default `enforce`).
 - **Spike to port:** `apps/web-platform/test/infra/egress-injector-spike/` (`connect-router.mjs`, `approval-hook.mjs`,
   `iron-proxy.config.tmpl.yaml`, `probes/session-up.sh`, `lib/bringup.sh`, `injector-spike-docker.test.sh`).
+  `connect-router.mjs` is reference only: its CONNECT logic is re-implemented as the inject route in
+  `infra/egress-forwarder.mjs` (R1).
 - **Logs:** `apps/web-platform/infra/vector.toml` (`app_container_journald`, `app_container_warn_filter` keeps level >= 40,
   then `pii_scrub_*`, sink `betterstack`); no child-process output scrubber exists (the forwarder logs stderr raw at debug).
 - **C4:** `knowledge-base/engineering/architecture/diagrams/model.c4` (`egressForwarder` component; edges
@@ -166,7 +199,9 @@ installation token delivered only to the injector. It ships dark: the `credentia
   whole `Authorization` header is replaced, never substituted; same-uid `Read`/`WebFetch` run outside bwrap (AC-L6 probes).
 - `2026-12-10-a-census-over-the-server-tree-stayed-red-through-every-review-round-because-no-local-gate-selected-it.md` and
   `2026-11-11-a-deferred-battery-and-a-draft-light-ci-left-the-repo-wide-guards-for-the-ready-run.md`: read `gh pr checks`
-  at the reviewed head; mark ready early.
+  at the reviewed head; the CI-only battery runs at every phase boundary through a dispatched `ci.yml` (the draft-light
+  gate, `CI_DRAFT_LIGHT=on`, skips it on a draft `pull_request` run but not on `workflow_dispatch`), and the PR stays draft
+  until Phase 11 (R15).
 - `2026-12-03-a-new-host-artifact-is-enumerated-by-repo-census-guards-its-own-suites-never-run.md`: new fixtures and
   scripts trip `fixture-env-adoption`, `grep-q-pipe-guard`, `credential-persist-home-guard`.
 - `2026-12-02-a-token-guard-spelled-outside-every-census-reproduced-the-9972-class-a-third-time.md`: key any new token
@@ -213,7 +248,7 @@ code or a later ruling differ, this plan follows the code and the ruling (CTO G1
 | Secrets rules by host and method | iron-proxy rules also take `paths` (`hostmatch/rule.go`) | Host and method only; the token's `repositories` scope and B-9 bound it (G16 revoked by R13; path scoping returns with G1(b) in #13946) |
 | AC-B10b: `chain-dead` reaches git as `text/plain` on every leg | A refusal before TLS carries no core-rendered body; the spike router sends `Content-Length: 0` | The forwarder's latched inject route answers 503 with a best-effort `text/plain` body (R1), plus the F1 notice |
 | AC-B2: the arm denies after the chain dies | The SDK caches a per-host allow for the CLI session (`sandbox-network-access.ts` header) | Kept as defence in depth; the forwarder's dead-route latch and B-9 are load-bearing (G15) |
-| A separate CONNECT router process in front of the forwarder | A router death would take all of the session's web egress with it, against ADR-278's "never a dead proxy" | The inject route folds into the existing forwarder behind a spawn argument (R1) |
+| A separate CONNECT router process in front of the forwarder | A router death would take all of the session's web egress with it, against ADR-278's "never a dead proxy" | The inject route folds into the existing forwarder, armed by one stdin line (R1, R19) |
 | Spike `max_request_body_bytes: 3145728` | Equal to the cap, so a cap-sized body cannot be told from a cut one (F71) | Render `VEND_BODY_CAP_BYTES + 1` |
 | Translate passes the header map as-is | Go moves `Host` to `req.Host`; the core needs a `Host` header | Synthesize `Host` only when absent (G8) |
 | `credential-vend-refused` fingerprint per reason, subreason "starting `rpc_error`" | No `sw` match is proven in this repo; throttling is per issue | Fingerprint per (reason, subreason); enumerated `in` list (G9) |
@@ -239,11 +274,13 @@ revised the topology; see `decision-challenges.md`):
 ```text
 sandboxed git/gh
   -> SDK Sandbox Runtime in-netns proxy
-  -> per-session egress forwarder (HTTP(S)_PROXY, unchanged ADR-278 process; brokerLive spawn argument adds one route, R1)
-       inject host :443 -> iron-proxy injector (tunnel_listen; router-only credential held by the forwarder)
+  -> per-session egress forwarder (HTTP(S)_PROXY, unchanged ADR-278 process; one stdin arm line adds one route, R1, R19)
+       inject host :443 -> iron-proxy injector (tunnel_listen, a unix socket in the chain dir; router-only credential
+                           held by the forwarder after arming; R21)
                               transforms: grpc hook -> allowlist -> secrets (host + method, Authorization replaced; R13)
                               hook: mTLS over a per-session unix socket -> core (intercept.ts) -> fd-3 channel -> dispatcher
-                              upstream_proxy -> forwarder -> egress gateway -> GitHub
+                              upstream_proxy -> forwarder (upstream-only credential, always to the gateway, R18)
+                                                -> egress gateway -> GitHub
        any other host     -> egress gateway, exactly as today
        inject host after the chain died -> 503 with the constant chain-dead text (a latched route; R1)
 ```
@@ -254,11 +291,18 @@ sandboxed git/gh
 - **Hook process** (`infra/egress-hook.mjs`, built from `server/egress-adapters/iron-proxy/main.ts`): the core plus the
   adapter; every core dependency is a channel request; no Sentry, no service-role key, no token. It is spawned detached as
   its own process-group leader and spawns the injector into that group; its ppid watchdog kills the group (R10).
-- **Forwarder** (`infra/egress-forwarder.mjs`, ADR-278): with no broker argument it is byte-identical in behaviour (A-1, P3).
-  With the argument it routes the four inject hosts on :443 to the injector's `tunnel_listen` with the router-only
-  credential, refuses an unparseable head with 400/405 first (F105), and after the first refused connect to `tunnel_listen`
-  latches that route dead and answers 503 with the chain-dead text it was given at spawn. Non-GitHub egress never depends on
-  the chain, so ADR-278's "never a dead proxy" holds (R1).
+- **Forwarder** (`infra/egress-forwarder.mjs`, ADR-278): spawned exactly as today, with stdin `ignore` when no broker chain
+  is attempted (byte-identical behaviour and env, A-1, P3). When a chain is attempted, stdin is `pipe`; until armed, the
+  inject hosts get 403 and never the gateway. After the chain is up the dispatcher writes one JSON arm line
+  `{routerCredential, upstreamCredential, tunnelPath, injectHosts, deadText}` (`injectHosts` from `inject-hosts.ts`); the
+  forwarder accepts it once, refuses a second, and prints `egress-forwarder-armed`; the chain is live only after that
+  acknowledgement, and the SDK query starts after it (R19). The credentials travel only on stdin, never in argv or env
+  (`/proc/<pid>/environ`). Once armed: the target is lowercased and one trailing dot stripped; an unparseable head gets
+  400/405 first (F105); a CONNECT carrying the router-only credential to an inject host on :443 goes to `tunnel_listen`, on
+  any other port gets 403; a CONNECT carrying the upstream-only credential (present only in the injector config) always
+  goes to the gateway, never the inject route (R18); the session credential works as today for every other host. Any
+  connect error to `tunnel_listen` latches that route dead, and inject hosts then get 503 with the arm line's `deadText`
+  (R21). Non-GitHub egress never depends on the chain, so ADR-278's "never a dead proxy" holds (R1).
 - **Injector**: the iron-proxy v0.56.0 binary, fetched by digest from the private GHCR mirror and cosign-verified in a
   release-workflow step before `docker build`, sha256-checked against a committed constant, passed as a named build context
   and re-checked in the Dockerfile, at `/app/bin/egress-injector` (R17).
@@ -287,15 +331,20 @@ agent gets one `refused` notice (F1).
 |---|---|---|---|
 | `chain-dead` (stage `probe-timeout`, `hook-exit`, `injector-exit`, `forwarder-exit`) | watchdog or exit handler finding `live` | yes, then dispose | P-d chain-dead notice |
 | `token-expiry` | watchdog at `expiresAt - 60s` | no (info log and breadcrumb) | CPO Q3 token-expiry notice |
-| `web-off` | `teardownEgressForwardersForWorkspace` | no | session-restart-required / web-off, session sentence |
-| `flag-off` | warm re-resolve reading off (F5) | no | session-restart-required / flag-off, session sentence |
+| `web-off` | `teardownEgressForwardersForWorkspace`; `reResolveWarmWebEgress` resolving web access off; the revoked-path defence in `spawnEgressForwarder` (toggle-off during spawn) | no | session-restart-required / web-off, session sentence |
+| `flag-off` | `reResolveWarmWebEgress` resolving the broker flag off (F5) | no | session-restart-required / flag-off, session sentence |
 | `warm-reresolve` | warm re-resolve that re-scopes | no | session-restart-required, session sentence |
 | `refused` | no chain spawned (F2) | no (`chain-refused` op instead) | P-h refused notice, variant (b) for `scope-empty` |
-| `session-end`, `factory-throw`, `reaper`, `superseded` | teardown sites, spawn-time pre-clean | no | none |
+| `session-end`, `factory-throw`, `reaper` | teardown sites | no | none |
+| `superseded` | only the `spawnEgressForwarder` pre-clean (R22) | no | none |
 
 `teardownEgressForwarder(conversationId, cause)` takes the cause as a required literal at every site, and
 `disposeEgressChain` is its first statement, before the existing early return (R5). The forwarder's unexpected-exit handler
-calls `markChainDead(stage: forwarder-exit)`. Imports run one way: `egress-forwarder.ts` imports `egress-chain.ts`, never the
+calls `markChainDead(stage: forwarder-exit)` inside its existing `?.proc === proc` identity guard; a forwarder that exits
+before its bind yields `spawn-failed`, not `chain-dead` (R22). The chain registry lives at
+`globalThis[Symbol.for("soleur.egressChains")]`, because the web-egress route runs in a separate Next bundle with its own
+module copies (#12585 precedent); hook and bundle paths use the `join(/* turbopackIgnore: true */ process.cwd(), ...)`
+pattern (R20). Imports run one way: `egress-forwarder.ts` imports `egress-chain.ts`, never the
 reverse (test). A dead or disposed chain keeps a secret-free tombstone until `session-end`.
 
 ## Technical Approach
@@ -328,8 +377,13 @@ LFS download rule; FR-S2 if no dev credential; the CPO P-h public-clone regressi
   never docker.io in release mode); the Dockerfile stage `COPY --from=egress-injector` then `sha256sum -c` before
   `/app/bin/egress-injector`, a build without the context failing; the runner stage gains no other file from it; Guard 5 rows.
 - Code: `fetch-iron-proxy-binary.sh`; `reusable-release.yml` runs it after the ghcr.io login and before
-  `docker/build-push-action` (with `cosign-installer` moved ahead of it) and passes `build-contexts:
-  egress-injector=<dir>`; the Dockerfile stage; `iron-proxy-cosign.env`; `iron-proxy-image.provenance.md` records runs
+  `docker/build-push-action` as a step with an `id`, installing a pinned `crane` itself (today `crane` is installed only in
+  the later mirror step) and with the `cosign-installer` step moved ahead and re-gated (today it is gated on
+  `steps.docker_build.outcome == 'success'`); on failure it emits `SOLEUR_IRON_PROXY_FETCH_FAILED
+  stage=login|pull|verify|extract|sha256`, which the failure email and Slack steps name, a `verify` failure labelled a
+  possible tamper (R22); it passes `build-contexts: egress-injector=<dir>`. Precondition, read 2026-12-10: the GHCR package
+  `jikig-ai/iron-proxy` is `private` and linked to repository `jikig-ai/soleur` (`gh api
+  orgs/jikig-ai/packages/container/iron-proxy`), so the workflow's `github.token` can read it; the Dockerfile stage; `iron-proxy-cosign.env`; `iron-proxy-image.provenance.md` records runs
   47706845678, 47725888587 and 47901194358 in the fields the CLO names (L4). `ci-deploy.sh`'s `COSIGN_IDENTITY_REGEXP` (a
   different signer) is unchanged.
 - Also: the restore-refuses-unsigned test with the restore pin set named, the restore path sourcing the env file (AC-L8,
@@ -352,7 +406,8 @@ failure; an oversize reply; a never-answering stub (record the client-observed o
 deadline); the status the caller returns on a transform error (502 expected, unverified); REJECT with status 0 gives 403;
 `modified_request` drops any omitted header; cut at `VEND_BODY_CAP_BYTES + 1`; `Host` vs `req.Host` inside a tunnel (G8); the
 URIs `git` and `gh` emit (recorded for G1(b) later); `type: file` re-read (G7); no secrets stage on the forwarder (ADR-325 item
-4); `upstream_proxy` carrying the forwarder's basic-auth credential; the SNI readable before TLS (R3 flip); injector RSS; what
+4); `upstream_proxy` carrying the forwarder's upstream-only basic-auth credential (R18); a unix-socket `tunnel_listen` (R21;
+fallback: TCP loopback if v0.56.0 refuses it); the SNI readable before TLS (R3 flip); injector RSS; what
 `git` prints while a hung hook is not yet marked dead (R12; recorded, and noted in the copy deck as the known pre-detection
 window, with no new agent text). A unit row in Phase 3 asserts the adapter never emits `UNSPECIFIED`.
 **Fallbacks, decided now:** any hook failure that forwards with a credential -> PR-3b2 merges with chain spawn refused by a
@@ -386,7 +441,8 @@ Phases 3-5 start only after this probe is green or its fallback is applied.
   `node --max-old-space-size=128` and expects the gRPC server to listen.
 - Code: `server/egress-chain/protocol.ts` (zod/v4 plus type-only imports from `intercept-contract`; neither core nor
   adapter, R7), `server/egress-adapters/iron-proxy/main.ts` (gRPC server over mTLS on the per-session socket; spawns the
-  injector into its own process group; ppid watchdog; best-effort `fault{op: "uncaught"}` before exit), `scripts/build-egress-bundles.mjs`
+  injector by the absolute constant `/app/bin/egress-injector` into its own process group; ppid watchdog comparing the live
+  `process.ppid` with the value captured at start (R21); best-effort `fault{op: "uncaught"}` before exit), `scripts/build-egress-bundles.mjs`
   (one bundle: `infra/egress-hook.mjs`), Dockerfile builder-stage call. Mechanics (TypeScript review):
   - The channel is `stdio[3] = "pipe"` at spawn and `new net.Socket({ fd: 3 })` in the hook (Node has no socketpair API),
     newline-delimited JSON with a maximum frame size (over it: mark the chain dead); schemas are
@@ -400,36 +456,45 @@ Phases 3-5 start only after this probe is green or its fallback is applied.
     `infra/egress-hook.mjs` is a build output (`.gitignore`); the forwarder's `.mjs` stays committed source.
 
 **Phase 4 - Forwarder inject route (R1).**
-- Tests first: `test/egress-forwarder-inject-route.test.ts` (with no broker argument the forwarder's behaviour is
-  byte-identical: an existing-behaviour golden over CONNECT heads; with the argument: unparseable head 400/405 before the 407
-  check, F105; inject host :443 to `tunnel_listen` with the router-only credential; every other host exactly as today; no
-  fallback route for an inject host; the first refused connect to `tunnel_listen` latches the route dead and every later
-  inject-host CONNECT gets 503 with the spawn-supplied chain-dead text as `text/plain`; non-inject hosts keep working after
+- Tests first: `test/egress-forwarder-inject-route.test.ts` (with stdin `ignore` the forwarder's behaviour and env are
+  byte-identical: an existing-behaviour golden over CONNECT heads; with stdin piped and unarmed: inject hosts get 403; the
+  arm line accepted once, a second refused, `egress-forwarder-armed` printed; once armed: unparseable head 400/405 before
+  the 407 check, F105; target lowercased and one trailing dot stripped; inject host :443 with the router-only credential
+  to `tunnel_listen`, on another port 403; an inject-host CONNECT with the upstream-only credential reaches the gateway
+  stub, never `tunnel_listen` (R18); every other host exactly as today; no fallback route for an inject host; any connect
+  error to `tunnel_listen` (refused, ENOENT after dispose, timeout) latches the route dead and every later
+  inject-host CONNECT gets 503 with the arm line's chain-dead text as `text/plain`; non-inject hosts keep working after
   the latch; the router-only credential never appears in a reply or a log line); a test pins the forwarder's inject-host
   list to `inject-hosts.ts` (Guard 6).
-- Code: `infra/egress-forwarder.mjs` (the route behind the spawn argument), `server/egress-forwarder.ts` (passes the
-  argument, the router-only credential and the chain-dead text only from `egress-chain.ts` when brokerLive).
+- Code: `infra/egress-forwarder.mjs` (the stdin arm line and the route), `server/egress-forwarder.ts` (stdin `pipe` only
+  when a chain is attempted; an `armEgressForwarder(conversationId, armLine)` that writes the line and awaits the
+  acknowledgement, called only from `egress-chain.ts`).
 
 **Phase 5 - Chain lifecycle (`server/egress-chain.ts`).**
 - Tests first: `test/egress-chain.test.ts`: spawn order (dir, CA, roots, mint, render, hook as group leader, injector inside
-  the group, forwarder argument, handshake, probe) and fail-closed at each step with nothing left behind; the root is
+  the group, handshake, probe, forwarder arm and its acknowledgement; env and options built only after the outcome is known,
+  R19) and fail-closed at each step with nothing left behind; the root is
   `/dev/shm/soleur-egress-chain/<chainId>` (0700, files 0600) and spawn refuses unless statfs reports tmpfs (R9); config
   renders `max_request_body_bytes = VEND_BODY_CAP_BYTES + 1`, transforms in the order grpc -> allowlist -> secrets, secrets
   rules by host and method only (R13), CA name constraints and every host set from `inject-hosts.ts` (Guard 6);
   `disposeEgressChain(conversationId, cause)` idempotent and generation-guarded: sets `state = "disposing"` and the cause
-  before any signal, kills the recorded pgid after an identity check, revokes the token (`void revoke(...).catch(report)`),
+  before any signal, kills `-pgid` when any live process has `/proc/<pid>/stat` pgrp equal to the recorded pgid and a
+  cmdline that is one of the constant spawn paths (so an injector outlives a dead leader for no longer than dispose, R21),
+  revokes the token (`void revoke(...).catch(report)`),
   removes the dir, keeps a secret-free tombstone; watchdog (G6) marks dead on probe timeout or any child exit, and disposes
   with cause `token-expiry` at `expiresAt - 60s` with no alert (R2); `markChainDead` emits then disposes with cause
   `chain-dead` (R3); the end-cause table's rows (web-off: zero chain-dead, one notice; a live crash: exactly one; dispose
   racing exit: zero; token-expiry: zero chain-dead, one notice; superseded: no notice); `chain-refused` rows (Sentry for
   `b1-refused`, `mint-failed`, `spawn-failed`; `scope-empty` is a pino line only, R14);
+  the registry is the `globalThis` symbol, not a module-level Map (R20);
   `test/egress-chain-teardown-sites.test.ts` (Guard 11: every call of `teardownEgressForwarder` passes a literal cause;
   `disposeEgressChain` runs before the early return; the forwarder's exit handler calls `markChainDead(forwarder-exit)`; the
   import direction is one-way); reaper rows (`/proc` cmdline match on the constant spawn paths; unregistered dirs removed,
   token revoked first). `vend-agent-text.test.ts`'s `chain-dead` absence assertion flips to a presence row.
 - Code: `server/egress-chain.ts`; `teardownEgressForwarder(conversationId, cause)` with `disposeEgressChain` first and every
-  call site updated (`cc-dispatcher.ts` sites, `teardownEgressForwardersForWorkspace` passing `web-off`, the web-egress
-  route, the spawn-time pre-clean passing `superseded`); `reapOrphanEgressForwarders` calls `reapOrphanEgressChains()`;
+  call site updated (`cc-dispatcher.ts` sites, `reResolveWarmWebEgress` passing `web-off` or `flag-off`,
+  `teardownEgressForwardersForWorkspace` passing `web-off` (the web-egress route reaches it), the revoked-path defence in
+  `spawnEgressForwarder` passing `web-off`, the pre-clean passing `superseded`); `reapOrphanEgressForwarders` calls `reapOrphanEgressChains()`;
   `chain-dead` joins `VEND_REASONS` (three-pattern grep, cq-union-widening-grep-three-patterns) and is excluded from
   `BrokerDenyReason` (the core never decides it); its `VEND_AGENT_TEXT` entry is the P-d 503 text, and the notices are
   separate constants. `markChainDead` and `SilentFallbackOptions.fingerprint?` (with the cross-consumer grep) land here, not
@@ -464,7 +529,7 @@ Phases 3-5 start only after this probe is green or its fallback is applied.
   Guard 12, R14); B-3 scrub test (injector stdout/stderr passes through a line scrubber that drops path, query and body before
   the dispatcher logs it; no raw child output at any level).
 - Code: `cc-dispatcher.ts` (posture resolved before the mint block; `brokerLive` = flag on AND entitled AND B-1 admits AND
-  chain live), `agent-env.ts` flag-on row and `brokerPlaceholder`, `agent-runner-query-options.ts` (`brokerLive` plumbing,
+  chain live, where live means armed and acknowledged by the forwarder; env and options are built after that outcome, R19), `agent-env.ts` flag-on row and `brokerPlaceholder`, `agent-runner-query-options.ts` (`brokerLive` plumbing,
   the notice hook registration), `server/egress-chain-notice-hook.ts`, `server/credential-broker/b1-seam.ts`, the scrubber in
   `egress-chain.ts`.
 
@@ -520,7 +585,7 @@ Phases 3-5 start only after this probe is green or its fallback is applied.
 
 **Phase 10 - CI measurement, end to end.**
 - `egress-chain-measure.yml` and `apps/web-platform/test/infra/egress-chain/measure.test.sh` (G11) gain the rows that need
-  the production bundles and `egress-chain.ts`: AC-B3, AC-L5b, AC-L6 (probed from inside bwrap, R9), AC-B11, recorded
+  the production hook bundle, the forwarder and `egress-chain.ts`: AC-B3, AC-L5b, AC-L6 (probed from inside bwrap, R9), AC-B11, recorded
   `TransformRequestRequest`, C15, F95, `modified_request` echo, the forwarder's dead-route latch and non-GitHub egress after
   it, per-chain RSS against the budget, and the CPO P-c route rows (`gh api repos/{o}/{r}/tarball/<ref>` and `gh release
   download` against an own repository, each through its redirect hop; a failing row removes its sentence from the read
@@ -579,7 +644,7 @@ Phases 3-5 start only after this probe is green or its fallback is applied.
   `vend-audit-keys.ts`
 - `apps/web-platform/server/egress-adapters/iron-proxy/handler.ts` (F103 fault notice), `translate.ts` (G8)
 - `apps/web-platform/server/egress-forwarder.ts` (`teardownEgressForwarder(conversationId, cause)`, the exit handler, the
-  broker spawn argument, the reaper call into the chain module)
+  stdin `pipe` when a chain is attempted, `armEgressForwarder`, the reaper call into the chain module)
 - `apps/web-platform/server/cc-dispatcher.ts` (posture before the mint block; call sites)
 - `apps/web-platform/app/api/workspace/web-egress/route.ts` (teardown cause literal)
 - `apps/web-platform/server/agent-env.ts`, `agent-runner-sandbox-config.ts`, `agent-runner-query-options.ts`
@@ -714,13 +779,20 @@ tasks:
     human_reentry: the user starts a new conversation (new chain at the next cold dispatch); teardown sites stop it
     dedupe: markChainDead is a one-way state transition guarded by the chain generation; a second miss on a dead chain emits nothing
     source_dedupe: not a ticket source
+  - task: hook ppid watchdog (in-process setInterval inside the hook process, R10)
+    trigger: every 5 s while the hook runs (ported from the forwarder's ppid watchdog)
+    services: reads process.ppid; writes nothing except a kill of its own process group (hook and injector) when the parent changes
+    next: the dispatcher's exit handler sees the hook exit and calls markChainDead (stage hook-exit) if the chain was live
+    human_reentry: none needed; the chain ends and the user starts a new conversation; dispose and the reaper stop it from the dispatcher side
+    dedupe: the group kill runs once and the process exits; the recorded pgid is checked by identity before any dispatcher-side kill
+    source_dedupe: not a ticket source
 ```
 
 ## Encryption Posture
 
 ```yaml
 at_rest:
-  - store: per-session chain directory (session CA key and cert, leaf keys, hook server and client root keys, the hook client key, the injector's secrets file holding the scoped installation token, the rendered iron-proxy config); root /dev/shm/soleur-egress-chain/<chainId> on Docker's default /dev/shm tmpfs (R9), in sandbox denyRead; the registry tombstone left after dispose holds no secret (CTO F3)
+  - store: per-session chain directory (session CA key and cert, leaf keys, hook server and client root keys, the hook client key, the injector's secrets file holding the scoped installation token, the rendered iron-proxy config, which holds the router-only and upstream-only credentials (R22; both also live in the forwarder's memory after arming)); root /dev/shm/soleur-egress-chain/<chainId> on Docker's default /dev/shm tmpfs (R9), in sandbox denyRead; the registry tombstone left after dispose holds no secret (CTO F3)
     mechanism: plaintext-exception
     evidence: the chain module's directory creation (mode 0700 dir, 0600 files, owner the app user) and dispose(); the B-10 destruction test (AC-B5) and the AC-L6 probe that the same-uid Read/Grep/Glob/LS tools cannot reach the path
     defends_against: persistence past the session (tmpfs, removed on every teardown site and by the reaper); reads from inside the bwrap sandbox (path not mounted and masked for the file tools)
@@ -753,13 +825,19 @@ in_transit:
     does_not_defend: a process that obtains the inherited descriptor (only the hook is spawned with it)
     disclosed_as: not-publicly-claimed
   - connection: forwarder -> injector tunnel_listen (inject hosts on :443 only, brokerLive sessions only; R1)
-    enforced_at: infra/egress-forwarder.mjs holds the router-only injector credential, passed through its environment at spawn, never argv (CLO L14), never in the sandbox env; iron-proxy requires it inbound
+    enforced_at: infra/egress-forwarder.mjs holds the router-only injector credential, delivered in the one stdin arm line after spawn, never in argv or env (R19, stricter than CLO L14's env condition), never in the sandbox env; iron-proxy requires it inbound
     tls: none on the CONNECT head (loopback); the tunnelled bytes are the client's TLS to the injector
     cert_verification: on
     does_not_defend: another process of the app user that reads the forwarder's memory or environ during the session
     disclosed_as: not-publicly-claimed
+  - connection: dispatcher -> forwarder (one JSON arm line on the forwarder's stdin pipe after the chain is up; R19, CLO L19)
+    enforced_at: server/egress-forwarder.ts `armEgressForwarder` (stdin `pipe` only when a chain is attempted) and infra/egress-forwarder.mjs (accepts one line, refuses a second and any line outside chain mode, logs a constant on a parse failure, never the line)
+    tls: none (an anonymous pipe inherited at spawn; no listening address)
+    cert_verification: off
+    does_not_defend: a compromised dispatcher, which writes the line
+    disclosed_as: not-publicly-claimed
   - connection: injector -> forwarder -> egress gateway -> GitHub
-    enforced_at: the rendered iron-proxy config (upstream_proxy = the forwarder only) and iron-proxy's upstream TLS verification
+    enforced_at: the rendered iron-proxy config (upstream_proxy = the forwarder only, with the per-chain upstream-only credential, R18); the forwarder routes that credential to the gateway only; iron-proxy's upstream TLS verification
     tls: TLS 1.2+ to GitHub through the CONNECT tunnel
     cert_verification: on
     does_not_defend: GitHub-side compromise
@@ -830,7 +908,7 @@ Open `code-review` issues naming files this plan edits (query run 2026-12-10 ove
 - Not owed: a signing mirror dispatch (the signed pair 47706845678 / 47725888587 already ran; Research Insights).
 - Carried, not this PR's: `Operator-authorizes: merging PR-3c` (new personal-data stores reach prd), the Flagsmith flag flip, and Gate C-5.
 
-Gate (CLO, L-i; scope extended by CLO L10): the PR-3b2 diff re-screen, written to `knowledge-base/legal/audits/2026-12-counsel-review-11637-pr3b2.md`, runs on the reviewed head before the merge block is shown. Scope: A-6; A-5 against runs 47706845678, 47725888587 and 47901194358, plus obligations 2, 6 and 7 and AC-L8; custody (memo items 2, 11); memo section 15 items 1-12 (items 1, 4, 10 and 11 as amended by CLO L14, L15, L17) and its section 7 Superseded markers; R1 (the forwarder's inject route, router-only credential via environment never argv, dead-route latch); R2 and R3 (disposal on token expiry and on chain death, against B-10); R9 (the `/dev/shm` root and the AC-L6 probe from inside bwrap); R10 (the process group and the 60-minute residual); R14 (no production bypass of the B-1 seam); R16's field sets against amended item 4; R17 and the L13 conditions; G7's readback, no-cache and revoke; F2 (zero `generateInstallationToken` calls with no chain); F4's exact permission pin; the G9, G13 and F2 field sets against amended item 4; G8 and G1-G3 leaving the conformance verdict columns unchanged; L8's constant-text condition; AC-B16; AC-L3; AC-L6; AC-L9; AC-L13b; AC-L14b; AC-L15; AC-B6; AC-L7's session-token clause; the obligation 9 and 11 addenda and the follow-up issue; the L9 conditions. A change after it that refuses less or injects more re-opens it (CLO C2).
+Gate (CLO, L-i; scope extended by CLO L10): the PR-3b2 diff re-screen, written to `knowledge-base/legal/audits/2026-12-counsel-review-11637-pr3b2.md`, runs on the reviewed head before the merge block is shown. Scope: A-6; A-5 against runs 47706845678, 47725888587 and 47901194358, plus obligations 2, 6 and 7 and AC-L8; custody (memo items 2, 11); memo section 15 items 1-12 (items 1, 4, 10 and 11 as amended by CLO L14, L15, L17) and its section 7 Superseded markers; R1 (the forwarder's inject route, router-only credential via environment never argv, dead-route latch); R2 and R3 (disposal on token expiry and on chain death, against B-10); R9 (the `/dev/shm` root and the AC-L6 probe from inside bwrap); R10 (the process group and the 60-minute residual); R14 (no production bypass of the B-1 seam); R16's field sets against amended item 4; R17 and the L13 conditions; R18 and R19 with the CLO L19 conditions (no echo of a bad arm line, the line never logged, an arm line refused outside chain mode, no acknowledgement means no `brokerLive`); G7's readback, no-cache and revoke; F2 (zero `generateInstallationToken` calls with no chain); F4's exact permission pin; the G9, G13 and F2 field sets against amended item 4; G8 and G1-G3 leaving the conformance verdict columns unchanged; L8's constant-text condition; AC-B16; AC-L3; AC-L6; AC-L9; AC-L13b; AC-L14b; AC-L15; AC-B6; AC-L7's session-token clause; the obligation 9 and 11 addenda and the follow-up issue; the L9 conditions. A change after it that refuses less or injects more re-opens it (CLO C2).
 
 ## GDPR Gate (plan Phase 2.7, advisory)
 
@@ -876,10 +954,11 @@ outside the alerted set (`no-row`) absent from the rule; the groups in a differe
 release workflow cannot select the test mode and names no docker.io reference; the measure workflow runs the same script and
 the same sha256 (R17, CLO L13).
 
-**Assembly.** `iron-proxy-image-pin.test.ts` Guard 3 (closed list by exact path: the release workflow,
-`iron-proxy-cosign.env`, the fetch script, the Dockerfile and the measure files; CLO L13), the cron-egress census, the
-Dockerfile `sha256sum -c`, the G11 digest-equality test, and the `egress-chain.ts` spawn of the absolute constant
-`/app/bin/egress-injector`.
+**Assembly.** `iron-proxy-image-pin.test.ts` Guard 3 (closed list by exact path of files that may name the digest or the
+sha256: `iron-proxy-cosign.env`, the fetch script, the Dockerfile and the measure files; CLO L13; `reusable-release.yml` is
+checked only for no docker.io reference and no test-mode selection), the cron-egress census, the
+Dockerfile `sha256sum -c`, the G11 digest-equality test, and the hook `main.ts` spawn of the absolute constant
+`/app/bin/egress-injector` (R10, R20).
 
 **Mutation matrix:**
 
@@ -903,8 +982,9 @@ and date; CLO L13), the pin test, the fetch script and the Dockerfile together, 
 
 ### Guard 6 — one inject set (B-10)
 
-**Property.** The forwarder's inject route, the injector's `allowlist` and `secrets` hosts, the CA name constraints, the
-per-session `NO_PROXY` exclusions and the arm's allow set are all generated from `inject-hosts.ts` and equal the four hosts;
+**Property.** The forwarder's inject route (its host list arrives in the arm line, R22), the injector's `allowlist` and
+`secrets` hosts, the CA name constraints, the per-session `NO_PROXY` exclusions and the arm's allow set are all generated
+from `inject-hosts.ts` and equal the four hosts;
 secrets rules carry no `paths` (R13).
 
 **Assembly.** Every consumer reads the tuple; `egress-chain.test.ts` parses each rendered artifact.
@@ -913,7 +993,7 @@ secrets rules carry no `paths` (R13).
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | Add `gist.github.com` to the forwarder's inject route only | RED |
+| 1 | Add `gist.github.com` to the arm line's `injectHosts` only, or hard-code a host list in `egress-forwarder.mjs` | RED |
 | 2 | Hard-code the CA constraints | RED |
 | 3 | Add a fifth host to the tuple | RED (four-host pin) |
 | 4 | The env's `NO_PROXY` and the arm's `no-proxy-match` read different values | RED (R6) |
@@ -925,8 +1005,9 @@ secrets rules carry no `paths` (R13).
 
 **Property.** After flag-off or web-access-off no vend is decided later than 35 s; after chain loss none is.
 
-**Assembly.** The hook's per-vend `readFlag` / `readWebAccess`, the flag cache, the watchdog, the forwarder's no-fallback
-rule and dead-route latch, `markChainDead` disposing (R3), `disposeEgressChain`.
+**Assembly.** Every vend decision passes the hook's per-vend flag and web-access re-read (one chokepoint in the adapter),
+and every chain end goes through `disposeEgressChain` reached from the `globalThis` registry (R20, R22); the forwarder's
+route table has no entry from an inject host to the gateway.
 
 **Mutation matrix:**
 
@@ -936,6 +1017,8 @@ rule and dead-route latch, `markChainDead` disposing (R3), `disposeEgressChain`.
 | 3 | Give the forwarder a fallback route for inject hosts (straight to the gateway) | RED |
 | 3b | Reorder: the forwarder reads the latch after dialling `tunnel_listen` instead of before | RED (a CONNECT on a dead chain reaches the injector) |
 | 3d | `markChainDead` emits without disposing | RED (the token stays live behind a dead hook; R3) |
+| 3e | The chain registry is a module-level Map instead of the `globalThis` symbol | RED (web-off from the route bundle disposes nothing; R20) |
+| 3f | An unarmed forwarder with stdin piped sends an inject host to the gateway | RED (R19) |
 | 3c | Reorder: `disposeEgressChain` sets `state = "disposing"` after the kill instead of before | RED (a chain-dead event fires on an intentional teardown) |
 
 **Harness rows.** RED: the clock fake never advances. Must-PASS: a flag cache of exactly 30 s.
@@ -976,13 +1059,14 @@ chokepoint by AST, not by a fixed list, and checks the one-way import direction.
 
 | # | Mutation | Expected |
 |---|---|---|
-| 1 | A new teardown path calls the forwarder registry's delete directly | RED |
+| 1 | An `egressForwarders.delete` outside the chokepoint without a `?.proc === proc` identity guard | RED |
 | 2 | `teardownEgressForwarder` calls `disposeEgressChain` after its own kill (reorder) | RED |
 | 3 | The reaper skips chain directories after a compliant first | RED |
 | 4 | The site enumeration finds zero sites | RED |
 | 5 | A call site passes a variable instead of a literal cause, after compliant sites | RED |
 | 6 | The forwarder's exit handler drops the `markChainDead(forwarder-exit)` call | RED |
 | 7 | `disposeEgressChain` moves after the early return (no forwarder registered) | RED |
+| 8 | A forwarder exit before its bind calls `markChainDead` | RED (it is `spawn-failed`; R22) |
 
 **Harness rows.** RED: the AST walk is limited to `cc-dispatcher.ts`. Must-PASS: a teardown call inside a `finally` block.
 
@@ -992,8 +1076,8 @@ chokepoint by AST, not by a fixed list, and checks the one-way import direction.
 function except through the seam. There is no B-1 stub anywhere; the CI harness calls the spawn function directly from
 `test/**`.
 
-**Assembly.** `b1-seam.ts`, the spawn function's export in `egress-chain.ts`, a source scan of its callers under `server/`
-and `app/`.
+**Assembly.** `b1-seam.ts`, the spawn function's export in `egress-chain.ts`, a source scan of its callers in every
+tracked file outside `test/**` (R22).
 
 **Mutation matrix:**
 
@@ -1032,23 +1116,68 @@ confirmed the six entries (L11).
 
 ## Scope Check
 
-- **Ask mapping.** Every item in the ARGUMENTS maps to a phase: hook process (3), scoped mint (2), CA/env/CONNECT routing (4-6; the router is the forwarder's inject route, R1),
-  watchdogs and chain-dead (5), three Sentry alerts (7), B-3 scrub (6), bake and pin (1), AC-B16 (8), AC-L13b/L14b/L15 and
-  memo s15 (3, 2, 11), #13871 folds (9), CLO re-screen (11), merge hold (Operator Holds).
-- **Provenance of additions not in the ask.** The F1 notice hook (CTO F1, needed for any cause to reach the agent), the
-  `chain-refused` op (F2), the measure workflow (G11), token revoke (G7), the release fetch step and `iron-proxy-cosign.env`
-  (R17), the ADR-278 addendum (R16). Cut by plan review: the separate router (R1), path-scoped secrets (R13), the B-1 stub
-  (R14).
-- **Moved out.** Obligations 9 and 11 (flag-on conditions, CLO L2), G1(b), G2's LFS rule, FR-S2 if no dev credential, the
-  P-h public-clone regression: #13946, milestoned with #13871.
-- **Split assessment.** One PR (G4); about 5k lines. A split was weighed and rejected (Alternatives).
+### Ask Mapping
+
+| # | User ask (verbatim) | Plan item | Status |
+|---|---------------------|-----------|--------|
+| 1 | "rebase or merge origin/main first, then re-read the plan against what actually merged" | Research Reconciliation; Premise Validation (branch rebased on 87db69acd1) | mapped |
+| 2 | "spawn the per-session iron-proxy transform hook as a real process over the per-session socket, with the dispatcher socketpair's closed request set" | Phase 3 (`main.ts`, `server/egress-chain/protocol.ts`), Phase 5 (`egress-chain.ts`), AC-B13 | mapped |
+| 3 | "mint the per-session GitHub installation token scoped to the session's repo allowlist (`tokenRepositoryNames`, `BROKER_TOKEN_PERMISSIONS`, manifest test; constraint 4's token half, AC-L15) and deliver it only through the injector's secrets config" | Phase 2, Phase 5 config render, AC-B20b, AC-L15, Guard 13 | mapped |
+| 4 | "the per-session CA, NO_PROXY/HTTPS_PROXY/NODE_EXTRA_CA_CERTS/GIT_SSL_CAINFO wiring and the CONNECT router" | Phases 4-6; the CONNECT router is the forwarder's inject route (CTO R1), `HTTPS_PROXY` stays the forwarder (R6); AC-B1, AC-B28 | mapped |
+| 5 | "the watchdogs and `chain-dead`" | Phase 5 (watchdog, `markChainDead`, end-cause table), AC-A10c, AC-B10b | mapped |
+| 6 | "the Sentry issue alerts credential-vend-refused, egress-chain-dead and approval-vend-unshown, created beside their emitters with alert-reference.json entries" | Phase 7, `issue-alerts.tf`, `alert-reference.json`, AC-A10a-c, Guard 3 | mapped |
+| 7 | "the B-3 journald scrub" | Phase 6 scrubber, AC-B6 | mapped |
+| 8 | "the image bake/digest pin" | Phase 1 (fetch script, release step, Dockerfile stage), AC-B8, AC-B22, Guard 5 | mapped |
+| 9 | "AC-B16, AC-L13b, AC-L14b, AC-L15 and memo section 15 (CLO L-g/L-h wording)" | Phase 8 (AC-B16), Phase 3 (AC-L13b, Guard 10), Phase 11 (AC-L14b, memo appendix), Phase 2 (AC-L15) | mapped |
+| 10 | "the adapter stays thin, no iron-proxy or gRPC type enters server/credential-broker/ or server/approval/, both adapters share one policy, and the conformance table still runs through both harnesses" | Phase 3 (Guard 8 amendment by exactly one importer, R7), Phase 9 conformance rows through both harnesses | mapped |
+| 11 | "Fold in before the flag can go on: #13871 (off-allowlist and unruled GitHub reads, plus the `_method`-in-value read refusal recorded there; give method-override on GET/HEAD its own agent text naming the cause)" | Phase 9, AC-13871a-d, copy appendix; G1(b) and LFS moved to #13946 as flag-on conditions | mapped |
+| 12 | "Route each fork to the CTO (technical), CLO (legal) or CPO (product text), never to me." | `decision-challenges.md` (G, F, R, L, P, Q rows) | mapped |
+| 13 | "Narrowing any refusal refuses less and reopens the CLO 8.1 re-screen." | AC-13871a (verdict columns byte-equal), Phase 9 conformance rows, Operator Holds gate clause | mapped |
+| 14 | "PR-3b2 needs its own CLO diff re-screen before merge (L-i)." | Phase 11, AC-L-i, Operator Holds gate | mapped |
+| 15 | "Ships dark: FLAG_CREDENTIAL_BROKER stays 0 in dev and prd, and no change to public or legal wording (ADR-311 Decision 6)." | AC-Dark; B-1 seam refuses every session (Guard 12) | mapped |
+| 16 | "The plan records `Operator-authorizes: merging PR-3b2` (the merge creates the three Sentry rules and ships the baked binary in the app image): stop at the arm step and show me the exact merge block." | Operator Holds, Phase 11 step 6 | mapped |
+| 17 | "Ref #11637, never Closes." | Frontmatter `closes: none`; Phase 0 PR-3c body; Operator Holds | mapped |
+| 18 | "Mark the PR ready early, or run the CI-only suites locally" | Phase intro: draft until Phase 11 with a dispatched `ci.yml` run per phase boundary (CTO R15; local runs ruled out by ask 19); CI-only suites list in Research Insights; AC-CI | mapped |
+| 19 | "prefer CI over local full batteries, and never npm ci under load" | Phase intro (affected suites by name, hard-linked node_modules), measure workflow | mapped |
+
+Note on ask 4: "the CONNECT router" is delivered as a route inside the existing forwarder rather than a separate process
+(CTO R1); the behaviour the ask names (CONNECT routing of the inject hosts) is unchanged.
+
+### Plan-Item Provenance
+
+| Plan item | User words cited (verbatim quote) | Verdict |
+|-----------|-----------------------------------|---------|
+| Phases 2-6, 8, 9 and their Files-to-Create/Edit entries | asks 2-11 | asked |
+| Phase 1 fetch script, `iron-proxy-cosign.env`, `reusable-release.yml` step | ask 8 ("the image bake/digest pin") | asked |
+| Phase 7 rules, op-contract tests, runbook | ask 6 | asked |
+| Phase 11 memo, ADR-325 amendment, counsel review | asks 9, 14 | asked |
+| Phase 0 (PR-3c moved to its own branch) | — | inferred — justification: `archive-kb` archives every plan this branch modifies, so the PR-3c text would be lost with the chain plan (F93 precedent) |
+| Phase 1.5 premise probe and `egress-chain-measure.yml` | — | inferred — justification: CTO G11/F6 and the advisor; B-9 rests on iron-proxy failing closed, which only a run of the real binary proves |
+| F1 notice hook (`egress-chain-notice-hook.ts`) | — | inferred — justification: CTO F1; without it no chain-death cause reaches the agent (a pre-TLS 503 carries no core text) |
+| `chain-refused` op and the F2 flag-on-no-chain posture | — | inferred — justification: CTO F2 and counsel AC-L15; the flag-on session without a chain must never fall back to the unscoped token |
+| `revokeInstallationToken` and the reaper | — | inferred — justification: CTO G7 and memo item 10; a scoped token must not outlive its chain |
+| `teardownEgressForwarder(conversationId, cause)` and the forwarder exit handler | — | inferred — justification: CTO R5; a forwarder exit currently leaks the chain |
+| ADR-278 addendum and the C4 dynamic view | — | inferred — justification: CTO R16; the forwarder's contract changes (ask 4 via R1) |
+| `pr-fanout-ledger.txt` row | — | inferred — justification: the fan-out ledger lint requires a row for every new `pull_request` workflow |
+| Copy-deck rows and `.pen` frames | ask 11 ("its own agent text naming the cause"), ask 9 (AC-B16) | asked |
+
+### Split Assessment
+
+- Subsystems touched: 4 — `apps/web-platform`, `.github`, `knowledge-base`, `scripts`
+- Planned files: 50 list entries (about 70 files) | Estimated changed lines: about 5,000
+- Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
+- Recommendation: single PR — over all three thresholds; a split was weighed and rejected by CTO G4 because the operator
+  holds one merge and the CLO re-screens one diff (Alternatives). If reopened, the seam is Phase 1 plus Phase 7 (bake and
+  alert rules, inert while dark) ahead of Phases 2-6 and 8-11.
+- Moved out to #13946 (milestoned with #13871): obligations 9 and 11 (CLO L2), G1(b) with path scoping (R13), the G2 LFS
+  rule, FR-S2 if no dev credential, the P-h public-clone regression, the `chain-refused` mint/spawn rule.
 
 ## Architecture Decision (ADR/C4)
 
 ### ADR
 
 Amend ADR-325 (no new ADR; status stays `adopting`): `## Decision` gains the PR-3b2 carrier shape - the forwarder stays
-`HTTP(S)_PROXY` and gains an inject route behind a spawn argument (R1); one chain per session spawned only at cold dispatch
+`HTTP(S)_PROXY` and gains an inject route armed by one stdin line after the chain is up (R1, R19); one chain per session spawned only at cold dispatch
 and never respawned; the hook as the only interception point running the core, as a process-group leader holding the
 injector; host-and-method secrets rules (R13); the scoped, uncached, revoked-at-dispose token; the flag-on-no-chain posture
 (F2); the cause notice (F1). The ADR's single-hook Consequence is marked superseded by this shape (R16). Amendment item 4
@@ -1176,16 +1305,25 @@ the series. "CI row" means a row of `egress-chain-measure.yml` (G11).
   calls, one of them a non-zero exit; a throw: no output; it never sets `updatedToolOutput`.
 - [ ] AC-B26 The rendered injector config has transforms grpc -> allowlist -> secrets, `upstream_proxy` = the forwarder
   only, and secrets rules by host and method with no `paths` (R13).
-- [ ] AC-B28 Forwarder (R1): spawned without the broker argument its behaviour equals today's golden (A-1, P3); with it, an
-  unparseable head gets 400/405 before the 407 check (F105), the four inject hosts on :443 go to `tunnel_listen` with the
-  router-only credential, read from the forwarder's environment and never argv (CLO L14), every other host goes out as
-  today, and the first refused connect to `tunnel_listen` latches the route dead; the forwarder's unexpected exit marks the
-  chain dead with stage `forwarder-exit` (R5).
+- [ ] AC-B28 Forwarder (R1, R18, R19, R21): with stdin `ignore` its behaviour and env equal today's golden (A-1, P3); with
+  stdin piped and unarmed, inject hosts get 403; the arm line (credentials, `tunnelPath`, `injectHosts` from
+  `inject-hosts.ts`, `deadText`) is accepted once, a second refused, and acknowledged with `egress-forwarder-armed` before
+  the SDK query starts; no credential appears in argv or env; once armed an unparseable head gets 400/405 before the 407
+  check (F105), targets are lowercased with one trailing dot stripped, the four inject hosts on :443 with the router-only
+  credential go to `tunnel_listen` and on other ports get 403, the upstream-only credential always reaches the gateway,
+  every other host goes out as today, and any connect error to `tunnel_listen` latches the route dead; the forwarder's
+  unexpected exit marks the chain dead with stage `forwarder-exit` inside its identity guard, and an exit before bind gives
+  `spawn-failed` (R5, R22).
 - [ ] AC-B29 Token expiry (R2): at `expiresAt - 60s` the chain is disposed with cause `token-expiry`, no `egress-chain-dead`
   event, and the agent gets the CPO Q3 notice once.
 - [ ] AC-B30 Process group (R10): the hook is spawned detached as a group leader and spawns the injector into its group;
-  killing the dispatcher's view of the hook (ppid change) makes the hook kill the group; dispose kills the recorded pgid only
-  after an identity check; the hook runs with `--max-old-space-size=128` (R16).
+  a ppid change against the value captured at start makes the hook kill the group; dispose kills `-pgid` when any live
+  process has that pgrp and a constant spawn-path cmdline, including after the leader died (R21); the hook runs with `--max-old-space-size=128` (R16).
+- [ ] AC-L20 Arm line (CLO L19): a malformed arm line yields a constant log message with no error text or input echo; no
+  process logs the arm line at any level; a forwarder spawned with stdin `ignore` or outside chain mode refuses an arm line;
+  no acknowledgement leaves `brokerLive` false and the session in the F2 posture.
+- [ ] AC-B32 Release fetch (R22): `SOLEUR_IRON_PROXY_FETCH_FAILED stage=...` on any fetch failure, named in the failure
+  email and Slack, `verify` labelled a possible tamper; the registry row (R20) and Guard 7 row 3e green.
 - [ ] AC-B31 Chain-dead diagnostics (R16): the `egress-chain-dead` extra carries `exit_code`, `signal`, `uptime_ms` and
   `rss_kb_last`; the hook sends a best-effort `fault{op: "uncaught"}` with no message and no stack before exit (CLO L17);
   scrubbed injector lines carry `{conversationId, generation, proc}` only.
@@ -1225,8 +1363,8 @@ the series. "CI row" means a row of `egress-chain-measure.yml` (G11).
 - [ ] AC-B27 The F1 `refused` notice selects the no-connected-repository variant when the stage is `scope-empty` and the
   default text for every other stage, once per chain generation (CPO Q5).
 - [ ] AC-L17 The 503 body and every F1 notice are constant copy-deck text: no request bytes, path, query, repository or token;
-  the `refused` notice names no B-1 condition or member (CLO L8). The 503 text reaches the forwarder only as a spawn
-  argument from `egress-chain.ts`.
+  the `refused` notice names no B-1 condition or member (CLO L8). The 503 text reaches the forwarder only in the arm line
+  from `egress-chain.ts`, and stays the cause-neutral P-d text after every dispose cause; the F1 notice carries the cause.
 - [ ] AC-L18 FR-S2 (if run): dev GitHub App only; one named Jikigai-authored test repository; the token masked with
   `::add-mask::` first and revoked in an `always()` step; the real-token step only in a gated `pull_request` job (same-repo
   head, named environment) pre-merge, or on `workflow_dispatch` post-merge;
@@ -1276,7 +1414,7 @@ the series. "CI row" means a row of `egress-chain-measure.yml` (G11).
 
 ## Dependencies & Risks
 
-- **Dependencies.** PR-3b1 (merged); the pinned iron-proxy digest on zot (mirrored); the dev GitHub App installation for
+- **Dependencies.** PR-3b1 (merged); the pinned iron-proxy digest on zot (mirrored; the deploy path) and on the private GHCR mirror (the release fetch, R17); the dev GitHub App installation for
   FR-S2 (else moved); CTO R1-R17, CLO L1-L18 and CPO P-a..P-h and Q1-Q6 rulings (recorded in `decision-challenges.md`); the
   private GHCR mirror of the pinned digest for every release (R17).
 - **Risk: iron-proxy behaviour differs from the source read** (hook failure, Host on the MITM path, real URI spellings,
@@ -1301,13 +1439,13 @@ the series. "CI row" means a row of `egress-chain-measure.yml` (G11).
 ### Engineering (CTO)
 
 **Status:** reviewed
-**Assessment:** Rulings G1-G16, F1-F7 and the plan-review rulings R1-R17 (2026-12-10) in `decision-challenges.md`; all
+**Assessment:** Rulings G1-G16, F1-F7, the plan-review rulings R1-R17 and the deepen rulings R18-R22 (2026-12-10) in `decision-challenges.md`; all
 applied above. R1 (forwarder inject route), R13 (G16 revoked) and R14 (no B-1 stub) supersede earlier rulings.
 
 ### Legal (CLO)
 
 **Status:** reviewed
-**Assessment:** see the CLO rows (L1-L18) in `decision-challenges.md`, applied to Operator Holds, memo section 15, the
+**Assessment:** see the CLO rows (L1-L19) in `decision-challenges.md`, applied to Operator Holds, memo section 15, the
 obligation 2 addendum, Encryption Posture, AC-L14b and the follow-up issue.
 
 ### Product/UX Gate
@@ -1336,9 +1474,11 @@ below and land in the copy deck in Phases 8 and 9.
   (Guard 11).
 - The broker flag is read at the spawn site only; a read during option build breaks A-1's golden.
 - Never copy the spike's `max_request_body_bytes: 3145728`; render cap + 1.
-- The forwarder is ADR-278's shared egress path: with no broker argument it must behave exactly as today (AC-B28), and the
+- The forwarder is ADR-278's shared egress path: with stdin `ignore` it must behave exactly as today (AC-B28), and the
   inject route must never fall through to the gateway for an inject host.
-- The router-only credential reaches the forwarder through its environment, never argv: the reaper matches `/proc` cmdline.
+- The router-only and upstream-only credentials reach the forwarder only in the stdin arm line, never argv or env: the reaper
+  matches `/proc` cmdline and `/proc/<pid>/environ` is readable by the same uid.
+- The chain registry must be the `globalThis` symbol: a module-level Map in the Next route bundle is a different Map.
 - `teardownEgressForwarder` takes a required cause literal; `disposeEgressChain` runs before its early return.
 - A new `SUBREASONS`, `VEND_REASONS` or `DECIDE_OUTCOMES` member needs the three-pattern grep across consumers
   (cq-union-widening-grep-three-patterns), and a new `SilentFallbackOptions` field needs the cross-consumer grep.
@@ -1355,7 +1495,11 @@ frontmatter value is (AC-L12):
 
 `addendum_2026_12_05: "Hook placement and key custody (r9), conditioned on the merge of PR-3b2 of #11637 (PR #13857), which carries it, and describing production only from the first flag-on: one hook per session, holding only the derived action-hash subkey and its per-session mTLS server key; r9 does not fire; r3 re-screened, outcome unchanged; gate A-5's mirror limb met. Conclusion unchanged. See section 15. Items 8-10 added 2026-12-09; items 11-12 and the amendments to items 1, 4, 8 and 10 added 2026-12-10."`
 
-Items 1 and 11 are checked against `egress-chain.ts` and `infra/egress-forwarder.mjs` at the re-screen.
+Items 1 and 11 are checked against `egress-chain.ts` and `infra/egress-forwarder.mjs` at the re-screen. Item 11 is the CLO
+L19 text (R18 upstream-only credential, R19 one-time stdin arm line). The injector config also carries what the injector
+needs to verify the router-only credential on `tunnel_listen`; the re-screen confirms item 11's custody list against the
+rendered config (CTO R22 vii lists both credentials in the chain-dir store; CLO L19 places the router-only credential in
+the forwarder's memory).
 
 > ## 15. Addendum, 2026-12-05: hook placement and key custody (r9)
 >
@@ -1383,7 +1527,7 @@ Items 1 and 11 are checked against `egress-chain.ts` and `infra/egress-forwarder
 >
 > 10. **Token scope (B-6)** (added 2026-12-09; amended 2026-12-10). The injector's installation token is minted once per chain, uncached, with `repositories` set to the session allowlist and `permissions` set to contents, pull requests and issues write, and metadata, actions and checks read. It has no admin, secrets or actions-write grant. The mint response is read back. The chain does not spawn unless the selection is `selected`, every repository is on the allowlist and no permission exceeds that set. The hook's repository check reads that allowlist from the same source. The injector attaches the token to a request to one of the four inject hosts only when the hook's verdict for that request is `inject` (B-9). Its secrets rules match host and method, not path, so the repository bound is the hook's check and the token's own scope. The token is revoked when the chain is disposed, dies or is reaped, and a failed revoke is mirrored to Sentry. A token that escapes revocation lapses at GitHub's expiry, at most 60 minutes after mint. An empty or unresolved allowlist, or a failed mint, mints no broker token. The session then gets no GitHub token in its sandbox: no unscoped mint and no cached token. With the flag off or unresolved, or the session unentitled, the installation token the session receives today is unchanged (A-1).
 >
-> 11. **Custody of the other chain processes** (added 2026-12-10). There is no separate router. In a session with a live chain, the session's egress forwarder sends CONNECTs for the four inject hosts on port 443 to the injector's tunnel listener. It holds the credential for that listener in addition to its own. It holds no installation token, no session CA key and no hook key, and it does not terminate TLS. Once a connection to the injector is refused, it answers the inject hosts with a fixed text, and its other egress is unchanged. For r9 and B-10, "router" means this route. The token reaches the injector only through a mode-0600 file in the chain directory, on tmpfs, outside every sandbox mount and denied to the file tools. It never passes through the env or argv of the hook or the injector, and the hook never reads it. The injector holds the session CA key, the token and the hook client key. None of these is in the sandbox's env or argv. At dispose and at chain death, the hook and injector are killed, the token is revoked and the directory is removed (B-10). The forwarder outlives a dead chain.
+> 11. **Custody of the other chain processes** (added 2026-12-10). There is no separate router. In a session with a live chain, the session's egress forwarder sends CONNECTs for the four inject hosts on port 443 to the injector's tunnel listener, using a per-chain router-only credential. A CONNECT carrying the chain's second, upstream-only credential always goes to the egress gateway, never to the injector. The injector alone uses that credential, for its own upstream connections. After the chain is up, the forwarder receives both credentials, the inject host set and the fixed dead-chain text in one line on its standard input. It accepts that line once, refuses any further line, and receives no other message. Neither credential is in its env or argv. It holds no installation token, no session CA key and no hook key, and it does not terminate TLS. Once a connection to the injector is refused, it answers the inject hosts with the fixed text, and its other egress is unchanged. For r9 and B-10, "router" means this route. The token and the upstream-only credential reach the injector only through mode-0600 files in the chain directory, on tmpfs, outside every sandbox mount and denied to the file tools. The token never passes through the env or argv of the hook or the injector, and the hook never reads it. The injector holds the session CA key, the token, the upstream-only credential and the hook client key. None of these is in the sandbox's env or argv. At dispose and at chain death, the hook and injector are killed, the token is revoked and the directory is removed (B-10). The forwarder outlives a dead chain.
 >
 > 12. **Gate A-5, mirror limb** (added 2026-12-10). Met on the merge of PR #13857, the first PR that references the image in production configuration. The provenance file records signing mirror run 47706845678 and verify runs 47725888587 (started 3 h 01 min after the mirror's last job ended) and 47901194358. Each shows the index digest equal to the pin at GHCR and zot, both signatures verifying with the pinned identity, and GHCR private. No zot recut or replace ran after the mirror run. The release workflow verifies the signature and the binary's sha256 before the build, and the Dockerfile checks the sha256 again.
 
@@ -1427,7 +1571,7 @@ get the existing `decideFailed` text (as frame 03B).
 
 > **Does not carry to Cloudflare**
 > - The per-session chain: session CA, iron-proxy injector and transform-hook process. The hook leads a process group and spawns the injector into it.
-> - The egress forwarder's inject-host route, its router-only credential, its dead-chain latch and its 503 reply.
+> - The egress forwarder's inject-host route, dead-chain latch and 503 reply; the per-chain router-only and upstream-only credentials; and the one-time arm line that delivers them on standard input.
 > - mTLS between injector and hook over the per-session unix socket, with per-session hook server and client roots.
 > - The socketpair between hook and dispatcher and its closed message set.
 > - The rendered iron-proxy configuration: host-and-method secrets rules and `max_request_body_bytes`.
