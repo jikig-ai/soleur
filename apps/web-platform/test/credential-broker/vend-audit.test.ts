@@ -27,7 +27,7 @@ import {
   reportVendRefusal,
   resetVendRefusalReports,
 } from "@/server/credential-broker/vend-audit";
-import { VEND_AUDIT_KEYS, VEND_AUDIT_TAGS, VEND_REASONS, VEND_REFUSED_MESSAGE, VEND_RPC_CODES, VEND_VENDED_MESSAGE, safeVendFields, type VendAuditFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
+import { VEND_AUDIT_KEYS, VEND_AUDIT_TAGS, VEND_INTERCEPT_SUBREASONS, VEND_REASONS, VEND_REFUSED_MESSAGE, VEND_RPC_CODES, VEND_VENDED_MESSAGE, safeVendFields, vendSubreason, type VendAuditFields, type VendReason } from "@/server/credential-broker/vend-audit-keys";
 import { stripComments } from "../approval/source-scan";
 
 const HASH = "ab".repeat(32);
@@ -136,6 +136,68 @@ describe("the allowlist", () => {
   });
 });
 
+// #11637 PR-3b1 (F79, F85, F92): the interceptor's values join the closed sets; anything else still falls back.
+describe("the PR-3b1 widening of the closed sets", () => {
+  const INTERCEPT_SUBREASONS = [
+    "host-mismatch", "host-spelling", "method-override", "content-type", "encoding", "outside-allowlist",
+    "flag-off", "web-off", "placeholder-position", "framing", "request-target", "web-read-failed",
+    // Review of #13848 (obs P2-4): the core's four `internal` sites, told apart.
+    "body-shape", "pending-no-id", "create-outcome", "exception",
+    // Review of #13848 (CTO R4, R6): the create's conflict answered an approved row the lookup missed; a stand-in that is not ASCII.
+    "hash-divergence", "stand-in",
+    // Review of #13848 fix round 2 (obs N2, CPO P6): the three `invalid-action` push refusals told apart.
+    "too-many-updates", "push-option", "receive-pack",
+  ];
+
+  it("exports exactly the interceptor's subreasons", () => {
+    expect([...VEND_INTERCEPT_SUBREASONS]).toEqual(INTERCEPT_SUBREASONS);
+  });
+
+  it.each(INTERCEPT_SUBREASONS)("subreason %s is kept on a line and an event", (subreason) => {
+    reportVendRefusal({ reason: "invalid-action", subreason });
+    expect((h.warn.mock.calls[0] as [object])[0]).toEqual({ reason: "invalid-action", subreason, outcome: "refused" });
+    expect(h.captureMessage.mock.calls[0]?.[1]).toMatchObject({ tags: { reason: "invalid-action", subreason } });
+  });
+
+  it("the vend create's bare bad_payload (a create payload that did not parse; a row for another action is create-mismatch, CTO R4) is kept, not `unknown` (review #13848 obs P2-3)", () => {
+    expect(safeVendFields({ subreason: "bad_payload" })).toEqual({ subreason: "bad_payload" });
+    reportVendRefusal({ reason: "approval-unavailable", subreason: "bad_payload" });
+    expect(h.captureMessage.mock.calls[0]?.[1]).toMatchObject({ tags: { reason: "approval-unavailable", subreason: "bad_payload" } });
+  });
+
+  it("every subreason the vend create can answer is kept: create-mismatch (CTO R4) told apart from bad_payload", () => {
+    for (const v of ["create-mismatch", "bad_payload", "key-unavailable", "create-timeout", "rpc_error", "requester-mismatch", "create-refused:22023"]) {
+      expect(safeVendFields({ subreason: v }), v).toEqual({ subreason: v });
+    }
+  });
+
+  it("vendSubreason is the audit's own filter: a kept value passes as it is, anything else is `unknown`", () => {
+    for (const v of ["bad_payload", "rpc_error:PGRST000", "list-failed", "create-refused:22023", "exception", "off", "already_consumed"]) {
+      expect(vendSubreason(v), v).toBe(v);
+      expect(safeVendFields({ subreason: v }), v).toEqual({ subreason: v });
+    }
+    for (const v of ["PGRST116-not-listed", "rpc_error:XX000", "/private/path", "", 7, null, undefined]) expect(vendSubreason(v), String(v)).toBe("unknown");
+  });
+
+  it("class push-discovery is kept; an unlisted class is still unknown", () => {
+    expect(safeVendFields({ class: "push-discovery" })).toEqual({ class: "push-discovery" });
+    expect(safeVendFields({ class: "push-discovery-x" })).toEqual({ class: "unknown" });
+  });
+
+  it("source keeps decision and intercept and drops anything else", () => {
+    expect(safeVendFields({ source: "decision" })).toEqual({ source: "decision" });
+    expect(safeVendFields({ source: "intercept" })).toEqual({ source: "intercept" });
+    for (const v of ["Intercept", "intercept ", "create", "", "canary"]) expect(safeVendFields({ source: v })).toEqual({});
+  });
+
+  it("session-restart-required is a reason; a latched refusal's line carries it with its subreason", () => {
+    reportVendRefusal({ reason: "session-restart-required", subreason: "web-off", source: "intercept", class: "push-discovery" });
+    expect((h.warn.mock.calls[0] as [object])[0]).toEqual({
+      reason: "session-restart-required", subreason: "web-off", source: "intercept", class: "push-discovery", outcome: "refused",
+    });
+  });
+});
+
 // #11637 PR-3a task 5.3 (plan item 9, AC-A13): the validator's outcome rule and the hash pattern's two anchors, each proven RED
 // against its mutant in test/approval-guard1-mutation.test.sh (rows G1-CV*).
 describe("safeVendFields: the outcome rule and the hash anchors", () => {
@@ -200,9 +262,19 @@ describe("one emitter", () => {
   const emits = (src: string) => /\blogger\b|\bSentry\b|@sentry\/|console\.|observability/.test(stripComments(src));
   it("no other file in server/credential-broker/ logs or captures", () => {
     const files = readdirSync(DIR, { recursive: true }).map(String).filter((f) => f.endsWith(".ts"));
+    // PR-3b1 (#11637) adds the interceptor and its pure leaves; none of them logs or captures (the second assertion).
     expect(files.sort()).toEqual([
+      "classify.ts",
+      "egress-policy.ts",
+      "fast-forward.ts",
       "flag.ts",
+      // Review of #13848 (CTO R1): the git-protocol reply encoder, a pure leaf.
+      "git-reply.ts",
       "inject-hosts.ts",
+      "intercept-contract.ts",
+      "intercept.ts",
+      "receive-pack.ts",
+      "session-scope.ts",
       "vend-agent-text.ts",
       "vend-audit-keys.ts",
       "vend-audit.ts",

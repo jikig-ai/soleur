@@ -31,6 +31,7 @@
 .claude/hooks/incidents.test.sh	195	measured
 .claude/hooks/kb-domain-allowlist-guard.test.sh	908	measured
 .claude/hooks/lib/context-sanitize.test.sh	83	measured
+.claude/hooks/lib/filing-dry-run.test.sh	1532	floor
 .claude/hooks/lib/filing-shape.test.sh	5985	measured
 .claude/hooks/lib/freeze-lock.test.sh	72	measured
 .claude/hooks/log-rotation.test.sh	1265	measured
@@ -181,6 +182,10 @@ plugins/soleur/skills/review/test/emit-review-trailer.test.sh	2819	measured
 plugins/soleur/skills/review/test/ensure-semgrep.test.sh	148	measured
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	396	measured
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	874	measured
+plugins/soleur/skills/review/test/seat-brief-base.test.sh	1532	floor
+plugins/soleur/skills/review/test/seat-guard-preflight.test.sh	1532	floor
+plugins/soleur/skills/review/test/seat-stop-classify.test.sh	1532	floor
+plugins/soleur/skills/review/test/semgrep-custom-rules.test.sh	1532	floor
 plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh	1539	floor
 plugins/soleur/skills/session-retrospective-compound/test/retrospective-redact.test.sh	1539	floor
 plugins/soleur/skills/skill-security-scan/test/argv-ceiling.test.sh	456	measured
@@ -220,6 +225,7 @@ plugins/soleur/test/ci-test-aggregator-diagnosis.test.sh	2165	measured
 plugins/soleur/test/ci-webplat-mutations-skip.test.sh	1539	floor
 plugins/soleur/test/claude-code-action-auth.test.sh	938	measured
 plugins/soleur/test/cloud-init-strip-helpers-mutation.test.sh	3434	measured
+plugins/soleur/test/cloudflare-pqc-guard.test.sh	1535	floor
 plugins/soleur/test/cloudflare-readonly.test.sh	304104	measured
 plugins/soleur/test/codeql-main-alert-gate-workflow-wiring.test.sh	7045	measured
 plugins/soleur/test/codeql-main-alert-gate.test.sh	29396	measured
@@ -477,6 +483,7 @@ scripts/followthrough-varq-ban	90641	measured
 scripts/followthrough-varq-ban-live	2466	measured
 scripts/followthroughs/archive-kb-staged-rename-9136	1539	floor
 scripts/followthroughs/ci-push-dedupe-soak-9512	70564	measured
+scripts/followthroughs/cloudflared-pq-tunnel-13770	1535	floor
 scripts/followthroughs/discord-blog-webhook-fallback	363	measured
 scripts/followthroughs/dispatch-recovery-sweeper-11211	50327	measured
 scripts/followthroughs/inngest-bs-token-restage-7596	13773	measured
@@ -487,7 +494,6 @@ scripts/followthroughs/inngest-provision-rehearsal-capture	2880	measured
 scripts/followthroughs/kb-semantic-oom-soak-13311	1535	floor
 scripts/followthroughs/main-health-monitor-mutations-12626	736	measured
 scripts/followthroughs/mq-lever-e-verdict-12269	592	measured
-scripts/followthroughs/orphan-sweep-reap-13388	1532	floor
 scripts/followthroughs/parked-green-synthesis-11362	142	measured
 scripts/followthroughs/placement-decision-forward-9137	338	measured
 scripts/followthroughs/post-deploy-incident-soak	1197	measured
@@ -497,6 +503,7 @@ scripts/followthroughs/sdk-bash-smoke-verdict-10548	1253	measured
 scripts/followthroughs/soleur-repo-owner-13473	1535	floor
 scripts/followthroughs/t5-skip-persistence-bound-7510	36950	measured
 scripts/followthroughs/tty-ack-migration-9387	3587	measured
+scripts/followthroughs/web-platform-node24-pqc-13769	1535	floor
 scripts/ga-lb-pool-soak-6027	1539	floor
 scripts/generate-kb-index-live	2052	measured
 scripts/gh-org-transfer-snapshot	1535	floor

@@ -55,6 +55,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/context-queries-hook.test.ts",
   "test/context-queries-shell-parity.test.ts",
   "test/conversations-update-grep-detector.test.ts",
+  "test/credential-broker/vend-agent-text.test.ts",
   "test/cron-plugin-hooks-no-posttooluse.test.ts",
   "test/destroy-ask-hook-parity.test.ts",
   "test/dsar-workspace-source.test.ts",
@@ -189,6 +190,8 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/kb-sync-pull.test.ts",
   "test/session-sync-pull-isolated-real-git.test.ts",
   "test/workspace-sync-self-heal-real-git.test.ts",
+  // #11637 PR-3b1: the real-git reply suite imports the same app-local test/helpers/git-fixture-env.ts re-export
+  "test/credential-broker/git-reply-real-git.test.ts",
   // PR #13387 review (R8-11): the direct-add sentinel's temp-repo walk takes gitFixtureEnv from the same re-export
   "test/workspace-direct-member-add-sentinel.test.ts",
   // PR #13387 review: both read runbooks under knowledge-base/ (vocabulary and guard contracts)

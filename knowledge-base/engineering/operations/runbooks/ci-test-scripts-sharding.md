@@ -702,6 +702,39 @@ span to the NEXT registered mark.
   only on qualifying markdown-only pull requests (action-independent: opened,
   synchronize, reopened and ready_for_review alike) and does not reduce the
   merge-queue measurement above.
+- **2026-12-10 `approval-guard1-mutation` rows-split post-merge measurement
+  (#13318/#13374):** merge commit `ae1bb0f4338155c553f76ca86d5f8b7a9ffc0dab`
+  split the 430-row approval table into `1-180`, `181-285`, and `286-430`.
+  The first fully green real `merge_group` validation, run **48516153316**,
+  measured the arms at **501 / 701 / 498 s** respectively (longest **701 s =
+  11.7 min**). The next fully green real `merge_group` validation, run
+  **48537647371**, measured **460 / 687 / 533 s** (longest **687 s = 11.5
+  min**). Both green runs kept the arm union exact: selected
+  `180+105+145=430`, killed `178+102+144=424`, equivalent survivors
+  `1+2+1=4`, residual gaps `1+1+0=2`, unresolved `0`; per-arm assertion
+  counts were exactly `670`, `595`, and `635` against the measured
+  `unconditional-check-base=488`. Two intervening real `merge_group`
+  attempts corroborated the duration shape at arm level even though their
+  umbrella runs were failed by unrelated pre-existing flakes: run
+  **48522972247** measured **673 / 784 / 521 s** before failing
+  `test-scripts (10/12)` on #13892, and run **48529642468** measured
+  **524 / 770 / 513 s** before failing `test-scripts (3/12)` on #9791.
+  The worst approval arm across those four attempts was therefore **784 s =
+  13.1 min**, well below the ~20-minute goal. Approval did not bind the
+  `test` umbrella in any of the four samples. In run 48516153316 the
+  longest approval arm completed at 09:48:01Z while `test-scripts (11/12)`
+  ran until 10:14:26Z (**2287 s**) and `test` completed at 10:14:31Z; in
+  run 48537647371 the longest approval arm completed at 11:51:55Z while
+  `test-scripts (12/12)` ran until 12:14:09Z (**1934 s**) and `test`
+  completed at 12:15:12Z. In both intervening attempts the approval arms
+  had completed while `test-scripts` siblings were still running. The moved
+  critical path is therefore factual, but these samples are not a re-seed
+  population for the umbrella row. Runner-start evidence is mixed rather
+  than free: approval-arm start spread was **1 s** in run 48516153316,
+  **19 s** in run 48522972247, **161 s** in the heavily loaded run
+  48529642468, and **2 s** in run 48537647371. The duplicated control cost
+  remains real and visible in every arm as the 488-assertion unconditional
+  control base.
 
 ## Runner-availability data (why extra legs are not free)
 
@@ -788,7 +821,23 @@ cannot execute.
    anchors if the argv lines moved; add declared edges in
    `scripts/lib/test-affected-paths.sh` for every newly flagged (suite, path)
    pair (the accept-table path retired with S4, 2026-11-09).
-6. **Seeding prices**: a hand-seeded arm price stamps `src=estimate` in
+6. **Adding a row to a `ci.yml` `rows:` matrix battery** (no re-split, the
+   last arm only grows) still touches every literal mirror of the arm list.
+   For `approval-guard1-mutation` (PR #13848 bumped 430 to 432): in the
+   battery, `DECLARED_TOTAL`, `MIN_MUTANTS`, the must-kill census check and
+   `MIN_KILLED` (when the row is must-kill), and `MIN_CHECKS` with its
+   comment (a new control file or named-detector row also moves the base;
+   a rows arm prints it as `unconditional-check-base=`); the last arm in
+   `.github/workflows/ci.yml` and in `.github/workflows/main-health-monitor.yml`
+   (both `rows:` and the `EXPECTED_LEGS` leg name); and the literal arm lists
+   in `plugins/soleur/test/ci-webplat-mutations-skip.test.sh` (including its
+   out-of-bounds `--rows 1-<total+1>` probe),
+   `plugins/soleur/test/main-health-monitor-workflow.test.sh`,
+   `scripts/test-all-webplat-gate.test.sh`, and the mutation anchors in
+   `plugins/soleur/test/scripts-shard-totality-mutations.sh`. CI never runs
+   the battery without `--rows`, so `MIN_KILLED` and `MIN_CHECKS` are checked
+   only by a local full run.
+7. **Seeding prices**: a hand-seeded arm price stamps `src=estimate` in
    `scripts/suite-durations.tsv` — never `measured`. An estimate supplies
    weight but stays out of the floor median and the measured-only drift
    accounting; it upgrades to `measured` only when a `--runs`/`--timings-dir`

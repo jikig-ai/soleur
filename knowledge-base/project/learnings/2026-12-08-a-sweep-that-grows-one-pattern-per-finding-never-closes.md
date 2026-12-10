@@ -119,3 +119,26 @@ violation, and test the exemptions as must-PASS rows against the real tree.
 - `knowledge-base/project/learnings/2026-09-04-every-fix-reintroduced-the-class-it-was-fixing.md`
 - `knowledge-base/project/specs/archive/20261209-175649-feat-one-shot-12867-jump-a/review-ledger.md` ("Fix round 2026-12-08")
 - #13764 (deferred P3s, including the module-move residual)
+
+## Amendment — 2026-12-10 (run-time binding, J-a rounds 1-5)
+
+**Problem.** The ruled contract above did not end the treadmill. The sweep drew sibling shapes in fix rounds 1
+and 2, the verification pass, and rounds 3 and 4, each on an axis the round-1 contract had left fail-open
+(directory resolution, command-word quoting, condition parsing). The structural fix arrived in round 4, at the
+owner's choice and against the lead's recommendation to defer it: the gate runs `terraform show -json` on the
+saved plan itself, records a sha256, and a bound checks it right before each apply. Round 4's seats found that it
+held under every test.
+
+**Solution.** The binding was feasible at the first sibling round: every one of the 24 sites already ran
+`terraform show -json` on the plan in the same step and directory, which one read confirms. At the first round of
+sibling findings, ask whether the real tool can enforce the property at run time on the real artifact; if yes,
+that binding is the class fix, and the static sweep stays only as a site-discovery pre-filter with every axis
+fail-closed.
+
+**Key Insight.** A contract for a stand-in limits the treadmill; it does not end it. Replacing the stand-in with
+the real tool at run time ended it. The owner also had to invent the structural option at the escalation
+decision: the lead had offered only panel sizes and a deferral. Item 4 of
+`plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md` now carries both: the class ledger's
+`run-time-binding=` field answered at the first sibling round (the SIBLING bullet), every axis of a ruled sweep
+contract defaulting to a violation, and the escalation options with the structural fix in this PR as option (a).
+See also `run-time plan binding` in `knowledge-base/project/glossary.md`.

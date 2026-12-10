@@ -1,8 +1,9 @@
-import { ApprovalCanonicalError, canonicalizeVendAction, computeActionHash } from "@/server/approval/canonical";
-import { ApprovalServiceError, parseCreateApprovalResult, type ApprovalRpcClient, type RpcResult } from "@/server/approval/service";
+import { ApprovalCanonicalError, canonicalizeVendAction, computeActionHashWithKey } from "@/server/approval/canonical";
+import { ApprovalServiceError, parseCreateApprovalResult, type ApprovalRpcClient, type ApprovalStatus, type RpcResult } from "@/server/approval/service";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { isUuid } from "@/lib/is-uuid";
 import { vendCreateRefusalReason } from "./vend-agent-text";
+import { vendSubreason, type VendSubreason } from "./vend-audit-keys";
 import { VEND_BODY_CAP_BYTES, VEND_CREATE_DEADLINE_MS } from "./vend-limits";
 import { VendDeadlineError, within, withCode } from "./vend-rpc";
 
@@ -11,9 +12,12 @@ import { VendDeadlineError, within, withCode } from "./vend-rpc";
  * `create_vend_approval_request`, which is the only creator of vend rows. Dark: no production module calls it yet; PR-3b's
  * dispatcher does, after `decideVend` refused `no-approval` (test/credential-broker/dark-boundary.test.ts).
  *
- * The action is built by the same `canonicalizeVendAction` and hashed by the same `computeActionHash` that `decideVend` uses
- * to look the row up, so the row created here is exactly the row the agent's retry will consume. The caller passes the
- * classified request and the server-side session binding (CLO B-7), never anything the agent named.
+ * The action is built by the same `canonicalizeVendAction` and hashed by the same canonical text and HMAC
+ * (`computeActionHashWithKey`) that `decideVend` uses to look the row up, under the key the caller injects (review of #13848,
+ * CTO R4): the dispatcher passes `deriveApprovalHashKey` (server/approval/hash-key.ts), as it does for `decideVend`'s
+ * `actionHashKey()`, so the row created here is exactly the row the agent's retry will consume. Only the key's source moved
+ * here: the hash construction, the canonical text, the HKDF info and hash-key.ts's derivation are unchanged. The caller passes
+ * the classified request and the server-side session binding (CLO B-7), never anything the agent named.
  */
 export interface VendCreateBinding {
   workspaceId: string;
@@ -42,8 +46,14 @@ export type VendCreateOutcome =
       requestCount: number;
       /** An earlier approval for this exact action was already used once (the agent text's `afterUsedApproval`). */
       afterUsedApproval: boolean;
+      /**
+       * The row's status (CTO R4). On a conflict (`created: false`) it is the live row's: `approved` there means the caller's
+       * lookup missed a row the create found for the same action, so their hashes disagree.
+       */
+      status: ApprovalStatus;
     }
-  | { ok: false; reason: "binding-invalid" | "invalid-action" | "body-too-large" | "approval-unavailable"; subreason?: string }
+  /** `subreason`: a member of the audit's closed set (data P3-2: a new one that is not fails to compile). */
+  | { ok: false; reason: "binding-invalid" | "invalid-action" | "body-too-large" | "approval-unavailable"; subreason?: VendSubreason }
   | { ok: false; reason: "denied-recently"; liftsAt?: string }
   | { ok: false; reason: "cap"; capScope: "conversation" | "workspace" };
 
@@ -64,17 +74,37 @@ export function vendLiftsAt(hint: unknown): string | undefined {
   return `${hh}:${mm} UTC`;
 }
 
-export async function createVendApprovalRequest(client: ApprovalRpcClient, b: VendCreateBinding, r: VendCreateRequest): Promise<VendCreateOutcome> {
+/**
+ * `actionHashKey`: the 32-byte action-hash key, the same one the caller's `decideVend` hashes with. Any throw, a key that is not
+ * 32 bytes, or an all-zero key refuses `approval-unavailable` / `key-unavailable` before any RPC.
+ */
+export async function createVendApprovalRequest(
+  client: ApprovalRpcClient,
+  b: VendCreateBinding,
+  r: VendCreateRequest,
+  actionHashKey: () => Buffer,
+): Promise<VendCreateOutcome> {
   if (![b.workspaceId, b.conversationId, b.requesterUserId].every(isUuid)) return { ok: false, reason: "binding-invalid" };
   if (r.kind === "rest" && r.bodyBytes === undefined) return { ok: false, reason: "invalid-action" };
   if (r.bodyBytes !== undefined && !(Number.isSafeInteger(r.bodyBytes) && r.bodyBytes >= 0 && r.bodyBytes <= VEND_BODY_CAP_BYTES)) {
     return { ok: false, reason: "body-too-large" };
   }
   let action;
-  let hash: string;
   try {
     action = canonicalizeVendAction(r.kind, r.host, r.fields);
-    hash = computeActionHash({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: b.workspaceId, conversationId: b.conversationId, action });
+  } catch {
+    return { ok: false, reason: "invalid-action" };
+  }
+  // The key in its own try: whatever the source throws is a key failure, never its text.
+  let key: Buffer;
+  try {
+    key = actionHashKey();
+  } catch {
+    return { ok: false, reason: "approval-unavailable", subreason: "key-unavailable" };
+  }
+  let hash: string;
+  try {
+    hash = computeActionHashWithKey({ toolName: CREDENTIAL_VEND_TOOL, workspaceId: b.workspaceId, conversationId: b.conversationId, action }, key);
   } catch (e) {
     return e instanceof ApprovalCanonicalError && e.code === "key_unavailable"
       ? { ok: false, reason: "approval-unavailable", subreason: "key-unavailable" }
@@ -111,7 +141,8 @@ export async function createVendApprovalRequest(client: ApprovalRpcClient, b: Ve
         return liftsAt ? { ok: false, reason: "denied-recently", liftsAt } : { ok: false, reason: "denied-recently" };
       }
       case "binding-invalid":
-        return { ok: false, reason: "binding-invalid", subreason: `create-refused:${code}` };
+        // vendCreateRefusalReason answered binding-invalid only for a VEND_CREATE_REFUSED_CODES member; filtered all the same.
+        return { ok: false, reason: "binding-invalid", subreason: vendSubreason(`create-refused:${code}`) };
       default:
         return { ok: false, reason: "approval-unavailable", subreason: withCode("rpc_error", code) };
     }
@@ -119,9 +150,10 @@ export async function createVendApprovalRequest(client: ApprovalRpcClient, b: Ve
   try {
     const out = parseCreateApprovalResult("create_vend_approval_request", data);
     // The row must be the one asked for: a row for another action, conversation or class is never reported as this
-    // request's (CTO F54), and a row filed for another requester is a binding fault, not a store fault.
+    // request's (CTO F54; `create-mismatch`, told apart from a payload that did not parse, CTO R4), and a row filed for
+    // another requester is a binding fault, not a store fault.
     if (out.approval.action_sha256 !== hash || out.approval.conversation_id !== b.conversationId || out.approval.tool_name !== CREDENTIAL_VEND_TOOL) {
-      return { ok: false, reason: "approval-unavailable", subreason: "bad_payload" };
+      return { ok: false, reason: "approval-unavailable", subreason: "create-mismatch" };
     }
     if (out.approval.requested_by_user_id !== b.requesterUserId) {
       return { ok: false, reason: "binding-invalid", subreason: "requester-mismatch" };
@@ -134,8 +166,10 @@ export async function createVendApprovalRequest(client: ApprovalRpcClient, b: Ve
       expiresAt: out.expiresAt,
       requestCount: out.requestCount,
       afterUsedApproval: out.previousStatus === "consumed",
+      status: out.approval.status,
     };
   } catch (e) {
-    return { ok: false, reason: "approval-unavailable", subreason: e instanceof ApprovalServiceError ? (e.code ?? "bad_payload") : "bad_payload" };
+    // A service error's code is free text: kept only when it is a closed-set member (it is `bad_payload` today).
+    return { ok: false, reason: "approval-unavailable", subreason: e instanceof ApprovalServiceError && e.code !== undefined ? vendSubreason(e.code) : "bad_payload" };
   }
 }

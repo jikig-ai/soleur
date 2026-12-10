@@ -35,6 +35,8 @@ on:
       # the destroy-guard filter without touching infra still runs the
       # apply step against `main`'s captured baseline (#4419).
       - "tests/scripts/lib/destroy-guard-filter-web-platform.jq"
+      # (#13826) the refusals both apply steps source: an edit alone runs the full push apply.
+      - "tests/scripts/lib/apply-refusals.sh"
   workflow_dispatch:
     inputs:
       reason:
@@ -52,16 +54,16 @@ on:
         description: "Typo-guard for destructive/creative targets. NOT the authorization. REVIEWER-gated: web-host-create, web-host-replace, git-data-host-create, bastion-host-create, bastion-host-replace, vector-redeliver (workspaces-luks-recut is RETIRED -- its first step exits 1 on every dispatch). Since #8209 every OTHER target carries environment: infra-privileged -- no reviewer, but main-only, so a branch dispatch is refused; for those the gate chain, destroy-guard and id-pin are the rest of the protection. The exact token is in that target's job header and runbook (inngest-host-replace: REPLACE-INNGEST-HOST; inngest-host takes none). Birth and replace tokens are always distinct, so a token typed for a birth cannot authorize a destroy."
         required: false
         type: string
-      # For apply_target=web-host-create ONLY (#6730). The var.web_hosts key of the host to
+      # For apply_target=web-host-create and -replace (#6730, #6969). The var.web_hosts key
       # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §web_host_key
       web_host_key:
         description: "For apply_target=web-host-create and web-host-replace: the var.web_hosts key to birth/replace (e.g. web-2). Must match ^web-[0-9]{1,2}$ and exist in var.web_hosts. web-host-replace REFUSES web-1."
         required: false
         type: string
-      # For apply_target=web-host-create ONLY (#6730). Overrides the pin source when web-1's
+      # For apply_target=web-host-create and -replace (#6730, #6969). Overrides the pin source
       # Rationale: knowledge-base/engineering/operations/runbooks/apply-web-platform-infra-job-rationale.md §image_tag
       image_tag:
-        description: "For apply_target=web-host-create and web-host-replace: pin the image to this released tag (e.g. v1.2.3) instead of reading web-1's /health. Required for a fresh birth (the default reads the RUNNING version, which will not carry the baked fresh-boot LUKS provisioner; web-1 itself is refused by web-host-create) and when the fleet is down."
+        description: "For apply_target=web-host-create and web-host-replace: pin the image to this released tag (e.g. v1.2.3) instead of reading web-1's /health. Required when that read fails (fleet down) or the host must boot a release other than the running one. Name a released version whose baked host-scripts match the commit being applied (this dispatch's ref; the coherence preflight refuses a mismatch); in an outage prefer the last known-good release. Both jobs refuse web-1."
         required: false
         type: string
       # For apply_target=workspaces-luks-recut ONLY. The Hetzner id of the ORPHANED LUKS volume the
@@ -807,7 +809,7 @@ jobs:
             echo "::error::PINNED-IMAGE CHAIN — the BREAK-GLASS fallback only, for when the web-host-create dispatch is itself unavailable (the job automates every step below). A create bakes var.image_name into user_data; the mutable ':latest' can resolve to an image whose baked /opt/soleur/host-scripts disagree with this tree, and the new host then aborts cloud-init at STAGE=verify and never serves (ADR-080). Pin a digest and prove coherence first:"
             echo "::error::    DIGEST=\$(crane digest ghcr.io/jikig-ai/soleur-web-platform:<vX.Y.Z>)   # the reviewed released tag the dispatch would pin; never :latest (ADR-080 stale-image trap). any OCI digest reader works; crane is not preinstalled — go install github.com/google/go-containerregistry/cmd/crane@latest"
             echo "::error::    PINNED=\"ghcr.io/jikig-ai/soleur-web-platform@\${DIGEST}\""
-            echo "::error::    PINNED=\"\$PINNED\" bash apps/web-platform/infra/scripts/host-image-coherence-preflight.sh   # docker-cp the pinned image's baked host-scripts out, recompute their combined sha256 byte-identically to the cloud-init boot check, and compare against 'terraform console local.host_scripts_content_hash'. exit 0 = coherent, non-zero = do NOT apply."
+            echo "::error::    doppler run -p soleur -c prd_terraform --name-transformer tf-var -- env -u HOST_SCRIPTS_WANT_HASH -u INFRA_DIR -u HOST_SCRIPTS_SEED_DIR PINNED=\"\$PINNED\" bash apps/web-platform/infra/scripts/host-image-coherence-preflight.sh   # docker-cp the pinned image's baked host-scripts out, recompute their combined sha256 byte-identically to the cloud-init boot check, and compare against 'terraform console local.host_scripts_content_hash' evaluated here (env -u drops a stale WANT, INFRA_DIR or seed; read its 'WANT source:'/'GOT source:' lines). exit 0 = coherent, non-zero = do NOT apply."
             echo "::error::    test -n \"\$(doppler secrets get SENTRY_DSN -p soleur -c prd_terraform --plain)\" || { echo 'EMPTY SENTRY_DSN — do NOT create the host'; exit 1; }   # MANDATORY (#6575, ADR-128 R1). The pre-extraction boot stages read ONLY the baked \${sentry_dsn}; doppler is not installed yet, so its fallback is dead. An empty DSN means the host boots DARK: no telemetry, no page, no signal that it died. The web-host-create job asserts this automatically — this line exists for the break-glass path, where nothing does."
             echo "::error::    cd apps/web-platform/infra && doppler run -p soleur -c prd_terraform --name-transformer tf-var -- terraform apply -var image_name=\"\$PINNED\"   # full apply per the OPERATOR_APPLIED_EXCLUSIONS contract (ADR-096); abort if it replaces hcloud_server.inngest (#12742) or births or replaces the bastion (#12866); abort if it creates, changes or deletes the app.soleur.ai load balancer, its pool, monitor or health alert (cf-lb-overlay.yml only), except a pool origin address after a web-2 replace"
             echo "::error::    Do not substitute 'just run the preflight' for this chain: the preflight REFUSES a mutable tag by design, so it is only actionable once DIGEST is resolved. And do not skip it — an incoherent pin destroys nothing at plan time, it strands you with a booted host that never passes verify."
@@ -955,10 +957,11 @@ jobs:
         working-directory: ${{ env.INFRA_DIR }}
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+        # Pinned: terraform-target-parity.test.ts APPLY_CALL, then MAIN_GATE_TAIL, then the apply.
         run: |
           set -euo pipefail
-          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
-          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/apply-refusals.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/apply-refusals.sh"
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
@@ -1109,6 +1112,7 @@ jobs:
       # jump listener). The former inline "SSH forward to web-2" step and its -o pins are gone; teardown.sh
       # below removes the recorded NAT rules and kills the forward.
 
+      # Pinned: terraform-target-parity.test.ts (BRIDGE_GATE); C2 grammar: tests/scripts/test-jump-holder-gate.sh.
       - name: Terraform apply (SSH-provisioned resources, over the bridge)
         if: steps.ssh_token_gate.outputs.ssh_apply_skip != 'true'
         working-directory: ${{ env.INFRA_DIR }}
@@ -1134,8 +1138,8 @@ jobs:
         # TF_VAR_ci_ssh_private_key is exported by the bridge action → agent=false.
         run: |
           set -euo pipefail
-          # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
-          source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/apply-refusals.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/apply-refusals.sh"
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform plan -input=false -out=ssh-stage.tfplan \
               -var="ssh_key_path=${CI_SSH_PUB}" \
@@ -4803,19 +4807,7 @@ jobs:
           # image its siblings are already serving, not on whatever last built.
           # resolve-web1-known-good-tag.sh is the pure, fixture-tested validator: it exits
           # non-zero on a non-released / prerelease / `latest` version.
-          # THE PIN SOURCE MUST NOT BE THE HOST BEING BIRTHED. Reading web-1's live
-          # /health is the right default — a new host should join the fleet on the image its
-          # siblings are already serving, not on whatever last built. But it is CIRCULAR for
-          # the one case that matters most: if the host being born IS web-1, that endpoint is
-          # dead by definition, and an earlier revision aborted after 12 attempts. The birth
-          # path was therefore unable to birth web-1 during exactly the outage it exists to
-          # end, while the runbook advertised web-1 as in scope.
-          #
-          # `image_tag` is the explicit override for that case. It is NOT a weakening: the tag
-          # still goes through resolve-web1-known-good-tag.sh's strict-semver guard, still
-          # resolves to an immutable @sha256 digest, and still faces the mandatory coherence
-          # preflight. What it removes is the requirement that a HEALTHY SIBLING exist — a
-          # precondition the safety argument never actually needed.
+          # Fleet down: `image_tag` overrides the read, and is not a weakening (job-rationale runbook ## image_tag).
           if [[ -n "${IMAGE_TAG_INPUT:-}" ]]; then
             RUNNING_VERSION="$IMAGE_TAG_INPUT"
             echo "pin source: operator-supplied image_tag=${IMAGE_TAG_INPUT} (bypasses the /health read; the semver guard, digest resolve and coherence preflight all still apply)"
@@ -4830,7 +4822,7 @@ jobs:
               sleep 10
             done
             if [[ -z "$RUNNING_VERSION" ]]; then
-              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a birth on an unvetted image is the ADR-080 stale-image trap and the host cannot be repaired by a reboot if it aborts at stage=verify. If the fleet is down, or this host's image must carry files the RUNNING version does not (a fresh web-2 needs the baked workspaces-luks-provision.sh), this read is wrong or CIRCULAR by construction: re-dispatch with -f image_tag=<vX.Y.Z>, naming a released version built from the commit you are applying. It is still digest-pinned and coherence-preflighted. (web-host-create refuses web-1 by name.)"
+              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a birth on an unvetted image is the ADR-080 stale-image trap and the host cannot be repaired by a reboot if it aborts at stage=verify. If the fleet is down, or this host's image must carry files the RUNNING version does not, this read is wrong by construction: re-dispatch with -f image_tag=<vX.Y.Z>, naming a released version whose baked host-scripts match the commit being applied (this dispatch's ref; the coherence preflight refuses a mismatch); in an outage prefer the last known-good release. It is still digest-pinned. (web-host-create refuses web-1 by name.)"
               exit 1
             fi
             echo "pin source: web-1 live /health (${HEALTH_URL})"
@@ -4874,7 +4866,7 @@ jobs:
             echo "::error::terraform console returned an empty local.host_scripts_content_hash — the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."
             exit 1
           fi
-          HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" \
+          env -u HOST_SCRIPTS_SEED_DIR HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" \
             bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"
 
       - name: Terraform plan (scoped web-host birth) + inverted birth gate
@@ -5236,7 +5228,7 @@ jobs:
           # /health .version. A replaced host should rejoin the fleet on the image its
           # siblings are already serving, not on whatever last built.
           #
-          # NOT CIRCULAR on this path, unlike the birth job's copy: this job refuses web-1,
+          # NOT CIRCULAR on this path: this job refuses web-1,
           # so the host being replaced is never the host whose /health is being read.
           # `image_tag` remains the explicit override for a fleet-down window, and it is not
           # a weakening — the tag still passes resolve-web1-known-good-tag.sh's strict-semver
@@ -5256,7 +5248,7 @@ jobs:
               sleep 10
             done
             if [[ -z "$RUNNING_VERSION" ]]; then
-              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a replace onto an unvetted image is the ADR-080 stale-image trap, and the host being replaced is destroyed BEFORE the new one is created, so there is nothing to fall back to. Re-dispatch with -f image_tag=<vX.Y.Z> naming the last known-good released version."
+              echo "::error::could not read a running version from ${HEALTH_URL} after 12 attempts, and no image_tag input was supplied. Refusing to fall back to ':latest' — a replace onto an unvetted image is the ADR-080 stale-image trap, and the host being replaced is destroyed BEFORE the new one is created, so there is nothing to fall back to. Re-dispatch with -f image_tag=<vX.Y.Z> naming a released version whose baked host-scripts match the commit being applied (this dispatch's ref; the coherence preflight refuses a mismatch); in an outage prefer the last known-good release. It is still digest-pinned."
               exit 1
             fi
             echo "pin source: web-1 live /health (${HEALTH_URL})"
@@ -5296,7 +5288,7 @@ jobs:
             echo "::error::terraform console returned an empty local.host_scripts_content_hash — the preflight cannot compare against nothing. Fail-closed: an unknown WANT hash is not a match."
             exit 1
           fi
-          HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" \
+          env -u HOST_SCRIPTS_SEED_DIR HOST_SCRIPTS_WANT_HASH="$WANT" PINNED="$PINNED" INFRA_DIR="$PWD" \
             bash "${GITHUB_WORKSPACE}/apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"
 
       - name: Terraform plan (scoped web-host replace) + inverted replace gate
