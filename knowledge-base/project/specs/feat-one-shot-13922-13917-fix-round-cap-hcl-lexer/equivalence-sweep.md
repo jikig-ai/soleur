@@ -131,3 +131,33 @@ Capture run 601 pass / 0 fail. Suite 602 pass, 0 fail; `TEST_FLOOR` 555 -> 556 (
 ### Revert check (slice 4)
 
 On a pristine copy: `g2Code` restored to `joinContinuations(stripShellLineComments(…))` -> SL-1 RED (0 pass, 1 fail).
+
+## Slice 6 — whole `connection` and `lifecycle` blocks on blank text (`isSshProvisioned`, the bridge `prevent_destroy` check)
+
+RED first: G5-1 (a `"${x["}"]}"` host ahead of `type = "ssh"`), G5-2 (a `labels["}"]` string ahead of `prevent_destroy` in the live `hcloud_volume.workspaces_luks` lifecycle, through `bridgeApplyViolations`), G5-H1 (a nested `precondition {}` ahead of it) and G5-H2 (a commented-out `# type = "ssh"` passed as raw text) failed on the `[^}]*` regexes; G5-4 and G5-5 passed on the old code (they pin mutations 4 and 5 of the new reader). GREEN after `someHclBlock` (every `<keyword> {` match on `hclBlankText(body)`, each ended by `hclBlockEnd`) and the two readers built on it; `type = "ssh"` is matched on the blank text and its value read as `body.slice(q, q + 5) === '"ssh"'` at the offset of its `"`. PARSER ASSUMPTIONS (3) reworded. Guard 5 row 3 (value read from the blank text) is the existing live row `at least 27 SSH-provisioned terraform_data resources are discovered`.
+
+Invocation (base = slice 4, `66a4e21da1`):
+
+```text
+bun equivalence-sweep.ts --base 66a4e21da1 --capture-only --reader isSshProvisioned --reader bridgeApplyViolations
+bun equivalence-sweep.ts --base 66a4e21da1 --use-captures --reader isSshProvisioned --reader bridgeApplyViolations
+```
+
+| Reader | Captured | Real | Differing |
+|---|---:|---:|---:|
+| isSshProvisioned | 72 | 36 (every terraform_data body in the 91 files) | 0 |
+| bridgeApplyViolations | 179 | 1 (the live workflow, top-level `.tf` texts and refusal script) | 0 |
+
+Result: **0 differences** (inputs: tf=91, yml=114): no live or captured input had a brace in a string inside a `connection` or `lifecycle` block, so the only verdict change is on the new synthetic rows. Capture run 602 pass / 0 fail. Suite 608 pass, 0 fail; `TEST_FLOOR` 556 -> 562 (+6).
+
+### Revert checks (slice 6)
+
+On a pristine copy, running the Guard 5 rows and the live SSH-set row:
+
+| Change applied to the copy | Rows that went RED |
+|---|---|
+| Mutation 1 (revert): `isSshProvisioned` back to `connection\s*\{[^}]*type\s*=\s*"ssh"` on the raw body | G5-1, G5-H2 |
+| Mutation 2 (revert): the bridge check back to `lifecycle\s*\{[^}]*\bprevent_destroy` | G5-2, G5-H1 |
+| Mutation 3: the `"ssh"` value read from the blank text | live row (at least 27 SSH-provisioned), G5-1, G5-2, G5-5 |
+| Mutation 4: `type =` accepted after the connection block ends | G5-4 |
+| Mutation 5: only the first matching block read | G5-5 |

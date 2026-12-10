@@ -40,11 +40,12 @@
 // inline strings in these files (`${…}` interpolations and heredoc bodies carry
 // no unbalanced `{`/`}`), so brace-matching the resource body is sound. (2) No
 // `/* */` block comments are present; only `#`/`//` line comments are stripped.
-// (3) `isSshProvisioned` matches `type = "ssh"` BEFORE the first `}` after
-// `connection {` — i.e. the connection block carries no nested brace before
-// `type`. If a future block reorders `type` after a `${…}`-bearing attribute the
-// predicate fails OPEN (resource silently invisible to the guard); the
-// `connection`-blocks here put `type` first, so it holds as of #4844.
+// (3) `isSshProvisioned` reads EVERY `connection { … }` block whole: blocks are found
+// on the blanked text (hclBlankText: strings and `${…}` templates are spaces) and
+// ended with hclBlockEnd, so a brace inside a string, or an attribute ahead of
+// `type`, no longer cuts the block short; `type = "ssh"` counts anywhere in a
+// connection block and nowhere else. The bridge's prevent_destroy check reads
+// `lifecycle { … }` blocks the same way (#13917 Guard 5).
 //
 // Test harness: bun:test (matches sibling tests in plugins/soleur/test/*.ts).
 //
@@ -181,7 +182,8 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // Exact: 548. 548 -> 549 (verification seat, +1): P5r (a heredoc comment ending in `word.`). Exact: grep -cE '^\s*test\(' = 549.
 // 549 -> 555 (#13917 slice 3, +6): Guard 4 rows G4-1..G4-5 and G4-H1 (hclBlockEnd, the one block-end reader). Exact: grep -cE '^\s*test\(' = 555.
 // 555 -> 556 (#13917 slice 4, +1): SL-1 (g2Code reads shell through shellLogicalLines, bash order). Exact: grep -cE '^\s*test\(' = 556.
-const TEST_FLOOR = 556;
+// 556 -> 562 (#13917 slice 6, +6): Guard 5 rows G5-1, G5-2, G5-4, G5-5, G5-H1, G5-H2 (whole connection and lifecycle blocks on blank text; row 3 is the existing MIN_SSH_PROVISIONED live row). Exact: grep -cE '^\s*test\(' = 562.
+const TEST_FLOOR = 562;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -262,10 +264,32 @@ function extractTerraformDataResources(
   return out;
 }
 
+/** True when some `<keyword> {` block of an HCL body satisfies `ok`. Blocks are found on the body's blanked text
+ *  (hclBlankText: quoted strings and `${…}` templates are spaces, so text cannot open, close or fake one) and each is
+ *  ended with hclBlockEnd; EVERY match of `kw` (a global regex ending in `\{`) is read, not only the first. `ok` gets
+ *  the blank text and the block's `{` and `}` offsets, which index the body too (same length). An unterminated block is
+ *  read to the end of the body (#13917 Guard 5). */
+function someHclBlock(body: string, kw: RegExp, ok: (blank: string, open: number, end: number) => boolean): boolean {
+  const blank = hclBlankText(body);
+  for (const m of blank.matchAll(kw)) {
+    const open = (m.index ?? 0) + m[0].length - 1;
+    const end = hclBlockEnd(blank, open);
+    if (ok(blank, open, end === -1 ? blank.length : end)) return true;
+  }
+  return false;
+}
+
 /** SSH-provisioned = has a `connection { … type = "ssh" … }` block AND at least
- *  one `provisioner "<kind>" {` block. */
+ *  one `provisioner "<kind>" {` block. Every connection block is read whole (someHclBlock); `type =` is found on the
+ *  blank text, where its value is spaces, and the value is read from the body at the same offset of its `"`. */
 function isSshProvisioned(body: string): boolean {
-  const hasSshConnection = /connection\s*\{[^}]*type\s*=\s*"ssh"/.test(body);
+  const hasSshConnection = someHclBlock(body, /\bconnection\s*\{/g, (blank, open, end) => {
+    for (const t of blank.slice(open, end).matchAll(/\btype\s*=\s*"/g)) {
+      const q = open + (t.index ?? 0) + t[0].length - 1;
+      if (body.slice(q, q + 5) === '"ssh"') return true;
+    }
+    return false;
+  });
   const hasProvisioner = /provisioner\s+"[a-z-]+"\s*\{/.test(body);
   return hasSshConnection && hasProvisioner;
 }
@@ -13308,7 +13332,10 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
   if (got.join(",") !== want.join(",")) v.push(`reach(d): the bridge targets reach ${got.join(",")}; the closed list (BRIDGE_REACHED) is ${want.join(",")}`);
   for (const addr of want.filter((a) => reached.has(a))) {
     const kind = BRIDGE_REACHED[addr];
-    if (kind === "prevent-destroy" && !/lifecycle\s*\{[^}]*\bprevent_destroy\s*=\s*true\b/.test(tfResourceBody(stripped, addr) ?? "")) v.push(`bound(${addr}): lifecycle prevent_destroy = true missing`);
+    // Every lifecycle block, read whole on blank text (#13917 Guard 5): a `}` in a string or a nested precondition {}
+    // ahead of prevent_destroy does not end the block.
+    const preventsDestroy = () => someHclBlock(tfResourceBody(stripped, addr) ?? "", /\blifecycle\s*\{/g, (blank, open, end) => /\bprevent_destroy\s*=\s*true\b/.test(blank.slice(open, end)));
+    if (kind === "prevent-destroy" && !preventsDestroy()) v.push(`bound(${addr}): lifecycle prevent_destroy = true missing`);
     if (kind === "main-plan-targets" && !mainTargets.has(addr)) v.push(`bound(${addr}): not -targeted by "${BRIDGE_MAIN_PLAN}"`);
   }
   return [...new Set(v)];
@@ -14480,6 +14507,30 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
     const d = withBridgeRun((r) => once(r, FIRST_TARGET, "$1 -target=terraform_data.synthetic_h3_install$2"));
     expect(added(d, tf)).toEqual([]);
   });
+  // #13917 Guard 5 (slice 6): the prevent_destroy check reads each `lifecycle { … }` block on blanked text with hclBlockEnd,
+  // so a `}` inside a string earlier in the block no longer ends it before `prevent_destroy`.
+  const LUKS_TF = Object.keys(tfLive).find((f) => f.endsWith("/workspaces-luks.tf")) ?? "";
+  const withLuksLifecycle = (insert: string): Record<string, string> => {
+    const re = /(resource "hcloud_volume" "workspaces_luks" \{[\s\S]*?\n  lifecycle \{\n)(    prevent_destroy = true\n)/;
+    const text = tfLive[LUKS_TF] ?? "";
+    expect(re.test(text), "the live workspaces_luks volume carries lifecycle { prevent_destroy = true }").toBe(true);
+    return { ...tfLive, [LUKS_TF]: text.replace(re, `$1${insert}$2`) };
+  };
+
+  test("G5-2: a `}` in a string ahead of prevent_destroy in the lifecycle block still passes bound(hcloud_volume.workspaces_luks)", () => {
+    const tf = withLuksLifecycle('    ignore_changes = [labels["}"]]\n');
+    expect(added(wfDoc, tf)).toEqual([]);
+    // Control: the same block without prevent_destroy is still RED through the same check.
+    const gone = { ...tf, [LUKS_TF]: tf[LUKS_TF].replace(/(ignore_changes = \[labels\["\}"\]\]\n)    prevent_destroy = true\n/, "$1") };
+    expect(gone[LUKS_TF]).not.toBe(tf[LUKS_TF]);
+    expect(added(wfDoc, gone)).toContain("bound(hcloud_volume.workspaces_luks): lifecycle prevent_destroy = true missing");
+  });
+
+  test("G5-H1 (must-PASS): lifecycle { precondition { … } prevent_destroy = true } (a nested block first) passes bound(hcloud_volume.workspaces_luks)", () => {
+    const tf = withLuksLifecycle('    precondition {\n      condition     = var.volume_size > 0\n      error_message = "size must be > 0 {}"\n    }\n');
+    expect(added(wfDoc, tf)).toEqual([]);
+  });
+
 });
 
 // #13917 Guard 4: ONE block-end reader, hclBlockEnd (./lib/hcl-text.ts), for the two routed HCL brace loops
@@ -14580,5 +14631,41 @@ describe("shellLogicalLines: the G2 census reads shell in bash's order (#13917 s
     expect(planLineWithTarget(g2Code("terraform plan \\\r\n  -target=hcloud_volume.x"))).toBe(true);
     // The helper itself: logicalRunLines over LF-normalised text, one logical line per output line.
     expect(shellLogicalLines("echo a \\\r\n  # c\n  b\n# d\ne")).toBe("echo a  \n  b\ne");
+  });
+});
+
+// #13917 Guard 5 (slice 6): isSshProvisioned reads EVERY `connection { … }` block of a resource on its blanked text and
+// ends each with hclBlockEnd; `type = "ssh"` is found on the blank text and its value read at the same offsets of the
+// body, so a brace inside a string never cuts the block short and a `type` outside the block never counts.
+describe("isSshProvisioned reads whole connection blocks (#13917 Guard 5)", () => {
+  const body = (hcl: string): string => {
+    const found = extractTerraformDataResources(stripCommentsBlankHeredoc(hcl));
+    expect(found.length).toBe(1);
+    return found[0].body;
+  };
+  const PROV = '  provisioner "remote-exec" {\n    inline = ["true"]\n  }\n';
+
+  test("G5-1: a connection block whose host string holds a `}` before type = \"ssh\" is SSH-provisioned", () => {
+    const hcl = `resource "terraform_data" "g5" {\n  connection {\n    host = "\${x["}"]}"\n    type = "ssh"\n  }\n${PROV}}\n`;
+    expect(isSshProvisioned(body(hcl))).toBe(true);
+  });
+
+  test("G5-4: type = \"ssh\" outside every connection block does not make a resource SSH-provisioned", () => {
+    const hcl = `resource "terraform_data" "g5" {\n  connection {\n    host = "h"\n  }\n  provisioner "remote-exec" {\n    type = "ssh"\n    inline = ["true"]\n  }\n}\n`;
+    expect(isSshProvisioned(body(hcl))).toBe(false);
+  });
+
+  test("G5-5: every connection block is read, not only the first (winrm then ssh is SSH-provisioned)", () => {
+    const hcl = `resource "terraform_data" "g5" {\n  provisioner "file" {\n    connection {\n      type = "winrm"\n    }\n  }\n  provisioner "remote-exec" {\n    connection {\n      type = "ssh"\n    }\n    inline = ["true"]\n  }\n}\n`;
+    expect(isSshProvisioned(body(hcl))).toBe(true);
+    // Control: winrm alone is not.
+    expect(isSshProvisioned(body(hcl.replace('type = "ssh"', 'type = "winrm"')))).toBe(false);
+  });
+
+  test("G5-H2: a commented-out `# type = \"ssh\"` inside the block is not SSH, even when a caller passes the raw text", () => {
+    const hcl = `resource "terraform_data" "g5" {\n  connection {\n    # type = "ssh"\n    host = "h"\n  }\n${PROV}}\n`;
+    expect(isSshProvisioned(body(hcl))).toBe(false);
+    const raw = hcl.slice(hcl.indexOf("{"));
+    expect(isSshProvisioned(raw)).toBe(false);
   });
 });
