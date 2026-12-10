@@ -2613,7 +2613,7 @@ for pl in '{"CF_API_TOKEN_R2_SOLEUR":"cf-soleur-fixture","CF_API_TOKEN_R2":"cf-f
   fi
   [[ "$LOADER_RC" -ne 0 ]] && said "verdict=privileged_empty" && [[ "$r2_w" == true ]] \
     && pass "r2.6d: payload $pl -> privileged_empty (the R2 names and the stand-in never count toward n), broad-copy warning printed before it exactly when R2 names are present" \
-    || fail "r2.6d: payload $pl rc=$LOADER_RC -- the floor counted the R2 names or the stand-in"
+    || fail "r2.6d: payload $pl rc=$LOADER_RC broad-copy-warning-as-expected=$r2_w -- the floor counted the R2 names or the stand-in, or the warning is missing/misplaced"
 done
 
 # r2.7 -- the input default is the STRING "false" (an unquoted false parses as a YAML bool, which
