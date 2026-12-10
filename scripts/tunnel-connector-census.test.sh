@@ -22,6 +22,26 @@ assert_eq() {
   else echo "  FAIL: $desc"; echo "    expected: $expected"; echo "    actual:   $actual"; FAIL=$((FAIL + 1)); fi
 }
 
+# ANTI-VACUITY (ADR-193, #13894 review). The instrument self-test drives assert_eq once each way and refuses to go on
+# unless both counters moved; the floor is checked on EVERY exit (an early `exit 0` would skip a tail check), and both
+# report by printf + exit 1, never through assert_eq.
+_st_p=$PASS; _st_f=$FAIL
+assert_eq "self-test: equal values pass" same same >/dev/null
+assert_eq "self-test: unequal values fail" same other >/dev/null
+if [[ $((PASS - _st_p)) -ne 1 || $((FAIL - _st_f)) -ne 1 ]]; then
+  printf 'tunnel-connector-census.test: FAIL (instrument self-test: assert_eq moved passes by %d and fails by %d, want 1 and 1)\n' "$((PASS - _st_p))" "$((FAIL - _st_f))" >&2
+  exit 1
+fi
+PASS=$_st_p; FAIL=$_st_f
+MIN_CASES=86  # measured 2026-12-10 (#13894 review): 86 assertions
+_census_floor() {
+  if [[ "$1" -eq 0 && $((PASS + FAIL)) -lt "$MIN_CASES" ]]; then
+    printf 'tunnel-connector-census.test: FAIL (only %d assertions ran; floor %d)\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
+    exit 1
+  fi
+}
+trap '_census_floor $?' EXIT
+
 # A connector entry with N live conns. Colos are the real ones observed on the live tunnel.
 conn_entry() {  # $1=id $2=colo-prefix $3=n-conns
   jq -nc --arg id "$1" --arg colo "$2" --argjson n "$3" \
@@ -255,7 +275,7 @@ assert_eq "census_live_client_ids: a client_id that is not a UUID makes the read
 
 # The lock reader (the workflow's expected value): exactly one `tunnel_connector_holders <n>` data line.
 LOCK_DIR=$(mktemp -d -t census-lock.XXXXXXXX) || exit 2
-trap 'rm -rf "$LOCK_DIR"' EXIT
+trap '_census_rc=$?; rm -rf "$LOCK_DIR"; _census_floor "$_census_rc"' EXIT
 REAL_LOCK="$SCRIPT_DIR/../apps/web-platform/infra/tunnel-connector-holders.lock"
 assert_eq "the committed lock reads 1 (C-a: holders [\"web-2\"])" "1" "$(connector_holders_expected "$REAL_LOCK" 2>/dev/null)"
 lockcase() { printf '%b' "$2" > "$LOCK_DIR/l"; assert_eq "lock reader: $1" "$3" "$(o=$(connector_holders_expected "$LOCK_DIR/l" 2>/dev/null) && echo "ok:$o" || echo "refused")"; }
