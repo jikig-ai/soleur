@@ -887,7 +887,7 @@ ADR-327's Owner-only clause makes each production act below a typed go naming it
 | 1 | "Shall we move forward on the remaining PRs in the meantime?" | this plan (connector and registry PR) | mapped |
 | 2 | "we can leave the jump PR to the other session" | Overview, Premise Validation | mapped |
 | 3 | the four dialer PRs, "each takes or refuses every line of the #12867 input comment with a CTO ruling" (resume prompt) | `## Review-input lines` | mapped |
-| 4 | "CI key target" (resume prompt, fourth dialer PR) | — | descoped — justification: a CI dial change takes the jump PR's conditions and dials through the jump (ADR-327 2026-12-07 amendment); it is planned after J-a lands, in its own plan |
+| 4 | "CI key target" (resume prompt, fourth dialer PR) | — | descoped — justification: a CI dial change takes the jump PR's conditions and dials through the jump (ADR-327 2026-12-07 amendment); it is planned after J-a lands, in its own plan. Superseded 2026-12-10: discharged by J-b2 (Ruled by CTO agent, 2026-12-10); no fourth dialer PR; web-1's remaining CI destinations go to step 7 (#12871) |
 
 ### Plan-Item Provenance
 
