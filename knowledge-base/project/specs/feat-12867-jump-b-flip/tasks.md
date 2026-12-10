@@ -58,4 +58,4 @@ Ref #12867, never Closes. No merge, dispatch, apply or replace without the owner
 
 - [ ] 7.1 `--act jb2-merge` all `ok`; ask once whether the J-c go is given in advance.
 - [ ] 7.2 "During" read; J-c rebuilt on the squash and green; `--act post-flip`; UF-d within 1 h.
-- [ ] 7.3 UF-a/UF-b/UF-c "during" and "after"; close J-b1's revert PR; the stop rule decides J-c.
+- [ ] 7.3 `--act post-flip-after` in the U5 window (UF-d, UF-b "during", UF-a/UF-b/UF-c "after"; U9); close J-b1's revert PR; the stop rule decides J-c.

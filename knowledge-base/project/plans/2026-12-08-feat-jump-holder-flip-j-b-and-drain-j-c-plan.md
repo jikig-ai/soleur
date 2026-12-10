@@ -118,6 +118,16 @@ older text below that disagrees with it; the sections J-b1 executes were edited 
 - **U8, merge triggers.** J-b1's files fire apply-web-platform-infra, infra-validation and web-platform-release (via
   `apps/web-platform/infra/scripts/`); J-b2's fire those three plus validate-vector-config (`bastion.test.sh`) and
   version-bump-and-release (`terraform-target-parity.test.ts`); J-c's fire the first three.
+- **U9, the post-flip acts (ruled by CTO agent, 2026-12-10).** One post-flip act could never print GO before UF-d,
+  since "after" opens only after UF-d PASS. Split: `--act post-flip` is `during_read`, `jc_green`, `uf_a_during`,
+  `uf_c_during`; its GO allows the UF-d dispatch. `--act post-flip-after` is `uf_d`, `uf_b_during`, `uf_a_after`,
+  `uf_b_after`, `uf_c_after`, run in the U5 window; it decides triggers 4 (no UF-d PASS by "during" PASS + 1 h) and 5
+  (a bad UF-a/UF-c "after" the control read ties to the flip). UF-b decides no trigger: it holds the checklist item,
+  not the flip. In `jb2-merge`, `staleness_tuple` and `dr2` read one `JB_ARM_RUN` machine line per arm dispatch in
+  `jb-evidence.md` (grammar in the script header); missing or malformed is `unverified`. `connector_census` stays
+  `unverified` until #13859 adds a read-only tunnel-connections read, so `jb2-merge` holds STOP until then.
+  `revert_branch_green` and `revert_on_main_green` add the patch-id check (line "J-b1's revert" below). UF-b
+  `NO_SESSIONS` stays `unverified`.
 
 ## Research Insights
 
@@ -347,7 +357,8 @@ each act.
 | J-b1 merge | `jb1-merge` | base check; 7 weekdays; the outage episode; B-pre-1; B-pre-4c; J-b1's inverse-diff revert branch green |
 | J-b1 arm dispatch | `jb1-dispatch` | J-b1 merged; its post-merge push-apply printed `jump_up ... reason=ok holder=web-1`; the revert PR rebuilt on main and green; the monitor `paused=false status=up`; no bridge-caller run in flight |
 | J-b2 merge | `jb2-merge` | everything at J-b1's merge, fresh; RC3; F7; DR-2; UF-a/UF-b/UF-c "before"; B-pre-4a; C4-#12880; the arm PASS, ≤7 days old, staleness tuple equal; Guard 2 green on J-b2's head; zero pending drift; connector census one connector, web-2 (until C-b's activation); the C2 rotation refusal cited (R11); the latest main push-apply green through the tunnel write (R12) |
-| post-flip | `post-flip` | "during" read; J-c rebuilt and green; UF-d; UF-a/UF-b/UF-c "during" and "after" |
+| post-flip | `post-flip` | "during" read; J-c rebuilt and green; UF-a/UF-c "during" (U9) |
+| post-flip, after | `post-flip-after` | UF-d; UF-b "during"; UF-a/UF-b/UF-c "after", in the U5 window (U9) |
 | any later merge or dispatch while the holder is the bastion | `later-act` | J-c diff non-empty, sets `web-1`, green; J-log flowing; monitor up; latest main push-apply green through the tunnel write (R12); the keeper's latest run green (R13); the R11 lock row green |
 | J-c merge (stop rule) | none | the owner's typed go (`Operator-authorizes:` in J-b2's holds); J-c green |
 
@@ -404,7 +415,7 @@ The network-outage checklist applies: SSH and the tunnel, L3 to L7.
   - The probe header's "authenticates to the jump holder only" is restated: true for the holder arm; the rehearsal arm
     logs in to web-1 and web-2 as forward-only hops and to the bastion as `soleur-jump`.
 - **`scripts/jump-flip-preflight.sh` (Ruling B, U3).** Read-only. Acts `jb1-merge`, `jb1-dispatch`, `jb2-merge`,
-  `post-flip`, `later-act`. Every item in `## Measurement` is one `item=` line. Unreadable is `result=unverified`,
+  `post-flip`, `post-flip-after` (U9), `later-act`. Every item in `## Measurement` is one `item=` line. Unreadable is `result=unverified`,
   never `ok`.
 - **Arm FAIL handling.** J-b1 stays merged on FAIL: it is dispatch-only and no other caller emits the rehearsal
   config. At most three re-dispatches, each its own typed go and recorded window.
@@ -533,7 +544,8 @@ Classified push-apply outcomes:
    J-b2's head; rehearse the `rebase --onto` rebuild in a scratch worktree and record its CI wall-clock. Copy
    `## Holds carried to J-b2 and J-c` into J-b2's plan.
 7. **J-b2 merge and UF-d** on one typed go naming both commands. Between them: the "during" read, J-c rebuilt and
-   green, `--act post-flip`. The stop rule decides whether J-c merges.
+   green, `--act post-flip`; after UF-d, `--act post-flip-after` in the U5 window (U9). The stop rule decides
+   whether J-c merges.
 
 **F7 read of 2026-12-08 (input to Phase 0, not authoritative; superseded by U4, 12 members).** Bridge callers: `apply-deploy-pipeline-fix.yml`,
 `apply-web-platform-infra.yml`, `git-data-cutover.yml`, `workspaces-luks-cutover.yml`, `workspaces-luks-verify.yml`
@@ -736,7 +748,8 @@ Written into J-b2's plan at Phase 6; not evaluated on this branch.
 - One `Gate: no-inflight-run <file>` per derived F7 file (top-level triggerable only).
 - `Operator-authorizes:` the merge of J-b2 and, after it, the UF-d dispatch, in one typed go naming both:
   `gh pr merge <J-b2 PR> --squash` and `gh workflow run jump-dial-probe.yml --ref main -f arm=holder`. Between them:
-  the "during" read, J-c rebuilt and green, `--act post-flip`.
+  the "during" read, J-c rebuilt and green, `--act post-flip`; after UF-d, `--act post-flip-after` in the U5 window
+  (U9).
 - `Operator-authorizes:` the merge of J-c (`gh pr merge <J-c PR> --squash`) when a stop trigger fires. **Given in
   advance by the owner on 2026-12-08** ("I approve J-c's merge", in answer to "approve J-c's merge in advance, in case
   the stop rule fires"). Scope: only when a trigger of `### The stop and reverse rule` fires, J-c is green, and its
@@ -760,7 +773,7 @@ outside blocks J-b2 and goes to the breach runbook); the monitor reads `paused=f
 **After the merge:** no auto-merge armed until the "during" read. RUN-NOTE lists runs of F7 files created between
 merge and tunnel write; tolerated, re-run by their owner, not a reason to reverse: auto-merged PRs' push-applies, the
 follower's `redrive` of `apply-deploy-pipeline-fix.yml`, the `workspaces-luks-verify.yml` cron. `git-data-cutover.yml`
-and `workspaces-luks-cutover.yml` wait for UF-d PASS. UF-a/UF-b/UF-c "during" and "after". Close J-b1's revert PR.
+and `workspaces-luks-cutover.yml` wait for UF-d PASS. UF-a/UF-b/UF-c via `--act post-flip-after` (U9). Close J-b1's revert PR.
 
 **While the holder is the bastion:** `--act later-act` before every #12867 merge or F7 dispatch; J-c red freezes them;
 an emergency host-key rotation starts by merging J-c (CTO #13116); any change R11 names merges J-c first; C-b's
@@ -844,8 +857,8 @@ Three PRs plus J-b1's revert are the minimum the amendment allows (CTO Q1, Q2, R
 
 - [ ] The "during" read passes (trigger 1's definition).
 - [ ] J-c is rebuilt on the squash and green before UF-d.
-- [ ] UF-d prints `SOLEUR_JUMP_DIAL v=1 holder=bastion ... verdict=PASS` within 1 h; UF-a/UF-b/UF-c green, or J-c
-  merges under the stop rule.
+- [ ] UF-d prints `SOLEUR_JUMP_DIAL v=1 holder=bastion ... verdict=PASS` within 1 h, and `--act post-flip-after`
+  prints GO (U9), or J-c merges under the stop rule.
 
 ## Test Scenarios
 
