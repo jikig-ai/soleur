@@ -702,7 +702,7 @@ This amends the fix-round-2 entries "C2's scope" and "The sweep's contract" abov
 `var.tunnel_connector_holders` (default `["web-2"]`), the census model, the replace guard and the bastion's connector
 code, rendered off: the bastion's off render is byte-identical, so C-a needs no replace and takes the "No re-read"
 clause. C-b flips the holders to `["web-2", "bastion"]`; nothing changes live until the bastion replace that follows it.
-Plan: `knowledge-base/project/plans/2026-12-07-feat-bastion-tunnel-connector-registry-dialer-pr-plan.md` (rulings F1-F17,
+Plan: `knowledge-base/project/plans/archive/20261210-221015-2026-12-07-feat-bastion-tunnel-connector-registry-dialer-pr-plan.md` (rulings F1-F17,
 R1-R14, Ruled by CTO agent, 2026-12-07; F15 re-ruled 2026-12-09; the #13894 review's rulings A-H and R10, Ruled by CTO
 agent, 2026-12-10). Acts are in `bastion-host.md`, "The tunnel connector".
 
