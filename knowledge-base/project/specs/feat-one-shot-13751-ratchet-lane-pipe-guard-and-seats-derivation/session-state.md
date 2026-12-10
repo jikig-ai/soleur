@@ -21,5 +21,6 @@ soleur:plan, soleur:deepen-plan, soleur:engineering:cto, soleur:engineering:rese
 ## Operator Constraints
 - Subagents use model sonnet.
 - Host memory-contended: CI is the gate; no full local battery; targeted single suites only if cheap.
+- ci-is-the-gate: host memory-contended, operator brief
 - Do not touch .claude/worktrees/feat-9294-rotation-prep.
 - After merge: proposal-queue.sh apply for 13751-02-test-ratchet-lane-new-file-members and 13751-04-skill-review-evidence-seats-derivation.
