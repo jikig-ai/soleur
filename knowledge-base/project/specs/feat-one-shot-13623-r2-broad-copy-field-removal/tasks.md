@@ -16,7 +16,7 @@ command. TMPDIR=/var/tmp. CI is the gate on this contended host.
 
 - [ ] 0.0 Rebase on `origin/main` (#13876 merged d912d7651e into ADR-241), using a temporary WIP commit, never `git stash`. Re-read each target file.
 
-- [ ] 0.1 Run the names-only (a) check and post its result (`0`, UTC time) on #13623. If a hook refuses the command, ask the owner to run it. Never work around the hook.
+- [x] 0.1 (done 2026-12-10 by the parent session: (a) and (b) both posted on #13623, issuecomment-7589411468) Run the names-only (a) check and post its result (`0`, UTC time) on #13623. If a hook refuses the command, ask the owner to run it. Never work around the hook.
 - [ ] 0.2 Run `r2_o4_b_check` (plan §Verification (b) checker). Record the output. Do not dispatch.
 
 ## Phase 1 — Tests first (RED)
@@ -70,7 +70,7 @@ command. TMPDIR=/var/tmp. CI is the gate on this contended host.
 
 ## Phase 6 — Pre-merge evidence and merge (owner-gated)
 
-- [ ] 6.1 Run `r2_o4_b_check` (it paginates the annotations) until it prints `OBSERVED`. Never dispatch. If two candidate runs show the right fields but `conclusion=failure`, stop and put both run IDs in front of the owner.
+- [x] 6.1 (OBSERVED 2026-12-10: push apply run 48568379728, job 149230167864, success, `r2_account_tokens=delivered r2_broad_copies=absent`) Run `r2_o4_b_check` (it paginates the annotations) until it prints `OBSERVED`. Never dispatch. If two candidate runs show the right fields but `conclusion=failure`, stop and put both run IDs in front of the owner.
 - [ ] 6.2 Fill in the R2-O4 Done record, post the (b) evidence on #13623, push, and get CI green.
 - [ ] 6.3 Check that `autoMergeRequest` is null. The PR body's first line says "merging this alone does not mutate production", and the body contains `Ref #13623`.
 - [ ] 6.4 Mark the PR ready. Ask the owner for a typed go naming `gh pr merge 13909 --squash`. Never use `--auto`.
