@@ -514,7 +514,7 @@ M("G1-CV14-rpc-code-swapped-same-length", VAK, E('"57014", "57P01", "57P03",', '
 # #11637 PR-3a review (CTO F54, F57, F60): the vend create's read-back, its REST body size and its deadline.
 VCR = "server/credential-broker/vend-create.ts"
 T_VCR = "test/credential-broker/vend-create.test.ts"
-K_VCR_BACK = "a returned row of another class is bad_payload; one filed for another requester is binding-invalid (CTO F54)"
+K_VCR_BACK = "a returned row of another conversation or class is create-mismatch (CTO R4); one filed for another requester is binding-invalid (CTO F54)"
 M("G1-VC1-create-readback-skips-class", VCR, E(" || out.approval.tool_name !== CREDENTIAL_VEND_TOOL) {", ") {"), T_VCR, [K_VCR_BACK])
 M("G1-VC2-create-readback-skips-requester", VCR, E("    if (out.approval.requested_by_user_id !== b.requesterUserId) {", "    if (false) {"), T_VCR, [K_VCR_BACK])
 M("G1-VC3-rest-body-size-optional", VCR, E('  if (r.kind === "rest" && r.bodyBytes === undefined) return { ok: false, reason: "invalid-action" };\n', ""), T_VCR, ["a REST request without its body size is invalid-action (CTO F57)"])
