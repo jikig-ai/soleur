@@ -516,7 +516,7 @@ pipe_guard_reason() {
   # (1) every ADDED path, NUL-safe and rename-free. A new suite can mint a
   # producer-join pair; the shape condition is suite_shaped with the plain
   # *.test.sh term.
-  if ! git -C "$REPO_ROOT" diff -z --no-renames --diff-filter=A --name-only "$BASE" HEAD \
+  if ! git -C "$REPO_ROOT" diff -z --no-renames --ignore-submodules=none --diff-filter=A --name-only "$BASE" HEAD \
       > "$PARENT/branch-added.nul"; then
     printf 'added-diff-error'; return 0
   fi
@@ -532,7 +532,7 @@ pipe_guard_reason() {
   # (1b) every DELETED path: a join row naming a deleted suite goes stale, a
   # guaranteed guard red the author who forgot the row would not see locally. The
   # same shape predicate as (1); the file is gone from the scratch tree, so no -f.
-  if ! git -C "$REPO_ROOT" diff -z --no-renames --diff-filter=D --name-only "$BASE" HEAD \
+  if ! git -C "$REPO_ROOT" diff -z --no-renames --ignore-submodules=none --diff-filter=D --name-only "$BASE" HEAD \
       > "$PARENT/branch-deleted.nul"; then
     printf 'deleted-diff-error'; return 0
   fi
