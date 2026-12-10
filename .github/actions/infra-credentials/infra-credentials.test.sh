@@ -2532,20 +2532,23 @@ p_r2_13() { # (#13623 Q7) not opted in: a lower-case R2 copy's value joins the c
     r2_no_fixture "$fix" cf-soleur-fixture cf-fixture || { R2_WHY="[$world] $R2_WHY"; return 1; }
   done
 }
-p_r2_14() { # (#13623 review round 2) the R2_NAMES / R2_NAME_STEM self-check. Drives a copy of the
-  # loader UNDER TEST (LOADER_SH, so mutant sd1, which deletes the check, reds this row) with ONE
-  # R2_NAMES entry made stemless; the edit must land exactly once. Refused as r2_name_stem_drift
-  # before any Doppler call and any $GITHUB_ENV write.
-  local src="${LOADER_SH:-$WORK/loader.sh}" cp="$WORK/loader.stemdrift.sh"
+p_r2_14() { # (#13623 review rounds 2-3) the R2_NAMES / R2_NAME_STEM self-check. Drives a copy of the
+  # loader UNDER TEST (LOADER_SH, so mutants sd1, which deletes the check, and sd2, which checks only
+  # R2_NAMES[0], red this row) twice: R2_NAMES[0] made stemless, then R2_NAMES[1]; each edit must land
+  # exactly once. Each is refused as r2_name_stem_drift before any Doppler call and any $GITHUB_ENV write.
+  local src="${LOADER_SH:-$WORK/loader.sh}" cp="$WORK/loader.stemdrift.sh" spec idx names
   assert_fixture_dir "$WORK"
-  python3 -I -c 'import sys; s=open(sys.argv[1]).read(); o="readonly R2_NAMES=(CF_API_TOKEN_R2_SOLEUR CF_API_TOKEN_R2)"; assert s.count(o)==1, s.count(o); open(sys.argv[2],"w").write(s.replace(o,"readonly R2_NAMES=(CF_R2_SOLEUR CF_API_TOKEN_R2)"))' "$src" "$cp" 2>/dev/null \
-    || { R2_WHY="the stemless R2_NAMES edit did not land exactly once in $src"; return 1; }
-  LOADER_SH="$cp" r2_run false "$(full_payload)"
-  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="rc 0 with a stemless R2_NAMES entry"; return 1; }
-  said "verdict=r2_name_stem_drift r2_account_tokens=refused " || { R2_WHY="no verdict=r2_name_stem_drift r2_account_tokens=refused"; return 1; }
-  said "$R2_RUNBOOK_TITLE" || { R2_WHY="r2_name_stem_drift lacks the runbook section"; return 1; }
-  r2_no_secrets_call || { R2_WHY="a Doppler call ran before the refusal"; return 1; }
-  [[ ! -s "$LOADER_DIR/github_env" ]] || { R2_WHY="\$GITHUB_ENV was written before the refusal"; return 1; }
+  for spec in "0|CF_R2_SOLEUR CF_API_TOKEN_R2" "1|CF_API_TOKEN_R2_SOLEUR CF_R2"; do
+    idx="${spec%%|*}"; names="${spec#*|}"
+    python3 -I -c 'import sys; s=open(sys.argv[1]).read(); o="readonly R2_NAMES=(CF_API_TOKEN_R2_SOLEUR CF_API_TOKEN_R2)"; assert s.count(o)==1, s.count(o); open(sys.argv[2],"w").write(s.replace(o,"readonly R2_NAMES=("+sys.argv[3]+")"))' "$src" "$cp" "$names" 2>/dev/null \
+      || { R2_WHY="[index $idx] the stemless R2_NAMES edit did not land exactly once in $src"; return 1; }
+    LOADER_SH="$cp" r2_run false "$(full_payload)"
+    [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[index $idx] rc 0 with a stemless R2_NAMES entry"; return 1; }
+    said "verdict=r2_name_stem_drift r2_account_tokens=refused " || { R2_WHY="[index $idx] no verdict=r2_name_stem_drift r2_account_tokens=refused"; return 1; }
+    said "$R2_RUNBOOK_TITLE" || { R2_WHY="[index $idx] r2_name_stem_drift lacks the runbook section"; return 1; }
+    r2_no_secrets_call || { R2_WHY="[index $idx] a Doppler call ran before the refusal"; return 1; }
+    [[ ! -s "$LOADER_DIR/github_env" ]] || { R2_WHY="[index $idx] \$GITHUB_ENV was written before the refusal"; return 1; }
+  done
 }
 r2_row() { # <predicate> <label>
   R2_WHY=""
@@ -2567,7 +2570,7 @@ r2_row p_r2_9 "r2.9: r2-account-tokens True/TRUE/1/yes/truex/' true'/'true '/'' 
 r2_row p_gar_1 "gar.1: github-app-runtime-token ture/True/yes/'' -> github_app_runtime_token_input_invalid before any Doppler call or env write"
 r2_row p_r2_10 "r2.10: an upper-case alias and a lower-case non-R2 key holding the R2 values -> r2_account_tokens_aliased naming both keys and not the TF_VAR_cf_api_token_r2 copy, no value exported"
 r2_row p_r2_11 "r2.11: lower-case R2 and App-runtime keys never reach \$GITHUB_ENV, Tier-B and narrow arms"
-r2_row p_r2_14 "r2.14: an R2_NAMES entry without R2_NAME_STEM -> r2_name_stem_drift (refused, runbook section) before any Doppler call or \$GITHUB_ENV write"
+r2_row p_r2_14 "r2.14: R2_NAMES[0], then R2_NAMES[1], without R2_NAME_STEM -> each r2_name_stem_drift (refused, runbook section) before any Doppler call or \$GITHUB_ENV write"
 r2_row p_r2_13 "r2.13: not opted in, cf_api_token_r2 + R2_LC_ALIAS (one value) -> aliased=R2_LC_ALIAS; CF_API_TOKEN_R2_OLD + CF_R2 (one value) -> aliased=CF_R2; TF_VAR_cf_api_token_r2 + R2_TF_ALIAS -> aliased=R2_TF_ALIAS; the copy is never named, no value exported"
 
 # r2.0 (R3) -- the WRITTEN stand-in satisfies BOTH real constraints, each tested on its own with
@@ -2937,18 +2940,19 @@ p_r2i_7() { # opted in: a broad key equal to an ISOLATED value is an alias; a br
 }
 p_r2i_8() { # not opted in: always withheld, never reads the isolated project; a non-empty broad R2 copy (any case) is named by a warning.
   # <jq filter on full_payload>|<world>|<exact names= list in sorted key order, empty = no warning>|<value
-  # that must be nowhere in $GITHUB_ENV>|<KEY=value,... that MUST be exported, plain and TF_VAR_, and named
-  # in no warning>. (#13623 Q7) A copy is any key whose upper-cased name contains CF_API_TOKEN_R2: lower,
-  # renamed (_OLD) and tfvar (TF_VAR_) are copies, never exported; absent carries two keys WITHOUT the
-  # stem, one of them CF_API_TOKEN_RW_NEARMISS, a stem minus its last character (the recorded residual:
-  # exported, not named; mutant w14 truncates the stem); empty holds an empty-valued copy (not named) and
-  # an unrelated empty-valued key (mutant w16: an empty value in the compared set would alias it); mixed
-  # names exactly the non-empty copies.
+  # that must be nowhere in $GITHUB_ENV>|<KEY=value,... that MUST be exported, plain and TF_VAR_>. (#13623
+  # Q7) A copy is any key whose upper-cased name contains CF_API_TOKEN_R2: lower, renamed (_OLD) and tfvar
+  # (TF_VAR_) are copies, never exported; absent carries three keys WITHOUT the stem (the recorded residual:
+  # exported, and with want empty, no warning), which pin both ends of the stem: CF_API_TOKEN_RW_NEARMISS
+  # holds the stem minus its last character (mutant w14 truncates the stem to that), XF_API_TOKEN_R2_NEARMISS
+  # the stem minus its first (mutant w14l). Both R2_NAMES indices are pinned by r2.14. empty holds an empty-valued copy
+  # (not named) and an unrelated empty-valued key (mutant w16: an empty value in the compared set would
+  # alias it); mixed names exactly the non-empty copies.
   local spec filter world want fix must kv ek ev
   for spec in \
     '.|present|CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR|' \
     'del(.CF_API_TOKEN_R2)|partial|CF_API_TOKEN_R2_SOLEUR|' \
-    'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {CF_R2_NEARMISS: "r2-nearmiss-fixture", CF_API_TOKEN_RW_NEARMISS: "r2-rw-nearmiss-fixture"}|absent|||CF_R2_NEARMISS=r2-nearmiss-fixture,CF_API_TOKEN_RW_NEARMISS=r2-rw-nearmiss-fixture' \
+    'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {CF_R2_NEARMISS: "r2-nearmiss-fixture", CF_API_TOKEN_RW_NEARMISS: "r2-rw-nearmiss-fixture", XF_API_TOKEN_R2_NEARMISS: "r2-left-nearmiss-fixture"}|absent|||CF_R2_NEARMISS=r2-nearmiss-fixture,CF_API_TOKEN_RW_NEARMISS=r2-rw-nearmiss-fixture,XF_API_TOKEN_R2_NEARMISS=r2-left-nearmiss-fixture' \
     'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {cf_api_token_r2: "r2-lower-fixture"}|lower|cf_api_token_r2|r2-lower-fixture' \
     'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {CF_API_TOKEN_R2_OLD: "r2-renamed-fixture"}|renamed|CF_API_TOKEN_R2_OLD|r2-renamed-fixture' \
     'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {TF_VAR_cf_api_token_r2: "r2-tfvar-fixture"}|tfvar|TF_VAR_cf_api_token_r2|r2-tfvar-fixture' \
@@ -2972,8 +2976,6 @@ p_r2i_8() { # not opted in: always withheld, never reads the isolated project; a
       ek="${kv%%=*}"; ev="${kv#*=}"
       [[ "$(env_last "$ek" || true)" == "$ev" && "$(env_last "TF_VAR_${ek,,}" || true)" == "$ev" ]] \
         || { R2_WHY="[$world] $ek (no stem) was not exported as itself and TF_VAR_${ek,,}"; return 1; }
-      [[ -z "$(grep -F '::warning' "$LOADER_DIR/stdout" | grep -F -- "$ek" || true)" ]] \
-        || { R2_WHY="[$world] $ek (no stem) was named in a warning"; return 1; }
     done
   done
 }
@@ -3199,7 +3201,7 @@ r2_row p_r2i_4  "r2i.4: one/other/neither name in the isolated project -> r2_acc
 r2_row p_r2i_5  "r2i.5: extra key(s) in the isolated project -> r2_account_tokens_unexpected_keys keys=<exact names>, no value printed, nothing but stand-ins written"
 r2_row p_r2i_6  "r2i.6: a non-empty DP_R2 without a usable opt-in (Tier-B false, legacy false, narrow either way) -> r2_account_tokens_token_unrequested before any Doppler call or env write"
 r2_row p_r2i_7  "r2i.7: a broad key equal to an isolated value -> r2_account_tokens_aliased, no warning; a broad R2 copy (one-equal, equal, lower-case equal, CF_API_TOKEN_R2_OLD equal) -> rc 0, isolated values delivered, exactly one r2_broad_copy_present warning, the copy never exported, never r2_broad_copy_differs; no broad copy -> no warning"
-r2_row p_r2i_8  "r2i.8: not opted in -> r2_account_tokens=withheld, no r2_broad_copies= field, r2_broad_copy_present names exactly the non-empty keys whose upper-cased name contains CF_API_TOKEN_R2, sorted (present, partial, lower, renamed, tfvar, mixed), never exported, and nothing else (absent: two stemless keys, CF_API_TOKEN_RW_NEARMISS among them, exported plain and TF_VAR_ and never named; empty, with an unrelated empty key not aliased), isolated project never read"
+r2_row p_r2i_8  "r2i.8: not opted in -> r2_account_tokens=withheld, no r2_broad_copies= field, r2_broad_copy_present names exactly the non-empty keys whose upper-cased name contains CF_API_TOKEN_R2, sorted (present, partial, lower, renamed, tfvar, mixed), never exported, and nothing else (absent: three stemless keys, CF_API_TOKEN_RW_NEARMISS and XF_API_TOKEN_R2_NEARMISS among them, exported plain and TF_VAR_, no warning; empty, with an unrelated empty key not aliased), isolated project never read"
 r2_row p_r2i_9  "r2i.9: DOPPLER_PROJECT/CONFIG/ENVIRONMENT in the isolated payload are filtered, never unexpected, never exported"
 r2_row p_r2i_10 "r2i.10: reverse key order + META + a multi-line isolated value -> masked per line, delivered whole"
 r2_row p_r2i_11 "r2i.11: a top-level JSON string isolated payload -> r2_account_tokens_read_failed shape=invalid, no fixture byte anywhere"
@@ -3430,6 +3432,9 @@ r2_mutant "(w10n) narrow export skip back to the exact names" narrow 's/^(\s*)\[
 r2_mutant "(w14) stem truncated to CF_API_TOKEN_R"      inputs   's/^(\s*readonly R2_NAME_STEM=)CF_API_TOKEN_R2$/$1CF_API_TOKEN_R/' p_r2i_8
 r2_mutant "(w15) compared set by prefix"                tierb    's/select\(\.key \| ascii_upcase \| contains\(\$stem\)\) \| \.value/select(.key | ascii_upcase | startswith(\$stem)) | .value/' p_r2_13
 r2_mutant "(sd1) stem self-check deleted"               inputs   's/^(\s*)for r2n in "\$\{R2_NAMES\[@\]\}"; do \[\[ "\$r2n" == \*"\$R2_NAME_STEM"\* \]\] \|\| r2_refuse_stem_drift; done$/$1:/' p_r2_14
+# (#13623 review round 3) The self-check over R2_NAMES[0] only; the stem's first character dropped.
+r2_mutant "(sd2) stem self-check reads only R2_NAMES[0]" inputs  's/^(\s*for r2n in ")\$\{R2_NAMES\[@\]\}("; do \[\[ "\$r2n" == \*"\$R2_NAME_STEM"\* \]\] \|\| r2_refuse_stem_drift; done)$/$1\${R2_NAMES[0]}$2/' p_r2_14
+r2_mutant "(w14l) stem front truncated to F_API_TOKEN_R2" inputs 's/^(\s*readonly R2_NAME_STEM=)CF_API_TOKEN_R2$/$1F_API_TOKEN_R2/' p_r2i_8
 r2_mutant "(w16) compared set keeps empty values"       tierb    's/\| select\(type == "string" and \. != ""\)\]/| select(type == "string")]/' p_r2i_8
 # Guard 3 #2, #3, #4, #6.
 dtf_mutant "(G3.2) DOPPLER_TOKEN_TF skip case-sensitive" tierb   's/"\$\{k\^\^\}" == "\$DTF_NAME"/"\$k" == "\$DTF_NAME"/' p_dtf_8

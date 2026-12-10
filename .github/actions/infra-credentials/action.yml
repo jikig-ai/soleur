@@ -357,11 +357,8 @@ runs:
         }
         if [[ -n "$r2_tok" ]] && [[ "$R2_ACCOUNT_TOKENS_OPT_IN" != "true" || "$PROJECT" == "soleur-deploy-channel" ]]; then r2_refuse_unrequested; fi
 
-        # (#13623 Q7) The two R2 names and their stem, defined HERE so the self-check below runs
-        # before any $GITHUB_ENV write and any Doppler call. Every R2 name contains the stem, and a
-        # key whose upper-cased name contains it is an R2 copy: the export skip (both arms), the
-        # alias exclusion and the r2_broad_copy_present warning all key on the stem, so a name that
-        # lacks it would slip past all three. The "#13199 P3" section below uses both.
+        # (#13623 Q7) Defined HERE, not in the "#13199 P3" section that uses them, so the self-check
+        # runs before any $GITHUB_ENV write and any Doppler call. Why: the runbook's r2_name_stem_drift.
         readonly R2_NAMES=(CF_API_TOKEN_R2_SOLEUR CF_API_TOKEN_R2)
         readonly R2_NAME_STEM=CF_API_TOKEN_R2
         r2_refuse_stem_drift() {
