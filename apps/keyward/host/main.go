@@ -41,9 +41,6 @@ import (
 
 const version = "0.1.0"
 
-// opInfo is the read-only command; enroll and unlock use wire.OpEnroll and unlock.OpUnlock.
-const opInfo = "info"
-
 // Defaults pinned by tests: unlock must leave the Doppler fallback room inside
 // the reopen unit's TimeoutStartSec=300 (deadline + unlock.OpenGrace = 240 s);
 // enroll ends inside the 1,800 s window, and --deadline may not exceed it (R-10:
@@ -52,6 +49,9 @@ const (
 	defaultUnlockDeadline = 180 * time.Second
 	defaultEnrollDeadline = 1500 * time.Second
 	maxEnrollDeadline     = 1800 * time.Second
+
+	// swapLockWait bounds the swap refusal's wait for the state lock.
+	swapLockWait = 2 * time.Second
 )
 
 // Seams. Production values only; tests change them from export_test.go, and the
@@ -91,7 +91,7 @@ func main() {
 }
 
 func line(w io.Writer, class, reason, op string) {
-	fmt.Fprintln(w, (&wire.Error{Class: class, Reason: reason, Op: op}).Line())
+	fmt.Fprintln(w, wire.FormatLine(class, reason, 0, op))
 }
 
 func run(args, environ []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -100,7 +100,7 @@ func run(args, environ []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		op = args[0]
 	}
 	switch op {
-	case opInfo, wire.OpEnroll, unlock.OpUnlock:
+	case wire.OpInfo, wire.OpEnroll, wire.OpUnlock:
 	default:
 		op = "none"
 	}
@@ -108,17 +108,17 @@ func run(args, environ []string, stdin io.Reader, stdout, stderr io.Writer) int 
 		name, _, _ := strings.Cut(kv, "=")
 		for _, r := range refusedEnv {
 			if strings.EqualFold(name, r) {
-				fmt.Fprintf(stderr, "keyward-host: class=usage reason=env status=0 op=%s var=%s\n", op, r)
+				fmt.Fprintln(stderr, wire.FormatLine(wire.ClassUsage, "env", 0, op)+" var="+r)
 				return wire.ExitUsage
 			}
 		}
 	}
 	switch op {
-	case opInfo:
+	case wire.OpInfo:
 		return info(stdout)
 	case wire.OpEnroll:
 		return cmdEnroll(args[1:], stdin, stdout, stderr)
-	case unlock.OpUnlock:
+	case wire.OpUnlock:
 		return cmdUnlock(args[1:], stdout, stderr)
 	}
 	fmt.Fprintln(stdout, usage)
@@ -127,6 +127,9 @@ func run(args, environ []string, stdin io.Reader, stdout, stderr io.Writer) int 
 }
 
 // hostState is info's read-only view of the host: no lock, no secret.
+// EnrollPhase is posted, enrolled, absent, damaged (the file does not start
+// with a known phase) or unreadable (any other read error). StateError is set
+// only by the files under the state directory, never by the pending file.
 type hostState struct {
 	Enrolled    *state.Enrolled `json:"enrolled"`
 	Counter     uint64          `json:"counter"`
@@ -144,7 +147,7 @@ func readHostState() hostState {
 			hs.StateError = "damaged"
 		case hs.StateError != "":
 		case errors.Is(err, fs.ErrPermission):
-			hs.StateError = "permission" // info runs as root; the state is root-only
+			hs.StateError = "permission" // the state is root-only; info run as another user cannot read it
 		default:
 			hs.StateError = "io"
 		}
@@ -157,9 +160,14 @@ func readHostState() hostState {
 	note(err)
 	hs.Counter, hs.Pending = st.Counter, st.Pending != nil
 	phase, err := enroll.PendingPhase(runDir)
-	note(err)
-	if phase != "" {
+	switch {
+	case err == nil:
 		hs.EnrollPhase = phase
+	case errors.Is(err, fs.ErrNotExist):
+	case errors.Is(err, state.ErrDamaged):
+		hs.EnrollPhase = "damaged"
+	default:
+		hs.EnrollPhase = "unreadable"
 	}
 	return hs
 }
@@ -210,54 +218,15 @@ func swapAreas() (listed bool, err error) {
 }
 
 // refuseSwap is R-1 as amended by R-9: enroll refuses with swap listed or the
-// list unreadable (it cannot prove R stays out of swap). Under the state lock
-// (a running enroll holds it) the pending phase is read: a pending R that has
-// never reached a keyslot (phase=posted, or a file that does not parse) is
-// deleted (pending_discarded); a phase=enrolled one may already be in a keyslot
-// and is kept so the next run converges on it (pending_kept). A file that cannot
-// be read is kept with no extra line; one that cannot be reached because the
-// lock is busy or the run directory is refused is kept (pending_kept).
+// list unreadable (it cannot prove R stays out of swap). It runs after harden,
+// because enroll.RefuseSwapPending parses the pending file, R included; that
+// function decides whether the pending R is deleted or kept.
 func refuseSwap(stderr io.Writer) int {
-	if reason := pendingUnderSwap(); reason != "" {
+	if reason := enroll.RefuseSwapPending(state.Store{Dir: stateDir}, runDir, swapLockWait); reason != "" {
 		line(stderr, wire.ClassWarn, reason, wire.OpEnroll)
 	}
 	line(stderr, wire.ClassUsage, "swap", wire.OpEnroll)
 	return wire.ExitUsage
-}
-
-// pendingUnderSwap applies R-9 to the pending file and names the warn line ("" for none).
-func pendingUnderSwap() string {
-	present := func() bool {
-		_, err := enroll.PendingPhase(runDir)
-		return err == nil || errors.Is(err, state.ErrDamaged)
-	}
-	unlockFn, err := (state.Store{Dir: stateDir}).Lock(time.Now().Add(2 * time.Second))
-	if err != nil {
-		if present() {
-			return "pending_kept"
-		}
-		return ""
-	}
-	defer unlockFn()
-	if state.PrivateDir(runDir) != nil {
-		if present() {
-			return "pending_kept"
-		}
-		return ""
-	}
-	phase, perr := enroll.PendingPhase(runDir)
-	switch {
-	case phase == enroll.PhaseEnrolled:
-		return "pending_kept"
-	case phase == enroll.PhasePosted || errors.Is(perr, state.ErrDamaged):
-		if enroll.DiscardPending(runDir) != nil {
-			return "pending_kept"
-		}
-		return "pending_discarded"
-	case errors.Is(perr, fs.ErrNotExist):
-		enroll.DiscardPending(runDir) // a temp left by a crash before the first rename: R never sent
-	}
-	return ""
 }
 
 func cmdEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -268,13 +237,15 @@ func cmdEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		line(stderr, wire.ClassRecipient, ri.problem, wire.OpEnroll)
 		return wire.ExitRecipient
 	}
-	// R and the existing key must never reach swap: refuse before any secret exists.
-	if listed, err := swapAreas(); listed || err != nil {
-		return refuseSwap(stderr)
-	}
+	// Harden before any secret is read: the swap refusal may parse a pending R.
 	if err := harden(); err != nil {
 		line(stderr, wire.ClassUsage, "harden", wire.OpEnroll)
 		return wire.ExitUsage
+	}
+	// R and the existing key must never reach swap: refuse before stdin is read
+	// and before a new R exists.
+	if listed, err := swapAreas(); listed || err != nil {
+		return refuseSwap(stderr)
 	}
 	c, ok := parse(wire.OpEnroll, args, defaultEnrollDeadline, maxEnrollDeadline, nil)
 	if !ok {
@@ -290,19 +261,20 @@ func cmdEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	client := newClient(c.deadline)
 	client.Warn, client.WarnOp = stderr, wire.OpEnroll
 	e := enroll.Enroll{
-		Store:     state.Store{Dir: stateDir},
-		Client:    client,
-		Luks:      luks.New(cryptsetupPath),
-		Recipient: ri.recipient,
-		Label:     c.label,
-		Device:    c.device,
-		Existing:  existing,
-		RunDir:    runDir,
-		BootID:    bootID,
-		Rand:      rand.Reader,
-		Out:       stdout,
-		Warn:      stderr,
-		Sign:      wire.Sign,
+		Store:           state.Store{Dir: stateDir},
+		Client:          client,
+		Luks:            luks.New(cryptsetupPath),
+		Recipient:       ri.recipient,
+		RecipientSHA256: ri.sha256,
+		Label:           c.label,
+		Device:          c.device,
+		Existing:        existing,
+		RunDir:          runDir,
+		BootID:          bootID,
+		Rand:            rand.Reader,
+		Out:             stdout,
+		Warn:            stderr,
+		Sign:            wire.Sign,
 	}
 	if werr := e.Run(); werr != nil {
 		fmt.Fprintln(stderr, werr.Line())
@@ -336,7 +308,7 @@ func warnSwap(stderr io.Writer, op string) {
 // release, and cryptsetup open killed OpenGrace after it (R-8).
 func newUnlock(c *common, name string, stderr io.Writer) unlock.Unlock {
 	client := newClient(c.deadline)
-	client.Warn, client.WarnOp = stderr, unlock.OpUnlock
+	client.Warn, client.WarnOp = stderr, wire.OpUnlock
 	return unlock.Unlock{
 		Release: unlock.Release{
 			Store:  state.Store{Dir: stateDir},
@@ -356,18 +328,18 @@ func newUnlock(c *common, name string, stderr io.Writer) unlock.Unlock {
 
 func cmdUnlock(args []string, stdout, stderr io.Writer) int {
 	if err := harden(); err != nil {
-		line(stderr, wire.ClassUsage, "harden", unlock.OpUnlock)
+		line(stderr, wire.ClassUsage, "harden", wire.OpUnlock)
 		return wire.ExitUsage
 	}
 	var name string
-	c, ok := parse(unlock.OpUnlock, args, defaultUnlockDeadline, 0, func(fs *flag.FlagSet) {
+	c, ok := parse(wire.OpUnlock, args, defaultUnlockDeadline, 0, func(fs *flag.FlagSet) {
 		fs.StringVar(&name, "name", "git-data", "")
 	})
 	if !ok || !nameRE.MatchString(name) {
-		line(stderr, wire.ClassUsage, "args", unlock.OpUnlock)
+		line(stderr, wire.ClassUsage, "args", wire.OpUnlock)
 		return wire.ExitUsage
 	}
-	warnSwap(stderr, unlock.OpUnlock)
+	warnSwap(stderr, wire.OpUnlock)
 	res, werr := newUnlock(c, name, stderr).Run()
 	if werr != nil {
 		fmt.Fprintln(stderr, werr.Line())

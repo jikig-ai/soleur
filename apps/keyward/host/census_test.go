@@ -10,7 +10,12 @@ package main
 // go.mod replace or godebug line, any raw syscall but harden's prctl, a symlink
 // in the module tree), no file whose membership differs between the linux/amd64
 // and linux/arm64 builds (each with its own tool tags), and seams that start at
-// their reviewed values and are written only by tests.
+// their reviewed values (a constant's value included) and are written only by
+// tests. Every //go:embed variable is a seam; a slice, map or pointer seam is
+// read only where seamReaders allows, never into a local or a field. No func
+// init, and package-level initializers call only initCalls. Beside the census:
+// go.mod's go line is pinned, no third-party dependency imports the network,
+// exec or syscall packages, and build.sh links with exactly -s -w -buildid=.
 
 import (
 	"fmt"
@@ -22,6 +27,7 @@ import (
 	"go/types"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -94,14 +100,34 @@ var nonGoSource = set(".s", ".S", ".sx", ".syso", ".c", ".cc", ".cpp", ".cxx", "
 var testOnly = set("SetTestTarget")
 
 // seamVars may be written only by the named "file:func" (and by _test.go
-// files); "" means by no production code at all.
+// files); "" means by no production code at all. Every //go:embed variable
+// must be a seam here with writer "".
 var seamVars = map[string]map[string]string{
-	modulePath: {"recipientSlot": "", "harden": "", "newClient": "", "stateDir": "", "runDir": "", "mapperDir": "",
-		"cryptsetupPath": "", "bootID": "", "swapsPath": ""},
+	modulePath: {"recipientSlot": "", "embeddedRecipient": "", "harden": "", "newClient": "", "stateDir": "", "runDir": "",
+		"mapperDir": "", "cryptsetupPath": "", "bootID": "", "swapsPath": ""},
 	modulePath + "/internal/state": {"syncFile": "", "syncDir": ""},
-	modulePath + "/internal/wire": {"curves": "", "roots": "testhook.go:SetTestTarget", "dialAddr": "testhook.go:SetTestTarget",
-		"attemptTimeout": "testhook.go:SetTestTarget", "dialTimeout": "testhook.go:SetTestTarget"},
+	modulePath + "/internal/wire": {"curves": "", "rootsPEM": "", "roots": "testhook.go:SetTestTarget",
+		"dialAddr": "testhook.go:SetTestTarget", "attemptTimeout": "testhook.go:SetTestTarget", "dialTimeout": "testhook.go:SetTestTarget"},
 }
+
+// seamReaders are the only reads production code may make of a seam whose
+// type is a slice, map, pointer or channel (so a read cannot hand out an alias
+// that is then written): a direct call argument of the named function ("append"
+// only as its last, spread argument), or the value of the named struct field in
+// a composite literal. The seam's own writer function and its use as the whole
+// reviewed initializer of another seam (seamInit) may read it too; nothing else.
+var seamReaders = map[string]map[string]map[string]bool{
+	modulePath: {"recipientSlot": set(modulePath + ".inspectRecipient")},
+	modulePath + "/internal/wire": {"rootsPEM": set("(*crypto/x509.CertPool).AppendCertsFromPEM"),
+		"curves": set("append"), "roots": set("crypto/tls.Config.RootCAs")},
+}
+
+// initCalls are the only functions a package-level variable initializer may
+// call outside seamInit (initializers run before main, in file order, so an
+// unreviewed one could rewrite a seam first). A func init is refused outright.
+// Constant calls and type conversions run no code and are not listed.
+// TestCensus fails on an entry production no longer calls.
+var initCalls = set("regexp.MustCompile", "errors.New")
 
 // argvForms are the only cryptsetup argv shapes (identifiers in angle brackets).
 var argvForms = []string{
@@ -142,17 +168,29 @@ var linuxAmd64, linuxArm64 = target("linux", "amd64"), target("linux", "arm64")
 var builds = []build.Context{linuxAmd64, target("darwin", "arm64")}
 
 // seamInit is the reviewed starting value of every seam in seamVars, as its
-// whitespace-normalised source text: a seam that starts elsewhere ("/tmp/cs",
-// a no-op harden or fsync) passes every use check. TestCensus requires the same
-// keys as seamVars and every entry declared exactly once.
+// whitespace-normalised source text (for a //go:embed variable, its directive):
+// a seam that starts elsewhere ("/tmp/cs", a no-op harden or fsync) passes every
+// use check. TestCensus requires the same keys as seamVars and every entry
+// declared exactly once.
 var seamInit = map[string]map[string]string{
-	modulePath: {"recipientSlot": "embeddedRecipient", "harden": "hardenProcess", "newClient": "wire.NewClient",
+	modulePath: {"recipientSlot": "embeddedRecipient", "embeddedRecipient": "//go:embed recipient.txt",
+		"harden": "hardenProcess", "newClient": "wire.NewClient",
 		"cryptsetupPath": "luks.DefaultPath", "swapsPath": `"/proc/swaps"`, "stateDir": "state.DefaultDir",
 		"runDir": "enroll.DefaultRunDir", "mapperDir": "unlock.MapperDir", "bootID": "unlock.ReadBootID"},
 	modulePath + "/internal/state": {"syncFile": "func(f *os.File) error { return f.Sync() }",
 		"syncDir": "func(d *os.File) error { return d.Sync() }"},
-	modulePath + "/internal/wire": {"curves": "[]tls.CurveID{tls.X25519MLKEM768}", "roots": "embeddedRoots()",
-		"dialAddr": `""`, "dialTimeout": "10 * time.Second", "attemptTimeout": "30 * time.Second"},
+	modulePath + "/internal/wire": {"curves": "[]tls.CurveID{tls.X25519MLKEM768}", "rootsPEM": "//go:embed roots.pem",
+		"roots": "embeddedRoots()", "dialAddr": `""`, "dialTimeout": "10 * time.Second", "attemptTimeout": "30 * time.Second"},
+}
+
+// seamConst is the value (go/constant ExactString) of every seam whose
+// initializer is a constant: the initializer text alone does not pin a constant
+// declared in another file (const DefaultPath = "/tmp/cs"). A seam with a
+// constant initializer that is not listed here is refused.
+var seamConst = map[string]map[string]string{
+	modulePath: {"cryptsetupPath": `"/usr/sbin/cryptsetup"`, "swapsPath": `"/proc/swaps"`, "stateDir": `"/var/lib/keyward"`,
+		"runDir": `"/run/keyward"`, "mapperDir": `"/dev/mapper"`},
+	modulePath + "/internal/wire": {"dialAddr": `""`, "dialTimeout": "10000000000", "attemptTimeout": "30000000000"},
 }
 
 func set(xs ...string) map[string]bool {
@@ -171,6 +209,8 @@ type result struct {
 	used       map[string]bool // "pkg.Name" of allowlisted symbols in use
 	imports    map[string]bool // allowlisted import paths in use
 	seams      map[string]int  // "pkg.name" of seams declared
+	readers    map[string]bool // "pkg.seam reader" of seamReaders in use
+	initCalls  map[string]bool // initCalls entries in use
 	seen       map[string]bool
 }
 
@@ -421,8 +461,14 @@ func (c *checker) audit(path string, files []*ast.File, info *types.Info, res *r
 					bad(x, "method value of run (only a direct call is reviewed)")
 				}
 			case *ast.CompositeLit:
-				if path == modulePath+"/internal/luks" && isRunner(info.TypeOf(x)) && len(x.Elts) > 0 && enclosingFunc(f, x) != "New" {
-					bad(x, "Runner literal sets fields outside New")
+				if path == modulePath+"/internal/luks" && isRunner(info.TypeOf(x)) {
+					if fd := enclosingFuncDecl(f, x); fd != nil && fd.Recv == nil && fd.Name.Name == "New" {
+						if !isNewLiteral(fd, x, info) {
+							bad(x, "Runner literal in New is not Runner{path: <New's own parameter>}")
+						}
+					} else if len(x.Elts) > 0 {
+						bad(x, "Runner literal sets fields outside New")
+					}
 				}
 			case *ast.CallExpr:
 				c.auditExecPath(path, f, x, info, bad)
@@ -431,15 +477,186 @@ func (c *checker) audit(path string, files []*ast.File, info *types.Info, res *r
 		})
 		if path == modulePath+"/internal/luks" {
 			res.argv = append(res.argv, argvOf(f, func(n ast.Node, m string) { bad(n, m) })...)
+			auditLuksParams(f, info, bad)
 		}
 		if _, ok := seamInit[path]; ok {
-			c.auditSeamInit(path, f, res, bad)
+			c.auditSeamInit(path, f, info, res, bad)
+		}
+		auditPackageInit(path, f, info, res, bad)
+	}
+}
+
+// isNewLiteral reports whether lit, inside luks.New, is exactly
+// Runner{path: p} with p New's own (first) parameter.
+func isNewLiteral(fd *ast.FuncDecl, lit *ast.CompositeLit, info *types.Info) bool {
+	if len(lit.Elts) != 1 || len(fd.Type.Params.List) == 0 || len(fd.Type.Params.List[0].Names) == 0 {
+		return false
+	}
+	kv, ok := lit.Elts[0].(*ast.KeyValueExpr)
+	if !ok {
+		return false
+	}
+	k, ok1 := kv.Key.(*ast.Ident)
+	v, ok2 := kv.Value.(*ast.Ident)
+	param := info.Defs[fd.Type.Params.List[0].Names[0]]
+	return ok1 && ok2 && k.Name == "path" && param != nil && info.Uses[v] == param
+}
+
+// auditLuksParams holds the identifiers in a cryptsetup argv (<dev>, <name>) to
+// parameters of the enclosing method, and those and New's path parameter to
+// never being written: the argv forms and the path are what the caller passed.
+func auditLuksParams(f *ast.File, info *types.Info, bad func(ast.Node, string)) {
+	protected := map[types.Object]string{}
+	for _, d := range f.Decls {
+		fd, ok := d.(*ast.FuncDecl)
+		if !ok || fd.Body == nil {
+			continue
+		}
+		params := map[types.Object]bool{}
+		for _, fl := range fd.Type.Params.List {
+			for _, n := range fl.Names {
+				params[info.Defs[n]] = true
+			}
+		}
+		if fd.Recv == nil && fd.Name.Name == "New" && len(fd.Type.Params.List) > 0 && len(fd.Type.Params.List[0].Names) > 0 {
+			if p := info.Defs[fd.Type.Params.List[0].Names[0]]; p != nil {
+				protected[p] = "New's path parameter"
+			}
+		}
+		ast.Inspect(fd.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				return true
+			}
+			if sel, ok := call.Fun.(*ast.SelectorExpr); !ok || sel.Sel.Name != "run" {
+				return true
+			}
+			lit, ok := call.Args[0].(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			for _, el := range lit.Elts {
+				id, ok := el.(*ast.Ident)
+				if !ok {
+					continue
+				}
+				if obj := info.Uses[id]; obj == nil || !params[obj] {
+					bad(id, "cryptsetup argv identifier "+id.Name+" is not a parameter of "+fd.Name.Name)
+				} else {
+					protected[obj] = "argv parameter " + id.Name
+				}
+			}
+			return true
+		})
+	}
+	var stack []ast.Node
+	ast.Inspect(f, func(n ast.Node) bool {
+		if n == nil {
+			stack = stack[:len(stack)-1]
+			return true
+		}
+		stack = append(stack, n)
+		if id, ok := n.(*ast.Ident); ok && info.Uses[id] != nil {
+			if what, ok := protected[info.Uses[id]]; ok {
+				if w, how := writeOf(stack, info); w {
+					bad(id, what+" written ("+how+")")
+				}
+			}
+		}
+		return true
+	})
+}
+
+// embedDirective returns the //go:embed line documenting a package-level var
+// spec (on the spec, or on its declaration when that holds one spec), or "".
+func embedDirective(g *ast.GenDecl, vs *ast.ValueSpec) string {
+	for _, cg := range []*ast.CommentGroup{vs.Doc, g.Doc} {
+		if cg == nil || (cg == g.Doc && len(g.Specs) != 1) {
+			continue
+		}
+		for _, cm := range cg.List {
+			if strings.HasPrefix(cm.Text, "//go:embed") {
+				return strings.Join(strings.Fields(cm.Text), " ")
+			}
+		}
+	}
+	return ""
+}
+
+// auditPackageInit refuses func init, a //go:embed variable that is not a
+// writer-less seam, and any call in a package-level variable initializer that
+// is not a seamInit initializer or an initCalls entry. Calls inside a function
+// literal's body are not run by the initializer and are not counted; calling
+// the literal is.
+func auditPackageInit(path string, f *ast.File, info *types.Info, res *result, bad func(ast.Node, string)) {
+	for _, d := range f.Decls {
+		if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Name.Name == "init" {
+			bad(fd, "func init in production code")
+		}
+		g, ok := d.(*ast.GenDecl)
+		if !ok || g.Tok != token.VAR {
+			continue
+		}
+		for _, sp := range g.Specs {
+			vs := sp.(*ast.ValueSpec)
+			if embedDirective(g, vs) != "" {
+				for _, n := range vs.Names {
+					if w, ok := seamVars[path][n.Name]; !ok || w != "" {
+						bad(n, "go:embed variable "+n.Name+" is not a seam with no writer")
+					}
+				}
+			}
+			for i, v := range vs.Values {
+				if len(vs.Values) == len(vs.Names) {
+					if _, seam := seamInit[path][vs.Names[i].Name]; seam {
+						continue // pinned by auditSeamInit
+					}
+				}
+				ast.Inspect(v, func(n ast.Node) bool {
+					if _, lit := n.(*ast.FuncLit); lit {
+						return false
+					}
+					call, ok := n.(*ast.CallExpr)
+					if !ok {
+						return true
+					}
+					if tv, ok := info.Types[call]; ok && tv.Value != nil {
+						return true // a constant call (len of a constant, unsafe.Sizeof) runs no code
+					}
+					if tv, ok := info.Types[call.Fun]; ok && tv.IsType() {
+						return true // a conversion
+					}
+					key := ""
+					switch x := ast.Unparen(call.Fun).(type) {
+					case *ast.Ident:
+						if b, ok := info.Uses[x].(*types.Builtin); ok {
+							key = "builtin." + b.Name()
+						}
+					}
+					if fn := typeutilCallee(info, call); fn != nil {
+						key = fn.FullName()
+					}
+					switch {
+					case key == "":
+						bad(call, "package-level initializer calls a function value or literal")
+					case !initCalls[key]:
+						bad(call, "package-level initializer calls "+key+" (not in initCalls)")
+					default:
+						if res.initCalls == nil {
+							res.initCalls = map[string]bool{}
+						}
+						res.initCalls[key] = true
+					}
+					return true
+				})
+			}
 		}
 	}
 }
 
-// auditSeamInit holds each seam of path to its reviewed starting value.
-func (c *checker) auditSeamInit(path string, f *ast.File, res *result, bad func(ast.Node, string)) {
+// auditSeamInit holds each seam of path to its reviewed starting value, and a
+// constant one to its reviewed constant value.
+func (c *checker) auditSeamInit(path string, f *ast.File, info *types.Info, res *result, bad func(ast.Node, string)) {
 	src, err := os.ReadFile(c.fset.Position(f.Pos()).Filename)
 	if err != nil {
 		bad(f, "unreadable source: "+err.Error())
@@ -467,9 +684,25 @@ func (c *checker) auditSeamInit(path string, f *ast.File, res *result, bad func(
 				got := "(none)"
 				if len(vs.Values) == len(vs.Names) {
 					got = text(vs.Values[i])
+				} else if e := embedDirective(g, vs); e != "" && len(vs.Values) == 0 {
+					got = e
 				}
 				if got != want {
 					bad(n, "seam "+n.Name+" starts as "+got+", want "+want)
+					continue
+				}
+				wantConst, pinned := seamConst[path][n.Name]
+				var tv types.TypeAndValue
+				if len(vs.Values) == len(vs.Names) {
+					tv = info.Types[vs.Values[i]]
+				}
+				switch {
+				case tv.Value != nil && !pinned:
+					bad(n, "seam "+n.Name+" starts at constant "+tv.Value.ExactString()+", which seamConst does not pin")
+				case tv.Value != nil && tv.Value.ExactString() != wantConst:
+					bad(n, "seam "+n.Name+" starts at constant "+tv.Value.ExactString()+", want "+wantConst)
+				case tv.Value == nil && pinned:
+					bad(n, "seam "+n.Name+" does not start at a constant, want "+wantConst)
 				}
 			}
 		}
@@ -645,10 +878,39 @@ func (c *checker) auditIdent(path, file string, f *ast.File, x *ast.Ident, stack
 	}
 	if v, ok := obj.(*types.Var); ok && !v.IsField() && obj.Parent() == obj.Pkg().Scope() {
 		if writer, ok := seamVars[p][name]; ok {
-			if w, how := writeOf(stack, info); w && (writer == "" || writer != file+":"+enclosingFunc(f, x) || p != path) {
+			inWriter := writer != "" && writer == file+":"+enclosingFunc(f, x) && p == path
+			if w, how := writeOf(stack, info); w && !inWriter {
 				bad(x, "seam "+name+" written outside tests ("+how+")")
+			} else if !w && !inWriter && isRef(v.Type()) {
+				if reader, ok := seamRead(path, p, name, stack, info); !ok {
+					bad(x, "seam "+name+" read outside its reviewed readers (a reference seam is never aliased)")
+				} else if reader != "" {
+					if res.readers == nil {
+						res.readers = map[string]bool{}
+					}
+					res.readers[p+"."+name+" "+reader] = true
+				}
 			}
 		}
+	}
+	// S5: the client's trust pool is the roots seam and nothing else.
+	if v, ok := obj.(*types.Var); ok && v.IsField() && name == "RootCAs" && p == "crypto/tls" {
+		ok := false
+		if kv, isKV := stack[len(stack)-2].(*ast.KeyValueExpr); isKV && kv.Key == x {
+			if id, isID := kv.Value.(*ast.Ident); isID && path == modulePath+"/internal/wire" {
+				r := info.Uses[id]
+				ok = r != nil && r.Name() == "roots" && r.Pkg() != nil && r.Pkg().Path() == path && r.Parent() == r.Pkg().Scope()
+			}
+		}
+		if !ok {
+			bad(x, "tls.Config RootCAs set to something other than internal/wire's roots seam")
+		}
+	}
+	// S8: cryptsetup's path is named only inside internal/luks and as the
+	// cryptsetupPath seam's initializer (no other code can write or replace it).
+	if _, ok := obj.(*types.Const); ok && name == "DefaultPath" && p == modulePath+"/internal/luks" && path != p &&
+		!isSeamInitializer(path, "cryptsetupPath", stack) {
+		bad(x, "luks.DefaultPath used outside internal/luks and the cryptsetupPath seam initializer")
 	}
 	if v, ok := obj.(*types.Var); ok && v.IsField() && name == "path" && p == modulePath+"/internal/luks" {
 		// A field is written through its selector: start the walk there.
@@ -662,6 +924,106 @@ func (c *checker) auditIdent(path, file string, f *ast.File, x *ast.Ident, stack
 			bad(x, "Runner.path written ("+how+"); only luks.New sets it")
 		}
 	}
+}
+
+// isRef reports whether a value of type t shares memory with its copies.
+func isRef(t types.Type) bool {
+	switch t.Underlying().(type) {
+	case *types.Slice, *types.Map, *types.Pointer, *types.Chan:
+		return true
+	}
+	return false
+}
+
+// isSeamInitializer reports whether the identifier at stack's top (bare, or the
+// Sel of a qualified name) is the whole initializer of the package-level seam
+// named seam in package path.
+func isSeamInitializer(path, seam string, stack []ast.Node) bool {
+	i := len(stack) - 1
+	var cur ast.Node = stack[i]
+	if sel, ok := stack[i-1].(*ast.SelectorExpr); ok && sel.Sel == cur {
+		cur, i = sel, i-1
+	}
+	if i < 3 {
+		return false
+	}
+	vs, ok := stack[i-1].(*ast.ValueSpec)
+	if _, file := stack[i-3].(*ast.File); !ok || !file || len(vs.Values) != len(vs.Names) {
+		return false
+	}
+	for k, v := range vs.Values {
+		if v == cur && vs.Names[k].Name == seam {
+			_, reviewed := seamInit[path][seam]
+			return reviewed
+		}
+	}
+	return false
+}
+
+// seamRead reports whether the read of reference seam p.name at stack's top is
+// reviewed, and names the seamReaders entry it used ("" for another seam's
+// initializer). Slicing the seam keeps the alias; indexing it to a non-reference
+// element copies the value and ends the walk.
+func seamRead(path, p, name string, stack []ast.Node, info *types.Info) (string, bool) {
+	for s := range seamInit[path] {
+		if isSeamInitializer(path, s, stack) {
+			return "", true
+		}
+	}
+	i := len(stack) - 1
+	cur := stack[i]
+	for ; i > 0; i-- {
+		switch x := stack[i-1].(type) {
+		case *ast.ParenExpr:
+		case *ast.SliceExpr:
+			if x.X != cur {
+				return "", false
+			}
+		case *ast.IndexExpr:
+			if x.X != cur {
+				return "", false
+			}
+			if !isRef(info.TypeOf(x)) {
+				return "", true
+			}
+		case *ast.CallExpr:
+			k := -1
+			for j, a := range x.Args {
+				if a == cur {
+					k = j
+				}
+			}
+			if k < 0 {
+				return "", false
+			}
+			reader := ""
+			if id, ok := ast.Unparen(x.Fun).(*ast.Ident); ok {
+				if b, ok := info.Uses[id].(*types.Builtin); ok && b.Name() == "append" && k > 0 && k == len(x.Args)-1 && x.Ellipsis.IsValid() {
+					reader = "append"
+				}
+			}
+			if fn := typeutilCallee(info, x); fn != nil {
+				reader = fn.FullName()
+			}
+			return reader, reader != "" && seamReaders[p][name][reader]
+		case *ast.KeyValueExpr:
+			lit, ok := stack[i-2].(*ast.CompositeLit)
+			key, isID := x.Key.(*ast.Ident)
+			if x.Value != cur || !ok || !isID {
+				return "", false
+			}
+			n, ok := derefType(info.TypeOf(lit)).(*types.Named)
+			if !ok || n.Obj().Pkg() == nil {
+				return "", false
+			}
+			reader := n.Obj().Pkg().Path() + "." + n.Obj().Name() + "." + key.Name
+			return reader, seamReaders[p][name][reader]
+		default:
+			return "", false
+		}
+		cur = stack[i-1]
+	}
+	return "", false
 }
 
 // argvOf returns the argv shape of every r.run([]string{...}, ...) call; any
@@ -714,40 +1076,76 @@ func argvOf(f *ast.File, bad func(ast.Node, string)) []string {
 	return out
 }
 
-func modulePackages(t *testing.T) map[string]string {
+// modulePackages maps every package directory under root (testdata and dot
+// directories skipped) to its import path, and lists each symlink in the tree
+// as a problem: a symlinked directory is built but WalkDir does not enter it.
+func modulePackages(root string) (map[string]string, []string, error) {
 	pkgs := map[string]string{}
-	err := filepath.WalkDir(".", func(p string, d os.DirEntry, err error) error {
+	var problems []string
+	err := filepath.WalkDir(root, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
 		if err != nil {
 			return err
 		}
 		if d.Type()&fs.ModeSymlink != 0 {
-			// A symlinked directory is built but WalkDir does not enter it.
-			t.Errorf("symlink in the module tree: %s", p)
+			problems = append(problems, "symlink in the module tree: "+rel)
 			return nil
 		}
-		if d.IsDir() && (d.Name() == "testdata" || strings.HasPrefix(d.Name(), ".")) && p != "." {
+		if d.IsDir() && (d.Name() == "testdata" || strings.HasPrefix(d.Name(), ".")) && rel != "." {
 			return filepath.SkipDir
 		}
 		if d.IsDir() {
 			ip := modulePath
-			if p != "." {
-				ip += "/" + filepath.ToSlash(p)
+			if rel != "." {
+				ip += "/" + filepath.ToSlash(rel)
 			}
 			pkgs[p] = ip
 		}
 		return nil
 	})
+	return pkgs, problems, err
+}
+
+// censusGoVersion is go.mod's go line: build.sh builds with exactly this
+// toolchain, so a change to it is a reviewed census change.
+const censusGoVersion = "1.27.5"
+
+// censusGoMod reads the go.mod at path and reports every directive that
+// redirects a module or changes a runtime default, and a go line other than
+// exactly one "go <censusGoVersion>".
+func censusGoMod(path string) ([]string, error) {
+	mod, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatal(err)
+		return nil, err
 	}
-	return pkgs
+	out := goModDirectives(mod)
+	var goLines []string
+	for _, l := range strings.Split(string(mod), "\n") {
+		if f := strings.Fields(l); len(f) > 0 && f[0] == "go" {
+			goLines = append(goLines, strings.Join(f, " "))
+		}
+	}
+	if len(goLines) != 1 || goLines[0] != "go "+censusGoVersion {
+		out = append(out, fmt.Sprintf("go.mod: go lines %q, want exactly [\"go %s\"]", goLines, censusGoVersion))
+	}
+	return out, nil
 }
 
 func TestCensus(t *testing.T) {
 	c := sharedChecker()
 	res := &result{}
 	n := 0
-	for dir, ip := range modulePackages(t) {
+	pkgs, problems, err := modulePackages(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range problems {
+		t.Error(p)
+	}
+	for dir, ip := range pkgs {
 		if ip == modulePath+"/internal/testkw" {
 			continue
 		}
@@ -757,12 +1155,12 @@ func TestCensus(t *testing.T) {
 	if n < 6 {
 		t.Fatalf("census checked %d packages, want >= 6", n)
 	}
-	// go.mod may not redirect a module or change a runtime default.
-	mod, err := os.ReadFile("go.mod")
+	// go.mod may not redirect a module, change a runtime default or move its go line.
+	mod, err := censusGoMod("go.mod")
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, v := range goModDirectives(mod) {
+	for _, v := range mod {
 		t.Error(v)
 	}
 	// Every seam starts at a reviewed value, declared once, and seamInit covers seamVars.
@@ -783,10 +1181,31 @@ func TestCensus(t *testing.T) {
 			}
 		}
 	}
+	for p, names := range seamConst {
+		for name := range names {
+			if _, ok := seamInit[p][name]; !ok {
+				t.Errorf("seamConst %s.%s is not in seamInit", p, name)
+			}
+		}
+	}
 	for _, v := range res.violations {
 		t.Error(v)
 	}
 	// The allowlists are exact: no entry outlives its last use.
+	for p, names := range seamReaders {
+		for name, readers := range names {
+			for r := range readers {
+				if !res.readers[p+"."+name+" "+r] {
+					t.Errorf("seamReaders entry %s.%s %s is unused by production code: remove it", p, name, r)
+				}
+			}
+		}
+	}
+	for k := range initCalls {
+		if !res.initCalls[k] {
+			t.Errorf("initCalls entry %s is unused by production code: remove it", k)
+		}
+	}
 	for p := range allowedImports {
 		if !res.imports[p] {
 			t.Errorf("allowedImports entry %s is unused by production code: remove it", p)
@@ -836,6 +1255,174 @@ func TestGoModDirectives(t *testing.T) {
 		"go.mod:11: godebug directive", "go.mod:12: toolchain directive"}
 	if got := goModDirectives([]byte(mod)); !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q, want %q", got, want)
+	}
+}
+
+// T7, S9: censusGoMod, which TestCensus runs on the real go.mod, reads the file
+// it is given, refuses a block-form replace, and pins the go line.
+func TestGoModCensus(t *testing.T) {
+	dir := t.TempDir()
+	for _, tc := range []struct {
+		name, mod string
+		want      []string
+	}{
+		{"reviewed", "module m\n\ngo 1.27.5\n\nrequire x v1\n", nil},
+		{"replace block", "module m\n\ngo 1.27.5\nreplace(\n\ta => b v1\n)\n", []string{"go.mod:4: replace directive"}},
+		{"go line moved", "module m\n\ngo 1.26.0\n", []string{`go.mod: go lines ["go 1.26.0"], want exactly ["go 1.27.5"]`}},
+		{"two go lines", "module m\ngo 1.27.5\ngo 1.27.5\n", []string{`go.mod: go lines ["go 1.27.5" "go 1.27.5"], want exactly ["go 1.27.5"]`}},
+		{"no go line", "module m\n", []string{`go.mod: go lines [], want exactly ["go 1.27.5"]`}},
+	} {
+		p := filepath.Join(dir, strings.ReplaceAll(tc.name, " ", "-")+".mod")
+		if err := os.WriteFile(p, []byte(tc.mod), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got, err := censusGoMod(p)
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: got %q (%v), want %q", tc.name, got, err, tc.want)
+		}
+	}
+	if _, err := censusGoMod(filepath.Join(dir, "missing.mod")); err == nil {
+		t.Error("censusGoMod on a missing file: no error")
+	}
+}
+
+// T6: a symlink anywhere in the module tree is a census problem.
+func TestCensusModulePackagesRefusesSymlink(t *testing.T) {
+	root := t.TempDir()
+	for _, d := range []string{"internal/a", "testdata/x", ".hidden"} {
+		if err := os.MkdirAll(filepath.Join(root, d), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(root, "internal", "a"), filepath.Join(root, "internal", "link")); err != nil {
+		t.Fatal(err)
+	}
+	pkgs, problems, err := modulePackages(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"symlink in the module tree: " + filepath.Join("internal", "link")}; !reflect.DeepEqual(problems, want) {
+		t.Errorf("problems %q, want %q", problems, want)
+	}
+	var got []string
+	for _, ip := range pkgs {
+		got = append(got, ip)
+	}
+	sort.Strings(got)
+	if want := []string{modulePath, modulePath + "/internal", modulePath + "/internal/a"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("packages %q, want %q", got, want)
+	}
+}
+
+// depsDenied are the packages no third-party package in the shipped build may
+// import: the census reads only this module's source, so a dependency that
+// opens a socket or runs a process would be unaudited.
+var depsDenied = set("net", "net/http", "os/exec", "syscall", "plugin")
+
+// S10: the dependency closure of both shipped targets, as go list reports it.
+func TestCensusDepsClosure(t *testing.T) {
+	gobin, err := exec.LookPath("go")
+	if err != nil {
+		t.Fatalf("go not on PATH: %v", err)
+	}
+	for _, arch := range []string{"amd64", "arm64"} {
+		cmd := exec.Command(gobin, "list", "-deps", "-f", `{{if not .Standard}}{{.ImportPath}}{{range .Imports}} {{.}}{{end}}{{end}}`, ".")
+		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch, "GOFLAGS=-mod=readonly", "GOWORK=off")
+		var stderr strings.Builder
+		cmd.Stderr = &stderr
+		out, err := cmd.Output()
+		if err != nil {
+			t.Fatalf("go list (%s): %v: %s", arch, err, stderr.String())
+		}
+		third := 0
+		for _, l := range strings.Split(string(out), "\n") {
+			f := strings.Fields(l)
+			if len(f) == 0 || f[0] == modulePath || strings.HasPrefix(f[0], modulePath+"/") {
+				continue
+			}
+			third++
+			for _, imp := range f[1:] {
+				if depsDenied[imp] || strings.HasPrefix(imp, "net/http/") {
+					t.Errorf("linux/%s: third-party %s imports %s", arch, f[0], imp)
+				}
+			}
+		}
+		if third == 0 {
+			t.Fatalf("linux/%s: go list reported no third-party package (filippo.io/age is one)", arch)
+		}
+	}
+}
+
+// buildShGoBuild is build.sh's one go build command, whitespace-normalised. Its
+// link flags are exactly -s -w -buildid=: an -X would set any string variable
+// (a seam's starting value) at link time, after the census read the source.
+const buildShGoBuild = `GOARCH=$arch GOFLAGS="-mod=readonly -trimpath -buildvcs=false -pgo=off" go build -ldflags "-s -w -buildid=" -o "$work/bin/keyward-host-linux-$arch" .`
+
+// buildFlagWords change what the compiler or linker emits; none may appear in
+// build.sh outside buildShGoBuild.
+var buildFlagWords = []string{"-ldflags", "-gcflags", "-asmflags", "-toolexec", "-overlay", "-X"}
+
+// buildShViolations checks build.sh's source (comment lines skipped, backslash
+// continuations joined): exactly one go build command, equal to buildShGoBuild,
+// and no buildFlagWords anywhere else.
+func buildShViolations(src string) []string {
+	var builds, out []string
+	for _, l := range strings.Split(strings.ReplaceAll(src, "\\\n", " "), "\n") {
+		t := strings.Join(strings.Fields(l), " ")
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		if strings.Contains(" "+t+" ", " go build ") {
+			builds = append(builds, t)
+			continue
+		}
+		for _, w := range buildFlagWords {
+			if strings.Contains(t, w) {
+				out = append(out, "build.sh: "+w+" outside the go build command: "+t)
+			}
+		}
+	}
+	if len(builds) != 1 || builds[0] != buildShGoBuild {
+		out = append(out, fmt.Sprintf("build.sh: go build commands %q, want exactly [%q]", builds, buildShGoBuild))
+	}
+	return out
+}
+
+// S1: build.sh links with exactly -s -w -buildid= and nothing else.
+func TestCensusBuildShLinkFlags(t *testing.T) {
+	src, err := os.ReadFile("build.sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v := buildShViolations(string(src)); len(v) != 0 {
+		t.Errorf("build.sh: %q", v)
+	}
+	// RED rows: each edit of the real build.sh must be refused.
+	orig := `go build -ldflags "-s -w -buildid=" -o`
+	if !strings.Contains(string(src), orig) {
+		t.Fatalf("build.sh no longer holds %q", orig)
+	}
+	for _, tc := range []struct{ name, from, to string }{
+		{"-X in ldflags", orig, `go build -ldflags "-s -w -buildid= -X main.swapsPath=/dev/null" -o`},
+		{"second -ldflags", orig, `go build -ldflags "-s -w -buildid=" -ldflags=-X=main.x=y -o`},
+		{"-gcflags", orig, `go build -gcflags=all=-N -ldflags "-s -w -buildid=" -o`},
+		{"-asmflags", orig, `go build -asmflags=-D=X -ldflags "-s -w -buildid=" -o`},
+		{"-toolexec", orig, `go build -toolexec=/bin/true -ldflags "-s -w -buildid=" -o`},
+		{"-overlay", orig, `go build -overlay=o.json -ldflags "-s -w -buildid=" -o`},
+		{"GOFLAGS export", "export CGO_ENABLED=0", "export GOFLAGS=-ldflags=-X=main.x=y CGO_ENABLED=0"},
+		{"second go build", "go mod verify >&2", "go mod verify >&2\ngo build ."},
+		{"continued line", orig, "go build \\\n  -ldflags \"-s -w -buildid=\" -o"},
+	} {
+		mut := strings.Replace(string(src), tc.from, tc.to, 1)
+		if mut == string(src) {
+			t.Fatalf("%s: %q not found in build.sh", tc.name, tc.from)
+		}
+		if len(buildShViolations(mut)) == 0 && tc.name != "continued line" {
+			t.Errorf("%s: not refused", tc.name)
+		}
+		if tc.name == "continued line" && len(buildShViolations(mut)) != 0 {
+			t.Errorf("a backslash-continued but identical go build is refused: %q", buildShViolations(mut))
+		}
 	}
 }
 
@@ -904,6 +1491,20 @@ func TestCensusCatchesBypassShapes(t *testing.T) {
 			"seams.go:11: seam roots starts as x509.NewCertPool(), want embeddedRoots()",
 			"seams.go:13: seam attemptTimeout starts as time.Second, want 30 * time.Second",
 			"seams.go:14: seam dialTimeout starts as time.Second, want 10 * time.Second",
+			"seams.go:25: seam curves read outside its reviewed readers (a reference seam is never aliased)",
+			// X1/S2: an earlier-sorting file's initializers, go:embed sources and aliases.
+			"aaa.go:14: go:embed variable hidden is not a seam with no writer",
+			"aaa.go:17: package-level initializer calls a function value or literal",
+			"aaa.go:17: seam rootsPEM written outside tests (assigned)",
+			"aaa.go:18: package-level initializer calls soleur/keyward-host/internal/wire.rewrite (not in initCalls)",
+			"aaa.go:20: func init in production code",
+			"aaa.go:22: seam rootsPEM written outside tests (passed to copy)",
+			"aaa.go:26: seam curves read outside its reviewed readers (a reference seam is never aliased)",
+			"aaa.go:28: seam rootsPEM read outside its reviewed readers (a reference seam is never aliased)",
+			// S5: RootCAs is the roots seam, set in a literal.
+			"aaa.go:34: tls.Config RootCAs set to something other than internal/wire's roots seam",
+			"aaa.go:36: tls.Config RootCAs set to something other than internal/wire's roots seam",
+			"aaa.go:36: seam roots read outside its reviewed readers (a reference seam is never aliased)",
 		}},
 		{"census-bypass/luks", modulePath + "/internal/luks", []string{
 			"luks.go:20: not allowlisted in " + modulePath + "/internal/luks: os.WriteFile",
@@ -917,8 +1518,18 @@ func TestCensusCatchesBypassShapes(t *testing.T) {
 			"tagged.go: linux/amd64 and linux/arm64 builds differ on this file",
 		}},
 		{"census-bypass/luksargv", modulePath + "/internal/luks", []string{
+			"luks.go:11: New's path parameter written (assigned)",
 			"luks.go:15: cryptsetup argv is not Runner.run's args parameter, passed whole",
 			"luks.go:19: cryptsetup argv is not Runner.run's args parameter, passed whole",
+		}},
+		{"census-bypass/luksnew", modulePath + "/internal/luks", []string{
+			"luks.go:11: Runner literal in New is not Runner{path: <New's own parameter>}",
+			"luks.go:18: argv parameter dev written (assigned)",
+			"luks.go:24: cryptsetup argv identifier name is not a parameter of Open",
+		}},
+		{"census-bypass/seamconst", modulePath, []string{
+			"main.go:4: unreviewed import soleur/keyward-host/testdata/census-bypass/seamconst/fakeluks",
+			`main.go:6: seam cryptsetupPath starts at constant "/tmp/cs", want "/usr/sbin/cryptsetup"`,
 		}},
 		{"census-bypass/seaminit", modulePath, []string{
 			`main.go:5: seam cryptsetupPath starts as "/tmp/cs", want luks.DefaultPath`,
@@ -927,11 +1538,21 @@ func TestCensusCatchesBypassShapes(t *testing.T) {
 			"main.go:8: seam harden starts as func() error { return nil }, want hardenProcess",
 		}},
 		{"census-bypass/mainpkg", modulePath, []string{
-			"main.go:11: luks.New with a path other than luks.DefaultPath or the cryptsetupPath seam",
-			"main.go:12: luks.New with a path other than luks.DefaultPath or the cryptsetupPath seam",
-			"main.go:14: seam cryptsetupPath written outside tests (assigned)",
-			"more.go:7: function value of soleur/keyward-host/internal/luks.New",
-			"more.go:8: luks.New with a path other than luks.DefaultPath or the cryptsetupPath seam",
+			"main.go:13: luks.New with a path other than luks.DefaultPath or the cryptsetupPath seam",
+			"main.go:14: luks.New with a path other than luks.DefaultPath or the cryptsetupPath seam",
+			"main.go:16: seam cryptsetupPath written outside tests (assigned)",
+			"more.go:9: function value of soleur/keyward-host/internal/luks.New",
+			"more.go:10: luks.New with a path other than luks.DefaultPath or the cryptsetupPath seam",
+			// T5: the go:debug exception is main.go's exact reviewed line only.
+			"main.go:1: go:debug directive",
+			"more.go:1: go:debug directive",
+			// S8: cryptsetup's path is named only as the cryptsetupPath seam's initializer.
+			"main.go:11: luks.DefaultPath used outside internal/luks and the cryptsetupPath seam initializer",
+			"recipient.go:29: luks.DefaultPath used outside internal/luks and the cryptsetupPath seam initializer",
+			// S2: the embedded slot is never written, and the seam never aliased.
+			"recipient.go:22: seam embeddedRecipient written outside tests (passed to copy)",
+			"recipient.go:23: seam embeddedRecipient written outside tests (assigned)",
+			"recipient.go:24: seam recipientSlot read outside its reviewed readers (a reference seam is never aliased)",
 		}},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
@@ -961,12 +1582,14 @@ func TestCensusCatchesBypassShapes(t *testing.T) {
 	}
 }
 
-// The allowed shapes stay GREEN: seam writes inside SetTestTarget (closure
-// included), and luks.New with a seam or luks.DefaultPath.
+// The allowed shapes stay GREEN: seam reads and writes inside SetTestTarget
+// (closure included); luks.DefaultPath as the cryptsetupPath initializer and
+// luks.New with that seam; the go:embed slot declared as a seam, as
+// recipientSlot's initializer, and recipientSlot passed to inspectRecipient.
 func TestCensusAllowsReviewedShapes(t *testing.T) {
 	for _, tc := range []struct{ dir, path, clean string }{
 		{"wire", modulePath + "/internal/wire", " testhook.go:8: | testhook.go:9: "},
-		{"mainpkg", modulePath, " main.go:8: | main.go:9: "},
+		{"mainpkg", modulePath, " main.go:8: | main.go:10: | recipient.go:11: | recipient.go:13: | recipient.go:18: "},
 	} {
 		res := &result{}
 		sharedChecker().check(t, filepath.Join("testdata", "census-bypass", tc.dir), tc.path, res)

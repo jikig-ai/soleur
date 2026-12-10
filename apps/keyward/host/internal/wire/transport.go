@@ -49,14 +49,25 @@ const (
 	ClassUnenrolled = "unenrolled"
 
 	// ClassWarn marks a line that is not the outcome: a retry, a swap warning,
-	// a save failure after the outcome was decided. The outcome is always the
-	// last class= line on stderr.
+	// a save failure after the outcome was decided. On a non-zero exit the
+	// outcome is the last stderr line. On exit 0 the outcome is on stdout, and
+	// warn lines may still follow it on stderr.
 	ClassWarn = "warn"
+
+	// ClassOK marks unlock's success line on stdout.
+	ClassOK = "ok"
 )
 
-// Ops.
+// Ops: the op= token of every line. OpInfo, OpEnroll and OpUnlock are the
+// commands. OpRelease is a transport op only: Client.Do uses it to pick the
+// 10 s backoff ceiling and the passphrase answer, and it stamps it on the
+// errors of a release. It never prints: unlock.Unlock.Run and enroll.Run stamp
+// their own op on every error and warn line they return or print, and main sets
+// Client.WarnOp for the retry warn lines.
 const (
+	OpInfo    = "info"
 	OpEnroll  = "enroll"
+	OpUnlock  = "unlock"
 	OpRelease = "release"
 )
 
@@ -121,16 +132,19 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Line() }
 
-// Line is the one stderr line B-2 forwards: no wrapped error, body or value.
-// Server text was already reduced to known tokens by classify; a reason that is
-// not a single lowercase token prints as "unknown".
-func (e *Error) Line() string {
-	r := e.Reason
-	if !reasonShape.MatchString(r) {
-		r = "unknown"
+// FormatLine is the one class line format:
+// keyward-host: class=<class> reason=<reason> status=<status> op=<op>.
+// A reason that is not a single lowercase token prints as "unknown".
+func FormatLine(class, reason string, status int, op string) string {
+	if !reasonShape.MatchString(reason) {
+		reason = "unknown"
 	}
-	return "keyward-host: class=" + e.Class + " reason=" + r + " status=" + strconv.Itoa(e.Status) + " op=" + e.Op
+	return "keyward-host: class=" + class + " reason=" + reason + " status=" + strconv.Itoa(status) + " op=" + op
 }
+
+// Line is the one stderr line B-2 forwards: no wrapped error, body or value.
+// Server text was already reduced to known tokens by classify.
+func (e *Error) Line() string { return FormatLine(e.Class, e.Reason, e.Status, e.Op) }
 
 // Exit maps the class to the exit-code contract.
 func (e *Error) Exit() int {

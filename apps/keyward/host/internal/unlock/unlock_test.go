@@ -463,23 +463,50 @@ func TestUnlockBusyLock(t *testing.T) {
 	e := setup(t)
 	stub := testkw.NewStub(t, []byte(e.worker.Passphrase))
 	e.enroll()
-	held, err := e.store.Lock(time.Now().Add(time.Second))
+	held, err := e.store.Lock(time.Now().Add(time.Second), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer held()
-	u := e.unlocker(stub, &bytes.Buffer{})
+	var warn bytes.Buffer
+	u := e.unlocker(stub, &warn)
 	start := time.Now()
 	u.Release.Client = &wire.Client{Now: time.Now, Sleep: time.Sleep, Deadline: start.Add(500 * time.Millisecond)}
 	_, werr := u.Run()
 	if werr == nil || werr.Line() != "keyward-host: class=usage reason=busy status=0 op=unlock" || werr.Exit() != 2 {
 		t.Fatalf("got %v, want class=usage reason=busy", werr)
 	}
+	if warn.String() != lockWaitLine {
+		t.Fatalf("warn %q, want one lock_wait line", warn.String())
+	}
 	if el := time.Since(start); el > 3*time.Second {
 		t.Fatalf("busy after %v", el)
 	}
 	if len(e.worker.Requests()) != 0 {
 		t.Fatal("a request was sent without the lock")
+	}
+}
+
+const lockWaitLine = "keyward-host: class=warn reason=lock_wait status=0 op=unlock\n"
+
+// A4: a state lock busy at the first try prints one lock_wait warn line, and
+// the unlock goes on once the holder lets go.
+func TestUnlockWaitsForLock(t *testing.T) {
+	e := setup(t)
+	stub := testkw.NewStub(t, []byte(e.worker.Passphrase))
+	e.enroll()
+	held, err := e.store.Lock(time.Now().Add(time.Second), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { time.Sleep(300 * time.Millisecond); held() }()
+	var warn bytes.Buffer
+	res, werr := e.unlocker(stub, &warn).Run()
+	if werr != nil || res.Reason != "opened" {
+		t.Fatalf("got %v %+v", werr, res)
+	}
+	if warn.String() != lockWaitLine {
+		t.Fatalf("warn %q, want one lock_wait line", warn.String())
 	}
 }
 

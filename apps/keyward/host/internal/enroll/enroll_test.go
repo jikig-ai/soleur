@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -57,18 +58,19 @@ func setup(t *testing.T) *env {
 	t.Cleanup(wire.SetTestTarget(s.Addr, p.Pool, 2*time.Second))
 	root := t.TempDir()
 	v.e = Enroll{
-		Store:     state.Store{Dir: filepath.Join(root, "var-lib-keyward")},
-		Client:    v.client(1500 * time.Second),
-		Luks:      luks.New(v.stub.Path),
-		Recipient: id.Recipient(),
-		Label:     "prd",
-		Device:    testkw.StubDevice,
-		Existing:  existing,
-		RunDir:    filepath.Join(root, "run-keyward"),
-		BootID:    func() (string, error) { return "boot-1", nil },
-		Rand:      rand.Reader,
-		Out:       v.out,
-		Warn:      v.warn,
+		Store:           state.Store{Dir: filepath.Join(root, "var-lib-keyward")},
+		Client:          v.client(1500 * time.Second),
+		Luks:            luks.New(v.stub.Path),
+		Recipient:       id.Recipient(),
+		RecipientSHA256: wire.SHA256Hex([]byte(id.Recipient().String())),
+		Label:           "prd",
+		Device:          testkw.StubDevice,
+		Existing:        existing,
+		RunDir:          filepath.Join(root, "run-keyward"),
+		BootID:          func() (string, error) { return "boot-1", nil },
+		Rand:            rand.Reader,
+		Out:             v.out,
+		Warn:            v.warn,
 		Sign: func(k ed25519.PrivateKey, p, l string, c uint64, b []byte) (string, error) {
 			v.signs.Add(1)
 			return wire.Sign(k, p, l, c, b)
@@ -539,22 +541,30 @@ func TestTerminalEnrollDiscardsPending(t *testing.T) {
 		status int
 		reason string
 	}{{400, "body"}, {413, "age_r_too_large"}, {401, "signature"}, {400, "counter"}} {
-		t.Run(a.reason, func(t *testing.T) {
-			v := setup(t)
-			v.worker.SetHook(func(w *testkw.Worker, path string, n int) (int, string, bool) {
-				return a.status, `{"error":"refused","reason":"` + a.reason + `"}`, true
+		for _, resumed := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/resumed=%v", a.reason, resumed), func(t *testing.T) {
+				v := setup(t)
+				if resumed { // T1: a phase=posted pending an earlier run created
+					key, _ := v.e.Store.HostKeyOrCreate()
+					if _, werr := v.e.newPending(key, key.Public().(ed25519.PublicKey)); werr != nil {
+						t.Fatal(werr)
+					}
+				}
+				v.worker.SetHook(func(w *testkw.Worker, path string, n int) (int, string, bool) {
+					return a.status, `{"error":"refused","reason":"` + a.reason + `"}`, true
+				})
+				err := v.e.Run()
+				if err == nil || err.Reason != a.reason || err.Class != wire.ClassTerminal {
+					t.Fatalf("got %v", err)
+				}
+				if v.pendingExists() {
+					t.Fatal("pending kept after a terminal answer")
+				}
+				if v.warn.String() != "keyward-host: class=warn reason=pending_discarded status=0 op=enroll\n" {
+					t.Fatalf("warn %q", v.warn.String())
+				}
 			})
-			err := v.e.Run()
-			if err == nil || err.Reason != a.reason || err.Class != wire.ClassTerminal {
-				t.Fatalf("got %v", err)
-			}
-			if v.pendingExists() {
-				t.Fatal("pending kept after a terminal answer")
-			}
-			if v.warn.String() != "keyward-host: class=warn reason=pending_discarded status=0 op=enroll\n" {
-				t.Fatalf("warn %q", v.warn.String())
-			}
-		})
+		}
 	}
 }
 
@@ -759,15 +769,14 @@ func TestDamagedPendingIsReplaced(t *testing.T) {
 	if !strings.HasPrefix(v.warn.String(), "keyward-host: class=warn reason=pending_discarded status=0 op=enroll\n") {
 		t.Fatalf("warn %q", v.warn.String())
 	}
-	// A phase=enrolled pending whose body does not parse is damaged too, not
-	// another host's (pending_host_key would name the wrong remedy).
+	// A phase=posted pending whose body does not parse is damaged: discarded.
 	v2 := setup(t)
 	key, _ := v2.e.Store.HostKeyOrCreate()
 	pend, werr := v2.e.newPending(key, key.Public().(ed25519.PublicKey))
 	if werr != nil {
 		t.Fatal(werr)
 	}
-	pend.Phase, pend.Body = PhaseEnrolled, "x"
+	pend.Body = "x"
 	if err := v2.e.savePending(pend); err != nil {
 		t.Fatal(err)
 	}
@@ -777,23 +786,312 @@ func TestDamagedPendingIsReplaced(t *testing.T) {
 	if !strings.HasPrefix(v2.warn.String(), "keyward-host: class=warn reason=pending_discarded status=0 op=enroll\n") {
 		t.Fatalf("corrupt body warn %q", v2.warn.String())
 	}
+	if bodies := enrollBodies(v2.worker); len(bodies) != 1 || bodies[0] == "x" {
+		t.Fatal("the corrupt body was sent")
+	}
 }
 
-// R-1: DiscardPending removes the pending file and its temp.
+// Q4: at phase=enrolled the body is never resent, so a body that does not
+// parse is not damage: the run goes on with the pending's R (its keyslot may
+// already exist) and nothing is discarded.
+func TestEnrolledPendingWithCorruptBodyContinues(t *testing.T) {
+	v := setup(t)
+	if err := v.e.Run(); err != nil { // escrow R for real, then lose the bind
+		t.Fatal(err)
+	}
+	R := v.decryptR()
+	pend := &Pending{Phase: PhaseEnrolled, Label: "prd", R: R, AgeR: v.worker.AgeR, RecipientSHA256: v.e.RecipientSHA256,
+		RSHA256: wire.SHA256Hex(R), Body: "x", Sig: "s", KekVersion: 1}
+	os.Remove(filepath.Join(v.e.Store.Dir, "enrolled.json"))
+	if err := v.e.savePending(pend); err != nil {
+		t.Fatal(err)
+	}
+	v.out.Reset()
+	n := v.worker.Count("/v1/enroll")
+	if err := v.e.Run(); err != nil {
+		t.Fatalf("corrupt body at phase=enrolled: %v", err)
+	}
+	if v.warn.Len() != 0 || v.worker.Count("/v1/enroll") != n {
+		t.Fatalf("warn %q, or the body was resent", v.warn.String())
+	}
+	lines := strings.Split(strings.TrimSpace(v.out.String()), "\n")
+	if em := parseEmission(t, lines[len(lines)-1]); em.Event != "keyward_enroll" || em.RSHA256 != wire.SHA256Hex(R) {
+		t.Fatalf("enrolled a different R: %+v", em)
+	}
+}
+
+// D1: a resumed pending whose age_r was encrypted to another recipient than
+// this binary's is refused (exit 2, reason=pending_recipient) and kept, in
+// either phase; nothing is sent. A pending without the field is damaged.
+func TestPendingForOtherRecipientRefused(t *testing.T) {
+	for _, phase := range []string{PhasePosted, PhaseEnrolled} {
+		t.Run(phase, func(t *testing.T) {
+			v := setup(t)
+			key, _ := v.e.Store.HostKeyOrCreate()
+			v.e.RecipientSHA256 = strings.Repeat("a", 64)
+			pend, werr := v.e.newPending(key, key.Public().(ed25519.PublicKey))
+			if werr != nil {
+				t.Fatal(werr)
+			}
+			pend.Phase = phase
+			if err := v.e.savePending(pend); err != nil {
+				t.Fatal(err)
+			}
+			v.e.RecipientSHA256 = strings.Repeat("b", 64)
+			err := v.e.Run()
+			if err == nil || err.Line() != "keyward-host: class=usage reason=pending_recipient status=0 op=enroll" || err.Exit() != 2 {
+				t.Fatalf("got %v", err)
+			}
+			if p, perr := v.e.loadPending(); perr != nil || p.Phase != phase || len(v.worker.Requests()) != 0 || v.warn.Len() != 0 {
+				t.Fatalf("pending lost (%v), a request sent or a warn printed %q", perr, v.warn.String())
+			}
+		})
+	}
+	t.Run("field missing", func(t *testing.T) {
+		v := setup(t)
+		key, _ := v.e.Store.HostKeyOrCreate()
+		pend, werr := v.e.newPending(key, key.Public().(ed25519.PublicKey))
+		if werr != nil {
+			t.Fatal(werr)
+		}
+		raw, _ := json.Marshal(struct {
+			Phase   string `json:"phase"`
+			Label   string `json:"label"`
+			R       []byte `json:"r_b64"`
+			AgeR    string `json:"age_r"`
+			RSHA256 string `json:"r_sha256"`
+			Body    string `json:"body"`
+			Sig     string `json:"sig"`
+		}{pend.Phase, pend.Label, pend.R, pend.AgeR, pend.RSHA256, pend.Body, pend.Sig})
+		os.WriteFile(filepath.Join(v.e.RunDir, pendingName), raw, 0o600)
+		if _, err := v.e.loadPending(); err != state.ErrDamaged {
+			t.Fatalf("pending without recipient_sha256: %v, want ErrDamaged", err)
+		}
+	})
+}
+
+// X2: the pending file is hand-encoded so base64(R) never sits in
+// encoding/json's pooled buffer; the bytes are exactly json.Marshal's.
+func TestEncodePendingMatchesMarshal(t *testing.T) {
+	R := bytes.Repeat([]byte{0xFB, 0xEF}, 16)
+	for _, p := range []Pending{
+		{Phase: PhasePosted, Label: "prd", R: R, AgeR: "-----BEGIN AGE ENCRYPTED FILE-----\nx<>&\u2028\n", RecipientSHA256: strings.Repeat("c", 64),
+			RSHA256: wire.SHA256Hex(R), Body: `{"label":"prd","x":"<&>"}` + "\u2029\x01", Sig: "sig+/="},
+		{Phase: PhaseEnrolled, Label: "rehearsal", R: R, AgeR: "a", RecipientSHA256: "d", RSHA256: "e", Body: "f", Sig: "g", KekVersion: 3},
+	} {
+		want, _ := json.Marshal(&p)
+		got, err := encodePending(&p)
+		if err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("encodePending\n%s\njson.Marshal\n%s\n%v", got, want, err)
+		}
+		if cap(got) != len(got) {
+			t.Fatalf("buffer grew past its size: len %d cap %d", len(got), cap(got))
+		}
+	}
+}
+
+// R-1: discardPending removes the pending file and its temp, and reports
+// whether the pending file is still there.
 func TestDiscardPending(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "run")
+	os.Mkdir(dir, 0o700)
 	for _, n := range []string{pendingName, pendingName + ".tmp"} {
 		os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o600)
 	}
-	if err := DiscardPending(dir); err != nil {
-		t.Fatal(err)
+	if discardPending(dir) {
+		t.Fatal("reported kept")
 	}
 	if ents, _ := os.ReadDir(dir); len(ents) != 0 {
 		t.Fatalf("left %v", ents)
 	}
-	if err := DiscardPending(filepath.Join(dir, "absent")); err != nil {
-		t.Fatalf("absent run dir: %v", err)
+	if discardPending(filepath.Join(dir, "absent")) {
+		t.Fatal("absent run dir reported kept")
 	}
+	// T4: a temp that will not go does not make the pending file "kept".
+	os.MkdirAll(filepath.Join(dir, pendingName+".tmp", "x"), 0o700)
+	os.WriteFile(filepath.Join(dir, pendingName), []byte("x"), 0o600)
+	if discardPending(dir) {
+		t.Fatal("a stuck temp reported the pending file kept")
+	}
+	// A pending file that will not go is reported kept.
+	os.MkdirAll(filepath.Join(dir, pendingName, "x"), 0o700)
+	if !discardPending(dir) {
+		t.Fatal("a pending file that survived was reported discarded")
+	}
+}
+
+// Q2: the D3 delete (enrolled.json already written) never deletes through a
+// symlinked run dir: the file is kept, pending_kept is printed, and the
+// repeated emission still exits 0.
+func TestD3SymlinkedRunDirKeepsPending(t *testing.T) {
+	v := setup(t)
+	if err := v.e.Run(); err != nil {
+		t.Fatal(err)
+	}
+	real := filepath.Join(t.TempDir(), "elsewhere")
+	os.Mkdir(real, 0o700)
+	os.WriteFile(filepath.Join(real, pendingName), []byte("x"), 0o600)
+	os.RemoveAll(v.e.RunDir)
+	os.Symlink(real, v.e.RunDir)
+	v.out.Reset()
+	if err := v.e.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(real, pendingName)); err != nil {
+		t.Fatal("deleted through the symlinked run dir")
+	}
+	if v.warn.String() != "keyward-host: class=warn reason=pending_kept status=0 op=enroll\n" || !strings.Contains(v.out.String(), `"event":"keyward_enroll"`) {
+		t.Fatalf("warn %q out %q", v.warn.String(), v.out.String())
+	}
+}
+
+// D2/T4: the success-path delete says pending_kept when the pending file
+// survives; a temp that survives alone prints nothing.
+func TestSuccessDeleteFailureWarns(t *testing.T) {
+	for name, tc := range map[string]struct {
+		stuck string
+		warn  string
+	}{
+		"pending survives": {pendingName, "keyward-host: class=warn reason=pending_kept status=0 op=enroll\n"},
+		"temp survives":    {pendingName + ".tmp", ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			v := setup(t)
+			stuck := filepath.Join(v.e.RunDir, tc.stuck)
+			v.worker.SetHook(func(w *testkw.Worker, path string, n int) (int, string, bool) {
+				if path == "/v1/release" { // after phase=enrolled was saved
+					os.Remove(stuck)
+					os.MkdirAll(filepath.Join(stuck, "x"), 0o700)
+				}
+				return 0, "", false
+			})
+			if err := v.e.Run(); err != nil {
+				t.Fatal(err)
+			}
+			v.emission()
+			if v.warn.String() != tc.warn {
+				t.Fatalf("warn %q, want %q", v.warn.String(), tc.warn)
+			}
+		})
+	}
+}
+
+// T4 on a reporting path: a damaged pending is deleted while its stuck temp
+// stays; the line is pending_discarded, not pending_kept.
+func TestDamagedPendingStuckTempIsDiscarded(t *testing.T) {
+	v := setup(t)
+	os.MkdirAll(filepath.Join(v.e.RunDir, pendingName+".tmp", "x"), 0o700)
+	os.WriteFile(filepath.Join(v.e.RunDir, pendingName), []byte("{"), 0o600)
+	v.e.Client = v.client(time.Second)
+	v.e.Run() // the fresh pending cannot be written past the stuck temp
+	if !strings.HasPrefix(v.warn.String(), "keyward-host: class=warn reason=pending_discarded status=0 op=enroll\n") {
+		t.Fatalf("warn %q", v.warn.String())
+	}
+}
+
+// A4: a state lock busy at the first try prints one lock_wait line, then the
+// enroll goes on once the holder lets go.
+func TestEnrollWaitsForLock(t *testing.T) {
+	v := setup(t)
+	held, err := v.e.Store.Lock(time.Now().Add(time.Second), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { time.Sleep(300 * time.Millisecond); held() }()
+	if err := v.e.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if v.warn.String() != "keyward-host: class=warn reason=lock_wait status=0 op=enroll\n" {
+		t.Fatalf("warn %q", v.warn.String())
+	}
+}
+
+// R-1 as amended by R-9 (T2, T8): the swap refusal reads the pending file
+// under the state lock with Run's own parse. posted and damaged are deleted;
+// enrolled is kept, its body parsed or not (Run goes on with it); a file it
+// cannot reach is kept.
+func TestRefuseSwapPending(t *testing.T) {
+	R := bytes.Repeat([]byte{0x5A}, 32)
+	valid := func(phase, body string) []byte {
+		raw, _ := json.Marshal(Pending{Phase: phase, Label: "prd", R: R, AgeR: "a", RecipientSHA256: strings.Repeat("c", 64), RSHA256: wire.SHA256Hex(R), Body: body, Sig: "s"})
+		return raw
+	}
+	for name, tc := range map[string]struct {
+		pending []byte
+		want    string
+		kept    bool
+		before  func(t *testing.T, store state.Store, runDir string)
+	}{
+		"posted":                {valid(PhasePosted, "{}"), "pending_discarded", false, nil},
+		"posted, corrupt body":  {valid(PhasePosted, "x"), "pending_discarded", false, nil},
+		"enrolled":              {valid(PhaseEnrolled, "{}"), "pending_kept", true, nil},
+		"enrolled corrupt body": {valid(PhaseEnrolled, "x"), "pending_kept", true, nil},
+		"damaged":               {[]byte("{"), "pending_discarded", false, nil},
+		"R hash mismatch":       {bytes.Replace(valid(PhaseEnrolled, "{}"), []byte(wire.SHA256Hex(R)), []byte(strings.Repeat("0", 64)), 1), "pending_discarded", false, nil},
+		"none":                  {nil, "", false, nil},
+		"stale temp only": {nil, "", false, func(t *testing.T, _ state.Store, runDir string) {
+			os.WriteFile(filepath.Join(runDir, pendingName+".tmp"), []byte("x"), 0o600)
+		}},
+		"run dir refused": {valid(PhasePosted, "{}"), "pending_kept", true, func(t *testing.T, _ state.Store, runDir string) {
+			os.Chmod(runDir, 0o770)
+		}},
+		"lock busy": {valid(PhasePosted, "{}"), "pending_kept", true, func(t *testing.T, store state.Store, _ string) {
+			un, err := store.Lock(time.Now().Add(time.Second), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(un)
+		}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			store, runDir := state.Store{Dir: filepath.Join(root, "state")}, filepath.Join(root, "run")
+			os.Mkdir(runDir, 0o700)
+			if tc.pending != nil {
+				os.WriteFile(filepath.Join(runDir, pendingName), tc.pending, 0o600)
+			}
+			if tc.before != nil {
+				tc.before(t, store, runDir)
+			}
+			start := time.Now()
+			if got := RefuseSwapPending(store, runDir, 100*time.Millisecond); got != tc.want {
+				t.Fatalf("got %q, want %q", got, tc.want)
+			}
+			if el := time.Since(start); el > 2*time.Second {
+				t.Fatalf("took %v", el)
+			}
+			if _, err := os.Stat(filepath.Join(runDir, pendingName)); (err == nil) != tc.kept {
+				t.Fatalf("pending present=%v, want %v", err == nil, tc.kept)
+			}
+			if _, err := os.Stat(filepath.Join(runDir, pendingName+".tmp")); err == nil && !tc.kept {
+				t.Fatal("the pending temp file (R) was left")
+			}
+		})
+	}
+	// T2: the phase is read under the lock. A running enroll moves the file
+	// from posted to enrolled while the refusal waits: the refusal keeps it.
+	t.Run("phase moves while waiting", func(t *testing.T) {
+		root := t.TempDir()
+		store, runDir := state.Store{Dir: filepath.Join(root, "state")}, filepath.Join(root, "run")
+		os.Mkdir(runDir, 0o700)
+		path := filepath.Join(runDir, pendingName)
+		os.WriteFile(path, valid(PhasePosted, "{}"), 0o600)
+		held, err := store.Lock(time.Now().Add(time.Second), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := make(chan string)
+		go func() { got <- RefuseSwapPending(store, runDir, 5*time.Second) }()
+		time.Sleep(300 * time.Millisecond)
+		os.WriteFile(path, valid(PhaseEnrolled, "{}"), 0o600)
+		held()
+		if g := <-got; g != "pending_kept" {
+			t.Fatalf("got %q, want pending_kept", g)
+		}
+		if _, err := os.Stat(path); err != nil {
+			t.Fatal("the phase=enrolled pending was deleted")
+		}
+	})
 }
 
 // U14: a symlinked run dir is refused before R is generated.

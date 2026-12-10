@@ -23,7 +23,6 @@ import (
 	"filippo.io/age/armor"
 
 	"soleur/keyward-host/internal/enroll"
-	"soleur/keyward-host/internal/state"
 	"soleur/keyward-host/internal/testkw"
 	"soleur/keyward-host/internal/unlock"
 	"soleur/keyward-host/internal/wire"
@@ -263,6 +262,20 @@ func TestInfoHostState(t *testing.T) {
 		strings.Contains(out, base64.StdEncoding.EncodeToString(R)) || strings.Contains(out, hex.EncodeToString(R)) {
 		t.Fatalf("info with a pending file: %q", out)
 	}
+	// A1: a pending file that does not start with a known phase is "damaged",
+	// one that cannot be read is "unreadable"; neither sets state_error, which
+	// is for the files under /var/lib/keyward only.
+	pendPath := filepath.Join(runDir, "enroll-pending.json")
+	os.WriteFile(pendPath, []byte("{"), 0o600)
+	if got := h.info(); got.EnrollPhase != "damaged" || got.StateError != "" {
+		t.Fatalf("damaged pending: %+v", got)
+	}
+	os.Remove(pendPath)
+	os.Mkdir(pendPath, 0o700) // a read error that is not "absent"
+	if got := h.info(); got.EnrollPhase != "unreadable" || got.StateError != "" {
+		t.Fatalf("unreadable pending: %+v", got)
+	}
+	os.Remove(pendPath)
 	stateJSON := filepath.Join(h.root, "var-lib-keyward", "state.json")
 	os.WriteFile(stateJSON, []byte("{"), 0o600)
 	if got := h.info(); got.StateError != "damaged" {
@@ -325,13 +338,17 @@ func TestEnrollRefusesUnusableSlot(t *testing.T) {
 }
 
 // R-1 as amended by R-9: enroll refuses with any swap listed, or /proc/swaps
-// unreadable: exit 2 reason=swap, before harden and stdin. A phase=posted or
-// damaged pending R is deleted (pending_discarded); a phase=enrolled one may be
-// in a keyslot and is kept (pending_kept).
+// unreadable: exit 2 reason=swap, after harden (the pending parse reads R) and
+// before stdin. A phase=posted or damaged pending R is deleted
+// (pending_discarded); a phase=enrolled one may be in a keyslot and is kept
+// (pending_kept). enroll's TestRefuseSwapPending covers the lock wait.
 func TestEnrollRefusesWithSwap(t *testing.T) {
 	R := bytes.Repeat([]byte{0x5A}, 32)
-	posted, _ := json.Marshal(enroll.Pending{Phase: enroll.PhasePosted, Label: "prd", R: R})
-	enrolled, _ := json.Marshal(enroll.Pending{Phase: enroll.PhaseEnrolled, Label: "prd", R: R})
+	pending := func(phase string) []byte {
+		raw, _ := json.Marshal(enroll.Pending{Phase: phase, Label: "prd", R: R, RecipientSHA256: strings.Repeat("c", 64), RSHA256: wire.SHA256Hex(R), Body: "{}"})
+		return raw
+	}
+	posted, enrolled := pending(enroll.PhasePosted), pending(enroll.PhaseEnrolled)
 	swapLine := "keyward-host: class=usage reason=swap status=0 op=enroll\n"
 	listed := ptr("Filename Type Size Used Priority\n/swapfile file 1048572 0 -2\n")
 	for name, tc := range map[string]struct {
@@ -341,14 +358,6 @@ func TestEnrollRefusesWithSwap(t *testing.T) {
 		kept    bool
 		before  func(t *testing.T, h *harness, runDir string)
 	}{
-		// The phase is read under the state lock: a running enroll may move it.
-		"lock busy, posted": {listed, posted, "pending_kept", true, func(t *testing.T, h *harness, _ string) {
-			un, err := (state.Store{Dir: filepath.Join(h.root, "var-lib-keyward")}).Lock(time.Now().Add(time.Second))
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(un)
-		}},
 		"run dir refused, posted": {listed, posted, "pending_kept", true, func(t *testing.T, h *harness, runDir string) {
 			os.Chmod(runDir, 0o770) // group-writable: PrivateDir refuses it
 		}},
@@ -383,8 +392,8 @@ func TestEnrollRefusesWithSwap(t *testing.T) {
 			if rc != 2 || out != "" || errb != want {
 				t.Fatalf("rc=%d out=%q err=%q", rc, out, errb)
 			}
-			if len(h.order) != 0 || len(h.worker.Requests()) != 0 || len(h.stub.Calls()) != 0 {
-				t.Fatalf("work done before the swap refusal: order %v", h.order)
+			if strings.Join(h.order, ",") != "harden" || len(h.worker.Requests()) != 0 || len(h.stub.Calls()) != 0 {
+				t.Fatalf("work done before the swap refusal, or no harden first: order %v", h.order)
 			}
 			_, err := os.Stat(filepath.Join(runDir, "enroll-pending.json"))
 			if (err == nil) != tc.kept {
@@ -398,6 +407,43 @@ func TestEnrollRefusesWithSwap(t *testing.T) {
 }
 
 func ptr(s string) *string { return &s }
+
+// Harden runs before the swap refusal: when both fail, the outcome is harden
+// and the pending file is not read or touched.
+func TestHardenFailureBeforeSwapRefusal(t *testing.T) {
+	h := newHarness(t, hybridRecipient(t))
+	h.setSwaps("Filename Type Size Used Priority\n/swapfile file 1 0 -2\n")
+	harden = func() error { return errors.New("mlockall: ENOMEM") }
+	runDir := filepath.Join(h.root, "run-keyward")
+	os.MkdirAll(runDir, 0o700)
+	os.WriteFile(filepath.Join(runDir, "enroll-pending.json"), []byte("{"), 0o600)
+	rc, _, errb := h.run(existingKey, enrollArgs...)
+	if rc != 2 || errb != "keyward-host: class=usage reason=harden status=0 op=enroll\n" {
+		t.Fatalf("rc=%d stderr=%q", rc, errb)
+	}
+	if _, err := os.Stat(filepath.Join(runDir, "enroll-pending.json")); err != nil {
+		t.Fatal("the pending file was touched before harden")
+	}
+}
+
+// D1 through run(): main passes the slot's sha256, so a pending escrowed under
+// another recipient is refused (exit 2, pending_recipient) and kept.
+func TestEnrollRefusesPendingForOtherRecipient(t *testing.T) {
+	h := newHarness(t, hybridRecipient(t))
+	h.worker.Window = false
+	if rc, _, errb := h.run(existingKey, enrollArgs...); rc != 15 {
+		t.Fatalf("first run rc=%d %q", rc, errb)
+	}
+	recipientSlot = hybridRecipient(t) // the binary now carries another recipient
+	h.worker.Window = true
+	rc, out, errb := h.run(existingKey, enrollArgs...)
+	if rc != 2 || out != "" || errb != "keyward-host: class=usage reason=pending_recipient status=0 op=enroll\n" {
+		t.Fatalf("rc=%d out=%q err=%q", rc, out, errb)
+	}
+	if _, err := os.Stat(filepath.Join(h.root, "run-keyward", "enroll-pending.json")); err != nil {
+		t.Fatal("the pending file was not kept")
+	}
+}
 
 // R-10: the cap is inclusive; --deadline 1800s enrolls.
 func TestEnrollDeadlineCapAccepts(t *testing.T) {

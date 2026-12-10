@@ -15,6 +15,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -36,7 +37,8 @@ var ErrUnsafeDir = errors.New("state directory unsafe")
 
 // Pending is the one in-flight signed request: resent unchanged until answered.
 // A set Pending is also the guard after a terminal refusal: no new counter is
-// signed while it exists, and only a success or a completed enroll clears it.
+// signed while it exists. It clears when the same bytes succeed, or when
+// keyward accepts an enroll's escrow (enroll then writes a fresh state.json).
 type Pending struct {
 	Counter uint64 `json:"counter"`
 	Body    string `json:"body"`
@@ -101,7 +103,9 @@ func PrivateDir(dir string) error {
 
 // Lock takes an exclusive flock on state.lock; every release and enroll holds
 // it. It polls without blocking and returns ErrBusy once deadline would pass.
-func (s Store) Lock(deadline time.Time) (unlock func(), err error) {
+// waiting, when not nil, is called once if the first try finds the lock busy
+// (the caller prints class=warn reason=lock_wait).
+func (s Store) Lock(deadline time.Time, waiting func()) (unlock func(), err error) {
 	if err := PrivateDir(s.Dir); err != nil {
 		return nil, err
 	}
@@ -120,6 +124,10 @@ func (s Store) Lock(deadline time.Time) (unlock func(), err error) {
 		if !errors.Is(err, syscall.EWOULDBLOCK) {
 			f.Close()
 			return nil, err
+		}
+		if waiting != nil {
+			waiting()
+			waiting = nil
 		}
 		if !time.Now().Add(lockPoll).Before(deadline) {
 			f.Close()
@@ -147,18 +155,40 @@ const (
 
 var atomicFiles = []string{stateFile, hostKeyFile, enrolledFile}
 
+// tempRandBytes is the random part of an atomicWrite temp name:
+// .<name>.<hex of tempRandBytes bytes>.
+const tempRandBytes = 8
+
+// tempName is atomicWrite's temp file name for name.
+func tempName(name string, rnd []byte) string { return "." + name + "." + hex.EncodeToString(rnd) }
+
+// isTemp reports whether entry has exactly atomicWrite's temp shape for name:
+// "." + name + "." + 16 lowercase hex digits. Nothing else matches, so an
+// operator's .host.key.bak is never removed.
+func isTemp(entry, name string) bool {
+	suffix, ok := strings.CutPrefix(entry, "."+name+".")
+	if !ok || len(suffix) != 2*tempRandBytes {
+		return false
+	}
+	rnd, err := hex.DecodeString(suffix)
+	return err == nil && tempName(name, rnd) == entry
+}
+
 // removeStaleTemps deletes atomicWrite temp files a crash left behind (a
 // .host.key.<rand> holds a private key). Every atomicWrite runs under the lock,
 // so a temp present when the lock is taken belongs to no live writer. A temp
 // that cannot be removed fails the lock: the caller reports io.
 func (s Store) removeStaleTemps() error {
-	for _, n := range atomicFiles {
-		stale, err := filepath.Glob(s.path("." + n + ".*"))
-		if err != nil {
-			return err
-		}
-		for _, p := range stale {
-			if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	ents, err := os.ReadDir(s.Dir)
+	if err != nil {
+		return err
+	}
+	for _, ent := range ents {
+		for _, n := range atomicFiles {
+			if !isTemp(ent.Name(), n) {
+				continue
+			}
+			if err := os.Remove(s.path(ent.Name())); err != nil && !errors.Is(err, fs.ErrNotExist) {
 				return err
 			}
 		}
@@ -208,11 +238,11 @@ func (s Store) atomicWrite(name string, raw []byte, noReplace bool) error {
 	if err := PrivateDir(s.Dir); err != nil {
 		return err
 	}
-	suffix := make([]byte, 8)
+	suffix := make([]byte, tempRandBytes)
 	if _, err := rand.Read(suffix); err != nil {
 		return err
 	}
-	tmp := s.path("." + name + "." + hex.EncodeToString(suffix))
+	tmp := s.path(tempName(name, suffix))
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err

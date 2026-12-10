@@ -212,7 +212,7 @@ func TestSymlinkedDirRefused(t *testing.T) {
 	if err := s.Save(State{}); !errors.Is(err, ErrUnsafeDir) {
 		t.Fatalf("Save through a symlinked dir: %v, want ErrUnsafeDir", err)
 	}
-	if _, err := s.Lock(time.Now().Add(time.Second)); !errors.Is(err, ErrUnsafeDir) {
+	if _, err := s.Lock(time.Now().Add(time.Second), nil); !errors.Is(err, ErrUnsafeDir) {
 		t.Fatalf("Lock through a symlinked dir: %v, want ErrUnsafeDir", err)
 	}
 	if err := PrivateDir(filepath.Join(root, "fresh")); err != nil {
@@ -256,9 +256,14 @@ func TestLockRemovesStaleTemps(t *testing.T) {
 	for _, n := range stale {
 		os.WriteFile(filepath.Join(s.Dir, n), []byte("x"), 0o600)
 	}
-	keep := filepath.Join(s.Dir, "host.key")
-	os.WriteFile(keep, []byte("k"), 0o600)
-	unlock, err := s.Lock(time.Now().Add(time.Second))
+	// Only atomicWrite's exact temp shape (.<name>.<16 lowercase hex>) is
+	// removed: an operator's copy such as .host.key.bak is not a temp.
+	keep := []string{"host.key", ".host.key.bak", ".state.json.0011223344556677.old", ".enrolled.json.0011223344556677X", ".host.key.0011223344556677ab"}
+	for _, n := range keep {
+		os.WriteFile(filepath.Join(s.Dir, n), []byte("k"), 0o600)
+	}
+	waited := 0
+	unlock, err := s.Lock(time.Now().Add(time.Second), func() { waited++ })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -268,22 +273,44 @@ func TestLockRemovesStaleTemps(t *testing.T) {
 			t.Errorf("%s survived the lock: %v", n, err)
 		}
 	}
-	if _, err := os.Stat(keep); err != nil {
-		t.Errorf("host.key removed: %v", err)
+	for _, n := range keep {
+		if _, err := os.Stat(filepath.Join(s.Dir, n)); err != nil {
+			t.Errorf("%s removed: %v", n, err)
+		}
 	}
+	if waited != 0 {
+		t.Fatalf("waiting called %d times on a free lock", waited)
+	}
+}
+
+// A stale temp that cannot be removed (here a non-empty directory) fails the
+// lock, and the lock is released: the next Lock succeeds at once.
+func TestLockStaleTempRemoveFails(t *testing.T) {
+	s := Store{Dir: t.TempDir()}
+	stuck := filepath.Join(s.Dir, ".host.key.0011223344556677")
+	os.MkdirAll(filepath.Join(stuck, "x"), 0o700)
+	if _, err := s.Lock(time.Now().Add(time.Second), nil); err == nil || errors.Is(err, ErrBusy) {
+		t.Fatalf("got %v, want the remove error", err)
+	}
+	os.RemoveAll(stuck)
+	unlock, err := s.Lock(time.Now().Add(10*time.Millisecond), nil)
+	if err != nil {
+		t.Fatalf("second Lock: %v (the failed Lock kept the flock)", err)
+	}
+	unlock()
 }
 
 // Guard 3 M4: a second holder waits until the first releases the flock.
 func TestLockSerializes(t *testing.T) {
 	dir := t.TempDir()
 	a, b := Store{Dir: dir}, Store{Dir: dir}
-	unlockA, err := a.Lock(time.Now().Add(time.Second))
+	unlockA, err := a.Lock(time.Now().Add(time.Second), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := make(chan struct{})
 	go func() {
-		u, err := b.Lock(time.Now().Add(10 * time.Second))
+		u, err := b.Lock(time.Now().Add(10*time.Second), nil)
 		if err == nil {
 			close(got)
 			u()
@@ -305,15 +332,20 @@ func TestLockSerializes(t *testing.T) {
 // R-8: a held lock is ErrBusy once the deadline passes, never an unbounded wait.
 func TestLockBusyWithinDeadline(t *testing.T) {
 	dir := t.TempDir()
-	unlockA, err := Store{Dir: dir}.Lock(time.Now().Add(time.Second))
+	unlockA, err := Store{Dir: dir}.Lock(time.Now().Add(time.Second), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer unlockA()
 	start := time.Now()
-	_, err = Store{Dir: dir}.Lock(start.Add(400 * time.Millisecond))
+	waited := 0
+	_, err = Store{Dir: dir}.Lock(start.Add(400*time.Millisecond), func() { waited++ })
 	if !errors.Is(err, ErrBusy) {
 		t.Fatalf("got %v, want ErrBusy", err)
+	}
+	// A4: the caller hears once that the lock was busy at the first try.
+	if waited != 1 {
+		t.Fatalf("waiting called %d times, want once", waited)
 	}
 	if el := time.Since(start); el > 2*time.Second {
 		t.Fatalf("busy after %v, want within the deadline", el)

@@ -10,7 +10,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
@@ -24,9 +23,6 @@ const MapperDir = "/dev/mapper"
 
 // BootIDPath is the kernel's per-boot id.
 const BootIDPath = "/proc/sys/kernel/random/boot_id"
-
-// OpUnlock stamps every line the unlock command prints (one op per command).
-const OpUnlock = "unlock"
 
 // OpenGrace is how long cryptsetup open may run past the unlock deadline
 // (R-8): the whole run stays within deadline + 60 s, 240 s by default, inside
@@ -44,6 +40,9 @@ type Release struct {
 	Key    ed25519.PrivateKey
 	BootID func() (string, error)
 	Sign   SignFunc
+	// LockWait, when set, is called once by Do if state.lock is busy at the
+	// first try (Unlock.Run prints class=warn reason=lock_wait).
+	LockWait func()
 }
 
 // Released is an answered release. SaveErr is set when P arrived but state.json
@@ -95,7 +94,7 @@ func ReleaseBody(label string, counter uint64, bootID string) ([]byte, error) {
 
 // Do takes the state lock (polling until the client's deadline) and releases.
 func (r Release) Do() (*Released, *wire.Error) {
-	unlockFn, err := r.Store.Lock(r.Client.Deadline)
+	unlockFn, err := r.Store.Lock(r.Client.Deadline, r.LockWait)
 	if err != nil {
 		return nil, StateError(err, wire.OpRelease)
 	}
@@ -107,8 +106,8 @@ func (r Release) Do() (*Released, *wire.Error) {
 // pending is resent unchanged; otherwise counter+1 and pending are written in
 // one atomic step before the first send. Success clears pending. Any failure,
 // a terminal answer included, keeps it: no new counter is ever signed while a
-// request is pending, so nothing is signed past a refusal. Only a completed
-// enroll resets the state.
+// request is pending, so nothing is signed past a refusal. The state clears
+// only when the same bytes succeed, or when keyward accepts an enroll's escrow.
 func (r Release) DoLocked() (*Released, *wire.Error) {
 	st, err := r.Store.Load()
 	if err != nil {
@@ -167,7 +166,15 @@ type Result struct {
 
 // Line is the one stdout line of a successful unlock.
 func (r Result) Line() string {
-	return "keyward-host: class=ok reason=" + r.Reason + " status=" + strconv.Itoa(r.Status) + " op=" + OpUnlock
+	return wire.FormatLine(wire.ClassOK, r.Reason, r.Status, wire.OpUnlock)
+}
+
+// warn prints w as an op=unlock line on Warn (nothing when either is nil).
+func (u Unlock) warn(w *wire.Error) {
+	if u.Warn != nil && w != nil {
+		w.Op = wire.OpUnlock
+		io.WriteString(u.Warn, w.Line()+"\n")
+	}
 }
 
 // Run opens the volume. It sends no request when the mapper is already open
@@ -176,7 +183,7 @@ func (r Result) Line() string {
 func (u Unlock) Run() (res Result, werr *wire.Error) {
 	defer func() {
 		if werr != nil {
-			werr.Op = OpUnlock
+			werr.Op = wire.OpUnlock
 		}
 	}()
 	if _, err := os.Stat(filepath.Join(u.MapperDir, u.Name)); err == nil {
@@ -187,17 +194,18 @@ func (u Unlock) Run() (res Result, werr *wire.Error) {
 		return res, fail(wire.ClassUnenrolled, "enrolled_json")
 	}
 	if err != nil {
-		return res, StateError(err, OpUnlock)
+		return res, StateError(err, wire.OpUnlock)
 	}
 	if enr.Label != u.Release.Label {
 		return res, fail(wire.ClassUsage, "label_mismatch")
 	}
 	key, err := u.Release.Store.HostKey()
 	if err != nil {
-		return res, StateError(err, OpUnlock)
+		return res, StateError(err, wire.OpUnlock)
 	}
 	defer clear(key)
 	u.Release.Key = key
+	u.Release.LockWait = func() { u.warn(&wire.Error{Class: wire.ClassWarn, Reason: "lock_wait"}) }
 	rel, werr := u.Release.Do()
 	if werr != nil {
 		return res, werr
@@ -208,10 +216,7 @@ func (u Unlock) Run() (res Result, werr *wire.Error) {
 		lk = lk.WithDeadline(u.OpenBy)
 	}
 	oerr := lk.Open(u.Device, u.Name, rel.Passphrase)
-	if rel.SaveErr != nil && u.Warn != nil {
-		rel.SaveErr.Op = OpUnlock
-		io.WriteString(u.Warn, rel.SaveErr.Line()+"\n")
-	}
+	u.warn(rel.SaveErr)
 	if oerr != nil {
 		return res, fail(wire.ClassCryptsetup, luks.Reason(oerr))
 	}

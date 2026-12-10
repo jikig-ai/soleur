@@ -60,8 +60,8 @@ done
 [[ "${GOSUMDB:-}" != "off" ]] || die "refusing to build with GOSUMDB=off"
 
 # The slot: exactly the recipient plus at most one trailing newline. This shape
-# check gives each refusal its own message before any compile; the built binary's
-# `info` (below) is the authority, since only it parses the recipient.
+# check gives each refusal its own message before any compile. It does not parse
+# the recipient; the built binary's `info` (below) does.
 # read_slot sets $slot (not a command substitution: that would strip every
 # trailing newline, and a second one must read as malformed).
 read_slot() { slot=$(cat "$1"; printf x); slot=${slot%x}; slot=${slot%$'\n'}; }
@@ -145,8 +145,9 @@ for arch in "${arches[@]}"; do
     go build -ldflags "-s -w -buildid=" -o "$work/bin/keyward-host-linux-$arch" .
 done
 
-# The binary is the authority on its own slot: it parses the recipient, which the
-# shape check above does not.
+# info parses the embedded slot with the built binary's own code and reports
+# recipient_present, check_build and recipient_sha256. It shows what that parse
+# returns when info runs; it does not run enroll or encrypt anything.
 info=$(env -i PATH=/usr/bin:/bin "$work/bin/keyward-host-linux-$hostarch" info) \
   || die "the built binary's info failed"
 want_check=false

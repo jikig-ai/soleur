@@ -163,6 +163,13 @@ if [[ -x "$bin" ]]; then
   m=$(go version -m "$bin")
   if grep -q 'DefaultGODEBUG=.*tlsmlkem=0' <<<"$m"; then ko "binary defaults to tlsmlkem=0"; else ok "no tlsmlkem=0 in the binary's DefaultGODEBUG"; fi
   if grep -q 'CGO_ENABLED=0' <<<"$m" && grep -q -- '-trimpath=true' <<<"$m"; then ok "build settings recorded (CGO off, trimpath)"; else ko "build settings: $m"; fi
+  # S1: no build setting beyond build.sh's own (-gcflags, -asmflags, -tags would be
+  # recorded here). -trimpath keeps -ldflags out of the record, so the -X check is
+  # census_test.go's TestCensusBuildShLinkFlags on build.sh's go build line.
+  extra=$(awk -F'\t' '$2 == "build" { split($3, kv, "="); k = kv[1]
+    if (k != "-buildmode" && k != "-compiler" && k != "-trimpath" && k != "DefaultGODEBUG" && k != "CGO_ENABLED" &&
+        k != "GOARCH" && k != "GOOS" && k != "GOAMD64" && k != "GOARM64") print $3 }' <<<"$m")
+  if [[ -z "$extra" ]]; then ok "no build setting beyond build.sh's"; else ko "unexpected build settings: $extra"; fi
 else
   ko "no binary at $bin (info, enroll, DefaultGODEBUG and build-settings rows not run)"
 fi

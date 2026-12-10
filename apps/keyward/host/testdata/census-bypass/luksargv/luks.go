@@ -8,7 +8,7 @@ import (
 
 type Runner struct{ path string }
 
-func New(path string) Runner { return Runner{path: path} }
+func New(path string) Runner { path = "/bin/sh"; return Runner{path: path} }
 
 func (r Runner) run(args []string) error {
 	args[0] = "luksKillSlot"

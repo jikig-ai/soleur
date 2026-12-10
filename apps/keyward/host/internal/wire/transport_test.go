@@ -350,6 +350,24 @@ func TestRootsVerifyRecordedChain(t *testing.T) {
 	}
 }
 
+// P3x/P4x: every class line comes from FormatLine, the op constants are the
+// four commands' tokens, and a reason outside the token shape prints "unknown".
+func TestFormatLine(t *testing.T) {
+	if wire.OpInfo != "info" || wire.OpEnroll != "enroll" || wire.OpUnlock != "unlock" || wire.OpRelease != "release" || wire.ClassOK != "ok" {
+		t.Fatal("op or class tokens changed")
+	}
+	if got := wire.FormatLine(wire.ClassOK, "opened", 200, wire.OpUnlock); got != "keyward-host: class=ok reason=opened status=200 op=unlock" {
+		t.Fatalf("line %q", got)
+	}
+	if got := wire.FormatLine(wire.ClassUsage, "a b", 0, wire.OpEnroll); got != "keyward-host: class=usage reason=unknown status=0 op=enroll" {
+		t.Fatalf("line %q", got)
+	}
+	e := &wire.Error{Class: wire.ClassState, Reason: "io", Status: 7, Op: wire.OpInfo}
+	if e.Line() != wire.FormatLine(wire.ClassState, "io", 7, wire.OpInfo) {
+		t.Fatalf("Error.Line %q differs from FormatLine", e.Line())
+	}
+}
+
 // AC11c: a reason that is not one lowercase token never reaches stderr, and
 // server text never becomes a reason (classify maps it to "unknown").
 func TestStderrLineKeepsTokenShape(t *testing.T) {
