@@ -4,12 +4,12 @@
   "type": "module",
   "private": true,
   "engines": {
-    "node": ">=22.13.0"
+    "node": ">=24.5.0"
   },
   "scripts": {
-    "dev": "esbuild server/index.ts --bundle --platform=node --target=node22 --format=esm --packages=external --outfile=.next/dev-server.mjs && SOLEUR_HOST_PRIVATE_IP=${SOLEUR_HOST_PRIVATE_IP:-10.0.1.10} node .next/dev-server.mjs",
+    "dev": "esbuild server/index.ts --bundle --platform=node --target=node24 --format=esm --packages=external --outfile=.next/dev-server.mjs && SOLEUR_HOST_PRIVATE_IP=${SOLEUR_HOST_PRIVATE_IP:-10.0.1.10} node .next/dev-server.mjs",
     "build": "next build",
-    "build:server": "esbuild server/index.ts --bundle --platform=node --target=node22 --outfile=dist/server/index.cjs --external:next --external:react --external:react-dom --external:@supabase/supabase-js --external:@supabase/ssr --external:ws --external:stripe --external:@anthropic-ai/claude-agent-sdk --external:pino --external:@sentry/nextjs --external:pdfjs-dist --external:@huggingface/transformers --external:onnxruntime-node",
+    "build:server": "esbuild server/index.ts --bundle --platform=node --target=node24 --outfile=dist/server/index.cjs --external:next --external:react --external:react-dom --external:@supabase/supabase-js --external:@supabase/ssr --external:ws --external:stripe --external:@anthropic-ai/claude-agent-sdk --external:pino --external:@sentry/nextjs --external:pdfjs-dist --external:@huggingface/transformers --external:onnxruntime-node",
     "start": "NODE_ENV=production node dist/server/index.cjs",
     "lint": "eslint .",
     "test": "vitest",

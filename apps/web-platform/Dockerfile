@@ -1,6 +1,6 @@
 # Stage 1: Install all dependencies (cached when package files unchanged)
-# node:22-slim @ Node 22.23.4 (CVE-2026-111497 fix); digest rotation tracked in #7288
-FROM node:22-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e2078fd3b14d159fdb5c7279da AS deps
+# node:24-trixie-slim @ Node 24.23.0 LTS (OpenSSL 3.5.9, Debian 13 Trixie OpenSSH_10.0p2, #13769); digest rotation tracked in #7288
+FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS deps
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -43,7 +43,7 @@ RUN ./node_modules/.bin/esbuild next.config.ts --bundle --format=esm --platform=
 # production uses (the Flagsmith identity read, never the env mirror: when Flagsmith does not answer the CLI prints `unresolved` and the
 # synthetic skips the run). node_modules stays external (all prod deps), so the bundle is ~26 kB of app code. An image that predates
 # it is `no_ping reason=probe_absent`, never a `fail`. test/resolve-sandbox-selector.test.ts builds it with THIS line and runs it.
-RUN ./node_modules/.bin/esbuild server/resolve-sandbox-selector-cli.ts --bundle --format=esm --platform=node --target=node22 --packages=external --outfile=infra/lib/resolve-sandbox-selector.mjs
+RUN ./node_modules/.bin/esbuild server/resolve-sandbox-selector-cli.ts --bundle --format=esm --platform=node --target=node24 --packages=external --outfile=infra/lib/resolve-sandbox-selector.mjs
 
 # Stage 3: Global CLI tools (the three `npm install -g` layers the runner needs).
 # A stage of their own, FROM the pinned base image (never from `builder`, whose build ARGs
@@ -52,7 +52,7 @@ RUN ./node_modules/.bin/esbuild server/resolve-sandbox-selector-cli.ts --bundle 
 # that also needs apt, the rolling cli.github.com repo and the Playwright CDN. `runner` is
 # FROM this stage, so the move alone changes no layer; editing an install line re-keys that layer and
 # everything after it once. Tested for structure in test/c4-likec4-version-pin.test.ts.
-FROM node:22-slim@sha256:4b150b48b4116e2a22f2c39cc27025fbf4f153e2078fd3b14d159fdb5c7279da AS cli-tools
+FROM node:24-trixie-slim@sha256:83079001d4ca6bf276035aa1c7b819b9542fc87a858a4fdc52ccc014bbf92143 AS cli-tools
 
 # Install Claude Code CLI (needed by Agent SDK)
 # KEEP IN SYNC with the `@anthropic-ai/claude-code` pin in package.json: the
@@ -120,7 +120,7 @@ FROM cli-tools AS runner
 # `npm ci --omit=dev`, which sits below BUILD_SHA, is tracked as #5055.)
 
 # Install git (workspace provisioning) + bubblewrap/socat (Agent SDK sandbox)
-# ca-certificates: required for git HTTPS clone — node:22-slim omits it (#1645)
+# ca-certificates: required for git HTTPS clone — node:24-trixie-slim omits it (#1645)
 #
 # IMPORTANT: `socat` is load-bearing for the Agent SDK sandbox — not just for
 # networking. The SDK's bwrap argv unconditionally includes socat-backed
@@ -153,6 +153,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # test/dockerfile-git-version-floor.test.ts.
 RUN git --version | awk '{ split($3, v, "."); exit !(v[1] + 0 > 2 || (v[1] + 0 == 2 && v[2] + 0 >= 38)) } END { if (NR == 0) exit 1 }' \
     || { echo "$(git --version 2>&1): git older than 2.38 or unreadable, the safe.bareRepository pin would be inert (#9600)" >&2; exit 1; }
+
+# #13769 build-time PQC runtime floor (ADR-343): require Node >= 24 (client
+# TLSSocket.getEphemeralKeyInfo() ML-KEM group reporting), OpenSSL >= 3.5
+# (X25519MLKEM768), and Debian Trixie openssh-client advertising
+# mlkem768x25519-sha256. Guarded by test/dockerfile-pqc-runtime-floor.test.ts.
+RUN set -e; \
+    node -p 'process.versions.node + " " + process.versions.openssl' \
+      | awk '{ split($1, n, "."); sub(/^v/, "", n[1]); split($2, o, "."); sub(/[^0-9].*/, "", o[2]); ok = (n[1]+0 >= 24 && (o[1]+0 > 3 || (o[1]+0 == 3 && o[2]+0 >= 5))); exit !ok } END { if (NR == 0) exit 1 }' \
+      || { echo "PQC runtime floor failed: need node>=24 and openssl>=3.5 (#13769)" >&2; exit 1; }; \
+    ssh -Q kex | grep -qx 'mlkem768x25519-sha256' \
+      || { echo "PQC runtime floor failed: ssh -Q kex lacks mlkem768x25519-sha256 (#13769)" >&2; exit 1; }
 
 # #9600 agent session identity. The agent env pins GIT_CONFIG_GLOBAL (server/agent-env.ts) so HOME's
 # writable ~/.gitconfig is never read; this root-owned, read-only (bound under /usr) identity-only file
@@ -466,7 +477,7 @@ RUN set -e; \
     all="$(getcap -r /)"; \
     [ -z "$all" ] || { echo "FATAL: unexpected file-cap binaries: $all" >&2; exit 1; }
 
-# Non-root user (UID 1001 avoids collision with node:22-slim's built-in node user at UID 1000)
+# Non-root user (UID 1001 avoids collision with node:24-trixie-slim's built-in node user at UID 1000)
 # With GIT_DATA_STORE_ENABLED=true a workspace's working tree lives at <WORKTREE_ROOT>/<id>, and WORKTREE_ROOT
 # defaults to /var/lib/soleur/worktrees (server/workspace-resolver.ts). On prod/first-boot hosts (#13365,
 # R-PR3-CLAUDE-MOUNT), /var/lib/soleur/worktrees and /home/soleur/.claude are bind-mounted from disjoint

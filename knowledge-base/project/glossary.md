@@ -1,5 +1,5 @@
 ---
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-10
 review_cadence: biannual
 ---
 
@@ -73,13 +73,13 @@ Two senses; say which one.
   negotiated: the domain rows and their matching signals in
   `plugins/soleur/skills/brainstorm/references/brainstorm-domain-config.md` §Lane Inference.
   Inference picks the lane; it does not invent one.
-- _Ratchet lane_ — the fast pre-ready net that runs the cheap repo-global ratchets on a scratch merge
-  of the branch with `origin/main`, ending in a `RATCHET_LANE verdict=` line. Defined in the header of
-  `scripts/pre-push-ratchet-lane.sh`; consumed as the last guard before `gh pr ready` in
-  `plugins/soleur/skills/ship/references/ready-run-wait.md` §Last guard. It is not the merge gate.
+- _Ratchet lane_ — the fast pre-ready net of cheap repo-global ratchets: the header of
+  `scripts/pre-push-ratchet-lane.sh`, consumed before `gh pr ready` in
+  `plugins/soleur/skills/ship/references/ready-run-wait.md`. Not the merge gate (ADR-183).
 
-_Avoid_: calling the ratchet lane "the battery". The battery is the affected-tests run
-(`plugins/soleur/scripts/affected-tests.sh`); the lane is a different, much smaller thing.
+_Avoid_: calling the ratchet lane "the battery". The battery is a `scripts/test-all.sh` run —
+affected by default, full on a runner-changed degrade or `--full` (the runner's `--help`, Modes);
+the lane is a different, much smaller thing.
 
 **Shard**:
 A registered slice of the test corpus that the runner can execute on its own — a `TEST_GROUP` whose
@@ -97,6 +97,23 @@ A pinned number that may only move in the direction that reduces it, read from t
 diff cannot raise its own limit. `scripts/lint-skill-body-budget.py` carries the canonical statement
 in its module docstring — the ceiling rows, why the base and not the working tree, and _one-sided by
 design_. A guard that reds when a count falls is not a ratchet; it is a pin.
+
+**Seat**:
+One reviewer's slot in a review panel or fix round. A seat's registry leaf name and its spawnable
+agent id are not interchangeable, and some seats have no agent id at all;
+`plugins/soleur/skills/review/scripts/fix-round-seats.sh` (header, "LEAF→SPAWNABLE-ID MAPPING IS NOT
+UNIFORM") settles which is which; the Review-Evidence `seats=` field is specified in
+`plugins/soleur/skills/review/references/review-evidence-comment.md`.
+_Avoid_: writing a seat list from the planned roster or from memory; derive it from the seats that
+returned output.
+
+**runner-changed (degrade)**:
+The affected-tests fallback that turns a selected run of `scripts/test-all.sh --affected` into a full
+run because the diff edits the runner or the edge index. Defined in `scripts/lib/test-affected-paths.sh`
+(header, SELF-INCLUSION, with the registration-only exception, ADR-242 decision 20); the expected
+duration is stated in the degrade banner (`scripts/test-all.sh --help`, RUNNER EDITS).
+_Avoid_: "the battery failed" for a run killed after a full degrade; say the full gate did not finish
+and name the suites that never started.
 
 **WORM**:
 Write-once-read-many, in two distinct local shapes:
@@ -179,23 +196,6 @@ item (a)) settles which waits are legitimate; used in one-shot, work, ship
 seat-wait closing form is in `plugins/soleur/skills/review/SKILL.md` (the report-only seat rule).
 _Avoid_: reading a wait on the session's own background agents or review seats as not a legitimate
 stop (#13391).
-
-**Seat**:
-One reviewer's slot in a review panel or fix round. The word names three different strings that are
-not interchangeable: the leaf name in the registry, the spawnable agent id, and the artifact file name.
-`plugins/soleur/skills/review/scripts/fix-round-seats.sh` (header, "LEAF→SPAWNABLE-ID MAPPING IS NOT
-UNIFORM") settles which is which; the Review-Evidence field that carries seat names is in
-`plugins/soleur/skills/review/references/review-evidence-comment.md`.
-_Avoid_: writing a seat list from the planned roster or from memory; derive it from the artifacts the
-panel produced.
-
-**runner-changed (degrade)**:
-The affected-tests fallback that turns a selected run into a FULL run because the diff edits the runner
-or the edge index. Defined in `scripts/lib/test-affected-paths.sh` (header paragraph SELF-INCLUSION,
-with the registration-only exception, ADR-242 decision 20). The announced estimate is printed in the
-battery's first lines.
-_Avoid_: "the battery failed" for a run that was killed after a FULL degrade; say that the FULL gate
-did not finish, and name which suites never started.
 
 **fix round**:
 One report-only seat spawn over the fix diff since the panel snapshot, after the full panel. Defined in
