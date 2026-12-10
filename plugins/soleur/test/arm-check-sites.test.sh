@@ -622,7 +622,7 @@ row M22b A3 m22b 'rev-list --first-parent'
 row M22c A3 m22c '|last // ""'
 row M22d A3 m22d 'length==1'
 row M22e A3 m22e '^Review-Evidence: head='
-row M22f A3 m22f 'canonical check fragment missing'
+row M22f A3 m22f '(?<h>[0-9a-f]{40})'
 row M23 A5 m23 'monitor-pr-checks.sh not-armed line does not name plugins/soleur/skills/ship'
 row M24a A1 m24a 'product-roadmap/SKILL.md:'
 row M24b A1 m24b 'ship/SKILL.md:'
@@ -738,8 +738,8 @@ SC_GEN="$SC_PLUGIN_ROOT/skills/review/scripts/review-seats-token.sh"
 sc_gen() { bash "$SC_GEN" "$@"; }
 SC_SEATS=$(sc_gen --seats 'security-sentinel,code-quality-analyst' --agents-ran 2) || { echo "[FATAL] the real seats generator failed: $SC_GEN" >&2; exit 2; }
 SC_URL='https://github.com/example-org/example-repo/pull/7#issuecomment-1001'
-sc_line() { # <head> <coverage> <n> [seats field, default the generator's two-seat line] : the template's first line
-  printf 'Review-Evidence: head=%s; soleur:review ran; coverage=%s; tier=aggregate pattern; %s; missing=none; domain-ruling=none; unresolved-P1-P2=%s; merge gate = agent review + green CI; no human approval required for non-production-mutating changes\n' "$1" "$2" "${4-$SC_SEATS}" "$3"
+sc_line() { # <head> <coverage> <n> [seats field, default the generator's two-seat line] [missing value, default none] : the template's first line
+  printf 'Review-Evidence: head=%s; soleur:review ran; coverage=%s; tier=aggregate pattern; %s; missing=%s; domain-ruling=none; unresolved-P1-P2=%s; merge gate = agent review + green CI; no human approval required for non-production-mutating changes\n' "$1" "$2" "${4-$SC_SEATS}" "${5-none}" "$3"
 }
 # sc_row <id> <want: ok|bad|unread> <remote head> <setup fn> [reason substring] [posted URL]
 # The posted comment is id 1001 on PR 7; setup writes the bodies. ok exits 0, bad exits 1, unread exits 2.
@@ -777,8 +777,8 @@ sc_noread()   { :; }   # no 1001.body: both reads 404
 sc_otherpr()  { sc_valid "$1"; echo 'https://api.github.com/repos/example-org/example-repo/issues/17' > "$1/1001.issue"; }
 sc_prfail()   { sc_valid "$1"; : > "$1/pr-fail"; }
 # --- seats= rows (SC16-SC26): the value is validated against the registry and, when HEAD carries one, the trailer's N ---
-# sc_post <dir> <seats field> [trailer value line(s)]: a full, unresolved-0 comment with the given seats field.
-sc_post() { sc_line "$SC_TRAILER" full 0 "$2" > "$1/1001.body"; cp "$1/1001.body" "$1/latest.body"; if [[ -n "${3-}" ]]; then printf '%s\n' "$3" > "$1/trailer"; fi; return 0; }
+# sc_post <dir> <seats field> [trailer value line(s)] [missing value]: a full, unresolved-0 comment with the given seats field.
+sc_post() { sc_line "$SC_TRAILER" full 0 "$2" "${4-none}" > "$1/1001.body"; cp "$1/1001.body" "$1/latest.body"; if [[ -n "${3-}" ]]; then printf '%s\n' "$3" > "$1/trailer"; fi; return 0; }
 sc_s16() { sc_post "$1" "$SC_SEATS" 'full 2/2 agents'; }
 sc_s17() { sc_post "$1" "$(sc_gen --seats 'security-sentinel,code-quality-analyst' --fix-round-seats 'performance-oracle,typescript-reviewer' --agents-ran 2)" 'full 2/2 agents'; }
 sc_s18() { sc_post "$1" "$(sc_gen --seats '' --agents-ran 0)" 'inline-fallback 0/11 agents'; }
@@ -786,10 +786,19 @@ sc_s16b() { sc_post "$1" "$(sc_gen --seats 'test-design-reviewer,agent-native-re
 sc_s19a() { sc_post "$1" "$SC_SEATS"; }
 sc_s19b() { sc_post "$1" "$SC_SEATS" 'unknown'; }
 sc_s19c() { sc_post "$1" "$SC_SEATS" $'full 2/2 agents\ndegraded 1/2 agents'; }
+sc_s19g() { sc_post "$1" "$SC_SEATS" $'full 2/2 agents\nfull 2/2 agents'; }
 sc_s19d() { sc_post "$1" "$SC_SEATS" 'sequential-fallback 5/5 agents'; }
 sc_s19e() { sc_post "$1" "$SC_SEATS" 'reduced 9/11 agents'; }
 sc_s19f() { sc_post "$1" "$SC_SEATS" 'full 3/3 agents'; }
-sc_s20() { sc_post "$1" 'seats=security-sentinel, observability-coverage-reviewer' 'full 2/2 agents'; }
+sc_s20() { sc_post "$1" 'seats=security-sentinel, made-up-reviewer' 'full 2/2 agents'; }
+sc_s20b() { sc_post "$1" "$(sc_gen --seats 'security-sentinel,nextjs-react,observability-coverage-reviewer,legal-compliance-auditor' --agents-ran 4)" 'full 4/4 agents'; }
+sc_s21a() { sc_post "$1" "$SC_SEATS" 'escalated 2/2 agents'; }
+sc_s21b() { sc_post "$1" "$SC_SEATS" 'escalated 3/3 agents'; }
+sc_s21c() { sc_post "$1" "$SC_SEATS" 'full 08/8 agents'; }
+sc_s21d() { sc_post "$1" "$SC_SEATS" 'full 1234567/9 agents'; }
+sc_s22a() { sc_post "$1" "$SC_SEATS" 'full 2/2 agents' 'code-quality-analyst'; }
+sc_s22b() { sc_post "$1" "$SC_SEATS" 'full 2/2 agents' 'git-history-analyzer, performance-oracle'; }
+sc_s22c() { sc_post "$1" "$(sc_gen --seats 'security-sentinel,code-quality-analyst' --fix-round-seats 'performance-oracle' --agents-ran 2)" 'full 2/2 agents' 'performance-oracle'; }
 sc_s23() { sc_post "$1" 'seats=security-sentinel, code-quality-analyst, performance-oracle' 'full 2/2 agents'; }
 sc_s24d() { sc_post "$1" "$SC_SEATS; $SC_SEATS" 'full 2/2 agents'; }
 sc_s24e() { sc_line "$SC_TRAILER" full 0 | sed 's/ seats=[^;]*;//' > "$1/1001.body"; cp "$1/1001.body" "$1/latest.body"; printf '%s\n' 'full 2/2 agents' > "$1/trailer"; }
@@ -801,6 +810,7 @@ sc_s25d() { sc_s16 "$1"; mkdir -p "$1/junkroot/skills/review/scripts" && printf 
 # The proposal-13751-04 first comment's seat line (eleven names, the count matched; two were never main-panel seats and one is no registry leaf).
 SC_REPLAY='seats=architecture-strategist, security-sentinel, code-quality-analyst, test-design-reviewer, pattern-recognition-specialist, code-simplicity-reviewer, data-integrity-guardian, performance-oracle, agent-native-reviewer, observability-coverage-reviewer, user-impact-reviewer'
 sc_s26() { sc_post "$1" "$SC_REPLAY" 'full 11/11 agents'; }
+sc_s26b() { sc_post "$1" "${SC_REPLAY/observability-coverage-reviewer/made-up-reviewer}" 'full 11/11 agents'; }
 sc_row SC1-valid-full ok "$SC_TRAILER" sc_valid
 sc_row SC2-degraded-honest ok "$SC_TRAILER" sc_degraded
 sc_row SC3-unpushed-trailer-head ok "$SC_PARENT" sc_valid
@@ -822,11 +832,20 @@ sc_row SC17-generated-with-fix-rounds-clause ok "$SC_TRAILER" sc_s17 'seat-count
 sc_row SC18-none-count-zero ok "$SC_TRAILER" sc_s18 'seat-count=0'
 sc_row SC19-no-trailer-unchecked ok "$SC_TRAILER" sc_s19a 'seat-count=unchecked'
 sc_row SC19b-trailer-unknown-unchecked ok "$SC_TRAILER" sc_s19b 'seat-count=unchecked'
-sc_row SC19c-trailer-multi-value-unchecked ok "$SC_TRAILER" sc_s19c 'seat-count=unchecked'
+sc_row SC19c-trailer-multi-value-refused bad "$SC_TRAILER" sc_s19c 'seats: duplicate-coverage-trailer'
+sc_row SC19g-trailer-same-value-twice-refused bad "$SC_TRAILER" sc_s19g 'seats: duplicate-coverage-trailer'
 sc_row SC19d-trailer-sequential-fallback-unchecked ok "$SC_TRAILER" sc_s19d 'seat-count=unchecked'
 sc_row SC19e-trailer-reduced-unchecked ok "$SC_TRAILER" sc_s19e 'seat-count=unchecked'
 sc_row SC19f-trailer-count-differs bad "$SC_TRAILER" sc_s19f 'seats: count=2 expected=3'
-sc_row SC20-unknown-token-main bad "$SC_TRAILER" sc_s20 'seats: unknown-seat:observability-coverage-reviewer'
+sc_row SC20-unknown-token-main bad "$SC_TRAILER" sc_s20 'seats: unknown-seat:made-up-reviewer'
+sc_row SC20b-allow-listed-seats-accepted ok "$SC_TRAILER" sc_s20b 'seat-count=4'
+sc_row SC21a-trailer-escalated-checked ok "$SC_TRAILER" sc_s21a 'seat-count=2'
+sc_row SC21b-trailer-escalated-count-differs bad "$SC_TRAILER" sc_s21b 'seats: count=2 expected=3'
+sc_row SC21c-trailer-count-leading-zero-refused bad "$SC_TRAILER" sc_s21c 'seats: trailer-count-malformed'
+sc_row SC21d-trailer-count-over-long-refused bad "$SC_TRAILER" sc_s21d 'seats: trailer-count-malformed'
+sc_row SC22a-seat-in-seats-and-missing bad "$SC_TRAILER" sc_s22a 'seats: seat-in-missing'
+sc_row SC22b-seats-and-missing-disjoint ok "$SC_TRAILER" sc_s22b 'seat-count=2'
+sc_row SC22c-fix-round-seat-also-missing bad "$SC_TRAILER" sc_s22c 'seats: seat-in-missing'
 sc_row SC23-fix-round-seat-moved-into-main bad "$SC_TRAILER" sc_s23 'seats: count=3 expected=2'
 sc_row SC24d-two-seats-fields bad "$SC_TRAILER" sc_s24d 'seats: malformed'
 sc_row SC24e-no-seats-field bad "$SC_TRAILER" sc_s24e 'seats: malformed'
@@ -835,7 +854,10 @@ sc_row SC25a-plugin-root-unset unread "$SC_TRAILER" sc_s25a 'Base directory'
 sc_row SC25b-checker-script-absent unread "$SC_TRAILER" sc_s25b 'Base directory'
 sc_row SC25c-checker-prints-nothing unread "$SC_TRAILER" sc_s25c 'Base directory'
 sc_row SC25d-checker-prints-no-verdict unread "$SC_TRAILER" sc_s25d 'Base directory'
-sc_row SC26-replay-11413-seat-line bad "$SC_TRAILER" sc_s26 'seats: unknown-seat:observability-coverage-reviewer'
+# The replayed first comment names eleven well-formed seats and the count matches, so the check passes it: it proves
+# vocabulary and count, not which seats returned. Swapping one name for a non-seat is what it refuses.
+sc_row SC26-replay-11413-seat-line-is-well-formed ok "$SC_TRAILER" sc_s26 'seat-count=11'
+sc_row SC26b-replay-with-a-made-up-seat bad "$SC_TRAILER" sc_s26b 'seats: unknown-seat:made-up-reviewer'
 
 # ── posting block: the template that pastes the seats value must call the generator, stop on its failure, and paste it ──
 # `${SEATS:?}` and `|| exit 1` are the whole behaviour change of the generator: reverting the block to a typed `seats=`
@@ -852,14 +874,42 @@ PY
 }
 tw_row() { # <id> <want: ok|red> <file>
   CASES_RUN=$((CASES_RUN + 1))
-  local id="$1" want="$2" b got=red
-  b=$(tw_block "$3") || { fail "$id posting-block extractor failed"; return; }
-  if grep -qE '^SEATS=\$\(bash .*review-seats-token\.sh .*\) \|\| exit 1$' <<<"$b" && grep -qF '${SEATS:?}' <<<"$b"; then got=ok; fi
+  local id="$1" want="$2" b gl got=red
+  b=$(tw_block "$3") || { fail "$id posting block extractor failed"; return; }
+  gl=$(grep -E '^gh pr comment ' <<<"$b")
+  # The SEATS= line derives the value; the one `gh pr comment ... --body` line must paste it where `seats=` stands and
+  # type no `seats=` of its own. A `${SEATS:?}` left in a comment or another line does not count.
+  if grep -qE '^SEATS=\$\(bash .*review-seats-token\.sh .*\) \|\| exit 1$' <<<"$b" && [[ -n "$gl" && "$(wc -l <<<"$gl")" -eq 1 ]] \
+     && grep -qF -- '; ${SEATS:?}; missing=' <<<"$gl" && ! grep -qF 'seats=' <<<"$gl"; then got=ok; fi
   if [[ "$got" == "$want" ]]; then pass "$id posting block is $got (want $want)"; else fail "$id posting block is $got, want $want"; fi
+}
+tw_mutant() { # <out> <mode>: a sandbox copy of $CANON with the posting block altered; the tree is never touched
+  MODE="$2" python3 -I - "$REPO_ROOT/$CANON" "$1" <<'MUTPY'
+import os, sys
+mode = os.environ["MODE"]
+out = []
+for line in open(sys.argv[1], encoding="utf-8").read().split("\n"):
+    if line.startswith("gh pr comment "):
+        if mode == "typed-body-comment-keeps-paste":
+            # the typed seats= is back, and the paste survives only as a comment line
+            out.append(line.replace("${SEATS:?}", "seats=<agents that returned>")); out.append("# ${SEATS:?}"); continue
+        if mode == "typed-beside-paste":
+            line = line.replace("${SEATS:?}", "seats=typed; ${SEATS:?}")
+        if mode == "paste-dropped":
+            line = line.replace("${SEATS:?}", "none")
+    out.append(line)
+open(sys.argv[2], "w", encoding="utf-8").write("\n".join(out))
+MUTPY
 }
 tw_row TW1-posting-block-uses-generator ok "$REPO_ROOT/$CANON"
 mkdir -p "$SANDBOX/tw" && sed -e 's/^SEATS=\$(bash .*$/SEATS=typed-from-memory/' "$REPO_ROOT/$CANON" > "$SANDBOX/tw/mutant.md"
 tw_row TW1b-typed-seats-mutant-reds red "$SANDBOX/tw/mutant.md"
+tw_mutant "$SANDBOX/tw/mutant-c.md" typed-body-comment-keeps-paste
+tw_row TW1c-typed-body-with-paste-in-a-comment-reds red "$SANDBOX/tw/mutant-c.md"
+tw_mutant "$SANDBOX/tw/mutant-d.md" typed-beside-paste
+tw_row TW1d-typed-seats-beside-the-paste-reds red "$SANDBOX/tw/mutant-d.md"
+tw_mutant "$SANDBOX/tw/mutant-e.md" paste-dropped
+tw_row TW1e-paste-dropped-from-the-body-reds red "$SANDBOX/tw/mutant-e.md"
 
 # ── arm check: the evidence head capture takes 40 hex only ─────────────────────────────────────────────────────
 # The jq expression is cut from the canonical arm-check fence itself (never retyped) and run by the real jq over a
@@ -884,7 +934,7 @@ ac_row AC3-thirty-nine-hex-selects-nothing "${SC_TRAILER:0:39}" ''
 echo
 echo "passes=$passes fails=$fails cases=$CASES_RUN"
 # The floor is a multi-line block with its bound directly above, so guard-vacuity-floor can build its mutant.
-MIN_CASES=122  # 72 mutation rows + 10 harness rows + 35 self-check rows (15 format-parse + 20 seats= rows SC16-SC26) + 2 posting-block rows + 3 arm-check capture rows, raised in the same edit that adds a row
+MIN_CASES=135  # 72 mutation rows + 10 harness rows + 45 self-check rows (15 format-parse + 30 seats= rows SC16-SC26) + 5 posting-block rows + 3 arm-check capture rows, raised in the same edit that adds a row
 if (( CASES_RUN < MIN_CASES )); then
   printf '[FATAL] only %s rows ran (want >= %s)\n' "$CASES_RUN" "$MIN_CASES" >&2
   exit 1

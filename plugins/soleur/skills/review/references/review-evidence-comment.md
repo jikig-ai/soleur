@@ -42,7 +42,7 @@ SEATS=$(bash "${CLAUDE_PLUGIN_ROOT}"/skills/review/scripts/review-seats-token.sh
 gh pr comment <number> --body "Review-Evidence: head=<full sha reviewed>; soleur:review ran; coverage=<full|degraded|partial-by-ruling>; tier=<resolved tier>; ${SEATS:?}; missing=<names or none>; domain-ruling=<none|CLO|CTO>; unresolved-P1-P2=<n>; merge gate = agent review + green CI; no human approval required for non-production-mutating changes"
 ```
 
-The generator prints one of three shapes, `seats=a, b, c`, `seats=none`, or `seats=a, b, c + fix rounds (x, y)` (the clause lists seats that ran only in a fix round via `--fix-round-seats` and never counts toward `--agents-ran`), and exit 2 stops the post; the accepted name forms and every refusal are in the header of [review-seats-token.sh](../scripts/review-seats-token.sh). `--agents-ran` is mandatory and must equal the main-list count (`0` prints `seats=none`). The lens-only seat `nextjs-react` (a seat of `review.workflow.js` that is not a registry leaf) is accepted; `observability-coverage-reviewer` and `legal-compliance-auditor` are refused (exit 2) until #13919 registers them. The check below proves the value is well formed, names only registry seats and matches the trailer count; it does not prove a seat ran. A registry change is checked by the registry of the plugin root the block runs from, so run the block with the checkout's plugin root for a PR that extends the registry.
+The generator prints one of three shapes, `seats=a, b, c`, `seats=none`, or `seats=a, b, c + fix rounds (x, y)` (the clause lists seats that ran only in a fix round via `--fix-round-seats` and never counts toward `--agents-ran`), and exit 2 stops the post; the accepted name forms and every refusal are in the header of [review-seats-token.sh](../scripts/review-seats-token.sh). `--agents-ran` is mandatory and must equal the main-list count (`0` prints `seats=none`). Three seats of `review.workflow.js` are not registry leaves and are accepted from a closed list, counted in `--agents-ran` and printed after the leaves in this order: `nextjs-react`, `observability-coverage-reviewer`, `legal-compliance-auditor` (#13919 registers them as leaves). On an unknown name (exit 2) run `fix-round-seats.sh --print-registry` for the valid names; an agent id resolves with `--resolve-seat`. The check below proves vocabulary and count, not which seats returned. A registry change is checked by the registry of the plugin root the block runs from, so run the block with the checkout's plugin root for a PR that extends the registry.
 
 Then check the posted comment's format. `gh pr comment` prints the new comment's URL: replace `POSTED_URL` with it
 and run this block from the same checkout, before any new commit. It reads that comment by its id, never the latest
@@ -53,10 +53,17 @@ checkout), and checks the first line only: `head=` is the full 40-hex reviewed h
 `review-seats-token.sh --check`: only the pinned grammar, every token (main list and clause) a `fix-round-seats.sh`
 registry leaf, no seat twice or in both lists, and, when HEAD carries a `Reviewed-Coverage: <mode> N/M agents` trailer
 (the modes are those of `emit-review-trailer.sh`, which the block's `sed -nE` mirrors), a main list of exactly N seats.
-HEAD is read as the trailer commit, so a second pass whose emit skipped because HEAD is the earlier pass's trailer commit
-is compared with that earlier N; regenerate against that N or add a commit before posting. HEAD with no such trailer
-(a commit after an earlier trailer commit, `unknown`, `sequential-fallback`, `reduced`, a fix-round commit, or several
-values) prints `seat-count=unchecked` in the `ok` line, so the missing count check is disclosed, not silent. It does not run the arm check below: the trailer commit
+HEAD is read as the trailer commit, so a second pass whose emit skipped because the branch already carries a trailer is
+compared with the earlier pass's N. Re-emit the trailer for this pass first: `emit-review-trailer.sh` prints that it
+skipped and says to supersede by hand, so commit a trailers-only final paragraph with this pass's
+`Reviewed-Coverage: <mode> N/M agents` (see Stacked branch above), so that HEAD's N is this pass's count, then generate
+with that same N. Never add an unrelated commit to dodge the check. A HEAD message with more than one `Reviewed-Coverage:` line
+is `bad: seats: duplicate-coverage-trailer`, and a trailer count with a leading zero or over six digits is
+`bad: seats: trailer-count-malformed`. A seat in the main list or the clause that `missing=` also names is
+`bad: seats: seat-in-missing`. HEAD with no such trailer (a commit after an earlier trailer commit, `unknown`,
+`sequential-fallback`, `reduced` or a fix-round commit) prints `seat-count=unchecked` in the `ok` line, so the missing
+count check is disclosed, not silent: on `seat-count=unchecked` the post is allowed and stands, and the disclosure stays
+in the comment's check line, never a reason to repost or commit. It does not run the arm check below: the trailer commit
 is not pushed yet, so the arm check would refuse an honest comment here; the arm check still runs at every arm site.
 A degraded `coverage` or a nonzero `unresolved-P1-P2` passes this block, because an honest comment is well-formed.
 
@@ -69,10 +76,13 @@ IU=$(printf '%s\n' "$R" | head -n 1); B=$(printf '%s\n' "$R" | tail -n +2); [ -n
 case "$IU" in */issues/"$PR") ;; *) echo "EVIDENCE_FORMAT bad: comment-not-on-pr; comment=${CID}; issue_url=${IU:-none}; pr=${PR}"; exit 1 ;; esac
 L=$(printf '%s\n' "$B" | head -n 1 | tr -d '\r'); EH=$(printf '%s\n' "$L" | sed -n 's/^Review-Evidence: head=\([0-9a-f]\{40\}\); .*/\1/p')
 SV=$(printf '%s\n' "$L" | sed -n 's/^Review-Evidence: head=[0-9a-f]\{40\}; .*; seats=\([^;]*\); missing=.*/\1/p'); SN=$(printf '%s\n' "$L" | grep -o 'seats=' | wc -l)
-TR=$(git log -1 --format='%(trailers:key=Reviewed-Coverage,valueonly)'); TL=$(printf '%s\n' "$TR" | sed -n '/./p')
-case "$TL" in *$'\n'*) N= ;; *) N=$(printf '%s\n' "$TL" | sed -nE 's/^(full|degraded|escalated|inline-fallback) ([0-9]+)\/[0-9]+ agents.*$/\2/p') ;; esac
-SR=$(bash "${CLAUDE_PLUGIN_ROOT}"/skills/review/scripts/review-seats-token.sh --check "$SV" ${N:+--expect-count "$N"} 2>/dev/null); [ "$SN" -eq 1 ] || SR='bad: malformed'
+MV=$(printf '%s\n' "$L" | sed -n 's/^Review-Evidence: head=[0-9a-f]\{40\}; .*; seats=[^;]*; missing=\([^;]*\); .*/\1/p')
+TR=$(git log -1 --format='%(trailers:key=Reviewed-Coverage,valueonly)'); TL=$(printf '%s\n' "$TR" | sed -n '/./p'); TB=
+case "$TL" in *$'\n'*) N=; TB='bad: duplicate-coverage-trailer' ;; *) N=$(printf '%s\n' "$TL" | sed -nE 's/^(full|degraded|escalated|inline-fallback) ([0-9]+)\/[0-9]+ agents.*$/\2/p') ;; esac
+[ -z "$N" ] || printf '%s\n' "$N" | grep -qxE '0|[1-9][0-9]{0,5}' || { N=; TB='bad: trailer-count-malformed'; }
+SR=$(bash "${CLAUDE_PLUGIN_ROOT}"/skills/review/scripts/review-seats-token.sh --check "$SV" --missing "$MV" ${N:+--expect-count "$N"} 2>/dev/null); [ "$SN" -eq 1 ] || SR='bad: malformed'
 case "$SR" in "ok count="*|"bad: "*) ;; *) echo "EVIDENCE_FORMAT unread: the seats checker gave no verdict; root=[${CLAUDE_PLUGIN_ROOT}]; the root is only the path the loader printed or a Skill Base directory line cut at its last /skills/, never a repo, PR or tool-text path and never guessed; fix it and run this block again; do not post again"; exit 2 ;; esac
+[ -z "$TB" ] || SR="$TB"
 SW=; case "$SR" in "ok count="*) ;; *) SW="seats: ${SR#bad: }; " ;; esac
 [ -n "$EH" ] && [ "$EH" = "$RH" ] && [ "$(printf '%s\n' "$L" | grep -o 'coverage=' | wc -l)" -eq 1 ] && [ "$(printf '%s\n' "$L" | grep -o 'unresolved-P1-P2=' | wc -l)" -eq 1 ] && [ -z "$SW" ] && echo "EVIDENCE_FORMAT ok: comment ${CID}; seat-count=${N:-unchecked}" \
   || { echo "EVIDENCE_FORMAT bad: ${SW}comment=${CID}; reviewed=${RH:-none}; first-line=${L:-empty}"; exit 1; }
@@ -88,8 +98,9 @@ guessed). The comment may well exist, so substitute the URL, fix the root or ret
 `unread` after substituting the URL ends the check: report the URL and the line, and stop; the arm check still gates. On
 `EVIDENCE_FORMAT bad` (exit 1), post the comment again from the template, once, and run the block on the new URL; on
 `bad: seats: <reason>` regenerate the token with `review-seats-token.sh` from the seats that actually returned (a
-reason `unknown-seat:<name>` names a name that is no registry leaf, `count=<k> expected=<n>` a list that is not the
-`--agents-ran` count), never edit the printed value by hand;
+reason `unknown-seat:<name>` names a name that is no registry leaf or accepted lens seat, `count=<k> expected=<n>` a list
+that is not the `--agents-ran` count; a `seat-in-missing` seat goes in one field only), never edit the printed value by
+hand; `duplicate-coverage-trailer` and `trailer-count-malformed` name HEAD's trailer, so supersede it as above;
 `bad: comment-not-on-pr` means the comment landed on another PR (or the URL names one), so post it with this PR's
 number. A second `EVIDENCE_FORMAT bad` stops: report both URLs and the printed first lines, and post no third
 comment. **Why:** CTO rulings D11, F10 and R1, 2026-12-08: the arm check reads the remote head, which does not hold

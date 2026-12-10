@@ -19,15 +19,25 @@
 # own trigger and the two never fire each other):
 #   test-affected-kb-consumers — fires only when a registered suite in the diff
 #     GAINS a knowledge-base/ read or a declared input moved.
-#   grep-q-pipe-guard (#13751) — fires when the branch ADDS a suite file (a new
-#     *.test.sh can mint a producer-join pair the guard must judge) or a MODIFIED
-#     suite gains a line that DEFINES a doppler/ssh/gh/terraform stub (function
-#     opener, or a heredoc/redirect/stub-helper writing a path ending /<verb>).
-#     Comment lines and removed lines never fire. Blind spots, by design: a shim
-#     built in a loop over verb names carries no literal definition line, and a
-#     producer-side edit (a `| gh ...` line added to a non-suite file) mints no
-#     added suite or stub line. The trigger scope is settled by CTO ruling; CI
-#     selects the guard suite by its own edge selection (a tracked-code path
+#   grep-q-pipe-guard (proposal 13751-02) — fires when the branch ADDS a suite
+#     file (a new *.test.sh can mint a producer-join pair the guard must judge),
+#     DELETES a suite-shaped path (`deleted-suite:<path>`: a join row naming it
+#     goes stale, a guaranteed guard red), or a MODIFIED suite gains a line that
+#     DEFINES a doppler/ssh/gh/terraform stub (function opener, a
+#     heredoc/redirect writing a path ending /<verb>, or a `*stub <verb>` helper
+#     call at any position). Comment lines and removed lines never fire. Every
+#     added-line read is `--text --no-ext-diff --no-textconv` (a NUL byte or a
+#     `-diff` attribute must not blind it) and literal-pathspec.
+#     Blind spots, by design (the lane does not claim the sweep verdict; CI runs
+#     the guard and owns it): a shim built in a loop over verb names carries no
+#     literal definition line; a producer-side edit (a `| gh ...` line added to a
+#     non-suite file) mints no added suite or stub line; a stub defined in a
+#     sourced NON-suite helper (G1-2) and a deleted producer are not read; a bare
+#     `| grep -q` added anywhere (G1-5) changes the sweep verdict without minting
+#     a producer-join pair; `ci-deploy-test-NN-*.sh` fragments and one-hop sourced
+#     libs (the guard's own second split-suite layout) are not admitted. The
+#     trigger scope is settled by CTO ruling (#13916 plan, review-panel rows);
+#     CI selects the guard suite by its own edge selection (a tracked-code path
 #     moved), not by this trigger, so the lane is a subset of what CI can catch.
 #   Any OTHER conditional name is not silently skipped: it fires with
 #   `trigger=unknown-member-trigger:<name>` (fail toward coverage).
@@ -36,7 +46,9 @@
 # scripts/lib/, the libs test-all.sh sources), its runner-changed substring
 # fallback, and its no-merge-base fallback; the lane matches none of those, and
 # skips `knowledge-base/` by name. CI selects the member by the runner's own
-# `--affected` selection, which the lane trigger only approximates.
+# `--affected` selection, which the lane trigger only approximates. With no merge
+# base this member SKIPs (reason=no-merge-base, by ruling) where grep-q-pipe-guard
+# fires; the receipt names the cause rather than a bare no-trigger.
 #
 # RECEIPT. One `RATCHET_LANE member=<name> tier=<t> verdict=<v> seconds=<n>` line
 # per member, a `RATCHET_LANE merge=<state>` line, and a terminal
@@ -466,20 +478,37 @@ kb_input_hit() {
   esac
 }
 
-# pipe_guard_reason — the grep-q-pipe-guard member's trigger (#13751). Prints WHY
-# and returns 0 when the branch ADDS a suite file or a modified suite gains a line
-# defining a doppler/ssh/gh/terraform stub; rc 1 = no trigger. Every read is a FILE
+# suite_shaped <path> [plain] — rc 0 when <path> is suite text a trigger reads: a
+# sourced fragment of a split suite (#13099), or is_suite_file. With a second
+# argument, a plain *.test.sh basename also counts, which is_suite_file rejects
+# under a lib/ dir: the pipe-guard member (a new or edited lib/*.test.sh can mint
+# a producer-join pair) passes it; the kb arm does not (a lib/ suite is a sourced
+# helper there). One predicate for the added, deleted and modified loops, so a
+# widening cannot reach one loop and miss another.
+suite_shaped() {
+  [[ "$1" == tests/scripts/argv-bearer-sweep/*.sh ]] && return 0
+  [[ -n "${2:-}" && "${1##*/}" == *.test.sh ]] && return 0
+  is_suite_file "$1"
+}
+
+# pipe_guard_reason — the grep-q-pipe-guard member's trigger (proposal 13751-02).
+# Prints WHY and returns 0 when the branch ADDS a suite file, DELETES a
+# suite-shaped path, or a modified suite gains a line defining a
+# doppler/ssh/gh/terraform stub; rc 1 = no trigger. Every read is a FILE
 # operand, never `producer | grep -q` (SIGPIPE under pipefail, the class the member
 # itself guards). A diff that cannot be read, or a missing merge base, fires the
-# member (fail toward coverage).
+# member (fail toward coverage). Per-file diffs are --text (a NUL byte or a `-diff`
+# attribute makes git print `Binary files differ` with no `+` lines),
+# --no-ext-diff/--no-textconv (no configured driver rewrites the text), and
+# --literal-pathspecs (a branch-controlled name is a path, never pathspec magic);
+# every grep over a diff is `-a` for the same NUL reason.
 pipe_guard_reason() {
   if [[ -z "$BASE" ]]; then printf 'no-merge-base'; return 0; fi
-  local bf V pat_fn pat_fn2 pat_path pat_help
+  local bf V pat_fn pat_fn2 pat_path pat_help pat_unhelp
   assert_fixture_dir "$PARENT"
   # (1) every ADDED path, NUL-safe and rename-free. A new suite can mint a
-  # producer-join pair; the two-part shape condition mirrors the kb arm (#13099
-  # fragments are suite text) plus a plain *.test.sh basename, which is_suite_file
-  # rejects under a lib/ dir.
+  # producer-join pair; the shape condition is suite_shaped with the plain
+  # *.test.sh term.
   if ! git -C "$REPO_ROOT" diff -z --no-renames --diff-filter=A --name-only "$BASE" HEAD \
       > "$PARENT/branch-added.nul"; then
     printf 'added-diff-error'; return 0
@@ -487,14 +516,27 @@ pipe_guard_reason() {
   tr '\0' '\n' < "$PARENT/branch-added.nul" > "$PARENT/branch-added.txt"
   while IFS= read -r bf; do
     [[ -n "$bf" ]] || continue
-    [[ "$bf" == tests/scripts/argv-bearer-sweep/*.sh || "${bf##*/}" == *.test.sh ]] || is_suite_file "$bf" || continue
+    suite_shaped "$bf" plain || continue
     [[ -f "$SCRATCH/$bf" ]] || continue
     printf 'new-test-suite:%s' "$bf"; return 0
   done < "$PARENT/branch-added.txt"
+  # (1b) every DELETED path: a join row naming a deleted suite goes stale, a
+  # guaranteed guard red the author who forgot the row would not see locally. The
+  # same shape predicate as (1); the file is gone from the scratch tree, so no -f.
+  if ! git -C "$REPO_ROOT" diff -z --no-renames --diff-filter=D --name-only "$BASE" HEAD \
+      > "$PARENT/branch-deleted.nul"; then
+    printf 'deleted-diff-error'; return 0
+  fi
+  tr '\0' '\n' < "$PARENT/branch-deleted.nul" > "$PARENT/branch-deleted.txt"
+  while IFS= read -r bf; do
+    [[ -n "$bf" ]] || continue
+    suite_shaped "$bf" plain || continue
+    printf 'deleted-suite:%s' "$bf"; return 0
+  done < "$PARENT/branch-deleted.txt"
   # (2) EVERY modified suite (not only the first): an added line that DEFINES a
-  # stub of one of the four verbs ruled in scope (#13751). The guard's
-  # producer-join table is keyed on more verbs (jq, git, curl, ...); a stub of one
-  # of those mints a pair the guard judges and this trigger does not see.
+  # stub of one of the four verbs ruled in scope. The guard's producer-join table
+  # is keyed on more verbs (jq, git, curl, ...); a stub of one of those mints a
+  # pair the guard judges and this trigger does not see.
   V='(doppler|ssh|gh|terraform)'
   pat_fn="^\+[[:space:]]*(function[[:space:]]+)?${V}[[:space:]]*\(\)[[:space:]]*\{"
   # pat_fn2 also fires on `function V {` (no parentheses), a shape the guard does not
@@ -503,16 +545,20 @@ pipe_guard_reason() {
   pat_fn2="^\+[[:space:]]*function[[:space:]]+${V}([[:space:]{(]|$)"
   pat_path="(cat|printf)[^|]*>[[:space:]]*\"?[^ \"]*/${V}\"?([[:space:];]|$)"
   pat_help="^\+[[:space:]]*(make_stub|write_stub|stub_cmd|mkstub|stub)[[:space:]]+([^<>;|&)]*[[:space:]])?\"?([^[:space:]\"<>;|&)]*/)?${V}\"?([^A-Za-z0-9_.-]|\$)"
+  # pat_unhelp: the guard's HELPRE is unanchored and takes any identifier ending in
+  # `stub` (mk_stub, my_stub) at any position in the line (`cond && stub V`); the
+  # anchored pat_help above does not. Over-firing is the safe direction.
+  pat_unhelp="(^|[^A-Za-z0-9_])[A-Za-z0-9_]*stub[[:space:]]+\"?${V}\"?([^A-Za-z0-9_.-]|\$)"
   while IFS= read -r bf; do
     [[ -n "$bf" ]] || continue
-    [[ "$bf" == tests/scripts/argv-bearer-sweep/*.sh || "${bf##*/}" == *.test.sh ]] || is_suite_file "$bf" || continue
+    suite_shaped "$bf" plain || continue
     [[ -f "$SCRATCH/$bf" ]] || continue
-    if ! git -C "$REPO_ROOT" diff -U0 "$BASE" HEAD -- "$bf" > "$PARENT/pdiff.txt"; then
+    if ! git --literal-pathspecs -C "$REPO_ROOT" diff -U0 --text --no-ext-diff --no-textconv "$BASE" HEAD -- "$bf" > "$PARENT/pdiff.txt"; then
       printf 'stub-diff-error:%s' "$bf"; return 0
     fi
-    { grep '^+' "$PARENT/pdiff.txt" || true; } \
-      | { grep -vE '^\+[[:space:]]*#' || true; } > "$PARENT/pg-added-lines.txt"
-    if grep -qE -e "$pat_fn" -e "$pat_fn2" -e "$pat_path" -e "$pat_help" "$PARENT/pg-added-lines.txt"; then
+    { grep -a '^+' "$PARENT/pdiff.txt" || true; } \
+      | { grep -aE -v '^\+[[:space:]]*#' || true; } > "$PARENT/pg-added-lines.txt"
+    if grep -aqE -e "$pat_fn" -e "$pat_fn2" -e "$pat_path" -e "$pat_help" -e "$pat_unhelp" "$PARENT/pg-added-lines.txt"; then
       printf 'stubbed-verb:%s' "$bf"; return 0
     fi
   done < "$BRANCH_ALL"
@@ -520,11 +566,12 @@ pipe_guard_reason() {
 }
 
 # kb_trigger_member <name> — rc 0 when the name uses the kb-consumers trigger
-# (the member itself and the suite's stub-cond seam); the dispatch block also
-# reads it to print the kb-trigger=degraded receipt only for those members.
+# (the member by its production name; the suite's seam rows use that same name);
+# the dispatch block also reads it to print the kb-trigger=degraded receipt only
+# for that member.
 kb_trigger_member() {
   case "${1:-}" in
-    test-affected-kb-consumers|stub-cond) return 0 ;;
+    test-affected-kb-consumers) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -532,9 +579,9 @@ kb_trigger_member() {
 # conditional_reason <member-name> — prints WHY the conditional member fires;
 # empty + rc 1 means no trigger (member is skipped with a receipt reason). The
 # name keys the trigger: grep-q-pipe-guard has its own predicate; the kb trigger
-# serves test-affected-kb-consumers and the suite's stub-cond seam; any other
-# name fires as unknown-member-trigger (a new member added without a trigger runs
-# rather than silently skipping). Defined ahead of the marked blocks because
+# serves test-affected-kb-consumers only; any other name fires as
+# unknown-member-trigger (a new member added without a trigger runs rather than
+# silently skipping). Defined ahead of the marked blocks because
 # the suite's reorder arm splices those two regions — everything the dispatch
 # block calls must already exist above them.
 conditional_reason() {
@@ -545,7 +592,9 @@ conditional_reason() {
         printf 'unknown-member-trigger:%s' "${1:-}"; return 0
       fi ;;
   esac
-  [[ -z "$BASE" ]] && return 1
+  # No merge base: this trigger stays narrower than pipe-guard's (ruling), but the
+  # skip carries its cause — the dispatch block prints a printed reason on rc 1.
+  if [[ -z "$BASE" ]]; then printf 'no-merge-base'; return 1; fi
   local f bf
   assert_fixture_dir "$PARENT"
   for f in "${KB_CONSUMERS_INPUTS[@]}"; do
@@ -569,14 +618,16 @@ conditional_reason() {
   # the F2 trigger would silently miss on exactly the diffs it exists to catch.
   while IFS= read -r bf; do
     # a sourced fragment of a split suite (#13099) is suite text too
-    [[ "$bf" == tests/scripts/argv-bearer-sweep/*.sh ]] || is_suite_file "$bf" || continue
+    suite_shaped "$bf" || continue
     [[ -f "$SCRATCH/$bf" ]] || continue
-    if ! git -C "$REPO_ROOT" diff -U0 "$BASE" HEAD -- "$bf" > "$PARENT/bdiff.txt"; then
+    # --text/--no-ext-diff/--no-textconv/--literal-pathspecs and `grep -a`: see
+    # pipe_guard_reason (a NUL byte or `-diff` attribute must not blind the read).
+    if ! git --literal-pathspecs -C "$REPO_ROOT" diff -U0 --text --no-ext-diff --no-textconv "$BASE" HEAD -- "$bf" > "$PARENT/bdiff.txt"; then
       printf 'kb-diff-error:%s' "$bf"; return 0
     fi
-    { grep '^+' "$PARENT/bdiff.txt" || true; } \
-      | { grep -v '^+++' || true; } > "$PARENT/added-lines.txt"
-    if grep -qF 'knowledge-base/' "$PARENT/added-lines.txt"; then
+    { grep -a '^+' "$PARENT/bdiff.txt" || true; } \
+      | { grep -a -v '^+++' || true; } > "$PARENT/added-lines.txt"
+    if grep -aqF 'knowledge-base/' "$PARENT/added-lines.txt"; then
       printf 'kb-reading-suite:%s' "$bf"; return 0
     fi
   done < "$BRANCH_ALL"
@@ -664,7 +715,8 @@ for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
       if (( _crc == 2 )); then
         abort - "trigger-guard"
       elif (( _crc != 0 )); then
-        member_line "$name" "$tier" SKIP 0 "reason=no-trigger"
+        # a trigger that skips may name why (kb with no merge base); else no-trigger
+        member_line "$name" "$tier" SKIP 0 "reason=${_reason:-no-trigger}"
         continue
       fi
       timeout_n="$COND_TIMEOUT"

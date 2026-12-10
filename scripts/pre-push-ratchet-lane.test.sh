@@ -913,7 +913,7 @@ printf 'cat knowledge-base/x.md\n' >> "$F/tests/scripts/argv-bearer-sweep/01-a.s
 g "$F" commit -qam fragment-kb-read
 stub "$FD/cond.sh" 'exit 0'
 write_members "$FD/members.txt" <<EOF
-stub-cond|conditional|bash $FD/cond.sh
+test-affected-kb-consumers|conditional|bash $FD/cond.sh
 EOF
 run_lane "$F" "$FD/members.txt"
 if [[ $LANE_RC -eq 0 ]] && has 'kb-reading-suite:tests/scripts/argv-bearer-sweep/01-a.sh'; then
@@ -1655,16 +1655,32 @@ else
 fi
 ASSERTED=$((ASSERTED + 1))
 
-# --- Arm 26: the grep-q-pipe-guard conditional member (#13751) ----------------------
+# --- Arm 26: the grep-q-pipe-guard conditional member (proposal 13751-02) ----------------------
 printf '== arm 26: grep-q-pipe-guard conditional member\n'
-# The member is conditional: it runs when the branch ADDS a suite file or a MODIFIED suite gains a
-# line that defines a doppler/ssh/gh/terraform stub. Trigger rows go through the stub-member seam
-# (a stub named grep-q-pipe-guard that exits 1 when it runs). EVERY miss row has a positive-control
+# The member is conditional: it runs when the branch ADDS a suite file, DELETES a suite-shaped path, or
+# a MODIFIED suite gains a line that defines a doppler/ssh/gh/terraform stub. Trigger rows go through
+# the stub-member seam (a stub named grep-q-pipe-guard that exits 1 when it runs). Rows labelled
+# "documented blind spot" assert the SKIP the lane header disclaims (the lane does not claim the sweep
+# verdict; CI runs the guard) so a future widening shows up as a deliberate row change. The verb names
+# in the near-miss and helper lines are assembled from split literals (_VD, _VG) so this file does not
+# itself read as a stub of those verbs. EVERY miss row has a positive-control
 # twin built from the same fixture shape whose one defining line is live, and the twin must have
 # fired earlier in the table; a miss is asserted positively (verdict=SKIP reason=no-trigger), never
 # by the absence of a line. The defining lines live in variables that are applied to the fixture,
 # not written as statements of this file, so this suite does not itself read as a stub of those verbs.
+_VD='dopp''ler'; _VG='g''h'; _GQ='gre''p'
 declare -A A26_LINE=(
+  [MKSTUB]="mk_stub ${_VD} x"
+  [MYSTUB]="my_stub ${_VG} x"
+  [CONDSTUB]="true && stub ${_VD} x"
+  # near misses: a longer identifier must not read as the verb (TD-5)
+  [GHOST]='ghost() { :; }'
+  [GHOSTPATH]='true || printf x > "$d/ghost"'
+  [GHWRAP]='stub "$d/gh-wrapper"'
+  [NEARSTUB]="mk_stub ${_VD}_x x"
+  # documented blind spot (G1-5): a bare pipe into a quiet grep mints no stub definition
+  [PIPEGREP]="echo x | ${_GQ} -q y"
+  [EXIT1]='exit 1'
   [FN]='doppler() { :; }'
   [FN2]='function ssh { :; }'
   [HELP]='stub "$d/terraform"'
@@ -1680,7 +1696,10 @@ declare -A A26_LINE=(
 # a26_build <case> <variant> — a fixture whose main carries two registered suites (mod, other) and
 # whose feat-x is one commit ahead. <variant> is space-separated words: add:<path> (new file),
 # app:<suite>:<KEY> (append that A26_LINE entry to scripts/<suite>), rep:<suite> / del:<suite>
-# (edit / delete the stub line the base carries; those two put the line on main first), `-` (none).
+# (edit / delete the stub line the base carries; those two put the line on main first), nul:<suite>:<KEY>
+# (as app, plus a trailing NUL byte so git treats the file as binary), gattr (a .gitattributes marking
+# *.test.sh -diff), rm:<repo-path> (delete a tracked path), adds:<path>:<KEY> (a new non-suite file whose
+# one line is that A26_LINE entry), `-` (none).
 a26_build() {
   local n="$1" v="$2" w k f var
   local -a paths=()
@@ -1712,6 +1731,22 @@ a26_build() {
         var="${f#*:}"; f="${f%%:*}"
         printf '%s\n' "${A26_LINE[$var]}" >> "$F/scripts/$f"
         paths+=("scripts/$f") ;;
+      nul)
+        var="${f#*:}"; f="${f%%:*}"
+        printf '%s\n' "${A26_LINE[$var]}" >> "$F/scripts/$f"
+        printf '\0' >> "$F/scripts/$f"
+        paths+=("scripts/$f") ;;
+      gattr)
+        printf '*.test.sh -diff\n' > "$F/.gitattributes"
+        paths+=(".gitattributes") ;;
+      rm)
+        rm -f "$F/$f"
+        paths+=("$f") ;;
+      adds)
+        var="${f#*:}"; f="${f%%:*}"
+        mkdir -p "$F/${f%/*}"
+        printf '%s\n' "${A26_LINE[$var]}" > "$F/$f"
+        paths+=("$f") ;;
       rep)
         sed -i 's/^doppler() { :; }$/doppler() { echo edited; }/' "$F/scripts/$f"
         paths+=("scripts/$f") ;;
@@ -1785,6 +1820,19 @@ l8|fire|add:scripts/a-notes.txt add:scripts/z-new.test.sh|new-test-suite:scripts
 l8b|fire|app:mod.test.sh:ECHO app:other.test.sh:FN|stubbed-verb:scripts/other\.test\.sh|-|L8b two modified suites, only the second adds a stub
 l8bm|miss|app:mod.test.sh:ECHO app:other.test.sh:CMT|-|l8b|L8b two modified suites, the second adds only a comment
 l10|miss|app:mod.test.sh:LOOP|-|l4b|L10 loop-built shim (documented blind spot: no literal definition line)
+l17|fire|rm:scripts/mod.test.sh|deleted-suite:scripts/mod\.test\.sh|-|L17 a deleted registered suite
+l17m|miss|rm:seed.txt|-|l17|L17 a deleted non-suite path
+l18|fire|app:mod.test.sh:MKSTUB|stubbed-verb:scripts/mod\.test\.sh|-|L18 a prefixed helper (mk_ plus stub) taking the verb as its first argument
+l18b|fire|app:mod.test.sh:MYSTUB|stubbed-verb:scripts/mod\.test\.sh|-|L18b another prefixed helper taking the verb first
+l18c|fire|app:mod.test.sh:CONDSTUB|stubbed-verb:scripts/mod\.test\.sh|-|L18c a helper call that follows a conditional on the same line
+l18m|miss|app:mod.test.sh:GHOST|-|l2|L18 near miss: a function whose name only starts with a verb
+l18n|miss|app:mod.test.sh:GHOSTPATH|-|l4b|L18 near miss: a redirect target whose name only starts with a verb
+l18o|miss|app:mod.test.sh:GHWRAP|-|l4|L18 near miss: a helper path whose basename is the verb plus a dash suffix
+l18p|miss|app:mod.test.sh:NEARSTUB|-|l18|L18 near miss: a prefixed helper whose first argument continues the verb name
+l19|miss|adds:scripts/lib/stub-bins.sh:FN|-|l2|L19 documented blind spot (G1-2): a stub defined in a sourced non-suite helper
+l20|fire|nul:mod.test.sh:FN|stubbed-verb:scripts/mod\.test\.sh|-|L20 a suite carrying a NUL byte (git reads it as binary) still fires
+l21|fire|app:mod.test.sh:FN gattr|stubbed-verb:scripts/mod\.test\.sh|-|L21 a branch .gitattributes marking suites -diff still fires
+l22|miss|app:mod.test.sh:PIPEGREP|-|l2|L22 documented blind spot (G1-5): a bare pipe into a quiet grep mints no stub line
 TABLE
 
 # L9 isolation, both directions: each trigger fires its own member and leaves the other SKIPped.
@@ -1845,6 +1893,20 @@ else
   fail "arm 26 L13: rc=$LANE_RC (twin fired: ${A26_FIRED[l13t]:-no}); out: $(tail -10 "$LANE_OUT")"
 fi
 ASSERTED=$((ASSERTED + 1))
+# L13 RED (TD-6/S4): a member that goes RED registers in DISPATCHED too (the mark precedes the run), so
+# its own suite file is still skipped in the branch tier as in-member-table. The edited suite ends in
+# `exit 1`, so the member run is RED.
+a26_build a26l13r 'app:mod.test.sh:FN app:mod.test.sh:EXIT1'
+a26_modfile_members
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 1 && -n "${A26_FIRED[l13t]:-}" ]] \
+   && grep -qE 'member=grep-q-pipe-guard tier=conditional verdict=RED seconds=[0-9]+ trigger=stubbed-verb:scripts/mod\.test\.sh' "$LANE_OUT" \
+   && has 'member=mod.test tier=branch verdict=SKIP seconds=0 reason=in-member-table'; then
+  pass "arm 26 L13 RED: a RED member's own suite file is still skipped in the branch tier as in-member-table"
+else
+  fail "arm 26 L13 RED: rc=$LANE_RC; out: $(tail -10 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
 
 # L14 (LD-1): dispatch fails toward coverage. A conditional name with no trigger of its own fires and
 # says so; an empty merge base fires the pipe-guard member as no-merge-base (not a silent no-trigger).
@@ -1868,8 +1930,9 @@ g "$F" remote set-url origin "$FD/does-not-exist.git"
 g "$F" update-ref -d refs/remotes/origin/main
 a26_members
 run_lane "$F" "$FD/members.txt"
-if [[ $LANE_RC -eq 1 ]] && a26_fired 'no-merge-base' && a26_kb_skipped; then
-  pass "arm 26 L14: an empty merge base fires grep-q-pipe-guard as no-merge-base (kb-consumers still SKIPs)"
+if [[ $LANE_RC -eq 1 ]] && a26_fired 'no-merge-base' \
+   && has 'member=test-affected-kb-consumers tier=conditional verdict=SKIP seconds=0 reason=no-merge-base'; then
+  pass "arm 26 L14: an empty merge base fires grep-q-pipe-guard as no-merge-base (kb-consumers still SKIPs, receipt names no-merge-base)"
 else
   fail "arm 26 L14 empty base: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
 fi
@@ -2013,8 +2076,10 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
 # counts ASSERTED (call-site increments), not pass/fail, so a verdict-helper
 # mutation cannot satisfy it.
-# 147 = 142 - 1 (l8m table row dropped) + 6 (L13 twin+miss, L14 unknown/empty-base/shipped-names, L15 helper parity).
-MIN_ASSERTED=147
+# 162 = the exact dynamic count of ASSERTED increments: 82 straight-line call sites + 3 x 16 (the three
+# member-table parity loops, one per shipped member row) + 2 (the arm 25 argv pair loop) + 30 (Arm 26
+# table rows). Recount when a row, loop or the shipped member count changes.
+MIN_ASSERTED=162
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2

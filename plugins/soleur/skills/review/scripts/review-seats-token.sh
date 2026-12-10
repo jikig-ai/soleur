@@ -9,7 +9,7 @@
 #
 # Usage:
 #   review-seats-token.sh --seats <csv> [--fix-round-seats <csv>] --agents-ran <n>
-#   review-seats-token.sh --check '<value>' [--expect-count <n>]
+#   review-seats-token.sh --check '<value>' [--expect-count <n>] [--missing '<names or none>']
 #
 # GENERATE (stdout, one line, exit 0):
 #   seats=a, b, c                          the main panel seats that returned
@@ -20,22 +20,29 @@
 # copied here. Output is in registry order, deduped. Exit 2, with nothing on stdout, when: a
 # name is not a registry leaf; a seat is in both lists; --agents-ran is absent or differs from
 # the main-list count (0 means `none`); the csv or flags are malformed; or the composed value
-# fails --check. The one extra name accepted is the closed lens-only set LENS_ONLY below; it
-# counts toward --agents-ran and prints after the registry leaves.
+# fails --check. A count is `0` or 1 to 6 digits with no leading zero (`08` is refused, never
+# read as octal). The extra names accepted are the closed lens-only set LENS in this file
+# (nextjs-react, observability-coverage-reviewer, legal-compliance-auditor): each counts
+# toward --agents-ran and prints after the registry leaves, in that fixed order.
 #
 # CHECK (the post-time validator; stdout, one line):
 #   ok count=<k>            exit 0
 #   bad: <reason>           exit 1, reason one of
 #     malformed             empty, a control character, a `,` without its space, an empty
 #                           element, or anything but the pinned grammar below
-#     unknown-seat:<tok>    a token (main list OR clause) that is not a registry leaf; <tok> is
-#                           sanitized to [A-Za-z0-9._-] and cut at 40 characters, never raw
+#     unknown-seat:<tok>    a token (main list OR clause) that is not a registry leaf or a LENS
+#                           name; <tok> keeps [A-Za-z0-9._:-] (a `soleur:..:leaf` id stays
+#                           recognisable), is cut to 40 characters with its tail kept, never raw
 #     duplicate-seat        the same leaf twice in one list
 #     seat-in-both          a leaf in the main list and in the fix-rounds clause
+#     seat-in-missing       only with --missing: a seat of either list is also named missing
 #     count=<k> expected=<n>  only with --expect-count: the main list is not n seats long
 # Value grammar (strict): seats separated by exactly `, `; the only other forms are `none` and
 # a single ` + fix rounds (<list>)` suffix. The check does not alias-normalize and does not
-# require registry order (a hand-ordered list of real seats is well-formed).
+# require registry order (a hand-ordered list of real seats is well-formed). It proves
+# vocabulary and count, not which seats returned.
+# --missing takes the comment's `missing=` field: `none`, or names split like the seat lists
+# (on `, `, falling back to commas and spaces); a `soleur:..:leaf` id is compared by its leaf.
 #
 # Exit 2 on a usage error in either mode. No pipe feeds git or gh anywhere in this file.
 set -euo pipefail
@@ -47,21 +54,24 @@ SEP=' + fix rounds ('
 
 die() { printf 'review-seats-token: %s\n' "$*" >&2; exit 2; }
 
-# Never echo a model-emitted token raw: keep a conservative alphabet, cap the length.
+# Never echo a model-emitted token raw: keep a conservative alphabet (a `:` stays so that a
+# `soleur:..:leaf` id is recognisable) and cap the length at 40, keeping the tail visible.
 san() {
-  local v="${1//[^A-Za-z0-9._-]/}"
+  local v="${1//[^A-Za-z0-9._:-]/}"
   [[ -n "$v" ]] || v='?'
-  printf '%s' "${v:0:40}"
+  if (( ${#v} > 40 )); then v="${v:0:14}...${v: -23}"; fi
+  printf '%s' "$v"
 }
+FIXHINT='run fix-round-seats.sh --print-registry for valid names; agent ids resolve via --resolve-seat'
 
 [[ -r "$MAP" ]] || die "registry owner not readable: fix-round-seats.sh"
 REG="$(bash "$MAP" --print-registry)" || die "could not read the seat registry"
 [[ -n "$REG" ]] || die "the seat registry is empty"
 REG=$'\n'"$REG"$'\n'
-# Lens-only seats of review.workflow.js that are not SEAT_REGISTRY leaves (closed list, one
-# literal): accepted here, never added to the registry; #13919 registers the others.
-LENS_ONLY='nextjs-react'
-is_lens() { [[ " $LENS_ONLY " == *" $1 "* ]]; }
+# Seats of review.workflow.js that are not SEAT_REGISTRY leaves (closed list, fixed print
+# order): accepted here, never added to the registry; #13919 registers them as leaves.
+LENS=(nextjs-react observability-coverage-reviewer legal-compliance-auditor)
+is_lens() { local l; for l in "${LENS[@]}"; do [[ "$1" == "$l" ]] && return 0; done; return 1; }
 
 in_reg() { is_lens "$1" && return 0; case "$REG" in *$'\n'"$1"$'\n'*) return 0 ;; *) return 1 ;; esac; }
 
@@ -79,10 +89,10 @@ split_list() {
   return 0
 }
 
-# check_value <value> [expect]: sets CHK to the verdict line; returns 0 on ok, 1 on bad.
+# check_value <value> [expect] [missing]: sets CHK to the verdict line; returns 0 on ok, 1 on bad.
 CHK=""
 check_value() {
-  local v="$1" expect="${2-}" main clause="" has_clause=0 tok seen k
+  local v="$1" expect="${2-}" missing="${3-}" main clause="" has_clause=0 tok seen k
   local -a main_l=() clause_l=()
   case "$v" in
     ''|*[[:cntrl:]]*) CHK='bad: malformed'; return 1 ;;
@@ -133,17 +143,30 @@ check_value() {
       case "$main_seen" in *$'\n'"$tok"$'\n'*) CHK='bad: seat-in-both'; return 1 ;; esac
     done
   fi
+  # A seat that returned is not missing: the same leaf in `missing=` and in either list is a contradiction.
+  if [[ -n "$missing" && "$missing" != none ]]; then
+    split_list "$missing" || { missing="${missing//,/ }"; read -ra LIST <<<"$missing"; }
+    if (( ${#LIST[@]} )); then
+      for tok in "${LIST[@]}"; do
+        tok="${tok##*:}"
+        case "$main_seen$seen" in *$'\n'"$tok"$'\n'*) CHK='bad: seat-in-missing'; return 1 ;; esac
+      done
+    fi
+  fi
   k=${#main_l[@]}
-  if [[ -n "$expect" && "$k" -ne "$expect" ]]; then CHK="bad: count=$k expected=$expect"; return 1; fi
+  # `expect` passed is_count (0 or 1-6 digits, no leading zero); 10# keeps it decimal regardless.
+  if [[ -n "$expect" ]] && (( k != 10#$expect )); then CHK="bad: count=$k expected=$expect"; return 1; fi
   CHK="ok count=$k"
   return 0
 }
 
-is_count() { [[ "$1" =~ ^[0-9]+$ ]]; }
+# A count is 0 or 1 to 6 digits with no leading zero: `08` is not octal and a long value cannot overflow.
+is_count() { [[ "$1" =~ ^(0|[1-9][0-9]{0,5})$ ]]; }
 
 MODE=generate
 CHECK_VALUE=""
 EXPECT=""
+MISSING=""; HAVE_MISSING=0
 SEATS_CSV=""; HAVE_SEATS=0
 FIX_CSV=""
 RAN=""
@@ -151,24 +174,26 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --check)            [[ $# -ge 2 ]] || die "--check needs a value"; MODE=check; CHECK_VALUE="$2"; shift 2 ;;
     --expect-count)     [[ $# -ge 2 ]] || die "--expect-count needs a value"; EXPECT="$2"; shift 2 ;;
+    --missing)          [[ $# -ge 2 ]] || die "--missing needs a value"; MISSING="$2"; HAVE_MISSING=1; shift 2 ;;
     --seats)            [[ $# -ge 2 ]] || die "--seats needs a value"; SEATS_CSV="$2"; HAVE_SEATS=1; shift 2 ;;
     --fix-round-seats)  [[ $# -ge 2 ]] || die "--fix-round-seats needs a value"; FIX_CSV="$2"; shift 2 ;;
     --agents-ran)       [[ $# -ge 2 ]] || die "--agents-ran needs a value"; RAN="$2"; shift 2 ;;
     -h|--help)          sed -n '2,/^set -euo/{/^set -euo/!p;}' "${BASH_SOURCE[0]}"; exit 0 ;;
-    *)                  die "unknown argument" ;;
+    *)                  die "unknown argument: $(san "$1")" ;;
   esac
 done
-if [[ -n "$EXPECT" ]]; then is_count "$EXPECT" || die "--expect-count must be a non-negative integer"; fi
-if [[ -n "$RAN" ]]; then is_count "$RAN" || die "--agents-ran must be a non-negative integer"; fi
+if [[ -n "$EXPECT" ]]; then is_count "$EXPECT" || die "--expect-count must be 0 or 1 to 6 digits with no leading zero"; fi
+if [[ -n "$RAN" ]]; then is_count "$RAN" || die "--agents-ran must be 0 or 1 to 6 digits with no leading zero"; fi
 
 if [[ "$MODE" == check ]]; then
-  [[ "$HAVE_SEATS" -eq 0 && -z "$FIX_CSV" && -z "$RAN" ]] || die "--check takes only --expect-count"
-  if check_value "$CHECK_VALUE" "$EXPECT"; then printf '%s\n' "$CHK"; exit 0; fi
+  [[ "$HAVE_SEATS" -eq 0 && -z "$FIX_CSV" && -z "$RAN" ]] || die "--check takes only --expect-count and --missing"
+  if check_value "$CHECK_VALUE" "$EXPECT" "$MISSING"; then printf '%s\n' "$CHK"; exit 0; fi
   printf '%s\n' "$CHK"
+  [[ "$CHK" != "bad: unknown-seat:"* ]] || printf 'review-seats-token: %s\n' "$FIXHINT" >&2
   exit 1
 fi
 
-[[ -z "$EXPECT" ]] || die "--expect-count belongs to --check"
+[[ -z "$EXPECT" && "$HAVE_MISSING" -eq 0 ]] || die "--expect-count and --missing belong to --check"
 (( HAVE_SEATS )) || die "give --seats"
 [[ -n "$RAN" ]] || die "--agents-ran is required in generate mode"
 
@@ -195,7 +220,7 @@ resolve_names() {
   (( ${#LIST[@]} )) || return 0
   for tok in "${LIST[@]}"; do
     if is_lens "$tok"; then leaf="$tok"
-    elif ! leaf="$(bash "$MAP" --resolve-seat "$tok" 2>/dev/null)"; then die "unknown seat $(san "$tok")"
+    elif ! leaf="$(bash "$MAP" --resolve-seat "$tok" 2>/dev/null)"; then die "unknown seat $(san "$tok"): $FIXHINT"
     fi
     case "$RESOLVED" in *$'\n'"$leaf"$'\n'*) ;; *) RESOLVED="$RESOLVED$leaf"$'\n' ;; esac
   done
@@ -207,7 +232,7 @@ ordered() {
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
     case "$set" in *$'\n'"$line"$'\n'*) out="${out:+$out, }$line" ;; esac
-  done <<<"$REG"$'\n'"${LENS_ONLY// /$'\n'}"
+  done <<<"$REG"$'\n'"$(printf '%s\n' "${LENS[@]}")"
   printf '%s' "$out"
 }
 
@@ -222,5 +247,8 @@ FIX_TXT="$(ordered "$FIX_SET")"
 VALUE="${MAIN_TXT:-none}"
 [[ -z "$FIX_TXT" ]] || VALUE="$VALUE$SEP$FIX_TXT)"
 # The count and both-lists refusals are --check's own (bad: count=..., seat-in-both).
-check_value "$VALUE" "$RAN" || die "composed value refused: ${CHK#bad: }"
+if ! check_value "$VALUE" "$RAN"; then
+  if [[ "$CHK" == "bad: count="* ]]; then k="${CHK#bad: count=}"; die "--seats names ${k%% *}, --agents-ran says $RAN: pass the seats that returned"; fi
+  die "composed value refused: ${CHK#bad: }"
+fi
 printf 'seats=%s\n' "$VALUE"
