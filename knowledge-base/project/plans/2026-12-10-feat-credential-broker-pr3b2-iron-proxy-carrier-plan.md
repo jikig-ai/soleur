@@ -187,3 +187,140 @@ only to the injector. It ships dark: the `credential-broker` flag stays off in d
 Skipped as a separate fan-out: the high-risk external facts are iron-proxy v0.56.0 behaviour (vendored proto and the measured
 spike config are the source; Context7 has no iron-proxy entry) and GitHub's installation-token API (already called by
 `github-app.ts`). Unverified carrier facts are measured in the CI row (Phase 6), never assumed.
+
+## Encryption Posture
+
+```yaml
+at_rest:
+  - store: per-session chain directory (session CA key and cert, leaf keys, hook server and client root keys, the hook client key, the injector's secrets file holding the scoped installation token, the rendered iron-proxy config), tmpfs in the app container, outside every sandbox mount
+    mechanism: plaintext-exception
+    evidence: the chain module's directory creation (mode 0700 dir, 0600 files, owner the app user) and dispose(); the B-10 destruction test (AC-B5) and the AC-L6 probe that the same-uid Read/Grep/Glob/LS tools cannot reach the path
+    defends_against: persistence past the session (tmpfs, removed on every teardown site and by the reaper); reads from inside the bwrap sandbox (path not mounted and masked for the file tools)
+    does_not_defend: a compromise of the app container's process user during the session, which can read the directory
+    disclosed_as: not-publicly-claimed
+    live_verification: "unavailable: in-container tmpfs with no network surface; the B-10 destruction test and the AC-L6 CI probe are the controls"
+in_transit:
+  - connection: sandboxed client -> Sandbox Runtime proxy -> CONNECT router (loopback, per-session proxy credential)
+    enforced_at: the router module (407 without the router-only credential) and buildAgentEnv's HTTPS_PROXY URL
+    tls: none on the CONNECT head itself (loopback, inside the container); the tunnelled bytes are the client's TLS
+    cert_verification: on
+    does_not_defend: another process of the app user on the container loopback that holds the session's proxy credential
+    disclosed_as: not-publicly-claimed
+  - connection: sandboxed client -> injector (TLS inside the CONNECT tunnel, terminated by iron-proxy with a leaf of the session CA)
+    enforced_at: NODE_EXTRA_CA_CERTS and GIT_SSL_CAINFO set to the session CA certificate (buildAgentEnv, flag-on row only); CA name constraints = the four inject hosts
+    tls: TLS 1.2+ with a per-session, name-constrained CA
+    cert_verification: on
+    does_not_defend: the injector reading plaintext, which is the design (memo R1, R5)
+    disclosed_as: not-publicly-claimed (C-4/C-6 wording waits for flag-on)
+  - connection: injector -> hook (gRPC over the per-session unix socket)
+    enforced_at: the hook server (mTLS; separate per-session hook server and client roots, not session-CA leaves; pinned client certificate fingerprint; CN bound to the session)
+    tls: mTLS
+    cert_verification: on
+    does_not_defend: a compromised dispatcher, which mints the roots
+    disclosed_as: not-publicly-claimed
+  - connection: hook -> dispatcher (inherited socketpair, closed request set)
+    enforced_at: the dispatcher's socketpair handler (closed typed request set; unknown kinds refused and mirrored)
+    tls: none (an anonymous socketpair inherited at spawn; no listening address)
+    cert_verification: off
+    does_not_defend: a process that obtains the inherited descriptor (only the hook is spawned with it)
+    disclosed_as: not-publicly-claimed
+  - connection: injector -> forwarder -> egress gateway -> GitHub
+    enforced_at: the rendered iron-proxy config (upstream_proxy = the forwarder only) and iron-proxy's upstream TLS verification
+    tls: TLS 1.2+ to GitHub through the CONNECT tunnel
+    cert_verification: on
+    does_not_defend: GitHub-side compromise
+    disclosed_as: not-publicly-claimed
+exception:
+  justification: the chain's keys and the scoped token cannot be encrypted at rest with a key the same process does not also hold; the socketpair has no listening address to authenticate; tmpfs, file modes, per-session scope and destruction at teardown are the controls
+  tracking_issue: "#11637"
+  reevaluate_when: the chain moves off the session's host, a key or the token outlives a session, or a second process is spawned with the socketpair descriptor (memo r9)
+  expires_on: 2027-03-01
+```
+
+## Infrastructure (IaC)
+
+### Terraform changes
+
+`apps/web-platform/infra/sentry/issue-alerts.tf` (existing root, applied by the existing push-to-main
+`apply-sentry-infra.yml`) gains three `sentry_alert` resources beside their emitters: `credential-vend-refused` (one
+resource per cadence arm, per the CTO ruling below), `egress-chain-dead` and `approval-vend-unshown`. Each takes an
+unused `frequency_minutes` from the resource-level free set (8, 9, 49-59, 64-119 at 87db69acd1; re-derived by grep at
+write time), carries `first_seen_event` / `reappeared_event` / `regression_event` triggers (never `event_frequency_count`
+alone, per the 2026-12-05 Sentry learning) and `lifecycle { ignore_changes = [environment] }`, and gets its
+`alert-reference.json` entry regenerated with the projection jq in the same commit. The file header's resource count
+("28 + 2" prose and any count it states) moves with them. No new provider, no new variable, no new secret. No host change:
+the binary and the bundles ride the existing app image.
+
+### Apply path
+
+Sentry: the existing push-to-main apply on PR-3b2's merge (three new rules, no changed rule). Image: the existing release
+and `ci-deploy.sh` pull-from-zot path with cosign verify (`IMAGE_VERIFY_MODE` default `enforce`); the iron-proxy stage
+pulls the pinned digest at build time only. No `terraform apply` on a host root and no downtime.
+
+### Host fan-out
+
+No `terraform_data` SSH provisioner is touched.
+
+### Distinctness / drift safeguards
+
+`scheduled-terraform-drift.yml` plans the sentry root read-only; `scripts/sentry-alert-reference-gate.sh` (PR `plan_pr`
+job) keeps the `.tf` and `alert-reference.json` equal; `scripts/sentry-issue-alert-create-tripwire.sh` refuses a legacy
+or non-trigger condition in `trigger_conditions`; the per-rule op-contract tests (`test/sentry-*-alert-op-contract.test.ts`
+pattern) bind each emitter's tags to its rule.
+
+### Vendor-tier reality check
+
+Sentry issue alerts are on the current plan (60 `sentry_alert` resources exist in `issue-alerts.tf`).
+
+## Open Code-Review Overlap
+
+Open `code-review` issues naming files this plan edits (query run 2026-12-10 over 200 open issues):
+
+- #3242 (tool_use WS event lacks raw name field; `server/cc-dispatcher.ts`): acknowledge - a different concern; this plan adds only call sites to the dispatcher.
+- #3243 (decompose `server/cc-dispatcher.ts`): acknowledge - the chain lifecycle and the socketpair handler get their own modules and the dispatcher gains only call sites, which moves in #3243's direction without taking it on.
+- #2246 (KB polish; names `server/github-app.ts`): acknowledge - this plan only adds the scoped-mint readback beside `generateInstallationToken`.
+- #3739 (extract `reportSilentFallbackWithUser`; `server/observability.ts`): acknowledge - a different helper; this plan touches `SilentFallbackOptions` only if the CTO ruling on the `approval-vend-unshown` fingerprint puts it there.
+- #2191 and #3374 (`server/ws-handler.ts` timers and `slot_reclaimed`): acknowledge - the AC-B16 edit is inside `case "approval_decide"` only.
+- #2349 and #3740 (`server/index.ts`): acknowledge - the reaper call site gains the chain reaper only.
+
+## Operator Holds
+
+- Hold: `Operator-authorizes: merging PR-3b2`. The merge creates the `credential-vend-refused`, `egress-chain-dead` and `approval-vend-unshown` Sentry issue alerts (the push-to-main `apply-sentry-infra.yml` apply) and ships the baked injector binary and the hook and router bundles in the app image (the release and deploy that follow every merge to main). The topology stays dark: `FLAG_CREDENTIAL_BROKER` is 0 in dev and prd and the B-1 seam refuses every chain until PR-3c. The pipeline stops at the arm step and shows the exact merge block (`gh pr merge 13857 --squash --auto` after `gh pr ready 13857`, with the head SHA it was reviewed at); it does not run it without the operator's typed go naming that command.
+- Not owed: a signing mirror dispatch (the signed pair 47706845678 / 47725888587 already ran; Research Insights).
+- Carried, not this PR's: `Operator-authorizes: merging PR-3c` (new personal-data stores reach prd), the Flagsmith flag flip, and Gate C-5.
+
+Gate (CLO, L-i): the PR-3b2 diff re-screen (A-6; A-5 against runs 47706845678 and 47725888587; custody; memo section 15 with the L-g/L-h wording; AC-B16; AC-L13b; AC-L14b; AC-L15; AC-L7's "the token must be the session token", measured with AC-L15 and B-9) runs on the reviewed head before the merge block is shown. A change after it that refuses less or injects more re-opens it (CLO C2).
+
+## GDPR Gate (plan Phase 2.7, advisory)
+
+**This is not legal review. Findings are heuristic. Consult `soleur:legal:clo` + `soleur:legal:legal-compliance-auditor` before merging.**
+
+- No new personal-data store: the chain directory holds keys and a token for the session's lifetime only; approval rows are PA-38's (unchanged).
+- B-3 / B-4: the injector's output is scrubbed of path, query and body before journald (AC-B6); Sentry events carry only B-4 fields (AC-L3); memo section 15 item 4 names the two new B-4 field sets.
+- Brand-survival threshold `single-user incident` triggers this gate (Phase 2.7 (b)); the outcome is "no new processing while dark" (memo state A), with the processing description for flag-on already in the memo.
+- PR-3c (B-1 personnel list, B-11 notice records) is where the gate's Important findings live; not built here.
+
+## Appendix: memo section 15 text (CLO 2026-12-05; items 8-10 of 2026-12-09; L-g and L-h applied)
+
+PR-3b2 adds this as section 15 of `knowledge-base/legal/audits/2026-11-18-dpia-rescreen-egress-credential-injector.md`
+and adds the frontmatter key `addendum_2026_12_05`, whose value ends "items 8-10 added 2026-12-09" (AC-L12). The text is
+the CLO's as carried from the PR-3b1 plan; the CLO amendments recorded in this plan's Domain Review (Legal) are applied
+when the work phase writes it, and the diff re-screen confirms the result.
+
+> ## 15. Addendum, 2026-12-05: hook placement and key custody (r9)
+>
+> Ruled by CLO agent, 2026-12-05. This addendum fires on the merge of PR-3b2 of #11637, the PR that carries it. It describes production only from the first flag-on.
+>
+> 1. **Placement.** There is one hook per session. The dispatcher spawns it in the app container on the session's host, beside that session's router, injector and forwarder. No hook is shared between sessions. The injector reaches it only by mTLS over that session's unix socket. The hook server and client roots are minted per session, separate from the session CA, and destroyed with it (B-10).
+> 2. **Custody.** The hook holds no service-role key, no `SENTRY_USERID_PEPPER`, no Flagsmith key, no Sentry DSN and no installation token. It holds only (a) the action-hash subkey that the dispatcher derives with `deriveApprovalHashKey` and passes over the socketpair, and (b) its per-session mTLS server key. It reaches the approval store only through create-vend, list-live and consume requests to the dispatcher. The dispatcher fills workspace, conversation and requester (B-7). Create-vend carries only the class, the host, the per-class B-5 fields and the body length in bytes. The dispatcher computes the action hash itself, and no hash or body crosses from the hook.
+> 3. **r9 does not fire.** It fires if the hook gains any key beyond (a) and (b), serves more than one session, or the dispatcher accepts a request outside that closed set. R1 narrows: a compromised hook exposes one session's plaintext, not the service-role key, the pepper or other sessions.
+> 4. **r3, re-screened.** The B-4 list gains `SOLEUR_EGRESS_CHAIN_DEAD` (`session`, `reason`) and `egress-chain-dead` (`session`, `last_ok_ms`, `pid_alive`, `stage`). The outcome is unchanged.
+> 5. **Push discovery** (shapes in AC-L7) is a read for section 2 and r8.
+> 6. **B-8 timing.** The store activity of AC-L10 is written in PR-3c. The rest of B-8 stays after B-2.
+> 7. Section 5, section 6 and the triggers stand. A Superseded marker naming this section goes under each of: the section 2 hook row, R1, section 6 ground 1's "one process shared by the host's sessions", and Q-1's placement parenthesis. Q-1 is re-derived from section 2 and this section before it is referred.
+>
+> 8. **Closed set** (added 2026-12-09). The hook's socketpair requests are create-vend, list-live and consume, the flag and web-access re-reads, the watchdog probe, and the refusal mirror. The mirror carries only B-4 fields. "That closed set" in item 3 means these.
+>
+> 9. **One core, one interception point.** PR-3b1 of #11637, which merges before PR-3b2, splits the vend decision into a core with no transport types and an iron-proxy adapter, checked against a shared conformance table. PR-3b2 runs that core in the per-session hook. This addendum covers only that adapter on the session's host. Running the core behind any other interception point fires r9 and needs a new re-screen. Passing the conformance table is evidence for no gate in this memo.
+>
+> 10. **Token scope (B-6).** The injector's installation token is minted per session with `repositories` set to the session allowlist. The hook's repository check reads that allowlist from the same source. An empty or unresolved allowlist mints no token. With the flag off, the session token is unchanged (A-1).
