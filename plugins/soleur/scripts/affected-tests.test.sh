@@ -1781,6 +1781,7 @@ want_field "E4: mode is help" mode 'help'
 mk_conflict_repo() {
   local name="$1" kind="$2" r
   r="$(mk_repo "$name")"; seed_js "$r"; seal_base "$r"
+  assert_fixture_dir "$r"
   git -C "$r" checkout -q -b other main
   case "$kind" in
     content) commit_chg "$r" src/a.ts 'export const a = 2;' ;;
@@ -1815,6 +1816,7 @@ want_out "U5 (unmerged): --help on a conflicted repo prints usage" '^ +--self-ch
 want_field "U5 (unmerged): --help on a conflicted repo is mode=help" mode 'help'
 
 # U4 control: the same merge, staged — MERGE_HEAD present, nothing unmerged.
+assert_fixture_dir "$R_UM"
 git -C "$R_UM" add -A
 if git -C "$R_UM" rev-parse -q --verify MERGE_HEAD >/dev/null && [[ "$(unmerged_count "$R_UM")" == "0" ]]; then
   pass "U4 (unmerged): harness — the staged merge keeps MERGE_HEAD and has no unmerged entry"
@@ -1843,6 +1845,7 @@ want_rc 4 "U2b (unmerged): an unresolved modify/delete refuses rc 4"
 want_out "U2b (unmerged): the modify/delete refusal names reason=unmerged-index" '^AFFECTED_GATE_REFUSED reason=unmerged-index$'
 
 # U6 must-PASS non-canonical: the deleted side taken with `git rm`.
+assert_fixture_dir "$R_UM_MD"
 git -C "$R_UM_MD" rm -q src/a.ts >/dev/null 2>&1
 _n="$(unmerged_count "$R_UM_MD")"
 if [[ "$_n" == "0" ]]; then pass "U6 (unmerged): harness — git rm resolved the modify/delete"
