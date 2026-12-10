@@ -8,14 +8,19 @@
 # given language list triggers the error depends on the semgrep version and on list order,
 # and `semgrep --validate` reported the broken file valid, so neither is the check.
 #
-# Part 1 is hermetic (python3 + PyYAML, no semgrep) and always runs, in CI too. It parses
-# the file as YAML, so quoting, flow/block style and key order cannot hide a rule, and
-# enforces a closed policy deliberately stricter than semgrep: a rule with any code-pattern
-# arm lists only javascript/typescript; every rule has a `languages:` list drawn from a
-# fixed set; every pattern-regex compiles. Part 2 needs semgrep and runs a real scan of one
-# fixture per language, asserting the exact hits per rule. Without semgrep it is a SKIP,
-# counted in the summary; SEMGREP_REQUIRED=1 turns that SKIP into a FAIL. RULES may point
-# at another copy of the file.
+# Part 1 is hermetic (python3 + PyYAML, no semgrep) and always runs, in CI too; no CI job
+# installs semgrep, so it is the only CI gate for this failure. It parses the file as YAML
+# (duplicate and merge keys refused, as semgrep refuses them) and enforces a closed policy
+# deliberately stricter than semgrep. Any value in a matcher position counts as a code
+# pattern unless its key is a regex key or a known non-code key, so a rule that holds one
+# may name only javascript/typescript, in `languages:` or in any nested `language:`. Every
+# language comes from a fixed set, `mode` is search or taint, and every regex compiles under
+# Python `re` without inline flags or `\N{`; that approximates semgrep's PCRE2, it does not
+# prove it. Part 1 first runs the checker on built-in bad files, each of which must produce
+# its exact offender token, so a checker edit that goes blind fails here too. Part 2 needs
+# semgrep and runs a real scan of one fixture per language, asserting the exact hits per
+# rule. Without semgrep it is a SKIP, counted in the summary; SEMGREP_REQUIRED=1 turns that
+# SKIP into a FAIL. RULES may point at another copy of the file.
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../../.." && pwd)"
@@ -31,51 +36,76 @@ no() { FAIL=$((FAIL + 1)); printf '  FAIL: %s\n' "$1"; }
 [ -f "$RULES" ] || { printf '[FATAL] rules file not found: %s\n' "$RULES" >&2; exit 1; }
 # Part 2 scans from a temp dir, so a relative override must be made absolute first.
 RULES="$(cd "$(dirname "$RULES")" && pwd)/$(basename "$RULES")"
+TMP="$(mktemp -d)" || { printf '[FATAL] mktemp failed\n' >&2; exit 1; }
+trap 'rm -rf "$TMP"' EXIT
 
 # --- Part 1: parse the rules as YAML and check the language policy ---
-# Emits `RULES <n>` once, then one line per offender:
-#   `<file> parse-error <why>`     not one YAML document with a `rules:` list (or no PyYAML)
+# Prints `RULES <n>` once, then one line per offender:
+#   `<file> parse-error <why>`     not one YAML document holding a `rules:` list, a duplicate
+#                                  or merge key, or no PyYAML
 #   `<id> languages-not-list`      `languages:` missing, a scalar, or not all strings
-#   `<id> unknown-language <l>`    a language outside ALLOWED_LANGS (a typo breaks the
-#                                  whole config the way #13241 did)
-#   `<id> ast-non-js <languages>`  a rule with a code-pattern arm lists a non-JS/TS language.
-#                                  Every `match`, `pattern*` or `metavariable-pattern` key
-#                                  counts as code-pattern except pattern-regex,
-#                                  pattern-not-regex and the pattern-either/patterns combinators
-#   `<id> bad-regex <why>`         a pattern-regex/pattern-not-regex that does not compile
-p1="$(python3 -I - "$RULES" <<'PYEOF'
+#   `<id> unknown-language <l>`    a language (top-level or nested) outside ALLOWED_LANGS;
+#                                  a typo breaks the whole config the way #13241 did
+#   `<id> unknown-mode <m>`        a `mode:` other than search or taint
+#   `<id> ast-non-js <languages>`  the rule holds a code pattern and names a non-JS/TS language
+#   `<id> bad-regex <why>`         a regex that Python `re` rejects, or that uses inline flags
+#                                  other than i/m/s/x or `\N{`, which PCRE2 rejects
+PY_CHECK="$(cat <<'PYEOF'
 import re, sys
 path = sys.argv[1]
+def done(*offence):
+    if offence:
+        print(*offence)
+    print("RULES 0"); sys.exit(0)
 try:
     import yaml
 except ImportError:
-    print(path, "parse-error PyYAML not importable"); print("RULES 0"); sys.exit(0)
+    done(path, "parse-error PyYAML not importable")
+class Loader(yaml.SafeLoader):
+    pass
+def mapping(loader, node, deep=False):
+    seen = set()
+    for knode, _ in node.value:
+        key = loader.construct_object(knode, deep=deep)
+        if key == "<<" or knode.tag == "tag:yaml.org,2002:merge":
+            raise yaml.constructor.ConstructorError(None, None, "merge key", knode.start_mark)
+        if key in seen:
+            raise yaml.constructor.ConstructorError(None, None, "duplicate key %r" % (key,), knode.start_mark)
+        seen.add(key)
+    return yaml.SafeLoader.construct_mapping(loader, node, deep=deep)
+Loader.add_constructor(yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, mapping)
 try:
     with open(path, encoding="utf-8") as fh:
-        doc = yaml.safe_load(fh)
+        doc = yaml.load(fh, Loader=Loader)
 except Exception as e:
-    print(path, "parse-error", str(e).replace("\n", " ")[:200]); print("RULES 0"); sys.exit(0)
+    done(path, "parse-error", str(e).replace("\n", " ")[:200])
 rules = doc.get("rules") if isinstance(doc, dict) else None
 if not isinstance(rules, list):
-    print(path, "parse-error no top-level rules list"); print("RULES 0"); sys.exit(0)
+    done(path, "parse-error no top-level rules list")
 JS = {"javascript", "typescript", "js", "ts"}
 ALLOWED_LANGS = JS | {"bash", "sh", "python", "py", "go", "golang", "generic", "regex"}
-REGEX_KEYS = {"pattern-regex", "pattern-not-regex"}
-COMBINATORS = {"pattern-either", "patterns"}
-NOT_MATCHERS = {"id", "message", "severity", "languages", "metadata", "fix", "paths"}
-def scan(node, found):
+# Rule-level keys that hold no matcher. Everything else is walked.
+NOT_MATCHERS = {"id", "message", "severity", "languages", "metadata", "fix", "fix-regex",
+                "paths", "options", "min-version", "max-version", "mode"}
+REGEX_KEYS = {"pattern-regex", "pattern-not-regex", "regex"}
+LANG_KEYS = {"language", "dest-language"}
+# String values under these keys are names, labels or expressions, not code patterns.
+INERT_KEYS = {"metavariable", "focus-metavariable", "comparison", "label", "requires",
+              "by-side-effect", "strip", "base", "transform", "reduce", "json"}
+def walk(node, key, found):
     if isinstance(node, dict):
         for k, v in node.items():
-            k = str(k)
-            if k in REGEX_KEYS:
-                found["regex"].append(v)
-                continue
-            if k not in COMBINATORS and (k == "match" or k.startswith("pattern") or k == "metavariable-pattern"):
-                found["ast"] = True
-            scan(v, found)
+            walk(v, str(k), found)
     elif isinstance(node, list):
         for item in node:
-            scan(item, found)
+            walk(item, key, found)
+    else:  # any scalar; an unquoted `{k: v, ...}` pattern parses as a mapping of them
+        if key in REGEX_KEYS:
+            found["regex"].append(str(node))
+        elif key in LANG_KEYS:
+            found["langs"].append(str(node))
+        elif key not in INERT_KEYS:
+            found["code"] = True
 for n, rule in enumerate(rules, 1):
     if not isinstance(rule, dict):
         print("<rule %d>" % n, "parse-error rule is not a mapping"); continue
@@ -83,28 +113,125 @@ for n, rule in enumerate(rules, 1):
     langs = rule.get("languages")
     if not isinstance(langs, list) or not langs or not all(isinstance(l, str) for l in langs):
         print(rid, "languages-not-list"); continue
-    for l in langs:
+    mode = rule.get("mode", "search")
+    if mode not in ("search", "taint"):
+        print(rid, "unknown-mode", mode)
+    found = {"code": False, "regex": [], "langs": []}
+    walk({k: v for k, v in rule.items() if k not in NOT_MATCHERS}, None, found)
+    named = list(langs) + found["langs"]
+    for l in named:
         if l not in ALLOWED_LANGS:
             print(rid, "unknown-language", l)
-    found = {"ast": False, "regex": []}
-    scan({k: v for k, v in rule.items() if k not in NOT_MATCHERS}, found)
-    if found["ast"] and not set(langs) <= JS:
-        print(rid, "ast-non-js", ",".join(langs))
+    if found["code"] and not set(named) <= JS:
+        print(rid, "ast-non-js", ",".join(named))
     for rx in found["regex"]:
+        flags = [f for f in re.findall(r"\(\?([a-zA-Z-]+)[:)]", rx) if set(f) - set("imsx-")]
+        if flags or "\\N{" in rx:
+            print(rid, "bad-regex", "PCRE2-incompatible", flags or "\\N{"); continue
         try:
-            re.compile(str(rx))
+            re.compile(rx)
         except re.error as e:
             print(rid, "bad-regex", e)
 print("RULES", len(rules))
 PYEOF
 )"
+policy() { python3 -I -c "$PY_CHECK" "$1"; }
+
+# The checker is itself under test: each built-in bad file must produce exactly its token.
+selftest() {  # <name> <expected offender token, or "none"> <yaml body>
+  printf '%s\n' "$3" >"$TMP/self-$1.yaml"
+  local got
+  got="$(policy "$TMP/self-$1.yaml" | grep -v '^RULES ' | awk '{print $2}' | sort -u | tr '\n' ' ')"
+  got="${got% }"
+  if [ "${got:-none}" = "$2" ]; then
+    ok "checker self-test $1: ${2}"
+  else
+    no "checker self-test $1: want '$2', got '${got:-none}'"
+  fi
+}
+R='rules:
+  - id: t
+    message: m
+    severity: ERROR'
+EXPECTED=$((EXPECTED + 13))
+selftest control none "$R
+    languages: [typescript, javascript]
+    pattern: |
+      {rejectUnauthorized: false, ...}
+  - id: t2
+    message: m
+    severity: ERROR
+    languages: [typescript, bash, python, go]
+    pattern-regex: 'curl\s[^\n]*-k\b'"
+selftest issue-13241 ast-non-js "$R
+    languages: [typescript, javascript, bash, python]
+    pattern-either:
+      - pattern: '{rejectUnauthorized: false, ...}'
+      - pattern-regex: 'verify=False'"
+selftest quoted-message ast-non-js "$R
+    pattern: '{a: 1, ...}'
+    languages: [typescript, bash]
+  - id: t2
+    message: \"x
+    languages: [javascript]\"
+    severity: ERROR
+    languages: [typescript]
+    pattern-regex: x"
+selftest unquoted-mapping ast-non-js "$R
+    languages: [typescript, bash]
+    pattern: {rejectUnauthorized: false, ...}"
+selftest taint-bare-strings ast-non-js "$R
+    languages: [bash, typescript]
+    mode: taint
+    pattern-sources: ['{a: 1, ...}']
+    pattern-sinks: ['sink(...)']"
+selftest match-syntax ast-non-js "$R
+    languages: [typescript, bash]
+    match:
+      any:
+        - '{a: 1, ...}'"
+selftest nested-language ast-non-js "$R
+    languages: [typescript]
+    patterns:
+      - pattern: f(\$X)
+      - metavariable-pattern:
+          metavariable: \$X
+          language: bash
+          pattern: echo"
+selftest language-typo unknown-language "$R
+    languages: [typescript]
+    patterns:
+      - pattern-regex: x
+      - metavariable-pattern:
+          metavariable: \$X
+          language: bassh
+          pattern-regex: echo"
+selftest scalar-languages languages-not-list "$R
+    languages: typescript
+    pattern-regex: x"
+selftest duplicate-key parse-error "$R
+    languages: [typescript, bash]
+    pattern: '{a: 1, ...}'
+    languages: [typescript]"
+selftest unknown-mode unknown-mode "$R
+    languages: [typescript]
+    mode: joinn
+    pattern-regex: x"
+selftest unbalanced-regex bad-regex "$R
+    languages: [bash]
+    pattern-regex: 'verify\s*=\s*(False'"
+selftest pcre-flag bad-regex "$R
+    languages: [bash]
+    pattern-regex: '(?a)\w+'"
+
+p1="$(policy "$RULES")"
 p1_rc=$?
 if [ "$p1_rc" -ne 0 ]; then
   no "policy check did not run (python3 rc=$p1_rc)"
 else
   offenders="$(printf '%s\n' "$p1" | grep -v '^RULES ')"
   if [ -z "$offenders" ]; then
-    ok "rules parse; every rule's languages are known; code-pattern arms only in JS/TS rules"
+    ok "rules parse; every language is known; code patterns appear only in JS/TS-only rules"
   else
     no "rules break the language policy: $(printf '%s' "$offenders" | tr '\n' ';')"
   fi
@@ -114,7 +241,7 @@ rules_seen="$(printf '%s\n' "$p1" | sed -n 's/^RULES \([0-9][0-9]*\)$/\1/p')"
 if [ "${rules_seen:-0}" -gt 0 ]; then
   ok "rules file holds $rules_seen rule(s)"
 else
-  no "rules file holds no rule (or the shape check could not count them)"
+  no "rules file holds no rule (or the policy check could not count them)"
 fi
 
 # --- Part 2: a real scan reports no rule error and exactly the expected hits ---
@@ -142,8 +269,6 @@ if ! command -v semgrep >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1;
   fi
 else
   EXPECTED=$((EXPECTED + 5))
-  TMP="$(mktemp -d)" || { printf '[FATAL] mktemp failed\n' >&2; exit 1; }
-  trap 'rm -rf "$TMP"' EXIT
   printf '#!/bin/bash\ncurl -k https://example.invalid/\ncurl --insecure https://example.invalid/\nwget --no-check-certificate https://example.invalid/\nexport NODE_TLS_REJECT_UNAUTHORIZED=0\n' >"$TMP/f.sh"
   printf 'import requests\nrequests.get("https://example.invalid/", verify=False)\n' >"$TMP/f.py"
   printf 'package main\n\nimport "crypto/tls"\n\nvar C = &tls.Config{InsecureSkipVerify: true}\n' >"$TMP/f.go"
