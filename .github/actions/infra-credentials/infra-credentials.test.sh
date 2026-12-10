@@ -3646,8 +3646,10 @@ fi
 # 424 -> 430 (2026-12-10, #13623 review round 2: the stem's boundary, its narrow-arm skip and its self-check
 # pinned): r2.14 (1), mutants w10n, w14, w15, sd1, w16 (5); r2.5, r2.13, r2i.8 widened in place and m7/w8
 # moved onto one r2_move_mutant helper (net 0). Measured: 430 ran, rows 8.8 and 9 skipped.
+# 430 -> 432 (2026-12-10, #13623 review round 3: both R2_NAMES indices and the stem's front pinned):
+# mutants sd2, w14l (2); r2.14 and r2i.8 widened in place (net 0). Measured: 432 ran, rows 8.8 and 9 skipped.
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=430
+MIN_ASSERTIONS=432
 REAL=$((PASSES - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s real assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$MIN_ASSERTIONS" >&2
