@@ -409,7 +409,7 @@ AFFECTED_CONSUMED_EDGES=(
   "apps/web-platform [repo-wide+component]|AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS"
   # The infra runner maps to AFFECTED_INFRA_RUNNER_PATHS (declared just below,
   # in THIS lib — the consumed mapping mechanism does not care which file owns
-  # the array). Its edges are the same two predicates _infra_in_diff checks.
+  # the array). Its edges are the same predicates _infra_in_diff checks.
   "apps/web-platform/infra/run-registered-suites.sh|AFFECTED_INFRA_RUNNER_PATHS"
   # ADR-262: the self-test mutation batteries, classified by consumed edge. The first five were
   # withdrawn from ALWAYS_ON_SUITES; the reaper battery was already edge:declared and joins here
@@ -427,8 +427,8 @@ AFFECTED_CONSUMED_EDGES=(
   "scripts/orphan-process-reaper-mutations|AFFECTED_SCRIPTS_ORPHAN_PROCESS_REAPER_MUTATIONS_PATHS"
 )
 
-# The infra runner's edges — the same two predicates _infra_in_diff checks
-# (test-all.sh:1213-1220). Declared so the classifier sees the infra
+# The infra runner's edges — the same predicates _infra_in_diff checks
+# (test-all.sh, the block after `_infra_in_diff=0`). Declared so the classifier sees the infra
 # registration as positively edge-derived, never accidentally always-on: an
 # explicit `TEST_GROUP=infra` ask must still EXECUTE it (group rung), and an
 # infra diff must select it without depending on the group ask.
@@ -479,6 +479,7 @@ AFFECTED_CLAUDE_HOOKS_SHIP_UNPUSHED_COMMITS_GATE_TEST_SH_PATHS=(
 AFFECTED_INFRA_RUNNER_PATHS=(
   "apps/web-platform/infra/"
   ".github/workflows/apply-web-platform-infra.yml"
+  "tests/scripts/lib/apply-refusals.sh"   # pr-plan-inert-tfvars.test.sh reads it (#13826)
   "scripts/lib/test-affected-paths.sh"   # THIS FILE — see the self-inclusion note above
 )
 # The web-platform [repo-wide+component] bundle's edges. The first NINE entries are
@@ -1243,6 +1244,7 @@ AFFECTED_SCRIPTS_FOLLOWTHROUGHS_INNGEST_LUKS_KEEPER_DARK_11265_PATHS=(
 AFFECTED_SCRIPTS_TUNNEL_CONNECTOR_CENSUS_PATHS=(
   "scripts/tunnel-connector-census.sh"
   "scripts/tunnel-connector-census.test.sh"
+  ".github/workflows/scheduled-inngest-health.yml"
   "scripts/lib/test-affected-paths.sh"
   # (#12867 C-a) the suite reads the holders lock and variables.tf, and runs the census job's run: bodies.
   "apps/web-platform/infra/tunnel-connector-holders.lock"
@@ -1685,6 +1687,7 @@ AFFECTED_PLUGINS_SOLEUR_PATHS=(
   "scripts/ship-incident-pir-gate.sh"
   # web-host-escrow-preflight-census.test.ts:50,203 PREFLIGHT_RUN: the census asserts every rebirth-shaped workflow runs exactly this command (wiring pin).
   "scripts/web-host-escrow-preflight.sh"
+  "tests/scripts/lib/apply-refusals.sh"  # plugins/soleur/test/terraform-target-parity.test.ts pins and runs it (#13826)
   "tests/scripts/lib/destroy-guard-filter-web-platform.jq"  # plugins/soleur/test/token-drift-workflow-causes.test.sh:1218
   "tests/scripts/lib/git-data-host-birth-gate.sh"
   "tests/scripts/lib/git-data-host-replace-gate.sh"
@@ -2235,6 +2238,7 @@ AFFECTED_TESTS_SCRIPTS_HOST_IMAGE_COHERENCE_PREFLIGHT_PATHS=(
   "apps/web-platform/infra/cloud-init.yml"
   "apps/web-platform/infra/scripts/host-image-coherence-preflight.sh"
   "apps/web-platform/infra/server.tf"
+  "knowledge-base/engineering/operations/runbooks/web-host-birth.md"
   "scripts/lib/test-affected-paths.sh"
   "tests/scripts/test-host-image-coherence-preflight.sh"
 )
@@ -3586,6 +3590,15 @@ AFFECTED_PLUGINS_SOLEUR_SKILLS_ARCHIVE_KB_TEST_ARCHIVE_KB_PARTIAL_RUN_TEST_SH_PA
   "plugins/soleur/skills/archive-kb/test/archive-kb-partial-run.test.sh"
   "plugins/soleur/skills/review/references/review-evidence-comment.md"
   "plugins/soleur/test/lib/git-fixture-env.sh"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# plugins/soleur/skills/review/test/semgrep-custom-rules.test.sh — language-policy check
+# and real scan of the custom semgrep rules (#13241). The rules file is reached through a
+# composed default ("$REPO_ROOT/plugins/..."), which derivation cannot expand.
+AFFECTED_PLUGINS_SOLEUR_SKILLS_REVIEW_TEST_SEMGREP_CUSTOM_RULES_TEST_SH_PATHS=(
+  "plugins/soleur/skills/review/references/semgrep-custom-rules.yaml"
+  "plugins/soleur/skills/review/test/semgrep-custom-rules.test.sh"
   "scripts/lib/test-affected-paths.sh"
 )
 
@@ -5312,6 +5325,25 @@ AFFECTED_SCRIPTS_FOLLOWTHROUGHS_WEB_PLATFORM_NODE24_PQC_13769_PATHS=(
   "apps/web-platform/infra/variables.tf"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
+AFFECTED_SCRIPTS_FOLLOWTHROUGHS_CLOUDFLARED_PQ_TUNNEL_13770_PATHS=(
+  "scripts/followthroughs/cloudflared-pq-tunnel-13770.sh"
+  "scripts/followthroughs/cloudflared-pq-tunnel-13770.test.sh"
+  "scripts/tunnel-connector-census.sh"
+  "apps/web-platform/infra/scripts/fresh-host-boot-trail.sh"
+  "knowledge-base/engineering/operations/runbooks/bastion-host.md"
+  ".github/workflows/scheduled-inngest-health.yml"
+  ".github/workflows/apply-web-platform-infra.yml"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
+AFFECTED_PLUGINS_SOLEUR_TEST_CLOUDFLARE_PQC_GUARD_TEST_SH_PATHS=(
+  "plugins/soleur/test/cloudflare-pqc-guard.test.sh"
+  "apps/web-platform/infra/cloudflare-settings.tf"
+  "apps/web-platform/infra/variables.tf"
+  "apps/web-platform/infra/cloudflared.provenance.md"
+  ".github/actions/"
+  ".github/workflows/"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
 
 # --- #11648 fast-tier demotions: declared scopes for the eight suites withdrawn from
 # ALWAYS_ON_SUITES on the fresh 5-run merge_group medians (each > LOCAL_FAST_CAP_MS=10000;
@@ -5482,6 +5514,7 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "apps/web-platform/server/session-proxy.ts"
   "apps/web-platform/test/seo-config-rules.test.ts"
   "scripts/inngest-host-state.sh"
+  "scripts/tunnel-connector-census.sh"
   "scripts/zot-inventory.sh"
   "package.json"
   "glob:.agents/**package.json"

@@ -59,6 +59,8 @@ harness() { printf 'HARNESS: %s\n' "$1" >&2; exit 2; }
 command -v jq >/dev/null 2>&1 || harness "jq is required"
 command -v python3 >/dev/null 2>&1 || harness "python3 is required"
 WORK="$(mktemp -d "${TMPDIR}/bhrg.XXXXXXXX")" || harness "mktemp failed"
+# shellcheck source=apps/web-platform/infra/lib/apt-bounded.sh
+source "${ROOT}/apps/web-platform/infra/lib/apt-bounded.sh"  # assert_fixture_dir (the P1b fixture ratchet's recognised guard)
 case "$WORK" in /*/bhrg.*) : ;; *) harness "mktemp returned '$WORK'" ;; esac
 trap 'rm -rf "${WORK:?}"' EXIT
 # Every gate output any row captures is appended here, for the key-marker row at the end.
@@ -914,9 +916,15 @@ printf 'terraform %s\n' "$*" >> "$PG_LOG"
 if [[ "$*" == "show -json tfplan" ]]; then [[ "${PG_SHOW_RC:-0}" -eq 0 ]] || exit "$PG_SHOW_RC"; cat "$PG_JSON"; exit 0; fi
 exit 97
 SH
-for t in curl doppler jq-never; do printf '#!/usr/bin/env bash\nprintf "%s %%s\\n" "$*" >> "$PG_LOG"; exit 97\n' "$t" > "$PG/bin/$t"; done
-rm -f "$PG/bin/jq-never"; chmod +x "$PG/bin/"*
+# The curl and doppler shims are one quoted-heredoc template (the scanner reads a `$VAR` inside a printf string on a
+# redirect line as the write's operand); each logs its own basename and refuses with 97.
+cat > "$PG/bin/curl" <<'SH'
+#!/usr/bin/env bash
+printf '%s %s\n' "${0##*/}" "$*" >> "$PG_LOG"; exit 97
+SH
+cp "$PG/bin/curl" "$PG/bin/doppler"; chmod +x "$PG/bin/"*
 pg_rc() { # <name> <hcloud_server rows as JSON objects, comma-joined> -> the plan JSON's path (named: $( ) runs in a subshell)
+  assert_fixture_dir "$PG"
   local f="$PG/plan-$1.json"; printf '{"format_version":"1.2","resource_changes":[%s]}' "$2" > "$f"; printf '%s' "$f"
 }
 pg_srv() { # <name> <index|-> <actions-json> <before-id|null> [module]

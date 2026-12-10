@@ -634,15 +634,15 @@ bastion_connector_plan_targets() {
 # connector is live refuses too (each alone may be "not the only live" while together they are all of them): replace
 # them one at a time.
 bastion_connector_guard_plan() {
-  local plan="${1-}" g=bastion_connector_guard_plan json targets t p code body v n k bad=0
+  local plan="${1-}" g=bastion_connector_guard_plan doc targets t p code body v n k bad=0
   if [[ $# -ne 1 || -z "$plan" || "$plan" == -* ]]; then _bhrg_cg_abort "$g" "argument malformed: one saved plan file."; return 1; fi
   if [[ ! -f "$plan" ]]; then _bhrg_cg_abort "$g" "the saved plan ${plan} is not a file here, so its deletes are unknown."; return 1; fi
-  json="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bhrg-plan.XXXXXXXX")" || { _bhrg_cg_abort "$g" "mktemp failed, so nothing was read."; return 1; }  # lint-trap-ownership: ok sourced lib (a trap would clobber the caller's); rm -f on every return path; RUNNER_TEMP is wiped at job end
-  if ! terraform show -json "$plan" > "$json" 2>/dev/null; then
-    rm -f -- "$json"; _bhrg_cg_abort "$g" "terraform show -json ${plan} failed, so the plan's deletes are unknown."; return 1
+  # The plan JSON is held in memory and handed to the reader on stdin: no temp file, so no write to a path built
+  # from RUNNER_TEMP/TMPDIR (fixture-relative-assert) and nothing to clean up on any return path.
+  if ! doc="$(terraform show -json "$plan" 2>/dev/null)"; then
+    _bhrg_cg_abort "$g" "terraform show -json ${plan} failed, so the plan's deletes are unknown."; return 1
   fi
-  targets="$(bastion_connector_plan_targets "$json")" || { rm -f -- "$json"; echo "$targets"; return 1; }
-  rm -f -- "$json"
+  targets="$(bastion_connector_plan_targets /dev/stdin <<<"$doc")" || { echo "$targets"; return 1; }
   if [[ -z "$targets" ]]; then
     echo "${g}: PASS — ${plan} deletes no bastion or web server; nothing was read."
     return 0
