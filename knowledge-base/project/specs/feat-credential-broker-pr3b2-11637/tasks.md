@@ -1,0 +1,110 @@
+# Tasks: credential broker PR-3b2, the iron-proxy carrier (#11637)
+
+Plan: `knowledge-base/project/plans/2026-12-10-feat-credential-broker-pr3b2-iron-proxy-carrier-plan.md`.
+Rulings: `decision-challenges.md` (G1-G16, F1-F7, R1-R17, L1-L18, P-a..P-h, Q1-Q6).
+Every phase writes its failing tests first, then the code, then runs the phase's affected suites by name. No local full
+battery and no `npm ci` under load. The PR stays draft until Phase 11 and is pushed at each phase boundary (R15).
+
+## Phase 0: Preconditions
+
+- [ ] 0.1 Move the chain plan's PR-3c section to its own plan on branch `feat-credential-broker-pr3c-11637`, cut from main,
+  with a draft PR whose body says `Ref #11637`.
+- [ ] 0.2 Add the supersession note to `2026-12-09-feat-credential-broker-pr3b2-chain-plan.md`.
+- [ ] 0.3 Confirm #13946 holds obligations 9 and 11, G1(b) with path scoping, the G2 LFS rule, the P-h regression, the
+  `chain-refused` mint/spawn rule, the spike retirement, and FR-S2 if it moves.
+
+## Phase 1: Bake, pin, A-5 record (R17)
+
+- [ ] 1.1 Tests: `iron-proxy-image-pin.test.ts` parses `iron-proxy-cosign.env`; rows for `fetch-iron-proxy-binary.sh`
+  (digest pull, offline cosign, sha256, no tag, no docker.io in release mode); the Dockerfile `sha256sum -c` stage; the
+  release workflow cannot select the test mode; Guard 5 rows; Guard 3 admits exact paths (AC-L16).
+- [ ] 1.2 Code: `apps/web-platform/infra/iron-proxy-cosign.env`, `apps/web-platform/infra/fetch-iron-proxy-binary.sh`,
+  the `reusable-release.yml` step before the build (with `cosign-installer` moved ahead, `build-contexts`), the Dockerfile
+  `egress-injector` stage.
+- [ ] 1.3 Provenance file: runs 47706845678, 47725888587 and 47901194358 with the CLO L4 fields, plus how the sha256 was
+  derived (CLO L13).
+- [ ] 1.4 Dependency-review addenda under obligations 2 (CLO L13 text), 9, 10 and 11.
+- [ ] 1.5 Restore-refuses-unsigned test (AC-L8); spawn-path and no-`warn` tests (AC-L9).
+- [ ] 1.6 First slice of `egress-chain-measure.yml`: test-mode fetch, `docker build --target runner` with no push; ledger
+  row in `scripts/pr-fanout-ledger.txt`.
+
+## Phase 1.5: Premise probe (F6, R4)
+
+- [ ] 1.5.1 Stub-hook rows: UNSPECIFIED/empty, INTERNAL, UNAVAILABLE, DEADLINE_EXCEEDED, mid-call reset, mTLS failure,
+  oversize reply, never-answering stub, transform-error status, REJECT 0 -> 403, `modified_request` header drop, cap + 1,
+  Host vs req.Host, measured URIs, `type: file` re-read, no forwarder secrets stage, `upstream_proxy` credential, SNI,
+  RSS, hung-hook git output (R12).
+- [ ] 1.5.2 Apply a decided fallback if any row fails; Phases 3-5 wait for green.
+
+## Phase 2: Scoped mint and session scope
+
+- [ ] 2.1 Tests: `github-app-scoped-mint.test.ts`; `session-scope.test.ts` rows for `tokenRepositoryNames` and
+  `BROKER_TOKEN_PERMISSIONS`; the manifest subset test.
+- [ ] 2.2 Code: `mintScopedInstallationToken`, `revokeInstallationToken`, the `session-scope.ts` extension.
+
+## Phase 3: Channel protocol, hook entry, build script, closure scan
+
+- [ ] 3.1 Tests: `test/egress-chain/protocol.test.ts`, `hook-closure.test.ts` (path-keyed allowlist, Guard 10),
+  `handler.test.ts` F103 and no-UNSPECIFIED rows, `transport-boundary.test.ts` Guard 8 amendment, a hook bundle boot test.
+- [ ] 3.2 Code: `server/egress-chain/protocol.ts`, `server/egress-adapters/iron-proxy/main.ts` (process-group leader,
+  ppid watchdog, `fault{op:"uncaught"}`), `scripts/build-egress-bundles.mjs`, the Dockerfile builder call.
+
+## Phase 4: Forwarder inject route (R1)
+
+- [ ] 4.1 Tests: `egress-forwarder-inject-route.test.ts` (no-argument golden, 400/405, 407, inject route, latch, 503 text,
+  non-GitHub after the latch, credential never in a reply or log, env not argv).
+- [ ] 4.2 Code: `infra/egress-forwarder.mjs`, `server/egress-forwarder.ts` spawn argument.
+
+## Phase 5: Chain lifecycle
+
+- [ ] 5.1 Tests: `egress-chain.test.ts` (spawn order, `/dev/shm` root and tmpfs check, rendered config, dispose,
+  watchdog, token-expiry, markChainDead disposes, end-cause table rows, `chain-refused` rows, RSS budget);
+  `egress-chain-teardown-sites.test.ts` (Guard 11 with literal causes, exit handler, import direction); reaper rows.
+- [ ] 5.2 Code: `server/egress-chain.ts`; `teardownEgressForwarder(conversationId, cause)` and every call site;
+  `chain-dead` in `VEND_REASONS`; `markChainDead`; `SilentFallbackOptions.fingerprint?`; the
+  `SOLEUR_EGRESS_CHAIN_DEAD` log line.
+- [ ] 5.3 Resolve the connect-repository action name for P-h variant (b) (CPO Q5).
+
+## Phase 6: Env, flag, arm, brokerLive, B-1 seam, B-3 scrub, notice hook
+
+- [ ] 6.1 Tests: `a1-env-parity.test.ts` flag-on and F2 rows; the shared `NO_PROXY` row; notice hook rows
+  (PostToolUse and PostToolUseFailure, per generation and agent); ADR-287 hook enumeration; F5 rows; sandbox census;
+  B-1 seam and Guard 12 caller scan; B-3 scrub.
+- [ ] 6.2 Code: `cc-dispatcher.ts` (posture before the mint block), `agent-env.ts` (`brokerPlaceholder`),
+  `agent-runner-query-options.ts`, `server/egress-chain-notice-hook.ts`, `server/credential-broker/b1-seam.ts`, the scrubber.
+
+## Phase 7: Sentry rules and runbook
+
+- [ ] 7.1 Tests: three op-contract tests; Guard 3 rows including the lifecycle-only trigger mutant.
+- [ ] 7.2 Code: `issue-alerts.tf` resources 49, 50 and 51 with `trigger_conditions = []`; the header count by grep;
+  `alert-reference.json`; `fingerprintBy`; runbook `credential-broker-alerts.md`.
+
+## Phase 8: AC-B16 (flag-off approve)
+
+- [ ] 8.1 Copywriter pass on the P-e human rows (with the Q1 sentence).
+- [ ] 8.2 Frames 03C, 03C-L, 03D, 03E (and the 03B annotation) by ux-design-lead, before any component edit.
+- [ ] 8.3 Tests: decide, route, WS, wire-parity, reattach, landing and card rows.
+- [ ] 8.4 Code: `ApprovalBrokerOffError`, `vendGate`, route, `ws-handler.ts`, `reattach.ts`, landing page, card,
+  `approval-wire.ts`, `approval-card-state.ts`, `APPROVAL_OPS.vendFlagReadFailed`, copy deck.
+
+## Phase 9: #13871 text folds
+
+- [ ] 9.1 Tests: `vend-agent-text.test.ts`, `intercept.test.ts` `textCtx.read`, conformance rows through both harnesses
+  with the verdict columns byte-equal to 87db69acd1.
+- [ ] 9.2 Code: `vend-agent-text.ts`, `intercept.ts`, `classify.ts` (`no-repository`), copy deck.
+
+## Phase 10: CI measurement, end to end
+
+- [ ] 10.1 Full `egress-chain-measure.yml` rows (AC-B3, AC-L5b, AC-L6 from inside bwrap, AC-B11, C15, F95, latch,
+  RSS, P-c routes); the harness calls spawn directly; the cheap skip job.
+- [ ] 10.2 FR-S2 in a gated `pull_request` job, or move it to #13946.
+
+## Phase 11: ADR, C4, memo, legal record, ready
+
+- [ ] 11.1 ADR-325 amendment (single-hook Consequence superseded), ADR-278 addendum, C4 components and the dynamic view.
+- [ ] 11.2 Memo section 15 (items 1-12 as amended by CLO L3, L14, L15, L17, L13), section 14 item 3 note, frontmatter.
+- [ ] 11.3 PR body: the four effects of landing on the first line, the CLO L16 Cloudflare list, the measure run, the RSS
+  budget arithmetic.
+- [ ] 11.4 Mark ready (no auto-merge), read `gh pr checks` at the reviewed head.
+- [ ] 11.5 CLO L-i diff re-screen to `knowledge-base/legal/audits/2026-12-counsel-review-11637-pr3b2.md`.
+- [ ] 11.6 Stop at the arm step and show the operator the exact landing block with the reviewed head SHA (Operator Holds).
