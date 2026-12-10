@@ -8,7 +8,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { TC_VERSION } from "@/lib/legal/tc-version";
-import { canonicalizeAction, computeActionHash } from "@/server/approval/canonical";
+import { canonicalizeAction } from "@/server/approval/canonical";
+import { computeActionHash } from "@/server/approval/hash-key";
 import {
   APPROVAL_ID,
   CANARIES,

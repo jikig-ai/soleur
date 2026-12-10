@@ -123,8 +123,10 @@ out="$(bash "$SEAT_CLI" decide --run-dir "$RUN_DIR" --seat "seat-trunc-oc" 2>&1)
 assert_eq "0" "$rc" "decide truncated seat on opencode exits 0"
 assert_contains "$out" "SOLEUR_SEAT_LIVENESS seat=seat-trunc-oc status=truncated action=respawn attempt=1" "opencode truncated seat respawns instead of nudging"
 
+# Every harness marker detect_active_harness reads BEFORE devin is blanked, so a host that runs the
+# suite under another harness (GROK_AGENT set, measured 2026-12-10) still detects devin.
 # childDiskHeartbeat=false harness (devin) degrades to parent-side deadline_at (legit_long_turn at 180s, crash at deadline_at)
-DEVIN=1 OPENCODE="" CLAUDECODE="" SOLEUR_HARNESS="" bash "$SEAT_CLI" init --run-dir "$RUN_DIR" --seat "seat-devin-long" --role "soleur:engineering:research:repo-research-analyst" --idle-timeout-ms 120000 --deadline-ms 600000 --now-ms 1000000 >/dev/null
+DEVIN=1 OPENCODE="" CLAUDECODE="" SOLEUR_HARNESS="" ANTIGRAVITY_CLI="" AGY_VERSION="" GEMINI_CLI="" GROK_HOME="" GROK_AGENT="" GROK_DEFAULT_MODEL="" GROK_SUBAGENTS="" CODEX_THREAD_ID="" bash "$SEAT_CLI" init --run-dir "$RUN_DIR" --seat "seat-devin-long" --role "soleur:engineering:research:repo-research-analyst" --idle-timeout-ms 120000 --deadline-ms 600000 --now-ms 1000000 >/dev/null
 rc=0
 out="$(bash "$SEAT_CLI" sweep --run-dir "$RUN_DIR" --seat "seat-devin-long" --now-ms 1180000 2>&1)" || rc=$?
 assert_eq "0" "$rc" "sweep in-flight devin seat past idle_timeout_ms exits 0"
@@ -195,4 +197,87 @@ assert_file_exists "$RUN_DIR/run_health.json" "run_health.json emitted"
 summary="$(python3 -c "import json; d=json.load(open('$RUN_DIR/run_health.json')); s=d.get('seats_summary',{}); print(f'total={s.get(\"total\")} completed={s.get(\"completed\")} recovered={s.get(\"recovered\")} escalated={s.get(\"escalated\")} rcov={d.get(\"reviewed_coverage\")}')" 2>/dev/null)"
 assert_contains "$summary" "total=3 completed=1 recovered=1 escalated=1 rcov=degraded" "run_health.json records seats_summary and clamps reviewed_coverage to degraded"
 
-print_results 48
+echo "=== T8: sweep --stop-class records the seat-stop-classify.sh class and its repeat count (ja-wf-03 item 3) ==="
+SC_DIR=$(make_run_dir)
+assert_fixture_dir "$SC_DIR"
+seat_field() { # <run-dir> <seat> <field>
+  python3 -c "import json,sys; d=json.load(open(sys.argv[1])); print(d.get(sys.argv[2], '<absent>'))" "$1/seats/$2.json" "$3" 2>/dev/null
+}
+bash "$SEAT_CLI" init --run-dir "$SC_DIR" --seat "seat-sc" --harness claude --role "soleur:engineering:review:code-simplicity-reviewer" --now-ms 1000000 >/dev/null
+rc=0
+out="$(bash "$SEAT_CLI" sweep --run-dir "$SC_DIR" --seat "seat-sc" --stop-class end-turn-empty --now-ms 1010000 2>&1)" || rc=$?
+assert_eq "0" "$rc" "sweep --stop-class end-turn-empty exits 0"
+assert_contains "$out" "stop_class=end-turn-empty stop_class_count=1" "first end-turn-empty records count 1 on the sweep line"
+rc=0
+out="$(bash "$SEAT_CLI" sweep --run-dir "$SC_DIR" --seat "seat-sc" --stop-class end-turn-empty --now-ms 1020000 2>&1)" || rc=$?
+assert_contains "$out" "stop_class=end-turn-empty stop_class_count=2" "a repeated class increments stop_class_count (the second-empty counter)"
+assert_eq "2" "$(seat_field "$SC_DIR" seat-sc stop_class_count)" "stop_class_count persisted as 2 in the seat row"
+assert_eq "end-turn-empty" "$(seat_field "$SC_DIR" seat-sc stop_class)" "stop_class persisted in the seat row"
+assert_eq "running" "$(seat_field "$SC_DIR" seat-sc status)" "a non-completed stop class leaves the row active"
+out="$(bash "$SEAT_CLI" sweep --run-dir "$SC_DIR" --seat "seat-sc" --stop-class hook-denied --now-ms 1030000 2>&1)" || true
+assert_contains "$out" "stop_class=hook-denied stop_class_count=1" "a different class resets the count to 1"
+
+rc=0
+out="$(bash "$SEAT_CLI" sweep --run-dir "$SC_DIR" --seat "seat-sc" --stop-class "likely output volume" --now-ms 1040000 2>&1)" || rc=$?
+assert_eq "2" "$rc" "a free-text --stop-class is rejected with exit 2"
+assert_contains "$out" "invalid --stop-class" "the free-text rejection names the flag"
+assert_eq "hook-denied" "$(seat_field "$SC_DIR" seat-sc stop_class)" "a rejected value leaves the recorded class untouched"
+rc=0
+out="$(bash "$SEAT_CLI" sweep --run-dir "$SC_DIR" --stop-class unknown --now-ms 1040000 2>&1)" || rc=$?
+assert_eq "2" "$rc" "--stop-class without --seat is rejected with exit 2"
+rc=0
+out="$(bash "$SEAT_CLI" init --run-dir "$SC_DIR" --seat "seat-sc2" --stop-class completed 2>&1)" || rc=$?
+assert_eq "2" "$rc" "--stop-class outside sweep is rejected with exit 2"
+
+enum_ok=0
+for cls in completed end-turn-empty context-exhausted hook-denied hook-deferred unknown; do
+  bash "$SEAT_CLI" init --run-dir "$SC_DIR" --seat "seat-enum-$cls" --harness claude --now-ms 1000000 >/dev/null
+  if bash "$SEAT_CLI" sweep --run-dir "$SC_DIR" --seat "seat-enum-$cls" --stop-class "$cls" --now-ms 1010000 >/dev/null 2>&1; then
+    enum_ok=$((enum_ok + 1))
+  fi
+done
+assert_eq "6" "$enum_ok" "all six enum values are accepted"
+
+bash "$SEAT_CLI" init --run-dir "$SC_DIR" --seat "seat-sc-done" --harness claude --now-ms 1000000 >/dev/null
+out="$(bash "$SEAT_CLI" sweep --run-dir "$SC_DIR" --seat "seat-sc-done" --stop-class completed --now-ms 1010000 2>&1)" || true
+assert_contains "$out" "stop_class=completed stop_class_count=1" "completed is recorded on the sweep line"
+assert_eq "completed" "$(seat_field "$SC_DIR" seat-sc-done status)" "completed marks the seat row terminal"
+out="$(bash "$SEAT_CLI" sweep --run-dir "$SC_DIR" --now-ms 1020000 2>&1)" || true
+assert_eq "0" "$(grep -c 'seat=seat-sc-done ' <<<"$out")" "a terminal (completed) row is skipped by a run-wide sweep"
+bash "$HEALTH_CLI" --run-dir "$SC_DIR" --phase "review" --status "completed"
+sc_summary="$(python3 -c "import json,sys; s=json.load(open(sys.argv[1])).get('seats_summary',{}); print(f'completed={s.get(\"completed\")}')" "$SC_DIR/run_health.json" 2>/dev/null)"
+assert_eq "completed=2" "$sc_summary" "seats_summary counts the completed-class seats as completed, not active"
+
+echo "=== T9: --stop-class completed still runs the exit/artifact/floor checks and never lifts an escalated row (DIG-1, DIG-6) ==="
+set_seat_field() { # <run-dir> <seat> <field> <json-value>
+  python3 -c "import json,sys; p=sys.argv[1]; d=json.load(open(p)); d[sys.argv[2]]=json.loads(sys.argv[3]); json.dump(d, open(p,'w'))" "$1/seats/$2.json" "$3" "$4"
+}
+bash "$SEAT_CLI" init --run-dir "$SC_DIR" --seat "seat-sc-noart" --harness claude --artifact-path "$SC_DIR/missing-findings.md" --now-ms 1000000 >/dev/null
+out="$(bash "$SEAT_CLI" sweep --run-dir "$SC_DIR" --seat "seat-sc-noart" --stop-class completed --now-ms 1010000 2>&1)" || true
+assert_contains "$out" "seat=seat-sc-noart status=truncated action=sweep" "completed with a missing findings file classifies as truncated"
+assert_eq "running" "$(seat_field "$SC_DIR" seat-sc-noart status)" "completed with a missing findings file leaves the row active"
+assert_eq "<absent>" "$(seat_field "$SC_DIR" seat-sc-noart reviewed_coverage)" "completed with a missing findings file never records full coverage"
+
+bash "$SEAT_CLI" init --run-dir "$SC_DIR" --seat "seat-sc-exit1" --harness claude --now-ms 1000000 >/dev/null
+out="$(bash "$SEAT_CLI" sweep --run-dir "$SC_DIR" --seat "seat-sc-exit1" --stop-class completed --exit-code 1 --now-ms 1010000 2>&1)" || true
+assert_contains "$out" "seat=seat-sc-exit1 status=crash action=sweep" "completed with exit code 1 classifies as crash"
+assert_eq "running" "$(seat_field "$SC_DIR" seat-sc-exit1 status)" "completed with exit code 1 leaves the row active"
+assert_eq "<absent>" "$(seat_field "$SC_DIR" seat-sc-exit1 reviewed_coverage)" "completed with exit code 1 never records full coverage"
+
+bash "$SEAT_CLI" init --run-dir "$SC_DIR" --seat "seat-sc-esc" --harness claude --now-ms 1000000 >/dev/null
+set_seat_field "$SC_DIR" seat-sc-esc status '"escalated"'
+set_seat_field "$SC_DIR" seat-sc-esc reviewed_coverage '"degraded"'
+bash "$SEAT_CLI" sweep --run-dir "$SC_DIR" --seat "seat-sc-esc" --stop-class completed --now-ms 1010000 >/dev/null 2>&1 || true
+assert_eq "escalated" "$(seat_field "$SC_DIR" seat-sc-esc status)" "completed never lifts an escalated row"
+assert_eq "degraded" "$(seat_field "$SC_DIR" seat-sc-esc reviewed_coverage)" "completed keeps an escalated row's degraded coverage"
+
+bash "$SEAT_CLI" init --run-dir "$SC_DIR" --seat "seat-sc-corrupt" --harness claude --now-ms 1000000 >/dev/null
+set_seat_field "$SC_DIR" seat-sc-corrupt stop_class '"end-turn-empty"'
+set_seat_field "$SC_DIR" seat-sc-corrupt stop_class_count '"not-a-number"'
+rc=0
+out="$(bash "$SEAT_CLI" sweep --run-dir "$SC_DIR" --seat "seat-sc-corrupt" --stop-class end-turn-empty --now-ms 1010000 2>&1)" || rc=$?
+assert_eq "0" "$rc" "a corrupt stop_class_count does not crash the sweep"
+assert_contains "$out" "stop_class=end-turn-empty stop_class_count=1" "a corrupt stop_class_count is treated as 0"
+assert_contains "$out" "corrupt stop_class_count" "a corrupt stop_class_count is noted on stderr"
+
+print_results 76

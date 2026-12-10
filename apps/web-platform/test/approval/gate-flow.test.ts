@@ -26,7 +26,8 @@ vi.mock("@/server/permission-log", () => ({ logPermissionDecision: mockLogDecisi
 vi.mock("@/server/observability", () => ({ warnSilentFallback: mockWarn, reportSilentFallback: mockReport }));
 
 import { createCanUseTool, type CanUseToolContext, type StatusGuard } from "@/server/permission-callback";
-import { canonicalizeAction, computeActionHash, handlerArgsKey } from "@/server/approval/canonical";
+import { canonicalizeAction, handlerArgsKey } from "@/server/approval/canonical";
+import { computeActionHash } from "@/server/approval/hash-key";
 import { ExecutionGrants } from "@/server/approval/grants";
 import { clearAllWaiters, wakeWaiter, waiterCount } from "@/server/approval/waiters";
 import {

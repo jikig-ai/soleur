@@ -14,11 +14,11 @@ import {
   canonicalJson,
   canonicalizeAction,
   canonicalizeVendAction,
-  computeActionHash,
   handlerArgsKey,
   VEND_REST_ENDPOINTS,
   type VendCanonicalAction,
 } from "@/server/approval/canonical";
+import { computeActionHash } from "@/server/approval/hash-key";
 import { CREDENTIAL_VEND_TOOL } from "@/server/approval/tools";
 import { CONVERSATION_ID, SHA40, TOOLS, WORKSPACE_ID } from "./fixtures";
 
