@@ -849,7 +849,7 @@ present copy); a loader from before that change still prints them. Recovery ref:
   `CF_API_TOKEN_R2` is an R2 copy, as for the export skip: it is never refused as an alias, its
   non-empty value joins the compared values, and it draws `r2_broad_copy_present`.
   Fix: run §R2 alias sweep (names-only) first (it shows which stem key holds the value), then delete
-  the alias key(s); if a stem key is not an R2 token, rename that key instead. Residuals this check does not catch: a value that merely *contains* a token (a prefix plus the token), and an alias in
+  the alias key(s); if a stem key is not an R2 token, rename that key instead. Residuals this check does not catch: a value that merely *contains* a token (the token with anything added: a prefix or suffix, a trailing CR or space, a leading newline, an embedded NUL byte; the checks strip trailing newlines only), and an alias in
   `soleur-deploy-channel` (that arm never reads the R2 values, so it cannot compare them; it does
   skip a lower-case R2 or App-runtime key name), and a copy under a name that does not contain
   `CF_API_TOKEN_R2` (say `CF_R2`) while no stem key with its value is in the payload: a job that does
@@ -857,7 +857,7 @@ present copy); a loader from before that change still prints them. Recovery ref:
   `apps/web-platform/infra` leg of `scheduled-terraform-drift.yml` opts in and runs twice daily, so
   within about 12 hours (sooner if an opted-in push apply runs first) it refuses as
   `r2_account_tokens_aliased` a stemless copy of a live isolated value; a stemless key equal to a stem
-  key's value in the payload is refused by every Tier-B run (row r2.13). A stemless key holding a superseded but unrevoked token matches nothing, and
+  key's value in the payload is refused by every Tier-B run (loader test row r2.13 in `.github/actions/infra-credentials/infra-credentials.test.sh`). A stemless key holding a superseded but unrevoked token matches nothing, and
   no check compares it (#13912). Refusing stops only that leg: every job that does not opt in keeps
   exporting the copy until someone deletes the key, and while it stays the leg's plan and token-drift
   scan do not run. That refusal files no issue: the drift job's issue filer (`Create or update drift
@@ -1007,6 +1007,8 @@ sed -n '/^DTF_OPTIN_EXPECTED = /,/^DTF_OPTIN_EXPECTED\[/p' tests/scripts/test-in
 ```
 
 The deploy-channel arm never exports the token.
+*Dated note, 2026-12-10 (#13909): by name only; a copy under another name in `soleur-deploy-channel` is
+not compared (that arm runs no value check).*
 
 **The needs criterion, in one line.** A job needs the token if it runs a terraform plan, apply,
 destroy, import or refresh on a root with a `doppler` provider, or a step or script it runs reads
@@ -1057,6 +1059,7 @@ delivered.
   key. This refusal stops all 48 broad jobs. Its one-off pre-merge check (check 5 of the retired
   `r2_premerge_checks`) is recoverable from the R2-O4 row's Done note in §R2 account-token project owner
   steps.
+  *Dated note, 2026-12-10 (#13909): trailing newlines are ignored on both sides since #13909.*
 - `doppler_token_tf_legacy_arm` — opted in, but the job ran on the legacy arm. Fix the job's Tier-B
   `environment:` or its missing environment secret.
 - `doppler_token_tf_deploy_channel_arm` — opted in on the deploy-channel arm, which never delivers

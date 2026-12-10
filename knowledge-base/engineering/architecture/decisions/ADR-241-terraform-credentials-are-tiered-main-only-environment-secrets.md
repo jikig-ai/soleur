@@ -1648,7 +1648,9 @@ only in `soleur-r2-account-tokens/prd`. The first push apply after the delete (r
   stem key with that value is in the payload. The detection bound in force: the twice-daily
   `scheduled-terraform-drift.yml` web leg detects, by value, such a copy of a live isolated value; it does not end the
   exposure, and routing its refusal to an issue is #13912 (mechanics: the runbook's `r2_account_tokens_aliased`
-  entry). An R2 S3 key pair derived from an account-wide R2 token matches no name and no value check, so the state
+  entry). A stemless key holding a value that merely contains a token
+  (the token with anything added: a prefix or suffix, a trailing CR or space, a leading newline, an embedded NUL byte; the checks strip trailing newlines only) matches no value check
+  either. An R2 S3 key pair derived from an account-wide R2 token matches no name and no value check, so the state
   pair must be bucket-scoped. Re-spelled copies of `GITHUB_APP_RUNTIME_DOPPLER_TOKEN` and `DOPPLER_TOKEN_TF` are
   #13921. While no copy is re-added, the remaining Doppler-level route is two-hop: `DOPPLER_TOKEN_TF`, still
   delivered to 35 jobs, can read every project (#13790); a re-added copy is directly readable by every
