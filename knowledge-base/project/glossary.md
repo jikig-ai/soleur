@@ -67,10 +67,19 @@ formal noun is needed. Both banned synonyms collapse back into the compliance se
 shortened form of either is exactly the word this entry exists to protect.
 
 **Lane**:
-A pre-declared route through a fan-out, chosen from the request rather than negotiated: the domain
-rows and their matching signals in
-`plugins/soleur/skills/brainstorm/references/brainstorm-domain-config.md` §Lane Inference.
-Inference picks the lane; it does not invent one.
+Two senses; say which one.
+
+- _Domain lane_ — a pre-declared route through a fan-out, chosen from the request rather than
+  negotiated: the domain rows and their matching signals in
+  `plugins/soleur/skills/brainstorm/references/brainstorm-domain-config.md` §Lane Inference.
+  Inference picks the lane; it does not invent one.
+- _Ratchet lane_ — the fast pre-ready net that runs the cheap repo-global ratchets on a scratch merge
+  of the branch with `origin/main`, ending in a `RATCHET_LANE verdict=` line. Defined in the header of
+  `scripts/pre-push-ratchet-lane.sh`; consumed as the last guard before `gh pr ready` in
+  `plugins/soleur/skills/ship/references/ready-run-wait.md` §Last guard. It is not the merge gate.
+
+_Avoid_: calling the ratchet lane "the battery". The battery is the affected-tests run
+(`plugins/soleur/scripts/affected-tests.sh`); the lane is a different, much smaller thing.
 
 **Shard**:
 A registered slice of the test corpus that the runner can execute on its own — a `TEST_GROUP` whose
@@ -170,3 +179,37 @@ item (a)) settles which waits are legitimate; used in one-shot, work, ship
 seat-wait closing form is in `plugins/soleur/skills/review/SKILL.md` (the report-only seat rule).
 _Avoid_: reading a wait on the session's own background agents or review seats as not a legitimate
 stop (#13391).
+
+**Seat**:
+One reviewer's slot in a review panel or fix round. The word names three different strings that are
+not interchangeable: the leaf name in the registry, the spawnable agent id, and the artifact file name.
+`plugins/soleur/skills/review/scripts/fix-round-seats.sh` (header, "LEAF→SPAWNABLE-ID MAPPING IS NOT
+UNIFORM") settles which is which; the Review-Evidence field that carries seat names is in
+`plugins/soleur/skills/review/references/review-evidence-comment.md`.
+_Avoid_: writing a seat list from the planned roster or from memory; derive it from the artifacts the
+panel produced.
+
+**runner-changed (degrade)**:
+The affected-tests fallback that turns a selected run into a FULL run because the diff edits the runner
+or the edge index. Defined in `scripts/lib/test-affected-paths.sh` (header paragraph SELF-INCLUSION,
+with the registration-only exception, ADR-242 decision 20). The announced estimate is printed in the
+battery's first lines.
+_Avoid_: "the battery failed" for a run that was killed after a FULL degrade; say that the FULL gate
+did not finish, and name which suites never started.
+
+**fix round**:
+One report-only seat spawn over the fix diff since the panel snapshot, after the full panel. Defined in
+`plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md` §Fix-commit targeted round,
+items 3-5 (a fix made after the verification pass is the next round, and the third escalates); counted
+by `plugins/soleur/scripts/pipeline-tally.sh` (`fix_rounds`).
+_Avoid_: counting the full panel or a verification pass as a fix round; quoting a `tally_show` sealed
+before later rounds ran (a later round now shows as a `resumes` entry in `run_health.json`).
+
+**run-time plan binding**:
+The gate grades the saved plan by running the real tool on it and records a digest; a bound step
+directly before the apply refuses unless the same file still has that digest. Defined in
+`tests/scripts/lib/jump-holder-gate.sh` (header, `ci_key_rotation_gate … run-time binding` and
+`ci_key_rotation_bound`); used as the default class fix for sibling shapes in
+`plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md` item 4 (the SIBLING bullet).
+_Avoid_: "bound" meaning a time limit in the same document; "binding" for a static check that only
+reads workflow text.
