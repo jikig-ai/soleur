@@ -1,7 +1,7 @@
 ---
 status: review-blocked
-blocked-by: review-scan-gate refuse (semgrep-core segfault)
-head: 02aae9be79
+blocked-by: review-scan-gate refuse (#13241 custom-rule parse error; fix in draft PR #13888)
+head: 4f10f49310
 ---
 
 # Session state: J-b1 (#12867), PR #13763
@@ -15,12 +15,27 @@ head: 02aae9be79
   comes from the host's semgrep install or memory pressure (load ~45 on 16 cores, 3 GB free),
   not from this diff. No review seat has been spawned (seats=0).
 
+- 2026-12-10: the semgrep-core `-11` is not a broken install. semgrep-core (OCaml 5) cannot
+  spawn its domain threads when the soft stack limit is finite and the hard one is unlimited
+  (measured: soft 16384 or 8192 with hard unlimited fails; soft unlimited, or any finite hard
+  limit, passes). The gate already raises the soft limit, and under it the gate gets past the
+  crash. It then refuses deterministically on #13241: `Rule parse error ...
+  soleur.tls-cert-verification-defeated: Invalid pattern for Bash`, which zeroes the whole
+  custom config. No reinstall needed.
+- Ruled by CTO agent, 2026-12-10: fix #13241 in its own PR rather than waive the gate a fourth
+  time or widen J-b1. Draft PR #13888 splits the rule; with it the gate prints `ok ... rules=219`.
+  J-b1 review is held until #13888 merges (owner's typed go).
+- Compensating scan already run on this range (not a substitute for the gate): the gate's five
+  configs minus the broken rule, 260 rules on 13 files, 14 findings, all
+  `generic.nginx.security.request-host-used` on write-ssh-config.test.sh (nginx rule matching
+  `$host` in a shell test; no nginx here). Errors: semgrep timeouts on 4 files and a syntax
+  error on scripts/test-all.sh (the #13781 class).
+
 ## Resume
 
-1. Run `semgrep --version` and scan a trivial file. If it still exits -11, reinstall
-   semgrep or wait for host memory to free up, then re-run the scan gate on
-   `.soleur-runs/review-paths.txt` (27 paths, 12 of them source or shell).
-2. On `ok`, run the review panel. The class is `code` and the design-risk is yes: the
+1. After #13888 merges: merge `origin/main` into this branch, re-run the scan gate on
+   `.soleur-runs/review-paths.txt` and record the `ok` receipt.
+2. Run the review panel. The class is `code` and the design-risk is yes: the
    preflight acts and the JB_ARM_RUN grammar are new mechanisms. Keep the fan-out small.
 3. Then: `soleur:compound`; rebuild the revert branch at the final head (phase0-evidence.md,
    "J-b1 revert rehearsal"); `soleur:ship` with the PR still a draft.
