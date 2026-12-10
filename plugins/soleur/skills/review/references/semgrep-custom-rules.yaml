@@ -8,6 +8,10 @@
 # Rule numbering: prefix every rule ID with `soleur.` so they are visibly
 # distinct from upstream rules in semgrep output.
 #
+# After any edit run plugins/soleur/skills/review/test/semgrep-custom-rules.test.sh: one
+# rule semgrep cannot load for a language it lists fails the WHOLE config (#13241). Keep
+# code (non-regex) patterns in javascript/typescript-only rules.
+#
 # Starter file — add a new rule any time CodeQL flags a pattern in CI that
 # semgrep didn't catch locally. The rule does not have to be perfect; it
 # only has to catch the exact shape of the real violation so we regress-
