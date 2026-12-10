@@ -22,3 +22,23 @@ None
 ## Operator Constraints
 - Rely on CI for heavy mutation batteries rather than contending the local machine unnecessarily, while running targeted verification suites and ratchets locally before pushing.
 - Carry `#13770` autonomously through work, review, compound, ship, merge, deploy, and postmerge; pause only on irreversible/production-mutating authorization (post-merge `web_host_replace` on `web-2` is gated by `web-platform-infra-apply` environment approval).
+
+## Work Phase
+- Status: complete (Phases 1-5 implemented and verified; heavy repo-wide mutation suites deferred to CI)
+- Targeted suites green:
+  - `plugins/soleur/test/cloudflare-pqc-guard.test.sh` (14/14 PASS)
+  - `.github/actions/cf-tunnel-ssh-bridge/bridge-run-bodies.test.sh` (59/59 PASS)
+  - `apps/web-platform/infra/cloudflared-pin-staleness.test.sh` (17/17 PASS)
+  - `apps/web-platform/infra/soleur-host-bootstrap-observability.test.sh` (182/182 PASS)
+  - `apps/web-platform/infra/doppler-download-error-channel.test.sh` (112/112 PASS)
+  - `scripts/tunnel-connector-census.test.sh` (48/48 PASS)
+  - `scripts/followthroughs/cloudflared-pq-tunnel-13770.test.sh` (16/16 PASS)
+  - `scripts/lint-followthrough-varq-ban.sh` (clean, 160 probes)
+  - `scripts/lint-encryption-posture.py --repo-sweep` + `scripts/lint-encryption-posture.test.sh` (385/385 PASS, incl. `PQC-PARITY`)
+  - `apps/web-platform/infra/web-hosts-generic.test.sh` (87/87 PASS)
+  - `scripts/lint-shell-capture-exit.py` (0 new findings)
+  - `apps/web-platform/test/seo-config-rules.test.ts` + `plugins/soleur/test/terraform-target-parity.test.ts` (PASS)
+  - `apps/web-platform/infra/inngest-replace-preflight.test.sh` (261/261 PASS, 30 mutants)
+  - `apps/web-platform/infra/ssl-full-mitigation.test.sh` (10/10 PASS)
+  - Live `scripts/probe-pqc-compliance.sh` on `app.soleur.ai`, `soleur.ai`, `ssh.soleur.ai`, `deploy.soleur.ai`, `registry.soleur.ai` (all `verdict: clean`)
+  - Zero diff on `seo-config-rules.tf`, `infra/rundevoo-run/`, `cloud-init.yml`, `docs/legal/`, `plugins/soleur/docs/pages/legal/`, `README.md`, `llms.txt`

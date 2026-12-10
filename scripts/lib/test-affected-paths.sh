@@ -1243,6 +1243,7 @@ AFFECTED_SCRIPTS_FOLLOWTHROUGHS_INNGEST_LUKS_KEEPER_DARK_11265_PATHS=(
 AFFECTED_SCRIPTS_TUNNEL_CONNECTOR_CENSUS_PATHS=(
   "scripts/tunnel-connector-census.sh"
   "scripts/tunnel-connector-census.test.sh"
+  ".github/workflows/scheduled-inngest-health.yml"
   "scripts/lib/test-affected-paths.sh"
 )
 # apps/web-platform/scripts/home-census-trigger.test.sh — the SUT names the committed
@@ -5305,6 +5306,22 @@ AFFECTED_SCRIPTS_FOLLOWTHROUGHS_WEB_PLATFORM_NODE24_PQC_13769_PATHS=(
   "apps/web-platform/infra/variables.tf"
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
 )
+AFFECTED_SCRIPTS_FOLLOWTHROUGHS_CLOUDFLARED_PQ_TUNNEL_13770_PATHS=(
+  "scripts/followthroughs/cloudflared-pq-tunnel-13770.sh"
+  "scripts/followthroughs/cloudflared-pq-tunnel-13770.test.sh"
+  "scripts/tunnel-connector-census.sh"
+  ".github/workflows/scheduled-inngest-health.yml"
+  ".github/workflows/apply-web-platform-infra.yml"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
+AFFECTED_PLUGINS_SOLEUR_TEST_CLOUDFLARE_PQC_GUARD_TEST_SH_PATHS=(
+  "plugins/soleur/test/cloudflare-pqc-guard.test.sh"
+  "apps/web-platform/infra/cloudflare-settings.tf"
+  "apps/web-platform/infra/cloudflared.provenance.md"
+  "glob:.github/actions/*/action.yml"
+  "glob:.github/workflows/*.yml"
+  "scripts/lib/test-affected-paths.sh"               # THIS FILE
+)
 
 # --- #11648 fast-tier demotions: declared scopes for the eight suites withdrawn from
 # ALWAYS_ON_SUITES on the fresh 5-run merge_group medians (each > LOCAL_FAST_CAP_MS=10000;
@@ -5475,6 +5492,7 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "apps/web-platform/server/session-proxy.ts"
   "apps/web-platform/test/seo-config-rules.test.ts"
   "scripts/inngest-host-state.sh"
+  "scripts/tunnel-connector-census.sh"
   "scripts/zot-inventory.sh"
   "package.json"
   "glob:.agents/**package.json"

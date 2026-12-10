@@ -378,7 +378,23 @@ while :; do
     service) systemctl is-active --quiet "$NAME" && break ;;
     port) { ss -ltn 2>/dev/null | grep -c ":$NAME" >/dev/null || curl -s -o /dev/null --max-time 3 "http://localhost:$NAME/" 2>/dev/null; } && break ;;
   esac
-  n=$((n+1)); [ "$n" -ge 30 ] && { soleur-boot-emit "$STAGE" fatal; exit 1; }; sleep 2
+  n=$((n+1))
+  if [ "$n" -ge 30 ]; then
+    if [ "$KIND" = "service" ]; then
+      # (#13770) Capture bounded, JWT-scrubbed unit state + recent journal lines before fatal
+      # emit so fresh-host-boot-trail.sh surfaces SSH-free startup diagnostics (never ExecStart
+      # or `systemctl status`, which carry --token <jwt>).
+      DDIR="${SOLEUR_STAGE_DETAIL_DIR:-/run/soleur-stage-detail.d}"
+      mkdir -p "$DDIR" 2>/dev/null || true
+      {
+        systemctl show -p ActiveState,SubState,Result,ExecMainStatus "$NAME" 2>/dev/null || true
+        journalctl -u "$NAME" -n 5 --no-pager -o cat 2>/dev/null || true
+      } | sed -E 's/--token[[:space:]]+[^[:space:]]+/--token REDACTED/g; s/eyJ[A-Za-z0-9._-]{20,}/REDACTED_JWT/g' > "$DDIR/$STAGE" 2>/dev/null || true
+    fi
+    soleur-boot-emit "$STAGE" fatal
+    exit 1
+  fi
+  sleep 2
 done
 soleur-boot-emit "$STAGE" info
 WAITEOF
@@ -766,6 +782,26 @@ exit 0
 GAKEOF
 chmod 0755 /usr/local/bin/soleur-github-app-key-check
 
+# (#13770, ADR-343 Wave 1.3) Strict hybrid post-quantum KEX on the cloudflared tunnel
+# connector (web-2). Written before `cloudflared service install` runs in cloud-init.yml
+# so systemd loads TUNNEL_POST_QUANTUM=true on first start with 0 user_data bytes.
+# Safe ungated on non-connector hosts (systemd ignores drop-ins for absent units; matches
+# the ungated cloudflared .deb install so promoted hosts inherit PQ automatically).
+STAGE=cloudflared_pq; FAILED_FILE=10-post-quantum.conf
+CFPQ_DIR=/etc/systemd/system/cloudflared.service.d
+CFPQ_FILE="$CFPQ_DIR/10-post-quantum.conf"
+[ ! -L "$CFPQ_DIR" ]
+install -d -o root -g root -m 0755 "$CFPQ_DIR"
+[ ! -L "$CFPQ_FILE" ]
+CFPQ_TMP=$(mktemp "$CFPQ_DIR/.10-post-quantum.conf.XXXXXX")
+cat > "$CFPQ_TMP" <<'CFPQEOF'
+[Service]
+Environment=TUNNEL_POST_QUANTUM=true
+CFPQEOF
+chown root:root "$CFPQ_TMP"
+chmod 0644 "$CFPQ_TMP"
+mv -f "$CFPQ_TMP" "$CFPQ_FILE"
+
 # (#6969) Existence assertions for the two HEREDOC-authored helpers. These MUST sit AFTER both
 # heredocs: the `test -x` loop far above covers only SEED-installed files, which are installed
 # before it runs, whereas these two are authored here. An earlier revision of this PR put these
@@ -785,6 +821,13 @@ FAILED_FILE=soleur-doppler-fetch
 test -x /usr/local/bin/soleur-doppler-fetch
 FAILED_FILE=soleur-github-app-key-check
 test -x /usr/local/bin/soleur-github-app-key-check
+FAILED_FILE=cloudflared-10-post-quantum.conf
+[ ! -L /etc/systemd/system/cloudflared.service.d ]
+[ ! -L /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf ]
+test -f /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf
+[ "$(stat -c %a /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf)" = 644 ]
+grep -qxF '[Service]' /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf
+grep -qxF 'Environment=TUNNEL_POST_QUANTUM=true' /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf
 
 # Bounded private-NIC wait (#6441, ADR-114 I1) — baked (0 user_data; the call site is the
 # only inline cost). DELIBERATELY fail-OPEN, unlike its fail-CLOSED neighbour

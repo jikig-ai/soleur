@@ -159,6 +159,59 @@ classify_conn_versions() {
   fi
 }
 
+# classify_conn_pqc <http_code> <body> -> echoes "<verdict> <pq_connectors> <non_pq_connectors> <unreadable_connectors>"
+# Non-paging classifier (#13770, ADR-343 Wave 1.3): inspects active connectors' `.features`
+# arrays for exact string `"postquantum"` (FeaturePostQuantum, cloudflared TUNNEL_POST_QUANTUM=true).
+# Anti-vacuity: 0 active connectors returns `pq_unreadable 0 0 0` (never `pq_strict`).
+# Precedence: non-200 / success!=true / malformed -> `pq_unreadable -1 -1 -1`;
+#             0 active connectors -> `pq_unreadable 0 0 0`;
+#             non_pq > 0 -> `pq_not_advertised`;
+#             else unread > 0 -> `pq_unreadable`;
+#             else (pq > 0) -> `pq_strict`.
+classify_conn_pqc() {
+  local code="$1" body="$2"
+  if [[ "$code" != "200" ]]; then
+    echo "pq_unreadable -1 -1 -1"
+    return 0
+  fi
+  local counts
+  counts=$(printf '%s' "$body" | jq -r '
+    if (.success // false) != true or (.result | type) != "array" then
+      error("not a valid census body")
+    else
+      [ .result[] | select((.conns | type) == "array" and (.conns | length) > 0) ] as $active
+      | if ($active | length) == 0 then
+          "0 0 0"
+        else
+          [ $active[]
+            | if (.features | type) == "array" then
+                if ([.features[] | select(type == "string" and . == "postquantum")] | length) > 0
+                then "pq"
+                else "miss"
+                end
+              else
+                "unread"
+              end
+          ]
+          | "\(([.[] | select(. == "pq")] | length)) \(([.[] | select(. == "miss")] | length)) \(([.[] | select(. == "unread")] | length))"
+        end
+    end
+  ' 2>/dev/null || echo "-1 -1 -1")
+  local pq miss unread
+  read -r pq miss unread <<<"$counts"
+  if [[ "$pq" == "-1" || ! "$pq" =~ ^[0-9]+$ || ! "$miss" =~ ^[0-9]+$ || ! "$unread" =~ ^[0-9]+$ ]]; then
+    echo "pq_unreadable -1 -1 -1"
+  elif (( pq + miss + unread == 0 )); then
+    echo "pq_unreadable 0 0 0"
+  elif (( miss > 0 )); then
+    echo "pq_not_advertised $pq $miss $unread"
+  elif (( unread > 0 )); then
+    echo "pq_unreadable $pq $miss $unread"
+  else
+    echo "pq_strict $pq 0 0"
+  fi
+}
+
 # describe_conn_versions <body> -> "conn=<8-char> colo=<c> client_version=<v>" per live conn,
 # for the below_floor alert body. Sanitised to the same [A-Za-z0-9._-] alphabet as
 # describe_connectors (it crosses the same GITHUB_OUTPUT heredoc + markdown boundaries).

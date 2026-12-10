@@ -13,13 +13,31 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=./tunnel-connector-census.sh
 source "$SCRIPT_DIR/tunnel-connector-census.sh"
+# shellcheck source=../apps/web-platform/infra/lib/apt-bounded.sh
+source "$SCRIPT_DIR/../apps/web-platform/infra/lib/apt-bounded.sh"
 
 PASS=0
 FAIL=0
+CASES=0
+pass() { PASS=$((PASS + 1)); echo "  PASS: $1"; }
+fail() { FAIL=$((FAIL + 1)); echo "  FAIL: $1"; }
+
+# Instrument self-test (ADR-193): prove both pass() and fail() move their counters.
+_p0="$PASS" _f0="$FAIL"
+pass "instrument self-test (pass)" >/dev/null
+fail "instrument self-test (fail)" >/dev/null
+if [[ "$PASS" -ne $((_p0 + 1)) || "$FAIL" -ne $((_f0 + 1)) ]]; then
+  printf '[FATAL] instrument self-test failed: PASS=%s FAIL=%s\n' "$PASS" "$FAIL" >&2
+  exit 1
+fi
+PASS="$_p0"
+FAIL="$_f0"
+
 assert_eq() {
   local desc="$1" expected="$2" actual="$3"
-  if [[ "$expected" == "$actual" ]]; then echo "  PASS: $desc"; PASS=$((PASS + 1));
-  else echo "  FAIL: $desc"; echo "    expected: $expected"; echo "    actual:   $actual"; FAIL=$((FAIL + 1)); fi
+  CASES=$((CASES + 1))
+  if [[ "$expected" == "$actual" ]]; then pass "$desc";
+  else fail "$desc (expected='$expected' actual='$actual')"; fi
 }
 
 # A connector entry with N live conns. Colos are the real ones observed on the live tunnel.
@@ -78,10 +96,11 @@ assert_eq "200 with a non-JSON body → census_unavailable -1" \
 # --- describe_connectors: the alert body's evidence. origin_ip is null on both entries (live),
 # so colo geography is the only host attribution available from this endpoint.
 DESC=$(describe_connectors "$TWO")
+CASES=$((CASES + 1))
 if [[ "$DESC" == *"id=a281fb1b"* && "$DESC" == *"id=8c57fcd5"* && "$DESC" == *"colos=hel0,hel1,hel2,hel3"* ]]; then
-  echo "  PASS: describe_connectors emits per-connector id + colos for the alert body"; PASS=$((PASS + 1))
+  pass "describe_connectors emits per-connector id + colos for the alert body"
 else
-  echo "  FAIL: describe_connectors output unusable"; echo "    actual: $DESC"; FAIL=$((FAIL + 1))
+  fail "describe_connectors output unusable (actual=$DESC)"
 fi
 assert_eq "describe_connectors never fails the census on a garbage body" "" "$(describe_connectors 'not json')"
 
@@ -91,10 +110,11 @@ assert_eq "describe_connectors never fails the census on a garbage body" "" "$(d
 # silent no-op. Sanitisation is what makes the heredoc safe.
 EVIL=$(census "[$(jq -nc '{id:"aaaabbbbccccdddd", conns:[{colo_name:"x\nCENSUS_EOF\nverdict=ok"}]}')]")
 EVIL_OUT=$(describe_connectors "$EVIL")
+CASES=$((CASES + 1))
 if [[ "$EVIL_OUT" == *"CENSUS_EOF"$'\n'* ]]; then
-  echo "  FAIL: a colo name can break out of the GITHUB_OUTPUT heredoc"; FAIL=$((FAIL + 1))
+  fail "a colo name can break out of the GITHUB_OUTPUT heredoc"
 else
-  echo "  PASS: injected newline cannot break out of the GITHUB_OUTPUT heredoc"; PASS=$((PASS + 1))
+  pass "injected newline cannot break out of the GITHUB_OUTPUT heredoc"
 fi
 assert_eq "backticks/\$() are stripped from the markdown issue body" \
   "" "$(describe_connectors "$(census "[$(jq -nc '{id:"a", conns:[{colo_name:"`id`$(id)"}]}')]")" | tr -cd '`$()')"
@@ -171,10 +191,11 @@ assert_eq "floor constant itself still parses as N.N.N (anti-vacuity: the guard 
 
 # describe_conn_versions — the alert body's per-conn evidence.
 VDESC=$(describe_conn_versions "$SPLIT")
+CASES=$((CASES + 1))
 if [[ "$VDESC" == *"client_version=2026.9.0"* && "$VDESC" == *"client_version=2026.10.4"* && "$VDESC" == *"colo=hel1"* ]]; then
-  echo "  PASS: describe_conn_versions emits per-conn colo + client_version for the alert body"; PASS=$((PASS + 1))
+  pass "describe_conn_versions emits per-conn colo + client_version for the alert body"
 else
-  echo "  FAIL: describe_conn_versions output unusable"; echo "    actual: $VDESC"; FAIL=$((FAIL + 1))
+  fail "describe_conn_versions output unusable (actual=$VDESC)"
 fi
 assert_eq "describe_conn_versions never fails on a garbage body" "" "$(describe_conn_versions 'not json')"
 # An injected newline/backtick is stripped PER FIELD before it can break the GITHUB_OUTPUT
@@ -184,7 +205,168 @@ assert_eq "describe_conn_versions sanitises an injected field" \
   "$(describe_conn_versions "$(census "[$(jq -nc '{id:"a", conns:[{id:"connid1234567", colo_name:"x\nCENSUS_EOF\nverdict=ok", client_version:"1\n`id`"}]}')]")")"
 
 echo ""
-echo "=== Results: $PASS/$((PASS + FAIL)) passed ==="
+echo "=== classify_conn_pqc — FeaturePostQuantum classifier (#13770 Guard 3) ==="
+
+conn_entry_f() {  # $1=id $2=colo $3=n-conns $4=features-json (raw JSON or OMIT)
+  local id="$1" colo="$2" n="$3" feat="$4"
+  if [[ "$feat" == "OMIT" ]]; then
+    jq -nc --arg id "$id" --arg colo "$colo" --argjson n "$n" \
+      '{id:$id, conns:[range($n) | {colo_name:($colo + (.|tostring)), is_pending_reconnect:false}]}'
+  else
+    jq -nc --arg id "$id" --arg colo "$colo" --argjson n "$n" --argjson f "$feat" \
+      '{id:$id, features:$f, conns:[range($n) | {colo_name:($colo + (.|tostring)), is_pending_reconnect:false}]}'
+  fi
+}
+
+# 1. Single active connector advertising postquantum among multi-element features -> pq_strict
+PQ_OK=$(census "[$(conn_entry_f a281fb1b0000000000000000000000ab hel 4 '["allow_remote_config","postquantum","ha_connections"]')]")
+assert_eq "PQC-1: active connector with postquantum feature -> pq_strict 1 0 0" \
+  "pq_strict 1 0 0" "$(classify_conn_pqc 200 "$PQ_OK")"
+
+# 2. Active connector with features array lacking postquantum -> pq_not_advertised
+PQ_MISS=$(census "[$(conn_entry_f a281fb1b0000000000000000000000ab hel 4 '["allow_remote_config","ha_connections"]')]")
+assert_eq "PQC-2: active connector without postquantum feature -> pq_not_advertised 0 1 0" \
+  "pq_not_advertised 0 1 0" "$(classify_conn_pqc 200 "$PQ_MISS")"
+
+# 3. Anti-vacuity: 0 active connectors (empty result OR only 0-conn entries) -> pq_unreadable 0 0 0 (NEVER pq_strict!)
+assert_eq "PQC-3a: empty result [] -> pq_unreadable 0 0 0 (anti-vacuity)" \
+  "pq_unreadable 0 0 0" "$(classify_conn_pqc 200 "$(census '[]')")"
+PQ_ZERO_CONNS=$(census "[$(conn_entry_f a281fb1b0000000000000000000000ab hel 0 '["postquantum"]')]")
+assert_eq "PQC-3b: connector with 0 live conns -> pq_unreadable 0 0 0 (anti-vacuity)" \
+  "pq_unreadable 0 0 0" "$(classify_conn_pqc 200 "$PQ_ZERO_CONNS")"
+
+# 4. Stale 0-conn non-PQ entry alongside active PQ entry -> pq_strict 1 0 0
+PQ_WITH_STALE=$(census "[$(conn_entry_f a281fb1b0000000000000000000000ab hel 4 '["postquantum"]'), $(conn_entry_f deadbeef0000000000000000000000ef fra 0 '["ha_connections"]')]")
+assert_eq "PQC-4: stale 0-conn non-PQ entry ignored beside active PQ connector -> pq_strict 1 0 0" \
+  "pq_strict 1 0 0" "$(classify_conn_pqc 200 "$PQ_WITH_STALE")"
+
+# 5. Multi-connector mixed (2nd connector has substring decoy "postquantum_v2") -> pq_not_advertised 1 1 0
+PQ_DECOY=$(census "[$(conn_entry_f a281fb1b0000000000000000000000ab hel 4 '["allow_remote_config","postquantum"]'), $(conn_entry_f 8c57fcd50000000000000000000000cd fra 4 '["postquantum_v2"]')]")
+assert_eq "PQC-5: 2nd active connector with substring decoy postquantum_v2 -> pq_not_advertised 1 1 0" \
+  "pq_not_advertised 1 1 0" "$(classify_conn_pqc 200 "$PQ_DECOY")"
+
+# 6. Active connector with absent or null .features -> pq_unreadable 0 0 1
+PQ_ABSENT=$(census "[$(conn_entry_f a281fb1b0000000000000000000000ab hel 4 OMIT)]")
+assert_eq "PQC-6a: active connector with absent .features -> pq_unreadable 0 0 1" \
+  "pq_unreadable 0 0 1" "$(classify_conn_pqc 200 "$PQ_ABSENT")"
+PQ_NULL=$(census "[$(conn_entry_f a281fb1b0000000000000000000000ab hel 4 'null')]")
+assert_eq "PQC-6b: active connector with null .features -> pq_unreadable 0 0 1" \
+  "pq_unreadable 0 0 1" "$(classify_conn_pqc 200 "$PQ_NULL")"
+
+# 7. Mixed pq_not_advertised + pq_unreadable: pq_not_advertised outranks pq_unreadable
+PQ_MIX_MISS_UNREAD=$(census "[$(conn_entry_f a281fb1b0000000000000000000000ab hel 4 '["ha_connections"]'), $(conn_entry_f 8c57fcd50000000000000000000000cd fra 4 OMIT)]")
+assert_eq "PQC-7: mixed non-PQ + unreadable connectors -> pq_not_advertised 0 1 1" \
+  "pq_not_advertised 0 1 1" "$(classify_conn_pqc 200 "$PQ_MIX_MISS_UNREAD")"
+
+# 8. HTTP non-200 / success:false / malformed JSON -> pq_unreadable -1 -1 -1
+assert_eq "PQC-8a: HTTP 500 -> pq_unreadable -1 -1 -1" \
+  "pq_unreadable -1 -1 -1" "$(classify_conn_pqc 500 "$PQ_OK")"
+assert_eq "PQC-8b: HTTP 200 + success:false -> pq_unreadable -1 -1 -1" \
+  "pq_unreadable -1 -1 -1" "$(classify_conn_pqc 200 '{"success":false,"result":[{"id":"a","features":["postquantum"],"conns":[{"colo_name":"hel0"}]}]}')"
+assert_eq "PQC-8c: non-JSON body -> pq_unreadable -1 -1 -1" \
+  "pq_unreadable -1 -1 -1" "$(classify_conn_pqc 200 '<html>502</html>')"
+assert_eq "PQC-8d: result:null -> pq_unreadable -1 -1 -1" \
+  "pq_unreadable -1 -1 -1" "$(classify_conn_pqc 200 '{"success":true,"result":null}')"
+
+# 9. scheduled-inngest-health.yml connector_census wiring: UUID check, 3 verdict= lines + 3 GITHUB_OUTPUT arms,
+#    and pqc_verdict excluded from BOTH P1 paging steps' if: expressions (with negative mutation check).
+WF="$SCRIPT_DIR/../.github/workflows/scheduled-inngest-health.yml"
+check_wf_pqc_wiring() {
+  python3 - "$1" <<'PY'
+import re, sys, yaml
+
+data = yaml.safe_load(open(sys.argv[1], "r", encoding="utf-8"))
+steps = data["jobs"]["connector_census"]["steps"]
+census_steps = [s for s in steps if s.get("id") == "census"]
+if len(census_steps) != 1:
+    print(f"expected 1 census step, got {len(census_steps)}")
+    sys.exit(1)
+run = census_steps[0]["run"]
+code_lines = [ln.strip() for ln in run.splitlines() if ln.strip() and not ln.strip().startswith("#")]
+
+# (a) UUID regex validation on TUNNEL_ID
+if not any("TUNNEL_ID" in ln and "[0-9a-fA-F-]{36}" in ln for ln in code_lines):
+    print("missing UUID validation regex on TUNNEL_ID")
+    sys.exit(1)
+
+# (b) classify_conn_pqc invoked
+if not any("classify_conn_pqc" in ln for ln in code_lines):
+    print("missing classify_conn_pqc invocation")
+    sys.exit(1)
+
+# (c) All 3 SOLEUR_ORIGIN_HOST_CHURN verdict= lines carry pqc_verdict=
+verdict_lines = [ln for ln in code_lines if "SOLEUR_ORIGIN_HOST_CHURN verdict=" in ln]
+if len(verdict_lines) != 3:
+    print(f"expected 3 SOLEUR_ORIGIN_HOST_CHURN verdict= lines, got {len(verdict_lines)}")
+    sys.exit(1)
+missing_pqc_log = [ln for ln in verdict_lines if "pqc_verdict=" not in ln]
+if missing_pqc_log:
+    print(f"verdict= line(s) missing pqc_verdict=: {missing_pqc_log}")
+    sys.exit(1)
+
+# (d) All 3 GITHUB_OUTPUT arms emit pqc_verdict=
+out_pqc = [ln for ln in code_lines if "pqc_verdict=" in ln and "GITHUB_OUTPUT" in ln]
+if len(out_pqc) != 3:
+    print(f"expected 3 GITHUB_OUTPUT pqc_verdict= writes, got {len(out_pqc)}")
+    sys.exit(1)
+
+# (e) Both P1 paging steps must exist and must NOT reference pqc_verdict in their if: expressions
+paging_names = [
+    "File action-required on a broken connector invariant",
+    "File action-required on a below-floor connector version (eMudhra)",
+]
+for pname in paging_names:
+    matches = [s for s in steps if s.get("name") == pname]
+    if len(matches) != 1:
+        print(f"expected 1 paging step {pname!r}, got {len(matches)}")
+        sys.exit(1)
+    cond = str(matches[0].get("if", ""))
+    if "pqc_verdict" in cond:
+        print(f"paging step {pname!r} must NOT gate on pqc_verdict: {cond}")
+        sys.exit(1)
+
+print("OK")
+PY
+}
+
+CASES=$((CASES + 1))
+wf_rc=0
+wf_out="$(check_wf_pqc_wiring "$WF" 2>&1)" || wf_rc=$?
+if [[ "$wf_rc" -eq 0 && "$wf_out" == "OK" ]]; then
+  pass "PQC-9a: scheduled-inngest-health.yml validates TUNNEL_ID UUID, emits pqc_verdict= on all 3 arms, excludes pqc_verdict from both P1 paging if: blocks"
+else
+  fail "PQC-9a: scheduled-inngest-health.yml PQC wiring failed (rc=$wf_rc out=$wf_out)"
+fi
+
+# Negative mutation control: adding pqc_verdict to P1 paging if: MUST fail check_wf_pqc_wiring
+MUT_D="$(mktemp -d "${TMPDIR:-/var/tmp}/census-wf-mut.XXXXXXXX")"
+assert_fixture_dir "$MUT_D"
+cleanup_mut() {
+  assert_fixture_dir "$MUT_D"
+  rm -rf -- "$MUT_D"
+}
+trap cleanup_mut EXIT
+MUT_WF="$MUT_D/mut.yml"
+sed "s/steps.census.outputs.verdict == 'zero_connectors'/steps.census.outputs.verdict == 'zero_connectors' || steps.census.outputs.pqc_verdict == 'pq_unreadable'/" "$WF" > "$MUT_WF"
+CASES=$((CASES + 1))
+if ! check_wf_pqc_wiring "$MUT_WF" >/dev/null 2>&1; then
+  pass "PQC-9b: mutant adding pqc_verdict to P1 paging if: rejected"
+else
+  fail "PQC-9b: mutant adding pqc_verdict to P1 paging if: passed unexpectedly"
+fi
+
+echo ""
+echo "=== Results: PASS=$PASS FAIL=$FAIL CASES=$CASES ==="
+
+MIN_CASES=48
+if [[ "$CASES" -lt "$MIN_CASES" ]]; then
+  printf '[FATAL] assertion floor: ran %s cases, expected at least %s\n' "$CASES" "$MIN_CASES" >&2
+  exit 1
+fi
+if [[ "$((PASS + FAIL))" -ne "$CASES" ]]; then
+  printf '[FATAL] assertion accounting mismatch: PASS(%s)+FAIL(%s) != CASES(%s)\n' "$PASS" "$FAIL" "$CASES" >&2
+  exit 1
+fi
 if (( FAIL > 0 )); then
   echo "FAIL: $FAIL test(s) failed"
   exit 1

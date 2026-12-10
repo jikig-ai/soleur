@@ -220,6 +220,7 @@ plugins/soleur/test/ci-test-aggregator-diagnosis.test.sh	2165	measured
 plugins/soleur/test/ci-webplat-mutations-skip.test.sh	1539	floor
 plugins/soleur/test/claude-code-action-auth.test.sh	938	measured
 plugins/soleur/test/cloud-init-strip-helpers-mutation.test.sh	3434	measured
+plugins/soleur/test/cloudflare-pqc-guard.test.sh	1535	floor
 plugins/soleur/test/cloudflare-readonly.test.sh	304104	measured
 plugins/soleur/test/codeql-main-alert-gate-workflow-wiring.test.sh	7045	measured
 plugins/soleur/test/codeql-main-alert-gate.test.sh	29396	measured
@@ -477,6 +478,7 @@ scripts/followthrough-varq-ban	90641	measured
 scripts/followthrough-varq-ban-live	2466	measured
 scripts/followthroughs/archive-kb-staged-rename-9136	1539	floor
 scripts/followthroughs/ci-push-dedupe-soak-9512	70564	measured
+scripts/followthroughs/cloudflared-pq-tunnel-13770	1535	floor
 scripts/followthroughs/discord-blog-webhook-fallback	363	measured
 scripts/followthroughs/dispatch-recovery-sweeper-11211	50327	measured
 scripts/followthroughs/inngest-bs-token-restage-7596	13773	measured
