@@ -538,6 +538,214 @@ WSAMP=20; run --print-report; WSAMP=""
    && "$(grep -cF $'e2e\tpull_request\t11\t600\t1000\t' <<<"$OUT")" -eq 1 ]] \
   && pass "P1 exact p50/p90 on 4- and 11-sample buckets pin nearest-rank" || fail "P1 (rc=$RC)"
 
+# ---- T16: hostile bytes in bounds diagnostics are neutralized -----------------
+# U+2028/U+2029 and format/control bytes are constructed, never literal source
+# characters. Assertions inspect bytes because shell pattern matching cannot
+# reliably distinguish the raw separator from its rendered effect.
+file_has_hex() { # <file> <hex-bytes>
+  python3 - "$1" "$2" <<'PY'
+import sys
+try:
+    data = open(sys.argv[1], "rb").read()
+except OSError:
+    sys.exit(1)
+sys.exit(0 if bytes.fromhex(sys.argv[2]) in data else 1)
+PY
+}
+
+mkscene; seed_green_scene
+python3 - "$BND" <<'PY'
+import sys
+key = "bad" + chr(0x2028) + "key"
+rows = "\t" + key + "\t600\n"  # empty key; the diagnostic interpolates the whole raw line
+rows += "test\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n"
+open(sys.argv[1], "w", encoding="utf-8").write(rows)
+PY
+run
+[[ "$RC" -eq 3 ]] && pass "T16a malformed row carrying U+2028 exits cannot-establish" || fail "T16a (rc=$RC)"
+if file_has_hex "$MOCKD/stderr" e280a8; then
+  fail "T16b raw U+2028 survived stderr"
+else
+  pass "T16b raw U+2028 is absent from stderr"
+fi
+[[ "$ERR" == *"malformed bounds row"* ]] \
+  && pass "T16c malformed-bounds diagnostic remains visible" || fail "T16c"
+
+mkscene; seed_green_scene
+python3 - "$BND" <<'PY'
+import sys
+key = "stale" + chr(0x2029) + chr(0x202e) + chr(0x1b) + "key"
+rows = key + "\t600\t600\t0.30\n"
+rows += "test\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n"
+open(sys.argv[1], "w", encoding="utf-8").write(rows)
+PY
+run
+[[ "$RC" -eq 0 ]] && pass "T16d stale hostile bounds row keeps ordinary verdict semantics" || fail "T16d (rc=$RC)"
+bad_bytes=0
+for hx in e280a9 e280ae 1b; do
+  file_has_hex "$MOCKD/stderr" "$hx" && bad_bytes=$((bad_bytes + 1))
+done
+[[ "$bad_bytes" -eq 0 ]] \
+  && pass "T16e U+2029/bidi/ESC bytes are absent from stale-row stderr" \
+  || fail "T16e ($bad_bytes raw byte sequences survived)"
+[[ "$ERR" == *"stale bound"* ]] \
+  && pass "T16f stale-bound warning remains visible" || fail "T16f"
+
+mkscene; seed_green_scene
+printf 'pct%%0Akey\t600\t600\n' > "$BND"
+run
+[[ "$RC" -eq 3 ]] && pass "T16g percent-digraph malformed key exits cannot-establish" || fail "T16g (rc=$RC)"
+if file_has_hex "$MOCKD/stderr" 2532353041; then  # literal %250A after workflow-command escaping
+  pass "T16h % in a workflow-command diagnostic is percent-encoded"
+else
+  fail "T16h stderr did not contain encoded %250A"
+fi
+if file_has_hex "$MOCKD/stderr" 253041; then    # unencoded %0A digraph
+  fail "T16i unencoded %0A digraph survived stderr"
+else
+  pass "T16i unencoded %0A digraph is absent from stderr"
+fi
+
+mkscene; seed_green_scene
+python3 - "$BND" <<'PY'
+import sys
+key = "cr" + chr(0x0d) + "key"
+open(sys.argv[1], "w", encoding="utf-8", newline="").write(key + "\t600\t600\n")
+PY
+run
+[[ "$RC" -eq 3 ]] && pass "T16j carriage-return malformed key exits cannot-establish" || fail "T16j (rc=$RC)"
+if file_has_hex "$MOCKD/stderr" 0d; then
+  fail "T16k raw carriage return survived stderr"
+else
+  pass "T16k raw carriage return is absent from stderr"
+fi
+if file_has_hex "$MOCKD/stderr" 253044; then    # literal %0D workflow-command escape
+  pass "T16l carriage return is percent-encoded in the workflow-command diagnostic"
+else
+  fail "T16l stderr did not contain encoded %0D"
+fi
+
+# Invalid UTF-8 must become replacement text, not round-trip through Python's
+# surrogateescape stdin/stdout handling.
+mkscene; seed_green_scene
+python3 - "$BND" <<'PY'
+import sys
+open(sys.argv[1], "wb").write(b"\xffbad\t600\t600\n")
+PY
+run
+[[ "$RC" -eq 3 ]] && pass "T20a invalid-UTF8 malformed key exits cannot-establish" || fail "T20a (rc=$RC)"
+if file_has_hex "$MOCKD/stderr" ff; then
+  fail "T20b raw invalid UTF-8 byte survived stderr"
+else
+  pass "T20b raw invalid UTF-8 byte is absent from stderr"
+fi
+if file_has_hex "$MOCKD/stderr" efbfbd; then
+  pass "T20c invalid UTF-8 byte is replaced visibly"
+else
+  fail "T20c stderr did not contain U+FFFD replacement text"
+fi
+[[ "$ERR" == *"malformed bounds row"* ]] \
+  && pass "T20d malformed-row diagnostic remains visible" || fail "T20d"
+printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
+
+# ---- T17: print-report/report/flagged output is sanitized field-aware --------
+# One hostile-but-JSON-representable name is measured and breaches; one ordinary
+# visible name is measured. This covers population, aggregate row, flagged-set,
+# report-body, and workflow-command output in one behavioral scene.
+mkscene
+python3 - "$MOCKD" "$REQ" "$BND" <<'PY'
+import json, sys
+mockd, req_path, bnd_path = sys.argv[1:4]
+hostile = "h" + chr(0x2028) + "ost" + chr(0x202e) + "ile"
+ordinary = "ordinary % visible é"
+open(req_path, "w", encoding="utf-8").write(hostile + "\n" + ordinary + "\n")
+open(bnd_path, "w", encoding="utf-8").write(
+    hostile + "\t10\t10\t0.30\n" + ordinary + "\t600\t600\t0.30\n"
+)
+def cr(name, suite, started, completed):
+    return {"name": name, "conclusion": "success", "check_suite": {"id": suite},
+            "started_at": started, "completed_at": completed}
+payload = {"check_runs": [
+    cr(hostile, 9001, "2026-11-02T08:01:00Z", "2026-11-02T08:05:00Z"),
+    cr(ordinary, 9001, "2026-11-02T08:01:00Z", "2026-11-02T08:05:00Z"),
+]}
+open(mockd + "/checks_shap1.json", "w", encoding="utf-8").write(json.dumps(payload))
+PY
+seed_run pull_request 101 shap1 "2026-11-02T08:00:00Z" 9001
+run --print-report
+[[ "$RC" -eq 0 ]] && pass "T17a hostile print-report scene exits 0 in print mode" || fail "T17a (rc=$RC)"
+bad_bytes=0
+for stream in stdout stderr; do
+  for hx in e280a8 e280ae; do
+    file_has_hex "$MOCKD/$stream" "$hx" && bad_bytes=$((bad_bytes + 1))
+  done
+done
+[[ "$bad_bytes" -eq 0 ]] \
+  && pass "T17b hostile separator/format bytes are absent from print-report stdout/stderr" \
+  || fail "T17b ($bad_bytes raw byte sequences survived)"
+[[ "$OUT" == *"h ost ile"* ]] \
+  && pass "T17c sanitized hostile name remains readable" || fail "T17c"
+[[ "$OUT" == *"ordinary % visible é"* ]] \
+  && pass "T17d ordinary percent/space/accented text survives print output" || fail "T17d"
+[[ "$(grep -cF $'h ost ile	pull_request	1	300	300	' <<<"$OUT")" -eq 1 ]] \
+  && pass "T17e aggregate rows keep structural TSV tabs after sanitization" || fail "T17e"
+
+# ---- T18: control bytes in an unbound required name cannot reach body/stdout --
+mkscene
+python3 - "$REQ" "$BND" <<'PY'
+import sys
+name = "esc" + chr(0x1b) + "cr" + chr(0x0d) + "name"
+open(sys.argv[1], "w", encoding="utf-8").write(name + "\n")
+open(sys.argv[2], "w", encoding="utf-8").write("# no matching rows\n")
+PY
+run
+[[ "$RC" -eq 1 && -s "$MOCKD/created" ]] \
+  && pass "T18a unbound control-byte name still follows the normal finding path" || fail "T18a (rc=$RC)"
+bad_bytes=0
+for f in stdout stderr created; do
+  for hx in 1b 0d; do
+    file_has_hex "$MOCKD/$f" "$hx" && bad_bytes=$((bad_bytes + 1))
+  done
+done
+[[ "$bad_bytes" -eq 0 ]] \
+  && pass "T18b ESC/CR bytes are absent from stdout/stderr/tracker body" \
+  || fail "T18b ($bad_bytes raw byte sequences survived)"
+[[ "$OUT" == *"esc cr name"* ]] \
+  && pass "T18c sanitized control-byte name remains readable in the report" || fail "T18c"
+run --dry-run
+[[ "$RC" -eq 1 && "$OUT" == *"--- would-be comment ---"* ]] \
+  && pass "T18d dry-run composes the hostile drift comment path" || fail "T18d (rc=$RC)"
+bad_bytes=0
+for f in stdout stderr; do
+  for hx in 1b 0d; do
+    file_has_hex "$MOCKD/$f" "$hx" && bad_bytes=$((bad_bytes + 1))
+  done
+done
+[[ "$bad_bytes" -eq 0 ]] \
+  && pass "T18e ESC/CR bytes are absent from the drift-comment output path" \
+  || fail "T18e ($bad_bytes raw byte sequences survived)"
+printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
+printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
+
+# ---- T19: raw-tab required names fail closed before TSV state -----------------
+mkscene
+python3 - "$REQ" <<'PY'
+import sys
+open(sys.argv[1], "w", encoding="utf-8").write("bad\tname\n")
+PY
+run
+[[ "$RC" -eq 3 ]] && pass "T19a raw-tab required name exits cannot-establish" || fail "T19a (rc=$RC)"
+[[ ! -s "$MOCKD/calls" ]] \
+  && pass "T19b rejection happens before the first gh API call" || fail "T19b"
+if file_has_hex "$MOCKD/stderr" 09; then
+  fail "T19c raw tab survived the cannot-establish diagnostic"
+else
+  pass "T19c raw tab is absent from the cannot-establish diagnostic"
+fi
+[[ "$ERR" == *"TAB"* ]] \
+  && pass "T19d tab rejection diagnostic remains visible" || fail "T19d"
+printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
+
 # ---- T11: workflow contract ---------------------------------------------------
 [[ -s "$WF" ]] || fatal "workflow missing: $WF"
 wf="$(grep -vE '^[[:space:]]*#' "$WF")"
@@ -578,7 +786,7 @@ else
 fi
 
 echo; echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
-MIN_ASSERTIONS=40
+MIN_ASSERTIONS=75
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: assertion floor breached (TOTAL=%s < %s)\n' "$TOTAL" "$MIN_ASSERTIONS" >&2; exit 2
 fi

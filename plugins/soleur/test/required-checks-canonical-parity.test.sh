@@ -91,14 +91,25 @@ echo ""
 # --- Shared parsers -------------------------------------------------------
 
 # Parse required-checks.txt with the SAME leading-`#`-only comment rule the
-# lint and the action use, then drop the CLA set. Emits one CI-Required check
-# name per line. Kept in sync with scripts/lint-bot-synthetic-completeness.sh.
-parse_ci_required() {
-  local file="$1" line c skip
-  while IFS= read -r line; do
+# lint, the action, and the wallclock watch use. Emits one raw required-check
+# name per line: quotes are data here, and CLA rows remain in the population.
+parse_required_population() {
+  local file="$1" line
+  while IFS= read -r line || [[ -n "$line" ]]; do
     [[ "$line" =~ ^[[:space:]]*# ]] && continue
     line="${line#"${line%%[![:space:]]*}"}"
     line="${line%"${line##*[![:space:]]}"}"
+    [[ -z "$line" ]] && continue
+    printf '%s\n' "$line"
+  done < "$file"
+}
+
+# Apply the canonical-ruleset post-processing to that raw population: strip the
+# simple quote form used by the ruleset JSON comparison, then drop the CLA set.
+# Kept in sync with scripts/lint-bot-synthetic-completeness.sh.
+parse_ci_required() {
+  local file="$1" line c skip
+  while IFS= read -r line; do
     if [[ "$line" == \"*\" ]]; then
       line="${line#\"}"
       line="${line%\"}"
@@ -110,7 +121,7 @@ parse_ci_required() {
     done
     $skip && continue
     printf '%s\n' "$line"
-  done < "$file"
+  done < <(parse_required_population "$file")
 }
 
 # Emit the canonical JSON's `integration_id == 15368` contexts, one per line.
@@ -1579,4 +1590,306 @@ for t12_kind in delete-step run-paths run-help run-or-true if-pr-only continue-o
 done
 echo ""
 
-print_results 152
+# Comparator for Test 13. Kept as a shell function so every fixture below can
+# exercise the exact production comparison against copied files. The committed-file
+# invocation below passes both input paths as visible python3 argv operands so
+# scripts/test-all.sh's affected-test derive can mint the bounds-TSV edge.
+cat > "$TMP/wallclock-required-bounds-parity.py" <<'PY'
+import re
+import sys
+
+req_path, bounds_path = sys.argv[1], sys.argv[2]
+errors = []
+ascii_ws = " \t\r\n\v\f"
+
+def trim(value):
+    return value.strip(ascii_ws)
+
+def logical_lines(text):
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+def read_lines(path, label):
+    try:
+        with open(path, "rb") as handle:
+            data = handle.read()
+    except OSError as exc:
+        errors.append("unreadable %s: %s" % (label, exc))
+        return []
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        errors.append("undecodable %s: %s" % (label, exc))
+        return []
+    return logical_lines(text)
+
+def parse_required(path):
+    rows = []
+    seen = set()
+    for lineno, name in enumerate(read_lines(path, "normalized required-checks file"), 1):
+        if not name:
+            errors.append("malformed normalized required line %d: empty row" % lineno)
+            continue
+        if "\t" in name:
+            errors.append("malformed normalized required line %d: tab in check name: %s" % (lineno, name))
+            continue
+        if name in seen:
+            errors.append("duplicate required-check row: %s" % name)
+            continue
+        seen.add(name)
+        rows.append(name)
+    if not rows:
+        errors.append("empty required-check population")
+    return rows
+
+def parse_bounds(path):
+    rows = []
+    seen = set()
+    number = re.compile(r"^[0-9]+$")
+    margin_re = re.compile(r"^[0-9]+(\.[0-9]+)?$")
+    for lineno, raw in enumerate(read_lines(path, "bounds TSV"), 1):
+        probe = trim(raw)
+        if not probe or probe.startswith("#"):
+            continue
+        fields = raw.split("\t")
+        if len(fields) != 4:
+            errors.append("malformed bounds line %d: exactly 4 columns required" % lineno)
+            continue
+        name, pr_bound, mq_bound, margin = fields
+        name = trim(name)
+        if not name:
+            errors.append("malformed bounds line %d: empty check_name" % lineno)
+            continue
+        if name in seen:
+            errors.append("duplicate bounds check_name: %s" % name)
+            continue
+        valid = True
+        if not number.match(pr_bound) or not number.match(mq_bound) or not margin_re.match(margin):
+            errors.append("malformed bounds line %d: unparsable number for %s" % (lineno, name))
+            valid = False
+        elif int(pr_bound) == 0 or int(mq_bound) == 0:
+            errors.append("malformed bounds line %d: bound must be > 0 for %s" % (lineno, name))
+            valid = False
+        elif float(margin) >= 2:
+            errors.append("malformed bounds line %d: margin >= 2 for %s" % (lineno, name))
+            valid = False
+        if valid:
+            seen.add(name)
+            rows.append(name)
+    if not rows:
+        errors.append("empty bounds population")
+    return rows
+
+required = parse_required(req_path)
+bounds = parse_bounds(bounds_path)
+
+for message in errors:
+    print("PARITY_ERROR " + message)
+if errors:
+    sys.exit(1)
+
+required_set = set(required)
+bounds_set = set(bounds)
+for name in sorted(required_set - bounds_set):
+    print("PARITY_ERROR required-only: " + name)
+for name in sorted(bounds_set - required_set):
+    print("PARITY_ERROR bounds-only: " + name)
+if required_set != bounds_set:
+    sys.exit(1)
+print("PARITY_OK required=%d bounds=%d" % (len(required_set), len(bounds_set)))
+PY
+PARITY_COMPARATOR="$TMP/wallclock-required-bounds-parity.py"
+wallclock_required_bounds_parity() {
+  local req_file="$1" bounds_file="$2" normalized
+  normalized="$(mktemp "$TMP/parity-required.XXXXXX")" || return 2
+  parse_required_population "$req_file" >"$normalized" || return 2
+  python3 "$PARITY_COMPARATOR" "$normalized" "$bounds_file"
+}
+
+# --- Test 13: committed required-checks population == wallclock bounds ------
+# The weekly wall-clock watch treats a required check without a bound row as a
+# ratchet finding, but it runs only after merge. This block makes the same
+# drift pre-merge and bidirectional: a stale bound row left behind by a removed
+# required check is drift too. Fixture copies exercise the comparator; the
+# committed files are the real green baseline.
+
+echo "Test 13: required-checks population == wallclock bounds check_name population"
+# Test 13 is the terminal block. Run it from the repo root so BOUNDS_FILE can
+# remain the repo-relative operand the affected-test derivation resolves.
+cd "$REPO_ROOT"
+BOUNDS_FILE="scripts/required-check-wallclock-bounds.tsv"
+assert_file_exists "$BOUNDS_FILE" "(13a) required-check-wallclock-bounds.tsv exists"
+
+PARITY_OUT=""
+assert_parity_red() {
+  local msg="$1" req="$2" bnd="$3" out=""
+  if out=$(wallclock_required_bounds_parity "$req" "$bnd" 2>&1); then
+    echo "  FAIL: $msg — comparator unexpectedly exited green"
+    echo "    output: '$out'"
+    FAIL=$((FAIL + 1))
+    PARITY_OUT=""
+  else
+    echo "  PASS: $msg"
+    PASS=$((PASS + 1))
+    PARITY_OUT="$out"
+  fi
+}
+
+real_parity_out=""
+REAL_REQUIRED_NORMALIZED="$TMP/required-population.normalized"
+parse_required_population "$CONFIG_FILE" >"$REAL_REQUIRED_NORMALIZED"
+if real_parity_out=$(python3 "$PARITY_COMPARATOR" "$REAL_REQUIRED_NORMALIZED" "$BOUNDS_FILE" 2>&1); then
+  echo "  PASS: (13b) committed required-checks and wallclock-bounds populations are at parity"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (13b) committed required-checks/wallclock-bounds parity failed: $real_parity_out"
+  FAIL=$((FAIL + 1))
+fi
+if [[ "$real_parity_out" =~ ^PARITY_OK\ required=([0-9]+)\ bounds=([0-9]+)$ ]] \
+  && (( BASH_REMATCH[1] >= 10 && BASH_REMATCH[2] >= 10 )); then
+  echo "  PASS: (13c) non-vacuous committed populations (${BASH_REMATCH[1]}/${BASH_REMATCH[2]} names)"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (13c) missing or suspiciously small parity populations: '$real_parity_out'"
+  FAIL=$((FAIL + 1))
+fi
+
+# Compact fixture base. It deliberately exercises the parser's positive
+# controls in the base files: interior spaces, inline `#`, CLA inclusion, and
+# quotes that must remain part of the name.
+cat > "$TMP/wreq-base.txt" <<'EOF'
+# fixture required population
+alpha check
+multi word #hash
+cla-check
+"quoted name"
+zeta
+EOF
+cat > "$TMP/wbnd-base.tsv" <<'EOF'
+# fixture bounds
+alpha check	600	600	0.30
+multi word #hash	600	600	0.30
+cla-check	600	600	0.30
+"quoted name"	600	600	0.30
+zeta	600	600	0.30
+EOF
+
+positive_out=""
+if positive_out=$(wallclock_required_bounds_parity "$TMP/wreq-base.txt" "$TMP/wbnd-base.tsv" 2>&1); then
+  echo "  PASS: (13d) parser control fixture is green"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (13d) parser control fixture should be green: $positive_out"
+  FAIL=$((FAIL + 1))
+fi
+assert_contains "$positive_out" "PARITY_OK required=5 bounds=5" "(13e) positive-control count is exact, not vacuous"
+
+# Reordering rows and adding blank/comment rows must not change set parity.
+{
+  printf '# leading comment\n\n'
+  printf 'zeta\t600\t600\t0.30\n'
+  printf '   # leading-whitespace comment\n'
+  printf '"quoted name"\t600\t600\t0.30\n'
+  printf 'cla-check\t600\t600\t0.30\n'
+  printf 'multi word #hash\t600\t600\t0.30\n'
+  printf 'alpha check\t600\t600\t0.30\n\n'
+} > "$TMP/wbnd-reordered.tsv"
+reordered_out=""
+if reordered_out=$(wallclock_required_bounds_parity "$TMP/wreq-base.txt" "$TMP/wbnd-reordered.tsv" 2>&1); then
+  echo "  PASS: (13f) row order/comments/blank lines do not affect set parity"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (13f) reordered equivalent fixture should be green: $reordered_out"
+  FAIL=$((FAIL + 1))
+fi
+
+{ cat "$TMP/wreq-base.txt"; printf 'z-unbound-required\n'; } > "$TMP/wreq-extra.txt"
+assert_parity_red "(13g) required-only offender exits red" "$TMP/wreq-extra.txt" "$TMP/wbnd-base.tsv"
+assert_contains "$PARITY_OUT" "required-only: z-unbound-required" "(13h) required-only offender is named"
+
+{ cat "$TMP/wbnd-base.tsv"; printf 'z-stale-bound\t600\t600\t0.30\n'; } > "$TMP/wbnd-extra.tsv"
+assert_parity_red "(13i) bounds-only offender exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-extra.tsv"
+assert_contains "$PARITY_OUT" "bounds-only: z-stale-bound" "(13j) bounds-only offender is named"
+
+{ cat "$TMP/wreq-base.txt"; printf 'z-required-one\n'; } > "$TMP/wreq-two.txt"
+{ cat "$TMP/wbnd-base.tsv"; printf 'z-bound-two\t600\t600\t0.30\n'; } > "$TMP/wbnd-two.tsv"
+assert_parity_red "(13k) two-direction drift exits red" "$TMP/wreq-two.txt" "$TMP/wbnd-two.tsv"
+assert_contains "$PARITY_OUT" "required-only: z-required-one" "(13l) first simultaneous offender is reported"
+assert_contains "$PARITY_OUT" "bounds-only: z-bound-two" "(13m) second simultaneous offender is reported"
+
+# Quote preservation: an unquoted bounds row must not match a quoted required
+# row through the canonical-parity helper's quote-stripping semantics.
+printf '"quoted name"\n' > "$TMP/wreq-quoted.txt"
+printf 'quoted name\t600\t600\t0.30\n' > "$TMP/wbnd-unquoted.tsv"
+assert_parity_red "(13n) quote-stripping drift exits red" "$TMP/wreq-quoted.txt" "$TMP/wbnd-unquoted.tsv"
+assert_contains "$PARITY_OUT" 'required-only: "quoted name"' "(13o) quoted required row is named exactly"
+assert_contains "$PARITY_OUT" "bounds-only: quoted name" "(13p) unquoted bounds row is named exactly"
+
+# Structural failures fail closed; none may be silently skipped as a matching row.
+printf 'alpha check\t600\t600\n' > "$TMP/wbnd-arity.tsv"
+assert_parity_red "(13q) malformed column count exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-arity.tsv"
+assert_contains "$PARITY_OUT" "exactly 4 columns" "(13r) malformed column count is diagnosed"
+
+printf 'alpha check\tnonsense\t600\t0.30\n' > "$TMP/wbnd-nonnumeric.tsv"
+assert_parity_red "(13s) nonnumeric bound exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-nonnumeric.tsv"
+assert_contains "$PARITY_OUT" "unparsable number" "(13t) nonnumeric bound is diagnosed"
+
+printf 'alpha check\t0\t600\t0.30\n' > "$TMP/wbnd-zero.tsv"
+assert_parity_red "(13u) nonpositive bound exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-zero.tsv"
+assert_contains "$PARITY_OUT" "bound must be > 0" "(13v) nonpositive bound is diagnosed"
+
+printf 'alpha check\t600\t600\t2\n' > "$TMP/wbnd-margin.tsv"
+assert_parity_red "(13w) vacuous margin exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-margin.tsv"
+assert_contains "$PARITY_OUT" "margin >= 2" "(13x) vacuous margin is diagnosed"
+
+printf 'alpha check\t600\t600\t0.30\nalpha check\t700\t700\t0.30\n' > "$TMP/wbnd-dupe.tsv"
+assert_parity_red "(13y) duplicate bounds key exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-dupe.tsv"
+assert_contains "$PARITY_OUT" "duplicate bounds check_name: alpha check" "(13z) duplicate bounds key is named"
+
+printf 'alpha check\nalpha check\n' > "$TMP/wreq-dupe.txt"
+assert_parity_red "(13aa) duplicate required row exits red" "$TMP/wreq-dupe.txt" "$TMP/wbnd-base.tsv"
+assert_contains "$PARITY_OUT" "duplicate required-check row: alpha check" "(13ab) duplicate required row is named"
+
+printf '# every row commented\n# alpha check\n' > "$TMP/wreq-empty.txt"
+assert_parity_red "(13ac) empty required population exits red" "$TMP/wreq-empty.txt" "$TMP/wbnd-base.tsv"
+assert_contains "$PARITY_OUT" "empty required-check population" "(13ad) empty required population is diagnosed"
+
+printf '# every row commented\n# alpha check\t600\t600\t0.30\n' > "$TMP/wbnd-empty.tsv"
+assert_parity_red "(13ae) empty bounds population exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-empty.tsv"
+assert_contains "$PARITY_OUT" "empty bounds population" "(13af) empty bounds population is diagnosed"
+
+printf '\t600\t600\t0.30\n' > "$TMP/wbnd-empty-key.tsv"
+assert_parity_red "(13ag) empty bounds key exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-empty-key.tsv"
+assert_contains "$PARITY_OUT" "empty check_name" "(13ah) empty bounds key is diagnosed"
+
+# Byte-constructed U+00A0 is not POSIX [[:space:]]. Wrapping on both sides is
+# exact data and passes; wrapping on only one side must remain a mismatch.
+python3 - "$TMP" <<'PY'
+import sys
+root = sys.argv[1]
+name = chr(0xa0) + "alpha check" + chr(0xa0)
+open(root + "/wreq-nbsp-both.txt", "w", encoding="utf-8").write(name + "\n")
+open(root + "/wreq-nbsp-one.txt", "w", encoding="utf-8").write("alpha check\n")
+open(root + "/wbnd-nbsp.tsv", "w", encoding="utf-8").write(name + "\t600\t600\t0.30\n")
+PY
+nbsp_name=$'\xc2\xa0alpha check\xc2\xa0'
+nbsp_out=""
+if nbsp_out=$(wallclock_required_bounds_parity "$TMP/wreq-nbsp-both.txt" "$TMP/wbnd-nbsp.tsv" 2>&1); then
+  echo "  PASS: (13ai) U+00A0 wrapping present on both sides is exact data"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (13ai) U+00A0-wrapped parity should be green: $nbsp_out"
+  FAIL=$((FAIL + 1))
+fi
+assert_parity_red "(13aj) U+00A0 wrapping on only one side exits red" "$TMP/wreq-nbsp-one.txt" "$TMP/wbnd-nbsp.tsv"
+assert_contains "$PARITY_OUT" "bounds-only: $nbsp_name" "(13ak) U+00A0-wrapped bounds offender is named exactly"
+
+printf 'bad\tname\n' > "$TMP/wreq-tabbed.txt"
+assert_parity_red "(13al) tab-bearing required name exits red" "$TMP/wreq-tabbed.txt" "$TMP/wbnd-base.tsv"
+assert_contains "$PARITY_OUT" "tab in check name" "(13am) tab-bearing required name is diagnosed"
+
+echo ""
+
+print_results 191

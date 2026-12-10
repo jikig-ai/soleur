@@ -90,10 +90,18 @@ because the watch already requires Python.
    used by the suite and gives precise field validation without turning the
    TSV shape checks into fragile shell arithmetic. Fixture rows may call a
    shell wrapper, but the real committed-file assertion must invoke `python3`
-   with `$BOUNDS_FILE` literally visible as an argv operand on that invocation
-   line: the affected-test derivation is not interprocedural, and hiding the
-   path behind a wrapper variable, stdin, or an environment-only handoff would
-   leave local `--affected` runs unaware of TSV edits.
+   with the bounds TSV path as a visible argv operand on that invocation line.
+   The extractor-friendly shape is load-bearing and empirically pinned: assign
+   `BOUNDS_FILE` as the simple repo-relative literal
+   `scripts/required-check-wallclock-bounds.tsv`, run the terminal comparison
+   with the repository root as cwd, and keep `cd "$REPO_ROOT"` off the
+   `python3` line. A measured probe of the earlier nested `$REPO_ROOT/...` form
+   did **not** mint the edge (selected bit `0`): variable resolution expanded
+   the suite's command-substitution `SCRIPT_DIR` into an unresolved
+   `${BASH_SOURCE[0]}` before argv tokenization. A repeated probe of the simple
+   relative-operand shape mints the edge and selected bit `1`. Hiding the path
+   behind a wrapper-local positional parameter, stdin, or an environment-only
+   handoff would leave local `--affected` runs unaware of TSV edits.
 
 2. Add behavioral mutation fixtures inside that same test block:
 
@@ -106,8 +114,8 @@ because the watch already requires Python.
    - byte-constructed U+00A0 wrapping present on only one side fails, pinning
      POSIX `[[:space:]]` parity against Python's broader Unicode trim;
    - malformed column count, nonnumeric bound, nonpositive bound,
-     `margin_frac >= 2`, duplicate bounds key, empty derived population, and
-     duplicate required names fail closed;
+     `margin_frac >= 2`, duplicate bounds key, empty derived population,
+     duplicate required names, and a tab-bearing required name fail closed;
    - update the existing `print_results` anti-vacuity floor from the measured
      green run rather than estimating it in advance.
 
@@ -233,13 +241,15 @@ Use Python `unicodedata.category` and neutralize categories:
 
 Map them to spaces rather than deleting them, matching the repo's existing
 scrubbing rationale that deletion can weld adjacent tokens. In multi-line
-streams, the structural newline bytes that separate intentional report lines
-are preserved; all other control/format/separator characters are neutralized.
-Implement input and output as explicit UTF-8 byte streams (`stdin.buffer` /
-`stdout.buffer`, decode with replacement) rather than relying on locale-sensitive
-Python text streams or passing hostile values through argv. This is display
-sanitization only. Raw keys still drive exact matching and the sentinel hash,
-preventing two distinct raw names from collapsing internally.
+streams, the structural newline and tab bytes that separate intentional report
+lines/fields are preserved; all other control/format/separator characters are
+neutralized. Implement input and output as explicit UTF-8 byte streams
+(`stdin.buffer` / `stdout.buffer`, decode with replacement) rather than relying
+on locale-sensitive Python text streams or passing hostile values through argv.
+The replacement behavior is load-bearing: invalid non-UTF-8 bytes must become
+U+FFFD rather than round-trip through Python's `surrogateescape` stdin/stdout
+handling. This is display sanitization only. Raw keys still drive exact matching
+and the sentinel hash, preventing two distinct raw names from collapsing internally.
 
 Workflow-command diagnostics need one more layer than ordinary display text:
 GitHub workflow commands percent-decode data values, so `%0A` and `%0D` are
@@ -431,9 +441,17 @@ logs:
   retention: GitHub Actions retention window; standing tracker #12755 retains the weekly report history
 
 discoverability_test:
-  command: grep -m1 "Test 13: required-checks population == wallclock bounds" plugins/soleur/test/required-checks-canonical-parity.test.sh
-  expected_output: Test 13:
+  command: curl -sSf --max-time 10 'https://api.github.com/repos/jikig-ai/soleur/commits/main/check-runs?check_name=test&per_page=10' | python3 -c 'import json,sys; rs=json.load(sys.stdin).get("check_runs",[]); print(next((r.get("conclusion") for r in rs if r.get("conclusion") in {"success","failure"}), "absent"))'
+  expected_output: success or failure
 ```
+
+The probe is deliberately the required `test` check surface, not a static
+source grep: the parity guard's operational signal is whether the required
+pre-merge context is reporting a terminal verdict. It is unauthenticated,
+finishes within preflight's 15-second cap through `--max-time 10`, and filters
+`skipped` aggregate entries so draft-light/oracle-lane bookkeeping cannot
+masquerade as the battery verdict. The weekly watch's existing failure path
+remains covered by its tracker issue/comment surface above.
 
 ## Open Code-Review Overlap
 
@@ -481,8 +499,9 @@ one chokepoint; no workflow-local second copy is introduced.
 | 3 | Add two simultaneous fixture offenders in either direction | RED, both offenders named |
 | 4 | Make the derived required population empty | RED, non-vacuity/input error |
 | 5 | Make a fixture bounds row malformed or duplicated but with a tempting matching first column | RED, malformed input named |
-| 6 | Remove or neuter the new assertion block in the host suite | RED through the measured `print_results` floor |
-| 7 | Reorder rows and add blank/comment rows without changing either set | GREEN positive control |
+| 6 | Put a raw tab inside a fixture required-check name | RED, unrepresentable input named |
+| 7 | Remove or neuter the new assertion block in the host suite | RED through the measured `print_results` floor |
+| 8 | Reorder rows and add blank/comment rows without changing either set | GREEN positive control |
 
 ### Guard 2 — wallclock watch check-name emit sanitization
 
@@ -505,9 +524,10 @@ inputs are internal comparison state, not emit sites.
 | 2 | Put ESC/CR or a bidi format character in a required name that reaches breach/report output | RED if raw bytes survive stdout/stderr/body output |
 | 3 | Put `%0A`/`%0D` text in a name interpolated into a workflow command | RED if the unencoded digraph survives stderr |
 | 4 | Put a raw tab in a required-checks row | RED as cannot-establish before tab-separated internal state is built |
-| 5 | Bypass sanitization at any one enumerated emit site | RED in the site-specific behavioral row |
-| 6 | Over-neutralize ordinary visible text | RED positive control; spaces, `%` in ordinary output, and accented letters must survive |
-| 7 | Remove the sanitizer helper or make it identity | RED in every hostile-byte row |
+| 5 | Put an invalid non-UTF-8 byte in a covered output fixture | RED if the raw byte survives rather than becoming replacement text |
+| 6 | Bypass sanitization at any one enumerated emit site | RED in the site-specific behavioral row |
+| 7 | Over-neutralize ordinary visible text | RED positive control; spaces, `%` in ordinary output, and accented letters must survive |
+| 8 | Remove the sanitizer helper or make it identity | RED in every hostile-byte row |
 
 ## Scope Check
 
@@ -515,20 +535,20 @@ inputs are internal comparison state, not emit sites.
 
 | # | User ask (verbatim) | Plan item | Status |
 |---|---|---|---|
-| 1 | "Add a pre-merge parity test (or extend an existing required-checks drift suite) that asserts: every non-comment row of `scripts/required-checks.txt` has a matching `check_name` row in `scripts/required-check-wallclock-bounds.tsv`, and vice versa." | FR-1; Implementation Phases 1–2; Guard 1 | mapped |
-| 2 | "Fail pre-merge when a required check is added without a bound row (the #12877 class)." | FR-1/FR-2; required `test-scripts` → `test` wiring proof; Guard 1 mutation 1 | mapped |
-| 3 | "Hardening opportunity, if in scope: strip control/format characters from `bn` before it is echoed into workflow-command log lines." | FR-3/FR-4; Guard 2; explicit decision to include and widen the sweep to all check-name emit sites | mapped |
+| 1 | "Add a parity test (shell or CI gate) asserting every non-comment row of `scripts/required-checks.txt` has a matching `check_name` row in `scripts/required-check-wallclock-bounds.tsv`, and vice versa (no stale bounds)." | Proposed Solution 1; Implementation Phases 1–2; Guard 1 | mapped |
+| 2 | "Fail pre-merge when a required check is added without a bound row." | Proposed Solution 1–2; required `test-scripts` → `test` wiring proof; Guard 1 mutation 1 | mapped |
+| 3 | "If hardened, strip control/format chars from `bn` before echo." | Proposed Solution 3–4; Guard 2; explicit decision to include and widen the sweep to all check-name emit sites | mapped |
 
 ### Plan-Item Provenance
 
 | Plan item | User words cited (verbatim quote) | Verdict |
 |-----------|-----------------------------------|---------|
-| Extend the existing canonical parity suite | "or extend an existing required-checks drift suite" | asked |
-| Bidirectional comparator and mutation fixtures | "and vice versa" | asked |
-| No new workflow job / reuse required `test` chain | "pre-merge parity test" | inferred — minimal implementation of pre-merge enforcement; avoids adding a new check that itself needs operational metadata |
+| Extend the existing canonical parity suite | "shell or CI gate" | inferred — either form satisfies the ask; the existing suite is the smaller pre-merge shell implementation and avoids new registration metadata |
+| Bidirectional comparator and mutation fixtures | "and vice versa (no stale bounds)" | asked |
+| No new workflow job / reuse required `test` chain | "Fail pre-merge" | inferred — minimal implementation of pre-merge enforcement; avoids adding a new check that itself needs operational metadata |
 | Malformed/duplicate/empty input fails closed | "matching `check_name` row" | inferred — a malformed row is not a consumable matching row, and silent skipping would make the guard vacuous |
-| Bounds-parser hardening | "strip control/format characters from `bn`" | asked |
-| Sweep `n`, report bodies, comments, and print-report output too | "before it is echoed into workflow-command log lines" | inferred — same injection class at sibling check-name emit sites; required by the write-boundary sweep rule |
+| Bounds-parser hardening | "strip control/format chars from `bn` before echo" | asked |
+| Sweep `n`, report bodies, comments, and print-report output too | "strip control/format chars from `bn` before echo" | inferred — same injection class at sibling check-name emit sites; required by the write-boundary sweep rule |
 | Knowledge-base plan/decision artifacts | none | inferred — mandatory Soleur pipeline artifacts |
 
 ### Split Assessment
@@ -553,17 +573,25 @@ inputs are internal comparison state, not emit sites.
 
 ### Phase 2: Implement the parity comparator
 
-- Add `BOUNDS_FILE="$REPO_ROOT/scripts/required-check-wallclock-bounds.tsv"`.
+- Add `BOUNDS_FILE="scripts/required-check-wallclock-bounds.tsv"` as the simple
+  repo-relative operand spelling and run the terminal comparison from the
+  repository root; do not spell the real operand as `$REPO_ROOT/...`.
 - Factor the suite parser into a raw-population helper while preserving
   `parse_ci_required`'s canonical quote/CLA post-processing and Test 6's
   leading-comment invariant.
-- Implement the Python comparator helper in the suite scratch directory.
-- Implement exact TSV parsing, structural validation, duplicate detection,
-  bidirectional set comparison, all-offender diagnostics, and non-vacuous
-  population checks.
-- Wire fixture mutation/positive-control assertions through a shell wrapper,
-  but wire the real committed-file assertion so `$BOUNDS_FILE` is literally
-  visible as a `python3` argv operand on its invocation line.
+- Write the Python comparator once into the suite scratch directory. It reads
+  a normalized required-name file plus the TSV, performs exact ASCII-LF/TSV
+  parsing, structural validation, duplicate detection, bidirectional set
+  comparison, all-offender diagnostics, and non-vacuous population checks.
+- Add a small shell fixture wrapper that runs the raw required-population
+  parser into a scratch file before invoking that comparator; do not duplicate
+  the comparator logic for fixtures.
+- Wire the real committed-file assertion without the wrapper hiding the edge:
+  normalize `$CONFIG_FILE` to a scratch file, make the repository root the cwd
+  on a line separate from the comparison, then invoke
+  `python3 "$PARITY_COMPARATOR" "$REAL_REQUIRED_NORMALIZED" "$BOUNDS_FILE"`.
+  The simple relative `$BOUNDS_FILE` operand is then both correct at runtime
+  and derivation-visible.
 - Success criteria: baseline real files pass; every mutation fixture fails with
   the named offender; positive controls pass.
 
@@ -580,8 +608,10 @@ inputs are internal comparison state, not emit sites.
 ### Phase 4: Wiring, anti-vacuity, and targeted verification
 
 - Verify the affected-test derivation selects the canonical parity suite for a
-  `scripts/required-check-wallclock-bounds.tsv` diff. The implementation must
-  keep the TSV path as a visible `python3` argv operand; do not edit
+  `scripts/required-check-wallclock-bounds.tsv` diff with
+  `TEST_GROUP=all bash scripts/test-all.sh --print-selection --paths=scripts/required-check-wallclock-bounds.tsv`;
+  the suite receipt must carry selected bit `1`. The implementation must keep
+  the TSV path as a visible `python3` argv operand; do not edit
   `scripts/lib/test-affected-paths.sh` unless that verification proves the
   derived edge impossible. If the index must be edited, re-open the collision
   assessment because several open PRs touch it.
@@ -627,9 +657,9 @@ No planned edits: `.github/workflows/*`, `scripts/test-all.sh`,
       green-run count and trips if the new block is removed or neutered.
 - [ ] The watch script sanitizes every enumerated check-name-bearing emit site
       while preserving raw internal comparison keys.
-- [ ] Hostile U+2028/U+2029, control-byte, and bidi/format fixtures cannot be
-      found in covered watch stdout/stderr/body/comment output; ordinary
-      visible text remains readable.
+- [ ] Hostile U+2028/U+2029, control-byte, invalid non-UTF-8, and bidi/format
+      fixtures cannot be found in covered watch stdout/stderr/body/comment output;
+      ordinary visible text remains readable.
 - [ ] `%0A`/`%0D` text is percent-encoded in workflow-command diagnostics, while
       ordinary `%` remains readable in non-workflow-command report output.
 - [ ] A tab-bearing required-check fixture exits cannot-establish before it can
@@ -668,6 +698,9 @@ No planned edits: `.github/workflows/*`, `scripts/test-all.sh`,
 - Given an empty-key malformed row or malformed margin field containing hostile
   bytes, when the raw-line/field diagnostic is emitted, then those bytes are
   neutralized there too.
+- Given a covered output fixture containing an invalid non-UTF-8 byte, when the
+  sanitizer processes it, then the raw byte cannot round-trip through
+  `surrogateescape`; output carries replacement text instead.
 - Given a stale bounds row containing bidi/format bytes, when the parser emits
   `::warning::`, then those bytes are neutralized.
 - Given a required name containing hostile bytes that reaches an unbound,
@@ -710,9 +743,16 @@ No browser, production API, or external-service scenario applies.
 - **Collision risk:** `scripts/lib/test-affected-paths.sh` has several open-PR
   collisions. Mitigation: avoid editing it unless derivation verification proves
   it unavoidable.
-- **Sanitizer overreach:** category-based stripping could remove legitimate
-  visible text if implemented too broadly. Mitigation: positive controls for
-  spaces and accented letters; only `Cc/Cf/Zl/Zp` are neutralized.
+- **Sanitizer precedent diff:** the closest repo precedent is `_pf_sanitize` /
+  `_pf_scrub` in `apps/web-platform/infra/inngest-registry-probe.sh`: byte-wise
+  `tr`/`sed` handling C0/DEL plus U+0085/U+2028/U+2029, with `_pf_scrub`
+  translating rather than deleting to avoid token welding. This plan diverges
+  deliberately in four ways: Python `unicodedata` covers all `Cc`/`Cf`/`Zl`/`Zp`
+  members rather than three named separators; stream mode preserves intentional
+  LF/TAB structure; workflow-command mode additionally escapes `%`; and no
+  credential/DSN redaction is copied because check names are not credentials.
+  Mitigation: hostile-byte fixtures cover the widened classes and ordinary-text
+  positive controls catch overreach.
 - **Committer-only residual:** hardening does not make malicious workflow/script
   edits safe in general. Mitigation: document the boundary and keep exploitability
   framing accurate.
@@ -738,7 +778,6 @@ No browser, production API, or external-service scenario applies.
 - GitHub CLI log escape-sequence advisory:
   <https://github.com/advisories/GHSA-CRC3-H8V6-QH57>
 
-
 ## Enhancement Summary
 
 Deepen pass completed inline on 2026-12-10 (this harness has no agent-spawn
@@ -751,6 +790,16 @@ claimed as independent subagent runs).
   1 Guard Contract section, 2 guard entries.
 - Scope Check halt: PASS — all three verbatim issue asks are mapped; every
   inferred row carries a justification; split assessment recommends one PR.
+- PAT-shaped variable sweep: PASS — no matches.
+- Markdownlint over the plan, decision record, and tasks artifact: PASS after
+  fixing one MD012 blank-line violation. The repo's default ignore file excludes
+  `knowledge-base/project/`; this validation was run with
+  `--ignore-path /dev/null` so it was not vacuous.
+- `technical-ruling-gate.sh --branch`: currently RED by design in this harness —
+  eight technical rows remain explicit `pending - assumed` placeholders because
+  no `soleur:engineering:cto` subagent primitive is available here. They are not
+  planner-authored pseudo-rulings; the parent pipeline's batched CTO consult must
+  replace them before PR-ready.
 - Live citation checks: issue #12885 OPEN; PR #12877 MERGED; tracker #12755
   OPEN; epic #11556 OPEN; issue #11774 CLOSED.
 - Fresh `origin/main` check (`370e4cfd1b`): 14 unique required rows, 14 unique
@@ -758,6 +807,18 @@ claimed as independent subagent runs).
 - Stack detection for plan review: `rails=no typescript=no source=plan`, so
   the applicable engineering lenses are correctness/architecture and code
   simplicity; no UI or brand-survival escalation applies.
+- Executed the declared discoverability probe once after replacing the weaker
+  static-source grep: `rc=0`, sub-second elapsed time, stdout `success`.
+- Verified the pre-merge chain mechanically: `plugins/soleur/test/*.test.sh` is
+  in `SUITE_GLOBS`, `test-scripts` runs `bash scripts/test-all.sh scripts`,
+  aggregate `test` needs `test-scripts`, and neither population file appears in
+  `scripts/ci-oracle-surface.txt`.
+- Ran the print-selection probe against an intermediate implementation shape:
+  the canonical suite receipt was selected bit `0` with no bounds-TSV edge even
+  though `$BOUNDS_FILE` appeared in the real invocation, exposing the nested
+  `$REPO_ROOT` extraction failure. Re-ran the same probe after moving to the
+  simple repo-relative operand and repo-root cwd: `rc=0`, canonical suite
+  selected bit `1`, and the bounds-TSV edge present.
 
 ### Key improvements applied by the deepen/review pass
 
@@ -772,6 +833,21 @@ claimed as independent subagent runs).
 - Expanded the emit sweep explicitly to the malformed-empty-key diagnostic
   that echoes the whole raw bounds row, not only diagnostics that interpolate
   the extracted `bn` key.
+- Tightened parser parity beyond ordinary fixture rows: Python must use the
+  same six-byte POSIX whitespace set as bash/awk and split records only on
+  ASCII LF, with byte-constructed U+00A0 positive/negative controls proving
+  the distinction.
+- Made the affected-test edge structural rather than incidental: the real
+  committed-file assertion must invoke `python3` with the bounds TSV visible as
+  an argv operand, because derivation does not follow wrapper-local positional
+  parameters. A live print-selection probe then falsified the naive nested
+  `$REPO_ROOT/...` shape; a second probe validated the simple repo-relative
+  `$BOUNDS_FILE` operand with the repository root as cwd.
+- Replaced the static discoverability grep with a fast unauthenticated probe
+  of the required `test` check's terminal verdict surface.
+- Closed a byte-level sanitizer escape: Python's default text streams can
+  round-trip invalid non-UTF-8 bytes through `surrogateescape`; explicit binary
+  UTF-8 decode-with-replacement is now required and fixture-covered.
 
 ### New considerations discovered
 
@@ -784,8 +860,9 @@ claimed as independent subagent runs).
 ## Stack Skills
 
 - soleur:typescript-node
-- soleur:nextjs-react
+- soleur:nextjs-react (stack=nextjs; dirs=apps/web-platform)
 
-(Loaded because repository stack detection matched them. This plan does not
+Loaded because repository stack detection matched them. This plan does not
 modify the Next.js/TypeScript application; shell/CI machinery is the actual
-implementation surface.)
+implementation surface, so their app-specific verification guidance is not
+applicable beyond the repository-wide test/lint discipline.

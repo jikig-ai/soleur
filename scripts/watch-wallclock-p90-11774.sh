@@ -111,12 +111,89 @@ done
 WORK="$(mktemp -d "${TMPDIR:-/var/tmp}/watch-wallclock-p90.XXXXXXXX")" || { echo "::error::cannot create scratch dir" >&2; exit 3; }
 trap 'rm -rf "$WORK"' EXIT
 
+# Display/output sanitization for committer-controlled check names. Raw names
+# remain the internal comparison keys; these helpers only touch copies bound
+# for logs, stdout, issue bodies, or comments. Unicode categories Cc/Cf/Zl/Zp
+# become spaces (deletion can weld adjacent tokens). Stream mode preserves the
+# intentional newline/tab structure of reports and TSV rows; input validation
+# below rejects tabs inside check names so those structural tabs cannot be
+# confused with name content. Workflow-command mode additionally percent-encodes
+# `%`, CR, and LF: `%0A`/`%0D` are newline digraphs to the runner even when the
+# input contains no raw control byte.
+cat > "$WORK/sanitize.py" <<'PY'
+import sys
+import unicodedata
+
+mode = sys.argv[1]
+raw = sys.stdin.buffer.read()
+text = raw.decode("utf-8", errors="replace")
+if mode == "stream":
+    preserve = {chr(10), chr(9)}
+elif mode == "wfc":
+    preserve = {chr(13), chr(10)}
+elif mode == "value":
+    preserve = set()
+else:
+    sys.exit(2)
+out = []
+for ch in text:
+    if ch in preserve:
+        out.append(ch)
+    elif unicodedata.category(ch) in {"Cc", "Cf", "Zl", "Zp"}:
+        out.append(" ")
+    else:
+        out.append(ch)
+result = "".join(out)
+if mode == "wfc":
+    result = result.replace("%", "%25").replace(chr(13), "%0D").replace(chr(10), "%0A")
+sys.stdout.buffer.write(result.encode("utf-8"))
+PY
+
+sanitize_wfc() { printf '%s' "$1" | python3 "$WORK/sanitize.py" wfc; }
+sanitize_value() { printf '%s' "$1" | python3 "$WORK/sanitize.py" value; }
+sanitize_to_file() {
+  local src="$1" dst="$2"
+  if ! python3 "$WORK/sanitize.py" stream <"$src" >"$dst"; then
+    echo "::error::output sanitization failed — refusing to emit unsanitized report content" >&2
+    exit 3
+  fi
+}
+sanitize_file() {
+  local f="$1"
+  sanitize_to_file "$f" "$f.sanitized"
+  if ! mv "$f.sanitized" "$f"; then
+    echo "::error::could not replace report content with its sanitized form" >&2
+    exit 3
+  fi
+}
+
 # ---- (0) population: every non-comment row of the required-checks table ------
 [[ -f "$REQ_FILE" ]] || { echo "::error::required-checks population missing: $REQ_FILE" >&2; exit 3; }
 mapfile -t REQNAMES < <(awk '{ sub(/^[[:space:]]+/,""); sub(/[[:space:]]+$/,"");
   if ($0 != "" && substr($0,1,1) != "#") print }' "$REQ_FILE")
 [[ "${#REQNAMES[@]}" -gt 0 ]] || {
   echo "::error::$REQ_FILE derived an EMPTY required-check population — cannot establish the measured set; never a verdict" >&2; exit 3; }
+tabbed_names=()
+for n in "${REQNAMES[@]}"; do
+  [[ "$n" == *$'\t'* ]] && tabbed_names+=("$n")
+done
+if [[ "${#tabbed_names[@]}" -gt 0 ]]; then
+  tabbed_joined=""
+  printf -v tabbed_joined '%s, ' "${tabbed_names[@]}"
+  tabbed_joined="${tabbed_joined%, }"
+  echo "::error::required-checks population contains a TAB in check name(s): $(sanitize_wfc "$tabbed_joined") — tab-separated measurement state cannot represent it" >&2
+  exit 3
+fi
+printf '%s\n' "${REQNAMES[@]}" > "$WORK/reqnames.display.raw"
+sanitize_to_file "$WORK/reqnames.display.raw" "$WORK/reqnames.display.clean"
+mapfile -t REQNAME_CLEAN < "$WORK/reqnames.display.clean"
+[[ "${#REQNAME_CLEAN[@]}" -eq "${#REQNAMES[@]}" ]] || {
+  echo "::error::could not establish the sanitized required-name display population" >&2; exit 3; }
+declare -A REQSAN=()
+for ((i = 0; i < ${#REQNAMES[@]}; i++)); do
+  REQSAN["${REQNAMES[$i]}"]="${REQNAME_CLEAN[$i]}"
+done
+
 declare -A REQSET; for n in "${REQNAMES[@]}"; do REQSET["$n"]=1; done
 printf '%s\n' "${REQNAMES[@]}" | jq -Rn '[inputs]' > "$WORK/reqnames.json" || {
   echo "::error::could not build the required-name array" >&2; exit 3; }
@@ -140,23 +217,23 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   bn="${bn#"${bn%%[![:space:]]*}"}"; bn="${bn%"${bn##*[![:space:]]}"}"
   if [[ "$bn" == \#* || "$line" =~ ^[[:space:]]*$ ]]; then continue; fi
   if [[ -z "$bn" ]]; then
-    echo "::error::malformed bounds row (empty check_name): $line" >&2; exit 3; fi
+    echo "::error::malformed bounds row (empty check_name): $(sanitize_wfc "$line")" >&2; exit 3; fi
   if [[ "$nf" -ne 4 || -z "${f1:-}" || -z "${f2:-}" || -z "${f3:-}" ]]; then
-    echo "::error::malformed bounds row (needs exactly 4 columns): $bn" >&2; exit 3; fi
+    echo "::error::malformed bounds row (needs exactly 4 columns): $(sanitize_wfc "$bn")" >&2; exit 3; fi
   if [[ -n "${BPR[$bn]+x}" ]]; then
-    echo "::error::duplicate bounds row for '$bn'" >&2; exit 3; fi
+    echo "::error::duplicate bounds row for '$(sanitize_wfc "$bn")'" >&2; exit 3; fi
   if [[ ! "$f1" =~ ^[0-9]+$ || ! "$f2" =~ ^[0-9]+$ || ! "$f3" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
-    echo "::error::malformed bounds row (unparsable number): $bn" >&2; exit 3; fi
+    echo "::error::malformed bounds row (unparsable number): $(sanitize_wfc "$bn")" >&2; exit 3; fi
   if [[ "$f1" -eq 0 || "$f2" -eq 0 ]]; then
-    echo "::error::malformed bounds row (bound must be > 0): $bn" >&2; exit 3; fi
+    echo "::error::malformed bounds row (bound must be > 0): $(sanitize_wfc "$bn")" >&2; exit 3; fi
   # margin must be < 2: a margin >= 2 makes bound x (1+margin) vacuously
   # permissive — the breach arm can never fire on it.
   awk -v m="$f3" 'BEGIN{exit !(m < 2)}' || {
-    echo "::error::malformed bounds row (margin $f3 >= 2 — a vacuous bound): $bn" >&2; exit 3; }
+    echo "::error::malformed bounds row (margin $(sanitize_wfc "$f3") >= 2 — a vacuous bound): $(sanitize_wfc "$bn")" >&2; exit 3; }
   BPR["$bn"]=$f1; BMQ["$bn"]=$f2; BM["$bn"]=$f3
 done < "$BOUNDS"
 for bn in "${!BPR[@]}"; do
-  [[ -n "${REQSET[$bn]:-}" ]] || echo "::warning::bounds row for '$bn' has no required-checks.txt row — stale bound" >&2
+  [[ -n "${REQSET[$bn]:-}" ]] || echo "::warning::bounds row for '$(sanitize_wfc "$bn")' has no required-checks.txt row — stale bound" >&2
 done
 echo "bound rows: ${#BPR[@]}"
 
@@ -291,7 +368,7 @@ for n in "${REQNAMES[@]}"; do
     if [[ "$ev" == pull_request ]]; then b="${BPR[$n]}"; else b="${BMQ[$n]}"; fi
     if awk -v p="$p90" -v b="$b" -v m="${BM[$n]}" 'BEGIN{exit !(p > b * (1 + m))}'; then
       findings+=("breach	$n	$ev	p90=${p90}s bound=${b}s margin=${BM[$n]}")
-      echo "::error::wallclock p90 breach: '$n' ($ev) p90=${p90}s > bound ${b}s x (1+${BM[$n]})" >&2
+      echo "::error::wallclock p90 breach: '$(sanitize_wfc "$n")' ($ev) p90=${p90}s > bound ${b}s x (1+${BM[$n]})" >&2
     fi
   done
 done
@@ -314,14 +391,16 @@ sentinel="${SENTINEL_PREFIX}drift=${set_sha} -->"
 
 fline() {
   local t n s mag; IFS=$'\t' read -r t n s mag <<<"$1"
+  local dn
+  if [[ -n "${REQSAN[$n]+x}" ]]; then dn="${REQSAN[$n]}"; else dn="$(sanitize_value "$n")"; fi
   case "$t" in
-    breach)     printf -- "- breach: \`%s\` (\`%s\`) — %s\n" "$n" "$s" "$mag" ;;
-    unbound)    printf -- "- unbound: \`%s\` — %s\n" "$n" "$mag" ;;
-    unmeasured) printf -- "- unmeasured: \`%s\` (\`%s\`) — %s\n" "$n" "$s" "$mag" ;;
+    breach)     printf -- "- breach: \`%s\` (\`%s\`) — %s\n" "$dn" "$s" "$mag" ;;
+    unbound)    printf -- "- unbound: \`%s\` — %s\n" "$dn" "$mag" ;;
+    unmeasured) printf -- "- unmeasured: \`%s\` (\`%s\`) — %s\n" "$dn" "$s" "$mag" ;;
     unsampled)  printf -- "- unsampled: \`%s\` surface — %s\n" "$s" "$mag" ;;
     # An unknown finding type renders VISIBLY — never silently dropped from
     # the report/comment it was flagged into.
-    *)          printf -- "- %s: \`%s\` (\`%s\`) — %s\n" "$t" "$n" "$s" "$mag" ;;
+    *)          printf -- "- %s: \`%s\` (\`%s\`) — %s\n" "$t" "$dn" "$s" "$mag" ;;
   esac
 }
 
@@ -348,15 +427,16 @@ fline() {
   printf '| required check | surface | n | p50 (s) | p90 (s) | p90 dur (s) | bound (s) | goal (s) |\n'
   printf '|---|---|---|---|---|---|---|---|\n'
   for n in "${REQNAMES[@]}"; do
+    display_n="${REQSAN[$n]}"
     for ev in pull_request merge_group; do
       row="${ROW[$n|$ev]:-}"
       if [[ "$ev" == pull_request ]]; then goal=$GOAL_PR_S; else goal=$GOAL_MQ_S; fi
       bound="—"; [[ -n "${BPR[$n]+x}" ]] && { [[ "$ev" == pull_request ]] && bound="${BPR[$n]}" || bound="${BMQ[$n]}"; }
       if [[ -n "$row" ]]; then
         IFS=$'\t' read -r rc rp50 rp90 rd90 <<<"$row"
-        printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' "$n" "$ev" "$rc" "$rp50" "$rp90" "$rd90" "$bound" "$goal"
+        printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' "$display_n" "$ev" "$rc" "$rp50" "$rp90" "$rd90" "$bound" "$goal"
       else
-        printf '| %s | %s | 0 | — | — | — | %s | %s |\n' "$n" "$ev" "$bound" "$goal"
+        printf '| %s | %s | 0 | — | — | — | %s | %s |\n' "$display_n" "$ev" "$bound" "$goal"
       fi
     done
   done
@@ -368,15 +448,21 @@ fline() {
   fi
   printf '\n%s\n' "$sentinel"
 } > "$WORK/body.md"
+sanitize_file "$WORK/body.md"
 cat "$WORK/body.md"
 
 if [[ "$PRINT_REPORT" -eq 1 ]]; then
   printf '\nderived required-check population (%s names):\n' "${#REQNAMES[@]}"
-  printf '%s\n' "${REQNAMES[@]}"
+  printf '%s\n' "${REQNAMES[@]}" > "$WORK/population.raw"
+  sanitize_to_file "$WORK/population.raw" "$WORK/population.clean"
+  cat "$WORK/population.clean"
   printf '\naggregated rows (check / surface / n / p50 / p90 / p90dur):\n'
-  cat "$WORK/rows.tsv"
+  sanitize_to_file "$WORK/rows.tsv" "$WORK/rows.clean"
+  cat "$WORK/rows.clean"
   printf '\nflagged set:\n'
-  printf '%s\n' "${findings[@]:+${findings[@]}}"
+  printf '%s\n' "${findings[@]:+${findings[@]}}" > "$WORK/flagged.raw"
+  sanitize_to_file "$WORK/flagged.raw" "$WORK/flagged.clean"
+  cat "$WORK/flagged.clean"
   exit 0
 fi
 
@@ -394,6 +480,7 @@ fi
   fi
   printf '\n%s\n' "$sentinel"
 } > "$WORK/comment.md"
+sanitize_file "$WORK/comment.md"
 
 verdict=0; [[ "${#findings[@]}" -gt 0 ]] && verdict=1
 
