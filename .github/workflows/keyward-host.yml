@@ -1,0 +1,153 @@
+# keyward-host verify (slice B, #13762; ADR-341 amendment 2026-12-10).
+#
+# Read-only: no secrets, no publish, permissions contents: read. go vet and go test
+# run in the required `test` check (scripts/test-all.sh bun shard); this workflow adds
+# what that check cannot: a pinned govulncheck, a byte-for-byte reproducibility
+# comparison across two runner images on a module-verified toolchain, and the luks
+# job that pins the cryptsetup stub's rc meanings against real cryptsetup on a loop
+# device. B-2 (#13890) adds the publish job and makes a green run here its precondition.
+name: keyward-host verify
+
+on:
+  pull_request:
+    paths:
+      - "apps/keyward/host/**"
+      - ".github/workflows/keyward-host.yml"
+  push:
+    branches: [main]
+    paths:
+      - "apps/keyward/host/**"
+      - ".github/workflows/keyward-host.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: keyward-host-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The toolchain comes from the golang.org/toolchain module, downloaded and checked
+  # against sum.golang.org (D5); setup-go only installs an older bootstrap Go.
+  GOTOOLCHAIN: go1.27.5
+  GOPROXY: https://proxy.golang.org
+  GOSUMDB: sum.golang.org
+
+jobs:
+  vuln:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Setup bootstrap Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: "1.26"
+          cache: false
+      - name: govulncheck (pinned)
+        working-directory: apps/keyward/host
+        run: |
+          set -euo pipefail
+          go version
+          go mod verify
+          go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  repro:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-22.04]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Setup bootstrap Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: "1.26"
+          cache: false
+      - name: Build with the test recipient (--check)
+        run: |
+          set -euo pipefail
+          export GOCACHE="$RUNNER_TEMP/gocache-empty"
+          rm -rf "$GOCACHE"
+          bash apps/keyward/host/build.sh --check --verified-toolchain --out "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: keyward-host-${{ matrix.runner }}
+          path: ${{ runner.temp }}/out/keyward-host-linux-*
+          if-no-files-found: error
+          retention-days: 7
+
+  repro-compare:
+    needs: repro
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: ${{ runner.temp }}/a
+      - name: Byte equality per arch across runner images
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/a"
+          for arch in amd64 arm64; do
+            a="keyward-host-ubuntu-24.04/keyward-host-linux-$arch"
+            b="keyward-host-ubuntu-22.04/keyward-host-linux-$arch"
+            for f in "$a" "$b"; do
+              [[ -f "$f" ]] || { echo "missing $f" >&2; exit 1; }
+              size=$(stat -c %s "$f")
+              (( size > 1048576 )) || { echo "$f is only $size bytes" >&2; exit 1; }
+            done
+            sha256sum "$a" "$b"
+            cmp "$a" "$b" || { echo "linux/$arch differs between runner images" >&2; exit 1; }
+          done
+          echo "reproducible: linux/amd64 and linux/arm64 byte-identical across ubuntu-24.04 and ubuntu-22.04"
+
+  luks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+        with:
+          persist-credentials: false
+      - name: Setup bootstrap Go
+        uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version: "1.26"
+          cache: false
+      - name: Compile the integration test (as the runner user)
+        working-directory: apps/keyward/host
+        run: |
+          set -euo pipefail
+          go mod verify
+          go test -c -tags luks_integration -o "$RUNNER_TEMP/luks.test" ./internal/luks
+      - name: Real cryptsetup 2.7 on a loop device
+        run: |
+          set -euo pipefail
+          sudo apt-get install -y --no-install-recommends cryptsetup-bin >/dev/null
+          version=$(/usr/sbin/cryptsetup --version)
+          echo "$version"
+          [[ "$version" == "cryptsetup 2.7."* ]] || { echo "expected cryptsetup 2.7.x on ubuntu-24.04" >&2; exit 1; }
+          img="$RUNNER_TEMP/luks.img"
+          truncate -s 64M "$img"
+          dev=$(sudo losetup --find --show "$img")
+          echo "attached $dev"
+          echo "KW_LOOP=$dev" >> "$GITHUB_ENV"
+          # A test-only initial passphrase and a cheap KDF; nothing here is a secret.
+          printf 'kw-ci-initial' | sudo /usr/sbin/cryptsetup luksFormat --type luks2 \
+            --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --batch-mode --key-file=- "$dev"
+          sudo env KW_LUKS_DEV="$dev" KW_LUKS_INITIAL=kw-ci-initial KW_LUKS_OPEN=1 \
+            KW_CRYPTSETUP=/usr/sbin/cryptsetup "$RUNNER_TEMP/luks.test" -test.run '^TestRealCryptsetup$' -test.v
+      - name: luksDump on failure
+        if: failure()
+        run: |
+          [[ -n "${KW_LOOP:-}" ]] && sudo /usr/sbin/cryptsetup luksDump "$KW_LOOP" || true
+      - name: Detach
+        if: always()
+        run: |
+          [[ -n "${KW_LOOP:-}" ]] && sudo losetup -d "$KW_LOOP" || true

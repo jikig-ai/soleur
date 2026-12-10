@@ -150,15 +150,8 @@ func warnSwap(stderr io.Writer, op string) {
 }
 
 func cmdEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	if err := harden(); err != nil {
-		line(stderr, wire.ClassUsage, "harden", "enroll")
-		return wire.ExitUsage
-	}
-	c, ok := parse("enroll", args, defaultEnrollDeadline, nil)
-	if !ok {
-		line(stderr, wire.ClassUsage, "args", "enroll")
-		return wire.ExitUsage
-	}
+	// The slot holds no secret, so it is checked first: a binary carrying an
+	// empty or test recipient exits 17 even where hardening is not possible.
 	ri := inspectRecipient(recipientSlot())
 	if ri.problem != "" {
 		line(stderr, wire.ClassRecipient, ri.problem, "enroll")
@@ -168,6 +161,15 @@ func cmdEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if err != nil {
 		line(stderr, wire.ClassRecipient, "malformed", "enroll")
 		return wire.ExitRecipient
+	}
+	if err := harden(); err != nil {
+		line(stderr, wire.ClassUsage, "harden", "enroll")
+		return wire.ExitUsage
+	}
+	c, ok := parse("enroll", args, defaultEnrollDeadline, nil)
+	if !ok {
+		line(stderr, wire.ClassUsage, "args", "enroll")
+		return wire.ExitUsage
 	}
 	existing, err := readKey(stdin)
 	if err != nil {
