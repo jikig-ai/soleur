@@ -1062,6 +1062,8 @@ source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
 # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
 source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
 # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+# F8 (#12867 C-a, #13894 review ruling E): refuses deleting the host of the only live tunnel connector; reads nothing unless the plan deletes a bastion or web server.
+bash "${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh" connector-guard-plan tfplan || exit 1
 ci_key_rotation_bound tfplan || exit 1
 doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \\
   terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
@@ -1240,6 +1242,8 @@ for gj in ga_overlay ga_monitor_fix ga_monitor_https ga_pool_update; do
   ga_job_row "the gate handler exits 0" "$gj" 're.sub(r"(head -30 >&2 \|\| true\n\s+)exit 1", r"\1exit 0", b)' "run differs from the reviewed literal"
   ga_job_row "the write step uses no saved plan" "$gj" 'b.replace("-auto-approve tfplan", "-auto-approve")' "run differs from the reviewed literal"
   ga_job_row "the C2 rotation gate masked (#12867)" "$gj" 'b.replace("ci_key_rotation_gate tfplan || exit 1", "ci_key_rotation_gate tfplan || true", 1)' "run differs from the reviewed literal"
+  ga_job_row "the F8 plan guard masked (#13894 ruling E)" "$gj" 'b.replace("connector-guard-plan tfplan || exit 1", "connector-guard-plan tfplan || true", 1)' "run differs from the reviewed literal"
+  ga_job_row "the F8 plan guard dropped (#13894 ruling E)" "$gj" 're.sub(r"\n[^\n]*connector-guard-plan tfplan \|\| exit 1", "", b, count=1)' "run differs from the reviewed literal"
   ga_job_row "the C2 bound masked (#12867 fix round 4)" "$gj" 'b.replace("ci_key_rotation_bound tfplan || exit 1", "ci_key_rotation_bound tfplan || true", 1)' "run differs from the reviewed literal"
   ga_job_row "if: false on the gate" "$gj" 're.sub(r"(      - name: Plan gate[^\n]*\n)", r"\1        if: false\n", b)' "steps differ from the reviewed list"
   ga_job_row "continue-on-error on the gate" "$gj" 're.sub(r"(      - name: Plan gate[^\n]*\n)", r"\1        continue-on-error: true\n", b)' "steps differ from the reviewed list"
@@ -1376,6 +1380,7 @@ step_row "serve precondition: a failed read refuses" "$SV_RUN" 1 "pool-health re
 step_row "serve precondition: an unreadable health answer refuses" "$SV_RUN" 1 "unparseable pool-health verdict" 0 "$PL_OK" "FAIL"
 
 # anti-vacuity floor: the suite must have exercised a real battery, not a stubbed one.
-if [[ "$checks" -lt 535 ]]; then echo "FAIL: anti-vacuity — only $checks assertions ran"; fail=1; fi
+if [[ "$checks" -lt 566 ]]; then  # 566 measured 2026-12-10 (#13894 ruling E: +2 F8 plan-guard wiring mutants; the reviewed literal gains the guard line)
+ echo "FAIL: anti-vacuity — only $checks assertions ran"; fail=1; fi
 
 if [[ $fail -eq 0 ]]; then echo "ALL TESTS PASSED ($checks assertions)"; else echo "FAILURES PRESENT"; exit 1; fi

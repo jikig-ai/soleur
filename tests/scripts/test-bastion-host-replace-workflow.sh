@@ -258,6 +258,7 @@ TFPLAN_LINES = [
     ('plan_summary', 'if [[ "${PLAN_OUTCOME}" == success && -f "${PLAN_DIR:-/nonexistent}/tfplan.json" ]]; then'),
     ('plan_summary', 'jq -r \'.resource_changes[] | select((.change.actions | index("no-op")) == null and (.change.actions | index("read")) == null) | "- `\\(.change.actions | join(","))` `\\(.address)`"\' "$PLAN_DIR/tfplan.json"'),
     ('toctou', 'fw_id="$(jq -r \'[.resource_changes[] | select(.address == "hcloud_firewall.bastion") | .change.after.id | tostring][0] // ""\' "$PLAN_DIR/tfplan.json")"'),
+    ('apply', 'bastion_connector_guard_plan "$PLAN_DIR/tfplan" || exit 1'),
     ('apply', 'ci_key_rotation_bound "$PLAN_DIR/tfplan" || exit 1'),
     ('apply', 'if ! doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- terraform apply -no-color -input=false "$PLAN_DIR/tfplan" 2>&1 | tf_redact_random_ids; then'),
     ('apply', 'stock_recovery_report bastion-host-replace "$PLAN_DIR/tfplan.json" --probe-state'),
@@ -280,7 +281,7 @@ STEP_ENV = {
     "n-verify-required-secrets-present": "DOPPLER_TOKEN_CHECK",
     "n-extract-r2-backend-credentials-assert-sentry-dsn": "DOPPLER_CONFIG DOPPLER_PROJECT DOPPLER_TOKEN",
     "plan": "DOPPLER_TOKEN EXPECTED_ID SENTRY_ACTIONS_RO_TOKEN", "plan_summary": "COMMIT_SHA EXPECTED_ID PLAN_ONLY PLAN_OUTCOME",
-    "toctou": "DOPPLER_TOKEN EXPECTED_ID", "apply": "DOPPLER_TOKEN",
+    "toctou": "DOPPLER_TOKEN EXPECTED_ID", "apply": "DOPPLER_TOKEN SENTRY_ACTIONS_RO_TOKEN",
     "verify": "APPLY_OUTCOME BOOT_TRAIL_SINCE GH_TOKEN PRE_IDS RUN_URL SENTRY_ACTIONS_RO_TOKEN",
     "cancel_poweroff": "PRE_IDS", "record_pin": "DOPPLER_TOKEN SERVER_ID",
     "summary": "APPLY_OUTCOME CANCEL_POWEROFF COMMENT_RESULT COMMENT_TARGET DOPPLER_TOKEN EXPECTED_ID PLAN_ONLY PLAN_OUTCOME POWEROFF_RESULT"
@@ -295,7 +296,7 @@ SOURCES = Counter([("readiness", WSL + "bastion-birth-readiness.sh"), ("read", W
                    ("plan", WTL + "tf-redact-random-ids.sh"), ("plan", WTL + "bastion-host-replace-gate.sh"),
                    ("plan", WTL + "stock-preflight-gate.sh"), ("toctou", WSL + "bastion-boot-verify.sh"),
                    ("toctou", WTL + "bastion-host-replace-gate.sh"),
-                   ("apply", WTL + "tf-redact-random-ids.sh"), ("apply", WTL + "jump-holder-gate.sh"), ("apply", WTL + "stock-preflight-gate.sh"),
+                   ("apply", WTL + "tf-redact-random-ids.sh"), ("apply", WTL + "jump-holder-gate.sh"), ("apply", WTL + "bastion-host-replace-gate.sh"), ("apply", WTL + "stock-preflight-gate.sh"),
                    ("verify", WSL + "bastion-boot-verify.sh"), ("cancel_poweroff", WSL + "bastion-boot-verify.sh"),
                    ("summary", WSL + "bastion-boot-verify.sh"), ("summary", WTL + "bastion-host-replace-gate.sh")])
 # `source X`, or `. X` where a command can start (not jq's `then . else`).
@@ -906,6 +907,7 @@ mkws() { # <dir> <real|stubbv|broken>: a fake GITHUB_WORKSPACE
     '_jga_fake() { local w="$1" rc="$2"; shift 2; printf "%s %s\n" "$w" "$*" >> "$STUB_LOG"; echo "stub $w rc=$rc"; return "$rc"; }' \
     'bastion_replace_jump_refusal() { _jga_fake dr1 "${STUB_DR1_RC:-0}" "$@"; }' \
     'bastion_connector_guard_live() { _jga_fake f8 "${STUB_F8_RC:-0}" "$@"; }' \
+    'bastion_connector_guard_plan() { _jga_fake f8plan "${STUB_F8P_RC:-0}" "$@"; }' \
     'ci_key_rotation_gate() { _jga_fake c2 "${STUB_C2_RC:-0}" "$@"; }' \
     > "$ws/tests/scripts/lib/bastion-host-replace-gate.sh"
   # The apply step's C2 binding (fix round 4, #12867 J-a): a logging stand-in for ci_key_rotation_bound.
@@ -1056,6 +1058,7 @@ audit_step() { # <key>: read the stub log and GITHUB_ENV of the body that just r
       gate\ *|stock\ *|stock_abort_closing\ *|stock_recovery_report\ *|next_dispatch\ *|boot_verify\ *|poweroff\ *) ;;
       dr1\ *|c2\ *) ;;
       f8\ *) [[ "$key" == plan ]] || aud_bad "$key" "$line" ;;  # the F8 guard stand-in (#12867 C-a): read-only, the plan step's
+      f8plan\ *) [[ "$key" == apply ]] || aud_bad "$key" "$line" ;;  # F8's plan guard stand-in (#13894 ruling E): read-only, the apply step's
       bound\ *) [[ "$key" == apply ]] || aud_bad "$key" "$line" ;;  # the C2 binding stand-in (fix round 4): the apply step's only
       *) aud_bad "$key" "$line" ;;
     esac
@@ -1307,7 +1310,14 @@ analyze() {
          v A-bound-before-apply $?
          newpd "$FX/s111.json"; run_step apply "$WS" PLAN_DIR="$PD" STUB_BOUND_RC=1
          [[ "$RS_RC" -ne 0 ]] && logged "bound $PD/tfplan" && ! grep -q '^terraform' "$LOG"
-         v A-bound-refusal-stops $? ;;
+         v A-bound-refusal-stops $?
+         # F8 plan guard (#13894 ruling E): on the saved plan, before the C2 bound and the apply; its refusal stops both.
+         newpd "$FX/s111.json"; run_step apply "$WS" PLAN_DIR="$PD"
+         awk -v g="f8plan $PD/tfplan" -v b="bound $PD/tfplan" '$0 == g { x = NR } $0 == b { y = NR } END { exit !(x && y && x < y) }' "$LOG"
+         v A-f8plan-before-bound $?
+         newpd "$FX/s111.json"; run_step apply "$WS" PLAN_DIR="$PD" STUB_F8P_RC=1
+         [[ "$RS_RC" -ne 0 ]] && logged "f8plan $PD/tfplan" && ! logged "bound $PD/tfplan" && ! grep -q '^terraform' "$LOG"
+         v A-f8plan-refusal-stops $? ;;
       Q) local qenv=(PLAN_DIR="$PD" HCLOUD_TOKEN=synthetichcloudtoken0)
          toctou() { # <saved> <fresh> <fw> <pin> [plan] [VAR=...]
            local saved="$1" fresh="$2" fw="$3" pin="$4" plan="${5:-$FX/plan.json}"
@@ -1847,7 +1857,7 @@ n_ok="$(grep -c '^OK ' <<<"$CONTROL")"; n_red="$(grep -c '^RED ' <<<"$CONTROL")"
   || die "CONTROL the unmutated workflows are GREEN: ok=${n_ok} red=${n_red} lines=${n_all}; first RED: $(grep -m1 '^RED ' <<<"$CONTROL" | head -c 400)"
 dups="$(sed -E 's/^(OK|RED) ([^ ]+).*/\2/' <<<"$CONTROL" | sort | uniq -d | tr '\n' ' ')"
 [[ -z "$dups" ]] || die "CONTROL check ids printed more than once: ${dups}"
-MIN_CHECKS=308  # #12867 C-a: 305 -> 308, P-f8-after-dr1-before-c2, P-f8-recovery-pin-passed, P-f8-refusal-stops; fix round 4 (#12867 J-a): 303 -> 305, A-bound-before-apply and A-bound-refusal-stops; measured 2026-12-08 (#12867 J-a review D1: 304 -> 303, Q-r10-refusal deleted with the TOCTOU R10 re-check); 2026-12-07 (#12867 J-a: 296 -> 304, the DR-1/R10/C2 plan and TOCTOU rows and S9-R6; 2026-11-30 #12942): the literal number of control checks (never derived from the output)
+MIN_CHECKS=310  # #13894 ruling E: 308 -> 310, A-f8plan-before-bound and A-f8plan-refusal-stops; #12867 C-a: 305 -> 308, P-f8-after-dr1-before-c2, P-f8-recovery-pin-passed, P-f8-refusal-stops; fix round 4 (#12867 J-a): 303 -> 305, A-bound-before-apply and A-bound-refusal-stops; measured 2026-12-08 (#12867 J-a review D1: 304 -> 303, Q-r10-refusal deleted with the TOCTOU R10 re-check); 2026-12-07 (#12867 J-a: 296 -> 304, the DR-1/R10/C2 plan and TOCTOU rows and S9-R6; 2026-11-30 #12942): the literal number of control checks (never derived from the output)
 [[ "$n_all" -eq "$MIN_CHECKS" ]] || die "CONTROL the control printed ${n_all} checks, want exactly ${MIN_CHECKS}"
 echo "the unmutated control is GREEN (${n_ok} checks, each id once)"
 echo "checks"
@@ -2140,6 +2150,8 @@ mut "replace: the plan step's F8 call switched off (#12867 C-a)" replace P P-f8-
 mut "replace: the plan step's F8 refusal ignored (#12867 C-a)" replace P P-f8-refusal-stops "$O"'once("the ABORT line above names which. NOTHING HAS BEEN DESTROYED.\"\n            exit 1", "the ABORT line above names which. NOTHING HAS BEEN DESTROYED.\"\n            true")'
 mut "replace: C2 grades another saved plan than the one applied" replace P P-dr1-then-c2-after-the-gate "$O"'once("ci_key_rotation_gate \"$PLAN_DIR/tfplan\"", "ci_key_rotation_gate \"$PLAN_DIR/other\"")'
 mut "replace: the C2 bound dropped from the apply step (fix round 4)" replace A A-bound-before-apply "$O"'once("          ci_key_rotation_bound \"$PLAN_DIR/tfplan\" || exit 1\n", "")'
+mut "replace: the F8 plan guard dropped from the apply step (#13894 ruling E)" replace A A-f8plan-before-bound "$O"'once("          bastion_connector_guard_plan \"$PLAN_DIR/tfplan\" || exit 1\n", "")'
+mut "replace: the F8 plan guard's refusal ignored (#13894 ruling E)" replace A A-f8plan-refusal-stops "$O"'once("          bastion_connector_guard_plan \"$PLAN_DIR/tfplan\" || exit 1\n", "          bastion_connector_guard_plan \"$PLAN_DIR/tfplan\" || true\n")'
 mut "replace: the C2 bound's refusal ignored (fix round 4)" replace A A-bound-refusal-stops "$O"'once("          ci_key_rotation_bound \"$PLAN_DIR/tfplan\" || exit 1\n", "          ci_key_rotation_bound \"$PLAN_DIR/tfplan\" || true\n")'
 mut "replace: the TOCTOU DR-1 re-check switched off" replace Q Q-dr1-rechecked "$O"'once("          if ! bastion_replace_jump_refusal \"$EXPECTED_ID\"; then\n            echo \"::error::bastion-host-replace: the TOCTOU DR-1", "          if false; then\n            echo \"::error::bastion-host-replace: the TOCTOU DR-1")'
 mut "replace: a workflow-level concurrency of its own (R6)" replace S S9-R6-replace-serialized "$O"'once("permissions:\n  contents: read\n\nenv:", "concurrency: x\npermissions:\n  contents: read\n\nenv:")'
@@ -2166,7 +2178,7 @@ for w in replace:V:REPLACE create:X:BIRTH; do
 done
 equiv "A6 the TOCTOU servers-read refusal exit 1 -> true" "_bbv_servers_doc removes the document on a failed read (rm -f), so the jq --slurpfile that follows fails under set -e: the step still exits non-zero after the TOCTOU re-read FAILED line" \
   Q Q-servers-read-failure "$O"'once("TOCTOU re-read FAILED ${why#*FAILED }. Nothing applied.\"\n            exit 1", "TOCTOU re-read FAILED ${why#*FAILED }. Nothing applied.\"\n            true")'
-MIN_MUT=280  # the literal number of mut + equiv rows above (#12867 C-a: 278 -> 280, the two F8 mutants; fix round 4: 276 -> 278, the two C2-bound mutants; #12867 J-a: 272 -> 277; review D1: 277 -> 276, the TOCTOU R10 mutant)
+MIN_MUT=282  # the literal number of mut + equiv rows above (#13894 ruling E: 280 -> 282, the two F8 plan-guard mutants; #12867 C-a: 278 -> 280, the two F8 mutants; fix round 4: 276 -> 278, the two C2-bound mutants; #12867 J-a: 272 -> 277; review D1: 277 -> 276, the TOCTOU R10 mutant)
 [[ "$MUT_N" -eq "$MIN_MUT" ]] || die "CONTROL ${MUT_N} mutation rows ran, want exactly ${MIN_MUT}"
 
 # ── Suite-helper mutants (ADR-193): a mutated COPY of this suite must still go red ──────────────

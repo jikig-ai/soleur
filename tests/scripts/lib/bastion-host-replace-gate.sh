@@ -565,18 +565,14 @@ _bhrg_cg_expected() {
   connector_holders_expected "$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)/apps/web-platform/infra/tunnel-connector-holders.lock"
 }
 
-bastion_connector_guard_live() {
-  local target="${1-}" pin="${2:--}" g=bastion_connector_guard_live body code sid bid=- bt=- sent exp=- v n rc=0
-  if ! _bhrg_cg_args_ok "$target" "$pin" || [[ "$target" == bastion && "$pin" == none ]]; then
-    bastion_connector_guard "$target" "$pin" "" "" - - -   # a malformed argument refuses; recovery passes: no read either way
-    return
-  fi
-  body="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bhrg-census.XXXXXXXX")" || { _bhrg_cg_abort "$g" "mktemp failed, so nothing was read."; return 1; }  # lint-trap-ownership: ok sourced lib (a trap would clobber the caller's); rm -f on every return path; RUNNER_TEMP is wiped at job end
-  code="$(_bhrg_cg_census "$body")" || code=000
+# _bhrg_cg_judge <g> <target> <pin> <code> <body-file>: the verdict on a census already read. Only when exactly one
+# connector is live does it read further: the holders lock, the bastion server id and the bastion's sent id.
+_bhrg_cg_judge() {
+  local g="${1-}" target="${2-}" pin="${3-}" code="${4-}" body="${5-}" sid bid=- bt=- sent exp=- v n rc=0
   if declare -F classify_connector_census >/dev/null; then read -r v n <<<"$(classify_connector_census "$code" "$(cat -- "$body" 2>/dev/null)")"; fi
   if [[ "${v:-}" != census_unavailable && "${n:-}" == 1 ]]; then
     if ! exp="$(_bhrg_cg_expected 2>&1)"; then
-      rm -f -- "$body"; _bhrg_cg_abort "$g" "HOLDERS LOCK UNREADABLE: ${exp//$'\n'/ }"; return 1
+      _bhrg_cg_abort "$g" "HOLDERS LOCK UNREADABLE: ${exp//$'\n'/ }"; return 1
     fi
     sid="$(_bhrg_cg_bastion_sid "$target" "$pin")" || rc=$?
     if [[ "$rc" -ne 0 ]]; then bid=unread
@@ -586,9 +582,88 @@ bastion_connector_guard_live() {
       read -r bid bt <<<"$sent"; bt="${bt:--}"
     fi
   fi
-  rc=0; bastion_connector_guard "$target" "$pin" "$code" "$(cat -- "$body" 2>/dev/null)" "$bid" "$exp" "$bt" || rc=$?
+  bastion_connector_guard "$target" "$pin" "$code" "$(cat -- "$body" 2>/dev/null)" "$bid" "$exp" "$bt"
+}
+
+bastion_connector_guard_live() {
+  local target="${1-}" pin="${2:--}" g=bastion_connector_guard_live body code rc=0
+  if ! _bhrg_cg_args_ok "$target" "$pin" || [[ "$target" == bastion && "$pin" == none ]]; then
+    bastion_connector_guard "$target" "$pin" "" "" - - -   # a malformed argument refuses; recovery passes: no read either way
+    return
+  fi
+  body="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bhrg-census.XXXXXXXX")" || { _bhrg_cg_abort "$g" "mktemp failed, so nothing was read."; return 1; }  # lint-trap-ownership: ok sourced lib (a trap would clobber the caller's); rm -f on every return path; RUNNER_TEMP is wiped at job end
+  code="$(_bhrg_cg_census "$body")" || code=000
+  _bhrg_cg_judge "$g" "$target" "$pin" "$code" "$body" || rc=$?
   rm -f -- "$body"
   return "$rc"
+}
+
+# ── The plan guard (#13894 review, ruling E): every apply of a saved plan in this root ─────────────────────────────
+# bastion_connector_plan_targets <plan.json>: one "<target> <pin>" line per connector-holder candidate the plan deletes
+# (any actions holding "delete": a delete, or a replace in either order), module-prefixed addresses included:
+# hcloud_server.bastion -> `bastion <change.before.id>`, hcloud_server.web["web-<n>"] -> `web-<n> -`. Refuses (a
+# message and 1) a plan JSON without a resource_changes array, a bastion delete without a server id in its before
+# (a delete is never the `none` recovery), and a web key that is not web-<n>.
+bastion_connector_plan_targets() {
+  local f="${1:-}" g=bastion_connector_guard_plan out line bad=""
+  out="$(jq -r 'if (.resource_changes | type) != "array" then "NO_RESOURCE_CHANGES" else
+      (.resource_changes[] | select(.mode == "managed" and .type == "hcloud_server" and (.name == "bastion" or .name == "web"))
+       | select(((.change.actions // []) | index("delete")) != null)
+       | if .name == "bastion" then "bastion " + ((.change.before.id // "") | tostring)
+         else ((.index // "") | tostring) + " -" end) end' < "$f" 2>/dev/null)" \
+    || { _bhrg_cg_abort "$g" "the plan JSON did not parse, so its deletes are unknown."; return 1; }
+  if [[ "$out" == NO_RESOURCE_CHANGES ]]; then
+    _bhrg_cg_abort "$g" "the plan JSON has no resource_changes array, so its deletes are unknown (an unreadable plan is never read as deleting nothing)."
+    return 1
+  fi
+  while IFS= read -r line; do
+    [[ -n "$line" ]] || continue
+    if ! (LC_ALL=C; [[ "$line" =~ ^bastion\ [1-9][0-9]{0,11}$ || "$line" =~ ^web-[1-9][0-9]{0,2}\ -$ ]]); then bad+=" [${line:0:40}]"; fi
+  done <<<"$out"
+  if [[ -n "$bad" ]]; then
+    _bhrg_cg_abort "$g" "a deleted hcloud_server.bastion without a server id in change.before, or an hcloud_server.web key that is not web-<n>:${bad}."
+    return 1
+  fi
+  [[ -z "$out" ]] || sort -u <<<"$out"
+}
+
+# bastion_connector_guard_plan <saved-plan>: run in the root, on the exact plan file the next apply applies. It runs
+# `terraform show -json` on it; any failure refuses. A plan deleting no bastion or web server passes with no read and
+# no credential. Otherwise the census is read ONCE and each deleted host is judged against it, as
+# bastion_connector_guard_live judges one; any refusal refuses. A plan deleting two or more candidates while any
+# connector is live refuses too (each alone may be "not the only live" while together they are all of them): replace
+# them one at a time.
+bastion_connector_guard_plan() {
+  local plan="${1-}" g=bastion_connector_guard_plan json targets t p code body v n k bad=0
+  if [[ $# -ne 1 || -z "$plan" || "$plan" == -* ]]; then _bhrg_cg_abort "$g" "argument malformed: one saved plan file."; return 1; fi
+  if [[ ! -f "$plan" ]]; then _bhrg_cg_abort "$g" "the saved plan ${plan} is not a file here, so its deletes are unknown."; return 1; fi
+  json="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bhrg-plan.XXXXXXXX")" || { _bhrg_cg_abort "$g" "mktemp failed, so nothing was read."; return 1; }  # lint-trap-ownership: ok sourced lib (a trap would clobber the caller's); rm -f on every return path; RUNNER_TEMP is wiped at job end
+  if ! terraform show -json "$plan" > "$json" 2>/dev/null; then
+    rm -f -- "$json"; _bhrg_cg_abort "$g" "terraform show -json ${plan} failed, so the plan's deletes are unknown."; return 1
+  fi
+  targets="$(bastion_connector_plan_targets "$json")" || { rm -f -- "$json"; echo "$targets"; return 1; }
+  rm -f -- "$json"
+  if [[ -z "$targets" ]]; then
+    echo "${g}: PASS — ${plan} deletes no bastion or web server; nothing was read."
+    return 0
+  fi
+  k="$(wc -l <<<"$targets")"; k="${k//[!0-9]/}"
+  echo "${g}: ${plan} deletes ${k} connector-holder candidate(s): $(cut -d' ' -f1 <<<"$targets" | tr '\n' ' ')"
+  body="$(umask 077; mktemp "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/bhrg-census.XXXXXXXX")" || { _bhrg_cg_abort "$g" "mktemp failed, so nothing was read."; return 1; }  # lint-trap-ownership: ok sourced lib (a trap would clobber the caller's); rm -f on every return path; RUNNER_TEMP is wiped at job end
+  code="$(_bhrg_cg_census "$body")" || code=000
+  if [[ "$k" -gt 1 ]] && declare -F classify_connector_census >/dev/null; then
+    read -r v n <<<"$(classify_connector_census "$code" "$(cat -- "$body" 2>/dev/null)")"
+    if [[ "${v:-}" != census_unavailable && "${n:-}" =~ ^[1-9][0-9]*$ ]]; then
+      rm -f -- "$body"
+      _bhrg_cg_abort "$g" "MULTIPLE HOLDER DELETES: the plan deletes ${k} hosts that may hold connectors while ${n} connector(s) are live; replace them one at a time."
+      return 1
+    fi
+  fi
+  while read -r t p; do
+    _bhrg_cg_judge "$g" "$t" "$p" "$code" "$body" || bad=1
+  done <<<"$targets"
+  rm -f -- "$body"
+  return "$bad"
 }
 
 # Run as a command: `bash <this file> connector-guard <target> [pin|-]` runs bastion_connector_guard_live in its own
@@ -598,6 +673,7 @@ bastion_connector_guard_live() {
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
   case "${1:-}" in
     connector-guard) shift; bastion_connector_guard_live "$@"; exit $? ;;
-    *) echo "usage: bash ${0##*/} connector-guard <bastion <pin|none> | web-<n> ->" >&2; exit 2 ;;
+    connector-guard-plan) shift; bastion_connector_guard_plan "$@"; exit $? ;;
+    *) echo "usage: bash ${0##*/} connector-guard <bastion <pin|none> | web-<n> -> | connector-guard-plan <saved-plan>" >&2; exit 2 ;;
   esac
 fi

@@ -467,6 +467,8 @@ jobs:
         working-directory: ${{ env.INFRA_DIR }}
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          # F8's sent-id read in the plan guard (#13894 ruling E); the plan step holds the same token.
+          SENTRY_ACTIONS_RO_TOKEN: ${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}
         run: |
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
@@ -474,6 +476,10 @@ jobs:
           # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
           # C2: refuses unless "$PLAN_DIR/tfplan" is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          # F8 (#12867 C-a, #13894 review ruling E): refuses deleting the host of the only live tunnel connector; reads nothing unless the plan deletes a bastion or web server.
+          # shellcheck source=tests/scripts/lib/bastion-host-replace-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh"
+          bastion_connector_guard_plan "$PLAN_DIR/tfplan" || exit 1
           ci_key_rotation_bound "$PLAN_DIR/tfplan" || exit 1
           if ! doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false "$PLAN_DIR/tfplan" 2>&1 | tf_redact_random_ids; then
