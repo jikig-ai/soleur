@@ -119,3 +119,19 @@ pristine copy, checked as landed with `cmp`, restored by copy, and the tree conf
 | must-PASS: unrelated `-target=cloudflare_zero_trust_access_application.ssh` | green | n/a |
 
 The `refClosure`-empty row has no subject until J-b2 adds that assertion.
+
+## J-b1 revert rehearsal (2026-12-10, task 3.1)
+
+At J-b1 head `efcca71866` (merge base with main `5071817a34`, J-a's squash; the branch holds one merge of main,
+`248d864b9e`, so `git revert <base>..HEAD` refuses it as a merge and the inverse diff is used instead):
+
+- In a scratch worktree, `git diff --binary --diff-algorithm=myers HEAD 5071817a34 | git apply --index` applied
+  with no conflict: 27 files, 3650 insertions, 8716 deletions.
+- `git diff --cached --name-only 5071817a34` is empty: the reverted tree is main's own tree at J-a's squash.
+- Main's push runs at `5071817a34`: CI, both applies, Web Platform Release, Validate Vector config and Version Bump
+  all `success`. Infra Validation run 48424642055 failed on `Failed to query available provider packages` (a
+  registry fetch, not a gate); its next four main runs (`4e978cdc11` through `990e3745df`) are green.
+- Forward patch-id (myers, `5071817a34..HEAD`) `238712175d66`; the inverse `0de3283b73ca`. The preflight's
+  `revert_branch_green` compares the revert PR's diff against the local inverse, not these values.
+
+Re-run at J-b1's final head (after review), then push the branch and open the draft PR stacked on J-b1.
