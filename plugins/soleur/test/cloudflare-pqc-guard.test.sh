@@ -287,10 +287,6 @@ for idx, path in enumerate(paths):
                 if missing:
                     errs.append(f"{path}: step {s_idx} missing unconditional pre-access-tcp unset for {missing}")
                 if extract_dir:
-                    # Extract the real lines from the preceding unset block through the cloudflared command line
-                    start_li = max(0, li - 1)
-                    while start_li > 0 and re.match(r'^unset\s+', logical[start_li - 1][1]):
-                        start_li -= 1
                     # Include every line from earliest unset through this invocation
                     first_unset = next((i for i in range(li) if re.match(r'^unset\s+', logical[i][1])), li)
                     window = [logical[i][1] for i in range(first_unset, li)]
@@ -397,6 +393,11 @@ while i < n:
         elif c == "#" or (c == "/" and i + 1 < n and raw[i + 1] == "/"):
             while i < n and raw[i] != "\n":
                 i += 1
+        elif c == "/" and i + 1 < n and raw[i + 1] == "*":
+            i += 2
+            while i + 1 < n and not (raw[i] == "*" and raw[i + 1] == "/"):
+                i += 1
+            i += 2
         else:
             out.append(c); i += 1
 src = "".join(out)
@@ -625,6 +626,26 @@ assert_mutant_fails "M4e: mutant inline # comment on unset rejected" \
   "$ROOT/.github/actions/cf-tunnel-ssh-bridge/action.yml" "$m4e_root/cf-tunnel-ssh-bridge/action.yml" \
   "missing unconditional pre-access-tcp unset" check_bridge_actions "$m4e_root" ""
 
+# M4f: post-unset re-export before cloudflared access tcp rejected
+m4f_root="$WORK/m4f-actions"
+mkdir -p "$m4f_root/cf-tunnel-ssh-bridge" "$m4f_root/cf-tunnel-registry-bridge"
+cp "$ROOT/.github/actions/cf-tunnel-registry-bridge/action.yml" "$m4f_root/cf-tunnel-registry-bridge/action.yml"
+sed 's/unset GODEBUG SSLKEYLOGFILE SSL_CERT_FILE SSL_CERT_DIR TUNNEL_POST_QUANTUM/unset GODEBUG SSLKEYLOGFILE SSL_CERT_FILE SSL_CERT_DIR TUNNEL_POST_QUANTUM\n          export GODEBUG=tlsmlkem=0/' \
+  "$ROOT/.github/actions/cf-tunnel-ssh-bridge/action.yml" > "$m4f_root/cf-tunnel-ssh-bridge/action.yml"
+assert_mutant_fails "M4f: mutant post-unset export GODEBUG=tlsmlkem=0 rejected" \
+  "$ROOT/.github/actions/cf-tunnel-ssh-bridge/action.yml" "$m4f_root/cf-tunnel-ssh-bridge/action.yml" \
+  "missing unconditional pre-access-tcp unset" check_bridge_actions "$m4f_root" ""
+
+# M4g: pre-subcommand global flag cloudflared --post-quantum access tcp rejected
+m4g_root="$WORK/m4g-actions"
+mkdir -p "$m4g_root/cf-tunnel-ssh-bridge" "$m4g_root/cf-tunnel-registry-bridge"
+cp "$ROOT/.github/actions/cf-tunnel-ssh-bridge/action.yml" "$m4g_root/cf-tunnel-ssh-bridge/action.yml"
+sed 's/cloudflared access tcp/cloudflared --post-quantum access tcp/' \
+  "$ROOT/.github/actions/cf-tunnel-registry-bridge/action.yml" > "$m4g_root/cf-tunnel-registry-bridge/action.yml"
+assert_mutant_fails "M4g: mutant pre-subcommand cloudflared --post-quantum access tcp rejected" \
+  "$ROOT/.github/actions/cf-tunnel-registry-bridge/action.yml" "$m4g_root/cf-tunnel-registry-bridge/action.yml" \
+  "--post-quantum" check_bridge_actions "$m4g_root" ""
+
 # M4b: YAML colon syntax GODEBUG: tlsmlkem=0 in a synthetic workflow
 m4b_root="$WORK/m4b-gh"
 mkdir -p "$m4b_root/workflows" "$m4b_root/actions"
@@ -636,7 +657,7 @@ assert_mutant_fails "M4b: mutant YAML colon GODEBUG: tlsmlkem=0 rejected" "" "" 
 
 echo "=== Results: PASS=$PASS FAIL=$FAIL CASES=$CASES ==="
 
-MIN_CASES=20
+MIN_CASES=22
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] assertion floor: ran %s cases, expected at least %s\n' "$CASES" "$MIN_CASES" >&2
   exit 1

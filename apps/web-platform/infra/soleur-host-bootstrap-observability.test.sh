@@ -1684,8 +1684,8 @@ if [ "$*" != "-u cloudflared -n 5 --no-pager -o cat" ]; then
   printf 'REFUSED journalctl: %s\n' "$*" >> "$PQ_REFUSE_LOG"
   exit 64
 fi
-printf 'Starting cloudflared --token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhIjoiYiJ9.eq_sig_123\n'
-printf 'ENV TUNNEL_TOKEN=tok_raw_secret_value_999 {"a":"acct","t":"tid","s":"c2VjcmV0K2Jhc2U2NC9wYWQ="}\n'
+printf 'Starting cloudflared --token="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJhIjoiYiJ9.eq_sig_123"\n'
+printf 'ENV TUNNEL_TOKEN="tok_raw_secret_value_999" {"a":"acct","t":"tid","s":"c2VjcmV0K2Jhc2U2NC9wYWQ="}\n'
 printf 'BareJWT eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.bare+sig/val=\n'
 printf 'ERR Failed to establish QUIC PQ handshake with edge (padded diagnostic line 1234567890123456789012345678901234567890)\n'
 exit 0
@@ -1730,6 +1730,8 @@ else
 fi
 
 if [ -s "$PQ_DET_FILE" ] \
+   && [ "$(stat -c %a "$PQ_DETAIL_DIR")" = "700" ] \
+   && [ "$(stat -c %a "$PQ_DET_FILE")" = "600" ] \
    && ! grep -qF 'eyJhbGci' "$PQ_DET_FILE" \
    && ! grep -qF 'eq_sig_123' "$PQ_DET_FILE" \
    && ! grep -qF 'tok_raw_secret_value_999' "$PQ_DET_FILE" \
@@ -1739,18 +1741,50 @@ if [ -s "$PQ_DET_FILE" ] \
    && grep -qF 'TUNNEL_TOKEN=REDACTED' "$PQ_DET_FILE" \
    && grep -qF '"s":"REDACTED"' "$PQ_DET_FILE" \
    && grep -qF 'REDACTED_JWT' "$PQ_DET_FILE"; then
-  ok "PQ-5b: soleur-wait-ready scrubs --token=, TUNNEL_TOKEN=, JSON secret s, and bare Base64 JWTs"
+  ok "PQ-5b: soleur-wait-ready writes 0700/0600 detail and scrubs quoted --token=, TUNNEL_TOKEN=, JSON secret s, and bare Base64 JWTs"
 else
-  no "PQ-5b: soleur-wait-ready leaked secret/JWT (det=$(cat "$PQ_DET_FILE" 2>/dev/null || echo ABSENT))"
+  no "PQ-5b: soleur-wait-ready perms or redaction failed (dmode=$(stat -c %a "$PQ_DETAIL_DIR" 2>/dev/null) fmode=$(stat -c %a "$PQ_DET_FILE" 2>/dev/null) det=$(cat "$PQ_DET_FILE" 2>/dev/null || echo ABSENT))"
+fi
+
+# PQ-5c: Directly exercise extracted soleur-boot-emit central BRE redactor on quoted --token, TUNNEL_TOKEN, JSON "s", and Base64 JWTs
+PQ_BE="$PQ_D/soleur-boot-emit"
+awk '/^cat > \/usr\/local\/bin\/soleur-boot-emit/{on=1; next} /^EMITEOF$/{on=0} on{print}' "$BOOT" \
+  | sed -e 's|@@SOLEUR_SENTRY_DSN@@|https://pub@o1.ingest.de.sentry.io/1|' -e 's|@@SOLEUR_HOST_NAME@@|soleur-web-3|' > "$PQ_BE"
+chmod 0755 "$PQ_BE"
+PQ_BE_BIN="$PQ_D/be-bin"
+PQ_BE_DET="$PQ_D/be-detail"
+PQ_BE_BODY="$PQ_D/be-body.json"
+mkdir -p "$PQ_BE_BIN" "$PQ_BE_DET"
+cat > "$PQ_BE_BIN/curl" <<'CURLEOF'
+#!/bin/sh
+while [ "$#" -gt 0 ]; do
+  if [ "$1" = "-d" ]; then printf '%s' "$2" > "$PQ_BE_BODY"; shift 2; else shift; fi
+done
+exit 0
+CURLEOF
+chmod 0755 "$PQ_BE_BIN/curl"
+printf 'run --token="tok_quoted_1" TUNNEL_TOKEN="tt_quoted_2" {"s":"c2VjcmV0K2Jhc2U2NC8="} eyJhbGciOiJIUzI1NiJ9.eyJhIjoiYiJ9.sig+val/pad=\n' > "$PQ_BE_DET/cloudflared_ready"
+PATH="$PQ_BE_BIN:$PATH" SOLEUR_STAGE_DETAIL_DIR="$PQ_BE_DET" PQ_BE_BODY="$PQ_BE_BODY" /bin/sh "$PQ_BE" cloudflared_ready fatal
+if [ -s "$PQ_BE_BODY" ] \
+   && ! grep -qF 'tok_quoted_1' "$PQ_BE_BODY" \
+   && ! grep -qF 'tt_quoted_2' "$PQ_BE_BODY" \
+   && ! grep -qF 'c2VjcmV0K2Jhc2U2NC8=' "$PQ_BE_BODY" \
+   && ! grep -qF 'sig+val/pad=' "$PQ_BE_BODY" \
+   && grep -qF -- '--token REDACTED' "$PQ_BE_BODY" \
+   && grep -qF 'TUNNEL_TOKEN=REDACTED' "$PQ_BE_BODY" \
+   && grep -qF 'REDACTED_JWT' "$PQ_BE_BODY"; then
+  ok "PQ-5c: extracted soleur-boot-emit central BRE redactor scrubs quoted --token, TUNNEL_TOKEN, JSON secret s, and Base64 JWTs"
+else
+  no "PQ-5c: soleur-boot-emit central BRE redactor leaked or failed (body=$(cat "$PQ_BE_BODY" 2>/dev/null || echo ABSENT))"
 fi
 
 rm -rf "$PQ_D"
 
-# ADR-193 floor at the MEASURED green count (186 after #13770 PQ Guard 2 hardened rows; 164 after the #12866 review AC8e rows and W-matrix; 138 after #12866 bastion rows; 124 after #9639 F5; 113 on 2026-09-11, #7946 review): a lower bound,
+# ADR-193 floor at the MEASURED green count (187 after #13770 PQ Guard 2 hardened rows; 164 after the #12866 review AC8e rows and W-matrix; 138 after #12866 bastion rows; 124 after #9639 F5; 113 on 2026-09-11, #7946 review): a lower bound,
 # so adding rows never trips it, and a gutted suite (a deleted block, an extraction that
 # matched nothing and skipped every row inside its `if`) cannot report 0 failed over nothing.
 # Reported with printf + exit 1 DIRECTLY, never through ok()/no() -- the floor polices those.
-MIN_ASSERTIONS=186
+MIN_ASSERTIONS=187
 if (( pass + fail < MIN_ASSERTIONS )); then
   printf '[FATAL] only %d assertions ran; floor is %d -- the suite was gutted\n' "$((pass + fail))" "$MIN_ASSERTIONS" >&2
   exit 1

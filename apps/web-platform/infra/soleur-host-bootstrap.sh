@@ -329,8 +329,8 @@ cat > /usr/local/bin/soleur-boot-emit <<'EMITEOF'
                   -e 's#github_pat_[A-Za-z0-9._~+/=-]\{20,\}#REDACTED_GH#g' \
                 -e 's#://[A-Za-z0-9._%+-]\{1,\}:[^@/[:space:]]\{1,\}@#://REDACTED@#g' \
                 -e 's/[Bb]earer[[:space:]]\{1,\}[A-Za-z0-9._~+/=-]\{8,\}/Bearer REDACTED/g' \
-                -e 's/--token\([[:space:]]\{1,\}\|=\)[^[:space:]"'\'']\{1,\}/--token REDACTED/g' \
-                -e 's/TUNNEL_TOKEN=[^[:space:]"'\'']\{1,\}/TUNNEL_TOKEN=REDACTED/g' \
+                -e 's/--token\([[:space:]]\{1,\}\|=\)["'\'']*[^[:space:]"'\'']\{1,\}["'\'']*/--token REDACTED/g' \
+                -e 's/TUNNEL_TOKEN=["'\'']*[^[:space:]"'\'']\{1,\}["'\'']*/TUNNEL_TOKEN=REDACTED/g' \
                 -e 's/"s"[[:space:]]*:[[:space:]]*"[^"]*"/"s":"REDACTED"/g' \
                 -e 's/eyJ[A-Za-z0-9._+/=-]\{20,\}/REDACTED_JWT/g' \
                 -e 's/-----BEGIN [A-Z ]*PRIVATE KEY-----.*/[PRIVATE KEY REDACTED]/' \
@@ -367,7 +367,7 @@ fi
 # (#6969) the per-stage detail directory must exist before the terminal block's `docker run`
 # redirects its stderr into it. /run is tmpfs and this bootstrap runs in an earlier runcmd item
 # of the same boot, so the directory is guaranteed present by the time the terminal block runs.
-mkdir -p /run/soleur-stage-detail.d
+mkdir -m 700 -p /run/soleur-stage-detail.d
 # Bounded readiness poll (#6090, H4) — baked (0 user_data; only ~0.4 KB cap headroom, so the
 # poll body cannot live inline). systemd enable commands
 # return 0 the instant a unit launches, NOT when it connects/binds; this polls the real
@@ -396,16 +396,20 @@ while :; do
           DDIR="${SOLEUR_STAGE_DETAIL_DIR:-/run/soleur-stage-detail.d}"
           if [ ! -L "$DDIR" ]; then
             [ -d "$DDIR" ] || mkdir -m 700 -p "$DDIR" 2>/dev/null || true
+            chmod 700 "$DDIR" 2>/dev/null || true
             if [ -d "$DDIR" ] && [ ! -L "$DDIR" ] && [ ! -L "$DDIR/$STAGE" ]; then
-              {
-                timeout 5 journalctl -u "$NAME" -n 5 --no-pager -o cat 2>/dev/null || true
-                timeout 5 systemctl show -p ActiveState,SubState,Result,ExecMainStatus "$NAME" 2>/dev/null || true
-              } | LC_ALL=C sed -E \
-                -e 's/--token([[:space:]]+|=)[^[:space:]"'\'']+/--token REDACTED/g' \
-                -e 's/TUNNEL_TOKEN=[^[:space:]"'\'']+/TUNNEL_TOKEN=REDACTED/g' \
-                -e 's/"s"[[:space:]]*:[[:space:]]*"[^"]*"/"s":"REDACTED"/g' \
-                -e 's/eyJ[A-Za-z0-9._+/=-]{20,}/REDACTED_JWT/g' \
-                > "$DDIR/$STAGE" 2>/dev/null || true
+              (
+                umask 077
+                {
+                  timeout 5 journalctl -u "$NAME" -n 5 --no-pager -o cat 2>/dev/null || true
+                  timeout 5 systemctl show -p ActiveState,SubState,Result,ExecMainStatus "$NAME" 2>/dev/null || true
+                } | LC_ALL=C sed -E \
+                  -e 's/--token([[:space:]]+|=)["'\'']*[^[:space:]"'\'']+["'\'']*/--token REDACTED/g' \
+                  -e 's/TUNNEL_TOKEN=["'\'']*[^[:space:]"'\'']+["'\'']*/TUNNEL_TOKEN=REDACTED/g' \
+                  -e 's/"s"[[:space:]]*:[[:space:]]*"[^"]*"/"s":"REDACTED"/g' \
+                  -e 's/eyJ[A-Za-z0-9._+/=-]{20,}/REDACTED_JWT/g' \
+                  > "$DDIR/$STAGE"
+              ) 2>/dev/null || true
             fi
           fi
           ;;

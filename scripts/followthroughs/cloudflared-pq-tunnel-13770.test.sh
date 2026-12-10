@@ -528,18 +528,19 @@ else
   fail "Case 19: expected exit 3, got rc=$PROBE_RC out=$PROBE_OUT"
 fi
 
-# Case 20: web-20 boundary rejected + cancelled census step does not poison subsequent clean census
+# Case 20: NEWER web-20 (15:40Z > 15:35Z census) rejected + cancelled census step ignored without poisoning clean run
+# Putting web-20 AFTER the census ensures weakening `web-2([^0-9]|$)` -> `web-2` breaks this test (exit 2 instead of 5).
 f20="$(mk_fix c20)"
 cat > "$f20/infra-runs.json" <<'EOF'
 {"total_count":2,"workflow_runs":[
-  {"id":1015,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_dispatch","created_at":"2026-12-10T15:00:00Z"},
-  {"id":1014,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_dispatch","created_at":"2026-12-10T14:30:00Z"}
+  {"id":1014,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_dispatch","created_at":"2026-12-10T15:38:00Z"},
+  {"id":1015,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_dispatch","created_at":"2026-12-10T15:00:00Z"}
 ]}
 EOF
 cat > "$f20/jobs-1014.json" <<'EOF'
-{"total_count":1,"jobs":[{"id":2014,"name":"web_host_replace","status":"completed","conclusion":"success","started_at":"2026-12-10T14:31:00Z","completed_at":"2026-12-10T14:40:00Z","steps":[{"name":"Surface fresh-host Sentry breadcrumb trail","number":9,"conclusion":"success","started_at":"2026-12-10T14:38:00Z"}]}]}
+{"total_count":1,"jobs":[{"id":2014,"name":"web_host_replace","status":"completed","conclusion":"success","started_at":"2026-12-10T15:38:10Z","completed_at":"2026-12-10T15:40:00Z","steps":[{"name":"Surface fresh-host Sentry breadcrumb trail","number":9,"conclusion":"success","started_at":"2026-12-10T15:39:00Z"}]}]}
 EOF
-printf 'web_host_replace\tSurface fresh-host Sentry breadcrumb trail\t2026-12-10T14:38:01Z web-host-replace web-20 — other host\nweb_host_replace\tSurface fresh-host Sentry breadcrumb trail\t2026-12-10T14:40:00Z fresh-host boot reached fresh_boot_ready\n' > "$f20/job-log-2014.txt"
+printf 'web_host_replace\tSurface fresh-host Sentry breadcrumb trail\t2026-12-10T15:39:01Z web-host-replace web-20 — other host\nweb_host_replace\tSurface fresh-host Sentry breadcrumb trail\t2026-12-10T15:40:00Z fresh-host boot reached fresh_boot_ready\n' > "$f20/job-log-2014.txt"
 cat > "$f20/jobs-1015.json" <<'EOF'
 {"total_count":1,"jobs":[{"id":2015,"name":"web_host_replace","status":"completed","conclusion":"success","started_at":"2026-12-10T15:01:00Z","completed_at":"2026-12-10T15:10:00Z","steps":[{"name":"Surface fresh-host Sentry breadcrumb trail","number":9,"conclusion":"success","started_at":"2026-12-10T15:08:00Z"}]}]}
 EOF
@@ -614,9 +615,48 @@ else
   fail "Case 23: workflow/trail parity failed or FAKE_GH refused calls: $(cat "$GLOBAL_REFUSE_LOG")"
 fi
 
+# Case 24: Multi-replace picks newest (15:10Z over 15:05Z), ignores Step-1 fork-repo spoof, and refuses final multi_connector+pq_strict (exit 3)
+f24="$(mk_fix c24)"
+cat > "$f24/infra-runs.json" <<'EOF'
+{"total_count":3,"workflow_runs":[
+  {"id":1022,"head_branch":"main","head_repository":{"full_name":"attacker/soleur"},"status":"completed","conclusion":"success","event":"workflow_dispatch","created_at":"2026-12-10T15:50:00Z"},
+  {"id":1021,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_dispatch","created_at":"2026-12-10T15:08:00Z"},
+  {"id":1020,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"workflow_dispatch","created_at":"2026-12-10T15:00:00Z"}
+]}
+EOF
+cat > "$f24/jobs-1020.json" <<'EOF'
+{"total_count":1,"jobs":[{"id":2020,"name":"web_host_replace","status":"completed","conclusion":"success","started_at":"2026-12-10T15:01:00Z","completed_at":"2026-12-10T15:05:00Z","steps":[{"name":"Surface fresh-host Sentry breadcrumb trail","number":9,"conclusion":"success","started_at":"2026-12-10T15:04:00Z"}]}]}
+EOF
+printf 'web_host_replace\tSurface fresh-host Sentry breadcrumb trail\t2026-12-10T15:04:01Z web-host-replace web-2 — first\nweb_host_replace\tSurface fresh-host Sentry breadcrumb trail\t2026-12-10T15:05:00Z fresh-host boot reached fresh_boot_ready\n' > "$f24/job-log-2020.txt"
+cat > "$f24/jobs-1021.json" <<'EOF'
+{"total_count":1,"jobs":[{"id":2021,"name":"web_host_replace","status":"completed","conclusion":"success","started_at":"2026-12-10T15:08:10Z","completed_at":"2026-12-10T15:10:00Z","steps":[{"name":"Surface fresh-host Sentry breadcrumb trail","number":9,"conclusion":"success","started_at":"2026-12-10T15:09:00Z"}]}]}
+EOF
+printf 'web_host_replace\tSurface fresh-host Sentry breadcrumb trail\t2026-12-10T15:09:01Z web-host-replace web-2 — second\nweb_host_replace\tSurface fresh-host Sentry breadcrumb trail\t2026-12-10T15:10:00Z fresh-host boot reached fresh_boot_ready\n' > "$f24/job-log-2021.txt"
+cat > "$f24/census-runs.json" <<'EOF'
+{"total_count":2,"workflow_runs":[
+  {"id":3099,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"schedule","created_at":"2026-12-10T15:20:00Z"},
+  {"id":3098,"head_branch":"main","head_repository":{"full_name":"jikig-ai/soleur"},"status":"completed","conclusion":"success","event":"schedule","created_at":"2026-12-10T15:07:00Z"}
+]}
+EOF
+cat > "$f24/jobs-3098.json" <<'EOF'
+{"total_count":1,"jobs":[{"id":4098,"name":"connector_census","status":"completed","conclusion":"success","started_at":"2026-12-10T15:07:05Z","completed_at":"2026-12-10T15:07:30Z","steps":[{"name":"Census tunnel connectors (ADR-114 I1)","number":4,"conclusion":"success"}]}]}
+EOF
+printf '2026-12-10T15:07:20Z SOLEUR_ORIGIN_HOST_CHURN verdict=ok count=1 version_verdict=versions_ok below_floor_conns=0 unreadable_conns=0 pqc_verdict=pq_not_advertised pq_connectors=0 non_pq_connectors=1 unreadable_pq_connectors=0 tunnel=6410c1ec\n' > "$f24/step-log-4098-4.txt"
+cat > "$f24/jobs-3099.json" <<'EOF'
+{"total_count":1,"jobs":[{"id":4099,"name":"connector_census","status":"completed","conclusion":"success","started_at":"2026-12-10T15:20:05Z","completed_at":"2026-12-10T15:20:30Z","steps":[{"name":"Census tunnel connectors (ADR-114 I1)","number":4,"conclusion":"success"}]}]}
+EOF
+printf '2026-12-10T15:20:20Z SOLEUR_ORIGIN_HOST_CHURN verdict=multi_connector count=2 version_verdict=versions_ok below_floor_conns=0 unreadable_conns=0 pqc_verdict=pq_strict pq_connectors=2 non_pq_connectors=0 unreadable_pq_connectors=0 tunnel=6410c1ec\n' > "$f24/step-log-4099-4.txt"
+run_probe "$f24" "2026-12-10T14:00:00Z"
+CASES=$((CASES + 1))
+if [[ "$PROBE_RC" -eq 3 && "$PROBE_OUT" == *"verdict=multi_connector"* ]]; then
+  pass "Case 24: multi-replace picks newest (15:10Z), ignores Step-1 fork spoof, and refuses final multi_connector+pq_strict -> exit 3"
+else
+  fail "Case 24: expected exit 3 with verdict=multi_connector, got rc=$PROBE_RC out=$PROBE_OUT"
+fi
+
 echo "=== Results: PASS=$PASS FAIL=$FAIL CASES=$CASES ==="
 
-MIN_CASES=23
+MIN_CASES=24
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] assertion floor: ran %s cases, expected at least %s\n' "$CASES" "$MIN_CASES" >&2
   exit 1
