@@ -848,7 +848,7 @@ present copy); a loader from before that change still prints them. Recovery ref:
   `CF_API_TOKEN_R2` is an R2 copy, as for the export skip: it is never refused as an alias, its
   non-empty value joins the compared values, and it draws `r2_broad_copy_present`.
   Fix: delete the alias key(s); if a key named like `CF_API_TOKEN_R2` is not an R2 token, rename that
-  key instead. Residuals this check does not catch: a value that merely *contains* a token (a prefix plus the token), and an alias in
+  key instead (the §R2 alias sweep (names-only) shows which stem key). Residuals this check does not catch: a value that merely *contains* a token (a prefix plus the token), and an alias in
   `soleur-deploy-channel` (that arm never reads the R2 values, so it cannot compare them; it does
   skip a lower-case R2 or App-runtime key name), and a copy under a name that does not contain
   `CF_API_TOKEN_R2` (say `CF_R2`) while no stem copy with its value is in the payload: a job that does
@@ -1605,9 +1605,11 @@ directory cannot load into a process holding both tokens) and prints names and t
     row 2; `CF_API_TOKEN_R2_SOLEUR`: the RE-MINT block in
     `scripts/followthroughs/r2-soleur-token-expiry-13505.sh`). Every holder of the broad project's read
     token could read the live value.
-  - `=differs`: the copy may still be a working account token (an unrevoked `_OLD`, a staged `_NEW`).
-    Check it with Cloudflare's `GET /user/tokens/verify`, sending that value without printing it, and
-    revoke the token if it is active.
+  - `=differs`: confirm first that the token is an R2 account token (its policies:
+    `GET /user/tokens/{id}` or the account-tokens equivalent, the id from the verify recipe below): a
+    key merely named like `CF_API_TOKEN_R2` may hold something else. If it is not an R2 token, rename
+    that stem-named key and keep it; stop. Otherwise the copy may still be a working account token (an
+    unrevoked `_OLD`, a staged `_NEW`): revoke the token if the verify recipe prints `status=active`.
 - `r2-aliases:` every broad key whose upper-cased name does NOT contain the stem and whose value is in
   the loader's comparison set: the two isolated values plus the non-empty values of the broad stem
   keys. A broad stem key is never itself reported as an alias. An opted-in job refuses such a key as
@@ -1616,7 +1618,10 @@ directory cannot load into a process holding both tokens) and prints names and t
   else `=as:<COPY>[,<COPY>...]` naming the broad stem copies that hold the same value. Then delete it,
   after:
   - `=equal:<NAME>`: rotate that token, as for an `=equal:<NAME>` copy.
-  - `=as:<COPY>`: follow that copy's own tag on the `r2-broad-copies:` line.
+  - `=as:<COPY>`: confirm first, as for `=differs`, that the `<COPY>` token is an R2 account token: a
+    key merely named like `CF_API_TOKEN_R2` may hold something else. If it is not an R2 token, rename
+    that stem-named key and keep the alias; stop. Otherwise follow that copy's own tag on the
+    `r2-broad-copies:` line.
 
 A clean pair prints `r2-broad-copies: none` and `r2-aliases: none`, and exits 0. If the isolated
 project does not hold two distinct non-empty values, it also prints `isolated: want 2 distinct
@@ -1645,6 +1650,21 @@ print("r2-broad-copies:", " ".join(c) or "none"); print("r2-aliases:", " ".join(
 if len(vals) != 2: print("isolated: want 2 distinct non-empty values, got", len(vals))
 sys.exit(1 if (c or m or len(vals) != 2) else 0)'
 ```
+
+**The verify recipe (a `=differs` copy, without printing it).** For a key `<KEY>` in
+`soleur-infra-privileged/prd`, the header is fed on stdin (`--header @-`, as in
+`cloudflare-account-migration.md` §Revoke recipe), so the value never reaches argv or the output:
+
+```bash
+doppler run -p soleur-infra-privileged -c prd --no-fallback --only-secrets <KEY> -- bash -c 'printf "Authorization: Bearer %s\n" "$<KEY>" \
+  | curl --disable --noproxy "*" -sS --max-time 30 --header @- https://api.cloudflare.com/client/v4/user/tokens/verify' \
+  | jq -r '"status=\(.result.status // "inactive") id=\(.result.id // "none")"'
+```
+
+It prints the status and the token id (an identifier, not a credential), never the value. `verify`
+proves only that the token is live, not what it may do: the policies (`GET /user/tokens/{id}`) say
+whether it is an R2 token. An account-owned token is verified at
+`/accounts/<account_id>/tokens/verify` instead (its policies: `GET /accounts/<account_id>/tokens/{id}`).
 
 ### R2-O4: before the delete
 
