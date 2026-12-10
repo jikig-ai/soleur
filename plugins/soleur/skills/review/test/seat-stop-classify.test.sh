@@ -481,11 +481,11 @@ assert "R12 a quoted heredoc naming verbs, then a real gh call -> verbs=gh only"
 # ── R13-R18: --cred-reach never clears (D3 amendment; PRS-E1/E2, CQA-E1, SS-E1/E2/E3, PO-1/PO-2) ─
 # Plain read-only commands print the same not-observed line as anything else: there is no clearance.
 F="$(fx r13 "$(u_prompt 'x')" "$(a_tool m1 r13a Bash "git status")" "$(u_result r13a false ok)" \
-  "$(a_tool m2 r13b Bash "grep -rn foo .")" "$(u_result r13b false ok)" \
+  "$(a_tool m2 r13b Bash "grep --line-number --recursive foo .")" "$(u_result r13b false ok)" \
   "$(a_tool m3 r13c Bash "cat a | wc -l")" "$(u_result r13c false ok)" \
   "$(a_tool m4 r13d Bash "jq . x.json")" "$(u_result r13d false ok)" "$(a_text m5 end_turn "done")")"
 run --cred-reach --transcript "$F"
-assert "R13 read-only commands (git status, grep -rn, cat | wc, jq .) -> CRED_REACH not-observed bash-calls=4" \
+assert "R13 read-only commands (git status, grep --line-number --recursive, cat | wc, jq .) -> CRED_REACH not-observed bash-calls=4" \
   '[[ "$OUT" == "CRED_REACH not-observed bash-calls=4" && "$RC" -eq 0 ]]' "rc=$RC out=$OUT err=$ERR"
 
 # Redirections, loops, [[ ]], arithmetic and an assignment from a substitution are not command words.
