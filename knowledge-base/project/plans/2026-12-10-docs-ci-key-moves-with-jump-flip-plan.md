@@ -160,9 +160,9 @@ No cross-domain implications detected — documentation correction.
       read-only web_1_host_key_probe" and names `disk_monitor_install_web2`; the DRIFT note gains a
       dated resolution line and is otherwise unchanged.
 - [ ] C4 syntax, render and count-parity suites pass.
-- [ ] `git diff --name-only origin/main...HEAD` lists only the two files above plus this plan and
-      its tasks file.
-- [ ] Comments posted on #12867 and #12871; the C-a plan row updated on its own branch.
+- [x] `git diff --name-only origin/main...HEAD` lists only the two files above, the regenerated
+      `model.likec4.json` (the c4-model-freshness gate requires it), this plan and its tasks file.
+- [x] Comments posted on #12867 and #12871; the C-a plan row updated on its own branch.
 
 ## Test Scenarios
 

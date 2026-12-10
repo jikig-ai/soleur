@@ -10,14 +10,15 @@ Plan: knowledge-base/project/plans/2026-12-10-docs-ci-key-moves-with-jump-flip-p
 
 ## 2. Checks
 
-- [ ] 2.1 C4 syntax + render suites; c4-count-parity suite.
-- [ ] 2.2 Diff scope: only the two files, the plan and this file.
+- [x] 2.1 c4-count-parity and c4-model-freshness suites pass; the vitest C4 syntax/render suites were
+      deferred locally (host load 52.7 > 2x16 cores; worktree has no vitest binary) and run in CI.
+- [x] 2.2 Diff scope: the two files, the regenerated model.likec4.json, the plan and this file.
 
 ## 3. Out-of-branch acts (owner chose "Drop it, docs PR")
 
-- [ ] 3.1 Comment on #12867: ruling A and the PR list (J-a, J-b1, J-b2, J-c, C-a, C-b).
-- [ ] 3.2 Comment on #12871: the four web-1 literals and the parity-check extension.
-- [ ] 3.3 C-a plan row "CI key target" on feat-12867-connector-registry-pr: discharged by J-b2.
+- [x] 3.1 (issuecomment-7598767054) Comment on #12867: ruling A and the PR list (J-a, J-b1, J-b2, J-c, C-a, C-b).
+- [x] 3.2 (issuecomment-7598767863) Comment on #12871: the four web-1 literals and the parity-check extension.
+- [x] 3.3 (8c72568543) C-a plan row "CI key target" on feat-12867-connector-registry-pr: discharged by J-b2.
 
 ## 4. Ship
 
