@@ -114,3 +114,50 @@ The DO sends Sentry events itself (plain fetch, allowlisted fields only). `relea
 - **`deploy_mismatch`**: what Cloudflare runs is not what `main` says. Lock first (`lock --lock-key`), then compare `status` and the issue's `cause` and `detail`.
 - **`/health` degraded**: run `status`. A recovery secret listed in `recovery_pending` for more than 24 hours means an R is still unacknowledged (run `ack-recovery`); a recent `telemetry_failures.last_at` means a Sentry send failed; a label in `recovery_unreachable` means `_control` could not read that label's escrow state; otherwise `_control` was unreachable.
 - Until slice C removes the Doppler path, `terraform apply -replace=random_password.git_data_luks` in the web-platform root still destroys access to the git-data volume (ADR-198). keyward does not change that.
+
+## Host client (slice B)
+
+`apps/keyward/host/` is `keyward-host`, the git-data host's client (#13762, ADR-341 amendment 2026-12-10). It is one static Go binary. It replaces the pinned curl and pinned age the plan first named, it carries the operator's post-quantum recovery recipient, and it speaks to `ORIGIN` only. B-1a (this module) changes nothing on any host. B-2 (#13890) commits the recipient, publishes the binary and wires it into cloud-init. Go conventions follow `scripts/lib/pqc_probe/tls_probe.go`.
+
+| Command | Does |
+|---|---|
+| `keyward-host info` | prints `{version, go, origin, suite, recipient_sha256, recipient_present, check_build}`; no secret |
+| `keyward-host enroll --label L --device <by-id path>` | existing LUKS key on stdin; escrows a new R (`age_r`), releases P, adds P and R to free keyslots, prints one `keyward_enroll` line |
+| `keyward-host unlock --label L --device <by-id path> [--name git-data]` | releases P and runs `cryptsetup open` with P on stdin; sends nothing if `/dev/mapper/<name>` is open or the host never enrolled |
+
+`recipient_sha256` is the sha256 of the recipient string with no trailing newline. Compare it with `printf %s '<recipient>' | sha256sum` on your own machine. A binary that carries the synthetic test recipient reports `check_build: true` and refuses `enroll`.
+
+**Transport.** The binary dials IPv4 only and trusts only its embedded roots. It uses TLS 1.3 and offers only `X25519MLKEM768`. It checks the negotiated group before it writes a request byte. It refuses to start when `GODEBUG`, `GOTRACEBACK`, `SSLKEYLOGFILE`, a proxy variable, `SSL_CERT_FILE` or `SSL_CERT_DIR` is set. Before any secret exists, `enroll` and `unlock` lock memory, mark the process non-dumpable and set the core limit to 0. A host with swap prints `class=warn reason=swap_present`.
+
+**Exit codes and classes** (B-2's units consume these; one stderr line `keyward-host: class=<class> reason=<reason> status=<http|0> op=<op>`, built from fixed tokens only, `reason=unknown` for anything outside the allowlist):
+
+| Exit | Class | When | Retried |
+|---|---|---|---|
+| 0 | | done, or the mapper was already open | |
+| 2 | `usage` | bad arguments, a refused environment variable, hardening failed, empty stdin | no |
+| 10 | `pq_refused` | a handshake alert, no shared group, or a negotiated group or version other than X25519MLKEM768/TLS 1.3 | no |
+| 11 | `tls_cert` | the chain does not verify against the embedded roots | no |
+| 12 | `network` | DNS, connect, reset or timeout until the deadline (unlock 180 s, enroll 1,500 s) | yes, 1 s doubling to 60 s |
+| 13 | `upstream` | `control_unreachable`, `conflict`, `enroll_write`, `audit_write`, `{"error":"unavailable"}`, any other 5xx | yes |
+| 14 | `terminal` | `locked`, `not_enrolled`, `signature`, `ip`, `counter`, `expect_kek`, `kek_exists`, `recovery_unacked`, `body`, `age_r_too_large`, `kek_missing`, any unknown reason or malformed answer | no |
+| 15 | `no_window` | enroll found no open window until the deadline | yes, until the deadline |
+| 16 | `cryptsetup` | the existing key does not open the volume, a presence probe returned anything but 0 or 2, an add failed, or P or R does not open after the add | no |
+| 17 | `recipient` | the recipient slot is empty, malformed or holds the test recipient | no |
+| 18 | `state` | `state.json`, `host.key` or `enrolled.json` is unreadable or damaged: re-enroll with a host replace | no |
+| 19 | `unenrolled` | `unlock` on a host that never enrolled; no request was sent | no |
+
+**Phase 1 (until slice C).** Any non-zero exit, or death by a signal, takes the Doppler path and pages `unlock_path=doppler reason=<reason>`. Exit 19 before the first enrollment is the only one that is not paged. `locked` stops keyward releases only, never the Doppler path. Any terminal refusal on the real host restarts slice C's 14-day clock. After slice C, these failures block unlock and page. `locked` then waits for the operator, the other terminal reasons retry with capped backoff, and break-glass comes last. In phase 1, an injected TLS alert or reset falls back to Doppler over classical TLS. P2 holds without exception only after slice C.
+
+**Counter and sticky refusals.** Each release writes `counter+1` and the signed request to `/var/lib/keyward/state.json` in one atomic step before it sends anything. A retry, or the next boot, resends exactly those bytes. After a terminal answer the host keeps resending the same bytes and never signs a new counter. Only a completed enroll clears that state. **A replay page after a crashed boot is expected:** when the host dies between the Worker's answer and the local write, the next boot resends the last counter with the same body, and the Worker serves and pages it as a replay. A replay with the previous boot's `boot_id` and the same counter is that case, not clone evidence. A second body for the same counter is clone evidence.
+
+**Enroll emission.** One stdout line: `{"event":"keyward_enroll","label":"prd","host_key_fp":"<16 hex>","r_sha256":"<64 hex>","age_r_sha256":"<64 hex>","kek_version":<n>}`. `host_key_fp` is crypto.js `fingerprint()` of the host key. `age_r_sha256` is the sha256 of the exact armored `age_r` the host sent. A re-run prints the same line from `enrolled.json` and sends nothing. B-1b's `ack-recovery --expect-r-sha256 --expect-age-r-sha256` checks these two values against status and the decrypted R.
+
+**Add-only bind (R1).** `keyward-host` never removes a keyslot. It never touches the Doppler slot or a slot you added by hand. R is escrowed (`age_r` accepted by keyward) before R enters a keyslot. Old R slots accumulate, one per enrollment, so B-2's boot verify prints the active-slot count. Slice C's `retire` verb, run after `ack-recovery`, removes only the slots it recorded in the LUKS2 header. It must ship before the count can reach LUKS2's 32-slot cap.
+
+**Every replace is a window (R2).** The binary's sha256 sits in `user_data`, so every `keyward-host` bump is a git-data replace. Every replace, and every IPv4 change, is preceded by a `prd` window (`--expect-kek`, re-pinned to the new IPv4) before the new host boots. A host that comes up on a changed IPv4 without a re-pinned window is refused `ip` and paged as clone evidence. There is no `--reenroll`: repairing an `ip` or `signature` state is a host replace with a new window.
+
+**Reboot during enrollment.** R lives only in tmpfs (`/run/keyward`) between the enroll POST and the bind. A reboot in that gap loses R. Open a new window with `--discard-unacked-recovery` and enroll again. R is never in a keyslot without an escrowed copy.
+
+**Break-glass after slice C (R3).** Break-glass opens the volume with R from the password manager, and every break-glass spends R. If the KEK is intact (a persistent `pq_refused` or an interception problem that is now resolved, or a lost host), open a window with `--expect-kek --discard-unacked-recovery`. The host re-enrolls with P unchanged and a new R. Acknowledge the new R, then `retire` the old one. If the KEK is lost or compromised (a compromised keyward counts), recovery needs a Worker-side label reset, tracked in #13895. Never-downgrade does not switch on until that path exists.
+
+**Provenance and CVE owner.** The keyward maintainer role owns the binary, its dependencies and its CVEs. `go.mod` pins Go 1.27.5 and `filippo.io/age` v1.4.0. `go.sum` is verified against sum.golang.org. `bash apps/keyward/host/test.sh` runs `go vet`, `go mod verify`, the suite and `build.test.sh` in the required `test` check. `.github/workflows/keyward-host.yml` runs pinned `govulncheck`, compares the build byte for byte across two runner images on a module-verified toolchain, and runs the cryptsetup integration test on a loop device. `build.sh` refuses to produce a release binary from an empty, malformed or test recipient slot.

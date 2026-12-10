@@ -8,6 +8,7 @@ supersedes: none
 amended_by:
   - "#13670 (2026-12-08) — post-quantum recovery recipient; see ## Amendment 2026-12-08"
   - "#13799 (2026-12-09) — dedicated Cloudflare account, workers.dev, suite and origin in the signed bytes, and its review addendum; see ## Amendment 2026-12-09"
+  - "#13762 (2026-12-10) — slice B host client (keyward-host); see ## Amendment 2026-12-10"
 related_adrs: [ADR-068, ADR-149, ADR-152, ADR-198, ADR-241, ADR-329, ADR-343]
 related_runbooks: []
 ---
@@ -117,3 +118,39 @@ Appended after the fix-round review; the sections above stand as written and the
 **Residual added by the fix round (E2, amends D7).** `keyward-admin preflight` reads no keyward key or token file and deletes nothing, but it reads the state-backend R2 credentials, which are write-capable, from Doppler `soleur-infra-privileged/prd` with the caller's own Doppler identity, so the agent-run gate holds a key that can write the state. A bucket-scoped read-only R2 token in a non-privileged config is tracked in #13822. `preflight` always runs the read-only state step unless the environment check refuses, and reports the worst verdict: refused (1) over could not measure (2) over pass (0).
 
 **Fix-round-3 note (2026-12-09, refines E1).** The recovery command is `rm -f "$KEYWARD_HOME/state.etag" "$KEYWARD_HOME/state.etag.pending"` then `--accept-state-etag E`, and the off-machine record is only the ETag printed at the last re-pin ("== applied; the state is now …") or a `preflight` with `state.status` `pass` and `state.pinned` true taken before the change.
+
+## Amendment 2026-12-10: slice B host client (#13762)
+
+Plan: `knowledge-base/project/plans/2026-12-10-feat-keyward-slice-b-host-enroll-release-plan.md` (CTO rulings B1–B11, R1–R5, D1–D5; Guards 1–5). The operating manual, including the exit-code and class table, is the "Host client (slice B)" section of `apps/keyward/README.md`; this amendment records the decisions and links there rather than restating the table.
+
+**Split.** Slice B ships in four PRs. B-1a (#13884, `Ref #13762`) adds the dark Go client `apps/keyward/host/`, its offline suites and the read-only verify workflow, and changes no host. B-1b (#13889) adds `rotate-admin-keys` and `ack-recovery --expect-r-sha256 --expect-age-r-sha256`. B-2 (#13890) commits the recipient, publishes the binary, wires cloud-init and performs the operator-authorized replace. B-3 (#13891) adds the web app's "git-data temporarily unavailable" state. Until B-2 merges, every statement below about the host is design, not live behavior.
+
+**One Go binary (B2).** `keyward-host` replaces the pinned static curl and the pinned age. Neither the stock Ubuntu 24.04 curl nor its age can do the hybrid group or an `age1pq1` recipient. The rejected alternatives were static curl with no checksums handling the plaintext passphrase, an OS major bump on the customer-data host, our own OpenSSL builds, and a Bun binary that cannot restrict the group. Stdlib `crypto/tls` gives an explicit `CurvePreferences: [X25519MLKEM768]` and a negotiated-`CurveID` check before the first request byte, so fail-closed TLS is a tested property of compiled code. The only third-party dependency is `filippo.io/age` v1.4.0.
+
+**Recipient channel (B3, R4).** The operator's recipient is embedded with `go:embed`. The binary is fetched from GitHub release assets and checked against the sha256 in `user_data`, so the recipient never travels through Cloudflare or keyward. `keyward-host info` prints `recipient_sha256` for the operator's own comparison. `user_data` carries only a URL and a sha256. B-2 enforces a 512 B floor with `git-data-userdata-budget.sh --min-headroom 512` on the real render.
+
+**Failure classes (B4, B11).** The classes are `pq_refused`, `tls_cert`, `network`, `upstream`, `terminal`, `no_window` and the local classes, mapped to exits 2 and 10–19 (README table). Known terminal reasons match before the 5xx rule, so `kek_missing` is never retried. An unrecognized answer is never retried and never treated as success. In phase 1 every non-zero exit falls back to Doppler and pages. The client never signs a counter past a terminal refusal: it resends the persisted bytes until a re-enroll. After slice C, never-downgrade holds. Phase-1 caveat: an injected TLS alert or reset falls back to Doppler over classical TLS, so P2 holds without exception only after slice C, and such fallbacks count against slice C's 14-day query.
+
+**Enroll emission (B6).** One stdout line with the fixed field names `host_key_fp`, `r_sha256`, `age_r_sha256` and `kek_version` (event `keyward_enroll`). B-1b's flags and B-2's boot verify cite these names. A forged emission alone fails closed, because `ack-recovery` decrypts R itself. Passing ack with a substituted R needs Hetzner (which holds the Better Stack ingest token) together with a keyward deployer.
+
+**Host key and placement (B7, B8).** The host key is Ed25519 at `/var/lib/keyward/host.key`, created `O_EXCL` 0600. `state.json` holds counter, pending and sticky in one atomic write (temp file, fsync, rename, fsync of the directory) under a flock. Both sit on the root disk, never on the LUKS volume. Secrets reach cryptsetup only on stdin or fd 3/4 pipes, and a census pins the four allowed argv forms.
+
+**Add-only bind (R1).** `keyward-host` never removes a keyslot. R is escrowed before it enters a slot. Slice C's `retire` verb removes only slots it recorded in the LUKS2 header, after `ack-recovery`, and must ship before the 32-slot cap can be reached.
+
+**Every replace is a window (R2).** Every replace, including every binary bump, is paired with an `expect_kek` window pinned to the IPv4. B-2's dispatch refuses without an open window. An unpaired replace still fails closed (`kek_exists` or `ip`, paged).
+
+**Break-glass split (R3).** If the KEK is intact, open a window with `--expect-kek --discard-unacked-recovery` and re-enroll with P unchanged. If the KEK is lost or compromised, recovery needs a Worker label reset (#13895), a slice C gate.
+
+**Expected replay page.** A crash between the Worker's answer and the local persist makes the next boot resend the last counter with the same body. The Worker serves that as a replay and pages it. It is not clone evidence: the README tells the operator how to recognize it.
+
+**Embedded roots (D2).** The client trusts `internal/wire/roots.pem` and nothing else: the ISRG, GTS and SSL.com roots from the Mozilla store. On 2026-12-10 the live chain ended at ISRG Root YE, cross-signed to X2 and X1, and a test holds the recorded chain verifiable. B-2 adds the daily chain probe.
+
+**Memory locking and core refusal (D4).** `RLIMIT_CORE` 0, `PR_SET_DUMPABLE` 0 and `mlockall` run before any secret. `GOTRACEBACK` and `GODEBUG` are refused.
+
+**Verified release toolchain (D5).** `go.mod` pins Go 1.27.5. Go 1.25, which the plan named, left support when 1.27 shipped, so the pin moved to the current release; the bytes are pinned per patch release either way. `build.sh` builds with `CGO_ENABLED=0 -trimpath -buildvcs=false -buildid=` and refuses unverified-module variables. The verify workflow builds on the `golang.org/toolchain` module verified against sum.golang.org, and requires byte equality between two runner images.
+
+**Ledger and C4 timing (B9).** B-1a adds no runtime edge and no ledger row. B-2 adds `gitDataStore -> cloudflare` and `gitDataStore -> github`, rewrites the Doppler edge as the phase-1 fallback, and adds the ledger rows.
+
+**Provenance and CVE owner.** The keyward maintainer role owns the binary, its dependencies and its CVEs: per-PR pinned `govulncheck` now, and in B-2 a scheduled bump watcher that batches bumps to keep replaces rare.
+
+**Residuals.** Hetzner holds the Better Stack ingest token (see B6 above). GitHub availability matters only at birth: a reboot reads the binary from the root disk. A reboot mid-enrollment loses R and needs a new window. Root on the running host stays out of scope.

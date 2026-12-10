@@ -854,3 +854,15 @@ CPO sign-off approved with conditions C1–C4 (see the CTO Rulings section). Leg
 - `apps/keyward/worker/src/{crypto,config,policy,label-do,index}.js`, `apps/keyward/worker/test/fixtures/canonical.json`, `apps/keyward/bin/keyward-admin.ts`, `apps/keyward/README.md`.
 - `scripts/lib/pqc_probe/tls_probe.go` (the `tlsmlkem` trap).
 - External: <https://go.dev/doc/go1.24>, <https://pkg.go.dev/crypto/tls>, <https://pkg.go.dev/filippo.io/age>, <https://github.com/FiloSottile/age/blob/main/SIGSUM.md>, <https://packages.ubuntu.com/noble/openssl>, <https://packages.ubuntu.com/resolute/age>, <https://developers.cloudflare.com/ssl/post-quantum-cryptography/pqc-cloudflare-products/> (all retrieved 2026-12-10).
+
+## Work-Phase Amendments (2026-12-10)
+
+These are deviations made while building B-1a, each measured during the build. The sections above are kept as written.
+
+- **Go pin: 1.27.5, not 1.25.N.** `https://go.dev/dl/?mode=json` lists only go1.27.5 and go1.26.12 as supported releases on 2026-12-10, so 1.25 is out of support. `go.mod` says `go 1.27.5`. `keyward-host.yml` sets `GOTOOLCHAIN: go1.27.5` over a 1.26 bootstrap from `setup-go`. The ADR-341 amendment records this.
+- **Recipient shape check.** Go's `regexp` caps repeat counts at 1000, so `{1952}` cannot compile. The check is `^age1pq1[02-9ac-hj-np-z]+$` plus an exact length of 1,959, followed by `age.ParseHybridRecipient`. The length was measured from a freshly generated v1.4.0 hybrid recipient.
+- **Order inside `enroll`.** The recipient slot is checked before hardening. A binary carrying an empty or test recipient therefore exits 17 even where `mlockall` is refused, as it is for a non-root CI user (AC7). `info` handles no secret and does not harden.
+- **`luks` job.** The integration test is compiled with `go test -c` as the runner user, and only the compiled binary runs under `sudo`. This avoids running the Go toolchain as root. The same test passed locally against cryptsetup 2.8.9 on a LUKS2 image: rc 0 and rc 2, `luksAddKey --key-file=/dev/fd/3 <dev> /dev/fd/4`, a newline-suffixed key refused. The `open` half needs root and is exercised in CI only.
+- **`suite-durations.tsv`.** No row was added. The file carries the sharded light group only, and no bun-shard suite (`apps/keyward/worker` included) has a row there.
+- **Local classes.** Exits 2 and 16–19 carry the classes `usage`, `cryptsetup`, `recipient`, `state` and `unenrolled` on the same stderr line format as the network classes.
+- **Roots.** The Mozilla store (ca-certificates 3.134) holds neither ISRG Root YE/YR nor GTS Root R2. The live chain reaches ISRG Root X1 through the X2 cross-sign. `roots.pem` holds ISRG X1 and X2, GTS R1, R3 and R4, and the four SSL.com TLS roots.
