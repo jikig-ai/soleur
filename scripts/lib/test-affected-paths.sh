@@ -4983,6 +4983,7 @@ AFFECTED_PLUGINS_SOLEUR_TEST_REQUIRED_CHECKS_CANONICAL_PARITY_TEST_SH_PATHS=(
   "scripts/lib/test-affected-paths.sh"               # THIS FILE
   "scripts/lint-bot-synthetic-completeness.sh"
   "scripts/required-checks.txt"  # plugins/soleur/test/required-checks-canonical-parity.test.sh:10
+  "scripts/required-check-wallclock-bounds.tsv"  # plugins/soleur/test/required-checks-canonical-parity.test.sh Test 13
 )
 AFFECTED_PLUGINS_SOLEUR_TEST_RESOLVE_DEBT_TEST_SH_PATHS=(
   "${_CLOSURE_LEAF_SCRATCH_ROOT[@]}"

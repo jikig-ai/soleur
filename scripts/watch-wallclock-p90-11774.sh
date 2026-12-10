@@ -65,8 +65,8 @@
 #   (default)      measure, verdict, manage the standing tracker
 #   --dry-run      measure + print the report/would-be comment; post nothing
 #                  (exit code still carries the verdict)
-#   --print-report print the derived population + raw aggregated rows + flagged
-#                  set; no tracker reads or writes at all
+#   --print-report print the derived population + sanitized aggregated rows +
+#                  flagged set; no tracker reads or writes at all
 # Env: GH_REPO (workflow-injected). WATCH_SAMPLE / WATCH_REQUIRED /
 # WATCH_BOUNDS are the fixture seams (synthetic population/bounds/sample-size
 # inputs; defaults are the committed population table and bounds TSV).
@@ -80,13 +80,14 @@
 #         broken and must not read as green);
 #       78 refusing to run under xtrace (#7797 — the workflow binds a token).
 set -uo pipefail
-# Population/measurement keys must use the same byte-oriented whitespace grammar
-# as the pre-merge parity comparator, independent of the caller's locale.
-export LC_ALL=C
 
 case "$-" in
   *x*) printf '[FATAL] refusing to run under xtrace: this script holds a live GitHub token and -x would print it (see #7797)\n' >&2; exit 78 ;;
 esac
+
+# Population/measurement keys must use the same byte-oriented whitespace grammar
+# as the pre-merge parity comparator, independent of the caller's locale.
+export LC_ALL=C
 
 TRACKER_TITLE='ci-wallclock-p90: required-check wall-clock report'
 SENTINEL_PREFIX='<!-- wallclock-p90-watch:v1 '
@@ -146,6 +147,14 @@ for ch in text:
     else:
         out.append(ch)
 result = "".join(out)
+if mode == "stream":
+    # A committer-controlled name is printable data, but a line that starts with
+    # `::` is a workflow command to the Actions runner. Display copies are not
+    # machine contracts, so dent those lines one space; raw keys are unchanged.
+    result = "\n".join(
+        " " + line if line.startswith("::") else line
+        for line in result.split("\n")
+    )
 if mode == "wfc":
     result = result.replace("%", "%25")
 sys.stdout.buffer.write(result.encode("utf-8"))
@@ -191,6 +200,21 @@ mapfile -t REQNAMES < <(
     printf '%s\n' "$line"
   done < "$REQ_FILE"
 )
+unsupported_names=()
+for n in "${REQNAMES[@]}"; do
+  retrimmed="${n#"${n%%[![:space:]]*}"}"
+  retrimmed="${retrimmed%"${retrimmed##*[![:space:]]}"}"
+  if [[ "$n" == \#* || "$n" != "$retrimmed" ]]; then
+    unsupported_names+=("$n")
+  fi
+done
+if [[ "${#unsupported_names[@]}" -gt 0 ]]; then
+  unsupported_joined=""
+  printf -v unsupported_joined '%s, ' "${unsupported_names[@]}"
+  unsupported_joined="${unsupported_joined%, }"
+  echo "::error::required-checks population contains check name(s) the bounds TSV cannot represent (leading '#' or ASCII edge whitespace): $(sanitize_wfc "$unsupported_joined")" >&2
+  exit 3
+fi
 [[ "${#REQNAMES[@]}" -gt 0 ]] || {
   echo "::error::$REQ_FILE derived an EMPTY required-check population — cannot establish the measured set; never a verdict" >&2; exit 3; }
 tabbed_names=()
@@ -211,6 +235,14 @@ echo "required-check population: ${#REQNAMES[@]} names (derived from $REQ_FILE)"
 
 # ---- (0b) bounds table -------------------------------------------------------
 [[ -f "$BOUNDS" ]] || { echo "::error::bounds TSV missing: $BOUNDS" >&2; exit 3; }
+bounds_input_rc=0
+python3 -c 'import sys; d=open(sys.argv[1], "rb").read(); sys.exit(1 if b"\0" in d else 0)' "$BOUNDS" 2>/dev/null || bounds_input_rc=$?
+if [[ "$bounds_input_rc" -eq 1 ]]; then
+  echo "::error::bounds TSV contains a NUL byte — shell measurement keys cannot represent it" >&2; exit 3
+fi
+if [[ "$bounds_input_rc" -ne 0 ]]; then
+  echo "::error::could not validate the bounds TSV byte input" >&2; exit 3
+fi
 # Initialized-empty so ${#BPR[@]} / "${!BPR[@]}" stay set-u-safe on the
 # zero-row path (a declared-but-never-assigned assoc is still unbound).
 declare -A BPR=() BMQ=() BM=()
@@ -401,15 +433,14 @@ sentinel="${SENTINEL_PREFIX}drift=${set_sha} -->"
 
 fline() {
   local t n s mag; IFS=$'\t' read -r t n s mag <<<"$1"
-  local dn="$n"
   case "$t" in
-    breach)     printf -- "- breach: \`%s\` (\`%s\`) — %s\n" "$dn" "$s" "$mag" ;;
-    unbound)    printf -- "- unbound: \`%s\` — %s\n" "$dn" "$mag" ;;
-    unmeasured) printf -- "- unmeasured: \`%s\` (\`%s\`) — %s\n" "$dn" "$s" "$mag" ;;
+    breach)     printf -- "- breach: \`%s\` (\`%s\`) — %s\n" "$n" "$s" "$mag" ;;
+    unbound)    printf -- "- unbound: \`%s\` — %s\n" "$n" "$mag" ;;
+    unmeasured) printf -- "- unmeasured: \`%s\` (\`%s\`) — %s\n" "$n" "$s" "$mag" ;;
     unsampled)  printf -- "- unsampled: \`%s\` surface — %s\n" "$s" "$mag" ;;
     # An unknown finding type renders VISIBLY — never silently dropped from
     # the report/comment it was flagged into.
-    *)          printf -- "- %s: \`%s\` (\`%s\`) — %s\n" "$t" "$dn" "$s" "$mag" ;;
+    *)          printf -- "- %s: \`%s\` (\`%s\`) — %s\n" "$t" "$n" "$s" "$mag" ;;
   esac
 }
 
@@ -436,16 +467,15 @@ fline() {
   printf '| required check | surface | n | p50 (s) | p90 (s) | p90 dur (s) | bound (s) | goal (s) |\n'
   printf '|---|---|---|---|---|---|---|---|\n'
   for n in "${REQNAMES[@]}"; do
-    display_n="$n"
     for ev in pull_request merge_group; do
       row="${ROW[$n|$ev]:-}"
       if [[ "$ev" == pull_request ]]; then goal=$GOAL_PR_S; else goal=$GOAL_MQ_S; fi
       bound="—"; [[ -n "${BPR[$n]+x}" ]] && { [[ "$ev" == pull_request ]] && bound="${BPR[$n]}" || bound="${BMQ[$n]}"; }
       if [[ -n "$row" ]]; then
         IFS=$'\t' read -r rc rp50 rp90 rd90 <<<"$row"
-        printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' "$display_n" "$ev" "$rc" "$rp50" "$rp90" "$rd90" "$bound" "$goal"
+        printf '| %s | %s | %s | %s | %s | %s | %s | %s |\n' "$n" "$ev" "$rc" "$rp50" "$rp90" "$rd90" "$bound" "$goal"
       else
-        printf '| %s | %s | 0 | — | — | — | %s | %s |\n' "$display_n" "$ev" "$bound" "$goal"
+        printf '| %s | %s | 0 | — | — | — | %s | %s |\n' "$n" "$ev" "$bound" "$goal"
       fi
     done
   done
@@ -528,7 +558,7 @@ if [[ -n "$tracker" ]]; then
          + [$i.comments[] | select(((.author.login // "") | bot)
              and ((.body // "") | contains($p))) | .body])
       | map(select(contains($p))) | last // ""
-      | (capture($p + "(?<h>[0-9a-f]{40})") | .h) // ""' 2>/dev/null)" || {
+      | (capture("(?m)^" + $p + "(?<h>[0-9a-f]{40}) -->$") | .h) // ""' 2>/dev/null)" || {
     echo "::error::could not evaluate the sentinel state of #${tracker}" >&2; exit 3; }
 fi
 

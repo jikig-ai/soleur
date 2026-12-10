@@ -344,7 +344,7 @@ ROWS_UNIT=blocks
 # 20 q, 21 r, 22 s, 23 t, 24 u, 25 x, 26 w, 27 v, 28 y/z, 29 z8, 30 sc, 31 sc9,
 # 32 t1-t10/m*, 33 p1-p6/m4, 34 q1-q4/m6, 35 q7-q9, 36 tg, 37 th, 38 th6*/th8.
 ROWS_COUNT_VAR=cases
-ROWS_BLOCK_CASES=( 1 1 1 1 1 1 1 1 1 1 1 4 1 19 2 3 1 1 1 1 1 2 1 2 1 2 2 11 1 8 1 18 7 9 3 5 4 4 )
+ROWS_BLOCK_CASES=( 1 1 1 1 1 1 1 1 1 1 1 4 1 19 2 3 1 1 1 1 1 2 1 2 1 2 2 11 1 8 1 18 7 10 3 5 4 4 )
 # shellcheck source=scripts/lib/rows-range.sh
 source "$REPO_ROOT/scripts/lib/rows-range.sh"
 rows_parse_args "$@"
@@ -3117,6 +3117,19 @@ if [[ "$_f2b_rows" == "1" ]]; then
   pass "f2b: scripts/test-affected-kb-consumers selects on a knowledge-base path with class edge:declared"
 else
   fail "f2b: expected kb-consumers selected=1 edge:declared on a kb path; got $_f2b_rows"
+fi
+
+# f2c: the wallclock-bounds TSV is a declared edge of the canonical-parity suite.
+#      This is the regression pin for #12885: a TSV-only diff must select the
+#      pre-merge parity guard even if the visible-operand derivation is refactored.
+cases=$((cases + 1))
+_f2c=$(cd "$REPO_ROOT" && env $ENV_SCRUB SOLEUR_DISABLE_SESSION_STATE=1 TEST_GROUP=all \
+  bash "$RUNNER" --print-selection --paths=scripts/required-check-wallclock-bounds.tsv 2>/dev/null) || true
+_f2c_rows=$(grep -cF "AFFECTED_SELECTED"$'\t'"plugins/soleur/test/required-checks-canonical-parity.test.sh"$'\t'"1"$'\t'"edge:declared"$'\t' <<<"$_f2c" || true)
+if [[ "$_f2c_rows" == "1" ]]; then
+  pass "f2c: required-checks canonical parity selects on a wallclock-bounds TSV path"
+else
+  fail "f2c: expected canonical-parity selected=1 edge:declared on the bounds TSV; got $_f2c_rows"
 fi
 
 # m6: the paths override is dead — q2's selection must now be empty.

@@ -360,18 +360,20 @@ assert_eq "$ss_v" "$hook_rv" "(5i) secret-scan.yml version == git-commit-secret-
 assert_eq "$ss_v" "$prd_rv"  "(5j) secret-scan.yml version == code-to-prd.sh remediation"
 echo ""
 
-# --- Test 6: parser logic-parity across all three copies --------------------
-# The leading-`#`-only required-checks.txt parser is replicated in three files:
+# --- Test 6: parser logic-parity across all four copies ---------------------
+# The leading-`#`-only required-checks.txt parser is replicated in four files:
 # the lint, the ACTION run block (the copy that actually posts checks in CI, and
-# is exercised by no behavioral test), and parse_ci_required above. A revert of
-# any copy to the truncating inline `${var%%#*}` comment strip would re-introduce
-# the #6049 stall on `waiver discipline (issue:#NNN trailer)` silently. Pin the
-# comment-rule invariant across all three: leading-`#` present, `%%#*` absent.
+# is exercised by no behavioral test), the wallclock watch's ingestion copy, and
+# parse_ci_required above. A revert of any copy to the truncating inline
+# `${var%%#*}` comment strip would re-introduce the #6049 stall on
+# `waiver discipline (issue:#NNN trailer)` silently. Pin the comment-rule
+# invariant across all four: leading-`#` present, `%%#*` absent.
 
-echo "Test 6: all 3 required-checks parsers use leading-#-only (no #-truncation)"
+echo "Test 6: all 4 required-checks parsers use leading-#-only (no #-truncation)"
 PARSER_FILES=(
   "$ACTION_YML"
   "$REPO_ROOT/scripts/lint-bot-synthetic-completeness.sh"
+  "$REPO_ROOT/scripts/watch-wallclock-p90-11774.sh"
   "${BASH_SOURCE[0]}"
 )
 for f in "${PARSER_FILES[@]}"; do
@@ -1637,6 +1639,9 @@ def read_lines(path, label):
     except OSError as exc:
         errors.append("unreadable %s: %s" % (label, exc))
         return []
+    if b"\0" in data:
+        errors.append("NUL byte in %s — shell measurement keys cannot represent it" % label)
+        return []
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError as exc:
@@ -1653,6 +1658,9 @@ def parse_required(path):
             continue
         if "\t" in name:
             errors.append("malformed normalized required line %d: tab in check name: %s" % (lineno, display(name)))
+            continue
+        if name.startswith("#") or name != trim(name):
+            errors.append("unsupported normalized required line %d: check name cannot be represented in the bounds TSV (leading '#' or ASCII edge whitespace): %s" % (lineno, display(name)))
             continue
         if name in seen:
             errors.append("duplicate required-check row: %s" % display(name))
@@ -1691,7 +1699,7 @@ def parse_bounds(path):
         if not number.match(pr_bound) or not number.match(mq_bound) or not margin_re.match(margin):
             errors.append("malformed bounds line %d: unparsable number for %s" % (lineno, display(name)))
             valid = False
-        elif int(pr_bound) == 0 or int(mq_bound) == 0:
+        elif pr_bound.strip("0") == "" or mq_bound.strip("0") == "":
             errors.append("malformed bounds line %d: bound must be > 0 for %s" % (lineno, display(name)))
             valid = False
         elif float(margin) >= 2:
@@ -1933,7 +1941,7 @@ import sys
 open(sys.argv[1], "wb").write(b"ab\x00cd\n")
 PYFIX
 assert_parity_red "(13as) NUL-bearing required input exits red" "$TMP/wreq-nul.txt" "$TMP/wbnd-base.tsv"
-assert_contains "$PARITY_OUT" "NUL" "(13at) NUL-bearing required input is diagnosed"
+assert_contains "$PARITY_OUT" "required-checks population contains a NUL byte" "(13at) NUL-bearing required input is diagnosed"
 
 printf 'alpha check' > "$TMP/wreq-unterminated.txt"
 assert_parity_red "(13au) unterminated final required row exits red" "$TMP/wreq-unterminated.txt" "$TMP/wbnd-base.tsv"
@@ -1961,6 +1969,77 @@ else
 fi
 assert_contains "$PARITY_OUT" "required-only: z  unbound" "(13ap) sanitized hostile offender remains readable"
 
+# Embedded carriage returns are key data, not record separators. The positive
+# control proves an exact CR-bearing pair remains one row on each side; the
+# negative control proves CR cannot forge separate `evil` / `realcheck` rows.
+python3 - "$TMP" <<'PY'
+import sys
+root = sys.argv[1]
+name = "evil" + chr(0x0d) + "realcheck"
+open(root + "/wreq-cr.txt", "w", encoding="utf-8", newline="").write(name + "\n")
+open(root + "/wbnd-cr-exact.tsv", "w", encoding="utf-8", newline="").write(name + "\t600\t600\t0.30\n")
+open(root + "/wbnd-cr-split.tsv", "w", encoding="utf-8", newline="").write(
+    "evil\t600\t600\t0.30\nrealcheck\t600\t600\t0.30\n"
+)
+PY
+cr_exact_out=""
+if cr_exact_out=$(wallclock_required_bounds_parity "$TMP/wreq-cr.txt" "$TMP/wbnd-cr-exact.tsv" 2>&1); then
+  echo "  PASS: (13aw) exact CR-bearing key pair is green"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (13aw) exact CR-bearing key pair should be green: $cr_exact_out"
+  FAIL=$((FAIL + 1))
+fi
+assert_contains "$cr_exact_out" "PARITY_OK required=1 bounds=1" "(13ax) CR positive-control count is exact"
+assert_parity_red "(13ay) CR cannot forge separate rows exits red" "$TMP/wreq-cr.txt" "$TMP/wbnd-cr-split.tsv"
+assert_contains "$PARITY_OUT" "required-only: evil realcheck" "(13az) CR-bearing offender remains one sanitized logical key"
+
+# Field-specific schema mutations: MQ and margin validation are independent
+# branches, not passengers on the PR-bound fixtures above.
+printf 'alpha check\t600\tnonsense\t0.30\n' > "$TMP/wbnd-mq-nonnumeric.tsv"
+assert_parity_red "(13ba) nonnumeric MQ bound exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-mq-nonnumeric.tsv"
+assert_contains "$PARITY_OUT" "unparsable number" "(13bb) nonnumeric MQ bound is diagnosed"
+printf 'alpha check\t600\t0\t0.30\n' > "$TMP/wbnd-mq-zero.tsv"
+assert_parity_red "(13bc) zero MQ bound exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-mq-zero.tsv"
+assert_contains "$PARITY_OUT" "bound must be > 0" "(13bd) zero MQ bound is diagnosed"
+printf 'alpha check\t600\t600\tnonsense\n' > "$TMP/wbnd-margin-nonnumeric.tsv"
+assert_parity_red "(13be) nonnumeric margin exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-margin-nonnumeric.tsv"
+assert_contains "$PARITY_OUT" "unparsable number" "(13bf) nonnumeric margin is diagnosed"
+
+# Oversized positive integers are lexical data. Python's integer-string digit
+# cap must not turn schema validation into a traceback, and zeroness is a
+# string property rather than a host-width conversion.
+python3 - "$TMP" <<'PY'
+import sys
+root = sys.argv[1]
+huge = "9" * 5000
+data = open(root + "/wbnd-base.tsv", encoding="utf-8").read()
+data = data.replace("alpha check\t600\t600\t0.30", "alpha check\t" + huge + "\t600\t0.30", 1)
+open(root + "/wbnd-oversized.tsv", "w", encoding="utf-8").write(data)
+PY
+oversized_out=""
+if oversized_out=$(wallclock_required_bounds_parity "$TMP/wreq-base.txt" "$TMP/wbnd-oversized.tsv" 2>&1); then
+  echo "  PASS: (13bg) oversized positive integer bound is green"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (13bg) oversized positive integer bound should be green: $oversized_out"
+  FAIL=$((FAIL + 1))
+fi
+assert_contains "$oversized_out" "PARITY_OK required=5 bounds=5" "(13bh) oversized positive-control count is exact"
+
+# Names that the logical required parser can represent but the bounds grammar
+# cannot must fail with a dedicated schema diagnostic, not as perpetual drift.
+printf '"#hash-leading"\n" edge spaced "\n' > "$TMP/wreq-unsupported.txt"
+assert_parity_red "(13bi) unrepresentable logical names exit red" "$TMP/wreq-unsupported.txt" "$TMP/wbnd-base.tsv"
+assert_contains "$PARITY_OUT" "cannot be represented in the bounds TSV" "(13bj) unrepresentable logical names are diagnosed"
+
+python3 - "$TMP/wbnd-nul.tsv" <<'PYFIX'
+import sys
+open(sys.argv[1], "wb").write(b"bad\x00key\t600\t600\t0.30\n")
+PYFIX
+assert_parity_red "(13bk) NUL-bearing bounds input exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-nul.tsv"
+assert_contains "$PARITY_OUT" "NUL byte in bounds TSV" "(13bl) NUL-bearing bounds input is diagnosed"
+
 echo ""
 
-print_results 200
+print_results 218
