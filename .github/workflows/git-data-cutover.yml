@@ -485,17 +485,7 @@ jobs:
           [[ "$live_eval" == "ok" ]] || fail liveness_unproven "no qualifying post-boot liveness event on soleur-git-data (${live_eval}: needs a state=ok row newer than the newest boot_complete and under 900s old). A stale or pre-boot event describes a previous host, not the one the flip would freeze. Wait for the liveness timer's next emit (10 min) or investigate the emit path; never force past a dark host."
           echo "liveness precondition clear: heartbeat up; post-boot state=ok row present (verdict basis: ${live_eval})."
 
-      # --- SSH access path (all host-touching modes) --------------------------------
-      - name: CF Tunnel SSH bridge
-        if: steps.confirm.outputs.mode != 'redeploy' && steps.flag_precheck.outputs.nothing_to_rollback != '1'
-        uses: ./.github/actions/cf-tunnel-ssh-bridge
-        with:
-          doppler-token: ${{ secrets.DOPPLER_TOKEN }}
-          infra-dir: ${{ env.INFRA_DIR }}
-          cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
-          cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}
-          server-ip: ${{ env.WEB_HOST_PRIVATE_IP }}
-
+      # --- SSH access path (all host-touching modes): the root key first, then the bridge ---------
       - name: Fetch git-data root key
         id: key_fetch
         if: steps.confirm.outputs.mode != 'redeploy' && steps.flag_precheck.outputs.nothing_to_rollback != '1'
@@ -532,85 +522,20 @@ jobs:
           fi
           echo "git-data root key fetched."
 
-      - name: Write git-data ssh_config
-        id: ssh_config
+      - name: CF Tunnel SSH bridge
         if: steps.confirm.outputs.mode != 'redeploy' && steps.flag_precheck.outputs.nothing_to_rollback != '1'
-        run: |
-          set -euo pipefail
-          cfg="$RUNNER_TEMP/gd-ssh-config"
-          key="$RUNNER_TEMP/gd-root-key"
-          kh="$RUNNER_TEMP/gd-known-hosts"
-          gd_pin="$RUNNER_TEMP/git-data.pin"
-          web_pin="$GITHUB_WORKSPACE/apps/web-platform/infra/web-1-ssh-host-key.pub"
-          writer="$GITHUB_WORKSPACE/.github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh"
-          if [[ -z "${CI_SSH_KEYFILE:-}" || ! -s "$CI_SSH_KEYFILE" || ! -s "$key" ]]; then
-            echo "::error title=git-data-cutover ssh_config::verdict=ssh_config_key_absent"
-            exit 1
-          fi
-          if [[ ! -s "$gd_pin" ]]; then
-            echo "::error title=git-data-cutover ssh_config::verdict=git_data_host_key_unavailable reason=absent"
-            exit 1
-          fi
-          for p in "$cfg" "$key" "$CI_SSH_KEYFILE" "$kh"; do
-            if ! [[ "$p" =~ ^/[A-Za-z0-9/_.-]+$ ]]; then
-              echo "::error title=git-data-cutover ssh_config::verdict=ssh_config_path_unsafe"
-              exit 1
-            fi
-          done
-          rm -f "$kh"
-          if ! bash "$writer" web-1 "$web_pin" "$kh"; then
-            echo "::error title=git-data-cutover ssh_config::verdict=web_1_host_key_invalid"
-            exit 1
-          fi
-          if ! bash "$writer" git-data "$gd_pin" "$kh"; then
-            echo "::error title=git-data-cutover ssh_config::verdict=git_data_host_key_unavailable reason=invalid"
-            exit 1
-          fi
-          if [[ ! -s "$kh" ]]; then
-            echo "::error title=git-data-cutover ssh_config::verdict=known_hosts_empty"
-            exit 1
-          fi
-          umask 077
-          cat > "$cfg" <<EOF
-          Host 10.0.1.10
-            User root
-            IdentityFile ${CI_SSH_KEYFILE}
-            IdentitiesOnly yes
-            BatchMode yes
-            ConnectTimeout 10
-            LogLevel INFO
-            ForwardAgent no
-            ClearAllForwardings yes
-            PermitLocalCommand no
-            ControlPath none
-            UpdateHostKeys no
-            StrictHostKeyChecking yes
-            UserKnownHostsFile ${kh}
-            GlobalKnownHostsFile /dev/null
-            HostKeyAlias web-1
-            HostKeyAlgorithms ecdsa-sha2-nistp256
-
-          Host 10.0.1.20
-            User root
-            IdentityFile ${key}
-            ProxyCommand ssh -F ${cfg} -W 10.0.1.20:22 10.0.1.10
-            IdentitiesOnly yes
-            BatchMode yes
-            ConnectTimeout 20
-            LogLevel INFO
-            ForwardAgent no
-            ClearAllForwardings yes
-            PermitLocalCommand no
-            ControlPath none
-            UpdateHostKeys no
-            StrictHostKeyChecking yes
-            UserKnownHostsFile ${kh}
-            GlobalKnownHostsFile /dev/null
-            HostKeyAlias git-data
-            HostKeyAlgorithms ssh-ed25519
-          EOF
-          echo "ssh_config written."
-
+        uses: ./.github/actions/cf-tunnel-ssh-bridge
+        with:
+          doppler-token: ${{ secrets.DOPPLER_TOKEN }}
+          infra-dir: ${{ env.INFRA_DIR }}
+          cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
+          cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}
+          server-ip: ${{ env.WEB_HOST_PRIVATE_IP }}
+          # R8 (#12867 J-a): ONE generated, pinned ssh_config serves WEB_HOST_SSH and GIT_DATA_SSH. The root key
+          # (fetched above) and the precheck's pin give git-data its own block (its own alias, ED25519 pin and
+          # key), reached through `Host jump` (web-1 today, under its own pin). The bridge exports GIT_DATA_SSH.
+          git-data-key: ${{ runner.temp }}/gd-root-key
+          git-data-pin: ${{ runner.temp }}/git-data.pin
       # --- proof verb (all modes; on flip it is precondition 8 + the proof-before-freeze
       #     ordering: the probe chain proves the store before the freeze writes to it) ---
       - name: Host-side proof (access gate + store probes + fence)
@@ -622,7 +547,6 @@ jobs:
         if: (steps.confirm.outputs.mode == 'proof' || steps.confirm.outputs.mode == 'flip') && steps.flag_precheck.outputs.nothing_to_rollback != '1'
         env:
           WEB_HOSTS: ${{ env.WEB_HOST_PRIVATE_IP }}
-          GIT_DATA_SSH: ssh -F ${{ runner.temp }}/gd-ssh-config
           MODE: proof
           CUTOVER_LINEAGE: cutover-${{ github.run_id }}
           # The container probe (worktree root writable by uid 1001, git-data reachable from INSIDE the app container) is the flip's
@@ -638,7 +562,6 @@ jobs:
         if: steps.confirm.outputs.mode == 'refs_assert' && steps.flag_precheck.outputs.nothing_to_rollback != '1'
         env:
           WEB_HOSTS: ${{ env.WEB_HOST_PRIVATE_IP }}
-          GIT_DATA_SSH: ssh -F ${{ runner.temp }}/gd-ssh-config
           MODE: refs_assert
         run: bash apps/web-platform/infra/git-data-cutover.sh
 
@@ -647,7 +570,6 @@ jobs:
         if: steps.confirm.outputs.mode == 'flip'
         env:
           WEB_HOSTS: ${{ env.WEB_HOST_PRIVATE_IP }}
-          GIT_DATA_SSH: ssh -F ${{ runner.temp }}/gd-ssh-config
           MODE: freeze
           CUTOVER_LINEAGE: cutover-${{ github.run_id }}
         run: |
@@ -758,7 +680,6 @@ jobs:
         if: (steps.confirm.outputs.mode == 'flip' || steps.confirm.outputs.mode == 'rollback' || steps.confirm.outputs.mode == 'unfreeze') && steps.flag_precheck.outputs.nothing_to_rollback != '1'
         env:
           WEB_HOSTS: ${{ env.WEB_HOST_PRIVATE_IP }}
-          GIT_DATA_SSH: ssh -F ${{ runner.temp }}/gd-ssh-config
           MODE: unfreeze
           # lineage input clears a STRANDED sentinel: a flip that died mid-window left a
           # sentinel writing cutover-<that run's id>; this dispatch has a different id, so
@@ -786,7 +707,6 @@ jobs:
         if: (steps.confirm.outputs.mode == 'flip' || steps.confirm.outputs.mode == 'rollback') && steps.flag_precheck.outputs.nothing_to_rollback != '1' && (steps.unfreeze.outcome == 'success' || steps.unfreeze.outputs.gc_timer_failed == '1') && !cancelled()
         env:
           WEB_HOSTS: ${{ env.WEB_HOST_PRIVATE_IP }}
-          GIT_DATA_SSH: ssh -F ${{ runner.temp }}/gd-ssh-config
           MODE: probe
           CUTOVER_LINEAGE: cutover-${{ github.run_id }}
         run: bash apps/web-platform/infra/git-data-cutover.sh
@@ -824,7 +744,6 @@ jobs:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
           DOPPLER_TOKEN_GIT_DATA_FLAG: ${{ secrets.DOPPLER_TOKEN_GIT_DATA_FLAG }}
           WEB_HOSTS: ${{ env.WEB_HOST_PRIVATE_IP }}
-          GIT_DATA_SSH: ssh -F ${{ runner.temp }}/gd-ssh-config
           WEB_HOST_PRIVATE_IPS: ${{ env.WEB_HOST_PRIVATE_IPS }}
         run: |
           set +e
@@ -931,31 +850,19 @@ jobs:
       - name: Tear down cloudflared SSH bridge
         if: always()
         shell: bash
+        # The bridge's own teardown.sh (T9, #12867 J-a): the recorded NAT rules (none in bash mode),
+        # cloudflared, the CI keyfile, the generated ssh_config and its known_hosts. The git-data root key
+        # and the precheck's pin are this job's own scratch, shredded here.
         run: |
           set +e
-          if [[ -n "${SERVER_IP:-}" ]]; then
-            sudo iptables -t nat -D OUTPUT -d "$SERVER_IP" -p tcp --dport 22 \
-              -j REDIRECT --to-ports 2222 2>/dev/null || true
-          fi
-          if [[ -n "${CLOUDFLARED_PID:-}" ]]; then
-            kill "$CLOUDFLARED_PID" 2>/dev/null || true
-          fi
-          if [[ -n "${CI_SSH_KEYFILE:-}" && -f "$CI_SSH_KEYFILE" ]]; then
-            shred -u "$CI_SSH_KEYFILE" 2>/dev/null || true
-          fi
-          if [[ -f "$RUNNER_TEMP/gd-root-key" ]]; then
-            shred -u "$RUNNER_TEMP/gd-root-key" 2>/dev/null || true
-          fi
-          if [[ -f "$RUNNER_TEMP/gd-ssh-config" ]]; then
-            shred -u "$RUNNER_TEMP/gd-ssh-config" 2>/dev/null || true
-          fi
-          for f in "$RUNNER_TEMP/gd-known-hosts" "$RUNNER_TEMP/git-data.pin"; do
+          bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh
+          for f in "$RUNNER_TEMP/gd-root-key" "$RUNNER_TEMP/git-data.pin"; do
             if [[ -f "$f" ]]; then
               chmod u+w "$f" 2>/dev/null || true
               shred -u "$f" 2>/dev/null || true
             fi
           done
-          if [[ -f /tmp/cloudflared.log ]]; then tail -n 200 /tmp/cloudflared.log || true; fi
+          exit 0
       - name: Run summary
         if: always()
         env:
@@ -1087,7 +994,7 @@ jobs:
       # the script), and no rollback ran after the stamp (the interim guard; it backs up the rollback arm's stamp clear, #10297, until that is proven).
       # separated: the flag is exactly false/unset and there is no stamp; the run-record scan below must read store_clean.
       # wipe_check reports the verdict it WOULD have returned and exits 0. snapshot_clear runs this step in pin_only mode
-      # ONLY to write the git-data host-key pin the ssh_config step requires; it evaluates no predicate.
+      # ONLY to write the git-data host-key pin the bridge's git-data-pin input requires; it evaluates no predicate.
       - name: Flag, soak and rollback-recency precheck (W3)
         id: wipe_flag_precheck
         env:
@@ -1103,7 +1010,7 @@ jobs:
           cat "$RUNNER_TEMP/precheck.out"
           if [[ "$rc" -ne 0 ]]; then exit "$rc"; fi
           if [[ "$WIPE_MODE" == "snapshot_clear" ]]; then
-            # pin_only: no variant and no predicate. The ssh_config step below refuses without the pin, so prove it was written.
+            # pin_only: no variant and no predicate. The bridge's generator refuses without the pin, so prove it was written.
             if ! grep -qE '^git_data_pin=present fp=SHA256:' "$RUNNER_TEMP/precheck.out"; then
               echo "::error title=git-data-wipe::verdict=git_data_host_key_unavailable reason=pin_not_written"
               exit 5
@@ -1304,18 +1211,7 @@ jobs:
           echo "row_epoch=$row_epoch" >> "$GITHUB_OUTPUT"
           echo "boot read ok: $v"
 
-      # --- SSH access path (the same three steps as the cutover job; wipe_finish needs it only when the volume is detached) ---
-      - name: CF Tunnel SSH bridge
-        id: wipe_bridge
-        if: steps.wipe_confirm.outputs.mode != 'wipe_finish' || steps.wipe_identity.outputs.volume_state == 'detached'
-        uses: ./.github/actions/cf-tunnel-ssh-bridge
-        with:
-          doppler-token: ${{ secrets.DOPPLER_TOKEN }}
-          infra-dir: ${{ env.INFRA_DIR }}
-          cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
-          cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}
-          server-ip: ${{ env.WEB_HOST_PRIVATE_IP }}
-
+      # --- SSH access path (the same two steps as the cutover job, root key first; wipe_finish needs it only when the volume is detached) ---
       - name: Fetch git-data root key
         id: wipe_key_fetch
         if: steps.wipe_confirm.outputs.mode != 'wipe_finish' || steps.wipe_identity.outputs.volume_state == 'detached'
@@ -1349,85 +1245,21 @@ jobs:
           fi
           echo "git-data root key fetched."
 
-      - name: Write git-data ssh_config
-        id: wipe_ssh_config
+      - name: CF Tunnel SSH bridge
+        id: wipe_bridge
         if: steps.wipe_confirm.outputs.mode != 'wipe_finish' || steps.wipe_identity.outputs.volume_state == 'detached'
-        run: |
-          set -euo pipefail
-          cfg="$RUNNER_TEMP/gd-ssh-config"
-          key="$RUNNER_TEMP/gd-root-key"
-          kh="$RUNNER_TEMP/gd-known-hosts"
-          gd_pin="$RUNNER_TEMP/git-data.pin"
-          web_pin="$GITHUB_WORKSPACE/apps/web-platform/infra/web-1-ssh-host-key.pub"
-          writer="$GITHUB_WORKSPACE/.github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh"
-          if [[ -z "${CI_SSH_KEYFILE:-}" || ! -s "$CI_SSH_KEYFILE" || ! -s "$key" ]]; then
-            echo "::error title=git-data-wipe ssh_config::verdict=ssh_config_key_absent"
-            exit 1
-          fi
-          if [[ ! -s "$gd_pin" ]]; then
-            echo "::error title=git-data-wipe ssh_config::verdict=git_data_host_key_unavailable reason=absent"
-            exit 1
-          fi
-          for p in "$cfg" "$key" "$CI_SSH_KEYFILE" "$kh"; do
-            if ! [[ "$p" =~ ^/[A-Za-z0-9/_.-]+$ ]]; then
-              echo "::error title=git-data-wipe ssh_config::verdict=ssh_config_path_unsafe"
-              exit 1
-            fi
-          done
-          rm -f "$kh"
-          if ! bash "$writer" web-1 "$web_pin" "$kh"; then
-            echo "::error title=git-data-wipe ssh_config::verdict=web_1_host_key_invalid"
-            exit 1
-          fi
-          if ! bash "$writer" git-data "$gd_pin" "$kh"; then
-            echo "::error title=git-data-wipe ssh_config::verdict=git_data_host_key_unavailable reason=invalid"
-            exit 1
-          fi
-          if [[ ! -s "$kh" ]]; then
-            echo "::error title=git-data-wipe ssh_config::verdict=known_hosts_empty"
-            exit 1
-          fi
-          umask 077
-          cat > "$cfg" <<EOF
-          Host 10.0.1.10
-            User root
-            IdentityFile ${CI_SSH_KEYFILE}
-            IdentitiesOnly yes
-            BatchMode yes
-            ConnectTimeout 10
-            LogLevel INFO
-            ForwardAgent no
-            ClearAllForwardings yes
-            PermitLocalCommand no
-            ControlPath none
-            UpdateHostKeys no
-            StrictHostKeyChecking yes
-            UserKnownHostsFile ${kh}
-            GlobalKnownHostsFile /dev/null
-            HostKeyAlias web-1
-            HostKeyAlgorithms ecdsa-sha2-nistp256
-
-          Host 10.0.1.20
-            User root
-            IdentityFile ${key}
-            ProxyCommand ssh -F ${cfg} -W 10.0.1.20:22 10.0.1.10
-            IdentitiesOnly yes
-            BatchMode yes
-            ConnectTimeout 20
-            LogLevel INFO
-            ForwardAgent no
-            ClearAllForwardings yes
-            PermitLocalCommand no
-            ControlPath none
-            UpdateHostKeys no
-            StrictHostKeyChecking yes
-            UserKnownHostsFile ${kh}
-            GlobalKnownHostsFile /dev/null
-            HostKeyAlias git-data
-            HostKeyAlgorithms ssh-ed25519
-          EOF
-          echo "ssh_config written."
-
+        uses: ./.github/actions/cf-tunnel-ssh-bridge
+        with:
+          doppler-token: ${{ secrets.DOPPLER_TOKEN }}
+          infra-dir: ${{ env.INFRA_DIR }}
+          cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
+          cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}
+          server-ip: ${{ env.WEB_HOST_PRIVATE_IP }}
+          # R8 (#12867 J-a): ONE generated, pinned ssh_config serves WEB_HOST_SSH and GIT_DATA_SSH. The root key
+          # (fetched above) and the precheck's pin give git-data its own block (its own alias, ED25519 pin and
+          # key), reached through `Host jump` (web-1 today, under its own pin). The bridge exports GIT_DATA_SSH.
+          git-data-key: ${{ runner.temp }}/gd-root-key
+          git-data-pin: ${{ runner.temp }}/git-data.pin
       # snapshot_clear: ONE ssh session that removes a LEFTOVER throwaway snapshot (A1, 2026-10-15; CTO follow-up ruling).
       # It runs for no other mode, needs no Tier-B credential and makes no provider WRITE (the W4 identity step reads the provider with the read-only token): the host verb proves the
       # leftover is the one the listing makes (origin = the typed device, a loop-backed COW and a mount under the pinned
@@ -1437,7 +1269,6 @@ jobs:
         if: steps.wipe_confirm.outputs.mode == 'snapshot_clear'
         env:
           WEB_HOSTS: ${{ env.WEB_HOST_PRIVATE_IP }}
-          GIT_DATA_SSH: ssh -F ${{ runner.temp }}/gd-ssh-config
           MODE: wipe_assert
           WIPE_PHASE: clear
         run: |
@@ -1460,7 +1291,6 @@ jobs:
         if: steps.wipe_confirm.outputs.mode != 'snapshot_clear' && (steps.wipe_confirm.outputs.mode != 'wipe_finish' || steps.wipe_identity.outputs.volume_state == 'detached')
         env:
           WEB_HOSTS: ${{ env.WEB_HOST_PRIVATE_IP }}
-          GIT_DATA_SSH: ssh -F ${{ runner.temp }}/gd-ssh-config
           MODE: wipe_assert
           WIPE_PHASE: ${{ steps.wipe_confirm.outputs.mode == 'wipe_finish' && 'finish' || 'pre' }}
           WIPE_LISTING: ${{ steps.wipe_confirm.outputs.mode != 'wipe_finish' && 'run' || 'skip' }}
@@ -1597,7 +1427,6 @@ jobs:
         if: steps.wipe_confirm.outputs.mode == 'wipe' || (steps.wipe_confirm.outputs.mode == 'wipe_finish' && steps.wipe_identity.outputs.volume_state == 'detached')
         env:
           WEB_HOSTS: ${{ env.WEB_HOST_PRIVATE_IP }}
-          GIT_DATA_SSH: ssh -F ${{ runner.temp }}/gd-ssh-config
           WIPE_PHASE: ${{ steps.wipe_confirm.outputs.mode == 'wipe_finish' && 'finish' || 'post_detach' }}
         run: |
           case "$-" in *x*) echo "::error::xtrace refused on a credential-bearing step (#7797)"; exit 78;; esac
@@ -1730,25 +1559,23 @@ jobs:
       - name: Tear down the SSH bridge and scratch (W13)
         id: wipe_teardown
         if: always()
+        # Both commands run under env -i with every variable written NAME="${NAME:-}" and neither can fail the
+        # step, so an early refusal (the bridge never ran) cannot add a second red step or turn a green delete
+        # into VOLUME_DELETED_TEARDOWN_FAILED. First the bridge's own teardown.sh (T9, #12867 J-a) with the
+        # five variables the bridge recorded, PATH and HOME; then this job's scratch (the root key, the pin,
+        # the wipe record and the boot/W10 reads).
         run: |
-          exec env -i PATH="$PATH" HOME="$HOME" RUNNER_TEMP="${RUNNER_TEMP:-}" SERVER_IP="${SERVER_IP:-}" CLOUDFLARED_PID="${CLOUDFLARED_PID:-}" CI_SSH_KEYFILE="${CI_SSH_KEYFILE:-}" \
+          env -i PATH="$PATH" HOME="$HOME" BRIDGE_NAT_RULES="${BRIDGE_NAT_RULES:-}" JUMP_FORWARD_PID="${JUMP_FORWARD_PID:-}" \
+            CLOUDFLARED_PID="${CLOUDFLARED_PID:-}" CI_SSH_KEYFILE="${CI_SSH_KEYFILE:-}" BRIDGE_SSH_CONFIG="${BRIDGE_SSH_CONFIG:-}" \
+            bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh || true
+          exec env -i PATH="$PATH" HOME="$HOME" RUNNER_TEMP="${RUNNER_TEMP:-}" \
             bash -c 'set +e
-          if [[ -n "${SERVER_IP:-}" ]]; then
-            sudo iptables -t nat -D OUTPUT -d "$SERVER_IP" -p tcp --dport 22 -j REDIRECT --to-ports 2222 2>/dev/null || true
-          fi
-          if [[ -n "${CLOUDFLARED_PID:-}" ]]; then
-            kill "$CLOUDFLARED_PID" 2>/dev/null || true
-          fi
-          if [[ -n "${CI_SSH_KEYFILE:-}" && -f "$CI_SSH_KEYFILE" ]]; then
-            shred -u "$CI_SSH_KEYFILE" 2>/dev/null || true
-          fi
-          for f in "$RUNNER_TEMP/gd-root-key" "$RUNNER_TEMP/gd-ssh-config" "$RUNNER_TEMP/gd-known-hosts" "$RUNNER_TEMP/git-data.pin" "$RUNNER_TEMP/git-data-wipe-record" "$RUNNER_TEMP/wipe-boot.rows" "$RUNNER_TEMP/wipe-boot.err" "$RUNNER_TEMP/wipe-w10.out"; do
+          for f in "$RUNNER_TEMP/gd-root-key" "$RUNNER_TEMP/git-data.pin" "$RUNNER_TEMP/git-data-wipe-record" "$RUNNER_TEMP/wipe-boot.rows" "$RUNNER_TEMP/wipe-boot.err" "$RUNNER_TEMP/wipe-w10.out"; do
             if [[ -f "$f" ]]; then
               chmod u+w "$f" 2>/dev/null || true
               shred -u "$f" 2>/dev/null || true
             fi
           done
-          if [[ -f /tmp/cloudflared.log ]]; then tail -n 200 /tmp/cloudflared.log || true; fi
           exit 0'
 
   # A failed, stranded or cancelled cutover must reach a human even when the cutover job itself

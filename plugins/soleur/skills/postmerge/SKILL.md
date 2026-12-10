@@ -405,8 +405,12 @@ merge proves nothing about it. Otherwise record `Sole-copy read-back: SKIPPED (n
 2. **Find the merge-SHA run and wait for it:**
    `gh run list --workflow apply-web-platform-infra.yml --commit <merge-sha> --limit 5 --json databaseId,status,conclusion`. An empty
    list right after the merge is retried (every 30 s, up to 10 min), not read as "no run". Watch the id under Monitor
-   (`gh run watch <id>`; never `run_in_background` polling), bounded to about 65 min (the job's `timeout-minutes` is 53, so keep the bound above it; plus queueing
-   on the shared concurrency group). `success` is read back. `cancelled`, `timed_out`, `startup_failure`, `skipped`,
+   (`gh run watch <id>`; never `run_in_background` polling) in two stages, because the queue wait and the run add up.
+   While its status is `queued`, `pending` or `waiting` it is behind the `terraform-apply-web-platform-host` concurrency
+   group: keep watching, with no cap beyond GitHub's own queue limit; if the wait is long, report which run holds the
+   group (`gh run list --status in_progress --limit 20 --json databaseId,workflowName,createdAt`; other workflows share
+   it). Once it is `in_progress`, bound the run at about 70 min from its start (job `timeout-minutes` 59 + notify 5 +
+   margin). This is the one statement of this watch bound; runbooks point here. `success` is read back. `cancelled`, `timed_out`, `startup_failure`, `skipped`,
    `failure` or no run within the bound mean **not delivered or superseded**: read back anyway (a merge-SHA run can be
    `cancelled` by the shared concurrency group and still have delivered); the read-back is the arbiter.
 3. **Run the read-back** from runbook `knowledge-base/engineering/operations/runbooks/inngest-luks-cutover-6894.md` §5c
@@ -437,7 +441,7 @@ gh issue create --label type/chore --milestone "Post-MVP / Later" \
    `gh workflow run apply-web-platform-infra.yml --ref main -f apply_target=manual-rerun -f reason='deliver sole-copy protection'`.
    After a go-ahead and the dispatch: note the newest run id first, then
    `gh run list --workflow apply-web-platform-infra.yml --event workflow_dispatch --limit 1 --json databaseId,status`
-   (an empty or unchanged id is stale: retry), watch it under Monitor bounded to about 65 min (above the apply job's 53-min ceiling), then read back again.
+   (an empty or unchanged id is stale: retry), watch it under Monitor as in step 2 (no cap while it is queued; about 70 min from its start once `in_progress`), then read back again.
    `success` is read back; `cancelled`, `timed_out`, `startup_failure`, `skipped` or no run within the bound mean not
    delivered or superseded: read back anyway, and if it is still `not-protected` recommend the dispatch again (go-ahead).
 6. **On a `protected` read-back that matches the expected word, and only while ADR-282's status is still `adopting`, file ONE tracking issue** so the status flip does not depend
@@ -489,6 +493,40 @@ drive-by edit to a SIBLING feature's in-flight spec — verify the dir belongs t
 edit (`git checkout origin/main -- <path>` then commit) rather than `git mv`-ing another feature's dir. Like Phases 5.6/5.7
 it never blocks the "done" verdict; the signal is for immediate operator attention, not rollback.
 
+## Phase 5.85: Plan agent-run post-merge steps
+
+Run the merged plan's `### Post-merge (agent-run, ...)` steps now, from a detached worktree of the merge commit (a full tree:
+scripts resolve sibling skills by relative path). Never use the PR worktree: it holds the branch tip, and session-start cleanup
+reaps it. [plan-agent-steps.sh](./scripts/plan-agent-steps.sh) `--run` finds the plan the merge added (else the one whose
+frontmatter `branch:` is `<branch>`), classifies every step, and only then execs each allowed one as an argv array (no shell,
+nothing expanded) with `HEADLESS_MODE=true` and stdin from /dev/null. It prints `no plan found`, `many: <paths>` or
+`plan=<path>` then `none`, `none (prose steps: run by hand)`, or per step `step=<n> run <cmd>`, its output prefixed `  | `, <!-- markdownlint-disable-line MD038 -->
+and `step=<n> rc=<rc>`, or `step=<n> skipped=<why> <cmd>`; then `ran=<k> failed=<f> skipped=<s>`. It exits non-zero, having
+run nothing, on a classifier error. The classifier is the installed one, run inside the merge tree; the plan and the steps come from that tree.
+Run this once:
+
+```bash
+(
+  start="$PWD"; d="$(mktemp -d "${TMPDIR:-/var/tmp}/pm-XXXXXX")" || { echo "classifier-error: mktemp failed"; exit 1; }
+  wt="$d/steps"; trap 'cd "$start"; git worktree remove --force "$wt" 2>/dev/null; rm -rf "$d"' EXIT
+  git worktree add --detach --quiet "$wt" <merge-sha> || { echo "classifier-error: worktree add failed"; exit 1; }
+  cd "$wt" || exit 1
+  bash "${CLAUDE_PLUGIN_ROOT}/skills/postmerge/scripts/plan-agent-steps.sh" --merge-sha <merge-sha> --pr <number> --branch <branch> --run \
+    || echo "classifier-error"
+)
+```
+
+Never retype a step, run a `skipped=` line by hand, or run the block twice. `classifier-error` is a blocking
+failure; so is each step with a non-zero rc: add it to Phase 5.9 `blocking_failures` (`status` becomes `fail`). A skip is
+not blocking but is never silently dropped: list each skipped step with its command and reason on the Phase 7 `Not run:`
+line, for the plan's owner. `many: <paths>`, `no plan found` and `none (prose steps: run by hand)` are not blocking and run
+nothing: headless, list them (the paths, or the prose section) on that report line; never guess a plan or run prose.
+**Deferral** is allowed only with a resume line naming a runnable full-tree location, verbatim:
+"create a detached worktree of origin/main and run from it; never extract single files, because scripts resolve sibling skills by relative path".
+Scope: only plans with a `### Post-merge (agent-run, ...)` heading and one runnable, self-contained command per fence line
+are run; scripts opt in with a `# postmerge-safe` header line plus a `SUBCOMMANDS` entry in the classifier (`--census` lists
+the marked set).
+
 ## Phase 5.9: Machine-readable verification artifact (BLOCKING for orchestrated children)
 
 Before the Phase 6 issue comment, write the postmerge result as atomic JSON. If `.soleur/orchestrated-child.json` exists in the child worktree, read `orchestrator_postmerge_path` from it and write exactly there. Otherwise write `.soleur/postmerge/pr-<number>-verification.json` in the current worktree. Create the parent directory first, write to a sibling temporary file, then rename. Never include secrets, signed URLs, bearer tokens, or raw transcripts.
@@ -531,6 +569,7 @@ gh issue comment <issue-number> --body "Post-merge verification complete for PR 
 - Live verification: <PASS/FAIL/CANT-RUN:reason/SKIPPED/UNVERIFIED:capability> (blocking in CI, #5463)
 - Sole-copy read-back: <protected/not-protected/volume-gone/read-failed/missing-token/no word/SKIPPED> (report-only, #9879)
 - KB archival read-back: <clean/verbatim rows> (report-only)
+- Plan agent-run post-merge steps: <as in Phase 7>; Not run: <as in Phase 7>
 - Verification artifact: <absolute-path> (status=<pass/fail>)
 "
 ```
@@ -561,6 +600,8 @@ Browser verification: <PASSED/SKIPPED/DELEGATED-TO-LIVE-VERIFY>
 Live verification: <PASS/FAIL/CANT-RUN:reason/SKIPPED/UNVERIFIED:capability> (blocking in CI, #5463)
 Sole-copy read-back: <protected/not-protected/volume-gone/read-failed/missing-token/no word/SKIPPED> (report-only, #9879)
 KB archival read-back: <clean/verbatim rows> (report-only)
+Plan agent-run post-merge steps: <ran=<k> failed=<f> skipped=<s> | none | none (prose steps: run by hand) | no plan found | many: <paths> | classifier-error>
+Not run: <each `step=<n> skipped=<why> <cmd>` verbatim | the many: paths | the prose section's steps | none> (for the plan's owner)
 Verification artifact: <absolute-path> (status=<pass/fail>)
 Feature-tweet draft: <path + "flip publish_date + status: scheduled to publish" / CATCH-UP: run soleur:feature-tweet #N / NONE — ineligible>
 ```

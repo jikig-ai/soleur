@@ -116,6 +116,27 @@ fi
 # a malformed payload yields no merge-detection and a clean exit 0 (#4600).
 CMD="$HOOK_CMD"
 
+# _deny_json <reason-jq-expr> [jq --arg ...] — the ONE place this hook builds a deny (F4). Every refusal
+# ends with lib/incidents.sh merge_disarm_hint's sentence when $CMD carries `--disable-auto`, so a refused
+# piped, chained or `$PR` disarm learns the bare form from whichever deny refused it (review evidence,
+# dirty tree, merge or push failure, session hold), not only the dirty-tree one (r13707 P1). The reason expression reads
+# the caller's --arg names; a hint failure costs the hint, never the deny. T-D5 asserts no
+# permissionDecisionReason exists outside this body. An optional `--tail <jq-expr>` right after the
+# reason goes AFTER the hint, so a refusal whose last sentence is an instruction to stop (the session
+# hold's "Then end your turn with exactly: Paused: ...") keeps that sentence last.
+_deny_json() {
+  local expr="$1" tail='""'
+  shift
+  if [[ "${1:-}" == --tail ]]; then tail="$2"; shift 2; fi
+  jq -n "$@" --arg disarm_hint "$(merge_disarm_hint "$CMD" 2>/dev/null || true)" '{
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: (('"$expr"') + $disarm_hint + ('"$tail"'))
+    }
+  }'
+}
+
 # Strip commit-message bodies before merge-detection so a commit whose message
 # documents "gh pr merge" (e.g. `git commit -m "do not hand-roll gh pr merge"`)
 # is not mistaken for a merge (#4600). perl -0777 slurps the whole (possibly
@@ -219,27 +240,28 @@ _SH_SS="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../plugins/soleur/scripts/lib" 2
   || _SH_SS="plugins/soleur/scripts/lib/session-state.sh"
 
 _sh_deny() {  # <cause> <held-branches> <record> [nogo]
-  local r c="${_SH_SUGGEST:-$_SH_CMDT}"
+  local r t="" c="${_SH_SUGGEST:-$_SH_CMDT}"
   local clr=" A hold whose PR merged after the record, or closed after it with its branch deleted from the remote, is lifted by: bash $_SH_SS clear_hold <branch>."
   r="session hold: $1. Held branch(es): ${2:-none resolved}; record: ${3:-none}"
   r+=" (inspect: bash $_SH_SS read_hold <branch>)."
+  # Everything after the reason goes in the tail ($t), which _deny_json places after the disarm hint, so
+  # the "Then end your turn with exactly: Paused: ..." sentence stays the last one.
   if [[ -n "${4:-}" ]]; then
     # rc 2: no go lifts an unreadable record, and once it is repaired or removed the command is judged afresh.
-    r+=" Show the owner this refusal. Then end your turn with exactly: Paused: session hold, waiting for the owner to repair or remove ${3:-the record}."
+    t=" Show the owner this refusal. Then end your turn with exactly: Paused: session hold, waiting for the owner to repair or remove ${3:-the record}."
   elif [[ "${#c}" -gt 4000 ]]; then
-    r+=" The command is too long to authorize; run the merge as its own command, and move a long body into \`--body-file <path>\`.$clr"
+    t=" The command is too long to authorize; run the merge as its own command, and move a long body into \`--body-file <path>\`.$clr"
   else
-    r+="$clr Show the owner this exact command and wait for their message that starts with \`go\` and holds nothing but the command (bare, in backticks, or in a fenced block):"
-    r+=$'\n```\n'"$c"$'\n```\n'
+    t="$clr Show the owner this exact command and wait for their message that starts with \`go\` and holds nothing but the command (bare, in backticks, or in a fenced block):"
+    t+=$'\n```\n'"$c"$'\n```\n'
     if [[ "$c" == *$'\n'* ]]; then
-      r+="Then end your turn with exactly: Paused: session hold, waiting for your go on the fenced command above."
+      t+="Then end your turn with exactly: Paused: session hold, waiting for your go on the fenced command above."
     else
-      r+="Then end your turn with exactly: Paused: session hold, waiting for your go on \`$c\`."
+      t+="Then end your turn with exactly: Paused: session hold, waiting for your go on \`$c\`."
     fi
   fi
   emit_incident "hr-menu-option-ack-not-prod-write-auth" deny "Destructive shared-prod writes" "$CMD"
-  jq -n --arg r "$r" '{hookSpecificOutput: {hookEventName: "PreToolUse",
-    permissionDecision: "deny", permissionDecisionReason: $r}}'
+  _deny_json '$r' --tail '$t' --arg r "$r" --arg t "$t"
   exit 0
 }
 # _sh_check <branch> <dir> — 0 when <dir>'s repository holds <branch> (appends `held`, sets `rec`), 1 when it
@@ -1026,13 +1048,8 @@ if [[ -z "$REVIEW_TODOS" ]] && [[ -z "$REVIEW_COMMIT" ]] && [[ -z "$REVIEW_ISSUE
       _where=" Run the trailer script and the push from a checkout of PR #$PR_HEAD_NUMBER's branch ($PR_HEAD_REF); the gate reads the PR head as pushed."
     fi
   fi
-  jq -n --arg range "$_range" --arg source "$RANGE_SOURCE" --arg notes "$_notes" --arg where "$_where" '{
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "deny",
-      permissionDecisionReason: ("BLOCKED: No review evidence for commits in " + $range + " (" + $source + ")." + $notes + " If review has NOT run: run /soleur:review. If it HAS run (or found nothing, which emits no artifacts): bash plugins/soleur/skills/review/scripts/emit-review-trailer.sh --findings <n>." + $where + " Signals checked: todos/ tagged code-review introduced by the PR, a review: commit or Reviewed-By-Soleur: trailer, a code-review-labelled issue citing this PR. Note the scope is the PR only — evidence already on main does not count. Run the trailer script as its own command, then git push, then re-issue gh pr merge: a chained `emit-review-trailer.sh && gh pr merge` is denied because this hook evaluates the whole command before any of it runs. A code-review issue filed only to satisfy this gate is not review.")
-    }
-  }'
+  _deny_json '"BLOCKED: No review evidence for commits in " + $range + " (" + $source + ")." + $notes + " If review has NOT run: run /soleur:review. If it HAS run (or found nothing, which emits no artifacts): bash plugins/soleur/skills/review/scripts/emit-review-trailer.sh --findings <n>." + $where + " Signals checked: todos/ tagged code-review introduced by the PR, a review: commit or Reviewed-By-Soleur: trailer, a code-review-labelled issue citing this PR. Note the scope is the PR only — evidence already on main does not count. Run the trailer script as its own command, then git push, then re-issue gh pr merge: a chained `emit-review-trailer.sh && gh pr merge` is denied because this hook evaluates the whole command before any of it runs. A code-review issue filed only to satisfy this gate is not review."' \
+    --arg range "$_range" --arg source "$RANGE_SOURCE" --arg notes "$_notes" --arg where "$_where"
   exit 0
 fi
 
@@ -1068,13 +1085,7 @@ if [[ "$(git -C "$WORK_DIR" rev-parse --is-inside-work-tree 2>/dev/null)" == "tr
      ! git -C "$WORK_DIR" diff --cached --quiet 2>/dev/null; then
     emit_incident "hr-when-a-command-exits-non-zero-or-prints" deny \
       "When a command exits non-zero or prints a warning" "$CMD"
-    jq -n '{
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        permissionDecisionReason: "BLOCKED: Uncommitted changes detected. Commit before merging."
-      }
-    }'
+    _deny_json '"BLOCKED: Uncommitted changes detected. Commit before merging."'
     exit 0
   fi
 fi
@@ -1302,13 +1313,8 @@ if ! git -C "$WORK_DIR" merge origin/main >/dev/null 2>&1; then
     REGEN_WHY="$(printf '%s\n' "$REGEN_ERR" | grep '^\[regen-on-conflict\]' | grep -v '\] regenerating ' | tail -1 | soleur_ctx_sanitize | cut -c1-400)" || REGEN_WHY=""
     emit_incident "hr-when-a-command-exits-non-zero-or-prints" deny \
       "When a command exits non-zero or prints a warning" "$CMD"
-    jq -n --arg files "${CONFLICT_FILES:-unknown}" --arg why "$REGEN_WHY" --arg qnote "$_Q_NOTE" '{
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        permissionDecisionReason: ("BLOCKED: Merge of origin/main failed. Conflicting files: " + $files + ". " + (if $why != "" then $why + " " else "" end) + "Resolve conflicts manually before merging; regenerate a generated artifact rather than hand-merging it (merge-pr SKILL.md 3.2b)." + $qnote)
-      }
-    }'
+    _deny_json '"BLOCKED: Merge of origin/main failed. Conflicting files: " + $files + ". " + (if $why != "" then $why + " " else "" end) + "Resolve conflicts manually before merging; regenerate a generated artifact rather than hand-merging it (merge-pr SKILL.md 3.2b)." + $qnote' \
+      --arg files "${CONFLICT_FILES:-unknown}" --arg why "$REGEN_WHY" --arg qnote "$_Q_NOTE"
     exit 0
   fi
 fi
@@ -1318,13 +1324,8 @@ fi
 if ! PUSH_OUTPUT=$(git -C "$WORK_DIR" push origin HEAD 2>&1); then
   emit_incident "hr-when-a-command-exits-non-zero-or-prints" deny \
     "When a command exits non-zero or prints a warning" "$CMD"
-  jq -n --arg output "$PUSH_OUTPUT" --arg qnote "$_Q_NOTE" '{
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "deny",
-      permissionDecisionReason: ("BLOCKED: Merge succeeded but push failed. Push manually before merging. Error: " + $output + $qnote)
-    }
-  }'
+  _deny_json '"BLOCKED: Merge succeeded but push failed. Push manually before merging. Error: " + $output + $qnote' \
+    --arg output "$PUSH_OUTPUT" --arg qnote "$_Q_NOTE"
   exit 0
 fi
 

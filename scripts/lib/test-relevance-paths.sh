@@ -153,6 +153,7 @@ CF_TUNNEL_BATTERY_PATHS=(
   ".github/workflows/git-data-cutover.yml"                  # W7_EXPECTED, and mutated directly by M4
   ".github/workflows/workspaces-luks-cutover.yml"           # W7_EXPECTED (two call sites)
   ".github/workflows/workspaces-luks-verify.yml"            # W7_EXPECTED
+  ".github/workflows/jump-dial-probe.yml"                   # W7_EXPECTED (J-a, #12867)
   "${PR_GATE_MACHINERY_PATHS[@]}"
   "scripts/cf-tunnel-liveness-gate-mutations.test.sh"       # SELF — see the note above
   "scripts/lib/test-relevance-paths.sh"                      # THIS FILE — see the self-reference note above

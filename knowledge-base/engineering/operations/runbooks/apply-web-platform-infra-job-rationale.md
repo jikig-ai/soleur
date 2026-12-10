@@ -695,7 +695,7 @@ job, and `registry_store_restore`.
 side of the file. The per-merge `apply` job went 15 → 41 and gained a `notify-apply-failure`
 sibling at 5, so the routine-merge arm of this group now has a run-level worst case of
 preflight 1 + apply 41 + notify 5 = 47 min rather than 15 (as of 2026-10-22 apply is 53 and the sum 59 min:
-see the addendum under `## apply`). (`preflight` is chained by `needs:`
+see the addendum under `## apply`) (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum). (`preflight` is chained by `needs:`
 and was uncounted in the first version of this paragraph, which said 40 for what was then 41.)
 This job is dispatch-only and runs by deliberate action — but "deliberate" governs when a
 dispatch is ISSUED, not whether a merge apply is already in flight, and the measurement below
@@ -703,7 +703,7 @@ says it queues: over 80 completed runs of the shared group across 35 days the ov
 was {0 concurrent: 69, 1 concurrent: 11}, i.e. 11 of 80 runs DID queue. Observed queue depth
 never exceeded 1 and the longest run took 23.7 min. Priced consequence, because it lands on the
 dispatches issued during an outage: worst-case wait for an emergency dispatch stuck behind a
-routine merge apply moves from 16 min to 47 min (59 min since 2026-10-22), and this group covers `ci_ssh_token_replace`
+routine merge apply moves from 16 min to 47 min (59 min since 2026-10-22) (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum), and this group covers `ci_ssh_token_replace`
 — described in this same file as "the ONE arm that can run while the SSH bridge is dead".
 
 ### Retired job: `inngest_backstop_retire` (formerly `inngest_volume_recut`)
@@ -1258,7 +1258,8 @@ workflow-injection guidance. All action references are SHA-pinned.
 
     HISTORICAL FIGURES BELOW (2026-08-20): the derivation that follows is kept as the record of how the terms were
     chosen. The numbers it ends on (six arms, 2020 < 2100 < 2460, a 47-minute mutex) are superseded by the
-    `### Addendum — 2026-10-22 (#10455)` at the end of this section (eight arms, 2790 < 2820 < 3180, a 59-minute mutex).
+    `### Addendum — 2026-10-22 (#10455)` at the end of this section (eight arms, 2790 < 2820 < 3180, a 59-minute mutex)
+    (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum).
 
     The replacement is a two-part inequality, every term measured or derived from the shipped
     script, and both asserted by the `the ARM gate's deadlines fit its job` describe in
@@ -1323,6 +1324,29 @@ notify-apply-failure 5 = 59 min, so the worst-case wait for an emergency dispatc
 (it was 47 in the 2026-08-20 accounting above). The sweep step keeps its 3 min ceiling: it covers one re-PATCH per call site (8 × 15 s)
 plus the 30 s mint = 150 s, with 30 s of slack inside the 210 s post-gate term.
 
+> **Addendum 2026-12-09 (#12867 J-a).** The generated bridge (jump up-check with retries, forwards, logins before NAT)
+> has a worst case of about 330 s (superseded 2026-12-09, fix round 4: about 343 s of bounded terms, derived in the
+> paragraph below), against about 75 s before; the measured 111 s pre-gate maximum predates it. The bridge
+> step now carries `timeout-minutes: 6`, and its full 360 s is a separate term of (2), on top of the measured maximum:
+> 3540 − 2820 = 720 ≥ 111 + 360 + 210 = 681, slack 39 s. The job goes from 53 to 59 min and the mutex sum from 59 to
+> 65 min, so an emergency dispatch behind a merge apply can now wait up to 65 minutes. The paragraphs above are left as
+> written. `terraform-target-parity.test.ts` reads the bridge cap live (`bridgeStepCapS`). The `soleur:postmerge`
+> watch bound below moves from about 65 to about 75 minutes, so it stays above both the 59-minute job and the 65-minute
+> mutex (verification pass 2026-12-09). (Superseded 2026-12-09, fix round 4: the queue wait and the run add up, they
+> are not two ceilings; the bound and its reasoning are stated once, in `soleur:postmerge` Phase 5.7 step 2.)
+>
+> **Fix round 4, 2026-12-09: the bridge's worst case, term by term.** Summed from the bounds in
+> `.github/actions/cf-tunnel-ssh-bridge/action.yml` and `scripts/lib/jump-dial.sh`, for a healthy push apply (holder
+> web-1, two web hosts, the jump up-check succeeding on its 6th attempt): 5 failed dials x 30 s + 5 sleeps x 10 s + the
+> final dial (about 205 s), the listener wait 15 s, the forward pid wait 5 s, the web-2 banner read about 18 s, two
+> logins x 30 s = 60 s, and the token-liveness check's 2 curls x 20 s = 40 s. That is about 343 s against the step's
+> 360 s cap (17 s of slack). Three terms are outside that sum: the cloudflared download (bounded since fix round 4 by
+> `curl --max-time 45`, one attempt, no retries), and the Doppler reads and the one `terraform console` read, which have
+> no bound of their own. No ladder change (ruled in fix round
+> 4): the consequence is stated instead. A bridge that hits every bounded worst case plus a slow download exceeds 360 s
+> and is killed as a step timeout before the plan runs. Nothing is applied, and the red names the step, not a cause;
+> re-run once, then read the `jump_up attempt=` lines for which term ran long.
+
 WHY 300 s AND NOT `period + grace − 40` FOR THE NEW ARMS. The sibling formula would give 900 + 1800 − 40 = 2660 s per host, about 90
 minutes of worst-case wall clock in every merge's ARM step whenever no beat can land. 300 s stays far inside the first absence alert
 (2700 s). The cost is that arming is PROBABILISTIC: the synthetic's cadence is 900 s (start-based, plus `RandomizedDelaySec` jitter,
@@ -1336,7 +1360,8 @@ that stays paused is NOT watched by a post-merge check (none exists). The nets a
 Decision record: ADR-079 addendum 2026-10-22.
 
 The `soleur:postmerge` bound for watching this workflow moved with it: it must stay above the 53-minute job ceiling (about 65 minutes
-with queueing), because a bound below the ceiling reads a healthy slow run as "not delivered".
+with queueing), because a bound below the ceiling reads a healthy slow run as "not delivered". (superseded 2026-12-09: 59 and 65, see the 2026-12-09 addendum; the watch bound
+and its reasoning now live only in `soleur:postmerge` Phase 5.7 step 2).
 
 Bridge-apply refusals (#13737, ruling E1, 2026-12-09): the refusal lines of the un-graded `Terraform apply (SSH-provisioned
 resources, over the bridge)` step (exported `TF_*`/`TERRAFORM_CONFIG` names outside the allow-set, auto-loaded tfvars/override

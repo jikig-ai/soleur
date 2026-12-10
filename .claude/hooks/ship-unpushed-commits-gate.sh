@@ -87,6 +87,27 @@ WORK_DIR="$HOOK_CWD"
 : "${CMD:=}"
 : "${WORK_DIR:=}"
 
+# _deny_json <reason-jq-expr> <tail-jq-expr|''> [jq --arg ...] — the ONE place this hook builds a deny
+# (F4). Every refusal carries lib/incidents.sh merge_disarm_hint's sentence when $CMD has `--disable-auto`,
+# so a refused piped, chained or `$PR` disarm learns the bare form from whichever deny refused it, not only
+# the unpushed-commits one (r13707 P1). Reason, hint, then the tail (the unpushed commit list). Both
+# expressions read the caller's --arg names; a hint failure costs the hint, never the deny.
+# T17d asserts no permissionDecisionReason exists outside this body.
+_deny_json() {
+  # FR-8: a one-argument call still denies: shift only what is there (a bare `shift 2` would fail and
+  # leave the reason expression in "$@" as a jq argument).
+  local expr="$1" tail="${2:-}"
+  shift "$(( $# < 2 ? $# : 2 ))"
+  [[ -n "$tail" ]] || tail='""'
+  jq -n "$@" --arg disarm_hint "$(merge_disarm_hint "$CMD" 2>/dev/null || true)" '{
+    hookSpecificOutput: {
+      hookEventName: "PreToolUse",
+      permissionDecision: "deny",
+      permissionDecisionReason: (('"$expr"') + $disarm_hint + ('"$tail"'))
+    }
+  }'
+}
+
 # Return 0 when the raw command contains an executable simple command whose
 # argv carries consecutive `gh pr merge` words, 1 when the shell lexer proves
 # no such record, and 2 when lexing is unavailable/inconclusive. The lexer
@@ -654,13 +675,7 @@ REPO_ROOT=$(git -C "$WORK_DIR" rev-parse --show-toplevel 2>/dev/null || echo "")
 ORCHESTRATED_METADATA="$REPO_ROOT/.soleur/orchestrated-child.json"
 deny_orchestrated_state() {
   emit_incident "wg-ship-push-before-merge" deny     "Orchestrated child merge state MUST be" "$CMD"
-  jq -n '{
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "deny",
-      permissionDecisionReason: "BLOCKED: orchestrated-child merge state is detached, on a protected branch, or missing its upstream tracking ref. Control-plane children fail closed rather than falling through the ordinary branch-state pass-throughs."
-    }
-  }'
+  _deny_json '"BLOCKED: orchestrated-child merge state is detached, on a protected branch, or missing its upstream tracking ref. Control-plane children fail closed rather than falling through the ordinary branch-state pass-throughs."' ''
   exit 0
 }
 if [[ -f "$ORCHESTRATED_METADATA" ]]   && { [[ -z "$CURRENT_BRANCH" ]] || [[ "$CURRENT_BRANCH" == "main" ]] || [[ "$CURRENT_BRANCH" == "master" ]]; }; then
@@ -699,13 +714,8 @@ fi
 if ! git -C "$WORK_DIR" fetch --no-tags origin "$CURRENT_BRANCH" >/dev/null 2>&1; then
   emit_incident "wg-ship-push-before-merge" deny \
     "Before \`gh pr merge\`, all local commits MUST be" "$CMD"
-  jq -n --arg branch "$CURRENT_BRANCH" '{
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "deny",
-      permissionDecisionReason: ("BLOCKED: `git fetch origin " + $branch + "` failed; cannot verify unpushed commits against a stale tracking ref. Run `git fetch origin " + $branch + " && git push` manually, then re-issue.")
-    }
-  }'
+  _deny_json '"BLOCKED: `git fetch origin " + $branch + "` failed; cannot verify unpushed commits against a stale tracking ref. Run `git fetch origin " + $branch + " && git push` manually, then re-issue."' '' \
+    --arg branch "$CURRENT_BRANCH"
   exit 0
 fi
 
@@ -723,13 +733,7 @@ if [[ "$UNPUSHED_COUNT" -le 0 ]]; then
 SCOPE_VERIFIER="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." 2>/dev/null && pwd)/plugins/soleur/skills/feature-orchestrator/scripts/verify-orchestrated-scope.mjs"
 if [[ "$CURRENT_BRANCH" == feat-orc-* ]] && [[ ! -f "$ORCHESTRATED_METADATA" ]]; then
   emit_incident "wg-ship-push-before-merge" deny     "Orchestrated child metadata MUST be present" "$CMD"
-  jq -n '{
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "deny",
-      permissionDecisionReason: "BLOCKED: deterministic feature-orchestrator branch lacks .soleur/orchestrated-child.json. Missing control-plane metadata is fail-closed; do not merge or reinterpret the branch as un-orchestrated."
-    }
-  }'
+  _deny_json '"BLOCKED: deterministic feature-orchestrator branch lacks .soleur/orchestrated-child.json. Missing control-plane metadata is fail-closed; do not merge or reinterpret the branch as un-orchestrated."' ''
   exit 0
 fi
 if [[ -f "$ORCHESTRATED_METADATA" ]]; then
@@ -781,24 +785,12 @@ if [[ -f "$ORCHESTRATED_METADATA" ]]; then
   LOCAL_HEAD=$(git -C "$WORK_DIR" rev-parse HEAD 2>/dev/null || echo "")
   if [[ "$COMMAND_SHAPE_UNSAFE" -eq 1 || "$MERGE_INVOCATION_COUNT" -ne 1 || -z "$PR_VIEW" || "$PR_HEAD" != "$LOCAL_HEAD" || "$PR_BRANCH" != "$CURRENT_BRANCH" || "$PR_BASE" != "main" ]]; then
     emit_incident "wg-ship-push-before-merge" deny       "Orchestrated child PR/head binding MUST verify" "$CMD"
-    jq -n '{
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        permissionDecisionReason: "BLOCKED: orchestrated-child merge target could not be bound exactly once to this branch, pushed head, and main base through gh pr view. Run one merge command at a time; do not merge or chain another target."
-      }
-    }'
+    _deny_json '"BLOCKED: orchestrated-child merge target could not be bound exactly once to this branch, pushed head, and main base through gh pr view. Run one merge command at a time; do not merge or chain another target."' ''
     exit 0
   fi
   if ! (cd "$REPO_ROOT" 2>/dev/null && node "$SCOPE_VERIFIER" --metadata-file "$ORCHESTRATED_METADATA" --from-git --out "$SCOPE_OUT" >/dev/null 2>&1); then
     emit_incident "wg-ship-push-before-merge" deny       "Orchestrated child scope verification MUST pass" "$CMD"
-    jq -n '{
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        permissionDecisionReason: "BLOCKED: orchestrated-child scope verification failed or could not be computed at the merge boundary. Do not merge; write a failed-permanent orchestrator receipt naming scope-containment-violation and reconcile the child diff."
-      }
-    }'
+    _deny_json '"BLOCKED: orchestrated-child scope verification failed or could not be computed at the merge boundary. Do not merge; write a failed-permanent orchestrator receipt naming scope-containment-violation and reconcile the child diff."' ''
     exit 0
   fi
 fi
@@ -825,15 +817,10 @@ COMMIT_LIST=$(git -C "$WORK_DIR" log "origin/${CURRENT_BRANCH}..HEAD" --oneline 
 emit_incident "wg-ship-push-before-merge" deny \
   "Before \`gh pr merge\`, all local commits MUST be" "$CMD"
 
-jq -n \
+# The disarm sentence sits between the reason and the commit list (_deny_json's tail; T17b pins it).
+_deny_json '"BLOCKED: " + $n + " local commit(s) not pushed to origin/" + $branch + ". Run the ship Phase 6 secret scan first (bash \"${CLAUDE_PLUGIN_ROOT}/skills/ship/scripts/prepush-secret-scan.sh\", Bash timeout 400000; exit 0 or 43 continue, anything else STOP), then `git push`, before queuing auto-merge."' \
+  '"\n\nUnpushed commits:\n" + $commits' \
   --arg n "$UNPUSHED_COUNT" \
   --arg branch "$CURRENT_BRANCH" \
-  --arg commits "$COMMIT_LIST" \
-  '{
-    hookSpecificOutput: {
-      hookEventName: "PreToolUse",
-      permissionDecision: "deny",
-      permissionDecisionReason: ("BLOCKED: " + $n + " local commit(s) not pushed to origin/" + $branch + ". Run the ship Phase 6 secret scan first (bash \"${CLAUDE_PLUGIN_ROOT}/skills/ship/scripts/prepush-secret-scan.sh\", Bash timeout 400000; exit 0 or 43 continue, anything else STOP), then `git push`, before queuing auto-merge.\n\nUnpushed commits:\n" + $commits)
-    }
-  }'
+  --arg commits "$COMMIT_LIST"
 exit 0

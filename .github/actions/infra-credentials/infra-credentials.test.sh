@@ -106,7 +106,11 @@ for marker in ("PRIV_BUCKET=", "META_FILTER=", "git_data_root_state_pair_half_se
                "MIN_EXPORTED=", "GAR_NAME=",
                "DP_DEPLOY_CHANNEL", "soleur-deploy-channel", "tier_b_deploy_channel",
                "R2_NAMES=", "R2_STANDIN=", "r2_account_tokens_absent", "r2_account_tokens_legacy_arm",
-               "r2_account_tokens_aliased", "github_app_runtime_token_input_invalid"):
+               "r2_account_tokens_aliased", "github_app_runtime_token_input_invalid",
+               "#13623-B: the isolated R2 read (BEGIN)", "#13623-B: the isolated R2 read (END)",
+               "r2_account_tokens_token_missing", "r2_account_tokens_token_unrequested",
+               "r2_account_tokens_unexpected_keys", "DTF_STANDIN=", "doppler_token_tf_absent",
+               "doppler_token_tf_aliased", "doppler_token_tf_input_invalid"):
     if marker not in body:
         print(f"EXTRACTION LOST A DEFINING CONSTRUCT: {marker!r}", file=sys.stderr)
         sys.exit(3)
@@ -204,10 +208,16 @@ echo "doppler $args" >> "${STUB_CALLS:?}"
 
 case "$args" in
   "secrets download --no-file --no-fallback --format json -p soleur-infra-privileged -c prd")
+    # (#13623-B, security finding 7) the R2 read token must not reach any Doppler child.
+    [[ -z "${DP_R2+set}" ]] || echo "DP_R2 inherited by the broad download" >> "${STUB_CALLS}.inherit"
     # (#13627 F1) A failing download writes STUB_DOWNLOAD_STDERR to stderr first, the way a
     # Doppler auth error can quote the token prefix; the loader must keep it out of the log.
+    # (review round 3 ERRFILES) It records WHERE its stderr went and WHAT that file held, through
+    # its own fd 2 while the file still exists: the loader's EXIT trap deletes it (row F1).
     if [[ "${STUB_DOWNLOAD_RC:-0}" != "0" ]]; then
       [[ -z "${STUB_DOWNLOAD_STDERR:-}" ]] || printf '%s\n' "$STUB_DOWNLOAD_STDERR" >&2
+      readlink "/proc/$$/fd/2" > "${STUB_CALLS}.broaderr-target" 2>/dev/null || true
+      cat "/proc/$$/fd/2" > "${STUB_CALLS}.broaderr-snapshot" 2>/dev/null || true
       exit "${STUB_DOWNLOAD_RC}"
     fi
     cat "${STUB_PAYLOAD:?}"
@@ -220,10 +230,30 @@ case "$args" in
   "secrets download --no-file --format json -p soleur-deploy-channel -c prd")
     if [[ "${DOPPLER_TOKEN:-}" != "${STUB_EXPECT_DEPLOY_TOKEN:-dp.st.DEPLOY-FIXTURE}" ]]; then
       echo "Doppler Error: Invalid Auth token (unauthorized)" >&2
+      readlink "/proc/$$/fd/2" > "${STUB_CALLS}.dcerr-target" 2>/dev/null || true
       exit 1
     fi
     if [[ "${STUB_DOWNLOAD_RC:-0}" != "0" ]]; then exit "${STUB_DOWNLOAD_RC}"; fi
     cat "${STUB_DEPLOY_PAYLOAD:-${STUB_PAYLOAD:?}}"
+    exit 0
+    ;;
+  # (#13623-B) The isolated R2 project. AUTHENTICATED like the narrow arm: it answers
+  # STUB_R2_PAYLOAD only to STUB_EXPECT_R2_TOKEN, so a dropped or swapped `DOPPLER_TOKEN=` prefix
+  # is a read failure here (STUB_R2_IGNORE_TOKEN=1 is the Guard 2 harness row's RED seam). A
+  # failure writes STUB_R2_STDERR, shaped like an auth error quoting a token prefix, and records
+  # WHERE its stderr went and WHAT that file held, read through its own fd 2 while it still
+  # exists: the loader's EXIT trap deletes the file when the step ends (row r2i.3).
+  "secrets download --no-file --no-fallback --format json -p soleur-r2-account-tokens -c prd")
+    [[ -z "${DP_R2+set}" ]] || echo "DP_R2 inherited by the isolated download" >> "${STUB_CALLS}.inherit"
+    if [[ "${STUB_R2_RC:-0}" != "0" ]] \
+       || { [[ "${STUB_R2_IGNORE_TOKEN:-}" != 1 ]] && [[ "${DOPPLER_TOKEN:-}" != "${STUB_EXPECT_R2_TOKEN:-dp.st.R2-FIXTURE}" ]]; }; then
+      [[ -z "${STUB_R2_STDERR:-}" ]] || printf '%s\n' "$STUB_R2_STDERR" >&2
+      readlink "/proc/$$/fd/2" > "${STUB_CALLS}.r2err-target" 2>/dev/null || true
+      cat "/proc/$$/fd/2" > "${STUB_CALLS}.r2err-snapshot" 2>/dev/null || true
+      r="${STUB_R2_RC:-0}"; [[ "$r" != "0" ]] || r=1
+      exit "$r"
+    fi
+    cat "${STUB_R2_PAYLOAD:?}"
     exit 0
     ;;
   # The legacy arm's Tier-A reads. Keyed PER NAME so a test can make the read-only token
@@ -301,9 +331,14 @@ run_loader() {
   # Argument 9 (#13199 P3): the R2 account-token opt-in. POSITIONAL, like the App-runtime knob,
   # so it cannot leak into a later row; `-` not `:-`, so an explicit "" reaches the loader (r2.9).
   local r2optin="${9-false}"
+  # Arguments 10 and 11 (#13623-B, #13626): the R2 read token (DP_R2) and the doppler-token-tf
+  # opt-in. `-` not `:-` for both, so an explicit "" reaches the loader (r2i.2, dtf.4). The
+  # isolated project's answer is R2_ISO_JSON (default: the r2_iso_payload fixture).
+  local r2tok="${10-}" dtfoptin="${11-false}"
   local case_dir; case_dir="$(mktemp -d "$WORK/case.XXXXXXXX")"
   assert_fixture_dir "$case_dir"
   printf '%s' "$payload_json" > "$case_dir/payload.json"
+  printf '%s' "${R2_ISO_JSON-$(r2_iso_payload)}" > "$case_dir/r2.json"
   : > "$case_dir/calls"
   : > "$case_dir/github_env"
   : > "$case_dir/github_output"
@@ -325,6 +360,13 @@ run_loader() {
     GIT_DATA_ROOT_STATE_MIGRATED="$migrated" \
     GITHUB_APP_RUNTIME_OPT_IN="$optin" \
     R2_ACCOUNT_TOKENS_OPT_IN="$r2optin" \
+    DP_R2="$r2tok" \
+    DOPPLER_TOKEN_TF_OPT_IN="$dtfoptin" \
+    STUB_R2_PAYLOAD="$case_dir/r2.json" \
+    STUB_EXPECT_R2_TOKEN="${STUB_EXPECT_R2_TOKEN:-dp.st.R2-FIXTURE}" \
+    STUB_R2_RC="${STUB_R2_RC:-0}" \
+    STUB_R2_STDERR="${STUB_R2_STDERR:-$R2_STDERR_FIX}" \
+    STUB_R2_IGNORE_TOKEN="${STUB_R2_IGNORE_TOKEN:-}" \
     STUB_CALLS="$case_dir/calls" \
     STUB_PAYLOAD="$case_dir/payload.json" \
     STUB_DEPLOY_PAYLOAD="${STUB_DEPLOY_PAYLOAD:-}" \
@@ -413,6 +455,26 @@ full_payload() {
   }'
 }
 
+# (#13623-B) The isolated soleur-r2-account-tokens/prd fixture: the metadata the CLI injects plus
+# the two R2 names, with values DISTINCT from the broad fixture's (cf-soleur-fixture, cf-fixture)
+# and from each other, none a substring of another, so a row can tell which project was delivered.
+R2_TOK_FIX="dp.st.R2-FIXTURE"
+ISO_SOL="r2iso-cfsoleur-fixture"
+ISO_R2="r2iso-cfr2-fixture"
+# Shaped like a Doppler auth error quoting a token prefix; split so no contiguous token literal sits here.
+R2_STDERR_FIX="dp.st"".R2-STDERR-PREFIX-FIXTURE"
+# (#13626) The DOPPLER_TOKEN_TF fixture (dtf.* rows), and the loader's inert stand-in for it, a
+# literal here so an edit to the loader's constant reds dtf.0 (which also pins it to the
+# infra-validation.yml PR-plan placeholder).
+DTF_FIX="dp.pt"".TF-FIXTURE"
+DTF_STANDIN_EXPECTED="dp.pt.tierAplaceholderNotARealToken0000000000"
+r2_iso_payload() {
+  "$REAL_JQ" -cn --arg s "$ISO_SOL" --arg r "$ISO_R2" '{
+    DOPPLER_PROJECT: "soleur-r2-account-tokens", DOPPLER_CONFIG: "prd", DOPPLER_ENVIRONMENT: "prd",
+    CF_API_TOKEN_R2_SOLEUR: $s, CF_API_TOKEN_R2: $r}'
+}
+r2_iso() { r2_iso_payload | "$REAL_JQ" -c "${1:-.}"; }
+
 # ======================================================================
 # ROW 1 — legacy arm: no Tier-B token, legacy token present.
 # ======================================================================
@@ -468,14 +530,24 @@ grep -qF -- "$PEM_E" "$LOADER_DIR/github_env" \
 # soleur-infra-privileged/prd and find none of the names it expects. A whole-job
 # failure from a loader that reported success.
 # ======================================================================
-run_loader "dp.st.TIERB-FIXTURE" "" "" "$(full_payload)"
+# (review round 2 TD-F3) The run is OPTED IN to doppler-token-tf and the "kept" assertion reads the
+# LAST value: the pre-split stand-in defines TF_VAR_doppler_token_tf in every run, so a bare
+# presence check stayed green with DOPPLER_TOKEN_TF added to META_NAMES. Mutant (row4.meta) below.
+ROW4_DTF="dp.pt.FIXTURE-NOT-A-REAL-TOKEN"  # full_payload's DOPPLER_TOKEN_TF
+p_row4_dtf() { # an opted-in Tier-B run: the real DOPPLER_TOKEN_TF survives the metadata filter
+  run_loader "dp.st.TIERB-FIXTURE" "" "" "$(full_payload)" 0 false soleur-infra-privileged "" false "" true
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
+  [[ "$(env_last TF_VAR_doppler_token_tf || true)" == "$ROW4_DTF" ]] \
+    || { R2_WHY="TF_VAR_doppler_token_tf is not the payload's real value (the filter ate it, or the stand-in won)"; return 1; }
+}
+R2_WHY=""
+p_row4_dtf && pass "row4: a real DOPPLER_-prefixed SECRET is kept (an opted-in run's last TF_VAR_doppler_token_tf is the payload value)" \
+  || fail "row4: filter was too greedy — DOPPLER_TOKEN_TF is a real secret, not metadata ($R2_WHY)"
 for k in DOPPLER_PROJECT DOPPLER_CONFIG DOPPLER_ENVIRONMENT DOPPLER_TOKEN \
          "$dc_clienv_host" DOPPLER_DASHBOARD_HOST "$dc_clienv_tls"; do
   if env_has "$k"; then fail "row4: leaked $k into GITHUB_ENV (would repoint every later doppler run)"
   else pass "row4: filtered $k"; fi
 done
-env_has "TF_VAR_doppler_token_tf" && pass "row4: a real DOPPLER_-prefixed SECRET is kept" \
-  || fail "row4: filter was too greedy — DOPPLER_TOKEN_TF is a real secret, not metadata"
 
 # ======================================================================
 # ROW 5 — the mis-bound-token case. ADR-168: a service token errors loudly on a
@@ -1403,10 +1475,21 @@ p_f1() {
   run_loader "dp.st.TIERB-FIXTURE" "" "" "$E_PAYLOAD" 1
   EXTRA_ENV=()
   P_DEAD="" P_WHY=""
+  # (review round 3 ERRFILES) The contract is now: a FRESH mktemp file RUNNER_TEMP/infra-privileged-err.XXXXXX
+  # held the stderr while the step ran (read by the stub through its own fd 2), and the one EXIT trap
+  # removed it. A fixed name (a link an earlier step planted could redirect it) or a file that outlives
+  # the step reds here.
+  local want_target got_target
+  want_target="$(cd "$LOADER_DIR" && pwd -P)/infra-privileged-err."
+  got_target="$(cat "$LOADER_DIR/calls.broaderr-target" 2>/dev/null)"
   if ! said "verdict=privileged_read_failed"; then P_DEAD="no verdict=privileged_read_failed (rc=$LOADER_RC)"
   elif leaked "$F1_FIX"; then P_WHY="the Tier-B download's stderr reached the log"
-  elif ! grep -qF -- "$F1_FIX" "$LOADER_DIR/infra-privileged-download.err" 2>/dev/null; then
-    P_WHY="RUNNER_TEMP/infra-privileged-download.err does not hold the stub's stderr (the redirect, not the stub, must be what hid it)"
+  elif [[ "$got_target" != "$want_target"?????? || ! "${got_target#"$want_target"}" =~ ^[A-Za-z0-9]{6}$ ]]; then
+    P_WHY="the Tier-B download's stderr went to [$got_target], not a fresh RUNNER_TEMP/infra-privileged-err.XXXXXX"
+  elif ! grep -qF -- "$F1_FIX" "$LOADER_DIR/calls.broaderr-snapshot" 2>/dev/null; then
+    P_WHY="RUNNER_TEMP/infra-privileged-err.XXXXXX did not hold the stub's stderr while the step ran (the redirect, not the stub, must be what hid it)"
+  elif [[ -e "$got_target" ]] || compgen -G "$LOADER_DIR/infra-privileged-*" >/dev/null; then
+    P_WHY="the Tier-B stderr file outlived the step (no EXIT cleanup)"
   fi
   _e_verdict
 }
@@ -1657,7 +1740,7 @@ for _id in H2 H3 H3b H4 H5 H6 F1; do
       H4)  pass "H4: a planted TMOUT does not cut the mask loops short (unset TMOUT)" ;;
       H5)  pass "H5: the private HOME is removed when the step exits" ;;
       H6)  pass "H6: the Tier-B download passes --no-fallback (no encrypted copy on disk)" ;;
-      F1)  pass "F1: the failing Tier-B download's stderr is in RUNNER_TEMP/infra-privileged-download.err, not the log" ;;
+      F1)  pass "F1: the failing Tier-B download's stderr went to a fresh RUNNER_TEMP/infra-privileged-err.XXXXXX, not the log, and the file is gone after the step" ;;
     esac
   fi
 done
@@ -1668,13 +1751,13 @@ for _n in "${H_S1_NAMES[@]}"; do
 done
 _s="$(p_i1 "$ACTION_YML")"
 [[ "$_s" == OK ]] && pass "I1: the install step unsets TAR_OPTIONS on the line before tar xzf" || fail_id I1 "I1: $_s"
-# Guard 3 Must-PASS: a successful download leaves the stderr file empty (or, before the
-# redirect exists, absent), so F1's file check cannot be satisfied by an unconditional write.
+# Guard 3 Must-PASS: a successful download leaves no stderr file behind (review round 3: every
+# Doppler stderr file is a mktemp name the one EXIT trap removes), so nothing outlives the step.
 e_run
-if [[ -z "$P_DEAD" && ! -s "$LOADER_DIR/infra-privileged-download.err" ]]; then
-  pass "F2: a successful Tier-B download leaves no stderr behind"
+if [[ -z "$P_DEAD" ]] && ! compgen -G "$LOADER_DIR/infra-privileged-*" >/dev/null && ! compgen -G "$LOADER_DIR/*download.err" >/dev/null; then
+  pass "F2: a successful Tier-B download leaves no stderr file behind"
 else
-  fail_id F2 "F2: a successful Tier-B run left a non-empty download.err or was not live (${P_DEAD:-non-empty stderr file})"
+  fail_id F2 "F2: a successful Tier-B run left a stderr file in RUNNER_TEMP or was not live (${P_DEAD:-$(cd "$LOADER_DIR" && compgen -G '*err*' | paste -sd, -)})"
 fi
 
 # ---- harness self-tests (Guard 1/2 Must-RED/Must-PASS on the instrument itself) ----
@@ -1833,7 +1916,7 @@ body_mutant G2.2g 'infra-credentials-home.XXXXXX")" \' 'infra-credentials-home.X
         : \' p_h3
 # (#13627 review) 2h-2j: the TMOUT clear, the HOME removal and --no-fallback.
 body_mutant G2.2h 'unset TMOUT LANGUAGE' 'unset LANGUAGE' p_h4
-body_mutant G2.2i "trap 'rm -rf -- \"\$loader_home\"' EXIT" "trap ':' EXIT" p_h5
+body_mutant G2.2i "trap 'rm -rf -- \"\$loader_home\"; rm -f -- \"\${loader_tmp[@]}\"' EXIT" "trap 'rm -f -- \"\${loader_tmp[@]}\"' EXIT" p_h5
 body_mutant G2.2j ' --no-fallback --format json -p soleur-infra-privileged' ' --format json -p soleur-infra-privileged' p_h6
 # 2f. TAR_OPTIONS (static, install body): the unset deleted, or moved after tar xzf.
 static_mutant G2.2f.deleted "$ACTION_YML" $'        unset TAR_OPTIONS\n' '' 1 p_i1
@@ -1841,10 +1924,13 @@ static_mutant G2.2f.moved "$ACTION_YML" $'        unset TAR_OPTIONS\n        tar
   $'        tar xzf "$d/doppler.tar.gz" -C "$d" doppler\n        unset TAR_OPTIONS\n' 1 p_i1
 
 # Guard 3 mutants (F1).
-body_mutant G3.1 $'-c prd \\\n          2>"${RUNNER_TEMP:-/tmp}/infra-privileged-download.err")" || rc=$?' '-c prd)" || rc=$?' p_f1
+body_mutant G3.1 $'-c prd \\\n          2>"$ERR_FILE")" || rc=$?' '-c prd)" || rc=$?' p_f1
 body_mutant G3.2 $'          # ADR-168: a service token errors LOUDLY on a project/config mismatch, so an\n' \
-  $'          cat "${RUNNER_TEMP:-/tmp}/infra-privileged-download.err" >&2\n          # ADR-168: a service token errors LOUDLY on a project/config mismatch, so an\n' p_f1
-body_mutant G3.3 '2>"${RUNNER_TEMP:-/tmp}/infra-privileged-download.err")"' '2>/dev/null)"' p_f1
+  $'          cat "$ERR_FILE" >&2\n          # ADR-168: a service token errors LOUDLY on a project/config mismatch, so an\n' p_f1
+body_mutant G3.3 $'-c prd \\\n          2>"$ERR_FILE")"' $'-c prd \\\n          2>/dev/null)"' p_f1
+# (review round 3 ERRFILES) the pre-fix fixed name back, and the trap's stderr-file cleanup dropped.
+body_mutant G3.f $'-c prd \\\n          2>"$ERR_FILE")"' $'-c prd \\\n          2>"${RUNNER_TEMP:-/tmp}/infra-privileged-download.err")"' p_f1
+body_mutant G3.t "trap 'rm -rf -- \"\$loader_home\"; rm -f -- \"\${loader_tmp[@]}\"' EXIT" "trap 'rm -rf -- \"\$loader_home\"' EXIT" p_f1
 
 # Guard 1 structural mutants.
 static_mutant G1.1 "$ACTION_YML" $'      id: load\n'"$_ld_shell" $'      id: load\n      shell: bash' 1 p_s1
@@ -2268,6 +2354,43 @@ r2_no_fixture() {
 # No Doppler call of ANY kind ran (the stub records every invocation).
 r2_no_secrets_call() { [[ ! -s "$LOADER_DIR/calls" ]]; }
 
+# (#13623-B) An opted-in Tier-B run whose R2 values come from the isolated project.
+r2i_run() { # <isolated-json> [broad-json] [r2-token, `-` form: "" is an empty token] [dtf-optin]
+  local broad="${2:-}"
+  [[ -n "$broad" ]] || broad="$(full_payload)"
+  R2_ISO_JSON="$1" run_loader "dp.st.TIERB-FIXTURE" "" "" "$broad" 0 false soleur-infra-privileged "" true "${3-$R2_TOK_FIX}" "${4:-false}"
+}
+R2I_ARGV="doppler secrets download --no-file --no-fallback --format json -p soleur-r2-account-tokens -c prd"
+r2i_iso_calls() { grep -cxF -- "$R2I_ARGV" "$LOADER_DIR/calls" || true; }
+# 0 when every value is printed (stdout, stderr, fd 3) ONLY on its exact ::add-mask:: line, which exists.
+r2i_only_in_mask() {
+  local v
+  for v in "$@"; do
+    ! leaked_outside_mask "$v" || { R2_WHY="$v printed outside its ::add-mask:: line"; return 1; }
+    grep -qxF -- "::add-mask::$v" "$LOADER_DIR/stdout" || { R2_WHY="$v never masked"; return 1; }
+  done
+}
+# A refusal: rc != 0, the verdict word, r2_account_tokens=refused and the runbook section.
+r2i_refused() { # <verdict>
+  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="rc 0, want the $1 refusal"; return 1; }
+  said "verdict=$1 " || { R2_WHY="no verdict=$1"; return 1; }
+  said "r2_account_tokens=refused" || { R2_WHY="$1 lacks r2_account_tokens=refused"; return 1; }
+  said "$R2_RUNBOOK_TITLE" || { R2_WHY="$1 lacks the runbook section"; return 1; }
+}
+# P2 / Guard 1 #6 (the REORDER defect): after a refusal $GITHUB_ENV holds ONLY the pre-split lines --
+# the empty App-runtime pair and its flag, the R2 and DOPPLER_TOKEN_TF stand-ins -- and no fixture
+# value of either project. "$GITHUB_ENV was written" would be vacuous: the stand-ins always are.
+PRESPLIT_KEYS=(GITHUB_APP_RUNTIME_DOPPLER_TOKEN TF_VAR_github_app_runtime_doppler_token TF_VAR_github_app_runtime_token_delivered
+  "${R2_ALL[@]}" DOPPLER_TOKEN_TF TF_VAR_doppler_token_tf)
+r2i_presplit_only() {
+  local k
+  while IFS= read -r k; do
+    [[ " ${PRESPLIT_KEYS[*]} " == *" $k "* ]] || { R2_WHY="$k (not a stand-in) was written to \$GITHUB_ENV before the refusal"; return 1; }
+  done < <(env_keys)
+  r2_standin || return 1
+  r2_no_fixture "$ISO_SOL" "$ISO_R2" cf-soleur-fixture cf-fixture "$DTF_FIX" || return 1
+}
+
 # ---- predicates (one per named row; the mutants below must turn the NAMED one red) ----
 R2_WHY=""
 p_r2_1() { # Tier B, not opted in, both present: withheld.
@@ -2279,16 +2402,17 @@ p_r2_1() { # Tier B, not opted in, both present: withheld.
   env_has "HCLOUD_TOKEN" || { R2_WHY="withholding withheld HCLOUD_TOKEN too"; return 1; }
 }
 p_r2_2() { # Tier B, opted in, both present: delivered, masked, printed only inside the mask.
-  r2_run true "$(full_payload)"
+  # (#13623-B) Adapted: the values come from the ISOLATED project now, read with DP_R2.
+  r2i_run "$(r2_iso_payload)"
   [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
   local n v
   for n in CF_API_TOKEN_R2_SOLEUR TF_VAR_cf_api_token_r2_soleur; do
-    [[ "$(env_last "$n")" == "cf-soleur-fixture" ]] || { R2_WHY="$n not delivered"; return 1; }
+    [[ "$(env_last "$n")" == "$ISO_SOL" ]] || { R2_WHY="$n not delivered"; return 1; }
   done
   for n in CF_API_TOKEN_R2 TF_VAR_cf_api_token_r2; do
-    [[ "$(env_last "$n")" == "cf-fixture" ]] || { R2_WHY="$n not delivered"; return 1; }
+    [[ "$(env_last "$n")" == "$ISO_R2" ]] || { R2_WHY="$n not delivered"; return 1; }
   done
-  for v in cf-soleur-fixture cf-fixture; do
+  for v in "$ISO_SOL" "$ISO_R2"; do
     [[ "$(cat "$LOADER_DIR/stdout" "$LOADER_DIR/stderr" | grep -cF -- "$v" || true)" -eq 1 ]] \
       || { R2_WHY="$v printed outside its mask line"; return 1; }
     grep -qxF -- "::add-mask::$v" "$LOADER_DIR/stdout" || { R2_WHY="$v never masked"; return 1; }
@@ -2301,11 +2425,12 @@ p_r2_3() { # SECOND MEMBER: opted in with one, the other, or neither -> refusal 
               'del(.CF_API_TOKEN_R2_SOLEUR)|CF_API_TOKEN_R2_SOLEUR' \
               'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2)|CF_API_TOKEN_R2_SOLEUR,CF_API_TOKEN_R2'; do
     filter="${spec%%|*}"; want="${spec#*|}"
-    r2_run true "$(r2_payload "$filter")"
+    # (#13623-B) Adapted: the names are missing from the ISOLATED project; the broad one holds both.
+    r2i_run "$(r2_iso "$filter")"
     [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[$want missing] rc 0"; return 1; }
     said "verdict=r2_account_tokens_absent" || { R2_WHY="[$want missing] no verdict"; return 1; }
     said "missing=${want} " || { R2_WHY="[$want missing] did not name exactly missing=${want}"; return 1; }
-    r2_no_fixture || return 1
+    r2_no_fixture "$ISO_SOL" "$ISO_R2" cf-soleur-fixture cf-fixture || return 1
   done
 }
 p_r2_4a() { # Legacy arm + opt-in: refused BEFORE any legacy Doppler read.
@@ -2353,14 +2478,21 @@ p_gar_1() { # D1: github-app-runtime-token is held to the same literal true/fals
   done
 }
 p_r2_10() { # D4: any other key holding an R2 value (upper-case alias; lower-case key) is refused by NAME.
-  local pl
-  pl="$(r2_payload '. + {CF_R2_ALIAS_FIXTURE: "cf-soleur-fixture", cf_api_token_r2: "cf-fixture"}')"
+  local pl o
+  # The non-opted half is unchanged: the aliases hold the BROAD values. (#13623-B) The opted half
+  # is adapted: there the aliases hold the ISOLATED values, which only the opted-in run reads.
   for o in false true; do
-    r2_run "$o" "$pl"
+    if [[ "$o" == true ]]; then
+      pl="$(r2_payload ". + {CF_R2_ALIAS_FIXTURE: \"$ISO_SOL\", cf_api_token_r2: \"$ISO_R2\"}")"
+      r2i_run "$(r2_iso_payload)" "$pl"
+    else
+      pl="$(r2_payload '. + {CF_R2_ALIAS_FIXTURE: "cf-soleur-fixture", cf_api_token_r2: "cf-fixture"}')"
+      r2_run "$o" "$pl"
+    fi
     [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[opt-in=$o] rc 0"; return 1; }
     said "verdict=r2_account_tokens_aliased" || { R2_WHY="[opt-in=$o] no verdict"; return 1; }
     said "aliased=CF_R2_ALIAS_FIXTURE,cf_api_token_r2 " || { R2_WHY="[opt-in=$o] did not name exactly both alias keys"; return 1; }
-    r2_no_fixture || { R2_WHY="[opt-in=$o] $R2_WHY"; return 1; }
+    r2_no_fixture "$ISO_SOL" "$ISO_R2" cf-soleur-fixture cf-fixture || { R2_WHY="[opt-in=$o] $R2_WHY"; return 1; }
   done
 }
 p_r2_11() { # D5: lower-case R2 / App-runtime keys (distinct values) never reach $GITHUB_ENV, either arm.
@@ -2437,11 +2569,13 @@ else
     || fail "r2.0: the provider pattern accepts what it must refuse ($r2_re_out)"
 fi
 
-# r2.6 -- not opted in, both absent -> rc 0, notice absent, names still the stand-in.
+# r2.6 -- not opted in, both absent from the broad project -> rc 0, names still the stand-in.
+# (#13623-B, plan Phase 2 step 7) a non-opted job reports `withheld` UNCONDITIONALLY now (it never
+# reads the isolated project, so it cannot say "absent"); the broad state is r2_broad_copies=.
 r2_run false "$(r2_payload 'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2)')"
 R2_WHY=""
-{ [[ "$LOADER_RC" -eq 0 ]] && said "r2_account_tokens=absent" && r2_standin; } \
-  && pass "r2.6: not opted in, both absent -> rc 0, notice absent, names are the stand-in" \
+{ [[ "$LOADER_RC" -eq 0 ]] && said "r2_account_tokens=withheld r2_broad_copies=absent" && r2_standin; } \
+  && pass "r2.6: not opted in, both absent -> rc 0, notice withheld r2_broad_copies=absent, names are the stand-in" \
   || fail "r2.6: rc=$LOADER_RC $R2_WHY"
 # r2.6b -- not opted in, exactly one present -> withheld (a live token was withheld), and the
 # present value appears nowhere.
@@ -2455,7 +2589,7 @@ R2_WHY=""
 r2_exported() { grep -o 'exported=[0-9]*' "$LOADER_DIR/stdout" | head -1; }
 r2_run false "$(r2_payload 'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2)')"; r2_base="$(r2_exported)"
 for o in false true; do
-  r2_run "$o" "$(full_payload)"
+  if [[ "$o" == true ]]; then r2i_run "$(r2_iso_payload)"; else r2_run "$o" "$(full_payload)"; fi
   [[ -n "$r2_base" && "$(r2_exported)" == "$r2_base" ]] \
     && pass "r2.6c: opt-in=$o reports $r2_base, the same as the payload without the R2 names" \
     || fail "r2.6c: opt-in=$o reports [$(r2_exported)], the payload without the R2 names [$r2_base]"
@@ -2477,12 +2611,13 @@ r2_default="$(python3 -c 'import sys,yaml; d=yaml.safe_load(open(sys.argv[1]))["
 
 # r2.8 -- every refusal carries r2_account_tokens=refused and its fix sentence anchored on the
 # runbook section title, and the annotation text expands nothing but the missing NAMES.
-r2_run true "$(r2_payload 'del(.CF_API_TOKEN_R2)')"
+# (#13623-B) Adapted: the absent name is missing from the ISOLATED project, which the verdict names.
+r2i_run "$(r2_iso 'del(.CF_API_TOKEN_R2)')"
 { said "r2_account_tokens=refused" && said "$R2_RUNBOOK_TITLE"; } \
   && pass "r2.8: r2_account_tokens_absent carries r2_account_tokens=refused and the runbook section" \
   || fail "r2.8: r2_account_tokens_absent message lacks the refused field or the runbook section"
-said "project=soleur-infra-privileged " && pass "r2.8: r2_account_tokens_absent names the Doppler project it read" \
-  || fail "r2.8: r2_account_tokens_absent does not name project=soleur-infra-privileged"
+said "project=soleur-r2-account-tokens " && pass "r2.8: r2_account_tokens_absent names the Doppler project it read" \
+  || fail "r2.8: r2_account_tokens_absent does not name project=soleur-r2-account-tokens"
 r2_run false "$(r2_payload '. + {CF_R2_ALIAS_FIXTURE: "cf-fixture"}')"
 { said "r2_account_tokens=refused" && said "$R2_RUNBOOK_TITLE"; } \
   && pass "r2.8: r2_account_tokens_aliased carries r2_account_tokens=refused and the runbook section" \
@@ -2495,10 +2630,12 @@ r2_run True "$(full_payload)"
 { said "r2_account_tokens=refused" && said "$R2_RUNBOOK_TITLE"; } \
   && pass "r2.8: r2_account_tokens_input_invalid carries r2_account_tokens=refused and the runbook section" \
   || fail "r2.8: r2_account_tokens_input_invalid message lacks the refused field or the runbook section"
-if awk '/verdict=r2_account_/ { l = $0; gsub(/\$\{(r2_missing|r2_aliased|PROJECT)\}/, "", l); if (l ~ /\$[A-Za-z_{(]/) bad = 1 } END { exit bad ? 0 : 1 }' "$ACTION_YML"; then
-  fail "r2.8: an r2 refusal annotation expands something other than the key names or the project"
+# (review round 3 CAUSE/CLASS) Also allowed: the closed-set cause label, the static SHAPE_FIX, and
+# cause_fix's remedy for that label with a LITERAL token argument (cause_fix prints static text).
+if awk '/verdict=r2_account_/ { l = $0; gsub(/\$\(cause_fix "\$r2_cause" "[^"$]*"\)/, "", l); gsub(/\$\{(r2_missing|r2_aliased|r2_unexpected|rc|r2_cause|SHAPE_FIX)\}/, "", l); if (l ~ /\$[A-Za-z_{(]/) bad = 1 } END { exit bad ? 0 : 1 }' "$ACTION_YML"; then
+  fail "r2.8: an r2 refusal annotation expands something other than the key names, the download rc or the closed-set cause and its remedy"
 else
-  grep -q 'verdict=r2_account_' "$ACTION_YML" && pass "r2.8: the r2 refusal annotations are static apart from the key NAMES and the allowlisted project" \
+  grep -q 'verdict=r2_account_' "$ACTION_YML" && pass "r2.8: the r2 refusal annotations are static apart from the key NAMES, the download rc and the closed-set cause and its remedy" \
     || fail "r2.8: no r2 refusal annotation found (the static check would be vacuous)"
 fi
 
@@ -2515,17 +2652,21 @@ if len(st) != 1:
     print(f"load steps={len(st)}"); sys.exit(0)
 env = st[0].get("env") or {}
 want = {"R2_ACCOUNT_TOKENS_OPT_IN": "${{ inputs.r2-account-tokens }}",
-        "GITHUB_APP_RUNTIME_OPT_IN": "${{ inputs.github-app-runtime-token }}"}
+        "GITHUB_APP_RUNTIME_OPT_IN": "${{ inputs.github-app-runtime-token }}",
+        "DP_R2": "${{ inputs.doppler-token-r2-account-tokens }}",
+        "DOPPLER_TOKEN_TF_OPT_IN": "${{ inputs.doppler-token-tf }}"}
 bad = [f"{k}={env.get(k)!r}" for k, v in want.items() if env.get(k) != v]
 print("OK" if not bad else "; ".join(bad))
 PY2
 }
 r2_w="$(r2_wire "$ACTION_YML")"
-[[ "$r2_w" == "OK" ]] && pass "r2.12: the load step binds both opt-in flags to their own inputs, exactly" \
+[[ "$r2_w" == "OK" ]] && pass "r2.12: the load step binds the three opt-in flags and the R2 read token to their own inputs, exactly" \
   || fail "r2.12: load step env wiring: $r2_w"
 for spec in 'R2_ACCOUNT_TOKENS_OPT_IN: ${{ inputs.r2-account-tokens }}|R2_ACCOUNT_TOKENS_OPT_IN: "true"' \
             'R2_ACCOUNT_TOKENS_OPT_IN: ${{ inputs.r2-account-tokens }}|R2_ACCOUNT_TOKENS_OPT_IN: ${{ inputs.github-app-runtime-token }}' \
-            'GITHUB_APP_RUNTIME_OPT_IN: ${{ inputs.github-app-runtime-token }}|GITHUB_APP_RUNTIME_OPT_IN: "true"'; do
+            'GITHUB_APP_RUNTIME_OPT_IN: ${{ inputs.github-app-runtime-token }}|GITHUB_APP_RUNTIME_OPT_IN: "true"' \
+            'DOPPLER_TOKEN_TF_OPT_IN: ${{ inputs.doppler-token-tf }}|DOPPLER_TOKEN_TF_OPT_IN: "true"' \
+            'DP_R2: ${{ inputs.doppler-token-r2-account-tokens }}|DP_R2: ${{ inputs.doppler-token-infra-privileged }}'; do
   r2_wm="$WORK/action.wiremut.yml"
   python3 -I -c 'import sys; s=open(sys.argv[1]).read(); o,n=sys.argv[2].split("|",1); assert s.count(o)==1, s.count(o); open(sys.argv[3],"w").write(s.replace(o,n))' \
     "$ACTION_YML" "$spec" "$r2_wm" 2>/dev/null || { fail "r2.12 mutant [${spec#*|}]: did not land exactly once"; continue; }
@@ -2539,30 +2680,35 @@ done
 # row red. The control is the real tree, whose rows ran green above.
 r2_arm_range() { # <arm> -> "start end" line numbers of that arm in action.yml
   case "$1" in
-    inputs)   awk '/# ---- The two opt-in inputs/ {s=NR} /# ---- #8609: the runtime App key/ {print s, NR; exit}' "$ACTION_YML" ;;
+    inputs)   awk '/# ---- The opt-in inputs/ {s=NR} /# ---- #8609: the runtime App key/ {print s, NR; exit}' "$ACTION_YML" ;;
     presplit) awk '/# ---- #13199 P3: the account-wide R2 tokens/ {s=NR} /# ---- Arm N:/ {print s, NR; exit}' "$ACTION_YML" ;;
     narrow)   awk '/# ---- Arm N:/ {s=NR} /# ---- Arm 1: legacy/ {print s, NR; exit}' "$ACTION_YML" ;;
     legacy)   awk '/# ---- Arm 1: legacy/ {s=NR} /# ---- Arm 2: Tier B/ {print s, NR; exit}' "$ACTION_YML" ;;
     tierb)    awk '/# ---- Arm 2: Tier B/ {s=NR} END {print s, NR}' "$ACTION_YML" ;;
+    meta)     awk '/# The metadata filter.s DEFINITIONS live here/ {s=NR} /# ---- The opt-in inputs/ {print s, NR; exit}' "$ACTION_YML" ;;
+    r2iso)    awk '/# ---- #13623-B: the isolated R2 read \(BEGIN\)/ {s=NR} /# ---- #13623-B: the isolated R2 read \(END\)/ {print s, NR; exit}' "$ACTION_YML" ;;
   esac
 }
 r2_mutant() { # <id> <arm> <perl-line-subst> <predicate>
-  local id="$1" range s e mut="$WORK/action.r2mut.yml" msh="$WORK/loader.r2mut.sh" changed
+  local id="$1" range s e mut="$WORK/action.r2mut.yml" msh="$WORK/loader.r2mut.sh" changed k="${MUT_KIND:-r2}"
   # (#13627 review) an undefined predicate returns 127, which this helper would score "caught".
-  declare -F "$4" >/dev/null || { fail "HARNESS-BLIND: r2 mutant $id: predicate $4 is not a defined function"; return 0; }
+  declare -F "$4" >/dev/null || { fail "HARNESS-BLIND: $k mutant $id: predicate $4 is not a defined function"; return 0; }
   range="$(r2_arm_range "$2")"; s="${range% *}"; e="${range#* }"
-  if [[ -z "$s" || -z "$e" ]]; then fail "r2 mutant $id: arm '$2' has no range in action.yml"; return 0; fi
+  if [[ -z "$s" || -z "$e" ]]; then fail "$k mutant $id: arm '$2' has no range in action.yml"; return 0; fi
   assert_fixture_dir "$WORK"
   S="$s" E="$e" perl -pe "if (\$. >= \$ENV{S} && \$. <= \$ENV{E}) { $3 }" "$ACTION_YML" > "$mut"
   changed="$(diff "$ACTION_YML" "$mut" | grep -c '^<' || true)"
-  if [[ "$changed" -ne 1 ]]; then fail "r2 mutant $id: changed $changed lines in arm $2, want exactly 1"; return 0; fi
-  if ! extract_loader "$mut" "$msh" 2>/dev/null; then fail "r2 mutant $id: extraction failed"; return 0; fi
+  if [[ "$changed" -ne 1 ]]; then fail "$k mutant $id: changed $changed lines in arm $2, want exactly 1"; return 0; fi
+  if ! extract_loader "$mut" "$msh" 2>/dev/null; then fail "$k mutant $id: extraction failed"; return 0; fi
+  R2_WHY=""
   if LOADER_SH="$msh" "$4"; then
-    fail "r2 mutant $id: SURVIVED -- $4 is still green with the edit"
+    fail "$k mutant $id: SURVIVED -- $4 is still green with the edit"
   else
-    pass "r2 mutant $id: caught by $4"
+    pass "$k mutant $id: caught by $4 (${R2_WHY})"
   fi
 }
+# (#13626) The same one-line-in-a-named-range mutant, labelled for the DOPPLER_TOKEN_TF rows.
+dtf_mutant() { MUT_KIND=dtf r2_mutant "$@"; }
 r2_mutant "(a) tier-B loop R2 skip removed"   tierb    's/^(\s*)\[\[ " \$\{R2_NAMES\[\*\]\} " == \*" \$\{k\^\^\} "\* \]\] && continue$/$1:/' p_r2_1
 # HX.r2-dispatch: the guard above, driven in a subshell so its fail() cannot touch the real ledger.
 _hx_r2="$(r2_mutant "(hx)" tierb 's/^$/x/' p_r2_no_such_predicate)"
@@ -2582,6 +2728,635 @@ r2_mutant "(j) D4 alias refusal disarmed"   tierb    's/^(\s*)if \[\[ -n "\$r2_a
 r2_mutant "(k) tier-B R2 skip case-sensitive" tierb  's/\$\{k\^\^\} "\*/\$k "*/' p_r2_11
 r2_mutant "(l) narrow R2 skip case-sensitive" narrow 's/\$\{k\^\^\} "\*/\$k "*/' p_r2_11
 r2_mutant "(m) tier-B GAR skip case-sensitive" tierb 's/"\$\{k\^\^\}" == "\$GAR_NAME"/"\$k" == "\$GAR_NAME"/' p_r2_11
+
+# ======================================================================
+# GUARD R2-ISOLATED (#13623-B; plan Guards 1-2, rows r2i.1-r2i.12). When a job opts in, the two R2
+# tokens come from soleur-r2-account-tokens/prd, read with DP_R2 (the job's
+# DOPPLER_TOKEN_R2_ACCOUNT_TOKENS), never from the broad project; every failure of that read is a
+# named refusal written before the generic export, so $GITHUB_ENV then holds only the pre-split
+# stand-ins (r2i_presplit_only). The broad fixture (cf-soleur-fixture, cf-fixture) and the isolated
+# one (ISO_SOL, ISO_R2) carry DISTINCT values, so every row can tell which project was delivered.
+# ======================================================================
+p_r2i_1() { # opted in, both names in the isolated project: delivered from it, and only from it.
+  # Guard 1 harness row: the row cannot judge the source if the two fixtures agree.
+  [[ "$ISO_SOL" != cf-soleur-fixture && "$ISO_R2" != cf-fixture && "$ISO_SOL" != "$ISO_R2" ]] \
+    || { R2_WHY="cannot distinguish source: the isolated fixture values equal the broad ones"; return 1; }
+  r2i_run "$(r2_iso_payload)"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
+  local n
+  for n in CF_API_TOKEN_R2_SOLEUR TF_VAR_cf_api_token_r2_soleur; do
+    [[ "$(env_last "$n")" == "$ISO_SOL" ]] || { R2_WHY="$n is not the isolated value"; return 1; }
+  done
+  for n in CF_API_TOKEN_R2 TF_VAR_cf_api_token_r2; do
+    [[ "$(env_last "$n")" == "$ISO_R2" ]] || { R2_WHY="$n is not the isolated value"; return 1; }
+  done
+  r2_no_fixture cf-soleur-fixture cf-fixture || { R2_WHY="a broad R2 copy: $R2_WHY"; return 1; }
+  ! leaked_outside_mask cf-soleur-fixture && ! leaked_outside_mask cf-fixture \
+    || { R2_WHY="a broad R2 value was printed outside its mask line"; return 1; }
+  r2i_only_in_mask "$ISO_SOL" "$ISO_R2" || return 1
+  [[ "$(r2i_iso_calls)" == 1 ]] || { R2_WHY="the isolated project was read $(r2i_iso_calls) times with the exact argv (want 1)"; return 1; }
+  [[ ! -s "$LOADER_DIR/calls.inherit" ]] || { R2_WHY="$(head -1 "$LOADER_DIR/calls.inherit") (DP_R2 must be unset after the input checks)"; return 1; }
+  said "r2_account_tokens=delivered r2_broad_copies=present" || { R2_WHY="no r2_account_tokens=delivered r2_broad_copies=present"; return 1; }
+}
+p_r2i_2() { # opted in, DP_R2 empty: token_missing, no isolated read, nothing but stand-ins.
+  r2i_run "$(r2_iso_payload)" "" ""
+  r2i_refused r2_account_tokens_token_missing || return 1
+  [[ "$(r2i_iso_calls)" == 0 ]] || { R2_WHY="the isolated project was read with an empty token"; return 1; }
+  r2i_presplit_only || return 1
+}
+p_r2i_3() { # the isolated read fails (rc 1; a wrong token): read_failed, stderr in the .err file only, file removed at exit.
+  local mode want_target got_target
+  for mode in rc wrong-token; do
+    if [[ "$mode" == rc ]]; then STUB_R2_RC=1 r2i_run "$(r2_iso_payload)"
+    else r2i_run "$(r2_iso_payload)" "" "dp.st.WRONG-R2-FIXTURE"; fi
+    r2i_refused r2_account_tokens_read_failed || { R2_WHY="[$mode] $R2_WHY"; return 1; }
+    said "verdict=r2_account_tokens_read_failed r2_account_tokens=refused rc=" || { R2_WHY="[$mode] the verdict does not carry rc="; return 1; }
+    ! leaked "$R2_STDERR_FIX" || { R2_WHY="[$mode] the isolated download's stderr reached the log"; return 1; }
+    # (review round 2 SEC5) a fresh mktemp name, RUNNER_TEMP/r2-err.XXXXXX, never a fixed one.
+    want_target="$(cd "$LOADER_DIR" && pwd -P)/r2-err."
+    got_target="$(cat "$LOADER_DIR/calls.r2err-target" 2>/dev/null)"
+    [[ "$got_target" == "$want_target"?????? && "${got_target#"$want_target"}" =~ ^[A-Za-z0-9]{6}$ ]] \
+      || { R2_WHY="[$mode] the download's stderr went to [$got_target], not a fresh RUNNER_TEMP/r2-err.XXXXXX"; return 1; }
+    grep -qF -- "$R2_STDERR_FIX" "$LOADER_DIR/calls.r2err-snapshot" 2>/dev/null \
+      || { R2_WHY="[$mode] RUNNER_TEMP/r2-err.XXXXXX did not hold the stub's stderr while the step ran"; return 1; }
+    [[ ! -e "$got_target" ]] && ! compgen -G "$LOADER_DIR/r2-err.*" >/dev/null \
+      || { R2_WHY="[$mode] the .err file outlived the step (no EXIT cleanup)"; return 1; }
+    said "cause=unknown " || { R2_WHY="[$mode] an unclassified stderr is not cause=unknown"; return 1; }
+    said "$CAUSE_UNKNOWN_FIX" || { R2_WHY="[$mode] cause=unknown lacks its remedy (re-run; re-mint only if Doppler's status page is green)"; return 1; }
+    r2i_presplit_only || { R2_WHY="[$mode] $R2_WHY"; return 1; }
+  done
+}
+p_r2i_4() { # one, the other, or neither name in the isolated project: absent, naming exactly the missing ones.
+  local spec filter want
+  for spec in 'del(.CF_API_TOKEN_R2)|CF_API_TOKEN_R2' \
+              'del(.CF_API_TOKEN_R2_SOLEUR)|CF_API_TOKEN_R2_SOLEUR' \
+              'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2)|CF_API_TOKEN_R2_SOLEUR,CF_API_TOKEN_R2'; do
+    filter="${spec%%|*}"; want="${spec#*|}"
+    r2i_run "$(r2_iso "$filter")"
+    r2i_refused r2_account_tokens_absent || { R2_WHY="[$want missing] $R2_WHY"; return 1; }
+    said "project=soleur-r2-account-tokens missing=${want} " || { R2_WHY="[$want missing] did not name project=soleur-r2-account-tokens missing=${want}"; return 1; }
+    r2i_presplit_only || { R2_WHY="[$want missing] $R2_WHY"; return 1; }
+  done
+}
+p_r2i_5() { # an extra key (or two) in the isolated project: unexpected_keys, names only, nothing delivered.
+  local spec filter want
+  for spec in '. + {EXTRA_FIXTURE: "r2iso-extra-fixture-one"}|EXTRA_FIXTURE' \
+              '. + {EXTRA_FIXTURE_TWO: "r2iso-extra-fixture-two", EXTRA_FIXTURE: "r2iso-extra-fixture-one"}|EXTRA_FIXTURE,EXTRA_FIXTURE_TWO'; do
+    filter="${spec%%|*}"; want="${spec#*|}"
+    r2i_run "$(r2_iso "$filter")"
+    r2i_refused r2_account_tokens_unexpected_keys || { R2_WHY="[$want] $R2_WHY"; return 1; }
+    said "keys=${want} " || { R2_WHY="[$want] did not name exactly keys=${want}"; return 1; }
+    ! leaked_outside_mask r2iso-extra-fixture-one && ! leaked_outside_mask r2iso-extra-fixture-two \
+      || { R2_WHY="[$want] an extra key's VALUE was printed"; return 1; }
+    r2i_presplit_only || { R2_WHY="[$want] $R2_WHY"; return 1; }
+  done
+}
+p_r2i_6() { # a non-empty DP_R2 the arm cannot use: token_unrequested, before any Doppler call or env write.
+  local spec arm o
+  # legacy:true is NOT here: an opted-in job on the legacy arm gets r2_account_tokens_legacy_arm (r2i.16).
+  for spec in tierb:false legacy:false narrow:false narrow:true; do
+    arm="${spec%%:*}"; o="${spec#*:}"
+    case "$arm" in
+      tierb)  run_loader "dp.st.TIERB-FIXTURE" "" "" "$(full_payload)" 0 false soleur-infra-privileged "" "$o" "$R2_TOK_FIX" ;;
+      legacy) run_loader "" "dp.st.LEGACY-FIXTURE" "" "{}" 0 false soleur-infra-privileged "" "$o" "$R2_TOK_FIX" ;;
+      narrow) run_loader "" "dp.st.LEGACY-FIXTURE" "" "$(dc_payload)" 0 false soleur-deploy-channel "dp.st.DEPLOY-FIXTURE" "$o" "$R2_TOK_FIX" ;;
+    esac
+    r2i_refused r2_account_tokens_token_unrequested || { R2_WHY="[$spec] $R2_WHY"; return 1; }
+    r2_no_secrets_call || { R2_WHY="[$spec] a Doppler call ran before the refusal"; return 1; }
+    [[ ! -s "$LOADER_DIR/github_env" ]] || { R2_WHY="[$spec] \$GITHUB_ENV was written before the refusal"; return 1; }
+  done
+}
+p_r2i_7() { # opted in: a broad key equal to an ISOLATED value is an alias; a differing broad R2 copy only warns.
+  r2i_run "$(r2_iso_payload)" "$(r2_payload ". + {R2ISO_ALIAS_FIXTURE: \"$ISO_R2\"}")"
+  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[alias] rc 0"; return 1; }
+  said "verdict=r2_account_tokens_aliased" || { R2_WHY="[alias] no verdict"; return 1; }
+  said "aliased=R2ISO_ALIAS_FIXTURE " || { R2_WHY="[alias] did not name exactly aliased=R2ISO_ALIAS_FIXTURE"; return 1; }
+  r2i_presplit_only || { R2_WHY="[alias] $R2_WHY"; return 1; }
+  # The broad CF_API_TOKEN_R2_SOLEUR copy EQUALS the isolated one, CF_API_TOKEN_R2 differs.
+  r2i_run "$(r2_iso_payload)" "$(r2_payload ". + {CF_API_TOKEN_R2_SOLEUR: \"$ISO_SOL\"}")"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[differs] rc=$LOADER_RC"; return 1; }
+  grep -qF -- "::warning title=infra-privileged::verdict=r2_broad_copy_differs names=CF_API_TOKEN_R2 " "$LOADER_DIR/stdout" \
+    || { R2_WHY="[differs] no r2_broad_copy_differs warning naming exactly CF_API_TOKEN_R2"; return 1; }
+  [[ "$(env_last CF_API_TOKEN_R2)" == "$ISO_R2" && "$(env_last TF_VAR_cf_api_token_r2_soleur)" == "$ISO_SOL" ]] \
+    || { R2_WHY="[differs] the isolated values were not delivered"; return 1; }
+  # Control: both broad copies equal to the isolated ones -> no warning (the row above is not unconditional).
+  r2i_run "$(r2_iso_payload)" "$(r2_payload ". + {CF_API_TOKEN_R2_SOLEUR: \"$ISO_SOL\", CF_API_TOKEN_R2: \"$ISO_R2\"}")"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[equal] rc=$LOADER_RC"; return 1; }
+  ! said "r2_broad_copy_differs" || { R2_WHY="[equal] warned although both broad copies equal the isolated ones"; return 1; }
+}
+p_r2i_8() { # not opted in: always withheld, never reads the isolated project, and reports the broad copies.
+  local spec filter want
+  for spec in '.|present' 'del(.CF_API_TOKEN_R2)|partial' 'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2)|absent'; do
+    filter="${spec%%|*}"; want="${spec#*|}"
+    r2_run false "$(r2_payload "$filter")"
+    [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[$want] rc=$LOADER_RC"; return 1; }
+    said "r2_account_tokens=withheld r2_broad_copies=${want} " || { R2_WHY="[$want] no r2_account_tokens=withheld r2_broad_copies=${want}"; return 1; }
+    [[ "$(r2i_iso_calls)" == 0 ]] || { R2_WHY="[$want] a non-opted job read the isolated project"; return 1; }
+    r2_standin || { R2_WHY="[$want] $R2_WHY"; return 1; }
+  done
+}
+p_r2i_9() { # Guard 2 Must-PASS: the metadata the CLI injects is filtered, never an unexpected key, never exported.
+  r2i_run "$(r2_iso '. + {DOPPLER_PROJECT: "r2iso-meta-project", DOPPLER_CONFIG: "r2iso-meta-config", DOPPLER_ENVIRONMENT: "r2iso-meta-env"}')"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
+  ! said "r2_account_tokens_unexpected_keys" || { R2_WHY="a metadata key tripped unexpected_keys"; return 1; }
+  r2_no_fixture r2iso-meta-project r2iso-meta-config r2iso-meta-env || return 1
+  said "r2_account_tokens=delivered" || { R2_WHY="not delivered"; return 1; }
+}
+p_r2i_10() { # Guard 1 Must-PASS: reverse key order, a META key, a multi-line value: masked per line, delivered whole.
+  local ml=$'r2iso-ml-line-one\nr2iso-ml-line-two'
+  r2i_run "$("$REAL_JQ" -cn --arg r "$ml" --arg s "$ISO_SOL" '{CF_API_TOKEN_R2: $r, DOPPLER_CONFIG: "prd", CF_API_TOKEN_R2_SOLEUR: $s}')"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
+  r2i_only_in_mask r2iso-ml-line-one r2iso-ml-line-two "$ISO_SOL" || return 1
+  [[ "$(env_last CF_API_TOKEN_R2)" == "$ml" && "$(env_last TF_VAR_cf_api_token_r2)" == "$ml" ]] \
+    || { R2_WHY="the multi-line value was not delivered whole"; return 1; }
+}
+# (review round 3 SHAPE-REMEDY) every shape=invalid refusal names its action.
+SHAPE_FIX_TEXT="Fix: re-run once; if it repeats, the Doppler CLI or API output changed: pin or upgrade the CLI."
+r2i_shape_refused() { # <fixture needle> — read_failed shape=invalid, no fixture byte anywhere
+  r2i_refused r2_account_tokens_read_failed || return 1
+  said "shape=invalid" || { R2_WHY="no shape=invalid"; return 1; }
+  said "shape=invalid — soleur-r2-account-tokens/prd did not return a JSON object of string values. Nothing was printed or delivered. $SHAPE_FIX_TEXT" \
+    || { R2_WHY="the shape=invalid refusal does not name its remedy"; return 1; }
+  ! leaked "$1" || { R2_WHY="a byte of the malformed payload reached the log (jq echoed its input)"; return 1; }
+  r2_no_fixture "$1" || return 1
+  r2i_presplit_only || return 1
+}
+p_r2i_11() { # a top-level JSON string: refused before any jq call that could echo it.
+  r2i_run '"r2iso-toplevel-string-fixture"'
+  r2i_shape_refused r2iso-toplevel-string-fixture
+}
+p_r2i_12() { # a nested-object value (the string-only mask loop would skip it): refused by shape.
+  r2i_run "$("$REAL_JQ" -cn --arg r "$ISO_R2" '{CF_API_TOKEN_R2_SOLEUR: {v: "r2iso-nested-fixture"}, CF_API_TOKEN_R2: $r}')"
+  r2i_shape_refused r2iso-nested-fixture
+}
+# ---- review round 2 (#13623-B / #13626 fix round): r2i.13-r2i.17, sh.1-sh.2, an.5 ----
+# r2i.13 (SEC1): DP_R2 leaves the environment before the FIRST child. Shims for mktemp (the first
+# child the body runs), jq and openssl sit in front of LOADER_PATH, log whether DP_R2 reached them,
+# and exec the real binary. The shim log must show each ran (non-vacuity) and none saw DP_R2.
+INHERIT_BIN="$WORK/inheritbin"
+INHERIT_LOG="$WORK/inherit.log"
+assert_fixture_dir "$WORK"
+mkdir -p "$INHERIT_BIN"
+for _ib in mktemp:"$(command -v mktemp)" jq:"$REAL_JQ" openssl:"$REAL_OPENSSL"; do
+  printf '#!%s -p\nif [[ -n "${DP_R2+x}" ]]; then s=SET; else s=unset; fi\nprintf "%%s %%s\\n" %q "$s" >> %q\nexec %q "$@"\n' \
+    "$_stub_bash" "${_ib%%:*}" "$INHERIT_LOG" "${_ib#*:}" > "$INHERIT_BIN/${_ib%%:*}"
+  chmod +x "$INHERIT_BIN/${_ib%%:*}"
+done
+p_r2i_13() { # opted in with a token: no child process of the load body inherits DP_R2.
+  assert_fixture_dir "$WORK"
+  : > "$INHERIT_LOG"
+  LOADER_PATH="$INHERIT_BIN:$LOADER_PATH" r2i_run "$(r2_iso_payload)"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
+  local b
+  for b in mktemp jq openssl; do
+    grep -q "^$b " "$INHERIT_LOG" || { R2_WHY="the $b shim never ran (the row would be vacuous)"; return 1; }
+  done
+  ! grep -q ' SET$' "$INHERIT_LOG" || { R2_WHY="DP_R2 reached $(grep ' SET$' "$INHERIT_LOG" | head -1 | cut -d' ' -f1)"; return 1; }
+  [[ ! -s "$LOADER_DIR/calls.inherit" ]] || { R2_WHY="$(head -1 "$LOADER_DIR/calls.inherit")"; return 1; }
+}
+p_r2i_14() { # SEC2: a 2-document stream is refused whole, in either order; nothing exported.
+  r2i_run "\"r2iso-twodoc-string-fixture\" $(r2_iso_payload)"
+  r2i_shape_refused r2iso-twodoc-string-fixture || { R2_WHY="[string first] $R2_WHY"; return 1; }
+  # (review round 3 TD-A) object first: `.[0]` alone would judge only the valid object, so this leg
+  # is what the `length == 1` clause is for.
+  r2i_run "$(r2_iso_payload) \"r2iso-twodoc-trailing-fixture\""
+  r2i_shape_refused r2iso-twodoc-trailing-fixture || { R2_WHY="[object first] $R2_WHY"; return 1; }
+}
+CAUSE_AUTH_FIX="Fix: re-mint DOPPLER_TOKEN_R2_ACCOUNT_TOKENS (the read token gha-r2-account-tokens) and update the environment secret."
+CAUSE_NETWORK_FIX="Fix: re-run the job once before re-minting anything; if it repeats, check Doppler's status page."
+CAUSE_UNKNOWN_FIX="Fix: re-run once; if it repeats and Doppler's status page is green, re-mint DOPPLER_TOKEN_R2_ACCOUNT_TOKENS (the read token gha-r2-account-tokens)."
+p_r2i_15() { # OBS-P2/Q2: read_failed carries an INFERRED cause= and its own remedy; the stderr is never printed.
+  local spec want err fix
+  # (review round 3 CAUSE) a status code is a whole number in the CLI's `HTTP <code>` form: an IPv6
+  # group (4401) or a port (:40130) inside a network error is NOT auth; 500, 504 and 429 are network.
+  for spec in "auth|Doppler Error: Invalid Auth token ${R2_STDERR_FIX}|$CAUSE_AUTH_FIX" \
+              "auth|Doppler Error: Request failed with HTTP 401 ${R2_STDERR_FIX}|$CAUSE_AUTH_FIX" \
+              "network|Doppler Error: dial tcp 127.0.0.1:9: connect: connection refused ${R2_STDERR_FIX}|$CAUSE_NETWORK_FIX" \
+              "network|Doppler Error: dial tcp [2606:4700:4401::ac40:9b29]:443: connect: network is unreachable ${R2_STDERR_FIX}|$CAUSE_NETWORK_FIX" \
+              "network|Doppler Error: read tcp 10.1.0.4:40130->104.18.0.1:443: read: connection reset by peer ${R2_STDERR_FIX}|$CAUSE_NETWORK_FIX" \
+              "network|Doppler Error: Request failed with HTTP 500 ${R2_STDERR_FIX}|$CAUSE_NETWORK_FIX" \
+              "network|Doppler Error: Request failed with HTTP 504 ${R2_STDERR_FIX}|$CAUSE_NETWORK_FIX" \
+              "network|Doppler Error: Rate limit exceeded ${R2_STDERR_FIX}|$CAUSE_NETWORK_FIX"; do
+    want="${spec%%|*}"; err="${spec#*|}"; fix="${err#*|}"; err="${err%%|*}"
+    STUB_R2_RC=1 STUB_R2_STDERR="$err" r2i_run "$(r2_iso_payload)"
+    r2i_refused r2_account_tokens_read_failed || { R2_WHY="[$want] $R2_WHY"; return 1; }
+    said "rc=1 cause=${want} " || { R2_WHY="[$want] no rc=1 cause=${want} for [${err%% "$R2_STDERR_FIX"}]"; return 1; }
+    said "$fix" || { R2_WHY="[$want] the remedy is not the ${want} one"; return 1; }
+    ! leaked "$R2_STDERR_FIX" || { R2_WHY="[$want] the download's stderr reached the log"; return 1; }
+    r2i_presplit_only || { R2_WHY="[$want] $R2_WHY"; return 1; }
+  done
+  r2i_run ""  # rc 0 with an empty payload
+  r2i_refused r2_account_tokens_read_failed || { R2_WHY="[empty] $R2_WHY"; return 1; }
+  said "rc=0 cause=empty " || { R2_WHY="[empty] no rc=0 cause=empty"; return 1; }
+  r2i_presplit_only || { R2_WHY="[empty] $R2_WHY"; return 1; }
+}
+p_r2i_16() { # Q1: opted in + R2 token on the LEGACY arm -> legacy_arm (its remedy), not token_unrequested.
+  run_loader "" "dp.st.LEGACY-FIXTURE" "" "{}" 0 false soleur-infra-privileged "" true "$R2_TOK_FIX"
+  r2i_refused r2_account_tokens_legacy_arm || return 1
+  ! said "r2_account_tokens_token_unrequested" || { R2_WHY="token_unrequested pre-empted the legacy_arm verdict"; return 1; }
+  said "DOPPLER_TOKEN_INFRA_PRIVILEGED is empty in this job" || { R2_WHY="the legacy_arm remedy is missing"; return 1; }
+  r2_no_secrets_call || { R2_WHY="a Doppler call ran before the refusal"; return 1; }
+}
+p_r2i_17() { # AN-F8: R2 opt-in + R2 token + doppler-token-tf true: everything delivered, one notice says so.
+  r2i_run "$(r2_iso_payload)" "$(full_payload | "$REAL_JQ" -c --arg t "$DTF_FIX" '.DOPPLER_TOKEN_TF = $t')" "$R2_TOK_FIX" true
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
+  local line f n
+  line="$(grep -F '::notice title=infra-privileged::source=tier_b ' "$LOADER_DIR/stdout" || true)"
+  [[ -n "$line" && "$line" != *$'\n'* ]] || { R2_WHY="want exactly one source=tier_b notice"; return 1; }
+  for f in r2_account_tokens=delivered r2_broad_copies=present doppler_token_tf=delivered; do
+    [[ " $line " == *" $f "* ]] || { R2_WHY="the final notice lacks $f"; return 1; }
+  done
+  for n in CF_API_TOKEN_R2_SOLEUR TF_VAR_cf_api_token_r2_soleur; do
+    [[ "$(env_last "$n")" == "$ISO_SOL" ]] || { R2_WHY="$n is not the isolated value"; return 1; }
+  done
+  for n in CF_API_TOKEN_R2 TF_VAR_cf_api_token_r2; do
+    [[ "$(env_last "$n")" == "$ISO_R2" ]] || { R2_WHY="$n is not the isolated value"; return 1; }
+  done
+  for n in DOPPLER_TOKEN_TF TF_VAR_doppler_token_tf; do
+    [[ "$(env_last "$n")" == "$DTF_FIX" ]] || { R2_WHY="$n is not the real DOPPLER_TOKEN_TF fixture"; return 1; }
+  done
+  r2i_only_in_mask "$ISO_SOL" "$ISO_R2" "$DTF_FIX" || return 1
+}
+# sh.1 / sh.2 (SEC3): a non-object payload on the broad and narrow arms is refused BEFORE any jq call
+# that could print it (jq quotes bad input in its error message); nothing past the pre-split lines.
+p_sh_1() {
+  run_loader "dp.st.TIERB-FIXTURE" "" "" '"shp-broad-string-fixture"'
+  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="rc 0"; return 1; }
+  said "verdict=privileged_read_failed shape=invalid " || { R2_WHY="no privileged_read_failed shape=invalid"; return 1; }
+  said "Nothing was printed or exported. $SHAPE_FIX_TEXT" || { R2_WHY="the shape=invalid refusal does not name its remedy"; return 1; }
+  ! leaked shp-broad-string-fixture || { R2_WHY="the payload value reached the step output"; return 1; }
+  r2i_presplit_only || return 1
+}
+p_sh_2() {
+  STUB_DEPLOY_PAYLOAD="" run_loader "" "" "" '"shp-narrow-string-fixture"' 0 false soleur-deploy-channel dp.st.DEPLOY-FIXTURE
+  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="rc 0"; return 1; }
+  said "verdict=deploy_channel_read_failed shape=invalid " || { R2_WHY="no deploy_channel_read_failed shape=invalid"; return 1; }
+  said "Nothing was printed or exported. $SHAPE_FIX_TEXT" || { R2_WHY="the shape=invalid refusal does not name its remedy"; return 1; }
+  ! leaked shp-narrow-string-fixture || { R2_WHY="the payload value reached the step output"; return 1; }
+  r2i_presplit_only || return 1
+}
+# an.5 (AN-F5): the "exporting DOPPLER_-prefixed keys as SECRETS" notice names only keys the generic
+# export really exports: never DOPPLER_TOKEN_TF (withheld or delivered by its own rule).
+AN5_NOTICE="exporting DOPPLER_-prefixed keys as SECRETS (not CLI config): "
+an5_list() { grep -F -- "$AN5_NOTICE" "$LOADER_DIR/stdout" | sed 's/.*(not CLI config): //; s/\. If Doppler has added.*//' || true; }
+p_an_5() {
+  r2_run false "$(r2_payload '. + {DOPPLER_NEWCFG_FIXTURE: "an5-new-config-fixture"}')"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[new key] rc=$LOADER_RC"; return 1; }
+  [[ "$(an5_list)" == DOPPLER_NEWCFG_FIXTURE ]] || { R2_WHY="[new key] the notice lists [$(an5_list)], want exactly DOPPLER_NEWCFG_FIXTURE"; return 1; }
+  local o
+  for o in false true; do
+    run_loader "dp.st.TIERB-FIXTURE" "" "" "$(full_payload)" 0 false soleur-infra-privileged "" false "" "$o"
+    [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[dtf opt-in=$o] rc=$LOADER_RC"; return 1; }
+    ! said "$AN5_NOTICE" || { R2_WHY="[dtf opt-in=$o] the notice names [$(an5_list)] although the generic export exports none of them"; return 1; }
+  done
+  STUB_DEPLOY_PAYLOAD="" run_loader "" "" "" "$(dc_payload | "$REAL_JQ" -c --arg t "$DTF_FIX" '. + {DOPPLER_TOKEN_TF: $t}')" 0 false soleur-deploy-channel dp.st.DEPLOY-FIXTURE
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[narrow] rc=$LOADER_RC"; return 1; }
+  ! said "$AN5_NOTICE" || { R2_WHY="[narrow] the notice names [$(an5_list)]"; return 1; }
+}
+# cl.1 (review round 3 CLASS / ERRFILES): the broad and narrow read failures carry the same inferred
+# cause= as the R2 read (one read_cause), with that cause's remedy naming THEIR token; each arm's stderr
+# went to a fresh RUNNER_TEMP/<arm>-err.XXXXXX that is gone after the step; the stderr is never printed.
+p_cl_1() {
+  local want_target got_target
+  EXTRA_ENV=("STUB_DOWNLOAD_STDERR=Doppler Error: dial tcp [2606:4700:4401::ac40:9b29]:443: connect: network is unreachable $F1_FIX")
+  run_loader "dp.st.TIERB-FIXTURE" "" "" "$(full_payload)" 1
+  EXTRA_ENV=()
+  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[broad] rc 0"; return 1; }
+  said "verdict=privileged_read_failed rc=1 cause=network — " || { R2_WHY="[broad] no privileged_read_failed rc=1 cause=network"; return 1; }
+  said "Fix: re-run the job once before re-minting anything" || { R2_WHY="[broad] cause=network lacks its remedy"; return 1; }
+  ! leaked "$F1_FIX" || { R2_WHY="[broad] the download's stderr reached the log"; return 1; }
+  EXTRA_ENV=("STUB_DOWNLOAD_STDERR=Doppler Error: Invalid Auth token $F1_FIX")
+  run_loader "dp.st.TIERB-FIXTURE" "" "" "$(full_payload)" 1
+  EXTRA_ENV=()
+  said "verdict=privileged_read_failed rc=1 cause=auth — " || { R2_WHY="[broad] no privileged_read_failed rc=1 cause=auth"; return 1; }
+  said "Fix: re-mint DOPPLER_TOKEN_INFRA_PRIVILEGED and update the environment secret." || { R2_WHY="[broad] cause=auth does not name DOPPLER_TOKEN_INFRA_PRIVILEGED"; return 1; }
+  STUB_EXPECT_DEPLOY_TOKEN=dp.st.OTHER-DEPLOY-FIXTURE run_loader "" "" "" "$(dc_payload)" 0 false soleur-deploy-channel dp.st.DEPLOY-FIXTURE
+  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[narrow] rc 0"; return 1; }
+  said "verdict=deploy_channel_read_failed rc=1 cause=auth — " || { R2_WHY="[narrow] no deploy_channel_read_failed rc=1 cause=auth"; return 1; }
+  said "Fix: re-mint DOPPLER_TOKEN_DEPLOY_CHANNEL and update the environment secret." || { R2_WHY="[narrow] cause=auth does not name DOPPLER_TOKEN_DEPLOY_CHANNEL"; return 1; }
+  ! leaked "Invalid Auth token (unauthorized)" || { R2_WHY="[narrow] the download's stderr reached the log"; return 1; }
+  want_target="$(cd "$LOADER_DIR" && pwd -P)/deploy-channel-err."
+  got_target="$(cat "$LOADER_DIR/calls.dcerr-target" 2>/dev/null)"
+  [[ "$got_target" == "$want_target"?????? && "${got_target#"$want_target"}" =~ ^[A-Za-z0-9]{6}$ ]] \
+    || { R2_WHY="[narrow] the download's stderr went to [$got_target], not a fresh RUNNER_TEMP/deploy-channel-err.XXXXXX"; return 1; }
+  [[ ! -e "$got_target" ]] && ! compgen -G "$LOADER_DIR/deploy-channel-*" >/dev/null \
+    || { R2_WHY="[narrow] the stderr file outlived the step"; return 1; }
+}
+# an.6 (review round 3 QUAL): a failing staleness probe is a NAMED verdict, not a bare `set -e` exit. A jq
+# shim fails only the probe's program (the one called with `--arg dtf`) and runs every other jq call.
+PROBEFAIL_BIN="$WORK/probefailbin"
+assert_fixture_dir "$WORK"
+mkdir -p "$PROBEFAIL_BIN"
+printf '#!%s -p\nfor a in "$@"; do [[ "$a" != dtf ]] || exit 5; done\nexec %q "$@"\n' "$_stub_bash" "$REAL_JQ" > "$PROBEFAIL_BIN/jq"
+chmod +x "$PROBEFAIL_BIN/jq"
+p_an_6() {
+  local o
+  LOADER_PATH="$PROBEFAIL_BIN:$LOADER_PATH" run_loader "dp.st.TIERB-FIXTURE" "" "" "$(full_payload)"
+  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[broad] rc 0 with a failing probe"; return 1; }
+  said "verdict=doppler_key_probe_failed — the DOPPLER_-prefixed key probe (unknown_doppler_keys) failed on soleur-infra-privileged/prd" \
+    || { R2_WHY="[broad] no doppler_key_probe_failed verdict naming soleur-infra-privileged (rc=$LOADER_RC)"; return 1; }
+  r2i_presplit_only || { R2_WHY="[broad] $R2_WHY"; return 1; }
+  STUB_DEPLOY_PAYLOAD="" LOADER_PATH="$PROBEFAIL_BIN:$LOADER_PATH" run_loader "" "" "" "$(dc_payload)" 0 false soleur-deploy-channel dp.st.DEPLOY-FIXTURE
+  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[narrow] rc 0 with a failing probe"; return 1; }
+  said "verdict=doppler_key_probe_failed — the DOPPLER_-prefixed key probe (unknown_doppler_keys) failed on soleur-deploy-channel/prd" \
+    || { R2_WHY="[narrow] no doppler_key_probe_failed verdict naming soleur-deploy-channel (rc=$LOADER_RC)"; return 1; }
+}
+
+r2_row p_r2i_1  "r2i.1: opted in, both names in soleur-r2-account-tokens -> all four names carry the ISOLATED values, no broad copy anywhere, masked, exact argv + token, DP_R2 not inherited, notice delivered"
+r2_row p_r2i_2  "r2i.2: opted in, DP_R2 empty -> r2_account_tokens_token_missing, no isolated read, only stand-ins in \$GITHUB_ENV"
+r2_row p_r2i_3  "r2i.3: isolated read fails (rc 1; wrong token) -> r2_account_tokens_read_failed rc= cause=unknown, stderr only in a fresh RUNNER_TEMP/r2-err.XXXXXX, removed at exit"
+r2_row p_r2i_4  "r2i.4: one/other/neither name in the isolated project -> r2_account_tokens_absent project=soleur-r2-account-tokens missing=<exact>, nothing delivered"
+r2_row p_r2i_5  "r2i.5: extra key(s) in the isolated project -> r2_account_tokens_unexpected_keys keys=<exact names>, no value printed, nothing but stand-ins written"
+r2_row p_r2i_6  "r2i.6: a non-empty DP_R2 without a usable opt-in (Tier-B false, legacy false, narrow either way) -> r2_account_tokens_token_unrequested before any Doppler call or env write"
+r2_row p_r2i_7  "r2i.7: a broad key equal to an isolated value -> r2_account_tokens_aliased; a differing broad R2 copy -> r2_broad_copy_differs warning, isolated values delivered"
+r2_row p_r2i_8  "r2i.8: not opted in -> r2_account_tokens=withheld with r2_broad_copies=present|partial|absent, isolated project never read"
+r2_row p_r2i_9  "r2i.9: DOPPLER_PROJECT/CONFIG/ENVIRONMENT in the isolated payload are filtered, never unexpected, never exported"
+r2_row p_r2i_10 "r2i.10: reverse key order + META + a multi-line isolated value -> masked per line, delivered whole"
+r2_row p_r2i_11 "r2i.11: a top-level JSON string isolated payload -> r2_account_tokens_read_failed shape=invalid, no fixture byte anywhere"
+r2_row p_r2i_12 "r2i.12: a nested-object isolated value -> r2_account_tokens_read_failed shape=invalid, no fixture byte anywhere"
+r2_row p_r2i_13 "r2i.13: DP_R2 is out of the environment before the first child: no mktemp, jq, openssl or doppler call inherits it"
+r2_row p_r2i_14 "r2i.14: a 2-document isolated payload (string then object, object then string) -> shape=invalid, the string never printed, nothing exported"
+r2_row p_r2i_15 "r2i.15: read_failed names an inferred cause= (auth incl. HTTP 401; network incl. an IPv6 4401 group, a :40130 port, HTTP 500/504, rate limit; empty) with that cause's remedy, the stderr never printed"
+r2_row p_r2i_16 "r2i.16: opted in + R2 token on the legacy arm -> r2_account_tokens_legacy_arm with its remedy, not token_unrequested"
+r2_row p_r2i_17 "r2i.17: r2-account-tokens + R2 token + doppler-token-tf -> one notice with r2_account_tokens=delivered r2_broad_copies=present doppler_token_tf=delivered, all three real values exported and masked"
+r2_row p_sh_1   "sh.1: a JSON-string broad payload -> privileged_read_failed shape=invalid before any jq call, the value never printed"
+r2_row p_sh_2   "sh.2: a JSON-string narrow payload -> deploy_channel_read_failed shape=invalid before any jq call, the value never printed"
+r2_row p_an_5   "an.5: the DOPPLER_-prefixed SECRETS notice names a new config key and never DOPPLER_TOKEN_TF (Tier-B either opt-in, narrow)"
+r2_row p_an_6   "an.6: a failing DOPPLER_-prefixed key probe is the named doppler_key_probe_failed refusal (broad, narrow), nothing exported"
+r2_row p_cl_1   "cl.1: broad and narrow read failures carry the shared inferred cause= with their own token's remedy; each stderr went to a fresh mktemp file, gone after the step"
+
+# HX.r2-row (review round 2 TD-F1): r2_row decides every r2/r2i/dtf row, so it must be able to fail.
+# Driven in a subshell on a predicate that returns 1, so its fail() cannot touch the real ledger:
+# the subshell must print exactly one [FAIL] line for the probe, no [ok] line, and grow FAILURES by one.
+p_hx_returns_1() { R2_WHY="hx-probe-why"; return 1; }
+_hx_row="$(_f0=${#FAILURES[@]}; _p0=$PASSES; r2_row p_hx_returns_1 "HX.r2-row probe"; printf 'DELTA_F=%s DELTA_P=%s\n' "$(( ${#FAILURES[@]} - _f0 ))" "$(( PASSES - _p0 ))")"
+[[ "$(grep -cxF '[FAIL] HX.r2-row probe -- hx-probe-why' <<<"$_hx_row")" == 1 && "$_hx_row" != *"[ok] HX.r2-row probe"* \
+   && "$_hx_row" == *"DELTA_F=1 DELTA_P=0"* ]] \
+  && pass "HX.r2-row: r2_row records a predicate that returns 1 as exactly one failure, never a pass" \
+  || fail "HARNESS-BLIND: HX.r2-row: r2_row gave [${_hx_row:0:200}] for a predicate that returns 1"
+
+# Guard 1 harness row: the isolated fixture made equal to the broad one, r2i.1 must refuse to pass.
+_hx_r2i="$(ISO_SOL=cf-soleur-fixture ISO_R2=cf-fixture; R2_WHY=""; p_r2i_1 && echo GREEN; echo "$R2_WHY")"
+[[ "$_hx_r2i" == *"cannot distinguish source"* ]] \
+  && pass "HX.r2i-source: r2i.1 refuses to pass when the isolated and broad fixtures agree" \
+  || fail "HARNESS-BLIND: HX.r2i-source: r2i.1 gave [${_hx_r2i:0:160}] with equal fixtures"
+# Guard 2 harness row: a stub that ignores DOPPLER_TOKEN serves the wrong-token read, so r2i.3 must red.
+_hx_r2i="$(STUB_R2_IGNORE_TOKEN=1; R2_WHY=""; p_r2i_3 && echo GREEN; echo "$R2_WHY")"
+[[ "$_hx_r2i" != GREEN* && "$_hx_r2i" == *"[wrong-token]"* ]] \
+  && pass "HX.r2i-stubtoken: r2i.3 reds when the stub ignores the token (the token check is what it measures)" \
+  || fail "HARNESS-BLIND: HX.r2i-stubtoken: r2i.3 gave [${_hx_r2i:0:160}] with a token-blind stub"
+
+# ======================================================================
+# GUARD DTF (#13626; plan Guard 3, rows dtf.0-dtf.8). DOPPLER_TOKEN_TF and TF_VAR_doppler_token_tf
+# carry the real value only in a job with doppler-token-tf: true on the Tier-B arm. Every other job
+# -- every arm -- ends with the inert stand-in as the LAST $GITHUB_ENV value of both names, so a
+# prd_terraform plant cannot win under --preserve-env (the Guard 8 precedence model).
+# ======================================================================
+DTF_RUNBOOK_TITLE="DOPPLER_TOKEN_TF: withheld by default (#13626)"
+dtf_payload() { full_payload | "$REAL_JQ" -c --arg t "$DTF_FIX" ".DOPPLER_TOKEN_TF = \$t | ${1:-.}"; }
+dtf_run() { # <dtf-optin> <payload> [infra] [legacy] [project] [deploy-token]
+  run_loader "${3-dp.st.TIERB-FIXTURE}" "${4-}" "" "$2" 0 false "${5:-soleur-infra-privileged}" "${6:-}" false "" "$1"
+}
+dtf_standin() { # both names DEFINED, last value the stand-in
+  local n
+  for n in DOPPLER_TOKEN_TF TF_VAR_doppler_token_tf; do
+    env_last "$n" >/dev/null || { R2_WHY="$n undefined"; return 1; }
+    [[ "$(env_last "$n")" == "$DTF_STANDIN_EXPECTED" ]] || { R2_WHY="$n is not the stand-in"; return 1; }
+  done
+}
+dtf_refused() { # <verdict>
+  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="rc 0, want the $1 refusal"; return 1; }
+  said "verdict=$1 " || { R2_WHY="no verdict=$1"; return 1; }
+  said "doppler_token_tf=refused" || { R2_WHY="$1 lacks doppler_token_tf=refused"; return 1; }
+  said "$DTF_RUNBOOK_TITLE" || { R2_WHY="$1 lacks the runbook section"; return 1; }
+}
+# The PR-plan placeholder in infra-validation.yml's "Tier-A plan credentials (bounded substitutes)" step.
+dtf_iv_placeholder() {
+  python3 -I - "$INFRA_VALIDATION_YML" <<'PY'
+import re, sys, yaml
+doc = yaml.safe_load(open(sys.argv[1]))
+found = []
+for j in (doc.get("jobs") or {}).values():
+    for st in (j.get("steps") or []):
+        if st.get("name") == "Tier-A plan credentials (bounded substitutes)":
+            found += re.findall(r"""printf 'TF_VAR_doppler_token_tf=%s\\n' "([^"]*)\"""", st.get("run", ""))
+print(found[0] if len(found) == 1 else "EXTRACT-%d" % len(found))
+PY
+}
+p_dtf_0() { # the WRITTEN stand-in: the literal, the escrow-preflight shape, says placeholder, and equals the PR-plan one.
+  dtf_run false "$(dtf_payload)"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
+  local w iv; w="$(env_last DOPPLER_TOKEN_TF || true)"
+  [[ "$w" == "$DTF_STANDIN_EXPECTED" ]] || { R2_WHY="the written stand-in [$w] is not $DTF_STANDIN_EXPECTED"; return 1; }
+  [[ "$(env_last TF_VAR_doppler_token_tf)" == "$w" ]] || { R2_WHY="TF_VAR_doppler_token_tf differs from DOPPLER_TOKEN_TF"; return 1; }
+  [[ "$w" =~ ^dp\.pt\.[A-Za-z0-9._-]+$ ]] || { R2_WHY="the stand-in does not match ^dp\\.pt\\.[A-Za-z0-9._-]+\$"; return 1; }
+  [[ "$w" == *placeholder* ]] || { R2_WHY="the stand-in does not say placeholder"; return 1; }
+  iv="$(dtf_iv_placeholder)"
+  [[ "$iv" == "$w" ]] || { R2_WHY="infra-validation.yml's PR-plan placeholder [$iv] differs from the loader's stand-in"; return 1; }
+}
+p_dtf_1() { # Tier B, not opted in: stand-in for both names, the real value nowhere, everything else exported.
+  [[ "$DTF_FIX" != "$DTF_STANDIN_EXPECTED" ]] || { R2_WHY="cannot distinguish: the DOPPLER_TOKEN_TF fixture equals the stand-in"; return 1; }
+  dtf_run false "$(dtf_payload)"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
+  dtf_standin || return 1
+  r2_no_fixture "$DTF_FIX" || return 1
+  env_has HCLOUD_TOKEN && env_has TF_VAR_github_infra_app_private_key && env_has TF_STATE_AWS_ACCESS_KEY_ID \
+    || { R2_WHY="withholding DOPPLER_TOKEN_TF withheld other keys too"; return 1; }
+  said "doppler_token_tf=withheld" || { R2_WHY="no doppler_token_tf=withheld"; return 1; }
+}
+p_dtf_2() { # Tier B, opted in: both names carry the real value, masked, printed only in its mask line.
+  dtf_run true "$(dtf_payload)"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="rc=$LOADER_RC"; return 1; }
+  [[ "$(env_last DOPPLER_TOKEN_TF)" == "$DTF_FIX" && "$(env_last TF_VAR_doppler_token_tf)" == "$DTF_FIX" ]] \
+    || { R2_WHY="the opted-in job did not get the real value in both names"; return 1; }
+  r2i_only_in_mask "$DTF_FIX" || return 1
+  said "doppler_token_tf=delivered" || { R2_WHY="no doppler_token_tf=delivered"; return 1; }
+}
+p_dtf_3() { # absent from the broad project: opted in -> refused before the generic export; not opted -> absent.
+  dtf_run true "$(dtf_payload 'del(.DOPPLER_TOKEN_TF)')"
+  dtf_refused doppler_token_tf_absent || { R2_WHY="[opted] $R2_WHY"; return 1; }
+  r2i_presplit_only || { R2_WHY="[opted] $R2_WHY"; return 1; }
+  dtf_standin || { R2_WHY="[opted] $R2_WHY"; return 1; }
+  dtf_run false "$(dtf_payload 'del(.DOPPLER_TOKEN_TF)')"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[not opted] rc=$LOADER_RC"; return 1; }
+  said "doppler_token_tf=absent" || { R2_WHY="[not opted] no doppler_token_tf=absent"; return 1; }
+  dtf_standin || { R2_WHY="[not opted] $R2_WHY"; return 1; }
+}
+p_dtf_4() { # only the literal true/false, before any Doppler call or env write; the default is the string "false".
+  local v
+  for v in True TRUE 1 yes " true" "true " ""; do
+    dtf_run "$v" "$(dtf_payload)"
+    dtf_refused doppler_token_tf_input_invalid || { R2_WHY="[$v] $R2_WHY"; return 1; }
+    r2_no_secrets_call || { R2_WHY="[$v] a Doppler call ran before the refusal"; return 1; }
+    [[ ! -s "$LOADER_DIR/github_env" ]] || { R2_WHY="[$v] \$GITHUB_ENV was written before the refusal"; return 1; }
+  done
+  v="$(python3 -c 'import sys,yaml; d=yaml.safe_load(open(sys.argv[1]))["inputs"]["doppler-token-tf"]["default"]; print(type(d).__name__, d)' "$ACTION_YML" 2>/dev/null || true)"
+  [[ "$v" == "str false" ]] || { R2_WHY="inputs.doppler-token-tf.default=[$v], want the string \"false\""; return 1; }
+}
+p_dtf_5() { # legacy arm: opted in -> refused before any read; not opted -> stand-in, a prd_terraform plant cannot win.
+  dtf_run true "{}" "" "dp.st.LEGACY-FIXTURE"
+  dtf_refused doppler_token_tf_legacy_arm || { R2_WHY="[opted] $R2_WHY"; return 1; }
+  r2_no_secrets_call || { R2_WHY="[opted] a Doppler read ran before the refusal"; return 1; }
+  dtf_run false "{}" "" "dp.st.LEGACY-FIXTURE"
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[not opted] rc=$LOADER_RC"; return 1; }
+  local n eff
+  for n in DOPPLER_TOKEN_TF TF_VAR_doppler_token_tf; do
+    eff="$(env_last "$n" || printf '%s' "$PLANTED")"
+    [[ "$eff" == "$DTF_STANDIN_EXPECTED" ]] || { R2_WHY="[not opted] $n would be [${eff:0:12}...] in the job, not the stand-in (a prd_terraform plant wins)"; return 1; }
+  done
+  said "doppler_token_tf=withheld" || { R2_WHY="[not opted] no doppler_token_tf=withheld on the legacy arm"; return 1; }
+}
+p_dtf_6() { # narrow arm: opted in -> refused before its read; not opted -> stand-in, a project copy never delivered.
+  local pl; pl="$(dc_payload | "$REAL_JQ" -c --arg t "$DTF_FIX" '. + {DOPPLER_TOKEN_TF: $t}')"
+  dtf_run true "$pl" "" "dp.st.LEGACY-FIXTURE" soleur-deploy-channel dp.st.DEPLOY-FIXTURE
+  dtf_refused doppler_token_tf_deploy_channel_arm || { R2_WHY="[opted] $R2_WHY"; return 1; }
+  r2_no_secrets_call || { R2_WHY="[opted] a Doppler read ran before the refusal"; return 1; }
+  STUB_DEPLOY_PAYLOAD="" dtf_run false "$pl" "" "dp.st.LEGACY-FIXTURE" soleur-deploy-channel dp.st.DEPLOY-FIXTURE
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[not opted] rc=$LOADER_RC"; return 1; }
+  dtf_standin || { R2_WHY="[not opted] $R2_WHY"; return 1; }
+  r2_no_fixture "$DTF_FIX" || { R2_WHY="[not opted] $R2_WHY"; return 1; }
+  said "doppler_token_tf=withheld" || { R2_WHY="[not opted] no doppler_token_tf=withheld in the narrow notice"; return 1; }
+}
+p_dtf_7() { # another broad key equal to DOPPLER_TOKEN_TF's value: aliased, by name, nothing exported (either opt-in).
+  local o
+  for o in false true; do
+    dtf_run "$o" "$(dtf_payload ". + {DTF_ALIAS_FIXTURE: \"$DTF_FIX\"}")"
+    dtf_refused doppler_token_tf_aliased || { R2_WHY="[opt-in=$o] $R2_WHY"; return 1; }
+    said "aliased=DTF_ALIAS_FIXTURE " || { R2_WHY="[opt-in=$o] did not name exactly aliased=DTF_ALIAS_FIXTURE"; return 1; }
+    r2i_presplit_only || { R2_WHY="[opt-in=$o] $R2_WHY"; return 1; }
+  done
+}
+p_dtf_8() { # lower-/mixed-case keys (distinct values) never reach the generic export, either opt-in (Guard 3 Must-PASS).
+  local o
+  for o in false true; do
+    dtf_run "$o" "$(dtf_payload '. + {doppler_token_tf: "dtf-lower-fixture", Doppler_Token_TF: "dtf-mixed-fixture"}')"
+    [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[opt-in=$o] rc=$LOADER_RC"; return 1; }
+    r2_no_fixture dtf-lower-fixture dtf-mixed-fixture || { R2_WHY="[opt-in=$o] $R2_WHY"; return 1; }
+    if [[ "$o" == true ]]; then
+      [[ "$(env_last TF_VAR_doppler_token_tf)" == "$DTF_FIX" ]] || { R2_WHY="[opt-in=$o] the upper-case value was not the one delivered"; return 1; }
+    else
+      dtf_standin || { R2_WHY="[opt-in=$o] $R2_WHY"; return 1; }
+    fi
+  done
+  # (review round 2 TD-F2) the NARROW loop's skip: a lower-case key in soleur-deploy-channel/prd
+  # would otherwise be the LAST TF_VAR_doppler_token_tf and override the stand-in (mutant G3.2n).
+  local pl; pl="$(dc_payload | "$REAL_JQ" -c '. + {doppler_token_tf: "dtf-narrow-lower-fixture"}')"
+  STUB_DEPLOY_PAYLOAD="" dtf_run false "$pl" "" "dp.st.LEGACY-FIXTURE" soleur-deploy-channel dp.st.DEPLOY-FIXTURE
+  [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[narrow] rc=$LOADER_RC"; return 1; }
+  r2_no_fixture dtf-narrow-lower-fixture || { R2_WHY="[narrow] $R2_WHY"; return 1; }
+  dtf_standin || { R2_WHY="[narrow] $R2_WHY"; return 1; }
+}
+
+r2_row p_dtf_0 "dtf.0: the written DOPPLER_TOKEN_TF stand-in is $DTF_STANDIN_EXPECTED, ^dp.pt. shaped, says placeholder, and equals infra-validation.yml's PR-plan placeholder"
+r2_row p_dtf_1 "dtf.1: Tier B, not opted in -> both names end at the stand-in, the real value nowhere in \$GITHUB_ENV, other keys exported, notice withheld"
+r2_row p_dtf_2 "dtf.2: Tier B, opted in -> both names carry the real value, masked, notice delivered"
+r2_row p_dtf_3 "dtf.3: absent from the broad project -> opted: doppler_token_tf_absent, only stand-ins written; not opted: rc 0, notice absent, stand-in"
+r2_row p_dtf_4 "dtf.4: doppler-token-tf True/TRUE/1/yes/' true'/'true '/'' -> doppler_token_tf_input_invalid before any Doppler call or env write; default is the string false"
+r2_row p_dtf_5 "dtf.5: legacy arm -> opted: doppler_token_tf_legacy_arm before any read; not opted: stand-in wins over a prd_terraform plant"
+r2_row p_dtf_6 "dtf.6: narrow arm -> opted: doppler_token_tf_deploy_channel_arm before any read; not opted: stand-in, a project copy never delivered"
+r2_row p_dtf_7 "dtf.7: another broad key equal to DOPPLER_TOKEN_TF's value -> doppler_token_tf_aliased naming it, nothing but stand-ins written"
+r2_row p_dtf_8 "dtf.8: lower-/mixed-case doppler_token_tf keys never reach the generic export (Tier-B loop, either opt-in) nor the narrow loop"
+
+# Guard 3 harness row: the fixture equal to the stand-in, dtf.1 must refuse to pass.
+_hx_dtf="$(DTF_FIX="$DTF_STANDIN_EXPECTED"; R2_WHY=""; p_dtf_1 && echo GREEN; echo "$R2_WHY")"
+[[ "$_hx_dtf" == *"cannot distinguish"* ]] \
+  && pass "HX.dtf-fixture: dtf.1 refuses to pass when the DOPPLER_TOKEN_TF fixture equals the stand-in" \
+  || fail "HARNESS-BLIND: HX.dtf-fixture: dtf.1 gave [${_hx_dtf:0:160}] with the fixture equal to the stand-in"
+
+# ---- mutants m1-m8 (plan Phase 1 step 5) and the remaining Guard 1-3 matrix rows. Each is the
+# REAL action.yml with ONE line changed inside a named range (m7 is a block MOVE), extracted through
+# the same function, and must turn its NAMED row red.
+r2_mutant "(m1) r2_read reads the broad payload"        presplit 's/^(\s*r2_read\(\) \{ printf .%s. )"\$r2_payload"/$1"\$payload"/' p_r2i_1
+r2_mutant "(m2) isolated mask loop fed nothing"         r2iso    's/^(\s*)done < <\(printf .%s. "\$r2_payload" \| jq -r .\.\[\]. \| sed .*$/$1done < \/dev\/null/' p_r2i_1
+r2_mutant "(m2b) isolated mask loop fed nothing"        r2iso    's/^(\s*)done < <\(printf .%s. "\$r2_payload" \| jq -r .\.\[\]. \| sed .*$/$1done < \/dev\/null/' p_r2i_10
+r2_mutant "(m3) empty DP_R2 falls back to the broad copies" r2iso 's/^(\s*)\[\[ -n "\$r2_tok" \]\] \|\| r2_refuse_token_missing$/$1\[\[ -n "\$r2_tok" \]\] || r2_download() { printf "%s" "\$payload" | jq -c "{CF_API_TOKEN_R2_SOLEUR, CF_API_TOKEN_R2}"; }/' p_r2i_2
+r2_mutant "(m4) token_unrequested check deleted"        inputs   's/^(\s*)if \[\[ -n "\$r2_tok" \]\] && .*r2_refuse_unrequested; fi$/$1:/' p_r2i_6
+dtf_mutant "(m5) generic-loop DOPPLER_TOKEN_TF skip removed" tierb 's/^(\s*)\[\[ "\$\{k\^\^\}" == "\$DTF_NAME" \]\] && continue$/$1:/' p_dtf_1
+dtf_mutant "(m6) real DOPPLER_TOKEN_TF exported unconditionally" tierb 's/^(\s*)elif \[\[ "\$dtf_opted" == true \]\]; then$/$1elif true; then/' p_dtf_1
+dtf_mutant "(m8) DOPPLER_TOKEN_TF alias refusal disarmed" tierb 's/^(\s*)if \[\[ -n "\$dtf_aliased" \]\]; then$/$1if false; then/' p_dtf_7
+# Guard 2 #1, #3, #5.
+r2_mutant "(G2.1) unexpected_keys refusal disarmed"     r2iso    's/^(\s*)if \[\[ -n "\$r2_unexpected" \]\]; then$/$1if false; then/' p_r2i_5
+r2_mutant "(G2.3) isolated download stderr to the log"  r2iso    's/ 2>"\$r2_err_file"; \}$/; }/' p_r2i_3
+r2_mutant "(G2.5) unexpected_keys names only the first" r2iso    's/^(\s*r2_unexpected=.*) \| paste -sd, -\)"$/$1 | head -1)"/' p_r2i_5
+# Guard 3 #2, #3, #4, #6.
+dtf_mutant "(G3.2) DOPPLER_TOKEN_TF skip case-sensitive" tierb   's/"\$\{k\^\^\}" == "\$DTF_NAME"/"\$k" == "\$DTF_NAME"/' p_dtf_8
+dtf_mutant "(G3.3) pre-split stand-in export deleted"    presplit 's/^(\s*)export_pair "\$DTF_NAME" "\$DTF_STANDIN"$/$1:/' p_dtf_5
+dtf_mutant "(G3.4) opt-in accepts yes"                   inputs  's/^(\s*case "\$\{DOPPLER_TOKEN_TF_OPT_IN:-\}" in true\|false)\)/$1|yes)/' p_dtf_4
+dtf_mutant "(G3.6) empty stand-in"                       presplit "s/^(\\s*readonly DTF_STANDIN=)'[^']*'\$/\$1''/" p_dtf_0
+# (m7) Guard 1 #6, the REORDER: the whole isolated-read block moved after the generic export loop.
+# r2i.5 must then see a non-stand-in line written to $GITHUB_ENV before the refusal.
+r2_block_mutant() { # <id> <predicate>
+  local mut="$WORK/action.r2move.yml" msh="$WORK/loader.r2move.sh" out
+  declare -F "$2" >/dev/null || { fail "HARNESS-BLIND: r2 mutant $1: predicate $2 is not a defined function"; return 0; }
+  assert_fixture_dir "$WORK"
+  out="$(python3 -I - "$ACTION_YML" "$mut" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().split("\n")
+b = [i for i, l in enumerate(lines) if "# ---- #13623-B: the isolated R2 read (BEGIN)" in l]
+e = [i for i, l in enumerate(lines) if "# ---- #13623-B: the isolated R2 read (END)" in l]
+a = [i for i, l in enumerate(lines) if l.strip().startswith("# Anti-vacuity floor. An empty project")]
+if len(b) != 1 or len(e) != 1 or len(a) != 1 or not (b[0] < e[0] < a[0]):
+    print("anchors b=%s e=%s a=%s" % (b, e, a)); sys.exit(0)
+block = lines[b[0]:e[0] + 1]
+rest = lines[:b[0]] + lines[e[0] + 1:]
+at = [i for i, l in enumerate(rest) if l.strip().startswith("# Anti-vacuity floor. An empty project")][0]
+open(sys.argv[2], "w").write("\n".join(rest[:at] + block + rest[at:]))
+print("OK")
+PY
+)"
+  if [[ "$out" != OK ]]; then fail "r2 mutant $1: the block move did not land ($out)"; return 0; fi
+  if ! extract_loader "$mut" "$msh" 2>/dev/null; then fail "r2 mutant $1: extraction failed"; return 0; fi
+  R2_WHY=""
+  if LOADER_SH="$msh" "$2"; then fail "r2 mutant $1: SURVIVED -- $2 is still green with the isolated read moved after the generic export"
+  else pass "r2 mutant $1: caught by $2 (${R2_WHY})"; fi
+}
+r2_block_mutant "(m7) isolated read moved after the generic export" p_r2i_5
+
+# ---- review round 2 mutants: each must turn its NAMED new row red.
+dtf_mutant "(G3.2n) narrow DOPPLER_TOKEN_TF skip case-sensitive" narrow 's/"\$\{k\^\^\}" == "\$DTF_NAME"/"\$k" == "\$DTF_NAME"/' p_dtf_8
+dtf_mutant "(row4.meta) DOPPLER_TOKEN_TF added to META_NAMES" meta 's/"DOPPLER_VERIFY_TLS"\x27/"DOPPLER_VERIFY_TLS","DOPPLER_TOKEN_TF"\x27/' p_row4_dtf
+r2_mutant "(sh.l) shape check drops length == 1"      presplit 's/jq -se .length == 1 and \(/jq -se \x27(/' p_r2i_14
+r2_mutant "(sh.s) shape check judges one document"   presplit 's/jq -se .length == 1 and \(\.\[0\] \| (type == "object" and all\(\.\[\]; type == "string"\))\)./jq -e \x27$1\x27/' p_r2i_14
+r2_mutant "(sh.b) broad shape check disarmed"        tierb    's/^(\s*)if ! payload_shape_ok "\$payload"; then$/$1if false; then/' p_sh_1
+r2_mutant "(sh.n) narrow shape check disarmed"       narrow   's/^(\s*)if ! payload_shape_ok "\$payload"; then$/$1if false; then/' p_sh_2
+r2_mutant "(c.a) auth cause never matched"           presplit 's/^(\s*)elif grep -qiE -e .invalid auth token\|unauthorized. .*then echo auth$/$1elif false; then echo auth/' p_r2i_15
+r2_mutant "(c.d) auth back on bare 401/403 digits"   presplit 's/-e .HTTP 40\[13\]\(\[\^0-9\]\|\$\). --/-e \x2740[13]\x27 --/' p_r2i_15
+r2_mutant "(cl.b) broad read drops the classifier"   tierb    's/^(\s*)cause="\$\(read_cause "\$rc" "\$ERR_FILE"\)"$/$1cause=unknown/' p_cl_1
+r2_mutant "(an6) broad probe failure unnamed"        tierb    's/ \|\| probe_failed soleur-infra-privileged$//' p_an_6
+r2_mutant "(q1) legacy opt-in refused as unrequested" inputs  's/ \|\| "\$PROJECT" == "soleur-deploy-channel" \]\]; then r2_refuse_unrequested; fi$/ || "\$PROJECT" == "soleur-deploy-channel" || -z "\$\{DP_INFRA:-\}" ]]; then r2_refuse_unrequested; fi/' p_r2i_16
+r2_mutant "(an5) notice lists DOPPLER_TOKEN_TF again" presplit 's/^(\s*)\| select\(ascii_upcase != \\\$dtf\)" 2>\/dev\/null \| paste -sd, -$/$1" 2>\/dev\/null | paste -sd, -/' p_an_5
+# (sec1) the R2 token capture moved back BELOW the HOME mktemp (the pre-fix order): r2i.13 must red.
+r2_lines_mutant() { # <id> <predicate>
+  local mut="$WORK/action.r2lines.yml" msh="$WORK/loader.r2lines.sh" out
+  declare -F "$2" >/dev/null || { fail "HARNESS-BLIND: r2 mutant $1: predicate $2 is not a defined function"; return 0; }
+  assert_fixture_dir "$WORK"
+  out="$(python3 -I - "$ACTION_YML" "$mut" <<'PY'
+import sys
+lines = open(sys.argv[1]).read().split("\n")
+cap = [i for i, l in enumerate(lines) if l.strip() in ('r2_tok="${DP_R2:-}"', "unset DP_R2")]
+home = [i for i, l in enumerate(lines) if l.strip().startswith('loader_home="$(mktemp -d')]
+if len(cap) != 2 or cap[1] != cap[0] + 1 or len(home) != 1 or not cap[1] < home[0]:
+    print("anchors cap=%s home=%s" % (cap, home)); sys.exit(0)
+moved = [lines[i] for i in cap]
+rest = [l for i, l in enumerate(lines) if i not in cap]
+at = [i for i, l in enumerate(rest) if l.strip().startswith('loader_home="$(mktemp -d')][0]
+open(sys.argv[2], "w").write("\n".join(rest[:at + 2] + moved + rest[at + 2:]))
+print("OK")
+PY
+)"
+  if [[ "$out" != OK ]]; then fail "r2 mutant $1: the line move did not land ($out)"; return 0; fi
+  if ! extract_loader "$mut" "$msh" 2>/dev/null; then fail "r2 mutant $1: extraction failed"; return 0; fi
+  R2_WHY=""
+  if LOADER_SH="$msh" "$2"; then fail "r2 mutant $1: SURVIVED -- $2 is still green with DP_R2 unset after the HOME mktemp"
+  else pass "r2 mutant $1: caught by $2 (${R2_WHY})"; fi
+}
+r2_lines_mutant "(sec1) DP_R2 unset after the HOME mktemp" p_r2i_13
+# HX.r2-lines-dispatch (review round 3 TD-H): r2_lines_mutant owns the sec1 verdict, so its own guard is
+# driven too, in a subshell so its fail() cannot touch the real ledger.
+_hx_r2l="$(r2_lines_mutant "(hx)" p_r2_no_such_predicate)"
+[[ "$_hx_r2l" == *"HARNESS-BLIND: r2 mutant (hx): predicate p_r2_no_such_predicate is not a defined function"* ]] \
+  && pass "HX.r2-lines-dispatch: r2_lines_mutant refuses an undefined predicate instead of scoring it caught" \
+  || fail "HARNESS-BLIND: HX.r2-lines-dispatch: r2_lines_mutant gave [${_hx_r2l:0:160}] for an undefined predicate"
 
 # ---- Verdict --------------------------------------------------------------
 #
@@ -2676,8 +3451,19 @@ fi
 # 335 -> 337 (2026-12-08, #13627 fix round): HX.r2-dispatch (r2_mutant/r2_row refuse an undefined predicate)
 # and S4.runner-labels (the smoke matrix covers every loader runner label); L1 and mutants L1.lc-all/.language (3);
 # HX.live-mask0/-mask2 (2, e_live's mask-count reject clause).
+# 337 -> 342: measured at the start of #13623-B/#13626 (2026-12-08); the history above stops at 337.
+# 342 -> 384 (2026-12-08, #13623-B + #13626): r2i.1-r2i.12 (12), dtf.0-dtf.8 (9), HX.r2i-source,
+# HX.r2i-stubtoken, HX.dtf-fixture (3), mutants m1, m2, m2b, m3, m4, m5, m6, m7, m8, G2.1, G2.3, G2.5,
+# G3.2, G3.3, G3.4, G3.6 (16) and the two r2.12 wiring mutants for DP_R2 / DOPPLER_TOKEN_TF_OPT_IN (2).
+# Measured: 384 ran, rows 8.8 and 9 skipped (no pinned CLI, no DOPPLER_TOKEN) as on the CI runner.
+# 384 -> 402 (2026-12-09, #13623-B/#13626 review round 2): r2i.13-r2i.17 (5), sh.1, sh.2, an.5 (3),
+# HX.r2-row (1), mutants G3.2n, row4.meta, sh.s, sh.b, sh.n, c.a, q1, an5, sec1 (9). row4 is reshaped
+# (net 0). Measured: 402 ran, rows 8.8 and 9 skipped.
+# 402 -> 411 (2026-12-09, #13623-B/#13626 review round 3): an.6, cl.1 (2), mutants G3.f, G3.t, sh.l, c.d,
+# cl.b, an6 (6), HX.r2-lines-dispatch (1). r2i.14/r2i.15/F1/F2/sh.1/sh.2 widened in place (net 0).
+# Measured: 411 ran, rows 8.8 and 9 skipped.
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=342
+MIN_ASSERTIONS=411
 REAL=$((PASSES - SELFTEST_PASSES))
 if [[ "$REAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'ANTI-VACUITY FLOOR: only %s real assertions ran, floor is %s — rows were skipped, truncated, or the assertion machinery was neutered.\n' "$REAL" "$MIN_ASSERTIONS" >&2

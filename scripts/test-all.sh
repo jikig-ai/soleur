@@ -6704,6 +6704,11 @@ if want_scripts; then
   # .github/actions/**/*.test.sh is not in SUITE_GLOBS, so without this line the suite
   # runs in zero runners (the #5417 class: green CI over no coverage).
   run_suite "scripts/infra-credentials-loader" bash .github/actions/infra-credentials/infra-credentials.test.sh
+  # #12867 J-a: the cf-tunnel-ssh-bridge generator, teardown and run-body suites. .github/actions/**
+  # is not in SUITE_GLOBS, so these lines are their only registration.
+  run_suite "actions/cf-tunnel-ssh-bridge/write-ssh-config" bash .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.test.sh
+  run_suite "actions/cf-tunnel-ssh-bridge/teardown" bash .github/actions/cf-tunnel-ssh-bridge/teardown.test.sh
+  run_suite "actions/cf-tunnel-ssh-bridge/bridge-run-bodies" bash .github/actions/cf-tunnel-ssh-bridge/bridge-run-bodies.test.sh
   # APP_DOMAIN_BASE derivation, consumed by both D10 arms of registry-luks-recut and by
   # cf-tunnel-registry-bridge. It replaced a Doppler read of a secret that exists in no config
   # of the soleur project. Explicit run_suite — scripts/*.test.sh is not auto-globbed here.
@@ -6798,6 +6803,8 @@ if want_scripts; then
   # #12879 (ADR-327 step 2b): the bastion replace gate (its identity check runs on the saved read) and the
   # replace/create workflow wiring, executed step by step (CTO ruling Q-R4).
   run_suite "tests/scripts/bastion-host-replace-gate" bash tests/scripts/test-bastion-host-replace-gate.sh
+  # #12867 J-a: DR-1, R10 and C2 (jump_holder_verdict, ci_key_rotation_gate) plus the repo apply-site sweeps.
+  run_suite "tests/scripts/jump-holder-gate" bash tests/scripts/test-jump-holder-gate.sh
   run_suite "tests/scripts/bastion-host-replace-workflow" bash tests/scripts/test-bastion-host-replace-workflow.sh
   # #9340 / ADR-262 (2026-11-12 addendum): --pr-gated — closed
   # GIT_DATA_BIRTH_READINESS_GATE_PATHS edge set; counted [skip] on the else arm.
@@ -6846,6 +6853,10 @@ if want_scripts; then
   # bootstrap (p5-mint.js, p5-revoke.js under a browser_run_code_unsafe emulation in stock node, and the
   # one-shot 127.0.0.1 sink p5-sink.py) plus their p5-browser.sha256 pin; found by glob like its sibling.
   run_suite "tests/scripts/cf-old-login-token-remint-browser" bash tests/scripts/test-cf-old-login-token-remint-browser.sh
+  # (#13799 Phase 3, Guard 5) The keyward dedicated-account mint/revoke bodies (apps/keyward/bin/keyward-mint.js,
+  # keyward-revoke.js, pinned by keyward-browser.sha256) under the same browser_run_code_unsafe emulation, plus the
+  # hand-off to the archived p5-sink.py run in place. `--mutants` runs its mutation section alone.
+  run_suite "tests/scripts/keyward-mint-browser" bash tests/scripts/test-keyward-mint-browser.sh
   # (#13157) The bastion Logs-source bootstrap suite (stub curl, doppler and gh that record argv; the real
   # approval hook and library): every stage, and no credential sentinel in any argv or output (hygiene S2).
   run_suite "tests/scripts/bastion-logs-bootstrap" bash tests/scripts/test-bastion-logs-bootstrap.sh
@@ -6929,6 +6940,8 @@ if want_scripts; then
   run_suite "scripts/capture-web-1-host-key" bash scripts/capture-web-1-host-key.test.sh
   # #9151: the web-2 twin (same hermetic stub harness; cattle-host re-key semantics).
   run_suite "scripts/capture-web-2-host-key" bash scripts/capture-web-2-host-key.test.sh
+  # #12867 J-a: the bastion pin capture (refuses under CI; console read stubbed; synthesized keys).
+  run_suite "scripts/capture-bastion-host-key" bash scripts/capture-bastion-host-key.test.sh
   # #9151: the no-SSH ci-deploy.sh parity read (fixture-driven; no network).
   run_suite "scripts/check-deploy-script-parity" bash scripts/check-deploy-script-parity.test.sh
   # #9239 Guard 1: the revision-bump gate's own fixture matrix (synthetic

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeEnv, installAdminKeys, adminPost, enrolledEnv, captureFetch, call, genKey, release, enroll, openWindow, now } from "./helpers.js";
-import { ADMIN_KEYS } from "../src/config.js";
+import { ADMIN_KEYS, ORIGIN } from "../src/config.js";
 
 let cap;
 let savedKeys;
@@ -16,7 +16,45 @@ afterEach(() => {
   Object.assign(ADMIN_KEYS, savedKeys);
 });
 
-const health = (env) => call(env, new Request("https://keyward.soleur.ai/health"));
+const health = (env) => call(env, new Request(`${ORIGIN}/health`));
+
+describe("signed bytes bind ORIGIN, and keyward answers only at ORIGIN (#13799, T1b)", () => {
+  const controlState = async (env) => [await env.__storage("_control").get("global_lock"), await env.__storage("_control").get("nonces")];
+
+  test("control: a lock signed over ORIGIN and addressed to ORIGIN verifies", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    expect((await adminPost(env, "lock", { reason: "the one origin" }, admin.lock)).status).toBe(200);
+    expect((await env.__storage("_control").get("global_lock")).by_key).toBe("lock");
+  });
+  test("a request addressed to any other origin is 404 before any DO is touched, even signed over ORIGIN", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    for (const host of ["https://keyward.example.invalid", "https://keyward.soleur.ai", "http://keyward.soleur-keyward.workers.dev", `${ORIGIN}:8443`]) {
+      const r = await adminPost(env, "lock", { reason: "wrong origin" }, admin.lock, { host });
+      expect([host, r.status, r.json]).toEqual([host, 404, { error: "not_found" }]);
+      expect((await call(env, new Request(`${host}/health`))).status).toBe(404);
+    }
+    expect(env.__calls.jurisdiction.length).toBe(0);
+    expect(await controlState(env)).toEqual([undefined, undefined]);
+  });
+  test("a signature over another origin is refused, even when addressed to ORIGIN; no nonce is consumed", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    const r = await adminPost(env, "lock", { reason: "replayed from elsewhere" }, admin.lock, { signOrigin: "https://keyward.soleur.ai" });
+    expect([r.status, r.json.reason]).toEqual([401, "signature"]);
+    expect(await controlState(env)).toEqual([undefined, undefined]);
+  });
+  test("a lock signed in the v1 form (no ORIGIN, no suite) is refused; no nonce is consumed", async () => {
+    const env = makeEnv();
+    const admin = await installAdminKeys();
+    for (const key of [admin.lock, admin.full]) {
+      const r = await adminPost(env, "lock", { reason: "an old client" }, key, { signV1: true });
+      expect([r.status, r.json.reason]).toEqual([401, "signature"]);
+    }
+    expect(await controlState(env)).toEqual([undefined, undefined]);
+  });
+});
 
 describe("lock / arm", () => {
   test("lock-only key locks; lock-only key cannot arm; full key arms", async () => {
@@ -93,7 +131,7 @@ describe("status", () => {
 describe("/health", () => {
   test("ok by default; reveals a single field", async () => {
     const env = makeEnv();
-    const r = await call(env, new Request("https://keyward.soleur.ai/health"));
+    const r = await call(env, new Request(`${ORIGIN}/health`));
     expect(r.status).toBe(200);
     expect(r.json).toEqual({ status: "ok" });
   });
@@ -114,7 +152,7 @@ describe("/health", () => {
 
   test("degraded when _control is unreachable", async () => {
     const env = makeEnv({ controlDown: true });
-    const r = await call(env, new Request("https://keyward.soleur.ai/health"));
+    const r = await call(env, new Request(`${ORIGIN}/health`));
     expect(r.json).toEqual({ status: "degraded" });
   });
 
@@ -126,7 +164,7 @@ describe("/health", () => {
     await adminPost(env, "lock", {}, admin.full);
     const tf = await env.__storage("_control").get("telemetry_failures");
     expect(tf.count).toBeGreaterThanOrEqual(1);
-    const r = await call(env, new Request("https://keyward.soleur.ai/health"));
+    const r = await call(env, new Request(`${ORIGIN}/health`));
     expect(r.json).toEqual({ status: "degraded" });
   });
 });
@@ -249,7 +287,7 @@ describe("silent 5xx are emitted", () => {
   test("an unreachable prd DO behind /v1/window-open is 503 and emits refusal/do_unavailable", async () => {
     const env = makeEnv();
     env.__down.add("prd");
-    const r = await call(env, new Request("https://keyward.soleur.ai/v1/window-open?label=prd"));
+    const r = await call(env, new Request(`${ORIGIN}/v1/window-open?label=prd`));
     expect([r.status, r.json]).toEqual([503, { error: "unavailable" }]);
     const ev = cap.events().filter((e) => e.tags.reason === "do_unavailable");
     expect(ev.length).toBe(1);
@@ -273,7 +311,7 @@ describe("silent 5xx are emitted", () => {
     for (let i = 0; i < 20; i++) {
       // Three throttle keys: prd|do_unavailable, rehearsal|no_window, _control|signature.
       expect((await release(env, host, { counter: 1 })).status).toBe(503);
-      expect((await call(env, new Request("https://keyward.soleur.ai/v1/window-open?label=prd"))).status).toBe(503);
+      expect((await call(env, new Request(`${ORIGIN}/v1/window-open?label=prd`))).status).toBe(503);
       expect((await enroll(env, rogue, { label: "rehearsal" })).status).toBe(409);
       expect((await adminPost(env, "lock", {}, rogue)).status).toBe(401);
     }
@@ -314,13 +352,13 @@ describe("test harness", () => {
 describe("routing", () => {
   test("unknown paths are 404 and wrong methods 405", async () => {
     const env = makeEnv();
-    expect((await call(env, new Request("https://keyward.soleur.ai/v1/nope", { method: "POST", body: "{}" }))).status).toBe(404);
-    expect((await call(env, new Request("https://keyward.soleur.ai/v1/release"))).status).toBe(405);
+    expect((await call(env, new Request(`${ORIGIN}/v1/nope`, { method: "POST", body: "{}" }))).status).toBe(404);
+    expect((await call(env, new Request(`${ORIGIN}/v1/release`))).status).toBe(405);
   });
 
   test("an oversize body is 413 before any DO is touched", async () => {
     const env = makeEnv();
-    const r = await call(env, new Request("https://keyward.soleur.ai/v1/release", { method: "POST", body: "x".repeat(9000) }));
+    const r = await call(env, new Request(`${ORIGIN}/v1/release`, { method: "POST", body: "x".repeat(9000) }));
     expect(r.status).toBe(413);
     expect(env.__calls.jurisdiction.length).toBe(0);
   });
@@ -329,7 +367,7 @@ describe("routing", () => {
     const env = makeEnv();
     const r = await call(
       env,
-      new Request("https://keyward.soleur.ai/v1/release", { method: "POST", body: JSON.stringify({ label: "_control", counter: 1, boot_id: "x" }) }),
+      new Request(`${ORIGIN}/v1/release`, { method: "POST", body: JSON.stringify({ label: "_control", counter: 1, boot_id: "x" }) }),
     );
     expect(r.status).toBe(400);
     expect(env.__calls.jurisdiction.length).toBe(0);
@@ -338,7 +376,7 @@ describe("routing", () => {
   test("every DO id goes through jurisdiction('eu') (Guard 3 runtime half)", async () => {
     const { env, admin, host } = await enrolledEnv();
     await adminPost(env, "status", {}, admin.full);
-    await call(env, new Request("https://keyward.soleur.ai/health"));
+    await call(env, new Request(`${ORIGIN}/health`));
     expect(env.__calls.jurisdiction.length).toBeGreaterThan(0);
     expect(env.__calls.jurisdiction.every((j) => j === "eu")).toBe(true);
     expect(env.__calls.bareIdFromName).toEqual([]);
