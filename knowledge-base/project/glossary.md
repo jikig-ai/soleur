@@ -1,5 +1,5 @@
 ---
-last_reviewed: 2026-12-05
+last_reviewed: 2026-12-10
 review_cadence: biannual
 ---
 
@@ -67,10 +67,19 @@ formal noun is needed. Both banned synonyms collapse back into the compliance se
 shortened form of either is exactly the word this entry exists to protect.
 
 **Lane**:
-A pre-declared route through a fan-out, chosen from the request rather than negotiated: the domain
-rows and their matching signals in
-`plugins/soleur/skills/brainstorm/references/brainstorm-domain-config.md` §Lane Inference.
-Inference picks the lane; it does not invent one.
+Two senses; say which one.
+
+- _Domain lane_ — a pre-declared route through a fan-out, chosen from the request rather than
+  negotiated: the domain rows and their matching signals in
+  `plugins/soleur/skills/brainstorm/references/brainstorm-domain-config.md` §Lane Inference.
+  Inference picks the lane; it does not invent one.
+- _Ratchet lane_ — the fast pre-ready net that runs the cheap repo-global ratchets on a scratch merge
+  of the branch with `origin/main` and ends in a `RATCHET_LANE verdict=` line. Defined in the header
+  of `scripts/pre-push-ratchet-lane.sh`; consumed as the last guard before `gh pr ready` in
+  `plugins/soleur/skills/ship/references/ready-run-wait.md`. It is not the merge gate.
+
+_Avoid_: calling the ratchet lane "the battery". The battery is the affected-tests run
+(`scripts/test-all.sh --affected`); the lane is a different, much smaller thing.
 
 **Shard**:
 A registered slice of the test corpus that the runner can execute on its own — a `TEST_GROUP` whose
@@ -88,6 +97,23 @@ A pinned number that may only move in the direction that reduces it, read from t
 diff cannot raise its own limit. `scripts/lint-skill-body-budget.py` carries the canonical statement
 in its module docstring — the ceiling rows, why the base and not the working tree, and _one-sided by
 design_. A guard that reds when a count falls is not a ratchet; it is a pin.
+
+**Seat**:
+One reviewer's slot in a review panel or fix round. The word names three strings that are not
+interchangeable: the registry leaf name, the spawnable agent id, and the artifact file name.
+`plugins/soleur/skills/review/scripts/fix-round-seats.sh` (header, "LEAF→SPAWNABLE-ID MAPPING IS NOT
+UNIFORM") settles which is which; the Review-Evidence `seats=` field is specified in
+`plugins/soleur/skills/review/references/review-evidence-comment.md`.
+_Avoid_: writing a seat list from the planned roster or from memory; derive it from the seats that
+returned output.
+
+**runner-changed (degrade)**:
+The affected-tests fallback that turns a selected run of `scripts/test-all.sh --affected` into a full
+run because the diff edits the runner or the edge index. Defined in `scripts/lib/test-affected-paths.sh`
+(header, SELF-INCLUSION, with the registration-only exception, ADR-242 decision 20); the announced
+estimate is in the run's first lines.
+_Avoid_: "the battery failed" for a run killed after a full degrade; say the full gate did not finish
+and name the suites that never started.
 
 **WORM**:
 Write-once-read-many, in two distinct local shapes:
