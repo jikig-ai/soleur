@@ -595,21 +595,32 @@ bastion. C-b sets `["web-2", "bastion"]`; the bastion starts its connector only 
 
 **Boot stages when the bastion is a holder.** `cloudflared_install` (before the egress filter loads: pinned `.deb`,
 sha256 check), `tunnel_origin_probe` (each origin dialled as the `cloudflared` user) and `tunnel_connector` (the unit
-`soleur-cloudflared.service` started). A failed probe sends a warning `tunnel_connector_<stage>`, leaves the unit stopped
-and disabled, and does not make the boot not-ready. The bastion then runs no connector and the census reads
-`under_expected`.
+`soleur-cloudflared.service` started). These are shell stage names: a pass sends no event. A failure sends one warning,
+`tunnel_connector_install`, `tunnel_connector_probe` or `tunnel_connector_start`, leaves the unit stopped and disabled,
+and does not make the boot not-ready. The bastion then runs no connector and the census reads `under_expected`.
 
-**Which connector is the bastion's.** The bastion sends Sentry stage `tunnel_connector connector_id=<id>` on every
-cloudflared start and once a day. The id changes on every start, so always read the latest one. A live connector whose
+**Which connector is the bastion's.** The bastion sends its connector id (event stage `tunnel_connector`, detail
+`connector_id=<id>`) on every cloudflared start and once a day, to the infra-only Sentry identity project whose DSN no
+client bundle carries (anyone holding the public web-platform DSN could forge an event there). A failed id read sends
+the warning `tunnel_connector_id`. The id changes on every start, so always read the latest one. A live connector whose
 `conns[].client_id` equals it is the bastion's; the other live one is the web host's.
+
+**Reading the census.** The `connector_census` job of `scheduled-inngest-health.yml` (every 15 minutes) logs
+`SOLEUR_ORIGIN_HOST_CHURN verdict=<v> count=<n> expected=<holders>` and one `... connector ... client_id=<uuid>` line
+per live connector. Read the next scheduled run's log (`gh run list -w scheduled-inngest-health.yml`, then
+`gh run view <id> --log`); do not dispatch it for a read, because that workflow also restarts Inngest when it is
+unhealthy.
 
 **Activation (after C-b merges; each step is the owner's typed go naming the exact command).**
 
+0. J-b2 is on `main` (CTO ruling R10: C-b's activation does not run before J-b2).
 1. If the bastion holds the jump, merge J-c first and confirm the live `ssh.` rule names web-1 (DR-1 refuses the replace
    otherwise).
 2. Run a `plan_only` bastion replace from `main`, then the real one ("Replacing the bastion" above).
-3. Boot-verify: READY, with `tunnel_origin_probe` and `tunnel_connector` passed. A connector warning means: revert C-b,
-   then replace.
+3. Boot-verify reads READY. Then, over the run's window, `scripts/sentry-issue.sh --host-events soleur-bastion` with
+   `--stage tunnel_connector_install`, `--stage tunnel_connector_probe`, `--stage tunnel_connector_start` and
+   `--stage tunnel_connector_id` returns no row, and the identity project holds a `tunnel_connector` event whose detail
+   is `connector_id=<uuid>` for the new server's id. A warning row means: revert C-b, then replace.
 4. The after-read: census `ok 2` with the bastion's latest sent id among the live ids, `paused=false status=up`, and the
    dials, 10 runs each, dispatched one at a time on main: `ssh.` by `jump-dial-probe.yml`, `registry.` by
    `registry-zot-inventory.yml`, `deploy.` by `canary-status.yml`. A `canary-status.yml` run counts only if it concludes
@@ -621,11 +632,28 @@ activation replace, and the census keeps one issue open until then. At any other
 bastion's latest sent id to see which holder's connector is missing. Do not rotate the tunnel token as a first step.
 
 **The drain.** There is no watchdog. To take the bastion out of the connector set, revert C-b and run a bastion replace.
-Before that replace, wait for in-flight `cf-tunnel-registry-bridge` callers and deploy dispatches to end: the replace
-stops the bastion's connector with a 30 s grace, and new requests go to the web host's connector.
+Before that replace, wait for in-flight deploy dispatches and `cf-tunnel-registry-bridge` callers to end
+(`gh run list --status in_progress` for `iron-proxy-image-mirror.yml`, `infra-validation.yml`, `reusable-release.yml`,
+`registry-zot-inventory.yml`, `build-inngest-config-bundle.yml`, `build-inngest-bootstrap-image.yml` and
+`apply-web-platform-infra.yml`): the replace stops the bastion's connector with a 30 s grace, and new requests go to the
+web host's connector.
 
-**The replace guard.** No replace may take down the sole live connector; see `web-host-replace.md` for the guard both
-routes call.
+**The replace guard (F8).** No replace may take down the sole live connector. Both replace routes, and every apply of a
+saved plan in this root that deletes the bastion or a web host, run it before the apply; it prints one `ABORT —` line
+naming the verdict. Rehearse with `plan_only=true` (the guard runs in the plan step; the apply is skipped). Verdicts:
+
+| Verdict | Meaning | Remedy |
+|---|---|---|
+| `CENSUS UNREADABLE` | The tunnel's connections did not read (the cause line names CF token, tunnel ids or HTTP) | Fix that read, re-dispatch |
+| `HOLDERS LOCK UNREADABLE` | `tunnel-connector-holders.lock` has no single count line | Fix the lock on `main` |
+| `BASTION ID UNREAD` | One live connector, and the Hetzner server read or the identity-project read failed (the cause line names which; `servers_2` means two `soleur-bastion` servers: "Lost state" above, take it to the owner) | Fix that read, re-dispatch |
+| `IDENTITY UNREADABLE` | One live connector without one readable `client_id` | Re-dispatch once the census lists it |
+| `IDENTITY UNKNOWN` | Two or more committed holders, one live connector, no bastion id in 48 h: the live one is the target's | Bring the bastion's connector up (a bastion replace, `plan_only` first) |
+| `IDENTITY STALE` | The bastion's last sent id is not live, and the live connector started after that send | Wait for the bastion's daily send, or for the census to show a second connector |
+| `SOLE LIVE CONNECTOR` | The target's connector is the only live one | Bring the other holder's connector up first (the refusal names the dispatch) |
+
+After any of these refusals the run summary's "next dispatch" line repeats the refused replace: do not copy it until
+the remedy holds. Design: the ADR-327 addendum and `tests/scripts/lib/bastion-host-replace-gate.sh`'s F8 header.
 
 ## First-boot window
 
