@@ -96,7 +96,7 @@ Nothing is stale.
 - Edit the archived `bootstrap.sh` `# P5-PROJECT-FLOOR` to add the new project → P3 → already covered by a
   direct `case "$seen"` line. Editing the floor would also break the sha256 pins that the
   `test-cf-old-login-token-remint-*` suites check.
-- An assertion on the broad copy while it still exists → none of P1-P5 → cut (CTO (b)). Spelled literally, it would
+- *Superseded at review, 2026-12-10 (CTO re-ruling, decision-challenges.md): a key-name arm now asserts every `CF_API_TOKEN_R2` copy.* An assertion on the broad copy while it still exists → none of P1-P5 → cut (CTO (b)). Spelled literally, it would
   re-trip the precondition grep. The catch-all `*34acd675*` arm already scans it.
 - An assertion on `CF_API_TOKEN_R2_SOLEUR` → outside the census's job (a new-account token whose expiry
   `scripts/followthroughs/r2-soleur-token-expiry-13505.sh` watches) → cut (CTO (c)).
