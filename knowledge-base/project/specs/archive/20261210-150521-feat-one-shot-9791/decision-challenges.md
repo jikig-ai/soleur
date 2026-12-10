@@ -1,0 +1,10 @@
+# Decision Challenges — feat-one-shot-9791
+
+## Decision Classes
+
+| Item | Class | Ruling |
+|---|---|---|
+| T1 `_RUN_WD` post-`break` dead/zombie runner handling and in-loop runner-liveness zombie/mid-`ps` check (`scripts/test-all.sh`) | technical | Ruled by CTO agent, 2026-12-10: Adopt Option A — check dead/zombie `$_RUN_WD_TOP_PID` first in the post-`break` block, emit `ERROR: runner died untrappably — reaping its in-flight suite children (#8993)`, reap from retained snapshot `$_wd_kids` + descendants without signaling dead `$_RUN_WD_TOP_PID`, and add `stat == Z*` + empty-`stat`/`lstart` `! kill -0` re-check to the in-loop runner-liveness leg - because `_run_wd_disarm` waits in the EXIT trap so a dead runner observed by a live watchdog is strictly an untrappable death, and closing the race eliminates both orphan child leaks and false `parent process gone` misattribution. Dissent: two narrow residual boundaries remain (PID recycled before post-`break` check; child born `<1` poll before SIGKILL); helper deduplicating the reap paths must sit inside `wd_block` above `kill -TERM "$_RUN_WD_TOP_PID"`, and the post-`break` `else` branch re-checks `! kill -0` when `-z "$_wd_now"`. |
+| T2 Keep `scripts/test-all-orphan-log-retention` excluded in `scripts/ci-oracle-lane-suites.txt:26` and `scripts/ci-oracle-lane.test.sh:1245` during `#9791` | technical | Ruled by CTO agent, 2026-12-10: Adopt Option A — keep the oracle-lane exclusion untouched in this PR - because ADR-276 requires post-merge soak proof of zero flakes before admitting a suite to the oracle lane and oracle-lane membership is scoped to oracle/selector SUTs (`scripts/ci-oracle-lane-suites.txt:12-16`). Dissent: none. |
+| T3 Reuse `WD_SHIM_PIDFILE` and `WD_SHIM_DIR` in `SHIMBIN/ps` for C.10 instead of adding three new `WD_SHIM_*` env vars (Plan Review Simplicity + CTO DevEx) | taste |  |
+| T4 Include optional 7th `<shim-dir>` argument in `dump_arm_diag` to dump C.10 shim markers/counters on failure (Plan Review CTO DevEx) | taste |  |
