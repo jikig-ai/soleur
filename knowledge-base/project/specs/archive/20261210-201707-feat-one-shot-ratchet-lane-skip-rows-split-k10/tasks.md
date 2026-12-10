@@ -1,6 +1,6 @@
 # Tasks — feat-one-shot-ratchet-lane-skip-rows-split-k10
 
-Plan: [2026-12-10-fix-ratchet-lane-skip-rows-split-and-timeout-kill.md](../../plans/2026-12-10-fix-ratchet-lane-skip-rows-split-and-timeout-kill.md)
+Plan: [2026-12-10-fix-ratchet-lane-skip-rows-split-and-timeout-kill.md](../../../plans/2026-12-10-fix-ratchet-lane-skip-rows-split-and-timeout-kill.md)
 
 ## Phase 1 — Failing Tests First (RED)
 
