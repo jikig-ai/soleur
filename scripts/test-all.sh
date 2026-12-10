@@ -5350,6 +5350,28 @@ elif (( _ENUMERATE == 0 )) && [[ -n "${PPID:-}" ]]; then
     # SIGPIPE must not kill the watchdog mid-fire: the run's stderr reader is
     # often already gone on exactly the path that needs the kill.
     trap '' PIPE
+    # Reap retained direct-child snapshot + transitive descendants when the
+    # runner died untrappably (SIGKILL/OOM). Defined above `while :; do` so
+    # both the in-loop threshold arm and the post-break dead-runner guard share
+    # one chokepoint without signaling a dead/recycled runner pid (#8993/#9791).
+    _wd_reap_retained_kids() {
+      printf 'ERROR: runner died untrappably — reaping its in-flight suite children (#8993)\n' >&2 || true
+      # Union the retained direct-children snapshot with their descendants —
+      # _wd_descendants emits only the descendants, and the lock-fd holders
+      # are the direct children themselves. Then strip this watchdog's own
+      # pid: `for ... kill` hits list members in order and a self-TERM exits
+      # mid-sweep, leaving every later member alive (#9686).
+      _wd_kids="$_wd_kids $(_wd_descendants "$_wd_self" $_wd_kids || true)"
+      _wd_kids="$(printf '%s\n' $_wd_kids | grep -vxF "$_wd_self" || true)"
+      for _wd_kid in $_wd_kids; do
+        kill -TERM "$_wd_kid" 2>/dev/null || true
+      done
+      sleep 2 & _wd_sleep=$!
+      wait "$_wd_sleep" 2>/dev/null || true
+      for _wd_kid in $_wd_kids; do
+        kill -KILL "$_wd_kid" 2>/dev/null || true
+      done
+    }
     _wd_kids=""
     _wd_fails=0
     _wd_top_fails=0
@@ -5381,12 +5403,24 @@ elif (( _ENUMERATE == 0 )) && [[ -n "${PPID:-}" ]]; then
       _wd_top_bad=""
       if ! kill -0 "$_RUN_WD_TOP_PID" 2>/dev/null; then
         _wd_top_bad=kill0
-      elif [[ -n "$_RUN_WD_TOP_LSTART" ]]; then
-        # Identity check (#9686): a recycled runner pid still answers
-        # kill -0 — only lstart tells "same pid, new process" apart. An
-        # unreadable lstart is inconclusive (empty), never a failure.
-        _wd_tlstart="$(ps -o lstart= -p "$_RUN_WD_TOP_PID" 2>/dev/null || true)"
-        [[ -n "$_wd_tlstart" && "$_wd_tlstart" != "$_RUN_WD_TOP_LSTART" ]] && _wd_top_bad=lstart
+      else
+        _wd_tstat="$(ps -o stat= -p "$_RUN_WD_TOP_PID" 2>/dev/null || true)"
+        if [[ "$_wd_tstat" == Z* ]]; then
+          _wd_top_bad=zombie
+        elif [[ -z "$_wd_tstat" ]] && ! kill -0 "$_RUN_WD_TOP_PID" 2>/dev/null; then
+          _wd_top_bad=kill0
+        elif [[ -n "$_RUN_WD_TOP_LSTART" ]]; then
+          # Identity check (#9686/#9791): a recycled runner pid still answers
+          # kill -0 — only lstart tells "same pid, new process" apart. An
+          # empty lstart on a LIVE runner is inconclusive, never a failure;
+          # re-checking kill -0 catches death inside the ps read.
+          _wd_tlstart="$(ps -o lstart= -p "$_RUN_WD_TOP_PID" 2>/dev/null || true)"
+          if [[ -n "$_wd_tlstart" && "$_wd_tlstart" != "$_RUN_WD_TOP_LSTART" ]]; then
+            _wd_top_bad=lstart
+          elif [[ -z "$_wd_tlstart" ]] && ! kill -0 "$_RUN_WD_TOP_PID" 2>/dev/null; then
+            _wd_top_bad=kill0
+          fi
+        fi
       fi
       if [[ -n "$_wd_top_bad" ]]; then
         _wd_top_fails=$(( _wd_top_fails + 1 ))
@@ -5398,23 +5432,7 @@ elif (( _ENUMERATE == 0 )) && [[ -n "${PPID:-}" ]]; then
           # answers, and each extra poll costs a _RUN_WD_POLL_S delay to a
           # leg whose only job is fd release + child reap. Asymmetry with
           # the parent leg is deliberate (#9686).
-          printf 'ERROR: runner died untrappably — reaping its in-flight suite children (#8993)\n' >&2 || true
-          # Union the retained direct-children snapshot with their
-          # descendants — _wd_descendants emits only the descendants, and
-          # the lock-fd holders are the direct children themselves. Then
-          # strip this watchdog's own pid: `for ... kill` hits list members
-          # in order and a self-TERM exits mid-sweep, leaving every later
-          # member alive (#9686).
-          _wd_kids="$_wd_kids $(_wd_descendants "$_wd_self" $_wd_kids || true)"
-          _wd_kids="$(printf '%s\n' $_wd_kids | grep -vxF "$_wd_self" || true)"
-          for _wd_kid in $_wd_kids; do
-            kill -TERM "$_wd_kid" 2>/dev/null || true
-          done
-          sleep 2 & _wd_sleep=$!
-          wait "$_wd_sleep" 2>/dev/null || true
-          for _wd_kid in $_wd_kids; do
-            kill -KILL "$_wd_kid" 2>/dev/null || true
-          done
+          _wd_reap_retained_kids
           exit 0
         fi
       else
@@ -5474,9 +5492,26 @@ elif (( _ENUMERATE == 0 )) && [[ -n "${PPID:-}" ]]; then
       sleep "$_RUN_WD_POLL_S" & _wd_sleep=$!
       wait "$_wd_sleep" 2>/dev/null || true
     done
-    # Parent is gone (or unverifiably recycled). Runner identity check before
-    # the kill — same pid-reuse discipline as the enumerate watchdog.
+    # Parent is gone (or unverifiably recycled). Simultaneous runner+parent
+    # death guard (#9791): if the runner itself already died untrappably
+    # (SIGKILL/OOM) and its synchronous parent exited before runner-liveness
+    # hit _RUN_WD_FAILS_N, _wd_descendants on the dead runner returns empty
+    # and would leave suite children holding the advisory lock. Route dead or
+    # zombie runners through _wd_reap_retained_kids without signaling the
+    # dead/recycled runner pid.
+    if ! kill -0 "$_RUN_WD_TOP_PID" 2>/dev/null \
+        || [[ "$(ps -o stat= -p "$_RUN_WD_TOP_PID" 2>/dev/null || true)" == Z* ]]; then
+      _wd_reap_retained_kids
+      exit 0
+    fi
+    # Runner identity check before the kill — same pid-reuse discipline as the
+    # enumerate watchdog. Re-check kill -0 if lstart read empty to close the
+    # microsecond death gap between the guard above and ps (#9791).
     _wd_now="$(ps -o lstart= -p "$_RUN_WD_TOP_PID" 2>/dev/null || true)"
+    if [[ -z "$_wd_now" ]] && ! kill -0 "$_RUN_WD_TOP_PID" 2>/dev/null; then
+      _wd_reap_retained_kids
+      exit 0
+    fi
     if [[ -z "$_RUN_WD_TOP_LSTART" || -z "$_wd_now" \
         || "$_wd_now" == "$_RUN_WD_TOP_LSTART" ]]; then
       # Announce FIRST: the runner's own EXIT trap disarms this watchdog,
