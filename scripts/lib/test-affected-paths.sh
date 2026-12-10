@@ -561,6 +561,15 @@ AFFECTED_PLUGINS_SOLEUR_SKILLS_COMPOUND_TEST_ROUTE_BUDGET_FIT_TEST_SH_PATHS=(
   "plugins/soleur/test/test-helpers.sh"
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
+# postmerge Phase 5.85 classifier (r13707 retro P7): the suite runs the SUT through a `$SCRIPT_DIR/../scripts` path in a
+# sibling directory, which neither the argv-literal derive nor the <x>.test.sh -> <x>.sh stem convention reaches.
+AFFECTED_PLUGINS_SOLEUR_SKILLS_POSTMERGE_TEST_PLAN_AGENT_STEPS_TEST_SH_PATHS=(
+  "plugins/soleur/skills/postmerge/scripts/plan-agent-steps.sh"
+  "plugins/soleur/skills/postmerge/test/plan-agent-steps.test.sh"
+  "plugins/soleur/test/lib/git-fixture-env.sh"
+  "plugins/soleur/test/test-helpers.sh"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
 AFFECTED_PLUGINS_SOLEUR_SKILLS_CVE_EXPOSURE_TEST_HOST_STATE_TEST_SH_PATHS=(
   "apps/web-platform/infra/bastion-cloud-init.yml"
   "apps/web-platform/infra/bastion.tf"
@@ -998,6 +1007,17 @@ AFFECTED_TESTS_SCRIPTS_DESTROY_GUARD_COUNTER_WEB_PLATFORM_PATHS=(
   ".github/workflows/infra-validation.yml"  # plugins/soleur/test/main-health-monitor-workflow.test.sh:48
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
   "tests/scripts/test-destroy-guard-counter-web-platform.sh"
+)
+# tests/scripts/test-keyward-mint-browser.sh (#13799): the pinned mint/revoke bodies and their manifest under
+# apps/keyward/bin/, the README that cites the sink pin, the archived p5 sink and its pin, and the archived
+# phase0-measurements.md that the LEGACY parity row reads.
+AFFECTED_TESTS_SCRIPTS_KEYWARD_MINT_BROWSER_PATHS=(
+  "apps/keyward/bin/"
+  "apps/keyward/README.md"
+  "knowledge-base/project/specs/archive/20261127-221105-feat-one-shot-12931-phase5-token-remint/"
+  "knowledge-base/project/specs/archive/20261209-133220-feat-one-shot-13799-keyward-dedicated-cf-account/phase0-measurements.md"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+  "tests/scripts/test-keyward-mint-browser.sh"
 )
 AFFECTED_TESTS_SCRIPTS_INNGEST_HOST_SHAPE_GATE_PATHS=(
   ".github/workflows/apply-web-platform-infra.yml"  # tests/scripts/test-inngest-host-shape-gate.sh:3
@@ -5420,6 +5440,10 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   ".github/actions/cf-tunnel-registry-bridge/action.yml"
   ".github/actions/cf-tunnel-ssh-bridge/action.yml"
   ".github/actions/cf-tunnel-ssh-bridge/write-known-hosts.sh"
+  ".github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh"
+  ".github/actions/cf-tunnel-ssh-bridge/teardown.sh"
+  "scripts/lib/jump-dial.sh"
+  "scripts/lib/jump-holder.sh"
   ".github/workflows/build-inngest-bootstrap-image.yml"
   ".github/workflows/build-inngest-config-bundle.yml"
   ".github/workflows/cla-evidence-timestamp.yml"
@@ -5429,6 +5453,7 @@ AFFECTED_SCRIPTS_LINT_ENCRYPTION_POSTURE_PATHS=(
   "apps/cla-evidence/freetsa/tsa.crt"
   "apps/keyward/bin/keyward-admin.ts"
   "apps/keyward/worker/src/config.js"
+  "apps/keyward/worker/src/crypto.js"
   "apps/keyward/worker/src/label-do.js"
   "apps/keyward/worker/src/telemetry.js"
   "apps/web-platform/app/api/inngest/route.ts"
@@ -5613,6 +5638,21 @@ AFFECTED_APPS_WEB_PLATFORM_INFRA_BASTION_HOSTKEY_PROOF_PATHS=(
   "scripts/lib/test-affected-paths.sh"  # THIS FILE
 )
 
+# scripts/capture-bastion-host-key (#12867 J-a, T2) — one hop into bastion-ssh-host-key.test.sh, which reads the
+# archived bastion plans (`git grep` for the published fingerprint) and the committed pin.
+AFFECTED_SCRIPTS_CAPTURE_BASTION_HOST_KEY_PATHS=(
+  "apps/web-platform/infra/bastion-ssh-host-key.test.sh"
+  "apps/web-platform/infra/bastion-ssh-host-key.pub"
+  "knowledge-base/project/plans/archive/"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
+# tests/scripts/jump-holder-gate (#12867 J-a) — reads the bastion runbook's J-a sections as text.
+AFFECTED_TESTS_SCRIPTS_JUMP_HOLDER_GATE_PATHS=(
+  "knowledge-base/engineering/operations/runbooks/bastion-host.md"
+  "scripts/lib/test-affected-paths.sh"  # THIS FILE
+)
+
 
 
 # scripts/host-tcp-exposure (#12008): reads every Terraform file in the infra directory as TEXT (no host, no
@@ -5760,6 +5800,19 @@ AFFECTED_PLUGINS_SOLEUR_TEST_SHELLCHECK_POLITE_TEST_SH_PATHS=(
 AFFECTED_APPS_KEYWARD_INFRA_MAIN_GUARD3_PATHS=(
   "apps/keyward/infra/"
   "apps/keyward/worker/src/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/keyward/worker (#13799) — bun test over apps/keyward/worker/ reads files outside its own directory as
+# data: account-census.test.js scans the keyward Terraform, every apps/keyward/bin surface and the deploy
+# watcher; infra-parity.test.js reads the keyward Terraform, web-platform's keyward Doppler secret and uptime
+# monitor, and imports keyward-admin.ts's STATE_* constants; admin-cli.test.js imports keyward-admin.ts.
+AFFECTED_APPS_KEYWARD_WORKER_PATHS=(
+  "glob:apps/keyward/infra/*.tf"
+  "apps/keyward/bin/"
+  "apps/web-platform/infra/uptime-alerts.tf"
+  "apps/web-platform/infra/keyward-account.tf"
+  "apps/web-platform/server/inngest/functions/cron-keyward-deploy-watch.ts"
   "scripts/lib/test-affected-paths.sh"
 )
 

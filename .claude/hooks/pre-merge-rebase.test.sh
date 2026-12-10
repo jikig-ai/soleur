@@ -2954,6 +2954,113 @@ gh pr merge 4242 --disable-auto" \
   _verdict "T-D2 helper judges a 1 MB command inside 10 s (refused)" "$([[ $rc -eq 1 ]] && echo 1 || echo 0)" "rc=$rc (124 = timed out)"
 }
 
+# --- T-D3: a refused command carrying `--disable-auto` names the bare disarm (r13707 proposal P1) ---------
+# An agent whose disarm was refused (piped into grep, chained, `$PR`) read "Commit before merging" as "a
+# disarm needs a clean tree", committed, and pushed with auto-merge still armed. The deny now ends with the
+# sentence from lib/incidents.sh merge_disarm_hint (one source, so this suite pins the WHOLE sentence). The
+# T-D1 work2 shape: reviewed branch + dirty tracked file, so the review-evidence deny cannot mask this one.
+# Rows: (a) a piped disarm -> deny + sentence; (b) `--squash --auto` -> deny, no sentence (a hint keyed on
+# `-auto` would fire here); (c') `$PR` disarm -> deny + sentence (merge_disarm_only refuses any `$`).
+# The bare disarm staying allowed is T-D1's work2 row.
+T_D3_HINT=' A disarm passes this gate only as a command of its own: `gh pr merge <N> --disable-auto` with a literal PR number (no `$`), optionally `-R owner/repo`, `>/dev/null`, `2>&1`. No pipe, no quotes, no other command on the line. Run that alone first; do not commit or push to get past this.'
+t_d3_disarm_hint() {
+  local cmd want tmp work inc out rc reason
+  # shellcheck disable=SC2016  # rows are literal command text, never expanded here
+  for cmd in "gh pr merge 7 --disable-auto 2>&1 | grep -v x" \
+             "gh pr merge 7 --squash --auto" \
+             'gh pr merge $PR --disable-auto'; do
+    want=1; [[ "$cmd" == *"--squash --auto" ]] && want=0
+    tmp=$(mktemp -d); work="$tmp/work"; inc="$tmp/inc"; rc=0
+    mkdir -p "$work" "$inc"
+    init_git_repo "$work"
+    echo "initial" > "$work/file.txt"
+    git -C "$work" add file.txt
+    git -C "$work" commit -q -m "init"
+    attach_origin "$work" "$tmp/origin.git"
+    git -C "$work" checkout -q -b feat-dirty
+    seed_review_evidence "$work"
+    echo "dirty" > "$work/file.txt"
+    out=$(make_payload "$work" "$cmd" | INCIDENTS_REPO_ROOT="$inc" "$HOOK" 2>/dev/null) || rc=$?
+    assert_deny "T-D3 refused on a dirty tree [$cmd]" "$inc" "$out" "$rc" "hr-when-a-command-exits-non-zero-or-prints"
+    reason=$(jq -r '.hookSpecificOutput.permissionDecisionReason // ""' <<<"$out" 2>/dev/null || true)
+    if [[ "$want" == 1 ]]; then
+      _verdict "T-D3 reason is the uncommitted deny + the full disarm sentence [$cmd]" \
+        "$([[ "$reason" == "BLOCKED: Uncommitted changes detected. Commit before merging.${T_D3_HINT}" ]] && echo 1 || echo 0)" \
+        "reason=$reason"
+    else
+      _verdict "T-D3 reason carries no disarm sentence [$cmd]" \
+        "$([[ "$reason" == *"Uncommitted changes detected"* && "$reason" != *"as a command of its own"* ]] && echo 1 || echo 0)" \
+        "reason=$reason"
+    fi
+    rm -rf "$tmp"
+  done
+}
+
+# --- T-D4: the review-evidence deny carries the disarm sentence too (F4) ------------------------------
+# T-D3 seeds review evidence so the review deny cannot mask the uncommitted one; that left the review deny
+# itself (the deny an unreviewed branch hits FIRST) telling a refused piped disarm "then git push" with no
+# hint. Unreviewed + dirty tracked file + piped disarm -> review-evidence deny whose reason ends with the
+# whole sentence. Control: the same fixture with `--squash` (no `--disable-auto`) carries no sentence.
+t_d4_review_deny_disarm_hint() {
+  local cmd tmp work inc out rc reason
+  for cmd in "gh pr merge 7 --disable-auto 2>&1 | grep -v x" \
+             "gh pr merge 7 --squash 2>&1 | grep -v x"; do
+    tmp=$(mktemp -d); work="$tmp/work"; inc="$tmp/inc"; rc=0
+    mkdir -p "$work" "$inc"
+    init_git_repo "$work"
+    echo "initial" > "$work/file.txt"
+    git -C "$work" add file.txt
+    git -C "$work" commit -q -m "init"
+    attach_origin "$work" "$tmp/origin.git"
+    git -C "$work" checkout -q -b feat-no-review
+    git -C "$work" commit -q --allow-empty -m "feature work"
+    echo "dirty" > "$work/file.txt"
+    out=$(make_payload "$work" "$cmd" | INCIDENTS_REPO_ROOT="$inc" "$HOOK" 2>/dev/null) || rc=$?
+    assert_deny "T-D4 unreviewed dirty branch refused at the review gate [$cmd]" "$inc" "$out" "$rc" \
+      "rf-never-skip-qa-review-before-merging"
+    reason=$(jq -r '.hookSpecificOutput.permissionDecisionReason // ""' <<<"$out" 2>/dev/null || true)
+    if [[ "$cmd" == *"--disable-auto"* ]]; then
+      _verdict "T-D4 review deny ends with the full disarm sentence [$cmd]" \
+        "$([[ "$reason" == "BLOCKED: No review evidence for commits in "* && "$reason" == *"${T_D3_HINT}" ]] && echo 1 || echo 0)" \
+        "reason=$reason"
+    else
+      _verdict "T-D4 review deny carries no disarm sentence without --disable-auto [$cmd]" \
+        "$([[ "$reason" == "BLOCKED: No review evidence for commits in "* && "$reason" != *"as a command of its own"* ]] && echo 1 || echo 0)" \
+        "reason=$reason"
+    fi
+    rm -rf "$tmp"
+  done
+}
+
+# --- T-D5: every deny in the hook is built by _deny_json, the one site that appends the hint (F4) ---------
+# The hint is a property of the deny ASSEMBLY, not of each call site: a deny built anywhere else can drop it.
+# On the comment-stripped hook source: exactly one `permissionDecisionReason` and one `permissionDecision:`
+# key, both inside the `_deny_json() {` body, which also calls merge_disarm_hint; every deny site is a
+# `_deny_json '…'` call (5 today: review evidence, uncommitted, merge failed, push failed, session hold).
+t_d5_every_deny_uses_helper() {
+  local src body_start body_end n_reason reason_ln n_dec dec_ln n_calls n_hint
+  src=$(sed -E 's/^[[:space:]]*#.*$//' "$HOOK")
+  body_start=$(grep -nE '^_deny_json\(\) \{$' <<<"$src" | head -1 | cut -d: -f1 || true)
+  body_end=""
+  [[ -n "$body_start" ]] && body_end=$(awk -v s="$body_start" 'NR > s && /^\}$/ { print NR; exit }' <<<"$src")
+  n_reason=$(grep -c 'permissionDecisionReason' <<<"$src" || true)
+  reason_ln=$(grep -n 'permissionDecisionReason' <<<"$src" | head -1 | cut -d: -f1 || true)
+  n_dec=$(grep -cE 'permissionDecision:' <<<"$src" || true)
+  dec_ln=$(grep -nE 'permissionDecision:' <<<"$src" | head -1 | cut -d: -f1 || true)
+  n_hint=$(awk -v s="${body_start:-0}" -v e="${body_end:-0}" 'NR > s && NR < e && /merge_disarm_hint "\$CMD"/' <<<"$src" | grep -c . || true)
+  n_calls=$(grep -cE "^[[:space:]]*_deny_json '" <<<"$src" || true)
+  _verdict "T-D5 one _deny_json helper exists" "$([[ -n "$body_start" && -n "$body_end" ]] && echo 1 || echo 0)" \
+    "start=$body_start end=$body_end"
+  _verdict "T-D5 exactly one permissionDecisionReason, inside _deny_json" \
+    "$([[ "$n_reason" == 1 && -n "$body_start" && "$reason_ln" -gt "$body_start" && "$reason_ln" -lt "$body_end" ]] && echo 1 || echo 0)" \
+    "count=$n_reason line=$reason_ln body=$body_start-$body_end"
+  _verdict "T-D5 exactly one permissionDecision key, inside _deny_json" \
+    "$([[ "$n_dec" == 1 && -n "$body_start" && "$dec_ln" -gt "$body_start" && "$dec_ln" -lt "$body_end" ]] && echo 1 || echo 0)" \
+    "count=$n_dec line=$dec_ln"
+  _verdict "T-D5 _deny_json appends merge_disarm_hint \"\$CMD\"" "$([[ "$n_hint" == 1 ]] && echo 1 || echo 0)" "count=$n_hint"
+  _verdict "T-D5 five deny sites call _deny_json" "$([[ "$n_calls" == 5 ]] && echo 1 || echo 0)" "calls=$n_calls"
+}
+
 # =============================================================================
 # T-SH: session-hold gate (#13602 plan items 10/11, Guard 2). A record written by the real
 # `session-state.sh record_hold` under the fixture's git common dir; transcripts are synthesized
@@ -3200,9 +3307,18 @@ t_sh17_rest_merge_spelling() {
   _sh_human "looks good" > "$tmp/transcript.jsonl"
   _sh_run "$tmp" "$tmp/root" "gh pr merge 4242 --disable-auto; gh api -X PUT repos/o/r/pulls/4242/merge"
   _sh_held "T-SH17 disarm chained with gh api -X PUT .../pulls/4242/merge -> refused" "$tmp"
+  # The disarm hint rides the hold refusal, BEFORE the closing Paused sentence, which stays last.
+  local ok=1 hint='A disarm passes this gate only as a command of its own'
+  [[ "$PRF_REASON" == *"$hint"*"Then end your turn with exactly: Paused: session hold"* ]] || ok=0
+  [[ "$PRF_REASON" == *'Paused: session hold, waiting for your go on the fenced command above.' \
+    || "$PRF_REASON" == *'Paused: session hold, waiting for your go on `'*'`.' ]] || ok=0
+  _verdict "T-SH17 a held --disable-auto command gets the disarm hint before the closing Paused sentence" "$ok" \
+    "reason=${PRF_REASON: -300}"
   rm -f "$tmp/incidents/.claude/.rule-incidents.jsonl"
   _sh_run "$tmp" "$tmp/root" "gh api -X PUT repos/o/r/pulls/4242/merge -f merge_method=squash"
   _sh_held "T-SH17 a bare gh api -X PUT .../pulls/4242/merge -> refused" "$tmp"
+  ok=1; [[ "$PRF_REASON" != *"$hint"* ]] || ok=0
+  _verdict "T-SH17 a held command without --disable-auto gets no disarm hint" "$ok" "reason=${PRF_REASON: -200}"
 }
 t_sh18_text_block_content() {
   local tmp; tmp=$(mktemp -d); trap 'rm -rf "$tmp"; trap - RETURN' RETURN
@@ -4131,6 +4247,9 @@ for _case in \
   t_h2_mixed_and_quoted_still_run \
   t_d1_disarm_passes_through \
   t_d2_disarm_lookalikes_still_run \
+  t_d3_disarm_hint \
+  t_d4_review_deny_disarm_hint \
+  t_d5_every_deny_uses_helper \
   t_sh1_hold_no_go \
   t_sh2_go_other_pr \
   t_sh3_go_other_flags \
@@ -4219,7 +4338,7 @@ echo
 echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL CASES=$CASES"
 # Anti-vacuity floor (ADR-193): the bound is a literal directly above its `if`,
 # and the report is printf + exit, not a helper the floor exists to backstop.
-EXPECTED_CASES=152
+EXPECTED_CASES=155
 if [[ "$CASES" -lt "$EXPECTED_CASES" ]]; then
   printf 'FATAL: anti-vacuity: %d case(s) executed, floor is %d. The suite ran but did not assert what it claims to.\n' \
     "$CASES" "$EXPECTED_CASES" >&2

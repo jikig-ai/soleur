@@ -7,7 +7,7 @@
 // The Worker is not a security boundary: every signature is verified inside
 // the DO. The only binding is the KEYWARD namespace (CTO C2).
 
-import { LABELS, LIMITS } from "./config.js";
+import { LABELS, LIMITS, ORIGIN } from "./config.js";
 import { LABEL_RE, LABEL_SCOPED_ADMIN_OPS } from "./policy.js";
 import { CONTROL, doStub, emit, handleControl, internalRequest, json } from "./control-do.js";
 import { handleLabel } from "./label-do.js";
@@ -63,6 +63,9 @@ async function forward(ctx, env, stub, kind, op, args) {
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    // Every signature binds ORIGIN (crypto.js canonical), so keyward answers at ORIGIN
+    // and nowhere else: a preview, version or route URL added later reaches no handler.
+    if (url.origin !== ORIGIN) return json(404, { error: "not_found" });
     const path = url.pathname;
 
     if (path === "/health") {
