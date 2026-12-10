@@ -1,6 +1,6 @@
 # Tasks: J-b1 / J-b2 / J-c jump-holder flip (Ref #12867)
 
-Plan: `knowledge-base/project/plans/2026-12-08-feat-jump-holder-flip-j-b-and-drain-j-c-plan.md`.
+Plan: `knowledge-base/project/plans/archive/20261210-232415-2026-12-08-feat-jump-holder-flip-j-b-and-drain-j-c-plan.md`.
 Ref #12867, never Closes. No merge, dispatch, apply or replace without the owner's typed go naming the exact command.
 
 ## 0. Plan update at J-a merge (done 2026-12-10; #13684 merged as 5071817a34; evidence `phase0-evidence.md`)
@@ -35,8 +35,8 @@ Ref #12867, never Closes. No merge, dispatch, apply or replace without the owner
 
 ## 4. J-b1 ship
 
-- [ ] 4.1 Draft PR body: first line answers "does merging this alone change production?"; Ref #12867.
-- [ ] 4.2 File the removal issue for the arm and the rehearsal input, triggered by #12871.
+- [x] 4.1 Draft PR body: first line answers "does merging this alone change production?"; Ref #12867.
+- [x] 4.2 File the removal issue for the arm and the rehearsal input, triggered by #12871 (filed as #13947).
 - [ ] 4.3 Ready only after `jump-flip-preflight.sh --act jb1-merge` is all `ok`.
 
 ## 5. J-b1 merge and dispatch (one typed go naming both commands)

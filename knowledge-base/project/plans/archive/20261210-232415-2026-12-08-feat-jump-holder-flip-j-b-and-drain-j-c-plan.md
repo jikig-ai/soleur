@@ -44,7 +44,7 @@ them from J-a's merged commit in a dated update before any J-b1 code is written.
 
 J-a (#13684) merged 2026-12-09 as `5071817a34`. Its post-merge apply (run 48424642320) succeeded, and the probe (run
 48425384220) printed `SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict=PASS targets=3 ok=3`. The measurements, with the
-commands that produced them, are in `knowledge-base/project/specs/feat-12867-jump-b-flip/phase0-evidence.md`. J-a's
+commands that produced them, are in `knowledge-base/project/specs/archive/20261210-232415-feat-12867-jump-b-flip/phase0-evidence.md`. J-a's
 shape moved four premises; the CTO agent ruled on them (Ruled by CTO agent, 2026-12-10). This section overrides any
 older text below that disagrees with it; the sections J-b1 executes were edited to match.
 
@@ -568,7 +568,7 @@ Classified push-apply outcomes:
 
 ## Files to Create
 
-- `knowledge-base/project/specs/feat-12867-jump-b-flip/tasks.md` (this session)
+- `knowledge-base/project/specs/archive/20261210-232415-feat-12867-jump-b-flip/tasks.md` (this session)
 - `knowledge-base/engineering/operations/jump-flip-evidence.md` (J-b1 creates the header; J-b2 appends the `--record-arm` lines; ruled by CTO agent, 2026-12-10, review D1)
 - `scripts/jump-flip-preflight.sh` and `scripts/jump-flip-preflight.test.sh` (J-b1, U3), registered in `scripts/test-all.sh`
 
