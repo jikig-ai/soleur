@@ -1933,6 +1933,10 @@ printf '== arm 26: grep-q-pipe-guard conditional member\n'
 # fired earlier in the table; a miss is asserted positively (verdict=SKIP reason=no-trigger), never
 # by the absence of a line. The defining lines live in variables that are applied to the fixture,
 # not written as statements of this file, so this suite does not itself read as a stub of those verbs.
+# Miss-row lines must also EXIT 0 when the fixture suite runs: since #13930 the branch-touched tier runs the
+# modified fixture suite itself (membership probe degraded in the fixture), so a miss line that fails would turn
+# the lane RED for a reason unrelated to the member under test. Hence `|| true` on NEARSTUB and PIPEGREP; the
+# trigger reads the line's prefix, which the suffix does not change.
 _VD='dopp''ler'; _VG='g''h'; _GQ='gre''p'
 # _GT spells the redirect operator so the fixture-relative-assert scanner does not read these
 # fixture strings as redirects of this file; the applied fixture text is unchanged.
@@ -1946,9 +1950,9 @@ declare -A A26_LINE=(
   [GHOST]='ghost() { :; }'
   [GHOSTPATH]="true || printf x ${_GT} \"\$d/ghost\""
   [GHWRAP]='stub "$d/gh-wrapper"'
-  [NEARSTUB]="mk_stub ${_VD}_x x"
+  [NEARSTUB]="mk_stub ${_VD}_x x || true"
   # documented blind spot (G1-5): a bare pipe into a quiet grep mints no stub definition
-  [PIPEGREP]="echo x | ${_GQ} -q y"
+  [PIPEGREP]="echo x | ${_GQ} -q y || true"
   [EXIT1]='exit 1'
   [FN]='doppler() { :; }'
   [FN2]='function ssh { :; }'
