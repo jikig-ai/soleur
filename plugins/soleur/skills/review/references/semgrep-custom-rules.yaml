@@ -175,6 +175,8 @@ rules:
       row is an exception with a named justification and tracking_issue. Known
       dev-only exceptions (e.g. the byok-*.tenant-isolation.test.ts fixtures) are
       test-path-excluded, not silenced here.
+      Fix: remove the override and pass the server's CA instead (the `ca:` TLS
+      option, or NODE_EXTRA_CA_CERTS).
     severity: ERROR
     languages: [typescript, javascript]
     metadata:
@@ -204,6 +206,9 @@ rules:
       (scripts/encryption-posture-ledger.json) and ADR-140: the connection's
       in_transit.cert_verification must be "on" with a resolvable anchor, or the row
       is an exception with a named justification and tracking_issue.
+      Fix: drop the flag and trust the CA explicitly (curl --cacert,
+      wget --ca-certificate, verify="/path/ca.pem", tls.Config RootCAs,
+      NODE_EXTRA_CA_CERTS).
     severity: ERROR
     languages: [typescript, javascript, bash, python, go]
     metadata:
