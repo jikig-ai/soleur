@@ -40,11 +40,13 @@ write, no change to the script, the workflows or any credential.
 **Method (proportionate to a docs plus one-row change):** mechanical halt gates run directly, citations verified live, and the extraction recipe prototyped on the real runbook line; no per-section research fan-out (nothing external to research). Subagents used during the pipeline: a simplicity reviewer and a CTO ruling, both `sonnet`.
 
 ### Key Improvements
+
 1. The R3b extraction recipe is now proven on the real runbook line, not just described (see Research Insights, Deepen verification).
 2. Gate results are recorded: User-Brand (scope-out present), Observability (5 fields, probe allowlisted), PAT halt (no hit), Guard Contract lint (1 guard, 3 rows), Scope Check (1 live section), rule ids and issue citations all resolve.
 3. Plan-review applied: five mechanical fixes taken (AC wording, R3 label, AC9 file set, AC7 diff recipe, AC12 milestone) and the CTO kept one behavioural row.
 
 ### New Considerations Discovered
+
 - The Observability `discoverability_test` probe prints its literal only after Phase 2 lands (today the runbook ends the filter at `token_expires_at='`), so preflight Check 10 would fail it on a pre-fix tree; that is correct for this PR because the plan ships with the fix.
 - The old pattern genuinely drops the `::error` line and the new one keeps it (measured below), so #13839's failure scenario is reproduced, not assumed.
 
@@ -78,7 +80,7 @@ both `::error`).
 |---|---|---|
 | Proposal 13751-08 names the battery as `scripts/affected-tests.sh` | No such file (`ls scripts \| grep affected` shows only `test-affected-*.sh` suites and a bench). The affected run is `scripts/test-all.sh --affected` (ADR-242, runner header) | The glossary text cites `scripts/test-all.sh --affected`, not the nonexistent path |
 | Proposal 13751-08 cites the runner-changed definer as `scripts/lib/test-affected-paths.sh` header "SELF-INCLUSION" with ADR-242 decision 20 | Present: SELF-INCLUSION paragraph at line 68, ADR-242 decision 20 and the registration-only exception named; `runner-changed` literal at lines 72 and 83 | Use as written |
-| The issue says "add a phrase-check row" | The existing R3 row already pins the whole old filter string `grep -E 'verdict=...|token_expires_at='`; appending `\|::error` changes the closing quote, so R3's pinned fixed string no longer matches | R3's pin is updated to the new full filter in the same change, and the new row is behavioural (it runs the pattern), see Guard 1 |
+| The issue says "add a phrase-check row" | The existing R3 row already pins the whole old filter string `grep -E 'verdict=...|token_expires_at='`; appending`\|::error` changes the closing quote, so R3's pinned fixed string no longer matches | R3's pin is updated to the new full filter in the same change, and the new row is behavioural (it runs the pattern), see Guard 1 |
 | The ADR addendum "records the two-PR id swap is the fallback" | The 2026-12-09 entry already says "stays the fallback when a new token id is wanted" (as intent, before merge) | The addendum restates it as the merged reality in one sentence, without re-deriving the design |
 | Proposal 13751-08 "held back" entry (registry ratchet) | No definer exists in `scripts/pre-push-ratchet-lane.sh` for the group; the glossary format forbids inventing one | Not written here; tracked by an issue (Phase 4, task 4.4) |
 
@@ -208,7 +210,7 @@ Ruled by CTO agent, 2026-12-10: A-plus-single-assertion - the pin already covers
 
 ### Split Assessment
 
-- Subsystems touched: 3 (knowledge-base/engineering, apps/web-platform/infra test, knowledge-base/project) 
+- Subsystems touched: 3 (knowledge-base/engineering, apps/web-platform/infra test, knowledge-base/project)
 - Planned files: 4 edited + 1 created (+ plan, tasks, decision-challenges) | Estimated changed lines: about 330 (mostly the verbatim learning and ADR addendum)
 - Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
 - Recommendation: single PR
