@@ -11,8 +11,8 @@
 # REFUSES Terraform config injected by an exported TF_* name outside the allow-set (or TERRAFORM_CONFIG, the legacy
 # CLI-config alias), an auto-loaded tfvars/override file, any local change in the infra dir, a *.tf not in the commit
 # (git status hides an ignored one), an index flag that hides an edit, or a non-default workspace. Each git/terraform
-# read that fails refuses on its own with a re-run message; every other refusal prints `$rec` (a re-run replays the
-# same commit, so the fix is a PR). The main step runs it before its C2 bound and the graded apply, so a refusal cannot
+# read that fails refuses on its own with a re-run message; every refusal after the TF_* allow-set prints `$rec` (a
+# re-run replays the same commit, so the fix is a PR). The main step runs it before its C2 bound and the graded apply, so a refusal cannot
 # leave a half-apply; the bridge step's call is the recheck ahead of its plan.
 #
 # PINNED, line for line (comment-stripped logical lines), by plugins/soleur/test/terraform-target-parity.test.ts

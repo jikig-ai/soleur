@@ -409,7 +409,7 @@ AFFECTED_CONSUMED_EDGES=(
   "apps/web-platform [repo-wide+component]|AFFECTED_WEBPLAT_REPO_WIDE_BUNDLE_PATHS"
   # The infra runner maps to AFFECTED_INFRA_RUNNER_PATHS (declared just below,
   # in THIS lib — the consumed mapping mechanism does not care which file owns
-  # the array). Its edges are the same two predicates _infra_in_diff checks.
+  # the array). Its edges are the same predicates _infra_in_diff checks.
   "apps/web-platform/infra/run-registered-suites.sh|AFFECTED_INFRA_RUNNER_PATHS"
   # ADR-262: the self-test mutation batteries, classified by consumed edge. The first five were
   # withdrawn from ALWAYS_ON_SUITES; the reaper battery was already edge:declared and joins here
@@ -427,7 +427,7 @@ AFFECTED_CONSUMED_EDGES=(
   "scripts/orphan-process-reaper-mutations|AFFECTED_SCRIPTS_ORPHAN_PROCESS_REAPER_MUTATIONS_PATHS"
 )
 
-# The infra runner's edges — the same two predicates _infra_in_diff checks
+# The infra runner's edges — the same predicates _infra_in_diff checks
 # (test-all.sh:1213-1220). Declared so the classifier sees the infra
 # registration as positively edge-derived, never accidentally always-on: an
 # explicit `TEST_GROUP=infra` ask must still EXECUTE it (group rung), and an

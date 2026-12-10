@@ -171,7 +171,10 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // no comment among the script's code; template-aware strings; `"}"` in a string; hyphenated heredoc delimiters; RED on
 // unreadable HCL; duplicate declarations; a heredoc `locals {`; heredoc text that only looks like a reference; bound(a)
 // reads references; the dropped ls-files --others refusal). Exact: grep -cE '^\s*test\(' = 531.
-const TEST_FLOOR = 531;
+// 531 -> 540 (#13826 panel 5, 2026-12-10, +9): P5a-P5i (lexer state carried across lines for a `${…}` spanning lines; an
+// ephemeral block reference; nested `data {}` and a `for` named data stay GREEN; one RED per /* */; a duplicate local;
+// a data.hcloud_server.web lookup is not a reach; a -target only in an echo or comment is not one). Exact: grep -cE '^\s*test\(' = 540.
+const TEST_FLOOR = 540;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -225,14 +228,14 @@ const EXCLUSION_ALLOWLIST = new Set<string>(["root_authorized_keys", ...HOST_KER
 // #13311: raised 26 -> 27 for terraform_data.disk_monitor_install_web2 (server.tf).
 const MIN_SSH_PROVISIONED = 27;
 
-/** Strip `#` and `//` line comments, quote-aware, leaving string contents intact. */
 /** One HCL line, lexed. `code` is the line up to its `#` or `//` comment; `blank` is `code` with every quoted string's
  *  contents turned to spaces (same length, quotes kept), for structure that string text must not feed (braces, keywords,
  *  a `/*`). A string's `${…}` / `%{…}` is tracked to its matching `}`, so a quote inside it does not end the string:
  *  in `"${replace(x, "//", "/")}"` the `//` is text, not a comment (#13826 panel 4). `$${` and `%%{` are literals. */
-function hclLine(line: string): { code: string; blank: string; expr: string } {
-  if (!/["#/]/.test(line)) return { code: line, blank: line, expr: line };
-  const st: ("s" | "t")[] = [];
+function hclLine(line: string, st: ("s" | "t")[] = []): { code: string; blank: string; expr: string } {
+  // `st` is the lexer state at the line's start; a text-level caller (hclLexText) passes the previous line's end state,
+  // since a `${…}` may span lines inside a quoted string (#13826 panel 5). It is updated in place.
+  if (st.length === 0 && !/["#/]/.test(line)) return { code: line, blank: line, expr: line };
   const blank = line.split("");
   const expr = line.split("");
   for (let i = 0; i < line.length; i++) {
@@ -267,12 +270,26 @@ function memoText<T>(cache: Map<string, T>, text: string, f: (t: string) => T): 
   }
   return r;
 }
-const HCL_BLANK = new Map<string, string>();
-const HCL_EXPR = new Map<string, string>();
+/** A comment-stripped HCL text lexed line by line with the state CARRIED across lines, so a quoted string whose `${…}`
+ *  spans lines (`"v1-${sha256(jsonencode({` … `}))}"`) is still one string. An unterminated string leaves the rest open,
+ *  which blanks every later brace: the body is then not found, and that is RED. */
+const HCL_LEX = new Map<string, { blank: string; expr: string }>();
+const hclLexText = (t: string) =>
+  memoText(HCL_LEX, t, (x) => {
+    const st: ("s" | "t")[] = [];
+    const blank: string[] = [];
+    const expr: string[] = [];
+    for (const l of x.split("\n")) {
+      const r = hclLine(l, st);
+      blank.push(r.blank);
+      expr.push(r.expr);
+    }
+    return { blank: blank.join("\n"), expr: expr.join("\n") };
+  });
 /** A comment-stripped text with quoted string contents blanked (template-aware, same length): structure only. */
-const hclBlankText = (t: string) => memoText(HCL_BLANK, t, (x) => x.split("\n").map((l) => hclLine(l).blank).join("\n"));
+const hclBlankText = (t: string) => hclLexText(t).blank;
 /** A comment-stripped text with literal string text blanked but `${…}` interiors kept: expressions only. */
-const hclExprText = (t: string) => memoText(HCL_EXPR, t, (x) => x.split("\n").map((l) => hclLine(l).expr).join("\n"));
+const hclExprText = (t: string) => hclLexText(t).expr;
 function stripLineComment(line: string): string {
   return hclLine(line).code;
 }
@@ -12753,11 +12770,13 @@ describe("bastion-host-replace wiring (Guard 2, #12879)", () => {
 // and is RED on HCL it cannot read: a `/*` comment, an unquoted block label, a line that starts or ends with `.`, a
 // duplicate declaration or local, a walked address with no block.
 // THREAT MODEL (CTO ruling C on #13826, 2026-12-10): this guard catches an HONEST edit a reviewer reads in the diff. A
-// spelling built to slip past a regex reader of bash or HCL is out of scope here; the bound for those is a check of
-// Terraform's own plan output before the bridge apply (#13829). Known such spellings, filed there: brace expansion,
-// `$'…'` quoting, a backslash-newline inside a word, `env -C`, `X+=1`, `nohup`/`xargs`/`$IFS` command words, an
-// echo-led `;` line (all outside the two pinned steps), a `#` line inside a quote spanning lines, a non-ASCII resource
-// name, and a heredoc `${…}` split across lines.
+// spelling built to slip past a regex reader of bash or HCL is out of scope here. For an HCL spelling the bound is a
+// check of Terraform's own plan output before the bridge apply (#13829); for a shell spelling in another step it is the
+// CODEOWNERS review of the workflow. Known such spellings, filed on #13829: brace expansion, `$'…'` quoting, a
+// backslash-newline inside a word, `te$()rraform`, `env -C`, `X+=1`, `nohup`/`xargs`/`$IFS` command words, an echo-led
+// `;` line (all outside the two pinned steps), a non-ASCII resource name, a heredoc `${…}` split across lines, and a
+// reference inside a default provider block (`provider "hcloud" { … }`, not walked). The refusal script's comments sit
+// in its header only, except the shellcheck `source=` directive (REDACT_DIRECTIVE).
 // NOT guarded here, on purpose (recorded on the #13737 follow-up issue, #13829):
 //   - a VALUE written at RUN TIME to $GITHUB_ENV / $GITHUB_PATH by an earlier step (BASH_ENV, GIT_*, HOME,
 //     XDG_CONFIG_HOME, INFRA_DIR, a PATH shim), and a git config file an earlier step writes (.git/config): none is a YAML
@@ -13119,15 +13138,17 @@ function localExprs(stripped: string[], raw?: string[], dups?: Set<string>): Map
     let hd = "";
     let nest = 0;
     const rawLines = raw?.[k].split("\n");
+    const blankLines = hclBlankText(t).split("\n");
     for (const [j, line] of t.split("\n").entries()) {
       // Structure from the stripped line; the stored expression from the raw line when given (see tfResourceBody).
       const kept = rawLines?.[j] ?? line;
       if (!open) { if (/^\s*locals\s*\{\s*$/.test(line)) { open = true; name = ""; nest = 0; } continue; }
       if (hd) { out.set(name, `${out.get(name) ?? ""}\n${kept}`); if (line.trim() === hd) hd = ""; continue; }
-      const code = hclLine(line).blank;
+      const code = blankLines[j];
       const delta = (code.match(/[[({]/g) ?? []).length - (code.match(/[\])}]/g) ?? []).length;
       if (nest + delta < 0) { open = false; continue; }
-      const a = nest === 0 ? /^\s*([A-Za-z_][\w-]*)\s*=(?!=)/.exec(line) : null;
+      // On the blanked line: a line inside a string that spans lines (blanked) never starts a local.
+      const a = nest === 0 ? /^\s*([A-Za-z_][\w-]*)\s*=(?!=)/.exec(code) : null;
       if (a) { name = a[1]; if (out.has(name)) dups?.add(name); }
       if (name) out.set(name, `${a ? "" : out.get(name) ?? ""}\n${kept}`);
       hd = heredocOpen(line);
@@ -13141,10 +13162,20 @@ const HCL_UNREADABLE = new Map<string, [number, string][]>();
 const hclUnreadable = (t: string) =>
   memoText(HCL_UNREADABLE, t, (x) => {
     const out: [number, string][] = [];
+    let depth = 0;
+    let inComment = false;
     hclBlankText(x).split("\n").forEach((line, j) => {
       const code = line.trim();
-      if (code.includes("/*")) out.push([j + 1, "a /* comment (use #)"]);
-      if (/^(?:resource|data|module)(?=[ \t{"]|$)(?![ \t]*=)/.test(code) && !/^(?:(?:resource|data)[ \t]+"[^"]*"[ \t]+"[^"]*"|module[ \t]+"[^"]*")[ \t]*\{/.test(code))
+      const top = depth === 0;
+      depth += (code.match(/\{/g) ?? []).length - (code.match(/\}/g) ?? []).length;
+      if (inComment) { if (code.includes("*/")) inComment = false; return; }
+      if (code.includes("/*")) {
+        out.push([j + 1, "a /* comment (use #)"]);
+        inComment = !code.slice(code.indexOf("/*") + 2).includes("*/");
+        return;
+      }
+      // Block keywords only at the top level: a nested `data { … }` (cloudflare_record's CAA/SRV form) has no labels.
+      if (top && /^(?:resource|data|module|ephemeral)(?=[ \t{"]|$)(?![ \t]*=)/.test(code) && !/^(?:(?:resource|data|ephemeral)[ \t]+"[^"]*"[ \t]+"[^"]*"|module[ \t]+"[^"]*")[ \t]*\{/.test(code))
         out.push([j + 1, "a block whose labels are not quoted"]);
       if (/^\.(?!\.\.)|(?:^|[^.])\.$/.test(code)) out.push([j + 1, 'a line that starts or ends with ".", a reference split across lines']);
     });
@@ -13180,6 +13211,7 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
   const declList = stripped.flatMap((t) => declaredAddrs(t));
   const declared = new Set(declList);
   const declaredData = new Set(stripped.flatMap((t) => [...t.matchAll(/(?:^|\n)[ \t]*data[ \t]+"([a-z0-9_]+)"[ \t]+"([A-Za-z_][A-Za-z0-9_-]*)"[ \t]*\{/g)].map((m) => `${m[1]}.${m[2]}`)));
+  const declaredEph = new Set(stripped.flatMap((t) => [...t.matchAll(/(?:^|\n)[ \t]*ephemeral[ \t]+"([a-z0-9_]+)"[ \t]+"([A-Za-z_][A-Za-z0-9_-]*)"[ \t]*\{/g)].map((m) => `${m[1]}.${m[2]}`)));
   const declaredMods = new Set(stripped.flatMap((t) => [...t.matchAll(/(?:^|\n)[ \t]*module[ \t]+"([A-Za-z_][A-Za-z0-9_-]*)"[ \t]*\{/g)].map((m) => m[1])));
   for (const a of new Set(declList.filter((x, i) => declList.indexOf(x) !== i))) v.push(`hcl: ${a} is declared more than once`);
   // #13826 CTO ruling C: the reach walk reads HCL as an honest author writes it, and a spelling it cannot read is RED
@@ -13187,7 +13219,7 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
   // quoted, and a reference split across lines at its `.`. Strings and heredoc bodies are blanked first.
   const tfFiles = Object.keys(tfTexts);
   stripped.forEach((t, k) => {
-    for (const [j, what] of hclUnreadable(t)) v.push(`hcl(${relative(REPO_ROOT, tfFiles[k])}:${j}): ${what}, which the reach walk cannot read`);
+    for (const [j, what] of hclUnreadable(t)) v.push(`hcl(${relative(REPO_ROOT, tfFiles[k])}:${j}): ${what}, which the infra HCL contract (CTO ruling C) cannot read`);
   });
   const inv = tfApplyInvocations(doc);
   // The bridge step is the one whose plan writes ssh-stage.tfplan. Every apply that is not the graded `tfplan` one must sit
@@ -13225,7 +13257,7 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
     if (!GRADED_APPLY_LINES.has(text)) v.push(`graded(${g.job}/${g.name}): the apply line is not one of GRADED_APPLY_LINES: ${text}`);
   }
   if (!b) {
-    v.push(`bridge targets 0 < floor ${BRIDGE_TARGET_FLOOR}`);
+    v.push(`bridge targets 0 < floor ${BRIDGE_TARGET_FLOOR} (BRIDGE_TARGET_FLOOR)`);
     return [...new Set(v)];
   }
   const steps: Array<Record<string, unknown>> = doc.jobs?.apply?.steps ?? [];
@@ -13259,7 +13291,7 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
     else if (!ssh.has(t[2])) v.push(`target not an SSH-provisioned terraform_data: terraform_data.${t[2]}`);
     else targets.push(t[2]);
   }
-  if (targets.length < BRIDGE_TARGET_FLOOR) v.push(`bridge targets ${targets.length} < floor ${BRIDGE_TARGET_FLOOR}`);
+  if (targets.length < BRIDGE_TARGET_FLOOR) v.push(`bridge targets ${targets.length} < floor ${BRIDGE_TARGET_FLOOR} (BRIDGE_TARGET_FLOOR)`);
   for (const x of tfLineViolations(b)) v.push(`bridge plan line: ${x}`);
   // The bridge APPLY: the same words ahead of it, and its arguments exactly (the saved plan, nothing else).
   const ba = inv.filter(inBridge);
@@ -13303,12 +13335,20 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
   for (const x of jobContractViolations(doc.jobs?.apply, APPLY_JOB)) v.push(`job(apply): ${x}`);
   for (const x of [keySetViolation(doc, WORKFLOW_KEYS), envKeySetViolation(doc, WORKFLOW_ENV_KEYS)]) if (x) v.push(`workflow: ${x}`);
   if (doc.env?.INFRA_DIR !== INFRA_DIR_VALUE) v.push(`workflow: INFRA_DIR is ${JSON.stringify(doc.env?.INFRA_DIR ?? null)}, want ${INFRA_DIR_VALUE}`);
-  if (bridge.if !== BRIDGE_IF) v.push(`bound(b): the bridge if: is ${JSON.stringify(bridge.if ?? null)}`);
+  if (bridge.if !== BRIDGE_IF) v.push(`bound(b): the bridge if: is ${JSON.stringify(bridge.if ?? null)}, want BRIDGE_IF`);
   steps.slice(0, b.step).forEach((st) => { if ("continue-on-error" in st) v.push(`bound(c): continue-on-error on apply/${String(st.name ?? st.id ?? "")}`); });
   const main = steps.find((st) => st.name === BRIDGE_MAIN_PLAN);
-  const mainTargets = new Set([...String(main?.run ?? "").matchAll(/-target=['"]?([a-z0-9_]+\.[A-Za-z0-9_]+)/g)].map((m) => m[1]));
-  // A reference, not a mention: literal string text is blanked (a leftover `comment = "was hcloud_server.web"` is not one).
-  if (![...mainTargets].some((a) => /\bhcloud_server\.web\b/.test(hclExprText(tfResourceBody(stripped, a) ?? "")))) v.push(`bound(a): no -target of "${BRIDGE_MAIN_PLAN}" reaches hcloud_server.web`);
+  // The targets of the main step's `terraform plan` invocations' own args: a `-target=` in a comment or an echo is not one.
+  const mainIdx = steps.indexOf(main as Record<string, unknown>);
+  const mainTargets = new Set(
+    tfInvocations(doc, new Set(["plan"]))
+      .filter((c) => c.job === "apply" && c.step === mainIdx)
+      .flatMap((c) => c.args.map(shWord))
+      .flatMap((a) => /^-target=([a-z0-9_]+\.[A-Za-z0-9_-]+)/.exec(a)?.[1] ?? []),
+  );
+  // A reference, not a mention: literal string text is blanked (a leftover `comment = "was hcloud_server.web"` is not one),
+  // and `data.hcloud_server.web` is a lookup, not the managed host (#13826 panel 5).
+  if (![...mainTargets].some((a) => /(?<![\w.$-])hcloud_server\.web\b/.test(hclExprText(tfResourceBody(stripped, a) ?? "")))) v.push(`bound(a): no -target of "${BRIDGE_MAIN_PLAN}" reaches hcloud_server.web`);
   // Walk terraform_data bodies, local.NAME expressions (transitively) and the body of a prevent-destroy member; record
   // any other resource. A module, a data source or a provider meta-argument is a path -target follows that this walk
   // cannot, so it fails closed.
@@ -13334,6 +13374,8 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
     // read from the body's structure (heredoc bodies blanked), so an rclone `provider = …` line in a script is not one.
     for (const m of body.matchAll(/\bmodule\.([A-Za-z_][A-Za-z0-9_-]*)/g)) if (declaredMods.has(m[1])) v.push(`reach(d): ${addr} references module.${m[1]}, which the walk cannot follow`);
     for (const m of body.matchAll(/(?<![\w./$-])data\.([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)/g)) if (declaredData.has(`${m[1]}.${m[2]}`)) v.push(`reach(d): ${addr} references data.${m[1]}.${m[2]}, which the walk cannot follow`);
+    // An ephemeral block (Terraform 1.10+) is a dependency path too: its body and depends_on are not walked here.
+    for (const m of body.matchAll(/(?<![\w./$-])ephemeral\.([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)/g)) if (declaredEph.has(`${m[1]}.${m[2]}`)) v.push(`reach(d): ${addr} references ephemeral.${m[1]}.${m[2]}, which the walk cannot follow`);
     const shape = addr.startsWith("local.") ? "" : (tfResourceBody(stripped, addr) ?? "");
     if (/(?:^|\n)[ \t]*provider[ \t]*=/.test(shape)) v.push(`reach(d): ${addr} sets a provider = meta-argument, which the walk cannot follow`);
     for (const m of body.matchAll(/\blocal\.([A-Za-z_][A-Za-z0-9_-]*)/g)) stack.push(`local.${m[1]}`);
@@ -13352,7 +13394,7 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
   }
   const got = [...reached].sort();
   const want = Object.keys(BRIDGE_REACHED).sort();
-  if (got.join(",") !== want.join(",")) v.push(`reach(d): the bridge targets reach ${got.join(",")}; the closed list is ${want.join(",")}`);
+  if (got.join(",") !== want.join(",")) v.push(`reach(d): the bridge targets reach ${got.join(",")}; the closed list (BRIDGE_REACHED) is ${want.join(",")}`);
   for (const addr of want.filter((a) => reached.has(a))) {
     const kind = BRIDGE_REACHED[addr];
     if (kind === "prevent-destroy" && !/lifecycle\s*\{[^}]*\bprevent_destroy\s*=\s*true\b/.test(tfResourceBody(stripped, addr) ?? "")) v.push(`bound(${addr}): lifecycle prevent_destroy = true missing`);
@@ -13569,7 +13611,7 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
   test("M7: an always() on the bridge if: is RED", () => {
     const d = structuredClone(wfDoc);
     d.jobs.apply.steps[bridgeAt].if = `always() && ${BRIDGE_IF}`;
-    expect(added(d)).toEqual([`bound(b): the bridge if: is ${JSON.stringify(`always() && ${BRIDGE_IF}`)}`]);
+    expect(added(d)).toEqual([`bound(b): the bridge if: is ${JSON.stringify(`always() && ${BRIDGE_IF}`)}, want BRIDGE_IF`]);
   });
 
   test("M8: deleting every main-plan -target that reaches hcloud_server.web is RED", () => {
@@ -13597,7 +13639,7 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
   const SIBLING = `\nresource "hcloud_volume" "workspaces_sibling" {\n  name = "synthesized"\n}\n`;
   const grown = (extra = "hcloud_volume.workspaces_sibling") => {
     const want = [...Object.keys(BRIDGE_REACHED), extra].sort();
-    return [`reach(d): the bridge targets reach ${want.join(",")}; the closed list is ${Object.keys(BRIDGE_REACHED).sort().join(",")}`];
+    return [`reach(d): the bridge targets reach ${want.join(",")}; the closed list (BRIDGE_REACHED) is ${Object.keys(BRIDGE_REACHED).sort().join(",")}`];
   };
 
   test("M9: a bridge target that references a new non-terraform_data resource is RED (the reached list grows)", () => {
@@ -14211,6 +14253,8 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
 
   test("P4d: a `\"}\"` string ahead of a reference ends neither the body nor the SSH detection (RED: the reached list grows)", () => {
     expect(added(wfDoc, withFail2ban('triggers_replace = ["}", hcloud_volume.tb_evil.id]', N_VOL("tb_evil")))).toEqual(grown("hcloud_volume.tb_evil"));
+    // The reference on a LATER line than the `"}"`: a body cut at the `"}"` would lose it (#13826 panel 5, test-design).
+    expect(added(wfDoc, withFail2ban('triggers_replace = [\n    "}",\n    hcloud_volume.tb2_evil.id,\n  ]', N_VOL("tb2_evil")))).toEqual(grown("hcloud_volume.tb2_evil"));
   });
 
   test("P4e: a hyphenated heredoc delimiter (`<<-EO-T`) is a heredoc: its body is read whole (RED: the reached list grows)", () => {
@@ -14223,11 +14267,16 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
       return `${relative(REPO_ROOT, file)}:${tf[file].split("\n").findIndex((l) => l.includes(needle)) + 1}`;
     };
     const tu = withFail2ban("input = 1", "\nresource hcloud_volume tu_evil {\n  size = 10\n}\n");
-    expect(added(wfDoc, tu)).toEqual([`hcl(${at(tu, "resource hcloud_volume tu_evil")}): a block whose labels are not quoted, which the reach walk cannot read`]);
+    expect(added(wfDoc, tu)).toEqual([`hcl(${at(tu, "resource hcloud_volume tu_evil")}): a block whose labels are not quoted, which the infra HCL contract (CTO ruling C) cannot read`]);
     const tc = withFail2ban("input = [hcloud_volume /* x */ .tc_evil.id]", N_VOL("tc_evil"));
-    expect(added(wfDoc, tc)).toEqual([`hcl(${at(tc, "/* x */")}): a /* comment (use #), which the reach walk cannot read`]);
+    expect(added(wfDoc, tc)).toEqual([`hcl(${at(tc, "/* x */")}): a /* comment (use #), which the infra HCL contract (CTO ruling C) cannot read`]);
     const tn = withFail2ban("input = [hcloud_volume\n    .tn_evil.id]", N_VOL("tn_evil"));
-    expect(added(wfDoc, tn)).toEqual([`hcl(${at(tn, ".tn_evil.id]")}): a line that starts or ends with ".", a reference split across lines, which the reach walk cannot read`]);
+    expect(added(wfDoc, tn)).toEqual([`hcl(${at(tn, ".tn_evil.id]")}): a line that starts or ends with ".", a reference split across lines, which the infra HCL contract (CTO ruling C) cannot read`]);
+    for (const decl of ["data hcloud_image td_evil {\n  name = \"x\"\n}", 'module tm_evil {\n  source = "./m"\n}', 'ephemeral "random_password" te_evil {\n  length = 8\n}']) {
+      const tx = withFail2ban("input = 1", `\n${decl}\n`);
+      const head = decl.split("\n")[0];
+      expect(added(wfDoc, tx)).toEqual([`hcl(${at(tx, head)}): a block whose labels are not quoted, which the infra HCL contract (CTO ruling C) cannot read`]);
+    }
   });
 
   test("P4g: a second declaration of a walked address is RED (the walk would read only the first)", () => {
@@ -14252,9 +14301,74 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
     const file = Object.keys(tf).find((f) => /resource\s+"cloudflare_record"\s+"app"\s*\{/.test(tf[f])) as string;
     const fw = Object.keys(tf).find((f) => /resource\s+"hcloud_firewall_attachment"\s+"web"\s*\{/.test(tf[f])) as string;
     tf[file] = tf[file].replace(/(resource\s+"cloudflare_record"\s+"app"\s*\{[^]*?\n\})/, (blk) => blk.replace(/\bhcloud_server\.web\b[^\n]*/g, '"192.0.2.10"\n  comment = "was hcloud_server.web"'));
-    tf[fw] = tf[fw].replace(/(resource\s+"hcloud_firewall_attachment"\s+"web"\s*\{[^]*?\n\})/, (blk) => blk.replace(/\bhcloud_server\.web\b[^\n]*/g, '"app=soleur-web"'));
+    tf[fw] = tf[fw].replace(/(resource\s+"hcloud_firewall_attachment"\s+"web"\s*\{[^]*?\n\})/, (blk) => blk.replace(/\bhcloud_server\.web\b/g, '{ "was hcloud_server.web" = { id = 1 } }'));
     expect(tf[file]).not.toBe(tfLive[file]);
+    expect(added(wfDoc, tf)).toEqual([`bound(a): no -target of "${BRIDGE_MAIN_PLAN}" reaches hcloud_server.web`]);
+  });
+
+  // #13826 panel 5. The lexer state is carried across lines: a quoted string whose `${…}` spans lines is one string.
+  test("P5a: a multi-line `${…}` in a quoted string does not cut the body short (RED: the reached list grows)", () => {
+    expect(added(wfDoc, withFail2ban('triggers_replace = "v1-${sha256(jsonencode({\n    a = 1\n  }))}"\n  input = hcloud_volume.td_evil.id', N_VOL("td_evil")))).toEqual(grown("hcloud_volume.td_evil"));
+  });
+
+  test("P5b: a multi-line `${…}` in a local does not start a new local on its inner lines (RED: the reached list grows)", () => {
+    const extra = `${N_VOL("te_evil")}\nlocals {\n  zz_cfg = "v1-\${jsonencode({\n    vol = hcloud_volume.te_evil.id\n  })}"\n}\n`;
+    expect(added(wfDoc, withFail2ban("input = local.zz_cfg", extra))).toEqual(grown("hcloud_volume.te_evil"));
+  });
+
+  test("P5c: a split `\"${` … `}\"` in a walked terraform_data keeps its later lines in the walk (RED: the reached list grows)", () => {
+    const extra = `${N_VOL("zz14_evil")}\nresource "terraform_data" "zz14_mid" {\n  input = "\${\n    1\n  }"\n  triggers_replace = [hcloud_volume.zz14_evil.id]\n}\n`;
+    expect(added(wfDoc, withFail2ban("input = terraform_data.zz14_mid.id", extra))).toEqual(grown("hcloud_volume.zz14_evil"));
+  });
+
+  test("P5d: an ephemeral block reference in a walked body is RED (its body and depends_on are a path -target follows)", () => {
+    const extra = `${N_VOL("zz1_evil")}\nephemeral "random_password" "zz1" {\n  length = 16\n  override_special = hcloud_volume.zz1_evil.name\n}\n`;
+    expect(added(wfDoc, withFail2ban("input = ephemeral.random_password.zz1.result", extra))).toEqual([
+      "reach(d): terraform_data.fail2ban_tuning references ephemeral.random_password.zz1, which the walk cannot follow",
+    ]);
+  });
+
+  test("P5e: honest HCL stays GREEN: a nested `data {}` block (cloudflare_record CAA) and a `for` variable named data", () => {
+    const caa = `\nresource "cloudflare_record" "zz_caa" {\n  zone_id = "z"\n  name    = "@"\n  type    = "CAA"\n  data {\n    flags = "0"\n    tag   = "issue"\n    value = "letsencrypt.org"\n  }\n}\n`;
+    expect(added(wfDoc, withFail2ban("input = 1", caa))).toEqual([]);
+    expect(added(wfDoc, withFail2ban("input = 1", `\nlocals {\n  zz_for = [for k, data in {a = 1} :\n    data\n  ]\n}\n`))).toEqual([]);
+  });
+
+  test("P5f: a multi-line /* */ comment is one RED, on its opening line (its prose is not read as split references)", () => {
+    const tf = withFail2ban("input = 1", `\n/* A note about this file.\n   It explains things.\n   More words here.\n*/\n`);
+    const file = Object.keys(tf).find((k) => tf[k] !== tfLive[k]) as string;
+    const at = tf[file].split("\n").findIndex((l) => l.startsWith("/* A note")) + 1;
+    expect(added(wfDoc, tf)).toEqual([`hcl(${relative(REPO_ROOT, file)}:${at}): a /* comment (use #), which the infra HCL contract (CTO ruling C) cannot read`]);
+  });
+
+  test("P5h: a data.hcloud_server.web lookup is not a reach of the managed host (RED: bound(a))", () => {
+    const tf = { ...tfLive };
+    const file = Object.keys(tf).find((f) => /resource\s+"cloudflare_record"\s+"app"\s*\{/.test(tf[f])) as string;
+    const fw = Object.keys(tf).find((f) => /resource\s+"hcloud_firewall_attachment"\s+"web"\s*\{/.test(tf[f])) as string;
+    const swap = (t: string, re: RegExp) => t.replace(re, (blk) => blk.replace(/(?<![\w.])hcloud_server\.web\b/g, "data.hcloud_server.web"));
+    tf[file] = swap(tf[file], /resource\s+"cloudflare_record"\s+"app"\s*\{[^]*?\n\}/);
+    tf[fw] = swap(tf[fw], /resource\s+"hcloud_firewall_attachment"\s+"web"\s*\{[^]*?\n\}/);
+    tf[file] += `\ndata "hcloud_server" "web" {\n  for_each = var.web_hosts\n  name     = each.key\n}\n`;
+    expect(tf[file]).toContain("data.hcloud_server.web");
     expect(added(wfDoc, tf)).toContain(`bound(a): no -target of "${BRIDGE_MAIN_PLAN}" reaches hcloud_server.web`);
+  });
+
+  test("P5i: a -target left only in an echo or a comment of the main step is not a target (RED)", () => {
+    for (const keep of ['  # -target=doppler_service_token.web_probes moved to the web-probes job', '  echo "::notice::-target=doppler_service_token.web_probes moved"']) {
+      const d = structuredClone(wfDoc);
+      const main = (d.jobs.apply.steps as Array<Record<string, any>>).find((s) => s.name === BRIDGE_MAIN_PLAN) as Record<string, any>;
+      const lines = String(main.run).split("\n");
+      const at = lines.findIndex((l) => /^\s*-target=doppler_service_token\.web_probes\b/.test(l));
+      expect(at).toBeGreaterThan(0);
+      lines.splice(at, 1);
+      lines.unshift(keep.trim());
+      main.run = lines.join("\n");
+      expect(added(d)).toContain(`bound(doppler_service_token.web_probes): not -targeted by "${BRIDGE_MAIN_PLAN}"`);
+    }
+  });
+
+  test("P5g: a local defined twice is RED (the walk would read only one definition)", () => {
+    expect(added(wfDoc, withFail2ban("input = 1", `\nlocals {\n  zz_dup = 1\n}\nlocals {\n  zz_dup = 2\n}\n`))).toEqual(["reach(d): local.zz_dup is defined more than once"]);
   });
 
   test("P4k: dropping the untracked/ignored .tf refusal from the script is RED", () => {
@@ -14342,10 +14456,10 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
     const d = structuredClone(wfDoc);
     d.jobs.apply.steps.splice(bridgeAt, 1);
     const none = `bridge plan (terraform plan -out=${BRIDGE_PLANFILE}) count 0, want exactly 1: (no step plans -out=${BRIDGE_PLANFILE})`;
-    expect(added(d)).toEqual([none, `bridge targets 0 < floor ${BRIDGE_TARGET_FLOOR}`]);
+    expect(added(d)).toEqual([none, `bridge targets 0 < floor ${BRIDGE_TARGET_FLOOR} (BRIDGE_TARGET_FLOOR)`]);
     // A plan that writes another file leaves its apply outside any bridge step, and no bridge plan.
     const renamed = onBridgeCmd("plan", `-out=${BRIDGE_PLANFILE}`, "-out=other.tfplan");
-    expect(added(renamed)).toEqual([none, `${OUTSIDE}: 1, want 0: apply/${BRIDGE_NAME}`, `bridge targets 0 < floor ${BRIDGE_TARGET_FLOOR}`]);
+    expect(added(renamed)).toEqual([none, `${OUTSIDE}: 1, want 0: apply/${BRIDGE_NAME}`, `bridge targets 0 < floor ${BRIDGE_TARGET_FLOOR} (BRIDGE_TARGET_FLOOR)`]);
   });
 
   test("H1b: a second plan writing ssh-stage.tfplan in another spelling (`-out X`, `./X`, quoted) is counted, so the bridge is ambiguous (RED)", () => {
@@ -14355,7 +14469,7 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
       expect(added(d), out).toEqual([
         `bridge plan (terraform plan -out=${BRIDGE_PLANFILE}) count 2, want exactly 1: apply/${BRIDGE_NAME}, apply/h1b`,
         `${OUTSIDE}: 1, want 0: apply/${BRIDGE_NAME}`,
-        `bridge targets 0 < floor ${BRIDGE_TARGET_FLOOR}`,
+        `bridge targets 0 < floor ${BRIDGE_TARGET_FLOOR} (BRIDGE_TARGET_FLOOR)`,
       ]);
     }
   });

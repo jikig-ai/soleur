@@ -35,6 +35,7 @@ on:
       # the destroy-guard filter without touching infra still runs the
       # apply step against `main`'s captured baseline (#4419).
       - "tests/scripts/lib/destroy-guard-filter-web-platform.jq"
+      # (#13826) the refusals both apply steps source: an edit alone runs the full push apply.
       - "tests/scripts/lib/apply-refusals.sh"
   workflow_dispatch:
     inputs:

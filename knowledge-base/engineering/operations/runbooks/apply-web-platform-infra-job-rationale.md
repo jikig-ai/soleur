@@ -1372,8 +1372,9 @@ files, a dirty infra dir, a `*.tf` not in the commit (untracked or git-ignored),
 workspace) live in `tests/scripts/lib/apply-refusals.sh` (extracted 2026-12-10 from two byte-identical inline copies, #13826
 byte budget; CTO ruling A). Both steps `source` it as their first command after `set -euo pipefail`: sourced, not run with
 `bash`, so its `exit 1` stops the step and the step gets the `tf_redact_random_ids` it sources last. If the step fails on
-the `source` line itself (`No such file or directory`, `Permission denied`), nothing was written: restore the file in a PR
-to main, then re-run. It runs no
+the `source` line itself (`No such file or directory`), nothing was written: restore the file in a PR to main. Its merge
+starts a fresh apply by itself (the script is in the workflow's `on.push.paths`). Do not press Re-run, which replays the
+broken commit; then follow `apply-web-platform-infra-red-run.md` § Re-running. It runs no
 Terraform except the read-only `terraform workspace show` and writes nothing. The first call, at the top of the main
 `Terraform apply` step before its C2 bound and the graded apply, is the one that prevents a half-apply (nothing rotates when it
 refuses; ruling E1: refuse before any apply writes); the bridge step's call is a recheck ahead of its plan. A C2 ABORT in the

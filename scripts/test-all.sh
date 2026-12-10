@@ -4243,7 +4243,8 @@ _infra_in_diff=0
 # so a PR editing ONLY that workflow could drop an allow-list entry while this
 # runner declined the whole infra suite as not-in-diff (#7640).
 if grep -qF 'apps/web-platform/infra/' <<<"$_diff_names" \
-  || grep -qF '.github/workflows/apply-web-platform-infra.yml' <<<"$_diff_names"; then
+  || grep -qF '.github/workflows/apply-web-platform-infra.yml' <<<"$_diff_names" \
+  || grep -qF 'tests/scripts/lib/apply-refusals.sh' <<<"$_diff_names"; then
   _infra_in_diff=1
 fi
 
