@@ -490,7 +490,6 @@ scripts/followthroughs/inngest-provision-rehearsal-capture	8
 scripts/followthroughs/kb-semantic-oom-soak-13311	2
 scripts/followthroughs/main-health-monitor-mutations-12626	2
 scripts/followthroughs/mq-lever-e-verdict-12269	10
-scripts/followthroughs/orphan-sweep-reap-13388	12
 scripts/followthroughs/parked-green-synthesis-11362	9
 scripts/followthroughs/placement-decision-forward-9137	2
 scripts/followthroughs/post-deploy-incident-soak	9
@@ -500,6 +499,7 @@ scripts/followthroughs/sdk-bash-smoke-verdict-10548	1
 scripts/followthroughs/soleur-repo-owner-13473	2
 scripts/followthroughs/t5-skip-persistence-bound-7510	5
 scripts/followthroughs/tty-ack-migration-9387	7
+scripts/followthroughs/web-platform-node24-pqc-13769	2
 scripts/ga-lb-pool-soak-6027	12
 scripts/generate-kb-index-live	9
 scripts/gh-org-transfer-snapshot	2

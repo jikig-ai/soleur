@@ -446,9 +446,13 @@ on hosts that already run; no new vendor.
       `root_proof=<ok|unverified|skipped>` alongside counts (`reaped`, `skipped_live`, `not_gone`, `reap_failed`,
       `errors`, `paused`) and 8-hex peppered `hash_prefixes` only. Failures emit hourly-throttled Sentry events
       under the existing op `workspace-tree-erasure` (`root-unverified`, `tick-failed` with closed `extra.cause`).
-    - **Activation boundary:** Production remains `mode=report_only` on merge; setting
-      `WORKSPACE_TREE_ORPHAN_SWEEP_REAP=true` in Doppler `prd` and redeploying remains operator-authorized on
-      `#13388`, verified read-only via `scripts/followthroughs/orphan-sweep-reap-13388.sh`.
+    - **Activation boundary:** Production stayed `mode=report_only` on PR `#13821` merge; on `2026-12-09`, following
+      explicit operator authorization on `#13388`, `WORKSPACE_TREE_ORPHAN_SWEEP_REAP=true` was set in Doppler `prd`
+      and redeployed (`web-platform-release.yml` run `48384052986`), verified live in Better Stack across all 4
+      `(web-1|web-2) x (workspaces|worktree)` pairs (`mode=reap`, `root_proof=ok`, `paused=0`, `owner_gone=0`,
+      `reaped=0`, `reap_failed=0`, `errors=0`), Step 3 CLO destruction note appended to
+      `knowledge-base/legal/audits/2026-12-counsel-review-13173.md`, and the temporary `#13844` follow-through probe
+      retired.
 
 ## Diagram
 

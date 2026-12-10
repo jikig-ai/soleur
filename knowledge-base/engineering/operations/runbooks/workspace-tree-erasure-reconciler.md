@@ -720,9 +720,10 @@ workspace trees left since `2026-11-08`. It scans UUID-named, non-symlink direct
 - **Read-only verification (no SSH):**
 
   ```bash
-  doppler run -p soleur -c prd_terraform -- bash scripts/followthroughs/orphan-sweep-reap-13388.sh
+  bash scripts/lib/doppler-read.sh run soleur prd_terraform bash scripts/betterstack-query.sh \
+    --since 12h --grep 'workspace_tree_orphan_sweep host=' --limit 20
   ```
 
-  Expect exit `5` (`ACTION REQUIRED`) while production stays in `mode=report_only` before `#13388`
-  activation, and exit `0` (`PASS`) once both `web-1` and `web-2` report `mode=reap`, `root_proof=ok`,
-  `paused=0`, `owner_gone=0`, `reap_failed=0`, and `errors=0` across both roots.
+  Confirm both `web-1` and `web-2` report `mode=reap`, `root_proof=ok`, `paused=0`, `owner_gone=0`,
+  `reap_failed=0`, and `errors=0` across both `root=workspaces` and `root=worktree` (verified live
+  `2026-12-09`, `#13388`; temporary `#13844` follow-through probe retired).
