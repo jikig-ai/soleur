@@ -254,7 +254,7 @@ assert_eq "census_live_client_ids: a client_id that is not a UUID makes the read
   "$(o=$(census_live_client_ids "$EVILID") && echo "$o|0" || echo "$o|nz")"
 
 # The lock reader (the workflow's expected value): exactly one `tunnel_connector_holders <n>` data line.
-LOCK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/census-lock.XXXXXXXX")
+LOCK_DIR=$(mktemp -d -t census-lock.XXXXXXXX) || exit 2
 trap 'rm -rf "$LOCK_DIR"' EXIT
 REAL_LOCK="$SCRIPT_DIR/../apps/web-platform/infra/tunnel-connector-holders.lock"
 assert_eq "the committed lock reads 1 (C-a: holders [\"web-2\"])" "1" "$(connector_holders_expected "$REAL_LOCK" 2>/dev/null)"
@@ -274,7 +274,7 @@ echo "=== F7 workflow: the census step counts against the lock, and the paging s
 # The run: bodies of scheduled-inngest-health.yml's connector_census job, extracted with PyYAML and executed under
 # the runner's shell with stubs (precedent: plugins/soleur/test/registry-host-replace-dispatch-verdict.test.sh).
 WF="$SCRIPT_DIR/../.github/workflows/scheduled-inngest-health.yml"
-WFX="$LOCK_DIR/wf"; mkdir -p "$WFX/bin" "$WFX/ws/scripts/lib" "$WFX/ws/apps/web-platform/infra"
+WFX="$LOCK_DIR/wf"; mkdir -p "$WFX/bin" "$WFX/ws/scripts/lib" "$WFX/ws/apps/web-platform/infra" || exit 2
 if ! python3 -I - "$WF" "$WFX" <<'PY'
 import sys, yaml
 d = yaml.safe_load(open(sys.argv[1]))
