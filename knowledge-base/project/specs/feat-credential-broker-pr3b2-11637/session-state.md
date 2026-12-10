@@ -31,3 +31,4 @@ run_health_dir: .soleur/runs/feat-credential-broker-pr3b2-11637-20261210T213321Z
 - constraint: Mark the PR ready early, or run the CI-only suites locally.
 - constraint: The host is often contended, prefer CI over local full batteries, and never npm ci under load.
 - ci-is-the-gate: The host is often contended, prefer CI over local full batteries, and never npm ci under load.
+cto_spawns=1
