@@ -126,6 +126,7 @@ trap 'rm -rf "$WORK"' EXIT
 # because `%0A`/`%0D` are newline digraphs to the runner even when the input
 # contains no raw control byte.
 cat > "$WORK/sanitize.py" <<'PY'
+import re
 import sys
 import unicodedata
 
@@ -147,14 +148,13 @@ for ch in text:
     else:
         out.append(ch)
 result = "".join(out)
-if mode == "stream":
-    # A committer-controlled name is printable data, but a line that starts with
-    # `::` is a workflow command to the Actions runner. Display copies are not
-    # machine contracts, so dent those lines one space; raw keys are unchanged.
-    result = "\n".join(
-        " " + line if line.startswith("::") else line
-        for line in result.split("\n")
-    )
+# Display copies are not machine contracts. Break both runner command
+# introducers wherever they appear: the modern `::` form is still parsed after
+# the runner trims leading whitespace, and the legacy `##[` form is parsed even
+# mid-line. Reinserting whitespace inside the introducer itself (rather than
+# merely denting the line) keeps leading Unicode whitespace from exposing it.
+result = re.sub(r":(?=:)", ": ", result)
+result = re.sub(r"#(?=#\[)", "# ", result)
 if mode == "wfc":
     result = result.replace("%", "%25")
 sys.stdout.buffer.write(result.encode("utf-8"))
@@ -180,12 +180,32 @@ sanitize_file() {
 # ---- (0) population: every non-comment row of the required-checks table ------
 [[ -f "$REQ_FILE" ]] || { echo "::error::required-checks population missing: $REQ_FILE" >&2; exit 3; }
 input_rc=0
-python3 -c 'import sys; d=open(sys.argv[1], "rb").read(); sys.exit(1 if b"\0" in d else (2 if d and not d.endswith(b"\n") else 0))' "$REQ_FILE" 2>/dev/null || input_rc=$?
+python3 - "$REQ_FILE" 2>/dev/null <<'PY' || input_rc=$?
+import sys
+try:
+    data = open(sys.argv[1], "rb").read()
+except OSError:
+    sys.exit(5)
+if b"\0" in data:
+    sys.exit(1)
+if data and not data.endswith(b"\n"):
+    sys.exit(2)
+try:
+    data.decode("utf-8")
+except UnicodeDecodeError:
+    sys.exit(4)
+PY
 if [[ "$input_rc" -eq 1 ]]; then
   echo "::error::required-checks population contains a NUL byte — shell measurement keys cannot represent it" >&2; exit 3
 fi
-if [[ "$input_rc" -ne 0 ]]; then
+if [[ "$input_rc" -eq 2 ]]; then
   echo "::error::required-checks population has an unterminated final line — newline-terminate the SSOT row explicitly" >&2; exit 3
+fi
+if [[ "$input_rc" -eq 4 ]]; then
+  echo "::error::required-checks population is not valid UTF-8 — measurement keys must have one canonical byte form" >&2; exit 3
+fi
+if [[ "$input_rc" -ne 0 ]]; then
+  echo "::error::could not validate the required-checks population byte input" >&2; exit 3
 fi
 mapfile -t REQNAMES < <(
   while IFS= read -r line || [[ -n "$line" ]]; do
@@ -215,6 +235,25 @@ if [[ "${#unsupported_names[@]}" -gt 0 ]]; then
   echo "::error::required-checks population contains check name(s) the bounds TSV cannot represent (leading '#' or ASCII edge whitespace): $(sanitize_wfc "$unsupported_joined")" >&2
   exit 3
 fi
+declare -A REQSEEN=() REQDUPSEEN=()
+duplicate_names=()
+for n in "${REQNAMES[@]}"; do
+  if [[ -n "${REQSEEN[$n]+x}" ]]; then
+    if [[ -z "${REQDUPSEEN[$n]+x}" ]]; then
+      duplicate_names+=("$n")
+      REQDUPSEEN["$n"]=1
+    fi
+  else
+    REQSEEN["$n"]=1
+  fi
+done
+if [[ "${#duplicate_names[@]}" -gt 0 ]]; then
+  duplicate_joined=""
+  printf -v duplicate_joined '%s, ' "${duplicate_names[@]}"
+  duplicate_joined="${duplicate_joined%, }"
+  echo "::error::required-checks population contains duplicate check name(s): $(sanitize_wfc "$duplicate_joined")" >&2
+  exit 3
+fi
 [[ "${#REQNAMES[@]}" -gt 0 ]] || {
   echo "::error::$REQ_FILE derived an EMPTY required-check population — cannot establish the measured set; never a verdict" >&2; exit 3; }
 tabbed_names=()
@@ -236,9 +275,24 @@ echo "required-check population: ${#REQNAMES[@]} names (derived from $REQ_FILE)"
 # ---- (0b) bounds table -------------------------------------------------------
 [[ -f "$BOUNDS" ]] || { echo "::error::bounds TSV missing: $BOUNDS" >&2; exit 3; }
 bounds_input_rc=0
-python3 -c 'import sys; d=open(sys.argv[1], "rb").read(); sys.exit(1 if b"\0" in d else 0)' "$BOUNDS" 2>/dev/null || bounds_input_rc=$?
+python3 - "$BOUNDS" 2>/dev/null <<'PY' || bounds_input_rc=$?
+import sys
+try:
+    data = open(sys.argv[1], "rb").read()
+except OSError:
+    sys.exit(5)
+if b"\0" in data:
+    sys.exit(1)
+try:
+    data.decode("utf-8")
+except UnicodeDecodeError:
+    sys.exit(4)
+PY
 if [[ "$bounds_input_rc" -eq 1 ]]; then
   echo "::error::bounds TSV contains a NUL byte — shell measurement keys cannot represent it" >&2; exit 3
+fi
+if [[ "$bounds_input_rc" -eq 4 ]]; then
+  echo "::error::bounds TSV is not valid UTF-8 — measurement keys must have one canonical byte form" >&2; exit 3
 fi
 if [[ "$bounds_input_rc" -ne 0 ]]; then
   echo "::error::could not validate the bounds TSV byte input" >&2; exit 3
@@ -251,9 +305,18 @@ while IFS= read -r line || [[ -n "$line" ]]; do
   # delimiters, so a 5th EMPTY column is invisible to the split itself
   # (NF includes it; a "test 600 600 0.30 <TAB>" row must fail, not pass).
   nf="$(awk -F'\t' '{print NF}' <<<"$line")"
-  # Only 4 fields are bound; on a >4-column row f3 catches the remainder and
-  # the NF check below rejects the row before any field is consumed.
-  IFS=$'\t' read -r bn f1 f2 f3 <<<"$line"
+  # Only 4 fields are bound. Split by parameter expansion rather than
+  # `IFS=$'\t' read`: tab is IFS whitespace, so read collapses leading empty
+  # fields and would mistake `<TAB>#junk...` for a comment row instead of the
+  # structural empty-key row the canonical comparator rejects. On a >4-column
+  # row f3 catches the remainder and the NF check below rejects the row before
+  # any field is consumed.
+  bn="${line%%$'\t'*}"
+  rest="${line#*$'\t'}"
+  f1="${rest%%$'\t'*}"
+  rest="${rest#*$'\t'}"
+  f2="${rest%%$'\t'*}"
+  f3="${rest#*$'\t'}"
   # Trim leading/trailing whitespace off the key before the blank/comment
   # tests — mirrors the required-checks population parser above.
   bn="${bn#"${bn%%[![:space:]]*}"}"; bn="${bn%"${bn##*[![:space:]]}"}"
@@ -558,7 +621,7 @@ if [[ -n "$tracker" ]]; then
          + [$i.comments[] | select(((.author.login // "") | bot)
              and ((.body // "") | contains($p))) | .body])
       | map(select(contains($p))) | last // ""
-      | (capture("(?m)^" + $p + "(?<h>[0-9a-f]{40}) -->$") | .h) // ""' 2>/dev/null)" || {
+      | (capture("(?m)^" + $p + "(?<h>[0-9a-f]{40}) -->\r?$") | .h) // ""' 2>/dev/null)" || {
     echo "::error::could not evaluate the sentinel state of #${tracker}" >&2; exit 3; }
 fi
 

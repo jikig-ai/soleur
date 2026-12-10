@@ -24,3 +24,31 @@ run_health_dir: .soleur/runs/feat-one-shot-12885-wallclock-parity-20261210T15235
 | No-op display aliases and stale raw wording | sanitization-boundary-clarity | code-quality-analyst | pending-review-fix-round-1 |
 | Logically accepted `#`/edge-spaced names are unrepresentable in bounds TSV | unsupported-logical-name-shapes | structural-enumeration | pending-review-fix-round-1 |
 | TSV-only affected selection is empirical but not durably pinned | affected-selection-durability | architecture-strategist | pending-review-fix-round-1 |
+
+## Review dedup ledger — targeted fix round 1
+
+| raw finding | canonical defect key | reporting seat(s) | disposition |
+|---|---|---|---|
+| Whitespace-denting `::` does not neutralize modern runner commands; legacy `##[` is parsed mid-line | workflow-command-introducer-neutralization | security-sentinel, architecture-strategist, code-quality-analyst | fixed — introducer bytes are broken in watch/comparator display output; modern, Unicode-whitespace, and legacy midline fixtures added |
+| Parser copies can derive different identities for Unicode-edge names under UTF-8 locales | parser-locale-whitespace-identity | architecture-strategist | fixed — lint/action parsers pin byte locale; action extraction and lint UTF-8 fixtures prove U+2000 preservation |
+| f2c did not prove the declared TSV edge independently of visible-operand derivation | affected-selection-declared-edge-isolation | test-design-reviewer | fixed — f2d isolates derivation in the sandbox and passes; full row-34 battery deferred to CI under operator constraint |
+| Hostile-key validation emission branches were incompletely mutation-covered | hostile-validation-emit-branches-round-1 | test-design-reviewer | fixed — watch and comparator duplicate/number/margin/zero/unsupported hostile fixtures added |
+| PR/MQ validation and oversized-integer fixtures were asymmetric or vacuity-prone | bounds-schema-operand-symmetry | test-design-reviewer, git-history-analyzer | fixed — zero PR plus oversized PR/MQ controls; oversized fixtures use direct, host-width-discriminating lexical positives |
+| Parser recurrence guard certified spelling rather than behavior and lacked registration/census | parser-copy-behavioral-census | git-history-analyzer | fixed — broadened truncation detection, tracked-file parser census, exact action-parser extraction/execution |
+| Duplicate logical required names corrupt watch measurement cardinality | duplicate-required-population-watch | structural-enumeration, code-quality-analyst | fixed — watch rejects duplicates before the first GitHub API call with hostile-name coverage |
+| Invalid UTF-8 is strict in the comparator but replacement-coerced in the watch | invalid-utf8-input-coherence | structural-enumeration, code-quality-analyst | fixed — required/bounds byte preflights reject undecodable UTF-8 fail-closed |
+| Leading-empty/comment-shaped bounds rows are silently skipped by IFS-tab splitting | bounds-leading-empty-key-split | code-quality-analyst | fixed — parameter-expansion TSV split preserves leading empty fields; comment-shaped empty key diagnosed |
+| CRLF-transported sentinel lines are not recognized | sentinel-crlf-transport | architecture-strategist | fixed — sentinel capture accepts optional CR before LF anchor; tracker lifecycle fixture added |
+| Byte-preflight validation/read failures share ambiguous statuses | byte-preflight-status-accuracy | shellcheck, code-quality-analyst | fixed — NUL, unterminated, UTF-8, and read/validation failure statuses are distinct |
+| xtrace ordering had runtime proof but no static prologue pin | xtrace-prologue-ordering-residual | git-history-analyzer | fixed — static ordering assertion pins refusal before LC_ALL/exported runtime state |
+
+Open non-blocking note: architecture-strategist asked for stronger format/retirement documentation in `scripts/required-checks.txt`, the bounds TSV, and the watch workflow. That documentation-only widening was intentionally not taken in this fix round because the issue's acceptance/QA scope says no workflow or population-file edit should creep in.
+
+## Targeted verification — targeted fix round 1
+
+- `bash plugins/soleur/test/required-checks-canonical-parity.test.sh`: PASS 249, FAIL 0, rc=0.
+- `bash scripts/watch-wallclock-p90-11774.test.sh`: PASS 134, FAIL 0, rc=0.
+- `bash plugins/soleur/test/lint-bot-synthetic-completeness.test.sh`: PASS 33, FAIL 0, rc=0.
+- f2d sandbox isolation harness: PASS 1, FAIL 0, rc=0.
+- `bash -n` green on edited shell scripts; `git diff --check` green.
+- Full row-34/local affected battery: not completed locally under the operator `ci-is-the-gate` constraint; an initial row-34 attempt was stopped while the real-runner README probe was still consuming CPU. CI is the gate.

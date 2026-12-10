@@ -38,6 +38,10 @@ if [[ ! -f "$CONFIG_FILE" ]]; then
   exit 1
 fi
 
+# Check names are byte-oriented measurement keys. Pin the parser to the C
+# locale so Unicode whitespace stays exact data here just as it does in the
+# wallclock watch/parity comparator; otherwise C.UTF-8 trims it away.
+export LC_ALL=C
 required_checks=()
 while IFS= read -r line; do
   # Full-line comments only: a line is a comment iff it starts with optional

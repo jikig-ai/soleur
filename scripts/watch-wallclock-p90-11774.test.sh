@@ -415,6 +415,37 @@ run
   || fail "T14e (rc=$RC comments=$(ncalls 'issue comment'))"
 printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
 
+# ---- T14f: CRLF-transported sentinel lines remain exact state ---------------
+mkscene; seed_green_scene
+printf '# fixture bounds\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
+run
+sha="$(sentinel_of "$MOCKD/created")"; hex="${sha#drift=}"
+[[ "$RC" -eq 1 && "$hex" =~ ^[0-9a-f]{40}$ ]] || fatal "T14f setup: no initial sentinel"
+python3 - "$MOCKD" "$hex" <<'PY'
+import json, sys
+mockd, hexsha = sys.argv[1:3]
+sentinel = "<!-- wallclock-p90-watch:v1 drift=" + hexsha + " -->"
+issue = {
+    "number": 505,
+    "state": "OPEN",
+    "author": {"login": "github-actions"},
+    "body": "prior body\r\n" + sentinel + "\r\n",
+    "comments": [],
+}
+open(mockd + "/issues.json", "w", encoding="utf-8").write(json.dumps([
+    {"number": 505, "title": "ci-wallclock-p90: required-check wall-clock report", "author": {"login": "github-actions"}}
+]))
+open(mockd + "/issue.json", "w", encoding="utf-8").write(json.dumps(issue))
+PY
+: > "$MOCKD/calls"; : > "$MOCKD/bodies"
+run
+[[ "$RC" -eq 1 && "$(ncalls 'issue comment')" -eq 0 ]] \
+  && pass "T14f CRLF sentinel suppresses a duplicate drift comment" \
+  || fail "T14f (rc=$RC comments=$(ncalls 'issue comment'))"
+[[ "$(ncalls 'issue edit')" -eq 1 ]] \
+  && pass "T14g CRLF sentinel run still rewrites the standing body" || fail "T14g"
+printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
+
 # ---- T13: ci/wallclock-p90 label contract — the digest §6 read's selector ----
 mkscene; seed_green_scene
 run
@@ -456,6 +487,12 @@ printf 'test\t600\t600\t0.30\t\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n
 run
 [[ "$RC" -eq 3 && "$(ncalls 'issue create')" -eq 0 ]] \
   && pass "T5e trailing-empty 5th column -> exit 3" || fail "T5e (rc=$RC)"
+printf '\t#junk\t600\t0.30\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
+run
+[[ "$RC" -eq 3 && "$(ncalls 'issue create')" -eq 0 ]] \
+  && pass "T5e2 leading-empty comment-shaped key is not silently skipped" || fail "T5e2 (rc=$RC)"
+[[ "$ERR" == *"empty check_name"* ]] \
+  && pass "T5e3 leading-empty comment-shaped key is diagnosed" || fail "T5e3"
 printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
 mkscene; seed_green_scene
 printf '  test\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
@@ -472,20 +509,36 @@ printf 'test\t600\t0\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > 
 run
 [[ "$RC" -eq 3 && "$(ncalls 'issue create')" -eq 0 ]] \
   && pass "T5h zero MQ bound -> exit 3" || fail "T5h (rc=$RC)"
+printf 'test\t0\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
+run
+[[ "$RC" -eq 3 && "$(ncalls 'issue create')" -eq 0 ]] \
+  && pass "T5h2 zero PR bound -> exit 3" || fail "T5h2 (rc=$RC)"
 printf 'test\t600\t600\tnonsense\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
 run
 [[ "$RC" -eq 3 && "$(ncalls 'issue create')" -eq 0 ]] \
   && pass "T5i nonnumeric margin -> exit 3" || fail "T5i (rc=$RC)"
 python3 - "$BND" <<'PY'
 import sys
-huge = "9" * 5000
+# A one followed by thousands of zeroes is lexically positive but can wrap to
+# zero in a host-width conversion; that shape must not be accepted as zero.
+huge = "1" + ("0" * 5000)
 rows = "test\t" + huge + "\t600\t0.30\n"
 rows += "e2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n"
 open(sys.argv[1], "w", encoding="utf-8").write(rows)
 PY
 run
 [[ "$RC" -eq 0 ]] \
-  && pass "T5j oversized positive integer bound is lexical data, not wrapped zero" || fail "T5j (rc=$RC)"
+  && pass "T5j oversized positive integer PR bound is lexical data, not wrapped zero" || fail "T5j (rc=$RC)"
+python3 - "$BND" <<'PY'
+import sys
+huge = "1" + ("0" * 5000)
+rows = "test\t600\t" + huge + "\t0.30\n"
+rows += "e2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n"
+open(sys.argv[1], "w", encoding="utf-8").write(rows)
+PY
+run
+[[ "$RC" -eq 0 ]] \
+  && pass "T5j2 oversized positive integer MQ bound is lexical data, not wrapped zero" || fail "T5j2 (rc=$RC)"
 printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
 
 # ---- T6: same-sha suites resolve to the SAMPLED run's check suite ------------
@@ -540,6 +593,35 @@ mkscene; seed_green_scene
     WATCH_REQUIRED="$REQ" WATCH_BOUNDS="$BND" bash -x "$SUT" ) >/dev/null 2>"$MOCKD/stderr"; RC=$?
 ERR="$(cat "$MOCKD/stderr")"
 [[ "$RC" -eq 78 && "$ERR" == *"xtrace"* ]] && pass "T8d bash -x refused with exit 78" || fail "T8d (rc=$RC)"
+if python3 - "$SUT" <<'PY'
+import sys
+lines = open(sys.argv[1], encoding="utf-8").read().splitlines()
+try:
+    setu = next(i for i, line in enumerate(lines) if line == "set -uo pipefail")
+except StopIteration:
+    sys.exit(1)
+def next_code(index):
+    while index < len(lines):
+        stripped = lines[index].strip()
+        if stripped and not stripped.startswith("#"):
+            return index, stripped
+        index += 1
+    return len(lines), ""
+i, first = next_code(setu + 1)
+if first != 'case "$-" in':
+    sys.exit(1)
+try:
+    esac = next(i for i in range(i + 1, len(lines)) if lines[i] == "esac")
+except StopIteration:
+    sys.exit(1)
+_, after = next_code(esac + 1)
+sys.exit(0 if after == "export LC_ALL=C" else 1)
+PY
+then
+  pass "T8d2 xtrace refusal is the first command after set -u and precedes LC_ALL"
+else
+  fail "T8d2 xtrace refusal prologue ordering drifted"
+fi
 mkscene
 ( cd "$REPO_ROOT" && env "PATH=$MOCKD:$PATH" "MOCKD=$MOCKD" GH_REPO=jikig-ai/soleur \
     WATCH_SAMPLE='10; rm -rf /' WATCH_REQUIRED="$REQ" WATCH_BOUNDS="$BND" \
@@ -694,22 +776,19 @@ import sys
 open(sys.argv[1], "wb").write(b"\xffbad\t600\t600\n")
 PY
 run
-[[ "$RC" -eq 3 ]] && pass "T20a invalid-UTF8 malformed key exits cannot-establish" || fail "T20a (rc=$RC)"
+[[ "$RC" -eq 3 ]] && pass "T20a invalid-UTF8 bounds input exits cannot-establish" || fail "T20a (rc=$RC)"
 if file_has_hex "$MOCKD/stderr" ff; then
   fail "T20b raw invalid UTF-8 byte survived stderr"
 else
   pass "T20b raw invalid UTF-8 byte is absent from stderr"
 fi
-if file_has_hex "$MOCKD/stderr" efbfbd; then
-  pass "T20c invalid UTF-8 byte is replaced visibly"
-else
-  fail "T20c stderr did not contain U+FFFD replacement text"
-fi
-[[ "$ERR" == *"malformed bounds row"* ]] \
-  && pass "T20d malformed-row diagnostic remains visible" || fail "T20d"
+[[ "$ERR" == *"bounds TSV is not valid UTF-8"* ]] \
+  && pass "T20c invalid UTF-8 input is diagnosed explicitly" || fail "T20c"
+[[ ! -s "$MOCKD/calls" && "$ERR" != *"malformed bounds row"* ]] \
+  && pass "T20d invalid UTF-8 is rejected before shell row parsing and the first gh API call" || fail "T20d"
 printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
 
-hostile_validation_scene() { # <id> <duplicate|number|margin> <expected diagnostic>
+hostile_validation_scene() { # <id> <duplicate|number|margin|zero> <expected diagnostic>
   local id="$1" kind="$2" expected="$3"
   mkscene; seed_green_scene
   python3 - "$BND" "$kind" <<'PY'
@@ -722,6 +801,8 @@ elif kind == "number":
     rows = key + "\tnonsense\t600\t0.30\n"
 elif kind == "margin":
     rows = key + "\t600\t600\t2\n"
+elif kind == "zero":
+    rows = key + "\t0\t600\t0.30\n"
 else:
     raise SystemExit(2)
 open(path, "w", encoding="utf-8").write(rows)
@@ -739,6 +820,7 @@ PY
 hostile_validation_scene T16m duplicate "duplicate bounds row"
 hostile_validation_scene T16n number "unparsable number"
 hostile_validation_scene T16o margin "vacuous bound"
+hostile_validation_scene T16p zero "bound must be > 0"
 printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
 
 # ---- T17: print-report/report/flagged output is sanitized field-aware --------
@@ -783,7 +865,7 @@ done
 [[ "$(grep -cF $'h ost ile	pull_request	1	300	300	' <<<"$OUT")" -eq 1 ]] \
   && pass "T17e aggregate rows keep structural TSV tabs after sanitization" || fail "T17e"
 
-# ---- T17f: line-leading workflow-command text is dented in print output -------
+# ---- T17f: line-leading workflow-command text is neutralized in print output ----
 mkscene
 python3 - "$MOCKD" "$REQ" "$BND" <<'PY'
 import json, sys
@@ -803,17 +885,55 @@ run --print-report
 if python3 - "$MOCKD/stdout" <<'PY'
 import sys
 data = open(sys.argv[1], "rb").read()
-raw = b"::error::forged"
-dented = b" ::error::forged"
+neutral = b": :error: :forged"
 lines = data.split(b"\n")
-sys.exit(0 if not any(line.startswith(raw) for line in lines)
-         and sum(1 for line in lines if line.startswith(dented)) == 2 else 1)
+sys.exit(0 if b"::" not in data
+         and sum(1 for line in lines if line.startswith(neutral)) == 2 else 1)
 PY
 then
-  pass "T17g line-leading workflow-command text is dented on population and aggregate rows"
+  pass "T17g line-leading workflow-command introducers are broken on population and aggregate rows"
 else
   fail "T17g"
 fi
+
+# ---- T17h: legacy and whitespace-exposed workflow commands are neutralized ----
+# The runner recognizes legacy `##[command]` mid-line, and trims leading Unicode
+# whitespace before recognizing `::`. The output boundary must break the
+# introducer bytes themselves; denting the line cannot satisfy either shape.
+mkscene
+python3 - "$MOCKD" "$REQ" "$BND" <<'PY'
+import json, sys
+mockd, req_path, bnd_path = sys.argv[1:4]
+legacy = "ordinary ##[stop-commands]pause suffix"
+unicode_cmd = chr(0x2000) + "::error::forged"
+open(req_path, "w", encoding="utf-8").write(legacy + "\n" + unicode_cmd + "\n")
+open(bnd_path, "w", encoding="utf-8").write(
+    legacy + "\t600\t600\t0.30\n" + unicode_cmd + "\t600\t600\t0.30\n"
+)
+def cr(name):
+    return {"name": name, "conclusion": "success", "check_suite": {"id": 9001},
+            "started_at": "2026-11-02T08:01:00Z", "completed_at": "2026-11-02T08:05:00Z"}
+payload = {"check_runs": [cr(legacy), cr(unicode_cmd)]}
+open(mockd + "/checks_shap1.json", "w", encoding="utf-8").write(json.dumps(payload))
+PY
+seed_run pull_request 101 shap1 "2026-11-02T08:00:00Z" 9001
+run --print-report
+[[ "$RC" -eq 0 ]] && pass "T17h legacy/Unicode workflow-command scene exits 0" || fail "T17h (rc=$RC)"
+if python3 - "$MOCKD/stdout" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+legacy = "ordinary # #[stop-commands]pause suffix".encode()
+ucmd = (chr(0x2000) + ": :error: :forged").encode()
+sys.exit(0 if b"##[" not in data and b"::" not in data
+         and legacy in data and ucmd in data else 1)
+PY
+then
+  pass "T17i legacy and whitespace-exposed workflow-command introducers are absent from print output"
+else
+  fail "T17i"
+fi
+[[ "$OUT" == *"ordinary # #[stop-commands]pause suffix"* ]] \
+  && pass "T17j neutralized legacy command text remains readable" || fail "T17j"
 printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
 printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
 
@@ -853,6 +973,45 @@ done
   || fail "T18e ($bad_bytes raw byte sequences survived)"
 printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
 printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
+
+# ---- T18f: duplicate required names fail closed before measurement ------------
+mkscene
+python3 - "$REQ" <<'PY'
+import sys
+name = "bad" + chr(0x2028) + "dupe"
+open(sys.argv[1], "w", encoding="utf-8").write(name + "\n" + name + "\n")
+PY
+run
+[[ "$RC" -eq 3 && ! -s "$MOCKD/calls" ]] \
+  && pass "T18f duplicate required names exit before the first gh API call" || fail "T18f (rc=$RC)"
+[[ "$ERR" == *"duplicate check name(s)"* ]] \
+  && pass "T18g duplicate required names are diagnosed" || fail "T18g"
+if file_has_hex "$MOCKD/stderr" e280a8; then
+  fail "T18h raw U+2028 survived the duplicate-name diagnostic"
+else
+  pass "T18h raw U+2028 is absent from the duplicate-name diagnostic"
+fi
+[[ "$ERR" == *"bad dupe"* ]] \
+  && pass "T18i sanitized duplicate name remains visible" || fail "T18i"
+printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
+
+# ---- T18j: invalid UTF-8 required input fails closed before measurement --------
+mkscene
+python3 - "$REQ" <<'PY'
+import sys
+open(sys.argv[1], "wb").write(b"bad\xffname\n")
+PY
+run
+[[ "$RC" -eq 3 && ! -s "$MOCKD/calls" ]] \
+  && pass "T18j invalid-UTF8 required input exits before the first gh API call" || fail "T18j (rc=$RC)"
+[[ "$ERR" == *"required-checks population is not valid UTF-8"* ]] \
+  && pass "T18k invalid-UTF8 required input is diagnosed" || fail "T18k"
+if file_has_hex "$MOCKD/stderr" ff; then
+  fail "T18l raw invalid UTF-8 byte survived stderr"
+else
+  pass "T18l raw invalid UTF-8 byte is absent from stderr"
+fi
+printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
 
 # ---- T19: raw-tab required names fail closed before TSV state -----------------
 mkscene
@@ -913,8 +1072,27 @@ printf '"#hash-leading"\n" edge spaced "\n' > "$REQ"
 run
 [[ "$RC" -eq 3 && ! -s "$MOCKD/calls" ]] \
   && pass "T20k unrepresentable logical names exit before the first gh API call" || fail "T20k (rc=$RC)"
-[[ "$ERR" == *"cannot represent"* ]] \
+[[ "$ERR" == *"check name(s) the bounds TSV cannot represent"* ]] \
   && pass "T20l unrepresentable logical names are diagnosed" || fail "T20l"
+printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
+
+# ---- T20m: hostile unsupported-name diagnostics sanitize at emission ----------
+mkscene
+python3 - "$REQ" <<'PY'
+import sys
+name = " bad" + chr(0x2028) + "key "
+open(sys.argv[1], "w", encoding="utf-8").write('"' + name + '"\n')
+PY
+run
+[[ "$RC" -eq 3 && ! -s "$MOCKD/calls" ]] \
+  && pass "T20m hostile unsupported name exits before the first gh API call" || fail "T20m (rc=$RC)"
+if file_has_hex "$MOCKD/stderr" e280a8; then
+  fail "T20n raw U+2028 survived the unsupported-name diagnostic"
+else
+  pass "T20n raw U+2028 is absent from the unsupported-name diagnostic"
+fi
+[[ "$ERR" == *"check name(s) the bounds TSV cannot represent"* && "$ERR" == *"bad key"* ]] \
+  && pass "T20o hostile unsupported-name diagnostic remains visible and sanitized" || fail "T20o"
 printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
 
 # ---- T21: quote-as-syntax required rows measure the logical unquoted name ----
@@ -1055,7 +1233,7 @@ else
 fi
 
 echo; echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
-MIN_ASSERTIONS=111
+MIN_ASSERTIONS=134
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: assertion floor breached (TOTAL=%s < %s)\n' "$TOTAL" "$MIN_ASSERTIONS" >&2; exit 2
 fi

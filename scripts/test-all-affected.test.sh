@@ -274,16 +274,22 @@ run_arm() {
   # Mutation hook (#9307 Guard 3): SANDBOX_MUT_OLD/SANDBOX_MUT_NEW replace ONE
   # exact line of the sandbox copy, and a mutation that did not land is rc 98
   # — a mutant that does not land reports the BASELINE, which reads as a pass.
+  # SANDBOX_MUT2_* is the optional second exact replacement for arms whose
+  # isolation fixture must change two coupled sites in the same sandbox copy.
   if [[ -n "${SANDBOX_MUT_OLD:-}" ]]; then
     SB="$sb" python3 - <<'PY' || { ARM_RC=98; ARM_OUT="mutation did not land"; ARM_RECORD=""; return 1; }
 import os, sys
 p = os.environ["SB"]
 s = open(p).read()
-old = os.environ["SANDBOX_MUT_OLD"]
-new = os.environ["SANDBOX_MUT_NEW"]
-if s.count(old) != 1:
-    sys.exit(1)
-open(p, "w").write(s.replace(old, new, 1))
+for prefix in ("SANDBOX_MUT", "SANDBOX_MUT2"):
+    old = os.environ.get(prefix + "_OLD")
+    if old is None:
+        continue
+    new = os.environ[prefix + "_NEW"]
+    if s.count(old) != 1:
+        sys.exit(1)
+    s = s.replace(old, new, 1)
+open(p, "w").write(s)
 PY
   fi
   ( cd "$REPO_ROOT" && env $ENV_SCRUB \
@@ -344,7 +350,7 @@ ROWS_UNIT=blocks
 # 20 q, 21 r, 22 s, 23 t, 24 u, 25 x, 26 w, 27 v, 28 y/z, 29 z8, 30 sc, 31 sc9,
 # 32 t1-t10/m*, 33 p1-p6/m4, 34 q1-q4/m6, 35 q7-q9, 36 tg, 37 th, 38 th6*/th8.
 ROWS_COUNT_VAR=cases
-ROWS_BLOCK_CASES=( 1 1 1 1 1 1 1 1 1 1 1 4 1 19 2 3 1 1 1 1 1 2 1 2 1 2 2 11 1 8 1 18 7 10 3 5 4 4 )
+ROWS_BLOCK_CASES=( 1 1 1 1 1 1 1 1 1 1 1 4 1 19 2 3 1 1 1 1 1 2 1 2 1 2 2 11 1 8 1 18 7 11 3 5 4 4 )
 # shellcheck source=scripts/lib/rows-range.sh
 source "$REPO_ROOT/scripts/lib/rows-range.sh"
 rows_parse_args "$@"
@@ -3130,6 +3136,30 @@ if [[ "$_f2c_rows" == "1" ]]; then
   pass "f2c: required-checks canonical parity selects on a wallclock-bounds TSV path"
 else
   fail "f2c: expected canonical-parity selected=1 edge:declared on the bounds TSV; got $_f2c_rows"
+fi
+
+# f2d: isolate the declared edge from visible-operand derivation. The first
+# mutation adds this normally untrimmed label to the sandbox corpus; the second
+# disables derivation only after a declared/consumed class exists. If the TSV
+# entry is deleted from the declared array the label still has other declared
+# edges but does not select this diff; if the array is deleted outright the
+# visible-operand fallback classifies edge:derived instead. Either mutation
+# therefore fails the exact edge:declared selection row.
+cases=$((cases + 1))
+SANDBOX_MUT_OLD='    scripts/lib/repo-write-boundary.test.sh) : ;;' \
+SANDBOX_MUT_NEW='    scripts/lib/repo-write-boundary.test.sh|\
+    plugins/soleur/test/required-checks-canonical-parity.test.sh) : ;;' \
+SANDBOX_MUT2_OLD='      _affected_derive "$_label" "$@"
+      # Declared/consumed edges re-enter through the -e-less twin (#9441): a' \
+SANDBOX_MUT2_NEW='      : # declared-edge isolation: derivation disabled by f2d
+      # Declared/consumed edges re-enter through the -e-less twin (#9441): a' \
+SANDBOX_LIB=with-lib run_arm \
+  -- --print-selection --paths=scripts/required-check-wallclock-bounds.tsv
+_f2d_rows=$(grep -cF "AFFECTED_SELECTED"$'	'"plugins/soleur/test/required-checks-canonical-parity.test.sh"$'	'"1"$'	'"edge:declared"$'	' <<<"$ARM_OUT" || true)
+if [[ "$ARM_RC" == "0" && "$_f2d_rows" == "1" ]]; then
+  pass "f2d: canonical-parity TSV selection survives with derivation isolated from the declared edge"
+else
+  fail "f2d: rc=$ARM_RC rows=$_f2d_rows — declared TSV edge is not independently load-bearing"
 fi
 
 # m6: the paths override is dead — q2's selection must now be empty.

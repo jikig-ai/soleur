@@ -470,6 +470,10 @@ runs:
           echo "::error::${REQUIRED_CHECKS_FILE} not found — the repo must be checked out before this action so CHECK_NAMES can be derived from the SSOT. Refusing to post an empty (deadlocking) synthetic set."
           exit 1
         fi
+        # Check names are byte-oriented measurement keys. Pin the parser to the
+        # C locale so Unicode whitespace stays exact data here just as it does in
+        # the wallclock watch/parity comparator; otherwise C.UTF-8 trims it away.
+        export LC_ALL=C
         CHECK_NAMES=()
         while IFS= read -r rcline; do
           [[ "$rcline" =~ ^[[:space:]]*# ]] && continue

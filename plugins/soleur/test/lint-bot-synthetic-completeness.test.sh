@@ -448,4 +448,59 @@ else
 fi
 echo ""
 
+# Test (n): Unicode edge whitespace remains exact name data even when the caller
+# uses a UTF-8 locale. The required-checks parser grammar is byte-oriented
+# because the wallclock measurement/parity grammar is byte-oriented; trimming
+# U+2000 here would derive a different synthetic check identity.
+echo "Test (n): parser locale pin preserves Unicode whitespace as name data"
+WF=$(setup_wf_dir "n")
+CONF="$TMPDIR_BASE/n/required-checks.txt"
+python3 - "$CONF" "$WF/scheduled-unicode-edge.yml" <<'PY'
+import sys
+conf, wf = sys.argv[1:3]
+name = chr(0x2000) + "edge" + chr(0x2000)
+open(conf, "w", encoding="utf-8").write("test\n" + name + "\n")
+lines = [
+    "name: UnicodeEdge",
+    "on: schedule",
+    "jobs:",
+    "  run:",
+    "    steps:",
+    "      - name: Create PR",
+    "        run: |",
+    "          gh pr create --title \"test\"",
+    "          gh api \"repos/${{ github.repository }}/check-runs\" \\",
+    "            -f name=test \\",
+    "            -f head_sha=\"$SHA\"",
+    "          gh api \"repos/${{ github.repository }}/check-runs\" \\",
+    "            -f name=\"" + name + "\" \\",
+    "            -f head_sha=\"$SHA\"",
+]
+open(wf, "w", encoding="utf-8").write("\n".join(lines) + "\n")
+PY
+rc=0
+output=$(LC_ALL=C.UTF-8 WORKFLOW_DIR="$WF" CONFIG_FILE="$CONF" bash "$LINT_SCRIPT" 2>&1) || rc=$?
+printf '%s' "$output" > "$TMPDIR_BASE/n/output"
+if [[ "$rc" -eq 0 ]]; then
+  echo "  PASS: (n) Unicode-edge synthetic coverage is green under C.UTF-8"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (n) lint rc=$rc — output: $output"
+  FAIL=$((FAIL + 1))
+fi
+if python3 - "$TMPDIR_BASE/n/output" <<'PY'
+import sys
+name = (chr(0x2000) + "edge" + chr(0x2000)).encode()
+data = open(sys.argv[1], "rb").read()
+sys.exit(0 if name in data else 1)
+PY
+then
+  echo "  PASS: (n) U+2000 bytes survive the parser intact under C.UTF-8"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (n) U+2000 bytes were trimmed or replaced — output: $output"
+  FAIL=$((FAIL + 1))
+fi
+echo ""
+
 print_results
