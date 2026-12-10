@@ -27,13 +27,17 @@ SUT="$DIR/bastion-connector.sh"
 cases=0 passes=0 fails=0
 pass() { passes=$((passes + 1)); printf '  ok   %s\n' "$1"; }
 fail() { fails=$((fails + 1)); printf '  FAIL %s\n' "$1"; [[ -z "${2:-}" ]] || printf '       %s\n' "$(head -c 600 <<<"$2")"; }
-pass x >/dev/null; fail x >/dev/null
-[[ "$passes" -eq 1 && "$fails" -eq 1 ]] || { echo "FATAL: INSTRUMENT BROKEN" >&2; exit 2; }
-passes=0 fails=0
+# The instrument self-test: its one pass stays counted (SELFTEST_PASSES at the floor); its fail runs in a subshell.
+pass "instrument self-test (pass)"
+if [[ "$passes" -ne 1 || "$fails" -ne 0 ]] || ! ( fail "instrument self-test (fail) - EXPECTED, in a subshell" >/dev/null; [[ "$fails" -eq 1 ]] ); then
+  echo "FATAL: INSTRUMENT BROKEN" >&2; exit 2
+fi
 
-WORK="$(mktemp -d "${TMPDIR}/bcn.XXXXXXXX")" || { echo "HARNESS: mktemp failed" >&2; exit 2; }
+WORK=$(mktemp -d -t bcn.XXXXXXXX) || exit 2
 case "$WORK" in /*/bcn.*) : ;; *) echo "HARNESS: mktemp returned '$WORK'" >&2; exit 2 ;; esac
 trap 'rm -rf "${WORK:?}"' EXIT
+# The fakes' logs, bound before the fakes that write them (each run truncates them).
+export FAKE_LOG="$WORK/log" FAKE_SENT="$WORK/sent" FAKE_DIALS="$WORK/dials" FAKE_DIAG_N="$WORK/diagn"
 
 TOKEN="FixtureTunnelTok3n-$(printf 'synthesized' | sha256sum | cut -c1-40)"
 VER=2026.10.4
@@ -57,8 +61,8 @@ fake() { # <name> <body>
 }
 fake curl '
 case "$*" in
-  "--proto =https --proto-redir =https -fsSL --retry 2 -m 180 -o "*" https://github.com/cloudflare/cloudflared/releases/download/'"$VER"'/cloudflared-linux-amd64.deb")
-    [[ "${FAKE_DL_RC:-0}" -eq 0 ]] || exit "$FAKE_DL_RC"; cp "${FAKE_DEB:?}" "${11}"; exit 0 ;;
+  "--proto =https --proto-redir =https -fsSL --connect-timeout 15 --retry 2 -m 180 -o "*" https://github.com/cloudflare/cloudflared/releases/download/'"$VER"'/cloudflared-linux-amd64.deb")
+    [[ "${FAKE_DL_RC:-0}" -eq 0 ]] || exit "$FAKE_DL_RC"; cp "${FAKE_DEB:?}" "${13}"; exit 0 ;;
   "-fsS -m 3 http://127.0.0.1:20241/diag/tunnel")
     printf diag >> "$FAKE_DIAG_N"; [[ -n "${FAKE_DIAG:-}" ]] || exit 7; printf "%s" "$FAKE_DIAG"; exit 0 ;;
   "--proto =https --tlsv1.2 --connect-timeout 5 -m 8 --retry 1 -sf -X POST https://o1.ingest.de.sentry.io/api/4242/store/ -H Content-Type: application/json -H X-Sentry-Auth: Sentry sentry_version=7, sentry_key=pubkey123 -d "*)
@@ -75,7 +79,6 @@ fake cloudflared 'unexpected "$@"'
 # run <script> <args...>: one invocation with fresh logs; sets RC, OUT (stdout+stderr), and the log paths.
 run() {
   local s="$1"; shift
-  export FAKE_LOG="$WORK/log" FAKE_SENT="$WORK/sent" FAKE_DIALS="$WORK/dials" FAKE_DIAG_N="$WORK/diagn"
   : > "$FAKE_LOG"; : > "$FAKE_SENT"; : > "$FAKE_DIALS"; : > "$FAKE_DIAG_N"
   OUT="$(TMPDIR="$WORK/tmp" TUNNEL_TOKEN="$TOKEN" BCN_TEST=1 BCN_BIN="$BIN" BCN_NFT="${NFT_FILE:-$WORK/nft.conf}" BCN_ENV="${ENV_FILE:-$WORK/conn.env}" BCN_IID="$WORK/iid" \
     FAKE_DEB="${FAKE_DEB:-$WORK/fixture.deb}" bash "$s" "$@" 2>&1)"; RC=$?
@@ -148,9 +151,16 @@ else
 fi
 
 echo
-MIN_CASES=23
-if [[ "$cases" -lt "$MIN_CASES" || $((passes + fails)) -ne "$cases" ]]; then
-  printf 'bastion-connector: FAIL (cases=%d floor=%d passes+fails=%d)\n' "$cases" "$MIN_CASES" "$((passes + fails))" >&2; exit 1
+# Floor: INSTALL, PROBE, ID, USAGE and the token mutant = 23 rows.
+SELFTEST_PASSES=1
+MIN_ASSERTIONS=23
+if [[ $((passes + fails - SELFTEST_PASSES)) -lt "$MIN_ASSERTIONS" ]]; then
+  printf 'bastion-connector: FAIL (only %d assertions ran; floor %d)\n' "$((passes + fails - SELFTEST_PASSES))" "$MIN_ASSERTIONS" >&2
+  exit 1
+fi
+if [[ $((passes + fails - 1)) -ne "$cases" ]]; then
+  printf 'bastion-connector: FAIL (verdicts %d != cases %d: an assertion lost its verdict)\n' "$((passes + fails - 1))" "$cases" >&2
+  exit 1
 fi
 if [[ "$fails" -gt 0 ]]; then printf 'bastion-connector: FAIL (%d of %d)\n' "$fails" "$cases" >&2; exit 1; fi
 printf 'bastion-connector: PASS (%d assertions, 0 failed)\n' "$cases"

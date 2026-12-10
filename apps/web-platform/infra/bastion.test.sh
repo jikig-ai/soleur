@@ -294,39 +294,50 @@ sb_row "a trailing blank line" "trailing blank line" 'b + b"\n"'
 sb_row "a leading whitespace-only line" "blank first line" 'b"  \n" + b'
 sb_row "a blank line, then an indented line" "blank first line" 'b"\n  " + b'
 sb_row "an indented first line" "indented first line" 'b"  " + b'
-# The template's only directives are the connector blocks (#12867 C-a, F1 render rule; plan Guard 1): whole
-# column-0 lines `%{ if bastion_tunnel_connector ~}` and `%{ endif ~}`, balanced and unnested, never on the line
-# beside a raw-script slot (terraform scans comments too, and a directive beside a raw slot is invisible in the
-# render). Anything else naming a directive is red.
+# The template's only directives are the connector blocks (#12867 C-a, F1 render rule; plan Guard 1) and the
+# prose blocks (CTO Q1, 2026-12-10): whole column-0 lines `%{ if bastion_tunnel_connector ~}` or
+# `%{ if !bastion_tunnel_connector ~}`, each closed by `%{ endif ~}`, balanced and unnested, never on line 1
+# (`#cloud-config` stays first and outside every block) and never on the line beside a raw-script slot
+# (terraform scans comments too, and a directive beside a raw slot is invisible in the render). A prose block
+# holds whole comment lines only (no shebang), so the connector-on render drops prose and nothing else.
+# Anything else naming a directive is red.
 no_directive() { python3 - "$1" <<'PY'
 import re, sys
 L = open(sys.argv[1]).read().split("\n")
-IF, END = "%{ if bastion_tunnel_connector ~}", "%{ endif ~}"
+IF, PIF, END = "%{ if bastion_tunnel_connector ~}", "%{ if !bastion_tunnel_connector ~}", "%{ endif ~}"
 SLOT = re.compile(r"^\s*\$\{indent\(\d+, [a-z0-9_]+\)\}$")
-bad, depth = [], 0
+COM = re.compile(r"^\s*#(?!!)")
+bad, open_kind, body = [], None, 0
 for i, l in enumerate(L):
+    if open_kind == "prose" and l != END and not ("%{" not in l and COM.match(l)):
+        bad.append("template directive: a prose block holds a line that is not a whole comment line at line %d: %r" % (i + 1, l))
     if "%{" not in l:
+        body += 1
         continue
-    if l == IF:
-        if depth:
+    if l in (IF, PIF):
+        if open_kind:
             bad.append("template directive: a block nested in another at line %d" % (i + 1))
-        depth += 1
+        open_kind, body = ("prose" if l == PIF else "connector"), 0
     elif l == END:
-        if not depth:
+        if not open_kind:
             bad.append("template directive: an endif with no open block at line %d" % (i + 1))
-        depth = max(0, depth - 1)
+        elif body == 0:
+            bad.append("template directive: an empty block closes at line %d" % (i + 1))
+        open_kind = None
     else:
-        bad.append("template directive: line %d is not a whole column-0 connector if/endif line: %r" % (i + 1, l))
+        bad.append("template directive: line %d is not a whole column-0 connector or prose if/endif line: %r" % (i + 1, l))
         continue
+    if i == 0:
+        bad.append("template directive: line 1 is a directive (#cloud-config must stay line 1, outside every block)")
     if any(0 <= j < len(L) and SLOT.match(L[j]) for j in (i - 1, i + 1)):
         bad.append("template directive: line %d is beside a raw-script slot" % (i + 1))
-if depth:
-    bad.append("template directive: %d block(s) never closed" % depth)
+if open_kind:
+    bad.append("template directive: a %s block never closed" % open_kind)
 if bad:
     sys.exit("\n".join(bad))
 PY
 }
-check "script bytes: the template's only directives are balanced, unnested column-0 connector blocks" PASS no_directive "$TPL"
+check "script bytes: the template's only directives are balanced, unnested column-0 connector and prose blocks" PASS no_directive "$TPL"
 if mutate "$TPL" "$WORK/sb/dir.yml" '      ${indent(6, bastion_egress_sh)}
 ' '      ${indent(6, bastion_egress_sh)}
       %{ if true }%{ endif }
@@ -351,7 +362,32 @@ nd_mut "3: one connector block nested in another" '%{ if bastion_tunnel_connecto
   - {name: cloudflared,' "nested in another"
 nd_mut "4: a connector directive off column 0" '%{ if bastion_tunnel_connector ~}
   - {name: cloudflared,' '  %{ if bastion_tunnel_connector ~}
-  - {name: cloudflared,' "not a whole column-0 connector if/endif line"
+  - {name: cloudflared,' "not a whole column-0 connector or prose if/endif line"
+# CTO Q1 prose-block mutants: a non-comment line inside one, line 1 inside one, one nested in a connector block,
+# and one beside a raw slot. Each must land on the real template.
+nd_mut "P1: a non-comment line inside a prose block" '#cloud-config
+%{ if !bastion_tunnel_connector ~}
+' '#cloud-config
+%{ if !bastion_tunnel_connector ~}
+runcmd: []
+' "not a whole comment line"
+nd_mut "P2: line 1 (#cloud-config) inside a prose block" '#cloud-config
+' '%{ if !bastion_tunnel_connector ~}
+#cloud-config
+%{ endif ~}
+' "line 1 is a directive"
+nd_mut "P3: a prose block nested in a connector block" '%{ if bastion_tunnel_connector ~}
+  - {name: cloudflared,' '%{ if bastion_tunnel_connector ~}
+%{ if !bastion_tunnel_connector ~}
+# nested prose
+%{ endif ~}
+  - {name: cloudflared,' "nested in another"
+nd_mut "P4: a prose block beside the egress raw slot" '      ${indent(6, bastion_egress_sh)}
+' '      ${indent(6, bastion_egress_sh)}
+%{ if !bastion_tunnel_connector ~}
+      # prose
+%{ endif ~}
+' "beside a raw-script slot"
 # No expression on a comment line (a comment is template text too), and exactly these expressions, each
 # once, over exactly tpl_inputs' keys: a new slot or a re-wrapped one (base64encode in an indent) is red here.
 tpl_exprs_ok() { python3 - "$1" "$(tpl_inputs x y z)" <<'PY'
@@ -1544,7 +1580,9 @@ hbr_mut "a unit file world-writable" "      AccuracySec=10s
     permissions: '0666'
 " "bastion-jump-log.timer mode"
 hbr_mut "the beat script not executable" "    permissions: '0755'
+%{ if !bastion_tunnel_connector ~}
   # Root with no capability" "    permissions: '0644'
+%{ if !bastion_tunnel_connector ~}
   # Root with no capability" "bastion-heartbeat.sh mode"
 hbr_mut "a runcmd line adds a rule" '    STAGE=heartbeat_timer
 ' '    nft insert rule inet soleur_bastion output meta skuid 0 accept
@@ -1624,7 +1662,9 @@ hbr_mut "the encoded Logs token in the runcmd" '    STAGE=heartbeat_timer
 ' "the Logs token is in the render elsewhere"
 hbr_mut "the emitter slot carries another file" '${indent(6, bastion_kernel_marker_sh)}' '${indent(6, bastion_heartbeat_sh)}' "bastion-kernel-marker.sh bytes"
 hbr_mut "the marker timer enable made non-fatal" '> $D || :; exit 1; }
+%{ if !bastion_tunnel_connector ~}
     # One first marker post' '> $D || :; }
+%{ if !bastion_tunnel_connector ~}
     # One first marker post' "the kernel-marker boot stage"
 hbr_mut "the first marker post made fatal" '      _emit "soleur-cloud-init boot stage" kernel_marker_first_post warning
       rm -f $D
@@ -1664,7 +1704,9 @@ hbr_mut "the nft log row accepts" 'log prefix "soleur-jump-open " level info
 hbr_mut "the egress env loses the Logs host" '      BASTION_LOGS_INGEST_HOST=${bastion_betterstack_ingest_host}
 ' '' "the egress env"
 hbr_mut "the timer enable made non-fatal" '> $D || :; exit 1; }
+%{ if !bastion_tunnel_connector ~}
     # One first beat' '> $D || :; }
+%{ if !bastion_tunnel_connector ~}
     # One first beat' "the heartbeat boot stage"
 hbr_mut "the timer never enabled" 'systemctl enable --now bastion-heartbeat.timer' 'systemctl start bastion-heartbeat.timer' "the heartbeat boot stage"
 hbr_mut "the first beat made fatal" '      _emit "soleur-cloud-init boot stage" heartbeat_first_beat warning
@@ -1827,7 +1869,9 @@ EXPECT="0 live fresh_boot_ready" check "emitter: the ready call deleted, the wor
 mutate "$TPL" "$WORK/em2.yml" "    STAGE=ssh_listen
 " "$READY_EMIT    STAGE=ssh_listen
 " > /dev/null
-SOCK_DETAIL='    # (#12867 PR B) The ready event records both units'\'' state as the first bootcmd saw it (first-boot window residual).
+SOCK_DETAIL='%{ if !bastion_tunnel_connector ~}
+    # (#12867 PR B) The ready event records both units'\'' state as the first bootcmd saw it (first-boot window residual).
+%{ endif ~}
     printf '\''ssh_at_first_bootcmd=%s'\'' "$(head -c 96 /var/lib/soleur/ssh-at-first-bootcmd 2>/dev/null | tr -cd '\''a-z/= -'\'')" > $D
 '
 mutate "$WORK/em2.yml" "$WORK/em2b.yml" "    _emit \"soleur-cloud-init boot stage\" cloud_init_complete info
@@ -2138,8 +2182,9 @@ EXPECT="ssh_source_ip" check "jump: a lock naming another source" RED python3 "$
 
 # ── CONNECTOR (#12867 C-a, plan Guards 1 and 3) ─────────────────────────────────────────────
 echo "CONNECTOR"
-# strip_blocks <template> <out>: the template with every column-0 connector block removed; prints
-# "<blocks stripped> <blocks present>". STRIP_RX replaces the block pattern (Guard 1 row 5's dispatch mutant).
+# strip_blocks <template> <out>: the template with every column-0 connector block removed and, of each prose
+# block (CTO Q1), only its two directive lines deleted (its comment lines stay); prints "<blocks stripped>
+# <blocks present>" for the connector blocks. STRIP_RX replaces the block pattern (Guard 1 row 5's mutant).
 strip_blocks() {
   python3 - "$1" "$2" "${STRIP_RX:-}" <<'PY'
 import re, sys
@@ -2147,6 +2192,7 @@ t = open(sys.argv[1]).read()
 rx = sys.argv[3] or r"^%\{ if bastion_tunnel_connector ~\}\n.*?^%\{ endif ~\}\n"
 present = len(re.findall(r"^%\{ if bastion_tunnel_connector ~\}$", t, re.M))
 out, n = re.subn(rx, "", t, flags=re.M | re.S)
+out = re.sub(r"^%\{ if !bastion_tunnel_connector ~\}\n((?:[ \t]*#.*\n)+?)%\{ endif ~\}\n", r"\1", out, flags=re.M)
 open(sys.argv[2], "w").write(out)
 print(n, present)
 PY
@@ -2318,6 +2364,10 @@ PY2
 RAW_N="$(wc -c < "$WORK/real.yml" | tr -d ' ')"; STORED_N="$(wc -c < "$WORK/stored.b64" | tr -d ' ')"
 echo "  budget: raw render ${RAW_N} B, stored (base64gzip) ${STORED_N} B, cap ${CAP} B"
 budget_row "the STORED render (base64gzip) fits the cap" PASS "$WORK/stored.b64"
+# (#12867 C-a, CTO Q1) The connector-on STORED render fits the cap too: C-b's flip must not meet bastion.tf's
+# cap precondition. The on render drops the template's prose (the !bastion_tunnel_connector comment blocks).
+tr -d '"\n' < "$WORK/on.stored.raw" > "$WORK/on.stored.b64"
+budget_row "the connector-on STORED render (base64gzip) fits the cap" PASS "$WORK/on.stored.b64"
 cases=$((cases + 1))
 # terraform console's heredoc closes with one newline the string does not carry, and body() keeps it, so
 # the decoded bytes plus that one newline must equal real.yml exactly.
@@ -2506,10 +2556,11 @@ echo
 # #13157's kernel-marker, egress-25/26 and stored-budget rows; 246 before its review
 # round 1: egress 27, the heartbeat PATH/export rows, the value pins and the first-post journal reads), plus row 7's two where an nft checker could prove it discriminates (a leg
 # without nft skips them loudly; a CI leg WITH an undiscriminating nft fails row 7 instead), plus the connector-on
-# baseline's nft -c row under the same condition.
+# baseline's nft -c row under the same condition. +5 (CTO Q1): the connector-on stored budget row and the four
+# prose-block mutants (P1-P4).
 # NFT_RAN is re-bound here so the floor block stands alone (guard-vacuity-floor mutates only this block).
 NFT_RAN="${NFT_RAN:-0}"
-MIN_CASES=$((456 + 3 * NFT_RAN))
+MIN_CASES=$((461 + 3 * NFT_RAN))
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'bastion: FAIL (only %d assertions ran; floor %d)\n' "$cases" "$MIN_CASES" >&2; exit 1
 fi

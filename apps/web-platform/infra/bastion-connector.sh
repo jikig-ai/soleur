@@ -16,7 +16,7 @@ case "${1:-} $#" in
     [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$3" =~ ^[0-9a-f]{64}$ ]] || exit 64
     f=$(mktemp) || exit 1
     trap 'rm -f "$f"' EXIT
-    curl --proto =https --proto-redir =https -fsSL --retry 2 -m 180 -o "$f" "https://github.com/cloudflare/cloudflared/releases/download/$2/cloudflared-linux-amd64.deb" || { echo why=fetch; exit 1; }
+    curl --proto =https --proto-redir =https -fsSL --connect-timeout 15 --retry 2 -m 180 -o "$f" "https://github.com/cloudflare/cloudflared/releases/download/$2/cloudflared-linux-amd64.deb" || { echo why=fetch; exit 1; }
     echo "$3  $f" | sha256sum -c - >/dev/null 2>&1 || { echo why=sha256; exit 1; }
     dpkg -i "$f" >/dev/null 2>&1 || { echo why=dpkg; exit 1; }
     echo ok ;;
