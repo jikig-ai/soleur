@@ -737,8 +737,9 @@ span to the NEXT registered mark.
   control base.
 
 - **2026-12-10 K=12 full rebalance & dual-group re-price (#13849, epic
-  #11556):** re-priced `scripts/suite-durations.tsv` (834/834 measured, `0`
-  at floor `1658 ms`, total `16,204,602 ms`) and
+  #11556):** re-priced `scripts/suite-durations.tsv` (834/834 measured from
+  the 5-run sample + 1 incremental floor row from `#13836` added at merge
+  sync = 835 rows, floor `1658 ms`, measured total `16,204,602 ms`) and
   `scripts/suite-durations-heavy.tsv` (3/3 measured, `0` at floor
   `512902 ms`, total `1,615,774 ms`, `0 moved`) from the five newest
   artifact-bearing green `merge_group` `ci.yml` runs — `48516153316`,
@@ -758,7 +759,8 @@ span to the NEXT registered mark.
   tails to watch (`tests/scripts/no-tofu-ssh-mutation` moved from leg `3/12`
   to `leg 5/12`; `scripts/lint-orphan-test-suites-mutations-b` on leg `11/12`
   measured `523.8 s` = `2.44x` arm `-a`, both arms `< 600 s` and noted on
-  epic `#11556` per CTO ruling 2026-12-10 Option A1). Heavy medians: `registry-gate-mutation-battery` `838,762 ms` (within
+  epic `#11556` per CTO ruling 2026-12-10 Option A1). Heavy medians:
+  `registry-gate-mutation-battery` `838,762 ms` (within
   `[739,242..961,014] ms`), `battery-tag-authorship-mutations` `512,902 ms`,
   `.github/scripts/test/run-all.sh` `264,110 ms`. Light `--allow-growth`
   acknowledged 21 G1 drift-gate violations (`# growth-acked=`): total
