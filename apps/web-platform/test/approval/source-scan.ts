@@ -8,7 +8,13 @@
  *     a role-classified census of module edges, call sites and frame literals built on the TypeScript parser
  *     (`ts.createSourceFile`, parse only, no program), so comments, strings, templates, JSX text and regexes are whatever the
  *     real grammar says they are.
+ *   - `moduleEdges`, `resolveModuleFile`, `importClosure`, `stringLiterals`, `codeTree` (#11637 PR-3b1 guards: transport-boundary,
+ *     dark-boundary, inject-host-census, the conformance runner): every module edge of a file in every form, an in-repo
+ *     import closure over runtime (and optionally type) edges, every cooked string literal, and the code files of a tree.
  */
+import { existsSync, readdirSync, statSync } from "node:fs";
+import { join, relative } from "node:path";
+
 import ts from "typescript";
 
 /**
@@ -418,4 +424,126 @@ export function frameLiterals(src: string, file: string, typeText: string): numb
   };
   visit(sf);
   return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// #11637 PR-3b1 (review of #13848, pattern F-p4/F-p5, design-architecture Guard 8): module edges and import closures, shared
+// by the transport-boundary, dark-boundary, inject-host-census and conformance-runner guards so each one walks the same edge
+// set instead of grepping its own spelling of an import.
+// ---------------------------------------------------------------------------------------------------------------------
+
+export interface ModuleEdge {
+  /** The literal specifier, or null for a dynamic `import()` / `require()` whose argument is not a literal. */
+  spec: string | null;
+  /** False only for an edge the compiler erases: `import type ...`, `export type ... from`, `import type x = require`, `import("x").T`. */
+  runtime: boolean;
+}
+
+/** Every module edge of a file, in every form (static, type-only, re-export, `import x = require`, dynamic, `require`, `import("x").T`). */
+export function moduleEdges(src: string, file: string): ModuleEdge[] {
+  const sf = parseSource(src, file);
+  const out: ModuleEdge[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node)) out.push({ spec: stringValue(node.moduleSpecifier), runtime: !node.importClause?.isTypeOnly });
+    else if (ts.isExportDeclaration(node)) {
+      if (node.moduleSpecifier) out.push({ spec: stringValue(node.moduleSpecifier), runtime: !node.isTypeOnly });
+    } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+      out.push({ spec: stringValue(node.moduleReference.expression), runtime: !node.isTypeOnly });
+    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
+      out.push({ spec: stringValue(node.argument.literal), runtime: false });
+    } else if (ts.isCallExpression(node)) {
+      const dynamic = node.expression.kind === ts.SyntaxKind.ImportKeyword;
+      const req = ts.isIdentifier(node.expression) && node.expression.text === "require";
+      if (dynamic || req) out.push({ spec: stringValue(node.arguments[0]), runtime: true });
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+/** A path (relative to apps/web-platform) -> its source, or undefined when there is no such file. */
+export type SourceReader = (file: string) => string | undefined;
+
+const MODULE_SUFFIXES = [".ts", ".tsx", ".mts", ".cts", ".js", ".mjs", ".cjs", ".jsx", "/index.ts", "/index.tsx", "/index.js"];
+
+/** An in-repo specifier -> the file it names (relative to apps/web-platform), null for a package, undefined when unresolvable. */
+export function resolveModuleFile(from: string, spec: string, read: SourceReader): string | null | undefined {
+  const base = resolveSpecifier(from, spec);
+  if (base === null) return null;
+  return MODULE_SUFFIXES.map((x) => base + x).find((f) => read(f) !== undefined);
+}
+
+/** Every string / no-substitution-template literal of a file, cooked (`"\x2e"` is `.`), with its offset. Comments never match. */
+export function stringLiterals(src: string, file: string): Array<{ text: string; pos: number }> {
+  const sf = parseSource(src, file);
+  const out: Array<{ text: string; pos: number }> = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) out.push({ text: node.text, pos: node.getStart(sf) });
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return out;
+}
+
+export interface ImportClosure {
+  /** Every in-repo file reached (entries included), sorted. */
+  files: string[];
+  /** `from -> to` for every in-repo edge followed (or stopped at). */
+  edges: Array<[string, string]>;
+  /** Edges that could not be followed: a computed specifier or an unresolvable in-repo path. */
+  unresolved: string[];
+}
+
+/**
+ * The in-repo import closure of `entries`, following runtime edges and, when `types` is true, type-only edges too. Packages
+ * are not followed. `stopAt(file)` true records the edge into `file` but does not descend into it (a sanctioned seam).
+ */
+export function importClosure(entries: readonly string[], read: SourceReader, opts: { types: boolean; stopAt?: (file: string) => boolean }): ImportClosure {
+  const seen = new Set<string>();
+  const edges: Array<[string, string]> = [];
+  const unresolved: string[] = [];
+  const queue = [...entries];
+  while (queue.length > 0) {
+    const file = queue.shift() as string;
+    if (seen.has(file)) continue;
+    seen.add(file);
+    if (opts.stopAt?.(file) && !entries.includes(file)) continue;
+    const src = read(file);
+    if (src === undefined) {
+      unresolved.push(`${file}: unreadable`);
+      continue;
+    }
+    for (const e of moduleEdges(src, file)) {
+      if (!e.runtime && !opts.types) continue;
+      if (e.spec === null) {
+        unresolved.push(`${file}: computed import specifier`);
+        continue;
+      }
+      const target = resolveModuleFile(file, e.spec, read);
+      if (target === null) continue;
+      if (target === undefined) {
+        unresolved.push(`${file}: unresolved ${e.spec}`);
+        continue;
+      }
+      edges.push([file, target]);
+      queue.push(target);
+    }
+  }
+  return { files: [...seen].sort(), edges, unresolved };
+}
+
+const CODE_FILE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+
+/** Every code file under `root/dir` (node_modules and dot-directories skipped), as paths relative to `root`. */
+export function codeTree(root: string, dir: string): string[] {
+  const walk = (d: string): string[] => {
+    if (!existsSync(d)) return [];
+    return readdirSync(d).flatMap((n) => {
+      const p = join(d, n);
+      if (n === "node_modules" || n.startsWith(".")) return [];
+      return statSync(p).isDirectory() ? walk(p) : [p];
+    });
+  };
+  return walk(join(root, dir)).filter((f) => CODE_FILE.test(f)).map((f) => relative(root, f));
 }

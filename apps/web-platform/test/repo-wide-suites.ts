@@ -55,6 +55,7 @@ export const REPO_WIDE_SUITES: readonly string[] = [
   "test/context-queries-hook.test.ts",
   "test/context-queries-shell-parity.test.ts",
   "test/conversations-update-grep-detector.test.ts",
+  "test/credential-broker/vend-agent-text.test.ts",
   "test/cron-plugin-hooks-no-posttooluse.test.ts",
   "test/destroy-ask-hook-parity.test.ts",
   "test/dsar-workspace-source.test.ts",

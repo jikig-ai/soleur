@@ -1,88 +1,54 @@
 // #11637 PR-3b1, Guard 8 (constraint 1; CTO F68, F81, F83; CLO L-f, AC-L13a core half, AC-L14a, AC-B19): the broker core is
 // transport-neutral. Three scans, each over its whole population:
 //
-//   1. deny scan: every file under server/credential-broker/** and server/approval/** names no iron-proxy, gRPC or Cloudflare
-//      package or type, in any import form (static, `import type`, inline `type`, re-export, `import x = require`, dynamic
-//      `import()` / `require()` with a literal, `import("x").T`), comments stripped.
+//   1. deny scan: every file under server/credential-broker/** and server/approval/**, AND every file in intercept.ts's
+//      import closure over type and runtime edges (lib/ included), names no iron-proxy, gRPC or Cloudflare package or type,
+//      in any import form (static, `import type`, inline `type`, re-export, `import x = require`, dynamic `import()` /
+//      `require()` with a literal, `import("x").T`), comments stripped.
 //   2. closure walk: the transitive RUNTIME import closure of intercept.ts. A line starting `import type` / `export type` is
 //      erased at compile time and skipped (depcruise `tsPreCompilationDeps: false`, F81); an inline `type` specifier inside a
 //      value import counts. Only in-repo modules plus a closed package list are admitted; client-bearing and env-reading
 //      modules are denied by exact path; any `process.env` read or `hkdfSync` in a closure file fails.
 //   3. adapter isolation: nothing outside server/egress-adapters/** imports an adapter, except the two test surfaces admitted
 //      by exact name.
+//   4. adapter reach: the closures of the iron-proxy adapter's handler/route/translate (type and runtime edges) reach
+//      server/credential-broker/ and server/approval/ only through intercept.ts or intercept-contract.ts, and never reach
+//      the hash key, the canonical builder or the service-role Supabase client.
 //
 // The allowlist and the denied paths are literals here; widening them is a reviewed edit of this file (CLO L-f binds the
 // closure rule). A guard against accidental wiring, not against an adversary: a computed specifier is invisible to scans 1
 // and 3, and fails scan 2 as unresolvable.
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
 import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
-import { censusSource, parseSource, resolveSpecifier, stripComments } from "../approval/source-scan";
+import {
+  censusSource,
+  codeTree,
+  importClosure,
+  moduleEdges,
+  parseSource,
+  resolveModuleFile,
+  resolveSpecifier,
+  stripComments,
+  type SourceReader,
+} from "../approval/source-scan";
 
 const ROOT = join(__dirname, "..", "..");
-const CODE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
-
-function walk(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir).flatMap((n) => {
-    const p = join(dir, n);
-    if (n === "node_modules" || n.startsWith(".")) return [];
-    return statSync(p).isDirectory() ? walk(p) : [p];
-  });
-}
-const tree = (dir: string): string[] => walk(join(ROOT, dir)).filter((f) => CODE.test(f)).map((f) => relative(ROOT, f));
+const tree = (dir: string): string[] => codeTree(ROOT, dir);
 
 /** A path (relative to apps/web-platform) -> its source, or undefined. `overlay` plants a synthesized file over the tree. */
-type Reader = (file: string) => string | undefined;
+type Reader = SourceReader;
 const diskReader: Reader = (file) => {
   const p = join(ROOT, file);
   return existsSync(p) && statSync(p).isFile() ? readFileSync(p, "utf8") : undefined;
 };
 const overlay = (planted: Record<string, string>): Reader => (file) => (Object.hasOwn(planted, file) ? planted[file] : diskReader(file));
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Module edges, every form, on the TypeScript AST.
-// ---------------------------------------------------------------------------------------------------------------------
-
-interface Edge {
-  /** The literal specifier, or null for a dynamic `import()` / `require()` whose argument is not a literal. */
-  spec: string | null;
-  /** False only for an edge the compiler erases: `import type ...`, `export type ... from`, `import type x = require`, `import("x").T`. */
-  runtime: boolean;
-}
-
-const literal = (n: ts.Node | undefined): string | null => (n && (ts.isStringLiteral(n) || ts.isNoSubstitutionTemplateLiteral(n)) ? n.text : null);
-
-function moduleEdges(src: string, file: string): Edge[] {
-  const sf = parseSource(src, file);
-  const out: Edge[] = [];
-  const visit = (node: ts.Node): void => {
-    if (ts.isImportDeclaration(node)) out.push({ spec: literal(node.moduleSpecifier), runtime: !node.importClause?.isTypeOnly });
-    else if (ts.isExportDeclaration(node)) {
-      if (node.moduleSpecifier) out.push({ spec: literal(node.moduleSpecifier), runtime: !node.isTypeOnly });
-    } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
-      out.push({ spec: literal(node.moduleReference.expression), runtime: !node.isTypeOnly });
-    } else if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument)) {
-      out.push({ spec: literal(node.argument.literal), runtime: false });
-    } else if (ts.isCallExpression(node)) {
-      const dynamic = node.expression.kind === ts.SyntaxKind.ImportKeyword;
-      const req = ts.isIdentifier(node.expression) && node.expression.text === "require";
-      if (dynamic || req) out.push({ spec: literal(node.arguments[0]), runtime: true });
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(sf);
-  return out;
-}
-
-/** An in-repo specifier -> the file it names (relative to apps/web-platform), null for a package, undefined when unresolvable. */
-function resolveFile(from: string, spec: string, read: Reader): string | null | undefined {
-  const base = resolveSpecifier(from, spec);
-  if (base === null) return null;
-  return [".ts", ".tsx", ".mts", ".js", ".mjs", "/index.ts", "/index.tsx"].map((x) => base + x).find((f) => read(f) !== undefined);
-}
+// Module edges (every form, on the TypeScript AST) and their resolution are source-scan.ts's `moduleEdges` /
+// `resolveModuleFile`, shared with the conformance runner and the dark-boundary guard.
+const resolveFile = resolveModuleFile;
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Scan 1: the deny scan.
@@ -100,6 +66,15 @@ function denyScan(src: string, file: string): string[] {
   if (name) problems.push(`${file}: names ${name[0]}`);
   return problems;
 }
+
+const CORE_DIRS = ["server/credential-broker/", "server/approval/"];
+
+/** Scan 1 over its whole population: the two core directories plus intercept.ts's type-and-runtime closure. */
+function scan1Population(read: Reader): string[] {
+  const closure = importClosure([ENTRY], read, { types: true });
+  return [...new Set([...CORE_FILES, ...closure.files])].sort();
+}
+const scan1 = (read: Reader): string[] => scan1Population(read).flatMap((f) => denyScan(read(f) ?? "", f));
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Scan 2: the runtime closure of intercept.ts.
@@ -223,6 +198,35 @@ function adapterImports(src: string, file: string, read: Reader): string[] {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// Scan 4: what the adapter reaches.
+// ---------------------------------------------------------------------------------------------------------------------
+
+const ADAPTER_ENTRIES = ["handler.ts", "route.ts", "translate.ts"].map((f) => `server/egress-adapters/iron-proxy/${f}`);
+/** The core's two seams; every adapter edge into server/credential-broker/ or server/approval/ must land on one of them. */
+const CORE_SEAMS: readonly string[] = ["server/credential-broker/intercept.ts", "server/credential-broker/intercept-contract.ts"];
+/** Never reachable from the adapter side (constraint 4's single hashing site; the service-role client). */
+const ADAPTER_DENIED: readonly string[] = ["server/approval/hash-key.ts", "server/approval/canonical.ts", "lib/supabase/service.ts"];
+
+function adapterReach(read: Reader): string[] {
+  const inCore = (f: string) => CORE_DIRS.some((d) => f.startsWith(d));
+  // Walk type and runtime edges from the adapter entries; stop at the core (its own closure is scans 1 and 2).
+  const c = importClosure(ADAPTER_ENTRIES, read, { types: true, stopAt: inCore });
+  const problems = c.unresolved.map((u) => `adapter closure: ${u}`);
+  for (const [from, to] of c.edges) {
+    if (inCore(to) && !inCore(from) && !CORE_SEAMS.includes(to)) problems.push(`${from} -> ${to}: reaches the core outside intercept.ts / intercept-contract.ts`);
+  }
+  for (const f of c.files) if (ADAPTER_DENIED.includes(f)) problems.push(`${f}: denied on the adapter side`);
+  // Anti-vacuity: the walk reached the seam.
+  if (!c.files.includes(ENTRY)) problems.push("adapter closure does not reach intercept.ts");
+  return [...new Set(problems)];
+}
+
+/** True when `file` value-imports the iron-proxy handler (a resolved runtime edge, never a comment or a string). */
+function importsHandler(src: string, file: string): boolean {
+  return moduleEdges(src, file).some((e) => e.runtime && e.spec !== null && resolveSpecifier(file, e.spec) === "server/egress-adapters/iron-proxy/handler");
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // The tree.
 // ---------------------------------------------------------------------------------------------------------------------
 
@@ -238,8 +242,10 @@ describe("Guard 8: transport boundary", () => {
     }
   });
 
-  it("scan 1: no file under server/credential-broker/ or server/approval/ names iron-proxy, gRPC or Cloudflare, in any import form", () => {
-    expect(CORE_FILES.flatMap((f) => denyScan(read(f), f))).toEqual([]);
+  it("scan 1: no file under server/credential-broker/ or server/approval/, nor in intercept.ts's type+runtime closure, names iron-proxy, gRPC or Cloudflare", () => {
+    const population = scan1Population(diskReader);
+    expect(population.length).toBeGreaterThanOrEqual(CORE_FILES.length);
+    expect(scan1(diskReader)).toEqual([]);
   });
 
   it("scan 2: intercept.ts's runtime closure is in-repo plus node:crypto, node:zlib, zod/v4; no denied path, no env read, no hkdfSync", () => {
@@ -254,6 +260,10 @@ describe("Guard 8: transport boundary", () => {
   it("scan 3: nothing outside server/egress-adapters/ imports an adapter, except the admitted test surfaces", () => {
     expect(ISOLATION_POPULATION.length).toBeGreaterThan(1000);
     expect(ISOLATION_POPULATION.flatMap((f) => adapterImports(read(f), f, diskReader))).toEqual([]);
+  });
+
+  it("scan 4: the adapter's handler/route/translate closures reach the core only through intercept.ts / intercept-contract.ts", () => {
+    expect(adapterReach(diskReader)).toEqual([]);
   });
 
   it("row 9: route.ts and intercept.ts share one host normalizer", () => {
@@ -284,8 +294,9 @@ describe("Guard 8 must-PASS rows", () => {
     const src = 'import { handleTransform } from "@/server/egress-adapters/iron-proxy/handler";';
     expect(adapterImports(src, "test/credential-broker/conformance/harness-iron-proxy.ts", diskReader)).toEqual([]);
     expect(adapterImports(src, "test/egress-adapters/iron-proxy/handler.test.ts", diskReader)).toEqual([]);
-    // ...and the real handler.test.ts does.
-    expect(read("test/egress-adapters/iron-proxy/handler.test.ts")).toMatch(/from\s+["'][^"']*egress-adapters\/iron-proxy\/handler["']/);
+    // ...and the real handler.test.ts does (a resolved runtime edge; a comment naming it does not count).
+    const T = "test/egress-adapters/iron-proxy/handler.test.ts";
+    expect(importsHandler(read(T), T)).toBe(true);
   });
 });
 
@@ -392,6 +403,55 @@ describe("Guard 8 mutation matrix: each planted violation reds", () => {
     expect(oneNormalizer(helper, read(ENTRY))).toEqual(["route.ts defines route, normalizeHostLocal"]);
     const split = read(ENTRY).replace('export { normalizeHost } from "./egress-policy";', "");
     expect(oneNormalizer(read("server/egress-adapters/iron-proxy/route.ts"), split)).toEqual(["intercept.ts does not re-export normalizeHost from egress-policy"]);
+  });
+
+  it("row 10 / scan 1 (plant B): a runtime-closure module outside the core directories names the gRPC service", () => {
+    const file = "lib/is-uuid.ts";
+    expect(runtimeClosure(ENTRY, diskReader).files).toContain(file);
+    const B = [
+      'export const HOOK_SERVICE = "transform.v1.TransformService";',
+      "export const GRPC_MAX_RECEIVE_MESSAGE_LENGTH = 4 * 1024 * 1024;",
+      "export type TransformRequestRequest = { httpRequest: { url: string } };",
+    ].join("\n");
+    expect(scan1(planted(file, (s) => `${s}\n${B}\n`)).some((p) => p.startsWith(`${file}: `))).toBe(true);
+  });
+
+  it("row 11 / scan 1 (plant C): intercept-contract.ts re-exports a gRPC shape through a type-only edge into lib/", () => {
+    const contract = "server/credential-broker/intercept-contract.ts";
+    const read2 = overlay({
+      [contract]: `import type { HookWire } from "@/lib/carrier-wire";\nexport type { HookWire };\n${read(contract)}`,
+      "lib/carrier-wire.ts": "export interface TransformRequestRequest { httpRequest: { url: string } }\nexport type HookWire = TransformRequestRequest;\n",
+    });
+    expect(scan1(read2).some((p) => p.startsWith("lib/carrier-wire.ts: "))).toBe(true);
+  });
+
+  it.each([
+    ['import { computeActionHash } from "@/server/approval/hash-key";', "server/approval/hash-key.ts"],
+    ['import { canonicalizeVendAction } from "@/server/approval/canonical";', "server/approval/canonical.ts"],
+    ['import { createServiceClient } from "@/lib/supabase/service";', "lib/supabase/service.ts"],
+    ['import type { BrokerFlag } from "@/server/credential-broker/flag";', "server/credential-broker/flag.ts"],
+    ['import { normalizeHost } from "../../credential-broker/egress-policy";', "server/credential-broker/egress-policy.ts"],
+  ])("row 12 / scan 4: handler.ts adds %s", (line, target) => {
+    const problems = adapterReach(planted("server/egress-adapters/iron-proxy/handler.ts", (s) => `${line}\n${s}`));
+    expect(problems.some((p) => p.includes(target)), problems.join("; ")).toBe(true);
+  });
+
+  it("row 12b / scan 4: a lib/ helper the adapter imports reaches the hash key (the walk is transitive)", () => {
+    const read2 = overlay({
+      "server/egress-adapters/iron-proxy/route.ts": `import { h } from "@/lib/zz-adapter-helper";\n${read("server/egress-adapters/iron-proxy/route.ts")}`,
+      "lib/zz-adapter-helper.ts": 'export { computeActionHash as h } from "@/server/approval/hash-key";\n',
+    });
+    expect(adapterReach(read2).some((p) => p.includes("server/approval/hash-key.ts"))).toBe(true);
+  });
+
+  it("row 13: handler.test.ts stops importing the adapter but keeps a comment naming it", () => {
+    const T = "test/egress-adapters/iron-proxy/handler.test.ts";
+    const stubbed = read(T)
+      .split("\n")
+      .map((l) => (/^import .*egress-adapters\/iron-proxy\/handler";$/.test(l) ? `// was: ${l}` : l))
+      .join("\n");
+    expect(stubbed).not.toEqual(read(T));
+    expect(importsHandler(stubbed, T)).toBe(false);
   });
 
   it("an unresolvable or computed specifier in the closure reds", () => {

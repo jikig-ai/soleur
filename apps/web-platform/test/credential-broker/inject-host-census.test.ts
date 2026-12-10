@@ -1,22 +1,26 @@
-// #11637 PR-3b1, AC-B12a: the inject-host census. Every string literal whose WHOLE value is one of the four inject hosts, in
-// server/, lib/ and app/, sits in a file classified below; anything else lands in the red "unclassified" bucket. The broker core
-// and the adapter ask `isGithubInjectHost` / `normalizeHost` instead of spelling a host, so a new spelling of an inject host is
-// a second, unreviewed definition of where the credential goes.
+// #11637 PR-3b1, AC-B12a: the inject-host census. Every string literal that the system's own host matcher reads as an inject
+// host (`normalizeHost(literal).kind !== "other"`: the canonical spelling, and any case, trailing-dot or port spelling of it),
+// in server/, lib/, app/, infra/ and scripts/, sits in a file classified below; anything else lands in the red
+// "unclassified" bucket. The broker core and the adapter ask `isGithubInjectHost` / `normalizeHost` instead of spelling a
+// host, so a new spelling of an inject host is a second, unreviewed definition of where the credential goes.
 //
-// Whole-literal match (`stringLiteralSites`, TypeScript parser): a substring match would flag every `https://github.com/...`
-// URL and list string (about 35 of them), and comments never match. A host built by concatenation, a template with a
-// substitution or an escape is not seen (named residual, as in dark-boundary.test.ts).
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
-import { join, relative } from "node:path";
+// Whole-literal match on the TypeScript parser's COOKED value (`"api\x2egithub\x2ecom"` is seen): a substring match would
+// flag every `https://github.com/...` URL and list string (about 35 of them), and comments never match. A host built by
+// concatenation or a template with a substitution is not seen, and the cheap prefilter skips a file whose raw text never
+// spells `github` in any case (so a literal that escapes a letter of "github" itself is the named residual, as in
+// dark-boundary.test.ts).
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
+import { normalizeHost } from "@/server/credential-broker/egress-policy";
 import { GITHUB_INJECT_HOSTS } from "@/server/credential-broker/inject-hosts";
 
-import { stringLiteralSites } from "../approval/source-scan";
+import { codeTree, stringLiterals } from "../approval/source-scan";
 
 const ROOT = join(__dirname, "..", "..");
-const TREES = ["server", "lib", "app"];
-const CODE = /\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/;
+/** The same production population as dark-boundary.test.ts (infra/ ships into the image; PR-3b2's hook and router land there). */
+const TREES = ["server", "lib", "app", "infra", "scripts"];
 const TEST_FILE = /(\.test\.|\.spec\.|__tests__|(^|\/)test\/)/;
 
 /**
@@ -46,30 +50,22 @@ const ALLOWLIST: Readonly<Record<string, { hosts: readonly string[]; why: string
   },
 };
 
-function walk(dir: string): string[] {
-  if (!existsSync(dir)) return [];
-  return readdirSync(dir).flatMap((n) => {
-    const p = join(dir, n);
-    if (n === "node_modules" || n.startsWith(".")) return [];
-    return statSync(p).isDirectory() ? walk(p) : [p];
-  });
-}
-
 const sources = new Map(
-  TREES.flatMap((t) => walk(join(ROOT, t)))
-    .filter((f) => CODE.test(f))
-    .map((f) => relative(ROOT, f))
+  TREES.flatMap((t) => codeTree(ROOT, t))
     .filter((f) => !TEST_FILE.test(f))
     .map((f) => [f, readFileSync(join(ROOT, f), "utf8")] as const),
 );
 
-/** file -> its inject-host literals (sorted), for every file that holds at least one. */
+/** file -> its inject-host literals as written (sorted), for every file that holds at least one. */
 function census(files: Iterable<readonly [string, string]>): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   for (const [file, src] of files) {
-    // Cheap prefilter: a whole-literal host is also a substring.
-    if (!GITHUB_INJECT_HOSTS.some((h) => src.includes(h))) continue;
-    const hosts = GITHUB_INJECT_HOSTS.flatMap((h) => stringLiteralSites(src, file, h).map(() => h as string)).sort();
+    // Cheap prefilter on the raw text: every inject host contains "github", in some case, unless a letter of it is escaped.
+    if (!/github/i.test(src)) continue;
+    const hosts = stringLiterals(src, file)
+      .map((l) => l.text)
+      .filter((t) => normalizeHost(t).kind !== "other")
+      .sort();
     if (hosts.length > 0) out[file] = hosts;
   }
   return out;
@@ -81,8 +77,9 @@ function unclassified(found: Record<string, string[]>): Record<string, string[]>
 }
 
 describe("AC-B12a inject-host census", () => {
-  it("the walk read server/, lib/ and app/", () => {
+  it("the walk read server/, lib/, app/, infra/ and scripts/", () => {
     expect(sources.size).toBeGreaterThan(400);
+    expect([...TREES]).toEqual(expect.arrayContaining(["server", "lib", "app", "infra", "scripts"]));
     for (const t of TREES) expect([...sources.keys()].some((f) => f.startsWith(`${t}/`)), t).toBe(true);
     expect([...GITHUB_INJECT_HOSTS].sort()).toEqual(ALLOWLIST["server/credential-broker/inject-hosts.ts"].hosts);
   });
@@ -111,6 +108,20 @@ describe("AC-B12a must-RED rows", () => {
     expect(Object.keys(unclassified(census([[file, src]])))).toEqual([file]);
   });
 
+  it("a non-canonical spelling of an inject host reds (classified by normalizeHost, not by byte equality)", () => {
+    const file = "server/egress-adapters/iron-proxy/route.ts";
+    const src = 'const INJECT = new Set(["GitHub.com", "api.github.com.", "github.com:443"]);';
+    expect(unclassified(census([[file, src]]))).toEqual({ [file]: ["GitHub.com", "api.github.com.", "github.com:443"] });
+  });
+
+  it.each([
+    ["server/credential-broker/zz-escaped.ts", 'export const H = "api\\x2egithub\\x2ecom";'],
+    ["infra/egress-hook-probe.mjs", 'export const INJECT = new Set(["github.com", "api.github.com"]);'],
+    ["scripts/zz-probe.ts", 'export const H = "API.GITHUB.COM";'],
+  ])("a literal planted in %s lands in the unclassified bucket (escape, infra/, scripts/)", (file, src) => {
+    expect(Object.keys(unclassified(census([[file, src]])))).toEqual([file]);
+  });
+
   it("a new literal in an allowlisted file reds (its recorded list grows)", () => {
     const file = "server/approval/canonical.ts";
     const src = `${sources.get(file)}\nexport const EXTRA = "uploads.github.com";\n`;
@@ -122,9 +133,12 @@ describe("AC-B12a must-RED rows", () => {
       'const u = "https://github.com/owner/repo";',
       "// the host is github.com",
       'const sub = "gist.github.com";',
-      'const port = "github.com:443";',
       "const t = `${'x'}api.github.com`;",
     ].join("\n");
     expect(census([["server/synthetic.ts", src]])).toEqual({});
+  });
+
+  it("must-FAIL: a host with a port is the inject host (normalizeHost reads github.com:443 as github.com)", () => {
+    expect(census([["server/synthetic.ts", 'const port = "github.com:443";']])).toEqual({ "server/synthetic.ts": ["github.com:443"] });
   });
 });

@@ -15,17 +15,23 @@
  *      handed `row.input` only), and it may add its own assertions only after the shared observation.
  *   Every row whose `requires` your capabilities cover runs through it; the run fails unless the executed ids equal those ids.
  *
- * Rules this file enforces: `toEqual` on complete observations (never a partial match); one world per row; rows in a seeded
- * shuffled order (`CONFORMANCE_SEED`); no skip markers in this directory; the operator's rows 1-7 always present and always
- * required; a constant-deny interceptor must fail at least 30 rows (the table discriminates).
+ * Rules this file enforces: `toEqual` on complete observations (never a partial match), through the one `assertRow` that the
+ * rows AND the constant-deny control share (so deleting or weakening it reds the control); one world per row; rows in a seeded
+ * shuffled order (`CONFORMANCE_SEED`); no skip, focus, todo, conditional-run or expected-failure marker in this directory; no
+ * harness reaches `cases.ts` through any resolved import edge; the operator's rows 1-7 always present and always required; a
+ * constant-deny interceptor must fail at least 30 rows (the table discriminates); every reason and subreason literal the core's
+ * `refuse(` / `pending(` (intercept.ts) and `deny(` (classify.ts) call sites and `{ reason, subreason }` literals can emit is
+ * expected by at least one row (the reason census); executed ids equal applicable ids per harness (F69).
  */
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
+import ts from "typescript";
 import { describe, expect, it } from "vitest";
 
 import type { CreateInterceptor } from "@/server/credential-broker/intercept";
 import { safeVendFields, VEND_REASONS } from "@/server/credential-broker/vend-audit-keys";
 
+import { importClosure, parseSource, type SourceReader } from "../../approval/source-scan";
 import { CASES, OPERATOR_ROW_IDS, type ConformanceRow } from "./cases";
 import { coreHarness, harness as coreHarnessInstance } from "./harness-core";
 import { harness as ironProxyHarness } from "./harness-iron-proxy";
@@ -39,6 +45,106 @@ const HARNESSES: ReadonlyArray<{ file: string; harness: Harness }> = [
 
 const DIR = path.dirname(new URL(import.meta.url).pathname);
 const SEED = Number(process.env.CONFORMANCE_SEED ?? 11637);
+/** apps/web-platform, and this directory relative to it (the form source-scan's resolver speaks). */
+const APP = path.resolve(DIR, "..", "..", "..");
+const REL_DIR = path.relative(APP, DIR);
+const TABLE_FILE = `${REL_DIR}/cases.ts`;
+
+const diskReader: SourceReader = (file) => {
+  const p = path.join(APP, file);
+  return existsSync(p) && statSync(p).isFile() ? readFileSync(p, "utf8") : undefined;
+};
+const overlay = (planted: Record<string, string>): SourceReader => (file) => (Object.hasOwn(planted, file) ? planted[file] : diskReader(file));
+
+/**
+ * The runner's ONE assertion. The rows and the constant-deny control both go through it, so deleting or weakening it drops
+ * the control's failing count below its floor (red), instead of leaving every row vacuously green.
+ */
+function assertRow(observed: HarnessObservation[] | null, row: ConformanceRow): void {
+  expect(observed, `row ${row.id}`).toEqual(row.expected);
+}
+
+/**
+ * Skip, focus, todo, conditional-run and expected-failure markers, in dot or bracket form (a conditional run silently drops a
+ * row; an expected-failure marker inverts one). Built by concatenation so this file's own text does not trip it.
+ */
+const MARKER_WORDS = ["sk" + "ip", "sk" + "ipIf", "on" + "ly", "to" + "do", "run" + "If", "fa" + "ils"];
+const MARKER = new RegExp(`\\.\\s*(?:${MARKER_WORDS.join("|")})\\s*\\(|\\[\\s*["'\`](?:${MARKER_WORDS.join("|")})["'\`]\\s*\\]`);
+
+/**
+ * Every file under test/ that `file` reaches through ANY import edge (static, type, dynamic, require, re-export, transitively),
+ * resolved: true when that set holds cases.ts. Edges into the app's own modules are recorded but not followed (cases.ts
+ * lives under test/). Named residual: a computed specifier (`import(x)`) cannot be resolved.
+ */
+function reachesTable(file: string, read: SourceReader): boolean {
+  return importClosure([file], read, { types: true, stopAt: (f) => !f.startsWith("test/") }).files.includes(TABLE_FILE);
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// The reason census (review of #13848, testdesign P2): every reason / subreason LITERAL the core can emit must be expected
+// by at least one row, so deleting a row family (rows 39a-39k hold F95 alone) reds. Derived from the source on the
+// TypeScript AST (comments are never calls), not a hand list. A conditional argument contributes both branches; a
+// non-literal argument (`out.reason`, `c.reason`, a validated `sub`) is another module's literal or a closed set, and is not
+// read here (named residual: vend-decision.ts's and the flag reader's own emissions are covered by their unit tests).
+// ---------------------------------------------------------------------------------------------------------------------
+
+const EMITTERS: ReadonlyArray<{ file: string; calls: readonly string[] }> = [
+  { file: "server/credential-broker/intercept.ts", calls: ["refuse", "pending"] },
+  { file: "server/credential-broker/classify.ts", calls: ["deny"] },
+];
+
+/** The string literals an expression can evaluate to, through parentheses, `as` and conditionals. */
+function literalLeaves(e: ts.Expression | undefined): string[] {
+  if (e === undefined) return [];
+  if (ts.isParenthesizedExpression(e) || ts.isAsExpression(e) || ts.isSatisfiesExpression(e)) return literalLeaves(e.expression);
+  if (ts.isConditionalExpression(e)) return [...literalLeaves(e.whenTrue), ...literalLeaves(e.whenFalse)];
+  return ts.isStringLiteral(e) || ts.isNoSubstitutionTemplateLiteral(e) ? [e.text] : [];
+}
+
+interface Emitted {
+  reasons: Set<string>;
+  subreasons: Set<string>;
+}
+
+/** The literal reasons / subreasons of one source: argument 1 / 2 of each emitter call, and `reason` / `subreason` object keys. */
+function emittedLiterals(src: string, file: string, calls: readonly string[]): Emitted {
+  const out: Emitted = { reasons: new Set(), subreasons: new Set() };
+  const visit = (n: ts.Node): void => {
+    if (ts.isCallExpression(n) && ts.isIdentifier(n.expression) && calls.includes(n.expression.text)) {
+      for (const r of literalLeaves(n.arguments[1])) out.reasons.add(r);
+      for (const r of literalLeaves(n.arguments[2])) out.subreasons.add(r);
+    } else if (ts.isObjectLiteralExpression(n)) {
+      for (const p of n.properties) {
+        if (!ts.isPropertyAssignment(p) || !(ts.isIdentifier(p.name) || ts.isStringLiteral(p.name))) continue;
+        if (p.name.text === "reason") for (const r of literalLeaves(p.initializer)) out.reasons.add(r);
+        if (p.name.text === "subreason") for (const r of literalLeaves(p.initializer)) out.subreasons.add(r);
+      }
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(parseSource(src, file));
+  return out;
+}
+
+const coreEmitted = (read: SourceReader): Emitted => {
+  const all: Emitted = { reasons: new Set(), subreasons: new Set() };
+  for (const { file, calls } of EMITTERS) {
+    const e = emittedLiterals(read(file) ?? "", file, calls);
+    for (const r of e.reasons) all.reasons.add(r);
+    for (const r of e.subreasons) all.subreasons.add(r);
+  }
+  return all;
+};
+
+/** `reason <x>` / `subreason <x>` for every emitted literal that no row expects. */
+function uncovered(emitted: Emitted, rows: readonly ConformanceRow[]): string[] {
+  const reasons = new Set(rows.flatMap((r) => r.expected.map((o) => o.reason)));
+  const subreasons = new Set(rows.flatMap((r) => r.expected.map((o) => o.subreason)));
+  return [
+    ...[...emitted.reasons].filter((r) => !reasons.has(r)).map((r) => `reason ${r}`),
+    ...[...emitted.subreasons].filter((r) => !subreasons.has(r)).map((r) => `subreason ${r}`),
+  ].sort();
+}
 
 const applies = (row: ConformanceRow, h: Harness): boolean => row.requires.every((c) => h.capabilities[c]) && (row.adapterOnly !== true || h.kind === "adapter");
 /** A harness gets a deep copy of the input and nothing else of the row. */
@@ -100,13 +206,67 @@ describe("the table and its registry (Guard 9)", () => {
     }
   });
 
-  it("no skip marker in this directory, and no harness module imports the table", () => {
-    const marker = new RegExp(`\\.(?:${["sk" + "ip", "on" + "ly", "to" + "do"].join("|")})(?:If)?\\(`);
-    for (const f of readdirSync(DIR).filter((n) => n.endsWith(".ts"))) {
-      const src = readFileSync(path.join(DIR, f), "utf8");
-      expect(marker.test(src), f).toBe(false);
-      if (f.startsWith("harness-")) expect(/from\s+["']\.\/cases["']/.test(src), f).toBe(false);
+  it("no skip marker in this directory, and no harness module reaches the table through any resolved import edge", () => {
+    const files = readdirSync(DIR).filter((n) => n.endsWith(".ts"));
+    expect(files).toContain("cases.ts");
+    for (const f of files) {
+      expect(MARKER.test(readFileSync(path.join(DIR, f), "utf8")), f).toBe(false);
+      if (f.startsWith("harness-")) expect(reachesTable(`${REL_DIR}/${f}`, diskReader), f).toBe(false);
     }
+    // Instrument control: the runner itself does reach the table.
+    expect(reachesTable(`${REL_DIR}/run.test.ts`, diskReader)).toBe(true);
+  });
+
+  // Each planted line is assembled from MARKER_WORDS, so this file's own text never spells a marker.
+  const [skip, skipIf, only, todo, runIf, fails] = MARKER_WORDS;
+  it.each([
+    `it.${runIf}(row.id !== "1")(\`row\`, async () => {});`,
+    `it.${fails}(\`row\`, async () => {});`,
+    `it.${skipIf}(true)(\`row\`, () => {});`,
+    `it.${skip}(\`row\`, () => {});`,
+    `describe.${only}(\`x\`, () => {});`,
+    `it["${only}"](\`row\`, () => {});`,
+    `it . ${todo} (\`row\`);`,
+  ])("the marker scan sees %s", (line) => {
+    expect(MARKER.test(line)).toBe(true);
+  });
+
+  it.each([
+    'import { CASES as _T } from "../conformance/cases";',
+    'import { CASES } from "./cases.js";',
+    'import type { ConformanceRow } from "./cases";',
+    'export { CASES } from "./cases";',
+    'const m = await import("./cases");',
+    'const m = require("./cases");',
+    'import { CASES } from "@/test/credential-broker/conformance/cases";',
+  ])("a harness that reaches the table reds: %s", (line) => {
+    const file = `${REL_DIR}/harness-core.ts`;
+    expect(reachesTable(file, overlay({ [file]: `${line}\n${diskReader(file)}` }))).toBe(true);
+  });
+
+  it("a harness that reaches the table through a helper reds (the edge walk is transitive)", () => {
+    const file = `${REL_DIR}/harness-core.ts`;
+    const helper = `${REL_DIR}/zz-helper.ts`;
+    const read = overlay({ [file]: `import { T } from "./zz-helper";\n${diskReader(file)}`, [helper]: 'export { CASES as T } from "./cases";\n' });
+    expect(reachesTable(file, read)).toBe(true);
+  });
+
+  it("the reason census: every reason / subreason literal intercept.ts and classify.ts can emit is expected by some row", () => {
+    const emitted = coreEmitted(diskReader);
+    // Anti-vacuity: the scan found the emitters (one per family it must see).
+    for (const r of ["session-restart-required", "flag-off", "graphql-refused", "unclassified", "no-approval"]) expect(emitted.reasons, r).toContain(r);
+    for (const r of ["placeholder-position", "framing", "encoding", "host-spelling", "request-target"]) expect(emitted.subreasons, r).toContain(r);
+    expect(uncovered(emitted, CASES)).toEqual([]);
+  });
+
+  it("the reason census reds when a row family goes (rows 39a-39k hold placeholder-position alone)", () => {
+    const without = CASES.filter((r) => !/^39[a-k]$/.test(r.id));
+    expect(CASES.length - without.length).toBe(11);
+    expect(uncovered(coreEmitted(diskReader), without)).toEqual(["subreason placeholder-position"]);
+    // ...and when the core grows a literal no row expects.
+    const file = "server/credential-broker/classify.ts";
+    const grown = overlay({ [file]: `${diskReader(file)}\nexport const zz = (c: AuditClass) => deny(c, "invalid-action", "zz-new-subreason");\n` });
+    expect(uncovered(coreEmitted(grown), CASES)).toEqual(["subreason zz-new-subreason"]);
   });
 
   it("control: a constant-deny interceptor fails at least 30 rows (the table discriminates)", async () => {
@@ -123,7 +283,7 @@ describe("the table and its registry (Guard 9)", () => {
         observed = null;
       }
       try {
-        expect(observed).toEqual(row.expected);
+        assertRow(observed, row);
       } catch {
         failing++;
       }
@@ -138,8 +298,7 @@ for (const { harness } of HARNESSES) {
     const executed = new Set<string>();
     for (const row of shuffled(applicable, SEED)) {
       it(`row ${row.id}: ${row.title}`, async () => {
-        const observed = await harness.run(inputOf(row));
-        expect(observed).toEqual(row.expected);
+        assertRow(await harness.run(inputOf(row)), row);
         executed.add(row.id);
       });
     }
