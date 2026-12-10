@@ -24,5 +24,6 @@ cto_spawns=2
 - constraint: do not touch .claude/worktrees/feat-9294-rotation-prep.
 - constraint: Every subagent you spawn uses model sonnet (operator instruction).
 - constraint: No production writes in this PR.
+- ci-is-the-gate: can we rely on CI only here given the machine is contended
 
 run_health_dir: .soleur/runs/feat-one-shot-9294-rotation-runbook-filter-adr241-addendum-20261210T092443Z
