@@ -152,7 +152,7 @@ logs:
   where: CI job log of the test check
   retention: GitHub Actions default retention
 discoverability_test:
-  command: "grep -oF \"token_expires_at=|::error'\" knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md"
+  command: "grep -oE \"token_expires_at=.::error'\" knowledge-base/engineering/operations/runbooks/cloudflare-service-token-rotation.md"
   expected_output: "token_expires_at=|::error'"
 ```
 
