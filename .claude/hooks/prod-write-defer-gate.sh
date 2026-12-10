@@ -428,9 +428,19 @@ if [[ "$IS_SUBAGENT" == 1 ]]; then
     echo '{}'
     exit 0
   fi
+  # The incident row names the denying agent so the lead can count a second
+  # deny from the same agent by machine (AN-01). Telemetry only: the decision
+  # above is already made. Each value is charset-checked; anything else
+  # (a failed read, a non-string, an odd byte) is recorded as "invalid".
+  SA_ID="" SA_TYPE=""
+  IFS=$'\t' read -r SA_ID SA_TYPE < <(printf '%s' "$INPUT" | jq -r '[(.agent_id | if type == "string" then . else "" end), (.agent_type // "" | if type == "string" then . else "" end)] | @tsv' 2>/dev/null) || true
+  [[ "$SA_ID" =~ ^[A-Za-z0-9_-]{1,64}$ ]] || SA_ID="invalid"
+  if [[ -z "$SA_TYPE" ]]; then SA_TYPE="none"; elif [[ ! "$SA_TYPE" =~ ^[A-Za-z0-9_:-]{1,64}$ ]]; then SA_TYPE="invalid"; fi
   emit_incident "$MATCHED_RULE" "deny" \
     "F2 defer-gate subagent deny: $MATCHED_RULE_PROSE" \
-    "$CMD_SNIPPET" "PreToolUse" "deny_subagent"
+    "$CMD_SNIPPET" "PreToolUse" "deny_subagent" "$SA_ID" "$SA_TYPE"
+  # One copy of the reason: the jq-failure fallback reuses it (MATCHED_RULE is
+  # a fixed rule id, so the value needs no JSON escaping).
   SUBAGENT_REASON="$MATCHED_RULE: a subagent cannot run or approve a production write. Do not retry this command in any form. Return the exact command to the lead and stop."
   jq -n --arg r "$SUBAGENT_REASON" '{
     hookSpecificOutput: {
@@ -439,7 +449,7 @@ if [[ "$IS_SUBAGENT" == 1 ]]; then
       permissionDecisionReason: $r
     }
   }' 2>/dev/null \
-    || printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"prod-write-defer-gate: a subagent cannot run or approve a production write. Do not retry this command in any form. Return the exact command to the lead and stop."}}'
+    || printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"%s"}}\n' "$SUBAGENT_REASON"
   exit 0
 fi
 

@@ -12,8 +12,9 @@
 # After the seal, sealed, completed_at, status, goto_count, tally_show, unclosed_phases and
 # phases[] keep the first seal's values: a --phase write goes into the open resumes[-1].phases
 # (opening an entry when none is open), a later terminal --seal sets that entry's resealed_at
-# and status, and a post-seal failed/budget-capped emit also appends an errors[] row tagged
-# with resume and status. The first seal records unclosed_phases (non-terminal phase names).
+# and status, and a post-seal failed/budget-capped emit also appends ONE errors[] row tagged
+# with resume and status (an identical re-emit, or a message-less one whose resume already
+# holds a row with that status, adds none). The first seal records unclosed_phases (non-terminal phase names).
 # Storage is under .soleur/runs/<run-id>/ (gitignored). Emission failures are non-fatal: the
 # script exits 0 on best-effort write errors after printing a warning to stderr.
 set -u
@@ -230,8 +231,24 @@ if phase and was_sealed:
 clean_err = ""
 if err:
     clean_err = SECRET_RE.sub("[REDACTED]", err)
-    clean_err = re.sub(r"[\x00-\x1f\x7f\u2028\u2029]", " ", clean_err)[:512]
+    clean_err = re.sub(r"[\x00-\x1f\x7f\u0085\u2028\u2029]", " ", clean_err)[:512]
 top_err = None
+
+# A post-seal failure records ONE errors[] row per resume, not one per emit (DIG-E1): an
+# identical re-emit (same resume, status, phase and message) adds nothing, and an emit with no
+# --error adds nothing when that resume already holds a row with its status (and its phase,
+# when --phase names one).
+post_seal_fail = was_sealed and status in ("failed", "budget-capped")
+def post_seal_dup(resume, phase_name, msg):
+    for e in data["errors"]:
+        if not isinstance(e, dict) or e.get("resume") != resume or e.get("status") != status:
+            continue
+        if msg is None:
+            if phase_name is None or e.get("phase") == phase_name:
+                return True
+        elif e.get("phase") == phase_name and e.get("msg") == msg:
+            return True
+    return False
 
 if phase:
     entry = None
@@ -249,7 +266,9 @@ if phase:
         entry.pop("ended_at", None)
         if "started_at" not in entry:
             entry["started_at"] = now
-    if err:
+    if err and post_seal_fail and post_seal_dup(resume_index, phase, clean_err):
+        top_err = {}  # already recorded for this resume: no second row
+    elif err:
         entry.setdefault("errors", []).append({"at": now, "msg": clean_err})
         top_err = {"phase": phase, "at": now, "msg": clean_err}
         if resume_index is not None:
@@ -301,15 +320,18 @@ if (not was_sealed) and seal and status in terminal:
 # A post-seal failed/budget-capped emit (with or without --seal, with or without --phase)
 # must reach the readers: the top-level status keeps the first seal's value, so the failure
 # lands in errors[] (which triage-session counts) tagged with its resume index and status.
-if was_sealed and status in ("failed", "budget-capped"):
+if post_seal_fail:
     if resume_index is None:
         resume_index = open_resume()
     if top_err is None:
-        top_err = {"at": now, "msg": clean_err or ("resume ended %s" % status), "resume": resume_index}
-        if phase:
-            top_err["phase"] = phase
-        data["errors"].append(top_err)
-    top_err["status"] = status
+        msg = clean_err or ("resume ended %s" % status)
+        if not post_seal_dup(resume_index, phase or None, clean_err or None):
+            top_err = {"at": now, "msg": msg, "resume": resume_index}
+            if phase:
+                top_err["phase"] = phase
+            data["errors"].append(top_err)
+    if top_err:
+        top_err["status"] = status
 if was_sealed and seal and status in terminal:
     resumes = data.get("resumes")
     if isinstance(resumes, list) and resumes and isinstance(resumes[-1], dict) and "resealed_at" not in resumes[-1]:

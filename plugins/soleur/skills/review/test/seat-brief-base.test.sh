@@ -16,6 +16,8 @@
 #   delete item 4 (output bound)                        B-items + B-output
 #   indent-neuter the abort reply into a code span      B-abort
 #   reword the gate's SUBAGENT_REASON (or item 3 quote) P-deny (P-deny-mut runs it on a copy)
+#   keep the quote only in a trailing comment            P-deny (P-deny-cmt)
+#   add a second literal copy of the deny reason         P-deny-one (P-deny-one-mut)
 # Harness rows: the same checker on an EMPTY file fails every pin (not a vacuous pass), and on the
 # template with trailing whitespace added to every pinned line passes every pin.
 #
@@ -137,11 +139,19 @@ deny_reason_quote() {
   stripped "$1" | awk 'index($0, "A deny saying `") == 1' | sed -nE 's/^A deny saying `([^`]+)`.*$/\1/p'
 }
 subagent_reason_line() { grep -E '^[[:space:]]*SUBAGENT_REASON=' "$1"; }
-deny_parity() { # <template> <gate> -> 0 when the quote is non-empty and inside the ONE assignment
-  local q a
+# subagent_reason_value <gate> -> the double-quoted VALUE of that assignment only (a trailing
+# comment on the line cannot satisfy the parity check).
+subagent_reason_value() { subagent_reason_line "$1" | sed -nE 's/^[[:space:]]*SUBAGENT_REASON="([^"]*)".*$/\1/p'; }
+# reason_copies <gate> -> non-comment gate lines that carry deny-reason prose. The gate keeps ONE
+# copy (the assignment; the jq-failure fallback reuses it), so a second literal copy, divergent or
+# not, makes this 2 and reds P-deny-one.
+reason_copies() { grep -vE '^[[:space:]]*#' "$1" | grep -ciE 'a subagent (cannot|may not|must not)|production write'; }
+deny_parity() { # <template> <gate> -> 0 when the quote is non-empty and inside the ONE assignment's value
+  local q a v
   q="$(deny_reason_quote "$1")"
   a="$(subagent_reason_line "$2")"
-  [[ -n "$q" && "$(grep -c . <<<"$a")" -eq 1 && "$a" == *"$q"* ]]
+  v="$(subagent_reason_value "$2")"
+  [[ -n "$q" && "$(grep -c . <<<"$a")" -eq 1 && "$v" == *"$q"* ]]
 }
 GATE="$(cd "${DIR}/../../../../.." && pwd)/.claude/hooks/prod-write-defer-gate.sh"
 [[ -f "$GATE" ]] || { printf '\n[FATAL] prod-write gate missing at %s\n' "$GATE" >&2; exit 1; }
@@ -151,6 +161,14 @@ assert "P-deny item 3's quoted deny text appears in the gate's one SUBAGENT_REAS
 sed -E 's/(SUBAGENT_REASON="[^"]*)a subagent cannot run/\1a subagent may not run/' "$GATE" > "$T/gate-mut.sh"
 assert "P-deny-mut a reworded gate reason reds the parity check" \
   '[[ "$(subagent_reason_line "$T/gate-mut.sh")" == *"a subagent may not run"* ]] && ! deny_parity "$TEMPLATE" "$T/gate-mut.sh"'
+sed -E 's/^([[:space:]]*SUBAGENT_REASON="[^"]*")$/\1 # a subagent cannot run or approve a production write/; s/(SUBAGENT_REASON="[^"]*)a subagent cannot run/\1a subagent may not run/' "$GATE" > "$T/gate-mut-comment.sh"
+assert "P-deny-cmt a quote held only in a trailing comment on the assignment reds parity" \
+  '[[ "$(subagent_reason_line "$T/gate-mut-comment.sh")" == *"# a subagent cannot run"* ]] && ! deny_parity "$TEMPLATE" "$T/gate-mut-comment.sh"'
+assert "P-deny-one the gate carries exactly one copy of the subagent deny reason (the fallback reuses it)" \
+  '[[ "$(reason_copies "$GATE")" -eq 1 ]]' "copies=$(reason_copies "$GATE")"
+{ cat "$GATE"; printf '%s\n' "  printf '%s' '{\"permissionDecisionReason\":\"prod-write-defer-gate: a subagent may not run a production write.\"}'"; } > "$T/gate-mut-copy.sh"
+assert "P-deny-one-mut a second, divergent reason copy reds the one-copy check" \
+  '[[ "$(reason_copies "$T/gate-mut-copy.sh")" -eq 2 ]]'
 
 # ── Harness: an empty file fails EVERY pin ──────────────────────────────────────────────────────
 : > "$T/empty.md"
@@ -204,7 +222,7 @@ if [[ $((passes + fails)) -ne "$CASES" ]]; then
 fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ──────────────────────────────
-SEATBRIEF_MIN_ASSERTIONS=29
+SEATBRIEF_MIN_ASSERTIONS=32
 if (( CASES < SEATBRIEF_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$SEATBRIEF_MIN_ASSERTIONS" >&2

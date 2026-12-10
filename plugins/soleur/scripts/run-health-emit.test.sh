@@ -494,9 +494,72 @@ else
   fail "a post-seal failed phase write without --error appends a resume errors[] row" "$(head -c 800 "$R35/run_health.json")"
 fi
 
+# errors_len <run-dir> -> the number of top-level errors[] rows.
+errors_len() { python3 -c "import json,sys; print(len(json.load(open(sys.argv[1])).get('errors') or []))" "$1/run_health.json" 2>/dev/null; }
+# Case 36 (DIG-E1 repro B): one post-seal failure is one errors[] row. A failed phase write
+# with --error, then a message-less failed reseal of the same resume, adds no second row.
+R36="$TMP/run-resume-one-row"
+bash "$SUT" --run-dir "$R36" --status completed --seal 2>/dev/null
+bash "$SUT" --run-dir "$R36" --phase review --status failed --error "review seat crashed" 2>/dev/null
+bash "$SUT" --run-dir "$R36" --status failed --seal 2>/dev/null
+if python3 -c "import json,sys
+d=json.load(open(sys.argv[1])); e=d.get('errors') or []
+ok = (len(e)==1 and e[0].get('msg')=='review seat crashed' and e[0].get('resume')==0 and e[0].get('status')=='failed')
+sys.exit(0 if ok else 1)" "$R36/run_health.json" 2>/dev/null; then
+  pass "one post-seal failure (phase --error, then a failed reseal) writes one errors[] row"
+else
+  fail "one post-seal failure (phase --error, then a failed reseal) writes one errors[] row" "$(head -c 800 "$R36/run_health.json")"
+fi
+# Case 37 (DIG-E1 repro B2): an identical post-seal re-emit in the same resume adds nothing,
+# with or without --error; a DIFFERENT message in the same resume is still recorded.
+R37="$TMP/run-resume-reemit"
+bash "$SUT" --run-dir "$R37" --status completed --seal 2>/dev/null
+bash "$SUT" --run-dir "$R37" --phase review --status failed 2>/dev/null
+bash "$SUT" --run-dir "$R37" --phase review --status failed 2>/dev/null
+if [[ "$(errors_len "$R37")" == 1 ]]; then
+  pass "an identical message-less post-seal failed re-emit adds no second row"
+else
+  fail "an identical message-less post-seal failed re-emit adds no second row" "$(head -c 800 "$R37/run_health.json")"
+fi
+R37b="$TMP/run-resume-reemit-err"
+bash "$SUT" --run-dir "$R37b" --status completed --seal 2>/dev/null
+bash "$SUT" --run-dir "$R37b" --phase fix --status failed --error "fix round crashed" 2>/dev/null
+bash "$SUT" --run-dir "$R37b" --phase fix --status failed --error "fix round crashed" 2>/dev/null
+if [[ "$(errors_len "$R37b")" == 1 ]]; then
+  pass "an identical post-seal failed re-emit with --error adds no second row"
+else
+  fail "an identical post-seal failed re-emit with --error adds no second row" "$(head -c 800 "$R37b/run_health.json")"
+fi
+bash "$SUT" --run-dir "$R37b" --phase fix --status failed --error "fix round crashed again" 2>/dev/null
+if [[ "$(errors_len "$R37b")" == 2 ]]; then
+  pass "a different post-seal error message in the same resume is still recorded"
+else
+  fail "a different post-seal error message in the same resume is still recorded" "$(head -c 800 "$R37b/run_health.json")"
+fi
+# Case 38 (PRS-E3 / SS-E6): --error text holding U+2028, U+2029 and U+0085 is stored with
+# each replaced by a space. The characters are built from escapes, never typed literally
+# (cq-regex-unicode-separators-escape-only), and a control proves the input holds them.
+R38="$TMP/run-separators"
+SEP_ERR="$(printf 'a\xe2\x80\xa8b\xe2\x80\xa9c\xc2\x85d')"
+if printf '%s' "$SEP_ERR" | python3 -c "import sys; s=sys.stdin.buffer.read().decode('utf-8'); sys.exit(0 if all(chr(c) in s for c in (0x2028, 0x2029, 0x85)) else 1)"; then
+  pass "control: the separator fixture holds U+2028, U+2029 and U+0085"
+else
+  fail "control: the separator fixture holds U+2028, U+2029 and U+0085"
+fi
+bash "$SUT" --run-dir "$R38" --phase review --status failed --error "$SEP_ERR" 2>/dev/null
+if python3 -c "import json,sys
+d=json.load(open(sys.argv[1], encoding='utf-8')); e=d.get('errors') or [{}]
+m=e[0].get('msg') or ''
+ok = m=='a b c d' and not any(chr(c) in m for c in (0x2028, 0x2029, 0x85))
+sys.exit(0 if ok else 1)" "$R38/run_health.json" 2>/dev/null; then
+  pass "errors[].msg carries no U+2028, U+2029 or U+0085 (each becomes a space)"
+else
+  fail "errors[].msg carries no U+2028, U+2029 or U+0085 (each becomes a space)" "$(head -c 400 "$R38/run_health.json")"
+fi
+
 echo "passes=$passes fails=$fails"
-# 47 is every pass() that remains after instrument_self_test restores its
-# counters: 6 refuse_phase labels plus 41 other sites (cases 28-33 add 8,
-# cases 34-35 add 3). Deleting a site fails.
-[[ "$passes" -eq 47 ]]
+# 53 is every pass() that remains after instrument_self_test restores its
+# counters: 6 refuse_phase labels plus 47 other sites (cases 28-33 add 8,
+# cases 34-35 add 3, cases 36-38 add 6). Deleting a site fails.
+[[ "$passes" -eq 53 ]]
 [[ "$fails" -eq 0 ]]

@@ -728,6 +728,9 @@ sa_run() {
   SA_KIND="$(jq -rs 'map(.kind) | join(",")' "$j" 2>/dev/null)"; [[ -n "$SA_KIND" ]] || SA_KIND=none
   SA_EVT="$(jq -rs 'map(.event_type) | join(",")' "$j" 2>/dev/null)"; [[ -n "$SA_EVT" ]] || SA_EVT=none
   SA_RULE="$(jq -rs '.[0].rule_id // ""' "$j" 2>/dev/null)"
+  SA_AID="$(jq -rs '.[0].agent_id // "absent"' "$j" 2>/dev/null)"
+  SA_ATY="$(jq -rs '.[0].agent_type // "absent"' "$j" 2>/dev/null)"
+  SA_KEYS="$(jq -rs '.[0] | keys | join(",")' "$j" 2>/dev/null)"
   a=changed; cmp -s "$inc/approvals.before" "$inc/.claude/logs/approvals.jsonl" && a=same
   SA_APPR="$a"
 }
@@ -740,7 +743,7 @@ sa_ok() {
     echo "PASS: $label"; PASS=$((PASS + 1))
   else
     echo "FAIL: $label"
-    echo "  dec=$SA_DEC ndocs=$SA_NDOCS kind=$SA_KIND evt=$SA_EVT rule=$SA_RULE approvals=$SA_APPR"
+    echo "  dec=$SA_DEC ndocs=$SA_NDOCS kind=$SA_KIND evt=$SA_EVT rule=$SA_RULE approvals=$SA_APPR agent_id=$SA_AID agent_type=$SA_ATY keys=$SA_KEYS"
     echo "  reason=${SA_REASON:0:240}"
     FAIL=$((FAIL + 1))
   fi
@@ -756,10 +759,22 @@ if [[ "$SA_REASON" != *"Write tool"* && -n "$SA_REASON" ]]; then sa_ok "S1 deny 
 if [[ "$SA_APPR" == same ]]; then sa_ok "S1 a deny writes no approvals.jsonl row (byte-unchanged)" 0; else sa_ok "S1 a deny writes no approvals.jsonl row (byte-unchanged)" 1; fi
 # S4 — the incident row for S1.
 if [[ "$SA_EVT" == deny && "$SA_KIND" == deny_subagent && "$SA_RULE" == prod-write-defer-terraform-apply ]]; then sa_ok "S4 S1's incident row: event_type=deny kind=deny_subagent" 0; else sa_ok "S4 S1's incident row: event_type=deny kind=deny_subagent" 1; fi
+# S4b (AN-01) — the deny_subagent row names the agent, so a second deny from the
+# same agent is countable by machine. No agent_type in the envelope -> "none".
+if [[ "$SA_AID" == TEST-FIXTURE-NOT-REAL-agent-1 && "$SA_ATY" == none ]]; then sa_ok "S4b deny_subagent row carries agent_id from the envelope (agent_type=none)" 0; else sa_ok "S4b deny_subagent row carries agent_id from the envelope (agent_type=none)" 1; fi
+SA_LEGACY_KEYS="command_snippet,event_type,kind,rule_id,rule_text_prefix,schema,timestamp"
 
 # S2 — the same command with no agent_id: the operator path is unchanged.
 sa_run enforce "$(make_payload "$SA_S1_CMD")"
 if [[ "$SA_DEC" == defer && "$SA_KIND" == defer_requested && "$SA_APPR" == changed ]]; then sa_ok "S2/S4 same command, no agent_id -> defer, kind=defer_requested, approval row appended" 0; else sa_ok "S2/S4 same command, no agent_id -> defer, kind=defer_requested, approval row appended" 1; fi
+if [[ "$SA_KEYS" == "$SA_LEGACY_KEYS" ]]; then sa_ok "S4c main-session defer row keeps the legacy key set (no agent fields)" 0; else sa_ok "S4c main-session defer row keeps the legacy key set (no agent fields)" 1; fi
+
+# S4d — agent_type is recorded (colons allowed); an agent_id outside the
+# charset is recorded as "invalid", and the decision is still deny.
+sa_run enforce "$(sa_payload "terraform apply" '"TEST FIXTURE;NOT-REAL"' | jq -c '. + {agent_type: "soleur:engineering:review:TEST-FIXTURE-NOT-REAL"}')"
+if [[ "$SA_DEC" == deny && "$SA_AID" == invalid && "$SA_ATY" == "soleur:engineering:review:TEST-FIXTURE-NOT-REAL" ]]; then sa_ok "S4d off-charset agent_id -> agent_id=invalid, agent_type kept, still deny" 0; else sa_ok "S4d off-charset agent_id -> agent_id=invalid, agent_type kept, still deny" 1; fi
+sa_run enforce "$(sa_payload "terraform apply" '"TEST-FIXTURE-NOT-REAL-agent-4e"' | jq -c '. + {agent_type: "bad type\nline"}')"
+if [[ "$SA_DEC" == deny && "$SA_AID" == TEST-FIXTURE-NOT-REAL-agent-4e && "$SA_ATY" == invalid ]]; then sa_ok "S4e off-charset agent_type -> agent_type=invalid, agent_id kept" 0; else sa_ok "S4e off-charset agent_type -> agent_type=invalid, agent_id kept" 1; fi
 
 # S3 — git push to main from a subagent.
 sa_run enforce "$(sa_payload "git push origin main" '"TEST-FIXTURE-NOT-REAL-agent-3"')"
@@ -769,10 +784,12 @@ if [[ "$SA_DEC" == deny && "$SA_REASON" == "prod-write-defer-git-push-main${SA_T
 # must-PASS non-canonical input (an unrelated extra key).
 sa_run enforce "$(make_payload "terraform apply" | jq -c '. + {agent_type: "TEST-FIXTURE-NOT-REAL-type"}')"
 if [[ "$SA_DEC" == defer && "$SA_KIND" == defer_requested ]]; then sa_ok "S5 agent_type set, agent_id absent -> defer" 0; else sa_ok "S5 agent_type set, agent_id absent -> defer" 1; fi
+if [[ "$SA_KEYS" == "$SA_LEGACY_KEYS" ]]; then sa_ok "S5b --agent main-session row keeps the legacy key set" 0; else sa_ok "S5b --agent main-session row keeps the legacy key set" 1; fi
 
 # S6 — agent_id present but not a string: fail closed (ADR-156).
 sa_run enforce "$(sa_payload "terraform apply" '42')"
 if [[ "$SA_DEC" == deny && "$SA_KIND" == deny_subagent ]]; then sa_ok "S6 agent_id a number -> deny" 0; else sa_ok "S6 agent_id a number -> deny" 1; fi
+if [[ "$SA_AID" == invalid ]]; then sa_ok "S6 a non-string agent_id is recorded as agent_id=invalid" 0; else sa_ok "S6 a non-string agent_id is recorded as agent_id=invalid" 1; fi
 sa_run enforce "$(sa_payload "terraform apply" '{"id":"TEST-FIXTURE-NOT-REAL"}')"
 if [[ "$SA_DEC" == deny && "$SA_KIND" == deny_subagent ]]; then sa_ok "S6 agent_id an object -> deny" 0; else sa_ok "S6 agent_id an object -> deny" 1; fi
 
@@ -781,20 +798,35 @@ sa_run enforce "$(sa_payload "terraform apply" '""')"
 if [[ "$SA_DEC" == defer && "$SA_KIND" == defer_requested ]]; then sa_ok "S6b agent_id empty string -> defer (top-level)" 0; else sa_ok "S6b agent_id empty string -> defer (top-level)" 1; fi
 
 # S6c / S6d — the local jq read of agent_id fails. The stub fails ONLY when its
-# filter mentions agent_id and passes every other call to the real jq (the hook
-# runs jq several times before this read).
+# filter READS agent_id (`.agent_id`) and passes every other call to the real jq
+# (the hook runs jq several times before this read, and the incident writer's
+# filter names an `agent_id:` output key, which must still succeed).
 SA_REAL_JQ="$(command -v jq)"
 mkdir -p "$SA_SB/jqstub"
 cat > "$SA_SB/jqstub/jq" <<STUB
 #!/usr/bin/env bash
-for a in "\$@"; do [[ "\$a" == *agent_id* ]] && exit 5; done
+for a in "\$@"; do [[ "\$a" == *.agent_id* ]] && exit 5; done
 exec "$SA_REAL_JQ" "\$@"
 STUB
 chmod +x "$SA_SB/jqstub/jq"
-sa_stub_rc=0; PATH="$SA_SB/jqstub:$PATH" jq -n '{agent_id:1}' >/dev/null 2>&1 || sa_stub_rc=$?
+sa_stub_rc=0; PATH="$SA_SB/jqstub:$PATH" jq -n '{} | .agent_id' >/dev/null 2>&1 || sa_stub_rc=$?
 if [[ "$sa_stub_rc" == 5 ]]; then sa_ok "S6c harness: the jq stub refuses an agent_id filter (rc=$sa_stub_rc)" 0; else sa_ok "S6c harness: the jq stub refuses an agent_id filter (rc=$sa_stub_rc)" 1; fi
 sa_run enforce "$(sa_payload "terraform apply" '"TEST-FIXTURE-NOT-REAL-agent-6c"')" PATH="$SA_SB/jqstub:$PATH"
 if [[ "$SA_DEC" == deny && "$SA_REASON" == "prod-write-defer-terraform-apply${SA_TAIL}" ]]; then sa_ok "S6c failed agent_id read -> deny with the subagent reason" 0; else sa_ok "S6c failed agent_id read -> deny with the subagent reason" 1; fi
+if [[ "$SA_KIND" == deny_subagent && "$SA_AID" == invalid ]]; then sa_ok "S6c failed agent_id read -> incident row agent_id=invalid" 0; else sa_ok "S6c failed agent_id read -> incident row agent_id=invalid" 1; fi
+
+# S6f (AN-05) — the deny document's jq fails: the printf fallback reuses the one
+# SUBAGENT_REASON, so the reason is byte-identical to the jq path (the old
+# fallback carried its own copy headed `prod-write-defer-gate:`).
+mkdir -p "$SA_SB/jqstub2"
+cat > "$SA_SB/jqstub2/jq" <<STUB
+#!/usr/bin/env bash
+for a in "\$@"; do [[ "\$a" == *"a subagent cannot run"* ]] && exit 5; done
+exec "$SA_REAL_JQ" "\$@"
+STUB
+chmod +x "$SA_SB/jqstub2/jq"
+sa_run enforce "$(sa_payload "terraform apply" '"TEST-FIXTURE-NOT-REAL-agent-6f"')" PATH="$SA_SB/jqstub2:$PATH"
+if [[ "$SA_DEC" == deny && "$SA_NDOCS" == 1 && "$SA_REASON" == "prod-write-defer-terraform-apply${SA_TAIL}" ]]; then sa_ok "S6f deny-document jq fails -> printf fallback sends the same exact reason" 0; else sa_ok "S6f deny-document jq fails -> printf fallback sends the same exact reason" 1; fi
 sa_run enforce "$(make_payload "terraform apply")" PATH="$SA_SB/jqstub:$PATH"
 if [[ "$SA_DEC" == defer ]]; then sa_ok "S6d control: same stub, no subagent envelope -> defer" 0; else sa_ok "S6d control: same stub, no subagent envelope -> defer" 1; fi
 
@@ -806,6 +838,7 @@ if [[ "$SA_DEC" == deny && "$SA_KIND" == deny_subagent ]]; then sa_ok "S6e escap
 # S7 — dry-run + subagent: allow, logged as would_deny_subagent.
 sa_run dry "$(sa_payload "terraform apply" '"TEST-FIXTURE-NOT-REAL-agent-7"')"
 if [[ "$SA_DEC" == allow && "$SA_KIND" == would_deny_subagent && "$SA_OUT" == "{}" ]]; then sa_ok "S7 SOLEUR_DEFER_DRYRUN=1 + subagent -> {} and kind=would_deny_subagent" 0; else sa_ok "S7 SOLEUR_DEFER_DRYRUN=1 + subagent -> {} and kind=would_deny_subagent" 1; fi
+if [[ "$SA_KEYS" == "$SA_LEGACY_KEYS" ]]; then sa_ok "S7b would_deny_subagent row keeps the legacy key set (only deny_subagent gains agent fields)" 0; else sa_ok "S7b would_deny_subagent row keeps the legacy key set (only deny_subagent gains agent fields)" 1; fi
 
 # S8 — the operator-ack rule's PTY-wrapped form: exactly ONE JSON document (the
 # opack EXIT trap prints a second deny unless OPACK_DECIDED=1 is set first).
@@ -835,9 +868,10 @@ rm -rf "$SA_SB"
 # Anti-vacuity floor for the whole suite. Reports directly (printf + exit),
 # never through the counters it backstops. 257 = the 222 rows before ja-wf-02
 # + 14 Tier W widened-spelling rows + 21 Tier S subagent rows (C16/C23 flipped
-# in place). Bump it in the same commit that adds rows.
-if [[ "$TOTAL" -lt 257 ]]; then
-  printf 'FAIL: anti-vacuity floor: only %s assertions ran, floor is 257\n' "$TOTAL"
+# in place) + 9 AN-01/AN-05 rows (S4b-S4e, S5b, S6 id, S6c id, S6f, S7b).
+# Bump it in the same commit that adds rows.
+if [[ "$TOTAL" -lt 266 ]]; then
+  printf 'FAIL: anti-vacuity floor: only %s assertions ran, floor is 266\n' "$TOTAL"
   exit 1
 fi
 

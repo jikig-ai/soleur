@@ -16,7 +16,7 @@ gh label create code-review --description "Finding from code review" --color 0E8
 
 ## Issue Body Template
 
-The body is written to a temporary file and passed via `--body-file` to avoid `$()` command substitution permission prompts and handle arbitrary markdown safely.
+The body is written to the run-dir file named below and passed via `--body-file` to avoid `$()` command substitution permission prompts and handle arbitrary markdown safely.
 
 **Template content (write with the Write tool to `<worktree>/.soleur/runs/<run>/review-finding-NNN.md`, per item 1 of [issue-filing-checklist.md](issue-filing-checklist.md)):**
 

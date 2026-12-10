@@ -175,6 +175,30 @@ fi
 rm -rf "$ROOT"
 
 # ------------------------------------------------------------------------
+# Test 5b: slots 7-8 (agent_id, agent_type) add two keys only when slot 7 is
+# set (AN-01: the deny_subagent row names the agent); a 6-arg row keeps the
+# legacy key set exactly.
+# ------------------------------------------------------------------------
+echo "Test 5b: agent_id/agent_type slots are additive-optional"
+ROOT=$(make_root); ROOTS+=("$ROOT")
+ACTIVE="$ROOT/.claude/.rule-incidents.jsonl"
+(
+  # shellcheck source=/dev/null
+  source "$LIB"
+  INCIDENTS_REPO_ROOT="$ROOT" \
+    emit_incident "hr-test-8arg" "deny" "prefix" "cmd" "PreToolUse" "deny_subagent" "TEST-FIXTURE-NOT-REAL-agent" "soleur:TEST-FIXTURE"
+  INCIDENTS_REPO_ROOT="$ROOT" \
+    emit_incident "hr-test-6arg" "deny" "prefix" "cmd" "PreToolUse" "would_defer"
+)
+if jq -e 'select(.rule_id == "hr-test-8arg") | .agent_id == "TEST-FIXTURE-NOT-REAL-agent" and .agent_type == "soleur:TEST-FIXTURE"' "$ACTIVE" >/dev/null 2>&1 \
+  && jq -e 'select(.rule_id == "hr-test-6arg") | (keys | join(",")) == "command_snippet,event_type,kind,rule_id,rule_text_prefix,schema,timestamp"' "$ACTIVE" >/dev/null 2>&1; then
+  pass "8-arg call → agent fields; 6-arg call → legacy key set"
+else
+  fail "agent slots wrong (lines: $(jq -c . "$ACTIVE" | tr '\n' ' '))"
+fi
+rm -rf "$ROOT"
+
+# ------------------------------------------------------------------------
 # Test 6: 6-arg call emits kind explicitly + null-kind predicate falls through
 # ------------------------------------------------------------------------
 echo "Test 6: 6-arg call emits kind; null-kind predicate falls through"
