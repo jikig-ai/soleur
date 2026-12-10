@@ -92,6 +92,11 @@ Panel: 2 design seats + 9 seats + structural map. CI reds fixed in `308b758ce6`.
   sender/reader parity, port 20241 parity, tftest lock regex, unit hardening, `dport 7844` anchor, guard 3 text.
 - [x] R10 File (#13913 egress lint; #13914 operator-local apply; #13915 boot-verify poweroff): (F) egress lint refuses unparsed statement forms; (E) the operator-local apply and boot-verify
   poweroff routes the guard cannot cover.
+- [x] R11 CI reds on 994e0eba41 (`29e52814ef`): repo-global censuses the new constructs entered (encryption ledger, trap
+  high-water, Sentry destroy-filter scope, bastion push-filter shape, root-key remote-state, web-1 ratchet, cutover D5,
+  credential-guard association map, workflow byte budget, R2 shrink list). Learning:
+  `knowledge-base/project/learnings/2026-12-10-every-new-kind-of-construct-i-added-entered-a-census-i-never-ran.md`;
+  filed #13927 (context-reviewed-gate merge exemption); luks-monitor-install bound timeouts are #13796, not this PR.
 
 ## C-b (flip, after C-a merges)
 
