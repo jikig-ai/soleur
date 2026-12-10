@@ -66,6 +66,12 @@ case "$T" in
   *) printf '[FATAL] scratch dir not absolute: %s\n' "$T" >&2; exit 2 ;;
 esac
 trap 'rm -rf "$T"' EXIT
+# Incident sandbox (incident-sandbox-coverage.test.sh C1): this suite reaches an incident emitter, so
+# its writes go to a scratch ledger, never the operator's live one. Sourced AFTER the EXIT trap above
+# so the helper composes over it instead of being replaced by it (#8659).
+REPO_ROOT="$(cd "${DIR}/../../../../.." && pwd)"
+# shellcheck source=../../../../../.claude/hooks/lib/test-incident-sandbox.sh
+source "$REPO_ROOT/.claude/hooks/lib/test-incident-sandbox.sh"
 
 # id|anchor|whole line. The anchor is the line's opening words: every stripped line that starts
 # with it is counted.
