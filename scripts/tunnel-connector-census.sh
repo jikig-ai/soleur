@@ -51,7 +51,9 @@
 #                         (mirrors census_unavailable's posture)
 #   version_floor_invalid the floor constant itself does not parse — the detector refuses to
 #                         silently pass on a broken guard
-set -euo pipefail
+if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
+  set -euo pipefail
+fi
 
 # The Cloudflare account the `soleur-web-platform` tunnel lives on since ADR-329's tunnel phase ran
 # (#12937; the #12931 migration moved it, PR #12958): the zone-owning Soleur account. It is a literal and not

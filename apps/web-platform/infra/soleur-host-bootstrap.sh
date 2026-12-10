@@ -68,6 +68,7 @@ _sentry_emit() {
 
 emit_fail() {
   trap - EXIT
+  [ -z "${CFPQ_TMP:-}" ] || rm -f "$CFPQ_TMP" 2>/dev/null || true
   _sentry_emit "$(printf '{"message":"soleur-host-bootstrap failed","level":"fatal","tags":{"stage":"%s","failed_file":"%s","host_id":"%s"}}' "$STAGE" "$FAILED_FILE" "$HOST_ID")"
   exit 1
 }
@@ -328,6 +329,10 @@ cat > /usr/local/bin/soleur-boot-emit <<'EMITEOF'
                   -e 's#github_pat_[A-Za-z0-9._~+/=-]\{20,\}#REDACTED_GH#g' \
                 -e 's#://[A-Za-z0-9._%+-]\{1,\}:[^@/[:space:]]\{1,\}@#://REDACTED@#g' \
                 -e 's/[Bb]earer[[:space:]]\{1,\}[A-Za-z0-9._~+/=-]\{8,\}/Bearer REDACTED/g' \
+                -e 's/--token\([[:space:]]\{1,\}\|=\)[^[:space:]"'\'']\{1,\}/--token REDACTED/g' \
+                -e 's/TUNNEL_TOKEN=[^[:space:]"'\'']\{1,\}/TUNNEL_TOKEN=REDACTED/g' \
+                -e 's/"s"[[:space:]]*:[[:space:]]*"[^"]*"/"s":"REDACTED"/g' \
+                -e 's/eyJ[A-Za-z0-9._+/=-]\{20,\}/REDACTED_JWT/g' \
                 -e 's/-----BEGIN [A-Z ]*PRIVATE KEY-----.*/[PRIVATE KEY REDACTED]/' \
     | LC_ALL=C tr -d '\000-\010\013\014\016-\037\177' \
     | LC_ALL=C tr -d '"\\' \
@@ -381,18 +386,32 @@ while :; do
   n=$((n+1))
   if [ "$n" -ge 30 ]; then
     if [ "$KIND" = "service" ]; then
-      # (#13770) Capture bounded, JWT-scrubbed unit state + recent journal lines before fatal
-      # emit so fresh-host-boot-trail.sh surfaces SSH-free startup diagnostics (never ExecStart
-      # or `systemctl status`, which carry --token <jwt>).
-      DDIR="${SOLEUR_STAGE_DETAIL_DIR:-/run/soleur-stage-detail.d}"
-      mkdir -p "$DDIR" 2>/dev/null || true
-      {
-        systemctl show -p ActiveState,SubState,Result,ExecMainStatus "$NAME" 2>/dev/null || true
-        journalctl -u "$NAME" -n 5 --no-pager -o cat 2>/dev/null || true
-      } | sed -E 's/--token[[:space:]]+[^[:space:]]+/--token REDACTED/g; s/eyJ[A-Za-z0-9._-]{20,}/REDACTED_JWT/g' > "$DDIR/$STAGE" 2>/dev/null || true
+      # (#13770) Capture bounded, redacted recent journal lines + unit state before fatal emit
+      # so fresh-host-boot-trail.sh surfaces SSH-free startup diagnostics (never ExecStart or
+      # `systemctl status`, which carry --token <jwt>). Unit state is emitted LAST so
+      # soleur-boot-emit's `tail -c 180` always preserves ActiveState/SubState/Result/ExecMainStatus.
+      case "$STAGE" in
+        ''|*/*|*..*|*[!A-Za-z0-9_.-]*) ;;
+        *)
+          DDIR="${SOLEUR_STAGE_DETAIL_DIR:-/run/soleur-stage-detail.d}"
+          if [ ! -L "$DDIR" ]; then
+            [ -d "$DDIR" ] || mkdir -m 700 -p "$DDIR" 2>/dev/null || true
+            if [ -d "$DDIR" ] && [ ! -L "$DDIR" ] && [ ! -L "$DDIR/$STAGE" ]; then
+              {
+                timeout 5 journalctl -u "$NAME" -n 5 --no-pager -o cat 2>/dev/null || true
+                timeout 5 systemctl show -p ActiveState,SubState,Result,ExecMainStatus "$NAME" 2>/dev/null || true
+              } | LC_ALL=C sed -E \
+                -e 's/--token([[:space:]]+|=)[^[:space:]"'\'']+/--token REDACTED/g' \
+                -e 's/TUNNEL_TOKEN=[^[:space:]"'\'']+/TUNNEL_TOKEN=REDACTED/g' \
+                -e 's/"s"[[:space:]]*:[[:space:]]*"[^"]*"/"s":"REDACTED"/g' \
+                -e 's/eyJ[A-Za-z0-9._+/=-]{20,}/REDACTED_JWT/g' \
+                > "$DDIR/$STAGE" 2>/dev/null || true
+            fi
+          fi
+          ;;
+      esac
     fi
-    soleur-boot-emit "$STAGE" fatal
-    exit 1
+    soleur-boot-emit "$STAGE" fatal; exit 1
   fi
   sleep 2
 done
@@ -797,10 +816,12 @@ CFPQ_TMP=$(mktemp "$CFPQ_DIR/.10-post-quantum.conf.XXXXXX")
 cat > "$CFPQ_TMP" <<'CFPQEOF'
 [Service]
 Environment=TUNNEL_POST_QUANTUM=true
+TimeoutStartSec=60
 CFPQEOF
 chown root:root "$CFPQ_TMP"
 chmod 0644 "$CFPQ_TMP"
 mv -f "$CFPQ_TMP" "$CFPQ_FILE"
+CFPQ_TMP=""
 
 # (#6969) Existence assertions for the two HEREDOC-authored helpers. These MUST sit AFTER both
 # heredocs: the `test -x` loop far above covers only SEED-installed files, which are installed
@@ -826,8 +847,8 @@ FAILED_FILE=cloudflared-10-post-quantum.conf
 [ ! -L /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf ]
 test -f /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf
 [ "$(stat -c %a /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf)" = 644 ]
-grep -qxF '[Service]' /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf
-grep -qxF 'Environment=TUNNEL_POST_QUANTUM=true' /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf
+[ "$(find /etc/systemd/system/cloudflared.service.d -maxdepth 1 -type f -name '*.conf' | wc -l)" -eq 1 ]
+[ "$(cat /etc/systemd/system/cloudflared.service.d/10-post-quantum.conf)" = "$(printf '[Service]\nEnvironment=TUNNEL_POST_QUANTUM=true\nTimeoutStartSec=60')" ]
 
 # Bounded private-NIC wait (#6441, ADR-114 I1) — baked (0 user_data; the call site is the
 # only inline cost). DELIBERATELY fail-OPEN, unlike its fail-CLOSED neighbour

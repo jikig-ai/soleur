@@ -21,7 +21,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 APT_LIB="$ROOT/apps/web-platform/infra/lib/apt-bounded.sh"
 
-# shellcheck source=../../../apps/web-platform/infra/lib/apt-bounded.sh
+# shellcheck disable=SC1091
 source "$APT_LIB"
 
 WORK="$(mktemp -d "${TMPDIR:-/var/tmp}/cloudflare-pqc-guard.XXXXXXXX")"
@@ -196,6 +196,9 @@ PY
 }
 
 # Helper 2: check all cf-tunnel-*-bridge/action.yml files via yaml.safe_load (step-scoped).
+# Closes conditional unset, inline `#` comments on unset, post-unset re-exports/assignments,
+# inline leading env prefixes on cloudflared access tcp, pre-subcommand --post-quantum,
+# and multiple cloudflared access tcp invocations per step.
 check_bridge_actions() {
   local actions_root="$1"
   local extract_dir="$2"
@@ -210,7 +213,26 @@ if len(paths) < 2:
     sys.exit(1)
 
 required_unset = {"GODEBUG", "SSLKEYLOGFILE", "SSL_CERT_FILE", "SSL_CERT_DIR", "TUNNEL_POST_QUANTUM"}
+reexport_pat = re.compile(r'\b(GODEBUG|SSLKEYLOGFILE|SSL_CERT_FILE|SSL_CERT_DIR|TUNNEL_POST_QUANTUM)=')
 errs = []
+
+def strip_inline_comment(line: str) -> str:
+    in_s = False
+    in_d = False
+    i = 0
+    while i < len(line):
+        c = line[i]
+        if c == "\\" and not in_s and i + 1 < len(line):
+            i += 2
+            continue
+        if c == "'" and not in_d:
+            in_s = not in_s
+        elif c == '"' and not in_s:
+            in_d = not in_d
+        elif c == "#" and not in_s and not in_d and (i == 0 or line[i - 1].isspace()):
+            return line[:i].rstrip()
+        i += 1
+    return line.rstrip()
 
 for idx, path in enumerate(paths):
     data = yaml.safe_load(open(path, "r", encoding="utf-8"))
@@ -220,47 +242,76 @@ for idx, path in enumerate(paths):
         run = step.get("run")
         if not isinstance(run, str):
             continue
-        # Strip comment lines for code analysis
-        code_lines = []
-        for raw_line in run.splitlines():
-            stripped = raw_line.strip()
-            if not stripped or stripped.startswith("#"):
+        # Preserve indentation and reconstruct logical backslash-continued lines
+        raw_lines = run.splitlines()
+        logical = []
+        buf = ""
+        buf_indent = 0
+        for rl in raw_lines:
+            cleaned = strip_inline_comment(rl)
+            if not cleaned.strip():
                 continue
-            code_lines.append(stripped)
-        joined = "\n".join(code_lines)
-        # Check for --post-quantum anywhere in a cloudflared access tcp command
-        for m in re.finditer(r'cloudflared\s+access\s+tcp(?:[^\n]*\\\n)*[^\n]*', joined):
-            cmd = m.group(0)
-            if "--post-quantum" in cmd or "TUNNEL_POST_QUANTUM" in cmd:
-                errs.append(f"{path}: step {s_idx} passes --post-quantum/TUNNEL_POST_QUANTUM to cloudflared access tcp")
-        # Step-scoped check: if this step invokes `cloudflared access tcp`, it must `unset` all 5 vars strictly before it
-        access_pos = None
-        for li, line in enumerate(code_lines):
-            if re.search(r'\bcloudflared\s+access\s+tcp\b', line):
-                access_pos = li
-                break
-        if access_pos is None:
+            if not buf:
+                buf_indent = len(rl) - len(rl.lstrip(" \t"))
+            if cleaned.endswith("\\"):
+                buf += cleaned[:-1].rstrip() + " "
+            else:
+                buf += cleaned.strip()
+                logical.append((buf_indent, buf))
+                buf = ""
+        if buf:
+            logical.append((buf_indent, buf.strip()))
+
+        # Find ALL cloudflared access tcp invocations in this step
+        access_indices = [
+            li for li, (_, ln) in enumerate(logical)
+            if re.search(r'\bcloudflared\b.*\baccess\s+tcp\b', ln)
+        ]
+        if not access_indices:
             continue
         found_access_step += 1
-        unset_vars = set()
-        unset_lines = []
-        for li in range(access_pos):
-            m_u = re.match(r'^unset\s+(.+)$', code_lines[li])
-            if m_u:
-                tokens = m_u.group(1).split()
-                unset_vars.update(tokens)
-                unset_lines.append(code_lines[li])
-        missing = sorted(required_unset - unset_vars)
-        if missing:
-            errs.append(f"{path}: step {s_idx} missing pre-access-tcp unset for {missing}")
-        if extract_dir:
-            out_sh = os.path.join(extract_dir, f"bridge_{idx}_{s_idx}.sh")
-            with open(out_sh, "w", encoding="utf-8") as fh:
-                fh.write("#!/usr/bin/env bash\nset -euo pipefail\n")
-                for ul in unset_lines:
-                    fh.write(ul + "\n")
-                fh.write("cloudflared access tcp --loglevel warn --hostname probe.soleur.ai --url 127.0.0.1:1\n")
-            os.chmod(out_sh, 0o755)
+
+        # Track top-level unconditional unset state chronologically across the step
+        if_depth = 0
+        currently_unset = set()
+        for li, (indent, ln) in enumerate(logical):
+            if re.match(r'^(if|while|until|for|case)\b', ln) and not re.search(r'\b(fi|done|esac)\b', ln):
+                if_depth += 1
+            if li in access_indices:
+                # Check for --post-quantum or TUNNEL_POST_QUANTUM anywhere on the command line (including prefix/global flags)
+                if "--post-quantum" in ln or "TUNNEL_POST_QUANTUM" in ln:
+                    errs.append(f"{path}: step {s_idx} passes --post-quantum/TUNNEL_POST_QUANTUM on cloudflared access tcp line")
+                if reexport_pat.search(ln):
+                    errs.append(f"{path}: step {s_idx} sets scrubbed Go/TLS env var inline on cloudflared access tcp line")
+                missing = sorted(required_unset - currently_unset)
+                if missing:
+                    errs.append(f"{path}: step {s_idx} missing unconditional pre-access-tcp unset for {missing}")
+                if extract_dir:
+                    # Extract the real lines from the preceding unset block through the cloudflared command line
+                    start_li = max(0, li - 1)
+                    while start_li > 0 and re.match(r'^unset\s+', logical[start_li - 1][1]):
+                        start_li -= 1
+                    # Include every line from earliest unset through this invocation
+                    first_unset = next((i for i in range(li) if re.match(r'^unset\s+', logical[i][1])), li)
+                    window = [logical[i][1] for i in range(first_unset, li)]
+                    out_sh = os.path.join(extract_dir, f"bridge_{idx}_{s_idx}_{li}.sh")
+                    with open(out_sh, "w", encoding="utf-8") as fh:
+                        fh.write("#!/usr/bin/env bash\nset -euo pipefail\n")
+                        for wln in window:
+                            fh.write(wln + "\n")
+                        fh.write("cloudflared access tcp --loglevel warn --hostname probe.soleur.ai --url 127.0.0.1:1\n")
+                    os.chmod(out_sh, 0o755)
+            else:
+                m_u = re.match(r'^unset\s+(.+)$', ln)
+                if m_u and if_depth == 0 and indent == 0 and not re.search(r'[;&|]', m_u.group(1)):
+                    tokens = m_u.group(1).split()
+                    currently_unset.update(tokens)
+                # Any subsequent assignment/export of a scrubbed var invalidates its unset state
+                for m_re in reexport_pat.finditer(ln):
+                    currently_unset.discard(m_re.group(1))
+            if re.search(r'\b(fi|done|esac)\b', ln) and if_depth > 0:
+                if_depth -= 1
+
     if found_access_step < 1:
         errs.append(f"{path}: no step invokes cloudflared access tcp")
 
@@ -321,11 +372,34 @@ else
   fail "G1-1: cloudflare-settings.tf check failed (rc=$rc out=$out)"
 fi
 
-# 2. variables.tf scope ledger for cf_api_token_zone_settings names min_tls_version, tls_1_3, zero_rtt
-CASES=$((CASES + 1))
-vars_ok="$(python3 - "$ROOT/apps/web-platform/infra/variables.tf" <<'PY'
+# Helper 4: comment-stripped HCL variables.tf scope ledger check
+check_variables_ledger() {
+  python3 - "$1" <<'PY'
 import re, sys
-src = open(sys.argv[1], "r", encoding="utf-8").read()
+raw = open(sys.argv[1], "r", encoding="utf-8").read()
+# Strip line comments (# and //) outside quoted strings
+out = []
+in_str = False
+i = 0
+n = len(raw)
+while i < n:
+    c = raw[i]
+    if in_str:
+        out.append(c)
+        if c == "\\" and i + 1 < n:
+            out.append(raw[i + 1]); i += 2; continue
+        if c == '"':
+            in_str = False
+        i += 1
+    else:
+        if c == '"':
+            in_str = True; out.append(c); i += 1
+        elif c == "#" or (c == "/" and i + 1 < n and raw[i + 1] == "/"):
+            while i < n and raw[i] != "\n":
+                i += 1
+        else:
+            out.append(c); i += 1
+src = "".join(out)
 m = re.search(r'variable\s+"cf_api_token_zone_settings"\s*\{([^}]*)\}', src, re.S)
 if not m:
     print("missing variable cf_api_token_zone_settings")
@@ -341,7 +415,30 @@ if missing:
     sys.exit(1)
 print("OK")
 PY
-)"
+}
+
+# Helper 5: cloudflared.provenance.md Go >= 1.24 co-invariant check (HTML-comment-stripped, negation-proof)
+check_provenance_doc() {
+  python3 - "$1" <<'PY'
+import re, sys
+raw = open(sys.argv[1], "r", encoding="utf-8").read()
+# Strip HTML comments
+stripped = re.sub(r'<!--.*?-->', '', raw, flags=re.S)
+active_lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
+neg_re = re.compile(r'\b(not\s+required|no\s+longer\s+required|deprecated|do\s+not\s+use)\b', re.I)
+matched_go = [ln for ln in active_lines if re.search(r'Go\s*>=\s*1\.24', ln) and not neg_re.search(ln)]
+matched_kex = [ln for ln in active_lines if 'X25519MLKEM768' in ln and not neg_re.search(ln)]
+matched_pq = [ln for ln in active_lines if 'TUNNEL_POST_QUANTUM=true' in ln and not neg_re.search(ln)]
+if not (matched_go and matched_kex and matched_pq):
+    print("missing positive Go >= 1.24 / X25519MLKEM768 / TUNNEL_POST_QUANTUM=true co-invariant")
+    sys.exit(1)
+print("OK")
+PY
+}
+
+# 2. variables.tf scope ledger for cf_api_token_zone_settings names min_tls_version, tls_1_3, zero_rtt
+CASES=$((CASES + 1))
+vars_ok="$(check_variables_ledger "$ROOT/apps/web-platform/infra/variables.tf" 2>&1)"
 rc=$?
 if [[ "$rc" -eq 0 && "$vars_ok" == "OK" ]]; then
   pass "G1-2: variables.tf cf_api_token_zone_settings scope ledger lists min_tls_version, tls_1_3, zero_rtt"
@@ -392,9 +489,23 @@ for bsh in "$EXTRACT_DIR"/bridge_*.sh; do
   fi
 done
 if [[ "$exec_count" -ge 2 && "$exec_ok" -eq 1 ]]; then
-  pass "G1-4: executed scrub snippets across $exec_count bridges cleared all 5 hostile Go/TLS env vars before cloudflared access tcp"
+  pass "G1-4a: executed scrub snippets across $exec_count bridges cleared all 5 hostile Go/TLS env vars before cloudflared access tcp"
 else
-  fail "G1-4: executed scrub check failed (count=$exec_count ok=$exec_ok)"
+  fail "G1-4a: executed scrub check failed (count=$exec_count ok=$exec_ok)"
+fi
+
+# G1-4b negative control: executing without unset leaks hostile GODEBUG into stub cloudflared
+CASES=$((CASES + 1))
+neg_out="$(
+  PATH="$STUB_BIN:$PATH" \
+  GODEBUG="tlsmlkem=0" \
+  TUNNEL_POST_QUANTUM="true" \
+  cloudflared access tcp --hostname probe.soleur.ai 2>&1
+)"
+if [[ "$neg_out" == *"GODEBUG=tlsmlkem=0"* && "$neg_out" == *"TUNNEL_POST_QUANTUM=true"* ]]; then
+  pass "G1-4b: negative control proves stub cloudflared observes hostile env when unset is absent"
+else
+  fail "G1-4b: negative control did not observe hostile env ($neg_out)"
 fi
 
 # 5. Real .github/ tree has zero (tlsmlkem|tlskyber)=0 downgrades
@@ -410,108 +521,122 @@ fi
 # 6. cloudflared.provenance.md documents Go >= 1.24 co-invariant
 CASES=$((CASES + 1))
 prov="$ROOT/apps/web-platform/infra/cloudflared.provenance.md"
-if grep -qE 'Go[[:space:]]*>=[[:space:]]*1\.24' "$prov" \
-   && grep -qF 'X25519MLKEM768' "$prov" \
-   && grep -qF 'TUNNEL_POST_QUANTUM=true' "$prov"; then
+prov_out="$(check_provenance_doc "$prov" 2>&1)"
+rc=$?
+if [[ "$rc" -eq 0 && "$prov_out" == "OK" ]]; then
   pass "G1-6: cloudflared.provenance.md documents Go >= 1.24 co-invariant (X25519MLKEM768 + TUNNEL_POST_QUANTUM=true)"
 else
-  fail "G1-6: cloudflared.provenance.md missing Go >= 1.24 / X25519MLKEM768 / TUNNEL_POST_QUANTUM=true co-invariant"
+  fail "G1-6: cloudflared.provenance.md check failed (rc=$rc out=$prov_out)"
 fi
 
-# --- Mutation Matrix (prove every guard discriminates) ---
+# --- Mutation Matrix (cmp-verified landing + rc==1 + expected error reason) ---
+assert_mutant_fails() {
+  local label="$1" orig="$2" mut="$3" expected_err="$4"; shift 4
+  CASES=$((CASES + 1))
+  if [[ -n "$orig" && -f "$orig" && -f "$mut" ]] && cmp -s "$orig" "$mut"; then
+    fail "$label: mutant did not modify target file"
+    return
+  fi
+  local mrc=0 mout=""
+  mout="$("$@" 2>&1)" || mrc=$?
+  if [[ "$mrc" -eq 1 && "$mout" == *"$expected_err"* ]]; then
+    pass "$label"
+  else
+    fail "$label: expected rc=1 + '$expected_err', got rc=$mrc out=$mout"
+  fi
+}
 
-# Mutant 1a: tls_1_3 = "zrt"
-CASES=$((CASES + 1))
+CF_TF="$ROOT/apps/web-platform/infra/cloudflare-settings.tf"
 m1a="$WORK/m1a.tf"
-sed 's/tls_1_3[[:space:]]*=[[:space:]]*"on"/tls_1_3 = "zrt"/' "$ROOT/apps/web-platform/infra/cloudflare-settings.tf" > "$m1a"
-if ! check_cf_settings_hcl "$m1a" >/dev/null 2>&1; then
-  pass "M1a: mutant tls_1_3=\"zrt\" rejected"
-else
-  fail "M1a: mutant tls_1_3=\"zrt\" passed unexpectedly"
-fi
+sed 's/tls_1_3[[:space:]]*=[[:space:]]*"on"/tls_1_3 = "zrt"/' "$CF_TF" > "$m1a"
+assert_mutant_fails "M1a: mutant tls_1_3=\"zrt\" rejected" "$CF_TF" "$m1a" "tls_1_3" check_cf_settings_hcl "$m1a"
 
-# Mutant 1b: commented-out tls_1_3 decoy
-CASES=$((CASES + 1))
 m1b="$WORK/m1b.tf"
-sed 's/^\([[:space:]]*\)tls_1_3/\1# tls_1_3/' "$ROOT/apps/web-platform/infra/cloudflare-settings.tf" > "$m1b"
-if ! check_cf_settings_hcl "$m1b" >/dev/null 2>&1; then
-  pass "M1b: mutant commented # tls_1_3 decoy rejected"
-else
-  fail "M1b: mutant commented # tls_1_3 decoy passed unexpectedly"
-fi
+sed 's/^\([[:space:]]*\)tls_1_3/\1# tls_1_3/' "$CF_TF" > "$m1b"
+assert_mutant_fails "M1b: mutant commented # tls_1_3 decoy rejected" "$CF_TF" "$m1b" "tls_1_3" check_cf_settings_hcl "$m1b"
 
-# Mutant 1c: zero_rtt = "on"
-CASES=$((CASES + 1))
 m1c="$WORK/m1c.tf"
-sed 's/zero_rtt[[:space:]]*=[[:space:]]*"off"/zero_rtt = "on"/' "$ROOT/apps/web-platform/infra/cloudflare-settings.tf" > "$m1c"
-if ! check_cf_settings_hcl "$m1c" >/dev/null 2>&1; then
-  pass "M1c: mutant zero_rtt=\"on\" rejected"
-else
-  fail "M1c: mutant zero_rtt=\"on\" passed unexpectedly"
-fi
+sed 's/zero_rtt[[:space:]]*=[[:space:]]*"off"/zero_rtt = "on"/' "$CF_TF" > "$m1c"
+assert_mutant_fails "M1c: mutant zero_rtt=\"on\" rejected" "$CF_TF" "$m1c" "zero_rtt" check_cf_settings_hcl "$m1c"
 
-# Mutant 2a: min_tls_version = "1.3"
-CASES=$((CASES + 1))
 m2a="$WORK/m2a.tf"
-sed 's/min_tls_version[[:space:]]*=[[:space:]]*"1\.2"/min_tls_version = "1.3"/' "$ROOT/apps/web-platform/infra/cloudflare-settings.tf" > "$m2a"
-if ! check_cf_settings_hcl "$m2a" >/dev/null 2>&1; then
-  pass "M2a: mutant min_tls_version=\"1.3\" rejected"
-else
-  fail "M2a: mutant min_tls_version=\"1.3\" passed unexpectedly"
-fi
+sed 's/min_tls_version[[:space:]]*=[[:space:]]*"1\.2"/min_tls_version = "1.3"/' "$CF_TF" > "$m2a"
+assert_mutant_fails "M2a: mutant min_tls_version=\"1.3\" rejected" "$CF_TF" "$m2a" "min_tls_version" check_cf_settings_hcl "$m2a"
 
-# Mutant 2b: min_tls_version = "1.1"
-CASES=$((CASES + 1))
 m2b="$WORK/m2b.tf"
-sed 's/min_tls_version[[:space:]]*=[[:space:]]*"1\.2"/min_tls_version = "1.1"/' "$ROOT/apps/web-platform/infra/cloudflare-settings.tf" > "$m2b"
-if ! check_cf_settings_hcl "$m2b" >/dev/null 2>&1; then
-  pass "M2b: mutant min_tls_version=\"1.1\" rejected"
-else
-  fail "M2b: mutant min_tls_version=\"1.1\" passed unexpectedly"
-fi
+sed 's/min_tls_version[[:space:]]*=[[:space:]]*"1\.2"/min_tls_version = "1.1"/' "$CF_TF" > "$m2b"
+assert_mutant_fails "M2b: mutant min_tls_version=\"1.1\" rejected" "$CF_TF" "$m2b" "min_tls_version" check_cf_settings_hcl "$m2b"
 
-# Mutant 3: --post-quantum added to SECOND bridge (cf-tunnel-registry-bridge)
-CASES=$((CASES + 1))
+# M2c: variables.tf missing zero_rtt token
+VARS_TF="$ROOT/apps/web-platform/infra/variables.tf"
+m2c="$WORK/m2c-vars.tf"
+sed 's/zero_rtt/removed_setting/g' "$VARS_TF" > "$m2c"
+assert_mutant_fails "M2c: mutant variables.tf dropping zero_rtt rejected" "$VARS_TF" "$m2c" "zero_rtt" check_variables_ledger "$m2c"
+
+# M2d: provenance.md negated Go >= 1.24 claim
+m2d="$WORK/m2d-prov.md"
+sed 's/Go >= 1.24/Go >= 1.24 is NOT required/' "$prov" > "$m2d"
+assert_mutant_fails "M2d: mutant negated Go >= 1.24 provenance rejected" "$prov" "$m2d" "missing positive Go >= 1.24" check_provenance_doc "$m2d"
+
+# M3: --post-quantum added to SECOND bridge (cf-tunnel-registry-bridge)
 m3_root="$WORK/m3-actions"
 mkdir -p "$m3_root/cf-tunnel-ssh-bridge" "$m3_root/cf-tunnel-registry-bridge"
 cp "$ROOT/.github/actions/cf-tunnel-ssh-bridge/action.yml" "$m3_root/cf-tunnel-ssh-bridge/action.yml"
 sed 's/cloudflared access tcp/cloudflared access tcp --post-quantum/' \
   "$ROOT/.github/actions/cf-tunnel-registry-bridge/action.yml" > "$m3_root/cf-tunnel-registry-bridge/action.yml"
-if ! check_bridge_actions "$m3_root" "" >/dev/null 2>&1; then
-  pass "M3: mutant --post-quantum on second bridge (cf-tunnel-registry-bridge) rejected"
-else
-  fail "M3: mutant --post-quantum on second bridge passed unexpectedly"
-fi
+assert_mutant_fails "M3: mutant --post-quantum on second bridge rejected" \
+  "$ROOT/.github/actions/cf-tunnel-registry-bridge/action.yml" "$m3_root/cf-tunnel-registry-bridge/action.yml" \
+  "--post-quantum" check_bridge_actions "$m3_root" ""
 
-# Mutant 4a: unset GODEBUG removed from cf-tunnel-ssh-bridge
-CASES=$((CASES + 1))
+# M4a: unset GODEBUG removed from cf-tunnel-ssh-bridge
 m4a_root="$WORK/m4a-actions"
 mkdir -p "$m4a_root/cf-tunnel-ssh-bridge" "$m4a_root/cf-tunnel-registry-bridge"
 sed '/unset GODEBUG/d' "$ROOT/.github/actions/cf-tunnel-ssh-bridge/action.yml" > "$m4a_root/cf-tunnel-ssh-bridge/action.yml"
 cp "$ROOT/.github/actions/cf-tunnel-registry-bridge/action.yml" "$m4a_root/cf-tunnel-registry-bridge/action.yml"
-if ! check_bridge_actions "$m4a_root" "" >/dev/null 2>&1; then
-  pass "M4a: mutant removing unset GODEBUG from cf-tunnel-ssh-bridge rejected"
-else
-  fail "M4a: mutant removing unset GODEBUG passed unexpectedly"
-fi
+assert_mutant_fails "M4a: mutant removing unset GODEBUG from cf-tunnel-ssh-bridge rejected" \
+  "$ROOT/.github/actions/cf-tunnel-ssh-bridge/action.yml" "$m4a_root/cf-tunnel-ssh-bridge/action.yml" \
+  "missing unconditional pre-access-tcp unset" check_bridge_actions "$m4a_root" ""
 
-# Mutant 4b: YAML colon syntax GODEBUG: tlsmlkem=0 in a synthetic workflow
-CASES=$((CASES + 1))
+# M4c: conditional `if false; then unset ...; fi` + post-unset re-export + inline env prefix bypasses rejected
+m4c_root="$WORK/m4c-actions"
+mkdir -p "$m4c_root/cf-tunnel-ssh-bridge" "$m4c_root/cf-tunnel-registry-bridge"
+cp "$ROOT/.github/actions/cf-tunnel-registry-bridge/action.yml" "$m4c_root/cf-tunnel-registry-bridge/action.yml"
+sed 's/unset GODEBUG SSLKEYLOGFILE SSL_CERT_FILE SSL_CERT_DIR TUNNEL_POST_QUANTUM/if false; then\n            unset GODEBUG SSLKEYLOGFILE SSL_CERT_FILE SSL_CERT_DIR TUNNEL_POST_QUANTUM\n          fi/' \
+  "$ROOT/.github/actions/cf-tunnel-ssh-bridge/action.yml" > "$m4c_root/cf-tunnel-ssh-bridge/action.yml"
+assert_mutant_fails "M4c: mutant conditional if-false unset rejected" \
+  "$ROOT/.github/actions/cf-tunnel-ssh-bridge/action.yml" "$m4c_root/cf-tunnel-ssh-bridge/action.yml" \
+  "missing unconditional pre-access-tcp unset" check_bridge_actions "$m4c_root" ""
+
+m4d_root="$WORK/m4d-actions"
+mkdir -p "$m4d_root/cf-tunnel-ssh-bridge" "$m4d_root/cf-tunnel-registry-bridge"
+cp "$ROOT/.github/actions/cf-tunnel-registry-bridge/action.yml" "$m4d_root/cf-tunnel-registry-bridge/action.yml"
+sed 's/cloudflared access tcp/TUNNEL_POST_QUANTUM=true cloudflared access tcp/' \
+  "$ROOT/.github/actions/cf-tunnel-ssh-bridge/action.yml" > "$m4d_root/cf-tunnel-ssh-bridge/action.yml"
+assert_mutant_fails "M4d: mutant inline TUNNEL_POST_QUANTUM=true prefix on access tcp rejected" \
+  "$ROOT/.github/actions/cf-tunnel-ssh-bridge/action.yml" "$m4d_root/cf-tunnel-ssh-bridge/action.yml" \
+  "TUNNEL_POST_QUANTUM" check_bridge_actions "$m4d_root" ""
+
+m4e_root="$WORK/m4e-actions"
+mkdir -p "$m4e_root/cf-tunnel-ssh-bridge" "$m4e_root/cf-tunnel-registry-bridge"
+cp "$ROOT/.github/actions/cf-tunnel-registry-bridge/action.yml" "$m4e_root/cf-tunnel-registry-bridge/action.yml"
+sed 's/unset GODEBUG SSLKEYLOGFILE/unset GODEBUG # SSLKEYLOGFILE/' \
+  "$ROOT/.github/actions/cf-tunnel-ssh-bridge/action.yml" > "$m4e_root/cf-tunnel-ssh-bridge/action.yml"
+assert_mutant_fails "M4e: mutant inline # comment on unset rejected" \
+  "$ROOT/.github/actions/cf-tunnel-ssh-bridge/action.yml" "$m4e_root/cf-tunnel-ssh-bridge/action.yml" \
+  "missing unconditional pre-access-tcp unset" check_bridge_actions "$m4e_root" ""
+
+# M4b: YAML colon syntax GODEBUG: tlsmlkem=0 in a synthetic workflow
 m4b_root="$WORK/m4b-gh"
 mkdir -p "$m4b_root/workflows" "$m4b_root/actions"
 for i in $(seq 1 10); do
   printf 'name: ok-%s\n' "$i" > "$m4b_root/workflows/ok-${i}.yml"
 done
 printf 'env:\n  GODEBUG: tlsmlkem=0\n' > "$m4b_root/workflows/bad.yml"
-if ! check_github_pq_downgrade_ban "$m4b_root" >/dev/null 2>&1; then
-  pass "M4b: mutant YAML colon GODEBUG: tlsmlkem=0 rejected"
-else
-  fail "M4b: mutant YAML colon GODEBUG: tlsmlkem=0 passed unexpectedly"
-fi
+assert_mutant_fails "M4b: mutant YAML colon GODEBUG: tlsmlkem=0 rejected" "" "" "tlsmlkem=0" check_github_pq_downgrade_ban "$m4b_root"
 
 echo "=== Results: PASS=$PASS FAIL=$FAIL CASES=$CASES ==="
 
-MIN_CASES=14
+MIN_CASES=20
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] assertion floor: ran %s cases, expected at least %s\n' "$CASES" "$MIN_CASES" >&2
   exit 1

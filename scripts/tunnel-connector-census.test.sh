@@ -105,9 +105,9 @@ fi
 assert_eq "describe_connectors never fails the census on a garbage body" "" "$(describe_connectors 'not json')"
 
 # describe_connectors output crosses a GITHUB_OUTPUT heredoc and a markdown issue body. A colo
-# name carrying a newline + the heredoc delimiter would break out of the `evidence<<CENSUS_EOF`
-# block and forge arbitrary step outputs (e.g. flipping `verdict`), turning an alert into a
-# silent no-op. Sanitisation is what makes the heredoc safe.
+# name carrying a newline + the heredoc delimiter would break out of the heredoc delimiter
+# `CENSUS_EOF` block and forge arbitrary step outputs (e.g. flipping `verdict`), turning an alert
+# into a silent no-op. Sanitisation is what makes the heredoc safe.
 EVIL=$(census "[$(jq -nc '{id:"aaaabbbbccccdddd", conns:[{colo_name:"x\nCENSUS_EOF\nverdict=ok"}]}')]")
 EVIL_OUT=$(describe_connectors "$EVIL")
 CASES=$((CASES + 1))
@@ -116,6 +116,7 @@ if [[ "$EVIL_OUT" == *"CENSUS_EOF"$'\n'* ]]; then
 else
   pass "injected newline cannot break out of the GITHUB_OUTPUT heredoc"
 fi
+# shellcheck disable=SC2016
 assert_eq "backticks/\$() are stripped from the markdown issue body" \
   "" "$(describe_connectors "$(census "[$(jq -nc '{id:"a", conns:[{colo_name:"`id`$(id)"}]}')]")" | tr -cd '`$()')"
 
@@ -253,10 +254,27 @@ PQ_NULL=$(census "[$(conn_entry_f a281fb1b0000000000000000000000ab hel 4 'null')
 assert_eq "PQC-6b: active connector with null .features -> pq_unreadable 0 0 1" \
   "pq_unreadable 0 0 1" "$(classify_conn_pqc 200 "$PQ_NULL")"
 
-# 7. Mixed pq_not_advertised + pq_unreadable: pq_not_advertised outranks pq_unreadable
+# 7. Mixed precedence: pq_not_advertised outranks pq_unreadable, and pq_unreadable outranks pq_strict
 PQ_MIX_MISS_UNREAD=$(census "[$(conn_entry_f a281fb1b0000000000000000000000ab hel 4 '["ha_connections"]'), $(conn_entry_f 8c57fcd50000000000000000000000cd fra 4 OMIT)]")
-assert_eq "PQC-7: mixed non-PQ + unreadable connectors -> pq_not_advertised 0 1 1" \
+assert_eq "PQC-7a: mixed non-PQ + unreadable connectors -> pq_not_advertised 0 1 1" \
   "pq_not_advertised 0 1 1" "$(classify_conn_pqc 200 "$PQ_MIX_MISS_UNREAD")"
+PQ_MIX_OK_UNREAD=$(census "[$(conn_entry_f a281fb1b0000000000000000000000ab hel 4 '["postquantum"]'), $(conn_entry_f 8c57fcd50000000000000000000000cd fra 4 OMIT)]")
+assert_eq "PQC-7b: mixed PQ + unreadable connectors -> pq_unreadable 1 0 1 (never pq_strict)" \
+  "pq_unreadable 1 0 1" "$(classify_conn_pqc 200 "$PQ_MIX_OK_UNREAD")"
+
+# 7c. Malformed / boundary .features and .conns shapes
+PQ_STR_FEAT=$(census "[$(jq -nc '{id:"a281fb1b0000000000000000000000ab", features:"postquantum", conns:[{colo_name:"hel0"}]}')]")
+assert_eq "PQC-7c: non-array string .features -> pq_unreadable 0 0 1" \
+  "pq_unreadable 0 0 1" "$(classify_conn_pqc 200 "$PQ_STR_FEAT")"
+PQ_EMPTY_FEAT=$(census "[$(conn_entry_f a281fb1b0000000000000000000000ab hel 4 '[]')]")
+assert_eq "PQC-7d: empty .features [] -> pq_not_advertised 0 1 0" \
+  "pq_not_advertised 0 1 0" "$(classify_conn_pqc 200 "$PQ_EMPTY_FEAT")"
+PQ_CASE_FEAT=$(census "[$(conn_entry_f a281fb1b0000000000000000000000ab hel 4 '["PostQuantum"]')]")
+assert_eq "PQC-7e: case-mismatched PostQuantum -> pq_not_advertised 0 1 0" \
+  "pq_not_advertised 0 1 0" "$(classify_conn_pqc 200 "$PQ_CASE_FEAT")"
+PQ_NULL_CONNS=$(census "[$(jq -nc '{id:"a281fb1b0000000000000000000000ab", features:["postquantum"], conns:null}')]")
+assert_eq "PQC-7f: conns:null entry -> pq_unreadable 0 0 0 (0 active)" \
+  "pq_unreadable 0 0 0" "$(classify_conn_pqc 200 "$PQ_NULL_CONNS")"
 
 # 8. HTTP non-200 / success:false / malformed JSON -> pq_unreadable -1 -1 -1
 assert_eq "PQC-8a: HTTP 500 -> pq_unreadable -1 -1 -1" \
@@ -268,8 +286,10 @@ assert_eq "PQC-8c: non-JSON body -> pq_unreadable -1 -1 -1" \
 assert_eq "PQC-8d: result:null -> pq_unreadable -1 -1 -1" \
   "pq_unreadable -1 -1 -1" "$(classify_conn_pqc 200 '{"success":true,"result":null}')"
 
-# 9. scheduled-inngest-health.yml connector_census wiring: UUID check, 3 verdict= lines + 3 GITHUB_OUTPUT arms,
-#    and pqc_verdict excluded from BOTH P1 paging steps' if: expressions (with negative mutation check).
+# 9. scheduled-inngest-health.yml connector_census wiring: exact negated anchored UUID check,
+#    classify_conn_pqc "$CODE" "$BODY" + closed-enum case guard, exact 3 SOLEUR_ORIGIN_HOST_CHURN
+#    log lines matching Guard 4's grammar + 3 GITHUB_OUTPUT arms, and NO step in connector_census
+#    referencing pqc_verdict in its if: expression (with cmp-verified mutation controls).
 WF="$SCRIPT_DIR/../.github/workflows/scheduled-inngest-health.yml"
 check_wf_pqc_wiring() {
   python3 - "$1" <<'PY'
@@ -284,33 +304,59 @@ if len(census_steps) != 1:
 run = census_steps[0]["run"]
 code_lines = [ln.strip() for ln in run.splitlines() if ln.strip() and not ln.strip().startswith("#")]
 
-# (a) UUID regex validation on TUNNEL_ID
-if not any("TUNNEL_ID" in ln and "[0-9a-fA-F-]{36}" in ln for ln in code_lines):
-    print("missing UUID validation regex on TUNNEL_ID")
+# (a) Exact negated, anchored UUID regex validation on TUNNEL_ID
+uuid_re = re.compile(r'!\s*\[\[\s*"\$TUNNEL_ID"\s*=~\s*\^\[0-9a-fA-F-\]\{36\}\$\s*\]\]')
+if not any(uuid_re.search(ln) for ln in code_lines):
+    print("missing negated anchored UUID validation regex on TUNNEL_ID")
     sys.exit(1)
 
-# (b) classify_conn_pqc invoked
-if not any("classify_conn_pqc" in ln for ln in code_lines):
-    print("missing classify_conn_pqc invocation")
+# (b) classify_conn_pqc invoked with BOTH "$CODE" and "$BODY" + closed-enum case fallback
+call_re = re.compile(r'classify_conn_pqc\s+"\$CODE"\s+"\$BODY"')
+if not any(call_re.search(ln) for ln in code_lines):
+    print('missing classify_conn_pqc "$CODE" "$BODY" invocation')
+    sys.exit(1)
+if not any('case "$PQC_VERDICT" in' in ln for ln in code_lines):
+    print('missing closed-enum case "$PQC_VERDICT" guard')
+    sys.exit(1)
+if not any('pq_strict|pq_not_advertised|pq_unreadable)' in ln for ln in code_lines):
+    print('missing closed-enum pq_strict|pq_not_advertised|pq_unreadable arm')
     sys.exit(1)
 
-# (c) All 3 SOLEUR_ORIGIN_HOST_CHURN verdict= lines carry pqc_verdict=
+# (c) All 3 SOLEUR_ORIGIN_HOST_CHURN verdict= lines match exact Guard 4 emitter grammar
 verdict_lines = [ln for ln in code_lines if "SOLEUR_ORIGIN_HOST_CHURN verdict=" in ln]
 if len(verdict_lines) != 3:
     print(f"expected 3 SOLEUR_ORIGIN_HOST_CHURN verdict= lines, got {len(verdict_lines)}")
     sys.exit(1)
-missing_pqc_log = [ln for ln in verdict_lines if "pqc_verdict=" not in ln]
-if missing_pqc_log:
-    print(f"verdict= line(s) missing pqc_verdict=: {missing_pqc_log}")
-    sys.exit(1)
+expected_main = (
+    'echo "SOLEUR_ORIGIN_HOST_CHURN verdict=$VERDICT count=$COUNT '
+    'version_verdict=$VVERDICT below_floor_conns=$VBELOW '
+    'unreadable_conns=$VUNREAD pqc_verdict=$PQC_VERDICT '
+    'pq_connectors=$PQC_OK non_pq_connectors=$PQC_MISS '
+    'unreadable_pq_connectors=$PQC_UNREAD tunnel=${TUNNEL_ID:0:8}"'
+)
+expected_early_1 = (
+    'echo "SOLEUR_ORIGIN_HOST_CHURN verdict=census_unavailable count=-1 '
+    'version_verdict=version_unreadable pqc_verdict=pq_unreadable reason=doppler_read_failed"'
+)
+expected_early_2 = (
+    'echo "SOLEUR_ORIGIN_HOST_CHURN verdict=census_unavailable count=-1 '
+    'version_verdict=version_unreadable pqc_verdict=pq_unreadable reason=tunnel_id_unresolved"'
+)
+for exp, label in [(expected_main, "main"), (expected_early_1, "early_doppler"), (expected_early_2, "early_tunnel")]:
+    if exp not in verdict_lines:
+        print(f"missing exact {label} SOLEUR_ORIGIN_HOST_CHURN log line")
+        sys.exit(1)
 
 # (d) All 3 GITHUB_OUTPUT arms emit pqc_verdict=
 out_pqc = [ln for ln in code_lines if "pqc_verdict=" in ln and "GITHUB_OUTPUT" in ln]
 if len(out_pqc) != 3:
     print(f"expected 3 GITHUB_OUTPUT pqc_verdict= writes, got {len(out_pqc)}")
     sys.exit(1)
+if not any('echo "pqc_verdict=$PQC_VERDICT" >> "$GITHUB_OUTPUT"' == ln for ln in out_pqc):
+    print("missing dynamic pqc_verdict=$PQC_VERDICT GITHUB_OUTPUT write")
+    sys.exit(1)
 
-# (e) Both P1 paging steps must exist and must NOT reference pqc_verdict in their if: expressions
+# (e) Both P1 paging steps exist AND ZERO steps in connector_census gate on pqc_verdict in if:
 paging_names = [
     "File action-required on a broken connector invariant",
     "File action-required on a below-floor connector version (eMudhra)",
@@ -320,9 +366,10 @@ for pname in paging_names:
     if len(matches) != 1:
         print(f"expected 1 paging step {pname!r}, got {len(matches)}")
         sys.exit(1)
-    cond = str(matches[0].get("if", ""))
+for s in steps:
+    cond = str(s.get("if", ""))
     if "pqc_verdict" in cond:
-        print(f"paging step {pname!r} must NOT gate on pqc_verdict: {cond}")
+        print(f"step {s.get('name')!r} must NOT gate on pqc_verdict in if: {cond}")
         sys.exit(1)
 
 print("OK")
@@ -333,12 +380,12 @@ CASES=$((CASES + 1))
 wf_rc=0
 wf_out="$(check_wf_pqc_wiring "$WF" 2>&1)" || wf_rc=$?
 if [[ "$wf_rc" -eq 0 && "$wf_out" == "OK" ]]; then
-  pass "PQC-9a: scheduled-inngest-health.yml validates TUNNEL_ID UUID, emits pqc_verdict= on all 3 arms, excludes pqc_verdict from both P1 paging if: blocks"
+  pass "PQC-9a: scheduled-inngest-health.yml validates TUNNEL_ID UUID, emits exact 3-arm SOLEUR_ORIGIN_HOST_CHURN grammar, excludes pqc_verdict from all step if: blocks"
 else
   fail "PQC-9a: scheduled-inngest-health.yml PQC wiring failed (rc=$wf_rc out=$wf_out)"
 fi
 
-# Negative mutation control: adding pqc_verdict to P1 paging if: MUST fail check_wf_pqc_wiring
+# Negative mutation controls (cmp-verified landing + expected error reason)
 MUT_D="$(mktemp -d "${TMPDIR:-/var/tmp}/census-wf-mut.XXXXXXXX")"
 assert_fixture_dir "$MUT_D"
 cleanup_mut() {
@@ -346,19 +393,42 @@ cleanup_mut() {
   rm -rf -- "$MUT_D"
 }
 trap cleanup_mut EXIT
-MUT_WF="$MUT_D/mut.yml"
-sed "s/steps.census.outputs.verdict == 'zero_connectors'/steps.census.outputs.verdict == 'zero_connectors' || steps.census.outputs.pqc_verdict == 'pq_unreadable'/" "$WF" > "$MUT_WF"
-CASES=$((CASES + 1))
-if ! check_wf_pqc_wiring "$MUT_WF" >/dev/null 2>&1; then
-  pass "PQC-9b: mutant adding pqc_verdict to P1 paging if: rejected"
-else
-  fail "PQC-9b: mutant adding pqc_verdict to P1 paging if: passed unexpectedly"
-fi
+
+run_wf_mutant() {
+  local label="$1" mut_file="$2" expected_err="$3"
+  CASES=$((CASES + 1))
+  if cmp -s "$WF" "$mut_file"; then
+    fail "$label: mutant did not change workflow file"
+    return
+  fi
+  local mrc=0 mout=""
+  mout="$(check_wf_pqc_wiring "$mut_file" 2>&1)" || mrc=$?
+  if [[ "$mrc" -eq 1 && "$mout" == *"$expected_err"* ]]; then
+    pass "$label"
+  else
+    fail "$label: expected rc=1 + '$expected_err', got rc=$mrc out=$mout"
+  fi
+}
+
+sed "s/steps.census.outputs.verdict == 'zero_connectors'/steps.census.outputs.verdict == 'zero_connectors' || steps.census.outputs.pqc_verdict == 'pq_unreadable'/" "$WF" > "$MUT_D/m_page1.yml"
+run_wf_mutant "PQC-9b: mutant adding pqc_verdict to P1 paging step 1 rejected" "$MUT_D/m_page1.yml" "must NOT gate on pqc_verdict"
+
+sed "s/steps.census.outputs.version_verdict == 'below_floor'/steps.census.outputs.version_verdict == 'below_floor' || steps.census.outputs.pqc_verdict == 'pq_not_advertised'/" "$WF" > "$MUT_D/m_page2.yml"
+run_wf_mutant "PQC-9c: mutant adding pqc_verdict to P1 paging step 2 rejected" "$MUT_D/m_page2.yml" "must NOT gate on pqc_verdict"
+
+sed 's/! \[\[ "\$TUNNEL_ID" =~ \^\[0-9a-fA-F-\]{36}\$ \]\]/[[ "$TUNNEL_ID" =~ ^[0-9a-fA-F-]{36}$ ]]/' "$WF" > "$MUT_D/m_uuid.yml"
+run_wf_mutant "PQC-9d: mutant inverting TUNNEL_ID UUID negation rejected" "$MUT_D/m_uuid.yml" "missing negated anchored UUID"
+
+sed 's/classify_conn_pqc "\$CODE" "\$BODY"/classify_conn_pqc "$BODY"/' "$WF" > "$MUT_D/m_code.yml"
+run_wf_mutant "PQC-9e: mutant dropping CODE arg to classify_conn_pqc rejected" "$MUT_D/m_code.yml" 'missing classify_conn_pqc "$CODE" "$BODY"'
+
+sed 's/pq_connectors=\$PQC_OK //' "$WF" > "$MUT_D/m_gram.yml"
+run_wf_mutant "PQC-9f: mutant breaking SOLEUR_ORIGIN_HOST_CHURN grammar rejected" "$MUT_D/m_gram.yml" "missing exact main SOLEUR_ORIGIN_HOST_CHURN"
 
 echo ""
 echo "=== Results: PASS=$PASS FAIL=$FAIL CASES=$CASES ==="
 
-MIN_CASES=48
+MIN_CASES=57
 if [[ "$CASES" -lt "$MIN_CASES" ]]; then
   printf '[FATAL] assertion floor: ran %s cases, expected at least %s\n' "$CASES" "$MIN_CASES" >&2
   exit 1

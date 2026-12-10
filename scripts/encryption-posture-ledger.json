@@ -742,7 +742,7 @@
     "pqc_evidence": "TUNNEL_POST_QUANTUM=true systemd drop-in committed in soleur-host-bootstrap.sh (#13770); awaiting post-merge web-platform release + web-2 web_host_replace and live /connections .features postquantum verification via scripts/followthroughs/cloudflared-pq-tunnel-13770.sh",
     "pqc_exception": {
      "justification": "PostQuantumStrict drop-in activates on web-2 only after immutable cattle replace (web_host_replace); held at min_tls_version 1.2 + classical-exception until live control-plane census verifies FeaturePostQuantum=postquantum per ADR-343 C1.",
-     "tracking_issue": "#13770",
+     "tracking_issue": "#13923",
      "reevaluate_when": "scripts/followthroughs/cloudflared-pq-tunnel-13770.sh emits VERIFIED_READY_FOR_LEDGER_FLIP after web-2 web_host_replace (verdict=ok count=1 version_verdict=versions_ok pqc_verdict=pq_strict) or expires_on is reached",
      "expires_on": "2027-03-06"
     }
@@ -1189,8 +1189,8 @@
    "retrieved_on": "2026-12-09",
    "verify_by": "2027-06-07",
    "contract_renewal_date": "2028-02-16",
-   "tracking_issue": "#13770",
-   "notes": "CDN, Tunnel, R2, Workers/DO, Load Balancing; Wave 1.3 cloudflare-settings.tf pinned (min_tls_version=1.2, tls_1_3=on, zero_rtt=off) and web-2 tunnel TUNNEL_POST_QUANTUM=true drop-in committed awaiting post-replace live verification (#13770); soleur.ai 2-year domain renewal 2028-02-16."
+   "tracking_issue": "#13923",
+   "notes": "CDN, Tunnel, R2, Workers/DO, Load Balancing; Wave 1.3 cloudflare-settings.tf pinned (min_tls_version=1.2, tls_1_3=on, zero_rtt=off) and web-2 tunnel TUNNEL_POST_QUANTUM=true drop-in committed awaiting post-replace live verification (#13770 / #13923); soleur.ai 2-year domain renewal 2028-02-16."
   },
   {
    "provider": "Resend",
