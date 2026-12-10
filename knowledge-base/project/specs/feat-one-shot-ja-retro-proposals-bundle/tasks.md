@@ -15,10 +15,13 @@ Each phase is one commit. Tests go RED before the fix (`cq-write-failing-tests-b
 
 ## Phase 1 - Prod-write defer gate denies a subagent (ja-wf-02, ja-te-01)
 
-- [ ] 1.1 Add rows S1-S10, S6b, S6c to `.claude/hooks/prod-write-defer-gate.test.sh`; see them RED.
-- [ ] 1.2 Add the subagent arm to `.claude/hooks/prod-write-defer-gate.sh` (local `jq` read of `agent_id`, deny on jq
-  failure, empty string is top-level, `OPACK_DECIDED=1`, reason with no other-spelling advice, `deny_subagent` /
-  `would_deny_subagent` incident kinds).
+- [ ] 1.1 Add rows S1-S11, S6b-S6d, S11b and the widened-pattern rows (with must-NOT-match controls) to
+  `.claude/hooks/prod-write-defer-gate.test.sh`; raise its anti-vacuity floor; see them RED.
+- [ ] 1.2 Add the subagent arm to `.claude/hooks/prod-write-defer-gate.sh` BEFORE the bypass block (local `jq` read of
+  `agent_id` that fails closed, empty string is top-level, `OPACK_DECIDED=1`, reason with no other-spelling advice,
+  `deny_subagent` / `would_deny_subagent` incident kinds).
+- [ ] 1.2b Widen the terraform (options before `apply`) and doppler (`--config=prd`, `DOPPLER_CONFIG=` prefix,
+  `secrets upload`) TARGETS patterns.
 - [ ] 1.3 Add both kinds to the documented list in `.claude/hooks/lib/incidents.sh`; one sentence in `.claude/hooks/README.md`.
 - [ ] 1.4 Apply each Guard 1 mutation once and confirm its row goes RED.
 
@@ -26,7 +29,9 @@ Each phase is one commit. Tests go RED before the fix (`cq-write-failing-tests-b
 
 - [ ] 2.1 Write `plugins/soleur/skills/review/test/seat-guard-preflight.test.sh` (rows P1-P7 plus harness rows); RED.
 - [ ] 2.2 Write `plugins/soleur/skills/review/scripts/seat-guard-preflight.sh` (`--loaded-root`, reference from
-  `git show origin/main:plugins/soleur/hooks/hooks.json`, basename comparison, kill switch).
+  `git show origin/main:plugins/soleur/hooks/hooks.json` where any failure means `reference=none`, basename
+  comparison, kill switch, `no-jq`, `no-loaded-root`, `loaded=` on every line). The lead runs origin/main's copy via
+  `git show … | bash -s` in this repo (remote URL check), the loaded copy elsewhere, never the worktree copy.
 - [ ] 2.3 Write `plugins/soleur/skills/review/references/seat-brief-base.md` and
   `plugins/soleur/skills/review/test/seat-brief-base.test.sh` (whole-line pins, canary exception clause).
 - [ ] 2.4 Write the learning `knowledge-base/project/learnings/2026-12-09-a-terraform-only-stub-let-a-review-seat-reach-prd-doppler.md`
@@ -37,9 +42,11 @@ Each phase is one commit. Tests go RED before the fix (`cq-write-failing-tests-b
 
 - [ ] 3.1 Capture the real record shapes from a local `subagents/agent-*.jsonl` (completed, end_turn, hook deny; the
   context-exhausted shape only if one exists); record the CLI version.
-- [ ] 3.2 Write `plugins/soleur/skills/review/test/seat-stop-classify.test.sh` (one fixture per class, unrecognised
-  shape, precedence, symlink, missing file); RED.
-- [ ] 3.3 Write `plugins/soleur/skills/review/scripts/seat-stop-classify.sh`.
+- [ ] 3.2 Write `plugins/soleur/skills/review/test/seat-stop-classify.test.sh` (one fixture per class incl.
+  `hook-deferred`, unrecognised shape, precedence, last-line `WROTE`, symlink, missing file, `--canary` rows incl. a
+  lying reply, `--cred-reach` rows, the planted-secret row); RED.
+- [ ] 3.3 Write `plugins/soleur/skills/review/scripts/seat-stop-classify.sh` (classes, `--canary`, `--cred-reach`; all
+  `jq` stderr to `/dev/null`).
 - [ ] 3.4 Add `sweep --stop-class <enum>` with `stop_class` / `stop_class_count` to `plugins/soleur/scripts/seat-liveness.sh`;
   rows in `plugins/soleur/test/seat-liveness.test.sh`.
 
@@ -70,7 +77,8 @@ Each phase is one commit. Tests go RED before the fix (`cq-write-failing-tests-b
 
 ## Phase 7 - Unmerged-index refusal at the affected gate (ja-te-03, ja-sk-04)
 
-- [ ] 7.1 Rows U1-U5 plus harness rows in `plugins/soleur/scripts/affected-tests.test.sh`; RED.
+- [ ] 7.1 Rows U1-U5, U2b (unresolved modify/delete), U3 (garbage `.git/index`) plus harness rows in
+  `plugins/soleur/scripts/affected-tests.test.sh`; RED. The check sits after `cd "$REPO_ROOT"`.
 - [ ] 7.2 Inline check in `plugins/soleur/scripts/affected-tests.sh`; remedy arms in
   `plugins/soleur/scripts/lib/affected-tests/common.sh`; reasons in `affected-gate-contract.md`.
 - [ ] 7.3 Apply each Guard 4 mutation once; confirm RED.
@@ -78,8 +86,9 @@ Each phase is one commit. Tests go RED before the fix (`cq-write-failing-tests-b
 ## Phase 8 - Filing dry-run (ja-nc-03)
 
 - [ ] 8.1 Write `.claude/hooks/lib/filing-dry-run.test.sh` (Guard 6 rows, `gh` sentinel stub); RED.
-- [ ] 8.2 Write `.claude/hooks/lib/filing-dry-run.sh` (`issue create …` argv, every Bash PreToolUse hook from
-  `.claude/settings.json`, worst-wins, temp incidents ledger).
+- [ ] 8.2 Write `.claude/hooks/lib/filing-dry-run.sh` (`issue create …` argv; exactly `guardrails.sh`,
+  `follow-through-directive-gate.sh`, `background-poll-prefer-monitor.sh`, run directly; stub PATH, temp
+  `GH_CONFIG_DIR`, empty tokens; one-statement refusal; worst-wins; temp incidents ledger; drift test on the list).
 - [ ] 8.3 Append the readable-location sentence to the `guardrails.sh` body-file refusal; one row in `guardrails.test.sh`.
 
 ## Phase 9 - run-health post-seal resume (ja-wf-03, ja-te-02)
@@ -104,7 +113,8 @@ Each phase is one commit. Tests go RED before the fix (`cq-write-failing-tests-b
 - [ ] 12.2 Run each touched suite directly, then the affected gate once:
   `bash plugins/soleur/scripts/gate-or-skip.sh`. CI's required `test` check on the pushed head owns the full battery.
 - [ ] 12.3 `bash scripts/pre-push-ratchet-lane.sh` on the final head; quote its verdict line in the PR body.
-- [ ] 12.4 File the two tracking issues (plugin-root freshness gate; `test-all.sh --affected` refusal after #13763)
-  using the new checklist and dry-run.
+- [ ] 12.4 File the four tracking issues (plugin-root freshness gate; `test-all.sh --affected` refusal after #13763;
+  `operator-stage-approval.sh` subagent deny; the text gate's `git push` / Write-tool-script residuals) using the new
+  checklist and dry-run.
 - [ ] 12.5 Update the draft PR #13883 body: `Ref #12867`, per-id table, rulings table, tracking issues, the
   bare-`test-all.sh` residual sentence. Keep the PR draft.

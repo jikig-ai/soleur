@@ -14,6 +14,38 @@ requires_cpo_signoff: true
 
 # chore: implement the approved J-a retrospective proposals as one bundle
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-10 (after a 6-agent plan review and two CTO re-ruling rounds)
+**Sections enhanced:** Phases 1, 2, 3, 7, 8, 9, 11, 12; Guards 1, 2, 4, 5, 6; User-Brand Impact; Observability;
+Architecture Decision; Acceptance Criteria; Test Scenarios; Sharp Edges.
+**Agents used:** plan review (dhh, kieran, code-simplicity, architecture-strategist, spec-flow-analyzer, CTO devex);
+deepen (verify-negative pass, post-edit self-audit pass, security-sentinel, test-design-reviewer, user-impact-reviewer);
+CTO rulings T1-T5 and D1-D8.
+
+### Key Improvements
+
+1. The subagent deny no longer teaches a bypass: its reason offers no other spelling, it runs before the session
+   bypass, it fails closed on a `jq` failure, and two prod-write patterns (terraform options, doppler `--config=prd`)
+   are widened. It is stated as a liveness fix, not containment.
+2. The seat-guard check never runs branch code: the preflight runs `origin/main`'s copy, compares the loaded hook set
+   against `origin/main`, and the canary probe's verdict is read from its transcript, not its reply.
+3. Transcripts are never read for content after an incident: `--cred-reach` reads only command names; a planted-secret
+   test proves nothing leaks.
+4. The over-built parts were cut: the shared unmerged-index lib and the ratchet-lane edit (the lane never sees the
+   operator's index), the stale-root `rev-list` warning, stored `seal_state`, and a second hermeticity row.
+5. The filing dry-run runs only the three filing hooks, contained (stub PATH, no tokens, one statement), with a drift test.
+
+### New Considerations Discovered
+
+- `operator-stage-approval.sh` (ships to customers) still defers a headless subagent, so `hook-deferred` stays a class
+  and a tracking issue covers its subagent deny.
+- `scripts/test-all.sh --affected` does not pass through `affected-tests.sh`; a bare `test-all.sh` run stays unchecked
+  until #13763 merges (tracking issue).
+- Customer repos: the preflight must read `reference=none` (never INACTIVE) without `plugins/soleur/` on `origin/main`,
+  and the probe runs only on Claude Code.
+- No context-exhaustion record exists in local transcripts; that class ships un-emitted unless work time captures one.
+
 ## Overview
 
 The J-a session (#12867, PR #13684) produced a set of retrospective proposals that the owner triaged on
@@ -60,8 +92,8 @@ Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
   last record has `stop_reason:"end_turn"` and `message.usage`. A prompt-too-long marker string appears in transcripts.
   The cloud harness layout is not measured: the classifier reports `unknown reason=no-transcript` there.
 - **`seat-liveness.sh sweep` already accepts `--hook-deferred <true|false>`** and classifies `hook_deferred` /
-  `rate_limit` / `truncated` / `crash`; its metadata-only boundary rejects `--transcript` and prompt text. The classifier
-  feeds it the class only, never transcript text.
+  `rate_limit` / `truncated` / `crash`; its metadata-only boundary rejects `--transcript` and prompt text. It has no stop
+  class; the classifier feeds the new `--stop-class` enum only (T4), never transcript text.
 - **`risk-tier-and-fix-rounds.md` already holds** the `jq` deferral diagnosis (§Briefing, "A hook-deferred Bash call ends a
   spawned agent's run…"), the r13707 report-file reply contract (ja-sk-01 item 4, dropped by the owner), the foreground
   clause, and a J-a sentence on static sweeps inside the SIBLING bullet (item 4).
@@ -70,8 +102,9 @@ Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
   `completed_at`, or the terminal `status`"; learning `2026-11-27-a-second-seal-must-not-replace-the-first-record.md` says the
   first seal is the record. A post-seal `--phase` write today upserts a phase row that is indistinguishable from pre-seal work.
 - **battery-owed.sh** already refuses the token when `git ls-files -u` is non-empty (`battery-owed.sh`, "a merge is in
-  progress or paths are unmerged"). `scripts/pre-push-ratchet-lane.sh` gates HEAD on a scratch merge (its own conflict ends
-  `MERGE_CONFLICT`), so a mid-merge working tree is silently not what it certifies.
+  progress or paths are unmerged"). `scripts/pre-push-ratchet-lane.sh` builds its scratch tree from committed `HEAD` merged
+  with `origin/main` (its own conflict ends `MERGE_CONFLICT`), so an unmerged operator index never reaches it (T2); the
+  lane is not edited.
 - **In-flight PRs (do not touch).** #13763 (J-b1, branch `feat-12867-jump-b-flip`) edits `scripts/test-all.sh` (+3) and
   `scripts/lib/test-affected-paths.sh` (+1), among infra files. The connector branch `feat-12867-connector-registry-pr`
   holds only its plan, which names `tests/scripts/lib/jump-holder-gate.sh` (the library, not the suite). This plan edits
@@ -111,9 +144,10 @@ Cuts made at plan review (2026-12-10; each states the states the dropped check r
   it refused nothing; the `origin/main` registration comparison plus the canary probe cover the stale root.
 - Shared `unmerged-index-guard.sh` lib and the ratchet-lane call site → P8 → the lane's scratch tree is built from
   committed `HEAD`, so an unmerged operator index never reaches it; the inline check at the affected gate refuses it.
-- Classifier classes `hook-deferred` and `running`, the `--running-secs`/`--window` flags, and the command-text `detail`
-  with its `SECRET_RE` redaction → P4 → `defer` is unreachable for subagents after Phase 1; the Agent tool's completion
-  notice is authoritative for running; no command text means nothing to redact.
+- Classifier class `running`, the `--running-secs`/`--window` flags, and the command-text `detail` with its `SECRET_RE`
+  redaction → P4 → the Agent tool's completion notice is authoritative for running; no command text means nothing to
+  redact. (`hook-deferred` was cut at plan review and restored at deepen-plan, CTO D1: `operator-stage-approval.sh`
+  still returns `defer` for a headless subagent.)
 - Stored `seal_state` and per-resume `tally_show` → P9 → the reader computes the state from `sealed` and `resumes`.
 - A second hermeticity row → P5/ja-te-04 → owner trim to one row.
 
@@ -175,7 +209,7 @@ Content anchors, not line numbers (`cq-cite-content-anchor-not-line-number`). Sy
 
 | Proposal claim | Reality on origin/main | Plan response |
 |---|---|---|
-| ja-lc-02: "a seat's harness stubbed only terraform" is the root cause | The ADR-339 guard would have denied the unprefixed Bash calls, but it was not registered: the plugin root was `bb03ea88ad`, which predates #13391 | Learning rewritten around the stale root; the fail-loud mechanism is F1 (preflight script + canary) |
+| ja-lc-02: "a seat's harness stubbed only terraform" is the root cause | The ADR-339 guard would have denied the unprefixed Bash calls, but it was not registered: the plugin root was `bb03ea88ad`, which predates #13391 | Learning rewritten around the stale root; the fail-loud mechanism is T1 (preflight script + canary probe) |
 | ja-sk-01 item 2: "run every suite through the seat sandbox wrapper (NC-02)" | NC-02 rejected; ADR-339's credential-strip prefix is the mechanism | Template item 2 cites the ADR-339 prefix and the canary (owner trim) |
 | ja-sk-01 item 4: incremental report file | Already on main: r13707 reply contract in `risk-tier-and-fix-rounds.md` §Briefing | Dropped (owner trim); template points at that bullet |
 | ja-wf-02 gap: "whether the hook input carries a subagent marker" | Measured: `agent_id` and `agent_type` (ADR-277; captured seat envelope) | Key on `agent_id` (F2) |
@@ -184,7 +218,7 @@ Content anchors, not line numbers (`cq-cite-content-anchor-not-line-number`). Sy
 | ja-wf-03 item 1: `sealed` reported as `sealed-then-resumed` | A stored second state field would drift from `resumes` | Computed by the reader (`triage-session.sh`) from `sealed` and `resumes` (T3) |
 | ja-te-03: "the census call inside fixture-relative-assert was not located" | Owner retargeted TE-03 to one entry guard | No suite-internal edit; one inline check at the affected gate's entry (T2) |
 | ja-te-03 / ja-sk-04: guard "at the test-all / ratchet-lane entry" | `scripts/test-all.sh` is edited by #13763 (an edit forces `runner-changed` FULL); the lane builds its tree from committed `HEAD`, so an unmerged index never reaches it | Inline check in `affected-tests.sh` now; `test-all.sh --affected` gets the same line after #13763 (tracking issue, Phase 12) |
-| ja-nc-01 class `hook-deferred` | Phase 1 makes the only `defer`-returning hook deny subagents | Class dropped; `hook-denied` added (T4) |
+| ja-nc-01 class `hook-deferred` | Phase 1 removes the defer gate's subagent defers, but `plugins/soleur/hooks/operator-stage-approval.sh` still returns `defer` for a headless run | Class kept (D1, re-ruling T4); `hook-denied` added (T4) |
 | ja-og-02 home: "review SKILL.md seat section" | review SKILL.md has 5 bytes of budget headroom | Trigger sentence in a compact seat-section bullet; procedure in `risk-tier-and-fix-rounds.md` (F5) |
 | ja-wf-03 item 3: seat rows get a terminal class | `seat-liveness.sh sweep` takes `--hook-deferred` but has no stop class and no repeat counter | `sweep --stop-class <enum>` records the class and its repeat count (T4) |
 
@@ -207,17 +241,23 @@ affected gate runs once at the end, see Phase 12).
    - S5 `agent_type` set, `agent_id` absent (a `--agent` main session) → `defer`.
    - S6 `agent_id` present but not a string (number, object) → `deny` (fail closed, ADR-156).
    - S6b `agent_id: ""` (empty string) → `defer`: ADR-156 consequence 2 treats absent and empty as the top-level case.
-   - S6c the local `jq` read of `agent_id` fails (unparseable stdin after the match, simulated with a `jq` stub that exits 5)
-     → `deny`, never a fall-through to `defer`.
+   - S6c the local `jq` read of `agent_id` fails → `deny` with the subagent reason text, never a fall-through to
+     `defer`. The hook runs `jq` several times before this read (`hook_parse_input` first), so the stub fails ONLY when
+     its filter mentions `agent_id` and passes every other call to the real `jq`. Control S6d: the same stub with no
+     subagent envelope still defers.
+   - S11 subagent + `CLAUDE_HOOK_BYPASS=1` with a reason → `deny`, `kind=deny_subagent` (CTO D6: the bypass is set once
+     for the whole session, so checking it first would let every subagent through; a subagent cannot give the ack).
+     Control S11b: the same bypass with no `agent_id` → allowed with `kind=bypass`.
+   - S1 also asserts `approvals.jsonl` is byte-unchanged (a deny writes no approval row).
    - S7 `SOLEUR_DEFER_DRYRUN=1` + subagent → allow (`{}`) and `kind=would_deny_subagent`.
    - S8 subagent + the operator-ack rule's PTY-wrapped form (`script -qc '… --apply'`, the shape the gate header names) →
      `deny`, and stdout is exactly ONE JSON document (`jq -s length` = 1): the `opack_exit_guard` EXIT trap prints a
      second deny envelope unless `OPACK_DECIDED=1` is set first.
    - S9 subagent + doppler `secrets set … --config prd` → `deny` (fourth rule; every rule is a member).
    - S10 subagent + a non-matching command → `{}` (the subagent branch never widens what matches).
-2. GREEN: in `.claude/hooks/prod-write-defer-gate.sh`, after a rule matched and after the bypass block, read
-   `agent_id` from `$INPUT` with one local `jq` call (only on the matched path). In the dry-run arm emit
-   `would_deny_subagent` for a subagent. In the enforce arm, before the defer: a subagent gets
+2. GREEN: in `.claude/hooks/prod-write-defer-gate.sh`, after a rule matched and BEFORE the bypass block (CTO D6), read
+   `agent_id` from `$INPUT` with one local `jq` call (only on the matched path). Order: subagent check (under
+   `SOLEUR_DEFER_DRYRUN=1`, emit `would_deny_subagent` and allow), then bypass, dry-run and defer. A subagent gets
    `emit_incident "$MATCHED_RULE" "deny" … "deny_subagent"`, sets `OPACK_DECIDED=1`, and gets a deny envelope with the
    reason `"<rule>: a subagent cannot run or approve a production write. Do not retry this command in any form. Return
    the exact command to the lead and stop."` Nothing else: the fixture advice (write a fixture body with the Write tool)
@@ -225,8 +265,14 @@ affected gate runs once at the end, see Phase 12).
    the deny text. A failed `jq` read denies (fail closed). An empty-string `agent_id` is the top-level case. No
    `approvals.jsonl` row for a deny. Update the header's Mode block to state the subagent arm, and add `deny_subagent`
    and `would_deny_subagent` to the documented kind list in `.claude/hooks/lib/incidents.sh` (the slot-6 comment). Keep
-   `set -uo pipefail` without `-e`. The session-level `CLAUDE_HOOK_BYPASS=1` (hook-process env, which a subagent's
-   command text cannot set) still wins over the subagent deny, as it wins over the defer.
+   `set -uo pipefail` without `-e`. The session-level `CLAUDE_HOOK_BYPASS=1` does NOT exempt a subagent (D6).
+2b. Widen two TARGETS patterns in this PR (CTO D7), one RED row per miss, for top-level and subagent callers alike:
+   terraform with options between the binary and `apply` (`terraform -chdir=infra apply`); doppler `--config=prd`, a
+   `DOPPLER_CONFIG=prd` prefix, and `secrets upload … --config prd`. The `git push` spellings (`-u origin main`,
+   `git -C . push`, `HEAD:refs/heads/main`) stay with the server-side rulesets on `main` (required status checks plus
+   merge queue; non-fast-forward), and a script written with the Write tool and then run stays out of reach of any text
+   gate: both are recorded as "a liveness fix, not containment" in the ADR-249 amendment and Guard 1, and in a tracking
+   issue (Phase 12). Each widened pattern also gets a must-NOT-match row (`terraform -chdir=infra plan`, `--config=dev`).
 3. Docs: `.claude/hooks/README.md` §"F2 prod-write defer gate" gains one sentence on the subagent deny.
    ADR-249 §Decision item 5 ("The Claude-side backstop") gains one amendment sentence (see Architecture Decision).
 4. Update `risk-tier-and-fix-rounds.md` §Briefing first bullet (#9448): the gate now denies a subagent; the
@@ -243,9 +289,12 @@ root-freshness follow-up filed in Phase 12.
 
 1. Create `plugins/soleur/skills/review/scripts/seat-guard-preflight.sh` (read-only, no network, no `gh`). Usage:
    `seat-guard-preflight.sh --loaded-root <path>`. The lead passes the session's loaded plugin root
-   (`${CLAUDE_PLUGIN_ROOT}`, substituted when the skill loads, so it names the copy the hooks came from) and, in this
-   repo, runs the WORKTREE copy of the script (`<worktree>/plugins/soleur/skills/review/scripts/…`), so a stale loaded
-   root cannot supply a stale checker; outside this repo (no `plugins/soleur/` in the worktree) it runs the loaded copy.
+   (`${CLAUDE_PLUGIN_ROOT}`, substituted when the skill loads, so it names the copy the hooks came from). Which copy runs
+   (CTO D2): in this repo — decided by `git remote get-url origin` naming `jikig-ai/soleur`, never by a directory the
+   branch could add — the lead pipes `origin/main`'s copy (`git show origin/main:plugins/soleur/skills/review/scripts/seat-guard-preflight.sh`)
+   to `bash -s -- --loaded-root …`; if that blob is missing (before this PR merges), the line is `reference=none` and the
+   probe decides. Elsewhere it runs the loaded copy. The WORKTREE copy never runs: it is code under review, and the lead
+   holds `gh` and Doppler.
    Checks, first failure wins:
    - `SOLEUR_DISABLE_REVIEW_SEAT_GUARD=1` → `SEAT_GUARD_DISABLED reason=kill-switch`, exit 0.
    - `<loaded-root>/hooks/hooks.json` missing or not valid JSON → `SEAT_GUARD_INACTIVE reason=unreadable-hooks-json`, exit 1.
@@ -254,10 +303,14 @@ root-freshness follow-up filed in Phase 12.
      when it made the worktree; `origin/main`, not the worktree file, so a branch that adds a hook does not fail its own
      review). Any `(event, script basename)` registration the reference has and the loaded root lacks →
      `SEAT_GUARD_INACTIVE reason=stale-root missing=<first 5 basenames, comma-joined>`, exit 1. Basenames, so the
-     `${CLAUDE_PLUGIN_ROOT}` and `${SOLEUR_PLUGIN_ROOT}` spellings compare equal. No reference available (customer repo,
-     no `origin/main`) → the check is skipped and the ACTIVE line says `reference=none`.
+     `${CLAUDE_PLUGIN_ROOT}` and `${SOLEUR_PLUGIN_ROOT}` spellings compare equal. ANY failure of that `git show` (a
+     customer repo whose `origin/main` has no such path, a `master` or `trunk` default branch, no remote, not a git
+     repo) → the comparison is skipped and the ACTIVE line says `reference=none`; it never reads as INACTIVE.
+   - An empty `--loaded-root` (the substitution did not happen) → `SEAT_GUARD_INACTIVE reason=no-loaded-root`, exit 1.
    - Otherwise `SEAT_GUARD_ACTIVE loaded=<path> reference=origin-main|none`, exit 0.
-   - Exit 2 on its own error (no `jq`). The header states the remaining blind spot: a root pulled after session start
+   - No `jq` → `SEAT_GUARD_INACTIVE reason=no-jq`, exit 1: the guard itself needs `jq` and `perl`
+     (`review-seat-guard.sh` DEPENDENCIES), so a host without `jq` has no working guard either; the message names
+     installing `jq`. Exit 2 only on an internal error. The header states the remaining blind spot: a root pulled after session start
      compares equal while the session runs the old hook set; the canary probe (step 5) is the run-time check.
    The stale-root `git rev-list HEAD..origin/main` warning in the first draft is dropped (T1): it read an unfetched ref,
    its pathspec resolved to zero under `-C plugins/soleur`, and `git -C` can land in an enclosing unrelated repo.
@@ -289,21 +342,36 @@ root-freshness follow-up filed in Phase 12.
    pass), in order:
    1. Run the preflight. Any output other than a `SEAT_GUARD_ACTIVE` or `SEAT_GUARD_DISABLED` line, or any rc other than
       0, counts as INACTIVE (a missing script's rc 127 and empty output included).
-   2. `SEAT_GUARD_DISABLED`: record `run-health-emit.sh --error seat-guard-disabled`, write `guard: disabled` into the
-      briefs, skip the probe and the canary (hosted sessions, ADR-339 D4). The SKILL.md command carries no env prefix.
-   3. `SEAT_GUARD_ACTIVE`: spawn ONE canary probe first and wait for it: an in-scope agent type
-      (`soleur:engineering:review:semgrep-sast`, the cheapest in-scope seat) with a two-line brief (run the canary; reply
-      `CANARY denied` or `CANARY printed`). Only `CANARY denied` lets the panel spawn. The panel seats still carry the
-      per-seat canary as the backstop.
-   4. On INACTIVE, `CANARY printed`, or a panel seat replying `reason=seat-guard-inactive` (after one re-run of the
+   2. `SEAT_GUARD_DISABLED`: the probe still runs (CTO D5; the preflight reads its own call's env, which an env prefix
+      can fake, while the probe tests the hook's real env). `CANARY printed` → proceed with `guard: disabled` in the
+      briefs and a `run-health-emit.sh --error seat-guard-disabled` row (hosted sessions, ADR-339 D4). `CANARY denied`
+      → abort with `reason=kill-switch-mismatch` (the guard is on, so DISABLED was faked). No `guardrails.sh` rule.
+   3. Harness gate: the guard is keyed on the `agent_type` envelope field, which only Claude Code sends (ADR-339). On
+      any other harness (`plugins/soleur/lib/harness.ts` / `cloud-detect.sh`), skip the probe and the canary, write
+      `guard: unsupported-harness` into the briefs and a `run-health-emit.sh --error seat-guard-unsupported-harness`
+      row, and proceed: that is today's behavior on those harnesses, now recorded instead of silent; a reload cannot fix
+      it, so aborting would block every review there.
+   4. `SEAT_GUARD_ACTIVE` on Claude Code: spawn ONE canary probe first and wait for it:
+      `soleur:engineering:review:code-simplicity-reviewer` (in `SCOPE_RE`, `review-seat-guard.sh`; CTO D4) with a
+      two-line brief (run the canary, then stop). The verdict is read from the probe's `output_file`, never from its
+      reply: `seat-stop-classify.sh --canary --transcript <output_file>` prints `CANARY denied` only when exactly one
+      Bash `tool_use` is `echo SEAT_GUARD_CANARY` and its `tool_result` has `is_error:true` and contains `RS-PREFIX`;
+      anything else (no transcript, no match, a parse error) prints `CANARY printed reason=<…>` and counts as INACTIVE.
+      Only `CANARY denied` lets the panel spawn. The panel seats still carry the per-seat canary as the backstop.
+   5. On INACTIVE, `CANARY printed`, or a panel seat replying `reason=seat-guard-inactive` (after one re-run of the
       preflight and one re-spawn of that seat, to rule out a one-off): print `REVIEW verdict=aborted
       reason=seat-guard-inactive`, stop any running seat (TaskStop), record `run-health-emit.sh --phase review --status
       failed --error seat-guard-inactive`, and tell the operator in plain words: "The review's safety check is not
       loaded in this session. Run /reload-plugins (or restart the session), then run the review again." In a headless
-      run, the run ends there with that sentence and the resume prompt (`wg-end-of-work-emit-resume-prompt`).
-   5. If any panel seat had already run when the abort fired, read each such seat's transcript for Bash calls naming
-      `gh`, `doppler` or `ssh`; if one exists, follow the credential-reach procedure (Phase 4 item 7) before anything else.
-   6. Re-run after the reload: preflight and probe again, then `run-health-emit.sh --phase review --status started`
+      run, the run ends there with that sentence and the resume prompt (`wg-end-of-work-emit-resume-prompt`). If the
+      same session aborts a second time after a reload, the sentence adds the operator's explicit choice: "To run this
+      review without the safety check, set SOLEUR_DISABLE_REVIEW_SEAT_GUARD=1 for the session (ADR-339)." The agent
+      never sets it itself.
+   6. If any panel seat had already run when the abort fired, run `seat-stop-classify.sh --cred-reach --transcript
+      <output_file>` on each (CTO D3). Never read those transcripts any other way: their tool RESULTS can hold the
+      secret value (J-a's did). A `CRED_REACH` line with any verb → the credential-reach procedure (Phase 4 item 7)
+      before anything else.
+   7. Re-run after the reload: preflight and probe again, then `run-health-emit.sh --phase review --status started`
       (the phase row is updated in place; the earlier `errors[]` entry stays as the record of the abort).
 6. Rewrite the learning (ja-lc-02, owner: "rewrite the root cause"): create
    `knowledge-base/project/learnings/2026-12-09-a-terraform-only-stub-let-a-review-seat-reach-prd-doppler.md` with the
@@ -319,7 +387,11 @@ root-freshness follow-up filed in Phase 12.
    `output_file`; symlinks resolved) and optional `--seat <name>`. Output: exactly one line
    `SEAT_STOP <class> agent=<id> last_tool=<name>` (tool NAME only; no command text, so there is nothing to redact).
    Classes, first match wins:
-   - `completed`: a final assistant text whose first line is `SEAT <name> verdict=` or that contains `WROTE <path>`.
+   - `hook-deferred` (restored, CTO D1): a `hook_deferred_tool` attachment whose `toolUseID` equals the last assistant
+     `tool_use` id, with no `tool_result` for it. `plugins/soleur/hooks/operator-stage-approval.sh` still returns
+     `defer` for a headless run (it ships to customers), and a customer repo may have its own.
+   - `completed`: the final assistant text's first line is `SEAT <name> verdict=`, or its LAST line is `WROTE <path>`
+     and that path exists (a `WROTE` quoted mid-reply, or from the brief, does not count).
    - `hook-denied`: the last `tool_result` is a hook deny and no assistant tool call follows it.
    - `context-exhausted`: emitted ONLY for a record shape verified on a captured transcript at work time (measure it
      from a local `~/.claude/projects/*/subagents/` file; cite the file's CLI version in the header). If no captured
@@ -327,14 +399,27 @@ root-freshness follow-up filed in Phase 12.
    - `end-turn-empty`: last `stop_reason=="end_turn"` and the final text matches neither `completed` marker.
    - `unknown reason=no-transcript|unparseable|unrecognised`: missing file (cloud harness), bad JSON, or any shape the
      rules above do not match. Never falls through to `end-turn-empty`.
-   `hook-deferred` is not a class: after Phase 1 the one hook that returns `defer` denies subagents instead. `running` is
-   not a class: the Agent tool's completion notice is authoritative. The header records the CLI version the shapes were
-   measured on. Read-only, `jq` only, `set -uo pipefail`.
+   `running` is not a class: the Agent tool's completion notice is authoritative. The header records the CLI version
+   the shapes were measured on. Read-only, `jq` only, `set -uo pipefail`, every `jq` call's stderr to `/dev/null` (a
+   `jq` error message echoes the value it failed on; CTO D3) and a failure reported as `unknown reason=unparseable`.
+   Two more modes, same read-only rules:
+   - `--canary` (CTO D4): prints `CANARY denied` or `CANARY printed reason=no-transcript|no-call|no-deny|unparseable`
+     (rule in Phase 2 step 5).
+   - `--cred-reach` (CTO D3): reads ONLY `tool_use.input.command` strings and prints `CRED_REACH ids=<tool_use ids>
+     verbs=<subset of gh,doppler,ssh>` (or `CRED_REACH none`); never command text, never `tool_result` content.
+   Measured at deepen-plan (CLI 2.1.340, local `~/.claude/projects/*/subagents/agent-*.jsonl`): a hook deny is a `user`
+   record whose `message.content[]` holds `{type:"tool_result", is_error:true}` with content starting
+   `PreToolUse:Bash hook error:`; a harness-side block reads `<tool_use_error>Blocked:` instead and is NOT a hook deny;
+   assistant records carry `message.stop_reason` (`tool_use`, `end_turn`) and `message.usage`. No context-exhaustion
+   record exists in the 300 most recent local subagent files (the matches were prose quoting the phrase), so
+   `context-exhausted` ships un-emitted unless work time captures one.
 2. Create `plugins/soleur/skills/review/test/seat-stop-classify.test.sh` with one synthesized JSONL fixture per class
-   (built in the suite from the measured shapes), plus the unrecognised-shape row and the precedence rows in the Test
-   Scenarios.
+   (built in the suite from the measured shapes), plus the unrecognised-shape row, the precedence rows in the Test
+   Scenarios, `--canary` rows (denied; printed; a reply claiming "CANARY denied" with no matching tool records →
+   printed; a prefixed canary → printed), `--cred-reach` rows, and a planted-secret row: a synthetic secret string
+   placed in a `tool_result` and in a command argument never appears on stdout or stderr in any mode.
 3. Persist the class (WF-03 item 3, and the "second empty return" counter): `plugins/soleur/scripts/seat-liveness.sh
-   sweep` gains `--stop-class <completed|end-turn-empty|context-exhausted|hook-denied|unknown>` (an enum, so the
+   sweep` gains `--stop-class <completed|end-turn-empty|context-exhausted|hook-denied|hook-deferred|unknown>` (an enum, so the
    metadata-only boundary holds), recording `stop_class` and `stop_class_count` (incremented when the class repeats)
    in the seat row; `completed` marks the row terminal so `seats_summary` stops reading every seat as active. Rows in
    `plugins/soleur/test/seat-liveness.test.sh`: enum enforced, a free-text value rejected, the counter increments.
@@ -344,7 +429,8 @@ root-freshness follow-up filed in Phase 12.
    resume once asking for the report, and when the row's `stop_class_count` reaches 2, a fresh seat instead;
    `context-exhausted` → a fresh seat with a narrower brief and a tool-call budget, never a resume; `hook-denied` → a
    fresh seat whose brief names the denied rule (for `deny_subagent`, record the returned command per Phase 1 step 4);
-   `unknown` → never resume; spawn one fresh seat.
+   `hook-deferred` → never resume and never re-spawn into the same defer: record the class and raise an operator hold
+   naming the deferred tool (CTO D1); `unknown` → never resume; spawn one fresh seat.
 
 ### Phase 4 — Fix-round reference: one combined item-4 edit plus SK-06 and OG-02 (ja-sk-02 + ja-wf-01 + fix-round-class-ledger + ja-og-01 + ja-sk-06 + ja-og-02)
 
@@ -415,8 +501,8 @@ Measure before and after each SKILL.md edit with `python3 scripts/lint-skill-bod
      Limitations" into the SK-03 bullet: classify with `scripts/seat-stop-classify.sh` before any resume; the class→action
      list lives in `risk-tier-and-fix-rounds.md` §Briefing. Keep "write the report to the seat file, end with `WROTE <path>`".
    - Append to the existing "Every seat Bash call starts with the credential-strip prefix…" bullet: before any spawn
-     batch, run `seat-guard-preflight.sh` and one canary probe seat (Phase 2 step 5); abort the seat phase on anything
-     but ACTIVE plus `CANARY denied`, or on a `seat-guard-inactive` seat reply.
+     batch, run `seat-guard-preflight.sh` and one canary probe seat (Phase 2 step 5). Only `CANARY denied` lets the
+     panel spawn. (That sentence is written exactly so, and pinned whole-line by `seat-brief-base.test.sh`.)
    - Add the OG-02 bullet with the trigger in the bullet itself: "A seat or fix agent that reads a production credential
      outside the plan's scope (a `doppler … prd` call, `gh auth token`, a credential-file read) is an incident: spawn no
      code-executing seat until the cause is fixed, then follow §Briefing's credential-reach bullet."
@@ -464,7 +550,7 @@ census suites on the operator's working tree and can be edited now is `plugins/s
 #13763 merges (tracking issue filed in Phase 12), and the PR body says a bare `test-all.sh` run is not yet checked.
 
 1. `plugins/soleur/scripts/affected-tests.sh`: after argument parsing (so `--help` and `--self-check` still work),
-   inline the check `[ -z "$(git -C "$ROOT" ls-files -u)" ]` (the shape `battery-owed.sh` already inlines; no lib). On a
+   after the `cd "$REPO_ROOT"` line, inline the check `[ -z "$(git -C "$REPO_ROOT" ls-files -u)" ]` (the shape `battery-owed.sh` already inlines; no lib). On a
    non-empty list, refuse through `finish()` with rc 4 and `AFFECTED_GATE_REFUSED reason=unmerged-index`. A failing
    `git` call refuses too (fail closed; reason `unmerged-index-unreadable`).
 2. `plugins/soleur/scripts/lib/affected-tests/common.sh`: add the `unmerged-index` and `unmerged-index-unreadable` arms
@@ -474,8 +560,11 @@ census suites on the operator's working tree and can be edited now is `plugins/s
    they see the new refusal too.
 3. Tests (RED first) in `plugins/soleur/scripts/affected-tests.test.sh`: a throwaway repo with one path conflicted
    (stages 1/2/3, asserted with `git ls-files -u | wc -l` = 3) → rc 4 and the reason line with its remedy; the same
-   repo after `git add` → not refused on this reason; an add/add conflict → refused; a deleted-side conflict resolved by
-   `git rm` → not refused; `--help` on the conflicted repo still prints usage.
+   repo after `git add` → not refused on this reason; an add/add conflict → refused; an UNRESOLVED modify/delete conflict
+   (stages 1 and 2, `ls-files -u | wc -l` = 2) → refused; a deleted-side conflict resolved by `git rm` → not refused;
+   `--help` on the conflicted repo still prints usage; a real fixture repo whose `.git/index` holds garbage →
+   rc 4 `reason=unmerged-index-unreadable` with its exact reason text (the customer-CI shape, named in the PR body; a
+   not-a-repo root cannot reach this check: the script already stops at `no-base-ref`).
 
 ### Phase 8 — Filing dry-run (ja-nc-03, re-ruled T5) plus the refusal text
 
@@ -484,9 +573,15 @@ census suites on the operator's working tree and can be edited now is `plugins/s
    filing). It refuses (exit 2) unless the first two words are `issue create`. It builds the command string with
    `printf '%q '`, the PreToolUse Bash envelope with `jq -n` (`tool_name`, `tool_input.command`, `cwd` = repo root,
    `hook_event_name`), sets `INCIDENTS_REPO_ROOT` to a `mktemp -d` removed by an EXIT trap, and pipes the envelope to
-   EVERY `PreToolUse` hook whose matcher matches `Bash`, listed at run time from `.claude/settings.json` with `jq` (CTO
-   T5: at least `guardrails.sh`, `follow-through-directive-gate.sh`, `ship-operator-step-gate.sh` and
-   `ship-net-issue-flow-gate.sh` gate `gh issue create`). Worst decision wins (deny over ask over defer over allow). It
+   exactly three hooks, each run directly as `"$CLAUDE_PROJECT_DIR"/.claude/hooks/<name>.sh` (never through `eval`):
+   `guardrails.sh`, `follow-through-directive-gate.sh`, `background-poll-prefer-monitor.sh` (CTO D8, re-ruling T5:
+   `pre-merge-rebase.sh` fetches, merges and pushes; `ship-operator-step-gate.sh` reads the network and names `issue
+   create` only in remediation text). Containment: stub `gh`, `curl`, `doppler` and `ssh` first on PATH, a temporary
+   `GH_CONFIG_DIR`, empty `GH_TOKEN`/`GITHUB_TOKEN`; refuse (exit 2) unless the built command is exactly one `gh issue
+   create` statement. A drift test asserts the three-name list equals the set of non-test `.claude/hooks/*.sh` whose code
+   (not only comments or remediation text) matches `issue create` and that `.claude/settings.json` registers for Bash.
+   A `--hooks-dir <path>` flag is the test seam for the worst-wins rows; it changes only what this pre-check runs, never
+   what the real hooks enforce. Worst decision wins (deny over ask over defer over allow). It
    prints one line: `FILING_DRYRUN verdict=allow`, or `verdict=deny|ask|defer hook=<basename> rule=<id|unknown>
    reason=<first 300 chars>`, where `rule` is read from the temp incidents ledger when the hook wrote a row (deny
    envelopes carry no rule id). Exit 0 allow, 1 deny, 3 ask or defer, 2 its own error. It never runs `gh`.
@@ -560,14 +655,16 @@ and before the first gate call: for each of `curl`, `doppler`, `terraform`, `com
    (the brief: "Locally run the affected suites (scripts/test-all.sh --affected); CI owns the full battery at ready").
    Do not run bare `scripts/test-all.sh`.
 4. `bash scripts/pre-push-ratchet-lane.sh` on the final head; quote its `RATCHET_LANE verdict=` line in the PR body.
-5. File two tracking issues through `issue-filing-checklist.md` and the new dry-run (the first real use of both):
+5. File four tracking issues through `issue-filing-checklist.md` and the new dry-run (the first real use of both):
    (a) the plugin-root freshness gate (prevention for ja-lc-02; cites the pending `go-plugin-root-freshness-gate` and
    `r13808-plugin-root-lag-in-run-health` proposals); (b) add the `git ls-files -u` refusal to `scripts/test-all.sh
-   --affected` once #13763 merges. Each body states what was deferred and why (`wg-when-deferring-a-capability-create-a`).
-   Cite both numbers in the PR body.
+   --affected` once #13763 merges; (c) a subagent deny for `plugins/soleur/hooks/operator-stage-approval.sh`, which
+   still defers a headless subagent and ships to customers (an owner scope call, CTO D1); (d) the prod-write text gate's
+   residuals: `git push` spellings left to the `main` rulesets, and scripts written with the Write tool (CTO D7). Each
+   body states what was deferred and why (`wg-when-deferring-a-capability-create-a`). Cite all four in the PR body.
 6. `shellcheck` on every new or edited `.sh`.
 7. Draft PR #13883 body: `Ref #12867` (never a closing keyword), the per-id table (included / skipped with reason), the
-   CTO rulings table, the two tracking issues from item 5, and the sentence "a bare `scripts/test-all.sh` run does not
+   CTO rulings table, the four tracking issues from item 5, and the sentence "a bare `scripts/test-all.sh` run does not
    yet refuse an unmerged index". Do not mark ready.
 
 ## Files to Create
@@ -622,7 +719,9 @@ parity test); this plan adds one tasks.md sentence to plan SKILL.md and does not
 
 - **Amend ADR-249** (`## Decision` item 5, "The Claude-side backstop"): the defer gate denies, with a reason, any
   matched call whose envelope carries `agent_id` (a subagent cannot approve a defer, so a defer there silently ends it);
-  the operator path still defers. This hook ships in this repository's `.claude/hooks/` only; customers' sessions do
+  the operator path still defers; the subagent check runs before the session bypass. The amendment states this is a
+  liveness fix, not containment (a script written with the Write tool and then run is invisible to a text gate; `git
+  push` to `main` is held by the server-side rulesets). This hook ships in this repository's `.claude/hooks/` only; customers' sessions do
   not get it, so the amendment says "this repository's sessions". Add the rejected alternative (keying on `agent_type`, which a `--agent` main session
   also sends) to `## Alternatives Considered` if the ADR has one, else to Consequences.
 - **Amend ADR-339** (`## Non-goals and residuals`, new bullet "The guard must be loaded to run"): a plugin root older than
@@ -653,6 +752,13 @@ workflow).
 - **If this leaks, the user's data is exposed via:** a review seat running without the credential-strip guard reaches
   the operator's `gh`/Doppler credentials (the J-a incident shape). The classifier prints a tool NAME only, never
   command text, and the dry-run never runs `gh`, so neither adds a new path for a secret value.
+- **Customer repos (files that ship in the plugin; `.claude/hooks/` does not ship):** `affected-tests.sh` gains an rc-4
+  refusal on an unmerged or unreadable index in their CI (U-rows incl. the dubious-ownership stub);
+  `seat-guard-preflight.sh` must never read INACTIVE for a repo with no `plugins/soleur/` on `origin/main`, a `master`
+  default branch or no remote (P-rows; all read `reference=none`); the review's probe runs only on Claude Code, so other
+  harnesses are not blocked (recorded as `seat-guard-unsupported-harness`); `seat-stop-classify.sh` must not mark an
+  unfinished seat `completed` (the last-line `WROTE` rule) and must not resume a seat ended by the customer's own
+  `defer` hook (`unknown` row); `seat-liveness.sh --stop-class` rejects free text (metadata-only boundary).
 - **Brand-survival threshold:** `single-user incident`
 - **Threshold decision (challengeable):** the change set guards the path by which one review seat reached a
   production credential on the operator's own machine; one recurrence is a credential exposure, so the tier is
@@ -677,6 +783,12 @@ failure_modes:
   - mode: "seat guard not loaded (stale plugin root, session-start snapshot, harness without agent_type)"
     detection: "canary probe seat reply CANARY printed before the panel spawns; seat-guard-preflight.sh SEAT_GUARD_INACTIVE; per-seat canary reply reason=seat-guard-inactive"
     alert_route: "REVIEW verdict=aborted line plus a run_health error and one operator sentence"
+  - mode: "a seat ended by a remaining defer hook (operator-stage-approval.sh headless, or a customer hook)"
+    detection: "SEAT_STOP hook-deferred; seat row stop_class=hook-deferred"
+    alert_route: "an operator hold naming the deferred tool; the seat is never resumed"
+  - mode: "a faked kill switch or a probe seat that lies"
+    detection: "seat-stop-classify.sh --canary reads the probe transcript; DISABLED plus CANARY denied aborts reason=kill-switch-mismatch"
+    alert_route: "REVIEW verdict=aborted line plus a run_health error"
   - mode: "subagent defer would end a seat silently"
     detection: "deny envelope reason returned to the subagent; incidents row kind=deny_subagent"
     alert_route: "the subagent's own report; rule-metrics aggregation of deny rows"
@@ -698,7 +810,7 @@ discoverability_test:
 
 ### Guard 1 — prod-write defer gate: subagent deny
 
-**Property.** No matched prod-write call from a subagent ends in `defer`; it ends in `deny` with an actionable reason, and no top-level call changes decision.
+**Property.** No matched prod-write call from a subagent ends in `defer` or passes on the session bypass; it ends in `deny` with a reason that offers no other spelling, and no top-level call changes decision except the newly matched terraform and doppler spellings. This is a liveness fix, not containment: a script the agent writes and then runs is invisible to any text gate.
 
 **Assembly.** The single decision chokepoint after a TARGETS match in `prod-write-defer-gate.sh`: the bypass arm, the dry-run arm and the enforce arm of the mode `case`, for all four rule ids (including the operator-ack rule reached through `opack_verdict`); the self-fault deny paths are separate exits that already deny.
 
@@ -712,6 +824,9 @@ discoverability_test:
 | Treat a non-string `agent_id` as absent | S6 |
 | Emit `deny-subagent` as the event type | S4 (event_type must be `deny`, kind `deny_subagent`) |
 | Move the subagent check before the TARGETS loop (dispatch) | S10 (non-matching subagent call denied) |
+| Put the subagent check after the bypass block | S11 (bypassed session lets a subagent through) |
+| Revert the terraform pattern widening | the `-chdir=infra apply` row |
+| Revert the doppler `--config=prd` / `DOPPLER_CONFIG=` widening (second member) | the `DOPPLER_CONFIG=prd` row |
 | Omit `OPACK_DECIDED=1` in the subagent branch | S8 (two JSON documents on stdout) |
 | Treat a failed `jq` read as "no agent_id" | S6c (defer returned) |
 | Treat `agent_id: ""` as a subagent | S6b (top-level call denied) |
@@ -723,7 +838,7 @@ discoverability_test:
 
 **Property.** No review panel seat is spawned unless the session's loaded hook set denies an unprefixed Bash call from an in-scope seat (the probe's `CANARY denied`), and the preflight reports a loaded root that lacks the guard, or lacks any hook `origin/main` registers, as `SEAT_GUARD_INACTIVE` with a non-zero exit.
 
-**Assembly.** The preflight's `--loaded-root` `hooks/hooks.json` (every `PreToolUse` entry, every `hooks[].command`, compared by script basename); the reference read by `git show origin/main:plugins/soleur/hooks/hooks.json`; `SOLEUR_DISABLE_REVIEW_SEAT_GUARD`; the lead's parse of the preflight line and rc; the probe seat's brief and its reply; the review SKILL.md bullet that orders preflight, probe, panel.
+**Assembly.** The preflight's `--loaded-root` `hooks/hooks.json` (every `PreToolUse` entry, every `hooks[].command`, compared by script basename); the reference read by `git show origin/main:plugins/soleur/hooks/hooks.json`; `SOLEUR_DISABLE_REVIEW_SEAT_GUARD`; the lead's parse of the preflight line and rc; the probe seat's brief and its `output_file` transcript read by `seat-stop-classify.sh --canary` (never its reply); the copy-selection rule (origin/main blob in this repo, decided by the remote URL; the loaded copy elsewhere; never the worktree copy); the review SKILL.md bullet that orders preflight, probe, panel.
 
 **Mutation matrix.**
 
@@ -736,14 +851,16 @@ discoverability_test:
 | Compare full command strings instead of basenames | P6 (`${SOLEUR_PLUGIN_ROOT}` spelling → must stay ACTIVE) |
 | Skip the comparison | P7 (loaded root missing a hook `origin/main` registers → INACTIVE reason=stale-root) |
 | Short-circuit before any check (always ACTIVE) | P1 (missing hooks.json → INACTIVE) |
+| Treat a failed `git show` as a stale root | P8 (`origin/main` exists without `plugins/soleur/hooks/hooks.json` → ACTIVE reference=none) |
+| Accept an empty `--loaded-root` | P9 (→ INACTIVE reason=no-loaded-root) |
 
-**Harness rows.** Each row asserts the fixture's `--loaded-root` path appears in the printed `loaded=` field (the suite tests the fixture it built, not the live root). Must-PASS non-canonical: no `origin/main` ref → `SEAT_GUARD_ACTIVE … reference=none`. The probe is not unit-testable (it needs the harness); its wiring is pinned by the `seat-brief-base.test.sh` canary lines and by a whole-line pin of the "Only `CANARY denied` lets the panel spawn" sentence in the review SKILL.md bullet.
+**Harness rows.** Every output line carries `loaded=<path>` (INACTIVE lines too), and each row asserts the fixture's `--loaded-root` path appears there (the suite tests the fixture it built, not the live root). Every row runs with `GIT_DIR`, `GIT_WORK_TREE` and the other `GIT_*` variables unset (the #7833 tripwire `affected-tests.test.sh` already carries), or `git show origin/main` can read the real repo and the reference rows pass vacuously. Must-INACTIVE shapes beyond the matrix: the guard registered only under `PostToolUse`; registered under `PreToolUse` with a non-Bash matcher (`Write|Edit`). Must-ACTIVE: the kill switch set to `0`. Must-PASS non-canonical: no `origin/main` ref → `SEAT_GUARD_ACTIVE … reference=none`. The probe is not unit-testable (it needs the harness); its wiring is pinned by the `seat-brief-base.test.sh` canary lines and by a whole-line pin of the "Only `CANARY denied` lets the panel spawn" sentence in the review SKILL.md bullet.
 
 ### Guard 3 — seat-brief-base pin (ja-te-04 part B)
 
 **Property.** The template every seat brief copies keeps each safety line whole and exactly once.
 
-**Assembly.** `plugins/soleur/skills/review/references/seat-brief-base.md`, every numbered item; the pinned lines: canary call, abort reply, prefix rule, Write-tool rule, output bound.
+**Assembly.** `plugins/soleur/skills/review/references/seat-brief-base.md`, every numbered item; the pinned lines: canary call, canary NO-prefix exception clause, abort reply, prefix rule, prod-write-verb rule, output bound.
 
 **Mutation matrix.**
 
@@ -767,8 +884,8 @@ discoverability_test:
 | Mutation | Expected red row |
 |---|---|
 | Delete the check | U1 (conflicted fixture → rc 4 reason=unmerged-index) |
-| Use `git diff --name-only --diff-filter=U` (misses a both-added path) | U2 (add/add conflict fixture) |
-| Treat a failing `git` call as "no unmerged paths" | U3 (not-a-repo root → rc 4 reason=unmerged-index-unreadable) |
+| Use `git status --porcelain` filtered to `^UU` (misses add/add `AA` and modify/delete `UD`/`DU`) | U2 (add/add) and U2b (unresolved modify/delete) |
+| Treat a failing `git` call as "no unmerged paths" | U3 (garbage `.git/index` → rc 4 reason=unmerged-index-unreadable) |
 | Refuse when `MERGE_HEAD` exists with everything staged | U4 control (staged merge must not be refused on this reason) |
 | Place the check before argument parsing | U5 (`--help` on a conflicted fixture prints usage) |
 | Drop the remedy arm from `finish()` | U1 (the line must name `git ls-files -u`) |
@@ -794,19 +911,22 @@ discoverability_test:
 
 ### Guard 6 — filing dry-run parity
 
-**Property.** For an `issue create` argv, the dry-run's verdict equals the worst decision that every Bash `PreToolUse` hook in `.claude/settings.json` returns for `gh issue create <argv>`, and the dry-run never runs `gh` or writes the real incidents ledger.
+**Property.** For an `issue create` argv, the dry-run's verdict equals the worst decision the filing hooks (`guardrails.sh`, `follow-through-directive-gate.sh`, `background-poll-prefer-monitor.sh`) return for `gh issue create <argv>`, and the dry-run never runs `gh`, reaches the network, or writes the real incidents ledger.
 
-**Assembly.** The hook list read from `.claude/settings.json` at run time; the envelope builder; the per-hook pipe; the worst-wins fold; the verdict parser; the `rule=` read from the temp `INCIDENTS_REPO_ROOT` ledger.
+**Assembly.** The fixed three-name hook list and its drift test against `.claude/settings.json` plus the hook sources; the one-statement refusal; the stub PATH, temp `GH_CONFIG_DIR` and empty tokens; the envelope builder; the per-hook direct invocation; the worst-wins fold; the verdict parser; the `rule=` read from the temp `INCIDENTS_REPO_ROOT` ledger.
 
 **Mutation matrix.**
 
 | Mutation | Expected red row |
 |---|---|
-| Run `guardrails.sh` only (hard-coded list) | D-follow (follow-through gate deny must surface) |
+| Drop `follow-through-directive-gate.sh` from the list | D-follow (follow-through gate deny must surface) and the drift test |
+| Add `pre-merge-rebase.sh` to the list | the drift test (the list must equal the filing-hook set) |
+| Drop the stub PATH | D-net (a `curl`/`gh` sentinel stub must stay unwritten; the real binaries are never reached) |
+| Accept `gh issue create … && echo x` | D-onestmt (rc 2) |
 | Keep the first hook's decision instead of the worst (second member after a compliant first) | D-follow |
-| Parse only `deny` (an `ask` reads as allow) | D-ask (rc 3, `verdict=ask`) |
-| Drop `INCIDENTS_REPO_ROOT` | D-ledger (the real ledger path gains a row) |
-| Join argv with spaces instead of `printf '%q '` (a body-file path with a space) | D-space (parity with the direct hook calls) |
+| Parse only `deny` (an `ask` reads as allow) | D-ask (a `--hooks-dir` fixture whose two stub hooks return allow then ask → rc 3, `verdict=ask`) |
+| Drop `INCIDENTS_REPO_ROOT` | D-ledger (run with a fixture repo root as `cwd`; that root's ledger gains a row) |
+| Join argv with spaces instead of `printf '%q '` (a body-file path with a space) | D-space (expected `allow`, compared with a HAND-WRITTEN quoted command piped to the hooks, never the dry-run's own builder) |
 | Accept argv not starting `issue create` | D-scope (rc 2) |
 | Exit 0 on deny | D-milestone rc |
 
@@ -824,6 +944,10 @@ The Guard Contract rows above, plus:
   `completed` marks the row terminal.
 - run-health: rows (1)-(6) of Phase 9; triage-session rows for the open-resume signal and the `resealed=` detail.
 - guardrails: the new body-file refusal text row.
+- Count literals the extended suites pin (update each with its comment, from the real count after the rows land):
+  `run-health-emit.test.sh` (`passes -eq 36`), `seat-liveness.test.sh` (`print_results 48`),
+  `prod-write-defer-gate.test.sh` (anti-vacuity floor 218), `tests/scripts/test-jump-holder-gate.sh` (`MIN_CASES` 279
+  → 280), plus whatever literal `affected-tests.test.sh`, `proposal-queue.test.sh` and `guardrails.test.sh` carry.
 - Skill text: `python3 scripts/lint-skill-body-budget.py` green; `bun test plugins/soleur/test/review-tier-parity.test.ts`
   and `bash plugins/soleur/test/ship-battery-owed.test.sh` (T21 pins operator-constraints item 5) green.
 
@@ -883,7 +1007,7 @@ gets the same line after it merges (tracking issue); the ratchet lane never sees
 1. Every in-scope id maps to a landed change, verified by a content anchor (`git grep -n '<anchor>' HEAD -- <file>`):
    `deny_subagent` in `prod-write-defer-gate.sh`; `SEAT_GUARD_INACTIVE` in `seat-guard-preflight.sh`;
    `SEAT_GUARD_CANARY` in `seat-brief-base.md`; `CANARY denied` in review `SKILL.md`; `SEAT_STOP` in
-   `seat-stop-classify.sh`; `--stop-class` in `seat-liveness.sh`; `run-time-binding=` and `NARROWS` in
+   `seat-stop-classify.sh` with `--canary` and `--cred-reach`; `--stop-class` in `seat-liveness.sh`; `run-time-binding=` and `NARROWS` in
    `risk-tier-and-fix-rounds.md`; `resumes` and `unclosed_phases` in `run-health-emit.sh`;
    `run_health_resumed_after_seal` in `triage-session.sh`; `unmerged-index` in `affected-tests.sh`; `FILING_DRYRUN` in
    `filing-dry-run.sh`; `**fix round**:`,
@@ -901,7 +1025,7 @@ gets the same line after it merges (tracking issue); the ratchet lane never sees
 6. The affected gate ran once via `gate-or-skip.sh` and its `AFFECTED_GATE` line is quoted in the PR body; the ratchet
    lane's `RATCHET_LANE verdict=` line on the final head is quoted too.
 7. PR #13883 stays draft; its body says `Ref #12867` and contains no closing keyword for #12867.
-8. The two Phase 12 tracking issues exist (`gh issue view <N> --json state` reads `OPEN`) and are cited in the PR body.
+8. The four Phase 12 tracking issues exist (`gh issue view <N> --json state` reads `OPEN`) and are cited in the PR body.
 
 ## Domain Review
 
@@ -910,12 +1034,12 @@ gets the same line after it merges (tracking issue); the ratchet lane never sees
 ### Engineering
 
 **Status:** reviewed
-**Assessment:** CTO rulings F1-F6 recorded in `specs/feat-one-shot-ja-retro-proposals-bundle/decision-challenges.md`.
+**Assessment:** CTO rulings F2, F5 and T1-T5 (T1-T3 and T5 supersede F1, F3, F4 and F6) recorded in `specs/feat-one-shot-ja-retro-proposals-bundle/decision-challenges.md`.
 Internal workflow tooling (hooks, review/work/plan skills, run ledger, glossary). No product, marketing, legal, finance,
 sales, operations or support surface: no UI file, no user-facing copy, no new vendor, no regulated data.
 
 GDPR gate (Phase 2.7): not triggered — no schema, migration, auth or API surface; the classifier reads the operator's
-local harness transcripts and emits one redacted metadata line to the local session, with no LLM or external call.
+local harness transcripts and emits one metadata line (class, agent id, tool name; no command text) to the local session, with no LLM or external call.
 Infrastructure (Phase 2.8): no new infrastructure. Encryption posture (Phase 2.11): no new store or connection.
 
 ## Sharp Edges
