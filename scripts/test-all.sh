@@ -5376,13 +5376,16 @@ elif (( _ENUMERATE == 0 )) && [[ -n "${PPID:-}" ]]; then
       local -a _wd_verified_roots=() _wd_targets=()
       if [[ -n "$_wd_kids_meta" ]]; then
         while IFS=$'\t' read -r _wd_kp _wd_kls; do
-          [[ "$_wd_kp" =~ ^[1-9][0-9]*$ ]] && (( _wd_kp > 1 )) || continue
+          if ! [[ "$_wd_kp" =~ ^[1-9][0-9]*$ ]] || (( _wd_kp <= 1 )); then
+            continue
+          fi
           [[ "$_wd_kp" != "$_wd_self" && "$_wd_kp" != "$_RUN_WD_TOP_PID" ]] || continue
-          if [[ -n "$_wd_kls" ]]; then
-            _wd_cur_ls="$(ps -o lstart= -p "$_wd_kp" 2>/dev/null || true)"
-            if [[ -n "$_wd_cur_ls" && "$_wd_cur_ls" != "$_wd_kls" ]]; then
-              continue
-            fi
+          _wd_cur_ls="$(ps -o lstart= -p "$_wd_kp" 2>/dev/null || true)"
+          if [[ -z "$_wd_cur_ls" ]] && ! kill -0 "$_wd_kp" 2>/dev/null; then
+            continue
+          fi
+          if [[ -n "$_wd_kls" && -n "$_wd_cur_ls" && "$_wd_cur_ls" != "$_wd_kls" ]]; then
+            continue
           fi
           _wd_verified_roots+=("$_wd_kp")
         done <<<"$_wd_kids_meta"
@@ -5390,7 +5393,9 @@ elif (( _ENUMERATE == 0 )) && [[ -n "${PPID:-}" ]]; then
       if (( ${#_wd_verified_roots[@]} > 0 )); then
         _wd_desc="$(_wd_descendants "$_wd_self" "${_wd_verified_roots[@]}" || true)"
         while IFS= read -r _wd_cand; do
-          [[ "$_wd_cand" =~ ^[1-9][0-9]*$ ]] && (( _wd_cand > 1 )) || continue
+          if ! [[ "$_wd_cand" =~ ^[1-9][0-9]*$ ]] || (( _wd_cand <= 1 )); then
+            continue
+          fi
           [[ "$_wd_cand" != "$_wd_self" && "$_wd_cand" != "$_RUN_WD_TOP_PID" ]] || continue
           _wd_targets+=("$_wd_cand")
         done < <({ printf '%s\n' "${_wd_verified_roots[@]}"; printf '%s\n' "$_wd_desc" | tr ' \t' '\n'; } | grep -vxF "$_wd_self" | sort -u || true)
@@ -5463,13 +5468,21 @@ elif (( _ENUMERATE == 0 )) && [[ -n "${PPID:-}" ]]; then
         # recycled runner PID's children from poisoning _wd_kids.
         _wd_kids_new="$(pgrep -P "$_RUN_WD_TOP_PID" 2>/dev/null | grep -vxF "$_wd_self" || true)"
         if [[ -n "$_wd_kids_new" ]]; then
-          _wd_kids="$_wd_kids_new"
-          _wd_kids_meta=""
+          _wd_kids_meta_new=""
           while IFS= read -r _wd_kp; do
-            [[ "$_wd_kp" =~ ^[1-9][0-9]*$ ]] || continue
+            if ! [[ "$_wd_kp" =~ ^[1-9][0-9]*$ ]] || (( _wd_kp <= 1 )); then
+              continue
+            fi
             _wd_kls="$(ps -o lstart= -p "$_wd_kp" 2>/dev/null || true)"
-            _wd_kids_meta="${_wd_kids_meta}${_wd_kp}"$'\t'"${_wd_kls}"$'\n'
-          done <<<"$_wd_kids"
+            if [[ -z "$_wd_kls" ]] && ! kill -0 "$_wd_kp" 2>/dev/null; then
+              continue
+            fi
+            _wd_kids_meta_new="${_wd_kids_meta_new}${_wd_kp}"$'\t'"${_wd_kls}"$'\n'
+          done <<<"$_wd_kids_new"
+          if [[ -n "$_wd_kids_meta_new" ]]; then
+            _wd_kids="$_wd_kids_new"
+            _wd_kids_meta="$_wd_kids_meta_new"
+          fi
         fi
       fi
       # Parent liveness verdict — ONE per poll (#9686): alive AND not-zombie
@@ -5552,7 +5565,8 @@ elif (( _ENUMERATE == 0 )) && [[ -n "${PPID:-}" ]]; then
       # Snapshot live descendants BEFORE announcing parent-death so a runner
       # that died mid-check does not clobber retained _wd_kids (#9791).
       _wd_live_kids="$(_wd_descendants "$_wd_self" "$_RUN_WD_TOP_PID" || true)"
-      if [[ -z "$_wd_live_kids" ]] && ! kill -0 "$_RUN_WD_TOP_PID" 2>/dev/null; then
+      if [[ -z "$_wd_live_kids" ]] && { ! kill -0 "$_RUN_WD_TOP_PID" 2>/dev/null \
+          || [[ "$(ps -o stat= -p "$_RUN_WD_TOP_PID" 2>/dev/null || true)" == Z* ]]; }; then
         _wd_reap_retained_kids
         exit 0
       fi
@@ -5567,14 +5581,20 @@ elif (( _ENUMERATE == 0 )) && [[ -n "${PPID:-}" ]]; then
       # _wd_descendants excludes pids whose ancestor chain reaches
       # _wd_self — but defence in depth: strip the watchdog pid itself too,
       # since a self-TERM mid-loop truncates the rest of the reap (#9686).
-      _wd_kids="$(printf '%s\n' $_wd_live_kids | grep -vxF "$_wd_self" || true)"
+      _wd_kids="$(printf '%s\n' "$_wd_live_kids" | tr ' \t' '\n' | grep -vxF "$_wd_self" || true)"
       for _wd_kid in $_wd_kids; do
+        if ! [[ "$_wd_kid" =~ ^[1-9][0-9]*$ ]] || (( _wd_kid <= 1 )); then
+          continue
+        fi
         kill -TERM "$_wd_kid" 2>/dev/null || true
       done
       sleep 3 & _wd_sleep=$!
       wait "$_wd_sleep" 2>/dev/null || true
       _wd_sleep=""
       for _wd_kid in $_wd_kids; do
+        if ! [[ "$_wd_kid" =~ ^[1-9][0-9]*$ ]] || (( _wd_kid <= 1 )); then
+          continue
+        fi
         kill -KILL "$_wd_kid" 2>/dev/null || true
       done
       kill -TERM "$_RUN_WD_TOP_PID" 2>/dev/null || true

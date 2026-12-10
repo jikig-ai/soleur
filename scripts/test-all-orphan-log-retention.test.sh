@@ -933,6 +933,7 @@ C9_MARKER_BUDGET_S=60
 C9_SETTLE_S=6
 C9_DEATH_BUDGET_S=90
 C9_REAP_BUDGET_S=30
+C9_WD_EXIT_BUDGET_S=10
 C9_KEEPALIVE_S=$(( C9_DEATH_BUDGET_S + C9_REAP_BUDGET_S + 30 ))
 C10_HIT_BUDGET_S=30
 
@@ -982,19 +983,6 @@ else
     sleep 0.2
   done
   c9_death_dt=$(( SECONDS - c9_t_kill ))
-  c9_untrap_cnt="$(grep -c 'runner died untrappably' "$out" 2>/dev/null || true)"
-  if [[ "$c9_untrap_cnt" == "1" ]]; then
-    pass "an untrappable (SIGKILL) runner death is detected and announced exactly once under the debounce"
-  else
-    fail "untrappable runner death produced ${c9_untrap_cnt:-0} 'runner died untrappably' line(s) within ${C9_DEATH_BUDGET_S}s (want 1)"
-    c9_failed=1
-  fi
-  if ! grep -q 'parent process gone' "$out"; then
-    pass "live-parent untrappable runner death does not misattribute 'parent process gone'"
-  else
-    fail "live-parent untrappable runner death emitted unexpected 'parent process gone'"
-    c9_failed=1
-  fi
   # The announce prints BEFORE the TERM -> 2s -> KILL sweep — poll for the
   # child's ABSENCE on a bounded budget instead (#9686).
   c9_t_reap=$SECONDS
@@ -1012,9 +1000,11 @@ else
     c9_failed=1
   fi
   # Verify the watchdog subshell itself exited after reaping (fd release half
-  # of the #8993/#9791 contract — catches missing `exit 0`).
+  # of the #8993/#9791 contract — catches missing `exit 0`), THEN assert
+  # exact-once announcement and absence of 'parent process gone' so a double-
+  # fire or post-reap fall-through cannot race past the check.
   c9_wd_left=""
-  deadline=$(( SECONDS + 10 ))
+  deadline=$(( SECONDS + C9_WD_EXIT_BUDGET_S ))
   while (( SECONDS < deadline )); do
     c9_wd_left="$(pgrep -f "$(ere_escape "$SBX_C9/test-all.sh")" 2>/dev/null | head -1)"
     [[ -z "$c9_wd_left" ]] && break
@@ -1023,7 +1013,20 @@ else
   if [[ -z "$c9_wd_left" ]]; then
     pass "live-parent runner-death watchdog exits cleanly after reaping"
   else
-    fail "live-parent runner-death watchdog stayed alive after reaping (pid $c9_wd_left)"
+    fail "live-parent runner-death watchdog stayed alive after reaping within ${C9_WD_EXIT_BUDGET_S}s (pid $c9_wd_left)"
+    c9_failed=1
+  fi
+  c9_untrap_cnt="$(grep -c 'runner died untrappably' "$out" 2>/dev/null || true)"
+  if [[ "$c9_untrap_cnt" == "1" ]]; then
+    pass "an untrappable (SIGKILL) runner death is detected and announced exactly once under the debounce"
+  else
+    fail "untrappable runner death produced ${c9_untrap_cnt:-0} 'runner died untrappably' line(s) within ${C9_DEATH_BUDGET_S}s (want 1)"
+    c9_failed=1
+  fi
+  if ! grep -q 'parent process gone' "$out"; then
+    pass "live-parent untrappable runner death does not misattribute 'parent process gone'"
+  else
+    fail "live-parent untrappable runner death emitted unexpected 'parent process gone'"
     c9_failed=1
   fi
 fi
@@ -1094,7 +1097,10 @@ else
   # Deterministic barrier: wait for WRAP_PID to exit BEFORE releasing the
   # shim so Poll 1's parent-liveness check is guaranteed to observe WRAP_PID
   # dead on the very same poll whose runner check returned live lstart.
+  # Immediately clear C10_WRAP_PID once reaped so teardown/cleanup_all never
+  # signals a freed or recycled PID.
   wait "$WRAP_PID" 2>/dev/null || true
+  C10_WRAP_PID=""
   : > "$sdir_c10/release"
   if [[ -f "$sdir_c10/hit" ]]; then
     pass "C.10: runner-lstart-delay shim fired (hit marker present)"
@@ -1108,6 +1114,33 @@ else
     sleep 0.2
   done
   c10_death_dt=$(( SECONDS - c10_t_kill ))
+  c10_t_reap=$SECONDS
+  deadline=$(( SECONDS + C9_REAP_BUDGET_S ))
+  while (( SECONDS < deadline )); do
+    leftover="$(pgrep -f "$SLEEPTOK_RE" 2>/dev/null | head -1)"
+    [[ -z "$leftover" ]] && break
+    sleep 0.2
+  done
+  c10_reap_dt=$(( SECONDS - c10_t_reap ))
+  if [[ -z "$leftover" ]]; then
+    pass "C.10: simultaneous runner+parent death reaps retained-snapshot suite children"
+  else
+    fail "C.10: suite child survived simultaneous runner+parent death (pid $leftover) within ${C9_REAP_BUDGET_S}s"
+    c10_failed=1
+  fi
+  c10_wd_left=""
+  deadline=$(( SECONDS + C9_WD_EXIT_BUDGET_S ))
+  while (( SECONDS < deadline )); do
+    c10_wd_left="$(pgrep -f "$(ere_escape "$SBX_C10/test-all.sh")" 2>/dev/null | head -1)"
+    [[ -z "$c10_wd_left" ]] && break
+    sleep 0.2
+  done
+  if [[ -z "$c10_wd_left" ]]; then
+    pass "C.10: simultaneous runner+parent death watchdog exits cleanly after reaping"
+  else
+    fail "C.10: simultaneous runner+parent death watchdog stayed alive after reaping within ${C9_WD_EXIT_BUDGET_S}s (pid $c10_wd_left)"
+    c10_failed=1
+  fi
   if grep -qE "WARN: parent-liveness poll failed \(leg=(kill0|zombie), ${c10_fails_n}/${c10_fails_n}" "$out"; then
     pass "C.10: parent-liveness leg won debounce race (${c10_fails_n}/${c10_fails_n}) and entered post-break guard"
   else
@@ -1127,43 +1160,16 @@ else
     fail "C.10: simultaneous runner+parent death emitted 'parent process gone' instead of runner-death reap"
     c10_failed=1
   fi
-  c10_t_reap=$SECONDS
-  deadline=$(( SECONDS + C9_REAP_BUDGET_S ))
-  while (( SECONDS < deadline )); do
-    leftover="$(pgrep -f "$SLEEPTOK_RE" 2>/dev/null | head -1)"
-    [[ -z "$leftover" ]] && break
-    sleep 0.2
-  done
-  c10_reap_dt=$(( SECONDS - c10_t_reap ))
-  if [[ -z "$leftover" ]]; then
-    pass "C.10: simultaneous runner+parent death reaps retained-snapshot suite children"
-  else
-    fail "C.10: suite child survived simultaneous runner+parent death (pid $leftover) within ${C9_REAP_BUDGET_S}s"
-    c10_failed=1
-  fi
-  c10_wd_left=""
-  deadline=$(( SECONDS + 10 ))
-  while (( SECONDS < deadline )); do
-    c10_wd_left="$(pgrep -f "$(ere_escape "$SBX_C10/test-all.sh")" 2>/dev/null | head -1)"
-    [[ -z "$c10_wd_left" ]] && break
-    sleep 0.2
-  done
-  if [[ -z "$c10_wd_left" ]]; then
-    pass "C.10: simultaneous runner+parent death watchdog exits cleanly after reaping"
-  else
-    fail "C.10: simultaneous runner+parent death watchdog stayed alive after reaping (pid $c10_wd_left)"
-    c10_failed=1
-  fi
 fi
 if (( c10_failed )); then
-  dump_arm_diag "C.10" "$out" "$WRAP_PID" "${RUNNER_PID:-}" "$SBX_C10" \
+  dump_arm_diag "C.10" "$out" "${C10_WRAP_PID:-}" "${RUNNER_PID:-}" "$SBX_C10" \
     "marker=${c10_marker_dt}s settle=${C9_SETTLE_S}s hit=${c10_hit_dt}s death=${c10_death_dt}s/${C9_DEATH_BUDGET_S}s reap=${c10_reap_dt}s/${C9_REAP_BUDGET_S}s" \
     "$sdir_c10"
 fi
 if [[ -n "$leftover" ]]; then
   kill -KILL "$leftover" 2>/dev/null || true
 fi
-teardown_arm_procs "$WRAP_PID"
+teardown_arm_procs "${C10_WRAP_PID:-}"
 C10_WRAP_PID=""
 
 # C.11 — diagnostic dump contract (#9791): verifies dump_arm_diag keeps the
