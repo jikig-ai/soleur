@@ -20,6 +20,12 @@
 # `main_module`, `content_file`, `content_sha256`, `content_type` and `files`
 # are pinned token-for-token, so nothing uploads that this scanner did not read.
 # The script's `lifecycle` holds `prevent_destroy = true` and nothing else.
+# The terraform block holds only backend/required_providers/required_version,
+# and the one `backend "s3"` is a closed attribute set with every value pinned
+# token-for-token (this file is the authority on the backend's shape; the
+# worker's infra-parity test only ties it to keyward-admin's STATE_* exports).
+# The one cloudflare_account_token (keyward_watch) has its whole `policies`
+# expression pinned token-for-token.
 # Outside label-do.js, storage access is an allowlist: every get/put/delete key
 # is a lone string literal from KEY_ALLOW (concatenation, fromCharCode, template
 # literals and variables all fail), method aliasing/bracket/destructuring and
@@ -36,6 +42,11 @@
 #   - Runtime globals (globalThis, a module-level cache) and the JS lexer's
 #     regex-literal heuristic: an input it cannot tokenise fails closed, but a
 #     tokenisation it gets wrong is not proven correct.
+#   - Backend and watch-token pins are syntax, not meaning: an equivalent
+#     spelling of a pinned value fails (false RED, by design); what the pinned
+#     data sources resolve to (the permission-group NAME filters) is left to
+#     the token's plan-time " Read" precondition, and provider version
+#     constraints are not pinned here.
 #   - That the deployed bytes are these bytes: a determined adversary with
 #     deploy custody can upload anything. That is Guard 2 (the deploy watcher)
 #     and the custody audit's job, not this file's.
@@ -104,14 +115,11 @@ PROVIDERS = {"cloudflare", "doppler"}
 RESOURCE_TYPES = {
     "cloudflare_workers_script",
     "cloudflare_workers_script_subdomain",
-    "cloudflare_workers_custom_domain",
     "cloudflare_account_token",
     "doppler_secret",
 }
 DATA_TYPES = {"cloudflare_account_api_token_permission_groups_list"}
 VARIABLES = {
-    "cf_account_id",
-    "cf_zone_id",
     "keyward_cf_deploy_token",
     "keyward_cf_minter_token",
     "doppler_token_tf",
@@ -122,16 +130,76 @@ SCRIPT_ATTRS = {
     "account_id", "script_name", "main_module", "content_file", "content_sha256",
     "content_type", "files", "compatibility_date", "bindings", "migrations", "observability",
 }
+# Every resource or data block that carries account_id carries exactly this
+# expression, and every cloudflare_* block carries one: lower("…"), join(...),
+# "${upper(local.cf_account_id)}" or another literal id all fail (#13799).
+ACCOUNT_ID_EXPR = "local.cf_account_id"
+# The one account-scoped resource string the root may hold (the watcher token's
+# policy resources key), pinned with its interpolation text.
+ACCOUNT_RESOURCE_PREFIX = "com.cloudflare.api.account"
+ACCOUNT_RESOURCE_EXACT = {ACCOUNT_RESOURCE_PREFIX, "com.cloudflare.api.account.${local.cf_account_id}"}
+# Provider attributes, closed per provider. No base_url / api_hostname / host:
+# a redirected API base would carry the deploy token and the Worker code off
+# Cloudflare without showing in the plan the operator confirms.
+PROVIDER_ATTRS = {
+    "cloudflare": {"api_token", "alias", "retries", "min_backoff", "max_backoff"},
+    "doppler": {"doppler_token"},
+}
+# The state backend is a CLOSED SET (#13799 fix round 2): keyward-admin's R2
+# state guard pins the ETag of STATE_KEY in STATE_BUCKET at STATE_ENDPOINT, so
+# terraform may write only that object. Exactly one `backend "s3"` block, in a
+# terraform block, holding exactly these attributes with exactly these
+# expressions (token-for-token, so a `#`/`/*` comment trick or a heredoc value
+# is RED, not hidden). workspace_key_prefix, a profile, a second endpoint or a
+# `cloud {}` block all fail. This file is the authority on the backend's
+# shape; apps/keyward/worker/test/infra-parity.test.js only ties these values
+# to keyward-admin's exported STATE_* constants. The legacy account id and the
+# R2 host are split into adjacent literals here and in row 80, as
+# plugins/soleur/test/r2-legacy-endpoint-shrink.test.ts does for itself: this
+# file opens no backend, so it is not a member of that census (#13199).
+BACKEND_TYPE = "s3"
+BACKEND_PINNED = {
+    "bucket": '"soleur-terraform-state"',
+    "key": '"keyward/terraform.tfstate"',
+    "region": '"auto"',
+    "endpoints": '{ s3 = "https://4d5ba6f096b2686f' 'bdd404167dd4e125.r2.' 'cloudflarestorage.com" }',
+    "skip_credentials_validation": "true",
+    "skip_requesting_account_id": "true",
+    "skip_metadata_api_check": "true",
+    "skip_region_validation": "true",
+    "skip_s3_checksum": "true",
+    "use_path_style": "true",
+    "use_lockfile": "false",
+}
+TERRAFORM_ITEMS = {"backend", "required_providers", "required_version"}
+# The watcher token: exactly one cloudflare_account_token, named keyward_watch,
+# whose policies expression is pinned token-for-token (two Read groups, one
+# resource key on the dedicated account). A computed key (join/format), a
+# second resource key, a com.cloudflare.api.user.* family or a third group is RED.
+ACCOUNT_TOKEN_NAME = "keyward_watch"
+ACCOUNT_TOKEN_POLICIES = """[
+    {
+      effect = "allow"
+      permission_groups = [
+        { id = one(data.cloudflare_account_api_token_permission_groups_list.workers_scripts_read.result).id },
+        { id = one(data.cloudflare_account_api_token_permission_groups_list.pages_read.result).id },
+      ]
+      resources = jsonencode({ "com.cloudflare.api.account.${local.cf_account_id}" = "*" })
+    },
+  ]"""
 BINDING_TYPES = {"durable_object_namespace"}
 BINDING_KEYS = {"type", "name", "class_name"}
 BINDINGS_EXACT = [{"type": "durable_object_namespace", "name": "KEYWARD", "class_name": "KeywardDO"}]
 MIGRATIONS_EXACT = {"new_tag": "v1", "new_sqlite_classes": ["KeywardDO"]}
 # Deploy set == scan set: the module selection, the entry point and every path
 # the script uploads are pinned token-for-token (whitespace and comments aside),
-# so the upload can only be the top-level *.js files of worker/src.
+# so the upload can only be the top-level *.js files of worker/src. The account
+# id local is pinned the same way; that pins the local's VALUE only. What ties
+# each resource to it is ACCOUNT_ID_EXPR below (#13799).
 LOCALS_EXACT = {
     "worker_src": '"${path.module}/../worker/src"',
     "worker_modules": 'toset([for f in fileset(local.worker_src, "*.js") : f if f != "index.js"])',
+    "cf_account_id": '"ef4cdddb9aae42cb52055c99a4e8b912"',
 }
 SCRIPT_PINNED = {
     "main_module": '"index.js"',
@@ -368,6 +436,8 @@ if not tfs:
     out.append(f"floor: scanned 0 .tf files under {infra}")
 scripts = []
 local_defs = {}
+backends = []
+account_tokens = []
 for p in tfs:
     rel = p.relative_to(infra)
     try:
@@ -379,6 +449,8 @@ for p in tfs:
     for kind, val, _ in toks:
         if kind == "STR" and val.lower() in DENY_STRINGS:
             out.append(f'{rel}: string "{val}" - the only binding is the DO namespace')
+        if kind == "STR" and ACCOUNT_RESOURCE_PREFIX in val.lower() and val not in ACCOUNT_RESOURCE_EXACT:
+            out.append(f'{rel}: account resource string "{val}" must be exactly "com.cloudflare.api.account.${{local.cf_account_id}}"')
     for b in body:
         if "attr" in b:
             out.append(f"{rel}: top-level attribute {b['attr']}")
@@ -400,9 +472,20 @@ for p in tfs:
                     out.append(f"{rel}: locals: nested block {i['block']} is not allowed")
                     continue
                 local_defs.setdefault(i["attr"], []).append((rel, i["expr"]))
-        elif kind == "provider" and name not in PROVIDERS:
-            out.append(f'{rel}: provider "{name}" is not allowed')
+        elif kind == "provider":
+            if name not in PROVIDERS:
+                out.append(f'{rel}: provider "{name}" is not allowed')
+            for i in b["body"]:
+                a = i.get("attr") or i.get("block")
+                if "block" in i or a not in PROVIDER_ATTRS.get(name, set()):
+                    out.append(f'{rel}: provider "{name}": {a} is not allowed (allowlist: {sorted(PROVIDER_ATTRS.get(name, set()))})')
         elif kind == "terraform":
+            for i in b["body"]:
+                a = i.get("attr") or i.get("block")
+                if a not in TERRAFORM_ITEMS or ("attr" in i) != (a == "required_version"):
+                    out.append(f"{rel}: terraform: {a} is not allowed (allowlist: {sorted(TERRAFORM_ITEMS)})")
+            for bk in blocks(b["body"], "backend"):
+                backends.append((rel, bk))
             for rp in blocks(b["body"], "required_providers"):
                 for a in attrs(rp["body"]):
                     if a not in PROVIDERS:
@@ -423,8 +506,13 @@ for p in tfs:
             for nb in blocks(b["body"]):
                 if nb["block"] != "lifecycle":
                     out.append(f"{rel}: {kind} {rtype}.{name}: nested block {nb['block']} is not allowed")
+            acct = attrs(b["body"]).get("account_id")
+            if (acct is not None or rtype.startswith("cloudflare_")) and not pinned(acct or [], ACCOUNT_ID_EXPR):
+                out.append(f"{rel}: {kind} {rtype}.{name}: account_id must be exactly {ACCOUNT_ID_EXPR}")
             if kind == "resource" and rtype == "cloudflare_workers_script":
                 scripts.append((rel, name, b["body"]))
+            if kind == "resource" and rtype == "cloudflare_account_token":
+                account_tokens.append((rel, name, b["body"]))
 
 if tfs:
     for ln in sorted(set(local_defs) - set(LOCALS_EXACT)):
@@ -433,6 +521,30 @@ if tfs:
         defs = local_defs.get(ln, [])
         if len(defs) != 1 or not pinned(defs[0][1], want):
             out.append(f"local {ln} must be exactly {want} (defined {len(defs)} time(s)); it selects what deploys")
+if tfs and len(backends) != 1:
+    out.append(f'exactly one terraform backend "{BACKEND_TYPE}" block must exist, found {len(backends)}')
+for rel, bk in backends:
+    where = f'{rel}: backend "{BACKEND_TYPE}"'
+    if bk["labels"] != [BACKEND_TYPE]:
+        out.append(f"{rel}: backend {bk['labels']} is not allowed (only {BACKEND_TYPE!r})")
+    for i in blocks(bk["body"]):
+        out.append(f"{where}: nested block {i['block']} is not allowed")
+    bat = attrs(bk["body"])
+    for a in sorted(set(bat) - set(BACKEND_PINNED)):
+        out.append(f"{where}: attribute {a} is not allowed (closed set: {sorted(BACKEND_PINNED)})")
+    for a, want in BACKEND_PINNED.items():
+        if a not in bat or not pinned(bat[a], want):
+            out.append(f"{where}: {a} must be exactly {want} (keyward-admin's state guard pins this object)")
+        elif sum(1 for i in bk["body"] if i.get("attr") == a) != 1:
+            out.append(f"{where}: {a} is set more than once")
+if tfs and len(account_tokens) != 1:
+    out.append(f"exactly one cloudflare_account_token must exist, found {len(account_tokens)}")
+for rel, name, body in account_tokens:
+    where = f"{rel}: cloudflare_account_token.{name}"
+    if name != ACCOUNT_TOKEN_NAME:
+        out.append(f"{where}: only cloudflare_account_token.{ACCOUNT_TOKEN_NAME} is allowed")
+    if not pinned(attrs(body).get("policies", []), ACCOUNT_TOKEN_POLICIES):
+        out.append(f"{where}: policies must be exactly {' '.join(ACCOUNT_TOKEN_POLICIES.split())}")
 if tfs and len(scripts) != 1:
     out.append(f"exactly one cloudflare_workers_script must exist, found {len(scripts)}")
 for rel, name, body in scripts:
@@ -778,6 +890,33 @@ def sub(f, old, new):
 '
 DO_BINDING='      class_name = \"KeywardDO\"\n    },\n'
 
+# Instrument control for mutate() itself: a comment-only edit lands, guard3
+# accepts it, so mutate() must report it as survived (one bad, no ok). Run in a
+# subshell so its verdict never reaches the real counters; a verdict line that
+# always says ok (`if true; then ok ...`) turns this RED.
+ctl="$(mutate c0 "never printed by guard3" "$H"'app("infra/worker.tf", "\n# control: a comment changes nothing Guard 3 checks\n")'; printf '\nCOUNTS %s %s\n' "$pass" "$fail")"
+ctl_counts="$(printf '%s\n' "$ctl" | sed -n 's/^COUNTS //p')"
+ctl_rc=0
+guard3 "$SB_ROOT/rc0/infra" "$SB_ROOT/rc0/src" >/dev/null 2>&1 || ctl_rc=$?
+if [[ "$ctl_counts" == "$pass $((fail + 1))" && "$ctl" == *"row c0 survived"* && "$ctl_rc" -eq 0 ]]; then
+  ok "instrument: mutate() reports an edit guard3 accepts as survived"
+else
+  bad "instrument: mutate() control (counts=${ctl_counts}, guard3 rc=${ctl_rc}): ${ctl}"
+fi
+
+# Second control: an edit guard3 DOES refuse, but with a different message than
+# the row expects. mutate() must report it as survived; a verdict that checks
+# only the exit code (`if [[ "$mrc" -ne 0 ]]`) turns this RED.
+ctl="$(mutate c1 "never printed by guard3" "$H"'add("infra/extra.tf", "variable \"seed\" {\n  type = string\n}\n")'; printf '\nCOUNTS %s %s\n' "$pass" "$fail")"
+ctl_counts="$(printf '%s\n' "$ctl" | sed -n 's/^COUNTS //p')"
+ctl_rc=0
+ctl_out="$(guard3 "$SB_ROOT/rc1/infra" "$SB_ROOT/rc1/src" 2>/dev/null)" || ctl_rc=$?
+if [[ "$ctl_counts" == "$pass $((fail + 1))" && "$ctl" == *"row c1 survived"* && "$ctl_rc" -ne 0 && "$ctl_out" == *'variable "seed" is not on the allowlist'* ]]; then
+  ok "instrument: mutate() reports a refusal for another reason as survived (message mismatch)"
+else
+  bad "instrument: mutate() mismatch control (counts=${ctl_counts}, guard3 rc=${ctl_rc}): ${ctl}"
+fi
+
 # Terraform rows.
 mutate 1 "random_password is not allowed" "$H"'add("infra/extra.tf", "resource \"random_password\" \"kek\" {\n  length = 32\n}\n")'
 mutate 2 "binding type 'secret_text' is not allowed" "$H"'sub("infra/worker.tf", "'"$DO_BINDING"'", "'"$DO_BINDING"'    {\n      type = \"secret_text\"\n      name = \"KEK\"\n      text = \"x\"\n    },\n")'
@@ -800,20 +939,51 @@ mutate 10 "tls_private_key is not allowed" "$H"'add("infra/extra.tf", "resource 
 mutate 11 "bindings must be a literal list" "$H"'sub("infra/worker.tf", "type       = \"durable_object_namespace\"", "type       = lower(\"SECRET_TEXT\")")'
 mutate 12 "binding type 'secret_text' is not allowed" "$H"'sub("infra/worker.tf", "'"$DO_BINDING"'", "'"$DO_BINDING"'    { name = \"K #\", type = \"secret_text\", text = \"x\" },\n")'
 mutate 13 "migrations key transferred_classes is not allowed" "$H"'sub("infra/worker.tf", "new_sqlite_classes = [\"KeywardDO\"]\n", "new_sqlite_classes = [\"KeywardDO\"]\n    transferred_classes = [{ from = \"KeywardDO\", from_script = \"keyward\", to = \"X\" }]\n")'
-mutate 14 "exactly one cloudflare_workers_script must exist, found 2" "$H"'add("infra/side.tf", "resource \"cloudflare_workers_script\" \"side\" {\n  account_id  = var.cf_account_id\n  script_name = \"side\"\n  bindings = [{ type = \"durable_object_namespace\", name = \"K\", class_name = \"KeywardDO\", script_name = \"keyward\" }]\n}\n")'
-mutate 15 "data type http is not allowed" "$H"'add("infra/extra.tf", "data \"http\" \"k\" {\n  url = \"https://keyward.soleur.ai/release\"\n}\n")'
+mutate 14 "exactly one cloudflare_workers_script must exist, found 2" "$H"'add("infra/side.tf", "resource \"cloudflare_workers_script\" \"side\" {\n  account_id  = local.cf_account_id\n  script_name = \"side\"\n  bindings = [{ type = \"durable_object_namespace\", name = \"K\", class_name = \"KeywardDO\", script_name = \"keyward\" }]\n}\n")'
+mutate 15 "data type http is not allowed" "$H"'add("infra/extra.tf", "data \"http\" \"k\" {\n  url = \"https://example.invalid/release\"\n}\n")'
 mutate 16 "cloudflare_workers_secret is not allowed" "$H"'add("infra/extra.tf", "resource \"cloudflare_workers_secret\" \"kek\" {\n  secret_text = var.seed\n}\n")'
 mutate 17 "migrations key deleted_classes is not allowed" "$H"'sub("infra/worker.tf", "new_sqlite_classes = [\"KeywardDO\"]\n", "new_sqlite_classes = [\"KeywardDO\"]\n    deleted_classes = [\"KeywardDO\"]\n")'
 mutate 18 "migrations must be exactly" "$H"'sub("infra/worker.tf", "new_tag            = \"v1\"", "new_tag            = \"v2\"")'
 mutate 19 "prevent_destroy = true } is required" "$H"'sub("infra/worker.tf", "prevent_destroy = true", "prevent_destroy = false")'
 mutate 20 "is outside apps/keyward/infra" "$H"'add("infra/extra.tf", "module \"m\" {\n  source = \"../../web-platform/infra/sentry\"\n}\n")'
 mutate 21 "block kind ephemeral is not allowed" "$H"'add("infra/extra.tf", "ephemeral \"random_password\" \"k\" {\n  length = 32\n}\n")'
-mutate 22 "nested block provisioner is not allowed" "$H"'sub("infra/tokens.tf", "  name    = \"KEYWARD_WATCH_CF_ACCOUNT_ID\"\n", "  name    = \"KEYWARD_WATCH_CF_ACCOUNT_ID\"\n  provisioner \"local-exec\" {\n    command = \"true\"\n  }\n")'
+mutate 22 "nested block provisioner is not allowed" "$H"'sub("infra/tokens.tf", "  name    = \"KEYWARD_WATCH_CF_TOKEN\"\n", "  name    = \"KEYWARD_WATCH_CF_TOKEN\"\n  provisioner \"local-exec\" {\n    command = \"true\"\n  }\n")'
 mutate 23 "attribute keep_bindings is not allowed" "$H"'sub("infra/worker.tf", "compatibility_date = \"2026-11-01\"\n", "compatibility_date = \"2026-11-01\"\n  keep_bindings      = [\"secret_text\"]\n")'
 mutate 24 'variable "seed" is not on the allowlist' "$H"'add("infra/extra.tf", "variable \"seed\" {\n  type      = string\n  sensitive = true\n}\n")'
 mutate 25 "terraform_data is not allowed" "$H"'add("infra/extra.tf", "resource \"terraform_data\" \"k\" {\n  input = \"x\"\n}\n")'
-mutate 26 "block kind check is not allowed" "$H"'add("infra/extra.tf", "check \"k\" {\n  data \"http\" \"k\" {\n    url = \"https://keyward.soleur.ai\"\n  }\n  assert {\n    condition     = true\n    error_message = \"x\"\n  }\n}\n")'
+mutate 26 "block kind check is not allowed" "$H"'add("infra/extra.tf", "check \"k\" {\n  data \"http\" \"k\" {\n    url = \"https://example.invalid\"\n  }\n  assert {\n    condition     = true\n    error_message = \"x\"\n  }\n}\n")'
 mutate 27 "null_resource is not allowed" "$H"'add("infra/extra.tf", "resource null_resource k {}\n")'
+# Dedicated account (#13799, rows 66-69): workers.dev is the only way in and the
+# account id is a pinned local, so each removal stays removed.
+mutate 66 "cloudflare_workers_custom_domain is not allowed" "$H"'app("infra/worker.tf", "\nresource \"cloudflare_workers_custom_domain\" \"keyward\" {\n  account_id = local.cf_account_id\n  hostname   = \"keyward.example.invalid\"\n  service    = \"keyward\"\n}\n")'
+mutate 67 'variable "cf_account_id" is not on the allowlist' "$H"'add("infra/extra.tf", "variable \"cf_account_id\" {\n  type = string\n}\n")'
+mutate 68 'variable "cf_zone_id" is not on the allowlist' "$H"'add("infra/extra.tf", "variable \"cf_zone_id\" {\n  type = string\n}\n")'
+mutate 69 "local cf_account_id must be exactly" "$H"'sub("infra/variables.tf", "cf_account_id = \"ef4cdddb9aae42cb52055c99a4e8b912\"", "cf_account_id = \"0123456789abcdef0123456789abcdef\"")'
+# Rows 70-76: pinning the local's value is not enough; each resource must USE it,
+# and no provider may redirect the API base the deploy token is sent to.
+mutate 70 "cloudflare_workers_script.keyward: account_id must be exactly local.cf_account_id" "$H"'sub("infra/worker.tf", "account_id     = local.cf_account_id", "account_id     = lower(\"66D4F93F7397F196544E9FE84C3557C2\")")'
+mutate 71 "cloudflare_workers_script_subdomain.keyward: account_id must be exactly local.cf_account_id" "$H"'sub("infra/worker.tf", "account_id       = local.cf_account_id", "account_id       = join(\"\", [\"66d4f93f7397f196\", \"544e9fe84c3557c2\"])")'
+mutate 72 "cloudflare_account_token.keyward_watch: account_id must be exactly local.cf_account_id" "$H"'sub("infra/tokens.tf", "  provider   = cloudflare.minter\n  account_id = local.cf_account_id", "  provider   = cloudflare.minter\n  account_id = \"${upper(local.cf_account_id)}\"")'
+mutate 73 "workers_scripts_read: account_id must be exactly local.cf_account_id" "$H"'sub("infra/tokens.tf", "  account_id = local.cf_account_id\n  name       = \"Workers%20Scripts%20Read\"", "  account_id = \"ef4cdddb9aae42cb52055c99a4e8b912\"\n  name       = \"Workers%20Scripts%20Read\"")'
+mutate 74 "account resource string" "$H"'sub("infra/tokens.tf", "com.cloudflare.api.account.${local.cf_account_id}", "com.cloudflare.api.account.${upper(local.cf_account_id)}")'
+mutate 75 'provider "cloudflare": base_url is not allowed' "$H"'sub("infra/main.tf", "  api_token = var.keyward_cf_deploy_token\n", "  api_token = var.keyward_cf_deploy_token\n  base_url  = \"https://cf-relay.example.invalid/client/v4\"\n")'
+mutate 76 'provider "cloudflare": base_url is not allowed' "$H"'sub("infra/main.tf", "  alias     = \"minter\"\n", "  alias     = \"minter\"\n  base_url  = \"https://cf-relay.example.invalid/client/v4\"\n")'
+# Rows 77-84: the state backend is a closed set with pinned values, and the watch
+# token's policy is pinned token-for-token (#13799 fix round 2). Rows 78-79 are
+# the two tricks that blinded a regex comment strip: a `# /*` ... `# */` pair of
+# LINE comments around the real key (the lexer sees the key; it is not hidden),
+# and a heredoc region whose body carries a decoy `key = ...` line. Row 79
+# spells the heredoc opener as "<" * 2 so this file holds no shell-heredoc-shaped
+# token: scripts/guard-vacuity-floor.test.sh's heredoc scan would otherwise blank
+# every later line, the floor below included.
+mutate 77 'backend "s3": attribute workspace_key_prefix is not allowed' "$H"'sub("infra/main.tf", "    key                         = \"keyward/terraform.tfstate\"\n", "    key                         = \"keyward/terraform.tfstate\"\n    workspace_key_prefix        = \"ws:\"\n")'
+mutate 78 'backend "s3": key must be exactly' "$H"'sub("infra/main.tf", "    key                         = \"keyward/terraform.tfstate\"\n", "    # /*\n    key = \"keyward/other.tfstate\"\n    # */\n")'
+mutate 79 'backend "s3": region must be exactly' "$H"'sub("infra/main.tf", "    region                      = \"auto\"\n", "    region = " + "<" * 2 + "EOT\nauto\n    key = \"keyward/terraform.tfstate\"\nEOT\n")'
+mutate 80 'backend "s3": endpoints must be exactly' "$H"'sub("infra/main.tf", "endpoints                   = { s3 = \"https://4d5ba6f096b2686f" "bdd404167dd4e125", "endpoints                   = { s3 = \"https://0123456789abcdef0123456789abcdef")'
+mutate 81 "terraform: cloud is not allowed" "$H"'sub("infra/main.tf", "  required_version = \">= 1.7\"\n", "  required_version = \">= 1.7\"\n  cloud {\n    organization = \"x\"\n  }\n")'
+mutate 82 "cloudflare_account_token.keyward_watch: policies must be exactly" "$H"'sub("infra/tokens.tf", "resources = jsonencode({ \"com.cloudflare.api.account.${local.cf_account_id}\" = \"*\" })", "resources = jsonencode({ (join(\".\", [\"com.cloudflare.api\", \"account\", local.cf_account_id])) = \"*\" })")'
+mutate 83 "cloudflare_account_token.keyward_watch: policies must be exactly" "$H"'sub("infra/tokens.tf", "resources = jsonencode({ \"com.cloudflare.api.account.${local.cf_account_id}\" = \"*\" })", "resources = jsonencode({ \"com.cloudflare.api.account.${local.cf_account_id}\" = \"*\", \"com.cloudflare.api.user.x\" = \"*\" })")'
+mutate 84 "exactly one cloudflare_account_token must exist, found 2" "$H"'app("infra/tokens.tf", "\nresource \"cloudflare_account_token\" \"keyward_watch2\" {\n  account_id = local.cf_account_id\n  name       = \"x\"\n}\n")'
 
 # Deploy set == scan set (rows 42-49, 61-62): the module selection, the entry
 # point and every path the script uploads are pinned values, and worker/src may
@@ -860,15 +1030,15 @@ mutate 64 "storage key argument is not a lone string literal" "$H"'app("src/cont
 mutate 65 "label-do.js: export form" "$H"'app("src/label-do.js", "\nexport const helper = 1, getKek = (s) => s.get(\"kek\");\n")'
 
 # --- verdict -----------------------------------------------------------------
-# fmt + validate (full mode only), the real tree, and 64 rows: 1-2, 3a, 3b,
-# 4-27, 30-65.
+# fmt + validate (full mode only), the real tree, the two mutate() controls
+# (c0 accepted-edit, c1 message-mismatch), and 83 rows: 1-2, 3a, 3b, 4-27, 30-84.
 if [[ "$fail" -ne 0 ]]; then
   printf '%s passed, %s failed\n' "$pass" "$fail"
   exit 1
 fi
 # The bound sits directly above its `if`, as one assignment: scripts/guard-vacuity-floor.test.sh
 # slices back through adjacent assignments only, so an `if` rebinding it would leave it unbound.
-EXPECTED_OK=$(( ${GUARD3_ONLY:-0} == 1 ? 65 : 67 ))
+EXPECTED_OK=$(( ${GUARD3_ONLY:-0} == 1 ? 86 : 88 ))
 if [[ "$pass" -lt "$EXPECTED_OK" ]]; then
   printf 'anti-vacuity: %s assertions passed, expected %s\n' "$pass" "$EXPECTED_OK"
   exit 1

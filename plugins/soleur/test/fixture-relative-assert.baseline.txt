@@ -450,7 +450,7 @@
 1	plugins/soleur/test/c4-model-freshness.test.sh
 3	plugins/soleur/test/check-deps-adapter-drift.test.sh
 3	plugins/soleur/test/ci-head-verdict.test.sh
-1	plugins/soleur/test/ci-webplat-mutations-skip.test.sh
+3	plugins/soleur/test/ci-webplat-mutations-skip.test.sh
 1	plugins/soleur/test/claude-code-action-auth.test.sh
 1	plugins/soleur/test/collision-precheck.test.sh
 1	plugins/soleur/test/compaction-state-hook.test.sh
@@ -486,7 +486,7 @@
 56	plugins/soleur/test/regenerate-shard-manifest.test.sh
 1	plugins/soleur/test/required-checks-canonical-parity.test.sh
 1	plugins/soleur/test/resolve-debt.test.sh
-13	plugins/soleur/test/scripts-shard-totality-mutations.sh
+15	plugins/soleur/test/scripts-shard-totality-mutations.sh
 1	plugins/soleur/test/scripts-shard-totality.test.sh
 1	plugins/soleur/test/session-state.test.sh
 11	plugins/soleur/test/ship-battery-owed.test.sh

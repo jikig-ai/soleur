@@ -90,6 +90,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       # The verify and cancel steps power the bastion off with the loader-exported $HCLOUD_TOKEN
       # (git_data_host_create reads the same export for its Hetzner calls). The legacy arm exports

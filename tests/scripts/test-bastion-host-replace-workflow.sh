@@ -288,7 +288,8 @@ STEP_ENV = {
 }
 WITH = [{"terraform_version": "${{ env.TERRAFORM_VERSION }}", "terraform_wrapper": False},
         {"doppler-token-infra-privileged": "${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}",
-         "doppler-token-legacy": "${{ secrets.DOPPLER_TOKEN }}"}]
+         "doppler-token-legacy": "${{ secrets.DOPPLER_TOKEN }}",
+         "doppler-token-tf": True}]  # #13626: the job plans the doppler-provider web root
 WSL, WTL = "${GITHUB_WORKSPACE}/scripts/lib/", "${GITHUB_WORKSPACE}/tests/scripts/lib/"
 SOURCES = Counter([("readiness", WSL + "bastion-birth-readiness.sh"), ("read", WSL + "bastion-boot-verify.sh"),
                    ("plan", WTL + "tf-redact-random-ids.sh"), ("plan", WTL + "bastion-host-replace-gate.sh"),
@@ -340,7 +341,7 @@ CREATE_STEP_LIST = ["actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5",
 CREATE_STEP_SHAPE = [
     {'uses': 'actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5'},
     {'uses': 'hashicorp/setup-terraform@5e8dbf3c6d9deaf4193ca7a8fb23f2ac83bb6c85', 'with': {'terraform_version': '${{ env.TERRAFORM_VERSION }}', 'terraform_wrapper': False}},
-    {'id': 'creds', 'uses': './.github/actions/infra-credentials', 'with': {'doppler-token-infra-privileged': '${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}', 'doppler-token-legacy': '${{ secrets.DOPPLER_TOKEN }}'}},
+    {'id': 'creds', 'uses': './.github/actions/infra-credentials', 'with': {'doppler-token-infra-privileged': '${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}', 'doppler-token-legacy': '${{ secrets.DOPPLER_TOKEN }}', 'doppler-token-tf': True}},
     {'env': {'CRED_SOURCE': '${{ steps.creds.outputs.source }}'}},
     {'env': {'CONFIRM_RAW': '${{ inputs.confirm }}', 'PLAN_ONLY': '${{ inputs.plan_only }}', 'COMMIT_SHA': '${{ github.sha }}', 'RUN_ATTEMPT': '${{ github.run_attempt }}'}},
     {'env': {'SENTRY_ACTIONS_RO_TOKEN': '${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}'}},

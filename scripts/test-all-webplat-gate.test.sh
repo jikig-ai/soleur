@@ -110,9 +110,10 @@ echo ""
 #   * The gate sits BELOW the app-local unit gate — it must not reuse or
 #     precede `_diff_touches` (the batteries are not app-diff-relevant; they
 #     belong to exactly one surface per run).
-#   * BOTH workflows carry a `matrix.battery` list naming all three stems —
-#     a stem dropped from the matrix is a coverage hole the monitor cannot
-#     see, because the leg simply never exists.
+#   * BOTH workflows carry rows-aware matrix include entries covering all
+#     three stems: approval split over 1-180/181-285/286-430 plus unsplit
+#     destroy-ask/home-census — a dropped stem or arm is a coverage hole the
+#     monitor cannot see, because the child simply never exists.
 BATTERIES=(destroy-ask-mutation approval-guard1-mutation home-census-mutations)
 
 # $1 = the extracted want_webplat block, $2 = a battery stem. Exit 0 iff the
@@ -156,16 +157,26 @@ fi
 echo ""
 
 echo "A6: both workflows carry a matrix.battery over the same three stems"
-# $1 = workflow file. Exit 0 iff a `battery: [...]` matrix row names all three
-# stems — asserted verbatim, so a renamed or dropped stem is a RED.
+# $1 = workflow file. Exit 0 iff its test-webplat-mutations matrix is the exact
+# rows-aware five-entry coupling — asserted structurally, so a renamed stem,
+# dropped arm, or rows on an unsplit battery is a RED.
 matrix_ok() {
-  local f="$1" list b
-  list="$(awk '/^        battery: \[/{print; exit}' "$f")"
-  [[ -n "$list" ]] || return 1
-  for b in "${BATTERIES[@]}"; do
-    [[ "$list" == *"\"$b\""* ]] || return 1
-  done
-  return 0
+  python3 - "$1" >/dev/null 2>&1 <<'PYMATRIX'
+import sys, yaml
+try:
+    doc = yaml.safe_load(open(sys.argv[1]))
+    entries = doc["jobs"]["test-webplat-mutations"]["strategy"]["matrix"]["include"]
+except Exception:
+    raise SystemExit(1)
+expected = [
+    {"battery": "approval-guard1-mutation", "rows": "1-180"},
+    {"battery": "approval-guard1-mutation", "rows": "181-285"},
+    {"battery": "approval-guard1-mutation", "rows": "286-430"},
+    {"battery": "destroy-ask-mutation"},
+    {"battery": "home-census-mutations"},
+]
+raise SystemExit(0 if entries == expected else 1)
+PYMATRIX
 }
 CI_WF="$REPO_ROOT/.github/workflows/ci.yml"
 MON_WF="$REPO_ROOT/.github/workflows/main-health-monitor.yml"
@@ -270,7 +281,13 @@ echo ""
 # exists. Asserted against a COPY so the real workflow is never touched.
 echo "WG-M2 (matrix-drop): a stem dropped from a workflow matrix must break A6"
 cp "$MON_WF" "$TMP/mon-m2.yml"
-sed -i 's/, "home-census-mutations"//' "$TMP/mon-m2.yml"
+python3 - "$TMP/mon-m2.yml" <<'PYMUT'
+import sys
+p=sys.argv[1]
+s=open(p).read()
+s=s.replace("          - battery: home-census-mutations\n", "", 1)
+open(p,"w").write(s)
+PYMUT
 if diff -q "$MON_WF" "$TMP/mon-m2.yml" >/dev/null 2>&1; then
   echo "  FATAL: WG-M2 mutation did not land" >&2; exit 2
 fi
