@@ -6,10 +6,13 @@ import (
 	"crypto/ed25519"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"time"
 
 	"soleur/keyward-host/internal/luks"
 	"soleur/keyward-host/internal/state"
@@ -22,6 +25,14 @@ const MapperDir = "/dev/mapper"
 // BootIDPath is the kernel's per-boot id.
 const BootIDPath = "/proc/sys/kernel/random/boot_id"
 
+// OpUnlock stamps every line the unlock command prints (one op per command).
+const OpUnlock = "unlock"
+
+// OpenGrace is how long cryptsetup open may run past the unlock deadline
+// (R-8): the whole run stays within deadline + 60 s, 240 s by default, inside
+// the reopen unit's TimeoutStartSec=300.
+const OpenGrace = 60 * time.Second
+
 // SignFunc signs a POST body (wire.Sign in production; tests count calls).
 type SignFunc func(key ed25519.PrivateKey, path, label string, counter uint64, body []byte) (string, error)
 
@@ -33,6 +44,15 @@ type Release struct {
 	Key    ed25519.PrivateKey
 	BootID func() (string, error)
 	Sign   SignFunc
+}
+
+// Released is an answered release. SaveErr is set when P arrived but state.json
+// could not be cleared: P is still good, and the pending request stays and is
+// resent (answered as a replay) next time. The caller uses P first, then prints
+// SaveErr as a class=warn line.
+type Released struct {
+	*wire.Reply
+	SaveErr *wire.Error
 }
 
 // ReadBootID reads the boot id from the kernel.
@@ -48,11 +68,20 @@ func fail(class, reason string) *wire.Error {
 	return &wire.Error{Class: class, Reason: reason, Op: wire.OpRelease}
 }
 
-func stateErr(err error) *wire.Error {
-	if errors.Is(err, state.ErrDamaged) || errors.Is(err, fs.ErrNotExist) {
-		return fail(wire.ClassState, "damaged")
+// StateError maps a state package error to its line: ErrBusy is class=usage
+// reason=busy (exit 2); an absent or unparseable file is reason=damaged, an
+// unsafe directory reason=unsafe_dir, anything else reason=io (all exit 18).
+func StateError(err error, op string) *wire.Error {
+	e := &wire.Error{Class: wire.ClassState, Reason: "io", Op: op}
+	switch {
+	case errors.Is(err, state.ErrBusy):
+		e.Class, e.Reason = wire.ClassUsage, "busy"
+	case errors.Is(err, state.ErrDamaged) || errors.Is(err, fs.ErrNotExist):
+		e.Reason = "damaged"
+	case errors.Is(err, state.ErrUnsafeDir):
+		e.Reason = "unsafe_dir"
 	}
-	return fail(wire.ClassState, "io")
+	return e
 }
 
 // ReleaseBody builds the exact release body bytes.
@@ -64,11 +93,11 @@ func ReleaseBody(label string, counter uint64, bootID string) ([]byte, error) {
 	}{label, counter, bootID})
 }
 
-// Do takes the state lock and releases.
-func (r Release) Do() (*wire.Reply, *wire.Error) {
-	unlockFn, err := r.Store.Lock()
+// Do takes the state lock (polling until the client's deadline) and releases.
+func (r Release) Do() (*Released, *wire.Error) {
+	unlockFn, err := r.Store.Lock(r.Client.Deadline)
 	if err != nil {
-		return nil, fail(wire.ClassState, "io")
+		return nil, StateError(err, wire.OpRelease)
 	}
 	defer unlockFn()
 	return r.DoLocked()
@@ -76,19 +105,16 @@ func (r Release) Do() (*wire.Reply, *wire.Error) {
 
 // DoLocked releases with the state lock already held. Order (Guard 3): a set
 // pending is resent unchanged; otherwise counter+1 and pending are written in
-// one atomic step before the first send. Success clears pending and sticky; a
-// terminal answer keeps pending and sets sticky, so no new counter is ever signed
-// past a refusal. Only a completed enroll resets the state.
-func (r Release) DoLocked() (*wire.Reply, *wire.Error) {
+// one atomic step before the first send. Success clears pending. Any failure,
+// a terminal answer included, keeps it: no new counter is ever signed while a
+// request is pending, so nothing is signed past a refusal. Only a completed
+// enroll resets the state.
+func (r Release) DoLocked() (*Released, *wire.Error) {
 	st, err := r.Store.Load()
 	if err != nil {
-		return nil, stateErr(err)
+		return nil, StateError(err, wire.OpRelease)
 	}
 	if st.Pending == nil {
-		if st.Sticky != nil {
-			// Sticky without pending is not a state this package writes.
-			return nil, fail(wire.ClassState, "damaged")
-		}
 		boot, err := r.BootID()
 		if err != nil || boot == "" || len(boot) > 64 {
 			return nil, fail(wire.ClassUsage, "boot_id")
@@ -96,38 +122,28 @@ func (r Release) DoLocked() (*wire.Reply, *wire.Error) {
 		n := st.Counter + 1
 		body, err := ReleaseBody(r.Label, n, boot)
 		if err != nil {
-			return nil, fail(wire.ClassUsage, "args")
+			return nil, fail(wire.ClassUsage, "body")
 		}
 		sig, err := r.Sign(r.Key, "/v1/release", r.Label, n, body)
 		if err != nil {
-			return nil, fail(wire.ClassUsage, "args")
+			return nil, fail(wire.ClassUsage, "sign")
 		}
 		st.Counter = n
 		st.Pending = &state.Pending{Counter: n, Body: string(body), Sig: sig}
 		if err := r.Store.Save(st); err != nil {
-			return nil, fail(wire.ClassState, "io")
+			return nil, StateError(err, wire.OpRelease)
 		}
 	}
 	rep, werr := r.Client.Do(wire.OpRelease, "/v1/release", []byte(st.Pending.Body), st.Pending.Sig)
 	if werr != nil {
-		if werr.Class == wire.ClassTerminal {
-			reason := werr.Reason
-			if !wire.KnownReason(reason) {
-				reason = "unknown"
-			}
-			st.Sticky = &reason
-			if err := r.Store.Save(st); err != nil {
-				return nil, fail(wire.ClassState, "io")
-			}
-		}
 		return nil, werr
 	}
-	st.Pending, st.Sticky = nil, nil
+	out := &Released{Reply: rep}
+	st.Pending = nil
 	if err := r.Store.Save(st); err != nil {
-		rep.Zero()
-		return nil, fail(wire.ClassState, "io")
+		out.SaveErr = fail(wire.ClassWarn, "state_save")
 	}
-	return rep, nil
+	return out, nil
 }
 
 // Unlock is the boot-time command.
@@ -137,37 +153,67 @@ type Unlock struct {
 	Device    string
 	Name      string
 	MapperDir string
+	// OpenBy kills cryptsetup open at this instant (main: deadline + OpenGrace).
+	OpenBy time.Time
+	// Warn receives class=warn lines (stderr in production).
+	Warn io.Writer
+}
+
+// Result is a successful unlock.
+type Result struct {
+	Reason string // opened | already_open
+	Status int    // the release's HTTP status, 0 when nothing was sent
+}
+
+// Line is the one stdout line of a successful unlock.
+func (r Result) Line() string {
+	return "keyward-host: class=ok reason=" + r.Reason + " status=" + strconv.Itoa(r.Status) + " op=" + OpUnlock
 }
 
 // Run opens the volume. It sends no request when the mapper is already open
 // (the reopen timer must not spend a release) or when this host never enrolled
-// (exit 19, not a refusal).
-func (u Unlock) Run() *wire.Error {
+// (exit 19, not a refusal). Every line it causes carries op=unlock.
+func (u Unlock) Run() (res Result, werr *wire.Error) {
+	defer func() {
+		if werr != nil {
+			werr.Op = OpUnlock
+		}
+	}()
 	if _, err := os.Stat(filepath.Join(u.MapperDir, u.Name)); err == nil {
-		return nil
+		return Result{Reason: "already_open"}, nil
 	}
 	enr, err := u.Release.Store.LoadEnrolled()
 	if errors.Is(err, fs.ErrNotExist) {
-		return fail(wire.ClassUnenrolled, "enrolled_json")
+		return res, fail(wire.ClassUnenrolled, "enrolled_json")
 	}
 	if err != nil {
-		return fail(wire.ClassState, "damaged")
+		return res, StateError(err, OpUnlock)
 	}
 	if enr.Label != u.Release.Label {
-		return fail(wire.ClassUsage, "label_mismatch")
+		return res, fail(wire.ClassUsage, "label_mismatch")
 	}
 	key, err := u.Release.Store.HostKey()
 	if err != nil {
-		return stateErr(err)
+		return res, StateError(err, OpUnlock)
 	}
+	defer clear(key)
 	u.Release.Key = key
-	rep, werr := u.Release.Do()
+	rel, werr := u.Release.Do()
 	if werr != nil {
-		return werr
+		return res, werr
 	}
-	defer rep.Zero()
-	if err := u.Luks.Open(u.Device, u.Name, rep.Passphrase); err != nil {
-		return &wire.Error{Class: wire.ClassCryptsetup, Reason: "rc", Op: wire.OpRelease}
+	defer rel.Zero()
+	lk := u.Luks
+	if !u.OpenBy.IsZero() {
+		lk = lk.WithDeadline(u.OpenBy)
 	}
-	return nil
+	oerr := lk.Open(u.Device, u.Name, rel.Passphrase)
+	if rel.SaveErr != nil && u.Warn != nil {
+		rel.SaveErr.Op = OpUnlock
+		io.WriteString(u.Warn, rel.SaveErr.Line()+"\n")
+	}
+	if oerr != nil {
+		return res, fail(wire.ClassCryptsetup, luks.Reason(oerr))
+	}
+	return Result{Reason: "opened", Status: 200}, nil
 }

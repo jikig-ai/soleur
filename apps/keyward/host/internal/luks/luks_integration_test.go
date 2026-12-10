@@ -27,12 +27,14 @@ func TestRealCryptsetup(t *testing.T) {
 	if path == "" {
 		path = luks.DefaultPath
 	}
-	r := luks.Runner{Path: path}
-	v, err := r.Version()
+	// The version is read here, in test code: production has no --version form.
+	out, err := exec.Command(path, "--version").Output()
+	v := strings.TrimSpace(string(out))
 	if err != nil || !strings.HasPrefix(v, "cryptsetup 2.") {
 		t.Fatalf("version %q %v", v, err)
 	}
 	t.Logf("%s on %s", v, dev)
+	r := luks.New(path)
 
 	if ok, err := r.Present(dev, initial); !ok || err != nil {
 		t.Fatalf("initial key: %v %v (want rc 0)", ok, err)

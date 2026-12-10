@@ -5801,6 +5801,24 @@ AFFECTED_APPS_KEYWARD_WORKER_PATHS=(
   "scripts/lib/test-affected-paths.sh"
 )
 
+# apps/keyward/host (#13762) — test.sh runs go vet/test over the whole Go module, and the Go tests read the
+# keyward Worker as data: canonical parity against apps/keyward/worker/src/crypto.js and the
+# canonical.json fixture, the policy.js oracle through bun, ORIGIN from config.js, label-do.js's reasons.
+AFFECTED_APPS_KEYWARD_HOST_PATHS=(
+  "apps/keyward/host/"
+  "apps/keyward/worker/src/"
+  "apps/keyward/worker/test/fixtures/canonical.json"
+  "scripts/lib/test-affected-paths.sh"
+)
+
+# apps/keyward/host/build.test.sh (#13762) — copies the whole host module and builds it with build.sh, and
+# drives test.sh's tool gates, so any file under apps/keyward/host/ can move it (the stem edge reaches
+# build.sh alone).
+AFFECTED_APPS_KEYWARD_HOST_BUILD_TEST_SH_PATHS=(
+  "apps/keyward/host/"
+  "scripts/lib/test-affected-paths.sh"
+)
+
 # plugins/soleur/test/pqc-provider-probe.test.sh (#13768 / ADR-343) — exercises
 # scripts/probe-pqc-compliance.sh, scripts/lib/pqc_probe/{tls_probe.go,evaluate.py},
 # and .github/workflows/scheduled-terraform-drift.yml job pqc-provider-probe.

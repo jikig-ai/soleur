@@ -41,9 +41,21 @@ type Worker struct {
 	KekVersion  int
 	Passphrase  string
 	Seen        []Seen
-	// Hook may answer a request itself (status -1 drops the connection).
-	Hook   func(w *Worker, path string, n int) (status int, body string, handled bool)
-	SeqLog string
+	SeqLog      string
+	// hook may answer a request itself (status -1 drops the connection). It is
+	// read under mu by ServeHTTP, so it is set only through SetHook.
+	hook Hook
+}
+
+// Hook answers request n to path itself when handled is true.
+type Hook func(w *Worker, path string, n int) (status int, body string, handled bool)
+
+// SetHook installs h under the Worker's lock (a plain field write would race
+// with ServeHTTP's read on the server goroutine).
+func (w *Worker) SetHook(h Hook) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.hook = h
 }
 
 // NewWorker returns a model with kek_version 1 and a fixed passphrase.
@@ -115,9 +127,9 @@ func (w *Worker) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 	n := len(w.Seen)
 	seen := Seen{Path: req.URL.Path, Counter: b.Counter, Sha: sha, Body: string(raw)}
 	status, body := 0, ""
-	if w.Hook != nil {
+	if h := w.hook; h != nil {
 		w.mu.Unlock()
-		s, bd, handled := w.Hook(w, req.URL.Path, n)
+		s, bd, handled := h(w, req.URL.Path, n)
 		w.mu.Lock()
 		if handled {
 			status, body = s, bd

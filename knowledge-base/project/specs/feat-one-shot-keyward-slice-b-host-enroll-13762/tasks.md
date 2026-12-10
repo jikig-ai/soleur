@@ -47,6 +47,6 @@ Derived from the plan after review and deepening. Rulings are in `decision-chall
 
 ## Phase 5 - Verification
 
-- [ ] 5.1 Run every Acceptance Criterion command (AC1-AC16, AC11b, AC11c).
-- [ ] 5.2 `bash scripts/test-all.sh` for the touched shards; `python3 scripts/lint-guard-contract.py <plan>`; `python3 scripts/lint-infra-no-human-steps.py <plan>`; `bash plugins/soleur/test/c4-count-parity.test.sh`.
-- [ ] 5.3 The PR body's first line says merging changes no production system; it says `Ref #13762` and `Ref #13620` and names #13889, #13890, #13891 and #13895.
+- [x] 5.1 Run every Acceptance Criterion command (AC1-AC16, AC11b, AC11c).
+- [x] 5.2 `bash scripts/test-all.sh` for the touched shards; `python3 scripts/lint-guard-contract.py <plan>`; `python3 scripts/lint-infra-no-human-steps.py <plan>`; `bash plugins/soleur/test/c4-count-parity.test.sh`.
+- [x] 5.3 The PR body's first line says merging changes no production system; it says `Ref #13762` and `Ref #13620` and names #13889, #13890, #13891 and #13895.

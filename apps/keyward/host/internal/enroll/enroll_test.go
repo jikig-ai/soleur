@@ -36,6 +36,7 @@ type env struct {
 	worker *testkw.Worker
 	stub   *testkw.Stub
 	out    *bytes.Buffer
+	warn   *bytes.Buffer
 	seq    string
 	signs  atomic.Int32
 }
@@ -46,20 +47,19 @@ func setup(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
-	v := &env{t: t, id: id, worker: testkw.NewWorker(), stub: testkw.NewStub(t, existing), out: &bytes.Buffer{}}
+	v := &env{t: t, id: id, worker: testkw.NewWorker(), stub: testkw.NewStub(t, existing), out: &bytes.Buffer{}, warn: &bytes.Buffer{}}
 	v.worker.Window = true
 	v.seq = filepath.Join(t.TempDir(), "seq.log")
 	v.worker.SeqLog = v.seq
 	t.Setenv("KW_SEQ_LOG", v.seq)
 	p := testkw.DefaultPKI(t)
 	s := testkw.StartHTTP(t, p, []tls.CurveID{tls.X25519MLKEM768}, v.worker.ServeHTTP)
-	t.Cleanup(wire.SetTestTarget(s.Addr, p.Pool, time.Time{}, 2*time.Second))
+	t.Cleanup(wire.SetTestTarget(s.Addr, p.Pool, 2*time.Second))
 	root := t.TempDir()
-	fc := &testkw.FakeClock{T: time.Now()}
 	v.e = Enroll{
 		Store:     state.Store{Dir: filepath.Join(root, "var-lib-keyward")},
-		Client:    &wire.Client{Now: fc.Now, Sleep: fc.Sleep, Deadline: fc.T.Add(1500 * time.Second)},
-		Luks:      luks.Runner{Path: v.stub.Path},
+		Client:    v.client(1500 * time.Second),
+		Luks:      luks.New(v.stub.Path),
 		Recipient: id.Recipient(),
 		Label:     "prd",
 		Device:    testkw.StubDevice,
@@ -68,12 +68,18 @@ func setup(t *testing.T) *env {
 		BootID:    func() (string, error) { return "boot-1", nil },
 		Rand:      rand.Reader,
 		Out:       v.out,
+		Warn:      v.warn,
 		Sign: func(k ed25519.PrivateKey, p, l string, c uint64, b []byte) (string, error) {
 			v.signs.Add(1)
 			return wire.Sign(k, p, l, c, b)
 		},
 	}
 	return v
+}
+
+func (v *env) client(d time.Duration) *wire.Client {
+	fc := &testkw.FakeClock{T: time.Now()}
+	return &wire.Client{Now: fc.Now, Sleep: fc.Sleep, Deadline: fc.T.Add(d), Warn: io.Discard}
 }
 
 type emission struct {
@@ -85,19 +91,34 @@ type emission struct {
 	KekVersion int    `json:"kek_version"`
 }
 
+func parseEmission(t *testing.T, line string) emission {
+	t.Helper()
+	var em emission
+	dec := json.NewDecoder(strings.NewReader(line))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&em); err != nil {
+		t.Fatalf("emission %q: %v", line, err)
+	}
+	return em
+}
+
+// emission checks stdout is exactly the escrow line then the enroll line (U10),
+// with the same fields, and returns the enroll line.
 func (v *env) emission() emission {
 	v.t.Helper()
 	lines := strings.Split(strings.TrimSpace(v.out.String()), "\n")
-	if len(lines) != 1 {
-		v.t.Fatalf("stdout has %d lines, want 1: %q", len(lines), v.out.String())
+	if len(lines) != 2 {
+		v.t.Fatalf("stdout has %d lines, want escrow then enroll: %q", len(lines), v.out.String())
 	}
-	var em emission
-	dec := json.NewDecoder(strings.NewReader(lines[0]))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&em); err != nil {
-		v.t.Fatalf("emission: %v", err)
+	esc, enr := parseEmission(v.t, lines[0]), parseEmission(v.t, lines[1])
+	if esc.Event != "keyward_escrow" || enr.Event != "keyward_enroll" {
+		v.t.Fatalf("events %q, %q", esc.Event, enr.Event)
 	}
-	return em
+	esc.Event = enr.Event
+	if esc != enr {
+		v.t.Fatalf("escrow %+v differs from enroll %+v", esc, enr)
+	}
+	return enr
 }
 
 func (v *env) decryptR() []byte {
@@ -115,6 +136,11 @@ func (v *env) seqLines() []string {
 	return strings.Split(strings.TrimSpace(string(raw)), "\n")
 }
 
+func (v *env) pendingExists() bool {
+	_, err := os.Stat(filepath.Join(v.e.RunDir, pendingName))
+	return err == nil
+}
+
 func indexOf(lines []string, want string) int {
 	for i, l := range lines {
 		if l == want {
@@ -129,6 +155,16 @@ func addLines(calls []string) []string {
 	for _, c := range calls {
 		if strings.HasPrefix(c, "add ") {
 			out = append(out, c)
+		}
+	}
+	return out
+}
+
+func enrollBodies(w *testkw.Worker) []string {
+	var out []string
+	for _, s := range w.Requests() {
+		if s.Path == "/v1/enroll" {
+			out = append(out, s.Body)
 		}
 	}
 	return out
@@ -182,8 +218,8 @@ func TestFreshEnrollEscrowsThenAddsPAndR(t *testing.T) {
 	R := v.decryptR()
 	P := []byte(v.worker.Passphrase)
 	k, _ := v.e.Store.HostKey()
-	if em.Event != "keyward_enroll" || em.Label != "prd" || em.KekVersion != 1 ||
-		em.RSHA256 != sha256Hex(R) || em.AgeRSHA256 != sha256Hex([]byte(v.worker.AgeR)) ||
+	if em.Label != "prd" || em.KekVersion != 1 ||
+		em.RSHA256 != wire.SHA256Hex(R) || em.AgeRSHA256 != wire.SHA256Hex([]byte(v.worker.AgeR)) ||
 		em.HostKeyFP != wire.Fingerprint(k.Public().(ed25519.PublicKey)) {
 		t.Fatalf("emission %+v", em)
 	}
@@ -201,23 +237,27 @@ func TestFreshEnrollEscrowsThenAddsPAndR(t *testing.T) {
 	if len(v.stub.Refused()) != 0 {
 		t.Fatalf("unmodelled cryptsetup argv %v", v.stub.Refused())
 	}
-	if _, err := os.Stat(filepath.Join(v.e.RunDir, pendingName)); !os.IsNotExist(err) {
+	if v.pendingExists() {
 		t.Fatal("tmpfs pending file left after success")
 	}
 	if _, err := v.e.Store.LoadEnrolled(); err != nil {
 		t.Fatal("enrolled.json not written")
 	}
+	if v.warn.Len() != 0 {
+		t.Fatalf("warn %q", v.warn.String())
+	}
 	v.secretScan(P, R)
 }
 
-// Guard 5 M2: P, R and the existing key never reach argv, env, the state root or stdout.
+// Guard 5 M2: P, R and the existing key never reach argv, env, the state root,
+// stdout or the warn stream.
 func (v *env) secretScan(P, R []byte) {
 	v.t.Helper()
 	forms := func(b []byte) []string {
 		return []string{string(b), hex.EncodeToString(b), base64.StdEncoding.EncodeToString(b)}
 	}
 	var hay []string
-	hay = append(hay, v.stub.Dump(), v.out.String())
+	hay = append(hay, v.stub.Dump(), v.out.String(), v.warn.String())
 	filepath.WalkDir(v.e.Store.Dir, func(p string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() {
 			raw, _ := os.ReadFile(p)
@@ -225,7 +265,7 @@ func (v *env) secretScan(P, R []byte) {
 		}
 		return nil
 	})
-	if len(hay) < 4 {
+	if len(hay) < 5 {
 		v.t.Fatal("secret scan found nothing to scan")
 	}
 	for _, secret := range [][]byte{P, R, existing} {
@@ -252,21 +292,22 @@ func TestPAlreadyPresentAddsOnlyR(t *testing.T) {
 	}
 }
 
-// Guard 4 M2: a presence rc other than 0/2 after the escrow aborts before any add.
+// Guard 4 M2 + U8: a presence rc other than 0/2 after the escrow aborts before
+// any add, with the rc as the reason.
 func TestUnclassifiedPresenceAbortsBind(t *testing.T) {
 	v := setup(t)
-	v.worker.Hook = func(w *testkw.Worker, path string, n int) (int, string, bool) {
+	v.worker.SetHook(func(w *testkw.Worker, path string, n int) (int, string, bool) {
 		if path == "/v1/release" {
 			v.stub.SetPresentRC(t, 1)
 		}
 		return 0, "", false
-	}
+	})
 	err := v.e.Run()
-	if err == nil || err.Exit() != 16 {
-		t.Fatalf("got %v, want exit 16", err)
+	if err == nil || err.Line() != "keyward-host: class=cryptsetup reason=rc_1 status=0 op=enroll" {
+		t.Fatalf("got %v, want class=cryptsetup reason=rc_1", err)
 	}
-	if len(addLines(v.stub.Calls())) != 0 || v.out.Len() != 0 {
-		t.Fatal("luksAddKey ran or an emission printed after an unclassified rc")
+	if len(addLines(v.stub.Calls())) != 0 || strings.Contains(v.out.String(), `"event":"keyward_enroll"`) {
+		t.Fatal("luksAddKey ran or an enroll emission printed after an unclassified rc")
 	}
 }
 
@@ -275,7 +316,7 @@ func TestWrongExistingKeySpendsNothing(t *testing.T) {
 	v := setup(t)
 	v.e.Existing = append(append([]byte{}, existing...), '\n')
 	err := v.e.Run()
-	if err == nil || err.Exit() != 16 || len(v.worker.Requests()) != 0 {
+	if err == nil || err.Line() != "keyward-host: class=cryptsetup reason=existing_key status=0 op=enroll" || len(v.worker.Requests()) != 0 {
 		t.Fatalf("got %v with %d requests", err, len(v.worker.Requests()))
 	}
 }
@@ -285,11 +326,14 @@ func TestAddWithoutEffectFailsVerify(t *testing.T) {
 	v := setup(t)
 	v.stub.SetAddNoop(t)
 	err := v.e.Run()
-	if err == nil || err.Exit() != 16 || err.Reason != "verify" {
+	if err == nil || err.Line() != "keyward-host: class=cryptsetup reason=verify status=0 op=enroll" {
 		t.Fatalf("got %v", err)
 	}
-	if v.out.Len() != 0 {
-		t.Fatal("emission printed")
+	if strings.Contains(v.out.String(), `"event":"keyward_enroll"`) {
+		t.Fatal("enroll emission printed")
+	}
+	if !strings.HasPrefix(v.out.String(), `{"event":"keyward_escrow","label":"prd",`) {
+		t.Fatalf("escrow line missing: %q", v.out.String())
 	}
 	if _, serr := v.e.Store.LoadEnrolled(); !os.IsNotExist(serr) {
 		t.Fatal("enrolled.json written after a failed verify")
@@ -300,43 +344,44 @@ func TestAddWithoutEffectFailsVerify(t *testing.T) {
 	}
 }
 
-// AC8 / D3: a second run sends nothing, runs no cryptsetup verb, prints the same line.
+// AC8 / D3: a second run sends nothing, runs no cryptsetup verb, prints the same enroll line.
 func TestRerunReprintsWithoutRequest(t *testing.T) {
 	v := setup(t)
 	if err := v.e.Run(); err != nil {
 		t.Fatal(err)
 	}
-	first := v.out.String()
+	lines := strings.Split(strings.TrimSpace(v.out.String()), "\n")
 	reqs, calls := len(v.worker.Requests()), len(v.stub.Calls())
 	v.out.Reset()
 	if err := v.e.Run(); err != nil {
 		t.Fatal(err)
 	}
-	if v.out.String() != first || len(v.worker.Requests()) != reqs || len(v.stub.Calls()) != calls {
-		t.Fatal("re-run was not idempotent")
+	if v.out.String() != lines[len(lines)-1]+"\n" || len(v.worker.Requests()) != reqs || len(v.stub.Calls()) != calls {
+		t.Fatalf("re-run was not idempotent: %q", v.out.String())
 	}
 }
 
 // AC9: phase=enrolled skips the POST and continues at the release.
 func TestResumeEnrolledSkipsPost(t *testing.T) {
 	v := setup(t)
-	fail := true
-	v.worker.Hook = func(w *testkw.Worker, path string, n int) (int, string, bool) {
-		if path == "/v1/release" && fail {
+	fail := atomic.Bool{}
+	fail.Store(true)
+	v.worker.SetHook(func(w *testkw.Worker, path string, n int) (int, string, bool) {
+		if path == "/v1/release" && fail.Load() {
 			return 503, `{"error":"unavailable"}`, true
 		}
 		return 0, "", false
-	}
+	})
 	err := v.e.Run()
-	if err == nil || err.Exit() != 13 {
-		t.Fatalf("got %v, want 13", err)
+	if err == nil || err.Exit() != 13 || err.Op != "enroll" {
+		t.Fatalf("got %v, want 13 op=enroll", err)
 	}
 	if p, perr := v.e.loadPending(); perr != nil || p.Phase != PhaseEnrolled {
 		t.Fatalf("pending %v %v", p, perr)
 	}
-	fail = false
-	fc := &testkw.FakeClock{T: time.Now()}
-	v.e.Client = &wire.Client{Now: fc.Now, Sleep: fc.Sleep, Deadline: fc.T.Add(time.Minute)}
+	fail.Store(false)
+	v.out.Reset()
+	v.e.Client = v.client(time.Minute)
 	if err := v.e.Run(); err != nil {
 		t.Fatal(err)
 	}
@@ -373,22 +418,122 @@ func TestResumePostedRePosts(t *testing.T) {
 	}
 }
 
-// Test Scenario 7: no_window until the deadline → exit 15, R discarded.
+// U1: the Worker committed the enroll but every answer was lost until the
+// deadline (ambiguous, class=network): the pending file survives, and the next
+// run resends the same bytes and is answered as a retry.
+func TestLostAnswerUntilDeadlineKeepsPending(t *testing.T) {
+	v := setup(t)
+	runDir := v.e.RunDir
+	v.worker.SetHook(func(w *testkw.Worker, path string, n int) (int, string, bool) {
+		if path != "/v1/enroll" {
+			return 0, "", false
+		}
+		// Commit what the Worker would commit, then drop the answer.
+		raw, _ := os.ReadFile(filepath.Join(runDir, pendingName))
+		var p struct{ Body string }
+		json.Unmarshal(raw, &p)
+		var b struct {
+			HostPub string `json:"host_pub"`
+			AgeR    string `json:"age_r"`
+			RSha    string `json:"r_sha256"`
+		}
+		json.Unmarshal([]byte(p.Body), &b)
+		w.HostPub, w.AgeR, w.RSha, w.Window = b.HostPub, b.AgeR, b.RSha, false
+		return -1, "", true
+	})
+	v.e.Client = v.client(20 * time.Second)
+	err := v.e.Run()
+	if err == nil || err.Class != wire.ClassNetwork || err.Op != "enroll" {
+		t.Fatalf("got %v, want class=network op=enroll", err)
+	}
+	if p, perr := v.e.loadPending(); perr != nil || p.Phase != PhasePosted {
+		t.Fatalf("pending after an ambiguous failure: %v %v", p, perr)
+	}
+	v.worker.SetHook(nil)
+	v.e.Client = v.client(time.Minute)
+	if err := v.e.Run(); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	bodies := enrollBodies(v.worker)
+	if len(bodies) < 2 {
+		t.Fatalf("enroll POSTs %d", len(bodies))
+	}
+	for _, b := range bodies {
+		if b != bodies[0] {
+			t.Fatal("the second run sent a different enroll body")
+		}
+	}
+	if v.signs.Load() != 2 {
+		t.Fatalf("signs = %d, want one enroll and one release", v.signs.Load())
+	}
+	v.emission()
+}
+
+// U1: the escrow was confirmed but state.json could not be written: the pending
+// file survives (phase posted) and the next run completes as a retry.
+func TestSaveFailureAfterEscrowKeepsPending(t *testing.T) {
+	v := setup(t)
+	statePath := filepath.Join(v.e.Store.Dir, "state.json")
+	v.worker.SetHook(func(w *testkw.Worker, path string, n int) (int, string, bool) {
+		if path == "/v1/enroll" {
+			os.Mkdir(statePath, 0o700) // rename onto a directory fails, root or not
+		}
+		return 0, "", false
+	})
+	err := v.e.Run()
+	if err == nil || err.Line() != "keyward-host: class=state reason=io status=0 op=enroll" {
+		t.Fatalf("got %v", err)
+	}
+	if p, perr := v.e.loadPending(); perr != nil || p.Phase != PhasePosted {
+		t.Fatalf("pending after a save failure post-escrow: %v %v", p, perr)
+	}
+	os.Remove(statePath)
+	v.worker.SetHook(nil)
+	if err := v.e.Run(); err != nil {
+		t.Fatalf("second run: %v", err)
+	}
+	if bodies := enrollBodies(v.worker); len(bodies) != 2 || bodies[0] != bodies[1] {
+		t.Fatalf("enroll bodies %d", len(bodies))
+	}
+	if !v.stub.Has(v.decryptR()) {
+		t.Fatal("R not bound after the retry")
+	}
+}
+
+// Test Scenario 7 + U1: no_window until the deadline → exit 15, R discarded
+// (with any stale temp file), nothing added.
 func TestNoWindowUntilDeadline(t *testing.T) {
 	v := setup(t)
 	v.worker.Window = false
+	os.MkdirAll(v.e.RunDir, 0o700)
+	os.WriteFile(filepath.Join(v.e.RunDir, pendingName+".tmp"), []byte("stale"), 0o600)
 	err := v.e.Run()
-	if err == nil || err.Exit() != 15 {
-		t.Fatalf("got %v, want 15", err)
+	if err == nil || err.Line() != "keyward-host: class=no_window reason=no_window status=409 op=enroll" {
+		t.Fatalf("got %v, want exit 15", err)
 	}
-	if _, perr := os.Stat(filepath.Join(v.e.RunDir, pendingName)); !os.IsNotExist(perr) {
-		t.Fatal("pending R kept after a failure before escrow")
+	if ents, _ := os.ReadDir(v.e.RunDir); len(ents) != 0 {
+		t.Fatalf("run dir not emptied after a failure before escrow: %v", ents)
 	}
 	if n := v.worker.Count("/v1/enroll"); n < 5 {
 		t.Fatalf("only %d attempts", n)
 	}
-	if len(addLines(v.stub.Calls())) != 0 {
-		t.Fatal("a key was added without an escrow")
+	if len(addLines(v.stub.Calls())) != 0 || v.out.Len() != 0 {
+		t.Fatal("a key was added or a line printed without an escrow")
+	}
+}
+
+// U1: a terminal answer to the enroll bytes proves no commit: R is discarded.
+func TestTerminalEnrollDiscardsPending(t *testing.T) {
+	v := setup(t)
+	v.worker.SetHook(func(w *testkw.Worker, path string, n int) (int, string, bool) {
+		return 401, `{"error":"refused","reason":"signature"}`, true
+	})
+	err := v.e.Run()
+	if err == nil || err.Line() != "keyward-host: class=terminal reason=signature status=401 op=enroll" {
+		t.Fatalf("got %v", err)
+	}
+	if v.pendingExists() {
+		t.Fatal("pending kept after a terminal answer")
 	}
 }
 
@@ -398,6 +543,38 @@ func TestDamagedPendingIsReplaced(t *testing.T) {
 	os.WriteFile(filepath.Join(v.e.RunDir, pendingName), []byte("{"), 0o600)
 	if err := v.e.Run(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// R-1: DiscardPending removes the pending file and its temp.
+func TestDiscardPending(t *testing.T) {
+	dir := t.TempDir()
+	for _, n := range []string{pendingName, pendingName + ".tmp"} {
+		os.WriteFile(filepath.Join(dir, n), []byte("x"), 0o600)
+	}
+	if err := DiscardPending(dir); err != nil {
+		t.Fatal(err)
+	}
+	if ents, _ := os.ReadDir(dir); len(ents) != 0 {
+		t.Fatalf("left %v", ents)
+	}
+	if err := DiscardPending(filepath.Join(dir, "absent")); err != nil {
+		t.Fatalf("absent run dir: %v", err)
+	}
+}
+
+// U14: a symlinked run dir is refused before R is generated.
+func TestSymlinkedRunDirRefused(t *testing.T) {
+	v := setup(t)
+	real := filepath.Join(t.TempDir(), "elsewhere")
+	os.Mkdir(real, 0o700)
+	os.Symlink(real, v.e.RunDir)
+	err := v.e.Run()
+	if err == nil || err.Line() != "keyward-host: class=state reason=unsafe_dir status=0 op=enroll" {
+		t.Fatalf("got %v", err)
+	}
+	if ents, _ := os.ReadDir(real); len(ents) != 0 || len(v.worker.Requests()) != 0 {
+		t.Fatal("R written through the symlink or a request sent")
 	}
 }
 

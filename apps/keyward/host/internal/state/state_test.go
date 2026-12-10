@@ -1,39 +1,84 @@
 package state
 
 import (
+	"bytes"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
 
-// Guard 3 M3: the write sequence is write, fsync(file), rename, fsync(dir).
+// syncRecorder replaces the fsync seams for one test. At each fsync it records
+// the synced path and, through check, what the directory looked like then, so
+// the order write -> fsync(file) -> rename/link -> fsync(dir) is proved on the
+// real files rather than on a trace the production code writes about itself.
+type syncRecorder struct {
+	t     *testing.T
+	calls []string
+	check func(kind, name string)
+}
+
+func recordSyncs(t *testing.T, check func(kind, name string)) *syncRecorder {
+	r := &syncRecorder{t: t, check: check}
+	of, od := syncFile, syncDir
+	syncFile = func(f *os.File) error {
+		r.calls = append(r.calls, "file:"+filepath.Base(f.Name()))
+		r.check("file", f.Name())
+		return f.Sync()
+	}
+	syncDir = func(d *os.File) error {
+		r.calls = append(r.calls, "dir:"+d.Name())
+		r.check("dir", d.Name())
+		return d.Sync()
+	}
+	t.Cleanup(func() { syncFile, syncDir = of, od })
+	return r
+}
+
+func dotFiles(t *testing.T, dir string) []string {
+	ents, _ := os.ReadDir(dir)
+	var out []string
+	for _, e := range ents {
+		if strings.HasPrefix(e.Name(), ".") {
+			out = append(out, e.Name())
+		}
+	}
+	return out
+}
+
+// Guard 3 M3: write, fsync(file), rename, fsync(dir), proved on the files.
 func TestSaveSequence(t *testing.T) {
-	var seq []string
-	old := traceHook
-	traceHook = func(s string) { seq = append(seq, s) }
-	t.Cleanup(func() { traceHook = old })
-	s := Store{Dir: t.TempDir()}
+	s := Store{Dir: filepath.Join(t.TempDir(), "keyward")}
+	if err := s.Save(State{Counter: 2}); err != nil {
+		t.Fatal(err)
+	}
+	old, _ := os.ReadFile(filepath.Join(s.Dir, "state.json"))
+	r := recordSyncs(t, func(kind, name string) {
+		cur, _ := os.ReadFile(filepath.Join(s.Dir, "state.json"))
+		switch kind {
+		case "file":
+			tmp, _ := os.ReadFile(name)
+			if !bytes.Equal(cur, old) || !bytes.Contains(tmp, []byte(`"counter":3`)) {
+				t.Errorf("at fsync(file): state.json %q, temp %q; want the old state and the full new bytes", cur, tmp)
+			}
+		case "dir":
+			if !bytes.Contains(cur, []byte(`"counter":3`)) || len(dotFiles(t, s.Dir)) != 0 {
+				t.Errorf("at fsync(dir): state.json %q, temp files %v; want renamed new state", cur, dotFiles(t, s.Dir))
+			}
+		}
+	})
 	if err := s.Save(State{Counter: 3, Pending: &Pending{Counter: 3, Body: "b", Sig: "s"}}); err != nil {
 		t.Fatal(err)
 	}
-	want := []string{"write", "fsync:file", "rename", "fsync:dir"}
-	if !reflect.DeepEqual(seq, want) {
-		t.Fatalf("sequence %v, want %v", seq, want)
+	if len(r.calls) != 2 || !strings.HasPrefix(r.calls[0], "file:.state.json.") || r.calls[1] != "dir:"+s.Dir {
+		t.Fatalf("fsync calls %v, want [file:.state.json.<rand> dir:%s]", r.calls, s.Dir)
 	}
 	got, err := s.Load()
 	if err != nil || got.Counter != 3 || got.Pending.Body != "b" {
 		t.Fatalf("round trip: %+v %v", got, err)
-	}
-	ents, _ := os.ReadDir(s.Dir)
-	for _, e := range ents {
-		if strings.HasPrefix(e.Name(), ".") {
-			t.Fatalf("temp file left behind: %s", e.Name())
-		}
 	}
 	fi, _ := os.Stat(filepath.Join(s.Dir, "state.json"))
 	if fi.Mode().Perm() != 0o600 {
@@ -45,13 +90,85 @@ func TestSaveSequence(t *testing.T) {
 	}
 }
 
+// U2: host.key is written to a temp file, fsynced, linked (never overwriting),
+// the temp unlinked and the directory fsynced.
+func TestHostKeyCreateSequence(t *testing.T) {
+	s := Store{Dir: filepath.Join(t.TempDir(), "keyward")}
+	key := filepath.Join(s.Dir, "host.key")
+	r := recordSyncs(t, func(kind, name string) {
+		_, err := os.Stat(key)
+		switch kind {
+		case "file":
+			raw, _ := os.ReadFile(name)
+			if err == nil || !strings.HasPrefix(string(raw), "-----BEGIN PRIVATE KEY-----\n") {
+				t.Errorf("at fsync(file): host.key exists=%v, temp starts %q", err == nil, raw[:min(len(raw), 12)])
+			}
+		case "dir":
+			if err != nil || len(dotFiles(t, s.Dir)) != 0 {
+				t.Errorf("at fsync(dir): host.key %v, temp files %v", err, dotFiles(t, s.Dir))
+			}
+		}
+	})
+	a, err := s.HostKeyOrCreate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(r.calls) != 2 || !strings.HasPrefix(r.calls[0], "file:.host.key.") || r.calls[1] != "dir:"+s.Dir {
+		t.Fatalf("fsync calls %v", r.calls)
+	}
+	b, err := s.HostKeyOrCreate()
+	if err != nil || !a.Equal(b) {
+		t.Fatal("second call did not return the same key")
+	}
+	fi, _ := os.Stat(key)
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf("host.key mode %v", fi.Mode().Perm())
+	}
+}
+
+// U2: a failure after the temp file exists leaves neither a temp nor a host.key.
+func TestHostKeyCreateFailureLeavesNothing(t *testing.T) {
+	s := Store{Dir: filepath.Join(t.TempDir(), "keyward")}
+	of := syncFile
+	syncFile = func(*os.File) error { return errors.New("injected EIO") }
+	t.Cleanup(func() { syncFile = of })
+	if _, err := s.HostKeyOrCreate(); err == nil {
+		t.Fatal("fsync failure ignored")
+	}
+	ents, _ := os.ReadDir(s.Dir)
+	for _, e := range ents {
+		if e.Name() != "state.lock" {
+			t.Fatalf("left behind %s", e.Name())
+		}
+	}
+	syncFile = of
+	if _, err := s.HostKeyOrCreate(); err != nil {
+		t.Fatalf("retry after the failure: %v", err)
+	}
+}
+
+// Save failure removes its temp file.
+func TestSaveFailureLeavesNoTemp(t *testing.T) {
+	s := Store{Dir: filepath.Join(t.TempDir(), "keyward")}
+	of := syncFile
+	syncFile = func(*os.File) error { return errors.New("injected EIO") }
+	t.Cleanup(func() { syncFile = of })
+	if err := s.Save(State{Counter: 1}); err == nil {
+		t.Fatal("fsync failure ignored")
+	}
+	if d := dotFiles(t, s.Dir); len(d) != 0 {
+		t.Fatalf("temp files left: %v", d)
+	}
+}
+
 // Edge case: a damaged state.json or host.key is ErrDamaged, never a fresh state.
 func TestDamagedFiles(t *testing.T) {
 	s := Store{Dir: t.TempDir()}
 	if _, err := s.Load(); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("absent state: %v", err)
 	}
-	for _, body := range []string{"{", `{"counter":2,"pending":{"counter":3,"body":"b","sig":"s"},"sticky":null}`, `{"counter":1,"extra":1}`} {
+	for _, body := range []string{"{", `{"counter":2,"pending":{"counter":3,"body":"b","sig":"s"}}`, `{"counter":1,"extra":1}`,
+		`{"counter":1,"pending":null,"sticky":"counter"}`} {
 		os.WriteFile(filepath.Join(s.Dir, "state.json"), []byte(body), 0o600)
 		if _, err := s.Load(); !errors.Is(err, ErrDamaged) {
 			t.Fatalf("state %q: %v, want ErrDamaged", body, err)
@@ -66,36 +183,58 @@ func TestDamagedFiles(t *testing.T) {
 	}
 }
 
-func TestHostKeyCreatedOnceAndStable(t *testing.T) {
+// U11: a read error other than absent or unparseable is an I/O error, not damage.
+func TestReadErrorIsNotDamage(t *testing.T) {
 	s := Store{Dir: t.TempDir()}
-	a, err := s.HostKeyOrCreate()
-	if err != nil {
-		t.Fatal(err)
+	for _, n := range []string{"state.json", "host.key", "enrolled.json"} {
+		os.Mkdir(filepath.Join(s.Dir, n), 0o700) // read(2) on a directory: EISDIR
 	}
-	b, err := s.HostKeyOrCreate()
-	if err != nil || !a.Equal(b) {
-		t.Fatal("second call did not return the same key")
-	}
-	fi, _ := os.Stat(filepath.Join(s.Dir, "host.key"))
-	if fi.Mode().Perm() != 0o600 {
-		t.Fatalf("host.key mode %v", fi.Mode().Perm())
+	_, e1 := s.Load()
+	_, e2 := s.HostKey()
+	_, e3 := s.LoadEnrolled()
+	for i, err := range []error{e1, e2, e3} {
+		if err == nil || errors.Is(err, ErrDamaged) || errors.Is(err, fs.ErrNotExist) {
+			t.Fatalf("read %d: %v, want a plain I/O error", i, err)
+		}
 	}
 }
 
-// Guard 3 M4: a second holder blocks until the first releases the flock.
+// U14: the state directory must be a real directory, never a symlink.
+func TestSymlinkedDirRefused(t *testing.T) {
+	root := t.TempDir()
+	real := filepath.Join(root, "real")
+	os.Mkdir(real, 0o700)
+	link := filepath.Join(root, "keyward")
+	if err := os.Symlink(real, link); err != nil {
+		t.Fatal(err)
+	}
+	s := Store{Dir: link}
+	if err := s.Save(State{}); !errors.Is(err, ErrUnsafeDir) {
+		t.Fatalf("Save through a symlinked dir: %v, want ErrUnsafeDir", err)
+	}
+	if _, err := s.Lock(time.Now().Add(time.Second)); !errors.Is(err, ErrUnsafeDir) {
+		t.Fatalf("Lock through a symlinked dir: %v, want ErrUnsafeDir", err)
+	}
+	if err := PrivateDir(filepath.Join(root, "fresh")); err != nil {
+		t.Fatalf("fresh dir: %v", err)
+	}
+	if ents, _ := os.ReadDir(real); len(ents) != 0 {
+		t.Fatal("a file was written through the symlink")
+	}
+}
+
+// Guard 3 M4: a second holder waits until the first releases the flock.
 func TestLockSerializes(t *testing.T) {
 	dir := t.TempDir()
 	a, b := Store{Dir: dir}, Store{Dir: dir}
-	unlockA, err := a.Lock()
+	unlockA, err := a.Lock(time.Now().Add(time.Second))
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := make(chan struct{})
-	hits := 0
 	go func() {
-		u, err := b.Lock()
+		u, err := b.Lock(time.Now().Add(10 * time.Second))
 		if err == nil {
-			hits++
 			close(got)
 			u()
 		}
@@ -103,7 +242,7 @@ func TestLockSerializes(t *testing.T) {
 	select {
 	case <-got:
 		t.Fatal("second holder entered the critical section while the first held the lock")
-	case <-time.After(200 * time.Millisecond):
+	case <-time.After(300 * time.Millisecond):
 	}
 	unlockA()
 	select {
@@ -111,8 +250,23 @@ func TestLockSerializes(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("second holder never acquired the lock")
 	}
-	if hits != 1 {
-		t.Fatal("hook did not fire")
+}
+
+// R-8: a held lock is ErrBusy once the deadline passes, never an unbounded wait.
+func TestLockBusyWithinDeadline(t *testing.T) {
+	dir := t.TempDir()
+	unlockA, err := Store{Dir: dir}.Lock(time.Now().Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer unlockA()
+	start := time.Now()
+	_, err = Store{Dir: dir}.Lock(start.Add(400 * time.Millisecond))
+	if !errors.Is(err, ErrBusy) {
+		t.Fatalf("got %v, want ErrBusy", err)
+	}
+	if el := time.Since(start); el > 2*time.Second {
+		t.Fatalf("busy after %v, want within the deadline", el)
 	}
 }
 
@@ -129,5 +283,9 @@ func TestEnrolledEmission(t *testing.T) {
 	want := `{"event":"keyward_enroll","label":"prd","host_key_fp":"aaaaaaaaaaaaaaaa","r_sha256":"` + strings.Repeat("b", 64) + `","age_r_sha256":"` + strings.Repeat("c", 64) + `","kek_version":1}`
 	if got.Emission() != want {
 		t.Fatalf("emission %s", got.Emission())
+	}
+	wantEscrow := strings.Replace(want, "keyward_enroll", "keyward_escrow", 1)
+	if got.Event("keyward_escrow") != wantEscrow {
+		t.Fatalf("escrow event %s", got.Event("keyward_escrow"))
 	}
 }

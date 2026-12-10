@@ -1,11 +1,13 @@
 # keyward-host verify (slice B, #13762; ADR-341 amendment 2026-12-10).
 #
-# Read-only: no secrets, no publish, permissions contents: read. go vet and go test
-# run in the required `test` check (scripts/test-all.sh bun shard); this workflow adds
-# what that check cannot: a pinned govulncheck, a byte-for-byte reproducibility
-# comparison across two runner images on a module-verified toolchain, and the luks
-# job that pins the cryptsetup stub's rc meanings against real cryptsetup on a loop
-# device. B-2 (#13890) adds the publish job and makes a green run here its precondition.
+# Read-only: no secrets, no publish, permissions contents: read. go vet, go test and
+# the build.sh refusal suite run in the required `test` check (scripts/test-all.sh bun shard); this
+# workflow adds what that check cannot: a pinned govulncheck, go.sum re-derived against
+# sum.golang.org on an empty module cache, a byte-for-byte reproducibility comparison
+# across two runner images on a module-verified toolchain, and the luks job that pins
+# the cryptsetup stub's rc meanings against real cryptsetup on a loop device and runs
+# the root-only harden test. B-2 (#13890) adds the publish job and makes a green run
+# here its precondition.
 name: keyward-host verify
 
 on:
@@ -24,14 +26,16 @@ permissions:
 
 concurrency:
   group: keyward-host-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  # The toolchain comes from the golang.org/toolchain module, downloaded and checked
-  # against sum.golang.org (D5); setup-go only installs an older bootstrap Go. The
-  # GOTOOLCHAIN pin is written per job AFTER setup-go (see "Pin the go.mod
-  # toolchain"): setup-go appends GOTOOLCHAIN=local to $GITHUB_ENV, which beats a
-  # workflow-level env value, so a pin here is silently overridden.
+  # repro's toolchain comes from the golang.org/toolchain module, downloaded on an
+  # empty module cache and so checked against sum.golang.org (D5); its setup-go only
+  # installs an older bootstrap Go. The GOTOOLCHAIN pin is written AFTER setup-go (see
+  # "Pin the go.mod toolchain"): setup-go appends GOTOOLCHAIN=local to $GITHUB_ENV,
+  # which beats a workflow-level env value, so a pin here is silently overridden.
+  # vuln and luks analyse and test rather than build a release, so they take go.mod's
+  # version straight from setup-go (go-version-file) and keep its GOTOOLCHAIN=local.
   GOPROXY: https://proxy.golang.org
   GOSUMDB: sum.golang.org
 
@@ -43,17 +47,13 @@ jobs:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
-      - name: Setup bootstrap Go
+      - name: Setup Go (go.mod version)
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version: "1.26"
-          cache: false
-      - name: Pin the go.mod toolchain
-        run: |
-          set -euo pipefail
-          pin=$(awk '$1=="go"{print "go"$2; exit}' apps/keyward/host/go.mod)
-          [[ "$pin" =~ ^go1\.[0-9]+\.[0-9]+$ ]] || { echo "go.mod has no full patch version: '$pin'" >&2; exit 1; }
-          echo "GOTOOLCHAIN=$pin" >> "$GITHUB_ENV"
+          go-version-file: apps/keyward/host/go.mod
+          # Analysis only (nothing built here ships), so the module cache may be reused.
+          cache: true
+          cache-dependency-path: apps/keyward/host/go.sum
       - name: govulncheck (pinned)
         working-directory: apps/keyward/host
         run: |
@@ -84,6 +84,24 @@ jobs:
           pin=$(awk '$1=="go"{print "go"$2; exit}' apps/keyward/host/go.mod)
           [[ "$pin" =~ ^go1\.[0-9]+\.[0-9]+$ ]] || { echo "go.mod has no full patch version: '$pin'" >&2; exit 1; }
           echo "GOTOOLCHAIN=$pin" >> "$GITHUB_ENV"
+      # go mod verify only re-hashes the module cache against go.sum; it never contacts
+      # sum.golang.org. Dropping go.sum on this empty module cache (cache: false) makes
+      # go mod tidy fetch every module and look each one up in sum.golang.org before it
+      # writes a line, so an equal result is the committed go.sum checked against the
+      # checksum database.
+      - name: go.sum against sum.golang.org (empty module cache)
+        run: |
+          set -euo pipefail
+          export GOENV=off GOFLAGS=
+          src="$RUNNER_TEMP/sumdb-check"
+          mkdir -p "$src"
+          cp -a apps/keyward/host/. "$src/"
+          cd "$src"
+          rm go.sum
+          go mod tidy
+          diff -u "$GITHUB_WORKSPACE/apps/keyward/host/go.sum" go.sum
+          diff -u "$GITHUB_WORKSPACE/apps/keyward/host/go.mod" go.mod
+          echo "go.sum and go.mod re-derived via sum.golang.org: identical"
       - name: Build with the test recipient (--check)
         run: |
           set -euo pipefail
@@ -125,31 +143,33 @@ jobs:
   luks:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    env:
+      # Every test these binaries must run, by exact name. Each one must print its own
+      # `--- PASS:` line: a rename or a build tag that drops a test would otherwise run
+      # zero tests and still exit 0 ("testing: warning: no tests to run").
+      LUKS_TESTS: TestRealCryptsetup
+      HARDEN_TESTS: TestHardenProcessRoot
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
         with:
           persist-credentials: false
-      - name: Setup bootstrap Go
+      - name: Setup Go (go.mod version)
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
         with:
-          go-version: "1.26"
+          go-version-file: apps/keyward/host/go.mod
           cache: false
-      - name: Pin the go.mod toolchain
-        run: |
-          set -euo pipefail
-          pin=$(awk '$1=="go"{print "go"$2; exit}' apps/keyward/host/go.mod)
-          [[ "$pin" =~ ^go1\.[0-9]+\.[0-9]+$ ]] || { echo "go.mod has no full patch version: '$pin'" >&2; exit 1; }
-          echo "GOTOOLCHAIN=$pin" >> "$GITHUB_ENV"
-      - name: Compile the integration test (as the runner user)
+      - name: Compile the integration tests (as the runner user)
         working-directory: apps/keyward/host
         run: |
           set -euo pipefail
           go mod verify
           go test -c -tags luks_integration -o "$RUNNER_TEMP/luks.test" ./internal/luks
+          go test -c -tags luks_integration -o "$RUNNER_TEMP/harden.test" .
+      - name: Install cryptsetup-bin
+        run: sudo apt-get update -qq -o Acquire::Retries=5 && sudo apt-get install -y -qq --no-install-recommends -o Acquire::Retries=5 cryptsetup-bin
       - name: Real cryptsetup 2.7 on a loop device
         run: |
           set -euo pipefail
-          sudo apt-get install -y --no-install-recommends cryptsetup-bin >/dev/null
           version=$(/usr/sbin/cryptsetup --version)
           echo "$version"
           [[ "$version" == "cryptsetup 2.7."* ]] || { echo "expected cryptsetup 2.7.x on ubuntu-24.04" >&2; exit 1; }
@@ -161,8 +181,21 @@ jobs:
           # A test-only initial passphrase and a cheap KDF; nothing here is a secret.
           printf 'kw-ci-initial' | sudo /usr/sbin/cryptsetup luksFormat --type luks2 \
             --pbkdf pbkdf2 --pbkdf-force-iterations 1000 --batch-mode --key-file=- "$dev"
+          log="$RUNNER_TEMP/luks.log"
           sudo env KW_LUKS_DEV="$dev" KW_LUKS_INITIAL=kw-ci-initial KW_LUKS_OPEN=1 \
-            KW_CRYPTSETUP=/usr/sbin/cryptsetup "$RUNNER_TEMP/luks.test" -test.run '^TestRealCryptsetup$' -test.v
+            KW_CRYPTSETUP=/usr/sbin/cryptsetup "$RUNNER_TEMP/luks.test" \
+            -test.run "^(${LUKS_TESTS// /|})\$" -test.v 2>&1 | tee "$log"
+          for t in $LUKS_TESTS; do
+            grep -qxF -- "--- PASS: $t" <(sed -E 's/ \([0-9.]+s\)$//' "$log") || { echo "$t did not report --- PASS" >&2; exit 1; }
+          done
+      - name: Root-only harden test (luks_integration, host root package)
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/harden.log"
+          sudo "$RUNNER_TEMP/harden.test" -test.run "^(${HARDEN_TESTS// /|})\$" -test.v 2>&1 | tee "$log"
+          for t in $HARDEN_TESTS; do
+            grep -qxF -- "--- PASS: $t" <(sed -E 's/ \([0-9.]+s\)$//' "$log") || { echo "$t did not report --- PASS" >&2; exit 1; }
+          done
       - name: luksDump on failure
         if: failure()
         run: |

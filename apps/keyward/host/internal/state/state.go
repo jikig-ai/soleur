@@ -1,6 +1,6 @@
 // Package state owns keyward-host's files on the root disk (never the LUKS
-// volume, B8): host.key, state.json (counter, pending, sticky) and the
-// non-secret enrolled.json. It is the only writer of state.json (Guard 3).
+// volume, B8): host.key, state.json (counter and the one pending request) and
+// the non-secret enrolled.json. It is the only writer of state.json (Guard 3).
 package state
 
 import (
@@ -16,16 +16,27 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // DefaultDir is the production state directory (0700 root).
 const DefaultDir = "/var/lib/keyward"
 
-// ErrDamaged means a state file exists but cannot be read or parsed: a
-// re-enroll is needed, never a fresh counter (exit 18).
+// ErrDamaged means a state file exists but cannot be parsed: a re-enroll is
+// needed, never a fresh counter (exit 18, reason=damaged). Any other read
+// failure is returned as is and reported as reason=io.
 var ErrDamaged = errors.New("state damaged")
 
+// ErrBusy means another keyward-host held state.lock past the deadline.
+var ErrBusy = errors.New("state busy")
+
+// ErrUnsafeDir means a state or run directory is a symlink, not a directory,
+// or (when running as root) not owned by root.
+var ErrUnsafeDir = errors.New("state directory unsafe")
+
 // Pending is the one in-flight signed request: resent unchanged until answered.
+// A set Pending is also the guard after a terminal refusal: no new counter is
+// signed while it exists, and only a success or a completed enroll clears it.
 type Pending struct {
 	Counter uint64 `json:"counter"`
 	Body    string `json:"body"`
@@ -36,7 +47,6 @@ type Pending struct {
 type State struct {
 	Counter uint64   `json:"counter"`
 	Pending *Pending `json:"pending"`
-	Sticky  *string  `json:"sticky"`
 }
 
 // Enrolled is enrolled.json: written only after a verified bind; no secret.
@@ -51,21 +61,43 @@ type Enrolled struct {
 // Store is a state directory.
 type Store struct{ Dir string }
 
-// traceHook records the atomic-write sequence; only state_test.go sets it.
-var traceHook = func(string) {}
+// Seams: only state_test.go replaces them (census), to observe each fsync on
+// the real files.
+var (
+	syncFile = func(f *os.File) error { return f.Sync() }
+	syncDir  = func(d *os.File) error { return d.Sync() }
+)
+
+const lockPoll = 100 * time.Millisecond
 
 func (s Store) path(n string) string { return filepath.Join(s.Dir, n) }
 
-func (s Store) ensureDir() error {
-	if err := os.MkdirAll(s.Dir, 0o700); err != nil {
+// PrivateDir creates dir (0700) if needed and requires it to be a real
+// directory, not a symlink, owned by root when running as root.
+func PrivateDir(dir string) error {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	return os.Chmod(s.Dir, 0o700)
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !fi.IsDir() {
+		return ErrUnsafeDir
+	}
+	if os.Geteuid() == 0 {
+		st, ok := fi.Sys().(*syscall.Stat_t)
+		if !ok || st.Uid != 0 {
+			return ErrUnsafeDir
+		}
+	}
+	return os.Chmod(dir, 0o700)
 }
 
-// Lock takes an exclusive flock on state.lock; every release and enroll holds it.
-func (s Store) Lock() (unlock func(), err error) {
-	if err := s.ensureDir(); err != nil {
+// Lock takes an exclusive flock on state.lock; every release and enroll holds
+// it. It polls without blocking and returns ErrBusy once deadline would pass.
+func (s Store) Lock(deadline time.Time) (unlock func(), err error) {
+	if err := PrivateDir(s.Dir); err != nil {
 		return nil, err
 	}
 	f, err := os.OpenFile(s.path("state.lock"), os.O_RDWR|os.O_CREATE, 0o600)
@@ -73,14 +105,22 @@ func (s Store) Lock() (unlock func(), err error) {
 		return nil, err
 	}
 	for {
-		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-		if !errors.Is(err, syscall.EINTR) {
+		err = syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
 			break
 		}
-	}
-	if err != nil {
-		f.Close()
-		return nil, err
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			f.Close()
+			return nil, err
+		}
+		if !time.Now().Add(lockPoll).Before(deadline) {
+			f.Close()
+			return nil, ErrBusy
+		}
+		time.Sleep(lockPoll)
 	}
 	return func() {
 		syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
@@ -88,15 +128,21 @@ func (s Store) Lock() (unlock func(), err error) {
 	}, nil
 }
 
-// Load reads state.json. Absent → fs.ErrNotExist; unreadable or unparseable → ErrDamaged.
+// readFile reads one state file: absent → fs.ErrNotExist, other failures as is.
+func (s Store) readFile(n string) ([]byte, error) {
+	raw, err := os.ReadFile(s.path(n))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, fs.ErrNotExist
+	}
+	return raw, err
+}
+
+// Load reads state.json. Absent → fs.ErrNotExist; unparseable → ErrDamaged.
 func (s Store) Load() (State, error) {
 	var st State
-	raw, err := os.ReadFile(s.path("state.json"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return st, fs.ErrNotExist
-	}
+	raw, err := s.readFile("state.json")
 	if err != nil {
-		return st, ErrDamaged
+		return st, err
 	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
@@ -114,11 +160,14 @@ func (s Store) Save(st State) error {
 	if err != nil {
 		return err
 	}
-	return s.atomicWrite("state.json", raw)
+	return s.atomicWrite("state.json", raw, false)
 }
 
-func (s Store) atomicWrite(name string, raw []byte) error {
-	if err := s.ensureDir(); err != nil {
+// atomicWrite writes raw to a fresh temp file, fsyncs it, then either renames it
+// over name or (noReplace) links it to name, which fails if name exists. The
+// temp file never survives, and the directory is fsynced last.
+func (s Store) atomicWrite(name string, raw []byte, noReplace bool) error {
+	if err := PrivateDir(s.Dir); err != nil {
 		return err
 	}
 	suffix := make([]byte, 8)
@@ -130,29 +179,29 @@ func (s Store) atomicWrite(name string, raw []byte) error {
 	if err != nil {
 		return err
 	}
-	ok := false
-	defer func() {
-		if !ok {
-			f.Close()
-			os.Remove(tmp)
-		}
-	}()
+	defer os.Remove(tmp) // after a rename or link, the temp name is gone or a second link
 	if _, err := f.Write(raw); err != nil {
+		f.Close()
 		return err
 	}
-	traceHook("write")
-	if err := f.Sync(); err != nil {
+	if err := syncFile(f); err != nil {
+		f.Close()
 		return err
 	}
-	traceHook("fsync:file")
 	if err := f.Close(); err != nil {
 		return err
 	}
-	if err := os.Rename(tmp, s.path(name)); err != nil {
+	if noReplace {
+		err = os.Link(tmp, s.path(name))
+	} else {
+		err = os.Rename(tmp, s.path(name))
+	}
+	if err != nil {
 		return err
 	}
-	ok = true
-	traceHook("rename")
+	if err := os.Remove(tmp); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	return s.syncDir()
 }
 
@@ -162,26 +211,21 @@ func (s Store) syncDir() error {
 		return err
 	}
 	defer d.Close()
-	if err := d.Sync(); err != nil {
-		return err
-	}
-	traceHook("fsync:dir")
-	return nil
+	return syncDir(d)
 }
 
-// HostKey reads host.key. Absent → fs.ErrNotExist; anything unusable → ErrDamaged.
+// HostKey reads host.key. Absent → fs.ErrNotExist; unparseable → ErrDamaged.
 func (s Store) HostKey() (ed25519.PrivateKey, error) {
-	raw, err := os.ReadFile(s.path("host.key"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fs.ErrNotExist
-	}
+	raw, err := s.readFile("host.key")
 	if err != nil {
-		return nil, ErrDamaged
+		return nil, err
 	}
+	defer clear(raw)
 	b, _ := pem.Decode(raw)
 	if b == nil || b.Type != "PRIVATE KEY" {
 		return nil, ErrDamaged
 	}
+	defer clear(b.Bytes)
 	k, err := x509.ParsePKCS8PrivateKey(b.Bytes)
 	if err != nil {
 		return nil, ErrDamaged
@@ -193,15 +237,13 @@ func (s Store) HostKey() (ed25519.PrivateKey, error) {
 	return ek, nil
 }
 
-// HostKeyOrCreate returns host.key, creating it (O_EXCL, 0600, fsync file and
-// directory) when absent.
+// HostKeyOrCreate returns host.key, creating it when absent: temp file (O_EXCL,
+// 0600), fsync, link to host.key (an existing key is never overwritten), unlink
+// the temp, fsync the directory.
 func (s Store) HostKeyOrCreate() (ed25519.PrivateKey, error) {
 	k, err := s.HostKey()
 	if !errors.Is(err, fs.ErrNotExist) {
 		return k, err
-	}
-	if err := s.ensureDir(); err != nil {
-		return nil, err
 	}
 	_, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -209,37 +251,30 @@ func (s Store) HostKeyOrCreate() (ed25519.PrivateKey, error) {
 	}
 	der, err := x509.MarshalPKCS8PrivateKey(priv)
 	if err != nil {
+		clear(priv)
 		return nil, err
 	}
-	f, err := os.OpenFile(s.path("host.key"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	raw := pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})
+	clear(der)
+	err = s.atomicWrite("host.key", raw, true)
+	clear(raw)
+	if errors.Is(err, fs.ErrExist) {
+		// Another writer won the race: its key stands, ours is discarded.
+		clear(priv)
+		return s.HostKey()
+	}
 	if err != nil {
-		return nil, err
-	}
-	if err := pem.Encode(f, &pem.Block{Type: "PRIVATE KEY", Bytes: der}); err != nil {
-		f.Close()
-		return nil, err
-	}
-	if err := f.Sync(); err != nil {
-		f.Close()
-		return nil, err
-	}
-	if err := f.Close(); err != nil {
-		return nil, err
-	}
-	if err := s.syncDir(); err != nil {
+		clear(priv)
 		return nil, err
 	}
 	return priv, nil
 }
 
-// LoadEnrolled reads enrolled.json. Absent → fs.ErrNotExist.
+// LoadEnrolled reads enrolled.json. Absent → fs.ErrNotExist; unparseable → ErrDamaged.
 func (s Store) LoadEnrolled() (*Enrolled, error) {
-	raw, err := os.ReadFile(s.path("enrolled.json"))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fs.ErrNotExist
-	}
+	raw, err := s.readFile("enrolled.json")
 	if err != nil {
-		return nil, ErrDamaged
+		return nil, err
 	}
 	var e Enrolled
 	if json.Unmarshal(raw, &e) != nil || e.Label == "" || len(e.RSHA256) != 64 || len(e.AgeRSHA256) != 64 || len(e.HostKeyFP) != 16 || e.KekVersion < 1 {
@@ -254,15 +289,19 @@ func (s Store) SaveEnrolled(e Enrolled) error {
 	if err != nil {
 		return err
 	}
-	return s.atomicWrite("enrolled.json", raw)
+	return s.atomicWrite("enrolled.json", raw, false)
 }
 
 // Emission is the one stdout line printed on a successful (or repeated) enroll.
-func (e Enrolled) Emission() string {
+func (e Enrolled) Emission() string { return e.Event("keyward_enroll") }
+
+// Event is one stdout JSON line: {"event":<name>, ...the enrolled fields}.
+// keyward_escrow is printed once R is escrowed, before the bind.
+func (e Enrolled) Event(name string) string {
 	raw, err := json.Marshal(struct {
 		Event string `json:"event"`
 		Enrolled
-	}{"keyward_enroll", e})
+	}{name, e})
 	if err != nil {
 		panic("state: emission encoding failed")
 	}

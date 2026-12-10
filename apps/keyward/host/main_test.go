@@ -3,38 +3,55 @@ package main
 import (
 	"bytes"
 	"crypto/tls"
+	"crypto/x509"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 
 	"filippo.io/age"
+	"filippo.io/age/armor"
 
 	"soleur/keyward-host/internal/testkw"
+	"soleur/keyward-host/internal/unlock"
 	"soleur/keyward-host/internal/wire"
 )
 
 var existingKey = []byte("existing-doppler-key-for-tests-0123456789abcdef0123456789abcdef")
 
+const usageLine = "usage: keyward-host info | enroll --label L --device DEV | unlock --label L --device DEV [--name git-data]\n"
+
 type harness struct {
 	t        *testing.T
 	worker   *testkw.Worker
 	stub     *testkw.Stub
+	pki      *testkw.PKI
+	addr     string
 	order    []string
 	deadline time.Duration
 	root     string
+	scanTmp  string
 }
 
 func newHarness(t *testing.T, recipient []byte) *harness {
 	h := &harness{t: t, worker: testkw.NewWorker(), stub: testkw.NewStub(t, existingKey), root: t.TempDir()}
+	h.scanTmp = t.TempDir()
+	t.Setenv("TMPDIR", h.scanTmp)
 	h.worker.Window = true
-	p := testkw.DefaultPKI(t)
-	s := testkw.StartHTTP(t, p, []tls.CurveID{tls.X25519MLKEM768}, h.worker.ServeHTTP)
-	t.Cleanup(wire.SetTestTarget(s.Addr, p.Pool, time.Time{}, 2*time.Second))
+	h.pki = testkw.DefaultPKI(t)
+	s := testkw.StartHTTP(t, h.pki, []tls.CurveID{tls.X25519MLKEM768}, h.worker.ServeHTTP)
+	h.addr = s.Addr
+	t.Cleanup(wire.SetTestTarget(s.Addr, h.pki.Pool, 2*time.Second))
 	withSeams(t, seams{
 		recipient: recipient,
 		harden:    func() error { h.order = append(h.order, "harden"); return nil },
@@ -51,7 +68,14 @@ func newHarness(t *testing.T, recipient []byte) *harness {
 		swaps:     filepath.Join(h.root, "swaps"),
 	})
 	os.MkdirAll(filepath.Join(h.root, "mapper"), 0o700)
+	h.setSwaps("Filename\t\t\t\tType\t\tSize\t\tUsed\t\tPriority\n")
 	return h
+}
+
+func (h *harness) setSwaps(s string) {
+	if err := os.WriteFile(filepath.Join(h.root, "swaps"), []byte(s), 0o600); err != nil {
+		h.t.Fatal(err)
+	}
 }
 
 // orderReader records when stdin is first read.
@@ -67,18 +91,27 @@ func (o *orderReader) Read(p []byte) (int, error) {
 	return o.r.Read(p)
 }
 
-func (h *harness) run(stdin []byte, args ...string) (int, string, string) {
+func (h *harness) runEnv(environ []string, stdin []byte, args ...string) (int, string, string) {
 	var out, errb bytes.Buffer
-	rc := run(args, []string{"PATH=/usr/bin", "HOME=/root"}, &orderReader{h, bytes.NewReader(stdin)}, &out, &errb)
+	rc := run(args, environ, &orderReader{h, bytes.NewReader(stdin)}, &out, &errb)
 	return rc, out.String(), errb.String()
 }
 
-func hybridRecipient(t *testing.T) []byte {
+func (h *harness) run(stdin []byte, args ...string) (int, string, string) {
+	return h.runEnv([]string{"PATH=/usr/bin", "HOME=/root"}, stdin, args...)
+}
+
+func hybridIdentity(t *testing.T) (*age.HybridIdentity, []byte) {
 	id, err := age.GenerateHybridIdentity()
 	if err != nil {
 		t.Fatal(err)
 	}
-	return []byte(id.Recipient().String() + "\n")
+	return id, []byte(id.Recipient().String() + "\n")
+}
+
+func hybridRecipient(t *testing.T) []byte {
+	_, r := hybridIdentity(t)
+	return r
 }
 
 func testRecipient(t *testing.T) []byte {
@@ -89,17 +122,95 @@ func testRecipient(t *testing.T) []byte {
 	return raw
 }
 
-// AC3 + AC11c: each refused variable, in any case, exits 2 naming it and not its value.
+var enrollArgs = []string{"enroll", "--label", "prd", "--device", testkw.StubDevice}
+var unlockArgs = []string{"unlock", "--label", "prd", "--device", testkw.StubDevice}
+
+// AC3 + R-5: GODEBUG, GOTRACEBACK and SSLKEYLOGFILE, in any case, exit 2 naming
+// the variable and not its value.
 func TestRefusedEnvironment(t *testing.T) {
-	for _, kv := range []string{"GODEBUG=tlsmlkem=0", "GOTRACEBACK=crash", "HTTPS_PROXY=http://p:1", "https_proxy=http://p:2",
-		"HTTP_PROXY=x", "ALL_PROXY=x", "SSL_CERT_FILE=/tmp/ca", "SSL_CERT_DIR=/tmp", "SSLKEYLOGFILE=/tmp/k"} {
+	for _, kv := range []string{"GODEBUG=tlsmlkem=0", "GOTRACEBACK=crash", "godebug=tlsmlkem=0", "SSLKEYLOGFILE=/tmp/k", "SslKeyLogFile=/tmp/k"} {
 		var out, errb bytes.Buffer
 		rc := run([]string{"info"}, []string{"PATH=/usr/bin", kv}, strings.NewReader(""), &out, &errb)
-		name, value, _ := strings.Cut(kv, "=")
-		if rc != 2 || !strings.Contains(errb.String(), "var="+strings.ToUpper(name)) || strings.Contains(errb.String(), value) || out.Len() != 0 {
+		name, _, _ := strings.Cut(kv, "=")
+		want := "keyward-host: class=usage reason=env status=0 op=info var=" + strings.ToUpper(name) + "\n"
+		if rc != 2 || errb.String() != want || out.Len() != 0 {
 			t.Fatalf("%s: rc=%d stderr=%q", kv, rc, errb.String())
 		}
 	}
+	for _, kv := range []string{"HTTPS_PROXY=http://p:1", "SSL_CERT_FILE=/tmp/ca", "SSL_CERT_DIR=/tmp", "ALL_PROXY=x"} {
+		var out, errb bytes.Buffer
+		if rc := run([]string{"info"}, []string{kv}, strings.NewReader(""), &out, &errb); rc != 0 {
+			t.Fatalf("%s refused (rc=%d %q): R-5 narrowed the set", kv, rc, errb.String())
+		}
+	}
+}
+
+// R-5: proxy and CA variables are inert. With them set in the real process
+// environment the client still dials the server directly, and a CA named by
+// SSL_CERT_FILE/SSL_CERT_DIR is not trusted.
+func TestProxyAndCertEnvAreInert(t *testing.T) {
+	h := newHarness(t, hybridRecipient(t))
+	caDir := t.TempDir()
+	caFile := filepath.Join(caDir, "ca.pem")
+	os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: h.pki.CA.Raw}), 0o600)
+	env := []string{"HTTPS_PROXY=http://127.0.0.1:1", "HTTP_PROXY=http://127.0.0.1:1", "ALL_PROXY=socks5://127.0.0.1:1",
+		"https_proxy=http://127.0.0.1:1", "SSL_CERT_FILE=" + caFile, "SSL_CERT_DIR=" + caDir}
+	for _, kv := range env {
+		k, v, _ := strings.Cut(kv, "=")
+		t.Setenv(k, v)
+	}
+	if rc, _, errb := h.runEnv(env, existingKey, enrollArgs...); rc != 0 {
+		t.Fatalf("enroll with proxy env: rc=%d %q", rc, errb)
+	}
+	if len(h.worker.Requests()) == 0 {
+		t.Fatal("no request reached the server")
+	}
+	// The embedded (here: test-configured) pool is the only trust: with it
+	// emptied, the CA in SSL_CERT_FILE does not rescue the handshake.
+	restore := wire.SetTestTarget(h.addr, x509.NewCertPool(), 2*time.Second)
+	rc, _, errb := h.runEnv(env, nil, unlockArgs...)
+	restore()
+	if rc != 11 || !strings.HasSuffix(errb, "keyward-host: class=tls_cert reason=x509 status=0 op=unlock\n") {
+		t.Fatalf("SSL_CERT_FILE trusted? rc=%d stderr=%q", rc, errb)
+	}
+}
+
+type infoOut struct {
+	Version          string    `json:"version"`
+	Go               string    `json:"go"`
+	Origin           string    `json:"origin"`
+	Suite            string    `json:"suite"`
+	RecipientSHA256  string    `json:"recipient_sha256"`
+	RecipientPresent bool      `json:"recipient_present"`
+	CheckBuild       bool      `json:"check_build"`
+	Enrolled         *enrolled `json:"enrolled"`
+	Counter          uint64    `json:"counter"`
+	Pending          bool      `json:"pending"`
+	EnrollPhase      string    `json:"enroll_pending_phase"`
+	StateError       string    `json:"state_error"`
+}
+
+type enrolled struct {
+	Label      string `json:"label"`
+	HostKeyFP  string `json:"host_key_fp"`
+	RSHA256    string `json:"r_sha256"`
+	AgeRSHA256 string `json:"age_r_sha256"`
+	KekVersion int    `json:"kek_version"`
+}
+
+func (h *harness) info() infoOut {
+	h.t.Helper()
+	rc, out, errb := h.run(nil, "info")
+	var got infoOut
+	dec := json.NewDecoder(strings.NewReader(out))
+	dec.DisallowUnknownFields()
+	if rc != 0 || errb != "" || dec.Decode(&got) != nil || strings.Count(out, "\n") != 1 {
+		h.t.Fatalf("info rc=%d out=%q err=%q", rc, out, errb)
+	}
+	if len(h.order) != 0 {
+		h.t.Fatal("info hardened or read stdin")
+	}
+	return got
 }
 
 func TestInfo(t *testing.T) {
@@ -114,22 +225,51 @@ func TestInfo(t *testing.T) {
 		"malformed": {[]byte("age1pq1zzz\n"), false, false, true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t, tc.slot)
-			rc, out, _ := h.run(nil, "info")
-			var got map[string]any
-			if rc != 0 || json.Unmarshal([]byte(out), &got) != nil {
-				t.Fatalf("rc=%d out=%q", rc, out)
+			got := newHarness(t, tc.slot).info()
+			if got.RecipientPresent != tc.present || got.CheckBuild != tc.check || (got.RecipientSHA256 != "") != tc.sumNonEmpty {
+				t.Fatalf("info %+v", got)
 			}
-			if got["recipient_present"] != tc.present || got["check_build"] != tc.check || (got["recipient_sha256"] != "") != tc.sumNonEmpty {
-				t.Fatalf("info %v", got)
+			if got.Origin != wire.Origin || got.Suite != "ed25519" {
+				t.Fatalf("info %+v", got)
 			}
-			if got["origin"] != wire.Origin || got["suite"] != "ed25519" {
-				t.Fatalf("info %v", got)
-			}
-			if len(h.order) != 0 {
-				t.Fatal("info hardened or read stdin")
+			if got.Enrolled != nil || got.Counter != 0 || got.Pending || got.EnrollPhase != "absent" || got.StateError != "" {
+				t.Fatalf("fresh host state %+v", got)
 			}
 		})
+	}
+}
+
+// U7: info reports the host's state, read-only and without any secret.
+func TestInfoHostState(t *testing.T) {
+	h := newHarness(t, hybridRecipient(t))
+	if rc, _, errb := h.run(existingKey, enrollArgs...); rc != 0 {
+		t.Fatalf("enroll rc=%d %q", rc, errb)
+	}
+	h.order = nil
+	got := h.info()
+	if got.Enrolled == nil || got.Enrolled.Label != "prd" || len(got.Enrolled.RSHA256) != 64 || got.Enrolled.KekVersion != 1 ||
+		got.Counter != 1 || got.Pending || got.EnrollPhase != "absent" || got.StateError != "" {
+		t.Fatalf("enrolled host state %+v", got)
+	}
+	// A pending tmpfs file (it holds R) is reported by phase only.
+	R := bytes.Repeat([]byte{0xA5}, 32)
+	runDir := filepath.Join(h.root, "run-keyward")
+	pend, _ := json.Marshal(map[string]any{"phase": "posted", "label": "prd", "r_b64": base64.StdEncoding.EncodeToString(R)})
+	os.WriteFile(filepath.Join(runDir, "enroll-pending.json"), pend, 0o600)
+	rc, out, _ := h.run(nil, "info")
+	if rc != 0 || !strings.Contains(out, `"enroll_pending_phase":"posted"`) ||
+		strings.Contains(out, base64.StdEncoding.EncodeToString(R)) || strings.Contains(out, hex.EncodeToString(R)) {
+		t.Fatalf("info with a pending file: %q", out)
+	}
+	stateJSON := filepath.Join(h.root, "var-lib-keyward", "state.json")
+	os.WriteFile(stateJSON, []byte("{"), 0o600)
+	if got := h.info(); got.StateError != "damaged" {
+		t.Fatalf("damaged state.json: %+v", got)
+	}
+	os.Remove(stateJSON)
+	os.Mkdir(stateJSON, 0o700) // read error that is not "absent" or "unparseable"
+	if got := h.info(); got.StateError != "io" {
+		t.Fatalf("unreadable state.json: %+v", got)
 	}
 }
 
@@ -148,32 +288,89 @@ func TestTestRecipientDenyList(t *testing.T) {
 			t.Fatalf("slot %q accepted", bad[:12])
 		}
 	}
+	if ri := inspectRecipient(hybridRecipient(t)); ri.problem != "" || ri.recipient == nil {
+		t.Fatalf("real recipient: problem %q, parsed %v", ri.problem, ri.recipient != nil)
+	}
 }
 
 // AC7 + Test Scenario 12: empty, malformed and test slots refuse enroll with exit 17, before stdin.
 func TestEnrollRefusesUnusableSlot(t *testing.T) {
-	for name, slot := range map[string][]byte{"empty": nil, "malformed": []byte("age1pq1x"), "test": testRecipient(t)} {
+	for name, tc := range map[string]struct {
+		slot   []byte
+		reason string
+	}{"empty": {nil, "absent"}, "malformed": {[]byte("age1pq1x"), "malformed"}, "test": {testRecipient(t), "test_recipient"}} {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t, slot)
-			rc, out, errb := h.run(existingKey, "enroll", "--label", "prd", "--device", testkw.StubDevice)
-			if rc != 17 || out != "" || !strings.Contains(errb, "class=recipient") {
+			h := newHarness(t, tc.slot)
+			rc, out, errb := h.run(existingKey, enrollArgs...)
+			if rc != 17 || out != "" || errb != "keyward-host: class=recipient reason="+tc.reason+" status=0 op=enroll\n" {
 				t.Fatalf("rc=%d err=%q", rc, errb)
 			}
-			if len(h.worker.Requests()) != 0 || len(h.stub.Calls()) != 0 {
+			if len(h.worker.Requests()) != 0 || len(h.stub.Calls()) != 0 || len(h.order) != 0 {
 				t.Fatal("work done with an unusable recipient")
 			}
 		})
 	}
 }
 
-// AC8 end to end through run(); AC11c: harden precedes the stdin read.
+// R-1: enroll refuses with any swap listed, or /proc/swaps unreadable: exit 2
+// reason=swap, before harden and stdin, and the tmpfs pending file is deleted.
+func TestEnrollRefusesWithSwap(t *testing.T) {
+	for name, swaps := range map[string]*string{
+		"swap listed": ptr("Filename Type Size Used Priority\n/swapfile file 1048572 0 -2\n"),
+		"unreadable":  nil,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, hybridRecipient(t))
+			if swaps == nil {
+				os.Remove(filepath.Join(h.root, "swaps"))
+			} else {
+				h.setSwaps(*swaps)
+			}
+			runDir := filepath.Join(h.root, "run-keyward")
+			os.MkdirAll(runDir, 0o700)
+			for _, n := range []string{"enroll-pending.json", "enroll-pending.json.tmp"} {
+				os.WriteFile(filepath.Join(runDir, n), []byte(`{"phase":"enrolled"}`), 0o600)
+			}
+			rc, out, errb := h.run(existingKey, enrollArgs...)
+			if rc != 2 || out != "" || errb != "keyward-host: class=usage reason=swap status=0 op=enroll\n" {
+				t.Fatalf("rc=%d out=%q err=%q", rc, out, errb)
+			}
+			if len(h.order) != 0 || len(h.worker.Requests()) != 0 || len(h.stub.Calls()) != 0 {
+				t.Fatalf("work done before the swap refusal: order %v", h.order)
+			}
+			if ents, _ := os.ReadDir(runDir); len(ents) != 0 {
+				t.Fatalf("pending files not deleted: %v", ents)
+			}
+		})
+	}
+}
+
+func ptr(s string) *string { return &s }
+
+// Swap on unlock is a warning only, printed before the outcome line.
+func TestSwapWarning(t *testing.T) {
+	h := newHarness(t, nil)
+	h.setSwaps("Filename Type Size Used Priority\n/swapfile file 1 0 -2\n")
+	_, _, errb := h.run(nil, unlockArgs...)
+	want := "keyward-host: class=warn reason=swap_present status=0 op=unlock\n" +
+		"keyward-host: class=unenrolled reason=enrolled_json status=0 op=unlock\n"
+	if errb != want {
+		t.Fatalf("stderr %q", errb)
+	}
+}
+
+// AC8 end to end through run(); AC11c: harden precedes the stdin read; U6, U10,
+// U20: the stdout lines, and no secret anywhere it could land.
 func TestEnrollEndToEnd(t *testing.T) {
-	h := newHarness(t, hybridRecipient(t))
-	rc, out, errb := h.run(existingKey, "enroll", "--label", "prd", "--device", testkw.StubDevice)
-	if rc != 0 {
+	id, rcp := hybridIdentity(t)
+	h := newHarness(t, rcp)
+	rc, out, errb := h.run(existingKey, enrollArgs...)
+	if rc != 0 || errb != "" {
 		t.Fatalf("rc=%d stderr=%q", rc, errb)
 	}
-	if len(strings.Split(strings.TrimSpace(out), "\n")) != 1 || !strings.HasPrefix(out, `{"event":"keyward_enroll","label":"prd","host_key_fp":"`) {
+	lines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if len(lines) != 2 || !strings.HasPrefix(lines[0], `{"event":"keyward_escrow","label":"prd","host_key_fp":"`) ||
+		!strings.HasPrefix(lines[1], `{"event":"keyward_enroll","label":"prd","host_key_fp":"`) {
 		t.Fatalf("stdout %q", out)
 	}
 	if strings.Join(h.order, ",") != "harden,stdin" {
@@ -183,22 +380,79 @@ func TestEnrollEndToEnd(t *testing.T) {
 		t.Fatalf("enroll deadline %v", h.deadline)
 	}
 	// unlock after enrollment: the default deadline is 180 s and the volume opens.
-	rc, _, errb = h.run(nil, "unlock", "--label", "prd", "--device", testkw.StubDevice)
-	if rc != 0 || !h.stub.Mapped("git-data") || h.deadline != 180*time.Second {
-		t.Fatalf("unlock rc=%d stderr=%q deadline=%v", rc, errb, h.deadline)
+	rc, uout, uerr := h.run(nil, unlockArgs...)
+	if rc != 0 || !h.stub.Mapped("git-data") || h.deadline != 180*time.Second ||
+		uout != "keyward-host: class=ok reason=opened status=200 op=unlock\n" || uerr != "" {
+		t.Fatalf("unlock rc=%d stdout=%q stderr=%q deadline=%v", rc, uout, uerr, h.deadline)
+	}
+	h.worker.Requests() // happens-before for the fields below
+	r, err := age.Decrypt(armor.NewReader(strings.NewReader(h.worker.AgeR)), id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	R, _ := io.ReadAll(r)
+	h.secretScan(out+uout, errb+uerr, existingKey, []byte(h.worker.Passphrase), R)
+	// An open mapper is reported, and nothing is sent.
+	os.WriteFile(filepath.Join(h.root, "mapper", "git-data"), nil, 0o600)
+	n := len(h.worker.Requests())
+	if rc, uout, _ := h.run(nil, unlockArgs...); rc != 0 || uout != "keyward-host: class=ok reason=already_open status=0 op=unlock\n" || len(h.worker.Requests()) != n {
+		t.Fatalf("already open: rc=%d %q", rc, uout)
+	}
+}
+
+// secretScan (Guard 5 M2, U20): no secret in the cryptsetup argv/env dump,
+// stdout, stderr, the state root, the run dir or os.TempDir.
+func (h *harness) secretScan(stdout, stderr string, secrets ...[]byte) {
+	h.t.Helper()
+	hay := []string{h.stub.Dump(), stdout, stderr}
+	for _, dir := range []string{filepath.Join(h.root, "var-lib-keyward"), filepath.Join(h.root, "run-keyward"), h.scanTmp} {
+		filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				raw, _ := os.ReadFile(p)
+				hay = append(hay, string(raw))
+			}
+			return nil
+		})
+	}
+	if len(hay) < 6 {
+		h.t.Fatalf("secret scan found too little to scan (%d)", len(hay))
+	}
+	for _, s := range secrets {
+		for _, f := range []string{string(s), hex.EncodeToString(s), base64.StdEncoding.EncodeToString(s)} {
+			for _, x := range hay {
+				if strings.Contains(x, f) {
+					h.t.Fatal("a secret leaked into argv/env/stdout/stderr/state/tmp")
+				}
+			}
+		}
+	}
+}
+
+// R-8: unlock's cryptsetup open is killed at the unlock deadline + 60 s, so the
+// whole run fits 240 s inside TimeoutStartSec=300.
+func TestUnlockOpenBound(t *testing.T) {
+	newHarness(t, nil)
+	c := &common{label: "prd", device: testkw.StubDevice, deadline: defaultUnlockDeadline}
+	start := time.Now()
+	u := newUnlock(c, "git-data", io.Discard)
+	if u.OpenBy.Sub(u.Release.Client.Deadline) != unlock.OpenGrace || unlock.OpenGrace != 60*time.Second {
+		t.Fatalf("open bound %v after the release deadline", u.OpenBy.Sub(u.Release.Client.Deadline))
+	}
+	if total := u.OpenBy.Sub(start); total > 241*time.Second || total < 239*time.Second {
+		t.Fatalf("whole run bound %v, want 240 s", total)
 	}
 }
 
 func TestUnlockExitCodes(t *testing.T) {
 	h := newHarness(t, nil)
-	rc, _, errb := h.run(nil, "unlock", "--label", "prd", "--device", testkw.StubDevice)
-	if rc != 19 || errb != "keyward-host: class=unenrolled reason=enrolled_json status=0 op=release\n" {
+	rc, out, errb := h.run(nil, unlockArgs...)
+	if rc != 19 || out != "" || errb != "keyward-host: class=unenrolled reason=enrolled_json status=0 op=unlock\n" {
 		t.Fatalf("rc=%d stderr=%q", rc, errb)
 	}
 	os.MkdirAll(filepath.Join(h.root, "var-lib-keyward"), 0o700)
 	os.WriteFile(filepath.Join(h.root, "var-lib-keyward", "enrolled.json"), []byte("{"), 0o600)
-	if rc, _, _ := h.run(nil, "unlock", "--label", "prd", "--device", testkw.StubDevice); rc != 18 {
-		t.Fatalf("damaged enrolled.json: rc=%d, want 18", rc)
+	if rc, _, errb := h.run(nil, unlockArgs...); rc != 18 || errb != "keyward-host: class=state reason=damaged status=0 op=unlock\n" {
+		t.Fatalf("damaged enrolled.json: rc=%d %q, want 18", rc, errb)
 	}
 	if len(h.worker.Requests()) != 0 {
 		t.Fatal("a request was sent")
@@ -208,33 +462,77 @@ func TestUnlockExitCodes(t *testing.T) {
 func TestUsageErrors(t *testing.T) {
 	h := newHarness(t, hybridRecipient(t))
 	for _, args := range [][]string{
-		{}, {"bogus"}, {"enroll"}, {"enroll", "--label", "PRD", "--device", "/dev/x"},
+		{"enroll"}, {"enroll", "--label", "PRD", "--device", "/dev/x"}, {"enroll", "--label", "staging", "--device", "/dev/x"},
 		{"enroll", "--label", "prd", "--device", "dev/x"}, {"enroll", "--label", "prd", "--device", "/dev/../x"},
 		{"unlock", "--label", "prd", "--device", "/dev/x", "--name", "a/b"}, {"unlock", "--label", "prd", "--device", "/dev/x", "extra"},
+		{"unlock", "--label", "dev", "--device", "/dev/x"},
 	} {
-		if rc, _, _ := h.run(existingKey, args...); rc != 2 {
-			t.Fatalf("%v: rc=%d, want 2", args, rc)
+		rc, out, errb := h.run(existingKey, args...)
+		if rc != 2 || out != "" || errb != "keyward-host: class=usage reason=args status=0 op="+args[0]+"\n" {
+			t.Fatalf("%v: rc=%d out=%q err=%q", args, rc, out, errb)
 		}
 	}
-	if rc, _, _ := h.run(nil, "enroll", "--label", "prd", "--device", testkw.StubDevice); rc != 2 {
-		t.Fatal("empty stdin accepted")
+	if rc, _, errb := h.run(nil, enrollArgs...); rc != 2 || errb != "keyward-host: class=usage reason=stdin status=0 op=enroll\n" {
+		t.Fatalf("empty stdin accepted: %q", errb)
+	}
+	if rc, _, _ := h.run(bytes.Repeat([]byte{'k'}, 8193), enrollArgs...); rc != 2 {
+		t.Fatal("an 8193-byte key accepted")
+	}
+	// U9: an unknown or missing command prints the usage on stdout and one class line on stderr.
+	for _, args := range [][]string{{}, {"bogus"}} {
+		rc, out, errb := h.run(nil, args...)
+		if rc != 2 || out != usageLine || errb != "keyward-host: class=usage reason=args status=0 op=none\n" {
+			t.Fatalf("%v: rc=%d out=%q err=%q", args, rc, out, errb)
+		}
 	}
 }
+
+// readKey keeps the bytes exactly, up to 8192.
+func TestReadKey(t *testing.T) {
+	k := append(bytes.Repeat([]byte{'k'}, 8191), '\n')
+	got, err := readKey(bytes.NewReader(k))
+	if err != nil || !bytes.Equal(got, k) {
+		t.Fatalf("8192-byte key: %v", err)
+	}
+	if _, err := readKey(iotestErr{}); err == nil {
+		t.Fatal("a read error accepted")
+	}
+}
+
+type iotestErr struct{}
+
+func (iotestErr) Read([]byte) (int, error) { return 0, errors.New("EIO") }
 
 func TestHardenFailureRefuses(t *testing.T) {
 	h := newHarness(t, hybridRecipient(t))
 	harden = func() error { return errors.New("mlockall: ENOMEM") }
-	rc, _, errb := h.run(existingKey, "enroll", "--label", "prd", "--device", testkw.StubDevice)
-	if rc != 2 || !strings.Contains(errb, "reason=harden") || strings.Contains(errb, "ENOMEM") {
+	rc, _, errb := h.run(existingKey, enrollArgs...)
+	if rc != 2 || errb != "keyward-host: class=usage reason=harden status=0 op=enroll\n" {
 		t.Fatalf("rc=%d stderr=%q", rc, errb)
 	}
 }
 
-func TestSwapWarning(t *testing.T) {
-	h := newHarness(t, nil)
-	os.WriteFile(filepath.Join(h.root, "swaps"), []byte("Filename Type Size Used Priority\n/swapfile file 1 0 -2\n"), 0o600)
-	_, _, errb := h.run(nil, "unlock", "--label", "prd", "--device", testkw.StubDevice)
-	if !strings.HasPrefix(errb, "keyward-host: class=warn reason=swap_present status=0 op=unlock\n") {
-		t.Fatalf("stderr %q", errb)
+// U12: --label accepts exactly the Worker's LABELS (apps/keyward/worker/src/config.js).
+func TestLabelsMatchWorker(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "worker", "src", "config.js"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`(?m)^export const LABELS = (\[[^\]\n]*\]);$`).FindSubmatch(raw)
+	if m == nil {
+		t.Fatal("config.js: no `export const LABELS = [...];` line")
+	}
+	var worker []string
+	if err := json.Unmarshal(m[1], &worker); err != nil {
+		t.Fatalf("LABELS %s: %v", m[1], err)
+	}
+	var host []string
+	for l := range hostLabels {
+		host = append(host, l)
+	}
+	sort.Strings(worker)
+	sort.Strings(host)
+	if strings.Join(worker, ",") != strings.Join(host, ",") {
+		t.Fatalf("host labels %v, Worker LABELS %v", host, worker)
 	}
 }

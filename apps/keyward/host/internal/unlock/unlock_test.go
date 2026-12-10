@@ -1,11 +1,15 @@
 package unlock_test
 
 import (
+	"bytes"
 	"crypto/ed25519"
+	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,17 +31,22 @@ import (
 )
 
 type env struct {
-	t      *testing.T
-	store  state.Store
-	key    ed25519.PrivateKey
-	worker *testkw.Worker
-	pki    *testkw.PKI
-	addr   string
-	signs  atomic.Int32
+	t       *testing.T
+	store   state.Store
+	key     ed25519.PrivateKey
+	worker  *testkw.Worker
+	pki     *testkw.PKI
+	addr    string
+	signs   atomic.Int32
+	scanTmp string
 }
 
 func setup(t *testing.T) *env {
 	e := &env{t: t, store: state.Store{Dir: filepath.Join(t.TempDir(), "keyward")}, worker: testkw.NewWorker(), pki: testkw.DefaultPKI(t)}
+	// Anything the code under test writes through os.TempDir lands here and is
+	// part of the secret scan.
+	e.scanTmp = t.TempDir()
+	t.Setenv("TMPDIR", e.scanTmp)
 	k, err := e.store.HostKeyOrCreate()
 	if err != nil {
 		t.Fatal(err)
@@ -49,7 +58,7 @@ func setup(t *testing.T) *env {
 	e.worker.HostPub = wire.HostPub(k.Public().(ed25519.PublicKey))
 	s := testkw.StartHTTP(t, e.pki, []tls.CurveID{tls.X25519MLKEM768}, e.worker.ServeHTTP)
 	e.addr = s.Addr
-	t.Cleanup(wire.SetTestTarget(s.Addr, e.pki.Pool, time.Time{}, 2*time.Second))
+	t.Cleanup(wire.SetTestTarget(s.Addr, e.pki.Pool, 2*time.Second))
 	return e
 }
 
@@ -65,6 +74,45 @@ func (e *env) release(boot string) unlock.Release {
 			e.signs.Add(1)
 			return wire.Sign(k, p, l, c, b)
 		},
+	}
+}
+
+func (e *env) enroll() {
+	e.t.Helper()
+	if err := e.store.SaveEnrolled(state.Enrolled{Label: "prd", HostKeyFP: strings.Repeat("a", 16), RSHA256: strings.Repeat("b", 64), AgeRSHA256: strings.Repeat("c", 64), KekVersion: 1}); err != nil {
+		e.t.Fatal(err)
+	}
+}
+
+func (e *env) unlocker(stub *testkw.Stub, warn *bytes.Buffer) unlock.Unlock {
+	return unlock.Unlock{Release: e.release("b"), Luks: luks.New(stub.Path), Device: testkw.StubDevice, Name: "git-data", MapperDir: e.t.TempDir(), Warn: warn}
+}
+
+// secretScan (Guard 5 M2, U20): P never reaches the cryptsetup argv or env, the
+// warn/stderr stream, a state file or a file under os.TempDir.
+func (e *env) secretScan(stub *testkw.Stub, stderr string, secrets ...[]byte) {
+	e.t.Helper()
+	hay := []string{stub.Dump(), stderr}
+	if !strings.Contains(stub.Dump(), "ARGV: open --key-file=- "+testkw.StubDevice) {
+		e.t.Fatal("secret scan: the stub dump holds no open call, so it scanned nothing")
+	}
+	for _, dir := range []string{e.store.Dir, e.scanTmp} {
+		filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && !d.IsDir() {
+				raw, _ := os.ReadFile(p)
+				hay = append(hay, string(raw))
+			}
+			return nil
+		})
+	}
+	for _, s := range secrets {
+		for _, f := range []string{string(s), hex.EncodeToString(s), base64.StdEncoding.EncodeToString(s)} {
+			for _, h := range hay {
+				if strings.Contains(h, f) {
+					e.t.Fatal("a secret leaked into argv/env/stderr/state/tmp")
+				}
+			}
+		}
 	}
 }
 
@@ -140,11 +188,11 @@ func TestReleaseAdvancesAndClears(t *testing.T) {
 		if werr != nil {
 			t.Fatal(werr)
 		}
-		if string(rep.Passphrase) != e.worker.Passphrase {
-			t.Fatal("passphrase bytes differ")
+		if string(rep.Passphrase) != e.worker.Passphrase || rep.SaveErr != nil {
+			t.Fatalf("passphrase bytes differ or save failed: %v", rep.SaveErr)
 		}
 		st, _ := e.store.Load()
-		if st.Counter != uint64(i) || st.Pending != nil || st.Sticky != nil {
+		if st.Counter != uint64(i) || st.Pending != nil {
 			t.Fatalf("state after release %d: %+v", i, st)
 		}
 	}
@@ -156,12 +204,12 @@ func TestReleaseAdvancesAndClears(t *testing.T) {
 // Guard 3 M2: a lost response is resent with the same bytes, signed once.
 func TestLostResponseResendsSameBytes(t *testing.T) {
 	e := setup(t)
-	e.worker.Hook = func(w *testkw.Worker, path string, n int) (int, string, bool) {
+	e.worker.SetHook(func(w *testkw.Worker, path string, n int) (int, string, bool) {
 		if n == 0 {
 			return -1, "", true
 		}
 		return 0, "", false
-	}
+	})
 	if _, werr := e.release("boot-1").Do(); werr != nil {
 		t.Fatal(werr)
 	}
@@ -172,25 +220,28 @@ func TestLostResponseResendsSameBytes(t *testing.T) {
 	noCloneEvidence(t, seen)
 }
 
-// Guard 3 M5 + B11: after a terminal answer the next attempt resends the same
-// bytes and never signs a new counter; success then clears sticky.
-func TestTerminalRefusalIsSticky(t *testing.T) {
+// Guard 3 M5 + B11 (U3: Pending is the guard): after a terminal answer the
+// pending request stays, the next attempt resends the same bytes and never
+// signs a new counter; success then clears it.
+func TestTerminalRefusalKeepsPending(t *testing.T) {
 	e := setup(t)
-	e.worker.Hook = func(w *testkw.Worker, path string, n int) (int, string, bool) {
+	e.worker.SetHook(func(w *testkw.Worker, path string, n int) (int, string, bool) {
 		if n < 2 {
 			return 409, `{"error":"refused","reason":"counter"}`, true
 		}
 		return 0, "", false
-	}
+	})
+	var first *state.Pending
 	for i := 0; i < 2; i++ {
 		_, werr := e.release(fmt.Sprintf("boot-%d", i)).Do()
-		if werr == nil || werr.Exit() != 14 || werr.Reason != "counter" {
+		if werr == nil || werr.Exit() != 14 || werr.Line() != "keyward-host: class=terminal reason=counter status=409 op=release" {
 			t.Fatalf("attempt %d: %v", i, werr)
 		}
 		st, _ := e.store.Load()
-		if st.Sticky == nil || *st.Sticky != "counter" || st.Pending == nil || st.Counter != 1 {
+		if st.Pending == nil || st.Counter != 1 || (first != nil && *st.Pending != *first) {
 			t.Fatalf("state %+v", st)
 		}
+		first = st.Pending
 	}
 	if _, werr := e.release("boot-9").Do(); werr != nil {
 		t.Fatal(werr)
@@ -205,8 +256,8 @@ func TestTerminalRefusalIsSticky(t *testing.T) {
 		t.Fatalf("signed %d times", e.signs.Load())
 	}
 	st, _ := e.store.Load()
-	if st.Sticky != nil || st.Pending != nil {
-		t.Fatal("success did not clear sticky and pending")
+	if st.Pending != nil || st.Counter != 1 {
+		t.Fatalf("success did not clear pending: %+v", st)
 	}
 }
 
@@ -250,7 +301,7 @@ func TestDamagedStateIsExit18(t *testing.T) {
 	e := setup(t)
 	os.WriteFile(filepath.Join(e.store.Dir, "state.json"), []byte("{"), 0o600)
 	_, werr := e.release("b").Do()
-	if werr == nil || werr.Exit() != 18 || len(e.worker.Requests()) != 0 {
+	if werr == nil || werr.Line() != "keyward-host: class=state reason=damaged status=0 op=release" || len(e.worker.Requests()) != 0 {
 		t.Fatalf("%v", werr)
 	}
 }
@@ -267,14 +318,14 @@ func TestCrashBetweenPersistAndAnswer(t *testing.T) {
 	os.WriteFile(caFile, caPEM(e), 0o600)
 	var child atomic.Int64
 	fired := atomic.Int32{}
-	e.worker.Hook = func(w *testkw.Worker, path string, n int) (int, string, bool) {
-		if fired.CompareAndSwap(0, 1) {
-			syscall.Kill(int(child.Load()), syscall.SIGKILL)
+	e.worker.SetHook(func(w *testkw.Worker, path string, n int) (int, string, bool) {
+		if pid := int(child.Load()); pid > 0 && fired.CompareAndSwap(0, 1) {
+			syscall.Kill(pid, syscall.SIGKILL)
 			time.Sleep(100 * time.Millisecond)
 			return -1, "", true
 		}
 		return 0, "", false
-	}
+	})
 	run := func(boot string) error {
 		cmd := exec.Command(os.Args[0], "-test.run=^TestHelperRelease$")
 		cmd.Env = append(os.Environ(), "KW_HELPER=1", "KW_DIR="+e.store.Dir, "KW_ADDR="+e.addr, "KW_CA="+caFile, "KW_BOOT="+boot)
@@ -320,7 +371,7 @@ func TestHelperRelease(t *testing.T) {
 	raw, _ := os.ReadFile(os.Getenv("KW_CA"))
 	b, _ := pem.Decode(raw)
 	pool := testkw.PoolFromDER(t, b.Bytes)
-	wire.SetTestTarget(os.Getenv("KW_ADDR"), pool, time.Time{}, 2*time.Second)
+	wire.SetTestTarget(os.Getenv("KW_ADDR"), pool, 2*time.Second)
 	st := state.Store{Dir: os.Getenv("KW_DIR")}
 	k, err := st.HostKey()
 	if err != nil {
@@ -338,16 +389,16 @@ func TestHelperRelease(t *testing.T) {
 func TestUnlockPrechecksSendNothing(t *testing.T) {
 	e := setup(t)
 	stub := testkw.NewStub(t, []byte(e.worker.Passphrase))
-	mapper := t.TempDir()
-	u := unlock.Unlock{Release: e.release("b"), Luks: luks.Runner{Path: stub.Path}, Device: testkw.StubDevice, Name: "git-data", MapperDir: mapper}
+	u := e.unlocker(stub, &bytes.Buffer{})
 	// not enrolled locally → 19, no request
-	if werr := u.Run(); werr == nil || werr.Exit() != 19 {
-		t.Fatalf("got %v, want 19", werr)
+	if _, werr := u.Run(); werr == nil || werr.Line() != "keyward-host: class=unenrolled reason=enrolled_json status=0 op=unlock" {
+		t.Fatalf("got %v, want exit 19", werr)
 	}
 	// mapper already open → 0, no request
-	os.WriteFile(filepath.Join(mapper, "git-data"), nil, 0o600)
-	if werr := u.Run(); werr != nil {
-		t.Fatal(werr)
+	os.WriteFile(filepath.Join(u.MapperDir, "git-data"), nil, 0o600)
+	res, werr := u.Run()
+	if werr != nil || res.Line() != "keyward-host: class=ok reason=already_open status=0 op=unlock" {
+		t.Fatalf("%v %q", werr, res.Line())
 	}
 	if len(e.worker.Requests()) != 0 || len(stub.Calls()) != 0 {
 		t.Fatal("a precheck sent a request or ran cryptsetup")
@@ -357,18 +408,97 @@ func TestUnlockPrechecksSendNothing(t *testing.T) {
 func TestUnlockOpensWithExactPassphrase(t *testing.T) {
 	e := setup(t)
 	stub := testkw.NewStub(t, []byte(e.worker.Passphrase))
-	e.store.SaveEnrolled(state.Enrolled{Label: "prd", HostKeyFP: strings.Repeat("a", 16), RSHA256: strings.Repeat("b", 64), AgeRSHA256: strings.Repeat("c", 64), KekVersion: 1})
-	u := unlock.Unlock{Release: e.release("b"), Luks: luks.Runner{Path: stub.Path}, Device: testkw.StubDevice, Name: "git-data", MapperDir: t.TempDir()}
-	if werr := u.Run(); werr != nil {
+	e.enroll()
+	var warn bytes.Buffer
+	u := e.unlocker(stub, &warn)
+	res, werr := u.Run()
+	if werr != nil {
 		t.Fatal(werr)
 	}
 	if !stub.Mapped("git-data") {
 		t.Fatal("volume not opened with the released passphrase (exact bytes, no newline)")
 	}
-	// A refused open is a cryptsetup failure, exit 16.
+	if res.Line() != "keyward-host: class=ok reason=opened status=200 op=unlock" || warn.Len() != 0 {
+		t.Fatalf("outcome %q warn %q", res.Line(), warn.String())
+	}
+	e.secretScan(stub, warn.String(), []byte(e.worker.Passphrase))
+	// A refused open is a cryptsetup failure, exit 16, reason no_key.
 	stub2 := testkw.NewStub(t)
-	u.Luks = luks.Runner{Path: stub2.Path}
-	if werr := u.Run(); werr == nil || werr.Exit() != 16 {
-		t.Fatalf("got %v, want 16", werr)
+	u.Luks = luks.New(stub2.Path)
+	if _, werr := u.Run(); werr == nil || werr.Line() != "keyward-host: class=cryptsetup reason=no_key status=0 op=unlock" {
+		t.Fatalf("got %v, want class=cryptsetup reason=no_key", werr)
+	}
+}
+
+// U4: release answered, state.json not writable: the volume still opens with P,
+// then the save failure is a warn line, and the outcome is success.
+func TestReleaseSaveFailureStillOpens(t *testing.T) {
+	e := setup(t)
+	stub := testkw.NewStub(t, []byte(e.worker.Passphrase))
+	e.enroll()
+	statePath := filepath.Join(e.store.Dir, "state.json")
+	e.worker.SetHook(func(w *testkw.Worker, path string, n int) (int, string, bool) {
+		// A directory in state.json's place: the rename of the next Save fails
+		// with EISDIR, root or not.
+		os.Remove(statePath)
+		os.Mkdir(statePath, 0o700)
+		return 0, "", false
+	})
+	var warn bytes.Buffer
+	u := e.unlocker(stub, &warn)
+	res, werr := u.Run()
+	if werr != nil || !stub.Mapped("git-data") {
+		t.Fatalf("save failure blocked the open: %v", werr)
+	}
+	if res.Line() != "keyward-host: class=ok reason=opened status=200 op=unlock" ||
+		warn.String() != "keyward-host: class=warn reason=state_save status=0 op=unlock\n" {
+		t.Fatalf("outcome %q warn %q", res.Line(), warn.String())
+	}
+	e.secretScan(stub, warn.String(), []byte(e.worker.Passphrase))
+}
+
+// R-8: a held state lock is class=usage reason=busy within the deadline, and
+// nothing is sent.
+func TestUnlockBusyLock(t *testing.T) {
+	e := setup(t)
+	stub := testkw.NewStub(t, []byte(e.worker.Passphrase))
+	e.enroll()
+	held, err := e.store.Lock(time.Now().Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer held()
+	u := e.unlocker(stub, &bytes.Buffer{})
+	start := time.Now()
+	u.Release.Client = &wire.Client{Now: time.Now, Sleep: time.Sleep, Deadline: start.Add(500 * time.Millisecond)}
+	_, werr := u.Run()
+	if werr == nil || werr.Line() != "keyward-host: class=usage reason=busy status=0 op=unlock" || werr.Exit() != 2 {
+		t.Fatalf("got %v, want class=usage reason=busy", werr)
+	}
+	if el := time.Since(start); el > 3*time.Second {
+		t.Fatalf("busy after %v", el)
+	}
+	if len(e.worker.Requests()) != 0 {
+		t.Fatal("a request was sent without the lock")
+	}
+}
+
+// R-8: cryptsetup open is killed at OpenBy (main sets the unlock deadline + 60 s).
+func TestUnlockOpenKilledAtDeadline(t *testing.T) {
+	e := setup(t)
+	e.enroll()
+	d := t.TempDir()
+	path := filepath.Join(d, "cryptsetup")
+	os.WriteFile(path, []byte("#!/bin/bash\nexec sleep 30\n"), 0o755)
+	u := unlock.Unlock{Release: e.release("b"), Luks: luks.New(path), Device: testkw.StubDevice, Name: "git-data",
+		MapperDir: t.TempDir(), Warn: &bytes.Buffer{}}
+	start := time.Now()
+	u.OpenBy = start.Add(time.Second)
+	_, werr := u.Run()
+	if werr == nil || werr.Line() != "keyward-host: class=cryptsetup reason=timeout status=0 op=unlock" {
+		t.Fatalf("got %v", werr)
+	}
+	if el := time.Since(start); el > 6*time.Second {
+		t.Fatalf("returned after %v", el)
 	}
 }

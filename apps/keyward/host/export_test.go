@@ -23,15 +23,11 @@ type seams struct {
 
 func withSeams(t *testing.T, s seams) {
 	t.Helper()
-	o := seams{recipientSlot(), harden, newClient, stateDir, runDir, mapperDir, cryptsetupPath, bootID, swapsPath}
-	rec := s.recipient
-	recipientSlot = func() []byte { return rec }
-	harden, newClient, stateDir, runDir, mapperDir, cryptsetupPath, bootID, swapsPath =
-		s.harden, s.client, s.stateDir, s.runDir, s.mapperDir, s.cs, s.bootID, s.swaps
+	o := seams{recipientSlot, harden, newClient, stateDir, runDir, mapperDir, cryptsetupPath, bootID, swapsPath}
+	recipientSlot, harden, newClient, stateDir, runDir, mapperDir, cryptsetupPath, bootID, swapsPath =
+		s.recipient, s.harden, s.client, s.stateDir, s.runDir, s.mapperDir, s.cs, s.bootID, s.swaps
 	t.Cleanup(func() {
-		orec := o.recipient
-		recipientSlot = func() []byte { return orec }
-		harden, newClient, stateDir, runDir, mapperDir, cryptsetupPath, bootID, swapsPath =
-			o.harden, o.client, o.stateDir, o.runDir, o.mapperDir, o.cs, o.bootID, o.swaps
+		recipientSlot, harden, newClient, stateDir, runDir, mapperDir, cryptsetupPath, bootID, swapsPath =
+			o.recipient, o.harden, o.client, o.stateDir, o.runDir, o.mapperDir, o.cs, o.bootID, o.swaps
 	})
 }

@@ -63,11 +63,11 @@ func scripted(rec *recorder, answers ...answer) http.HandlerFunc {
 
 func client(start time.Time, d time.Duration) (*wire.Client, *testkw.FakeClock) {
 	fc := &testkw.FakeClock{T: start}
-	return &wire.Client{Now: fc.Now, Sleep: fc.Sleep, Deadline: start.Add(d)}, fc
+	return &wire.Client{Now: fc.Now, Sleep: fc.Sleep, Deadline: start.Add(d), Warn: io.Discard}, fc
 }
 
 func target(t *testing.T, addr string, pool *x509.CertPool) {
-	t.Cleanup(wire.SetTestTarget(addr, pool, time.Time{}, 2*time.Second))
+	t.Cleanup(wire.SetTestTarget(addr, pool, 2*time.Second))
 }
 
 var hybrid = []tls.CurveID{tls.X25519MLKEM768}
@@ -160,20 +160,38 @@ func TestCertificateFailuresAreTLSCert(t *testing.T) {
 	}
 }
 
-// Test Scenario 4: refused past the deadline → network, exit 12, backoff 1 s doubling, capped at 60 s.
+// Test Scenario 4 + R-8: refused past the deadline → network, exit 12. Backoff
+// is 1 s doubling, capped at 10 s for release (the unlock run must end within
+// deadline + 60 s) and at 60 s for enroll; no extra attempt is made at the deadline.
 func TestConnectionRefusedUntilDeadline(t *testing.T) {
-	target(t, testkw.ClosedAddr(t), testkw.DefaultPKI(t).Pool)
-	c, fc := client(time.Now(), 180*time.Second)
-	_, e := c.Do(wire.OpRelease, "/v1/release", []byte(relBody), "sig")
-	if e == nil || e.Class != wire.ClassNetwork || e.Exit() != 12 {
-		t.Fatalf("got %v, want network/12", e)
+	secs := func(xs ...time.Duration) []time.Duration {
+		for i := range xs {
+			xs[i] *= time.Second
+		}
+		return xs
 	}
-	want := []time.Duration{1, 2, 4, 8, 16, 32, 60}
-	for i := range want {
-		want[i] *= time.Second
+	release := secs(1, 2, 4, 8)
+	for range 16 {
+		release = append(release, 10*time.Second)
 	}
-	if !reflect.DeepEqual(fc.Sleeps, want) {
-		t.Fatalf("backoff %v, want %v", fc.Sleeps, want)
+	for _, tc := range []struct {
+		op   string
+		want []time.Duration
+	}{
+		{wire.OpRelease, release},
+		{wire.OpEnroll, secs(1, 2, 4, 8, 16, 32, 60)},
+	} {
+		t.Run(tc.op, func(t *testing.T) {
+			target(t, testkw.ClosedAddr(t), testkw.DefaultPKI(t).Pool)
+			c, fc := client(time.Now(), 180*time.Second)
+			_, e := c.Do(tc.op, "/v1/"+tc.op, []byte(relBody), "sig")
+			if e == nil || e.Class != wire.ClassNetwork || e.Exit() != 12 {
+				t.Fatalf("got %v, want network/12", e)
+			}
+			if !reflect.DeepEqual(fc.Sleeps, tc.want) {
+				t.Fatalf("backoff %v, want %v", fc.Sleeps, tc.want)
+			}
+		})
 	}
 }
 
@@ -226,7 +244,10 @@ func TestClassificationTable(t *testing.T) {
 		{"body", wire.OpEnroll, answer{400, `{"error":"refused","reason":"body"}`}, wire.ClassTerminal, 14, "body", false},
 		{"age_r_too_large", wire.OpEnroll, answer{413, `{"error":"refused","reason":"age_r_too_large"}`}, wire.ClassTerminal, 14, "age_r_too_large", false},
 		{"unknown-reason", wire.OpRelease, answer{409, `{"error":"refused","reason":"brand_new"}`}, wire.ClassTerminal, 14, "unknown", false},
-		{"internal", wire.OpRelease, answer{500, `{"error":"internal"}`}, wire.ClassTerminal, 14, "internal", false},
+		{"unknown-reason-500", wire.OpRelease, answer{500, `{"error":"refused","reason":"brand_new"}`}, wire.ClassTerminal, 14, "unknown", false},
+		{"unknown-reason-503-enroll", wire.OpEnroll, answer{503, `{"error":"refused","reason":"brand_new"}`}, wire.ClassTerminal, 14, "unknown", false},
+		{"label-reason", wire.OpEnroll, answer{400, `{"error":"refused","reason":"label"}`}, wire.ClassTerminal, 14, "label", false},
+		{"internal", wire.OpRelease, answer{500, `{"error":"internal"}`}, wire.ClassUpstream, 13, "internal", true},
 		{"too_large", wire.OpRelease, answer{413, `{"error":"too_large"}`}, wire.ClassTerminal, 14, "too_large", false},
 		{"not_found", wire.OpRelease, answer{404, `{"error":"not_found"}`}, wire.ClassTerminal, 14, "not_found", false},
 		{"label", wire.OpRelease, answer{400, `{"error":"label"}`}, wire.ClassTerminal, 14, "label", false},
@@ -264,7 +285,7 @@ func TestClassificationTable(t *testing.T) {
 // AC11c: a listener that accepts and never answers costs one bounded attempt.
 func TestHangingListenerCostsOneAttempt(t *testing.T) {
 	addr, accepted := testkw.StartHang(t)
-	t.Cleanup(wire.SetTestTarget(addr, testkw.DefaultPKI(t).Pool, time.Time{}, 300*time.Millisecond))
+	t.Cleanup(wire.SetTestTarget(addr, testkw.DefaultPKI(t).Pool, 300*time.Millisecond))
 	c, fc := client(time.Now(), 2500*time.Millisecond)
 	start := time.Now()
 	_, e := c.Do(wire.OpRelease, "/v1/release", []byte(relBody), "sig")
@@ -281,21 +302,7 @@ func TestHangingListenerCostsOneAttempt(t *testing.T) {
 
 // AC11b: the embedded pool verifies the recorded live chain; an empty pool does not.
 func TestRootsVerifyRecordedChain(t *testing.T) {
-	raw, err := os.ReadFile("testdata/chain-2026-12-10.pem")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var certs []*x509.Certificate
-	for b, rest := pem.Decode(raw); b != nil; b, rest = pem.Decode(rest) {
-		c, err := x509.ParseCertificate(b.Bytes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		certs = append(certs, c)
-	}
-	if len(certs) < 2 {
-		t.Fatalf("chain has %d certificates", len(certs))
-	}
+	certs := readChain(t)
 	inter := x509.NewCertPool()
 	for _, c := range certs[1:] {
 		inter.AddCert(c)
@@ -311,10 +318,202 @@ func TestRootsVerifyRecordedChain(t *testing.T) {
 	}
 }
 
-// AC11c: stderr never carries a reason outside the allowlist.
-func TestStderrLineUsesAllowlistOnly(t *testing.T) {
-	e := &wire.Error{Class: wire.ClassTerminal, Reason: "x\" leaked=1", Status: 409, Op: wire.OpRelease}
-	if e.Line() != "keyward-host: class=terminal reason=unknown status=409 op=release" {
+// AC11c: a reason that is not one lowercase token never reaches stderr, and
+// server text never becomes a reason (classify maps it to "unknown").
+func TestStderrLineKeepsTokenShape(t *testing.T) {
+	for _, r := range []string{"x\" leaked=1", "", "UP", "a b", strings.Repeat("a", 41)} {
+		e := &wire.Error{Class: wire.ClassTerminal, Reason: r, Status: 409, Op: wire.OpRelease}
+		if e.Line() != "keyward-host: class=terminal reason=unknown status=409 op=release" {
+			t.Fatalf("reason %q: line %q", r, e.Line())
+		}
+	}
+	e := &wire.Error{Class: wire.ClassUsage, Reason: "rc_3", Op: "unlock"}
+	if e.Line() != "keyward-host: class=usage reason=rc_3 status=0 op=unlock" {
 		t.Fatalf("line %q", e.Line())
+	}
+	p := testkw.DefaultPKI(t)
+	s := testkw.StartHTTP(t, p, hybrid, scripted(&recorder{}, answer{409, `{"error":"refused","reason":"leak_me"}`}))
+	target(t, s.Addr, p.Pool)
+	c, _ := client(time.Now(), time.Minute)
+	_, we := c.Do(wire.OpRelease, "/v1/release", []byte(relBody), "sig")
+	if we == nil || we.Reason != "unknown" {
+		t.Fatalf("server reason reached the error: %+v", we)
+	}
+}
+
+// W16: retries are not silent. One warn line on the first retry and one on each
+// change of the retried class, none for the final outcome.
+func TestRetriesEmitWarnLines(t *testing.T) {
+	p := testkw.DefaultPKI(t)
+	rec := &recorder{}
+	s := testkw.StartHTTP(t, p, hybrid, scripted(rec,
+		answer{503, `{"error":"unavailable"}`},
+		answer{503, `{"error":"refused","reason":"conflict"}`},
+		answer{-1, ""},
+		answer{-1, ""},
+		answer{502, `<html>edge</html>`},
+		answer{200, `{"passphrase":"` + pass + `","kek_version":1}`}))
+	target(t, s.Addr, p.Pool)
+	c, _ := client(time.Now(), time.Minute)
+	var buf strings.Builder
+	c.Warn = &buf
+	if _, e := c.Do(wire.OpRelease, "/v1/release", []byte(relBody), "sig"); e != nil {
+		t.Fatal(e)
+	}
+	want := "keyward-host: class=warn reason=retry_upstream status=503 op=release\n" +
+		"keyward-host: class=warn reason=retry_network status=0 op=release\n" +
+		"keyward-host: class=warn reason=retry_upstream status=502 op=release\n"
+	if buf.String() != want {
+		t.Fatalf("warn lines:\n%s\nwant:\n%s", buf.String(), want)
+	}
+	// The command's op replaces the HTTP op on warn lines when set (unlock, enroll).
+	rec2 := &recorder{}
+	s2 := testkw.StartHTTP(t, p, hybrid, scripted(rec2, answer{503, `{"error":"unavailable"}`}, answer{200, `{"passphrase":"` + pass + `","kek_version":1}`}))
+	target(t, s2.Addr, p.Pool)
+	c2, _ := client(time.Now(), time.Minute)
+	var buf2 strings.Builder
+	c2.Warn, c2.WarnOp = &buf2, "unlock"
+	if _, e := c2.Do(wire.OpRelease, "/v1/release", []byte(relBody), "sig"); e != nil {
+		t.Fatal(e)
+	}
+	if buf2.String() != "keyward-host: class=warn reason=retry_upstream status=503 op=unlock\n" {
+		t.Fatalf("warn line with WarnOp: %q", buf2.String())
+	}
+	if wire.ClassWarn != "warn" {
+		t.Fatalf("ClassWarn = %q", wire.ClassWarn)
+	}
+}
+
+// W8: the status line and headers are read through a 64 KiB bound: an answer
+// just under it is read, one over it fails as a network error instead of
+// growing the client's memory.
+func TestResponseHeadersAreBounded(t *testing.T) {
+	p := testkw.DefaultPKI(t)
+	for _, tc := range []struct {
+		size int
+		ok   bool
+	}{{60 << 10, true}, {70 << 10, false}} {
+		h := func(w http.ResponseWriter, req *http.Request) {
+			io.ReadAll(req.Body)
+			w.Header().Set("x-pad", strings.Repeat("a", tc.size))
+			io.WriteString(w, `{"passphrase":"`+pass+`","kek_version":1}`)
+		}
+		s := testkw.StartHTTP(t, p, hybrid, h)
+		restore := wire.SetTestTarget(s.Addr, p.Pool, 2*time.Second)
+		c, _ := client(time.Now(), 500*time.Millisecond)
+		_, e := c.Do(wire.OpRelease, "/v1/release", []byte(relBody), "sig")
+		restore()
+		if tc.ok && e != nil {
+			t.Fatalf("%d-byte header: %v", tc.size, e)
+		}
+		if !tc.ok && (e == nil || e.Class != wire.ClassNetwork) {
+			t.Fatalf("%d-byte header: got %v, want network", tc.size, e)
+		}
+	}
+}
+
+// W10: with no test target the transport dials ORIGIN's host on 443 over IPv4.
+func TestDefaultTargetIsOriginOverIPv4(t *testing.T) {
+	network, addr := wire.Target()
+	if network != "tcp4" || addr != "keyward.soleur-keyward.workers.dev:443" {
+		t.Fatalf("default target %s %s", network, addr)
+	}
+	if wire.Origin != "https://keyward.soleur-keyward.workers.dev" {
+		t.Fatalf("Origin %q", wire.Origin)
+	}
+	restore := wire.SetTestTarget("127.0.0.1:1", x509.NewCertPool(), 0)
+	if n, a := wire.Target(); n != "tcp4" || a != "127.0.0.1:1" {
+		t.Fatalf("test target %s %s", n, a)
+	}
+	restore()
+	if _, a := wire.Target(); a != "keyward.soleur-keyward.workers.dev:443" {
+		t.Fatalf("restore left %s", a)
+	}
+}
+
+// W11: the pool dial uses is the embedded one, and roots.pem holds exactly the
+// D2 set (R-2 adds ISRG Root YE and YR, self-signed).
+func TestTrustPoolIsTheEmbeddedSet(t *testing.T) {
+	if !wire.Roots().Equal(wire.EmbeddedRoots()) {
+		t.Fatal("the transport's pool is not the embedded roots")
+	}
+	var got []string
+	rest := wire.RootsPEM()
+	for {
+		var b *pem.Block
+		b, rest = pem.Decode(rest)
+		if b == nil {
+			break
+		}
+		c, err := x509.ParseCertificate(b.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !c.IsCA || c.Subject.String() != c.Issuer.String() {
+			t.Fatalf("%s is not a self-signed CA", c.Subject)
+		}
+		got = append(got, c.Subject.CommonName)
+	}
+	want := []string{
+		"GTS Root R1", "GTS Root R3", "GTS Root R4", "ISRG Root X1", "ISRG Root X2",
+		"Root YE", "Root YR",
+		"SSL.com Root Certification Authority ECC", "SSL.com Root Certification Authority RSA",
+		"SSL.com TLS ECC Root CA 2022", "SSL.com TLS RSA Root CA 2022",
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("roots.pem subjects %q, want %q", got, want)
+	}
+}
+
+func readChain(t *testing.T) []*x509.Certificate {
+	t.Helper()
+	raw, err := os.ReadFile("testdata/chain-2026-12-10.pem")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var certs []*x509.Certificate
+	for b, rest := pem.Decode(raw); b != nil; b, rest = pem.Decode(rest) {
+		c, err := x509.ParseCertificate(b.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		certs = append(certs, c)
+	}
+	if len(certs) < 3 {
+		t.Fatalf("chain has %d certificates", len(certs))
+	}
+	return certs
+}
+
+// R-2: the recorded leaf + YE1 verifies against a pool holding ONLY the embedded
+// self-signed ISRG Root YE, so the chain does not depend on the X2 -> X1 cross-signs.
+func TestRecordedChainVerifiesAgainstRootYEAlone(t *testing.T) {
+	certs := readChain(t)
+	var ye *x509.Certificate
+	for rest := wire.RootsPEM(); ; {
+		var b *pem.Block
+		b, rest = pem.Decode(rest)
+		if b == nil {
+			break
+		}
+		c, _ := x509.ParseCertificate(b.Bytes)
+		if c.Subject.CommonName == "Root YE" {
+			ye = c
+		}
+	}
+	if ye == nil {
+		t.Fatal("roots.pem has no Root YE")
+	}
+	only := x509.NewCertPool()
+	only.AddCert(ye)
+	inter := x509.NewCertPool()
+	inter.AddCert(certs[1]) // YE1 only: no cross-signed root offered
+	at := time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
+	chains, err := certs[0].Verify(x509.VerifyOptions{DNSName: testkw.Host, Intermediates: inter, CurrentTime: at, Roots: only})
+	if err != nil {
+		t.Fatalf("Root YE alone rejects the recorded chain: %v", err)
+	}
+	if last := chains[0][len(chains[0])-1]; !last.Equal(ye) {
+		t.Fatalf("chain ends at %s", last.Subject)
 	}
 }

@@ -16,7 +16,7 @@ import (
 
 // Origin is the one origin keyward answers at. It is bound into every signature,
 // so it must equal ORIGIN in apps/keyward/worker/src/config.js (a test reads that literal).
-const Origin = "https://keyward.soleur-keyward.workers.dev"
+const Origin = "https://" + host
 
 // Suite is the fixed signing suite bound into the canonical bytes.
 const Suite = "ed25519"

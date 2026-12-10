@@ -28,7 +28,7 @@ const recipientLen = len("age1pq1") + 1952
 const testRecipientSHA256 = "62a05e73540233503c0f56167e87cef3a0b10b6a3f498743a498c8a0527b68f8"
 
 type recipientInfo struct {
-	text      string
+	recipient *age.HybridRecipient // parsed once; nil unless present
 	sha256    string
 	present   bool
 	checkOnly bool   // the synthetic test recipient
@@ -46,27 +46,20 @@ func inspectRecipient(raw []byte) recipientInfo {
 		return recipientInfo{problem: "absent"}
 	}
 	sum := sha256.Sum256([]byte(s))
-	ri := recipientInfo{text: s, sha256: hex.EncodeToString(sum[:])}
+	ri := recipientInfo{sha256: hex.EncodeToString(sum[:])}
 	if len(s) != recipientLen || !recipientRE.MatchString(s) {
 		ri.problem = "malformed"
 		return ri
 	}
-	if _, err := age.ParseHybridRecipient(s); err != nil {
+	r, err := age.ParseHybridRecipient(s)
+	if err != nil {
 		ri.problem = "malformed"
 		return ri
 	}
-	ri.present = true
+	ri.recipient, ri.present = r, true
 	if ri.sha256 == testRecipientSHA256 {
 		ri.checkOnly = true
 		ri.problem = "test_recipient"
 	}
 	return ri
-}
-
-func parseHybrid(s string) (age.Recipient, error) {
-	r, err := age.ParseHybridRecipient(s)
-	if err != nil {
-		return nil, err
-	}
-	return r, nil
 }

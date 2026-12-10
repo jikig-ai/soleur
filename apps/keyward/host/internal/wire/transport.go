@@ -10,11 +10,9 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"regexp"
 	"strconv"
-	"sync"
 	"time"
 )
 
@@ -49,6 +47,11 @@ const (
 	ClassRecipient  = "recipient"
 	ClassState      = "state"
 	ClassUnenrolled = "unenrolled"
+
+	// ClassWarn marks a line that is not the outcome: a retry, a swap warning,
+	// a save failure after the outcome was decided. The outcome is always the
+	// last class= line on stderr.
+	ClassWarn = "warn"
 )
 
 // Ops.
@@ -57,56 +60,51 @@ const (
 	OpRelease = "release"
 )
 
-// Seams. Only tests change them, through SetTestTarget and SetTestCurves (the
-// census refuses any call outside a _test.go file).
+// Seams. Only tests change them: SetTestTarget (testhook.go) and the package's
+// own export_test.go. The census refuses a call to SetTestTarget outside a
+// _test.go file and any write to these variables outside SetTestTarget's body.
 var (
-	seamMu   sync.Mutex
 	curves   = []tls.CurveID{tls.X25519MLKEM768}
 	roots    = embeddedRoots()
 	dialAddr = ""
-	clock    func() time.Time // tls.Config.Time; nil = real time
 
 	dialTimeout    = 10 * time.Second
 	attemptTimeout = 30 * time.Second
 )
 
-func originHost() string {
-	u, err := url.Parse(Origin)
-	if err != nil {
-		panic(err)
-	}
-	return u.Hostname()
-}
+// host is ORIGIN's hostname; Origin is built from it.
+const host = "keyward.soleur-keyward.workers.dev"
 
-// knownReasons is the stderr allowlist: a reason outside it prints as "unknown",
-// because B-2 forwards the line to Sentry and nothing a server sent may reach it.
+// Backoff ceilings (R-8): a release must finish within the unlock deadline plus
+// the cryptsetup minute, so it waits at most 10 s between attempts; an enroll
+// waits for an operator to open a window and keeps 60 s.
+const (
+	releaseBackoffCap = 10 * time.Second
+	enrollBackoffCap  = 60 * time.Second
+)
+
+// The Worker's refusal reasons ({"error":"refused","reason":X}) on the release
+// and enroll paths. TestWorkerReasonsAreClassified extracts every one from
+// apps/keyward/worker/src and requires it here. classify is the only filter of
+// server-sent text: a reason outside these sets becomes "unknown", because B-2
+// forwards the stderr line to Sentry and nothing a server sent may reach it.
 var terminalReasons = map[string]bool{
 	"locked": true, "not_enrolled": true, "signature": true, "ip": true, "counter": true,
 	"expect_kek": true, "kek_exists": true, "recovery_unacked": true, "body": true,
-	"age_r_too_large": true, "kek_missing": true,
+	"age_r_too_large": true, "kek_missing": true, "label": true,
 }
 var upstreamReasons = map[string]bool{
 	"control_unreachable": true, "conflict": true, "enroll_write": true, "audit_write": true,
 }
 
 // terminalErrors are Worker {"error":X} answers that no retry can change.
-var terminalErrors = map[string]bool{"internal": true, "label": true, "too_large": true, "not_found": true, "method": true}
+// "internal" is not one: an exception inside the Durable Object may be
+// transient, so it is retried as upstream (R-7).
+var terminalErrors = map[string]bool{"label": true, "too_large": true, "not_found": true, "method": true}
 
-// Local reasons this package emits itself.
-var localReasons = map[string]bool{
-	"no_window": true, "unavailable": true, "unknown": true, "handshake": true, "group": true,
-	"version": true, "x509": true, "connect": true, "timeout": true, "status_5xx": true,
-	"malformed": true, "deadline": true,
-	// local classes
-	"args": true, "env": true, "harden": true, "boot_id": true, "rc": true, "existing_key": true,
-	"verify": true, "absent": true, "test_recipient": true, "damaged": true, "io": true,
-	"label_mismatch": true, "swap_present": true, "enrolled_json": true, "stdin": true, "rand": true, "encrypt": true,
-}
-
-// KnownReason reports whether r may be printed on stderr.
-func KnownReason(r string) bool {
-	return terminalReasons[r] || upstreamReasons[r] || terminalErrors[r] || localReasons[r]
-}
+// reasonShape is the shape of every reason this module prints: one fixed
+// lowercase token, so the line always parses as key=value fields.
+var reasonShape = regexp.MustCompile(`^[a-z0-9_]{1,40}$`)
 
 // Error is a classified failure. It carries fixed tokens only.
 type Error struct {
@@ -119,9 +117,11 @@ type Error struct {
 func (e *Error) Error() string { return e.Line() }
 
 // Line is the one stderr line B-2 forwards: no wrapped error, body or value.
+// Server text was already reduced to known tokens by classify; a reason that is
+// not a single lowercase token prints as "unknown".
 func (e *Error) Line() string {
 	r := e.Reason
-	if !KnownReason(r) {
+	if !reasonShape.MatchString(r) {
 		r = "unknown"
 	}
 	return "keyward-host: class=" + e.Class + " reason=" + r + " status=" + strconv.Itoa(e.Status) + " op=" + e.Op
@@ -163,11 +163,8 @@ type Reply struct {
 
 // Zero overwrites the passphrase (best effort under the GC).
 func (r *Reply) Zero() {
-	if r == nil {
-		return
-	}
-	for i := range r.Passphrase {
-		r.Passphrase[i] = 0
+	if r != nil {
+		clear(r.Passphrase)
 	}
 }
 
@@ -177,6 +174,12 @@ type Client struct {
 	Now      func() time.Time
 	Sleep    func(time.Duration)
 	Deadline time.Time
+	// Warn receives a class=warn line on the first retry and on each change of
+	// the retried class; nil means os.Stderr.
+	Warn io.Writer
+	// WarnOp is the command's op stamped on warn lines (unlock, enroll); empty
+	// means the op passed to Do.
+	WarnOp string
 }
 
 // NewClient returns a client with the real clock and the given overall deadline.
@@ -186,10 +189,15 @@ func NewClient(d time.Duration) *Client {
 
 // Do sends body (already signed by sig) to path, resending the same bytes on
 // network and upstream failures (and enroll no_window) with capped exponential
-// backoff (1 s doubling to 60 s) until the deadline. pq_refused, tls_cert and
-// terminal answers are never retried.
+// backoff (1 s doubling to 10 s for release, 60 s for enroll) while the next
+// attempt still starts before the deadline. pq_refused, tls_cert and terminal
+// answers are never retried.
 func (c *Client) Do(op, path string, body []byte, sig string) (*Reply, *Error) {
-	backoff := time.Second
+	backoff, ceiling := time.Second, enrollBackoffCap
+	if op == OpRelease {
+		ceiling = releaseBackoffCap
+	}
+	warned := ""
 	for {
 		rep, e := c.attempt(op, path, body, sig)
 		if e == nil {
@@ -202,22 +210,36 @@ func (c *Client) Do(op, path string, body []byte, sig string) (*Reply, *Error) {
 		if !c.Now().Add(backoff).Before(c.Deadline) {
 			return nil, e
 		}
-		c.Sleep(backoff)
-		backoff *= 2
-		if backoff > 60*time.Second {
-			backoff = 60 * time.Second
+		if e.Class != warned {
+			c.warn(op, e)
+			warned = e.Class
 		}
+		c.Sleep(backoff)
+		backoff = min(backoff*2, ceiling)
 	}
 }
+
+// warn prints `keyward-host: class=warn reason=retry_<class> status=<n> op=<op>`.
+func (c *Client) warn(op string, e *Error) {
+	w := c.Warn
+	if w == nil {
+		w = os.Stderr
+	}
+	if c.WarnOp != "" {
+		op = c.WarnOp
+	}
+	io.WriteString(w, (&Error{Class: ClassWarn, Reason: "retry_" + e.Class, Status: e.Status, Op: op}).Line()+"\n")
+}
+
+// maxResponse bounds the status line, headers and body read from one answer.
+const maxResponse = 64 << 10
 
 func (c *Client) attempt(op, path string, body []byte, sig string) (*Reply, *Error) {
 	remaining := c.Deadline.Sub(c.Now())
 	if remaining <= 0 {
 		return nil, &Error{Class: ClassNetwork, Reason: "deadline", Op: op}
 	}
-	seamMu.Lock()
 	per := attemptTimeout
-	seamMu.Unlock()
 	if remaining < per {
 		per = remaining
 	}
@@ -238,7 +260,7 @@ func (c *Client) attempt(op, path string, body []byte, sig string) (*Reply, *Err
 	if err := req.Write(conn); err != nil {
 		return nil, &Error{Class: ClassNetwork, Reason: "connect", Op: op}
 	}
-	resp, err := http.ReadResponse(bufio.NewReader(conn), req)
+	resp, err := http.ReadResponse(bufio.NewReader(io.LimitReader(conn, maxResponse)), req)
 	if err != nil {
 		return nil, &Error{Class: ClassNetwork, Reason: netReason(err), Op: op}
 	}
@@ -247,48 +269,38 @@ func (c *Client) attempt(op, path string, body []byte, sig string) (*Reply, *Err
 	if err != nil {
 		return nil, &Error{Class: ClassNetwork, Reason: netReason(err), Status: resp.StatusCode, Op: op}
 	}
-	defer zero(raw)
+	defer clear(raw)
 	return classify(op, resp.StatusCode, raw)
 }
 
-func zero(b []byte) {
-	for i := range b {
-		b[i] = 0
+// target is where dial connects: ORIGIN's host on 443 over IPv4, unless a test
+// pointed the transport at a local server.
+func target() (network, addr string) {
+	if dialAddr != "" {
+		return "tcp4", dialAddr
 	}
+	return "tcp4", net.JoinHostPort(host, "443")
 }
 
 // dial is the single chokepoint: tcp4 to ORIGIN's host on 443, embedded roots,
-// TLS 1.3, X25519MLKEM768 only, and the negotiated group and version asserted
-// before the caller can write a byte.
+// TLS 1.3 (MinVersion; Go offers nothing above it), X25519MLKEM768 only, and
+// the negotiated group asserted before the caller can write a byte.
 func dial(op string, deadline time.Time) (*tls.Conn, *Error) {
-	seamMu.Lock()
 	cfg := &tls.Config{
-		ServerName:       originHost(),
+		ServerName:       host,
 		RootCAs:          roots,
 		MinVersion:       tls.VersionTLS13,
-		MaxVersion:       tls.VersionTLS13,
 		CurvePreferences: append([]tls.CurveID(nil), curves...),
-		Time:             clock,
 	}
-	addr := dialAddr
-	dt := dialTimeout
-	seamMu.Unlock()
-	if addr == "" {
-		addr = net.JoinHostPort(originHost(), "443")
-	}
-	d := &net.Dialer{Timeout: dt, Deadline: deadline}
-	conn, err := tls.DialWithDialer(d, "tcp4", addr, cfg)
+	network, addr := target()
+	d := &net.Dialer{Timeout: dialTimeout, Deadline: deadline}
+	conn, err := tls.DialWithDialer(d, network, addr, cfg)
 	if err != nil {
 		return nil, handshakeError(op, err)
 	}
-	st := conn.ConnectionState()
-	if st.CurveID != tls.X25519MLKEM768 {
+	if conn.ConnectionState().CurveID != tls.X25519MLKEM768 {
 		conn.Close()
 		return nil, &Error{Class: ClassPQRefused, Reason: "group", Op: op}
-	}
-	if st.Version != tls.VersionTLS13 {
-		conn.Close()
-		return nil, &Error{Class: ClassPQRefused, Reason: "version", Op: op}
 	}
 	if err := conn.SetDeadline(deadline); err != nil {
 		conn.Close()
@@ -306,10 +318,9 @@ func handshakeError(op string, err error) *Error {
 		return &Error{Class: ClassTLSCert, Reason: "x509", Op: op}
 	}
 	// A TLS alert from the server (no shared group, protocol version) arrives
-	// as a *net.OpError with Op "remote error"; over QUIC it would be AlertError.
-	var alert tls.AlertError
+	// as a *net.OpError with Op "remote error".
 	var oe *net.OpError
-	if errors.As(err, &alert) || (errors.As(err, &oe) && oe.Op == "remote error") {
+	if errors.As(err, &oe) && oe.Op == "remote error" {
 		return &Error{Class: ClassPQRefused, Reason: "handshake", Op: op}
 	}
 	var ne net.Error
@@ -331,7 +342,8 @@ func netReason(err error) string {
 
 var hex64 = regexp.MustCompile(`^"[0-9a-f]{64}"$`)
 
-// secretHex decodes a JSON string of 64 lowercase hex into bytes, never a Go string.
+// secretHex keeps the 64 lowercase ASCII hex bytes of a JSON string as they are
+// (not decoded) in a byte slice, never a Go string, so they can be cleared.
 type secretHex []byte
 
 func (s *secretHex) UnmarshalJSON(b []byte) error {
@@ -342,9 +354,13 @@ func (s *secretHex) UnmarshalJSON(b []byte) error {
 	return nil
 }
 
-// classify implements the plan's table: known terminal reasons first (row 4),
-// then no_window (row 5), then transient and 5xx (row 6), then success, and
-// anything else is terminal (row 7). The status is a cross-check only.
+// classify implements the plan's table. A refused answer is decided by its
+// reason alone, whatever the status: known terminal reasons (row 4), no_window
+// (row 5), known upstream reasons (row 6), and any other reason is terminal
+// "unknown" (R-7: an unrecognized refusal is never retried). Then
+// {"error":"unavailable"} and {"error":"internal"} are upstream, the other
+// known errors terminal; any other 5xx is upstream status_5xx; a well-formed
+// 200 is success; anything else is terminal (row 7).
 func classify(op string, status int, raw []byte) (*Reply, *Error) {
 	var env struct {
 		Error  string `json:"error"`
@@ -362,18 +378,16 @@ func classify(op string, status int, raw []byte) (*Reply, *Error) {
 			return nil, &Error{Class: ClassTerminal, Reason: "no_window", Status: status, Op: op}
 		case env.Error == "refused" && upstreamReasons[env.Reason]:
 			return nil, &Error{Class: ClassUpstream, Reason: env.Reason, Status: status, Op: op}
-		case env.Error == "unavailable":
-			return nil, &Error{Class: ClassUpstream, Reason: "unavailable", Status: status, Op: op}
+		case env.Error == "refused":
+			return nil, &Error{Class: ClassTerminal, Reason: "unknown", Status: status, Op: op}
+		case env.Error == "unavailable" || env.Error == "internal":
+			return nil, &Error{Class: ClassUpstream, Reason: env.Error, Status: status, Op: op}
 		case terminalErrors[env.Error]:
 			return nil, &Error{Class: ClassTerminal, Reason: env.Error, Status: status, Op: op}
 		}
 	}
 	if status >= 500 {
-		r := "status_5xx"
-		if parsed && env.Error == "refused" {
-			r = "unknown"
-		}
-		return nil, &Error{Class: ClassUpstream, Reason: r, Status: status, Op: op}
+		return nil, &Error{Class: ClassUpstream, Reason: "status_5xx", Status: status, Op: op}
 	}
 	if status == http.StatusOK && parsed && env.Error == "" {
 		if rep := success(op, raw); rep != nil {
@@ -392,7 +406,7 @@ func success(op string, raw []byte) *Reply {
 			KekVersion int       `json:"kek_version"`
 		}
 		if json.Unmarshal(raw, &r) != nil || len(r.Passphrase) != 64 || r.KekVersion < 1 {
-			zero(r.Passphrase)
+			clear(r.Passphrase)
 			return nil
 		}
 		return &Reply{Passphrase: r.Passphrase, KekVersion: r.KekVersion}

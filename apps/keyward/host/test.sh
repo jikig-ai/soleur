@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# keyward-host suite (scripts/test-all.sh, bun shard): go vet, go mod verify,
-# go test, then build.test.sh. Fails closed under CI when go or bun is missing
-# (bun runs the crypto.js and policy.js cross-checks).
+# keyward-host suite (scripts/test-all.sh, bun shard): go vet, go mod verify and
+# go test. Fails closed under CI when go or bun is missing (bun runs the
+# crypto.js and policy.js cross-checks). build.test.sh is its own registration
+# (apps/keyward/host/build.test.sh, same shard), which also pins these refusals.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 if ! command -v go >/dev/null 2>&1; then
@@ -19,5 +20,3 @@ export GOTOOLCHAIN=local GOFLAGS=-mod=readonly
 go vet ./...
 go mod verify
 go test -count=1 ./...
-unset GOFLAGS
-bash build.test.sh
