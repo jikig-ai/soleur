@@ -122,7 +122,7 @@ Appended after the fix-round review; the sections above stand as written and the
 
 ## Amendment 2026-12-10: slice B host client (#13762)
 
-Plan: `knowledge-base/project/plans/2026-12-10-feat-keyward-slice-b-host-enroll-release-plan.md` (CTO rulings B1–B11, R1–R5, D1–D5; Guards 1–5). The operating manual, including the exit-code and class table, is the "Host client (slice B)" section of `apps/keyward/README.md`; this amendment records the decisions and links there rather than restating the table.
+Plan: `knowledge-base/project/plans/archive/20261210-230819-2026-12-10-feat-keyward-slice-b-host-enroll-release-plan.md` (CTO rulings B1–B11, R1–R5, D1–D5; Guards 1–5). The operating manual, including the exit-code and class table, is the "Host client (slice B)" section of `apps/keyward/README.md`; this amendment records the decisions and links there rather than restating the table.
 
 **Split.** Slice B ships in four PRs. B-1a (#13884, `Ref #13762`) adds the dark Go client `apps/keyward/host/`, its offline suites and the read-only verify workflow, and changes no host. B-1b (#13889) adds `rotate-admin-keys` and `ack-recovery --expect-r-sha256 --expect-age-r-sha256`. B-2 (#13890) commits the recipient, publishes the binary, wires cloud-init and performs the operator-authorized replace. B-3 (#13891) adds the web app's "git-data temporarily unavailable" state. Until B-2 merges, every statement below about the host is design, not live behavior.
 
