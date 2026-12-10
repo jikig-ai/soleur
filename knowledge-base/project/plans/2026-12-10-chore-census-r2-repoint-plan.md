@@ -186,6 +186,10 @@ External research was skipped because there is no new technology.
    "*Amended 2026-12-08 (#13623-B): ... the census script is the fourth, and stays open. ...*" sentence, append
    "*Amended 2026-12-10 (#13873): the census script is repointed to `soleur-r2-account-tokens/prd` (CTO ruling), so
    the fourth reader is closed and §R2-O4: before the delete's census check passes once this is on `origin/main`.*"
+   In the same dated amendment, add (Ruled by CTO agent, 2026-12-10): right before step (4)'s delete, re-run
+   check 4 of `r2_premerge_checks` (the in-memory per-name digest comparison) and delete only if both names print
+   `equal`. Reason: R2-O4's own steps contain no digest comparison, so a later rotation that updated one copy only
+   would go unnoticed before an irreversible delete.
    Change nothing else in that file. The `r2_o4_precondition` function is correct as written.
 
 ## Files to Create
@@ -325,9 +329,9 @@ R2 bullet, with its wording corrected (read failures and the `34acd675` scan sti
 P1). Dropped "column alignment" (the arms have none). Dropped the `bash -n` step (running the block proves it
 parses). Trimmed the Guard Contract matrix to rows that Phase 2 actually runs, and added the `denied` world to
 Phase 2 and AC3. Widened AC5 to the files ship writes. The `case "$seen"` cut proposal went to the CTO, who re-ruled
-keep (see Files to Edit). Not applied: a live pre-R2-O4 census run (Kieran P2). Ruled by planner, 2026-12-10: R2-O3's
-digest match and R2-O4's own per-name sha256 re-check already prove the isolated copy is the same token, and a live
-run reads real values, which this pipeline does not do. Left as history: the "a user token in the same config"
+keep (see Files to Edit). Not applied: a live pre-R2-O4 census run (Kieran P2). Ruled by CTO agent, 2026-12-10: a live run reads real
+values; instead the R2-O4 amendment adds a re-run of `r2_premerge_checks` check 4 right before the delete (R2-O4 had
+no per-name digest re-check of its own). Left as history: the "a user token in the same config"
 wording in section 9 step 2, inside the completed 2026-11-29 procedure.
 
 ## Acceptance Criteria
