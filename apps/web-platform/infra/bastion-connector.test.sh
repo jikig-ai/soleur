@@ -1,0 +1,156 @@
+#!/usr/bin/env bash
+# bastion-connector.sh unit suite (#12867 C-a, plan F2-F6).
+#
+#   INSTALL  `install <ver> <sha256>` fetches exactly the pinned release .deb over https only, refuses a sha256
+#            mismatch before dpkg, names its failure in one why= word, refuses malformed args with no fetch, and
+#            leaves no temp file behind.
+#   PROBE    `probe` dials exactly the (ip . port) elements of the baseline's uid-cloudflared origin row, each
+#            under the cloudflared uid (setpriv), and names every unreachable origin; no binary or no row is a
+#            named refusal, never an ok.
+#   ID       `id` reads the connector id from /diag/tunnel and sends _emit's event shape (stage tunnel_connector,
+#            detail connector_id=<uuid>) to the env file's DSN; no id sends warning tunnel_connector_id.
+#   TOKEN    with TUNNEL_TOKEN exported (as soleur-cloudflared.service's EnvironmentFile= hands it to the
+#            ExecStartPost= id sender), the token never reaches any fake's argv or environment, nor any output.
+#            Mutant: the script's `unset TUNNEL_TOKEN` deleted must turn that row RED.
+# Every external command is a PATH-shimmed fake (BCN_TEST=1 seam) that logs its argv and environment and exits
+# 64 on an argv it does not model. No network, no root. Fixture token and DSN are synthesized.
+# Presence under apps/web-platform/infra/ IS registration — run-registered-suites.sh (#8736).
+# The fakes' bodies and the row conditions are single-quoted on purpose: they expand inside the fake or the eval.
+# shellcheck disable=SC2016
+set -uo pipefail
+export TMPDIR="${TMPDIR:-/var/tmp}"
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SUT="$DIR/bastion-connector.sh"
+[[ -s "$SUT" ]] || { echo "HARNESS: missing $SUT" >&2; exit 2; }
+
+cases=0 passes=0 fails=0
+pass() { passes=$((passes + 1)); printf '  ok   %s\n' "$1"; }
+fail() { fails=$((fails + 1)); printf '  FAIL %s\n' "$1"; [[ -z "${2:-}" ]] || printf '       %s\n' "$(head -c 600 <<<"$2")"; }
+pass x >/dev/null; fail x >/dev/null
+[[ "$passes" -eq 1 && "$fails" -eq 1 ]] || { echo "FATAL: INSTRUMENT BROKEN" >&2; exit 2; }
+passes=0 fails=0
+
+WORK="$(mktemp -d "${TMPDIR}/bcn.XXXXXXXX")" || { echo "HARNESS: mktemp failed" >&2; exit 2; }
+case "$WORK" in /*/bcn.*) : ;; *) echo "HARNESS: mktemp returned '$WORK'" >&2; exit 2 ;; esac
+trap 'rm -rf "${WORK:?}"' EXIT
+
+TOKEN="FixtureTunnelTok3n-$(printf 'synthesized' | sha256sum | cut -c1-40)"
+VER=2026.10.4
+printf 'fixture deb bytes\n' > "$WORK/fixture.deb"
+SHA="$(sha256sum "$WORK/fixture.deb" | cut -d' ' -f1)"
+UUID=0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0
+BIN="$WORK/bin"; mkdir -p "$BIN" "$WORK/tmp"
+printf 'SENTRY_DSN=https://pubkey123@o1.ingest.de.sentry.io/4242\n' > "$WORK/conn.env"
+printf 'i-fixture-42\n' > "$WORK/iid"
+cat > "$WORK/nft.conf" <<'NFT'
+add rule inet soleur_bastion output meta skuid soleur-jump ip daddr { 10.0.1.10, 10.0.1.11, 10.0.1.20 } tcp dport 22 accept comment "soleur-egress: ssh.service"
+add rule inet soleur_bastion output meta skuid cloudflared ip daddr { 198.41.192.0/24, 198.41.200.0/24 } tcp dport 7844 accept comment "soleur-egress: soleur-cloudflared.service"
+add rule inet soleur_bastion output meta skuid cloudflared ip daddr . tcp dport { 10.0.1.10 . 22, 10.0.1.10 . 9000, 10.0.1.30 . 5000 } accept comment "soleur-egress: soleur-cloudflared.service"
+NFT
+grep -v 'ip daddr \. tcp dport' "$WORK/nft.conf" > "$WORK/nft-norow.conf"
+
+# The fakes. Each appends "<name> <argv...>" and its environment to $FAKE_LOG; an unmodelled argv is UNEXPECTED, rc 64.
+fake() { # <name> <body>
+  printf '#!/usr/bin/env bash\n{ printf "%%s" "%s"; printf " %%q" "$@"; printf "\\n"; env | sed "s/^/  env /"; } >> "$FAKE_LOG"\nunexpected() { printf "UNEXPECTED %s %%s\\n" "$*" >> "$FAKE_LOG"; exit 64; }\n%s\n' "$1" "$1" "$2" > "$BIN/$1"
+  chmod +x "$BIN/$1"
+}
+fake curl '
+case "$*" in
+  "--proto =https --proto-redir =https -fsSL --retry 2 -m 180 -o "*" https://github.com/cloudflare/cloudflared/releases/download/'"$VER"'/cloudflared-linux-amd64.deb")
+    [[ "${FAKE_DL_RC:-0}" -eq 0 ]] || exit "$FAKE_DL_RC"; cp "${FAKE_DEB:?}" "${11}"; exit 0 ;;
+  "-fsS -m 3 http://127.0.0.1:20241/diag/tunnel")
+    printf diag >> "$FAKE_DIAG_N"; [[ -n "${FAKE_DIAG:-}" ]] || exit 7; printf "%s" "$FAKE_DIAG"; exit 0 ;;
+  "--proto =https --tlsv1.2 --connect-timeout 5 -m 8 --retry 1 -sf -X POST https://o1.ingest.de.sentry.io/api/4242/store/ -H Content-Type: application/json -H X-Sentry-Auth: Sentry sentry_version=7, sentry_key=pubkey123 -d "*)
+    printf "%s\n" "${19}" >> "$FAKE_SENT"; exit 0 ;;
+esac
+unexpected "$@"'
+fake dpkg '[[ $# -eq 2 && "$1" == -i && -f "$2" ]] || unexpected "$@"; exit "${FAKE_DPKG_RC:-0}"'
+fake setpriv '[[ $# -eq 9 && "$1 $2 $3 $4 $5 $6 $7" == "--reuid=cloudflared --regid=cloudflared --clear-groups timeout 5 bash -c" && "$8" == ": < \"/dev/tcp/\${0%:*}/\${0#*:}\"" ]] || unexpected "$@"
+printf "%s\n" "$9" >> "$FAKE_DIALS"; case " ${FAKE_DOWN:-} " in *" $9 "*) exit 1 ;; esac; exit 0'
+fake hostname '[[ $# -eq 0 ]] || unexpected "$@"; echo soleur-bastion'
+fake sleep '[[ $# -eq 1 && "$1" == 2 ]] || unexpected "$@"; exit 0'
+fake cloudflared 'unexpected "$@"'
+
+# run <script> <args...>: one invocation with fresh logs; sets RC, OUT (stdout+stderr), and the log paths.
+run() {
+  local s="$1"; shift
+  export FAKE_LOG="$WORK/log" FAKE_SENT="$WORK/sent" FAKE_DIALS="$WORK/dials" FAKE_DIAG_N="$WORK/diagn"
+  : > "$FAKE_LOG"; : > "$FAKE_SENT"; : > "$FAKE_DIALS"; : > "$FAKE_DIAG_N"
+  OUT="$(TMPDIR="$WORK/tmp" TUNNEL_TOKEN="$TOKEN" BCN_TEST=1 BCN_BIN="$BIN" BCN_NFT="${NFT_FILE:-$WORK/nft.conf}" BCN_ENV="${ENV_FILE:-$WORK/conn.env}" BCN_IID="$WORK/iid" \
+    FAKE_DEB="${FAKE_DEB:-$WORK/fixture.deb}" bash "$s" "$@" 2>&1)"; RC=$?
+}
+# row <label> <condition...>: the condition is a command; it passes on rc 0.
+row() { local l="$1"; shift; cases=$((cases + 1)); if "$@"; then pass "$l"; else fail "$l" "rc=$RC out=$OUT | $(grep -v '^  env ' "$FAKE_LOG" | head -5 | tr '\n' ' ')"; fi; }
+no_unexpected() { ! grep -q '^UNEXPECTED' "$FAKE_LOG"; }
+calls() { grep -c "^$1 " "$FAKE_LOG"; }
+token_absent() { ! grep -qF "$TOKEN" "$FAKE_LOG" "$FAKE_SENT" <<<"$OUT" && [[ "$OUT" != *"$TOKEN"* ]]; }
+tmp_clean() { [[ -z "$(ls -A "$WORK/tmp")" ]]; }
+
+echo "INSTALL"
+run "$SUT" install "$VER" "$SHA"
+row "install: the pinned .deb fetched, verified and installed (ok, rc 0)" eval '[[ $RC -eq 0 && "$OUT" == ok ]] && no_unexpected && [[ $(calls curl) -eq 1 && $(calls dpkg) -eq 1 ]]'
+row "install: no temp file left" tmp_clean
+row "install: the token reaches no argv, environment or output" token_absent
+run "$SUT" install "$VER" "$(printf '0%.0s' {1..64})"
+row "install: a sha256 mismatch is why=sha256, rc 1, and dpkg never runs" eval '[[ $RC -eq 1 && "$OUT" == why=sha256 && $(calls dpkg) -eq 0 ]] && no_unexpected && tmp_clean'
+FAKE_DL_RC=22 run "$SUT" install "$VER" "$SHA"
+row "install: a failed fetch is why=fetch, rc 1, no dpkg" eval '[[ $RC -eq 1 && "$OUT" == why=fetch && $(calls dpkg) -eq 0 ]] && tmp_clean'
+FAKE_DPKG_RC=1 run "$SUT" install "$VER" "$SHA"
+row "install: a dpkg failure is why=dpkg, rc 1" eval '[[ $RC -eq 1 && "$OUT" == why=dpkg ]] && tmp_clean'
+run "$SUT" install "v$VER" "$SHA"
+row "install: a malformed version is rc 64 with no fetch" eval '[[ $RC -eq 64 && $(calls curl) -eq 0 ]]'
+run "$SUT" install "$VER" "${SHA:0:63}"
+row "install: a short sha256 is rc 64 with no fetch" eval '[[ $RC -eq 64 && $(calls curl) -eq 0 ]]'
+
+echo "PROBE"
+run "$SUT" probe
+row "probe: all three origins dialled as cloudflared, ok, rc 0" eval '[[ $RC -eq 0 && "$OUT" == ok ]] && no_unexpected && [[ "$(paste -sd, "$FAKE_DIALS")" == "10.0.1.10:22,10.0.1.10:9000,10.0.1.30:5000" ]]'
+row "probe: the token reaches no argv, environment or output" token_absent
+FAKE_DOWN="10.0.1.30:5000" run "$SUT" probe
+row "probe: a stopped origin is named (why=unreachable 10.0.1.30:5000), rc 1, every origin still dialled" eval '[[ $RC -eq 1 && "$OUT" == "why=unreachable 10.0.1.30:5000" && $(wc -l < "$FAKE_DIALS") -eq 3 ]]'
+FAKE_DOWN="10.0.1.10:22 10.0.1.10:9000" run "$SUT" probe
+row "probe: two stopped origins are both named" eval '[[ $RC -eq 1 && "$OUT" == "why=unreachable 10.0.1.10:22 10.0.1.10:9000" ]]'
+NFT_FILE="$WORK/nft-norow.conf" run "$SUT" probe
+row "probe: a baseline with no origin row is why=no_origins, never ok" eval '[[ $RC -eq 1 && "$OUT" == why=no_origins && ! -s "$FAKE_DIALS" ]]'
+mv "$BIN/cloudflared" "$WORK/cloudflared.off"
+run "$SUT" probe
+mv "$WORK/cloudflared.off" "$BIN/cloudflared"
+row "probe: no cloudflared binary is why=not_installed, no dial" eval '[[ $RC -eq 1 && "$OUT" == why=not_installed && ! -s "$FAKE_DIALS" ]]'
+
+echo "ID"
+DIAG_OK="{\"tunnelID\":\"11111111-2222-4333-8444-555555555555\",\"connectorID\":\"$UUID\",\"connections\":[]}"
+FAKE_DIAG="$DIAG_OK" run "$SUT" id
+row "id: the connector id read and sent (stage tunnel_connector, connector_id=<uuid>), rc 0" eval '[[ $RC -eq 0 && "$OUT" == "connector_id=$UUID" ]] && no_unexpected && [[ $(wc -l < "$FAKE_SENT") -eq 1 ]]'
+row "id: the event is _emit's shape with the instance id and host name" eval '[[ "$(cat "$FAKE_SENT")" == "{\"message\":\"soleur-cloud-init boot stage\",\"level\":\"info\",\"tags\":{\"stage\":\"tunnel_connector\",\"host_id\":\"i-fixture-42\",\"detail\":\"connector_id=$UUID\",\"host_name\":\"soleur-bastion\"}}" ]]'
+row "id: the token (exported, as the unit hands it to ExecStartPost) reaches no argv, environment or output" token_absent
+FAKE_DIAG="" run "$SUT" id
+row "id: no /diag answer sends warning tunnel_connector_id why=no_id after 10 tries, rc 1" eval '[[ $RC -eq 1 && "$OUT" == why=no_id && "$(cat "$WORK/diagn")" == "$(printf "diag%.0s" {1..10})" ]] && grep -q "\"level\":\"warning\",\"tags\":{\"stage\":\"tunnel_connector_id\"" "$FAKE_SENT"'
+FAKE_DIAG='{"connectorID":"not-a-uuid"}' run "$SUT" id
+row "id: a non-UUID connector id is never sent as one" eval '[[ $RC -eq 1 && "$OUT" == why=no_id ]] && ! grep -q "connector_id=" "$FAKE_SENT"'
+printf 'SENTRY_DSN=http://pubkey123@o1.ingest.de.sentry.io/4242\n' > "$WORK/bad.env"
+FAKE_DIAG="$DIAG_OK" ENV_FILE="$WORK/bad.env" run "$SUT" id
+row "id: a non-https DSN sends nothing, rc 1" eval '[[ $RC -eq 1 && ! -s "$FAKE_SENT" ]] && [[ $(calls curl) -eq 1 ]]'
+
+echo "USAGE"
+run "$SUT"
+row "usage: no mode is rc 64" eval '[[ $RC -eq 64 && ! -s "$FAKE_LOG" ]]'
+run "$SUT" id extra
+row "usage: id with an extra argument is rc 64" eval '[[ $RC -eq 64 && ! -s "$FAKE_LOG" ]]'
+
+echo "TOKEN MUTANT"
+grep -vx 'unset TUNNEL_TOKEN' "$SUT" > "$WORK/mut.sh"
+cases=$((cases + 1))
+if cmp -s "$SUT" "$WORK/mut.sh"; then fail "token mutant: the unset line was not found (did not land)"
+else
+  FAKE_DIAG="$DIAG_OK" run "$WORK/mut.sh" id
+  if token_absent; then fail "token mutant: the unset removed, yet the token-absence check still passes (vacuous)"; else pass "token mutant: the unset removed turns the token-absence row RED"; fi
+fi
+
+echo
+MIN_CASES=23
+if [[ "$cases" -lt "$MIN_CASES" || $((passes + fails)) -ne "$cases" ]]; then
+  printf 'bastion-connector: FAIL (cases=%d floor=%d passes+fails=%d)\n' "$cases" "$MIN_CASES" "$((passes + fails))" >&2; exit 1
+fi
+if [[ "$fails" -gt 0 ]]; then printf 'bastion-connector: FAIL (%d of %d)\n' "$fails" "$cases" >&2; exit 1; fi
+printf 'bastion-connector: PASS (%d assertions, 0 failed)\n' "$cases"

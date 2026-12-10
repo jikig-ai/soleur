@@ -45,6 +45,9 @@ users:
     no_create_home: true
     lock_passwd: true
     shell: /usr/sbin/nologin
+%{ if bastion_tunnel_connector ~}
+  - {name: cloudflared, system: true, no_create_home: true, lock_passwd: true, shell: /usr/sbin/nologin}
+%{ endif ~}
 
 # cc_apt_configure runs AFTER write_files and, without this, regenerates ubuntu.sources from its own
 # template (http://, or a vendor mirror): the https file below would be overwritten, and the
@@ -89,6 +92,9 @@ write_files:
   - path: /etc/ssh/authorized_keys.d/soleur-jump
     content: |
       from="${ssh_source_ip}",restrict,port-forwarding ${jump_authorized_key}
+%{ if bastion_tunnel_connector ~}
+      from="${private_ip}",restrict,port-forwarding ${jump_authorized_key}
+%{ endif ~}
     owner: root:root
     permissions: '0644'
   # A hot-attached private NIC is left unmanaged by networkd without this (#8539, the web hosts'
@@ -163,6 +169,11 @@ write_files:
       add rule inet soleur_bastion input ip saddr ${ssh_source_ip} ip daddr ${private_ip} tcp dport 22 accept comment "soleur-egress: ssh.service"
       add rule inet soleur_bastion output meta skuid soleur-jump ip daddr { ${bastion_jump_set} } tcp dport 22 ct state new limit rate 30/minute burst 10 packets log prefix "soleur-jump-open " level info
       add rule inet soleur_bastion output meta skuid soleur-jump ip daddr { ${bastion_jump_set} } tcp dport 22 accept comment "soleur-egress: ssh.service"
+%{ if bastion_tunnel_connector ~}
+      add rule inet soleur_bastion output meta skuid cloudflared ip daddr { 198.41.192.0/24, 198.41.200.0/24 } tcp dport 7844 accept comment "soleur-egress: soleur-cloudflared.service"
+      add rule inet soleur_bastion output meta skuid cloudflared ip daddr { 198.41.192.0/24, 198.41.200.0/24 } udp dport 7844 accept comment "soleur-egress: soleur-cloudflared.service"
+      add rule inet soleur_bastion output meta skuid cloudflared ip daddr . tcp dport { ${bastion_connector_origin_elems} } accept comment "soleur-egress: soleur-cloudflared.service"
+%{ endif ~}
     owner: root:root
     permissions: '0644'
   - path: /etc/soleur/bastion-egress.env
@@ -444,6 +455,66 @@ write_files:
       WantedBy=timers.target
     owner: root:root
     permissions: '0644'
+%{ if bastion_tunnel_connector ~}
+  # (#12867 C-a, F2-F5) The connector: the token only via EnvironmentFile (never argv), the id sender on each start.
+  - path: /etc/soleur/bastion-tunnel.env
+    encoding: b64
+    content: ${bastion_tunnel_token_env_b64}
+    owner: root:cloudflared
+    permissions: '0640'
+    defer: true
+  - path: /etc/soleur/bastion-connector.env
+    content: |
+      SENTRY_DSN=${sentry_dsn}
+    owner: root:root
+    permissions: '0600'
+  - path: /usr/local/sbin/bastion-connector.sh
+    content: |
+      ${indent(6, bastion_connector_sh)}
+    owner: root:root
+    permissions: '0755'
+  - path: /etc/systemd/system/soleur-cloudflared.service
+    content: |
+      [Unit]
+      Description=soleur-bastion tunnel connector (#12867)
+      After=bastion-egress.service network-online.target
+      Wants=network-online.target
+      StartLimitIntervalSec=0
+      [Service]
+      Type=notify
+      User=cloudflared
+      EnvironmentFile=/etc/soleur/bastion-tunnel.env
+      ExecStart=/usr/bin/cloudflared --no-autoupdate tunnel --metrics 127.0.0.1:20241 --grace-period 30s run
+      ExecStartPost=-+/usr/local/sbin/bastion-connector.sh id
+      TimeoutStartSec=60
+      TimeoutStopSec=45
+      Restart=on-failure
+      RestartSec=10
+      NoNewPrivileges=yes
+      ProtectSystem=strict
+      ProtectHome=yes
+      PrivateTmp=yes
+      [Install]
+      WantedBy=multi-user.target
+    owner: root:root
+    permissions: '0644'
+  - path: /etc/systemd/system/bastion-connector-id.service
+    content: |
+      [Service]
+      Type=oneshot
+      ExecStart=/usr/local/sbin/bastion-connector.sh id
+    owner: root:root
+    permissions: '0644'
+  - path: /etc/systemd/system/bastion-connector-id.timer
+    content: |
+      [Timer]
+      OnCalendar=daily
+      RandomizedDelaySec=1h
+      [Install]
+      WantedBy=timers.target
+    owner: root:root
+    permissions: '0644'
+%{ endif ~}
 
 runcmd:
   # One shell for the whole runcmd (cloud-init joins the items), so _emit, on_err and the trap
@@ -511,6 +582,13 @@ runcmd:
       _emit "soleur-cloud-init boot stage" kernel_reboot info
       trap - EXIT; rm -f $S || on_err; reboot || :; sleep 600; printf 'why=reboot_returned' > $D; on_err
     fi
+%{ if bastion_tunnel_connector ~}
+  # (#12867 C-a, F4) cloud-init.yml's pinned .deb pair, before egress_load; a failure is a warning, never fatal.
+  - |
+    STAGE=cloudflared_install
+    /usr/local/sbin/bastion-connector.sh install 2026.10.4 3d73cd9f085de5a947fce8a72d0acc34a6a18cb23f369549b1cd0efc51121e98 > $D 2>&1 || _emit "soleur-cloud-init boot stage" tunnel_connector_install warning
+    rm -f $D
+%{ endif ~}
   # Post-settle pass: close the host, load the allowlist, then let each consumer prove its own path
   # through the loaded chain before the ready verdict. The egress_load breadcrumb goes out FIRST:
   # if the chain then blocks Sentry, the newest stage in the trail still names where the boot died.
@@ -598,6 +676,17 @@ runcmd:
       _emit "soleur-cloud-init boot stage" jump_log_first_post warning
       rm -f $D
     }
+%{ if bastion_tunnel_connector ~}
+    # (#12867 C-a, F6) Each origin as the cloudflared uid, then the unit; a failure warns and leaves it stopped.
+    STAGE=tunnel_origin_probe
+    if /usr/local/sbin/bastion-connector.sh probe > $D 2>&1; then
+      STAGE=tunnel_connector
+      timeout 90 systemctl enable --now soleur-cloudflared.service bastion-connector-id.timer > $D 2>&1 || _emit "soleur-cloud-init boot stage" tunnel_connector_start warning
+    else
+      _emit "soleur-cloud-init boot stage" tunnel_connector_probe warning
+    fi
+    rm -f $D
+%{ endif ~}
     # (#12867 PR B) Arm, then bring sshd up through its gate, then require a listener (positive check). The
     # detail names the unit's Result and the gate's verdict word.
     STAGE=ssh_listen
