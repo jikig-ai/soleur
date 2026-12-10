@@ -1,6 +1,6 @@
 ---
-status: review-fixing
-head: 5d1a153e1c
+status: review-done
+head: c65f23eadc
 ---
 
 # Session state: J-b1 (#12867), PR #13763
@@ -73,3 +73,11 @@ head: 5d1a153e1c
   plan/doc updates (D1 paths, D3 holds, D4 lines, D8 U8 wording, D10 assumed line), D7 comment on #13764 (G1),
   floors, full suite runs (host load ~64: use long caps), fix-round scan gate (both copies), review trailer and
   evidence comment, compound, revert-branch rebuild, ship (draft).
+- 2026-12-10 (review done): fixes pushed as a2acadb383 (CTO D1-D10 implemented; preflight 383/383, mutants of
+  byte-equality, C2-from-main, lock-from-main and every-window key check each red; probe 98/98; tofu guard PASS;
+  tofu mutation 63/63; write-ssh-config 96/96; teardown 29/29). User-impact seat (tier single-user incident) ran
+  late: one P2 and three P3, all docs, fixed in 1f5f1f9f8b. Fix-range scan gate ok on both copies (shellcheck,
+  files=7, findings=93 style/info). Trailer c65f23eadc (full 7/7, single-user incident); Review-Evidence comment
+  7601683603 (format ok). D7 comment on #13764 posted (7600487525).
+- Remaining: soleur:compound; rebuild the J-b1 revert branch at the final head per phase0-evidence.md
+  "J-b1 revert rehearsal"; soleur:ship with #13763 left a draft (Ref #12867, never Closes).
