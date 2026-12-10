@@ -137,7 +137,7 @@ EOF
     || harness_fail IMAGE_BUILD_FAILED "docker build failed: $(tail -3 "$SPIKE_WORK/image-build.log" | tr '\n' ' ' | head -c 400)"
   local bw
   bw="$(docker run --rm "$SPIKE_IMG" bwrap --version 2>&1 | head -1)"
-  case "$bw" in "bubblewrap 0.8."*) ;; *) harness_fail IMAGE_DRIFT "image bubblewrap is '$bw', production runs 0.8.x" ;; esac
+  case "$bw" in "bubblewrap 0.12."*) ;; *) harness_fail IMAGE_DRIFT "image bubblewrap is '$bw', production runs 0.12.x" ;; esac
   # Production's Dockerfile falls back to the newest gh when the rolling apt repo drops the pin; so does this image,
   # and the version actually installed is what the results record.
   SPIKE_GH_INSTALLED="$(docker run --rm "$SPIKE_IMG" gh --version 2>/dev/null | head -1 | awk '{print $3}')"

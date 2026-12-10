@@ -646,38 +646,57 @@ const verdict=()=>fin(buf.length>hdr+4&&buf[hdr+4]===0x88?"denied":"ok");
 setTimeout(()=>fin("timeout"),Number(process.env.RELAY_PROBE_TIMEOUT_MS)||4000);
 if(!ca)fin("tls");
 else{
-sock=tls.connect({host,port,ca,rejectUnauthorized:true});
+sock=tls.connect({host,port,ca,rejectUnauthorized:true,minVersion:"TLSv1.3"});
 sock.on("secureConnect",()=>{up=true;sock.write("GET /ws-proxy HTTP/1.1\r\nHost: "+host+"\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: "+crypto.randomBytes(16).toString("base64")+"\r\n\r\n")});
 sock.on("data",(d)=>{buf=Buffer.concat([buf,d]);if(hdr>=0)return;hdr=buf.indexOf("\r\n\r\n");if(hdr<0)return;if(!/^HTTP\/1\.1 101 /.test(buf.subarray(0,hdr).toString("latin1")))return fin("refused");setTimeout(verdict,700)});
 sock.on("close",()=>{if(hdr>=0)verdict();else fin(up?"refused":"tls")});
 sock.on("error",(e)=>{const c=e&&e.code;fin(up||c==="ECONNREFUSED"||c==="EHOSTUNREACH"||c==="ENETUNREACH"?"refused":c==="ETIMEDOUT"?"timeout":"tls")});
 }
 '
-relay_peer_probe() {
-  local roster peer out res
-  local -a peers=()
+# Shared peer-roster resolver for relay_peer_probe and pqc_peer_kex_probe (#13769).
+# Emits ZERO logger lines (PE-9 contract: each caller owns its closed-grammar skip line).
+# Populates RELAY_PEERS array (returns 0) or sets RELAY_PEERS_SKIP=no_bind|no_roster|no_peers (returns 1).
+resolve_relay_peers() {
+  local roster peer
   local -A seen=()
-  if [[ -z "$PROXY_BIND" ]]; then
-    logger -t "$LOG_TAG" "relay_peer_probe skipped=no_bind"
-    return 0
+  RELAY_PEERS=()
+  RELAY_PEERS_SKIP=""
+  if [[ -z "${PROXY_BIND:-}" ]]; then
+    RELAY_PEERS_SKIP="no_bind"
+    return 1
   fi
   roster=$(sed -n 's/^SOLEUR_HOST_ROSTER=//p' "${ENV_FILE:-/dev/null}" 2>/dev/null | tail -n 1 || true)
   if [[ -z "$roster" ]]; then
-    logger -t "$LOG_TAG" "relay_peer_probe skipped=no_roster"
-    return 0
+    RELAY_PEERS_SKIP="no_roster"
+    return 1
   fi
   while IFS= read -r peer; do
     [[ "$peer" =~ ^10\.0\.1\.[0-9]{1,3}$ ]] || continue
     [[ "$peer" == "$PROXY_BIND" ]] && continue
     [[ -n "${seen[$peer]-}" ]] && continue
     seen["$peer"]=1
-    peers+=("$peer")
+    RELAY_PEERS+=("$peer")
   done < <(jq -r 'if type == "object" then .[] | strings else empty end' <<<"$roster" 2>/dev/null || true)
-  if [[ "${#peers[@]}" -eq 0 ]]; then
-    logger -t "$LOG_TAG" "relay_peer_probe skipped=no_peers"
+  if [[ "${#RELAY_PEERS[@]}" -eq 0 ]]; then
+    RELAY_PEERS_SKIP="no_peers"
+    return 1
+  fi
+  return 0
+}
+
+relay_peer_probe() {
+  local peer out res
+  local -a RELAY_PEERS=()
+  local RELAY_PEERS_SKIP=""
+  if ! resolve_relay_peers; then
+    case "$RELAY_PEERS_SKIP" in
+      no_bind) logger -t "$LOG_TAG" "relay_peer_probe skipped=no_bind" ;;
+      no_roster) logger -t "$LOG_TAG" "relay_peer_probe skipped=no_roster" ;;
+      *) logger -t "$LOG_TAG" "relay_peer_probe skipped=no_peers" ;;
+    esac
     return 0
   fi
-  for peer in "${peers[@]}"; do
+  for peer in "${RELAY_PEERS[@]}"; do
     out=$(timeout 8 docker exec -e RELAY_PROBE_PEER="$peer" -e RELAY_PROBE_PORT=8443 soleur-web-platform node -e "$RELAY_PROBE_JS" 2>/dev/null) || out=""
     res=""
     case "$out" in
@@ -693,6 +712,148 @@ relay_peer_probe() {
       logger -t "$LOG_TAG" "relay_peer_probe peer=$peer skipped=exec_failed"
     fi
   done
+  return 0
+}
+
+# Post-swap peer TLS 1.3 / ML-KEM KEX telemetry (#13769, ADR-343, CTO T2 AMENDED).
+# Separate from relay_peer_probe so wrr_peer_judge / cf-lb-overlay.yml stays untouched.
+# Single docker exec per peer probes both :8443 and :8445 in parallel; strict ADR-323 closed-format
+# validation rejects metacharacters and 64-hex secret tokens. Single quotes forbidden inside '...'.
+readonly PQC_PEER_KEX_JS='
+const tls=require("node:tls");
+const host=process.env.PQC_PEER_KEX_PEER;
+const timeoutMs=Number(process.env.PQC_PEER_KEX_TIMEOUT_MS)||3000;
+let ca=(process.env.PROXY_TLS_CERT||"").trim();
+if(ca.indexOf("\n")<0)ca=ca.split("\\r\\n").join("\n").split("\\n").join("\n");
+function probe(port){
+  return new Promise((resolve)=>{
+    if(!ca){resolve(port+" none none error");return;}
+    let done=false;
+    let t=null;
+    const fin=(line)=>{if(done)return;done=true;if(t)clearTimeout(t);resolve(line);};
+    let sock;
+    try{
+      sock=tls.connect({host,port,ca,rejectUnauthorized:true,minVersion:"TLSv1.3"});
+    }catch{
+      fin(port+" none none error");
+      return;
+    }
+    t=setTimeout(()=>{try{sock.destroy();}catch{}fin(port+" none none error");},timeoutMs);
+    sock.once("secureConnect",()=>{
+      const proto=sock.getProtocol()||"none";
+      const info=sock.getEphemeralKeyInfo();
+      const kex=info&&typeof info==="object"&&typeof info.name==="string"&&info.name.length>0?info.name:"unknown";
+      try{sock.end();}catch{}
+      fin(port+" "+proto+" "+kex+" ok");
+    });
+    sock.once("error",()=>{fin(port+" none none error");});
+  });
+}
+Promise.all([probe(8443),probe(8445)]).then((lines)=>{process.stdout.write(lines.join("\n")+"\n");process.exit(0);});
+'
+pqc_peer_kex_probe() {
+  local peer out line p_port p_tls p_kex p_res p_extra v_tls v_kex v_res
+  local -a RELAY_PEERS=()
+  local RELAY_PEERS_SKIP=""
+  if ! resolve_relay_peers; then
+    case "$RELAY_PEERS_SKIP" in
+      no_bind) logger -t "$LOG_TAG" "pqc_peer_kex_probe skipped=no_bind" ;;
+      no_roster) logger -t "$LOG_TAG" "pqc_peer_kex_probe skipped=no_roster" ;;
+      *) logger -t "$LOG_TAG" "pqc_peer_kex_probe skipped=no_peers" ;;
+    esac
+    return 0
+  fi
+  for peer in "${RELAY_PEERS[@]}"; do
+    out=$(timeout 8 docker exec -e PQC_PEER_KEX_PEER="$peer" soleur-web-platform node -e "$PQC_PEER_KEX_JS" 2>/dev/null) || out=""
+    local seen_8443=0 seen_8445=0
+    while IFS=' ' read -r p_port p_tls p_kex p_res p_extra; do
+      [[ "$p_port" == "8443" || "$p_port" == "8445" ]] || continue
+      if [[ "$p_port" == "8443" ]]; then
+        [[ "$seen_8443" -eq 0 ]] || continue
+        seen_8443=1
+      else
+        [[ "$seen_8445" -eq 0 ]] || continue
+        seen_8445=1
+      fi
+      if [[ -n "${p_extra:-}" ]]; then
+        logger -t "$LOG_TAG" "pqc_peer_kex_probe peer=$peer port=$p_port skipped=exec_failed"
+        continue
+      fi
+      v_tls=""
+      case "$p_tls" in
+        TLSv1.3|TLSv1.2|none) v_tls="$p_tls" ;;
+      esac
+      v_res=""
+      case "$p_res" in
+        ok|error) v_res="$p_res" ;;
+      esac
+      if [[ -z "$v_tls" || -z "$v_res" ]]; then
+        logger -t "$LOG_TAG" "pqc_peer_kex_probe peer=$peer port=$p_port skipped=exec_failed"
+        continue
+      fi
+      if [[ "$p_kex" =~ ^[A-Za-z0-9_-]{1,32}$ ]]; then
+        v_kex="$p_kex"
+      else
+        v_kex="unknown"
+      fi
+      logger -t "$LOG_TAG" "pqc_peer_kex_probe peer=$peer port=$p_port tls=$v_tls kex=$v_kex result=$v_res"
+    done <<<"$out"
+    [[ "$seen_8443" -eq 0 ]] && logger -t "$LOG_TAG" "pqc_peer_kex_probe peer=$peer port=8443 skipped=exec_failed"
+    [[ "$seen_8445" -eq 0 ]] && logger -t "$LOG_TAG" "pqc_peer_kex_probe peer=$peer port=8445 skipped=exec_failed"
+  done
+  return 0
+}
+
+# Post-swap container runtime + OpenSSL + OpenSSH ML-KEM + origin-TLS capability telemetry (#13769, ADR-343).
+# Bounded, non-blocking (`|| true` at call site), ADR-280 loopback curl (`--disable --noproxy '*'`),
+# ADR-323 strict closed-format validation on every field.
+pqc_runtime_probe() {
+  local out line1 line2 line3 raw_node raw_openssl raw_ssh_ver raw_ssh_mlkem
+  local v_node="unknown" v_openssl="unknown" v_ssh_ver="unknown" v_ssh_mlkem="unknown" v_origin_kex="unknown"
+  out=$(timeout 8 docker exec -e PQC_RUNTIME_PROBE=1 soleur-web-platform sh -c 'node -p "process.version + \" \" + process.versions.openssl"; ssh -V 2>&1 | head -n 1; if ssh -Q kex 2>/dev/null | grep -x "mlkem768x25519-sha256" >/dev/null; then echo yes; else echo no; fi' 2>/dev/null) || out=""
+  line1=$(printf '%s\n' "$out" | sed -n '1p')
+  line2=$(printf '%s\n' "$out" | sed -n '2p')
+  line3=$(printf '%s\n' "$out" | sed -n '3p')
+  read -r raw_node raw_openssl _ <<<"$line1"
+  [[ "${raw_node:-}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] && v_node="$raw_node"
+  [[ "${raw_openssl:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+([a-z]|\+[a-z0-9]+)?$ ]] && v_openssl="$raw_openssl"
+  raw_ssh_ver=$(printf '%s' "$line2" | grep -oE 'OpenSSH_[0-9]+\.[0-9]+p[0-9]+' | head -n 1 || true)
+  [[ -n "${raw_ssh_ver:-}" ]] && v_ssh_ver="$raw_ssh_ver"
+  raw_ssh_mlkem=$(printf '%s' "$line3" | tr -d '[:space:]')
+  case "$raw_ssh_mlkem" in
+    no|yes) v_ssh_mlkem="$raw_ssh_mlkem" ;;
+  esac
+
+  local poll_max="${PQC_METRICS_POLL_MAX:-5}"
+  local poll_interval="${PQC_METRICS_POLL_INTERVAL_S:-1}"
+  [[ "$poll_max" =~ ^[1-9][0-9]*$ ]] || poll_max=5
+  [[ "$poll_interval" =~ ^[0-9]+$ ]] || poll_interval=1
+  local i metrics_body curl_rc raw_kex
+  for (( i = 1; i <= poll_max; i++ )); do
+    curl_rc=0
+    metrics_body=$(curl --disable --noproxy '*' -fsS --max-time 3 http://127.0.0.1:3000/internal/metrics 2>/dev/null) || curl_rc=$?
+    if [[ "$curl_rc" -eq 0 ]]; then
+      raw_kex=$(jq -r '.origin_tls_kex_cap // empty' <<<"$metrics_body" 2>/dev/null || true)
+      if [[ "$raw_kex" == "pending" ]]; then
+        v_origin_kex="pending"
+        if [[ "$i" -lt "$poll_max" && "$poll_interval" -gt 0 ]]; then
+          sleep "$poll_interval"
+        fi
+        continue
+      fi
+      if [[ "$raw_kex" =~ ^[A-Za-z0-9_-]{1,32}$ ]]; then
+        v_origin_kex="$raw_kex"
+      else
+        v_origin_kex="unknown"
+      fi
+      break
+    fi
+    if [[ "$i" -lt "$poll_max" && "$poll_interval" -gt 0 ]]; then
+      sleep "$poll_interval"
+    fi
+  done
+
+  logger -t "$LOG_TAG" "pqc_runtime_probe node=$v_node openssl=$v_openssl ssh_ver=$v_ssh_ver ssh_mlkem=$v_ssh_mlkem origin_kex_cap=$v_origin_kex"
   return 0
 }
 
@@ -6500,14 +6661,25 @@ case "$COMPONENT" in
         # Session-relay peer probe (#12167 PR-E): best-effort, bounded, journal-only; `|| true` is LOAD-BEARING (set -e).
         relay_peer_probe || true
 
+        # Post-swap PQC runtime telemetry (#13769, ADR-343): best-effort, bounded, journal-only; `|| true` is LOAD-BEARING (set -e).
+        pqc_runtime_probe || true
+
         echo "Deploy succeeded"
         # Local prod swap succeeded — now fan out to peer hosts (dormant/no-op at
         # single-host state). A peer forward failure does NOT fail this host's
         # deploy (it succeeded); it degrades the state reason so deploy-status
         # surfaces "web-1 ok, web-2 down" (#5274 Phase 3, ADR-068).
+        # Run pqc_peer_kex_probe AFTER fan_out_to_peers. Because fan_out_to_peers
+        # returns on async HTTP 202 (spawn-acceptance only), rollout #1 on the
+        # primary host may still observe pre-convergence skew on a peer still
+        # upgrading; web-platform-node24-pqc-13769.sh grades pre-convergence
+        # TLSv1.3/X25519/ok as NOT YET (rolling_upgrade_skew) until all hosts
+        # have reached Node 24 and a post-convergence probe runs (#13769).
         if fan_out_to_peers; then
+          pqc_peer_kex_probe || true
           final_write_state 0 "ok"
         else
+          pqc_peer_kex_probe || true
           final_write_state 0 "ok_peer_fanout_degraded"
         fi
         exit 0

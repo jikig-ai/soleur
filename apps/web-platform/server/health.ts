@@ -5,6 +5,7 @@ import {
   getActiveSessionCount,
   getActiveWorkspaceCount,
 } from "./session-metrics";
+import { getOriginTlsKexCapability } from "./origin-tls-kex-state";
 
 // Cached at module load — cpu count never changes without a reboot, and this
 // avoids parsing /proc/cpuinfo on every /internal/metrics request.
@@ -55,6 +56,8 @@ export interface InternalMetricsResponse extends HealthResponse {
   load_avg_1m: number;
   active_sessions: number;
   active_workspaces: number;
+  openssl: string;
+  origin_tls_kex_cap: string;
 }
 
 function readLoadAvg1m(): number {
@@ -129,5 +132,7 @@ export async function buildInternalMetricsResponse(): Promise<InternalMetricsRes
     load_avg_1m: readLoadAvg1m(),
     active_sessions: getActiveSessionCount(),
     active_workspaces: getActiveWorkspaceCount(),
+    openssl: process.versions.openssl,
+    origin_tls_kex_cap: getOriginTlsKexCapability(),
   };
 }

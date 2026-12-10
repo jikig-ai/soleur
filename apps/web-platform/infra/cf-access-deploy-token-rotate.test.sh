@@ -864,8 +864,22 @@ prose() { # <label> <fixed string>...: every string appears in the rotation sect
 }
 prose "R2: equal means the holders agree; the no-verdict branch is canary-first in revoke-now and re-run in expires-at" \
   'means only that the' 'not that the secret is lost' 'In `--revoke-previous-now` mode canary the pair' 'a canary cannot distinguish old' 'a canary proves nothing during the overlap'
-prose "R3: agents run --apply detached with a log and the step-3 filter carries note= and hazard=" \
-  'setsid nohup bash' "grep -E 'verdict=|cause=|occurred=|warn=|note=|hazard=|token_expires_at='" '810 s'
+prose "R3: agents run --apply detached with a log and the step-3 filter carries note=, hazard= and ::error" \
+  'setsid nohup bash' "grep -E 'verdict=|cause=|occurred=|warn=|note=|hazard=|token_expires_at=|::error'" '810 s'
+# R3b runs the filter itself (#13839): the recovery lines the script prints as `::error title=...::` must
+# survive it. The pattern is taken from step 3's own block (from "3. **Rotate.**" to the next numbered step), so a filter
+# moved to another step, or a step 3 with no filter, extracts nothing and fails the non-empty test. The line
+# must be bare (no trailing comment or suffix): a suffix such as `| grep -v ::error` could drop the lines,
+# so it reads as unextractable. A pattern with an empty alternative would match everything, which the
+# chatter check catches.
+awk '/^3\. \*\*Rotate\.\*\*/ {f=1; next} f && /^[0-9]+\. / {exit} f' "$SBX/rb-sec.md" >"$SBX/rb-step3.md"
+r3b_pat="$(sed -n "s/^ *grep -E '\(.*\)' \"\$d\/apply\.log\"\$/\1/p" "$SBX/rb-step3.md")"
+printf 'verdict=failed\n::error title=cf-access-deploy-token-mint::the write to holder failed. recovery\nunrelated chatter\n' >"$SBX/r3b.log"
+: >"$SBX/r3b.out"
+[[ -z "$r3b_pat" || "$r3b_pat" == *$'\n'* ]] || grep -E -- "$r3b_pat" "$SBX/r3b.log" >"$SBX/r3b.out"
+r=1; [[ -n "$r3b_pat" && "$r3b_pat" != *$'\n'* ]] && grep -qF '::error title=cf-access-deploy-token-mint::' "$SBX/r3b.out" \
+  && grep -qx 'verdict=failed' "$SBX/r3b.out" && ! grep -qx 'unrelated chatter' "$SBX/r3b.out" && r=0
+check "$r" "R3b: the step-3 filter (one bare non-empty grep -E line in step 3's block) keeps the verdict and ::error recovery lines and drops chatter"
 prose "R4: step 4 has an Operator-authorizes refresh recipe with the bearer on stdin, a 60-day threshold, and the unverified scope" \
   '`Operator-authorizes:` this recipe' '--config -' 'within 60 days' 'Run this right after step 3' 'covers `/refresh` is **unverified**'
 r=1; ! grep -qE -- "-H '?\"?Authorization" "$SBX/rb-sec.md" && grep -qF -- "printf 'header = \"Authorization: Bearer %s\"" "$SBX/rb-sec.md" && r=0
@@ -900,7 +914,7 @@ check "$r" "every run left a non-empty output$empty"
 
 # ---- floor ---------------------------------------------------------------------------------------
 printf '\ncf-access-deploy-token-rotate: %d passed, %d failed\n' "$PASS" "$FAIL"
-MIN_CASES=176
+MIN_CASES=177
 if [[ "$((PASS + FAIL))" -lt "$MIN_CASES" ]]; then
   printf '[VACUITY] only %d cases ran, floor %d\n' "$((PASS + FAIL))" "$MIN_CASES" >&2
   exit 1
