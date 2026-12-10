@@ -24,3 +24,4 @@
 - Every dispatch, apply, Doppler write, secret write and revoke needs the owner's typed go naming the exact command.
 - Never arm auto-merge; leave the PR ready for the owner to merge.
 - TMPDIR=/var/tmp.
+- ci-is-the-gate: owner, 2026-12-10, machine contended; runbook-only diff, the required CI test check is the gate
