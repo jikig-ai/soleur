@@ -867,12 +867,12 @@ prose "R2: equal means the holders agree; the no-verdict branch is canary-first 
 prose "R3: agents run --apply detached with a log and the step-3 filter carries note=, hazard= and ::error" \
   'setsid nohup bash' "grep -E 'verdict=|cause=|occurred=|warn=|note=|hazard=|token_expires_at=|::error'" '810 s'
 # R3b runs the filter itself (#13839): the recovery lines the script prints as `::error title=...::` must
-# survive it. The pattern is taken from step 3's own block (from "3. **Rotate.**" to "4. **"), so a filter
+# survive it. The pattern is taken from step 3's own block (from "3. **Rotate.**" to the next numbered step), so a filter
 # moved to another step, or a step 3 with no filter, extracts nothing and fails the non-empty test. The line
 # must be bare (no trailing comment or suffix): a suffix such as `| grep -v ::error` could drop the lines,
 # so it reads as unextractable. A pattern with an empty alternative would match everything, which the
 # chatter check catches.
-awk '/^3\. \*\*Rotate\.\*\*/ {f=1} f && /^4\. \*\*/ {exit} f' "$SBX/rb-sec.md" >"$SBX/rb-step3.md"
+awk '/^3\. \*\*Rotate\.\*\*/ {f=1; next} f && /^[0-9]+\. / {exit} f' "$SBX/rb-sec.md" >"$SBX/rb-step3.md"
 r3b_pat="$(sed -n "s/^ *grep -E '\(.*\)' \"\$d\/apply\.log\"\$/\1/p" "$SBX/rb-step3.md")"
 printf 'verdict=failed\n::error title=cf-access-deploy-token-mint::the write to holder failed. recovery\nunrelated chatter\n' >"$SBX/r3b.log"
 : >"$SBX/r3b.out"
