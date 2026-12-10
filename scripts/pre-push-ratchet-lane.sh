@@ -7,15 +7,25 @@
 # the highwater family, plugin-root anchor-debt, the fixture-scan suites, the
 # merge-base byte/body lints, the corpus-weight budget and the context-sanitize
 # drift sentinel (repo-wide ratchets the ci-is-the-gate token never waives; both
-# first went red at ready on #13467 and #13216) — plus a condition-triggered
-# kb-consumers member (fires only when a registered suite in the diff GAINS a
-# knowledge-base/ read or a declared input moved) and a branch-touched suite
+# first went red at ready on #13467 and #13216) — plus two condition-triggered
+# members and a branch-touched suite
 # tier run in the deps-free, disk-backed-TMPDIR scratch (the vitest-absent +
 # non-tmpfs CI shape), gated to the runner's `scripts` TEST_GROUP so deps-requiring suites
 # SKIP rather than false-RED. ~1–2 min for the common case. The
 # required `test` context remains the merge gate (ADR-183) — this lane is the
 # cheap local net, not a claimed equivalent.
 #
+# CONDITIONAL MEMBERS (conditional_reason takes the member name; each name has its
+# own trigger and the two never fire each other):
+#   test-affected-kb-consumers — fires only when a registered suite in the diff
+#     GAINS a knowledge-base/ read or a declared input moved.
+#   grep-q-pipe-guard (#13751) — fires when the branch ADDS a suite file (a new
+#     *.test.sh can mint a producer-join pair the guard must judge) or a MODIFIED
+#     suite gains a line that DEFINES a doppler/ssh/gh/terraform stub (function
+#     opener, or a heredoc/redirect/stub-helper writing a path ending /<verb>).
+#     Comment lines and removed lines never fire. Blind spot, by design: a shim
+#     built in a loop over verb names carries no literal definition line; CI runs
+#     the guard on every run regardless.
 # KB-CONSUMERS TRIGGER COVERS DECLARED INPUTS ONLY. The runner's `--affected`
 # selection also follows the suite's traced source closure (every file under
 # scripts/lib/, the libs test-all.sh sources), its runner-changed substring
@@ -106,6 +116,7 @@ LANE_MEMBERS=(
   "test-all-corpus-weight-budget|fast|bash scripts/test-all-corpus-weight-budget.test.sh"
   "context-sanitize|fast|bash .claude/hooks/lib/context-sanitize.test.sh"
   "test-affected-kb-consumers|conditional|bash scripts/test-affected-kb-consumers.test.sh"
+  "grep-q-pipe-guard|conditional|bash .claude/hooks/grep-q-pipe-guard.test.sh"
 )
 # __LANE_MEMBERS_END__
 
@@ -449,11 +460,67 @@ kb_input_hit() {
   esac
 }
 
-# conditional_reason — prints WHY the conditional member fires; empty + rc 1
-# means no trigger (member is skipped with a receipt reason). Defined ahead of
-# the marked blocks because the suite's reorder arm splices those two regions —
-# everything the dispatch block calls must already exist above them.
+# pipe_guard_reason — the grep-q-pipe-guard member's trigger (#13751). Prints WHY
+# and returns 0 when the branch ADDS a suite file or a modified suite gains a line
+# defining a doppler/ssh/gh/terraform stub; rc 1 = no trigger. Every read is a FILE
+# operand, never `producer | grep -q` (SIGPIPE under pipefail, the class the member
+# itself guards). A diff that cannot be read fires the member (fail toward coverage).
+pipe_guard_reason() {
+  [[ -z "$BASE" ]] && return 1
+  local bf V pat_fn pat_fn2 pat_path pat_help
+  assert_fixture_dir "$PARENT"
+  # (1) every ADDED path, NUL-safe and rename-free. A new suite can mint a
+  # producer-join pair; the two-part shape condition mirrors the kb arm (#13099
+  # fragments are suite text) plus a plain *.test.sh basename, which is_suite_file
+  # rejects under a lib/ dir.
+  if ! git -C "$REPO_ROOT" diff -z --no-renames --diff-filter=A --name-only "$BASE" HEAD \
+      > "$PARENT/branch-added.nul"; then
+    printf 'added-diff-error'; return 0
+  fi
+  tr '\0' '\n' < "$PARENT/branch-added.nul" > "$PARENT/branch-added.txt"
+  while IFS= read -r bf; do
+    [[ -n "$bf" ]] || continue
+    [[ "$bf" == tests/scripts/argv-bearer-sweep/*.sh || "${bf##*/}" == *.test.sh ]] || is_suite_file "$bf" || continue
+    [[ -f "$SCRATCH/$bf" ]] || continue
+    printf 'new-test-suite:%s' "$bf"; return 0
+  done < "$PARENT/branch-added.txt"
+  # (2) EVERY modified suite (not only the first): an added line that DEFINES a
+  # stub of one of the four verbs the guard's producer-join table is keyed on.
+  V='(doppler|ssh|gh|terraform)'
+  pat_fn="^\+[[:space:]]*(function[[:space:]]+)?${V}[[:space:]]*\(\)[[:space:]]*\{"
+  pat_fn2="^\+[[:space:]]*function[[:space:]]+${V}([[:space:]{(]|$)"
+  pat_path="(cat|printf)[^|]*>[[:space:]]*\"?[^ \"]*/${V}\"?([[:space:];]|$)"
+  pat_help="^\+[[:space:]]*(make_stub|write_stub|stub_cmd|mkstub|stub)[[:space:]]+([^<>;|&)]*[[:space:]])?\"?([^[:space:]\"<>;|&)]*/)?${V}\"?([^A-Za-z0-9_.-]|\$)"
+  while IFS= read -r bf; do
+    [[ -n "$bf" ]] || continue
+    [[ "$bf" == tests/scripts/argv-bearer-sweep/*.sh || "${bf##*/}" == *.test.sh ]] || is_suite_file "$bf" || continue
+    [[ -f "$SCRATCH/$bf" ]] || continue
+    # an ADDED suite already returned in (1); only modified files reach the diff.
+    if grep -qxF -- "$bf" "$PARENT/branch-added.txt"; then continue; fi
+    if ! git -C "$REPO_ROOT" diff -U0 "$BASE" HEAD -- "$bf" > "$PARENT/pdiff.txt"; then
+      printf 'stub-diff-error:%s' "$bf"; return 0
+    fi
+    { grep '^+' "$PARENT/pdiff.txt" || true; } \
+      | { grep -v '^+++' || true; } \
+      | { grep -vE '^\+[[:space:]]*#' || true; } > "$PARENT/pg-added-lines.txt"
+    if grep -qE -e "$pat_fn" -e "$pat_fn2" -e "$pat_path" -e "$pat_help" "$PARENT/pg-added-lines.txt"; then
+      printf 'stubbed-verb:%s' "$bf"; return 0
+    fi
+  done < "$BRANCH_ALL"
+  return 1
+}
+
+# conditional_reason <member-name> — prints WHY the conditional member fires;
+# empty + rc 1 means no trigger (member is skipped with a receipt reason). The
+# name keys the trigger: grep-q-pipe-guard has its own predicate; every other
+# conditional name (test-affected-kb-consumers, the suite's stub-cond seam rows)
+# keeps the kb trigger. Defined ahead of the marked blocks because the suite's
+# reorder arm splices those two regions — everything the dispatch block calls
+# must already exist above them.
 conditional_reason() {
+  if [[ "${1:-}" == "grep-q-pipe-guard" ]]; then
+    pipe_guard_reason; return $?
+  fi
   [[ -z "$BASE" ]] && return 1
   local f bf
   assert_fixture_dir "$PARENT"
@@ -563,7 +630,7 @@ for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
       # assert_fixture_dir FATAL exits it with rc 2, which must NOT launder
       # into a benign no-trigger skip. Distinguish the codes.
       _crc=0
-      _reason="$(conditional_reason)" || _crc=$?
+      _reason="$(conditional_reason "$name")" || _crc=$?
       declare -F _affected_glob_split >/dev/null \
         || say "kb-trigger=degraded reason=no-glob-classifier"
       if (( _crc == 2 )); then

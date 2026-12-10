@@ -143,6 +143,7 @@ printf '== arm 1: --print-members\n'
 PRC=0
 ( cd "$TESTROOT" && bash "$SUT" --print-members ) > "$TESTROOT/pm.out" 2>&1 || PRC=$?
 if [[ $PRC -eq 0 ]] && grep -qF 'test-affected-kb-consumers' "$TESTROOT/pm.out" \
+   && grep -qF 'grep-q-pipe-guard' "$TESTROOT/pm.out" \
    && grep -qF 'lint-trap-tempfile-ownership' "$TESTROOT/pm.out"; then
   pass "print-members exits 0 outside a repo and names the member set"
 else
@@ -1139,6 +1140,7 @@ rule-bodies|fast|python3 scripts/lint-rule-bodies.py --check --base __BASE__|ci:
 test-all-corpus-weight-budget|fast|bash scripts/test-all-corpus-weight-budget.test.sh|suite:scripts/test-all-corpus-weight-budget
 context-sanitize|fast|bash .claude/hooks/lib/context-sanitize.test.sh|glob:.claude/hooks/lib/
 test-affected-kb-consumers|conditional|bash scripts/test-affected-kb-consumers.test.sh|suite:scripts/test-affected-kb-consumers
+grep-q-pipe-guard|conditional|bash .claude/hooks/grep-q-pipe-guard.test.sh|glob:.claude/hooks/
 EOF
 
 # Every shipped row must match an expected row verbatim (name|tier|argv); every
@@ -1653,12 +1655,264 @@ else
 fi
 ASSERTED=$((ASSERTED + 1))
 
+# --- Arm 26: the grep-q-pipe-guard conditional member (#13751) ----------------------
+printf '== arm 26: grep-q-pipe-guard conditional member\n'
+# The member is conditional: it runs when the branch ADDS a suite file or a MODIFIED suite gains a
+# line that defines a doppler/ssh/gh/terraform stub. Trigger rows go through the stub-member seam
+# (a stub named grep-q-pipe-guard that exits 1 when it runs). EVERY miss row has a positive-control
+# twin built from the same fixture shape whose one defining line is live, and the twin must have
+# fired earlier in the table; a miss is asserted positively (verdict=SKIP reason=no-trigger), never
+# by the absence of a line. The defining lines live in variables that are applied to the fixture,
+# not written as statements of this file, so this suite does not itself read as a stub of those verbs.
+declare -A A26_LINE=(
+  [FN]='doppler() { :; }'
+  [FN2]='function ssh { :; }'
+  [HELP]='stub "$d/terraform"'
+  [PATHLIT]='true || printf x > "$d/doppler"'
+  [LIVEGH]='gh() { :; }'
+  [CMT]='# gh() { :; }'
+  [ECHO]='echo more'
+  [KB]='echo knowledge-base/x'
+  # loop-built shim: no literal verb at the definition line (the documented blind spot)
+  [LOOP]='for v in doppler gh; do true || printf x > "$d/$v"; done'
+)
+
+# a26_build <case> <variant> — a fixture whose main carries two registered suites (mod, other) and
+# whose feat-x is one commit ahead. <variant> is space-separated words: add:<path> (new file),
+# app:<suite>:<KEY> (append that A26_LINE entry to scripts/<suite>), rep:<suite> / del:<suite>
+# (edit / delete the stub line the base carries; those two put the line on main first), `-` (none).
+a26_build() {
+  local n="$1" v="$2" w k f var
+  local -a paths=()
+  [[ "$v" == "-" ]] && v=""
+  new_fixture "$n"
+  assert_fixture_dir "$F"
+  g "$F" checkout -q main
+  mkdir -p "$F/scripts/lib"
+  for f in mod other; do
+    printf '%s\n' '#!/usr/bin/env bash' 'stub() { :; }' 'd=/tmp' "echo base-$f" > "$F/scripts/$f.test.sh"
+  done
+  if [[ "$v" == *del:* || "$v" == *rep:* ]]; then
+    printf '%s\n' "${A26_LINE[FN]}" >> "$F/scripts/mod.test.sh"
+  fi
+  g "$F" add scripts/mod.test.sh scripts/other.test.sh
+  g "$F" commit -qm a26-base
+  g "$F" push -q origin main
+  g "$F" fetch -q origin
+  g "$F" checkout -q feat-x
+  g "$F" rebase -q main
+  for w in $v; do
+    k="${w%%:*}"; f="${w#*:}"
+    case "$k" in
+      add)
+        mkdir -p "$F/${f%/*}"
+        printf '#!/usr/bin/env bash\necho new\n' > "$F/$f"
+        paths+=("$f") ;;
+      app)
+        var="${f#*:}"; f="${f%%:*}"
+        printf '%s\n' "${A26_LINE[$var]}" >> "$F/scripts/$f"
+        paths+=("scripts/$f") ;;
+      rep)
+        sed -i 's/^doppler() { :; }$/doppler() { echo edited; }/' "$F/scripts/$f"
+        paths+=("scripts/$f") ;;
+      del)
+        sed -i '/^doppler() { :; }$/d' "$F/scripts/$f"
+        paths+=("scripts/$f") ;;
+    esac
+  done
+  if (( ${#paths[@]} > 0 )); then
+    g "$F" add -- "${paths[@]}"
+    g "$F" commit -qm a26-variant
+  fi
+}
+# a26_members — the default stub table: a passing fast member plus both conditional members,
+# each conditional stub red when it runs (so a fire is an exit-1 lane, a miss an exit-0 lane).
+a26_members() {
+  assert_fixture_dir "$FD"
+  stub "$FD/pass.sh" 'exit 0'
+  stub "$FD/pg.sh" 'echo stub-pipe-guard-ran; exit 1'
+  stub "$FD/kbc.sh" 'echo stub-kb-consumers-ran; exit 1'
+  write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+test-affected-kb-consumers|conditional|bash $FD/kbc.sh
+grep-q-pipe-guard|conditional|bash $FD/pg.sh
+EOF
+}
+# verdict probes — file-operand greps over the receipt, never a pipe
+a26_fired() { grep -qE "member=grep-q-pipe-guard tier=conditional verdict=RED seconds=[0-9]+ trigger=$1" "$LANE_OUT"; }
+a26_skipped() { grep -qF 'member=grep-q-pipe-guard tier=conditional verdict=SKIP seconds=0 reason=no-trigger' "$LANE_OUT"; }
+a26_kb_skipped() { grep -qF 'member=test-affected-kb-consumers tier=conditional verdict=SKIP seconds=0 reason=no-trigger' "$LANE_OUT"; }
+
+# id|mode|variant|reason-regex|twin|label  — a miss row names the fire row that is its twin.
+declare -A A26_FIRED=()
+while IFS='|' read -r -u 3 _id _mode _variant _reason _twin _label; do
+  [[ -z "$_id" ]] && continue
+  a26_build "a26$_id" "$_variant"
+  a26_members
+  run_lane "$F" "$FD/members.txt"
+  case "$_mode" in
+    fire)
+      if [[ $LANE_RC -eq 1 ]] && a26_fired "$_reason"; then
+        pass "arm 26 $_id: $_label — fires ($_reason)"
+        A26_FIRED["$_id"]=1
+      else
+        fail "arm 26 $_id: $_label — expected RED trigger=$_reason; rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+      fi ;;
+    miss)
+      if [[ $LANE_RC -eq 0 ]] && a26_skipped && [[ -n "${A26_FIRED[$_twin]:-}" ]]; then
+        pass "arm 26 $_id: $_label — SKIP no-trigger (twin $_twin fires on the same fixture shape)"
+      else
+        fail "arm 26 $_id: $_label — expected SKIP no-trigger with a fired twin $_twin; rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+      fi ;;
+    *) fail "arm 26 $_id: unknown mode $_mode" ;;
+  esac
+  ASSERTED=$((ASSERTED + 1))
+done 3<<'TABLE'
+l1|fire|add:scripts/brand-new.test.sh|new-test-suite:scripts/brand-new\.test\.sh|-|L1 added suite
+l0|miss|-|-|l1|L0 unrelated branch (non-suite file only)
+l1b|fire|add:scripts/lib/lib-new.test.sh|new-test-suite:scripts/lib/lib-new\.test\.sh|-|L1b added *.test.sh under a lib/ dir
+l2|fire|app:mod.test.sh:FN|stubbed-verb:scripts/mod\.test\.sh|-|L2 modified suite adds a function-opener stub
+l3|fire|app:mod.test.sh:FN2|stubbed-verb:scripts/mod\.test\.sh|-|L3 modified suite adds a function-keyword stub
+l4|fire|app:mod.test.sh:HELP|stubbed-verb:scripts/mod\.test\.sh|-|L4 modified suite adds a stub-helper call on a .../terraform path
+l4b|fire|app:mod.test.sh:PATHLIT|stubbed-verb:scripts/mod\.test\.sh|-|L4b modified suite adds a redirect writing .../doppler
+l5t|fire|app:mod.test.sh:LIVEGH|stubbed-verb:scripts/mod\.test\.sh|-|L5 twin: the stub line is live
+l5|miss|app:mod.test.sh:CMT|-|l5t|L5 comment-only stub line
+l6t|fire|rep:mod.test.sh|stubbed-verb:scripts/mod\.test\.sh|-|L6 twin: the stub line is edited (an added line)
+l6|miss|del:mod.test.sh|-|l6t|L6 deletion-only edit of the stub line
+l7t|fire|add:scripts/helper-notes.test.sh|new-test-suite:scripts/helper-notes\.test\.sh|-|L7 twin: the same file named as a suite
+l7|miss|add:scripts/helper-notes.txt|-|l7t|L7 non-suite added file
+l8|fire|add:scripts/a-notes.txt add:scripts/z-new.test.sh|new-test-suite:scripts/z-new\.test\.sh|-|L8 two added files, only the second is a suite
+l8m|miss|add:scripts/a-notes.txt add:scripts/z-new.txt|-|l8|L8 two added files, neither is a suite
+l8b|fire|app:mod.test.sh:ECHO app:other.test.sh:FN|stubbed-verb:scripts/other\.test\.sh|-|L8b two modified suites, only the second adds a stub
+l8bm|miss|app:mod.test.sh:ECHO app:other.test.sh:CMT|-|l8b|L8b two modified suites, the second adds only a comment
+l10|miss|app:mod.test.sh:LOOP|-|l4b|L10 loop-built shim (documented blind spot: no literal definition line)
+TABLE
+
+# L9 isolation, both directions: each trigger fires its own member and leaves the other SKIPped.
+a26_build a26l9a 'app:mod.test.sh:FN'
+a26_members
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 1 ]] && a26_fired 'stubbed-verb:scripts/mod\.test\.sh' && a26_kb_skipped; then
+  pass "arm 26 L9a: a stub definition fires grep-q-pipe-guard and leaves kb-consumers SKIPped"
+else
+  fail "arm 26 L9a: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+a26_build a26l9b 'app:mod.test.sh:KB'
+a26_members
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 1 ]] && a26_skipped \
+   && grep -qE 'member=test-affected-kb-consumers tier=conditional verdict=RED seconds=[0-9]+ trigger=kb-reading-suite:scripts/mod\.test\.sh' "$LANE_OUT"; then
+  pass "arm 26 L9b: a kb read fires kb-consumers and leaves grep-q-pipe-guard SKIPped"
+else
+  fail "arm 26 L9b: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# L11 all three together: one run, three members red at once. The added suite sits under lib/ so the
+# branch tier reports it as not-a-suite and the member count stays the table's three.
+a26_build a26l11 'add:scripts/lib/lib-new.test.sh'
+assert_fixture_dir "$FD"
+stub "$FD/cw.sh" 'echo stub-corpus-weight-red; exit 1'
+stub "$FD/fra.sh" 'echo stub-fixture-relative-assert-red; exit 1'
+stub "$FD/pg.sh" 'echo stub-pipe-guard-red; exit 1'
+write_members "$FD/members.txt" <<EOF
+test-all-corpus-weight-budget|fast|bash $FD/cw.sh
+fixture-relative-assert|fast|bash $FD/fra.sh
+grep-q-pipe-guard|conditional|bash $FD/pg.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 1 ]] \
+   && grep -qE 'member=test-all-corpus-weight-budget tier=fast verdict=RED' "$LANE_OUT" \
+   && grep -qE 'member=fixture-relative-assert tier=fast verdict=RED' "$LANE_OUT" \
+   && grep -qE 'member=grep-q-pipe-guard tier=conditional verdict=RED' "$LANE_OUT" \
+   && grep -qE 'RATCHET_LANE verdict=RED members=3 red=3 ' "$LANE_OUT" \
+   && has 'stub-corpus-weight-red' && has 'stub-fixture-relative-assert-red' && has 'stub-pipe-guard-red'; then
+  pass "arm 26 L11: corpus-weight, fixture-relative-assert and grep-q-pipe-guard go red together (members=3 red=3)"
+else
+  fail "arm 26 L11: rc=$LANE_RC; out: $(tail -12 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+if grep -qxF 'grep-q-pipe-guard|conditional|bash .claude/hooks/grep-q-pipe-guard.test.sh' "$LANE_TABLE" \
+   && grep -qE '^test-all-corpus-weight-budget\|fast\|' "$LANE_TABLE" \
+   && grep -qE '^fixture-relative-assert\|fast\|' "$LANE_TABLE"; then
+  pass "arm 26 L11: the shipped table names all three members, grep-q-pipe-guard in the conditional tier"
+else
+  fail "arm 26 L11: the shipped table misses one of the three members or the tier is not conditional"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# L12 real RED: the member argv READ FROM the shipped table runs the real suite against a seed that
+# carries a probe suite which stubs doppler and names a workflow (as text) that pipes into doppler; the
+# suite must go non-zero and print the unlisted-pair line. The seed is the whole committed tree minus
+# knowledge-base (a scoped seed aborts the suite: `UNRESOLVED: no swept file under tests/`). Only the
+# RED run executes; the GREEN direction is covered by the plumbing rows above.
+A26="$TESTROOT/a26"; SEED26="$A26/repo"
+assert_fixture_dir "$A26"
+assert_fixture_dir "$SEED26"
+mkdir -p "$SEED26"
+A26_LOG="$A26/seed.log"
+assert_fixture_dir "$A26_LOG"
+SEED_RC=0
+git -C "$REPO_ROOT" archive -o "$A26/seed.tar" HEAD -- . ':(exclude)knowledge-base' >"$A26_LOG" 2>&1 || SEED_RC=$?
+if [[ $SEED_RC -eq 0 ]]; then
+  tar -xf "$A26/seed.tar" -C "$SEED26" >>"$A26_LOG" 2>&1 || SEED_RC=$?
+  rm -f "$A26/seed.tar"
+fi
+A26_PROBE="$SEED26/plugins/soleur/test/zz-lane-probe-doppler.test.sh"
+assert_fixture_dir "$A26_PROBE"
+A26_PROBE_FN='doppler() { cat >/dev/null; }'
+if [[ $SEED_RC -eq 0 ]]; then
+  printf '%s\n' '#!/usr/bin/env bash' 'set -euo pipefail' "$A26_PROBE_FN" \
+    'WF=.github/workflows/apply-web-platform-infra.yml' '[[ -f "$WF" ]]' > "$A26_PROBE" 2>>"$A26_LOG" || SEED_RC=$?
+fi
+if [[ $SEED_RC -eq 0 ]]; then
+  ( source "$FENV" && git_fixture_env "$SEED26" || exit 9
+    cd "$SEED26" || exit 9
+    git init -q -b main . && git add -A -f && git commit -qm seed \
+      && git ls-files --error-unmatch plugins/soleur/test/zz-lane-probe-doppler.test.sh \
+      && git ls-files | grep -c . > "$A26/seed.count" ) >>"$A26_LOG" 2>&1 || SEED_RC=$?
+fi
+if [[ $SEED_RC -eq 0 && -f "$A26_PROBE" && -f "$SEED26/.claude/hooks/grep-q-pipe-guard.test.sh" \
+      && -f "$SEED26/.github/workflows/apply-web-platform-infra.yml" ]]; then
+  pass "arm 26 L12 (precondition) whole-tree seed and the doppler probe suite are committed ($(cat "$A26/seed.count") files)"
+else
+  fail "arm 26 L12 (precondition) seed rc=$SEED_RC; $(tail -5 "$A26_LOG")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+PG_ARGV="$(awk -F'|' '$1 == "grep-q-pipe-guard" { print $3; exit }' "$LANE_TABLE")"
+if [[ -n "$PG_ARGV" ]]; then
+  pass "arm 26 L12: grep-q-pipe-guard argv read from the shipped member table ($PG_ARGV)"
+else
+  fail "arm 26 L12: grep-q-pipe-guard has no row in the shipped member table"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# a26_guard_run <argv> <out> — run the member argv from the seed root; harness codes 8 (no argv) and
+# 9 (fixture env or cd failed) are excluded from the RED row, as Arm 25 does.
+a26_guard_run() {
+  A26_RC=0
+  ( source "$FENV" && git_fixture_env "$SEED26" || exit 9
+    cd "$SEED26" || exit 9
+    read -ra _argv <<<"$1"; (( ${#_argv[@]} > 0 )) || exit 8
+    "${_argv[@]}" ) >"$2" 2>&1 || A26_RC=$?
+}
+a26_guard_run "$PG_ARGV" "$A26/guard-red.out"
+if [[ $A26_RC -ne 0 && $A26_RC -ne 8 && $A26_RC -ne 9 ]] \
+   && grep -qF "unlisted pair: plugins/soleur/test/zz-lane-probe-doppler.test.sh stubs 'doppler'" "$A26/guard-red.out"; then
+  pass "arm 26 L12: the member argv goes red on an unlisted doppler stub and names the probe suite"
+else
+  fail "arm 26 L12: rc=$A26_RC on a seed with an unlisted doppler stub (expected non-zero naming the probe); $(tail -8 "$A26/guard-red.out")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
 printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
 # counts ASSERTED (call-site increments), not pass/fail, so a verdict-helper
 # mutation cannot satisfy it.
-MIN_ASSERTED=114
+MIN_ASSERTED=142
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2
