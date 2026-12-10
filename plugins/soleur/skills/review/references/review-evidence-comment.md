@@ -29,19 +29,17 @@ verdict line restated a duty the CLO never read).
 
 ## Stacked branch after a squash-merged base
 
-On a stacked branch whose base PR was squash-merged, the base's own `Reviewed-By-Soleur` trailers sit in `origin/main..HEAD`, so `emit-review-trailer.sh` skips as "already carries a trailer". Supersede by hand: an empty commit whose body names the inherited trailer commits and why, final paragraph trailers only, verified with `git interpret-trailers --parse`. **Why:** #13500 — #13376's round-3 trailers blocked this PR's own. See `knowledge-base/project/learnings/2026-12-04-a-stacked-branch-after-its-base-squash-merges-needs-the-replay-tree-not-a-merge.md`.
+On a stacked branch whose base PR was squash-merged, the base's own `Reviewed-By-Soleur` trailers sit in `origin/main..HEAD`, so `emit-review-trailer.sh` skips as "already carries a trailer". Supersede with `emit-review-trailer.sh --supersede <the same flags as this pass>` (see "Second pass" below), never a hand-written trailer. **Why:** #13500 — #13376's round-3 trailers blocked this PR's own. See `knowledge-base/project/learnings/2026-12-04-a-stacked-branch-after-its-base-squash-merges-needs-the-replay-tree-not-a-merge.md`.
 
 ## The comment
 
-**Second pass: supersede the trailer first.** When `emit-review-trailer.sh` printed `skipping` (the branch already carries a `Reviewed-By-Soleur` trailer) and this pass's coverage differs from that trailer's, supersede it before you generate the token and post: the post-time check below compares the seat count with the `Reviewed-Coverage:` N of HEAD, so a stale N makes an honest comment fail only after it is posted, which spends the one repost. Skip this step when the trailer already states this pass. Replace `<N>` with this pass's `--agents-ran` count and `<M>` with its `--agents-expected` count, run it with nothing staged, and run it before anything else commits (never add an unrelated commit to dodge the check):
+**Second pass: supersede the trailer first.** When `emit-review-trailer.sh` printed `skipping` (the branch already carries a `Reviewed-By-Soleur` trailer) and this pass's coverage differs from that trailer's, supersede it before you generate the token and post: the post-time check below compares the seat count with the `Reviewed-Coverage:` N of HEAD, so a stale N makes an honest comment fail only after it is posted, which spends the one repost. Skip this step when the trailer already states this pass. Run the producer again with the same flags as this pass's normal call plus `--supersede`, with nothing staged, and before anything else commits (never add an unrelated commit to dodge the check):
 
 ```bash
-git diff --cached --quiet && MODE=$([ <N> -eq 0 ] && echo inline-fallback || { [ <N> -lt <M> ] && echo degraded || echo full; }) \
-  && git commit --allow-empty -q -m "review: second pass supersedes $(git rev-parse --short HEAD)" -m "Coverage changed since the earlier Reviewed-Coverage trailer: this pass ran <N> of <M> seats." -m "$(printf 'Reviewed-By-Soleur: soleur:review\nReviewed-Commit: %s\nReviewed-Coverage: %s <N>/<M> agents' "$(git rev-parse HEAD)" "$MODE")" \
-  && [ -n "$(git log -1 --format='%(trailers:key=Reviewed-Coverage,valueonly)')" ] || echo "SUPERSEDE failed: nothing staged, and the last paragraph must be trailers only; inspect with git interpret-trailers --parse"
+bash "${CLAUDE_PLUGIN_ROOT}"/skills/review/scripts/emit-review-trailer.sh --supersede <the same flags as this pass>
 ```
 
-The final `-m` paragraph is the trailers-only block `%(trailers)` reads, and the keys are the ones `emit-review-trailer.sh` writes (`Reviewed-By-Soleur`, `Reviewed-Commit`, `Reviewed-Coverage`; add `Reviewed-Risk-Tier: <tier>` when the earlier trailer carried one). The mode derives as the script does: no seat is `inline-fallback`, fewer than expected is `degraded`, else `full`. `soleur:ship` reads the newest `Reviewed-Coverage:` first, so the superseding trailer is the one it reads. The same recipe covers a stacked branch after a squash-merged base.
+`--supersede` is the normal path (count validation, the `ran > expected` refusal, the `sequential-fallback` and `reduced` exemption from the count derivation, the risk-tier line, the main/master and detached-HEAD refusals, the post-commit parse check) minus the "already carries a trailer" skip: it commits a new empty trailer commit whose trailers describe this pass, so HEAD's `Reviewed-Coverage:` is this pass's. `soleur:ship` reads the newest `Reviewed-Coverage:` first, so the superseding trailer is the one it reads. It is refused with `--fix-round`. The same command covers a stacked branch after a squash-merged base.
 
 A commit trailer is invisible to a reader of `gh pr merge`, so post one PR comment after the trailer. A comment is
 not a push, so it is also safe on a PR already in the merge queue. State what actually ran, never more, and fill
@@ -68,7 +66,7 @@ superseded the trailer first (see the second-pass step above). A HEAD message wi
 is `bad: seats: duplicate-coverage-trailer`, and a trailer count with a leading zero or over six digits is
 `bad: seats: trailer-count-malformed`. A seat in the main list or the clause that `missing=` also names is
 `bad: seats: seat-in-missing:<seat>`, naming the seat: a seat counts as named when it appears in `missing=` as a whole word
-anywhere in the field (`x (timed out)` and `x: timed out` both name x), and `none` in any case is empty. HEAD with no such trailer (a commit after an earlier trailer commit, `unknown`,
+anywhere in the field (`x (timed out)`, `x: timed out`, `x:timeout`, `x.` and `x-` all name x), and `none` in any case is empty. HEAD with no such trailer (a commit after an earlier trailer commit, `unknown`,
 `sequential-fallback`, `reduced` or a fix-round commit) prints `seat-count=unchecked` in the `ok` line, so the missing
 count check is disclosed, not silent: on `seat-count=unchecked` the post is allowed and stands, and the disclosure stays
 in the comment's check line, never a reason to repost or commit. It does not run the arm check below: the trailer commit
@@ -107,7 +105,7 @@ guessed). The comment may well exist, so substitute the URL, fix the root or ret
 `EVIDENCE_FORMAT bad` (exit 1), post the comment again from the template, once, and run the block on the new URL; on
 `bad: seats: <reason>` regenerate the token with `review-seats-token.sh` from the seats that actually returned (a
 reason `unknown-seat:<name>` names a name that is no registry leaf or accepted lens seat, `count=<k> expected=<n>` a list
-that is not the `--agents-ran` count; for `seat-in-missing:<seat>`, repost with that seat in one field only: drop it from `missing=` if it returned, or from `seats=` if it did not, regenerating the token with the smaller `--agents-ran`), never edit the printed value by
+that is not the `--agents-ran` count (`expected=` is HEAD's `Reviewed-Coverage` N); for `seat-in-missing:<seat>`, repost with that seat in one field only: drop it from `missing=` if it returned, or from `seats=` if it did not, regenerating the token with the smaller `--agents-ran`; a returned seat belongs in `seats=` only, a seat that did not return in `missing=` only; `expected=` is HEAD's `Reviewed-Coverage` N, so if a seat moves between fields re-emit with `--supersede` so N matches), never edit the printed value by
 hand; `duplicate-coverage-trailer` and `trailer-count-malformed` name HEAD's trailer, so supersede it as above;
 `bad: comment-not-on-pr` means the comment landed on another PR (or the URL names one), so post it with this PR's
 number. A second `EVIDENCE_FORMAT bad` stops: report both URLs and the printed first lines, and post no third

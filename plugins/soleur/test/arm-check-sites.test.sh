@@ -919,6 +919,26 @@ mkdir -p "$SANDBOX/tw" && sed -e 's/^SEATS=\$(bash .*$/SEATS=typed-from-memory/'
 tw_row TW1b-typed-seats-mutant-reds red "$SANDBOX/tw/mutant.md"
 tw_mutant "$SANDBOX/tw/mutant-c.md" typed-body-comment-keeps-paste
 tw_row TW1c-typed-body-with-paste-in-a-comment-reds red "$SANDBOX/tw/mutant-c.md"
+# The second-pass step is ONE producer command (`--supersede`), never a hand-written `git commit` trailer recipe:
+# a hand-rolled copy drops the producer's refusals and mode exemptions (FR2-2). The row reads the section's fences.
+sup_row() { # <id> <want: ok|red> <file>
+  CASES_RUN=$((CASES_RUN + 1))
+  local id="$1" want="$2" got
+  got=$(python3 -I - "$3" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"^## The comment\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+fences = re.findall(r"^```bash\n(.*?)^```$", m.group(1) if m else "", re.S | re.M)
+cmd = any(re.search(r'^bash "\$\{CLAUDE_PLUGIN_ROOT\}"/skills/review/scripts/emit-review-trailer\.sh --supersede ', f, re.M) for f in fences)
+hand = any("git commit --allow-empty" in f for f in fences)
+sys.stdout.write("ok" if cmd and not hand else "red")
+PY
+  ) || got=red
+  if [[ "$got" == "$want" ]]; then pass "$id second-pass step is $got (want $want)"; else fail "$id second-pass step is $got, want $want"; fi
+}
+sup_row SUP1-second-pass-is-the-supersede-command ok "$REPO_ROOT/$CANON"
+mkdir -p "$SANDBOX/sup" && sed -e 's/emit-review-trailer\.sh --supersede /emit-review-trailer.sh /' "$REPO_ROOT/$CANON" > "$SANDBOX/sup/mutant.md"
+sup_row SUP1b-command-without-the-flag-reds red "$SANDBOX/sup/mutant.md"
 tw_mutant "$SANDBOX/tw/mutant-d.md" typed-beside-paste
 tw_row TW1d-typed-seats-beside-the-paste-reds red "$SANDBOX/tw/mutant-d.md"
 tw_mutant "$SANDBOX/tw/mutant-e.md" paste-dropped
@@ -947,7 +967,7 @@ ac_row AC3-thirty-nine-hex-selects-nothing "${SC_TRAILER:0:39}" ''
 echo
 echo "passes=$passes fails=$fails cases=$CASES_RUN"
 # The floor is a multi-line block with its bound directly above, so guard-vacuity-floor can build its mutant.
-MIN_CASES=140  # 72 mutation rows + 10 harness rows + 50 self-check rows (15 format-parse + 35 seats= rows SC16-SC26) + 5 posting-block rows + 3 arm-check capture rows, raised in the same edit that adds a row
+MIN_CASES=142  # 72 mutation rows + 10 harness rows + 50 self-check rows (15 format-parse + 35 seats= rows SC16-SC26) + 5 posting-block rows + 2 second-pass --supersede rows + 3 arm-check capture rows, raised in the same edit that adds a row
 if (( CASES_RUN < MIN_CASES )); then
   printf '[FATAL] only %s rows ran (want >= %s)\n' "$CASES_RUN" "$MIN_CASES" >&2
   exit 1

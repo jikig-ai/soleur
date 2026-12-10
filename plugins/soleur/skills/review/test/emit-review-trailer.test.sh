@@ -413,6 +413,33 @@ for _row in "9 9|escalated 9/9 agents" "8 9|degraded 8/9 agents" "0 9|inline-fal
     '[[ "$rc" -eq 0 && "$frr" == "$_want" ]]' "rc=$rc fr='$frr' out=$out"
 done
 
+# ── --supersede: a second pass whose coverage differs from the branch's existing trailer ──────
+# Same parsing, validation and derivation as the normal path; the only difference is that the
+# "already carries a trailer" skip is bypassed, so HEAD's Reviewed-Coverage is THIS pass's.
+d="$(new_repo supersede)"
+assert_fixture_dir "$d"
+(cd "$d" && bash "$SUT" --findings 0 --agents-ran 5 --agents-expected 5 >/dev/null 2>&1)
+git -C "$d" commit -q --allow-empty -m "fix: something after the first pass"
+before="$(git -C "$d" rev-parse HEAD)"; n_before="$(git -C "$d" rev-list --count HEAD)"
+out="$(cd "$d" && bash "$SUT" --findings 0 --agents-ran 5 --agents-expected 5 2>&1)"; rc=$?
+assert "plain emit on a branch with a trailer still skips, commits nothing, and its message names --supersede" \
+  '[[ "$rc" -eq 0 && "$(git -C "$d" rev-parse HEAD)" == "$before" && "$out" == *"skipping"* && "$out" == *"--supersede"* ]]' "rc=$rc out=$out"
+out="$(cd "$d" && bash "$SUT" --supersede --findings 0 --agents-ran 4 --agents-expected 7 2>&1)"; rc=$?
+cov="$(coverage_of "$d")"; n_after="$(git -C "$d" rev-list --count HEAD)"
+assert "--supersede writes this pass's 'degraded 4/7 agents' on top of the existing trailer" \
+  '[[ "$rc" -eq 0 && "$cov" == "degraded 4/7 agents" && "$n_after" -eq $((n_before + 1)) ]]' "rc=$rc cov='$cov' commits=$n_before->$n_after out=$out"
+before="$(git -C "$d" rev-parse HEAD)"
+out="$(cd "$d" && bash "$SUT" --supersede --agents-ran 5 --agents-expected 2 2>&1)"; rc=$?
+assert "--supersede still refuses ran > expected (exit 2), no commit" \
+  '[[ "$rc" -eq 2 && "$out" == *"exceeds"* && "$(git -C "$d" rev-parse HEAD)" == "$before" ]]' "rc=$rc out=$out"
+out="$(cd "$d" && bash "$SUT" --supersede --mode sequential-fallback --agents-ran 6 --agents-expected 6 2>&1)"; rc=$?
+cov="$(coverage_of "$d")"
+assert "--supersede --mode sequential-fallback keeps 'sequential-fallback 6/6 agents', never 'full'" \
+  '[[ "$rc" -eq 0 && "$cov" == "sequential-fallback 6/6 agents" ]]' "rc=$rc cov='$cov' out=$out"
+out="$(cd "$d" && bash "$SUT" --supersede --fix-round --since "$before" --agents-ran 1 --agents-expected 1 2>&1)"; rc=$?
+assert "--supersede with --fix-round is a usage error (exit 2)" \
+  '[[ "$rc" -eq 2 && "$out" == *"--supersede"* ]]' "rc=$rc out=$out"
+
 # ── Accounting conservation (ADR-193 #3) ─────────────────────────────────────────
 # Ordered BEFORE the floor per ADR-193 #4: a neutered fail() deflates the verdict counts, so
 # a floor reading them would ALSO trip and would report the misleading "arms were deleted".
@@ -445,8 +472,9 @@ fi
 # arm. Ratchet when adding arms; read a floor failure on an otherwise-green run as "you added
 # assertions, update this number".
 # 34 on main + 4 Guard 7 (--mode reduced) rows + 4 RV4 (--mode escalated) rows + 4 count-class
-# refusals (08, 007, 20 digits, 2^64+5).
-TRAILER_MIN_ASSERTIONS=46
+# refusals (08, 007, 20 digits, 2^64+5) + 5 --supersede rows (plain skip names the flag, supersede
+# writes this pass's N/M, ran>expected refused, sequential-fallback kept, --fix-round refused).
+TRAILER_MIN_ASSERTIONS=51
 if (( CASES < TRAILER_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$TRAILER_MIN_ASSERTIONS" >&2

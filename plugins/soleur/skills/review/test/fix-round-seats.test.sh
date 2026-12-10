@@ -457,7 +457,9 @@ assert "G7: --expect-count 0 (a single zero) is still accepted" '[[ "$RC" -eq 0 
 chk 'security-sentinel, code-quality-analyst' --missing 'code-quality-analyst'
 assert "G11: a main-list seat that is also missing is bad: seat-in-missing, naming the seat" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-missing:code-quality-analyst" ]]' "rc=$RC out=$OUT"
 assert "G11: the refusal says which field to drop it from, on stderr" \
-  'grep -qF "code-quality-analyst is in seats= and in missing=: drop it from seats= (it returned) or from missing= (it did not)" <<<"$ERR"' "err=$ERR"
+  'grep -qF "code-quality-analyst is in seats= and in missing=: a seat that returned belongs in seats= only: drop it from missing=; a seat that did not return belongs in missing= only: drop it from seats=" <<<"$ERR"' "err=$ERR"
+assert "G11: the refusal names the supersede cure for a stale expected= count, on stderr" \
+  'grep -qF "expected= is HEAD'"'"'s Reviewed-Coverage N; if a seat moves between fields, re-emit with --supersede so N matches" <<<"$ERR"' "err=$ERR"
 chk 'security-sentinel + fix rounds (performance-oracle)' --missing 'git-history-analyzer, performance-oracle'
 assert "G11: a fix-round clause seat that is also missing is bad: seat-in-missing" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-missing:performance-oracle" ]]' "rc=$RC out=$OUT"
 chk 'security-sentinel, code-quality-analyst' --missing 'git-history-analyzer, performance-oracle' --expect-count 2
@@ -488,6 +490,11 @@ chk 'none' --missing ':'
 assert "G11: a bare colon never matches, even against none" '[[ "$RC" -eq 0 && "$OUT" == "ok count=0" ]]' "rc=$RC out=$OUT"
 chk 'security-sentinel' --missing 'security-sentinel-extra'
 assert "G11: a different name that merely starts with a seat is not that seat" '[[ "$RC" -eq 0 && "$OUT" == "ok count=1" ]]' "rc=$RC out=$OUT"
+for _mw in 'security-sentinel:timeout' 'security-sentinel:429' 'security-sentinel.' 'security-sentinel-'; do
+  chk 'security-sentinel, code-quality-analyst' --missing "$_mw"
+  assert "G11: missing= '${_mw}' (colon-joined reason or trailing punctuation) still names the seat" \
+    '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-missing:security-sentinel" ]]' "rc=$RC out=$OUT"
+done
 rung g11g --seats 'security-sentinel' --missing 'x' --agents-ran 1
 assert "G11: --missing belongs to --check (generate mode refuses it, exit 2)" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
 
@@ -553,8 +560,8 @@ fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ───────────
 # 38 on main + 25 ARM 15 (TypeScript) rows + 105 ARM 16/17 (registry accessors, seats generator and --check) rows
-# + 1 G11 stderr hint + 8 G11 --missing forms + 1 G7 7-digit --expect-count + 7 G10 lens-id rows (2 x 2, duplicate, non-lens id, hint).
-FIXSEATS_MIN_ASSERTIONS=185
+# + 2 G11 stderr hints (field to drop it from; the --supersede cure) + 4 G11 colon/dot/dash --missing forms + 8 G11 --missing forms + 1 G7 7-digit --expect-count + 7 G10 lens-id rows (2 x 2, duplicate, non-lens id, hint).
+FIXSEATS_MIN_ASSERTIONS=190
 if (( CASES < FIXSEATS_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$FIXSEATS_MIN_ASSERTIONS" >&2

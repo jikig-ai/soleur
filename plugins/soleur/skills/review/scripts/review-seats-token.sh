@@ -36,7 +36,10 @@
 #     duplicate-seat        the same leaf twice in one list
 #     seat-in-both          a leaf in the main list and in the fix-rounds clause
 #     seat-in-missing:<seat>  only with --missing: <seat> of either list is also named missing
-#                           (stderr: drop it from seats= if it returned, from missing= if it did not)
+#                           (stderr: a seat that returned belongs in seats= only: drop it from missing=;
+#                           a seat that did not return belongs in missing= only: drop it from seats=;
+#                           expected= is HEAD's Reviewed-Coverage N; if a seat moves between fields,
+#                           re-emit with --supersede so N matches)
 #     count=<k> expected=<n>  only with --expect-count: the main list is not n seats long
 # Value grammar (strict): seats separated by exactly `, `; the only other forms are `none` and
 # a single ` + fix rounds (<list>)` suffix. The check does not alias-normalize registry seats
@@ -47,8 +50,11 @@
 # --missing takes the comment's `missing=` field, free text: `none` (any case) is empty; otherwise
 # a seat counts as named when it appears as a whole word anywhere in the field, case-insensitively
 # (`security-sentinel (timed out)`, `a performance-oracle`, `performance-oracle: timed out`); a
-# `soleur:..:leaf` id is compared by its leaf, and a word that is empty after trimming colons
-# never matches. Prose that merely mentions a listed seat over-fires: accepted (fail closed).
+# word is split on every `:` and EVERY segment is compared (`security-sentinel:timeout`,
+# `soleur:..:leaf`), each segment first trimmed of leading/trailing `.`, `-`, `(`, `)`, `,` (so
+# `security-sentinel.` and `security-sentinel-` name the seat); an empty segment never matches and
+# `security-sentinel-extra` is a different word. Prose that merely mentions a listed seat
+# over-fires: accepted (fail closed).
 #
 # Exit 2 on a usage error in either mode. No pipe feeds git or gh anywhere in this file.
 set -euo pipefail
@@ -158,16 +164,21 @@ check_value() {
   fi
   # A seat that returned is not missing: a seat of either list that `missing=` also names, as a whole
   # word anywhere in the field, is a contradiction. The field is free text (`x (timed out)`, `x: why`),
-  # so it is cut into words over [A-Za-z0-9._:-] (no glob character survives the cut), a trailing `:`
-  # is dropped, an id is reduced to its leaf, and an empty word never matches.
+  # so it is cut into words over [A-Za-z0-9._:-] (no glob character survives the cut), each word is
+  # split on every `:`, each segment is trimmed of leading/trailing `.-(),` and compared, and an empty
+  # segment never matches.
   if [[ -n "$missing" && "${missing,,}" != none ]]; then
-    local w
+    local w s
+    local -a segs
     for w in ${missing//[^A-Za-z0-9._:-]/ }; do
       w="${w,,}"
-      while [[ "$w" == *: ]]; do w="${w%:}"; done
-      w="${w##*:}"
-      [[ -n "$w" ]] || continue
-      case "$main_seen$seen" in *$'\n'"$w"$'\n'*) CHK="bad: seat-in-missing:$(san "$w")"; return 1 ;; esac
+      IFS=: read -ra segs <<<"$w" || true
+      for s in "${segs[@]}"; do
+        while [[ "$s" == [.\(\),-]* ]]; do s="${s#?}"; done
+        while [[ "$s" == *[.\(\),-] ]]; do s="${s%?}"; done
+        [[ -n "$s" ]] || continue
+        case "$main_seen$seen" in *$'\n'"$s"$'\n'*) CHK="bad: seat-in-missing:$(san "$s")"; return 1 ;; esac
+      done
     done
   fi
   k=${#main_l[@]}
@@ -207,7 +218,7 @@ if [[ "$MODE" == check ]]; then
   if check_value "$CHECK_VALUE" "$EXPECT" "$MISSING"; then printf '%s\n' "$CHK"; exit 0; fi
   printf '%s\n' "$CHK"
   [[ "$CHK" != "bad: unknown-seat:"* ]] || printf 'review-seats-token: %s\n' "$FIXHINT" >&2
-  [[ "$CHK" != "bad: seat-in-missing:"* ]] || printf 'review-seats-token: %s is in seats= and in missing=: drop it from seats= (it returned) or from missing= (it did not)\n' "${CHK#bad: seat-in-missing:}" >&2
+  [[ "$CHK" != "bad: seat-in-missing:"* ]] || printf 'review-seats-token: %s is in seats= and in missing=: a seat that returned belongs in seats= only: drop it from missing=; a seat that did not return belongs in missing= only: drop it from seats=. expected= is HEAD'"'"'s Reviewed-Coverage N; if a seat moves between fields, re-emit with --supersede so N matches\n' "${CHK#bad: seat-in-missing:}" >&2
   exit 1
 fi
 

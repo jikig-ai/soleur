@@ -89,6 +89,15 @@
 #                          [--agents-missing <comma-separated-names>]
 #                          [--mode full|degraded|inline-fallback|sequential-fallback|reduced|escalated]
 #                          [--risk-tier 'none|single-user incident|aggregate pattern']
+#                          [--supersede]
+#
+# `--supersede` is for a second review pass whose coverage differs from the trailer the branch
+# already carries: everything runs as on the normal path (count validation, mode derivation, the
+# ran>expected refusal, the sequential-fallback/reduced exemption, the risk-tier line, the
+# main/master and detached-HEAD refusals, the post-commit parse check) and the ONE difference is
+# that it does not skip on the existing trailer: it commits a new --allow-empty trailer commit
+# describing THIS pass, so HEAD's Reviewed-Coverage is this pass's. Pass the same flags as the
+# normal call would. It is refused with --fix-round (a fix round has its own idempotence key).
 #
 # `--mode reduced` (ADR-267 addendum 2026-12-08) attests the CI-red REDUCED round
 # (one fresh verification seat plus the path-map seats). The lead passes it only
@@ -145,7 +154,12 @@ Usage: emit-review-trailer.sh [--findings <n>] [--summary <text>]
                              [--agents-missing <comma-separated-names>]
                              [--mode full|degraded|inline-fallback|sequential-fallback|reduced|escalated]
                              [--risk-tier 'none|single-user incident|aggregate pattern']
-                             [--fix-round --since <sha>]
+                             [--fix-round --since <sha>] [--supersede]
+
+--supersede: a second pass whose coverage differs from the branch's existing
+trailer. Same validation and derivation as a normal call; it only skips the
+"already carries a trailer" skip and commits a new empty trailer commit, so
+HEAD's Reviewed-Coverage is this pass's. Not with --fix-round.
 
 --mode reduced: the CI-red reduced fix round only — requires --fix-round,
 records `Reviewed-Fix-Round: reduced`, never `Reviewed-Coverage:`, and is never
@@ -191,6 +205,7 @@ MODE=""
 RISK_TIER=""
 FIX_ROUND=0
 FIX_SINCE=""
+SUPERSEDE=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -203,6 +218,7 @@ while [[ $# -gt 0 ]]; do
     --risk-tier)       RISK_TIER="${2:?--risk-tier needs a value}"; shift 2 ;;
     --fix-round)       FIX_ROUND=1; shift ;;
     --since)           FIX_SINCE="${2:?--since needs a value}"; shift 2 ;;
+    --supersede)       SUPERSEDE=1; shift ;;
     -h|--help)  usage; exit 0 ;;
     *) echo "emit-review-trailer: unknown argument '$1'" >&2; exit 2 ;;
   esac
@@ -314,6 +330,12 @@ if [[ "$FIX_ROUND" -eq 0 && -n "$FIX_SINCE" ]]; then
   echo "emit-review-trailer: --since requires --fix-round" >&2
   exit 2
 fi
+# A fix round dedupes on its own range key and never writes Reviewed-Coverage; superseding the
+# branch trailer is a different act.
+if [[ "$SUPERSEDE" -eq 1 && "$FIX_ROUND" -eq 1 ]]; then
+  echo "emit-review-trailer: --supersede cannot be combined with --fix-round (it supersedes the branch's Reviewed-Coverage trailer)" >&2
+  exit 2
+fi
 
 if ! git rev-parse --git-dir >/dev/null 2>&1; then
   echo "emit-review-trailer: not a git repository" >&2
@@ -389,7 +411,7 @@ else
 fi
 
 # Idempotence: if this branch already carries the trailer, a second review pass
-# should not stack duplicate empty commits. Scoped to commits unique to the
+# should not stack duplicate empty commits (--supersede is the explicit exception). Scoped to commits unique to the
 # branch, for the same reason the gate is (see below).
 # Fix-round idempotence is keyed on the full reviewed RANGE, not the branch
 # trailer: the main-panel trailer is expected to exist already, so the
@@ -419,15 +441,15 @@ if [[ "$FIX_ROUND" -eq 1 ]]; then
     echo "emit-review-trailer: a fix-round attestation over ${RANGE} already exists — skipping."
     exit 0
   fi
-elif grep -q '[^[:space:]]' \
+elif [[ "$SUPERSEDE" -eq 0 ]] && grep -q '[^[:space:]]' \
      < <(git log "$SCOPE" --format='%(trailers:key='"$TRAILER_KEY"',valueonly)' 2>/dev/null); then
   # Skipping is right for a REPEATED pass and wrong when the recorded reality CHANGED — e.g. a
   # degraded 0/N review whose agents later ran to N/N (#7220, 2026-08-04). The stale trailer then
   # misdescribes coverage to every downstream consumer, in the direction that looks safe. To
-  # supersede, commit a trailer by hand whose final paragraph is trailers ONLY, and say in the body
-  # which commit it supersedes and why.
+  # supersede, re-run with the same flags plus --supersede (never hand-write the trailer: the
+  # validation and the mode exemptions live in this script).
   echo "emit-review-trailer: branch already carries a $TRAILER_KEY trailer (scope: $SCOPE) — skipping."
-  echo "emit-review-trailer: if coverage CHANGED since that trailer, supersede it by hand — see \"Second pass\" in plugins/soleur/skills/review/references/review-evidence-comment.md, and run it BEFORE posting the comment." >&2
+  echo "emit-review-trailer: if coverage CHANGED since that trailer, re-run with the same flags plus --supersede BEFORE posting the comment — see \"Second pass\" in \${CLAUDE_PLUGIN_ROOT}/skills/review/references/review-evidence-comment.md." >&2
   exit 0
 fi
 
@@ -483,9 +505,13 @@ if [[ "$FIX_ROUND" -eq 1 ]]; then
     "$FIX_RANGE_KEY" "$FIX_SINCE" "$EFFECTIVE_HEAD" \
     "$RISK_TIER_LINE")
 else
+  SUPERSEDE_NOTE=""
+  if [[ "$SUPERSEDE" -eq 1 ]]; then
+    SUPERSEDE_NOTE="Second pass: this trailer supersedes the earlier Reviewed-Coverage trailer on this branch because the coverage changed; HEAD's Reviewed-Coverage is this pass's. "
+  fi
   COMMIT_MSG=$(printf '%s\n\n%s\n\n%s: soleur:review\n%s: %s\n%s%s: %s\n' \
     "review: ${SUMMARY}" \
-    "Records that soleur:review ran on this branch (see issue 6724). Empty by design: a review that finds nothing still needs to prove it ran. This is a boolean, not an attestation that the merged tree is the reviewed tree — see ADR-127. Reviewed-Coverage records HOW MUCH review ran (a separate axis from ADR-127's tree-binding decision); 'unknown' means the caller did not measure, never that coverage was full. Reviewed-Risk-Tier records the resolved risk tier the panel was scaled to (ADR-267); absent when the caller did not resolve one." \
+    "${SUPERSEDE_NOTE}Records that soleur:review ran on this branch (see issue 6724). Empty by design: a review that finds nothing still needs to prove it ran. This is a boolean, not an attestation that the merged tree is the reviewed tree — see ADR-127. Reviewed-Coverage records HOW MUCH review ran (a separate axis from ADR-127's tree-binding decision); 'unknown' means the caller did not measure, never that coverage was full. Reviewed-Risk-Tier records the resolved risk tier the panel was scaled to (ADR-267); absent when the caller did not resolve one." \
     "$TRAILER_KEY" \
     "Reviewed-Commit" "$REVIEWED_SHA" \
     "$RISK_TIER_LINE" \
