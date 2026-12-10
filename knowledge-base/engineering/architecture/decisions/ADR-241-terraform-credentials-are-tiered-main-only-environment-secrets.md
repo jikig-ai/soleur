@@ -1603,7 +1603,9 @@ Re-date: 2027-01-31 the four cf-access-deploy-token-mint tier-a rows (the mint s
 ### 2026-12-10 (#13824, #9294): native `/rotate` merged; it is the routine rotation path
 
 No status change. #13756 merged to `main` on 2026-12-10 as commit `990e3745df`, so the condition the 2026-12-09
-entry set ("once #13756 merges") is met. From here:
+entry set ("Once #13756 merges") is met and this entry supersedes its "until then" clause. Merging rotated
+nothing: each rotation is still an owner-named `--apply`, following the runbook section "Routine rotation:
+in-place `/rotate`" in `cloudflare-service-token-rotation.md`. From here:
 
 - Routine rotation of the deploy Access service token: `cf-access-deploy-token-mint.sh --rotate-secret --expires-at
   <RFC3339Z>` (dry run, then `--apply`). The previous secret keeps working until that time.

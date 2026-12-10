@@ -867,15 +867,19 @@ prose "R2: equal means the holders agree; the no-verdict branch is canary-first 
 prose "R3: agents run --apply detached with a log and the step-3 filter carries note=, hazard= and ::error" \
   'setsid nohup bash' "grep -E 'verdict=|cause=|occurred=|warn=|note=|hazard=|token_expires_at=|::error'" '810 s'
 # R3b runs the filter itself (#13839): the recovery lines the script prints as `::error title=...::` must
-# survive it. The pattern is taken from the section text, so an empty or missing filter fails here; an empty
-# pattern would match every line, which the chatter check catches.
-r3b_pat="$(sed -n "s/^ *grep -E '\(.*\)' \"\$d\/apply\.log\"\$/\1/p" "$SBX/rb-sec.md")"
+# survive it. The pattern is taken from step 3's own block (from "3. **Rotate.**" to "4. **"), so a filter
+# moved to another step, or a step 3 with no filter, extracts nothing and fails the non-empty test. The line
+# must be bare (no trailing comment or suffix): a suffix such as `| grep -v ::error` could drop the lines,
+# so it reads as unextractable. A pattern with an empty alternative would match everything, which the
+# chatter check catches.
+awk '/^3\. \*\*Rotate\.\*\*/ {f=1} f && /^4\. \*\*/ {exit} f' "$SBX/rb-sec.md" >"$SBX/rb-step3.md"
+r3b_pat="$(sed -n "s/^ *grep -E '\(.*\)' \"\$d\/apply\.log\"\$/\1/p" "$SBX/rb-step3.md")"
 printf 'verdict=failed\n::error title=cf-access-deploy-token-mint::the write to holder failed. recovery\nunrelated chatter\n' >"$SBX/r3b.log"
 : >"$SBX/r3b.out"
 [[ -z "$r3b_pat" || "$r3b_pat" == *$'\n'* ]] || grep -E -- "$r3b_pat" "$SBX/r3b.log" >"$SBX/r3b.out"
 r=1; [[ -n "$r3b_pat" && "$r3b_pat" != *$'\n'* ]] && grep -qF '::error title=cf-access-deploy-token-mint::' "$SBX/r3b.out" \
   && grep -qx 'verdict=failed' "$SBX/r3b.out" && ! grep -qx 'unrelated chatter' "$SBX/r3b.out" && r=0
-check "$r" "R3b: the step-3 filter (one non-empty pattern taken from the runbook) keeps the verdict and ::error recovery lines and drops chatter"
+check "$r" "R3b: the step-3 filter (one bare non-empty grep -E line in step 3's block) keeps the verdict and ::error recovery lines and drops chatter"
 prose "R4: step 4 has an Operator-authorizes refresh recipe with the bearer on stdin, a 60-day threshold, and the unverified scope" \
   '`Operator-authorizes:` this recipe' '--config -' 'within 60 days' 'Run this right after step 3' 'covers `/refresh` is **unverified**'
 r=1; ! grep -qE -- "-H '?\"?Authorization" "$SBX/rb-sec.md" && grep -qF -- "printf 'header = \"Authorization: Bearer %s\"" "$SBX/rb-sec.md" && r=0

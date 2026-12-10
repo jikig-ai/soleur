@@ -61,3 +61,13 @@ Separately, process friction: the Review-Evidence `seats=` list was typed from m
 6. Flake and bound timeout: filed (#13795, #13796). A later ratio check between a suite's committed weight and its per-suite bound is possible (234 s against a 360 s default is 65 percent; the runner's own comment asks for a bound of at least 1.5 times the worst observed).
 
 Tag: pending-operator.
+
+## Correction (2026-12-10, review of #13876)
+
+The text above is the operator-approved proposal, kept as written. Two timings in the Problem section are
+wrong when checked against git and the PR timeline:
+
+- The PR's only `ready_for_review` event is 00:23:28Z, so ready to merge (04:00:41Z) took about 3.6 hours.
+  23:12Z is the start of the push-and-CI cycle; from there to merge is the 4.8 hours.
+- #13707 (463493f644) reached the branch through its last main merge, 9a6a715ac6 (02:55Z), which is the
+  fourth main merge after ready, not the third.

@@ -228,7 +228,7 @@ Pre-merge (PR):
 - [x] AC9: `git diff --name-only origin/main...HEAD` contains no path under `.claude/worktrees/` and no path outside this set: the runbook, the rotate suite, ADR-241, the glossary (a `last_reviewed` bump only if the kb-glossary skill requires it), the learning, `.claude/hooks/grep-q-pipe-guard.test.sh` (only if AC11 shows a different derived count), plus the plan, tasks.md, decision-challenges.md and session-state.md.
 - [x] AC10: the diff has no change to `scripts/`, `.github/`, `*.tf` or the mint script; no production command is run during the work.
 - [x] AC11: `PJ_TRIPLES` in `.claude/hooks/grep-q-pipe-guard.test.sh` still equals the derived count on the committed branch tree (recompute command in task 5.2). If it differs, the file is edited to the derived number and its history comment gets one line; the number is never computed as ours plus theirs.
-- [ ] AC12: a tracking issue exists for the held-back "registry ratchet" glossary term (milestone per the roadmap lookup, body names the definer to write first), and its number is cited in the PR body.
+- [x] AC12: a tracking issue exists for the held-back "registry ratchet" glossary term (milestone per the roadmap lookup, body names the definer to write first), and its number is cited in the PR body.
 
 Post-merge: none.
 
