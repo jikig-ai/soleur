@@ -151,7 +151,6 @@ plugins/soleur/test/cloudflare-readonly.test.sh	knowledge-base/legal/article-30-
 plugins/soleur/test/cloudflare-readonly.test.sh	knowledge-base/legal/data-processing-agreement-template.md
 plugins/soleur/test/compaction-state-hook.test.sh	knowledge-base/project/plans
 plugins/soleur/test/compaction-state-hook.test.sh	knowledge-base/project/specs
-plugins/soleur/test/debug-probe-residue.test.sh	knowledge-base
 plugins/soleur/test/domain-model-headless-append.test.sh	knowledge-base/engineering/architecture/domain-model.md
 plugins/soleur/test/domain-model-init.test.sh	knowledge-base/engineering/architecture
 plugins/soleur/test/domain-model-init.test.sh	knowledge-base/engineering/architecture/domain-model.md

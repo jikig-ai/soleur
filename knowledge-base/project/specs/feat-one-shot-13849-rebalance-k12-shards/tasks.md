@@ -13,12 +13,12 @@ Decisions: [decision-challenges.md](./decision-challenges.md)
 ## Phase 2: Downstream Budget, Always-On Ledger, KB-Consumers & Follow-Through Reconciliation
 
 - [x] 2.1 Remove the `scripts/test-all-infra-coverage-notice` row from `scripts/suite-weight-exemptions.tsv` (re-priced `<= 600,000 ms` minimal-ledger requirement).
-- [x] 2.2 Update `scripts/lib/test-affected-paths.sh`: remove `plugins/soleur/test/debug-probe-residue.test.sh` and `scripts/rename-guard` from `ALWAYS_ON_SUITES` (adding `#13849` tombstone comments), append both to the column-aligned `# --- #9763 withdrawn-to-edge-selection` table/prose, and add `AFFECTED_PLUGINS_SOLEUR_TEST_DEBUG_PROBE_RESIDUE_TEST_SH_PATHS` (20 sorted non-KB top-level dirs + 14 non-`.md` `glob:knowledge-base/**.<ext>` code/config globs + `"glob:*.*"` + `"LICENSE"` + literal `"scripts/lib/test-affected-paths.sh"` LAST) and `AFFECTED_SCRIPTS_RENAME_GUARD_PATHS` (6 verified edges) directly after the `#11556` demotion block.
-- [x] 2.3 Delete the `plugins/soleur/test/debug-probe-residue.test.sh` and `scripts/rename-guard` rows from `scripts/always-on-justifications.tsv`.
-- [x] 2.4 Update `_MIN_ALWAYS_ON_DECLARED=114` to `112` (appending a `# #13849:` ledger comment above it) in `scripts/test-all.sh` while no test process reading `scripts/test-all.sh` is running.
-- [x] 2.5 Update row `f1` (`114` -> `112` in condition/pass/fail + provenance note) and row `tg6` (`9` -> `10` in comment/condition/pass/fail) in `scripts/test-all-affected.test.sh`.
-- [x] 2.6 Update the hardcoded `realized_saving_min=` assertions (`62.4` and `24.6` plus adjacent pass messages/comments) in `scripts/followthroughs/pr-battery-gate-saving-9323.test.sh` to match the live sums computed from the re-priced `scripts/suite-durations*.tsv`.
-- [x] 2.7 After completing Tasks 2.1–2.6, run `bash scripts/test-affected-kb-consumers.test.sh --write-baseline` and verify `git diff scripts/test-affected-kb-consumers.baseline.txt` adds only the 5 expected `argv-code` false-positive rows (0 unclassified).
+- [x] 2.2 Update `scripts/lib/test-affected-paths.sh`: per amended CTO ruling (2026-12-10 Option A), remove `scripts/rename-guard` (`13,568 ms`) from `ALWAYS_ON_SUITES` (adding `#13849` tombstone comment), append it to the `# --- #9763 withdrawn-to-edge-selection` table/prose, and add `AFFECTED_SCRIPTS_RENAME_GUARD_PATHS` (6 verified edges) directly after the `#11556` demotion block; keep `plugins/soleur/test/debug-probe-residue.test.sh` (`9,449 ms <= 10,000 ms`) in `ALWAYS_ON_SUITES`.
+- [x] 2.3 Replace the `scripts/rename-guard` row in `scripts/always-on-justifications.tsv` with a `#13849 WITHDRAWN` comment (matching the `#11556` convention).
+- [x] 2.4 Update `_MIN_ALWAYS_ON_DECLARED=114` to `113` (appending a `# #13849:` ledger comment above it) in `scripts/test-all.sh` while no test process reading `scripts/test-all.sh` is running.
+- [x] 2.5 Update row `f1` (`114` -> `113` in condition/pass/fail + provenance note) and add `f2c`/`f2d` selection/decline rows (bumping `ROWS_BLOCK_CASES` block 34 `9 -> 11` and `MIN_CASES` `243 -> 245`) in `scripts/test-all-affected.test.sh` (`tg6` stays `9`).
+- [x] 2.6 Update the hardcoded `realized_saving_min=` assertions (`62.4 -> 71.4` and `24.6 -> 27.2` plus adjacent pass messages/comments) in `scripts/followthroughs/pr-battery-gate-saving-9323.test.sh` to match the live sums computed from the re-priced `scripts/suite-durations*.tsv`.
+- [x] 2.7 After completing Tasks 2.1–2.6, verify `scripts/test-affected-kb-consumers.baseline.txt` adds only the 4 expected `scripts/rename-guard` `argv-code` false-positive rows (0 unclassified).
 
 ## Phase 3: Verification, Runbook History & Follow-Up Issues
 

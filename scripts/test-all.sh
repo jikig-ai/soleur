@@ -4388,9 +4388,9 @@ _aff_runner_banner() {
 # #12494: +1 always-on (scripts/allowlist-diff, the .gitleaks.toml pathspec read; repo-global like its rename-guard sibling); count 120.
 # #11556: -1 always-on (image-cve-public-claim-guard withdrawn to edge-selection when the Lever-A
 # 5-run re-price put its measured median over the 10s fast-tier cap); count 119, floor re-pinned at 119-5.
-# #13849: -2 always-on (scripts/rename-guard re-priced to 13,568 ms and debug-probe-residue.test.sh
-# bimodal ~54.5s slow-VM spikes withdrawn to edge-selection, CTO ruling 2026-12-10); count 117, floor re-pinned at 117-5.
-_MIN_ALWAYS_ON_DECLARED=112
+# #13849: -1 always-on (scripts/rename-guard re-priced to 13,568 ms, >10s on 5/5 runs, withdrawn
+# to edge-selection per CTO ruling 2026-12-10); count 118, floor re-pinned at 118-5.
+_MIN_ALWAYS_ON_DECLARED=113
 # An explicit non-`all` TEST_GROUP ask scopes the walk itself — every
 # registration that reaches the chokepoint is in the named group and the
 # classifier's `group` rung selects it unconditionally. The nested enumerate

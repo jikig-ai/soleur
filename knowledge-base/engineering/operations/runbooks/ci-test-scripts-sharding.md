@@ -718,10 +718,14 @@ span to the NEXT registered mark.
   `BOUND_PERFECT`); leg `11/12` dropped `2,224.2 s -> 1,362.6 s` (`-861.5 s`
   predicted; replayed 5-run actuals `1,019.1–1,374.3 s`). Replaying the five
   runs against the new packing flags `leg 2/12` (`1,400.6 s` med /
-  `1,946.3 s` slow-VM max) and `leg 3/12` (`1,334.5 s` med / `1,906.8 s`
-  max, hosting `tests/scripts/no-tofu-ssh-mutation`) as the widest post-merge
-  slow-VM tails to watch (`leg 9/12` sits at `1,347.7 s` med / `1,546.2 s`
-  max). Heavy medians: `registry-gate-mutation-battery` `838,762 ms` (within
+  `1,946.3 s` slow-VM max, hosting `scripts/test-all-affected-b` at
+  `575.2 s`, `24.8 s` below the `600 s` cap) and `leg 3/12` (`1,334.5 s` med
+  / `1,906.8 s` max, hosting `scripts/test-all-affected-d` +
+  `destructive-command-guard-mutation`) as the widest post-merge slow-VM
+  tails to watch (`tests/scripts/no-tofu-ssh-mutation` moved from leg `3/12`
+  to `leg 5/12`; `scripts/lint-orphan-test-suites-mutations-b` on leg `11/12`
+  measured `523.8 s` = `2.44x` arm `-a`, both arms `< 600 s` and noted on
+  epic `#11556` per CTO ruling 2026-12-10 Option A1). Heavy medians: `registry-gate-mutation-battery` `838,762 ms` (within
   `[739,242..961,014] ms`), `battery-tag-authorship-mutations` `512,902 ms`,
   `.github/scripts/test/run-all.sh` `264,110 ms`. Light `--allow-growth`
   acknowledged 21 G1 drift-gate violations (`# growth-acked=`): total
@@ -750,17 +754,19 @@ span to the NEXT registered mark.
   (`62740 -> 361931 ms`, `PRICE_DRIFT_ROW`), and `tests/scripts/scratch-residue`
   (`40600 -> 141908 ms`). Downstream reconciliations: deleted
   `scripts/test-all-infra-coverage-notice` (`542,140 ms <= 600,000 ms`) from
-  `scripts/suite-weight-exemptions.tsv`; per CTO ruling (2026-12-10), demoted
-  `scripts/rename-guard` (`13,568 ms`, `>10 s` on 5/5 runs) and
-  `plugins/soleur/test/debug-probe-residue.test.sh` (bimodal `8.3–9.4 s` fast
-  / `54.3–54.6 s` slow, `9,449 ms` median) from `ALWAYS_ON_SUITES` to
-  `edge:declared` (`_MIN_ALWAYS_ON_DECLARED` `114 -> 112`, `f1` `112`, `tg6`
-  `9 -> 10`, `test-affected-kb-consumers.baseline.txt` regenerated); updated
-  `pr-battery-gate-saving-9323.test.sh` `realized_saving_min=` literals
-  (`62.4 -> 71.4`, `24.6 -> 27.2`). Follow-up issues filed: #13881
-  (`tests/scripts/no-tofu-ssh-mutation`, `<= 180 s` median / `< 300 s` max)
-  and #13882 (`plugins/soleur/test/debug-probe-residue.test.sh`, `<= 10 s`
-  prefilter + re-promotion checklist).
+  `scripts/suite-weight-exemptions.tsv`; per amended CTO ruling (2026-12-10
+  Option A), demoted `scripts/rename-guard` (`13,568 ms`, `>10 s` on 5/5
+  runs) from `ALWAYS_ON_SUITES` to `edge:declared` (`_MIN_ALWAYS_ON_DECLARED`
+  `114 -> 113`, `f1` `113`, `f2c`/`f2d` selection/decline rows added,
+  `test-affected-kb-consumers.baseline.txt` +4 `argv-code` rows) while
+  keeping `plugins/soleur/test/debug-probe-residue.test.sh` in
+  `ALWAYS_ON_SUITES` (`9,449 ms <= 10,000 ms`, 118 suites = `182,851 ms <=
+  300,000 ms`); updated `pr-battery-gate-saving-9323.test.sh`
+  `realized_saving_min=` literals (`62.4 -> 71.4`, `24.6 -> 27.2`). Follow-up
+  issues filed: #13881 (`tests/scripts/no-tofu-ssh-mutation`, moved to leg
+  `5/12`, `<= 180 s` median / `< 300 s` max) and #13882
+  (`plugins/soleur/test/debug-probe-residue.test.sh`, eliminate `54.5 s`
+  slow-VM spikes via P2/P1 prefilter to keep every run `<= 10 s`).
 
 ## Runner-availability data (why extra legs are not free)
 
