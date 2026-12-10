@@ -271,7 +271,7 @@ agent gets one `refused` notice (F1).
 
 ### Implementation Phases
 
-One PR, one merge hold, eleven ordered phases (CTO G4). Each phase starts with its failing tests (cq-write-failing-tests-before),
+One PR, one merge hold, eleven ordered phases (CTO G4) plus the Phase 1.5 premise probe (advisor, CTO F6). Each phase starts with its failing tests (cq-write-failing-tests-before),
 then the code, then the phase's affected suites by name. The PR is marked ready after Phase 2's unit suites are green, so CI's
 full battery (`test-webplat`, `test-webplat-mutations`, `test-scripts`, `test-scripts-heavy`, `shard-totality-mutations`)
 runs on every later push. **Marking ready does not arm auto-merge**: the merge hold (Operator Holds) overrides
@@ -283,8 +283,9 @@ No local full battery and no `npm ci` under load: node_modules is hard-linked fr
 plan on a new branch `feat-credential-broker-pr3c-11637` cut from `main`, with a draft PR whose body says `Ref #11637`
 (the F93 precedent: `archive-kb` archives every plan this branch adds or modifies, so the PR-3c text must not live only
 here). The chain plan gets a one-line "Superseded for PR-3b2 by `2026-12-10-...-carrier-plan.md`; PR-3c moved to
-`<new path>`" note. File the pre-flag-on follow-up issue (G4: obligations 9 and 11, ruled flag-on conditions by CLO L2, the G1(b)
-uncredentialed-read verdict, the G2 LFS download rule, FR-S2 if no dev credential), milestoned with #13871.
+`<new path>`" note. The pre-flag-on follow-up issue is #13946 (filed at plan time, milestoned with #13871: obligations 9 and 11, ruled
+flag-on conditions by CLO L2; the G1(b) uncredentialed-read verdict; the G2 LFS download rule; FR-S2 if no dev credential;
+the CPO P-h public-clone regression).
 
 **Phase 1 - Bake, pin, A-5 record.**
 - Tests first: `test/infra/iron-proxy-image-pin.test.ts` gains the Dockerfile stage rows (stage pulls `IMAGE_REF` by digest
@@ -298,6 +299,21 @@ uncredentialed-read verdict, the G2 LFS download rule, FR-S2 if no dev credentia
   admits exactly the new files (AC-L16).
 - Check: diff the runner stage before and after (the multistage-esbuild learning); `cron-egress-firewall.test.sh` and the
   inject-host census by name.
+
+**Phase 1.5 - Premise probe (advisor consult; CTO F6).** Before any code builds on iron-proxy behaviour, the first slice of
+`.github/workflows/egress-chain-measure.yml` runs the bare baked injector (the Phase 1 digest) with a test-only stub gRPC hook
+and real `git` and `gh` traffic against a stub upstream, on every push of the draft PR (its own `pull_request` paths, not the
+draft-light battery). Rows: hook RPC error and timeout, plus a never-answering stub (no credentialed request upstream;
+record the client-observed outcome and duration, since iron-proxy sets no deadline); the status the caller returns on a
+transform error (502 expected, unverified); REJECT with status 0 gives 403; `modified_request` drops any omitted header;
+cut at `VEND_BODY_CAP_BYTES + 1`; `Host` vs `req.Host` inside a tunnel (G8); the URIs `git` and `gh` actually emit, saved as
+the fixture `apps/web-platform/test/infra/egress-chain/measured-uris.json`; secrets `paths` semantics on the real binary
+(case, trailing `/*`, decoded path; G16); `type: file` re-read (G7); no secrets stage on the forwarder (ADR-325 item 4).
+**Fallbacks, decided now:** hook failure that forwards with a credential -> PR-3b2 merges with chain spawn refused by a
+constant (besides B-1) and B-9 reopens as an ADR-325 item (F6); `Host` present in the header map -> G8's synthesis never
+fires, no change; a URI spelling the G16 globs miss -> regenerate from the fixture through `secretsPathRules` (F7), or flip
+G16 to host-only if a third repository spelling appears; `type: file` not re-read -> no change (G7 already never refreshes).
+Phases 3-5 start only after this probe is green or its fallback is applied.
 
 **Phase 2 - Scoped mint and session scope.**
 - Tests first: `test/github-app-scoped-mint.test.ts` (fails closed on `repository_selection !== "selected"`, on any repo
@@ -334,7 +350,8 @@ uncredentialed-read verdict, the G2 LFS download rule, FR-S2 if no dev credentia
 - Tests first: `test/egress-chain.test.ts`: spawn order (dir, CA, roots, mint, render, injector, hook, router, handshake,
   probe) and fail-closed at each step with nothing left behind; statfs not tmpfs -> no spawn; dir 0700, files 0600; config
   renders `max_request_body_bytes = VEND_BODY_CAP_BYTES + 1`, transforms in the order grpc -> allowlist -> secrets, secrets
-  rules path-scoped in both spellings (G16), CA name constraints and every host set from `inject-hosts.ts` (Guard 6);
+  rules rendered only from `secretsPathRules` (F7; its own test drives every URI in `measured-uris.json` through iron-proxy's
+  match semantics: each allowlisted URI matches, each off-allowlist or no-repository URI matches none), CA name constraints and every host set from `inject-hosts.ts` (Guard 6);
   `disposeEgressChain` idempotent and generation-guarded, revokes the token, removes the dir, kills by tracked pid and the
   chain's own process group after an identity check; watchdog (G6) marks dead on probe timeout, any child exit, or
   `expiresAt - 60s`, and never respawns; F3 rows (dispose sets `state = "disposing"` and the cause before any signal;
@@ -417,6 +434,9 @@ uncredentialed-read verdict, the G2 LFS download rule, FR-S2 if no dev credentia
 - `apps/web-platform/server/egress-adapters/iron-proxy/router.ts`
 - `apps/web-platform/server/egress-adapters/iron-proxy/router-main.ts`
 - `apps/web-platform/server/egress-adapters/iron-proxy/socketpair.ts`
+- `apps/web-platform/server/egress-adapters/iron-proxy/secrets-paths.ts`
+- `apps/web-platform/test/egress-adapters/iron-proxy/secrets-paths.test.ts`
+- `apps/web-platform/test/infra/egress-chain/measured-uris.json` (Phase 1.5 fixture)
 - `apps/web-platform/scripts/build-egress-bundles.mjs`
 - `.github/workflows/egress-chain-measure.yml`
 - `apps/web-platform/test/infra/egress-chain/measure.test.sh`
@@ -859,8 +879,8 @@ confirmed the six entries (L11).
   memo s15 (3, 2, 11), #13871 folds (9), CLO re-screen (11), merge hold (Operator Holds).
 - **Provenance of additions not in the ask.** The F1 notice hook (CTO F1, needed for any cause to reach the agent), the
   `chain-refused` op (F2), the measure workflow (G11), path-scoped secrets (G16), token revoke (G7).
-- **Moved out.** Obligations 9 and 11 (flag-on conditions, CLO L2), G1(b), G2's LFS rule, FR-S2 if no dev credential: one
-  follow-up issue milestoned with #13871 (Phase 0).
+- **Moved out.** Obligations 9 and 11 (flag-on conditions, CLO L2), G1(b), G2's LFS rule, FR-S2 if no dev credential, the
+  P-h public-clone regression: #13946, milestoned with #13871.
 - **Split assessment.** One PR (G4); about 5k lines. A split was weighed and rejected (Alternatives).
 
 ## Architecture Decision (ADR/C4)
@@ -900,8 +920,8 @@ the series. "CI row" means a row of `egress-chain-measure.yml` (G11).
 ### Pre-merge (PR)
 
 - [ ] AC-P0 The PR-3c section lives on `feat-credential-broker-pr3c-11637` with a draft PR (`Ref #11637`); the chain plan
-  carries the supersession note; the pre-flag-on follow-up issue exists, milestoned with #13871, holding obligations 9 and
-  11, G1(b), the G2 LFS rule, and FR-S2 if it moved (CLO L2).
+  carries the supersession note; the pre-flag-on follow-up issue #13946 (milestone "Phase 4: Validate + Scale", as #13871)
+  holds obligations 9 and 11, G1(b), the G2 LFS rule, the P-h regression, and FR-S2 if it moved (CLO L2).
 - [ ] AC-A10a `approval-vend-unshown` is in `issue-alerts.tf` (`frequency_minutes = 50`) and `alert-reference.json`, counted
   per row: `SilentFallbackOptions.fingerprint` set through `ApprovalOp.fingerprintBy: "approvalId"` gives
   `["approval-vend-unshown", approvalId]`; the reference gate and the op-contract test pass.
@@ -1051,8 +1071,9 @@ the series. "CI row" means a row of `egress-chain-measure.yml` (G11).
 
 - **Dependencies.** PR-3b1 (merged); the pinned iron-proxy digest on zot (mirrored); the dev GitHub App installation for
   FR-S2 (else moved); CLO L1-L12 and CPO P-a..P-h rulings (recorded in `decision-challenges.md`).
-- **Risk: iron-proxy behaviour differs from the source read** (Host on the MITM path, `type: file` re-read, gRPC timeout
-  status). Mitigation: each is a CI row before merge; the design does not depend on a refresh (G7).
+- **Risk: iron-proxy behaviour differs from the source read** (hook failure, Host on the MITM path, real URI spellings,
+  `type: file` re-read). Mitigation: the Phase 1.5 probe measures each before Phases 3-5 build on it, with each fallback
+  decided in advance (F6, F7).
 - **Risk: three Node processes per session** (RSS). Mitigation: a per-chain RSS row in CI; a budget breach reopens G5.
 - **Risk: a third repository spelling** forwards uncredentialed (404 on private). Mitigation: CI row; G16 flips back to
   host-only if one is measured.
