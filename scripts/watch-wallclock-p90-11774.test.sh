@@ -553,6 +553,19 @@ sys.exit(0 if bytes.fromhex(sys.argv[2]) in data else 1)
 PY
 }
 
+count_lines_starting() { # <file> <prefix> — byte-exact count after LF splitting only
+  python3 - "$1" "$2" <<'PY'
+import sys
+try:
+    data = open(sys.argv[1], "rb").read()
+except OSError:
+    print(0)
+    sys.exit(0)
+prefix = sys.argv[2].encode("utf-8")
+print(sum(1 for line in data.split(b"\n") if line.startswith(prefix)))
+PY
+}
+
 mkscene; seed_green_scene
 python3 - "$BND" <<'PY'
 import sys
@@ -619,11 +632,9 @@ if file_has_hex "$MOCKD/stderr" 0d; then
 else
   pass "T16k raw carriage return is absent from stderr"
 fi
-if file_has_hex "$MOCKD/stderr" 253044; then    # literal %0D workflow-command escape
-  pass "T16l carriage return is percent-encoded in the workflow-command diagnostic"
-else
-  fail "T16l stderr did not contain encoded %0D"
-fi
+[[ "$ERR" == *"cr key"* ]] \
+  && pass "T16l carriage return flattens to a visible space in the workflow-command diagnostic" \
+  || fail "T16l"
 
 # Invalid UTF-8 must become replacement text, not round-trip through Python's
 # surrogateescape stdin/stdout handling.
@@ -746,6 +757,107 @@ fi
   && pass "T19d tab rejection diagnostic remains visible" || fail "T19d"
 printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
 
+# ---- T20e: NUL-bearing required input fails closed before shell key loss ------
+mkscene
+python3 - "$REQ" <<'PYFIX'
+import sys
+open(sys.argv[1], "wb").write(b"ab\x00cd\n")
+PYFIX
+run
+[[ "$RC" -eq 3 ]] && pass "T20e NUL-bearing required input exits cannot-establish" || fail "T20e (rc=$RC)"
+[[ ! -s "$MOCKD/calls" && "$ERR" == *"NUL"* ]] \
+  && pass "T20f NUL rejection is diagnosed before the first gh API call" || fail "T20f"
+printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
+
+# ---- T20g: unterminated final required row fails closed ------------------------
+mkscene
+printf 'alpha check' > "$REQ"
+run
+[[ "$RC" -eq 3 ]] && pass "T20g unterminated final required row exits cannot-establish" || fail "T20g (rc=$RC)"
+[[ ! -s "$MOCKD/calls" && "$ERR" == *"unterminated final line"* ]] \
+  && pass "T20h unterminated final row is diagnosed before the first gh API call" || fail "T20h"
+printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
+
+# ---- T21: quote-as-syntax required rows measure the logical unquoted name ----
+mkscene
+python3 - "$MOCKD" "$REQ" "$BND" <<'PY'
+import json, sys
+mockd, req_path, bnd_path = sys.argv[1:4]
+logical = "quoted check"
+open(req_path, "w", encoding="utf-8").write('"' + logical + '"\n')
+open(bnd_path, "w", encoding="utf-8").write(logical + "\t600\t600\t0.30\n")
+payload = {"check_runs": [{
+    "name": logical, "conclusion": "success", "check_suite": {"id": 9001},
+    "started_at": "2026-11-02T08:01:00Z", "completed_at": "2026-11-02T08:05:00Z",
+}]}
+open(mockd + "/checks_shap1.json", "w", encoding="utf-8").write(json.dumps(payload))
+PY
+seed_run pull_request 101 shap1 "2026-11-02T08:00:00Z" 9001
+run --print-report
+[[ "$RC" -eq 0 ]] && pass "T21a quoted-population print-report scene exits 0" || fail "T21a (rc=$RC)"
+[[ "$(grep -cFx 'quoted check' <<<"$OUT")" -ge 1 ]] \
+  && pass "T21b derived population renders the logical unquoted name" || fail "T21b"
+[[ "$OUT" != *'"quoted check"'* ]] \
+  && pass "T21c quote syntax is not carried into the measured population" || fail "T21c"
+[[ "$(count_lines_starting "$MOCKD/stdout" $'quoted check\tpull_request')" -eq 1 ]] \
+  && pass "T21d logical unquoted name is matched to check-run samples" || fail "T21d"
+
+# ---- T22: carriage returns inside accepted keys stay inside LF-delimited state --
+mkscene
+python3 - "$MOCKD" "$REQ" "$BND" <<'PY'
+import json, sys
+mockd, req_path, bnd_path = sys.argv[1:4]
+hostile = "evil\rrealcheck"
+open(req_path, "w", encoding="utf-8", newline="").write(hostile + "\nrealcheck\n")
+open(bnd_path, "w", encoding="utf-8", newline="").write(
+    hostile + "\t600\t600\t0.30\nrealcheck\t600\t600\t0.30\n"
+)
+payload = {"check_runs": [{
+    "name": hostile, "conclusion": "success", "check_suite": {"id": 9001},
+    "started_at": "2026-11-02T08:01:00Z", "completed_at": "2026-11-02T08:05:00Z",
+}]}
+open(mockd + "/checks_shap1.json", "w", encoding="utf-8").write(json.dumps(payload))
+PY
+seed_run pull_request 101 shap1 "2026-11-02T08:00:00Z" 9001
+run --print-report
+[[ "$RC" -eq 0 ]] && pass "T22a CR-bearing measured-name print-report scene exits 0" || fail "T22a (rc=$RC)"
+[[ "$(count_lines_starting "$MOCKD/stdout" $'realcheck\tpull_request')" -eq 0 ]] \
+  && pass "T22b CR cannot forge a sample for the suffix check name" || fail "T22b"
+[[ "$(count_lines_starting "$MOCKD/stdout" $'evil realcheck\tpull_request')" -eq 1 ]] \
+  && pass "T22c CR-bearing key remains one sanitized aggregate row" || fail "T22c"
+
+# ---- T23: locale-pinned trimming treats Unicode spaces as exact data -----------
+mkscene
+python3 - "$MOCKD" "$REQ" "$BND" <<'PY'
+import json, sys
+mockd, req_path, bnd_path = sys.argv[1:4]
+name = chr(0x2000) + "edge" + chr(0x2000)
+open(req_path, "w", encoding="utf-8").write(name + "\n")
+open(bnd_path, "w", encoding="utf-8").write(name + "\t600\t600\t0.30\n")
+payload = {"check_runs": [{
+    "name": name, "conclusion": "success", "check_suite": {"id": 9001},
+    "started_at": "2026-11-02T08:01:00Z", "completed_at": "2026-11-02T08:05:00Z",
+}]}
+open(mockd + "/checks_shap1.json", "w", encoding="utf-8").write(json.dumps(payload))
+PY
+seed_run pull_request 101 shap1 "2026-11-02T08:00:00Z" 9001
+old_lc="${LC_ALL-}"
+export LC_ALL=C.UTF-8
+run --print-report
+if [[ -n "$old_lc" ]]; then export LC_ALL="$old_lc"; else unset LC_ALL; fi
+[[ "$RC" -eq 0 ]] && pass "T23a U+2000 scene under caller UTF-8 locale exits 0" || fail "T23a (rc=$RC)"
+python3 - "$MOCKD/stdout" <<'PY'
+import sys
+data = open(sys.argv[1], "rb").read()
+prefix = (chr(0x2000) + "edge" + chr(0x2000) + "\tpull_request").encode("utf-8")
+sys.exit(0 if sum(1 for line in data.split(b"\n") if line.startswith(prefix)) == 1 else 1)
+PY
+[[ $? -eq 0 ]] \
+  && pass "T23b U+2000-wrapped name is measured as exact data regardless of caller locale" \
+  || fail "T23b"
+printf '# fixture required set\ntest\ne2e\ncla-check\n' > "$REQ"
+printf '# fixture bounds\ntest\t600\t600\t0.30\ne2e\t600\t600\t0.30\ncla-check\t600\t600\t0.30\n' > "$BND"
+
 # ---- T11: workflow contract ---------------------------------------------------
 [[ -s "$WF" ]] || fatal "workflow missing: $WF"
 wf="$(grep -vE '^[[:space:]]*#' "$WF")"
@@ -786,7 +898,7 @@ else
 fi
 
 echo; echo "PASS=$PASS FAIL=$FAIL TOTAL=$TOTAL"
-MIN_ASSERTIONS=75
+MIN_ASSERTIONS=88
 if [[ "$TOTAL" -lt "$MIN_ASSERTIONS" ]]; then
   printf 'FATAL: assertion floor breached (TOTAL=%s < %s)\n' "$TOTAL" "$MIN_ASSERTIONS" >&2; exit 2
 fi

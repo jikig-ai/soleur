@@ -80,6 +80,9 @@
 #         broken and must not read as green);
 #       78 refusing to run under xtrace (#7797 — the workflow binds a token).
 set -uo pipefail
+# Population/measurement keys must use the same byte-oriented whitespace grammar
+# as the pre-merge parity comparator, independent of the caller's locale.
+export LC_ALL=C
 
 case "$-" in
   *x*) printf '[FATAL] refusing to run under xtrace: this script holds a live GitHub token and -x would print it (see #7797)\n' >&2; exit 78 ;;
@@ -117,9 +120,10 @@ trap 'rm -rf "$WORK"' EXIT
 # become spaces (deletion can weld adjacent tokens). Stream mode preserves the
 # intentional newline/tab structure of reports and TSV rows; input validation
 # below rejects tabs inside check names so those structural tabs cannot be
-# confused with name content. Workflow-command mode additionally percent-encodes
-# `%`, CR, and LF: `%0A`/`%0D` are newline digraphs to the runner even when the
-# input contains no raw control byte.
+# confused with name content. Workflow-command mode is single-line display: CR
+# and LF flatten with the other control bytes, while `%` is percent-encoded
+# because `%0A`/`%0D` are newline digraphs to the runner even when the input
+# contains no raw control byte.
 cat > "$WORK/sanitize.py" <<'PY'
 import sys
 import unicodedata
@@ -130,8 +134,6 @@ text = raw.decode("utf-8", errors="replace")
 if mode == "stream":
     preserve = {chr(10), chr(9)}
 elif mode == "wfc":
-    preserve = {chr(13), chr(10)}
-elif mode == "value":
     preserve = set()
 else:
     sys.exit(2)
@@ -145,12 +147,11 @@ for ch in text:
         out.append(ch)
 result = "".join(out)
 if mode == "wfc":
-    result = result.replace("%", "%25").replace(chr(13), "%0D").replace(chr(10), "%0A")
+    result = result.replace("%", "%25")
 sys.stdout.buffer.write(result.encode("utf-8"))
 PY
 
 sanitize_wfc() { printf '%s' "$1" | python3 "$WORK/sanitize.py" wfc; }
-sanitize_value() { printf '%s' "$1" | python3 "$WORK/sanitize.py" value; }
 sanitize_to_file() {
   local src="$1" dst="$2"
   if ! python3 "$WORK/sanitize.py" stream <"$src" >"$dst"; then
@@ -169,8 +170,27 @@ sanitize_file() {
 
 # ---- (0) population: every non-comment row of the required-checks table ------
 [[ -f "$REQ_FILE" ]] || { echo "::error::required-checks population missing: $REQ_FILE" >&2; exit 3; }
-mapfile -t REQNAMES < <(awk '{ sub(/^[[:space:]]+/,""); sub(/[[:space:]]+$/,"");
-  if ($0 != "" && substr($0,1,1) != "#") print }' "$REQ_FILE")
+input_rc=0
+python3 -c 'import sys; d=open(sys.argv[1], "rb").read(); sys.exit(1 if b"\0" in d else (2 if d and not d.endswith(b"\n") else 0))' "$REQ_FILE" 2>/dev/null || input_rc=$?
+if [[ "$input_rc" -eq 1 ]]; then
+  echo "::error::required-checks population contains a NUL byte — shell measurement keys cannot represent it" >&2; exit 3
+fi
+if [[ "$input_rc" -ne 0 ]]; then
+  echo "::error::required-checks population has an unterminated final line — newline-terminate the SSOT row explicitly" >&2; exit 3
+fi
+mapfile -t REQNAMES < <(
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    [[ "$line" =~ ^[[:space:]]*# ]] && continue
+    line="${line#"${line%%[![:space:]]*}"}"
+    line="${line%"${line##*[![:space:]]}"}"
+    if [[ "$line" == \"*\" ]]; then
+      line="${line#\"}"
+      line="${line%\"}"
+    fi
+    [[ -z "$line" ]] && continue
+    printf '%s\n' "$line"
+  done < "$REQ_FILE"
+)
 [[ "${#REQNAMES[@]}" -gt 0 ]] || {
   echo "::error::$REQ_FILE derived an EMPTY required-check population — cannot establish the measured set; never a verdict" >&2; exit 3; }
 tabbed_names=()
@@ -184,16 +204,6 @@ if [[ "${#tabbed_names[@]}" -gt 0 ]]; then
   echo "::error::required-checks population contains a TAB in check name(s): $(sanitize_wfc "$tabbed_joined") — tab-separated measurement state cannot represent it" >&2
   exit 3
 fi
-printf '%s\n' "${REQNAMES[@]}" > "$WORK/reqnames.display.raw"
-sanitize_to_file "$WORK/reqnames.display.raw" "$WORK/reqnames.display.clean"
-mapfile -t REQNAME_CLEAN < "$WORK/reqnames.display.clean"
-[[ "${#REQNAME_CLEAN[@]}" -eq "${#REQNAMES[@]}" ]] || {
-  echo "::error::could not establish the sanitized required-name display population" >&2; exit 3; }
-declare -A REQSAN=()
-for ((i = 0; i < ${#REQNAMES[@]}; i++)); do
-  REQSAN["${REQNAMES[$i]}"]="${REQNAME_CLEAN[$i]}"
-done
-
 declare -A REQSET; for n in "${REQNAMES[@]}"; do REQSET["$n"]=1; done
 printf '%s\n' "${REQNAMES[@]}" | jq -Rn '[inputs]' > "$WORK/reqnames.json" || {
   echo "::error::could not build the required-name array" >&2; exit 3; }
@@ -224,7 +234,7 @@ while IFS= read -r line || [[ -n "$line" ]]; do
     echo "::error::duplicate bounds row for '$(sanitize_wfc "$bn")'" >&2; exit 3; fi
   if [[ ! "$f1" =~ ^[0-9]+$ || ! "$f2" =~ ^[0-9]+$ || ! "$f3" =~ ^[0-9]+(\.[0-9]+)?$ ]]; then
     echo "::error::malformed bounds row (unparsable number): $(sanitize_wfc "$bn")" >&2; exit 3; fi
-  if [[ "$f1" -eq 0 || "$f2" -eq 0 ]]; then
+  if [[ "$f1" =~ ^0+$ || "$f2" =~ ^0+$ ]]; then
     echo "::error::malformed bounds row (bound must be > 0): $(sanitize_wfc "$bn")" >&2; exit 3; fi
   # margin must be < 2: a margin >= 2 makes bound x (1+margin) vacuously
   # permissive — the breach arm can never fire on it.
@@ -257,7 +267,7 @@ for ev in pull_request merge_group; do
       "repos/$GH_REPO/actions/workflows/ci.yml/runs?event=$ev&status=success&per_page=$page_size" \
       --jq '.workflow_runs[] | [.id, (.check_suite_id // 0), .head_sha, .created_at] | @tsv' \
       2>"$WORK/err")" || {
-    echo "::error::workflow-runs list ($ev) failed: $(tail -1 "$WORK/err")" >&2; exit 3; }
+    echo "::error::workflow-runs list ($ev) failed: $(sanitize_wfc "$(tail -1 "$WORK/err")")" >&2; exit 3; }
   runs="$(head -n "$SAMPLE" <<<"$runs")"
   if [[ -z "$runs" ]]; then
     echo "::warning::no green $ev ci.yml runs in the window — surface contributes no samples" >&2
@@ -268,7 +278,7 @@ for ev in pull_request merge_group; do
     runs_seen=$((runs_seen + 1))
     SURF_RUNS[$ev]=$(( ${SURF_RUNS[$ev]:-0} + 1 ))
     checks="$(gh api --paginate "repos/$GH_REPO/commits/$sha/check-runs?per_page=100" 2>"$WORK/err")" || {
-      echo "::warning::check-runs for run $rid unreadable — skipped ($(tail -1 "$WORK/err"))" >&2
+      echo "::warning::check-runs for run $rid unreadable — skipped ($(sanitize_wfc "$(tail -1 "$WORK/err")"))" >&2
       fetch_fail=$((fetch_fail + 1)); continue; }
     # Per required name: prefer the check run in the sampled run's OWN check
     # suite; else the resolvable candidate nearest to the run's creation.
@@ -325,7 +335,7 @@ fi
 if ! python3 - "$WORK/samples.tsv" "$WORK/rows.tsv" <<'PY'; then
 import sys, math
 samples = {}
-for line in open(sys.argv[1]):
+for line in open(sys.argv[1], newline="\n"):
     p = line.rstrip("\n").split("\t")
     if len(p) != 4:
         continue
@@ -391,8 +401,7 @@ sentinel="${SENTINEL_PREFIX}drift=${set_sha} -->"
 
 fline() {
   local t n s mag; IFS=$'\t' read -r t n s mag <<<"$1"
-  local dn
-  if [[ -n "${REQSAN[$n]+x}" ]]; then dn="${REQSAN[$n]}"; else dn="$(sanitize_value "$n")"; fi
+  local dn="$n"
   case "$t" in
     breach)     printf -- "- breach: \`%s\` (\`%s\`) — %s\n" "$dn" "$s" "$mag" ;;
     unbound)    printf -- "- unbound: \`%s\` — %s\n" "$dn" "$mag" ;;
@@ -427,7 +436,7 @@ fline() {
   printf '| required check | surface | n | p50 (s) | p90 (s) | p90 dur (s) | bound (s) | goal (s) |\n'
   printf '|---|---|---|---|---|---|---|---|\n'
   for n in "${REQNAMES[@]}"; do
-    display_n="${REQSAN[$n]}"
+    display_n="$n"
     for ev in pull_request merge_group; do
       row="${ROW[$n|$ev]:-}"
       if [[ "$ev" == pull_request ]]; then goal=$GOAL_PR_S; else goal=$GOAL_MQ_S; fi
@@ -497,7 +506,7 @@ fi
 # by anyone else on this public repo is never adopted.
 ilist="$(gh issue list -R "$GH_REPO" --state open \
     --search "in:title \"$TRACKER_TITLE\"" --limit 20 --json number,title,author 2>"$WORK/err")" || {
-  echo "::error::tracker find failed: $(tail -1 "$WORK/err")" >&2; exit 3; }
+  echo "::error::tracker find failed: $(sanitize_wfc "$(tail -1 "$WORK/err")")" >&2; exit 3; }
 mapfile -t tracker_ids < <(printf '%s' "$ilist" | jq -r --arg t "$TRACKER_TITLE" '
     def bot: . == "github-actions" or . == "app/github-actions" or . == "github-actions[bot]";
     [.[] | select(.title == $t and ((.author.login // "") | bot)) | .number]

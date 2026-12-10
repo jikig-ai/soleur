@@ -66,13 +66,15 @@ because the watch already requires Python.
    a new committed-file parity block, tentatively `Test 13` because the suite
    currently ends at Test 12:
 
-   - derive the required-check population with the same semantics the watch
-     uses: trim leading/trailing whitespace, skip empty rows and rows whose
-     first trimmed character is `#`, preserve inline `#`, preserve interior
-     spaces, include CLA rows, and do **not** strip quotes. Implement this by
-     factoring the suite's existing shell parser into a raw-population helper
-     that `parse_ci_required` post-processes for canonical ruleset parity —
-     do not create a fourth divergent required-checks parser copy;
+   - derive the required-check population with the same logical-name semantics
+     the watch uses: trim leading/trailing whitespace, skip empty rows and
+     rows whose first trimmed character is `#`, preserve inline `#` and
+     interior spaces, strip the established simple surrounding-quote spelling
+     aid, and include CLA rows. Implement this by factoring the suite's
+     existing shell parser into a logical-population helper that
+     `parse_ci_required` post-processes only for the CLA exclusions in
+     canonical ruleset parity — do not create a fourth divergent
+     required-checks parser copy;
    - derive the bounds population from the first tab-separated column of
      non-comment, nonblank rows after the same trim semantics;
    - validate that each candidate bounds row is structurally a row the watch
@@ -123,10 +125,10 @@ because the watch already requires Python.
 
    - add one Python/`unicodedata`-backed sanitizing helper that maps Unicode
      general categories `Cc`, `Cf`, `Zl`, and `Zp` to spaces;
-   - use a workflow-command value form that additionally percent-encodes `%`
-     (so a literal `%0A`/`%0D` digraph cannot be decoded back into a forged
-     line break by the runner), a general single-value form, and a stream form
-     for multi-line report/comment/print-report output;
+   - use a workflow-command value form that flattens CR/LF with other control
+     bytes and additionally percent-encodes `%` (so a literal `%0A`/`%0D`
+     digraph cannot be decoded back into a forged line break by the runner),
+     plus a stream form for multi-line report/comment/print-report output;
    - reject tab-bearing required-check names at ingestion as cannot-establish:
      the watch's internal samples/findings representation is tab-separated, so
      a raw tab is structural corruption rather than a display character. This
@@ -172,30 +174,39 @@ after a measured green run. A text grep that the block exists is not enough.
 ### Parser semantics are security-relevant
 
 Do not reuse the existing `parse_ci_required` output unchanged. It correctly
-serves canonical-ruleset parity, but it excludes CLA rows and strips simple
-quotes. The wall-clock watch does neither when deriving its population. Factor
-the existing shell implementation into a raw-population helper, then let
-`parse_ci_required` apply its quote/CLA post-processing for the canonical
-tests. The raw helper is the comparator input, so the file still carries one
-required-checks parser implementation and Test 6 continues to pin the same
-leading-`#` invariant rather than a fourth divergent copy. That helper must be
-semantics-compatible with the watch's awk trim and leading-`#` rule:
+serves canonical-ruleset parity, but it excludes CLA rows. Factor the shell
+implementation into a logical-population helper, then let `parse_ci_required`
+apply only its CLA post-processing for the canonical tests. The logical helper
+is the comparator input, so the file still carries one required-checks parser
+implementation and Test 6 continues to pin the same leading-`#` invariant
+rather than a fourth divergent copy. The simple surrounding-quote form is not
+name data: `scripts/lint-bot-synthetic-completeness.sh` and the bot synthetic
+composite action both define it as an operator spelling aid and strip one
+pair before using the check name. The watch and comparator must use that same
+logical-name grammar. That helper must be semantics-compatible with the
+watch's trim, comment, and quote rules:
 
 - leading whitespace before `#` still makes a comment;
 - inline `#` is data, not a comment introducer;
 - multi-word names such as `skill-security-scan PR gate` remain intact;
 - trailing whitespace is ignored;
-- CLA rows remain in the population.
+- one simple surrounding double-quote pair is spelling syntax, not name data;
+- CLA rows remain in the population;
+- NUL bytes and an unterminated final row are rejected fail-closed because
+  shell keys cannot represent the former and consumers otherwise disagree on
+  the latter.
 
-Measured on this runner under `en_US.UTF-8`: bash/awk `[[:space:]]` trimming
-does **not** strip U+00A0, while Python `.strip()` does. The comparator must
-therefore implement POSIX trim explicitly as the six ASCII whitespace bytes
+The watch pins `LC_ALL=C` before parsing so bash/awk `[[:space:]]` trimming
+uses the same byte-oriented whitespace grammar in every caller locale. The
+comparator implements that trim explicitly as the six ASCII whitespace bytes
 (space, tab, LF, CR, VT, FF), never Python's broad Unicode `strip()`. Mutation
-fixtures must include a non-breaking-space-wrapped name so a Unicode-trimming
-comparator cannot silently equate it with the unwrapped name. Likewise, split
+fixtures must include Unicode-whitespace-wrapped names so a Unicode-trimming
+comparator cannot silently equate them with unwrapped names. Likewise, split
 TSV rows on ASCII `\n` only, never Python `splitlines()`: `splitlines()` also
 breaks on U+2028/U+2029 and would reinterpret hostile separators as row
 structure rather than preserving them inside the field the guard validates.
+The aggregation reader uses LF-only newline semantics for the same reason:
+a carriage return inside an accepted key is data, not a record boundary.
 
 ### Malformed rows fail closed
 
@@ -254,9 +265,11 @@ and the sentinel hash, preventing two distinct raw names from collapsing interna
 Workflow-command diagnostics need one more layer than ordinary display text:
 GitHub workflow commands percent-decode data values, so `%0A` and `%0D` are
 newline-injection digraphs even when the input carries no raw control byte.
-After category sanitization, percent-encode `%`, CR, and LF for `::error::` /
-`::warning::` interpolation. Ordinary report/comment/stdout display leaves `%`
-visible as text.
+After category sanitization, percent-encode `%` for `::error::` /
+`::warning::` interpolation. CR and LF flatten to spaces rather than being
+percent-encoded, because the runner decodes those escapes back into
+control-rendered annotation structure. Ordinary report/comment/stdout display
+leaves `%` visible as text.
 
 Tab-bearing required-check names are rejected at ingestion. The watch carries
 samples and findings through tab-separated files/fields; preserving output
@@ -354,7 +367,8 @@ Cut because they buy no asked property:
 - GitHub workflow-command escaping is not limited to raw control bytes: `%` is
   the escape introducer, so `%0A`/`%0D` text can decode into a newline inside
   an annotation. The workflow-command form must percent-encode `%` even though
-  `%` is ordinary visible text in report/comment output.
+  `%` is ordinary visible text in report/comment output; raw CR/LF are
+  flattened instead of transported as decodable escapes.
 - Community discovery found generic check-name-parity guidance, but no reusable
   artifact that understands this repo's two bespoke files, CLA split, parser
   semantics, shard machinery, or mutation-test requirements. A repo-local test
@@ -576,14 +590,14 @@ inputs are internal comparison state, not emit sites.
 - Add `BOUNDS_FILE="scripts/required-check-wallclock-bounds.tsv"` as the simple
   repo-relative operand spelling and run the terminal comparison from the
   repository root; do not spell the real operand as `$REPO_ROOT/...`.
-- Factor the suite parser into a raw-population helper while preserving
-  `parse_ci_required`'s canonical quote/CLA post-processing and Test 6's
+- Factor the suite parser into a logical-population helper while preserving
+  `parse_ci_required`'s canonical CLA post-processing and Test 6's
   leading-comment invariant.
 - Write the Python comparator once into the suite scratch directory. It reads
   a normalized required-name file plus the TSV, performs exact ASCII-LF/TSV
   parsing, structural validation, duplicate detection, bidirectional set
   comparison, all-offender diagnostics, and non-vacuous population checks.
-- Add a small shell fixture wrapper that runs the raw required-population
+- Add a small shell fixture wrapper that runs the logical required-population
   parser into a scratch file before invoking that comparator; do not duplicate
   the comparator logic for fixtures.
 - Wire the real committed-file assertion without the wrapper hiding the edge:
@@ -660,8 +674,9 @@ No planned edits: `.github/workflows/*`, `scripts/test-all.sh`,
 - [ ] Hostile U+2028/U+2029, control-byte, invalid non-UTF-8, and bidi/format
       fixtures cannot be found in covered watch stdout/stderr/body/comment output;
       ordinary visible text remains readable.
-- [ ] `%0A`/`%0D` text is percent-encoded in workflow-command diagnostics, while
-      ordinary `%` remains readable in non-workflow-command report output.
+- [ ] `%0A`/`%0D` text is percent-encoded in workflow-command diagnostics,
+      raw CR/LF flatten there, and ordinary `%` remains readable in
+      non-workflow-command report output.
 - [ ] A tab-bearing required-check fixture exits cannot-establish before it can
       corrupt the watch's tab-separated samples/findings representation, and the
       diagnostic itself is sanitized.
@@ -825,7 +840,8 @@ claimed as independent subagent runs).
 - Added workflow-command percent-escape handling: `%0A`/`%0D` are injection
   digraphs even when the input contains no raw control byte, so `::error::` /
   `::warning::` interpolation must percent-encode `%` after Unicode-category
-  sanitization.
+  sanitization. CR/LF themselves flatten to spaces rather than being carried
+  as runner-decodable escapes.
 - Closed a structural representation gap: tab-bearing required names are now
   rejected at ingestion because the watch carries samples/findings through
   tab-separated state. This lets output sanitization preserve intentional

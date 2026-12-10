@@ -14,7 +14,7 @@ PR: #13920
       `plugins/soleur/test/required-checks-canonical-parity.test.sh` before the comparator,
       insofar as the suite structure permits, and factor the existing shell parser so
       `parse_ci_required` applies canonical quote/CLA post-processing to a raw
-      watch-compatible population helper.
+      watch-compatible logical-population helper.
 - [x] 1.3 Add hostile-byte expectations to `scripts/watch-wallclock-p90-11774.test.sh`
       before editing the watch script: U+2028/U+2029, bidi/format bytes, ESC/CR,
       invalid non-UTF-8 bytes, `%0A`/`%0D`, raw-tab ingestion, and ordinary
@@ -28,7 +28,7 @@ PR: #13920
       repo-relative operand spelling and run the terminal comparison from the repository
       root; do not spell the real operand as `$REPO_ROOT/...`.
 - [x] 2.2 Write the Python comparator once into the suite scratch directory. For fixture
-      calls, normalize the required population with the shell raw-population helper before
+      calls, normalize the required population with the shell logical-population helper before
       invoking it; for the real committed-file assertion, normalize `$CONFIG_FILE` to a
       scratch file, keep `cd "$REPO_ROOT"` off the `python3` line, and invoke
       `python3 "$PARITY_COMPARATOR" "$REAL_REQUIRED_NORMALIZED" "$BOUNDS_FILE"`,
@@ -36,7 +36,8 @@ PR: #13920
 - [x] 2.3 Parse the populations with watch-compatible semantics: trim outer POSIX
       `[[:space:]]` whitespace (not Unicode `.strip()`), skip blank and leading-`#` rows,
       preserve inline `#` and interior spaces, include CLA rows, split records only on
-      ASCII LF, and do not strip quotes.
+      ASCII LF, strip the established simple surrounding-quote spelling aid,
+      pin byte-oriented locale semantics, and reject NUL/unterminated input.
 - [x] 2.4 Validate bounds rows structurally: exactly four tab-separated fields, numeric
       positive PR/MQ bounds, numeric `margin_frac < 2`, no empty key, no duplicates.
 - [x] 2.5 Compare both directions as sets; report every required-only and bounds-only
@@ -45,8 +46,9 @@ PR: #13920
       two simultaneous offenders, malformed arity/numbers/margin/duplicates, empty
       populations, duplicate required rows, tab-bearing required names, and positive
       controls for row order, blank lines, comments, inline `#`, interior spaces,
-      CLA inclusion, quote preservation, and byte-constructed U+00A0 whitespace
-      trim parity.
+      CLA inclusion, quote-as-syntax normalization, malformed empty-key/comment-shaped
+      rows, NUL/unterminated input, hostile comparator diagnostics, and
+      byte-constructed Unicode-whitespace trim parity.
 
 ## Phase 3 — wallclock-watch output hardening
 
@@ -54,8 +56,8 @@ PR: #13920
       `scripts/watch-wallclock-p90-11774.sh` mapping `Cc`, `Cf`, `Zl`, and `Zp` to spaces;
       use explicit UTF-8 binary input/output streams with replacement decoding so
       invalid non-UTF-8 bytes cannot round-trip through surrogateescape.
-- [x] 3.2 Provide distinct workflow-command, single-value, and stream forms; the
-      workflow-command form additionally percent-encodes `%`, CR, and LF.
+- [x] 3.2 Provide distinct workflow-command and stream forms; the workflow-command
+      form flattens CR/LF with other control bytes and additionally percent-encodes `%`.
 - [x] 3.3 Reject tab-bearing required-check names at ingestion before tab-separated
       samples/findings state is built; sanitize the cannot-establish diagnostic itself.
 - [x] 3.4 Sweep every enumerated emit site: malformed-row whole-line/key/number
@@ -72,7 +74,7 @@ PR: #13920
       selected bit `1` without editing `scripts/lib/test-affected-paths.sh`; if it
       cannot, reassess the collision-sensitive index edit before proceeding.
 - [x] 4.2 Measure the green canonical-parity assertion count and update
-      `print_results` to the measured new floor (`191`).
+      `print_results` to the measured new floor (`200`).
 - [x] 4.3 Run `bash -n` on both edited shell files.
 - [x] 4.4 Run both targeted suites green and quote exact pass/fail counts.
 - [x] 4.5 Run the affected-test verification command and record the selection receipt.

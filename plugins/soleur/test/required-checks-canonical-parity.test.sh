@@ -90,30 +90,42 @@ echo ""
 
 # --- Shared parsers -------------------------------------------------------
 
-# Parse required-checks.txt with the SAME leading-`#`-only comment rule the
-# lint, the action, and the wallclock watch use. Emits one raw required-check
-# name per line: quotes are data here, and CLA rows remain in the population.
+# Parse required-checks.txt with the SAME leading-`#`-only comment and
+# quote-as-syntax rules the lint, the action, and the wallclock watch use.
+# Emits one logical required-check name per line; CLA rows remain in the
+# population for the wallclock comparator.
 parse_required_population() {
   local file="$1" line
+  input_rc=0
+  python3 -c 'import sys; d=open(sys.argv[1], "rb").read(); sys.exit(1 if b"\0" in d else (2 if d and not d.endswith(b"\n") else 0))' "$file" 2>/dev/null || input_rc=$?
+  if [[ "$input_rc" -eq 1 ]]; then
+    echo "required-checks population contains a NUL byte — cannot represent it in shell keys" >&2
+    return 2
+  fi
+  if [[ "$input_rc" -ne 0 ]]; then
+    echo "required-checks population has an unterminated final line — newline-terminate the SSOT row explicitly" >&2
+    return 2
+  fi
   while IFS= read -r line || [[ -n "$line" ]]; do
     [[ "$line" =~ ^[[:space:]]*# ]] && continue
     line="${line#"${line%%[![:space:]]*}"}"
     line="${line%"${line##*[![:space:]]}"}"
+    if [[ "$line" == \"*\" ]]; then
+      line="${line#\"}"
+      line="${line%\"}"
+    fi
     [[ -z "$line" ]] && continue
     printf '%s\n' "$line"
   done < "$file"
 }
 
-# Apply the canonical-ruleset post-processing to that raw population: strip the
-# simple quote form used by the ruleset JSON comparison, then drop the CLA set.
-# Kept in sync with scripts/lint-bot-synthetic-completeness.sh.
+# Apply the canonical-ruleset post-processing to that logical population:
+# drop the CLA set. Quote handling belongs to the shared population parser and
+# is intentionally not repeated here. Kept in sync with
+# scripts/lint-bot-synthetic-completeness.sh.
 parse_ci_required() {
   local file="$1" line c skip
   while IFS= read -r line; do
-    if [[ "$line" == \"*\" ]]; then
-      line="${line#\"}"
-      line="${line%\"}"
-    fi
     [[ -z "$line" ]] && continue
     skip=false
     for c in "${CLA_EXCLUDE[@]}"; do
@@ -1658,9 +1670,12 @@ def parse_bounds(path):
     margin_re = re.compile(r"^[0-9]+(\.[0-9]+)?$")
     for lineno, raw in enumerate(read_lines(path, "bounds TSV"), 1):
         probe = trim(raw)
-        if not probe or probe.startswith("#"):
+        if not probe:
             continue
         fields = raw.split("\t")
+        first = trim(fields[0])
+        if first.startswith("#"):
+            continue
         if len(fields) != 4:
             errors.append("malformed bounds line %d: exactly 4 columns required" % lineno)
             continue
@@ -1765,7 +1780,7 @@ fi
 
 # Compact fixture base. It deliberately exercises the parser's positive
 # controls in the base files: interior spaces, inline `#`, CLA inclusion, and
-# quotes that must remain part of the name.
+# the established quote-as-syntax form (the logical check name is unquoted).
 cat > "$TMP/wreq-base.txt" <<'EOF'
 # fixture required population
 alpha check
@@ -1779,7 +1794,7 @@ cat > "$TMP/wbnd-base.tsv" <<'EOF'
 alpha check	600	600	0.30
 multi word #hash	600	600	0.30
 cla-check	600	600	0.30
-"quoted name"	600	600	0.30
+quoted name	600	600	0.30
 zeta	600	600	0.30
 EOF
 
@@ -1798,7 +1813,7 @@ assert_contains "$positive_out" "PARITY_OK required=5 bounds=5" "(13e) positive-
   printf '# leading comment\n\n'
   printf 'zeta\t600\t600\t0.30\n'
   printf '   # leading-whitespace comment\n'
-  printf '"quoted name"\t600\t600\t0.30\n'
+  printf 'quoted name\t600\t600\t0.30\n'
   printf 'cla-check\t600\t600\t0.30\n'
   printf 'multi word #hash\t600\t600\t0.30\n'
   printf 'alpha check\t600\t600\t0.30\n\n'
@@ -1826,13 +1841,23 @@ assert_parity_red "(13k) two-direction drift exits red" "$TMP/wreq-two.txt" "$TM
 assert_contains "$PARITY_OUT" "required-only: z-required-one" "(13l) first simultaneous offender is reported"
 assert_contains "$PARITY_OUT" "bounds-only: z-bound-two" "(13m) second simultaneous offender is reported"
 
-# Quote preservation: an unquoted bounds row must not match a quoted required
-# row through the canonical-parity helper's quote-stripping semantics.
+# Quote syntax: the simple surrounding-quote form in required-checks.txt is an
+# operator spelling aid, not part of the logical check-run name. It must match
+# the unquoted TSV key; a literally quoted TSV key remains drift.
 printf '"quoted name"\n' > "$TMP/wreq-quoted.txt"
 printf 'quoted name\t600\t600\t0.30\n' > "$TMP/wbnd-unquoted.tsv"
-assert_parity_red "(13n) quote-stripping drift exits red" "$TMP/wreq-quoted.txt" "$TMP/wbnd-unquoted.tsv"
-assert_contains "$PARITY_OUT" 'required-only: "quoted name"' "(13o) quoted required row is named exactly"
-assert_contains "$PARITY_OUT" "bounds-only: quoted name" "(13p) unquoted bounds row is named exactly"
+quote_out=""
+if quote_out=$(wallclock_required_bounds_parity "$TMP/wreq-quoted.txt" "$TMP/wbnd-unquoted.tsv" 2>&1); then
+  echo "  PASS: (13n) quoted required row matches its unquoted logical bounds key"
+  PASS=$((PASS + 1))
+else
+  echo "  FAIL: (13n) quote-as-syntax pairing should be green: $quote_out"
+  FAIL=$((FAIL + 1))
+fi
+assert_contains "$quote_out" "PARITY_OK required=1 bounds=1" "(13o) quote-as-syntax positive-control count is exact"
+printf '"quoted name"\t600\t600\t0.30\n' > "$TMP/wbnd-quoted.tsv"
+printf 'quoted name\n' > "$TMP/wreq-unquoted.txt"
+assert_parity_red "(13p) literal quoted bounds key exits red" "$TMP/wreq-unquoted.txt" "$TMP/wbnd-quoted.tsv"
 
 # Structural failures fail closed; none may be silently skipped as a matching row.
 printf 'alpha check\t600\t600\n' > "$TMP/wbnd-arity.tsv"
@@ -1871,6 +1896,12 @@ printf '\t600\t600\t0.30\n' > "$TMP/wbnd-empty-key.tsv"
 assert_parity_red "(13ag) empty bounds key exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-empty-key.tsv"
 assert_contains "$PARITY_OUT" "empty check_name" "(13ah) empty bounds key is diagnosed"
 
+# A leading empty first column is structural data, not a comment leader, even
+# when the second column starts with # after whole-line trimming.
+printf '\t#junk\t600\t0.30\n' > "$TMP/wbnd-empty-comment-key.tsv"
+assert_parity_red "(13aq) empty-key comment-shaped bounds row exits red" "$TMP/wreq-base.txt" "$TMP/wbnd-empty-comment-key.tsv"
+assert_contains "$PARITY_OUT" "empty check_name" "(13ar) empty-key comment-shaped row is diagnosed"
+
 # Byte-constructed U+00A0 is not POSIX [[:space:]]. Wrapping on both sides is
 # exact data and passes; wrapping on only one side must remain a mismatch.
 python3 - "$TMP" <<'PY'
@@ -1897,6 +1928,17 @@ printf 'bad\tname\n' > "$TMP/wreq-tabbed.txt"
 assert_parity_red "(13al) tab-bearing required name exits red" "$TMP/wreq-tabbed.txt" "$TMP/wbnd-base.tsv"
 assert_contains "$PARITY_OUT" "tab in check name" "(13am) tab-bearing required name is diagnosed"
 
+python3 - "$TMP/wreq-nul.txt" <<'PYFIX'
+import sys
+open(sys.argv[1], "wb").write(b"ab\x00cd\n")
+PYFIX
+assert_parity_red "(13as) NUL-bearing required input exits red" "$TMP/wreq-nul.txt" "$TMP/wbnd-base.tsv"
+assert_contains "$PARITY_OUT" "NUL" "(13at) NUL-bearing required input is diagnosed"
+
+printf 'alpha check' > "$TMP/wreq-unterminated.txt"
+assert_parity_red "(13au) unterminated final required row exits red" "$TMP/wreq-unterminated.txt" "$TMP/wbnd-base.tsv"
+assert_contains "$PARITY_OUT" "unterminated final line" "(13av) unterminated final row is diagnosed"
+
 # Comparator diagnostics are CI-log output too: offender names must not carry
 # line-separator, bidi, or terminal-control bytes into that log merely because
 # the parity guard is doing its job and failing red.
@@ -1921,4 +1963,4 @@ assert_contains "$PARITY_OUT" "required-only: z  unbound" "(13ap) sanitized host
 
 echo ""
 
-print_results 194
+print_results 200
