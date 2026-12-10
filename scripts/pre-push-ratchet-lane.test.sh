@@ -1994,7 +1994,11 @@ ASSERTED=$((ASSERTED + 1))
 # L27 (TD-3, ESC-6): the diff-read hardening is pinned by reading the shipped script, comment-stripped: every
 # `git ... diff -U0` read of added lines carries --literal-pathspecs --text --no-ext-diff --no-textconv, every grep
 # over diff text is `grep -a` under LC_ALL=C, and the read-error arms exist. Dropping any one reds its row.
-LANE_RAW="$(sed -n '/^pipe_guard_reason() {/,/^# __MERGE_BLOCK_BEGIN__$/p' "$SUT" | grep -vE '^[[:space:]]*#' || true)"
+# Whole-line comments are dropped first, then each line loses everything after an UNQUOTED ` #` (a trailing comment
+# naming the flags, a grep or an error token must not satisfy a pin). The awk tracks single/double quote state and
+# backslash escapes; a `#` that is quoted or not preceded by whitespace (`$#`, `${#x}`, `*#'`) is kept.
+_L27_STRIP='{o="";q="";n=length($0);for(i=1;i<=n;i++){c=substr($0,i,1);if(q==""){if(c=="\\"){o=o c substr($0,i+1,1);i++;continue}if(c=="\047"||c=="\042"){q=c}else if(c=="#"&&i>1&&substr($0,i-1,1)~/[ \t]/){break}}else{if(q=="\042"&&c=="\\"){o=o c substr($0,i+1,1);i++;continue}if(c==q){q=""}}o=o c}print o}'
+LANE_RAW="$(sed -n '/^pipe_guard_reason() {/,/^# __MERGE_BLOCK_BEGIN__$/p' "$SUT" | grep -vE '^[[:space:]]*#' | awk "$_L27_STRIP" || true)"
 LANE_DIFFS="$(grep -E 'diff -U0' <<<"$LANE_RAW" || true)"
 LANE_ND="$(grep -c . <<<"$LANE_DIFFS" || true)"
 LANE_GREPS="$(grep -E '(^|[^A-Za-z0-9_])grep ' <<<"$LANE_RAW" | grep -v 'baselines\.txt' || true)"
@@ -2034,6 +2038,45 @@ if [[ "$_ne1" -ge 3 && "$_ne2" -ge 3 ]]; then
   pass "arm 26 L27: each added-line read fires on a failed diff, a failed write and a grep error (stub-diff-error x$_ne1, kb-diff-error x$_ne2)"
 else
   fail "arm 26 L27: read-error arms dropped: stub-diff-error x$_ne1 (want >= 3), kb-diff-error x$_ne2 (want >= 3)"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# L28 (TD2-2): the read-error arms are exercised, not counted. A PATH-shadowed `grep` execs the real grep except
+# when its last operand ends in /pdiff.txt (pipe-guard modified-suite read) or /bdiff.txt (kb arm read), where it
+# exits 2 (an unreadable file). Each member must then FIRE with stub-diff-error: / kb-diff-error: (a read error never
+# reads as "no trigger"); the unshadowed run of the same fixture is the twin and fires with its real trigger. This
+# also pins the first-stage `|| [[ $? -eq 1 ]]` discrimination (rc 2 is an error, rc 1 is no match).
+_RG="$(command -v grep)"
+a26_shadow() { # a26_shadow <dir> <suffix> — a grep wrapper failing rc 2 on a file operand ending <suffix>
+  mkdir -p "$1"
+  stub "$1/grep" 'last="${!#}"' "case \"\$last\" in */$2) exit 2 ;; esac" "exec $_RG \"\$@\""
+}
+a26_build a26l28a 'app:mod.test.sh:FN'
+a26_members
+a26_shadow "$FD/shadow-pd" pdiff.txt
+run_lane "$F" "$FD/members.txt" "PATH=$FD/shadow-pd:$PATH"
+_l28a_rc=$LANE_RC; _l28a_ok=0
+if [[ $_l28a_rc -eq 1 ]] && a26_fired 'stub-diff-error:scripts/mod\.test\.sh'; then _l28a_ok=1; fi
+run_lane "$F" "$FD/members.txt"
+if [[ $_l28a_ok -eq 1 && $LANE_RC -eq 1 ]] && a26_fired 'stubbed-verb:scripts/mod\.test\.sh'; then
+  pass "arm 26 L28a: a grep error (rc 2) reading pdiff.txt fires grep-q-pipe-guard as stub-diff-error (twin without the shadow fires stubbed-verb)"
+else
+  fail "arm 26 L28a: shadowed rc=$_l28a_rc ok=$_l28a_ok; twin rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+a26_build a26l28b 'app:mod.test.sh:KB'
+a26_members
+a26_shadow "$FD/shadow-bd" bdiff.txt
+run_lane "$F" "$FD/members.txt" "PATH=$FD/shadow-bd:$PATH"
+_l28b_rc=$LANE_RC; _l28b_ok=0
+if [[ $_l28b_rc -eq 1 ]] \
+   && grep -qE 'member=test-affected-kb-consumers tier=conditional verdict=RED seconds=[0-9]+ trigger=kb-diff-error:scripts/mod\.test\.sh' "$LANE_OUT"; then _l28b_ok=1; fi
+run_lane "$F" "$FD/members.txt"
+if [[ $_l28b_ok -eq 1 && $LANE_RC -eq 1 ]] \
+   && grep -qE 'member=test-affected-kb-consumers tier=conditional verdict=RED seconds=[0-9]+ trigger=kb-reading-suite:scripts/mod\.test\.sh' "$LANE_OUT"; then
+  pass "arm 26 L28b: a grep error (rc 2) reading bdiff.txt fires test-affected-kb-consumers as kb-diff-error (twin without the shadow fires kb-reading-suite)"
+else
+  fail "arm 26 L28b: shadowed rc=$_l28b_rc ok=$_l28b_ok; twin rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
 fi
 ASSERTED=$((ASSERTED + 1))
 
@@ -2140,12 +2183,12 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
 # counts ASSERTED (call-site increments), not pass/fail, so a verdict-helper
 # mutation cannot satisfy it.
-# 175 = the exact dynamic count of ASSERTED increments: 82 straight-line call sites + 3 x 16 (the three
+# 177 = the exact dynamic count of ASSERTED increments: 82 straight-line call sites + 3 x 16 (the three
 # member-table parity loops, one per shipped member row) + 2 (the arm 25 argv pair loop) + 8 (the L27 static
 # pins: one loop site run over 4 flags, plus the read count, the grep -a pin, the LC_ALL=C pin and the
-# read-error-arm pin) + 35 (Arm 26 table rows: the 34 before L18d plus l18d). Recount when a row, loop or
+# read-error-arm pin) + 35 (Arm 26 table rows: the 34 before L18d plus l18d) + 2 (L28a/L28b: the PATH-shadowed grep read-error rows). Recount when a row, loop or
 # the shipped member count changes.
-MIN_ASSERTED=175
+MIN_ASSERTED=177
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2

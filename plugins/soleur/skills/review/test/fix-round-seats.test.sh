@@ -568,10 +568,22 @@ assert "G10: a bare lens name and its agent id in the clause are one seat (seat-
 chk 'none' --expect-count 999999
 assert "G7: --expect-count 999999 (6 digits) is accepted, so narrowing the cap reds here" '[[ "$RC" -eq 1 && "$OUT" == "bad: count=0 expected=999999" ]]' "rc=$RC out=$OUT"
 # Pattern Q4: no bash-4-only construct on the fence path (the fence runs on the operator's shell; macOS ships bash 3.2).
-# Comment-stripped, so a comment naming a construct does not count.
+# Scanned: review-seats-token.sh, emit-review-trailer.sh and the format-parse fence of review-evidence-comment.md (the block that
+# actually runs on the operator's shell). Comment-stripped, so a comment naming a construct does not count. This is a static
+# pin: bash 3.2 itself is not run here. The case-modification family is anchored on a parameter name so `${v:-a,b}`, `${#x}`,
+# `${x//a/b}` and `${x:+--n "$N"}` do not match; `${x,,}` `${x^^}` `${x,}` `${x^}` and the pattern forms `${x,,[A-Z]}` do.
+_B4_RE='\$\{!?[A-Za-z_][A-Za-z_0-9]*(\[[^]]*\])?(,,|\^\^|,|\^)|declare -A|local -A|mapfile|readarray|;;&|;&|\|&'
+_FENCE_MD="${DIR}/../references/review-evidence-comment.md"
+_b4_fence=$(awk '/<!-- review-evidence-format-parse:start -->/{f=1;next} /<!-- review-evidence-format-parse:end -->/{f=0} f && !/^```/' "$_FENCE_MD" 2>/dev/null)
 # shellcheck disable=SC2034  # consumed via `eval "$condition"` in assert()
-_b4=$(grep -vE '^[[:space:]]*#' "$GEN" "$SUT" "$(dirname "$GEN")/emit-review-trailer.sh" | grep -E '\$\{[A-Za-z_0-9]+(,,|\^\^|,|\^)\}|declare -A|local -A|mapfile|readarray|;;&|;&|\|&' || true)
-assert "Q4: the fence-path scripts hold no bash-4-only construct (\${x,,}, \${x^^}, declare -A, mapfile, readarray, ;&, |&)" '[[ -z "$_b4" ]]' "found=$_b4"
+_b4=$({ grep -vE '^[[:space:]]*#' "$GEN" "$SUT" "$(dirname "$GEN")/emit-review-trailer.sh"; printf '%s\n' "$_b4_fence" | grep -vE '^[[:space:]]*#'; } | grep -E "$_B4_RE" || true)
+assert "Q4: the fence-path scripts and the parse fence hold no bash-4-only construct (case modification \${x,,} \${x^^} \${x,} \${x^} and pattern forms, declare -A, mapfile, readarray, ;&, ;;&, |&)" '[[ -z "$_b4" ]]' "found=$_b4"
+# shellcheck disable=SC2034  # consumed via `eval "$condition"` in assert()
+_q4pos=$(printf '%s\n' 'a=${TR,,}' 'a=${x^^}' 'a=${x,}' 'a=${x^}' 'a=${x,,[A-Z]}' 'a=${arr[@],,}' 'declare -A m' 'mapfile -t a' ';;&' | grep -cE "$_B4_RE" || true)
+# shellcheck disable=SC2034  # consumed via `eval "$condition"` in assert()
+_q4neg=$(printf '%s\n' 'a=${v:-x}' 'a=${#x}' 'a=${x//a/b}' 'a=${N:+--expect-count "$N"}' 'a=${SR#bad: }' 'a=${CID:-none}' 'a=${x:-a,b}' | grep -cE "$_B4_RE" || true)
+assert "Q4: the construct regex matches all 9 bash-4 spellings, none of the 7 legitimate \${...} forms, and the parse fence was extracted (non-empty)" \
+  '[[ "$_q4pos" -eq 9 && "$_q4neg" -eq 0 && -n "$_b4_fence" ]]' "pos=$_q4pos neg=$_q4neg fence_len=${#_b4_fence}"
 run g10d --print-registry
 assert "G10: no allow-listed seat is in --print-registry" \
   '! grep -qxE "nextjs-react|observability-coverage-reviewer|legal-compliance-auditor" <<<"$OUT"' "out=$OUT"
@@ -588,8 +600,9 @@ fi
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ───────────
 # 38 on main + 25 ARM 15 (TypeScript) rows + 105 ARM 16/17 (registry accessors, seats generator and --check) rows
 # + 2 G11 stderr hints (field to drop it from; the second-pass pointer) + 4 G11 colon/dot/dash --missing forms + 8 G11 --missing forms + 1 G7 7-digit --expect-count + 7 G10 lens-id rows (2 x 2, duplicate, non-lens id, hint)
-# + 9 escalation rows (LENS parity, soleur:nextjs-react x2, two non-soleur prefixes, clause id ok / seat-in-both, 6-digit --expect-count, Q4 bash-4 sweep) = 199.
-FIXSEATS_MIN_ASSERTIONS=199
+# + 9 escalation rows (LENS parity, soleur:nextjs-react x2, two non-soleur prefixes, clause id ok / seat-in-both, 6-digit --expect-count, Q4 bash-4 sweep) = 199
+# + 1 Q4b regex corpus row (9 positive / 7 negative forms, fence extracted) = 200.
+FIXSEATS_MIN_ASSERTIONS=200
 if (( CASES < FIXSEATS_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$FIXSEATS_MIN_ASSERTIONS" >&2
