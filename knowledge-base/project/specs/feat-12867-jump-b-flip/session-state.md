@@ -31,6 +31,25 @@ head: 4f10f49310
   `$host` in a shell test; no nginx here). Errors: semgrep timeouts on 4 files and a syntax
   error on scripts/test-all.sh (the #13781 class).
 
+- 2026-12-10 (resume): #13888 merged as ae0fb4d057; `origin/main` (22cb0b735a) merged into the
+  branch at 9462c7528d with no conflicts and pushed (pre-push secret scan CLEAN). The scan gate now
+  parses the custom rules (`rules=220`) but still refuses, for two reasons outside this diff:
+  worktree copy `refuse files=12 rules=220 findings=90 scanned=10 unscannable=1` on
+  `scripts/test-all.sh:0 unscannable-timeout-high-load` (twice; #13681, also on main), and the same
+  run minus test-all.sh is `ok files=11 rules=220 findings=90 unscannable=0`; plugin-root copy
+  `refuse rules=0` because the root checkout is detached at ae1bb0f433, before #13888. Sent to the
+  CTO agent for a ruling.
+
+- Ruled by CTO agent, 2026-12-10: proceed to the review panel. The test-all.sh refusal is #13681
+  (pre-existing; the hunk is a 3-line `run_suite` registration; compensating check `bash -n
+  scripts/test-all.sh` rc=0), so the range is NOT SAST-clean. The plugin-root receipt is replaced by a
+  trusted copy from a detached `origin/main` scratch worktree, because the root is stale (#13904).
+  Not to be done: advancing the shared root checkout. Trusted copy at 22cb0b735a: full range `refuse
+  files=12 rules=220 findings=90 scanned=10 unscannable=1` (test-all.sh only); 27 paths `ok files=11
+  rules=220 findings=90 scanned=10 unscannable=0`, with finding rows identical to the checked-out
+  copy. Comments posted on #13681 and #13904. Every fix round repeats both receipts on that round's
+  path list; if the two copies ever differ, hold.
+
 ## Resume
 
 1. After #13888 merges: merge `origin/main` into this branch, re-run the scan gate on
