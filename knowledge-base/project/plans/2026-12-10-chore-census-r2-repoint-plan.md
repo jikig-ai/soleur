@@ -11,6 +11,35 @@ closes: none (Ref #13623; the issue closes only after R2-O4 itself)
 
 # chore(runbook): repoint the old-login census R2 read to soleur-r2-account-tokens/prd
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-10 (proportionate pass for a runbook-only change: halt gates plus targeted verification,
+no broad agent fan-out).
+**Sections enhanced:** Scope Check (rewritten to the Ask Mapping / Provenance / Split Assessment schema), Acceptance
+Criteria (AC1/AC2 dry-run), Research Insights (negative-claim and citation checks).
+
+### Key Improvements
+
+1. `## Scope Check` now follows the deepen-plan 4.12 schema. All 10 asks are mapped. The one `inferred` item (the
+   8209 amendment) carries its justification.
+2. AC1/AC2 were dry-run against a simulated edit of the runbook (the sed form of Files to Edit 1). Results: the
+   precondition literal count goes 1 → 0, and each of the three new-line greps prints `1`.
+3. Negative claims were checked. The fence assigns `r2` only at its init and the one `case "$at"` arm. No suite pins
+   the census lines: the only `CF_API_TOKEN_R2 is` hit in tests is an unrelated pass label in
+   `scripts/check-cloudflare-token-drift.test.sh`.
+
+### Gate results
+
+- 4.6 User-Brand Impact: pass (threshold `none`, no sensitive path, scope-out reason present).
+- 4.7 Observability: skipped (every Files-to-Edit path is under `knowledge-base/`).
+- 4.8 PAT: no match. 4.9 UI wireframe: not applicable. 4.10 Encryption: no store or connection. 4.13 Task design:
+  no new autonomous task.
+- 4.11 Guard Contract: `lint-guard-contract.py` green. The Assembly names the chokepoint (the `case "$at"` arm), not
+  members.
+- 4.12 Scope Check: one unfenced section, all subsections present, `Recommendation: single PR`.
+- Citations checked live: #13873 OPEN (this PR), #13788 MERGED, #13623 OPEN, #13199 OPEN, #13085 OPEN,
+  #12931 OPEN. No AGENTS rule IDs are cited.
+
 ## Overview
 
 The section 9 census in `knowledge-base/engineering/operations/runbooks/cloudflare-old-login-token-remint.md`
@@ -208,19 +237,38 @@ write, no revoke.
 
 ## Scope Check
 
-| Ask (from the brief) | Mapped to | Provenance |
-|---|---|---|
-| Repoint the census R2 read to `soleur-r2-account-tokens/prd` | Files to Edit 1 (arm, assertion) | explicit |
-| Verify the exact key names (names only) | Research Reconciliation row 2 | explicit |
-| Retire as an alternative if the CTO rules it redundant | Decisions (CTO ruled repoint) | explicit |
-| Census must pass after R2-O4; a missing broad key must not fail | Phase 2 step 3 worlds | explicit |
-| Check whether `r2_o4_precondition` greps this runbook, and make it pass | Research Reconciliation row 5; Phase 2 step 4 | explicit |
-| Check for a `case "$seen"` assertion | Files to Edit 1 (new `seen` line) | explicit (parent context) |
-| Check tests or a P5 floor that pin the block | Research Reconciliation row 4; Phase 2 step 5 | explicit (parent context) |
-| Update the R2 bullet and inventory rows | Files to Edit 1 | explicit |
-| 8209 R2-O4 row amendment | Files to Edit 2 | inferred: the row says the census reader "stays open", which this PR falsifies. A stale gate document misleads the R2-O4 operator. |
+### Ask Mapping
 
-Split assessment: one PR. Every item is a text edit to the same reader chain.
+| # | User ask (verbatim) | Plan item | Status |
+|---|---------------------|-----------|--------|
+| 1 | "Repoint the Origin CA census script ... so the R2 account token (`bb4a334a`) is read from Doppler project `soleur-r2-account-tokens`, config `prd`" | Files to Edit 1 (census arm, assertion) | mapped |
+| 2 | "Verify the exact key name(s) held in soleur-r2-account-tokens/prd with `doppler secrets --only-names`" | Research Reconciliation row 2 | mapped |
+| 3 | "The alternative is to retire that read if the CTO rules it redundant." | Decisions (CTO ruled repoint) | mapped |
+| 4 | "After R2-O4 deletes CF_API_TOKEN_R2 and CF_API_TOKEN_R2_SOLEUR from soleur-infra-privileged/prd, the census must still pass." | Phase 2 step 3 worlds; AC3 | mapped |
+| 5 | "must not report a missing key as a failure" | Files to Edit 1 (no broad-copy arm); Phase 2 post-R2-O4 world | mapped |
+| 6 | "check whether the `r2_o4_precondition` ... greps this runbook ... and make sure it passes" | Research Reconciliation row 5; Phase 2 step 4; AC1 | mapped |
+| 7 | "the R2 bullet near line 690 and the inventory table rows near lines 141/144" | Files to Edit 1 (R2 bullet, Facts row, holder-scope prose) | mapped |
+| 8 | "Check whether the census also has a `case \"$seen\"` assertion that should name soleur-r2-account-tokens/prd" | Files to Edit 1 (new `seen` line) | mapped |
+| 9 | "whether `apps/web-platform/infra/` tests or a P5 floor file pin this runbook block" | Research Reconciliation row 4; Phase 2 step 5; AC4 | mapped |
+| 10 | "never arm auto-merge (leave the PR ready for the owner to merge)" | Phase 3; AC7 | mapped |
+
+### Plan-Item Provenance
+
+| Plan item | User words cited (verbatim quote) | Verdict |
+|-----------|-----------------------------------|---------|
+| Census arm + assertion repoint | "so the R2 account token (`bb4a334a`) is read from Doppler project `soleur-r2-account-tokens`" | asked |
+| New `case "$seen"` line | "whether the census also has a `case \"$seen\"` assertion that should name soleur-r2-account-tokens/prd" | asked |
+| Renamed stop message | "It must not stop on \"CF_API_TOKEN_R2 is <empty>\"" | asked |
+| R2 bullet, Facts row, holder-scope prose | "the R2 bullet near line 690 and the inventory table rows near lines 141/144" | asked |
+| Scratch harness verification | "the census must still pass" | asked |
+| 8209 R2-O4 row dated amendment | (none) | inferred - justification: the row says the census reader "stays open", which this PR makes false; the R2-O4 operator reads that row as the gate's status, so leaving it stale misleads an irreversible step |
+
+### Split Assessment
+
+- Subsystems touched: 1 - `knowledge-base/engineering/operations/runbooks/`
+- Planned files: 2 | Estimated changed lines: ~15
+- Thresholds: >= 4 subsystem roots OR > 25 planned files OR > 800 estimated lines
+- Recommendation: single PR
 
 ## User-Brand Impact
 
