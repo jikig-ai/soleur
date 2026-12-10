@@ -40,7 +40,7 @@ The two dissents were settled without amending the rulings, by making the code d
 
 Both were recorded as RV-7 implementation notes. A table row would have failed the technical-ruling gate without a real CTO ruling.
 
-The final verification pass returned 0 P1/P2 and 4 P3. Any fix after a verification pass reopens the full panel, and the trend across the last three rounds was 4 P2, then 2 P2, then 0 P2. So the P3s went to one tracking issue (#13942) tied to the next PR that edits the same package (B-2, #13890).
+The final verification pass returned 0 P1/P2 and 4 P3. Any fix after a verification pass reopens the full panel, and the trend across the last three rounds, as the lead counted seat reports (no commit trailer records it), was 4 P2, then 2 P2, then 0 P2. So the P3s went to one tracking issue (#13942) tied to the next PR that edits the same package (B-2, #13890). That convergence covers the code range only: the docs-only fix rounds at ship (9df263152b, 5188f1346a) found two more P2s, both in the content calendar's founder-post claim, which first contradicted ADR-341's residuals and then was true only after slice C.
 
 ## Key Insight
 
