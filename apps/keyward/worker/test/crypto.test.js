@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import fixture from "./fixtures/canonical.json";
 import { canonical, sha256Hex, derivePassphrase, verifySignature, b64, unb64, fingerprint } from "../src/crypto.js";
 import { genKey, signMsg } from "./helpers.js";
+import { CF_ACCOUNT_ID, WORKERS_SUBDOMAIN, ORIGIN } from "../src/config.js";
 
 const hex = (s) => new Uint8Array(s.match(/../g).map((h) => parseInt(h, 16)));
 
@@ -27,6 +28,23 @@ describe("canonical bytes (cross-language fixture)", () => {
     expect(() =>
       canonical({ method: "POST", path: "/v1/release", label: "prd\n9", counterOrNonce: "1", bodySha256: "x" }),
     ).toThrow();
+  });
+});
+
+describe("dedicated account and origin binding (#13799, T1b)", () => {
+  test("ORIGIN is the workers.dev hostname of the committed subdomain", () => {
+    expect(CF_ACCOUNT_ID).toBe("ef4cdddb9aae42cb52055c99a4e8b912");
+    expect(WORKERS_SUBDOMAIN).toBe("soleur-keyward");
+    expect(ORIGIN).toBe("https://keyward." + WORKERS_SUBDOMAIN + ".workers.dev");
+  });
+  test("the signed bytes carry the v2 prefix, ORIGIN and the fixed suite, in that order", () => {
+    const lines = canonical({ method: "POST", path: "/v1/admin/lock", label: "", counterOrNonce: "n", bodySha256: "x" }).split("\n");
+    expect(lines.slice(0, 3)).toEqual(["keyward/v2", ORIGIN, "ed25519"]);
+    expect(lines.length).toBe(8);
+  });
+  test("the caller cannot choose the origin or the suite", () => {
+    const a = canonical({ method: "POST", path: "/p", label: "", counterOrNonce: "1", bodySha256: "x", origin: "https://evil.example", suite: "none" });
+    expect(a.split("\n").slice(0, 3)).toEqual(["keyward/v2", ORIGIN, "ed25519"]);
   });
 });
 

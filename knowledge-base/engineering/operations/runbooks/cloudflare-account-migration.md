@@ -100,6 +100,8 @@ Placeholders: `<PR1>` is #12932 (this runbook's PR); `<PR2>` is the #12931 follo
 | Zone `soleur.ai` | `5af02a2f394e9ba6e0ea23c381a26b67` (not listed on the legacy account; the id answers `1001` there since 2026-11-30, cause and removal date unknown, never re-added; #12931 comments 7278934840, 7279031839) | `951ce525552201ec6c696b24251abed7` |
 | Account | `4d5ba6f096b2686fbdd404167dd4e125` (keeps R2 only) | `66d4f93f7397f196544e9fe84c3557c2` |
 
+A third account, "Soleur Keyward" (`ef4cdddb9aae42cb52055c99a4e8b912`, sole member the founder), holds only the keyward Worker (#13799, ADR-341 amendment 2026-12-09). It is outside this migration: nothing here moves to or from it.
+
 ### The dispatch
 
 Historical: `cf-account-migrate.yml` and the gate library were deleted in the Phase 5 cleanup PR; these commands fail

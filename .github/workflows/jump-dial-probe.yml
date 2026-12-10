@@ -1,0 +1,100 @@
+# jump-dial-probe — the jump holder's dial probe (J-a, #12867, ADR-327; F6, Guard 6).
+#
+# OWNER-ONLY DISPATCH (ADR-327's owner-only list): run it only on the owner's typed go, then watch it with
+# `gh run watch <id> --exit-status`. It is never scheduled and never dispatched by an agent on its own.
+#
+# WHAT IT PROVES, read-only. The cf-tunnel-ssh-bridge comes up in bash mode with ONE generated, pinned
+# ssh_config (.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh), and
+# apps/web-platform/infra/scripts/jump-dial-probe.sh then checks, through it:
+#   * `jump`: the ssh. ingress lands on the committed jump holder (web-1 today) and that host answers with
+#     its PINNED key (T4: the pinned key of the jump hop is the live-ingress check; no Cloudflare API read);
+#   * every other target in the generated config (holder web-1: web-2, git-data): an SSH-2.0- banner
+#     through the jump, and the target's own pinned key, with NO key offered to it.
+# The result lines (also in the step summary):
+#   SOLEUR_JUMP_DIAL v=1 holder=web-1 target=jump banner=n/a hostkey=ok        (first)
+#   SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict=PASS targets=3 ok=3              (last)
+# A FAIL line or a red run names the host and the reason word; bastion-host.md's probe subsection maps them.
+#
+# WRITES NOTHING. It authenticates to the jump holder only (the CI key, as every bridge caller does), reads
+# the git-data host-key PIN (GIT_DATA_SSH_HOST_KEY, a public key) through git-data-flag-precheck.sh's pin_only
+# mode, and never fetches the git-data root key. It does not call the J-log reader (T7) and holds no lock.
+#
+# The `if:` on the job is advisory: a dispatch with `--ref <branch>` runs that branch's copy of this file.
+# Its secret reach (the CI key, the CF Access token, a public pin) is the same as every existing bridge
+# caller, none of which has a protected `environment:`; that cross-workflow gap is its own issue (filed at
+# ship), not widened here. Shape pinned by the probe script's own suite next to it (its W rows).
+
+name: jump-dial-probe
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Two dials never overlap; a queued dispatch waits rather than cancelling one in flight.
+  group: jump-dial-probe
+  cancel-in-progress: false
+
+env:
+  INFRA_DIR: apps/web-platform/infra
+  CLOUDFLARED_VERSION: "2026.10.4"
+  CLOUDFLARED_SHA256: "ae5e8add7884b0531d66bbca4570d1de491ff6da51e4ebe7eb160cdf241d9e42"
+
+jobs:
+  probe:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4.3.1
+
+      - name: Install Doppler CLI
+        uses: DopplerHQ/cli-action@5351693ec144fc7f7a2d30025061acfc3c53c47c # v4
+
+      # The git-data host-key PIN (a public key, Terraform-published to soleur/prd) through the same reader
+      # every git-data caller uses; pin_only evaluates no predicate and writes $RUNNER_TEMP/git-data.pin.
+      - name: Read the git-data host-key pin (pin_only)
+        env:
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN_PRD }}
+          FLAG_MODE: pin_only
+        run: |
+          set -euo pipefail
+          case "$-" in *x*) echo "::error::xtrace refused on a credential-bearing step (#7797)"; exit 78;; esac
+          rc=0
+          bash apps/web-platform/infra/git-data-flag-precheck.sh > "$RUNNER_TEMP/precheck.out" || rc=$?
+          cat "$RUNNER_TEMP/precheck.out"
+          if [[ "$rc" -ne 0 ]]; then exit "$rc"; fi
+          if ! grep -qE '^git_data_pin=present fp=SHA256:' "$RUNNER_TEMP/precheck.out"; then
+            echo "::error title=jump-dial-probe::verdict=git_data_host_key_unavailable reason=pin_not_written"
+            exit 5
+          fi
+
+      # The bridge's bash mode takes web-1's private address as server-ip (it refuses any other value). Read
+      # from the generator's own target table, its one literal site, so this file repeats no address.
+      - name: Resolve the bridge's bash-mode address
+        id: web1
+        run: |
+          set -euo pipefail
+          ip="$(bash .github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh --print-web-targets | awk -v t=web-1 '$1 == t { print $2 }')"
+          [[ "$ip" =~ ^10\.0\.1\.[0-9]{1,3}$ ]] || { echo "::error::the generator's target table has no web-1 private address"; exit 1; }
+          printf 'ip=%s\n' "$ip" >> "$GITHUB_OUTPUT"
+
+      - name: CF Tunnel SSH bridge
+        uses: ./.github/actions/cf-tunnel-ssh-bridge
+        with:
+          doppler-token: ${{ secrets.DOPPLER_TOKEN }}
+          infra-dir: ${{ env.INFRA_DIR }}
+          cloudflared-version: ${{ env.CLOUDFLARED_VERSION }}
+          cloudflared-sha256: ${{ env.CLOUDFLARED_SHA256 }}
+          server-ip: ${{ steps.web1.outputs.ip }}
+          # The PIN only: git-data is pinned and offered no key (PreferredAuthentications none).
+          git-data-pin: ${{ runner.temp }}/git-data.pin
+
+      - name: Dial every hop through the generated config
+        run: bash apps/web-platform/infra/scripts/jump-dial-probe.sh
+
+      - name: Tear down the SSH bridge
+        if: always()
+        run: bash .github/actions/cf-tunnel-ssh-bridge/teardown.sh

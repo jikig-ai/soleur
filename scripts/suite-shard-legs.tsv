@@ -68,6 +68,9 @@
 .claude/hooks/skill-invocation-logger.test.sh	8
 .claude/hooks/skill-security-scan-write.test.sh	7
 .claude/hooks/stub-argv-fidelity.test.sh	11
+actions/cf-tunnel-ssh-bridge/bridge-run-bodies	12
+actions/cf-tunnel-ssh-bridge/teardown	12
+actions/cf-tunnel-ssh-bridge/write-ssh-config	10
 apps/cla-evidence/scripts/_cf-admin-token.test.sh	8
 apps/cla-evidence/scripts/_r2-endpoint.test.sh	8
 apps/cla-evidence/scripts/_r2-sigv4-curl.test.sh	1
@@ -172,6 +175,7 @@ plugins/soleur/skills/mastra/test/detect-mastra.test.sh	10
 plugins/soleur/skills/mastra/test/no-egress.test.sh	12
 plugins/soleur/skills/mastra/test/privacy-check.test.sh	10
 plugins/soleur/skills/nextjs-react/test/detect-nextjs-react.test.sh	7
+plugins/soleur/skills/postmerge/test/plan-agent-steps.test.sh	12
 plugins/soleur/skills/provision-hetzner/test/provision-hetzner-characterization.test.sh	1
 plugins/soleur/skills/registry-breakglass-mirror/test/mirror-ghcr-to-zot.test.sh	4
 plugins/soleur/skills/review/test/ci-red-reduced-eligible.test.sh	2
@@ -419,6 +423,7 @@ scripts/betterstack-emitter-read-live	1
 scripts/betterstack-incident-mirror	1
 scripts/betterstack-ingest-parity	11
 scripts/board/set-board-status	12
+scripts/capture-bastion-host-key	12
 scripts/capture-web-1-host-key	6
 scripts/capture-web-2-host-key	6
 scripts/cf-lb-predispatch-audit-check	2
@@ -543,6 +548,7 @@ scripts/lib/git-data-store-dirty-scan.test.sh	9
 scripts/lib/git-data-wipe-runs.test.sh	1
 scripts/lib/incidents-roots.test.sh	10
 scripts/lib/inngest-probe-row.test.sh	9
+scripts/lib/jump-holder.test.sh	10
 scripts/lib/legal-base-ref.test.sh	7
 scripts/lib/legal-normalise-property.test.sh	1
 scripts/lib/legal-normalise.test.sh	6
@@ -773,7 +779,9 @@ tests/scripts/inngest-host-dark-gate	8
 tests/scripts/inngest-host-replace-gate	1
 tests/scripts/inngest-host-shape-gate	3
 tests/scripts/inngest-provision-plan-shape	8
+tests/scripts/jump-holder-gate	12
 tests/scripts/kb-drift-walker	4
+tests/scripts/keyward-mint-browser	12
 tests/scripts/lint-ratchet	9
 tests/scripts/lint-rule-bodies	8
 tests/scripts/lint-rule-ids	4

@@ -210,6 +210,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       # KK_APPLY_STEP_S / 60. The Terraform streams stay in a private file; only verdicts, booleans and states are printed. This job
       # never names the deploy trio and holds no write-scoped token (GH_TOKEN is the job token under actions:read).
@@ -348,6 +349,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
 
       # KK_CLEAR_STEP_S / 60. Plan+apply -replace of PREVIOUS with the var default "", then a value-silent verify.
       - name: Clear EGRESS_AUDIT_INGEST_TOKEN_PREVIOUS

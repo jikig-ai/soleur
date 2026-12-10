@@ -832,6 +832,13 @@ fresh; printf '1' > "$D/state/init_rc"; run_script apply1 "${APPLY_ROT[@]}"
 [[ "$RC" != 0 && "$(verdict_of)" == terraform_failed ]] && ok "F15 a failed init is terraform_failed" || bad "F15"
 fresh; run_script apply1 EFF_MODE=rotate EFF_KEYS=both AWS_ACCESS_KEY_ID= AWS_SECRET_ACCESS_KEY= DOPPLER_TOKEN=dp.x DOPPLER_TOKEN_TF=dp.y
 [[ "$RC" != 0 && "$(verdict_of)" == credential_absent && ! -e "$D/tf.log" ]] && ok "F16 a missing Terraform backend pair is credential_absent and nothing runs" || bad "F16"
+# #13626: a job that did not opt in to doppler-token-tf holds the infra-credentials loader's inert stand-in under both names. It
+# has the dp.pt. shape, so it is refused BY NAME before any use (no Terraform call, no Doppler read on it). Concatenated
+# (cq-test-fixtures-synthesized-only); the value is the loader's literal.
+DTF_STANDIN_FIXTURE="dp.pt.""tierAplaceholderNotARealToken0000000000"
+DTF_STANDIN_VERDICT="DOPPLER_TOKEN_TF is the loader's withheld stand-in; the job did not opt in to doppler-token-tf. Fix: add \`doppler-token-tf: true\` to this job's infra-credentials step."
+fresh; run_script apply1 "${APPLY_ROT[@]}" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
+[[ "$RC" != 0 && "$(verdict_of)" == credential_absent && "$ALL" == *"$DTF_STANDIN_VERDICT"* && ! -e "$D/tf.log" && ! -e "$D/doppler.log" ]] && ok "F16b apply1 holding the loader's withheld DOPPLER_TOKEN_TF stand-in is credential_absent, named, and nothing runs" || bad "F16b rc=$RC" "$OUT"
 fresh; printf '[{"databaseId":7}]' > "$D/state/inflight_cutover-inngest.yml_queued.json"; run_script apply1 "${APPLY_ROT[@]}"
 [[ "$RC" != 0 && "$(verdict_of)" == run_in_flight && ! -e "$D/tf.log" ]] && ok "F17 rotate apply1 re-runs the in-flight refusal first: a queued cutover-inngest run stops it before any Terraform call" || bad "F17"
 fresh; run_script apply1 "${APPLY_PLAN[@]}"; [[ "$(nlog "$D/gh.log" 'run list')" == 0 ]] && ok "F18 mode=plan skips the in-flight refusal (it writes nothing)" || bad "F18"
@@ -899,6 +906,9 @@ fresh; after_phase1; run_script apply2 "${APPLY_2[@]}" GITHUB_RUN_ATTEMPT=
 # the other post-write refusals file the stop sentence and the issue
 fresh; after_phase1; run_script apply2 EFF_MODE=rotate EFF_KEYS=both AWS_ACCESS_KEY_ID= AWS_SECRET_ACCESS_KEY= DOPPLER_TOKEN=dp.fixture DOPPLER_TOKEN_TF=dp.tffixture
 [[ "$RC" != 0 && "$(verdict_of)" == credential_absent && -s "$D/issues_created.log" && "$ALL" == *"STOP: do not retry"* ]] && ok "F37 apply2 with no Terraform backend pair is credential_absent as a post-write failure (stop sentence and issue)" || bad "F37 rc=$RC" "$OUT"
+# #13626: apply2 compares the copies BEFORE its Terraform prepare, so the stand-in refusal must come before that read too.
+fresh; after_phase1; run_script apply2 "${APPLY_2[@]}" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
+[[ "$RC" != 0 && "$(verdict_of)" == credential_absent && "$ALL" == *"$DTF_STANDIN_VERDICT"* && -s "$D/issues_created.log" && "$ALL" == *"STOP: do not retry"* && ! -e "$D/tf.log" && ! -e "$D/doppler.log" ]] && ok "F37d apply2 holding the stand-in is credential_absent, named, as a post-write failure, with no Doppler read and no Terraform call" || bad "F37d rc=$RC" "$OUT"
 fresh; after_phase1; printf '1' > "$D/state/plan_rc"; run_script apply2 "${APPLY_2[@]}"
 [[ "$RC" != 0 && "$(verdict_of)" == terraform_failed && -s "$D/issues_created.log" && "$ALL" == *"-f mode=converge"* ]] && ok "F37b a failed phase-2 plan is terraform_failed as a post-write failure: the converge command and one issue" || bad "F37b rc=$RC" "$OUT"
 fresh; after_phase1; touch "$D/state/apply_noeffect"; printf '%s' '[{"address":"doppler_secret.inngest_signing_key_dedicated","mode":"managed","change":{"actions":["update"]}}]' > "$D/state/plan_extra_b"; run_script apply2 "${APPLY_2[@]}"
@@ -1224,6 +1234,14 @@ M = {
  "copy_tier_a": ("h=\"$(DOPPLER_TOKEN=\"${DOPPLER_TOKEN_TF:-}\" bash \"$KR_ROOT/scripts/lib/doppler-read.sh\" hash", "h=\"$(bash \"$KR_ROOT/scripts/lib/doppler-read.sh\" hash"),
  "inflight_drop_self": ("web-platform-release.yml inngest-key-rotate.yml)", "web-platform-release.yml)"),
  "reboot_nomask": ("  printf '::add-mask::%s\\n' \"$HCLOUD_TOKEN\"\n", ""),
+ "standin_past_prepare": ("  if kr_dtf_standin; then kr_refuse credential_absent \"${KR_DTF_STANDIN_VERDICT} Nothing was run.\"; return 1; fi\n  ssh-keygen", "  ssh-keygen"),
+ # TD-E (#13626 review round 2): reach the two later stand-in guards. Past kr_tf_prepare's refusal AND the apply1 prior read
+ # (a placeholder prior), the post-apply hash read meets the stand-in; past apply2's start refusal, the copy compare does.
+ # Each "_noguard" twin also deletes that guard, so its row proves the reach row discriminates.
+ "standin_post_apply1": ( ("  if kr_dtf_standin; then kr_refuse credential_absent \"${KR_DTF_STANDIN_VERDICT} Nothing was run.\"; return 1; fi\n  ssh-keygen", "  ssh-keygen"), ("      prior[$k]=\"$(kr_hash host \"$k\")\" || {", "      prior[$k]=standin-prior || {")),
+ "standin_post_apply1_noguard": ( ("  if kr_dtf_standin; then kr_refuse credential_absent \"${KR_DTF_STANDIN_VERDICT} Nothing was run.\"; return 1; fi\n  ssh-keygen", "  ssh-keygen"), ("      prior[$k]=\"$(kr_hash host \"$k\")\" || {", "      prior[$k]=standin-prior || {"), ("      if kr_dtf_standin; then kr_post_write_failure credential_absent \"$KR_DTF_STANDIN_VERDICT\" \"Phase 1 applied but could not be verified.\" rotate; return 1; fi\n", "")),
+ "standin_apply2_compare": ("  if kr_dtf_standin; then\n    kr_post_write_failure credential_absent \"$KR_DTF_STANDIN_VERDICT\" \"Phase 2 could not start: the dedicated copy is new and verified, the app copy is old or missing.\"\n    return 1\n  fi\n", ""),
+ "standin_apply2_compare_noguard": ( ("  if kr_dtf_standin; then\n    kr_post_write_failure credential_absent \"$KR_DTF_STANDIN_VERDICT\" \"Phase 2 could not start: the dedicated copy is new and verified, the app copy is old or missing.\"\n    return 1\n  fi\n", ""), ("        if kr_dtf_standin; then kr_post_write_failure credential_absent \"$KR_DTF_STANDIN_VERDICT\" \"Phase 2 could not compare the two copies: the dedicated copy is new and verified, the app copy is old or unreadable.\"; return 1; fi\n", "")),
  "gate_b_no_stop": ("kr_gate_plan B \"$bkeys\" b || { kr_post_write_stop \"$KR_VERDICT\" \"Phase 2 was refused before it applied anything: the dedicated copy is new and verified, the app copy is old or missing.\"; return 1; }", "kr_gate_plan B \"$bkeys\" b || return 1"),
 }
 for name, spec in M.items():
@@ -1246,7 +1264,7 @@ for name, spec in M.items():
     print("LANDED %s" % name)
 PYMUT
 LANDED_N="$(find "$MUTDIR" -name inngest-key-rotate.sh | wc -l | tr -d ' ')"
-[[ "$LANDED_N" == 68 && -z "$(grep NOLAND "$TMP/mutants.log")" ]] && ok "I0 all 68 script mutations landed exactly once (a mutation that matches nothing proves nothing)" || bad "I0 only $LANDED_N of 68 mutations landed" "$(grep NOLAND "$TMP/mutants.log")"
+[[ "$LANDED_N" == 73 && -z "$(grep NOLAND "$TMP/mutants.log")" ]] && ok "I0 all 73 script mutations landed exactly once (a mutation that matches nothing proves nothing)" || bad "I0 only $LANDED_N of 73 mutations landed" "$(grep NOLAND "$TMP/mutants.log")"
 mpath() { echo "$MUTDIR/$1/scripts/inngest-key-rotate.sh"; }
 with_script() { local m; m="$(mpath "$1")"; shift; RUN_SCRIPT="$m"; "$@"; RUN_SCRIPT="$BODY"; }
 for md in "$MUTDIR"/*/; do m="$(basename "$md")"; bash -n "$(mpath "$m")" 2>/dev/null || bad "I0b mutant $m does not parse (a syntax error would make every scenario 'fail closed' vacuously)"; done
@@ -1406,6 +1424,22 @@ fresh; with_script notify_green_files run_script notify EFF_MODE=rotate EFF_KEYS
 [[ -s "$D/issues_created.log" ]] && ok "I69 without the green-redeploy exit notify files an issue for a successful rotation (N5 turns RED)" || bad "I69"
 fresh; after_phase1; touch "$D/state/apply_noeffect"; printf '%s' '[{"address":"doppler_secret.inngest_signing_key_dedicated","mode":"managed","change":{"actions":["update"]}}]' > "$D/state/plan_extra_b"; with_script gate_b_no_stop run_script apply2 "${APPLY_2[@]}"
 [[ "$RC" != 0 && ! -s "$D/issues_created.log" ]] && ok "I70 a Gate B refusal in apply2 without the post-write stop leaves NO issue although phase 1 landed (F37c turns RED)" || bad "I70"
+# Q4 (#13626 review): kr_hash refuses the stand-in without a read. With kr_tf_prepare's own refusal removed, the copy read's
+# guard is what fires, and its caller must name the stand-in (credential_absent), never copy_unreadable (a read failure the
+# code did not measure).
+fresh; with_script standin_past_prepare run_script apply1 "${APPLY_ROT[@]}" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
+[[ "$RC" != 0 && "$(verdict_of)" == credential_absent && "$ALL" == *"$DTF_STANDIN_VERDICT"* && "$ALL" != *"cannot read the dedicated"* && "$(nlog "$D/tf.log" '^apply')" == 0 ]] && ok "I79 with kr_tf_prepare's stand-in refusal removed, the copy read's guard still names the stand-in: credential_absent, not copy_unreadable, nothing applied" || bad "I79 rc=$RC verdict=$(verdict_of)" "$OUT"
+# TD-E (#13626 review round 2): I79 reaches only the apply1 prior-read guard. These reach the other two: the post-apply hash read
+# (phase 1 landed, so a post-write failure) and apply2's copy compare. Each _noguard twin deletes that guard and must fall to
+# copy_unreadable, so deleting either guard from the real script reds I0 (the twin no longer lands) and its reach row.
+fresh; with_script standin_post_apply1 run_script apply1 "${APPLY_ROT[@]}" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
+[[ "$RC" != 0 && "$(verdict_of)" == credential_absent && "$ALL" == *"$DTF_STANDIN_VERDICT"* && "$ALL" == *"Phase 1 applied but could not be verified."* && "$ALL" != *"cannot read the dedicated"* && "$(nlog "$D/tf.log" '^apply a')" == 1 && -s "$D/issues_created.log" ]] && ok "I79b past the prepare and prior-read refusals, the post-apply hash read's guard names the stand-in: credential_absent as a post-write failure (phase 1 applied, one issue), not copy_unreadable" || bad "I79b rc=$RC verdict=$(verdict_of)" "$OUT"
+fresh; with_script standin_post_apply1_noguard run_script apply1 "${APPLY_ROT[@]}" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
+[[ "$RC" != 0 && "$(verdict_of)" == copy_unreadable && "$ALL" == *"cannot read the dedicated"* && "$ALL" != *"$DTF_STANDIN_VERDICT"* ]] && ok "I79c with the post-apply guard also deleted the same run is copy_unreadable and never names the stand-in (I79b turns RED)" || bad "I79c rc=$RC verdict=$(verdict_of)" "$OUT"
+fresh; after_phase1; with_script standin_apply2_compare run_script apply2 "${APPLY_2[@]}" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
+[[ "$RC" != 0 && "$(verdict_of)" == credential_absent && "$ALL" == *"$DTF_STANDIN_VERDICT"* && "$ALL" == *"Phase 2 could not compare the two copies"* && "$ALL" != *"cannot compare the"* && ! -e "$D/tf.log" && -s "$D/issues_created.log" ]] && ok "I79d past apply2's start refusal, the copy compare's guard names the stand-in: credential_absent as a post-write failure, not copy_unreadable, no Terraform call" || bad "I79d rc=$RC verdict=$(verdict_of)" "$OUT"
+fresh; after_phase1; with_script standin_apply2_compare_noguard run_script apply2 "${APPLY_2[@]}" DOPPLER_TOKEN_TF="$DTF_STANDIN_FIXTURE" TF_VAR_doppler_token_tf="$DTF_STANDIN_FIXTURE"
+[[ "$RC" != 0 && "$(verdict_of)" == copy_unreadable && "$ALL" == *"cannot compare the"* && "$ALL" != *"$DTF_STANDIN_VERDICT"* ]] && ok "I79e with the compare guard also deleted the same run is copy_unreadable and never names the stand-in (I79d turns RED)" || bad "I79e rc=$RC verdict=$(verdict_of)" "$OUT"
 # selector mutations: the strict fakes refuse a wrong project / config / token class / issue number, so the read FAILS (exit 64, logged)
 sel_red() { [[ "$RC" != 0 && -s "$D/refusals.log" ]]; }
 fresh; with_script soak_issue run_script guard "${G_ROTATE[@]}"
@@ -1850,7 +1884,7 @@ REFUSED_ANY=""; for ((i = 1; i <= NONMUT_N; i++)); do [[ -s "$TMP/s$i/refusals.l
 [[ -z "$(ls -d "$TMP"/s*/rt/inngest-key-rotate.* 2>/dev/null)" ]] && ok "J2 no scenario left its private temp dir (and so no plan JSON) behind" || bad "J2 leftover temp dir"
 
 printf '\n=== %d passed, %d failed ===\n' "$PASS" "$FAIL"
-FLOOR=478
+FLOOR=485
 if (( PASS + FAIL < FLOOR )); then
   printf 'FAIL ANTI-VACUITY: %d assertions ran, floor is %d\n' $((PASS + FAIL)) "$FLOOR" >&2
   exit 1

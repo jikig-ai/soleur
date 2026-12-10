@@ -312,7 +312,7 @@ rc = []
 for a in sys.argv[1:]:
     addr, act = a.rsplit("=", 1)
     rc.append({"address": addr, "change": {"actions": act.split(",")}})
-print(json.dumps({"resource_changes": rc}))
+print(json.dumps({"format_version": "1.2", "resource_changes": rc}))
 PY
 }
 gate() { plan "${@:2}" | jq -e --arg v "$1" "$GATE_JQ" >/dev/null 2>&1; echo $?; }
@@ -382,7 +382,7 @@ case "$1" in
     elif [[ "$cur" != "$var" ]]; then act=update; fi
     echo "TFVAR=[$var] ACT=[$act] TARGET=[$(grep -c -- '-target=' <<<"$*" || true)]" >> "$STUB/tf.log"
     printf '%s' "$var" > "$STUB/plan.value"
-    if [[ -n "$act" ]]; then printf '{"resource_changes":[{"address":"doppler_secret.inngest_link_tls[0]","change":{"actions":["%s"]}}]}' "$act" > "$STUB/plan.json"; else printf '{"resource_changes":[]}' > "$STUB/plan.json"; fi
+    if [[ -n "$act" ]]; then printf '{"format_version":"1.2","resource_changes":[{"address":"doppler_secret.inngest_link_tls[0]","change":{"actions":["%s"]}}]}' "$act" > "$STUB/plan.json"; else printf '{"format_version":"1.2","resource_changes":[]}' > "$STUB/plan.json"; fi
     : > tfplan ;;
   show) cat "$STUB/plan.json" ;;
   apply)

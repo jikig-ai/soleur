@@ -509,6 +509,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
       - name: Typo-guard
         env:
           CONFIRM_RAW: ${{ inputs.confirm }}
@@ -572,6 +573,11 @@ jobs:
             terraform show -no-color tfplan | grep -E 'will be|Plan:' | head -30 >&2 || true
             exit 1
           }
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # This step carries no Doppler token, so a key-rotating plan refuses as live-unreadable: rotate through ci-ssh-key.tf's Rotation recipe.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
       - name: Terraform apply (the graded tfplan)
         working-directory: ${{ env.INFRA_DIR }}
         env:
@@ -580,6 +586,10 @@ jobs:
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
       - name: Post-apply continuity check on app.soleur.ai
@@ -682,6 +692,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
       - name: Typo-guard
         env:
           CONFIRM_RAW: ${{ inputs.confirm }}
@@ -740,6 +751,11 @@ jobs:
             terraform show -no-color tfplan | grep -E 'will be|Plan:' | head -30 >&2 || true
             exit 1
           }
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # This step carries no Doppler token, so a key-rotating plan refuses as live-unreadable: rotate through ci-ssh-key.tf's Rotation recipe.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
       - name: Terraform apply (the graded tfplan)
         working-directory: ${{ env.INFRA_DIR }}
         env:
@@ -748,6 +764,10 @@ jobs:
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
       - name: Post-apply pool-health assertion (the monitor now reports truth)
@@ -830,6 +850,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
       - name: Typo-guard
         env:
           CONFIRM_RAW: ${{ inputs.confirm }}
@@ -922,6 +943,11 @@ jobs:
             terraform show -no-color tfplan | grep -E 'will be|Plan:' | head -30 >&2 || true
             exit 1
           }
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # This step carries no Doppler token, so a key-rotating plan refuses as live-unreadable: rotate through ci-ssh-key.tf's Rotation recipe.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
       - name: Terraform apply (the graded tfplan)
         working-directory: ${{ env.INFRA_DIR }}
         env:
@@ -930,6 +956,10 @@ jobs:
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
       - name: Post-apply pool-health assertion (BOTH origins healthy under https/:443)
@@ -1035,6 +1065,7 @@ jobs:
         with:
           doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}
           doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}
+          doppler-token-tf: true
       - name: Typo-guard + mode pin
         env:
           CONFIRM_RAW: ${{ inputs.confirm }}
@@ -1357,6 +1388,11 @@ jobs:
             terraform show -no-color tfplan | grep -E 'will be|Plan:' | head -30 >&2 || true
             exit 1
           }
+          # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.
+          # This step carries no Doppler token, so a key-rotating plan refuses as live-unreadable: rotate through ci-ssh-key.tf's Rotation recipe.
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          ci_key_rotation_gate tfplan || exit 1
       - name: Terraform apply (the graded tfplan)
         working-directory: ${{ env.INFRA_DIR }}
         env:
@@ -1365,6 +1401,10 @@ jobs:
           set -euo pipefail
           # shellcheck source=tests/scripts/lib/tf-redact-random-ids.sh
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/tf-redact-random-ids.sh"
+          # shellcheck source=tests/scripts/lib/jump-holder-gate.sh
+          source "${GITHUB_WORKSPACE}/tests/scripts/lib/jump-holder-gate.sh"
+          # C2: refuses unless tfplan is the exact file ci_key_rotation_gate graded (tests/scripts/lib/jump-holder-gate.sh).
+          ci_key_rotation_bound tfplan || exit 1
           doppler run --preserve-env -p soleur -c prd_terraform --name-transformer tf-var -- \
             terraform apply -no-color -input=false -auto-approve tfplan 2>&1 | tf_redact_random_ids
       - name: Post-apply continuity check on app.soleur.ai
