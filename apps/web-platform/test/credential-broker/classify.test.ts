@@ -156,6 +156,12 @@ describe("isMethodOverrideQuery (AC-A8)", () => {
     // ... and the removal never refuses less: an invisible character as the only prefix still reads as `[^a-z0-9]+method`.
     "%E2%80%8Bmethod=PUT",
     "%EF%BB%BFmethod=PUT",
+    // CLO counsel review of #13848 (C1): an invisible-only prefix plus a byte-order mark opening an escape run inside the
+    // name. The e3e5bfe310 decoder dropped that mark per run and saw a prefixed `method`; both newer forms missed it.
+    "%E2%80%8Bme%EF%BB%BFthod=x",
+    "%C2%ADm%EF%BB%BFethod=x",
+    "-me%EF%BB%BFthod%EF%BB%BF%EF%BB%BFx=1",
+    "%E2%80%8Bme%25EF%25BB%25BFthod=x",
   ])("%j is an override", (q) => {
     expect(isMethodOverrideQuery(q)).toBe(true);
   });
@@ -166,6 +172,45 @@ describe("isMethodOverrideQuery (AC-A8)", () => {
       expect(isMethodOverrideQuery(q)).toBe(false);
     },
   );
+
+  // CLO counsel review of #13848 (C1): the refusal set may only grow. A word-for-word copy of the e3e5bfe310 reading (one
+  // TextDecoder per escape run, which drops a byte-order mark opening the run) is the floor: whatever it refuses, HEAD refuses.
+  it("refuses every query the e3e5bfe310 version refused (differential, targeted corpus)", () => {
+    const legacyDecode = (s: string): string =>
+      s.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
+        const bytes = new Uint8Array(run.length / 3);
+        for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(run.slice(i * 3 + 1, i * 3 + 3), 16);
+        return new TextDecoder("utf-8").decode(bytes);
+      });
+    const legacyRefuses = (q: string): boolean => {
+      let s = q.replace(/\+/g, " ");
+      for (let i = 0; i < 8; i++) {
+        const d = legacyDecode(s);
+        if (d === s) break;
+        s = d;
+      }
+      s = s.normalize("NFKC").toLowerCase();
+      return s.includes("_method") || s.split(/[&;]/).some((part) => /^[^a-z0-9]+method(?![a-z0-9_])/.test(part.split("=")[0] ?? ""));
+    };
+    const prefixes = ["", "%E2%80%8B", "%C2%AD", "%E2%81%A0", "%E2%80%8F", "-", "_", "%EF%BB%BF"];
+    const inserts = ["", "%EF%BB%BF", "%EF%BB%BF%EF%BB%BF", "%25EF%25BB%25BF", "%41%EF%BB%BF", "%E2%80%8B"];
+    const tails = ["", "x", "=1", "%EF%BB%BF%EF%BB%BFx", "_", "&a=1"];
+    const word = "method";
+    const lost: string[] = [];
+    let legacyRefused = 0;
+    for (const p1 of prefixes)
+      for (const p2 of prefixes)
+        for (let cut = 0; cut <= word.length; cut++)
+          for (const ins of inserts)
+            for (const t of tails) {
+              const q = p1 + p2 + word.slice(0, cut) + ins + word.slice(cut) + t;
+              if (!legacyRefuses(q)) continue;
+              legacyRefused++;
+              if (!isMethodOverrideQuery(q)) lost.push(q);
+            }
+    expect(legacyRefused).toBeGreaterThan(1000); // the corpus exercises the floor, not an empty set
+    expect(lost.slice(0, 5)).toEqual([]);
+  });
 });
 
 describe("structuralRefusal (step 3: request-target, method-override, content-type)", () => {

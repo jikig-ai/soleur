@@ -125,6 +125,8 @@ The verdict carries two limits: GraphQL is not repository-scoped by the hook (R3
 > - The image bake, digest pin, mirror, signing, the build-time `cosign verify` and the restore pin (obligation 7).
 > - The B-3 journald scrub of the injector's output.
 > - The `SandboxNetworkAccess` arm's `brokerLive` (runtime-tied).
+>
+> *Superseded in part:* the sentence "A later adapter adds one `harness-*.ts` file and runs the same table; the core and the table do not change for it." is replaced by item 1 of the amendment of 2026-12-10 (PR #13848 review) below.
 
 ## Amendment — 2026-12-10 (PR #13848 review)
 

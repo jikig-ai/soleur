@@ -57,8 +57,8 @@ Legend: [x] done · [~] partial · [ ] todo. TDD: every task lands its failing t
 
 ## Ship (blocking items)
 
-- [ ] 8.1 CLO diff re-screen of PR-3b1 (AC-LD1, L-i).
+- [x] 8.1 CLO diff re-screen of PR-3b1 (AC-LD1, L-i). DISCHARGED: knowledge-base/legal/audits/2026-12-counsel-review-11637-pr3b1.md; in-PR condition C1 landed.
 - [x] 8.2 Commit the PR-3b2 and PR-3c sections as `knowledge-base/project/plans/<date>-feat-credential-broker-pr3b2-chain-plan.md` on branch `feat-credential-broker-pr3b2-11637` cut from main; push with a draft PR saying `Ref #11637`; PR-3b1 does not ship before that draft PR exists (F93). — done: draft PR #13857
-- [ ] 8.3 PR body: `Ref #11637`; the "Does not carry to Cloudflare" list; the token half of constraint 4 ships in PR-3b2 (F89); no mirror, verify or flag dispatch ran.
-- [ ] 8.4 File the follow-up for a server-side `fast_forward` compare fallback behind a CLO re-screen (F86), if still wanted.
+- [x] 8.3 PR body: `Ref #11637`; the "Does not carry to Cloudflare" list; the token half of constraint 4 ships in PR-3b2 (F89); no mirror, verify or flag dispatch ran.
+- [x] 8.4 File the follow-up for a server-side `fast_forward` compare fallback behind a CLO re-screen (F86), if still wanted. Documented in place, no issue (wg-when-deferring-a-capability-create-a): the PR-3b2 plan records it as a follow-up behind a CLO re-screen, not PR-3b2 scope; CTO F86.
 - [ ] 8.5 Operator Hold: merging PR-3b1 (no infrastructure apply; app release with the core uncalled).

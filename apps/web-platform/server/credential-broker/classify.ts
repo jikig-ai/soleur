@@ -91,18 +91,37 @@ export function bindHost(req: Pick<InterceptedRequest, "host" | "connectTarget" 
  * `method=` key passes.
  */
 export function isMethodOverrideQuery(query: string): boolean {
+  const s = readQuery(query, decodePercent);
+  // Three forms, so each only ever refuses more: as decoded; with the invisible characters removed (`\u200bmethod` is still a
+  // prefixed `method`); and as the e3e5bfe310 decoder read it (CLO counsel review of #13848, C1), which drops a byte-order mark
+  // opening each escape run, so `%E2%80%8Bme%EF%BB%BFthod` stays a prefixed `method`. The refusal set never shrinks below it.
+  return [s, s.replace(INVISIBLE_CHARS, ""), readQuery(query, decodePercentRunsLegacy)].some(
+    (form) => form.includes("_method") || form.split(/[&;]/).some((part) => /^[^a-z0-9]+method(?![a-z0-9_])/.test(part.split("=")[0] ?? "")),
+  );
+}
+
+/** `+` as a space, percent-decoded until stable, NFKC-normalized and lowercased. */
+function readQuery(query: string, decode: (s: string) => string): string {
   let s = query.replace(/\+/g, " ");
   // 8 rounds: a nested encoding deeper than any client or proxy produces still decodes; past it the query is read as it is.
   for (let i = 0; i < 8; i++) {
-    const d = decodePercent(s);
+    const d = decode(s);
     if (d === s) break;
     s = d;
   }
-  s = s.normalize("NFKC").toLowerCase();
-  // Both forms, so removing the invisible characters only ever refuses more: `\u200bmethod` is still a prefixed `method`.
-  return [s, s.replace(INVISIBLE_CHARS, "")].some(
-    (form) => form.includes("_method") || form.split(/[&;]/).some((part) => /^[^a-z0-9]+method(?![a-z0-9_])/.test(part.split("=")[0] ?? "")),
-  );
+  return s.normalize("NFKC").toLowerCase();
+}
+
+/**
+ * The e3e5bfe310 `decodePercent`, kept word for word as the floor of the override refusal (CLO C1): one `TextDecoder` per
+ * escape run, so a byte-order mark at the start of a run is dropped. Used only by `isMethodOverrideQuery`.
+ */
+function decodePercentRunsLegacy(s: string): string {
+  return s.replace(/(?:%[0-9a-fA-F]{2})+/g, (run) => {
+    const bytes = new Uint8Array(run.length / 3);
+    for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(run.slice(i * 3 + 1, i * 3 + 3), 16);
+    return new TextDecoder("utf-8").decode(bytes);
+  });
 }
 
 export type StructuralRefusal = { reason: "invalid-action"; subreason: Extract<InterceptSubreason, "request-target" | "method-override" | "content-type"> };
