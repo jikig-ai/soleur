@@ -5289,9 +5289,20 @@ if (( _ENUMERATE == 1 )); then SOLEUR_DISABLE_SESSION_STATE=1; fi
 # suite child inherits the lock fd (no CLOEXEC) so terminating the runner
 # alone releases nothing; killing children first is also what keeps the
 # suite's tee'd log writer from outliving the run. The child list is
-# snapshotted ONCE — after the runner dies the children reparent to init and
-# a second pgrep -P enumerates nothing. SOLEUR_TEST_ALL_WD_POLL_S pins the
-# poll interval for tests.
+# snapshotted ONLY on verified-healthy runner polls (never before runner
+# identity verification, so a recycled runner PID cannot poison `_wd_kids`)
+# with per-child `lstart` metadata — after the runner dies the children
+# reparent to init and a second pgrep -P enumerates nothing.
+#
+# Simultaneous runner+parent death (#9791): if the runner dies untrappably
+# (SIGKILL/OOM) and its synchronous caller exits immediately, the parent-
+# liveness leg can win the debounce race and `break` out of the poll loop
+# before runner-liveness reaches `_RUN_WD_FAILS_N`. Both the in-loop runner-
+# death threshold and the post-`break` guard check whether `_RUN_WD_TOP_PID`
+# is already dead or zombie (with `! kill -0` re-checks on empty `ps` reads
+# and before live-runner descendant clobber) and dispatch through the shared
+# `_wd_reap_retained_kids` chokepoint without signaling a dead/recycled
+# runner PID. SOLEUR_TEST_ALL_WD_POLL_S pins the poll interval for tests.
 _RUN_WD_POLL_S="${SOLEUR_TEST_ALL_WD_POLL_S:-1}"
 # 0 is not a valid floor — `sleep 0` busy-spins the poll into a CPU burn.
 [[ "$_RUN_WD_POLL_S" =~ ^[0-9]+$ ]] && (( 10#$_RUN_WD_POLL_S >= 1 )) || _RUN_WD_POLL_S=1
@@ -5346,7 +5357,7 @@ elif (( _ENUMERATE == 0 )) && [[ -n "${PPID:-}" ]]; then
       _wd_self="$(ps -o ppid= -p "$_wd_probe" 2>/dev/null | tr -d '[:space:]' || true)"
       [[ -n "$_wd_self" ]] || _wd_self="$(bash -c 'echo "$PPID"' || true)"
     fi
-    trap '[[ -n "$_wd_sleep" ]] && kill -TERM "$_wd_sleep" 2>/dev/null; exit 0' TERM
+    trap '[[ -n "$_wd_sleep" ]] && kill -TERM "$_wd_sleep" 2>/dev/null || true; exit 0' TERM
     # SIGPIPE must not kill the watchdog mid-fire: the run's stderr reader is
     # often already gone on exactly the path that needs the kill.
     trap '' PIPE
@@ -5356,43 +5367,54 @@ elif (( _ENUMERATE == 0 )) && [[ -n "${PPID:-}" ]]; then
     # one chokepoint without signaling a dead/recycled runner pid (#8993/#9791).
     _wd_reap_retained_kids() {
       printf 'ERROR: runner died untrappably — reaping its in-flight suite children (#8993)\n' >&2 || true
-      # Union the retained direct-children snapshot with their descendants —
-      # _wd_descendants emits only the descendants, and the lock-fd holders
-      # are the direct children themselves. Then strip this watchdog's own
-      # pid: `for ... kill` hits list members in order and a self-TERM exits
-      # mid-sweep, leaving every later member alive (#9686).
-      _wd_kids="$_wd_kids $(_wd_descendants "$_wd_self" $_wd_kids || true)"
-      _wd_kids="$(printf '%s\n' $_wd_kids | grep -vxF "$_wd_self" || true)"
-      for _wd_kid in $_wd_kids; do
-        kill -TERM "$_wd_kid" 2>/dev/null || true
-      done
-      sleep 2 & _wd_sleep=$!
-      wait "$_wd_sleep" 2>/dev/null || true
-      for _wd_kid in $_wd_kids; do
-        kill -KILL "$_wd_kid" 2>/dev/null || true
-      done
+      # Verify each retained direct child's identity (lstart when captured)
+      # before walking descendants so a recycled child PID is never signaled;
+      # union verified direct children with their transitive descendants, then
+      # deduplicate and validate positive PIDs (>1, != self, != runner) so a
+      # self-TERM or malformed token never truncates the sweep (#9686/#9791).
+      local _wd_kp _wd_kls _wd_cur_ls _wd_desc _wd_cand _wd_kid
+      local -a _wd_verified_roots=() _wd_targets=()
+      if [[ -n "$_wd_kids_meta" ]]; then
+        while IFS=$'\t' read -r _wd_kp _wd_kls; do
+          [[ "$_wd_kp" =~ ^[1-9][0-9]*$ ]] && (( _wd_kp > 1 )) || continue
+          [[ "$_wd_kp" != "$_wd_self" && "$_wd_kp" != "$_RUN_WD_TOP_PID" ]] || continue
+          if [[ -n "$_wd_kls" ]]; then
+            _wd_cur_ls="$(ps -o lstart= -p "$_wd_kp" 2>/dev/null || true)"
+            if [[ -n "$_wd_cur_ls" && "$_wd_cur_ls" != "$_wd_kls" ]]; then
+              continue
+            fi
+          fi
+          _wd_verified_roots+=("$_wd_kp")
+        done <<<"$_wd_kids_meta"
+      fi
+      if (( ${#_wd_verified_roots[@]} > 0 )); then
+        _wd_desc="$(_wd_descendants "$_wd_self" "${_wd_verified_roots[@]}" || true)"
+        while IFS= read -r _wd_cand; do
+          [[ "$_wd_cand" =~ ^[1-9][0-9]*$ ]] && (( _wd_cand > 1 )) || continue
+          [[ "$_wd_cand" != "$_wd_self" && "$_wd_cand" != "$_RUN_WD_TOP_PID" ]] || continue
+          _wd_targets+=("$_wd_cand")
+        done < <({ printf '%s\n' "${_wd_verified_roots[@]}"; printf '%s\n' "$_wd_desc" | tr ' \t' '\n'; } | grep -vxF "$_wd_self" | sort -u || true)
+      fi
+      if (( ${#_wd_targets[@]} > 0 )); then
+        for _wd_kid in "${_wd_targets[@]}"; do
+          kill -TERM -- "$_wd_kid" 2>/dev/null || true
+        done
+        sleep 2 & _wd_sleep=$!
+        wait "$_wd_sleep" 2>/dev/null || true
+        _wd_sleep=""
+        for _wd_kid in "${_wd_targets[@]}"; do
+          kill -KILL -- "$_wd_kid" 2>/dev/null || true
+        done
+      fi
     }
     _wd_kids=""
+    _wd_kids_meta=""
     _wd_fails=0
     _wd_top_fails=0
     while :; do
-      # Refresh the direct-child snapshot every poll — it is the ONLY record
-      # of the runner's suite children once the runner is dead (they
-      # reparent to init and pgrep -P on a dead pid enumerates nothing).
-      # Keep the LAST NON-EMPTY snapshot: after the runner dies pgrep -P
-      # returns empty on every poll, and an unconditional overwrite would
-      # drain the record before the debounce's N-poll threshold can reap it.
-      # Bound, stated honestly: a child born <1 poll interval before an
-      # untrappable runner death is never sampled — its ppid rewrites to
-      # init before any enumeration can see it, and no post-mortem walk can
-      # recover it. Real suite children outlive the interval by orders of
-      # magnitude; the gap is the residual, not the contract (#9686).
-      # grep -vxF strips the watchdog itself: it is a direct child of the
-      # runner, so pgrep -P returns it on every live poll, and a reap list
-      # carrying it self-TERMs the watchdog mid-sweep (#9686).
-      _wd_kids_new="$(pgrep -P "$_RUN_WD_TOP_PID" 2>/dev/null | grep -vxF "$_wd_self" || true)"
-      [[ -n "$_wd_kids_new" ]] && _wd_kids="$_wd_kids_new"
-      # Runner liveness FIRST: a runner-side untrappable death (SIGKILL/OOM)
+      # Runner liveness FIRST (before refreshing the child snapshot, so a
+      # recycled runner PID can never overwrite _wd_kids with unrelated
+      # children — #9791): a runner-side untrappable death (SIGKILL/OOM)
       # while the parent lives leaves this subshell holding the inherited
       # stdout/stderr fds — a gone-but-held-pipe deadlock between a dead
       # run's watchdog and a live parent whose pipe reader never sees EOF.
@@ -5427,16 +5449,28 @@ elif (( _ENUMERATE == 0 )) && [[ -n "${PPID:-}" ]]; then
         printf 'WARN: runner-liveness poll failed (leg=%s, %s/%s consecutive) (#9686)\n' \
           "$_wd_top_bad" "$_wd_top_fails" "$_RUN_WD_FAILS_N" >&2 || true
         if (( _wd_top_fails >= _RUN_WD_FAILS_N )); then
-          # No deciding-poll re-verify here — kill -0 on a LIVE pid does not
-          # produce transient ESRCH the way a ps read produces transient
-          # answers, and each extra poll costs a _RUN_WD_POLL_S delay to a
-          # leg whose only job is fd release + child reap. Asymmetry with
-          # the parent leg is deliberate (#9686).
+          # No deciding-poll re-verify here: runner-liveness is already
+          # debounced across _RUN_WD_FAILS_N consecutive polls, and each extra
+          # poll delays fd release + retained-snapshot child reap (#9686/#9791).
           _wd_reap_retained_kids
           exit 0
         fi
       else
         _wd_top_fails=0
+        # Refresh the direct-child snapshot ONLY when the runner passed
+        # liveness + identity checks (#9791): keeps the last non-empty
+        # snapshot across transient empty pgrep reads while preventing a
+        # recycled runner PID's children from poisoning _wd_kids.
+        _wd_kids_new="$(pgrep -P "$_RUN_WD_TOP_PID" 2>/dev/null | grep -vxF "$_wd_self" || true)"
+        if [[ -n "$_wd_kids_new" ]]; then
+          _wd_kids="$_wd_kids_new"
+          _wd_kids_meta=""
+          while IFS= read -r _wd_kp; do
+            [[ "$_wd_kp" =~ ^[1-9][0-9]*$ ]] || continue
+            _wd_kls="$(ps -o lstart= -p "$_wd_kp" 2>/dev/null || true)"
+            _wd_kids_meta="${_wd_kids_meta}${_wd_kp}"$'\t'"${_wd_kls}"$'\n'
+          done <<<"$_wd_kids"
+        fi
       fi
       # Parent liveness verdict — ONE per poll (#9686): alive AND not-zombie
       # AND (when we captured a baseline) the SAME process — pid reuse after
@@ -5491,6 +5525,7 @@ elif (( _ENUMERATE == 0 )) && [[ -n "${PPID:-}" ]]; then
       fi
       sleep "$_RUN_WD_POLL_S" & _wd_sleep=$!
       wait "$_wd_sleep" 2>/dev/null || true
+      _wd_sleep=""
     done
     # Parent is gone (or unverifiably recycled). Simultaneous runner+parent
     # death guard (#9791): if the runner itself already died untrappably
@@ -5514,6 +5549,13 @@ elif (( _ENUMERATE == 0 )) && [[ -n "${PPID:-}" ]]; then
     fi
     if [[ -z "$_RUN_WD_TOP_LSTART" || -z "$_wd_now" \
         || "$_wd_now" == "$_RUN_WD_TOP_LSTART" ]]; then
+      # Snapshot live descendants BEFORE announcing parent-death so a runner
+      # that died mid-check does not clobber retained _wd_kids (#9791).
+      _wd_live_kids="$(_wd_descendants "$_wd_self" "$_RUN_WD_TOP_PID" || true)"
+      if [[ -z "$_wd_live_kids" ]] && ! kill -0 "$_RUN_WD_TOP_PID" 2>/dev/null; then
+        _wd_reap_retained_kids
+        exit 0
+      fi
       # Announce FIRST: the runner's own EXIT trap disarms this watchdog,
       # so a printf issued after the runner's TERM races our own teardown.
       printf 'ERROR: parent process gone — orphaned test-all run terminating itself and in-flight suite children (#8993)\n' >&2 || true
@@ -5525,19 +5567,20 @@ elif (( _ENUMERATE == 0 )) && [[ -n "${PPID:-}" ]]; then
       # _wd_descendants excludes pids whose ancestor chain reaches
       # _wd_self — but defence in depth: strip the watchdog pid itself too,
       # since a self-TERM mid-loop truncates the rest of the reap (#9686).
-      _wd_kids="$(_wd_descendants "$_wd_self" "$_RUN_WD_TOP_PID" || true)"
-      _wd_kids="$(printf '%s\n' $_wd_kids | grep -vxF "$_wd_self" || true)"
+      _wd_kids="$(printf '%s\n' $_wd_live_kids | grep -vxF "$_wd_self" || true)"
       for _wd_kid in $_wd_kids; do
         kill -TERM "$_wd_kid" 2>/dev/null || true
       done
       sleep 3 & _wd_sleep=$!
       wait "$_wd_sleep" 2>/dev/null || true
+      _wd_sleep=""
       for _wd_kid in $_wd_kids; do
         kill -KILL "$_wd_kid" 2>/dev/null || true
       done
       kill -TERM "$_RUN_WD_TOP_PID" 2>/dev/null || true
       sleep 5 & _wd_sleep=$!
       wait "$_wd_sleep" 2>/dev/null || true
+      _wd_sleep=""
       kill -KILL "$_RUN_WD_TOP_PID" 2>/dev/null || true
     else
       # The runner pid was recycled between the Nth failure and now: the

@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # scripts/test-all-orphan-log-retention.test.sh — Guard 2 + Guard 3 for
 # #8993 (orphaned run holds the repo flock forever), #8940 (suite output
-# lost when the scratch root is cleaned on run exit), and #9686 (the same
+# lost when the scratch root is cleaned on run exit), #9686 (the same
 # watchdog must not fire on a transient single-poll anomaly — Part C drives
 # forged ps answers through a PATH shim and pins the consecutive-failure
-# verdict, the deciding-poll re-verify, and the runner-death arm).
+# verdict, the deciding-poll re-verify, and the runner-death arm), and #9791
+# (simultaneous runner+parent death must still reap retained suite children
+# via _wd_reap_retained_kids, C.9 must keep its parent alive, and C.9/C.10
+# failures must emit bounded `    | `-guttered diagnostics before EXIT cleanup).
 #
 # HOW IT TESTS. Sandbox copies of the runner, spliced the same way as
 # test-all-killed-classification.test.sh: fixture run_suite calls replace the
@@ -37,18 +40,28 @@ assert_fixture_dir "$TMP"
 C9_WRAP_PID=""
 C10_WRAP_PID=""
 FIXTURES=""
+FIXTURES_RE=""
 SLEEPTOK=""
+SLEEPTOK_RE=""
 
-cleanup_all() {
-  local wp kid i
-  if [[ -n "${FIXTURES:-}" ]]; then
-    pkill -KILL -f "$FIXTURES/sleepfx.sh" 2>/dev/null || true
-    pkill -KILL -f "$FIXTURES/napfx.sh" 2>/dev/null || true
+ere_escape() {
+  printf '%s' "$1" | sed 's/[][\\.^$*+?(){}|]/\\&/g'
+}
+TMP_RE="$(ere_escape "$TMP")"
+
+teardown_arm_procs() {  # [wrap-pid...]
+  local wp kid i wstat
+  if [[ -n "${FIXTURES_RE:-}" ]]; then
+    pkill -KILL -f "${FIXTURES_RE}/sleepfx\\.sh" 2>/dev/null || true
+    pkill -KILL -f "${FIXTURES_RE}/napfx\\.sh" 2>/dev/null || true
   fi
-  if [[ -n "${SLEEPTOK:-}" ]]; then
-    pkill -KILL -f "sleep $SLEEPTOK" 2>/dev/null || true
+  if [[ -n "${SLEEPTOK_RE:-}" ]]; then
+    pkill -KILL -f "$SLEEPTOK_RE" 2>/dev/null || true
   fi
-  for wp in "${C9_WRAP_PID:-}" "${C10_WRAP_PID:-}"; do
+  if [[ -n "${TMP_RE:-}" ]]; then
+    pkill -KILL -f "${TMP_RE}/sbx-[^/]+/test-all\\.sh" 2>/dev/null || true
+  fi
+  for wp in "$@"; do
     [[ -n "$wp" ]] || continue
     for kid in $(pgrep -P "$wp" 2>/dev/null || true); do
       kill -TERM "$kid" 2>/dev/null || true
@@ -56,14 +69,22 @@ cleanup_all() {
     kill -TERM "$wp" 2>/dev/null || true
     i=0
     while (( i < 10 )) && kill -0 "$wp" 2>/dev/null; do
+      wstat="$(ps -o stat= -p "$wp" 2>/dev/null || true)"
+      [[ "$wstat" == Z* ]] && break
       sleep 0.1; i=$(( i + 1 ))
     done
     kill -KILL "$wp" 2>/dev/null || true
     wait "$wp" 2>/dev/null || true
   done
+}
+
+cleanup_all() {
+  teardown_arm_procs "${C9_WRAP_PID:-}" "${C10_WRAP_PID:-}"
   rm -rf "$TMP"
 }
 trap cleanup_all EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 # Bounded failure diagnostics (#9791): prefixes every emitted line with the
 # non-whitespace gutter `    | ` so CI failure dumps cannot false-trip
@@ -72,7 +93,7 @@ trap cleanup_all EXIT
 dump_arm_diag() {  # <arm-label> <log-file> <wrap-pid> <runner-pid> <sbx-dir> <phase-summary> [shim-dir]
   local arm="${1:-?}" log_file="${2:-}" wrap_pid="${3:-}" runner_pid="${4:-}"
   local sbx_dir="${5:-}" phase="${6:-}" shim_dir="${7:-}"
-  local bytes lines ps_row f val
+  local bytes lines ps_row f val ent_n m_n fsz
   printf '  --- DIAG [%s] (%s) ---\n' "$arm" "$phase"
   if [[ -n "$log_file" && -f "$log_file" ]]; then
     bytes="$(wc -c "$log_file" 2>/dev/null | awk '{print $1}' || true)"
@@ -104,9 +125,25 @@ dump_arm_diag() {  # <arm-label> <log-file> <wrap-pid> <runner-pid> <sbx-dir> <p
   fi
   if [[ -n "$shim_dir" && -d "$shim_dir" ]]; then
     printf '    | --- shim dir %s ---\n' "$shim_dir"
-    ls -la "$shim_dir" 2>/dev/null | awk 'NR <= 15 { printf "    | %s\n", $0 }' || true
+    ent_n=0
+    for f in "$shim_dir"/*; do
+      [[ -e "$f" || -L "$f" ]] || continue
+      ent_n=$(( ent_n + 1 ))
+      (( ent_n <= 15 )) || break
+      if [[ -L "$f" ]]; then
+        printf '    | entry %s (symlink)\n' "$(basename -- "$f")"
+      elif [[ -f "$f" ]]; then
+        fsz="$(wc -c "$f" 2>/dev/null | awk '{print $1}' || true)"
+        printf '    | entry %s (%s bytes)\n' "$(basename -- "$f")" "${fsz:-?}"
+      else
+        printf '    | entry %s (other)\n' "$(basename -- "$f")"
+      fi
+    done
+    m_n=0
     for f in "$shim_dir"/arm "$shim_dir"/hit "$shim_dir"/*.pid "$shim_dir"/*.count; do
-      [[ -f "$f" ]] || continue
+      [[ -f "$f" && ! -L "$f" ]] || continue
+      m_n=$(( m_n + 1 ))
+      (( m_n <= 10 )) || break
       val=""
       IFS= read -r val < "$f" 2>/dev/null || true
       printf '    | shim %s=%s\n' "$(basename -- "$f")" "${val:-<empty>}"
@@ -207,6 +244,7 @@ fi
 # tee'd suite logs live under the session root, so the lib must resolve.
 # ---------------------------------------------------------------------------
 FIXTURES="$TMP/fixtures"
+FIXTURES_RE="$(ere_escape "$FIXTURES")"
 mkdir -p "$FIXTURES"
 printf '#!/usr/bin/env bash\nexit 0\n'                              > "$FIXTURES/ok.sh"
 printf '#!/usr/bin/env bash\necho MARKER-FAIL-FX\nexit 1\n'         > "$FIXTURES/failfx.sh"
@@ -217,6 +255,7 @@ printf '#!/usr/bin/env bash\necho MARKER-KILLED-FX\nkill -TERM $$\n' > "$FIXTURE
 # sibling worktree — the bare `sleep <secs>` cmdline carries no fixture
 # path, so the token is the only discriminator.
 SLEEPTOK="617.$$"
+SLEEPTOK_RE="^sleep $(ere_escape "$SLEEPTOK")\$"
 printf '#!/usr/bin/env bash\necho MARKER-SLEEP-FX\nsleep %s\n' "$SLEEPTOK" > "$FIXTURES/sleepfx.sh"
 # napfx keeps the run alive ~8s so the watchdog poll loop iterates several
 # times against the fixture parent, then lets the run COMPLETE (rc=0) — the
@@ -585,30 +624,57 @@ if [[ -n "$wd_loop_code" && -n "$wd_post_code" ]]; then
 else
   fail "failed to slice watchdog block into loop and post-break code regions"
 fi
-if grep -qE '^[[:space:]]+_wd_tstat="\$\(ps -o stat= -p "\$_RUN_WD_TOP_PID"' <<<"$wd_loop_code"; then
-  pass "in-loop runner-liveness leg checks runner zombie stat (ps -o stat= -p _RUN_WD_TOP_PID)"
+if grep -qE '^[[:space:]]+_wd_tstat="\$\(ps -o stat= -p "\$_RUN_WD_TOP_PID"' <<<"$wd_loop_code" \
+   && grep -qF 'if [[ "$_wd_tstat" == Z* ]]; then' <<<"$wd_loop_code" \
+   && grep -qE '^[[:space:]]+_wd_top_bad=zombie$' <<<"$wd_loop_code"; then
+  pass "in-loop runner-liveness leg checks runner zombie stat (ps -o stat= + == Z* -> zombie)"
 else
-  fail "in-loop runner-liveness leg lacks ps -o stat= -p _RUN_WD_TOP_PID zombie check"
+  fail "in-loop runner-liveness leg lacks complete ps -o stat= + == Z* -> _wd_top_bad=zombie check"
 fi
-if grep -qE '\[\[ "\$\(ps -o stat= -p "\$_RUN_WD_TOP_PID"' <<<"$wd_post_code"; then
-  pass "post-break parent-death block checks runner zombie stat before reaping"
+if grep -qF '[[ -z "$_wd_tstat" ]] && ! kill -0 "$_RUN_WD_TOP_PID"' <<<"$wd_loop_code"; then
+  pass "in-loop runner-liveness leg re-checks kill -0 when runner stat read is empty"
 else
-  fail "post-break parent-death block lacks ps -o stat= -p _RUN_WD_TOP_PID dead/zombie guard"
-fi
-if grep -qE '^[[:space:]]+_wd_reap_retained_kids([[:space:]]*;|[[:space:]]*$)' <<<"$wd_loop_code"; then
-  pass "in-loop runner-death threshold dispatches through _wd_reap_retained_kids"
-else
-  fail "in-loop runner-death threshold missing _wd_reap_retained_kids dispatch"
-fi
-if grep -qE '^[[:space:]]+_wd_reap_retained_kids([[:space:]]*;|[[:space:]]*$)' <<<"$wd_post_code"; then
-  pass "post-break dead-runner guard dispatches through _wd_reap_retained_kids"
-else
-  fail "post-break dead-runner guard missing _wd_reap_retained_kids dispatch"
+  fail "in-loop runner-liveness leg missing empty-stat kill -0 re-check"
 fi
 if grep -qF '[[ -z "$_wd_tlstart" ]] && ! kill -0 "$_RUN_WD_TOP_PID"' <<<"$wd_loop_code"; then
   pass "in-loop runner-liveness leg re-checks kill -0 when runner lstart read is empty"
 else
   fail "in-loop runner-liveness leg missing empty-lstart kill -0 re-check"
+fi
+if awk '/^[[:space:]]+_wd_reap_retained_kids([[:space:]]*;|[[:space:]]*$)/ { want=1; next }
+        want && /^[[:space:]]+exit 0([[:space:]]*$)/ { ok=1; exit 0 }
+        want { want=0 }
+        END { exit(ok ? 0 : 1) }' <<<"$wd_loop_code"; then
+  pass "in-loop runner-death threshold dispatches through _wd_reap_retained_kids followed by exit 0"
+else
+  fail "in-loop runner-death threshold missing _wd_reap_retained_kids + exit 0"
+fi
+_loop_reset_ln="$(grep -nE '^[[:space:]]+_wd_top_fails=0$' <<<"$wd_loop_code" | head -1 | cut -d: -f1)"
+_loop_snap_ln="$(grep -nE '^[[:space:]]+_wd_kids_new="\$\(pgrep -P "\$_RUN_WD_TOP_PID"' <<<"$wd_loop_code" | head -1 | cut -d: -f1)"
+if [[ -n "$_loop_reset_ln" && -n "$_loop_snap_ln" && "$_loop_snap_ln" -gt "$_loop_reset_ln" ]]; then
+  pass "in-loop _wd_kids snapshot refreshes only after runner liveness/identity passes (_wd_top_fails=0)"
+else
+  fail "in-loop _wd_kids snapshot must occur after _wd_top_fails=0 (reset=${_loop_reset_ln:-none} snap=${_loop_snap_ln:-none})"
+fi
+_post_before_gone="$(awk '/ERROR: parent process gone/ { exit } { print }' <<<"$wd_post_code")"
+if grep -qE '\[\[ "\$\(ps -o stat= -p "\$_RUN_WD_TOP_PID".*== Z\* \]\]' <<<"$_post_before_gone"; then
+  pass "post-break parent-death block checks runner zombie stat (== Z*) before parent-gone announce"
+else
+  fail "post-break parent-death block lacks ps -o stat= ... == Z* dead/zombie guard before parent-gone announce"
+fi
+if grep -qF '[[ -z "$_wd_now" ]] && ! kill -0 "$_RUN_WD_TOP_PID"' <<<"$_post_before_gone"; then
+  pass "post-break parent-death block re-checks kill -0 when runner lstart read is empty"
+else
+  fail "post-break parent-death block missing empty-_wd_now kill -0 re-check before parent-gone announce"
+fi
+_post_reap_exit_cnt="$(awk '/^[[:space:]]+_wd_reap_retained_kids([[:space:]]*;|[[:space:]]*$)/ { want=1; next }
+                            want && /^[[:space:]]+exit 0([[:space:]]*$)/ { c++; want=0; next }
+                            want { want=0 }
+                            END { print c+0 }' <<<"$_post_before_gone")"
+if (( _post_reap_exit_cnt >= 3 )); then
+  pass "post-break dead-runner guards dispatch through _wd_reap_retained_kids + exit 0 (${_post_reap_exit_cnt} sites before parent-gone)"
+else
+  fail "post-break dead-runner guards expected >=3 _wd_reap_retained_kids + exit 0 sites before parent-gone (got ${_post_reap_exit_cnt})"
 fi
 
 # C.2 — real parent death under the DEFAULT debounce still reaps (plan 1.3):
@@ -688,7 +754,11 @@ if [[ "$mode" == "runner-lstart-delay" ]]; then
         && "$fmt" == lstart=* && -f "$dir/arm" && ! -f "$dir/hit" ]]; then
     out_ps="$("$real" "$@" 2>/dev/null || true)"
     : > "$dir/hit"
-    sleep 1.5
+    _rel_i=0
+    while [[ ! -f "$dir/release" ]] && (( _rel_i < 300 )); do
+      sleep 0.05
+      _rel_i=$(( _rel_i + 1 ))
+    done
     [[ -n "$out_ps" ]] && printf '%s\n' "$out_ps"
     exit 0
   fi
@@ -864,6 +934,7 @@ C9_SETTLE_S=6
 C9_DEATH_BUDGET_S=90
 C9_REAP_BUDGET_S=30
 C9_KEEPALIVE_S=$(( C9_DEATH_BUDGET_S + C9_REAP_BUDGET_S + 30 ))
+C10_HIT_BUDGET_S=30
 
 SBX_C9="$TMP/sbx-c9"
 build_sandbox "$SBX_C9" sleep || { echo "FATAL: sandbox build failed"; exit 2; }
@@ -874,7 +945,7 @@ out="$TMP/out-c9.log"
 (
   _keep=""
   trap 'if [[ -n "$_keep" ]]; then kill -TERM "$_keep" 2>/dev/null || true; wait "$_keep" 2>/dev/null || true; fi; exit 0' TERM
-  env -u SOLEUR_SUBAGENT -u SOLEUR_SCRATCH_SESSION_ROOT -u SOLEUR_SCRATCH_OWNER_PID -u SOLEUR_SCRATCH_BASE -u TEST_GROUP -u MODE -u SCRIPTS_SHARD -u SOLEUR_TEST_FORCE_ALL \
+  env -u SOLEUR_SUBAGENT -u SOLEUR_SCRATCH_SESSION_ROOT -u SOLEUR_SCRATCH_OWNER_PID -u SOLEUR_SCRATCH_BASE -u TEST_GROUP -u MODE -u SCRIPTS_SHARD -u SOLEUR_TEST_FORCE_ALL -u SOLEUR_TEST_ALL_ALLOW_ORPHAN -u WD_SHIM_MODE -u WD_SHIM_DIR -u WD_SHIM_PIDFILE \
     TEST_TIMING_LOG=/dev/null SOLEUR_TEST_ALL_LOG_DIR="$TMP/durable-c9" SOLEUR_TEST_ALL_WD_POLL_S=1 \
     bash "$SBX_C9/test-all.sh" >"$out" 2>&1 || true
   sleep "$C9_KEEPALIVE_S" >/dev/null 2>&1 &
@@ -907,14 +978,15 @@ else
   kill -KILL "$RUNNER_PID" 2>/dev/null || true
   c9_t_kill=$SECONDS
   deadline=$(( SECONDS + C9_DEATH_BUDGET_S ))
-  while ! grep -q 'runner died untrappably' "$out" 2>/dev/null && (( SECONDS < deadline )); do
+  while ! grep -qE 'runner died untrappably|parent process gone' "$out" 2>/dev/null && (( SECONDS < deadline )); do
     sleep 0.2
   done
   c9_death_dt=$(( SECONDS - c9_t_kill ))
-  if grep -q 'runner died untrappably' "$out"; then
-    pass "an untrappable (SIGKILL) runner death is detected and announced under the debounce"
+  c9_untrap_cnt="$(grep -c 'runner died untrappably' "$out" 2>/dev/null || true)"
+  if [[ "$c9_untrap_cnt" == "1" ]]; then
+    pass "an untrappable (SIGKILL) runner death is detected and announced exactly once under the debounce"
   else
-    fail "untrappable runner death produced no 'runner died untrappably' line within ${C9_DEATH_BUDGET_S}s"
+    fail "untrappable runner death produced ${c9_untrap_cnt:-0} 'runner died untrappably' line(s) within ${C9_DEATH_BUDGET_S}s (want 1)"
     c9_failed=1
   fi
   if ! grep -q 'parent process gone' "$out"; then
@@ -928,7 +1000,7 @@ else
   c9_t_reap=$SECONDS
   deadline=$(( SECONDS + C9_REAP_BUDGET_S ))
   while (( SECONDS < deadline )); do
-    leftover="$(pgrep -f "sleep $SLEEPTOK" 2>/dev/null | head -1)"
+    leftover="$(pgrep -f "$SLEEPTOK_RE" 2>/dev/null | head -1)"
     [[ -z "$leftover" ]] && break
     sleep 0.2
   done
@@ -939,6 +1011,21 @@ else
     fail "suite child survived an untrappable runner death (pid $leftover) within ${C9_REAP_BUDGET_S}s — retained-snapshot reap failed"
     c9_failed=1
   fi
+  # Verify the watchdog subshell itself exited after reaping (fd release half
+  # of the #8993/#9791 contract — catches missing `exit 0`).
+  c9_wd_left=""
+  deadline=$(( SECONDS + 10 ))
+  while (( SECONDS < deadline )); do
+    c9_wd_left="$(pgrep -f "$(ere_escape "$SBX_C9/test-all.sh")" 2>/dev/null | head -1)"
+    [[ -z "$c9_wd_left" ]] && break
+    sleep 0.2
+  done
+  if [[ -z "$c9_wd_left" ]]; then
+    pass "live-parent runner-death watchdog exits cleanly after reaping"
+  else
+    fail "live-parent runner-death watchdog stayed alive after reaping (pid $c9_wd_left)"
+    c9_failed=1
+  fi
 fi
 if (( c9_failed )); then
   dump_arm_diag "C.9" "$out" "$WRAP_PID" "${RUNNER_PID:-}" "$SBX_C9" \
@@ -947,21 +1034,19 @@ fi
 if [[ -n "$leftover" ]]; then
   kill -KILL "$leftover" 2>/dev/null || true
 fi
-kill -TERM "$WRAP_PID" 2>/dev/null || true
-wait "$WRAP_PID" 2>/dev/null || true
+teardown_arm_procs "$WRAP_PID"
 C9_WRAP_PID=""
-pkill -f "sleep $SLEEPTOK" 2>/dev/null || true
-pkill -f "$FIXTURES/sleepfx.sh" 2>/dev/null || true
-pkill -f "$FIXTURES/napfx.sh" 2>/dev/null || true
 
 # C.10 — deterministic simultaneous runner+parent death race (#9791):
 # The wrapper exits immediately when RUNNER_PID dies, and SHIMBIN/ps
-# (`runner-lstart-delay`) captures live runner lstart before sleeping 1.5s,
-# forcing Poll 1's runner check to read healthy while Poll 1's parent check
-# sees the dead wrapper (1/N vs 0/N). Two polls later parent-liveness hits N/N
-# and breaks into the post-break block while RUNNER_PID is dead — proving the
-# post-break guard routes to _wd_reap_retained_kids instead of clobbering
-# _wd_kids and printing 'parent process gone'.
+# (`runner-lstart-delay`) captures live runner lstart, touches `$dir/hit`, and
+# waits on `$dir/release` until C.10 kills RUNNER_PID and confirms WRAP_PID
+# exited — deterministically forcing Poll 1's runner check to read healthy
+# while Poll 1's parent check sees the dead wrapper (1/N vs 0/N). Two polls
+# later parent-liveness hits N/N and breaks into the post-break block while
+# RUNNER_PID is dead — proving the post-break guard routes to
+# _wd_reap_retained_kids instead of clobbering _wd_kids and printing
+# 'parent process gone'.
 c10_fails_n="${SOLEUR_TEST_ALL_WD_FAILS_N:-3}"
 [[ "$c10_fails_n" =~ ^[0-9]+$ ]] && (( 10#$c10_fails_n >= 1 && 10#$c10_fails_n <= 3600 )) || c10_fails_n=3
 c10_fails_n=$(( 10#${c10_fails_n} ))
@@ -971,11 +1056,11 @@ build_sandbox "$SBX_C10" sleep || { echo "FATAL: sandbox build failed"; exit 2; 
 sdir_c10="$TMP/shim-c10"
 mkdir -p "$sdir_c10"
 out="$TMP/out-c10.log"
-( env -u SOLEUR_SUBAGENT -u SOLEUR_SCRATCH_SESSION_ROOT -u SOLEUR_SCRATCH_OWNER_PID -u SOLEUR_SCRATCH_BASE -u TEST_GROUP -u MODE -u SCRIPTS_SHARD -u SOLEUR_TEST_FORCE_ALL \
+( env -u SOLEUR_SUBAGENT -u SOLEUR_SCRATCH_SESSION_ROOT -u SOLEUR_SCRATCH_OWNER_PID -u SOLEUR_SCRATCH_BASE -u TEST_GROUP -u MODE -u SCRIPTS_SHARD -u SOLEUR_TEST_FORCE_ALL -u SOLEUR_TEST_ALL_ALLOW_ORPHAN \
     PATH="$SHIMBIN:$PATH" WD_SHIM_MODE=runner-lstart-delay WD_SHIM_DIR="$sdir_c10" \
     WD_SHIM_PIDFILE="$sdir_c10/runner.pid" WD_SHIM_REAL_PS="$REAL_PS" \
     TEST_TIMING_LOG=/dev/null SOLEUR_TEST_ALL_LOG_DIR="$TMP/durable-c10" SOLEUR_TEST_ALL_WD_POLL_S=1 \
-    bash "$SBX_C10/test-all.sh" >"$out" 2>&1; wait ) &
+    bash "$SBX_C10/test-all.sh" >"$out" 2>&1; wait ) </dev/null >/dev/null 2>&1 &
 WRAP_PID=$!
 C10_WRAP_PID="$WRAP_PID"
 c10_failed=0
@@ -1000,16 +1085,21 @@ else
   printf '%s' "$RUNNER_PID" > "$sdir_c10/runner.pid"
   : > "$sdir_c10/arm"
   c10_t_arm=$SECONDS
-  deadline=$(( SECONDS + 15 ))
+  deadline=$(( SECONDS + C10_HIT_BUDGET_S ))
   while [[ ! -f "$sdir_c10/hit" ]] && (( SECONDS < deadline )); do
     sleep 0.05
   done
   c10_hit_dt=$(( SECONDS - c10_t_arm ))
   kill -KILL "$RUNNER_PID" 2>/dev/null || true
+  # Deterministic barrier: wait for WRAP_PID to exit BEFORE releasing the
+  # shim so Poll 1's parent-liveness check is guaranteed to observe WRAP_PID
+  # dead on the very same poll whose runner check returned live lstart.
+  wait "$WRAP_PID" 2>/dev/null || true
+  : > "$sdir_c10/release"
   if [[ -f "$sdir_c10/hit" ]]; then
     pass "C.10: runner-lstart-delay shim fired (hit marker present)"
   else
-    fail "C.10: runner-lstart-delay shim never fired within 15s — arm is vacuous"
+    fail "C.10: runner-lstart-delay shim never fired within ${C10_HIT_BUDGET_S}s — arm is vacuous"
     c10_failed=1
   fi
   c10_t_kill=$SECONDS
@@ -1024,10 +1114,11 @@ else
     fail "C.10: parent-liveness leg did not reach ${c10_fails_n}/${c10_fails_n} — post-break race path was not exercised"
     c10_failed=1
   fi
-  if grep -q 'runner died untrappably' "$out"; then
-    pass "C.10: simultaneous runner+parent death emits 'runner died untrappably'"
+  c10_untrap_cnt="$(grep -c 'runner died untrappably' "$out" 2>/dev/null || true)"
+  if [[ "$c10_untrap_cnt" == "1" ]]; then
+    pass "C.10: simultaneous runner+parent death emits 'runner died untrappably' exactly once"
   else
-    fail "C.10: simultaneous runner+parent death produced no 'runner died untrappably' line within ${C9_DEATH_BUDGET_S}s"
+    fail "C.10: simultaneous runner+parent death produced ${c10_untrap_cnt:-0} 'runner died untrappably' line(s) within ${C9_DEATH_BUDGET_S}s (want 1)"
     c10_failed=1
   fi
   if ! grep -q 'parent process gone' "$out"; then
@@ -1039,7 +1130,7 @@ else
   c10_t_reap=$SECONDS
   deadline=$(( SECONDS + C9_REAP_BUDGET_S ))
   while (( SECONDS < deadline )); do
-    leftover="$(pgrep -f "sleep $SLEEPTOK" 2>/dev/null | head -1)"
+    leftover="$(pgrep -f "$SLEEPTOK_RE" 2>/dev/null | head -1)"
     [[ -z "$leftover" ]] && break
     sleep 0.2
   done
@@ -1048,6 +1139,19 @@ else
     pass "C.10: simultaneous runner+parent death reaps retained-snapshot suite children"
   else
     fail "C.10: suite child survived simultaneous runner+parent death (pid $leftover) within ${C9_REAP_BUDGET_S}s"
+    c10_failed=1
+  fi
+  c10_wd_left=""
+  deadline=$(( SECONDS + 10 ))
+  while (( SECONDS < deadline )); do
+    c10_wd_left="$(pgrep -f "$(ere_escape "$SBX_C10/test-all.sh")" 2>/dev/null | head -1)"
+    [[ -z "$c10_wd_left" ]] && break
+    sleep 0.2
+  done
+  if [[ -z "$c10_wd_left" ]]; then
+    pass "C.10: simultaneous runner+parent death watchdog exits cleanly after reaping"
+  else
+    fail "C.10: simultaneous runner+parent death watchdog stayed alive after reaping (pid $c10_wd_left)"
     c10_failed=1
   fi
 fi
@@ -1059,16 +1163,16 @@ fi
 if [[ -n "$leftover" ]]; then
   kill -KILL "$leftover" 2>/dev/null || true
 fi
-wait "$WRAP_PID" 2>/dev/null || true
+teardown_arm_procs "$WRAP_PID"
 C10_WRAP_PID=""
-pkill -f "sleep $SLEEPTOK" 2>/dev/null || true
-pkill -f "$FIXTURES/sleepfx.sh" 2>/dev/null || true
 
 # C.11 — diagnostic dump contract (#9791): verifies dump_arm_diag keeps the
-# newest lines (<=120 lines / <=16KiB), truncates old lines, preserves ERROR
-# lines with the non-whitespace `    | ` gutter, and emits zero lines matching
-# monitor/soak ERROR patterns.
-syn_log="$TMP/syn-c11.log"
+# newest bytes/lines (<=16KiB and <=120 lines), truncates old lines, preserves
+# ERROR lines with the non-whitespace `    | ` gutter, emits zero lines
+# matching monitor/soak ERROR patterns, exercises all optional sections
+# (wrap_pid, runner_pid, sbx_dir, shim_dir), reads no-newline marker files,
+# and refuses symlinks in shim_dir.
+syn_log_short="$TMP/syn-c11-short.log"
 {
   i=1
   while (( i <= 147 )); do
@@ -1078,23 +1182,43 @@ syn_log="$TMP/syn-c11.log"
   printf 'ERROR: parent process gone — synthetic C.11\n'
   printf 'ERROR: runner died untrappably — synthetic C.11\n'
   printf 'MARKER-DIAG-C11\n'
-} > "$syn_log"
-c11_out="$(dump_arm_diag "C.11" "$syn_log" "" "" "" "synthetic")"
-if grep -qF 'MARKER-DIAG-C11' <<<"$c11_out"; then
-  pass "C.11: dump_arm_diag preserves newest EOF marker"
+} > "$syn_log_short"
+c11_short_out="$(dump_arm_diag "C.11-short" "$syn_log_short" "" "" "" "synthetic-lines")"
+if ! grep -qF 'line-001' <<<"$c11_short_out" && grep -qF 'MARKER-DIAG-C11' <<<"$c11_short_out"; then
+  pass "C.11: dump_arm_diag truncates >120 lines while preserving newest EOF marker"
 else
-  fail "C.11: dump_arm_diag dropped MARKER-DIAG-C11"
+  fail "C.11: dump_arm_diag failed 120-line tail window check"
 fi
-if ! grep -qF 'line-001' <<<"$c11_out"; then
-  pass "C.11: dump_arm_diag truncates lines older than the 120-line tail window"
+syn_log="$TMP/syn-c11.log"
+{
+  i=1
+  while (( i <= 147 )); do
+    printf 'line-%03d %0200d\n' "$i" 0
+    i=$(( i + 1 ))
+  done
+  printf 'ERROR: parent process gone — synthetic C.11\n'
+  printf 'ERROR: runner died untrappably — synthetic C.11\n'
+  printf 'MARKER-DIAG-C11\n'
+} > "$syn_log"
+syn_shim="$TMP/syn-c11-shim"
+mkdir -p "$syn_shim"
+: > "$syn_shim/arm"
+: > "$syn_shim/hit"
+printf '%s' "123456" > "$syn_shim/runner.pid"
+ln -s "$syn_log_short" "$syn_shim/evil.count"
+c11_out="$(dump_arm_diag "C.11" "$syn_log" "$$" "$$" "$TMP/syn-c11-sbx" "synthetic-full" "$syn_shim")"
+c11_bytes="$(printf '%s\n' "$c11_out" | wc -c | awk '{print $1}')"
+if [[ -n "$c11_bytes" ]] && (( c11_bytes <= 19500 )); then
+  pass "C.11: dump_arm_diag enforces 16KiB byte cap on >30KiB log (${c11_bytes} <= 19500 bytes)"
 else
-  fail "C.11: dump_arm_diag did not truncate line-001 from a 150-line log"
+  fail "C.11: dump_arm_diag exceeded 16KiB-bounded byte cap (got ${c11_bytes:-empty} bytes)"
 fi
 if grep -qF '    | ERROR: parent process gone' <<<"$c11_out" \
-   && grep -qF '    | ERROR: runner died untrappably' <<<"$c11_out"; then
-  pass "C.11: dump_arm_diag retains ERROR lines prefixed with the '    | ' gutter"
+   && grep -qF '    | ERROR: runner died untrappably' <<<"$c11_out" \
+   && grep -qF 'MARKER-DIAG-C11' <<<"$c11_out"; then
+  pass "C.11: dump_arm_diag retains ERROR lines and EOF marker prefixed with the '    | ' gutter"
 else
-  fail "C.11: dump_arm_diag missing guttered ERROR lines from lines 148-149"
+  fail "C.11: dump_arm_diag missing guttered ERROR lines or EOF marker"
 fi
 c11_err_hits="$(grep -cE '^[[:space:]]*ERROR: (parent process gone|runner died untrappably)' <<<"$c11_out" || true)"
 if [[ "$c11_err_hits" == "0" ]]; then
@@ -1102,11 +1226,19 @@ if [[ "$c11_err_hits" == "0" ]]; then
 else
   fail "C.11: dump_arm_diag leaked $c11_err_hits raw/whitespace-only ERROR line(s)"
 fi
-c11_lines="$(printf '%s\n' "$c11_out" | wc -l | awk '{print $1}')"
-if [[ -n "$c11_lines" ]] && (( c11_lines <= 160 )); then
-  pass "C.11: dump_arm_diag output stays bounded (${c11_lines} <= 160 lines)"
+if grep -qF "    | wrap_pid=$$:" <<<"$c11_out" \
+   && grep -qF "    | runner_pid=$$:" <<<"$c11_out" \
+   && grep -qF '    | shim runner.pid=123456' <<<"$c11_out" \
+   && ! grep -qF 'shim evil.count=' <<<"$c11_out"; then
+  pass "C.11: dump_arm_diag exercises ps + shim sections, reads no-newline pidfile, and skips symlinks"
 else
-  fail "C.11: dump_arm_diag output exceeded 160-line bound (got ${c11_lines:-empty})"
+  fail "C.11: dump_arm_diag ps/shim/symlink contract check failed"
+fi
+c11_lines="$(printf '%s\n' "$c11_out" | wc -l | awk '{print $1}')"
+if [[ -n "$c11_lines" ]] && (( c11_lines <= 180 )); then
+  pass "C.11: dump_arm_diag full-section output stays bounded (${c11_lines} <= 180 lines)"
+else
+  fail "C.11: dump_arm_diag output exceeded 180-line bound (got ${c11_lines:-empty})"
 fi
 
 echo ""
