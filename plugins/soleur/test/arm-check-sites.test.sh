@@ -792,12 +792,19 @@ sc_s19e() { sc_post "$1" "$SC_SEATS" 'reduced 9/11 agents'; }
 sc_s19f() { sc_post "$1" "$SC_SEATS" 'full 3/3 agents'; }
 sc_s20() { sc_post "$1" 'seats=security-sentinel, made-up-reviewer' 'full 2/2 agents'; }
 sc_s20b() { sc_post "$1" "$(sc_gen --seats 'security-sentinel,nextjs-react,observability-coverage-reviewer,legal-compliance-auditor' --agents-ran 4)" 'full 4/4 agents'; }
+# `escalated` is never a Reviewed-Coverage mode (emit-review-trailer.sh writes it to Reviewed-Fix-Round only), so the
+# fence reads such a line as no trailer: unchecked, never N, even when the counts differ.
 sc_s21a() { sc_post "$1" "$SC_SEATS" 'escalated 2/2 agents'; }
 sc_s21b() { sc_post "$1" "$SC_SEATS" 'escalated 3/3 agents'; }
 sc_s21c() { sc_post "$1" "$SC_SEATS" 'full 08/8 agents'; }
 sc_s21d() { sc_post "$1" "$SC_SEATS" 'full 1234567/9 agents'; }
 sc_s22a() { sc_post "$1" "$SC_SEATS" 'full 2/2 agents' 'code-quality-analyst'; }
 sc_s22b() { sc_post "$1" "$SC_SEATS" 'full 2/2 agents' 'git-history-analyzer, performance-oracle'; }
+sc_s22d() { sc_post "$1" "$SC_SEATS" 'full 2/2 agents' 'code-quality-analyst (timed out)'; }
+sc_s22e() { sc_post "$1" "$SC_SEATS" 'full 2/2 agents' 'a code-quality-analyst'; }
+sc_s22f() { sc_post "$1" "$SC_SEATS" 'full 2/2 agents' 'code-quality-analyst: timed out'; }
+sc_s22g() { sc_post "$1" "$SC_SEATS" 'full 2/2 agents' 'x:'; }
+sc_s20c() { sc_post "$1" 'seats=security-sentinel, soleur:legal:legal-compliance-auditor' 'full 2/2 agents'; }
 sc_s22c() { sc_post "$1" "$(sc_gen --seats 'security-sentinel,code-quality-analyst' --fix-round-seats 'performance-oracle' --agents-ran 2)" 'full 2/2 agents' 'performance-oracle'; }
 sc_s23() { sc_post "$1" 'seats=security-sentinel, code-quality-analyst, performance-oracle' 'full 2/2 agents'; }
 sc_s24d() { sc_post "$1" "$SC_SEATS; $SC_SEATS" 'full 2/2 agents'; }
@@ -839,11 +846,16 @@ sc_row SC19e-trailer-reduced-unchecked ok "$SC_TRAILER" sc_s19e 'seat-count=unch
 sc_row SC19f-trailer-count-differs bad "$SC_TRAILER" sc_s19f 'seats: count=2 expected=3'
 sc_row SC20-unknown-token-main bad "$SC_TRAILER" sc_s20 'seats: unknown-seat:made-up-reviewer'
 sc_row SC20b-allow-listed-seats-accepted ok "$SC_TRAILER" sc_s20b 'seat-count=4'
-sc_row SC21a-trailer-escalated-checked ok "$SC_TRAILER" sc_s21a 'seat-count=2'
-sc_row SC21b-trailer-escalated-count-differs bad "$SC_TRAILER" sc_s21b 'seats: count=2 expected=3'
+sc_row SC20c-lens-agent-id-accepted ok "$SC_TRAILER" sc_s20c 'seat-count=2'
+sc_row SC21a-trailer-escalated-is-not-read-as-n ok "$SC_TRAILER" sc_s21a 'seat-count=unchecked'
+sc_row SC21b-trailer-escalated-count-differs-not-read ok "$SC_TRAILER" sc_s21b 'seat-count=unchecked'
 sc_row SC21c-trailer-count-leading-zero-refused bad "$SC_TRAILER" sc_s21c 'seats: trailer-count-malformed'
 sc_row SC21d-trailer-count-over-long-refused bad "$SC_TRAILER" sc_s21d 'seats: trailer-count-malformed'
 sc_row SC22a-seat-in-seats-and-missing bad "$SC_TRAILER" sc_s22a 'seats: seat-in-missing'
+sc_row SC22d-missing-annotated-names-the-seat bad "$SC_TRAILER" sc_s22d 'seats: seat-in-missing:code-quality-analyst'
+sc_row SC22e-missing-leading-word-names-the-seat bad "$SC_TRAILER" sc_s22e 'seats: seat-in-missing:code-quality-analyst'
+sc_row SC22f-missing-colon-reason-names-the-seat bad "$SC_TRAILER" sc_s22f 'seats: seat-in-missing:code-quality-analyst'
+sc_row SC22g-missing-empty-word-never-matches ok "$SC_TRAILER" sc_s22g 'seat-count=2'
 sc_row SC22b-seats-and-missing-disjoint ok "$SC_TRAILER" sc_s22b 'seat-count=2'
 sc_row SC22c-fix-round-seat-also-missing bad "$SC_TRAILER" sc_s22c 'seats: seat-in-missing'
 sc_row SC23-fix-round-seat-moved-into-main bad "$SC_TRAILER" sc_s23 'seats: count=3 expected=2'
@@ -863,13 +875,14 @@ sc_row SC26b-replay-with-a-made-up-seat bad "$SC_TRAILER" sc_s26b 'seats: unknow
 # `${SEATS:?}` and `|| exit 1` are the whole behaviour change of the generator: reverting the block to a typed `seats=`
 # keeps every other suite green, so this row reads the block itself. The mutant runs on a sandbox copy, never the tree.
 echo "== posting-block rows (the template derives seats= with the generator)"
-tw_block() { # <file>: the first bash fence of ## The comment (the posting block, before the parse fence)
+tw_block() { # <file>: the first bash fence of ## The comment that holds a `gh pr comment` line (the posting block; the second-pass recipe fence precedes it)
   python3 -I - "$1" <<'PY'
 import re, sys
 text = open(sys.argv[1], encoding="utf-8").read()
 m = re.search(r"^## The comment\n(.*?)(?=^## |\Z)", text, re.S | re.M)
-f = re.search(r"^```bash\n(.*?)^```$", m.group(1) if m else "", re.S | re.M)
-sys.stdout.write(f.group(1) if f else "")
+fences = re.findall(r"^```bash\n(.*?)^```$", m.group(1) if m else "", re.S | re.M)
+f = next((x for x in fences if re.search(r"^gh pr comment ", x, re.M)), "")
+sys.stdout.write(f)
 PY
 }
 tw_row() { # <id> <want: ok|red> <file>
@@ -934,7 +947,7 @@ ac_row AC3-thirty-nine-hex-selects-nothing "${SC_TRAILER:0:39}" ''
 echo
 echo "passes=$passes fails=$fails cases=$CASES_RUN"
 # The floor is a multi-line block with its bound directly above, so guard-vacuity-floor can build its mutant.
-MIN_CASES=135  # 72 mutation rows + 10 harness rows + 45 self-check rows (15 format-parse + 30 seats= rows SC16-SC26) + 5 posting-block rows + 3 arm-check capture rows, raised in the same edit that adds a row
+MIN_CASES=140  # 72 mutation rows + 10 harness rows + 50 self-check rows (15 format-parse + 35 seats= rows SC16-SC26) + 5 posting-block rows + 3 arm-check capture rows, raised in the same edit that adds a row
 if (( CASES_RUN < MIN_CASES )); then
   printf '[FATAL] only %s rows ran (want >= %s)\n' "$CASES_RUN" "$MIN_CASES" >&2
   exit 1

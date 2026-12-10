@@ -160,6 +160,10 @@ assert "both Reviewed-By-Soleur and Reviewed-Coverage parse as trailers" \
 # committed would be strictly worse than accepting the value.
 for bad in "--agents-ran abc --agents-expected 5" \
            "--agents-ran 5 --agents-expected 2" \
+           "--agents-ran 08 --agents-expected 5" \
+           "--agents-ran 007 --agents-expected 9" \
+           "--agents-ran 1 --agents-expected 12345678901234567890" \
+           "--agents-ran 18446744073709551621 --agents-expected 5" \
            "--mode enthusiastic"; do
   d="$(new_repo "bad$(echo "$bad" | tr -cd 'a-z0-9')")"
   : "${d:?fixture dir is empty; git -C <empty> would retarget this write}"
@@ -440,8 +444,9 @@ fi
 # A floor, not equality: developer-incremented, so `-eq` would redden the suite on every added
 # arm. Ratchet when adding arms; read a floor failure on an otherwise-green run as "you added
 # assertions, update this number".
-# 34 on main + 4 Guard 7 (--mode reduced) rows + 4 RV4 (--mode escalated) rows.
-TRAILER_MIN_ASSERTIONS=42
+# 34 on main + 4 Guard 7 (--mode reduced) rows + 4 RV4 (--mode escalated) rows + 4 count-class
+# refusals (08, 007, 20 digits, 2^64+5).
+TRAILER_MIN_ASSERTIONS=46
 if (( CASES < TRAILER_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$TRAILER_MIN_ASSERTIONS" >&2

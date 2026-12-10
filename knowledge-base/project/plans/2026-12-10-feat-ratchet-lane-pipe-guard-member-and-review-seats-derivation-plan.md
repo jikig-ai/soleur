@@ -119,17 +119,17 @@ row; never `producer | grep -q` under pipefail; pin gate text as whole blocks (t
 | Proposal claim | Reality | Plan response |
 |---|---|---|
 | `emit-review-trailer.sh` "already receives the seat list through `--agents-ran`" | it is an integer count (`AGENTS_RAN`, script lines ~199-251) | new sibling script takes the seat names; `--agents-ran <n>` is a cross-check |
-| the check "must fail on `performance-oracle` in the main list" (replay of the 11413 comment) | `performance-oracle` is in `SEAT_REGISTRY` and in `CLASS_DIMENSIONS.code`; the count matched in the transcript (so it cannot catch it); only `unknown-seat` (and the `--artifact-dir` cross-check, when given) catches a wrong list | replay row asserts the failure on `observability-coverage-reviewer` (unknown) and, with `--artifact-dir`, on the set mismatch; main-list/clause rules are structural |
+| the check "must fail on `performance-oracle` in the main list" (replay of the 11413 comment) | `performance-oracle` is in `SEAT_REGISTRY` and in `CLASS_DIMENSIONS.code`; the count matched in the transcript (so it cannot catch it); only `unknown-seat` catches a wrong list | replay row asserts the failure on a made-up name (unknown); main-list/clause rules are structural |
 | "fix-round seats are only accepted inside `+ fix rounds (...)`" | no such clause exists; no registry subset is fix-round-only | define the clause (documented in the reference), enforce disjointness + count |
-| "reads the review artifact directory" | no standard artifact dir; seat files are named by dimension key | `--artifact-dir` takes file stems normalized through the same normalizer (new aliases `simplicity`, `structural`) and, when `--seats` is also given, the two sets must be equal |
+| "reads the review artifact directory" | no standard artifact dir; seat files are named by dimension key | `--seats` is the only input (no artifact-stem input) |
 | lane "parity arm asserts argv equals the `test-all.sh` registration" | registration is the SUITE_GLOB `.claude/hooks/*.test.sh` (glob-class anchor, like `context-sanitize`) | EXPECTED row `grep-q-pipe-guard|conditional|bash .claude/hooks/grep-q-pipe-guard.test.sh|glob:.claude/hooks/` |
 | "replay on pre-fix head 0e44755e89" | commit not reachable from this checkout (unverified) | not an acceptance criterion; the synthesized RED/GREEN rows replace it |
 
 ## Open Code-Review Overlap
 
 One open code-review issue names a planned file: #8859 (`review: PR #8858 deferred Laya/Jev debt-ledger entry`,
-names `emit-review-trailer.sh`). **Acknowledge:** unrelated concern (a ledger entry), this PR does not edit
-`emit-review-trailer.sh`; it stays open.
+names `emit-review-trailer.sh`). **Acknowledge:** unrelated concern (a ledger entry), this PR edits
+`emit-review-trailer.sh` only for the count predicate (review fix round 2), not the ledger concern; it stays open.
 
 ## Proposed Solution
 
@@ -139,7 +139,7 @@ names `emit-review-trailer.sh`). **Acknowledge:** unrelated concern (a ledger en
 - Add `"grep-q-pipe-guard|conditional|bash .claude/hooks/grep-q-pipe-guard.test.sh"` to `LANE_MEMBERS` after the
   kb-consumers row; update the header comment (members list, "conditional" paragraph).
 - `conditional_reason` takes the member name: `test-affected-kb-consumers` (and any other conditional name, preserving
-  the seam rows that use `stub-cond`) keeps the existing kb trigger unchanged; `grep-q-pipe-guard` uses a new
+  the seam rows, which use the production name) keeps the existing kb trigger unchanged; `grep-q-pipe-guard` uses a new
   predicate. The dispatch block calls `conditional_reason "$name"`. The function stays defined above
   `__DISPATCH_BLOCK_BEGIN__` (the reorder mutant splices that region).
 - New predicate, file-operand reads only (never `producer | grep -q`):
@@ -185,9 +185,9 @@ names `emit-review-trailer.sh`). **Acknowledge:** unrelated concern (a ledger en
   registry leaf; prints nothing and exits 1 otherwise (never echoes the raw token).
 
 `plugins/soleur/skills/review/scripts/review-seats-token.sh` (new, pure bash, no pipe into git/gh)
-- `--seats <csv>` and/or `--artifact-dir <dir>` (file stems, one seat per returned seat file), optional
+- `--seats <csv>`, optional
   `--fix-round-seats <csv>`, optional `--agents-ran <n>`. Every name goes through `fix-round-seats.sh --resolve-seat`;
-  unknown -> exit 2 naming a sanitized token. With both `--seats` and `--artifact-dir`, the two sets must be equal.
+  unknown -> exit 2 naming a sanitized token.
   `--agents-ran <n>` must equal the main-list count (exit 2 otherwise; `0` prints `seats=none`). Output, one line:
   `seats=a, b, c` or `seats=a, b, c + fix rounds (x, y)`, registry order, deduped; a seat resolved into both lists
   is exit 2. Value grammar (pinned, strict): seats separated by exactly `, `; the only other forms are `none` and the
@@ -201,7 +201,7 @@ names `emit-review-trailer.sh`). **Acknowledge:** unrelated concern (a ledger en
 `plugins/soleur/skills/review/references/review-evidence-comment.md`
 - Template paragraph: replace "`seats=`, the one value no command prints, from this session's own spawn records"
   with: derive `SEATS=$(bash "${CLAUDE_PLUGIN_ROOT}/skills/review/scripts/review-seats-token.sh" --seats '<csv>'
-  [--artifact-dir <dir>] [--fix-round-seats '<csv>'] --agents-ran <n>) || exit 1` in the same call and paste
+  [--fix-round-seats '<csv>'] --agents-ran <n>) || exit 1` in the same call and paste
   `"${SEATS:?}"` (a generator exit 2 must stop the call, never post `seats=;`); the
   `+ fix rounds (...)` clause is documented here (new text). Seats that returned nothing still go in `missing=`.
 - Format-parse fence (between the `review-evidence-format-parse` markers): after the head/coverage/unresolved checks,
@@ -233,8 +233,7 @@ names `emit-review-trailer.sh`). **Acknowledge:** unrelated concern (a ledger en
 `plugins/soleur/skills/review/test/fix-round-seats.test.sh` (its anti-vacuity floor `FIXSEATS_MIN_ASSERTIONS`, 63 today, is raised in lockstep)
 - Rows for `--print-registry` (equals the script's `SEAT_REGISTRY` literal), `--resolve-seat` (leaf, dimension key,
   `soleur:..:leaf` id, alias stems, unknown, forged whitespace/metachar token never echoed), and the generator/check
-  rows (unknown, duplicate, both-lists, count mismatch, `none`, `--agents-ran` mismatch, artifact-dir/`--seats`
-  disagreement, clause ordering).
+  rows (unknown, duplicate, both-lists, count mismatch, `none`, `--agents-ran` mismatch, clause ordering).
 
 ## Files to Edit
 
@@ -244,6 +243,7 @@ names `emit-review-trailer.sh`). **Acknowledge:** unrelated concern (a ledger en
 - `plugins/soleur/skills/review/test/fix-round-seats.test.sh`
 - `plugins/soleur/skills/review/references/review-evidence-comment.md`
 - `plugins/soleur/test/arm-check-sites.test.sh`
+- `plugins/soleur/skills/review/scripts/emit-review-trailer.sh` and `plugins/soleur/skills/review/test/emit-review-trailer.test.sh` (review fix round 2: count predicate `0|[1-9][0-9]{0,5}`)
 
 ## Files to Create
 
@@ -269,8 +269,7 @@ registers the two existing review suites.
 - **NFR / architecture.** No architectural decision (no ownership boundary, substrate, trust boundary or ADR
   divergence); the C4 model is unaffected (no actor, system or store changes; `c4-count-parity` is unaffected because no
   derived cardinality in `model.c4` changes). No ADR deliverable.
-- **Honest limits recorded in the reference:** the seat list is still agent-supplied unless `--artifact-dir` is given;
-  `--artifact-dir` is the only independent ground truth and, with `--seats`, a cross-check; the check proves
+- **Honest limits recorded in the reference:** the seat list is agent-supplied; the check proves
   well-formedness and count, not that a seat truly ran (self-attestation, as the file already states).
 
 ## User-Brand Impact
@@ -360,7 +359,7 @@ clause, or whose main-list count differs from the HEAD trailer's N prints `EVIDE
 the generator's output prints `EVIDENCE_FORMAT ok`; a `head=` that is not 40 hex fails both the post-time check and
 the arm check.
 
-**Assembly.** The value reaches the fence through three producers (the generator, hand-typed text, artifact-dir stems)
+**Assembly.** The value reaches the fence through two producers (the generator, hand-typed text)
 and is consumed at one chokepoint (the fence's `--check` call). The check quantifies over every token of the main list
 AND the clause; N has two sources (the HEAD trailer, or none); `head=` is validated at two sites (the format fence and
 the arm-check capture) plus two byte-pinned copies in `arm-check-sites.test.sh`.
@@ -382,7 +381,7 @@ the arm-check capture) plus two byte-pinned copies in `arm-check-sites.test.sh`.
 Harness rows: (a) suite-side edit — replace the generator call in the row setup with a hardcoded string: the
 "generated comment ok" row must still equal the real generator's stdout for the same inputs (derived, never typed);
 (b) must-PASS non-canonical inputs: a comment with a `+ fix rounds (...)` clause and N present; a different valid leaf
-set than the canonical one; `seats=none` with N=0; an `--artifact-dir` built from dimension-key stems; (c) replay row:
+set than the canonical one; `seats=none` with N=0; (c) replay row:
 the 11413 seat line (eleven names including `observability-coverage-reviewer`) must be `bad`.
 
 **Anchor.** The registry is read from `fix-round-seats.sh` at check time (one copy), and its set is pinned to the
@@ -413,13 +412,11 @@ from the commit trailer written by `emit-review-trailer.sh`, a different artifac
 | name-keyed `conditional_reason "$name"` | "conditional-tier member ... (trigger: diff adds a *.test.sh or modifies one that stubs ...)" (ask 1) | asked (a second trigger cannot share the kb trigger) |
 | `fix-round-seats.sh` `--print-registry` / `--resolve-seat` | "registry leaf names" (ask 3) | asked (single registry source; a copied list would drift) |
 | `review-seats-token.sh` | "a sibling command under plugins/soleur/skills/review/scripts/" (ask 3) | asked |
-| `--artifact-dir` option | "review artifact dir" (ask 3) | asked |
 | `review-evidence-comment.md` edits | asks 4-6 | asked |
 | `arm-check-sites.test.sh` edits | asks 6-7 (the harness that runs the fence and pins the arm-check copies) | asked |
 | `fix-round-seats.test.sh` rows | ask 7 | asked |
 | real RED row on a 141 MB seed | "RED on a new suite stubbing doppler with an unlisted PRODUCER_JOIN pair" (ask 2) | asked |
 | `seat-count=unchecked` disclosure | — | inferred — justification: CTO ruling; a count-less HEAD must neither fail an honest comment nor pass silently |
-| alias stems `simplicity`, `structural` | — | inferred — justification: the 11440 artifact listing named those stems; without aliases `--artifact-dir` refuses the real directory |
 
 ### Split Assessment
 
@@ -446,8 +443,8 @@ from the commit trailer written by `emit-review-trailer.sh`, a different artifac
 - [ ] Targeted local runs only (cheap): `bash plugins/soleur/skills/review/test/fix-round-seats.test.sh`, `bash plugins/soleur/test/arm-check-sites.test.sh`, `bash scripts/plugin-root-anchor-debt.sh`, `bash scripts/test-all-corpus-weight-budget.test.sh`. Everything else (lane suite, pipe-guard suite, archive-kb, delegation-verify) is CI-gated; no full battery.
 
 - [ ] Positive pin of the capture: `capture("^Review-Evidence: head=(?<h>[0-9a-f]{40})[; ]")` appears exactly once in the reference and once each in CANON_FENCE and CANON_BODY (`grep -c`); a 7-hex evidence line makes the arm-check filter select nothing (`evidence=none`).
-- [ ] Untouched: `git diff --quiet origin/main...HEAD -- plugins/soleur/skills/review/SKILL.md plugins/soleur/skills/ship/SKILL.md plugins/soleur/skills/review/scripts/emit-review-trailer.sh scripts/suite-durations.tsv scripts/lib/test-affected-paths.sh` exits 0.
-- [ ] Scope: `git diff --name-only origin/main...HEAD` is a subset of the 7 planned files plus the pipeline-written plan, tasks.md, decision-challenges.md and session-state.md.
+- [ ] Untouched: `git diff --quiet origin/main...HEAD -- plugins/soleur/skills/review/SKILL.md plugins/soleur/skills/ship/SKILL.md scripts/suite-durations.tsv scripts/lib/test-affected-paths.sh` exits 0 (`emit-review-trailer.sh` dropped from this list: fixed in review fix round 2, same octal class; its count predicate and suite rows changed).
+- [ ] Scope: `git diff --name-only origin/main...HEAD` is a subset of the planned files (the 6 listed plus the two `emit-review-trailer` files added in fix round 2) plus the pipeline-written plan, tasks.md, decision-challenges.md and session-state.md.
 - [ ] `bash plugins/soleur/skills/ship/scripts/technical-ruling-gate.sh --branch` exits 0 (every technical row carries a `Ruled by CTO agent` ruling).
 
 ### Post-merge (operator)
@@ -487,4 +484,11 @@ Appended after the review panel; earlier sections keep their original ruling tex
   - Out of scope by ruling, documented in the lane header with blind-spot rows (L19, L22): a stub in a sourced non-suite helper (G1-2), deleted producers, a bare `| grep -q` added anywhere (G1-5; the lane does not claim the sweep verdict, CI runs the guard), `ci-deploy-test-NN-*.sh` fragments and one-hop sourced libs. Follow-up folded into #13919.
   - The kb trigger no longer names the suite seam: the lane suite's seam rows use the production name `test-affected-kb-consumers`. With no merge base the kb member still SKIPs (its own ruling) but the receipt says `reason=no-merge-base`.
 - **Citations.** `#13751` is an unrelated merged PR (an Inngest host-dispatch fix) whose retrospective surfaced the proposals; code comments cite "proposal 13751-02", not the number alone.
+- **Review fix round 2 (rows added to the Acceptance Criteria above).**
+  - `emit-review-trailer.sh`: `--agents-ran` / `--agents-expected` take `0|[1-9][0-9]{0,5}` (suite rows: `08`, `007`, a 20-digit value, `2^64+5`).
+  - `--missing` (fix-round-seats suite G11 rows, arm-check SC22d-SC22g): a seat is named when it appears as a whole word anywhere in the field, case-insensitive, `none` in any case is empty, an empty word never matches; the refusal is `seat-in-missing:<seat>` with a drop-it-from hint on stderr.
+  - Lens seats by agent id (suite G10 id rows, arm-check SC20c): `soleur:...:<lens>` is accepted as the lens in generate and `--check`; a lens name and its id together are `duplicate-seat`.
+  - `escalated` is not a `Reviewed-Coverage:` mode (`emit-review-trailer.sh` writes it to `Reviewed-Fix-Round:` only): dropped from the fence regex; SC21a/b now assert it is read as no trailer (`seat-count=unchecked`).
+  - Lane Arm 26 table: L17b (deleted `lib/x.test.sh`, fires through the `plain` term), L23-L25 (documented blind spots: `ci-deploy-test-NN-*.sh` fragment, `lib/test-*.sh`, a `/test/` helper `gh-stub.sh`); `tr` failures in the added and deleted arms fire `added-diff-error` / `deleted-diff-error`.
+  - Floors: `fix-round-seats.test.sh` 185, `arm-check-sites.test.sh` 140, lane `MIN_ASSERTED` 166 (82 + 3 x 16 + 2 + 34), `emit-review-trailer.test.sh` 46.
 - **Verification state.** The lane suite, the guard suite and the seats suites are CI-verified; the lane edits were exercised locally only by hand probes of the real lane script in a throwaway fixture (NUL-byte stub, prefixed helper, near misses, deleted suite).

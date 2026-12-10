@@ -33,6 +33,16 @@ On a stacked branch whose base PR was squash-merged, the base's own `Reviewed-By
 
 ## The comment
 
+**Second pass: supersede the trailer first.** When `emit-review-trailer.sh` printed `skipping` (the branch already carries a `Reviewed-By-Soleur` trailer) and this pass's coverage differs from that trailer's, supersede it before you generate the token and post: the post-time check below compares the seat count with the `Reviewed-Coverage:` N of HEAD, so a stale N makes an honest comment fail only after it is posted, which spends the one repost. Skip this step when the trailer already states this pass. Replace `<N>` with this pass's `--agents-ran` count and `<M>` with its `--agents-expected` count, run it with nothing staged, and run it before anything else commits (never add an unrelated commit to dodge the check):
+
+```bash
+git diff --cached --quiet && MODE=$([ <N> -eq 0 ] && echo inline-fallback || { [ <N> -lt <M> ] && echo degraded || echo full; }) \
+  && git commit --allow-empty -q -m "review: second pass supersedes $(git rev-parse --short HEAD)" -m "Coverage changed since the earlier Reviewed-Coverage trailer: this pass ran <N> of <M> seats." -m "$(printf 'Reviewed-By-Soleur: soleur:review\nReviewed-Commit: %s\nReviewed-Coverage: %s <N>/<M> agents' "$(git rev-parse HEAD)" "$MODE")" \
+  && [ -n "$(git log -1 --format='%(trailers:key=Reviewed-Coverage,valueonly)')" ] || echo "SUPERSEDE failed: nothing staged, and the last paragraph must be trailers only; inspect with git interpret-trailers --parse"
+```
+
+The final `-m` paragraph is the trailers-only block `%(trailers)` reads, and the keys are the ones `emit-review-trailer.sh` writes (`Reviewed-By-Soleur`, `Reviewed-Commit`, `Reviewed-Coverage`; add `Reviewed-Risk-Tier: <tier>` when the earlier trailer carried one). The mode derives as the script does: no seat is `inline-fallback`, fewer than expected is `degraded`, else `full`. `soleur:ship` reads the newest `Reviewed-Coverage:` first, so the superseding trailer is the one it reads. The same recipe covers a stacked branch after a squash-merged base.
+
 A commit trailer is invisible to a reader of `gh pr merge`, so post one PR comment after the trailer. A comment is
 not a push, so it is also safe on a PR already in the merge queue. State what actually ran, never more, and fill
 every placeholder from the review you ran, deriving each value with a command in the same call that posts it (`git rev-parse HEAD` for the head, full 40 hex: the archive-commit route refuses a short one, which can name a prefix-colliding commit; a sha typed from memory shipped wrong on #12307) — and `seats=`, which `review-seats-token.sh` prints so that it is never typed from memory. Give it the seats from this session's own spawn records (an agent seat by the `subagent_type` of a call that returned substantive output, a skill-level or deterministic seat — the no-agent-id seats in `fix-round-seats.sh` — by its seat name, never from the planned roster), and the same `--agents-ran` count passed to `emit-review-trailer.sh`; derive `SEATS` in the same call that posts and paste `${SEATS:?}` where the `seats=` field stands. The `|| exit 1` stops the call when the generator exits 2, so `seats=;` is never posted. A seat that returned nothing goes in `missing=`, not in the list (#13017 named three seats that never ran; a later first comment named two seats that were never main-panel seats and left out two that ran, and had to be superseded). Do not post the template as written:
@@ -42,7 +52,7 @@ SEATS=$(bash "${CLAUDE_PLUGIN_ROOT}"/skills/review/scripts/review-seats-token.sh
 gh pr comment <number> --body "Review-Evidence: head=<full sha reviewed>; soleur:review ran; coverage=<full|degraded|partial-by-ruling>; tier=<resolved tier>; ${SEATS:?}; missing=<names or none>; domain-ruling=<none|CLO|CTO>; unresolved-P1-P2=<n>; merge gate = agent review + green CI; no human approval required for non-production-mutating changes"
 ```
 
-The generator prints one of three shapes, `seats=a, b, c`, `seats=none`, or `seats=a, b, c + fix rounds (x, y)` (the clause lists seats that ran only in a fix round via `--fix-round-seats` and never counts toward `--agents-ran`), and exit 2 stops the post; the accepted name forms and every refusal are in the header of [review-seats-token.sh](../scripts/review-seats-token.sh). `--agents-ran` is mandatory and must equal the main-list count (`0` prints `seats=none`). Three seats of `review.workflow.js` are not registry leaves and are accepted from a closed list, counted in `--agents-ran` and printed after the leaves in this order: `nextjs-react`, `observability-coverage-reviewer`, `legal-compliance-auditor` (#13919 registers them as leaves). On an unknown name (exit 2) run `fix-round-seats.sh --print-registry` for the valid names; an agent id resolves with `--resolve-seat`. The check below proves vocabulary and count, not which seats returned. A registry change is checked by the registry of the plugin root the block runs from, so run the block with the checkout's plugin root for a PR that extends the registry.
+The generator prints one of three shapes, `seats=a, b, c`, `seats=none`, or `seats=a, b, c + fix rounds (x, y)` (the clause lists seats that ran only in a fix round via `--fix-round-seats` and never counts toward `--agents-ran`), and exit 2 stops the post; the accepted name forms and every refusal are in the header of [review-seats-token.sh](../scripts/review-seats-token.sh). `--agents-ran` is mandatory and must equal the main-list count (`0` prints `seats=none`). Three seats of `review.workflow.js` are not registry leaves and are accepted from a closed list, counted in `--agents-ran` and printed after the leaves in the order of the header of [review-seats-token.sh](../scripts/review-seats-token.sh): `nextjs-react`, then the agent `soleur:engineering:review:observability-coverage-reviewer`, then the agent `soleur:legal:legal-compliance-auditor` (#13919 registers them as leaves). Give each by its agent id or its last segment: the generator prints the last segment (the leaf form), and `--check` accepts either. On an unknown name (exit 2) run `fix-round-seats.sh --print-registry` for the valid registry names; a registry agent id resolves with `--resolve-seat`, which does not know the three lens seats. The check below proves vocabulary and count, not which seats returned. A registry change is checked by the registry of the plugin root the block runs from, so run the block with the checkout's plugin root for a PR that extends the registry.
 
 Then check the posted comment's format. `gh pr comment` prints the new comment's URL: replace `POSTED_URL` with it
 and run this block from the same checkout, before any new commit. It reads that comment by its id, never the latest
@@ -52,15 +62,13 @@ checkout), and checks the first line only: `head=` is the full 40-hex reviewed h
 `coverage=` and `unresolved-P1-P2=` each appear exactly once. `seats=` also appears exactly once and its value passes
 `review-seats-token.sh --check`: only the pinned grammar, every token (main list and clause) a `fix-round-seats.sh`
 registry leaf, no seat twice or in both lists, and, when HEAD carries a `Reviewed-Coverage: <mode> N/M agents` trailer
-(the modes are those of `emit-review-trailer.sh`, which the block's `sed -nE` mirrors), a main list of exactly N seats.
-HEAD is read as the trailer commit, so a second pass whose emit skipped because the branch already carries a trailer is
-compared with the earlier pass's N. Re-emit the trailer for this pass first: `emit-review-trailer.sh` prints that it
-skipped and says to supersede by hand, so commit a trailers-only final paragraph with this pass's
-`Reviewed-Coverage: <mode> N/M agents` (see Stacked branch above), so that HEAD's N is this pass's count, then generate
-with that same N. Never add an unrelated commit to dodge the check. A HEAD message with more than one `Reviewed-Coverage:` line
+(the modes `emit-review-trailer.sh` writes to `Reviewed-Coverage:`, which the block's `sed -nE` mirrors; `escalated` is never one, it names a fix round and lands on `Reviewed-Fix-Round:`, so it is read as no trailer), a main list of exactly N seats.
+HEAD is read as the trailer commit, so a second pass whose emit skipped is compared with the earlier pass's N unless it
+superseded the trailer first (see the second-pass step above). A HEAD message with more than one `Reviewed-Coverage:` line
 is `bad: seats: duplicate-coverage-trailer`, and a trailer count with a leading zero or over six digits is
 `bad: seats: trailer-count-malformed`. A seat in the main list or the clause that `missing=` also names is
-`bad: seats: seat-in-missing`. HEAD with no such trailer (a commit after an earlier trailer commit, `unknown`,
+`bad: seats: seat-in-missing:<seat>`, naming the seat: a seat counts as named when it appears in `missing=` as a whole word
+anywhere in the field (`x (timed out)` and `x: timed out` both name x), and `none` in any case is empty. HEAD with no such trailer (a commit after an earlier trailer commit, `unknown`,
 `sequential-fallback`, `reduced` or a fix-round commit) prints `seat-count=unchecked` in the `ok` line, so the missing
 count check is disclosed, not silent: on `seat-count=unchecked` the post is allowed and stands, and the disclosure stays
 in the comment's check line, never a reason to repost or commit. It does not run the arm check below: the trailer commit
@@ -78,8 +86,8 @@ L=$(printf '%s\n' "$B" | head -n 1 | tr -d '\r'); EH=$(printf '%s\n' "$L" | sed 
 SV=$(printf '%s\n' "$L" | sed -n 's/^Review-Evidence: head=[0-9a-f]\{40\}; .*; seats=\([^;]*\); missing=.*/\1/p'); SN=$(printf '%s\n' "$L" | grep -o 'seats=' | wc -l)
 MV=$(printf '%s\n' "$L" | sed -n 's/^Review-Evidence: head=[0-9a-f]\{40\}; .*; seats=[^;]*; missing=\([^;]*\); .*/\1/p')
 TR=$(git log -1 --format='%(trailers:key=Reviewed-Coverage,valueonly)'); TL=$(printf '%s\n' "$TR" | sed -n '/./p'); TB=
-case "$TL" in *$'\n'*) N=; TB='bad: duplicate-coverage-trailer' ;; *) N=$(printf '%s\n' "$TL" | sed -nE 's/^(full|degraded|escalated|inline-fallback) ([0-9]+)\/[0-9]+ agents.*$/\2/p') ;; esac
-[ -z "$N" ] || printf '%s\n' "$N" | grep -qxE '0|[1-9][0-9]{0,5}' || { N=; TB='bad: trailer-count-malformed'; }
+case "$TL" in *$'\n'*) N=; TB='bad: duplicate-coverage-trailer' ;; *) N=$(printf '%s\n' "$TL" | sed -nE 's/^(full|degraded|inline-fallback) ([0-9]+)\/[0-9]+ agents.*$/\2/p') ;; esac
+[ -z "$N" ] || grep -qxE '0|[1-9][0-9]{0,5}' <<<"$N" || { N=; TB='bad: trailer-count-malformed'; }
 SR=$(bash "${CLAUDE_PLUGIN_ROOT}"/skills/review/scripts/review-seats-token.sh --check "$SV" --missing "$MV" ${N:+--expect-count "$N"} 2>/dev/null); [ "$SN" -eq 1 ] || SR='bad: malformed'
 case "$SR" in "ok count="*|"bad: "*) ;; *) echo "EVIDENCE_FORMAT unread: the seats checker gave no verdict; root=[${CLAUDE_PLUGIN_ROOT}]; the root is only the path the loader printed or a Skill Base directory line cut at its last /skills/, never a repo, PR or tool-text path and never guessed; fix it and run this block again; do not post again"; exit 2 ;; esac
 [ -z "$TB" ] || SR="$TB"
@@ -99,7 +107,7 @@ guessed). The comment may well exist, so substitute the URL, fix the root or ret
 `EVIDENCE_FORMAT bad` (exit 1), post the comment again from the template, once, and run the block on the new URL; on
 `bad: seats: <reason>` regenerate the token with `review-seats-token.sh` from the seats that actually returned (a
 reason `unknown-seat:<name>` names a name that is no registry leaf or accepted lens seat, `count=<k> expected=<n>` a list
-that is not the `--agents-ran` count; a `seat-in-missing` seat goes in one field only), never edit the printed value by
+that is not the `--agents-ran` count; for `seat-in-missing:<seat>`, repost with that seat in one field only: drop it from `missing=` if it returned, or from `seats=` if it did not, regenerating the token with the smaller `--agents-ran`), never edit the printed value by
 hand; `duplicate-coverage-trailer` and `trailer-count-malformed` name HEAD's trailer, so supersede it as above;
 `bad: comment-not-on-pr` means the comment landed on another PR (or the URL names one), so post it with this PR's
 number. A second `EVIDENCE_FORMAT bad` stops: report both URLs and the printed first lines, and post no third

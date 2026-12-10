@@ -35,14 +35,20 @@
 #                           recognisable), is cut to 40 characters with its tail kept, never raw
 #     duplicate-seat        the same leaf twice in one list
 #     seat-in-both          a leaf in the main list and in the fix-rounds clause
-#     seat-in-missing       only with --missing: a seat of either list is also named missing
+#     seat-in-missing:<seat>  only with --missing: <seat> of either list is also named missing
+#                           (stderr: drop it from seats= if it returned, from missing= if it did not)
 #     count=<k> expected=<n>  only with --expect-count: the main list is not n seats long
 # Value grammar (strict): seats separated by exactly `, `; the only other forms are `none` and
-# a single ` + fix rounds (<list>)` suffix. The check does not alias-normalize and does not
-# require registry order (a hand-ordered list of real seats is well-formed). It proves
-# vocabulary and count, not which seats returned.
-# --missing takes the comment's `missing=` field: `none`, or names split like the seat lists
-# (on `, `, falling back to commas and spaces); a `soleur:..:leaf` id is compared by its leaf.
+# a single ` + fix rounds (<list>)` suffix. The check does not alias-normalize registry seats
+# (a dimension key is unknown) and does not require registry order (a hand-ordered list of real
+# seats is well-formed). It proves vocabulary and count, not which seats returned. A lens seat
+# may be given by its agent id (`soleur:...:<lens>`, last segment a LENS name) and counts as that
+# lens; registry leaves given as ids go through `--resolve-seat` in generate mode only.
+# --missing takes the comment's `missing=` field, free text: `none` (any case) is empty; otherwise
+# a seat counts as named when it appears as a whole word anywhere in the field, case-insensitively
+# (`security-sentinel (timed out)`, `a performance-oracle`, `performance-oracle: timed out`); a
+# `soleur:..:leaf` id is compared by its leaf, and a word that is empty after trimming colons
+# never matches. Prose that merely mentions a listed seat over-fires: accepted (fail closed).
 #
 # Exit 2 on a usage error in either mode. No pipe feeds git or gh anywhere in this file.
 set -euo pipefail
@@ -62,7 +68,7 @@ san() {
   if (( ${#v} > 40 )); then v="${v:0:14}...${v: -23}"; fi
   printf '%s' "$v"
 }
-FIXHINT='run fix-round-seats.sh --print-registry for valid names; agent ids resolve via --resolve-seat'
+FIXHINT='run fix-round-seats.sh --print-registry for valid names, plus the lens seats nextjs-react, observability-coverage-reviewer, legal-compliance-auditor (registry agent ids resolve via --resolve-seat; lens seats by agent id or bare name)'
 
 [[ -r "$MAP" ]] || die "registry owner not readable: fix-round-seats.sh"
 REG="$(bash "$MAP" --print-registry)" || die "could not read the seat registry"
@@ -72,6 +78,13 @@ REG=$'\n'"$REG"$'\n'
 # order): accepted here, never added to the registry; #13919 registers them as leaves.
 LENS=(nextjs-react observability-coverage-reviewer legal-compliance-auditor)
 is_lens() { local l; for l in "${LENS[@]}"; do [[ "$1" == "$l" ]] && return 0; done; return 1; }
+
+# norm_lens <tok>: sets NORM to the lens name when <tok> is a `soleur:...:<lens>` agent id, else to <tok>.
+NORM=""
+norm_lens() {
+  NORM="$1"
+  if [[ "$1" == soleur:*:* ]] && is_lens "${1##*:}"; then NORM="${1##*:}"; fi
+}
 
 in_reg() { is_lens "$1" && return 0; case "$REG" in *$'\n'"$1"$'\n'*) return 0 ;; *) return 1 ;; esac; }
 
@@ -110,11 +123,11 @@ check_value() {
   esac
   if [[ "$main" != none ]]; then
     split_list "$main" || { CHK='bad: malformed'; return 1; }
-    main_l=("${LIST[@]}")
+    for tok in "${LIST[@]}"; do norm_lens "$tok"; main_l+=("$NORM"); done
   fi
   if (( has_clause )); then
     split_list "$clause" || { CHK='bad: malformed'; return 1; }
-    clause_l=("${LIST[@]}")
+    for tok in "${LIST[@]}"; do norm_lens "$tok"; clause_l+=("$NORM"); done
   fi
   # Every token of BOTH lists, not the first and not the main list alone.
   if (( ${#main_l[@]} )); then
@@ -143,15 +156,19 @@ check_value() {
       case "$main_seen" in *$'\n'"$tok"$'\n'*) CHK='bad: seat-in-both'; return 1 ;; esac
     done
   fi
-  # A seat that returned is not missing: the same leaf in `missing=` and in either list is a contradiction.
-  if [[ -n "$missing" && "$missing" != none ]]; then
-    split_list "$missing" || { missing="${missing//,/ }"; read -ra LIST <<<"$missing"; }
-    if (( ${#LIST[@]} )); then
-      for tok in "${LIST[@]}"; do
-        tok="${tok##*:}"
-        case "$main_seen$seen" in *$'\n'"$tok"$'\n'*) CHK='bad: seat-in-missing'; return 1 ;; esac
-      done
-    fi
+  # A seat that returned is not missing: a seat of either list that `missing=` also names, as a whole
+  # word anywhere in the field, is a contradiction. The field is free text (`x (timed out)`, `x: why`),
+  # so it is cut into words over [A-Za-z0-9._:-] (no glob character survives the cut), a trailing `:`
+  # is dropped, an id is reduced to its leaf, and an empty word never matches.
+  if [[ -n "$missing" && "${missing,,}" != none ]]; then
+    local w
+    for w in ${missing//[^A-Za-z0-9._:-]/ }; do
+      w="${w,,}"
+      while [[ "$w" == *: ]]; do w="${w%:}"; done
+      w="${w##*:}"
+      [[ -n "$w" ]] || continue
+      case "$main_seen$seen" in *$'\n'"$w"$'\n'*) CHK="bad: seat-in-missing:$(san "$w")"; return 1 ;; esac
+    done
   fi
   k=${#main_l[@]}
   # `expect` passed is_count (0 or 1-6 digits, no leading zero); 10# keeps it decimal regardless.
@@ -190,6 +207,7 @@ if [[ "$MODE" == check ]]; then
   if check_value "$CHECK_VALUE" "$EXPECT" "$MISSING"; then printf '%s\n' "$CHK"; exit 0; fi
   printf '%s\n' "$CHK"
   [[ "$CHK" != "bad: unknown-seat:"* ]] || printf 'review-seats-token: %s\n' "$FIXHINT" >&2
+  [[ "$CHK" != "bad: seat-in-missing:"* ]] || printf 'review-seats-token: %s is in seats= and in missing=: drop it from seats= (it returned) or from missing= (it did not)\n' "${CHK#bad: seat-in-missing:}" >&2
   exit 1
 fi
 
@@ -219,7 +237,8 @@ resolve_names() {
   RESOLVED=$'\n'
   (( ${#LIST[@]} )) || return 0
   for tok in "${LIST[@]}"; do
-    if is_lens "$tok"; then leaf="$tok"
+    norm_lens "$tok"
+    if is_lens "$NORM"; then leaf="$NORM"
     elif ! leaf="$(bash "$MAP" --resolve-seat "$tok" 2>/dev/null)"; then die "unknown seat $(san "$tok"): $FIXHINT"
     fi
     case "$RESOLVED" in *$'\n'"$leaf"$'\n'*) ;; *) RESOLVED="$RESOLVED$leaf"$'\n' ;; esac

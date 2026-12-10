@@ -1714,7 +1714,9 @@ a26_build() {
   if [[ "$v" == *del:* || "$v" == *rep:* ]]; then
     printf '%s\n' "${A26_LINE[FN]}" >> "$F/scripts/mod.test.sh"
   fi
-  g "$F" add scripts/mod.test.sh scripts/other.test.sh
+  # a tracked suite under lib/ for the deleted-arm row that fires only through the `plain` term (L17b)
+  printf '%s\n' '#!/usr/bin/env bash' 'echo lib-x' > "$F/scripts/lib/x.test.sh"
+  g "$F" add scripts/mod.test.sh scripts/other.test.sh scripts/lib/x.test.sh
   g "$F" commit -qm a26-base
   g "$F" push -q origin main
   g "$F" fetch -q origin
@@ -1822,6 +1824,7 @@ l8bm|miss|app:mod.test.sh:ECHO app:other.test.sh:CMT|-|l8b|L8b two modified suit
 l10|miss|app:mod.test.sh:LOOP|-|l4b|L10 loop-built shim (documented blind spot: no literal definition line)
 l17|fire|rm:scripts/mod.test.sh|deleted-suite:scripts/mod\.test\.sh|-|L17 a deleted registered suite
 l17m|miss|rm:seed.txt|-|l17|L17 a deleted non-suite path
+l17b|fire|rm:scripts/lib/x.test.sh|deleted-suite:scripts/lib/x\.test\.sh|-|L17b a deleted *.test.sh under a lib/ dir fires through the plain term (is_suite_file rejects it)
 l18|fire|app:mod.test.sh:MKSTUB|stubbed-verb:scripts/mod\.test\.sh|-|L18 a prefixed helper (mk_ plus stub) taking the verb as its first argument
 l18b|fire|app:mod.test.sh:MYSTUB|stubbed-verb:scripts/mod\.test\.sh|-|L18b another prefixed helper taking the verb first
 l18c|fire|app:mod.test.sh:CONDSTUB|stubbed-verb:scripts/mod\.test\.sh|-|L18c a helper call that follows a conditional on the same line
@@ -1833,6 +1836,9 @@ l19|miss|adds:scripts/lib/stub-bins.sh:FN|-|l2|L19 documented blind spot (G1-2):
 l20|fire|nul:mod.test.sh:FN|stubbed-verb:scripts/mod\.test\.sh|-|L20 a suite carrying a NUL byte (git reads it as binary) still fires
 l21|fire|app:mod.test.sh:FN gattr|stubbed-verb:scripts/mod\.test\.sh|-|L21 a branch .gitattributes marking suites -diff still fires
 l22|miss|app:mod.test.sh:PIPEGREP|-|l2|L22 documented blind spot (G1-5): a bare pipe into a quiet grep mints no stub line
+l23|miss|adds:apps/web-platform/infra/ci-deploy-test-04-x.sh:FN|-|l2|L23 documented blind spot: a stub in a ci-deploy-test-NN fragment is not admitted
+l24|miss|adds:scripts/lib/test-y.sh:FN|-|l2|L24 documented blind spot: a stub in a lib/test-*.sh helper (suite_shaped rejects it under lib/)
+l25|miss|adds:plugins/x/test/gh-stub.sh:FN|-|l2|L25 documented blind spot: a stub in a /test/ helper whose name is not suite-shaped
 TABLE
 
 # L9 isolation, both directions: each trigger fires its own member and leaves the other SKIPped.
@@ -2076,10 +2082,10 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
 # counts ASSERTED (call-site increments), not pass/fail, so a verdict-helper
 # mutation cannot satisfy it.
-# 162 = the exact dynamic count of ASSERTED increments: 82 straight-line call sites + 3 x 16 (the three
-# member-table parity loops, one per shipped member row) + 2 (the arm 25 argv pair loop) + 30 (Arm 26
+# 166 = the exact dynamic count of ASSERTED increments: 82 straight-line call sites + 3 x 16 (the three
+# member-table parity loops, one per shipped member row) + 2 (the arm 25 argv pair loop) + 34 (Arm 26
 # table rows). Recount when a row, loop or the shipped member count changes.
-MIN_ASSERTED=162
+MIN_ASSERTED=166
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2

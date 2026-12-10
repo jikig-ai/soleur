@@ -327,7 +327,7 @@ rung g4 --seats 'security-sentinel,made-up-reviewer' --agents-ran 2
 assert "G4: an unknown seat is exit 2 naming it, with no seats= line on stdout" \
   '[[ "$RC" -eq 2 && -z "$OUT" ]] && grep -qF "made-up-reviewer" <<<"$ERR"' "rc=$RC out=$OUT err=$ERR"
 assert "G4: the unknown-seat message names the fix (--print-registry, --resolve-seat)" \
-  'grep -qF "run fix-round-seats.sh --print-registry for valid names; agent ids resolve via --resolve-seat" <<<"$ERR"' "err=$ERR"
+  'grep -qF "run fix-round-seats.sh --print-registry for valid names, plus the lens seats" <<<"$ERR" && grep -qF "registry agent ids resolve via --resolve-seat" <<<"$ERR"' "err=$ERR"
 rung g4d --seats 'security-sentinel,soleur:review:not-a-seat' --agents-ran 2
 assert "G4: an unknown agent id keeps its colons, so the offending input is recognisable" \
   '[[ "$RC" -eq 2 ]] && grep -qF "soleur:review:not-a-seat" <<<"$ERR"' "rc=$RC err=$ERR"
@@ -448,14 +448,18 @@ chk 'security-sentinel, code-quality-analyst' --expect-count 0000000000000000002
 assert "G7: an over-long --expect-count is refused (exit 2)" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
 chk 'security-sentinel, code-quality-analyst' --expect-count 002
 assert "G7: --expect-count 002 is refused (exit 2), not read as 2" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+chk 'none' --expect-count 1234567
+assert "G7: a 7-digit --expect-count is refused (exit 2); only the length cap refuses it, it has no leading zero" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
 chk 'none' --expect-count 0
 assert "G7: --expect-count 0 (a single zero) is still accepted" '[[ "$RC" -eq 0 && "$OUT" == "ok count=0" ]]' "rc=$RC out=$OUT"
 
 # G11: --missing. A seat that returned cannot also be missing (the comment's `missing=` field, split like the seat lists).
 chk 'security-sentinel, code-quality-analyst' --missing 'code-quality-analyst'
-assert "G11: a main-list seat that is also missing is bad: seat-in-missing" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-missing" ]]' "rc=$RC out=$OUT"
+assert "G11: a main-list seat that is also missing is bad: seat-in-missing, naming the seat" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-missing:code-quality-analyst" ]]' "rc=$RC out=$OUT"
+assert "G11: the refusal says which field to drop it from, on stderr" \
+  'grep -qF "code-quality-analyst is in seats= and in missing=: drop it from seats= (it returned) or from missing= (it did not)" <<<"$ERR"' "err=$ERR"
 chk 'security-sentinel + fix rounds (performance-oracle)' --missing 'git-history-analyzer, performance-oracle'
-assert "G11: a fix-round clause seat that is also missing is bad: seat-in-missing" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-missing" ]]' "rc=$RC out=$OUT"
+assert "G11: a fix-round clause seat that is also missing is bad: seat-in-missing" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-missing:performance-oracle" ]]' "rc=$RC out=$OUT"
 chk 'security-sentinel, code-quality-analyst' --missing 'git-history-analyzer, performance-oracle' --expect-count 2
 assert "G11: a disjoint missing= list is ok" '[[ "$RC" -eq 0 && "$OUT" == "ok count=2" ]]' "rc=$RC out=$OUT"
 chk 'security-sentinel' --missing 'none'
@@ -463,9 +467,25 @@ assert "G11: missing=none is ok" '[[ "$RC" -eq 0 && "$OUT" == "ok count=1" ]]' "
 chk 'security-sentinel' --missing ''
 assert "G11: an empty missing field is ok" '[[ "$RC" -eq 0 && "$OUT" == "ok count=1" ]]' "rc=$RC out=$OUT"
 chk 'security-sentinel' --missing 'performance-oracle,security-sentinel'
-assert "G11: a missing list written with bare commas is split too" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-missing" ]]' "rc=$RC out=$OUT"
+assert "G11: a missing list written with bare commas is split too" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-missing:security-sentinel" ]]' "rc=$RC out=$OUT"
 chk 'security-sentinel' --missing 'soleur:engineering:review:security-sentinel'
-assert "G11: a missing agent id is compared by its leaf" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-missing" ]]' "rc=$RC out=$OUT"
+assert "G11: a missing agent id is compared by its leaf" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-missing:security-sentinel" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel, code-quality-analyst' --missing 'security-sentinel (timed out)'
+assert "G11: an annotated missing entry still names the seat" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-missing:security-sentinel" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel, performance-oracle' --missing 'a performance-oracle'
+assert "G11: a seat after a leading word is still named" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-missing:performance-oracle" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel, performance-oracle' --missing 'performance-oracle: timed out'
+assert "G11: a seat followed by a colon and a reason is still named" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-missing:performance-oracle" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel, performance-oracle' --missing 'git-history-analyzer, security-sentinel (529)'
+assert "G11: the last entry of a list, annotated, is still named" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-missing:security-sentinel" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel' --missing 'Security-Sentinel'
+assert "G11: the match is case-insensitive" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-missing:security-sentinel" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel' --missing 'None'
+assert "G11: None in any case is empty" '[[ "$RC" -eq 0 && "$OUT" == "ok count=1" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel, code-quality-analyst' --missing 'x:'
+assert "G11: a word that is empty after trimming its colon never matches" '[[ "$RC" -eq 0 && "$OUT" == "ok count=2" ]]' "rc=$RC out=$OUT"
+chk 'none' --missing ':'
+assert "G11: a bare colon never matches, even against none" '[[ "$RC" -eq 0 && "$OUT" == "ok count=0" ]]' "rc=$RC out=$OUT"
 chk 'security-sentinel' --missing 'security-sentinel-extra'
 assert "G11: a different name that merely starts with a seat is not that seat" '[[ "$RC" -eq 0 && "$OUT" == "ok count=1" ]]' "rc=$RC out=$OUT"
 rung g11g --seats 'security-sentinel' --missing 'x' --agents-ran 1
@@ -504,6 +524,20 @@ assert "G10: an allow-listed seat is accepted in the fix-rounds clause" \
   '[[ "$RC" -eq 0 && "$OUT" == "seats=security-sentinel + fix rounds (legal-compliance-auditor)" ]]' "rc=$RC out=$OUT err=$ERR"
 chk 'security-sentinel, nextjs-react + fix rounds (nextjs-react)'
 assert "G10: an allow-listed seat in both lists is bad: seat-in-both" '[[ "$RC" -eq 1 && "$OUT" == "bad: seat-in-both" ]]' "rc=$RC out=$OUT"
+for _id in soleur:legal:legal-compliance-auditor soleur:engineering:review:observability-coverage-reviewer; do
+  rung g10i --seats "security-sentinel,${_id}" --agents-ran 2
+  assert "G10: lens agent id ${_id} is accepted in generate mode and prints its lens name" \
+    '[[ "$RC" -eq 0 && "$OUT" == "seats=security-sentinel, ${_id##*:}" ]]' "rc=$RC out=$OUT err=$ERR"
+  chk "security-sentinel, ${_id}" --expect-count 2
+  assert "G10: lens agent id ${_id} is accepted by --check and counted" '[[ "$RC" -eq 0 && "$OUT" == "ok count=2" ]]' "rc=$RC out=$OUT"
+done
+chk "legal-compliance-auditor, soleur:legal:legal-compliance-auditor"
+assert "G10: a lens name and its agent id are the same seat (duplicate-seat)" '[[ "$RC" -eq 1 && "$OUT" == "bad: duplicate-seat" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel, soleur:legal:made-up-reviewer'
+assert "G10: a soleur id whose last segment is not a lens is still unknown" '[[ "$RC" -eq 1 && "$OUT" == "bad: unknown-seat:soleur:legal:made-up-reviewer" ]]' "rc=$RC out=$OUT"
+rung g10h --seats 'made-up-reviewer' --agents-ran 1
+assert "G10: the unknown-seat hint lists the three lens names" \
+  'grep -qF "nextjs-react, observability-coverage-reviewer, legal-compliance-auditor" <<<"$ERR"' "err=$ERR"
 run g10d --print-registry
 assert "G10: no allow-listed seat is in --print-registry" \
   '! grep -qxE "nextjs-react|observability-coverage-reviewer|legal-compliance-auditor" <<<"$OUT"' "out=$OUT"
@@ -518,8 +552,9 @@ if [[ $((passes + fails)) -ne "$CASES" ]]; then
 fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ───────────
-# 38 on main + 25 ARM 15 (TypeScript) rows + 105 ARM 16/17 (registry accessors, seats generator and --check) rows.
-FIXSEATS_MIN_ASSERTIONS=168
+# 38 on main + 25 ARM 15 (TypeScript) rows + 105 ARM 16/17 (registry accessors, seats generator and --check) rows
+# + 1 G11 stderr hint + 8 G11 --missing forms + 1 G7 7-digit --expect-count + 7 G10 lens-id rows (2 x 2, duplicate, non-lens id, hint).
+FIXSEATS_MIN_ASSERTIONS=185
 if (( CASES < FIXSEATS_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$FIXSEATS_MIN_ASSERTIONS" >&2

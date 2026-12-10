@@ -35,7 +35,11 @@
 #     sourced NON-suite helper (G1-2) and a deleted producer are not read; a bare
 #     `| grep -q` added anywhere (G1-5) changes the sweep verdict without minting
 #     a producer-join pair; `ci-deploy-test-NN-*.sh` fragments and one-hop sourced
-#     libs (the guard's own second split-suite layout) are not admitted. The
+#     libs (the guard's own second split-suite layout) are not admitted; neither are
+#     `lib/test-*.sh` / `lib/test_*.sh` (the guard's TESTSHAPE reads them as test
+#     files, suite_shaped rejects them under lib/), a stub defined in a `/test/` or
+#     `/tests/` helper whose name is not suite-shaped (`gh-stub.sh`), and an owner token
+#     added to a suite that already stubs the verb. The
 #     trigger scope is settled by CTO ruling (#13916 plan, review-panel rows);
 #     CI selects the guard suite by its own edge selection (a tracked-code path
 #     moved), not by this trigger, so the lane is a subset of what CI can catch.
@@ -513,7 +517,9 @@ pipe_guard_reason() {
       > "$PARENT/branch-added.nul"; then
     printf 'added-diff-error'; return 0
   fi
-  tr '\0' '\n' < "$PARENT/branch-added.nul" > "$PARENT/branch-added.txt"
+  if ! tr '\0' '\n' < "$PARENT/branch-added.nul" > "$PARENT/branch-added.txt"; then
+    printf 'added-diff-error'; return 0
+  fi
   while IFS= read -r bf; do
     [[ -n "$bf" ]] || continue
     suite_shaped "$bf" plain || continue
@@ -527,7 +533,9 @@ pipe_guard_reason() {
       > "$PARENT/branch-deleted.nul"; then
     printf 'deleted-diff-error'; return 0
   fi
-  tr '\0' '\n' < "$PARENT/branch-deleted.nul" > "$PARENT/branch-deleted.txt"
+  if ! tr '\0' '\n' < "$PARENT/branch-deleted.nul" > "$PARENT/branch-deleted.txt"; then
+    printf 'deleted-diff-error'; return 0
+  fi
   while IFS= read -r bf; do
     [[ -n "$bf" ]] || continue
     suite_shaped "$bf" plain || continue
@@ -547,7 +555,8 @@ pipe_guard_reason() {
   pat_help="^\+[[:space:]]*(make_stub|write_stub|stub_cmd|mkstub|stub)[[:space:]]+([^<>;|&)]*[[:space:]])?\"?([^[:space:]\"<>;|&)]*/)?${V}\"?([^A-Za-z0-9_.-]|\$)"
   # pat_unhelp: the guard's HELPRE is unanchored and takes any identifier ending in
   # `stub` (mk_stub, my_stub) at any position in the line (`cond && stub V`); the
-  # anchored pat_help above does not. Over-firing is the safe direction.
+  # anchored pat_help above does not. Over-firing is the safe direction: it also fires on prose
+  # (`echo "no stub gh needed"`, a trailing comment, `unstub gh`); that is accepted, fail toward coverage.
   pat_unhelp="(^|[^A-Za-z0-9_])[A-Za-z0-9_]*stub[[:space:]]+\"?${V}\"?([^A-Za-z0-9_.-]|\$)"
   while IFS= read -r bf; do
     [[ -n "$bf" ]] || continue
@@ -576,8 +585,9 @@ kb_trigger_member() {
   esac
 }
 
-# conditional_reason <member-name> — prints WHY the conditional member fires;
-# empty + rc 1 means no trigger (member is skipped with a receipt reason). The
+# conditional_reason <member-name> — rc 0 prints WHY the conditional member fires;
+# rc 1 = skip, and stdout, if any, is the skip reason (a fixed token such as
+# `no-merge-base`; empty prints `no-trigger`); rc 2 is an internal abort. The
 # name keys the trigger: grep-q-pipe-guard has its own predicate; the kb trigger
 # serves test-affected-kb-consumers only; any other name fires as
 # unknown-member-trigger (a new member added without a trigger runs rather than
@@ -593,7 +603,7 @@ conditional_reason() {
       fi ;;
   esac
   # No merge base: this trigger stays narrower than pipe-guard's (ruling), but the
-  # skip carries its cause — the dispatch block prints a printed reason on rc 1.
+  # skip carries its cause: rc 1 with `no-merge-base` on stdout, which the dispatch block prints.
   if [[ -z "$BASE" ]]; then printf 'no-merge-base'; return 1; fi
   local f bf
   assert_fixture_dir "$PARENT"
