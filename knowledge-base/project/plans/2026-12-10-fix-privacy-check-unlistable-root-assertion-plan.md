@@ -14,6 +14,24 @@ lane: cross-domain
 
 # fix: anchor privacy-check unlistable-root assertion against ok-containing temp paths
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-10
+**Sections enhanced:** 4 (`Proposed Solution`, `Research Insights`, `Acceptance Criteria`, `Test Scenarios`)
+**Research agents & gates used:** Verify-the-Negative & Realism Auditor (`§4.45`), Precedent / Security / Test-Design Reviewer (`§3`/`§4.4`/`§5`), Halt Gates (`§4.6`–`§4.12`: `probe-verb-gate.sh`, `lint-guard-contract.py`, PAT sweep, unfenced Scope Check count), Live Baseline Guards (`no-egress.test.sh`, `detect-mastra.test.sh`, `guard-vacuity-floor.test.sh`)
+
+### Key Improvements
+
+1. Added §4.4 Precedent-Diff comparing the proposed `for` loop and exact-equality check against `privacy-check.test.sh` (`clean project`, `unreadable .env`, `telemetry`) and `detect-mastra.test.sh` (`for skipped`, `expect()`).
+2. Verified every negative claim (`§4.45`), all 6 error sites in `privacy-check.sh`, and `CDPATH= cd -- "$p" && pwd` parity empirically under `set -u` (spaces, glob metacharacters, trailing/double slashes, leading `-`, `CDPATH` set/unset).
+3. Expanded the QA negative/mutation verification in `## Test Scenarios` and `tasks.md` to cover all 8 concrete mutants (M1–M8, adding stderr-only and wrong-`$ROOT` checks) and aligned verbatim stdout strings (`privacy-check: PASS=25 FAIL=0` and `no-egress: PASS=43 FAIL=0 (expected 43)`) across plan sections and `tasks.md`.
+
+### New Considerations Discovered
+
+- `guard-vacuity-floor.test.sh` deferral ledger is currently at exact cap (`47 <= 47`); keeping bare `[[ "$fail" -eq 0 && "$pass" -eq 25 ]]` (never `if ... -lt`) is confirmed load-bearing so `privacy-check.test.sh` stays outside `FLOOR_ALL` / `DEFERRED_DIRS`.
+- Running `privacy-check.sh .` on the full `soleur` repository takes ~87 s (exceeding preflight Check 10's 15 s cap), whereas scoping `discoverability_test.command` to `plugins/soleur/skills/mastra` finishes in `0.135 s` and passes `probe-verb-gate.sh` (`rc=0`).
+- Incremental runtime of adding the `ok-unlistable` loop iteration to `privacy-check.test.sh` is ~15–35 ms against the `1539 ms` (`floor`) duration weight in `scripts/suite-durations.tsv`, requiring zero shard-manifest updates.
+
 ## Overview
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
@@ -67,6 +85,16 @@ Why this shape is chosen over prefix-plus-negative-substring matching (`"$out" =
 3. **Adversarial-path safety:** Double-quoting `"$canon_p"` on the right-hand side of `[[ == ]]` forces literal comparison (no glob expansion for `*`, `?`, `[`), and makes the assertion immune to any substring in `$TMPDIR` / `$WORK` (including `ok`).
 4. **Zero assertion-duplication drift:** Running `unlistable` and `ok-unlistable` through one loop ensures both fixtures exercise the exact same predicate, and `ok-unlistable` deterministically pins the `ok`-in-path trigger on every CI run regardless of random `mktemp -d` characters.
 5. **Bash 3.2 / POSIX safety & sibling guard compliance:** Avoids `readlink -f`/`realpath` and `[[ =~ ]]`, keeps `2>/dev/null` to pin stdout-only emission, keeps `[[ "$fail" -eq 0 && "$pass" -eq 25 ]]` (exact `-eq`, not `if ... -lt`, so `scripts/guard-vacuity-floor.test.sh` `DEFERRED_DIRS` / `MAX_DEFERRED` ratchets remain untouched), and adds no non-allowlisted `http(s)://` URLs or `DENY` phrases that `plugins/soleur/skills/mastra/test/no-egress.test.sh` would reject.
+
+### Precedent-Diff & Implementation Details (Deepen §4.4 / §5)
+
+- **Exact-equality precedent in `privacy-check.test.sh`:** Matches `# clean project` (`[[ "$out" == "mastra-privacy: ok" && "$rc" -eq 0 ]]`) and `# (c) telemetry-on scripts` (full-stdout double-quoted literal `==`), while strengthening them with `-n "$canon_p"` and explicit `"$rc" -eq 3`.
+- **Contrast with `# An unreadable .env`:** `unreadable .env` prints relative `.env` (no `$ROOT`) and already checks `!= *"mastra-privacy: ok"`. Because `unlistable root` aborts on the initial `find` pipeline before sections `(a)`/`(b)`/`(c)` run, stdout is strictly one line, making exact `==` strictly stronger than prefix + negative substring.
+- **Loop & tally precedent in `detect-mastra.test.sh`:** The `for name in unlistable ok-unlistable` loop mirrors `detect-mastra.test.sh`'s `for skipped in ...` loop and double-quoted `==` check. Retaining `privacy-check.test.sh`'s native `ok()`/`bad()` + `[[ "$fail" -eq 0 && "$pass" -eq 25 ]]` avoids file-wide refactoring churn and keeps the file out of `guard-vacuity-floor.test.sh`'s `DEFERRED_DIRS` ratchet (`47 <= 47` at baseline).
+- **Shell-safety & ADR-129:** `PATH="$WORK/shim:$PATH"` is scoped strictly per-command inside `$(...)`, never mutating the parent shell `PATH`; all new fixture directories live under `$WORK` and are reclaimed by the existing single `EXIT` trap (`trap 'rm -rf "${WORK:?}"' EXIT`), preserving ADR-129 cleanup ownership; `CDPATH= cd -- "$p" && pwd` was empirically verified under `set -u` across spaces, glob chars (`*`, `?`, `[`, `\`), trailing/repeated slashes, leading `-`, and `CDPATH` set/unset.
+- **Complete `scan_error` audit in `privacy-check.sh`:** All 6 error paths (`xtrace` exit-3 refusal, `cannot enter $1`, `could not list files under $ROOT`, two `could not read $rel` sites, and stderr-only `usage_error`) were enumerated; `unlistable root` is the sole `TMPDIR`-vulnerable test assertion.
+- **Verify-the-Negative (§4.45):** All 5 negative claims (`scripts/test-all.sh` evaluates exit code only via `suite_exit_class`, zero other `$WORK`/`$TMPDIR`-dependent negative substring checks across all 276 plugin shell test suites — 68 under `skills/*/test/` + 208 under `plugins/soleur/test/`, zero regressions on `no-egress.test.sh` / `detect-mastra.test.sh` / `guard-vacuity-floor.test.sh`, product diff scope, and zero user data exposure) were verified `confirms` against live repo files.
+- **Live Citation Verification (§8):** Commit `7ce06e96fbd5d859450fe7f1999d5d36585f347a` (`git merge-base --is-ancestor` on `origin/main`), PR `#13265` (`MERGED`), active rule `[id: cq-assert-anchor-not-bare-token]` in `AGENTS.md`, and label `semver:patch` were all verified live.
 
 ## User-Brand Impact
 
@@ -178,7 +206,7 @@ discoverability_test:
 - [ ] `plugins/soleur/skills/mastra/test/privacy-check.test.sh` (`# error and usage` block) removes the bare `!= *"ok"*` substring check and asserts `rc -eq 3`, non-empty canonical path `canon_p="$(CDPATH= cd -- "$p" && pwd)"`, and exact stdout `"mastra-privacy: error could not list files under $canon_p"` for both `unlistable` and `ok-unlistable` through a single shared loop.
 - [ ] `plugins/soleur/skills/mastra/test/privacy-check.test.sh` (final tally check) updates `[[ "$fail" -eq 0 && "$pass" -eq 24 ]]` to `[[ "$fail" -eq 0 && "$pass" -eq 25 ]]`, retaining the bare `-eq` form without introducing an `if ... -lt/-le/-ge` floor.
 - [ ] `bash plugins/soleur/skills/mastra/test/privacy-check.test.sh` exits `0` with `privacy-check: PASS=25 FAIL=0` under (a) default `TMPDIR`, (b) a temporary `TMPDIR` containing `ok` (e.g., `ok-containing-tmpdir`), and (c) a temporary `TMPDIR` containing `ok` with a trailing slash (e.g., `ok-trailing/`).
-- [ ] Sibling guards remain green with zero regressions: `bash plugins/soleur/skills/mastra/test/no-egress.test.sh` exits `0` (`PASS=43 FAIL=0`), `bash plugins/soleur/skills/mastra/test/detect-mastra.test.sh` exits `0`, and `bash scripts/guard-vacuity-floor.test.sh` exits `0`.
+- [ ] Sibling guards remain green with zero regressions: `bash plugins/soleur/skills/mastra/test/no-egress.test.sh` exits `0` (`no-egress: PASS=43 FAIL=0 (expected 43)`), `bash plugins/soleur/skills/mastra/test/detect-mastra.test.sh` exits `0` (`detect-mastra: PASS=29 FAIL=0 CHECKS=29`), and `bash scripts/guard-vacuity-floor.test.sh` exits `0`.
 - [ ] Product/code diff scope: no tracked code files outside `plugins/soleur/skills/mastra/test/privacy-check.test.sh` are modified (excluding pipeline-managed artifacts under `knowledge-base/`, such as `knowledge-base/project/plans/`, `knowledge-base/project/specs/feat-one-shot-13892/`, and any learning captured by `soleur:compound`); `git diff --quiet origin/main...HEAD -- plugins/soleur/skills/mastra/scripts/privacy-check.sh` exits `0`.
 
 ## Domain Review
@@ -189,12 +217,20 @@ No cross-domain implications detected — internal shell test assertion bug fix 
 
 ## Test Scenarios
 
-- **`unit` — Regression (in-suite deterministic `ok` path):** Given the failing `find` shim in `plugins/soleur/skills/mastra/test/privacy-check.test.sh`, when `privacy-check.sh` runs against `$WORK/ok-unlistable`, then the test asserts `rc=3` and exact stdout `mastra-privacy: error could not list files under <canon_p>` and passes (`PASS=25 FAIL=0`).
-- **`unit` — Regression (adversarial `TMPDIR` without and with trailing slash):** Given `t="$(mktemp -d /tmp/ok-containing-tmpdir.XXXXXX)"`, when running `TMPDIR="$t" bash plugins/soleur/skills/mastra/test/privacy-check.test.sh` and `TMPDIR="$t/" bash plugins/soleur/skills/mastra/test/privacy-check.test.sh`, then both exit `0` with `privacy-check: PASS=25 FAIL=0` (clean up `$t` via `trap`).
-- **`unit` — Negative / mutation verification (manual QA check during `soleur:work`):** Given a temporary copy of `privacy-check.sh` mutated to (a) exit `0` instead of `3`, (b) print `mastra-privacy: ok` on a second line after the error, or (c) omit `$ROOT` from the error message, when running the updated assertion predicate against each mutant, then the assertion fails (exit non-zero / `FAIL` incremented).
+- **`unit` — Regression (in-suite deterministic `ok` path):** Given the failing `find` shim in `plugins/soleur/skills/mastra/test/privacy-check.test.sh`, when `privacy-check.sh` runs against `$WORK/ok-unlistable`, then the test asserts `rc=3` and exact stdout `mastra-privacy: error could not list files under <canon_p>` and passes (`privacy-check: PASS=25 FAIL=0`).
+- **`unit` — Regression (adversarial `TMPDIR` without and with trailing slash):** Given `(t="$(mktemp -d "${TMPDIR:-/tmp}/ok-containing-tmpdir.XXXXXX")" && trap 'rm -rf "${t:?}"' EXIT && TMPDIR="$t" bash plugins/soleur/skills/mastra/test/privacy-check.test.sh && TMPDIR="$t/" bash plugins/soleur/skills/mastra/test/privacy-check.test.sh)`, then both runs exit `0` with `privacy-check: PASS=25 FAIL=0`.
+- **`unit` — Negative / mutation verification (QA check during `soleur:work`, M1–M8):** Given a scratch copy of `privacy-check.sh` or `privacy-check.test.sh`, verify each mutant is killed:
+  - M1: `privacy-check.sh` exits non-3 (e.g., `0` or `set -o pipefail` dropped) → fails `"$rc" -eq 3`.
+  - M2: `privacy-check.sh` appends a second stdout line (`mastra-privacy: ok`, `risk:`, or `notice:`) → fails exact `==`.
+  - M3: `privacy-check.sh` omits `$ROOT` (`mastra-privacy: error could not list files under` with trailing space and empty `$ROOT`) → fails `-n "$canon_p"` + exact `==`.
+  - M4: `privacy-check.sh` prints wrong `$ROOT` (e.g., `.` or `~/...`) → fails exact `==`.
+  - M5: `privacy-check.sh` emits `scan_error` to stderr only (`>&2`) → captured stdout is empty, fails exact `==`.
+  - M6: `privacy-check.test.sh` reverts assertion to `"$out" != *"ok"*` → fails deterministically on `ok-unlistable` (`PASS=24 FAIL=1`).
+  - M7: `ok-unlistable` or `unlistable` dropped from loop → fails final tally `[[ "$fail" -eq 0 && "$pass" -eq 25 ]]`.
+  - M8: `$WORK/shim/find` not executable → real `find` succeeds (`rc=0`, `mastra-privacy: ok`) → fails both `"$rc" -eq 3` and exact `==`.
 - **`unit` — Sibling guard verification:**
   - `bash plugins/soleur/skills/mastra/test/no-egress.test.sh` → exits `0`, prints `no-egress: PASS=43 FAIL=0 (expected 43)`.
-  - `bash plugins/soleur/skills/mastra/test/detect-mastra.test.sh` → exits `0`.
+  - `bash plugins/soleur/skills/mastra/test/detect-mastra.test.sh` → exits `0`, prints `detect-mastra: PASS=29 FAIL=0 CHECKS=29`.
   - `bash scripts/guard-vacuity-floor.test.sh` → exits `0`.
 
 ## References
