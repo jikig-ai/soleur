@@ -164,7 +164,10 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // row per mutant (+3 and +6), M19c5 (bridge apply deleted), M19f-g (the main head stops at its apply; nothing after it),
 // Q1-Q3 (quoted spellings and mutants F, G2), W1-W4 (one graded apply per job, each after the C2 bound) and H1b (the
 // -out spellings). Exact: grep -cE '^\s*test\(' = 515.
-const TEST_FLOOR = 515;
+// 515 -> 520 (#13826 verification of fix round 7, 2026-12-10, +5): N1, N2, N4 (heredoc `#` and `//`, blanks around a
+// reference's dots) and N5, N6 (a U+00A0-led `# ||` line in the main step and in the script; bash blanks are space and
+// tab only, and every byte of both steps' run: and the script must be printable ASCII). Exact: grep -cE '^\s*test\(' = 520.
+const TEST_FLOOR = 520;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -235,6 +238,21 @@ function stripLineComment(line: string): string {
 
 function stripComments(text: string): string {
   return text.split("\n").map(stripLineComment).join("\n");
+}
+/** stripComments, except that a heredoc body (`<<EOT` / `<<-EOT` to its terminator) is kept verbatim: Terraform
+ *  interpolates `${…}` there, so a `#` or `//` inside it (a shell comment, a URL) is text, not an HCL comment. Line for
+ *  line with stripComments, so a body located in one can be read from the other. */
+function stripCommentsKeepHeredoc(text: string): string {
+  let hd = "";
+  return text
+    .split("\n")
+    .map((line) => {
+      if (hd) { if (line.trim() === hd) hd = ""; return line; }
+      const code = stripLineComment(line);
+      hd = /<<-?\s*([A-Za-z_]\w*)\s*$/.exec(code)?.[1] ?? "";
+      return code;
+    })
+    .join("\n");
 }
 
 interface TerraformDataResource {
@@ -12839,12 +12857,16 @@ function shWord(w: string): string {
 }
 /** A command word's program name: quotes removed, then its basename (`"$TERRAFORM_CLI_PATH/terraform"` → `terraform`). */
 const cmdName = (w: string) => shWord(w).split("/").pop() ?? "";
-/** A step's `run:` as logical lines: comment lines dropped, backslash continuations joined. */
+/** A step's `run:` as logical lines: comment lines dropped, backslash continuations joined. Blanks are space and tab
+ *  only, as bash reads them: `\s` would also take U+00A0, so `<U+00A0># || export X=…` would read as a comment while
+ *  bash runs the export (the non-ASCII refusal in bridgeApplyViolations also stops it). */
 function logicalRunLines(run: string): string[] {
-  return run.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n").replace(/\\\n/g, " ").split("\n");
+  return run.split("\n").filter((l) => !/^[ \t]*#/.test(l)).join("\n").replace(/\\\n/g, " ").split("\n");
 }
-/** A run's comment-stripped, continuation-joined, trimmed, non-blank logical lines. */
-const runLines = (run: string) => logicalRunLines(run).map((l) => l.trim()).filter(Boolean);
+/** A run's comment-stripped, continuation-joined, blank-trimmed (space and tab), non-blank logical lines. */
+const runLines = (run: string) => logicalRunLines(run).map((l) => l.replace(/^[ \t]+|[ \t]+$/g, "")).filter(Boolean);
+/** Any byte outside printable ASCII, tab and newline: what a reviewer cannot see or bash reads differently. */
+const NON_ASCII = /[^\t\n\x20-\x7e]/;
 const CMD_PREFIX_WORDS = new Set(["if", "!", "then", "elif", "else", "do", "while", "until", "{", "(", "time", "command", "exec"]);
 const ASSIGN = /^[A-Za-z_]\w*=/;
 /** Strip what runs a command rather than being it: shell keywords, `NAME=v` assignments (quoted too: `env "NAME=v"`),
@@ -12966,16 +12988,22 @@ const tfLineText = (a: TfCmd) => [...a.pre, a.word, ...a.globals, tfCmdText(a).s
 const redactedPipe = (a: TfCmd) => a.op === "|" && a.rest.length === 1 && a.rest[0].words.join(" ") === REDACT_FN && a.rest[0].op === undefined;
 /** True when `a` is exactly `terraform <verb> <args> | tf_redact_random_ids` (args ending in 2>&1). */
 const exactRedacted = (a: TfCmd, verb: string, args: string[]) => a.verb === verb && a.args.join(" ") === args.join(" ") && redactedPipe(a);
-/** Brace-matched body of `resource "TYPE" "NAME"` in already comment-stripped HCL texts, or null. */
-function tfResourceBody(stripped: string[], addr: string): string | null {
+/** Brace-matched body of `resource "TYPE" "NAME"` in already comment-stripped HCL texts, or null. With `raw` (the same
+ *  texts through stripCommentsKeepHeredoc, line for line), the body's LINES come from that text: stripping is for
+ *  structure only, since Terraform interpolates `${…}` in a heredoc line the stripper cuts at `#` or `//`. */
+function tfResourceBody(stripped: string[], addr: string, raw?: string[]): string | null {
   const [type, name] = addr.split(".");
-  for (const t of stripped) {
+  for (const [k, t] of stripped.entries()) {
     const m = new RegExp(`(?:^|\\n)\\s*resource\\s+"${type}"\\s+"${name}"\\s*\\{`).exec(t);
     if (!m) continue;
     let depth = 0;
     for (let i = m.index + m[0].length - 1; i < t.length; i++) {
       if (t[i] === "{") depth++;
-      else if (t[i] === "}" && --depth === 0) return t.slice(m.index + m[0].length, i);
+      else if (t[i] === "}" && --depth === 0) {
+        if (!raw) return t.slice(m.index + m[0].length, i);
+        const lineOf = (x: number) => t.slice(0, x).split("\n").length - 1;
+        return raw[k].split("\n").slice(lineOf(m.index + m[0].length), lineOf(i) + 1).join("\n");
+      }
     }
   }
   return null;
@@ -12984,22 +13012,25 @@ function tfResourceBody(stripped: string[], addr: string): string | null {
  *  counted outside quoted strings (a quoted shell `case x)` is not HCL) and heredoc bodies, so a nested key or a heredoc
  *  line never starts a new local and a string brace never ends the block. A mis-split could only drop references, so a
  *  referenced local with no parsed definition is a violation upstream. */
-function localExprs(stripped: string[]): Map<string, string> {
+function localExprs(stripped: string[], raw?: string[]): Map<string, string> {
   const out = new Map<string, string>();
-  for (const t of stripped) {
+  for (const [k, t] of stripped.entries()) {
     let open = false;
     let name = "";
     let hd = "";
     let nest = 0;
-    for (const line of t.split("\n")) {
+    const rawLines = raw?.[k].split("\n");
+    for (const [j, line] of t.split("\n").entries()) {
+      // Structure from the stripped line; the stored expression from the raw line when given (see tfResourceBody).
+      const kept = rawLines?.[j] ?? line;
       if (!open) { if (/^\s*locals\s*\{\s*$/.test(line)) { open = true; name = ""; nest = 0; } continue; }
-      if (hd) { out.set(name, `${out.get(name) ?? ""}\n${line}`); if (line.trim() === hd) hd = ""; continue; }
+      if (hd) { out.set(name, `${out.get(name) ?? ""}\n${kept}`); if (line.trim() === hd) hd = ""; continue; }
       const code = line.replace(/"(?:[^"\\]|\\.)*"/g, '""');
       const delta = (code.match(/[[({]/g) ?? []).length - (code.match(/[\])}]/g) ?? []).length;
       if (nest + delta < 0) { open = false; continue; }
       const a = nest === 0 ? /^\s*([A-Za-z_][\w-]*)\s*=(?!=)/.exec(line) : null;
       if (a) name = a[1];
-      if (name) out.set(name, `${a ? "" : out.get(name) ?? ""}\n${line}`);
+      if (name) out.set(name, `${a ? "" : out.get(name) ?? ""}\n${kept}`);
       hd = /<<-?\s*([A-Za-z_]\w*)\s*$/.exec(line)?.[1] ?? "";
       nest += delta;
     }
@@ -13125,6 +13156,11 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
   v.push(...pinnedLinesViolations("bridge prelude", linesBefore(String(bridge.run ?? ""), TF_PLAN_OR_APPLY_VERBS), STEP_HEAD, "is not ahead of the bridge plan", "pinned head (STEP_HEAD)"));
   v.push(...pinnedLinesViolations("main prelude", linesBefore(String(mainStep.run ?? ""), TF_WRITE_VERBS), [...STEP_HEAD, ...MAIN_GATE_TAIL], "is not ahead of the main apply", "pinned head (STEP_HEAD + MAIN_GATE_TAIL)"));
   v.push(...pinnedLinesViolations("refusal script", runLines(refusals), APPLY_PRELUDE, `is not in ${APPLY_REFUSALS_REL}`, "pinned script (APPLY_PRELUDE)"));
+  // Every byte of both steps' run: and of the script is printable ASCII, tab or newline, comments included.
+  for (const [where, text] of [["bridge step run", String(bridge.run ?? "")], ["main step run", String(mainStep.run ?? "")], [APPLY_REFUSALS_REL, refusals]] as const) {
+    const at = text.search(NON_ASCII);
+    if (at !== -1) v.push(`${where}: a byte outside printable ASCII (U+${text.codePointAt(at)!.toString(16).toUpperCase().padStart(4, "0")}) at offset ${at}`);
+  }
   // What runs AROUND the script, as closed sets (./lib/pinned-step.ts): the step keys, the apply job's keys, env and
   // runner, and the workflow's keys, env names and INFRA_DIR value.
   for (const [where, st] of [["bridge", bridge], ["main", mainStep]] as const) {
@@ -13141,7 +13177,8 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
   // Walk terraform_data bodies, local.NAME expressions (transitively) and the body of a prevent-destroy member; record
   // any other resource. A module, a data source or a provider meta-argument is a path -target follows that this walk
   // cannot, so it fails closed.
-  const locals = localExprs(stripped);
+  const raw = Object.values(tfTexts).map(stripCommentsKeepHeredoc);
+  const locals = localExprs(stripped, raw);
   const reached = new Set<string>();
   const seen = new Set<string>();
   const stack = targets.map((n) => `terraform_data.${n}`);
@@ -13149,8 +13186,11 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
     const addr = stack.pop() as string;
     if (seen.has(addr)) continue;
     seen.add(addr);
-    const body = addr.startsWith("local.") ? locals.get(addr.slice("local.".length)) : tfResourceBody(stripped, addr) ?? "";
-    if (body === undefined) { v.push(`reach(d): ${addr} is referenced but no locals {} block defines it`); continue; }
+    const found = addr.startsWith("local.") ? locals.get(addr.slice("local.".length)) : tfResourceBody(stripped, addr, raw) ?? "";
+    if (found === undefined) { v.push(`reach(d): ${addr} is referenced but no locals {} block defines it`); continue; }
+    // Heredoc bodies kept whole (stripCommentsKeepHeredoc), and blanks around a `.` closed up: HCL reads `a . b . c` as
+    // `a.b.c`.
+    const body = found.replace(/[ \t]*\.[ \t]*/g, ".");
     for (const m of body.matchAll(/\bmodule\.([A-Za-z0-9_-]+)/g)) v.push(`reach(d): ${addr} references module.${m[1]}, which the walk cannot follow`);
     for (const m of body.matchAll(/(?<![\w./$-])data\.([a-z][a-z0-9_]*)\.([A-Za-z_][A-Za-z0-9_-]*)/g)) v.push(`reach(d): ${addr} references data.${m[1]}.${m[2]}, which the walk cannot follow`);
     if (/(?:^|\n)\s*provider\s*=/.test(body)) v.push(`reach(d): ${addr} sets a provider = meta-argument, which the walk cannot follow`);
@@ -13450,6 +13490,24 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
     expect(file).toBeDefined();
     tf[file] = once(tf[file], /(resource\s+"hcloud_volume"\s+"workspaces_luks"\s*\{)/, "$1\n  labels_x = random_id.di_mutant.hex\n") + `\nresource "random_id" "di_mutant" {\n  byte_length = 8\n}\n`;
     expect(added(wfDoc, tf)).toEqual(grown("random_id.di_mutant"));
+  });
+
+  // #13826 verification N-2: Terraform interpolates `${…}` inside a heredoc even after a `#` or `//` there, and reads
+  // `a . b` as `a.b`; the walk reads heredoc bodies whole and closes up blanks around a `.`.
+  const N_VOL = (n: string) => `\nresource "hcloud_volume" "${n}" {\n  name = "synthesized"\n}\n`;
+  test("N1: a reference after a shell `#` inside a heredoc is followed (RED: the reached list grows)", () => {
+    const tf = withFail2ban("input = <<-EOT\n    echo hi # ${hcloud_volume.n1_evil.id}\n  EOT", N_VOL("n1_evil"));
+    expect(added(wfDoc, tf)).toEqual(grown("hcloud_volume.n1_evil"));
+  });
+
+  test("N2: a reference after a URL's `//` inside a heredoc is followed (RED: the reached list grows)", () => {
+    const tf = withFail2ban("input = <<-EOT\n    curl https://${hcloud_volume.n2_evil.id}/x\n  EOT", N_VOL("n2_evil"));
+    expect(added(wfDoc, tf)).toEqual(grown("hcloud_volume.n2_evil"));
+  });
+
+  test("N4: blanks around the dots of a reference do not hide it (RED); a real HCL comment naming a resource is not a reference", () => {
+    expect(added(wfDoc, withFail2ban("input = hcloud_volume . n4_evil . id", N_VOL("n4_evil")))).toEqual(grown("hcloud_volume.n4_evil"));
+    expect(added(wfDoc, withFail2ban("# see hcloud_volume.n4_evil", N_VOL("n4_evil")))).toEqual([]);
   });
 
   test("M10: dropping prevent_destroy from hcloud_volume.workspaces_luks is RED", () => {
@@ -13947,6 +14005,27 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
       `graded(apply): 1 graded apply and 2 plan -out=tfplan, want exactly 1 of each: plan@${BRIDGE_MAIN_PLAN}, plan@${MAIN_APPLY_STEP}, apply@${MAIN_APPLY_STEP}`,
       `main prelude: a line outside the pinned head (STEP_HEAD + MAIN_GATE_TAIL): ${replan}`,
       "main prelude: the pinned lines are out of order",
+    ]);
+  });
+
+  // #13826 verification N-1: bash's blanks are space and tab only. A U+00A0 ahead of `#` is a command word to bash (it
+  // fails, so `||` runs the export) but a comment to `\s*#`. Both the line and the byte are RED.
+  const NBSP_LINE = "\u00a0# || export TF_CLI_CONFIG_FILE=/tmp/evil.tfrc";
+  test("N5: a U+00A0-led `# || export` line after the main C2 bound is RED (a stray line, and a non-ASCII byte)", () => {
+    const d = withMainRun((r) => insertAfter(r, MAIN_BOUND, NBSP_LINE));
+    const at = String(d.jobs.apply.steps[mainAt].run).indexOf("\u00a0");
+    expect(added(d)).toEqual([
+      prevIs(NBSP_LINE),
+      `main prelude: a line outside the pinned head (STEP_HEAD + MAIN_GATE_TAIL): ${NBSP_LINE}`,
+      `main step run: a byte outside printable ASCII (U+00A0) at offset ${at}`,
+    ]);
+  });
+
+  test("N6: the same line in the refusal script is RED (a stray line, and a non-ASCII byte)", () => {
+    const sc = scriptEdit((t) => `${t.trimEnd()}\n${NBSP_LINE}\n`);
+    expect(added(wfDoc, tfLive, sc)).toEqual([
+      `refusal script: a line outside the pinned script (APPLY_PRELUDE): ${NBSP_LINE}`,
+      `${APPLY_REFUSALS_REL}: a byte outside printable ASCII (U+00A0) at offset ${sc.indexOf("\u00a0")}`,
     ]);
   });
 
