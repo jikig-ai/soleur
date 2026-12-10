@@ -499,9 +499,12 @@ func TestUnlockWaitsForLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	go func() { time.Sleep(300 * time.Millisecond); held() }()
-	var warn bytes.Buffer
-	res, werr := e.unlocker(stub, &warn).Run()
+	// The holder lets go when the lock_wait line is written: Run can only get
+	// the lock by waiting for it.
+	warn := &releaseOnLockWait{release: held}
+	u := e.unlocker(stub, &bytes.Buffer{})
+	u.Warn = warn
+	res, werr := u.Run()
 	if werr != nil || res.Reason != "opened" {
 		t.Fatalf("got %v %+v", werr, res)
 	}
@@ -509,6 +512,23 @@ func TestUnlockWaitsForLock(t *testing.T) {
 		t.Fatalf("warn %q, want one lock_wait line", warn.String())
 	}
 }
+
+// releaseOnLockWait records warn lines and calls release on the first
+// lock_wait line. It has no WriteString, so io.WriteString goes through Write.
+type releaseOnLockWait struct {
+	buf     bytes.Buffer
+	release func()
+}
+
+func (w *releaseOnLockWait) Write(p []byte) (int, error) {
+	if w.release != nil && strings.Contains(string(p), " reason=lock_wait ") {
+		w.release()
+		w.release = nil
+	}
+	return w.buf.Write(p)
+}
+
+func (w *releaseOnLockWait) String() string { return w.buf.String() }
 
 // R-8: cryptsetup open is killed at OpenBy (main sets the unlock deadline + 60 s).
 func TestUnlockOpenKilledAtDeadline(t *testing.T) {

@@ -258,7 +258,8 @@ func TestLockRemovesStaleTemps(t *testing.T) {
 	}
 	// Only atomicWrite's exact temp shape (.<name>.<16 lowercase hex>) is
 	// removed: an operator's copy such as .host.key.bak is not a temp.
-	keep := []string{"host.key", ".host.key.bak", ".state.json.0011223344556677.old", ".enrolled.json.0011223344556677X", ".host.key.0011223344556677ab"}
+	keep := []string{"host.key", ".host.key.bak", ".state.json.0011223344556677.old", ".enrolled.json.0011223344556677X", ".host.key.0011223344556677ab",
+		".host.key.00112233445566AA"} // uppercase hex: not tempName's output
 	for _, n := range keep {
 		os.WriteFile(filepath.Join(s.Dir, n), []byte("k"), 0o600)
 	}

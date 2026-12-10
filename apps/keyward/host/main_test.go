@@ -54,7 +54,7 @@ func newHarness(t *testing.T, recipient []byte) *harness {
 	h.addr = s.Addr
 	t.Cleanup(wire.SetTestTarget(s.Addr, h.pki.Pool, 2*time.Second))
 	withSeams(t, seams{
-		recipient: recipient,
+		recipient: string(recipient),
 		harden:    func() error { h.order = append(h.order, "harden"); return nil },
 		client: func(d time.Duration) *wire.Client {
 			h.deadline = d
@@ -188,7 +188,38 @@ type infoOut struct {
 	Counter          uint64    `json:"counter"`
 	Pending          bool      `json:"pending"`
 	EnrollPhase      string    `json:"enroll_pending_phase"`
+	EnrollLabel      string    `json:"enroll_pending_label"`
+	EnrollRecipient  string    `json:"enroll_pending_recipient_sha256"`
 	StateError       string    `json:"state_error"`
+}
+
+// pendingFile has enroll.Pending's fields and json tags in the file's order.
+// enroll.Pending refuses json.Marshal (X2), so tests write pending files from it.
+type pendingFile struct {
+	Phase           string `json:"phase"`
+	Label           string `json:"label"`
+	RecipientSHA256 string `json:"recipient_sha256"`
+	HostKeyFP       string `json:"host_key_fp"`
+	R               []byte `json:"r_b64"`
+	AgeR            string `json:"age_r"`
+	RSHA256         string `json:"r_sha256"`
+	Body            string `json:"body"`
+	Sig             string `json:"sig"`
+}
+
+func (p pendingFile) raw() []byte {
+	raw, err := json.Marshal(p)
+	if err != nil {
+		panic(err)
+	}
+	return raw
+}
+
+// swapPendingFile is a well-formed pending file with a synthetic R.
+func swapPendingFile(phase string) pendingFile {
+	R := bytes.Repeat([]byte{0x5A}, 32)
+	return pendingFile{Phase: phase, Label: "prd", RecipientSHA256: strings.Repeat("c", 64), HostKeyFP: "0123456789abcdef",
+		R: R, AgeR: "a", RSHA256: wire.SHA256Hex(R), Body: "{}", Sig: "s"}
 }
 
 type enrolled struct {
@@ -252,13 +283,14 @@ func TestInfoHostState(t *testing.T) {
 		got.Counter != 1 || got.Pending || got.EnrollPhase != "absent" || got.StateError != "" {
 		t.Fatalf("enrolled host state %+v", got)
 	}
-	// A pending tmpfs file (it holds R) is reported by phase only.
+	// A pending tmpfs file (it holds R) is reported by phase, label and
+	// recipient_sha256, read from the bytes before R (n3).
 	R := bytes.Repeat([]byte{0xA5}, 32)
 	runDir := filepath.Join(h.root, "run-keyward")
-	pend, _ := json.Marshal(enroll.Pending{Phase: enroll.PhasePosted, Label: "prd", R: R})
+	pend := pendingFile{Phase: enroll.PhasePosted, Label: "rehearsal", RecipientSHA256: strings.Repeat("c", 64), R: R}.raw()
 	os.WriteFile(filepath.Join(runDir, "enroll-pending.json"), pend, 0o600)
 	rc, out, _ := h.run(nil, "info")
-	if rc != 0 || !strings.Contains(out, `"enroll_pending_phase":"posted"`) ||
+	if rc != 0 || !strings.Contains(out, `"enroll_pending_phase":"posted","enroll_pending_label":"rehearsal","enroll_pending_recipient_sha256":"`+strings.Repeat("c", 64)+`"`) ||
 		strings.Contains(out, base64.StdEncoding.EncodeToString(R)) || strings.Contains(out, hex.EncodeToString(R)) {
 		t.Fatalf("info with a pending file: %q", out)
 	}
@@ -276,6 +308,17 @@ func TestInfoHostState(t *testing.T) {
 		t.Fatalf("unreadable pending: %+v", got)
 	}
 	os.Remove(pendPath)
+	// n2: a run dir this user may not read is "permission", as state_error.
+	if os.Geteuid() != 0 { // root reads through any mode
+		os.WriteFile(pendPath, pend, 0o600)
+		os.Chmod(runDir, 0)
+		got := h.info()
+		os.Chmod(runDir, 0o700)
+		os.Remove(pendPath)
+		if got.EnrollPhase != "permission" || got.EnrollLabel != "" || got.StateError != "" {
+			t.Fatalf("run dir not readable: %+v", got)
+		}
+	}
 	stateJSON := filepath.Join(h.root, "var-lib-keyward", "state.json")
 	os.WriteFile(stateJSON, []byte("{"), 0o600)
 	if got := h.info(); got.StateError != "damaged" {
@@ -300,7 +343,7 @@ func TestInfoHostState(t *testing.T) {
 
 // The test recipient's sha in the deny list matches the testdata file.
 func TestTestRecipientDenyList(t *testing.T) {
-	ri := inspectRecipient(testRecipient(t))
+	ri := inspectRecipient(string(testRecipient(t)))
 	if ri.sha256 != testRecipientSHA256 || !ri.checkOnly {
 		t.Fatalf("deny-list sha %s != testdata %s", testRecipientSHA256, ri.sha256)
 	}
@@ -309,11 +352,11 @@ func TestTestRecipientDenyList(t *testing.T) {
 		append([]byte(" "), testRecipient(t)...),
 		[]byte(strings.Replace(string(testRecipient(t)), "age1pq1", "age1", 1)),
 	} {
-		if inspectRecipient(bad).problem != "malformed" {
+		if inspectRecipient(string(bad)).problem != "malformed" {
 			t.Fatalf("slot %q accepted", bad[:12])
 		}
 	}
-	if ri := inspectRecipient(hybridRecipient(t)); ri.problem != "" || ri.recipient == nil {
+	if ri := inspectRecipient(string(hybridRecipient(t))); ri.problem != "" || ri.recipient == nil {
 		t.Fatalf("real recipient: problem %q, parsed %v", ri.problem, ri.recipient != nil)
 	}
 }
@@ -343,12 +386,9 @@ func TestEnrollRefusesUnusableSlot(t *testing.T) {
 // (pending_discarded); a phase=enrolled one may be in a keyslot and is kept
 // (pending_kept). enroll's TestRefuseSwapPending covers the lock wait.
 func TestEnrollRefusesWithSwap(t *testing.T) {
-	R := bytes.Repeat([]byte{0x5A}, 32)
-	pending := func(phase string) []byte {
-		raw, _ := json.Marshal(enroll.Pending{Phase: phase, Label: "prd", R: R, RecipientSHA256: strings.Repeat("c", 64), RSHA256: wire.SHA256Hex(R), Body: "{}"})
-		return raw
-	}
-	posted, enrolled := pending(enroll.PhasePosted), pending(enroll.PhaseEnrolled)
+	posted, enrolled := swapPendingFile(enroll.PhasePosted).raw(), swapPendingFile(enroll.PhaseEnrolled).raw()
+	noRecipient := swapPendingFile(enroll.PhaseEnrolled)
+	noRecipient.RecipientSHA256 = ""
 	swapLine := "keyward-host: class=usage reason=swap status=0 op=enroll\n"
 	listed := ptr("Filename Type Size Used Priority\n/swapfile file 1048572 0 -2\n")
 	for name, tc := range map[string]struct {
@@ -368,6 +408,8 @@ func TestEnrollRefusesWithSwap(t *testing.T) {
 		"unreadable, posted":      {nil, posted, "pending_discarded", false, nil},
 		"swap listed, damaged":    {ptr("Filename Type Size Used Priority\n/dev/zram0 partition 8 0 100\n"), []byte("{"), "pending_discarded", false, nil},
 		"swap listed, enrolled":   {ptr("Filename Type Size Used Priority\n/swapfile file 1048572 0 -2\n"), enrolled, "pending_kept", true, nil},
+		// R-9 (Rule E): an intact R at phase=enrolled is kept whatever its other fields.
+		"swap listed, enrolled without recipient_sha256": {listed, noRecipient.raw(), "pending_kept", true, nil},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t, hybridRecipient(t))
@@ -408,21 +450,61 @@ func TestEnrollRefusesWithSwap(t *testing.T) {
 
 func ptr(s string) *string { return &s }
 
-// Harden runs before the swap refusal: when both fail, the outcome is harden
-// and the pending file is not read or touched.
+// u1: when harden fails, R is never read. With swap listed or /proc/swaps
+// unreadable, the swap refusal still runs on the bytes before R: a posted
+// pending, or one that does not start with a known phase, is deleted and
+// pending_discarded is printed before the harden line; a phase=enrolled one is
+// kept byte for byte (pending_kept). With no swap the file is not touched.
 func TestHardenFailureBeforeSwapRefusal(t *testing.T) {
-	h := newHarness(t, hybridRecipient(t))
-	h.setSwaps("Filename Type Size Used Priority\n/swapfile file 1 0 -2\n")
-	harden = func() error { return errors.New("mlockall: ENOMEM") }
-	runDir := filepath.Join(h.root, "run-keyward")
-	os.MkdirAll(runDir, 0o700)
-	os.WriteFile(filepath.Join(runDir, "enroll-pending.json"), []byte("{"), 0o600)
-	rc, _, errb := h.run(existingKey, enrollArgs...)
-	if rc != 2 || errb != "keyward-host: class=usage reason=harden status=0 op=enroll\n" {
-		t.Fatalf("rc=%d stderr=%q", rc, errb)
-	}
-	if _, err := os.Stat(filepath.Join(runDir, "enroll-pending.json")); err != nil {
-		t.Fatal("the pending file was touched before harden")
+	listed := ptr("Filename Type Size Used Priority\n/swapfile file 1 0 -2\n")
+	badR := swapPendingFile(enroll.PhaseEnrolled)
+	badR.RSHA256 = strings.Repeat("0", 64) // R not intact: only a parse of R would see it
+	hardenLine := "keyward-host: class=usage reason=harden status=0 op=enroll\n"
+	for name, tc := range map[string]struct {
+		swaps   *string
+		pending []byte
+		warn    string
+		kept    bool
+	}{
+		"swap listed, posted":                 {listed, swapPendingFile(enroll.PhasePosted).raw(), "pending_discarded", false},
+		"swaps unreadable, posted":            {nil, swapPendingFile(enroll.PhasePosted).raw(), "pending_discarded", false},
+		"swap listed, damaged":                {listed, []byte("{"), "pending_discarded", false},
+		"swap listed, enrolled":               {listed, swapPendingFile(enroll.PhaseEnrolled).raw(), "pending_kept", true},
+		"swap listed, enrolled, R not intact": {listed, badR.raw(), "pending_kept", true},
+		"no swap, posted":                     {ptr("Filename Type Size Used Priority\n"), swapPendingFile(enroll.PhasePosted).raw(), "", true},
+		"no swap, damaged":                    {ptr("Filename Type Size Used Priority\n"), []byte("{"), "", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, hybridRecipient(t))
+			if tc.swaps == nil {
+				os.Remove(filepath.Join(h.root, "swaps"))
+			} else {
+				h.setSwaps(*tc.swaps)
+			}
+			harden = func() error { return errors.New("mlockall: ENOMEM") }
+			runDir := filepath.Join(h.root, "run-keyward")
+			os.MkdirAll(runDir, 0o700)
+			path := filepath.Join(runDir, "enroll-pending.json")
+			os.WriteFile(path, tc.pending, 0o600)
+			want := hardenLine
+			if tc.warn != "" {
+				want = "keyward-host: class=warn reason=" + tc.warn + " status=0 op=enroll\n" + hardenLine
+			}
+			rc, out, errb := h.run(existingKey, enrollArgs...)
+			if rc != 2 || out != "" || errb != want {
+				t.Fatalf("rc=%d out=%q stderr=%q, want %q", rc, out, errb, want)
+			}
+			got, err := os.ReadFile(path)
+			if tc.kept && !bytes.Equal(got, tc.pending) {
+				t.Fatalf("pending changed or deleted: %v", err)
+			}
+			if !tc.kept && err == nil {
+				t.Fatal("pending kept")
+			}
+			if len(h.order) != 0 || len(h.worker.Requests()) != 0 {
+				t.Fatalf("stdin read or a request sent: %v", h.order)
+			}
+		})
 	}
 }
 
@@ -434,7 +516,21 @@ func TestEnrollRefusesPendingForOtherRecipient(t *testing.T) {
 	if rc, _, errb := h.run(existingKey, enrollArgs...); rc != 15 {
 		t.Fatalf("first run rc=%d %q", rc, errb)
 	}
-	recipientSlot = hybridRecipient(t) // the binary now carries another recipient
+	// D1/x1: the pending records the recipient it was encrypted to, hashed as
+	// info hashes the slot, and info shows both without reading R.
+	h.order = nil
+	got := h.info()
+	if got.EnrollPhase != "posted" || got.EnrollLabel != "prd" || got.EnrollRecipient != got.RecipientSHA256 || len(got.RecipientSHA256) != 64 {
+		t.Fatalf("pending recipient_sha256 %q, info recipient_sha256 %q", got.EnrollRecipient, got.RecipientSHA256)
+	}
+	var file pendingFile
+	raw, _ := os.ReadFile(filepath.Join(h.root, "run-keyward", "enroll-pending.json"))
+	if err := json.Unmarshal(raw, &file); err != nil || file.RecipientSHA256 != got.RecipientSHA256 {
+		t.Fatalf("pending file recipient_sha256 %q, info %q (%v)", file.RecipientSHA256, got.RecipientSHA256, err)
+	}
+	clear(file.R)
+	clear(raw)
+	recipientSlot = string(hybridRecipient(t)) // the binary now carries another recipient
 	h.worker.Window = true
 	rc, out, errb := h.run(existingKey, enrollArgs...)
 	if rc != 2 || out != "" || errb != "keyward-host: class=usage reason=pending_recipient status=0 op=enroll\n" {

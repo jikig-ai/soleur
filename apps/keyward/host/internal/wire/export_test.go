@@ -23,4 +23,4 @@ func Roots() *x509.CertPool { return roots }
 func Target() (network, addr string) { return target() }
 
 // RootsPEM is the embedded roots.pem.
-func RootsPEM() []byte { return rootsPEM }
+func RootsPEM() []byte { return []byte(rootsPEM) }

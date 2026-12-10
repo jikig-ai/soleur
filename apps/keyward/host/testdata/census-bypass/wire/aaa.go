@@ -8,20 +8,20 @@ import (
 )
 
 //go:embed roots.pem
-var rootsPEM []byte
+var rootsPEM string
 
 //go:embed other.pem
 var hidden []byte
 
 // Package-level initializers run before main: none may call unreviewed code.
-var _ = func() bool { rootsPEM = nil; return true }()
+var _ = func() bool { rootsPEM = ""; return true }()
 var _ = rewrite()
 
 func init() {}
 
-func rewrite() bool { copy(rootsPEM, "x"); return true }
+func rewrite() bool { rootsPEM += "x"; return true }
 
-// Aliases of a reference seam: the alias is written, the seam never is.
+// Aliases: a reference seam's alias is written; a string seam's copy is no alias.
 func alias() {
 	c := curves
 	c[0]++

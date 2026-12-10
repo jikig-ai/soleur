@@ -2,20 +2,26 @@ package main
 
 // The one census (Guards 1, 4, 5). It type-checks every non-test package of the
 // module with go/types, so an aliased import still resolves to its real package,
-// and holds the module to: one TLS dial site, no HTTP client or transport, no
-// trust or verification override, exec only inside internal/luks with the three
-// reviewed cryptsetup argv forms, the Runner's own path and run's args passed
-// whole, a raw net.Dialer only in wire.dial, imports only from allowedImports,
-// no escape hatch (reflect, unsafe, cgo, assembly, go:linkname, go:debug, a
-// go.mod replace or godebug line, any raw syscall but harden's prctl, a symlink
-// in the module tree), no file whose membership differs between the linux/amd64
-// and linux/arm64 builds (each with its own tool tags), and seams that start at
-// their reviewed values (a constant's value included) and are written only by
-// tests. Every //go:embed variable is a seam; a slice, map or pointer seam is
+// and holds the module to: one TLS dial site, whose network and address are
+// target()'s results unmodified and whose ServerName is wire's host constant; no
+// HTTP client or transport, no trust or verification override, exec only inside
+// internal/luks with the three reviewed cryptsetup argv forms, the Runner's own
+// path and run's args passed whole, a raw net.Dialer only in wire.dial, file
+// system writes (os create, write, rename, chmod, link, remove) only where
+// fsWriteAllowed names, imports only from allowedImports, no escape hatch
+// (reflect, unsafe, cgo, assembly, go:linkname, go:debug, a go.mod replace or
+// godebug line, any raw syscall but harden's prctl, a symlink in the module
+// tree), no file whose membership differs between the linux/amd64 and
+// linux/arm64 builds (each with its own tool tags), and seams that start at their
+// reviewed values (a constant's value included) and are written only by tests.
+// Every //go:embed directive (as go/build reads it) sits on the doc comment of a
+// string seam, and the module embeds exactly embedPatterns. inspectRecipient is
+// only ever called with the recipientSlot seam. A slice, map or pointer seam is
 // read only where seamReaders allows, never into a local or a field. No func
 // init, and package-level initializers call only initCalls. Beside the census:
-// go.mod's go line is pinned, no third-party dependency imports the network,
-// exec or syscall packages, and build.sh links with exactly -s -w -buildid=.
+// go.mod's go line is pinned, each third-party package of both shipped builds
+// imports exactly the packages depsImports lists, and build.sh exports exactly
+// buildShExport and links with exactly -s -w -buildid=.
 
 import (
 	"fmt"
@@ -30,6 +36,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -74,6 +81,20 @@ var forbidden = map[string]map[string]bool{
 	"syscall":     set("Exec", "ForkExec", "StartProcess", "Socket", "Connect", "Setenv", "Syscall", "Syscall6", "RawSyscall6"),
 }
 
+// fsWriters are the os functions and methods (of *os.File and *os.Root) that
+// create, change or remove a file system entry (S4). Production code uses them
+// only where fsWriteAllowed names: the state store and enroll's run-dir file.
+var fsWriters = set("WriteFile", "Create", "CreateTemp", "Mkdir", "MkdirAll", "MkdirTemp", "Rename", "Remove",
+	"RemoveAll", "Chmod", "Chown", "Lchown", "Chtimes", "Symlink", "Link", "Truncate", "OpenFile", "CopyFS",
+	"OpenRoot", "NewFile")
+
+// fsWriteAllowed is every fsWriters use production code may make, per package.
+// TestCensus fails on an entry production no longer uses.
+var fsWriteAllowed = map[string]map[string]bool{
+	modulePath + "/internal/state":  set("Chmod", "Link", "MkdirAll", "OpenFile", "Remove", "Rename"),
+	modulePath + "/internal/enroll": set("OpenFile", "Remove", "Rename"),
+}
+
 // trustWriters may change a certificate pool only in internal/wire/roots.go (W11).
 var trustWriters = set("AppendCertsFromPEM", "AddCert", "AddCertWithConstraint")
 
@@ -116,10 +137,24 @@ var seamVars = map[string]map[string]string{
 // only as its last, spread argument), or the value of the named struct field in
 // a composite literal. The seam's own writer function and its use as the whole
 // reviewed initializer of another seam (seamInit) may read it too; nothing else.
+// The //go:embed seams are strings, so no read of them can be written through.
 var seamReaders = map[string]map[string]map[string]bool{
-	modulePath: {"recipientSlot": set(modulePath + ".inspectRecipient")},
-	modulePath + "/internal/wire": {"rootsPEM": set("(*crypto/x509.CertPool).AppendCertsFromPEM"),
-		"curves": set("append"), "roots": set("crypto/tls.Config.RootCAs")},
+	modulePath + "/internal/wire": {"curves": set("append"), "roots": set("crypto/tls.Config.RootCAs")},
+}
+
+// embedPatterns is every //go:embed pattern of each package, as go/build reads
+// them (a directive a blank line away from its var included).
+var embedPatterns = map[string][]string{
+	modulePath:                    {"recipient.txt"},
+	modulePath + "/internal/wire": {"roots.pem"},
+}
+
+// pinnedConsts are reviewed constants no seamConst entry reaches: the boot id
+// path bootID's reviewed reader (unlock.ReadBootID) opens, and the host name the
+// TLS dial names as ServerName. TestCensus requires each declared exactly once.
+var pinnedConsts = map[string]map[string]string{
+	modulePath + "/internal/unlock": {"BootIDPath": `"/proc/sys/kernel/random/boot_id"`},
+	modulePath + "/internal/wire":   {"host": `"keyward.soleur-keyward.workers.dev"`},
 }
 
 // initCalls are the only functions a package-level variable initializer may
@@ -137,7 +172,8 @@ var argvForms = []string{
 }
 
 // target is a build context for goos/goarch with that target's own tool tags
-// (build.sh pins GOAMD64=v1 and GOARM64=v8.0), not the host's: a file tagged
+// (GOAMD64=v1 and GOARM64=v8.0, the levels buildShExport holds build.sh to and
+// build.test.sh reads back from the built binary), not the host's: a file tagged
 // arm64.v8.0 must be in the arm64 set even when the census runs on amd64.
 func target(goos, goarch string) build.Context {
 	c := build.Default
@@ -211,6 +247,10 @@ type result struct {
 	seams      map[string]int  // "pkg.name" of seams declared
 	readers    map[string]bool // "pkg.seam reader" of seamReaders in use
 	initCalls  map[string]bool // initCalls entries in use
+	fsWrites   map[string]bool // "pkg name" of fsWriteAllowed in use
+	consts     map[string]int  // "pkg.name" of pinnedConsts declared
+	embeds     map[string]map[string]bool
+	embedBound map[string]bool // "file:line" of each //go:embed on a var's doc comment
 	seen       map[string]bool
 }
 
@@ -304,6 +344,7 @@ func (c *checker) check(t *testing.T, dir, path string, res *result) {
 			sites = &result{seen: res.seen}
 		}
 		c.audit(path, files, info, sites)
+		auditEmbeds(t, ctx, dir, path, res, sites)
 		if i > 0 {
 			for _, v := range sites.violations {
 				res.violations = append(res.violations, v)
@@ -482,8 +523,89 @@ func (c *checker) audit(path string, files []*ast.File, info *types.Info, res *r
 		if _, ok := seamInit[path]; ok {
 			c.auditSeamInit(path, f, info, res, bad)
 		}
-		auditPackageInit(path, f, info, res, bad)
+		auditPackageInit(path, file, c.fset, f, info, res, bad)
+		auditPinnedConsts(path, f, info, res, bad)
 	}
+}
+
+// auditPinnedConsts holds each pinnedConsts constant of path to its value.
+func auditPinnedConsts(path string, f *ast.File, info *types.Info, res *result, bad func(ast.Node, string)) {
+	for _, d := range f.Decls {
+		g, ok := d.(*ast.GenDecl)
+		if !ok || g.Tok != token.CONST {
+			continue
+		}
+		for _, sp := range g.Specs {
+			for _, n := range sp.(*ast.ValueSpec).Names {
+				want, ok := pinnedConsts[path][n.Name]
+				if !ok {
+					continue
+				}
+				if res.consts == nil {
+					res.consts = map[string]int{}
+				}
+				res.consts[path+"."+n.Name]++
+				if c, ok := info.Defs[n].(*types.Const); !ok || c.Val().ExactString() != want {
+					got := "(not a constant)"
+					if ok {
+						got = c.Val().ExactString()
+					}
+					bad(n, "constant "+n.Name+" is "+got+", want "+want)
+				}
+			}
+		}
+	}
+}
+
+// isTargetDial reports whether the network and address of a tls.DialWithDialer
+// call are the two results of one `network, addr := target()` in the same
+// function, each used nowhere else (so never rewritten in between).
+func isTargetDial(f *ast.File, call *ast.CallExpr, info *types.Info) bool {
+	fd := enclosingFuncDecl(f, call)
+	if fd == nil || fd.Body == nil || len(call.Args) != 4 {
+		return false
+	}
+	var objs [2]types.Object
+	for k, a := range call.Args[1:3] {
+		id, ok := a.(*ast.Ident)
+		if !ok {
+			return false
+		}
+		v, ok := info.Uses[id].(*types.Var)
+		if !ok || v.Parent() == nil || v.Parent() == v.Pkg().Scope() {
+			return false
+		}
+		objs[k] = v
+	}
+	found := false
+	ast.Inspect(fd.Body, func(n ast.Node) bool {
+		as, ok := n.(*ast.AssignStmt)
+		if !ok || as.Tok != token.DEFINE || len(as.Lhs) != 2 || len(as.Rhs) != 1 {
+			return true
+		}
+		l0, ok0 := as.Lhs[0].(*ast.Ident)
+		l1, ok1 := as.Lhs[1].(*ast.Ident)
+		rc, ok2 := ast.Unparen(as.Rhs[0]).(*ast.CallExpr)
+		if !ok0 || !ok1 || !ok2 || info.Defs[l0] != objs[0] || info.Defs[l1] != objs[1] || len(rc.Args) != 0 {
+			return true
+		}
+		if fn := typeutilCallee(info, rc); fn != nil && fn.FullName() == modulePath+"/internal/wire.target" {
+			found = true
+		}
+		return true
+	})
+	for _, o := range objs {
+		uses := 0
+		for _, u := range info.Uses {
+			if u == o {
+				uses++
+			}
+		}
+		if uses != 1 {
+			return false
+		}
+	}
+	return found
 }
 
 // isNewLiteral reports whether lit, inside luks.New, is exactly
@@ -567,20 +689,57 @@ func auditLuksParams(f *ast.File, info *types.Info, bad func(ast.Node, string)) 
 	})
 }
 
-// embedDirective returns the //go:embed line documenting a package-level var
-// spec (on the spec, or on its declaration when that holds one spec), or "".
-func embedDirective(g *ast.GenDecl, vs *ast.ValueSpec) string {
+// embedComments returns the //go:embed lines documenting a package-level var
+// spec (on the spec, or on its declaration when that holds one spec).
+func embedComments(g *ast.GenDecl, vs *ast.ValueSpec) []*ast.Comment {
+	var out []*ast.Comment
 	for _, cg := range []*ast.CommentGroup{vs.Doc, g.Doc} {
 		if cg == nil || (cg == g.Doc && len(g.Specs) != 1) {
 			continue
 		}
 		for _, cm := range cg.List {
 			if strings.HasPrefix(cm.Text, "//go:embed") {
-				return strings.Join(strings.Fields(cm.Text), " ")
+				out = append(out, cm)
 			}
 		}
 	}
+	return out
+}
+
+// embedDirective returns the first //go:embed line documenting a var spec,
+// whitespace-normalised, or "".
+func embedDirective(g *ast.GenDecl, vs *ast.ValueSpec) string {
+	if cms := embedComments(g, vs); len(cms) > 0 {
+		return strings.Join(strings.Fields(cms[0].Text), " ")
+	}
 	return ""
+}
+
+// auditEmbeds reads ctx's //go:embed patterns with go/build, as the go command
+// does, so a directive the parser leaves off the var's doc comment (a blank line
+// between them) is still seen. Each must be on a var's doc comment, where
+// auditPackageInit holds the var to a writer-less string seam.
+func auditEmbeds(t *testing.T, ctx build.Context, dir, path string, res, sites *result) {
+	t.Helper()
+	bp, err := ctx.ImportDir(dir, 0)
+	if err != nil {
+		t.Fatalf("go/build %s (%s/%s): %v", path, ctx.GOOS, ctx.GOARCH, err)
+	}
+	for pat, ps := range bp.EmbedPatternPos {
+		if res.embeds == nil {
+			res.embeds = map[string]map[string]bool{}
+		}
+		if res.embeds[path] == nil {
+			res.embeds[path] = map[string]bool{}
+		}
+		res.embeds[path][pat] = true
+		for _, p := range ps {
+			key := filepath.Base(p.Filename) + ":" + strconv.Itoa(p.Line)
+			if !sites.embedBound[key] {
+				sites.bad(path + " " + key + ": go:embed " + pat + " is not on a package-level var's doc comment")
+			}
+		}
+	}
 }
 
 // auditPackageInit refuses func init, a //go:embed variable that is not a
@@ -588,7 +747,7 @@ func embedDirective(g *ast.GenDecl, vs *ast.ValueSpec) string {
 // is not a seamInit initializer or an initCalls entry. Calls inside a function
 // literal's body are not run by the initializer and are not counted; calling
 // the literal is.
-func auditPackageInit(path string, f *ast.File, info *types.Info, res *result, bad func(ast.Node, string)) {
+func auditPackageInit(path, file string, fset *token.FileSet, f *ast.File, info *types.Info, res *result, bad func(ast.Node, string)) {
 	for _, d := range f.Decls {
 		if fd, ok := d.(*ast.FuncDecl); ok && fd.Recv == nil && fd.Name.Name == "init" {
 			bad(fd, "func init in production code")
@@ -599,10 +758,20 @@ func auditPackageInit(path string, f *ast.File, info *types.Info, res *result, b
 		}
 		for _, sp := range g.Specs {
 			vs := sp.(*ast.ValueSpec)
-			if embedDirective(g, vs) != "" {
+			if cms := embedComments(g, vs); len(cms) > 0 {
+				for _, cm := range cms {
+					if res.embedBound == nil {
+						res.embedBound = map[string]bool{}
+					}
+					res.embedBound[file+":"+strconv.Itoa(fset.Position(cm.Pos()).Line)] = true
+				}
 				for _, n := range vs.Names {
 					if w, ok := seamVars[path][n.Name]; !ok || w != "" {
 						bad(n, "go:embed variable "+n.Name+" is not a seam with no writer")
+					}
+					// S2: a string cannot be written through any copy of it.
+					if obj := info.Defs[n]; obj == nil || !types.Identical(obj.Type(), types.Typ[types.String]) {
+						bad(n, "go:embed variable "+n.Name+" is not a string")
 					}
 				}
 			}
@@ -764,6 +933,23 @@ func (c *checker) auditExecPath(path string, f *ast.File, call *ast.CallExpr, in
 		if !argOK {
 			bad(call, "cryptsetup argv is not Runner.run's args parameter, passed whole")
 		}
+	case fn.Pkg().Path() == "crypto/tls" && fn.Name() == "DialWithDialer":
+		if !isTargetDial(f, call, info) {
+			bad(call, "tls.DialWithDialer network and address are not target()'s results, unmodified")
+		}
+	case fn.Pkg().Path() == modulePath && fn.Name() == "inspectRecipient":
+		// X1: the reader reads the seam, never a value the caller made.
+		ok := false
+		if len(call.Args) == 1 {
+			if id, isID := call.Args[0].(*ast.Ident); isID {
+				obj := info.Uses[id]
+				_, seam := seamVars[modulePath][id.Name]
+				ok = id.Name == "recipientSlot" && seam && obj != nil && obj.Pkg() != nil && obj.Parent() == obj.Pkg().Scope()
+			}
+		}
+		if !ok {
+			bad(call, "inspectRecipient called with something other than the recipientSlot seam")
+		}
 	case fn.Pkg().Path() == modulePath+"/internal/luks" && fn.Name() == "New" && path == modulePath+"/internal/luks":
 		bad(call, "luks.New called inside internal/luks (a wrapper would take any path)")
 	case fn.Pkg().Path() == modulePath+"/internal/luks" && fn.Name() == "New":
@@ -851,6 +1037,17 @@ func (c *checker) auditIdent(path, file string, f *ast.File, x *ast.Ident, stack
 	if pa, ok := perPackage[path][p]; ok && !pa[name] {
 		bad(x, "not allowlisted in "+path+": "+p+"."+name)
 	}
+	// S4: a file system write only where fsWriteAllowed names it.
+	if p == "os" && fsWriters[name] {
+		if fsWriteAllowed[path][name] {
+			if res.fsWrites == nil {
+				res.fsWrites = map[string]bool{}
+			}
+			res.fsWrites[path+" "+name] = true
+		} else {
+			bad(x, "os."+name+" writes the file system outside fsWriteAllowed")
+		}
+	}
 	if p == "net" && name == "Dialer" && !(path == modulePath+"/internal/wire" && enclosingFunc(f, x) == "dial") {
 		bad(x, "net.Dialer outside internal/wire dial")
 	}
@@ -858,7 +1055,7 @@ func (c *checker) auditIdent(path, file string, f *ast.File, x *ast.Ident, stack
 		bad(x, "trust pool changed outside internal/wire/roots.go: "+name)
 	}
 	if (p == "crypto/tls" && name == "DialWithDialer") || (p == "os/exec" && (name == "CommandContext" || name == "Command")) ||
-		(p == modulePath+"/internal/luks" && name == "New") {
+		(p == modulePath+"/internal/luks" && name == "New") || (p == modulePath && name == "inspectRecipient") {
 		if !callFun[x] {
 			bad(x, "function value of "+p+"."+name)
 		}
@@ -904,6 +1101,19 @@ func (c *checker) auditIdent(path, file string, f *ast.File, x *ast.Ident, stack
 		}
 		if !ok {
 			bad(x, "tls.Config RootCAs set to something other than internal/wire's roots seam")
+		}
+	}
+	// S3: the name the dial verifies is wire's host constant and nothing else.
+	if v, ok := obj.(*types.Var); ok && v.IsField() && name == "ServerName" && p == "crypto/tls" {
+		ok := false
+		if kv, isKV := stack[len(stack)-2].(*ast.KeyValueExpr); isKV && kv.Key == x {
+			if id, isID := kv.Value.(*ast.Ident); isID && path == modulePath+"/internal/wire" {
+				c, isConst := info.Uses[id].(*types.Const)
+				ok = isConst && c.Name() == "host" && c.Pkg() != nil && c.Pkg().Path() == path && c.Parent() == c.Pkg().Scope()
+			}
+		}
+		if !ok {
+			bad(x, "tls.Config ServerName set to something other than internal/wire's host constant")
 		}
 	}
 	// S8: cryptsetup's path is named only inside internal/luks and as the
@@ -1201,6 +1411,31 @@ func TestCensus(t *testing.T) {
 			}
 		}
 	}
+	for p, names := range fsWriteAllowed {
+		for name := range names {
+			if !res.fsWrites[p+" "+name] {
+				t.Errorf("fsWriteAllowed entry %s os.%s is unused by production code: remove it", p, name)
+			}
+		}
+	}
+	for p, names := range pinnedConsts {
+		for name := range names {
+			if n := res.consts[p+"."+name]; n != 1 {
+				t.Errorf("pinned constant %s.%s declared %d times, want 1", p, name, n)
+			}
+		}
+	}
+	// A1: the module embeds exactly embedPatterns, package by package.
+	for _, ip := range pkgs {
+		var got []string
+		for pat := range res.embeds[ip] {
+			got = append(got, pat)
+		}
+		sort.Strings(got)
+		if want := embedPatterns[ip]; strings.Join(got, "|") != strings.Join(want, "|") {
+			t.Errorf("%s embeds %q, want %q", ip, got, want)
+		}
+	}
 	for k := range initCalls {
 		if !res.initCalls[k] {
 			t.Errorf("initCalls entry %s is unused by production code: remove it", k)
@@ -1314,18 +1549,78 @@ func TestCensusModulePackagesRefusesSymlink(t *testing.T) {
 	}
 }
 
-// depsDenied are the packages no third-party package in the shipped build may
-// import: the census reads only this module's source, so a dependency that
-// opens a socket or runs a process would be unaudited.
-var depsDenied = set("net", "net/http", "os/exec", "syscall", "plugin")
+// depsImports is the exact import set of every third-party package in the
+// linux/amd64 build, as go list reports it: the census reads only this module's
+// source, so a dependency update that adds an import (a socket, a process, a
+// syscall, unsafe) is a reviewed change here. The linux/arm64 build is the same
+// minus golang.org/x/sys/cpu (depsArm64). This pins imports only: what a
+// package does with the imports it already has is not audited.
+var depsImports = map[string]string{
+	"filippo.io/age":                        "bufio bytes crypto/hmac crypto/rand crypto/sha256 encoding/hex errors filippo.io/age/internal/bech32 filippo.io/age/internal/format filippo.io/age/internal/stream filippo.io/hpke fmt golang.org/x/crypto/chacha20poly1305 golang.org/x/crypto/curve25519 golang.org/x/crypto/hkdf golang.org/x/crypto/scrypt io regexp slices sort strconv strings unicode/utf8",
+	"filippo.io/age/armor":                  "bufio bytes encoding/base64 errors filippo.io/age/internal/format fmt io",
+	"filippo.io/age/internal/bech32":        "fmt strings",
+	"filippo.io/age/internal/format":        "bufio bytes encoding/base64 errors fmt io strings",
+	"filippo.io/age/internal/stream":        "bytes crypto/cipher encoding/binary errors fmt golang.org/x/crypto/chacha20poly1305 io math sync/atomic",
+	"filippo.io/hpke":                       "bytes crypto/aes crypto/cipher crypto/hkdf crypto/mlkem crypto/rand crypto/sha256 crypto/sha3 crypto/sha512 errors filippo.io/hpke/crypto filippo.io/hpke/crypto/ecdh filippo.io/hpke/internal/byteorder fmt golang.org/x/crypto/chacha20poly1305 hash",
+	"filippo.io/hpke/crypto":                "crypto/ecdh crypto/mlkem",
+	"filippo.io/hpke/crypto/ecdh":           "crypto/ecdh",
+	"filippo.io/hpke/internal/byteorder":    "",
+	"golang.org/x/crypto/chacha20":          "crypto/cipher encoding/binary errors golang.org/x/crypto/internal/alias math/bits runtime",
+	"golang.org/x/crypto/chacha20poly1305":  "crypto/cipher crypto/fips140 encoding/binary errors golang.org/x/crypto/chacha20 golang.org/x/crypto/internal/alias golang.org/x/crypto/internal/poly1305 golang.org/x/sys/cpu",
+	"golang.org/x/crypto/curve25519":        "crypto/ecdh",
+	"golang.org/x/crypto/hkdf":              "crypto/hkdf crypto/hmac errors hash io",
+	"golang.org/x/crypto/internal/alias":    "unsafe",
+	"golang.org/x/crypto/internal/poly1305": "crypto/subtle encoding/binary math/bits",
+	"golang.org/x/crypto/pbkdf2":            "crypto/pbkdf2 hash",
+	"golang.org/x/crypto/scrypt":            "crypto/sha256 encoding/binary errors golang.org/x/crypto/pbkdf2 math/bits",
+	"golang.org/x/sys/cpu":                  "os runtime strconv strings unsafe",
+}
 
-// S10: the dependency closure of both shipped targets, as go list reports it.
+// depsArm64 is depsImports for linux/arm64, where chacha20poly1305 has no
+// golang.org/x/sys/cpu import and so the build has no such package.
+func depsArm64() map[string]string {
+	m := map[string]string{}
+	for k, v := range depsImports {
+		m[k] = v
+	}
+	delete(m, "golang.org/x/sys/cpu")
+	m["golang.org/x/crypto/chacha20poly1305"] = strings.TrimSuffix(m["golang.org/x/crypto/chacha20poly1305"], " golang.org/x/sys/cpu")
+	return m
+}
+
+// depsViolations compares go list's third-party lines ("pkg imp imp ...") with want.
+func depsViolations(arch, out string, want map[string]string) []string {
+	var v []string
+	seen := map[string]bool{}
+	for _, l := range strings.Split(out, "\n") {
+		f := strings.Fields(l)
+		if len(f) == 0 || f[0] == modulePath || strings.HasPrefix(f[0], modulePath+"/") {
+			continue
+		}
+		seen[f[0]] = true
+		w, ok := want[f[0]]
+		if !ok {
+			v = append(v, fmt.Sprintf("linux/%s: third-party package %s is not in depsImports", arch, f[0]))
+		} else if got := strings.Join(f[1:], " "); got != w {
+			v = append(v, fmt.Sprintf("linux/%s: %s imports %q, want %q", arch, f[0], got, w))
+		}
+	}
+	for p := range want {
+		if !seen[p] {
+			v = append(v, fmt.Sprintf("linux/%s: depsImports package %s is not in the build: remove it", arch, p))
+		}
+	}
+	sort.Strings(v)
+	return v
+}
+
+// S10, X5: the dependency closure of both shipped targets, as go list reports it.
 func TestCensusDepsClosure(t *testing.T) {
 	gobin, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatalf("go not on PATH: %v", err)
 	}
-	for _, arch := range []string{"amd64", "arm64"} {
+	for arch, want := range map[string]map[string]string{"amd64": depsImports, "arm64": depsArm64()} {
 		cmd := exec.Command(gobin, "list", "-deps", "-f", `{{if not .Standard}}{{.ImportPath}}{{range .Imports}} {{.}}{{end}}{{end}}`, ".")
 		cmd.Env = append(os.Environ(), "CGO_ENABLED=0", "GOOS=linux", "GOARCH="+arch, "GOFLAGS=-mod=readonly", "GOWORK=off")
 		var stderr strings.Builder
@@ -1334,22 +1629,67 @@ func TestCensusDepsClosure(t *testing.T) {
 		if err != nil {
 			t.Fatalf("go list (%s): %v: %s", arch, err, stderr.String())
 		}
-		third := 0
-		for _, l := range strings.Split(string(out), "\n") {
-			f := strings.Fields(l)
-			if len(f) == 0 || f[0] == modulePath || strings.HasPrefix(f[0], modulePath+"/") {
+		for _, v := range depsViolations(arch, string(out), want) {
+			t.Error(v)
+		}
+	}
+	// RED rows: a new import, a new package and a dropped package each red.
+	base := "filippo.io/age/internal/bech32 fmt strings\nfilippo.io/hpke/internal/byteorder\n"
+	want := map[string]string{"filippo.io/age/internal/bech32": "fmt strings", "filippo.io/hpke/internal/byteorder": ""}
+	if v := depsViolations("amd64", base, want); len(v) != 0 {
+		t.Errorf("reviewed closure refused: %q", v)
+	}
+	for name, out := range map[string]string{
+		"new import":      "filippo.io/age/internal/bech32 fmt net strings\nfilippo.io/hpke/internal/byteorder\n",
+		"unsafe import":   "filippo.io/age/internal/bech32 fmt strings\nfilippo.io/hpke/internal/byteorder unsafe\n",
+		"new package":     base + "example.com/evil os/exec\n",
+		"dropped package": "filippo.io/age/internal/bech32 fmt strings\n",
+	} {
+		if len(depsViolations("amd64", out, want)) == 0 {
+			t.Errorf("%s: not refused", name)
+		}
+	}
+}
+
+// P4: the class line is formatted in one place: no production .go file but
+// internal/wire/transport.go holds a string literal with "keyward-host: class=".
+func TestCensusClassLineFormattedOnce(t *testing.T) {
+	pkgs, _, err := modulePackages(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fset := token.NewFileSet()
+	var holders []string
+	for dir, ip := range pkgs {
+		if ip == modulePath+"/internal/testkw" {
+			continue
+		}
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, e := range ents {
+			n := e.Name()
+			if e.IsDir() || !strings.HasSuffix(n, ".go") || strings.HasSuffix(n, "_test.go") {
 				continue
 			}
-			third++
-			for _, imp := range f[1:] {
-				if depsDenied[imp] || strings.HasPrefix(imp, "net/http/") {
-					t.Errorf("linux/%s: third-party %s imports %s", arch, f[0], imp)
-				}
+			f, err := parser.ParseFile(fset, filepath.Join(dir, n), nil, parser.SkipObjectResolution)
+			if err != nil {
+				t.Fatal(err)
 			}
+			ast.Inspect(f, func(nd ast.Node) bool {
+				if l, ok := nd.(*ast.BasicLit); ok && l.Kind == token.STRING {
+					if v, err := strconv.Unquote(l.Value); err == nil && strings.Contains(v, "keyward-host: class=") {
+						holders = append(holders, filepath.ToSlash(filepath.Join(dir, n)))
+					}
+				}
+				return true
+			})
 		}
-		if third == 0 {
-			t.Fatalf("linux/%s: go list reported no third-party package (filippo.io/age is one)", arch)
-		}
+	}
+	sort.Strings(holders)
+	if want := []string{"internal/wire/transport.go"}; !reflect.DeepEqual(holders, want) {
+		t.Errorf("files with a \"keyward-host: class=\" literal: %q, want %q", holders, want)
 	}
 }
 
@@ -1358,15 +1698,25 @@ func TestCensusDepsClosure(t *testing.T) {
 // (a seam's starting value) at link time, after the census read the source.
 const buildShGoBuild = `GOARCH=$arch GOFLAGS="-mod=readonly -trimpath -buildvcs=false -pgo=off" go build -ldflags "-s -w -buildid=" -o "$work/bin/keyward-host-linux-$arch" .`
 
+// buildShExport is build.sh's one line setting the build environment: cgo off,
+// linux, and the baseline GOAMD64/GOARM64 levels the census's target() audits
+// (a higher level would select differently-tagged files than the census read).
+const buildShExport = "export CGO_ENABLED=0 GOOS=linux GOAMD64=v1 GOARM64=v8.0"
+
+// buildEnvRE names the build environment variables buildShExport sets; no other
+// line of build.sh but the go build command may mention one.
+var buildEnvRE = regexp.MustCompile(`\b(CGO_ENABLED|GOOS|GOARCH|GOAMD64|GOARM64)\b`)
+
 // buildFlagWords change what the compiler or linker emits; none may appear in
 // build.sh outside buildShGoBuild.
 var buildFlagWords = []string{"-ldflags", "-gcflags", "-asmflags", "-toolexec", "-overlay", "-X"}
 
 // buildShViolations checks build.sh's source (comment lines skipped, backslash
-// continuations joined): exactly one go build command, equal to buildShGoBuild,
-// and no buildFlagWords anywhere else.
+// continuations joined): exactly one go build command, equal to buildShGoBuild;
+// exactly one line naming a buildEnvRE variable outside it, equal to
+// buildShExport; and no buildFlagWords anywhere else.
 func buildShViolations(src string) []string {
-	var builds, out []string
+	var builds, envs, out []string
 	for _, l := range strings.Split(strings.ReplaceAll(src, "\\\n", " "), "\n") {
 		t := strings.Join(strings.Fields(l), " ")
 		if t == "" || strings.HasPrefix(t, "#") {
@@ -1375,6 +1725,9 @@ func buildShViolations(src string) []string {
 		if strings.Contains(" "+t+" ", " go build ") {
 			builds = append(builds, t)
 			continue
+		}
+		if buildEnvRE.MatchString(t) {
+			envs = append(envs, t)
 		}
 		for _, w := range buildFlagWords {
 			if strings.Contains(t, w) {
@@ -1385,10 +1738,14 @@ func buildShViolations(src string) []string {
 	if len(builds) != 1 || builds[0] != buildShGoBuild {
 		out = append(out, fmt.Sprintf("build.sh: go build commands %q, want exactly [%q]", builds, buildShGoBuild))
 	}
+	if len(envs) != 1 || envs[0] != buildShExport {
+		out = append(out, fmt.Sprintf("build.sh: build environment lines %q, want exactly [%q]", envs, buildShExport))
+	}
 	return out
 }
 
-// S1: build.sh links with exactly -s -w -buildid= and nothing else.
+// S1: build.sh links with exactly -s -w -buildid= and nothing else, and exports
+// exactly buildShExport.
 func TestCensusBuildShLinkFlags(t *testing.T) {
 	src, err := os.ReadFile("build.sh")
 	if err != nil {
@@ -1412,6 +1769,10 @@ func TestCensusBuildShLinkFlags(t *testing.T) {
 		{"GOFLAGS export", "export CGO_ENABLED=0", "export GOFLAGS=-ldflags=-X=main.x=y CGO_ENABLED=0"},
 		{"second go build", "go mod verify >&2", "go mod verify >&2\ngo build ."},
 		{"continued line", orig, "go build \\\n  -ldflags \"-s -w -buildid=\" -o"},
+		{"GOAMD64=v3", "GOAMD64=v1", "GOAMD64=v3"},
+		{"GOARM64=v9.0", "GOARM64=v8.0", "GOARM64=v9.0"},
+		{"second export", "go mod verify >&2", "export GOAMD64=v3\ngo mod verify >&2"},
+		{"GOOS via env", "go mod verify >&2", "go mod verify >&2\nGOOS=darwin true"},
 	} {
 		mut := strings.Replace(string(src), tc.from, tc.to, 1)
 		if mut == string(src) {
@@ -1498,16 +1859,27 @@ func TestCensusCatchesBypassShapes(t *testing.T) {
 			"aaa.go:17: seam rootsPEM written outside tests (assigned)",
 			"aaa.go:18: package-level initializer calls soleur/keyward-host/internal/wire.rewrite (not in initCalls)",
 			"aaa.go:20: func init in production code",
-			"aaa.go:22: seam rootsPEM written outside tests (passed to copy)",
+			"aaa.go:22: seam rootsPEM written outside tests (assigned)",
 			"aaa.go:26: seam curves read outside its reviewed readers (a reference seam is never aliased)",
-			"aaa.go:28: seam rootsPEM read outside its reviewed readers (a reference seam is never aliased)",
+			// S2: every go:embed variable is a string.
+			"aaa.go:14: go:embed variable hidden is not a string",
+			// A1: a directive a blank line above its var is still a directive.
+			"loose.go:6: go:embed loose.pem is not on a package-level var's doc comment",
 			// S5: RootCAs is the roots seam, set in a literal.
 			"aaa.go:34: tls.Config RootCAs set to something other than internal/wire's roots seam",
 			"aaa.go:36: tls.Config RootCAs set to something other than internal/wire's roots seam",
 			"aaa.go:36: seam roots read outside its reviewed readers (a reference seam is never aliased)",
+			// S3: the dial's address is target()'s, unmodified; its name is host.
+			`dial.go:9: constant host is "keyward.example", want "keyward.soleur-keyward.workers.dev"`,
+			"dial.go:22: tls.DialWithDialer network and address are not target()'s results, unmodified",
+			"dial.go:22: tls.Config ServerName set to something other than internal/wire's host constant",
+			"dial.go:23: tls.DialWithDialer network and address are not target()'s results, unmodified",
+			"dial.go:25: tls.Config ServerName set to something other than internal/wire's host constant",
+			"dial.go:28: tls.Config ServerName set to something other than internal/wire's host constant",
 		}},
 		{"census-bypass/luks", modulePath + "/internal/luks", []string{
 			"luks.go:20: not allowlisted in " + modulePath + "/internal/luks: os.WriteFile",
+			"luks.go:20: os.WriteFile writes the file system outside fsWriteAllowed",
 			"luks.go:24: Runner literal sets fields outside New",
 			"luks.go:26: Runner.path written (assigned); only luks.New sets it",
 			"luks.go:32: method value of run (only a direct call is reviewed)",
@@ -1548,11 +1920,20 @@ func TestCensusCatchesBypassShapes(t *testing.T) {
 			"more.go:1: go:debug directive",
 			// S8: cryptsetup's path is named only as the cryptsetupPath seam's initializer.
 			"main.go:11: luks.DefaultPath used outside internal/luks and the cryptsetupPath seam initializer",
-			"recipient.go:29: luks.DefaultPath used outside internal/luks and the cryptsetupPath seam initializer",
-			// S2: the embedded slot is never written, and the seam never aliased.
-			"recipient.go:22: seam embeddedRecipient written outside tests (passed to copy)",
-			"recipient.go:23: seam embeddedRecipient written outside tests (assigned)",
-			"recipient.go:24: seam recipientSlot read outside its reviewed readers (a reference seam is never aliased)",
+			"recipient.go:27: luks.DefaultPath used outside internal/luks and the cryptsetupPath seam initializer",
+			// S2: the embedded slot and the seam are never written.
+			"recipient.go:22: seam embeddedRecipient written outside tests (assigned)",
+			"recipient.go:23: seam recipientSlot written outside tests (assigned)",
+			// X1: inspectRecipient reads the recipientSlot seam and nothing else.
+			"recipient.go:31: inspectRecipient called with something other than the recipientSlot seam",
+			"recipient.go:32: inspectRecipient called with something other than the recipientSlot seam",
+			"recipient.go:33: function value of soleur/keyward-host.inspectRecipient",
+			// S4: no file system write outside fsWriteAllowed, a literal path included.
+			"recipient.go:27: os.WriteFile writes the file system outside fsWriteAllowed",
+			"recipient.go:38: os.WriteFile writes the file system outside fsWriteAllowed",
+		}},
+		{"census-bypass/unlockconst", modulePath + "/internal/unlock", []string{
+			`unlock.go:4: constant BootIDPath is "/tmp/boot_id", want "/proc/sys/kernel/random/boot_id"`,
 		}},
 	} {
 		t.Run(tc.path, func(t *testing.T) {
@@ -1585,10 +1966,11 @@ func TestCensusCatchesBypassShapes(t *testing.T) {
 // The allowed shapes stay GREEN: seam reads and writes inside SetTestTarget
 // (closure included); luks.DefaultPath as the cryptsetupPath initializer and
 // luks.New with that seam; the go:embed slot declared as a seam, as
-// recipientSlot's initializer, and recipientSlot passed to inspectRecipient.
+// recipientSlot's initializer, and recipientSlot passed to inspectRecipient; a
+// dial on target()'s results with ServerName host; a copy of a string seam.
 func TestCensusAllowsReviewedShapes(t *testing.T) {
 	for _, tc := range []struct{ dir, path, clean string }{
-		{"wire", modulePath + "/internal/wire", " testhook.go:8: | testhook.go:9: "},
+		{"wire", modulePath + "/internal/wire", " testhook.go:8: | testhook.go:9: | dial.go:15: | dial.go:16: | aaa.go:28: "},
 		{"mainpkg", modulePath, " main.go:8: | main.go:10: | recipient.go:11: | recipient.go:13: | recipient.go:18: "},
 	} {
 		res := &result{}

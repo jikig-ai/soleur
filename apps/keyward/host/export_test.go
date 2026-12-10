@@ -10,7 +10,7 @@ import (
 // seams sets main's seams for one test and restores them. Only tests reach it;
 // the census refuses any assignment to these variables in non-test code.
 type seams struct {
-	recipient []byte
+	recipient string
 	harden    func() error
 	client    func(time.Duration) *wire.Client
 	stateDir  string

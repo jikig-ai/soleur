@@ -41,9 +41,11 @@ import (
 
 const version = "0.1.0"
 
-// Defaults pinned by tests: unlock must leave the Doppler fallback room inside
-// the reopen unit's TimeoutStartSec=300 (deadline + unlock.OpenGrace = 240 s);
-// enroll ends inside the 1,800 s window, and --deadline may not exceed it (R-10:
+// Defaults pinned by tests: unlock runs at most deadline + unlock.OpenGrace =
+// 240 s. That fits the reopen unit's TimeoutStartSec=300 with the Doppler
+// fallback only if B-2's pinned --deadline leaves room for DEVICE_WAIT, the
+// Doppler fetch, open and mount (see B-2's budget); this binary does not
+// check it. Enroll ends inside the 1,800 s window, and --deadline may not exceed it (R-10:
 // every resend in one run then reaches keyward inside isEnrollRetry's bound).
 const (
 	defaultUnlockDeadline = 180 * time.Second
@@ -128,14 +130,20 @@ func run(args, environ []string, stdin io.Reader, stdout, stderr io.Writer) int 
 
 // hostState is info's read-only view of the host: no lock, no secret.
 // EnrollPhase is posted, enrolled, absent, damaged (the file does not start
-// with a known phase) or unreadable (any other read error). StateError is set
-// only by the files under the state directory, never by the pending file.
+// with a known phase), permission (the run dir or the file denies this user)
+// or unreadable (any other read error). EnrollLabel and EnrollRecipientSHA256
+// are the pending file's label and recipient_sha256, read by
+// enroll.PendingHead from the bytes before R ("" when absent or unknown).
+// StateError is set only by the files under the state directory, never by the
+// pending file.
 type hostState struct {
-	Enrolled    *state.Enrolled `json:"enrolled"`
-	Counter     uint64          `json:"counter"`
-	Pending     bool            `json:"pending"`
-	EnrollPhase string          `json:"enroll_pending_phase"`
-	StateError  string          `json:"state_error"`
+	Enrolled              *state.Enrolled `json:"enrolled"`
+	Counter               uint64          `json:"counter"`
+	Pending               bool            `json:"pending"`
+	EnrollPhase           string          `json:"enroll_pending_phase"`
+	EnrollLabel           string          `json:"enroll_pending_label"`
+	EnrollRecipientSHA256 string          `json:"enroll_pending_recipient_sha256"`
+	StateError            string          `json:"state_error"`
 }
 
 func readHostState() hostState {
@@ -159,13 +167,15 @@ func readHostState() hostState {
 	st, err := store.Load()
 	note(err)
 	hs.Counter, hs.Pending = st.Counter, st.Pending != nil
-	phase, err := enroll.PendingPhase(runDir)
+	head, err := enroll.PendingHead(runDir)
 	switch {
 	case err == nil:
-		hs.EnrollPhase = phase
+		hs.EnrollPhase, hs.EnrollLabel, hs.EnrollRecipientSHA256 = head.Phase, head.Label, head.RecipientSHA256
 	case errors.Is(err, fs.ErrNotExist):
 	case errors.Is(err, state.ErrDamaged):
 		hs.EnrollPhase = "damaged"
+	case errors.Is(err, fs.ErrPermission):
+		hs.EnrollPhase = "permission" // /run/keyward is root-only, as state_error permission
 	default:
 		hs.EnrollPhase = "unreadable"
 	}
@@ -217,16 +227,16 @@ func swapAreas() (listed bool, err error) {
 	return err == nil && len(strings.Split(strings.TrimSpace(string(raw)), "\n")) > 1, err
 }
 
-// refuseSwap is R-1 as amended by R-9: enroll refuses with swap listed or the
-// list unreadable (it cannot prove R stays out of swap). It runs after harden,
-// because enroll.RefuseSwapPending parses the pending file, R included; that
-// function decides whether the pending R is deleted or kept.
-func refuseSwap(stderr io.Writer) int {
-	if reason := enroll.RefuseSwapPending(state.Store{Dir: stateDir}, runDir, swapLockWait); reason != "" {
+// swapPending is R-1 as amended by R-9: enroll refuses with swap listed or the
+// list unreadable (it cannot prove R stays out of swap), and
+// enroll.RefuseSwapPending decides whether the pending R is deleted or kept.
+// hardened says harden succeeded: only then is R read. It prints the
+// class=warn line, if any; the caller prints the outcome line after it. It
+// waits at most swapLockWait for the state lock and prints no lock_wait.
+func swapPending(stderr io.Writer, hardened bool) {
+	if reason := enroll.RefuseSwapPending(state.Store{Dir: stateDir}, runDir, swapLockWait, hardened, nil); reason != "" {
 		line(stderr, wire.ClassWarn, reason, wire.OpEnroll)
 	}
-	line(stderr, wire.ClassUsage, "swap", wire.OpEnroll)
-	return wire.ExitUsage
 }
 
 func cmdEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -238,14 +248,21 @@ func cmdEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return wire.ExitRecipient
 	}
 	// Harden before any secret is read: the swap refusal may parse a pending R.
+	// When harden fails with swap listed or unreadable (u1), the refusal still
+	// deletes a posted or damaged pending, judged from the bytes before R.
 	if err := harden(); err != nil {
+		if listed, serr := swapAreas(); listed || serr != nil {
+			swapPending(stderr, false)
+		}
 		line(stderr, wire.ClassUsage, "harden", wire.OpEnroll)
 		return wire.ExitUsage
 	}
 	// R and the existing key must never reach swap: refuse before stdin is read
 	// and before a new R exists.
 	if listed, err := swapAreas(); listed || err != nil {
-		return refuseSwap(stderr)
+		swapPending(stderr, true)
+		line(stderr, wire.ClassUsage, "swap", wire.OpEnroll)
+		return wire.ExitUsage
 	}
 	c, ok := parse(wire.OpEnroll, args, defaultEnrollDeadline, maxEnrollDeadline, nil)
 	if !ok {
@@ -261,20 +278,19 @@ func cmdEnroll(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	client := newClient(c.deadline)
 	client.Warn, client.WarnOp = stderr, wire.OpEnroll
 	e := enroll.Enroll{
-		Store:           state.Store{Dir: stateDir},
-		Client:          client,
-		Luks:            luks.New(cryptsetupPath),
-		Recipient:       ri.recipient,
-		RecipientSHA256: ri.sha256,
-		Label:           c.label,
-		Device:          c.device,
-		Existing:        existing,
-		RunDir:          runDir,
-		BootID:          bootID,
-		Rand:            rand.Reader,
-		Out:             stdout,
-		Warn:            stderr,
-		Sign:            wire.Sign,
+		Store:     state.Store{Dir: stateDir},
+		Client:    client,
+		Luks:      luks.New(cryptsetupPath),
+		Recipient: ri.recipient,
+		Label:     c.label,
+		Device:    c.device,
+		Existing:  existing,
+		RunDir:    runDir,
+		BootID:    bootID,
+		Rand:      rand.Reader,
+		Out:       stdout,
+		Warn:      stderr,
+		Sign:      wire.Sign,
 	}
 	if werr := e.Run(); werr != nil {
 		fmt.Fprintln(stderr, werr.Line())

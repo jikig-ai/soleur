@@ -18,6 +18,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"soleur/keyward-host/internal/wire"
 )
 
 // DefaultDir is the production state directory (0700 root).
@@ -34,6 +36,23 @@ var ErrBusy = errors.New("state busy")
 // ErrUnsafeDir means a state or run directory is a symlink, not a directory,
 // or (when running as root) not owned by root.
 var ErrUnsafeDir = errors.New("state directory unsafe")
+
+// WireError maps an error from this package to its class line: ErrBusy is
+// class=usage reason=busy (exit 2); an absent or unparseable file is
+// reason=damaged, an unsafe directory reason=unsafe_dir, anything else
+// reason=io (all exit 18). Release, unlock and enroll all use it.
+func WireError(err error, op string) *wire.Error {
+	e := &wire.Error{Class: wire.ClassState, Reason: "io", Op: op}
+	switch {
+	case errors.Is(err, ErrBusy):
+		e.Class, e.Reason = wire.ClassUsage, "busy"
+	case errors.Is(err, ErrDamaged) || errors.Is(err, fs.ErrNotExist):
+		e.Reason = "damaged"
+	case errors.Is(err, ErrUnsafeDir):
+		e.Reason = "unsafe_dir"
+	}
+	return e
+}
 
 // Pending is the one in-flight signed request: resent unchanged until answered.
 // A set Pending is also the guard after a terminal refusal: no new counter is

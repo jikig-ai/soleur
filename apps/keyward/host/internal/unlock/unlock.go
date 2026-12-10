@@ -67,22 +67,6 @@ func fail(class, reason string) *wire.Error {
 	return &wire.Error{Class: class, Reason: reason, Op: wire.OpRelease}
 }
 
-// StateError maps a state package error to its line: ErrBusy is class=usage
-// reason=busy (exit 2); an absent or unparseable file is reason=damaged, an
-// unsafe directory reason=unsafe_dir, anything else reason=io (all exit 18).
-func StateError(err error, op string) *wire.Error {
-	e := &wire.Error{Class: wire.ClassState, Reason: "io", Op: op}
-	switch {
-	case errors.Is(err, state.ErrBusy):
-		e.Class, e.Reason = wire.ClassUsage, "busy"
-	case errors.Is(err, state.ErrDamaged) || errors.Is(err, fs.ErrNotExist):
-		e.Reason = "damaged"
-	case errors.Is(err, state.ErrUnsafeDir):
-		e.Reason = "unsafe_dir"
-	}
-	return e
-}
-
 // ReleaseBody builds the exact release body bytes.
 func ReleaseBody(label string, counter uint64, bootID string) ([]byte, error) {
 	return json.Marshal(struct {
@@ -96,7 +80,7 @@ func ReleaseBody(label string, counter uint64, bootID string) ([]byte, error) {
 func (r Release) Do() (*Released, *wire.Error) {
 	unlockFn, err := r.Store.Lock(r.Client.Deadline, r.LockWait)
 	if err != nil {
-		return nil, StateError(err, wire.OpRelease)
+		return nil, state.WireError(err, wire.OpRelease)
 	}
 	defer unlockFn()
 	return r.DoLocked()
@@ -111,7 +95,7 @@ func (r Release) Do() (*Released, *wire.Error) {
 func (r Release) DoLocked() (*Released, *wire.Error) {
 	st, err := r.Store.Load()
 	if err != nil {
-		return nil, StateError(err, wire.OpRelease)
+		return nil, state.WireError(err, wire.OpRelease)
 	}
 	if st.Pending == nil {
 		boot, err := r.BootID()
@@ -130,7 +114,7 @@ func (r Release) DoLocked() (*Released, *wire.Error) {
 		st.Counter = n
 		st.Pending = &state.Pending{Counter: n, Body: string(body), Sig: sig}
 		if err := r.Store.Save(st); err != nil {
-			return nil, StateError(err, wire.OpRelease)
+			return nil, state.WireError(err, wire.OpRelease)
 		}
 	}
 	rep, werr := r.Client.Do(wire.OpRelease, "/v1/release", []byte(st.Pending.Body), st.Pending.Sig)
@@ -194,14 +178,14 @@ func (u Unlock) Run() (res Result, werr *wire.Error) {
 		return res, fail(wire.ClassUnenrolled, "enrolled_json")
 	}
 	if err != nil {
-		return res, StateError(err, wire.OpUnlock)
+		return res, state.WireError(err, wire.OpUnlock)
 	}
 	if enr.Label != u.Release.Label {
 		return res, fail(wire.ClassUsage, "label_mismatch")
 	}
 	key, err := u.Release.Store.HostKey()
 	if err != nil {
-		return res, StateError(err, wire.OpUnlock)
+		return res, state.WireError(err, wire.OpUnlock)
 	}
 	defer clear(key)
 	u.Release.Key = key

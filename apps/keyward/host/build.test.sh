@@ -122,6 +122,28 @@ if ! after=$(git -C "$REPO" status --porcelain --ignored -- apps/keyward); then 
 elif [[ "$before" == "$after" ]]; then ok "--check leaves apps/keyward untouched"
 else ko "--check changed apps/keyward"; fi
 
+# X3: rebuild the host-arch binary here, with the reviewed environment and go
+# build command written out below (census_test.go's buildShExport and
+# buildShGoBuild), from the same tracked files and test slot, and require the
+# same bytes as build.sh's. A build.sh whose go build runs anything else (a shell
+# function or alias named go, another flag, another file) builds other bytes.
+hostarch=$(go env GOHOSTARCH)
+gobin=$(type -P go)
+ref="$tmp/ref"
+mkdir -p "$ref/src"
+if git -C "$HERE" ls-files -z -- . ':!:testdata/census-bypass' | tar -C "$HERE" --null -T - -cf - | tar -C "$ref/src" -xf - &&
+  cp "$test_slot" "$ref/src/recipient.txt" &&
+  (cd "$ref/src" && env -u GOROOT GOENV=off GOWORK=off GOTOOLCHAIN=local CGO_ENABLED=0 GOOS=linux GOAMD64=v1 GOARM64=v8.0 \
+    GOARCH="$hostarch" GOFLAGS="-mod=readonly -trimpath -buildvcs=false -pgo=off" \
+    "$gobin" build -ldflags "-s -w -buildid=" -o "$ref/keyward-host-linux-$hostarch" .) >"$log" 2>&1; then
+  want_sum=$(cd "$ref" && sha256sum "keyward-host-linux-$hostarch")
+  got_sum=$(cd "$out" && sha256sum "keyward-host-linux-$hostarch" 2>/dev/null)
+  if [[ -n "$got_sum" && "$got_sum" == "$want_sum" ]]; then ok "build.sh's binary is byte-identical to the reviewed go build"
+  else ko "build.sh's binary differs from the reviewed go build (got '$got_sum', want '$want_sum')"; fi
+else
+  ko "reference build failed ($(tail -3 "$log"))"
+fi
+
 # B-5: a binary whose own info disagrees with the mode is refused. The module copy
 # becomes a git checkout whose main.go inverts check_build.
 gitc() { env GIT_CEILING_DIRECTORIES="$tmp" git -C "$mod" -c user.name=t -c user.email=t@example.invalid "$@"; }
@@ -148,7 +170,6 @@ else
 fi
 rm -f "$mod/zz_untracked.go" "$mod/default.pgo"
 
-hostarch=$(go env GOHOSTARCH)
 bin="$out/keyward-host-linux-$hostarch"
 other=amd64
 if [[ $hostarch == amd64 ]]; then other=arm64; fi
@@ -163,9 +184,15 @@ if [[ -x "$bin" ]]; then
   m=$(go version -m "$bin")
   if grep -q 'DefaultGODEBUG=.*tlsmlkem=0' <<<"$m"; then ko "binary defaults to tlsmlkem=0"; else ok "no tlsmlkem=0 in the binary's DefaultGODEBUG"; fi
   if grep -q 'CGO_ENABLED=0' <<<"$m" && grep -q -- '-trimpath=true' <<<"$m"; then ok "build settings recorded (CGO off, trimpath)"; else ko "build settings: $m"; fi
+  # S1: the baseline architecture level, as census_test.go's target() audits it.
+  level=GOAMD64=v1
+  if [[ $hostarch == arm64 ]]; then level=GOARM64=v8.0; fi
+  if awk -F'\t' -v w="$level" '$2 == "build" && $3 == w { f = 1 } END { exit !f }' <<<"$m"; then ok "binary built at $level"
+  else ko "binary not built at $level: $m"; fi
   # S1: no build setting beyond build.sh's own (-gcflags, -asmflags, -tags would be
-  # recorded here). -trimpath keeps -ldflags out of the record, so the -X check is
-  # census_test.go's TestCensusBuildShLinkFlags on build.sh's go build line.
+  # recorded here). -trimpath keeps -ldflags out of the record, so the -X checks
+  # are the byte comparison above (X3) and census_test.go's
+  # TestCensusBuildShLinkFlags on build.sh's go build line.
   extra=$(awk -F'\t' '$2 == "build" { split($3, kv, "="); k = kv[1]
     if (k != "-buildmode" && k != "-compiler" && k != "-trimpath" && k != "DefaultGODEBUG" && k != "CGO_ENABLED" &&
         k != "GOARCH" && k != "GOOS" && k != "GOAMD64" && k != "GOARM64") print $3 }' <<<"$m")

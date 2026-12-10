@@ -15,7 +15,6 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
-	"strings"
 	"time"
 
 	"filippo.io/age"
@@ -41,41 +40,54 @@ const (
 
 // Pending is the tmpfs enroll-pending.json. It holds R in plaintext (r_b64,
 // standard base64, decoded through encoding/json's []byte form, so R is never
-// a Go string), so it lives only under RunDir. Phase is its first field, so
-// `info` reads a fixed-size prefix and never R. RecipientSHA256 is the sha256
-// of the recipient age_r was encrypted to (info's recipient_sha256); a file
-// without it is damaged. Run's doc lists when the file is deleted.
+// a Go string), so it lives only under RunDir. The fields are written in this
+// order, and everything `info` reads comes before r_b64: phase, label,
+// recipient_sha256 (the sha256 of the recipient age_r was encrypted to, as
+// info's recipient_sha256) and host_key_fp (the fingerprint of the host key
+// the body is signed with). readPending says which files are damaged; Run's
+// doc lists when the file is deleted.
 type Pending struct {
 	Phase           string `json:"phase"`
 	Label           string `json:"label"`
+	RecipientSHA256 string `json:"recipient_sha256"`
+	HostKeyFP       string `json:"host_key_fp"`
 	R               []byte `json:"r_b64"`
 	AgeR            string `json:"age_r"`
-	RecipientSHA256 string `json:"recipient_sha256"`
 	RSHA256         string `json:"r_sha256"`
 	Body            string `json:"body"`
 	Sig             string `json:"sig"`
 	KekVersion      int    `json:"kek_version,omitempty"`
 }
 
+var errMarshalPending = errors.New("enroll: Pending is written only by encodePending")
+
+// MarshalJSON always fails: json.Marshal would leave base64(R) in
+// encoding/json's pooled buffer (X2). The file is written by encodePending.
+func (Pending) MarshalJSON() ([]byte, error) { return nil, errMarshalPending }
+
 // Enroll holds what one enrollment needs.
 type Enroll struct {
-	Store     state.Store
-	Client    *wire.Client
-	Luks      luks.Runner
-	Recipient age.Recipient
-	// RecipientSHA256 is the hex sha256 of Recipient's string (main passes
-	// info's recipient_sha256). A resumed pending must carry the same value.
-	RecipientSHA256 string
-	Label           string
-	Device          string
-	Existing        []byte
-	RunDir          string
-	BootID          func() (string, error)
-	Rand            io.Reader
-	Out             io.Writer // stdout: the keyward_escrow and keyward_enroll lines
-	Warn            io.Writer // stderr: class=warn lines
-	Sign            unlock.SignFunc
+	Store  state.Store
+	Client *wire.Client
+	Luks   luks.Runner
+	// Recipient is the recipient age_r is encrypted to. The pending file
+	// records the sha256 of its string (recipientSHA256), the same value
+	// info prints as recipient_sha256.
+	Recipient *age.HybridRecipient
+	Label     string
+	Device    string
+	Existing  []byte
+	RunDir    string
+	BootID    func() (string, error)
+	Rand      io.Reader
+	Out       io.Writer // stdout: the keyward_escrow and keyward_enroll lines
+	Warn      io.Writer // stderr: class=warn lines
+	Sign      unlock.SignFunc
 }
+
+// recipientSHA256 is the hex sha256 of r's string: main's info hashes the
+// same string for recipient_sha256.
+func recipientSHA256(r *age.HybridRecipient) string { return wire.SHA256Hex([]byte(r.String())) }
 
 func fail(class, reason string) *wire.Error {
 	return &wire.Error{Class: class, Reason: reason, Op: wire.OpEnroll}
@@ -144,21 +156,25 @@ func discardPending(runDir string) (kept bool) {
 }
 
 // RefuseSwapPending is R-1 as amended by R-9. main calls it when enroll
-// refuses because swap is listed or /proc/swaps is unreadable, after the
-// process is hardened (the parse below reads R). It takes the state lock (a
-// running enroll holds it), waiting at most wait, and reads the pending file
-// with Run's own parse. A phase=posted file (its R never reached a keyslot) or
-// a damaged one is deleted; a phase=enrolled one may already be in a keyslot
-// and is kept, so the next run converges on it. It returns the class=warn
-// reason to print: pending_discarded, pending_kept, or "" for none. A file it
-// cannot reach (lock busy, run dir refused) is kept (pending_kept); a file it
-// cannot read is kept with no line.
-func RefuseSwapPending(store state.Store, runDir string, wait time.Duration) string {
+// refuses because swap is listed or /proc/swaps is unreadable. It takes the
+// state lock (a running enroll holds it), waiting at most wait; waiting, when
+// not nil, is called once if the lock is busy at the first try (main passes
+// nil: the refusal prints no lock_wait). It returns the class=warn reason to
+// print: pending_discarded, pending_kept, or "" for none.
+//
+// hardened says main hardened the process. Only then is R read: the file is
+// parsed with readPending, so a phase=enrolled file with an intact R is kept
+// (Rule E) and a phase=posted or damaged one is deleted. When harden failed
+// (u1), the phase comes from PendingHead, which never reads R: posted, or a
+// file that does not start with a known phase, is deleted; enrolled is kept.
+// A file it cannot reach (lock busy, run dir refused) is kept (pending_kept);
+// a file it cannot read is kept with no line.
+func RefuseSwapPending(store state.Store, runDir string, wait time.Duration, hardened bool, waiting func()) string {
 	present := func() bool {
 		_, err := os.Lstat(filepath.Join(runDir, pendingName))
 		return err == nil
 	}
-	unlockFn, err := store.Lock(time.Now().Add(wait), nil)
+	unlockFn, err := store.Lock(time.Now().Add(wait), waiting)
 	if err != nil {
 		if present() {
 			return "pending_kept"
@@ -172,12 +188,22 @@ func RefuseSwapPending(store state.Store, runDir string, wait time.Duration) str
 		}
 		return ""
 	}
-	p, perr := readPending(runDir)
-	if p != nil {
-		clear(p.R)
+	var phase string
+	var perr error
+	if hardened {
+		var p *Pending
+		p, perr = readPending(runDir)
+		if p != nil {
+			phase = p.Phase
+			clear(p.R)
+		}
+	} else {
+		var h Head
+		h, perr = PendingHead(runDir)
+		phase = h.Phase
 	}
 	switch {
-	case perr == nil && p.Phase == PhaseEnrolled:
+	case perr == nil && phase == PhaseEnrolled:
 		return "pending_kept"
 	case perr == nil || errors.Is(perr, state.ErrDamaged):
 		if discardPending(runDir) {
@@ -190,39 +216,104 @@ func RefuseSwapPending(store state.Store, runDir string, wait time.Duration) str
 	return ""
 }
 
-// PendingPhase reports the phase of runDir's pending file for `info`: "" and
-// fs.ErrNotExist when absent, state.ErrDamaged when it does not start with a
-// known phase (an empty file included). It reads only the first bytes, which
-// hold `{"phase":"..."` (encodePending writes Pending's fields in order), never R.
-func PendingPhase(runDir string) (string, error) {
+// Head is what `info` reports of the pending file: its phase, and the label
+// and recipient_sha256 written before r_b64 ("" when absent or unparseable).
+type Head struct {
+	Phase           string `json:"-"`
+	Label           string `json:"label"`
+	RecipientSHA256 string `json:"recipient_sha256"`
+}
+
+// maxPendingHead bounds how many bytes PendingHead reads.
+const maxPendingHead = 512
+
+// rKey is the JSON that opens R in the pending file.
+const rKey = `,"r_b64":"`
+
+// PendingHead reads runDir's pending file up to the opening quote of r_b64,
+// one byte at a time, and never past it: R is never read. Absent →
+// fs.ErrNotExist; a file that does not start with {"phase":"posted", or
+// {"phase":"enrolled", (an empty file included) → state.ErrDamaged. The label
+// and recipient_sha256 are parsed from the bytes before r_b64; when r_b64 is
+// not within maxPendingHead bytes, or the bytes do not parse, they are "".
+func PendingHead(runDir string) (Head, error) {
 	f, err := os.Open(filepath.Join(runDir, pendingName))
 	if errors.Is(err, fs.ErrNotExist) {
-		return "", fs.ErrNotExist
+		return Head{}, fs.ErrNotExist
 	}
 	if err != nil {
-		return "", err
+		return Head{}, err
 	}
 	defer f.Close()
-	head := make([]byte, len(`{"phase":"enrolled",`))
-	n, err := io.ReadFull(f, head)
-	if err != nil && !errors.Is(err, io.ErrUnexpectedEOF) && !errors.Is(err, io.EOF) {
-		return "", err
-	}
-	for _, ph := range []string{PhasePosted, PhaseEnrolled} {
-		if strings.HasPrefix(string(head[:n]), `{"phase":"`+ph+`",`) {
-			return ph, nil
+	head := make([]byte, 0, maxPendingHead)
+	one := make([]byte, 1)
+	for len(head) < maxPendingHead && !bytes.HasSuffix(head, []byte(rKey)) {
+		n, err := f.Read(one)
+		if n == 1 {
+			head = append(head, one[0])
+			continue
+		}
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return Head{}, err
 		}
 	}
-	return "", state.ErrDamaged
+	var h Head
+	for _, ph := range []string{PhasePosted, PhaseEnrolled} {
+		if bytes.HasPrefix(head, []byte(`{"phase":"`+ph+`",`)) {
+			h.Phase = ph
+		}
+	}
+	if h.Phase == "" {
+		return Head{}, state.ErrDamaged
+	}
+	if fields, ok := bytes.CutSuffix(head, []byte(rKey)); ok {
+		var parsed Head
+		if json.Unmarshal(append(fields, '}'), &parsed) == nil {
+			h.Label, h.RecipientSHA256 = parsed.Label, parsed.RecipientSHA256
+		}
+	}
+	return h, nil
 }
 
 func (e Enroll) loadPending() (*Pending, error) { return readPending(e.RunDir) }
 
+// isHex reports whether s is n lowercase hex digits.
+func isHex(s string, n int) bool {
+	if len(s) != n {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
+// rIntact reports whether p has a known phase and a usable R: 32 bytes whose
+// sha256 is r_sha256.
+func rIntact(p *Pending) bool {
+	return (p.Phase == PhasePosted || p.Phase == PhaseEnrolled) && len(p.R) == 32 && wire.SHA256Hex(p.R) == p.RSHA256
+}
+
+// wellFormed reports whether p's other fields have their shape: a label,
+// recipient_sha256 as 64 lowercase hex, host_key_fp as wire.Fingerprint's 16,
+// and an age_r and sig.
+func wellFormed(p *Pending) bool {
+	return p.Label != "" && isHex(p.RecipientSHA256, 64) && isHex(p.HostKeyFP, 16) && p.AgeR != "" && p.Sig != ""
+}
+
 // readPending is the one parse of runDir's pending file (Run and the swap
-// refusal): absent → fs.ErrNotExist; a JSON error, an unknown phase, an R that
-// is not 32 bytes or does not match r_sha256, or a missing recipient_sha256 →
-// state.ErrDamaged; other read errors as they are. The body is not checked
-// here: Run decides by phase what an unparseable body means.
+// refusal): absent → fs.ErrNotExist; other read errors as they are. It is
+// state.ErrDamaged only when R is unusable (a JSON error, an unknown phase, an
+// R that is not 32 bytes or does not match r_sha256) or, at phase=posted, when
+// any other field is malformed (wellFormed). Rule E (R-9): a phase=enrolled
+// file with an intact R is returned whatever its other fields hold; Run
+// refuses a bad label, recipient_sha256 or host_key_fp and keeps the file. The
+// body is not checked here: Run decides by phase what an unparseable body means.
 func readPending(runDir string) (*Pending, error) {
 	raw, err := os.ReadFile(filepath.Join(runDir, pendingName))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -233,25 +324,29 @@ func readPending(runDir string) (*Pending, error) {
 	}
 	defer clear(raw)
 	var p Pending
-	if json.Unmarshal(raw, &p) != nil || (p.Phase != PhasePosted && p.Phase != PhaseEnrolled) ||
-		len(p.R) != 32 || wire.SHA256Hex(p.R) != p.RSHA256 || len(p.RecipientSHA256) != 64 {
+	if json.Unmarshal(raw, &p) != nil || !rIntact(&p) || (p.Phase == PhasePosted && !wellFormed(&p)) {
 		clear(p.R)
 		return nil, state.ErrDamaged
 	}
 	return &p, nil
 }
 
-// encodePending returns the bytes json.Marshal(p) would (a test pins this), in
-// one buffer sized before anything is written: base64(R) is written straight
-// into it and nowhere else, and the caller clears it. json.Marshal would leave
-// a copy in encoding/json's pooled buffer. Only the non-secret strings go
-// through json.Marshal.
 // maxPendingPart bounds each part of the pending file (R, and the JSON before
 // and after it) before their sizes are added: the sum cannot overflow.
 const maxPendingPart = 1 << 20
 
-var errPendingSize = errors.New("enroll: pending file part too large")
+var (
+	errPendingSize    = errors.New("enroll: pending file part too large")
+	errPendingInvalid = errors.New("enroll: pending file would not read back")
+)
 
+// encodePending returns the bytes json.Marshal would give for Pending's
+// fields (a test pins this against a mirror struct), in one buffer sized
+// before anything is written: base64(R) is written straight into it and
+// nowhere else, and the caller clears it. json.Marshal would leave a copy in
+// encoding/json's pooled buffer. Only the non-secret strings go through
+// json.Marshal. It refuses a pending readPending would reject in either phase
+// (errPendingInvalid), so Run never writes a file its own reader calls damaged.
 func encodePending(p *Pending) ([]byte, error) {
 	if p.R == nil {
 		return nil, errors.New("pending without R")
@@ -263,13 +358,18 @@ func encodePending(p *Pending) ([]byte, error) {
 		}
 		return append(append(dst, `"`+key+`":`...), v...), nil
 	}
-	head, err := str([]byte("{"), "phase", p.Phase)
-	if err == nil {
-		head, err = str(append(head, ','), "label", p.Label)
+	head, err := []byte("{"), error(nil)
+	for _, f := range [][2]string{{"phase", p.Phase}, {"label", p.Label}, {"recipient_sha256", p.RecipientSHA256}, {"host_key_fp", p.HostKeyFP}} {
+		if err == nil {
+			if f[0] != "phase" {
+				head = append(head, ',')
+			}
+			head, err = str(head, f[0], f[1])
+		}
 	}
-	head = append(head, `,"r_b64":"`...)
+	head = append(head, rKey...)
 	tail := []byte(`",`)
-	for _, f := range [][2]string{{"age_r", p.AgeR}, {"recipient_sha256", p.RecipientSHA256}, {"r_sha256", p.RSHA256}, {"body", p.Body}, {"sig", p.Sig}} {
+	for _, f := range [][2]string{{"age_r", p.AgeR}, {"r_sha256", p.RSHA256}, {"body", p.Body}, {"sig", p.Sig}} {
 		if err == nil {
 			if f[0] != "age_r" {
 				tail = append(tail, ',')
@@ -286,6 +386,9 @@ func encodePending(p *Pending) ([]byte, error) {
 	tail = append(tail, '}')
 	if len(p.R) > maxPendingPart || len(head) > maxPendingPart || len(tail) > maxPendingPart {
 		return nil, errPendingSize
+	}
+	if !rIntact(p) || !wellFormed(p) {
+		return nil, errPendingInvalid
 	}
 	n := base64.StdEncoding.EncodedLen(len(p.R))
 	buf := make([]byte, len(head)+n+len(tail))
@@ -342,26 +445,33 @@ func (e Enroll) warn(w *wire.Error) {
 // exists for this label (D3); when it is damaged (readPending), or is
 // phase=posted with a body that does not parse (warn pending_discarded); for a
 // phase=posted file whose POST keyward refused for a reason fixed by the bytes
-// alone (body, age_r_too_large, signature, counter), or whose body names
-// another host key (warn pending_discarded); and for a file this run created
-// whose POST failed at the handshake (pq_refused, tls_cert) with no attempt
-// that completed the handshake. Every delete goes through discard: a file
-// still there afterwards prints pending_kept. A pending for another label, a
-// phase=enrolled one for another host key, or one whose recipient_sha256 is not
-// this binary's recipient (pending_recipient) is refused and kept. At
-// phase=enrolled the body is never resent, so a body that does not parse there
-// is not damage: the run goes on with the pending's R.
+// alone (body, age_r_too_large, signature, counter), or whose body or
+// host_key_fp names another host key (warn pending_discarded); and for a file
+// this run created whose POST failed at the handshake (pq_refused, tls_cert)
+// before any attempt wrote a request byte. Every delete goes through discard:
+// a file still there afterwards prints pending_kept.
+//
+// Rule E (R-9): a phase=enrolled file with an intact R is never deleted. A
+// pending whose label is not this run's (pending_label), a phase=enrolled one
+// whose host_key_fp is not this host key's (pending_host_key, whatever the
+// body holds), or one whose recipient_sha256 is not the sha256 of e.Recipient
+// (pending_recipient) is refused and kept. At phase=enrolled the body is never
+// resent, so a body that does not parse there is not damage: the run goes on
+// with the pending's R.
 func (e Enroll) Run() (err *wire.Error) {
 	defer func() {
 		if err != nil {
 			err.Op = wire.OpEnroll
 		}
 	}()
+	if e.Recipient == nil {
+		return fail(wire.ClassRecipient, "absent")
+	}
 	unlockFn, lerr := e.Store.Lock(e.Client.Deadline, func() {
 		e.warn(&wire.Error{Class: wire.ClassWarn, Reason: "lock_wait"})
 	})
 	if lerr != nil {
-		return unlock.StateError(lerr, wire.OpEnroll)
+		return state.WireError(lerr, wire.OpEnroll)
 	}
 	defer unlockFn()
 	var pend *Pending
@@ -381,12 +491,12 @@ func (e Enroll) Run() (err *wire.Error) {
 	case serr == nil:
 		return fail(wire.ClassUsage, "label_mismatch")
 	case !errors.Is(serr, fs.ErrNotExist):
-		return unlock.StateError(serr, wire.OpEnroll)
+		return state.WireError(serr, wire.OpEnroll)
 	}
 
 	key, kerr := e.Store.HostKeyOrCreate()
 	if kerr != nil {
-		return unlock.StateError(kerr, wire.OpEnroll)
+		return state.WireError(kerr, wire.OpEnroll)
 	}
 	defer clear(key)
 	pub := key.Public().(ed25519.PublicKey)
@@ -401,27 +511,24 @@ func (e Enroll) Run() (err *wire.Error) {
 	}
 
 	if derr := state.PrivateDir(e.RunDir); derr != nil {
-		return unlock.StateError(derr, wire.OpEnroll)
+		return state.WireError(derr, wire.OpEnroll)
 	}
+	hostFP := wire.Fingerprint(pub)
 	p, lerr2 := e.loadPending()
-	var bodyPub string
-	if lerr2 == nil {
-		bodyPub = bodyHostPub(p.Body)
-	}
 	switch {
 	case lerr2 == nil && p.Label != e.Label:
 		clear(p.R)
 		return fail(wire.ClassUsage, "pending_label")
-	case lerr2 == nil && p.Phase == PhasePosted && bodyPub == "":
+	case lerr2 == nil && p.Phase == PhasePosted && bodyHostPub(p.Body) == "":
 		clear(p.R) // the body to resend does not parse: damaged
 		e.discard(true)
-	case lerr2 == nil && p.Phase == PhasePosted && bodyPub != wire.HostPub(pub):
+	case lerr2 == nil && p.Phase == PhasePosted && (bodyHostPub(p.Body) != wire.HostPub(pub) || p.HostKeyFP != hostFP):
 		clear(p.R) // phase=posted for a key this host no longer holds: no keyslot yet
 		e.discard(true)
-	case lerr2 == nil && bodyPub != "" && bodyPub != wire.HostPub(pub):
-		clear(p.R) // phase=enrolled for another host key: R may be in a keyslot
+	case lerr2 == nil && p.HostKeyFP != hostFP:
+		clear(p.R) // phase=enrolled for another host key, body parsed or not: R may be in a keyslot
 		return fail(wire.ClassState, "pending_host_key")
-	case lerr2 == nil && p.RecipientSHA256 != e.RecipientSHA256:
+	case lerr2 == nil && p.RecipientSHA256 != recipientSHA256(e.Recipient):
 		clear(p.R) // age_r was encrypted to another recipient than this binary's
 		return fail(wire.ClassUsage, "pending_recipient")
 	case lerr2 == nil:
@@ -440,7 +547,6 @@ func (e Enroll) Run() (err *wire.Error) {
 		}
 	}
 
-	hostFP := wire.Fingerprint(pub)
 	ageRSHA := wire.SHA256Hex([]byte(pend.AgeR))
 	// Step 4: escrow first. A resumed phase=enrolled skips the POST.
 	posted := pend.Phase == PhasePosted
@@ -464,11 +570,11 @@ func (e Enroll) Run() (err *wire.Error) {
 	fmt.Fprintln(e.Out, state.Enrolled{Label: e.Label, HostKeyFP: hostFP, RSHA256: pend.RSHA256, AgeRSHA256: ageRSHA, KekVersion: pend.KekVersion}.Event("keyward_escrow"))
 	if posted {
 		if err := e.Store.Save(state.State{}); err != nil {
-			return unlock.StateError(err, wire.OpEnroll)
+			return state.WireError(err, wire.OpEnroll)
 		}
 		pend.Phase = PhaseEnrolled
 		if err := e.savePending(pend); err != nil {
-			return unlock.StateError(err, wire.OpEnroll)
+			return state.WireError(err, wire.OpEnroll)
 		}
 	}
 
@@ -512,7 +618,7 @@ func (e Enroll) Run() (err *wire.Error) {
 	}
 	out := state.Enrolled{Label: e.Label, HostKeyFP: hostFP, RSHA256: pend.RSHA256, AgeRSHA256: ageRSHA, KekVersion: rep.KekVersion}
 	if err := e.Store.SaveEnrolled(out); err != nil {
-		return unlock.StateError(err, wire.OpEnroll)
+		return state.WireError(err, wire.OpEnroll)
 	}
 	fmt.Fprintln(e.Out, out.Emission())
 	e.discard(false)
@@ -554,9 +660,10 @@ func (e Enroll) newPending(key ed25519.PrivateKey, pub ed25519.PublicKey) (*Pend
 	if err != nil {
 		return nil, fail(wire.ClassUsage, "sign")
 	}
-	p := &Pending{Phase: PhasePosted, Label: e.Label, R: R, AgeR: ageR, RecipientSHA256: e.RecipientSHA256, RSHA256: rSHA, Body: string(body), Sig: sig}
+	p := &Pending{Phase: PhasePosted, Label: e.Label, RecipientSHA256: recipientSHA256(e.Recipient), HostKeyFP: wire.Fingerprint(pub),
+		R: R, AgeR: ageR, RSHA256: rSHA, Body: string(body), Sig: sig}
 	if err := e.savePending(p); err != nil {
-		return nil, unlock.StateError(err, wire.OpEnroll)
+		return nil, state.WireError(err, wire.OpEnroll)
 	}
 	ok = true
 	return p, nil
