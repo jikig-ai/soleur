@@ -572,18 +572,23 @@ assert "G7: --expect-count 999999 (6 digits) is accepted, so narrowing the cap r
 # actually runs on the operator's shell). Comment-stripped, so a comment naming a construct does not count. This is a static
 # pin: bash 3.2 itself is not run here. The case-modification family is anchored on a parameter name so `${v:-a,b}`, `${#x}`,
 # `${x//a/b}` and `${x:+--n "$N"}` do not match; `${x,,}` `${x^^}` `${x,}` `${x^}` and the pattern forms `${x,,[A-Z]}` do.
-_B4_RE='\$\{!?[A-Za-z_][A-Za-z_0-9]*(\[[^]]*\])?(,,|\^\^|,|\^)|declare -A|local -A|mapfile|readarray|;;&|;&|\|&'
+_B4_NM='([A-Za-z_][A-Za-z_0-9]*|[0-9]+|[@*])(\[[^]]*\])?'
+_B4_RE='\$\{!?'"$_B4_NM"'(,,|\^\^|,|\^|@[LUuQEPAa]\})|(declare|local) -[A-Za-z]*[An]|\[\[ +-v |\<wait -n|\<coproc\>|mapfile|readarray|;;&|;&|\|&'
 _FENCE_MD="${DIR}/../references/review-evidence-comment.md"
 _b4_fence=$(awk '/<!-- review-evidence-format-parse:start -->/{f=1;next} /<!-- review-evidence-format-parse:end -->/{f=0} f && !/^```/' "$_FENCE_MD" 2>/dev/null)
 # shellcheck disable=SC2034  # consumed via `eval "$condition"` in assert()
 _b4=$({ grep -vE '^[[:space:]]*#' "$GEN" "$SUT" "$(dirname "$GEN")/emit-review-trailer.sh"; printf '%s\n' "$_b4_fence" | grep -vE '^[[:space:]]*#'; } | grep -E "$_B4_RE" || true)
 assert "Q4: the fence-path scripts and the parse fence hold no bash-4-only construct (case modification \${x,,} \${x^^} \${x,} \${x^} and pattern forms, declare -A, mapfile, readarray, ;&, ;;&, |&)" '[[ -z "$_b4" ]]' "found=$_b4"
 # shellcheck disable=SC2034  # consumed via `eval "$condition"` in assert()
-_q4pos=$(printf '%s\n' 'a=${TR,,}' 'a=${x^^}' 'a=${x,}' 'a=${x^}' 'a=${x,,[A-Z]}' 'a=${arr[@],,}' 'declare -A m' 'mapfile -t a' ';;&' | grep -cE "$_B4_RE" || true)
+_q4pos=$(printf '%s\n' 'a=${TR,,}' 'a=${x^^}' 'a=${x,}' 'a=${x^}' 'a=${x,,[A-Z]}' 'a=${arr[@],,}' 'declare -A m' 'mapfile -t a' ';;&' \
+  'a=${1,,}' 'a=${@^^}' 'a=${*,}' 'a=${x@L}' 'a=${x@U}' 'a=${x@u}' 'declare -n r=x' 'local -n r=x' '[[ -v v ]]' 'wait -n' 'coproc X { :; }' | grep -cE "$_B4_RE" || true)
 # shellcheck disable=SC2034  # consumed via `eval "$condition"` in assert()
-_q4neg=$(printf '%s\n' 'a=${v:-x}' 'a=${#x}' 'a=${x//a/b}' 'a=${N:+--expect-count "$N"}' 'a=${SR#bad: }' 'a=${CID:-none}' 'a=${x:-a,b}' | grep -cE "$_B4_RE" || true)
-assert "Q4: the construct regex matches all 9 bash-4 spellings, none of the 7 legitimate \${...} forms, and the parse fence was extracted (non-empty)" \
-  '[[ "$_q4pos" -eq 9 && "$_q4neg" -eq 0 && -n "$_b4_fence" ]]' "pos=$_q4pos neg=$_q4neg fence_len=${#_b4_fence}"
+_q4neg=$(printf '%s\n' 'a=${v:-x}' 'a=${#x}' 'a=${x//a/b}' 'a=${N:+--expect-count "$N"}' 'a=${SR#bad: }' 'a=${CID:-none}' 'a=${x:-a,b}' \
+  'a=${arr[@]}' 'a=${@:2}' 'a=${1:-a}' 'a=${*:-a,b}' 'a=${x:-me@L}' '[[ -n $v ]]' 'local -r n=1' 'await -n x' | grep -cE "$_B4_RE" || true)
+# The fence sentinel is a known anchor line of the fence (the EVIDENCE_FORMAT ok emit), not mere non-emptiness: a fence cut short fails.
+_q4anchor=0; grep -qF 'echo "EVIDENCE_FORMAT ok: comment ${CID}; seat-count=${N:-unchecked}"' <<<"$_b4_fence" && _q4anchor=1
+assert "Q4: the construct regex matches all 20 bash-4 spellings (incl. positional \${1,,} \${@^^} \${*,}, \${x@L/U/u}, declare/local -n, [[ -v, wait -n, coproc), none of the 15 legitimate forms, and the extracted parse fence holds its EVIDENCE_FORMAT ok anchor" \
+  '[[ "$_q4pos" -eq 20 && "$_q4neg" -eq 0 && "$_q4anchor" -eq 1 ]]' "pos=$_q4pos neg=$_q4neg anchor=$_q4anchor fence_len=${#_b4_fence}"
 run g10d --print-registry
 assert "G10: no allow-listed seat is in --print-registry" \
   '! grep -qxE "nextjs-react|observability-coverage-reviewer|legal-compliance-auditor" <<<"$OUT"' "out=$OUT"
@@ -601,7 +606,7 @@ fi
 # 38 on main + 25 ARM 15 (TypeScript) rows + 105 ARM 16/17 (registry accessors, seats generator and --check) rows
 # + 2 G11 stderr hints (field to drop it from; the second-pass pointer) + 4 G11 colon/dot/dash --missing forms + 8 G11 --missing forms + 1 G7 7-digit --expect-count + 7 G10 lens-id rows (2 x 2, duplicate, non-lens id, hint)
 # + 9 escalation rows (LENS parity, soleur:nextjs-react x2, two non-soleur prefixes, clause id ok / seat-in-both, 6-digit --expect-count, Q4 bash-4 sweep) = 199
-# + 1 Q4b regex corpus row (9 positive / 7 negative forms, fence extracted) = 200.
+# + 1 Q4b regex corpus row (20 positive / 15 negative forms, fence anchor asserted) = 200.
 FIXSEATS_MIN_ASSERTIONS=200
 if (( CASES < FIXSEATS_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \

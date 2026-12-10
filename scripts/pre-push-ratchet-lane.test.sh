@@ -2003,8 +2003,13 @@ LANE_DIFFS="$(grep -E 'diff -U0' <<<"$LANE_RAW" || true)"
 LANE_ND="$(grep -c . <<<"$LANE_DIFFS" || true)"
 LANE_GREPS="$(grep -E '(^|[^A-Za-z0-9_])grep ' <<<"$LANE_RAW" | grep -v 'baselines\.txt' || true)"
 LANE_NG="$(grep -c . <<<"$LANE_GREPS" || true)"
+# TD3-3: a flag counts only inside the git command's own argv: the line's first token is `git` (after an optional
+# `if`/`!` and any VAR=val prefixes) and the flag sits before the first ` -- ` pathspec separator, so a quoted
+# no-op (`; then : '--text ...'`) or any later text on the line cannot satisfy a pin.
+_L27_GITRE='^[[:space:]]*((if|elif|while|until)[[:space:]]+)?(![[:space:]]+)?([A-Za-z_][A-Za-z_0-9]*=[^[:space:]]*[[:space:]]+)*git[[:space:]]'
+LANE_GITARGV="$(grep -E "$_L27_GITRE" <<<"$LANE_DIFFS" | sed 's/ -- .*//' || true)"
 for _fl in --literal-pathspecs --text --no-ext-diff --no-textconv; do
-  _nf="$(grep -cF -- "$_fl" <<<"$LANE_DIFFS" || true)"
+  _nf="$(grep -cF -- "$_fl" <<<"$LANE_GITARGV" || true)"
   if [[ "$LANE_ND" -eq 2 && "$_nf" -eq 2 ]]; then
     pass "arm 26 L27: both added-line diff reads (pipe-guard modified loop, kb arm) carry $_fl"
   else
@@ -2077,6 +2082,58 @@ if [[ $_l28b_ok -eq 1 && $LANE_RC -eq 1 ]] \
   pass "arm 26 L28b: a grep error (rc 2) reading bdiff.txt fires test-affected-kb-consumers as kb-diff-error (twin without the shadow fires kb-reading-suite)"
 else
   fail "arm 26 L28b: shadowed rc=$_l28b_rc ok=$_l28b_ok; twin rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# L28c/L28d (TD3-4): the second-stage `*)` rc arms. The shadow keys on the file operand of the FINAL `grep -q` read
+# (pg-added-lines.txt / added-lines.txt; `*/added-lines.txt` does not match `pg-added-lines.txt`, so each row reaches only
+# its own member), making that grep exit 2. The member must FIRE with its *-diff-error token; the twin is the unshadowed run.
+a26_build a26l28c 'app:mod.test.sh:FN'
+a26_members
+a26_shadow "$FD/shadow-pg" pg-added-lines.txt
+run_lane "$F" "$FD/members.txt" "PATH=$FD/shadow-pg:$PATH"
+_l28c_rc=$LANE_RC; _l28c_ok=0
+if [[ $_l28c_rc -eq 1 ]] && a26_fired 'stub-diff-error:scripts/mod\.test\.sh'; then _l28c_ok=1; fi
+run_lane "$F" "$FD/members.txt"
+if [[ $_l28c_ok -eq 1 && $LANE_RC -eq 1 ]] && a26_fired 'stubbed-verb:scripts/mod\.test\.sh'; then
+  pass "arm 26 L28c: a grep error (rc 2) on the final pg-added-lines.txt read fires grep-q-pipe-guard as stub-diff-error via the case arm (twin fires stubbed-verb)"
+else
+  fail "arm 26 L28c: shadowed rc=$_l28c_rc ok=$_l28c_ok; twin rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+a26_build a26l28d 'app:mod.test.sh:KB'
+a26_members
+a26_shadow "$FD/shadow-al" added-lines.txt
+run_lane "$F" "$FD/members.txt" "PATH=$FD/shadow-al:$PATH"
+_l28d_rc=$LANE_RC; _l28d_ok=0
+if [[ $_l28d_rc -eq 1 ]] \
+   && grep -qE 'member=test-affected-kb-consumers tier=conditional verdict=RED seconds=[0-9]+ trigger=kb-diff-error:scripts/mod\.test\.sh' "$LANE_OUT"; then _l28d_ok=1; fi
+run_lane "$F" "$FD/members.txt"
+if [[ $_l28d_ok -eq 1 && $LANE_RC -eq 1 ]] \
+   && grep -qE 'member=test-affected-kb-consumers tier=conditional verdict=RED seconds=[0-9]+ trigger=kb-reading-suite:scripts/mod\.test\.sh' "$LANE_OUT"; then
+  pass "arm 26 L28d: a grep error (rc 2) on the final added-lines.txt read fires test-affected-kb-consumers as kb-diff-error via the case arm (twin fires kb-reading-suite)"
+else
+  fail "arm 26 L28d: shadowed rc=$_l28d_rc ok=$_l28d_ok; twin rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# L28e (TD3-4): the `git diff -U0` failure arm of BOTH members in one run. A PATH-shadowed `git` fails (rc 128) only when
+# its argv carries -U0 (the added-line reads; the name-only/name-status diffs and every other git call pass through).
+# The FN fixture's suite is suite-shaped for both members, so both read it: pipe-guard must fire stub-diff-error, and
+# the kb-consumers member (which SKIPs with no-trigger in the twin) must fire kb-diff-error.
+_RGIT="$(command -v git)"
+a26_build a26l28e 'app:mod.test.sh:FN'
+a26_members
+mkdir -p "$FD/shadow-git"
+stub "$FD/shadow-git/git" 'for a in "$@"; do [ "$a" = -U0 ] && exit 128; done' "exec $_RGIT \"\$@\""
+run_lane "$F" "$FD/members.txt" "PATH=$FD/shadow-git:$PATH"
+_l28e_rc=$LANE_RC; _l28e_ok=0
+if [[ $_l28e_rc -eq 1 ]] && a26_fired 'stub-diff-error:scripts/mod\.test\.sh' \
+   && grep -qE 'member=test-affected-kb-consumers tier=conditional verdict=RED seconds=[0-9]+ trigger=kb-diff-error:scripts/mod\.test\.sh' "$LANE_OUT"; then _l28e_ok=1; fi
+run_lane "$F" "$FD/members.txt"
+if [[ $_l28e_ok -eq 1 && $LANE_RC -eq 1 ]] && a26_fired 'stubbed-verb:scripts/mod\.test\.sh' && a26_kb_skipped; then
+  pass "arm 26 L28e: a failing git diff -U0 fires grep-q-pipe-guard as stub-diff-error and test-affected-kb-consumers as kb-diff-error (twin: stubbed-verb, kb skipped)"
+else
+  fail "arm 26 L28e: shadowed rc=$_l28e_rc ok=$_l28e_ok; twin rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
 fi
 ASSERTED=$((ASSERTED + 1))
 
@@ -2183,12 +2240,12 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
 # counts ASSERTED (call-site increments), not pass/fail, so a verdict-helper
 # mutation cannot satisfy it.
-# 177 = the exact dynamic count of ASSERTED increments: 82 straight-line call sites + 3 x 16 (the three
+# 180 = the exact dynamic count of ASSERTED increments: 82 straight-line call sites + 3 x 16 (the three
 # member-table parity loops, one per shipped member row) + 2 (the arm 25 argv pair loop) + 8 (the L27 static
 # pins: one loop site run over 4 flags, plus the read count, the grep -a pin, the LC_ALL=C pin and the
-# read-error-arm pin) + 35 (Arm 26 table rows: the 34 before L18d plus l18d) + 2 (L28a/L28b: the PATH-shadowed grep read-error rows). Recount when a row, loop or
+# read-error-arm pin) + 35 (Arm 26 table rows: the 34 before L18d plus l18d) + 5 (L28a-L28e: the PATH-shadowed grep/git read-error rows). Recount when a row, loop or
 # the shipped member count changes.
-MIN_ASSERTED=177
+MIN_ASSERTED=180
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2
