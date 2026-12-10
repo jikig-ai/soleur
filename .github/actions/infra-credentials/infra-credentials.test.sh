@@ -2446,12 +2446,15 @@ p_r2_4b() { # Legacy arm, not opted in: the stand-in is defined (pre-split), so 
   r2_standin || return 1  # defined, so a prd_terraform plant cannot win under --preserve-env
   said "r2_account_tokens=withheld" || { R2_WHY="no r2_account_tokens=withheld on the legacy arm"; return 1; }
 }
-r2_dc_payload() { dc_payload | "$REAL_JQ" -c '. + {CF_API_TOKEN_R2: "cf-fixture", CF_API_TOKEN_R2_SOLEUR: "cf-soleur-fixture"}'; }
-p_r2_5() { # Narrow arm, both names in the payload (fixture-only), opted in AND not: never delivered.
+# (#13623 review round 2) Plus a renamed (_OLD) and a TF_VAR_ copy with their own values: the narrow
+# arm's stem skip must drop them too (w10n reverts it to the two exact names).
+r2_dc_payload() { dc_payload | "$REAL_JQ" -c '. + {CF_API_TOKEN_R2: "cf-fixture", CF_API_TOKEN_R2_SOLEUR: "cf-soleur-fixture", CF_API_TOKEN_R2_OLD: "r2-dc-oldcopy-fixture", TF_VAR_cf_api_token_r2: "r2-dc-tfcopy-fixture"}'; }
+p_r2_5() { # Narrow arm, both names and two stem copies in the payload (fixture-only), opted in AND not: never delivered.
   local o
   for o in true false; do
     r2_run "$o" "$(r2_dc_payload)" "" "dp.st.LEGACY-FIXTURE" "soleur-deploy-channel" "dp.st.DEPLOY-FIXTURE"
     [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[opt-in=$o] rc=$LOADER_RC"; return 1; }
+    r2_no_fixture r2-dc-oldcopy-fixture r2-dc-tfcopy-fixture || { R2_WHY="[opt-in=$o] stem copy: $R2_WHY"; return 1; }
     r2_standin || { R2_WHY="[opt-in=$o] $R2_WHY"; return 1; }
     r2_no_fixture || { R2_WHY="[opt-in=$o] $R2_WHY"; return 1; }
     said "r2_account_tokens=withheld" || { R2_WHY="[opt-in=$o] no r2_account_tokens=withheld"; return 1; }
@@ -2514,10 +2517,13 @@ p_r2_11() { # D5: lower-case R2 / App-runtime keys (distinct values) never reach
 }
 p_r2_13() { # (#13623 Q7) not opted in: a lower-case R2 copy's value joins the compared set, and a
   # stemless key holding the value of a renamed copy is an alias. Both refused by NAME, the copy never.
+  # (review round 2) tfvar-copy: the stem sits mid-name in TF_VAR_CF_API_TOKEN_R2, so the compared set
+  # must match by `contains`, not `startswith` (mutant w15).
   local spec filter world want fix
   for spec in \
     '. + {cf_api_token_r2: "r2-lccopy-fixture", R2_LC_ALIAS: "r2-lccopy-fixture"}|lower-copy|R2_LC_ALIAS|r2-lccopy-fixture' \
-    '. + {CF_API_TOKEN_R2_OLD: "r2-oldcopy-fixture", CF_R2: "r2-oldcopy-fixture"}|renamed-copy|CF_R2|r2-oldcopy-fixture'; do
+    '. + {CF_API_TOKEN_R2_OLD: "r2-oldcopy-fixture", CF_R2: "r2-oldcopy-fixture"}|renamed-copy|CF_R2|r2-oldcopy-fixture' \
+    '. + {TF_VAR_cf_api_token_r2: "r2-tfcopy-fixture", R2_TF_ALIAS: "r2-tfcopy-fixture"}|tfvar-copy|R2_TF_ALIAS|r2-tfcopy-fixture'; do
     IFS='|' read -r filter world want fix <<<"$spec"
     r2_run false "$(r2_payload "$filter")"
     [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="[$world] rc 0"; return 1; }
@@ -2525,6 +2531,21 @@ p_r2_13() { # (#13623 Q7) not opted in: a lower-case R2 copy's value joins the c
     said "aliased=$want " || { R2_WHY="[$world] did not name exactly aliased=$want"; return 1; }
     r2_no_fixture "$fix" cf-soleur-fixture cf-fixture || { R2_WHY="[$world] $R2_WHY"; return 1; }
   done
+}
+p_r2_14() { # (#13623 review round 2) the R2_NAMES / R2_NAME_STEM self-check. Drives a copy of the
+  # loader UNDER TEST (LOADER_SH, so mutant sd1, which deletes the check, reds this row) with ONE
+  # R2_NAMES entry made stemless; the edit must land exactly once. Refused as r2_name_stem_drift
+  # before any Doppler call and any $GITHUB_ENV write.
+  local src="${LOADER_SH:-$WORK/loader.sh}" cp="$WORK/loader.stemdrift.sh"
+  assert_fixture_dir "$WORK"
+  python3 -I -c 'import sys; s=open(sys.argv[1]).read(); o="readonly R2_NAMES=(CF_API_TOKEN_R2_SOLEUR CF_API_TOKEN_R2)"; assert s.count(o)==1, s.count(o); open(sys.argv[2],"w").write(s.replace(o,"readonly R2_NAMES=(CF_R2_SOLEUR CF_API_TOKEN_R2)"))' "$src" "$cp" 2>/dev/null \
+    || { R2_WHY="the stemless R2_NAMES edit did not land exactly once in $src"; return 1; }
+  LOADER_SH="$cp" r2_run false "$(full_payload)"
+  [[ "$LOADER_RC" -ne 0 ]] || { R2_WHY="rc 0 with a stemless R2_NAMES entry"; return 1; }
+  said "verdict=r2_name_stem_drift r2_account_tokens=refused " || { R2_WHY="no verdict=r2_name_stem_drift r2_account_tokens=refused"; return 1; }
+  said "$R2_RUNBOOK_TITLE" || { R2_WHY="r2_name_stem_drift lacks the runbook section"; return 1; }
+  r2_no_secrets_call || { R2_WHY="a Doppler call ran before the refusal"; return 1; }
+  [[ ! -s "$LOADER_DIR/github_env" ]] || { R2_WHY="\$GITHUB_ENV was written before the refusal"; return 1; }
 }
 r2_row() { # <predicate> <label>
   R2_WHY=""
@@ -2541,12 +2562,13 @@ r2_row p_r2_2 "r2.2: opted in, both present -> delivered, masked, each value pri
 r2_row p_r2_3 "r2.3: opted in with one/other/neither present -> r2_account_tokens_absent naming exactly the missing names, nothing delivered"
 r2_row p_r2_4a "r2.4a: legacy arm + opt-in -> r2_account_tokens_legacy_arm, before any Doppler read"
 r2_row p_r2_4b "r2.4b: legacy arm, not opted in -> stand-in defined, a prd_terraform plant cannot win, notice withheld"
-r2_row p_r2_5 "r2.5: narrow arm, opted in and not -> never delivered, notice withheld"
+r2_row p_r2_5 "r2.5: narrow arm, opted in and not -> never delivered (nor a CF_API_TOKEN_R2_OLD / TF_VAR_cf_api_token_r2 copy), notice withheld"
 r2_row p_r2_9 "r2.9: r2-account-tokens True/TRUE/1/yes/truex/' true'/'true '/'' -> r2_account_tokens_input_invalid before any Doppler call or env write"
 r2_row p_gar_1 "gar.1: github-app-runtime-token ture/True/yes/'' -> github_app_runtime_token_input_invalid before any Doppler call or env write"
 r2_row p_r2_10 "r2.10: an upper-case alias and a lower-case non-R2 key holding the R2 values -> r2_account_tokens_aliased naming both keys and not the TF_VAR_cf_api_token_r2 copy, no value exported"
 r2_row p_r2_11 "r2.11: lower-case R2 and App-runtime keys never reach \$GITHUB_ENV, Tier-B and narrow arms"
-r2_row p_r2_13 "r2.13: not opted in, cf_api_token_r2 + R2_LC_ALIAS (one value) -> aliased=R2_LC_ALIAS; CF_API_TOKEN_R2_OLD + CF_R2 (one value) -> aliased=CF_R2; the copy is never named, no value exported"
+r2_row p_r2_14 "r2.14: an R2_NAMES entry without R2_NAME_STEM -> r2_name_stem_drift (refused, runbook section) before any Doppler call or \$GITHUB_ENV write"
+r2_row p_r2_13 "r2.13: not opted in, cf_api_token_r2 + R2_LC_ALIAS (one value) -> aliased=R2_LC_ALIAS; CF_API_TOKEN_R2_OLD + CF_R2 (one value) -> aliased=CF_R2; TF_VAR_cf_api_token_r2 + R2_TF_ALIAS -> aliased=R2_TF_ALIAS; the copy is never named, no value exported"
 
 # r2.0 (R3) -- the WRITTEN stand-in satisfies BOTH real constraints, each tested on its own with
 # Python re.fullmatch (bash =~ is ERE, which reads `\-_` as a range). (i) is READ from
@@ -2915,21 +2937,24 @@ p_r2i_7() { # opted in: a broad key equal to an ISOLATED value is an alias; a br
 }
 p_r2i_8() { # not opted in: always withheld, never reads the isolated project; a non-empty broad R2 copy (any case) is named by a warning.
   # <jq filter on full_payload>|<world>|<exact names= list in sorted key order, empty = no warning>|<value
-  # that must be nowhere in $GITHUB_ENV>. (#13623 Q7) A copy is any key whose upper-cased name contains
-  # CF_API_TOKEN_R2: lower, renamed (_OLD) and tfvar (TF_VAR_) are copies, never exported; absent carries a
-  # key WITHOUT the stem (the recorded residual: exported, not named); empty holds an empty-valued copy (not
-  # named); mixed names exactly the non-empty copies.
-  local spec filter world want fix
+  # that must be nowhere in $GITHUB_ENV>|<KEY=value,... that MUST be exported, plain and TF_VAR_, and named
+  # in no warning>. (#13623 Q7) A copy is any key whose upper-cased name contains CF_API_TOKEN_R2: lower,
+  # renamed (_OLD) and tfvar (TF_VAR_) are copies, never exported; absent carries two keys WITHOUT the
+  # stem, one of them CF_API_TOKEN_RW_NEARMISS, a stem minus its last character (the recorded residual:
+  # exported, not named; mutant w14 truncates the stem); empty holds an empty-valued copy (not named) and
+  # an unrelated empty-valued key (mutant w16: an empty value in the compared set would alias it); mixed
+  # names exactly the non-empty copies.
+  local spec filter world want fix must kv ek ev
   for spec in \
     '.|present|CF_API_TOKEN_R2,CF_API_TOKEN_R2_SOLEUR|' \
     'del(.CF_API_TOKEN_R2)|partial|CF_API_TOKEN_R2_SOLEUR|' \
-    'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {CF_R2_NEARMISS: "r2-nearmiss-fixture"}|absent||' \
+    'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {CF_R2_NEARMISS: "r2-nearmiss-fixture", CF_API_TOKEN_RW_NEARMISS: "r2-rw-nearmiss-fixture"}|absent|||CF_R2_NEARMISS=r2-nearmiss-fixture,CF_API_TOKEN_RW_NEARMISS=r2-rw-nearmiss-fixture' \
     'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {cf_api_token_r2: "r2-lower-fixture"}|lower|cf_api_token_r2|r2-lower-fixture' \
     'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {CF_API_TOKEN_R2_OLD: "r2-renamed-fixture"}|renamed|CF_API_TOKEN_R2_OLD|r2-renamed-fixture' \
     'del(.CF_API_TOKEN_R2_SOLEUR, .CF_API_TOKEN_R2) + {TF_VAR_cf_api_token_r2: "r2-tfvar-fixture"}|tfvar|TF_VAR_cf_api_token_r2|r2-tfvar-fixture' \
-    'del(.CF_API_TOKEN_R2) + {CF_API_TOKEN_R2: "", cf_api_token_r2: "r2-lower-fixture"}|mixed|CF_API_TOKEN_R2_SOLEUR,cf_api_token_r2|r2-lower-fixture' \
-    'del(.CF_API_TOKEN_R2_SOLEUR) + {CF_API_TOKEN_R2: ""}|empty||'; do
-    IFS='|' read -r filter world want fix <<<"$spec"
+    '. + {CF_API_TOKEN_R2: "", cf_api_token_r2: "r2-lower-fixture"}|mixed|CF_API_TOKEN_R2_SOLEUR,cf_api_token_r2|r2-lower-fixture' \
+    'del(.CF_API_TOKEN_R2_SOLEUR) + {CF_API_TOKEN_R2: "", UNRELATED_EMPTY_FIXTURE: ""}|empty||'; do
+    IFS='|' read -r filter world want fix must <<<"$spec"
     r2_run false "$(r2_payload "$filter")"
     [[ "$LOADER_RC" -eq 0 ]] || { R2_WHY="[$world] rc=$LOADER_RC"; return 1; }
     said "r2_account_tokens=withheld doppler_token_tf=" || { R2_WHY="[$world] no r2_account_tokens=withheld doppler_token_tf="; return 1; }
@@ -2943,6 +2968,13 @@ p_r2i_8() { # not opted in: always withheld, never reads the isolated project; a
     [[ "$(r2i_iso_calls)" == 0 ]] || { R2_WHY="[$world] a non-opted job read the isolated project"; return 1; }
     r2_standin || { R2_WHY="[$world] $R2_WHY"; return 1; }
     if [[ -n "$fix" ]]; then r2_no_fixture "$fix" || { R2_WHY="[$world] $R2_WHY"; return 1; }; fi
+    for kv in ${must//,/ }; do
+      ek="${kv%%=*}"; ev="${kv#*=}"
+      [[ "$(env_last "$ek" || true)" == "$ev" && "$(env_last "TF_VAR_${ek,,}" || true)" == "$ev" ]] \
+        || { R2_WHY="[$world] $ek (no stem) was not exported as itself and TF_VAR_${ek,,}"; return 1; }
+      [[ -z "$(grep -F '::warning' "$LOADER_DIR/stdout" | grep -F -- "$ek" || true)" ]] \
+        || { R2_WHY="[$world] $ek (no stem) was named in a warning"; return 1; }
+    done
   done
 }
 p_r2i_9() { # Guard 2 Must-PASS: the metadata the CLI injects is filtered, never an unexpected key, never exported.
@@ -3392,70 +3424,63 @@ r2_mutant "(w10) export skip back to the exact names"   tierb    's/^(\s*)\[\[ "
 r2_mutant "(w11) alias exclusion back to the exact names" tierb  's/\(\.key \| ascii_upcase \| contains\(\$stem\) \| not\)/(.key | ascii_upcase | IN("CF_API_TOKEN_R2_SOLEUR", "CF_API_TOKEN_R2") | not)/' p_r2i_7
 r2_mutant "(w12) compared set back to the exact names"  tierb    's/select\(\.key \| ascii_upcase \| contains\(\$stem\)\) \| \.value/select(.key | IN("CF_API_TOKEN_R2_SOLEUR", "CF_API_TOKEN_R2")) | .value/' p_r2_13
 r2_mutant "(w13) alias exclusion by prefix"             tierb    's/\| contains\(\$stem\) \| not\)/| startswith("CF_API_TOKEN_R2") | not)/' p_r2_10
+# (#13623 review round 2) The narrow arm's twin of w10; the stem's last character; the compared set by
+# prefix; the self-check deleted; an empty value let into the compared set.
+r2_mutant "(w10n) narrow export skip back to the exact names" narrow 's/^(\s*)\[\[ "\$\{k\^\^\}" == \*"\$R2_NAME_STEM"\* \]\] && continue$/$1\[\[ " \$\{R2_NAMES[*]\} " == *" \$\{k^^\} "* \]\] && continue/' p_r2_5
+r2_mutant "(w14) stem truncated to CF_API_TOKEN_R"      inputs   's/^(\s*readonly R2_NAME_STEM=)CF_API_TOKEN_R2$/$1CF_API_TOKEN_R/' p_r2i_8
+r2_mutant "(w15) compared set by prefix"                tierb    's/select\(\.key \| ascii_upcase \| contains\(\$stem\)\) \| \.value/select(.key | ascii_upcase | startswith(\$stem)) | .value/' p_r2_13
+r2_mutant "(sd1) stem self-check deleted"               inputs   's/^(\s*)for r2n in "\$\{R2_NAMES\[@\]\}"; do \[\[ "\$r2n" == \*"\$R2_NAME_STEM"\* \]\] \|\| r2_refuse_stem_drift; done$/$1:/' p_r2_14
+r2_mutant "(w16) compared set keeps empty values"       tierb    's/\| select\(type == "string" and \. != ""\)\]/| select(type == "string")]/' p_r2i_8
 # Guard 3 #2, #3, #4, #6.
 dtf_mutant "(G3.2) DOPPLER_TOKEN_TF skip case-sensitive" tierb   's/"\$\{k\^\^\}" == "\$DTF_NAME"/"\$k" == "\$DTF_NAME"/' p_dtf_8
 dtf_mutant "(G3.3) pre-split stand-in export deleted"    presplit 's/^(\s*)export_pair "\$DTF_NAME" "\$DTF_STANDIN"$/$1:/' p_dtf_5
 dtf_mutant "(G3.4) opt-in accepts yes"                   inputs  's/^(\s*case "\$\{DOPPLER_TOKEN_TF_OPT_IN:-\}" in true\|false)\)/$1|yes)/' p_dtf_4
 dtf_mutant "(G3.6) empty stand-in"                       presplit "s/^(\\s*readonly DTF_STANDIN=)'[^']*'\$/\$1''/" p_dtf_0
-# (m7) Guard 1 #6, the REORDER: the whole isolated-read block moved after the generic export loop.
-# r2i.5 must then see a non-stand-in line written to $GITHUB_ENV before the refusal.
-r2_block_mutant() { # <id> <predicate>
+# (m7, w8) A block MOVE, not a one-line edit: the lines from <begin> to <end> (each the one line whose
+# stripped text starts with that prefix) are moved to just before the anti-vacuity floor comment
+# (<before>) or to just after the floor's closing `fi` (<after>), and the predicate must turn red.
+r2_move_mutant() { # <id> <predicate> <begin-prefix> <end-prefix> <before|after> <what moved, for the SURVIVED line>
   local mut="$WORK/action.r2move.yml" msh="$WORK/loader.r2move.sh" out
   declare -F "$2" >/dev/null || { fail "HARNESS-BLIND: r2 mutant $1: predicate $2 is not a defined function"; return 0; }
   assert_fixture_dir "$WORK"
-  out="$(python3 -I - "$ACTION_YML" "$mut" <<'PY'
+  out="$(python3 -I - "$ACTION_YML" "$mut" "$3" "$4" "$5" <<'PY'
 import sys
-lines = open(sys.argv[1]).read().split("\n")
-b = [i for i, l in enumerate(lines) if "# ---- #13623-B: the isolated R2 read (BEGIN)" in l]
-e = [i for i, l in enumerate(lines) if "# ---- #13623-B: the isolated R2 read (END)" in l]
-a = [i for i, l in enumerate(lines) if l.strip().startswith("# Anti-vacuity floor. An empty project")]
-if len(b) != 1 or len(e) != 1 or len(a) != 1 or not (b[0] < e[0] < a[0]):
-    print("anchors b=%s e=%s a=%s" % (b, e, a)); sys.exit(0)
+src, dst, bp, ep, dest = sys.argv[1:6]
+FLOOR = "# Anti-vacuity floor. An empty project"
+lines = open(src).read().split("\n")
+b = [i for i, l in enumerate(lines) if l.strip().startswith(bp)]
+e = [i for i, l in enumerate(lines) if l.strip().startswith(ep)]
+a = [i for i, l in enumerate(lines) if l.strip().startswith(FLOOR)]
+if len(b) != 1 or len(e) != 1 or len(a) != 1 or not (b[0] < e[0] < a[0]) or dest not in ("before", "after"):
+    print("anchors b=%s e=%s a=%s dest=%s" % (b, e, a, dest)); sys.exit(0)
 block = lines[b[0]:e[0] + 1]
 rest = lines[:b[0]] + lines[e[0] + 1:]
-at = [i for i, l in enumerate(rest) if l.strip().startswith("# Anti-vacuity floor. An empty project")][0]
-open(sys.argv[2], "w").write("\n".join(rest[:at] + block + rest[at:]))
+at = [i for i, l in enumerate(rest) if l.strip().startswith(FLOOR)][0]
+if dest == "after":
+    fi = [i for i in range(at, len(rest)) if rest[i].strip() == "fi"]
+    if not fi:
+        print("no fi after the floor"); sys.exit(0)
+    at = fi[0] + 1
+open(dst, "w").write("\n".join(rest[:at] + block + rest[at:]))
 print("OK")
 PY
 )"
   if [[ "$out" != OK ]]; then fail "r2 mutant $1: the block move did not land ($out)"; return 0; fi
   if ! extract_loader "$mut" "$msh" 2>/dev/null; then fail "r2 mutant $1: extraction failed"; return 0; fi
   R2_WHY=""
-  if LOADER_SH="$msh" "$2"; then fail "r2 mutant $1: SURVIVED -- $2 is still green with the isolated read moved after the generic export"
+  if LOADER_SH="$msh" "$2"; then fail "r2 mutant $1: SURVIVED -- $2 is still green with $6"
   else pass "r2 mutant $1: caught by $2 (${R2_WHY})"; fi
 }
-r2_block_mutant "(m7) isolated read moved after the generic export" p_r2i_5
+# (m7) Guard 1 #6, the REORDER: the whole isolated-read block moved after the generic export loop.
+# r2i.5 must then see a non-stand-in line written to $GITHUB_ENV before the refusal.
+r2_move_mutant "(m7) isolated read moved after the generic export" p_r2i_5 \
+  "# ---- #13623-B: the isolated R2 read (BEGIN)" "# ---- #13623-B: the isolated R2 read (END)" before \
+  "the isolated read moved after the generic export"
 # (w8, pattern F2) The r2_broad_copy_present block (its jq and its echo) moved to just after the
 # privileged_empty floor: r2.6d's payload of only R2 copies then exits unnamed.
-r2_warn_move_mutant() { # <id> <predicate>
-  local mut="$WORK/action.r2wmove.yml" msh="$WORK/loader.r2wmove.sh" out
-  declare -F "$2" >/dev/null || { fail "HARNESS-BLIND: r2 mutant $1: predicate $2 is not a defined function"; return 0; }
-  assert_fixture_dir "$WORK"
-  out="$(python3 -I - "$ACTION_YML" "$mut" <<'PY'
-import sys
-lines = open(sys.argv[1]).read().split("\n")
-b = [i for i, l in enumerate(lines) if l.strip().startswith('r2_broad_present="$(')]
-e = [i for i, l in enumerate(lines) if l.strip().startswith('[[ -z "$r2_broad_present" ]] || echo')]
-a = [i for i, l in enumerate(lines) if l.strip().startswith("# Anti-vacuity floor. An empty project")]
-if len(b) != 1 or len(e) != 1 or len(a) != 1 or not (b[0] < e[0] < a[0]):
-    print("anchors b=%s e=%s a=%s" % (b, e, a)); sys.exit(0)
-block = lines[b[0]:e[0] + 1]
-rest = lines[:b[0]] + lines[e[0] + 1:]
-at = [i for i, l in enumerate(rest) if l.strip().startswith("# Anti-vacuity floor. An empty project")][0]
-fi = [i for i in range(at, len(rest)) if rest[i].strip() == "fi"]
-if not fi:
-    print("no fi after the floor"); sys.exit(0)
-open(sys.argv[2], "w").write("\n".join(rest[:fi[0] + 1] + block + rest[fi[0] + 1:]))
-print("OK")
-PY
-)"
-  if [[ "$out" != OK ]]; then fail "r2 mutant $1: the block move did not land ($out)"; return 0; fi
-  if ! extract_loader "$mut" "$msh" 2>/dev/null; then fail "r2 mutant $1: extraction failed"; return 0; fi
-  R2_WHY=""
-  if LOADER_SH="$msh" "$2"; then fail "r2 mutant $1: SURVIVED -- $2 is still green with the warning moved after the privileged_empty floor"
-  else pass "r2 mutant $1: caught by $2 (${R2_WHY})"; fi
-}
-r2_warn_move_mutant "(w8) broad-copy warning moved after the privileged_empty floor" p_r2_6d
+r2_move_mutant "(w8) broad-copy warning moved after the privileged_empty floor" p_r2_6d \
+  'r2_broad_present="$(' '[[ -z "$r2_broad_present" ]] || echo' after \
+  "the warning moved after the privileged_empty floor"
 
 # ---- review round 2 mutants: each must turn its NAMED new row red.
 dtf_mutant "(G3.2n) narrow DOPPLER_TOKEN_TF skip case-sensitive" narrow 's/"\$\{k\^\^\}" == "\$DTF_NAME"/"\$k" == "\$DTF_NAME"/' p_dtf_8
