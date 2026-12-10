@@ -8,7 +8,9 @@
 #            under the cloudflared uid (setpriv), and names every unreachable origin; no binary or no row is a
 #            named refusal, never an ok.
 #   ID       `id` reads the connector id from /diag/tunnel and sends _emit's event shape (stage tunnel_connector,
-#            detail connector_id=<uuid>) to the env file's DSN; no id sends warning tunnel_connector_id.
+#            detail connector_id=<uuid>) to the env file's SENTRY_ID_DSN (the infra-only identity project, #13894
+#            ruling A), never to SENTRY_DSN, and sends nothing when SENTRY_ID_DSN is absent; no id sends warning
+#            tunnel_connector_id to SENTRY_DSN (boot-stage events stay on web-platform).
 #   TOKEN    with TUNNEL_TOKEN exported (as soleur-cloudflared.service's EnvironmentFile= hands it to the
 #            ExecStartPost= id sender), the token never reaches any fake's argv or environment, nor any output.
 #            Mutant: the script's `unset TUNNEL_TOKEN` deleted must turn that row RED.
@@ -37,7 +39,7 @@ WORK=$(mktemp -d -t bcn.XXXXXXXX) || exit 2
 case "$WORK" in /*/bcn.*) : ;; *) echo "HARNESS: mktemp returned '$WORK'" >&2; exit 2 ;; esac
 trap 'rm -rf "${WORK:?}"' EXIT
 # The fakes' logs, bound before the fakes that write them (each run truncates them).
-export FAKE_LOG="$WORK/log" FAKE_SENT="$WORK/sent" FAKE_DIALS="$WORK/dials" FAKE_DIAG_N="$WORK/diagn"
+export FAKE_LOG="$WORK/log" FAKE_SENT="$WORK/sent" FAKE_SENT_ID="$WORK/sentid" FAKE_DIALS="$WORK/dials" FAKE_DIAG_N="$WORK/diagn"
 
 TOKEN="FixtureTunnelTok3n-$(printf 'synthesized' | sha256sum | cut -c1-40)"
 VER=2026.10.4
@@ -45,7 +47,7 @@ printf 'fixture deb bytes\n' > "$WORK/fixture.deb"
 SHA="$(sha256sum "$WORK/fixture.deb" | cut -d' ' -f1)"
 UUID=0f1e2d3c-4b5a-4968-8776-a5b4c3d2e1f0
 BIN="$WORK/bin"; mkdir -p "$BIN" "$WORK/tmp"
-printf 'SENTRY_DSN=https://pubkey123@o1.ingest.de.sentry.io/4242\n' > "$WORK/conn.env"
+printf 'SENTRY_DSN=https://pubkey123@o1.ingest.de.sentry.io/4242\nSENTRY_ID_DSN=https://idkey456@o1.ingest.de.sentry.io/5151\n' > "$WORK/conn.env"
 printf 'i-fixture-42\n' > "$WORK/iid"
 cat > "$WORK/nft.conf" <<'NFT'
 add rule inet soleur_bastion output meta skuid soleur-jump ip daddr { 10.0.1.10, 10.0.1.11, 10.0.1.20 } tcp dport 22 accept comment "soleur-egress: ssh.service"
@@ -67,6 +69,8 @@ case "$*" in
     printf diag >> "$FAKE_DIAG_N"; [[ -n "${FAKE_DIAG:-}" ]] || exit 7; printf "%s" "$FAKE_DIAG"; exit 0 ;;
   "--proto =https --tlsv1.2 --connect-timeout 5 -m 8 --retry 1 -sf -X POST https://o1.ingest.de.sentry.io/api/4242/store/ -H Content-Type: application/json -H X-Sentry-Auth: Sentry sentry_version=7, sentry_key=pubkey123 -d "*)
     printf "%s\n" "${19}" >> "$FAKE_SENT"; exit 0 ;;
+  "--proto =https --tlsv1.2 --connect-timeout 5 -m 8 --retry 1 -sf -X POST https://o1.ingest.de.sentry.io/api/5151/store/ -H Content-Type: application/json -H X-Sentry-Auth: Sentry sentry_version=7, sentry_key=idkey456 -d "*)
+    printf "%s\n" "${19}" >> "$FAKE_SENT_ID"; exit 0 ;;
 esac
 unexpected "$@"'
 fake dpkg '[[ $# -eq 2 && "$1" == -i && -f "$2" ]] || unexpected "$@"; exit "${FAKE_DPKG_RC:-0}"'
@@ -79,7 +83,7 @@ fake cloudflared 'unexpected "$@"'
 # run <script> <args...>: one invocation with fresh logs; sets RC, OUT (stdout+stderr), and the log paths.
 run() {
   local s="$1"; shift
-  : > "$FAKE_LOG"; : > "$FAKE_SENT"; : > "$FAKE_DIALS"; : > "$FAKE_DIAG_N"
+  : > "$FAKE_LOG"; : > "$FAKE_SENT"; : > "$FAKE_SENT_ID"; : > "$FAKE_DIALS"; : > "$FAKE_DIAG_N"
   OUT="$(TMPDIR="$WORK/tmp" TUNNEL_TOKEN="$TOKEN" BCN_TEST=1 BCN_BIN="$BIN" BCN_NFT="${NFT_FILE:-$WORK/nft.conf}" BCN_ENV="${ENV_FILE:-$WORK/conn.env}" BCN_IID="$WORK/iid" \
     FAKE_DEB="${FAKE_DEB:-$WORK/fixture.deb}" bash "$s" "$@" 2>&1)"; RC=$?
 }
@@ -87,7 +91,7 @@ run() {
 row() { local l="$1"; shift; cases=$((cases + 1)); if "$@"; then pass "$l"; else fail "$l" "rc=$RC out=$OUT | $(grep -v '^  env ' "$FAKE_LOG" | head -5 | tr '\n' ' ')"; fi; }
 no_unexpected() { ! grep -q '^UNEXPECTED' "$FAKE_LOG"; }
 calls() { grep -c "^$1 " "$FAKE_LOG"; }
-token_absent() { ! grep -qF "$TOKEN" "$FAKE_LOG" "$FAKE_SENT" <<<"$OUT" && [[ "$OUT" != *"$TOKEN"* ]]; }
+token_absent() { ! grep -qF "$TOKEN" "$FAKE_LOG" "$FAKE_SENT" "$FAKE_SENT_ID" <<<"$OUT" && [[ "$OUT" != *"$TOKEN"* ]]; }
 tmp_clean() { [[ -z "$(ls -A "$WORK/tmp")" ]]; }
 
 echo "INSTALL"
@@ -124,16 +128,22 @@ row "probe: no cloudflared binary is why=not_installed, no dial" eval '[[ $RC -e
 echo "ID"
 DIAG_OK="{\"tunnelID\":\"11111111-2222-4333-8444-555555555555\",\"connectorID\":\"$UUID\",\"connections\":[]}"
 FAKE_DIAG="$DIAG_OK" run "$SUT" id
-row "id: the connector id read and sent (stage tunnel_connector, connector_id=<uuid>), rc 0" eval '[[ $RC -eq 0 && "$OUT" == "connector_id=$UUID" ]] && no_unexpected && [[ $(wc -l < "$FAKE_SENT") -eq 1 ]]'
-row "id: the event is _emit's shape with the instance id and host name" eval '[[ "$(cat "$FAKE_SENT")" == "{\"message\":\"soleur-cloud-init boot stage\",\"level\":\"info\",\"tags\":{\"stage\":\"tunnel_connector\",\"host_id\":\"i-fixture-42\",\"detail\":\"connector_id=$UUID\",\"host_name\":\"soleur-bastion\"}}" ]]'
+row "id: the connector id read and sent to the identity project only (stage tunnel_connector, connector_id=<uuid>), rc 0" eval '[[ $RC -eq 0 && "$OUT" == "connector_id=$UUID" ]] && no_unexpected && [[ $(wc -l < "$FAKE_SENT_ID") -eq 1 ]] && ! [[ -s "$FAKE_SENT" ]]'
+row "id: the event is _emit's shape with the instance id and host name" eval '[[ "$(cat "$FAKE_SENT_ID")" == "{\"message\":\"soleur-cloud-init boot stage\",\"level\":\"info\",\"tags\":{\"stage\":\"tunnel_connector\",\"host_id\":\"i-fixture-42\",\"detail\":\"connector_id=$UUID\",\"host_name\":\"soleur-bastion\"}}" ]]'
 row "id: the token (exported, as the unit hands it to ExecStartPost) reaches no argv, environment or output" token_absent
 FAKE_DIAG="" run "$SUT" id
-row "id: no /diag answer sends warning tunnel_connector_id why=no_id after 10 tries, rc 1" eval '[[ $RC -eq 1 && "$OUT" == why=no_id && "$(cat "$WORK/diagn")" == "$(printf "diag%.0s" {1..10})" ]] && grep -q "\"level\":\"warning\",\"tags\":{\"stage\":\"tunnel_connector_id\"" "$FAKE_SENT"'
+row "id: no /diag answer sends warning tunnel_connector_id why=no_id after 10 tries, rc 1" eval '[[ $RC -eq 1 && "$OUT" == why=no_id && "$(cat "$WORK/diagn")" == "$(printf "diag%.0s" {1..10})" ]] && grep -q "\"level\":\"warning\",\"tags\":{\"stage\":\"tunnel_connector_id\"" "$FAKE_SENT" && ! [[ -s "$FAKE_SENT_ID" ]]'
 FAKE_DIAG='{"connectorID":"not-a-uuid"}' run "$SUT" id
-row "id: a non-UUID connector id is never sent as one" eval '[[ $RC -eq 1 && "$OUT" == why=no_id ]] && ! grep -q "connector_id=" "$FAKE_SENT"'
-printf 'SENTRY_DSN=http://pubkey123@o1.ingest.de.sentry.io/4242\n' > "$WORK/bad.env"
-FAKE_DIAG="$DIAG_OK" ENV_FILE="$WORK/bad.env" run "$SUT" id
-row "id: a non-https DSN sends nothing, rc 1" eval '[[ $RC -eq 1 && ! -s "$FAKE_SENT" ]] && [[ $(calls curl) -eq 1 ]]'
+row "id: a non-UUID connector id is never sent as one" eval '[[ $RC -eq 1 && "$OUT" == why=no_id ]] && ! grep -q "connector_id=" "$FAKE_SENT" "$FAKE_SENT_ID"'
+printf 'SENTRY_DSN=http://pubkey123@o1.ingest.de.sentry.io/4242\nSENTRY_ID_DSN=https://idkey456@o1.ingest.de.sentry.io/5151\n' > "$WORK/bad.env"
+FAKE_DIAG="" ENV_FILE="$WORK/bad.env" run "$SUT" id
+row "id: no id and a non-https SENTRY_DSN sends no warning anywhere (never to the identity DSN), rc 1" eval '[[ $RC -eq 1 && "$OUT" == why=no_id && ! -s "$FAKE_SENT" && ! -s "$FAKE_SENT_ID" ]] && [[ $(calls curl) -eq 10 ]]'
+printf 'SENTRY_DSN=https://pubkey123@o1.ingest.de.sentry.io/4242\n' > "$WORK/noid.env"
+FAKE_DIAG="$DIAG_OK" ENV_FILE="$WORK/noid.env" run "$SUT" id
+row "id: no SENTRY_ID_DSN sends nothing (never falls back to the public web DSN), rc 1" eval '[[ $RC -eq 1 && ! -s "$FAKE_SENT" && ! -s "$FAKE_SENT_ID" ]] && [[ $(calls curl) -eq 1 ]]'
+printf 'SENTRY_DSN=https://pubkey123@o1.ingest.de.sentry.io/4242\nSENTRY_ID_DSN=http://idkey456@o1.ingest.de.sentry.io/5151\n' > "$WORK/badid.env"
+FAKE_DIAG="$DIAG_OK" ENV_FILE="$WORK/badid.env" run "$SUT" id
+row "id: a non-https SENTRY_ID_DSN sends nothing, rc 1" eval '[[ $RC -eq 1 && ! -s "$FAKE_SENT" && ! -s "$FAKE_SENT_ID" ]] && [[ $(calls curl) -eq 1 ]]'
 
 echo "USAGE"
 run "$SUT"
@@ -153,7 +163,7 @@ fi
 echo
 # Floor: INSTALL, PROBE, ID, USAGE and the token mutant = 23 rows.
 SELFTEST_PASSES=1
-MIN_ASSERTIONS=23
+MIN_ASSERTIONS=25
 if [[ $((passes + fails - SELFTEST_PASSES)) -lt "$MIN_ASSERTIONS" ]]; then
   printf 'bastion-connector: FAIL (only %d assertions ran; floor %d)\n' "$((passes + fails - SELFTEST_PASSES))" "$MIN_ASSERTIONS" >&2
   exit 1

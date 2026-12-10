@@ -12116,6 +12116,8 @@ const BASTION_TPL_KEYS = [
   "jump_authorized_key",
   // (#12867 C-a) The connector's four inputs: the flag, the gated token line, the raw script and the origin elements.
   "bastion_tunnel_connector", "bastion_tunnel_token_env_b64", "bastion_connector_sh", "bastion_connector_origin_elems",
+  // (#13894 ruling A) The id sender's identity-project DSN ("" while off).
+  "bastion_identity_dsn",
 ];
 /** Exact values of the monitor block; an attribute missing or written twice is RED too. */
 const BASTION_HB_PINS: Record<string, string> = {

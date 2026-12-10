@@ -150,6 +150,18 @@ variables {
   # fixture (content is irrelevant — the hcloud provider is mocked). Path is
   # CWD-relative (terraform test runs from the infra dir in CI + locally).
   ssh_key_path = "tests/dummy-id_ed25519.pub"
+  # (#13894 ruling A) A synthesized web-platform DSN, so the bastion identity precondition has a project and an
+  # ingest host to compare against.
+  sentry_dsn = "https://fixturewebkey0@o1.ingest.de.sentry.io/111"
+}
+
+# (#13894 ruling A) The Sentry root's state, read by bastion-identity.tf only while bastion is a holder. Synthesized:
+# a separate project (222) on the web DSN's ingest host. Runs below override it to prove each refusal.
+override_data {
+  target = data.terraform_remote_state.sentry
+  values = {
+    outputs = { bastion_identity_dsn = "https://fixtureidkey0@o1.ingest.de.sentry.io/222" }
+  }
 }
 
 # The default run reads bastion-jump-inputs.lock rather than restating its addresses, so the lock stays the one
@@ -321,4 +333,68 @@ run "reject_a_target_equal_to_the_bastion" {
     tunnel_connector_holders = ["web-4"]
   }
   expect_failures = [hcloud_server.bastion]
+}
+
+# (#12867 C-a, F8, #13894 review ruling A) With the bastion a holder, its id goes to the infra-only identity project:
+# the plan refuses an identity DSN that is absent, names web-platform's own project, or sits on another ingest host.
+run "reject_identity_dsn_absent" {
+  command = plan
+  plan_options {
+    target = [hcloud_server.bastion]
+  }
+  variables {
+    tunnel_connector_holders = ["web-2", "bastion"]
+  }
+  override_data {
+    target = data.terraform_remote_state.sentry
+    values = {
+      outputs = {}
+    }
+  }
+  expect_failures = [hcloud_server.bastion]
+}
+
+run "reject_identity_dsn_is_web_platform" {
+  command = plan
+  plan_options {
+    target = [hcloud_server.bastion]
+  }
+  variables {
+    tunnel_connector_holders = ["web-2", "bastion"]
+  }
+  override_data {
+    target = data.terraform_remote_state.sentry
+    values = {
+      outputs = { bastion_identity_dsn = "https://fixtureidkey0@o1.ingest.de.sentry.io/111" }
+    }
+  }
+  expect_failures = [hcloud_server.bastion]
+}
+
+run "reject_identity_dsn_on_another_host" {
+  command = plan
+  plan_options {
+    target = [hcloud_server.bastion]
+  }
+  variables {
+    tunnel_connector_holders = ["web-2", "bastion"]
+  }
+  override_data {
+    target = data.terraform_remote_state.sentry
+    values = {
+      outputs = { bastion_identity_dsn = "https://fixtureidkey0@o2.ingest.us.sentry.io/222" }
+    }
+  }
+  expect_failures = [hcloud_server.bastion]
+}
+
+run "identity_dsn_not_read_while_off" {
+  command = plan
+  plan_options {
+    target = [hcloud_server.bastion]
+  }
+  assert {
+    condition     = length(data.terraform_remote_state.sentry) == 0 && local.bastion_identity_dsn == ""
+    error_message = "With the bastion not a holder, the Sentry root's state must not be read (count 0) and the identity DSN must be empty."
+  }
 }

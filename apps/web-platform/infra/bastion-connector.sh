@@ -5,11 +5,11 @@ unset TUNNEL_TOKEN
 export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 N=/etc/soleur/bastion-nftables.conf E=/etc/soleur/bastion-connector.env I=/var/lib/cloud/data/instance-id
 [[ "${BCN_TEST:-}" != 1 ]] || PATH="$BCN_BIN:$PATH" N=$BCN_NFT E=$BCN_ENV I=$BCN_IID
-send() {
-  [[ "$(sed -n 's/^SENTRY_DSN=//p' "$E" 2>/dev/null)" =~ ^https://([A-Za-z0-9]+)@([A-Za-z0-9.-]+)/([0-9]+)$ ]] || return 78
+send() { # <env key> <stage> <level> <detail>: the id to SENTRY_ID_DSN (identity project, ruling A), never the web DSN
+  [[ "$(sed -n "s/^$1=//p" "$E" 2>/dev/null)" =~ ^https://([A-Za-z0-9]+)@([A-Za-z0-9.-]+)/([0-9]+)$ ]] || return 78
   curl --proto =https --tlsv1.2 --connect-timeout 5 -m 8 --retry 1 -sf -X POST "https://${BASH_REMATCH[2]}/api/${BASH_REMATCH[3]}/store/" \
     -H 'Content-Type: application/json' -H "X-Sentry-Auth: Sentry sentry_version=7, sentry_key=${BASH_REMATCH[1]}" \
-    -d "$(printf '{"message":"soleur-cloud-init boot stage","level":"%s","tags":{"stage":"%s","host_id":"%s","detail":"%s","host_name":"%s"}}' "$2" "$1" "$(tr -cd 'A-Za-z0-9._-' < "$I" 2>/dev/null | head -c 64)" "$3" "$(hostname | tr -cd 'a-z0-9.-')")" >/dev/null
+    -d "$(printf '{"message":"soleur-cloud-init boot stage","level":"%s","tags":{"stage":"%s","host_id":"%s","detail":"%s","host_name":"%s"}}' "$3" "$2" "$(tr -cd 'A-Za-z0-9._-' < "$I" 2>/dev/null | head -c 64)" "$4" "$(hostname | tr -cd 'a-z0-9.-')")" >/dev/null
 }
 case "${1:-} $#" in
   "install 3")
@@ -33,8 +33,8 @@ case "${1:-} $#" in
   "id 1")
     for _ in 1 2 3 4 5 6 7 8 9 10; do j=$(curl -fsS -m 3 http://127.0.0.1:20241/diag/tunnel 2>/dev/null) && break; sleep 2; done
     c=$(printf '%s' "${j:-}" | grep -oE '"connectorID": ?"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}"' | head -1 | grep -oE '[0-9a-f-]{36}')
-    [[ -n "$c" ]] || { send tunnel_connector_id warning why=no_id; echo why=no_id; exit 1; }
-    send tunnel_connector info "connector_id=$c" || exit 1
+    [[ -n "$c" ]] || { send SENTRY_DSN tunnel_connector_id warning why=no_id; echo why=no_id; exit 1; }
+    send SENTRY_ID_DSN tunnel_connector info "connector_id=$c" || exit 1
     echo "connector_id=$c" ;;
   *) echo 'usage: bastion-connector.sh install <ver> <sha256> | probe | id' >&2; exit 64 ;;
 esac

@@ -506,6 +506,7 @@ write_files:
   - path: /etc/soleur/bastion-connector.env
     content: |
       SENTRY_DSN=${sentry_dsn}
+      SENTRY_ID_DSN=${bastion_identity_dsn}
     owner: root:root
     permissions: '0600'
   - path: /usr/local/sbin/bastion-connector.sh

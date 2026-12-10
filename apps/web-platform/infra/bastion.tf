@@ -125,6 +125,8 @@ locals {
     bastion_tunnel_token_env_b64   = local.bastion_tunnel_connector ? base64encode("TUNNEL_TOKEN=${cloudflare_zero_trust_tunnel_cloudflared.web.tunnel_token}\n") : ""
     bastion_connector_sh           = file("${path.module}/bastion-connector.sh")
     bastion_connector_origin_elems = join(", ", [for o in local.bastion_connector_origins : replace(o, ":", " . ")])
+    # (#13894 ruling A) The identity project's DSN, for the id send only (bastion-identity.tf). "" while off.
+    bastion_identity_dsn = local.bastion_tunnel_connector ? local.bastion_identity_dsn : ""
   })
   bastion_user_data = base64gzip(local.bastion_user_data_plain)
 }
@@ -208,6 +210,18 @@ resource "hcloud_server" "bastion" {
     precondition {
       condition     = !contains(var.tunnel_connector_holders, "bastion") || contains(["web-1", "bastion"], local.jump_holder)
       error_message = "While var.tunnel_connector_holders holds bastion, local.jump_holder must be web-1 or bastion (#12867 F15): the bastion connector's rows reach only web-1's tcp/22 and its own sshd."
+    }
+    # (#12867 C-a, F8, #13894 review ruling A) While the bastion holds a connector, its id goes to the infra-only
+    # identity project (bastion-identity.tf): the DSN must parse, name a project other than web-platform's (whose DSN
+    # is public, so an event there proves nothing), and share web-platform's ingest host (the one Sentry row of the
+    # bastion's egress filter). nonsensitive() unmarks only the boolean; the message names no DSN.
+    precondition {
+      condition = !local.bastion_tunnel_connector || nonsensitive(
+        local.bastion_identity_dsn_parts.project != "" &&
+        local.bastion_identity_dsn_parts.project != local.sentry_dsn_parts.project &&
+        local.bastion_identity_dsn_parts.host == local.sentry_dsn_parts.host
+      )
+      error_message = "While var.tunnel_connector_holders holds bastion, the Sentry root's bastion_identity_dsn output (web-platform/sentry state, read by bastion-identity.tf) must be a well-formed DSN of a project other than web-platform's, on web-platform's ingest host (#12867 F8, #13894 ruling A). Apply the Sentry root first (apply-sentry-infra.yml)."
     }
     # (#13157, Guard 5) The STORED bytes against Hetzner's cap, and the header cloud-init needs. Both
     # nonsensitive() calls unmark only a boolean and a byte count, never the token; without the one in
