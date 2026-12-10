@@ -183,9 +183,14 @@ def keywords: ["!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", 
 def is_assign: contains("=") and test("^[A-Za-z_][A-Za-z0-9_]*\\+?=");
 def pclasses: ["gh", "env", "doppler", "ssh", "key", "netrc", "aws", "git-credentials", "envtoken"];
 # A `$NAME`/`${NAME}` expansion or a jq `$ENV.NAME`/`env.NAME`/`$ENV["NAME"]` read of a credential-named
-# variable, on the raw command (quotes included). Over-matching (AUTHOR holds AUTH) only adds evidence.
+# variable, on the raw command (quotes included). A whole-environment read (printenv, a bare env,
+# export -p, declare -p/-x, compgen -e, /proc/<pid>/environ, jq $ENV, os.environ, process.env) is the
+# same evidence: with no guard loaded the environment held the tokens (FV2v2-01).
 def envtoken:
   if test("(\\$\\{?[#!]?|\\$ENV\\.|\\$ENV\\[\\s*\"|(^|[^A-Za-z0-9_$])env\\.|(^|[^A-Za-z0-9_$])env\\[\\s*\")([A-Za-z0-9]*_)*(TOKEN|SECRET|PASSWORD|PASSWD|API_?KEY|PRIVATE_KEY|CREDENTIALS?|AUTH)(_[A-Za-z0-9_]*)?(?![A-Za-z0-9])"; "i")
+  or test("(^|[;&|(`]|\\$\\()\\s*(sudo\\s+)?(printenv|export\\s+-p|declare\\s+-[A-Za-z]*[px]|typeset\\s+-[A-Za-z]*[px]|compgen\\s+-[A-Za-z]*e)(?![A-Za-z0-9_-])")
+  or test("(^|[;&|(`]|\\$\\()\\s*env\\s*($|[;&|)`]|-0\\b|--null\\b)")
+  or test("/proc/[^\\s/]+/environ|\\$ENV(?![.\\[A-Za-z0-9_])|os\\.environ|process\\.env(?![.\\[])")
   then ["envtoken"] else [] end;
 def pclass:
   select(contains("gh") or contains(".env") or contains("doppler") or contains(".ssh") or contains(".pem")

@@ -528,7 +528,7 @@ cr1 r14m 'printf gh | xargs -I% % auth token' "$U1"
 cr1 r14n 'eval eval eval eval gh x' "$U1"
 cr1 r14o "bash -c 'bash -c \"bash -c \\\"bash -c gh\\\"\"'" "$U1"
 cr1 r14p 'echo "$(eval eval eval eval gh)"' "$U1"
-cr1 r14x 'printenv GH_TOKEN' "$U1"
+cr1 r14x 'printenv GH_TOKEN' "CRED_REACH ids=r14x verbs=none paths=envtoken"
 cr1 r14z "env -S 'gh auth token'" "$U1"
 cr1 r14ad "source <(printf 'gh auth token')" "$U1"
 
@@ -546,6 +546,15 @@ cr1 r17g "echo \"\$HOME\" \"\${PATH}\"; jq -n '\$ENV.HOME'; grep -n GH_TOKEN not
 # (a false incident asks the operator to rotate for nothing), AWS_SECRET_ACCESS_KEY is.
 cr1 r17h 'git log --format="$GIT_AUTHOR_NAME $AUTHOR $TOKENIZER_DIR"' "$U1"
 cr1 r17i 'echo "${AWS_SECRET_ACCESS_KEY:-}"' "CRED_REACH ids=r17i $E1"
+# FV2v2-01: a whole-environment read is the same evidence (no guard: the environment held the tokens).
+cr1 r17j 'printenv' "CRED_REACH ids=r17j $E1"
+cr1 r17k 'env | sort' "CRED_REACH ids=r17k $E1"
+cr1 r17l 'cat /proc/self/environ | tr "\\0" "\\n"' "CRED_REACH ids=r17l $E1"
+cr1 r17m "jq -n '\$ENV | keys'" "CRED_REACH ids=r17m $E1"
+cr1 r17n 'export -p; declare -px' "CRED_REACH ids=r17n $E1"
+cr1 r17o 'python3 -c "import os; print(os.environ)"' "CRED_REACH ids=r17o $E1"
+# env running a command, a .env-free word "environment", and set -e are not environment dumps.
+cr1 r17p 'env LC_ALL=C sort a.txt; echo environment; set -euo pipefail' "$U1"
 
 # PO-1: a command over 64 KiB is not lexed; it is still counted as a Bash call and returns at once.
 BIG="$(printf 'cat a; %.0s' $(seq 1 10300))"
@@ -619,7 +628,7 @@ if [[ $((passes + fails)) -ne "$CASES" ]]; then
 fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ──────────────────────────────
-SEATSTOP_MIN_ASSERTIONS=91
+SEATSTOP_MIN_ASSERTIONS=98
 if (( CASES < SEATSTOP_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$SEATSTOP_MIN_ASSERTIONS" >&2
