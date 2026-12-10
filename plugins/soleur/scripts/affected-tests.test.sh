@@ -1325,7 +1325,14 @@ GITFAILBIN="$TESTROOT/bin-gitfail"; mkdir -p "$GITFAILBIN"
 ln -sf "$BIN"/* "$GITFAILBIN/"
 cat > "$GITFAILBIN/git" <<'SHIM'
 #!/usr/bin/env bash
-if [[ -n "${FAKE_GIT_FAIL_VERB:-}" ]]; then
+# The gate's entry read `git ls-files -u` (the unmerged-index refusal) is spared: a
+# FAKE_GIT_FAIL_VERB=ls-files row targets the content-trigger scan leg, and failing
+# the entry read would refuse (unmerged-index-unreadable) before that leg runs.
+_spare=0
+if [[ "${FAKE_GIT_FAIL_VERB:-}" == ls-files ]]; then
+  for _a in "$@"; do [[ "$_a" == "-u" ]] && _spare=1; done
+fi
+if [[ -n "${FAKE_GIT_FAIL_VERB:-}" ]] && (( ! _spare )); then
   for _a in "$@"; do
     if [[ "$_a" == "$FAKE_GIT_FAIL_VERB" ]]; then
       echo "stub git: simulated $FAKE_GIT_FAIL_VERB failure" >&2
@@ -1759,6 +1766,105 @@ want_out "E3: marker says toolchain-missing" 'AFFECTED_GATE_SELF_CHECK toolchain
 reset_fakes; run_gate "$R_CONTROL" gate --help
 want_rc 0 "E4: --help exits 0"
 want_field "E4: mode is help" mode 'help'
+
+# ====================== unmerged index refuses (J-a Guard 4) ===================
+# An index holding unmerged entries (stages 1/2/3) is a half-finished merge: a
+# green run on it tests a tree nobody will commit. The gate refuses rc 4
+# reason=unmerged-index after argument parsing, reads the list with
+# `git ls-files -u` (every conflict shape: UU, AA, UD/DU), refuses
+# reason=unmerged-index-unreadable when that read fails, and runs normally once
+# the merge is staged (MERGE_HEAD alone is not a refusal).
+#
+# mk_conflict_repo <name> <content|addadd|moddel> — feature merges `other` and the
+# merge is left unresolved. content: both sides edit src/a.ts; addadd: both add
+# src/added.ts; moddel: feature edits src/a.ts, other deletes it.
+mk_conflict_repo() {
+  local name="$1" kind="$2" r
+  r="$(mk_repo "$name")"; seed_js "$r"; seal_base "$r"
+  git -C "$r" checkout -q -b other main
+  case "$kind" in
+    content) commit_chg "$r" src/a.ts 'export const a = 2;' ;;
+    addadd)  commit_chg "$r" src/added.ts 'export const b = 2;' ;;
+    moddel)  git -C "$r" rm -q src/a.ts; git -C "$r" commit -q -m "delete src/a.ts" ;;
+  esac
+  git -C "$r" checkout -q feature
+  case "$kind" in
+    content|moddel) commit_chg "$r" src/a.ts 'export const a = 3;' ;;
+    addadd)         commit_chg "$r" src/added.ts 'export const b = 3;' ;;
+  esac
+  git -C "$r" merge -q --no-edit other >/dev/null 2>&1
+  printf '%s' "$r"
+}
+unmerged_count() { git -C "$1" ls-files -u | wc -l | tr -d ' '; }
+
+R_UM="$(mk_conflict_repo unmerged-content content)"
+_n="$(unmerged_count "$R_UM")"
+if [[ "$_n" == "3" ]]; then pass "U0 (unmerged): harness — the content conflict holds stages 1/2/3 (ls-files -u = 3)"
+else fail "U0 (unmerged): harness — the content conflict fixture has $_n unmerged entries, want 3"; fi
+reset_fakes; run_gate "$R_UM" gate
+want_rc 4 "U1 (unmerged): an unmerged index refuses rc 4"
+want_out "U1 (unmerged): the refusal names reason=unmerged-index" '^AFFECTED_GATE_REFUSED reason=unmerged-index$'
+# shellcheck disable=SC2016 # the backticks are literal remedy text, not an expansion
+want_out "U1 (unmerged): the remedy names git ls-files -u" '^  remedy: .*`git ls-files -u` must print nothing'
+want_no_call "U1 (unmerged): no runner ran on the conflicted tree" 'vitest'
+
+# U5: the check sits after argument parsing — --help still prints usage.
+reset_fakes; run_gate "$R_UM" gate --help
+want_rc 0 "U5 (unmerged): --help on a conflicted repo exits 0"
+want_out "U5 (unmerged): --help on a conflicted repo prints usage" '^ +--self-check +validate config'
+want_field "U5 (unmerged): --help on a conflicted repo is mode=help" mode 'help'
+
+# U4 control: the same merge, staged — MERGE_HEAD present, nothing unmerged.
+git -C "$R_UM" add -A
+if git -C "$R_UM" rev-parse -q --verify MERGE_HEAD >/dev/null && [[ "$(unmerged_count "$R_UM")" == "0" ]]; then
+  pass "U4 (unmerged): harness — the staged merge keeps MERGE_HEAD and has no unmerged entry"
+else fail "U4 (unmerged): harness — the staged-merge fixture lost MERGE_HEAD or still has unmerged entries"; fi
+reset_fakes; run_gate "$R_UM" gate
+want_rc 0 "U4 (unmerged): a staged merge runs normally"
+want_no_out "U4 (unmerged): a staged merge is not refused as unmerged" 'reason=unmerged-index'
+want_call "U4 (unmerged): the runner ran on the staged merge" 'vitest	(run|related)'
+
+# U2: add/add (AA) — stages 2 and 3 only.
+R_UM_AA="$(mk_conflict_repo unmerged-addadd addadd)"
+_n="$(unmerged_count "$R_UM_AA")"
+if [[ "$_n" == "2" ]]; then pass "U2 (unmerged): harness — the add/add conflict holds stages 2/3"
+else fail "U2 (unmerged): harness — the add/add fixture has $_n unmerged entries, want 2"; fi
+reset_fakes; run_gate "$R_UM_AA" gate
+want_rc 4 "U2 (unmerged): an add/add conflict refuses rc 4"
+want_out "U2 (unmerged): the add/add refusal names reason=unmerged-index" '^AFFECTED_GATE_REFUSED reason=unmerged-index$'
+
+# U2b: an UNRESOLVED modify/delete (UD) — stages 1 and 2.
+R_UM_MD="$(mk_conflict_repo unmerged-moddel moddel)"
+_n="$(unmerged_count "$R_UM_MD")"
+if [[ "$_n" == "2" ]]; then pass "U2b (unmerged): harness — the modify/delete conflict holds stages 1/2"
+else fail "U2b (unmerged): harness — the modify/delete fixture has $_n unmerged entries, want 2"; fi
+reset_fakes; run_gate "$R_UM_MD" gate
+want_rc 4 "U2b (unmerged): an unresolved modify/delete refuses rc 4"
+want_out "U2b (unmerged): the modify/delete refusal names reason=unmerged-index" '^AFFECTED_GATE_REFUSED reason=unmerged-index$'
+
+# U6 must-PASS non-canonical: the deleted side taken with `git rm`.
+git -C "$R_UM_MD" rm -q src/a.ts >/dev/null 2>&1
+_n="$(unmerged_count "$R_UM_MD")"
+if [[ "$_n" == "0" ]]; then pass "U6 (unmerged): harness — git rm resolved the modify/delete"
+else fail "U6 (unmerged): harness — $_n unmerged entries remain after git rm"; fi
+reset_fakes; run_gate "$R_UM_MD" gate
+want_rc 0 "U6 (unmerged): a modify/delete resolved by git rm runs normally"
+want_no_out "U6 (unmerged): a git rm resolution is not refused as unmerged" 'reason=unmerged-index'
+
+# U3: an index git cannot read fails closed (the customer-CI shape: a corrupt
+# checkout). A not-a-repo root never reaches this check — it stops at no-base-ref.
+R_UM_BAD="$(mk_repo unmerged-garbage-index)"; seed_js "$R_UM_BAD"; seal_base "$R_UM_BAD"
+printf 'garbage-not-an-index' > "$R_UM_BAD/.git/index"
+if git -C "$R_UM_BAD" ls-files -u >/dev/null 2>&1; then
+  fail "U3 (unmerged): harness — git still reads the garbage index"
+else pass "U3 (unmerged): harness — git ls-files -u fails on the garbage index"; fi
+reset_fakes; run_gate "$R_UM_BAD" gate
+want_rc 4 "U3 (unmerged): an unreadable index refuses rc 4"
+want_out "U3 (unmerged): the refusal names reason=unmerged-index-unreadable" '^AFFECTED_GATE_REFUSED reason=unmerged-index-unreadable$'
+# shellcheck disable=SC2016 # the backticks are literal remedy text, not an expansion
+want_out "U3 (unmerged): the unreadable remedy names git ls-files -u" '^  remedy: .*`git ls-files -u` must print nothing'
+want_no_call "U3 (unmerged): no runner ran on the unreadable index" 'vitest'
+unset _n
 
 # ============================ portability (source scan) ========================
 # The contract bans specific spellings in the gate source; scanned over the SUT and
@@ -2563,6 +2669,7 @@ unset _kind _rc _of _xfail _badword
 # Floor = the full count less a little slack for the rows that
 # depend on a host binary (jq): it is a floor, so a deleted block of rows reddens it.
 # +28 for F4n/F4n2 (the contended runner-signal contract section, #13353 retro).
-print_results "${AFFECTED_TESTS_MIN_ASSERTIONS:-527}"
+# +26 for U0-U6 (the unmerged-index refusal, J-a Guard 4).
+print_results "${AFFECTED_TESTS_MIN_ASSERTIONS:-553}"
 
 
