@@ -181,6 +181,7 @@ plugins/soleur/skills/review/test/emit-review-trailer.test.sh	2819	measured
 plugins/soleur/skills/review/test/ensure-semgrep.test.sh	148	measured
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	396	measured
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	874	measured
+plugins/soleur/skills/review/test/semgrep-custom-rules.test.sh	1532	floor
 plugins/soleur/skills/session-retrospective-compound/test/proposal-queue.test.sh	1539	floor
 plugins/soleur/skills/session-retrospective-compound/test/retrospective-redact.test.sh	1539	floor
 plugins/soleur/skills/skill-security-scan/test/argv-ceiling.test.sh	456	measured
