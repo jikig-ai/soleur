@@ -230,7 +230,7 @@ if phase and was_sealed:
 clean_err = ""
 if err:
     clean_err = SECRET_RE.sub("[REDACTED]", err)
-    clean_err = re.sub(r"[\x00-\x1f\x7f  ]", " ", clean_err)[:512]
+    clean_err = re.sub(r"[\x00-\x1f\x7f\u2028\u2029]", " ", clean_err)[:512]
 top_err = None
 
 if phase:

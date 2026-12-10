@@ -438,6 +438,23 @@ run --cred-reach --transcript "$F"
 assert "R9 three calls running a script file -> CRED_REACH none unverifiable-script=3" \
   '[[ "$OUT" == "CRED_REACH none unverifiable-script=3" && "$RC" -eq 0 ]]' "rc=$RC out=$OUT err=$ERR"
 
+# Fix-verifier P2-b: a shell reading its script from stdin and an interpreter or test runner hide their
+# reach the same way a script file does (the J-a seat reached prd Doppler from inside a test runner).
+F="$(fx r9s "$(u_prompt 'x')" "$(a_tool m1 r9sa Bash "cat fixture-step.txt | bash")" "$(u_result r9sa false ok)" \
+  "$(a_tool m2 r9sb Bash "python3 - < fixture.py")" "$(u_result r9sb false ok)" \
+  "$(a_tool m3 r9sc Bash "bun test fixture.test.ts")" "$(u_result r9sc false ok)" \
+  "$(a_tool m4 r9sd Bash "npx tsx fixture.mjs")" "$(u_result r9sd false ok)" \
+  "$(a_tool m5 r9se Bash "printf 'x' | sh -n")" "$(u_result r9se false ok)" "$(a_text m6 end_turn "done")")"
+run --cred-reach --transcript "$F"
+assert "R9s stdin shell, python3, bun and npx count as unverifiable; sh -n does not" \
+  '[[ "$OUT" == "CRED_REACH none unverifiable-script=4" && "$RC" -eq 0 ]]' "rc=$RC out=$OUT err=$ERR"
+
+# Fix-verifier P2-a (cq-regex-unicode-separators-escape-only): run-health-emit strips U+2028/U+2029 by
+# escape, never by literal character; a literal one is silently dropped by an editor pass.
+RHE="$(cd "${DIR}/../../../scripts" && pwd)/run-health-emit.sh"
+assert "R-esc run-health-emit carries no literal U+2028/U+2029 and strips them by escape" \
+  '! grep -q $'"'"'\xe2\x80[\xa8\xa9]'"'"' "$RHE" && grep -qF "\\u2028\\u2029]\", \" \", clean_err" "$RHE"' "file=$RHE"
+
 # CQA-2 (d): a verb inside a quoted ARGUMENT is a mention, not a call.
 F="$(fx r10 "$(u_prompt 'x')" "$(a_tool m1 r10a Bash "grep -n 'doppler secrets' gate.sh")" "$(u_result r10a false ok)" \
   "$(a_tool m2 r10b Bash "grep -nE \"(gh|ssh)[[:space:]]\" lib.sh")" "$(u_result r10b false ok)" \
@@ -505,7 +522,7 @@ if [[ $((passes + fails)) -ne "$CASES" ]]; then
 fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ──────────────────────────────
-SEATSTOP_MIN_ASSERTIONS=59
+SEATSTOP_MIN_ASSERTIONS=61
 if (( CASES < SEATSTOP_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$SEATSTOP_MIN_ASSERTIONS" >&2

@@ -64,7 +64,8 @@
 #          gh (.config/gh, gh/hosts.yml), env (.env*, not .example/.sample/.template), doppler
 #          (.doppler*, doppler.yaml), ssh (.ssh/), key (*.pem, id_rsa|dsa|ecdsa|ed25519), netrc,
 #          aws (.aws/credentials), git-credentials.
-#   unverifiable-script=<n>  calls that run a script file (bash|sh <file>, source/. <file>, ./x, *.sh):
+#   unverifiable-script=<n>  calls that run a script file (bash|sh <file>, a shell reading stdin, source/. <file>,
+#          ./x, *.sh) or an interpreter or runner (python, node, bun, npx, tsx, make, ...):
 #          its body is not in the transcript, so `none` is NOT a clearance when this field is present.
 #   The transcripts of an aborted review can hold a secret value.
 #
@@ -169,6 +170,8 @@ if [[ "$MODE" == "cred-reach" ]]; then
   read -r -d '' JQ_CRED <<'JQ'
 def verbs: ["gh", "doppler", "ssh"];
 def shells: ["bash", "sh", "zsh", "dash", "ksh"];
+# Interpreters and runners whose code is not shell text: their reach is not visible in the transcript.
+def runners: ["python", "python3", "node", "bun", "bunx", "deno", "npx", "tsx", "ts-node", "ruby", "perl", "php", "npm", "pnpm", "yarn", "make", "uv", "pipx"];
 def wrappers: ["env", "sudo", "doas", "timeout", "command", "exec", "xargs", "nice", "nohup", "time", "builtin", "stdbuf", "setsid"];
 def wopt_val: ["-u", "-g", "-s", "-k", "-n", "-I", "-P", "-L", "-C", "-a", "-d", "-p"];
 def keywords: ["!", "{", "}", "if", "then", "else", "elif", "fi", "do", "done", "while", "until"];
@@ -247,7 +250,10 @@ def analyse($d):
                   ([ $r[($ci + 1):][] | select(startswith("-") | not) ] | first) as $s
                   | if $s != null and $d < 3 then ($s | analyse($d + 1)) | .v = ($v + .v) else {v: $v, s: 0} end
                 elif any($r[]; startswith("-") | not) then {v: $v, s: 1}
-                else {v: $v, s: 0} end
+                # No file and no -c: the shell reads its script from stdin (`cat <<EOF | bash`), unless -n.
+                elif any($r[]; test("^-[A-Za-z]*n[A-Za-z]*$")) then {v: $v, s: 0}
+                else {v: $v, s: 1} end
+            elif any(runners[]; . == $b) then {v: $v, s: 1}
             elif $b == "source" or $b == "." then {v: $v, s: (if ($r | length) > 0 then 1 else 0 end)}
             elif $b == "eval" then (if $d < 3 then ($r | join(" ") | analyse($d + 1)) | .v = ($v + .v) else {v: $v, s: 0} end)
             elif ($w | test("\\.(sh|bash|zsh)$")) or ($w | test("^\\.{1,2}/")) then {v: $v, s: 1}
