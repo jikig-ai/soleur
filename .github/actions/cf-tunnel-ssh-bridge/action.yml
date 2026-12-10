@@ -324,6 +324,10 @@ runs:
         # ssh.${app_domain_base} ingress. Service-token auth at the CF Access edge uses
         # TUNNEL_SERVICE_TOKEN_ID/_SECRET env. `--loglevel warn` bounds steady-state log volume;
         # teardown.sh tails the log.
+        # (#13770, CTO ruling T3) `cloudflared access tcp` does NOT accept `--post-quantum` on
+        # 2026.10.4 (Go 1.27.3) and already negotiates X25519MLKEM768 by default under Go crypto/tls
+        # (tlsmlkem=1); scrub ambient Go/TLS vars so nothing downgrades KEX or leaks keys.
+        unset GODEBUG SSLKEYLOGFILE SSL_CERT_FILE SSL_CERT_DIR TUNNEL_POST_QUANTUM
         cloudflared access tcp \
           --loglevel warn \
           --hostname "ssh.${APP_DOMAIN_BASE}" \

@@ -2014,24 +2014,26 @@ jobs:
           [[ -n "$CF_API_TOKEN" ]] && echo "::add-mask::$CF_API_TOKEN"
           if [[ -z "$CF_API_TOKEN" || -z "$CF_ACCOUNT_ID" ]]; then
             # Unreadable creds are census_unavailable — NOT zero connectors. Fail soft.
-            # An unreadable census cannot prove versions either → version_unreadable (soft).
+            # An unreadable census cannot prove versions or PQ either -> *_unreadable (soft).
             echo "verdict=census_unavailable" >> "$GITHUB_OUTPUT"
             echo "count=-1" >> "$GITHUB_OUTPUT"
             echo "version_verdict=version_unreadable" >> "$GITHUB_OUTPUT"
+            echo "pqc_verdict=pq_unreadable" >> "$GITHUB_OUTPUT"
             echo "detail=doppler read failed for CF_API_TOKEN (or CF_TUNNEL_ACCOUNT_ID is unset)" >> "$GITHUB_OUTPUT"
-            echo "SOLEUR_ORIGIN_HOST_CHURN verdict=census_unavailable count=-1 version_verdict=version_unreadable reason=doppler_read_failed"
+            echo "SOLEUR_ORIGIN_HOST_CHURN verdict=census_unavailable count=-1 version_verdict=version_unreadable pqc_verdict=pq_unreadable reason=doppler_read_failed"
             exit 0
           fi
 
           TUNNEL_ID=$(bc_curl scheduled-inngest-health 'Authorization:Bearer :CF_API_TOKEN' -- -s --max-time 20 \
             "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/cfd_tunnel?name=soleur-web-platform&is_deleted=false" \
             | jq -r '.result[0].id // empty' 2>/dev/null || true)
-          if [[ -z "$TUNNEL_ID" ]]; then
+          if [[ -z "$TUNNEL_ID" ]] || ! [[ "$TUNNEL_ID" =~ ^[0-9a-fA-F-]{36}$ ]]; then
             echo "verdict=census_unavailable" >> "$GITHUB_OUTPUT"
             echo "count=-1" >> "$GITHUB_OUTPUT"
             echo "version_verdict=version_unreadable" >> "$GITHUB_OUTPUT"
+            echo "pqc_verdict=pq_unreadable" >> "$GITHUB_OUTPUT"
             echo "detail=could not resolve tunnel id for soleur-web-platform" >> "$GITHUB_OUTPUT"
-            echo "SOLEUR_ORIGIN_HOST_CHURN verdict=census_unavailable count=-1 version_verdict=version_unreadable reason=tunnel_id_unresolved"
+            echo "SOLEUR_ORIGIN_HOST_CHURN verdict=census_unavailable count=-1 version_verdict=version_unreadable pqc_verdict=pq_unreadable reason=tunnel_id_unresolved"
             exit 0
           fi
 
@@ -2047,11 +2049,19 @@ jobs:
           # still run a compromised-trust-store binary. Per-conn, numeric field-wise compare.
           read -r VVERDICT VBELOW VUNREAD <<<"$(classify_conn_versions "$BODY")"
           VEVIDENCE=$(describe_conn_versions "$BODY")
+          # Third classifier, SAME body (#13770, non-paging): inspect active connectors'
+          # .features array for FeaturePostQuantum ("postquantum"). Closed-enum guard.
+          read -r PQC_VERDICT PQC_OK PQC_MISS PQC_UNREAD <<<"$(classify_conn_pqc "$CODE" "$BODY")"
+          case "$PQC_VERDICT" in
+            pq_strict|pq_not_advertised|pq_unreadable) ;;
+            *) PQC_VERDICT="pq_unreadable"; PQC_OK=-1; PQC_MISS=-1; PQC_UNREAD=-1 ;;
+          esac
 
           echo "verdict=$VERDICT" >> "$GITHUB_OUTPUT"
           echo "count=$COUNT" >> "$GITHUB_OUTPUT"
           echo "version_verdict=$VVERDICT" >> "$GITHUB_OUTPUT"
-          echo "detail=http=$CODE connectors=$COUNT version=$VVERDICT below=$VBELOW unreadable=$VUNREAD" >> "$GITHUB_OUTPUT"
+          echo "pqc_verdict=$PQC_VERDICT" >> "$GITHUB_OUTPUT"
+          echo "detail=http=$CODE connectors=$COUNT version=$VVERDICT below=$VBELOW unreadable=$VUNREAD pqc=$PQC_VERDICT" >> "$GITHUB_OUTPUT"
           {
             echo "evidence<<CENSUS_EOF"
             echo "${EVIDENCE:-(no live connectors)}"
@@ -2067,7 +2077,7 @@ jobs:
           # This is a DIAGNOSTIC marker in the run log, NOT an alert route — a log marker nobody
           # greps is how the last 16h investigation started. The action-required issue below is
           # the alert.
-          echo "SOLEUR_ORIGIN_HOST_CHURN verdict=$VERDICT count=$COUNT version_verdict=$VVERDICT below_floor_conns=$VBELOW unreadable_conns=$VUNREAD tunnel=${TUNNEL_ID:0:8}"
+          echo "SOLEUR_ORIGIN_HOST_CHURN verdict=$VERDICT count=$COUNT version_verdict=$VVERDICT below_floor_conns=$VBELOW unreadable_conns=$VUNREAD pqc_verdict=$PQC_VERDICT pq_connectors=$PQC_OK non_pq_connectors=$PQC_MISS unreadable_pq_connectors=$PQC_UNREAD tunnel=${TUNNEL_ID:0:8}"
           # Guard on non-empty rather than filtering inside the loop. Under `set -euo pipefail`
           # a `while read` whose last body command is a false `[[ -n "$line" ]]` exits 1, so an
           # EMPTY $EVIDENCE failed this step — and $EVIDENCE is empty precisely and only on
