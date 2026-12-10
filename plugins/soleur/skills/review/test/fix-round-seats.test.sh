@@ -582,14 +582,14 @@ assert "Q4: the fence-path scripts and the parse fence hold no bash-4-only const
 # shellcheck disable=SC2034  # consumed via `eval "$condition"` in assert()
 _q4pos=$(printf '%s\n' 'a=${TR,,}' 'a=${x^^}' 'a=${x,}' 'a=${x^}' 'a=${x,,[A-Z]}' 'a=${arr[@],,}' 'declare -A m' 'mapfile -t a' ';;&' \
   'a=${1,,}' 'a=${@^^}' 'a=${*,}' 'a=${x@L}' 'a=${x@U}' 'a=${x@u}' 'declare -n r=x' 'local -n r=x' '[[ -v v ]]' 'wait -n' 'coproc X { :; }' \
-  'a=${x@Q}' 'a=${x@E}' 'a=${x@P}' 'a=${x@A}' 'a=${x@a}' 'a=${x@K}' 'a=${!x,,}' 'readarray -t a' 'cmd |& tee f' ';&' 'typeset -n r=x' '[[ ! -v v ]]' | grep -cE "$_B4_RE" || true)
+  'a=${x@Q}' 'a=${x@E}' 'a=${x@P}' 'a=${x@A}' 'a=${x@a}' 'a=${x@K}' 'a=${x@k}' 'a=${!x,,}' 'readarray -t a' 'cmd |& tee f' ';&' 'typeset -n r=x' '[[ ! -v v ]]' | grep -cE "$_B4_RE" || true)
 # shellcheck disable=SC2034  # consumed via `eval "$condition"` in assert()
 _q4neg=$(printf '%s\n' 'a=${v:-x}' 'a=${#x}' 'a=${x//a/b}' 'a=${N:+--expect-count "$N"}' 'a=${SR#bad: }' 'a=${CID:-none}' 'a=${x:-a,b}' \
   'a=${arr[@]}' 'a=${@:2}' 'a=${1:-a}' 'a=${*:-a,b}' 'a=${x:-me@L}' '[[ -n $v ]]' 'local -r n=1' 'await -n x' | grep -cE "$_B4_RE" || true)
 # The fence sentinel is a known anchor line of the fence (the EVIDENCE_FORMAT ok emit), not mere non-emptiness: a fence cut short fails.
 _q4anchor=0; grep -qF 'echo "EVIDENCE_FORMAT ok: comment ${CID}; seat-count=${N:-unchecked}"' <<<"$_b4_fence" && _q4anchor=1
-assert "Q4: the construct regex matches all 20 bash-4 spellings (incl. positional \${1,,} \${@^^} \${*,}, \${x@L/U/u}, declare/local -n, [[ -v, wait -n, coproc), none of the 15 legitimate forms, and the extracted parse fence holds its EVIDENCE_FORMAT ok anchor" \
-  '[[ "$_q4pos" -eq 32 && "$_q4neg" -eq 0 && "$_q4anchor" -eq 1 ]]' "pos=$_q4pos neg=$_q4neg anchor=$_q4anchor fence_len=${#_b4_fence}"
+assert "Q4: the construct regex matches all 33 bash-4 spellings (incl. positional \${1,,} \${@^^} \${*,}, \${x@L/U/u}, declare/local -n, [[ -v, wait -n, coproc), none of the 15 legitimate forms, and the extracted parse fence holds its EVIDENCE_FORMAT ok anchor" \
+  '[[ "$_q4pos" -eq 33 && "$_q4neg" -eq 0 && "$_q4anchor" -eq 1 ]]' "pos=$_q4pos neg=$_q4neg anchor=$_q4anchor fence_len=${#_b4_fence}"
 run g10d --print-registry
 assert "G10: no allow-listed seat is in --print-registry" \
   '! grep -qxE "nextjs-react|observability-coverage-reviewer|legal-compliance-auditor" <<<"$OUT"' "out=$OUT"
@@ -607,7 +607,7 @@ fi
 # 38 on main + 25 ARM 15 (TypeScript) rows + 105 ARM 16/17 (registry accessors, seats generator and --check) rows
 # + 2 G11 stderr hints (field to drop it from; the second-pass pointer) + 4 G11 colon/dot/dash --missing forms + 8 G11 --missing forms + 1 G7 7-digit --expect-count + 7 G10 lens-id rows (2 x 2, duplicate, non-lens id, hint)
 # + 9 escalation rows (LENS parity, soleur:nextjs-react x2, two non-soleur prefixes, clause id ok / seat-in-both, 6-digit --expect-count, Q4 bash-4 sweep) = 199
-# + 1 Q4b regex corpus row (32 positive / 15 negative forms, one per regex arm, fence anchor asserted) = 200.
+# + 1 Q4b regex corpus row (33 positive / 15 negative forms, one per regex arm, fence anchor asserted) = 200.
 FIXSEATS_MIN_ASSERTIONS=200
 if (( CASES < FIXSEATS_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
