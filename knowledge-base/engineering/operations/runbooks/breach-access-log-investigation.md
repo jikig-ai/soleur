@@ -204,7 +204,7 @@ by itself unmatched, an `open dst` the run never dialled is.
 
 **Rehearsal windows (#12867 J-b1).** Before the flip, the one workflow that logs in to the bastion is
 `jump-dial-probe.yml` dispatched with `arm=via-web-2`, from web-2's address. Each such run's
-`[started_at, completed_at]` is recorded in `knowledge-base/project/specs/feat-12867-jump-b-flip/jb-evidence.md`;
+`[started_at, completed_at]` is recorded in `knowledge-base/engineering/operations/jump-flip-evidence.md` (on J-b2's branch until it merges);
 a line inside a recorded window is matched to that run when its `open dst` set is within web-1, web-2 and git-data
 on port 22, and any other line before the flip is unmatched.
 

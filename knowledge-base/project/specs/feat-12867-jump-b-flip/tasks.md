@@ -31,7 +31,7 @@ Ref #12867, never Closes. No merge, dispatch, apply or replace without the owner
 
 ## 3. J-b1 revert
 
-- [ ] 3.1 Inverse-diff branch on J-b1's head, rehearsed against every gate in a scratch worktree, opened as a draft.
+- [ ] 3.1 Inverse-diff branch on J-b1's head, rehearsed against every gate in a scratch worktree, opened as a draft, marked ready on the owner's go before `--act jb1-merge` (review D3).
 
 ## 4. J-b1 ship
 
@@ -43,14 +43,14 @@ Ref #12867, never Closes. No merge, dispatch, apply or replace without the owner
 
 - [ ] 5.1 Post-merge push-apply prints `jump_up ... reason=ok holder=web-1` (red: merge the revert).
 - [ ] 5.2 Rebuild the revert as `git revert <squash>` on main, patch-id check, green.
-- [ ] 5.3 `--act jb1-dispatch`, then the dispatch; record the staleness tuple, verdict and run window in `jb-evidence.md`.
+- [ ] 5.3 `--act jb1-dispatch`, then the dispatch; print each run's line with `jump-flip-preflight.sh --record-arm <run_id>` (read-only) for J-b2 to append to `knowledge-base/engineering/operations/jump-flip-evidence.md` (review D1/D2).
 - [ ] 5.4 J-log read at least one `alive` interval later: `outcome=jump-use reason=none`, every event inside the window.
 
 ## 6. J-b2 and J-c
 
 - [ ] 6.1 J-b2 from main: tftest RED→GREEN; Guard 2 assertions; docs worded against the variable (ADR-220 sweep, ADR-114, ADR-327, ledger, C4, breach runbook); legal sweep recorded.
 - [ ] 6.2 J-b2: the R13 keeper workflow and its tests; the R11 `bastion.test.sh` JUMP lock row; file the R12 follow-up issue.
-- [ ] 6.3 J-c from J-b2's head: `variables.tf`, two tftest rows, one ADR-327 sentence; draft, green.
+- [ ] 6.3 J-c from J-b2's head: `variables.tf`, two tftest rows, one ADR-327 sentence; draft, marked ready on the owner's go before `--act jb2-merge` (review D3), green.
 - [ ] 6.4 Rehearse J-c's `rebase --onto` rebuild in a scratch worktree; record CI wall-clock.
 - [ ] 6.5 Copy `## Holds carried to J-b2 and J-c` into J-b2's plan.
 

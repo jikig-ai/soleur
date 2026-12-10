@@ -18,6 +18,11 @@ if [[ "$passes" -ne 1 || "$fails" -ne 1 ]]; then printf '[FATAL] INSTRUMENT BROK
 passes=0; fails=0
 eq() { cases=$((cases + 1)); if [[ "$2" == "$3" ]]; then pass "$1"; else fail "$1 (got [$2], want [$3])"; fi; }
 ok() { cases=$((cases + 1)); if [[ "$2" -eq 0 ]]; then pass "$1"; else fail "$1"; fi; }
+# eq/ok decide every row, so they get their own self-test: each must fail a false case and pass a true one
+eq "instrument self-test (eq, false) - EXPECTED, subtracted below" a b; ok "instrument self-test (ok, false) - EXPECTED, subtracted below" 1
+eq "instrument self-test (eq, true)" a a; ok "instrument self-test (ok, true)" 0
+if [[ "$passes" -ne 2 || "$fails" -ne 2 || "$cases" -ne 4 ]]; then printf '[FATAL] INSTRUMENT BROKEN (eq/ok)\n' >&2; exit 2; fi
+passes=0; fails=0; cases=0
 command -v jq > /dev/null 2>&1 || { printf '[FATAL] jq is required\n' >&2; exit 2; }
 python3 -I -c 'import yaml' 2> /dev/null || { printf '[FATAL] python3 with yaml is required\n' >&2; exit 2; }
 
@@ -100,7 +105,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: ./.github/actions/cf-tunnel-ssh-bridge
-      - run: source tests/scripts/lib/jump-holder-gate.sh && ci_key_rotation_gate plan.json
+      - run: |
+          source tests/scripts/lib/jump-holder-gate.sh
+          ci_key_rotation_gate plan.json || exit 1
 Y
   cat > "$r/.github/workflows/jump-dial-probe.yml" <<'Y'
 name: fixture probe
@@ -127,13 +134,18 @@ Y
   printf '# fixture pin\nssh-ed25519 AAAAC3NzaFixtureBastionHostKeyNotReal\n' > "$r/apps/web-platform/infra/bastion-ssh-host-key.pub"
   printf 'ecdsa-sha2-nistp256 AAAAE2VjFixtureWeb2HostKeyNotReal\n' > "$r/apps/web-platform/infra/web-2-ssh-host-key.pub"
   printf '# fixture lock\njump_targets 10.0.1.12 10.0.1.13\nssh_source_ip 10.0.1.13\n' > "$r/apps/web-platform/infra/bastion-jump-inputs.lock"
-  mkdir -p "$r/knowledge-base/project/specs/feat-12867-jump-b-flip"
+  mkdir -p "$r/knowledge-base/engineering/operations"
   cp -a "$TPL/.git" "$r/.git"
   cat > "$r/apps/web-platform/infra/arm-heartbeats.sh" <<'S'
 [[ "$1" == --status && -n "${BS_TOKEN:-}" ]] || exit 1
 f="$JFP_FX/hb_$2"; [[ -f "$f.rc" ]] && exit "$(cat "$f.rc")"
 [[ -f "$f" ]] || exit 1
 cat "$f"
+S
+  mkdir -p "$r/plugins/soleur/scripts"
+  cat > "$r/plugins/soleur/scripts/ci-head-verdict.sh" <<'S'
+printf '%s\n' "$*" >> "$JFP_FX/chv_calls"
+f="$JFP_FX/chv_$2"; if [[ -f "$f" ]]; then cat "$f"; else echo "SOLEUR_CI_HEAD_VERDICT state=full-decided pr=$2 sha=0 run=1 reason=run-failure"; fi
 S
   cat > "$r/scripts/betterstack-query.sh" <<'S'
 g=""; while [[ $# -gt 0 ]]; do case "$1" in --grep) g="$2"; shift 2 ;; *) shift ;; esac; done
@@ -157,7 +169,7 @@ S
 }
 
 # ── the rehearsal window (base check, weekdays, outage episode) ───────────────────────────────────────────────
-reh_reset() { rm -rf "$FX/reh"; mkdir -p "$FX/reh"; : > "$FX/reh/ids_iv"; : > "$FX/reh/ids_disp"; RID=1000; JID=50000; EXLIST=iv; }
+reh_reset() { rm -rf "$FX/reh"; mkdir -p "$FX/reh"; : > "$FX/reh/ids_iv"; : > "$FX/reh/ids_disp"; RID=1000; JID=50000; EXLIST=iv; EXEV=push; EXBR=main; }
 ex() { # <start epoch> <G|S|F|A|N> [<run id>] [<job id>]: one bastion-boot-rehearsal execution, 600 s long
   local s="$1" k="$2" rid="${3:-}" jid="${4:-}" c=success line
   if [[ -z "$rid" ]]; then RID=$((RID + 1)); rid=$RID; fi
@@ -172,7 +184,7 @@ $(iso "$s") bastion-runcmd-rehearsal: FAIL (image build declined)" ;;
   esac
   printf '{"run_id":%s,"id":%s,"name":"bastion-boot-rehearsal","conclusion":"%s","started_at":"%s","completed_at":"%s"}\n' \
     "$rid" "$jid" "$c" "$(iso "$s")" "$(iso $((s + 600)))" >> "$FX/reh/run.$rid"
-  echo "$rid" >> "$FX/reh/ids_$EXLIST"
+  printf '%s\t%s\t%s\n' "$rid" "$([[ "$EXLIST" == disp ]] && echo workflow_dispatch || echo "$EXEV")" "$EXBR" >> "$FX/reh/ids_$EXLIST"
   printf '%s ##[group]Run bash apps/web-platform/infra/bastion-runcmd-rehearsal.test.sh\n%s %s\n' "$(iso "$s")" "$(iso $((s + 590)))" "$line" > "$FX/api/$(key "$A/jobs/$jid/logs")"
 }
 series() { # <n> <step s> [<first start>]: n green executions
@@ -188,9 +200,9 @@ reh_flush() {
       printf '{"run_id":%s,"id":%s,"name":"bastion-boot-rehearsal","conclusion":"cancelled","started_at":"%s","completed_at":"%s"}\n' "$rid" "$((rid + 800000))" 2026-12-03T00:00:00Z 2026-12-03T00:01:00Z
     } | jq -s '{jobs: .}' > "$FX/api/$(key "$A/runs/$rid/jobs?filter=all&per_page=100")"
   done
-  ids="$(sort -u "$FX/reh/ids_iv" | jq -R 'tonumber | {id: .}' | jq -s '{workflow_runs: .}')"
+  ids="$(sort -u "$FX/reh/ids_iv" | jq -R 'select(length > 0) | split("\t") | {id: (.[0] | tonumber), event: .[1], head_branch: .[2], head_repository: {full_name: "jikig-ai/soleur"}}' | jq -s '{workflow_runs: .}')"
   fx "$A/workflows/infra-validation.yml/runs?per_page=100" "$ids"
-  ids="$(sort -u "$FX/reh/ids_disp" | jq -R 'select(length > 0) | tonumber | {id: .}' | jq -s '{workflow_runs: .}')"
+  ids="$(sort -u "$FX/reh/ids_disp" | jq -R 'select(length > 0) | split("\t") | {id: (.[0] | tonumber), event: .[1], head_branch: .[2], head_repository: {full_name: "jikig-ai/soleur"}}' | jq -s '{workflow_runs: .}')"
   fx "$A/workflows/apply-web-platform-infra.yml/runs?per_page=100&event=workflow_dispatch" "$ids"
 }
 # The standard window: 48 greens 3.5 h apart (Wednesday to Tuesday: all seven weekdays), then a two-red archive
@@ -200,14 +212,14 @@ reh_std() { # [<episode seconds>] [<red kind>] [<end green: yes|no>]
   reh_reset; series 47 12600
   EXLIST=disp; ex $((BASE + 47 * 12600)) G; EXLIST=iv
   L=$((BASE + 47 * 12600 + 600))
-  ex $((L + 60)) "$k"; ex $((L + 120)) "$k"
+  ex $((L + 60)) "$k"; EXEV=pull_request EXBR=feat-x ex $((L + 90)) "$k"; ex $((L + 120)) "$k"
   [[ "${3:-yes}" == yes ]] && ex $((L + d)) G
   reh_flush
 }
 
 # ── act fixtures ────────────────────────────────────────────────────────────────────────────────────────────
 JOBS_OK='{"jobs":[{"id":7001,"name":"apply","conclusion":"success","steps":[{"name":"Terraform apply","conclusion":"success"},{"name":"Terraform apply (SSH-provisioned resources, over the bridge)","conclusion":"success"}]}]}'
-run_obj() { printf '{"id":%s,"status":"%s","conclusion":"%s","head_sha":"%s","created_at":"%s","updated_at":"%s"}' "$@"; }
+run_obj() { printf '{"id":%s,"status":"%s","conclusion":"%s","head_sha":"%s","created_at":"%s","updated_at":"%s","head_repository":{"full_name":"jikig-ai/soleur"}}' "$@"; }
 pr_obj() { # <number> <state> <base> <head ref> <head oid> <mergedAt|null> <merge oid|null> <rollup json>
   jq -n --argjson n "$1" --arg s "$2" --arg b "$3" --arg h "$4" --arg o "$5" --arg m "$6" --arg mo "$7" --argjson c "$8" \
     '{number: $n, state: $s, baseRefName: $b, headRefName: $h, headRefOid: $o, mergedAt: (if $m == "null" then null else $m end),
@@ -220,23 +232,23 @@ HB_UP() { printf 'name=%s id=101 paused=false status=up period=60 grace=480\n' "
 JC_PATCH='[{"filename":"apps/web-platform/infra/tunnel.tf","patch":"@@ -1,3 +1,3 @@\n locals {\n-  jump_holder            = \"bastion\"\n+  jump_holder            = \"web-1\"\n }"}]'
 bsq_rows_live() { # fresh reporter rows for two hosts
   local t; t="$(date -u -d "@$((NOW - 30))" '+%Y-%m-%d %H:%M:%S').000000"
-  printf '{"dt":"%s","raw":"{\\"host_name\\":\\"web-1\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n{"dt":"%s","raw":"{\\"host_name\\":\\"web-2\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n' "$t" "$t"
+  printf '{"dt":"%s","raw":"{\\"host_name\\":\\"soleur-web-platform\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n{"dt":"%s","raw":"{\\"host_name\\":\\"soleur-web-2\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n' "$t" "$t"
 }
 bsq_file() { printf '%s' "$1" | LC_ALL=C tr -c 'A-Za-z0-9' '_'; }
 UFC_PHRASES=('git-data replication push failed' 'git-data replication shed' 'git-data replication push pin fault' 'git-data replication refused' 'ensure-workspace-repo silent fallback')
 uf_fixtures() { # UF-a, UF-b, UF-c all passing
   HB_UP soleur-git-data-prd > "$FX/hb_soleur-git-data-prd"; HB_UP soleur-git-data-host-prd > "$FX/hb_soleur-git-data-host-prd"
-  printf 'host=web-1 host_verdict=MARKERS_PRESENT markers=3 reporter_rows=60 live_rows=4 newest_live=0 last_live_age_s=900\nhost=web-2 host_verdict=NO_SESSIONS markers=0 reporter_rows=60 live_rows=0 newest_live=0 last_live_age_s=none\nverdict=MARKERS_PRESENT exit=0 since=fixture\n' > "$FX/ufb"
+  printf 'host=web-1 host_verdict=MARKERS_PRESENT markers=3 reporter_rows=60 live_rows=4 newest_live=0 last_live_age_s=900\nhost=web-2 host_verdict=MARKERS_PRESENT markers=2 reporter_rows=60 live_rows=3 newest_live=0 last_live_age_s=600\nverdict=MARKERS_PRESENT exit=0 since=fixture\n' > "$FX/ufb"
   bsq_rows_live > "$FX/bsq_$(bsq_file 'agent_sessions_live=')"
   local p; for p in "${UFC_PHRASES[@]}"; do : > "$FX/bsq_$(bsq_file "$p")"; done
 }
 bpre1_fixtures() {
-  fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&status=completed&per_page=1" "{\"workflow_runs\":[$(run_obj 9001 completed success 5a5a 2026-12-10T09:00:00Z 2026-12-10T09:40:00Z)]}"
+  fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9001 completed success 5a5a 2026-12-10T09:00:00Z 2026-12-10T09:40:00Z)]}"
   fx "$A/runs/9001/jobs?filter=latest&per_page=100" "$JOBS_OK"
-  fx "$A/workflows/web-platform-release.yml/runs?branch=main&event=push&status=completed&per_page=1" "{\"workflow_runs\":[$(run_obj 9002 completed success 5a5a 2026-12-10T09:00:00Z 2026-12-10T09:30:00Z)]}"
+  fx "$A/workflows/web-platform-release.yml/runs?branch=main&event=push&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9002 completed success 5a5a 2026-12-10T09:00:00Z 2026-12-10T09:30:00Z)]}"
 }
 f7_fixtures() { # the sandbox F7 set is apply-web-platform-infra.yml and jump-dial-probe.yml: none in flight
-  local w s; for w in apply-web-platform-infra.yml jump-dial-probe.yml; do for s in queued in_progress waiting; do
+  local w s; for w in apply-web-platform-infra.yml jump-dial-probe.yml; do for s in requested queued pending waiting in_progress; do
     fx "$A/workflows/$w/runs?status=$s&per_page=1" '{"total_count":0,"workflow_runs":[]}'; done; done
 }
 # J-b1's change and its revert live in a synthesized repo (plumbing commits, no refs): MB the merge base, JB1H J-b1's
@@ -254,8 +266,12 @@ printf 'a\nb\nd\n' > "$TPL/scripts/x.sh"; printf 'keep\n' > "$TPL/scripts/gone.s
 tg add -A; MB="$(tg commit-tree "$(tg write-tree)" -m base)"
 printf 'a\nB\nc\nd\n' > "$TPL/scripts/x.sh"; rm "$TPL/scripts/gone.sh"; printf 'n1\nn2\n' > "$TPL/scripts/new.sh"; printf 'if\nfi\nfi\nx\nx\n' > "$TPL/scripts/amb.sh"
 tg add -A; T2="$(tg write-tree)"; JB1H="$(tg commit-tree "$T2" -p "$MB" -m jb1)"; SQ="$(tg commit-tree "$T2" -p "$MB" -m 'jb1 (squash)')"
+mkdir -p "$TPL/apps/web-platform/infra"; printf 'jump_holder_committed\n' > "$TPL/apps/web-platform/infra/bastion.test.sh"
+tg add -A; R11C="$(tg commit-tree "$(tg write-tree)" -p "$SQ" -m 'r11 row')"
+mkdir -p "$TPL/apps/web-platform/infra"; printf 'no freeze row\n' > "$TPL/apps/web-platform/infra/bastion.test.sh"
+tg add -A; R11N="$(tg commit-tree "$(tg write-tree)" -p "$SQ" -m 'no r11 row')"
 gd() { tg -c diff.algorithm="$1" diff --diff-algorithm="$1" --no-color "$2" "$3"; }
-gpid() { tg patch-id --stable | cut -c1-40; }
+gpid() { tg patch-id --verbatim | cut -c1-40; }
 FWD_DIFF="$(gd myers "$MB" "$JB1H")"   # what gh pr diff 500 returns
 REV_DIFF="$(gd myers "$JB1H" "$MB")"   # what gh pr diff 501 returns for a correct revert
 ok "fixture: the merge base, J-b1's head and the squash are three commits" "$([[ "$MB" =~ ^[0-9a-f]{40}$ && "$JB1H" =~ ^[0-9a-f]{40}$ && "$SQ" =~ ^[0-9a-f]{40}$ && "$JB1H" != "$SQ" ]]; echo $?)"
@@ -263,11 +279,35 @@ ok "fixture: amb.sh separates myers from histogram" "$([[ "$(gd myers "$JB1H" "$
 ok "fixture: amb.sh separates the reverse diff from the inverted forward text" "$([[ "$(gd myers "$JB1H" "$MB" | gpid)" != "$(gd myers "$MB" "$JB1H" | sed -e 's/^+/\x01/' -e 's/^-/+/' -e 's/^\x01/-/' | gpid)" ]]; echo $?)"
 keyline_sha() { grep -v '^#' "$1" | awk 'NF' | head -n 1 | tr -d '\n' | sha256sum | cut -c1-64; }
 BOOT=0123456789abcdef0123456789abcdef
-EVID() { printf '%s' "$FX/root/knowledge-base/project/specs/feat-12867-jump-b-flip/jb-evidence.md"; }
+EVID() { printf '%s' "$FX/root/knowledge-base/engineering/operations/jump-flip-evidence.md"; }
+rg() { env -u GIT_DIR -u GIT_WORK_TREE -u GIT_OBJECT_DIRECTORY -u GIT_CONFIG_GLOBAL HOME="$WORK" GIT_CONFIG_NOSYSTEM=1 GIT_INDEX_FILE="$FX/snap.idx" \
+  GIT_AUTHOR_NAME=fixture GIT_AUTHOR_EMAIL=fixture@example.invalid GIT_COMMITTER_NAME=fixture GIT_COMMITTER_EMAIL=fixture@example.invalid \
+  GIT_AUTHOR_DATE=2026-12-01T00:00:00Z GIT_COMMITTER_DATE=2026-12-01T00:00:00Z git -C "$FX/root" "$@"; }
+snap() { # the sandbox root's working tree as a commit in its own clone (a separate index); non-zero without a clone
+  [[ -d "$FX/root/.git" ]] || return 1
+  rg add -A > /dev/null 2>&1 && rg commit-tree "$(rg write-tree)" -m snapshot
+}
+sync_root() { # main's tip and J-b2's head are the working tree as it stands when the act runs (review D1, D5)
+  local s p="$FX/api/pr_600"
+  s="$(snap)" || return 0
+  printf '{"sha":"%s"}\n' "$s" > "$FX/api/$(key "repos/$R/commits/main")"
+  [[ -f "$p" ]] && jq -c --arg s "$s" '.headRefOid = $s' "$p" > "$p.n" && mv "$p.n" "$p"
+  return 0
+}
 GDFP=SHA256:GitDataHostKeyPinFixtureNotRealGitDataHostK   # 43 base64 characters, synthesized
 CIFP=SHA256:FixtureFingerprintFixtureFingerprintFixture
+arm_run_fx() { # <run id> <started> <completed> <PASS|FAIL> <git-data fp>: the jump-dial-probe dispatch run the line re-derives from
+  local h c=failure lg; h="$(snap)" || h=0000000000000000000000000000000000000000
+  [[ "$4" == PASS ]] && c=success
+  fx "$A/runs/$1" "{\"id\":$1,\"path\":\".github/workflows/jump-dial-probe.yml\",\"head_branch\":\"main\",\"event\":\"workflow_dispatch\",\"status\":\"completed\",\"conclusion\":\"$c\",\"run_attempt\":1,\"run_started_at\":\"$2\",\"head_sha\":\"$h\",\"head_repository\":{\"full_name\":\"jikig-ai/soleur\"}}"
+  fx "$A/runs/$1/jobs?filter=latest&per_page=100" "{\"jobs\":[{\"id\":8$1,\"name\":\"pin\",\"conclusion\":\"success\",\"completed_at\":\"$2\",\"steps\":[]},{\"id\":9$1,\"name\":\"probe\",\"conclusion\":\"$c\",\"completed_at\":\"$3\",\"steps\":[]}]}"
+  fx "$A/jobs/8$1/logs" "${2%Z}.0000000Z git_data_pin=present fp=$5"
+  lg="${2%Z}.0000000Z rehearsal starting"; [[ "$4" == PASS ]] && lg+=$'\n'"${3%Z}.0000000Z SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=PASS reason=ok hops=3 targets=3 ok=3"
+  fx "$A/jobs/9$1/logs" "$lg"
+}
 arm_line() { # <run id> <started> <completed> <PASS|FAIL> [<server id>] [<boot id>] [<git-data fp>] [<ci_ssh fp>]: one JB_ARM_RUN line from the sandbox's live values
   local i="$FX/root/apps/web-platform/infra"
+  arm_run_fx "$1" "$2" "$3" "$4" "${7:-$GDFP}"
   printf 'JB_ARM_RUN v=1 run_id=%s started_at=%s completed_at=%s verdict=%s server_id=%s boot_id=%s lock_sha256=%s bastion_pin_sha256=%s web2_pin_sha256=%s git_data_fp=%s ci_ssh_fp=%s\n' \
     "$1" "$2" "$3" "$4" "${5:-4242}" "${6:-$BOOT}" "$(sha256sum "$i/bastion-jump-inputs.lock" | cut -c1-64)" "$(keyline_sha "$i/bastion-ssh-host-key.pub")" "$(keyline_sha "$i/web-2-ssh-host-key.pub")" "${7:-$GDFP}" "${8:-$CIFP}"
 }
@@ -278,15 +318,15 @@ jlog_for() { # <since> <body> <rc>: what bastion-jump-log-read.sh prints for tha
 READY_LOG='2026-12-07T09:20:00.0000000Z bastion-boot-verify: READY — soleur-bastion reported fresh_boot_ready after the run anchor (apply success).
 2026-12-07T09:20:03.0000000Z ##[notice]server 4242, fingerprint SHA256:FixtureFingerprintFixtureFingerprintFixture, private IP 10.0.1.70'
 dr2_fixtures() { # a READY replace (run 9901) behind a newer plan-only one (9902), its boot in J-log, two arm runs, J-log clean
-  fx "$A/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&status=completed&per_page=30" "{\"workflow_runs\":[$(run_obj 9901 completed success 5r1 2026-12-07T09:00:00Z 2026-12-07T09:25:00Z),$(run_obj 9902 completed success 5r2 2026-12-07T12:00:00Z 2026-12-07T12:10:00Z)]}"
+  fx "$A/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&status=completed&per_page=100" "{\"workflow_runs\":[$(run_obj 9901 completed success 5r1 2026-12-07T09:00:00Z 2026-12-07T09:25:00Z),$(run_obj 9902 completed success 5r2 2026-12-07T12:00:00Z 2026-12-07T12:10:00Z)]}"
   fx "$A/runs/9902/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7912,"name":"bastion_host_replace / bastion_host_replace","conclusion":"success","steps":[]}]}'
   fx "$A/jobs/7912/logs" '2026-12-07T12:05:00.0000000Z plan_only=true: the plan was printed; nothing applied'
   fx "$A/runs/9901/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7921,"name":"bastion_host_replace / bastion-boot-rehearsal","conclusion":"success","steps":[]},{"id":7901,"name":"bastion_host_replace / bastion_host_replace","conclusion":"success","steps":[]}]}'
   fx "$A/jobs/7901/logs" "$READY_LOG"
   jlog_for 2026-12-07T09:00:00Z "WARN 2026-12-07T09:12:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1796634720000000 event=start cursor=fresh
 SOLEUR_JUMP_LOG_VERDICT outcome=no-jump-use reason=start events=0 holes=0 gaps=0 refused=0 rows=40 since=1 until=2" 2
-  { printf '# J-b evidence (fixture)\n\n'; arm_line 9301 2026-12-08T09:00:00Z 2026-12-08T09:06:00Z FAIL; arm_line 9311 2026-12-08T10:00:00Z 2026-12-08T10:06:00Z PASS; } > "$(EVID)"
-  jlog_for 2026-12-08T08:59:00Z "EVENT 2026-12-08T09:03:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1 event=accept src=10.0.1.11 key_fp=SHA256:FixtureFingerprintFixtureFingerprintFixture pid=7
+  { printf '# J-b evidence (fixture)\n\n'; arm_line 9401 2026-12-08T09:00:00Z 2026-12-08T09:06:00Z FAIL; arm_line 9311 2026-12-08T10:00:00Z 2026-12-08T10:06:00Z PASS; } > "$(EVID)"
+  jlog_for 2026-12-08T08:59:00Z "EVENT 2026-12-08T09:03:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1 event=accept src=10.0.1.11 key_fp=$CIFP pid=7
 EVENT 2026-12-08T10:02:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=2 event=accept src=10.0.1.11 key_fp=$CIFP pid=8
 EVENT 2026-12-08T10:03:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=3 event=open dst=10.0.1.12:22
 SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=none events=3 holes=0 gaps=0 refused=0 rows=90 since=1 until=2" 4
@@ -331,7 +371,7 @@ base_jb2_merge() {
   fx "$A/jobs/7302/logs" '2026-12-09T10:05:00.0000000Z SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict=PASS targets=3 ok=3'
   fx "$A/runs/9301/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7301,"name":"probe","conclusion":"success","steps":[]}]}'
   fx "$A/jobs/7301/logs" "$ARM_PASS"
-  fx "$A/workflows/scheduled-terraform-drift.yml/runs?status=completed&per_page=1" "{\"workflow_runs\":[$(run_obj 9401 completed success 5d1 2026-12-10T06:00:00Z 2026-12-10T06:10:00Z)]}"
+  fx "$A/workflows/scheduled-terraform-drift.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9401 completed success 5d1 2026-12-10T06:00:00Z 2026-12-10T06:10:00Z)]}"
   fx "repos/$R/issues?labels=infra-drift&state=open&per_page=10" '[]'
   dr2_fixtures
   printf -- '--jb2-pr\n600\n--jc-pr\n601\n--since\n2026-12-09T20:00:00Z\n' > "$FX/args"
@@ -351,6 +391,15 @@ base_post_flip() {
   fx "$A/jobs/7601/logs" '2026-12-10T10:44:00.0000000Z SOLEUR_JUMP_DIAL v=1 holder=bastion verdict=PASS targets=4 ok=4'
   printf -- '--jb2-pr\n600\n--jc-pr\n601\n' > "$FX/args"
 }
+IVR="$A/workflows/infra-validation.yml/runs?branch=main&event=push&status=completed&per_page=20"
+r11_fixtures() { # <sha>: a pr_duplicate run (legs skipped) newer than a run whose leg 1 ran bastion.test.sh
+  fx "$IVR" "{\"workflow_runs\":[$(run_obj 9711 completed success "$1" 2026-12-10T11:30:00Z 2026-12-10T11:40:00Z),$(run_obj 9702 completed success "$1" 2026-12-10T11:00:00Z 2026-12-10T11:25:00Z)]}"
+  fx "$A/runs/9711/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7711,"name":"deploy-script-tests (1/4)","conclusion":"skipped","steps":[]}]}'
+  fx "$A/runs/9702/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7721,"name":"deploy-script-tests (1/4)","conclusion":"success","steps":[]},{"id":7722,"name":"deploy-script-tests (2/4)","conclusion":"success","steps":[]},{"id":7723,"name":"validate","conclusion":"success","steps":[]}]}'
+  fx "$A/jobs/7721/logs" '2026-12-10T11:10:00.0000000Z PASS apps/web-platform/infra/bastion-runcmd.test.sh
+2026-12-10T11:11:00.0000000Z PASS apps/web-platform/infra/bastion.test.sh'
+  fx "$A/jobs/7722/logs" '2026-12-10T11:10:00.0000000Z PASS apps/web-platform/infra/other.test.sh'
+}
 base_later_act() {
   new_fx base.later-act; bpre1_fixtures
   HB_UP soleur-bastion-prd > "$FX/hb_soleur-bastion-prd"
@@ -359,9 +408,9 @@ base_later_act() {
   fx "repos/$R/compare/main...eeee" '{"status":"ahead","ahead_by":1,"behind_by":0}'
   printf 'EVENT 2026-12-10T11:00:00Z SOLEUR_BASTION_JUMP v=1 role=bastion event=accept\nSOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=none events=1 holes=0 gaps=0 refused=0 rows=9 since=1 until=2\n' > "$FX/jlog"; echo 4 > "$FX/jlog.rc"
   printf 'name: fixture keeper\non:\n  push:\n    branches: [main]\njobs:\n  k:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo keep\n' > "$FX/root/.github/workflows/jump-drain-keeper.yml"
-  fx "$A/workflows/jump-drain-keeper.yml/runs?status=completed&per_page=1" "{\"workflow_runs\":[$(run_obj 9701 completed success 5f1 2026-12-10T11:00:00Z 2026-12-10T11:02:00Z)]}"
+  fx "$A/workflows/jump-drain-keeper.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9701 completed success 5f1 2026-12-10T11:00:00Z 2026-12-10T11:02:00Z)]}"
   printf 'echo "JUMP"\nh="$(jump_holder_committed "$ROOT")"\n' > "$FX/root/apps/web-platform/infra/bastion.test.sh"
-  fx "$A/workflows/validate-vector-config.yml/runs?branch=main&status=completed&per_page=1" "{\"workflow_runs\":[$(run_obj 9702 completed success 5f1 2026-12-10T11:00:00Z 2026-12-10T11:05:00Z)]}"
+  r11_fixtures "$R11C"
   printf -- '--jc-pr\n601\n' > "$FX/args"
 }
 
@@ -370,6 +419,7 @@ run_sut() { # [args]: OUT, RC (stderr to $FX/err)
   local e=(PATH="$STUB:/usr/bin:/bin" HOME="$WORK" JFP_TEST=1 JFP_ROOT="$FX/root" JFP_NOW="$NOW" JFP_FX="$FX")
   [[ -f "$FX/no_bs_token" ]] || e+=(BS_TOKEN=fixture-token-not-a-secret)
   [[ -f "$FX/no_bsq" ]] || e+=(BETTERSTACK_QUERY_HOST=fixture.invalid BETTERSTACK_QUERY_USERNAME=fixture BETTERSTACK_QUERY_PASSWORD=fixture-pw)
+  sync_root
   OUT="$(env -i "${e[@]}" "$BASH" "$SUT" "$@" 2> "$FX/err")"; RC=$?
 }
 act_run() { local a=(); [[ -f "$FX/args" ]] && mapfile -t a < "$FX/args"; run_sut --act "$1" "${a[@]}"; }
@@ -383,7 +433,7 @@ GRAMMAR="^SOLEUR_JUMP_PREFLIGHT v=1 act=($ACTS) (item=[a-z0-9_]+ result=(ok|bad|
 grammar_ok() { # every stdout line matches, the verdict line is last and once
   [[ -n "$OUT" ]] || return 1
   ! grep -vqE "$GRAMMAR" <<< "$OUT" || return 1
-  [[ "$(grep -cE '^SOLEUR_JUMP_PREFLIGHT v=1 act=[a-z0-9-]+ verdict=' <<< "$OUT")" == 1 ]] && tail -n 1 <<< "$OUT" | grep -qE '^SOLEUR_JUMP_PREFLIGHT v=1 act=[a-z0-9-]+ verdict=(GO|STOP) '
+  [[ "$(grep -cE '^SOLEUR_JUMP_PREFLIGHT v=1 act=[a-z0-9-]+ verdict=' <<< "$OUT")" == 1 ]] && grep -qE '^SOLEUR_JUMP_PREFLIGHT v=1 act=[a-z0-9-]+ verdict=(GO|STOP) ' <<< "$(tail -n 1 <<< "$OUT")"
 }
 fresh() { local b="$WORK/fx.base.$1"; FX="$WORK/fx.row"; rm -rf "$FX"; cp -a "$b" "$FX"; assert_fixture_dir "$FX"; : > "$FX/calls"; rm -f "$FX/refused"; }
 # <act> <item> <want result> <label> <mutation...>: the item reads as wanted, and the act cannot GO
@@ -433,15 +483,15 @@ m_reh_open() { reh_std 10800 A no; }
 m_reh_6days() { reh_reset; series 50 8640; reh_flush; }
 m_reh_noarch() { reh_std 10800 F; }
 m_ssh_skipped() { fx "$A/runs/9001/jobs?filter=latest&per_page=100" "$(jq -c '.jobs[0].steps[1].conclusion = "skipped"' <<< "$JOBS_OK")"; }
-m_release_red() { fx "$A/workflows/web-platform-release.yml/runs?branch=main&event=push&status=completed&per_page=1" "{\"workflow_runs\":[$(run_obj 9002 completed failure 5a5a 2026-12-10T09:00:00Z 2026-12-10T09:30:00Z)]}"; }
+m_release_red() { fx "$A/workflows/web-platform-release.yml/runs?branch=main&event=push&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9002 completed failure 5a5a 2026-12-10T09:00:00Z 2026-12-10T09:30:00Z)]}"; }
 m_hb_paused() { printf 'name=soleur-bastion-prd id=101 paused=true status=paused period=60 grace=480\n' > "$FX/hb_soleur-bastion-prd"; }
 m_revert_red() { fx pr_501 "$(pr_obj 501 OPEN feat-jb1 revert-jb1 bbbb null null "$RED")"; }
 m_revert_pending() { fx pr_501 "$(pr_obj 501 OPEN feat-jb1 revert-jb1 bbbb null null "$PENDING")"; }
 m_runs_err() { fxrc "$A/workflows/infra-validation.yml/runs?per_page=100"; }
 m_log_err() { fxrc "$A/jobs/50003/logs"; }
 m_jobs_empty() { fx "$A/runs/1003/jobs?filter=all&per_page=100" ''; }
-m_apply_err() { fxrc "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&status=completed&per_page=1"; }
-m_apply_none() { fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&status=completed&per_page=1" '{"workflow_runs":[]}'; }
+m_apply_err() { fxrc "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&status=completed&per_page=20"; }
+m_apply_none() { fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&status=completed&per_page=20" '{"workflow_runs":[]}'; }
 m_no_token() { touch "$FX/no_bs_token"; }
 m_hb_err() { echo 1 > "$FX/hb_soleur-bastion-prd.rc"; }
 m_hb_garbage() { echo 'something else' > "$FX/hb_soleur-bastion-prd"; }
@@ -578,7 +628,7 @@ m_13116_merged() { fx graphql_13116 '{"data":{"repository":{"issueOrPullRequest"
 m_arm_fail() { fx "$A/jobs/7301/logs" '2026-12-08T10:05:00.0000000Z SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=FAIL reason=bastion_refused hops=3 targets=3 ok=0'; }
 m_arm_none() { fx "$A/workflows/jump-dial-probe.yml/runs?event=workflow_dispatch&branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9302 completed success 5c2 2026-12-09T10:00:00Z 2026-12-09T10:06:00Z)]}"; }
 m_jb2_red() { fx pr_600 "$(pr_obj 600 OPEN main feat-jb2 dddd null null "$RED")"; }
-m_drift_red() { fx "$A/workflows/scheduled-terraform-drift.yml/runs?status=completed&per_page=1" "{\"workflow_runs\":[$(run_obj 9401 completed failure 5d1 2026-12-10T06:00:00Z 2026-12-10T06:10:00Z)]}"; }
+m_drift_red() { fx "$A/workflows/scheduled-terraform-drift.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9401 completed failure 5d1 2026-12-10T06:00:00Z 2026-12-10T06:10:00Z)]}"; }
 m_drift_issue() { fx "repos/$R/issues?labels=infra-drift&state=open&per_page=10" '[{"number":77}]'; }
 m_drift_err() { fxrc "repos/$R/issues?labels=infra-drift&state=open&per_page=10"; }
 m_c2_uncalled() { sed -i '/ci_key_rotation_gate/d' "$FX/root/.github/workflows/apply-web-platform-infra.yml"; }
@@ -677,18 +727,18 @@ NOW="${NOW_SAVE:-$NOW}"
 echo "=== later-act: each item bad, each item unreadable ==="
 m_jlog_stale() { printf 'SOLEUR_JUMP_LOG_VERDICT outcome=not-flowing reason=stale events=0 holes=0 gaps=0 refused=0 rows=3 since=1 until=2\n' > "$FX/jlog"; echo 2 > "$FX/jlog.rc"; }
 m_jlog_noverdict() { printf 'SOLEUR_JUMP_LOG_VERDICT outcome=no-verdict reason=query-failed\n' > "$FX/jlog"; echo 3 > "$FX/jlog.rc"; }
-m_keeper_red() { fx "$A/workflows/jump-drain-keeper.yml/runs?status=completed&per_page=1" "{\"workflow_runs\":[$(run_obj 9701 completed failure 5f1 2026-12-10T11:00:00Z 2026-12-10T11:02:00Z)]}"; }
+m_keeper_red() { fx "$A/workflows/jump-drain-keeper.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9701 completed failure 5f1 2026-12-10T11:00:00Z 2026-12-10T11:02:00Z)]}"; }
 m_keeper_absent() { rm -f "$FX/root/.github/workflows/jump-drain-keeper.yml"; }
-m_keeper_err() { fxrc "$A/workflows/jump-drain-keeper.yml/runs?status=completed&per_page=1"; }
-m_r11_red() { fx "$A/workflows/validate-vector-config.yml/runs?branch=main&status=completed&per_page=1" "{\"workflow_runs\":[$(run_obj 9702 completed failure 5f1 2026-12-10T11:00:00Z 2026-12-10T11:05:00Z)]}"; }
-m_r11_absent() { printf 'echo "JUMP"\n' > "$FX/root/apps/web-platform/infra/bastion.test.sh"; }
+m_keeper_err() { fxrc "$A/workflows/jump-drain-keeper.yml/runs?branch=main&status=completed&per_page=20"; }
+m_r11_red() { fx "$A/jobs/7721/logs" '2026-12-10T11:11:00.0000000Z RED  apps/web-platform/infra/bastion.test.sh'; }
+m_r11_absent() { r11_fixtures "$R11N"; }
 m_jc_err() { fxrc pr_601; }
 row later-act jc_green bad "J-c is behind main" m_jc_behind
 row later-act jlog_flowing bad "J-log is stale" m_jlog_stale
 row later-act b_pre_4c bad "the monitor is paused" m_hb_paused
 row later-act r12_tunnel_write bad "the tunnel write failed" m_tunnel_red
 row later-act keeper_green bad "the keeper's latest run is red" m_keeper_red
-row later-act r11_lock_row bad "the row's workflow is red on main" m_r11_red
+row later-act r11_lock_row bad "bastion.test.sh is RED in infra-validation's deploy-script-tests on main" m_r11_red
 row later-act jc_green unverified "the J-c read fails" m_jc_err
 row later-act jlog_flowing unverified "the reader returns no verdict" m_jlog_noverdict
 row later-act jlog_flowing unverified "no Better Stack query credentials" m_no_bsq
@@ -698,7 +748,7 @@ row later-act keeper_green unverified "the keeper workflow does not exist yet" m
 row later-act keeper_green unverified "the keeper runs read fails" m_keeper_err
 row later-act r11_lock_row unverified "the R11 freeze row does not exist yet" m_r11_absent
 
-echo "=== the revert's patch-id (git patch-id --stable) ==="
+echo "=== the revert's patch-id (git patch-id --verbatim) ==="
 m_rev_same() { fx prdiff_501 "$FWD_DIFF"; }
 m_rev_other() { fx prdiff_501 "${REV_DIFF/+keep/+kept}"; }
 m_prdiff_err() { fxrc "prdiff_$1"; }
@@ -714,16 +764,16 @@ row jb1-merge revert_branch_green unverified "the commits are not in the local c
 row jb1-merge revert_branch_green unverified "the local pair does not reproduce J-b1's PR diff" m_witness_off
 row jb1-merge revert_branch_green unverified "--jb1-pr missing (no diff to invert)" m_drop_flag jb1-pr
 row jb1-dispatch revert_on_main_green bad "the revert's diff is not git revert of the squash" m_rev_other
-ok "jb1-dispatch: a patch-id mismatch names the context false STOP (rebuild the revert on main)" "$(evid revert_on_main_green | grep -q 'rebuild the revert on main'; echo $?)"
+ok "jb1-dispatch: a patch-id mismatch names the context false STOP (rebuild the revert on main)" "$(grep -q 'rebuild the revert on main' <<< "$(evid revert_on_main_green)"; echo $?)"
 row jb1-dispatch revert_on_main_green bad "the revert's diff is J-b1's own diff" m_rev_same
 row jb1-dispatch revert_on_main_green unverified "the squash is not in the local clone" m_no_clone
 row jb1-dispatch revert_on_main_green unverified "the revert's diff read fails" m_prdiff_err 501
 fresh jb1-merge; fx pr_500 "$(pr_obj 500 MERGED main feat-jb1 "$JB1H" "$MERGED_AT" "$SQ" "$GREEN")"; fxrc prdiff_500; fxrc "repos/$R/compare/main...$JB1H"; act_run jb1-merge
 eq "jb1-merge: once J-b1 is merged the squash is reverted (no PR diff or merge base read)" "$(res revert_branch_green)" "ok"
 fresh jb1-merge; act_run jb1-merge
-ok "jb1-merge: the evidence names the patch-id" "$(evid revert_branch_green | grep -qE 'patch_id=[0-9a-f]{12}'; echo $?)"
+ok "jb1-merge: the evidence names the patch-id" "$(grep -qE 'patch_id=[0-9a-f]{12}' <<< "$(evid revert_branch_green)"; echo $?)"
 
-echo "=== staleness_tuple and dr2 (jb-evidence.md JB_ARM_RUN lines) ==="
+echo "=== staleness_tuple and dr2 (jump-flip-evidence.md JB_ARM_RUN lines at J-b2's head) ==="
 m_ev_missing() { rm -f "$(EVID)"; }
 m_ev_nolines() { printf '# J-b evidence\nnothing recorded yet\n' > "$(EVID)"; }
 m_ev_old_grammar() { arm_line 9312 2026-12-08T10:10:00Z 2026-12-08T10:12:00Z FAIL | sed 's/ git_data_fp=.*//' >> "$(EVID)"; }
@@ -736,17 +786,17 @@ m_probe_log_noline() { fx runlog_9321 "probe	Read the git-data host-key pin (pin
 m_gd_moved() { fx runlog_9321 "${PROBE_LOG/GitDataHostKeyPin/GitDataHostKeyNew}"; }
 m_no_pass_accept() { local k; k="$FX/jlog_$(printf '%s' 2026-12-08T08:59:00Z | tr -c '0-9' '_')"; grep -v 'T10:02:00Z' "$k" > "$k.t"; mv "$k.t" "$k"; }
 m_ci_other() { local k; k="$FX/jlog_$(printf '%s' 2026-12-08T08:59:00Z | tr -c '0-9' '_')"; sed -i "/T10:02:00Z/s/key_fp=[^ ]*/key_fp=SHA256:AnotherCiKeyFixtureAnotherCiKeyFixtureAnoth/" "$k"; }
-m_ci_recorded_other() { { arm_line 9301 2026-12-08T09:00:00Z 2026-12-08T09:06:00Z FAIL; arm_line 9311 2026-12-08T10:00:00Z 2026-12-08T10:06:00Z PASS 4242 "$BOOT" "$GDFP" SHA256:AnotherCiKeyFixtureAnotherCiKeyFixtureAnoth; } > "$(EVID)"; }
+m_ci_recorded_other() { { arm_line 9401 2026-12-08T09:00:00Z 2026-12-08T09:06:00Z FAIL; arm_line 9311 2026-12-08T10:00:00Z 2026-12-08T10:06:00Z PASS 4242 "$BOOT" "$GDFP" SHA256:AnotherCiKeyFixtureAnotherCiKeyFixtureAnoth; } > "$(EVID)"; }
 m_ev_malformed() { printf 'JB_ARM_RUN v=1 run_id=9311 started_at=2026-12-08T10:00:00Z verdict=PASS\n' >> "$(EVID)"; }
-m_ev_failonly() { { arm_line 9301 2026-12-08T09:00:00Z 2026-12-08T09:06:00Z FAIL; } > "$(EVID)"; }
+m_ev_failonly() { { arm_line 9401 2026-12-08T09:00:00Z 2026-12-08T09:06:00Z FAIL; } > "$(EVID)"; }
 m_ev_old() { { arm_line 9311 2026-12-03T10:00:00Z 2026-12-03T10:06:00Z PASS; } > "$(EVID)"; jlog_for 2026-12-03T09:59:00Z "$(cat "$FX/jlog_$(printf '%s' 2026-12-08T08:59:00Z | tr -c '0-9' '_')")" 4; }
 m_lock_moved() { printf 'jump_targets 10.0.1.12 10.0.1.13 10.0.1.14\n' >> "$FX/root/apps/web-platform/infra/bastion-jump-inputs.lock"; }
 m_pin_moved() { printf 'ssh-ed25519 AAAAC3NzaAnotherFixtureKeyNotReal\n' > "$FX/root/apps/web-platform/infra/bastion-ssh-host-key.pub"; }
 m_w2_moved() { printf 'ecdsa-sha2-nistp256 AAAAE2VjAnotherWeb2KeyNotReal\n' > "$FX/root/apps/web-platform/infra/web-2-ssh-host-key.pub"; }
-m_replaced() { { arm_line 9301 2026-12-08T09:00:00Z 2026-12-08T09:06:00Z FAIL 4141; arm_line 9311 2026-12-08T10:00:00Z 2026-12-08T10:06:00Z PASS 4141; } > "$(EVID)"; }
-m_reboot() { { arm_line 9301 2026-12-08T09:00:00Z 2026-12-08T09:06:00Z FAIL 4242 ffffffffffffffffffffffffffffffff; arm_line 9311 2026-12-08T10:00:00Z 2026-12-08T10:06:00Z PASS 4242 ffffffffffffffffffffffffffffffff; } > "$(EVID)"; }
-m_no_ready() { fx "$A/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&status=completed&per_page=30" "{\"workflow_runs\":[$(run_obj 9902 completed success 5r2 2026-12-07T12:00:00Z 2026-12-07T12:10:00Z)]}"; }
-m_ready_err() { fxrc "$A/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&status=completed&per_page=30"; }
+m_replaced() { { arm_line 9401 2026-12-08T09:00:00Z 2026-12-08T09:06:00Z FAIL 4141; arm_line 9311 2026-12-08T10:00:00Z 2026-12-08T10:06:00Z PASS 4141; } > "$(EVID)"; }
+m_reboot() { { arm_line 9401 2026-12-08T09:00:00Z 2026-12-08T09:06:00Z FAIL 4242 ffffffffffffffffffffffffffffffff; arm_line 9311 2026-12-08T10:00:00Z 2026-12-08T10:06:00Z PASS 4242 ffffffffffffffffffffffffffffffff; } > "$(EVID)"; }
+m_no_ready() { fx "$A/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&status=completed&per_page=100" "{\"workflow_runs\":[$(run_obj 9902 completed success 5r2 2026-12-07T12:00:00Z 2026-12-07T12:10:00Z)]}"; }
+m_ready_err() { fxrc "$A/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&status=completed&per_page=100"; }
 m_ready_log_err() { fxrc "$A/jobs/7901/logs"; }
 m_no_start() { jlog_for 2026-12-07T09:00:00Z 'SOLEUR_JUMP_LOG_VERDICT outcome=no-jump-use reason=none events=0 holes=0 gaps=0 refused=0 rows=40 since=1 until=2' 0; }
 m_event_outside() { jlog_for 2026-12-08T08:59:00Z "EVENT 2026-12-08T09:03:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1 event=accept src=10.0.1.11 key_fp=SHA256:FixtureFingerprintFixtureFingerprintFixture pid=7
@@ -755,7 +805,7 @@ SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=none events=2 holes=0 gaps=0 ref
 m_no_use() { jlog_for 2026-12-08T08:59:00Z 'SOLEUR_JUMP_LOG_VERDICT outcome=no-jump-use reason=none events=0 holes=0 gaps=0 refused=0 rows=90 since=1 until=2' 0; }
 m_log_gap() { jlog_for 2026-12-08T08:59:00Z 'SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=gap events=2 holes=0 gaps=1 refused=0 rows=90 since=1 until=2' 2; }
 m_arm_recent() { NOW_SAVE="$NOW"; NOW="$(ep 2026-12-08T10:30:00Z)"; }
-row jb2-merge staleness_tuple unverified "jb-evidence.md does not exist" m_ev_missing
+row jb2-merge staleness_tuple unverified "jump-flip-evidence.md does not exist" m_ev_missing
 row jb2-merge staleness_tuple unverified "no JB_ARM_RUN line" m_ev_nolines
 row jb2-merge staleness_tuple unverified "a malformed JB_ARM_RUN line" m_ev_malformed
 row jb2-merge staleness_tuple unverified "a line in the old grammar (no git_data_fp, ci_ssh_fp)" m_ev_old_grammar
@@ -767,7 +817,7 @@ row jb2-merge staleness_tuple unverified "the probe log read fails" m_probe_log_
 row jb2-merge staleness_tuple unverified "the probe log has no git_data_pin line" m_probe_log_noline
 row jb2-merge staleness_tuple bad "the git-data pin changed since the arm run" m_gd_moved
 fresh jb2-merge; act_run jb2-merge
-ok "staleness_tuple: the ok evidence says a ci_ssh rotation is refused at apply by C2 (ci_key_rotation_gate)" "$(evid staleness_tuple | grep -q 'C2 ci_key_rotation_gate'; echo $?)"
+ok "staleness_tuple: the ok evidence says a ci_ssh rotation is refused at apply by C2 (ci_key_rotation_gate)" "$(grep -q 'C2 ci_key_rotation_gate' <<< "$(evid staleness_tuple)"; echo $?)"
 ok "staleness_tuple: the probe log is read with gh run view --log" "$(grep -qx 'run view 9321 --repo jikig-ai/soleur --log' "$FX/calls"; echo $?)"
 row jb2-merge staleness_tuple unverified "no Better Stack query credentials (the live boot_id is a J-log read)" m_no_bsq
 row jb2-merge staleness_tuple unverified "no READY replace run found" m_no_ready
@@ -781,7 +831,7 @@ row jb2-merge staleness_tuple bad "the bastion pin changed" m_pin_moved
 row jb2-merge staleness_tuple bad "the web-2 pin changed" m_w2_moved
 row jb2-merge staleness_tuple bad "the bastion was replaced since (server id)" m_replaced
 row jb2-merge staleness_tuple bad "the bastion rebooted since (boot_id)" m_reboot
-row jb2-merge dr2 unverified "jb-evidence.md does not exist" m_ev_missing
+row jb2-merge dr2 unverified "jump-flip-evidence.md does not exist" m_ev_missing
 row jb2-merge dr2 unverified "a malformed JB_ARM_RUN line" m_ev_malformed
 row jb2-merge dr2 unverified "a line in the old grammar (no git_data_fp, ci_ssh_fp)" m_ev_old_grammar
 row jb2-merge dr2 unverified "no accept line inside the newest PASS window" m_no_pass_accept
@@ -920,8 +970,242 @@ printf 'on: [push\n' > "$EMPTY/broken.yml"
 f7 --workflows-dir "$EMPTY" > /dev/null; RC=$?
 ok "an unparseable workflow fails the derivation (non-zero)" "$([[ "$RC" -ne 0 ]]; echo $?)"
 
+
+echo "=== review rows (PR #13763): newest-verdict, provenance, boundary and fixture-shape ==="
+PR_RUNS="$A/workflows/jump-dial-probe.yml/runs?event=workflow_dispatch&branch=main&status=completed&per_page=20"
+R9301="$(run_obj 9301 completed success 5c1 2026-12-08T10:00:00Z 2026-12-08T10:06:00Z)"; R9302="$(run_obj 9302 completed success 5c2 2026-12-09T10:00:00Z 2026-12-09T10:06:00Z)"
+x_newer_arm() { # <conclusion> <log body>: a run 9303 newer than the PASS run 9301
+  fx "$PR_RUNS" "{\"workflow_runs\":[$R9301,$R9302,$(run_obj 9303 completed "$1" 5c3 2026-12-09T12:00:00Z 2026-12-09T12:06:00Z)]}"
+  fx "$A/runs/9303/jobs?filter=latest&per_page=100" "{\"jobs\":[{\"id\":7303,\"name\":\"probe\",\"conclusion\":\"$1\",\"steps\":[]}]}"
+  fx "$A/jobs/7303/logs" "$2"
+}
+fresh jb2-merge; x_newer_arm failure '2026-12-09T12:05:00.0000000Z SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=FAIL reason=holder_not_web_1 hops=0 targets=0 ok=0'; act_run jb2-merge
+eq "X1 arm_pass: a newer FAIL reason=holder_not_web_1 (a word with a digit) is read, not skipped for the older PASS" "$(res arm_pass)" "bad"
+RH_REASONS_LIVE="$(sed -n 's/^RH_REASONS="\(.*\)"$/\1/p' "$REPO_ROOT/apps/web-platform/infra/scripts/jump-dial-probe.sh")"
+ok "X1b fixture: the probe's closed reason set is readable" "$([[ "$RH_REASONS_LIVE" == *holder_not_web_1* ]]; echo $?)"
+for rr in $RH_REASONS_LIVE; do
+  [[ "$rr" == ok ]] && continue
+  fresh jb2-merge; x_newer_arm failure "2026-12-09T12:05:00.0000000Z SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=FAIL reason=$rr hops=0 targets=0 ok=0"; act_run jb2-merge
+  eq "X1c arm_pass: a newer FAIL reason=$rr (every word in the probe's RH_REASONS) is read" "$(res arm_pass)" "bad"
+done
+fresh jb2-merge; x_newer_arm failure '2026-12-09T12:05:00.0000000Z SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=FAIL reason=bastion_refused hops=3 targets=3 ok=0'; act_run jb2-merge
+eq "X2 arm_pass: the NEWEST rehearsal verdict decides (older PASS, newer FAIL)" "$(res arm_pass)" "bad"
+fresh jb2-merge; x_newer_arm failure '2026-12-09T12:05:00.0000000Z ##[error]Process completed with exit code 5.'; act_run jb2-merge
+eq "X2b arm_pass: a newer red run with no verdict line is not skipped for the older PASS" "$(res arm_pass)" "unverified"
+fresh jb2-merge; x_newer_arm failure '2026-12-09T12:05:00.0000000Z SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=PASS reason=ok hops=3 targets=3 ok=3'; act_run jb2-merge
+eq "X2c arm_pass: a PASS line in a red run is not a PASS" "$(res arm_pass)" "bad"
+fresh jb2-merge; x_newer_arm success '2026-12-09T12:04:00.0000000Z   HEAD_MSG: SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=PASS reason=ok hops=3 targets=3 ok=3'
+fx "$A/jobs/7301/logs" '2026-12-08T10:05:00.0000000Z SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=FAIL reason=bastion_refused hops=3 targets=3 ok=0'; act_run jb2-merge
+eq "X2d arm_pass: an indented free-text echo of a PASS line is not a verdict (the real FAIL decides)" "$(res arm_pass)" "bad"
+fresh jb2-merge; fx "$PR_RUNS" "{\"workflow_runs\":[$(run_obj 9301 completed success 5c1 2026-12-02T10:00:00Z 2026-12-02T10:06:00Z)]}"; act_run jb2-merge
+eq "X3 arm_pass: a PASS created 8 days ago is not in the last 7 days" "$(res arm_pass)" "unverified"
+fresh jb2-merge; { printf '# x\n'; arm_line 9311 2026-12-08T10:00:00Z 2026-12-08T10:06:00Z PASS; arm_line 9305 2026-12-08T07:00:00Z 2026-12-08T07:06:00Z PASS 4141; } > "$(EVID)"; act_run jb2-merge
+eq "X4 staleness_tuple: the newest PASS by completed_at is read (an older PASS on another server listed last)" "$(res staleness_tuple)" "ok"
+x_replace_newest() { # <log body>: a newer failed bastion replace 9903
+  fx "$A/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&status=completed&per_page=100" "{\"workflow_runs\":[$(run_obj 9901 completed success 5r1 2026-12-07T09:00:00Z 2026-12-07T09:25:00Z),$(run_obj 9902 completed success 5r2 2026-12-07T12:00:00Z 2026-12-07T12:10:00Z),$(run_obj 9903 completed failure 5r3 2026-12-07T15:00:00Z 2026-12-07T15:30:00Z)]}"
+  fx "$A/runs/9903/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7903,"name":"bastion_host_replace / bastion_host_replace","conclusion":"failure","steps":[]}]}'
+  fx "$A/jobs/7903/logs" "$1"
+  jlog_for 2026-12-07T15:00:00Z "WARN 2026-12-07T15:12:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1 event=start cursor=fresh
+SOLEUR_JUMP_LOG_VERDICT outcome=no-jump-use reason=start events=0 holes=0 gaps=0 refused=0 rows=40 since=1 until=2" 2
+}
+fresh jb2-merge; x_replace_newest '2026-12-07T15:20:00.0000000Z ##[error]bastion-boot-verify: the Hetzner server lookup failed (HTTP 500, or no servers array in the answer).'; act_run jb2-merge
+eq "X5 staleness_tuple: the newest bastion replace whose boot-verify did not report READY is bad" "$(res staleness_tuple)" "bad"
+fresh jb2-merge; x_replace_newest '2026-12-07T15:19:00.0000000Z   REASON: bastion-boot-verify: READY x ##[notice]server 4242, fingerprint y
+2026-12-07T15:20:00.0000000Z ##[error]bastion-boot-verify: the Hetzner server lookup failed (HTTP 500, or no servers array in the answer).'; act_run jb2-merge
+eq "X5b staleness_tuple: a dispatch reason echoing READY and a server notice does not make a failed replace READY" "$(res staleness_tuple)" "bad"
+fresh jb2-merge; k="$FX/jlog_$(printf '%s' 2026-12-08T08:59:00Z | tr -c '0-9' '_')"; sed -i -e 's/2026-12-08T09:03:00Z/2026-12-08T09:00:00Z/' -e 's/2026-12-08T10:02:00Z/2026-12-08T10:06:00Z/' "$k"; act_run jb2-merge
+eq "X6 dr2: EVENTs exactly at started_at and completed_at are inside the window" "$(res dr2)" "ok"
+fresh jb2-merge; k="$FX/jlog_$(printf '%s' 2026-12-08T08:59:00Z | tr -c '0-9' '_')"; sed -i -e 's/2026-12-08T09:03:00Z/2026-12-08T09:06:01Z/' "$k"; act_run jb2-merge
+eq "X6b dr2: an EVENT one second after a window's completed_at is outside it" "$(res dr2)" "bad"
+for s in requested queued pending; do
+  fresh jb1-dispatch; fx "$A/workflows/jump-dial-probe.yml/runs?status=$s&per_page=1" '{"total_count":1,"workflow_runs":[{"id":1}]}'; act_run jb1-dispatch
+  eq "X7 f7_no_inflight: a $s F7 run is in flight" "$(res f7_no_inflight)" "bad"
+done
+x_reh_tail() { local L; reh_reset; series 47 12600; EXLIST=disp; ex $((BASE + 47 * 12600)) G; EXLIST=iv; L=$((BASE + 47 * 12600 + 600)); "$@"; reh_flush; }
+x_mixed() { ex $((L + 60)) A; EXEV=pull_request EXBR=feat-y ex $((L + 120)) F; ex $((L + 10800)) G; }
+x_single() { ex $((L + 60)) A; ex $((L + 10800)) G; }
+fresh jb1-merge; x_reh_tail x_mixed; act_run jb1-merge
+eq "X8 outage_episode: an episode with a red that does not log the archive probe is not an archive outage" "$(res outage_episode)" "bad"
+fresh jb1-merge; x_reh_tail x_single; act_run jb1-merge
+eq "X9 outage_episode: one isolated archive red is not an episode" "$(res outage_episode)" "bad"
+fresh jb1-merge; fx "$A/workflows/infra-validation.yml/runs?per_page=100" "$(jq -c '.workflow_runs |= map(.head_repository.full_name = "someone/fork")' "$FX/api/$(key "$A/workflows/infra-validation.yml/runs?per_page=100")")"
+fx "$A/workflows/apply-web-platform-infra.yml/runs?per_page=100&event=workflow_dispatch" '{"workflow_runs":[]}'; act_run jb1-merge
+eq "X9b base_check: runs from a fork are not this repo's rehearsals" "$(res base_check)" "unverified"
+fresh jb2-merge; fx "$PR_RUNS" "{\"workflow_runs\":[$R9302]}
+{\"workflow_runs\":[$R9301]}"; act_run jb2-merge
+eq "X11 arm_pass: a run on the second page of a paginated runs list is read" "$(res arm_pass)" "ok"
+fresh post-flip; fx pr_601 "$(pr_obj 601 OPEN feat-jb2 feat-jc eeee null null "$GREEN")"; act_run post-flip
+eq "X12 jc_green: J-c whose base is not main is bad" "$(res jc_green)" "bad"
+fresh post-flip-after; fx "$A/jobs/7601/logs" '2026-12-10T10:44:00.0000000Z SOLEUR_JUMP_DIAL v=1 holder=web-1 verdict=PASS targets=3 ok=3'; act_run post-flip-after
+eq "X13 uf_d: a PASS by holder web-1 is not UF-d" "$(res uf_d)" "bad"
+x_ufd_two() { # <newer conclusion> <newer log>
+  fx "$A/workflows/jump-dial-probe.yml/runs?event=workflow_dispatch&branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9600 completed success 5e3 2026-12-10T10:20:00Z 2026-12-10T10:25:00Z),$(run_obj 9601 completed "$1" 5e3 2026-12-10T10:40:00Z 2026-12-10T10:45:00Z)]}"
+  fx "$A/runs/9600/jobs?filter=latest&per_page=100" '{"jobs":[{"id":7600,"name":"probe","conclusion":"success","steps":[]}]}'
+  fx "$A/jobs/7600/logs" '2026-12-10T10:24:00.0000000Z SOLEUR_JUMP_DIAL v=1 holder=bastion verdict=PASS targets=4 ok=4'
+  fx "$A/runs/9601/jobs?filter=latest&per_page=100" "{\"jobs\":[{\"id\":7601,\"name\":\"probe\",\"conclusion\":\"$1\",\"steps\":[]}]}"
+  fx "$A/jobs/7601/logs" "$2"
+}
+fresh post-flip-after; x_ufd_two failure '2026-12-10T10:44:00.0000000Z SOLEUR_JUMP_DIAL v=1 holder=bastion verdict=FAIL targets=4 ok=3'; act_run post-flip-after
+eq "X14 uf_d: the newest probe verdict decides (older PASS, newer FAIL)" "$(res uf_d)" "bad"
+fresh post-flip-after; x_ufd_two failure '2026-12-10T10:44:00.0000000Z ##[error]Process completed with exit code 1.'; act_run post-flip-after
+eq "X14b uf_d: a newer red probe run with no verdict line since the flip is bad" "$(res uf_d)" "bad"
+fresh post-flip-after; fx "$A/workflows/jump-dial-probe.yml/runs?event=workflow_dispatch&branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9601 completed success 5e3 2026-12-10T11:40:00Z 2026-12-10T11:45:00Z)]}"
+fx "$A/jobs/7601/logs" '2026-12-10T11:20:01.0000000Z SOLEUR_JUMP_DIAL v=1 holder=bastion verdict=PASS targets=4 ok=4'; act_run post-flip-after
+eq "X14c uf_d: a PASS one second later than the during PASS + 1 h is stop trigger 4" "$(res uf_d)" "bad"
+ok "X14c uf_d: the evidence names stop trigger 4" "$(grep -q 'stop trigger 4' <<< "$(evid uf_d)"; echo $?)"
+fresh post-flip-after; fx "$A/workflows/jump-dial-probe.yml/runs?event=workflow_dispatch&branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9601 completed success 5e3 2026-12-10T11:15:00Z 2026-12-10T11:30:00Z)]}"
+fx "$A/jobs/7601/logs" '2026-12-10T11:20:00.0000000Z SOLEUR_JUMP_DIAL v=1 holder=bastion verdict=PASS targets=4 ok=4'; act_run post-flip-after
+eq "X14d uf_d: a PASS exactly at the during PASS + 1 h is in time" "$(res uf_d)" "ok"
+
+echo "=== review rows: the jump_up read ==="
+fresh jb1-dispatch; fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&per_page=50" "{\"workflow_runs\":[$(run_obj 9101 completed failure $SQ 2026-12-10T08:00:30Z 2026-12-10T08:40:00Z)]}"; act_run jb1-dispatch
+eq "N1 post_merge_push_apply: a red push-apply that printed jump_up reason=ok is bad (merge the revert)" "$(res post_merge_push_apply)" "bad"
+fresh jb1-dispatch; fx "$A/jobs/7101/logs" '2026-12-10T08:01:00.0000000Z   HEAD_MSG: jump_up attempt=1 reason=ok holder=web-1 jump_up_stderr=x
+2026-12-10T08:05:00.0000000Z jump_up attempt=6 reason=hostkey_mismatch holder=web-1 jump_up_stderr=x'; act_run jb1-dispatch
+eq "N2 post_merge_push_apply: an indented commit-message echo of reason=ok is not the bridge's line" "$(res post_merge_push_apply)" "bad"
+fresh post-flip; fx "$A/jobs/7502/logs" '2026-12-10T10:01:00.0000000Z jump_up attempt=1 reason=ok holder=bastion jump_up_stderr=x
+2026-12-10T10:20:00.0000000Z jump_up attempt=1 reason=ok holder=web-1 jump_up_stderr=x'; act_run post-flip
+eq "N3 during_read: two reason=ok lines naming different holders is not a single holder" "$(res during_read)" "bad"
+fresh jb1-dispatch; fx pr_500 "$(pr_obj 500 MERGED release feat-jb1 "$JB1H" "$MERGED_AT" $SQ "$GREEN")"; act_run jb1-dispatch
+eq "N4 jb1_merged: a J-b1 merged into a branch other than main is bad" "$(res jb1_merged)" "bad"
+
+echo "=== review rows: patch-id, run selection, pins, C2 ==="
+fresh jb1-merge; fx prdiff_501 "$(sed 's/^+b$/+b  /' <<< "$REV_DIFF")"; act_run jb1-merge
+ok "N5 fixture: the whitespace-only revert really differs from the true one" "$([[ "$(sed 's/^+b$/+b  /' <<< "$REV_DIFF")" != "$REV_DIFF" ]]; echo $?)"
+eq "N5 revert_branch_green: a revert that differs from the inverse only in whitespace is bad (--verbatim)" "$(res revert_branch_green)" "bad"
+fresh jb1-merge; fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9003 completed cancelled 5a5b 2026-12-10T10:00:00Z 2026-12-10T10:01:00Z),$(run_obj 9001 completed success 5a5a 2026-12-10T09:00:00Z 2026-12-10T09:40:00Z)]}"; act_run jb1-merge
+eq "N6 b_pre_1: a newer cancelled push-apply is skipped for the newest concluded one" "$(res b_pre_1)" "ok"
+ok "N6 b_pre_1: the evidence names the concluded run" "$(grep -q 'run=9001 ' <<< "$(evid b_pre_1)"; echo $?)"
+fresh jb2-merge; printf '# fixture pin, key removed\n' > "$FX/root/apps/web-platform/infra/bastion-ssh-host-key.pub"; act_run jb2-merge
+eq "N7 staleness_tuple: a pin file with no key line is unreadable, not the empty hash" "$(res staleness_tuple)" "unverified"
+fresh jb2-merge; printf 'name: x\non:\n  push:\njobs:\n  a:\n    runs-on: ubuntu-24.04\n    steps:\n      # ci_key_rotation_gate tfplan || exit 1\n      - run: echo nothing\n' > "$FX/root/.github/workflows/apply-web-platform-infra.yml"; act_run jb2-merge
+eq "N8 c2_refusal_cited: a comment naming the gate is not a call site" "$(res c2_refusal_cited)" "bad"
+fresh jb2-merge; fx "$A/workflows/scheduled-terraform-drift.yml/runs?branch=main&status=completed&per_page=20" "{\"workflow_runs\":[$(run_obj 9402 completed cancelled 5d2 2026-12-10T07:00:00Z 2026-12-10T07:01:00Z),$(run_obj 9401 completed success 5d1 2026-12-10T06:00:00Z 2026-12-10T06:10:00Z)]}"; act_run jb2-merge
+eq "N9 zero_drift: the drift read is main-only and skips a cancelled run" "$(res zero_drift)" "ok"
+ok "N9 zero_drift: the drift runs read is filtered to main" "$(grep -q 'scheduled-terraform-drift.yml/runs?branch=main&status=completed' "$FX/calls"; echo $?)"
+
+echo "=== review rows: timestamps and clock ==="
+fresh post-flip-after; fx "$A/workflows/apply-web-platform-infra.yml/runs?branch=main&event=push&per_page=50" "{\"workflow_runs\":[$(run_obj 9501 completed cancelled 5e2 2026-12-10T10:00:10Z 2026-12-10T10:01:00Z),$(run_obj 9502 completed success 5e3 2026-12-10T10:01:10Z 2026-12-10T16:30:00Z)]}"; act_run post-flip-after
+eq "N10 uf_a_after: a re-run that moves the during run's updated_at does not move the U5 window (the jump_up line's own time is read)" "$(res uf_a_after)" "ok"
+fresh post-flip; t="$(date -u -d "@$((NOW + 600))" '+%Y-%m-%d %H:%M:%S').000000"
+printf '{"dt":"%s","raw":"{\\"host_name\\":\\"soleur-web-platform\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n' "$t" >> "$FX/bsq_$(bsq_file 'agent_sessions_live=')"; act_run post-flip
+eq "N11 uf_c_during: a control row 10 minutes in the future (this clock behind) does not prove freshness" "$(res uf_c_during)" "unverified"
+
+
+echo "=== review rows: CTO rulings D3, D6, D8, D9, D10 ==="
+fresh jb1-merge; fx pr_501 "$(jq '.isDraft = true' <<< "$(pr_obj 501 OPEN feat-jb1 revert-jb1 bbbb null null "$GREEN")")"; act_run jb1-merge
+eq "D3 revert_branch_green: a draft revert PR is unverified (the full battery runs only once ready)" "$(res revert_branch_green)" "unverified"
+ok "D3 ... and the evidence names the owner's gh pr ready" "$(grep -q 'gh pr ready 501' <<< "$(evid revert_branch_green)"; echo $?)"
+fresh jb1-merge; fx pr_501 "$(pr_obj 501 OPEN feat-jb1 revert-jb1 bbbb null null '[{"__typename":"StatusContext","context":"cla","state":"SUCCESS"}]')"; act_run jb1-merge
+eq "D3 revert_branch_green: no test check at all is unverified" "$(res revert_branch_green)" "unverified"
+fresh jb2-merge; fx pr_600 "$(pr_obj 600 OPEN main feat-jb2 dddd null null "$RED")"; echo 'SOLEUR_CI_HEAD_VERDICT state=full-decided pr=600 sha=dddd run=9 reason=green-test' > "$FX/chv_600"; act_run jb2-merge
+eq "D3 guard2_green: a stale red test row whose CI head verdict is green-test reads ok" "$(res guard2_green)" "ok"
+fresh jb2-merge; fx pr_600 "$(pr_obj 600 OPEN main feat-jb2 dddd null null "$RED")"; echo 'SOLEUR_CI_HEAD_VERDICT state=pending-full pr=600 sha=dddd run=none reason=queued' > "$FX/chv_600"; act_run jb2-merge
+eq "D3 guard2_green: a red test row with an undecided CI head verdict is unverified" "$(res guard2_green)" "unverified"
+fresh jb2-merge; fx pr_600 "$(pr_obj 600 OPEN main feat-jb2 dddd null null '[{"__typename":"CheckRun","name":"test","status":"COMPLETED","conclusion":"SUCCESS"},{"__typename":"CheckRun","name":"lint","status":"COMPLETED","conclusion":"FAILURE"}]')"
+echo 'SOLEUR_CI_HEAD_VERDICT state=full-decided pr=600 sha=dddd run=9 reason=green-test' > "$FX/chv_600"; act_run jb2-merge
+eq "D3 guard2_green: a red check other than test is bad, whatever the CI head verdict" "$(res guard2_green)" "bad"
+m_ufb_one_nosess() { printf 'host=web-1 host_verdict=MARKERS_PRESENT markers=3\nhost=web-2 host_verdict=NO_SESSIONS markers=0\nverdict=MARKERS_PRESENT exit=0 since=x\n' > "$FX/ufb"; }
+m_ufb_one_host() { printf 'host=web-1 host_verdict=MARKERS_PRESENT markers=3\nverdict=MARKERS_PRESENT exit=0 since=x\n' > "$FX/ufb"; }
+m_ufb_web2_zero() { printf 'host=web-1 host_verdict=MARKERS_PRESENT markers=3\nhost=web-2 host_verdict=ZERO_MARKERS_WITH_SESSIONS markers=0\nverdict=MARKERS_PRESENT exit=0 since=x\n' > "$FX/ufb"; }
+fresh jb2-merge; m_ufb_one_nosess; act_run jb2-merge
+eq "D6 uf_b_before: overall MARKERS_PRESENT with web-2 NO_SESSIONS holds (per host)" "$(res uf_b_before)" "unverified"
+fresh jb2-merge; m_ufb_one_host; act_run jb2-merge
+eq "D6 uf_b_before: a missing host line is unverified" "$(res uf_b_before)" "unverified"
+fresh jb2-merge; m_ufb_web2_zero; act_run jb2-merge
+eq "D6 uf_b_before: web-2 zero markers with sessions is bad even under an overall MARKERS_PRESENT" "$(res uf_b_before)" "bad"
+fresh jb2-merge; t="$(date -u -d "@$((NOW - 30))" '+%Y-%m-%d %H:%M:%S').000000"
+printf '{"dt":"%s","raw":"{\\"host_name\\":\\"soleur-web-platform\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n{"dt":"%s","raw":"{\\"host_name\\":\\"soleur-other\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n' "$t" "$t" > "$FX/bsq_$(bsq_file 'agent_sessions_live=')"; act_run jb2-merge
+eq "D9 uf_c_before: a control read with no web-2 row is unverified (an unknown host does not stand in)" "$(res uf_c_before)" "unverified"
+fresh jb2-merge; t="$(date -u -d "@$((NOW - 30))" '+%Y-%m-%d %H:%M:%S').000000"
+printf '{"dt":"%s","raw":"{\\"host_name\\":\\"soleur-inngest-prd\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n{"dt":"%s","raw":"{\\"host_name\\":\\"soleur-web-2\\",\\"message\\":\\"agent_sessions_live=0\\"}"}\n' "$t" "$t" > "$FX/bsq_$(bsq_file 'agent_sessions_live=')"; act_run jb2-merge
+eq "D9 uf_c_before: soleur-inngest-prd maps to web-1 (the signal script's mapping)" "$(res uf_c_before)" "ok"
+fresh jb1-merge; f1="$FX/api/$(key "$A/workflows/infra-validation.yml/runs?per_page=100")"; jq -c '.total_count = 1000' "$f1" > "$f1.n" && mv "$f1.n" "$f1"; act_run jb1-merge
+eq "D9 base_check: a day at the API's 1,000-result cap is unverified, not a truncated window" "$(res base_check)" "unverified"
+ok "D9 ... and the evidence names the cap" "$(grep -q 'result cap' <<< "$(evid base_check)"; echo $?)"
+x_one_branch() { ex $((L + 60)) A; ex $((L + 120)) A; ex $((L + 10800)) G; }
+x_pr_reds() { EXEV=pull_request EXBR=feat-y ex $((L + 60)) F; EXEV=pull_request EXBR=feat-y ex $((L + 120)) F; EXEV=pull_request EXBR=feat-z ex $((L + 150)) F; ex $((L + 10800)) G; }
+fresh jb1-merge; x_reh_tail x_one_branch; act_run jb1-merge
+eq "D10 outage_episode: an archive episode on one branch only is not an outage" "$(res outage_episode)" "bad"
+fresh jb1-merge; x_reh_tail x_pr_reds; act_run jb1-merge
+eq "D10 base_check: reds on pull_request branches do not count in main's rate or open episode" "$(grep -oE 'n=[0-9]+ red=[0-9]+' <<< "$(evid base_check)")" "n=49 red=0"
+fresh later-act; fx "$IVR" '{"workflow_runs":[]}'; act_run later-act
+eq "D8 r11_lock_row: no main push run that ran the legs is unverified" "$(res r11_lock_row)" "unverified"
+fresh later-act; fx "$A/jobs/7722/logs" '2026-12-10T11:10:00.0000000Z PASS apps/web-platform/infra/bastion.test.sh'; act_run later-act
+eq "D8 r11_lock_row: two result lines for bastion.test.sh is unverified" "$(res r11_lock_row)" "unverified"
+fresh later-act; fx "$A/jobs/7721/logs" '2026-12-10T11:11:00.0000000Z   HEAD_MSG: PASS apps/web-platform/infra/bastion.test.sh
+2026-12-10T11:11:01.0000000Z RED  apps/web-platform/infra/bastion.test.sh'; act_run later-act
+eq "D8 r11_lock_row: an indented echo of PASS does not hide the RED" "$(res r11_lock_row)" "bad"
+
+
+echo "=== review rows: CTO rulings D1, D2, D5 ==="
+SYNC_DEF="$(declare -f sync_root)"
+fresh jb2-merge; act_run jb2-merge
+ok "D1 the evidence is read at J-b2's head, from the durable path" "$([[ "$(res staleness_tuple)" == ok && "$(res dr2)" == ok ]]; echo $?)"
+fresh jb2-merge; mv "$(EVID)" "$FX/root/knowledge-base/jb-evidence.md"; act_run jb2-merge
+eq "D1 staleness_tuple: lines at the old specs-style path only are unverified" "$(res staleness_tuple)" "unverified"
+fresh jb2-merge; act_run_head_pinned() { jq -c '.headRefOid = "1111111111111111111111111111111111111111"' "$FX/api/pr_600" > "$FX/x" && mv "$FX/x" "$FX/api/pr_600"; }
+sync_root() { :; }; act_run_head_pinned; act_run jb2-merge
+eq "D1 staleness_tuple: J-b2's head not in the local clone is unverified" "$(res staleness_tuple)" "unverified"
+ok "D1 ... and the evidence names the fetch" "$(grep -q 'git fetch origin pull/600/head' <<< "$(evid staleness_tuple)"; echo $?)"
+unset -f sync_root act_run_head_pinned
+eval "$SYNC_DEF"
+fresh jb2-merge; sed -i -E 's/(run_id=9311 started_at=)2026-12-08T10:00:00Z/\12026-12-08T09:58:00Z/' "$(EVID)"; act_run jb2-merge
+eq "D2 staleness_tuple: a hand-edited started_at no longer matches the run (unverified)" "$(res staleness_tuple)" "unverified"
+ok "D2 ... and the evidence says re-record" "$(grep -q 're-record with --record-arm' <<< "$(evid staleness_tuple)"; echo $?)"
+fresh jb2-merge; sed -i -E 's/(run_id=9401 .* verdict=)FAIL/\1PASS/' "$(EVID)"; act_run jb2-merge
+eq "D2 dr2: a FAIL run recorded as PASS is unverified" "$(res dr2)" "unverified"
+fresh jb2-merge; fx "$A/runs/9311" "$(jq -c '.event = "push"' "$FX/api/$(key "$A/runs/9311")")"; act_run jb2-merge
+eq "D2 staleness_tuple: a line naming a run that is not a jump-dial-probe dispatch is unverified" "$(res staleness_tuple)" "unverified"
+fresh jb2-merge; fx "$A/runs/9311" "$(jq -c '.run_attempt = 2' "$FX/api/$(key "$A/runs/9311")")"; act_run jb2-merge
+eq "D2 staleness_tuple: a re-run attempt is unverified" "$(res staleness_tuple)" "unverified"
+fresh jb2-merge; fx "$A/jobs/99311/logs" "2026-12-08T10:06:00.0000000Z SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=PASS reason=ok hops=3 targets=3 ok=3
+2026-12-08T10:06:01.0000000Z SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=PASS reason=ok hops=3 targets=3 ok=3"; act_run jb2-merge
+eq "D2 staleness_tuple: two PASS verdict lines re-derive FAIL, so the PASS line does not match" "$(res staleness_tuple)" "unverified"
+fresh jb2-merge; fx "$A/jobs/99311/logs" "2026-12-08T10:06:00.0000000Z   echo SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=PASS reason=ok hops=3 targets=3 ok=3"; act_run jb2-merge
+eq "D2 staleness_tuple: an indented echo of the verdict is not a PASS" "$(res staleness_tuple)" "unverified"
+fresh jb2-merge; sed -i -E 's/^(JB_ARM_RUN .*run_id=9311 started_at=)2026-12-08T10:00:00Z( completed_at=)2026-12-08T10:06:00Z/\12026-12-08T10:06:00Z\22026-12-08T10:00:00Z/' "$(EVID)"; act_run jb2-merge
+eq "D2 staleness_tuple: started_at after completed_at is unverified" "$(res staleness_tuple)" "unverified"
+fresh jb2-merge; jlog_for 2026-12-08T08:59:00Z "EVENT 2026-12-08T09:03:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1 event=accept src=10.0.1.11 key_fp=SHA256:AnotherCiKeyFixtureAnotherCiKeyFixtureAnoth pid=7
+EVENT 2026-12-08T10:02:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=2 event=accept src=10.0.1.11 key_fp=$CIFP pid=8
+EVENT 2026-12-08T10:03:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=3 event=open dst=10.0.1.12:22
+SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=none events=3 holes=0 gaps=0 refused=0 rows=90 since=1 until=2" 4; act_run jb2-merge
+eq "D2 dr2: an accept with another key in the FAIL arm's window is bad (every window, not only the PASS one)" "$(res dr2)" "bad"
+fresh jb2-merge; fx "$A/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&status=completed&per_page=100" "$(jq -c '.workflow_runs |= map(if .id == 9901 then .created_at = "2026-12-08T10:01:00Z" else . end)' "$FX/api/$(key "$A/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&status=completed&per_page=100")")"
+jlog_for 2026-12-08T10:01:00Z "WARN 2026-12-08T10:03:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=1 event=start cursor=fresh
+SOLEUR_JUMP_LOG_VERDICT outcome=no-jump-use reason=start events=0 holes=0 gaps=0 refused=0 rows=40 since=1 until=2" 2; act_run jb2-merge
+eq "D2 staleness_tuple: a replace that started after the PASS arm began is bad" "$(res staleness_tuple)" "bad"
+eq "D2 dr2: ... and dr2 is bad too" "$(res dr2)" "bad"
+fresh jb2-merge; jlog_for 2026-12-08T09:59:00Z "EVENT 2026-12-08T10:02:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=2 event=accept src=10.0.1.11 key_fp=$CIFP pid=8
+SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=none events=1 holes=0 gaps=0 refused=0 rows=9 since=1 until=2" 4
+run_sut --record-arm 9311
+eq "D2 --record-arm prints the line the act then accepts" "$OUT" "$(arm_line 9311 2026-12-08T10:00:00Z 2026-12-08T10:06:00Z PASS)"
+eq "D2 --record-arm exits 0" "$RC" "0"
+ok "D2 --record-arm makes no write call" "$([[ ! -s "$FX/refused" ]]; echo $?)"
+fresh jb2-merge; jlog_for 2026-12-08T09:59:00Z "EVENT 2026-12-08T10:02:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=2 event=accept src=10.0.1.11 key_fp=$CIFP pid=8
+EVENT 2026-12-08T10:03:00Z SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$BOOT ts=3 event=accept src=10.0.1.11 key_fp=SHA256:AnotherCiKeyFixtureAnotherCiKeyFixtureAnoth pid=9
+SOLEUR_JUMP_LOG_VERDICT outcome=jump-use reason=none events=2 holes=0 gaps=0 refused=0 rows=9 since=1 until=2" 4
+run_sut --record-arm 9311
+eq "D2 --record-arm refuses two accept keys in the window" "$RC:$OUT" "1:"
+fresh jb2-merge; run_sut --record-arm 9311 --act jb2-merge
+eq "D2 --record-arm with --act is a usage error" "$RC" "2"
+fresh jb1-dispatch; fxrm "repos/$R/commits/main"; sync_root() { :; }; act_run jb1-dispatch
+eq "D5 f7_no_inflight: main's tip unreadable is unverified" "$(res f7_no_inflight)" "unverified"
+unset -f sync_root; eval "$SYNC_DEF"
+fresh jb1-dispatch; sync_root() { printf '{"sha":"2222222222222222222222222222222222222222"}\n' > "$FX/api/$(key "repos/$R/commits/main")"; }; act_run jb1-dispatch
+eq "D5 f7_no_inflight: main's tip not in the local clone is unverified" "$(res f7_no_inflight)" "unverified"
+ok "D5 ... and the evidence names the fetch" "$(grep -q 'git fetch origin main' <<< "$(evid f7_no_inflight)"; echo $?)"
+unset -f sync_root; eval "$SYNC_DEF"
+fresh jb1-dispatch; act_run jb1-dispatch
+ok "D5 f7_no_inflight: the evidence names main's tip" "$(grep -qE 'main=[0-9a-f]{10} ' <<< "$(evid f7_no_inflight)"; echo $?)"
+
+fresh jb2-merge; sync_root; sync_root() { :; }; m_c2_uncalled; m_lock_moved; act_run jb2-merge
+eq "D5 c2_refusal_cited reads main's tip, not the working tree (the call is gone only locally)" "$(res c2_refusal_cited)" "ok"
+eq "D5 staleness_tuple reads the lock at main's tip, not the working tree's edit" "$(res staleness_tuple)" "ok"
+unset -f sync_root; eval "$SYNC_DEF"
+
 echo
-MIN_CASES=291
+MIN_CASES=383
 if [[ "$cases" -lt "$MIN_CASES" ]]; then
   printf 'jump-flip-preflight: FAIL (only %d assertions; floor %d)\n' "$cases" "$MIN_CASES" >&2
   exit 1

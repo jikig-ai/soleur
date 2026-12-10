@@ -362,15 +362,19 @@ fi
 # PROPERTY. The rehearsal config (jump through web-1 then web-2 to the bastion) is emitted only for the probe's
 # via-web-2 arm: outside tests and docs, the flag appears in exactly two files, the generator that defines it and
 # the probe workflow that passes it. The census requires BOTH to be found (an empty match set proves nothing), so
-# deleting the arm or renaming the flag turns it red as surely as a second caller does.
+# deleting the arm or renaming the flag turns it red as surely as a second caller does. Tests are not excluded
+# wholesale: a test file may name the flag only if it is on RH_TESTS, so a helper under tests/ that a workflow
+# could run is a caller like any other. Out of reach for any text guard (#13786): a spelling split across
+# strings, and a branch workflow run directly; those are bounded by who can run a workflow, not by this census.
 RH_ALLOWED=$'.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.sh\n.github/workflows/jump-dial-probe.yml'
-rh_hits="$(git -C "$ROOT" grep --untracked -I -l -F -e '--rehearsal-via' -- . \
-  ':(exclude)knowledge-base/**' ':(exclude)*.test.sh' ':(exclude)*.test.ts' ':(exclude)tests/**' ':(exclude)*.md' \
+RH_TESTS=$'.github/actions/cf-tunnel-ssh-bridge/write-ssh-config.test.sh\napps/web-platform/infra/scripts/jump-dial-probe.test.sh\ntests/scripts/test-no-tofu-ssh.sh\ntests/scripts/test-no-tofu-ssh-mutation.sh'
+rh_all="$(git -C "$ROOT" grep --untracked -I -l -F -e '--rehearsal-via' -- . ':(exclude)knowledge-base/**' ':(exclude)*.md' \
   | LC_ALL=C sort || true)"
+rh_hits="$(grep -vxF -f <(printf '%s\n' "$RH_TESTS") <<<"$rh_all" || true)"
 if [[ "$rh_hits" == "$RH_ALLOWED" ]]; then
   echo "[ok] guard 8 rehearsal census: --rehearsal-via is passed only by jump-dial-probe.yml (and defined by the generator)"
 else
-  _red "guard 8 rehearsal census: --rehearsal-via outside tests and docs must appear in exactly the generator and jump-dial-probe.yml; found:"
+  _red "guard 8 rehearsal census: --rehearsal-via outside docs and the RH_TESTS suites must appear in exactly the generator and jump-dial-probe.yml; found:"
   sed 's/^/    /' <<<"${rh_hits:-<none>}" >&2
 fi
 

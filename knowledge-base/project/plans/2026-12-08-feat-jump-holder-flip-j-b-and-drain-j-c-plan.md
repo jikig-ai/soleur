@@ -117,14 +117,16 @@ older text below that disagrees with it; the sections J-b1 executes were edited 
   its pinned hash; inert while the holder is web-1, so J-c does not touch it.
 - **U8, merge triggers.** J-b1's files fire apply-web-platform-infra, infra-validation and web-platform-release (via
   `apps/web-platform/infra/scripts/`); J-b2's fire those three plus validate-vector-config (`bastion.test.sh`) and
-  version-bump-and-release (`terraform-target-parity.test.ts`); J-c's fire the first three.
+  version-bump-and-release (`terraform-target-parity.test.ts`); J-c's fire the first three. validate-vector-config is
+  a path trigger only: it never runs `bastion.test.sh`, which runs in infra-validation's `deploy-script-tests` legs, so
+  `r11_lock_row` reads the R11 row's result there (ruled by CTO agent, 2026-12-10, review D8).
 - **U9, the post-flip acts (ruled by CTO agent, 2026-12-10).** One post-flip act could never print GO before UF-d,
   since "after" opens only after UF-d PASS. Split: `--act post-flip` is `during_read`, `jc_green`, `uf_a_during`,
   `uf_c_during`; its GO allows the UF-d dispatch. `--act post-flip-after` is `uf_d`, `uf_b_during`, `uf_a_after`,
   `uf_b_after`, `uf_c_after`, run in the U5 window; it decides triggers 4 (no UF-d PASS by "during" PASS + 1 h) and 5
   (a bad UF-a/UF-c "after" the control read ties to the flip). UF-b decides no trigger: it holds the checklist item,
   not the flip. In `jb2-merge`, `staleness_tuple` and `dr2` read one `JB_ARM_RUN` machine line per arm dispatch in
-  `jb-evidence.md` (grammar in the script header); missing or malformed is `unverified`. `connector_census` stays
+  `jump-flip-evidence.md` (grammar in the script header); missing or malformed is `unverified`. `connector_census` stays
   `unverified` until #13859 adds a read-only tunnel-connections read, so `jb2-merge` holds STOP until then.
   `revert_branch_green` and `revert_on_main_green` add the patch-id check (line "J-b1's revert" below). UF-b
   `NO_SESSIONS` stays `unverified`.
@@ -334,7 +336,8 @@ Ruled by CTO agent, 2026-12-08:
 
 The rule on main is the ADR-327 2026-12-07 amendment, quoted:
 
-- **Base check:** "at least 50 executions, a point estimate under 10% gate-red, no episode over 4 h, and no open episode."
+- **Base check:** "at least 50 executions, a point estimate under 10% gate-red, no episode over 4 h, and no open episode
+  (the latest execution is green)."
 - **Jump PR:** "executions on at least 7 distinct UTC days covering all seven weekdays, and one archive-outage episode
   in the window that ended within 4 h."
 - **Fallback PR:** "Before the jump PR merges, its drain PR (`jump_holder` back to web-1) is open, stacked on the jump
@@ -347,6 +350,16 @@ The rule on main is the ADR-327 2026-12-07 amendment, quoted:
 the act, `bastion-boot-rehearsal` verdict lines, jobs deduplicated on `(run_id, started_at)`, FAIL or SKIP as gate-red,
 weekdays as distinct UTC dates mapped to `date -u +%u`. `jump-flip-preflight.sh` encodes it, so a different reading
 changes one function.
+
+`assumed:` (ruled by CTO agent, 2026-12-10, review D10) the rate, open-episode and weekday reads count main's own runs
+(event push, schedule or workflow_dispatch on `main`, same repo); pull_request runs carry the PR's own copy of the
+test, so one author's pushes could steer them. The archive-outage episode reads every same-repo run and counts only
+when its reds come from at least two branches: a real archive outage reaches every branch running then. Re-measured
+main-only on 2026-12-10: 73 executions, 0 gate-red, weekdays 1234567. ADR-327's 387 stays as the ruling's record.
+A day at the API's 1,000-result cap reads `unverified` (D9).
+
+- **F7 at jb1-dispatch:** the act reads all 12 derived F7 files, stricter than Q2's bridge-caller wording; a false STOP
+  costs one re-run after the unrelated run ends (ruled by CTO agent, 2026-12-10, review D4).
 
 Last recorded figures (the amendment, to 2026-12-07T07:01:27Z): 387 executions, 8 gate-red, 2.1%, 6 UTC days
 (Wednesday to Monday). The seventh weekday, Tuesday, is first possible on 2026-12-08; it is measured, not assumed, at
@@ -432,7 +445,7 @@ The network-outage checklist applies: SSH and the tunnel, L3 to L7.
   | `holder_not_web_1` | J-b2 is live, or the holder is unreadable | none; the arm is inert by design |
 
 - **J-log interplay.** The arm's login is a real jump use: the reader returns `outcome=jump-use` with `accept`/`open`
-  events inside the arm's run window. `jb-evidence.md` records each run's `[started_at, completed_at]`; the breach
+  events inside the arm's run window. `jump-flip-evidence.md` records each run's `[started_at, completed_at]`; the breach
   runbook gets one sentence on attributing rehearsal windows. The first live proof that J-log records a real jump.
 - **Docs.** A ledger row for runner → web-1 → web-2 → bastion sshd (`soleur-jump`); the stale `connections/13` text
   corrected; a C4 `hetzner -> bastion` edge "rehearsal dial from web-2 (jump-dial-probe via-web-2)"; one dated
@@ -538,7 +551,7 @@ Classified push-apply outcomes:
 4. **J-b1 ship to draft;** ready when the Class R reads pass. The PR body's first line answers "does merging this
    alone change production?".
 5. **J-b1 merge and dispatch** on one typed go naming both commands. Between them: the post-merge push-apply read,
-   the revert rebuilt on main and green, `jump-flip-preflight.sh --act jb1-dispatch`. Record in `jb-evidence.md`: the
+   the revert rebuilt on main and green, `jump-flip-preflight.sh --act jb1-dispatch`. Record in `jump-flip-evidence.md`: the
    staleness tuple, the verdict, the run window, and the J-log read taken at least one `alive` interval later.
 6. **J-b2 and J-c.** J-b2 from main after J-b1 merges: tftest RED then GREEN, Guard 2 assertions, docs. J-c from
    J-b2's head; rehearse the `rebase --onto` rebuild in a scratch worktree and record its CI wall-clock. Copy
@@ -555,7 +568,7 @@ Classified push-apply outcomes:
 ## Files to Create
 
 - `knowledge-base/project/specs/feat-12867-jump-b-flip/tasks.md` (this session)
-- `knowledge-base/project/specs/feat-12867-jump-b-flip/jb-evidence.md` (J-b1 work phase)
+- `knowledge-base/engineering/operations/jump-flip-evidence.md` (J-b1 creates the header; J-b2 appends the `--record-arm` lines; ruled by CTO agent, 2026-12-10, review D1)
 - `scripts/jump-flip-preflight.sh` and `scripts/jump-flip-preflight.test.sh` (J-b1, U3), registered in `scripts/test-all.sh`
 
 ## Files to Edit
@@ -736,6 +749,9 @@ These bind **J-b1**, this branch's PR. Read-only conditions are not holds; they 
 
 - Hold: J-b1 code starts only after J-a (#13684) merges
   Gate: pr-merged 13684
+- Hold: Operator-authorizes: `gh pr ready <revert PR>` before `--act jb1-merge`: the revert opens as a draft, and a
+  draft runs only the draft-light checks, so `revert_branch_green` reads it `unverified` until it is ready (ruled by
+  CTO agent, 2026-12-10, review D3)
 - Hold: Operator-authorizes: the merge of J-b1 and, after it, the rehearsal dispatch, in one typed go naming both commands: `gh pr merge <J-b1 PR> --squash` and `gh workflow run jump-dial-probe.yml --ref main -f arm=via-web-2` (then `gh run watch <id> --exit-status`). Between them the agent runs the post-merge push-apply read, rebuilds the revert on main, and runs `jump-flip-preflight.sh --act jb1-dispatch`; any bad line stops before the dispatch
 
 ## Holds carried to J-b2 and J-c
@@ -754,6 +770,8 @@ it shares `jump-dial-probe.yml`, `teardown.sh` and `write-ssh-config.sh`.
   merged before J-b2's flip; it fixes `ssh -G | awk exit` under pipefail, J-b1's copy in `jump-dial-probe.sh`
   included, and the runbook probe fence's `--created`/head-SHA filter. J-b1 does not fix them.)
 - One `Gate: no-inflight-run <file>` per derived F7 file (top-level triggerable only).
+- `Operator-authorizes:` `gh pr ready <J-c PR>` before `--act jb2-merge` (J-c opens as a draft; `rc3` and `jc_green`
+  read a draft `unverified`; review D3).
 - `Operator-authorizes:` the merge of J-b2 and, after it, the UF-d dispatch, in one typed go naming both:
   `gh pr merge <J-b2 PR> --squash` and `gh workflow run jump-dial-probe.yml --ref main -f arm=holder`. Between them:
   the "during" read, J-c rebuilt and green, `--act post-flip`; after UF-d, `--act post-flip-after` in the U5 window
@@ -853,7 +871,7 @@ Three PRs plus J-b1's revert are the minimum the amendment allows (CTO Q1, Q2, R
 
 - [ ] The post-merge push-apply prints `jump_up ... reason=ok holder=web-1`.
 - [ ] On the typed go: `SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=PASS reason=ok hops=3 targets=3 ok=3`.
-- [ ] `jb-evidence.md` records the staleness tuple, the run window and a J-log read taken at least one `alive`
+- [ ] `jump-flip-evidence.md` records the staleness tuple, the run window and a J-log read taken at least one `alive`
   interval later: `outcome=jump-use reason=none`, every event inside the window.
 
 ### J-b2 and J-c — Pre-merge (PR)
@@ -934,7 +952,7 @@ input adds an unrelated `-target=cloudflare_zero_trust_access_application.ssh`.
 
 - **Do not start J-b1 code on J-a's branch or on its unpushed head** (CTO Q5).
 - **The rehearsal is a real `soleur-jump` login.** A J-log read over its window is `jump-use`, not a breach, only if
-  `jb-evidence.md` holds the window.
+  `jump-flip-evidence.md` holds the window.
 - **A J-log read taken right after a dispatch cannot return `reason=none`**: the tail needs an `alive` line after the
   window.
 - **A merge-based sync of J-c after J-b2's squash empties J-c's diff silently** (R3). Use `rebase --onto`.

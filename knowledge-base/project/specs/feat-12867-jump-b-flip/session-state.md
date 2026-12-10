@@ -1,7 +1,6 @@
 ---
-status: review-blocked
-blocked-by: review-scan-gate refuse (#13241 custom-rule parse error; fix in draft PR #13888)
-head: 4f10f49310
+status: review-fixing
+head: 5d1a153e1c
 ---
 
 # Session state: J-b1 (#12867), PR #13763
@@ -58,3 +57,19 @@ head: 4f10f49310
    preflight acts and the JB_ARM_RUN grammar are new mechanisms. Keep the fan-out small.
 3. Then: `soleur:compound`; rebuild the revert branch at the final head (phase0-evidence.md,
    "J-b1 revert rehearsal"); `soleur:ship` with the PR still a draft.
+
+- 2026-12-10 (review): #13888 merged; origin/main merged; scan gate on both copies (27 paths ok, findings=90 all
+  shellcheck style/FP; full range refuses only on test-all.sh high-load timeout, #13681). Panel ran: design pass
+  (simplicity, architecture) + security, test-design, structural enumeration, SAST receipt; coverage consult done.
+  Findings ledger and the ten CTO rulings (D1-D10, ruled by CTO agent 2026-12-10) are in the worktree git dir:
+  `$(git rev-parse --git-dir)/review-findings.md` and `review-rulings.md`. PANEL_SHA d39ed5bde5.
+- Fixed and pushed: 5d1a153e1c (guard 2 back to its allow-listed count; stale prose).
+- Fixed, uncommitted at this write: preflight log-token anchoring and single-holder jump_up, run conclusions,
+  newest-run/no-verdict handling, --verbatim patch-id, base==main, f7 statuses, D3 draft/test/ci-head-verdict,
+  D6 per-host UF-b, D8 r11 via deploy-script-tests, D9 (uf_c hosts, per-day cap, 90-day live read), D10 window
+  provenance, line timestamps for JU_T/UFD_T, clock-skew guard; probe banner under pipefail (RH13b); guard 8
+  hardened (D7) with G8-1..3 mutation rows; new suite rows X*/N*/D*.
+- Remaining: D5 (read evidence files from main's tip), D1+D2 (durable evidence path, --record-arm, re-derive),
+  plan/doc updates (D1 paths, D3 holds, D4 lines, D8 U8 wording, D10 assumed line), D7 comment on #13764 (G1),
+  floors, full suite runs (host load ~64: use long caps), fix-round scan gate (both copies), review trailer and
+  evidence comment, compound, revert-branch rebuild, ship (draft).

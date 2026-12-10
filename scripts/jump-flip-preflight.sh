@@ -29,7 +29,7 @@
 # tunnel-connections subcommand in plugins/soleur/scripts/cloudflare-readonly.sh): it always prints unverified, so
 # jb2-merge stops until it is read by hand. UF-b NO_SESSIONS is unverified, never ok.
 #
-# THE REVERT (revert_branch_green, revert_on_main_green): `git patch-id --stable` of the revert PR's diff (gh pr diff)
+# THE REVERT (revert_branch_green, revert_on_main_green): `git patch-id --verbatim` (whitespace-exact) of the revert PR's diff (gh pr diff)
 # must equal that of the inverse of J-b1's change. Before the squash: `git diff <J-b1 head> <merge base>` (the merge
 # base from compare main...head), after checking that `git diff <merge base> <J-b1 head>` has the patch-id of J-b1's
 # PR diff (gh pr diff). Once --jb1-pr is MERGED: `git diff <squash> <squash>^1`, the diff `git revert <squash>`
@@ -38,8 +38,12 @@
 # algorithm GitHub's PR diff matched on #13684, whatever the clone's diff.algorithm. A mismatch is bad; a diff that
 # cannot be read or reads empty, or a commit not in the local clone (git fetch first), is unverified.
 #
-# JB-EVIDENCE (staleness_tuple, dr2; plan R6, DR-2, Phase 5 step 5). Phase 5 writes one line per arm dispatch to
-# knowledge-base/project/specs/feat-12867-jump-b-flip/jb-evidence.md, at column 0, fields in this order:
+# JB-EVIDENCE (staleness_tuple, dr2; plan R6, DR-2, Phase 5 step 5). One line per arm dispatch, printed by
+# `jump-flip-preflight.sh --record-arm <run_id>` (read-only) and appended by J-b2's PR to
+# knowledge-base/engineering/operations/jump-flip-evidence.md (a durable path: ship's archive moves specs/, never
+# engineering/operations/). The act reads the file at J-b2's PR head (git show; --jb2-pr), not the working tree.
+# Every run-bound field is re-derived from the run on each read and must equal the line, so a hand-typed or stale
+# window cannot pass (ruled by CTO agent, 2026-12-10, review D1/D2). At column 0, fields in this order:
 #   JB_ARM_RUN v=1 run_id=<digits> started_at=<YYYY-MM-DDTHH:MM:SSZ> completed_at=<YYYY-MM-DDTHH:MM:SSZ>
 #     verdict=<PASS|FAIL> server_id=<digits> boot_id=<32 hex> lock_sha256=<64 hex> bastion_pin_sha256=<64 hex>
 #     web2_pin_sha256=<64 hex> git_data_fp=SHA256:<43 base64> ci_ssh_fp=SHA256:<43 base64>
@@ -50,7 +54,13 @@
 # bastion_pin_sha256 is kept beside them. lock_sha256 is sha256sum of apps/web-platform/infra/bastion-jump-inputs.lock; a *_pin_sha256
 # is the sha256 of the key line (the first non-comment, non-blank line, no newline) of bastion-ssh-host-key.pub or
 # web-2-ssh-host-key.pub. The window of a run is [started_at, completed_at]. No file, no JB_ARM_RUN line, or any
-# JB_ARM_RUN line off this grammar is unverified for both items.
+# JB_ARM_RUN line off this grammar is unverified for both items. Run-bound fields (run_id, started_at = the run's
+# run_started_at, completed_at = its last job's completed_at, verdict, the lock and pin hashes at the run's head_sha,
+# git_data_fp = the run's own column-0 pin line) must re-derive byte-equal: the run is jump-dial-probe.yml on main,
+# workflow_dispatch, attempt 1, this repo; verdict PASS needs a successful run with exactly one column-0
+# `SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=PASS reason=ok hops=3 targets=3 ok=3` line, anything else is FAIL.
+# server_id, boot_id and ci_ssh_fp are read live by --record-arm (ci_ssh_fp is the one key_fp of the accepts in the
+# window; none or two refuses): ci_ssh_fp is a consistency check, its provenance rests on C2.
 #   staleness_tuple: the newest PASS line completed at most 7 days ago; its lock and pin hashes equal the files now;
 #     its server_id equals the live server (the newest apply-web-platform-infra dispatch run whose
 #     bastion_host_replace job ran boot-verify, which must have reported READY; its ##[notice] names the server) and
@@ -83,6 +93,9 @@
 # job-level concurrency group terraform-apply-web-platform-host or web-1-swap (an expression counts when it names the
 # group as a quoted literal), or is jump-dial-probe.yml.
 #
+# MAIN'S TIP (review D5): the F7 workflows, the lock and pins, C2's files and the keeper file are read from main's tip
+# as GitHub reports it (gh api repos/<repo>/commits/main), extracted with git archive from the local clone; a tip not
+# in the clone is unverified (git fetch origin main). Executed readers still run from this checkout.
 # TEST SEAM (JFP_TEST=1 only): JFP_ROOT (repo root), JFP_NOW (epoch seconds).
 set -uo pipefail
 shopt -s extglob
@@ -103,7 +116,7 @@ PAR=8
 ACTS_RE='^(jb1-merge|jb1-dispatch|jb2-merge|post-flip|post-flip-after|later-act)$'
 
 usage() {
-  printf 'usage: jump-flip-preflight.sh --act <jb1-merge|jb1-dispatch|jb2-merge|post-flip|post-flip-after|later-act> [--jb1-pr N] [--revert-pr N] [--jb2-pr N] [--jc-pr N] [--since YYYY-MM-DDTHH:MM:SSZ]\n       jump-flip-preflight.sh --print-f7 [--workflows-dir DIR]\n' >&2
+  printf 'usage: jump-flip-preflight.sh --act <jb1-merge|jb1-dispatch|jb2-merge|post-flip|post-flip-after|later-act> [--jb1-pr N] [--revert-pr N] [--jb2-pr N] [--jc-pr N] [--since YYYY-MM-DDTHH:MM:SSZ]\n       jump-flip-preflight.sh --print-f7 [--workflows-dir DIR]\n       jump-flip-preflight.sh --record-arm RUN_ID\n' >&2
   exit 2
 }
 
@@ -199,7 +212,7 @@ PY
 }
 
 # ── arguments ─────────────────────────────────────────────────────────────────────────────────────────────────
-ACT=""; JB1=""; REV=""; JB2=""; JC=""; SINCE=""; PRINT_F7=0; WFDIR=""
+ACT=""; JB1=""; REV=""; JB2=""; JC=""; SINCE=""; PRINT_F7=0; WFDIR=""; RECORD=""
 num() { [[ "${1:-}" =~ ^[0-9]{1,7}$ ]] || usage; }
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -210,6 +223,7 @@ while [[ $# -gt 0 ]]; do
     --jc-pr) num "${2:-}"; JC="$2"; shift 2 ;;
     --since) [[ "${2:-}" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$ ]] || usage; SINCE="$2"; shift 2 ;;
     --print-f7) PRINT_F7=1; shift ;;
+    --record-arm) [[ "${2:-}" =~ ^[0-9]{1,20}$ ]] || usage; RECORD="$2"; shift 2 ;;
     --workflows-dir) [[ $# -ge 2 && -n "$2" ]] || usage; WFDIR="$2"; shift 2 ;;
     *) usage ;;
   esac
@@ -220,7 +234,8 @@ if [[ "$PRINT_F7" == 1 ]]; then
   [[ -z "$out" ]] || sed -E 's/\.ya?ml$//' <<< "$out"
   exit 0
 fi
-[[ -z "$WFDIR" && "$ACT" =~ $ACTS_RE ]] || usage
+[[ -n "$RECORD" ]] && { [[ -z "$ACT$WFDIR" ]] || usage; ACT=record-arm; }
+[[ -z "$WFDIR" && ( "$ACT" =~ $ACTS_RE || -n "$RECORD" ) ]] || usage
 
 TMPD="$(mktemp -d "${TMPDIR:-/var/tmp}/jfp.XXXXXXXX")" || { echo "jump-flip-preflight: mktemp failed" >&2; exit 2; }
 case "$TMPD" in /*/*) : ;; *) echo "jump-flip-preflight: bad temp dir" >&2; exit 2 ;; esac
@@ -264,6 +279,14 @@ RUNS_Q='if length > 0 and all(.[]; (.workflow_runs | type) == "array") then [.[]
 _latest_run() { # <workflow file> <query>: "id status conclusion head_sha updated_at" of the newest run, or nothing
   _api1 "repos/$REPO/actions/workflows/$1/runs?$2" "$RUNS_Q | .[0] // empty | [.id, .status, (.conclusion // \"none\"), .head_sha, (.updated_at // \"\")] | @tsv"
 }
+_latest_concluded() { # as _latest_run over the newest 20, skipping cancelled and skipped runs (a superseded push is not a verdict)
+  _api1 "repos/$REPO/actions/workflows/$1/runs?$2&per_page=20" "$RUNS_Q | map(select(.conclusion != \"cancelled\" and .conclusion != \"skipped\")) | .[0] // empty | [.id, .status, (.conclusion // \"none\"), .head_sha, (.updated_at // \"\")] | @tsv"
+}
+TAB=$'\t'
+_line_t() { # <job-log line>: the epoch of its leading timestamp (fraction dropped), or nothing
+  local t; t="$(sed -nE 's/^([0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2})(\.[0-9]+)?Z .*/\1Z/p' <<< "$1")"; _epoch "$t"
+}
+LOG_TS='^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9:.]+Z ' # a job-log line starts with its timestamp; a producer's line follows it at column 0
 _runs_asc() { # <workflow file> <query>: runs oldest first, "id status conclusion head_sha created_at updated_at"
   _api "repos/$REPO/actions/workflows/$1/runs?$2" "$RUNS_Q | sort_by(.created_at) | .[] | [.id, .status, (.conclusion // \"none\"), .head_sha, .created_at, (.updated_at // \"\")] | @tsv"
 }
@@ -287,7 +310,7 @@ _run_logs() { # <run id>: the logs of its concluded jobs, concatenated, in $TMPD
 }
 _pr() { # <n>: the PR JSON in $TMPD/pr.<n>.json; non-zero when unreadable
   local out
-  out="$(gh pr view "$1" --repo "$REPO" --json number,state,baseRefName,headRefName,headRefOid,mergedAt,mergeCommit,statusCheckRollup 2> /dev/null)" || return 1
+  out="$(gh pr view "$1" --repo "$REPO" --json number,state,isDraft,baseRefName,headRefName,headRefOid,mergedAt,mergeCommit,statusCheckRollup 2> /dev/null)" || return 1
   jq -e '.number and .state' > /dev/null 2>&1 <<< "$out" || return 1
   printf '%s\n' "$out" > "$TMPD/pr.$1.json"
 }
@@ -305,12 +328,28 @@ _checks() { # <n>: "ok|bad|pending|none <summary>" over statusCheckRollup
       end' "$TMPD/pr.$1.json" 2> /dev/null
 }
 _green() { # <n> <label>: 0 when every check is green (summary in GREEN_S); else emits bad/unverified and returns 1
-  local c; GREEN_S=""
+  # A draft runs only the draft-light set (the `test` check is red by design), so it is never green here; a PR with no
+  # `test` check has not run the full battery; a red `test` alone is read through ci-head-verdict.sh, the one CI-state
+  # resolver (ADR-276 S3), because a stale `test` row can outlive its re-run (ruled by CTO agent, 2026-12-10, D3).
+  local c reds v; GREEN_S=""
+  [[ "$(jq -r '.isDraft // false' "$TMPD/pr.$1.json" 2> /dev/null)" == false ]] \
+    || { unv "$2 pr=$1 is a draft: the full battery runs only after gh pr ready $1 (owner's go)"; return 1; }
+  jq -e '[(.statusCheckRollup // [])[] | select(.__typename == "CheckRun" and .name == "test")] | length > 0' "$TMPD/pr.$1.json" > /dev/null 2>&1 \
+    || { unv "$2 pr=$1 has no test check: the full battery has not reported"; return 1; }
   c="$(_checks "$1")" || { unv "$2 pr=$1 checks unreadable"; return 1; }
   case "${c%% *}" in
     ok) GREEN_S="${c#* }"; return 0 ;;
-    bad) bad "$2 pr=$1 ${c#* }"; return 1 ;;
+    bad) : ;;
     *) unv "$2 pr=$1 checks not all concluded (${c})"; return 1 ;;
+  esac
+  reds="$(jq -r '[(.statusCheckRollup // [])[] | select(if .__typename == "StatusContext" then (.state | IN("SUCCESS", "PENDING", "EXPECTED") | not)
+      else ((.status // "COMPLETED") == "COMPLETED" and ((.conclusion // "") | IN("SUCCESS", "NEUTRAL", "SKIPPED") | not)) end) | (.name // .context)] | unique | join(",")' "$TMPD/pr.$1.json" 2> /dev/null)"
+  [[ "$reds" == test ]] || { bad "$2 pr=$1 ${c#* } red: ${reds:-unread}"; return 1; }
+  v="$(bash "$ROOT/plugins/soleur/scripts/ci-head-verdict.sh" verdict "$1" --repo "$REPO" 2> /dev/null | tail -n 1)"
+  case "$v" in
+    "SOLEUR_CI_HEAD_VERDICT state=full-decided "*" reason="@(green-test|run-success)) GREEN_S="${c#* } test=${v##* }"; return 0 ;;
+    "SOLEUR_CI_HEAD_VERDICT state=full-decided "*" reason="@(run-failure|run-timed-out)) bad "$2 pr=$1 test red: ${v#SOLEUR_CI_HEAD_VERDICT }"; return 1 ;;
+    *) unv "$2 pr=$1 test red, CI head verdict undecided: ${v:-no verdict line}"; return 1 ;;
   esac
 }
 _sets_web1() { # <n>: 0 when the PR's tunnel.tf patch sets the holder to web-1, 1 when not, 2 when unreadable
@@ -323,6 +362,7 @@ _merged() { # <n>: sets M_AT and M_SHA; emits and returns 1 when the PR is unrea
   _pr "$1" || { unv "pr=$1 unreadable"; return 1; }
   local st; st="$(_prf "$1" .state)"
   [[ "$st" == MERGED ]] || { bad "pr=$1 state=${st:-none}, not merged"; return 1; }
+  [[ "$(_prf "$1" .baseRefName)" == main ]] || { bad "pr=$1 merged into $(_prf "$1" .baseRefName), not main"; return 1; }
   M_AT="$(_prf "$1" .mergedAt)"; M_SHA="$(_prf "$1" .mergeCommit.oid)"
   _epoch "$M_AT" > /dev/null && [[ "$M_SHA" =~ ^[0-9a-f]{3,40}$ ]] || { unv "pr=$1 merge time or commit unreadable"; return 1; }
 }
@@ -331,8 +371,23 @@ _gdiff() { # <from> <to>: the diff GitHub shows (myers, 3 lines of context, rena
     diff --diff-algorithm=myers -U3 --inter-hunk-context=0 --no-ext-diff --no-textconv --no-color "$1" "$2" 2> /dev/null
 }
 _have() { git -C "$ROOT" cat-file -e "$1^{commit}" 2> /dev/null; }
-_pid() { # stdin: a diff -> its `git patch-id --stable` (40 hex), or nothing
-  git patch-id --stable 2> /dev/null | awk 'NR == 1 && $1 ~ /^[0-9a-f]{40}$/ { print $1 }'
+MAIN_ST=""; MAIN_SHA=""; MAIN_DIR=""
+_main_load() { # once: main's tip (as GitHub reports it) extracted to $MAIN_DIR; MAIN_ST "ok|unv <why>"
+  [[ -n "$MAIN_ST" ]] && return
+  MAIN_SHA="$(gh api "repos/$REPO/commits/main" --jq .sha 2> /dev/null)"
+  [[ "$MAIN_SHA" =~ ^[0-9a-f]{40}$ ]] || { MAIN_ST="unv main's tip sha is unreadable"; return; }
+  _have "$MAIN_SHA" || { MAIN_ST="unv main's tip ${MAIN_SHA:0:10} is not in the local clone (git fetch origin main)"; return; }
+  MAIN_DIR="$TMPD/main"; mkdir -p "$MAIN_DIR"
+  local p ps=()   # a path main does not carry is absent from the extract (the readers report it), not an extract failure
+  for p in .github/workflows apps/web-platform/infra tests/scripts/lib/jump-holder-gate.sh; do
+    git -C "$ROOT" cat-file -e "$MAIN_SHA:$p" 2> /dev/null && ps+=("$p")
+  done
+  [[ " ${ps[*]} " == *" .github/workflows "* ]] && git -C "$ROOT" archive "$MAIN_SHA" "${ps[@]}" 2> /dev/null | tar -x -C "$MAIN_DIR" 2> /dev/null \
+    || { MAIN_ST="unv main's tip ${MAIN_SHA:0:10} could not be extracted (its workflows, infra and the C2 library)"; return; }
+  MAIN_ST="ok main=${MAIN_SHA:0:10}"
+}
+_pid() { # stdin: a diff -> its `git patch-id --verbatim` (40 hex), or nothing; --stable would ignore whitespace (YAML indent)
+  git patch-id --verbatim 2> /dev/null | awk 'NR == 1 && $1 ~ /^[0-9a-f]{40}$/ { print $1 }'
 }
 _revert_pid() { # <revert pr> <J-b1 pr>: "ok|bad|unv <evidence>" comparing the revert's patch-id with the inverse's
   local rd rp ip src st sq h mb wd wp
@@ -409,43 +464,58 @@ _reh_load() { # sets REH (ok or err:<why>) and REH_OUT (the metrics line); once 
     d="$ws"
     while (( d <= NOW )); do
       nd=$(( (d / 86400 + 1) * 86400 )); e=$(( nd - 1 < NOW ? nd - 1 : NOW ))
-      out="$(_api "repos/$REPO/actions/workflows/$wfq&created=$(_iso "$d")..$(_iso "$e")" "$RUNS_Q | .[].id")" || return 0
+      # one row per run: id, event, branch (a fork's run is not this repo's rehearsal); CAP when the day hit the API's
+      # 1,000-result ceiling, which would truncate the window silently (ruled by CTO agent, 2026-12-10, D9)
+      out="$(_api "repos/$REPO/actions/workflows/$wfq&created=$(_iso "$d")..$(_iso "$e")" "(if any(.[]; (.total_count // 0) >= 1000) then \"CAP\" else empty end), ($RUNS_Q | .[] | select(.head_repository.full_name == \"$REPO\") | [.id, (.event // \"\"), (.head_branch // \"\")] | @tsv)")" || return 0
+      grep -qx CAP <<< "$out" && { REH="err:a day of $wfq holds 1000+ runs (the API's result cap), so the window cannot be read whole"; return 0; }
       [[ -z "$out" ]] || printf '%s\n' "$out" >> "$ids"
       d="$nd"
     done
   done
   sort -u -o "$ids" "$ids"
-  grep -qE '^[0-9]+$' "$ids" || { REH="err:no runs in the window"; return 0; }
-  grep -vqE '^[0-9]+$' "$ids" && { REH="err:a run id is malformed"; return 0; }
-  xargs -P "$PAR" -I{} bash -c '_reh_runs "$1" "$2" "$3"' _ "$REPO" {} "$TMPD" < "$ids"
+  grep -q . "$ids" || { REH="err:no runs in the window"; return 0; }
+  awk -F'\t' '!(NF == 3 && $1 ~ /^[0-9]+$/ && $2 ~ /^[a-z_]+$/ && $3 != "") { b = 1 } END { exit !b }' "$ids" && { REH="err:a run row is malformed"; return 0; }
+  cut -f1 "$ids" | sort -u | xargs -P "$PAR" -I{} bash -c '_reh_runs "$1" "$2" "$3"' _ "$REPO" {} "$TMPD"
   if compgen -G "$TMPD/rj/*.err" > /dev/null; then REH="err:the jobs of $(find "$TMPD/rj" -name '*.err' | wc -l | tr -d ' ') run(s) are unreadable"; return 0; fi
   find "$TMPD/rj" -type f -exec cat {} + 2> /dev/null | awk -F'\t' 'NF == 5 && !seen[$1 FS $3]++' > "$TMPD/reh.jobs"
   [[ -s "$TMPD/reh.jobs" ]] || { REH="err:no bastion-boot-rehearsal executions in the window"; return 0; }
   cut -f2 "$TMPD/reh.jobs" | xargs -P "$PAR" -I{} bash -c '_reh_job "$1" "$2" "$3"' _ "$REPO" {} "$TMPD"
   if compgen -G "$TMPD/rv/*.err" > /dev/null; then REH="err:$(find "$TMPD/rv" -name '*.err' | wc -l | tr -d ' ') job log(s) are unreadable"; return 0; fi
-  REH_OUT="$(python3 -I - "$TMPD/reh.jobs" "$TMPD/rv" "$WINDOW_START" "$EPISODE_MAX_S" 2> /dev/null <<'PY'
+  REH_OUT="$(python3 -I - "$TMPD/reh.jobs" "$TMPD/rv" "$WINDOW_START" "$EPISODE_MAX_S" "$ids" 2> /dev/null <<'PY'
 import datetime, os, sys
-jobs, vdir, ws, maxep = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+jobs, vdir, ws, maxep, idf = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), sys.argv[5]
 def ep(s): return int(datetime.datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=datetime.timezone.utc).timestamp())
-W = ep(ws); rows = []
+runs = {}
+for ln in open(idf):
+    rid, ev, br = ln.rstrip("\n").split("\t")
+    runs[int(rid)] = (ev, br)
+W = ep(ws); allrows = []
 for ln in open(jobs):
     rid, jid, st, ct, concl = ln.rstrip("\n").split("\t")
     jv, verdict, arch = open(os.path.join(vdir, jid + ".v")).read().rstrip("\n").split("\t")
     s, c = ep(st), ep(ct)
     if s < W: continue
-    rows.append((s, int(rid), c, not (concl == "success" and verdict == "PASS"), int(arch) > 0))
-rows.sort()
-n = len(rows); red = sum(1 for r in rows if r[3]); eps = []; i = 0
-while i < n:
-    if not rows[i][3]: i += 1; continue
-    j = i
-    while j < n and rows[j][3]: j += 1
-    if j - i >= 2:
-        start = rows[i - 1][2] if i > 0 else rows[i][0]
-        eps.append((None if j >= n else rows[j][0] - start, all(r[4] for r in rows[i:j])))
-    i = j
+    ev, br = runs[int(rid)]
+    allrows.append((s, int(rid), c, not (concl == "success" and verdict == "PASS"), int(arch) > 0, br, ev in ("push", "schedule", "workflow_dispatch") and br == "main"))
+allrows.sort()
+def episodes(rows):
+    out = []; i = 0; n = len(rows)
+    while i < n:
+        if not rows[i][3]: i += 1; continue
+        j = i
+        while j < n and rows[j][3]: j += 1
+        if j - i >= 2:
+            start = rows[i - 1][2] if i > 0 else rows[i][0]
+            out.append((None if j >= n else rows[j][0] - start, all(r[4] for r in rows[i:j]), len({r[5] for r in rows[i:j]})))
+        i = j
+    return out
+# the rate, the open-episode and weekday reads count main's own runs (push, schedule, dispatch); the outage episode
+# reads every same-repo run, and counts only when its reds come from 2+ branches: a real archive outage reaches every
+# branch running then, one author's pushes cannot (ruled by CTO agent, 2026-12-10, D10)
+rows = [r for r in allrows if r[6]]
+n = len(rows); red = sum(1 for r in rows if r[3]); eps = episodes(rows)
 closed = [e[0] for e in eps if e[0] is not None]
-outage = [e[0] for e in eps if e[0] is not None and e[1] and e[0] <= maxep]
+outage = [e[0] for e in episodes(allrows) if e[0] is not None and e[1] and e[2] >= 2 and e[0] <= maxep]
 wd = sorted({datetime.datetime.fromtimestamp(r[0], datetime.timezone.utc).isoweekday() for r in rows})
 print("n=%d red=%d latest=%s episodes=%d max_episode_s=%d open_episode=%d weekdays=%s outage_episodes=%d outage_s=%d" % (
     n, red, "none" if n == 0 else ("red" if rows[-1][3] else "green"), len(eps), max(closed, default=0),
@@ -486,12 +556,12 @@ it_outage_episode() {
 # ── items ─────────────────────────────────────────────────────────────────────────────────────────────────────
 it_b_pre_1() {
   local a r c
-  a="$(_latest_run apply-web-platform-infra.yml 'branch=main&event=push&status=completed&per_page=1')" || { unv "push-apply runs unreadable"; return; }
-  [[ -n "$a" ]] || { unv "no completed push-apply run on main"; return; }
+  a="$(_latest_concluded apply-web-platform-infra.yml 'branch=main&event=push&status=completed')" || { unv "push-apply runs unreadable"; return; }
+  [[ -n "$a" ]] || { unv "no concluded (non-cancelled) push-apply run on main"; return; }
   read -r aid _ acon asha _ <<< "$a"
   _jobs "$aid" || { unv "push-apply run=$aid jobs unreadable"; return; }
   c="$(_step "$aid" "$SSH_STAGE" | tr '\n' ' ')"; c="${c% }"
-  r="$(_latest_run web-platform-release.yml 'branch=main&event=push&status=completed&per_page=1')" || { unv "web-platform release runs unreadable"; return; }
+  r="$(_latest_concluded web-platform-release.yml 'branch=main&event=push&status=completed')" || { unv "web-platform release runs unreadable"; return; }
   [[ -n "$r" ]] || { unv "no completed web-platform release push run on main"; return; }
   read -r rid _ rcon _ _ <<< "$r"
   local ev="push-apply run=$aid sha=${asha:0:10} conclusion=$acon ssh_stage=${c:-absent} release run=$rid conclusion=$rcon"
@@ -530,16 +600,22 @@ _jump_up_read() { # <pr> <holder> <need ssh stage: 0|1> <probe fallback: 0|1>: s
   [[ "$st" == completed ]] || { unv "$src run=$id status=$st (not concluded)"; return; }
   _run_logs "$id" || { unv "$src run=$id logs unreadable"; return; }
   local ev="$src run=$id sha=${sha:0:10} conclusion=$con"
+  # a red push-apply after the merge means merge the revert (Class R); the probe fallback is the arm dispatch's own
+  # bridge step, read before any rehearsal dial, so a later rehearsal failure there does not decide this read
+  [[ "$src" == bridge-run || "$con" == success ]] || { bad "$ev (a red push-apply after the merge: merge the revert)"; return; }
   if [[ "$3" == 1 ]]; then
     local c; c="$(_step "$id" "$SSH_STAGE" | tr '\n' ' ')"; c="${c% }"
     ev+=" ssh_stage=${c:-absent}"
     [[ "$c" == success ]] || { bad "$ev"; return; }
   fi
-  if grep -aqE "jump_up ([a-z_]+=[^ ]* )*reason=ok holder=$2( |\$)" "$TMPD/log.$id"; then
-    JU_T="$(_epoch "$up")"; ok "$ev jump_up reason=ok holder=$2"
+  local hs; hs="$(grep -aoE "${LOG_TS}jump_up attempt=[0-9]+ reason=ok holder=[a-z0-9-]+ jump_up_stderr=" "$TMPD/log.$id" | sed -E 's/.* holder=([a-z0-9-]+) .*/\1/' | sort -u | tr '\n' ' ')"
+  if [[ "$hs" == "$2 " ]]; then
+    JU_T="$(_line_t "$(grep -aoE "${LOG_TS}jump_up attempt=[0-9]+ reason=ok holder=$2 jump_up_stderr=" "$TMPD/log.$id" | tail -n 1)")"
+    [[ -n "$JU_T" ]] || { unv "$ev jump_up line time unreadable"; return; }
+    ok "$ev jump_up reason=ok holder=$2 at $(_iso "$JU_T")"
   else
-    local seen; seen="$(grep -aoE 'jump_up ([a-z_]+=[^ ]* )*reason=[a-z_]+ holder=[a-z0-9-]+' "$TMPD/log.$id" | tail -n 1)"
-    bad "$ev no jump_up reason=ok holder=$2 (last: ${seen:-none})"
+    local seen; seen="$(grep -aoE "${LOG_TS}jump_up attempt=[0-9]+ reason=[a-z_0-9]+ holder=[a-z0-9-]+" "$TMPD/log.$id" | tail -n 1)"
+    bad "$ev no single jump_up reason=ok holder=$2 (ok holders: ${hs:-none}; last: ${seen#* })"
   fi
 }
 it_post_merge_push_apply() { [[ -n "$JB1" ]] || { unv "no --jb1-pr given"; return; }; _jump_up_read "$JB1" web-1 0 1; }
@@ -562,18 +638,19 @@ it_revert_on_main_green() {
 }
 it_f7_no_inflight() {
   local m s c busy="" err="" n=0 members
-  members="$(f7_set "$ROOT/.github/workflows")" || { unv "the F7 set could not be derived"; return; }
+  _main_load; [[ "${MAIN_ST%% *}" == ok ]] || { _emit3 "$MAIN_ST"; return; }
+  members="$(f7_set "$MAIN_DIR/.github/workflows")" || { unv "the F7 set could not be derived (main=${MAIN_SHA:0:10})"; return; }
   [[ -n "$members" ]] || { unv "the derived F7 set is empty"; return; }
   while read -r m; do
     n=$((n + 1))
-    for s in queued in_progress waiting; do
+    for s in requested queued pending waiting in_progress; do
       c="$(_api1 "repos/$REPO/actions/workflows/$m/runs?status=$s&per_page=1" '.[0].total_count // error("shape")')"
       if [[ ! "$c" =~ ^[0-9]+$ ]]; then err+=" ${m%.y*ml}:$s"; elif (( c > 0 )); then busy+=" ${m%.y*ml}:$s=$c"; fi
     done
   done <<< "$members"
-  if [[ -n "$busy" ]]; then bad "f7=$n in flight:$busy"
-  elif [[ -n "$err" ]]; then unv "f7=$n unreadable:$err"
-  else ok "f7=$n none queued, in_progress or waiting"; fi
+  if [[ -n "$busy" ]]; then bad "f7=$n main=${MAIN_SHA:0:10} in flight:$busy"
+  elif [[ -n "$err" ]]; then unv "f7=$n main=${MAIN_SHA:0:10} unreadable:$err"
+  else ok "f7=$n main=${MAIN_SHA:0:10} none requested, queued, pending, waiting or in_progress"; fi
 }
 it_rc3() {
   [[ -n "$JC" && -n "$JB2" ]] || { unv "needs --jc-pr and --jb2-pr"; return; }
@@ -606,24 +683,66 @@ it_jc_green() {
   _green "$JC" J-c || return
   ok "J-c pr=$JC open on main, sets web-1, behind_by=0, $GREEN_S"
 }
-EVID_REL="knowledge-base/project/specs/feat-12867-jump-b-flip/jb-evidence.md"
+EVID_REL="knowledge-base/engineering/operations/jump-flip-evidence.md"
 ISO_RE='[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z'
 ARM_RE="^JB_ARM_RUN v=1 run_id=[0-9]{1,20} started_at=$ISO_RE completed_at=$ISO_RE verdict=(PASS|FAIL) server_id=[0-9]{1,20} boot_id=[0-9a-f]{32} lock_sha256=[0-9a-f]{64} bastion_pin_sha256=[0-9a-f]{64} web2_pin_sha256=[0-9a-f]{64} git_data_fp=SHA256:[A-Za-z0-9+/]{43} ci_ssh_fp=SHA256:[A-Za-z0-9+/]{43}$"
 ALIVE_S=3600
 _af() { sed -nE "s/.* $1=([^ ]*).*/\1/p" <<< "$2"; } # <field> <JB_ARM_RUN line>
-_keyline_sha() { [[ -f "$1" ]] || return 1; grep -v '^#' "$1" | awk 'NF' | head -n 1 | tr -d '\n' | sha256sum | cut -c1-64; }
+_blob_sha() { git -C "$ROOT" show "$1:$2" 2> /dev/null | sha256sum | cut -c1-64; }   # <commit> <path>: a missing blob hashes empty
+_blob_keyline_sha() { # <commit> <path>: the key line's sha256, or nothing
+  local k; k="$(git -C "$ROOT" show "$1:$2" 2> /dev/null | grep -v '^#' | awk 'NF' | head -n 1)"; [[ -n "$k" ]] || return 1
+  printf '%s' "$k" | sha256sum | cut -c1-64
+}
+_arm_derive() { # <run id>: "ok <run-bound fields, line order>" or "unv <why>", from the run itself (review D2)
+  local id="$1" r path br ev st con att rs sha hr ct n v pass gd
+  r="$(_api1 "repos/$REPO/actions/runs/$id" '.[0] | [.path, .head_branch, .event, .status, (.conclusion // "none"), (.run_attempt | tostring), (.run_started_at // ""), .head_sha, (.head_repository.full_name // "")] | @tsv')" \
+    || { echo "unv arm run=$id unreadable"; return; }
+  IFS=$'\t' read -r path br ev st con att rs sha hr <<< "$r"
+  [[ "$path" == .github/workflows/jump-dial-probe.yml && "$br" == main && "$ev" == workflow_dispatch && "$st" == completed && "$att" == 1 && "$hr" == "$REPO" ]] \
+    || { echo "unv arm run=$id is not a first-attempt jump-dial-probe dispatch on main (path=$path branch=$br event=$ev status=$st attempt=$att)"; return; }
+  _epoch "$rs" > /dev/null || { echo "unv arm run=$id run_started_at unreadable"; return; }
+  _jobs "$id" || { echo "unv arm run=$id jobs unreadable"; return; }
+  ct="$(jq -r '[.[] | .completed_at // empty] | sort | last // empty' "$TMPD/jobs.$id.json")"
+  _epoch "$ct" > /dev/null || { echo "unv arm run=$id has no job completed_at"; return; }
+  _run_logs "$id" || { echo "unv arm run=$id logs unreadable"; return; }
+  pass="$(grep -acE "${LOG_TS}SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=PASS reason=ok hops=3 targets=3 ok=3\$" "$TMPD/log.$id")"
+  if [[ "$con" == success && "$pass" == 1 ]]; then v=PASS; else v=FAIL; fi
+  gd="$(grep -aoE "${LOG_TS}git_data_pin=present fp=SHA256:[A-Za-z0-9+/]{43}\$" "$TMPD/log.$id" | sed -E 's/.*fp=//' | sort -u)"
+  [[ -n "$gd" && "$gd" != *$'\n'* ]] || { echo "unv arm run=$id has no single git_data_pin=present line"; return; }
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] && _have "$sha" || { echo "unv arm run=$id head ${sha:0:10} is not in the local clone (git fetch origin main)"; return; }
+  local i=apps/web-platform/infra lk bp wp
+  git -C "$ROOT" cat-file -e "$sha:$i/bastion-jump-inputs.lock" 2> /dev/null || { echo "unv arm run=$id: no bastion-jump-inputs.lock at ${sha:0:10}"; return; }
+  lk="$(_blob_sha "$sha" "$i/bastion-jump-inputs.lock")"
+  bp="$(_blob_keyline_sha "$sha" "$i/bastion-ssh-host-key.pub")" && wp="$(_blob_keyline_sha "$sha" "$i/web-2-ssh-host-key.pub")" \
+    || { echo "unv arm run=$id: a pin file has no key line at ${sha:0:10}"; return; }
+  echo "ok run_id=$id started_at=$rs completed_at=$ct verdict=$v lock_sha256=$lk bastion_pin_sha256=$bp web2_pin_sha256=$wp git_data_fp=$gd"
+}
+_arm_bound() { # <JB_ARM_RUN line>: its run-bound fields in _arm_derive's order
+  local l="$1" f o=""
+  for f in run_id started_at completed_at verdict lock_sha256 bastion_pin_sha256 web2_pin_sha256 git_data_fp; do o+=" $f=$(_af "$f" "$l")"; done
+  printf '%s' "${o# }"
+}
+_keyline_sha() { [[ -f "$1" ]] || return 1; local k; k="$(grep -v '^#' "$1" | awk 'NF' | head -n 1)"; [[ -n "$k" ]] || return 1; printf '%s' "$k" | sha256sum | cut -c1-64; }
 # The shared reads, once per run: ARM_ST "ok|unv|bad <evidence>", ARM_LINES, ARM_PASS (newest PASS line);
 # LIVE_ST "ok|unv|bad <evidence>", LIVE_SERVER, LIVE_BOOT, READY_RUN.
 ARM_ST=""; LIVE_ST=""
 _arm_load() {
   [[ -n "$ARM_ST" ]] && return
-  local f="$ROOT/$EVID_REL" l
-  [[ -f "$f" ]] || { ARM_ST="unv $EVID_REL does not exist (Phase 5 writes it at the arm dispatch)"; return; }
-  ARM_LINES="$(grep -E '^JB_ARM_RUN( |$)' "$f")"
-  [[ -n "$ARM_LINES" ]] || { ARM_ST="unv $EVID_REL holds no JB_ARM_RUN line"; return; }
+  local l h txt a b d
+  [[ -n "$JB2" ]] || { ARM_ST="unv no --jb2-pr given (the evidence is read at J-b2's head)"; return; }
+  _pr "$JB2" || { ARM_ST="unv J-b2 pr=$JB2 unreadable"; return; }
+  h="$(_prf "$JB2" .headRefOid)"
+  [[ "$h" =~ ^[0-9a-f]{40}$ ]] && _have "$h" || { ARM_ST="unv J-b2 head ${h:0:10} is not in the local clone (git fetch origin pull/$JB2/head)"; return; }
+  txt="$(git -C "$ROOT" show "$h:$EVID_REL" 2> /dev/null)" || { ARM_ST="unv $EVID_REL is not at J-b2's head ${h:0:10} (J-b2 appends the --record-arm lines)"; return; }
+  ARM_LINES="$(grep -E '^JB_ARM_RUN( |$)' <<< "$txt")"
+  [[ -n "$ARM_LINES" ]] || { ARM_ST="unv $EVID_REL at ${h:0:10} holds no JB_ARM_RUN line"; return; }
   while IFS= read -r l; do
-    [[ "$l" =~ $ARM_RE ]] && _epoch "$(_af started_at "$l")" > /dev/null && _epoch "$(_af completed_at "$l")" > /dev/null \
+    [[ "$l" =~ $ARM_RE ]] && a="$(_epoch "$(_af started_at "$l")")" && b="$(_epoch "$(_af completed_at "$l")")" \
       || { ARM_ST="unv a JB_ARM_RUN line in $EVID_REL is off the grammar (run_id=$(_af run_id "$l" | tr -cd '0-9'))"; return; }
+    (( a <= b && b <= NOW )) || { ARM_ST="unv JB_ARM_RUN run_id=$(_af run_id "$l") has started_at after completed_at, or completed_at in the future"; return; }
+    d="$(_arm_derive "$(_af run_id "$l")")"
+    [[ "${d%% *}" == ok ]] || { ARM_ST="$d"; return; }
+    [[ "${d#ok }" == "$(_arm_bound "$l")" ]] || { ARM_ST="unv JB_ARM_RUN run_id=$(_af run_id "$l") does not match the run (re-record with --record-arm)"; return; }
   done <<< "$ARM_LINES"
   ARM_PASS="$(grep ' verdict=PASS ' <<< "$ARM_LINES" | while IFS= read -r l; do printf '%s %s\n' "$(_epoch "$(_af completed_at "$l")")" "$l"; done | sort -n | tail -n 1 | cut -d' ' -f2-)"
   [[ -n "$ARM_PASS" ]] || { ARM_ST="bad no PASS arm run in $EVID_REL ($(grep -c . <<< "$ARM_LINES") recorded)"; return; }
@@ -631,10 +750,10 @@ _arm_load() {
 }
 _live_load() { # the READY replace's server id and the live boot_id
   [[ -n "$LIVE_ST" ]] && return
-  LIVE_SERVER=""; LIVE_BOOT=""; READY_RUN=""
+  LIVE_SERVER=""; LIVE_BOOT=""; READY_RUN=""; READY_T=""; BOOT_T=""
   _bsq_env || { LIVE_ST="unv $NO_BSQ"; return; }
   local runs id cr jid log found=""
-  runs="$(_api1 "repos/$REPO/actions/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&status=completed&per_page=30" "$RUNS_Q | sort_by(.created_at) | reverse | .[] | [.id, .created_at] | @tsv")" \
+  runs="$(_api "repos/$REPO/actions/workflows/apply-web-platform-infra.yml/runs?event=workflow_dispatch&status=completed&per_page=100&created=>=$(_iso $((NOW - 90 * 86400)))" "$RUNS_Q | sort_by(.created_at) | reverse | .[] | [.id, .created_at] | @tsv")" \
     || { LIVE_ST="unv apply-web-platform-infra dispatch runs unreadable"; return; }
   while IFS=$'\t' read -r id cr; do
     [[ "$id" =~ ^[0-9]+$ ]] || continue
@@ -642,24 +761,28 @@ _live_load() { # the READY replace's server id and the live boot_id
     jid="$(jq -r '.[] | select(.name == "bastion_host_replace / bastion_host_replace" and (.conclusion == "success" or .conclusion == "failure")) | .id' "$TMPD/jobs.$id.json" | head -n 1)"
     [[ "$jid" =~ ^[0-9]+$ ]] || continue
     log="$(gh api --allow-escape-sequences "repos/$REPO/actions/jobs/$jid/logs" 2> /dev/null)" || { LIVE_ST="unv run=$id bastion_host_replace log unreadable"; return; }
-    grep -aq 'bastion-boot-verify: ' <<< "$log" || continue   # plan_only, or stopped before the apply
+    grep -aqE "${LOG_TS}(##\[error\])?bastion-boot-verify: " <<< "$log" || continue   # plan_only, or stopped before the apply
     found=1
-    grep -aq 'bastion-boot-verify: READY' <<< "$log" || { LIVE_ST="bad the latest bastion replace run=$id did not report READY"; return; }
-    LIVE_SERVER="$(grep -aoE '##\[notice\]server [0-9]+, fingerprint' <<< "$log" | tail -n 1 | tr -cd '0-9')"
+    grep -aqE "${LOG_TS}bastion-boot-verify: READY " <<< "$log" || { LIVE_ST="bad the latest bastion replace run=$id did not report READY"; return; }
+    LIVE_SERVER="$(grep -aoE "${LOG_TS}##\[notice\]server [0-9]+, fingerprint " <<< "$log" | sed -E 's/.*server ([0-9]+), .*/\1/' | sort -u)"
+    [[ "$LIVE_SERVER" =~ ^[0-9]+$ ]] || { LIVE_ST="unv READY run=$id names no single server id (${LIVE_SERVER//$'\n'/,})"; return; }
     [[ -n "$LIVE_SERVER" ]] || { LIVE_ST="unv READY run=$id names no server id"; return; }
-    READY_RUN="$id"; break
+    READY_RUN="$id"; READY_T="$(_epoch "$cr")"; break
   done <<< "$runs"
-  [[ -n "$found" ]] || { LIVE_ST="unv no bastion replace with boot-verify in the last 30 apply-web-platform-infra dispatch runs"; return; }
+  [[ -n "$found" ]] || { LIVE_ST="unv no bastion replace with boot-verify in the apply-web-platform-infra dispatch runs of the last 90 days (the log retention)"; return; }
   local out
   out="$(bash "$ROOT/scripts/bastion-jump-log-read.sh" --since "$cr" 2> /dev/null)"
   grep -qE '^SOLEUR_JUMP_LOG_VERDICT outcome=(jump-use|no-jump-use|not-flowing) ' <<< "$out" || { LIVE_ST="unv the J-log boot read since $cr gave no verdict"; return; }
   LIVE_BOOT="$(grep -aE '^WARN [^ ]+ SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=[0-9a-f]{32} ts=[0-9]+ event=start ' <<< "$out" | tail -n 1 | sed -E 's/.* boot_id=([0-9a-f]{32}) .*/\1/')"
   [[ -n "$LIVE_BOOT" ]] || { LIVE_ST="unv no J-log start line since the READY run=$id ($cr)"; return; }
+  BOOT_T="$(_epoch "$(grep -aE "^WARN [^ ]+ SOLEUR_BASTION_JUMP v=1 role=bastion boot_id=$LIVE_BOOT ts=[0-9]+ event=start " <<< "$out" | tail -n 1 | cut -d' ' -f2)")"
+  [[ -n "$READY_T" && -n "$BOOT_T" ]] || { LIVE_ST="unv the READY run's or the live boot's time is unreadable"; return; }
   LIVE_ST="ok ready_run=$READY_RUN server=$LIVE_SERVER boot=${LIVE_BOOT:0:12}"
 }
 it_staleness_tuple() {
   _arm_load; [[ "${ARM_ST%% *}" == ok ]] || { _emit3 "$ARM_ST"; return; }
-  local l="$ARM_PASS" i="$ROOT/apps/web-platform/infra" age h w=""
+  _main_load; [[ "${MAIN_ST%% *}" == ok ]] || { _emit3 "$MAIN_ST"; return; }
+  local l="$ARM_PASS" i="$MAIN_DIR/apps/web-platform/infra" age h w=""
   age=$(( NOW - $(_epoch "$(_af completed_at "$l")") ))
   (( age <= 7 * 86400 )) || { bad "newest PASS run_id=$(_af run_id "$l") is $((age / 3600)) h old (over 7 days): re-dispatch"; return; }
   h="$(sha256sum "$i/bastion-jump-inputs.lock" 2> /dev/null | cut -c1-64)"; [[ -n "$h" ]] || { unv "bastion-jump-inputs.lock unreadable"; return; }
@@ -675,12 +798,14 @@ it_staleness_tuple() {
   read -r pid _ <<< "$pr"
   [[ "$pid" =~ ^[0-9]+$ ]] || { unv "jump-dial-probe run id unreadable"; return; }
   lg="$(gh run view "$pid" --repo "$REPO" --log 2> /dev/null)" || { unv "jump-dial-probe run=$pid log unreadable"; return; }
-  gd="$(grep -aoE 'git_data_pin=present fp=SHA256:[A-Za-z0-9+/]{43}' <<< "$lg" | tail -n 1)"; gd="${gd##*fp=}"
+  gd="$(grep -aoE "^[^${TAB}]*${TAB}[^${TAB}]*${TAB}${LOG_TS#^}git_data_pin=present fp=SHA256:[A-Za-z0-9+/]{43}\$" <<< "$lg" | sed -E 's/.*fp=//' | sort -u)"
+  [[ "$gd" != *$'\n'* ]] || { unv "jump-dial-probe run=$pid log names more than one git-data fp"; return; }
   [[ -n "$gd" ]] || { unv "jump-dial-probe run=$pid log has no git_data_pin=present line"; return; }
   [[ "$gd" == "$(_af git_data_fp "$l")" ]] || { bad "git-data pin changed since run_id=$(_af run_id "$l"): probe run=$pid fp=$gd; re-dispatch"; return; }
   _live_load; [[ "${LIVE_ST%% *}" == ok ]] || { _emit3 "$LIVE_ST"; return; }
   [[ "$LIVE_SERVER" == "$(_af server_id "$l")" ]] || w+=" server_id(live $LIVE_SERVER)"
   [[ "$LIVE_BOOT" == "$(_af boot_id "$l")" ]] || w+=" boot_id(live ${LIVE_BOOT:0:12})"
+  (( READY_T < $(_epoch "$(_af started_at "$l")") && BOOT_T < $(_epoch "$(_af started_at "$l")") )) || w+=" replace_or_boot_after_arm"
   [[ -z "$w" ]] || { bad "changed since run_id=$(_af run_id "$l"):$w; re-dispatch"; return; }
   ok "run_id=$(_af run_id "$l") PASS $((age / 3600)) h ago; lock, pins, git-data fp (probe run=$pid), server=$LIVE_SERVER, boot=${LIVE_BOOT:0:12} equal; ci_ssh_fp not read live: a rotation is refused at apply by C2 ci_key_rotation_gate"
 }
@@ -690,6 +815,8 @@ it_dr2() {
   _live_load; [[ "${LIVE_ST%% *}" == ok ]] || { _emit3 "$LIVE_ST"; return; }
   [[ "$LIVE_SERVER" == "$(_af server_id "$l")" && "$LIVE_BOOT" == "$(_af boot_id "$l")" ]] \
     || { bad "READY run=$READY_RUN server=$LIVE_SERVER boot=${LIVE_BOOT:0:12} is not the tuple's (server=$(_af server_id "$l") boot=$(_af boot_id "$l" | cut -c1-12))"; return; }
+  (( READY_T < $(_epoch "$(_af started_at "$l")") && BOOT_T < $(_epoch "$(_af started_at "$l")") )) \
+    || { bad "the READY run=$READY_RUN or the live boot started after the PASS arm run_id=$(_af run_id "$l") began: re-dispatch"; return; }
   last="$(while IFS= read -r w; do _epoch "$(_af completed_at "$w")"; done <<< "$ARM_LINES" | sort -n | tail -n 1)"
   first="$(while IFS= read -r w; do _epoch "$(_af started_at "$w")"; done <<< "$ARM_LINES" | sort -n | head -n 1)"
   (( NOW >= last + ALIVE_S )) || { unv "too early: the arm read opens one alive interval after the last arm run, at $(_iso $((last + ALIVE_S)))"; return; }
@@ -707,18 +834,18 @@ it_dr2() {
   local pa pb cfp acc=0 wrong=""
   pa="$(_epoch "$(_af started_at "$l")")"; pb="$(_epoch "$(_af completed_at "$l")")"; cfp="$(_af ci_ssh_fp "$l")"
   while read -r _ ev rest; do
-    t="$(_epoch "$ev")"; (( t >= pa && t <= pb )) || continue
     [[ "$rest" == *" event=accept "* ]] || continue
-    acc=$((acc + 1))
+    t="$(_epoch "$ev")"
+    (( t >= pa && t <= pb )) && acc=$((acc + 1))
     [[ " $rest " == *" key_fp=$cfp "* ]] || wrong+=" $ev:$(sed -nE 's/.* key_fp=([^ ]*).*/\1/p' <<< "$rest")"
   done < <(grep -E '^EVENT ' <<< "$out")
-  [[ -z "$wrong" ]] || { bad "accept(s) in the PASS window run_id=$(_af run_id "$l") with a key other than ci_ssh_fp $cfp:$wrong"; return; }
+  [[ -z "$wrong" ]] || { bad "accept(s) in the arm windows with a key other than ci_ssh_fp $cfp:$wrong"; return; }
   [[ "$v" == *" reason=none" ]] || { unv "the J-log arm read since $since is not covered ($v)"; return; }
   [[ "$v" == "outcome=jump-use reason=none" ]] || { bad "J-log since $since shows no jump use over the arm windows ($v)"; return; }
   (( acc > 0 )) || { unv "no accept line inside the newest PASS window run_id=$(_af run_id "$l"), so ci_ssh_fp is not proven"; return; }
   local hb; hb="$(_hb soleur-bastion-prd)"
   [[ "${hb%% *}" == ok ]] || { _emit3 "$hb"; return; }
-  ok "READY run=$READY_RUN server=$LIVE_SERVER boot=${LIVE_BOOT:0:12} equal the tuple; $acc accept(s) in the PASS window carry ci_ssh_fp; J-log since $since $v, $(grep -c '^EVENT ' <<< "$out") events inside $(grep -c . <<< "$win") arm window(s); ${hb#ok }"
+  ok "READY run=$READY_RUN server=$LIVE_SERVER boot=${LIVE_BOOT:0:12} equal the tuple; $acc accept(s) in the PASS window carry ci_ssh_fp (provenance: C2); J-log since $since $v, $(grep -c '^EVENT ' <<< "$out") events inside $(grep -c . <<< "$win") arm window(s); ${hb#ok }"
 }
 it_connector_census() { unv "needs a read-only tunnel-connections subcommand in plugins/soleur/scripts/cloudflare-readonly.sh; issue to be filed"; }
 _uf_since() { # <phase> <before window>: prints the --since for the phase, or nothing
@@ -736,7 +863,7 @@ _during_eval() {
   DUR_T="$(sed -n 's/^T=//p' <<< "$DUR")"; DUR="$(grep -v '^T=' <<< "$DUR")"
   ITEM="$save_item"; EMITTED="$save_em"
 }
-it_during_read() { _during_eval; local r ev; r="$(sed -n 's/.* result=\([a-z]*\) .*/\1/p' <<< "$DUR")"; ev="$(sed -n 's/.* evidence=//p' <<< "$DUR")"; emit "${r:-unverified}" "${ev:-no result}"; }
+it_during_read() { _during_eval; local r ev; r="$(sed -nE 's/^SOLEUR_JUMP_PREFLIGHT v=1 act=[^ ]+ item=[^ ]+ result=([a-z]+) evidence=.*/\1/p' <<< "$DUR" | head -n 1)"; ev="$(sed -nE 's/^SOLEUR_JUMP_PREFLIGHT v=1 act=[^ ]+ item=[^ ]+ result=[a-z]+ evidence=//p' <<< "$DUR" | head -n 1)"; emit "${r:-unverified}" "${ev:-no result}"; }
 _ufd_eval() {
   [[ -n "$UFD" ]] && return
   UFD="unv"; local runs id st con sha cr up v=""
@@ -750,12 +877,21 @@ _ufd_eval() {
     [[ "$id" =~ ^[0-9]+$ ]] || continue
     [[ "$(_epoch "$cr")" -ge "$me" ]] 2> /dev/null || continue
     _run_logs "$id" || { UFD="unv probe run=$id logs unreadable"; return; }
-    v="$(grep -aoE 'SOLEUR_JUMP_DIAL v=1 holder=[a-z0-9-]+ verdict=[A-Z]+ targets=[0-9]+ ok=[0-9]+' "$TMPD/log.$id" | tail -n 1)"
-    if [[ -n "$v" ]]; then
-      if [[ "$v" == "SOLEUR_JUMP_DIAL v=1 holder=bastion verdict=PASS targets=4 ok=4" ]]; then UFD="ok probe run=$id $v"; UFD_T="$(_epoch "$up")"
-      else UFD="bad probe run=$id $v"; fi
-      return
+    v="$(grep -aoE "${LOG_TS}SOLEUR_JUMP_DIAL v=1 holder=[a-z0-9-]+ verdict=[A-Z]+ targets=[0-9]+ ok=[0-9]+\$" "$TMPD/log.$id" | sed -E 's/^[^ ]+ //' | sort -u)"
+    [[ "$v" != *$'\n'* ]] || { UFD="bad probe run=$id prints more than one verdict line"; return; }
+    if [[ -z "$v" ]]; then
+      [[ "$con" == success ]] && continue
+      UFD="bad probe run=$id conclusion=$con with no verdict line (a failed dial since the flip)"; return
     fi
+    if [[ "$v" == "SOLEUR_JUMP_DIAL v=1 holder=bastion verdict=PASS targets=4 ok=4" && "$con" == success ]]; then
+      UFD_T="$(_line_t "$(grep -aoE "${LOG_TS}SOLEUR_JUMP_DIAL v=1 holder=bastion verdict=PASS targets=4 ok=4\$" "$TMPD/log.$id" | tail -n 1)")"
+      [[ -n "$UFD_T" ]] || { UFD="unv probe run=$id verdict line time unreadable"; return; }
+      _during_eval
+      if [[ -z "$DUR_T" ]]; then UFD="unv probe run=$id PASS, but the during PASS time is unread (stop trigger 4 needs it)"
+      elif (( UFD_T > DUR_T + 3600 )); then UFD="bad probe run=$id PASS at $(_iso "$UFD_T"), later than the during PASS + 1 h ($(_iso $((DUR_T + 3600)))): stop trigger 4"
+      else UFD="ok probe run=$id $v"; fi
+    else UFD="bad probe run=$id conclusion=$con $v"; fi
+    return
   done < <(tac <<< "$runs")
   UFD="unv no jump-dial-probe verdict since the flip at $mat"
 }
@@ -782,12 +918,21 @@ it_uf_b() { # <phase>
   _bsq_env || { unv "$NO_BSQ"; return; }
   out="$(bash "$ROOT/scripts/followthroughs/git-data-replication-signal.sh" --since "$since" 2> /dev/null)"
   v="$(grep -oE '^verdict=[A-Z_]+ exit=[0-9]+' <<< "$out" | tail -n 1)"; v="${v%% exit=*}"; v="${v#verdict=}"
-  case "$v" in
-    MARKERS_PRESENT) ok "verdict=MARKERS_PRESENT since=$since $(grep -oE '^host=[a-z0-9-]+ host_verdict=[A-Z_]+' <<< "$out" | tr '\n' ' ')" ;;
-    ZERO_MARKERS_WITH_SESSIONS) bad "verdict=ZERO_MARKERS_WITH_SESSIONS since=$since" ;;
-    "") unv "the replication signal printed no verdict" ;;
-    *) unv "verdict=$v since=$since holds (an N/A host needs its proving read printed)" ;;
-  esac
+  [[ -n "$v" ]] || { unv "the replication signal printed no verdict"; return; }
+  # per host in scope (plan U5): the overall verdict reads MARKERS_PRESENT when one host has markers and the other none
+  local h hv hs="" nm=0 zero="" other=""
+  if [[ "$v" == ZERO_MARKERS_WITH_SESSIONS ]] || grep -qE '^host=(web-1|web-2) host_verdict=ZERO_MARKERS_WITH_SESSIONS( |$)' <<< "$out"; then
+    bad "zero markers with sessions since=$since (overall $v; $(grep -oE '^host=[a-z0-9-]+ host_verdict=[A-Z_]+' <<< "$out" | tr '\n' ' '))"; return
+  fi
+  for h in web-1 web-2; do
+    hv="$(grep -oE "^host=$h host_verdict=[A-Z_]+( |\$)" <<< "$out")"
+    [[ "$(grep -c . <<< "$hv")" == 1 ]] || { unv "the replication signal printed $(grep -c . <<< "$hv") host=$h line(s), want 1 (since=$since)"; return; }
+    hv="${hv#*host_verdict=}"; hv="${hv% }"; hs+=" $h=$hv"
+    case "$hv" in MARKERS_PRESENT) nm=$((nm + 1)) ;; ZERO_MARKERS_WITH_SESSIONS) zero+=" $h" ;; *) other+=" $h=$hv" ;; esac
+  done
+  if [[ -n "$zero" ]]; then bad "zero markers with sessions on$zero since=$since (overall $v)"
+  elif [[ "$nm" == 2 ]]; then ok "both hosts MARKERS_PRESENT since=$since (overall $v)"
+  else unv "since=$since$hs: each host must read MARKERS_PRESENT (an N/A host needs its proving read printed)"; fi
 }
 UFC_PHRASES=('git-data replication push failed' 'git-data replication shed' 'git-data replication push pin fault' 'git-data replication refused' 'ensure-workspace-repo silent fallback')
 it_uf_c() { # <phase>
@@ -797,10 +942,13 @@ it_uf_c() { # <phase>
   [[ -n "$since" ]] || { unv "no J-b2 merge time (--jb2-pr)"; return; }
   _bsq_env || { unv "$NO_BSQ"; return; }
   rows="$(bash "$ROOT/scripts/betterstack-query.sh" --since "$since" --grep 'agent_sessions_live=' --limit 400 2> /dev/null)" || { unv "the control read failed"; return; }
-  ages="$(jq -rs --argjson now "$NOW" 'map({h: ((.raw | fromjson? | .host_name) // "unknown"), t: (.dt | sub("\\.[0-9]+$"; "") | strptime("%Y-%m-%d %H:%M:%S") | mktime)})
-      | group_by(.h) | map("\(.[0].h)=\($now - (map(.t) | max))") | join(" ")' <<< "$rows" 2> /dev/null)" || { unv "the control read did not decode"; return; }
+  ages="$(jq -rs --argjson now "$NOW" 'map({h: ((.raw | fromjson? | .host_name) // "" | if IN("soleur-web-platform", "soleur-inngest-prd") then "web-1"
+        elif . == "soleur-web-2" then "web-2" else "" end), t: (.dt | sub("\\.[0-9]+$"; "") | strptime("%Y-%m-%d %H:%M:%S") | mktime)})
+      | map(select(.h != "")) | group_by(.h) | map("\(.[0].h)=\($now - (map(.t) | max))") | join(" ")' <<< "$rows" 2> /dev/null)" || { unv "the control read did not decode"; return; }
   [[ -n "$ages" ]] || { unv "the control read is empty (a failed read prints nothing too)"; return; }
-  for p in $ages; do [[ "${p#*=}" =~ ^-?[0-9]+$ && "${p#*=}" -lt 120 ]] || { unv "the control read is stale: newest row age_s $ages"; return; }; done
+  [[ " $ages" == *" web-1="* && " $ages" == *" web-2="* ]] || { unv "the control read is missing a host (want web-1 and web-2; got $ages)"; return; }
+  for p in $ages; do [[ "${p#*=}" =~ ^-?[0-9]+$ && "${p#*=}" -lt 120 ]] || { unv "the control read is stale: newest row age_s $ages"; return; }
+    [[ "${p#*=}" -ge -60 ]] || { unv "a control row is $(( -${p#*=} )) s in the future: this clock is behind, so freshness is unproven (age_s $ages)"; return; }; done
   for p in "${UFC_PHRASES[@]}"; do
     rows="$(bash "$ROOT/scripts/betterstack-query.sh" --since "$since" --grep "$p" --limit 400 2> /dev/null)" || { unv "the read for '$p' failed"; return; }
     if [[ "$p" == 'ensure-workspace-repo silent fallback' ]]; then n="$(grep -c 'git-data-overlay' <<< "$rows")"; else n="$(grep -c . <<< "$rows")"; fi
@@ -832,9 +980,13 @@ it_arm_pass() {
     [[ "$id" =~ ^[0-9]+$ ]] || continue
     [[ "$(_epoch "$cr")" -ge "$lim" ]] 2> /dev/null || continue
     _run_logs "$id" || { unv "probe run=$id logs unreadable"; return; }
-    v="$(grep -aoE 'SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=[A-Z]+ reason=[a-z_]+ hops=[0-9]+ targets=[0-9]+ ok=[0-9]+' "$TMPD/log.$id" | tail -n 1)"
-    [[ -n "$v" ]] || continue
-    if [[ "$v" == *" verdict=PASS reason=ok "* ]]; then ok "probe run=$id created=$cr $v"; else bad "probe run=$id created=$cr $v"; fi
+    v="$(grep -aoE "${LOG_TS}SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=[A-Z]+ reason=[a-z0-9_]+ hops=[0-9]+ targets=[0-9]+ ok=[0-9]+\$" "$TMPD/log.$id" | sed -E 's/^[^ ]+ //' | sort -u)"
+    [[ "$v" != *$'\n'* ]] || { bad "probe run=$id prints more than one rehearsal verdict"; return; }
+    if [[ -z "$v" ]]; then
+      [[ "$con" == success ]] && continue   # a holder-arm run
+      unv "probe run=$id conclusion=$con with no rehearsal verdict line (newest run unread: re-dispatch)"; return
+    fi
+    if [[ "$v" == *" verdict=PASS reason=ok "* && "$con" == success ]]; then ok "probe run=$id created=$cr $v"; else bad "probe run=$id created=$cr conclusion=$con $v"; fi
     return
   done < <(tac <<< "$runs")
   unv "no SOLEUR_JUMP_REHEARSAL verdict in the last 7 days"
@@ -847,25 +999,26 @@ it_guard2_green() {
 }
 it_zero_drift() {
   local r n
-  r="$(_latest_run scheduled-terraform-drift.yml 'status=completed&per_page=1')" || { unv "drift runs unreadable"; return; }
-  [[ -n "$r" ]] || { unv "no completed drift run"; return; }
+  r="$(_latest_concluded scheduled-terraform-drift.yml 'branch=main&status=completed')" || { unv "drift runs unreadable"; return; }
+  [[ -n "$r" ]] || { unv "no concluded drift run on main"; return; }
   n="$(_api "repos/$REPO/issues?labels=infra-drift&state=open&per_page=10" 'if all(.[]; type == "array") then [.[][]] | length else error("shape") end')" || { unv "infra-drift issues unreadable"; return; }
   read -r id _ con _ up <<< "$r"
   if [[ "$con" == success && "$n" == 0 ]]; then ok "drift run=$id conclusion=success at $up; open infra-drift issues=0"
   else bad "drift run=$id conclusion=$con; open infra-drift issues=$n"; fi
 }
 it_c2_refusal_cited() {
-  local lib="$ROOT/tests/scripts/lib/jump-holder-gate.sh" wf="$ROOT/.github/workflows/apply-web-platform-infra.yml"
+  _main_load; [[ "${MAIN_ST%% *}" == ok ]] || { _emit3 "$MAIN_ST"; return; }
+  local lib="$MAIN_DIR/tests/scripts/lib/jump-holder-gate.sh" wf="$MAIN_DIR/.github/workflows/apply-web-platform-infra.yml"
   [[ -f "$lib" && -f "$wf" ]] || { unv "jump-holder-gate.sh or apply-web-platform-infra.yml absent"; return; }
   grep -qE '^ci_key_rotation_gate\(\)' "$lib" || { bad "ci_key_rotation_gate is not defined in tests/scripts/lib/jump-holder-gate.sh"; return; }
-  local n; n="$(grep -c 'ci_key_rotation_gate' "$wf")"
-  if [[ "$n" -gt 0 ]]; then ok "C2 ci_key_rotation_gate defined and called in apply-web-platform-infra.yml ($n refs)"
+  local n; n="$(grep -cE '^[[:space:]]*ci_key_rotation_gate [A-Za-z0-9_.-]+ \|\| exit 1[[:space:]]*$' "$wf")"
+  if [[ "$n" -gt 0 ]]; then ok "C2 ci_key_rotation_gate defined and called in apply-web-platform-infra.yml ($n call sites) main=${MAIN_SHA:0:10}"
   else bad "ci_key_rotation_gate is not called by apply-web-platform-infra.yml"; fi
 }
 it_r12_tunnel_write() {
   local a c
-  a="$(_latest_run apply-web-platform-infra.yml 'branch=main&event=push&status=completed&per_page=1')" || { unv "push-apply runs unreadable"; return; }
-  [[ -n "$a" ]] || { unv "no completed push-apply run on main"; return; }
+  a="$(_latest_concluded apply-web-platform-infra.yml 'branch=main&event=push&status=completed')" || { unv "push-apply runs unreadable"; return; }
+  [[ -n "$a" ]] || { unv "no concluded (non-cancelled) push-apply run on main"; return; }
   read -r aid _ acon asha _ <<< "$a"
   _jobs "$aid" || { unv "push-apply run=$aid jobs unreadable"; return; }
   c="$(_step "$aid" "$TUNNEL_WRITE" | tr '\n' ' ')"; c="${c% }"
@@ -884,20 +1037,60 @@ it_jlog_flowing() {
   esac
 }
 it_keeper_green() {
-  [[ -f "$ROOT/.github/workflows/jump-drain-keeper.yml" ]] || { unv "the keeper workflow jump-drain-keeper.yml does not exist yet (J-b2)"; return; }
-  local r; r="$(_latest_run jump-drain-keeper.yml 'status=completed&per_page=1')" || { unv "keeper runs unreadable"; return; }
-  [[ -n "$r" ]] || { unv "no completed keeper run"; return; }
+  _main_load; [[ "${MAIN_ST%% *}" == ok ]] || { _emit3 "$MAIN_ST"; return; }
+  [[ -f "$MAIN_DIR/.github/workflows/jump-drain-keeper.yml" ]] || { unv "the keeper workflow jump-drain-keeper.yml is not on main (${MAIN_SHA:0:10}) yet (J-b2)"; return; }
+  local r; r="$(_latest_concluded jump-drain-keeper.yml 'branch=main&status=completed')" || { unv "keeper runs unreadable"; return; }
+  [[ -n "$r" ]] || { unv "no concluded keeper run on main"; return; }
   read -r id _ con _ up <<< "$r"
   if [[ "$con" == success ]]; then ok "keeper run=$id success at $up"; else bad "keeper run=$id conclusion=$con"; fi
 }
-it_r11_lock_row() {
-  local t="$ROOT/apps/web-platform/infra/bastion.test.sh"
-  [[ -f "$t" ]] && grep -q 'jump_holder_committed' "$t" || { unv "the R11 JUMP freeze row (bastion.test.sh reading jump_holder_committed) does not exist yet (J-b2)"; return; }
-  local r; r="$(_latest_run validate-vector-config.yml 'branch=main&status=completed&per_page=1')" || { unv "validate-vector-config runs unreadable"; return; }
-  [[ -n "$r" ]] || { unv "no completed validate-vector-config run on main"; return; }
-  read -r id _ con _ _ <<< "$r"
-  if [[ "$con" == success ]]; then ok "R11 row present; validate-vector-config run=$id success on main"; else bad "R11 row present; validate-vector-config run=$id conclusion=$con"; fi
+it_r11_lock_row() { # bastion.test.sh runs in infra-validation's deploy-script-tests legs (ruled by CTO agent, 2026-12-10, D8)
+  local runs id sha jobs jid jc lg m n res jcon
+  runs="$(_api1 "repos/$REPO/actions/workflows/infra-validation.yml/runs?branch=main&event=push&status=completed&per_page=20" "$RUNS_Q | .[] | [.id, .head_sha] | @tsv")" \
+    || { unv "infra-validation main push runs unreadable"; return; }
+  while IFS=$'\t' read -r id sha; do
+    [[ "$id" =~ ^[0-9]+$ && "$sha" =~ ^[0-9a-f]{7,40}$ ]] || continue
+    _jobs "$id" || { unv "infra-validation run=$id jobs unreadable"; return; }
+    jobs="$(jq -r '.[] | select(.name | startswith("deploy-script-tests (")) | select(.conclusion != "skipped") | [.id, (.conclusion // "none")] | @tsv' "$TMPD/jobs.$id.json")"
+    [[ -n "$jobs" ]] || continue   # a pr_duplicate run skips the legs
+    _have "$sha" || { unv "infra-validation run=$id sha ${sha:0:10} is not in the local clone (git fetch origin main)"; return; }
+    grep -q 'jump_holder_committed' <<< "$(git -C "$ROOT" show "$sha:apps/web-platform/infra/bastion.test.sh" 2> /dev/null)" \
+      || { unv "the R11 JUMP freeze row (bastion.test.sh reading jump_holder_committed) is not on main at ${sha:0:10} yet (J-b2)"; return; }
+    n=0; res=""; jcon=""
+    while IFS=$'\t' read -r jid jc; do
+      [[ "$jid" =~ ^[0-9]+$ ]] || { unv "infra-validation run=$id: a deploy-script-tests job id is malformed"; return; }
+      lg="$(gh api --allow-escape-sequences "repos/$REPO/actions/jobs/$jid/logs" 2> /dev/null)" || { unv "infra-validation run=$id job=$jid log unreadable"; return; }
+      m="$(tr -d '\r' <<< "$lg" | grep -aoE "${LOG_TS}(PASS|RED) +apps/web-platform/infra/bastion\.test\.sh\$")" || continue
+      n=$((n + $(grep -c . <<< "$m"))); res="$(sed -E 's/^[^ ]+ ([A-Z]+) .*/\1/' <<< "$m" | tail -n 1)"; jcon="$jc"
+    done <<< "$jobs"
+    [[ "$n" == 1 ]] || { unv "infra-validation run=$id sha=${sha:0:10}: $n bastion.test.sh result line(s), want exactly 1"; return; }
+    if [[ "$res" == PASS && "$jcon" == success ]]; then ok "R11 row on main at ${sha:0:10}; infra-validation run=$id PASS apps/web-platform/infra/bastion.test.sh"
+    elif [[ "$res" == RED ]]; then bad "R11 row on main at ${sha:0:10}; infra-validation run=$id RED apps/web-platform/infra/bastion.test.sh"
+    else unv "infra-validation run=$id: bastion.test.sh PASS on a job that concluded $jcon"; fi
+    return
+  done <<< "$runs"
+  unv "none of the newest 20 infra-validation main push runs ran deploy-script-tests"
 }
+
+# ── --record-arm: print one JB_ARM_RUN line for J-b2's PR to append (read-only) ─────────────────────────────
+record_arm() {
+  local d id="$RECORD" since out fps l
+  d="$(_arm_derive "$id")"; [[ "${d%% *}" == ok ]] || { echo "jump-flip-preflight: --record-arm: ${d#* }" >&2; exit 1; }
+  _live_load; [[ "${LIVE_ST%% *}" == ok ]] || { echo "jump-flip-preflight: --record-arm: ${LIVE_ST#* }" >&2; exit 1; }
+  local f a b; f="${d#ok }"; a="$(_epoch "$(_af started_at " $f")")"; b="$(_epoch "$(_af completed_at " $f")")"
+  since="$(_iso $((a - 60)))"
+  out="$(bash "$ROOT/scripts/bastion-jump-log-read.sh" --since "$since" 2> /dev/null)"
+  grep -qE '^SOLEUR_JUMP_LOG_VERDICT outcome=' <<< "$out" || { echo "jump-flip-preflight: --record-arm: the J-log read since $since gave no verdict" >&2; exit 1; }
+  fps="$(while read -r _ ev rest; do
+      [[ "$rest" == *" event=accept "* ]] || continue
+      t="$(_epoch "$ev")" && (( t >= a && t <= b )) && sed -nE 's/.* key_fp=(SHA256:[A-Za-z0-9+/]{43})( .*|$)/\1/p' <<< "$rest "
+    done < <(grep -E '^EVENT ' <<< "$out") | sort -u)"
+  [[ -n "$fps" && "$fps" != *$'\n'* ]] || { echo "jump-flip-preflight: --record-arm: want exactly one accept key_fp in run=$id's window, got $(grep -c . <<< "$fps")" >&2; exit 1; }
+  l="JB_ARM_RUN v=1 $(sed -E 's/ lock_sha256=/ server_id='"$LIVE_SERVER"' boot_id='"$LIVE_BOOT"' lock_sha256=/' <<< "$f") ci_ssh_fp=$fps"
+  [[ "$l" =~ $ARM_RE ]] || { echo "jump-flip-preflight: --record-arm: the derived line is off the grammar" >&2; exit 1; }
+  printf '%s\n' "$l"; exit 0
+}
+[[ "$ACT" == record-arm ]] && record_arm
 
 # ── acts ──────────────────────────────────────────────────────────────────────────────────────────────────────
 case "$ACT" in

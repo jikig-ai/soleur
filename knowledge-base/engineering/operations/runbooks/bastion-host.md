@@ -570,7 +570,7 @@ gh workflow run jump-dial-probe.yml --ref main -f arm=via-web-2
 gh run list --workflow jump-dial-probe.yml --event workflow_dispatch -L1 --json databaseId,url
 gh run watch <id> --exit-status
 gh run view <id> --log | grep -m1 'SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict='
-gh run view <id> --json startedAt,updatedAt   # the run window, for jb-evidence.md and the breach runbook
+bash scripts/jump-flip-preflight.sh --record-arm <id>   # read-only: the JB_ARM_RUN line J-b2 appends to jump-flip-evidence.md
 ```
 
 Done is `SOLEUR_JUMP_REHEARSAL v=1 via=web-2 verdict=PASS reason=ok hops=3 targets=3 ok=3`; `ok` counts the targets.

@@ -167,7 +167,7 @@ rehearse() {
     ip="$(ssh -G -F "$rcfg" "$t" 2>/dev/null | awk '$1 == "hostname" { print $2; exit }')" || ip=""
     banner=absent
     if [[ "$ip" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then
-      first="$(timeout 45 ssh -F "$rcfg" -W "${ip}:22" jump </dev/null 2>/dev/null | head -n 1 | tr -d '\r')" || first=""
+      first="$(timeout 45 ssh -F "$rcfg" -W "${ip}:22" jump </dev/null 2>/dev/null | head -n 1 | tr -d '\r')" || true   # pipefail: a hop closing after the banner (255) or the timeout (124) keeps the banner read
       [[ "$first" == SSH-2.0-* ]] && banner=ok
     fi
     if jump_dial_check "$t"; then thk=ok; else

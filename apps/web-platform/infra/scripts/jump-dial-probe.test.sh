@@ -138,7 +138,10 @@ jump_ok_lines() { # the healthy hop of a ProxyJump dial (debug and verbose lines
 }
 if [[ -n "$w" ]]; then
   # The banner read through the jump: stdout is the target's first line.
-  if [[ "$(mode_of banner "${w%:22}")" == ok ]]; then printf 'SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5\r\n'; fi
+  case "$(mode_of banner "${w%:22}")" in
+    ok) printf 'SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5\r\n' ;;
+    ok255) printf 'SSH-2.0-OpenSSH_9.6p1 Ubuntu-3ubuntu13.5\r\n'; exit 255 ;;   # a hop closes after the banner
+  esac
   exit 0
 fi
 m="$(mode_of hk "$alias")"
@@ -390,6 +393,8 @@ run_rh rh12 "$W1T" "$RBASE" "hk git-data unreachable"
 check "RH12 a target that never answers: reason=target_unreachable ok=2" test "$(rlast)" = "$RP verdict=FAIL reason=target_unreachable hops=3 targets=3 ok=2"
 run_rh rh13 "$W1T" "$RBASE" "banner $W2_IP absent"
 check "RH13 a target with no SSH banner: reason=target_unreachable ok=1" test "$(rlast)" = "$RP verdict=FAIL reason=target_unreachable hops=3 targets=3 ok=1"
+run_rh rh13b "$W1T" "$RBASE" "banner $W2_IP ok255"
+check "RH13b a banner read before a hop closes (ssh 255 under pipefail) still counts: PASS ok=3" test "$(rlast)" = "$RP verdict=PASS reason=ok hops=3 targets=3 ok=3"
 # The holder arm is byte-unchanged: JUMP_PROBE_ARM=holder prints exactly what no arm prints.
 run_probe rh14a "$CFG_W1"; H_UNSET="$(cat "$OUT")"
 d="$SANDBOX/run-rh14b"; mkdir -p "$d"; : > "$d/scenario"
@@ -477,7 +482,7 @@ else
 fi
 
 # ── Floor: an assertion block that stops running must not read green ──────────────────────────────
-FLOOR=97  # measured 2026-12-10 at J-b1 (#12867): 61 J-a rows + 33 RH rows + 3 W rows (W17-W19)
+FLOOR=98  # measured 2026-12-10 at J-b1 (#12867): 61 J-a rows + 34 RH rows + 3 W rows (W17-W19)
 total=$((pass + fail))
 if (( total < FLOOR )); then _report "floor: $total assertions ran, floor $FLOOR" bad; fi
 
