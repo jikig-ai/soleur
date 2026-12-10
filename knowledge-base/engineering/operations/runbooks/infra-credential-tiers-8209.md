@@ -573,7 +573,7 @@ the old value is still valid.
 | # | Credential | Where the new value lands | Canary | The old value's negative probe (AC16) |
 |---|---|---|---|---|
 | 1 | Hetzner read/write token | `HCLOUD_TOKEN` in `soleur-infra-privileged/prd` | O4 | `GET /v1/servers` with the old token returns `401` |
-| 2 | `CF_API_TOKEN_R2` | same project/config. *Dated note, 2026-12-10 (#13873): since R2-O3 (#13623) the copy the loader delivers is the one in `soleur-r2-account-tokens/prd`; set the new value there, and until R2-O4 also here (check 4 of `r2_premerge_checks` must then print `equal`); after R2-O4 set it only there and never re-create this copy.* | O4 | the old token fails `GET /user/tokens/verify` |
+| 2 | `CF_API_TOKEN_R2` | same project/config. *Dated note, 2026-12-10 (#13873): since R2-O3 (#13623) the copy the loader delivers is the one in `soleur-r2-account-tokens/prd`; set the new value there, and until R2-O4 also here (check 4 of `r2_premerge_checks` must then print `equal`); after R2-O4 set it only there and never re-create this copy.* *Update 2026-12-10 (R2-O4 done, #13909): set the new value only in `soleur-r2-account-tokens/prd`; `r2_premerge_checks` is retired.* | O4 | the old token fails `GET /user/tokens/verify` |
 | 3 | `DOPPLER_TOKEN_TF` (a new **personal** token, then revoke the old one) | same project/config | O4 | `doppler me` with the old token returns `401` |
 | 4 | the read/write R2 state key (`TF_STATE_AWS_*`) | same project/config | O4, whose apply writes state | the old pair's `PutObject` to a scratch key returns `403` |
 | 5 | **the `soleur-ai` App key that `prd_terraform` held** — deleted in the App's settings | nowhere; it is a delete, not a rotation | O4 must already be green | a JWT signed with the old Terraform key returns `401` from `GET /app` |
@@ -749,11 +749,17 @@ warning); an input refusal stops before it:
 | `refused` | on `::error` lines only: the run stopped; the line names the verdict |
 | (no field) | the loader step predates #13615, or the job never ran the loader |
 
-**The `r2_broad_copies=` field (#13623-B).** The Tier-B notice also prints
-`r2_broad_copies=<present|partial|absent>`: how many of the two broad copies are still in
-`soleur-infra-privileged/prd`. `present` means both, `partial` one, `absent` neither. It reads
-`present` until R2-O4 and `absent` after it. Only an arm that reads the broad project prints it, so
-the legacy notice does not.
+**The `r2_broad_copy_present` warning (#13623, after R2-O4).** Neither R2 name belongs in
+`soleur-infra-privileged/prd` any more. When that payload holds a non-empty value under either name,
+in any letter case, every Tier-B run prints
+`::warning title=infra-privileged::verdict=r2_broad_copy_present names=<keys>` (names only, never a
+value). It is not a refusal: the generic export skips both names, upper-cased, so the copy is never
+exported. Fix: run §R2 alias sweep (names-only) to tag each copy `equal` or `differs`, then delete the
+named key(s) from `soleur-infra-privileged/prd`. When a copy is tagged `equal`, also rotate that token
+in `soleur-r2-account-tokens/prd` (§Rotation): every holder of the broad project's read token could
+read the live value. *Removed 2026-12-10 (#13909): the `r2_broad_copies=` field and the
+`r2_broad_copy_differs` warning (a differing copy is a present copy); a loader from before that change
+still prints them.*
 
 **Refusals, by verdict.**
 
@@ -817,9 +823,9 @@ the legacy notice does not.
   known and accepted (review 2026-12-09, quality Q9; the CTO ruling covers `DOPPLER_TOKEN_TF` only).
   If a deploy-channel job ever needs the R2 tokens, its first plan fails with `Authentication error
   (10000)` and the symptom map below applies (`r2_account_tokens=withheld`).
-- `::warning` `r2_broad_copy_differs names=<names>` — not a refusal. Before R2-O4, a broad copy
-  differs from the isolated one, so a rotation updated only one of them. The isolated value is the
-  one delivered. Fix: update or delete the broad copy.
+- `::warning` `r2_broad_copy_present names=<keys>` — not a refusal: a copy of an R2 token is back in
+  `soleur-infra-privileged/prd` (the paragraph above). The isolated value is the one delivered. Fix: as
+  in that paragraph.
 - `r2_account_tokens_legacy_arm` — opted in, but the job ran on the legacy arm, where the tokens are
   never delivered. That arm runs when `DOPPLER_TOKEN_INFRA_PRIVILEGED` is empty in the job: either the
   job has no Tier-B `environment:` (or ran outside `main`), or that environment's secret is missing.
@@ -827,7 +833,8 @@ the legacy notice does not.
 - `r2_account_tokens_aliased aliased=<keys>` — another key in `soleur-infra-privileged/prd` holds
   exactly the value of an R2 token (an alias, upper- or lower-case), which the generic export would
   hand to every Tier-B job. Nothing was exported. Since #13623-B an opted-in job also compares the
-  broad keys against the isolated values; the two broad R2 names themselves are excluded by name.
+  broad keys against the isolated values; the two broad R2 names themselves are excluded by name (in
+  any letter case since #13909, as the export skip; such a copy draws `r2_broad_copy_present`).
   Fix: delete the alias key(s). Residuals this check does not catch: a value that merely *contains* a token (a prefix plus the token), and an alias in
   `soleur-deploy-channel` (that arm never reads the R2 values, so it cannot compare them; it does
   skip a lower-case R2 or App-runtime key name).
@@ -847,7 +854,7 @@ gh api repos/jikig-ai/soleur/check-runs/$JID/annotations \
   --jq '.[]|select(.title=="infra-privileged")|.message|select(startswith("source="))'
 ```
 
-To test one field, pipe that to `grep -oE '(r2_account_tokens|r2_broad_copies|doppler_token_tf)=[a-z]+'`.
+To test one field, pipe that to `grep -oE '(r2_account_tokens|doppler_token_tf)=[a-z]+'`.
 Refusals are `::error` annotations with the same title; they carry `verdict=` and free text after
 ` — `, and the query above (anchored on `source=`) does not print them: drop the last `select` to see
 them.
@@ -864,9 +871,9 @@ query above.
   the job is also missing its opt-in. Both need fixing.
 - `r2_account_tokens=delivered` → the token itself is expired, revoked, or mis-scoped (a live token
   without R2 permission or the right account also returns `10000`). Rotate or re-scope it in place;
-  never delete either name, or every opted-in job stops at `r2_account_tokens_absent`. Since #13623-B
-  the copy that matters is the one in `soleur-r2-account-tokens/prd`; until R2-O4, update the broad
-  copy too or the job warns `r2_broad_copy_differs`.
+  never delete either name, or every opted-in job stops at `r2_account_tokens_absent`. Since R2-O4
+  (2026-12-10) the only copy is the one in `soleur-r2-account-tokens/prd`: rotate it there, and never
+  re-create it in `soleur-infra-privileged/prd`.
 - the job failed on the loader step with `verdict=r2_account_tokens_token_missing` → the environment
   secret is missing or misnamed (R2-O1+O2 not done, or the job lacks the secret line);
   `verdict=r2_account_tokens_read_failed` → act on its `cause=` or `shape=` (above): `auth` is the
@@ -921,6 +928,9 @@ and the `cloudflare.r2` alias) also drops the name from `R2_NAMES` in
   *Update 2026-12-08 (#13623-B):* half closed from #13788's merge. From that merge the loader
   reads both tokens from `soleur-r2-account-tokens/prd` and masks every line itself. The broad copies stay until R2-O4, and
   #13623 stays open until then.
+  *Update 2026-12-10 (R2-O4):* the broad copies are deleted (#13623 comment 7589411468); #13623 closes after
+  #13909 lands. The remaining Doppler-level route to the R2 tokens is the two-hop `DOPPLER_TOKEN_TF` route,
+  #13790. A check that files an issue when a broad copy comes back is #13912.
 - #13626 — `DOPPLER_TOKEN_TF` is delivered to every Tier-B job, and it is a personal token that can
   read every Doppler project, the R2 tokens' included.
   *Update 2026-12-08:* closes with PR-B's (#13788) withhold, from its merge (§DOPPLER_TOKEN_TF: withheld by default). 35 jobs still get the token; replacing it, or moving it
@@ -1010,8 +1020,9 @@ delivered.
   Fix: restore the key, under its own go-ahead.
 - `doppler_token_tf_aliased aliased=<names>` — another key in `soleur-infra-privileged/prd` holds
   exactly the token's value, so the generic export would hand it to every job. Fix: delete the alias
-  key. This refusal stops all 48 broad jobs, so the pre-merge alias sweep in §R2 account-token project
-  owner steps checks for it first.
+  key. This refusal stops all 48 broad jobs. Its one-off pre-merge check (check 5 of the retired
+  `r2_premerge_checks`) is recoverable from the R2-O4 Done record in §R2 account-token project owner
+  steps.
 - `doppler_token_tf_legacy_arm` — opted in, but the job ran on the legacy arm. Fix the job's Tier-B
   `environment:` or its missing environment secret.
 - `doppler_token_tf_deploy_channel_arm` — opted in on the deploy-channel arm, which never delivers
@@ -1496,9 +1507,9 @@ checks names and sha256 digests only and never prints a value.
 | Step | What | Done when |
 |---|---|---|
 | R2-O0 | Before PR-A merged: free one Doppler project slot (the free plan lists 10). A names-only `doppler projects --json \| jq -r '.[].name'` had to show 9 or fewer names, include `soleur`, `soleur-cla-evidence` and `soleur-infra-privileged`, and NOT include `soleur-r2-account-tokens`. Before deleting a project, check its integrations tab: deleting a project deletes its integrations. | **Done 2026-12-08**, before PR-A (#13690, `4b01b43de3`) merged that day; the merge's push apply then created `soleur-r2-account-tokens`. Kept as the record, and for the recovery below if a later project create hits the cap. |
-| R2-O1 + R2-O2 | **Before PR-B (#13788) merges, after its review.** The merge's own push apply is the first opted-in run, so the secret must exist first. Mint the read service token `gha-r2-account-tokens` (access `read`) for `soleur-r2-account-tokens/prd`, prove it reads that project, and store it as the environment secret `DOPPLER_TOKEN_R2_ACCOUNT_TOKENS` on `infra-privileged`, in one pipe so the value is never printed. The exact pipe and its recovery are in §R2-O1+O2: the pre-merge pipe, below. *Amended 2026-12-08 (#13623-B): this replaces the earlier post-merge wording and its `<SECRET>`/`<ENV>` placeholders.* | The pipe prints `R2-O1+O2 stored`, and the pre-merge checks below pass. |
-| R2-O3 | Copy `CF_API_TOKEN_R2` and `CF_API_TOKEN_R2_SOLEUR` into `soleur-r2-account-tokens/prd`, one name at a time, without printing: `doppler secrets get <NAME> -p soleur-infra-privileged -c prd --plain \| doppler secrets set <NAME> -p soleur-r2-account-tokens -c prd --silent >/dev/null` (a bare `doppler secrets set` prints the config's values). Delete nothing yet. | The names exist in both projects and their sha256 digests match. **Done 2026-12-08**, on the owner's typed go: both names copied, both digests match the source, nothing deleted (#13623 comment 7531854906). The per-name sha256 check is re-run before the merge (below). |
-| R2-O4 | Irreversible. Only after PR-B's three opted-in jobs are green AND every other reader of the old copies is repointed: the operator lever `scripts/lib/doppler-read.sh tfapply` (it injects `soleur-infra-privileged/prd` into a break-glass apply, and neither variable has a default), the re-mint instructions in `scripts/followthroughs/r2-soleur-token-expiry-13505.sh`, the broad-copy note in the comment block above `variable "cf_api_token_r2"` in `apps/web-platform/infra/variables.tf` (stale, not broken, once the copy is gone), and the old-login census in `cloudflare-old-login-token-remint.md` (its script initialises `r2=absent`, sets it only when it lists `soleur-infra-privileged/prd/CF_API_TOKEN_R2`, requires `bb4a334a:active`, and so stops on `CF_API_TOKEN_R2 is absent` once the name is gone: repoint it to `soleur-r2-account-tokens/prd`, or retire that check, before the delete). *Amended 2026-12-08 (#13623-B): PR-B repoints the first three readers; the census script is the fourth, and stays open. The rest of the precondition is PR-B's three opted-in jobs green and the one-off names-only sweep (§R2-O4: the alias sweep). After R2-O4 a job that does not opt in has no isolated value to compare against (ADR-241, 2026-12-08).* *Amended 2026-12-10 (#13873, CTO rulings): the census script now reads `CF_API_TOKEN_R2` from `soleur-r2-account-tokens/prd`, so the fourth reader is closed and step (2)'s census check passes once that is on `origin/main`. Step (4) is chained to `r2_premerge_checks` (§The merging session's checks, before PR-B merges; define its block in the same shell first): its check 4 is the only comparison of the two copies in R2-O4, and a rotation that updated one copy only would otherwise go unnoticed before an irreversible delete. Checks 1, 2, 3 and 5 still hold after PR-B, so a `HALT` on any of them also stops the delete.* The steps, each a separate typed go: (1) dispatch `gh workflow run apply-deploy-pipeline-fix.yml --ref main -f reason="R2-O4 precondition (#13623)"` and watch it (#13788's merge does not trigger it: its push `paths:` do not match); (2) the precondition check in §R2-O4: before the delete, which also checks that the census script on `origin/main` no longer reads `soleur-infra-privileged/prd/CF_API_TOKEN_R2`; (3) the alias sweep; (4) `r2_premerge_checks && doppler secrets delete CF_API_TOKEN_R2 CF_API_TOKEN_R2_SOLEUR -p soleur-infra-privileged -c prd --yes > /dev/null` (never `;` or a new line between them; the redirect is required and covers only the delete: on success the CLI prints every remaining value of the config). **Its follow-up change** deletes what only R2-O4's window needed: the loader's `r2_broad_copies` notice field, the `r2_broad_copy_differs` warning, their loader test rows, and this runbook's paragraphs on both. | Both: (a) `doppler secrets --only-names -p soleur-infra-privileged -c prd --json \| jq -r 'keys[]' \| grep -cx -e CF_API_TOKEN_R2 -e CF_API_TOKEN_R2_SOLEUR` prints `0`; (b) the next push apply's `apply` notice, read with §R2 account tokens, "Reading the loader's notice", carries `r2_broad_copies=absent`. Then #13623 closes. |
+| R2-O1 + R2-O2 | **Before PR-B (#13788) merges, after its review.** The merge's own push apply is the first opted-in run, so the secret must exist first. Mint the read service token `gha-r2-account-tokens` (access `read`) for `soleur-r2-account-tokens/prd`, prove it reads that project, and store it as the environment secret `DOPPLER_TOKEN_R2_ACCOUNT_TOKENS` on `infra-privileged`, in one pipe so the value is never printed. The exact pipe and its recovery are in §R2-O1+O2: the pre-merge pipe, below. *Amended 2026-12-08 (#13623-B): this replaces the earlier post-merge wording and its `<SECRET>`/`<ENV>` placeholders.* | The pipe prints `R2-O1+O2 stored`, and the pre-merge checks below pass. *Both done 2026-12-10, before #13788 landed; the checks are retired, see the R2-O4 Done record.* |
+| R2-O3 | Copy `CF_API_TOKEN_R2` and `CF_API_TOKEN_R2_SOLEUR` into `soleur-r2-account-tokens/prd`, one name at a time, without printing: `doppler secrets get <NAME> -p soleur-infra-privileged -c prd --plain \| doppler secrets set <NAME> -p soleur-r2-account-tokens -c prd --silent >/dev/null` (a bare `doppler secrets set` prints the config's values). Delete nothing yet. | The names exist in both projects and their sha256 digests match. **Done 2026-12-08**, on the owner's typed go: both names copied, both digests match the source, nothing deleted (#13623 comment 7531854906). The per-name sha256 check is re-run before the merge (below). *It was, as check 4 of `r2_premerge_checks`, now retired: see the R2-O4 Done record.* |
+| R2-O4 | Irreversible. Only after PR-B's three opted-in jobs are green AND every other reader of the old copies is repointed: the operator lever `scripts/lib/doppler-read.sh tfapply` (it injects `soleur-infra-privileged/prd` into a break-glass apply, and neither variable has a default), the re-mint instructions in `scripts/followthroughs/r2-soleur-token-expiry-13505.sh`, the broad-copy note in the comment block above `variable "cf_api_token_r2"` in `apps/web-platform/infra/variables.tf` (stale, not broken, once the copy is gone), and the old-login census in `cloudflare-old-login-token-remint.md` (its script initialises `r2=absent`, sets it only when it lists `soleur-infra-privileged/prd/CF_API_TOKEN_R2`, requires `bb4a334a:active`, and so stops on `CF_API_TOKEN_R2 is absent` once the name is gone: repoint it to `soleur-r2-account-tokens/prd`, or retire that check, before the delete). *Amended 2026-12-08 (#13623-B): PR-B repoints the first three readers; the census script is the fourth, and stays open. The rest of the precondition is PR-B's three opted-in jobs green and the one-off names-only sweep (§R2-O4: the alias sweep). After R2-O4 a job that does not opt in has no isolated value to compare against (ADR-241, 2026-12-08).* *Amended 2026-12-10 (#13873, CTO rulings): the census script now reads `CF_API_TOKEN_R2` from `soleur-r2-account-tokens/prd`, so the fourth reader is closed and step (2)'s census check passes once that is on `origin/main`. Step (4) is chained to `r2_premerge_checks` (§The merging session's checks, before PR-B merges; define its block in the same shell first): its check 4 is the only comparison of the two copies in R2-O4, and a rotation that updated one copy only would otherwise go unnoticed before an irreversible delete. Checks 1, 2, 3 and 5 still hold after PR-B, so a `HALT` on any of them also stops the delete.* The steps, each a separate typed go: (1) dispatch `gh workflow run apply-deploy-pipeline-fix.yml --ref main -f reason="R2-O4 precondition (#13623)"` and watch it (#13788's merge does not trigger it: its push `paths:` do not match); (2) the precondition check in §R2-O4: before the delete, which also checks that the census script on `origin/main` no longer reads `soleur-infra-privileged/prd/CF_API_TOKEN_R2`; (3) the alias sweep; (4) `r2_premerge_checks && doppler secrets delete CF_API_TOKEN_R2 CF_API_TOKEN_R2_SOLEUR -p soleur-infra-privileged -c prd --yes > /dev/null` (never `;` or a new line between them; the redirect is required and covers only the delete: on success the CLI prints every remaining value of the config). **Its follow-up change** deletes what only R2-O4's window needed: the loader's `r2_broad_copies` notice field, the `r2_broad_copy_differs` warning, their loader test rows, and this runbook's paragraphs on both. *Done 2026-12-10; the follow-up is #13909, and the procedure above is retired: see the Done record.* | Both: (a) `doppler secrets --only-names -p soleur-infra-privileged -c prd --json \| jq -r 'keys[]' \| grep -cx -e CF_API_TOKEN_R2 -e CF_API_TOKEN_R2_SOLEUR` prints `0`; (b) the next push apply's `apply` notice, read with §R2 account tokens, "Reading the loader's notice", carries `r2_broad_copies=absent`. Then #13623 closes. **Done 2026-12-10**, each step on the owner's typed go (#13623 comment 7589411468): (a) the names-only check found neither name in `soleur-infra-privileged/prd`, and both in `soleur-r2-account-tokens/prd`; (b) run 48568379728 (`apply-web-platform-infra.yml`, job `apply` 149230167864, event `push`, conclusion `success`) printed `r2_account_tokens=delivered r2_broad_copies=absent`, read from its annotations. The follow-up change is #13909. Recovery ref for the retired procedure (steps (1)-(4), `r2_premerge_checks`, `r2_o4_precondition`): `git show 2b999e179dd2:knowledge-base/engineering/operations/runbooks/infra-credential-tiers-8209.md`. Of `r2_premerge_checks`, checks 1, 3 and 5 run on every opted-in job as loader refusals (`r2_account_tokens_token_missing`, `r2_account_tokens_unexpected_keys`, `doppler_token_tf_aliased`); check 2 (exactly one read token, `gha-r2-account-tokens`) has no on-demand form any more; check 4 compared the two copies R2-O4 deleted. |
 
 **If the push apply fails on the project.**
 
@@ -1542,168 +1553,52 @@ Each guard closes a hole:
    `doppler configs tokens revoke --slug <slug> -p soleur-r2-account-tokens -c prd`.
 3. Re-run the pipe.
 
-Without this, a re-run leaves two `gha-r2-account-tokens` entries, and the exactly-one check below
+Without this, a re-run leaves two `gha-r2-account-tokens` entries, and the exactly-one check below (check 2 of the retired `r2_premerge_checks`; see the R2-O4 Done record)
 halts.
 
 ### The merging session's checks, before PR-B merges
 
-Names and per-name verdicts only; no value is printed. The block defines one function,
-`r2_premerge_checks`. Every check in it is an exit-code predicate; the function's last line is
-`pre-merge checks: PASS` or `pre-merge checks: HALT`, and it returns non-zero on `HALT`. Run it in
-the same step as the merge command, chained with `&&`, so a `HALT` cannot reach the merge and the
-checks cannot go stale; and without `set -x`:
+*Retired 2026-12-10 (#13909).* `r2_premerge_checks` gated #13788's landing (it printed `PASS`, #13623
+comment 7572018519) and then R2-O4's delete (`PASS`, comment 7589411468). Procedure and recovery ref:
+the R2-O4 Done record (§R2 account-token project owner steps).
+
+### R2 alias sweep (names-only)
+
+Run it on demand, and after any `r2_broad_copy_present` warning. It downloads both configs in-process
+(`--no-fallback`, so no on-disk copy of either; `python3 -I`, so a stray `json.py` in the working
+directory cannot load into a process holding both tokens) and prints names and tags only:
+
+- `r2-broad-copies:` every broad key whose upper-cased name is an R2 name and whose value is non-empty
+  (the loader warning's rule), tagged `=equal` or `=differs` against the isolated value. Delete each.
+  For an `equal` copy, also rotate that token in `soleur-r2-account-tokens/prd` (§Rotation): every
+  holder of the broad project's read token could read the live value.
+- `r2-aliases:` every other broad key whose value equals an isolated R2 value (an opted-in job refuses
+  it as `r2_account_tokens_aliased`). Delete each.
+
+A clean pair prints `r2-broad-copies: none` and `r2-aliases: none`, and exits 0:
 
 ```bash
-r2_premerge_checks() {
-  local ok=1
-  # 1. the environment secret exists (name only)
-  gh secret list --env infra-privileged --repo jikig-ai/soleur --json name --jq '.[].name' \
-    | grep -qx DOPPLER_TOKEN_R2_ACCOUNT_TOKENS || { echo "check 1 failed: DOPPLER_TOKEN_R2_ACCOUNT_TOKENS not listed"; ok=0; }
-  # 2. the isolated config has exactly one service token, gha-r2-account-tokens, access read
-  [ "$(doppler configs tokens -p soleur-r2-account-tokens -c prd --json 2>/dev/null \
-        | jq -r '(. // [])[] | "\(.name) \(.access)"')" = "gha-r2-account-tokens read" ] \
-    || { echo "check 2 failed: the token list is not exactly 'gha-r2-account-tokens read'"; ok=0; }
-  # 3. the isolated config holds exactly the two R2 names, besides Doppler's three generated metadata
-  #    names (exact, as tfapply drops them); any other DOPPLER_* name counts as extra. diff prints names only
-  diff <(doppler secrets --only-names -p soleur-r2-account-tokens -c prd --json 2>/dev/null \
-           | jq -r 'keys[]' \
-           | grep -vx -e DOPPLER_PROJECT -e DOPPLER_CONFIG -e DOPPLER_ENVIRONMENT | LC_ALL=C sort) \
-       <(printf '%s\n' CF_API_TOKEN_R2 CF_API_TOKEN_R2_SOLEUR) \
-    || { echo "check 3 failed: the name set differs (lines above)"; ok=0; }
-  # 4. each R2 value is byte-identical in both projects and stored as a literal, not a reference;
-  #    prints only <name> equal|differ|reference|absent|read-failed
-  python3 -c '
-import json, subprocess, sys
-N = ("CF_API_TOKEN_R2", "CF_API_TOKEN_R2_SOLEUR")
-def get(p):
-    r = subprocess.run(["doppler", "secrets", "get", *N, "--json", "--raw", "--no-exit-on-missing-secret",
-                        "-p", p, "-c", "prd"], capture_output=True, text=True)
-    try:
-        d = json.loads(r.stdout) if r.returncode == 0 else None
-    except ValueError:
-        d = None
-    return d if isinstance(d, dict) else None
-def entry(d, n):
-    e = d.get(n)
-    ok = isinstance(e, dict) and isinstance(e.get("computed"), str) and isinstance(e.get("raw"), str)
-    return e if ok else None
-b = get("soleur-infra-privileged"); i = get("soleur-r2-account-tokens"); bad = 0
-for n in N:
-    if b is None or i is None: v = "read-failed"
-    else:
-        eb, ei = entry(b, n), entry(i, n)
-        if eb is None or ei is None: v = "absent"
-        elif eb["raw"] != eb["computed"] or ei["raw"] != ei["computed"]: v = "reference"
-        else: v = "equal" if eb["computed"] == ei["computed"] else "differ"
-    print(n, v); bad |= v != "equal"
-sys.exit(bad)' || { echo "check 4 failed: see the per-name verdicts above"; ok=0; }
-  # 5. no other broad key aliases DOPPLER_TOKEN_TF (names only); must print "dtf-aliases: none"
-  doppler secrets download --no-file --format json -p soleur-infra-privileged -c prd 2>/dev/null \
-    | python3 -c 'import json,sys; d=json.load(sys.stdin); t=d.get("DOPPLER_TOKEN_TF",""); m=sorted(k for k,v in d.items() if k!="DOPPLER_TOKEN_TF" and t and v==t); print("dtf-aliases:", " ".join(m) or "none"); sys.exit(1 if (m or not t) else 0)' \
-    || { echo "check 5 failed: a DOPPLER_TOKEN_TF alias, or the key or the download is missing"; ok=0; }
-  if [ "$ok" = 1 ]; then echo "pre-merge checks: PASS"; else echo "pre-merge checks: HALT"; return 1; fi
-}
-```
-
-The merge step is then exactly `r2_premerge_checks && gh pr merge 13788 --squash` (never `;` or a
-new line between them).
-
-Why each one:
-
-- Check 2 also catches the orphan a half-failed R2-O1+O2 pipe leaves (two entries).
-- Check 3 drops only the three exact metadata names `tfapply` drops, so a stray `DOPPLER_TOKEN_TF` or
-  `DOPPLER_TOKEN_INFRA_PRIVILEGED` copy in the isolated project fails it, as it fails the loader
-  (`r2_account_tokens_unexpected_keys`) and `tfapply` (`r2_names_mismatch`).
-- Check 4 compares the stored strings exactly. Do not use `scripts/lib/doppler-read.sh hash` for these
-  two names: it reads the value through `$( )`, which strips trailing newlines, so two values that
-  differ only by a trailing newline hash equal. It reads with `secrets get --json --raw`, which returns
-  both the raw and the computed value of each name (`secrets download` has no `--raw` and returns
-  computed values only). `reference` means a copy is stored as a Doppler reference (for example the
-  isolated copy as `${soleur-infra-privileged.prd.CF_API_TOKEN_R2}`): it would compare `equal`, and
-  R2-O4's delete would then break the isolated copy, the one the loader delivers. Re-store it as a
-  literal (R2-O3's command). `read-failed` (a read failed or was not a JSON object) is a Doppler or
-  credential problem, not a value mismatch; `absent` means R2-O3 is incomplete in one project;
-  `differ` means a rotation updated one copy only.
-- Check 5: a `DOPPLER_TOKEN_TF` alias makes `doppler_token_tf_aliased` stop all 48 broad jobs,
-  starting with the merge's push apply.
-
-**Terminal halt** if the function prints `HALT` (it then returns 1, and the chained merge does not
-run). The session stops, and neither merges nor retries without a fresh typed go.
-
-The merge, `gh pr merge 13788 --squash`, enqueues on the merge queue. It needs the owner's typed go
-naming that command. Never arm auto-merge.
-
-### R2-O4: the alias sweep
-
-Before R2-O4, check once that no broad key other than the two R2 names holds an R2 value. It uses the
-same in-process comparison as the `DOPPLER_TOKEN_TF` sweep above, fed both downloads, and prints names
-only. It must print `r2-aliases: none`:
-
-```bash
-python3 -c '
+python3 -I -c '
 import json, subprocess, sys
 def dl(p):
-    r = subprocess.run(["doppler", "secrets", "download", "--no-file", "--format", "json", "-p", p, "-c", "prd"], capture_output=True, text=True)
+    r = subprocess.run(["doppler", "secrets", "download", "--no-file", "--no-fallback", "--format", "json", "-p", p, "-c", "prd"], capture_output=True, text=True)
     if r.returncode: sys.exit("download failed: " + p)
     return json.loads(r.stdout)
 b = dl("soleur-infra-privileged"); i = dl("soleur-r2-account-tokens")
 names = {"CF_API_TOKEN_R2", "CF_API_TOKEN_R2_SOLEUR"}
 vals = {i[n] for n in names if i.get(n)}
-m = sorted(k for k, v in b.items() if k not in names and v in vals)
-print("r2-aliases:", " ".join(m) or "none"); sys.exit(1 if (m or len(vals) != 2) else 0)'
+c = sorted(k + ("=equal" if v == i.get(k.upper()) else "=differs") for k, v in b.items() if k.upper() in names and v)
+m = sorted(k for k, v in b.items() if k.upper() not in names and v in vals)
+print("r2-broad-copies:", " ".join(c) or "none"); print("r2-aliases:", " ".join(m) or "none")
+sys.exit(1 if (c or m or len(vals) != 2) else 0)'
 ```
 
 ### R2-O4: before the delete
 
-Read-only; run it after the `apply-deploy-pipeline-fix.yml` dispatch (R2-O4 step 1) has finished. For
-each of the three R2 jobs it takes the latest completed run on `main` created at or after #13788's
-merge (so a pre-merge green run can never answer), and requires that run's job to have concluded
-`success` with a notice carrying both `r2_account_tokens=delivered` and `r2_broad_copies=present`.
-Only the #13788 loader prints `r2_broad_copies=`, so the pair proves the isolated read ran; a loader
-from before the merge printed `delivered` too. It also requires that the old-login census script on
-`origin/main` no longer reads `soleur-infra-privileged/prd/CF_API_TOKEN_R2` (repointed or retired).
-It prints one line per check and ends `R2-O4 precondition: PASS` or `NOT READY`, returning non-zero
-on `NOT READY`:
-
-```bash
-r2_o4_precondition() {
-  local ok=1 merged spec wf job run jid c st
-  merged=$(gh pr view 13788 --repo jikig-ai/soleur --json mergedAt -q .mergedAt)
-  [ -n "$merged" ] && [ "$merged" != null ] || { echo "R2-O4 precondition: NOT READY (no merge time)"; return 1; }
-  for spec in 'apply-web-platform-infra.yml|apply' 'apply-deploy-pipeline-fix.yml|apply' \
-              'scheduled-terraform-drift.yml|drift-check (apps/web-platform/infra)'; do
-    wf=${spec%%|*}; job=${spec#*|}
-    run=$(gh run list --repo jikig-ai/soleur --workflow "$wf" --branch main --status completed \
-          --created ">=$merged" --limit 1 --json databaseId -q '.[0].databaseId // empty')
-    jid=""; c=""; st=""
-    [ -n "$run" ] && jid=$(gh run view "$run" --repo jikig-ai/soleur --json jobs \
-          -q ".jobs[]|select(.name==\"$job\")|.databaseId" 2>/dev/null)
-    [ -n "$jid" ] && c=$(gh api "repos/jikig-ai/soleur/actions/jobs/$jid" --jq .conclusion 2>/dev/null)
-    [ -n "$jid" ] && st=$(gh api "repos/jikig-ai/soleur/check-runs/$jid/annotations" \
-          --jq '.[]|select(.title=="infra-privileged")|.message|select(startswith("source="))' 2>/dev/null \
-         | grep -oE '(r2_account_tokens|r2_broad_copies)=[a-z]+' | LC_ALL=C sort | paste -sd' ' -)
-    if [ "$c" = success ] && [ "$st" = "r2_account_tokens=delivered r2_broad_copies=present" ]; then
-      echo "$wf::$job ok run=$run"
-    else
-      echo "$wf::$job NOT READY run=${run:-none} job=${jid:-not-run} conclusion=${c:-none} state=${st:-none}"; ok=0
-    fi
-  done
-  git fetch -q origin main || { echo "census check: NOT READY (git fetch failed)"; ok=0; }
-  if git grep -qF 'soleur-infra-privileged/prd/CF_API_TOKEN_R2)' origin/main -- \
-       knowledge-base/engineering/operations/runbooks/cloudflare-old-login-token-remint.md; then
-    echo "census check: NOT READY (cloudflare-old-login-token-remint.md still reads the broad CF_API_TOKEN_R2)"; ok=0
-  else
-    echo "census check: ok"
-  fi
-  if [ "$ok" = 1 ]; then echo "R2-O4 precondition: PASS"; else echo "R2-O4 precondition: NOT READY"; return 1; fi
-}
-r2_o4_precondition
-```
-
-`job=not-run` means the latest completed post-merge run of that workflow did not run that job (for
-example a dispatch with another `apply_target`, or a skipped job): wait for, or dispatch, a run that
-does, on its own typed go. A `conclusion=` other than `success` is read from that job's annotations
-first (§R2 account tokens, "Reading the loader's notice"); do not look past it to an older run.
+*Retired 2026-12-10 (#13909).* `r2_o4_precondition` gated R2-O4's delete; it printed `PASS` after the
+`apply-deploy-pipeline-fix.yml` dispatch, run 48562391214 (#13623 comment 7589411468). It required
+`r2_broad_copies=present`, which no loader prints after #13909, so it cannot pass again. Procedure and
+recovery ref: the R2-O4 Done record (§R2 account-token project owner steps).
 
 ## Rollback
 
