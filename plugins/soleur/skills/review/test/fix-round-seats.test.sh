@@ -5,8 +5,7 @@
 #
 # The suite needs NO filesystem fixtures for the path→seat map — the SUT is a
 # pure argv→stdout function, so every arm is an invocation plus a stdout/stderr
-# assertion. The one exception is the generator's --artifact-dir rows (G3), which
-# build a throwaway directory of empty seat files under a mktemp -d root.
+# assertion.
 #
 # Mutation axes covered (Guard 1 of the 9399 plan): per-arm membership, the
 # code-quality floor on unmatched source, multi-area unions, registry
@@ -69,9 +68,7 @@ run() { # $1=label; rest=args — captures stdout, stderr, rc without a subshell
   ERR="$(cat "$TMPERR")"
 }
 TMPERR="$(mktemp -t fixseats-err.XXXXXXXX)"
-ADIR_ROOT="$(mktemp -d -t fixseats-art.XXXXXXXX)"
-case "$ADIR_ROOT" in /*/*) ;; *) printf '[FATAL] bad artifact root %s\n' "$ADIR_ROOT" >&2; exit 2 ;; esac
-trap 'rm -f "$TMPERR"; rm -rf "$ADIR_ROOT"' EXIT
+trap 'rm -f "$TMPERR"' EXIT
 
 # rung: run the generator (review-seats-token.sh) the way run() runs the map.
 rung() { # $1=label; rest=args
@@ -293,7 +290,6 @@ assert "R1: --print-registry holds no duplicate and every leaf is in the workflo
 for _pair in 'security-sentinel:security-sentinel' 'security:security-sentinel' \
              'soleur:engineering:review:architecture-strategist:architecture-strategist' \
              'soleur:engineering:research:git-history-analyzer:git-history-analyzer' \
-             'simplicity:code-simplicity-reviewer' 'structural:structural-enumeration' \
              'typescript:typescript-reviewer' 'gdpr-gate:gdpr-gate'; do
   _tok="${_pair%:*}"; _want="${_pair##*:}"
   run rs --resolve-seat "$_tok"
@@ -312,9 +308,6 @@ for _tok in $'security-sentinel\nBUG-INJECTED' 'sec urity-sentinel' '*' '$(touch
 done
 run rsnoval --resolve-seat
 assert "R4: --resolve-seat with no value is a usage error (exit 2)" '[[ "$RC" -eq 2 ]]' "rc=$RC"
-run vocabalias --files 'docs/guide.md' --finding-seats 'simplicity,structural'
-assert "R4: the new aliases also normalize --finding-seats tokens (no unknown-seat warning)" \
-  'grep -qx "code-simplicity-reviewer" <<<"$OUT" && grep -qx "structural-enumeration" <<<"$OUT" && ! grep -q "unknown-seat" <<<"$ERR"' "out=$OUT err=$ERR"
 
 # ── ARM 17 (G1-G9): review-seats-token.sh — the seats= generator and --check ──
 assert "G9: the generator exists, is executable, starts set -euo pipefail, and pipes into no git or gh" \
@@ -325,31 +318,9 @@ assert "G1: leaf names print in registry order, not input order" \
 rung g1b --seats 'security-sentinel,security-sentinel,code-quality-analyst' --agents-ran 2
 assert "G1: a repeated input name is deduped (count follows the deduped set)" \
   '[[ "$RC" -eq 0 && "$OUT" == "seats=security-sentinel, code-quality-analyst" ]]' "rc=$RC out=$OUT err=$ERR"
-rung g2 --seats 'structural,simplicity,soleur:engineering:review:architecture-strategist,security' --agents-ran 4
-assert "G2: dimension keys, aliases and soleur:..:leaf ids all resolve to leaves, in registry order" \
+rung g2 --seats 'structural-enumeration,code-simplicity-reviewer,soleur:engineering:review:architecture-strategist,security' --agents-ran 4
+assert "G2: dimension keys, leaves and soleur:..:leaf ids all resolve to leaves, in registry order" \
   '[[ "$RC" -eq 0 && "$OUT" == "seats=security-sentinel, architecture-strategist, code-simplicity-reviewer, structural-enumeration" ]]' "rc=$RC out=$OUT err=$ERR"
-
-# G3: --artifact-dir — one seat per returned seat file, stems are dimension keys.
-_ad="$ADIR_ROOT/art"; mkdir -p "$_ad"
-for _stem in security architecture simplicity structural git-history; do : > "$_ad/${_stem}.md"; done
-rung g3 --artifact-dir "$_ad" --agents-ran 5
-assert "G3: artifact-dir file stems (dimension keys) print as registry leaves" \
-  '[[ "$RC" -eq 0 && "$OUT" == "seats=security-sentinel, git-history-analyzer, architecture-strategist, code-simplicity-reviewer, structural-enumeration" ]]' "rc=$RC out=$OUT err=$ERR"
-rung g3b --artifact-dir "$_ad" --seats 'structural-enumeration,git-history,simplicity,architecture-strategist,security-sentinel' --agents-ran 5
-assert "G3: --seats and --artifact-dir that name the same set print the same line" \
-  '[[ "$RC" -eq 0 && "$OUT" == "$(bash "$GEN" --artifact-dir "$_ad" --agents-ran 5)" ]]' "rc=$RC out=$OUT err=$ERR"
-rung g3c --artifact-dir "$_ad" --seats 'security,architecture,simplicity,structural' --agents-ran 4
-assert "G3: --seats missing one artifact seat is exit 2 with no stdout" \
-  '[[ "$RC" -eq 2 && -z "$OUT" && -n "$ERR" ]]' "rc=$RC out=$OUT err=$ERR"
-rung g3d --artifact-dir "$_ad" --seats 'security,architecture,simplicity,structural,git-history,typescript' --agents-ran 6
-assert "G3: --seats carrying an extra seat the artifact dir lacks is exit 2" \
-  '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
-_ad2="$ADIR_ROOT/art-bad"; mkdir -p "$_ad2"; : > "$_ad2/security.md"; : > "$_ad2/not a seat;rm.md"
-rung g3e --artifact-dir "$_ad2" --agents-ran 2
-assert "G3: an unknown artifact stem is exit 2 and the stem is printed sanitized" \
-  '[[ "$RC" -eq 2 && -z "$OUT" ]] && ! grep -qF ";" <<<"$ERR" && grep -qF "notaseatrm" <<<"$ERR"' "rc=$RC out=$OUT err=$ERR"
-rung g3f --artifact-dir "$ADIR_ROOT/does-not-exist" --agents-ran 0
-assert "G3: a missing artifact dir is exit 2" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
 
 # G4: unknown names are exit 2, never echoed raw.
 rung g4 --seats 'security-sentinel,observability-coverage-reviewer' --agents-ran 2
@@ -385,7 +356,11 @@ assert "G6: a non-numeric --agents-ran is exit 2" '[[ "$RC" -eq 2 && -z "$OUT" ]
 rung g6f --seats 'security-sentinel,,code-quality-analyst' --agents-ran 2
 assert "G6: an empty element inside the csv is exit 2" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
 rung g6g --agents-ran 0
-assert "G6: neither --seats nor --artifact-dir is a usage error (exit 2)" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+assert "G6: no --seats is a usage error (exit 2)" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+rung g6i --seats 'security-sentinel,code-quality-analyst'
+assert "G6: --agents-ran absent in generate mode is exit 2 with no stdout" '[[ "$RC" -eq 2 && -z "$OUT" ]] && grep -qF "agents-ran" <<<"$ERR"' "rc=$RC out=$OUT err=$ERR"
+rung g6j --seats ''
+assert "G6: empty --seats without --agents-ran is exit 2 (no free seats=none)" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
 rung g6h --bogus
 assert "G6: an unknown flag is a usage error (exit 2)" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
 
@@ -428,9 +403,9 @@ for _mal in '' 'security-sentinel,' 'security-sentinel, ' ', security-sentinel' 
 done
 chk 'security-sentinel, none'
 assert "G7: none inside a list is an unknown token, not a free pass" '[[ "$RC" -eq 1 && "$OUT" == "bad: unknown-seat:none" ]]' "rc=$RC out=$OUT"
-chk 'simplicity, security-sentinel'
-assert "G7: --check does not alias-normalize (an alias stem in the posted value is unknown)" \
-  '[[ "$RC" -eq 1 && "$OUT" == "bad: unknown-seat:simplicity" ]]' "rc=$RC out=$OUT"
+chk 'security, security-sentinel'
+assert "G7: --check does not alias-normalize (a dimension key in the posted value is unknown)" \
+  '[[ "$RC" -eq 1 && "$OUT" == "bad: unknown-seat:security" ]]' "rc=$RC out=$OUT"
 chk 'security-sentinel, evil;$(touch /x)'
 assert "G7: a forged token in --check is printed sanitized, never raw" \
   '[[ "$RC" -eq 1 && "$OUT" == "bad: unknown-seat:eviltouchx" ]]' "rc=$RC out=$OUT"
@@ -450,6 +425,22 @@ rung g8b --seats '' --agents-ran 0
 chk "${OUT#seats=}" --expect-count 0
 assert "G8: the generated seats=none value passes --check with N=0" '[[ "$RC" -eq 0 && "$OUT" == "ok count=0" ]]' "rc=$RC out=$OUT"
 
+# G10: the closed lens-only allow-list ({nextjs-react}); never a registry leaf.
+rung g10 --seats 'nextjs-react,security-sentinel,typescript-reviewer' --agents-ran 3
+assert "G10: a lens-only seat is accepted, counts toward --agents-ran and prints after the registry leaves" \
+  '[[ "$RC" -eq 0 && "$OUT" == "seats=security-sentinel, typescript-reviewer, nextjs-react" ]]' "rc=$RC out=$OUT err=$ERR"
+rung g10b --seats 'nextjs-react,security-sentinel' --agents-ran 1
+assert "G10: a lens-only seat is counted (--agents-ran 1 against two seats is exit 2)" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+chk 'security-sentinel, nextjs-react' --expect-count 2
+assert "G10: --check accepts the lens-only seat and counts it" '[[ "$RC" -eq 0 && "$OUT" == "ok count=2" ]]' "rc=$RC out=$OUT"
+chk 'security-sentinel, observability-coverage-reviewer'
+assert "G10: --check still refuses observability-coverage-reviewer (not in the allow-list)" \
+  '[[ "$RC" -eq 1 && "$OUT" == "bad: unknown-seat:observability-coverage-reviewer" ]]' "rc=$RC out=$OUT"
+rung g10c --seats 'security-sentinel,legal-compliance-auditor' --agents-ran 2
+assert "G10: legal-compliance-auditor is refused in generate mode (exit 2)" '[[ "$RC" -eq 2 && -z "$OUT" ]]' "rc=$RC out=$OUT err=$ERR"
+run g10d --print-registry
+assert "G10: the lens-only seat is not in --print-registry" '! grep -qx "nextjs-react" <<<"$OUT"' "out=$OUT"
+
 # ── Accounting conservation (ADR-193 #3) — reported directly, never via verdict helpers ──
 if [[ $((passes + fails)) -ne "$CASES" ]]; then
   printf '\n[FATAL] accounting: passes+fails (%d) != CASES (%d).\n' \
@@ -460,8 +451,8 @@ if [[ $((passes + fails)) -ne "$CASES" ]]; then
 fi
 
 # ── Anti-vacuity floor (ADR-193 #1) — reads the INDEPENDENT counter ───────────
-# 38 on main + 25 ARM 15 (TypeScript) rows + 76 ARM 16/17 (registry accessors, seats generator and --check) rows.
-FIXSEATS_MIN_ASSERTIONS=139
+# 38 on main + 25 ARM 15 (TypeScript) rows + 75 ARM 16/17 (registry accessors, seats generator and --check) rows.
+FIXSEATS_MIN_ASSERTIONS=138
 if (( CASES < FIXSEATS_MIN_ASSERTIONS )); then
   printf '\n[FATAL] anti-vacuity floor: only %d assertion(s) ran, expected >= %d.\n' \
     "$CASES" "$FIXSEATS_MIN_ASSERTIONS" >&2

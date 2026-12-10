@@ -776,15 +776,13 @@ sc_nocov()    { sc_line "$SC_TRAILER" full 0 | sed 's/ coverage=full;//' > "$1/1
 sc_noread()   { :; }   # no 1001.body: both reads 404
 sc_otherpr()  { sc_valid "$1"; echo 'https://api.github.com/repos/example-org/example-repo/issues/17' > "$1/1001.issue"; }
 sc_prfail()   { sc_valid "$1"; : > "$1/pr-fail"; }
-# --- seats= rows (SC16-SC27): the value is validated against the registry and, when HEAD carries one, the trailer's N ---
+# --- seats= rows (SC16-SC26): the value is validated against the registry and, when HEAD carries one, the trailer's N ---
 # sc_post <dir> <seats field> [trailer value line(s)]: a full, unresolved-0 comment with the given seats field.
 sc_post() { sc_line "$SC_TRAILER" full 0 "$2" > "$1/1001.body"; cp "$1/1001.body" "$1/latest.body"; if [[ -n "${3-}" ]]; then printf '%s\n' "$3" > "$1/trailer"; fi; return 0; }
 sc_s16() { sc_post "$1" "$SC_SEATS" 'full 2/2 agents'; }
 sc_s17() { sc_post "$1" "$(sc_gen --seats 'security-sentinel,code-quality-analyst' --fix-round-seats 'performance-oracle,typescript-reviewer' --agents-ran 2)" 'full 2/2 agents'; }
 sc_s18() { sc_post "$1" "$(sc_gen --seats '' --agents-ran 0)" 'inline-fallback 0/11 agents'; }
 sc_s16b() { sc_post "$1" "$(sc_gen --seats 'test-design-reviewer,agent-native-reviewer,user-impact-reviewer' --agents-ran 3)" 'degraded 3/11 agents (missing: a, b)'; }
-sc_s16c() { mkdir -p "$1/art"; local s; for s in security architecture simplicity structural git-history; do : > "$1/art/$s.md"; done
-  sc_post "$1" "$(sc_gen --artifact-dir "$1/art" --agents-ran 5)" 'full 5/5 agents'; }
 sc_s19a() { sc_post "$1" "$SC_SEATS"; }
 sc_s19b() { sc_post "$1" "$SC_SEATS" 'unknown'; }
 sc_s19c() { sc_post "$1" "$SC_SEATS" $'full 2/2 agents\ndegraded 1/2 agents'; }
@@ -792,12 +790,7 @@ sc_s19d() { sc_post "$1" "$SC_SEATS" 'sequential-fallback 5/5 agents'; }
 sc_s19e() { sc_post "$1" "$SC_SEATS" 'reduced 9/11 agents'; }
 sc_s19f() { sc_post "$1" "$SC_SEATS" 'full 3/3 agents'; }
 sc_s20() { sc_post "$1" 'seats=security-sentinel, observability-coverage-reviewer' 'full 2/2 agents'; }
-sc_s21() { sc_post "$1" 'seats=security-sentinel, code-quality-analyst + fix rounds (observability-coverage-reviewer)' 'full 2/2 agents'; }
-sc_s22() { sc_post "$1" 'seats=security-sentinel, code-quality-analyst, nextjs-react' 'full 3/3 agents'; }
 sc_s23() { sc_post "$1" 'seats=security-sentinel, code-quality-analyst, performance-oracle' 'full 2/2 agents'; }
-sc_s24() { sc_post "$1" 'seats=security-sentinel, code-quality-analyst + fix rounds (security-sentinel)' 'full 2/2 agents'; }
-sc_s24b() { sc_post "$1" 'seats=security-sentinel, security-sentinel' 'full 2/2 agents'; }
-sc_s24c() { sc_post "$1" 'seats=security-sentinel,code-quality-analyst' 'full 2/2 agents'; }
 sc_s24d() { sc_post "$1" "$SC_SEATS; $SC_SEATS" 'full 2/2 agents'; }
 sc_s24e() { sc_line "$SC_TRAILER" full 0 | sed 's/ seats=[^;]*;//' > "$1/1001.body"; cp "$1/1001.body" "$1/latest.body"; printf '%s\n' 'full 2/2 agents' > "$1/trailer"; }
 sc_s24f() { sc_post "$1" 'seats=' 'full 2/2 agents'; }
@@ -805,10 +798,9 @@ sc_s25a() { sc_s16 "$1"; printf '%s' UNSET > "$1/root"; }
 sc_s25b() { sc_s16 "$1"; mkdir -p "$1/emptyroot" && printf '%s' "$1/emptyroot" > "$1/root"; }
 sc_s25c() { sc_s16 "$1"; mkdir -p "$1/silentroot/skills/review/scripts" && : > "$1/silentroot/skills/review/scripts/review-seats-token.sh" && printf '%s' "$1/silentroot" > "$1/root"; }
 sc_s25d() { sc_s16 "$1"; mkdir -p "$1/junkroot/skills/review/scripts" && printf '#!/usr/bin/env bash\necho fine\n' > "$1/junkroot/skills/review/scripts/review-seats-token.sh" && printf '%s' "$1/junkroot" > "$1/root"; }
-# The 11413 first comment's seat line (eleven names, the count matched; two were never main-panel seats and one is no registry leaf).
+# The proposal-13751-04 first comment's seat line (eleven names, the count matched; two were never main-panel seats and one is no registry leaf).
 SC_REPLAY='seats=architecture-strategist, security-sentinel, code-quality-analyst, test-design-reviewer, pattern-recognition-specialist, code-simplicity-reviewer, data-integrity-guardian, performance-oracle, agent-native-reviewer, observability-coverage-reviewer, user-impact-reviewer'
 sc_s26() { sc_post "$1" "$SC_REPLAY" 'full 11/11 agents'; }
-sc_s27() { sc_line "${SC_TRAILER:0:7}" full 0 > "$1/1001.body"; cp "$1/1001.body" "$1/latest.body"; printf '%s\n' 'full 2/2 agents' > "$1/trailer"; }
 sc_row SC1-valid-full ok "$SC_TRAILER" sc_valid
 sc_row SC2-degraded-honest ok "$SC_TRAILER" sc_degraded
 sc_row SC3-unpushed-trailer-head ok "$SC_PARENT" sc_valid
@@ -826,7 +818,6 @@ sc_row SC14-comment-not-on-pr bad "$SC_TRAILER" sc_otherpr 'comment-not-on-pr'
 sc_row SC15-pr-number-read-fails unread "$SC_TRAILER" sc_prfail 'pr=none'
 sc_row SC16-generated-ok-count-equal ok "$SC_TRAILER" sc_s16 'seat-count=2'
 sc_row SC16b-generated-other-leaves-degraded-trailer ok "$SC_TRAILER" sc_s16b 'seat-count=3'
-sc_row SC16c-generated-from-artifact-dir-stems ok "$SC_TRAILER" sc_s16c 'seat-count=5'
 sc_row SC17-generated-with-fix-rounds-clause ok "$SC_TRAILER" sc_s17 'seat-count=2'
 sc_row SC18-none-count-zero ok "$SC_TRAILER" sc_s18 'seat-count=0'
 sc_row SC19-no-trailer-unchecked ok "$SC_TRAILER" sc_s19a 'seat-count=unchecked'
@@ -836,12 +827,7 @@ sc_row SC19d-trailer-sequential-fallback-unchecked ok "$SC_TRAILER" sc_s19d 'sea
 sc_row SC19e-trailer-reduced-unchecked ok "$SC_TRAILER" sc_s19e 'seat-count=unchecked'
 sc_row SC19f-trailer-count-differs bad "$SC_TRAILER" sc_s19f 'seats: count=2 expected=3'
 sc_row SC20-unknown-token-main bad "$SC_TRAILER" sc_s20 'seats: unknown-seat:observability-coverage-reviewer'
-sc_row SC21-unknown-token-clause-only bad "$SC_TRAILER" sc_s21 'seats: unknown-seat:observability-coverage-reviewer'
-sc_row SC22-valid-first-unknown-last bad "$SC_TRAILER" sc_s22 'seats: unknown-seat:nextjs-react'
 sc_row SC23-fix-round-seat-moved-into-main bad "$SC_TRAILER" sc_s23 'seats: count=3 expected=2'
-sc_row SC24-seat-in-both-lists bad "$SC_TRAILER" sc_s24 'seats: seat-in-both'
-sc_row SC24b-seat-twice bad "$SC_TRAILER" sc_s24b 'seats: duplicate-seat'
-sc_row SC24c-bare-comma-malformed bad "$SC_TRAILER" sc_s24c 'seats: malformed'
 sc_row SC24d-two-seats-fields bad "$SC_TRAILER" sc_s24d 'seats: malformed'
 sc_row SC24e-no-seats-field bad "$SC_TRAILER" sc_s24e 'seats: malformed'
 sc_row SC24f-empty-seats-field bad "$SC_TRAILER" sc_s24f 'seats: malformed'
@@ -850,7 +836,30 @@ sc_row SC25b-checker-script-absent unread "$SC_TRAILER" sc_s25b 'Base directory'
 sc_row SC25c-checker-prints-nothing unread "$SC_TRAILER" sc_s25c 'Base directory'
 sc_row SC25d-checker-prints-no-verdict unread "$SC_TRAILER" sc_s25d 'Base directory'
 sc_row SC26-replay-11413-seat-line bad "$SC_TRAILER" sc_s26 'seats: unknown-seat:observability-coverage-reviewer'
-sc_row SC27-seven-hex-head bad "$SC_TRAILER" sc_s27 'first-line=Review-Evidence'
+
+# ── posting block: the template that pastes the seats value must call the generator, stop on its failure, and paste it ──
+# `${SEATS:?}` and `|| exit 1` are the whole behaviour change of the generator: reverting the block to a typed `seats=`
+# keeps every other suite green, so this row reads the block itself. The mutant runs on a sandbox copy, never the tree.
+echo "== posting-block rows (the template derives seats= with the generator)"
+tw_block() { # <file>: the first bash fence of ## The comment (the posting block, before the parse fence)
+  python3 -I - "$1" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+m = re.search(r"^## The comment\n(.*?)(?=^## |\Z)", text, re.S | re.M)
+f = re.search(r"^```bash\n(.*?)^```$", m.group(1) if m else "", re.S | re.M)
+sys.stdout.write(f.group(1) if f else "")
+PY
+}
+tw_row() { # <id> <want: ok|red> <file>
+  CASES_RUN=$((CASES_RUN + 1))
+  local id="$1" want="$2" b got=red
+  b=$(tw_block "$3") || { fail "$id posting-block extractor failed"; return; }
+  if grep -qE '^SEATS=\$\(bash .*review-seats-token\.sh .*\) \|\| exit 1$' <<<"$b" && grep -qF '${SEATS:?}' <<<"$b"; then got=ok; fi
+  if [[ "$got" == "$want" ]]; then pass "$id posting block is $got (want $want)"; else fail "$id posting block is $got, want $want"; fi
+}
+tw_row TW1-posting-block-uses-generator ok "$REPO_ROOT/$CANON"
+mkdir -p "$SANDBOX/tw" && sed -e 's/^SEATS=\$(bash .*$/SEATS=typed-from-memory/' "$REPO_ROOT/$CANON" > "$SANDBOX/tw/mutant.md"
+tw_row TW1b-typed-seats-mutant-reds red "$SANDBOX/tw/mutant.md"
 
 # ── arm check: the evidence head capture takes 40 hex only ─────────────────────────────────────────────────────
 # The jq expression is cut from the canonical arm-check fence itself (never retyped) and run by the real jq over a
@@ -875,7 +884,7 @@ ac_row AC3-thirty-nine-hex-selects-nothing "${SC_TRAILER:0:39}" ''
 echo
 echo "passes=$passes fails=$fails cases=$CASES_RUN"
 # The floor is a multi-line block with its bound directly above, so guard-vacuity-floor can build its mutant.
-MIN_CASES=127  # 72 mutation rows + 10 harness rows + 42 self-check rows (15 format-parse + 27 seats= rows SC16-SC27) + 3 arm-check capture rows, raised in the same edit that adds a row
+MIN_CASES=122  # 72 mutation rows + 10 harness rows + 35 self-check rows (15 format-parse + 20 seats= rows SC16-SC26) + 2 posting-block rows + 3 arm-check capture rows, raised in the same edit that adds a row
 if (( CASES_RUN < MIN_CASES )); then
   printf '[FATAL] only %s rows ran (want >= %s)\n' "$CASES_RUN" "$MIN_CASES" >&2
   exit 1

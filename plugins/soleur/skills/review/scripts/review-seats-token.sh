@@ -2,14 +2,13 @@
 # review-seats-token.sh — derive and validate the `seats=` value of the Review-Evidence comment.
 #
 # `seats=` was the one field of the comment that no command printed, so it was typed from
-# memory and, on #11413, had to be superseded: it named two seats that never ran
-# (performance-oracle, observability-coverage-reviewer) and omitted two that did. This script
-# prints the value from the seat list and, optionally, the review artifact directory, and
-# validates a posted value. It claims well-formedness and count, not that a seat truly ran.
+# memory and, per proposal 13751-04, had to be superseded: it named two seats that were not
+# main-panel seats (performance-oracle, observability-coverage-reviewer) and omitted two that
+# ran. This script prints the value from the seat list and validates a posted value. It claims
+# well-formedness and count, not that a seat truly ran.
 #
 # Usage:
-#   review-seats-token.sh [--seats <csv>] [--artifact-dir <dir>] [--fix-round-seats <csv>]
-#                         [--agents-ran <n>]
+#   review-seats-token.sh --seats <csv> [--fix-round-seats <csv>] --agents-ran <n>
 #   review-seats-token.sh --check '<value>' [--expect-count <n>]
 #
 # GENERATE (stdout, one line, exit 0):
@@ -17,12 +16,12 @@
 #   seats=a, b, c + fix rounds (x, y)      plus the fix-round-only seats
 #   seats=none                             no seat returned (--agents-ran 0)
 # Every name goes through `fix-round-seats.sh --resolve-seat` (a `soleur:...:leaf` id, a
-# workflow dimension key, an artifact file stem, or a leaf), so the registry is read from its
-# one owner and never copied here. Output is in registry order, deduped. Exit 2, with nothing on
-# stdout, when: a name is not a registry leaf; a seat is in both lists; --seats and
-# --artifact-dir name different sets; --agents-ran differs from the main-list count (0 means
-# `none`); the csv or flags are malformed; or the composed value fails its own --check.
-# --artifact-dir: one seat per regular file, the seat is the file name up to its first dot.
+# workflow dimension key, or a leaf), so the registry is read from its one owner and never
+# copied here. Output is in registry order, deduped. Exit 2, with nothing on stdout, when: a
+# name is not a registry leaf; a seat is in both lists; --agents-ran is absent or differs from
+# the main-list count (0 means `none`); the csv or flags are malformed; or the composed value
+# fails --check. The one extra name accepted is the closed lens-only set LENS_ONLY below; it
+# counts toward --agents-ran and prints after the registry leaves.
 #
 # CHECK (the post-time validator; stdout, one line):
 #   ok count=<k>            exit 0
@@ -59,8 +58,12 @@ san() {
 REG="$(bash "$MAP" --print-registry)" || die "could not read the seat registry"
 [[ -n "$REG" ]] || die "the seat registry is empty"
 REG=$'\n'"$REG"$'\n'
+# Lens-only seats of review.workflow.js that are not SEAT_REGISTRY leaves (closed list, one
+# literal): accepted here, never added to the registry; #13919 registers the others.
+LENS_ONLY='nextjs-react'
+is_lens() { [[ " $LENS_ONLY " == *" $1 "* ]]; }
 
-in_reg() { case "$REG" in *$'\n'"$1"$'\n'*) return 0 ;; *) return 1 ;; esac; }
+in_reg() { is_lens "$1" && return 0; case "$REG" in *$'\n'"$1"$'\n'*) return 0 ;; *) return 1 ;; esac; }
 
 # split_list <string>: split on exactly ", " into LIST; return 1 on an empty element or a bare comma.
 LIST=()
@@ -142,7 +145,6 @@ MODE=generate
 CHECK_VALUE=""
 EXPECT=""
 SEATS_CSV=""; HAVE_SEATS=0
-ART_DIR=""; HAVE_ART=0
 FIX_CSV=""
 RAN=""
 while [[ $# -gt 0 ]]; do
@@ -150,10 +152,9 @@ while [[ $# -gt 0 ]]; do
     --check)            [[ $# -ge 2 ]] || die "--check needs a value"; MODE=check; CHECK_VALUE="$2"; shift 2 ;;
     --expect-count)     [[ $# -ge 2 ]] || die "--expect-count needs a value"; EXPECT="$2"; shift 2 ;;
     --seats)            [[ $# -ge 2 ]] || die "--seats needs a value"; SEATS_CSV="$2"; HAVE_SEATS=1; shift 2 ;;
-    --artifact-dir)     [[ $# -ge 2 ]] || die "--artifact-dir needs a value"; ART_DIR="$2"; HAVE_ART=1; shift 2 ;;
     --fix-round-seats)  [[ $# -ge 2 ]] || die "--fix-round-seats needs a value"; FIX_CSV="$2"; shift 2 ;;
     --agents-ran)       [[ $# -ge 2 ]] || die "--agents-ran needs a value"; RAN="$2"; shift 2 ;;
-    -h|--help)          sed -n '2,40p' "${BASH_SOURCE[0]}"; exit 0 ;;
+    -h|--help)          sed -n '2,/^set -euo/{/^set -euo/!p;}' "${BASH_SOURCE[0]}"; exit 0 ;;
     *)                  die "unknown argument" ;;
   esac
 done
@@ -161,14 +162,15 @@ if [[ -n "$EXPECT" ]]; then is_count "$EXPECT" || die "--expect-count must be a 
 if [[ -n "$RAN" ]]; then is_count "$RAN" || die "--agents-ran must be a non-negative integer"; fi
 
 if [[ "$MODE" == check ]]; then
-  [[ "$HAVE_SEATS" -eq 0 && "$HAVE_ART" -eq 0 && -z "$FIX_CSV" && -z "$RAN" ]] || die "--check takes only --expect-count"
+  [[ "$HAVE_SEATS" -eq 0 && -z "$FIX_CSV" && -z "$RAN" ]] || die "--check takes only --expect-count"
   if check_value "$CHECK_VALUE" "$EXPECT"; then printf '%s\n' "$CHK"; exit 0; fi
   printf '%s\n' "$CHK"
   exit 1
 fi
 
 [[ -z "$EXPECT" ]] || die "--expect-count belongs to --check"
-(( HAVE_SEATS || HAVE_ART )) || die "give --seats and/or --artifact-dir"
+(( HAVE_SEATS )) || die "give --seats"
+[[ -n "$RAN" ]] || die "--agents-ran is required in generate mode"
 
 # csv_to_list <csv>: LIST of trimmed non-empty names; an empty csv is zero names, an empty element is an error.
 csv_to_list() {
@@ -192,45 +194,24 @@ resolve_names() {
   RESOLVED=$'\n'
   (( ${#LIST[@]} )) || return 0
   for tok in "${LIST[@]}"; do
-    if leaf="$(bash "$MAP" --resolve-seat "$tok" 2>/dev/null)"; then
-      case "$RESOLVED" in *$'\n'"$leaf"$'\n'*) ;; *) RESOLVED="$RESOLVED$leaf"$'\n' ;; esac
-    else
-      die "unknown seat $(san "$tok")"
+    if is_lens "$tok"; then leaf="$tok"
+    elif ! leaf="$(bash "$MAP" --resolve-seat "$tok" 2>/dev/null)"; then die "unknown seat $(san "$tok")"
     fi
+    case "$RESOLVED" in *$'\n'"$leaf"$'\n'*) ;; *) RESOLVED="$RESOLVED$leaf"$'\n' ;; esac
   done
 }
 
-# ordered <set>: the set's leaves in registry order, joined with ", " (empty set prints nothing).
+# ordered <set>: the set's leaves in registry order, then its lens-only seats, joined with ", ".
 ordered() {
   local set="$1" out="" line
   while IFS= read -r line; do
     [[ -n "$line" ]] || continue
     case "$set" in *$'\n'"$line"$'\n'*) out="${out:+$out, }$line" ;; esac
-  done <<<"$REG"
+  done <<<"$REG"$'\n'"${LENS_ONLY// /$'\n'}"
   printf '%s' "$out"
 }
 
-SEATS_SET=$'\n'
-if (( HAVE_SEATS )); then
-  csv_to_list "$SEATS_CSV"; resolve_names; SEATS_SET="$RESOLVED"
-fi
-if (( HAVE_ART )); then
-  [[ -d "$ART_DIR" ]] || die "artifact dir not found"
-  ART_STEMS=()
-  for f in "$ART_DIR"/*; do
-    [[ -f "$f" ]] || continue
-    b="${f##*/}"
-    ART_STEMS+=("${b%%.*}")
-  done
-  LIST=()
-  (( ${#ART_STEMS[@]} )) && LIST=("${ART_STEMS[@]}")
-  resolve_names
-  if (( HAVE_SEATS )) && [[ "$RESOLVED" != "$SEATS_SET" ]]; then
-    # Same sets in any order are equal; compare registry-ordered renderings.
-    [[ "$(ordered "$RESOLVED")" == "$(ordered "$SEATS_SET")" ]] || die "--seats and --artifact-dir name different seats"
-  fi
-  SEATS_SET="$RESOLVED"
-fi
+csv_to_list "$SEATS_CSV"; resolve_names; SEATS_SET="$RESOLVED"
 FIX_SET=$'\n'
 if [[ -n "$FIX_CSV" ]]; then
   csv_to_list "$FIX_CSV"; resolve_names; FIX_SET="$RESOLVED"
@@ -238,23 +219,8 @@ fi
 
 MAIN_TXT="$(ordered "$SEATS_SET")"
 FIX_TXT="$(ordered "$FIX_SET")"
-MAIN_N=0
-if [[ -n "$MAIN_TXT" ]]; then
-  tmp="${MAIN_TXT//, /,}"
-  rest="$tmp"; MAIN_N=1
-  while [[ "$rest" == *,* ]]; do rest="${rest#*,}"; MAIN_N=$((MAIN_N + 1)); done
-fi
-if [[ -n "$RAN" && "$RAN" -ne "$MAIN_N" ]]; then
-  die "--agents-ran $RAN does not match the $MAIN_N seats named"
-fi
-# A seat in both lists: refuse, naming registry leaves only.
-while IFS= read -r line; do
-  [[ -n "$line" ]] || continue
-  case "$FIX_SET" in *$'\n'"$line"$'\n'*) die "seat in both the main list and the fix-rounds clause: $line" ;; esac
-done <<<"$SEATS_SET"
-
 VALUE="${MAIN_TXT:-none}"
 [[ -z "$FIX_TXT" ]] || VALUE="$VALUE$SEP$FIX_TXT)"
-# The generator's own output goes through the same check the post-time fence runs.
-check_value "$VALUE" "$RAN" || die "composed value failed its own check: $CHK"
+# The count and both-lists refusals are --check's own (bad: count=..., seat-in-both).
+check_value "$VALUE" "$RAN" || die "composed value refused: ${CHK#bad: }"
 printf 'seats=%s\n' "$VALUE"

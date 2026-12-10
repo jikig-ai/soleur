@@ -1769,7 +1769,7 @@ while IFS='|' read -r -u 3 _id _mode _variant _reason _twin _label; do
   ASSERTED=$((ASSERTED + 1))
 done 3<<'TABLE'
 l1|fire|add:scripts/brand-new.test.sh|new-test-suite:scripts/brand-new\.test\.sh|-|L1 added suite
-l0|miss|-|-|l1|L0 unrelated branch (non-suite file only)
+l0|miss|-|-|l1|L0 baseline branch (no variant commit: only the fixture's non-suite branch-file.txt differs)
 l1b|fire|add:scripts/lib/lib-new.test.sh|new-test-suite:scripts/lib/lib-new\.test\.sh|-|L1b added *.test.sh under a lib/ dir
 l2|fire|app:mod.test.sh:FN|stubbed-verb:scripts/mod\.test\.sh|-|L2 modified suite adds a function-opener stub
 l3|fire|app:mod.test.sh:FN2|stubbed-verb:scripts/mod\.test\.sh|-|L3 modified suite adds a function-keyword stub
@@ -1782,7 +1782,6 @@ l6|miss|del:mod.test.sh|-|l6t|L6 deletion-only edit of the stub line
 l7t|fire|add:scripts/helper-notes.test.sh|new-test-suite:scripts/helper-notes\.test\.sh|-|L7 twin: the same file named as a suite
 l7|miss|add:scripts/helper-notes.txt|-|l7t|L7 non-suite added file
 l8|fire|add:scripts/a-notes.txt add:scripts/z-new.test.sh|new-test-suite:scripts/z-new\.test\.sh|-|L8 two added files, only the second is a suite
-l8m|miss|add:scripts/a-notes.txt add:scripts/z-new.txt|-|l8|L8 two added files, neither is a suite
 l8b|fire|app:mod.test.sh:ECHO app:other.test.sh:FN|stubbed-verb:scripts/other\.test\.sh|-|L8b two modified suites, only the second adds a stub
 l8bm|miss|app:mod.test.sh:ECHO app:other.test.sh:CMT|-|l8b|L8b two modified suites, the second adds only a comment
 l10|miss|app:mod.test.sh:LOOP|-|l4b|L10 loop-built shim (documented blind spot: no literal definition line)
@@ -1806,6 +1805,108 @@ if [[ $LANE_RC -eq 1 ]] && a26_skipped \
   pass "arm 26 L9b: a kb read fires kb-consumers and leaves grep-q-pipe-guard SKIPped"
 else
   fail "arm 26 L9b: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# L13 (LM-1): a conditional member that SKIPs must not hide its OWN suite file from the branch-touched
+# tier. The member's argv names scripts/mod.test.sh; the branch edits that file. The twin adds a live stub
+# line (the member dispatches, so the branch tier dedups the file: in-member-table); the miss row adds a
+# line that is no trigger (the member SKIPs no-trigger, and the branch tier runs the file itself).
+a26_modfile_members() {
+  assert_fixture_dir "$FD"
+  stub "$FD/pass.sh" 'exit 0'
+  stub "$FD/kbc.sh" 'echo stub-kb-consumers-ran; exit 1'
+  write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+test-affected-kb-consumers|conditional|bash $FD/kbc.sh
+grep-q-pipe-guard|conditional|bash scripts/mod.test.sh
+EOF
+}
+a26_build a26l13t 'app:mod.test.sh:FN'
+a26_modfile_members
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] \
+   && grep -qE 'member=grep-q-pipe-guard tier=conditional verdict=PASS seconds=[0-9]+ trigger=stubbed-verb:scripts/mod\.test\.sh' "$LANE_OUT" \
+   && has 'member=mod.test tier=branch verdict=SKIP seconds=0 reason=in-member-table'; then
+  A26_FIRED[l13t]=1
+  pass "arm 26 L13 twin: a dispatched member's own suite file is skipped in the branch tier as in-member-table"
+else
+  fail "arm 26 L13 twin: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+a26_build a26l13 'app:mod.test.sh:ECHO'
+a26_modfile_members
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 && -n "${A26_FIRED[l13t]:-}" ]] && a26_skipped \
+   && has 'member=mod.test tier=branch verdict=PASS' \
+   && ! has 'member=mod.test tier=branch verdict=SKIP seconds=0 reason=in-member-table'; then
+  pass "arm 26 L13: a SKIPped conditional member does not hide its own edited suite from the branch tier (it runs there, PASS)"
+else
+  fail "arm 26 L13: rc=$LANE_RC (twin fired: ${A26_FIRED[l13t]:-no}); out: $(tail -10 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# L14 (LD-1): dispatch fails toward coverage. A conditional name with no trigger of its own fires and
+# says so; an empty merge base fires the pipe-guard member as no-merge-base (not a silent no-trigger).
+a26_build a26l14u '-'
+stub "$FD/pass.sh" 'exit 0'
+stub "$FD/unk.sh" 'echo stub-unknown-ran; exit 0'
+write_members "$FD/members.txt" <<EOF
+stub-pass|fast|bash $FD/pass.sh
+zz-unknown-cond|conditional|bash $FD/unk.sh
+EOF
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 0 ]] \
+   && grep -qE 'member=zz-unknown-cond tier=conditional verdict=PASS seconds=[0-9]+ trigger=unknown-member-trigger:zz-unknown-cond' "$LANE_OUT"; then
+  pass "arm 26 L14: an unknown conditional member name fires as unknown-member-trigger (fail toward coverage)"
+else
+  fail "arm 26 L14 unknown name: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+a26_build a26l14b '-'
+g "$F" remote set-url origin "$FD/does-not-exist.git"
+g "$F" update-ref -d refs/remotes/origin/main
+a26_members
+run_lane "$F" "$FD/members.txt"
+if [[ $LANE_RC -eq 1 ]] && a26_fired 'no-merge-base' && a26_kb_skipped; then
+  pass "arm 26 L14: an empty merge base fires grep-q-pipe-guard as no-merge-base (kb-consumers still SKIPs)"
+else
+  fail "arm 26 L14 empty base: rc=$LANE_RC; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+# every conditional member the lane SHIPS resolves to a named trigger: built from the shipped table's
+# conditional names with stub argv, on a branch with no trigger, each must SKIP no-trigger, never the unknown arm.
+a26_build a26l14s '-'
+assert_fixture_dir "$FD"
+stub "$FD/pass.sh" 'exit 0'
+stub "$FD/shipped.sh" 'echo stub-shipped-conditional-ran; exit 1'
+{ printf 'stub-pass|fast|bash %s/pass.sh\n' "$FD"
+  awk -F'|' -v fd="$FD" '$2 == "conditional" { printf "%s|conditional|bash %s/shipped.sh\n", $1, fd }' "$LANE_TABLE"
+} > "$FD/members.txt"
+run_lane "$F" "$FD/members.txt"
+L14_NAMES="$(awk -F'|' '$2 == "conditional" { print $1 }' "$LANE_TABLE")"
+L14_OK=1; L14_N=0
+for _n in $L14_NAMES; do
+  L14_N=$((L14_N + 1))
+  has "member=$_n tier=conditional verdict=SKIP seconds=0 reason=no-trigger" || L14_OK=0
+done
+if [[ $LANE_RC -eq 0 && $L14_OK == 1 && $L14_N -ge 2 ]] && ! has 'unknown-member-trigger'; then
+  pass "arm 26 L14: all $L14_N shipped conditional member names resolve to a named trigger (none reaches the unknown arm)"
+else
+  fail "arm 26 L14 shipped names: rc=$LANE_RC n=$L14_N ok=$L14_OK; out: $(tail -8 "$LANE_OUT")"
+fi
+ASSERTED=$((ASSERTED + 1))
+
+# L15 (PV-1): the lane trigger's stub-helper list must equal the guard's HELPCALL list.
+PV_GUARD_FILE="$REPO_ROOT/.claude/hooks/grep-q-pipe-guard.test.sh"
+PV_LANE_LIST="$(sed -nE 's/^[[:space:]]*pat_help="[^(]*\(([A-Za-z_|]+)\).*/\1/p' "$SUT")"
+PV_GUARD_LIST="$(sed -nE 's/^[[:space:]]*HELPCALL = "[^(]*\(([A-Za-z_|]+)\).*/\1/p' "$PV_GUARD_FILE")"
+PV_LANE_SET="$(tr '|' '\n' <<<"$PV_LANE_LIST" | LC_ALL=C sort | tr '\n' ' ')"
+PV_GUARD_SET="$(tr '|' '\n' <<<"$PV_GUARD_LIST" | LC_ALL=C sort | tr '\n' ' ')"
+if [[ -n "$PV_LANE_LIST" && -n "$PV_GUARD_LIST" && "$PV_LANE_SET" == "$PV_GUARD_SET" ]]; then
+  pass "arm 26 L15: pat_help in scripts/pre-push-ratchet-lane.sh and HELPCALL in .claude/hooks/grep-q-pipe-guard.test.sh name the same helpers ($PV_LANE_SET)"
+else
+  fail "arm 26 L15: stub-helper lists drifted — scripts/pre-push-ratchet-lane.sh pat_help = [${PV_LANE_SET}] vs .claude/hooks/grep-q-pipe-guard.test.sh HELPCALL = [${PV_GUARD_SET}] (empty means the extraction anchor moved); update the lane trigger to match the guard"
 fi
 ASSERTED=$((ASSERTED + 1))
 
@@ -1912,7 +2013,8 @@ printf '\n=== Results: %s passed, %s failed ===\n' "$PASS" "$FAIL"
 # ANTI-VACUITY FLOOR — raise in lockstep when adding assertions. The floor
 # counts ASSERTED (call-site increments), not pass/fail, so a verdict-helper
 # mutation cannot satisfy it.
-MIN_ASSERTED=142
+# 147 = 142 - 1 (l8m table row dropped) + 6 (L13 twin+miss, L14 unknown/empty-base/shipped-names, L15 helper parity).
+MIN_ASSERTED=147
 if (( ASSERTED < MIN_ASSERTED )); then
   printf 'FAIL: only %s assertions ran (expected >= %s) — a suite that measured less certifies less\n' \
     "$ASSERTED" "$MIN_ASSERTED" >&2

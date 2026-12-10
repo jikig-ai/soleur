@@ -12,9 +12,8 @@
 # The two read-only accessors are how review-seats-token.sh (the Review-Evidence
 # `seats=` generator and post-time check) reads the registry: one source of truth,
 # no copied seat list. `--print-registry` prints one leaf per line in registry order
-# (exit 0). `--resolve-seat` normalizes a token (a `soleur:...:leaf` id, a workflow
-# dimension key, or the artifact-file stems `simplicity` and `structural`) and prints
-# the registry leaf with exit 0; for any other token it prints NOTHING and exits 1 — a
+# (exit 0). `--resolve-seat` normalizes a token (a `soleur:...:leaf` id or a workflow
+# dimension key) and prints the registry leaf with exit 0; for any other token it prints NOTHING and exits 1 — a
 # model-emitted token is never echoed. Exit 2 when --resolve-seat has no value.
 #
 # stdout: one seat leaf-name per line, deduped, deterministic order (the
@@ -67,6 +66,17 @@ EOF
 # review.workflow.js DIMENSIONS/agentType — extend both, never one.
 SEAT_REGISTRY='security-sentinel code-quality-analyst git-history-analyzer pattern-recognition-specialist architecture-strategist performance-oracle data-integrity-guardian agent-native-reviewer user-impact-reviewer data-migration-expert deployment-verification-agent code-simplicity-reviewer kieran-rails-reviewer dhh-rails-reviewer typescript-reviewer test-design-reviewer structural-enumeration semgrep-sast shellcheck anti-slop gdpr-gate'
 
+# resolve_leaf <token>: print the registry leaf <token> normalizes to (exit 0); print
+# nothing and exit 1 otherwise, so a model-emitted token is never echoed.
+resolve_leaf() {
+  local t s
+  t="$(dim_to_leaf "${1##*:}")"
+  for s in $SEAT_REGISTRY; do
+    if [[ "$t" == "$s" ]]; then printf '%s\n' "$s"; return 0; fi
+  done
+  return 1
+}
+
 # --finding-seats vocabulary: callers may report seats by workflow DIMENSION
 # key or canonical agent id; both normalize to the leaf name here.
 dim_to_leaf() {
@@ -83,8 +93,6 @@ dim_to_leaf() {
     data-migration)        echo data-migration-expert ;;
     deploy-verify)         echo deployment-verification-agent ;;
     code-simplicity)       echo code-simplicity-reviewer ;;
-    simplicity)            echo code-simplicity-reviewer ;;  # review artifact file stem
-    structural)            echo structural-enumeration ;;    # review artifact file stem
     rails-kieran)          echo kieran-rails-reviewer ;;
     rails-dhh)             echo dhh-rails-reviewer ;;
     typescript)            echo typescript-reviewer ;;
@@ -133,13 +141,8 @@ while [[ $# -gt 0 ]]; do
       exit 0 ;;
     --resolve-seat)
       [[ $# -ge 2 ]] || { echo "fix-round-seats: --resolve-seat needs a value" >&2; exit 2; }
-      # Same normalization as --finding-seats below. Silent on a miss: the token is
-      # model-emitted text and must never reach stdout or stderr.
-      _tok="$(dim_to_leaf "${2##*:}")"
-      for _s in $SEAT_REGISTRY; do
-        if [[ "$_tok" == "$_s" ]]; then printf '%s\n' "$_s"; exit 0; fi
-      done
-      exit 1 ;;
+      # Silent on a miss: the token is model-emitted text and must never reach stdout or stderr.
+      resolve_leaf "$2"; exit $? ;;
     -h|--help) usage; exit 0 ;;
     *) echo "fix-round-seats: unknown argument '$1'" >&2; exit 2 ;;
   esac
@@ -218,10 +221,8 @@ declare -F soleur_ctx_sanitize >/dev/null 2>&1 \
 if [[ -n "$FINDING_SEATS" ]]; then
   set -f
   for tok in $(printf '%s' "$FINDING_SEATS" | tr ',' ' '); do
+    if leaf="$(resolve_leaf "$tok")"; then add "$leaf"; continue; fi
     tok="$(dim_to_leaf "${tok##*:}")"
-    for s in $SEAT_REGISTRY; do
-      if [[ "$tok" == "$s" ]]; then add "$tok"; continue 2; fi
-    done
     printf 'unknown-seat: %s\n' "$(printf '%s' "$tok" | soleur_ctx_sanitize)" >&2
   done
   set +f

@@ -23,14 +23,20 @@
 #     *.test.sh can mint a producer-join pair the guard must judge) or a MODIFIED
 #     suite gains a line that DEFINES a doppler/ssh/gh/terraform stub (function
 #     opener, or a heredoc/redirect/stub-helper writing a path ending /<verb>).
-#     Comment lines and removed lines never fire. Blind spot, by design: a shim
-#     built in a loop over verb names carries no literal definition line; CI runs
-#     the guard on every run regardless.
+#     Comment lines and removed lines never fire. Blind spots, by design: a shim
+#     built in a loop over verb names carries no literal definition line, and a
+#     producer-side edit (a `| gh ...` line added to a non-suite file) mints no
+#     added suite or stub line. The trigger scope is settled by CTO ruling; CI
+#     selects the guard suite by its own edge selection (a tracked-code path
+#     moved), not by this trigger, so the lane is a subset of what CI can catch.
+#   Any OTHER conditional name is not silently skipped: it fires with
+#   `trigger=unknown-member-trigger:<name>` (fail toward coverage).
 # KB-CONSUMERS TRIGGER COVERS DECLARED INPUTS ONLY. The runner's `--affected`
 # selection also follows the suite's traced source closure (every file under
 # scripts/lib/, the libs test-all.sh sources), its runner-changed substring
 # fallback, and its no-merge-base fallback; the lane matches none of those, and
-# skips `knowledge-base/` by name. CI runs the member on every run regardless.
+# skips `knowledge-base/` by name. CI selects the member by the runner's own
+# `--affected` selection, which the lane trigger only approximates.
 #
 # RECEIPT. One `RATCHET_LANE member=<name> tier=<t> verdict=<v> seconds=<n>` line
 # per member, a `RATCHET_LANE merge=<state>` line, and a terminal
@@ -464,9 +470,10 @@ kb_input_hit() {
 # and returns 0 when the branch ADDS a suite file or a modified suite gains a line
 # defining a doppler/ssh/gh/terraform stub; rc 1 = no trigger. Every read is a FILE
 # operand, never `producer | grep -q` (SIGPIPE under pipefail, the class the member
-# itself guards). A diff that cannot be read fires the member (fail toward coverage).
+# itself guards). A diff that cannot be read, or a missing merge base, fires the
+# member (fail toward coverage).
 pipe_guard_reason() {
-  [[ -z "$BASE" ]] && return 1
+  if [[ -z "$BASE" ]]; then printf 'no-merge-base'; return 0; fi
   local bf V pat_fn pat_fn2 pat_path pat_help
   assert_fixture_dir "$PARENT"
   # (1) every ADDED path, NUL-safe and rename-free. A new suite can mint a
@@ -485,9 +492,14 @@ pipe_guard_reason() {
     printf 'new-test-suite:%s' "$bf"; return 0
   done < "$PARENT/branch-added.txt"
   # (2) EVERY modified suite (not only the first): an added line that DEFINES a
-  # stub of one of the four verbs the guard's producer-join table is keyed on.
+  # stub of one of the four verbs ruled in scope (#13751). The guard's
+  # producer-join table is keyed on more verbs (jq, git, curl, ...); a stub of one
+  # of those mints a pair the guard judges and this trigger does not see.
   V='(doppler|ssh|gh|terraform)'
   pat_fn="^\+[[:space:]]*(function[[:space:]]+)?${V}[[:space:]]*\(\)[[:space:]]*\{"
+  # pat_fn2 also fires on `function V {` (no parentheses), a shape the guard does not
+  # derive; that over-fires harmlessly. pat_help's helper list mirrors HELPCALL in
+  # .claude/hooks/grep-q-pipe-guard.test.sh — the lane suite pins the two together.
   pat_fn2="^\+[[:space:]]*function[[:space:]]+${V}([[:space:]{(]|$)"
   pat_path="(cat|printf)[^|]*>[[:space:]]*\"?[^ \"]*/${V}\"?([[:space:];]|$)"
   pat_help="^\+[[:space:]]*(make_stub|write_stub|stub_cmd|mkstub|stub)[[:space:]]+([^<>;|&)]*[[:space:]])?\"?([^[:space:]\"<>;|&)]*/)?${V}\"?([^A-Za-z0-9_.-]|\$)"
@@ -495,13 +507,10 @@ pipe_guard_reason() {
     [[ -n "$bf" ]] || continue
     [[ "$bf" == tests/scripts/argv-bearer-sweep/*.sh || "${bf##*/}" == *.test.sh ]] || is_suite_file "$bf" || continue
     [[ -f "$SCRATCH/$bf" ]] || continue
-    # an ADDED suite already returned in (1); only modified files reach the diff.
-    if grep -qxF -- "$bf" "$PARENT/branch-added.txt"; then continue; fi
     if ! git -C "$REPO_ROOT" diff -U0 "$BASE" HEAD -- "$bf" > "$PARENT/pdiff.txt"; then
       printf 'stub-diff-error:%s' "$bf"; return 0
     fi
     { grep '^+' "$PARENT/pdiff.txt" || true; } \
-      | { grep -v '^+++' || true; } \
       | { grep -vE '^\+[[:space:]]*#' || true; } > "$PARENT/pg-added-lines.txt"
     if grep -qE -e "$pat_fn" -e "$pat_fn2" -e "$pat_path" -e "$pat_help" "$PARENT/pg-added-lines.txt"; then
       printf 'stubbed-verb:%s' "$bf"; return 0
@@ -510,17 +519,32 @@ pipe_guard_reason() {
   return 1
 }
 
+# kb_trigger_member <name> — rc 0 when the name uses the kb-consumers trigger
+# (the member itself and the suite's stub-cond seam); the dispatch block also
+# reads it to print the kb-trigger=degraded receipt only for those members.
+kb_trigger_member() {
+  case "${1:-}" in
+    test-affected-kb-consumers|stub-cond) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
 # conditional_reason <member-name> — prints WHY the conditional member fires;
 # empty + rc 1 means no trigger (member is skipped with a receipt reason). The
-# name keys the trigger: grep-q-pipe-guard has its own predicate; every other
-# conditional name (test-affected-kb-consumers, the suite's stub-cond seam rows)
-# keeps the kb trigger. Defined ahead of the marked blocks because the suite's
-# reorder arm splices those two regions — everything the dispatch block calls
-# must already exist above them.
+# name keys the trigger: grep-q-pipe-guard has its own predicate; the kb trigger
+# serves test-affected-kb-consumers and the suite's stub-cond seam; any other
+# name fires as unknown-member-trigger (a new member added without a trigger runs
+# rather than silently skipping). Defined ahead of the marked blocks because
+# the suite's reorder arm splices those two regions — everything the dispatch
+# block calls must already exist above them.
 conditional_reason() {
-  if [[ "${1:-}" == "grep-q-pipe-guard" ]]; then
-    pipe_guard_reason; return $?
-  fi
+  case "${1:-}" in
+    grep-q-pipe-guard) pipe_guard_reason; return $? ;;
+    *)
+      if ! kb_trigger_member "${1:-}"; then
+        printf 'unknown-member-trigger:%s' "${1:-}"; return 0
+      fi ;;
+  esac
   [[ -z "$BASE" ]] && return 1
   local f bf
   assert_fixture_dir "$PARENT"
@@ -613,6 +637,9 @@ retain_log() {
 }
 
 # __DISPATCH_BLOCK_BEGIN__
+# Members that actually ran: the branch tier dedups only against these, so a
+# conditional member that SKIPs does not hide its own suite file from the tier.
+declare -A DISPATCHED=()
 members_run=0; members_red=0; budget_stop=0
 [[ -n "$TO_BIN" ]] || say "bounds=unbounded reason=no-timeout-binary"
 for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
@@ -631,8 +658,9 @@ for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
       # into a benign no-trigger skip. Distinguish the codes.
       _crc=0
       _reason="$(conditional_reason "$name")" || _crc=$?
-      declare -F _affected_glob_split >/dev/null \
-        || say "kb-trigger=degraded reason=no-glob-classifier"
+      if kb_trigger_member "$name" && ! declare -F _affected_glob_split >/dev/null; then
+        say "kb-trigger=degraded reason=no-glob-classifier"
+      fi
       if (( _crc == 2 )); then
         abort - "trigger-guard"
       elif (( _crc != 0 )); then
@@ -653,6 +681,7 @@ for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
     member_line "$name" "$tier" SKIP 0 "reason=no-python3"
     continue
   fi
+  DISPATCHED["$name"]=1
   mlog="$PARENT/member-${name}.log"
   assert_fixture_dir "$mlog"
   mrc=0
@@ -678,7 +707,8 @@ done
 # Suite files the branch diff touched run inside the deps-free scratch under an
 # env -i allowlist and a disk-backed TMPDIR — the vitest-absent, non-tmpfs CI
 # shape (F4/F5). Three gates keep this tier honest (design-pass findings):
-#   * dedup — a file already evaluated as a member does not run twice;
+#   * dedup — a file already evaluated as a member (one that actually dispatched,
+#     not a SKIPped conditional row) does not run twice;
 #   * group — only the `scripts` TEST_GROUP is deps-free. Suites registered
 #     under bun/webplat/infra would false-RED on missing node_modules (measured:
 #     apps/cla-evidence/test/ccla-add.test.sh exits 2 without them) and
@@ -693,6 +723,7 @@ done
 declare -A MEMBER_FILES=()
 for row in ${MEMBERS[@]+"${MEMBERS[@]}"}; do
   IFS='|' read -r _mname _mtier _margv <<<"$row"
+  [[ -n "$_mname" && -n "${DISPATCHED[$_mname]:-}" ]] || continue
   for tok in $_margv; do
     case "$tok" in
       */*.test.sh|*/test_*.sh|*/test-*.sh) MEMBER_FILES["$tok"]=1 ;;
