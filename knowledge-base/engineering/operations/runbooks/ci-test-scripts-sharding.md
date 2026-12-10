@@ -702,6 +702,33 @@ span to the NEXT registered mark.
   only on qualifying markdown-only pull requests (action-independent: opened,
   synchronize, reopened and ready_for_review alike) and does not reduce the
   merge-queue measurement above.
+- **2026-12-10 `approval-guard1-mutation` rows-split post-merge measurement
+  (#13318/#13374):** merge commit `ae1bb0f4338155c553f76ca86d5f8b7a9ffc0dab`
+  split the 430-row approval table into `1-180`, `181-285`, and `286-430`.
+  The first fully green real `merge_group` validation, run **48516153316**,
+  measured the arms at **501 / 701 / 498 s** respectively (longest **701 s =
+  11.7 min**). It also kept the arm union exact: selected `180+105+145=430`,
+  killed `178+102+144=424`, equivalent survivors `1+2+1=4`, residual gaps
+  `1+1+0=2`, unresolved `0`; per-arm assertion counts were exactly `670`,
+  `595`, and `635` against the measured `unconditional-check-base=488`.
+  Two later real `merge_group` attempts corroborated the duration shape at
+  arm level even though their umbrella runs were failed by unrelated
+  pre-existing flakes: run **48522972247** measured **673 / 784 / 521 s**
+  before failing `test-scripts (10/12)` on #13892, and run **48529642468**
+  measured **524 / 770 / 513 s** before failing `test-scripts (3/12)` on
+  #9791. The worst approval arm across those three attempts was therefore
+  **784 s = 13.1 min**, well below the ~20-minute goal. Approval did not
+  bind the `test` umbrella in any of the three samples. In run 48516153316
+  the longest approval arm completed at 09:48:01Z while `test-scripts
+  (11/12)` ran until 10:14:26Z (**2287 s**) and `test` completed at
+  10:14:31Z; in both later attempts the approval arms had completed while
+  `test-scripts` siblings were still running. The moved critical path is
+  therefore factual, but these samples are not a re-seed population for the
+  umbrella row. Runner-start evidence is mixed rather than free: approval-arm
+  start spread was **1 s** in run 48516153316 and **19 s** in run
+  48522972247, but **161 s** in the heavily loaded run 48529642468. The
+  duplicated control cost remains real and visible in every arm as the
+  488-assertion unconditional control base.
 
 ## Runner-availability data (why extra legs are not free)
 
