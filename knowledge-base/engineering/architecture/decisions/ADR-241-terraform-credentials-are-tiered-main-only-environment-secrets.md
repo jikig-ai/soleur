@@ -1631,14 +1631,17 @@ only in `soleur-r2-account-tokens/prd`. The first push apply after the delete (r
   (2026-12-08 entry) described the window before the delete; both are gone.
 - **What replaces them (CTO ruling; widened by ruling Q7 in #13909's review).** A Tier-B run whose broad payload
   holds a non-empty value under any key whose upper-cased name contains `CF_API_TOKEN_R2` prints a names-only
-  `r2_broad_copy_present` warning. It is not a refusal: the generic export skips every such key, and the alias
-  refusal excludes them the same way, so such a copy is never exported and never stops a job. The runbook's
-  names-only sweep tags each copy `equal` or `differs`.
-- **Residual now in force.** As of 2026-12-10 (evidence: run 48568379728), no Tier-B job is handed an R2 value from
-  the broad project under a key whose upper-cased name contains `CF_API_TOKEN_R2` (this covers `TF_VAR_`, `_OLD` and
-  `_NEW` spellings): the export skips it and `r2_broad_copy_present` names it. A copy under a name without that stem
-  (say `CF_R2`) is still exported to every job that does not opt in, which never reads the isolated value and so
-  cannot compare. The next opted-in run refuses it by value as `r2_account_tokens_aliased`. #13912 should bound that
-  window with a scheduled opted-in value sweep. The remaining Doppler-level route is two-hop: `DOPPLER_TOKEN_TF`,
-  still delivered to 35 jobs, can read every project (#13790). A check that files an issue when a broad copy comes
-  back, rather than a warning a person must notice, is #13912.
+  `r2_broad_copy_present` warning, unless the run is refused earlier (alias, isolated-read refusals). It is not a
+  refusal: the generic export skips every such key and the alias refusal excludes them the same way, so the loader
+  never exports such a key, and it never stops a job by itself; a key merely named like an R2 token can cause an
+  aliased refusal of a legitimate key (rename it). The runbook's names-only sweep tags each copy `equal:<NAME>` or
+  `differs`.
+- **Residual now in force.** From #13909's merge, no Tier-B job is handed an R2 value from the broad
+  project under a key whose upper-cased name contains `CF_API_TOKEN_R2` (`TF_VAR_`, `_OLD` and `_NEW` spellings
+  included): the export skips it and `r2_broad_copy_present` names it. (Run 48568379728, on the previous loader,
+  showed the two exact names absent after R2-O4.) A copy under a name without that stem (say `CF_R2`) is still
+  exported to every job that does not opt in, which never reads the isolated value and so cannot compare. The
+  twice-daily `scheduled-terraform-drift.yml` web leg opts in and already refuses such a copy by value
+  (`r2_account_tokens_aliased`); that refusal reaches the leg's error email and Sentry check-in but files no issue,
+  because the drift issue filer keys on the plan step. Routing it to an issue is #13912. The remaining
+  Doppler-level route is two-hop: `DOPPLER_TOKEN_TF`, still delivered to 35 jobs, can read every project (#13790).
