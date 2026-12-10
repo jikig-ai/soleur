@@ -6853,6 +6853,10 @@ if want_scripts; then
   # bootstrap (p5-mint.js, p5-revoke.js under a browser_run_code_unsafe emulation in stock node, and the
   # one-shot 127.0.0.1 sink p5-sink.py) plus their p5-browser.sha256 pin; found by glob like its sibling.
   run_suite "tests/scripts/cf-old-login-token-remint-browser" bash tests/scripts/test-cf-old-login-token-remint-browser.sh
+  # (#13799 Phase 3, Guard 5) The keyward dedicated-account mint/revoke bodies (apps/keyward/bin/keyward-mint.js,
+  # keyward-revoke.js, pinned by keyward-browser.sha256) under the same browser_run_code_unsafe emulation, plus the
+  # hand-off to the archived p5-sink.py run in place. `--mutants` runs its mutation section alone.
+  run_suite "tests/scripts/keyward-mint-browser" bash tests/scripts/test-keyward-mint-browser.sh
   # (#13157) The bastion Logs-source bootstrap suite (stub curl, doppler and gh that record argv; the real
   # approval hook and library): every stage, and no credential sentinel in any argv or output (hygiene S2).
   run_suite "tests/scripts/bastion-logs-bootstrap" bash tests/scripts/test-bastion-logs-bootstrap.sh
@@ -7576,8 +7580,8 @@ if want_webplat; then
   # only, so an unconditional registration ran each battery IN FULL on EVERY shard — the duplicated serial cost
   # that pushed the monitor and CI legs past their step ceilings (#12626). On a VITEST_SHARD leg each registration
   # declines through skip_suite — a decline is a verdict (ADR-181), counted in the denominator — with a reason
-  # naming the dedicated `test-webplat-mutations` legs that carry the coverage (one matrix leg per battery in
-  # ci.yml and main-health-monitor.yml). VITEST_SHARD unset (a local run) still registers and runs all three.
+  # naming the dedicated `test-webplat-mutations` legs that carry the coverage (three approval rows legs plus
+  # one leg for each unsplit battery in ci.yml and main-health-monitor.yml). VITEST_SHARD unset (a local run) still registers and runs all three.
   # #9776 / ADR-284: the hosted must-ask lane's mutation battery (90 anchor-asserted mutants, one targeted vitest file
   # each, on a COPY of the app tree). EXPLICIT, and in THIS shard: `apps/web-platform/test/*.test.sh` matches no
   # SUITE_GLOBS entry, and the battery needs apps/web-platform/node_modules/.bin/vitest, which the `test-scripts`

@@ -120,6 +120,10 @@ jobs:
           # #13199 P3: only the web-root leg plans the R2 buckets; every other leg keeps the
           # stand-in. The census (G8a) pins this exact expression.
           r2-account-tokens: ${{ matrix.directory == 'apps/web-platform/infra' }}
+          # #13626: only the web-root leg plans a doppler-provider root; every other leg keeps the
+          # DOPPLER_TOKEN_TF stand-in. The census (G8c/G8d) pins this exact expression.
+          doppler-token-tf: ${{ matrix.directory == 'apps/web-platform/infra' }}
+          doppler-token-r2-account-tokens: ${{ matrix.directory == 'apps/web-platform/infra' && secrets.DOPPLER_TOKEN_R2_ACCOUNT_TOKENS || '' }}
 
       - name: Generate CI SSH key
         run: |

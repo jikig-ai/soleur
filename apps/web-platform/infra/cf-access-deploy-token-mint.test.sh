@@ -199,8 +199,8 @@ printf '\n[partial failure] names exactly what was written\n'
 W1='soleur-infra-privileged/prd:CF_ACCESS_CLIENT_ID'; W2='soleur-infra-privileged/prd:CF_ACCESS_CLIENT_SECRET'
 W3='soleur-deploy-channel/prd:CF_ACCESS_CLIENT_ID'; W4='soleur-deploy-channel/prd:CF_ACCESS_CLIENT_SECRET'
 new_case part-set; : >"$D/setfail.soleur-deploy-channel.prd.CF_ACCESS_CLIENT_ID"; run --apply
-r=1; [[ "$RC" -eq 1 ]] && has "verdict=partial token_id=$UUID written=$W1,$W2 failed=$W3 not_attempted=$W4" && r=0
-check "$r" "a refused Doppler write: the written, failed and not-attempted holders are exact"
+r=1; [[ "$RC" -eq 1 ]] && has "verdict=partial action=first-mint token_id=$UUID written=$W1,$W2 failed=$W3 not_attempted=$W4" && r=0
+check "$r" "a refused Doppler write: the first-mint partial line carries action=first-mint and the written, failed and not-attempted holders are exact"
 new_case part-digest; : >"$D/corrupt.soleur-infra-privileged.prd.CF_ACCESS_CLIENT_SECRET"; run --apply
 r=1; [[ "$RC" -eq 1 ]] && has "written=$W1 failed=$W2 not_attempted=$W3,$W4" && has 'cause=digest-mismatch' && r=0
 check "$r" "a Doppler read-back whose digest differs stops the run at that holder"

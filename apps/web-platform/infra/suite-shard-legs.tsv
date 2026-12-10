@@ -25,6 +25,7 @@ apps/web-platform/infra/cat-deploy-state.test.sh	1
 apps/web-platform/infra/cat-infra-config-state.test.sh	3
 apps/web-platform/infra/cat-inngest-verify-state.test.sh	3
 apps/web-platform/infra/cf-access-deploy-token-mint.test.sh	2
+apps/web-platform/infra/cf-access-deploy-token-rotate.test.sh	1
 apps/web-platform/infra/ci-deploy-wrapper.test.sh	4
 apps/web-platform/infra/ci-deploy.test.sh	2
 apps/web-platform/infra/cloud-init-ghcr-seed-login.test.sh	3

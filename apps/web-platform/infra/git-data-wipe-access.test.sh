@@ -1881,7 +1881,7 @@ MUTANTS = {
     "g1-8-empty-list": [S("wipe_loader", "id: wipe_loader", "id: wipe_loadx")],
     "g1-9-legacy-input": [S("wipe_loader", "doppler-token-infra-privileged: ${{ secrets.DOPPLER_TOKEN_INFRA_PRIVILEGED }}", "doppler-token-legacy: ${{ secrets.DOPPLER_TOKEN }}")],
     "g1-10-mask-blob": [F("\n        while IFS= read -r line; do", "\n        for line in $payload; do")],
-    "g1-10b-narrow-mask-blob": [F("\n          while IFS= read -r line; do", "\n          for line in $payload; do")],
+    "g1-10b-narrow-mask-blob": [F("single line at a time.\n          while IFS= read -r line; do", "single line at a time.\n          for line in $payload; do")],
     "g1-11-variant-reordered-lc-all": [R("wipe_reread", r'(exec env -i )(PATH="\$PATH" HOME="\$HOME") (RUNNER_TEMP="\$RUNNER_TEMP") (GITHUB_WORKSPACE="\$GITHUB_WORKSPACE") (GITHUB_OUTPUT="\$GITHUB_OUTPUT") (VOLUME_ID="\$VOLUME_ID") \\\n', r'\1VOLUME_ID="$VOLUME_ID" \5 \4 \3 LC_ALL="C" \2 \\\n')],
     # Guard 2
     "g2-2-host-after-detach": [{"op": "move_after", "step": "wipe_host_assert", "after": "wipe_detach"}],
