@@ -1,0 +1,213 @@
+#!/usr/bin/env bash
+#
+# Tests for fix-round-cap.sh — the escalation cap of ADR-267 (addendum 2026-12-10,
+# #13922). The script decides whether a post-verification fix round takes ONE
+# verification seat (`capped`, rc 0) or another full class panel (`escalate`, rc 1);
+# every unmeasurable count is `unknown` (rc 2), which routes to the full panel.
+#
+# Every wrong answer that matters is `capped` where `escalate` was owed, so each Guard 1
+# mutation (plan 2026-12-10-feat-fix-round-cap-and-shared-hcl-lexer-plan.md) has a row:
+#   1 `>=` -> `>`                     -> "2 escalations, cap 2 -> capped"
+#   2 git failure -> capped / no line -> the not-a-repo / no-origin-main rows
+#   3 stop at the first member        -> "two separate escalated commits"
+#   4 drop the Reviewed-Fix-Panel key -> "degraded round + Panel key counts"
+#   5 count reduced/capped rounds     -> "1 escalated + 1 reduced + 1 capped -> escalate"
+#   6 accept --cap 0                  -> the --cap rejection rows
+#   7 prefer the tally over argv      -> "tally 3, --cap 1 -> source=argv"
+#   8 drop --first-parent             -> "side-branch escalation is not counted"
+#   9 read a ledger behind UNKNOWN    -> "tally UNKNOWN with persisted cap 5 -> default"
+#  10 count trailer lines             -> "one commit, two escalated trailers -> 1"
+#  11 match body text                 -> "body paragraph quoting the key counts 0"
+# Harness rows: H1 (applied by hand) — a builder that commits no trailers reddens every
+# capped row; H2 — must-pass inputs that are not the canonical; H3 — print_results ends
+# the suite with an exact floor, so a deleted row reds the run.
+#
+# Run: bash plugins/soleur/skills/review/test/fix-round-cap.test.sh
+set -uo pipefail
+export TMPDIR="${TMPDIR:-/var/tmp}"
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SUT="$(cd "${DIR}/../scripts" && pwd)/fix-round-cap.sh"
+TALLY="$(cd "${DIR}/../../../scripts" && pwd)/pipeline-tally.sh"
+
+TMP="$(mktemp -d -t frcap.XXXXXXXX)" || { echo "mktemp failed" >&2; exit 2; }
+trap 'rm -rf "$TMP"' EXIT
+
+# shellcheck source=../../../test/test-helpers.sh
+source "${DIR}/../../../test/test-helpers.sh" || { echo "FATAL: test-helpers.sh" >&2; exit 2; }
+set +e -uo pipefail
+unset SOLEUR_DISABLE_SESSION_STATE 2>/dev/null || true
+mkdir -p "$TMP/fx" || { echo "mkdir failed" >&2; exit 2; }
+git_fixture_env "$TMP/fx/_anchor" || { echo "FATAL: git_fixture_env refused $TMP/fx/_anchor" >&2; exit 2; }
+
+echo ""
+echo "=== fix-round-cap ==="
+[[ -f "$SUT" ]] || { printf '\n[FATAL] SUT missing at %s\n' "$SUT" >&2; exit 1; }
+
+# ── Fixture machinery ─────────────────────────────────────────────────────────────
+R=""
+gx() { assert_fixture_dir "$R"; git -C "$R" "$@"; }
+
+# ecommit <subject> [trailer-lines...] — an empty commit whose final paragraph is trailers.
+ecommit() {
+  local subject="$1"; shift
+  local trailers="" t
+  for t in "$@"; do trailers="${trailers}${t}"$'\n'; done
+  if [[ -n "$trailers" ]]; then
+    gx commit -q --allow-empty -m "$subject" -m "Fixture body." -m "${trailers%$'\n'}"
+  else
+    gx commit -q --allow-empty -m "$subject"
+  fi
+}
+
+# new_repo <name> — main with one seed commit, origin/main at its tip, branch `feat` out.
+new_repo() {
+  R="$TMP/fx/$1"
+  assert_fixture_dir "$R"
+  mkdir -p "$R" || { echo "FATAL: mkdir $R" >&2; exit 2; }
+  gx init -q -b main
+  gx config commit.gpgsign false
+  ecommit "seed"
+  gx update-ref refs/remotes/origin/main HEAD
+  gx checkout -q -b feat
+  ecommit "feat: the feature work"
+}
+
+ESC_PANEL="Reviewed-Fix-Panel: escalated"
+esc() { ecommit "review-fix-round: escalation $1" "Reviewed-Fix-Round: escalated 9/9 agents" "$ESC_PANEL"; }
+
+# run_cap [args...] — run the SUT in $R with the tally rooted in the row's own state dir.
+run_cap() {
+  local ef="$TMP/last-stderr"
+  assert_fixture_dir "$R"
+  OUT=$(cd "$R" && SOLEUR_SESSION_STATE_ROOT="$R.state" bash "$SUT" "$@" 2>"$ef")
+  RC=$?
+}
+run_tally() {
+  assert_fixture_dir "$R"
+  (cd "$R" && SOLEUR_SESSION_STATE_ROOT="$R.state" bash "$TALLY" "$@" >/dev/null 2>&1)
+}
+
+line_count() { if [[ -z "$1" ]]; then echo 0; else printf '%s\n' "$1" | wc -l | tr -d ' '; fi; }
+
+# ── Rows ──────────────────────────────────────────────────────────────────────────
+echo "Row 1: 2 escalations at the default cap 2 -> capped (mutation 1)"
+new_repo r1; esc 1; esc 2
+run_cap
+assert_eq "0" "$RC" "2 escalations, cap 2 -> rc 0"
+assert_contains "$OUT" "fix-round-cap: capped escalations=2 cap=2 source=default shas=" "2 escalations, cap 2 -> capped source=default"
+assert_eq "1" "$(line_count "$OUT")" "exactly one stdout line"
+
+echo "Row 1b: 1 escalation at the default cap -> escalate"
+new_repo r1b; esc 1
+run_cap
+assert_eq "1" "$RC" "1 escalation, cap 2 -> rc 1"
+assert_contains "$OUT" "fix-round-cap: escalate escalations=1 cap=2 source=default shas=" "1 escalation -> escalate"
+
+echo "Row 1c: no escalation -> escalate escalations=0 with an empty shas="
+new_repo r1c
+run_cap
+assert_eq "1" "$RC" "0 escalations -> rc 1"
+assert_eq "fix-round-cap: escalate escalations=0 cap=2 source=default shas=" "$OUT" "0 escalations -> escalate, empty shas"
+
+echo "Row 1d: shas= names the escalated commits"
+new_repo r1d; esc 1; S1=$(gx rev-parse --short HEAD); esc 2; S2=$(gx rev-parse --short HEAD)
+run_cap
+assert_contains "$OUT" "$S1" "shas= names the first escalated commit"
+assert_contains "$OUT" "$S2" "shas= names the second escalated commit"
+
+echo "Row 2: git errors -> unknown rc 2, never capped (mutation 2)"
+R="$TMP/fx/notarepo"; assert_fixture_dir "$R"; mkdir -p "$R"
+run_cap
+assert_eq "2" "$RC" "not a repository -> rc 2"
+assert_contains "$OUT" "fix-round-cap: unknown " "not a repository -> unknown"
+assert_eq "1" "$(line_count "$OUT")" "not a repository -> still exactly one stdout line"
+new_repo r2b; esc 1; esc 2
+gx update-ref -d refs/remotes/origin/main
+run_cap
+assert_eq "2" "$RC" "no origin/main -> rc 2"
+assert_contains "$OUT" "fix-round-cap: unknown " "no origin/main -> unknown, never capped"
+
+echo "Row 3: two separate escalated commits both count (mutation 3)"
+new_repo r3; esc 1; ecommit "fix: unrelated"; esc 2
+run_cap --cap 2
+assert_contains "$OUT" "fix-round-cap: capped escalations=2 cap=2 source=argv" "two separate escalated commits -> capped"
+
+echo "Row 4: a short escalation that derived degraded but carries the Panel key counts (mutation 4)"
+new_repo r4; esc 1
+ecommit "review-fix-round: short escalation" "Reviewed-Fix-Round: degraded 8/9 agents" "$ESC_PANEL"
+run_cap
+assert_contains "$OUT" "fix-round-cap: capped escalations=2" "degraded round + Panel key counts as an escalation"
+
+echo "Row 5: reduced and capped rounds are not escalations (mutation 5)"
+new_repo r5; esc 1
+ecommit "review-fix-round: reduced" "Reviewed-Fix-Round: reduced 2/2 agents"
+ecommit "review-fix-round: capped" "Reviewed-Fix-Round: capped 1/1 agents"
+run_cap
+assert_eq "1" "$RC" "1 escalated + 1 reduced + 1 capped -> rc 1"
+assert_contains "$OUT" "fix-round-cap: escalate escalations=1" "1 escalated + 1 reduced + 1 capped -> escalate"
+
+echo "Row 6: --cap must be a positive integer (mutation 6)"
+new_repo r6; esc 1; esc 2
+for BAD in 0 08 -1 abc "" 99999999999; do
+  run_cap --cap "$BAD"
+  assert_eq "2" "$RC" "--cap '$BAD' -> rc 2"
+  assert_contains "$OUT" "fix-round-cap: unknown " "--cap '$BAD' -> unknown"
+done
+run_cap --cap
+assert_eq "2" "$RC" "--cap with no value -> rc 2"
+run_cap --bogus
+assert_eq "2" "$RC" "an unknown flag -> rc 2"
+
+echo "Row 7: argv beats the tally (mutation 7)"
+new_repo r7; esc 1
+run_tally init --max-escalations 3
+run_cap
+assert_contains "$OUT" "fix-round-cap: escalate escalations=1 cap=3 source=tally" "the tally cap is read when no argv"
+run_cap --cap 1
+assert_eq "0" "$RC" "tally 3, --cap 1, 1 escalation -> rc 0"
+assert_contains "$OUT" "fix-round-cap: capped escalations=1 cap=1 source=argv" "argv beats the tally"
+
+echo "Row 8: an escalation reachable only through a merged side branch is not counted (mutation 8)"
+new_repo r8; esc 1
+gx checkout -q -b side
+esc side
+gx checkout -q feat
+gx merge -q --no-ff --no-edit side
+run_cap
+assert_contains "$OUT" "fix-round-cap: escalate escalations=1" "second-parent escalation is not counted"
+
+echo "Row 9: an UNKNOWN tally falls back to the default even with a persisted cap (mutation 9)"
+new_repo r9; esc 1; esc 2
+run_tally init --max-escalations 5
+LEDGER9="$(ls "$R.state"/counters/* 2>/dev/null | head -1)"
+assert_eq "1" "$([[ -f "$LEDGER9" ]] && echo 1 || echo 0)" "the fixture ledger exists"
+assert_fixture_dir "$R.state"
+sed -i 's/^capped=$/capped=nosuchdim/' "$LEDGER9"
+run_cap
+assert_contains "$OUT" "fix-round-cap: capped escalations=2 cap=2 source=default" "UNKNOWN tally with persisted cap 5 -> cap=2 source=default"
+
+echo "Row 10: one commit carrying both escalated trailers counts once (mutation 10)"
+new_repo r10
+ecommit "review-fix-round: escalation" "Reviewed-Fix-Panel: escalated" "Reviewed-Fix-Round: escalated 3/3 agents"
+run_cap
+assert_contains "$OUT" "fix-round-cap: escalate escalations=1" "two escalated trailers on one commit -> escalations=1"
+
+echo "Row 11: body text quoting the key is not a trailer (mutation 11)"
+new_repo r11
+gx commit -q --allow-empty -m "docs: explain the cap" -m "The label is Reviewed-Fix-Panel: escalated, written by emit-review-trailer.sh." -m "Signed-off-by: Fixture <f@example.invalid>"
+run_cap
+assert_contains "$OUT" "fix-round-cap: escalate escalations=0" "body paragraph quoting the key counts 0"
+
+echo "H2: must-pass inputs that are not the canonical"
+new_repo h2a; esc 1; esc 2; esc 3
+run_cap --cap 5
+assert_contains "$OUT" "fix-round-cap: escalate escalations=3 cap=5 source=argv" "3 escalations under --cap 5 -> escalate"
+new_repo h2b
+ecommit "review-fix-round: e1" "Reviewed-Fix-Round: escalated 10/10 agents (missing: none)"
+ecommit "review-fix-round: e2" "Reviewed-Fix-Round: escalated 10/10 agents (missing: none)"
+run_cap
+assert_contains "$OUT" "fix-round-cap: capped escalations=2" "escalated values carrying extra text still count"
+
+# H3: an exact floor — a deleted row reds the run.
+print_results 42
