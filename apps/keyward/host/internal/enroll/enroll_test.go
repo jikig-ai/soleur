@@ -8,6 +8,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -872,6 +873,20 @@ func TestPendingForOtherRecipientRefused(t *testing.T) {
 
 // X2: the pending file is hand-encoded so base64(R) never sits in
 // encoding/json's pooled buffer; the bytes are exactly json.Marshal's.
+// TestEncodePendingRefusesOversize: every part of the pending file is bounded
+// before the buffer size is summed, so the sum cannot overflow.
+func TestEncodePendingRefusesOversize(t *testing.T) {
+	big := strings.Repeat("x", maxPendingPart+1)
+	for name, p := range map[string]Pending{
+		"r":    {Phase: PhasePosted, R: make([]byte, maxPendingPart+1)},
+		"body": {Phase: PhasePosted, R: make([]byte, 32), Body: big},
+	} {
+		if _, err := encodePending(&p); !errors.Is(err, errPendingSize) {
+			t.Errorf("%s: err %v, want errPendingSize", name, err)
+		}
+	}
+}
+
 func TestEncodePendingMatchesMarshal(t *testing.T) {
 	R := bytes.Repeat([]byte{0xFB, 0xEF}, 16)
 	for _, p := range []Pending{

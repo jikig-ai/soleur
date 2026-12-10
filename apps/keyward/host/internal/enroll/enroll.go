@@ -246,6 +246,12 @@ func readPending(runDir string) (*Pending, error) {
 // into it and nowhere else, and the caller clears it. json.Marshal would leave
 // a copy in encoding/json's pooled buffer. Only the non-secret strings go
 // through json.Marshal.
+// maxPendingPart bounds each part of the pending file (R, and the JSON before
+// and after it) before their sizes are added: the sum cannot overflow.
+const maxPendingPart = 1 << 20
+
+var errPendingSize = errors.New("enroll: pending file part too large")
+
 func encodePending(p *Pending) ([]byte, error) {
 	if p.R == nil {
 		return nil, errors.New("pending without R")
@@ -278,6 +284,9 @@ func encodePending(p *Pending) ([]byte, error) {
 		tail = append(tail, `,"kek_version":`+strconv.Itoa(p.KekVersion)...)
 	}
 	tail = append(tail, '}')
+	if len(p.R) > maxPendingPart || len(head) > maxPendingPart || len(tail) > maxPendingPart {
+		return nil, errPendingSize
+	}
 	n := base64.StdEncoding.EncodedLen(len(p.R))
 	buf := make([]byte, len(head)+n+len(tail))
 	copy(buf, head)
