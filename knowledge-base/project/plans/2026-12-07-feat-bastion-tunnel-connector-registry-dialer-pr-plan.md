@@ -593,7 +593,7 @@ A stray connector does not always page: while the bastion's connector is dead, a
 because the census counts only (the F7 residual). The after-read and the F8 guard match by id; the census does not
 (#13894 review, user-impact Finding 4).
 
-**Brand-survival threshold:** single-user incident.
+- **Brand-survival threshold:** single-user incident.
 
 CPO sign-off: carried from #12867's B and jump PR plans (same threshold, same path). `user-impact-reviewer` runs at
 review.
