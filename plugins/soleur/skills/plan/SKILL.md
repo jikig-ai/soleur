@@ -954,7 +954,7 @@ Validate `LANE` against the 3-value enum (`single-domain`, `cross-domain`, `proc
    - Extract actionable tasks from the plan
    - Organize into phases (Setup, Core Implementation, Testing)
    - Use hierarchical numbering (1.1, 2.1, 2.1.1, etc.)
-   - Never write a bare `bash scripts/test-all.sh` or `run-registered-suites.sh` as a task; write the affected gate (the wrapper work's Phase 2 exit runs) and "CI's required `test` check on the pushed head". A heavy suite is named with its last measured duration.
+   - Never write a bare `test-all.sh` or `run-registered-suites.sh` invocation as a task; write the affected gate (the wrapper work's Phase 2 exit runs) and "CI's required `test` check on the pushed head". A heavy suite is named with its last measured duration.
 
 2. **Save tasks.md** to `knowledge-base/project/specs/feat-<name>/tasks.md`
 
