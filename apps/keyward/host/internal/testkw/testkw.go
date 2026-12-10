@@ -30,6 +30,7 @@ const Host = "keyward.soleur-keyward.workers.dev"
 // PKI is a throwaway CA and a leaf for Host.
 type PKI struct {
 	Pool *x509.CertPool
+	CA   *x509.Certificate
 	Leaf tls.Certificate
 }
 
@@ -59,7 +60,7 @@ func NewPKI(t testing.TB, notBefore, notAfter time.Time) *PKI {
 	}
 	pool := x509.NewCertPool()
 	pool.AddCert(ca)
-	return &PKI{Pool: pool, Leaf: tls.Certificate{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}}
+	return &PKI{Pool: pool, CA: ca, Leaf: tls.Certificate{Certificate: [][]byte{leafDER}, PrivateKey: leafKey}}
 }
 
 // DefaultPKI is valid around the real clock.
@@ -341,4 +342,15 @@ func (s *Stub) SetAddNoop(t *testing.T) {
 func (s *Stub) Mapped(name string) bool {
 	_, err := os.Stat(filepath.Join(s.Dir, "mapper-"+name))
 	return err == nil
+}
+
+// PoolFromDER returns a pool holding one DER certificate.
+func PoolFromDER(t testing.TB, der []byte) *x509.CertPool {
+	c, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := x509.NewCertPool()
+	p.AddCert(c)
+	return p
 }

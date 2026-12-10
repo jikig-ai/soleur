@@ -26,6 +26,12 @@ const (
 	ExitUpstream  = 13
 	ExitTerminal  = 14
 	ExitNoWindow  = 15
+
+	ExitUsage      = 2
+	ExitCryptsetup = 16
+	ExitRecipient  = 17
+	ExitState      = 18
+	ExitUnenrolled = 19
 )
 
 // Classes, in the order of the plan's classification table.
@@ -36,6 +42,13 @@ const (
 	ClassUpstream  = "upstream"
 	ClassTerminal  = "terminal"
 	ClassNoWindow  = "no_window"
+
+	// Local classes: no request was answered (or none was sent).
+	ClassUsage      = "usage"
+	ClassCryptsetup = "cryptsetup"
+	ClassRecipient  = "recipient"
+	ClassState      = "state"
+	ClassUnenrolled = "unenrolled"
 )
 
 // Ops.
@@ -84,6 +97,10 @@ var localReasons = map[string]bool{
 	"no_window": true, "unavailable": true, "unknown": true, "handshake": true, "group": true,
 	"version": true, "x509": true, "connect": true, "timeout": true, "status_5xx": true,
 	"malformed": true, "deadline": true,
+	// local classes
+	"args": true, "env": true, "harden": true, "boot_id": true, "rc": true, "existing_key": true,
+	"verify": true, "absent": true, "test_recipient": true, "damaged": true, "io": true,
+	"label_mismatch": true, "enrolled_json": true, "stdin": true, "rand": true, "encrypt": true,
 }
 
 // KnownReason reports whether r may be printed on stderr.
@@ -123,6 +140,16 @@ func (e *Error) Exit() int {
 		return ExitUpstream
 	case ClassNoWindow:
 		return ExitNoWindow
+	case ClassUsage:
+		return ExitUsage
+	case ClassCryptsetup:
+		return ExitCryptsetup
+	case ClassRecipient:
+		return ExitRecipient
+	case ClassState:
+		return ExitState
+	case ClassUnenrolled:
+		return ExitUnenrolled
 	default:
 		return ExitTerminal
 	}
