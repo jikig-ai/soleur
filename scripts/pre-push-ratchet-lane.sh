@@ -240,11 +240,14 @@ HAVE_PY3=1
 command -v python3 >/dev/null 2>&1 || HAVE_PY3=0
 
 # run_bounded <secs> <cmd...> — run under the timeout binary when one exists.
+# `-k 10` escalates to SIGKILL 10s after SIGTERM expiry so a TERM-ignoring child
+# or open grandchild cannot hang the lane (both GNU timeout and Homebrew
+# gtimeout support `-k`; rc 137 is already scored as TIMEOUT at dispatch).
 run_bounded() {
   local _secs="$1"; shift
   local _rc=0
   if [[ -n "$TO_BIN" ]]; then
-    "$TO_BIN" "$_secs" "$@" || _rc=$?
+    "$TO_BIN" -k 10 "$_secs" "$@" || _rc=$?
   else
     "$@" || _rc=$?
   fi
@@ -358,8 +361,10 @@ mkdir -p "$LANE_TMP" || abort "skipped:lane-tmp-failed" "lane-tmp"
 # BASH_ENV/LD_* preload code, GH_TOKEN/*_TOKEN/*_SECRET/*_API_KEY and *_proxy
 # leak credentials into member environments, and runner-control vars
 # (TEST_GROUP, SCRIPTS_SHARD, SOLEUR_SUBAGENT, SOLEUR_TEST_FORCE_ALL,
-# SOLEUR_INCIDENT_SKIP, SOLEUR_ALLOW_FULL_GATE) corrupt the enumerate probes
-# (TEST_GROUP env OVERRIDES the positional group arg in test-all.sh).
+# SOLEUR_INCIDENT_SKIP, SOLEUR_ALLOW_FULL_GATE) stay scrubbed for member
+# executions (TEST_GROUP env OVERRIDES the positional group arg in test-all.sh;
+# the --enumerate-commands probe explicitly sets SOLEUR_TEST_FORCE_ALL=1 inline
+# so --pr-gated registrations emit SUITE_COMMAND instead of DECLINED).
 LANE_ENV=(env -i
   PATH="${PATH:-/usr/local/bin:/usr/bin:/bin}" HOME="${HOME:-/tmp}"
   TMPDIR="$LANE_TMP" LANG="${LANG:-C.UTF-8}" USER="${USER:-lane}"
@@ -614,13 +619,16 @@ done
 #   * dedup — a file already evaluated as a member does not run twice;
 #   * group — only the `scripts` TEST_GROUP is deps-free. Suites registered
 #     under bun/webplat/infra would false-RED on missing node_modules (measured:
-#     apps/cla-evidence/test/ccla-add.test.sh exits 2 without them) and
-#     scripts-heavy members would die on their own timeout — both classes are a
-#     blocked push for a non-defect, so they SKIP with a reason. Membership
-#     comes from the runner's own --enumerate-commands against the MERGED
-#     scratch, so a suite's group is read where the system's own matcher keeps
-#     it — never restated here; an enumerate failure disables skipping entirely
-#     (fail toward coverage, receipt noted);
+#     apps/cla-evidence/test/ccla-add.test.sh exits 2 without them),
+#     scripts-heavy members would die on their own timeout, and --rows-split
+#     scripts batteries (detected via --enumerate-commands scripts carrying
+#     <TAB>--rows<TAB> in argv) would run unsplit past MEMBER_TIMEOUT — all
+#     three classes are a blocked push for a non-defect, so they SKIP with a
+#     reason. Membership comes from the runner's own --enumerate-commands
+#     against the MERGED scratch, so a suite's group and --rows split are read
+#     where the system's own matcher keeps them — never restated here; an
+#     enumerate failure disables skipping entirely (fail toward coverage,
+#     receipt noted);
 #   * cap + per-member bound + the whole-lane budget — the tier's cost stays
 #     bounded even on a refactor-sized diff.
 declare -A MEMBER_FILES=()
@@ -636,16 +644,18 @@ done
 # The enumerate probes run in the merged scratch under the same env -i
 # allowlist — an ambient TEST_GROUP would override the positional group arg in
 # test-all.sh and silently enumerate the wrong group.
-declare -A NONSCRIPTS_FILES=() SCRIPTS_FILES=()
+declare -A NONSCRIPTS_FILES=() SCRIPTS_FILES=() ROWS_SPLIT_FILES=()
 MEMBERSHIP_OK=1
 if [[ -f "$SCRATCH/scripts/test-all.sh" ]]; then
   # `scripts` builds the runnable-lib set (SUITE_GLOBS registers real suites
   # under lib/ dirs — is_suite_file's */lib/* rejection cannot tell them from
-  # sourced helpers); the deps/heavy groups build the skip set.
+  # sourced helpers) plus ROWS_SPLIT_FILES for --rows-split batteries; the
+  # deps/heavy groups build the skip set. SOLEUR_TEST_FORCE_ALL=1 is scoped
+  # solely to this probe so --pr-gated registrations emit SUITE_COMMAND.
   for _grp in scripts bun webplat infra scripts-heavy; do
     _enum=""
     if ! _enum="$(cd "$SCRATCH" && run_bounded 90 \
-        "${LANE_ENV[@]}" bash scripts/test-all.sh --enumerate-commands "$_grp" 2>/dev/null)"; then
+        "${LANE_ENV[@]}" SOLEUR_TEST_FORCE_ALL=1 bash scripts/test-all.sh --enumerate-commands "$_grp" 2>/dev/null)"; then
       MEMBERSHIP_OK=0
       break
     fi
@@ -653,11 +663,23 @@ if [[ -f "$SCRATCH/scripts/test-all.sh" ]]; then
       # Exact SUITE_COMMAND<TAB> records only — SUITE_COMMAND_DECLINED rows
       # carry a free-text rerun string, not a suite path.
       [[ "$_eline" == "SUITE_COMMAND"$'\t'* ]] || continue
+      _erest="${_eline#SUITE_COMMAND$'\t'}"
+      _is_rows_split=0
+      if [[ "$_grp" == "scripts" && "$_erest" == *$'\t'* ]]; then
+        _eargv="${_erest#*$'\t'}"
+        [[ $'\t'"$_eargv" == *$'\t--rows\t'* ]] && _is_rows_split=1
+      fi
       for tok in $_eline; do
         case "$tok" in
           */*.test.sh|*/test_*.sh|*/test-*.sh)
             case "$_grp" in
-              scripts) SCRIPTS_FILES["$tok"]=1 ;;
+              scripts)
+                if (( _is_rows_split == 1 )); then
+                  ROWS_SPLIT_FILES["$tok"]=1
+                else
+                  SCRIPTS_FILES["$tok"]=1
+                fi
+                ;;
               *) NONSCRIPTS_FILES["$tok"]=1 ;;
             esac
             ;;
@@ -683,7 +705,9 @@ while IFS= read -r bf; do
       *.test.sh|test_*.sh|test-*.sh)
         _bname0="${bf##*/}"; _bname0="${_bname0%.sh}"
         if [[ "$MEMBERSHIP_OK" == 1 && "$bf" == */lib/* ]]; then
-          if [[ -n "${SCRIPTS_FILES[$bf]:-}" ]]; then
+          if [[ -n "${ROWS_SPLIT_FILES[$bf]:-}" ]]; then
+            member_line "$_bname0" "branch" SKIP 0 "reason=rows-split"; continue
+          elif [[ -n "${SCRIPTS_FILES[$bf]:-}" ]]; then
             : # registered lib suite — dispatch below like any other suite
           elif [[ -n "${NONSCRIPTS_FILES[$bf]:-}" ]]; then
             member_line "$_bname0" "branch" SKIP 0 "reason=needs-deps"; continue
@@ -706,6 +730,10 @@ while IFS= read -r bf; do
   fi
   if [[ "$MEMBERSHIP_OK" == 1 && -n "${NONSCRIPTS_FILES[$bf]:-}" ]]; then
     member_line "$bname" "branch" SKIP 0 "reason=needs-deps"
+    continue
+  fi
+  if [[ "$MEMBERSHIP_OK" == 1 && -n "${ROWS_SPLIT_FILES[$bf]:-}" ]]; then
+    member_line "$bname" "branch" SKIP 0 "reason=rows-split"
     continue
   fi
   if (( _br_count >= BRANCH_TIER_CAP )); then
