@@ -484,7 +484,7 @@ M("G1-K6-hkdf-derivation-skipped-pepper-used-as-the-key", HK, E('return Buffer.f
 M("G1-K7-hkdf-unset-pepper-derives-an-empty-key", HK, E('if (!pepper) throw new ApprovalCanonicalError("key_unavailable");', 'if (!pepper) return Buffer.alloc(0);'), T_CAN, ["FAILS CLOSED when the pepper is unset or empty: key_unavailable, never an unkeyed hash"])
 M("G1-K8-key-unavailable-reported-under-the-shared-gate-failure-op", GF, E('reportApprovalOp("keyUnavailable", null, { ...op, extra: { code } });', 'reportApprovalOp("gateFailed", null, { ...op, extra: { code } });'), T_GF, KEYUNAV)
 # #11637 PR-3b1 (F76): the injected key must be exactly 32 bytes; a short or long key is key_unavailable, never a hash.
-M("G1-K9-injected-key-length-unchecked", CANON, E('if (!Buffer.isBuffer(key) || key.length !== ACTION_HASH_KEY_BYTES || key.every((b) => b === 0)) throw new ApprovalCanonicalError("key_unavailable");', 'if (!Buffer.isBuffer(key) || key.every((b) => b === 0)) throw new ApprovalCanonicalError("key_unavailable");'), T_HK, ["-byte key throws key_unavailable"])
+M("G1-K9-injected-key-length-unchecked", CANON, E('if (!Buffer.isBuffer(key) || key.length !== ACTION_HASH_KEY_BYTES || key.every((b) => b === 0)) throw new ApprovalCanonicalError("key_unavailable");', 'if (!Buffer.isBuffer(key) || key.every((b) => b === 0)) throw new ApprovalCanonicalError("key_unavailable");'), T_HK, ["-byte non-zero key throws key_unavailable (length check)"])
 # Review of #13848 (CTO R4): an all-zero 32-byte key is no derived key; it is key_unavailable, never a hash.
 M("G1-K10-injected-all-zero-key-accepted", CANON, E('if (!Buffer.isBuffer(key) || key.length !== ACTION_HASH_KEY_BYTES || key.every((b) => b === 0)) throw new ApprovalCanonicalError("key_unavailable");', 'if (!Buffer.isBuffer(key) || key.length !== ACTION_HASH_KEY_BYTES) throw new ApprovalCanonicalError("key_unavailable");'), T_HK, ["an all-zero 32-byte key throws key_unavailable; one non-zero byte hashes"])
 # #11637 PR-3a task 5.3 (plan item 9, AC-A13): the vend builder's refusals (canonical-vend.test.ts), the audit validator's
@@ -1275,7 +1275,7 @@ declare -A FLOOR=(
   ["test/approval/legacy-push-owner-fallback.test.ts"]=138  # #12597: 1 precondition + 15 per-tool cases x 8 tools + 16 exempt-tool cases + 1 cap race (review added the 3 answer-time cases, then the hung-read abort and the answer-time session end)
   ["test/approval/gate-flow-resolver-snapshot.test.ts"]=3
   ["test/approval/canonical.test.ts"]=81
-  ["test/approval/hash-key.test.ts"]=33  # #11637 PR-3b1: row G1-K9 (the injected key's 32-byte check)
+  ["test/approval/hash-key.test.ts"]=34  # #11637 PR-3b1: row G1-K9 (the injected key's 32-byte check)
   ["test/approval/waiters.test.ts"]=19
   ["test/approval/service.test.ts"]=26
   ["test/approval/migration-180-approval-request.test.ts"]=92

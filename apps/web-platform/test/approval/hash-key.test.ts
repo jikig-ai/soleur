@@ -120,8 +120,13 @@ describe("hash-key move: known answers recorded before the move (F81)", () => {
 describe("computeActionHashWithKey: the key is exactly 32 bytes (F76)", () => {
   const input = () => fixtures()[0][1];
 
-  it.each([0, 1, 31, 33, 64])("a %i-byte key throws key_unavailable", (n) => {
+  // Non-zero bytes, so only the length check can refuse them (the G1-K9 mutation battery row names this title).
+  it.each([1, 31, 33, 64])("a %i-byte non-zero key throws key_unavailable (length check)", (n) => {
     expectCode(() => computeActionHashWithKey(input(), Buffer.alloc(n, 7)), "key_unavailable");
+  });
+
+  it("an empty key throws key_unavailable", () => {
+    expectCode(() => computeActionHashWithKey(input(), Buffer.alloc(0)), "key_unavailable");
   });
 
   // Review of #13848 (data P2, CTO R4): an all-zero buffer is no derived key (a zero-filled buffer before the subkey arrived).
