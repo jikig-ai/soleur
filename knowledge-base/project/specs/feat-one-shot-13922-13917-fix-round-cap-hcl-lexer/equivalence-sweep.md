@@ -161,3 +161,11 @@ On a pristine copy, running the Guard 5 rows and the live SSH-set row:
 | Mutation 3: the `"ssh"` value read from the blank text | live row (at least 27 SSH-provisioned), G5-1, G5-2, G5-5 |
 | Mutation 4: `type =` accepted after the connection block ends | G5-4 |
 | Mutation 5: only the first matching block read | G5-5 |
+
+## Slice 7 — a row for the walk's null-body arm
+
+No reader changes, so no sweep (ruling G7 names slices 1-6 and 8). Row NB-1 in the bridge describe: a live bridge target whose header is moved after other text on its line (`locals {} resource "terraform_data" "<name>" {`). The SSH extractor's unanchored header match still reads the resource, so the bridge still targets it, while the walk's line-anchored `tfResourceBody` finds no block: `reach(d): terraform_data.<name> is walked but no resource block for it was found`.
+
+Deviation from the plan's fixture wording ("a `-target` whose resource block is deleted"): deleting the block cannot reach this arm. The target leaves the derived SSH set first and the bridge reports `target not an SSH-provisioned terraform_data` (row M4) without walking it, so the row keeps the block and makes only the walk lose it.
+
+Vacuity check (pristine copy): the arm changed to `if (found === null) { continue; }` -> NB-1 RED (0 pass, 1 fail). Suite 609 pass, 0 fail; `TEST_FLOOR` 562 -> 563 (+1).

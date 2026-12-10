@@ -183,7 +183,8 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 549 -> 555 (#13917 slice 3, +6): Guard 4 rows G4-1..G4-5 and G4-H1 (hclBlockEnd, the one block-end reader). Exact: grep -cE '^\s*test\(' = 555.
 // 555 -> 556 (#13917 slice 4, +1): SL-1 (g2Code reads shell through shellLogicalLines, bash order). Exact: grep -cE '^\s*test\(' = 556.
 // 556 -> 562 (#13917 slice 6, +6): Guard 5 rows G5-1, G5-2, G5-4, G5-5, G5-H1, G5-H2 (whole connection and lifecycle blocks on blank text; row 3 is the existing MIN_SSH_PROVISIONED live row). Exact: grep -cE '^\s*test\(' = 562.
-const TEST_FLOOR = 562;
+// 562 -> 563 (#13917 slice 7, +1): NB-1, the walk's null-body arm (a bridge target whose block the walk cannot find). Exact: grep -cE '^\s*test\(' = 563.
+const TEST_FLOOR = 563;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -14529,6 +14530,24 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
   test("G5-H1 (must-PASS): lifecycle { precondition { … } prevent_destroy = true } (a nested block first) passes bound(hcloud_volume.workspaces_luks)", () => {
     const tf = withLuksLifecycle('    precondition {\n      condition     = var.volume_size > 0\n      error_message = "size must be > 0 {}"\n    }\n');
     expect(added(wfDoc, tf)).toEqual([]);
+  });
+
+  // #13917 slice 7: a row for the walk's null-body arm. Deleting a target's block cannot reach it (the target leaves the
+  // derived SSH set first: M4's "target not an SSH-provisioned terraform_data"), so the fixture keeps the block but puts
+  // its header after other text on the line: the SSH extractor (an unanchored header match) still reads the resource and
+  // the bridge still targets it, while the walk's line-anchored tfResourceBody finds no block for it, and must say so.
+  test("NB-1: a bridge target whose resource block the walk cannot find is RED (reach(d): … is walked but no resource block for it was found)", () => {
+    const name = /-target=terraform_data\.(\w+)/.exec(liveRun)?.[1] ?? "";
+    expect(name, "the live bridge step has a terraform_data -target").not.toBe("");
+    const header = `\nresource "terraform_data" "${name}" {`;
+    const file = Object.keys(tfLive).find((f) => tfLive[f].includes(header)) ?? "";
+    expect(file, `a live .tf declares terraform_data.${name} at the start of a line`).not.toBe("");
+    const tf = { ...tfLive, [file]: tfLive[file].replace(header, `\nlocals {} resource "terraform_data" "${name}" {`) };
+    expect(tf[file]).not.toBe(tfLive[file]);
+    const got = added(wfDoc, tf);
+    expect(got).toContain(`reach(d): terraform_data.${name} is walked but no resource block for it was found`);
+    // The extractor still reads it, so the target is not dropped as "not SSH-provisioned": the null arm is what fires.
+    expect(got.filter((x) => x.startsWith("target not an SSH-provisioned"))).toEqual([]);
   });
 
 });
