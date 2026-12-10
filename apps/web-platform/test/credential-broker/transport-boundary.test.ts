@@ -360,7 +360,7 @@ describe("Guard 8: transport boundary", () => {
     expect(ISOLATION_POPULATION.flatMap((f) => adapterImports(read(f), f, diskReader))).toEqual([]);
   });
 
-  it("scan 4: the adapter's handler/route/translate closures reach the core only through intercept.ts / intercept-contract.ts", () => {
+  it("scan 4: every adapter file's closure reaches the core only through intercept.ts / intercept-contract.ts", () => {
     expect(adapterReach(diskReader)).toEqual([]);
   });
 

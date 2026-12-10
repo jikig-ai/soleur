@@ -69,3 +69,10 @@ C20 REST write with mixed-case owner/repo always unclassified (quality P2-b, sas
 C21 row 16d flag-off vs session-restart-required (quality P3-a); prose false claims P3-b..e; dead exports P3-f; zlib cast dup P3-g; dead latch checks P3-i → FIX docs/cleanup
 C3 also: quality P2-a confirms latch checks at 275/320/327 unkilled (rows 41c/41d/41e)
 C22 pattern seat: F-p1 zero-oid/commit-id copies → import canonical isZeroCommitSha/COMMIT_SHA_RE (+agreement test); F-p2 subreason typed VendSubreason (=C6); F-p3 strip-header variant rows; F-p4 runIf/fails markers + parser import scan (=testdesign P3; supports keeping F69 executed-ids); F-p5 Guard 8 comment-satisfiable import assertion; F-p6 census walks infra/scripts, pre-check "github"; F-p7 export binding check from vend-decision; F-p9 receive-pack limits from canonical; F-p10 one Content-Encoding reader → FIX
+
+## Fix Round 1 (2026-12-10)
+
+- Range e3e5bfe31..e3521bb373, 13 report-only seats (security, quality, history, pattern, architecture, perf, data, agentnative, userimpact, simplicity, testdesign, sast, obs); 0 P1; P2s: simplicity S1 (second walker), pattern/testdesign F1 (options-object skip), testdesign F6 (wall-clock bound), perf (50k object cap), quality (A-5 image pattern).
+- Rulings batch 2: CTO T1-T7, CLO C1-C2, CPO P4-P8 (texts in rulings/review-2-*.md). T7 filed as #13887.
+- Fixes committed 0dcfd324d7 (two fix agents, disjoint files): 2724/2724 unit + 345/345 repo-wide (--testTimeout=60000 under load), scoped tsc clean, guard1 anchors 432/432.
+- Verification pass: verifier seat + test-all --affected + gh pr checks, then emit-review-trailer --fix-round --since e3e5bfe3109d8fbb5daeaa33e1da42623f105136.

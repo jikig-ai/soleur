@@ -60,8 +60,10 @@ const ROW_IDS = [
 
 /** Row order: the number, then the letter suffix ("9a" < "9e" < "10a"). */
 const byRowId = (a: string, b: string): number => {
-  const [, na, sa] = /^(\d+)(.*)$/.exec(a) ?? [, a, ""];
-  const [, nb, sb] = /^(\d+)(.*)$/.exec(b) ?? [, b, ""];
+  const ma = /^(\d+)(.*)$/.exec(a);
+  const mb = /^(\d+)(.*)$/.exec(b);
+  const [na, sa] = ma ? [ma[1], ma[2]] : [a, ""];
+  const [nb, sb] = mb ? [mb[1], mb[2]] : [b, ""];
   return Number(na) - Number(nb) || (sa < sb ? -1 : sa > sb ? 1 : 0);
 };
 

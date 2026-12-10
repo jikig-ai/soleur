@@ -103,4 +103,5 @@ Full texts: rulings/review-2-cto-ruling.md, rulings/review-2-clo-ruling.md, ruli
 - P5 Ruled by CPO agent, 2026-12-10: one `graphql-refused` text for reads and writes, naming the REST way out.
 - P6 Ruled by CPO agent, 2026-12-10: a `too-many-updates` text, used only when updates exceed `VEND_PUSH_MAX_UPDATES`.
 - P7 Ruled by CPO agent, 2026-12-10: agent texts ASCII-only, with a test over every text and context branch.
+- FR-S2 (inline fix, no ruling): fork objects read by SHA recorded as an accepted risk in the ADR-325 fix-round-2 amendment item 5 and carried to PR-3b2 for measurement against the repository-scoped token.
 - P8 Ruled by CPO agent, 2026-12-10: a User-Brand Impact line for `fast_forward` `unknown` on very large pushes; no text change.

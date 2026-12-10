@@ -61,6 +61,17 @@ export const FF_MAX_PACK_OBJECTS = 10_000;
 /** A fresh budget for one request's walks. */
 export const walkBudget = (): WalkBudget => ({ edges: FF_MAX_WALK_EDGES });
 
+/**
+ * Pins one push's computed `fast_forward` values all together, or none of them when they would take the cache past `max`.
+ * A partly cached push would walk its uncached updates with more of the shared walk budget on a retry, and could compute a
+ * different `fast_forward` and miss its own approval (CTO T5, verify seat N3). Returns whether it cached.
+ */
+export function cacheWholePush<K, V>(cache: Map<K, V>, entries: ReadonlyArray<readonly [K, V]>, max: number): boolean {
+  if (cache.size + entries.length > max) return false;
+  for (const [key, value] of entries) cache.set(key, value);
+  return true;
+}
+
 /** The commits of one pack, by their computed oid. Build once per push with `indexPackCommits`, then ask per update. */
 export interface PackCommitIndex {
   readonly objectFormat: ObjectFormat;

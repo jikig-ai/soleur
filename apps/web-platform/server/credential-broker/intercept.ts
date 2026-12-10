@@ -60,7 +60,7 @@ import {
   type Classification,
 } from "./classify";
 import { API_HOST, GITHUB_HOST, hexValue, matchPolicy, normalizeHost, parseRequestTarget, UPLOADS_HOST } from "./egress-policy";
-import { indexPackCommits, packFastForward, walkBudget, type PackCommitIndex, type ServerFastForward } from "./fast-forward";
+import { cacheWholePush, indexPackCommits, packFastForward, walkBudget, type PackCommitIndex, type ServerFastForward } from "./fast-forward";
 import { receivePackReply, uploadPackReply, type PushReplyShape } from "./git-reply";
 import type { GithubInjectHost } from "./inject-hosts";
 import type {
@@ -284,8 +284,9 @@ type Latch = "flag-off" | "web-off";
 
 /**
  * Server-side fast_forward results kept for a retry (AC-B21); bounded so one session cannot grow it without end (4,096 small
- * entries). Never evicts by design: a partly evicted push would walk its misses with a larger shared budget on retry and could
- * hash differently (T5); once full, new pushes are computed uncached on every attempt, identically.
+ * entries). Never evicts by design: a partly cached push would walk its misses with a larger shared budget on retry and could
+ * hash differently (T5). So a push is cached whole or not at all (`cacheWholePush`, verify seat N3): once a push's entries no
+ * longer all fit, that push is computed uncached on every attempt, identically.
  */
 const FF_CACHE_MAX = 4096;
 const FLAG_SUBREASONS = new Set<string>(VEND_FLAG_SUBREASONS);
@@ -424,7 +425,7 @@ export const createInterceptor: CreateInterceptor = (deps: InterceptDeps, sessio
     const fields = { repository, updates, capabilities: [...push.capabilities], push_options: [...push.pushOptions] };
     try {
       canonicalizeVendAction("git-push", host, fields);
-      for (const [key, ff] of computed) if (ffCache.size < FF_CACHE_MAX) ffCache.set(key, ff);
+      cacheWholePush(ffCache, computed, FF_CACHE_MAX);
     } catch {
       // Not a canonical push: decideVend refuses it, and nothing is pinned.
     }

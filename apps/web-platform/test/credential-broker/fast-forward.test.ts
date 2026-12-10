@@ -9,6 +9,7 @@ import { describe, expect, it } from "vitest";
 import { COMMIT_SHA_RE, isZeroCommitSha } from "@/server/approval/canonical";
 import { VEND_BODY_CAP_BYTES } from "@/server/credential-broker/vend-limits";
 import {
+  cacheWholePush,
   computeFastForward,
   FF_MAX_INFLATED_BYTES,
   FF_MAX_PACK_OBJECTS,
@@ -319,5 +320,19 @@ describe("the oid predicates agree with canonical.ts (pattern F-p1)", () => {
       expect(packFastForward(index, oid, oid), `${len}`).toBe(valid ? "yes" : "unknown");
     }
     void oids;
+  });
+});
+
+describe("cacheWholePush (verify seat N3): a push is cached whole or not at all", () => {
+  it("caches every entry of a push that fits", () => {
+    const cache = new Map<string, string>([["a", "yes"]]);
+    expect(cacheWholePush(cache, [["b", "no"], ["c", "unknown"]], 3)).toBe(true);
+    expect([...cache.keys()]).toEqual(["a", "b", "c"]);
+  });
+
+  it("caches none of a push whose entries would cross the bound, so a retry walks every update with the same budget", () => {
+    const cache = new Map<string, string>([["a", "yes"], ["b", "yes"]]);
+    expect(cacheWholePush(cache, [["c", "no"], ["d", "no"]], 3)).toBe(false);
+    expect([...cache.keys()]).toEqual(["a", "b"]);
   });
 });

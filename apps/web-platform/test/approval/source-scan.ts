@@ -495,7 +495,14 @@ export const APP_ROOT = join(__dirname, "..", "..");
 /** The one disk reader of the PR-3b1 guards: a file under apps/web-platform -> its text, or undefined (no such file). */
 export const diskReader: SourceReader = (file) => {
   const p = join(APP_ROOT, file);
-  return existsSync(p) && statSync(p).isFile() ? readFileSync(p, "utf8") : undefined;
+  // One read, no check-then-read (CodeQL js/file-system-race): a missing path or a directory reads as no such file.
+  try {
+    return readFileSync(p, "utf8");
+  } catch (e) {
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code === "ENOENT" || code === "EISDIR" || code === "ENOTDIR") return undefined;
+    throw e;
+  }
 };
 
 /** `diskReader` with synthesized files planted over the tree (a must-red row's mutation, never a write to disk). */

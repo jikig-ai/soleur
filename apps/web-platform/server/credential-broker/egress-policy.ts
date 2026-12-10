@@ -101,8 +101,8 @@ function stripPortSuffix(h: string): string {
  */
 function looseName(raw: string): string {
   let h = raw;
-  // 3 rounds: a name is short and a client or proxy encodes it at most twice; more nesting stays encoded and reads as `other`
-  // only if it never names an inject host, while the strict reading already refused it as non-canonical.
+  // 3 rounds: a name is short and a client or proxy encodes it at most twice. Past 3 rounds a name stays encoded and reads
+  // as `other`: a passthrough that attaches no credential (verify seat N4).
   for (let i = 0; i < 3; i++) h = decodePercent(h);
   h = h
     .normalize("NFKC")
