@@ -279,7 +279,7 @@ STEP_ENV = {
     "tier_b": "CRED_SOURCE", "validate": "COMMIT_SHA CONFIRM_RAW EXPECTED_ID_RAW PLAN_ONLY RUN_ATTEMPT", "readiness": "SENTRY_ACTIONS_RO_TOKEN",
     "n-verify-required-secrets-present": "DOPPLER_TOKEN_CHECK",
     "n-extract-r2-backend-credentials-assert-sentry-dsn": "DOPPLER_CONFIG DOPPLER_PROJECT DOPPLER_TOKEN",
-    "plan": "DOPPLER_TOKEN EXPECTED_ID", "plan_summary": "COMMIT_SHA EXPECTED_ID PLAN_ONLY PLAN_OUTCOME",
+    "plan": "DOPPLER_TOKEN EXPECTED_ID SENTRY_ACTIONS_RO_TOKEN", "plan_summary": "COMMIT_SHA EXPECTED_ID PLAN_ONLY PLAN_OUTCOME",
     "toctou": "DOPPLER_TOKEN EXPECTED_ID", "apply": "DOPPLER_TOKEN",
     "verify": "APPLY_OUTCOME BOOT_TRAIL_SINCE GH_TOKEN PRE_IDS RUN_URL SENTRY_ACTIONS_RO_TOKEN",
     "cancel_poweroff": "PRE_IDS", "record_pin": "DOPPLER_TOKEN SERVER_ID",
@@ -904,6 +904,7 @@ mkws() { # <dir> <real|stubbv|broken>: a fake GITHUB_WORKSPACE
     'bastion_replace_next_dispatch() { printf "next_dispatch %s\n" "$*" >> "$STUB_LOG"; echo "next dispatch: STUB LINE"; }' \
     '_jga_fake() { local w="$1" rc="$2"; shift 2; printf "%s %s\n" "$w" "$*" >> "$STUB_LOG"; echo "stub $w rc=$rc"; return "$rc"; }' \
     'bastion_replace_jump_refusal() { _jga_fake dr1 "${STUB_DR1_RC:-0}" "$@"; }' \
+    'bastion_connector_guard_live() { _jga_fake f8 "${STUB_F8_RC:-0}" "$@"; }' \
     'ci_key_rotation_gate() { _jga_fake c2 "${STUB_C2_RC:-0}" "$@"; }' \
     > "$ws/tests/scripts/lib/bastion-host-replace-gate.sh"
   # The apply step's C2 binding (fix round 4, #12867 J-a): a logging stand-in for ci_key_rotation_bound.
@@ -1053,6 +1054,7 @@ audit_step() { # <key>: read the stub log and GITHUB_ENV of the body that just r
       terraform\ *|doppler\ *|ssh-keygen\ *) ;;
       gate\ *|stock\ *|stock_abort_closing\ *|stock_recovery_report\ *|next_dispatch\ *|boot_verify\ *|poweroff\ *) ;;
       dr1\ *|c2\ *) ;;
+      f8\ *) [[ "$key" == plan ]] || aud_bad "$key" "$line" ;;  # the F8 guard stand-in (#12867 C-a): read-only, the plan step's
       bound\ *) [[ "$key" == apply ]] || aud_bad "$key" "$line" ;;  # the C2 binding stand-in (fix round 4): the apply step's only
       *) aud_bad "$key" "$line" ;;
     esac
@@ -1281,7 +1283,17 @@ analyze() {
          v P-dr1-refusal-stops $?
          newpd "$FX/s111.json"; run_step plan "$WS" "${penv[@]}" STUB_C2_RC=1
          [[ "$RS_RC" -ne 0 ]] && logged "c2 $PD/tfplan" && grep -qF 'C2 ABORTED' "$OUT" && ! logged "stock "
-         v P-c2-refusal-stops $? ;;
+         v P-c2-refusal-stops $?
+         # F8 (#12867 C-a, Guard 4): after DR-1 and before C2, on the dispatch pin; a refusal stops the plan.
+         newpd "$FX/s111.json"; run_step plan "$WS" "${penv[@]}"
+         awk -v d="dr1 111" -v f="f8 bastion 111" -v c="c2 $PD/tfplan" '
+           $0 == d { b = NR } $0 == f { x = NR } $0 == c { k = NR } END { exit !(b && x && k && b < x && x < k) }' "$LOG"
+         v P-f8-after-dr1-before-c2 $? "(want: dr1 <pin>, f8 bastion <pin>, c2 <saved plan>, in that order)"
+         newpd "$FX/s-none.json"; run_step plan "$WS" "${penv[@]}" @inputs.expected_bastion_server_id=none
+         [[ "$RS_RC" -eq 0 ]] && logged "f8 bastion none"; v P-f8-recovery-pin-passed $?
+         newpd "$FX/s111.json"; run_step plan "$WS" "${penv[@]}" STUB_F8_RC=1
+         [[ "$RS_RC" -ne 0 ]] && logged "f8 bastion 111" && grep -qF 'F8 ABORTED' "$OUT" && ! logged "c2 " && ! logged "stock "
+         v P-f8-refusal-stops $? ;;
       A) newpd "$FX/s111.json"; run_step apply "$WS" PLAN_DIR="$PD"
          [[ "$RS_RC" -eq 0 && "$(grep -c '^terraform' "$LOG")" -eq 1 ]] && grep -qxF "terraform apply -no-color -input=false $PD/tfplan" "$LOG" && ! logged TFREFUSED
          v A-applies-only-the-gated-plan $?
@@ -1834,7 +1846,7 @@ n_ok="$(grep -c '^OK ' <<<"$CONTROL")"; n_red="$(grep -c '^RED ' <<<"$CONTROL")"
   || die "CONTROL the unmutated workflows are GREEN: ok=${n_ok} red=${n_red} lines=${n_all}; first RED: $(grep -m1 '^RED ' <<<"$CONTROL" | head -c 400)"
 dups="$(sed -E 's/^(OK|RED) ([^ ]+).*/\2/' <<<"$CONTROL" | sort | uniq -d | tr '\n' ' ')"
 [[ -z "$dups" ]] || die "CONTROL check ids printed more than once: ${dups}"
-MIN_CHECKS=305  # fix round 4 (#12867 J-a): 303 -> 305, A-bound-before-apply and A-bound-refusal-stops; measured 2026-12-08 (#12867 J-a review D1: 304 -> 303, Q-r10-refusal deleted with the TOCTOU R10 re-check); 2026-12-07 (#12867 J-a: 296 -> 304, the DR-1/R10/C2 plan and TOCTOU rows and S9-R6; 2026-11-30 #12942): the literal number of control checks (never derived from the output)
+MIN_CHECKS=308  # #12867 C-a: 305 -> 308, P-f8-after-dr1-before-c2, P-f8-recovery-pin-passed, P-f8-refusal-stops; fix round 4 (#12867 J-a): 303 -> 305, A-bound-before-apply and A-bound-refusal-stops; measured 2026-12-08 (#12867 J-a review D1: 304 -> 303, Q-r10-refusal deleted with the TOCTOU R10 re-check); 2026-12-07 (#12867 J-a: 296 -> 304, the DR-1/R10/C2 plan and TOCTOU rows and S9-R6; 2026-11-30 #12942): the literal number of control checks (never derived from the output)
 [[ "$n_all" -eq "$MIN_CHECKS" ]] || die "CONTROL the control printed ${n_all} checks, want exactly ${MIN_CHECKS}"
 echo "the unmutated control is GREEN (${n_ok} checks, each id once)"
 echo "checks"
@@ -2123,6 +2135,8 @@ mut "create: a second GITHUB_ENV write on one line" create S S10-create-lines-cl
 mut "create: a TF_WORKSPACE in the plan body" create S S10-create-lines-closed "$O"'ins("          terraform show -no-color tfplan > tfplan.txt", "          export TF_WORKSPACE=x")'
 # #12867 J-a: DR-1 and C2 in the plan and TOCTOU steps, and R6.
 mut "replace: the plan step's DR-1 call switched off" replace P P-dr1-then-c2-after-the-gate "$O"'once("          if ! bastion_replace_jump_refusal \"$EXPECTED_ID\"; then\n            echo \"::error::bastion-host-replace DR-1", "          if false; then\n            echo \"::error::bastion-host-replace DR-1")'
+mut "replace: the plan step's F8 call switched off (#12867 C-a)" replace P P-f8-after-dr1-before-c2 "$O"'once("          if ! bastion_connector_guard_live bastion \"$EXPECTED_ID\"; then", "          if false; then")'
+mut "replace: the plan step's F8 refusal ignored (#12867 C-a)" replace P P-f8-refusal-stops "$O"'once("the ABORT line above names which. NOTHING HAS BEEN DESTROYED.\"\n            exit 1", "the ABORT line above names which. NOTHING HAS BEEN DESTROYED.\"\n            true")'
 mut "replace: C2 grades another saved plan than the one applied" replace P P-dr1-then-c2-after-the-gate "$O"'once("ci_key_rotation_gate \"$PLAN_DIR/tfplan\"", "ci_key_rotation_gate \"$PLAN_DIR/other\"")'
 mut "replace: the C2 bound dropped from the apply step (fix round 4)" replace A A-bound-before-apply "$O"'once("          ci_key_rotation_bound \"$PLAN_DIR/tfplan\" || exit 1\n", "")'
 mut "replace: the C2 bound's refusal ignored (fix round 4)" replace A A-bound-refusal-stops "$O"'once("          ci_key_rotation_bound \"$PLAN_DIR/tfplan\" || exit 1\n", "          ci_key_rotation_bound \"$PLAN_DIR/tfplan\" || true\n")'
@@ -2151,7 +2165,7 @@ for w in replace:V:REPLACE create:X:BIRTH; do
 done
 equiv "A6 the TOCTOU servers-read refusal exit 1 -> true" "_bbv_servers_doc removes the document on a failed read (rm -f), so the jq --slurpfile that follows fails under set -e: the step still exits non-zero after the TOCTOU re-read FAILED line" \
   Q Q-servers-read-failure "$O"'once("TOCTOU re-read FAILED ${why#*FAILED }. Nothing applied.\"\n            exit 1", "TOCTOU re-read FAILED ${why#*FAILED }. Nothing applied.\"\n            true")'
-MIN_MUT=278  # the literal number of mut + equiv rows above (fix round 4: 276 -> 278, the two C2-bound mutants; #12867 J-a: 272 -> 277; review D1: 277 -> 276, the TOCTOU R10 mutant)
+MIN_MUT=280  # the literal number of mut + equiv rows above (#12867 C-a: 278 -> 280, the two F8 mutants; fix round 4: 276 -> 278, the two C2-bound mutants; #12867 J-a: 272 -> 277; review D1: 277 -> 276, the TOCTOU R10 mutant)
 [[ "$MUT_N" -eq "$MIN_MUT" ]] || die "CONTROL ${MUT_N} mutation rows ran, want exactly ${MIN_MUT}"
 
 # ── Suite-helper mutants (ADR-193): a mutated COPY of this suite must still go red ──────────────

@@ -184,6 +184,208 @@ assert_eq "describe_conn_versions sanitises an injected field" \
   "$(describe_conn_versions "$(census "[$(jq -nc '{id:"a", conns:[{id:"connid1234567", colo_name:"x\nCENSUS_EOF\nverdict=ok", client_version:"1\n`id`"}]}')]")")"
 
 echo ""
+echo "=== F7 (#12867 C-a): the census counts against the committed holders (Guard 2) ==="
+
+# A connector entry whose conns carry client_id (the connector key the bastion's sent id matches). $1=id $2=colo
+# $3=n-conns $4=client_id.
+conn_entry_c() {
+  jq -nc --arg id "$1" --arg colo "$2" --argjson n "$3" --arg cid "$4" \
+    '{id:$id, conns:[range($n) | {colo_name:($colo + (.|tostring)), client_id:$cid, is_pending_reconnect:false}]}'
+}
+CID_W=11111111-2222-4333-8444-555555555555
+CID_B=aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee
+CID_X=99999999-8888-4777-8666-555555555555
+L1=$(census "[$(conn_entry_c 8c57fcd50000000000000000000000cd hel 4 "$CID_W")]")
+L2=$(census "[$(conn_entry_c 8c57fcd50000000000000000000000cd hel 4 "$CID_W"), $(conn_entry_c 7a7a7a7a0000000000000000000000ef hel 2 "$CID_B")]")
+L3=$(census "[$(conn_entry_c 8c57fcd50000000000000000000000cd hel 4 "$CID_W"), $(conn_entry_c 7a7a7a7a0000000000000000000000ef hel 2 "$CID_B"), $(conn_entry_c 5b5b5b5b0000000000000000000000ab fra 1 "$CID_X")]")
+# Mutation 5's fixture: a first connector WITH conns, then a second with ZERO conns (a stale, reconnecting entry).
+L1Z=$(census "[$(conn_entry_c 8c57fcd50000000000000000000000cd hel 4 "$CID_W"), $(conn_entry_c 7a7a7a7a0000000000000000000000ef hel 0 "$CID_B")]")
+
+# The existing two-argument rows are unchanged (above); with no third argument the output is byte-identical.
+assert_eq "expected=2, 1 live -> under_expected 1 (G2 mutation 2: ignoring expected reads ok 1)" \
+  "under_expected 1" "$(classify_connector_census 200 "$L1" 2)"
+assert_eq "expected=2, 2 live -> ok 2" "ok 2" "$(classify_connector_census 200 "$L2" 2)"
+assert_eq "expected=2, 3 live -> multi_connector 3 (G2 mutation 1: ok when live >= expected reads ok 3)" \
+  "multi_connector 3" "$(classify_connector_census 200 "$L3" 2)"
+assert_eq "expected=2, a second connector with ZERO conns is not counted -> under_expected 1 (G2 mutation 5)" \
+  "under_expected 1" "$(classify_connector_census 200 "$L1Z" 2)"
+assert_eq "expected=2, 0 live -> zero_connectors 0 (zero is never under_expected)" \
+  "zero_connectors 0" "$(classify_connector_census 200 "$(census '[]')" 2)"
+assert_eq "expected=2, an unreadable census -> census_unavailable -1 (never under_expected)" \
+  "census_unavailable -1" "$(classify_connector_census 503 'upstream' 2)"
+assert_eq "expected=1 explicitly == today's two-argument verdict (1 live)" \
+  "$(classify_connector_census 200 "$L1")" "$(classify_connector_census 200 "$L1" 1)"
+assert_eq "expected=1 explicitly == today's two-argument verdict (2 live)" \
+  "$(classify_connector_census 200 "$L2")" "$(classify_connector_census 200 "$L2" 1)"
+assert_eq "no third argument: 2 live is still multi_connector 2 (byte-identical to today)" \
+  "multi_connector 2" "$(classify_connector_census 200 "$L2")"
+for bad in 0 -1 x "" 2x 01; do
+  assert_eq "a malformed expected ('$bad') -> expected_invalid -1 (a broken guard never reads ok)" \
+    "expected_invalid -1" "$(classify_connector_census 200 "$L1" "$bad")"
+done
+
+# G2 mutation 4, the dispatch: every fixture yields exactly one two-field verdict line. A classifier that prints
+# nothing (or prints for some fixtures only) gives fewer verdicts than fixtures.
+F7_FIX=("200|$L1|2" "200|$L2|2" "200|$L3|2" "200|$L1Z|2" "200|$(census '[]')|2" "500|x|2" "200|$ONE|" "200|$TWO|")
+nverd=0
+for f in "${F7_FIX[@]}"; do
+  IFS='|' read -r c b e <<<"$f"
+  if [[ -n "$e" ]]; then v=$(classify_connector_census "$c" "$b" "$e"); else v=$(classify_connector_census "$c" "$b"); fi
+  [[ "$v" =~ ^[a-z_]+\ -?[0-9]+$ ]] && nverd=$((nverd + 1))
+done
+assert_eq "dispatch: ${#F7_FIX[@]} verdicts from ${#F7_FIX[@]} fixtures (0 verdicts means the classifier went silent)" \
+  "${#F7_FIX[@]}" "$nverd"
+assert_eq "dispatch floor: the fixture set is not empty" "yes" "$( (( ${#F7_FIX[@]} >= 8 )) && echo yes || echo no)"
+
+# census_live_client_ids: the F8 guard's identity read (unique client_ids of live entries, sorted, one per line).
+assert_eq "census_live_client_ids: one live connector -> its client_id" "$CID_W" "$(census_live_client_ids "$L1")"
+assert_eq "census_live_client_ids: three live -> three ids, sorted" \
+  "$(printf '%s\n' "$CID_W" "$CID_B" "$CID_X" | LC_ALL=C sort)" "$(census_live_client_ids "$L3")"
+assert_eq "census_live_client_ids: a zero-conn entry's client_id is not live" "$CID_W" "$(census_live_client_ids "$L1Z")"
+DUP=$(census "[$(conn_entry_c 8c57fcd50000000000000000000000cd hel 4 "$CID_W"), $(conn_entry_c 8c57fcd50000000000000000000000cd fra 2 "$CID_W")]")
+assert_eq "census_live_client_ids: one client_id across two entries prints once" "$CID_W" "$(census_live_client_ids "$DUP")"
+assert_eq "census_live_client_ids: an empty census prints nothing (rc 0)" "|0" "$(o=$(census_live_client_ids "$(census '[]')"); echo "$o|$?")"
+for badb in 'not json' '{"success":false,"result":[]}' '{"success":true,"result":null}' ''; do
+  assert_eq "census_live_client_ids: an unreadable body ('${badb:0:24}') prints nothing and returns non-zero" "|nz" \
+    "$(o=$(census_live_client_ids "$badb") && echo "$o|0" || echo "$o|nz")"
+done
+EVILID=$(census "[$(conn_entry_c 8c57fcd50000000000000000000000cd hel 1 $'x\n::warning::y')]")
+assert_eq "census_live_client_ids: a client_id that is not a UUID makes the read unreadable (never printed)" "|nz" \
+  "$(o=$(census_live_client_ids "$EVILID") && echo "$o|0" || echo "$o|nz")"
+
+# The lock reader (the workflow's expected value): exactly one `tunnel_connector_holders <n>` data line.
+LOCK_DIR=$(mktemp -d "${TMPDIR:-/tmp}/census-lock.XXXXXXXX")
+trap 'rm -rf "$LOCK_DIR"' EXIT
+REAL_LOCK="$SCRIPT_DIR/../apps/web-platform/infra/tunnel-connector-holders.lock"
+assert_eq "the committed lock reads 1 (C-a: holders [\"web-2\"])" "1" "$(connector_holders_expected "$REAL_LOCK" 2>/dev/null)"
+lockcase() { printf '%b' "$2" > "$LOCK_DIR/l"; assert_eq "lock reader: $1" "$3" "$(o=$(connector_holders_expected "$LOCK_DIR/l" 2>/dev/null) && echo "ok:$o" || echo "refused")"; }
+lockcase "a comment header and n=2" '# x\n\ntunnel_connector_holders 2\n' "ok:2"
+lockcase "the data line missing" '# x\n' "refused"
+lockcase "n=0" 'tunnel_connector_holders 0\n' "refused"
+lockcase "a non-numeric n" 'tunnel_connector_holders two\n' "refused"
+lockcase "two data lines" 'tunnel_connector_holders 1\ntunnel_connector_holders 2\n' "refused"
+lockcase "a stray data line" 'tunnel_connector_holders 1\nweb-2\n' "refused"
+lockcase "trailing text on the data line" 'tunnel_connector_holders 1 # web-2\n' "refused"
+assert_eq "lock reader: an absent file is refused" "refused" \
+  "$(o=$(connector_holders_expected "$LOCK_DIR/absent" 2>/dev/null) && echo "ok:$o" || echo "refused")"
+
+echo ""
+echo "=== F7 workflow: the census step counts against the lock, and the paging step's texts (executed) ==="
+# The run: bodies of scheduled-inngest-health.yml's connector_census job, extracted with PyYAML and executed under
+# the runner's shell with stubs (precedent: plugins/soleur/test/registry-host-replace-dispatch-verdict.test.sh).
+WF="$SCRIPT_DIR/../.github/workflows/scheduled-inngest-health.yml"
+WFX="$LOCK_DIR/wf"; mkdir -p "$WFX/bin" "$WFX/ws/scripts/lib" "$WFX/ws/apps/web-platform/infra"
+if ! python3 -I - "$WF" "$WFX" <<'PY'
+import sys, yaml
+d = yaml.safe_load(open(sys.argv[1]))
+steps = d["jobs"]["connector_census"]["steps"]
+byid = {s.get("id"): s for s in steps}
+open(f"{sys.argv[2]}/census.sh", "w").write(byid["census"]["run"])
+page = [s for s in steps if s.get("name") == "File action-required on a broken connector invariant"]
+vers = [s for s in steps if s.get("name", "").startswith("File action-required on a below-floor connector version")]
+res = [s for s in steps if s.get("name") == "Auto-resolve the drift issue once the invariant is restored"]
+assert len(page) == len(vers) == len(res) == 1
+open(f"{sys.argv[2]}/page.sh", "w").write(page[0]["run"])
+open(f"{sys.argv[2]}/page.if", "w").write(page[0]["if"])
+open(f"{sys.argv[2]}/vers.sh", "w").write(vers[0]["run"])
+open(f"{sys.argv[2]}/res.sh", "w").write(res[0]["run"])
+open(f"{sys.argv[2]}/page.env", "w").write("\n".join(sorted(page[0]["env"])))
+PY
+then
+  echo "  FAIL: could not extract the connector_census bodies"; FAIL=$((FAIL + 1))
+fi
+cp "$SCRIPT_DIR/tunnel-connector-census.sh" "$WFX/ws/scripts/"
+printf 'variable "tunnel_connector_holders" {\n  type    = set(string)\n  default = ["web-2", "bastion"]\n}\n' > "$WFX/ws/apps/web-platform/infra/variables.tf"
+# bc_curl stand-in: the tunnel-id lookup and the connections read (body, then the -w http code line).
+cat > "$WFX/ws/scripts/lib/bearer-curl.sh" <<'STUB'
+bc_curl() {
+  local u="${*: -1}"
+  case "$u" in
+    *"cfd_tunnel?name="*) echo '{"success":true,"result":[{"id":"7e570000-0000-4000-8000-000000000001"}]}' ;;
+    */connections) cat "$STUB_CONN"; printf '\n200' ;;
+    *) echo "stub bc_curl: unrouted $u" >&2; return 64 ;;
+  esac
+}
+STUB
+printf '#!/usr/bin/env bash\necho synthetic-cf-token-0001\n' > "$WFX/bin/doppler"
+cat > "$WFX/bin/gh" <<'STUB'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$GH_LOG"
+case "$1 $2" in
+  "label create") exit 0 ;;
+  "issue list") echo '[]' ;;
+  "issue create") while [[ $# -gt 0 ]]; do case "$1" in --title) printf '%s\n' "$2" > "$GH_TITLE" ;; --body-file) cp "$2" "$GH_BODY" ;; esac; shift; done ;;
+  "issue comment"|"issue close") exit 0 ;;
+  *) echo "stub gh: unrouted $*" >&2; exit 64 ;;
+esac
+STUB
+chmod +x "$WFX/bin/doppler" "$WFX/bin/gh"
+printf '%s' "$L2" > "$WFX/conn2.json"
+# wf_census <run-file> <lock-content> -> GITHUB_OUTPUT in $WFX/out, rc in WRC
+wf_census() {
+  printf '%b' "$2" > "$WFX/ws/apps/web-platform/infra/tunnel-connector-holders.lock"
+  : > "$WFX/out"
+  ( cd "$WFX/ws" && env PATH="$WFX/bin:$PATH" GITHUB_WORKSPACE="$WFX/ws" GITHUB_OUTPUT="$WFX/out" DOPPLER_TOKEN=x STUB_CONN="$WFX/conn2.json" \
+      bash --noprofile --norc -eo pipefail "$1" > "$WFX/log" 2>&1 ) && WRC=0 || WRC=$?
+}
+wout() { sed -n "s/^$1=//p" "$WFX/out" | head -1; }
+wf_census "$WFX/census.sh" '# h\ntunnel_connector_holders 2\n'
+assert_eq "lock-to-workflow: lock n=2, 2 live -> the step outputs verdict=ok expected=2 (G2 mutation 3 goes RED here)" \
+  "0 ok 2 2" "$WRC $(wout verdict) $(wout count) $(wout expected)"
+assert_eq "the step outputs the holders read from variables.tf (for the issue body)" "web-2,bastion" "$(wout holders)"
+wf_census "$WFX/census.sh" 'tunnel_connector_holders 1\n'
+assert_eq "lock n=1, 2 live -> multi_connector (today's verdict, unchanged)" "multi_connector 2" "$(wout verdict) $(wout count)"
+wf_census "$WFX/census.sh" 'tunnel_connector_holders 3\n'
+assert_eq "lock n=3, 2 live -> under_expected" "under_expected 2" "$(wout verdict) $(wout count)"
+wf_census "$WFX/census.sh" '# no data line\n'
+assert_eq "a lock with no data line: expected_invalid, the step fails loudly, nothing is counted" \
+  "nz expected_invalid yes" "$([[ $WRC -ne 0 ]] && echo nz || echo z) $(wout verdict) $(grep -q '^::error::connector census:' "$WFX/log" && echo yes || echo no)"
+# G2 mutation 3, in-suite: the classifier call with a hard-coded 1 instead of the lock's count.
+python3 -I - "$WFX/census.sh" "$WFX/census-m3.sh" <<'PY'
+import sys
+s = open(sys.argv[1]).read(); a = '"$CODE" "$BODY" "$EXPECTED")"'
+assert s.count(a) == 1, "mutation 3 did not land"
+open(sys.argv[2], "w").write(s.replace(a, '"$CODE" "$BODY" 1)"'))
+PY
+wf_census "$WFX/census-m3.sh" 'tunnel_connector_holders 2\n'
+assert_eq "G2 mutation 3 (the workflow passes a hard-coded 1) fails the lock-to-workflow row (reads multi_connector, not ok)" \
+  "multi_connector" "$(wout verdict)"
+
+assert_eq "the paging step's if: pages under_expected and expected_invalid too" "yes" \
+  "$(grep -qF "verdict == 'under_expected'" "$WFX/page.if" && grep -qF "verdict == 'expected_invalid'" "$WFX/page.if" && grep -qF "verdict == 'multi_connector'" "$WFX/page.if" && grep -qF "verdict == 'zero_connectors'" "$WFX/page.if" && ! grep -qF "census_unavailable" "$WFX/page.if" && echo yes || echo no)"
+# wf_page <verdict> -> $WFX/title, $WFX/body
+wf_page() {
+  : > "$WFX/gh.log"; rm -f "$WFX/title" "$WFX/body"
+  ( cd "$WFX/ws" && env PATH="$WFX/bin:$PATH" GH_LOG="$WFX/gh.log" GH_TITLE="$WFX/title" GH_BODY="$WFX/body" GH_TOKEN=x GH_REPO=o/r \
+      VERDICT="$1" COUNT=1 EXPECTED=2 HOLDERS=web-2,bastion EVIDENCE="id=8c57fcd5 conns=4 colos=hel0 client_id=$CID_W" \
+      VEVIDENCE="conn=abcd colo=hel0 client_version=2026.9.0" DETAIL="http=200" RUN_URL=https://r \
+      bash --noprofile --norc -eo pipefail "$2" > "$WFX/plog" 2>&1 ) && PRC=0 || PRC=$?
+}
+for v in multi_connector zero_connectors under_expected expected_invalid; do
+  wf_page "$v" "$WFX/page.sh"
+  assert_eq "$v: the issue is filed, titled 'census != expected'" "0 yes" \
+    "$PRC $(grep -qF '[ci/tunnel-connector-drift] Tunnel connector census != expected' "$WFX/title" 2>/dev/null && echo yes || echo no)"
+done
+for v in multi_connector zero_connectors under_expected; do
+  wf_page "$v" "$WFX/page.sh"
+  # R11: the first remediation step never rotates the token; the body lists the holders and names the sent id.
+  first="$(grep -m1 -E '^1\. ' "$WFX/body" 2>/dev/null || true)"
+  assert_eq "$v: the body lists the holders, compares with the bastion's sent connector_id, and step 1 is no rotation (R11)" "yes" \
+    "$( [[ -n "$first" && "$first" != *otat* ]] && grep -qF '`web-2,bastion`' "$WFX/body" && grep -qF 'connector_id=<id>' "$WFX/body" \
+        && grep -qF 'stage `tunnel_connector`' "$WFX/body" && ! grep -qF 'each.key == "web-2"' "$WFX/body" && echo yes || echo no)"
+done
+wf_page under_expected "$WFX/page.sh"
+assert_eq "the four titles are distinct (the dedupe keys on the title)" "4" "$(for v in multi_connector zero_connectors under_expected expected_invalid; do wf_page "$v" "$WFX/page.sh"; cat "$WFX/title"; done | sort -u | wc -l | tr -d ' ')"
+wf_page below_floor "$WFX/vers.sh"
+first="$(grep -m1 -E '^1\. ' "$WFX/body" 2>/dev/null || true)"
+assert_eq "below-floor text: lists the holders, names the bastion route, no stale predicate, step 1 is no rotation" "yes" \
+  "$( [[ "$PRC" -eq 0 && -n "$first" && "$first" != *otat* ]] && grep -qF '`web-2,bastion`' "$WFX/body" && grep -qF 'bastion-host-replace' "$WFX/body" \
+      && ! grep -qF 'each.key == "web-2"' "$WFX/body" && echo yes || echo no)"
+( cd "$WFX/ws" && env PATH="$WFX/bin:$PATH" GH_LOG="$WFX/gh.log" GH_TOKEN=x GH_REPO=o/r EXPECTED=2 RUN_URL=https://r \
+    bash --noprofile --norc -eo pipefail "$WFX/res.sh" >/dev/null 2>&1 ) && RRC=0 || RRC=$?
+assert_eq "the auto-resolve step runs (rc 0) and closes with the expected count" "0 yes" "$RRC $(grep -qF 'live == expected == 2' "$WFX/gh.log" && echo yes || echo no)"
+
+echo ""
 echo "=== Results: $PASS/$((PASS + FAIL)) passed ==="
 if (( FAIL > 0 )); then
   echo "FAIL: $FAIL test(s) failed"

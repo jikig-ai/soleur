@@ -5290,6 +5290,7 @@ jobs:
         working-directory: ${{ env.INFRA_DIR }}
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          SENTRY_ACTIONS_RO_TOKEN: ${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}
         # FOUR -targets, and the omissions are the safety property. hcloud_volume.workspaces
         # is NOT targeted. Be precise about why that helps: `-target` prunes DEPENDENTS, not
         # DEPENDENCIES, so this volume IS in the graph (the targeted attachment references it)
@@ -5368,6 +5369,12 @@ jobs:
           source "${GITHUB_WORKSPACE}/tests/scripts/lib/stock-preflight-gate.sh"
           if ! stock_preflight_gate tfplan.json; then
             stock_abort_closing web-host-replace "Refusing to apply — a replace destroys the existing host FIRST, so a failed create leaves ${WEB_HOST_KEY} gone and unrecreatable until a re-dispatch lands (#6393, #6400). On a durable stock miss, repin var.web_hosts to an orderable type and merge that change before re-dispatching. NO [ack-destroy] bypass."
+            exit 1
+          fi
+          # F8 (#12867 C-a, Guard 4): never destroy the sole live tunnel connector. Run as a command, not sourced: see
+          # the library's bastion_connector_guard_live header (HCLOUD_TOKEN is exported above).
+          if ! bash "${GITHUB_WORKSPACE}/tests/scripts/lib/bastion-host-replace-gate.sh" connector-guard "${WEB_HOST_KEY}" -; then
+            echo "::error::web-host-replace F8 ABORTED: replacing ${WEB_HOST_KEY} would take down the only live tunnel connector, or a read it needs failed (the ABORT line above names which). Nothing has been destroyed."
             exit 1
           fi
           echo "replace gate + stock preflight PASSED for ${WEB_HOST_KEY}. Plan summary:"

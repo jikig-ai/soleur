@@ -23,6 +23,8 @@
 # #12867 J-a: the plan step and the TOCTOU step also refuse a plan that deletes or creates the host key (R10) and a
 # replace while the bastion holds the CI jump (DR-1, bastion_replace_jump_refusal); the plan step gates the CI SSH key
 # rotation (C2, ci_key_rotation_gate). Pinned by tests/scripts/test-jump-holder-gate.sh's sweeps.
+# #12867 C-a (F8): the plan step also refuses a replace that would take down the only live tunnel connector
+# (bastion_connector_guard_live); test-bastion-host-replace-gate.sh's route sweep requires the call.
 #
 # THE PLAN JSON HOLDS SECRETS. tfplan.json holds the values of every declared root variable, sensitive ones
 # included, in clear. The controls are umask 077, never printed or uploaded, and deleted on always(). The
@@ -244,6 +246,7 @@ jobs:
         working-directory: ${{ env.INFRA_DIR }}
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          SENTRY_ACTIONS_RO_TOKEN: ${{ secrets.SENTRY_ACTIONS_RO_TOKEN }}
           EXPECTED_ID: ${{ inputs.expected_bastion_server_id }}
         run: |
           set +e
@@ -301,6 +304,13 @@ jobs:
           # tunnel ids from terraform output, as verify-tunnel-ingress-origin.sh reads them. A failed read refuses.
           if ! bastion_replace_jump_refusal "$EXPECTED_ID"; then
             echo "::error::bastion-host-replace DR-1 ABORTED: the bastion holds (or may hold) the jump; the ABORT line above names the verdict. NOTHING HAS BEEN DESTROYED."
+            exit 1
+          fi
+          # F8 (#12867 C-a, Guard 4): never destroy the sole live tunnel connector. Pin none (recovery) reads nothing; otherwise
+          # the census (CF_API_TOKEN through this step's DOPPLER_TOKEN, as DR-1), the pin as the bastion's server, and its latest
+          # sent connector id (SENTRY_ACTIONS_RO_TOKEN). Inert while the bastion sends no id and one connector is live.
+          if ! bastion_connector_guard_live bastion "$EXPECTED_ID"; then
+            echo "::error::bastion-host-replace F8 ABORTED: the replace would take down the only live tunnel connector, or a read it needs failed; the ABORT line above names which. NOTHING HAS BEEN DESTROYED."
             exit 1
           fi
           # C2 (#12867 J-a, R4): grades the saved plan itself; the contract is tests/scripts/lib/jump-holder-gate.sh's header.

@@ -1224,6 +1224,10 @@ AFFECTED_SCRIPTS_TUNNEL_CONNECTOR_CENSUS_PATHS=(
   "scripts/tunnel-connector-census.sh"
   "scripts/tunnel-connector-census.test.sh"
   "scripts/lib/test-affected-paths.sh"
+  # (#12867 C-a) the suite reads the holders lock and variables.tf, and runs the census job's run: bodies.
+  "apps/web-platform/infra/tunnel-connector-holders.lock"
+  "apps/web-platform/infra/variables.tf"
+  ".github/workflows/scheduled-inngest-health.yml"
 )
 # apps/web-platform/scripts/home-census-trigger.test.sh — the SUT names the committed
 # CLO record (home-census-trigger.sh:55) and opens it via `git show` at :246; the test's
@@ -1908,6 +1912,9 @@ AFFECTED_TESTS_SCRIPTS_BASTION_HOST_REPLACE_GATE_PATHS=(
   "tests/scripts/lib/bastion-resources.txt"
   "tests/scripts/lib/plan-gate-preamble.sh"
   "tests/scripts/test-bastion-host-replace-gate.sh"
+  # (#12867 C-a, F8) the connector guard sources the census classifier; its route sweep reads the web replace job.
+  "scripts/tunnel-connector-census.sh"
+  ".github/workflows/apply-web-platform-infra.yml"
 )
 
 # tests/scripts/bastion-host-birth-gate (#12866; #12879 review) — derivation reaches the birth gate but
