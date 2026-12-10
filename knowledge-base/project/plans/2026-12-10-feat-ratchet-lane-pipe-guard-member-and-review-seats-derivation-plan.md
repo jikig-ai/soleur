@@ -15,6 +15,37 @@ lane: cross-domain
 
 # feat: ratchet-lane pipe-guard member and a command-derived, registry-checked Review-Evidence `seats=` token
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-10 (deepen-plan; fan-out kept minimal on an internal-tooling plan, all subagents on sonnet).
+**Gates run (all pass):** 4.6 User-Brand Impact (threshold `none`, no sensitive path in Files to Edit/Create), 4.7 Observability
+(5 fields present; the probe verb `bash` is allowlisted, the command `bash scripts/pre-push-ratchet-lane.sh --print-members` is not
+suite-shaped and `--print-members` exits before any fetch, `expected_output` is the literal `grep-q-pipe-guard`; no ssh), 4.8 PAT (no
+hits), 4.9 UI and 4.10 encryption and 4.13 task-design (not triggered), 4.11 Guard Contract (`scripts/lint-guard-contract.py`: 2
+entries, green; both Assemblies name the structure, not today's members), 4.12 Scope Check (one unfenced section, all three sub-sections,
+`Recommendation:` present, no `unmapped`/empty-justification rows).
+**Verified live this pass:** cited issues/PRs resolve (#9294, #13919, #13883, #13826, #8859 OPEN; #13707, #13751 MERGED; #13099 CLOSED and
+cited only as the origin of the existing `tests/scripts/argv-bearer-sweep/*.sh` kb-arm condition at `scripts/pre-push-ratchet-lane.sh`);
+no AGENTS rule ids are cited in the plan body; `conditional_reason` is currently called WITHOUT a name inside a capture subshell
+(`_reason="$(conditional_reason)"`, dispatch block), which is exactly the call site this plan changes to `conditional_reason "$name"`;
+`MEMBER_FILES` (branch-tier dedup) and `BRANCH_ALL` exist as the plan describes; `SEAT_REGISTRY` is the 21-leaf literal in
+`fix-round-seats.sh` (single source for `--print-registry`); the trailer read shape (`git log -1 --format=...valueonly` -> `<mode> N/M agents`
+plus a blank line) was measured on a real commit.
+**Sharp-edges pass (subagent read all 419 lines of `plan-sharp-edges.md`):** 12 findings, all applied: technical-ruling-gate shape fix
+(`decision-challenges.md` now passes), generator self-check and `|| exit 1` / `${SEATS:?}` fail-fast, anchored single-occurrence `seats=`
+extraction with `unread` for any non-`ok count=`/`bad:` checker output, real trailer shapes pinned in the stub git, ADR-179 A20 root
+provenance in the `unread` text, positive-control twins for every lane miss row, argv-bearer fragment parity in the lane predicate, dated
+sibling-PR claims, four new acceptance criteria (positive `{40}` pin, untouched-paths, scope subset, ruling gate), the 7-39 hex transition
+note, and an anti-vacuity floor for `fix-round-seats.test.sh`.
+**Plan-review (simplicity, sonnet):** mechanical findings applied (contradictory reconciliation cell, a non-mutation matrix row and a
+no-op lane row removed, ACs given runnable commands, Arm 26 fallback trigger named); three taste findings (drop `--artifact-dir`, drop
+`--print-registry`, shrink the Guard Contract matrices) recorded in `decision-challenges.md` as kept, with reasons.
+
+**New considerations discovered:** (1) the lane's capture-subshell call site means a name-keyed `conditional_reason` must read the name
+from its argument, not from loop state; (2) an open PR whose latest evidence head is 7-39 hex stops matching the arm check after the
+`{40}` change (documented transition re-post); (3) `performance-oracle` is a real main-panel leaf, so "fix-round-only" is enforced
+structurally (clause + disjointness + count), not by a registry subset.
+
 Spec lacks a `spec.md` for this branch, so `lane:` defaulted to `cross-domain` (TR2 fail-closed); the change is
 single-domain internal tooling and the value only affects the Phase 2.5 fan-out, which resolved to no domains.
 
