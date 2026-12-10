@@ -1124,7 +1124,7 @@ jobs:
       # jump listener). The former inline "SSH forward to web-2" step and its -o pins are gone; teardown.sh
       # below removes the recorded NAT rules and kills the forward.
 
-      # Guarded by terraform-target-parity.test.ts "the un-graded bridge apply cannot reach past terraform_data"
+      # Guarded by terraform-target-parity.test.ts "the bridge plan cannot reach past terraform_data"
       - name: Terraform apply (SSH-provisioned resources, over the bridge)
         if: steps.ssh_token_gate.outputs.ssh_apply_skip != 'true'
         working-directory: ${{ env.INFRA_DIR }}
