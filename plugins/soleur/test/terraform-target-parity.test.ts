@@ -180,7 +180,8 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 546 -> 548 (#13826 panel 7, +2): P5p-P5q (a `.` split inside a heredoc interpolation; a comment inside `${…}`).
 // Exact: 548. 548 -> 549 (verification seat, +1): P5r (a heredoc comment ending in `word.`). Exact: grep -cE '^\s*test\(' = 549.
 // 549 -> 555 (#13917 slice 3, +6): Guard 4 rows G4-1..G4-5 and G4-H1 (hclBlockEnd, the one block-end reader). Exact: grep -cE '^\s*test\(' = 555.
-const TEST_FLOOR = 555;
+// 555 -> 556 (#13917 slice 4, +1): SL-1 (g2Code reads shell through shellLogicalLines, bash order). Exact: grep -cE '^\s*test\(' = 556.
+const TEST_FLOOR = 556;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -5093,7 +5094,7 @@ describe("registry-luks-recut dispatch -target/-replace set (#6929)", () => {
 // --- G2 reachability (#9879): reachability of the inngest sole-copy addresses -------------------------------------------
 // Extends B5/B6 (below) with one census over EVERY workflow and tracked script. Built on the existing chokepoints:
 // extractJobBlock (per-job text), extractAllTargets (the job-found non-vacuity check), stripDispatchJobs (the
-// per-merge view), stripShellLineComments and joinContinuations (comment strip, continuation fold).
+// per-merge view), shellLogicalLines (comment strip and continuation fold in bash's order, #13917 slice 4).
 //
 // Comment policy: ONLY whole-line `#` comments are removed. A trailing `# ...` is KEPT: shell has `$#`, `${#a[@]}`
 // and `"a #b"`, so a quote-unaware trailing-comment strip (stripYamlViaHclRules) would let `echo "$#"; terraform ... -replace=X`
@@ -5127,8 +5128,9 @@ const SOLE_COPY_EXPECTED: readonly string[] = [
 ];
 const G2_TOP = "<top-level>";
 
-/** Comment-stripped (whole-line), continuation-folded, LF-normalised code. */
-const g2Code = (text: string): string => joinContinuations(stripShellLineComments(text.replace(/\r\n/g, "\n")));
+/** Comment-stripped (whole-line), continuation-folded, LF-normalised code: shellLogicalLines, so a comment line inside a
+ *  continuation ends the command as bash reads it (#13917 slice 4). */
+const g2Code = (text: string): string => shellLogicalLines(text);
 
 /** job id -> block (via extractJobBlock); the text outside `jobs:` is keyed G2_TOP. Throws on a header it cannot parse. */
 function g2Jobs(text: string): Map<string, string> {
@@ -12874,6 +12876,12 @@ function logicalRunLines(run: string): string[] {
   if (cur !== null) out.push(cur);
   return out;
 }
+/** Shell text as bash reads it, one logical line per output line: CRLF normalised, then logicalRunLines (continuations
+ *  joined, whole-line comments dropped, a comment line inside a continuation ending the command). A hoisted declaration,
+ *  so g2Code (a const earlier in this file) can call it (#13917 slice 4, ruling G4). */
+function shellLogicalLines(text: string): string {
+  return logicalRunLines(text.replace(/\r\n/g, "\n")).join("\n");
+}
 /** A run's comment-stripped, continuation-joined, blank-trimmed (space and tab), non-blank logical lines. */
 const runLines = (run: string) => logicalRunLines(run).map((l) => l.replace(/^[ \t]+|[ \t]+$/g, "")).filter(Boolean);
 /** Any byte outside printable ASCII, tab and newline: what a reviewer cannot see or bash reads differently. */
@@ -14554,5 +14562,23 @@ describe("hclBlockEnd: one block-end reader for the routed HCL loops (#13917 Gua
       checked++;
     }
     expectNonEmptyDispatch(checked, 2);
+  });
+});
+
+// #13917 slice 4 (ruling G4): the G2 census reader g2Code reads shell through shellLogicalLines, the one logical-line
+// reader (logicalRunLines), so it joins continuations in bash's order: a comment line inside a continuation ENDS the
+// command, it is not skipped over. Only g2Code is routed; the YAML deny-scans and the stripShellLineComments-only sites
+// are #13940.
+describe("shellLogicalLines: the G2 census reads shell in bash's order (#13917 slice 4)", () => {
+  test("SL-1: in g2Code a comment line inside a continuation ends the plan, so the next line's -target is not the plan's", () => {
+    const planLineWithTarget = (code: string) => code.split("\n").some((l) => /terraform plan\b.*-target=hcloud_volume\.x/.test(l));
+    const split = g2Code("terraform plan \\\n  # note\n  -target=hcloud_volume.x");
+    expect(planLineWithTarget(split)).toBe(false);
+    // The flag is still read (on its own line), and a plain continuation still joins, CRLF included.
+    expect(split).toContain("-target=hcloud_volume.x");
+    expect(planLineWithTarget(g2Code("terraform plan \\\n  -target=hcloud_volume.x"))).toBe(true);
+    expect(planLineWithTarget(g2Code("terraform plan \\\r\n  -target=hcloud_volume.x"))).toBe(true);
+    // The helper itself: logicalRunLines over LF-normalised text, one logical line per output line.
+    expect(shellLogicalLines("echo a \\\r\n  # c\n  b\n# d\ne")).toBe("echo a  \n  b\ne");
   });
 });

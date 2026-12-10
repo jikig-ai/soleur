@@ -100,3 +100,34 @@ Each on a pristine copy of the suite and `lib/` under `.revert-tmp/` (deleted af
 | Mutation 5: `hclBlockEnd` counts when `blank[open]` is not `{` | G4-5 |
 
 Every mutation turned at least one row RED; the working tree was never edited for these checks.
+
+## Slice 4 — `shellLogicalLines`, routed through `g2Code`
+
+RED first: row SL-1 (`g2Code` of `terraform plan \` + `# note` + `-target=hcloud_volume.x` must not read the target as part of the plan line; plus `shellLogicalLines` itself) failed on the old `g2Code`, which drops comment lines before joining. GREEN after `function shellLogicalLines` (hoisted, next to `logicalRunLines`) and the routing.
+
+Invocation (base = slice 3, `0dc2361023`; `--ws` also counts what differs after blank runs are collapsed and the old-only / new-only lines of each such text):
+
+```text
+bun equivalence-sweep.ts --base 0dc2361023 --capture-only --reader g2Code --reader g2Census --reader g2Verdict --reader g2MissingJobs --reader g2ScriptHits
+bun equivalence-sweep.ts --base 0dc2361023 --use-captures --ws <same readers>
+```
+
+| Reader | Captured | Real | Differing | After blank normalisation |
+|---|---:|---:|---:|---:|
+| g2Code (the reader itself) | 1254 | 205 | 708 | 3 |
+| g2Census (verdict) | 110 | 1 (all 114 workflows) | 0 | 0 |
+| g2Verdict (verdict) | 34 | 1 (all 114 workflows) | 0 | 0 |
+| g2MissingJobs (verdict) | 34 | 0 | 0 | 0 |
+| g2ScriptHits (verdict) | 766 | 730 (the tracked script population) | 0 | 0 |
+
+Explanation of the `g2Code` differences:
+
+- **705 of 708 are spacing only.** `logicalRunLines` joins a continuation as `<line minus \> ` + the next line with its indentation kept; `joinContinuations` collapsed the backslash, newline and indentation to one space. No line's words change.
+- **3 change line structure**, all captured inputs that are suite-built mutants, not live text (the same per-job comparison over the live `apply-web-platform-infra.yml` jobs, and all 205 real files, shows no structural difference). Each is a job block (`apply`, `inngest_host`, `inngest_host_replace`) in which a G2 row put a `#` comment line inside the `terraform plan` continuation. In bash order the plan ends at the comment, so the `-target` lines after it become their own logical lines (`-target random_password.inngest_redis_luks`, `-target "hcloud_volume.inngest_redis_luks"`, `-target hcloud_volume_attachment.inngest_redis_luks …`). That is the intended change (the plan's own RED row). The G2 census grades a verb and an address appearing together in a job, not a position on the plan line, so the job still reads the same `-target` addresses.
+- **Verdicts: 0 differences** in every G2 verdict reader over every captured call and all real inputs, as ruling G4 expected.
+
+Capture run 601 pass / 0 fail. Suite 602 pass, 0 fail; `TEST_FLOOR` 555 -> 556 (+1).
+
+### Revert check (slice 4)
+
+On a pristine copy: `g2Code` restored to `joinContinuations(stripShellLineComments(…))` -> SL-1 RED (0 pass, 1 fail).

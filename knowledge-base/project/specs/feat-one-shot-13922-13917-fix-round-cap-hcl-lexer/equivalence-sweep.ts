@@ -43,6 +43,9 @@ let head = "worktree";
 let capture = true;
 let captureOnly = false;
 let useCaptures = false;
+/** --ws: also count the differences that remain after blank runs collapse and line-end blanks go (a reader whose output
+ *  text changed only in spacing, such as a continuation join, is told apart from one whose lines changed). */
+let ws = false;
 let keep = false;
 const readers: { old: string; news: string[] }[] = [];
 for (let i = 0; i < argv.length; i++) {
@@ -53,6 +56,7 @@ for (let i = 0; i < argv.length; i++) {
   else if (a === "--capture-only") captureOnly = true;
   else if (a === "--use-captures") { capture = false; useCaptures = true; }
   else if (a === "--keep") keep = true;
+  else if (a === "--ws") ws = true;
   else if (a === "--reader") {
     const spec = argv[++i] ?? "";
     const [old, rhs] = spec.split("=");
@@ -320,6 +324,7 @@ async function main(): Promise<void> {
         if (typeof newFn !== "function") die(`head has no top-level reader ${nn}`);
         let n = 0;
         let d = 0;
+        let dws = 0;
         const t0 = Date.now();
         const sets: [string, Iterable<Args>][] = [["captured", capN ? captureLines(old) : []], ["real", real]];
         for (const [kind, set] of sets) {
@@ -330,11 +335,26 @@ async function main(): Promise<void> {
             const w = outcome(newFn, args, large);
             if (o !== w) {
               d++;
-              if (d <= 10) console.log(`  DIFF ${old} -> ${nn} (${kind}): args=${preview(JSON.stringify(args))}\n    old=${preview(o)}\n    new=${preview(w)}`);
+              const norm = (x: string) => x.replace(/(?: |\\t)+/g, " ").replace(/ ?\\n ?/g, "\\n");
+              const real_ = !ws || norm(o) !== norm(w);
+              if (real_) dws++;
+              if (real_ && dws <= 10) {
+                console.log(`  DIFF ${old} -> ${nn} (${kind}): args=${preview(JSON.stringify(args))}\n    old=${preview(o)}\n    new=${preview(w)}`);
+                // A text result: the lines only one side has, blank runs collapsed (what actually moved).
+                const ro = JSON.parse(o).r;
+                const rw = JSON.parse(w).r;
+                if (typeof ro === "string" && typeof rw === "string") {
+                  const ln = (x: string) => x.split("\n").map((l) => l.replace(/[ \t]+/g, " ").trim());
+                  const [a, b] = [ln(ro), ln(rw)];
+                  const [A, B] = [new Set(a), new Set(b)];
+                  for (const l of a.filter((x) => !B.has(x)).slice(0, 6)) console.log(`    old-only line: ${preview(l)}`);
+                  for (const l of b.filter((x) => !A.has(x)).slice(0, 6)) console.log(`    new-only line: ${preview(l)}`);
+                }
+              }
             }
           }
         }
-        console.log(`reader ${old} -> ${nn}: captured=${capN} real=${real.length} compared=${n} differing=${d} (${Math.round((Date.now() - t0) / 1000)}s)`);
+        console.log(`reader ${old} -> ${nn}: captured=${capN} real=${real.length} compared=${n} differing=${d}${ws ? ` differing-after-ws-normalisation=${dws}` : ""} (${Math.round((Date.now() - t0) / 1000)}s)`);
         diffs += d;
       }
     }
