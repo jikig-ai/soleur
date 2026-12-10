@@ -391,8 +391,9 @@ runs:
         # EVERY bucket of their account, so only the jobs that manage R2 buckets get the real
         # values (input `r2-account-tokens`), and (#13623-B) those values come from their OWN
         # Doppler project, soleur-r2-account-tokens/prd, read with `doppler-token-r2-account-tokens`.
-        # The copies still in soleur-infra-privileged are never delivered by any path: the generic
-        # export skips both names permanently, and nothing falls back to them. Same opt-in shape
+        # A copy in soleur-infra-privileged is never delivered by any path: the generic export
+        # skips every key whose upper-cased name contains R2_NAME_STEM, permanently, and nothing
+        # falls back to them. Same opt-in shape
         # as the App-runtime token above; it differs in four ways. (1) The withheld value is an
         # inert STAND-IN, not "": empty fails the cf_api_token_r2_soleur validation (every
         # web-root plan would stop), and an absent name would let a prd_terraform plant win under
@@ -406,6 +407,8 @@ runs:
         # Runbook: infra-credential-tiers-8209.md, "R2 account tokens: withheld by default".
         # The inputs were already checked, above the #8609 section.
         readonly R2_NAMES=(CF_API_TOKEN_R2_SOLEUR CF_API_TOKEN_R2)
+        readonly R2_NAME_STEM=CF_API_TOKEN_R2   # every R2 name contains it; a key whose upper-cased name contains it is an R2 copy (#13623 Q7)
+        for r2n in "${R2_NAMES[@]}"; do [[ "$r2n" == *"$R2_NAME_STEM"* ]] || { echo "::error title=infra-privileged::verdict=r2_name_stem_drift"; exit 1; }; done
         R2_NAMES_JSON="$(printf '%s\n' "${R2_NAMES[@]}" | jq -Rsc 'split("\n")[:-1]')"
         readonly R2_NAMES_JSON
         readonly R2_STANDIN='0000000000tierAplaceholder0000000000zzzz'
@@ -576,7 +579,8 @@ runs:
             # `${k^^}` (D5): a lower-case key would still be lower-cased into the same TF_VAR_ name.
             [[ "${k^^}" == "$GAR_NAME" ]] && continue
             # The narrow arm NEVER delivers the R2 account tokens (#13199 P3); they keep the stand-in.
-            [[ " ${R2_NAMES[*]} " == *" ${k^^} "* ]] && continue
+            # (#13623 Q7) Nor any key whose upper-cased name contains the stem (TF_VAR_, _OLD, ...).
+            [[ "${k^^}" == *"$R2_NAME_STEM"* ]] && continue
             # Nor DOPPLER_TOKEN_TF (#13626): a copy in this project would override the stand-in.
             [[ "${k^^}" == "$DTF_NAME" ]] && continue
             v="$(printf '%s' "$payload" | jq -r --arg k "$k" '.[$k]')"
@@ -879,7 +883,7 @@ runs:
             r2_missing="${r2_missing:+${r2_missing},}${r2n}"
           done
           if [[ -n "$r2_missing" ]]; then
-            echo "::error title=infra-privileged::verdict=r2_account_tokens_absent r2_account_tokens=refused project=soleur-r2-account-tokens missing=${r2_missing} — this job set r2-account-tokens: true and the named token(s) are not in that Doppler project's prd config, so Terraform would plan R2 buckets with no credential. Nothing was delivered. Fix: copy the missing token(s) into that project (owner step R2-O3). See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
+            echo "::error title=infra-privileged::verdict=r2_account_tokens_absent r2_account_tokens=refused project=soleur-r2-account-tokens missing=${r2_missing} — this job set r2-account-tokens: true and the named token(s) are not in that Doppler project's prd config, so Terraform would plan R2 buckets with no credential. Nothing was delivered. Fix: re-mint the token into that project (§Rotation row 2 of infra-credential-tiers-8209.md, or the RE-MINT block in scripts/followthroughs/r2-soleur-token-expiry-13505.sh); R2-O4 deleted the broad copies R2-O3 copied from. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
             emit source "tier_b"; emit git_data_root_state_bucket ""
             exit 1
           fi
@@ -891,12 +895,11 @@ runs:
         # value is never printed. Exact equality only: a value that merely CONTAINS a token is a
         # recorded residual (runbook), as is an alias in soleur-deploy-channel. (#13623-B) The
         # values compared are the broad copies AND, on opt-in, the isolated ones (`{}` otherwise),
-        # fed on stdin, never argv. The broad R2 names themselves are excluded by name, upper-cased
-        # like the export skip: a re-added broad copy is never exported and is named by the
-        # r2_broad_copy_present warning below (#13623, after R2-O4).
-        r2_aliased="$(printf '%s\n%s' "$payload" "$r2_payload" | jq -s -r --argjson names "$R2_NAMES_JSON" '
-          .[0] as $p | ([$names[] | $p[.] // "" | select(type == "string" and . != "")] + [.[1][]]) as $vals
-          | $p | to_entries[] | select((.key | ascii_upcase | IN($names[]) | not) and (.value as $v | any($vals[]; . == $v)))
+        # fed on stdin, never argv. (#13623 Q7) A broad key whose upper-cased name contains the stem
+        # is an R2 copy: its value joins the compared set and it is never refused as an alias.
+        r2_aliased="$(printf '%s\n%s' "$payload" "$r2_payload" | jq -s -r --arg stem "$R2_NAME_STEM" '
+          .[0] as $p | ([$p | to_entries[] | select(.key | ascii_upcase | contains($stem)) | .value | select(type == "string" and . != "")] + [.[1][]]) as $vals
+          | $p | to_entries[] | select((.key | ascii_upcase | contains($stem) | not) and (.value as $v | any($vals[]; . == $v)))
           | .key' | tr -c 'A-Za-z0-9_\n' '?' | paste -sd, -)"
         if [[ -n "$r2_aliased" ]]; then
           echo "::error title=infra-privileged::verdict=r2_account_tokens_aliased r2_account_tokens=refused aliased=${r2_aliased} — these key(s) in soleur-infra-privileged/prd hold the same value as an R2 account token, so the generic export would hand that token to every Tier-B job. Nothing was exported. Fix: delete the alias key(s) from that Doppler config. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
@@ -904,15 +907,15 @@ runs:
           emit git_data_root_state_bucket ""
           exit 1
         fi
-        # (#13623, after R2-O4 on 2026-12-10) Neither R2 name belongs in soleur-infra-privileged/prd. A copy
-        # found here is never exported (the skip in the generic loop is permanent); this names it, by the
-        # same upper-cased match the skip uses, so a re-added copy is seen. Names only, never a value.
-        # Order: R2_NAMES order (CF_API_TOKEN_R2_SOLEUR first), then key order within one name.
-        r2_broad_present="$(printf '%s' "$payload" | jq -r --argjson names "$R2_NAMES_JSON" '
-          . as $p | $names[] as $n | $p | to_entries[]
-          | select((.key | ascii_upcase) == $n and .value != "") | .key' \
+        # (#13623 Q7) Names, never a value, of every key with a non-empty value whose upper-cased name
+        # contains CF_API_TOKEN_R2 (jq `keys` order, i.e. sorted). Printed before the privileged_empty
+        # floor (r2.6d), so a payload of only R2 copies is still named; NOT printed on a run refused
+        # earlier (aliased, isolated-read refusals). It is named in the run's annotations; nothing pages
+        # on it (#13912).
+        r2_broad_present="$(printf '%s' "$payload" | jq -r --arg stem "$R2_NAME_STEM" '
+          . as $p | keys[] | select((ascii_upcase | contains($stem)) and $p[.] != "")' \
           | tr -c 'A-Za-z0-9_\n' '?' | paste -sd, -)"
-        [[ -z "$r2_broad_present" ]] || echo "::warning title=infra-privileged::verdict=r2_broad_copy_present names=${r2_broad_present} — soleur-infra-privileged/prd holds a copy of an R2 account token. It was not exported. The only copy belongs in soleur-r2-account-tokens/prd (R2-O4 deleted the broad ones). Fix: delete the named key(s) from soleur-infra-privileged/prd. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
+        [[ -z "$r2_broad_present" ]] || echo "::warning title=infra-privileged::verdict=r2_broad_copy_present names=${r2_broad_present} — soleur-infra-privileged/prd holds a copy of an R2 account token. It was not exported. The only copy belongs in soleur-r2-account-tokens/prd. Fix: run the \"R2 alias sweep (names-only)\" in infra-credential-tiers-8209.md first (an equal copy also needs a rotation), then delete the named key(s) from soleur-infra-privileged/prd. See infra-credential-tiers-8209.md section \"R2 account tokens: withheld by default (#13199 P3)\"."
         # (#13626) The same alias rule for DOPPLER_TOKEN_TF, whatever the opt-in: any other key
         # holding its value would reach every Tier-B job through the generic export.
         dtf_aliased="$(printf '%s' "$payload" | jq -r --arg k "$DTF_NAME" '
@@ -943,8 +946,9 @@ runs:
           # `${k^^}` (D5): a lower-case key would still be lower-cased into the same TF_VAR_ name.
           [[ "${k^^}" == "$GAR_NAME" ]] && continue
           # PERMANENT (#13623-B): the broad R2 copies are never exported by any path; an opted-in
-          # job gets the isolated values below. Not counted in n either.
-          [[ " ${R2_NAMES[*]} " == *" ${k^^} "* ]] && continue
+          # job gets the isolated values below. Not counted in n either. (#13623 Q7) A copy is any
+          # key whose upper-cased name contains the stem, so a TF_VAR_ or _OLD spelling is one too.
+          [[ "${k^^}" == *"$R2_NAME_STEM"* ]] && continue
           # Exported below, and only on opt-in (#13626). Not counted in n either.
           [[ "${k^^}" == "$DTF_NAME" ]] && continue
           v="$(printf '%s' "$payload" | jq -r --arg k "$k" '.[$k]')"
