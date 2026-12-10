@@ -4237,13 +4237,15 @@ _affected_declined=0
 _relevance_declined=0
 
 _infra_in_diff=0
-# Two prefixes, not one. The infra guards assert against
+# Three paths, not one. The infra guards assert against
 # `.github/workflows/apply-web-platform-infra.yml` as well as against the `.tf`
 # files -- `apex-single-node-replace.test.sh` reads its `-target=` allow-list --
 # so a PR editing ONLY that workflow could drop an allow-list entry while this
-# runner declined the whole infra suite as not-in-diff (#7640).
+# runner declined the whole infra suite as not-in-diff (#7640). The third is the
+# refusal script both apply steps source, which pr-plan-inert-tfvars.test.sh reads (#13826).
 if grep -qF 'apps/web-platform/infra/' <<<"$_diff_names" \
-  || grep -qF '.github/workflows/apply-web-platform-infra.yml' <<<"$_diff_names"; then
+  || grep -qF '.github/workflows/apply-web-platform-infra.yml' <<<"$_diff_names" \
+  || grep -qF 'tests/scripts/lib/apply-refusals.sh' <<<"$_diff_names"; then
   _infra_in_diff=1
 fi
 
@@ -7500,6 +7502,8 @@ if want_scripts; then
   run_suite "scripts/followthroughs/soleur-repo-owner-13473" bash scripts/followthroughs/soleur-repo-owner-13473.test.sh
   # #13769 / ADR-343: exit-code harness for notify-only web-platform Node 24 PQC post-deploy probe ({2,3,5,78}; never 0/1).
   run_suite "scripts/followthroughs/web-platform-node24-pqc-13769" bash scripts/followthroughs/web-platform-node24-pqc-13769.test.sh
+  # #13770 / ADR-343: exit-code harness for notify-only cloudflared PostQuantumStrict post-replace probe ({2,3,5,78}; never 0/1).
+  run_suite "scripts/followthroughs/cloudflared-pq-tunnel-13770" bash scripts/followthroughs/cloudflared-pq-tunnel-13770.test.sh
   run_suite "scripts/lint-cve-safe-status-live" python3 -I scripts/lint-cve-safe-status.py
   
 fi
