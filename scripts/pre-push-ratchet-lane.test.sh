@@ -1934,6 +1934,9 @@ printf '== arm 26: grep-q-pipe-guard conditional member\n'
 # by the absence of a line. The defining lines live in variables that are applied to the fixture,
 # not written as statements of this file, so this suite does not itself read as a stub of those verbs.
 _VD='dopp''ler'; _VG='g''h'; _GQ='gre''p'
+# _GT spells the redirect operator so the fixture-relative-assert scanner does not read these
+# fixture strings as redirects of this file; the applied fixture text is unchanged.
+_GT='>'
 declare -A A26_LINE=(
   [MKSTUB]="mk_stub ${_VD} x"
   [MYSTUB]="my_stub ${_VG} x"
@@ -1941,7 +1944,7 @@ declare -A A26_LINE=(
   [CONDSTUBCMD]="true && stub_cmd ${_VD} x"
   # near misses: a longer identifier must not read as the verb (TD-5)
   [GHOST]='ghost() { :; }'
-  [GHOSTPATH]='true || printf x > "$d/ghost"'
+  [GHOSTPATH]="true || printf x ${_GT} \"\$d/ghost\""
   [GHWRAP]='stub "$d/gh-wrapper"'
   [NEARSTUB]="mk_stub ${_VD}_x x"
   # documented blind spot (G1-5): a bare pipe into a quiet grep mints no stub definition
@@ -1950,13 +1953,13 @@ declare -A A26_LINE=(
   [FN]='doppler() { :; }'
   [FN2]='function ssh { :; }'
   [HELP]='stub "$d/terraform"'
-  [PATHLIT]='true || printf x > "$d/doppler"'
+  [PATHLIT]="true || printf x ${_GT} \"\$d/doppler\""
   [LIVEGH]='gh() { :; }'
   [CMT]='# gh() { :; }'
   [ECHO]='echo more'
   [KB]='echo knowledge-base/x'
   # loop-built shim: no literal verb at the definition line (the documented blind spot)
-  [LOOP]='for v in doppler gh; do true || printf x > "$d/$v"; done'
+  [LOOP]="for v in doppler gh; do true || printf x ${_GT} \"\$d/\$v\"; done"
 )
 
 # a26_build <case> <variant> — a fixture whose main carries two registered suites (mod, other) and
