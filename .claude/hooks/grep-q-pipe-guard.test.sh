@@ -2029,7 +2029,8 @@ eqv_sh="$(_eqv "$EQV_SH")"
 #   Rows: an `exempt` row is an attestation, not a measurement: only its first word is checked against the closed vocabulary (and, for `fenced`, the tracker number), and the reach table in the S7c evidence file (not this table) says which
 #   pairs ran at all. PJ_TRIPLES is a count pin: an edit that adds one triple and removes another leaves the count and passes (the swap escape; a set-diff pin is deliberately not attempted here).
 #   Recompute PJ_TRIPLES from a tree with no uncommitted tracked change: `PJ_ALL="$(git ls-files)"; . <(sed -n '/^# PJ-DERIVE-BEGIN/,/^# PJ-DERIVE-END/p' .claude/hooks/grep-q-pipe-guard.test.sh); pj_join_pairs | LC_ALL=C sort -u | wc -l`
-#   (the guard prints the same number on its PASS line). The derivation is bounded: a wrapper chain is read to 200 characters, a joined line to 8192 bytes and 50 lines, the loop list to 32 entries.
+#   (the guard prints the same number on its PASS line). On a merge conflict over this pin, run the recompute on the merged tree and take its number: never add the two sides' deltas, because a
+#   triple can exist only in the merge (one side adds a producer, the other a suite that stubs its verb; #13788 plus #13756 gave 443, not 442). The derivation is bounded: a wrapper chain is read to 200 characters, a joined line to 8192 bytes and 50 lines, the loop list to 32 entries.
 # STILL OPEN (listed, not planned here): the series of #9217 continues with the wave A3 carriers (six carrier rows and 23 later-wave sites, gated on a host replace)
 # and the #9639 and #9638 triage. Item I (PR #10459) removes the infra-step JOBS pin of main-health-monitor.yml; its soak runs under tracker #7432, which stays
 # open, and its merge record goes on #9217. Items D and H are recorded as not
