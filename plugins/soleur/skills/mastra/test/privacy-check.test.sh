@@ -143,7 +143,7 @@ for name in unlistable ok-unlistable; do
   canon_p="$(CDPATH='' cd -- "$p" && pwd)"
   out="$(PATH="$WORK/shim:$PATH" HOME="$FAKE_HOME" bash "$CHECK" "$p" 2>/dev/null)"; rc=$?
   [[ -n "$canon_p" && "$rc" -eq 3 && "$out" == "mastra-privacy: error could not list files under $canon_p" ]] \
-    && ok || bad "unlistable root ($name): rc=$rc out='$out'"
+    && ok || bad "unlistable root ($name): rc=$rc canon='$canon_p' out='$out'"
 done
 out="$(run_check --bogus 2>/dev/null)"; rc=$?
 [[ "$rc" -eq 2 && -z "$out" ]] && ok || bad "unknown option: rc=$rc out='$out'"

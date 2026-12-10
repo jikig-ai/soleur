@@ -23,7 +23,7 @@ lane: cross-domain
 ### Key Improvements
 
 1. Added §4.4 Precedent-Diff comparing the proposed `for` loop and exact-equality check against `privacy-check.test.sh` (`clean project`, `unreadable .env`, `telemetry`) and `detect-mastra.test.sh` (`for skipped`, `expect()`).
-2. Verified every negative claim (`§4.45`), all 6 error sites in `privacy-check.sh`, and `CDPATH= cd -- "$p" && pwd` parity empirically under `set -u` (spaces, glob metacharacters, trailing/double slashes, leading `-`, `CDPATH` set/unset).
+2. Verified every negative claim (`§4.45`), all 6 error sites in `privacy-check.sh`, and `CDPATH='' cd -- "$p" && pwd` parity empirically under `set -u` (spaces, glob metacharacters, trailing/double slashes, leading `-`, `CDPATH` set/unset).
 3. Expanded the QA negative/mutation verification in `## Test Scenarios` and `tasks.md` to cover all 8 concrete mutants (M1–M8, adding stderr-only and wrong-`$ROOT` checks) and aligned verbatim stdout strings (`privacy-check: PASS=25 FAIL=0` and `no-egress: PASS=43 FAIL=0 (expected 43)`) across plan sections and `tasks.md`.
 
 ### New Considerations Discovered
@@ -62,14 +62,15 @@ In `plugins/soleur/skills/mastra/test/privacy-check.test.sh` (the `# error and u
 ```bash
 # error and usage
 # A failing listing (a find shim on PATH, so the case runs the same as any user, root included).
+# ok-unlistable pins paths containing "ok" against bare-substring checks (#13892).
 mkdir -p "$WORK/shim"
 printf '#!/bin/sh\nexit 1\n' > "$WORK/shim/find"; chmod +x "$WORK/shim/find"
 for name in unlistable ok-unlistable; do
   p="$WORK/$name"; mkdir -p "$p"
-  canon_p="$(CDPATH= cd -- "$p" && pwd)"
+  canon_p="$(CDPATH='' cd -- "$p" && pwd)"
   out="$(PATH="$WORK/shim:$PATH" HOME="$FAKE_HOME" bash "$CHECK" "$p" 2>/dev/null)"; rc=$?
   [[ -n "$canon_p" && "$rc" -eq 3 && "$out" == "mastra-privacy: error could not list files under $canon_p" ]] \
-    && ok || bad "unlistable root ($name): rc=$rc out='$out'"
+    && ok || bad "unlistable root ($name): rc=$rc canon='$canon_p' out='$out'"
 done
 out="$(run_check --bogus 2>/dev/null)"; rc=$?
 [[ "$rc" -eq 2 && -z "$out" ]] && ok || bad "unknown option: rc=$rc out='$out'"
@@ -91,7 +92,7 @@ Why this shape is chosen over prefix-plus-negative-substring matching (`"$out" =
 - **Exact-equality precedent in `privacy-check.test.sh`:** Matches `# clean project` (`[[ "$out" == "mastra-privacy: ok" && "$rc" -eq 0 ]]`) and `# (c) telemetry-on scripts` (full-stdout double-quoted literal `==`), while strengthening them with `-n "$canon_p"` and explicit `"$rc" -eq 3`.
 - **Contrast with `# An unreadable .env`:** `unreadable .env` prints relative `.env` (no `$ROOT`) and already checks `!= *"mastra-privacy: ok"`. Because `unlistable root` aborts on the initial `find` pipeline before sections `(a)`/`(b)`/`(c)` run, stdout is strictly one line, making exact `==` strictly stronger than prefix + negative substring.
 - **Loop & tally precedent in `detect-mastra.test.sh`:** The `for name in unlistable ok-unlistable` loop mirrors `detect-mastra.test.sh`'s `for skipped in ...` loop and double-quoted `==` check. Retaining `privacy-check.test.sh`'s native `ok()`/`bad()` + `[[ "$fail" -eq 0 && "$pass" -eq 25 ]]` avoids file-wide refactoring churn and keeps the file out of `guard-vacuity-floor.test.sh`'s `DEFERRED_DIRS` ratchet (`47 <= 47` at baseline).
-- **Shell-safety & ADR-129:** `PATH="$WORK/shim:$PATH"` is scoped strictly per-command inside `$(...)`, never mutating the parent shell `PATH`; all new fixture directories live under `$WORK` and are reclaimed by the existing single `EXIT` trap (`trap 'rm -rf "${WORK:?}"' EXIT`), preserving ADR-129 cleanup ownership; `CDPATH= cd -- "$p" && pwd` was empirically verified under `set -u` across spaces, glob chars (`*`, `?`, `[`, `\`), trailing/repeated slashes, leading `-`, and `CDPATH` set/unset.
+- **Shell-safety & ADR-129:** `PATH="$WORK/shim:$PATH"` is scoped strictly per-command inside `$(...)`, never mutating the parent shell `PATH`; all new fixture directories live under `$WORK` and are reclaimed by the existing single `EXIT` trap (`trap 'rm -rf "${WORK:?}"' EXIT`), preserving ADR-129 cleanup ownership; `CDPATH='' cd -- "$p" && pwd` was empirically verified under `set -u` across spaces, glob chars (`*`, `?`, `[`, `\`), trailing/repeated slashes, leading `-`, and `CDPATH` set/unset.
 - **Complete `scan_error` audit in `privacy-check.sh`:** All 6 error paths (`xtrace` exit-3 refusal, `cannot enter $1`, `could not list files under $ROOT`, two `could not read $rel` sites, and stderr-only `usage_error`) were enumerated; `unlistable root` is the sole `TMPDIR`-vulnerable test assertion.
 - **Verify-the-Negative (§4.45):** All 5 negative claims (`scripts/test-all.sh` evaluates exit code only via `suite_exit_class`, zero other `$WORK`/`$TMPDIR`-dependent negative substring checks across all 276 plugin shell test suites — 68 under `skills/*/test/` + 208 under `plugins/soleur/test/`, zero regressions on `no-egress.test.sh` / `detect-mastra.test.sh` / `guard-vacuity-floor.test.sh`, product diff scope, and zero user data exposure) were verified `confirms` against live repo files.
 - **Live Citation Verification (§8):** Commit `7ce06e96fbd5d859450fe7f1999d5d36585f347a` (`git merge-base --is-ancestor` on `origin/main`), PR `#13265` (`MERGED`), active rule `[id: cq-assert-anchor-not-bare-token]` in `AGENTS.md`, and label `semver:patch` were all verified live.
@@ -113,7 +114,7 @@ liveness_signal:
   configured_in: ".github/workflows/ci.yml (test-scripts job) and scripts/suite-shard-legs.tsv (leg 10)"
 error_reporting:
   destination: "GitHub Actions job logs for test-scripts (10/12) and stdout summary line"
-  fail_loud: "FAIL: unlistable root (<name>): rc=<rc> out='<out>' and non-zero exit from privacy-check.test.sh"
+  fail_loud: "FAIL: unlistable root (<name>): rc=<rc> canon='<canon_p>' out='<out>' and non-zero exit from privacy-check.test.sh"
 failure_modes:
   - mode: "Path-dependent false failure when TMPDIR or mktemp -d contains substring ok"
     detection: "Deterministic in-suite ok-unlistable fixture in plugins/soleur/skills/mastra/test/privacy-check.test.sh fails immediately on any bare ok check"
@@ -168,7 +169,7 @@ discoverability_test:
 - `knowledge-base/project/learnings/2026-05-07-post-build-token-gates-false-positive-on-worktree-paths.md`: Treat uncontrolled directory paths (`TMPDIR`, `mktemp`, worktree slugs) as adversarial input for substring checks.
 - `ADR-193` & `scripts/guard-vacuity-floor.test.sh`: The vacuity-floor classifier matches `if`/`elif` `-lt`/`-le`/`-ge` floors, NOT bare `[[ "$fail" -eq 0 && "$pass" -eq 25 ]]`. Keeping `-eq` avoids enrolling `privacy-check.test.sh` under `DEFERRED_DIRS` and tripping `MAX_DEFERRED`.
 - **Edit hazard (`no-egress.test.sh` Rule 2):** Never add a GitHub issue URL or any non-allowlisted `http(s)://` URL in comments inside `privacy-check.test.sh`; cite `#13892` plainly if commenting.
-- **SpecFlow Refinement (Phase 3):** Upgraded the assertion from prefix + `!= *"mastra-privacy: ok"*` to canonical-root exact equality (`CDPATH= cd -- "$p" && pwd` + `==`) inside a shared loop over `unlistable` and `ok-unlistable`, closing multiline stdout, empty/wrong `$ROOT`, trailing-slash normalization, and assertion-duplication holes.
+- **SpecFlow Refinement (Phase 3):** Upgraded the assertion from prefix + `!= *"mastra-privacy: ok"*` to canonical-root exact equality (`CDPATH='' cd -- "$p" && pwd` + `==`) inside a shared loop over `unlistable` and `ok-unlistable`, closing multiline stdout, empty/wrong `$ROOT`, trailing-slash normalization, and assertion-duplication holes.
 - **PR labeling convention:** PR touches `plugins/soleur/`, so `semver:patch` label applies at ship time.
 
 ### Research Decision (Phase 1.6) & Functional Overlap (Phase 1.5b)

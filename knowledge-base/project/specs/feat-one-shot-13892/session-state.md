@@ -9,7 +9,7 @@
 None
 
 ### Decisions
-- Replace bare `"$out" != *"ok"*` in `plugins/soleur/skills/mastra/test/privacy-check.test.sh` with exact single-line canonical-path equality (`canon_p="$(CDPATH= cd -- "$p" && pwd)"`, `[[ -n "$canon_p" && "$rc" -eq 3 && "$out" == "mastra-privacy: error could not list files under $canon_p" ]]`).
+- Replace bare `"$out" != *"ok"*` in `plugins/soleur/skills/mastra/test/privacy-check.test.sh` with exact single-line canonical-path equality (`canon_p="$(CDPATH='' cd -- "$p" && pwd)"`, `[[ -n "$canon_p" && "$rc" -eq 3 && "$out" == "mastra-privacy: error could not list files under $canon_p" ]]`).
 - Run both `unlistable` and `ok-unlistable` through one shared loop and update final tally check from `24` to `25` while preserving bare `-eq`.
 - Scope product diff strictly to `plugins/soleur/skills/mastra/test/privacy-check.test.sh`.
 - Persisted three headless plan-review `taste` suggestions to `knowledge-base/project/specs/feat-one-shot-13892/decision-challenges.md` (verified PASS via `technical-ruling-gate.sh --branch`).
