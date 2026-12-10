@@ -804,9 +804,9 @@ slot, so a write started as a monitor does not bypass the gate.
 | `rule_id` | matches |
 |---|---|
 | `prod-write-defer-git-push-main` | `git push origin {main,master,HEAD:main,HEAD:master}` incl. `-f`, `--force-with-lease`, refspec, env-prefix, wrapped via `-- <cmd>`, chained `&&`/`;` |
-| `prod-write-defer-terraform-apply` | `terraform apply` and `tofu apply` (same anchors) |
+| `prod-write-defer-terraform-apply` | `terraform apply` and `tofu apply`, incl. options before `apply` (`terraform -chdir=infra apply`; CTO ruling D7) (same anchors) |
 | `prod-write-defer-operator-ack-script` | a write-mode invocation of any operator script that gates its production writes on the operator-script library's TTY ack (#8486, ADR-249): `flag-create`/`flag-delete` (dir-qualified, or bare after `cd` into the skill dir), `flip.sh`, `set-role.sh`, `provision-hetzner.sh`, `audit-sentry-extra-text-references.sh --apply`. Direct execution, interpreter words, `doppler run --`, `bash -c`, and PTY wrappers (`script`, `unbuffer`, `expect`, `pty.spawn`, `yes \|`) all match. Every call in the command is evaluated; `--dry-run` escapes only within that call's own argument tail, never under a PTY wrapper; a reader (`cat`, `grep`, `git`, …) escapes unless the command pipes into a shell. Fails CLOSED on its own error. Population pinned to `plugins/soleur/test/fixtures/operator-ack-arms.tsv` by set identity (Guard 3 in the `.test.sh`). |
-| `prod-write-defer-doppler-secrets-stdout` | `doppler secrets {set,delete} ... --config {prd,prd_terraform,prd_orchestration,dev,ci}` (rejects `prd-staging`, equals-form `--config=prd`, `--help`/`-h`); widened 2026-05-18 via #4029 — `delete` renders the post-deletion surviving-secrets table to stdout, leaking value chunks from sibling secrets; `prd_orchestration` added at PR review since tenant-* runbooks operate against it |
+| `prod-write-defer-doppler-secrets-stdout` | `doppler secrets {set,delete,upload} ... --config {prd,prd_terraform,prd_orchestration,dev,ci}`, the equals form `--config=prd`, and a `DOPPLER_CONFIG=prd` prefix with no flag (the last three added by CTO ruling D7; rejects `prd-staging`, `--help`/`-h`); widened 2026-05-18 via #4029 — `delete` renders the post-deletion surviving-secrets table to stdout, leaking value chunks from sibling secrets; `prd_orchestration` added at PR review since tenant-* runbooks operate against it |
 
 **Expansion gate.** New entries normally land only after 2-week dry-run
 telemetry. `prod-write-defer-operator-ack-script` is the exception: after #8486
@@ -821,6 +821,8 @@ Regex engine: bash ERE with POSIX `[[:space:]]`. Anchor
 `knowledge-base/project/learnings/2026-05-12-cross-session-lock-lease-bash-primitives.md`.
 
 ### Modes
+
+A matched call whose envelope carries a non-empty (or non-string, or unreadable) `agent_id` is a subagent and is DENIED with `kind: "deny_subagent"` (dry-run: `would_deny_subagent`, allow) before the bypass and modes below apply, because a subagent cannot approve a defer and a defer silently ends its run (ja-wf-02, ADR-249 §Decision item 5): a liveness fix, not containment. The deny covers only commands the matcher above recognises (canonical spellings after `^`, `&&`, `||`, `;`, `(` or ` -- `); spellings after a single pipe or a newline, `bash -c`, other wrappers, absolute paths and unlisted doppler shapes are not matched (#13907), and a single- or double-dash `help`/`h` word anywhere in the command (terraform also `version`/`v`) escapes the terraform and doppler rules, the only two entries in `READONLY_FLAG_PATTERNS`; the git-push-to-main rule has no such escape (#8662).
 
 - **`SOLEUR_DEFER_DRYRUN=1`** (dry-run; introduced in PR #3787, demoted from default to opt-in in PR #3800). Match → emit
   `kind: "would_defer"`, return `{}` (allow). Collects telemetry without

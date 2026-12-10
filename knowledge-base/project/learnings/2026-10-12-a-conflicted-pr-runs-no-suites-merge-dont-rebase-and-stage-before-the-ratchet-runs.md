@@ -65,3 +65,14 @@ same template and capture script while the panel ran.
    Prevention: stop a seat whose report is final before editing the worktree.
 5. **A no-pathspec `git checkout -q --` (a no-op) and an in-place `sed -i` on my own battery script**
    — Recovery: none needed — Prevention: copy a script before templating it with `sed`.
+
+## Recurrence — 2026-12-09 (J-a, #12867 / PR #13684)
+
+Item 4 again. The PR went `CONFLICTING`; the lead merged `origin/main` in a temporary worktree under `/var/tmp`,
+resolved two files and started 12 suites before staging the resolutions. `fixture-relative-assert` and
+`git-data-wipe-wedge` H4 went red, because `git ls-files` listed each conflicted path at stages 1, 2 and 3; both
+passed on the committed merge with no baseline change. A third suite failed because the `/var/tmp` worktree lacked
+the repo-local `yaml` package. The fix is now a gate, not only this item: `plugins/soleur/scripts/affected-tests.sh`
+refuses an unmerged index (`AFFECTED_GATE_REFUSED reason=unmerged-index` while `git ls-files -u` prints anything),
+and work's Phase 2 step 9 says to stage before any merged-tree suite and to run those suites from the repo's own
+worktree.

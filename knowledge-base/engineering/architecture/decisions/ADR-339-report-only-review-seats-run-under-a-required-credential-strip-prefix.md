@@ -192,6 +192,12 @@ every client or launcher, and it does not claim to. Not closed, recorded here:
 - **Scripts that write production on no arguments** beyond the five gated here (at least eight
   ungated, about fourteen that depend on repo state). Follow-up: `--apply` on each plus a lint that
   fails CI on a new ungated writer (AP-025), #13433.
+- **The guard must be loaded to run** (added 2026-12-10). A plugin root older than the guard, a root
+  pulled after session start, or a harness that sends no `agent_type` runs seats with no guard. From
+  this commit on, the review's canary probe seat (the run-time check) and `seat-guard-preflight.sh`
+  (which compares the loaded root's hook registrations against `origin/main`) detect it before the
+  panel spawns, and the review aborts its seat phase. A session whose loaded root predates this
+  commit is not covered; preventing a stale root is #13904.
 
 ## Verification
 
