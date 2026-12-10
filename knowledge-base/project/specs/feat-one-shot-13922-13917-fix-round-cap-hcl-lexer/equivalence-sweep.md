@@ -221,3 +221,28 @@ On a pristine copy, running the Guard 6 rows:
 | Mutation 2: a text over the budget is cached | M6-2 |
 | Mutation 3: the held count is not reset on clear | M6-3 |
 | Mutation 4: value length counted instead of key length | M6-4 |
+
+## Half C (a) — the `word.` heredoc probe, and the `hclText = true` row (Phase 9 item 2)
+
+### Probe: bare heredoc text after a `word.`
+
+On a pristine copy, a probe row in the bridge describe added each heredoc below to `terraform_data.fail2ban_tuning` (`withFail2ban`), declared the mentioned volume, and printed `added(...)`. Over-approximation means the mention counts as a reach (the reached list grows, RED):
+
+| Case | Reached? |
+|---|---|
+| A: line ends `see web_probes.`, next line `hcloud_volume.pw_a` | yes (RED) |
+| B: line ends `see the docs.`, next line `hcloud_volume.pw_b` | yes (RED) |
+| C: line ends `rotate web_probes.`, next line `then hcloud_volume.pw_c is rebuilt` | yes (RED) |
+| D: same line `see web_probes. hcloud_volume.pw_d` | **no** (GREEN: `[]`) |
+| E: control, `hcloud_volume.pw_e` alone | yes (RED) |
+
+The P3 as worded (after a line *ending* in `word.`) does not reproduce: P5r's same-line text read beside the cross-line join already covers it. The same-line variant D does reproduce. Both joins close the blank after the dot, fusing `web_probes. hcloud_volume.pw_d` into `web_probes.hcloud_volume.pw_d`, and the reference regex takes `web_probes.hcloud_volume` (undeclared) and loses the mention. Per the plan, that gets a RED row and then the minimal fix in the walk's join. The walk now also reads the unjoined text beside the two joins. That only adds matches, so it stays fail-closed.
+
+- Row P5s (bridge describe): both the next-line and the same-line shape must grow the reached list. RED first (the same-line half failed with `[]`), GREEN after the fix.
+- Sweep (base = slice 8, `ccc745b2cc`): `bridgeApplyViolations`, 183 captured calls + the live input, **0 differences**. No suite fixture or live text had this shape.
+
+### Row HT-1: `hclLexText` passes `hclText = true`
+
+HT-1 lexes `x = "${merge(` / `  a, # see the } note` / `  b)}"` / `y = "z"` with `hclLexText`: the comment is spaced out of the expression text, `b)` after it is still read as expression, and nothing is left open. Vacuity check (pristine copy): `hclLexText`'s call changed to `hclLine(l, st)` -> HT-1 RED, while P5q (the stripper's half, through `heredocAware`) stays green. That confirms HT-1 is the only row on `hclLexText`'s half of the flag.
+
+Suite 615 pass, 0 fail; `TEST_FLOOR` 567 -> 569 (+2).

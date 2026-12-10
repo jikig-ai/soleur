@@ -185,7 +185,8 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 556 -> 562 (#13917 slice 6, +6): Guard 5 rows G5-1, G5-2, G5-4, G5-5, G5-H1, G5-H2 (whole connection and lifecycle blocks on blank text; row 3 is the existing MIN_SSH_PROVISIONED live row). Exact: grep -cE '^\s*test\(' = 562.
 // 562 -> 563 (#13917 slice 7, +1): NB-1, the walk's null-body arm (a bridge target whose block the walk cannot find). Exact: grep -cE '^\s*test\(' = 563.
 // 563 -> 567 (#13917 slice 8, +4): Guard 6 rows M6-1..M6-4 (memoText bounded by key characters held). Exact: grep -cE '^\s*test\(' = 567.
-const TEST_FLOOR = 567;
+// 567 -> 569 (#13917 Phase 9 item 2, +2): P5s (bare heredoc text after a `word.` is still a reach) and HT-1 (hclLexText passes hclText = true). Exact: grep -cE '^\s*test\(' = 569.
+const TEST_FLOOR = 569;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -13302,8 +13303,10 @@ function bridgeApplyViolations(doc: Record<string, any>, tfTexts: Record<string,
     // `a.b.c`.
     // Across newlines too: a reference split at its `.` inside a heredoc interpolation is still one (#13826 panel 7).
     // Read BOTH joins: the cross-line one alone could fuse a heredoc comment's final `word.` with the next line's
-    // reference and lose it, so the same-line text is kept alongside and joining can only add matches.
-    const body = `${found.replace(/[ \t]*\.[ \t]*/g, ".")}\n${found.replace(/\s*\.\s*/g, ".")}`;
+    // reference and lose it, so the same-line text is kept alongside and joining can only add matches. The unjoined text
+    // too (#13917, P5s): both joins fuse `web_probes. hcloud_volume.x` on one line into `web_probes.hcloud_volume` and
+    // lose the mention.
+    const body = `${found.replace(/[ \t]*\.[ \t]*/g, ".")}\n${found.replace(/\s*\.\s*/g, ".")}\n${found}`;
     const once = new Set<string>();
     const red = (msg: string) => { if (!once.has(msg)) { once.add(msg); v.push(msg); } };
     // A module or data source is a path -target follows that this walk cannot: RED when the body names a DECLARED one
@@ -14551,6 +14554,17 @@ describe("the bridge plan cannot reach past terraform_data (#13737)", () => {
     expect(got.filter((x) => x.startsWith("target not an SSH-provisioned"))).toEqual([]);
   });
 
+  // #13917 (verification-seat P3 of #13826): bare heredoc text is walked as an over-approximation, so a mention reached
+  // after a `word.` must still count. After a line ENDING in `word.` it does (the same-line text is read beside the
+  // cross-line join, P5r); on the SAME line both joins fused `web_probes. hcloud_volume.x` into `web_probes.hcloud_volume`
+  // and lost the mention, so the walk also reads the unjoined text (joining can only add matches).
+  test("P5s: bare heredoc text after a `word.`, on the next line or the same line, is still a reach (RED: the reached list grows)", () => {
+    const next = 'input = <<-EOT\n    see web_probes.\n    hcloud_volume.pw_next\n  EOT';
+    expect(added(wfDoc, withFail2ban(next, N_VOL("pw_next")))).toEqual(grown("hcloud_volume.pw_next"));
+    const same = 'input = <<-EOT\n    see web_probes. hcloud_volume.pw_same\n  EOT';
+    expect(added(wfDoc, withFail2ban(same, N_VOL("pw_same")))).toEqual(grown("hcloud_volume.pw_same"));
+  });
+
 });
 
 // #13917 Guard 4: ONE block-end reader, hclBlockEnd (./lib/hcl-text.ts), for the two routed HCL brace loops
@@ -14739,5 +14753,22 @@ describe("memoText is bounded by characters held (#13917 Guard 6)", () => {
     m.get("bbbbbb");
     m.get("aaaaaa");
     expect(m.calls).toEqual(["aaaaaa", "bbbbbb", "aaaaaa"]);
+  });
+});
+
+// #13917 (verification-seat P3 of #13826): hclLexText lexes HCL text, so it passes hclText = true to hclLine: a comment
+// inside a multi-line `${…}` runs to the end of its line, and its `}` or `"` is not structure. (The stripper's half,
+// heredocAware, is pinned by P5q.)
+describe("hclLexText lexes as HCL text (#13917)", () => {
+  test("HT-1: a comment inside a multi-line ${…} is cut in hclLexText's texts, so its `}` does not end the interpolation", () => {
+    const text = 'x = "${merge(\n  a, # see the } note\n  b)}"\ny = "z"';
+    const lex = hclLexText(text);
+    const expr = lex.expr.split("\n");
+    // The comment is spaced out of the expression text, and `b)` after it is still inside the interpolation (read).
+    expect(expr[1]).toBe(`  a,${" ".repeat("  a, # see the } note".length - "  a,".length)}`);
+    expect(expr[2]).toContain("b)");
+    expect(lex.open).toBe(false);
+    // Same length as the input, line for line (offsets into the text index these).
+    expect(lex.blank.length).toBe(text.length);
   });
 });
