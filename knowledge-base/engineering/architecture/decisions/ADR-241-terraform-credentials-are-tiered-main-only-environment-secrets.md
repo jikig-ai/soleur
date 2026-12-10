@@ -1532,6 +1532,7 @@ Operating detail (inputs, notice states, refusals, symptom maps, owner steps): r
   "Refusals, by verdict". Every line of every isolated value is masked before any other use. A broad copy whose
   value differs from the isolated one gives a warning, not a refusal. The generic export skips the two R2 names for
   good.
+  > **Amended 2026-12-10 (#13909):** see the 2026-12-10 (#13623 R2-O4) entry.
 - **The DOPPLER_TOKEN_TF withhold (#13626).** A new input, `doppler-token-tf` (default `false`), decides which jobs
   get the real token. 35 of the 48 broad-arm loader jobs opt in: 34 with `true`, plus
   `scheduled-terraform-drift.yml::drift-check` on its `apps/web-platform/infra` leg only. Every other loader job gets
@@ -1539,6 +1540,7 @@ Operating detail (inputs, notice states, refusals, symptom maps, owner steps): r
   `TF_VAR_doppler_token_tf`. It is not empty, because the provider would read an empty token as unset. Its refusals are
   listed once, in the runbook's §DOPPLER_TOKEN_TF, "Refusals, by verdict". The Tier-B notice gains
   `r2_account_tokens=`, `r2_broad_copies=` and `doppler_token_tf=`; its `exported=` count drops by one.
+  > **Amended 2026-12-10 (#13909):** see the 2026-12-10 (#13623 R2-O4) entry.
 - **The needs criterion (CTO ruling D4).** A job needs the token if it runs a terraform plan, apply, destroy, import
   or refresh on any of the five roots with a `doppler` provider, whatever its `-target` list, or if a run step or a
   script it calls reads either name. `terraform output`, `state`, `init`, `validate` and `fmt` do not count. An
@@ -1617,3 +1619,23 @@ in-place `/rotate`" in `cloudflare-service-token-rotation.md`. From here:
 Running a rotation does not retire the four cf-access-deploy-token-mint tier-a census rows. They retire only when the
 script's literal readback shapes (and their test stub) leave the files, before the 2027-01-31 fuse the 2026-12-09
 entry set; tracked in #13805.
+
+### 2026-12-10 (#13623 R2-O4): the broad R2 copies are deleted; a re-added one is reported
+
+No status change. Owner step R2-O4 ran on 2026-12-10, each step on the owner's typed go (#13623 comment
+7589411468): `CF_API_TOKEN_R2` and `CF_API_TOKEN_R2_SOLEUR` are deleted from `soleur-infra-privileged/prd` and live
+only in `soleur-r2-account-tokens/prd`. The first push apply after the delete (run 48568379728, job `apply`) printed
+`r2_account_tokens=delivered r2_broad_copies=absent`.
+
+- **Retired by #13909.** The Tier-B notice's `r2_broad_copies=` field and the `r2_broad_copy_differs` warning
+  (2026-12-08 entry) described the window before the delete; both are gone. The runbook's one-off procedures for that
+  window (`r2_premerge_checks`, `r2_o4_precondition`) are retired, with a recovery ref in its R2-O4 row.
+- **What replaces them (CTO ruling).** Any Tier-B run whose broad payload holds a non-empty value under either R2
+  name, in any letter case, prints a names-only `r2_broad_copy_present` warning. It is not a refusal: the generic
+  export already skips both names, upper-cased, and the alias refusal now excludes them the same way (CTO ruling), so
+  a lower-case copy is never exported and never stops a job. The runbook's names-only sweep tags each copy `equal` or
+  `differs`; an `equal` copy also means rotating that token.
+- **Residual now in force.** No Tier-B job's Doppler token can read either R2 value from the broad project any more.
+  The remaining Doppler-level route is two-hop: `DOPPLER_TOKEN_TF`, still delivered to 35 jobs, can read every
+  project (#13790). A check that files an issue when a broad copy comes back, rather than a warning a person must
+  notice, is #13912.
