@@ -8,12 +8,19 @@
 #   seat-liveness.sh heartbeat --run-dir <dir> --seat <id> [--now-ms <ms>]
 #   seat-liveness.sh sweep     --run-dir <dir> [--seat <id>] [--now-ms <ms>] [--exited <true|false>]
 #                              [--exit-code <rc>] [--error <msg>] [--hook-deferred <true|false>] [--floor-passed <true|false>]
+#                              [--stop-class <completed|end-turn-empty|context-exhausted|hook-denied|hook-deferred|unknown>]
 #   seat-liveness.sh decide    --run-dir <dir> --seat <id> [--dirty-diff <true|false>]
 #                              [--diff-verified <true|false>] [--artifact-verified <true|false>]
 #   seat-liveness.sh cleanup   --run-dir <dir> [--ttl-ms <ms>] [--now-ms <ms>]
 #   seat-liveness.sh --self-test
 #
 # Metadata-only boundary (FR2): rejects --prompt, --transcript, --messages, --raw-output, or secret-shaped tokens.
+#
+# --stop-class (sweep only, with --seat): the class skills/review/scripts/seat-stop-classify.sh printed for
+# that seat. An ENUM, never free text, so the metadata-only boundary holds. The seat row records
+# stop_class and stop_class_count (incremented while the same class repeats, reset to 1 when it changes:
+# the "second empty return" counter); `completed` marks the row terminal so seats_summary stops reading
+# the seat as active. The class->action list lives in the review skill's risk-tier-and-fix-rounds.md.
 
 set -euo pipefail
 
@@ -62,6 +69,7 @@ EXITED="false"
 EXIT_CODE="0"
 ERROR_MSG=""
 HOOK_DEFERRED="false"
+STOP_CLASS=""
 FLOOR_PASSED=""
 DIRTY_DIFF=""
 DIFF_VERIFIED=""
@@ -85,6 +93,7 @@ while [[ $# -gt 0 ]]; do
     --exit-code) EXIT_CODE="$2"; shift 2 ;;
     --error) ERROR_MSG="$2"; shift 2 ;;
     --hook-deferred) HOOK_DEFERRED="$2"; shift 2 ;;
+    --stop-class) STOP_CLASS="$2"; shift 2 ;;
     --floor-passed) FLOOR_PASSED="$2"; shift 2 ;;
     --dirty-diff) DIRTY_DIFF="$2"; shift 2 ;;
     --diff-verified) DIFF_VERIFIED="$2"; shift 2 ;;
@@ -104,6 +113,23 @@ if [[ -z "$RUN_DIR" ]]; then
   exit 2
 fi
 
+if [[ -n "$STOP_CLASS" ]]; then
+  case "$STOP_CLASS" in
+    completed|end-turn-empty|context-exhausted|hook-denied|hook-deferred|unknown) : ;;
+    *)
+      echo "seat-liveness: invalid --stop-class (one of completed|end-turn-empty|context-exhausted|hook-denied|hook-deferred|unknown)" >&2
+      exit 2 ;;
+  esac
+  if [[ "$SUBCMD" != "sweep" ]]; then
+    echo "seat-liveness: --stop-class is accepted by sweep only" >&2
+    exit 2
+  fi
+  if [[ -z "$SEAT_ID" ]]; then
+    echo "seat-liveness: --stop-class requires --seat (a stop class names one seat)" >&2
+    exit 2
+  fi
+fi
+
 SEATS_DIR="$RUN_DIR/seats"
 mkdir -p "$SEATS_DIR"
 
@@ -117,7 +143,7 @@ fi
 
 python3 - "$SUBCMD" "$SEATS_DIR" "$SEAT_ID" "$HARNESS" "$ROLE" "$TIER" "$WRITABLE" "$SIDE_EFFECTING" \
   "$IDLE_TIMEOUT_MS" "$DEADLINE_MS" "$ARTIFACT_PATH" "$NOW_MS" "$EXITED" "$EXIT_CODE" "$ERROR_MSG" \
-  "$HOOK_DEFERRED" "$FLOOR_PASSED" "$DIRTY_DIFF" "$DIFF_VERIFIED" "$ARTIFACT_VERIFIED" "$TTL_MS" <<'PY'
+  "$HOOK_DEFERRED" "$FLOOR_PASSED" "$DIRTY_DIFF" "$DIFF_VERIFIED" "$ARTIFACT_VERIFIED" "$TTL_MS" "$STOP_CLASS" <<'PY'
 import glob
 import json
 import os
@@ -147,7 +173,8 @@ import time
     diff_verified_s,
     artifact_verified_s,
     ttl_s,
-) = sys.argv[1:22]
+    stop_class,
+) = sys.argv[1:23]
 
 now_ms = int(now_s) if now_s else int(time.time() * 1000)
 ttl_ms = int(ttl_s)
@@ -377,10 +404,22 @@ elif subcmd == "sweep":
             else:
                 cls = "alive"
 
+        stop_suffix = ""
+        if stop_class:
+            prev_count = int(rec.get("stop_class_count", 0) or 0)
+            count = prev_count + 1 if rec.get("stop_class") == stop_class else 1
+            rec["stop_class"] = stop_class
+            rec["stop_class_count"] = count
+            if stop_class == "completed":
+                cls = "alive"
+                rec["status"] = "recovered" if attempt > 0 else "completed"
+                rec["reviewed_coverage"] = "full"
+            stop_suffix = f" stop_class={stop_class} stop_class_count={count}"
+
         rec["classification"] = cls
         rec["updated_at"] = now_ms
         write_seat(p, rec)
-        print(f"SOLEUR_SEAT_LIVENESS seat={sid} status={cls} action=sweep")
+        print(f"SOLEUR_SEAT_LIVENESS seat={sid} status={cls} action=sweep{stop_suffix}")
 
 elif subcmd == "decide":
     p = safe_seat_file(seat_id)
