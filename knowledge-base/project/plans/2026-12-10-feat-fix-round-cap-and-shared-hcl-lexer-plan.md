@@ -10,6 +10,22 @@ lane: cross-domain
 brand_survival_threshold: none
 ---
 
+## Enhancement Summary
+
+**Deepened on:** 2026-12-10
+**Sections enhanced:** Proposed Solution (Half A items 1-2), Guard 1 (renumbered 1-12), Guard 2 (row 7, H1), Files to Edit, Phases 2-3, Risks, Sharp Edges, AC3, AC8.
+**Research agents used:** precedent-diff + test-compat audit (general-purpose, standard tier); verify-the-negative + post-edit self-audit (general-purpose, standard tier). Plan review before it: typescript-reviewer, code-simplicity-reviewer, CTO devex lens, sharp-edges pass. Fan-out kept to two passes deliberately (operator review-cost constraint).
+
+### Key Improvements
+1. `fix-round-cap.sh` now has a concrete precedent recipe from `ci-red-reduced-eligible.sh` (setup, merge-base, one `git log --first-parent` trailer scan, closed-reason emitter) and a fixture-builder recipe for its test.
+2. `emit-review-trailer.sh` changes pinned to the real code: `capped` joins the mode enum, is excluded from the full/degraded derivation (else it reads as coverage), `MODE_REQ` is captured before derivation, the Panel line sits beside `$RISK_TIER_LINE`.
+3. Corrected claims: a hand-written `capped=escalations` makes the ledger unreadable (not "cleared"); `write-budget-marker.sh` refusal is an amended exception to its exit-0 contract; the 82 sites are 81 calls + one bare reference; test-fix-loop only feeds an explicit `--max N` to the tally.
+
+### New Considerations Discovered
+- No existing test pins a full ledger, the `--max-<dim>` set, or a closed `Reviewed-Fix-Round` enum beyond the emitter's own, so Half A breaks no current suite.
+- A `capped` commit is uncovered for `ci-red-reduced-eligible.sh`, so later CI-red fixes take the cap/escalation path (fail-closed, intended).
+- The new suite needs a shard-manifest regeneration.
+
 ## Overview
 
 Spec lacks valid lane: — defaulted to cross-domain (TR2 fail-closed).
@@ -30,7 +46,7 @@ The second consolidates the several disagreeing HCL and shell readers inside the
 - Open issue #13488 (one-shot default caps) overlaps #13922 item 1. Its premise is wrong for review: no review path increments `fix_rounds`; the only `incr`/`gate fix_rounds` caller is `plugins/soleur/skills/test-fix-loop/SKILL.md` (Phase 1 "Pipeline tally" paragraph). Disposition below.
 - Symbols the issue names that do not exist as named (from the repo research map, HEAD b543334cb9): `bound(a)` is a violation-label string inside `bridgeApplyViolations`, not a function; the "bridge walk" is an inline worklist in the same function; `hclBlockEnd`, `shellLogicalLines`, `plugins/soleur/test/lib/hcl-text.ts` do not exist yet (build, not fix). `stripHclComments` already exists as an export of a DIFFERENT module, `apps/web-platform/test/lib/terraform-hcl-blocks.ts`.
 - The issue says the luks/relay deny-scans run HCL `stripComments` over shell text. Reality: they run `joinContinuations(stripComments(...))` over YAML job/workflow text; the shell-correct `applyCode` (built with `stripShellLineComments`) feeds `luksHaltViolations` / `relayHelloHaltViolations`.
-- The issue says `stripComments` is HCL-only but run over YAML and shell. Confirmed and larger than stated: 82 call sites (measured, `grep -c '\bstripComments('`), most over HCL or workflow YAML, a few over shell, 1 mixed (`otherFlagWriters`); Phase 5 produces the exact per-kind table, which must sum to 82.
+- The issue says `stripComments` is HCL-only but run over YAML and shell. Confirmed and larger than stated: 82 sites (measured: `grep -c '\bstripComments('` prints 82 lines; one is the definition, which moves, and the bare `.map(stripComments)` reference makes up the 82nd site), most over HCL or workflow YAML, a few over shell, 1 mixed (`otherFlagWriters`); Phase 5 produces the exact per-kind table, which must sum to 82.
 - The issue names four brace loops. The file has five more (`resourceBody`, `refClosure`'s `bodyOf`, `hcloudServerWebBody`, the `github_repository_environment` loop, `hclBlocks`), none string- or template-aware, all on pre-stripped text.
 
 ### Property List (Phase 0.6b)
@@ -49,7 +65,7 @@ The second consolidates the several disagreeing HCL and shell readers inside the
 
 ### Cut List (Phase 0.6b)
 
-- `cap:fix_rounds` as the literal ledger key (issue item 1) -> P2 -> the existing `fix_rounds` dimension already means test-fix-loop iterations with STOP semantics; reusing it would let test-fix-loop's init raise the review cap to 5 and let a cap of 2 STOP test-fix-loop. Replaced by a cap-only key `cap_escalations` (CTO ruling F1). The ADR amendment records that this is the issue's `cap:fix_rounds`.
+- `cap:fix_rounds` as the literal ledger key (issue item 1) -> P2 -> the existing `fix_rounds` dimension already means test-fix-loop iterations with STOP semantics; reusing it would let test-fix-loop's explicit `--max N` init raise the review cap to N (its default 5 is never fed to the tally) and let a cap of 2 STOP test-fix-loop. Replaced by a cap-only key `cap_escalations` (CTO ruling F1). The ADR amendment records that this is the issue's `cap:fix_rounds`.
 - A tally counter for escalations -> P1 -> git trailers already record escalations and survive the tally's 24h stale-reset (CTO ruling F2).
 - A mechanical plan-time detector for "regex checker of a language" -> P6 -> a detector would itself be a fragile regex heuristic; one sharp-edge entry plus one clause in plan Phase 0.6b covers it (CTO ruling F7).
 
@@ -62,7 +78,7 @@ The second consolidates the several disagreeing HCL and shell readers inside the
 - `plugins/soleur/scripts/pipeline-tally.sh` (`_tally_cap_tokens`, `_tally_merge_cap` ratchet, `_tally_ledger_ok` key whitelist, `_tally_load` key list, `cmd_show`); `plugins/soleur/scripts/pipeline-tally.test.sh`.
 - `plugins/soleur/hooks/stop-hook.sh` (the `cap:[a-z_]*` loop: a cap token whose dim is absent from the `tally:` line yields an empty count and is skipped).
 - `plugins/soleur/skills/one-shot/SKILL.md` ("**Tally.** Parse `--max-<dim> N`", "**Step 0d: Initialize the tally.**", Step 5 "Then run the fix-commit targeted round (ADR-267)").
-- `plugins/soleur/skills/review/SKILL.md` ("**Seat tally:**", the `--fix-round` checklist line).
+- `plugins/soleur/skills/review/SKILL.md` (read-only context, NOT edited: its `--fix-round` checklist line already links `risk-tier-and-fix-rounds.md`; the file is 5 bytes under its ceiling).
 - `plugins/soleur/test/review-tier-parity.test.ts` (Guard 3 three-way pin; "CI-red reduced round parity (D5)" pins 1-5).
 - `plugins/soleur/scripts/write-budget-marker.sh` and `plugins/soleur/skills/one-shot/references/retry-budget-ruling.md` step 1 ("The last line whose dimension `show` still reports capped selects the dimension").
 - Parity suite: `plugins/soleur/test/terraform-target-parity.test.ts` (14,608 lines, 549 `test(` rows, `TEST_FLOOR = 549`). Lexer core: `function hclLine(line: string, st`, `function memoText<T>(cache`, `const hclLexText`, `function heredocAware`; G2e reader: `g2eStrip`, `g2eClose`, `g2eSplit`; shell readers: `stripShellLineComments`, `joinContinuations`, `function logicalRunLines`, `const g2Code`; bridge: `function bridgeApplyViolations`, `bound(a): no -target of`, `is walked but no resource block for it was found`, `BRIDGE_REACHED`; `function isSshProvisioned`; prevent_destroy regex `lifecycle\s*\{[^}]*\bprevent_destroy`.
@@ -98,11 +114,11 @@ The second consolidates the several disagreeing HCL and shell readers inside the
 
 | Spec claim | Reality | Plan response |
 |---|---|---|
-| #13922: record the cap as `cap:fix_rounds` | `fix_rounds` is an existing STOP-cap dimension owned by test-fix-loop (`init --max-fix-rounds <max>`, default 5; `gate fix_rounds` per iteration). ship Phase 7 runs test-fix-loop on the same branch ledger | New cap-only key `cap_escalations` (`--max-escalations N`, rendered `cap:escalations=N`); ADR-267 amendment names it as the issue's `cap:fix_rounds` (ruling F1) |
+| #13922: record the cap as `cap:fix_rounds` | `fix_rounds` is an existing STOP-cap dimension owned by test-fix-loop (`init --max-fix-rounds <max>` only when `--max` is explicit; default 5 iterations, not fed to the tally; `gate fix_rounds` per iteration). ship Phase 7 runs test-fix-loop on the same branch ledger | New cap-only key `cap_escalations` (`--max-escalations N`, rendered `cap:escalations=N`); ADR-267 amendment names it as the issue's `cap:fix_rounds` (ruling F1) |
 | #13922: "after 2 escalated full class panels" | Escalations are attested by `emit-review-trailer.sh --fix-round --mode escalated`, but a short escalation derives to `degraded` and loses the label | `--mode escalated` additionally writes `Reviewed-Fix-Panel: escalated`; the count reads that key or a `Reviewed-Fix-Round: escalated…` value (ruling F2) |
 | #13488 (adjacent): one-shot default `fix_rounds=4` caps review | No review path increments `fix_rounds` | #13488 acknowledged, not folded; comment posted re-scoping it (ruling F8) |
 | #13917: luks/relay deny-scans run HCL `stripComments` over shell | They run `joinContinuations(stripComments(...))` over YAML job/workflow text; the shell `applyCode` uses `stripShellLineComments` | Ruling G4: only `g2Code` is routed through `shellLogicalLines`; the six YAML sites and the shell-only sites stay, cut to #13940 (slice 4) |
-| #13917: `stripComments` is "HCL-only, but also run over YAML and shell" | Confirmed: 82 call sites (measured); exact per-kind table in Phase 5 | Ruling G3: HCL callers -> `stripHclComments`; YAML/shell/mixed callers -> byte-identical `stripYamlViaHclRules` (slice 2); a YAML-correct reader is cut to #13940 |
+| #13917: `stripComments` is "HCL-only, but also run over YAML and shell" | Confirmed: 82 sites (81 `stripComments(` calls + one bare `.map(stripComments)` reference; measured); exact per-kind table in Phase 5 | Ruling G3: HCL callers -> `stripHclComments`; YAML/shell/mixed callers -> byte-identical `stripYamlViaHclRules` (slice 2); a YAML-correct reader is cut to #13940 |
 | #13917: four brace loops (`extractTerraformDataResources`, `tfResourceBody`, `localExprs`, `g2eClose`) | Nine char-level and two line-level loops in the file; five more (`resourceBody`, `bodyOf`, `hcloudServerWebBody`, the `github_repository_environment` loop, `hclBlocks`) are neither string- nor template-aware | Ruling G1: `extractTerraformDataResources` + `tfResourceBody` route through `hclBlockEnd` (slice 3), `isSshProvisioned` + the bridge `prevent_destroy` check move to blank-text brace counting (slice 6); the five string-unaware loops and `g2eClose` are cut to #13940 |
 | #13917: `bound(a)` "is one hop" | Confirmed: it reads `tfResourceBody(stripped, a)` WITHOUT `raw` on heredoc-blanked text, so heredoc interpolations are also invisible | Cut to #13940 (ruling G6): the bridge walk over-approximates (raw text, literals kept), which is fail-OPEN for a must-reach property and would break rows P5h/P5o; the follow-up is bound to an injected under-approximating reader |
 | #13917: "Rename stripComments to stripHclComments" | `apps/web-platform/test/lib/terraform-hcl-blocks.ts` already exports a different `stripHclComments` | Ruling G3: the clash is acceptable (separate packages, no import between them) |
@@ -120,8 +136,8 @@ Two independent halves in one PR, ordered so the cheap, mechanical, behaviour-ne
 
 **Half A (#13922) — the review machinery.**
 
-1. `pipeline-tally.sh` learns one cap-only key, `cap_escalations` (`init --max-escalations N`), loaded, written and rendered (`armed:` / `show` `cap:escalations=N`) like the other caps and ratcheted like them, but never a counted or gated dimension: it is not on the `tally:` line, never `capped=`, and `gate`/`incr escalations` are refused. `--max-escalations` does not set `caps_given`, so arming the default never triggers the `capped-reset` path of an already-capped ledger (see Sharp Edges). The cap-only set is ONE named list, `_TALLY_CAP_ONLY="escalations"`, read by load, write and `_tally_cap_tokens`, explained in the CAP SEMANTICS header; a hand-written `capped=escalations` is cleared on load and no `warned_escalations` key is ever written. `write-budget-marker.sh` refuses the `escalations` dim (its unanchored `grep -o "${dim}=[0-9]*"` would match inside `cap:escalations=2`); a comment at the stop-hook `cap:` loop records that cap-only keys rely on an empty count to be skipped.
-2. `emit-review-trailer.sh` gains `--mode capped` (requires `--fix-round`; writes `Reviewed-Fix-Round: capped 1/1 agents`; survives count derivation like `reduced`; never `Reviewed-Coverage:`), and `--mode escalated` additionally writes `Reviewed-Fix-Panel: escalated` whenever `--agents-ran` ≥ 1, whatever the counts derive (a round where no seat ran, `inline-fallback 0/N`, never counts as an escalation).
+1. `pipeline-tally.sh` learns one cap-only key, `cap_escalations` (`init --max-escalations N`), loaded, written and rendered (`armed:` / `show` `cap:escalations=N`) like the other caps and ratcheted like them, but never a counted or gated dimension: it is not on the `tally:` line, never `capped=`, and `gate`/`incr escalations` are refused. `--max-escalations` does not set `caps_given`, so arming the default never triggers the `capped-reset` path of an already-capped ledger (see Sharp Edges). The cap-only set is ONE named list, `_TALLY_CAP_ONLY="escalations"`, read by load, write and `_tally_cap_tokens`, explained in the CAP SEMANTICS header; `_tally_ledger_ok`'s `capped=` whitelist stays the five counted dims, so a hand-written `capped=escalations` makes the ledger unreadable (`show` prints `UNKNOWN`, the same fail-closed arm as `capped=nosuchdim`), and no `warned_escalations` key is ever written. `cmd_init` passes the new value to `_tally_init_locked` as an eighth positional (`n_esc`). `write-budget-marker.sh` refuses the `escalations` dim (its unanchored `grep -o "${dim}=[0-9]*"` would match inside `cap:escalations=2`); a comment at the stop-hook `cap:` loop records that cap-only keys rely on an empty count to be skipped.
+2. `emit-review-trailer.sh` gains `--mode capped` (added to the mode enum and usage; requires `--fix-round`, guarded like `reduced`; writes `Reviewed-Fix-Round: capped 1/1 agents`; never `Reviewed-Coverage:`). Derivation: `capped` is excluded from the degraded/full derivation like `reduced` (an N/N `capped` must never become `full 1/1`, which `COVER_ROUND_RE` reads as coverage), except that `--agents-ran 0` still becomes `inline-fallback 0/1` (no seat ran). `--mode escalated` additionally writes `Reviewed-Fix-Panel: escalated` whenever `--agents-ran` ≥ 1, whatever the counts derive: the requested mode is captured as `MODE_REQ` before derivation, and the line is appended beside `$RISK_TIER_LINE` in the final trailer paragraph (no blank line, or git stops parsing the block); a round where no seat ran never counts as an escalation. The counter flags are `--agents-ran` / `--agents-expected`.
 3. A new pure script `plugins/soleur/skills/review/scripts/fix-round-cap.sh` decides the downgrade. Inputs: argv (`--cap N`, operator only), `pipeline-tally.sh show` (`cap:escalations=N`), built-in default 2. Count: distinct first-parent commits in `merge-base(origin/main, HEAD)..HEAD` carrying `Reviewed-Fix-Panel: escalated` or a `Reviewed-Fix-Round:` value starting `escalated`. Count is by `%(trailers:key=…)`, one per commit (never trailer lines, never body text). Output, exactly one line: `fix-round-cap: escalate escalations=<n> cap=<c> source=<argv|tally|default> shas=<short,…>` (rc 1), `fix-round-cap: capped escalations=<n> cap=<c> source=<...> shas=<short,…>` (rc 0), or `fix-round-cap: unknown <reason>` (rc 2). Only `capped` with rc 0 allows the single seat. The script is read-only, so the plain call is also the display (ship's render and the discoverability probe); there is no separate show mode. It never reads `decision-challenges.md`, plans, or `Ruled by` lines (a header comment says so); `--cap 0` is rejected. Residual (ruling F3, recorded in the ADR addendum): an unreadable or absent tally falls back to the built-in default 2 (`source=default`), even when the operator had raised the cap on the ledger.
 4. `risk-tier-and-fix-rounds.md` item 4 gains the cap paragraph with the precedence **cap check -> CI-red reduced check -> escalation**, the post-cap loop (one verification seat per fix; stop at 0 P1 and no red required check; after 2 post-cap rounds still finding a P1, halt with the PR left draft, `budget-capped: escalations=<n>/<cap> post_cap_rounds=2` in session-state.md written by the review skill from `fix-round-cap.sh`'s own verdict values (never via `write-budget-marker.sh`), one `resume:` line naming the single recovery step — re-run with `--max-escalations <cap+1>` for one more full panel, or fix the P1 by hand and re-run review — one `domain/engineering` issue naming that same step, no DONE; `retry-budget-ruling.md` gains one rule: an `escalations=` marker is a terminal halt with no ruling spawn), "P2/P3 after the cap are filed, never fixed in this PR; a P2 the severity rubric grades as data loss or security exposure is a P1", and "a domain ruling never changes the cap". Item 5 gains the author-side equivalence-sweep sentence; the item-4 lexer paragraph gains a pointer to it.
 5. `one-shot/SKILL.md`: the **Tally** paragraph adds `escalations` to the parsed `--max-<dim>` set and says one flag both raises and lowers the cap; Step 0d passes `--max-escalations 2` only when `show` carries no `cap:escalations=` token and the operator named no value (so a resumed run after a raise prints no `cap-kept:` noise); Step 5 passes an operator-typed `--max-escalations N` to `fix-round-cap.sh --cap N` (argv beats the tally, so this also lowers it) and quotes the `fix-round-cap:` verdict line word for word in each post-verification round's summary. `review/SKILL.md` is NOT edited: it is 5 bytes under its `skill-body-budget.json` ceiling, and its line pointing to `risk-tier-and-fix-rounds.md` already reaches the script.
@@ -156,7 +172,7 @@ Before each push of slices 1-6 and 8 (slice 7 changes no reader), the old-vs-new
 
 | Alternative | Why not |
 |---|---|
-| Reuse `cap_fix_rounds` literally (the issue's wording) | test-fix-loop owns that dim with STOP semantics: its init would raise the review cap to 5, and a cap of 2 would STOP test-fix-loop after two iterations and latch `capped` for every dim (ruling F1) |
+| Reuse `cap_fix_rounds` literally (the issue's wording) | test-fix-loop owns that dim with STOP semantics: its explicit `--max N` init would raise the review cap to N, and a cap of 2 would STOP test-fix-loop after two iterations and latch `capped` for every dim (ruling F1) |
 | Count escalations in a tally counter | The tally stale-resets after 24h idle and default-branch-resets; a counter could re-open full panels. Trailers survive (ruling F2) |
 | Reuse `--mode reduced` for the post-cap round | Blurs the attestation ci-red-reduced-eligible.sh A4/A6 rely on (ruling F4) |
 | Lower the cap through `init --reset` | `--reset` zeroes seats and ci_cycles, silently refunding the other budgets (ruling F5) |
@@ -250,13 +266,13 @@ Marketing, Operations, Product, Legal, Sales, Finance, Support: not relevant —
 | 3 | Count only the FIRST escalated commit found (stop at first member) | RED (row: two separate escalated commits -> `capped`) |
 | 4 | Count only `Reviewed-Fix-Round: escalated` (drop the `Reviewed-Fix-Panel` spelling) | RED (row: a short escalation whose round derived `degraded` but carries `Reviewed-Fix-Panel: escalated` counts) |
 | 5 | Count a `reduced` or `capped` round as an escalation | RED (row: 1 escalated + 1 reduced + 1 capped -> `escalate`) |
-| 7 | Accept `--cap 0` | RED (row: `--cap 0` -> usage rc 2) |
-| 8 | Prefer the tally over argv | RED (row: tally cap 3, `--cap 1`, 1 escalation -> `capped source=argv`) |
-| 9 | Count merges' second-parent history (drop `--first-parent`) | RED (row: an escalated trailer reachable only through a merged side branch is not counted) |
-| 10 | Read a persisted ledger cap when the tally prints UNKNOWN | RED (row: tally UNKNOWN with a persisted cap 5 -> verdict carries `cap=2 source=default`, pinning the residual) |
-| 11 | Count trailer LINES instead of commits (second member on one commit) | RED (row: one commit carrying both `Reviewed-Fix-Panel: escalated` and `Reviewed-Fix-Round: escalated 3/3 agents`, cap 2 -> `escalate escalations=1`) |
-| 12 | Match message text instead of `%(trailers:key=…)` | RED (row: a commit whose body paragraph, not its trailer block, quotes `Reviewed-Fix-Panel: escalated` counts 0) |
-| 13 | `emit-review-trailer.sh --mode escalated` writes the panel key when no seat ran | RED (row in `emit-review-trailer.test.sh`: `--agents-ran 0` -> no `Reviewed-Fix-Panel:` line) |
+| 6 | Accept `--cap 0` | RED (row: `--cap 0` -> usage rc 2) |
+| 7 | Prefer the tally over argv | RED (row: tally cap 3, `--cap 1`, 1 escalation -> `capped source=argv`) |
+| 8 | Count merges' second-parent history (drop `--first-parent`) | RED (row: an escalated trailer reachable only through a merged side branch is not counted) |
+| 9 | Read a persisted ledger cap when the tally prints UNKNOWN | RED (row: tally UNKNOWN with a persisted cap 5 -> verdict carries `cap=2 source=default`, pinning the residual) |
+| 10 | Count trailer LINES instead of commits (second member on one commit) | RED (row: one commit carrying both `Reviewed-Fix-Panel: escalated` and `Reviewed-Fix-Round: escalated 3/3 agents`, cap 2 -> `escalate escalations=1`) |
+| 11 | Match message text instead of `%(trailers:key=…)` | RED (row: a commit whose body paragraph, not its trailer block, quotes `Reviewed-Fix-Panel: escalated` counts 0) |
+| 12 | `emit-review-trailer.sh --mode escalated` writes the panel key when no seat ran | RED (row in `emit-review-trailer.test.sh`: `--agents-ran 0` -> no `Reviewed-Fix-Panel:` line) |
 
 **Harness rows.** H1: replace the suite's fixture-repo builder with one that commits no trailers at all — every escalate/capped pair row must go RED (the capped rows need real trailers). H2: a must-PASS input that is not the canonical: 3 escalations under `--cap 5` -> `escalate`, and 2 escalations with the trailer value carrying extra text (`escalated 10/10 agents (missing: none)`) -> `capped`. H3: the suite ends with an exact assertion-count floor (`print_results <N>`, the `ship-battery-refusal-wait.test.sh` H1b pattern) so a deleted row reds the run. Fixture repos use `gitFixtureEnv`/`git-fixture-env.sh` (no inherited `GIT_DIR`).
 
@@ -266,7 +282,7 @@ Marketing, Operations, Product, Legal, Sales, Finance, Support: not relevant —
 
 **Property.** `cap_escalations` is persisted, ratcheted and displayed like a cap, but no tally path ever counts it, gates on it, latches `capped=escalations`, or lets a defaulted `--max-escalations` clear an existing `capped` latch.
 
-**Assembly.** `plugins/soleur/scripts/pipeline-tally.sh`: `_tally_load` key list, `_tally_write` heredoc, `_tally_ledger_ok` (already whitelists `cap_[a-z_]+`), `_tally_cap_tokens`, `_tally_merge_cap`, `cmd_init` flag parsing and the `caps_given` computation, `_tally_dim` (dim canonicalizer used by `incr`/`gate`), the `capped=` vocabulary in `_tally_ledger_ok` and `_tally_load`, `cmd_show`. Consumers: `plugins/soleur/hooks/stop-hook.sh` cap loop, `plugins/soleur/scripts/write-budget-marker.sh`, ship's render reference.
+**Assembly.** `plugins/soleur/scripts/pipeline-tally.sh`: `_tally_load` key list, `_tally_write` heredoc, `_tally_ledger_ok` (already whitelists `cap_[a-z_]+`), `_tally_cap_tokens`, `_tally_merge_cap`, `cmd_init` flag parsing and the `caps_given` computation, `_tally_dim` (dim canonicalizer used by `incr`/`gate`), `cmd_show`. The `capped=` vocabulary in `_tally_ledger_ok` and `_tally_load` is deliberately NOT widened (row 7). Consumers: `plugins/soleur/hooks/stop-hook.sh` cap loop, `plugins/soleur/scripts/write-budget-marker.sh`, ship's render reference.
 
 **Mutation matrix:**
 
@@ -278,11 +294,11 @@ Marketing, Operations, Product, Legal, Sales, Finance, Support: not relevant —
 | 4 | Remove the ratchet for `cap_escalations` (a lower `--max-escalations` overwrites) | RED (row: cap 3 persisted, `init --max-escalations 2` prints `cap-kept: escalations=3`) |
 | 5 | Render `escalations=` on the `tally:` line | RED (row: `tally:` line exact-match unchanged: `tally: seats=N ci_cycles=N fix_rounds=N agent_rounds=N ci_wall_s=W`) |
 | 6 | Second cap token after a compliant first: `--max-seats 10 --max-escalations 2` renders only one token | RED (row: `armed: cap:seats=10 cap:escalations=2`) |
-| 7 | `_tally_load` keeps a hand-written `capped=escalations` | RED (row: ledger edited to `capped=escalations` -> `show` prints no `capped=` and the next `gate seats` is `OK`) |
+| 7 | `_tally_ledger_ok` accepts a hand-written `capped=escalations` (whitelist widened) | RED (row: ledger edited to `capped=escalations` -> `show` prints `UNKNOWN`, exactly as for `capped=nosuchdim`) |
 | 8 | A `warned_escalations` key is written | RED (row: the ledger after `init --max-escalations 2` and 3 `incr seats` has no `warned_escalations` line) |
 | 9 | `write-budget-marker.sh escalations` writes a marker | RED (row: it refuses the dim and writes nothing; `budget-capped: escalations=` is written only by the review skill from the verdict values) |
 
-**Harness rows.** H1: the existing exact-ledger heredoc fixtures in `pipeline-tally.test.sh` gain the `cap_escalations=0` line; a suite edit that drops it from the expected heredoc must RED. H2: must-PASS — `init --max-escalations 3` after a persisted 2 raises it (`show` prints `cap:escalations=3`). The stop-hook needs no new row: rows 2 and 5 keep `escalations` off the `tally:` line, which is the only thing its `cap:` loop reads (an existing `ralph-loop.test.sh` row already pins that a real cap still budget-caps).
+**Harness rows.** H1: the ledger `_tally_write` produces after `init --max-escalations 2` contains exactly one `cap_escalations=2` line (`grep -c` = 1), so a write path that drops or duplicates the key reds; existing hand-written ledgers need no edit (`_tally_load` defaults a missing key to 0). H2: must-PASS — `init --max-escalations 3` after a persisted 2 raises it (`show` prints `cap:escalations=3`). The stop-hook needs no new row: rows 2 and 5 keep `escalations` off the `tally:` line, which is the only thing its `cap:` loop reads (an existing `ralph-loop.test.sh` row already pins that a real cap still budget-caps).
 
 **Anchor.** None stored.
 
@@ -377,7 +393,8 @@ Marketing, Operations, Product, Legal, Sales, Finance, Support: not relevant —
 Half A (#13922):
 
 - `plugins/soleur/scripts/pipeline-tally.sh` — `cap_escalations` key via `_TALLY_CAP_ONLY`, `--max-escalations`, render, refusal as a dim (Guard 2).
-- `plugins/soleur/scripts/write-budget-marker.sh` — refuses the `escalations` dim (Guard 2 row 9).
+- `plugins/soleur/scripts/write-budget-marker.sh` — refuses the `escalations` dim with rc 2, writing nothing (Guard 2 row 9); its header contract is amended from "exits 0 always" to "exits 0 except for a cap-only dim" (both callers already use `|| true`).
+- `scripts/suite-shard-legs.tsv`, `scripts/suite-durations.tsv` — regenerated with `python3 scripts/regenerate-shard-manifest.py --incremental --write` for the new `fix-round-cap.test.sh`.
 - `plugins/soleur/hooks/stop-hook.sh` — one comment at the `cap:` loop (cap-only keys skipped by an empty count).
 - `plugins/soleur/scripts/pipeline-tally.test.sh` — Guard 2 rows; existing exact-ledger heredocs gain `cap_escalations=0`.
 - `plugins/soleur/skills/review/scripts/emit-review-trailer.sh` — `--mode capped`; `--mode escalated` always writes `Reviewed-Fix-Panel: escalated`.
@@ -409,21 +426,22 @@ Each phase is one or more commits; every behaviour change lands RED row first (`
 ### Phase 1 — Half A: tally key (Guard 2)
 
 1. RED rows in `pipeline-tally.test.sh` (Guard 2 matrix + H1/H2, including the `write-budget-marker.sh` refusal row).
-2. `pipeline-tally.sh`: `_TALLY_CAP_ONLY="escalations"` read by `_tally_load` / `_tally_write` / `_tally_cap_tokens`; `--max-escalations N` in `cmd_init` (not in `caps_given`); `_tally_merge_cap` ratchet; `_tally_dim` refuses `escalations`; a loaded `capped=escalations` is cleared. `write-budget-marker.sh` refuses `escalations`; the stop-hook comment.
+2. `pipeline-tally.sh`: `_TALLY_CAP_ONLY="escalations"` read by `_tally_load` / `_tally_write` / `_tally_cap_tokens`; `--max-escalations N` in `cmd_init` (not in `caps_given`); `_tally_merge_cap` ratchet; `_tally_dim` refuses `escalations`; `_tally_ledger_ok`'s `capped=` whitelist is NOT widened; `n_esc` is the eighth positional of `_tally_init_locked`. `write-budget-marker.sh` refuses `escalations`; the stop-hook comment.
 
 ### Phase 2 — Half A: trailers and the verdict script (Guard 1)
 
 1. RED rows in `emit-review-trailer.test.sh` for `--mode capped` and the `Reviewed-Fix-Panel: escalated` key.
 2. `emit-review-trailer.sh` changes.
 3. RED rows in `fix-round-cap.test.sh` (Guard 1 matrix + H1-H3), fixture repos via `git-fixture-env.sh`.
-4. `fix-round-cap.sh` with `--cap`, the `shas=` field, the rc contract, and a header comment that it never reads rulings or plans.
+4. `fix-round-cap.sh` with `--cap`, the `shas=` field, the rc contract, and a header comment that it never reads rulings or plans. Precedent: `ci-red-reduced-eligible.sh` — copy `set -uo pipefail`, the `git rev-parse --git-dir` / `refs/remotes/origin/main` / `git merge-base` sequence, the closed-reason emitter that coerces an unknown reason, and the single `git log --first-parent --format='%x1e%H%n%(trailers:key=Reviewed-Fix-Panel,valueonly)%n%(trailers:key=Reviewed-Fix-Round,valueonly)'` + `RS="\036"` awk scan (one count per record). Change: a `while` arg loop (`--cap` must match `^[1-9][0-9]{0,9}$`, as `_tally_norm_cap`; leading zeros rejected), a git error is `unknown` rc 2 (not rc 1 as in the precedent), and the tally is read with `bash "$ROOT/scripts/pipeline-tally.sh" show` resolved from `BASH_SOURCE` as `write-budget-marker.sh` does. The test copies `ci-red-reduced-eligible.test.sh`'s `gx` / `ecommit` / `new_repo` fixture builder (with `update-ref refs/remotes/origin/main`) over `test-helpers.sh` + `git_fixture_env`, ending in `print_results <N>`.
 
 ### Phase 3 — Half A: contract prose and parity (Guard 3)
 
 1. RED describe in `review-tier-parity.test.ts`.
 2. `risk-tier-and-fix-rounds.md` item 4 and item 5; `ci-run-diagnosis.md`; `one-shot/SKILL.md`; `retry-budget-ruling.md`; `pipeline-tally-render.md`. `review/SKILL.md` stays untouched (`skill-body-budget.json` headroom is 5 bytes).
 3. ADR-267 addendum via `soleur:architecture` (including the `source=default` residual); `plan-sharp-edges.md` entry beside the "hand-writes a parser for attacker-written text" entry; plan SKILL.md Phase 0.6b clause (≤ 300 bytes; run `lint-skill-body-budget.py`).
-4. Comment on #13488 that its `fix_rounds=4` default caps test-fix-loop, not review (ruling F8).
+4. Regenerate the shard manifests for `fix-round-cap.test.sh` (`python3 scripts/regenerate-shard-manifest.py --incremental --write`).
+5. Comment on #13488 that its `fix_rounds=4` default caps test-fix-loop, not review (ruling F8) — done at plan time.
 
 ### Phase 4 — Half B slice 1: pure move
 
@@ -432,7 +450,7 @@ Each phase is one or more commits; every behaviour change lands RED row first (`
 
 ### Phase 5 — Half B slice 2: rename
 
-1. Classify each of the 82 `stripComments(` sites as HCL or non-HCL by the text it reads (the per-kind table, summing to 82, goes in `equivalence-sweep.md`); HCL -> `stripHclComments`, others -> `stripYamlViaHclRules` (byte-identical).
+1. Classify each of the 82 sites (81 `stripComments(` calls + the bare `.map(stripComments)` reference) as HCL or non-HCL by the text it reads (the per-kind table, summing to 82, goes in `equivalence-sweep.md`); HCL -> `stripHclComments`, others -> `stripYamlViaHclRules` (byte-identical).
 2. G7 sweep: zero differences.
 
 ### Phase 6 — Half B slice 3: `hclBlockEnd`
@@ -483,6 +501,9 @@ Each phase is one or more commits; every behaviour change lands RED row first (`
 - `stop-hook.sh` skips a `cap:` token whose dim is absent from the `tally:` line; `cap:escalations` relies on that and must never be added to the `tally:` line (Guard 2 row 5).
 - `fix-round-cap.sh` reads `refs/remotes/origin/main`; a stale ref widens the range. The caller refreshes `origin/main` first, as for `ci-red-reduced-eligible.sh`.
 - `review/SKILL.md` is 5 bytes under its `skill-body-budget.json` ceiling: do not edit it; the ceiling can only move in a separate PR.
+- `emit-review-trailer.sh` dedups on `Reviewed-Fix-Range` and exits 0 "already exists — skipping" when the same range was attested before. Each fix round attests a new fix range, so the cap count is unaffected; never re-attest one range under a second mode.
+- After a `capped` round, `ci-red-reduced-eligible.sh` reads the `capped` commit as uncovered (`COVER_ROUND_RE` is `^(full|escalated)( |$)`), so a later CI-red fix is `ineligible:uncovered-commit` and takes the cap/escalation path. That is fail-closed and intended; its test stays unchanged.
+- Item 4 of `risk-tier-and-fix-rounds.md` must link the script relatively (`](../scripts/fix-round-cap.sh)`) — `review-tier-parity.test.ts` pin 5 forbids `${CLAUDE_PLUGIN_ROOT}/` there — and must not write an `ineligible:` string for a cap verdict (pin 3 requires every `ineligible:<reason>` in item 4 to be one of the 16 REASONS).
 - `apps/web-platform/infra/**/*.tf` as a git pathspec drops the 68 top-level files; enumerate with `git ls-files apps/web-platform/infra/ | grep -E '\.tf$'`.
 - `write-budget-marker.sh <dim>` greps `${dim}=` unanchored; for `escalations` it would match inside `cap:escalations=N`, which is why it refuses that dim.
 - Moving code a literal-match pin greps breaks the pin (`2026-07-07-refactoring-a-shape-a-drift-guard-greps-breaks-the-guard.md`); grep the suite for each moved name before slice 1.
@@ -539,12 +560,12 @@ Each phase is one or more commits; every behaviour change lands RED row first (`
 
 - [ ] AC1: `bash plugins/soleur/skills/review/test/fix-round-cap.test.sh` passes, with rows for every Guard 1 mutation (2 escalations + cap 2 -> `fix-round-cap: capped escalations=2 cap=2 source=default shas=…` rc 0; git error -> `fix-round-cap: unknown` rc 2; `--cap 0` rc 2; argv beats tally; one commit with two escalated trailers counts 1).
 - [ ] AC2: `bash plugins/soleur/scripts/pipeline-tally.test.sh` passes; `init --max-escalations 2` prints `armed:` containing `cap:escalations=2`; `show` keeps it after `incr seats`; the `tally:` line is unchanged; `gate escalations` is refused.
-- [ ] AC3: `bash plugins/soleur/test/ralph-loop.test.sh` passes unchanged (`git diff --quiet origin/main...HEAD -- plugins/soleur/test/ralph-loop.test.sh`), and `write-budget-marker.sh escalations` exits non-zero writing nothing (row in `pipeline-tally.test.sh`).
+- [ ] AC3: `bash plugins/soleur/test/ralph-loop.test.sh` passes unchanged (`git diff --quiet origin/main...HEAD -- plugins/soleur/test/ralph-loop.test.sh`), and `write-budget-marker.sh escalations` exits 2 writing nothing (row in `pipeline-tally.test.sh`), and its header says "exits 0 except for a cap-only dim".
 - [ ] AC4: `bash plugins/soleur/skills/review/test/emit-review-trailer.test.sh` passes with `--mode capped` -> `Reviewed-Fix-Round: capped 1/1 agents`, `--mode escalated --agents-ran ≥1` writing `Reviewed-Fix-Panel: escalated`, and `--agents-ran 0` writing none; `ci-red-reduced-eligible.test.sh` unchanged and green.
 - [ ] AC5: `bun test plugins/soleur/test/review-tier-parity.test.ts` passes, with the Guard 3 test pinning `fix-round-cap.sh` before `ci-red-reduced-eligible.sh` in both item 4 and `ci-run-diagnosis.md`.
 - [ ] AC6: ADR-267 carries `## Addendum 2026-12-10: escalation cap` naming `cap_escalations` as the issue's `cap:fix_rounds` and the `source=default` residual; `one-shot/SKILL.md` Step 0d names `--max-escalations 2` and Step 5 names `fix-round-cap.sh --cap`; `review/SKILL.md` is unchanged (`git diff --quiet origin/main...HEAD -- plugins/soleur/skills/review/SKILL.md`); `python3 scripts/lint-skill-body-budget.py --base origin/main` exits 0.
 - [ ] AC7: `grep -c "tool's own oracle" plugins/soleur/skills/plan/references/plan-sharp-edges.md` ≥ 1 and `grep -c 'equivalence sweep' plugins/soleur/skills/review/references/risk-tier-and-fix-rounds.md` ≥ 1.
-- [ ] AC8: `grep -c '\bstripComments(' plugins/soleur/test/terraform-target-parity.test.ts` -> 0 AND `grep -cE '\b(stripHclComments|stripYamlViaHclRules)\(' plugins/soleur/test/terraform-target-parity.test.ts` -> 82 AND `grep -cE '^export function hclLine\b' plugins/soleur/test/lib/hcl-text.ts` -> 1 AND `grep -cE 'from "\./lib/hcl-text"' plugins/soleur/test/terraform-target-parity.test.ts` ≥ 1.
+- [ ] AC8: `grep -nE '\bstripComments\b' plugins/soleur/test/terraform-target-parity.test.ts | grep -vE '^[0-9]+:\s*(//|\*|/\*)'` prints nothing (no call, no bare reference; stale comment mentions at the old lines 320-331, 1213, 5228, 10149 are reworded) AND `grep -cE '^export function hclLine\b' plugins/soleur/test/lib/hcl-text.ts` -> 1 AND `grep -cE 'from "\./lib/hcl-text"' plugins/soleur/test/terraform-target-parity.test.ts` ≥ 1 AND the `equivalence-sweep.md` per-kind table sums to 82.
 - [ ] AC9: `bun test plugins/soleur/test/terraform-target-parity.test.ts` passes, and `[[ $(grep -cE '^\s*test\(' plugins/soleur/test/terraform-target-parity.test.ts) -eq $(sed -n 's/^const TEST_FLOOR = \([0-9]*\);$/\1/p' plugins/soleur/test/terraform-target-parity.test.ts) ]]` (549 = 549 at plan time).
 - [ ] AC10: `knowledge-base/project/specs/feat-one-shot-13922-13917-fix-round-cap-hcl-lexer/equivalence-sweep.md` exists with one section per Half B slice 1-6 and 8 (inputs compared with the 91/114 file counts, differing outputs with explanation, slice 1 = 0), the 82-site per-kind table, the revert checks, the cache peaks, and the Half C (a) probe; the PR body links it.
 - [ ] AC11: `bash plugins/soleur/test/ship-battery-refusal-wait.test.sh` and `bash plugins/soleur/test/ship-battery-owed.test.sh` pass; the F loop names three literals; `battery-refusal-wait.md` names three triggers.

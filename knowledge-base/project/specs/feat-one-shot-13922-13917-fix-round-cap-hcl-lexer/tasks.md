@@ -5,14 +5,15 @@ Plan: `knowledge-base/project/plans/2026-12-10-feat-fix-round-cap-and-shared-hcl
 ## 1. Half A — escalation cap (#13922)
 
 - [ ] 1.1 RED: Guard 2 rows in `plugins/soleur/scripts/pipeline-tally.test.sh` (rows 1-9, H1-H2, incl. `write-budget-marker.sh escalations` refusal).
-- [ ] 1.2 `pipeline-tally.sh`: `_TALLY_CAP_ONLY`, `--max-escalations`, ratchet, dim refusal, `capped=escalations` cleared on load; `write-budget-marker.sh` refusal; stop-hook comment.
+- [ ] 1.2 `pipeline-tally.sh`: `_TALLY_CAP_ONLY`, `--max-escalations`, ratchet, dim refusal, `capped=escalations` stays unreadable (whitelist not widened), `n_esc` eighth positional; `write-budget-marker.sh` refusal; stop-hook comment.
 - [ ] 1.3 RED: `emit-review-trailer.test.sh` rows (`--mode capped`; `Reviewed-Fix-Panel: escalated` iff `--agents-ran` ≥ 1).
-- [ ] 1.4 `emit-review-trailer.sh` changes.
-- [ ] 1.5 RED: `plugins/soleur/skills/review/test/fix-round-cap.test.sh` (Guard 1 rows 1-5, 7-13, H1-H3, exact `print_results` floor).
+- [ ] 1.4 `emit-review-trailer.sh` changes (`capped` in the mode enum, excluded from derivation except 0 → `inline-fallback`; `MODE_REQ` captured before derivation; Panel line beside `$RISK_TIER_LINE`).
+- [ ] 1.5 RED: `plugins/soleur/skills/review/test/fix-round-cap.test.sh` (Guard 1 rows 1-12, H1-H3, exact `print_results` floor).
 - [ ] 1.6 `plugins/soleur/skills/review/scripts/fix-round-cap.sh`.
 - [ ] 1.7 RED: Guard 3 test in `review-tier-parity.test.ts` ("CI-red reduced round parity (D5)" describe).
 - [ ] 1.8 Prose: `risk-tier-and-fix-rounds.md` items 4-5; `ship/references/ci-run-diagnosis.md`; `one-shot/SKILL.md` (Tally, Step 0d, Step 5); `one-shot/references/retry-budget-ruling.md`; `ship/references/pipeline-tally-render.md`. Do NOT edit `review/SKILL.md`.
-- [ ] 1.9 ADR-267 addendum 2026-12-10 (`soleur:architecture`); `plan-sharp-edges.md` oracle entry; plan SKILL.md Phase 0.6b clause (≤ 300 bytes); `lint-skill-body-budget.py --base origin/main`.
+- [x] 1.0 Comment on #13488 (ruling F8) — posted at plan time.
+- [ ] 1.9 ADR-267 addendum 2026-12-10 (`soleur:architecture`); `plan-sharp-edges.md` oracle entry; plan SKILL.md Phase 0.6b clause (≤ 300 bytes); `lint-skill-body-budget.py --base origin/main`; regenerate shard manifests for `fix-round-cap.test.sh`.
 
 ## 2. Half B — parity suite readers (#13917), in ruling-G8 slice order
 
