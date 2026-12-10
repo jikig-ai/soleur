@@ -181,6 +181,7 @@ plugins/soleur/skills/registry-breakglass-mirror/test/mirror-ghcr-to-zot.test.sh
 plugins/soleur/skills/review/test/ci-red-reduced-eligible.test.sh	2
 plugins/soleur/skills/review/test/emit-review-trailer.test.sh	11
 plugins/soleur/skills/review/test/ensure-semgrep.test.sh	11
+plugins/soleur/skills/review/test/fix-round-cap.test.sh	10
 plugins/soleur/skills/review/test/fix-round-seats.test.sh	12
 plugins/soleur/skills/review/test/review-scan-gate.test.sh	2
 plugins/soleur/skills/review/test/semgrep-custom-rules.test.sh	10

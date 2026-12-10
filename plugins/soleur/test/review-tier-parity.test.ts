@@ -333,4 +333,34 @@ describe("CI-red reduced round parity (D5)", () => {
     expect(item).not.toContain("${CLAUDE_PLUGIN_ROOT}/");
     expect(item).not.toContain("gate-or-skip");
   });
+
+  // Guard 3 (#13922, ADR-267 addendum 2026-12-10): both prose sites that route a
+  // post-verification fix name fix-round-cap.sh and its three verdicts, and check the
+  // cap BEFORE the CI-red reduced round. Comment-stripped reads (H1); each site must be
+  // non-empty (H2), so a scoping regex that matches nothing reddens.
+  test("pin 6: both routing sites check fix-round-cap.sh before the CI-red reduced round", () => {
+    const strip = (t: string) => t.replace(/<!--[\s\S]*?-->/g, "");
+    const item = item4(strip(REF));
+    const capLink = item.indexOf("](../scripts/fix-round-cap.sh)");
+    const ciRedLink = item.indexOf("](../scripts/ci-red-reduced-eligible.sh)");
+    expect(capLink, "item 4 links fix-round-cap.sh relatively").toBeGreaterThanOrEqual(0);
+    expect(ciRedLink, "item 4 still links ci-red-reduced-eligible.sh").toBeGreaterThanOrEqual(0);
+    expect(capLink, "item 4 checks the cap before the CI-red reduced round").toBeLessThan(ciRedLink);
+    expect(
+      readFileSync(resolve(PLUGIN_ROOT, "skills/review/references", "../scripts/fix-round-cap.sh"), "utf8").length,
+    ).toBeGreaterThan(0);
+    for (const v of ["fix-round-cap: capped", "fix-round-cap: escalate", "fix-round-cap: unknown"]) {
+      expect(item, `item 4 names the verdict '${v}'`).toContain(v);
+    }
+
+    const diag = strip(read("skills/ship/references/ci-run-diagnosis.md"));
+    const sentence = diag.split("\n").find((l) => l.startsWith("After the push: the review fix round")) ?? "";
+    expect(sentence.length, "ci-run-diagnosis.md carries the fix-round sentence").toBeGreaterThan(0);
+    const cap = sentence.indexOf("fix-round-cap.sh");
+    const ciRed = sentence.indexOf("ci-red-reduced");
+    expect(cap, "the fix-round sentence runs fix-round-cap.sh").toBeGreaterThanOrEqual(0);
+    expect(ciRed, "the fix-round sentence still names the CI-red check").toBeGreaterThanOrEqual(0);
+    expect(cap, "the fix-round sentence checks the cap before the CI-red check").toBeLessThan(ciRed);
+    expect(sentence).toContain("fix-round-cap: capped");
+  });
 });

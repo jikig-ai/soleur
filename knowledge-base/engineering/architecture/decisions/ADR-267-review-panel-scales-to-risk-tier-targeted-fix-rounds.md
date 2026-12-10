@@ -104,3 +104,44 @@ its inline fixes, and a passed sha could be wrong). Replays: the two motivating 
 carries no `Reviewed-Coverage: full` commit.
 
 Revisit trigger: if no `eligible` verdict is recorded across 10 CI-red fixes, revisit A1.
+
+## Addendum 2026-12-10: escalation cap
+
+Decision 3 and the 2026-12-08 addendum let every fix after the verification pass escalate to the full class panel
+again, with no bound. PR #13826 ran seven full panels before the operator stopped it as too costly (#13922). The
+escalation is now capped.
+
+- **The cap.** After 2 escalated class panels on one PR, a further fix gets ONE verification seat over the fix
+  diff instead of another class panel. `skills/review/scripts/fix-round-cap.sh` decides and prints one line:
+  `fix-round-cap: capped …` (rc 0, the single seat), `fix-round-cap: escalate …` (rc 1) or
+  `fix-round-cap: unknown <reason>` (rc 2). Only `capped` with rc 0 allows the single seat; anything else runs the
+  CI-red check, then the escalation. Precedence: cap check, then the CI-red reduced check, then escalation.
+- **Where the cap is recorded.** The issue's `cap:fix_rounds` is recorded as the cap-only tally key
+  `cap_escalations` (`pipeline-tally.sh init --max-escalations N`, shown as `cap:escalations=N` on `armed:` and
+  `show`). Not `cap_fix_rounds`: test-fix-loop owns that dimension with STOP semantics, so its explicit
+  `--max N` would raise the review cap and a cap of 2 would stop test-fix-loop after two iterations (ruling F1).
+  `cap_escalations` is persisted and ratcheted like a cap, but it is never counted, gated, latched as `capped=`,
+  and `--max-escalations` never triggers `capped-reset`.
+- **The count** is read from commit trailers, not a counter (a counter stale-resets after 24h idle; ruling F2):
+  distinct first-parent commits since `merge-base(origin/main, HEAD)` carrying `Reviewed-Fix-Panel: escalated`
+  (written by `emit-review-trailer.sh --mode escalated` whenever a seat ran, so a short escalation that derives
+  `degraded` still counts) or a `Reviewed-Fix-Round: escalated…` value.
+- **The post-cap loop.** Each further fix gets one seat, attested `emit-review-trailer.sh --fix-round --mode
+  capped` (`Reviewed-Fix-Round: capped 1/1 agents`). `capped` is not branch coverage: ship's merge gate reads only
+  `Reviewed-Coverage`, and `ci-red-reduced-eligible.sh` reads a `capped` commit as uncovered (fail-closed). An
+  honest-edit P1 still blocks; P2/P3 after the cap are filed, not fixed in this PR (a P2 graded data loss or
+  security exposure is a P1). After 2 post-cap rounds still finding a P1, the run halts with the PR draft and
+  `budget-capped: escalations=<n>/<cap> post_cap_rounds=2` plus a `resume:` line; the retry-budget ruling treats
+  that marker as a terminal halt with no ruling spawn.
+- **Who moves it.** Only operator argv: `--max-escalations N` raises or lowers it (one-shot passes it to
+  `fix-round-cap.sh --cap N`, and argv beats the tally). A domain ruling never changes the cap; the script never
+  reads `decision-challenges.md`, plans or `Ruled by` lines.
+- **Residuals.** An unreadable or absent tally falls back to the built-in default 2 (`source=default`), even when
+  the operator had raised the cap on the ledger (ruling F3). The same identity that runs review could run `init`
+  itself or forge a `Reviewed-Fix-Panel:` trailer; that is inside this ADR's trusted single-operator model. A
+  squash or rebase that drops trailers lowers the count, which runs more panels (the safe direction).
+- **Alternatives rejected:** reusing `cap_fix_rounds` (F1); a tally counter for escalations (F2); reusing
+  `--mode reduced` for the post-cap round (blurs the A4/A6 attestation; F4); lowering the cap through
+  `init --reset` (zeroes the other budgets; F5); a mechanical plan-time detector for regex language checkers
+  (itself a fragile regex; F7). Rulings are recorded in
+  `knowledge-base/project/specs/feat-one-shot-13922-13917-fix-round-cap-hcl-lexer/decision-challenges.md`.
