@@ -47,13 +47,28 @@ export function hclLine(line: string, st: ("s" | "t")[] = [], hclText = false): 
   }
   return { code: line, blank: blank.join(""), expr: expr.join("") };
 }
-/** Per-text memo for the HCL passes below: a mutant changes one .tf file, so the other files' passes are reused. */
-export function memoText<T>(cache: Map<string, T>, text: string, f: (t: string) => T): T {
+/** Key characters a memo cache may hold (#13917 Guard 6). Measured on a full parity-suite run: the largest per-cache peak
+ *  under the old 400-entry cap was 11,795,040 key characters (STRIP_COMMENTS; HD_KEEP and HD_BLANK about 11.49M), and the
+ *  budget is at least 1.25x that, so a normal run never clears for lack of room. See equivalence-sweep.md, slice 8. */
+const MEMO_BUDGET_CHARS = 15_000_000;
+/** Key characters each memo cache holds now, beside the cache (no wrapper type, so the Maps stay plain). */
+const MEMO_HELD = new WeakMap<Map<string, unknown>, number>();
+/** Per-text memo for the HCL passes below: a mutant changes one .tf file, so the other files' passes are reused. Bounded
+ *  by the key characters held, not by entry count: an insert that would pass `budget` clears the cache first (and resets
+ *  its count), and a single text longer than `budget` is computed and returned without being cached. A memo never
+ *  changes a result, only whether `f` runs again. */
+export function memoText<T>(cache: Map<string, T>, text: string, f: (t: string) => T, budget: number = MEMO_BUDGET_CHARS): T {
   let r = cache.get(text);
   if (r === undefined) {
-    if (cache.size > 400) cache.clear();
     r = f(text);
+    if (text.length > budget) return r;
+    let held = MEMO_HELD.get(cache) ?? 0;
+    if (held + text.length > budget) {
+      cache.clear();
+      held = 0;
+    }
     cache.set(text, r);
+    MEMO_HELD.set(cache, held + text.length);
   }
   return r;
 }

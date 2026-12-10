@@ -184,7 +184,8 @@ const REPO_ROOT = resolve(import.meta.dir, "../../..");
 // 555 -> 556 (#13917 slice 4, +1): SL-1 (g2Code reads shell through shellLogicalLines, bash order). Exact: grep -cE '^\s*test\(' = 556.
 // 556 -> 562 (#13917 slice 6, +6): Guard 5 rows G5-1, G5-2, G5-4, G5-5, G5-H1, G5-H2 (whole connection and lifecycle blocks on blank text; row 3 is the existing MIN_SSH_PROVISIONED live row). Exact: grep -cE '^\s*test\(' = 562.
 // 562 -> 563 (#13917 slice 7, +1): NB-1, the walk's null-body arm (a bridge target whose block the walk cannot find). Exact: grep -cE '^\s*test\(' = 563.
-const TEST_FLOOR = 563;
+// 563 -> 567 (#13917 slice 8, +4): Guard 6 rows M6-1..M6-4 (memoText bounded by key characters held). Exact: grep -cE '^\s*test\(' = 567.
+const TEST_FLOOR = 567;
 const INFRA_DIR = resolve(REPO_ROOT, "apps/web-platform/infra");
 const WEB_PLATFORM_WORKFLOW = resolve(
   REPO_ROOT,
@@ -14686,5 +14687,57 @@ describe("isSshProvisioned reads whole connection blocks (#13917 Guard 5)", () =
     expect(isSshProvisioned(body(hcl))).toBe(false);
     const raw = hcl.slice(hcl.indexOf("{"));
     expect(isSshProvisioned(raw)).toBe(false);
+  });
+});
+
+// #13917 Guard 6 (slice 8): every memo (memoText in ./lib/hcl-text.ts) is bounded by the key characters it holds, not by
+// its entry count: an insert that would pass the budget clears the cache first (and resets the count), and one text over
+// the budget is computed and returned without being cached. Rows use a fresh Map, a small budget and a counting f, never
+// the shared caches.
+describe("memoText is bounded by characters held (#13917 Guard 6)", () => {
+  /** A fresh cache and a counting f: `calls` records every key f was run for. */
+  const fresh = (value?: string) => {
+    const cache = new Map<string, string>();
+    const calls: string[] = [];
+    const f = (t: string): string => { calls.push(t); return value ?? t.toUpperCase(); };
+    return { cache, calls, get: (t: string) => memoText(cache, t, f, 10) };
+  };
+
+  test("M6-1: an insert past the budget clears the cache (budget 10: aaaa, bbbb, cccc evicts aaaa)", () => {
+    const m = fresh();
+    for (const k of ["aaaa", "bbbb", "cccc"]) expect(m.get(k)).toBe(k.toUpperCase());
+    expect(m.get("cccc")).toBe("CCCC");
+    expect(m.calls).toEqual(["aaaa", "bbbb", "cccc"]);
+    expect(m.get("aaaa")).toBe("AAAA");
+    expect(m.calls).toEqual(["aaaa", "bbbb", "cccc", "aaaa"]);
+  });
+
+  test("M6-2: one text over the budget is returned correctly and never cached", () => {
+    const m = fresh();
+    const big = "abcdefghijk";
+    expect(m.get("ab")).toBe("AB");
+    expect(m.get(big)).toBe(big.toUpperCase());
+    expect(m.get(big)).toBe(big.toUpperCase());
+    expect(m.calls).toEqual(["ab", big, big]);
+    // It did not clear the cache either: "ab" is still held.
+    expect(m.get("ab")).toBe("AB");
+    expect(m.calls.filter((k) => k === "ab").length).toBe(1);
+  });
+
+  test("M6-3: a clear resets the held count, so small texts after it stay cached", () => {
+    const m = fresh();
+    m.get("aaaaaa");
+    m.get("bbbbbb"); // 12 > 10: clears, then holds 6
+    for (const k of ["ab", "cd", "ab", "cd"]) m.get(k);
+    expect(m.calls.filter((k) => k === "ab" || k === "cd")).toEqual(["ab", "cd"]);
+    expect(m.cache.size).toBe(3);
+  });
+
+  test("M6-4: the budget counts key characters, not value characters (two 6-character keys with 1-character values)", () => {
+    const m = fresh("x");
+    m.get("aaaaaa");
+    m.get("bbbbbb");
+    m.get("aaaaaa");
+    expect(m.calls).toEqual(["aaaaaa", "bbbbbb", "aaaaaa"]);
   });
 });

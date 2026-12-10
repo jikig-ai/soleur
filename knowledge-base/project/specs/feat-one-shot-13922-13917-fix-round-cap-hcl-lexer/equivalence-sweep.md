@@ -169,3 +169,55 @@ No reader changes, so no sweep (ruling G7 names slices 1-6 and 8). Row NB-1 in t
 Deviation from the plan's fixture wording ("a `-target` whose resource block is deleted"): deleting the block cannot reach this arm. The target leaves the derived SSH set first and the bridge reports `target not an SSH-provisioned terraform_data` (row M4) without walking it, so the row keeps the block and makes only the walk lose it.
 
 Vacuity check (pristine copy): the arm changed to `if (found === null) { continue; }` -> NB-1 RED (0 pass, 1 fail). Suite 609 pass, 0 fail; `TEST_FLOOR` 562 -> 563 (+1).
+
+## Slice 8 — memo caches bounded by key characters held
+
+RED first: Guard 6 rows M6-1..M6-4 (fresh Map, budget 10, counting `f`) all failed on the 400-entry cap. GREEN after `memoText(cache, text, f, budget = MEMO_BUDGET_CHARS)` with `const MEMO_HELD = new WeakMap<Map<string, unknown>, number>()`: clear-all and reset before an over-budget insert, a single text over the budget computed and returned uncached.
+
+### Cache peaks (instrumented full suite run, pristine copy)
+
+`Map.set` / `Map.clear` of each named cache wrapped on a copy; held = key characters currently in the Map.
+
+| Cache | Old memo (400 entries): peak held | clears | inserts | New memo (15,000,000): peak held | clears | inserts | Distinct key characters in the run |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| HCL_LEX | 2,948,933 | 2 | 960 | 4,873,636 | 0 | 472 | 4,873,636 |
+| STRIP_COMMENTS | **11,795,040** | 6 | 2,582 | 14,995,853 | 3 | 2,178 | 34,252,413 |
+| HD_KEEP | 11,485,956 | 0 | 124 | 11,485,956 | 0 | 124 | 11,485,956 |
+| HD_BLANK | 11,487,987 | 0 | 135 | 11,487,987 | 0 | 135 | 11,487,987 |
+| HCL_UNREADABLE | 4,563,545 | 0 | 125 | 4,563,545 | 0 | 125 | 4,563,545 |
+
+**Deviation from ruling G5's 8,000,000.** The plan sets the budget at 8,000,000 on an estimated working set of about 5.9M characters, and requires the budget to be at least 1.25x the measured peak. The measured peak is 11,795,040 (STRIP_COMMENTS under the old cap; HD_KEEP and HD_BLANK hold about 11.49M with no clear at all), so 8,000,000 fails the plan's own rule (1.25x = 14,743,800). The budget is **15,000,000**, the nearest round value that meets it. Under it, four caches never clear. STRIP_COMMENTS clears 3 times, against 6 under the old cap: it sees 34.25M distinct key characters in a run (every mutant text), more than any budget the rule allows. A memo never changes a result, only whether `f` runs again.
+
+### Sweep
+
+Invocation (base = slice 7, `2c465a702b`):
+
+```text
+bun equivalence-sweep.ts --base 2c465a702b --capture-only --reader hclLexText --reader hclBlankText --reader hclExprText --reader stripHclComments \
+  --reader stripYamlViaHclRules --reader stripCommentsKeepHeredoc --reader stripCommentsBlankHeredoc --reader hclUnreadable
+bun equivalence-sweep.ts --base 2c465a702b --use-captures <same readers>
+```
+
+| Reader | Captured | Real | Differing |
+|---|---:|---:|---:|
+| hclLexText | 125 | 205 | 0 |
+| hclBlankText | 224 | 205 | 0 |
+| hclExprText | 373 | 205 | 0 |
+| stripHclComments | 122 | 205 | 0 |
+| stripYamlViaHclRules | 1674 | 205 | 0 |
+| stripCommentsKeepHeredoc | 124 | 205 | 0 |
+| stripCommentsBlankHeredoc | 135 | 205 | 0 |
+| hclUnreadable | 125 | 205 | 0 |
+
+Result: **0 differences** (inputs: tf=91, yml=114). Capture run 609 pass / 0 fail. Suite 613 pass, 0 fail (Guard 6 H1: every verdict unchanged under the budget); `TEST_FLOOR` 563 -> 567 (+4).
+
+### Revert checks (slice 8)
+
+On a pristine copy, running the Guard 6 rows:
+
+| Change applied to the copy | Rows that went RED |
+|---|---|
+| Mutation 1 (revert): the 400-entry cap restored | M6-1, M6-2, M6-3, M6-4 |
+| Mutation 2: a text over the budget is cached | M6-2 |
+| Mutation 3: the held count is not reset on clear | M6-3 |
+| Mutation 4: value length counted instead of key length | M6-4 |
