@@ -25,24 +25,24 @@ Implementation is gated on J-a (the jump PR's role map and gate library) reachin
 
 ## C-a (no-op PR)
 
-- [ ] 1.1 RED: Guard 1 (off render == stripped template), narrowed `no_directive`, `tpl_inputs`/`WANT` pins.
-- [ ] 1.2 RED: Guard 2 census rows (`[expected]` argument; existing rows unchanged).
-- [ ] 1.3 RED: Guard 3 lint rows (origins lock set-equality, 7844 rule).
-- [ ] 1.4 RED: Guard 4 replace-guard fixtures and the route sweep.
-- [ ] 1.5 RED: tftest rows (F11 holders validation and preconditions, origins-lock row for the committed holder,
+- [x] 1.1 RED: Guard 1 (off render == stripped template), narrowed `no_directive`, `tpl_inputs`/`WANT` pins.
+- [x] 1.2 RED: Guard 2 census rows (`[expected]` argument; existing rows unchanged).
+- [x] 1.3 RED: Guard 3 lint rows (origins lock set-equality, 7844 rule).
+- [x] 1.4 RED: Guard 4 replace-guard fixtures and the route sweep.
+- [x] 1.5 RED: tftest rows (F11 holders validation and preconditions, origins-lock row for the committed holder,
   holders-lock row); `bastion-origins-holder-swap.test.sh` (holder rewritten to `bastion` and `web-2`); the holder-free
   static row in `bastion.test.sh`.
-- [ ] 1.6 RED: `.deb` parity row in `cloudflared-pin-staleness.test.sh`; rehearsal row C1; the connector-on BUDGET
+- [x] 1.6 RED: `.deb` parity row in `cloudflared-pin-staleness.test.sh`; rehearsal row C1; the connector-on BUDGET
   row and the prose-block `no_directive` mutants (CTO rulings 2026-12-10).
-- [ ] 2.1 GREEN: `variables.tf`, `server.tf`, `tunnel.tf` (with the F11/F15 preconditions), `bastion.tf`.
-- [ ] 2.2 GREEN: `bastion-cloud-init.yml` connector blocks; `bastion-connector.sh` (+ test); both locks.
-- [ ] 2.3 GREEN: `bastion-lint.py`; census script, workflow count, title and remediation texts; verifier arm.
-- [ ] 2.4 GREEN: gate-library guard and both route calls. (No `target` input: the `deploy.` dial is `canary-status.yml`,
+- [x] 2.1 GREEN: `variables.tf`, `server.tf`, `tunnel.tf` (with the F11/F15 preconditions), `bastion.tf`.
+- [x] 2.2 GREEN: `bastion-cloud-init.yml` connector blocks; `bastion-connector.sh` (+ test); both locks.
+- [x] 2.3 GREEN: `bastion-lint.py`; census script, workflow count, title and remediation texts; verifier arm.
+- [x] 2.4 GREEN: gate-library guard and both route calls. (No `target` input: the `deploy.` dial is `canary-status.yml`,
   Ruled by CTO agent, 2026-12-10.)
-- [ ] 3.1 Sweep single-holder consumers to the set shape.
+- [x] 3.1 Sweep single-holder consumers to the set shape.
 - [ ] 4.1 `run-registered-suites.sh` detached, exit-code file read; measure connector-on stored bytes; one-time
   off-render diff into the PR body.
-- [ ] 5.1 Docs: ADR-327 addendum, ADR-114, `bastion-host.md`, `web-host-replace.md`, `cloudflared.provenance.md`;
+- [x] 5.1 Docs: ADR-327 addendum, ADR-114, `bastion-host.md`, `web-host-replace.md`, `cloudflared.provenance.md`;
   comment on #12871.
 - [ ] 6.1 Draft PR (`Ref #12867`), first body line naming the four workflows a merge fires; review; owner's typed go
   to merge.
