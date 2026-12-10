@@ -1,6 +1,6 @@
 # Tasks — feat-one-shot-9791 (`#9791`)
 
-Derived from [2026-12-10-fix-test-all-c9-watchdog-race-diagnostics-plan.md](../../plans/2026-12-10-fix-test-all-c9-watchdog-race-diagnostics-plan.md) (deepened 2026-12-10).
+Derived from [2026-12-10-fix-test-all-c9-watchdog-race-diagnostics-plan.md](../../../plans/2026-12-10-fix-test-all-c9-watchdog-race-diagnostics-plan.md) (deepened 2026-12-10).
 
 ## Phase 1: Diagnostics, C.9 Wrapper Fix, and RED Regression Tests (`scripts/test-all-orphan-log-retention.test.sh`)
 
