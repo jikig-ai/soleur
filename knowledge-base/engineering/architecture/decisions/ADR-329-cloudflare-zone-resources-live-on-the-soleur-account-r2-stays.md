@@ -5,7 +5,7 @@ date: 2026-11-19
 issue: 12931
 amends: [ADR-068, ADR-321]
 supersedes: none
-related_adrs: [ADR-006, ADR-114, ADR-143, ADR-194, ADR-304]
+related_adrs: [ADR-006, ADR-114, ADR-143, ADR-194, ADR-304, ADR-341]
 related_runbooks:
   - knowledge-base/engineering/operations/runbooks/cloudflare-account-migration.md
 ---
@@ -275,3 +275,7 @@ tunnel would have no running connector, because a tunnel token reaches a host on
 Reopen this when any state restore or `state rm` incident happens on this root, or when a fixture shows a `zone_id`
 change planning an in-place update. Dissent recorded: a full old-id counter in the filter would need an R2 exclusion,
 and that exclusion goes stale once R2 moves to the Soleur account (#13199).
+
+## Scope note — 2026-12-09 (#13799)
+
+keyward, the git-data LUKS key-release Worker, is outside this decision by design: it lives on its own dedicated Cloudflare account (`ef4cdddb9aae42cb52055c99a4e8b912`), at a workers.dev hostname with no zone, so that the Soleur account's members and tokens are not keyward custodians. See ADR-341's 2026-12-09 amendment. Its Terraform state stays in `soleur-terraform-state` on the legacy R2 endpoint and moves with #13199 P4, like the other roots here.
