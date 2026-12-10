@@ -153,34 +153,23 @@ rules:
   # and a fail-closed-on-indeterminate branch in the Python detector would fire on
   # the whole connection surface (52+ sites source their DSN from Doppler at
   # runtime with no scheme string in the code at all).
-  #
-  # Two rules, not one (#13241): semgrep parses every `pattern:` for EVERY language
-  # the rule lists, and the TS object-literal patterns below are not valid Bash or
-  # Python. A rule that listed all four languages raised `Rule parse error ...
-  # Invalid pattern for Bash` on every scan, and that one error made semgrep exit 2
-  # with zero results for the whole custom config. Keep `pattern:` (AST) arms in the
-  # JS/TS rule only; the bash/python rule carries `pattern-regex` arms only.
   - id: soleur.tls-cert-verification-defeated
     patterns:
       - pattern-either:
-          # AST patterns (TS/JS): both key orders of the object-literal defeat.
+          # AST patterns: both key orders of the object-literal defeat. JS/TS only:
+          # semgrep 1.188.0 rejects the object-literal arms for Bash ("Invalid pattern
+          # for Bash"), and that one rule error made it exit 2 with zero results for the
+          # whole custom config (#13241). The text arms live in the rule below.
           - pattern: $OPTS.rejectUnauthorized = false
           - pattern: |
               {rejectUnauthorized: false, ...}
           - pattern: |
               {..., rejectUnauthorized: false, ...}
-          # Text patterns: env/CLI shapes that also appear inside JS/TS sources.
-          - pattern-regex: 'NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*.?0'
-          - pattern-regex: '(^|\s)curl\s[^\n]*(-k\b|--insecure\b)'
-          - pattern-regex: '--no-check-certificate\b'
-          - pattern-regex: 'verify\s*=\s*False\b'
-          - pattern-regex: 'InsecureSkipVerify\s*:\s*true'
     message: |
-      This defeats TLS certificate verification (rejectUnauthorized: false,
-      NODE_TLS_REJECT_UNAUTHORIZED=0, --no-check-certificate, curl -k/--insecure,
-      or verify=False). Encryption in transit without certificate verification lets
-      an attacker on the network path present their own certificate undetected --
-      "TLS is on" is not "TLS is verified". See the encryption-posture ledger
+      This defeats TLS certificate verification (rejectUnauthorized: false).
+      Encryption in transit without certificate verification lets an attacker on
+      the network path present their own certificate undetected -- "TLS is on" is
+      not "TLS is verified". See the encryption-posture ledger
       (scripts/encryption-posture-ledger.json) and ADR-140: the connection's
       in_transit.cert_verification must be "on" with a resolvable anchor, or the
       row is an exception with a named justification and tracking_issue. Known
@@ -194,30 +183,34 @@ rules:
       mirrors: "encryption-posture ledger R6 (in-transit)"
       soleur-origin: "feat-one-shot-encryption-at-rest-in-transit-design-default"
 
-  # The bash/python half of the rule above: text arms only, so every pattern parses
-  # for both languages (#13241). Same defeat class, same ledger row.
-  - id: soleur.tls-cert-verification-defeated-script
-    pattern-either:
-      - pattern-regex: 'NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*.?0'
-      - pattern-regex: '(^|\s)curl\s[^\n]*(-k\b|--insecure\b)'
-      - pattern-regex: '--no-check-certificate\b'
-      - pattern-regex: 'verify\s*=\s*False\b'
-      - pattern-regex: 'InsecureSkipVerify\s*:\s*true'
+  # The text half of the rule above (#13241): regex arms only, so it parses for every
+  # language it lists, like soleur.postgres-sslmode-unverified. Same defeat class, same
+  # ledger row. review-scan-gate.sh sends .sh files to shellcheck, not semgrep, so the
+  # bash entry applies to direct semgrep runs only (#8398).
+  - id: soleur.tls-cert-verification-defeated-text
+    patterns:
+      - pattern-either:
+          - pattern-regex: 'NODE_TLS_REJECT_UNAUTHORIZED\s*=\s*.?0'
+          - pattern-regex: '(^|\s)curl\s[^\n]*(-k\b|--insecure\b)'
+          - pattern-regex: '--no-check-certificate\b'
+          - pattern-regex: 'verify\s*=\s*False\b'
+          - pattern-regex: 'InsecureSkipVerify\s*:\s*true'
     message: |
       This defeats TLS certificate verification (NODE_TLS_REJECT_UNAUTHORIZED=0,
-      --no-check-certificate, curl -k/--insecure, or verify=False). Encryption in
-      transit without certificate verification lets an attacker on the network path
-      present their own certificate undetected. See the encryption-posture ledger
+      --no-check-certificate, curl -k/--insecure, verify=False, or
+      InsecureSkipVerify: true). Encryption in transit without certificate
+      verification lets an attacker on the network path present their own
+      certificate undetected. See the encryption-posture ledger
       (scripts/encryption-posture-ledger.json) and ADR-140: the connection's
       in_transit.cert_verification must be "on" with a resolvable anchor, or the row
       is an exception with a named justification and tracking_issue.
     severity: ERROR
-    languages: [bash, python]
+    languages: [typescript, javascript, bash, python, go]
     metadata:
       category: security
       cwe: "CWE-295: Improper Certificate Validation"
       mirrors: "encryption-posture ledger R6 (in-transit)"
-      soleur-origin: "#13241 split of soleur.tls-cert-verification-defeated"
+      soleur-origin: "#13241"
 
   # Postgres sslmode: `require`/`allow`/`prefer` encrypt the connection but do NOT
   # verify the presented certificate; `disable` skips TLS entirely. This is the

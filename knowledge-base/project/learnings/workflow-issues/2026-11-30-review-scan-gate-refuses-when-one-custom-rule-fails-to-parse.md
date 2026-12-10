@@ -7,7 +7,7 @@ symptoms: [review-scan-gate.sh prints "refuse engine=semgrep rules=0" on a branc
 module: System
 component: tooling
 problem_type: workflow_issue
-resolution_type: workaround
+resolution_type: code_fix
 root_cause: tool_version_drift
 severity: medium
 ---
@@ -34,12 +34,17 @@ Run the same semgrep configs by hand on the changed sources and read the JSON `e
 The manual run still prints `Ran N rules on M files: K findings`. Quote that as the receipt and
 say the gate itself refused.
 
-## Fix (not applied here, outside the item's scope)
+## Fix (applied in #13241, PR #13888)
 
-Split the rule: keep the AST patterns under `languages: [typescript, javascript]` and move the
-`pattern-regex` text patterns to a second rule with `languages: [generic]` (or the
-bash/python list). Then add a gate test that runs `semgrep --validate` on the custom rules file,
-so a semgrep upgrade that rejects a pattern fails a test rather than every review.
+The rule was split: the AST patterns stay in `soleur.tls-cert-verification-defeated` under
+`languages: [typescript, javascript]`, and the `pattern-regex` text patterns moved to
+`soleur.tls-cert-verification-defeated-text`, a regex-only rule that loads for every language it
+lists. A `semgrep --validate` test would not have caught this: on semgrep 1.188.0 it reports the
+broken file valid. `plugins/soleur/skills/review/test/semgrep-custom-rules.test.sh` checks
+instead that no rule with a code-pattern arm lists a non-JS/TS language (hermetic, runs in CI),
+and runs a real scan of one fixture per language where semgrep is installed. semgrep is not
+pinned and CI does not install it, so a future version that rejects a different shape still
+surfaces first as a gate refusal (#10082).
 
 ## Also learned
 
