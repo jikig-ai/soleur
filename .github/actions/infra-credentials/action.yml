@@ -910,7 +910,7 @@ runs:
         # (#13909) Both sides drop trailing newlines first, as the `$(...)` that reads each exported
         # value does, so `tok` and `tok\n` compare equal; an empty value is dropped after that.
         r2_aliased="$(printf '%s\n%s' "$payload" "$r2_payload" | jq -s -r --arg stem "$R2_NAME_STEM" '
-          .[0] as $p | ([$p | to_entries[] | select(.key | ascii_upcase | contains($stem)) | .value | select(type == "string")] + [.[1][]] | map(sub("\n+$"; "") | select(. != ""))) as $vals
+          .[0] as $p | ([$p | to_entries[] | select(.key | ascii_upcase | contains($stem)) | .value] + [.[1][]] | map(sub("\n+$"; "") | select(. != ""))) as $vals
           | $p | to_entries[] | select((.key | ascii_upcase | contains($stem) | not) and ((.value | sub("\n+$"; "")) as $v | any($vals[]; . == $v)))
           | .key' | tr -c 'A-Za-z0-9_\n' '?' | paste -sd, -)"
         if [[ -n "$r2_aliased" ]]; then
