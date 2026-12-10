@@ -1894,6 +1894,9 @@ describe("Guard 3 — A-5 scope: only reviewed files name the image or its diges
     "apps/web-platform/test/credential-broker/dark-boundary.test.ts",
     "apps/web-platform/test/credential-broker/inject-host-census.test.ts",
     "apps/web-platform/test/credential-broker/transport-boundary.test.ts",
+    // review of #13848 (CLO L1, by name): the table's CONNECT-routing row 12g and the real-git reply test name the adapter in comments
+    "apps/web-platform/test/credential-broker/conformance/cases.ts",
+    "apps/web-platform/test/credential-broker/git-reply-real-git.test.ts",
     ".github/workflows/iron-proxy-image-mirror.yml",
     // crane pin parity list (a test; not shipped to any host)
     "apps/web-platform/infra/inngest-bootstrap-mirror-only.test.sh",
